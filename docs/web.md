@@ -238,5 +238,5 @@ on the host showing four sub-streams each:
 
 The writers' share is what a browser costs beyond the copy each AU gets on
 its camera's thread; the resident memory did not move (each browser's
-queue held a few frames). In Chrome the pictures were 0.4 to 0.6 s behind
-the newest one buffered.
+queue held a few frames). In Chrome the pictures were 0.2 to 0.8 s behind
+the newest one buffered (0.15 to 0.4 s with two browsers).
