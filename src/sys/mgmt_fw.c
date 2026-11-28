@@ -611,12 +611,14 @@ static void flash(const char *path)
     vigil_config_t *c = malloc(sizeof *c);
     if (c) {
         config_get(c);
-        if (c->record.path[0]) {
-            int open = channels_rec_hold(c->record.path, 5000);
+        /* With recording targets, every one of them ("/"). */
+        const char *hd = c->n_rec_targets ? "/" : c->record.path;
+        if (hd[0]) {
+            int open = channels_rec_hold(hd, 5000);
             pthread_mutex_lock(&L);
             g_held = 1;
             pthread_mutex_unlock(&L);
-            vg_log("mgmt: firmware upgrade: recording held off %s%s", c->record.path,
+            vg_log("mgmt: firmware upgrade: recording held off %s%s", hd,
                    open ? " (still open after 5 s)" : ": closed, its index saved");
         }
         free(c);

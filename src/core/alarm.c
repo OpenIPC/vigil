@@ -8,6 +8,7 @@
 #include <unistd.h>
 
 #include "alarm.h"
+#include "rec_store.h"
 #include "cJSON.h"
 #include "cam_events.h"
 #include "channel.h"
@@ -625,8 +626,8 @@ void alarm_poll_channels(time_t now)
     static const struct { int src; const char *const states[4]; } rec[] = {
         { ALARM_SRC_DISK_FULL, { "disk full" } },
         { ALARM_SRC_REC_FAILED, { "failed" } },
-        { ALARM_SRC_DISK_ERROR, { "read-only", "error", "not a disk" } },
-        { ALARM_SRC_NO_DISK, { "waiting for disk" } },
+        { ALARM_SRC_DISK_ERROR, { "read-only", "error", "not a disk", "I/O errors" } },
+        { ALARM_SRC_NO_DISK, { "waiting for disk", "moved" } },
     };
     char cams[sizeof rec / sizeof rec[0]][64];
     memset(cams, 0, sizeof cams);
@@ -647,6 +648,17 @@ void alarm_poll_channels(time_t now)
                     snprintf(cams[r] + l, sizeof cams[r] - l, "%sCAM%d", l ? ", " : "", i + 1);
                 }
     }
+    /* And each recording target that is away or failing, by its name:
+     * its cameras may go on in the other targets of their group. */
+    rec_target_status_t *ts = calloc(REC_TARGETS, sizeof *ts);
+    int nt = ts ? rec_store_targets(ts, REC_TARGETS) : 0;
+    for (int i = 0; i < nt; ++i) {
+        if (!ts[i].fault) continue;
+        size_t r = ts[i].fault == 1 ? 3 : 2;           /* rec[]: no disk, disk error */
+        size_t l = strlen(cams[r]);
+        snprintf(cams[r] + l, sizeof cams[r] - l, "%s%.23s", l ? ", " : "", ts[i].id);
+    }
+    free(ts);
     for (size_t r = 0; r < sizeof rec / sizeof rec[0]; ++r) tell(rec[r].src, -1, cams[r][0] != 0, cams[r], now);
 }
 

@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <time.h>
 #include <string.h>
+#include <strings.h>
 
 #include "logs.h"
 #include "mgmt.h"
@@ -18,6 +19,7 @@
 #include "sys_curl.h"
 #include "sys_disk.h"
 #include "sys_nas.h"
+#include "sys_smart.h"
 #include "ui_bridge.h"
 #ifdef VIGIL_HAVE_USERS
 #include "api.h"
@@ -280,8 +282,75 @@ static int disks(ui_disk_t *out, int max)
         u->avail = d[i].avail;
         u->system = d[i].system;
         CP(u->state, d[i].state);
+        CP(u->uuid, d[i].uuid);
+        CP(u->label, d[i].label);
+        u->usb = d[i].usb;
     }
     free(d);
+    return n;
+}
+
+/* The recording targets: the store's status, the device each disk is
+ * now, its disk's last SMART verdict. */
+static int rec_targets(ui_rec_target_t *out, int max)
+{
+    rec_target_status_t *ts = calloc(REC_TARGETS, sizeof *ts);
+    sys_disk_t *d = calloc(SYS_DISK_MAX, sizeof *d);
+    smart_info_t *si = malloc(sizeof *si);
+    int n = 0;
+    if (ts && d && si) {
+        int nt = rec_store_targets(ts, REC_TARGETS), nd = sys_disk_list(d, SYS_DISK_MAX, NULL);
+        for (int i = 0; i < nt && n < max; ++i) {
+            const rec_target_status_t *t = &ts[i];
+            ui_rec_target_t *u = &out[n++];
+            memset(u, 0, sizeof *u);
+            CP(u->id, t->id);
+            CP(u->disk, t->disk);
+            CP(u->path, t->path);
+            CP(u->role, t->role == REC_ROLE_REDUNDANT ? "redundant" : t->role == REC_ROLE_READONLY ? "read-only"
+                                                                                               : "record");
+            CP(u->group, t->group);
+            const char *st = "off";
+            switch (t->state) {
+            case RP_READY: st = t->writing ? "recording" : "ready"; break;
+            case RP_READONLY: st = "read-only"; break;
+            case RP_OFFLINE: st = "offline"; break;
+            case RP_WAITING: st = t->place[0] ? t->place : "waiting for disk"; break;
+            case RP_ERROR: st = "error"; break;
+            default: break;
+            }
+            CP(u->state, st);
+            CP(u->why, t->why);
+            u->fault = t->fault;
+            u->size = t->size_bytes;
+            u->used = t->used_bytes;
+            u->oldest = (long long)(t->oldest_us / 1000000);
+            u->writing = t->writing;
+            u->health = -1;
+            /* The device: the disk it names, or the mount holding its path. */
+            const sys_disk_t *dev = NULL;
+            size_t best = 0;
+            for (int k = 0; k < nd; ++k) {
+                char id[80];
+                sys_disk_ident(&d[k], id, sizeof id);
+                if (t->disk[0] ? !strcasecmp(id, t->disk) : d[k].mnt[0] && strlen(d[k].mnt) > best &&
+                                     !strncmp(t->path, d[k].mnt, strlen(d[k].mnt)) &&
+                                     (t->path[strlen(d[k].mnt)] == '/' || !t->path[strlen(d[k].mnt)])) {
+                    dev = &d[k];
+                    best = strlen(d[k].mnt);
+                    if (t->disk[0]) break;
+                }
+            }
+            if (!dev) continue;
+            CP(u->dev, dev->name);
+            const char *disk = dev->is_part ? dev->parent : dev->name;
+            time_t when;
+            if (mgmt_smart_cached(disk, si, &when) == 0 && si->available) u->health = si->verdict;
+        }
+    }
+    free(ts);
+    free(d);
+    free(si);
     return n;
 }
 
@@ -773,14 +842,32 @@ static int rec_pool(char *out, size_t cap)
         ADDF("\nRebuilding the index: %u of %u chunks read.", st.rebuild_done, st.chunks);
         ++lines;
     }
+    if (st.kind[1].chunks) {
+        /* Sub-streams recorded too: what each kind holds and keeps. */
+        char mb[24], sb[24];
+        human(mb, sizeof mb, st.kind[0].bytes);
+        human(sb, sizeof sb, st.kind[1].bytes);
+        ADDF("\nMain streams %s, sub-streams %s", mb, sb);
+        if (st.sub_share) ADDF(" (their share: %u %%)", st.sub_share);
+        ADDF(".");
+        ++lines;
+    }
     int first = 1;
     for (int i = 0; i < REC_CAMS; ++i) {
-        if (!st.cam[i].chunks) continue;
-        time_t t = (time_t)(st.cam[i].oldest_us / 1000000);
-        struct tm tm;
-        localtime_r(&t, &tm);
-        ADDF("%sCAM%d %04d-%02d-%02d %02d:%02d", first ? "\nOldest video: " : ", ", i + 1, tm.tm_year + 1900,
-             tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min);
+        if (!st.cam[i].chunks && !st.sub[i].chunks) continue;
+        ADDF("%sCAM%d ", first ? "\nOldest video: " : ", ", i + 1);
+        for (int s = 0; s < REC_STREAMS; ++s) {
+            const rec_store_cam_t *k = s ? &st.sub[i] : &st.cam[i];
+            if (!k->chunks) continue;
+            time_t t = (time_t)(k->oldest_us / 1000000);
+            struct tm tm;
+            localtime_r(&t, &tm);
+            double days = (double)(k->newest_us - k->oldest_us) / 86400e6;
+            if (s && st.cam[i].chunks) ADDF(", sub ");
+            else if (s) ADDF("sub ");
+            ADDF("%04d-%02d-%02d %02d:%02d", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min);
+            if (days >= 1) ADDF(" (%.0f d)", days);
+        }
         first = 0;
     }
     if (!first) ++lines;
@@ -979,7 +1066,7 @@ static const ui_mgmt_t g_mgmt = {
     .curl = curl_available, .job = job,
     .rec_pool = rec_pool,
     .disks = disks, .disk_formats = sys_disk_formats, .disk_format = mgmt_disk_format,
-    .disk_mount = mgmt_disk_mount, .disk_unmount = mgmt_disk_unmount,
+    .disk_mount = mgmt_disk_mount, .disk_unmount = mgmt_disk_unmount, .rec_targets = rec_targets,
     .smart_read = smart_read_, .smart_get = smart_get, .selftest = mgmt_selftest, .scan_start = scan_start_,
     .scan_get = scan_get, .scan_pause = mgmt_scan_pause, .scan_stop = mgmt_scan_stop,
     .time_get = time_get, .zones = zones, .zone_name = zone_name, .zone_tz = zone_tz, .tz_parse = tz_parse_,

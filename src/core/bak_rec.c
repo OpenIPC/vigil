@@ -47,17 +47,22 @@ static int days(void *user, int cam, int stream, int year, int month, uint32_t *
 static uint64_t estimate(rec_pool_t *p, int cam, int stream, uint64_t a, uint64_t b)
 {
     double sum = 0;
-    pthread_mutex_lock(&p->mu);
-    for (uint32_t i = 0; i < p->n; ++i) {
-        const rec_chunk_t *c = &p->tab[i];
-        if (!p->known[i] || (c->state != RC_OPEN && c->state != RC_CLOSED) || c->cam != cam ||
-            c->stream != stream || c->end_us <= c->start_us || c->start_us >= b || c->end_us <= a)
-            continue;
-        uint64_t x = c->start_us > a ? c->start_us : a, y = c->end_us < b ? c->end_us : b;
-        uint32_t data = c->bytes > REC_VGCH_SIZE + c->init_len ? c->bytes - REC_VGCH_SIZE - c->init_len : 0;
-        sum += (double)data * (double)(y - x) / (double)(c->end_us - c->start_us);
+    rec_pool_t *ms[16];
+    int nm = rec_pool_members(p, ms, 16);
+    for (int k = 0; k < nm; ++k) {
+        p = ms[k];
+        pthread_mutex_lock(&p->mu);
+        for (uint32_t i = 0; i < p->n; ++i) {
+            const rec_chunk_t *c = &p->tab[i];
+            if (!p->known[i] || (c->state != RC_OPEN && c->state != RC_CLOSED) || c->cam != cam ||
+                c->stream != stream || c->end_us <= c->start_us || c->start_us >= b || c->end_us <= a)
+                continue;
+            uint64_t x = c->start_us > a ? c->start_us : a, y = c->end_us < b ? c->end_us : b;
+            uint32_t data = c->bytes > REC_VGCH_SIZE + c->init_len ? c->bytes - REC_VGCH_SIZE - c->init_len : 0;
+            sum += (double)data * (double)(y - x) / (double)(c->end_us - c->start_us);
+        }
+        pthread_mutex_unlock(&p->mu);
     }
-    pthread_mutex_unlock(&p->mu);
     return (uint64_t)sum;
 }
 
@@ -230,8 +235,11 @@ unsigned bak_rec_pace(void)
 
 unsigned long long bak_rec_kept(const char *dir)
 {
-    rec_pool_t *p = pool();
+    rec_pool_t *p = pool(), *ms[16];
     struct stat a, b;
-    if (!p || stat(dir, &a) < 0 || stat(p->dir, &b) < 0 || a.st_dev != b.st_dev) return 0;
-    return rec_pool_kept(p);
+    if (!p || stat(dir, &a) < 0) return 0;
+    int nm = rec_pool_members(p, ms, 16);
+    for (int k = 0; k < nm; ++k)
+        if (ms[k]->mounted && stat(ms[k]->dir, &b) == 0 && a.st_dev == b.st_dev) return rec_pool_kept(ms[k]);
+    return 0;
 }

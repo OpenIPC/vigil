@@ -80,6 +80,11 @@ unsigned api_perm_needed(const char *method, const char *uri)
      * from watching it; asking whether it can, too. */
     used = 0;
     if (sscanf(uri, "/api/v1/channels/%d/talk%n", &ch, &used) == 1 && used && !uri[used]) return PERM_TALK;
+    /* What a camera detects is the camera's settings (writing it changes
+     * the camera); the detections found again are like the recordings. */
+    used = 0;
+    if (sscanf(uri, "/api/v1/channels/%d/detection%n", &ch, &used) == 1 && used && !uri[used]) return PERM_CAMERAS;
+    if (at(uri, "/api/v1/ai")) return PERM_PLAYBACK;
     if (!strncmp(uri, "/api/v1/discovery", 17) || at(uri, "/api/v1/channels")) return PERM_CAMERAS;
     if (!strncmp(uri, "/api/v1/users", 13) || !strncmp(uri, "/api/v1/groups", 14)) return PERM_USERS;
     return PERM_SYSTEM;

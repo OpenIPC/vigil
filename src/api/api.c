@@ -551,6 +551,9 @@ static cJSON *status_json(void)
         cJSON_AddBoolToObject(o, "recording", st.recording);
         cJSON_AddStringToObject(o, "rec_state", st.rec_state[0] ? st.rec_state : "off");
         cJSON_AddNumberToObject(o, "rec_bytes", (double)st.rec_bytes);
+        cJSON_AddBoolToObject(o, "sub_recording", st.sub_recording);
+        cJSON_AddStringToObject(o, "sub_rec_state", st.sub_rec_state[0] ? st.sub_rec_state : "off");
+        cJSON_AddNumberToObject(o, "sub_rec_bytes", (double)st.sub_rec_bytes);
         if (st.codec != VG_CODEC_NONE) cJSON_AddStringToObject(o, "codec", vg_codec_name(st.codec));
         else cJSON_AddNullToObject(o, "codec");
         cJSON_AddNumberToObject(o, "width", st.width);
@@ -716,6 +719,7 @@ static int request_handler(struct mg_connection *conn, void *cbdata)
     if ((rc = api_snap_request(conn, uri, m)) != 0) return rc;
     if ((rc = api_ptz_request(conn, uri, m)) != 0) return rc;
     if ((rc = api_talk_request(conn, uri, m)) != 0) return rc;
+    if ((rc = api_ai_request(conn, uri, m)) != 0) return rc;
     if ((rc = api_alarm_request(conn, uri, m)) != 0) return rc;
     if (!strncmp(uri, "/api/v1/discovery", 17) || !strncmp(uri, "/api/v1/channels/", 17) ||
         !strncmp(uri, "/api/v1/devices/", 16))

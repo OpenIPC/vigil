@@ -11,6 +11,8 @@
  *   -> snapshot_start (still pictures: on camera events, for the screen)
  *   -> ptz_start (the cameras' PTZ: a worker per channel once used),
  *      talk_apply (talking to the cameras: a worker per session)
+ *   -> det_apply (the cameras' detection settings, detect.h: read and
+ *      written only when asked)
  *   -> alarm_start (the alarm rules' worker, alarm.h: camera events and
  *      the recorder's own alarms to their actions)
  *   -> api_start (HTTP/WebSocket API on its own threads, if configured),
@@ -23,7 +25,7 @@
  *      (channels_apply)
  *   -> SIGINT/SIGTERM: api_stop, alarm_stop (the buzzer off),
  *      ptz_shutdown (every move stopped), talk_shutdown (every talk
- *      ended),
+ *      ended), det_shutdown,
  *      channels_stop, hal_shutdown.
  */
 #include <dirent.h>
@@ -66,10 +68,12 @@
 #include "ptz.h"
 #include "talk.h"
 #include "talk_local.h"
+#include "detect.h"
 #include "onvif_events.h"
 #include "rtsp_server.h"
 #include "secret.h"
 #include "sys.h"
+#include "sys_disk.h"
 #include "snapshot.h"
 #include "web.h"
 
@@ -457,9 +461,17 @@ static void recorder_id(char *id, size_t cap, char *host, size_t hcap)
     if (!id[0]) snprintf(id, cap, "%s", host);
 }
 
+/* A recording target named by its disk ("uuid:..."): where that disk is
+ * mounted now, whatever its device is called (rec_store_set_resolver). */
+static int resolve_disk(const char *disk, char *mnt, size_t cap, char *why, size_t wcap)
+{
+    return sys_disk_find(disk, mnt, cap, NULL, 0, why, wcap);
+}
+
 static void apply_store(const vigil_config_t *c)
 {
     static char id[32], host[64];
+    rec_store_set_resolver(resolve_disk);
     if (!id[0]) recorder_id(id, sizeof id, host, sizeof host);
     rec_store_cfg_t rc;
     config_to_store(c, &rc);
@@ -496,6 +508,22 @@ static void apply_talk(const vigil_config_t *c)
         cams[i].enabled = c->cameras[i].enabled;
     }
     talk_apply(cams, n);
+    memset(cams, 0, sizeof cams);
+}
+
+/* The cameras as the detection settings take them (det_apply). */
+static void apply_detect(const vigil_config_t *c)
+{
+    static det_camera_t cams[DET_CH_MAX];
+    int n = c->n_cameras < DET_CH_MAX ? c->n_cameras : DET_CH_MAX;
+    memset(cams, 0, sizeof cams);
+    for (int i = 0; i < n; ++i) {
+        snprintf(cams[i].url, sizeof cams[i].url, "%s", c->cameras[i].url);
+        snprintf(cams[i].events, sizeof cams[i].events, "%s", c->cameras[i].events[0] ? c->cameras[i].events : "auto");
+        snprintf(cams[i].onvif_url, sizeof cams[i].onvif_url, "%s", c->cameras[i].onvif_url);
+        cams[i].enabled = c->cameras[i].enabled;
+    }
+    det_apply(cams, n);
     memset(cams, 0, sizeof cams);
 }
 
@@ -616,6 +644,7 @@ static void apply_config_(void)
     int failed = channels_apply(&cc);
     apply_ptz(&c);
     apply_talk(&c);
+    apply_detect(&c);
     alarm_apply(&c);
     apply_output(c.display.output);
     apply_output_adj(&c.display, 0);
@@ -742,6 +771,7 @@ int main(int argc, char **argv)
             snprintf(cam->events, sizeof cam->events, "auto");
             snprintf(cam->audio, sizeof cam->audio, "auto");
             snprintf(cam->snapshot_on_event, sizeof cam->snapshot_on_event, "off");
+            snprintf(cam->record_sub, sizeof cam->record_sub, "off");
             cam->enabled = 1;
             snprintf(cam->ptz, sizeof cam->ptz, "auto");
             snprintf(cam->talk, sizeof cam->talk, "auto");
@@ -839,6 +869,7 @@ int main(int argc, char **argv)
         ptz_start(ptz_path);
         apply_ptz(&running);
         apply_talk(&running);
+        apply_detect(&running);
         alarm_set_ops(&k_alarm_ops);
         alarm_apply(&running);
         if (alarm_start() < 0) vg_log("alarm: cannot start its worker; the alarm rules do nothing");
@@ -870,6 +901,7 @@ int main(int argc, char **argv)
         ptz_shutdown();                 /* every move stopped before the channels go */
         talk_local_shutdown();
         talk_shutdown();                /* every camera told to stop talking */
+        det_shutdown();
         snapshot_stop();
         disc_shutdown();
         mgmt_stop();

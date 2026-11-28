@@ -35,6 +35,12 @@
 #define VG_COLOR_SCAN_500            0xFF9900
 #define VG_COLOR_SCAN_SLOW           0xED4014
 #define VG_COLOR_SCAN_ERR            0x4C6FFF
+#define VG_COLOR_EV_MOTION           0xF5A623
+#define VG_COLOR_EV_HUMAN            0x4FA3F7
+#define VG_COLOR_EV_VEHICLE          0x2FC98A
+#define VG_COLOR_EV_LINE             0xF25C3B
+#define VG_COLOR_EV_FIELD            0xE8487F
+#define VG_COLOR_EV_OTHER            0x8E98A6
 
 #define VG_SPACE_XS                  4
 #define VG_SPACE_SM                  8

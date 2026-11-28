@@ -23,9 +23,11 @@
 #include "lvgl.h"
 
 #include "alarm.h"
+#include "cJSON.h"
 #include "buzzer.h"
 #include "channel.h"
 #include "config.h"
+#include "detect.h"
 #include "discovery.h"
 #include "hal.h"
 #include "hal_capture.h"
@@ -39,6 +41,8 @@
 #include "sys.h"
 #include "sys_log.h"
 #include "ui_app.h"
+#include "jpeg_dec.h"
+#include "ui_ai_bridge.h"
 #include "ui_bridge.h"
 #include "ui_cursor.h"
 #include "ui_layout.h"
@@ -173,6 +177,8 @@ void hal_ui_cursor_delete(void)
 /* ---- the model: the real bridge, fake channels -------------------------------------- */
 
 static ui_model_t g_model;
+static void fake_ai(ui_model_t *m);
+static int  wait_text(const char *text, int ms);
 static int        g_channels = 4;       /* the platform's, as the model says */
 static void shots_status(int idx, ui_chan_t *st);
 static void quiet(void);
@@ -947,10 +953,11 @@ static int  fm_disks(ui_disk_t *o, int max)
     static const ui_disk_t d[] = {
         { .name = "sda", .size = 1000204886016ull, .model = "WDC WD10PURZ" },
         { .name = "sda1", .parent = "sda", .is_part = 1, .size = 1000203837440ull, .fs = "exfat",
-          .mnt = "/mnt/sda1", .total = 1000170000000ull, .avail = 612400000000ull, .state = "recording" },
+          .mnt = "/mnt/sda1", .total = 1000170000000ull, .avail = 612400000000ull, .state = "recording",
+          .uuid = "4C2A-11F0" },
         { .name = "sdb", .size = 31914983424ull, .model = "SanDisk Ultra", .removable = 1 },
         { .name = "sdb1", .parent = "sdb", .is_part = 1, .size = 31913934848ull, .fs = "vfat",
-          .state = "not mounted" },
+          .state = "not mounted", .uuid = "7E1D-0A3B", .usb = 1 },
     };
     int n = (int)(sizeof d / sizeof d[0]);
     if (n > max) n = max;
@@ -1533,11 +1540,56 @@ static const ui_vbackup_t g_fbk = {
     .jobs = fb_jobs, .job = fb_job, .cancel = fb_cancel, .forget = fb_forget, .eject = fb_eject,
 };
 
+/* The recording targets, as the store would show the configuration's:
+ * record.path's "main" without record_targets; the stick (sdb1) away
+ * while g_fm_stick_gone. */
+static int g_fm_stick_gone;
+static int fm_rec_targets(ui_rec_target_t *o, int max)
+{
+    static vigil_config_t c;
+    config_get(&c);
+    int n = 0;
+    if (!c.n_rec_targets && c.record.path[0] && max > 0) {
+        o[0] = (ui_rec_target_t){ .id = "main", .role = "record", .group = "main", .state = "recording",
+                                  .health = UI_SMART_WARN, .size = 980000000000ull, .used = 612000000000ull,
+                                  .oldest = 1795290000, .writing = 0x3 };
+        snprintf(o[0].path, sizeof o[0].path, "%s", c.record.path);
+        snprintf(o[0].dev, sizeof o[0].dev, "sda1");
+        return 1;
+    }
+    for (int i = 0; i < c.n_rec_targets && n < max; ++i) {
+        const config_rec_target_t *t = &c.rec_target[i];
+        ui_rec_target_t *u = &o[n++];
+        memset(u, 0, sizeof *u);
+        snprintf(u->id, sizeof u->id, "%s", t->id);
+        snprintf(u->disk, sizeof u->disk, "%s", t->disk);
+        snprintf(u->role, sizeof u->role, "%s", t->role);
+        snprintf(u->group, sizeof u->group, "%s", t->group[0] ? t->group : "main");
+        int stick = !strcmp(t->disk, "uuid:7E1D-0A3B"), sata = !strcmp(t->disk, "uuid:4C2A-11F0");
+        snprintf(u->path, sizeof u->path, "%s", sata ? "/mnt/sda1/rec" : stick ? "/mnt/sdb1/rec" : t->path);
+        snprintf(u->dev, sizeof u->dev, "%s", sata ? "sda1" : stick && !g_fm_stick_gone ? "sdb1" : "");
+        u->health = sata ? UI_SMART_WARN : -1;
+        if (!strcmp(t->role, "read-only")) snprintf(u->state, sizeof u->state, "read-only");
+        else if (stick && g_fm_stick_gone) {
+            snprintf(u->state, sizeof u->state, "offline");
+            snprintf(u->why, sizeof u->why, "waiting for disk: not connected");
+            u->fault = 1;
+        } else snprintf(u->state, sizeof u->state, "recording");
+        u->size = sata ? 980000000000ull : 30000000000ull;
+        u->used = sata ? 612000000000ull : 4200000000ull;
+        u->oldest = sata ? 1795290000 : 1795800000;
+        u->writing = sata ? 0x1 : 0x2;
+    }
+    return n;
+}
+
 static int fm_rec_pool(char *out, size_t cap)
 {
-    snprintf(out, cap, "Pool: 1.8 TiB in 7420 chunks of 256 MiB, 1.2 TiB used; 2310 free, 2 recording. On disk, "
-                       "flushed every 2 s.\nOldest video: CAM1 2026-11-02 08:14, CAM2 2026-11-02 08:14");
-    return 2;
+    snprintf(out, cap, "Pool: 1.8 TiB in 7420 chunks of 256 MiB, 1.2 TiB used; 2310 free, 3 recording. On disk, "
+                       "flushed every 2 s.\nMain streams 1.0 TiB, sub-streams 210.4 GiB (their share: 20 %%)."
+                       "\nOldest video: CAM1 2026-11-02 08:14 (24 d), sub 2026-10-05 08:14 (52 d), CAM2 2026-11-02 "
+                       "08:14 (24 d)");
+    return 3;
 }
 
 /* Operation -> Configuration: one stick, two exports on it; the
@@ -1754,6 +1806,7 @@ static void fake_mgmt(ui_model_t *m)
     g_mg.job = fm_job;
     g_mg.disks = fm_disks;
     g_mg.rec_pool = fm_rec_pool;
+    g_mg.rec_targets = fm_rec_targets;
     g_mg.disk_formats = fm_formats;
     g_mg.disk_format = fm_disk_format;
     g_mg.disk_mount = fm_disk_act;
@@ -3429,6 +3482,150 @@ static void drag_slots(lv_obj_t *grid, int day, int from, int to)
     run(60);
 }
 
+/* A section of the configuration as JSON, saved again with `edit` done to it. */
+static void config_edit(const char *section, void (*edit)(vigil_config_t *c))
+{
+    static vigil_config_t c;
+    config_get(&c);
+    edit(&c);
+    cJSON *j = schema_section_to_json(schema_section(&config_schema, section), &c, 0);
+    char *t = cJSON_PrintUnformatted(j);
+    schema_errors_t se = { 0 };
+    CHECK(t && config_put_json(section, t, strlen(t), &se) == CONFIG_OK, "%s saved: %s", section,
+          se.n ? se.e[0].msg : "");
+    free(t);
+    cJSON_Delete(j);
+}
+
+static char g_saved_rec_path[192];
+static void edit_rec_path(vigil_config_t *c)
+{
+    snprintf(g_saved_rec_path, sizeof g_saved_rec_path, "%s", c->record.path);
+    snprintf(c->record.path, sizeof c->record.path, "/mnt/sda1/rec");
+}
+static void edit_rec_path_back(vigil_config_t *c) { snprintf(c->record.path, sizeof c->record.path, "%s", g_saved_rec_path); }
+static void edit_no_targets(vigil_config_t *c) { c->n_rec_targets = 0; }
+static void edit_no_groups(vigil_config_t *c) { c->n_rec_groups = 0; }
+
+/* The row of the recording section whose first or second column is `what`: its `nth` button. */
+static lv_obj_t *rec_row_button(const char *where, int nth)
+{
+    lv_obj_t *l = NULL;
+    for (int k = 0; (l = find_nth(lv_screen_active(), where, k)); ++k) {
+        lv_obj_t *row = lv_obj_get_parent(l);
+        if (lv_obj_get_index(l) > 1) continue;
+        for (uint32_t i = 0; i < lv_obj_get_child_count(row); ++i) {
+            lv_obj_t *b = lv_obj_get_child(row, (int32_t)i);
+            if (lv_obj_check_type(b, &lv_button_class) && nth-- == 0) return b;
+        }
+    }
+    return NULL;
+}
+
+/* Disk Manager's recording section and Disk Groups: record.path made a
+ * target on its disk, the stick added, a group of its own for CAM2. */
+static void test_rec_targets(void)
+{
+    config_edit("record", edit_rec_path);
+    nav_to("Disk Groups");
+    CHECK(find("Every camera records into the recording directory", 1), "Disk Groups: record.path only");
+    nav_to("Disk Manager");
+    run(2200);
+    CHECK(find("main", 0) && find("record, main", 0) && find("not used", 0), "Disk Manager: main, sdb1 not used");
+    lv_obj_t *rec = rec_row_button("sdb1", 0);
+    CHECK(rec && find("Record", 0), "sdb1: Record");
+    int x, y;
+    if (rec) {
+        center_of(rec, &x, &y);
+        click_at(x, y);
+    }
+    run(300);
+    static vigil_config_t c;
+    config_get(&c);
+    CHECK(c.n_rec_targets == 2 && !strcmp(c.rec_target[0].id, "main") &&
+          !strcmp(c.rec_target[0].disk, "uuid:4C2A-11F0") && !strcmp(c.rec_target[0].dir, "rec") &&
+          !strcmp(c.rec_target[1].id, "sdb1") && !strcmp(c.rec_target[1].disk, "uuid:7E1D-0A3B") &&
+          !strcmp(c.rec_target[1].role, "record"),
+          "Record: record.path became main on its disk's UUID, the stick by its own (%d)", c.n_rec_targets);
+    run(2200);
+    shot("storage_disks_targets");
+
+    nav_to("Disk Groups");
+    CHECK(find("Add group", 1) && find("main", 0), "Disk Groups: the targets, the groups");
+    int chs[16];
+    char cnames[16][32];
+    int ncam = 0;
+    {
+        static vigil_config_t cc;
+        config_get(&cc);
+        for (int i = 0; i < cc.n_cameras && ncam < 16; ++i)
+            if (cc.cameras[i].url[0]) chs[ncam++] = i + 1;
+    }
+    (void)cnames;
+    click_text(LV_SYMBOL_PLUS "  Add group");
+    run(200);
+    /* sdb1 into group2 */
+    lv_obj_t *dd = nth_of(&lv_dropdown_class, 1);
+    CHECK(dd != NULL, "sdb1's group drop-down");
+    if (dd) {
+        lv_dropdown_set_selected(dd, 1);
+        lv_obj_send_event(dd, LV_EVENT_VALUE_CHANGED, NULL);
+    }
+    run(200);
+    /* The second camera into group2: its button in the second row */
+    char second[8];
+    snprintf(second, sizeof second, "%d", ncam > 1 ? chs[1] : 1);
+    lv_obj_t *two = find_nth(lv_screen_active(), second, 1);
+    if (two) {
+        center_of(two, &x, &y);
+        click_at(x, y);
+    }
+    run(200);
+    shot("storage_groups");
+    click_text(SAVE);
+    run(300);
+    config_get(&c);
+    char rest[96] = "";
+    for (int i = 0; i < ncam; ++i)
+        if (i != 1) snprintf(rest + strlen(rest), sizeof rest - strlen(rest), "%s%d", rest[0] ? "," : "", chs[i]);
+    CHECK(ncam >= 2 && c.n_rec_groups == 2 && !strcmp(c.rec_group[0].name, "main") &&
+          !strcmp(c.rec_group[0].cameras, rest) && !strcmp(c.rec_group[1].name, "group2") &&
+          !strcmp(c.rec_group[1].cameras, second) &&
+          !strcmp(c.rec_target[1].group, "group2"),
+          "groups saved: %d, %s [%s], %s [%s], sdb1 in %s", c.n_rec_groups, c.rec_group[0].name,
+          c.rec_group[0].cameras, c.rec_group[1].name, c.rec_group[1].cameras, c.rec_target[1].group);
+
+    /* The stick pulled out: offline, its alarm; Read only and Remove. */
+    g_fm_stick_gone = 1;
+    nav_to("Disk Manager");
+    run(2200);
+    CHECK(find("offline", 0) && find("record, group2", 0), "the stick offline");
+    shot("storage_disks_offline");
+    lv_obj_t *ro = rec_row_button("sdb1", 0);
+    if (ro) {
+        center_of(ro, &x, &y);
+        click_at(x, y);
+    }
+    run(300);
+    config_get(&c);
+    CHECK(c.n_rec_targets == 2 && !strcmp(c.rec_target[1].role, "read-only"), "Read only: %s", c.rec_target[1].role);
+    g_fm_stick_gone = 0;
+    run(2200);
+    lv_obj_t *rm = rec_row_button("sdb1", 1);
+    if (rm) {
+        center_of(rm, &x, &y);
+        click_at(x, y);
+    }
+    run(300);
+    config_get(&c);
+    CHECK(c.n_rec_targets == 1 && !strcmp(c.rec_target[0].id, "main"), "Remove: %d left", c.n_rec_targets);
+    config_edit("record_targets", edit_no_targets);
+    config_edit("record_groups", edit_no_groups);
+    config_edit("record", edit_rec_path_back);
+    nav_to("Disk Manager");
+    run(2200);
+}
+
 static void test_storage_pages(void)
 {
     run(VG_DURATION_TOAST);
@@ -3523,6 +3720,7 @@ static void test_storage_pages(void)
     }
     run(1000);
     CHECK(g_mg_formatted && find("/mnt/sdb1", 0), "formatted: mounted at /mnt/sdb1");
+    test_rec_targets();
     g_mg_formatted = 0;
 
     /* Disk Maintenance: SMART of sda, the verdict and the highlighted rows. */
@@ -3617,14 +3815,35 @@ static void test_storage_pages(void)
     memset(&g_mg_scan, 0, sizeof g_mg_scan);
 
     nav_to("Disk Quota");
-    lv_obj_t *gb = textarea(0);
-    CHECK(gb && find("Max size (GB)", 0), "Disk Quota: a row per camera");
+    /* The sub-streams' share first, then per camera: main GB and days,
+     * the sub-stream's switch, its GB and days. */
+    lv_obj_t *share = textarea(0), *gb = textarea(1), *sgb = textarea(3), *sub_sw = nth_of(&lv_switch_class, 0);
+    CHECK(gb && find("Max size (GB)", 0) && find("Recorded", 0) && find("Sub-streams' share (%)", 0) &&
+          sub_sw && !lv_obj_has_state(sub_sw, LV_STATE_CHECKED), "Disk Quota: a row per camera, its sub-stream too");
     if (gb) lv_textarea_set_text(gb, "50");
     click_text(SAVE);
     run(100);
     config_get(&c);
-    CHECK(c.n_quotas == 1 && c.quota[0].camera == 1 && c.quota[0].max_gb == 50 && !c.quota[0].max_days,
-          "saved: CAM1 50 GB (%d entries)", c.n_quotas);
+    CHECK(c.n_quotas == 1 && c.quota[0].camera == 1 && c.quota[0].max_gb == 50 && !c.quota[0].max_days &&
+          !c.quota[0].sub_max_gb, "saved: CAM1 50 GB (%d entries)", c.n_quotas);
+    share = textarea(0);
+    sgb = textarea(3);
+    sub_sw = nth_of(&lv_switch_class, 0);
+    char url0[sizeof c.cameras[0].url];
+    snprintf(url0, sizeof url0, "%s", c.cameras[0].url);
+    if (share) lv_textarea_set_text(share, "30");
+    if (sgb) lv_textarea_set_text(sgb, "5");
+    if (sub_sw) lv_obj_add_state(sub_sw, LV_STATE_CHECKED);
+    click_text(SAVE);
+    run(100);
+    config_get(&c);
+    CHECK(c.n_quotas == 1 && c.quota[0].max_gb == 50 && c.quota[0].sub_max_gb == 5 && c.record.sub_share == 30 &&
+          !strcmp(c.cameras[0].record_sub, "on") && !strcmp(c.cameras[1].record_sub, "off"),
+          "saved: CAM1's sub-stream recorded, 5 GB of it, the sub-streams' share 30 %% (%d, %s)", c.record.sub_share,
+          c.cameras[0].record_sub);
+    sub_sw = nth_of(&lv_switch_class, 0);
+    CHECK(sub_sw && lv_obj_has_state(sub_sw, LV_STATE_CHECKED) && !strcmp(c.cameras[0].url, url0),
+          "shown as saved, the camera's URL (and password) kept: %s", c.cameras[0].url);
 
     nav_to("Network Storage");
     CHECK(find("CONFIG_NFS_V3", 1) && find("Not mounted", 1), "Network Storage: NFS needs a kernel option");
@@ -3693,9 +3912,9 @@ static void shots_maint(void)
 
 static void shots_storage(void)
 {
-    static const char *const items[] = { "Basic", "Schedule", "Disk Manager", "Disk Maintenance", "Disk Quota",
-                                         "Network Storage" };
-    shots_settings("STORAGE", "storage", items, 6);
+    static const char *const items[] = { "Basic", "Schedule", "Disk Manager", "Disk Groups", "Disk Maintenance",
+                                         "Disk Quota", "Network Storage" };
+    shots_settings("STORAGE", "storage", items, 7);
     click_text("STORAGE");
     nav_to("Schedule");
     lv_obj_t *grid = sched_grid();
@@ -6353,6 +6572,7 @@ static int setup(int channels, const char *json, char *path, size_t cap)
     if (!g_live) fake_discovery(&g_model);
     fake_mgmt(&g_model);
     fake_ptz(&g_model);
+    fake_ai(&g_model);
     ui_app_create(&g_model);
     if (pipe(g_mouse) < 0 || pipe(g_kbd) < 0) return -1;
     fcntl(g_mouse[0], F_SETFL, O_NONBLOCK);
@@ -6555,6 +6775,32 @@ static void shots_ptz(void)
     click_text("Split");
 }
 
+/* AI: a camera's detection drawn on its picture, the events, the counts. */
+static void shots_ai(void)
+{
+    click_text("AI");
+    wait_text("Read from the camera", 3000);
+    for (int t = 0; t < 30; ++t) {
+        run(50);
+        struct timespec ts = { 0, 20 * 1000000L };
+        nanosleep(&ts, NULL);
+    }
+    shot("ai-detection");
+    click_btn("Lines");
+    shot("ai-detection-lines");
+    nav_to("Event search");
+    click_btn(TR(S_SEARCH));
+    for (int t = 0; t < 40; ++t) {
+        run(50);
+        struct timespec ts = { 0, 20 * 1000000L };
+        nanosleep(&ts, NULL);
+    }
+    shot("ai-search");
+    nav_to("Statistics");
+    shot("ai-stats");
+    button(BTN_RIGHT);
+}
+
 static int shots_4(void)
 {
     char path[512];
@@ -6718,6 +6964,8 @@ static int shots_4(void)
     shots_system();
     quiet();
     shots_account();
+    quiet();
+    shots_ai();
     quiet();
     click_text("OPERATION");
     shot("system");
@@ -7274,6 +7522,395 @@ static void test_logs_page(void)
     logs_done();
 }
 
+/* ---- AI: the detection core with a fake camera, the search and counts faked ---------------- */
+
+static det_set_t g_fd_set, g_fd_last;
+static int       g_fd_stubborn, g_fd_writes;
+static ui_ai_t   g_fai;
+static int       g_play_ch = -1;
+static long long g_play_t;
+
+static det_caps_t fd_caps(void)
+{
+    det_caps_t c;
+    memset(&c, 0, sizeof c);
+    c.supported = c.switchable = CH_EV_MOTION | CH_EV_HUMAN | CH_EV_VEHICLE | CH_EV_LINE | CH_EV_INTRUSION;
+    c.sensitive = CH_EV_MOTION | CH_EV_HUMAN;
+    for (int k = 0; k < DET_KINDS; ++k) c.sens_step[k] = 1;
+    c.sens_step[0] = 20;
+    c.sens_step[1] = 50;
+    c.cols = 22;
+    c.rows = 18;
+    c.max_lines = c.max_fields = 4;
+    c.max_shapes = 4;
+    c.line_dir = 1;
+    c.field_pts = 8;
+    return c;
+}
+
+static void fd_reset(void)
+{
+    memset(&g_fd_set, 0, sizeof g_fd_set);
+    for (int k = 0; k < DET_KINDS; ++k) g_fd_set.sens[k] = -1;
+    g_fd_set.enabled = CH_EV_MOTION | CH_EV_HUMAN | CH_EV_LINE;
+    g_fd_set.sens[0] = 60;
+    g_fd_set.sens[1] = 50;
+    for (int r = 6; r < 18; ++r) g_fd_set.grid[r] = 0x3FFFFF;
+    g_fd_set.n_lines = 1;
+    g_fd_set.lines[0] = (det_line_t){ { 1000, 6000 }, { 9000, 6600 }, DET_DIR_AB };
+    g_fd_stubborn = g_fd_writes = 0;
+}
+
+static int fd_read(const det_camera_t *cam, int ch, const volatile int *quit, det_caps_t *caps, det_set_t *set,
+                   char *err, size_t cap)
+{
+    (void)ch, (void)quit;
+    if (!strncmp(cam->url, "netip://", 8)) {
+        snprintf(err, cap, "the camera has no detection settings over NETIP (no Detect configuration)");
+        return 1;
+    }
+    *caps = fd_caps();
+    *set = g_fd_set;
+    return 0;
+}
+
+static int fd_write(const det_camera_t *cam, int ch, const volatile int *quit, const det_set_t *want, char *err,
+                    size_t cap)
+{
+    (void)cam, (void)ch, (void)quit, (void)err, (void)cap;
+    ++g_fd_writes;
+    g_fd_last = *want;
+    if (!g_fd_stubborn) g_fd_set = *want;
+    return 0;
+}
+
+static const det_ops_t k_fdet = { fd_read, fd_write };
+
+/* The camera's own JPEG is 4:4:0 (the NETIP fake's test card), which
+ * TJpgDec cannot take; the decoder's is 4:2:0, as jpeg_enc.c writes. */
+static int g_fake_jpeg_nvr;
+static int fake_jpeg(int ch, int nvr, unsigned char **jpeg, size_t *len)
+{
+    (void)ch;
+    g_fake_jpeg_nvr += nvr;
+    FILE *f = fopen(nvr ? VIGIL_TEST_DATA "/snapshot_640x360_420.jpg" : VIGIL_TEST_DATA "/snapshot_640x360.jpg", "rb");
+    if (!f) return -1;
+    *jpeg = malloc(65536);
+    *len = *jpeg ? fread(*jpeg, 1, 65536, f) : 0;
+    fclose(f);
+    return *len > 0 ? 0 : -1;
+}
+
+/* An event's picture: the same test card. */
+static int fake_ai_picture(const char *key, int w, int h, ui_pic_t *out)
+{
+    const ui_ai_t *real = ui_ai_model();
+    return real->picture(strncmp(key, "live:", 5) ? "live:9" : key, w, h, out);
+}
+
+/* Nine events of the fake day (2026-11-26, the clock 14:32:05 UTC). */
+static int fake_ai_search(unsigned cams, unsigned types, long long from, long long to, ui_ai_event_t *out, int max)
+{
+    static const struct { int ago, cam, type, dur, rec, log; const char *snap; } E[] = {
+        { 60, 1, 2, 4000, 1, 0, "ch01_20261126-143105-000_human.jpg" }, { 300, 1, 1, 12000, 1, 0, "" },
+        { 900, 2, 4, 3000, 1, 0, "ch02_20261126-141705-000_vehicle.jpg" }, { 1500, 1, 5, 0, 1, 0, "" },
+        { 2400, 2, 1, 8000, 0, 0, "" }, { 3300, 1, 6, 6000, 1, 0, "" }, { 4000, 2, 2, 2000, 1, 0, "" },
+        { 5000, 1, 7, 0, 0, 1, "" }, { 7000, 2, 4, 5000, 1, 0, "" },
+    };
+    int n = 0;
+    for (size_t i = 0; i < sizeof E / sizeof E[0]; ++i) {
+        long long t = (long long)g_now - E[i].ago;
+        if (t < from || t >= to || (cams && !(cams & (1u << (E[i].cam - 1)))) || (types && !(types & (1u << E[i].type))))
+            continue;
+        if (n < max) {
+            ui_ai_event_t *o = &out[n];
+            memset(o, 0, sizeof *o);
+            o->time = t;
+            o->dur_ms = (unsigned)E[i].dur;
+            o->cam = E[i].cam;
+            o->type = E[i].type;
+            o->recorded = E[i].rec;
+            o->from_log = E[i].log;
+            snprintf(o->snapshot, sizeof o->snapshot, "%s", E[i].snap);
+        }
+        ++n;
+    }
+    return n;
+}
+
+static int fake_ai_stats(unsigned cams, long long from, long long to, int bucket_s, ui_ai_stats_t *st)
+{
+    memset(st, 0, sizeof *st);
+    st->bucket_s = bucket_s;
+    int n = (int)((to - from + bucket_s - 1) / bucket_s);
+    if (n > UI_AI_BUCKETS) n = UI_AI_BUCKETS;
+    st->n_buckets = n;
+    for (int b = 0; b <= n; ++b) st->start[b] = from + (long long)b * bucket_s;
+    for (int b = 0; b < n; ++b) {
+        for (int cam = 1; cam <= 2; ++cam) {
+            if (cams && !(cams & (1u << (cam - 1)))) continue;
+            unsigned m = (unsigned)((b * 7 + cam * 3) % 11), p = (unsigned)((b * 5 + cam) % 6), v = (unsigned)(b % 4),
+                     l = (unsigned)(b % 3 == 0);
+            st->by_bucket[b][1] += m;
+            st->by_bucket[b][2] += p;
+            st->by_bucket[b][4] += v;
+            st->by_bucket[b][5] += l;
+            st->by_cam[cam][1] += m;
+            st->by_cam[cam][2] += p;
+            st->by_cam[cam][4] += v;
+            st->by_cam[cam][5] += l;
+        }
+    }
+    for (int cam = 1; cam <= 16; ++cam)
+        for (int t = 0; t < UI_BAK_EV_TYPES; ++t) {
+            st->total[t] += st->by_cam[cam][t];
+            st->events += st->by_cam[cam][t];
+        }
+    return 0;
+}
+
+static void fake_play(int ch, long long t)
+{
+    g_play_ch = ch;
+    g_play_t = t;
+}
+
+/* The real AI bridge, its detection over a fake camera; search and counts faked. */
+static void fake_ai(ui_model_t *m)
+{
+    fd_reset();
+    det_set_ops_for_tests(&k_fdet);
+    static vigil_config_t c;
+    config_get(&c);
+    det_camera_t cams[DET_CH_MAX];
+    memset(cams, 0, sizeof cams);
+    int n = c.n_cameras < DET_CH_MAX ? c.n_cameras : DET_CH_MAX;
+    for (int i = 0; i < n; ++i) {
+        snprintf(cams[i].url, sizeof cams[i].url, "%s", c.cameras[i].url);
+        snprintf(cams[i].events, sizeof cams[i].events, "%s", c.cameras[i].events);
+        cams[i].enabled = c.cameras[i].enabled;
+    }
+    det_apply(cams, n);
+    ui_ai_set_jpeg(fake_jpeg);
+    g_fai = *ui_ai_model();
+    g_fai.picture = fake_ai_picture;
+    g_fai.search = fake_ai_search;
+    g_fai.stats = fake_ai_stats;
+    m->ai = &g_fai;
+}
+
+/* Wait (the fake clock and the workers' real time) for `text` on screen. */
+static int wait_text(const char *text, int ms)
+{
+    for (int t = 0; t < ms; t += 50) {
+        if (find(text, 1)) return 1;
+        run(25);
+        struct timespec ts = { 0, 25 * 1000000L };
+        nanosleep(&ts, NULL);
+    }
+    return find(text, 1) != NULL;
+}
+
+/* A point of the picture (0..10000) on the screen. */
+static void pic_xy(int px, int py, int *x, int *y)
+{
+    lv_area_t a;
+    if (ui_ai_picture_area(&a) < 0) {
+        *x = *y = 0;
+        return;
+    }
+    *x = a.x1 + (int)((long)px * (lv_area_get_width(&a) - 1) / 10000);
+    *y = a.y1 + (int)((long)py * (lv_area_get_height(&a) - 1) / 10000);
+}
+
+static void pic_drag(int x0, int y0, int x1, int y1)
+{
+    int x, y;
+    pic_xy(x0, y0, &x, &y);
+    move_to(x, y);
+    ev(EV_KEY, BTN_LEFT, 1);
+    ev(EV_SYN, SYN_REPORT, 0);
+    run(40);
+    for (int k = 1; k <= 6; ++k) {
+        pic_xy(x0 + (x1 - x0) * k / 6, y0 + (y1 - y0) * k / 6, &x, &y);
+        move_to(x, y);
+    }
+    ev(EV_KEY, BTN_LEFT, 0);
+    ev(EV_SYN, SYN_REPORT, 0);
+    run(60);
+}
+
+static void pic_click(int px, int py)
+{
+    int x, y;
+    pic_xy(px, py, &x, &y);
+    click_at(x, y);
+}
+
+/* Save, yes, and wait for the camera's answer. */
+static int ai_save_wait(const char *expect)
+{
+    click_btn(TR(S_SAVE));
+    run(100);
+    if (!find("Write these detection settings to", 1)) return 0;
+    click_btn("Write to the camera");
+    return wait_text(expect, 3000);
+}
+
+static void test_ai_pages(void)
+{
+    /* The decoder: a 4:2:0 JPEG made small, every pixel set; 4:4:0 refused. */
+    FILE *jf = fopen(VIGIL_TEST_DATA "/snapshot_640x360_420.jpg", "rb");
+    static unsigned char jb[65536];
+    size_t jn = jf ? fread(jb, 1, sizeof jb, jf) : 0;
+    if (jf) fclose(jf);
+    uint32_t *jp = NULL;
+    int jw = 0, jh = 0, holes = 0;
+    CHECK(jpeg_dec_xrgb(jb, jn, 96, 54, &jp, &jw, &jh) == 0 && jw == 96 && jh == 54, "a thumbnail 96x54");
+    for (int i = 0; jp && i < jw * jh; ++i) holes += !(jp[i] >> 24);
+    CHECK(jp && !holes && (jp[3 * jw + 75] & 0xFF0000) > 0xC00000 && (jp[3 * jw + 75] & 0xFF) < 0x40,
+          "every pixel set, the right red bar red (%06x)", jp ? (unsigned)(jp[3 * jw + 75] & 0xFFFFFF) : 0);
+    free(jp);
+    jf = fopen(VIGIL_TEST_DATA "/snapshot_640x360.jpg", "rb");
+    jn = jf ? fread(jb, 1, sizeof jb, jf) : 0;
+    if (jf) fclose(jf);
+    CHECK(jpeg_dec_xrgb(jb, jn, 96, 54, &jp, &jw, &jh) < 0, "4:4:0: not taken");
+
+    while (ui_page_top()) button(BTN_RIGHT);
+    run(VG_DURATION_TOAST);
+    fd_reset();
+    move_to(W / 2, H - 1);
+    run(300);
+    click_text("Main menu");
+    click_text("AI");
+    CHECK(ui_page_top() && find("Detection", 0) && find("Event search", 0) && find("Statistics", 0),
+          "AI: Detection, Event search, Statistics");
+    CHECK(wait_text("Read from the camera over ONVIF", 3000), "Gate's detection read (ONVIF: an RTSP camera)");
+    CHECK(wait_text("Drag across the cells", 500) && find("Motion area", 0) && find("Lines", 0) && find("Fields", 0),
+          "the motion area, lines and fields can be drawn");
+    CHECK(find("Not supported by this camera", 0) && find("Faces", 0), "faces: not supported by this camera");
+    lv_area_t pa;
+    CHECK(ui_ai_picture_area(&pa) == 0 && lv_area_get_width(&pa) == 576 && lv_area_get_height(&pa) == 324,
+          "the camera's 640x360 picture fills the 576x324 box (%dx%d)", (int)lv_area_get_width(&pa),
+          (int)lv_area_get_height(&pa));
+    /* The picture is the camera's: the test card's right red bar, at the top. */
+    run(100);
+    lv_refr_now(NULL);
+    uint32_t px = g_fb[(pa.y1 + 18) * W + pa.x1 + 450];
+    CHECK(((px >> 16) & 0xFF) > 160 && ((px >> 8) & 0xFF) < 120, "the picture's red bar is red (%06x)",
+          (unsigned)(px & 0xFFFFFF));
+    CHECK(g_fake_jpeg_nvr > 0, "the camera's 4:4:0 JPEG could not be decoded: the decoder's picture instead");
+    shot("ai_detection");
+
+    /* The motion area: none, then a stroke across the top row's first cells. */
+    click_btn("None");
+    pic_drag(100, 200, 2600, 200);              /* columns 0..5 of row 0 */
+    CHECK(btn(TR(S_SAVE)) != NULL, "edits: Save is there");
+    /* A line: new, dragged across the middle; its direction turned. */
+    click_btn("Lines");
+    click_btn("New line");
+    pic_drag(1000, 5000, 9000, 5000);
+    click_btn("Both ways");                     /* the new line is picked: A to B */
+    CHECK(find("A to B", 1), "the new line's direction: A to B");
+    /* A field: four corners, the first again closes it. */
+    click_btn("Fields");
+    click_btn("New field");
+    pic_click(2000, 2000);
+    pic_click(5000, 2000);
+    pic_click(5000, 4500);
+    pic_click(2000, 4500);
+    pic_click(2000, 2000);
+    shot("ai_shapes");
+    int writes = g_fd_writes;
+    CHECK(ai_save_wait("Written to Gate and read back"), "Save, yes: written and read back");
+    CHECK(g_fd_writes == writes + 1, "one write");
+    CHECK(g_fd_last.grid[0] == 0x3F && g_fd_last.grid[6] == 0 && g_fd_last.sens[0] == 60,
+          "the cells: the stroke only (%#x)", (unsigned)g_fd_last.grid[0]);
+    CHECK(g_fd_last.n_lines == 2 && g_fd_last.lines[1].dir == DET_DIR_AB && abs(g_fd_last.lines[1].a.y - 5000) < 80 &&
+              abs(g_fd_last.lines[1].a.x - 1000) < 80 && abs(g_fd_last.lines[1].b.x - 9000) < 80,
+          "the line: (%d,%d)-(%d,%d)", g_fd_last.lines[1].a.x, g_fd_last.lines[1].a.y, g_fd_last.lines[1].b.x,
+          g_fd_last.lines[1].b.y);
+    CHECK(g_fd_last.n_fields == 1 && g_fd_last.fields[0].n == 4 && abs(g_fd_last.fields[0].p[2].x - 5000) < 80 &&
+              (g_fd_last.enabled & CH_EV_INTRUSION), "the field: four corners, intrusion on");
+    CHECK(!btn(TR(S_SAVE)) || !lv_obj_has_flag(btn(TR(S_SAVE)), LV_OBJ_FLAG_HIDDEN), "the page stays");
+
+    /* A sensitivity and a kind switched; Cancel takes them back. */
+    lv_obj_t *sw = switch_in_row("Vehicles");
+    set_switch(sw, 1);
+    click_btn(TR(S_CANCEL));
+    run(100);
+    CHECK(sw = switch_in_row("Vehicles"), "Vehicles' switch");
+    CHECK(sw && !lv_obj_has_state(sw, LV_STATE_CHECKED), "Cancel: vehicles off again");
+
+    /* A camera that says OK and keeps its own: said so. */
+    g_fd_stubborn = 1;
+    click_btn("Motion area");
+    click_btn("All");
+    CHECK(ai_save_wait("reads back otherwise"), "a camera that keeps its own: the toast says so");
+    CHECK(find("The camera reads back otherwise: motion grid", 1), "and the page too");
+    shot("ai_mismatch");
+    g_fd_stubborn = 0;
+
+    /* Another camera: Yard (NETIP, no Detect configuration). */
+    lv_obj_t *cam = dd_near("Camera");
+    CHECK(cam && lv_dropdown_get_option_count(cam) == 3, "Gate, Yard and CAM 3 (%u)", cam ? lv_dropdown_get_option_count(cam) : 0);
+    if (cam) {
+        lv_dropdown_set_selected(cam, 1);
+        lv_obj_send_event(cam, LV_EVENT_VALUE_CHANGED, NULL);
+    }
+    CHECK(wait_text("no detection settings vigil can set", 3000), "Yard: none, why");
+    CHECK(!find("Motion area", 0), "nothing to draw");
+
+    /* Event search: today's nine, seven a page, the pictures. */
+    nav_to("Event search");
+    CHECK(find("Choose cameras, kinds and a time", 1), "nothing searched yet");
+    click_btn(TR(S_SEARCH));
+    CHECK(find("9 events", 0) && find("1 / 2", 0), "nine events, two pages");
+    CHECK(find("Person", 1) && find("Vehicle", 1) && find("Line crossed", 1), "their kinds");
+    /* The pictures come from the bridge's worker, in real time. */
+    for (int t = 0; t < 60; ++t) {
+        run(50);
+        struct timespec ts = { 0, 20 * 1000000L };
+        nanosleep(&ts, NULL);
+    }
+    lv_obj_t *thumb = NULL;
+    for (lv_obj_t *o = find("Person", 1); o && !thumb; o = lv_obj_get_parent(o))
+        thumb = lv_obj_get_child_count(o) && lv_obj_check_type(o, &lv_button_class) ? first_of(o, &lv_image_class) : NULL;
+    CHECK(thumb && lv_image_get_src(thumb), "the person's event has its picture");
+    shot("ai_search");
+    click_btn("Play");
+    CHECK(find("Playback is not available yet", 1), "Play: no playback screen yet, said so");
+    button(BTN_RIGHT);
+    g_fai.play = fake_play;
+    click_btn("Play");
+    CHECK(g_play_ch == 0 && g_play_t == (long long)g_now - 60 - 5, "Play: CAM1 from 5 s before (%lld)",
+          g_play_t - (long long)g_now);
+    g_fai.play = NULL;
+    click_btn("Back up");
+    run(100);
+    CHECK(g_fb_last.n >= 1 && g_fb_last.rows[0].cam == 1 &&
+              g_fb_last.rows[0].from_us >= FB_US(g_now - 60 - 5) && g_fb_last.rows[0].to_us <= FB_US(g_now - 60 + 4 + 10),
+          "Back up: CAM1 around the event (%d)", g_fb_last.n);
+    /* Filters: Vehicles of Yard only. */
+    click_btn("Vehicles");
+    lv_obj_t *yard = btn("Yard");
+    if (yard) click_obj(yard);
+    click_btn(TR(S_SEARCH));
+    CHECK(find("2 events", 0), "Yard's vehicles: two");
+    click_btn("All");
+    click_btn("All");
+    /* Statistics. */
+    run(VG_DURATION_TOAST + 500);
+    nav_to("Statistics");
+    CHECK(find("People", 0) && find("Vehicles", 0) && find("Lines and fields", 0) && find("Gate", 0) && find("Yard", 0),
+          "counts: tiles, legend, a row per camera");
+    shot("ai_stats");
+    for (int i = 0; i < 6 && ui_page_top(); ++i) button(BTN_RIGHT);
+    if (ui_popup_is_open()) click_text("Discard");
+    for (int i = 0; i < 6 && ui_page_top(); ++i) button(BTN_RIGHT);
+    run(200);
+}
+
 int main(int argc, char **argv)
 {
     if (argc > 2 && !strcmp(argv[1], "--shots")) {
@@ -7339,6 +7976,7 @@ int main(int argc, char **argv)
     fake_discovery(&g_model);
     fake_mgmt(&g_model);
     fake_ptz(&g_model);
+    fake_ai(&g_model);
     ui_app_create(&g_model);
 
     if (pipe(g_mouse) < 0) return 1;
@@ -7386,6 +8024,7 @@ int main(int argc, char **argv)
     test_talk_chip();
     test_clock_digits();
     test_alarm_pages();
+    test_ai_pages();
     test_cursor_plane(disp);
 
     lv_mem_monitor_t mon;

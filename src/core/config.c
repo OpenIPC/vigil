@@ -48,9 +48,12 @@ void config_to_channels(const vigil_config_t *c, channels_config_t *cc)
         int m = ch_events_mode(c->cameras[i].events);
         cc->events[i] = m < 0 ? CH_EVENTS_AUTO : (ch_events_mode_t)m;
         cc->onvif_urls[i] = c->cameras[i].onvif_url;
+        cc->record_sub[i] = !strcmp(c->cameras[i].record_sub, "on");
         cc->audio_off[i] = !strcmp(c->cameras[i].audio, "off");
     }
-    cc->rec_dir = c->record.path[0] ? c->record.path : NULL;
+    /* The cameras record into the store: record.path, or record_targets
+     * without it (local inputs record into record.path only). */
+    cc->rec_dir = c->record.path[0] ? c->record.path : c->n_rec_targets ? "" : NULL;
     cc->stop_when_full = !strcmp(c->record.on_full, "stop");
     for (int i = 0; i < c->n_quotas; ++i) {
         int k = c->quota[i].camera - 1;
@@ -61,6 +64,64 @@ void config_to_channels(const vigil_config_t *c, channels_config_t *cc)
     cc->seg_secs = c->record.segment;
     cc->keep = c->record.keep;
     cc->allow_rootfs = c->record.allow_rootfs;
+}
+
+/* record_targets and record_groups as the store takes them. The groups:
+ * the record targets' in the order they first appear (so the first
+ * record target's group is group 0, where a camera of no group records),
+ * then the others named. */
+static int group_index(rec_store_cfg_t *rc, const char *name)
+{
+    const char *n = name[0] ? name : "main";
+    for (int i = 0; i < rc->n_groups; ++i)
+        if (!strcmp(rc->groups[i].name, n)) return i;
+    if (rc->n_groups >= REC_GROUPS) return 0;
+    snprintf(rc->groups[rc->n_groups].name, sizeof rc->groups[0].name, "%s", n);
+    rc->groups[rc->n_groups].cams = 0;
+    return rc->n_groups++;
+}
+
+static uint32_t cams_of(const char *s)
+{
+    if (!strcmp(s, "all")) return (uint32_t)((1ull << REC_CAMS) - 1);
+    uint32_t m = 0;
+    for (const char *p = s; *p;) {
+        char *end;
+        long n = strtol(p, &end, 10);
+        if (end == p) {
+            ++p;
+            continue;
+        }
+        if (n >= 1 && n <= REC_CAMS) m |= 1u << (n - 1);
+        p = end;
+    }
+    return m;
+}
+
+static void config_rec_targets(const vigil_config_t *c, rec_store_cfg_t *rc)
+{
+    if (!c->n_rec_targets) return;              /* record.path: the store's one target */
+    for (int pass = 0; pass < 2; ++pass)
+        for (int i = 0; i < c->n_rec_targets; ++i) {
+            const config_rec_target_t *t = &c->rec_target[i];
+            int record = strcmp(t->role, "redundant") && strcmp(t->role, "read-only");
+            if (pass == !record) group_index(rc, t->group);
+        }
+    for (int i = 0; i < c->n_rec_groups; ++i) {
+        int g = group_index(rc, c->rec_group[i].name);
+        rc->groups[g].cams |= cams_of(c->rec_group[i].cameras);
+    }
+    for (int i = 0; i < c->n_rec_targets && rc->n_targets < REC_TARGETS; ++i) {
+        const config_rec_target_t *t = &c->rec_target[i];
+        rec_target_cfg_t *o = &rc->targets[rc->n_targets++];
+        snprintf(o->id, sizeof o->id, "%s", t->id);
+        snprintf(o->disk, sizeof o->disk, "%s", t->disk);
+        snprintf(o->dir, sizeof o->dir, "%s", t->dir);
+        snprintf(o->path, sizeof o->path, "%s", t->disk[0] ? "" : t->path);
+        o->role = !strcmp(t->role, "redundant") ? REC_ROLE_REDUNDANT
+                : !strcmp(t->role, "read-only") ? REC_ROLE_READONLY : REC_ROLE_RECORD;
+        o->group = group_index(rc, t->group);
+    }
 }
 
 void config_to_store(const vigil_config_t *c, rec_store_cfg_t *rc)
@@ -79,9 +140,13 @@ void config_to_store(const vigil_config_t *c, rec_store_cfg_t *rc)
     for (int i = 0; i < c->n_quotas; ++i) {
         int k = c->quota[i].camera - 1;
         if (k < 0 || k >= REC_CAMS) continue;
-        rc->pool.quota_bytes[k] = (uint64_t)c->quota[i].max_gb * 1000000000ull;
-        rc->pool.quota_age[k] = (time_t)c->quota[i].max_days * 86400;
+        rc->pool.quota_bytes[k][0] = (uint64_t)c->quota[i].max_gb * 1000000000ull;
+        rc->pool.quota_age[k][0] = (time_t)c->quota[i].max_days * 86400;
+        rc->pool.quota_bytes[k][1] = (uint64_t)c->quota[i].sub_max_gb * 1000000000ull;
+        rc->pool.quota_age[k][1] = (time_t)c->quota[i].sub_max_days * 86400;
     }
+    rc->pool.sub_share = c->record.sub_share > 0 ? (unsigned)c->record.sub_share : 0;
+    config_rec_targets(c, rc);
 }
 
 int config_to_schedule(const vigil_config_t *c, rec_week_t weeks[CHANNEL_MAX])
@@ -909,6 +974,7 @@ config_rc_t config_put_json_at(const char *section, const char *body, size_t len
                 schema_keep_secrets(&config_schema.sections[i], &nc, &old);
     if (rc == 0) rc = schema_validate(&config_schema, &nc, errs);
     if (rc == 0) rc = config_check_ports(&nc, errs);
+    if (rc == 0) rc = config_check_targets(&nc, errs);
     if (rc == 0) rc = check_listens(&nc, &old, errs);
     if (rc < 0) {
         pthread_mutex_unlock(&g_write);
@@ -928,6 +994,7 @@ config_rc_t config_replace(const vigil_config_t *c, schema_errors_t *errs)
     int rc = schema_check_utf8(&config_schema, NULL, &nc, errs);
     if (rc == 0) rc = schema_validate(&config_schema, &nc, errs);
     if (rc == 0) rc = config_check_ports(&nc, errs);
+    if (rc == 0) rc = config_check_targets(&nc, errs);
     if (rc == 0) rc = check_listens(&nc, &old, errs);
     if (rc < 0) {
         pthread_mutex_unlock(&g_write);
