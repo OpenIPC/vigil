@@ -43,7 +43,7 @@ decoder and capture inputs can mix the two.
    |                        |                |
 src/core                 src/ui           src/api      HTTP/WebSocket API
  channel  source/*  au_norm  sps          (CivetWeb, crypt)
- seg_writer  events  net  md5
+ rec_store/pool  mp4  events  net
  config  schema                LVGL app: live view, menus, schema-driven
                                settings; sees only ui_model.h and hal_ui.h
    |                        |                |
@@ -91,7 +91,9 @@ Rules that keep the layers apart:
     +--> hal_dec_* (if the platform decodes and the source is not shown
     |               by the platform itself) --> tile on screen
     |
-    +--> seg_writer (if recording) --> <dir>/CAMn_<date>_<time>.h264|h265
+    +--> rec_store (if recording) --> writer thread --> <dir>/pool/c<n>.mp4
+    |                                                   <dir>/index/...
+    +--> seg_writer (local inputs only) --> <dir>/CAMn_<date>_<time>.h264
 ```
 
 Each channel runs on its own thread (`src/core/channel.c`). The thread:
@@ -159,7 +161,7 @@ stream), and all of them 24 MiB (`GOP_CACHE_BUDGET`): one that outgrows
 either is dropped until the next keyframe, and a switch to it waits for
 that keyframe. A camera has at most two connections; full screen, the
 display and the recording share the main one. A view change never touches
-the main session, so recording goes on in the same segment.
+the main session, so recording goes on unbroken in the same chunk.
 
 The same access units go to vigild's own servers, which pass the cameras
 on to other clients (`stream_tap.c`): a server opens a tap on a channel's
@@ -201,30 +203,40 @@ loses a strip at the top and at the bottom).
 
 ### Recording
 
-`seg_writer.c` writes the compressed elementary stream (no re-encoding,
-no container) into segments of `-S` seconds. What it writes is the
-normalizer's output, so it is not a byte-for-byte copy of the network
-data: cached parameter sets are added to keyframes that lack them,
-picture-less units are merged into the next picture, and anything before
-the first keyframe is dropped. The pictures themselves are untouched.
-Every segment starts at a keyframe, carrying all the parameter sets the
-camera has sent by then. So once a camera has supplied them, which is
-normally with its first keyframe or in the SDP, each file plays on its own
-(`ffplay CAM1_….h265`). `-K` limits how many segments each camera keeps.
+The design is [recording.md](recording.md): a pool of pre-allocated chunk
+files on the recording target, each a fragmented MP4 of one camera's
+stream, used as a ring, with an index of its own. `rec_store.c` runs it.
+The main session hands each access unit to `rec_store_put` after the
+schedule and the hold say it may: a copy, its NAL units given 4-byte
+lengths and its parameter sets put beside it, into a bounded queue (~10 s
+of what comes in, 4..24 MiB). The session thread never waits on the disk;
+a stream whose AU does not fit drops to its next keyframe, the gap marked.
+One writer thread empties the queue into the pool (`rec_pool.c`): it maps
+the camera's timestamps onto the wall clock, cuts a fragment at each
+keyframe, writes the samples as they come and the fragment's `moof` into
+room kept before them, closes a chunk when the next GOP would not fit or
+the format changes, and every `record.flush_s` syncs the chunks and then
+the journal. A background thread creates the chunk files still wanted
+and rebuilds a lost index. Readers (`rec_read.c`, the API's `record/`
+endpoints) take the chunk table and open chunks' fragment tables under
+the pool's lock and read the chunk files themselves.
 
-Independently, the writer tries to keep 10% of the filesystem (at least
-8 MiB) free. Below that it deletes the oldest finished recording in the
-directory, so a disk filled by recordings rolls over instead of stopping
-them. If nothing can be deleted (there are no finished recordings, or the
-space is used by other files), writing fails: the channel reports the
-failure and retries at the next keyframe.
+What is recorded is the normalizer's output, so it is not a byte-for-byte
+copy of the network data: picture-less units are merged into the next
+picture, and anything before the first keyframe is dropped. The pictures
+themselves are untouched; the parameter sets are in each chunk's init
+segment. Every closed chunk plays as it is in VLC or ffmpeg.
 
-Before a segment writer is set up, `rec_place.c` decides whether the
-directory may be recorded to at all: only on a disk, never on the root
-filesystem (a board's flash) unless `record.allow_rootfs` says it is a disk,
-never on RAM or flash filesystems ([api.md](api.md#where-recordings-may-go)).
-A channel whose directory is refused, or whose disk goes away, keeps its
-video and tries again every 10 s.
+`seg_writer.c` remains for a DVR board's own inputs (hi3520dv200's local
+encoder): elementary stream segments of `-S` seconds, `-K` kept per
+camera, the oldest deleted below a free-space reserve.
+
+Before anything is written, `rec_place.c` decides whether the directory
+may be recorded to at all: only on a disk, never on the root filesystem (a
+board's flash) unless `record.allow_rootfs` says it is a disk, never on RAM
+or flash filesystems ([api.md](api.md#where-recordings-may-go)). A target
+refused, or whose disk goes away, is looked at again every 10 s; the
+channels keep their video meanwhile.
 
 ### Status and events
 
@@ -236,6 +248,45 @@ The ring has many readers, each with its own cursor: the UI thread (tile
 flashes, toasts) and the API's WebSocket feed both see every event, and a reader that
 falls behind skips ahead and is told how many it missed. Without a display,
 `frontend_headless.c` prints the status to the log.
+
+### Camera events
+
+What the cameras report (motion, people, vehicles, faces, a line crossed,
+something inside a field, video loss, tamper, an alarm input, anything
+else: `CH_EV_*` in `channel.h`) goes through `cam_events.c`, whatever its
+origin: the main session's NETIP connection (`source_netip.c` asks for
+AlarmInfo with AlarmSet and reports each Start and Stop), the channel's
+ONVIF watcher (`onvif_events.c`: a pull-point subscription on a thread of
+its own) or the API (`POST /api/v1/channels/<n>/events`). Each channel's
+type is held while any origin has a start without its stop, or 5 s after
+a momentary report; an origin that loses its camera (a connection
+dropped, a subscription lost, the camera removed) clears what it held.
+`cameras[].events` picks the origin per camera and changes without
+touching the streams. The held state's edges go to the log, to the events
+ring as camera events (`event_t.cam_type`: the WebSocket's `event`
+messages carry `event`, `state`, `detail`; the live view leaves them to
+the tiles' icons and alarm frame), and to subscribers:
+
+```c
+#include "cam_events.h"
+
+static void on_event(void *user, const cam_event_t *ev)
+{
+    /* ev->channel (0-based), ev->type (one CH_EV_* bit), ev->active
+     * (1 began, 0 ended), ev->time, ev->source (CAM_EV_SRC_NETIP, ...),
+     * ev->detail ("VideoMotion", "RuleEngine/LineDetector/Crossed") */
+}
+
+int id = cam_events_subscribe(on_event, ctx);   /* -1: CAM_EV_SUBS taken */
+...
+cam_events_unsubscribe(id);                     /* after it, on_event is not running */
+```
+
+A subscriber is called on the reporting thread, one edge at a time and in
+order; it must be quick (queue the work) and must not report events
+itself. `cam_events_held(ch, now)` is the current state, for one that
+starts late. The recorder's event log and motion recording, and the Alarm
+page, are meant to be such subscribers.
 
 ## Management
 
@@ -250,7 +301,8 @@ slow changes run as jobs on worker threads (the API answers 202 and a job
 id, the UI polls), and a timer thread undoes a network change nobody
 confirmed, keeps NTP, DDNS and the network storage going and passes events
 to the alarm center and the mail. It holds recording off a disk before it
-is unmounted or formatted (`channels_rec_hold`).
+is unmounted or formatted (`channels_rec_hold`: the store closes its pool
+there and opens it again after).
 
 ## Configuration
 
@@ -300,6 +352,8 @@ page having put them in force already as the user moved them.
 | main | `hal_init`, the frontend loop (LVGL or headless), applying configurations, `hal_shutdown` |
 | one per channel | main stream: source → `au_norm` → recorder, and the decoder for large tiles (`channel.c`) |
 | one per channel in a small tile | sub-stream: source → `au_norm` → decoder (`channel.c`) |
+| recording writer | the queue of AUs into the pool's chunks, flushes, the index (`rec_store.c`, `rec_pool.c`) |
+| recording background | creates the chunk files, rebuilds a lost index (`rec_store.c`) |
 | platform threads | e.g. capture readers (hi3520dv200), as each platform needs |
 | CivetWeb master + up to 8 workers (started on demand) | HTTP requests and WebSocket sessions (`src/api`) |
 | API pusher | gathers status, events and configuration changes for the WebSocket clients |
@@ -308,6 +362,8 @@ page having put them in force already as the user moved them.
 | zero channel viewers (2) | one per viewer, at nice 10: composes, encodes and sends its pictures (`kvm_next`) |
 | NETIP server: listener | accepts NETIP connections, answers XM's LAN search (`src/api/netip_srv.c`) |
 | NETIP server: one per connection (24 at most) | its requests, and its stream's queue onto the socket; the camera's session thread only copies into that queue |
+| ONVIF events: one per camera that has them | its pull-point subscription: PullMessages, Renew, subscribing again (`onvif_events.c`) |
+| camera events ticker | ends momentary events when their 5 s are over (`cam_events.c`) |
 | log reader (`-s`) | turns stdout/stderr lines into syslog messages |
 
 ## Sources (camera protocols)
@@ -443,7 +499,14 @@ adding a platform is covered in [porting.md](porting.md).
   restart (the camera's sealed password too); none in the clear in a file,
   the log or the API (`tests/secrets_test.py`).
 - `netip_*`: `vigild` against `tests/netip_server.py`, a NETIP camera
-  emulator, with H.264 and H.265 clips and a wrong password.
+  emulator, with H.264 and H.265 clips and a wrong password; its alarms
+  pushed and refused, and asked for again after a dropped connection
+  (`netip_alarms`, `netip_noalarms`).
+- `events_e2e`: the cameras' events through the API's status and
+  WebSocket, from the NETIP emulator's alarms and from
+  `tests/fake_onvif_events.py`, an ONVIF event service (pull point,
+  reference parameters, renewal, a camera that forgets its subscriptions),
+  and switched off without a reconnect (`tests/events_test.py`).
 - `fault_*`: misbehaving servers. A NETIP login that is never answered
   while other messages keep coming, a message body that stops halfway
   (vigild must not spin the CPU), a camera sending only audio (the channel

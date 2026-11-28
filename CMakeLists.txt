@@ -81,6 +81,7 @@ endif()
 # ---- core: hardware-agnostic, builds and tests on any host ------------------
 add_library(vigil_core STATIC
   src/core/aspect.c
+  src/core/cam_events.c
   src/core/au_norm.c
   src/core/backup.c
   src/core/channel.c
@@ -96,14 +97,20 @@ add_library(vigil_core STATIC
   src/core/netip_proto.c
   src/core/overscan.c
   src/core/picture.c
+  src/core/onvif_events.c
   src/core/onvif_proto.c
   src/core/qos.c
   src/core/schema.c
   src/core/schema_yaml.c
   src/core/secret.c
   src/core/sha1.c
+  src/core/mp4.c
+  src/core/rec_fmt.c
   src/core/rec_place.c
+  src/core/rec_pool.c
+  src/core/rec_read.c
   src/core/rec_sched.c
+  src/core/rec_store.c
   src/core/seg_writer.c
   src/core/stream_tap.c
   src/core/sps.c

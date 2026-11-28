@@ -577,6 +577,7 @@ static int request_handler(struct mg_connection *conn, void *cbdata)
     int rc = api_mgmt_request(conn, uri, m);
     if (rc) return rc;
     if ((rc = api_backup_request(conn, uri, m))) return rc;
+    if ((rc = api_rec_request(conn, uri, m))) return rc;
     if (!strncmp(uri, "/api/v1/discovery", 17) || !strncmp(uri, "/api/v1/channels/", 17) ||
         !strncmp(uri, "/api/v1/devices/", 16))
         return api_disc_request(conn, uri, m);
@@ -850,6 +851,12 @@ static void *pusher(void *arg)
                 cJSON_AddNumberToObject(d, "camera", ev.ch);
                 cJSON_AddStringToObject(d, "text", ev.text);
                 if (ev.missed) cJSON_AddNumberToObject(d, "missed", ev.missed);
+                /* A camera's event: which, began or ended, its own name for it. */
+                if (ev.cam_type) {
+                    cJSON_AddStringToObject(d, "event", ch_event_name(__builtin_ctz(ev.cam_type)));
+                    cJSON_AddStringToObject(d, "state", ev.cam_active ? "start" : "stop");
+                    if (ev.cam_detail[0]) cJSON_AddStringToObject(d, "detail", ev.cam_detail);
+                }
             }
             broadcast(message("event", d), 0);
         }

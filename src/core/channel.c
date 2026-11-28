@@ -40,6 +40,7 @@
 
 #include "aspect.h"
 #include "au_norm.h"
+#include "cam_events.h"
 #include "channel.h"
 #include "events.h"
 #include "gop_cache.h"
@@ -47,8 +48,10 @@
 #include "hal_decoder.h"
 #include "hal_display.h"
 #include "log.h"
+#include "onvif_events.h"
 #include "rec_place.h"
 #include "rec_sched.h"
+#include "rec_store.h"
 #include "schema.h"
 #include "seg_writer.h"
 #include "source.h"
@@ -115,7 +118,15 @@ struct channel {
     uint64_t        quota_bytes;
     time_t          quota_age;
     int             self_displayed; /* the platform shows its source (local capture) */
+    /* Recorded into the pool (rec_store.h): every camera but a board's own
+     * inputs, which keep their segment files (seg_writer.h) for now. */
+    int             store;
     char            title[32];      /* the camera's name for the channel (under lock) */
+    /* Where its events come from (channels_config_t.events, onvif_urls):
+     * the main session's NETIP connection (its source's `events`). */
+    ch_events_mode_t ev_mode;
+    char            onvif_url[160];
+    onvif_ev_t     *onvif;          /* the ONVIF events' watcher; NULL none */
 
     sess_t          s[S_N];
     seg_writer_t    seg;            /* the main session's */
@@ -165,11 +176,10 @@ static channel_t       g_ch[CHANNEL_MAX];
 static pthread_mutex_t g_locks[CHANNEL_MAX], g_dec_locks[CHANNEL_MAX];
 static pthread_once_t  g_once = PTHREAD_ONCE_INIT;
 static pthread_mutex_t g_n_lock = PTHREAD_MUTEX_INITIALIZER;
-/* Per slot, under g_locks: switched off (with its name), and when each
- * event type was last reported. Kept whether a channel runs or not. */
+/* Per slot, under g_locks: switched off (with its name). Kept whether a
+ * channel runs or not, as its events are (cam_events.c). */
 static char            g_disabled[CHANNEL_MAX];
 static char            g_off_name[CHANNEL_MAX][32];
-static time_t          g_ev_last[CHANNEL_MAX][CH_EV_TYPES];
 static int             g_n;         /* tiles in use */
 static int             g_can_decode;
 static int             g_running;   /* past the first apply: changes are news */
@@ -195,31 +205,6 @@ const char *ch_state_name(ch_state_t s)
     static const char *const names[] = { "empty", "disabled", "connecting", "live", "no_video",
                                          "offline", "auth", "codec", "error" };
     return (unsigned)s < sizeof names / sizeof names[0] ? names[s] : "error";
-}
-
-const char *ch_event_name(int bit)
-{
-    static const char *const names[CH_EV_TYPES] = { "motion", "human", "face", "vehicle" };
-    return bit >= 0 && bit < CH_EV_TYPES ? names[bit] : NULL;
-}
-
-unsigned channel_events_held(const time_t last[CH_EV_TYPES], time_t now)
-{
-    unsigned bits = 0;
-    for (int b = 0; b < CH_EV_TYPES; ++b)
-        if (last[b] && now >= last[b] && now - last[b] < CHANNEL_EVENT_HOLD) bits |= 1u << b;
-    return bits;
-}
-
-void channels_report_events(int idx, unsigned bits)
-{
-    if (idx < 0 || idx >= CHANNEL_MAX) return;
-    pthread_once(&g_once, locks_init);
-    time_t now = time(NULL);
-    pthread_mutex_lock(&g_locks[idx]);
-    for (int b = 0; b < CH_EV_TYPES; ++b)
-        if (bits & (1u << b)) g_ev_last[idx][b] = now;
-    pthread_mutex_unlock(&g_locks[idx]);
 }
 
 /* What a failed source means for the tile. */
@@ -287,7 +272,7 @@ void channels_status(int idx, channel_status_t *st)
         snprintf(st->sub_state, sizeof st->sub_state, "%s", sub_up ? sub->state : "");
         snprintf(st->title, sizeof st->title, "%s", c->title);
         if (!st->name[0]) snprintf(st->name, sizeof st->name, "%s", c->title);
-        st->events = channel_events_held(g_ev_last[idx], time(NULL));
+        st->events = cam_events_held(idx, time(NULL));
         st->decoding = holder != VIEW_NONE;
         st->no_decoder = !st->decoding && view != VIEW_NONE && atomic_load(&c->dec_told);
         st->codec = v->codec ? v->codec : c->s[S_MAIN].codec;
@@ -307,8 +292,25 @@ void channels_status(int idx, channel_status_t *st)
         snprintf(st->view, sizeof st->view, "%s", view_name(holder != VIEW_NONE ? holder : view));
         st->recording = c->rec_on && c->seg.f != NULL;
         st->rec_bytes = c->seg.bytes;
-        /* Set up: say how it goes. Not set up: the reason, kept by rec_setup. */
-        if (c->rec_on)
+        if (c->store && c->rec_on) {
+            rec_stream_status_t rs;
+            rec_store_stream(c->idx, 0, &rs);
+            st->recording = rs.writing;     /* a chunk open and data going into it */
+            st->rec_bytes = rs.bytes;
+            if (c->rec_why[0]) {
+                snprintf(st->rec_state, sizeof st->rec_state, "%s", c->rec_why);
+            } else if (!rs.on) {
+                rec_store_status_t ss;
+                rec_store_status(&ss);
+                snprintf(st->rec_state, sizeof st->rec_state, "%s",
+                         ss.state == RP_WAITING && ss.place[0] ? ss.place
+                         : ss.state == RP_READONLY ? "read-only"
+                         : ss.state == RP_READY ? "paused" : "error");
+            } else {
+                snprintf(st->rec_state, sizeof st->rec_state, "%s",
+                         rs.full ? "disk full" : rs.failed ? "failed" : rs.open ? "recording" : "ready");
+            }
+        } else if (c->rec_on)
             snprintf(st->rec_state, sizeof st->rec_state, "%s",
                      c->rec_why[0] ? c->rec_why
                      : c->rec_fail_told ? "failed" : st->recording ? "recording" : "ready");
@@ -669,10 +671,7 @@ static const char *rec_blocked(channel_t *c, time_t now)
     char mode = rec_sched_mode(c->idx, now);
     if (mode == REC_SCHED_OFF) return "schedule off";
     if (mode == REC_SCHED_MOTION) {
-        pthread_mutex_lock(c->lock);
-        unsigned ev = channel_events_held(g_ev_last[c->idx], now);
-        pthread_mutex_unlock(c->lock);
-        if (!(ev & CH_EV_MOTION)) return "waiting for motion";
+        if (!(cam_events_held(c->idx, now) & CH_EV_DETECTIONS)) return "waiting for motion";
     }
     return "";
 }
@@ -683,7 +682,8 @@ int channels_rec_hold(const char *dir, int timeout_ms)
     pthread_mutex_lock(&g_hold_lock);
     snprintf(g_hold, sizeof g_hold, "%s", dir);
     pthread_mutex_unlock(&g_hold_lock);
-    int open = 0;
+    int open = rec_store_hold(dir, timeout_ms);
+    if (open) return open;
     for (int waited = 0;; waited += 100) {
         open = 0;
         for (int i = 0; i < CHANNEL_MAX; ++i) {
@@ -703,6 +703,49 @@ void channels_rec_release(void)
     pthread_mutex_lock(&g_hold_lock);
     g_hold[0] = 0;
     pthread_mutex_unlock(&g_hold_lock);
+    rec_store_release();
+}
+
+/* The main stream into the pool: the writer thread does the rest. The
+ * schedule and the hold are looked at once a second; a stream that stops
+ * being recorded tells the writer, so what follows is a new span. */
+static void rec_feed(channel_t *c, const vg_au_t *au)
+{
+    if (!c->rec_on) return;
+    const char *why = rec_blocked(c, time(NULL));
+    if (why) {
+        pthread_mutex_lock(c->lock);
+        int was = c->rec_why[0] != 0;
+        if (*why) snprintf(c->rec_why, sizeof c->rec_why, "%s", why);
+        else c->rec_why[0] = 0;
+        pthread_mutex_unlock(c->lock);
+        if (*why && !was) {
+            vg_log("CAM%d: not recording: %s", c->idx + 1, why);
+            rec_store_break(c->idx, 0);
+        }
+        rec_stream_status_t rs;
+        rec_store_stream(c->idx, 0, &rs);
+        if (rs.full != c->full_told) {
+            c->full_told = rs.full;
+            if (rs.full) {
+                vg_log("CAM%d: the disk is full; recording stops until there is room (record.on_full: stop)",
+                       c->idx + 1);
+                events_push(c->idx + 1, "REC disk full");
+            } else {
+                vg_log("CAM%d: room on the disk again; recording", c->idx + 1);
+                events_push(c->idx + 1, "REC on");
+            }
+        }
+        if (rs.failed != c->rec_fail_told) {
+            c->rec_fail_told = rs.failed;
+            if (rs.failed) {
+                vg_log("CAM%d: recording failed", c->idx + 1);
+                events_push(c->idx + 1, "REC failed");
+            }
+        }
+    }
+    if (c->rec_why[0]) return;
+    rec_store_put(c->idx, 0, au);
 }
 
 /* ---- per-session thread --------------------------------------------------- */
@@ -724,6 +767,10 @@ static void on_au(void *user, const vg_au_t *au)
     }
     ++s->frames;
     if (s->id != S_MAIN) return;            /* recording is the main stream's */
+    if (c->store) {
+        rec_feed(c, au);
+        return;
+    }
 
     if (!c->rec_on && c->rec_dir[0] && au->key) rec_retry(c, au->codec);
     if (c->rec_on) {
@@ -915,6 +962,7 @@ static void *sess_thread(void *arg)
             }
         }
         s->src->ops->close(s->src);
+        if (main && c->store) rec_store_break(c->idx, 0);
         pthread_mutex_lock(c->lock);
         if (main) rec_close(c);
         s->fps = 0;
@@ -1053,12 +1101,18 @@ static int slot_matches(const channel_t *c, const channels_config_t *cfg, int i)
 static void slot_stop(channel_t *c)
 {
     for (int i = 0; i < S_N; ++i) c->s[i].stop = 1;
+    onvif_ev_signal(c->onvif);
 }
 
 /* Tear down a channel whose sessions have been told to stop. */
 static void slot_teardown(channel_t *c)
 {
     for (int i = 0; i < S_N; ++i) sess_reap(c, i);
+    onvif_ev_join(c->onvif);
+    c->onvif = NULL;
+    /* The camera is gone: nothing it said goes on. */
+    cam_events_clear(c->idx, CAM_EV_SRC_NETIP);
+    cam_events_clear(c->idx, CAM_EV_SRC_ONVIF);
     pthread_mutex_lock(c->lock);
     c->active = 0;
     pthread_mutex_unlock(c->lock);
@@ -1069,6 +1123,37 @@ static void slot_teardown(channel_t *c)
     pthread_mutex_lock(c->lock);
     rec_close(c);
     pthread_mutex_unlock(c->lock);
+    if (c->store) rec_store_break(c->idx, 0);
+}
+
+/* ---- events ------------------------------------------------------------------ */
+
+static int is_netip(const char *url) { return !strncmp(url, "netip://", 8); }
+
+/* Where channel c's camera events come from, from the thread that calls
+ * channels_apply: its NETIP connection's alarms (auto or netip, a NETIP
+ * camera), or ONVIF events (onvif; auto, a camera that is not NETIP's),
+ * or none. A change applies at once, the streams untouched. */
+static void events_apply(channel_t *c, ch_events_mode_t mode, const char *onvif_url)
+{
+    if (!onvif_url) onvif_url = "";
+    int changed = c->ev_mode != mode || strcmp(c->onvif_url, onvif_url) != 0;
+    c->ev_mode = mode;
+    snprintf(c->onvif_url, sizeof c->onvif_url, "%s", onvif_url);
+    int netip = is_netip(c->url) && (mode == CH_EVENTS_AUTO || mode == CH_EVENTS_NETIP);
+    int onvif = !c->self_displayed && strstr(c->url, "://") &&
+                (mode == CH_EVENTS_ONVIF || (mode == CH_EVENTS_AUTO && !is_netip(c->url)));
+    if (c->s[S_MAIN].src) c->s[S_MAIN].src->events = netip;
+    if (c->onvif && (changed || !onvif)) {
+        onvif_ev_join(c->onvif);
+        c->onvif = NULL;
+    }
+    if (onvif && !c->onvif) {
+        c->onvif = onvif_ev_start(c->idx, c->url, onvif_url, mode == CH_EVENTS_AUTO);
+        if (!c->onvif) vg_log("CAM%d: cannot watch its ONVIF events", c->idx + 1);
+    }
+    if (changed && mode == CH_EVENTS_NETIP && !is_netip(c->url))
+        vg_log("CAM%d: events netip: not a netip:// camera, no events", c->idx + 1);
 }
 
 static int slot_start(int i, const channels_config_t *cfg)
@@ -1108,7 +1193,11 @@ static int slot_start(int i, const channels_config_t *cfg)
     c->quota_age = cfg->quota_age[i];
     c->st.configured = 1;
     snprintf(c->st.name, sizeof c->st.name, "%s", name);
-    if (cfg->rec_dir) {
+    c->store = !c->self_displayed;
+    if (cfg->rec_dir && c->store) {
+        /* The store looks after the place itself (rec_store.h). */
+        c->rec_on = 1;
+    } else if (cfg->rec_dir) {
         rec_setup(c, VG_CODEC_NONE);
         if (!c->rec_on) c->rec_retry_at = time(NULL);
     }
@@ -1120,6 +1209,7 @@ static int slot_start(int i, const channels_config_t *cfg)
         slot_teardown(c);
         return -1;
     }
+    events_apply(c, cfg->events[i], cfg->onvif_urls[i]);
     /* Both streams for as long as the channel runs: the sub-stream's
      * picture is there the moment a tile wants it. */
     if (c->sub_url[0] && sess_start(c, S_SUB, c->sub_url) < 0)
@@ -1160,6 +1250,7 @@ int channels_apply(const channels_config_t *cfg)
                 pthread_mutex_lock(c->lock);
                 snprintf(c->st.name, sizeof c->st.name, "%s", name);
                 pthread_mutex_unlock(c->lock);
+                events_apply(c, cfg->events[i], cfg->onvif_urls[i]);
                 /* A new sub-stream: only that session starts again. */
                 char sub[sizeof c->sub_url];
                 if (!c->self_displayed) sub_url_of(cfg, i, sub, sizeof sub);

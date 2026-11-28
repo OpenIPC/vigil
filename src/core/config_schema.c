@@ -234,6 +234,23 @@ static int check_url_path(const char *v, char *msg, size_t cap)
     return check_word(v, msg, cap);
 }
 
+/* ONVIF events need a device service the client can reach without TLS;
+ * the camera's user and password come from its URL, not this one. */
+static int check_onvif_url(const char *v, char *msg, size_t cap)
+{
+    if (!*v) return 0;
+    if (strncmp(v, "http://", 7)) {
+        snprintf(msg, cap, "must start with http://");
+        return -1;
+    }
+    if (strchr(v + 7, '@')) {
+        snprintf(msg, cap, "no user or password here: the camera URL's are used");
+        return -1;
+    }
+    return check_word(v, msg, cap);
+}
+
+static const char *const events_modes[] = { "auto", "netip", "onvif", "off", NULL };
 static const char *const on_full_values[] = { "overwrite", "stop", NULL };
 static const char *const nas_types[] = { "none", "cifs", "nfs", NULL };
 static const char *const ddns_providers[] = { "dyndns", "noip", "custom", NULL };
@@ -297,19 +314,31 @@ static const schema_field_t camera_fields[] = {
       .live = 1, .check = check_sub_url, .label = "Sub-stream URL",
       .help = "Used in multi-window views; the main URL is used full screen and for recording. "
               "Empty: derived for NETIP, otherwise the main stream everywhere." },
+    { .key = "events", ENUM(config_camera_t, events, events_modes), .def_str = "auto", .live = 1,
+      .label = "Camera events",
+      .help = "Where its alarms (motion, people, vehicles, line crossing, video loss, tamper, "
+              "alarm input) come from. auto: NETIP alarms for a netip:// camera, else ONVIF events "
+              "when it has them; netip; onvif (a NETIP camera's too); off." },
+    { .key = "onvif_url", STR(config_camera_t, onvif_url), .def_str = "", .live = 1, .check = check_onvif_url,
+      .label = "ONVIF address",
+      .help = "Its ONVIF device service for the events, http://host[:port]/onvif/device_service; "
+              "the URL's user and password log in. Empty: found from its address." },
 };
 
 static const schema_field_t record_fields[] = {
     { .key = "path", STR(config_record_t, path), .def_str = "", .live = 1, .check = check_rec_path,
       .label = "Recording directory",
-      .help = "Where the streams are recorded, as received. Empty: no recording." },
+      .help = "Where the streams are recorded, as received: the pool of chunks and its index "
+              "(docs/recording.md). Empty: no recording." },
     { .key = "segment", INT(config_record_t, segment), .def_int = 60, .min = 10, .max = 3600,
       .live = 1, .label = "Segment length (s)",
-      .help = "A new file starts at the first keyframe after this many seconds." },
+      .help = "Local inputs (a DVR board's own encoder) only, recorded as files of their own: a new "
+              "file starts at the first keyframe after this many seconds. Cameras go into the pool." },
     /* The writer remembers the files it made in a ring of SEG_KEEP_MAX. */
     { .key = "keep", INT(config_record_t, keep), .def_int = 3, .min = 0, .max = SEG_KEEP_MAX,
       .live = 1, .label = "Segments kept per camera",
-      .help = "0: all (the oldest recordings are deleted anyway when the disk runs low)." },
+      .help = "Local inputs only. 0: all (the oldest recordings are deleted anyway when the disk runs "
+              "low)." },
     { .key = "allow_rootfs", BOOL(config_record_t, allow_rootfs), .def_int = 0, .live = 1,
       .label = "Record onto the root filesystem",
       .help = "Off: recording waits until a disk is mounted where the path leads, and never "
@@ -320,6 +349,26 @@ static const schema_field_t record_fields[] = {
       .live = 1, .label = "When the disk is full",
       .help = "overwrite: the oldest recordings, whichever camera made them, make room; stop: "
               "recording stops (event \"REC disk full\") until there is room again." },
+    /* docs/recording.md: the pool, its chunks and its index. */
+    { .key = "chunk_mb", INT(config_record_t, chunk_mb), .def_int = 256, .min = 4, .max = 1024, .live = 1,
+      .label = "Chunk size (MiB)",
+      .help = "The pool's files, all this size, each one camera's stream for a while (256 MiB: about "
+              "8 minutes at 4 Mbit/s). Set when the pool is made; a pool keeps its own." },
+    { .key = "pool_mb", INT(config_record_t, pool_mb), .def_int = 0, .min = 0, .max = 100000000, .live = 1,
+      .label = "Pool size (MiB)",
+      .help = "The most the pool takes on the disk. 0: all of it but a reserve (2%, at least 1 GiB, "
+              "less on small media). A pool grows to a larger value, never shrinks." },
+    { .key = "fragment_s", INT(config_record_t, fragment_s), .def_int = 4, .min = 1, .max = 10, .live = 1,
+      .label = "Longest fragment (s)",
+      .help = "A fragment starts at every keyframe and at least this often." },
+    { .key = "flush_s", INT(config_record_t, flush_s), .def_int = 0, .min = 0, .max = 60, .live = 1,
+      .label = "Flush interval (s)",
+      .help = "How often what was written is forced to the disk: at most this much is lost in a "
+              "power cut. 0: 2 s on hard disks and shares, 5 s on flash (fewer small writes)." },
+    { .key = "index_save_s", INT(config_record_t, index_save_s), .def_int = 300, .min = 30, .max = 3600,
+      .live = 1, .label = "Index save interval (s)",
+      .help = "How often the chunk table is saved whole (and at every chunk closed); the journal "
+              "covers what came between." },
 };
 
 
@@ -518,8 +567,8 @@ static const schema_field_t display_fields[] = {
     { .key = "rec_icon", BOOL(config_display_t, rec_icon), .def_int = 1, .live = 1, .label = "REC icon",
       .help = "REC in the status icons' corner of each tile while its channel records." },
     { .key = "alarm_icons", BOOL(config_display_t, alarm_icons), .def_int = 1, .live = 1, .label = "Alarm icons",
-      .help = "The events the camera reports (motion, human, face, vehicle) as icons in the status "
-              "icons' corner, while they last." },
+      .help = "The events the camera reports (motion, people, vehicles, line crossing, video loss, "
+              "tamper, alarm input, ...) as icons in the status icons' corner, while they last." },
     { .key = "tile_dividers", BOOL(config_display_t, tile_dividers), .def_int = 1, .live = 1,
       .label = "Lines between tiles",
       .help = "A thin line around each tile of the live view. Off: the pictures touch." },

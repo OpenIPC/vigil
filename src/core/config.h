@@ -51,14 +51,21 @@ typedef struct {
     char sub_url[512];              /* "": derived, or none (channels_config_t) */
     char name[32];
     int  enabled;
+    char events[8];                 /* "auto" | "netip" | "onvif" | "off" (ch_events_mode) */
+    char onvif_url[160];            /* "": found from the camera's address */
 } config_camera_t;
 
 typedef struct {
-    char path[192];                 /* seg_writer_t.dir; "" = not recording */
-    int  segment;                   /* seconds */
-    int  keep;                      /* segments per camera, 0 = all */
+    char path[192];                 /* the pool's directory (rec_store.h); "" = not recording */
+    int  segment;                   /* seconds; local inputs' segments only (seg_writer.h) */
+    int  keep;                      /* segments per camera, 0 = all; local inputs only */
     int  allow_rootfs;              /* the root filesystem counts as a disk (rec_place.h) */
-    char on_full[12];               /* "overwrite" | "stop" (seg_writer.h) */
+    char on_full[12];               /* "overwrite" | "stop" */
+    int  chunk_mb;                  /* chunk size of a new pool */
+    int  pool_mb;                   /* the most the pool takes; 0: the target less its reserve */
+    int  fragment_s;                /* longest fragment */
+    int  flush_s;                   /* 0: by the medium */
+    int  index_save_s;              /* chunk table save interval */
 } config_record_t;
 
 /* A camera's week: one letter per half hour, 48 a day (rec_sched.h). */
@@ -153,7 +160,7 @@ typedef struct {
     int  hdmi_mute;
     /* What the tiles show besides the video (booleans). */
     int  rec_icon;                  /* REC while the channel records */
-    int  alarm_icons;               /* the camera's events (motion, human, face, vehicle) */
+    int  alarm_icons;               /* the camera's events (CH_EV_*: motion, human, ...) */
     int  tile_dividers;             /* a line between the tiles */
     int  alert_frame;               /* a frame around a tile while its camera reports an event */
 } config_display_t;
@@ -252,6 +259,11 @@ void config_defaults(vigil_config_t *c);
 void config_trim(vigil_config_t *c);
 
 void config_to_channels(const vigil_config_t *c, channels_config_t *cc);
+
+/* The recording store's settings (rec_store.h); owner and host are the
+ * caller's to fill. */
+struct rec_store_cfg;
+void config_to_store(const vigil_config_t *c, struct rec_store_cfg *rc);
 
 /* The cameras' weeks (record schedule) for rec_sched_set; returns the
  * number of entries (CHANNEL_MAX). A camera listed twice: the last wins. */
