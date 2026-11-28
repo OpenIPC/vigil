@@ -410,7 +410,7 @@ def browser(port, tmp, cfg_path, file_config, shots):
                    " for (let i = 0; i < d.length; i += 4) if (d[i] + d[i+1] + d[i+2] > 60) ++n; return n / 576; })()")
         check(lit and lit > 0.3, "browser: ... its picture not black (%s)" % lit)
         if shots:
-            c.shot(os.path.join(shots, "webui-playback-1280x800.png"))
+            c.shot(os.path.join(shots, "webui-playback-playing-1280x800.png"))
 
         # a setting through its form
         c.js("location.hash = '#/settings/recording/record'")
