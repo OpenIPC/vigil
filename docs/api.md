@@ -206,6 +206,15 @@ waits for it the same way. (A local input recorded as segment files looks
 before every new segment, and after a failed write.) The
 configuration is not changed: `record.path` stays what was set.
 
+**Several targets** (`record_targets`, `record_groups`;
+[recording.md](recording.md#several-targets)): each target's directory is
+judged the same way, every 5 s while it is mounted. A target names a
+directory (`path`) or a disk (`disk`: `uuid:<its filesystem's UUID>`,
+`label:<label>`, `dev:<device>`) with `dir` under wherever that disk is
+mounted; ids are unique, each target has a disk or a path. A `read-only`
+target may be on a filesystem mounted read-only. Without `record_targets`,
+`record.path` is the one target, `main`.
+
 ## What applies when
 
 Every setting applies while `vigild` runs (`"live"` in the schema). The main thread notices the new configuration within a fraction
@@ -1661,14 +1670,21 @@ say which device went where.
 
 ## Recordings
 
-The pool of [recording.md](recording.md), read back. Times are Unix seconds
+The pools of [recording.md](recording.md), read back. Times are Unix seconds
 (decimals allowed: `1795700819.25`), cameras 1-based, `stream` `main` (the
 default) or `sub`. Reading needs `playback`. With no pool mounted (no
-`record.path`, the disk not there yet) the answer is `503` with the reason.
+`record.path` or `record_targets`, the disk not there yet) the answer is
+`503` with the reason. With several targets
+([recording.md](recording.md#several-targets)) the answers are the same in
+shape: a camera's recordings on several targets come merged, in time
+order. Video on a target that is offline is in `days` and `spans`, but
+`init`, `fragments` and `export.mp4` cannot read it: `503` "disk offline"
+when that is all there is, else the rest (an export says
+`X-Vigil-Offline: 1`).
 
 | Method and path | |
 |---|---|
-| `GET /api/v1/record/status` | The pool: `state` (`ready`, `waiting` with `place`, `read-only`, `error`, `off`), `why`, `path`, `pool` (`id`, `chunk_mb`, `chunks`, `wanted`, `free`, `open`, `closed`, `bad`, `size_bytes`, `used_bytes`), `rebuild` (`running`, `done`, `total`), `media` (`disk`, `flash`, `share`), `flush_s`, `write_kbps`, `queue` (`bytes`, `max`), `dropped` (AUs dropped for a disk that did not keep up), `oldest`, `newest`, `days_kept` (the pool at the write rate now), `cameras[]` (`camera`, `oldest`, `newest`, `chunks`, `bytes`). |
+| `GET /api/v1/record/status` | Every target together: `state` (the best of the targets': `ready`, `read-only`, `offline`, `waiting` with `place`, `error`, `off`), `why`, `path`, `pool` (`id`, `chunk_mb` of that target; `chunks`, `wanted`, `free`, `open`, `closed`, `bad`, `size_bytes`, `used_bytes` summed), `rebuild` (`running`, `done`, `total`), `media` (`disk`, `flash`, `share`), `flush_s`, `write_kbps`, `queue` (`bytes`, `max`), `dropped` (AUs dropped for a disk that did not keep up), `oldest`, `newest`, `days_kept` (the pools at the write rate now), `cameras[]` (`camera`, `oldest`, `newest`, `chunks`, `bytes`). Then each target, `targets[]`: `id`, `role` (`record`, `redundant`, `read-only`), `group`, `disk` (when named by one), `path` (where its pool is, or was), `state`, `place` (why it is not recording: `waiting for disk`, `I/O errors`, `moved`, ...), `why`, `alarm` (`no_disk`, `disk_error`) while it raises one, `since`, `pool_id`, `chunk_mb`, `chunks`, `wanted`, `free`, `open`, `closed`, `bad`, `size_bytes`, `used_bytes`, `media`, `rebuild_done` (while rebuilding), `write_kbps`, `queue_bytes`, `dropped`, `io_errors`, `oldest`, `newest`, `writing` (the cameras writing there now); and each group, `groups[]`: `name`, `redundant`, `cameras`, `targets` (ids), `ready` (targets writing), `size_bytes`, `used_bytes`, `oldest`, `newest`. |
 | `GET /api/v1/record/days?camera=&stream=&month=YYYY-MM` | `{"days": [1, 5, 28]}`: the days of the month (local time) with video. |
 | `GET /api/v1/record/spans?camera=&stream=&from=&to=` | `{"spans": [{"from", "to", "events": [{"time", "type", "duration"}]}]}`: the recorded spans in the range, in time order, each with the events in it. |
 | `GET /api/v1/record/events?camera=&type=&from=&to=&limit=&order=asc\|desc` | `{"events": [{"time", "duration", "camera", "type", "recorded"}]}`: events starting in the range (camera and type optional; types as in [Camera events](#camera-events)); `recorded`: the camera's stream was being recorded then; `duration` so far for one going on. `limit` 1..100000, default 1000. |
@@ -1676,7 +1692,7 @@ default) or `sub`. Reading needs `playback`. With no pool mounted (no
 | `GET /api/v1/record/fragments?camera=&stream=&from=&count=&cont=&base=` | `count` (1..64, default 4) fragments (`moof`+`mdat`), from the one holding `from` back to its keyframe, or with `cont=1` from the first starting at or after `from`. Their decode times are seconds since `base` (default: local midnight of `from`, in `X-Vigil-Base`), so requests one after another make one timeline; `X-Vigil-Next` is where the next request starts (`cont=1`). `X-Vigil-Format-Change: 1`: the video after these is of another format: ask for a new init there. |
 | `GET /api/v1/record/export.mp4?camera=&stream=&from=&to=&gaps=&layout=frag` | The range as one fragmented MP4, made while it is sent (`Content-Length` known ahead, `Content-Disposition` `CAM1_YYYYmmdd_HHMMSS.mp4`): the init segment with an edit list that starts the picture at `from` and the durations filled in, a segment index (`sidx`: each fragment's size and time, for a player to know the length and seek), then the fragments from the keyframe at or before `from` to the one holding `to`. `gaps=keep` (default) keeps the gaps on the clock; `remove` plays the spans one after the other; `split` answers `{"files": [{"from", "to", "url"}]}`, one export per span. A change of format inside the range ends the file there (`X-Vigil-Format-Change`). `layout=faststart` is not there yet (`501`). `404`: no video in the range. |
 | `DELETE /api/v1/record/recordings?camera=&from=&to=` | Frees the chunks of the camera (0 or none: every camera) wholly inside the range: `{"freed": n}`. Needs `storage`. |
-| `POST /api/v1/record/takeover` | Another recorder's pool (`state` `read-only`) becomes this one's: answered with the status. `409` when it is ours already. Needs `storage`. |
+| `POST /api/v1/record/takeover?target=` | Another recorder's pool (a target's `state` `read-only`, not by its role) becomes this one's: every such target, or the one named; answered with the status. `409` when there is none. Needs `storage`. |
 
 ```sh
 # today's spans of camera 1, then 10 minutes of it as a file

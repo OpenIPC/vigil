@@ -24,7 +24,8 @@ The same actions are in the HTTP API ([api.md](api.md#management)).
 | | P2P | none | vigil has no P2P service; the page says so. |
 | Storage | Basic | works | The recording pool's state: size, chunks, free and recording, the medium, the oldest video of each camera, a rebuild's progress ([recording.md](recording.md)); when the disk is full: overwrite the oldest recordings, or stop (event `REC disk full`); segment length in minutes (local inputs only); the recording directory. |
 | | Schedule | works | A week per camera in half hours: continuous, motion only, off. Motion only records while the camera reports a detection, or an alarm whose rule records ([api.md](api.md#alarms)). |
-| | Disk Manager | works | Disks and partitions with their state; format (ext4 by default where `mkfs.ext4` exists, else exFAT; FAT32), mount, unmount. |
+| | Disk Manager | works | Disks and partitions with their state; format (ext4 by default where `mkfs.ext4` exists, else exFAT; FAT32), mount, unmount. The recording targets (each disk or share recorded onto: role, group, state, SMART verdict, use, oldest video) and Record / Read only / Remove ([recording.md](recording.md#several-targets)). |
+| | Disk Groups | works | Which cameras record onto which disks and shares; a group of redundant disks keeps a copy. |
 | | Disk Maintenance | works | SMART of a SATA disk or a USB enclosure that passes ATA commands (verdict, identity, attributes with the important ones highlighted, self-tests and their log); a surface scan (Read, Verify, Write) with a sector map. |
 | | Disk Quota | works | Per camera: the most space (GB) and the most days its recordings may take. |
 | | Network Storage | works | SMB (CIFS, SMB2/3; SMB1 only where the kernel has nothing else) and NFS v3, mounted at `/mnt/nas`; Test mounts, writes and reads a file. |
@@ -125,6 +126,26 @@ opens again when the job ends), its partitions are unmounted, and then:
 **Unmount** holds recording off the disk and unmounts it; recording then
 waits for a disk as it does when one is pulled. **Mount** mounts at
 `/mnt/<dev>`, loading the filesystem's module when the kernel asks for it.
+
+**Which disk is which.** Each filesystem's UUID and label are read from
+its superblock (ext4, XFS: the UUID; FAT, exFAT: the volume serial,
+`89AB-CDEF`; NTFS: its serial), as `blkid` shows them, with no tool. A
+recording target names its disk by them (`record_targets[].disk`:
+`uuid:`, `label:`), so it is found at whatever `/mnt/<dev>` the automount
+gave it this time (`sys_disk_find`): the devices are named in the order
+the kernel finds them, and a USB stick found before the SATA disk makes
+the disk `sdb`. A disk that is there but not mounted is "not mounted"
+(the automount mounts a disk plugged in; Mount here does it by hand).
+
+**The recording targets** ([recording.md](recording.md#several-targets))
+are listed under the disks: each with its role (record, redundant,
+read-only), group, state (recording, ready, offline, waiting for disk,
+read-only, error), its disk's last SMART verdict, its pool's use and its
+oldest video; the mounted disks and the share not used yet are offered.
+Record adds one (or makes a read-only one recorded onto again), Read only
+makes it playback only, Remove takes it out of recording (its recordings
+stay on the disk). These edit the configuration (`record_targets`), so
+they work where vigild does not manage the system too.
 
 ## Video backup
 
@@ -542,7 +563,8 @@ OpenIPC firmware (or a test root) only:
 |---|---|
 | `net_down` | `/sys/class/net/eth0/flags` up and `carrier` not 1, looked at every 2 s. |
 | `ip_conflict` | `arping -D -q -c 2 -w 3 -I eth0 <its address>` (busybox) once a minute as a job, while the cable is in: exit 1 is another device answering for the address. Nothing without `arping`. |
-| `disk_error` | Every disk's SMART read as a job five minutes after vigild starts and every six hours (not removable ones, not flash); a cached verdict of failing is an alarm, as are the recording directory's own troubles (read-only, not a disk, an error) that the channels report. |
+| `disk_error` | Every disk's SMART read as a job five minutes after vigild starts and every six hours (not removable ones, not flash); a cached verdict of failing is an alarm, as are the recording directory's own troubles (read-only, not a disk, an error) that the channels report, and each recording target that fails (I/O errors, an error setting it up), named in the detail. |
+| `no_disk` | A recording target whose disk is not there (unplugged, not mounted, the share gone), named in the detail, even while its cameras record into the other targets of their group; and a camera whose group has no target left. |
 | `login_lockout` | The API's, the web page's and ONVIF's logins (`api.c`) and the NETIP server's: an address locked out after five wrong passwords. |
 
 The rules' mails go through the same queue as the test mail (one

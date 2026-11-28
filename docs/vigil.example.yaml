@@ -109,6 +109,36 @@ record:
   # default 300.
   index_save_s: 300
 
+# Recording targets: The disks and shares recorded onto, each with a pool of
+# its own. None: record.path is the one target (named main). At most 8. Each
+# one:
+#   id: Name. The target's name in the status, the groups and the log (sata,
+#     usb1, nas). Required.
+#   disk: Disk. The disk, as what stays when devices are named anew (a USB
+#     stick found before the SATA disk makes the disk sdb): uuid:<its
+#     filesystem's UUID>, label:<its label>, or dev:sda1 (by the name, which
+#     does not stay). The pool goes into `dir` wherever it is mounted. Empty:
+#     `path`.
+#   dir: Directory on the disk. With a disk: the pool's directory under its
+#     mount point. Default rec.
+#   path: Directory. Without a disk: the pool's directory (a share's,
+#     /mnt/nas/rec; a fixed mount's).
+#   role: Role. record: its group's cameras record here; redundant: a second
+#     copy of its group's cameras (the group's targets all redundant);
+#     read-only: playback only (a disk from another recorder, an old pool).
+#     One of: record, redundant, read-only. Default record.
+#   group: Group. The disk group it belongs to (record_groups); empty: main.
+record_targets: []
+
+# Disk groups: Which cameras record into which targets: a group is one ring
+# over its targets. None: every camera into every target. At most 8. Each one:
+#   name: Group. The group's name, as record_targets[].group names it.
+#     Required.
+#   cameras: Cameras. The channels that record into this group ("1,3"), "all",
+#     or none. A camera in no group records into the first record target's
+#     group; in a redundant group, a camera is copied there as well.
+record_groups: []
+
 # Snapshots: Still pictures of the cameras: taken from the live view, the API,
 # and on camera events.
 snapshot:

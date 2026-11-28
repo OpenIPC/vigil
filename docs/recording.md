@@ -8,7 +8,8 @@ and no events, and so cannot be searched or played by time.
 
 Status: phase 1 is built (the store, recovery and rebuild, the read API,
 fMP4 export; "Phase 1 as built" at the end says where it settles what
-this page left open or differs from it). The phases say what comes next.
+this page left open or differs from it), and so are several targets in
+disk groups ("Several targets", below). The phases say what comes next.
 
 ## What it must do
 
@@ -45,9 +46,10 @@ index of its own.
 
 ## On the disk
 
-Everything lives in one directory on the recording target, `record.path`
-(e.g. `/mnt/sda1/rec`, or a directory on a share), so a disk or share
-carries all it needs to be played elsewhere:
+Everything lives in one directory on each recording target (`record.path`,
+e.g. `/mnt/sda1/rec`, or a directory on a share; with several targets,
+each its own: "Several targets" below), so a disk or share carries all it
+needs to be played elsewhere:
 
 ```
 <path>/
@@ -365,6 +367,109 @@ from the file names and the frame count, but not planned.)
 `seg_writer` stays for the DVR boards that record their own encoder
 (`hi3520dv200`) until they move to the pool too.
 
+## Several targets
+
+A recorder may record onto several disks and shares at once: the SATA
+disk, USB disks and sticks, an NFS or SMB share. Each is a **target** with
+a pool of its own as above (its own owner lock, chunk table, journal,
+event log), and a writer thread and a background thread of its own, so a
+slow or hung target (a share gone) never holds another up.
+
+```yaml
+record_targets:
+  - id: sata
+    disk: uuid:3f1c0b6e-9d0e-4b8b-a1f4-0c2d5e7a9b10    # its filesystem's UUID
+    dir: rec                                            # the pool: <its mount point>/rec
+  - id: usb1
+    disk: uuid:89AB-CDEF
+  - id: nas
+    path: /mnt/nas/rec                                  # a directory: a share's
+    group: yard
+  - id: old
+    disk: label:OLDNVR
+    role: read-only                                     # playback only
+record_groups:
+  - name: yard
+    cameras: "5,6"
+```
+
+**A disk by what stays.** Disks are mounted at `/mnt/<device>`, and
+devices are named in the order the kernel finds them: a USB stick found
+before the SATA disk makes the disk `sdb` (seen on QEMU's `ssr621q`
+machine), and a target at `/mnt/sda1/rec` would then record onto the
+stick. A target names its disk instead: `uuid:` (its filesystem's UUID,
+as `blkid` shows it: ext4 and XFS a UUID, FAT and exFAT the volume
+serial `89AB-CDEF`, NTFS its serial), `label:`, or `dev:sda1` (the name,
+which does not stay). vigild reads the UUIDs and labels from the
+superblocks (`sys_disk_find`) and records into `dir` under wherever that
+disk is mounted now; a target found at another mount point than before is
+closed there and opened at the new place. A share, or a fixed mount, is a
+`path`.
+
+**Groups.** A group is one ring over its targets for the cameras assigned
+to it (`record_groups[].cameras`; a target's `group`, empty: `main`). A
+camera records in the first group that lists it; a camera in no group
+records in the group of the first record target. With no
+`record_groups`, every camera records into every target.
+
+- **Balance**: when a stream needs a new chunk (the one it fills is full,
+  or it starts), the group's target with the most free chunks takes it;
+  with equal room the target it is on keeps it. One camera alone goes
+  back and forth between two empty disks; several spread over them.
+- **One ring**: when no target of the group has a free chunk, the
+  target whose oldest chunk is the group's oldest takes the stream, and
+  reuses that chunk: the group's oldest video goes first, whichever disk
+  holds it. `record.on_full: stop` stops when the whole group is full.
+- **Hand-over**: the stream moves at the keyframe that opens the chunk,
+  with its clock (rec_pool's time mapping), so its times run on without a
+  jump: the spans show one recording across the targets, and an export
+  reads it fragment by fragment from both.
+- **Quotas** (`quota[]`) are split between a group's targets in
+  proportion to their size, so a camera keeps what its quota says across
+  the group.
+
+**Roles.** `record` (the default); `redundant`: a group whose targets are
+all redundant holds a second copy of the cameras it lists (`cameras:
+all` for every one): their AUs are queued to both groups, each with its
+own queue, so a slow copy drops its own frames, never the first copy's;
+`read-only`: mounted for playback whoever owns it (another recorder's
+disk, an old pool), nothing created or written, in no group.
+
+**A target that goes away** (its disk not found any more, its mount point
+on the root filesystem, the disk mounted elsewhere, three writes failing
+within the check) is **offline**: its files are closed as a power cut
+would close them, its streams look for another target of their group at
+their next keyframe (a gap of at most a GOP), and the other targets and
+groups go on untouched. Its chunk table stays in RAM: the calendar and the
+timeline still show its recordings, while a plan over them leaves them out
+and says so (`rec_plan_t.offline`; the API answers `503 disk offline`). It
+is looked for every 10 s; when its disk is back it is mounted again and
+recovered (the open chunks closed where the journal and the fragments
+say), its video readable again, and new chunks go there again as the
+balance says. Each target missing raises `no_disk`, each failing
+`disk_error`, its name in the alarm's detail (`alarm.c`), while it lasts.
+
+**Queries** are unchanged in shape: `rec_store_pool()` is a view over every
+target's pool (`rec_pool_t.members`), and the queries merge the members'
+answers in time order: days, spans (joined across targets), events (one
+per event, though logged on every target of the camera's groups), plans
+and sends (each piece read from its target: `rec_piece_t.src`,
+`rec_piece_pool`). What is held twice (a redundant copy, the overlap of a
+hand-over) is taken once. The playback on the screen, the browser's, the
+exports and the backup jobs all read through them.
+
+**record.path** stays: with no `record_targets`, it is the one target,
+named `main`, in one group with every camera, the pool the same as
+before. The logs and the snapshots go beside `record.path` as before.
+Disk Manager's first change (Record, Read only, Remove) turns it into the
+target `main` on its disk's UUID; removing the last target empties
+`record.path` too.
+
+**Status**: `GET /api/v1/record/status` lists `targets[]` and `groups[]`
+([api.md](api.md#recordings)); Storage, Disk Manager shows each target
+with its role, group, state, its disk's SMART verdict, use and oldest
+video; Disk Groups puts targets and cameras in groups ([ui.md](ui.md)).
+
 ## Phases
 
 1. **Store**: pool, chunk format, writer thread, journal, index, recovery
@@ -385,7 +490,7 @@ from the file names and the frame count, but not planned.)
    end plus `alarm_actions.record_post`) is where an alarm starts and
    ends such a recording.
 4. **More**: sub-stream recording, RTSP playback and ONVIF Profile G,
-   audio, several targets (disk + share), flash wear estimates.
+   audio, flash wear estimates. (Several targets: built, above.)
 
 ## Phase 1 as built
 
