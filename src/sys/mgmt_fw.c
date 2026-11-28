@@ -40,6 +40,7 @@
  * memory is not counted: sysupgrade stops it first. */
 #define RAM_ROOM     (8ull << 20)
 #define QUIET_WAIT_MS 5000
+#define HANDOVER_MS  700
 
 static pthread_mutex_t  L = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t   C = PTHREAD_COND_INITIALIZER;
@@ -586,6 +587,10 @@ static void flash(const char *path)
     vg_log("mgmt: firmware upgrade: sysupgrade %s%s (%s -> %s)", arg, wipe ? " -n" : "",
            snap.from.id[0] ? snap.from.id : "?", snap.to[0] ? snap.to : "?");
     events_push(0, "firmware upgrade: do not power off");
+    /* sysupgrade stops vigild within a second or two: the screen (a
+     * refresh, a frame) and the pages (a WebSocket push) see the hand-over
+     * first. */
+    usleep(HANDOVER_MS * 1000);
     pid_t pid = sys_ops()->spawn(argv, FW_SU_LOG);
     if (pid < 0) {
         int e = errno;

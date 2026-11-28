@@ -45,6 +45,7 @@
 #include "onvif.h"
 #include "rtsp_server.h"
 #include "secret.h"
+#include "sys.h"
 #include "web.h"
 
 static volatile sig_atomic_t g_stop;
@@ -431,6 +432,10 @@ int main(int argc, char **argv)
     signal(SIGINT, on_signal);
     signal(SIGTERM, on_signal);
     signal(SIGPIPE, SIG_IGN);
+    /* For the tests (tests/fwup_test.py): the system vigild looks after is
+     * a fake one under this directory (sys.h), which it then manages. */
+    const char *sys_root = getenv("VIGIL_SYS_ROOT");
+    if (sys_root && *sys_root) sys_set_root(sys_root);
 
     if (use_syslog && log_to_syslog_start() < 0)
         perror("vigild: cannot log to syslog, logging to stderr");

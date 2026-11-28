@@ -732,6 +732,7 @@ answering.
 | `status` | On connect, every second, and at once when a camera goes live, offline or changes state | as `GET /api/v1/status` |
 | `event` | As they happen | `{"seq": 42, "time": 1795700819, "camera": 2, "text": "online"}` — `camera` 0 is the system; `missed` counts events lost by a slow reader |
 | `config` | On connect, and when a configuration is saved or applied | `{"generation": 8, "applied": 7}` |
+| `upgrade` | When the firmware upgrade moves (state, percent, stage, message) | as `GET /api/v1/system/firmware/upgrade` without `log` ([Firmware upgrade](#firmware-upgrade)) |
 
 Events are the same ones the TV's event strip shows: `online`, `offline`,
 `down`, `no decoder`, `REC failed`, `REC on`, `REC waiting for disk`,
@@ -791,6 +792,119 @@ and `GET /api/v1/jobs/7` says how it goes:
 | `GET /api/v1/storage/nas` | `{"support": {"cifs": {"ok", "why"}, "nfs": {…}}, "mount": "/mnt/nas", "mounted", "status"}` |
 | `POST /api/v1/storage/nas/test` | `202`: mount the share in force at a test directory, write and read a file, unmount. |
 | `GET /api/v1/jobs/<id>` | A job, as above. |
+| `GET /api/v1/system/firmware` | The build that runs, the online check's result, release archives on the disks, the upgrade's state and the upgrades this board has been through ([below](#firmware-upgrade)). |
+| `POST /api/v1/system/firmware/check` | `202`: fetch the manifest and look this board's builds up, in the background. |
+| `GET`/`POST /api/v1/system/firmware/upgrade` | The upgrade's state; start one from an upload, a build or channel, or an archive on a disk. |
+| `POST /api/v1/system/firmware/upgrade/confirm`, `/cancel`, `/dismiss` | Go on from `ready`; cancel before the flash; forget a finished one. |
+
+### Firmware upgrade
+
+The firmware is OpenIPC's, written by its `sysupgrade`; vigild gets the
+archive, checks it, asks, and hands over (the steps:
+[management.md](management.md#firmware-upgrade)). Everything here needs the
+`system` permission and answers `409` where vigild does not manage the
+system. U-Boot is never written.
+
+`GET /api/v1/system/firmware`:
+
+```json
+{ "managed": true,
+  "current": { "build": "nightly-20261127-11d097c", "version": "master+11d097c, 2026-11-27",
+               "platform": "ssr621q_lite", "soc": "ssr621q", "openipc": "2.6.11.27", "date": 1795737600 },
+  "online": { "running": false, "checked": 1795800000, "ok": true, "error": null,
+              "manifest": "https://openipc.github.io/firmware/manifest.flat", "platform": "ssr621q_lite",
+              "listed": true,
+              "nightly": { "build": "nightly-20261128-aaaaaaa", "date": 1795824000, "size": 5804947,
+                           "flash": "nor_split", "url": "https://github.com/…/openipc.ssr621q-nor-lite-split.tgz",
+                           "current": false },
+              "latest": { … }, "builds": [ { … }, … ], "more": 0 },
+  "archives": [ { "path": "/mnt/sda1/openipc.ssr621q-nor-lite-split.tgz", "size": 7578371,
+                  "mtime": 1795800000, "soc": "ssr621q", "ours": true } ],
+  "other_archives": 0,
+  "upgrade": { … as GET …/upgrade … },
+  "history": [ { "time": "2026-11-27T21:50:00Z", "from": "…", "to": "…", "door": "cli" } ] }
+```
+
+`online` is `{"running": false, "checked": null}` until a check ran. A board
+the manifest does not list yet has `"builds": []` and `nightly`/`latest`
+null. `builds` are newest first (at most 20, `more` counts the rest); per
+build the split NOR package where one is published. `archives`: `*.tgz`
+named like release archives (`openipc.<soc>-…`, `<soc>_…`) in the
+directories mounted under `/mnt` and one level below, this board's SoC
+first; `other_archives` counts other `.tgz` files seen. `history` is
+sysupgrade's own record (`/etc/sysupgrade.history`), newest first.
+
+`POST /api/v1/system/firmware/upgrade` starts one, from
+
+- a build of the manifest: `{"channel": "nightly"}` (or `"latest"`) or
+  `{"build": "nightly-20261128-aaaaaaa"}`;
+- an archive on a disk: `{"path": "/mnt/sda1/openipc.ssr621q-nor-lite-split.tgz"}`;
+- an upload: the archive as the body (any `Content-Type` but JSON and
+  multipart, e.g. `application/gzip`), with `?wipe=1` and `?confirm=0` in
+  the query, or a `multipart/form-data` form whose file field is the
+  archive (`wipe` and `confirm` fields before it, or in the query).
+
+and `"wipe": true` to reset the settings to the firmware's (`sysupgrade -n`:
+cameras, users, passwords, everything), `"confirm": false` to stop at
+`ready` with from and to known (the screen asks then; `…/confirm` goes on).
+An upload is streamed into `/tmp` as it arrives, never held in memory; it
+is refused before a byte is stored when it is over 24 MiB or RAM cannot
+hold it and sysupgrade's unpack of it (`507`, "not enough free memory …:
+/tmp is RAM"). The answer is `202` with the state. `409` while another
+upgrade, a sysupgrade started elsewhere, a disk format, mount or unmount, a
+surface scan or a network change waiting for its confirmation is under
+way; `400` for a bad request (`errors` says why: no such file, not under
+`/mnt`, not a build id, an unknown channel).
+
+`GET /api/v1/system/firmware/upgrade` (and the WebSocket's `upgrade`
+messages, without `log`):
+
+```json
+{ "state": "flashing", "source": "file", "what": "/mnt/sda1/openipc.ssr621q-nor-lite-split.tgz",
+  "wipe": false, "percent": 58, "stage": "stopping services", "message": "",
+  "bytes": 0, "total": 0,
+  "from": { "build": "nightly-20261127-11d097c", … },
+  "to": { "build": "nightly-20261128-aaaaaaa", "text": "nightly-20261128-aaaaaaa (master+aaaaaaa, 2026-11-28)",
+          "note": null, "kernel": "Linux-4.9.84-ssr621q", "kernel_time": 1795805739, "size": 7667712 },
+  "sysupgrade": "stopping services", "written": false,
+  "started": 1795800100, "finished": null,
+  "log": "OpenIPC System Updater v1.0.87\n…" }
+```
+
+`state`: `idle`; `receiving` (an upload, `bytes` of `total`),
+`downloading` (likewise), `verifying` (the archive's images for this SoC,
+their checksums, the kernel's header, the build in the rootfs), `ready`
+(waits for `confirm` or `cancel`), `stopping` (the servers stopped,
+recording held, the disks synced), `flashing` (sysupgrade runs: `stage`
+and `sysupgrade` are what it is doing, `log` the end of its output);
+`failed` (`message`: why, in sysupgrade's words when it refused — "Nothing
+was written." when nothing was), `cancelled`, `done` (after the reboot: the
+build that runs is the new one). `to.build` is null when the rootfs could
+not be looked into before writing (`to.note` says why); sysupgrade checks
+it again. `percent` is of the whole upgrade: up to 40 getting the archive,
+50 at `ready`, 55 when sysupgrade starts.
+
+sysupgrade stops vigild within a second or two of starting (it stops
+`S95vigil` as it frees memory for the unpack), so the API and the
+WebSocket go away with `state` `flashing`: the board then writes its flash
+and reboots, minutes later. While it writes, sysupgrade serves its own log
+on port 80 (`curl -sN http://NVR/`), vigild's zero channel being gone. Poll
+`GET /api/v1/system/firmware` until it answers again: `upgrade.state` is
+`done` and `current.build` the new one, or `failed`, `message` saying why.
+A refusal before the flash starts vigild again at once, and the same `GET`
+says why.
+
+```sh
+# upload and go
+curl -u root:PASSWORD -H 'Content-Type: application/gzip' --data-binary @openipc.ssr621q-nor-lite-split.tgz \
+     http://NVR:8080/api/v1/system/firmware/upgrade
+# or as a form, resetting the settings
+curl -u root:PASSWORD -F wipe=1 -F firmware=@openipc.ssr621q-nor-lite-split.tgz \
+     http://NVR:8080/api/v1/system/firmware/upgrade
+# the newest nightly build
+curl -u root:PASSWORD -H 'Content-Type: application/json' -d '{"channel": "nightly"}' \
+     http://NVR:8080/api/v1/system/firmware/upgrade
+```
 
 ## Discovery
 

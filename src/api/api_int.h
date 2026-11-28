@@ -51,6 +51,13 @@ int  api_login_with(const char *addr, const char *user, int (*check)(const char 
 const char *api_request_user(void);
 unsigned    api_request_perms(void);
 
+/* /api/v1/system/firmware... (api_fw.c); 0 when `uri` is not one of
+ * them. The upgrade's state as JSON (GET .../upgrade, the WebSocket's
+ * "upgrade" messages), and what changes when it moves. */
+int   api_fw_request(struct mg_connection *conn, const char *uri, const char *method);
+cJSON *api_fw_status_json(void);
+void  api_fw_signature(char *out, size_t cap);
+
 /* /api/v1/me, /api/v1/users..., /api/v1/groups... (api_users.c). */
 int api_users_request(struct mg_connection *conn, const char *uri, const char *method);
 

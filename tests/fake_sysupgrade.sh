@@ -10,9 +10,13 @@
 #                    md5, soc, write (after the flash was touched)
 #   FAKE_SU_DELAY    seconds between the steps (default 0.1)
 #   FAKE_SU_ARGS     a file the arguments are written to
-#   FAKE_SU_STOP     run where the real one stops vigild (S95vigil stop)
+#   FAKE_SU_STOP     run where the real one stops vigild (S95vigil stop);
+#                    $PARENT is the process that started it
 #   FAKE_SU_RESTART  run where the real one starts it again after a refusal
 R=${FAKE_SU_ROOT:-}
+# Who started it (vigild), for FAKE_SU_STOP.
+PARENT=$PPID
+export PARENT
 LOCK=$R/tmp/sysupgrade.lock
 D=${FAKE_SU_DELAY:-0.1}
 c() { printf '\033[1;%sm%b\033[0m\n' "$1" "$2"; }
