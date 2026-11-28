@@ -47,11 +47,22 @@ static void build(ui_cal_t *c)
         lv_obj_t *b = c->day[i];
         int d = i - lead + 1;
         c->day_of[i] = d >= 1 && d <= n ? d : 0;
+        if (d < 1) {
+            /* Before the 1st: a blank that keeps its place (a hidden object
+             * takes none in the flex row, and the month would start on a
+             * Monday). */
+            lv_obj_remove_flag(b, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_set_style_opa(b, LV_OPA_TRANSP, 0);
+            lv_obj_remove_flag(b, LV_OBJ_FLAG_CLICKABLE);
+            continue;
+        }
         if (!c->day_of[i]) {
             lv_obj_add_flag(b, LV_OBJ_FLAG_HIDDEN);
             continue;
         }
         lv_obj_remove_flag(b, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_style_opa(b, LV_OPA_COVER, 0);
+        lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
         lv_label_set_text_fmt(ui_btn_label(b), "%d", d);
         long ymd = (long)c->year * 10000 + c->month * 100 + d;
         int in = c->from && ymd >= c->from && ymd <= (c->to ? c->to : c->from), rec = (c->marks >> (d - 1)) & 1;

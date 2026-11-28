@@ -301,6 +301,8 @@ void      ui_vbackup_open(void);
  * destination that is not the recording disk: the job's id, or -1 (a
  * toast says why). */
 int       ui_vbackup_quick(int ch, int minutes);
+/* ... [from, to) (UTC us) of its `stream` (0 main, 1 sub): PLAYBACK's In..Out. */
+int       ui_vbackup_range(int ch, int stream, unsigned long long from_us, unsigned long long to_us);
 
 /* Channels: the cameras found on the network and the channels, in two
  * panes (ui_channels.c); what "Channels" and CAMERA open. */

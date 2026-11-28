@@ -100,7 +100,8 @@ typedef struct {
     int            cam_ch[UI_MAX_CHANNELS];
     lv_obj_t      *cam_btn[UI_MAX_CHANNELS], *cam_str[UI_MAX_CHANNELS];
     lv_obj_t      *b_play, *b_slower, *b_faster, *b_back, *b_fwd;
-    lv_obj_t      *speed_lbl, *time_lbl, *zoom_btn[Z_N], *b_in, *b_out, *b_snap, *b_backup;
+    lv_obj_t      *speed_lbl, *time_lbl, *zoom_btn[Z_N], *b_in, *b_out, *b_snap, *b_backup, *b_audio;
+    int            heard;               /* the tile whose sound plays, -1 none (as the source said) */
     lv_obj_t      *tl;
     lv_timer_t    *timer;
     lv_color_t     hole;
@@ -203,6 +204,18 @@ static int stream_for(const pg_t *g, const sel_t *s)
     return (m >> (tm.tm_mday - 1)) & 1;
 }
 
+/* Each tile's camera, its stream, and the speaker on the one heard. */
+static void tile_names(pg_t *g)
+{
+    for (int i = 0; i < g->n && i < UI_PLAY_MAX; ++i) {
+        char name[40], label[56];
+        ui_chan_title(g->sel[i].ch, name, sizeof name);
+        snprintf(label, sizeof label, "%s  %s%s", name, g->stream[i] ? "sub" : "main",
+                 i == g->heard ? "  " LV_SYMBOL_VOLUME_MAX : "");
+        ui_outlined_set_text(g->tile_name[i], label);
+    }
+}
+
 static void tiles_place(pg_t *g)
 {
     ui_rect_t r[UI_PLAY_MAX];
@@ -219,11 +232,8 @@ static void tiles_place(pg_t *g)
         else r[i] = (ui_rect_t){ VID_X + (i % 2) * hw, VID_Y + (i / 2) * hh, hw, hh };
         lv_obj_set_pos(t, r[i].x - VID_X, r[i].y - VID_Y);
         lv_obj_set_size(t, r[i].w, r[i].h);
-        char name[40], label[56];
-        ui_chan_title(g->sel[i].ch, name, sizeof name);
-        snprintf(label, sizeof label, "%s  %s", name, g->stream[i] ? "sub" : "main");
-        ui_outlined_set_text(g->tile_name[i], label);
     }
+    tile_names(g);
     if (g->n) lv_obj_add_flag(g->empty, LV_OBJ_FLAG_HIDDEN);
     else lv_obj_remove_flag(g->empty, LV_OBJ_FLAG_HIDDEN);
     if (g->src->tiles) g->src->tiles(r, g->n);
@@ -597,9 +607,21 @@ static void do_mark(pg_t *g, int out)
     lv_obj_invalidate(g->tl);
 }
 
+/* What Back up takes: the chosen tile's camera and stream, In..Out. */
+static struct { int ch, stream; long long from, to; } g_bak;
+
+static void backup_now(void *arg)
+{
+    (void)arg;
+    ui_vbackup_range(g_bak.ch, g_bak.stream, (unsigned long long)g_bak.from * 1000,
+                     (unsigned long long)g_bak.to * 1000);
+}
+
+/* In..Out of the chosen tile's camera to the backup jobs (BACKUP's
+ * Jobs follows it), as the live view's Back up CAM n does. */
 static void do_backup(pg_t *g)
 {
-    if (!g->src->backup) {
+    if (!ui_model()->vbackup) {
         ui_not_yet("Backing up a range from here");
         return;
     }
@@ -607,14 +629,34 @@ static void do_backup(pg_t *g)
         ui_toast(UI_TOAST_WARN, "Back up: mark In and Out on the timeline first");
         return;
     }
-    char msg[160] = "";
-    if (g->src->backup(g->sel[g->cur].ch, g->in_ms, g->out_ms, msg, sizeof msg) == 0)
-        ui_toast(UI_TOAST_OK, "Backing up: %s", msg);
-    else
-        ui_toast(UI_TOAST_BAD, "Back up: %s", msg);
+    g_bak.ch = g->sel[g->cur].ch;
+    g_bak.stream = g->stream[g->cur];
+    g_bak.from = g->in_ms;
+    g_bak.to = g->out_ms;
+    ui_with_perm(UI_PERM_BACKUP, backup_now, NULL);
 }
 
-enum { ACT_PLAY = 1, ACT_SLOWER, ACT_FASTER, ACT_BACK, ACT_FWD, ACT_IN, ACT_OUT, ACT_SNAP, ACT_BACKUP };
+/* The chosen tile's recorded sound on HDMI, or off: one at a time, as
+ * live (the camera heard before is heard again when the page closes). */
+static void do_audio(pg_t *g)
+{
+    if (!g->src->audio || !g->started || g->cur >= g->n) return;
+    if (g->heard == g->cur) {
+        g->src->audio(-1, 0);
+        g->heard = -1;
+        return;
+    }
+    if (g->cur < g->st.n && !g->st.t[g->cur].acodec[0]) {
+        char name[40];
+        ui_chan_title(g->sel[g->cur].ch, name, sizeof name);
+        ui_toast(UI_TOAST_WARN, "No sound recorded for %s here", name);
+        return;
+    }
+    if (g->src->audio(g->cur, 1) < 0) ui_toast(UI_TOAST_WARN, "Sound: this recorder has no output for it");
+    else g->heard = g->cur;
+}
+
+enum { ACT_PLAY = 1, ACT_SLOWER, ACT_FASTER, ACT_BACK, ACT_FWD, ACT_IN, ACT_OUT, ACT_SNAP, ACT_BACKUP, ACT_AUDIO };
 
 static void act_cb(lv_event_t *e)
 {
@@ -633,6 +675,7 @@ static void act_cb(lv_event_t *e)
     case ACT_OUT: do_mark(g, 1); break;
     case ACT_SNAP: do_snapshot(g); break;
     case ACT_BACKUP: do_backup(g); break;
+    case ACT_AUDIO: do_audio(g); break;
     }
 }
 
@@ -754,6 +797,13 @@ static void poll_cb(lv_timer_t *t)
         if (w[0]) lv_obj_remove_flag(g->tile_state[i], LV_OBJ_FLAG_HIDDEN);
         else lv_obj_add_flag(g->tile_state[i], LV_OBJ_FLAG_HIDDEN);
     }
+    /* The sound: the tile heard says so, the button too. */
+    if (g->st.audio_slot != g->heard) {
+        g->heard = g->st.audio_slot;
+        tile_names(g);
+    }
+    if (g->b_audio)
+        lv_label_set_text(ui_btn_label(g->b_audio), g->heard >= 0 ? LV_SYMBOL_VOLUME_MAX : LV_SYMBOL_MUTE);
     /* A gap jumped: said for a moment. */
     if (g->st.gap_seq != g->gap_seen) {
         g->gap_seen = g->st.gap_seq;
@@ -845,6 +895,9 @@ int ui_play_key(uint32_t key, unsigned mods)
         return 1;
     case 's':
         do_snapshot(g);
+        return 1;
+    case 'a':
+        do_audio(g);
         return 1;
     case 'z':
         zoom_set(g, (g->zoom + 1) % Z_N);
@@ -1027,7 +1080,8 @@ static void build(pg_t *g)
     g->b_out = tbtn(tr, p->group, NULL, "Out", ACT_OUT, 52);
     g->b_snap = tbtn(tr, p->group, LV_SYMBOL_IMAGE, NULL, ACT_SNAP, 44);
     g->b_backup = tbtn(tr, p->group, LV_SYMBOL_DOWNLOAD, NULL, ACT_BACKUP, 44);
-    if (!g->src->backup) lv_obj_set_style_text_color(g->b_backup, UI_C(TEXT2), 0);
+    if (g->src->audio) g->b_audio = tbtn(tr, p->group, LV_SYMBOL_MUTE, NULL, ACT_AUDIO, 44);
+    if (!ui_model()->vbackup) lv_obj_set_style_text_color(g->b_backup, UI_C(TEXT2), 0);
 
     /* The timeline. */
     g->tl = lv_obj_create(scr);
@@ -1082,6 +1136,7 @@ static void open_now(void *arg)
     g->src = src;
     g->speed = UI_PLAY_Q;
     g->zoom = g_keep.zoom;
+    g->heard = -1;
     p->user = g;
     p->on_close = page_closed;
     build(g);

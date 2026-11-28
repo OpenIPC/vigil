@@ -645,9 +645,16 @@ PLAYBACK ([ui.md](ui.md#playback)) on the store, with the API untouched:
   clock there, and the first step back after steps forward showed a
   picture the decoder still held; a playback still was the decoder's
   newest picture, named after the recorded moment.
+- **Sound**: a chunk's audio track (track 2 of each fragment) is read
+  with the pictures; at 1x going forward the feeder hands one camera's
+  frames, on the clock, to the HDMI output's one sound (`audio_out_feed`:
+  decoded and resampled as a live camera's; the live choice back when
+  playback ends). Other speeds, pauses and seeks break it off.
+- **Back up** from the timeline: In..Out of a camera's stream to the
+  video backup's jobs (`ui_vbackup_range`).
+- **Frame steps** log what was sent (pictures, times, the place after the
+  keyframe) and what was shown before, for judging a board's decoder
+  against the emulated one, which shows the picture before the newest.
 - **Not yet**: the browser's player (the web UI), the sub-stream's
-  recording (`record.sub`, phase 4: "Auto" picks it where it is there),
-  audio (the page has a hook for a camera's sound on HDMI), backing up a
-  range from the timeline (In and Out are there; the backup jobs are
-  another branch).
+  recording (`record.sub`, phase 4: "Auto" picks it where it is there).
 

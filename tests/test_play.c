@@ -59,11 +59,30 @@ static void fill(const char *dir)
     record(&g_pool, &g_h264, 2, T0, 150);
     record(&g_pool, &g_h265, 3, T0, 150);
     record_s(&g_pool, &g_h264, 3, 1, T0, 150);
+    /* CAM5 with its sound: G.711 A-law, 8 kHz mono, 20 ms frames, each
+     * frame's bytes its number, interleaved with the pictures. */
+    static const vg_audio_info_t alaw = { .codec = VG_AUDIO_PCMA, .rate = 8000, .channels = 1 };
+    uint8_t af[160];
+    uint64_t tv = T0, ta = T0, end = T0 + 40 * S;
+    for (int vi = 0, k = 0; tv < end || ta < end;) {
+        if (tv <= ta && tv < end) {
+            feed(&g_pool, &g_h264, vi++, 4, tv);
+            if (vi % 25 == 0) rec_pool_tick(&g_pool, (time_t)(tv / S), tv);
+            tv += FRAME;
+        } else {
+            memset(af, k++ & 0xFF, sizeof af);
+            rec_aframe_t a = { .cam = 4, .stream = 0, .info = alaw, .pts_us = ta, .samples = 160, .data = af,
+                               .len = sizeof af };
+            rec_pool_put_audio(&g_pool, &a);
+            ta += 20000;
+        }
+    }
     rec_pool_tick(&g_pool, (time_t)((T0 + 151 * S) / S), T0 + 151 * S);
     rec_pool_close_stream(&g_pool, 0, 0);
     rec_pool_close_stream(&g_pool, 1, 0);
     rec_pool_close_stream(&g_pool, 3, 0);
     rec_pool_close_stream(&g_pool, 3, 1);
+    rec_pool_close_stream(&g_pool, 4, 0);
     rec_pool_flush(&g_pool);
 }
 
@@ -142,7 +161,38 @@ static uint64_t f_now(void *u)
     return __atomic_load_n(&g_clock, __ATOMIC_SEQ_CST);
 }
 
-static const play_ops_t k_ops = { f_open, f_send, f_close, f_now, NULL, NULL };
+/* The sound handed out: per slot, frames and breaks. */
+static struct {
+    int      n, breaks, bad;
+    uint64_t first, last;
+    unsigned codec, rate;
+    int      byte0, order;
+} g_aud[PLAY_TRACKS];
+
+static void f_audio(void *u, int slot, const vg_audio_t *a)
+{
+    (void)u;
+    pthread_mutex_lock(&g_mu);
+    if (!a) {
+        ++g_aud[slot].breaks;
+    } else {
+        if (!g_aud[slot].n) {
+            g_aud[slot].first = a->pts_us;
+            g_aud[slot].byte0 = a->data[0];
+            g_aud[slot].order = 1;
+        } else if (a->pts_us != g_aud[slot].last + 20000 || a->data[0] != (uint8_t)(g_aud[slot].byte0 + g_aud[slot].n)) {
+            g_aud[slot].order = 0;
+        }
+        if (a->len != 160 || a->samples != 160) ++g_aud[slot].bad;
+        g_aud[slot].last = a->pts_us;
+        g_aud[slot].codec = a->info->codec;
+        g_aud[slot].rate = a->info->rate;
+        ++g_aud[slot].n;
+    }
+    pthread_mutex_unlock(&g_mu);
+}
+
+static const play_ops_t k_ops = { f_open, f_send, f_close, f_now, NULL, f_audio, NULL };
 
 static void forget(void)
 {
@@ -491,6 +541,51 @@ static void test_steps(play_t *p)
     play_stop(p);
 }
 
+/* ---- the recorded sound ------------------------------------------------------------------ */
+
+static void test_audio(play_t *p)
+{
+    rec_plan_t pl;
+    vg_audio_info_t ai;
+    CHECK(rec_q_plan(&g_pool, 5, 0, T0 + 5 * S, T0 + 6 * S, 1, 0, &pl) == 0 && pl.init &&
+              mp4_init_audio_info(pl.init, pl.init_len, &ai) == 0 && ai.codec == VG_AUDIO_PCMA && ai.rate == 8000 &&
+              ai.channels == 1,
+          "CAM5's init has its sound: G.711 A-law 8 kHz mono");
+    rec_plan_free(&pl);
+    play_track_t tr[2] = { { 1, 0 }, { 5, 0 } };
+    memset(g_aud, 0, sizeof g_aud);
+    CHECK(play_start(p, tr, 2, T0 + 10 * S, PLAY_Q, 1) == 0, "CAM1 and CAM5, paused");
+    WAIT_FOR(p, count(1) > 0);
+    settle();
+    CHECK(g_aud[1].n == 0, "paused: nothing heard");
+    play_pause(p, 0);
+    advance(2000);
+    play_status_t st = status(p);
+    pthread_mutex_lock(&g_mu);
+    int n = g_aud[1].n, order = g_aud[1].order, bad = g_aud[1].bad, n0 = g_aud[0].n;
+    uint64_t first = g_aud[1].first, last = g_aud[1].last;
+    unsigned codec = g_aud[1].codec;
+    pthread_mutex_unlock(&g_mu);
+    CHECK(st.t[1].acodec == VG_AUDIO_PCMA && st.t[0].acodec == VG_AUDIO_NONE, "the status says which track has sound");
+    CHECK(n >= 90 && n <= 110 && order && !bad && codec == VG_AUDIO_PCMA && n0 == 0,
+          "1x for 2 s: %d frames of 20 ms, in order %d, from CAM5 only", n, order);
+    CHECK(first >= T0 + 10 * S - 20000 && first <= T0 + 10 * S + 40000 && last <= st.pos_us && last + 100000 > st.pos_us,
+          "the sound on the clock: from %+lld us, the last %lld us behind", (long long)(first - (T0 + 10 * S)),
+          (long long)(st.pos_us - last));
+    play_set_speed(p, 2 * PLAY_Q);
+    settle();
+    pthread_mutex_lock(&g_mu);
+    int breaks = g_aud[1].breaks;
+    n = g_aud[1].n;
+    pthread_mutex_unlock(&g_mu);
+    advance(1000);
+    CHECK(breaks >= 1 && g_aud[1].n == n, "2x: the sound broke off, nothing more heard (%d breaks)", breaks);
+    play_set_speed(p, PLAY_Q);
+    advance(1000);
+    CHECK(g_aud[1].n > n + 30, "1x again: heard again");
+    play_stop(p);
+}
+
 int main(int argc, char **argv)
 {
     g_data = argc > 1 ? argv[1] : "tests/data";
@@ -511,6 +606,7 @@ int main(int argc, char **argv)
     test_keyframes(p);
     test_sync(p);
     test_steps(p);
+    test_audio(p);
     play_free(p);
     rec_pool_unmount(&g_pool);
     rec_pool_free(&g_pool);

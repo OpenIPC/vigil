@@ -20,6 +20,8 @@
 #include <unistd.h>
 
 #include "aspect.h"
+#include "audio_fmt.h"
+#include "audio_out.h"
 #include "channel.h"
 #include "hal.h"
 #include "hal_decoder.h"
@@ -146,9 +148,38 @@ static void dec_close(void *u, int slot)
     g_dec[slot].parked = 1;
 }
 
+/* The sound: one track's (the page's choice) to the HDMI output in place
+ * of whatever camera was heard, which is heard again when the page
+ * closes (audio_out.h: one sound at a time). */
+static int g_audio_slot = -1;           /* read by the feeder */
+static int g_audio_prev = -2;           /* the camera heard before (-2: not taken) */
+
+static void dec_audio(void *u, int slot, const vg_audio_t *a)
+{
+    (void)u;
+    if (slot != __atomic_load_n(&g_audio_slot, __ATOMIC_SEQ_CST)) return;
+    if (a) audio_out_push(a);
+    else audio_out_feed_break();
+}
+
+static void audio_to(int slot)
+{
+    __atomic_store_n(&g_audio_slot, slot, __ATOMIC_SEQ_CST);
+    if (slot >= 0 && g_audio_prev == -2) g_audio_prev = audio_out_selected();
+    if (slot >= 0) audio_out_feed(g_tr[slot].cam - 1);
+    else if (g_audio_prev != -2) audio_out_feed(-1);
+}
+
+static void audio_back(void)
+{
+    __atomic_store_n(&g_audio_slot, -1, __ATOMIC_SEQ_CST);
+    if (g_audio_prev != -2) audio_out_select(g_audio_prev);
+    g_audio_prev = -2;
+}
+
 static play_ops_t ops(void)
 {
-    return (play_ops_t){ dec_open, dec_send, dec_close, g_now, io_low, NULL };
+    return (play_ops_t){ dec_open, dec_send, dec_close, g_now, io_low, dec_audio, NULL };
 }
 
 /* ---- the live view's decoders ---------------------------------------------------------- */
@@ -345,10 +376,18 @@ static int start(const ui_play_track_t *t, int n, long long at_ms, int speed, in
     play_stop(g_play);
     take();
     tiles_apply();
+    /* The camera heard stays heard if it still plays (in another slot). */
+    int heard = g_audio_slot >= 0 && g_audio_slot < g_n ? g_tr[g_audio_slot].cam : 0;
     for (int i = 0; i < n; ++i) g_tr[i] = (play_track_t){ t[i].ch + 1, t[i].stream };
     for (int i = n; i < PLAY_TRACKS; ++i) dec_release(i);       /* slots no longer used */
     g_n = n;
     g_pos_hint = at_ms;
+    if (heard) {
+        int slot = -1;
+        for (int i = 0; i < n; ++i)
+            if (g_tr[i].cam == heard) slot = i;
+        audio_to(slot);
+    }
     return play_start(g_play, g_tr, n, (uint64_t)at_ms * 1000, speed, paused);
 }
 
@@ -357,6 +396,7 @@ static void stop(void)
     if (g_play) play_stop(g_play);
     g_n = 0;
     g_snap_id = 0;
+    audio_back();
     give_back();
 }
 
@@ -383,6 +423,7 @@ static void step(int dir)
 static void status(ui_play_status_t *st)
 {
     memset(st, 0, sizeof *st);
+    st->audio_slot = -1;
     if (!g_play) return;
     play_status_t ps;
     play_status(g_play, &ps);
@@ -401,8 +442,10 @@ static void status(ui_play_status_t *st)
                  ps.t[i].codec != VG_CODEC_NONE ? vg_codec_name(ps.t[i].codec) : "");
         st->t[i].width = ps.t[i].width;
         st->t[i].height = ps.t[i].height;
+        snprintf(st->t[i].acodec, sizeof st->t[i].acodec, "%s", audio_codec_name(ps.t[i].acodec));
     }
     g_pos_hint = st->pos_ms;
+    st->audio_slot = g_audio_slot;
     /* A still of a paused picture waits for the decoder's next one: decode
      * it again until the snapshot is taken. */
     if (g_snap_id > 0) {
@@ -428,6 +471,13 @@ static int snapshot(int slot)
     return id;
 }
 
+static int audio(int slot, int on)
+{
+    if (!hal_caps()->audio_out || (on && (slot < 0 || slot >= g_n))) return -1;
+    audio_to(on ? slot : -1);
+    return 0;
+}
+
 static const ui_play_src_t k_src = {
     .available = available,
     .days = days,
@@ -442,8 +492,7 @@ static const ui_play_src_t k_src = {
     .step = step,
     .status = status,
     .snapshot = snapshot,
-    /* backup (the backup jobs) and audio (recordings with sound) come with
-     * those branches: the page says they are not there yet. */
+    .audio = audio,
 };
 
 const ui_play_src_t *ui_play_bridge(void) { return &k_src; }

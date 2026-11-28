@@ -12,6 +12,7 @@
  *   transport  play/pause, slower and faster (1/4x .. 4x every picture;
  *              8x .. 64x and backwards keyframes only), a picture back and
  *              forward when paused, the clock, Snapshot, In/Out and Back up
+ *              (In..Out of the chosen tile's camera to BACKUP's jobs)
  *   timeline   the day: each camera's recorded spans, its events in their
  *              type's colour, the playhead; 24 h, 6 h, 1 h or 10 min wide;
  *              a click or a drag seeks
@@ -74,7 +75,9 @@ typedef struct {
         int      state;                 /* UI_PLAY_T_* */
         char     codec[8];
         unsigned width, height;
+        char     acodec[8];             /* its recorded sound ("G.711A", "AAC", ...), "" none */
     } t[UI_PLAY_MAX];
+    int       audio_slot;               /* the track heard, -1 none */
 } ui_play_status_t;
 
 typedef struct ui_play_src {
@@ -103,12 +106,9 @@ typedef struct ui_play_src {
     /* A still of track `slot`'s picture now (the decoded one): a request
      * id for ui_model_t.snapshot_result, or -1. */
     int  (*snapshot)(int slot);
-    /* Back up channel `ch`'s [from, to) (the backup jobs); NULL until the
-     * backup branch is in: the page says it is not there yet. 0 started
-     * (msg: where), or -1 with msg. */
-    int  (*backup)(int ch, long long from_ms, long long to_ms, char *msg, size_t cap);
-    /* Track `slot`'s sound on HDMI (one camera at a time); NULL until the
-     * recordings carry audio. */
+    /* Track `slot`'s recorded sound on HDMI at 1x, in place of a live
+     * camera's (one at a time; the live one is back when the page closes);
+     * on 0: none. 0, or -1 (no sound output on this board). NULL: none. */
     int  (*audio)(int slot, int on);
 } ui_play_src_t;
 

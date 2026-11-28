@@ -70,6 +70,9 @@ typedef struct pau {
     uint64_t         dts, pts;          /* UTC microseconds */
     uint32_t         dur;
     int              key;
+    int              audio;             /* a frame of the sound (track 2): data as recorded */
+    unsigned         samples;           /* audio: per channel */
+    vg_audio_info_t  ai;                /* audio: what it is */
     unsigned         fmt;               /* the track's format it is in */
     vg_codec_t       codec;
     vg_stream_info_t si;
@@ -89,6 +92,7 @@ typedef struct {
     int      eos;                       /* nothing more that way, for now */
     uint64_t replan_at;
     uint64_t read_bytes;
+    pau_t   *ahead, *atail;              /* its sound, in time order */
     /* The reader's own. */
     rec_plan_t pl;
     int      pi, planned, started;
@@ -98,6 +102,7 @@ typedef struct {
     unsigned fmt;
     vg_codec_t codec;
     vg_stream_info_t si;
+    vg_audio_info_t ainfo;              /* the sound (codec NONE: none) */
     uint8_t  ps_ab[3 * (REC_PS_BYTES + 4)];
     size_t   ps_ab_len;
     int      bad_init_told;
@@ -106,6 +111,10 @@ typedef struct {
     unsigned dec_fmt;
     uint64_t nodec_until;
     /* Status, under mu (written by the feeder). */
+    unsigned gop_idx;                   /* the last picture sent: its place after its keyframe */
+    int      step_pending;              /* a step's pictures being sent (logged when done) */
+    unsigned step_sent, step_prev_idx;
+    uint64_t step_prev, step_first;
     int      nodec, sent_any;
     uint64_t frames, shown, last_dur;
     vg_codec_t shown_codec;
@@ -124,7 +133,7 @@ struct play {
     unsigned        epoch;              /* +1 at every seek or change of reading */
     int             mode;               /* how this epoch reads */
     uint64_t        seek_us;            /* where it began */
-    int             paused, speed, steps;
+    int             paused, speed, steps, step_dir;
     uint64_t        pos, last_now;
     int             at_end;
     unsigned        gap_seq;
@@ -167,6 +176,8 @@ static void q_free(pau_t *a)
 static void q_clear(track_t *t)
 {
     q_free(t->head);
+    q_free(t->ahead);
+    t->ahead = t->atail = NULL;
     t->head = t->tail = NULL;
     t->n = 0;
     t->bytes = 0;
@@ -251,6 +262,7 @@ static int track_format(track_t *t, const uint8_t *init, uint32_t len)
     t->ps_ab_len = at;
     t->codec = trk.codec;
     t->si = si;
+    if (mp4_init_audio_info(copy, len, &t->ainfo) < 0) memset(&t->ainfo, 0, sizeof t->ainfo);
     ++t->fmt;
     return 0;
 }
@@ -294,6 +306,7 @@ static uint64_t piece_us(const rec_piece_t *x) { return x->chunk_start_us + (uin
 
 typedef struct {
     pau_t   *head, *tail;
+    pau_t   *ahead, *atail;             /* the sound */
     size_t   bytes;
     uint64_t next_us;
     int      eos;
@@ -327,6 +340,33 @@ static void read_piece(play_t *p, track_t *t, const rec_piece_t *x, int first_on
         if (a) out_add(o, a);
         at += s.size;
         tick += s.dur;
+    }
+    /* The sound (track 2), its time in samples from the chunk's start. */
+    unsigned rate = t->ainfo.rate;
+    if (!first_only && p->ops.audio && t->ainfo.codec != VG_AUDIO_NONE && rate && fd.m.a_n &&
+        (uint64_t)fd.m.a_data_offset + fd.m.a_data_size <= fd.len) {
+        uint64_t st = fd.m.a_tfdt;
+        uint32_t aat = fd.m.a_data_offset;
+        for (uint32_t i = 0; i < fd.m.a_n; ++i) {
+            mp4_sample_t s;
+            mp4_moof_audio_sample(fd.buf, &fd.m, i, &s);
+            if ((uint64_t)aat + s.size > fd.len) break;
+            pau_t *a = malloc(sizeof *a + s.size);
+            if (a) {
+                memset(a, 0, sizeof *a);
+                memcpy(a->data, fd.buf + aat, s.size);
+                a->len = s.size;
+                a->audio = 1;
+                a->pts = a->dts = x->chunk_start_us + st * 1000000 / rate;
+                a->samples = s.dur;
+                a->ai = t->ainfo;
+                if (o->atail) o->atail->next = a;
+                else o->ahead = a;
+                o->atail = a;
+            }
+            aat += s.size;
+            st += s.dur;
+        }
     }
     rec_frag_data_free(&fd);
 }
@@ -494,7 +534,13 @@ static void *reader(void *arg)
         t->read_bytes += o.bytes;
         if (epoch != p->epoch) {
             q_free(o.head);
+            q_free(o.ahead);
             continue;
+        }
+        if (o.ahead) {
+            if (t->atail) t->atail->next = o.ahead;
+            else t->ahead = o.ahead;
+            t->atail = o.atail;
         }
         for (pau_t *a = o.head; a;) {
             pau_t *nx = a->next;
@@ -578,6 +624,28 @@ static uint64_t gap_us(const play_t *p)
     return p->mode == M_NORMAL ? PLAY_GAP_US : 2 * key_step(p->speed) + PLAY_GAP_US;
 }
 
+static void hms(uint64_t us, char *out, size_t cap)
+{
+    time_t t = (time_t)(us / 1000000);
+    struct tm tm;
+    localtime_r(&t, &tm);
+    snprintf(out, cap, "%02d:%02d:%02d.%03u", tm.tm_hour, tm.tm_min, tm.tm_sec, (unsigned)(us / 1000 % 1000));
+}
+
+/* Locked. */
+static void step_log(play_t *p, track_t *t)
+{
+    char a[16], b[16], c[16];
+    hms(t->step_first, a, sizeof a);
+    hms(t->shown, b, sizeof b);
+    hms(t->step_prev, c, sizeof c);
+    vg_log("playback: step %s: CAM%d %s: %u picture%s sent, %s .. %s (picture %u after its keyframe, the one "
+           "now on screen); before the step %s (picture %u)",
+           p->step_dir > 0 ? "forward" : "back", t->tr.cam, t->tr.stream ? "sub" : "main", t->step_sent,
+           t->step_sent == 1 ? "" : "s", a, b, t->gop_idx, t->step_prev ? c : "none", t->step_prev_idx);
+    t->step_pending = 0;
+}
+
 /* Paused, a step forward: the first picture after the clock of any
  * track (NONE: none read yet). */
 static uint64_t step_target(const play_t *p)
@@ -596,7 +664,8 @@ static void *feeder(void *arg)
 {
     play_t *p = arg;
     pthread_mutex_lock(&p->mu);
-    unsigned epoch = p->epoch - 1;
+    unsigned epoch = p->epoch - 1, heard_epoch = epoch;
+    int hearing = 0;
     while (!p->stop) {
         if (epoch != p->epoch) {
             epoch = p->epoch;
@@ -611,6 +680,19 @@ static void *feeder(void *arg)
             target = dir > 0 ? p->pos + adv : p->pos > adv ? p->pos - adv : 0;
         }
         p->last_now = now;
+        /* The sound is heard at 1x going forward; anything else (a seek
+         * too) breaks it off. */
+        int hear = p->ops.audio && moving && p->mode == M_NORMAL && p->speed == PLAY_Q;
+        if (p->ops.audio && (hear != hearing || heard_epoch != epoch)) {
+            if (hearing) {
+                int n = p->n;
+                pthread_mutex_unlock(&p->mu);
+                for (int i = 0; i < n; ++i) p->ops.audio(p->ops.user, i, NULL);
+                pthread_mutex_lock(&p->mu);
+            }
+            hearing = hear;
+            heard_epoch = epoch;
+        }
         int stepping = 0;
         if (p->paused && p->steps > 0 && dir > 0) {
             uint64_t s = step_target(p);
@@ -639,6 +721,8 @@ static void *feeder(void *arg)
                 }
                 if (r != FED_DROPPED) t->nodec = r == FED_NODEC;
                 if (r == FED_SENT) {
+                    t->gop_idx = au->key ? 0 : t->gop_idx + 1;
+                    if (t->step_pending && !t->step_sent++) t->step_first = au->dts;
                     ++t->frames;
                     t->sent_any = 1;
                     t->shown = au->dts;
@@ -649,6 +733,25 @@ static void *feeder(void *arg)
                 }
                 free(au);
                 pthread_cond_broadcast(&p->rd_cv);      /* room in the queue */
+            }
+            /* A step's pictures all sent: said, so what the screen shows
+             * can be held against it (a decoder may show one behind). */
+            if (!again && t->step_pending && t->step_sent && p->paused && (!t->head || !upto(dir, t->head->dts, target)))
+                step_log(p, t);
+            /* Its sound: heard at 1x going forward, else let go by. */
+            while (!again && t->ahead && t->ahead->pts <= target) {
+                pau_t *a = t->ahead;
+                t->ahead = a->next;
+                if (!t->ahead) t->atail = NULL;
+                if (hear) {
+                    vg_audio_t va = { .info = &a->ai, .data = a->data, .len = a->len, .pts_us = a->pts,
+                                      .samples = a->samples };
+                    pthread_mutex_unlock(&p->mu);
+                    p->ops.audio(p->ops.user, i, &va);
+                    pthread_mutex_lock(&p->mu);
+                    if (epoch != p->epoch || p->stop) again = 1;
+                }
+                free(a);
             }
             if (again || t->head || t->eos) continue;
             if (t->next_us == NONE || upto(dir, t->next_us, target)) {
@@ -784,9 +887,15 @@ int play_start(play_t *p, const play_track_t *tr, int n, uint64_t at_us, int spe
     return 0;
 }
 
+static void steps_forget(play_t *p)
+{
+    for (int i = 0; i < p->n; ++i) p->t[i].step_pending = 0;
+}
+
 void play_seek(play_t *p, uint64_t at_us)
 {
     pthread_mutex_lock(&p->mu);
+    steps_forget(p);
     if (p->n) new_epoch(p, at_us, p->paused ? M_NORMAL : mode_of(p->speed));
     pthread_mutex_unlock(&p->mu);
 }
@@ -807,6 +916,7 @@ void play_pause(play_t *p, int on)
 {
     pthread_mutex_lock(&p->mu);
     on = !!on;
+    if (!on) steps_forget(p);
     if (p->paused != on) {
         p->paused = on;
         p->steps = 0;
@@ -825,6 +935,14 @@ void play_step(play_t *p, int dir)
         return;
     }
     p->paused = 1;
+    p->step_dir = dir;
+    for (int i = 0; i < p->n; ++i) {
+        track_t *t = &p->t[i];
+        t->step_pending = 1;
+        t->step_sent = 0;
+        t->step_prev = t->sent_any ? t->shown : 0;
+        t->step_prev_idx = t->gop_idx;
+    }
     if (dir > 0) {
         /* Frame by frame needs every picture: from the keyframes only, the
          * picture at the clock again first. */
@@ -880,6 +998,7 @@ void play_status(play_t *p, play_status_t *st)
         st->t[i].frames = t->frames;
         st->t[i].shown_us = t->sent_any ? t->shown : 0;
         st->t[i].bytes = t->read_bytes;
+        st->t[i].acodec = t->ainfo.codec;
         play_tstate_t s;
         if (!p->running) s = PLAY_T_OFF;
         else if (t->nodec) s = PLAY_T_NODEC;

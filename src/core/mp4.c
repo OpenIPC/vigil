@@ -539,6 +539,44 @@ int mp4_init_audio(const uint8_t *init, size_t len, mp4_acodec_t *codec, unsigne
     return a.codec == MP4_AUDIO_NONE ? -1 : 0;
 }
 
+int mp4_init_audio_info(const uint8_t *init, size_t len, vg_audio_info_t *ai)
+{
+    memset(ai, 0, sizeof *ai);
+    size_t tl, dl, l;
+    const uint8_t *t = audio_trak_of(init, len, &tl);
+    const uint8_t *mdia = t ? child(t + 8, tl - 8, "mdia", &dl) : NULL;
+    if (!mdia) return -1;
+    const uint8_t *mdhd = child(mdia + 8, dl - 8, "mdhd", &l);
+    if (!mdhd || l < 24) return -1;
+    ai->rate = rd32(mdhd + (mdhd[8] == 1 ? 28 : 20));
+    const uint8_t *b = mdia;
+    size_t bl = dl;
+    static const char *const path[] = { "minf", "stbl", "stsd" };
+    for (size_t i = 0; i < 3 && b; ++i) b = child(b + 8, bl - 8, path[i], &bl);
+    if (!b || bl < 16 + 36) return -1;
+    const uint8_t *e = b + 16;
+    size_t el = rd32(e);
+    if (el > bl - 16 || el < 36) return -1;
+    ai->channels = rd32(e + 24) >> 16;
+    if (!memcmp(e + 4, "mp4a", 4)) {
+        ai->codec = VG_AUDIO_AAC;
+        /* the DecoderSpecificInfo (tag 5, one-byte length as written here):
+         * the whole AudioSpecificConfig, which the decoder needs */
+        const uint8_t *es = child(e + 36, el - 36, "esds", &l);
+        for (size_t i = 12; es && i + 2 < l; ++i)
+            if (es[i] == 0x05 && es[i + 1] >= 1 && es[i + 1] <= VG_AUDIO_CONFIG_MAX && i + 2 + es[i + 1] <= l) {
+                memcpy(ai->config, es + i + 2, es[i + 1]);
+                ai->config_len = es[i + 1];
+                break;
+            }
+        return ai->config_len ? 0 : -1;
+    }
+    if (!memcmp(e + 4, "Opus", 4)) ai->codec = VG_AUDIO_OPUS;
+    else if (!memcmp(e + 4, "alaw", 4)) ai->codec = VG_AUDIO_PCMA;
+    else if (!memcmp(e + 4, "ulaw", 4)) ai->codec = VG_AUDIO_PCMU;
+    return ai->codec == VG_AUDIO_NONE ? -1 : 0;
+}
+
 int mp4_init_drop_audio(const uint8_t *init, size_t len, mp4_buf_t *out)
 {
     size_t tl;

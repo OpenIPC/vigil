@@ -7156,17 +7156,33 @@ static void test_playback_page(void)
     shot("playback_zoom");
     click_text("24h");
 
-    /* In, Out, Snapshot, Back up. */
+    /* In, Out, Snapshot, Back up (the range to the backup jobs). */
+    click_obj(find(LV_SYMBOL_DOWNLOAD, 0));
+    CHECK(find("mark In and Out", 1), "Back up without In and Out: said what to do");
+    long long in_ms = pstatus().pos_ms;
     key(KEY_I);
     key(KEY_RIGHT);
     key(KEY_RIGHT);
+    psettle(100);
+    long long out_ms = pstatus().pos_ms;
     key(KEY_O);
     click_obj(find(LV_SYMBOL_IMAGE, 0));
     CHECK(g_psnap == 1, "Snapshot: of the first tile");
+    memset(&g_fb_last, 0, sizeof g_fb_last);
     click_obj(find(LV_SYMBOL_DOWNLOAD, 0));
-    CHECK(find("not available yet", 1), "Back up: not there yet, said so");
-    button(BTN_RIGHT);
-    CHECK(!ui_popup_is_open() && ui_play_is_open(), "that closed, the page still there");
+    CHECK(g_fb_last.n == 1 && g_fb_last.rows[0].cam == 1 && g_fb_last.rows[0].stream == 0 &&
+              g_fb_last.rows[0].from_us == (unsigned long long)in_ms * 1000 &&
+              g_fb_last.rows[0].to_us == (unsigned long long)out_ms * 1000 && !strcmp(g_fb_last.dest, "sdb1"),
+          "Back up: In..Out of Gate (%lld s) to the USB stick (%d rows, %s)", (out_ms - in_ms) / 1000, g_fb_last.n,
+          g_fb_last.dest);
+    CHECK(find("Backing up", 1) && find("to SanDisk Ultra sdb1", 1), "a toast says so");
+    run(VG_DURATION_TOAST + 600);
+    CHECK(!ui_popup_is_open() && ui_play_is_open(), "the page still there");
+    /* Sound: these clips were recorded without it. */
+    CHECK(find(LV_SYMBOL_MUTE, 0), "a sound button (the board has an output)");
+    key(KEY_A);
+    CHECK(find("No sound recorded for Gate", 1), "A: no sound recorded, said so");
+    run(VG_DURATION_TOAST + 600);
 
     /* Another day: PgUp, the calendar follows. */
     key(KEY_PAGEUP);

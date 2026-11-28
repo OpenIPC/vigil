@@ -33,11 +33,13 @@
  * The caller's thread only gives commands and reads the status (any
  * thread; the screen's is the UI thread).
  *
- * Sound: chunks hold one video track today. When they carry the camera's
- * audio (the audio branch), the reader takes its samples from the same
- * fragments and the feeder hands one track's (the page's choice, its
- * source's `audio`) to an `audio` member of play_ops_t on the same clock,
- * at 1x only; the HDMI output is hal_audio.h's.
+ * Sound: a chunk recorded with the camera's sound has it as track 2 of
+ * each fragment. The reader takes those frames with the pictures, and at
+ * 1x, playing forward, the feeder hands each track's to ops->audio when the
+ * clock reaches it; the app hears one of them (audio_out_feed: the same
+ * one camera at a time as live). At other speeds and paused nothing is
+ * heard, and a seek, a pause or another speed tells ops->audio the sound
+ * broke off (a NULL frame).
  */
 #ifndef PLAYBACK_H
 #define PLAYBACK_H
@@ -66,6 +68,9 @@ typedef struct {
     /* On the reader thread as it starts: the app lowers its I/O priority
      * there (the core is POSIX: it has no I/O priorities). */
     void (*reader_start)(void *user);
+    /* A track's recorded sound, on the clock at 1x; NULL `a`: it broke off
+     * (a seek, a pause, another speed). NULL member: the sound not read. */
+    void (*audio)(void *user, int slot, const vg_audio_t *a);
     void *user;
 } play_ops_t;
 
@@ -99,6 +104,7 @@ typedef struct {
         uint64_t      frames;           /* sent to its decoder */
         uint64_t      shown_us;         /* the last one's time (0: none since the seek) */
         uint64_t      bytes;            /* read from the disk */
+        vg_acodec_t   acodec;           /* its recorded sound (VG_AUDIO_NONE: none) */
     } t[PLAY_TRACKS];
 } play_status_t;
 

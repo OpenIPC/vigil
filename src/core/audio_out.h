@@ -31,6 +31,17 @@ void audio_out_stop(void);
 void audio_out_select(int ch);
 int  audio_out_selected(void);
 
+/* Playback's sound (playback.h): channel `ch`'s recording is heard in
+ * place of any camera's, its frames pushed by the player on its clock
+ * (audio_out_push) rather than tapped from the camera; the same one
+ * sound at a time, decoded and resampled the same way. audio_out_select
+ * goes back to a camera. audio_out_feed_break: the recording jumped (a
+ * seek, a pause, another speed), what is queued goes and the next frame
+ * starts anew. Any thread. */
+void audio_out_feed(int ch);
+void audio_out_push(const vg_audio_t *a);
+void audio_out_feed_break(void);
+
 typedef struct {
     int             ch;             /* selected, -1 none */
     int             playing;        /* its sound reaches the output now */

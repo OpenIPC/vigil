@@ -638,7 +638,7 @@ recordings ([recording.md](recording.md)) on the screen. It needs the
 - **Calendar**: a month, the days with video of the chosen cameras
   underlined in the accent, today outlined, the day shown lit; a click on
   a day plays it from its first video. The arrows change the month.
-  (`ui_calendar.c`, the look BACKUP's search has.)
+  (`ui_calendar.c`, which BACKUP's search uses too.)
 - **Cameras**: every configured channel; a click adds or removes it, at
   most four at once (the decoders: more says so). Each plays **Auto**,
   **Main** or **Sub** (the button beside it cycles): Auto is the main
@@ -649,9 +649,17 @@ recordings ([recording.md](recording.md)) on the screen. It needs the
   forward (when paused), play/pause, the speed, the clock; zoom 24h, 6h,
   1h, 10m; **In** and **Out** (a range, shaded on the timeline);
   **Snapshot** (of the picture shown, kept in the snapshot directory and
-  named after the recorded moment); **Back up** (the range In..Out of
-  the chosen tile's camera: with the backup jobs, when they are in vigil;
-  until then it says not yet).
+  named after the recorded moment); **Back up** (In..Out of the chosen
+  tile's camera and stream to the first USB disk or share that is not the
+  recording disk, as the live view's Back up CAM n does: a job BACKUP's
+  Jobs follows; the `backup` permission); **Sound** (the chosen tile's
+  recorded sound on HDMI, [below](#sound)).
+- **Sound**: a camera recorded with its sound (G.711, AAC, Opus) is heard
+  at 1x going forward, one at a time as in live view: the tile heard has
+  a speaker beside its name, **A** or the button turns it on and off.
+  Paused, at other speeds and across a seek it is silent. The camera
+  heard on the live view before the page opened is heard again when it
+  closes.
 - **Speeds**: 1/4x, 1/2x, 1x, 2x, 4x decode every picture at that pace;
   8x, 16x, 32x, 64x decode only the keyframes ("key" beside the speed),
   at most eight a second per camera; slower than 1/4x goes backwards,
@@ -679,7 +687,7 @@ Keys (the help, F1, lists them): **Left**/**Right** back or on 10 s
 (**Shift** a minute), **Space** pause and play, **+**/**-** faster,
 slower, **,**/**.** a picture back, on, **Home**/**End** the day's start
 and its last video, **PgUp**/**PgDn** the day before, after, **I**/**O**
-In and Out, **S** snapshot, **Z** the next zoom, **Up**/**Down** zoom on
+In and Out, **S** snapshot, **A** sound, **Z** the next zoom, **Up**/**Down** zoom on
 the timeline when it has the focus, **Esc** back. The arrows keep moving
 in the calendar and the camera list when one of them has the focus.
 
@@ -691,10 +699,13 @@ video from the player's reader thread (`src/core/playback.c`). The bridge
 hides the live tiles (`channels_set_tiles`), borrows HAL channels 0..3
 (`channels_lend`) for the player's four tracks, places their tiles and
 gives everything back when the page closes (`channels_reclaim`; the live
-view places its tiles again, `ui_live_tiles_again`). The source has room
-for two more: `backup` (a range to the backup jobs) and `audio` (a
-camera's sound on HDMI once recordings carry audio); the page offers them
-when they are set.
+view places its tiles again, `ui_live_tiles_again`). Back up goes through
+the model's video backup (`ui_vbackup_range`, `ui_backup.c`); the sound
+through the source's `audio` (the bridge hands the player's frames to
+`audio_out_feed` / `audio_out_push`). Each frame step logs, per camera,
+the pictures sent, the last one's time and its place after its keyframe,
+and the one shown before (`playback: step back: CAM2 main: 15 pictures
+sent, ...`), to hold against what the screen shows on a board.
 
 ## Alarm
 

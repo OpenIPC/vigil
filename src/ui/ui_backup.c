@@ -28,6 +28,7 @@
 
 #include "icons.h"
 #include "ui_app.h"
+#include "ui_calendar.h"
 #include "ui_i18n.h"
 #include "ui_settings.h"
 #include "ui_theme.h"
@@ -170,9 +171,7 @@ typedef struct {
     lv_obj_t     *chips, *chip[17];
     int           chip_cam[17], n_chips;
     lv_obj_t     *stream_dd, *type_dd;
-    lv_obj_t     *cal_title, *cal_grid, *day[42];
-    int           day_of[42];
-    uint32_t      marked;
+    ui_cal_t     *cal;
     lv_obj_t     *from_lbl, *to_lbl, *from_ta, *to_ta;
     lv_obj_t     *found, *list, *selall, *sum, *dest_dd, *dest_note, *layout_dd, *gaps_dd, *split_dd, *eject_sw, *go;
     lv_obj_t     *row[FOUND_MAX], *mark[FOUND_MAX];
@@ -268,82 +267,47 @@ static void range_sync(search_t *k)
     lv_label_set_text(k->to_lbl, b);
 }
 
+static long ymd_of(long long t)
+{
+    time_t tt = (time_t)t;
+    struct tm tm;
+    localtime_r(&tt, &tm);
+    return (long)(tm.tm_year + 1900) * 10000 + (tm.tm_mon + 1) * 100 + tm.tm_mday;
+}
+
+/* The month shown (ui_calendar.c): the days with video of the cameras
+ * chosen, the range lit, today. */
 static void cal_build(search_t *k)
 {
-    static const char *const MONTHS[] = { "January", "February", "March",     "April",   "May",      "June",
-                                          "July",    "August",   "September", "October", "November", "December" };
-    lv_label_set_text_fmt(k->cal_title, "%s %d", MONTHS[g.month - 1], g.year);
-    k->marked = 0;
-    if (BK() && BK()->days && g.cams) BK()->days(g.cams, g.stream, g.year, g.month, &k->marked);
-    long long first = day_at(g.year, g.month, 1);
-    time_t ft = (time_t)first;
-    struct tm tm;
-    localtime_r(&ft, &tm);
-    int lead = (tm.tm_wday + 6) % 7;            /* Monday first */
-    int n = 31;
-    while (n > 28) {
-        long long t = day_at(g.year, g.month, n);
-        time_t tt = (time_t)t;
-        struct tm x;
-        localtime_r(&tt, &x);
-        if (x.tm_mon + 1 == g.month) break;
-        --n;
-    }
-    long long today = midnight(now_s());
-    for (int i = 0; i < 42; ++i) {
-        lv_obj_t *b = k->day[i];
-        int d = i - lead + 1;
-        k->day_of[i] = d >= 1 && d <= n ? d : 0;
-        if (!k->day_of[i]) {
-            lv_obj_add_flag(b, LV_OBJ_FLAG_HIDDEN);
-            continue;
-        }
-        lv_obj_remove_flag(b, LV_OBJ_FLAG_HIDDEN);
-        lv_label_set_text_fmt(ui_btn_label(b), "%d", d);
-        long long t = day_at(g.year, g.month, d);
-        int in = t >= g.from_day && t <= g.to_day, rec = (k->marked >> (d - 1)) & 1;
-        if (in) lv_obj_add_state(b, LV_STATE_CHECKED);
-        else lv_obj_remove_state(b, LV_STATE_CHECKED);
-        /* A day with video: the accent underneath it. */
-        lv_obj_set_style_border_side(b, LV_BORDER_SIDE_BOTTOM, 0);
-        lv_obj_set_style_border_width(b, rec ? 3 : 0, 0);
-        lv_obj_set_style_border_color(b, in ? UI_C(TEXT) : UI_C(ACCENT), 0);
-        lv_obj_set_style_text_color(ui_btn_label(b), rec || in ? UI_C(TEXT) : UI_C(TEXT2), 0);
-        lv_obj_set_style_outline_width(b, t == today ? 1 : 0, 0);
-        lv_obj_set_style_outline_color(b, UI_C(TEXT2), 0);
-        lv_obj_set_style_outline_pad(b, -1, 0);
-    }
+    uint32_t marked = 0;
+    if (BK() && BK()->days && g.cams) BK()->days(g.cams, g.stream, g.year, g.month, &marked);
+    ui_cal_show(k->cal, g.year, g.month);
+    ui_cal_marks(k->cal, marked);
+    ui_cal_select(k->cal, ymd_of(g.from_day), ymd_of(g.to_day));
+    ui_cal_today(k->cal, ymd_of(midnight(now_s())));
     range_sync(k);
 }
 
-static void month_cb(lv_event_t *e)
+static void month_cb(void *user, int y, int m)
 {
-    search_t *k = lv_event_get_user_data(e);
-    int d = lv_obj_get_user_data(lv_event_get_target(e)) ? 1 : -1;
-    g.month += d;
-    if (g.month < 1) g.month = 12, --g.year;
-    if (g.month > 12) g.month = 1, ++g.year;
-    cal_build(k);
+    g.year = y;
+    g.month = m;
+    cal_build(user);
 }
 
-static void day_cb(lv_event_t *e)
+static void day_cb(void *user, int y, int m, int d)
 {
-    search_t *k = lv_event_get_user_data(e);
-    lv_obj_t *b = lv_event_get_target(e);
-    for (int i = 0; i < 42; ++i)
-        if (k->day[i] == b && k->day_of[i]) {
-            long long t = day_at(g.year, g.month, k->day_of[i]);
-            /* The first click: that day; the second: the range to it. */
-            if (g.picking_to) {
-                if (t < g.from_day) g.to_day = g.from_day, g.from_day = t;
-                else g.to_day = t;
-                g.picking_to = 0;
-            } else {
-                g.from_day = g.to_day = t;
-                g.picking_to = 1;
-            }
-        }
-    cal_build(k);
+    long long t = day_at(y, m, d);
+    /* The first click: that day; the second: the range to it. */
+    if (g.picking_to) {
+        if (t < g.from_day) g.to_day = g.from_day, g.from_day = t;
+        else g.to_day = t;
+        g.picking_to = 0;
+    } else {
+        g.from_day = g.to_day = t;
+        g.picking_to = 1;
+    }
+    cal_build(user);
 }
 
 /* -- searching -- */
@@ -712,43 +676,12 @@ static void *search_open(ui_set_t *s, lv_obj_t *pane)
     k->type_dd = dd(s, r, "All recordings\nEvents: any\nMotion\nHuman\nFace\nVehicle\nLine crossing\n"
                           "Intrusion\nVideo loss\nTamper\nAlarm input\nOther", g.type, 186);
 
-    /* The calendar: the days with video marked. */
-    lv_obj_t *cal = box(left, LV_FLEX_FLOW_COLUMN);
-    lv_obj_add_style(cal, &ui_st_panel, 0);
-    lv_obj_set_style_pad_all(cal, VG_SPACE_SM, 0);
-    lv_obj_set_style_pad_row(cal, VG_SPACE_XS, 0);
-    lv_obj_t *head = box(cal, LV_FLEX_FLOW_ROW);
-    lv_obj_t *prev = ui_set_button(s, head, LV_SYMBOL_LEFT, NULL);
-    lv_obj_set_size(prev, 40, 30);
-    lv_obj_add_event_cb(prev, month_cb, LV_EVENT_CLICKED, k);
-    k->cal_title = ui_label(head, "", VG_FONT_MD_LV, UI_C(TEXT));
-    lv_obj_set_flex_grow(k->cal_title, 1);
-    lv_obj_set_style_text_align(k->cal_title, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_t *next = ui_set_button(s, head, LV_SYMBOL_RIGHT, NULL);
-    lv_obj_set_size(next, 40, 30);
-    lv_obj_set_user_data(next, (void *)1);
-    lv_obj_add_event_cb(next, month_cb, LV_EVENT_CLICKED, k);
-    lv_obj_t *wd = box(cal, LV_FLEX_FLOW_ROW);
-    lv_obj_set_style_pad_column(wd, 2, 0);
-    static const char *const WD[] = { "Mo", "Tu", "We", "Th", "Fr", "Sa", "Su" };
-    for (int i = 0; i < 7; ++i) {
-        lv_obj_t *l = small(wd, WD[i], UI_C(TEXT2));
-        lv_obj_set_width(l, 44);
-        lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
-    }
-    k->cal_grid = box(cal, LV_FLEX_FLOW_ROW_WRAP);
-    lv_obj_set_style_pad_column(k->cal_grid, 2, 0);
-    lv_obj_set_style_pad_row(k->cal_grid, 2, 0);
-    for (int i = 0; i < 42; ++i) {
-        lv_obj_t *b = ui_btn(k->cal_grid, NULL, "");
-        lv_obj_set_size(b, 44, 28);
-        lv_obj_set_style_pad_all(b, 0, 0);
-        lit_when_checked(b);
-        lv_obj_add_event_cb(b, day_cb, LV_EVENT_CLICKED, k);
-        k->day[i] = b;
-    }
-    ui_gridnav(k->cal_grid, LV_GRIDNAV_CTRL_NONE);
-    lv_group_add_obj(grp, k->cal_grid);
+    /* The calendar: the days with video marked (ui_calendar.c, PLAYBACK's too). */
+    ui_cal_cb_t cb = { day_cb, month_cb, k };
+    /* Seven columns inside the 336-px column, its panel's padding and
+     * border taken off (44-px days wrapped Sunday to the next row). */
+    k->cal = ui_cal_create(left, grp, 42, 30, &cb);
+    lv_obj_set_width(ui_cal_obj(k->cal), LV_PCT(100));
 
     lv_obj_t *fr = box(left, LV_FLEX_FLOW_ROW);
     lv_obj_set_width(small(fr, "From", UI_C(TEXT2)), 44);
@@ -1134,10 +1067,12 @@ void ui_vbackup_open(void)
     ui_settings_open(TR(S_BACKUP), g_items, 2, any_active() ? PAGE_JOBS : PAGE_SEARCH);
 }
 
-int ui_vbackup_quick(int ch, int minutes)
+/* Channel `ch`'s (0-based) `stream` in [from, to) to the first destination
+ * that is not the recording disk; `what` says which part in the toasts. */
+static int vbackup_range(int ch, int stream, unsigned long long from, unsigned long long to, const char *what)
 {
     const ui_vbackup_t *b = BK();
-    char cam[48];
+    char cam[64];
     cam_text(ch + 1, cam, sizeof cam);
     if (!b || !b->available || !b->available()) {
         ui_toast(UI_TOAST_WARN, "No recordings to back up here");
@@ -1151,11 +1086,10 @@ int ui_vbackup_quick(int ch, int minutes)
         ui_toast(UI_TOAST_WARN, "No USB disk or share to back up to: plug one in");
         return -1;
     }
-    unsigned long long to = (unsigned long long)now_s() * 1000000, from = to - (unsigned long long)minutes * 60000000;
     ui_bak_row_t rows[32];
-    int n = b->search(1u << ch, 0, from, to, 0, rows, 32);
+    int n = b->search(1u << ch, stream, from, to, 0, rows, 32);
     if (n <= 0) {
-        ui_toast(UI_TOAST_WARN, "Nothing recorded on %s in the last %d minutes", cam, minutes);
+        ui_toast(UI_TOAST_WARN, "Nothing recorded on %s in %s", cam, what);
         return -1;
     }
     ui_bak_req_t r = { rows, n < 32 ? n : 32, 0, UI_BAK_LAYOUT_FRAG, UI_BAK_GAPS_KEEP, 0, 0, 0, "", "" };
@@ -1168,6 +1102,28 @@ int ui_vbackup_quick(int ch, int minutes)
         ui_toast(UI_TOAST_BAD, "%s", err[0] ? err : "The backup cannot start");
         return -1;
     }
-    ui_toast(UI_TOAST_OK, "Backing up the last %d min of %s to %s", minutes, cam, d[pick].label);
+    ui_toast(UI_TOAST_OK, "Backing up %s of %s to %s", what, cam, d[pick].label);
     return id;
+}
+
+int ui_vbackup_quick(int ch, int minutes)
+{
+    unsigned long long to = (unsigned long long)now_s() * 1000000, from = to - (unsigned long long)minutes * 60000000;
+    char what[48];
+    snprintf(what, sizeof what, "the last %d min", minutes);
+    return vbackup_range(ch, 0, from, to, what);
+}
+
+int ui_vbackup_range(int ch, int stream, unsigned long long from_us, unsigned long long to_us)
+{
+    if (to_us <= from_us) return -1;
+    char what[64], a[16], b[16];
+    time_t fa = (time_t)(from_us / 1000000), tb = (time_t)(to_us / 1000000);
+    struct tm tm;
+    localtime_r(&fa, &tm);
+    strftime(a, sizeof a, "%H:%M:%S", &tm);
+    localtime_r(&tb, &tm);
+    strftime(b, sizeof b, "%H:%M:%S", &tm);
+    snprintf(what, sizeof what, "%s-%s", a, b);
+    return vbackup_range(ch, stream, from_us, to_us, what);
 }
