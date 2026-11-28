@@ -597,6 +597,53 @@ int rec_q_send(rec_pool_t *p, const rec_plan_t *pl, int64_t base_tick, int gaps,
     return rc;
 }
 
+void rec_frag_data_free(rec_frag_data_t *d)
+{
+    free(d->buf);
+    memset(d, 0, sizeof *d);
+}
+
+int rec_q_read(rec_pool_t *v, const rec_piece_t *x, int first_only, rec_frag_data_t *out)
+{
+    memset(out, 0, sizeof *out);
+    /* A view's piece is read from the target that holds it. */
+    rec_pool_t *p = rec_piece_pool(v, x);
+    if (!p || !still_there(p, x)) return -1;
+    char path[300];
+    rec_pool_chunk_path(p, x->chunk, path, sizeof path);
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return -1;
+    uint32_t msz;
+    uint8_t *mf = read_moof(fd, x->off, &out->m, &msz);
+    int rc = -1;
+    if (mf && msz < x->size && out->m.n && out->m.data_offset >= msz &&
+        (uint64_t)out->m.data_offset + out->m.data_size <= x->size) {
+        uint32_t want = x->size;
+        if (first_only) {
+            mp4_sample_t s0;
+            mp4_moof_sample(mf, &out->m, 0, &s0);
+            want = out->m.data_offset + s0.size;
+        }
+        uint8_t *b = want <= x->size ? realloc(mf, want) : NULL;
+        if (b) {
+            mf = b;
+            if (pread_all(fd, b + msz, want - msz, (off_t)x->off + msz) == 0 && still_there(p, x)) {
+                out->buf = b;
+                out->len = want;
+                out->data_at = out->m.data_offset;
+                out->n = first_only ? 1 : out->m.n;
+                out->tick = (int64_t)(x->chunk_start_us * 9 / 100) + (int64_t)out->m.tfdt;
+                mf = NULL;
+                rc = 0;
+            }
+        }
+    }
+    free(mf);
+    close(fd);
+    if (rc < 0) memset(out, 0, sizeof *out);
+    return rc;
+}
+
 int rec_q_export_init(const rec_plan_t *pl, uint64_t from, uint64_t to, int gaps, mp4_buf_t *out)
 {
     if (!pl->n || !pl->init) return -1;

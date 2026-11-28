@@ -1335,7 +1335,7 @@ static void backup_cb(lv_event_t *e)
     long long dur = ev->dur_ms ? (ev->dur_ms + 999) / 1000 : 1;
     unsigned long long from = (unsigned long long)(ev->time - pre_s()) * 1000000ull;
     unsigned long long to = (unsigned long long)(ev->time + dur + post_s()) * 1000000ull;
-    ui_vbackup_range(ev->cam - 1, from, to);
+    ui_vbackup_range(ev->cam - 1, 0, from, to, "around the event");
 }
 
 static void page_cb(lv_event_t *e)

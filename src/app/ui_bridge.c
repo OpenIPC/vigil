@@ -33,6 +33,7 @@
 #include "ui_ai_bridge.h"
 #include "ui_bridge.h"
 #include "ui_logs.h"
+#include "ui_play_bridge.h"
 
 #ifndef VIGIL_VERSION
 #define VIGIL_VERSION "dev"
@@ -837,5 +838,6 @@ int ui_bridge_init(ui_model_t *m)
     m->audio_select = hal_caps()->audio_out ? audio_out_select : NULL;
     m->audio_selected = hal_caps()->audio_out ? audio_out_selected : NULL;
     ui_logs_set_source(ui_logs_bridge());
+    ui_play_set_source(ui_play_bridge());
     return 0;
 }

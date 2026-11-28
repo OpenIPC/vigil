@@ -97,6 +97,25 @@ enum { REC_GAPS_KEEP = 0, REC_GAPS_REMOVE = 1 };
 int rec_q_send(rec_pool_t *p, const rec_plan_t *pl, int64_t base_tick, int gaps, uint32_t seq0, rec_sink_fn fn,
                void *user);
 
+/* A fragment read back for a player of its own (the screen's playback,
+ * playback.h): its moof parsed and its samples, NAL units with 4-byte
+ * lengths as stored. */
+typedef struct {
+    uint8_t   *buf;                     /* the moof, then the samples read (malloc'ed) */
+    size_t     len;
+    mp4_moof_t m;
+    uint32_t   data_at;                 /* the first sample, in buf */
+    uint32_t   n;                       /* samples in buf: m.n, or 1 */
+    int64_t    tick;                    /* the first sample's decode time, absolute 90 kHz */
+} rec_frag_data_t;
+
+/* Fragment `x` of a plan: every sample, or with `first_only` the moof and
+ * its first sample only (the keyframe a fragment starts with: how fast
+ * forward and reverse read a fraction of the video). 0, or -1 (a read
+ * failed, the chunk was reused meanwhile). */
+int  rec_q_read(rec_pool_t *p, const rec_piece_t *x, int first_only, rec_frag_data_t *out);
+void rec_frag_data_free(rec_frag_data_t *d);
+
 /* An export's init segment: the plan's, with an edit list that starts
  * the picture at `from` and ends it at `to` (on the plan's clock after
  * REMOVE when `gaps` says so). */

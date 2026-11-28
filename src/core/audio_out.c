@@ -41,6 +41,8 @@ static struct {
     int             up;
     int             stop;
     int             want;           /* the channel asked for, -1 none */
+    int             want_fed;       /* ... its sound pushed (audio_out_feed: playback), not tapped */
+    unsigned        brk;            /* +1 at each audio_out_feed_break */
     unsigned        gen;            /* the tap's: frames of an older one are dropped */
     qframe_t       *q;
     int             qh, qn;
@@ -186,6 +188,8 @@ static uint64_t mono_us(void)
 
 typedef struct {
     int             ch;             /* what plays: the tap's channel */
+    int             fed;            /* its frames pushed (playback), no tap */
+    unsigned        brk;
     stream_tap_t   *tap;
     time_t          tap_retry;
     audio_dec_t    *dec;
@@ -224,7 +228,7 @@ static void player_reset(player_t *p)
 
 /* Switch to channel `ch` (-1: none): the old tap closed (its frames are
  * not taken after that), the queue emptied, a new tap. */
-static void player_switch(player_t *p, int ch)
+static void player_switch(player_t *p, int ch, int fed)
 {
     if (p->tap) stream_tap_close(p->tap);
     p->tap = NULL;
@@ -234,15 +238,23 @@ static void player_switch(player_t *p, int ch)
     A.qh = A.qn = 0;
     pthread_mutex_unlock(&A.lock);
     player_reset(p);
-    if (ch != p->ch) {
-        if (ch >= 0) vg_log("audio: CH%d to the %s", ch + 1, A.wav_path[0] ? "WAV file" : "HDMI output");
+    if (ch != p->ch || fed != p->fed) {
+        if (ch >= 0)
+            vg_log("audio: CH%d%s to the %s", ch + 1, fed ? " (a recording)" : "", A.wav_path[0] ? "WAV file" : "HDMI output");
         else vg_log("audio: off");
     }
     p->ch = ch;
+    p->fed = fed;
     if (ch < 0) {
         if (p->sink_up) sink_close();
         p->sink_up = 0;
         set_status(-1, 0, NULL, "");
+        return;
+    }
+    if (fed) {
+        /* Playback pushes the recording's frames (audio_out_push). */
+        p->last_frame_at = mono_us();
+        set_status(ch, 0, NULL, "waiting for the recording's sound");
         return;
     }
     p->tap = stream_tap_open_av(ch, 0, NULL, on_frame, (void *)(uintptr_t)gen);
@@ -359,12 +371,17 @@ static void *audio_thread(void *arg)
     }
     pthread_mutex_lock(&A.lock);
     while (!A.stop) {
-        int want = A.want;
-        if (want != p.ch || (p.ch >= 0 && !p.tap && time(NULL) >= p.tap_retry)) {
+        int want = A.want, fed = A.want_fed;
+        if (want != p.ch || fed != p.fed || (p.ch >= 0 && !p.fed && !p.tap && time(NULL) >= p.tap_retry)) {
             pthread_mutex_unlock(&A.lock);
-            player_switch(&p, want);
+            player_switch(&p, want, fed);
             pthread_mutex_lock(&A.lock);
             continue;
+        }
+        if (A.brk != p.brk) {
+            /* The recording jumped (a seek, a pause): what follows starts anew. */
+            p.brk = A.brk;
+            p.have_next = 0;
         }
         if (!A.qn) {
             struct timespec ts;
@@ -377,7 +394,7 @@ static void *audio_thread(void *arg)
             pthread_cond_timedwait(&A.cond, &A.lock, &ts);
             if (!A.qn && p.ch >= 0 && A.st.playing && mono_us() - p.last_frame_at > 1000000u) {
                 A.st.playing = 0;
-                snprintf(A.st.why, sizeof A.st.why, "no sound from the camera");
+                snprintf(A.st.why, sizeof A.st.why, "%s", p.fed ? "no sound recorded here" : "no sound from the camera");
             }
         }
         /* The CPU it takes, said once a minute while it plays. */
@@ -476,6 +493,34 @@ void audio_out_select(int ch)
 {
     pthread_mutex_lock(&A.lock);
     A.want = ch;
+    A.want_fed = 0;
+    pthread_cond_signal(&A.cond);
+    pthread_mutex_unlock(&A.lock);
+}
+
+void audio_out_feed(int ch)
+{
+    pthread_mutex_lock(&A.lock);
+    A.want = ch;
+    A.want_fed = ch >= 0;
+    pthread_cond_signal(&A.cond);
+    pthread_mutex_unlock(&A.lock);
+}
+
+void audio_out_push(const vg_audio_t *a)
+{
+    pthread_mutex_lock(&A.lock);
+    int fed = A.want_fed;
+    unsigned gen = A.gen;
+    pthread_mutex_unlock(&A.lock);
+    if (fed) on_frame((void *)(uintptr_t)gen, a);
+}
+
+void audio_out_feed_break(void)
+{
+    pthread_mutex_lock(&A.lock);
+    A.qh = A.qn = 0;
+    ++A.brk;
     pthread_cond_signal(&A.cond);
     pthread_mutex_unlock(&A.lock);
 }

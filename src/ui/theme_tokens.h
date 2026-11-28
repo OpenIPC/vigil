@@ -41,6 +41,15 @@
 #define VG_COLOR_EV_LINE             0xF25C3B
 #define VG_COLOR_EV_FIELD            0xE8487F
 #define VG_COLOR_EV_OTHER            0x8E98A6
+#define VG_COLOR_REC                 0x2FA36B
+#define VG_COLOR_REC_SUB             0x2A7FA8
+#define VG_COLOR_PLAYHEAD            0xFFFFFF
+#define VG_COLOR_EV_FACE             0xE05FD0
+#define VG_COLOR_EV_INTRUSION        0xED4014
+#define VG_COLOR_EV_VIDEO_LOSS       0x9AA3AF
+#define VG_COLOR_EV_TAMPER           0xFF7A45
+#define VG_COLOR_EV_ALARM_IN         0xFFE14D
+#define VG_COLOR_EV_DISK             0xC9CED6
 
 #define VG_SPACE_XS                  4
 #define VG_SPACE_SM                  8

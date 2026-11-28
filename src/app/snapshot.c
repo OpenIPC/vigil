@@ -206,23 +206,29 @@ static int by_nvr(const vigil_config_t *c, int ch, unsigned char **jpeg, size_t 
 
 /* ---- taking one ----------------------------------------------------------------- */
 
-static int take_cfg(const vigil_config_t *c, int ch, snapshot_src_t src, unsigned char **jpeg, size_t *len,
+/* `dec` >= 0: the picture of that decoder (the platform's channel),
+ * not of the channel's own (playback's, which plays the camera there). */
+static int take_cfg(const vigil_config_t *c, int ch, int dec, snapshot_src_t src, unsigned char **jpeg, size_t *len,
                     char *used, size_t ucap, int *status, char *err, size_t cap)
 {
     *jpeg = NULL;
     *len = 0;
     if (ucap) used[0] = 0;
-    if (ch < 0 || ch >= CHANNEL_MAX || ch >= c->n_cameras || !c->cameras[ch].url[0] || !c->cameras[ch].enabled) {
+    /* A recording's still needs no camera there now (one since removed). */
+    if (ch < 0 || ch >= CHANNEL_MAX ||
+        (dec < 0 && (ch >= c->n_cameras || !c->cameras[ch].url[0] || !c->cameras[ch].enabled))) {
         *status = 404;
         snprintf(err, cap, "no camera on channel %d", ch + 1);
         return -1;
     }
-    char cerr[160] = "", key[sizeof g_nocam[0].key];
-    cam_key(&c->cameras[ch], key, sizeof key);
+    char cerr[160] = "", key[sizeof g_nocam[0].key] = "";
+    if (dec < 0) cam_key(&c->cameras[ch], key, sizeof key);
     time_t now = time(NULL);
     pthread_mutex_lock(&g_onvif_lock);
     long none_for = !strcmp(g_nocam[ch].key, key) && g_nocam[ch].until > now ? (long)(g_nocam[ch].until - now) : 0;
     pthread_mutex_unlock(&g_onvif_lock);
+    if (dec >= 0)
+        src = SNAPSHOT_NVR;
     if (src == SNAPSHOT_AUTO && none_for)
         snprintf(cerr, sizeof cerr, "it has no snapshot of its own (asked again in %ld s)", none_for);
     else if (src != SNAPSHOT_NVR) {
@@ -244,7 +250,7 @@ static int take_cfg(const vigil_config_t *c, int ch, snapshot_src_t src, unsigne
         }
     }
     char nerr[160];
-    if (by_nvr(c, ch, jpeg, len, nerr, sizeof nerr) == 0) {
+    if (by_nvr(c, dec >= 0 ? dec : ch, jpeg, len, nerr, sizeof nerr) == 0) {
         snprintf(used, ucap, "nvr");
         return 0;
     }
@@ -263,13 +269,16 @@ int snapshot_take(int ch, snapshot_src_t src, unsigned char **jpeg, size_t *len,
         snprintf(err, cap, "out of memory");
         return -1;
     }
-    int rc = take_cfg(c, ch, src, jpeg, len, used, ucap, status, err, cap);
+    int rc = take_cfg(c, ch, -1, src, jpeg, len, used, ucap, status, err, cap);
     free(c);
     return rc;
 }
 
-static int save_cfg(const vigil_config_t *c, int ch, snapshot_src_t src, const char *kind, char *name, size_t ncap,
-                    char *used, size_t ucap, char *path, size_t pcap, int *status, char *err, size_t cap)
+/* `dec` >= 0: take_cfg's; the file named after `at_ms` (the recorded
+ * moment) instead of now. */
+static int save_cfg(const vigil_config_t *c, int ch, int dec, long long at_ms, snapshot_src_t src, const char *kind,
+                    char *name, size_t ncap, char *used, size_t ucap, char *path, size_t pcap, int *status, char *err,
+                    size_t cap)
 {
     char dir[256], why[200], main_dir[192];
     const char *rp = c->record.path[0] || rec_store_main_dir(main_dir, sizeof main_dir) < 0 ? c->record.path : main_dir;
@@ -285,9 +294,13 @@ static int save_cfg(const vigil_config_t *c, int ch, snapshot_src_t src, const c
     }
     unsigned char *jpeg;
     size_t len;
-    if (take_cfg(c, ch, src, &jpeg, &len, used, ucap, status, err, cap) < 0) return -1;
+    if (take_cfg(c, ch, dec, src, &jpeg, &len, used, ucap, status, err, cap) < 0) return -1;
     struct timespec now;
     clock_gettime(CLOCK_REALTIME, &now);
+    if (dec >= 0 && at_ms > 0) {
+        now.tv_sec = (time_t)(at_ms / 1000);
+        now.tv_nsec = (long)(at_ms % 1000) * 1000000;
+    }
     char nm[SNAP_NAME_MAX];
     int rc = snap_name(nm, sizeof nm, ch + 1, now.tv_sec, (int)(now.tv_nsec / 1000000), kind);
     if (rc == 0) rc = snap_save(dir, nm, jpeg, len, err, cap);
@@ -315,7 +328,7 @@ int snapshot_save(int ch, snapshot_src_t src, const char *kind, char *name, size
         snprintf(err, cap, "out of memory");
         return -1;
     }
-    int rc = save_cfg(c, ch, src, kind, name, ncap, used, ucap, NULL, 0, status, err, cap);
+    int rc = save_cfg(c, ch, -1, 0, src, kind, name, ncap, used, ucap, NULL, 0, status, err, cap);
     free(c);
     return rc;
 }
@@ -327,6 +340,8 @@ typedef struct {
     int       ch;
     char      kind[SNAP_KIND_MAX];
     int       event;                /* taken for a camera event (its settings apply) */
+    int       dec;                  /* >= 0: from that decoder (snapshot_request_still) */
+    long long at_ms;                /* ... the moment it shows */
     int       taken, left;          /* event: pictures so far and to come */
     long long next_at;              /* monotonic ms */
     time_t    when;                 /* the event's start */
@@ -364,6 +379,7 @@ static int job_add(int ch, const char *kind, int event, time_t when)
     free_job->left = 1;
     free_job->next_at = mono_ms();
     free_job->when = when;
+    free_job->dec = -1;
     pthread_cond_signal(&W.wake);
     return free_job->id;
 }
@@ -382,6 +398,19 @@ int snapshot_request_as(int ch, const char *kind)
 {
     pthread_mutex_lock(&W.lock);
     int id = W.up && !W.stop ? job_add(ch, kind && kind[0] ? kind : "manual", 0, time(NULL)) : -1;
+    pthread_mutex_unlock(&W.lock);
+    return id;
+}
+
+int snapshot_request_still(int ch, int dec, long long at_ms)
+{
+    pthread_mutex_lock(&W.lock);
+    int id = W.up && !W.stop ? job_add(ch, "playback", 0, time(NULL)) : -1;
+    for (int i = 0; id > 0 && i < JOBS; ++i)
+        if (W.jobs[i].id == id) {
+            W.jobs[i].dec = dec;
+            W.jobs[i].at_ms = at_ms;
+        }
     pthread_mutex_unlock(&W.lock);
     return id;
 }
@@ -470,7 +499,7 @@ static void run_job(job_t *j)
     char name[SNAP_NAME_MAX] = "", used[24], err[160], path[320];
     int status;
     int src = snapshot_src(c->snapshot.source);
-    int rc = save_cfg(c, j->ch, src < 0 ? SNAPSHOT_AUTO : (snapshot_src_t)src, j->kind, name, sizeof name, used,
+    int rc = save_cfg(c, j->ch, j->dec, j->at_ms, src < 0 ? SNAPSHOT_AUTO : (snapshot_src_t)src, j->kind, name, sizeof name, used,
                       sizeof used, path, sizeof path, &status, err, sizeof err);
     if (rc < 0) vg_log("CAM%d: %s snapshot failed: %s", j->ch + 1, j->kind, err);
     if (rc == 0 && j->taken < MAIL_FILES_MAX) snprintf(j->files[j->taken], sizeof j->files[0], "%s", path);

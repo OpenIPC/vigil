@@ -10,6 +10,7 @@
 
 #include "ui_app.h"
 #include "ui_i18n.h"
+#include "ui_play.h"
 #include "ui_theme.h"
 
 #define REFRESH_MS  250
@@ -145,6 +146,7 @@ void ui_app_wheel(int steps)
     lv_point_t p;
     if (!steps || !ui_pointer(&p)) return;
     if (!g_popup && !ui_page_top() && ui_ptz_wheel(steps)) return;
+    if (!g_popup && ui_play_wheel(steps)) return;
     /* A popup on the top layer covers the screen: only it scrolls. */
     lv_obj_t *o = lv_indev_search_obj(lv_layer_top(), &p);
     if (!o || o == lv_layer_top()) o = lv_indev_search_obj(lv_screen_active(), &p);
@@ -711,6 +713,10 @@ static const char *const k_help[][2] = {
     { "S   F12", "Snapshot of the selected camera" },
     { "Menu   Shift+F10", "Context menu (Right: Split)" },
     { "P", "PTZ of the selected camera" },
+    { NULL, "Playback" },
+    { "Left Right   Shift", "Back, on 10 s; with Shift 1 min" },
+    { "Space   + -   , .", "Pause; slower, faster; a picture back, on" },
+    { "Home End   PgUp PgDn", "The day's start, end; the day before, after" },
     { NULL, "PTZ" },
     { "Arrows   + -", "Move, zoom (while held)" },
     { "PgUp PgDn", "Focus far, near" },
@@ -987,6 +993,9 @@ uint32_t ui_app_key(uint32_t key, unsigned mods)
         if (ui_live_key(key, mods)) return 0;
         return key >= UI_KEY_BASE ? 0 : key;
     }
+    /* Playback's keys (seek, pause, speed) before Space and the arrows move
+     * the focus. */
+    if (!g_popup && ui_play_is_open() && !typing && !dd_open && ui_play_key(key, mods)) return 0;
     if (key >= UI_KEY_BASE) return 0;
     if (key == ' ' && !typing) return LV_KEY_ENTER;
     if (dd && !dd_open && (key == LV_KEY_UP || key == LV_KEY_DOWN || key == LV_KEY_LEFT || key == LV_KEY_RIGHT)) {

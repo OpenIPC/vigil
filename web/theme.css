@@ -39,6 +39,15 @@
   --vg-color-ev-line: #f25c3b;
   --vg-color-ev-field: #e8487f;
   --vg-color-ev-other: #8e98a6;
+  --vg-color-rec: #2fa36b;
+  --vg-color-rec-sub: #2a7fa8;
+  --vg-color-playhead: #ffffff;
+  --vg-color-ev-face: #e05fd0;
+  --vg-color-ev-intrusion: #ed4014;
+  --vg-color-ev-video-loss: #9aa3af;
+  --vg-color-ev-tamper: #ff7a45;
+  --vg-color-ev-alarm-in: #ffe14d;
+  --vg-color-ev-disk: #c9ced6;
   --vg-space-xs: 4px;
   --vg-space-sm: 8px;
   --vg-space-md: 12px;

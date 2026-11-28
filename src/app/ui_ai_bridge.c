@@ -22,6 +22,7 @@
 #include "jpeg_dec.h"
 #include "log.h"
 #include "ui_ai_bridge.h"
+#include "ui_play.h"
 #include "ui_bridge.h"
 
 #define PICS       24
@@ -309,12 +310,15 @@ static int stats(unsigned cams, long long from, long long to, int bucket_s, ui_a
     return rc;
 }
 
+/* An event's Play: PLAYBACK on its camera from `t` (the page gives the
+ * event's start less record.pre_s), with the playback permission. */
+static void play(int ch, long long t) { ui_play_open(ch, t * 1000); }
+
 static const ui_ai_t k_ai = {
     .det_read = det_read_ui, .det_write = det_write_ui, .det_get = det_get_ui,
     .picture = picture, .pictures_drop = pictures_drop,
     .search = search, .stats = stats,
-    /* The playback screen is not in this vigild yet: the page says so. */
-    .play = NULL,
+    .play = play,
 };
 
 const ui_ai_t *ui_ai_model(void) { return &k_ai; }

@@ -99,10 +99,19 @@ int mp4_init_video_codecs(const uint8_t *init, size_t len, char *out, size_t cap
 /* The sound of a stored init segment: its codec, rate (the track's
  * timescale) and MSE codecs string ("" for G.711). 0, or -1: none. */
 int mp4_init_audio(const uint8_t *init, size_t len, mp4_acodec_t *codec, unsigned *rate, char *mse, size_t cap);
+/* ... as a decoder takes it (audio_dec.h): codec, rate, channels and,
+ * for AAC, the whole AudioSpecificConfig. 0, or -1: none. */
+int mp4_init_audio_info(const uint8_t *init, size_t len, vg_audio_info_t *ai);
 /* The init segment without its audio track, for a player that cannot
  * take the sound (MSE and G.711): with mp4_moof_hide_audio on every
  * fragment. 0 or -1. */
 int mp4_init_drop_audio(const uint8_t *init, size_t len, mp4_buf_t *out);
+
+/* The stream a stored init segment describes: codec, the sample entry's
+ * size, and its parameter sets (pointers into `init`, which must outlive
+ * `t`), for a decoder fed from the recording. 0, or -1 when it is not one
+ * mp4_init wrote. */
+int mp4_init_track(const uint8_t *init, size_t len, mp4_track_t *t);
 
 typedef struct {
     uint32_t size, dur, flags;

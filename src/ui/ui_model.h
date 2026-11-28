@@ -877,7 +877,8 @@ typedef struct {
     /* Their counts in buckets of bucket_s (3600, or 86400 from local
      * midnights). 0, or -1. */
     int  (*stats)(unsigned cams, long long from, long long to, int bucket_s, ui_ai_stats_t *out);
-    /* Play channel `ch` from `t` (the playback screen); NULL: none yet. */
+    /* Play channel `ch` from `t` (Unix s): PLAYBACK (ui_play_open); NULL:
+     * no playback screen in this build (the page says so). */
     void (*play)(int ch, long long t);
 } ui_ai_t;
 

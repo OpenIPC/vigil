@@ -37,7 +37,16 @@
     "ev_vehicle":   "#2FC98A",
     "ev_line":      "#F25C3B",
     "ev_field":     "#E8487F",
-    "ev_other":     "#8E98A6"
+    "ev_other":     "#8E98A6",
+    "rec":            "#2FA36B",
+    "rec_sub":        "#2A7FA8",
+    "playhead":       "#FFFFFF",
+    "ev_face":        "#E05FD0",
+    "ev_intrusion":   "#ED4014",
+    "ev_video_loss":  "#9AA3AF",
+    "ev_tamper":      "#FF7A45",
+    "ev_alarm_in":    "#FFE14D",
+    "ev_disk":        "#C9CED6"
   },
   "space": { "xs": 4, "sm": 8, "md": 12, "lg": 16, "xl": 24 },
   "radius": { "sm": 4, "md": 8, "lg": 12 },

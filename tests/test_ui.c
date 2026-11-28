@@ -48,6 +48,9 @@
 #include "ui_layout.h"
 #include "ui_logs.h"
 #include "ui_osk.h"
+#include "ui_play.h"
+#include "ui_play_bridge.h"
+#include "rec_fill.h"
 #include "ui_theme.h"
 #include "theme_tokens.h"
 #include "icons.h"
@@ -75,13 +78,46 @@ int hal_buzzer(int on)
     ++g_buzzer_calls;
     return 0;
 }
-int  hal_dec_open(int ch, vg_codec_t c, const vg_stream_info_t *si) { (void)ch; (void)c; (void)si; return -1; }
-int  hal_dec_send(int ch, const vg_au_t *au) { (void)ch; (void)au; return -1; }
+/* Decoders: only playback opens them here (the channels are fakes); what
+ * each was given. */
+static struct { int open, opens, closes; unsigned long sent; uint64_t last_pts; } g_fdec[16];
+int  hal_dec_open(int ch, vg_codec_t c, const vg_stream_info_t *si)
+{
+    (void)c;
+    (void)si;
+    if (ch < 0 || ch >= 16) return -1;
+    __atomic_store_n(&g_fdec[ch].open, 1, __ATOMIC_SEQ_CST);
+    __atomic_add_fetch(&g_fdec[ch].opens, 1, __ATOMIC_SEQ_CST);
+    return 0;
+}
+int  hal_dec_send(int ch, const vg_au_t *au)
+{
+    if (ch < 0 || ch >= 16 || !__atomic_load_n(&g_fdec[ch].open, __ATOMIC_SEQ_CST)) return -1;
+    __atomic_add_fetch(&g_fdec[ch].sent, 1, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&g_fdec[ch].last_pts, au->pts_us, __ATOMIC_SEQ_CST);
+    return 0;
+}
 void hal_dec_reset(int ch) { (void)ch; }
-void hal_dec_close(int ch) { (void)ch; }
-int  hal_display_set_tile(int ch, const vg_rect_t *r) { (void)ch; (void)r; return 0; }
-void hal_display_clear_tile(int ch) { (void)ch; }
+void hal_dec_close(int ch)
+{
+    if (ch < 0 || ch >= 16) return;
+    __atomic_store_n(&g_fdec[ch].open, 0, __ATOMIC_SEQ_CST);
+    __atomic_add_fetch(&g_fdec[ch].closes, 1, __ATOMIC_SEQ_CST);
+}
+/* Where the platform was told to put each decoder's picture (playback's
+ * tiles, for the screenshots' made-up video). */
+static vg_rect_t g_htile[16];
+int  hal_display_set_tile(int ch, const vg_rect_t *r)
+{
+    if (ch >= 0 && ch < 16) g_htile[ch] = *r;
+    return 0;
+}
+void hal_display_clear_tile(int ch)
+{
+    if (ch >= 0 && ch < 16) g_htile[ch] = (vg_rect_t){ 0, 0, 0, 0 };
+}
 void hal_display_set_aspect(int ch, unsigned w, unsigned h, vg_aspect_t how) { (void)ch; (void)w; (void)h; (void)how; }
+int  hal_display_still(int ch, hal_pic_t *pic, int timeout_ms) { (void)ch; (void)pic; (void)timeout_ms; return -1; }
 int  hal_cap_start(int in, int ch, hal_cap_cb cb, void *user) { (void)in; (void)ch; (void)cb; (void)user; return -1; }
 void hal_cap_stop(int in) { (void)in; }
 int  hal_cap_signal(int in) { (void)in; return 0; }
@@ -181,6 +217,7 @@ static void shots_status(int idx, ui_chan_t *st);
 static void quiet(void);
 static void key(int code);
 static void shots_logs(void);
+static void shots_playback(void);
 static lv_obj_t *focused(void);
 static int g_kbd[2];
 static lv_obj_t *nth_of(const lv_obj_class_t *cls, int nth);
@@ -752,6 +789,14 @@ static uint32_t scene(double u, double v, int seed)
  * handed to show_tiles), else the whole screen's. */
 static uint32_t video_at(int x, int y)
 {
+    /* Playback: its decoders' tiles, a picture where one is fed. */
+    for (int i = 0; ui_play_is_open() && i < 4; ++i) {
+        const vg_rect_t *t = &g_htile[i];
+        if (t->w && x >= t->x && x < t->x + t->w && y >= t->y && y < t->y + t->h)
+            return __atomic_load_n(&g_fdec[i].open, __ATOMIC_SEQ_CST)
+                       ? scene((double)(x - t->x) / t->w, (double)(y - t->y) / t->h, i + 3)
+                       : 0x000000;
+    }
     for (int i = 0; i < UI_MAX_CHANNELS; ++i) {
         const ui_rect_t *t = &g_tiles[i];
         if (t->w && x >= t->x && x < t->x + t->w && y >= t->y && y < t->y + t->h) {
@@ -2222,9 +2267,9 @@ static void test_context_and_full_screen(void)
     /* The other items. */
     button(BTN_RIGHT);
     click_text("Playback");
-    CHECK(find("Playback is not available yet", 1), "Playback: not there yet, said so");
-    button(BTN_RIGHT);
-    CHECK(!ui_popup_is_open(), "closed");
+    CHECK(find("Playback: nothing is recorded", 1), "Playback: no recordings, said why");
+    CHECK(!ui_popup_is_open() && !ui_page_top(), "the menu closed, still on the live view");
+    run(VG_DURATION_TOAST + 600);                  /* the toast goes */
     button(BTN_RIGHT);
     click_text("Channels");
     CHECK(ui_page_top() && find("Add", 1), "Channels: the camera list");
@@ -2436,10 +2481,10 @@ static void test_menu_and_settings(void)
     button(BTN_RIGHT);                          /* leaves the page (unchanged) */
     CHECK(find("SYSTEM", 0) && !ui_popup_is_open(), "back in the menu");
 
-    /* A function vigil does not have yet: said so. */
+    /* PLAYBACK with no recordings (no pool here): says why, stays. */
     click_text("PLAYBACK");
-    CHECK(ui_popup_is_open() && find("Playback is not available yet", 1), "PLAYBACK: not there yet");
-    button(BTN_RIGHT);
+    CHECK(!ui_play_is_open() && find("Playback: nothing is recorded", 1), "PLAYBACK: no recordings, said why");
+    run(VG_DURATION_TOAST + 600);
     click_text("DISPLAY");
     CHECK(find("Resolution", 0), "DISPLAY: the display page");
     button(BTN_RIGHT);
@@ -6695,9 +6740,6 @@ static int shots_4(void)
     run(300);
     click_text("Main menu");
     shot("menu-p1");
-    click_text("PLAYBACK");
-    shot("not-available");
-    button(BTN_RIGHT);
     click_text("CAMERA");
     shot("cameras");
     int x, y;
@@ -6983,6 +7025,7 @@ static int shots_16(void)
     click_text("OPERATION");
     click_text("Channel info");
     shot("channel-info-16");
+    shots_playback();
     input_evdev_delete();
     unlink(path);
     return g_fail ? 1 : 0;
@@ -7102,6 +7145,387 @@ static int shots(void)
         if (pid < 0 || waitpid(pid, &st, 0) != pid || !WIFEXITED(st) || WEXITSTATUS(st)) rc = 1;
     }
     return rc;
+}
+
+/* ---- PLAYBACK ------------------------------------------------------------------------------- */
+
+/* A pool of the clips (rec_fill.h), on the fake clock's day (2026-11-26,
+ * UTC): CAM1 13:00-13:02, 13:30-13:32 and 14:26-14:31; CAM2 13:01-13:04
+ * and 14:27-14:31 (H.265); CAM1 on the 25th, CAM2 on the 20th; events
+ * of several types. Under 64 MB (the tests' cap on a pool, which would
+ * otherwise go round). The player runs on a clock of the test's own. */
+static rec_pool_t g_ppool;
+static int        g_ppool_up;
+static volatile uint64_t g_pclock = 5000000000ull;
+
+static rec_pool_t *ppool(void) { return g_ppool_up ? &g_ppool : NULL; }
+static uint64_t pclock(void *u) { (void)u; return __atomic_load_n(&g_pclock, __ATOMIC_SEQ_CST); }
+
+#define DAY0 1795651200ull                       /* 2026-11-26 00:00 UTC */
+#define AT(h, m, s) ((DAY0 + (uint64_t)(h) * 3600 + (uint64_t)(m) * 60 + (uint64_t)(s)) * 1000000ull)
+
+static void play_fill(void)
+{
+    if (g_ppool_up) return;
+    g_data = VIGIL_TEST_DATA;
+    clip_load(&g_h264, "testsrc_640x360.h264", VG_CODEC_H264);
+    clip_load(&g_h265, "testsrc_640x360.h265", VG_CODEC_H265);
+    char dir[600];
+    snprintf(dir, sizeof dir, "%s/play-pool", g_out);
+    rm_rf(dir);
+    rec_pool_init(&g_ppool);
+    rec_pool_cfg_t cfg = pool_cfg(dir, 2, 64);
+    if (mount_full(&g_ppool, &cfg) < 0) {
+        CHECK(0, "a pool for playback in %s", dir);
+        return;
+    }
+    /* Each piece, then a stop long enough for its chunk to close as the
+     * writer closes an idle one; the two cameras one after the other. */
+    static const struct { int cam, h, m, secs; } k_rec[] = {
+        { 0, -24 + 10, 0, 20 }, { 0, 13, 0, 120 }, { 0, 13, 30, 120 }, { 0, 14, 26, 300 },
+        { 1, -6 * 24 + 9, 0, 20 }, { 1, 13, 1, 180 }, { 1, 14, 27, 240 },
+    }, k_shots[] = {                            /* --shots: four cameras, a little each */
+        { 0, 13, 0, 120 }, { 0, 13, 30, 120 }, { 0, 14, 28, 150 }, { 1, 13, 1, 180 }, { 1, 14, 28, 150 },
+        { 2, 14, 28, 150 }, { 3, 13, 40, 60 }, { 3, 14, 28, 150 },
+    };
+    const __typeof__(k_rec[0]) *rec = g_shots ? k_shots : k_rec;
+    size_t nrec = g_shots ? sizeof k_shots / sizeof k_shots[0] : sizeof k_rec / sizeof k_rec[0];
+    for (size_t i = 0; i < nrec; ++i) {
+        int c = rec[i].cam;
+        record(&g_ppool, c % 2 ? &g_h265 : &g_h264, c, AT(rec[i].h, rec[i].m, 0), rec[i].secs);
+        rec_pool_break(&g_ppool, c, 0);
+        if (i + 1 < nrec && rec[i + 1].cam == c) rec_pool_close_stream(&g_ppool, c, 0);
+    }
+    /* Their sub-streams (record_sub) for part of it: a picture every
+     * 320 ms, so the pool stays under its cap. CAM1 14:26-14:31, CAM2
+     * 13:01-13:04 and 14:27-14:31. */
+    static const struct { int cam, h, m, secs; } k_sub[] = { { 0, 14, 26, 300 }, { 1, 13, 1, 180 }, { 1, 14, 27, 240 } };
+    for (size_t i = 0; !g_shots && i < sizeof k_sub / sizeof k_sub[0]; ++i) {
+        uint64_t t = AT(k_sub[i].h, k_sub[i].m, 0);
+        for (int f = 0; f < k_sub[i].secs * 25 / 8; ++f, t += 8 * FRAME) {
+            feed_s(&g_ppool, &g_h264, f, k_sub[i].cam, 1, t);
+            if (f % 4 == 3) rec_pool_tick(&g_ppool, (time_t)(t / 1000000), t);
+        }
+        rec_pool_break(&g_ppool, k_sub[i].cam, 1);
+        rec_pool_close_stream(&g_ppool, k_sub[i].cam, 1);
+    }
+    /* Events in time order, as the log keeps them. */
+    static const struct { int cam, type, h, m, s, dur; } k_ev[] = {
+        { 0, REC_EV_MOTION, 13, 1, 0, 20 }, { 1, REC_EV_HUMAN, 13, 3, 0, 10 }, { 0, REC_EV_LINE, 13, 31, 0, 5 },
+        { 0, REC_EV_HUMAN, 14, 25, 0, 15 }, { 1, REC_EV_VEHICLE, 14, 27, 0, 8 }, { 0, REC_EV_MOTION, 14, 29, 0, 40 },
+    };
+    for (size_t i = 0; i < sizeof k_ev / sizeof k_ev[0]; ++i) {
+        uint64_t t = AT(k_ev[i].h, k_ev[i].m, k_ev[i].s);
+        rec_pool_event(&g_ppool, k_ev[i].cam, k_ev[i].type, 1, t);
+        rec_pool_event(&g_ppool, k_ev[i].cam, k_ev[i].type, 0, t + (uint64_t)k_ev[i].dur * 1000000);
+    }
+    rec_pool_tick(&g_ppool, (time_t)(AT(14, 31, 5) / 1000000), AT(14, 31, 5));
+    for (int c = 0; c < 4; ++c) rec_pool_close_stream(&g_ppool, c, 0);
+    rec_pool_flush(&g_ppool);
+    g_ppool_up = 1;
+    ui_play_bridge_test(ppool, pclock);
+}
+
+static ui_play_status_t pstatus(void)
+{
+    ui_play_status_t st;
+    ui_play_source()->status(&st);
+    return st;
+}
+
+/* The engine's threads a moment of real time, the UI's timers too. */
+static void psettle(int ms)
+{
+    for (int i = 0; i < ms / 10; ++i) {
+        usleep(10000);
+        run(10);
+    }
+}
+
+/* Its clock on `ms`, a little at a time. */
+static void pplay(int ms)
+{
+    for (int i = 0; i < ms / 20; ++i) {
+        __atomic_add_fetch(&g_pclock, 20000, __ATOMIC_SEQ_CST);
+        usleep(3000);
+        run(20);
+    }
+    psettle(150);
+}
+
+/* The timeline's pixel at time `t` (UTC us) in camera row `row`: its span
+ * (y 12 into the row) or its event strip (y 2). */
+#define TLX0 (16 + 112)
+#define TLW  (1280 - 32 - 112 - 8)
+#define TLY0 (VG_SIZE_PAGE_HEADER + 8 + 495 + 8 + 40 + 4 + 18 + 2)
+static uint32_t tl_pixel(uint64_t t, int row, int y)
+{
+    lv_refr_now(NULL);
+    int x = TLX0 + (int)((t / 1000 - DAY0 * 1000) * TLW / 86400000ull);
+    return g_fb[(TLY0 + row * 26 + y) * W + x] & 0xFFFFFF;
+}
+
+static int wait_pixel(uint64_t t, int row, int y, uint32_t want)
+{
+    for (int i = 0; i < 100; ++i) {
+        if (tl_pixel(t, row, y) == want) return 1;
+        psettle(20);
+    }
+    return 0;
+}
+
+static lv_obj_t *cal_day(const char *d)
+{
+    /* the calendar's day buttons, past the weekday names */
+    lv_obj_t *l = find(d, 0);
+    return l ? lv_obj_get_parent(l) : NULL;
+}
+
+static int cal_marked(const char *d)
+{
+    lv_obj_t *b = cal_day(d);
+    return b && lv_obj_get_style_border_width(b, 0) == 3;
+}
+
+/* "HH:MM:SS" of a Unix ms time (the tests run in UTC). */
+static void hm_utc(long long ms, char *out, size_t cap)
+{
+    time_t t = (time_t)(ms / 1000);
+    struct tm tm;
+    gmtime_r(&t, &tm);
+    snprintf(out, cap, "%02d:%02d:%02d", tm.tm_hour, tm.tm_min, tm.tm_sec);
+}
+
+/* A click on the timeline at time `t` (24 h shown). */
+static void seek_page(uint64_t t)
+{
+    int x = TLX0 + (int)((t / 1000 - DAY0 * 1000) * TLW / 86400000ull);
+    click_at(x, TLY0 + 10);
+}
+
+static int g_psnap;
+static int fake_psnap(int slot) { g_psnap = slot + 1; return 77; }
+
+static void test_playback_page(void)
+{
+    play_fill();
+    /* The still of a paused picture is the snapshots' worker's (not
+     * running here): the source's own otherwise. */
+    static ui_play_src_t src;
+    src = *ui_play_source();
+    src.snapshot = fake_psnap;
+    ui_play_set_source(&src);
+    if (g_kbd[1] < 0 && pipe(g_kbd) == 0) {
+        fcntl(g_kbd[0], F_SETFL, O_NONBLOCK);
+        input_evdev_attach_keyboard(g_kbd[0], "test keyboard");
+    }
+    int tiles0 = g_tile_calls;
+    ui_menu_open();
+    click_text("PLAYBACK");
+    CHECK(ui_play_is_open() && find("Playback", 0), "PLAYBACK: the page");
+    psettle(300);
+    ui_play_status_t st = pstatus();
+    CHECK(st.running && !st.paused && st.n == 1 && st.pos_ms >= (long long)(AT(14, 27, 5) / 1000) &&
+              st.pos_ms < (long long)(AT(14, 27, 7) / 1000),
+          "playing CAM1 from five minutes ago (%lld)", st.pos_ms);
+    CHECK(g_fdec[0].opens >= 1 && g_fdec[0].sent > 0, "its decoder (slot 0) fed: %lu", g_fdec[0].sent);
+    CHECK(find("Gate  main", 0), "the tile says which camera and stream");
+
+    /* The calendar: the days with video of CAM1 marked, the day chosen. */
+    CHECK(find("November 2026", 0), "the calendar on November 2026");
+    CHECK(cal_marked("26") && cal_marked("25") && !cal_marked("20") && !cal_marked("24"),
+          "CAM1's days marked: the 25th and 26th");
+    CHECK(cal_day("26") && lv_obj_has_state(cal_day("26"), LV_STATE_CHECKED), "the 26th chosen");
+
+    /* The timeline: spans and events of the day, the playhead. */
+    CHECK(wait_pixel(AT(13, 1, 0), 0, 12, VG_COLOR_REC), "CAM1's span at 13:01");
+    CHECK(tl_pixel(AT(13, 15, 0), 0, 12) == VG_COLOR_PANEL2, "no span in its gap at 13:15");
+    CHECK(tl_pixel(AT(13, 1, 5), 0, 2) == VG_COLOR_EV_MOTION, "the motion at 13:01, in its colour");
+    CHECK(tl_pixel(AT(13, 31, 0), 0, 2) == VG_COLOR_EV_LINE, "the line crossing at 13:31");
+
+    /* Transport: pause, speeds, keyboard seeks. */
+    key(KEY_SPACE);
+    psettle(100);
+    st = pstatus();
+    CHECK(st.paused && find(LV_SYMBOL_PLAY, 0), "Space: paused, the button says play");
+    long long p0 = st.pos_ms;
+    key(KEY_RIGHT);
+    psettle(100);
+    CHECK(pstatus().pos_ms == p0 + 10000, "Right: on 10 s (%lld)", pstatus().pos_ms - p0);
+    key_with(KEY_LEFTSHIFT, KEY_RIGHT);
+    psettle(100);
+    CHECK(pstatus().pos_ms == p0 + 70000, "Shift+Right: on a minute");
+    key(KEY_LEFT);
+    psettle(100);
+    CHECK(pstatus().pos_ms == p0 + 60000, "Left: back 10 s");
+    char tb[16];
+    hm_utc(p0 + 60000, tb, sizeof tb);
+    CHECK(find(tb, 1), "the clock shows %s", tb);
+    unsigned long sent = g_fdec[0].sent;
+    key(KEY_DOT);
+    psettle(200);
+    CHECK(pstatus().paused && g_fdec[0].sent > sent, "'.': a picture forward");
+    key_with(KEY_LEFTSHIFT, KEY_EQUAL);
+    CHECK(find("2x", 0) && !pstatus().paused, "+: 2x, playing");
+    key_with(KEY_LEFTSHIFT, KEY_EQUAL);
+    key_with(KEY_LEFTSHIFT, KEY_EQUAL);
+    CHECK(find("8x key", 0), "8x: keyframes only, said");
+    psettle(100);
+    CHECK(pstatus().keyframes, "8x: the player on keyframes");
+    for (int i = 0; i < 3; ++i) key(KEY_MINUS);
+    CHECK(find("1x", 0) && !pstatus().keyframes, "-: back to 1x");
+    key(KEY_SPACE);
+    shot("playback");
+
+    /* A gap: "no recording", then on to the next video. */
+    key(KEY_HOME);
+    psettle(100);
+    CHECK(pstatus().pos_ms == (long long)DAY0 * 1000, "Home: the day's start");
+    seek_page(AT(13, 10, 0));
+    psettle(300);
+    st = pstatus();
+    CHECK(st.t[0].state == UI_PLAY_T_NONE && find("No recording", 0), "in the gap: no recording (%d)", st.t[0].state);
+    key(KEY_SPACE);
+    pplay(400);
+    st = pstatus();
+    CHECK(st.pos_ms >= (long long)(AT(13, 30, 0) / 1000) && find("No recording: on to 13:30:00", 0),
+          "played: on to 13:30, said (%lld)", st.pos_ms);
+    key(KEY_SPACE);
+
+    /* Two cameras: 2x2, both rows on the timeline. */
+    click_text("Yard");
+    for (int i = 0; i < 100 && !__atomic_load_n(&g_fdec[1].opens, __ATOMIC_SEQ_CST); ++i) psettle(20);
+    st = pstatus();
+    /* Two cameras: Auto takes the sub-streams, recorded that day. */
+    CHECK(st.n == 2 && find("Yard  sub", 0) && find("Gate  sub", 0), "CAM2 added: two tracks, both on their sub-streams");
+    CHECK(wait_pixel(AT(13, 3, 0), 1, 12, VG_COLOR_REC_SUB), "CAM2's sub-stream span on the second row");
+    CHECK(tl_pixel(AT(13, 3, 0), 1, 24) == VG_COLOR_REC, "its main stream's, a line under it");
+    CHECK(tl_pixel(AT(13, 1, 0), 0, 12) == VG_COLOR_PANEL2 && tl_pixel(AT(13, 1, 0), 0, 24) == VG_COLOR_REC,
+          "Gate at 13:01: no sub-stream, its main stream's line");
+    /* Main, chosen for Gate: its main stream again. */
+    lv_obj_t *gauto = find("Auto", 0);
+    if (gauto) click_obj(gauto);
+    psettle(300);
+    CHECK(find("Gate  main", 0) && find("Yard  sub", 0) && find("Main", 0), "Gate on Main: its main stream, Yard still sub");
+    for (int k = 0; k < 2; ++k) {               /* Sub, then Auto again */
+        lv_obj_t *b = find(k ? "Sub" : "Main", 0);
+        if (b) click_obj(b);
+        psettle(200);
+    }
+    CHECK(find("Gate  sub", 0), "back to Auto: sub");
+    CHECK(tl_pixel(AT(13, 3, 3), 1, 2) == VG_COLOR_EV_HUMAN, "CAM2's person at 13:03");
+    CHECK(cal_marked("20") && cal_marked("25"), "the calendar marks CAM2's days too");
+    seek_page(AT(14, 29, 0));
+    psettle(400);
+    st = pstatus();
+    CHECK(st.t[0].state == UI_PLAY_T_SHOWING && st.t[1].state == UI_PLAY_T_SHOWING, "both showing at about 14:29");
+    CHECK(g_fdec[1].opens >= 1 && g_fdec[1].sent > 0, "slot 1's decoder fed");
+    shot("playback_quad");
+    click_text("1h");
+    shot("playback_zoom");
+    click_text("24h");
+
+    /* In, Out, Snapshot, Back up (the range to the backup jobs). */
+    click_obj(find(LV_SYMBOL_DOWNLOAD, 0));
+    CHECK(find("mark In and Out", 1), "Back up without In and Out: said what to do");
+    long long in_ms = pstatus().pos_ms;
+    key(KEY_I);
+    key(KEY_RIGHT);
+    key(KEY_RIGHT);
+    psettle(100);
+    long long out_ms = pstatus().pos_ms;
+    key(KEY_O);
+    click_obj(find(LV_SYMBOL_IMAGE, 0));
+    CHECK(g_psnap == 1, "Snapshot: of the first tile");
+    memset(&g_fb_last, 0, sizeof g_fb_last);
+    click_obj(find(LV_SYMBOL_DOWNLOAD, 0));
+    CHECK(g_fb_last.n == 1 && g_fb_last.rows[0].cam == 1 && g_fb_last.rows[0].stream == 0 &&
+              g_fb_last.rows[0].from_us == (unsigned long long)in_ms * 1000 &&
+              g_fb_last.rows[0].to_us == (unsigned long long)out_ms * 1000 && !strcmp(g_fb_last.dest, "sdb1"),
+          "Back up: In..Out of Gate (%lld s) to the USB stick (%d rows, %s)", (out_ms - in_ms) / 1000, g_fb_last.n,
+          g_fb_last.dest);
+    CHECK(find("Backing up", 1) && find("to SanDisk Ultra sdb1", 1), "a toast says so");
+    run(VG_DURATION_TOAST + 600);
+    CHECK(!ui_popup_is_open() && ui_play_is_open(), "the page still there");
+    /* Sound: these clips were recorded without it. */
+    CHECK(find(LV_SYMBOL_MUTE, 0), "a sound button (the board has an output)");
+    key(KEY_A);
+    CHECK(find("No sound recorded for Gate", 1), "A: no sound recorded, said so");
+    run(VG_DURATION_TOAST + 600);
+
+    /* Another day: PgUp, the calendar follows. */
+    key(KEY_PAGEUP);
+    psettle(100);
+    CHECK(cal_day("25") && lv_obj_has_state(cal_day("25"), LV_STATE_CHECKED), "PgUp: the 25th");
+    click_obj(cal_day("26"));
+    psettle(100);
+    CHECK(lv_obj_has_state(cal_day("26"), LV_STATE_CHECKED), "the 26th clicked");
+
+    /* Esc: back, the live view's decoders and tiles back. */
+    key(KEY_ESC);
+    run(200);
+    CHECK(!ui_play_is_open() && g_tile_calls > tiles0, "Esc: closed, the live tiles placed again");
+    CHECK(!g_fdec[0].open && !g_fdec[1].open, "playback's decoders closed");
+    CHECK(ui_page_top() && find("MANAGEMENT", 0), "back on the main menu it came from");
+    button(BTN_RIGHT);
+    run(100);
+    CHECK(!ui_page_top(), "the live view");
+
+    /* The AI page's Play (the real bridge's hook): that camera from then. */
+    ui_ai_model()->play(1, (long long)(AT(14, 29, 0) / 1000000) - 5);
+    psettle(300);
+    st = pstatus();
+    CHECK(ui_play_is_open() && st.n == 1 && find("Yard  main", 0) && st.pos_ms == (long long)(AT(14, 28, 55) / 1000),
+          "AI's Play: Yard at the event less pre_s (%lld)", st.pos_ms);
+    key(KEY_ESC);
+    run(200);
+    CHECK(!ui_page_top(), "back on the live view");
+
+    /* The live view's context menu: that camera, five minutes ago. */
+    move_to(960, 180);                          /* CAM2's tile in 2x2 */
+    button(BTN_RIGHT);
+    click_text("Playback");
+    psettle(300);
+    st = pstatus();
+    CHECK(ui_play_is_open() && st.n == 1 && find("Yard  main", 0), "context menu Playback: CAM2");
+    key(KEY_ESC);
+    run(200);
+    ui_play_set_source(ui_play_bridge());
+}
+
+/* PLAYBACK for the screenshots: one camera, four, zoomed in, a gap. */
+static void shots_playback(void)
+{
+    play_fill();
+    ui_menu_open();
+    click_text("PLAYBACK");
+    psettle(400);
+    key(KEY_SPACE);
+    seek_page(AT(14, 29, 0));
+    psettle(300);
+    run(VG_DURATION_TOAST + 500);               /* "no recording" said, gone */
+    shot("playback-1cam");
+    click_text("Yard");
+    click_text("Garage");
+    click_text("Back door");
+    psettle(400);
+    seek_page(AT(14, 29, 0));
+    psettle(400);
+    run(VG_DURATION_TOAST + 500);
+    shot("playback-4cam");
+    click_text("10m");
+    psettle(200);
+    run(VG_DURATION_TOAST + 500);
+    shot("playback-zoom-10m");
+    click_text("24h");
+    seek_page(AT(13, 20, 0));
+    psettle(300);
+    run(VG_DURATION_TOAST + 500);
+    shot("playback-no-recording");
+    key(KEY_ESC);
+    run(200);
+    button(BTN_RIGHT);
+    run(200);
 }
 
 /* ---- Operation -> Logs ---------------------------------------------------------------------- */
@@ -7732,6 +8156,7 @@ static void test_ai_pages(void)
         thumb = lv_obj_get_child_count(o) && lv_obj_check_type(o, &lv_button_class) ? first_of(o, &lv_image_class) : NULL;
     CHECK(thumb && lv_image_get_src(thumb), "the person's event has its picture");
     shot("ai_search");
+    g_fai.play = NULL;                          /* a build without the playback screen */
     click_btn("Play");
     CHECK(find("Playback is not available yet", 1), "Play: no playback screen yet, said so");
     button(BTN_RIGHT);
@@ -7879,6 +8304,7 @@ int main(int argc, char **argv)
     test_alarm_pages();
     test_ai_pages();
     test_cursor_plane(disp);
+    test_playback_page();
 
     lv_mem_monitor_t mon;
     lv_mem_monitor(&mon);

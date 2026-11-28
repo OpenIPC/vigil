@@ -60,6 +60,7 @@
 #include "icons.h"
 #include "ui_app.h"
 #include "ui_i18n.h"
+#include "ui_play.h"
 #include "ui_settings.h"
 #include "ui_layout.h"
 #include "ui_settings.h"
@@ -96,6 +97,8 @@ typedef struct {
 static struct {
     lv_obj_t  *scr, *grid, *clock, *summary;
     lv_group_t *group;                  /* the grid, then the navigation bar */
+    ui_rect_t  tiles[UI_MAX_CHANNELS];  /* where the video was put last (show_tiles) */
+    int        n_tiles;
     int        sel_ch;                  /* the tile the keyboard selected (its channel) */
     lv_obj_t  *nav, *nav_page, *nav_prev, *nav_next, *nav_pin;
     lv_obj_t  *arrow[2];                /* previous / next page, at the screen's edges */
@@ -707,13 +710,19 @@ static void show_layout(int layout, int page)
     L.fs = 0;
     L.click_ch = -1;
 
-    ui_rect_t tiles[UI_MAX_CHANNELS];
-    cells_build(tiles);
-    if (ui_model()->show_tiles && !ui_model()->fixed_tiles) ui_model()->show_tiles(tiles, n);
+    cells_build(L.tiles);
+    L.n_tiles = n;
+    if (ui_model()->show_tiles && !ui_model()->fixed_tiles) ui_model()->show_tiles(L.tiles, n);
     if (L.nav) nav_update();
     /* A new camera in single view is heard (whoever was turned off). */
     if (layout == 1 && L.n_cells && L.cells[0].ch != L.audio_off_ch) L.audio_off_ch = -1;
     audio_apply();
+}
+
+/* Back from playback, which had the decoders: the video where it was. */
+void ui_live_tiles_again(void)
+{
+    if (L.n_tiles && ui_model()->show_tiles && !ui_model()->fixed_tiles) ui_model()->show_tiles(L.tiles, L.n_tiles);
 }
 
 /* ---- live.*: the grid kept across restarts --------------------------------------------- */
@@ -890,7 +899,7 @@ static void osd_cb(lv_observer_t *o, lv_subject_t *s)
 /* ---- navigation bar ------------------------------------------------------------------------ */
 
 enum { ACT_MENU = 1, ACT_PREV, ACT_NEXT, ACT_PIN, ACT_FULL, ACT_CONTEXT, ACT_ESC, ACT_CHANNELS, ACT_RECORD,
-       ACT_DISPLAY, ACT_EXIT, ACT_SNAPSHOT, ACT_PTZ, ACT_AUDIO, ACT_LAYOUT = 100 };
+       ACT_DISPLAY, ACT_EXIT, ACT_SNAPSHOT, ACT_PTZ, ACT_AUDIO, ACT_PLAYBACK, ACT_LAYOUT = 100 };
 
 /* ---- snapshots ----------------------------------------------------------------------------- */
 
@@ -996,6 +1005,10 @@ static void do_action(int act, int ch)
         break;
     case ACT_PTZ:
         ui_live_ptz(ch);
+        break;
+    case ACT_PLAYBACK:
+        /* The camera under the pointer, from five minutes ago. */
+        ui_play_open(ch >= 0 && ch < n_channels() && ui_channel(ch)->configured ? ch : -1, 0);
         break;
     case ACT_PREV:
     case ACT_NEXT:
@@ -1310,7 +1323,8 @@ void ui_live_context_menu(const lv_point_t *at)
     if (ui_model()->snapshot && L.menu_ch >= 0 && L.menu_ch < n_channels() && ui_channel(L.menu_ch)->configured)
         menu_item(panel, LV_SYMBOL_IMAGE, "Snapshot", ACT_SNAPSHOT, L.menu_ch);
     if (section_of("cameras") >= 0) menu_item(panel, LV_SYMBOL_VIDEO, "Channels", ACT_CHANNELS, -1);
-    menu_item_later(panel, LV_SYMBOL_PLAY, "Playback");
+    if (ui_play_source()) menu_item(panel, LV_SYMBOL_PLAY, "Playback", ACT_PLAYBACK, L.menu_ch);
+    else menu_item_later(panel, LV_SYMBOL_PLAY, "Playback");
     if (section_of("record") >= 0) menu_item(panel, LV_SYMBOL_SAVE, "Record", ACT_RECORD, -1);
     if (ui_model()->vbackup && L.menu_ch >= 0 && L.menu_ch < n_channels() && ui_channel(L.menu_ch)->configured) {
         char t[48];
