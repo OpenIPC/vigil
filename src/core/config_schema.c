@@ -333,8 +333,8 @@ static const schema_field_t camera_fields[] = {
     { .key = "audio", ENUM(config_camera_t, audio, audio_modes), .def_str = "auto", .live = 1,
       .label = "Audio",
       .help = "The camera's sound (G.711, AAC or Opus, from its main stream): auto takes it when the "
-              "camera sends some, for the HDMI output and vigild's RTSP and NETIP servers; off leaves "
-              "it out. A change reconnects the camera's main stream." },
+              "camera sends some, for the recordings, the HDMI output and vigild's RTSP and NETIP "
+              "servers; off leaves it out. A change reconnects the camera's main stream." },
     { .key = "ptz", ENUM(config_camera_t, ptz, ptz_modes), .def_str = "auto", .live = 1, .label = "PTZ",
       .help = "How the camera is moved (pan, tilt, zoom, focus, presets). auto: NETIP's PTZ control for a "
               "netip:// camera, ONVIF's PTZ service for the others when the camera has one; netip, onvif: "

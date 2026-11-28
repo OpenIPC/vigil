@@ -163,27 +163,38 @@ of the same chunk, recorded as it came, never transcoded:
   sound transcoded for the web (recommended: to Opus with libopus's
   encoder, cheap at 8 kHz mono), the picture plays without it.
 
-The MP4 layer (`mp4_init_av`, `mp4_moof_build_av`, the parser reading a
-second `traf`, `mp4_audio_codec_string`) is written and tested
-(`test_rec`: files of the test clip with each codec that ffprobe reads
-as two tracks and ffmpeg decodes). Wiring it into the store, once the
-`audio` branch is in:
+How it is written (`rec_pool.c`):
 
-- `int rec_store_put_audio(int cam, const vg_audio_t *a)`, from
-  `channel.c`'s `on_audio` (the main session), into the writer's queue
-  like an AU (a `rec_au_t` tagged audio, with its `vg_audio_info_t`);
-  dropped, never waited for, when the queue is full.
-- The writer keeps a stream's frames until its next fragment cut and
-  writes them in that fragment (`mp4_moof_build_av`); the chunk's init
-  gets `mp4_init_av` with the stream's sound as it was when the chunk
-  opened (`vg_audio_info_t` to `mp4_audio_t`: PCMA `alaw`, PCMU `ulaw`,
-  AAC with its config, Opus with PreSkip 0: RTP does not carry the
-  encoder's); sound that changes format closes the chunk, as a picture
-  that changes size does; sound that starts mid-chunk waits for the next
-  chunk (a track cannot be added to a written `moov`).
-- `vgch` and the chunk table record whether there is sound and its codec;
-  readers (`rec_read.c`, the API's live and playback fMP4, exports) pass
-  track 2 on and add the audio codecs string to the video's.
+- `channel.c`'s `on_audio` hands the main session's frames to
+  `rec_store_put_audio` while the pictures are recorded (the schedule and
+  a hold stop both); they go through the writer's queue with the AUs,
+  dropped, never waited for, when it is full or the pictures are dropping
+  to a keyframe.
+- A chunk opens with the camera's sound as the writer last saw it
+  (`vg_audio_info_t` to `mp4_audio_t`: PCMA `alaw`, PCMU `ulaw`, AAC with
+  its config, Opus with PreSkip 0: RTP and NETIP do not carry the
+  encoder's). A chunk opened before any sound (a NETIP camera's first
+  picture comes before its first audio frame) keeps 1 KiB of room in its
+  first fragment: sound arriving during that fragment rewrites the init
+  with the audio track in place (then the chunk header with its new
+  length), so a reconnect does not cost a chunk. Sound of another format
+  than the chunk's, or sound coming later into a chunk without it, closes
+  the chunk at the next keyframe, as a picture that changes size does;
+  `RCF_AUDIO` marks a chunk with sound.
+- The fragment's frames are kept in RAM (at most 512 frames, 512 KiB) and
+  written after its pictures when the fragment is cut; the moof keeps
+  room for their traf. Their time is the camera's (on the pictures'
+  clock, the same anchor), in samples from the chunk's start, carried on
+  from the fragment before when it follows on within 200 ms, a gap
+  otherwise; a gap between two frames lengthens the first.
+- The recovery after a power cut checks the mdat against both trafs.
+- Readers: `rec_q_send` moves each fragment's sound with its pictures
+  (the same distance between them, in the sound's timescale), keep or
+  remove the gaps; exports keep track 2 whatever its codec, with its edit
+  list; the plan's `codecs` add the sound's when MSE takes it, and the
+  API's MSE init and fragments leave G.711 out (`mp4_init_drop_audio`,
+  the audio traf turned into a `free` box of the same size: the
+  `Content-Length` stays what the fragment table says).
 
 ### The index
 

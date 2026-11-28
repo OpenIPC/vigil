@@ -90,8 +90,19 @@ int mp4_codec_string(const mp4_track_t *t, char *out, size_t cap);
  * and lasts `dur_ms` (also the movie's duration: mehd, mvhd, tkhd). 0 or -1. */
 int mp4_init_edit(const uint8_t *init, size_t len, int64_t elst_media, uint64_t dur_ms, mp4_buf_t *out);
 
-/* The codecs string of a stored init segment (from its avcC / hvcC). */
+/* The codecs string of a stored init segment (from its avcC / hvcC), and
+ * its sound's after a comma when MSE takes it ("avc1.640028,mp4a.40.2");
+ * the video's alone. */
 int mp4_init_codecs(const uint8_t *init, size_t len, char *out, size_t cap);
+int mp4_init_video_codecs(const uint8_t *init, size_t len, char *out, size_t cap);
+
+/* The sound of a stored init segment: its codec, rate (the track's
+ * timescale) and MSE codecs string ("" for G.711). 0, or -1: none. */
+int mp4_init_audio(const uint8_t *init, size_t len, mp4_acodec_t *codec, unsigned *rate, char *mse, size_t cap);
+/* The init segment without its audio track, for a player that cannot
+ * take the sound (MSE and G.711): with mp4_moof_hide_audio on every
+ * fragment. 0 or -1. */
+int mp4_init_drop_audio(const uint8_t *init, size_t len, mp4_buf_t *out);
 
 typedef struct {
     uint32_t size, dur, flags;
@@ -126,7 +137,7 @@ typedef struct {
     uint32_t a_n;
     uint64_t a_tfdt, a_data_size, a_dur;
     uint32_t a_data_offset;
-    size_t   a_tfdt_at, a_trun_at;
+    size_t   a_tfdt_at, a_trun_at, a_traf_at;
     int      a_tfdt_v1;
 } mp4_moof_t;
 
@@ -137,6 +148,10 @@ int mp4_moof_parse(const uint8_t *moof, size_t len, mp4_moof_t *m);
 /* Sample i of a parsed moof; of its audio traf. */
 void mp4_moof_sample(const uint8_t *moof, const mp4_moof_t *m, uint32_t i, mp4_sample_t *s);
 void mp4_moof_audio_sample(const uint8_t *moof, const mp4_moof_t *m, uint32_t i, mp4_sample_t *s);
+/* The audio traf of a parsed moof turned into a 'free' box of the same
+ * size (players skip it; the sound's bytes stay in the mdat, unread), for
+ * an init without the sound (mp4_init_drop_audio). */
+void mp4_moof_hide_audio(uint8_t *moof, const mp4_moof_t *m);
 /* Rewrite a parsed moof's sequence number and decode times in place: the
  * video's, and the audio traf's (`atfdt`, in its timescale) if it has one. */
 void mp4_moof_patch_av(uint8_t *moof, const mp4_moof_t *m, uint32_t seq, uint64_t tfdt, uint64_t atfdt);

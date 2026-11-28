@@ -48,6 +48,10 @@ int  rec_store_put(int cam, int stream, const vg_au_t *au);
  * AU holds nothing to record. */
 rec_au_t *rec_au_from(int cam, int stream, const vg_au_t *au, uint64_t wall_us, size_t head);
 
+/* An audio frame of the stream (the camera's sound, source.h), recorded
+ * as the chunk's track 2: the same as rec_store_put. */
+int  rec_store_put_audio(int cam, int stream, const vg_audio_t *a);
+
 /* The stream stops (a reconnect, a pause): what comes next follows a gap. */
 void rec_store_break(int cam, int stream);
 

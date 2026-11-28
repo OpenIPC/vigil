@@ -476,7 +476,123 @@ static const uint8_t *child(const uint8_t *p, size_t len, const char *t, size_t 
     return NULL;
 }
 
+/* The audio trak among moov's children (its handler 'soun'), or NULL. */
+static const uint8_t *audio_trak_of(const uint8_t *init, size_t len, size_t *tl)
+{
+    size_t ml;
+    const uint8_t *moov = child(init, len, "moov", &ml);
+    for (size_t at = 8; moov && at + 8 <= ml;) {
+        uint32_t sz = rd32(moov + at);
+        if (sz < 8 || at + sz > ml) return NULL;
+        const uint8_t *t = moov + at;
+        size_t dl, hl;
+        const uint8_t *mdia = !memcmp(t + 4, "trak", 4) ? child(t + 8, sz - 8, "mdia", &dl) : NULL;
+        const uint8_t *hdlr = mdia ? child(mdia + 8, dl - 8, "hdlr", &hl) : NULL;
+        if (hdlr && hl >= 20 && !memcmp(hdlr + 16, "soun", 4)) {
+            *tl = sz;
+            return t;
+        }
+        at += sz;
+    }
+    return NULL;
+}
+
+int mp4_init_audio(const uint8_t *init, size_t len, mp4_acodec_t *codec, unsigned *rate, char *mse, size_t cap)
+{
+    size_t tl, dl, l;
+    const uint8_t *t = audio_trak_of(init, len, &tl);
+    const uint8_t *mdia = t ? child(t + 8, tl - 8, "mdia", &dl) : NULL;
+    if (!mdia) return -1;
+    const uint8_t *mdhd = child(mdia + 8, dl - 8, "mdhd", &l);
+    if (!mdhd || l < 24) return -1;
+    *rate = rd32(mdhd + (mdhd[8] == 1 ? 28 : 20));
+    const uint8_t *b = mdia;
+    size_t bl = dl;
+    static const char *const path[] = { "minf", "stbl", "stsd" };
+    for (size_t i = 0; i < 3 && b; ++i) b = child(b + 8, bl - 8, path[i], &bl);
+    if (!b || bl < 16 + 36) return -1;
+    const uint8_t *e = b + 16;
+    size_t el = rd32(e);
+    if (el > bl - 16 || el < 36) return -1;
+    mp4_audio_t a = { .codec = MP4_AUDIO_NONE, .rate = *rate, .channels = rd32(e + 24) >> 16 };
+    uint8_t asc[2] = { 0x10, 0 };
+    if (!memcmp(e + 4, "mp4a", 4)) {
+        a.codec = MP4_AUDIO_AAC;
+        const uint8_t *es = child(e + 36, el - 36, "esds", &l);
+        /* the DecoderSpecificInfo (tag 5, one-byte length as written here) */
+        for (size_t i = 12; es && i + 2 < l; ++i)
+            if (es[i] == 0x05 && es[i + 1] >= 1 && i + 2 + es[i + 1] <= l) {
+                asc[0] = es[i + 2];
+                break;
+            }
+        a.config = asc;
+        a.config_len = 2;
+    } else if (!memcmp(e + 4, "Opus", 4)) {
+        a.codec = MP4_AUDIO_OPUS;
+    } else if (!memcmp(e + 4, "alaw", 4)) {
+        a.codec = MP4_AUDIO_ALAW;
+    } else if (!memcmp(e + 4, "ulaw", 4)) {
+        a.codec = MP4_AUDIO_ULAW;
+    }
+    *codec = a.codec;
+    if (mse && cap && mp4_audio_codec_string(&a, mse, cap) < 0) mse[0] = 0;
+    return a.codec == MP4_AUDIO_NONE ? -1 : 0;
+}
+
+int mp4_init_drop_audio(const uint8_t *init, size_t len, mp4_buf_t *out)
+{
+    size_t tl;
+    const uint8_t *t = audio_trak_of(init, len, &tl);
+    for (size_t at = 0; at + 8 <= len;) {
+        uint32_t sz = rd32(init + at);
+        if (sz < 8 || at + sz > len) return -1;
+        if (memcmp(init + at + 4, "moov", 4)) {
+            mp4_put(out, init + at, sz);
+        } else {
+            size_t box = mp4_box_open(out, "moov");
+            for (size_t c = at + 8; c + 8 <= at + sz;) {
+                uint32_t cs = rd32(init + c);
+                if (cs < 8 || c + cs > at + sz) return -1;
+                if (init + c == t) {
+                    c += cs;
+                    continue;
+                }
+                if (!memcmp(init + c + 4, "mvex", 4)) {
+                    /* without track 2's trex */
+                    size_t mv = mp4_box_open(out, "mvex");
+                    for (size_t d = c + 8; d + 8 <= c + cs;) {
+                        uint32_t ds = rd32(init + d);
+                        if (ds < 8 || d + ds > c + cs) return -1;
+                        if (!(!memcmp(init + d + 4, "trex", 4) && ds >= 16 && rd32(init + d + 12) == 2))
+                            mp4_put(out, init + d, ds);
+                        d += ds;
+                    }
+                    mp4_box_close(out, mv);
+                } else {
+                    mp4_put(out, init + c, cs);
+                }
+                c += cs;
+            }
+            mp4_box_close(out, box);
+        }
+        at += sz;
+    }
+    return out->err ? -1 : 0;
+}
+
 int mp4_init_codecs(const uint8_t *init, size_t len, char *out, size_t cap)
+{
+    int rc = mp4_init_video_codecs(init, len, out, cap);
+    char a[24];
+    mp4_acodec_t codec;
+    unsigned rate;
+    size_t n = strlen(out);
+    if (rc == 0 && mp4_init_audio(init, len, &codec, &rate, a, sizeof a) == 0 && a[0] && n + 1 < cap)
+        snprintf(out + n, cap - n, ",%s", a);
+    return rc;
+}
+
+int mp4_init_video_codecs(const uint8_t *init, size_t len, char *out, size_t cap)
 {
     static const char *const path[] = { "moov", "trak", "mdia", "minf", "stbl", "stsd" };
     const uint8_t *b = init;
@@ -746,6 +862,7 @@ int mp4_moof_parse(const uint8_t *moof, size_t len, mp4_moof_t *m)
                 m->a_n = n;
                 m->a_data_offset = doff;
                 m->a_trun_at = trun_at;
+                m->a_traf_at = at;
             } else {
                 return -1;                              /* a track this format has not */
             }
@@ -808,6 +925,11 @@ void mp4_moof_patch_av(uint8_t *moof, const mp4_moof_t *m, uint32_t seq, uint64_
     w32(moof + m->seq_at, seq);
     put_tfdt(moof, m->tfdt_at, m->tfdt_v1, tfdt);
     if (m->a_n) put_tfdt(moof, m->a_tfdt_at, m->a_tfdt_v1, atfdt);
+}
+
+void mp4_moof_hide_audio(uint8_t *moof, const mp4_moof_t *m)
+{
+    if (m->a_traf_at) memcpy(moof + m->a_traf_at + 4, "free", 4);
 }
 
 void mp4_moof_patch(uint8_t *moof, const mp4_moof_t *m, uint32_t seq, uint64_t tfdt)

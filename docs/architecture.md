@@ -216,6 +216,7 @@ sends in its status (`channel_status_t.audio`, the API's
      +--> RTSP server: a second track in the stream's ring
      +--> NETIP server: 0x1FA frames between the pictures
      +--> audio_out: the one camera heard on HDMI (below)
+     +--> rec_store: track 2 of the recording's chunks
 ```
 
 **Playing** (`audio_out.c`) is one camera at a time, never mixed: the one
@@ -238,11 +239,12 @@ its licence is not GPL-compatible. A build without faad2 or libopus still
 receives, serves and (with the recording store) records AAC and Opus; only
 the HDMI output cannot play them.
 
-Not done: the sound in the recordings (the recording store's MP4 has room
-for a second track: docs/recording.md on the recording branch), in the
-browser (AAC and Opus play in MSE, G.711 needs transcoding, e.g. to Opus),
-and talking to a camera (NETIP's talk messages 1430-1434, ONVIF's audio
-back channel).
+Recorded: the main stream's sound is track 2 of its chunks
+([recording.md](recording.md#the-sound)), in every export, and in the MSE
+fragments when a browser plays it (AAC, Opus; G.711 is left out there).
+Not done: sound in the browser's live view (AAC and Opus play in MSE,
+G.711 needs transcoding, e.g. to Opus), and talking to a camera (NETIP's
+talk messages 1430-1434, ONVIF's audio back channel).
 
 ### The picture's shape
 

@@ -842,7 +842,7 @@ static void on_au(void *user, const vg_au_t *au)
 }
 
 /* An audio frame of the main session's camera: to the taps (vigild's
- * servers, the HDMI sound), and what it is to the status. Nothing here
+ * servers, the HDMI sound), to the recording, and what it is to the status. Nothing here
  * blocks or touches the video. */
 static void on_audio(void *user, const vg_audio_t *a)
 {
@@ -857,6 +857,9 @@ static void on_audio(void *user, const vg_audio_t *a)
     }
     s->last_audio = now;
     stream_tap_feed_audio(c->idx, a);
+    /* Recorded with the pictures, as track 2 of their chunk: whatever
+     * holds the pictures back (the schedule, a hold) holds it too. */
+    if (s->id == S_MAIN && c->store && c->rec_on && !c->rec_why[0]) rec_store_put_audio(c->idx, 0, a);
 }
 
 /* Its sound stopped (the connection ended, or none for LIVE_SECS). */

@@ -14,6 +14,8 @@ then:
     and the G.711 tone is 1 kHz; its first sound and picture are within
     300 ms of each other (the tracks' sender reports line them up);
   - a vigild B taking A's NETIP server hears the same codec;
+  - the recordings: each export has the picture and the sound (ffprobe,
+    ffmpeg), the MSE init has the sound for AAC and Opus, not G.711;
   - a vigild with -a CH:WAV decodes and resamples that camera's sound
     into a WAV file: 48 kHz stereo, as long as it ran, the 1 kHz tone
     (AAC and Opus when the build has their decoders);
@@ -138,7 +140,10 @@ def main():
                     "api:\n  listen: \"127.0.0.1:%d\"\n  shadow: \"%s/shadow\"\n  users: \"%s\"\n"
                     "web:\n  enabled: false\nonvif_server:\n  enabled: false\n"
                     "netip_server:\n  port: %d\n"
-                    "rtsp_server:\n  port: %d\n  auth: false\n" % (api_port, tmp, users, netip_port, rtsp_port))
+                    "rtsp_server:\n  port: %d\n  auth: false\n"
+                    "record:\n  path: %s/rec\n  allow_rootfs: true\n  chunk_mb: 4\n  pool_mb: 80\n  flush_s: 1\n"
+                    % (api_port, tmp, users, netip_port, rtsp_port, tmp))
+        os.makedirs(os.path.join(tmp, "rec"), exist_ok=True)
         alog = os.path.join(tmp, "a.log")
         procs.append(subprocess.Popen([vigild, "-f", cfg, "-t", "150"], stdout=open(alog, "w"),
                                       stderr=subprocess.STDOUT))
@@ -200,6 +205,33 @@ def main():
               "a camera without sender reports, by arrival: within 300 ms (%s, %s)" % (vt, at))
 
         check(wait_for(lambda: "malformed packets" in open(alog).read(), 10), "the garbage is said")
+
+        # the recordings: picture and sound in each export; MSE leaves G.711 out
+        t_now = time.time()
+        for i, (name, _, _, codec, rate, ffcodec) in enumerate(CASES):
+            for k in range(2):
+                cam = 2 * i + 1 + k
+                st, h, body = api.call("GET", "/api/v1/record/export.mp4?camera=%d&from=%.3f&to=%.3f"
+                                       % (cam, t_now - 14, t_now - 4))
+                out = os.path.join(tmp, "rec-%d.mp4" % cam)
+                open(out, "wb").write(body if st == 200 else b"")
+                r = run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,codec_name,sample_rate,duration",
+                         "-of", "json", out], 20)
+                ss = json.loads(r.stdout).get("streams", []) if r and r.returncode == 0 else []
+                a = [x for x in ss if x.get("codec_type") == "audio"]
+                v = [x for x in ss if x.get("codec_type") == "video"]
+                ad = float(a[0].get("duration", 0)) if a else 0
+                d = run(["ffmpeg", "-v", "error", "-i", out, "-f", "null", "-"], 30)
+                check(st == 200 and v and a and a[0].get("codec_name") == ffcodec and int(a[0].get("sample_rate", 0)) ==
+                      rate and ad > 7 and d is not None and not d.stderr.strip(),
+                      "%s (CAM%d) recorded with its sound: %s, %.1f s of %s, decodes cleanly"
+                      % (name, cam, h.get("X-Vigil-Codecs"), ad, ffcodec))
+            st, h, _ = api.call("GET", "/api/v1/record/init?camera=%d&at=%.3f" % (2 * i + 1, t_now - 10))
+            mse = codec in ("AAC", "Opus")
+            check(st == 200 and h.get("X-Vigil-Audio") == ("included" if mse else "left out") and
+                  ("," in h.get("X-Vigil-Codecs", "")) == mse,
+                  "%s: the MSE init %s the sound (%s, %s)" % (name, "has" if mse else "leaves out",
+                                                            h.get("X-Vigil-Audio"), h.get("X-Vigil-Codecs")))
 
         # vigild B over A's NETIP server
         bport = free_port()

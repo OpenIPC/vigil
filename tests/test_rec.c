@@ -11,6 +11,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1068,6 +1069,189 @@ static void probe(const char *file, const char *entries, char *out, size_t cap)
     out[strcspn(out, "\n")] = 0;
 }
 
+/* ---- the camera's sound in the pool ------------------------------------------------------- */
+
+/* Every stream of a file: "video:h264:4.000|audio:aac:4.032|" ("" without ffprobe). */
+static void probe_all(const char *file, char *out, size_t cap)
+{
+    char cmd[900];
+    out[0] = 0;
+    if (system("command -v ffprobe >/dev/null 2>&1")) return;
+    snprintf(cmd, sizeof cmd,
+             "ffprobe -v error -show_entries stream=codec_type,codec_name,duration -of csv=p=0 '%s' 2>&1", file);
+    FILE *f = popen(cmd, "r");
+    if (!f) return;
+    char line[256];
+    size_t n = 0;
+    while (fgets(line, sizeof line, f) && n + strlen(line) + 2 < cap) {
+        line[strcspn(line, "\n")] = 0;
+        /* csv gives codec_name:codec_type:duration */
+        char name[32] = "", type[16] = "", dur[32] = "";
+        sscanf(line, "%31[^,],%15[^,],%31s", name, type, dur);
+        n += (size_t)snprintf(out + n, cap - n, "%s:%s:%s|", type, name, dur);
+    }
+    pclose(f);
+}
+
+static int decode_errors(const char *file)
+{
+    char cmd[900];
+    if (system("command -v ffmpeg >/dev/null 2>&1")) return 0;
+    snprintf(cmd, sizeof cmd, "ffmpeg -v error -i '%s' -f null - 2>&1", file);
+    FILE *f = popen(cmd, "r");
+    if (!f) return -1;
+    char line[512];
+    int n = 0;
+    while (fgets(line, sizeof line, f)) ++n;
+    pclose(f);
+    return n;
+}
+
+static double stream_dur(const char *probed, const char *type)
+{
+    const char *p = strstr(probed, type);
+    if (!p) return -1;
+    p += strlen(type);
+    return *p == ':' ? atof(p + 1) : -1;
+}
+
+/* `secs` of camera `cam`: the H.264 clip at 25 fps and the sound `ai`,
+ * frames from `f` (`samples` each), interleaved by time from `t0`; the
+ * sound starting `a_delay_us` after the picture. */
+static uint64_t record_av(rec_pool_t *p, int cam, uint64_t t0, int secs, const vg_audio_info_t *ai, const aframes_t *f,
+                          uint64_t a_delay_us)
+{
+    uint64_t end = t0 + (uint64_t)secs * 1000000, tv = t0, ta = t0 + a_delay_us;
+    int vi = 0, ai_i = 0;
+    while (tv < end || ta < end) {
+        if (tv <= ta && tv < end) {
+            feed(p, &g_h264, vi++, cam, tv);
+            if (vi % 25 == 0) rec_pool_tick(p, (time_t)(tv / 1000000), tv);
+            tv += FRAME;
+        } else if (ta < end) {
+            int k = ai_i++ % f->n;
+            rec_aframe_t a = { .cam = (uint8_t)cam, .stream = 0, .info = *ai, .pts_us = ta, .samples = f->samples[k],
+                               .data = f->p[k], .len = (uint32_t)f->len[k] };
+            rec_pool_put_audio(p, &a);
+            ta += (uint64_t)f->samples[k] * 1000000 / ai->rate;
+        } else {
+            break;
+        }
+    }
+    return end;
+}
+
+/* An export of camera `cam` (1-based) for [from, to) into `file`;
+ * `mse`: as the API's MSE fragments (G.711 left out). */
+static int export_av(rec_pool_t *p, int cam, uint64_t from, uint64_t to, const char *file, int mse, rec_plan_t *pl)
+{
+    if (rec_q_plan(p, cam, 0, from, to, 0, 0, pl) < 0 || !pl->n) return -1;
+    mp4_buf_t init = { 0 };
+    int drop = mse && pl->arate && !pl->amse;
+    int rc = drop ? mp4_init_drop_audio(pl->init, pl->init_len, &init) : rec_q_export_init(pl, from, to, 0, &init);
+    fsink_t s = { fopen(file, "wb"), 0 };
+    if (rc == 0 && s.f && to_file(&s, init.p, init.len) == 0)
+        rc = rec_q_send(p, pl, pl->first_tick, REC_GAPS_KEEP | (drop ? REC_SEND_NO_AUDIO : 0), 1, to_file, &s);
+    else
+        rc = -1;
+    if (s.f) fclose(s.f);
+    mp4_buf_free(&init);
+    return rc;
+}
+
+static void test_pool_audio(void)
+{
+    char dir[600], file[700], out[512];
+    snprintf(dir, sizeof dir, "%s/audio", g_work);
+    rm_rf(dir);
+    rec_pool_t p;
+    rec_pool_init(&p);
+    rec_pool_cfg_t cfg = pool_cfg(dir, 4, 64);
+    CHECK(mount_full(&p, &cfg) == 0, "a pool for the sound");
+    size_t len;
+    uint8_t *aacb = load("tone_16k.aac", &len);
+    static aframes_t aac, g711;
+    uint8_t asc[2];
+    adts_frames(aacb, len, &aac, asc);
+    vg_audio_info_t ai_aac = { .codec = VG_AUDIO_AAC, .rate = 16000, .channels = 1, .config = { asc[0], asc[1] },
+                               .config_len = 2 };
+    vg_audio_info_t ai_alaw = { .codec = VG_AUDIO_PCMA, .rate = 8000, .channels = 1 };
+    static uint8_t tone[50][160];
+    for (int k = 0; k < 50; ++k)
+        for (int j = 0; j < 160; ++j) {
+            /* a 1 kHz tone, A-law by the table's inverse for a few levels: close enough */
+            double v = sin(2 * 3.14159265358979 * 1000 * (k * 160 + j) / 8000.0);
+            tone[k][j] = v > 0.5 ? 0xA5 : v > 0 ? 0xD5 : v > -0.5 ? 0x55 : 0x25;
+        }
+    memset(&g711, 0, sizeof g711);
+    g711.n = 50;
+    for (int k = 0; k < 50; ++k) {
+        g711.p[k] = tone[k];
+        g711.len[k] = 160;
+        g711.samples[k] = 160;
+    }
+    /* CAM1 AAC, CAM2 G.711, CAM3 AAC then G.711 (a change), CAM4 the
+     * sound 300 ms after its first picture (the init takes it in). */
+    uint64_t t0 = T0;
+    record_av(&p, 0, t0, 12, &ai_aac, &aac, 0);
+    record_av(&p, 1, t0, 12, &ai_alaw, &g711, 0);
+    uint64_t t = record_av(&p, 2, t0, 6, &ai_aac, &aac, 0);
+    record_av(&p, 2, t, 6, &ai_alaw, &g711, 0);
+    record_av(&p, 3, t0, 12, &ai_aac, &aac, 300000);
+    rec_pool_unmount(&p);
+    CHECK(mount_full(&p, &cfg) == 0, "mounted again");
+
+    static const struct { int cam; const char *name, *codec; } k[] = {
+        { 1, "aac", "aac" }, { 2, "alaw", "pcm_alaw" }, { 4, "late", "aac" } };
+    for (size_t i = 0; i < sizeof k / sizeof k[0]; ++i) {
+        rec_plan_t pl;
+        snprintf(file, sizeof file, "%s/av-%s.mp4", g_work, k[i].name);
+        CHECK(export_av(&p, k[i].cam, t0, t0 + 12000000, file, 0, &pl) == 0 && !pl.format_change,
+              "%s: exported, one format", k[i].name);
+        CHECK(pl.arate == (k[i].cam == 2 ? 8000u : 16000u) && pl.amse == (k[i].cam != 2) &&
+                  (k[i].cam == 2 ? !strchr(pl.codecs, ',') : strstr(pl.codecs, ",mp4a.40.2") != NULL),
+              "%s: the plan's sound: %u Hz, MSE %d, codecs %s", k[i].name, pl.arate, pl.amse, pl.codecs);
+        rec_plan_free(&pl);
+        probe_all(file, out, sizeof out);
+        if (!out[0]) continue;
+        double vd = stream_dur(out, "video:h264"), ad = stream_dur(out, k[i].codec);
+        int errs = decode_errors(file);
+        CHECK(strstr(out, "audio") && vd > 11 && ad > 11 && ad < 12.6 && errs == 0,
+              "%s: ffprobe sees the picture and the sound, ffmpeg decodes them: %s (%d errors)", k[i].name, out, errs);
+    }
+    /* MSE: G.711 left out, the picture alone and whole. */
+    rec_plan_t pl;
+    snprintf(file, sizeof file, "%s/av-alaw-mse.mp4", g_work);
+    CHECK(export_av(&p, 2, t0, t0 + 12000000, file, 1, &pl) == 0, "G.711 for MSE");
+    rec_plan_free(&pl);
+    probe_all(file, out, sizeof out);
+    if (out[0]) CHECK(!strstr(out, "audio") && strstr(out, "video") && decode_errors(file) == 0, "MSE without G.711: %s", out);
+    /* The change of sound: the plan stops at it, the next chunk has the G.711. */
+    CHECK(rec_q_plan(&p, 3, 0, t0, t0 + 12000000, 0, 0, &pl) == 0 && pl.format_change && pl.arate == 16000,
+          "a change of sound: a chunk of its own (at %llu)", (unsigned long long)pl.next_us);
+    uint64_t next = pl.next_us;
+    rec_plan_free(&pl);
+    CHECK(next && rec_q_plan(&p, 3, 0, next, t0 + 12000000, 0, 0, &pl) == 0 && pl.arate == 8000,
+          "after it: G.711 (%u Hz)", pl.arate);
+    rec_plan_free(&pl);
+
+    /* A power cut with sound in the open chunk: what was written comes back with it. */
+    record_av(&p, 0, t0 + 20000000, 6, &ai_aac, &aac, 0);
+    rec_pool_flush(&p);
+    rec_pool_abandon(&p);
+    CHECK(mount_full(&p, &cfg) == 0, "mounted after the cut");
+    snprintf(file, sizeof file, "%s/av-cut.mp4", g_work);
+    CHECK(export_av(&p, 1, t0 + 20000000, t0 + 26000000, file, 0, &pl) == 0 && pl.arate == 16000,
+          "recovered with its sound");
+    rec_plan_free(&pl);
+    probe_all(file, out, sizeof out);
+    if (out[0]) CHECK(strstr(out, "audio:aac") && decode_errors(file) == 0, "recovered: %s", out);
+    rec_pool_unmount(&p);
+    rec_pool_free(&p);
+    free(aacb);
+    rm_rf(dir);
+}
+
 static void test_export_day(void)
 {
     char dir[600], file[700];
@@ -1345,6 +1529,7 @@ int main(int argc, char **argv)
     test_rebuild();
     test_bframes();
     test_export_day();
+    test_pool_audio();
     test_query_speed();
     test_power_cut(all);
     printf("%d checks, %d failed\n", g_checks, g_fail);

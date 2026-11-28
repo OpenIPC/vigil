@@ -63,6 +63,7 @@ enum {
     RCF_EVENTS    = 1u << 0,            /* events fall inside it */
     RCF_GAPS      = 1u << 1,            /* a fragment follows a gap (spans need its fragment table) */
     RCF_RECOVERED = 1u << 2,            /* closed by the recovery after a power cut */
+    RCF_AUDIO     = 1u << 3,            /* its init has the camera's sound as track 2 */
 };
 
 typedef struct {

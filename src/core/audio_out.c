@@ -166,7 +166,7 @@ static void set_status(int ch, int playing, const vg_audio_info_t *ai, const cha
     A.st.playing = playing;
     if (ai) A.st.ai = *ai;
     else memset(&A.st.ai, 0, sizeof A.st.ai);
-    snprintf(A.st.why, sizeof A.st.why, "%s", why);
+    snprintf(A.st.why, sizeof A.st.why, "%.63s", why);
     pthread_mutex_unlock(&A.lock);
 }
 
