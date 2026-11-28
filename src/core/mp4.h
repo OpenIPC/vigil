@@ -1,18 +1,14 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* mp4.h — the few ISO BMFF (MP4) boxes vigild writes: fragmented MP4 with
- * one video track, for the browser's Media Source Extensions.
+/* mp4.h — the few ISO BMFF (MP4) boxes the recording store writes and reads.
  *
- * An init segment (ftyp + moov: H.264 'avc1' with 'avcC', H.265 'hvc1'
- * with 'hvcC', timescale 90 kHz, an empty sample table and 'mvex'), then
+ * Fragmented MP4 with one video track (docs/recording.md): an init
+ * segment (ftyp + moov: H.264 'avc1' with 'avcC', H.265 'hvc1' with
+ * 'hvcC', timescale 90 kHz, an empty sample table and 'mvex'), then
  * fragments, each a 'moof' (mfhd, traf: tfhd with default-base-is-moof,
  * tfdt version 1, trun with every sample's duration, size and flags, and
  * composition offsets when there are B-frames) and an 'mdat' of samples
  * whose NAL units carry 4-byte lengths instead of start codes.
- *
- * This is the subset of the recording store's writer (branch recording-v2,
- * docs/recording.md "Inside a chunk") that the live view needs, with the
- * same declarations: when that writer lands, it replaces this file and
- * mp4.c, and the live view (src/api/web_live.c) builds on it unchanged.
+ * Hand-written: no muxer library, nothing allocated but the output.
  */
 #ifndef MP4_H
 #define MP4_H
@@ -53,13 +49,22 @@ typedef struct {
     size_t         ps_len[3];
 } mp4_track_t;
 
-/* ftyp + moov into `b`. `elst_media` < 0: no edit list (the only form
- * this subset writes; `dur_ms` is then ignored). Returns 0, or -1 when
- * the parameter sets do not parse. */
+/* ftyp + moov into `b`. With `elst_media` >= 0, an edit list starting the
+ * presentation `elst_media` ticks into the media, `dur_ms` long (0: to
+ * the end), and the movie's duration (mehd) said to be `dur_ms`.
+ * Returns 0, or -1 when the parameter sets do not parse. */
 int mp4_init(mp4_buf_t *b, const mp4_track_t *t, int64_t elst_media, uint64_t dur_ms);
 
 /* The RFC 6381 codecs string for MSE: "avc1.640028", "hvc1.1.6.L93.B0". */
 int mp4_codec_string(const mp4_track_t *t, char *out, size_t cap);
+
+/* A stored init segment (ftyp + moov as mp4_init wrote it) with an edit
+ * list added: the presentation starts `elst_media` ticks into the media
+ * and lasts `dur_ms` (also the movie's duration: mehd, mvhd, tkhd). 0 or -1. */
+int mp4_init_edit(const uint8_t *init, size_t len, int64_t elst_media, uint64_t dur_ms, mp4_buf_t *out);
+
+/* The codecs string of a stored init segment (from its avcC / hvcC). */
+int mp4_init_codecs(const uint8_t *init, size_t len, char *out, size_t cap);
 
 typedef struct {
     uint32_t size, dur, flags;
@@ -71,5 +76,25 @@ size_t mp4_moof_size(uint32_t n, int with_cts);
 /* Write it to `out` (mp4_moof_size bytes); the samples follow in an mdat
  * right after it (its 8-byte header included in the data offset). */
 void mp4_moof_build(uint8_t *out, uint32_t seq, uint64_t tfdt, const mp4_sample_t *s, uint32_t n, int with_cts);
+
+typedef struct {
+    uint32_t seq;
+    uint64_t tfdt;
+    uint32_t n;                         /* samples */
+    uint64_t data_size, dur;            /* their sizes and durations, summed */
+    uint32_t data_offset;               /* from the moof's start */
+    uint32_t first_flags;
+    size_t   seq_at, tfdt_at;           /* where the values are, for rewriting */
+    int      tfdt_v1;
+    size_t   trun_at;                   /* the trun box, for mp4_moof_sample */
+} mp4_moof_t;
+
+/* Parse a moof box (`len` bytes from its start). 0, or -1 when it is not
+ * one this file format writes (one track, default-base-is-moof). */
+int mp4_moof_parse(const uint8_t *moof, size_t len, mp4_moof_t *m);
+/* Sample i of a parsed moof. */
+void mp4_moof_sample(const uint8_t *moof, const mp4_moof_t *m, uint32_t i, mp4_sample_t *s);
+/* Rewrite a parsed moof's sequence number and decode time in place. */
+void mp4_moof_patch(uint8_t *moof, const mp4_moof_t *m, uint32_t seq, uint64_t tfdt);
 
 #endif /* MP4_H */

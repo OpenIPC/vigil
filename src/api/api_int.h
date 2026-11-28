@@ -62,6 +62,9 @@ void api_unmount(void);
 void api_request_as(const char *user, unsigned perms, const char *session);
 void api_session_check(int (*alive)(const char *sess));
 
+/* /api/v1/record/... (api_rec.c); 0 when `uri` is not one of them. */
+int api_rec_request(struct mg_connection *conn, const char *uri, const char *method);
+
 /* /api/v1/me, /api/v1/users..., /api/v1/groups... (api_users.c). */
 int api_users_request(struct mg_connection *conn, const char *uri, const char *method);
 
