@@ -966,7 +966,8 @@ For example:
       "events": ["motion"], "decoding": true, "view": "main", "no_decoder": false, "recording": true, "rec_state": "recording",
       "rec_bytes": 73400320,
       "codec": "H.265", "width": 1920, "height": 1080, "fps": 25,
-      "main_kbps": 4096, "sub_kbps": 0 }
+      "main_kbps": 4096, "sub_kbps": 0,
+      "audio": { "codec": "G.711A", "rate": 8000, "channels": 1 } }
   ]
 }
 ```
@@ -1019,7 +1020,10 @@ until the stream says. `main_kbps` and `sub_kbps` are what each stream
 brings in, kbit/s of video averaged over 2 s (0 while it does not run);
 the platform's `max_in_kbps` is the chip's rated incoming bandwidth for
 network cameras, every stream together (0: not known), which the Channels
-page shows their sum against.
+page shows their sum against. `audio` is the camera's sound while it
+arrives (its main stream's: `codec` `G.711A`, `G.711U`, `AAC` or `Opus`,
+`rate` in Hz, `channels`), `null` when it sends none, uses a codec vigil
+does not take, or `cameras[].audio` is `off`.
 
 ### `GET /api/v1/schema`
 
@@ -1689,9 +1693,9 @@ goes on past it), and `export.mp4` leaves it out (`X-Vigil-Offline: 1`;
 | `GET /api/v1/record/days?camera=&stream=&month=YYYY-MM` | `{"days": [1, 5, 28]}`: the days of the month (local time) with video. |
 | `GET /api/v1/record/spans?camera=&stream=&from=&to=` | `{"spans": [{"from", "to", "events": [{"time", "type", "duration"}]}]}`: the recorded spans in the range, in time order, each with the events in it. |
 | `GET /api/v1/record/events?camera=&type=&from=&to=&limit=&order=asc\|desc` | `{"events": [{"time", "duration", "camera", "type", "recorded"}]}`: events starting in the range (camera and type optional; types as in [Camera events](#camera-events)); `recorded`: the camera's stream was being recorded then; `duration` so far for one going on. `limit` 1..100000, default 1000. |
-| `GET /api/v1/record/init?camera=&stream=&at=` | The MSE init segment (`ftyp`+`moov`) of the video at or after `at`; `X-Vigil-Codecs` has the codecs string for `MediaSource.isTypeSupported` (`avc1.640028`, `hvc1.1.6.L120.90`). |
-| `GET /api/v1/record/fragments?camera=&stream=&from=&count=&cont=&base=` | `count` (1..64, default 4) fragments (`moof`+`mdat`), from the one holding `from` back to its keyframe, or with `cont=1` from the first starting at or after `from`. Their decode times are seconds since `base` (default: local midnight of `from`, in `X-Vigil-Base`), so requests one after another make one timeline; `X-Vigil-Next` is where the next request starts (`cont=1`). `X-Vigil-Format-Change: 1`: the video after these is of another format: ask for a new init there. |
-| `GET /api/v1/record/export.mp4?camera=&stream=&from=&to=&gaps=&layout=frag` | The range as one fragmented MP4, made while it is sent (`Content-Length` known ahead, `Content-Disposition` `CAM1_YYYYmmdd_HHMMSS.mp4`): the init segment with an edit list that starts the picture at `from` and the durations filled in, a segment index (`sidx`: each fragment's size and time, for a player to know the length and seek), then the fragments from the keyframe at or before `from` to the one holding `to`. `gaps=keep` (default) keeps the gaps on the clock; `remove` plays the spans one after the other; `split` answers `{"files": [{"from", "to", "url"}]}`, one export per span. A change of format inside the range ends the file there (`X-Vigil-Format-Change`). `layout=faststart` is not there yet (`501`). `404`: no video in the range. |
+| `GET /api/v1/record/init?camera=&stream=&at=` | The MSE init segment (`ftyp`+`moov`) of the video at or after `at`; `X-Vigil-Codecs` has the codecs string for `MediaSource.isTypeSupported` (`avc1.640028`, `hvc1.1.6.L120.90`), with the camera's sound when a browser plays it (`avc1.640028,mp4a.40.2`, `…,opus`). `X-Vigil-Audio`: `included`, `none`, or `left out` (G.711, which MSE does not take: the init has the picture alone, and the fragments' sound is hidden, a `free` box, so the picture plays). |
+| `GET /api/v1/record/fragments?camera=&stream=&from=&count=&cont=&base=` | `count` (1..64, default 4) fragments (`moof`+`mdat`), from the one holding `from` back to its keyframe, or with `cont=1` from the first starting at or after `from`. Their decode times are seconds since `base` (default: local midnight of `from`, in `X-Vigil-Base`), so requests one after another make one timeline; `X-Vigil-Next` is where the next request starts (`cont=1`). `X-Vigil-Format-Change: 1`: the video after these is of another format (or another sound: a chunk of its own): ask for a new init there. |
+| `GET /api/v1/record/export.mp4?camera=&stream=&from=&to=&gaps=&layout=frag` | The range as one fragmented MP4, made while it is sent (`Content-Length` known ahead, `Content-Disposition` `CAM1_YYYYmmdd_HHMMSS.mp4`): the init segment with an edit list that starts the picture at `from` and the durations filled in, a segment index (`sidx`: each fragment's size and time, for a player to know the length and seek), then the fragments from the keyframe at or before `from` to the one holding `to`. `gaps=keep` (default) keeps the gaps on the clock; `remove` plays the spans one after the other; `split` answers `{"files": [{"from", "to", "url"}]}`, one export per span. A change of format inside the range ends the file there (`X-Vigil-Format-Change`). `layout=faststart` is not there yet (`501`). `404`: no video in the range. The camera's sound, when it was recorded, is the file's second track, whatever its codec (G.711 too: players other than browsers take it). |
 | `DELETE /api/v1/record/recordings?camera=&from=&to=` | Frees the chunks of the camera (0 or none: every camera) wholly inside the range: `{"freed": n}`. Needs `storage`. |
 | `POST /api/v1/record/takeover?target=` | Another recorder's pool (a target's `state` `read-only`, not by its role) becomes this one's: every such target, or the one named; answered with the status. `409` when there is none. Needs `storage`. |
 

@@ -58,6 +58,10 @@ typedef struct {
      * restart of the camera's streams. */
     ch_events_mode_t events[CHANNEL_MAX];
     const char *onvif_urls[CHANNEL_MAX];
+    /* The camera's sound is not asked for (cameras[].audio off): its RTSP
+     * audio track is not set up, NETIP audio frames are dropped. A change
+     * restarts the camera's main stream. */
+    char        audio_off[CHANNEL_MAX];
 } channels_config_t;
 
 /* What a channel is doing, for the tile and the API (ch_state_name). */
@@ -152,6 +156,9 @@ typedef struct {
     /* Each stream's own, whether shown or not: [0] main, [1] sub (for the
      * ONVIF server's profiles). 0 / VG_CODEC_NONE until it is known. */
     struct { vg_codec_t codec; unsigned width, height, fps; } streams[2];
+    /* The camera's sound (its main stream's), while it arrives (within the
+     * last 3 s): codec VG_AUDIO_NONE when it has none, or audio is off. */
+    vg_audio_info_t audio;
     char       host[64];
     char       name[32];            /* the configured name, else `title` */
     char       title[32];           /* what the camera calls the channel (NETIP

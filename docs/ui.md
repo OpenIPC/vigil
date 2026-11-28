@@ -174,7 +174,9 @@ on a camera's tile, a submenu: the last 5 minutes, 15 minutes or hour of
 that camera to the first USB disk or share that is not the recording
 disk (a toast says where; BACKUP's Jobs follows it; it needs the `backup`
 permission); **PTZ** (the camera
-the menu was opened on, [below](#ptz)); **Display** (the Display settings
+the menu was opened on, [below](#ptz)); **Audio from this camera** / **Audio
+off** (a camera with sound, on a board that plays it: [below](#sound));
+**Display** (the Display settings
 screen, below); **Split**, a
 submenu of the layouts; and **Exit**: Logout, Reboot, Shutdown, Cancel
 (below). Nothing else (full screen is a double click or Enter, pages the
@@ -195,6 +197,27 @@ page to look through them yet: the API lists and serves them, and the
 playback page to come will show them on its timeline.
 
 ![A snapshot kept](../tests/ui/snapshot_toast.png)
+
+### Sound
+
+On a board that plays sound (SigmaStar; `hal_caps()->audio_out`)
+one camera is heard at a time, never two mixed (`src/core/audio_out.c`):
+
+- full screen (a double click, Enter, Split's 1 window): the camera shown,
+  unless the user turned it off there (the context menu's **Audio off**);
+  the next camera shown full screen is heard again;
+- in a grid: the tile the user picked, none at first: the context menu of
+  a camera that sends sound has **Audio from this camera** (and **Audio
+  off** on the one heard), `A` does the same on the selected tile, and the
+  selected tile shows a dim speaker among its icons that does it when
+  clicked.
+
+The tile heard shows the speaker in the accent colour. A camera without
+sound has neither the menu item nor a speaker. The volume and mute are
+Display → Output's (`display.hdmi_volume`, `hdmi_mute`).
+
+![Audio from this camera](../tests/ui/audio_menu.png)
+![The tile heard and the selected one's speaker](../tests/ui/audio_tile.png)
 
 **A submenu opens under the pointer**, as on a desktop: resting on Split
 for 200 ms (`duration.submenu_open` in `src/ui/theme.json`) opens it, so
@@ -1171,6 +1194,7 @@ longer opens the on-screen keyboard: type into it.
 | | PgUp / PgDn, `[` / `]` | previous / next page |
 | | `M`, F2 | main menu |
 | | `S`, F12 | a snapshot of the selected camera (or the one full screen), kept; a toast says where |
+| | `A` | the selected camera's sound, and off again (where the board plays sound) |
 | | Menu key, Shift+F10 | context menu of the selected camera; Right (or Enter) on Split opens it, Left or Esc closes it |
 | | Tab | to the navigation bar (it comes up while it has the focus) |
 | | `P` | PTZ of the selected camera |

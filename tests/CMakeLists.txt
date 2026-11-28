@@ -2,6 +2,10 @@
 add_executable(test_core test_core.c)
 target_link_libraries(test_core PRIVATE vigil_core)
 add_test(NAME core COMMAND test_core ${CMAKE_CURRENT_SOURCE_DIR}/data)
+# The cameras' sound: formats, RTP and NETIP audio, A/V timestamps.
+add_executable(test_audio test_audio.c)
+target_link_libraries(test_audio PRIVATE vigil_core)
+add_test(NAME audio COMMAND test_audio ${CMAKE_CURRENT_SOURCE_DIR}/data)
 # The recording store: records, boxes, the ring, power cuts, rebuild, export.
 add_executable(test_rec test_rec.c)
 target_link_libraries(test_rec PRIVATE vigil_core)
@@ -196,6 +200,12 @@ if(Python3_FOUND)
     add_test(NAME events_e2e
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/events_test.py $<TARGET_FILE:vigild>
                      ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264)
+    # The cameras' sound: RTSP and NETIP cameras with G.711, AAC and Opus,
+    # through vigild's RTSP server (ffprobe, ffmpeg) and NETIP server.
+    add_test(NAME audio_e2e
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/audio_test.py $<TARGET_FILE:vigild>
+                     ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264)
+    set_tests_properties(audio_e2e PROPERTIES SKIP_RETURN_CODE 77)
     # Snapshots: the cameras' own (NETIP, ONVIF, a URL), the API's logins
     # (Digest too), the ONVIF server's GetSnapshotUri, pictures on events,
     # mailed, and the directory's cap.

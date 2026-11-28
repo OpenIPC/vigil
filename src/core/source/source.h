@@ -10,7 +10,9 @@
  *                                              through hal_capture.h)
  *
  * Every driver hands out the same thing: Annex-B access units (vg_au_t),
- * which the channel runs through au_norm before decoding and recording.
+ * which the channel runs through au_norm before decoding and recording,
+ * and, where the protocol carries the camera's sound and the channel asks
+ * for it (`audio`), audio frames (vg_audio_t) stamped on the video's clock.
  * Adding a protocol = one source_<name>.c with a source_ops_t, listed in
  * source.c.
  */
@@ -21,6 +23,9 @@
 #include "vg_types.h"
 
 typedef struct source source_t;
+
+/* One audio frame, on the session thread; must not block. */
+typedef void (*audio_emit_fn)(void *user, const vg_audio_t *a);
 
 /* Why a source failed, as far as the protocol tells: what the tile says. */
 typedef enum {
@@ -81,6 +86,15 @@ struct source {
      * them and reports them to cam_events.h as they come, and clears what
      * it reported when the connection ends or this is unset. */
     volatile int events;
+    /* Set by the channel before open: hand the camera's sound to `audio`
+     * (when the protocol has it and the codec is one vigil takes: G.711,
+     * AAC, Opus). Audio never costs the video: a track that cannot be set
+     * up or turns out broken is dropped, logged once, and the video goes
+     * on. `audio_info` is the track of this connection once known
+     * (codec VG_AUDIO_NONE: none). */
+    audio_emit_fn audio;
+    void       *audio_user;
+    vg_audio_info_t audio_info;
     void       *priv;
 };
 

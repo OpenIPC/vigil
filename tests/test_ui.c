@@ -32,6 +32,7 @@
 #include "hal_capture.h"
 #include "hal_decoder.h"
 #include "hal_display.h"
+#include "audio_out.h"
 #include "hal_audio.h"
 #include "hal_ui.h"
 #include "input_evdev.h"
@@ -120,6 +121,9 @@ int hal_audio_set_volume(unsigned volume, int mute)
     g_mute = mute;
     return 0;
 }
+int  hal_audio_open(unsigned rate, unsigned channels) { (void)rate; (void)channels; return -1; }
+int  hal_audio_write(const int16_t *pcm, unsigned frames) { (void)pcm; (void)frames; return -1; }
+void hal_audio_close(void) {}
 
 /* Black holes for the tests' references; for the screenshots, the boards'
  * magenta key, replaced by a picture when the screen is written (shot),
@@ -187,7 +191,18 @@ static int g_xm_chan4;
 static int      g_ev0_set;
 static unsigned g_ev0;
 
+/* CAM1 and CAM2 send sound (test_audio_selection). */
+static int g_fake_audio;
+
+static void fake_status_base(int idx, ui_chan_t *st);
 static void fake_status(int idx, ui_chan_t *st)
+{
+    fake_status_base(idx, st);
+    if (g_fake_audio && idx == 0) snprintf(st->audio, sizeof st->audio, "G.711A 8 kHz");
+    if (g_fake_audio && idx == 1) snprintf(st->audio, sizeof st->audio, "AAC 16 kHz");
+}
+
+static void fake_status_base(int idx, ui_chan_t *st)
 {
     switch (idx) {
     case 0:
@@ -5092,6 +5107,126 @@ static void shots_account(void)
 
 /* ---- the keyboard ------------------------------------------------------------------------------- */
 
+/* The speaker on tile `t`: shown, and in the accent colour (heard) or not. */
+static lv_obj_t *speaker(lv_obj_t *o)
+{
+    if (!o) return NULL;
+    if (lv_obj_check_type(o, &lv_image_class) && visible(o) &&
+        (lv_image_get_src(o) == &ui_icon_audio || lv_obj_get_user_data(o) == &ui_icon_audio))
+        return o;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i) {
+        lv_obj_t *r = speaker(lv_obj_get_child(o, (int32_t)i));
+        if (r) return r;
+    }
+    return NULL;
+}
+
+static int heard_shown(lv_obj_t *t)
+{
+    lv_obj_t *s = speaker(t);
+    return s && lv_color_eq(lv_obj_get_style_image_recolor(s, 0), lv_color_hex(VG_COLOR_ACCENT));
+}
+
+static lv_obj_t *nth_tile(int i)
+{
+    lv_obj_t *grid = lv_obj_get_child(lv_screen_active(), 0);
+    return grid ? lv_obj_get_child(grid, i) : NULL;
+}
+
+/* One camera's sound at a time: the tile picked in the grid (the context
+ * menu, A, the speaker of the selected tile), the camera full screen,
+ * never two; the speaker on the tile heard. */
+static void test_audio_selection(void)
+{
+    g_fake_audio = 1;
+    run(300);
+    CHECK(audio_out_selected() == -1 && !heard_shown(nth_tile(0)) && !heard_shown(nth_tile(1)), "nothing heard at first");
+    move_to(300, 200);                          /* CAM1 */
+    button(BTN_RIGHT);
+    run(50);
+    CHECK(find("Audio from this camera", 1), "the context menu offers CAM1's sound");
+    shot("audio_menu");
+    click_text("Audio from this camera");
+    run(100);
+    CHECK(audio_out_selected() == 0 && heard_shown(nth_tile(0)) && !speaker(nth_tile(1)),
+          "CAM1 heard, its speaker shown (%d)", audio_out_selected());
+    move_to(900, 600);                          /* CAM4: no sound */
+    button(BTN_RIGHT);
+    run(50);
+    CHECK(!find("Audio from this camera", 1) && !find("Audio off", 1), "no sound item for a camera without sound");
+    button(BTN_RIGHT);
+    run(50);
+    move_to(900, 200);                          /* CAM2 */
+    button(BTN_RIGHT);
+    click_text("Audio from this camera");
+    run(100);
+    CHECK(audio_out_selected() == 1 && heard_shown(nth_tile(1)) && !heard_shown(nth_tile(0)),
+          "CAM2 instead, never both (%d)", audio_out_selected());
+    /* The selected tile with sound, not heard: a dim speaker to click. */
+    click_at(300, 200);
+    run(VG_DURATION_DOUBLE_CLICK + 100);
+    lv_obj_t *dim = speaker(nth_tile(0));
+    CHECK(dim && !heard_shown(nth_tile(0)), "CAM1 selected: its dim speaker");
+    shot("audio_tile");
+    if (dim) {
+        int x, y;
+        center_of(dim, &x, &y);
+        click_at(x, y);
+        run(VG_DURATION_DOUBLE_CLICK + 100);
+    }
+    CHECK(audio_out_selected() == 0 && heard_shown(nth_tile(0)) && g_tiles[0].w == 640,
+          "its speaker clicked: CAM1 heard, the layout kept");
+    move_to(300, 200);
+    button(BTN_RIGHT);
+    click_text("Audio off");
+    run(100);
+    CHECK(audio_out_selected() == -1 && !heard_shown(nth_tile(0)), "Audio off: nothing heard");
+
+    /* Full screen: the camera shown is heard, and back: the grid's choice. */
+    click_at(900, 200);
+    run(100);
+    click_at(900, 200);
+    run(100);
+    CHECK(g_tiles[1].w == W && audio_out_selected() == 1 && heard_shown(nth_tile(0)), "CAM2 full screen: heard");
+    shot("audio_fullscreen");
+    button(BTN_RIGHT);
+    click_text("Audio off");
+    run(100);
+    CHECK(audio_out_selected() == -1, "turned off full screen");
+    click_at(640, 300);
+    run(100);
+    click_at(640, 300);
+    run(100);
+    CHECK(g_tiles[0].w == 640 && audio_out_selected() == -1, "back on the grid: none picked there");
+    click_at(300, 200);
+    run(100);
+    click_at(300, 200);
+    run(100);
+    CHECK(g_tiles[0].w == W && audio_out_selected() == 0, "CAM1 full screen: heard (%d)", audio_out_selected());
+    click_at(640, 300);
+    run(100);
+    click_at(640, 300);
+    run(VG_DURATION_DOUBLE_CLICK + 100);
+
+    /* A on the selected tile, twice. */
+    if (pipe(g_kbd) < 0) abort();
+    fcntl(g_kbd[0], F_SETFL, O_NONBLOCK);
+    input_evdev_attach_keyboard(g_kbd[0], "test keyboard");
+    click_at(900, 200);                         /* CAM2 selected */
+    run(VG_DURATION_DOUBLE_CLICK + 100);
+    key(KEY_A);
+    run(100);
+    CHECK(audio_out_selected() == 1, "A: CAM2 heard (%d)", audio_out_selected());
+    key(KEY_A);
+    run(100);
+    CHECK(audio_out_selected() == -1, "A again: off");
+    close(g_kbd[1]);
+    g_kbd[1] = -1;
+    run(100);
+    g_fake_audio = 0;
+    run(300);
+}
+
 static int g_kbd[2] = { -1, -1 };      /* pipe: test -> evdev reader, as a keyboard */
 
 static void kev(int fd, int code, int value)
@@ -7292,6 +7427,7 @@ int main(int argc, char **argv)
     test_account_pages();
     test_display_pages();
     test_camera_event_icons();
+    test_audio_selection();
     test_clock_digits();
     test_alarm_pages();
     test_cursor_plane(disp);

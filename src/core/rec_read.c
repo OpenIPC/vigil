@@ -454,6 +454,10 @@ int rec_q_plan(rec_pool_t *p, int cam, int stream, uint64_t from, uint64_t to, i
             pl->width = c.width;
             pl->height = c.height;
             if (mp4_init_codecs(init, c.init_len, pl->codecs, sizeof pl->codecs) < 0) pl->codecs[0] = 0;
+            mp4_acodec_t ac;
+            char mse[24];
+            if (mp4_init_audio(init, c.init_len, &ac, &pl->arate, mse, sizeof mse) < 0) pl->arate = 0;
+            pl->amse = pl->arate && mse[0];
         } else {
             int same = c.init_len == pl->init_len && !memcmp(init, pl->init, c.init_len);
             free(init);
@@ -559,13 +563,21 @@ int rec_q_send(rec_pool_t *p, const rec_plan_t *pl, int64_t base_tick, int gaps,
         }
         int64_t abs = (int64_t)(x->chunk_start_us * 9 / 100) + (int64_t)m.tfdt;
         uint64_t t;
-        if (gaps == REC_GAPS_REMOVE) {
+        if ((gaps & 0xF) == REC_GAPS_REMOVE) {
             t = run;
             run += m.dur;
         } else {
             t = abs > base_tick ? (uint64_t)(abs - base_tick) : 0;
         }
-        mp4_moof_patch(mf, &m, seq0 + (uint32_t)i, t);
+        /* The sound moves with the pictures: as far from them as in the
+         * chunk, in its own timescale. */
+        uint64_t ta = 0;
+        if (m.a_n && pl->arate) {
+            int64_t r = pl->arate, v = (int64_t)t * r / 90000 + ((int64_t)m.a_tfdt - (int64_t)m.tfdt * r / 90000);
+            ta = v > 0 ? (uint64_t)v : 0;
+        }
+        mp4_moof_patch_av(mf, &m, seq0 + (uint32_t)i, t, ta);
+        if (gaps & REC_SEND_NO_AUDIO) mp4_moof_hide_audio(mf, &m);
         rc = fn(user, mf, msz);
         free(mf);
         for (uint32_t done = msz; !rc && done < x->size;) {
@@ -594,7 +606,7 @@ int rec_q_export_init(const rec_plan_t *pl, uint64_t from, uint64_t to, int gaps
     const rec_piece_t *l = &pl->p[pl->n - 1];
     uint64_t last_end = l->chunk_start_us + ((uint64_t)l->t_ms + l->dur_ms) * 1000;
     uint64_t start = from > first_us ? from : first_us, end = to < last_end ? to : last_end, dur_us = 0;
-    if (gaps == REC_GAPS_REMOVE) {
+    if ((gaps & 0xF) == REC_GAPS_REMOVE) {
         uint64_t all = 0;
         for (int i = 0; i < pl->n; ++i) all += (uint64_t)pl->p[i].dur_ms * 1000;
         uint64_t cut = (start - first_us) + (last_end > end ? last_end - end : 0);
@@ -618,7 +630,7 @@ int rec_q_export_sidx(const rec_plan_t *pl, int gaps, mp4_buf_t *out)
     for (int i = 0; i < pl->n; ++i) {
         const rec_piece_t *x = &pl->p[i];
         uint64_t d = x->dur_ms;
-        if (gaps != REC_GAPS_REMOVE && i + 1 < pl->n) {
+        if ((gaps & 0xF) != REC_GAPS_REMOVE && i + 1 < pl->n) {
             uint64_t a = x->chunk_start_us / 1000 + x->t_ms, b = pl->p[i + 1].chunk_start_us / 1000 + pl->p[i + 1].t_ms;
             d = b > a ? b - a : 0;
         }

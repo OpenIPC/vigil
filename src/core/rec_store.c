@@ -33,6 +33,8 @@ enum { ITEM_AU = 0, ITEM_BREAK = 1, ITEM_CLOCK = 2 };
 typedef struct qitem {
     struct qitem *next;
     int           brk;                  /* ITEM_*: a break or a hand-over's clock, not an AU */
+    rec_aframe_t *af;                   /* an audio frame (its data after it), not an AU; au.cam
+                                           and au.stream say whose */
     rec_au_t      au;
 } qitem_t;
 
@@ -233,20 +235,32 @@ static int on_chunk(void *user, rec_pool_t *p, int cam, int stream)
 
 /* ---- queues ------------------------------------------------------------------------ */
 
+/* The bytes an item holds in a queue. */
+static uint32_t item_bytes(const qitem_t *it)
+{
+    return it->af ? it->af->len : it->brk == ITEM_AU ? it->au.len : 0;
+}
+
+static void item_free(qitem_t *it)
+{
+    free(it->af);
+    free(it);
+}
+
 static void q_append(tgt_t *t, qitem_t *it)
 {
     it->next = NULL;
     if (t->tail) t->tail->next = it;
     else t->head = it;
     t->tail = it;
-    if (it->brk == ITEM_AU) t->qbytes += it->au.len;
+    t->qbytes += item_bytes(it);
 }
 
 static void drain(qitem_t *it)
 {
     while (it) {
         qitem_t *n = it->next;
-        free(it);
+        item_free(it);
         it = n;
     }
 }
@@ -425,6 +439,59 @@ int rec_store_put_at(int cam, int stream, const vg_au_t *au, uint64_t wall_us)
 }
 
 int rec_store_put(int cam, int stream, const vg_au_t *au) { return rec_store_put_at(cam, stream, au, now_us()); }
+
+/* An audio frame of a stream: after its pictures, onto the target its
+ * pictures go to now; none while they have none or drop to a keyframe.
+ * Takes `it`. 0 queued, -1 dropped. Under qmu. */
+static int lane_put_audio(int lane, int cam, int stream, qitem_t *it)
+{
+    int r = g.route[lane][cam][stream];
+    uint32_t out = it->af->len;
+    if (r < 0 || !atomic_load(&g.t[r].accept) || g.sess[lane][cam][stream].drop ||
+        g.t[r].qbytes + out > g.t[r].qmax) {
+        item_free(it);
+        return -1;
+    }
+    tgt_t *t = &g.t[r];
+    t->in_bytes += out;
+    q_append(t, it);
+    pthread_cond_signal(&t->qcond);
+    return 0;
+}
+
+static qitem_t *audio_item(int cam, int stream, const vg_audio_t *a)
+{
+    qitem_t *it = calloc(1, sizeof *it);
+    rec_aframe_t *f = it ? malloc(sizeof *f + a->len) : NULL;
+    if (!f) {
+        free(it);
+        return NULL;
+    }
+    *f = (rec_aframe_t){ .cam = (uint8_t)cam, .stream = (uint8_t)stream, .info = *a->info, .pts_us = a->pts_us,
+                         .samples = a->samples, .data = (const uint8_t *)(f + 1), .len = (uint32_t)a->len };
+    memcpy(f + 1, a->data, a->len);
+    it->af = f;
+    it->au.cam = (uint8_t)cam;
+    it->au.stream = (uint8_t)stream;
+    return it;
+}
+
+int rec_store_put_audio(int cam, int stream, const vg_audio_t *a)
+{
+    pthread_once(&g.once, init_once);
+    if (cam < 0 || cam >= REC_CAMS || stream < 0 || stream >= REC_STREAMS || !a->len || a->len > (1u << 20)) return 1;
+    if (!atomic_load(&g.any_accept)) return 1;
+    qitem_t *it = audio_item(cam, stream, a);
+    if (!it) return -1;
+    pthread_mutex_lock(&g.qmu);
+    qitem_t *copy = g.cam_group[LANE_COPY][cam] >= 0 ? audio_item(cam, stream, a) : NULL;
+    int rc = -1;
+    if (g.cam_group[LANE_MAIN][cam] >= 0) rc = lane_put_audio(LANE_MAIN, cam, stream, it);
+    else item_free(it);
+    if (copy && lane_put_audio(LANE_COPY, cam, stream, copy) == 0 && rc < 0) rc = 0;
+    pthread_mutex_unlock(&g.qmu);
+    return rc;
+}
 
 void rec_store_break(int cam, int stream)
 {
@@ -704,7 +771,7 @@ static qitem_t *hand_over(tgt_t *t, qitem_t *it, qitem_t *rest)
         /* Gone meanwhile: this stream waits for its next keyframe here. */
         pthread_mutex_unlock(&g.qmu);
         free(clk);
-        free(it);
+        item_free(it);
         return rest;
     }
     tgt_t *d = &g.t[to];
@@ -740,7 +807,7 @@ static qitem_t *hand_over(tgt_t *t, qitem_t *it, qitem_t *rest)
             if (qtail) qtail->next = q;
             else qkeep = q;
             qtail = q;
-            if (q->brk == ITEM_AU) t->qbytes += q->au.len;
+            t->qbytes += item_bytes(q);
         }
     }
     t->head = qkeep;
@@ -890,13 +957,15 @@ static void *writer_main(void *arg)
         for (qitem_t *it; (it = list);) {
             list = it->next;
             if (!t->pool.mounted) {
-                free(it);
+                item_free(it);
                 continue;
             }
             if (it->brk == ITEM_BREAK) {
                 rec_pool_break(&t->pool, it->au.cam, it->au.stream);
             } else if (it->brk == ITEM_CLOCK) {
                 rec_pool_clock_set(&t->pool, it->au.cam, it->au.stream, (const rec_wclock_t *)(it + 1));
+            } else if (it->af) {
+                rec_pool_put_audio(&t->pool, it->af);
             } else {
                 rec_pool_put(&t->pool, &it->au);
                 if (t->pool.moved) {
@@ -904,7 +973,7 @@ static void *writer_main(void *arg)
                     continue;
                 }
             }
-            free(it);
+            item_free(it);
         }
         if (t->pool.mounted) {
             rec_pool_tick(&t->pool, now, now_us());

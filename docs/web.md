@@ -181,6 +181,12 @@ since `X-Vigil-Base` (local midnight), so the clock under the picture is
 1, 2, 4, 8x (the browser's `playbackRate`), and "Download 10 min"
 (`/record/export.mp4`).
 
+The camera's sound comes with the picture when it was recorded and the
+browser plays it: AAC and Opus are in the init and the fragments, and in
+`X-Vigil-Codecs` (`avc1.4D401E,mp4a.40.2`), so the one SourceBuffer takes
+both; G.711 is left out of what MSE gets (`X-Vigil-Audio: left out`) and
+the picture plays alone. The export keeps any sound.
+
 ## Logs
 
 The alarm, operation and system logs (`/api/v1/logs/...`) as tables, the
@@ -253,6 +259,20 @@ whose stream it cannot play gets the camera's other stream when that one
 is H.264 (an H.265 main stream enlarged: the H.264 sub-stream, said under
 the tile), or a message saying why, with the Console (the zero channel,
 which always works) as the way to see it.
+
+**Sound (not yet).** The live view sends pictures only. Adding the
+camera's sound is not a matter of one more track in the same fragments:
+the tiles' decode times are gapless sums of frame durations (dropped
+pictures leave no hole, a tile on keyframes only compresses its clock),
+which a sound track would drift from at once. The way it is meant to go:
+the sound of one tile at a time (the one enlarged, as on the HDMI
+output), its frames from an audio tap (`stream_tap_open_av`) as fragments
+of their own (`moof` with track 2 only) into a second SourceBuffer, both
+tracks' decode times taken from the camera's clock against one base set
+at the init (pictures and sound share it: `av_sync.h`), the sound
+dropped while its tile skips pictures; AAC and Opus as they come, G.711
+left out (MSE has no G.711; a browser would need it transcoded, e.g. to
+Opus, or decoded to PCM and played through an AudioWorklet).
 
 **Limits.** `web.live_viewers` (default 4, at most 8) browser windows with
 the live view at once (one more gets `503`, said on the page), and

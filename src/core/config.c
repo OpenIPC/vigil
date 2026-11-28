@@ -48,6 +48,7 @@ void config_to_channels(const vigil_config_t *c, channels_config_t *cc)
         int m = ch_events_mode(c->cameras[i].events);
         cc->events[i] = m < 0 ? CH_EVENTS_AUTO : (ch_events_mode_t)m;
         cc->onvif_urls[i] = c->cameras[i].onvif_url;
+        cc->audio_off[i] = !strcmp(c->cameras[i].audio, "off");
     }
     /* The cameras record into the store: record.path, or record_targets
      * without it (local inputs record into record.path only). */
