@@ -54,7 +54,7 @@
 #define LIVE_RESUME  (LIVE_QUEUE / 4)   /* ... below which a keyframe ends keyframes-only */
 #define LIVE_LAG_MS  1500               /* ... or what waits that long: the browser is behind */
 #define HDR          8                  /* our message header */
-#define MOOF1        100                /* mp4_moof_size(1, 0) */
+#define MOOF1        mp4_moof_size(1, 0) /* one sample, no composition offsets */
 #define ROOM         (HDR + MOOF1 + 8)  /* in front of a sample: header, moof, mdat header */
 #define STATS_MS     2000
 #define LIVE_SNDBUF  (96 << 10)         /* the kernel doubles it */
@@ -96,9 +96,7 @@ typedef struct {
     unsigned   gen;
     int        inited;
     vg_codec_t codec;
-    uint8_t    ps[3][AU_NORM_PS_BYTES];
-    size_t     ps_len[3];
-    int        n_ps;
+    uint64_t   ps_hash;                 /* of the parameter sets its init segment has */
     uint32_t   seq;
     uint64_t   tfdt, last_us;
     uint32_t   last_dur;
@@ -413,6 +411,17 @@ static int send_bin(viewer_t *v, uint8_t *msg, size_t len, char kind, int tile, 
     return mg_websocket_write(v->conn, MG_WEBSOCKET_OPCODE_BINARY, (const char *)msg, len);
 }
 
+/* FNV-1a over a keyframe's parameter sets, their lengths between them. */
+static uint64_t ps_hash(const item_t *it)
+{
+    uint64_t h = 1469598103934665603ull;
+    for (int i = 0; i < it->n_ps; ++i) {
+        h = (h ^ it->ps_len[i]) * 1099511628211ull;
+        for (size_t k = 0; k < it->ps_len[i]; ++k) h = (h ^ it->data[it->ps_off[i] + k]) * 1099511628211ull;
+    }
+    return h;
+}
+
 /* The parameter sets of a keyframe changed (or came first): a new init
  * segment, and the page starts the tile's player again. -1: the
  * connection failed; 0: sent; 1: not playable here (told). */
@@ -434,11 +443,7 @@ static int send_init(viewer_t *v, tile_t *t, wtile_t *w, const item_t *it)
     }
     w->inited = 1;
     w->codec = it->codec;
-    w->n_ps = it->n_ps;
-    for (int i = 0; i < it->n_ps; ++i) {
-        w->ps_len[i] = it->ps_len[i] < AU_NORM_PS_BYTES ? it->ps_len[i] : AU_NORM_PS_BYTES;
-        memcpy(w->ps[i], tr.ps[i], w->ps_len[i]);
-    }
+    w->ps_hash = ps_hash(it);
     w->seq = 0;
     w->tfdt = 0;
     w->have_last = 0;
@@ -464,11 +469,7 @@ static int send_init(viewer_t *v, tile_t *t, wtile_t *w, const item_t *it)
 
 static int ps_changed(const wtile_t *w, const item_t *it)
 {
-    if (!w->inited || w->codec != it->codec || w->n_ps != it->n_ps) return 1;
-    for (int i = 0; i < it->n_ps; ++i)
-        if (w->ps_len[i] != it->ps_len[i] || memcmp(w->ps[i], it->data + it->ps_off[i], it->ps_len[i]) != 0)
-            return 1;
-    return 0;
+    return !w->inited || w->codec != it->codec || w->ps_hash != ps_hash(it);
 }
 
 /* One AU out: -1 when the connection failed. */
