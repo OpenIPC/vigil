@@ -672,8 +672,8 @@ as it starts, unless the same alarm (source and camera) ran them less than
 | `toast` | A line at the top of the screen. |
 | `buzzer` | The buzzer while the alarm lasts (latched: until acknowledged), at most `alarm_actions.buzzer_secs`. |
 | `record` | The camera (and `record_cameras`) records in the schedule's motion hours (`M`) while the alarm lasts and `alarm_actions.record_post` s after; hours that record anyway are not changed, hours that are off stay off. |
-| `snapshot` | A picture of the camera, in a vigild with snapshots (otherwise ignored). |
-| `mail` | Through `smtp`, to `alarm_actions.mail_to` (else `smtp.to`): alarms that start within 5 s of each other go in one mail, and the next waits `alarm_actions.mail_interval` s. |
+| `snapshot` | A picture of the camera as the alarm starts ([Snapshots](#snapshots): `snapshot.*`), named after the alarm; the burst's mail attaches those taken by then (at most 4). |
+| `mail` | Through `smtp`, to `alarm_actions.mail_to` (else `smtp.to`): alarms that start within 5 s of each other go in one mail, with the rules' snapshots taken by then attached, and the next waits `alarm_actions.mail_interval` s. |
 | `center` | The start and the stop POSTed to the alarm center (`alarm.host`, `port`, `path`, whatever `alarm.enabled`), as the WebSocket's `alarm` message with `"type": "alarm"` and `"device"` added. |
 | `ptz_camera`, `ptz_preset` | That camera goes to the preset. |
 
@@ -715,7 +715,8 @@ the last 128 starts, stops and acknowledgements since vigild started.
 
 `{"id": 12}` acknowledges that alarm, `{}` (or no body) every one: `200
 {"acknowledged": N}`; `404` when that id is not waiting; `400` a bad id.
-The history and the WebSocket name the user (`"by"`).
+The history and the WebSocket name the user (`"by"`); the operation log
+has it as `alarm_ack`.
 
 ```sh
 curl -u root:PASSWORD -X POST $NVR/api/v1/alarms/ack -d '{}'

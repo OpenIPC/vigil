@@ -4035,7 +4035,8 @@ static void test_alarm_pages(void)
     run(100);
     CHECK(find("this camera's", 0) && find("Full screen, Message, Mail, PTZ", 1),
           "Yard's motion: a rule of its own, what it does");
-    lv_obj_t *ev = dd_near("Its events from"), *pics = dd_near("Pictures");
+    lv_obj_t *ev = dd_near("Its events from"), *pics = find("Pictures", 0);
+    pics = pics ? lv_obj_get_child(lv_obj_get_parent(pics), (int32_t)lv_obj_get_index(pics) + 1) : NULL;
     if (ev) {
         lv_dropdown_set_selected(ev, 2);
         lv_obj_send_event(ev, LV_EVENT_VALUE_CHANGED, NULL);

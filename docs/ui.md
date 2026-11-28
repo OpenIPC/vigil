@@ -520,7 +520,9 @@ the engine as alarms come and go.
 ![Alarm, Live alarms](../tests/ui/alarm_live.png)
 
 **Camera events.** A camera (or All cameras) at the top and, for a camera,
-where its events come from (`cameras[].events`: Auto, NETIP, ONVIF, Off).
+where its events come from (`cameras[].events`: Auto, NETIP, ONVIF, Off)
+and whether its events take pictures (`cameras[].snapshot_on_event`,
+Pictures: Off, On).
 A row per event type: Armed (the rule's switch), which rule applies (this
 camera's own, every camera's, none), what it does (and whether it is armed
 all week), Edit. Turning a camera's switch, or changing anything in its
@@ -535,12 +537,11 @@ locked out), without Show full screen.
 
 The **editor** opens in the pane in place of the list: Enabled, Until
 acknowledged, Cooldown; what it does (Show full screen, Message on screen,
-Buzzer, Record, Also record cameras, Snapshot — muted while this vigild
-has no snapshots — Mail, Alarm center, a PTZ camera and its preset, with
+Buzzer, Record, Also record cameras, Snapshot, Mail, Alarm center, a PTZ camera and its preset, with
 the camera's presets listed when it has some); and the arming week, the
 Storage schedule's grid with the brushes Armed (red) and Off, Always,
 Never and Copy the day. Done keeps the edit on the page; Save writes
-`alarm_rules` (and `cameras` for an event source). Saving the rules needs
+`alarm_rules` (and `cameras` for an event source or pictures). Saving the rules needs
 the system permission, an event source the cameras permission; without
 them the page says so.
 
@@ -549,7 +550,10 @@ them the page says so.
 **Actions.** `alarm_actions` as a form (the popup's time, the buzzer's GPIO
 and polarity and its longest time, the time recorded after an alarm, where
 alarm mails go and how often) and **Test the buzzer** (a second, with the
-saved settings).
+saved settings); under it **Snapshots**, the `snapshot` section's form
+(where pictures go, from the camera or the decoder, how many per event,
+mailed or not), which had no page of its own (saving it needs the
+storage permission).
 
 ![Alarm, Actions](../tests/ui/alarm_actions.png)
 

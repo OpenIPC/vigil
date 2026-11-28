@@ -265,8 +265,9 @@ alarm:
 #     record anyway are not changed. Default false.
 #   record_cameras: Also record cameras. Other channels recorded the same way,
 #     separated by commas ("1,3").
-#   snapshot: Snapshot. A picture of the camera (a vigild built with
-#     snapshots; ignored otherwise). Default false.
+#   snapshot: Snapshot. A picture of the camera as the alarm starts
+#     (snapshot.*), named after it; the alarm's mail attaches it when it is
+#     taken by then. Default false.
 #   mail: Mail. A mail through smtp to alarm_actions.mail_to (else smtp.to):
 #     alarms that start together go in one mail, at most one every
 #     alarm_actions.mail_interval s. Default false.

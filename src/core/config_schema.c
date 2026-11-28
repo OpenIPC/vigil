@@ -565,7 +565,8 @@ static const schema_field_t alarm_rule_fields[] = {
       .check = check_channels, .label = "Also record cameras",
       .help = "Other channels recorded the same way, separated by commas (\"1,3\")." },
     { .key = "snapshot", BOOL(config_alarm_rule_t, snapshot), .def_int = 0, .live = 1, .label = "Snapshot",
-      .help = "A picture of the camera (a vigild built with snapshots; ignored otherwise)." },
+      .help = "A picture of the camera as the alarm starts (snapshot.*), named after it; the alarm's mail "
+              "attaches it when it is taken by then." },
     { .key = "mail", BOOL(config_alarm_rule_t, mail), .def_int = 0, .live = 1, .label = "Mail",
       .help = "A mail through smtp to alarm_actions.mail_to (else smtp.to): alarms that start together go in "
               "one mail, at most one every alarm_actions.mail_interval s." },
