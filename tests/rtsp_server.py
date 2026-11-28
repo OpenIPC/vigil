@@ -4,8 +4,11 @@
 
     rtsp_server.py [--port 8554] [--codec h264|h265] [--auth none|basic|digest]
                    [--user root] [--password 123456] [--size 640x360] [--refs 2]
+                   [--audio none|pcma|pcmu|aac|opus]
 
-Serves a live test pattern at rtsp://[user:pass@]host:PORT/test.
+Serves a live test pattern at rtsp://[user:pass@]host:PORT/test, with a
+1 kHz tone as its sound when --audio says (G.711 at 8 kHz, AAC at 16 kHz,
+Opus). tests/fake_rtsp.py does the same without GStreamer.
 Exits with 77 (ctest "skipped") when GStreamer's RTSP server bindings or
 the encoder are missing.
 """
@@ -31,6 +34,7 @@ def main():
     ap.add_argument("--password", default="123456")
     ap.add_argument("--size", default="640x360")
     ap.add_argument("--refs", type=int, default=2)
+    ap.add_argument("--audio", default="none", choices=["none", "pcma", "pcmu", "aac", "opus"])
     a = ap.parse_args()
     Gst.init(None)
     w, h = a.size.split("x")
@@ -42,7 +46,22 @@ def main():
         need = "x265enc"
     if not Gst.ElementFactory.find(need):
         sys.exit(77)
-    launch = "( videotestsrc is-live=true ! video/x-raw,width=%s,height=%s,framerate=25/1 ! %s )" % (w, h, enc)
+    tone = "audiotestsrc is-live=true freq=1000 volume=0.4 ! audioconvert ! audioresample"
+    audio = {
+        "none": ("", []),
+        "pcma": (tone + " ! audio/x-raw,rate=8000,channels=1 ! alawenc ! rtppcmapay name=pay1 pt=8",
+                 ["alawenc", "rtppcmapay"]),
+        "pcmu": (tone + " ! audio/x-raw,rate=8000,channels=1 ! mulawenc ! rtppcmupay name=pay1 pt=0",
+                 ["mulawenc", "rtppcmupay"]),
+        "aac": (tone + " ! audio/x-raw,rate=16000,channels=1 ! avenc_aac ! aacparse ! rtpmp4gpay name=pay1 pt=97",
+                ["avenc_aac", "aacparse", "rtpmp4gpay"]),
+        "opus": (tone + " ! audio/x-raw,rate=48000,channels=1 ! opusenc ! rtpopuspay name=pay1 pt=111",
+                 ["opusenc", "rtpopuspay"]),
+    }[a.audio]
+    if any(not Gst.ElementFactory.find(e) for e in audio[1]):
+        sys.exit(77)
+    launch = "( videotestsrc is-live=true ! video/x-raw,width=%s,height=%s,framerate=25/1 ! %s %s )" % (
+        w, h, enc, audio[0])
 
     server = GstRtspServer.RTSPServer()
     server.set_service(a.port)
