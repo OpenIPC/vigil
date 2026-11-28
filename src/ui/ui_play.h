@@ -1,0 +1,133 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* ui_play.h — PLAYBACK: recordings on the recorder's screen.
+ *
+ *   video      one camera large, or two to four in a 2x2 grid (the
+ *              decoders: four on the SSR621Q); the live view is hidden
+ *              and gives its decoders over while the page is open, and is
+ *              back the moment it closes (recording never stops)
+ *   calendar   a month (ui_calendar.h), the days with video of the chosen
+ *              cameras marked; a click chooses the day
+ *   cameras    up to UI_PLAY_MAX at once, each main, sub or automatic (one
+ *              camera: main; more: the sub-stream where it was recorded)
+ *   transport  play/pause, slower and faster (1/4x .. 4x every picture;
+ *              8x .. 64x and backwards keyframes only), a picture back and
+ *              forward when paused, the clock, Snapshot, In/Out and Back up
+ *   timeline   the day: each camera's recorded spans, its events in their
+ *              type's colour, the playhead; 24 h, 6 h, 1 h or 10 min wide;
+ *              a click or a drag seeks
+ *
+ * What it shows and plays comes from the app (src/app/ui_play_bridge.c,
+ * on the core's playback.h and the recording store), never from the
+ * disk on this thread: the day's spans and events are asked for and
+ * picked up when ready. LVGL thread only.
+ */
+#ifndef UI_PLAY_H
+#define UI_PLAY_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "lvgl.h"
+#include "ui_model.h"
+
+#define UI_PLAY_MAX     4               /* cameras at once: the decoders */
+#define UI_PLAY_SPANS   512             /* per camera and stream, in a day */
+#define UI_PLAY_EVENTS  2048            /* in a day, every camera */
+#define UI_PLAY_Q       4               /* speeds are in quarters: 4 is 1x */
+
+typedef struct {
+    int ch;                             /* 0-based channel */
+    int stream;                         /* 0 main, 1 sub */
+} ui_play_track_t;
+
+typedef struct {
+    long long from_ms, to_ms;           /* Unix ms */
+} ui_play_span_t;
+
+typedef struct {
+    long long t_ms;
+    int       dur_ms;
+    int       ch;                       /* 0-based; -1 the recorder */
+    int       type;                     /* bit of UI_EV_* (0 motion .. 9 other), 10 disk */
+} ui_play_event_t;
+
+/* A day of some cameras: ui_play_src_t.day_query's answer. */
+typedef struct {
+    int             n_ch;
+    int             ch[UI_PLAY_MAX];
+    int             n_spans[UI_PLAY_MAX][2];         /* [camera][stream] */
+    ui_play_span_t  spans[UI_PLAY_MAX][2][UI_PLAY_SPANS];
+    int             n_events;
+    ui_play_event_t ev[UI_PLAY_EVENTS];
+} ui_play_day_t;
+
+/* A track's state (the core's play_tstate_t, in the same order). */
+enum { UI_PLAY_T_OFF, UI_PLAY_T_READING, UI_PLAY_T_SHOWING, UI_PLAY_T_NONE, UI_PLAY_T_NODEC };
+
+typedef struct {
+    int       running, paused, speed, keyframes, at_end;
+    long long pos_ms;
+    unsigned  gap_seq;                  /* +1 at each gap jumped (to gap_to_ms) */
+    long long gap_to_ms;
+    int       n;
+    struct {
+        int      state;                 /* UI_PLAY_T_* */
+        char     codec[8];
+        unsigned width, height;
+    } t[UI_PLAY_MAX];
+} ui_play_status_t;
+
+typedef struct ui_play_src {
+    /* Whether there are recordings to play: 1, or 0 with why (no pool). */
+    int  (*available)(char *why, size_t cap);
+    /* The days of year-month with video of any of `chs` (bit per 0-based
+     * channel) in `stream` (0 main, 1 sub, -1 either); from RAM. 0, or -1. */
+    int  (*days)(unsigned chs, int stream, int year, int month, uint32_t *mask);
+    /* The spans and events of `chs` (n of them) in [from, to): asked for
+     * (the answer read off this thread), then day_result gives it once
+     * ready: 1 and *out, 0 not yet, -1 failed or another asked since. */
+    unsigned (*day_query)(const int *chs, int n, long long from_ms, long long to_ms);
+    int      (*day_result)(unsigned id, ui_play_day_t *out);
+    /* The video area's tiles (screen pixels), slot i for track i. */
+    void (*tiles)(const ui_rect_t *r, int n);
+    /* Play `t` from `at_ms`: the live view's decoders taken (the first
+     * call), the tracks' decoders opened as their pictures come. 0, or -1. */
+    int  (*start)(const ui_play_track_t *t, int n, long long at_ms, int speed, int paused);
+    /* Playback over, the live view's decoders given back (closing the page). */
+    void (*stop)(void);
+    void (*seek)(long long at_ms);
+    void (*speed)(int speed);
+    void (*pause)(int on);
+    void (*step)(int dir);
+    void (*status)(ui_play_status_t *st);
+    /* A still of track `slot`'s picture now (the decoded one): a request
+     * id for ui_model_t.snapshot_result, or -1. */
+    int  (*snapshot)(int slot);
+    /* Back up channel `ch`'s [from, to) (the backup jobs); NULL until the
+     * backup branch is in: the page says it is not there yet. 0 started
+     * (msg: where), or -1 with msg. */
+    int  (*backup)(int ch, long long from_ms, long long to_ms, char *msg, size_t cap);
+    /* Track `slot`'s sound on HDMI (one camera at a time); NULL until the
+     * recordings carry audio. */
+    int  (*audio)(int slot, int on);
+} ui_play_src_t;
+
+/* The source (it must outlive the UI); NULL: PLAYBACK says not there. */
+void ui_play_set_source(const ui_play_src_t *src);
+const ui_play_src_t *ui_play_source(void);
+
+/* PLAYBACK for channel `ch` (0-based; -1: the cameras chosen last time,
+ * else the first) at `at_ms` (0: five minutes ago), playing. Asks for the
+ * playback permission first when the on-screen login is on. */
+void ui_play_open(int ch, long long at_ms);
+/* The page is the top one. */
+int  ui_play_is_open(void);
+/* A key while it is: 1 when it was the page's (seek, pause, speed...). */
+int  ui_play_key(uint32_t key, unsigned mods);
+/* The mouse wheel over its timeline zooms: 1 when taken. */
+int  ui_play_wheel(int steps);
+
+/* The live view puts its tiles back (the playback page closed). */
+void ui_live_tiles_again(void);
+
+#endif /* UI_PLAY_H */

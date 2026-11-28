@@ -8,7 +8,7 @@
  *   MANAGEMENT   the settings: a button per section of the schema (a new
  *                section shows up here by itself), System, Account
  *
- * Functions vigil does not have yet (playback, AI, alarms, backup, accounts)
+ * Functions vigil does not have yet (AI, alarms, backup, accounts)
  * are there and say so (ui_not_yet), so the menu has its final shape. The
  * cards and the management row are gridnav containers for the keyboard;
  * Tab goes from one to the other and to LIVE.
@@ -20,6 +20,7 @@
 #include "icons.h"
 #include "ui_app.h"
 #include "ui_i18n.h"
+#include "ui_play.h"
 #include "ui_settings.h"
 #include "ui_theme.h"
 
@@ -38,7 +39,7 @@ typedef struct {
 } card_t;
 
 static const card_t k_cards[] = {
-    { &ui_icon_playback, VG_COLOR_ICON_PLAYBACK, "PLAYBACK", "View, search and play recorded video.", "Playback",
+    { &ui_icon_playback, VG_COLOR_ICON_PLAYBACK, "PLAYBACK", "View, search and play recorded video.", NULL,
       FN_PLAYBACK },
     { &ui_icon_ai, VG_COLOR_ICON_AI, "AI", "Motion and smart detection: what the cameras see.", "AI detection",
       FN_AI },
@@ -85,8 +86,12 @@ static unsigned perm_of(int fn)
 
 static void open_fn(int fn, const char *later)
 {
-    if (later) {
-        ui_not_yet(later);
+    if (fn == FN_PLAYBACK && !later && ui_play_source()) {
+        ui_play_open(-1, 0);                /* asks for the playback permission itself */
+        return;
+    }
+    if (later || fn == FN_PLAYBACK) {
+        ui_not_yet(later ? later : "Playback");
         return;
     }
     ui_with_perm(perm_of(fn), open_now, (void *)(intptr_t)fn);

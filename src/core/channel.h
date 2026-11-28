@@ -206,6 +206,8 @@ void channels_set_screen(unsigned w, unsigned h);
  * over the whole tile; or covering it at that ratio, the overflow cut off.
  * From the thread that calls channels_apply; applies at once. */
 void channels_set_aspect(vg_aspect_t how);
+/* ... as it is now (any thread): playback fills its tiles the same way. */
+vg_aspect_t channels_aspect(void);
 
 /* Stop recording into `dir` and everything under it (a disk about to be
  * unmounted or formatted): the channels recording there close their

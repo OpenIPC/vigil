@@ -1347,6 +1347,8 @@ void channels_set_aspect(vg_aspect_t how)
     }
 }
 
+vg_aspect_t channels_aspect(void) { return (vg_aspect_t)atomic_load(&g_aspect); }
+
 void channels_set_tiles(const vg_rect_t *tiles)
 {
     if (!hal_caps()->display) return;
