@@ -641,6 +641,12 @@ reaches back `record.pre_s` before and goes on `record.post_s` after:
   GOP cache is one contiguous GOP, where a buffer drops GOPs from its
   front. What is held twice is the current GOP of a main stream that is
   on screen and waiting for an event.
+- **Sound**: a camera's audio frames (track 2, "The sound") go into the
+  buffer beside its pictures, in the order they came (none before the
+  first keyframe kept), leave with the GOP they follow when it is let
+  go, and are flushed with them (`rec_store_pre_audio`); the GOP that ends
+  a recording takes its sound to its end too. A recording has its sound
+  from its first picture.
 - **Sub-streams**: the buffer is per stream (camera and main/sub), so a
   recorded sub-stream gets its own the same way.
 - **Measured** (QEMU's `ssr621q` machine, not a board): four NETIP

@@ -242,6 +242,7 @@ int rec_store_put_audio(int cam, int stream, const vg_audio_t *a)
     uint32_t out = f->len;
     pthread_mutex_lock(&g.qmu);
     sess_t *ss = &g.sess[cam][stream];
+    pre_flush(cam, stream);                 /* what was kept goes first */
     /* With the pictures: dropped while they drop to a keyframe. */
     if (ss->drop || g.qbytes + out > g.qmax) {
         pthread_mutex_unlock(&g.qmu);
@@ -274,6 +275,27 @@ void rec_store_break(int cam, int stream)
     rec_list_add(&l, it);
     enqueue(&l);
     pthread_mutex_unlock(&g.qmu);
+}
+
+int rec_store_pre_audio(int cam, int stream, const vg_audio_t *a)
+{
+    pthread_once(&g.once, init_once);
+    if (cam < 0 || cam >= REC_CAMS || stream < 0 || stream >= REC_STREAMS || !a->len || a->len > (1u << 20)) return 1;
+    pthread_mutex_lock(&g.qmu);
+    int accept = atomic_load(&g.accept);
+    int tail = accept && rec_pre_tail(&g.pre, cam, stream);
+    int want = accept && !tail && rec_pre_bytes(&g.pre, cam, stream) > 0;
+    pthread_mutex_unlock(&g.qmu);
+    if (tail) return rec_store_put_audio(cam, stream, a);    /* with the GOP being recorded */
+    if (!want) return 1;
+    qitem_t *it = rec_item_audio(cam, stream, a, now_us());
+    if (!it) return 1;
+    rec_list_t l = { 0 };
+    pthread_mutex_lock(&g.qmu);
+    rec_pre_keep(&g.pre, it, &l);
+    enqueue(&l);
+    pthread_mutex_unlock(&g.qmu);
+    return 0;
 }
 
 int rec_store_pre(int cam, int stream, const vg_au_t *au) { return rec_store_pre_at(cam, stream, au, now_us()); }

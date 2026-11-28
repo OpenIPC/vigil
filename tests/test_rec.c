@@ -1504,6 +1504,42 @@ static void test_pre_buffer(void)
           "flushed within pre_s: no break, the 75 AUs since the pause (%d, %d marks)", n, marks);
     list_free(&out);
 
+    /* Sound: none before a keyframe is kept, then in the order it came,
+     * out with the pictures, and gone with their GOP. */
+    {
+        static const vg_audio_info_t ai = { .codec = VG_AUDIO_PCMA, .rate = 8000, .channels = 1 };
+        static const uint8_t pcm[160];
+        rec_pre_t q;
+        rec_pre_init(&q, 2, 64u << 20);
+        rec_list_t o = { 0 };
+        uint64_t u = T0;
+        int na = 0;
+        for (int i = 10; i < 10 + 6 * 25; ++i, u += FRAME) {
+            pre_keep(&q, 0, &g_h264, i, u, 0, &o);
+            vg_audio_t a = { .info = &ai, .data = pcm, .len = sizeof pcm, .pts_us = u, .samples = 160 };
+            rec_pre_keep(&q, rec_item_audio(0, 0, &a, u), &o);
+        }
+        rec_pre_flush(&q, 0, 0, SIZE_MAX, &o);
+        uint64_t prev = 0;
+        int ordered = 1, first_key = 0, seen_au = 0;
+        for (rec_item_t *it = o.head; it; it = it->next) {
+            if (it->brk) continue;
+            if (!seen_au) first_key = !it->af && it->au.key;
+            seen_au = 1;
+            na += it->af != NULL;
+            ordered &= it->au.wall_us >= prev;
+            prev = it->au.wall_us;
+        }
+        int nv = list_len(&o, NULL, NULL) - na;
+        CHECK(first_key && ordered && na == nv && nv >= 50 && nv <= 75,
+              "pre-buffer with sound: from a keyframe, %d pictures and %d frames of sound in order", nv, na);
+        for (rec_item_t *it = o.head, *n; it; it = n) {
+            n = it->next;
+            rec_item_free(it);
+        }
+        rec_pre_free(&q);
+    }
+
     /* pre_s 0: nothing kept, a break before the next recording. */
     rec_pre_set(&p, 0);
     for (int i = 0; i < 50; ++i, t += FRAME) pre_keep(&p, 0, &g_h264, i, t, 0, &out);
@@ -1674,6 +1710,9 @@ static void test_prepost(void)
     clock_gettime(CLOCK_REALTIME, &now);
     uint64_t base = ((uint64_t)now.tv_sec - 5) * 1000000;
     rec_pool_t *sp = rec_store_pool();
+    static const vg_audio_info_t alaw = { .codec = VG_AUDIO_PCMA, .rate = 8000, .channels = 1 };
+    static uint8_t silence[160];
+    memset(silence, 0xD5, sizeof silence);
     for (int i = 0; i < 90 * 25; ++i) {
         uint64_t t = base + (uint64_t)i * FRAME;
         double s = i / 25.0;
@@ -1685,8 +1724,18 @@ static void test_prepost(void)
             }
             vg_au_t au;
             clip_au(&g_h264, i, t, 0, NULL, &au);
-            if (pp_wants(&k[cam], s, post)) rec_store_put_at(cam, 0, &au, t);
+            int live = pp_wants(&k[cam], s, post);
+            if (live) rec_store_put_at(cam, 0, &au, t);
             else rec_store_pre_at(cam, 0, &au, t);
+            if (cam) continue;
+            /* CAM1's sound: G.711, 20 ms a frame, kept and recorded with
+             * its pictures. */
+            for (int h = 0; h < 2; ++h) {
+                vg_audio_t a = { .info = &alaw, .data = silence, .len = sizeof silence,
+                                 .pts_us = t + (uint64_t)h * 20000, .samples = 160 };
+                if (live) rec_store_put_audio(cam, 0, &a);
+                else rec_store_pre_audio(cam, 0, &a);
+            }
         }
         if (i % 25 == 24) {
             rec_store_status(&st);
@@ -1742,6 +1791,20 @@ static void test_prepost(void)
     if (fr != -2)
         CHECK(fr == 35 * 25 && step < 0.045 && !jumps, "CAM1's merged span exports: %d frames (875), steps up to %.3f s",
               fr, step);
+    /* Its sound from the first kept picture to the last recorded one. */
+    if (n0 == 2) {
+        char file[700], out[512];
+        rec_plan_t pl;
+        snprintf(file, sizeof file, "%s/pp-cam1-av.mp4", g_work);
+        int ok = export_av(&p, 1, sp0[0].from_us, sp0[0].to_us - 1, file, 0, &pl) == 0;
+        rec_plan_free(&pl);
+        probe_all(file, out, sizeof out);
+        if (out[0]) {
+            double ad = stream_dur(out, "pcm_alaw");
+            CHECK(ok && ad > 34.8 && ad < 35.2 && !decode_errors(file),
+                  "CAM1's merged span has its sound throughout: %.2f s of 35 (%s)", ad, out);
+        }
+    }
     fr = export_frames(&p, 2, base, end, "pp-cam2.mp4", &step, &jumps);
     if (fr != -2)
         CHECK(fr == (31 + 50) * 25 && step < 0.045 && jumps == 1,

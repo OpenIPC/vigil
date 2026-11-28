@@ -66,6 +66,9 @@ void rec_store_break(int cam, int stream);
  * pre_s 0, before the first keyframe). The stream's own thread, as
  * rec_store_put. */
 int  rec_store_pre(int cam, int stream, const vg_au_t *au);
+/* The camera's sound of such a stream: kept with its pictures (behind a
+ * keyframe kept), recorded with a GOP being recorded to its end. */
+int  rec_store_pre_audio(int cam, int stream, const vg_audio_t *a);
 /* rec_store_put and rec_store_pre for an AU that came at `wall_us` (tests). */
 int  rec_store_put_at(int cam, int stream, const vg_au_t *au, uint64_t wall_us);
 int  rec_store_pre_at(int cam, int stream, const vg_au_t *au, uint64_t wall_us);

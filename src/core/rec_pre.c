@@ -41,8 +41,34 @@ rec_item_t *rec_item_mark(int cam, int stream, int kind)
     return it;
 }
 
+rec_item_t *rec_item_audio(int cam, int stream, const vg_audio_t *a, uint64_t wall_us)
+{
+    rec_item_t *it = calloc(1, sizeof *it);
+    rec_aframe_t *f = it ? malloc(sizeof *f + a->len) : NULL;
+    if (!f) {
+        free(it);
+        return NULL;
+    }
+    *f = (rec_aframe_t){ .cam = (uint8_t)cam, .stream = (uint8_t)stream, .info = *a->info, .pts_us = a->pts_us,
+                         .samples = a->samples, .data = (const uint8_t *)(f + 1), .len = (uint32_t)a->len };
+    memcpy(f + 1, a->data, a->len);
+    it->af = f;
+    it->au.cam = (uint8_t)cam;
+    it->au.stream = (uint8_t)stream;
+    it->au.wall_us = wall_us;
+    return it;
+}
+
+void rec_item_free(rec_item_t *it)
+{
+    if (!it) return;
+    free(it->af);
+    free(it);
+}
+
 size_t rec_item_size(const rec_item_t *it)
 {
+    if (it->af) return sizeof *it + sizeof *it->af + it->af->len;
     size_t n = sizeof *it + it->au.len;
     for (int i = 0; i < 3; ++i) n += it->au.ps_len[i];
     return n;
@@ -67,7 +93,7 @@ static void free_list(rec_item_t *it)
 {
     while (it) {
         rec_item_t *n = it->next;
-        free(it);
+        rec_item_free(it);
         it = n;
     }
 }
@@ -82,7 +108,7 @@ static void pop_gop(rec_pre_t *p, rec_pre_stream_t *s)
         size_t n = rec_item_size(it);
         s->bytes -= n;
         p->used -= n;
-        free(it);
+        rec_item_free(it);
     }
     if (!s->head) s->tail = NULL;
     if (s->nkey) memmove(s->key, s->key + 1, (s->nkey - 1) * sizeof *s->key), --s->nkey;
@@ -160,7 +186,23 @@ void rec_pre_keep(rec_pre_t *p, rec_item_t *it, rec_list_t *out)
 {
     rec_pre_stream_t *s = at(p, it->au.cam, it->au.stream);
     if (!s) {
-        free(it);
+        rec_item_free(it);
+        return;
+    }
+    if (it->af) {
+        /* Sound: behind the pictures kept, or not at all. */
+        if (s->live || !p->pre_ms || !s->head) {
+            rec_item_free(it);
+            return;
+        }
+        it->next = NULL;
+        s->tail->next = it;
+        s->tail = it;
+        size_t n = rec_item_size(it);
+        s->bytes += n;
+        p->used += n;
+        fit(p, it->au.wall_us);
+        if (p->used > p->peak) p->peak = p->used;
         return;
     }
     if (s->live) {
@@ -170,7 +212,7 @@ void rec_pre_keep(rec_pre_t *p, rec_item_t *it, rec_list_t *out)
         rec_list_add(out, rec_item_mark(it->au.cam, it->au.stream, REC_ITEM_PAUSE));
     }
     if (!p->pre_ms || (!s->head && !it->au.key)) {
-        free(it);
+        rec_item_free(it);
         s->hole = 1;
         if (!p->pre_ms) forget(p, s);
         return;

@@ -16,6 +16,8 @@
  * with the time it came, not the time it was flushed, so a recording's
  * span begins pre_s before its event and its timeline stays the camera's.
  *
+ * - The camera's sound (rec_item_audio) goes in beside the pictures, in
+ *   the order it came, and out with them.
  * - Whole GOPs: a pre-buffer starts at a keyframe and keeps the newest
  *   keyframe at least pre_s old and everything after it: it covers pre_s
  *   to pre_s plus one GOP.
@@ -56,7 +58,7 @@
 #define REC_PRE_KEYS   72
 
 /* A queue item: an AU for the writer, an audio frame (`af`, its own
- * allocation), or a mark.
+ * allocation; `au` has only its camera, stream and wall_us), or a mark.
  * rec_au_from puts the AU's data right after `au`: au stays last. */
 enum { REC_ITEM_AU = 0, REC_ITEM_BREAK = 1, REC_ITEM_PAUSE = 2 };
 typedef struct rec_item {
@@ -100,6 +102,9 @@ void rec_pre_set(rec_pre_t *p, unsigned pre_s);
  * to record. And a mark (REC_ITEM_BREAK, REC_ITEM_PAUSE). free() either. */
 rec_item_t *rec_item_au(int cam, int stream, const vg_au_t *au, uint64_t wall_us);
 rec_item_t *rec_item_mark(int cam, int stream, int kind);
+/* An audio frame as a queue item; NULL when it cannot be had. */
+rec_item_t *rec_item_audio(int cam, int stream, const vg_audio_t *a, uint64_t wall_us);
+void        rec_item_free(rec_item_t *it);
 /* What an AU item holds of the memory. */
 size_t      rec_item_size(const rec_item_t *it);
 void        rec_list_add(rec_list_t *l, rec_item_t *it);
@@ -112,8 +117,8 @@ int  rec_pre_wants(rec_pre_t *p, int cam, int stream, int key);
  * a keyframe, still goes to the writer (rec_pre_keep says so too). */
 int  rec_pre_tail(const rec_pre_t *p, int cam, int stream);
 
-/* The stream waits for an event: `it` (an AU item of the stream) is
- * kept, or freed. What still goes to the writer first (the pause that
+/* The stream waits for an event: `it` (an AU or an audio frame of the
+ * stream) is kept, or freed: a frame of sound only behind a keyframe. What still goes to the writer first (the pause that
  * ends a recorded GOP) is added to *out. A non-keyframe while `tail`
  * is the caller's to record (rec_pre_tail). */
 void rec_pre_keep(rec_pre_t *p, rec_item_t *it, rec_list_t *out);
