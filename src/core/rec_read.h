@@ -3,6 +3,14 @@
  * (docs/recording.md, "Reading"): from the chunk table in RAM, the event
  * log and, for one chunk at a time, its fragment table. Any thread.
  *
+ * The pool may be a view over several (rec_store_pool: every recording
+ * target, rec_pool_t.members): the answers are then merged, in time
+ * order, as if from one pool. A stretch held twice (a redundant copy, a
+ * stream handed from one target to another) is given once; the events
+ * logged on several targets are given once. A target that went offline
+ * keeps its chunks in the days and spans, but its video is not read
+ * (rec_plan_t.offline).
+ *
  * Times are UTC microseconds; cameras are 1-based, streams 0 main, 1 sub.
  */
 #ifndef REC_READ_H
@@ -14,6 +22,9 @@
 #include "mp4.h"
 #include "rec_pool.h"
 
+/* The pools a query reads: a view's members, else the pool itself.
+ * Returns how many (at most `max`). */
+int rec_pool_members(rec_pool_t *p, rec_pool_t **out, int max);
 /* Days of `year`-`month` (local time) with video: bit d-1 for day d. */
 int rec_q_days(rec_pool_t *p, int cam, int stream, int year, int month, uint32_t *mask);
 
@@ -36,7 +47,11 @@ typedef struct {
     uint64_t chunk_start_us;
     uint32_t t_ms, dur_ms;
     uint8_t  key, gap;
+    uint8_t  src;                       /* the member pool of a view (rec_piece_pool) */
 } rec_piece_t;
+
+/* The pool a piece of a plan is read from. */
+rec_pool_t *rec_piece_pool(rec_pool_t *p, const rec_piece_t *x);
 
 typedef struct {
     rec_piece_t *p;
@@ -49,6 +64,7 @@ typedef struct {
     uint64_t     next_us;               /* where the fragments after these start (0: none known) */
     int64_t      first_tick;            /* the first fragment's decode time, absolute 90 kHz */
     uint64_t     bytes;                 /* the fragments' bytes */
+    int          offline;               /* chunks in the range on a target that is offline: left out */
 } rec_plan_t;
 
 /* The fragments of a stream for [from, to): from the one holding `from`
