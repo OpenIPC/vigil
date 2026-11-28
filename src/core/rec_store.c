@@ -1,5 +1,10 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* rec_store.c — the recording store's threads and queue (rec_store.h). */
+/* rec_store.c — the recording store's targets, groups, threads and
+ * queues (rec_store.h).
+ *
+ * Locks: `qmu` guards the queues, the routes, the settings, the hold and
+ * the commands; each pool's own `mu` what readers see of it. qmu may be
+ * held while a pool's mu is taken, never the other way round. */
 #define _DEFAULT_SOURCE
 #include <errno.h>
 #include <pthread.h>
@@ -19,55 +24,111 @@
 
 #define RETRY_SECS  10                  /* a target not there yet is looked at again */
 #define CHECK_SECS  5                   /* a mounted target: is its disk still there? */
+#define SUMMARY_SECS 2                  /* a target's free chunks and oldest, for the choice of one */
+#define IO_ERRORS_OFF 3                 /* failed writes within CHECK_SECS: the target is failing */
+
+enum { ITEM_AU = 0, ITEM_BREAK = 1, ITEM_CLOCK = 2 };
 
 /* rec_au_from puts the AU's data right after `au`: au must stay last. */
 typedef struct qitem {
     struct qitem *next;
-    int           brk;                  /* a break, not an AU */
+    int           brk;                  /* ITEM_*: a break or a hand-over's clock, not an AU */
     rec_au_t      au;
 } qitem_t;
 
-enum { CMD_NONE, CMD_TAKEOVER, CMD_DELETE };
+enum { CMD_NONE, CMD_TAKEOVER, CMD_DELETE, CMD_SYNC };
+enum { LANE_MAIN = 0, LANE_COPY = 1, LANES };
 
 /* A stream as its session thread sees it: dropping to a keyframe, a gap to mark. */
 typedef struct {
     int drop, gap;
 } sess_t;
 
+typedef struct {
+    int              slot, used;
+    rec_target_cfg_t cfg;               /* wanted (qmu) */
+    unsigned         gen;               /* cfg or the common settings changed (qmu) */
+    /* the queue (qmu) */
+    qitem_t         *head, *tail;
+    uint32_t         qbytes, qmax;
+    uint64_t         in_bytes, dropped;
+    pthread_cond_t   qcond;
+    unsigned         hold_seen;
+    int              cmd, cmd_cam, cmd_rc, cmd_done;
+    uint64_t         cmd_from, cmd_to;
+    /* for the choice of a target (qmu; the writer fills it) */
+    uint64_t         free_bytes, oldest_us;
+    uint32_t         want_chunks;
+    unsigned         quota_pm;          /* its share of the group's quotas, per mille */
+    /* shown (qmu) */
+    char             place[24];
+    int              fault;
+    time_t           since;
+    /* threads */
+    pthread_t        writer, bg;
+    int              running;
+    atomic_int       accept;            /* mounted, ready, not held: AUs go here */
+    /* the writer's own */
+    rec_pool_t       pool;
+    char             path[192];         /* resolved (written under qmu) */
+    char             wid[24];           /* the id, as the writer has it */
+    time_t           retry_at, checked_at, summary_at;
+    int              told;
+    char             told_place[24];
+    uint32_t         err_mark;
+    int              move_to;           /* on_chunk's choice */
+    volatile int     bg_kick;
+} tgt_t;
+
 static struct {
     pthread_once_t  once;
-    pthread_mutex_t qmu;                /* the queue, the settings, the hold, the commands */
-    pthread_cond_t  qcond, done;
-    qitem_t        *head, *tail;
-    uint32_t        qbytes, qmax;
-    uint64_t        dropped, in_bytes;
-    sess_t          sess[REC_CAMS][REC_STREAMS];
+    pthread_mutex_t qmu;
+    pthread_cond_t  done;
+    sess_t          sess[LANES][REC_CAMS][REC_STREAMS];
+    int8_t          route[LANES][REC_CAMS][REC_STREAMS];   /* target slot, -1 none */
+    int8_t          cam_group[LANES][REC_CAMS];             /* group, -1 none */
+    uint32_t        gslots[REC_GROUPS];                     /* the slots of a group */
+    int             n_groups;
+    rec_group_cfg_t groups[REC_GROUPS];
+    int             group_redundant[REC_GROUPS];
+    int             order[REC_TARGETS], n_order;           /* slots in the configuration's order */
     rec_store_cfg_t cfg;
-    unsigned        cfg_gen, cfg_applied;
     char            hold[192];
-    int             hold_on, hold_ack;
-    int             cmd, cmd_cam, cmd_rc, cmd_seq, cmd_done;
-    uint64_t        cmd_from, cmd_to;
-    pthread_t       writer, bg;
-    int             running;
+    int             hold_on;
+    unsigned        hold_seq;
+    int             cmd_busy;
     volatile int    stop;
-    atomic_int      accept;             /* the writer takes AUs now */
-    rec_pool_t      pool;
-    char            place[24];          /* why it is not mounted (RP_WAITING) */
-    time_t          retry_at, checked_at;
-    int             told;
-    rec_place_t     told_place;
-    int             bg_kick;
+    int             started;
+    atomic_int      any_accept;
     int             ev_sub;             /* cam_events subscription, -1 none */
+    rec_resolve_fn  resolve;
+    tgt_t           t[REC_TARGETS];
+    rec_pool_t     *members[REC_TARGETS];
+    rec_pool_t      view;
 } g = { .once = PTHREAD_ONCE_INIT, .ev_sub = -1 };
+
+static int  on_chunk(void *user, rec_pool_t *p, int cam, int stream);
 
 static void init_once(void)
 {
     pthread_mutex_init(&g.qmu, NULL);
-    pthread_cond_init(&g.qcond, NULL);
     pthread_cond_init(&g.done, NULL);
-    rec_pool_init(&g.pool);
-    g.qmax = REC_QUEUE_MIN;
+    memset(g.route, -1, sizeof g.route);
+    memset(g.cam_group, -1, sizeof g.cam_group);
+    for (int i = 0; i < REC_TARGETS; ++i) {
+        tgt_t *t = &g.t[i];
+        t->slot = i;
+        pthread_cond_init(&t->qcond, NULL);
+        rec_pool_init(&t->pool);
+        t->pool.on_chunk = on_chunk;
+        t->pool.on_chunk_user = t;
+        t->qmax = REC_QUEUE_MIN;
+        t->move_to = -1;
+        g.members[i] = &t->pool;
+    }
+    rec_pool_init(&g.view);
+    g.view.members = g.members;
+    g.view.n_members = REC_TARGETS;
 }
 
 static uint64_t now_us(void)
@@ -84,7 +145,134 @@ static int under(const char *dir, const char *top)
     return n && !strncmp(dir, top, n) && (dir[n] == 0 || dir[n] == '/');
 }
 
-/* ---- the session side ------------------------------------------------------- */
+static unsigned check_secs(void) { return g.cfg.check_s ? g.cfg.check_s : CHECK_SECS; }
+static unsigned retry_secs(void) { return g.cfg.retry_s ? g.cfg.retry_s : RETRY_SECS; }
+
+/* The lane a target serves for a camera: its main group, or its copy. Under qmu. */
+static int lane_of(const tgt_t *t, int cam)
+{
+    return g.cam_group[LANE_COPY][cam] >= 0 && g.cam_group[LANE_COPY][cam] == t->cfg.group ? LANE_COPY : LANE_MAIN;
+}
+
+/* ---- the choice of a target ------------------------------------------------------ */
+
+/* The target of group `grp` a stream's next chunk goes to: the one with
+ * the most free chunks; when none has any, the one whose oldest chunk is
+ * the oldest, so the group is one ring. `prefer` wins a tie. -1 none
+ * ready. Under qmu. */
+static int pick_target(int grp, int prefer)
+{
+    if (grp < 0 || grp >= REC_GROUPS) return -1;
+    int best = -1;
+    uint64_t best_free = 0, best_old = 0;
+    for (int s = 0; s < REC_TARGETS; ++s) {
+        tgt_t *t = &g.t[s];
+        if (!(g.gslots[grp] >> s & 1) || !t->used || !atomic_load(&t->accept)) continue;
+        uint64_t old = t->oldest_us ? t->oldest_us : UINT64_MAX;
+        int better;
+        if (best < 0) better = 1;
+        else if (t->free_bytes || best_free) better = t->free_bytes > best_free;
+        else better = old < best_old;
+        int tie = best >= 0 && t->free_bytes == best_free && (t->free_bytes || old == best_old);
+        if (better || (tie && s == prefer)) {
+            best = s;
+            best_free = t->free_bytes;
+            best_old = old;
+        }
+    }
+    return best;
+}
+
+/* What the choice needs of a target: its free chunks, its oldest. */
+static void summarize(tgt_t *t)
+{
+    rec_pool_t *p = &t->pool;
+    uint64_t free_b = 0, oldest = 0;
+    uint32_t want = 0;
+    pthread_mutex_lock(&p->mu);
+    if (p->mounted && p->state == RP_READY) {
+        for (uint32_t i = 0; i < p->n; ++i) {
+            const rec_chunk_t *c = &p->tab[i];
+            if (!p->known[i]) continue;
+            if (c->state == RC_FREE) free_b += p->chunk_bytes;
+            else if (c->state == RC_CLOSED && (!oldest || c->start_us < oldest)) oldest = c->start_us;
+        }
+        want = p->want;
+    }
+    pthread_mutex_unlock(&p->mu);
+    pthread_mutex_lock(&g.qmu);
+    t->free_bytes = free_b;
+    t->oldest_us = oldest;
+    t->want_chunks = want;
+    pthread_mutex_unlock(&g.qmu);
+}
+
+/* A stream on target `user` is about to take a chunk (rec_pool_t.on_chunk):
+ * another target of its group may be the better one. */
+static int on_chunk(void *user, rec_pool_t *p, int cam, int stream)
+{
+    (void)p;
+    (void)stream;
+    tgt_t *t = user;
+    pthread_mutex_lock(&g.qmu);
+    int lane = lane_of(t, cam), grp = g.cam_group[lane][cam];
+    uint32_t slots = grp >= 0 ? g.gslots[grp] : 0;
+    pthread_mutex_unlock(&g.qmu);
+    /* Every target of the group as it is now: chunks made or freed
+     * since the last summaries count. */
+    for (int s = 0; s < REC_TARGETS; ++s)
+        if (slots >> s & 1 || s == t->slot) summarize(&g.t[s]);
+    pthread_mutex_lock(&g.qmu);
+    int best = pick_target(grp, t->slot);
+    pthread_mutex_unlock(&g.qmu);
+    t->move_to = best;
+    return best >= 0 && best != t->slot;
+}
+
+/* ---- queues ------------------------------------------------------------------------ */
+
+static void q_append(tgt_t *t, qitem_t *it)
+{
+    it->next = NULL;
+    if (t->tail) t->tail->next = it;
+    else t->head = it;
+    t->tail = it;
+    if (it->brk == ITEM_AU) t->qbytes += it->au.len;
+}
+
+static void drain(qitem_t *it)
+{
+    while (it) {
+        qitem_t *n = it->next;
+        free(it);
+        it = n;
+    }
+}
+
+/* Every stream routed to target `t` looks for another at its next
+ * keyframe, after a gap; what was queued for `t` is let go. Under qmu. */
+static void unroute(tgt_t *t)
+{
+    for (int l = 0; l < LANES; ++l)
+        for (int c = 0; c < REC_CAMS; ++c)
+            for (int s = 0; s < REC_STREAMS; ++s)
+                if (g.route[l][c][s] == t->slot) {
+                    g.route[l][c][s] = -1;
+                    g.sess[l][c][s].gap = 1;
+                }
+    drain(t->head);
+    t->head = t->tail = NULL;
+    t->qbytes = 0;
+}
+
+static void set_any_accept(void)
+{
+    int any = 0;
+    for (int i = 0; i < REC_TARGETS; ++i) any |= atomic_load(&g.t[i].accept);
+    atomic_store(&g.any_accept, any);
+}
+
+/* ---- the session side --------------------------------------------------------------- */
 
 static int ps_slot(vg_codec_t c, int type)
 {
@@ -149,182 +337,465 @@ rec_au_t *rec_au_from(int cam, int stream, const vg_au_t *au, uint64_t wall_us, 
     return a;
 }
 
-int rec_store_put(int cam, int stream, const vg_au_t *au)
+/* A second copy of a queued AU (a redundant group's), its pointers into itself. */
+static qitem_t *item_copy(const qitem_t *it)
 {
-    pthread_once(&g.once, init_once);
-    if (cam < 0 || cam >= REC_CAMS || stream < 0 || stream >= REC_STREAMS) return 1;
-    if (!atomic_load(&g.accept)) return 1;
-    rec_au_t *a = rec_au_from(cam, stream, au, now_us(), offsetof(qitem_t, au));
-    if (!a) return 0;
-    qitem_t *it = (qitem_t *)((uint8_t *)a - offsetof(qitem_t, au));
-    uint32_t out = a->len;
+    const rec_au_t *a = &it->au;
+    size_t ps = 0;
+    for (int i = 0; i < 3; ++i) ps += a->ps[i] ? a->ps_len[i] : 0;
+    size_t total = sizeof *it + a->len + ps;
+    qitem_t *c = malloc(total);
+    if (!c) return NULL;
+    memcpy(c, it, total);
+    const uint8_t *base = (const uint8_t *)(&it->au + 1);
+    uint8_t *nb = (uint8_t *)(&c->au + 1);
+    c->au.data = nb;
+    for (int i = 0; i < 3; ++i)
+        if (a->ps[i]) c->au.ps[i] = nb + (a->ps[i] - base);
+    c->next = NULL;
+    return c;
+}
 
-    pthread_mutex_lock(&g.qmu);
-    sess_t *ss = &g.sess[cam][stream];
-    g.in_bytes += out;
-    if (ss->drop && !au->key) {
-        pthread_mutex_unlock(&g.qmu);
+/* One lane of a stream (its group, or its copy): onto its target's
+ * queue, a target chosen at a keyframe when it has none. Takes `it`.
+ * 0 queued, 1 nowhere to record, -1 dropped. Under qmu. */
+static int lane_put(int lane, int cam, int stream, int key, int discont, qitem_t *it)
+{
+    sess_t *ss = &g.sess[lane][cam][stream];
+    int8_t *r = &g.route[lane][cam][stream];
+    if (*r >= 0 && !atomic_load(&g.t[*r].accept)) {
+        *r = -1;
+        ss->gap = 1;
+    }
+    if (*r < 0) {
+        int t = key ? pick_target(g.cam_group[lane][cam], -1) : -1;
+        if (t < 0) {
+            free(it);
+            return key ? 1 : -1;
+        }
+        *r = (int8_t)t;
+        ss->drop = 0;
+    }
+    tgt_t *t = &g.t[*r];
+    uint32_t out = it->au.len;
+    t->in_bytes += out;
+    if (ss->drop && !key) {
         free(it);
         return -1;
     }
-    if (g.qbytes + out > g.qmax) {
-        if (!ss->drop) vg_log("rec: CAM%d: the disk does not keep up; dropping to the next keyframe", cam + 1);
-        if (!ss->drop) events_push(cam + 1, "REC dropped");
+    if (t->qbytes + out > t->qmax) {
+        if (!ss->drop) {
+            vg_log("rec: CAM%d: target %s does not keep up; dropping to the next keyframe", cam + 1, t->cfg.id);
+            events_push(cam + 1, "REC dropped");
+        }
         ss->drop = 1;
         ss->gap = 1;
-        g.dropped++;
-        pthread_mutex_unlock(&g.qmu);
+        t->dropped++;
         free(it);
         return -1;
     }
     ss->drop = 0;
-    it->au.gap = (uint8_t)(ss->gap || au->discont);
+    it->au.gap = (uint8_t)(ss->gap || discont);
     ss->gap = 0;
-    if (g.tail) g.tail->next = it;
-    else g.head = it;
-    g.tail = it;
-    g.qbytes += out;
-    pthread_cond_signal(&g.qcond);
-    pthread_mutex_unlock(&g.qmu);
+    q_append(t, it);
+    pthread_cond_signal(&t->qcond);
     return 0;
 }
+
+int rec_store_put_at(int cam, int stream, const vg_au_t *au, uint64_t wall_us)
+{
+    pthread_once(&g.once, init_once);
+    if (cam < 0 || cam >= REC_CAMS || stream < 0 || stream >= REC_STREAMS) return 1;
+    if (!atomic_load(&g.any_accept)) return 1;
+    rec_au_t *a = rec_au_from(cam, stream, au, wall_us, offsetof(qitem_t, au));
+    if (!a) return 0;
+    qitem_t *it = (qitem_t *)((uint8_t *)a - offsetof(qitem_t, au));
+    pthread_mutex_lock(&g.qmu);
+    qitem_t *copy = g.cam_group[LANE_COPY][cam] >= 0 ? item_copy(it) : NULL;
+    int rc = g.cam_group[LANE_MAIN][cam] >= 0 ? lane_put(LANE_MAIN, cam, stream, au->key, au->discont, it) : 1;
+    if (g.cam_group[LANE_MAIN][cam] < 0) free(it);
+    if (copy) {
+        int rc2 = lane_put(LANE_COPY, cam, stream, au->key, au->discont, copy);
+        if (rc == 1) rc = rc2;
+    }
+    pthread_mutex_unlock(&g.qmu);
+    return rc;
+}
+
+int rec_store_put(int cam, int stream, const vg_au_t *au) { return rec_store_put_at(cam, stream, au, now_us()); }
 
 void rec_store_break(int cam, int stream)
 {
     pthread_once(&g.once, init_once);
-    if (cam < 0 || cam >= REC_CAMS || stream < 0 || stream >= REC_STREAMS || !atomic_load(&g.accept)) return;
-    qitem_t *it = calloc(1, sizeof *it);
-    if (!it) return;
-    it->brk = 1;
-    it->au.cam = (uint8_t)cam;
-    it->au.stream = (uint8_t)stream;
+    if (cam < 0 || cam >= REC_CAMS || stream < 0 || stream >= REC_STREAMS || !atomic_load(&g.any_accept)) return;
     pthread_mutex_lock(&g.qmu);
-    if (g.tail) g.tail->next = it;
-    else g.head = it;
-    g.tail = it;
-    pthread_cond_signal(&g.qcond);
+    for (int l = 0; l < LANES; ++l) {
+        int r = g.route[l][cam][stream];
+        if (r < 0) continue;
+        qitem_t *it = calloc(1, sizeof *it);
+        if (!it) break;
+        it->brk = ITEM_BREAK;
+        it->au.cam = (uint8_t)cam;
+        it->au.stream = (uint8_t)stream;
+        q_append(&g.t[r], it);
+        pthread_cond_signal(&g.t[r].qcond);
+    }
     pthread_mutex_unlock(&g.qmu);
 }
 
 /* The cameras' events (cam_events.h), as they begin and end: into the
- * pool's event log. Quick: a record queued under the pool's lock. */
+ * event logs of the targets of the camera's groups. Quick: a record
+ * queued under each pool's lock. */
 _Static_assert((int)REC_EV_OTHER == (int)CH_EV_TYPES && CH_EV_OTHER == 1u << (REC_EV_OTHER - 1),
                "REC_EV_* type b + 1 is CH_EV_* bit b");
+
+static uint32_t slots_of_cam(int cam)
+{
+    uint32_t m = 0;
+    for (int l = 0; l < LANES; ++l)
+        if (g.cam_group[l][cam] >= 0) m |= g.gslots[g.cam_group[l][cam]];
+    return m;
+}
 
 static void on_cam_event(void *user, const cam_event_t *ev)
 {
     (void)user;
-    for (int b = 0; b < CH_EV_TYPES; ++b)
-        if (ev->type & (1u << b)) rec_pool_event(&g.pool, ev->channel, b + 1, ev->active, now_us());
+    if (ev->channel < 0 || ev->channel >= REC_CAMS) return;
+    pthread_mutex_lock(&g.qmu);
+    uint32_t slots = slots_of_cam(ev->channel);
+    pthread_mutex_unlock(&g.qmu);
+    uint64_t us = now_us();
+    for (int s = 0; s < REC_TARGETS; ++s)
+        if (slots >> s & 1)
+            for (int b = 0; b < CH_EV_TYPES; ++b)
+                if (ev->type & (1u << b)) rec_pool_event(&g.t[s].pool, ev->channel, b + 1, ev->active, us);
 }
 
-/* Events going on when the pool is mounted: they begin now in its log. */
-static void events_late_start(void)
+/* Events going on when a pool is mounted: they begin now in its log. */
+static void events_late_start(tgt_t *t)
 {
     time_t now = time(NULL);
     uint64_t us = now_us();
     for (int ch = 0; ch < REC_CAMS; ++ch) {
+        pthread_mutex_lock(&g.qmu);
+        int mine = slots_of_cam(ch) >> t->slot & 1;
+        pthread_mutex_unlock(&g.qmu);
+        if (!mine) continue;
         unsigned bits = cam_events_held(ch, now);
         for (int b = 0; b < CH_EV_TYPES; ++b)
-            if (bits & (1u << b)) rec_pool_event(&g.pool, ch, b + 1, 1, us);
+            if (bits & (1u << b)) rec_pool_event(&t->pool, ch, b + 1, 1, us);
     }
 }
 
-/* ---- the writer --------------------------------------------------------------- */
+/* ---- the writer ------------------------------------------------------------------- */
 
-static void drain(qitem_t *it)
+static void set_accept(tgt_t *t, int held)
 {
-    while (it) {
-        qitem_t *n = it->next;
-        free(it);
-        it = n;
+    pthread_mutex_lock(&t->pool.mu);
+    int ok = t->pool.mounted && t->pool.state == RP_READY;
+    pthread_mutex_unlock(&t->pool.mu);
+    int was = atomic_exchange(&t->accept, ok && !held && t->used);
+    if (was && !atomic_load(&t->accept)) {
+        pthread_mutex_lock(&g.qmu);
+        unroute(t);
+        pthread_mutex_unlock(&g.qmu);
+    }
+    set_any_accept();
+}
+
+static void shown(tgt_t *t, const char *place, int fault, time_t now)
+{
+    pthread_mutex_lock(&g.qmu);
+    if (strcmp(t->place, place) || t->fault != fault || !t->since) t->since = now;
+    snprintf(t->place, sizeof t->place, "%s", place);
+    t->fault = fault;
+    pthread_mutex_unlock(&g.qmu);
+}
+
+static void unmount(tgt_t *t)
+{
+    atomic_store(&t->accept, 0);
+    set_any_accept();
+    pthread_mutex_lock(&g.qmu);
+    unroute(t);
+    pthread_mutex_unlock(&g.qmu);
+    if (t->pool.mounted) {
+        rec_pool_unmount(&t->pool);
+        vg_log("rec: %s: %s closed", t->wid, t->pool.dir);
     }
 }
 
-static void set_accept(void)
+/* The pool's settings for target `t`: the common ones, its place, its
+ * role, and its share of the group's quotas. */
+static void pool_cfg_of(const tgt_t *t, const rec_target_cfg_t *tc, const char *path, unsigned pm, rec_pool_cfg_t *pc)
 {
-    pthread_mutex_lock(&g.pool.mu);
-    int ok = g.pool.mounted && g.pool.state == RP_READY;
-    pthread_mutex_unlock(&g.pool.mu);
-    atomic_store(&g.accept, ok && !g.hold_on);
+    *pc = g.cfg.pool;
+    snprintf(pc->path, sizeof pc->path, "%s", path);
+    pc->readonly = tc->role == REC_ROLE_READONLY;
+    (void)t;
+    for (int c = 0; c < REC_CAMS; ++c)
+        if (pc->quota_bytes[c] && pm < 1000) {
+            pc->quota_bytes[c] = pc->quota_bytes[c] / 1000 * pm;
+            if (!pc->quota_bytes[c]) pc->quota_bytes[c] = 1;
+        }
 }
 
-static void unmount(void)
+/* Where target `t` is now: its path, or its disk's mount point. 0, or
+ * -1 with `why`. */
+static int resolve(const rec_target_cfg_t *tc, char *path, size_t cap, char *why, size_t wcap)
 {
-    atomic_store(&g.accept, 0);
-    if (g.pool.mounted) {
-        rec_pool_unmount(&g.pool);
-        vg_log("rec: %s closed", g.pool.dir);
+    if (!tc->disk[0]) {
+        snprintf(path, cap, "%s", tc->path);
+        return path[0] ? 0 : (snprintf(why, wcap, "no path"), -1);
     }
+    char mnt[192];
+    if (!g.resolve) {
+        snprintf(why, wcap, "disks are not looked up in this build");
+        return -1;
+    }
+    if (g.resolve(tc->disk, mnt, sizeof mnt, why, wcap) < 0) return -1;
+    snprintf(path, cap, "%s/%s", mnt, tc->dir[0] ? tc->dir : "rec");
+    return 0;
+}
+
+/* Once per state: `what` in the log, the place in the events. */
+static void tell(tgt_t *t, const char *place, const char *what)
+{
+    if (t->told && !strcmp(t->told_place, place)) return;
+    t->told = 1;
+    snprintf(t->told_place, sizeof t->told_place, "%s", place);
+    vg_log("rec: %s: %s", t->wid, what);
+    events_push(0, "REC %s %s", t->wid, place);
 }
 
 /* Is the target where a recording may go? Mount it when it is. */
-static void try_mount(const rec_store_cfg_t *cfg, time_t now)
+static void try_mount(tgt_t *t, const rec_target_cfg_t *tc, time_t now)
 {
-    char why[400];
-    rec_place_t pl = rec_place_check(cfg->pool.path, cfg->allow_rootfs, NULL, why, sizeof why);
+    char why[400], path[192];
+    if (resolve(tc, path, sizeof path, why, sizeof why) < 0) {
+        pthread_mutex_lock(&t->pool.mu);
+        if (t->pool.state != RP_OFFLINE) t->pool.state = RP_WAITING;
+        snprintf(t->pool.why, sizeof t->pool.why, "%.40s: %.110s", tc->disk[0] ? tc->disk : tc->id, why);
+        pthread_mutex_unlock(&t->pool.mu);
+        shown(t, "waiting for disk", 1, now);
+        char msg[460];
+        snprintf(msg, sizeof msg, "not recording: %s", why);
+        tell(t, "waiting for disk", msg);
+        return;
+    }
+    rec_place_t pl = rec_place_check(path, g.cfg.allow_rootfs, NULL, why, sizeof why);
+    if (pl == REC_PLACE_READONLY && tc->role == REC_ROLE_READONLY) pl = REC_PLACE_OK;
     if (pl != REC_PLACE_OK) {
-        pthread_mutex_lock(&g.pool.mu);
-        g.pool.state = RP_WAITING;
-        snprintf(g.pool.why, sizeof g.pool.why, "%.159s", why);
-        snprintf(g.pool.dir, sizeof g.pool.dir, "%s", cfg->pool.path);
-        pthread_mutex_unlock(&g.pool.mu);
-        snprintf(g.place, sizeof g.place, "%s", rec_place_name(pl));
-        if (!g.told || g.told_place != pl) {
-            vg_log("rec: not recording into %s: %s; trying again every %d s", cfg->pool.path, why, RETRY_SECS);
-            events_push(0, "REC %s", rec_place_name(pl));
+        pthread_mutex_lock(&t->pool.mu);
+        if (t->pool.state != RP_OFFLINE) {
+            t->pool.state = RP_WAITING;
+            snprintf(t->pool.dir, sizeof t->pool.dir, "%s", path);
         }
-        g.told = 1;
-        g.told_place = pl;
+        snprintf(t->pool.why, sizeof t->pool.why, "%.159s", why);
+        pthread_mutex_unlock(&t->pool.mu);
+        int fault = pl == REC_PLACE_NO_DISK ? 1 : 2;
+        shown(t, rec_place_name(pl), fault, now);
+        char msg[640];
+        snprintf(msg, sizeof msg, "not recording into %s: %s; trying again", path, why);
+        tell(t, rec_place_name(pl), msg);
         return;
     }
-    g.place[0] = 0;
-    if (rec_pool_mount(&g.pool, &cfg->pool, now) < 0) {
-        if (!g.told || g.told_place != REC_PLACE_ERROR) {
-            vg_log("rec: cannot record into %s: %s", cfg->pool.path, g.pool.why);
-            events_push(0, "REC error");
-        }
-        g.told = 1;
-        g.told_place = REC_PLACE_ERROR;
+    pthread_mutex_lock(&g.qmu);
+    unsigned pm = t->quota_pm ? t->quota_pm : 1000;
+    pthread_mutex_unlock(&g.qmu);
+    rec_pool_cfg_t pc;
+    pool_cfg_of(t, tc, path, pm, &pc);
+    if (rec_pool_mount(&t->pool, &pc, now) < 0) {
+        shown(t, "error", 2, now);
+        char msg[200];
+        snprintf(msg, sizeof msg, "cannot record: %s", t->pool.why);
+        tell(t, "error", msg);
         return;
     }
-    if (!g.told || g.told_place != REC_PLACE_OK) events_push(0, "REC on");
-    g.told = 1;
-    g.told_place = REC_PLACE_OK;
-    g.checked_at = now;
-    g.bg_kick = 1;
-    events_late_start();
+    pthread_mutex_lock(&g.qmu);
+    snprintf(t->path, sizeof t->path, "%s", path);
+    pthread_mutex_unlock(&g.qmu);
+    t->err_mark = t->pool.io_errors;
+    t->checked_at = now;
+    t->bg_kick = 1;
+    shown(t, "", 0, now);
+    if (!t->told || t->told_place[0]) events_push(0, "REC %s on", t->wid);
+    t->told = 1;
+    t->told_place[0] = 0;
+    events_late_start(t);
 }
 
-static void commands(void)
+/* The target went away or fails: its streams go on elsewhere in their
+ * groups; its table stays for the queries. */
+static void go_offline(tgt_t *t, const char *place, int fault, const char *why, time_t now)
 {
-    if (!g.cmd || g.cmd_done) return;
-    int cmd = g.cmd, cam = g.cmd_cam;
-    uint64_t from = g.cmd_from, to = g.cmd_to;
+    vg_log("rec: %s: offline (%s): %s; its cameras go on in their group's other targets", t->wid, place, why);
+    events_push(0, "REC %s %s", t->wid, place);
+    atomic_store(&t->accept, 0);
+    set_any_accept();
+    pthread_mutex_lock(&g.qmu);
+    unroute(t);
+    pthread_mutex_unlock(&g.qmu);
+    char w[160];
+    snprintf(w, sizeof w, "%s: %.140s", place, why);
+    rec_pool_offline(&t->pool, w);
+    t->retry_at = now + retry_secs();
+    t->told = 1;
+    snprintf(t->told_place, sizeof t->told_place, "%s", place);
+    shown(t, place, fault, now);
+}
+
+/* A mounted target: still where it was, its disk still there, writes
+ * still going through? */
+static void check(tgt_t *t, const rec_target_cfg_t *tc, time_t now)
+{
+    char why[400], path[192];
+    if (resolve(tc, path, sizeof path, why, sizeof why) < 0) {
+        go_offline(t, "waiting for disk", 1, why, now);
+        return;
+    }
+    if (strcmp(path, t->path)) {
+        /* Its disk is mounted elsewhere now (the devices named anew):
+         * closed here, opened there. */
+        snprintf(why, sizeof why, "now at %s", path);
+        go_offline(t, "moved", 1, why, now);
+        t->retry_at = now;
+        return;
+    }
+    /* A disk pulled out leaves its mount point on the root filesystem:
+     * stop before anything goes there. */
+    rec_place_t pl = rec_place_check(path, g.cfg.allow_rootfs, NULL, why, sizeof why);
+    if (pl == REC_PLACE_READONLY && tc->role == REC_ROLE_READONLY) pl = REC_PLACE_OK;
+    if (pl != REC_PLACE_OK) {
+        go_offline(t, rec_place_name(pl), pl == REC_PLACE_NO_DISK ? 1 : 2, why, now);
+        return;
+    }
+    if (t->pool.io_errors - t->err_mark >= IO_ERRORS_OFF) {
+        snprintf(why, sizeof why, "%u writes failed", t->pool.io_errors - t->err_mark);
+        go_offline(t, "I/O errors", 2, why, now);
+        return;
+    }
+    t->err_mark = t->pool.io_errors;
+}
+
+/* Hand stream (cam, stream) over to the target on_chunk chose: a clock
+ * item, the AU, then everything of the stream still queued here, in
+ * order. Returns the rest of `rest` without the stream's items. */
+static qitem_t *hand_over(tgt_t *t, qitem_t *it, qitem_t *rest)
+{
+    int cam = it->au.cam, stream = it->au.stream, to = t->move_to;
+    qitem_t *clk = calloc(1, sizeof *clk + sizeof(rec_wclock_t));
+    pthread_mutex_lock(&g.qmu);
+    int lane = lane_of(t, cam);
+    if (to < 0 || to == t->slot || !atomic_load(&g.t[to].accept)) {
+        /* Gone meanwhile: this stream waits for its next keyframe here. */
+        pthread_mutex_unlock(&g.qmu);
+        free(clk);
+        free(it);
+        return rest;
+    }
+    tgt_t *d = &g.t[to];
+    if (clk) {
+        clk->brk = ITEM_CLOCK;
+        clk->au.cam = (uint8_t)cam;
+        clk->au.stream = (uint8_t)stream;
+        memcpy(clk + 1, &t->pool.clk_key, sizeof(rec_wclock_t));
+        q_append(d, clk);
+    }
+    q_append(d, it);
+    qitem_t *keep = NULL, **kt = &keep;
+    for (qitem_t *x = rest, *n; x; x = n) {
+        n = x->next;
+        if (x->au.cam == cam && x->au.stream == stream) {
+            q_append(d, x);
+        } else {
+            x->next = NULL;
+            *kt = x;
+            kt = &x->next;
+        }
+    }
+    /* And what came for it since the writer took its batch. */
+    qitem_t *q = t->head, *qkeep = NULL, *qtail = NULL;
+    t->head = t->tail = NULL;
+    t->qbytes = 0;
+    for (qitem_t *n; q; q = n) {
+        n = q->next;
+        if (q->au.cam == cam && q->au.stream == stream) {
+            q_append(d, q);
+        } else {
+            q->next = NULL;
+            if (qtail) qtail->next = q;
+            else qkeep = q;
+            qtail = q;
+            if (q->brk == ITEM_AU) t->qbytes += q->au.len;
+        }
+    }
+    t->head = qkeep;
+    t->tail = qtail;
+    g.route[lane][cam][stream] = (int8_t)to;
+    pthread_cond_signal(&d->qcond);
+    pthread_mutex_unlock(&g.qmu);
+    return keep;
+}
+
+/* The group's quotas split between its targets by their size. */
+static void quota_share(tgt_t *t, const rec_target_cfg_t *tc)
+{
+    pthread_mutex_lock(&g.qmu);
+    uint64_t all = 0;
+    int grp = tc->group;
+    for (int s = 0; grp >= 0 && grp < REC_GROUPS && s < REC_TARGETS; ++s)
+        if (g.gslots[grp] >> s & 1 && g.t[s].used) all += g.t[s].want_chunks;
+    unsigned pm = all && t->want_chunks ? (unsigned)((uint64_t)t->want_chunks * 1000 / all) : 1000;
+    if (!pm) pm = 1;
+    int changed = pm != t->quota_pm;
+    t->quota_pm = pm;
+    pthread_mutex_unlock(&g.qmu);
+    if (changed && t->pool.mounted) {
+        rec_pool_cfg_t pc;
+        pool_cfg_of(t, tc, t->path, pm, &pc);
+        rec_pool_update(&t->pool, &pc);
+    }
+}
+
+static void commands(tgt_t *t)
+{
+    if (!t->cmd || t->cmd_done) return;
+    int cmd = t->cmd, cam = t->cmd_cam;
+    uint64_t from = t->cmd_from, to = t->cmd_to;
     pthread_mutex_unlock(&g.qmu);
     int rc = -1;
     if (cmd == CMD_TAKEOVER) {
-        rc = rec_pool_takeover(&g.pool, time(NULL));
-        g.bg_kick = 1;
+        rc = rec_pool_takeover(&t->pool, time(NULL));
+        t->bg_kick = 1;
     } else if (cmd == CMD_DELETE) {
-        rc = rec_pool_delete(&g.pool, cam, from, to);
+        rc = rec_pool_delete(&t->pool, cam, from, to);
+    } else if (cmd == CMD_SYNC) {
+        rc = rec_pool_flush(&t->pool) < 0 ? -1 : 0;
     }
     pthread_mutex_lock(&g.qmu);
-    g.cmd_rc = rc;
-    g.cmd_done = 1;
+    t->cmd_rc = rc;
+    t->cmd_done = 1;
     pthread_cond_broadcast(&g.done);
+}
+
+static int same_place(const rec_target_cfg_t *a, const rec_target_cfg_t *b)
+{
+    return !strcmp(a->path, b->path) && !strcmp(a->disk, b->disk) && !strcmp(a->dir, b->dir) && a->role == b->role;
 }
 
 static void *writer_main(void *arg)
 {
-    (void)arg;
-    rec_store_cfg_t cfg = { 0 };
+    tgt_t *t = arg;
+    rec_target_cfg_t tc = { 0 };
+    int used = 0, allow_rootfs = -1;
+    unsigned applied = 0;
     time_t rate_at = 0;
     uint64_t rate_in = 0;
     for (;;) {
         pthread_mutex_lock(&g.qmu);
-        if (!g.head && !g.stop && g.cfg_gen == g.cfg_applied && !(g.hold_on && !g.hold_ack) &&
-            !(g.cmd && !g.cmd_done)) {
+        if (!t->head && !g.stop && t->gen == applied && !(g.hold_on && t->hold_seen != g.hold_seq) &&
+            !(t->cmd && !t->cmd_done)) {
             struct timespec ts;
             clock_gettime(CLOCK_REALTIME, &ts);
             ts.tv_nsec += 200 * 1000000L;
@@ -332,99 +803,112 @@ static void *writer_main(void *arg)
                 ts.tv_sec++;
                 ts.tv_nsec -= 1000000000L;
             }
-            pthread_cond_timedwait(&g.qcond, &g.qmu, &ts);
+            pthread_cond_timedwait(&t->qcond, &g.qmu, &ts);
         }
-        qitem_t *list = g.head;
-        g.head = g.tail = NULL;
-        g.qbytes = 0;
-        int stop = g.stop, newcfg = g.cfg_gen != g.cfg_applied;
-        rec_store_cfg_t want = g.cfg;
-        g.cfg_applied = g.cfg_gen;
+        qitem_t *list = t->head;
+        t->head = t->tail = NULL;
+        t->qbytes = 0;
+        int stop = g.stop, newcfg = t->gen != applied;
+        rec_target_cfg_t want = t->cfg;
+        int want_used = t->used, want_rootfs = g.cfg.allow_rootfs;
+        rec_pool_cfg_t common = g.cfg.pool;
+        unsigned pm = t->quota_pm ? t->quota_pm : 1000;
+        applied = t->gen;
         int hold = g.hold_on;
+        unsigned hold_seq = g.hold_seq;
         char hold_dir[192];
         snprintf(hold_dir, sizeof hold_dir, "%s", g.hold);
-        uint64_t in = g.in_bytes;
+        uint64_t in = t->in_bytes;
         pthread_mutex_unlock(&g.qmu);
 
         time_t now = time(NULL);
         if (newcfg) {
-            if (strcmp(want.pool.path, cfg.pool.path) || want.allow_rootfs != cfg.allow_rootfs) {
-                unmount();
-                g.told = 0;
-                g.retry_at = 0;
-                if (!want.pool.path[0]) {
-                    pthread_mutex_lock(&g.pool.mu);
-                    g.pool.state = RP_OFF;
-                    g.pool.why[0] = 0;
-                    pthread_mutex_unlock(&g.pool.mu);
-                }
-            } else if (g.pool.mounted) {
-                rec_pool_update(&g.pool, &want.pool);
+            if (!want_used || !used || !same_place(&want, &tc) || want_rootfs != allow_rootfs ||
+                strcmp(want.id, tc.id)) {
+                unmount(t);
+                rec_pool_abandon(&t->pool);         /* nothing of the old place stays in the queries */
+                t->told = 0;
+                t->retry_at = 0;
+                pthread_mutex_lock(&t->pool.mu);
+                t->pool.state = RP_OFF;
+                t->pool.why[0] = 0;
+                pthread_mutex_unlock(&t->pool.mu);
+                shown(t, "", 0, now);
+            } else if (t->pool.mounted) {
+                rec_pool_cfg_t pc;
+                (void)common;
+                pool_cfg_of(t, &want, t->path, pm, &pc);
+                rec_pool_update(&t->pool, &pc);
             }
-            cfg = want;
+            tc = want;
+            snprintf(t->wid, sizeof t->wid, "%s", tc.id);
+            used = want_used;
+            allow_rootfs = want_rootfs;
         }
-        if (hold && g.pool.mounted && under(g.pool.dir, hold_dir)) {
+        if (hold && t->pool.mounted && under(t->pool.dir, hold_dir)) {
             drain(list);
             list = NULL;
-            unmount();
+            unmount(t);
         }
         if (hold) {
             pthread_mutex_lock(&g.qmu);
-            if (!g.hold_ack) {
-                g.hold_ack = 1;
+            if (t->hold_seen != hold_seq) {
+                t->hold_seen = hold_seq;
                 pthread_cond_broadcast(&g.done);
             }
             pthread_mutex_unlock(&g.qmu);
         }
-        int held = hold && under(cfg.pool.path, hold_dir);
+        int held = hold && (under(t->path, hold_dir) || (!tc.disk[0] && under(tc.path, hold_dir)));
         if (stop) {
             drain(list);
-            unmount();
+            unmount(t);
             break;
         }
-        if (!g.pool.mounted && cfg.pool.path[0] && !held && now >= g.retry_at) {
-            g.retry_at = now + RETRY_SECS;
-            try_mount(&cfg, now);
+        if (!t->pool.mounted && used && !held && now >= t->retry_at) {
+            t->retry_at = now + retry_secs();
+            try_mount(t, &tc, now);
+            if (t->pool.mounted) summarize(t);
         }
-        if (g.pool.mounted && now - g.checked_at >= CHECK_SECS) {
-            /* A disk pulled out leaves its mount point on the root
-             * filesystem: stop before anything goes there. */
-            g.checked_at = now;
-            char why[400];
-            rec_place_t pl = rec_place_check(cfg.pool.path, cfg.allow_rootfs, NULL, why, sizeof why);
-            if (pl != REC_PLACE_OK) {
-                vg_log("rec: recording stopped: %s", why);
-                events_push(0, "REC %s", rec_place_name(pl));
-                atomic_store(&g.accept, 0);
-                rec_pool_abandon(&g.pool);
-                g.retry_at = now + RETRY_SECS;
-                g.told = 1;
-                g.told_place = pl;
-                snprintf(g.place, sizeof g.place, "%s", rec_place_name(pl));
-                pthread_mutex_lock(&g.pool.mu);
-                g.pool.state = RP_WAITING;
-                snprintf(g.pool.why, sizeof g.pool.why, "%.159s", why);
-                pthread_mutex_unlock(&g.pool.mu);
+        if (t->pool.mounted && (unsigned)(now - t->checked_at) >= check_secs()) {
+            t->checked_at = now;
+            check(t, &tc, now);
+        }
+        set_accept(t, held);
+        for (qitem_t *it; (it = list);) {
+            list = it->next;
+            if (!t->pool.mounted) {
+                free(it);
+                continue;
             }
-        }
-        set_accept();
-        for (qitem_t *it = list; it;) {
-            qitem_t *n = it->next;
-            if (g.pool.mounted) {
-                if (it->brk) rec_pool_break(&g.pool, it->au.cam, it->au.stream);
-                else rec_pool_put(&g.pool, &it->au);
+            if (it->brk == ITEM_BREAK) {
+                rec_pool_break(&t->pool, it->au.cam, it->au.stream);
+            } else if (it->brk == ITEM_CLOCK) {
+                rec_pool_clock_set(&t->pool, it->au.cam, it->au.stream, (const rec_wclock_t *)(it + 1));
+            } else {
+                rec_pool_put(&t->pool, &it->au);
+                if (t->pool.moved) {
+                    list = hand_over(t, it, list);
+                    continue;
+                }
             }
             free(it);
-            it = n;
         }
-        if (g.pool.mounted) rec_pool_tick(&g.pool, now, now_us());
+        if (t->pool.mounted) {
+            rec_pool_tick(&t->pool, now, now_us());
+            if (t->pool.io_errors - t->err_mark >= IO_ERRORS_OFF) check(t, &tc, now);
+        }
+        if (t->pool.mounted && now - t->summary_at >= SUMMARY_SECS) {
+            t->summary_at = now;
+            summarize(t);
+            quota_share(t, &tc);
+        }
         pthread_mutex_lock(&g.qmu);
-        commands();
+        commands(t);
         if (now - rate_at >= 10) {
             /* ~10 s of what comes in, within bounds */
             if (rate_at) {
                 uint64_t q = (in - rate_in) / (uint64_t)(now - rate_at) * 10;
-                g.qmax = q < REC_QUEUE_MIN ? REC_QUEUE_MIN : q > REC_QUEUE_MAX ? REC_QUEUE_MAX : (uint32_t)q;
+                t->qmax = q < REC_QUEUE_MIN ? REC_QUEUE_MIN : q > REC_QUEUE_MAX ? REC_QUEUE_MAX : (uint32_t)q;
             }
             rate_at = now;
             rate_in = in;
@@ -437,58 +921,175 @@ static void *writer_main(void *arg)
 /* Rebuild and pre-allocation, out of the writer's way. */
 static void *bg_main(void *arg)
 {
-    (void)arg;
+    tgt_t *t = arg;
     while (!g.stop) {
-        if (rec_pool_rebuild_due(&g.pool)) rec_pool_rebuild(&g.pool, &g.stop);
-        else if (rec_pool_prealloc_due(&g.pool)) rec_pool_prealloc(&g.pool, &g.stop);
-        for (int i = 0; i < 10 && !g.stop && !g.bg_kick; ++i) {
+        if (rec_pool_rebuild_due(&t->pool)) rec_pool_rebuild(&t->pool, &g.stop);
+        else if (rec_pool_prealloc_due(&t->pool)) rec_pool_prealloc(&t->pool, &g.stop);
+        for (int i = 0; i < 10 && !g.stop && !t->bg_kick; ++i) {
             struct timespec ts = { 0, 100 * 1000000L };
             nanosleep(&ts, NULL);
         }
-        g.bg_kick = 0;
+        t->bg_kick = 0;
     }
     return NULL;
+}
+
+/* ---- settings ------------------------------------------------------------------------ */
+
+/* No targets: record.path is the one, every camera in one group. */
+static void normalize(rec_store_cfg_t *c)
+{
+    if (!c->n_targets && c->pool.path[0]) {
+        c->n_targets = 1;
+        memset(&c->targets[0], 0, sizeof c->targets[0]);
+        snprintf(c->targets[0].id, sizeof c->targets[0].id, "main");
+        snprintf(c->targets[0].path, sizeof c->targets[0].path, "%s", c->pool.path);
+    }
+    if (c->n_targets > REC_TARGETS) c->n_targets = REC_TARGETS;
+    if (c->n_groups > REC_GROUPS) c->n_groups = REC_GROUPS;
+    if (!c->n_groups) {
+        c->n_groups = 1;
+        snprintf(c->groups[0].name, sizeof c->groups[0].name, "main");
+        c->groups[0].cams = (uint32_t)((1ull << REC_CAMS) - 1);
+        for (int i = 0; i < c->n_targets; ++i) c->targets[i].group = 0;
+    }
+    for (int i = 0; i < c->n_targets; ++i)
+        if (c->targets[i].group < 0 || c->targets[i].group >= c->n_groups) c->targets[i].group = 0;
+}
+
+/* Under qmu: the groups' slots, the cameras' groups. */
+static void groups_apply(void)
+{
+    const rec_store_cfg_t *c = &g.cfg;
+    memset(g.gslots, 0, sizeof g.gslots);
+    g.n_groups = c->n_groups;
+    memcpy(g.groups, c->groups, sizeof g.groups);
+    int writers[REC_GROUPS] = { 0 }, copies[REC_GROUPS] = { 0 };
+    for (int k = 0; k < g.n_order; ++k) {
+        int s = g.order[k];
+        const rec_target_cfg_t *tc = &g.t[s].cfg;
+        if (tc->role == REC_ROLE_READONLY) continue;
+        g.gslots[tc->group] |= 1u << s;
+        if (tc->role == REC_ROLE_REDUNDANT) copies[tc->group]++;
+        else writers[tc->group]++;
+    }
+    for (int i = 0; i < REC_GROUPS; ++i) g.group_redundant[i] = i < g.n_groups && copies[i] && !writers[i];
+    int8_t old[LANES][REC_CAMS];
+    memcpy(old, g.cam_group, sizeof old);
+    memset(g.cam_group, -1, sizeof g.cam_group);
+    for (int cam = 0; cam < REC_CAMS; ++cam) {
+        for (int i = 0; i < g.n_groups; ++i) {
+            if (!(c->groups[i].cams >> cam & 1)) continue;
+            int lane = g.group_redundant[i] ? LANE_COPY : LANE_MAIN;
+            if (g.cam_group[lane][cam] < 0) g.cam_group[lane][cam] = (int8_t)i;
+        }
+        if (g.cam_group[LANE_MAIN][cam] < 0 && !g.group_redundant[0]) g.cam_group[LANE_MAIN][cam] = 0;
+    }
+    /* A camera whose group changed starts afresh in the new one. */
+    for (int l = 0; l < LANES; ++l)
+        for (int cam = 0; cam < REC_CAMS; ++cam)
+            for (int s = 0; s < REC_STREAMS; ++s) {
+                int r = g.route[l][cam][s];
+                if (r < 0) continue;
+                if (old[l][cam] != g.cam_group[l][cam] || g.cam_group[l][cam] < 0 ||
+                    !(g.gslots[g.cam_group[l][cam]] >> r & 1)) {
+                    g.route[l][cam][s] = -1;
+                    g.sess[l][cam][s].gap = 1;
+                }
+            }
+}
+
+void rec_store_set_resolver(rec_resolve_fn fn)
+{
+    pthread_once(&g.once, init_once);
+    pthread_mutex_lock(&g.qmu);
+    g.resolve = fn;
+    pthread_mutex_unlock(&g.qmu);
+}
+
+static int start_target(tgt_t *t)
+{
+    if (t->running) return 0;
+    if (pthread_create(&t->writer, NULL, writer_main, t) != 0) {
+        vg_log("rec: cannot start the writer thread of %s", t->cfg.id);
+        return -1;
+    }
+    if (pthread_create(&t->bg, NULL, bg_main, t) != 0) {
+        vg_log("rec: cannot start the background thread of %s", t->cfg.id);
+        g.stop = 1;
+        pthread_join(t->writer, NULL);
+        g.stop = 0;
+        return -1;
+    }
+    t->running = 1;
+    return 0;
 }
 
 void rec_store_configure(const rec_store_cfg_t *cfg)
 {
     pthread_once(&g.once, init_once);
+    rec_store_cfg_t c = *cfg;
+    normalize(&c);
     pthread_mutex_lock(&g.qmu);
-    g.cfg = *cfg;
-    g.cfg_gen++;
-    int start = !g.running && cfg->pool.path[0];
-    if (start) {
-        g.stop = 0;
-        g.running = 1;
-        if (g.ev_sub < 0) g.ev_sub = cam_events_subscribe(on_cam_event, NULL);
+    int common = memcmp(&c.pool, &g.cfg.pool, sizeof c.pool) || c.allow_rootfs != g.cfg.allow_rootfs;
+    g.cfg = c;
+    int taken[REC_TARGETS] = { 0 };
+    g.n_order = 0;
+    for (int i = 0; i < c.n_targets; ++i) {
+        const rec_target_cfg_t *tc = &c.targets[i];
+        int s = -1;
+        for (int k = 0; k < REC_TARGETS && s < 0; ++k)
+            if (g.t[k].used && !taken[k] && !strcmp(g.t[k].cfg.id, tc->id)) s = k;
+        for (int k = 0; k < REC_TARGETS && s < 0; ++k)
+            if (!g.t[k].used && !taken[k]) s = k;
+        if (s < 0) break;
+        taken[s] = 1;
+        tgt_t *t = &g.t[s];
+        if (!t->used || memcmp(&t->cfg, tc, sizeof *tc) || common) t->gen++;
+        t->used = 1;
+        t->cfg = *tc;
+        g.order[g.n_order++] = s;
     }
-    pthread_cond_signal(&g.qcond);
+    for (int k = 0; k < REC_TARGETS; ++k)
+        if (!taken[k] && g.t[k].used) {
+            g.t[k].used = 0;
+            g.t[k].gen++;
+        }
+    groups_apply();
+    int subscribe = g.n_order && g.ev_sub < 0;
+    if (g.n_order) g.started = 1;
+    for (int k = 0; k < REC_TARGETS; ++k) pthread_cond_signal(&g.t[k].qcond);
     pthread_mutex_unlock(&g.qmu);
-    if (!start) return;
-    if (pthread_create(&g.writer, NULL, writer_main, NULL) != 0) {
-        vg_log("rec: cannot start the writer thread");
-        g.running = 0;
-        return;
-    }
-    if (pthread_create(&g.bg, NULL, bg_main, NULL) != 0) vg_log("rec: cannot start the background thread");
+    if (subscribe) g.ev_sub = cam_events_subscribe(on_cam_event, NULL);
+    for (int k = 0; k < REC_TARGETS; ++k)
+        if (taken[k]) start_target(&g.t[k]);
 }
 
 void rec_store_shutdown(void)
 {
     pthread_once(&g.once, init_once);
     pthread_mutex_lock(&g.qmu);
-    int running = g.running;
     g.stop = 1;
-    pthread_cond_broadcast(&g.qcond);
+    for (int k = 0; k < REC_TARGETS; ++k) pthread_cond_broadcast(&g.t[k].qcond);
     pthread_mutex_unlock(&g.qmu);
-    if (!running) return;
     if (g.ev_sub >= 0) cam_events_unsubscribe(g.ev_sub);
     g.ev_sub = -1;
-    pthread_join(g.bg, NULL);
-    pthread_join(g.writer, NULL);
-    g.running = 0;
-    atomic_store(&g.accept, 0);
+    for (int k = 0; k < REC_TARGETS; ++k) {
+        tgt_t *t = &g.t[k];
+        if (!t->running) continue;
+        pthread_join(t->bg, NULL);
+        pthread_join(t->writer, NULL);
+        t->running = 0;
+        atomic_store(&t->accept, 0);
+    }
+    atomic_store(&g.any_accept, 0);
+    pthread_mutex_lock(&g.qmu);
+    g.stop = 0;
+    g.started = 0;
+    pthread_mutex_unlock(&g.qmu);
 }
+
+/* ---- the hold, commands ------------------------------------------------------------------ */
 
 int rec_store_hold(const char *dir, int timeout_ms)
 {
@@ -496,9 +1097,13 @@ int rec_store_hold(const char *dir, int timeout_ms)
     pthread_mutex_lock(&g.qmu);
     snprintf(g.hold, sizeof g.hold, "%s", dir);
     g.hold_on = 1;
-    g.hold_ack = 0;
-    atomic_store(&g.accept, 0);
-    pthread_cond_signal(&g.qcond);
+    unsigned seq = ++g.hold_seq;
+    for (int k = 0; k < REC_TARGETS; ++k) {
+        tgt_t *t = &g.t[k];
+        if (t->running && (under(t->path, dir) || under(t->pool.dir, dir))) atomic_store(&t->accept, 0);
+        pthread_cond_signal(&t->qcond);
+    }
+    set_any_accept();
     struct timespec ts;
     clock_gettime(CLOCK_REALTIME, &ts);
     ts.tv_sec += timeout_ms / 1000;
@@ -507,9 +1112,14 @@ int rec_store_hold(const char *dir, int timeout_ms)
         ts.tv_sec++;
         ts.tv_nsec -= 1000000000L;
     }
-    while (g.running && !g.hold_ack)
-        if (pthread_cond_timedwait(&g.done, &g.qmu, &ts) == ETIMEDOUT) break;
-    int still = g.running && !g.hold_ack;
+    int still;
+    for (;;) {
+        still = 0;
+        for (int k = 0; k < REC_TARGETS; ++k) still |= g.t[k].running && g.t[k].hold_seen != seq;
+        if (!still || pthread_cond_timedwait(&g.done, &g.qmu, &ts) == ETIMEDOUT) break;
+    }
+    still = 0;
+    for (int k = 0; k < REC_TARGETS; ++k) still |= g.t[k].running && g.t[k].hold_seen != seq;
     pthread_mutex_unlock(&g.qmu);
     return still;
 }
@@ -520,93 +1130,267 @@ void rec_store_release(void)
     pthread_mutex_lock(&g.qmu);
     g.hold_on = 0;
     g.hold[0] = 0;
-    g.retry_at = 0;
-    pthread_cond_signal(&g.qcond);
+    for (int k = 0; k < REC_TARGETS; ++k) {
+        g.t[k].retry_at = 0;
+        pthread_cond_signal(&g.t[k].qcond);
+    }
     pthread_mutex_unlock(&g.qmu);
 }
 
-static int command(int cmd, int cam, uint64_t from, uint64_t to)
+/* Command `cmd` on each running target of `mask`, one after the other.
+ * The results summed (a delete's chunks); -1 when none ran or all failed. */
+static int command(int cmd, int cam, uint64_t from, uint64_t to, uint32_t mask)
 {
     pthread_once(&g.once, init_once);
     pthread_mutex_lock(&g.qmu);
-    while (g.cmd && !g.cmd_done && g.running) pthread_cond_wait(&g.done, &g.qmu);
-    if (!g.running) {
-        pthread_mutex_unlock(&g.qmu);
-        return -1;
+    while (g.cmd_busy) pthread_cond_wait(&g.done, &g.qmu);
+    g.cmd_busy = 1;
+    int sum = 0, ok = 0;
+    for (int k = 0; k < REC_TARGETS; ++k) {
+        tgt_t *t = &g.t[k];
+        if (!(mask >> k & 1) || !t->running || !t->used) continue;
+        t->cmd = cmd;
+        t->cmd_cam = cam;
+        t->cmd_from = from;
+        t->cmd_to = to;
+        t->cmd_done = 0;
+        pthread_cond_signal(&t->qcond);
+        while (!t->cmd_done && t->running && !g.stop) pthread_cond_wait(&g.done, &g.qmu);
+        if (t->cmd_done && t->cmd_rc >= 0) {
+            ok = 1;
+            sum += t->cmd_rc;
+        }
+        t->cmd = CMD_NONE;
     }
-    g.cmd = cmd;
-    g.cmd_cam = cam;
-    g.cmd_from = from;
-    g.cmd_to = to;
-    g.cmd_done = 0;
-    pthread_cond_signal(&g.qcond);
-    while (!g.cmd_done && g.running) pthread_cond_wait(&g.done, &g.qmu);
-    int rc = g.cmd_done ? g.cmd_rc : -1;
-    g.cmd = CMD_NONE;
+    g.cmd_busy = 0;
     pthread_cond_broadcast(&g.done);
     pthread_mutex_unlock(&g.qmu);
-    return rc;
+    return ok ? sum : -1;
 }
 
-int rec_store_takeover(void) { return command(CMD_TAKEOVER, 0, 0, 0); }
+static uint32_t readonly_slots(void)
+{
+    uint32_t m = 0;
+    for (int k = 0; k < REC_TARGETS; ++k) {
+        rec_pool_t *p = &g.t[k].pool;
+        pthread_mutex_lock(&p->mu);
+        if (p->mounted && p->state == RP_READONLY && !p->cfg.readonly) m |= 1u << k;
+        pthread_mutex_unlock(&p->mu);
+    }
+    return m;
+}
 
-int rec_store_delete(int cam, uint64_t from_us, uint64_t to_us) { return command(CMD_DELETE, cam, from_us, to_us); }
+int rec_store_takeover(void)
+{
+    pthread_once(&g.once, init_once);
+    uint32_t m = readonly_slots();
+    return m ? command(CMD_TAKEOVER, 0, 0, 0, m) : -1;
+}
+
+int rec_store_takeover_target(const char *id)
+{
+    pthread_once(&g.once, init_once);
+    uint32_t m = readonly_slots(), one = 0;
+    pthread_mutex_lock(&g.qmu);
+    for (int k = 0; k < REC_TARGETS; ++k)
+        if (g.t[k].used && !strcmp(g.t[k].cfg.id, id)) one = 1u << k;
+    pthread_mutex_unlock(&g.qmu);
+    return m & one ? command(CMD_TAKEOVER, 0, 0, 0, one) : -1;
+}
+
+int rec_store_delete(int cam, uint64_t from_us, uint64_t to_us)
+{
+    return command(CMD_DELETE, cam, from_us, to_us, 0xFFFFFFFFu);
+}
+
+int rec_store_sync(void) { return command(CMD_SYNC, 0, 0, 0, 0xFFFFFFFFu) < 0 ? -1 : 0; }
 
 rec_pool_t *rec_store_pool(void)
 {
     pthread_once(&g.once, init_once);
-    return &g.pool;
+    return &g.view;
 }
 
-/* ---- status ------------------------------------------------------------------- */
+/* ---- status ------------------------------------------------------------------------- */
+
+static int state_rank(rec_pstate_t s)
+{
+    switch (s) {
+    case RP_READY: return 5;
+    case RP_READONLY: return 4;
+    case RP_OFFLINE: return 3;
+    case RP_WAITING: return 2;
+    case RP_ERROR: return 1;
+    default: return 0;
+    }
+}
+
+static void target_status(int slot, rec_target_status_t *o)
+{
+    tgt_t *t = &g.t[slot];
+    memset(o, 0, sizeof *o);
+    pthread_mutex_lock(&g.qmu);
+    snprintf(o->id, sizeof o->id, "%s", t->cfg.id);
+    snprintf(o->disk, sizeof o->disk, "%s", t->cfg.disk);
+    o->role = t->cfg.role;
+    if (t->cfg.group >= 0 && t->cfg.group < g.n_groups)
+        snprintf(o->group, sizeof o->group, "%s", g.groups[t->cfg.group].name);
+    snprintf(o->place, sizeof o->place, "%s", t->place);
+    o->fault = t->fault;
+    o->since = t->since;
+    o->queue_bytes = t->qbytes;
+    o->queue_max = t->qmax;
+    o->dropped = t->dropped;
+    for (int c = 0; c < REC_CAMS; ++c)
+        for (int l = 0; l < LANES; ++l)
+            if (g.route[l][c][0] == slot) o->writing |= 1u << c;
+    int used = t->used;
+    pthread_mutex_unlock(&g.qmu);
+    rec_pool_t *p = &t->pool;
+    pthread_mutex_lock(&p->mu);
+    o->state = used ? p->state : RP_OFF;
+    snprintf(o->why, sizeof o->why, "%s", p->why);
+    snprintf(o->path, sizeof o->path, "%.191s", p->dir[0] ? p->dir : t->cfg.path);
+    o->io_errors = p->io_errors;
+    if (p->mounted || p->state == RP_OFFLINE) {
+        o->pool_id = p->pool_id;
+        o->chunk_mb = p->chunk_bytes >> 20;
+        o->chunks = p->n;
+        o->want = p->want;
+        o->rebuilding = p->rebuilding;
+        o->rebuild_done = p->rebuild_done;
+        o->rate = p->mounted ? p->rate : 0;
+        o->flush_s = p->flush_s;
+        snprintf(o->media, sizeof o->media, "%s", p->media);
+        o->size_bytes = (uint64_t)p->n * p->chunk_bytes;
+        for (uint32_t i = 0; i < p->n; ++i) {
+            const rec_chunk_t *c = &p->tab[i];
+            switch (c->state) {
+            case RC_FREE: o->free++; break;
+            case RC_OPEN: o->open++; break;
+            case RC_CLOSED: o->closed++; break;
+            default: o->bad++; break;
+            }
+            if ((c->state != RC_OPEN && c->state != RC_CLOSED) || !c->nfrag) continue;
+            o->used_bytes += c->bytes;
+            if (!o->oldest_us || c->start_us < o->oldest_us) o->oldest_us = c->start_us;
+            if (c->end_us > o->newest_us) o->newest_us = c->end_us;
+        }
+    }
+    pthread_mutex_unlock(&p->mu);
+}
+
+int rec_store_targets(rec_target_status_t *out, int max)
+{
+    pthread_once(&g.once, init_once);
+    pthread_mutex_lock(&g.qmu);
+    int order[REC_TARGETS], n = g.n_order;
+    memcpy(order, g.order, sizeof order);
+    pthread_mutex_unlock(&g.qmu);
+    int k = 0;
+    for (int i = 0; i < n && k < max; ++i) target_status(order[i], &out[k++]);
+    return k;
+}
+
+int rec_store_groups(rec_group_status_t *out, int max)
+{
+    pthread_once(&g.once, init_once);
+    rec_target_status_t *ts = calloc(REC_TARGETS, sizeof *ts);
+    if (!ts) return 0;
+    int nt = rec_store_targets(ts, REC_TARGETS);
+    pthread_mutex_lock(&g.qmu);
+    int n = g.n_groups < max ? g.n_groups : max;
+    int tgroup[REC_TARGETS];
+    for (int i = 0; i < nt && i < g.n_order; ++i) tgroup[i] = g.t[g.order[i]].cfg.group;
+    for (int i = 0; i < n; ++i) {
+        rec_group_status_t *o = &out[i];
+        memset(o, 0, sizeof *o);
+        snprintf(o->name, sizeof o->name, "%s", g.groups[i].name);
+        o->redundant = g.group_redundant[i];
+        for (int c = 0; c < REC_CAMS; ++c)
+            if (g.cam_group[o->redundant ? LANE_COPY : LANE_MAIN][c] == i) o->cams |= 1u << c;
+    }
+    pthread_mutex_unlock(&g.qmu);
+    for (int k = 0; k < nt; ++k) {
+        int gi = tgroup[k];
+        if (gi < 0 || gi >= n || ts[k].role == REC_ROLE_READONLY) continue;
+        rec_group_status_t *o = &out[gi];
+        o->targets |= 1u << k;
+        o->total++;
+        o->ready += ts[k].state == RP_READY;
+        o->size_bytes += ts[k].size_bytes;
+        o->used_bytes += ts[k].used_bytes;
+        if (ts[k].oldest_us && (!o->oldest_us || ts[k].oldest_us < o->oldest_us)) o->oldest_us = ts[k].oldest_us;
+        if (ts[k].newest_us > o->newest_us) o->newest_us = ts[k].newest_us;
+    }
+    free(ts);
+    return n;
+}
 
 void rec_store_status(rec_store_status_t *st)
 {
     pthread_once(&g.once, init_once);
     memset(st, 0, sizeof *st);
+    st->state = RP_OFF;
     pthread_mutex_lock(&g.qmu);
-    st->queue_bytes = g.qbytes;
-    st->queue_max = g.qmax;
-    st->dropped = g.dropped;
-    snprintf(st->place, sizeof st->place, "%s", g.place);
-    snprintf(st->path, sizeof st->path, "%s", g.cfg.pool.path);
-    pthread_mutex_unlock(&g.qmu);
-    rec_pool_t *p = &g.pool;
-    pthread_mutex_lock(&p->mu);
-    st->state = st->path[0] ? p->state : RP_OFF;
-    snprintf(st->why, sizeof st->why, "%s", p->why);
-    if (p->mounted) {
-        st->pool_id = p->pool_id;
-        st->chunk_mb = p->chunk_bytes >> 20;
-        st->chunks = p->n;
-        st->want = p->want;
-        st->rebuilding = p->rebuilding;
-        st->rebuild_done = p->rebuild_done;
-        st->rate = p->rate;
-        st->flush_s = p->flush_s;
-        snprintf(st->media, sizeof st->media, "%s", p->media);
-        st->size_bytes = (uint64_t)p->n * p->chunk_bytes;
-        for (uint32_t i = 0; i < p->n; ++i) {
-            const rec_chunk_t *c = &p->tab[i];
-            switch (c->state) {
-            case RC_FREE: st->free++; break;
-            case RC_OPEN: st->open++; break;
-            case RC_CLOSED: st->closed++; break;
-            default: st->bad++; break;
-            }
-            if ((c->state != RC_OPEN && c->state != RC_CLOSED) || !c->nfrag) continue;
-            st->used_bytes += c->bytes;
-            if (!st->oldest_us || c->start_us < st->oldest_us) st->oldest_us = c->start_us;
-            if (c->end_us > st->newest_us) st->newest_us = c->end_us;
-            if (c->cam < 1 || c->cam > REC_CAMS) continue;
-            rec_store_cam_t *k = &st->cam[c->cam - 1];
-            k->chunks++;
-            k->bytes += c->bytes;
-            if (!k->oldest_us || c->start_us < k->oldest_us) k->oldest_us = c->start_us;
-            if (c->end_us > k->newest_us) k->newest_us = c->end_us;
-        }
+    int order[REC_TARGETS], n = g.n_order;
+    memcpy(order, g.order, sizeof order);
+    for (int k = 0; k < REC_TARGETS; ++k) {
+        st->queue_bytes += g.t[k].qbytes;
+        if (g.t[k].used) st->queue_max += g.t[k].qmax;
+        st->dropped += g.t[k].dropped;
     }
-    pthread_mutex_unlock(&p->mu);
+    pthread_mutex_unlock(&g.qmu);
+    int best = -1;
+    for (int i = 0; i < n; ++i) {
+        tgt_t *t = &g.t[order[i]];
+        rec_pool_t *p = &t->pool;
+        pthread_mutex_lock(&g.qmu);
+        char place[24];
+        snprintf(place, sizeof place, "%s", t->place);
+        pthread_mutex_unlock(&g.qmu);
+        pthread_mutex_lock(&p->mu);
+        int rank = state_rank(p->state);
+        if (best < 0 || rank > best) {
+            best = rank;
+            st->state = p->state;
+            snprintf(st->why, sizeof st->why, "%s", p->why);
+            snprintf(st->place, sizeof st->place, "%s", p->state == RP_WAITING || p->state == RP_OFFLINE ? place : "");
+            snprintf(st->path, sizeof st->path, "%.191s", p->dir[0] ? p->dir : t->cfg.path);
+            st->pool_id = p->pool_id;
+            st->chunk_mb = p->chunk_bytes >> 20;
+            st->flush_s = p->flush_s;
+            snprintf(st->media, sizeof st->media, "%s", p->media);
+        }
+        if (p->mounted || p->state == RP_OFFLINE) {
+            st->chunks += p->n;
+            st->want += p->want;
+            st->rebuilding |= p->rebuilding;
+            st->rebuild_done += p->rebuild_done;
+            if (p->mounted) st->rate += p->rate;
+            st->size_bytes += (uint64_t)p->n * p->chunk_bytes;
+            for (uint32_t k = 0; k < p->n; ++k) {
+                const rec_chunk_t *c = &p->tab[k];
+                switch (c->state) {
+                case RC_FREE: st->free++; break;
+                case RC_OPEN: st->open++; break;
+                case RC_CLOSED: st->closed++; break;
+                default: st->bad++; break;
+                }
+                if ((c->state != RC_OPEN && c->state != RC_CLOSED) || !c->nfrag) continue;
+                st->used_bytes += c->bytes;
+                if (!st->oldest_us || c->start_us < st->oldest_us) st->oldest_us = c->start_us;
+                if (c->end_us > st->newest_us) st->newest_us = c->end_us;
+                if (c->cam < 1 || c->cam > REC_CAMS) continue;
+                rec_store_cam_t *k2 = &st->cam[c->cam - 1];
+                k2->chunks++;
+                k2->bytes += c->bytes;
+                if (!k2->oldest_us || c->start_us < k2->oldest_us) k2->oldest_us = c->start_us;
+                if (c->end_us > k2->newest_us) k2->newest_us = c->end_us;
+            }
+        }
+        pthread_mutex_unlock(&p->mu);
+    }
 }
 
 void rec_store_stream(int cam, int stream, rec_stream_status_t *s)
@@ -614,8 +1398,20 @@ void rec_store_stream(int cam, int stream, rec_stream_status_t *s)
     pthread_once(&g.once, init_once);
     memset(s, 0, sizeof *s);
     if (cam < 0 || cam >= REC_CAMS || stream < 0 || stream >= REC_STREAMS) return;
-    rec_pool_t *p = &g.pool;
-    s->on = atomic_load(&g.accept);
+    pthread_mutex_lock(&g.qmu);
+    int r = g.route[LANE_MAIN][cam][stream], grp = g.cam_group[LANE_MAIN][cam];
+    s->dropping = g.sess[LANE_MAIN][cam][stream].drop;
+    if (grp >= 0) {
+        for (int k = 0; k < REC_TARGETS; ++k) {
+            if (!(g.gslots[grp] >> k & 1)) continue;
+            if (atomic_load(&g.t[k].accept)) s->on = 1;
+            else if (!s->why[0] && g.t[k].place[0]) snprintf(s->why, sizeof s->why, "%s", g.t[k].place);
+        }
+    }
+    if (r >= 0) snprintf(s->target, sizeof s->target, "%s", g.t[r].cfg.id);
+    pthread_mutex_unlock(&g.qmu);
+    if (r < 0) return;
+    rec_pool_t *p = &g.t[r].pool;
     pthread_mutex_lock(&p->mu);
     const rec_wstream_t *w = &p->ws[cam][stream];
     if (p->mounted) {
@@ -626,7 +1422,4 @@ void rec_store_stream(int cam, int stream, rec_stream_status_t *s)
         s->bytes = w->bytes_total;
     }
     pthread_mutex_unlock(&p->mu);
-    pthread_mutex_lock(&g.qmu);
-    s->dropping = g.sess[cam][stream].drop;
-    pthread_mutex_unlock(&g.qmu);
 }

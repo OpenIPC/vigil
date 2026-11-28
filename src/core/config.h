@@ -71,6 +71,25 @@ typedef struct {
     int  index_save_s;              /* chunk table save interval */
 } config_record_t;
 
+/* Recording targets and groups (rec_store.h, docs/recording.md
+ * "Several targets"). */
+#define CONFIG_REC_TARGETS 8
+#define CONFIG_REC_GROUPS  8
+
+typedef struct {
+    char id[24];                    /* a name: "sata", "usb1", "nas" */
+    char disk[64];                  /* "uuid:<filesystem UUID>", "label:<name>", "dev:sda1"; "": `path` */
+    char dir[64];                   /* with `disk`: the directory under its mount point ("": rec) */
+    char path[192];                 /* without `disk`: the directory (a share's, a fixed mount's) */
+    char role[12];                  /* "record" | "redundant" | "read-only" */
+    char group[24];                 /* "": main */
+} config_rec_target_t;
+
+typedef struct {
+    char name[24];
+    char cameras[96];               /* "1,3,5", "all", "": none */
+} config_rec_group_t;
+
 /* Still pictures (snapshot.h, snap_store.h). */
 typedef struct {
     char path[192];                 /* "": next to record.path (snap_store.h) */
@@ -264,6 +283,10 @@ typedef struct {
     int             n_cameras;
     config_camera_t cameras[CHANNEL_MAX];
     config_record_t record;
+    int             n_rec_targets;
+    config_rec_target_t rec_target[CONFIG_REC_TARGETS];
+    int             n_rec_groups;
+    config_rec_group_t rec_group[CONFIG_REC_GROUPS];
     config_snapshot_t snapshot;
     int             n_schedules;
     config_sched_t  schedule[CHANNEL_MAX];
@@ -310,6 +333,10 @@ void config_to_channels(const vigil_config_t *c, channels_config_t *cc);
  * caller's to fill. */
 struct rec_store_cfg;
 void config_to_store(const vigil_config_t *c, struct rec_store_cfg *rc);
+
+/* record_targets: ids unique, each a disk or a path. 0, or -1 with the
+ * error at the later one's path. config_put_json checks it. */
+int config_check_targets(const vigil_config_t *c, schema_errors_t *errs);
 
 /* The cameras' weeks (record schedule) for rec_sched_set; returns the
  * number of entries (CHANNEL_MAX). A camera listed twice: the last wins. */

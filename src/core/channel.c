@@ -299,6 +299,9 @@ void channels_status(int idx, channel_status_t *st)
             st->rec_bytes = rs.bytes;
             if (c->rec_why[0]) {
                 snprintf(st->rec_state, sizeof st->rec_state, "%s", c->rec_why);
+            } else if (!rs.on && rs.why[0]) {
+                /* every target of the camera's group is away: why */
+                snprintf(st->rec_state, sizeof st->rec_state, "%s", rs.why);
             } else if (!rs.on) {
                 rec_store_status_t ss;
                 rec_store_status(&ss);

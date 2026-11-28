@@ -1,0 +1,654 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* test_rec_multi.c — the recording store over several targets
+ * (rec_store.h, docs/recording.md "Several targets"): two targets in one
+ * group (balance, one ring), two groups, a redundant copy, a target taken
+ * away mid-recording and coming back, the queries and an export across
+ * targets, disks that follow their UUID when the devices are named anew,
+ * record.path as the one target, and record_targets/record_groups as the
+ * store takes them. The store's own threads run; the AUs carry a clock
+ * of their own that runs faster than the wall's.
+ *
+ *   test_rec_multi DATA_DIR WORK_DIR
+ */
+#define _DEFAULT_SOURCE
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "au_norm.h"
+#include "config.h"
+#include "hal_capture.h"
+#include "rec_read.h"
+#include "rec_store.h"
+#include "schema.h"
+
+/* The configuration's URL check links the capture source; it never runs. */
+int  hal_cap_start(int in, int ch, hal_cap_cb cb, void *user) { (void)in; (void)ch; (void)cb; (void)user; return -1; }
+void hal_cap_stop(int in) { (void)in; }
+
+static int g_fail, g_checks;
+#define CHECK(cond, ...) do { ++g_checks; if (!(cond)) { ++g_fail; \
+    fprintf(stderr, "FAIL %s:%d: ", __FILE__, __LINE__); fprintf(stderr, __VA_ARGS__); fputc('\n', stderr); } } while (0)
+
+static const char *g_data;
+static char g_work[400];
+
+/* ---- the clip, its AUs padded to ~4 KiB ---------------------------------------- */
+
+#define FRAME 40000ull
+#define PAD   4000
+
+typedef struct {
+    int     n;
+    uint8_t *au[512];
+    size_t  len[512];
+    int     key[512];
+} clip_t;
+
+static clip_t g_clip;
+
+static void clip_load(const char *name)
+{
+    char path[600];
+    snprintf(path, sizeof path, "%s/%s", g_data, name);
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        fprintf(stderr, "cannot open %s\n", path);
+        exit(1);
+    }
+    fseek(f, 0, SEEK_END);
+    size_t len = (size_t)ftell(f);
+    rewind(f);
+    uint8_t *buf = malloc(len);
+    if (fread(buf, 1, len, f) != len) exit(1);
+    fclose(f);
+    size_t pos = 0, nl, start = 0;
+    const uint8_t *nal;
+    int vcl_seen = 0, key = 0;
+    size_t prev_end = 0;
+    for (;;) {
+        nal = au_next_nal(buf, len, &pos, &nl);
+        size_t sc = nal ? (size_t)(nal - buf) : len;
+        if (nal) {
+            while (sc > 0 && buf[sc - 1] == 0) --sc;
+            if (sc > 0 && buf[sc - 1] == 1) --sc;
+            while (sc > 0 && buf[sc - 1] == 0) --sc;
+        }
+        int type = nal ? nal[0] & 0x1F : 0, vcl = nal && type >= 1 && type <= 5;
+        int first = vcl && (nal[1] & 0x80);
+        if ((!nal || first || (!vcl && vcl_seen)) && vcl_seen) {
+            size_t n = (nal ? sc : prev_end) - start;
+            uint8_t *a = malloc(n + PAD + 8);
+            memcpy(a, buf + start, n);
+            /* filler (type 12), so chunks fill in seconds of video */
+            a[n] = 0; a[n + 1] = 0; a[n + 2] = 1; a[n + 3] = 12;
+            memset(a + n + 4, 0xFF, PAD);
+            a[n + 4 + PAD] = 0x80;
+            g_clip.au[g_clip.n] = a;
+            g_clip.len[g_clip.n] = n + PAD + 5;
+            g_clip.key[g_clip.n] = key;
+            if (++g_clip.n == 512) break;
+            start = nal ? sc : len;
+            vcl_seen = key = 0;
+        }
+        if (!nal) break;
+        if (vcl) {
+            vcl_seen = 1;
+            key |= type == 5;
+        }
+        prev_end = (size_t)(nal - buf) + nl;
+    }
+    free(buf);
+}
+
+/* ---- the clock and the feed ----------------------------------------------------- */
+
+static uint64_t g_t;                    /* the AUs' clock, us */
+static int g_frame;
+
+static uint64_t wall_us(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return (uint64_t)ts.tv_sec * 1000000 + (uint64_t)ts.tv_nsec / 1000;
+}
+
+/* `secs` of video of each camera in `cams` (bit c: camera c, 0-based),
+ * 25 fps, the writers caught up with every 2 s of it. */
+static void feed(unsigned cams, int secs)
+{
+    for (int i = 0; i < secs * 25; ++i, ++g_frame, g_t += FRAME) {
+        int k = g_frame % g_clip.n;
+        vg_au_t au = { .codec = VG_CODEC_H264, .data = g_clip.au[k], .len = g_clip.len[k], .pts_us = g_t,
+                       .key = g_clip.key[k] };
+        for (int c = 0; c < REC_CAMS; ++c)
+            if (cams >> c & 1) rec_store_put_at(c, 0, &au, g_t);
+        if (i % 50 == 49) {
+            rec_store_sync();
+            rec_store_sync();           /* what was handed to another target meanwhile */
+        }
+    }
+    rec_store_sync();
+    rec_store_sync();
+}
+
+/* ---- the store ------------------------------------------------------------------ */
+
+static void rm_rf(const char *dir)
+{
+    char cmd[600];
+    snprintf(cmd, sizeof cmd, "rm -rf '%s'", dir);
+    if (system(cmd)) {}
+}
+
+static void dir_of(const char *name, char *out, size_t cap) { snprintf(out, cap, "%s/%s", g_work, name); }
+
+static rec_store_cfg_t base_cfg(void)
+{
+    rec_store_cfg_t c;
+    memset(&c, 0, sizeof c);
+    c.allow_rootfs = 1;
+    c.pool.chunk_mb = 4;
+    c.pool.pool_mb = 16;                /* 4 chunks a target */
+    c.pool.fragment_s = 2;
+    c.pool.flush_s = 1;
+    c.pool.index_save_s = 300;
+    snprintf(c.pool.owner, sizeof c.pool.owner, "test");
+    snprintf(c.pool.host, sizeof c.pool.host, "testhost");
+    c.check_s = 1;
+    c.retry_s = 1;
+    return c;
+}
+
+static void add_target(rec_store_cfg_t *c, const char *id, const char *path, const char *disk, int role, int group)
+{
+    rec_target_cfg_t *t = &c->targets[c->n_targets++];
+    memset(t, 0, sizeof *t);
+    snprintf(t->id, sizeof t->id, "%s", id);
+    if (path) snprintf(t->path, sizeof t->path, "%s", path);
+    if (disk) snprintf(t->disk, sizeof t->disk, "%s", disk);
+    t->role = role;
+    t->group = group;
+}
+
+static void add_group(rec_store_cfg_t *c, const char *name, uint32_t cams)
+{
+    rec_group_cfg_t *g = &c->groups[c->n_groups++];
+    snprintf(g->name, sizeof g->name, "%s", name);
+    g->cams = cams;
+}
+
+static int target(const char *id, rec_target_status_t *o)
+{
+    rec_target_status_t ts[REC_TARGETS];
+    int n = rec_store_targets(ts, REC_TARGETS);
+    for (int i = 0; i < n; ++i)
+        if (!strcmp(ts[i].id, id)) {
+            *o = ts[i];
+            return 0;
+        }
+    memset(o, 0, sizeof *o);
+    return -1;
+}
+
+static void sleep_ms(int ms)
+{
+    struct timespec ts = { ms / 1000, (long)(ms % 1000) * 1000000L };
+    nanosleep(&ts, NULL);
+}
+
+/* Until every target named is ready with all its chunks made. */
+static int wait_ready(const char *const *ids, int n, int secs)
+{
+    for (int k = 0; k < secs * 20; ++k) {
+        int ok = 1;
+        for (int i = 0; i < n; ++i) {
+            rec_target_status_t t;
+            ok &= target(ids[i], &t) == 0 && t.state == RP_READY && t.chunks && t.chunks == t.want;
+        }
+        if (ok) return 0;
+        sleep_ms(50);
+    }
+    return -1;
+}
+
+static int wait_state(const char *id, rec_pstate_t want, int secs)
+{
+    for (int k = 0; k < secs * 20; ++k) {
+        rec_target_status_t t;
+        if (target(id, &t) == 0 && t.state == want) return 0;
+        sleep_ms(50);
+    }
+    return -1;
+}
+
+/* The member pool of the view that is in `dir`. */
+static rec_pool_t *pool_in(const char *dir)
+{
+    rec_pool_t *ms[16];
+    int n = rec_pool_members(rec_store_pool(), ms, 16);
+    for (int i = 0; i < n; ++i)
+        if (!strcmp(ms[i]->dir, dir)) return ms[i];
+    return NULL;
+}
+
+/* Chunks with video of camera `cam` (1-based; 0 any) in `p`, and their earliest start. */
+static int chunks_of(rec_pool_t *p, int cam, uint64_t *oldest)
+{
+    int n = 0;
+    if (oldest) *oldest = 0;
+    if (!p) return 0;
+    pthread_mutex_lock(&p->mu);
+    for (uint32_t i = 0; i < p->n; ++i) {
+        const rec_chunk_t *c = &p->tab[i];
+        if ((c->state != RC_OPEN && c->state != RC_CLOSED) || !c->nfrag || (cam && c->cam != cam)) continue;
+        ++n;
+        if (oldest && (!*oldest || c->start_us < *oldest)) *oldest = c->start_us;
+    }
+    pthread_mutex_unlock(&p->mu);
+    return n;
+}
+
+static int count_sink(void *user, const void *data, size_t len)
+{
+    (void)data;
+    *(uint64_t *)user += len;
+    return 0;
+}
+
+/* The fragments of camera `cam` over everything: in time order, without
+ * a gap or an overlap from one to the next. `srcs` gets a bit per member
+ * pool they come from. Returns how many, -1 on a fault. */
+static int plan_check(int cam, uint64_t from, uint64_t to, unsigned *srcs, uint64_t *dur_ms, int *offline)
+{
+    rec_plan_t pl;
+    *srcs = 0;
+    *dur_ms = 0;
+    if (rec_q_plan(rec_store_pool(), cam, 0, from, to, 0, 0, &pl) < 0) return -1;
+    if (offline) *offline = pl.offline;
+    int bad = 0;
+    for (int i = 0; i < pl.n; ++i) {
+        const rec_piece_t *x = &pl.p[i];
+        *srcs |= 1u << x->src;
+        *dur_ms += x->dur_ms;
+        if (i) {
+            const rec_piece_t *y = &pl.p[i - 1];
+            int64_t end = (int64_t)(y->chunk_start_us / 1000 + y->t_ms + y->dur_ms),
+                    st = (int64_t)(x->chunk_start_us / 1000 + x->t_ms);
+            if (st < end - 50 || st > end + 500) {
+                if (!bad) fprintf(stderr, "  piece %d: starts %lld ms after the one before ends\n", i, (long long)(st - end));
+                bad = 1;
+            }
+        }
+    }
+    uint64_t bytes = 0;
+    int rc = pl.n ? rec_q_send(rec_store_pool(), &pl, pl.first_tick, REC_GAPS_KEEP, 1, count_sink, &bytes) : 0;
+    int n = bad || rc < 0 || (pl.n && bytes < pl.bytes) ? -1 : pl.n;
+    rec_plan_free(&pl);
+    return n;
+}
+
+static int span_count(int cam, uint64_t from, uint64_t to, rec_span_t *first)
+{
+    rec_span_t *sp = NULL;
+    int n = rec_q_spans(rec_store_pool(), cam, 0, from, to, &sp);
+    if (first && n > 0) *first = sp[0];
+    free(sp);
+    return n;
+}
+
+/* ---- the tests -------------------------------------------------------------------- */
+
+/* Two targets, one group: new chunks go where most are free; when both
+ * are full, the group's oldest chunk goes first, whichever holds it; a
+ * camera's recording runs on across both. */
+static void test_one_group(void)
+{
+    char a[450], b[450];
+    dir_of("g1a", a, sizeof a);
+    dir_of("g1b", b, sizeof b);
+    rm_rf(a);
+    rm_rf(b);
+    rec_store_cfg_t c = base_cfg();
+    add_target(&c, "a", a, NULL, REC_ROLE_RECORD, 0);
+    add_target(&c, "b", b, NULL, REC_ROLE_RECORD, 0);
+    rec_store_configure(&c);
+    const char *ids[] = { "a", "b" };
+    CHECK(wait_ready(ids, 2, 20) == 0, "one group: both targets ready");
+    uint64_t t0 = g_t;
+    feed(0x1, 100);                     /* one camera, ~4 chunks of ~27 s */
+    rec_pool_t *pa = pool_in(a), *pb = pool_in(b);
+    int na = chunks_of(pa, 0, NULL), nb = chunks_of(pb, 0, NULL);
+    printf("one group: CAM1 alone for 100 s: %d chunks on a, %d on b\n", na, nb);
+    CHECK(pa && pb && na >= 2 && nb >= 2 && abs(na - nb) <= 1, "balance: %d on a, %d on b", na, nb);
+    feed(0x3, 140);                     /* two cameras, round the ring a few times */
+    uint64_t oa, ob;
+    na = chunks_of(pa, 0, &oa);
+    nb = chunks_of(pb, 0, &ob);
+    rec_target_status_t ta, tb;
+    target("a", &ta);
+    target("b", &tb);
+    printf("one group: then both for 140 s, %u/%u used on a (oldest %+.1f s), %u/%u on b (%+.1f s)\n", na, ta.chunks,
+           (double)(int64_t)(oa - t0) / 1e6, nb, tb.chunks, (double)(int64_t)(ob - t0) / 1e6);
+    CHECK(na == (int)ta.chunks && nb == (int)tb.chunks, "ring: every chunk in use (%d, %d)", na, nb);
+    /* One ring: neither target keeps video much older than the other's. */
+    uint64_t chunk_us = 4ull << 20;     /* ~4 MiB at ~100 KiB/s: ~40 s; a chunk's span */
+    chunk_us = chunk_us / (PAD + 2100) / 25 * 1000000;
+    CHECK(oa > t0 && ob > t0 && (oa > ob ? oa - ob : ob - oa) <= 2 * chunk_us,
+          "ring across both: oldest a %+.1f s, b %+.1f s", (double)(int64_t)(oa - t0) / 1e6,
+          (double)(int64_t)(ob - t0) / 1e6);
+    for (int cam = 1; cam <= 2; ++cam) {
+        rec_span_t sp;
+        int ns = span_count(cam, 0, UINT64_MAX, &sp);
+        unsigned srcs;
+        uint64_t dur;
+        int np = plan_check(cam, 0, UINT64_MAX, &srcs, &dur, NULL);
+        printf("one group: CAM%d %d span(s), %d fragments, %.1f s, from targets %#x\n", cam, ns, np, dur / 1e3, srcs);
+        CHECK(ns == 1 && sp.to_us >= g_t - 2000000, "CAM%d: one span to the end (%d)", cam, ns);
+        CHECK(np > 0 && (cam == 2 || __builtin_popcount(srcs) == 2), "CAM%d: one export across both targets (%d, %#x)",
+              cam, np, srcs);
+    }
+    rec_store_shutdown();
+}
+
+/* Two groups, a camera each: each records only into its own. */
+static void test_two_groups(void)
+{
+    char a[450], b[450];
+    dir_of("g2a", a, sizeof a);
+    dir_of("g2b", b, sizeof b);
+    rm_rf(a);
+    rm_rf(b);
+    rec_store_cfg_t c = base_cfg();
+    add_group(&c, "one", 0x1);
+    add_group(&c, "two", 0x2);
+    add_target(&c, "a", a, NULL, REC_ROLE_RECORD, 0);
+    add_target(&c, "b", b, NULL, REC_ROLE_RECORD, 1);
+    rec_store_configure(&c);
+    const char *ids[] = { "a", "b" };
+    CHECK(wait_ready(ids, 2, 20) == 0, "two groups: both targets ready");
+    feed(0x3, 30);
+    rec_pool_t *pa = pool_in(a), *pb = pool_in(b);
+    int a1 = chunks_of(pa, 1, NULL), a2 = chunks_of(pa, 2, NULL), b1 = chunks_of(pb, 1, NULL),
+        b2 = chunks_of(pb, 2, NULL);
+    /* A camera in no group records in the first: group one has all but CAM2. */
+    printf("two groups: a holds CAM1 %d, CAM2 %d; b holds CAM1 %d, CAM2 %d\n", a1, a2, b1, b2);
+    CHECK(a1 >= 2 && !a2 && !b1 && b2 >= 2, "each camera in its own group");
+    rec_group_status_t gs[REC_GROUPS];
+    int ng = rec_store_groups(gs, REC_GROUPS);
+    CHECK(ng == 2 && gs[0].cams == 0xFFFD && gs[1].cams == 0x2 && gs[0].targets == 0x1 && gs[1].targets == 0x2 &&
+          gs[0].ready == 1, "groups' status: %d groups, cams %#x %#x, targets %#x %#x, ready %d", ng, gs[0].cams,
+          gs[1].cams, gs[0].targets, gs[1].targets, gs[0].ready);
+    rec_store_shutdown();
+}
+
+/* A redundant group: the cameras it lists are recorded there too; the
+ * queries give their video once. */
+static void test_redundant(void)
+{
+    char a[450], r[450];
+    dir_of("rda", a, sizeof a);
+    dir_of("rdr", r, sizeof r);
+    rm_rf(a);
+    rm_rf(r);
+    rec_store_cfg_t c = base_cfg();
+    c.pool.pool_mb = 64;
+    add_group(&c, "main", 0x3);
+    add_group(&c, "copy", 0x1);
+    add_target(&c, "a", a, NULL, REC_ROLE_RECORD, 0);
+    add_target(&c, "r", r, NULL, REC_ROLE_REDUNDANT, 1);
+    rec_store_configure(&c);
+    const char *ids[] = { "a", "r" };
+    CHECK(wait_ready(ids, 2, 20) == 0, "redundant: both targets ready");
+    uint64_t t0 = g_t;
+    feed(0x3, 30);
+    rec_pool_t *pa = pool_in(a), *pr = pool_in(r);
+    int a1 = chunks_of(pa, 1, NULL), a2 = chunks_of(pa, 2, NULL), r1 = chunks_of(pr, 1, NULL),
+        r2 = chunks_of(pr, 2, NULL);
+    printf("redundant: a holds CAM1 %d, CAM2 %d; the copy CAM1 %d, CAM2 %d\n", a1, a2, r1, r2);
+    CHECK(a1 && a2 && r1 && !r2, "CAM1 twice, CAM2 once");
+    unsigned srcs;
+    uint64_t dur;
+    int np = plan_check(1, 0, UINT64_MAX, &srcs, &dur, NULL);
+    double want = (double)(g_t - t0) / 1e6;
+    printf("redundant: CAM1 %d fragments, %.1f s of %.1f s fed\n", np, dur / 1e3, want);
+    CHECK(np > 0 && dur / 1e3 > want - 3 && dur / 1e3 < want + 1, "CAM1 given once: %.1f s of %.1f", dur / 1e3,
+          want);
+    rec_store_shutdown();
+}
+
+/* Disks named by their UUID: where each is now. */
+static struct {
+    char uuid[4][16], mnt[4][450];
+    int  there[4];
+} g_disks;
+
+static int fake_resolve(const char *disk, char *mnt, size_t cap, char *why, size_t wcap)
+{
+    for (int i = 0; i < 4; ++i)
+        if (g_disks.uuid[i][0] && !strcmp(disk + 5, g_disks.uuid[i])) {
+            if (!g_disks.there[i]) break;
+            snprintf(mnt, cap, "%s", g_disks.mnt[i]);
+            return 0;
+        }
+    snprintf(why, wcap, "not connected");
+    return -1;
+}
+
+/* A target pulled out mid-recording: its cameras go on in the other
+ * target of their group, another group's camera never stops; its video
+ * stays in the spans and says "offline"; it comes back recovered. */
+static void test_unplug(void)
+{
+    char a[450], b[450], cdir[450];
+    dir_of("upa", a, sizeof a);
+    dir_of("upb", b, sizeof b);
+    dir_of("upc", cdir, sizeof cdir);
+    rm_rf(a);
+    rm_rf(b);
+    rm_rf(cdir);
+    mkdir(a, 0755);
+    memset(&g_disks, 0, sizeof g_disks);
+    snprintf(g_disks.uuid[0], sizeof g_disks.uuid[0], "AAAA-0001");
+    snprintf(g_disks.mnt[0], sizeof g_disks.mnt[0], "%s", a);
+    g_disks.there[0] = 1;
+    rec_store_set_resolver(fake_resolve);
+    rec_store_cfg_t c = base_cfg();
+    c.pool.pool_mb = 64;
+    add_group(&c, "main", 0x3);
+    add_group(&c, "other", 0x4);
+    add_target(&c, "usb", NULL, "uuid:AAAA-0001", REC_ROLE_RECORD, 0);
+    add_target(&c, "sata", b, NULL, REC_ROLE_RECORD, 0);
+    add_target(&c, "c", cdir, NULL, REC_ROLE_RECORD, 1);
+    rec_store_configure(&c);
+    const char *ids[] = { "usb", "sata", "c" };
+    CHECK(wait_ready(ids, 3, 20) == 0, "unplug: three targets ready");
+    char apath[460];
+    snprintf(apath, sizeof apath, "%s/rec", a);
+    uint64_t t0 = g_t;
+    feed(0x7, 60);
+    rec_pool_t *pu = pool_in(apath), *ps = pool_in(b);
+    int u_before = chunks_of(pu, 0, NULL), s_before = chunks_of(ps, 0, NULL);
+    uint64_t t_cut = g_t;
+    CHECK(u_before > 0 && s_before > 0, "unplug: both of the group's targets in use (%d, %d)", u_before, s_before);
+
+    g_disks.there[0] = 0;               /* pulled out */
+    uint64_t w0 = wall_us();
+    while (wall_us() - w0 < 2500000) feed(0x7, 1);
+    rec_target_status_t tu;
+    target("usb", &tu);
+    printf("unplug: usb %s (%s), alarm %d\n", tu.state == RP_OFFLINE ? "offline" : "not offline", tu.place, tu.fault);
+    CHECK(tu.state == RP_OFFLINE && tu.fault == 1, "unplug: usb offline, the no-disk alarm's");
+    uint64_t t_off = g_t;
+    feed(0x7, 20);
+    rec_stream_status_t rs;
+    rec_store_stream(0, 0, &rs);
+    CHECK(rs.on && !strcmp(rs.target, "sata"), "unplug: CAM1 writes to sata now (%s)", rs.target);
+    for (int cam = 1; cam <= 3; ++cam) {
+        rec_span_t *sp = NULL;
+        int n = rec_q_spans(rec_store_pool(), cam, 0, t_off, UINT64_MAX, &sp);
+        CHECK(n >= 1 && sp[n - 1].to_us >= g_t - 3000000, "unplug: CAM%d goes on (%d spans)", cam, n);
+        free(sp);
+    }
+    /* The offline target's video: in the spans, not read. */
+    rec_span_t first = { 0, 0 };
+    int nsp = span_count(1, t0, t_cut, &first);
+    CHECK(nsp >= 1 && first.from_us <= t0 + 3000000, "unplug: its video still listed (%d, %+.1f s, usb %u chunks, %d of CAM1)",
+          nsp, (double)(int64_t)(first.from_us - t0) / 1e6, pu ? pu->n : 0, chunks_of(pu, 1, NULL));
+    unsigned srcs;
+    uint64_t dur;
+    int off = 0;
+    plan_check(1, t0, t_cut, &srcs, &dur, &off);
+    CHECK(off, "unplug: a plan over it says offline");
+
+    g_disks.there[0] = 1;               /* back */
+    CHECK(wait_state("usb", RP_READY, 10) == 0, "unplug: usb back, recovered");
+    target("usb", &tu);
+    CHECK(tu.fault == 0, "unplug: its alarm ends");
+    int np = plan_check(1, t0, t_cut, &srcs, &dur, &off);
+    printf("unplug: back: CAM1 before the cut %d fragments from %#x, offline %d\n", np, srcs, off);
+    CHECK(np > 0 && !off, "unplug: its chunks read again");
+    feed(0x7, 10);
+    rec_store_set_resolver(NULL);
+    rec_store_shutdown();
+}
+
+/* Two disks by UUID whose mount points swap (the devices named anew at
+ * a boot): each target follows its own pool. */
+static void test_swap(void)
+{
+    char x[450], y[450], tmp[460];
+    dir_of("swx", x, sizeof x);
+    dir_of("swy", y, sizeof y);
+    snprintf(tmp, sizeof tmp, "%s.tmp", x);
+    rm_rf(x);
+    rm_rf(y);
+    mkdir(x, 0755);
+    mkdir(y, 0755);
+    memset(&g_disks, 0, sizeof g_disks);
+    snprintf(g_disks.uuid[0], 16, "1111");
+    snprintf(g_disks.uuid[1], 16, "2222");
+    snprintf(g_disks.mnt[0], sizeof g_disks.mnt[0], "%s", x);
+    snprintf(g_disks.mnt[1], sizeof g_disks.mnt[1], "%s", y);
+    g_disks.there[0] = g_disks.there[1] = 1;
+    rec_store_set_resolver(fake_resolve);
+    rec_store_cfg_t c = base_cfg();
+    add_target(&c, "sata", NULL, "uuid:1111", REC_ROLE_RECORD, 0);
+    add_target(&c, "usb", NULL, "uuid:2222", REC_ROLE_RECORD, 0);
+    rec_store_configure(&c);
+    const char *ids[] = { "sata", "usb" };
+    CHECK(wait_ready(ids, 2, 20) == 0, "swap: both ready");
+    feed(0x1, 40);
+    rec_target_status_t s0, u0;
+    target("sata", &s0);
+    target("usb", &u0);
+    /* The disks come back named the other way round. */
+    g_disks.there[0] = g_disks.there[1] = 0;
+    CHECK(wait_state("sata", RP_OFFLINE, 10) == 0 && wait_state("usb", RP_OFFLINE, 10) == 0, "swap: both gone");
+    CHECK(rename(x, tmp) == 0 && rename(y, x) == 0 && rename(tmp, y) == 0, "swap: renamed");
+    snprintf(g_disks.mnt[0], sizeof g_disks.mnt[0], "%s", y);
+    snprintf(g_disks.mnt[1], sizeof g_disks.mnt[1], "%s", x);
+    g_disks.there[0] = g_disks.there[1] = 1;
+    CHECK(wait_state("sata", RP_READY, 10) == 0 && wait_state("usb", RP_READY, 10) == 0, "swap: both back");
+    rec_target_status_t s1, u1;
+    target("sata", &s1);
+    target("usb", &u1);
+    printf("swap: sata %016llx at %s, then %016llx at %s\n", (unsigned long long)s0.pool_id, s0.path,
+           (unsigned long long)s1.pool_id, s1.path);
+    CHECK(s0.pool_id && s0.pool_id == s1.pool_id && u0.pool_id == u1.pool_id && strcmp(s0.path, s1.path),
+          "swap: each target has its own pool, at its disk's new place");
+    /* What was not flushed before the disks went is lost (a power cut's worth). */
+    CHECK(s1.used_bytes > 0 && s1.used_bytes >= s0.used_bytes / 10 * 8, "swap: the recordings are still there (%llu of %llu bytes)",
+          (unsigned long long)s1.used_bytes, (unsigned long long)s0.used_bytes);
+    rec_store_set_resolver(NULL);
+    rec_store_shutdown();
+}
+
+/* record.path alone: one target, "main"; the same directory named as a
+ * target later is the same pool. */
+static void test_migrate(void)
+{
+    char m[190];
+    snprintf(m, sizeof m, "%.150s/mig", g_work);
+    rm_rf(m);
+    rec_store_cfg_t c = base_cfg();
+    snprintf(c.pool.path, sizeof c.pool.path, "%s", m);
+    rec_store_configure(&c);
+    const char *ids[] = { "main" };
+    CHECK(wait_ready(ids, 1, 20) == 0, "record.path: the target main");
+    rec_group_status_t gs[REC_GROUPS];
+    CHECK(rec_store_groups(gs, REC_GROUPS) == 1 && !strcmp(gs[0].name, "main") &&
+          gs[0].cams == (uint32_t)((1ull << REC_CAMS) - 1), "record.path: one group, every camera");
+    feed(0x1, 10);
+    rec_target_status_t t0;
+    target("main", &t0);
+    rec_store_shutdown();
+    rec_store_cfg_t d = base_cfg();
+    snprintf(d.pool.path, sizeof d.pool.path, "%s", m);
+    add_target(&d, "main", m, NULL, REC_ROLE_RECORD, 0);
+    rec_store_configure(&d);
+    CHECK(wait_ready(ids, 1, 20) == 0, "targets: main ready");
+    rec_target_status_t t1;
+    target("main", &t1);
+    CHECK(t0.pool_id && t1.pool_id == t0.pool_id && t1.used_bytes >= t0.used_bytes, "the same pool");
+    rec_store_shutdown();
+
+    /* record_targets and record_groups, as the store takes them. */
+    static vigil_config_t vc;
+    schema_defaults(&config_schema, &vc);
+    snprintf(vc.record.path, sizeof vc.record.path, "/mnt/sda1/rec");
+    rec_store_cfg_t rc;
+    config_to_store(&vc, &rc);
+    CHECK(!rc.n_targets && !rc.n_groups && !strcmp(rc.pool.path, "/mnt/sda1/rec"), "config: record.path alone");
+    vc.n_rec_targets = 3;
+    snprintf(vc.rec_target[0].id, 24, "copy1");
+    snprintf(vc.rec_target[0].disk, 64, "uuid:1");
+    snprintf(vc.rec_target[0].role, 12, "redundant");
+    snprintf(vc.rec_target[0].group, 24, "copy");
+    snprintf(vc.rec_target[1].id, 24, "sata");
+    snprintf(vc.rec_target[1].disk, 64, "uuid:2");
+    snprintf(vc.rec_target[1].dir, 64, "nvr");
+    snprintf(vc.rec_target[1].role, 12, "record");
+    snprintf(vc.rec_target[2].id, 24, "nas");
+    snprintf(vc.rec_target[2].path, 192, "/mnt/nas/rec");
+    snprintf(vc.rec_target[2].role, 12, "record");
+    snprintf(vc.rec_target[2].group, 24, "yard");
+    vc.n_rec_groups = 2;
+    snprintf(vc.rec_group[0].name, 24, "yard");
+    snprintf(vc.rec_group[0].cameras, 96, "2,3");
+    snprintf(vc.rec_group[1].name, 24, "copy");
+    snprintf(vc.rec_group[1].cameras, 96, "all");
+    config_to_store(&vc, &rc);
+    CHECK(rc.n_targets == 3 && rc.n_groups == 3 && !strcmp(rc.groups[0].name, "main") &&
+          !strcmp(rc.groups[1].name, "yard") && !strcmp(rc.groups[2].name, "copy") && rc.groups[1].cams == 0x6 &&
+          rc.groups[2].cams == 0xFFFF && rc.targets[0].group == 2 && rc.targets[0].role == REC_ROLE_REDUNDANT &&
+          rc.targets[1].group == 0 && !rc.targets[1].path[0] && !strcmp(rc.targets[1].dir, "nvr") &&
+          rc.targets[2].group == 1 && !strcmp(rc.targets[2].path, "/mnt/nas/rec"),
+          "config: targets and groups (%d targets, %d groups)", rc.n_targets, rc.n_groups);
+    schema_errors_t errs = { 0 };
+    snprintf(vc.rec_target[2].id, 24, "sata");
+    CHECK(config_check_targets(&vc, &errs) < 0 && errs.n && strstr(errs.e[0].msg, "sata"), "config: ids unique");
+}
+
+int main(int argc, char **argv)
+{
+    g_data = argc > 1 ? argv[1] : "tests/data";
+    snprintf(g_work, sizeof g_work, "%s", argc > 2 ? argv[2] : "/tmp/vigil-test-rec-multi");
+    mkdir(g_work, 0755);
+    clip_load("testsrc_640x360.h264");
+    CHECK(g_clip.n >= 50 && g_clip.key[0], "clip: %d AUs", g_clip.n);
+    g_t = (wall_us() / 1000000 + 60) * 1000000;
+    const char *only = getenv("REC_MULTI_ONLY");
+    if (!only || strstr(only, "group")) test_one_group();
+    if (!only || strstr(only, "two")) test_two_groups();
+    if (!only || strstr(only, "redundant")) test_redundant();
+    if (!only || strstr(only, "unplug")) test_unplug();
+    if (!only || strstr(only, "swap")) test_swap();
+    if (!only || strstr(only, "migrate")) test_migrate();
+    printf("%d checks, %d failed\n", g_checks, g_fail);
+    return g_fail ? 1 : 0;
+}
