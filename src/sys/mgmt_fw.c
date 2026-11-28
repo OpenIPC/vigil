@@ -601,7 +601,13 @@ static void flash(const char *path)
             if (pthread_cond_timedwait(&C, &L, &ts) == ETIMEDOUT) break;
     }
     pthread_mutex_unlock(&L);
-    /* The recordings closed and on the disk before anything else. */
+    /* The recordings closed and on the disk before anything else: the
+     * hold takes the recording pool at record.path (rec_store_hold: the
+     * queue written out, every chunk closed, the index saved, the pool
+     * unmounted) and any segment a channel still writes; sync() then puts
+     * it all on the disk. A pool that does not let go within 5 s is closed
+     * again by vigild's own stop (rec_store_shutdown) when sysupgrade
+     * stops it. */
     vigil_config_t *c = malloc(sizeof *c);
     if (c) {
         config_get(c);
@@ -611,7 +617,7 @@ static void flash(const char *path)
             g_held = 1;
             pthread_mutex_unlock(&L);
             vg_log("mgmt: firmware upgrade: recording held off %s%s", c->record.path,
-                   open ? " (segments still open)" : "");
+                   open ? " (still open after 5 s)" : ": closed, its index saved");
         }
         free(c);
     }
