@@ -20,8 +20,10 @@
 #define PIECE        (256u << 10)       /* the sink writes at most this at once: cancel and pace in between */
 #define SLICE_MS     100
 
-const char *const bak_event_names[BAK_EV_TYPES] = { "",          "motion", "human",   "face",     "vehicle", "line",
-                                                    "intrusion", "video_loss", "tamper", "alarm_in", "disk" };
+/* rec_fmt.c's names, in its order. */
+const char *const bak_event_names[BAK_EV_TYPES] = { "",           "motion",     "human",  "face",
+                                                    "vehicle",    "line_crossing", "intrusion", "video_loss",
+                                                    "tamper",     "alarm_input", "other",  "disk" };
 
 unsigned bak_event_bit(const char *name)
 {
@@ -137,6 +139,8 @@ int bak_have_source(void)
     bak_src_t s = src_get();
     return s.spans && s.export_mp4;
 }
+
+int bak_faststart(void) { return src_get().faststart; }
 
 /* ---- searching --------------------------------------------------------------------------------- */
 
@@ -686,6 +690,7 @@ static int write_file(slot_t *s, const bak_src_t *src, int i, sink_t *k, char *m
         rest.from_us = cut;
         rest.est = f.est - part_bytes(&(bak_span_t){ f.from_us, f.to_us, f.est }, f.from_us, cut);
         rest.state = BAK_F_WAITING;
+        rest.cont = 1;
         file_named(r, &rest);
         f.est -= rest.est;
         f.to_us = cut;
@@ -709,7 +714,7 @@ static int write_file(slot_t *s, const bak_src_t *src, int i, sink_t *k, char *m
     k->werr = 0;
     k->bytes = k->unsynced = 0;
     bak_export_t x = { f.cam, f.stream, f.from_us, f.to_us, r->layout,
-                       r->gaps == BAK_GAPS_REMOVE ? BAK_GAPS_REMOVE : BAK_GAPS_KEEP };
+                       r->gaps == BAK_GAPS_REMOVE ? BAK_GAPS_REMOVE : BAK_GAPS_KEEP, f.cont };
     uint64_t end = f.to_us;
     char err[160] = "";
     int rc = src->export_mp4(src->user, &x, sink, k, &end, err, sizeof err);
@@ -752,6 +757,7 @@ static int write_file(slot_t *s, const bak_src_t *src, int i, sink_t *k, char *m
         rest.from_us = end;
         rest.est = f.est > k->bytes ? f.est - k->bytes : 0;
         rest.state = BAK_F_WAITING;
+        rest.cont = 1;
         file_named(r, &rest);
         f.to_us = end;
         pthread_mutex_lock(&g_lock);

@@ -146,6 +146,14 @@ if(Python3_FOUND)
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/rec_test.py $<TARGET_FILE:vigild>
                      ${CMAKE_CURRENT_SOURCE_DIR}/data)
     set_tests_properties(rec_e2e PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 400 RUN_SERIAL TRUE)
+    # Backups end to end: a minute and a half of two cameras with a gap
+    # and an event, backed up through the API to a directory standing for
+    # a USB stick in every way (gaps kept, split, removed; an event; 1 MiB
+    # parts; a cancel), every file checked with ffprobe.
+    add_test(NAME backup_e2e
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/backup_test.py $<TARGET_FILE:vigild>
+                     ${CMAKE_CURRENT_SOURCE_DIR}/data)
+    set_tests_properties(backup_e2e PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300 RUN_SERIAL TRUE)
     # The cameras' events: NETIP alarms and ONVIF events from fake cameras,
     # held, ended, through the status and the WebSocket.
     add_test(NAME events_e2e

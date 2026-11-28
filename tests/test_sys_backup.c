@@ -126,6 +126,7 @@ void test_sys_backup(void)
     CHECK(!j.ejected, "not unmounted unasked");
 
     /* Onto the recording disk when insisted on; to the share; to a path. */
+    r->split_bytes = 0;
     id = mgmt_backup_start(r, "sda1", 1, err, sizeof err);
     CHECK(id > 0 && wait_bak((unsigned)id, 10, &j) == BAK_DONE && r->split_bytes == 0, "forced: %s", err);
     r->eject = 1;

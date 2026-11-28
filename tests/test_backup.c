@@ -151,7 +151,8 @@ static void test_names(void)
     CHECK(bak_gaps_parse("split") == BAK_GAPS_SPLIT && bak_gaps_parse("") == BAK_GAPS_KEEP &&
           bak_gaps_parse("x") < 0 && bak_layout_parse("faststart") == BAK_LAYOUT_FASTSTART &&
           bak_layout_parse("frag") == BAK_LAYOUT_FRAG, "parse");
-    CHECK(bak_event_bit("motion") == 2 && bak_event_bit("disk") == 1u << 10 && !bak_event_bit("x"), "event bits");
+    CHECK(bak_event_bit("motion") == 2 && bak_event_bit("disk") == 1u << 11 && bak_event_bit("other") == 1u << 10 &&
+          !bak_event_bit("x"), "event bits: the store's types");
 }
 
 static void test_search(void)

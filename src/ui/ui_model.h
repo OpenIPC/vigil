@@ -484,9 +484,9 @@ typedef struct {
 /* ---- backup (backup.h, mgmt_backup.h) ------------------------------------------------ */
 
 /* Times are UTC microseconds, cameras 1-based, streams 0 main, 1 sub.
- * Event types are the recording store's (1 motion .. 10 disk), as bits
+ * Event types are the recording store's (1 motion .. 11 disk), as bits
  * 1u << type. */
-#define UI_BAK_EV_TYPES 11
+#define UI_BAK_EV_TYPES 12
 enum { UI_BAK_LAYOUT_FRAG, UI_BAK_LAYOUT_FASTSTART };
 enum { UI_BAK_GAPS_KEEP, UI_BAK_GAPS_REMOVE, UI_BAK_GAPS_SPLIT };
 enum { UI_BAK_QUEUED, UI_BAK_RUNNING, UI_BAK_DONE, UI_BAK_FAILED, UI_BAK_CANCELLED };
@@ -510,6 +510,7 @@ typedef struct {
     int                 n;
     unsigned            events;         /* 0: as they are; else only around these */
     int                 layout, gaps, eject, force;
+    unsigned            split_mb;       /* files at most this large, MiB; 0 auto (under 4 GiB on vfat) */
     char                dest[32];
     char                user[32];       /* who asked ("" with the login off) */
 } ui_bak_req_t;
@@ -536,6 +537,7 @@ typedef struct {
 
 typedef struct {
     int (*available)(void);             /* there are recordings to back up (a store) */
+    int (*faststart)(void);             /* classic MP4 (index first) can be made */
     /* Days of a month with video on any of `cams` (bit cam-1). 0, or -1. */
     int (*days)(unsigned cams, int stream, int year, int month, uint32_t *mask);
     /* The spans of `cams` in [from, to), at most `max`; how many there

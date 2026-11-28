@@ -353,6 +353,12 @@ static int create(struct mg_connection *conn)
     const cJSON *pre = cJSON_GetObjectItemCaseSensitive(b, "pre"), *post = cJSON_GetObjectItemCaseSensitive(b, "post");
     if (cJSON_IsNumber(pre) && pre->valueint >= 0 && pre->valueint <= 600) r->pre_s = (unsigned)pre->valueint;
     if (cJSON_IsNumber(post) && post->valueint >= 0 && post->valueint <= 600) r->post_s = (unsigned)post->valueint;
+    const cJSON *split = cJSON_GetObjectItemCaseSensitive(b, "split_mb");
+    if (!bad && split && !cJSON_IsNull(split)) {
+        if (!cJSON_IsNumber(split) || split->valuedouble < 0 || split->valuedouble > 1048576)
+            bad = "split_mb", why = "files at most this many MiB (0: auto, under 4 GiB on vfat)";
+        else r->split_bytes = (uint64_t)split->valuedouble << 20;
+    }
     r->eject = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(b, "eject"));
     int force = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(b, "force"));
     char dest[160];

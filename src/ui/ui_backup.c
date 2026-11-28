@@ -46,7 +46,7 @@ static const ui_backup_t *BK(void) { return ui_model()->backup; }
 
 static const char *const EV_NAMES[UI_BAK_EV_TYPES] = { "",          "Motion",      "Human",  "Face",
                                                        "Vehicle",   "Line crossing", "Intrusion", "Video loss",
-                                                       "Tamper",    "Alarm input", "Disk" };
+                                                       "Tamper",    "Alarm input", "Other", "Disk" };
 
 /* ---- what the search had ---------------------------------------------------------------------- */
 
@@ -61,9 +61,12 @@ static struct {
     int          searched, found, n;
     ui_bak_row_t rows[FOUND_MAX];
     unsigned char sel[FOUND_MAX];
-    int          layout, gaps, eject;
+    int          layout, gaps, eject, split;
     char         dest[32];
 } g;
+
+/* Split: the menu's sizes, MiB (0: auto, under 4 GiB on vfat). */
+static const unsigned SPLITS[] = { 0, 512, 1024, 2048 };
 
 static time_t now_s(void) { return ui_model()->now ? ui_model()->now() : time(NULL); }
 
@@ -171,7 +174,7 @@ typedef struct {
     int           day_of[42];
     uint32_t      marked;
     lv_obj_t     *from_lbl, *to_lbl, *from_ta, *to_ta;
-    lv_obj_t     *found, *list, *selall, *sum, *dest_dd, *dest_note, *layout_dd, *gaps_dd, *eject_sw, *go;
+    lv_obj_t     *found, *list, *selall, *sum, *dest_dd, *dest_note, *layout_dd, *gaps_dd, *split_dd, *eject_sw, *go;
     lv_obj_t     *row[FOUND_MAX], *mark[FOUND_MAX];
     ui_bak_dest_t d[DESTS];
     int           nd;
@@ -434,7 +437,7 @@ static const ui_bak_dest_t *dest_cur(search_t *k)
     return i < (uint32_t)k->nd ? &k->d[i] : NULL;
 }
 
-static int is_disk(const ui_bak_dest_t *d) { return d && d->removable && strcmp(d->id, "nas") && d->id[0] != '/'; }
+static int is_disk(const ui_bak_dest_t *d) { return d && d->removable && strcmp(d->id, "nas") && strcmp(d->id, "dir"); }
 
 static void summary_sync(search_t *k)
 {
@@ -622,8 +625,10 @@ static void start_now(search_t *k, int force)
         if (g.sel[i]) rows[n++] = g.rows[i];
     g.layout = (int)lv_dropdown_get_selected(k->layout_dd);
     g.gaps = (int)lv_dropdown_get_selected(k->gaps_dd);
+    g.split = (int)lv_dropdown_get_selected(k->split_dd);
     g.eject = lv_obj_has_state(k->eject_sw, LV_STATE_CHECKED);
-    ui_bak_req_t r = { rows, n, events_of(g.type), g.layout, g.gaps, g.eject && is_disk(d), force, "", "" };
+    ui_bak_req_t r = { rows, n, events_of(g.type), g.layout, g.gaps, g.eject && is_disk(d), force, SPLITS[g.split],
+                       "", "" };
     snprintf(r.dest, sizeof r.dest, "%s", d->id);
     const char *who = ui_session_user();
     snprintf(r.user, sizeof r.user, "%s", who ? who : "");
@@ -705,7 +710,7 @@ static void *search_open(ui_set_t *s, lv_obj_t *pane)
     lv_obj_t *r = box(left, LV_FLEX_FLOW_ROW);
     k->stream_dd = dd(s, r, "Main stream\nSub-stream", g.stream, 140);
     k->type_dd = dd(s, r, "All recordings\nEvents: any\nMotion\nHuman\nFace\nVehicle\nLine crossing\n"
-                          "Intrusion\nVideo loss\nTamper\nAlarm input", g.type, 186);
+                          "Intrusion\nVideo loss\nTamper\nAlarm input\nOther", g.type, 186);
 
     /* The calendar: the days with video marked. */
     lv_obj_t *cal = box(left, LV_FLEX_FLOW_COLUMN);
@@ -792,8 +797,12 @@ static void *search_open(ui_set_t *s, lv_obj_t *pane)
 
     lv_obj_t *or = box(right, LV_FLEX_FLOW_ROW);
     lv_obj_set_width(small(or, "Files", UI_C(TEXT2)), 70);
-    k->layout_dd = dd(s, or, "Fragmented MP4\nMP4 (index first)", g.layout, 214);
-    k->gaps_dd = dd(s, or, "Gaps kept\nGaps removed\nA file per span", g.gaps, 190);
+    /* Classic MP4 only where the store makes it. */
+    int fs = BK()->faststart && BK()->faststart();
+    k->layout_dd = dd(s, or, fs ? "Fragmented MP4\nMP4 (index first)" : "Fragmented MP4", fs ? g.layout : 0, 196);
+    if (!fs) lv_obj_add_state(k->layout_dd, LV_STATE_DISABLED);
+    k->gaps_dd = dd(s, or, "Gaps kept\nGaps removed\nA file per span", g.gaps, 172);
+    k->split_dd = dd(s, or, "Size: auto\nUp to 512 MB\nUp to 1 GB\nUp to 2 GB", g.split, 150);
     lv_obj_t *er = box(right, LV_FLEX_FLOW_ROW);
     lv_obj_set_width(small(er, "", UI_C(TEXT2)), 70);
     k->eject_sw = ui_set_switch(s, er, g.eject);
@@ -823,6 +832,7 @@ static void search_close(void *st)
     g.type = (int)lv_dropdown_get_selected(k->type_dd);
     g.layout = (int)lv_dropdown_get_selected(k->layout_dd);
     g.gaps = (int)lv_dropdown_get_selected(k->gaps_dd);
+    g.split = (int)lv_dropdown_get_selected(k->split_dd);
     g.eject = lv_obj_has_state(k->eject_sw, LV_STATE_CHECKED);
     lv_timer_delete(k->timer);
     if (g_search == k) g_search = NULL;
@@ -1029,7 +1039,7 @@ static void jobs_build(jobs_t *J)
         c->title = ui_label(top, "", VG_FONT_MD_LV, UI_C(TEXT));
         lv_obj_set_flex_grow(c->title, 1);
         lv_label_set_long_mode(c->title, LV_LABEL_LONG_DOT);
-        int disk = j->dest[0] && strcmp(j->dest, "nas") && j->dest[0] != '/';
+        int disk = j->dest[0] && strcmp(j->dest, "nas") && strcmp(j->dest, "dir");
         if (j->state <= UI_BAK_RUNNING) {
             lv_obj_t *b = ui_set_button(J->s, top, LV_SYMBOL_STOP, "Cancel");
             lv_obj_set_user_data(b, (void *)(uintptr_t)j->id);
@@ -1147,7 +1157,7 @@ int ui_backup_quick(int ch, int minutes)
         ui_toast(UI_TOAST_WARN, "Nothing recorded on %s in the last %d minutes", cam, minutes);
         return -1;
     }
-    ui_bak_req_t r = { rows, n < 32 ? n : 32, 0, UI_BAK_LAYOUT_FRAG, UI_BAK_GAPS_KEEP, 0, 0, "", "" };
+    ui_bak_req_t r = { rows, n < 32 ? n : 32, 0, UI_BAK_LAYOUT_FRAG, UI_BAK_GAPS_KEEP, 0, 0, 0, "", "" };
     snprintf(r.dest, sizeof r.dest, "%s", d[pick].id);
     const char *who = ui_session_user();
     snprintf(r.user, sizeof r.user, "%s", who ? who : "");

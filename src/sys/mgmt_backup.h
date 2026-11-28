@@ -28,7 +28,7 @@
 #define MGMT_DESTS_MAX 16
 
 typedef struct {
-    char id[32];                    /* "sdb1", "nas", or the path */
+    char id[32];                    /* "sdb1", "nas", or "dir" (a directory named by its path) */
     char label[64];                 /* "SanDisk Ultra (USB)", "Network storage" */
     char mnt[128];
     char dir[160];                  /* where the files go: <mnt>/vigil-backup */
@@ -53,9 +53,11 @@ int mgmt_backup_dests(bak_dest_t *out, int max);
 /* One by id (or an absolute path): 0, or -1 with `err`. */
 int mgmt_backup_dest(const char *id, bak_dest_t *out, char *err, size_t cap);
 
-/* Queue `r` (items, events, layout, gaps, eject, user) for destination
- * `dest`: the directory, the label, the split and the cameras' names are
- * filled in here. The job's id, or MGMT_EINVAL / MGMT_EBUSY with `err`. */
+/* Queue `r` (items, events, layout, gaps, eject, user, and split_bytes:
+ * 0 or a size asked for) for destination `dest`: the directory, the
+ * label, the cameras' names are filled in here, and the split is made
+ * no larger than vfat allows. The job's id, or MGMT_EINVAL / MGMT_EBUSY
+ * with `err`. */
 int mgmt_backup_start(bak_req_t *r, const char *dest, int force, char *err, size_t cap);
 
 /* Unmount the disk of destination `dest` (when no backup writes to it):

@@ -46,6 +46,8 @@
 #include "source.h"
 #include "onvif.h"
 #include "rec_store.h"
+#include "bak_rec.h"
+#include "mgmt_backup.h"
 #include "onvif_events.h"
 #include "rtsp_server.h"
 #include "secret.h"
@@ -580,6 +582,9 @@ int main(int argc, char **argv)
     if (cam_events_start() < 0) vg_log("camera events: cannot start the ticker; a pulse's stop comes late");
     if (channels_start(&cc, caps->display ? tiles : NULL) == 0) {
         config_mark_applied(g_applied_gen);
+        /* Backups read the recording store, and wait while its writer is busy. */
+        bak_set_source(bak_rec_source());
+        mgmt_backup_set_pace(bak_rec_pace);
         if (mgmt_start() < 0) vg_log("mgmt: cannot start its threads; the management pages will not act");
         disc_set_max_channels(caps->max_channels);
         api_start();                    /* failing to start it is logged, not fatal */

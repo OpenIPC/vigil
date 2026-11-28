@@ -144,8 +144,10 @@ static int path_dest(const char *path, bak_dest_t *x, char *err, size_t cap)
     char why[160] = "";
     rec_place_t pl = rec_place_check(real, c ? c->record.allow_rootfs : 0, NULL, why, sizeof why);
     memset(x, 0, sizeof *x);
-    snprintf(x->id, sizeof x->id, "%.31s", path);
-    snprintf(x->label, sizeof x->label, "%.63s", real);
+    /* The path is the job's dir; the label its end, which says which. */
+    snprintf(x->id, sizeof x->id, "dir");
+    size_t rl = strlen(real);
+    snprintf(x->label, sizeof x->label, "%s%.60s", rl > 60 ? "..." : "", rl > 60 ? real + rl - 60 : real);
     snprintf(x->mnt, sizeof x->mnt, "%.127s", real);
     snprintf(x->dir, sizeof x->dir, "%.140s/" BAK_DIR, real);
     struct statvfs v;
@@ -200,8 +202,8 @@ int mgmt_backup_start(bak_req_t *r, const char *dest, int force, char *err, size
     snprintf(r->dir, sizeof r->dir, "%s", d.dir);
     snprintf(r->dest, sizeof r->dest, "%s", d.id);
     snprintf(r->label, sizeof r->label, "%s", d.label);
-    r->split_bytes = is_fat(d.fs) ? BAK_FAT_SPLIT : 0;
-    if (d.id[0] == '/' || !strcmp(d.id, "nas")) r->eject = 0;
+    if (is_fat(d.fs) && (!r->split_bytes || r->split_bytes > BAK_FAT_SPLIT)) r->split_bytes = BAK_FAT_SPLIT;
+    if (!strcmp(d.id, "dir") || !strcmp(d.id, "nas")) r->eject = 0;
     if (r->events && !r->pre_s && !r->post_s) {
         r->pre_s = 5;
         r->post_s = 10;
@@ -239,7 +241,7 @@ int mgmt_backup_eject(const char *dest, char *err, size_t cap)
 {
     err[0] = 0;
     char disk[32];
-    if (!dest || dest[0] == '/' || eject_disk(dest, disk, sizeof disk, err, cap) < 0) {
+    if (!dest || dest[0] == '/' || !strcmp(dest, "dir") || eject_disk(dest, disk, sizeof disk, err, cap) < 0) {
         if (!err[0]) snprintf(err, cap, "only a disk can be unmounted");
         return MGMT_EINVAL;
     }

@@ -52,9 +52,9 @@ enum { BAK_GAPS_KEEP, BAK_GAPS_REMOVE, BAK_GAPS_SPLIT };
 enum { BAK_QUEUED, BAK_RUNNING, BAK_DONE, BAK_FAILED, BAK_CANCELLED };
 enum { BAK_F_WAITING, BAK_F_WRITING, BAK_F_DONE, BAK_F_FAILED, BAK_F_EMPTY };
 
-/* Event types, the recording store's (REC_EV_*: 1 motion .. 10 disk);
+/* Event types, the recording store's (REC_EV_*: 1 motion .. 11 disk);
  * as bits in masks: 1u << type. */
-#define BAK_EV_TYPES 11
+#define BAK_EV_TYPES 12
 extern const char *const bak_event_names[BAK_EV_TYPES];     /* [0] "" */
 unsigned bak_event_bit(const char *name);                   /* 0: none */
 
@@ -80,10 +80,14 @@ typedef struct {
     int      cam, stream;
     uint64_t from_us, to_us;
     int      layout, gaps;              /* gaps: BAK_GAPS_KEEP or _REMOVE */
+    int      cont;                      /* from is where the file before it ended (a cut, a format
+                                           change): start at the fragment starting there, not at
+                                           the one holding it */
 } bak_export_t;
 
 typedef struct {
     void *user;
+    int   faststart;                    /* BAK_LAYOUT_FASTSTART can be made */
     /* Days of `year`-`month` (local) with video: bit d-1 for day d. 0 or -1. */
     int (*days)(void *user, int cam, int stream, int year, int month, uint32_t *mask);
     /* The recorded spans inside [from, to), in time order, *out malloc'ed;
@@ -173,6 +177,7 @@ typedef struct {
     uint64_t from_us, to_us;
     uint64_t est, bytes;
     int      state;                     /* BAK_F_* */
+    int      cont;                      /* follows the file before it (bak_export_t.cont) */
     char     name[96];
 } bak_file_t;
 
@@ -199,6 +204,7 @@ void bak_stop(void);
 /* Replace the source (the store came up, the tests). */
 void bak_set_source(const bak_src_t *src);
 int  bak_have_source(void);
+int  bak_faststart(void);                   /* the source makes classic MP4 */
 
 /* Queue a job. Its id (> 0), or -1 with `err` (nothing to back up, a bad
  * value, the queue is full, the directory cannot be made). */

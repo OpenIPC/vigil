@@ -27,6 +27,7 @@ static void cp(char *d, size_t n, const char *s)
 #define CP(dst, src) cp((dst), sizeof(dst), (src))
 
 static int available(void) { return bak_have_source(); }
+static int faststart(void) { return bak_faststart(); }
 
 static int days(unsigned cams, int stream, int year, int month, uint32_t *mask)
 {
@@ -84,6 +85,7 @@ static int start(const ui_bak_req_t *u, char *err, size_t cap)
     r->layout = u->layout;
     r->gaps = u->gaps;
     r->eject = u->eject;
+    r->split_bytes = (uint64_t)u->split_mb << 20;
     CP(r->user, u->user[0] ? u->user : "screen");
     int id = mgmt_backup_start(r, u->dest, u->force, err, cap);
     free(r);
@@ -157,7 +159,7 @@ static int eject(const char *dest, char *err, size_t cap)
 }
 
 static const ui_backup_t g_bak = {
-    .available = available, .days = days, .search = search, .dests = dests, .start = start, .jobs = jobs,
+    .available = available, .faststart = faststart, .days = days, .search = search, .dests = dests, .start = start, .jobs = jobs,
     .job = job, .cancel = cancel, .forget = forget, .eject = eject,
 };
 

@@ -84,6 +84,7 @@ add_library(vigil_core STATIC
   src/core/cam_events.c
   src/core/au_norm.c
   src/core/backup.c
+  src/core/bak_rec.c
   src/core/channel.c
   src/core/config.c
   src/core/config_schema.c
