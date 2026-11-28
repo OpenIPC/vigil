@@ -23,6 +23,7 @@
 #include "hal.h"
 #include "hal_display.h"
 #include "hal_audio.h"
+#include "ptz.h"
 #include "ui_bridge.h"
 
 #ifndef VIGIL_VERSION
@@ -53,7 +54,13 @@ _Static_assert((int)UI_CH_EMPTY == (int)CH_EMPTY && (int)UI_CH_DISABLED == (int)
                    (int)UI_CH_ERROR == (int)CH_ERROR,
                "ui_ch_status_t follows ch_state_t");
 _Static_assert((unsigned)UI_EV_MOTION == (unsigned)CH_EV_MOTION && (unsigned)UI_EV_HUMAN == (unsigned)CH_EV_HUMAN &&
-                   (unsigned)UI_EV_FACE == (unsigned)CH_EV_FACE && (unsigned)UI_EV_VEHICLE == (unsigned)CH_EV_VEHICLE,
+                   (unsigned)UI_EV_FACE == (unsigned)CH_EV_FACE && (unsigned)UI_EV_VEHICLE == (unsigned)CH_EV_VEHICLE &&
+                   (unsigned)UI_EV_LINE == (unsigned)CH_EV_LINE &&
+                   (unsigned)UI_EV_INTRUSION == (unsigned)CH_EV_INTRUSION &&
+                   (unsigned)UI_EV_VIDEO_LOSS == (unsigned)CH_EV_VIDEO_LOSS &&
+                   (unsigned)UI_EV_TAMPER == (unsigned)CH_EV_TAMPER &&
+                   (unsigned)UI_EV_ALARM_IN == (unsigned)CH_EV_ALARM_IN &&
+                   (unsigned)UI_EV_OTHER == (unsigned)CH_EV_OTHER && (int)UI_EV_N == (int)CH_EV_TYPES,
                "UI_EV_* are CH_EV_*");
 
 static void chan_status(int idx, ui_chan_t *st)
@@ -87,7 +94,11 @@ static void chan_status(int idx, ui_chan_t *st)
 static int next_event(ui_event_t *ev)
 {
     event_t e;
-    if (!events_next(&g_ev_cursor, &e)) return 0;
+    /* A camera's events are on its tile (icons, the alarm frame), not
+     * news for the live view's toasts and flashes. */
+    do {
+        if (!events_next(&g_ev_cursor, &e)) return 0;
+    } while (e.cam_type);
     ev->ch = e.ch;
     ev->time = e.time;
     snprintf(ev->text, sizeof ev->text, "%s", e.text);
@@ -622,6 +633,51 @@ static int out_volume(int volume, int mute)
     return hal_audio_set_volume(volume < 0 ? 0u : volume > 100 ? 100u : (unsigned)volume, mute);
 }
 
+/* ---- PTZ ---------------------------------------------------------------------------------- */
+
+_Static_assert((int)UI_PTZ_READY == (int)PTZ_READY && (int)UI_PTZ_ERROR == (int)PTZ_ERROR &&
+                   (unsigned)UI_PTZ_CAP_PAN_TILT == (unsigned)PTZ_CAP_PAN_TILT &&
+                   (unsigned)UI_PTZ_CAP_HOME == (unsigned)PTZ_CAP_HOME &&
+                   (unsigned)UI_PTZ_CAP_IRIS == (unsigned)PTZ_CAP_IRIS && UI_PTZ_PRESETS == PTZ_PRESETS_MAX,
+               "ui_ptz_t follows ptz_info_t");
+
+static int ptz_info_ui(int ch, ui_ptz_t *out)
+{
+    static ptz_info_t i;                /* the UI's thread only */
+    memset(out, 0, sizeof *out);
+    if (ptz_info(ch, &i) < 0) return -1;
+    out->state = (ui_ptz_state_t)i.state;
+    snprintf(out->backend, sizeof out->backend, "%s", ptz_backend_name(i.backend));
+    out->caps = i.caps;
+    snprintf(out->error, sizeof out->error, "%s", i.error);
+    out->error_seq = i.error_seq;
+    out->n_presets = i.n_presets;
+    for (int k = 0; k < i.n_presets && k < UI_PTZ_PRESETS; ++k) {
+        snprintf(out->presets[k].token, sizeof out->presets[k].token, "%s", i.presets[k].token);
+        snprintf(out->presets[k].name, sizeof out->presets[k].name, "%s", i.presets[k].name);
+    }
+    out->tours = i.tours;
+    out->moving = i.moving;
+    out->gen = i.gen;
+    return 0;
+}
+
+static int ptz_lens_ui(int ch, int what, double dir, int hold_ms)
+{
+    return what == UI_PTZ_IRIS ? ptz_iris(ch, dir, hold_ms) : ptz_focus(ch, dir, hold_ms);
+}
+
+static int ptz_preset_ui(int ch, int op, const char *token, const char *name)
+{
+    switch (op) {
+    case UI_PTZ_PRESET_GOTO:   return ptz_preset_goto(ch, token);
+    case UI_PTZ_PRESET_SET:    return ptz_preset_set(ch, token, name);
+    case UI_PTZ_PRESET_REMOVE: return ptz_preset_remove(ch, token);
+    case UI_PTZ_PRESET_RENAME: return ptz_preset_rename(ch, token, name);
+    }
+    return PTZ_EINVAL;
+}
+
 int ui_bridge_init(ui_model_t *m)
 {
     if (!g_sections && sections_build() < 0) return -1;
@@ -656,6 +712,14 @@ int ui_bridge_init(ui_model_t *m)
     m->disc_autoadd = disc_autoadd_ui;
     m->disc_test = disc_test_ui;
     m->disc_assign_manual = disc_assign_manual_ui;
+    m->ptz_info = ptz_info_ui;
+    m->ptz_move = ptz_move;
+    m->ptz_lens = ptz_lens_ui;
+    m->ptz_stop = ptz_stop;
+    m->ptz_preset = ptz_preset_ui;
+    m->ptz_home = ptz_home;
+    m->ptz_focus_auto = ptz_focus_auto;
+    m->ptz_tour = ptz_tour;
     g_ev_cursor = 0;                    /* every event still kept, the start-up ones too */
     m->mgmt = ui_mgmt_model();
     m->out_adj_caps = out_adj_caps;

@@ -8,6 +8,7 @@
  *   -> channels_start (one thread per camera: source -> decode + record)
  *   -> mgmt_start (the management pages' jobs and timers: network
  *      rollback, NTP, DDNS, network storage, alarm center, mail)
+ *   -> ptz_start (the cameras' PTZ: a worker per channel once used)
  *   -> api_start (HTTP/WebSocket API on its own threads, if configured),
  *      web_start (the zero channel), onvif_start (the ONVIF server and
  *      WS-Discovery, while onvif_server.enabled), netip_server_start (the
@@ -16,7 +17,8 @@
  *   -> frontend_run (LVGL quad view, or status lines when headless); on
  *      this thread, a configuration the API saved is applied
  *      (channels_apply)
- *   -> SIGINT/SIGTERM: api_stop, channels_stop, hal_shutdown.
+ *   -> SIGINT/SIGTERM: api_stop, ptz_shutdown (every move stopped),
+ *      channels_stop, hal_shutdown.
  */
 #include <errno.h>
 #include <pthread.h>
@@ -28,8 +30,12 @@
 #include <unistd.h>
 
 #include "api.h"
+#ifdef VIGIL_HAVE_USERS
+#include "backup.h"
+#endif
 #include "cJSON.h"
 #include "netip_srv.h"
+#include "cam_events.h"
 #include "channel.h"
 #include "config.h"
 #include "events.h"
@@ -43,6 +49,8 @@
 #include "net.h"
 #include "source.h"
 #include "onvif.h"
+#include "ptz.h"
+#include "onvif_events.h"
 #include "rtsp_server.h"
 #include "secret.h"
 #include "sys.h"
@@ -381,6 +389,30 @@ static void servers_quiet(void)
     mgmt_fw_quiet_ack(q);
 }
 
+/* The cameras as the PTZ core takes them (ptz_apply). */
+static void apply_ptz(const vigil_config_t *c)
+{
+    static ptz_camera_t cams[PTZ_CH_MAX];
+    int n = c->n_cameras < PTZ_CH_MAX ? c->n_cameras : PTZ_CH_MAX;
+    memset(cams, 0, sizeof cams);
+    for (int i = 0; i < n; ++i) {
+        snprintf(cams[i].url, sizeof cams[i].url, "%s", c->cameras[i].url);
+        snprintf(cams[i].mode, sizeof cams[i].mode, "%s", c->cameras[i].ptz[0] ? c->cameras[i].ptz : "auto");
+        snprintf(cams[i].onvif_url, sizeof cams[i].onvif_url, "%s", c->cameras[i].onvif_url);
+        cams[i].enabled = c->cameras[i].enabled;
+    }
+    ptz_apply(cams, n);
+    memset(cams, 0, sizeof cams);
+}
+
+/* The preset names next to the configuration file: /etc/vigil.ptz.json. */
+static void ptz_names_path(char *out, size_t cap)
+{
+    const char *cfg = config_path(), *slash = cfg ? strrchr(cfg, '/') : NULL;
+    if (slash) snprintf(out, cap, "%.*s/vigil.ptz.json", (int)(slash - cfg), cfg);
+    else snprintf(out, cap, "vigil.ptz.json");
+}
+
 static void apply_config(void)
 {
     if (mgmt_power_pending() != MGMT_POWER_NONE) g_stop = 1;    /* reboot or shutdown: stop first */
@@ -393,7 +425,9 @@ static void apply_config(void)
     rec_week_t weeks[CHANNEL_MAX];
     rec_sched_set(weeks, config_to_schedule(&c, weeks));
     apply_qos(&c);
+    onvif_ev_set_self_port(c.onvif_server.enabled ? c.onvif_server.port : 0);
     int failed = channels_apply(&cc);
+    apply_ptz(&c);
     apply_output(c.display.output);
     apply_output_adj(&c.display, 0);
     channels_set_aspect(video_aspect(c.display.video_aspect));
@@ -503,7 +537,9 @@ int main(int argc, char **argv)
             config_camera_t *cam = &cfg.cameras[i];
             memset(cam, 0, sizeof *cam);
             snprintf(cam->url, sizeof cam->url, "%s", urls[i]);
+            snprintf(cam->events, sizeof cam->events, "auto");
             cam->enabled = 1;
+            snprintf(cam->ptz, sizeof cam->ptz, "auto");
         }
     }
     if (rec_dir) snprintf(cfg.record.path, sizeof cfg.record.path, "%s", strcmp(rec_dir, "none") ? rec_dir : "");
@@ -549,6 +585,9 @@ int main(int argc, char **argv)
         return 1;
     }
     const hal_caps_t *caps = hal_caps();
+#ifdef VIGIL_HAVE_USERS
+    backup_set_platform(caps->name);
+#endif
     apply_output_adj(&cfg.display, 1);
     vg_log("platform %s: display %s, decoder %s, capture inputs %d; %d camera(s)",
            caps->name, caps->display ? "yes" : "no", caps->decoder ? "yes" : "no",
@@ -566,11 +605,17 @@ int main(int argc, char **argv)
     rec_week_t weeks[CHANNEL_MAX];
     rec_sched_set(weeks, config_to_schedule(&running, weeks));
     apply_qos(&running);
+    onvif_ev_set_self_port(running.onvif_server.enabled ? running.onvif_server.port : 0);
+    if (cam_events_start() < 0) vg_log("camera events: cannot start the ticker; a pulse's stop comes late");
     if (channels_start(&cc, caps->display ? tiles : NULL) == 0) {
         config_mark_applied(g_applied_gen);
         if (mgmt_start() < 0) vg_log("mgmt: cannot start its threads; the management pages will not act");
         mgmt_fw_quiet_hook(1);
         disc_set_max_channels(caps->max_channels);
+        char ptz_path[256];
+        ptz_names_path(ptz_path, sizeof ptz_path);
+        ptz_start(ptz_path);
+        apply_ptz(&running);
         api_start();                    /* failing to start it is logged, not fatal */
         web_start();                    /* the same */
         onvif_start();                  /* the same */
@@ -590,10 +635,12 @@ int main(int argc, char **argv)
         onvif_stop();
         web_stop();
         api_stop();
+        ptz_shutdown();                 /* every move stopped before the channels go */
         disc_shutdown();
         mgmt_stop();
         channels_stop();
     }
+    cam_events_stop();
     hal_shutdown();
     vg_log("stopped");
     /* Reboot or shutdown asked for (UI, API): after the clean stop. */

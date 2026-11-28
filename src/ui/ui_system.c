@@ -107,7 +107,8 @@ static lv_color_t status_color(ui_ch_status_t s)
 
 static void ci_fill(ci_t *ci)
 {
-    static const char *const ev[] = { "motion", "human", "face", "vehicle" };
+    static const char *const ev[UI_EV_N] = { "motion", "human", "face", "vehicle", "line", "intrusion",
+                                             "video loss", "tamper", "alarm in", "other" };
     for (int ch = 0; ch < ci->n; ++ch) {
         const ui_chan_t *st = ui_channel(ch);
         char v[CI_COLS][64];
@@ -128,7 +129,7 @@ static void ci_fill(ci_t *ci)
         snprintf(v[7], sizeof v[7], "%s", has_main ? status_word(st->main_status, 0, st->main_state) : "-");
         snprintf(v[8], sizeof v[8], "%s", st->rec_state[0] ? st->rec_state : "off");
         v[9][0] = 0;
-        for (int b = 0; b < 4; ++b)
+        for (int b = 0; b < UI_EV_N; ++b)
             if (st->events & (1u << b)) {
                 size_t n = strlen(v[9]);
                 snprintf(v[9] + n, sizeof v[9] - n, "%s%s", n ? ", " : "", ev[b]);
@@ -197,7 +198,8 @@ void ui_channel_info_open(void)
     }
     lv_obj_t *note = ui_label(p->body, "Stream: the camera's stream on the screen (main, or sub in a small tile); "
                                        "state, codec, resolution and FPS are that stream's. Main stream: the one "
-                                       "recorded. Events are held a few seconds.",
+                                       "recorded. Events: what the camera reports now, until it says they "
+                                       "are over (a moment's, a few seconds).",
                               VG_FONT_SM_LV, UI_C(TEXT2));
     lv_obj_set_width(note, LV_PCT(100));
     ci_fill(ci);
@@ -246,10 +248,16 @@ static void info_close(void *st)
     free(s);
 }
 
-/* Room for configuration export and import here, next to Upgrade. */
+/* Operation's entries, in UI_OPERATION_* order (ui_settings.h). The
+ * configuration's three (ui_set_backup.c) check their own permissions:
+ * system and users, the accounts being part of it. */
 static const ui_set_item_t g_items[] = {
     { "Information", &ui_icon_nav_info, info_open, NULL, NULL, NULL, info_close },
     { "Upgrade", &ui_icon_nav_upgrade, ui_fwup_open, NULL, NULL, NULL, ui_fwup_close },
+    { "Export", &ui_icon_nav_basic, ui_cfg_export_open, NULL, NULL, NULL, ui_cfg_export_close },
+    { "Import", &ui_icon_nav_disks, ui_cfg_import_open, NULL, NULL, NULL, ui_cfg_import_close },
+    { "Factory reset", &ui_icon_nav_maint, ui_cfg_reset_open, NULL, NULL, NULL, ui_cfg_reset_close },
+    /* Logs (the logs viewer) goes here, last. */
 };
 
 void ui_system_open(void) { ui_settings_open("Operation", g_items, (int)(sizeof g_items / sizeof g_items[0]), 0); }

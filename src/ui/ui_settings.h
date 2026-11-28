@@ -48,6 +48,17 @@ void ui_network_open(int first);
 void ui_storage_open(int first);
 void ui_sysset_open(int first);
 void ui_account_open(int first);
+/* The configuration (ui_set_backup.c): export, import, factory reset,
+ * entries of Operation (ui_system.c), each checking the system and users
+ * permissions itself. ui_backup_open: Operation on one of them. */
+enum { UI_BACKUP_EXPORT, UI_BACKUP_IMPORT, UI_BACKUP_RESET };
+void  ui_backup_open(int first);
+void *ui_cfg_export_open(ui_set_t *s, lv_obj_t *pane);
+void  ui_cfg_export_close(void *st);
+void *ui_cfg_import_open(ui_set_t *s, lv_obj_t *pane);
+void  ui_cfg_import_close(void *st);
+void *ui_cfg_reset_open(ui_set_t *s, lv_obj_t *pane);
+void  ui_cfg_reset_close(void *st);
 /* Display (ui_set_display.c; ui_display_open in ui_app.h: Output first). */
 enum { UI_DISPLAY_OUTPUT, UI_DISPLAY_OSD };
 void ui_display_open_at(int first);
@@ -65,8 +76,8 @@ int   ui_maint_scan_line(char *out, size_t cap, char *disk, size_t dcap);
 /* Operation > Upgrade (ui_set_fwup.c): the firmware upgrade. */
 void *ui_fwup_open(ui_set_t *s, lv_obj_t *pane);
 void  ui_fwup_close(void *st);
-/* Operation, on sub-page `first` (0 Information, 1 Upgrade). */
-enum { UI_OPERATION_INFO, UI_OPERATION_UPGRADE };
+/* Operation, on entry `first`. */
+enum { UI_OPERATION_INFO, UI_OPERATION_UPGRADE, UI_OPERATION_EXPORT, UI_OPERATION_IMPORT, UI_OPERATION_RESET };
 void  ui_operation_open(int first);
 
 lv_group_t *ui_set_group(ui_set_t *s);
