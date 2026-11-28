@@ -587,6 +587,7 @@ static int request_handler(struct mg_connection *conn, void *cbdata)
     if (!rc) rc = api_mgmt_request(conn, uri, m);
     if (rc) return rc;
     if ((rc = api_ptz_request(conn, uri, m)) != 0) return rc;
+    if ((rc = api_alarm_request(conn, uri, m)) != 0) return rc;
     if (!strncmp(uri, "/api/v1/discovery", 17) || !strncmp(uri, "/api/v1/channels/", 17) ||
         !strncmp(uri, "/api/v1/devices/", 16))
         return api_disc_request(conn, uri, m);
@@ -841,7 +842,7 @@ static void ws_close(const struct mg_connection *conn, void *cbdata)
 static void *pusher(void *arg)
 {
     (void)arg;
-    uint64_t cursor = events_head();
+    uint64_t cursor = events_head(), alarm_cursor = alarm_head();
     unsigned gen = config_generation(), applied = config_applied();
     time_t last_status = 0;
     char sig[CHANNEL_MAX * 160], last_sig[sizeof sig] = "";
@@ -869,6 +870,9 @@ static void *pusher(void *arg)
             }
             broadcast(message("event", d), 0);
         }
+        alarm_rec_t ar;
+        while (alarm_next(&alarm_cursor, &ar))
+            if (n) broadcast(message("alarm", api_alarm_rec_json(&ar)), 0);
 
         unsigned g = config_generation(), a = config_applied();
         if (g != gen || a != applied) {

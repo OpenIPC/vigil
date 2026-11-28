@@ -168,7 +168,7 @@ int alarm_ack_by(unsigned id, const char *who);
 typedef enum { ALARM_REC_START, ALARM_REC_STOP, ALARM_REC_ACK } alarm_what_t;
 const char *alarm_what_name(alarm_what_t w);    /* "start", "stop", "ack" */
 
-typedef struct {
+typedef struct alarm_rec {
     uint64_t     seq;               /* 1, 2, ... */
     unsigned     id;                /* the alarm's */
     alarm_what_t what;

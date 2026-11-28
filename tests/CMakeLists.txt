@@ -151,6 +151,12 @@ if(Python3_FOUND)
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/backup_test.py $<TARGET_FILE:vigild>
                      ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264)
     set_tests_properties(backup_e2e PROPERTIES RUN_SERIAL TRUE)
+    # The alarm rules against fake cameras, a fake SMTP server and a fake
+    # alarm center: actions, the latch and acknowledgement, the cooldown,
+    # recording kept on, the lockout, through the API and the WebSocket.
+    add_test(NAME alarm_e2e
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/alarm_test.py $<TARGET_FILE:vigild>
+                     ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264)
     # PTZ through the API against the NETIP emulator's simulated head:
     # moves that stop on their own, presets, refusals, permissions.
     add_test(NAME ptz_e2e
