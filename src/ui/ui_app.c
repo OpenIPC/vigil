@@ -141,6 +141,7 @@ void ui_inert(lv_obj_t *o)
 
 void ui_app_wheel(int steps)
 {
+    if (ui_fwup_blocking()) return;
     lv_point_t p;
     if (!steps || !ui_pointer(&p)) return;
     /* A popup on the top layer covers the screen: only it scrolls. */
@@ -247,6 +248,7 @@ void ui_app_refresh(void)
     char clk[48];
     clock_text(clk, sizeof clk);
     if (strcmp(clk, lv_subject_get_string(&ui_subj_clock))) lv_subject_copy_string(&ui_subj_clock, clk);
+    ui_fwup_tick();
 }
 
 void ui_app_flush(void) { ui_live_flush(); }
@@ -870,6 +872,7 @@ void ui_page_close(ui_page_t *p)
 
 void ui_app_back(void)
 {
+    if (ui_fwup_blocking()) return;     /* nothing to go back to under an upgrade */
     if (g_sub) {
         ui_popup_sub_close();
         return;
@@ -919,6 +922,7 @@ static int is_type(lv_obj_t *o, const lv_obj_class_t *c) { return o && lv_obj_ch
 
 uint32_t ui_app_key(uint32_t key, unsigned mods)
 {
+    if (ui_fwup_blocking()) return 0;
     if (!g_kbd_used) {
         g_kbd_used = 1;
         ui_theme_focus_visible(1);

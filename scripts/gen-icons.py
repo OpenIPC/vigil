@@ -75,6 +75,8 @@ ICONS = [
     ("nav_groups", "users-group.svg", 22, 2),
     ("nav_output", "device-desktop.svg", 22, 2),
     ("nav_osd", "clock.svg", 22, 2),
+    ("nav_info", "info-circle.svg", 22, 2),
+    ("nav_upgrade", "download.svg", 22, 2),
 ]
 
 

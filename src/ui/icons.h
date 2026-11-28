@@ -47,5 +47,7 @@ extern const lv_image_dsc_t ui_icon_nav_users;    /* 22 px, users.svg */
 extern const lv_image_dsc_t ui_icon_nav_groups;    /* 22 px, users-group.svg */
 extern const lv_image_dsc_t ui_icon_nav_output;    /* 22 px, device-desktop.svg */
 extern const lv_image_dsc_t ui_icon_nav_osd;    /* 22 px, clock.svg */
+extern const lv_image_dsc_t ui_icon_nav_info;    /* 22 px, info-circle.svg */
+extern const lv_image_dsc_t ui_icon_nav_upgrade;    /* 22 px, download.svg */
 
 #endif /* ICONS_H */

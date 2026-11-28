@@ -366,6 +366,58 @@ typedef struct {
     char why[200];
 } ui_listen_t;
 
+/* The firmware upgrade (Operation -> Upgrade; mgmt.h's, the bridge
+ * asserts the enums agree). */
+enum {
+    UI_FW_IDLE, UI_FW_RECEIVING, UI_FW_DOWNLOADING, UI_FW_VERIFYING, UI_FW_READY, UI_FW_STOPPING, UI_FW_FLASHING,
+    UI_FW_FAILED, UI_FW_CANCELLED, UI_FW_DONE,
+};
+enum { UI_FW_SRC_NONE, UI_FW_SRC_UPLOAD, UI_FW_SRC_ONLINE, UI_FW_SRC_FILE };
+#define UI_FW_OFFERS 12
+#define UI_FW_FILES  8
+
+typedef struct {
+    char      build[64], version[64], platform[48], soc[24];
+    long long date;                 /* of the build id, 0 */
+} ui_fw_build_t;
+
+typedef struct {
+    int       state, source, wipe, percent;
+    char      what[192];            /* the file, the build or channel, the upload's name */
+    char      stage[96], msg[256];
+    unsigned long long bytes, total, size;
+    ui_fw_build_t from;
+    char      to[96], to_id[64], note[96], kernel[33];
+    long long kernel_time;
+    int       written;
+} ui_fw_t;
+
+typedef struct {
+    char      build[64];
+    long long date;
+    unsigned long long size;
+    int       current;              /* the build running */
+} ui_fw_offer_t;
+
+typedef struct {
+    int       running;
+    long long checked;              /* 0: never */
+    int       ok;
+    char      error[200], platform[48];
+    int       listed;               /* the running build is among the published ones */
+    char      nightly[64], latest[64];
+    int       n;                    /* newest first */
+    ui_fw_offer_t b[UI_FW_OFFERS];
+} ui_fw_online_t;
+
+typedef struct {
+    char      path[192];
+    unsigned long long size;
+    long long mtime;
+    char      soc[24];
+    int       ours;                 /* named for this recorder's SoC */
+} ui_fw_file_t;
+
 /* Permissions, users.h's PERM_* bits (the bridge asserts they agree). */
 enum {
     UI_PERM_LIVE = 1u << 0, UI_PERM_PLAYBACK = 1u << 1, UI_PERM_PTZ = 1u << 2, UI_PERM_CAMERAS = 1u << 3,
@@ -468,6 +520,19 @@ typedef struct {
     int  (*power)(int reboot);
     /* UI_SERVER_*; NULL: not known in this build */
     void (*listening)(int server, ui_listen_t *out);
+
+    /* firmware upgrade: the state, the online check's result (fw_check
+     * starts one), the archives on the disks; fw_start (UI_FW_SRC_ONLINE:
+     * "nightly", "latest" or a build id; UI_FW_SRC_FILE: a path) with
+     * confirm 0 stops at UI_FW_READY for fw_confirm. 0, or < 0 with err. */
+    void (*fw_status)(ui_fw_t *st);
+    void (*fw_online)(ui_fw_online_t *o);
+    int  (*fw_files)(ui_fw_file_t *out, int max, int *others);
+    int  (*fw_check)(char *err, size_t cap);
+    int  (*fw_start)(int source, const char *what, int wipe, int confirm, char *err, size_t cap);
+    int  (*fw_confirm)(char *err, size_t cap);
+    int  (*fw_cancel)(void);
+    void (*fw_dismiss)(void);
 } ui_mgmt_t;
 
 typedef struct ui_model {

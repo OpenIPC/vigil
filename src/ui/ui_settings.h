@@ -62,6 +62,13 @@ void *ui_maint_open(ui_set_t *s, lv_obj_t *pane);
 void  ui_maint_close(void *st);
 int   ui_maint_scan_line(char *out, size_t cap, char *disk, size_t dcap);
 
+/* Operation > Upgrade (ui_set_fwup.c): the firmware upgrade. */
+void *ui_fwup_open(ui_set_t *s, lv_obj_t *pane);
+void  ui_fwup_close(void *st);
+/* Operation, on sub-page `first` (0 Information, 1 Upgrade). */
+enum { UI_OPERATION_INFO, UI_OPERATION_UPGRADE };
+void  ui_operation_open(int first);
+
 lv_group_t *ui_set_group(ui_set_t *s);
 lv_obj_t   *ui_set_save_btn(ui_set_t *s);
 lv_obj_t   *ui_set_kb(ui_set_t *s);

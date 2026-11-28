@@ -221,7 +221,12 @@ int        ui_form_embed_dirty(ui_form_t *f);
 int        ui_form_embed_save(ui_form_t *f);       /* 0 saved; errors shown under the fields */
 void       ui_form_embed_reset(ui_form_t *f);      /* the widgets show what is stored */
 void       ui_form_embed_free(ui_form_t *f);
-void      ui_system_open(void);
+void      ui_system_open(void);     /* Operation */
+/* The firmware upgrade's screen over everything while vigild hands over
+ * to sysupgrade (ui_set_fwup.c): kept up to date from the refresh, and
+ * while it shows the UI takes no input. */
+void      ui_fwup_tick(void);
+int       ui_fwup_blocking(void);
 void      ui_display_open(void);
 /* Every channel: state, stream on screen, codec, size, fps, recording,
  * events (System -> Channel info). */

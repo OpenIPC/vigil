@@ -29,8 +29,9 @@ live view                  tiles over the whole screen, clock in a corner
       |                    Disk Maintenance, Disk Quota, Network Storage
       +-> SYSTEM           settings screen: General, HTTP API
       +-> ACCOUNT          settings screen: Users, Groups
-      +-> OPERATION        platform, version, uptime, memory, storage (read-only)
-      |               +-> Channel info: every channel's state, stream, codec,
+      +-> OPERATION        settings screen: Information (platform, version, uptime,
+      |    |               memory, storage), Upgrade (the firmware)
+      |    +-> Channel info: every channel's state, stream, codec,
       |                   size, fps, main stream, recording, events
       +-> DISPLAY          settings screen: Output, OSD (Clock, Camera names,
                            Status icons, Video, Tiles on one page)
@@ -202,7 +203,8 @@ clock, **LIVE** back to the live view, and the account icon, muted: the
 on-screen UI does not log in yet, so there is no log-out either), six function cards
 (3 x 2, a large icon, an upper-case title and what it is for), and the
 **MANAGEMENT** row of the settings. The cards: PLAYBACK, AI, ALARM,
-OPERATION (the System page), BACKUP and DISPLAY (the Display page).
+OPERATION (Information and the firmware Upgrade), BACKUP and DISPLAY (the
+Display page).
 PLAYBACK, AI, ALARM and BACKUP are not in vigil yet: their cards are
 there and say "not available yet", the same as Playback and PTZ in the
 context menu. Six cards fill one page at 1280x720, so there are no page
@@ -403,6 +405,45 @@ built in; another family would cost the firmware's flash). Backgrounds are
 the video), **None** (hard-edged, no outline) and **Box** (the opaque chip
 of earlier versions). A save applies to the live view at once.
 
+**Operation.** *Information*: what the box is and how it is doing, read
+only (platform, version, uptime, memory, storage, refreshed every second),
+and Channel info. *Upgrade*: the firmware (docs/management.md, "Firmware
+upgrade"). At the top what runs (its build, version, platform and SoC,
+the build's date). **Online**: Check online reads OpenIPC's build index
+for this board, then says whether a newer build is out and offers the
+nightly and latest channels and each build (date, size, "running now")
+with Upgrade...; a board the index does not list yet, or a check that
+failed (no network, a wrong clock for the certificate), is said in a line.
+**From a USB stick or disk**: the release archives found on the mounted
+disks (`openipc.<soc>-....tgz` in a disk's top folder or one below), with
+Upgrade... for this board's and "for <soc>" for another's; the list
+follows a stick plugged in. **After the upgrade**: Settings, Keep them
+(default) or Reset to the factory defaults, spelt out in red. Upgrade...
+gets the archive (a download shows its progress, with Cancel), checks it,
+then asks, naming the build running and the one in the archive (read from
+its rootfs before anything is written), where it comes from and what
+happens to the settings; Enter on the question cancels, writing takes a
+move to its button (red, "Reset and upgrade", with the reset). From then
+on, **the upgrade's screen** covers everything, whatever is open and
+whether the upgrade came from here or the API: the steps (got, checked,
+recording stopped, writing the flash, restart), the bar and sysupgrade's
+stage, **Do not power off or unplug the recorder**, and that this picture
+stays while the flash is written. It takes no click or key. sysupgrade
+stops vigild a second or two into it and the screen keeps that last
+picture (`hal_keep_screen`) until the board restarts on the new firmware;
+the page then says Upgraded, from which build. A refusal before anything
+was written brings vigild back at once, and the page says why, in
+sysupgrade's words, with OK. Needs the `system` permission, as Operation.
+
+![Operation, Upgrade](../tests/ui/upgrade.png)
+![Operation, Upgrade: after Check online](../tests/ui/upgrade-online.png)
+![Operation, Upgrade: the question](../tests/ui/upgrade-confirm.png)
+![Operation, Upgrade: the question, settings reset](../tests/ui/upgrade-confirm-reset.png)
+![Operation, Upgrade: a download](../tests/ui/upgrade-download.png)
+![The upgrade's screen](../tests/ui/upgrade-flashing.png)
+![Operation, Upgrade: refused](../tests/ui/upgrade-failed.png)
+![Operation, Upgrade: done](../tests/ui/upgrade-done.png)
+
 ![Display, Output](../tests/ui/display.png)
 ![Display, Output: picture, margins, sound](../tests/ui/display_output.png)
 ![Display, OSD](../tests/ui/display_osd.png)
@@ -449,7 +490,8 @@ src/ui/ui_live.c        live view, clock, navigation bar, context menu, event to
 src/ui/ui_menu.c        main menu
 src/ui/ui_form.c        settings forms and lists, from the schema
 src/ui/ui_channels.c    Channels: camera search (discovery jobs) and the channel table
-src/ui/ui_system.c      System page
+src/ui/ui_system.c      Operation: Information, Channel info
+src/ui/ui_set_fwup.c    Operation > Upgrade, and the upgrade's screen over everything
 src/ui/ui_set_display.c Display: Output (the resolution with its keep-or-undo question, picture, margins, HDMI volume) and OSD (clock, names, icons, video, tiles)
 src/ui/ui_layout.c      tile geometry (plain C, shared with frontend_tiles)
 src/ui/ui_theme.c       LVGL styles from the design tokens
@@ -905,8 +947,10 @@ empty slots' "+" (`live-16.png`), `live-empty-plus-hover.png`,
 `channel-info-16.png`) and the on-screen keyboard (`osk-letters.png`,
 `osk-shifted.png`, `osk-symbols.png`, `osk-above.png`), the text over a
 picture (`live-16-text-over-video.png`), Exit (`context-menu-exit.png`,
-`exit-chooser.png`, `reboot-confirm.png`, `shutdown-confirm.png`) and the
-login (`login.png`, `login-keyboard.png`). They are for people reviewing
+`exit-chooser.png`, `reboot-confirm.png`, `shutdown-confirm.png`), the
+login (`login.png`, `login-keyboard.png`) and the firmware upgrade
+(`operation-upgrade*.png`: the page, online, the questions, a download,
+the upgrade's screen, refused, done, a board not in the index). They are for people reviewing
 a change to the UI, not committed: run it after changing a screen or a
 menu and look at the set. The `ui_screenshots` test only checks that the
 walk still gets through every screen; the references above guard the
