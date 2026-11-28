@@ -342,7 +342,9 @@ channel](#zero-channel): the screen, mouse and keyboard from a browser,
 which is the console), `backup` (copying recordings to files on the
 recorder's disks and shares, [Video backup](#video-backup): apart from `storage`,
 which formats disks, and from `playback`, which is enough to download a
-recording to the browser). Two groups always exist: **admin**, every
+recording to the browser), `talk` (talking to the cameras' speakers,
+[Talk](#talk): apart from `live` and `ptz`, as what is said is heard
+wherever the camera stands). Two groups always exist: **admin**, every
 permission, which cannot be changed or deleted, and **user**, live view
 and playback to start with, which can be changed but not deleted. At most
 16 groups and 32 users; user and group names are 1 to 31 of `a-z 0-9 _ . -`.
@@ -367,7 +369,7 @@ saved over it until it is fixed or removed.
 | `GET /alarms`, `POST /alarms/ack` | `live` |
 | `GET /schema`, `/me`, `/jobs/…` | a login |
 | `GET /config` | `system` |
-| `PUT /config` | every permission but `remote` |
+| `PUT /config` | every permission but `remote` and `talk` |
 | `/config/cameras`, `discovery` | `cameras` |
 | `/config/record`, `snapshot`, `schedule`, `quota`, `nas` | `storage` |
 | `/config/ddns`, `upnp`, `smtp`, `alarm`, `onvif_server`, `qos`, `netip_server` | `network` |
@@ -383,6 +385,8 @@ saved over it until it is fixed or removed.
 | `/channels/<n>/snapshot.jpg`, `POST /channels/<n>/snapshot` | `live` |
 | `GET /snapshots…` | `playback` |
 | `DELETE /snapshots/…` | `storage` |
+| `/channels/<n>/ptz` | `ptz` |
+| `/channels/<n>/talk` (and its WebSocket) | `talk` |
 | `/discovery…`, `/channels/…` (the rest) | `cameras` |
 | `/users…`, `/groups…` | `users` |
 | `/logs/alarms…` | `live` |
@@ -888,6 +892,8 @@ Errors are `{"error": "…"}`; validation errors add a list:
 | `GET`, `DELETE /api/v1/snapshots/<file>` | One of them. |
 | `GET /api/v1/channels/<n>/ptz` | Channel n's PTZ: state, capabilities, presets ([PTZ](#ptz)). |
 | `POST /api/v1/channels/<n>/ptz` | Move channel n's camera, stop it, a preset, home, a tour ([PTZ](#ptz)). |
+| `GET /api/v1/channels/<n>/talk` | Whether channel n's camera takes talk, in what, who talks now ([Talk](#talk)). |
+| WebSocket `/api/v1/channels/<n>/talk` | Talk to channel n's camera: PCM in, its state out ([Talk](#talk)). |
 | `POST /api/v1/discovery/autoadd` | Add every new device to the empty channels. |
 | `POST /api/v1/devices/test` | Connect to a camera described by hand: codec and size, or why not. |
 | `GET /api/v1/record/…` | The recordings: status, days, spans, events, MSE pieces, export ([Recordings](#recordings)). |
@@ -1662,6 +1668,111 @@ a channel goes to the next empty channel, in address order, with these
 credentials (one URL per device: for an NVR or DVR found this way, its
 first channel). The configuration is saved once, at the end; the results
 say which device went where.
+
+## Talk
+
+Someone's voice to a camera's speaker (two-way audio; the camera's own
+sound keeps coming meanwhile, [architecture](architecture.md#sound)),
+over the camera's own protocol, per camera by `cameras[].talk`: `auto`
+(the default) uses XM's talk for a `netip://` camera and the RTSP audio
+back channel (ONVIF) for an `rtsp://` one; `netip` forces NETIP (on an
+RTSP camera: port 34567 of its host), `onvif` the back channel; `off`,
+none. What goes to the camera is G.711 at 8 kHz, A-law or µ-law as the
+camera says it takes; the voice may come at 8 to 48 kHz and is resampled
+(`resample.c`). Each talk is a connection of its own to the camera, beside
+the channel's stream. Both endpoints need the `talk` permission (the
+`admin` group has it; `user` has not); on the web interface's port they
+are the session's, from this host's page only, like the other WebSockets
+([web.md](web.md)).
+
+**One talker per camera.** Whoever talks has the channel until they let
+go; another is refused and told who talks. A talker that sends nothing for
+5 s is ended (a browser gone without closing), and so is one whose camera
+hangs up or changes. What was said before letting go still reaches the
+camera; the next talker connects once the last one has told the camera to
+stop (a camera takes one talker: XM answers another `Ret 503`).
+
+### `GET /api/v1/channels/<n>/talk`
+
+```json
+{ "channel": 1, "state": "ready", "supported": true, "backend": "netip", "codec": "G.711A",
+  "busy": true, "owner": "admin (web 192.168.1.20)", "talking": true, "since_ms": 4200, "error": "" }
+```
+
+`state`: `off` (no camera, disabled, `talk: off`, a `capture:` input:
+`supported` false), `unknown` (not asked yet: asking starts now),
+`probing`, `ready` (`supported` true, `codec` what it takes), `none` (the
+camera has no talk, `error` says why: "the camera has no audio back
+channel (551)", "the camera says it has no talk (SystemFunction)", "the
+camera's back channel is MPEG4-GENERIC/16000/1, not G.711 at 8 kHz"),
+`error` (it could not be reached or refused the login; asked again 10 s
+later). `supported` is null until known. `busy`, `owner`, `talking`,
+`since_ms`: who talks now (`owner`: the user, and where from: `web`, `api`,
+`screen`, with the address). `?wait=MS` (up to 10000) waits for a camera
+being asked.
+
+### WebSocket `/api/v1/channels/<n>/talk`
+
+Opening it takes the channel; closing it lets go. From the client,
+binary messages of 16-bit mono PCM, little-endian, after a 4-byte header:
+
+| Bytes | |
+|---|---|
+| 0-1 | the sample rate, u16 little-endian: 8000 to 48000 |
+| 2-3 | 0 |
+| 4- | the samples, `int16` little-endian; 20 to 100 ms a message is usual (at most 200 ms at 48 kHz) |
+
+A message that is not this ends the talk. From vigild, text:
+
+| | |
+|---|---|
+| `{"state": "connecting", "backend": "netip"}` | First: the channel is yours; vigild connects to the camera (what you send meanwhile is kept, up to 600 ms). |
+| `{"state": "talking", "backend", "codec": "G.711A"}` | The camera takes it. |
+| `{"state": "ended", "error": "..."}` | The camera hung up or failed, the talker went quiet, logged out, or the camera changed; then the WebSocket closes. |
+| `{"state": "refused", "error": "someone else is talking to this camera", "owner": "admin (web 10.0.0.5)"}` | Busy, or no talk ("this camera has no talk: ..."); then it closes. |
+
+The state is said with the next message after it changes. Before the
+upgrade: `403` without the `talk` permission or from another site's page,
+`404` no such channel, `503` four talk WebSockets already open (each holds
+one of the server's threads). The voice is paced out to the camera a
+frame every 20 ms (NETIP: two to a 40 ms message) whatever the network did
+to it on the way; a talker whose clock runs fast loses its oldest sound
+past 600 ms queued, one that stalls is picked up again from its next
+message.
+
+A client sends one message per block, at the pace of the voice:
+`tests/talk_test.py`'s `Talker` (the Python standard library only) is
+one, and the web interface's live view another ([web.md](web.md#talk)).
+
+**NETIP** (XM cameras, majestic with talk): on a connection of its own,
+logged in with the URL's user and password, `SystemFunction` (1360) is
+asked whether `PreviewFunction.Talk` is on and `TalkAudioFormat` (1360)
+which codec (A-law unless only µ-law is listed); then `OPTalk` Claim
+(1434) and Start (1430), each answered `Ret 100`:
+
+```json
+{"Name": "OPTalk", "OPTalk": {"Action": "Claim", "AudioFormat": {"EncodeType": "G711_ALAW"}}, "SessionID": "0x0000001A"}
+```
+
+and the voice as 1432 messages, each an XM audio frame: `00 00 01 FA`, the
+codec byte (14 G.711A, 10 G.711U), the rate byte (2: 8000), the length
+(u16 LE, 320), then 320 bytes (40 ms); `"Action": "Stop"` (1430) at the
+end. That is the one-connection form go2rtc's dvrip client uses; XM's
+protocol document (python-dvr `doc/`, 4.11) puts the claim on a second
+connection carrying the first one's session id, which XM devices take too.
+What the camera sends back on it (its microphone, 1433) is read and
+dropped.
+
+**ONVIF back channel** (ONVIF Streaming Specification 5.3): an RTSP session
+of its own to the camera's URL: `DESCRIBE` with `Require:
+www.onvif.org/ver20/backchannel`, answered with an SDP whose back channel
+is an audio track marked `a=sendonly` (or `551 Option not supported`: no
+back channel); its first PCMU or PCMA format at 8 kHz is taken, that track
+alone set up on interleaved channels 0-1 and played (each request with the
+`Require` header), and RTP sent on it (20 ms, 160 bytes a packet, a random
+SSRC, sequence and timestamp start, the marker on the first); `OPTIONS`
+keeps the session alive; `TEARDOWN` ends it. AAC or Opus back channels are
+not used (`none`, saying what the camera offers).
 
 ## Recordings
 

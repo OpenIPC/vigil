@@ -244,6 +244,8 @@ def browser(web_port, tmp, api, wav, tlog, shots):
         msg = c.wait("(() => { const d = [...document.querySelectorAll('#toast div')].find(x => /is talking/.test(x.textContent));"
                      " return d && d.textContent; })()", 6)
         check(msg and "root (api" in msg, "browser: busy: %s" % msg)
+        n = c.js("[...document.querySelectorAll('#toast div')].filter(x => /is talking/.test(x.textContent)).length")
+        check(n == 1, "browser: ... said once (%s)" % n)
         if shots:
             c.shot(os.path.join(shots, "web-talk-busy-1280x800.png"))
         t.close()

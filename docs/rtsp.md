@@ -61,6 +61,14 @@ answers `503` with `Retry-After`.
   TCP, or both over UDP); closing the connection ends it. A UDP session
   without a request or RTCP for 60 s ends (`Session: …;timeout=60`); a TCP
   client that takes no data for 20 s is dropped.
+- **No audio back channel.** This server offers none: a client's
+  `Require: www.onvif.org/ver20/backchannel` gets the stream without one
+  (no `a=sendonly` track), so a VMS cannot talk to a camera through
+  vigild's RTSP server. The back channel vigil does use is the *client*
+  side: talking to a camera (`talk_rtsp.c`, [api.md](api.md#talk)) sends a
+  `DESCRIBE` with that `Require` header to the camera itself, on an RTSP
+  session of its own beside the channel's stream (`rtsp_client.c`,
+  `rtsp_open_backchannel`).
 
 ## The picture at once
 

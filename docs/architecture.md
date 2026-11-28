@@ -246,8 +246,23 @@ Recorded: the main stream's sound is track 2 of its chunks
 ([recording.md](recording.md#the-sound)), in every export, and in the MSE
 fragments when a browser plays it (AAC, Opus; G.711 is left out there).
 Not done: sound in the browser's live view (AAC and Opus play in MSE,
-G.711 needs transcoding, e.g. to Opus), and talking to a camera (NETIP's
-talk messages 1430-1434, ONVIF's audio back channel).
+G.711 needs transcoding, e.g. to Opus).
+
+**Talking to a camera** (two-way audio, `talk.c`) goes the other way: a
+voice, from a browser's microphone (the talk WebSocket, `api_talk.c`) or
+the recorder's own audio input (`hal_audio_in_*`, `src/app/talk_local.c`,
+the screen's talk chip), to the camera's speaker:
+
+```
+ voice (PCM, 8..48 kHz) --talk_write--> resample to 8 kHz --> queue (600 ms at most)
+     worker: a frame every 20 ms --> G.711 (audio_enc.c) --> backend:
+         netip: OPTalk Claim + Start, 0x1FA frames in 1432 messages (talk_netip.c)
+         onvif: RTSP back channel, RTP on its interleaved channel (talk_rtsp.c)
+```
+
+One talker per channel (the next is told who), on a connection of its
+own, so the channel's stream and its sound go on; the backend is chosen
+like PTZ's (`cameras[].talk`). [api.md](api.md#talk) has the wire formats.
 
 ### The picture's shape
 
@@ -455,6 +470,8 @@ page having put them in force already as the user moved them.
 | audio out (where the board plays sound, or `-a CH:WAV`) | the camera heard: decodes, resamples and writes its sound (`audio_out.c`) |
 | ONVIF events: one per camera that has them | its pull-point subscription: PullMessages, Renew, subscribing again (`onvif_events.c`) |
 | camera events ticker | ends momentary events when their 5 s are over (`cam_events.c`) |
+| talk: one per session, while someone talks to a camera (and one a probe, asking whether a camera takes talk) | connects, paces the voice out as G.711 every 20 ms, tells the camera to stop (`talk.c`) |
+| talk from the recorder's input, while the screen's talk chip is on | reads the board's audio input 20 ms at a time into the session (`talk_local.c`) |
 | PTZ: one per channel, once its PTZ is used | probes the camera, sends the moves, presets and their stops (`ptz.c`); its connection closes after a minute idle |
 | snapshot worker | the screen's snapshot requests and the pictures on camera events, mailing them (`src/app/snapshot.c`); the API's snapshots run on its own workers |
 | log reader (`-s`) | turns stdout/stderr lines into syslog messages |
@@ -509,7 +526,7 @@ answers by their endpoint reference (`disc_set_self`).
 | `hal_display.h` | Where each channel's tile is on the screen, and the display aspect ratio its picture is fitted inside it at (`aspect_fit`), stretched over it, or covering it with the overflow cut off (`aspect_crop`). The output modes it can switch to, the one in force, and a switch while running (the screen keeps its size, scaled to the mode). |
 | `hal_capture.h` | Local inputs: start input N in tile `ch` (the platform shows it itself) and deliver its *encoded* AUs to a callback for recording. |
 | `hal_ui.h` | Create the LVGL display on the graphics layer above the video, and say how the UI makes a tile transparent (a colour key, or alpha). |
-| `hal_audio.h` | The HDMI output's volume and mute, and its sound: open for 16-bit PCM at 48 kHz stereo, write (blocking while the output's buffer is full), close. Platforms without sound return -1. |
+| `hal_audio.h` | The HDMI output's volume and mute, and its sound: open for 16-bit PCM at 48 kHz stereo, write (blocking while the output's buffer is full), close. The board's audio input (`hal_audio_in_open`, `read`, `close`: mono 16-bit at 16 or 8 kHz) for talking to a camera from the recorder. Platforms without either return -1. |
 
 Video never passes through the core as raw pixels. Decoded and captured
 pictures stay inside the platform (VDEC→VPSS→VO on HiSilicon, MPP→RGA→DRM
@@ -571,6 +588,20 @@ adding a platform is covered in [porting.md](porting.md).
   picture and sound together), a second vigild hearing each codec through
   the NETIP server, `-a` decoding each into a WAV, and cameras that refuse
   the audio track, send garbage or have it off.
+- `talk`: talking to the cameras: G.711 encoding (every code back to
+  itself), XM's OPTalk messages and audio frames, `TalkAudioFormat` and
+  `SystemFunction`, the back channel's SDP, RTP packets, and the sessions
+  with fake backends: one talker per channel, the pacing of bursts, the
+  idle end, a failing camera, a camera without talk, one changed under a
+  talker, the next talker waiting for the last one's stop, a tap released
+  while connecting. `talk_e2e`: a 1 kHz tone through the talk WebSocket
+  at 8, 16 and 48 kHz into a fake NETIP camera (`netip_server.py
+  --talk-wav`) and a fake ONVIF one with a back channel (`fake_rtsp.py
+  --backchannel`) arrives as a 1 kHz tone as long as it was sent; cameras
+  without talk (551, Ret 607, an AAC back channel, talk off), the busy
+  channel, the quiet talker, the permission, the web session; and, with
+  Chrome, the live view's microphone button with a fake microphone, and a
+  page that is no secure context.
 - `core`: unit tests for SPS parsing, the normalizer, RTP depacketizing,
   RTSP framing and helpers, the capture source (with a fake HAL), the
   segment writer, the settings schema (types, limits, enums, unknown keys),

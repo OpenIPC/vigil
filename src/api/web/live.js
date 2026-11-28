@@ -330,7 +330,7 @@
     function talkStop() { if (talk) { const x = talk; talk = null; x.stop(); } }
     function talkPaint(x) {
       const t = tiles.find((y) => y.cam === x.cam);
-      if (x.state === 'failed' && x.error) VG.toast(x.error, 'bad');
+      if (x.state === 'failed' && x.error && !x.told) { x.told = true; VG.toast(x.error, 'bad'); }
       if (x.state === 'failed' || x.state === 'done') { if (talk === x) talk = null; }
       if (!t) return;
       const on = talk === x && x.state !== 'failed' && x.state !== 'done';

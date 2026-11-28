@@ -21,7 +21,8 @@ its Tabler icons (`src/ui/icons/`). They work at a phone's width.
 | `index.html` | The frame: the bar, the navigation, the page. |
 | `app.js` | Routes, the API client, the status and events, the page registry, placeholders. |
 | `app.css` | Styles over `theme.css`. |
-| `live.js` | The live view, with snapshots and PTZ. |
+| `live.js` | The live view, with snapshots, PTZ and talk. |
+| `talk-worklet.js` | The microphone's AudioWorklet for talk (20 ms blocks of 16-bit PCM). |
 | `playback.js` | Playback. |
 | `logs.js` | The logs. |
 | `settings.js` | The settings: the schema forms and the special pages. |
@@ -52,7 +53,8 @@ and every request that changes something must come from this host's page
 site cannot add a header without a CORS preflight, which this server never
 grants, and the cookie is `SameSite=Strict` besides. The WebSockets check
 `Origin` too. Like the API, it has no TLS: on an untrusted network, put a
-TLS proxy or an SSH tunnel in front.
+TLS proxy or an SSH tunnel in front (which talking to a camera from the
+browser needs anyway: [Talk](#talk)).
 
 ## The API behind the pages
 
@@ -279,6 +281,78 @@ the live view at once (one more gets `503`, said on the page), and
 `web.live_streams` (default 16) camera streams to all of them together
 (a tile past it says so). Each viewer has a writer thread below the
 cameras' priority.
+
+## Talk
+
+A tile whose camera takes talk (`GET /api/v1/channels/<n>/talk`,
+[api.md](api.md#talk)), for a user with the `talk` permission, has a
+microphone among its buttons, and so has the enlarged tile. Held, the
+browser's microphone goes to the camera's speaker while it is held; a
+short click talks until the next click; on the enlarged camera `T` does
+the same and `Esc` stops. While it talks the tile has a bar saying
+"Connecting to CAM1..." and then "Talking to CAM1 (G.711A)", with the
+microphone's level. Only one talk goes on from a page; changing the view
+ends it. A camera that says it has no talk has no button; the others
+explain themselves in a toast: no microphone permission, no microphone,
+the camera's refusal, or who else is talking to it ("CAM1: admin (web
+192.168.1.20) is talking to this camera").
+
+The microphone is `getUserMedia` (echo cancellation, noise suppression
+and automatic gain on) into an `AudioContext` at 16 kHz, which Chrome and
+Safari resample the microphone to; Firefox will not connect a microphone
+to a context at another rate than the device's, and then the device's
+rate is sent (44.1 or 48 kHz) and vigild resamples. An AudioWorklet
+(`talk-worklet.js`, served like the other files: the page's
+`Content-Security-Policy` allows no `blob:` script) cuts it into 20 ms
+blocks of 16-bit PCM with their level; each goes as one message on the
+talk WebSocket with its 4-byte header.
+
+**A secure page only.** Browsers give the microphone only to a [secure
+context](https://w3c.github.io/webappsec-secure-contexts/): `https://`, or
+`http://` on `localhost`, `127.0.0.1` or `[::1]`. A page at
+`http://192.168.1.10/` is not one: browsers leave
+`navigator.mediaDevices` undefined there and never ask (Chrome checked
+here; Firefox and Safari as their documentation says), and the page then
+says, at the button, "The browser gives the microphone only to a secure
+page: this one is http://192.168.1.10. Open the recorder over https, or as
+http://localhost (an SSH tunnel), to talk." (checked in headless Chrome
+under a name that is not this host: no `navigator.mediaDevices`). Ways
+round it today:
+
+- an SSH tunnel to the recorder (`ssh -L 8080:127.0.0.1:80 root@recorder`,
+  then `http://localhost:8080/`): a secure context, nothing to install;
+- a TLS reverse proxy in front of port 80 (with the `Host` passed through,
+  so the `Origin` check holds);
+- for one's own browser only, Chrome's
+  `--unsafely-treat-insecure-origin-as-secure=http://192.168.1.10` (or the
+  same at `chrome://flags`), and Firefox's
+  `media.devices.insecure.enabled` with `media.getusermedia.insecure.enabled`
+  in `about:config` (not tried here): a user's own setting, not something
+  the recorder can do for its users.
+
+The camera's own sound is not played in the page yet ([Live
+video](#live-video), "Sound"): talking is half of two-way audio here; the
+other half is the HDMI output's ([ui.md](ui.md#sound)).
+
+**TLS on the web interface** is the real fix and is not built yet. What it
+would take: CivetWeb has an mbedTLS backend (`USE_MBEDTLS`,
+`third_party/civetweb/src/mod_mbedtls.inl`; built today with `NO_SSL`),
+and the OpenIPC image already carries mbedTLS 3.6 with the server side,
+X.509 writing and ECDSA (`libmbedtls`, `libmbedx509` beside the
+`libmbedcrypto` vigil links; `MBEDTLS_SSL_SRV_C`,
+`MBEDTLS_X509_CRT_WRITE_C`, `MBEDTLS_PEM_WRITE_C`, `MBEDTLS_ECDSA_C` in its
+`mbedtls_config.h`). So: build CivetWeb with `USE_MBEDTLS` and link those
+two libraries; a `web.tls_listen` (`443s` in CivetWeb's `listening_ports`)
+and `web.certificate` setting; and, at first start without a certificate,
+a self-signed one made by vigild (an ECDSA P-256 key, the host name and the
+addresses as subjectAltName, `mbedtls_x509write_crt`), kept beside
+`vigil.key` and sealed like the passwords, with an upload of the owner's
+own. The browser then warns once ("not private": a self-signed
+certificate), and once accepted the page is a secure context and the
+microphone works on the LAN address. A few hundred lines with tests, and
+nothing more in the image; the cost to measure is the handshakes on the
+A7 (an ECDSA P-256 signature per connection, and the live view's and
+status WebSockets each one).
 
 ## Measured
 
