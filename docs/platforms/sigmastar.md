@@ -508,3 +508,20 @@ after the colour engine and gamma on the chip (the model leaves the UI
 alone), how the picture looks on a TV, and anything of the HDMI sound are
 unverified.
 
+
+Backup, also only in emulation (OpenIPC firmware image, four NETIP
+cameras at 720p and 10 fps, H.264 and one H.265, recorded into the pool on
+an ext4 SATA disk, and a 1 GiB vfat USB stick on the machine's third EHCI
+port, `usb-storage`): from the BACKUP page, the four cameras' five
+minutes 16:12-16:17 searched (four spans, about 247 MB, the stick's free
+room shown), backed up with Unmount when done: four files, 248.9 MB, in
+19 s at the 12 MiB/s the jobs are paced to, the stick then unmounted
+("safe to remove"), the recording dropping nothing meanwhile. Read on the
+host from the stick's image, each file decoded without an error, 3030
+frames over 303 s (the 300 s asked for, from the keyframe 1.45 s before
+16:12:00, where the edit list starts the picture). In emulation the USB
+stick is `sda`, probed before the SATA disk (`sdb`); and the board takes a
+new MAC at each boot, so after a restart the pool counts as another
+recorder's (read-only) until taken over. On a board, a stick's speed, a
+USB disk's power and how the store's reads share a hard disk with its
+writes are unverified.
