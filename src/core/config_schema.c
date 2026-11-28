@@ -284,6 +284,7 @@ static int check_snapshot_url(const char *v, char *msg, size_t cap) { return che
 static const char *const off_on[] = { "off", "on", NULL };
 static const char *const snapshot_sources[] = { "auto", "camera", "nvr", NULL };
 static const char *const events_modes[] = { "auto", "netip", "onvif", "off", NULL };
+static const char *const audio_modes[] = { "auto", "off", NULL };
 static const char *const ptz_modes[] = { "auto", "netip", "onvif", "off", NULL };
 static const char *const on_full_values[] = { "overwrite", "stop", NULL };
 static const char *const nas_types[] = { "none", "cifs", "nfs", NULL };
@@ -357,6 +358,11 @@ static const schema_field_t camera_fields[] = {
       .label = "ONVIF address",
       .help = "Its ONVIF device service for the events and PTZ, http://host[:port]/onvif/device_service; "
               "the URL's user and password log in. Empty: found from its address." },
+    { .key = "audio", ENUM(config_camera_t, audio, audio_modes), .def_str = "auto", .live = 1,
+      .label = "Audio",
+      .help = "The camera's sound (G.711, AAC or Opus, from its main stream): auto takes it when the "
+              "camera sends some, for the recordings, the HDMI output and vigild's RTSP and NETIP "
+              "servers; off leaves it out. A change reconnects the camera's main stream." },
     { .key = "ptz", ENUM(config_camera_t, ptz, ptz_modes), .def_str = "auto", .live = 1, .label = "PTZ",
       .help = "How the camera is moved (pan, tilt, zoom, focus, presets). auto: NETIP's PTZ control for a "
               "netip:// camera, ONVIF's PTZ service for the others when the camera has one; netip, onvif: "
@@ -771,17 +777,27 @@ static const schema_field_t api_fields[] = {
 
 static const schema_field_t web_fields[] = {
     { .key = "enabled", BOOL(config_web_t, enabled), .def_int = 1, .live = 1, .label = "On",
-      .help = "This screen, with its mouse and keyboard, in a browser at http://<this recorder>/ "
-              "(docs/api.md, Zero channel). Only users whose group has the remote permission "
-              "(admin) get in, and nobody until such an account has a password." },
+      .help = "The web interface at http://<this recorder>/ (docs/web.md): the live view and the "
+              "settings, each user with what the group's permissions allow, and the zero channel, "
+              "this screen with its mouse and keyboard in a browser (docs/api.md, Zero channel), for "
+              "groups with the remote permission (admin). Nobody gets in until an account has a "
+              "password." },
     { .key = "listen", STR(config_web_t, listen), .def_str = "0.0.0.0:80", .check = check_listen, .live = 1,
       .label = "Listen on", .help = "IPv4 address and port of its web server, or just the port. "
                                     "Empty: off. A change moves it at once (Network -> Ports); a port "
                                     "that is taken is refused." },
     { .key = "fps", INT(config_web_t, fps), .def_int = 15, .min = 1, .max = 30, .live = 1,
       .label = "Pictures a second, at most",
-      .help = "Fewer when nothing moves, the network or the browser is slower, or encoding would "
-              "take more than half a CPU core." },
+      .help = "The zero channel's. Fewer when nothing moves, the network or the browser is slower, or "
+              "encoding would take more than half a CPU core." },
+    { .key = "live_viewers", INT(config_web_t, live_viewers), .def_int = 4, .min = 0, .max = 8, .live = 1,
+      .label = "Browsers with live video, at most",
+      .help = "Browser windows showing the live view at once; one more is told the recorder is busy. "
+              "0: no video in browsers (the zero channel still shows the screen)." },
+    { .key = "live_streams", INT(config_web_t, live_streams), .def_int = 16, .min = 1, .max = 64, .live = 1,
+      .label = "Camera streams to browsers, at most",
+      .help = "Every browser's tiles together; each is the camera's stream as it comes (no "
+              "re-encoding), a copy of it in memory per browser. A tile past the limit says so." },
 };
 
 static const schema_field_t rtsp_server_fields[] = {
@@ -962,7 +978,7 @@ static const schema_section_t sections[] = {
               "at once." },
     { .key = "api", .off = offsetof(vigil_config_t, api), .fields = api_fields,
       .n_fields = N(api_fields), .label = "HTTP API" },
-    OBJECT("web", web, web_fields, "Zero channel"),
+    OBJECT("web", web, web_fields, "Web interface"),
     { .key = "netip_server", .off = offsetof(vigil_config_t, netip_server), .fields = netip_server_fields,
       .n_fields = N(netip_server_fields), .label = "NETIP server",
       .help = "The cameras over Xiongmai's NETIP (DVRIP), for XM's clients (docs/api.md, NETIP server)." },

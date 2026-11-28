@@ -36,6 +36,7 @@
 
 #include "alarm.h"
 #include "api.h"
+#include "audio_out.h"
 #include "buzzer.h"
 #ifdef VIGIL_HAVE_USERS
 #include "backup.h"
@@ -58,6 +59,8 @@
 #include "source.h"
 #include "onvif.h"
 #include "rec_store.h"
+#include "bak_rec.h"
+#include "mgmt_backup.h"
 #include "ptz.h"
 #include "onvif_events.h"
 #include "rtsp_server.h"
@@ -199,7 +202,7 @@ static void log_to_syslog_stop(void)
 
 static void usage(const char *argv0)
 {
-    printf("usage: %s [-f FILE] [-c URL]... [-o DIR|none] [-S SECS] [-K N] [-t SECS] [-s] [-w OUT]\n"
+    printf("usage: %s [-f FILE] [-c URL]... [-o DIR|none] [-S SECS] [-K N] [-t SECS] [-a CH[:WAV]] [-s] [-w OUT]\n"
            "  -f FILE  configuration (default %s; missing = defaults);\n"
            "           YAML, or JSON when the name ends in .json\n"
            "  -c URL   camera source, in tile order (up to %d); replaces the file's cameras:\n"
@@ -210,6 +213,8 @@ static void usage(const char *argv0)
            "  -S SECS  segment length (default 60)\n"
            "  -K N     segments kept per camera (default 3; 0 = keep all)\n"
            "  -t SECS  exit after SECS seconds (default: run until SIGINT)\n"
+           "  -a CH[:WAV]  play camera CH's sound (1-based) from the start; with WAV,\n"
+           "           into that file (48 kHz 16-bit stereo) instead of the HDMI output\n"
            "  -s       log to syslog (tag vigil) instead of stderr\n"
            "  -w OUT   write the configuration (the file with the options applied) to\n"
            "           OUT and exit: YAML, or JSON when OUT ends in .json; - = stdout\n"
@@ -612,6 +617,8 @@ int main(int argc, char **argv)
 {
     const char *cfg_path = CONFIG_DEFAULT_PATH, *rec_dir = NULL, *seg = NULL, *keep = NULL;
     const char *write_path = NULL;
+    const char *audio_wav = NULL;
+    int audio_ch = 0;
     const char *urls[CHANNEL_MAX];
     int n_urls = 0, run_secs = 0, use_syslog = 0;
 
@@ -659,6 +666,15 @@ int main(int argc, char **argv)
             run_secs = atoi(v);
         } else if (!strcmp(a, "-w") && v) {
             write_path = v;
+        } else if (!strcmp(a, "-a") && v) {
+            audio_ch = atoi(v);
+            const char *colon = strchr(v, ':');
+            audio_wav = colon && colon[1] ? colon + 1 : NULL;
+            if (audio_ch < 1 || audio_ch > CHANNEL_MAX) {
+                fprintf(stderr, "-a %s: a camera 1..%d\n", v, CHANNEL_MAX);
+                log_to_syslog_stop();
+                return 2;
+            }
         } else {
             usage(argv[0]);
             log_to_syslog_stop();
@@ -700,6 +716,7 @@ int main(int argc, char **argv)
             memset(cam, 0, sizeof *cam);
             snprintf(cam->url, sizeof cam->url, "%s", urls[i]);
             snprintf(cam->events, sizeof cam->events, "auto");
+            snprintf(cam->audio, sizeof cam->audio, "auto");
             snprintf(cam->snapshot_on_event, sizeof cam->snapshot_on_event, "off");
             snprintf(cam->record_sub, sizeof cam->record_sub, "off");
             cam->enabled = 1;
@@ -784,6 +801,10 @@ int main(int argc, char **argv)
     if (alarm_feed_start() < 0) vg_log("logs: no room to subscribe to the camera events; not in the alarm log");
     if (channels_start(&cc, caps->display ? tiles : NULL) == 0) {
         config_mark_applied(g_applied_gen);
+        /* Backups read the recording store, and wait while its writer is busy. */
+        bak_set_source(bak_rec_source());
+        mgmt_backup_set_pace(bak_rec_pace);
+        mgmt_backup_set_kept(bak_rec_kept);
         if (mgmt_start() < 0) vg_log("mgmt: cannot start its threads; the management pages will not act");
         mgmt_fw_quiet_hook(1);
         disc_set_max_channels(caps->max_channels);
@@ -801,7 +822,12 @@ int main(int argc, char **argv)
         onvif_start();                  /* the same */
         netip_server_start(&running.netip_server, caps->name);     /* the same */
         rtsp_server_start();            /* the same */
+        /* The cameras' sound, one at a time, where the board plays sound
+         * (or into a WAV file, -a CH:WAV). */
+        if ((caps->audio_out || audio_wav) && audio_out_start(audio_wav) < 0) vg_log("audio: cannot start its thread");
+        if (audio_ch > 0) audio_out_select(audio_ch - 1);
         rc = frontend_run(run_secs, &g_stop, apply_config) < 0 ? 1 : 0;
+        audio_out_stop();
         /* Stopped by sysupgrade (S95vigil stop) under an upgrade: the
          * screen's last picture says "do not power off" until the board
          * reboots, so the display is left on. */

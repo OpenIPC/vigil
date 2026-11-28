@@ -62,6 +62,9 @@ unsigned api_perm_needed(const char *method, const char *uri)
     if (at(uri, "/api/v1/system/config") || at(uri, "/api/v1/system/reset")) return PERM_SYSTEM | PERM_USERS;
     if (at(uri, "/api/v1/system")) return PERM_SYSTEM;
     if (!strncmp(uri, "/api/v1/disks", 13) || at(uri, "/api/v1/storage")) return PERM_STORAGE;
+    /* Files written on the recorder's disks and shares; a download to the
+     * browser is the recordings' (playback). */
+    if (at(uri, "/api/v1/backup")) return PERM_BACKUP;
     /* A picture of a camera is what its live view shows; the kept ones are
      * like recordings (and removing one is the storage's). */
     int ch, used = 0;

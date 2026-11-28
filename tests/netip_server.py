@@ -17,6 +17,13 @@ bits 8-9 in the codec byte's high nibble (0x13: H.265, 2048 or more wide).
                     [--alarm-script S] [--alarm-ctl PORT] [--alarm-refuse] [--drop-after SECS]
                     [--ptz-log FILE] [--no-ptz] [--snapshot FILE] [--snap-mode M]
                     [--sub-file FILE [--sub-fps N]]
+                    [--audio pcma|pcmu|aac|opus] [--audio-rate 8000] [--audio-code N]
+
+Audio: --audio interleaves 0x1FA frames with the video, as XM cameras do
+(u8 codec 14 G.711A / 10 G.711U / 26 AAC in ADTS / 0x30 Opus, vigil's own;
+u8 rate code 2 = 8000, 4 = 16000, 9 = 48000; u16 length): a 1 kHz tone
+for G.711, tests/data/tone_16k.aac and tone_48k.opus otherwise.
+--audio-code sends another codec byte (a codec vigil does not take).
 
 A claim for the sub-stream (StreamType "Extra") gets --sub-file when it is
 given (at --sub-fps, 25 by default), else FILE as the main stream does.
@@ -58,6 +65,7 @@ Fault modes for tests:
 """
 import argparse
 import hashlib
+import os
 import json
 import os
 import socket
@@ -107,6 +115,46 @@ def access_units(data, h265):
             aus.append((key, b"".join(b"\x00\x00\x00\x01" + x for x in cur)))
             cur = []
     return aus
+
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from fake_audio import load as load_audio  # noqa: E402
+
+AUDIO_CODES = {"pcma": 14, "pcmu": 10, "aac": 26, "opus": 0x30}
+RATE_CODES = {8000: 2, 11025: 3, 16000: 4, 22050: 6, 32000: 7, 44100: 8, 48000: 9}
+
+
+def adts(asc, au):
+    """A raw AAC access unit back into an ADTS frame."""
+    aot, fi, ch = asc[0] >> 3, (asc[0] & 7) << 1 | asc[1] >> 7, (asc[1] >> 3) & 15
+    n = len(au) + 7
+    return bytes([0xFF, 0xF1, (aot - 1) << 6 | fi << 2 | ch >> 2, (ch & 3) << 6 | n >> 11,
+                  (n >> 3) & 0xFF, (n & 7) << 5 | 0x1F, 0xFC]) + au
+
+
+class Audio:
+    """The audio frames due by now, one 0x1FA frame each."""
+    def __init__(self, args):
+        here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
+        self.frames, self.samples, self.rate, _, self.asc = load_audio(
+            args.audio, args.audio_rate, os.path.join(here, "tone_16k.aac"), os.path.join(here, "tone_48k.opus"))
+        self.code = args.audio_code if args.audio_code >= 0 else AUDIO_CODES[args.audio]
+        self.rate_code = RATE_CODES.get(self.rate, 2)
+        self.aac = args.audio == "aac"
+        self.t0, self.done, self.i = None, 0, 0
+
+    def due(self):
+        now = time.monotonic()
+        if self.t0 is None:
+            self.t0 = now
+        out = []
+        while self.t0 + self.done / self.rate <= now:
+            k = self.i % len(self.frames)
+            body = adts(self.asc, self.frames[k]) if self.aac else self.frames[k]
+            out.append(struct.pack(">I", 0x1FA) + struct.pack("<BBH", self.code, self.rate_code, len(body)) + body)
+            self.done += self.samples[k]
+            self.i += 1
+        return out
 
 
 class Head:
@@ -264,10 +312,13 @@ class Client(threading.Thread):
             return
         t_next = time.monotonic()
         sent = 0
+        audio = Audio(self.args) if self.args.audio else None
         while self.streaming:
             for key, au in self.aus:
                 if not self.streaming:
                     return
+                for frame in audio.due() if audio else ():
+                    self.send(1412, frame, raw=True)
                 if self.args.video_frames and sent >= self.args.video_frames:
                     audio = struct.pack(">I", 0x1FA) + struct.pack("<BBH", 0xE, 2, 320) + b"\xd5" * 320
                     self.send(1412, audio, raw=True)
@@ -384,6 +435,9 @@ def main():
     ap.add_argument("--alarm-ctl", type=int, default=0)
     ap.add_argument("--alarm-refuse", action="store_true")
     ap.add_argument("--drop-after", type=float, default=0)
+    ap.add_argument("--audio", default="", choices=["", "pcma", "pcmu", "aac", "opus"])
+    ap.add_argument("--audio-rate", type=int, default=8000)
+    ap.add_argument("--audio-code", type=int, default=-1)
     ap.add_argument("--snapshot", default="")
     ap.add_argument("--snap-mode", default="one", choices=["one", "split", "framed", "refuse", "silent"])
     ap.add_argument("--sub-file", default="")

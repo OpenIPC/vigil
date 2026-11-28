@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>vigil</title>
+<link rel="stylesheet" href="/theme.css">
+<link rel="stylesheet" href="/app.css">
+<!-- app.js first: the others register their pages with it (docs/web.md) -->
+<script src="/app.js" defer></script>
+<script src="/live.js" defer></script>
+<script src="/settings.js" defer></script>
+<script src="/playback.js" defer></script>
+<script src="/logs.js" defer></script>
+<script src="/kvm.js" defer></script>
+</head>
+<body>
+<header id="top">
+<div id="brand">vigil <small id="host"></small></div>
+<nav id="nav"></nav>
+<span class="sp"></span>
+<span id="who"><span id="user"></span> <form method="post" action="/logout"><button type="submit">Log out</button></form></span>
+</header>
+<main id="main"><p class="muted" style="padding:16px">Loading&hellip;</p></main>
+<div id="toast"></div>
+</body>
+</html>

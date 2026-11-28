@@ -26,6 +26,7 @@ struct ui_set {
     lv_obj_t            *nav, *nav_btn[ITEMS_MAX], *pane;
     lv_obj_t            *save, *cancel, *kb;
     int                  want;          /* after "discard?": the item to show, -1 close */
+    int                  go;            /* ui_set_goto's, -1 none */
     int                  no_actions;    /* set by the sub-page's open() */
 };
 
@@ -123,6 +124,20 @@ static void leave(ui_set_t *s, int i)
     else show(s, i);
 }
 
+static void goto_cb(void *user)
+{
+    ui_set_t *s = user;
+    int i = s->go;
+    s->go = -1;
+    if (i >= 0 && i < s->n && ui_page_top() == s->page) leave(s, i);
+}
+
+void ui_set_goto(ui_set_t *s, int i)
+{
+    s->go = i;
+    lv_async_call(goto_cb, s);
+}
+
 static void nav_cb(lv_event_t *e)
 {
     ui_set_t *s = lv_event_get_user_data(e);
@@ -162,6 +177,7 @@ static int on_back(ui_page_t *p)
 static void on_close(ui_page_t *p)
 {
     ui_set_t *s = p->user;
+    lv_async_call_cancel(goto_cb, s);
     if (s->st && item(s)->close) item(s)->close(s->st);
     free(s);
 }
@@ -179,6 +195,7 @@ void ui_settings_open(const char *title, const ui_set_item_t *items, int n, int 
         return;
     }
     s->page = p;
+    s->go = -1;
     s->items = items;
     s->n = n;
     p->user = s;

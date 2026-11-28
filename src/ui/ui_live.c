@@ -30,11 +30,20 @@
  * tile (a ring inside its edge, ui_st_focus_in) and Enter shows it full
  * screen; Tab reaches the navigation bar, which comes up while it has the
  * focus. The shortcuts (1, 4, pages, menu, S or F12 a snapshot of the
- * selected tile) are in ui_live_key; a snapshot's result is a toast.
+ * selected tile, A for sound) are in ui_live_key; a snapshot's result is a
+ * toast.
  *
  * PTZ (the context menu's, or P) shows the camera full screen with the
  * PTZ panel over it (ui_ptz.c), which has the keys, the wheel and the
  * right button while it is open; closing it brings the grid back.
+ *
+ * Sound (where the board plays some: model->audio_select): one camera at
+ * a time, never mixed. In single view (full screen) the camera shown is
+ * heard, unless the user turned it off there; in a grid, the tile the user
+ * picked (the context menu's "Audio from this camera", A, or a click on
+ * the speaker of the selected tile), none at first. The tile heard shows
+ * a speaker among its icons; the selected tile, when its camera has sound
+ * and is not the one heard, a dimmed speaker to click.
  *
  * Alarms (alarm.h, through model->alarms): a rule's popup shows its camera
  * full screen for a while and then the view before, as a double click
@@ -78,6 +87,7 @@ typedef struct {
     lv_obj_t   *flash;
     lv_timer_t *flash_timer;
     lv_obj_t   *alert;                 /* display.alert_frame: on while the camera reports an event */
+    lv_obj_t   *spk;                   /* in the icons: heard (accent), or selected with sound (dim) */
     int         tiny;                  /* small tile: one line of state, a smaller "+" */
 } cell_t;
 
@@ -109,6 +119,10 @@ static struct {
     ui_osd_t   osd;                     /* display.*, as the screen shows it */
     lv_timer_t *alert_timer;            /* the alarm frames' blink */
     unsigned   alert_tick;
+    /* Sound: the tile picked in a grid (-1 none), single view's camera
+     * turned off (the channel it was turned off for), what was asked of
+     * the model last (-2: nothing yet). */
+    int        audio_ch, audio_off_ch, audio_sent;
     int        menu_ch;                 /* the channel the context menu was opened on */
     int        ptz_ch, ptz_switched;    /* PTZ open on: full screen for it (back on close) */
     /* An alarm's popup: the camera full screen until the timer, then
@@ -279,6 +293,61 @@ static void alert_tick_cb(lv_timer_t *t)
     for (int i = 0; i < L.n_cells; ++i) alert_show(&L.cells[i]);
 }
 
+/* ---- sound ------------------------------------------------------------------------- */
+
+static int audio_offered(void) { return ui_model()->audio_select != NULL; }
+
+/* The channel heard now: single view's camera, else the tile picked. */
+static int audio_heard(void)
+{
+    if (!audio_offered()) return -1;
+    if (L.layout == 1) {
+        int ch = L.n_cells ? L.cells[0].ch : -1;
+        return ch == L.audio_off_ch ? -1 : ch;
+    }
+    return L.audio_ch;
+}
+
+static void speaker_show(cell_t *c)
+{
+    if (!c->spk) return;
+    /* Only a camera that sends sound: a silent one full screen shows none. */
+    int sound = c->ch >= 0 && ui_channel(c->ch)->audio[0];
+    int heard = sound && c->ch == audio_heard();
+    int offer = sound && !heard && c->ch == L.sel_ch && audio_offered();
+    lv_obj_set_style_image_recolor(c->spk, heard ? UI_C(ACCENT) : UI_C(TEXT2), 0);
+    show(c->spk, heard || offer);
+}
+
+static void cell_update(cell_t *c);
+
+/* The model told what is heard; every tile's speaker follows. */
+static void audio_apply(void)
+{
+    int ch = audio_heard();
+    if (audio_offered() && ch != L.audio_sent) {
+        L.audio_sent = ch;
+        ui_model()->audio_select(ch);
+    }
+    for (int i = 0; i < L.n_cells; ++i) cell_update(&L.cells[i]);
+}
+
+/* Heard on channel `ch`, or not (it was): the context menu, A, the speaker. */
+static void audio_toggle(int ch)
+{
+    if (ch < 0 || !audio_offered()) return;
+    int heard = audio_heard() == ch;
+    if (L.layout == 1) L.audio_off_ch = heard ? ch : -1;
+    else L.audio_ch = heard ? -1 : ch;
+    audio_apply();
+}
+
+static void speaker_click_cb(lv_event_t *e)
+{
+    cell_t *c = lv_event_get_user_data(e);
+    audio_toggle(c->ch);
+}
+
 static void cell_update(cell_t *c)
 {
     if (c->ch < 0) {                    /* past the platform's channels */
@@ -300,6 +369,8 @@ static void cell_update(cell_t *c)
 
     int rec = L.osd.rec && st->recording, any = rec;
     show(c->rec, rec);
+    speaker_show(c);
+    any |= c->spk && !lv_obj_has_flag(c->spk, LV_OBJ_FLAG_HIDDEN);
     for (int i = 0; i < N_EVENT_ICONS; ++i) {
         int on = L.osd.alarms && ((st->events >> i) & 1);
         show(c->ev[i], on);
@@ -435,7 +506,10 @@ static void flash_done_cb(lv_timer_t *t)
 static void cell_focused_cb(lv_event_t *e)
 {
     cell_t *c = lv_event_get_user_data(e);
-    if (lv_event_get_code(e) == LV_EVENT_FOCUSED) L.sel_ch = c->ch;
+    if (lv_event_get_code(e) == LV_EVENT_FOCUSED) {
+        L.sel_ch = c->ch;
+        for (int i = 0; i < L.n_cells; ++i) cell_update(&L.cells[i]);
+    }
     add_caption(c, lv_event_get_code(e) == LV_EVENT_FOCUSED && ui_keyboard_in_use());
 }
 
@@ -518,6 +592,14 @@ static void cell_build(cell_t *c, const ui_cell_t *g)
                                            : clock_offset(g, osd->icons, ICONS_W, icons_h);
     osd_place(c->icons, osd->icons, icons_dy);
     c->rec = ui_osd_icon(c->icons, &ui_icon_rec, VG_COLOR_BAD, osd->icons_bg);
+    if (audio_offered() && c->ch >= 0) {
+        c->spk = ui_osd_icon(c->icons, &ui_icon_audio, VG_COLOR_ACCENT, osd->icons_bg);
+        /* The one icon that takes a click (the row passes the rest on). */
+        lv_obj_add_flag(c->spk, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_ext_click_area(c->spk, VG_SPACE_SM);
+        lv_obj_add_event_cb(c->spk, speaker_click_cb, LV_EVENT_CLICKED, c);
+        lv_obj_add_flag(c->spk, LV_OBJ_FLAG_HIDDEN);
+    }
     for (int i = 0; i < N_EVENT_ICONS; ++i) c->ev[i] = ui_osd_icon(c->icons, ev_img[i], VG_COLOR_WARN, osd->icons_bg);
 
     c->mid = lv_obj_create(o);
@@ -629,6 +711,9 @@ static void show_layout(int layout, int page)
     cells_build(tiles);
     if (ui_model()->show_tiles && !ui_model()->fixed_tiles) ui_model()->show_tiles(tiles, n);
     if (L.nav) nav_update();
+    /* A new camera in single view is heard (whoever was turned off). */
+    if (layout == 1 && L.n_cells && L.cells[0].ch != L.audio_off_ch) L.audio_off_ch = -1;
+    audio_apply();
 }
 
 /* ---- live.*: the grid kept across restarts --------------------------------------------- */
@@ -805,7 +890,7 @@ static void osd_cb(lv_observer_t *o, lv_subject_t *s)
 /* ---- navigation bar ------------------------------------------------------------------------ */
 
 enum { ACT_MENU = 1, ACT_PREV, ACT_NEXT, ACT_PIN, ACT_FULL, ACT_CONTEXT, ACT_ESC, ACT_CHANNELS, ACT_RECORD,
-       ACT_DISPLAY, ACT_EXIT, ACT_SNAPSHOT, ACT_PTZ, ACT_LAYOUT = 100 };
+       ACT_DISPLAY, ACT_EXIT, ACT_SNAPSHOT, ACT_PTZ, ACT_AUDIO, ACT_LAYOUT = 100 };
 
 /* ---- snapshots ----------------------------------------------------------------------------- */
 
@@ -921,6 +1006,9 @@ static void do_action(int act, int ch)
         break;
     case ACT_FULL:
         toggle_full_screen(ch);
+        break;
+    case ACT_AUDIO:
+        audio_toggle(ch);
         break;
     default:
         if (act >= ACT_LAYOUT) {
@@ -1170,6 +1258,34 @@ static void split_open(lv_obj_t *item)
     ui_popup_sub_place(cur);
 }
 
+/* Back up: the last minutes of the tile's camera, to the first USB disk
+ * or share (ui_vbackup_quick), with the backup permission. */
+static void backup_now(void *arg)
+{
+    intptr_t v = (intptr_t)arg;
+    ui_vbackup_quick((int)(v / 1000), (int)(v % 1000));
+}
+
+static void backup_pick_cb(lv_event_t *e)
+{
+    intptr_t min = (intptr_t)lv_event_get_user_data(e), ch = L.menu_ch;
+    ui_popup_close();
+    ui_with_perm(UI_PERM_BACKUP, backup_now, (void *)(ch * 1000 + min));
+}
+
+static void backup_open(lv_obj_t *item)
+{
+    lv_obj_t *sub = ui_popup_sub(item, 220);
+    static const struct { int min; const char *text; } T[] = {
+        { 5, "Last 5 minutes" }, { 15, "Last 15 minutes" }, { 60, "Last hour" },
+    };
+    for (size_t i = 0; i < sizeof T / sizeof T[0]; ++i) {
+        lv_obj_t *b = menu_item(sub, NULL, T[i].text, 0, -1);
+        lv_obj_add_event_cb(b, backup_pick_cb, LV_EVENT_CLICKED, (void *)(intptr_t)T[i].min);
+    }
+    ui_popup_sub_place(NULL);
+}
+
 /* The channel whose tile is at `at` (the keyboard's when NULL or none). */
 static int channel_at(const lv_point_t *at)
 {
@@ -1181,13 +1297,14 @@ static int channel_at(const lv_point_t *at)
     return L.sel_ch;
 }
 
-/* Main menu, Snapshot, Channels, Playback, Record, PTZ, Display, Split, Exit:
+/* Main menu, Snapshot, Channels, Playback, Record, Back up CAM n, PTZ, Display, Split, Exit:
  * nothing else (full screen is a double click or Enter, pages the edge arrows or
  * PgUp/PgDn, pinning the bar its own button). Snapshot and PTZ are for the
  * camera whose tile the menu was opened on. */
 void ui_live_context_menu(const lv_point_t *at)
 {
     L.menu_ch = channel_at(at);
+    int ch = L.menu_ch;
     lv_obj_t *panel = ui_popup_open(at, 260);
     menu_item(panel, LV_SYMBOL_LIST, "Main menu", ACT_MENU, -1);
     if (ui_model()->snapshot && L.menu_ch >= 0 && L.menu_ch < n_channels() && ui_channel(L.menu_ch)->configured)
@@ -1195,8 +1312,20 @@ void ui_live_context_menu(const lv_point_t *at)
     if (section_of("cameras") >= 0) menu_item(panel, LV_SYMBOL_VIDEO, "Channels", ACT_CHANNELS, -1);
     menu_item_later(panel, LV_SYMBOL_PLAY, "Playback");
     if (section_of("record") >= 0) menu_item(panel, LV_SYMBOL_SAVE, "Record", ACT_RECORD, -1);
+    if (ui_model()->vbackup && L.menu_ch >= 0 && L.menu_ch < n_channels() && ui_channel(L.menu_ch)->configured) {
+        char t[48];
+        snprintf(t, sizeof t, "Back up CAM %d", L.menu_ch + 1);
+        lv_obj_t *bk = menu_item(panel, LV_SYMBOL_DOWNLOAD, t, 0, -1);
+        lv_obj_set_flex_grow(ui_btn_label(bk), 1);
+        ui_label(bk, LV_SYMBOL_RIGHT, VG_FONT_SM_LV, UI_C(TEXT2));
+        ui_popup_sub_item(bk, backup_open);
+    }
     if (ui_model()->ptz_info) menu_item(panel, LV_SYMBOL_GPS, "PTZ", ACT_PTZ, L.menu_ch);
     else menu_item_later(panel, LV_SYMBOL_GPS, "PTZ");
+    /* Sound, for a camera that sends some (or the one heard, to stop it). */
+    if (audio_offered() && ch >= 0 && (ui_channel(ch)->audio[0] || audio_heard() == ch))
+        menu_item(panel, audio_heard() == ch ? LV_SYMBOL_MUTE : LV_SYMBOL_VOLUME_MAX,
+                  audio_heard() == ch ? "Audio off" : "Audio from this camera", ACT_AUDIO, ch);
     menu_item(panel, LV_SYMBOL_SETTINGS, "Display", ACT_DISPLAY, -1);
     if (!ui_model()->fixed_tiles) {
         lv_obj_t *split = menu_item(panel, LV_SYMBOL_BARS, "Split", 0, -1);
@@ -1283,6 +1412,7 @@ int ui_live_key(uint32_t key, unsigned mods)
     case UI_KEY_PGUP: case '[': act = ACT_PREV; break;
     case UI_KEY_PGDN: case ']': act = ACT_NEXT; break;
     case 'm': case 'M': case UI_KEY_F(2): act = ACT_MENU; break;
+    case 'a': case 'A': act = ACT_AUDIO; break;
     case 's': case 'S': case UI_KEY_F(12): act = ACT_SNAPSHOT; break;
     case UI_KEY_MENU: act = ACT_CONTEXT; break;
     case 'p': case 'P': act = ACT_PTZ; break;
@@ -1506,6 +1636,10 @@ lv_obj_t *ui_live_create(void)
 {
     memset(&L, 0, sizeof L);
     L.click_ch = -1;
+    L.audio_ch = L.audio_off_ch = -1;
+    L.audio_sent = -2;
+    /* A camera heard before the UI came up (vigild -a CH) stays heard. */
+    if (ui_model()->audio_selected) L.audio_ch = L.audio_sent = ui_model()->audio_selected();
     L.pop_ch = -1;
     L.sel_ch = 0;
     L.sw = lv_display_get_horizontal_resolution(NULL);

@@ -53,6 +53,7 @@ typedef struct {
     int  enabled;
     char events[8];                 /* "auto" | "netip" | "onvif" | "off" (ch_events_mode) */
     char onvif_url[160];            /* "": found from the camera's address */
+    char audio[8];                  /* "auto" | "off" (channels_config_t.audio_off) */
     char ptz[8];                    /* "auto" | "netip" | "onvif" | "off" (ptz.h) */
     char snapshot_url[256];         /* "": the camera's own (NETIP, ONVIF), else the decoder's */
     char snapshot_on_event[4];      /* "off" | "on" */
@@ -228,6 +229,8 @@ typedef struct {
     int  enabled;
     char listen[64];                /* "addr:port", "port"; "" = off */
     int  fps;                       /* at most this many pictures a second */
+    int  live_viewers;              /* browsers with the live view at once */
+    int  live_streams;              /* camera streams to those browsers, all together */
 } config_web_t;
 
 /* vigild's RTSP server: the cameras' streams to other clients (docs/rtsp.md). */

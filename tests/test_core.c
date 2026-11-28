@@ -34,6 +34,7 @@
 #include "hal_decoder.h"
 #include "hal_display.h"
 #include "disc_proto.h"
+#include "mp4.h"
 #include "net.h"
 #include "netip_proto.h"
 #include "overscan.h"
@@ -125,6 +126,100 @@ static void test_sps(void)
               (cut.width == T[i].w && cut.height == T[i].h), "%s: cut short", T[i].file);
         free(b);
     }
+}
+
+/* ---- fragmented MP4 for the browser (mp4.c) ---------------------------------------- */
+
+static uint32_t rd32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
+
+/* The box of `type` among the boxes in [p, p+len), descending through
+ * `path` ("moov/trak/mdia"); `skip` bytes of a box's own fields before
+ * its children (stsd: 8, a sample entry: 78). */
+static const uint8_t *mp4_find(const uint8_t *p, size_t len, const char *path, size_t *blen)
+{
+    char name[5] = { 0 };
+    memcpy(name, path, 4);
+    for (size_t off = 0; off + 8 <= len;) {
+        uint32_t sz = rd32(p + off);
+        if (sz < 8 || off + sz > len) return NULL;
+        if (!memcmp(p + off + 4, name, 4)) {
+            if (!path[4]) {
+                *blen = sz;
+                return p + off;
+            }
+            size_t skip = !strcmp(name, "stsd") ? 16 : !strcmp(name, "avc1") || !strcmp(name, "hvc1") ? 86 : 8;
+            return sz < skip ? NULL : mp4_find(p + off + skip, sz - skip, path + 5, blen);
+        }
+        off += sz;
+    }
+    return NULL;
+}
+
+static void test_mp4(void)
+{
+    static const struct { const char *file; vg_codec_t c; const char *codec; const char *entry; } T[] = {
+        { "testsrc_640x360.h264", VG_CODEC_H264, "avc1.", "moov/trak/mdia/minf/stbl/stsd/avc1/avcC" },
+        { "testsrc_640x360.h265", VG_CODEC_H265, "hvc1.1.6.L", "moov/trak/mdia/minf/stbl/stsd/hvc1/hvcC" },
+        { "majestic_1080p.h265", VG_CODEC_H265, "hvc1.1.6.H120", "moov/trak/mdia/minf/stbl/stsd/hvc1/hvcC" },
+    };
+    for (size_t i = 0; i < sizeof T / sizeof T[0]; ++i) {
+        size_t len, nl, pos = 0;
+        uint8_t *b = load(T[i].file, &len);
+        mp4_track_t t = { .codec = T[i].c, .width = 640, .height = 360 };
+        const uint8_t *n;
+        while ((n = au_next_nal(b, len, &pos, &nl)) != NULL && t.n_ps < 3) {
+            int ty = nal_type(T[i].c, n);
+            int ps = T[i].c == VG_CODEC_H264 ? ty == 7 || ty == 8 : ty >= 32 && ty <= 34;
+            int dup = 0;
+            for (int k = 0; k < t.n_ps; ++k) dup |= nal_type(T[i].c, t.ps[k]) == ty;
+            if (ps && !dup) {
+                t.ps[t.n_ps] = n;
+                t.ps_len[t.n_ps++] = nl;
+            }
+        }
+        char codec[64] = "";
+        CHECK(mp4_codec_string(&t, codec, sizeof codec) == 0 && !strncmp(codec, T[i].codec, strlen(T[i].codec)),
+              "%s: codecs %s", T[i].file, codec);
+        if (T[i].c == VG_CODEC_H264) {
+            char want[16];
+            snprintf(want, sizeof want, "avc1.%02X%02X%02X", t.ps[0][1], t.ps[0][2], t.ps[0][3]);
+            CHECK(!strcmp(codec, want), "%s: %s, not %s", T[i].file, codec, want);
+        }
+        mp4_buf_t m = { 0 };
+        CHECK(mp4_init(&m, &t, -1, 0) == 0 && !m.err, "%s: init", T[i].file);
+        size_t bl = 0;
+        const uint8_t *ftyp = mp4_find(m.p, m.len, "ftyp", &bl);
+        CHECK(ftyp == m.p, "%s: ftyp first", T[i].file);
+        const uint8_t *moov = mp4_find(m.p, m.len, "moov", &bl);
+        CHECK(moov && moov + bl == m.p + m.len, "%s: moov last, to the end", T[i].file);
+        CHECK(mp4_find(m.p, m.len, "moov/mvex/trex", &bl) != NULL, "%s: mvex", T[i].file);
+        const uint8_t *cfg = mp4_find(m.p, m.len, T[i].entry, &bl);
+        CHECK(cfg && cfg[8] == 1, "%s: %s", T[i].file, T[i].entry);
+        if (cfg && T[i].c == VG_CODEC_H265)
+            CHECK(cfg[8 + 22] == 3 && (cfg[8 + 21] & 3) == 3, "%s: hvcC: three arrays, 4-byte lengths", T[i].file);
+        const uint8_t *mdhd = mp4_find(m.p, m.len, "moov/trak/mdia/mdhd", &bl);
+        CHECK(mdhd && rd32(mdhd + 20) == MP4_TIMESCALE, "%s: 90 kHz", T[i].file);
+        mp4_buf_free(&m);
+        t.n_ps = 1;             /* the SPS alone: no PPS, no avcC/hvcC */
+        CHECK(mp4_init(&m, &t, -1, 0) < 0, "%s: an init without every parameter set is refused", T[i].file);
+        mp4_buf_free(&m);
+        free(b);
+    }
+    /* a fragment of one sample: its trun points past the moof and the mdat header */
+    mp4_sample_t s = { .size = 1234, .dur = 3600, .flags = MP4_SYNC };
+    uint8_t moof[256];
+    size_t ms = mp4_moof_size(1, 0);
+    CHECK(ms == 100 && mp4_moof_size(2, 1) == 88 + 32, "moof sizes %zu", ms);
+    mp4_moof_build(moof, 7, 0x123456789ull, &s, 1, 0);
+    size_t bl = 0;
+    CHECK(rd32(moof) == ms && !memcmp(moof + 4, "moof", 4), "moof box");
+    const uint8_t *mfhd = mp4_find(moof, ms, "moof/mfhd", &bl);
+    CHECK(mfhd && rd32(mfhd + 12) == 7, "mfhd: the sequence number");
+    const uint8_t *tfdt = mp4_find(moof, ms, "moof/traf/tfdt", &bl);
+    CHECK(tfdt && tfdt[8] == 1 && rd32(tfdt + 12) == 1 && rd32(tfdt + 16) == 0x23456789, "tfdt: version 1, 64 bits");
+    const uint8_t *trun = mp4_find(moof, ms, "moof/traf/trun", &bl);
+    CHECK(trun && rd32(trun + 12) == 1 && rd32(trun + 16) == ms + 8 && rd32(trun + 20) == 3600 &&
+          rd32(trun + 24) == 1234 && rd32(trun + 28) == MP4_SYNC, "trun: one sample, data after the mdat header");
 }
 
 /* ---- the picture's shape and place (aspect.c) ------------------------------------ */
@@ -1269,6 +1364,8 @@ static void test_config_file(void)
     snprintf(c.cameras[0].record_sub, sizeof c.cameras[0].record_sub, "off");
     snprintf(c.cameras[1].record_sub, sizeof c.cameras[1].record_sub, "on");
     snprintf(c.cameras[1].onvif_url, sizeof c.cameras[1].onvif_url, "http://10.0.0.3:8899/onvif/device_service");
+    snprintf(c.cameras[0].audio, sizeof c.cameras[0].audio, "auto");
+    snprintf(c.cameras[1].audio, sizeof c.cameras[1].audio, "off");
     snprintf(c.cameras[0].ptz, sizeof c.cameras[0].ptz, "auto");
     snprintf(c.cameras[1].ptz, sizeof c.cameras[1].ptz, "netip");
     snprintf(c.record.path, sizeof c.record.path, "/mnt/sda1/rec");
@@ -4601,6 +4698,7 @@ int main(int argc, char **argv)
     test_random_pool(keydir);
     test_export_pieces();
     test_sps();
+    test_mp4();
     test_au_norm();
     test_gop_cache();
     test_depay();

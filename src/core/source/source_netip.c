@@ -31,12 +31,17 @@
  *                             u32 datetime, u32 length       (16 bytes)
  *                 0x000001FD  P-frame: u32 length            (8 bytes)
  *                 0x000001FA  audio:   u8 codec, u8 rate, u16 length
+ *                             (audio_fmt.h has the codes: 14 G.711A,
+ *                             10 G.711U, 26 AAC in ADTS frames, 2 = 8 kHz)
  *                 0x000001F9  info:    u8 type, u8 n, u16 length
  *                 0x000001FE  JPEG:    as 0x1FC
- *               Video payloads are Annex-B.
+ *               Video payloads are Annex-B. Audio frames go to the channel
+ *               (source_t.audio) when it asks, stamped on arrival like the
+ *               video and counted on by their samples (av_sync.h).
  */
 #define _DEFAULT_SOURCE
 #include <errno.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -44,6 +49,8 @@
 #include <unistd.h>
 #include <sys/socket.h>
 
+#include "audio_fmt.h"
+#include "av_sync.h"
 #include "cJSON.h"
 #include "cam_events.h"
 #include "channel.h"
@@ -81,10 +88,15 @@ typedef struct {
     /* frame reassembly */
     uint8_t *frame;
     size_t   frame_len, frame_want, frame_cap;
-    int      frame_kind;            /* 0 none, 1 video I, 2 video P, 3 skip */
+    int      frame_kind;            /* 0 none, 1 video I, 2 video P, 3 skip, 4 audio */
     vg_codec_t codec;
     int      keyed;                 /* an I-frame header has said the codec */
     int      key_told;              /* this connection's first I-frame was logged */
+    /* audio (source_t.audio): the frame being read, its codec and rate */
+    vg_acodec_t acodec;
+    unsigned arate;
+    av_clock_t aclock;
+    char     audio_told[80];        /* the last thing said about its audio, once */
     /* alarms (source_t.events) */
     int      alarm_asked;           /* AlarmSet sent on this connection */
     int      alarm_reported;        /* something went to cam_events since (to clear) */
@@ -426,6 +438,8 @@ static int netip_open(source_t *s)
         }
     }
     n->key_told = 0;
+    memset(&n->aclock, 0, sizeof n->aclock);
+    memset(&s->audio_info, 0, sizeof s->audio_info);
 
     char params[192];
     snprintf(params, sizeof params,
@@ -501,6 +515,85 @@ static vg_codec_t sniff_codec(const uint8_t *p, size_t len)
     return (nal[0] & 0x81) == 0 && nal[1] == 0x01 ? VG_CODEC_H265 : VG_CODEC_H264;
 }
 
+/* Say what happened to the camera's audio, when it is news. */
+static void audio_tell(netip_t *n, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+static void audio_tell(netip_t *n, const char *fmt, ...)
+{
+    char what[sizeof n->audio_told];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(what, sizeof what, fmt, ap);
+    va_end(ap);
+    if (!strcmp(what, n->audio_told)) return;
+    snprintf(n->audio_told, sizeof n->audio_told, "%s", what);
+    vg_log("netip %s ch%d %s: audio: %s", n->host, n->channel, n->stream, what);
+}
+
+static void audio_emit(source_t *s, const vg_audio_info_t *ai, const uint8_t *p, size_t len, unsigned samples)
+{
+    netip_t *n = s->priv;
+    if (!samples) return;
+    if (!audio_info_same(ai, &s->audio_info)) {
+        s->audio_info = *ai;
+        char t[48];
+        audio_info_text(ai, t, sizeof t);
+        audio_tell(n, "%s", t);
+    }
+    vg_audio_t a = {
+        .info = &s->audio_info,
+        .data = p,
+        .len = len,
+        .pts_us = av_clock_stamp(&n->aclock, samples, ai->rate, now_us()),
+        .samples = samples,
+    };
+    s->audio(s->audio_user, &a);
+}
+
+/* A whole audio frame: G.711 samples, ADTS frames (or one raw AAC access
+ * unit), an Opus packet. */
+static void audio_frame(source_t *s, const uint8_t *p, size_t len)
+{
+    netip_t *n = s->priv;
+    vg_audio_info_t ai = { .codec = n->acodec, .rate = n->arate, .channels = 1 };
+    switch (n->acodec) {
+    case VG_AUDIO_PCMA:
+    case VG_AUDIO_PCMU:
+        audio_emit(s, &ai, p, len, (unsigned)len);
+        break;
+    case VG_AUDIO_OPUS:
+        ai.channels = opus_packet_stereo(p, len) ? 2 : 1;
+        audio_emit(s, &ai, p, len, opus_packet_samples(p, len));
+        break;
+    case VG_AUDIO_AAC: {
+        size_t hl, fl;
+        uint8_t asc[2];
+        if (adts_parse(p, len, &hl, &fl, asc) < 0) {
+            /* No ADTS: one raw access unit, LC mono at the frame's rate. */
+            if (aac_asc_make(2, n->arate, 1, asc) < 0) return;
+            memcpy(ai.config, asc, 2);
+            ai.config_len = 2;
+            audio_emit(s, &ai, p, len, aac_au_samples(&ai));
+            break;
+        }
+        while (len >= 7 && adts_parse(p, len, &hl, &fl, asc) == 0 && fl <= len) {
+            aac_asc_t a;
+            memcpy(ai.config, asc, 2);
+            ai.config_len = 2;
+            if (aac_asc_parse(asc, 2, &a) == 0) {
+                ai.rate = a.rate;               /* the ADTS header's rate is the one */
+                ai.channels = a.channels;
+            }
+            audio_emit(s, &ai, p + hl, fl - hl, aac_au_samples(&ai));
+            p += fl;
+            len -= fl;
+        }
+        break;
+    }
+    default:
+        break;
+    }
+}
+
 /* One media message body: start or continue a frame. */
 static void media_chunk(source_t *s, const uint8_t *p, size_t len, au_emit_fn emit, void *user)
 {
@@ -544,6 +637,16 @@ static void media_chunk(source_t *s, const uint8_t *p, size_t len, au_emit_fn em
             n->frame_kind = 3;
             break;
         case 0x1FA:
+            want = p[6] | p[7] << 8;
+            off = 8;
+            n->frame_kind = 3;
+            if (s->audio) {
+                n->acodec = netip_audio_codec(p[4]);
+                n->arate = n->acodec == VG_AUDIO_OPUS ? 48000 : netip_audio_rate(p[5]);
+                if (n->acodec != VG_AUDIO_NONE && n->arate) n->frame_kind = 4;
+                else audio_tell(n, "codec 0x%02X at rate code %u is not one vigil plays; video alone", p[4], p[5]);
+            }
+            break;
         case 0x1F9:
             want = p[6] | p[7] << 8;
             off = 8;
@@ -565,6 +668,7 @@ static void media_chunk(source_t *s, const uint8_t *p, size_t len, au_emit_fn em
     n->frame_len += take;
     if (n->frame_len < n->frame_want) return;
 
+    if (n->frame_kind == 4) audio_frame(s, n->frame, n->frame_len);
     if (n->frame_kind == 1 || n->frame_kind == 2) {
         s->codec = n->codec;
         vg_au_t au = {

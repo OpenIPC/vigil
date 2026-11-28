@@ -49,6 +49,15 @@ def main():
             print("kept", tmp)
 
 
+def ffprobe_audio(path):
+    r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=codec_name",
+                        "-of", "json", path], capture_output=True, text=True)
+    try:
+        return (json.loads(r.stdout).get("streams") or [{}])[0]
+    except ValueError:
+        return {}
+
+
 def camera_yaml(port, name, sub):
     return ("  - url: \"netip://admin:@127.0.0.1:%d/\"\n    name: %s\n    record_sub: \"%s\"\n" %
             (port, name, "on" if sub else "off"))
@@ -67,8 +76,9 @@ def run(vigild, data, secs, here, tmp, procs):
                 "netip_server:\n  enabled: false\n" % (json.dumps(rec), api_port))
 
     def camera(port, clip, fps, sub=None, sub_fps=25):
+        # CAM1 with sound (AAC) on both of its streams, as XM cameras send it
         cmd = [sys.executable, os.path.join(here, "netip_server.py"), os.path.join(data, clip), "--port", str(port),
-               "--fps", str(fps)]
+               "--fps", str(fps)] + (["--audio", "aac"] if sub else [])
         if sub:
             cmd += ["--sub-file", os.path.join(data, sub), "--sub-fps", str(sub_fps)]
         p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -170,10 +180,20 @@ def run(vigild, data, secs, here, tmp, procs):
           s0.get("width"), s0.get("height"), frames, dur, to - frm))
     check(st == 200 and "CAM1_sub_" in h.get("Content-Disposition", "") and s0.get("codec_name") == "h264" and
           s0.get("width") == 640 and not errs, "export stream=sub: H.264, CAM1_sub_..., decodes %s" % errs[:200])
+    pa = ffprobe_audio(out)
+    check(pa.get("codec_name") == "aac", "export stream=sub: the sub-stream's sound as its second track (%s)" %
+          pa.get("codec_name"))
     check(abs(dur - (to - frm)) < 4.5 and abs(frames / 10.0 - (to - frm)) < 5,
           "export stream=sub: lasts the range (%.1f s, %d frames at 10 fps)" % (dur, frames))
     st, _ = api.json("GET", "/api/v1/record/export.mp4?camera=2&stream=sub&from=%.3f&to=%.3f" % (frm, to))
     check(st == 404, "export of CAM2's sub-stream, not recorded: 404")
+    st, s = api.json("GET", "/api/v1/record/status")
+    c1s = {c["camera"]: c for c in (s or {}).get("cameras", [])}.get(1, {})
+    check(st == 200 and "dropped" in c1s and "dropped" in c1s.get("sub", {}) and
+          "dropped" in s.get("streams", {}).get("sub", {}) and isinstance(s.get("log"), list) and
+          any("pool" in x["text"] for x in s["log"]),
+          "record/status: drops per stream (%s main, %s sub) and the store's own last lines (%d)" %
+          (c1s.get("dropped"), c1s.get("sub", {}).get("dropped"), len(s.get("log", []))))
 
     # ---- killed with both of CAM1's streams open
     v.send_signal(signal.SIGKILL)

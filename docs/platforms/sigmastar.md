@@ -206,8 +206,8 @@ that module only VGA has a picture.
 
 - **Headers**: opensigmastar's `include/infinity2m`, the MI headers that
   match the SDK's libraries.
-- **Libraries**: `libmi_sys.so`, `libmi_vdec.so`, `libmi_disp.so` from the
-  i2m NVR SDK. OpenIPC firmware ships them in `/usr/lib`
+- **Libraries**: `libmi_sys.so`, `libmi_vdec.so`, `libmi_disp.so`,
+  `libmi_ao.so` and `libmi_common.so` from the i2m NVR SDK. OpenIPC firmware ships them in `/usr/lib`
   (`sigmastar-osdrv-infinity2m`).
 - **A cross toolchain** for `arm-openipc-linux-gnueabihf` (glibc).
 - **libyaml for the target** (`yaml.h`, `libyaml.so`): the configuration
@@ -222,10 +222,15 @@ that module only VGA has a picture.
   directory, or `-DMBEDCRYPTO_INCLUDE_DIR=… -DMBEDCRYPTO_LIBRARY=…`). The
   toolchain's sysroot may hold an mbedTLS of its own: put the firmware's
   staging first so the headers match the library on the image.
+- **Optional, for the cameras' sound on HDMI**: faad2 (AAC) and libopus
+  (Opus) for the target, found like libyaml (`-DVIGIL_AAC=OFF`,
+  `-DVIGIL_OPUS=OFF` leave them out; G.711 needs nothing). OpenIPC
+  firmware: buildroot's `faad2` and `opus` packages.
 - **On the board**: the media modules and `/config` (panel timings, PQ
   tables, memory map, decoder firmware), loaded by the firmware's
   `load_sigmastar`, and opensigmastar's `open_hdmitx.ko` and `open_hdmi.ko`
-  (`sigmastar-opensdk`).
+  (`sigmastar-opensdk`; an `open_hdmi.ko` with `/sys/kernel/open_hdmi/audio`
+  for HDMI sound, below).
 
 ## Build
 
@@ -346,10 +351,9 @@ nothing. The values show in `/proc/mi_modules/mi_disp/mi_disp0` (the
 `Luma Contrast Hue Saturation Sharpness` columns per interface).
 
 **HDMI sound** (`display.hdmi_volume`, `display.hdmi_mute`,
-`hal_audio_set_volume`): vigild plays no sound yet, the setting is kept
-(and logged with its level, 0 muted, 1..100 as (v - 100) / 2 dB, 100 being
-0 dB) for the audio output to set as it starts. The path, read off the
-sources and binaries (none of it run on a board):
+`hal_audio_set_volume`, and the camera heard: `hal_audio_open`/`write`/
+`close`, [architecture](../architecture.md#sound)). The path, read off the
+sources and binaries, implemented from the SDK's headers and audio demo:
 
 - The i2m's audio block feeds the HDMI transmitter itself; there is no
   I2S/SPDIF input to choose in open_hdmitx (its audio source and FIFO
@@ -358,26 +362,58 @@ sources and binaries (none of it run on a board):
 - MI_AO devices (the SDK's audio demo, `open_mi_ao.ko`'s strings,
   `open_mhal.ko`'s device table): 0 line out (DAC), 1 I2S out, 2 HDMI,
   3 HDMI and line out, all on one DMA channel and one digital gain stage.
-  `MI_AO_Enable` takes 32, 44.1 or 48 kHz on HDMI.
+  vigild opens device 3 (HDMI and the line out, on boards that have one),
+  device 2 when 3 is refused: `MI_AO_SetPubAttr` (48 kHz, 16-bit, stereo,
+  I2S master, 8 frames of 1024 samples), `MI_AO_Enable`,
+  `MI_AO_EnableChn(dev, 0)`, then `MI_AO_SendFrame` with the interleaved
+  frames (the demo's layout: `apVirAddr[0]`, `u32Len` the bytes), retried
+  while the buffer is full. `libmi_ao.so` takes `CamOs*` from
+  `libmi_common.so` without naming it (no `NEEDED`): vigild links both.
+  The core resamples to 48 kHz; `MI_AO_EnableReSmp` is not used.
 - The volume is `MI_AO_SetVolume` on that device, whole dB -60..+30 (the
-  shared gain, 0.5 dB steps); `MI_AO_SetMute` zeroes the samples in
-  `SendFrame`. Both answer "has not been enabled" until `MI_AO_Enable`.
-  The HDMI transmitter itself has only a mute, which also stops the audio
-  packets (TVs resynchronise): not for the user's mute.
-- open_hdmi sets `bAudioEn = false` (48 kHz, 2 channels, PCM attributes
-  otherwise). With it on, open_hdmitx writes N/CTS from a fixed table
+  shared gain, 0.5 dB steps), 0 muted and 1..100 as (v - 100) / 2 dB (100
+  is 0 dB: camera sound would clip above); `MI_AO_SetMute` zeroes the
+  samples in `SendFrame`. Both answer "has not been enabled" until
+  `MI_AO_Enable`, so the setting is kept and applied when the device
+  opens. The HDMI transmitter itself has only a mute, which also stops
+  the audio packets (TVs resynchronise): not for the user's mute.
+- open_hdmi set `bAudioEn = false`: the transmitter sent no audio packets.
+  opensigmastar's `hdmi-audio` change adds `/sys/kernel/open_hdmi/audio`
+  (and `audio=` at load): `48000`, `44100`, `32000` or `off` (default, as
+  before). With it on, open_hdmitx writes N/CTS from its fixed table
   (48 kHz: N 6144, CTS 27000), the channel status and the audio infoframe.
+  open_hdmi keeps the setting across `output` writes (vigild's mode
+  switch turns HDMI off and on again: the audio comes back with it) and
+  sets the attributes again at once when it changes while HDMI is on.
+  vigild writes `48000` when its output opens and `off` when it closes.
+  On a hot plug the transmitter's own state machine sets the audio up
+  again from what it was given (`hdmitx_audio_flag` and the rest,
+  `drvHDMITx.c`); nothing is needed from vigild for that, as read from the
+  source.
 
-Camera sound to HDMI would take: the audio from RTSP/NETIP (G.711 A/µ-law is
-a table to 16-bit PCM; AAC needs a decoder, none in the rootfs),
-resampling to 48 kHz (`MI_AO_EnableReSmp` or in software), MI_AO device 2
-(or 3) set up, enabled and fed (`SetPubAttr`, `Enable`, `EnableChn`,
-`SetVolume`, `SendFrame`), and open_hdmi switched on with audio at the same
-rate, its attributes set again after an off/on (it clears its audio flag on
-off). Unknown until a board: whether the HDMI tap is after the gain stage,
-whether CTS is measured by the transmitter at 1080p (bank 0x1125 reg 0x30
-bit 0, never written), the audio block's clocks, and whether keeping the
-device open with silence avoids the TV's resync clicks.
+Unknown until a board: whether the HDMI tap is after the gain stage (the
+volume heard at all), whether device 3 needs the line out's codec set up
+(`u32CodecChnCnt`) or picks HDMI alone, whether `u32ChnCnt` 1 with stereo
+frames is right for this SDK, whether CTS is measured by the transmitter
+at 1080p (bank 0x1125 reg 0x30 bit 0, never written), the audio block's
+clocks, whether keeping the device open with silence avoids the TV's
+resync clicks, and lip sync: the sound goes out as it is decoded, about
+60-100 ms behind the camera, the picture as the decoder shows it.
+
+Measured in QEMU (`ssr621q`, which models neither the audio block nor
+HDMI audio: `MI_AO_*` calls are answered by the kernel modules without
+any sound): with four cameras with sound (G.711A 8 kHz and AAC 16 kHz
+over NETIP, AAC 16 kHz and Opus 48 kHz over RTSP), `vigild -a 2` opened
+device 3, `/sys/kernel/open_hdmi/audio` took `48000`, and 40 s of AAC went
+out through `MI_AO_SendFrame` at the camera's pace (40.3 s in 40.4 s);
+`-a N:WAV` gave a 48 kHz WAV of the camera's 1 kHz tone as long as the
+run. The audio thread took, of the emulated Cortex-A7 (TCG, much slower
+than the chip's: an upper bound, not a measurement of the board), 4.0 %
+of a core for G.711 (8 to 48 kHz), 4.7-5.1 % for AAC with faad2 (16 to
+48 kHz) and 5.0 % for Opus with libopus (1.3.1, fixed point; the same
+rate, before the resampler learned to copy rather than filter then). The
+video stayed live and vigild's RTSP server gave ffprobe each camera's
+picture and sound.
 
 ## Verified
 
@@ -505,6 +541,23 @@ went and saved when let go, the zero channel's picture the whole screen;
 each preset's values in `/proc/mi_modules/mi_disp/mi_disp0` and in the
 colour engine's and gamma's registers. Whether the GOP is mixed before or
 after the colour engine and gamma on the chip (the model leaves the UI
-alone), how the picture looks on a TV, and anything of the HDMI sound are
-unverified.
+alone), how the picture looks on a TV, and anything of the HDMI sound
+heard are unverified.
 
+
+Backup, also only in emulation (OpenIPC firmware image, four NETIP
+cameras at 720p and 10 fps, H.264 and one H.265, recorded into the pool on
+an ext4 SATA disk, and a 1 GiB vfat USB stick on the machine's third EHCI
+port, `usb-storage`): from the BACKUP page, the four cameras' five
+minutes 16:12-16:17 searched (four spans, about 247 MB, the stick's free
+room shown), backed up with Unmount when done: four files, 248.9 MB, in
+19 s at the 12 MiB/s the jobs are paced to, the stick then unmounted
+("safe to remove"), the recording dropping nothing meanwhile. Read on the
+host from the stick's image, each file decoded without an error, 3030
+frames over 303 s (the 300 s asked for, from the keyframe 1.45 s before
+16:12:00, where the edit list starts the picture). In emulation the USB
+stick is `sda`, probed before the SATA disk (`sdb`); and the board takes a
+new MAC at each boot, so after a restart the pool counts as another
+recorder's (read-only) until taken over. On a board, a stick's speed, a
+USB disk's power and how the store's reads share a hard disk with its
+writes are unverified.

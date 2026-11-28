@@ -56,6 +56,7 @@ ICONS = [
     ("ev_alarm_in", "bell-bolt.svg", 20, 2.25),
     ("ev_other", "alert-triangle.svg", 20, 2.25),
     ("add", "plus.svg", 20, 2),
+    ("audio", "volume.svg", 20, 2.25),
     # The Channels page: its two panes.
     ("search", "search.svg", 24, 2),
     ("channels", "device-cctv.svg", 24, 2),
@@ -108,6 +109,8 @@ ICONS = [
     ("nav_info", "info-circle.svg", 22, 2),
     ("nav_upgrade", "download.svg", 22, 2),
     ("nav_logs", "file-text.svg", 22, 2),
+    ("nav_search", "search.svg", 22, 2),
+    ("nav_export", "database-export.svg", 22, 2),
 ]
 
 

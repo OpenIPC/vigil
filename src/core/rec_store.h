@@ -48,6 +48,10 @@ int  rec_store_put(int cam, int stream, const vg_au_t *au);
  * AU holds nothing to record. */
 rec_au_t *rec_au_from(int cam, int stream, const vg_au_t *au, uint64_t wall_us, size_t head);
 
+/* An audio frame of the stream (the camera's sound, source.h), recorded
+ * as the chunk's track 2: the same as rec_store_put. */
+int  rec_store_put_audio(int cam, int stream, const vg_audio_t *a);
+
 /* The stream stops (a reconnect, a pause): what comes next follows a gap. */
 void rec_store_break(int cam, int stream);
 
@@ -62,6 +66,7 @@ void rec_store_release(void);
 typedef struct {
     uint64_t oldest_us, newest_us, bytes;
     uint32_t chunks;
+    uint64_t dropped;                   /* AUs dropped for a full queue since vigild started */
 } rec_store_cam_t;
 
 /* A stream kind, every camera's (the main streams, the sub-streams). */
@@ -70,6 +75,7 @@ typedef struct {
     uint64_t bytes;
     unsigned rate;                      /* bytes/s written, over 10 s */
     uint64_t oldest_us, newest_us;
+    uint64_t dropped;                   /* AUs dropped for a full queue */
 } rec_store_kind_t;
 
 typedef struct {
@@ -101,7 +107,7 @@ typedef struct {
     int      open;                      /* a chunk open */
     int      writing;                   /* written in the last 3 s */
     int      failed, full, dropping;
-    uint64_t bytes;
+    uint64_t bytes, dropped;
 } rec_stream_status_t;
 
 void rec_store_stream(int cam, int stream, rec_stream_status_t *s);

@@ -28,6 +28,32 @@ typedef struct {
     unsigned sar_w, sar_h;
 } vg_stream_info_t;
 
+/* A camera's sound. G.711 is a byte a sample; AAC comes as raw access
+ * units (no ADTS) with its AudioSpecificConfig; Opus as one packet a frame
+ * (RFC 7587), its clock 48 kHz whatever it was coded at. */
+typedef enum { VG_AUDIO_NONE = 0, VG_AUDIO_PCMA, VG_AUDIO_PCMU, VG_AUDIO_AAC, VG_AUDIO_OPUS } vg_acodec_t;
+
+#define VG_AUDIO_CONFIG_MAX 32
+
+typedef struct {
+    vg_acodec_t codec;
+    unsigned    rate;           /* samples a second (the RTP clock; Opus 48000) */
+    unsigned    channels;
+    uint8_t     config[VG_AUDIO_CONFIG_MAX];  /* AAC: AudioSpecificConfig; none otherwise */
+    size_t      config_len;
+} vg_audio_info_t;
+
+/* One audio frame: G.711 bytes (channels interleaved), one AAC access
+ * unit, or one Opus packet. */
+typedef struct {
+    const vg_audio_info_t *info;
+    const uint8_t *data;
+    size_t         len;
+    uint64_t       pts_us;      /* on its video's clock (vg_au_t.pts_us) */
+    unsigned       samples;     /* per channel, at info->rate */
+    int            discont;     /* audio was lost before this frame */
+} vg_audio_t;
+
 typedef struct { int x, y, w, h; } vg_rect_t;
 
 /* How a picture fills its tile (display.video_aspect): fitted inside it at

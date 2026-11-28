@@ -15,6 +15,8 @@
 #include <sys/statvfs.h>
 #include <sys/sysinfo.h>
 
+#include "audio_fmt.h"
+#include "audio_out.h"
 #include "alarm.h"
 #include "buzzer.h"
 #include "cJSON.h"
@@ -94,6 +96,10 @@ static void chan_status(int idx, ui_chan_t *st)
     st->main_kbps = cs.main_kbps;
     st->sub_kbps = cs.sub_kbps;
     st->no_decoder = cs.no_decoder;
+    st->audio[0] = 0;
+    if (cs.audio.codec != VG_AUDIO_NONE)
+        snprintf(st->audio, sizeof st->audio, "%s %u kHz", audio_codec_name(cs.audio.codec),
+                 (cs.audio.rate + 500) / 1000);
 }
 
 static int next_event(ui_event_t *ev)
@@ -820,10 +826,14 @@ int ui_bridge_init(ui_model_t *m)
     m->ptz_tour = ptz_tour;
     g_ev_cursor = 0;                    /* every event still kept, the start-up ones too */
     m->mgmt = ui_mgmt_model();
+    m->vbackup = ui_vbackup_model();
     m->out_adj_caps = out_adj_caps;
     m->out_margins = out_margins;
     m->out_picture = out_picture;
     m->out_volume = out_volume;
+    /* The cameras' sound, where the board plays some (audio_out.h runs). */
+    m->audio_select = hal_caps()->audio_out ? audio_out_select : NULL;
+    m->audio_selected = hal_caps()->audio_out ? audio_out_selected : NULL;
     ui_logs_set_source(ui_logs_bridge());
     return 0;
 }

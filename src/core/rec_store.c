@@ -24,6 +24,7 @@
 typedef struct qitem {
     struct qitem *next;
     int           brk;                  /* a break, not an AU */
+    rec_aframe_t *af;                   /* an audio frame (its data after it), not an AU */
     rec_au_t      au;
 } qitem_t;
 
@@ -31,7 +32,8 @@ enum { CMD_NONE, CMD_TAKEOVER, CMD_DELETE };
 
 /* A stream as its session thread sees it: dropping to a keyframe, a gap to mark. */
 typedef struct {
-    int drop, gap;
+    int      drop, gap;
+    uint64_t dropped, run;              /* AUs dropped in all, and in this drop */
 } sess_t;
 
 static struct {
@@ -163,6 +165,9 @@ int rec_store_put(int cam, int stream, const vg_au_t *au)
     sess_t *ss = &g.sess[cam][stream];
     g.in_bytes += out;
     if (ss->drop && !au->key) {
+        ss->dropped++;
+        ss->run++;
+        g.dropped++;
         pthread_mutex_unlock(&g.qmu);
         free(it);
         return -1;
@@ -172,19 +177,61 @@ int rec_store_put(int cam, int stream, const vg_au_t *au)
     uint32_t room = stream ? g.qmax / 4 * 3 : g.qmax;
     if (g.qbytes + out > room) {
         if (!ss->drop)
-            vg_log("rec: CAM%d%s: the disk does not keep up; dropping to the next keyframe", cam + 1,
+            rec_note("CAM%d%s: the disk does not keep up; dropping to the next keyframe", cam + 1,
                    stream ? " sub" : "");
         if (!ss->drop) events_push(cam + 1, "REC dropped");
+        if (!ss->drop) ss->run = 0;
         ss->drop = 1;
         ss->gap = 1;
+        ss->dropped++;
+        ss->run++;
         g.dropped++;
         pthread_mutex_unlock(&g.qmu);
         free(it);
         return -1;
     }
+    if (ss->drop)
+        rec_note("CAM%d%s: recording again at a keyframe, %llu AUs dropped", cam + 1, stream ? " sub" : "",
+                 (unsigned long long)ss->run);
     ss->drop = 0;
     it->au.gap = (uint8_t)(ss->gap || au->discont);
     ss->gap = 0;
+    if (g.tail) g.tail->next = it;
+    else g.head = it;
+    g.tail = it;
+    g.qbytes += out;
+    pthread_cond_signal(&g.qcond);
+    pthread_mutex_unlock(&g.qmu);
+    return 0;
+}
+
+int rec_store_put_audio(int cam, int stream, const vg_audio_t *a)
+{
+    pthread_once(&g.once, init_once);
+    if (cam < 0 || cam >= REC_CAMS || stream < 0 || stream >= REC_STREAMS || !a->len || a->len > (1u << 20)) return 1;
+    if (!atomic_load(&g.accept)) return 1;
+    qitem_t *it = calloc(1, sizeof *it);
+    rec_aframe_t *f = it ? malloc(sizeof *f + a->len) : NULL;
+    if (!f) {
+        free(it);
+        return -1;
+    }
+    *f = (rec_aframe_t){ .cam = (uint8_t)cam, .stream = (uint8_t)stream, .info = *a->info, .pts_us = a->pts_us,
+                         .samples = a->samples, .data = (const uint8_t *)(f + 1), .len = (uint32_t)a->len };
+    memcpy(f + 1, a->data, a->len);
+    it->af = f;
+    uint32_t out = f->len;
+    pthread_mutex_lock(&g.qmu);
+    sess_t *ss = &g.sess[cam][stream];
+    /* With the pictures: dropped while they drop to a keyframe, and a
+     * sub-stream's in three quarters of the queue as its pictures. */
+    if (ss->drop || g.qbytes + out > (stream ? g.qmax / 4 * 3 : g.qmax)) {
+        pthread_mutex_unlock(&g.qmu);
+        free(f);
+        free(it);
+        return -1;
+    }
+    g.in_bytes += out;
     if (g.tail) g.tail->next = it;
     else g.head = it;
     g.tail = it;
@@ -241,6 +288,7 @@ static void drain(qitem_t *it)
 {
     while (it) {
         qitem_t *n = it->next;
+        free(it->af);
         free(it);
         it = n;
     }
@@ -259,7 +307,7 @@ static void unmount(void)
     atomic_store(&g.accept, 0);
     if (g.pool.mounted) {
         rec_pool_unmount(&g.pool);
-        vg_log("rec: %s closed", g.pool.dir);
+        rec_note("%s closed", g.pool.dir);
     }
 }
 
@@ -276,7 +324,7 @@ static void try_mount(const rec_store_cfg_t *cfg, time_t now)
         pthread_mutex_unlock(&g.pool.mu);
         snprintf(g.place, sizeof g.place, "%s", rec_place_name(pl));
         if (!g.told || g.told_place != pl) {
-            vg_log("rec: not recording into %s: %s; trying again every %d s", cfg->pool.path, why, RETRY_SECS);
+            rec_note("not recording into %s: %s; trying again every %d s", cfg->pool.path, why, RETRY_SECS);
             events_push(0, "REC %s", rec_place_name(pl));
         }
         g.told = 1;
@@ -286,7 +334,7 @@ static void try_mount(const rec_store_cfg_t *cfg, time_t now)
     g.place[0] = 0;
     if (rec_pool_mount(&g.pool, &cfg->pool, now) < 0) {
         if (!g.told || g.told_place != REC_PLACE_ERROR) {
-            vg_log("rec: cannot record into %s: %s", cfg->pool.path, g.pool.why);
+            rec_note("cannot record into %s: %s", cfg->pool.path, g.pool.why);
             events_push(0, "REC error");
         }
         g.told = 1;
@@ -398,7 +446,7 @@ static void *writer_main(void *arg)
             char why[400];
             rec_place_t pl = rec_place_check(cfg.pool.path, cfg.allow_rootfs, NULL, why, sizeof why);
             if (pl != REC_PLACE_OK) {
-                vg_log("rec: recording stopped: %s", why);
+                rec_note("recording stopped: %s", why);
                 events_push(0, "REC %s", rec_place_name(pl));
                 atomic_store(&g.accept, 0);
                 rec_pool_abandon(&g.pool);
@@ -417,8 +465,10 @@ static void *writer_main(void *arg)
             qitem_t *n = it->next;
             if (g.pool.mounted) {
                 if (it->brk) rec_pool_break(&g.pool, it->au.cam, it->au.stream);
+                else if (it->af) rec_pool_put_audio(&g.pool, it->af);
                 else rec_pool_put(&g.pool, &it->au);
             }
+            free(it->af);
             free(it);
             it = n;
         }
@@ -471,11 +521,11 @@ void rec_store_configure(const rec_store_cfg_t *cfg)
     pthread_mutex_unlock(&g.qmu);
     if (!start) return;
     if (pthread_create(&g.writer, NULL, writer_main, NULL) != 0) {
-        vg_log("rec: cannot start the writer thread");
+        rec_note("cannot start the writer thread");
         g.running = 0;
         return;
     }
-    if (pthread_create(&g.bg, NULL, bg_main, NULL) != 0) vg_log("rec: cannot start the background thread");
+    if (pthread_create(&g.bg, NULL, bg_main, NULL) != 0) rec_note("cannot start the background thread");
 }
 
 void rec_store_shutdown(void)
@@ -577,6 +627,11 @@ void rec_store_status(rec_store_status_t *st)
     st->queue_bytes = g.qbytes;
     st->queue_max = g.qmax;
     st->dropped = g.dropped;
+    for (int c = 0; c < REC_CAMS; ++c) {
+        st->cam[c].dropped = g.sess[c][0].dropped;
+        st->sub[c].dropped = g.sess[c][1].dropped;
+        for (int s = 0; s < REC_STREAMS; ++s) st->kind[s].dropped += g.sess[c][s].dropped;
+    }
     snprintf(st->place, sizeof st->place, "%s", g.place);
     snprintf(st->path, sizeof st->path, "%s", g.cfg.pool.path);
     pthread_mutex_unlock(&g.qmu);
@@ -645,5 +700,6 @@ void rec_store_stream(int cam, int stream, rec_stream_status_t *s)
     pthread_mutex_unlock(&p->mu);
     pthread_mutex_lock(&g.qmu);
     s->dropping = g.sess[cam][stream].drop;
+    s->dropped = g.sess[cam][stream].dropped;
     pthread_mutex_unlock(&g.qmu);
 }

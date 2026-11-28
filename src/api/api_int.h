@@ -33,6 +33,10 @@ int api_mgmt_request(struct mg_connection *conn, const char *uri, const char *me
  * `uri` is not one of them. */
 int api_backup_request(struct mg_connection *conn, const char *uri, const char *method);
 
+/* /api/v1/backup/...: video backups to the recorder's disks and shares
+ * (api_vbackup.c); 0 when `uri` is not one of them. */
+int api_vbackup_request(struct mg_connection *conn, const char *uri, const char *method);
+
 /* The permissions (users.h PERM_*) a request needs, all of them; 0: any
  * logged-in user. One table for every endpoint (api_perm.c). */
 unsigned api_perm_needed(const char *method, const char *uri);
@@ -63,6 +67,17 @@ unsigned    api_request_perms(void);
 int   api_fw_request(struct mg_connection *conn, const char *uri, const char *method);
 cJSON *api_fw_status_json(void);
 void  api_fw_signature(char *out, size_t cap);
+
+/* The API on another of vigild's servers (web.c, port 80), whose own
+ * authorization hook logged the user in: api_mount registers the API's
+ * request and WebSocket handlers on `ctx` (api_unmount after its
+ * mg_stop); for each request the hook calls api_request_as with who it
+ * is, the permissions and its session token (kept with a WebSocket, which
+ * closes once api_session_check's function says the session is over). */
+void api_mount(struct mg_context *ctx);
+void api_unmount(void);
+void api_request_as(const char *user, unsigned perms, const char *session);
+void api_session_check(int (*alive)(const char *sess));
 
 /* /api/v1/record/... (api_rec.c); 0 when `uri` is not one of them. */
 int api_rec_request(struct mg_connection *conn, const char *uri, const char *method);

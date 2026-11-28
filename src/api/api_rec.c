@@ -115,6 +115,7 @@ static void cam_json(cJSON *o, const rec_store_cam_t *c)
     }
     cJSON_AddNumberToObject(o, "chunks", c->chunks);
     cJSON_AddNumberToObject(o, "bytes", (double)c->bytes);
+    cJSON_AddNumberToObject(o, "dropped", (double)c->dropped);
 }
 
 /* A stream kind, every camera's: its chunks, bytes, write rate, the span
@@ -127,6 +128,7 @@ static void kind_json(cJSON *o, const rec_store_status_t *st, int s)
     cJSON_AddNumberToObject(o, "chunks", k->chunks);
     cJSON_AddNumberToObject(o, "bytes", (double)k->bytes);
     cJSON_AddNumberToObject(o, "write_kbps", (double)k->rate * 8 / 1000);
+    cJSON_AddNumberToObject(o, "dropped", (double)k->dropped);
     if (k->chunks) {
         cJSON_AddNumberToObject(o, "oldest", secs(k->oldest_us));
         cJSON_AddNumberToObject(o, "newest", secs(k->newest_us));
@@ -179,15 +181,27 @@ static int h_status(struct mg_connection *conn)
         for (int s = 0; s < REC_STREAMS; ++s) kind_json(cJSON_AddObjectToObject(k, s ? "sub" : "main"), &st, s);
         cJSON *cams = cJSON_AddArrayToObject(d, "cameras");
         for (int i = 0; i < REC_CAMS; ++i) {
-            if (!st.cam[i].chunks && !st.sub[i].chunks) continue;
+            if (!st.cam[i].chunks && !st.sub[i].chunks && !st.cam[i].dropped && !st.sub[i].dropped) continue;
             cJSON *c = cJSON_CreateObject();
             cJSON_AddNumberToObject(c, "camera", i + 1);
             /* The main stream's at the top, as before the sub-streams were recorded. */
             cam_json(c, &st.cam[i]);
-            if (st.sub[i].chunks) cam_json(cJSON_AddObjectToObject(c, "sub"), &st.sub[i]);
+            if (st.sub[i].chunks || st.sub[i].dropped) cam_json(cJSON_AddObjectToObject(c, "sub"), &st.sub[i]);
             cJSON_AddItemToArray(cams, c);
         }
     }
+    /* The store's own last lines: on a board whose syslog the kernel
+     * floods, the only place left to read them. */
+    rec_note_t *notes = malloc(REC_NOTES * sizeof *notes);
+    int nn = notes ? rec_notes(notes, REC_NOTES) : 0;
+    cJSON *lg = cJSON_AddArrayToObject(d, "log");
+    for (int i = 0; i < nn; ++i) {
+        cJSON *o = cJSON_CreateObject();
+        cJSON_AddNumberToObject(o, "time", secs(notes[i].time_us));
+        cJSON_AddStringToObject(o, "text", notes[i].text);
+        cJSON_AddItemToArray(lg, o);
+    }
+    free(notes);
     return send_json(conn, 200, d);
 }
 
@@ -348,10 +362,21 @@ static int h_init(struct mg_connection *conn)
         rec_plan_free(&pl);
         return send_error(conn, 404, "no video at or after that time", NULL);
     }
-    video_head(conn, pl.init_len, pl.codecs);
+    /* For MSE: the camera's sound when a browser plays it (AAC, Opus);
+     * G.711 left out, the picture plays without it (the fragments too). */
+    mp4_buf_t v = { 0 };
+    const uint8_t *init = pl.init;
+    size_t len = pl.init_len;
+    if (pl.arate && !pl.amse && mp4_init_drop_audio(pl.init, pl.init_len, &v) == 0) {
+        init = v.p;
+        len = v.len;
+    }
+    video_head(conn, len, pl.codecs);
     hdr_time(conn, "X-Vigil-Start", pl.p[0].chunk_start_us + (uint64_t)pl.p[0].t_ms * 1000);
+    mg_response_header_add(conn, "X-Vigil-Audio", !pl.arate ? "none" : pl.amse ? "included" : "left out", -1);
     mg_response_header_send(conn);
-    if (!is_head(conn)) mg_write(conn, pl.init, pl.init_len);
+    if (!is_head(conn)) mg_write(conn, init, len);
+    mp4_buf_free(&v);
     rec_plan_free(&pl);
     return 200;
 }
@@ -394,7 +419,8 @@ static int h_fragments(struct mg_connection *conn)
     mg_response_header_send(conn);
     if (!is_head(conn)) {
         sink_t s = { conn };
-        rec_q_send(p, &pl, (int64_t)(base * 9 / 100), REC_GAPS_KEEP, 1, sink, &s);
+        rec_q_send(p, &pl, (int64_t)(base * 9 / 100), REC_GAPS_KEEP | (pl.arate && !pl.amse ? REC_SEND_NO_AUDIO : 0),
+                   1, sink, &s);
     }
     rec_plan_free(&pl);
     return 200;

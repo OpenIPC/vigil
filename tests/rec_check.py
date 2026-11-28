@@ -78,7 +78,7 @@ def main():
     for cam, stream in sorted(chunks):
         k = cams.index(cam)
         path = sorted(chunks[(cam, stream)])[0][1]
-        out = subprocess.run(["ffprobe", "-v", "error", "-count_frames", "-show_entries",
+        out = subprocess.run(["ffprobe", "-v", "error", "-count_frames", "-select_streams", "v:0", "-show_entries",
                               "stream=codec_name,nb_read_frames", "-of", "csv=p=0", path],
                              capture_output=True, text=True).stdout.strip()
         errs = subprocess.run(["ffmpeg", "-v", "error", "-i", path, "-fps_mode", "passthrough", "-f", "null", "-"],

@@ -15,6 +15,11 @@
  * every stream's GOP is kept as long as the cache has room to spare
  * (half of GOP_CACHE_BUDGET), after what the decoders need.
  *
+ * The camera's sound, where it has some (the main session's audio track,
+ * source.h), goes to the taps that ask for it (stream_tap_open_av) on
+ * either stream: frames as the source hands them out, stamped on the
+ * video's clock, never cached (a tap's sound starts live).
+ *
  * Channels are 0-based here (as channels_status), streams 0 main, 1 sub.
  */
 #ifndef STREAM_TAP_H
@@ -39,7 +44,22 @@ typedef void (*stream_tap_fn)(void *user, const vg_au_t *au, const vg_stream_inf
  * Returns NULL if the channel/stream does not exist. Any thread. */
 stream_tap_t *stream_tap_open(int ch, int sub, stream_tap_fn fn, void *user);
 
-/* After it returns, fn is never called again for this tap. Any thread (not from fn). */
+/* Called on the channel's main session thread for each audio frame; must
+ * not block either. */
+typedef void (*stream_tap_audio_fn)(void *user, const vg_audio_t *a);
+
+/* As stream_tap_open, and `afn` (may be NULL) gets the camera's audio
+ * frames: once the tap has started (its first keyframe or the GOP so
+ * far), or at once when `fn` is NULL (audio only; such a tap does not keep
+ * a GOP). */
+stream_tap_t *stream_tap_open_av(int ch, int sub, stream_tap_fn fn, stream_tap_audio_fn afn, void *user);
+
+/* The camera's sound now: 0 and *ai filled while its frames arrive, -1
+ * when it has none (no track, audio off, not yet, gone). */
+int stream_tap_audio_info(int ch, vg_audio_info_t *ai);
+
+/* After it returns, fn and afn are never called again for this tap. Any
+ * thread (not from fn or afn). */
 void stream_tap_close(stream_tap_t *t);
 
 /* Whether the stream exists (its channel runs, with that stream), known
@@ -82,5 +102,9 @@ void stream_tap_present(int ch, int sub, int present);
  * AU as its last (NULL otherwise). */
 void stream_tap_feed(int ch, int sub, const vg_au_t *au, const vg_stream_info_t *si, unsigned gen,
                      const gop_cache_t *gop);
+
+/* One audio frame of the channel's camera (its main session); NULL: its
+ * sound stopped (the connection ended, audio switched off). */
+void stream_tap_feed_audio(int ch, const vg_audio_t *a);
 
 #endif /* STREAM_TAP_H */
