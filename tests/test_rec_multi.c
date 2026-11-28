@@ -477,8 +477,13 @@ static void test_unplug(void)
     CHECK(u_before > 0 && s_before > 0, "unplug: both of the group's targets in use (%d, %d)", u_before, s_before);
 
     g_disks.there[0] = 0;               /* pulled out */
+    /* A second of video every 100 ms until the store has looked (check_s
+     * 1): the pool must not go round meanwhile. */
     uint64_t w0 = wall_us();
-    while (wall_us() - w0 < 2500000) feed(0x7, 1);
+    while (wall_us() - w0 < 2500000) {
+        feed(0x7, 1);
+        sleep_ms(100);
+    }
     rec_target_status_t tu;
     target("usb", &tu);
     printf("unplug: usb %s (%s), alarm %d\n", tu.state == RP_OFFLINE ? "offline" : "not offline", tu.place, tu.fault);
