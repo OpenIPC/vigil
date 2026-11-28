@@ -284,7 +284,16 @@ int hal_init(unsigned w, unsigned h, const vg_mode_t *out)
         fprintf(stderr, "sigmastar: MI_DISP_Enable 0x%x\n", rc);
         goto fail_sys;
     }
-    if ((rc = MI_DISP_BindVideoLayer(DISP_LAYER, DISP_DEV)) != MI_SUCCESS ||
+    /* A vigild that ended without its hal_shutdown (killed, or keeping the
+     * screen for an upgrade) leaves the layer bound, and mi_disp refuses
+     * to bind it again ("VideoLayer:0 is binded"): unbound first. */
+    if ((rc = MI_DISP_BindVideoLayer(DISP_LAYER, DISP_DEV)) != MI_SUCCESS) {
+        MI_DISP_DisableVideoLayer(DISP_LAYER);
+        MI_DISP_UnBindVideoLayer(DISP_LAYER, DISP_DEV);
+        if ((rc = MI_DISP_BindVideoLayer(DISP_LAYER, DISP_DEV)) == MI_SUCCESS)
+            fprintf(stderr, "sigmastar: the video layer was left bound; bound again\n");
+    }
+    if (rc != MI_SUCCESS ||
         (rc = layer_size(mode)) != MI_SUCCESS ||
         (rc = MI_DISP_EnableVideoLayer(DISP_LAYER)) != MI_SUCCESS) {
         fprintf(stderr, "sigmastar: video layer 0x%x\n", rc);
@@ -318,6 +327,10 @@ fail_sys:
     return -1;
 }
 
+static int g_keep_screen;
+
+void hal_keep_screen(void) { g_keep_screen = 1; }
+
 void hal_shutdown(void)
 {
     for (int i = 0; i < MAX_CH; ++i) {
@@ -326,6 +339,10 @@ void hal_shutdown(void)
     }
     MI_DISP_DisableVideoLayer(DISP_LAYER);
     MI_DISP_UnBindVideoLayer(DISP_LAYER, DISP_DEV);
+    /* The UI's GOP layer is fbdev.ko's and stays on with its picture as
+     * long as the display device does: the device is left enabled (the
+     * video layer under the opaque UI is not needed for that). */
+    if (g_keep_screen) return;
     MI_DISP_Disable(DISP_DEV);
     MI_SYS_Exit();
 }

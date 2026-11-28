@@ -30,6 +30,7 @@
 #include <time.h>
 
 #include "sys_disk.h"
+#include "sys_fwup.h"
 #include "sys_net.h"
 #include "sys_scan.h"
 #include "sys_smart.h"
@@ -167,6 +168,8 @@ int mgmt_disks(sys_disk_t *out, int max);
  * Validated now (MGMT_EINVAL with err), done as a job (its id). */
 int mgmt_disk_format(const char *name, const char *fs, const char *confirm, char *err, size_t cap);
 int mgmt_disk_mount(const char *name, char *err, size_t cap);
+/* A format, mount or unmount under way: 1 and what ("format of sda1"). */
+int mgmt_disk_busy(char *what, size_t cap);
 int mgmt_disk_unmount(const char *name, char *err, size_t cap);
 
 /* Mount the network storage settings in force at a test directory, write
@@ -198,5 +201,119 @@ int  mgmt_scan_start(const char *name, int mode, unsigned long long start, unsig
 void mgmt_scan_status(scan_status_t *st);
 int  mgmt_scan_pause(int on);       /* MGMT_OK, MGMT_EINVAL when no scan runs */
 int  mgmt_scan_stop(void);
+
+/* ---- firmware upgrade (mgmt_fw.c) ---------------------------------------------------
+ *
+ * One upgrade at a time, in steps the screen and the API both follow:
+ *
+ *   get       an upload into FW_DIR (the API streams it there), a
+ *             download of a build the manifest offers, or an archive on
+ *             a mounted disk (read where it is); refused up front when
+ *             RAM (/tmp is RAM) cannot hold it and sysupgrade's unpack;
+ *   verify    the archive's images and checksums, for this SoC, the
+ *             kernel's header and the build in the rootfs (sys_fwup.h);
+ *   ready     the from -> to is known: an upgrade started with confirm 0
+ *             waits for mgmt_fw_confirm (the screen asks first);
+ *   stopping  the servers are stopped (mgmt_fw_quiet), recording into
+ *             record.path is held (its segments closed) and the disks
+ *             synced;
+ *   flashing  sysupgrade --archive=... [-n] runs in a session of its
+ *             own, its output in FW_DIR/sysupgrade.log, which is read for
+ *             the stages. sysupgrade stops vigild (S95vigil stop) as it
+ *             frees its resources, before it unpacks: from there the
+ *             screen keeps the last picture vigild drew
+ *             (mgmt_fw_keep_screen), and the board reboots when the flash
+ *             is written.
+ *
+ * Nothing destructive happens before flashing. A refusal before
+ * sysupgrade's first write leaves the board as it was: sysupgrade starts
+ * vigild again, which finds FW_DIR's state and log and reports the
+ * failure in sysupgrade's own words (mgmt_fw_status). After the reboot
+ * the marker on the overlay (/etc/vigil.upgrade) says what was expected,
+ * and the status is "done" (or "failed", on the old build).
+ *
+ * Refused (MGMT_EBUSY) while another upgrade, a sysupgrade from
+ * elsewhere, a format, mount or unmount, a surface scan, or a network
+ * change waiting for its confirmation is under way. */
+
+typedef enum {
+    FWU_IDLE, FWU_RECEIVING, FWU_DOWNLOADING, FWU_VERIFYING, FWU_READY, FWU_STOPPING, FWU_FLASHING,
+    FWU_FAILED, FWU_CANCELLED, FWU_DONE,
+} mgmt_fw_state_t;
+
+enum { FWU_SRC_NONE, FWU_SRC_UPLOAD, FWU_SRC_ONLINE, FWU_SRC_FILE };
+
+typedef struct {
+    mgmt_fw_state_t state;
+    int        source;              /* FWU_SRC_* */
+    char       what[192];           /* the file, the build or channel asked for, the upload's name */
+    int        wipe;                /* -n: the settings back to the firmware's */
+    int        percent;             /* of the whole upgrade */
+    char       stage[96];           /* in words */
+    char       msg[256];            /* the outcome, or why not */
+    unsigned long long bytes, total;    /* receiving, downloading */
+    fw_build_t from;                /* the build running */
+    char       to[96];              /* the one being written: "id (version)", "" not known */
+    char       to_id[64];
+    char       note[96];            /* why `to` is not known */
+    char       kernel[33];
+    long long  kernel_time;
+    unsigned long long size;        /* of the image written */
+    int        su_stage;            /* FW_SU_* sysupgrade reached */
+    int        written;             /* sysupgrade has touched the flash */
+    time_t     started, finished;
+} mgmt_fw_status_t;
+
+const char *mgmt_fw_state_name(mgmt_fw_state_t s);  /* "idle", "receiving", ... */
+void mgmt_fw_status(mgmt_fw_status_t *st);
+/* The last lines of sysupgrade's log (colour codes out), "" when none. */
+void mgmt_fw_log(char *out, size_t cap);
+
+/* FWU_SRC_ONLINE: `what` is "nightly", "latest" or a build id;
+ * FWU_SRC_FILE: an archive's path under /mnt. With `confirm` 0 the
+ * upgrade stops at ready. MGMT_OK, or an error with `err`. */
+int  mgmt_fw_start(int source, const char *what, int wipe, int confirm, char *err, size_t cap);
+/* An upload of `size` bytes (0: not known): MGMT_OK and the file to
+ * write it into (`path`, absolute, the root included), or an error (too
+ * large, not enough RAM, busy). Then its progress, and its end: ok, or
+ * why not (the client went away). */
+int  mgmt_fw_upload_begin(unsigned long long size, const char *name, int wipe, int confirm, char *path,
+                          size_t pcap, char *err, size_t cap);
+int  mgmt_fw_upload_progress(unsigned long long bytes);    /* 0, or -1: stop (cancelled) */
+void mgmt_fw_upload_end(int ok, const char *why);
+int  mgmt_fw_confirm(char *err, size_t cap);        /* at ready: go on */
+int  mgmt_fw_cancel(void);          /* before stopping: MGMT_OK; MGMT_EINVAL past it, or nothing to cancel */
+void mgmt_fw_dismiss(void);         /* a failure, a cancel or a done one forgotten: idle */
+
+/* The online check: the manifest fetched and read for this board, in the
+ * background. MGMT_OK (one already running is joined), or an error. */
+typedef struct {
+    int        running;
+    time_t     checked;             /* 0: never */
+    int        ok;
+    char       error[200];
+    char       url[160];
+    fw_index_t index;
+} mgmt_fw_online_t;
+
+int  mgmt_fw_check(char *err, size_t cap);
+void mgmt_fw_online(mgmt_fw_online_t *o);
+
+/* vigild's part (main.c): while mgmt_fw_quiet() the RTSP, ONVIF and NETIP
+ * servers are to be stopped (and started again when it goes back to 0),
+ * on the main thread, which says so with mgmt_fw_quiet_ack once done;
+ * mgmt_fw_quiet_hook(1) says such a main loop runs (without one the
+ * upgrade does not wait for it). mgmt_fw_keep_screen: vigild is ending
+ * for an upgrade under way, so its screen stays as it is
+ * (hal_keep_screen). */
+int  mgmt_fw_quiet(void);
+void mgmt_fw_quiet_ack(int quiet);
+void mgmt_fw_quiet_hook(int on);
+int  mgmt_fw_keep_screen(void);
+
+/* mgmt_start and mgmt_stop's: the state an earlier vigild left; and a
+ * stop that leaves sysupgrade alone. */
+void mgmt_fw_init(void);
+void mgmt_fw_shutdown(void);
 
 #endif /* MGMT_H */

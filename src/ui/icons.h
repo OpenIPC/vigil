@@ -73,5 +73,8 @@ extern const lv_image_dsc_t ui_icon_ptz_delete;    /* 18 px, trash.svg */
 extern const lv_image_dsc_t ui_icon_ptz_play;    /* 18 px, player-play.svg */
 extern const lv_image_dsc_t ui_icon_ptz_stop;    /* 18 px, player-stop.svg */
 extern const lv_image_dsc_t ui_icon_ptz_close;    /* 20 px, x.svg */
+extern const lv_image_dsc_t ui_icon_nav_info;    /* 22 px, info-circle.svg */
+extern const lv_image_dsc_t ui_icon_nav_upgrade;    /* 22 px, download.svg */
+extern const lv_image_dsc_t ui_icon_nav_logs;    /* 22 px, file-text.svg */
 
 #endif /* ICONS_H */

@@ -31,11 +31,15 @@
 
 #define ETH "eth0"
 
-/* Copy, cut to fit: the model's fields are smaller than the backends'. */
+/* Copy, cut to fit. A loop, not strnlen(s, n - 1): the source is often
+ * the smaller buffer, and a bound past its end is what _FORTIFY_SOURCE's
+ * strnlen check aborts on (gcc -O2 warns of it, -Wstringop-overread). */
 static void cp(char *d, size_t n, const char *s)
 {
-    size_t l = strnlen(s, n - 1);
-    memcpy(d, s, l);
+    size_t l = 0;
+    if (s)
+        while (l + 1 < n && s[l]) ++l;
+    if (l) memcpy(d, s, l);
     d[l] = 0;
 }
 #define CP(dst, src) cp((dst), sizeof(dst), (src))
@@ -632,6 +636,105 @@ static void listening(int server, ui_listen_t *out)
 }
 #endif
 
+/* ---- firmware upgrade ---------------------------------------------------------------- */
+
+_Static_assert((int)UI_FW_IDLE == (int)FWU_IDLE && (int)UI_FW_READY == (int)FWU_READY &&
+               (int)UI_FW_FLASHING == (int)FWU_FLASHING && (int)UI_FW_DONE == (int)FWU_DONE &&
+               (int)UI_FW_SRC_ONLINE == (int)FWU_SRC_ONLINE && (int)UI_FW_SRC_FILE == (int)FWU_SRC_FILE,
+               "firmware upgrade states");
+
+static void fw_build(ui_fw_build_t *u, const fw_build_t *b)
+{
+    CP(u->build, b->id);
+    CP(u->version, b->version);
+    CP(u->platform, b->platform);
+    CP(u->soc, b->soc);
+    u->date = (long long)fw_id_date(b->id);
+}
+
+static void fw_status(ui_fw_t *u)
+{
+    mgmt_fw_status_t s;
+    mgmt_fw_status(&s);
+    memset(u, 0, sizeof *u);
+    u->state = (int)s.state;
+    u->source = s.source;
+    u->wipe = s.wipe;
+    u->percent = s.percent;
+    CP(u->what, s.what);
+    CP(u->stage, s.stage);
+    CP(u->msg, s.msg);
+    u->bytes = s.bytes;
+    u->total = s.total;
+    u->size = s.size;
+    fw_build(&u->from, &s.from);
+    CP(u->to, s.to);
+    CP(u->to_id, s.to_id);
+    CP(u->note, s.note);
+    CP(u->kernel, s.kernel);
+    u->kernel_time = s.kernel_time;
+    u->written = s.written;
+}
+
+static void fw_online(ui_fw_online_t *u)
+{
+    mgmt_fw_online_t *o = malloc(sizeof *o);
+    memset(u, 0, sizeof *u);
+    if (!o) return;
+    mgmt_fw_online(o);
+    fw_build_t cur;
+    fw_current(&cur);
+    u->running = o->running;
+    u->checked = (long long)o->checked;
+    u->ok = o->ok;
+    CP(u->error, o->error);
+    CP(u->platform, o->index.key);
+    u->listed = o->index.listed;
+    CP(u->nightly, o->index.nightly);
+    CP(u->latest, o->index.latest);
+    for (int i = 0; i < o->index.n && u->n < UI_FW_OFFERS; ++i) {
+        ui_fw_offer_t *b = &u->b[u->n++];
+        CP(b->build, o->index.b[i].id);
+        b->date = (long long)fw_id_date(o->index.b[i].id);
+        b->size = o->index.b[i].size;
+        b->current = cur.id[0] && !strcmp(cur.id, o->index.b[i].id);
+    }
+    free(o);
+}
+
+static int fw_files(ui_fw_file_t *out, int max, int *others)
+{
+    fw_build_t cur;
+    fw_current(&cur);
+    fw_file_t *f = calloc(FW_FILES, sizeof *f);
+    int n = f && sys_managed() ? fw_find_archives(cur.soc, f, FW_FILES, others) : 0;
+    if (!f && others) *others = 0;
+    int k = 0;
+    for (int i = 0; i < n && k < max; ++i, ++k) {
+        CP(out[k].path, f[i].path);
+        out[k].size = f[i].size;
+        out[k].mtime = f[i].mtime;
+        CP(out[k].soc, f[i].soc);
+        out[k].ours = f[i].ours;
+    }
+    free(f);
+    return k;
+}
+
+static int fw_start(int source, const char *what, int wipe, int confirm, char *err, size_t cap)
+{
+    int rc = mgmt_fw_start(source, what, wipe, confirm, err, cap);
+    if (rc == MGMT_EUNMANAGED) snprintf(err, cap, "vigild does not manage this system (it is not OpenIPC firmware)");
+    return rc;
+}
+
+static int fw_check(char *err, size_t cap)
+{
+    int rc = mgmt_fw_check(err, cap);
+    if (rc == MGMT_EUNMANAGED) snprintf(err, cap, "vigild does not manage this system (it is not OpenIPC firmware)");
+    return rc;
+}
+
 static void human(char *out, size_t cap, uint64_t bytes)
 {
     if (bytes >= (1ull << 40)) snprintf(out, cap, "%.1f TiB", bytes / 1099511627776.0);
@@ -889,6 +992,8 @@ static const ui_mgmt_t g_mgmt = {
     .cfg_reset = cfg_reset, .cfg_poll = cfg_poll,
 #endif
     .system_user = system_user, .power = power,
+    .fw_status = fw_status, .fw_online = fw_online, .fw_files = fw_files, .fw_check = fw_check,
+    .fw_start = fw_start, .fw_confirm = mgmt_fw_confirm, .fw_cancel = mgmt_fw_cancel, .fw_dismiss = mgmt_fw_dismiss,
 };
 
 const ui_mgmt_t *ui_mgmt_model(void) { return &g_mgmt; }

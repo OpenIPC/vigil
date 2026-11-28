@@ -48,10 +48,9 @@ void ui_network_open(int first);
 void ui_storage_open(int first);
 void ui_sysset_open(int first);
 void ui_account_open(int first);
-/* Operation -> Configuration (ui_set_backup.c): export, import, factory
- * reset, a screen of their own; needs the system and users permissions.
- * The three sub-pages are also rows another settings screen can list
- * (ui_set_item_t: open, close), each checking the permissions itself. */
+/* The configuration (ui_set_backup.c): export, import, factory reset,
+ * entries of Operation (ui_system.c), each checking the system and users
+ * permissions itself. ui_backup_open: Operation on one of them. */
 enum { UI_BACKUP_EXPORT, UI_BACKUP_IMPORT, UI_BACKUP_RESET };
 void  ui_backup_open(int first);
 void *ui_cfg_export_open(ui_set_t *s, lv_obj_t *pane);
@@ -73,6 +72,16 @@ enum { UI_STORAGE_BASIC, UI_STORAGE_SCHEDULE, UI_STORAGE_DISKS, UI_STORAGE_MAINT
 void *ui_maint_open(ui_set_t *s, lv_obj_t *pane);
 void  ui_maint_close(void *st);
 int   ui_maint_scan_line(char *out, size_t cap, char *disk, size_t dcap);
+
+/* Operation > Upgrade (ui_set_fwup.c): the firmware upgrade. */
+void *ui_fwup_open(ui_set_t *s, lv_obj_t *pane);
+void  ui_fwup_close(void *st);
+/* Operation, on entry `first`. */
+enum {
+    UI_OPERATION_INFO, UI_OPERATION_UPGRADE, UI_OPERATION_EXPORT, UI_OPERATION_IMPORT, UI_OPERATION_RESET,
+    UI_OPERATION_LOGS,
+};
+void  ui_operation_open(int first);
 
 lv_group_t *ui_set_group(ui_set_t *s);
 lv_obj_t   *ui_set_save_btn(ui_set_t *s);

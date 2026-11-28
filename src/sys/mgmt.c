@@ -587,6 +587,7 @@ int mgmt_start(void)
     for (int q = 0; q < Q_N; ++q)
         if (pthread_create(&g_workers[q], NULL, worker, (void *)(intptr_t)q) != 0) return -1;
     if (pthread_create(&g_timer, NULL, timer, NULL) != 0) return -1;
+    mgmt_fw_init();
     vg_log("mgmt: %s", sys_managed() ? "managing this system (OpenIPC)"
                                      : "not an OpenIPC system: network, time and disks are left alone");
     return 0;
@@ -604,6 +605,8 @@ void mgmt_stop(void)
     pthread_mutex_unlock(&g_lock);
     /* A surface scan is stopped, not waited for: it can take a day. */
     scan_shutdown();
+    /* An upgrade handed over to sysupgrade is left to it. */
+    mgmt_fw_shutdown();
     /* A job under way (a format) is waited for: stopping halfway through
      * would leave the disk without a filesystem. */
     for (int q = 0; q < Q_N; ++q) pthread_join(g_workers[q], NULL);
@@ -913,6 +916,20 @@ static int disk_job(jkind_t kind, const char *name, const char *fs, char *err, s
     if (kind == J_FORMAT) oplog_pushf(NULL, NULL, "disk_format", "%s as %s", name, fs);
     else oplog_push(NULL, NULL, kind == J_MOUNT ? "disk_mount" : "disk_unmount", name);
     return id;
+}
+
+int mgmt_disk_busy(char *what, size_t cap)
+{
+    int busy = 0;
+    pthread_mutex_lock(&g_lock);
+    for (int i = 0; i < JOBS && !busy; ++i)
+        if (g_jobs[i].pub.id && g_jobs[i].pub.state < JOB_DONE &&
+            (g_jobs[i].kind == J_FORMAT || g_jobs[i].kind == J_MOUNT || g_jobs[i].kind == J_UNMOUNT)) {
+            busy = 1;
+            if (what) snprintf(what, cap, "%s of %s", g_jobs[i].pub.kind, g_jobs[i].pub.target);
+        }
+    pthread_mutex_unlock(&g_lock);
+    return busy;
 }
 
 int mgmt_disk_format(const char *name, const char *fs, const char *confirm, char *err, size_t cap)

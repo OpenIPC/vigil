@@ -946,6 +946,8 @@ static void *pusher(void *arg)
     unsigned gen = config_generation(), applied = config_applied();
     time_t last_status = 0;
     char sig[CHANNEL_MAX * 160], last_sig[sizeof sig] = "";
+    char fw[320], last_fw[sizeof fw] = "";
+    api_fw_signature(last_fw, sizeof last_fw);
 
     while (!g_pusher_stop) {
         usleep(PUSH_MS * 1000);
@@ -976,6 +978,14 @@ static void *pusher(void *arg)
             gen = g;
             applied = a;
             if (n) broadcast(config_message(g), 0);
+        }
+
+        /* The firmware upgrade, as it moves: a page shows its progress
+         * without polling, until vigild is stopped for the flash. */
+        api_fw_signature(fw, sizeof fw);
+        if (strcmp(fw, last_fw)) {
+            if (n) broadcast(message("upgrade", api_fw_status_json()), 0);
+            memcpy(last_fw, fw, sizeof fw);
         }
 
         status_signature(sig, sizeof sig);

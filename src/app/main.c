@@ -57,6 +57,7 @@
 #include "onvif_events.h"
 #include "rtsp_server.h"
 #include "secret.h"
+#include "sys.h"
 #include "snapshot.h"
 #include "web.h"
 
@@ -381,6 +382,37 @@ static int listen_check(const char *what, const char *listen, char *err, size_t 
     return net_listen_check(listen, err, cap);
 }
 
+/* A firmware upgrade past its confirmation wants the servers others
+ * stream from stopped (mgmt_fw_quiet): no client holds a camera's
+ * stream, a socket or memory while sysupgrade takes over. Started again
+ * if the upgrade is refused with vigild still running. */
+static int g_servers_quiet;
+
+static void servers_quiet(void)
+{
+    int q = mgmt_fw_quiet();
+    if (q == g_servers_quiet) return;
+    if (q) {
+        rtsp_server_stop();
+        netip_server_stop();
+        onvif_stop();
+        disc_scan_stop();
+        vg_log("firmware upgrade: the RTSP, ONVIF and NETIP servers stopped");
+    } else {
+        vigil_config_t *c = malloc(sizeof *c);
+        if (c) {
+            config_get(c);
+            onvif_start();
+            netip_server_start(&c->netip_server, hal_caps()->name);
+            rtsp_server_start();
+            free(c);
+        }
+        vg_log("firmware upgrade not done: the servers are back");
+    }
+    g_servers_quiet = q;
+    mgmt_fw_quiet_ack(q);
+}
+
 /* Who owns a recording pool (vigil-rec.id): this recorder's MAC address
  * (the first interface that has one, by name), and its host name. */
 static void recorder_id(char *id, size_t cap, char *host, size_t hcap)
@@ -460,6 +492,7 @@ static void apply_config(void)
 static void apply_config_(void)
 {
     if (mgmt_power_pending() != MGMT_POWER_NONE) g_stop = 1;    /* reboot or shutdown: stop first */
+    servers_quiet();
     if (config_generation() == g_applied_gen) return;
     static vigil_config_t c;            /* channels_config_t points into it */
     unsigned gen = config_get(&c);
@@ -475,7 +508,7 @@ static void apply_config_(void)
     apply_output(c.display.output);
     apply_output_adj(&c.display, 0);
     channels_set_aspect(video_aspect(c.display.video_aspect));
-    rtsp_server_apply();
+    if (!g_servers_quiet) rtsp_server_apply();
     g_applied_gen = gen;
     config_mark_applied(gen);
     if (failed) {
@@ -487,7 +520,7 @@ static void apply_config_(void)
     }
     if (strcmp(c.api.listen, g_api_listen) != 0) relisten("api", c.api.listen, g_api_listen, api_restart);
     if (strcmp(c.web.listen, g_web_listen) != 0) relisten("web", c.web.listen, g_web_listen, web_restart);
-    netip_server_apply(&c.netip_server);
+    if (!g_servers_quiet) netip_server_apply(&c.netip_server);
 }
 
 int main(int argc, char **argv)
@@ -510,6 +543,10 @@ int main(int argc, char **argv)
     signal(SIGINT, on_signal);
     signal(SIGTERM, on_signal);
     signal(SIGPIPE, SIG_IGN);
+    /* For the tests (tests/fwup_test.py): the system vigild looks after is
+     * a fake one under this directory (sys.h), which it then manages. */
+    const char *sys_root = getenv("VIGIL_SYS_ROOT");
+    if (sys_root && *sys_root) sys_set_root(sys_root);
 
     if (use_syslog && log_to_syslog_start() < 0)
         perror("vigild: cannot log to syslog, logging to stderr");
@@ -662,6 +699,7 @@ int main(int argc, char **argv)
     if (channels_start(&cc, caps->display ? tiles : NULL) == 0) {
         config_mark_applied(g_applied_gen);
         if (mgmt_start() < 0) vg_log("mgmt: cannot start its threads; the management pages will not act");
+        mgmt_fw_quiet_hook(1);
         disc_set_max_channels(caps->max_channels);
         if (snapshot_start() < 0) vg_log("snapshots: cannot start the worker; none on events or from the screen");
         api_set_snapshots(&g_snap_ops);
@@ -675,6 +713,14 @@ int main(int argc, char **argv)
         netip_server_start(&running.netip_server, caps->name);     /* the same */
         rtsp_server_start();            /* the same */
         rc = frontend_run(run_secs, &g_stop, apply_config) < 0 ? 1 : 0;
+        /* Stopped by sysupgrade (S95vigil stop) under an upgrade: the
+         * screen's last picture says "do not power off" until the board
+         * reboots, so the display is left on. */
+        if (mgmt_fw_keep_screen()) {
+            vg_log("stopping for the firmware upgrade: the screen stays as it is");
+            hal_keep_screen();
+        }
+        mgmt_fw_quiet_hook(0);
         rtsp_server_stop();
         netip_server_stop();
         onvif_stop();

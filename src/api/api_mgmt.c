@@ -791,6 +791,7 @@ static int job(struct mg_connection *conn, const char *m, const char *id)
 
 int api_mgmt_request(struct mg_connection *conn, const char *uri, const char *m)
 {
+    if (!strncmp(uri, "/api/v1/system/firmware", 23) && (!uri[23] || uri[23] == '/')) return api_fw_request(conn, uri, m);
     if (!strcmp(uri, "/api/v1/network/ethernet")) return ethernet(conn, m);
     if (!strcmp(uri, "/api/v1/network/ethernet/confirm") || !strcmp(uri, "/api/v1/network/ethernet/revert")) {
         if (!is(m, "POST")) return method_not_allowed(conn, "POST");

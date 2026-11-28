@@ -1398,6 +1398,107 @@ static int fc_poll(ui_cfg_result_t *r)
     return 0;
 }
 
+/* ---- the firmware upgrade, faked: what runs, an archive on a disk, an
+ * online check, and the steps as the page and the overlay see them ---- */
+static ui_fw_t        g_fw;
+static ui_fw_online_t g_fw_on;
+static int            g_fw_src, g_fw_wipe, g_fw_confirmed;
+static char           g_fw_what[192];
+
+static void fw_reset(void)
+{
+    memset(&g_fw, 0, sizeof g_fw);
+    memset(&g_fw_on, 0, sizeof g_fw_on);
+    snprintf(g_fw.from.build, sizeof g_fw.from.build, "nightly-20261127-11d097c");
+    snprintf(g_fw.from.version, sizeof g_fw.from.version, "master+11d097c, 2026-11-27");
+    snprintf(g_fw.from.platform, sizeof g_fw.from.platform, "ssr621q_lite");
+    snprintf(g_fw.from.soc, sizeof g_fw.from.soc, "ssr621q");
+    g_fw.from.date = 1795737600;
+    g_fw_src = g_fw_wipe = g_fw_confirmed = 0;
+    g_fw_what[0] = 0;
+}
+
+static void ffw_status(ui_fw_t *o) { *o = g_fw; }
+static void ffw_online(ui_fw_online_t *o) { *o = g_fw_on; }
+
+static int ffw_files(ui_fw_file_t *out, int max, int *others)
+{
+    static const ui_fw_file_t F[2] = {
+        { "/mnt/sda1/openipc.ssr621q-nor-lite-split.tgz", 7578371, 1795800000, "ssr621q", 1 },
+        { "/mnt/sda1/old/openipc.ssc335-nor-lite-split.tgz", 7221071, 1795000000, "ssc335", 0 },
+    };
+    int n = max < 2 ? max : 2;
+    memcpy(out, F, (size_t)n * sizeof F[0]);
+    *others = 0;
+    return n;
+}
+
+static int ffw_check(char *err, size_t cap)
+{
+    (void)err;
+    (void)cap;
+    memset(&g_fw_on, 0, sizeof g_fw_on);
+    g_fw_on.checked = (long long)fake_now();
+    g_fw_on.ok = 1;
+    g_fw_on.listed = 1;
+    snprintf(g_fw_on.platform, sizeof g_fw_on.platform, "ssr621q_lite");
+    snprintf(g_fw_on.nightly, sizeof g_fw_on.nightly, "nightly-20261128-aaaaaaa");
+    snprintf(g_fw_on.latest, sizeof g_fw_on.latest, "nightly-20261126-2c494ee");
+    static const ui_fw_offer_t B[3] = { { "nightly-20261128-aaaaaaa", 1795824000, 5804947, 0 },
+                                        { "nightly-20261127-11d097c", 1795737600, 5805090, 1 },
+                                        { "nightly-20261126-2c494ee", 1795651200, 5804868, 0 } };
+    memcpy(g_fw_on.b, B, sizeof B);
+    g_fw_on.n = 3;
+    return 0;
+}
+
+static int ffw_start(int src, const char *what, int wipe, int confirm, char *err, size_t cap)
+{
+    (void)confirm;
+    (void)err;
+    (void)cap;
+    g_fw_src = src;
+    g_fw_wipe = wipe;
+    snprintf(g_fw_what, sizeof g_fw_what, "%s", what);
+    g_fw.state = UI_FW_READY;
+    g_fw.source = src;
+    g_fw.wipe = wipe;
+    g_fw.percent = 50;
+    snprintf(g_fw.what, sizeof g_fw.what, "%s", what);
+    snprintf(g_fw.stage, sizeof g_fw.stage, "ready");
+    snprintf(g_fw.to, sizeof g_fw.to, "nightly-20261128-aaaaaaa (master+aaaaaaa, 2026-11-28)");
+    snprintf(g_fw.to_id, sizeof g_fw.to_id, "nightly-20261128-aaaaaaa");
+    snprintf(g_fw.kernel, sizeof g_fw.kernel, "Linux-4.9.84-ssr621q");
+    g_fw.size = 7667712;
+    return 0;
+}
+
+static int ffw_confirm(char *err, size_t cap)
+{
+    (void)err;
+    (void)cap;
+    g_fw_confirmed = 1;
+    g_fw.state = UI_FW_FLASHING;
+    g_fw.percent = 58;
+    snprintf(g_fw.stage, sizeof g_fw.stage, "stopping services");
+    return 0;
+}
+
+static int ffw_cancel(void)
+{
+    if (g_fw.state < UI_FW_RECEIVING || g_fw.state > UI_FW_READY) return -1;
+    g_fw.state = UI_FW_CANCELLED;
+    return 0;
+}
+
+static void ffw_dismiss(void)
+{
+    if (g_fw.state < UI_FW_FAILED) return;
+    ui_fw_build_t from = g_fw.from;
+    memset(&g_fw, 0, sizeof g_fw);
+    g_fw.from = from;
+}
+
 static void fake_mgmt(ui_model_t *m)
 {
     g_mg = *m->mgmt;                    /* real: time zone parsing */
@@ -1462,6 +1563,15 @@ static void fake_mgmt(ui_model_t *m)
     g_mg.cfg_import = fc_import;
     g_mg.cfg_reset = fc_reset;
     g_mg.cfg_poll = fc_poll;
+    g_mg.fw_status = ffw_status;
+    g_mg.fw_online = ffw_online;
+    g_mg.fw_files = ffw_files;
+    g_mg.fw_check = ffw_check;
+    g_mg.fw_start = ffw_start;
+    g_mg.fw_confirm = ffw_confirm;
+    g_mg.fw_cancel = ffw_cancel;
+    g_mg.fw_dismiss = ffw_dismiss;
+    fw_reset();
     m->mgmt = &g_mg;
 }
 
@@ -2469,9 +2579,9 @@ static void click_btn(const char *text)
     if (b) click_obj(b);
 }
 
-/* Operation -> Configuration: export onto the stick with a password, an
- * import checked (a wrong password first) and applied, the resets each
- * behind its typed word. */
+/* Operation's Export, Import and Factory reset: export onto the stick
+ * with a password, an import checked (a wrong password first) and applied,
+ * the resets each behind its typed word. */
 static void test_backup_pages(void)
 {
     run(VG_DURATION_TOAST);
@@ -2479,7 +2589,7 @@ static void test_backup_pages(void)
     run(300);
     click_text("Main menu");
     click_text("OPERATION");
-    click_btn("Configuration");
+    click_text("Export");
     lv_obj_t *dd = nth_of(&lv_dropdown_class, 0);
     CHECK(find("Export the configuration", 0) && dd &&
               !strcmp(lv_dropdown_get_options(dd), "/mnt/sda1  (sda1  exfat  14.2 GB free  SanDisk Ultra)"),
@@ -2553,7 +2663,6 @@ static void test_backup_pages(void)
     run(VG_DURATION_TOAST);
     button(BTN_RIGHT);
     button(BTN_RIGHT);
-    button(BTN_RIGHT);
     run(300);
     CHECK(!ui_page_top(), "back on the live view");
 
@@ -2580,6 +2689,150 @@ static void test_backup_pages(void)
     ui_app_refresh();
     run(300);
     CHECK(!ui_page_top(), "back on the live view");
+}
+
+static lv_obj_t *dd_in(lv_obj_t *o, const char *option)
+{
+    if (lv_obj_check_type(o, &lv_dropdown_class) && strstr(lv_dropdown_get_options(o), option)) return o;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i) {
+        lv_obj_t *r = dd_in(lv_obj_get_child(o, (int32_t)i), option);
+        if (r) return r;
+    }
+    return NULL;
+}
+
+static void click_obj(lv_obj_t *o);
+
+static void click_found(lv_obj_t *o, const char *what)
+{
+    CHECK(o, "no %s on screen", what);
+    if (o) click_obj(o);
+}
+
+/* Operation > Upgrade through its states; `pre` names the shots
+ * ("upgrade" for the tests, "operation-upgrade" for people). */
+static void upgrade_walk(const char *pre)
+{
+    char name[64];
+#define SHOT(s) (snprintf(name, sizeof name, "%s%s", pre, s), shot(name))
+    fw_reset();
+    click_text("Upgrade");
+    run(300);
+    CHECK(find("nightly-20261127-11d097c", 0) && find("openipc.ssr621q-nor-lite-split.tgz", 0) &&
+          find("for ssc335", 0) && find("Check online", 1), "Upgrade: what runs, the archives, the check");
+    SHOT("");
+    click_text("Check online");
+    run(1300);
+    CHECK(find("a newer build is out", 1) && dd_in(lv_screen_active(), "Nightly: nightly-20261128-aaaaaaa"),
+          "online: the builds on offer");
+    SHOT("-online");
+    /* From the disk: asked, naming both builds. */
+    click_found(find_nth(lv_screen_active(), LV_SYMBOL_DOWNLOAD "  Upgrade...", 1), "the archive's Upgrade");
+    run(300);
+    CHECK(g_fw_src == UI_FW_SRC_FILE && !strcmp(g_fw_what, "/mnt/sda1/openipc.ssr621q-nor-lite-split.tgz") &&
+          !g_fw_wipe, "started from the disk, settings kept (%d %s)", g_fw_src, g_fw_what);
+    CHECK(ui_popup_is_open() && find("Upgrade the firmware?", 0) &&
+          find("nightly-20261127-11d097c (master+11d097c, 2026-11-27)", 0) &&
+          find("nightly-20261128-aaaaaaa (master+aaaaaaa, 2026-11-28)", 0), "the question names from and to");
+    SHOT("-confirm");
+    click_found(find_in(lv_layer_top(), "Cancel", 0), "the question's Cancel");
+    run(1300);
+    CHECK(!ui_popup_is_open() && g_fw.state == UI_FW_IDLE && !g_fw_confirmed, "Cancel: nothing done");
+    /* Online, the settings reset: asked in red, then the upgrade's screen. */
+    lv_obj_t *dd = dd_in(lv_screen_active(), "Reset to the factory defaults");
+    if (dd) {
+        lv_dropdown_set_selected(dd, 1);
+        lv_obj_send_event(dd, LV_EVENT_VALUE_CHANGED, NULL);
+    }
+    run(300);
+    CHECK(find("Every camera, user, password and setting is erased", 1), "the reset is spelt out");
+    click_found(find_nth(lv_screen_active(), LV_SYMBOL_DOWNLOAD "  Upgrade...", 0), "the online Upgrade");
+    run(300);
+    CHECK(g_fw_src == UI_FW_SRC_ONLINE && !strcmp(g_fw_what, "nightly") && g_fw_wipe && find("RESET", 1),
+          "online, nightly, reset (%d %s %d)", g_fw_src, g_fw_what, g_fw_wipe);
+    SHOT("-confirm-reset");
+    click_found(find_in(lv_layer_top(), LV_SYMBOL_DOWNLOAD "  Reset and upgrade", 0), "Reset and upgrade");
+    run(600);
+    CHECK(g_fw_confirmed && ui_fwup_blocking() && find("Do not power off", 1) && find("Write it to the flash", 1),
+          "confirmed: the upgrade's screen over everything");
+    SHOT("-flashing");
+    button(BTN_RIGHT);
+    ui_app_key(LV_KEY_ESC, 0);
+    run(300);
+    CHECK(ui_fwup_blocking() && ui_page_top(), "no way out of it");
+    /* sysupgrade refused: back on the page, saying why. */
+    g_fw.state = UI_FW_FAILED;
+    snprintf(g_fw.msg, sizeof g_fw.msg, "Wrong checksum! Nothing was written.");
+    run(1300);
+    CHECK(!ui_fwup_blocking() && find("The upgrade did not happen", 1) && find("Wrong checksum!", 1),
+          "a refusal, in sysupgrade's words");
+    SHOT("-failed");
+    click_text(LV_SYMBOL_OK "  OK");
+    run(300);
+    /* A download under way, cancelled. */
+    g_fw.state = UI_FW_DOWNLOADING;
+    g_fw.source = UI_FW_SRC_ONLINE;
+    snprintf(g_fw.what, sizeof g_fw.what, "nightly");
+    snprintf(g_fw.stage, sizeof g_fw.stage, "downloading nightly-20261128-aaaaaaa");
+    g_fw.bytes = 2202009;
+    g_fw.total = 5804947;
+    g_fw.percent = 15;
+    run(1300);
+    CHECK(find("downloading nightly-20261128-aaaaaaa:", 1) && !ui_fwup_blocking(), "a download: on the page");
+    SHOT("-download");
+    click_text(LV_SYMBOL_CLOSE "  Cancel");
+    run(1300);
+    CHECK(g_fw.state == UI_FW_IDLE, "cancelled and forgotten");
+    /* After the reboot. */
+    g_fw.state = UI_FW_DONE;
+    snprintf(g_fw.msg, sizeof g_fw.msg, "upgraded from nightly-20261126-2c494ee to nightly-20261127-11d097c");
+    run(1300);
+    CHECK(find("Upgraded", 1) && find("upgraded from nightly-20261126-2c494ee", 1), "done");
+    SHOT("-done");
+    click_text(LV_SYMBOL_OK "  OK");
+    /* A board the index does not list. */
+    memset(&g_fw_on, 0, sizeof g_fw_on);
+    g_fw_on.checked = (long long)fake_now() + 60;
+    g_fw_on.ok = 1;
+    snprintf(g_fw_on.platform, sizeof g_fw_on.platform, "ssr621q_lite");
+    run(1300);
+    CHECK(find("has no builds for ssr621q_lite yet", 1), "not in the index: said so");
+    SHOT("-not-listed");
+    fw_reset();
+#undef SHOT
+}
+
+static void test_upgrade(void)
+{
+    run(VG_DURATION_TOAST);
+    move_to(W / 2, H - 1);
+    run(300);
+    click_text("Main menu");
+    click_text("OPERATION");
+    upgrade_walk("upgrade");
+    button(BTN_RIGHT);
+    button(BTN_RIGHT);
+    CHECK(!ui_page_top(), "back on the live view");
+    /* Started from the API, refused while the user watches the live view:
+     * the upgrade's screen, then a word about how it ended. */
+    g_fw.state = UI_FW_FLASHING;
+    g_fw.percent = 58;
+    run(600);
+    CHECK(ui_fwup_blocking(), "the upgrade's screen over the live view");
+    g_fw.state = UI_FW_FAILED;
+    snprintf(g_fw.msg, sizeof g_fw.msg, "/tmp/firmware.bin.ssr621q runs past the end of its squashfs (0x7b0000): not "
+             "a firmware.bin as the build packs it. Nothing was written.");
+    run(600);
+    CHECK(!ui_fwup_blocking() && ui_popup_is_open() && find("The firmware upgrade did not happen", 1) &&
+          find("runs past the end of its squashfs", 1), "how it ended, said on the live view");
+    shot("upgrade-announce");
+    click_found(find_in(lv_layer_top(), "Details", 0), "Details");
+    run(600);
+    CHECK(ui_page_top() && find("From a USB stick or disk", 0), "Details: Operation, Upgrade");
+    button(BTN_RIGHT);
+    fw_reset();
+    run(300);
+    CHECK(!ui_page_top() && !ui_popup_is_open(), "back on the live view");
 }
 
 /* Two cameras whose URLs differ only in the password redact the same way;
@@ -5589,8 +5842,8 @@ static int shots_4(void)
     click_text("Channel info");
     shot("channel-info");
     button(BTN_RIGHT);
-    shots_logs();
-    click_btn("Configuration");
+    upgrade_walk("operation-upgrade");
+    click_text("Export");
     shot("config-export");
     click_text("Import");
     lv_textarea_set_text(textarea(0), "export-pw");
@@ -5599,8 +5852,7 @@ static int shots_4(void)
     shot("config-import");
     click_text("Factory reset");
     shot("config-reset");
-    button(BTN_RIGHT);
-    button(BTN_RIGHT);
+    shots_logs();                               /* its Back closes Operation */
     button(BTN_RIGHT);
 
     /* A text field low on the screen: the keyboard above it. */
@@ -6089,8 +6341,9 @@ static void test_logs_page(void)
     g_kbd[1] = -1;
     run(200);
 
-    /* Export: every page, to the disk chosen. */
-    click_text("Export");
+    /* Export: every page, to the disk chosen (the button: Operation's list
+     * has an Export too). */
+    click_btn("Export");
     CHECK(ui_popup_is_open() && find("Export", 0), "export: where to");
     char csv[300];
     snprintf(csv, sizeof csv, "CSV  %s", g_log_dir);
@@ -6119,8 +6372,7 @@ static void test_logs_page(void)
 
     button(BTN_RIGHT);
     button(BTN_RIGHT);
-    button(BTN_RIGHT);
-    CHECK(!ui_page_top(), "back on the live view");
+    CHECK(!ui_page_top() && !ui_popup_is_open(), "back on the live view");
 
     /* The three logs as one entry of another settings screen (Operation's
      * list): the buttons on top switch the log. */
@@ -6225,6 +6477,7 @@ int main(int argc, char **argv)
     test_channels_scroll();
     test_channels_manual();
     test_system();
+    test_upgrade();
     test_logs_page();
     test_backup_pages();
     test_same_redacted_urls();
