@@ -80,6 +80,8 @@ endif()
 
 # ---- core: hardware-agnostic, builds and tests on any host ------------------
 add_library(vigil_core STATIC
+  src/core/alarm.c
+  src/core/alarm_src.c
   src/core/aspect.c
   src/core/cam_events.c
   src/core/au_norm.c

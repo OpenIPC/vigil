@@ -185,6 +185,125 @@ alarm:
   # 0..86400, default 60.
   interval: 60
 
+# Alarm rules: What happens when an alarm goes off: when it is armed (a week
+# of half hours, A armed) and its actions. An alarm without a rule is shown on
+# its tile and listed, nothing more. At most 64. Each one:
+#   source: Alarm. A camera's event (motion, human, face, vehicle,
+#     line_crossing, intrusion, video_loss, tamper, alarm_input, other) or the
+#     recorder's own: camera_offline, disk_full, disk_error, no_disk,
+#     rec_failed, net_down (the Ethernet cable out), ip_conflict,
+#     login_lockout. One of: motion, human, face, vehicle, line_crossing,
+#     intrusion, video_loss, tamper, alarm_input, other, camera_offline,
+#     disk_full, disk_error, no_disk, rec_failed, net_down, ip_conflict,
+#     login_lockout. Default motion.
+#   camera: Camera. CAMn the rule is for; 0: every camera (a camera's own rule
+#     comes first). The recorder's own alarms (all but the camera events and
+#     camera_offline) take 0. 0..16, default 0.
+#   enabled: Enabled. Off: this alarm does nothing (for this camera, when the
+#     rule is a camera's own). Default true.
+#   mon: Monday. Default AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.
+#   tue: Tuesday. Default AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.
+#   wed: Wednesday. Default AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.
+#   thu: Thursday. Default AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.
+#   fri: Friday. Default AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.
+#   sat: Saturday. Default AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.
+#   sun: Sunday. Default AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.
+#   latch: Until acknowledged. The alarm stays listed (and the buzzer on)
+#     after it ends, until somebody acknowledges it. Default false.
+#   cooldown: Cooldown (s). After the actions ran, a new start within this
+#     runs none (a flapping event does not spam); it is still listed.
+#     0..86400, default 30.
+#   popup: Show full screen. The camera full screen on the live view for
+#     alarm_actions.popup_secs, then the view before; not while a menu is
+#     open. Default false.
+#   toast: Message on screen. A line at the top of the screen. Default true.
+#   buzzer: Buzzer. The recorder's buzzer while the alarm lasts
+#     (alarm_actions.buzzer_*). Default false.
+#   record: Record. The camera records in the schedule's motion hours (M)
+#     while the alarm lasts and alarm_actions.record_post s after; hours that
+#     record anyway are not changed. Default false.
+#   record_cameras: Also record cameras. Other channels recorded the same way,
+#     separated by commas ("1,3").
+#   snapshot: Snapshot. A picture of the camera (a vigild built with
+#     snapshots; ignored otherwise). Default false.
+#   mail: Mail. A mail through smtp to alarm_actions.mail_to (else smtp.to):
+#     alarms that start together go in one mail, at most one every
+#     alarm_actions.mail_interval s. Default false.
+#   center: Alarm center. The alarm's start and stop POSTed as JSON to the
+#     alarm center (alarm.host). Default false.
+#   ptz_camera: PTZ camera. CAMn that goes to ptz_preset when the alarm
+#     starts; 0: none. 0..16, default 0.
+#   ptz_preset: PTZ preset. The preset's id (NETIP: 1..255; ONVIF: its token).
+alarm_rules:
+  - source: motion
+    camera: 0
+    enabled: true
+    mon: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    tue: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    wed: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    thu: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    fri: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    sat: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    sun: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    latch: false
+    cooldown: 30
+    popup: false
+    toast: true
+    buzzer: false
+    record: true
+    record_cameras: ""
+    snapshot: false
+    mail: false
+    center: false
+    ptz_camera: 0
+    ptz_preset: ""
+  - source: disk_error
+    camera: 0
+    enabled: true
+    mon: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    tue: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    wed: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    thu: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    fri: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    sat: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    sun: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    latch: true
+    cooldown: 30
+    popup: false
+    toast: true
+    buzzer: true
+    record: false
+    record_cameras: ""
+    snapshot: false
+    mail: true
+    center: false
+    ptz_camera: 0
+    ptz_preset: ""
+
+# Alarm actions: The settings the rules' actions share.
+alarm_actions:
+  # Full screen for (s): How long an alarm shows its camera full screen before
+  # the live view goes back. 3..600, default 10.
+  popup_secs: 10
+  # Buzzer GPIO: The GPIO the buzzer is on (/sys/class/gpio numbering). -1:
+  # the board's own, where vigil knows it (the SSR621Q NVR's, GPIO 34), else
+  # none. -1..1023, default -1.
+  buzzer_gpio: -1
+  # Buzzer active low: With buzzer_gpio: the buzzer sounds when the GPIO is
+  # low. Default false.
+  buzzer_active_low: false
+  # Buzzer at most (s): After the alarm started; 0: until it is acknowledged
+  # (or ends, unless latched). 0..3600, default 30.
+  buzzer_secs: 30
+  # Record after (s): Recording goes on this long after an alarm ends.
+  # 0..3600, default 30.
+  record_post: 30
+  # Mail alarms to: Addresses, separated by commas. Empty: smtp.to.
+  mail_to: ""
+  # A mail at most every (s): Alarms meanwhile wait and go in the next mail.
+  # 10..86400, default 60.
+  mail_interval: 60
+
 # Time
 time:
   # Synchronise with NTP: Keep the clock from the servers in /etc/ntp.conf

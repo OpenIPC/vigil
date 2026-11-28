@@ -6,6 +6,7 @@
 #include <stddef.h>
 #include <stdatomic.h>
 #include <stdint.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -19,6 +20,7 @@
 
 #include <pthread.h>
 
+#include "alarm.h"
 #include "aspect.h"
 #include "au_norm.h"
 #include "gop_cache.h"
@@ -3245,6 +3247,317 @@ static int exists_in(const char *dir, const char *name)
     return stat(path, &st) == 0;
 }
 
+/* ---- alarm rules (alarm.h) ------------------------------------------------------------ */
+
+static struct {
+    char log[64][160];
+    int  n;
+    int  buzzer;
+} g_alm;
+
+static void alm_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void alm_log(const char *fmt, ...)
+{
+    if (g_alm.n == 64) return;
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(g_alm.log[g_alm.n++], sizeof g_alm.log[0], fmt, ap);
+    va_end(ap);
+}
+
+static int alm_count(const char *prefix)
+{
+    int c = 0;
+    for (int i = 0; i < g_alm.n; ++i) c += !strncmp(g_alm.log[i], prefix, strlen(prefix));
+    return c;
+}
+
+static const char *alm_find(const char *prefix)
+{
+    for (int i = g_alm.n - 1; i >= 0; --i)
+        if (!strncmp(g_alm.log[i], prefix, strlen(prefix))) return g_alm.log[i];
+    return "";
+}
+
+static void alm_buzzer(void *u, int on) { (void)u; g_alm.buzzer = on; alm_log("buzzer %d", on); }
+static void alm_record(void *u, int ch, time_t until) { (void)u; alm_log("record %d %lld", ch, (long long)until); }
+static void alm_snapshot(void *u, int ch, const char *kind) { (void)u; alm_log("snapshot %d %s", ch, kind); }
+static void alm_mail(void *u, const char *to, const char *subj, const char *body)
+{
+    (void)u;
+    int lines = 0;
+    for (const char *p = strstr(body, "\n\n"); p && *p; ++p) lines += *p == '\n';
+    alm_log("mail to=%s subject=%s lines=%d", to, subj, lines - 2);
+}
+static void alm_post(void *u, const char *json) { (void)u; alm_log("post %s", json); }
+static void alm_ptz(void *u, int ch, const char *preset) { (void)u; alm_log("ptz %d %s", ch, preset); }
+
+static config_alarm_rule_t *alm_rule(vigil_config_t *c, const char *src, int camera)
+{
+    config_alarm_rule_t *r = &c->alarm_rule[c->n_alarm_rules++];
+    memset(r, 0, sizeof *r);
+    snprintf(r->source, sizeof r->source, "%s", src);
+    r->camera = camera;
+    r->enabled = 1;
+    for (int d = 0; d < 7; ++d) {
+        memset(r->day[d], 'A', CONFIG_DAY_SLOTS);
+        r->day[d][CONFIG_DAY_SLOTS] = 0;
+    }
+    r->cooldown = 30;
+    return r;
+}
+
+static int alm_listed(alarm_entry_t *out, int max) { return alarm_list(out, max); }
+
+static void test_alarms(void)
+{
+    static vigil_config_t c;
+    config_defaults(&c);
+    alarm_reset();
+    memset(&g_alm, 0, sizeof g_alm);
+    alarm_ops_t ops = { alm_buzzer, alm_record, alm_snapshot, alm_mail, alm_post, alm_ptz, NULL };
+    alarm_set_ops(&ops);
+    CHECK(c.alarm_actions.popup_secs == 10 && c.alarm_actions.buzzer_gpio == -1 && c.alarm_actions.record_post == 30 &&
+              c.alarm_actions.mail_interval == 60 && c.n_alarm_rules == 0,
+          "alarm_actions' defaults, no rules");
+    CHECK(alarm_src_bit("motion") == 0 && alarm_src_bit("login_lockout") == ALARM_LOGIN_LOCKOUT &&
+              !strcmp(alarm_src_name(ALARM_VIDEO_LOSS), "video_loss") && alarm_src_bit("nope") < 0 &&
+              alarm_src_per_camera(ALARM_CAMERA_OFFLINE) && !alarm_src_per_camera(ALARM_DISK_FULL),
+          "source names");
+    alarm_apply(&c);
+    time_t t = 1800000000;
+    struct tm tm;
+    localtime_r(&t, &tm);
+    int day = (tm.tm_wday + 6) % 7, slot = tm.tm_hour * 2 + (tm.tm_min >= 30);
+    alarm_entry_t l[16];
+    alarm_rec_t rec;
+    uint64_t cur = 0;
+
+    /* No rule: listed while it lasts, nothing done. */
+    alarm_report_at(0, 1, ALARM_ORIG_CAMERA, ALARM_START, "VideoMotion", t);
+    alarm_process(t);
+    int n = alm_listed(l, 16);
+    CHECK(n == 1 && l[0].ch == 1 && l[0].src == 0 && l[0].active && !l[0].armed && l[0].rule == -1 && !l[0].actions &&
+              !strcmp(l[0].detail, "VideoMotion") && g_alm.n == 0,
+          "no rule: listed, not armed, no actions (%d, %d)", n, g_alm.n);
+    alarm_report_at(0, 1, ALARM_ORIG_CAMERA, ALARM_STOP, NULL, t + 2);
+    alarm_process(t + 2);
+    CHECK(alm_listed(l, 16) == 0, "its stop: gone");
+    CHECK(alarm_next(&cur, &rec) && rec.what == ALARM_REC_START && rec.ch == 1 && rec.time == t &&
+              alarm_next(&cur, &rec) && rec.what == ALARM_REC_STOP && rec.time == t + 2 && !alarm_next(&cur, &rec),
+          "the history: start and stop");
+
+    /* Every camera's motion: everything; CAM2 (ch 1) has its own rule, off. */
+    config_alarm_rule_t *r = alm_rule(&c, "motion", 0);
+    r->popup = r->toast = r->record = r->mail = r->center = r->snapshot = r->buzzer = 1;
+    snprintf(r->record_cameras, sizeof r->record_cameras, "4");
+    r->ptz_camera = 3;
+    snprintf(r->ptz_preset, sizeof r->ptz_preset, "2");
+    config_alarm_rule_t *off = alm_rule(&c, "motion", 2);
+    off->enabled = 0;
+    alm_rule(&c, "disk_full", 0)->toast = 1;
+    c.alarm_actions.buzzer_secs = 0;
+    alarm_apply(&c);
+
+    t += 100;
+    alarm_report_at(0, 1, ALARM_ORIG_CAMERA, ALARM_START, NULL, t);
+    alarm_process(t);
+    CHECK(alm_listed(l, 16) == 1 && !l[0].armed && l[0].rule == 1 && g_alm.n == 0,
+          "CAM2's own rule (off) comes before every camera's");
+    alarm_report_at(0, 1, ALARM_ORIG_CAMERA, ALARM_STOP, NULL, t);
+    alarm_report_at(0, 0, ALARM_ORIG_CAMERA, ALARM_START, "VideoMotion", t);
+    alarm_process(t);
+    n = alm_listed(l, 16);
+    CHECK(n == 1 && l[0].ch == 0 && l[0].armed && l[0].rule == 0 &&
+              l[0].actions == (ALARM_ACT_POPUP | ALARM_ACT_TOAST | ALARM_ACT_BUZZER | ALARM_ACT_RECORD |
+                               ALARM_ACT_SNAPSHOT | ALARM_ACT_MAIL | ALARM_ACT_CENTER | ALARM_ACT_PTZ),
+          "CAM1: every camera's rule, every action (%d, %x)", n, n ? l[0].actions : 0);
+    char want[96];
+    snprintf(want, sizeof want, "record 0 %lld", (long long)t + 30);
+    CHECK(alm_count(want) == 1 && alm_count("record 3 ") == 1 && alm_count("ptz 2 2") == 1 &&
+              alm_count("snapshot 0 motion") == 1 && alm_count("buzzer 1") == 1,
+          "record CAM1 and CAM4 until +record_post, PTZ CAM3 to preset 2, a snapshot, the buzzer");
+    CHECK(strstr(alm_find("post "), "\"state\":\"start\"") && strstr(alm_find("post "), "\"source\":\"motion\"") &&
+              strstr(alm_find("post "), "\"camera\":1"),
+          "the alarm center gets the start: %s", alm_find("post "));
+    CHECK(alm_count("mail") == 0, "the mail waits for others to join it");
+    alarm_ui_t ui;
+    CHECK(alarm_ui_next(&ui) && ui.kind == ALARM_UI_TOAST && ui.ch == 0 && !strcmp(ui.text, "Motion: VideoMotion") &&
+              alarm_ui_next(&ui) && ui.kind == ALARM_UI_POPUP && ui.ch == 0 && ui.secs == 10 && !alarm_ui_next(&ui),
+          "the screen: a toast and the popup for 10 s");
+
+    /* Another camera within the gathering: one mail for both. */
+    alarm_report_at(0, 2, ALARM_ORIG_CAMERA, ALARM_START, NULL, t + 2);
+    alarm_process(t + 2);
+    alarm_process(t + ALARM_MAIL_GATHER);
+    CHECK(alm_count("mail") == 1 && strstr(alm_find("mail"), "subject=2 alarms lines=2") &&
+              strstr(alm_find("mail"), "to= "),
+          "one mail, two alarms: %s", alm_find("mail"));
+    /* Recording is kept on while the alarm lasts. */
+    alarm_process(t + 20);
+    snprintf(want, sizeof want, "record 0 %lld", (long long)t + 50);
+    CHECK(alm_count(want) == 1, "still on at +20: recorded until +50");
+
+    /* A third after the mail: it waits for mail_interval. */
+    alarm_report_at(0, 3, ALARM_ORIG_CAMERA, ALARM_START, NULL, t + 21);
+    alarm_process(t + 30);
+    CHECK(alm_count("mail") == 1, "the next mail waits for the interval");
+    alarm_process(t + ALARM_MAIL_GATHER + 60);
+    CHECK(alm_count("mail") == 2 && strstr(alm_find("mail"), "lines=1"), "then goes: %s", alm_find("mail"));
+
+    /* Ends: the stop to the center, recording until +record_post, buzzer off. */
+    g_alm.n = 0;
+    for (int ch = 0; ch < 4; ++ch) alarm_report_at(0, ch, ALARM_ORIG_CAMERA, ALARM_STOP, NULL, t + 70);
+    alarm_process(t + 70);
+    snprintf(want, sizeof want, "record 0 %lld", (long long)t + 100);
+    CHECK(alm_count(want) == 1 && alm_count("post ") == 3 && strstr(alm_find("post "), "\"state\":\"stop\"") &&
+              g_alm.buzzer == 0 && alm_listed(l, 16) == 0,
+          "stopped: the center told, recording winds down, the buzzer off, nothing listed");
+
+    /* The cooldown: a start within it runs nothing. */
+    g_alm.n = 0;
+    alarm_report_at(0, 0, ALARM_ORIG_CAMERA, ALARM_START, NULL, t + 80);
+    alarm_process(t + 80);
+    CHECK(alm_count("ptz") == 1, "past the cooldown: the actions");
+    while (alarm_ui_next(&ui)) {}
+    alarm_report_at(0, 0, ALARM_ORIG_CAMERA, ALARM_STOP, NULL, t + 81);
+    alarm_report_at(0, 0, ALARM_ORIG_CAMERA, ALARM_START, NULL, t + 85);
+    alarm_process(t + 85);
+    CHECK(alm_listed(l, 16) == 1 && l[0].armed && l[0].cooled && !l[0].actions && alm_count("ptz") == 1 &&
+              !alarm_ui_next(&ui),
+          "a start within the cooldown: listed, no actions");
+    alarm_report_at(0, 0, ALARM_ORIG_CAMERA, ALARM_STOP, NULL, t + 86);
+    alarm_report_at(0, 0, ALARM_ORIG_CAMERA, ALARM_START, NULL, t + 110);
+    alarm_process(t + 110);
+    CHECK(alm_count("ptz") == 2, "after it: the actions again");
+    alarm_report_at(0, 0, ALARM_ORIG_CAMERA, ALARM_STOP, NULL, t + 200);
+    alarm_process(t + 200);
+    while (alarm_ui_next(&ui)) {}
+
+    /* Not armed in this half hour. */
+    r = &c.alarm_rule[0];
+    r->day[day][slot] = '-';
+    alarm_apply(&c);
+    g_alm.n = 0;
+    alarm_report_at(0, 5, ALARM_ORIG_CAMERA, ALARM_START, NULL, t);
+    alarm_process(t + 1);
+    CHECK(alm_listed(l, 16) == 1 && !l[0].armed && g_alm.n == 0, "a half hour not armed: nothing done");
+    alarm_report_at(0, 5, ALARM_ORIG_CAMERA, ALARM_STOP, NULL, t + 2);
+    alarm_process(t + 2);
+    r->day[day][slot] = 'A';
+
+    /* Latched, with the buzzer: kept after its stop until acknowledged. */
+    r->latch = 1;
+    r->cooldown = 0;
+    c.alarm_actions.buzzer_secs = 0;
+    alarm_apply(&c);
+    t += 1000;
+    alarm_report_at(0, 6, ALARM_ORIG_CAMERA, ALARM_START, NULL, t);
+    alarm_process(t);
+    alarm_report_at(0, 6, ALARM_ORIG_CAMERA, ALARM_STOP, NULL, t + 1);
+    alarm_process(t + 1);
+    n = alm_listed(l, 16);
+    CHECK(n == 1 && !l[0].active && l[0].latched && !l[0].acked && l[0].end == t + 1 && g_alm.buzzer == 1 &&
+              alarm_buzzing(),
+          "latched: listed after its stop, the buzzer on");
+    unsigned id = l[0].id;
+    CHECK(alarm_ack(id + 100) == 0 && alarm_ack_by(id, "admin") == 1 && alm_listed(l, 16) == 0, "acknowledged: gone");
+    alarm_process(t + 2);
+    CHECK(g_alm.buzzer == 0 && !alarm_buzzing(), "and the buzzer stops");
+    uint64_t c2 = alarm_head() - 1;
+    CHECK(alarm_next(&c2, &rec) && rec.what == ALARM_REC_ACK && rec.id == id && !strcmp(rec.detail, "admin"),
+          "the history says who acknowledged it");
+
+    /* An acknowledged one that goes on: the buzzer stops, it stays listed while on. */
+    alarm_report_at(0, 6, ALARM_ORIG_CAMERA, ALARM_START, NULL, t + 10);
+    alarm_process(t + 10);
+    CHECK(g_alm.buzzer == 1, "buzzer again");
+    CHECK(alarm_ack(0) == 1 && alm_listed(l, 16) == 1 && l[0].acked && l[0].active, "ack all: still on, listed");
+    alarm_process(t + 11);
+    CHECK(g_alm.buzzer == 0, "silenced");
+    alarm_report_at(0, 6, ALARM_ORIG_CAMERA, ALARM_STOP, NULL, t + 12);
+    alarm_process(t + 12);
+    CHECK(alm_listed(l, 16) == 0, "acknowledged and over: gone");
+
+    /* buzzer_secs: the buzzer stops by itself. */
+    c.alarm_actions.buzzer_secs = 5;
+    alarm_apply(&c);
+    alarm_report_at(0, 7, ALARM_ORIG_CAMERA, ALARM_START, NULL, t + 20);
+    alarm_process(t + 20);
+    CHECK(g_alm.buzzer == 1, "on");
+    alarm_process(t + 25);
+    CHECK(g_alm.buzzer == 0 && alm_listed(l, 16) == 1, "off after buzzer_secs, the alarm still listed");
+    alarm_ack(0);
+    alarm_report_at(0, 7, ALARM_ORIG_CAMERA, ALARM_STOP, NULL, t + 26);
+    alarm_process(t + 26);
+
+    /* Two origins hold one alarm; a pulse is held ALARM_PULSE_SECS. */
+    alarm_report_at(ALARM_VIDEO_LOSS, 2, ALARM_ORIG_CAMERA, ALARM_START, "VideoLoss", t + 30);
+    alarm_report_at(ALARM_VIDEO_LOSS, 2, ALARM_ORIG_STATE, ALARM_START, "no video", t + 30);
+    alarm_report_at(ALARM_VIDEO_LOSS, 2, ALARM_ORIG_CAMERA, ALARM_STOP, NULL, t + 31);
+    alarm_process(t + 31);
+    CHECK(alm_listed(l, 16) == 1 && l[0].active && !strcmp(l[0].detail, "VideoLoss"), "one origin left: still on");
+    alarm_report_at(ALARM_VIDEO_LOSS, 2, ALARM_ORIG_STATE, ALARM_STOP, NULL, t + 32);
+    alarm_report_at(ALARM_LOGIN_LOCKOUT, 4, ALARM_ORIG_AUTH, ALARM_PULSE, "10.0.0.9", t + 32);
+    alarm_process(t + 32);
+    n = alm_listed(l, 16);
+    CHECK(n == 1 && l[0].src == ALARM_LOGIN_LOCKOUT && l[0].ch == -1 && !strcmp(l[0].detail, "10.0.0.9"),
+          "video loss over; a lockout (the system's: channel -1)");
+    alarm_process(t + 32 + ALARM_PULSE_SECS - 1);
+    CHECK(alm_listed(l, 16) == 1, "held");
+    alarm_process(t + 32 + ALARM_PULSE_SECS);
+    CHECK(alm_listed(l, 16) == 0, "its hold ran out");
+
+    /* A system alarm with its rule (camera 0). */
+    while (alarm_ui_next(&ui)) {}
+    alarm_report_at(ALARM_DISK_FULL, -1, ALARM_ORIG_STATE, ALARM_START, "CAM1, CAM2", t + 50);
+    alarm_process(t + 50);
+    CHECK(alm_listed(l, 16) == 1 && l[0].armed && l[0].actions == ALARM_ACT_TOAST && alarm_ui_next(&ui) &&
+              ui.kind == ALARM_UI_TOAST && ui.ch == -1 && !strcmp(ui.text, "Disk full: CAM1, CAM2"),
+          "disk full: its rule's toast");
+    alarm_report_at(ALARM_DISK_FULL, -1, ALARM_ORIG_STATE, ALARM_STOP, NULL, t + 51);
+    alarm_process(t + 51);
+
+    /* Out of range and a full queue. */
+    alarm_report_at(ALARM_SRC_N, 0, ALARM_ORIG_CAMERA, ALARM_START, NULL, t);
+    alarm_report_at(0, CHANNEL_MAX, ALARM_ORIG_CAMERA, ALARM_START, NULL, t);
+    alarm_report_at(0, -1, ALARM_ORIG_CAMERA, ALARM_START, NULL, t);
+    alarm_process(t + 60);
+    CHECK(alm_listed(l, 16) == 0, "out of range: ignored");
+    for (int i = 0; i < 300; ++i) alarm_report_at(0, 0, ALARM_ORIG_CAMERA, i % 2 ? ALARM_STOP : ALARM_START, NULL, t + 61);
+    CHECK(alarm_dropped() == 44, "a full queue drops (%u)", alarm_dropped());
+    alarm_process(t + 61);
+
+    /* The schema: a rule's checks. */
+    schema_errors_t errs = { 0 };
+    const char *bad = "[{\"source\":\"motion\",\"mon\":\"AX\"},{\"source\":\"flood\"},"
+                      "{\"source\":\"motion\",\"record_cameras\":\"1,17\"}]";
+    cJSON *j = cJSON_Parse(bad);
+    static vigil_config_t c3;
+    config_defaults(&c3);
+    CHECK(schema_section_from_json(&config_schema, schema_section(&config_schema, "alarm_rules"), j, &c3, 1, &errs) < 0 &&
+              errs.n == 3 && !strcmp(errs.e[0].path, "alarm_rules[0].mon") && !strcmp(errs.e[1].path, "alarm_rules[1].source") &&
+              !strcmp(errs.e[2].path, "alarm_rules[2].record_cameras"),
+          "bad arming, source, channels refused (%d: %s)", errs.n, errs.n ? errs.e[0].path : "");
+    cJSON_Delete(j);
+    j = cJSON_Parse("[{\"source\":\"camera_offline\",\"camera\":3,\"record_cameras\":\"1, 2,16\"}]");
+    memset(&errs, 0, sizeof errs);
+    CHECK(schema_section_from_json(&config_schema, schema_section(&config_schema, "alarm_rules"), j, &c3, 1, &errs) == 0 &&
+              c3.n_alarm_rules == 1 && c3.alarm_rule[0].enabled && c3.alarm_rule[0].toast && c3.alarm_rule[0].cooldown == 30 &&
+              strspn(c3.alarm_rule[0].day[6], "A") == CONFIG_DAY_SLOTS,
+          "a rule's defaults: enabled, a message, armed all week");
+    cJSON_Delete(j);
+
+    /* Recording kept on in the motion hours. */
+    rec_sched_alarm(5, t + 10);
+    rec_sched_alarm(5, t + 5);
+    CHECK(rec_sched_alarm_on(5, t + 9) && !rec_sched_alarm_on(5, t + 10) && !rec_sched_alarm_on(6, t),
+          "rec_sched_alarm: until the latest");
+
+    alarm_set_ops(NULL);
+    alarm_reset();
+}
+
 static void test_rec_policies(void)
 {
     char dir[] = "/tmp/vigil-pol-XXXXXX";
@@ -4001,6 +4314,7 @@ int main(int argc, char **argv)
     test_netip_alarm_parse();
     test_channel_events();
     test_cam_events();
+    test_alarms();
     test_rec_policies();
     test_secrets();
     test_config_seal();

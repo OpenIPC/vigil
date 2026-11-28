@@ -1,0 +1,58 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* alarm_src.c — the alarms' sources and actions by name (alarm.h): apart
+ * from the engine, so that the configuration's schema links without the
+ * channels. */
+#include <string.h>
+
+#include "alarm.h"
+#include "channel.h"
+
+/* ---- the sources ------------------------------------------------------------------ */
+
+const char *const alarm_src_keys[ALARM_SRC_N + 1] = {
+    "motion", "human", "face", "vehicle", "line_crossing", "intrusion", "video_loss", "tamper", "alarm_input",
+    "other", "camera_offline", "disk_full", "disk_error", "no_disk", "rec_failed", "net_down", "ip_conflict",
+    "login_lockout", NULL,
+};
+
+const char *const alarm_src_labels[ALARM_SRC_N] = {
+    "Motion", "Human", "Face", "Vehicle", "Line crossing", "Intrusion", "Video loss", "Tamper", "Alarm input",
+    "Other alarm", "Camera offline", "Disk full", "Disk error", "No disk", "Recording failed",
+    "Network cable unplugged", "IP address conflict", "Logins locked out",
+};
+
+_Static_assert((int)CH_EV_TYPES == (int)ALARM_CAMERA_OFFLINE && (1u << ALARM_VIDEO_LOSS) == CH_EV_VIDEO_LOSS &&
+                   (1u << ALARM_OTHER) == CH_EV_OTHER && (1u << ALARM_LINE) == CH_EV_LINE,
+               "the camera events come first, by their bit");
+
+const char *alarm_src_name(int src) { return src >= 0 && src < ALARM_SRC_N ? alarm_src_keys[src] : NULL; }
+const char *alarm_src_label(int src) { return src >= 0 && src < ALARM_SRC_N ? alarm_src_labels[src] : "?"; }
+
+int alarm_src_bit(const char *name)
+{
+    for (int s = 0; name && s < ALARM_SRC_N; ++s)
+        if (!strcmp(name, alarm_src_keys[s])) return s;
+    return -1;
+}
+
+int alarm_src_per_camera(int src) { return (src >= 0 && src < CH_EV_TYPES) || src == ALARM_CAMERA_OFFLINE; }
+
+const char *alarm_act_name(int bit)
+{
+    static const char *const n[ALARM_N_ACTS] = { "popup", "toast", "buzzer", "record", "snapshot", "mail",
+                                                 "center", "ptz" };
+    return bit >= 0 && bit < ALARM_N_ACTS ? n[bit] : NULL;
+}
+
+const char *alarm_what_name(alarm_what_t w)
+{
+    return w == ALARM_REC_START ? "start" : w == ALARM_REC_STOP ? "stop" : "ack";
+}
+
+int alarm_week_armed(const char w[7][CONFIG_DAY_SLOTS + 1], const struct tm *tm)
+{
+    int day = (tm->tm_wday + 6) % 7;                    /* Monday first */
+    int slot = tm->tm_hour * 2 + (tm->tm_min >= 30);
+    return w[day][slot] == 'A';
+}
+
