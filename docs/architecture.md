@@ -65,8 +65,10 @@ Rules that keep the layers apart:
   through `ui_model.h`, which `src/app/ui_bridge.c` fills from the core.
 - `src/api` knows CivetWeb, `crypt(3)` and the core's public headers. It
   reads snapshots and writes the configuration store; it never drives the
-  channels or the UI itself. The zero channel's web server (`web.c`) gets
-  the screen's pictures and hands the browser's input on through `kvm.h`,
+  channels or the UI itself. The web interface's server (`web.c`,
+  [web.md](web.md)) serves the API's own handlers as each session's user,
+  and its live view (`web_live.c`) remuxes stream taps into fMP4 for the
+  browsers' Media Source Extensions. Its zero channel gets the screen's pictures and hands the browser's input on through `kvm.h`,
   which the app implements (`src/app/kvm.c`): the pictures are composed
   from LVGL's flushes and the platform's `hal_display_grab`, the input
   goes into the evdev reader as one more mouse and keyboard. The NETIP
@@ -357,8 +359,9 @@ page having put them in force already as the user moved them.
 | platform threads | e.g. capture readers (hi3520dv200), as each platform needs |
 | CivetWeb master + up to 8 workers (started on demand) | HTTP requests and WebSocket sessions (`src/api`) |
 | API pusher | gathers status, events and configuration changes for the WebSocket clients |
-| API writers (4) | one per WebSocket client: writes its messages, so a stalled client stalls only itself |
-| zero channel: CivetWeb master + up to 6 workers | its page, logins and WebSockets (`src/api/web.c`) |
+| API writers (6) | one per WebSocket client (of either port): writes its messages, so a stalled client stalls only itself |
+| web interface: CivetWeb master + up to 20 workers | its pages, logins, the API on port 80 and the WebSockets (`src/api/web.c`) |
+| live view writers (up to 8) | one per browser with the live view, at nice 10: sends its tiles' fMP4 from a bounded queue (`src/api/web_live.c`) |
 | zero channel viewers (2) | one per viewer, at nice 10: composes, encodes and sends its pictures (`kvm_next`) |
 | NETIP server: listener | accepts NETIP connections, answers XM's LAN search (`src/api/netip_srv.c`) |
 | NETIP server: one per connection (24 at most) | its requests, and its stream's queue onto the socket; the camera's session thread only copies into that queue |

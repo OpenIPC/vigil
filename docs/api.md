@@ -379,19 +379,23 @@ curl -u anna:s3cret $NVR/api/v1/me
 
 ## Zero channel
 
-`http://<recorder>/` (port 80, `web.listen`) shows the recorder's screen
+The web interface ([web.md](web.md)) at `http://<recorder>/` (port 80,
+`web.listen`) has the zero channel as its Console page (and `/console` on
+its own): it shows the recorder's screen
 as the monitor has it, the video tiles and the UI over them, live, and
 takes the browser's mouse, wheel, touch and keyboard as if they were
 plugged into the recorder: a KVM, or what DVRs call the zero channel. It
-is a second web server in `vigild` (`src/api/web.c`), apart from the API,
-with one page and one WebSocket.
+is part of `vigild`'s second web server (`src/api/web.c`), apart from the
+API's port, and needs a screen: a platform without one has the web
+interface without its Console.
 
 **Who gets in.** A login is always required, whatever `api.auth` says: the
 API's accounts and password check (vigil's users, the system account),
 whose failures count with the API's (five in a row from one address lock
 that address out, for a doubling time up to a minute; every failure is
-answered a second late). Only users whose group has the `remote`
-permission get in: by default only **admin** (and the system account).
+answered a second late). Every user may log in to the web interface;
+only users whose group has the `remote` permission get the zero channel:
+by default only **admin** (and the system account).
 Until such an account has a password, which on OpenIPC means until root
 has one, nobody does. The page logs in with a form (`POST /login`) that
 sets a session cookie (`HttpOnly`, `SameSite=Strict`, 12 hours at most,
@@ -411,11 +415,12 @@ to the room the recorder is in.
 
 | Path | |
 |---|---|
-| `GET /` | The viewer page; without a session `302` to `/login`. |
-| `GET /login`, `POST /login` | The login form; `user`, `password` → `303` to `/` with the cookie, or the form again with `401` (wrong), `403` (no `remote` permission, or posted from another site), `429` (locked out, `Retry-After`). |
+| `GET /` | The web interface (its Console page is the zero channel); without a session `302` to `/login`. |
+| `GET /console` | The zero channel alone in a page; `403` without `remote`. |
+| `GET /login`, `POST /login` | The login form; `user`, `password` → `303` to `/` with the cookie, or the form again with `401` (wrong), `403` (posted from another site), `429` (locked out, `Retry-After`). |
 | `POST /logout` | `303` to `/login`, the cookie cleared. |
-| `GET /session` | `{"user": "root"}`, or `401`: the page asks after its WebSocket closed. |
-| `GET /kvm.js` | The page's script. |
+| `GET /session` | `{"user": "root", "permissions": [...], "console": true}`, or `401`: the page asks after its WebSocket closed. |
+| `GET /kvm.js` | The page's script (gzip-compressed, as every file of the web interface). |
 | WebSocket `/ws` | The pictures and the input. `401` without a session, `403` without `remote` or from another site's page, `503` with two viewers already or `web.enabled` off. |
 
 **The pictures** are composed in software: none of the SoCs reads its
