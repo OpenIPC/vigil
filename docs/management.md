@@ -290,7 +290,9 @@ or formatted (Disk Manager), no picture is written to it. An event's
 pictures (`cameras[].snapshot_on_event`, `snapshot.event_count`,
 `snapshot.event_interval`) are mailed together through the SMTP settings
 when `snapshot.mail` is on: a `multipart/mixed` message with the JPEGs as
-base64 attachments, through curl like the other mails. The settings have no
+base64 attachments, through curl like the other mails. The AI page's Event
+search shows an event's picture beside it (within 30 s of its start, the
+same camera and kind: [ui.md](ui.md#ai)). The settings have no
 page of their own yet (the Alarm page will hold the per-event actions);
 they are in `vigil.yaml` and the API's `snapshot` section.
 

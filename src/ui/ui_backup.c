@@ -1134,7 +1134,8 @@ void ui_vbackup_open(void)
     ui_settings_open(TR(S_BACKUP), g_items, 2, any_active() ? PAGE_JOBS : PAGE_SEARCH);
 }
 
-int ui_vbackup_quick(int ch, int minutes)
+/* Back up [from, to) of channel `ch`: the job's id, or -1 (a toast says why). */
+static int range_backup(int ch, unsigned long long from, unsigned long long to, const char *what)
 {
     const ui_vbackup_t *b = BK();
     char cam[48];
@@ -1151,12 +1152,16 @@ int ui_vbackup_quick(int ch, int minutes)
         ui_toast(UI_TOAST_WARN, "No USB disk or share to back up to: plug one in");
         return -1;
     }
-    unsigned long long to = (unsigned long long)now_s() * 1000000, from = to - (unsigned long long)minutes * 60000000;
     ui_bak_row_t rows[32];
     int n = b->search(1u << ch, 0, from, to, 0, rows, 32);
     if (n <= 0) {
-        ui_toast(UI_TOAST_WARN, "Nothing recorded on %s in the last %d minutes", cam, minutes);
+        ui_toast(UI_TOAST_WARN, "Nothing recorded on %s %s", cam, what);
         return -1;
+    }
+    /* Only the range asked for, not the whole spans around it. */
+    for (int i = 0; i < n && i < 32; ++i) {
+        if (rows[i].from_us < from) rows[i].from_us = from;
+        if (rows[i].to_us > to) rows[i].to_us = to;
     }
     ui_bak_req_t r = { rows, n < 32 ? n : 32, 0, UI_BAK_LAYOUT_FRAG, UI_BAK_GAPS_KEEP, 0, 0, 0, "", "" };
     snprintf(r.dest, sizeof r.dest, "%s", d[pick].id);
@@ -1168,6 +1173,19 @@ int ui_vbackup_quick(int ch, int minutes)
         ui_toast(UI_TOAST_BAD, "%s", err[0] ? err : "The backup cannot start");
         return -1;
     }
-    ui_toast(UI_TOAST_OK, "Backing up the last %d min of %s to %s", minutes, cam, d[pick].label);
+    ui_toast(UI_TOAST_OK, "Backing up %s %s to %s", cam, what, d[pick].label);
     return id;
+}
+
+int ui_vbackup_quick(int ch, int minutes)
+{
+    unsigned long long to = (unsigned long long)now_s() * 1000000, from = to - (unsigned long long)minutes * 60000000;
+    char what[48];
+    snprintf(what, sizeof what, "in the last %d minutes", minutes);
+    return range_backup(ch, from, to, what);
+}
+
+int ui_vbackup_range(int ch, unsigned long long from_us, unsigned long long to_us)
+{
+    return range_backup(ch, from_us, to_us, "around the event");
 }

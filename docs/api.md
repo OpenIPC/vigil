@@ -335,8 +335,9 @@ and NETIP servers work out what their clients prove they know. Neither
 leaves `vigild`: the API shows `"password_set": true`. A password set
 through the API or the screen works on every server at once.
 
-Permissions: `live` (live view, status, events), `playback`, `ptz`,
-`cameras` (the camera list, discovery), `storage` (recording, schedule,
+Permissions: `live` (live view, status, events), `playback` (also the
+detections found again and their statistics), `ptz`,
+`cameras` (the camera list, discovery, the cameras' detection settings), `storage` (recording, schedule,
 quota, disks, network storage), `network` (network, DDNS, UPnP, mail,
 alarm center, QoS), `system` (time, host name, the UI's settings, the whole
 configuration), `users` (accounts, and the `api`, `web` and
@@ -891,6 +892,10 @@ Errors are `{"error": "…"}`; validation errors add a list:
 | `GET`, `DELETE /api/v1/snapshots/<file>` | One of them. |
 | `GET /api/v1/channels/<n>/ptz` | Channel n's PTZ: state, capabilities, presets ([PTZ](#ptz)). |
 | `POST /api/v1/channels/<n>/ptz` | Move channel n's camera, stop it, a preset, home, a tour ([PTZ](#ptz)). |
+| `GET /api/v1/channels/<n>/detection` | What channel n's camera detects and how it is set, read from the camera ([Detection](#detection)). |
+| `PUT /api/v1/channels/<n>/detection` | Write detection settings to channel n's camera, then read them back. |
+| `GET /api/v1/ai/events` | Detections found again: the store's event log, the alarm log, their pictures ([Detection](#detection)). |
+| `GET /api/v1/ai/stats` | Detections counted per hour or day, camera and kind. |
 | `POST /api/v1/discovery/autoadd` | Add every new device to the empty channels. |
 | `POST /api/v1/devices/test` | Connect to a camera described by hand: codec and size, or why not. |
 | `GET /api/v1/record/…` | The recordings: status, days, spans, events, MSE pieces, export ([Recordings](#recordings)). |
@@ -1668,6 +1673,112 @@ a channel goes to the next empty channel, in address order, with these
 credentials (one URL per device: for an NVR or DVR found this way, its
 first channel). The configuration is saved once, at the end; the results
 say which device went where.
+
+## Detection
+
+The recorder runs no detector of its own (a dual Cortex-A7 without an NPU):
+the cameras detect motion, people, faces, vehicles, a line crossed and a
+field entered on their own SoCs, and their events come in already ([Camera
+events](#camera-events)). What vigild does is read and change how each
+camera is set to detect, in the camera's own protocol, chosen as its
+events are (`cameras[].events`: `netip`, `onvif`; `auto`: NETIP for a
+`netip://` camera, ONVIF for the others):
+
+- **NETIP** (Xiongmai's configuration, ConfigGet 1042 / ConfigSet 1040):
+  `Detect.MotionDetect` (`Enable`, `Level` 1..6, `Region`: a 32-bit mask
+  per row, 22 columns x 18 rows honoured), `Detect.HumanDetection`
+  (`Enable`, `Sensitivity`, `PedRule`: line and area rules sharing the
+  slots), `Detect.FaceDetection`, `Detect.CarShapeDetection`; `SystemFunction`
+  (1360) `AlarmFunction` says which exist. Each object is written back
+  whole, as it was read, with only these fields changed.
+- **ONVIF** (the Analytics service): `GetSupportedRules`,
+  `GetAnalyticsModules` (the `tt:CellMotionEngine`'s `Sensitivity` and
+  `CellLayout`), `GetRules` (`tt:CellMotionDetector`'s `ActiveCells`,
+  `tt:LineDetector`'s `Segments`, `tt:FieldDetector`'s `Field`);
+  `ModifyAnalyticsModules`, `ModifyRules`, `CreateRules`, `DeleteRules`.
+  Which kinds are on is which rules there are (a line crossed while a line
+  is drawn); a vendor's people or vehicle rule shows as supported, not set
+  here.
+
+A camera is changed only by a `PUT` (or the screen's Save, after its
+question), never by vigild on its own. Every write is read back and
+compared: `verified: false` with `mismatch` when the camera answered OK
+and kept its own values (XM's ONVIF does: its `ModifyRules` and
+`CreateRules` change nothing). Reading or writing takes a few seconds; the
+request waits for it. Permission `cameras`.
+
+### `GET /api/v1/channels/<n>/detection`
+
+```json
+{"channel": 1, "state": "ready", "backend": "netip", "error": "",
+ "supported": ["motion", "human", "line_crossing", "intrusion"],
+ "editable": {"enabled": ["motion", "human", "line_crossing", "intrusion"],
+              "sensitivity": {"motion": 20, "human": 50},
+              "motion_region": {"columns": 22, "rows": 18},
+              "lines": 4, "line_direction": true, "fields": 4, "field_points": 8,
+              "lines_and_fields": 4},
+ "settings": {"enabled": ["motion", "line_crossing"],
+              "sensitivity": {"motion": 40, "human": 50},
+              "motion_region": ["1111111111111111111111", "..."],
+              "lines": [{"a": [0.1, 0.75], "b": [0.9, 0.75], "direction": "both"}],
+              "fields": [[[0.2, 0.2], [0.8, 0.2], [0.8, 0.8], [0.2, 0.8]]]}}
+```
+
+`state`: `ready`; `none` (the camera has no detection to set this way:
+`error` says why); `error` (unreachable, refused); `off` (no camera, or it
+is disabled). `editable` is what can be changed here: the kinds that can
+be switched, the sensitivities with the camera's step on 0..100 (XM's
+motion `Level` 1..6 is 0, 20, .. 100), the motion grid, how many lines and
+fields (`lines_and_fields`: together at most, when they share the
+camera's rules), whether a line's direction can be set. Points are `[x,
+y]` from the picture's top left, 0..1; a row of `motion_region` is a
+column per character, `1` watched. A line's `direction`: `both`, `a_to_b`
+(crossing from its left to its right as seen walking from `a` to `b`),
+`b_to_a`. `?cached=1`: what was read last, without asking the camera.
+
+### `PUT /api/v1/channels/<n>/detection`
+
+`{"settings": {...}}` (or the settings object itself), the keys of `GET`'s
+`settings`; what it leaves out stays as the camera has it. The camera is
+read first, the settings checked against what it can do (`400` with the
+reason, nothing sent: too many lines, a field of fewer than 3 points, a
+region of the wrong shape), written, and read back: `200` with the
+camera's state after it, `verified` and `mismatch`. `409` for a camera
+without detection settings, `502` when it cannot be read or refuses them,
+`404` for an empty channel.
+
+```sh
+# motion on the top half only, a little more sensitive
+curl -u root:pw -X PUT http://nvr:8080/api/v1/channels/1/detection -d '{"settings": {
+  "sensitivity": {"motion": 60},
+  "motion_region": ["1111111111111111111111", "... 9 rows of 1s, then 9 of 0s ..."]}}'
+```
+
+### `GET /api/v1/ai/events` and `GET /api/v1/ai/stats`
+
+The detections found again, for the AI page's Event search and Statistics
+(permission `playback`). The store's event log (`GET /api/v1/record/events`,
+[Recordings](#recordings)) is the source; the alarm log adds what the store
+has not (no disk then; one the store has, the same camera and kind within
+2 s, is not counted twice); a picture of the snapshot directory taken
+within 30 s of the start, of the same camera and kind
+(`cameras[].snapshot_on_event`), is the event's. Only the cameras' kinds
+(`motion` .. `other`), not the recorder's.
+
+| Query | |
+|---|---|
+| `from`, `to` | Unix times: events that began in the range (required). |
+| `camera` | 1..16; none: every camera. |
+| `type` | Kinds, `human,vehicle`; none: every kind. |
+| `limit`, `order` | `/ai/events` only: 1..5000 (default 500); `desc` (default) or `asc`. |
+| `bucket` | `/ai/stats` only: `hour` or `day` (default; from local midnight). At most 96 buckets: a longer range is cut. |
+
+`/ai/events`: `{"total", "events": [{"time", "duration", "camera", "type",
+"recorded", "source": "store" | "alarm_log", "snapshot"}]}` (`snapshot`:
+the file's name, `GET /api/v1/snapshots/<file>`). `/ai/stats`: `{"bucket",
+"from", "to", "events", "totals": {"motion": 12, ...}, "people" (human and
+face), "vehicles", "buckets": [{"start", "counts"}], "cameras": [{"camera",
+"counts"}]}`.
 
 ## Recordings
 
