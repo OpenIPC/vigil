@@ -5,6 +5,10 @@ add_test(NAME core COMMAND test_core ${CMAKE_CURRENT_SOURCE_DIR}/data)
 add_executable(test_discovery test_discovery.c)
 target_link_libraries(test_discovery PRIVATE vigil_core)
 add_test(NAME discovery COMMAND test_discovery ${CMAKE_CURRENT_SOURCE_DIR}/data)
+# The alarm and operation logs: RAM, the disk's files, the flash copy.
+add_executable(test_logs test_logs.c)
+target_link_libraries(test_logs PRIVATE vigil_core)
+add_test(NAME logs COMMAND test_logs ${CMAKE_CURRENT_BINARY_DIR})
 add_executable(test_onvif test_onvif.c)
 target_link_libraries(test_onvif PRIVATE vigil_core)
 add_test(NAME onvif COMMAND test_onvif ${CMAKE_CURRENT_SOURCE_DIR}/data)
@@ -15,11 +19,18 @@ add_test(NAME ptz COMMAND test_ptz ${CMAKE_CURRENT_BINARY_DIR})
 # src/sys on a fake root: fake /etc, /sys, /proc and /dev files, and a
 # recorder in place of ifup, mkfs, mount, date, ntpd, hostname, curl.
 add_executable(test_sys test_sys.c sys_fake.c test_sys_net.c test_sys_time.c test_sys_curl.c
-               test_sys_disk.c test_sys_mgmt.c test_sys_maint.c test_sys_fwup.c)
+               test_sys_disk.c test_sys_mgmt.c test_sys_maint.c test_sys_fwup.c test_sys_log.c)
 target_include_directories(test_sys PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(test_sys PRIVATE vigil_sys)
 target_compile_definitions(test_sys PRIVATE FAKE_SYSUPGRADE="${CMAKE_CURRENT_SOURCE_DIR}/fake_sysupgrade.sh")
 add_test(NAME sys COMMAND test_sys)
+
+# snapshot.c (src/app) on a faked decoder picture; snapshot_nvr decodes
+# what it made with PIL.
+add_executable(test_snapshot test_snapshot.c ${CMAKE_SOURCE_DIR}/src/app/snapshot.c
+               ${CMAKE_SOURCE_DIR}/src/app/jpeg_enc.c)
+target_include_directories(test_snapshot PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
+target_link_libraries(test_snapshot PRIVATE vigil_sys vigil_core)
 
 if(TARGET vigil_api)
   add_executable(test_api test_api.c)
@@ -36,7 +47,7 @@ endif()
 if(TARGET vigil_ui)
   # The on-screen UI on an in-memory display, with the real evdev reader,
   # the bridge and the configuration store, and fake channels.
-  add_executable(test_ui test_ui.c ${CMAKE_SOURCE_DIR}/src/app/ui_bridge.c
+  add_executable(test_ui test_ui.c ${CMAKE_SOURCE_DIR}/src/app/ui_bridge.c ${CMAKE_SOURCE_DIR}/src/app/ui_logs_bridge.c
                  ${CMAKE_SOURCE_DIR}/src/app/ui_mgmt.c ${CMAKE_SOURCE_DIR}/src/app/input_evdev.c)
   target_include_directories(test_ui PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
   target_compile_definitions(test_ui PRIVATE VIGIL_VERSION="${PROJECT_VERSION}")
@@ -82,6 +93,9 @@ if(Python3_FOUND)
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/ui_compare.py $<TARGET_FILE:test_ui>
                      ${CMAKE_CURRENT_SOURCE_DIR}/ui ${CMAKE_CURRENT_BINARY_DIR}/ui)
   endif()
+  add_test(NAME snapshot_nvr COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/snapshot_nvr_test.py
+                                    $<TARGET_FILE:test_snapshot> ${CMAKE_CURRENT_BINARY_DIR}/snapshot_nvr)
+  set_tests_properties(snapshot_nvr PROPERTIES SKIP_RETURN_CODE 77)
   foreach(clip testsrc_640x360.h264 majestic_1080p.h265)
     add_test(NAME netip_${clip}
              COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/run_netip.sh $<TARGET_FILE:vigild>
@@ -146,6 +160,12 @@ if(Python3_FOUND)
     add_test(NAME events_e2e
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/events_test.py $<TARGET_FILE:vigild>
                      ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264)
+    # Snapshots: the cameras' own (NETIP, ONVIF, a URL), the API's logins
+    # (Digest too), the ONVIF server's GetSnapshotUri, pictures on events,
+    # mailed, and the directory's cap.
+    add_test(NAME snapshot_e2e
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/snapshot_test.py $<TARGET_FILE:vigild>
+                     ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264)
     # Configuration export and import between two vigild with keys of
     # their own, and the reset of vigil's settings, through the API.
     add_test(NAME backup_e2e
@@ -164,6 +184,11 @@ if(Python3_FOUND)
                      ${CMAKE_CURRENT_SOURCE_DIR}/fake_sysupgrade.sh)
     add_test(NAME api_e2e
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/api_test.py $<TARGET_FILE:vigild>
+                     ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264)
+    # The alarm and operation logs from real actions, kept on the disk and
+    # the flash across restarts; the logs' endpoints and exports.
+    add_test(NAME logs_e2e
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/logs_test.py $<TARGET_FILE:vigild>
                      ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264)
   endif()
   foreach(case h264:none h264:digest h264:basic h265:none h264:wrong)

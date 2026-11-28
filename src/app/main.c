@@ -8,6 +8,7 @@
  *   -> channels_start (one thread per camera: source -> decode + record)
  *   -> mgmt_start (the management pages' jobs and timers: network
  *      rollback, NTP, DDNS, network storage, alarm center, mail)
+ *   -> snapshot_start (still pictures: on camera events, for the screen)
  *   -> ptz_start (the cameras' PTZ: a worker per channel once used)
  *   -> api_start (HTTP/WebSocket API on its own threads, if configured),
  *      web_start (the zero channel), onvif_start (the ONVIF server and
@@ -45,6 +46,7 @@
 #include "hal_display.h"
 #include "hal_audio.h"
 #include "log.h"
+#include "logs.h"
 #include "mgmt.h"
 #include "net.h"
 #include "source.h"
@@ -54,9 +56,29 @@
 #include "rtsp_server.h"
 #include "secret.h"
 #include "sys.h"
+#include "snapshot.h"
 #include "web.h"
 
 static volatile sig_atomic_t g_stop;
+
+/* The API's snapshots (api.h) are snapshot.h's. */
+static int api_snap_take(int ch, const char *source, unsigned char **jpeg, size_t *len, char *used, size_t ucap,
+                         int *status, char *err, size_t cap)
+{
+    int src = snapshot_src(source);
+    return snapshot_take(ch, src < 0 ? SNAPSHOT_AUTO : (snapshot_src_t)src, jpeg, len, used, ucap, status, err, cap);
+}
+
+static int api_snap_save(int ch, const char *source, char *name, size_t ncap, char *used, size_t ucap, int *status,
+                         char *err, size_t cap)
+{
+    int src = snapshot_src(source);
+    return snapshot_save(ch, src < 0 ? SNAPSHOT_AUTO : (snapshot_src_t)src, "manual", name, ncap, used, ucap, status,
+                         err, cap);
+}
+
+static const api_snapshot_ops_t g_snap_ops = { api_snap_take, api_snap_save };
+
 static void on_signal(int s) { (void)s; g_stop = 1; }
 
 /* ---- -s: everything written to stdout/stderr goes to syslog ---------------
@@ -413,7 +435,20 @@ static void ptz_names_path(char *out, size_t cap)
     else snprintf(out, cap, "vigil.ptz.json");
 }
 
+static void apply_config_(void);
+
+/* On the main thread, which is also the screen's: what applying a
+ * configuration changes by itself (a port put back) is the system's. */
 static void apply_config(void)
+{
+    char user[32], source[16], addr[48];
+    oplog_actor_get(user, sizeof user, source, sizeof source, addr, sizeof addr);
+    oplog_actor("", "system", "");
+    apply_config_();
+    oplog_actor(user, source, addr);
+}
+
+static void apply_config_(void)
 {
     if (mgmt_power_pending() != MGMT_POWER_NONE) g_stop = 1;    /* reboot or shutdown: stop first */
     servers_quiet();
@@ -538,6 +573,7 @@ int main(int argc, char **argv)
             memset(cam, 0, sizeof *cam);
             snprintf(cam->url, sizeof cam->url, "%s", urls[i]);
             snprintf(cam->events, sizeof cam->events, "auto");
+            snprintf(cam->snapshot_on_event, sizeof cam->snapshot_on_event, "off");
             cam->enabled = 1;
             snprintf(cam->ptz, sizeof cam->ptz, "auto");
         }
@@ -571,16 +607,25 @@ int main(int argc, char **argv)
         log_to_syslog_stop();
         return wrc;
     }
-    /* The passwords' key (secret.h), made now if there is none, so that
-     * it exists before the first password is set. Not for -w, which may
-     * run on a build host (-f /dev/null). */
-    secret_ensure_key();
+    /* The passwords' key (secret.h) is not made here but when the first
+     * password is sealed: just after a first power-on the kernel's random
+     * numbers may not be ready yet, and start-up does not wait for them. */
+    /* The alarm and operation logs: their copies on flash beside the
+     * configuration, the recording disk once there is one (logs.h). */
+    char logdir[300];
+    snprintf(logdir, sizeof logdir, "%s", cfg_path);
+    char *slash = strrchr(logdir, '/');
+    if (slash) snprintf(slash + 1, sizeof logdir - (size_t)(slash + 1 - logdir), "%s", LOGS_DIR);
+    else snprintf(logdir, sizeof logdir, "%s", LOGS_DIR);
+    if (logs_start(logdir, alarm_feed_poll) < 0) vg_log("logs: cannot start their thread; the alarm and operation logs stay in memory");
+    oplog_push("", "system", "start", "vigild " VIGIL_VERSION);
 
     vg_mode_t out = { SCREEN_W, SCREEN_H, 60 };
     if (config_output_mode(cfg.display.output, &out.w, &out.h, &out.hz) < 0) vg_log("display.output: bad");
     snprintf(g_output, sizeof g_output, "%s", cfg.display.output);
     if (hal_init(SCREEN_W, SCREEN_H, &out) < 0) {
         vg_log("platform init failed");
+        logs_stop();
         log_to_syslog_stop();
         return 1;
     }
@@ -607,11 +652,14 @@ int main(int argc, char **argv)
     apply_qos(&running);
     onvif_ev_set_self_port(running.onvif_server.enabled ? running.onvif_server.port : 0);
     if (cam_events_start() < 0) vg_log("camera events: cannot start the ticker; a pulse's stop comes late");
+    if (alarm_feed_start() < 0) vg_log("logs: no room to subscribe to the camera events; not in the alarm log");
     if (channels_start(&cc, caps->display ? tiles : NULL) == 0) {
         config_mark_applied(g_applied_gen);
         if (mgmt_start() < 0) vg_log("mgmt: cannot start its threads; the management pages will not act");
         mgmt_fw_quiet_hook(1);
         disc_set_max_channels(caps->max_channels);
+        if (snapshot_start() < 0) vg_log("snapshots: cannot start the worker; none on events or from the screen");
+        api_set_snapshots(&g_snap_ops);
         char ptz_path[256];
         ptz_names_path(ptz_path, sizeof ptz_path);
         ptz_start(ptz_path);
@@ -636,12 +684,16 @@ int main(int argc, char **argv)
         web_stop();
         api_stop();
         ptz_shutdown();                 /* every move stopped before the channels go */
+        snapshot_stop();
         disc_shutdown();
         mgmt_stop();
         channels_stop();
     }
+    alarm_feed_stop();
     cam_events_stop();
     hal_shutdown();
+    if (mgmt_power_pending() == MGMT_POWER_NONE) oplog_push("", "system", "stop", NULL);
+    logs_stop();                        /* written out: the disk, the flash copies */
     vg_log("stopped");
     /* Reboot or shutdown asked for (UI, API): after the clean stop. */
     if (mgmt_power_pending() != MGMT_POWER_NONE) mgmt_power_run(mgmt_power_pending());

@@ -2,7 +2,6 @@
 /* users.c — vigil's own accounts (see users.h). */
 #define _DEFAULT_SOURCE
 #include <errno.h>
-#include <fcntl.h>
 #include <pthread.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -15,12 +14,14 @@
 #include "cJSON.h"
 #include "config.h"
 #include "log.h"
+#include "logs.h"
 #include "md5.h"
 #include "schema.h"
 #include "schema_yaml.h"
 #include "secret.h"
 #include "sha1.h"
 #include "users.h"
+#include "vg_random.h"
 
 #define FILE_MAX (64u << 10)
 #define HASH_MAX 128
@@ -342,9 +343,13 @@ static int drop_old_system(system_rec_t *s)
 static int migrate(users_db_t *db)
 {
     int change = 0, sealed = 0;
+    /* Not while the kernel's random numbers are not ready (just after
+     * power-on): the first load is at start-up, which does not wait for
+     * them; the old field works meanwhile, and is sealed at a later start. */
+    int may_seal = vg_random_ready();
     for (int i = 0; i < db->n_users; ++i) {
         user_rec_t *u = &db->users[i];
-        if (!u->password_enc[0] && u->onvif[0]) {
+        if (!u->password_enc[0] && u->onvif[0] && may_seal) {
             unsigned char pass[KEY_MAX];
             char aad[64];
             int n = auth_base64_decode(u->onvif, strlen(u->onvif), pass, sizeof pass - 1);
@@ -542,10 +547,7 @@ static const char SALT_CHARS[] = "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefgh
 int users_hash(const char *pass, char *out, size_t cap)
 {
     unsigned char rnd[16];
-    int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
-    ssize_t n = fd >= 0 ? read(fd, rnd, sizeof rnd) : -1;
-    if (fd >= 0) close(fd);
-    if (n != (ssize_t)sizeof rnd) return -1;            /* no salt without randomness */
+    if (secret_random(rnd, sizeof rnd) < 0) return -2;  /* no salt without randomness */
     char salt[sizeof rnd + 1];
     for (size_t i = 0; i < sizeof rnd; ++i) salt[i] = SALT_CHARS[rnd[i] % 64];
     salt[sizeof rnd] = 0;
@@ -587,8 +589,9 @@ static users_rc_t new_password(const char *aad, const char *pass, char hash[HASH
 {
     users_rc_t rc = check_password(pass, e);
     if (rc) return rc;
-    if (users_hash(pass, hash, HASH_MAX) < 0)
-        return fail(e, USERS_EIO, "password", "%scannot hash passwords here (crypt)", "");
+    int h = users_hash(pass, hash, HASH_MAX);
+    if (h == -2) return fail(e, USERS_EIO, "password", "%s", secret_strerror(SECRET_ENORAND));
+    if (h < 0) return fail(e, USERS_EIO, "password", "%scannot hash passwords here (crypt)", "");
     secret_rc_t s = secret_seal(aad, pass, enc, ENC_MAX);
     if (s != SECRET_OK) {
         char key[200];
@@ -629,7 +632,10 @@ users_rc_t users_add(const char *name, const char *group, const char *password, 
         snprintf(u->password, sizeof u->password, "%s", hash);
         snprintf(u->password_enc, sizeof u->password_enc, "%s", enc);
         rc = save_locked(&db, e);
-        if (!rc) vg_log("users: added %s (group %s%s)", name, group, enabled ? "" : ", disabled");
+        if (!rc) {
+            vg_log("users: added %s (group %s%s)", name, group, enabled ? "" : ", disabled");
+            oplog_pushf(NULL, NULL, "user_added", "%s (group %s%s)", name, group, enabled ? "" : ", disabled");
+        }
     }
     pthread_mutex_unlock(&g_lock);
     wipe(enc, sizeof enc);
@@ -663,9 +669,12 @@ users_rc_t users_update(const char *name, const char *group, int enabled, const 
             drop_old_user(u);
         }
         rc = save_locked(&db, e);
-        if (!rc)
+        if (!rc) {
             vg_log("users: changed %s:%s%s%s%s", name, group ? " group " : "", group ? group : "",
                    enabled < 0 ? "" : enabled ? " enabled" : " disabled", password ? " password" : "");
+            oplog_pushf(NULL, NULL, "user_changed", "%s:%s%s%s%s", name, group ? " group " : "", group ? group : "",
+                        enabled < 0 ? "" : enabled ? " enabled" : " disabled", password ? " password" : "");
+        }
     }
     pthread_mutex_unlock(&g_lock);
     wipe(enc, sizeof enc);
@@ -687,7 +696,10 @@ users_rc_t users_delete(const char *name, users_err_t *e)
         memmove(&db.users[i], &db.users[i + 1], sizeof db.users[0] * (size_t)(db.n_users - i - 1));
         --db.n_users;
         rc = save_locked(&db, e);
-        if (!rc) vg_log("users: deleted %s", name);
+        if (!rc) {
+            vg_log("users: deleted %s", name);
+            oplog_push(NULL, NULL, "user_deleted", name);
+        }
     }
     pthread_mutex_unlock(&g_lock);
     wipe(&db, sizeof db);
@@ -727,6 +739,7 @@ users_rc_t users_group_set(const char *name, unsigned perms, int create, users_e
                     snprintf(list + l, sizeof list - l, "%s%s", l ? "," : "", users_perm_names[i]);
                 }
             vg_log("users: group %s %s: %s", name, create ? "added" : "changed", list[0] ? list : "nothing");
+            oplog_pushf(NULL, NULL, create ? "group_added" : "group_changed", "%s: %s", name, list[0] ? list : "nothing");
         }
     }
     pthread_mutex_unlock(&g_lock);
@@ -753,7 +766,10 @@ users_rc_t users_group_delete(const char *name, users_err_t *e)
         memmove(&db.groups[i], &db.groups[i + 1], sizeof db.groups[0] * (size_t)(db.n_groups - i - 1));
         --db.n_groups;
         rc = save_locked(&db, e);
-        if (!rc) vg_log("users: group %s deleted", name);
+        if (!rc) {
+            vg_log("users: group %s deleted", name);
+            oplog_push(NULL, NULL, "group_deleted", name);
+        }
     }
     pthread_mutex_unlock(&g_lock);
     wipe(&db, sizeof db);
@@ -805,6 +821,7 @@ users_rc_t users_set_system_password(const char *password, users_err_t *e)
     }
     pthread_mutex_unlock(&g_lock);
     wipe(enc, sizeof enc);
+    oplog_push(NULL, NULL, "password_changed", api.user);   /* the shadow file has it either way */
     if (rc == USERS_OK) vg_log("users: the system account's (%s) password changed", api.user);
     else vg_log("users: the system account's password changed in %s, but not kept for RTSP, ONVIF and NETIP: %s",
                 api.shadow, e->msg);
@@ -822,6 +839,9 @@ users_rc_t users_set_system_password(const char *password, users_err_t *e)
 static void keep_password(const char *name, const char *pass, const char *acct, const char *id)
 {
     char aad[96];
+    /* A login does not wait for random numbers (just after power-on): the
+     * password is kept at a later one. */
+    if (!vg_random_ready()) return;
     if (id) system_aad(acct, aad, sizeof aad);
     else user_aad(name, aad, sizeof aad);
     users_db_t *db = malloc(sizeof *db);

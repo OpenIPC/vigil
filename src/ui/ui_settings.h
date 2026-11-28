@@ -77,7 +77,10 @@ int   ui_maint_scan_line(char *out, size_t cap, char *disk, size_t dcap);
 void *ui_fwup_open(ui_set_t *s, lv_obj_t *pane);
 void  ui_fwup_close(void *st);
 /* Operation, on entry `first`. */
-enum { UI_OPERATION_INFO, UI_OPERATION_UPGRADE, UI_OPERATION_EXPORT, UI_OPERATION_IMPORT, UI_OPERATION_RESET };
+enum {
+    UI_OPERATION_INFO, UI_OPERATION_UPGRADE, UI_OPERATION_EXPORT, UI_OPERATION_IMPORT, UI_OPERATION_RESET,
+    UI_OPERATION_LOGS,
+};
 void  ui_operation_open(int first);
 
 lv_group_t *ui_set_group(ui_set_t *s);

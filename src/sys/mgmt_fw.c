@@ -19,6 +19,7 @@
 #include "config.h"
 #include "events.h"
 #include "log.h"
+#include "logs.h"
 #include "mgmt.h"
 #include "sys.h"
 #include "sys_fwup.h"
@@ -53,11 +54,19 @@ static int              g_threads;          /* fw and check threads alive */
 static int              g_quiet, g_quiet_ack, g_quiet_hooked;
 static int              g_handed;           /* sysupgrade started */
 static int              g_held;             /* recording held off record.path */
+/* Who confirmed the upgrade (the operation log's actor on that thread):
+ * the flash and its outcome happen on the job's thread, logged as theirs. */
+static char             g_by_user[64], g_by_src[24];
 
+/* Copy, cut to fit. A loop, not strnlen(s, n - 1): the source is often
+ * the smaller buffer, and a bound past its end is what _FORTIFY_SOURCE's
+ * strnlen check aborts on (gcc -O2 warns of it, -Wstringop-overread). */
 static void cp(char *d, size_t n, const char *s)
 {
-    size_t l = strnlen(s ? s : "", n - 1);
-    memcpy(d, s ? s : "", l);
+    size_t l = 0;
+    if (s)
+        while (l + 1 < n && s[l]) ++l;
+    if (l) memcpy(d, s, l);
     d[l] = 0;
 }
 #define CP(dst, src) cp((dst), sizeof(dst), (src))
@@ -108,6 +117,7 @@ static void cleanup(void)
     rm(FW_CURL_LOG);
 }
 
+static void oplog_outcome(const char *outcome);
 static void end(mgmt_fw_state_t s, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 static void end(mgmt_fw_state_t s, const char *fmt, ...)
 {
@@ -117,13 +127,42 @@ static void end(mgmt_fw_state_t s, const char *fmt, ...)
     vsnprintf(msg, sizeof msg, fmt, ap);
     va_end(ap);
     pthread_mutex_lock(&L);
+    int confirmed = g_confirmed;
     g_st.state = s;
     CP(g_st.msg, msg);
     g_st.finished = time(NULL);
     pthread_mutex_unlock(&L);
     cleanup();
     vg_log("mgmt: firmware upgrade %s: %s", mgmt_fw_state_name(s), msg);
+    if (confirmed && s == FWU_FAILED) {
+        char o[300];
+        snprintf(o, sizeof o, "failed: %s", msg);
+        oplog_outcome(o);
+    }
     if (s == FWU_FAILED) events_push(0, "firmware upgrade failed");
+}
+
+/* "<from> -> <to>" for the operation log (caller holds L or owns g_st). */
+static void route(char *out, size_t cap)
+{
+    snprintf(out, cap, "%.60s -> %.70s", g_st.from.id[0] ? g_st.from.id : "?",
+             g_st.to_id[0] ? g_st.to_id : g_st.to[0] ? g_st.to : g_st.what[0] ? g_st.what : "?");
+}
+
+/* The upgrade's outcome in the operation log, once it was confirmed. */
+static void oplog_outcome(const char *outcome)
+{
+    char r[160], d[400];
+    pthread_mutex_lock(&L);
+    route(r, sizeof r);
+    pthread_mutex_unlock(&L);
+    snprintf(d, sizeof d, "%s: %.230s", r, outcome);
+    oplog_push("", "system", "firmware_upgrade", d);
+}
+
+static void take_actor(void)
+{
+    oplog_actor_get(g_by_user, sizeof g_by_user, g_by_src, sizeof g_by_src, NULL, 0);
 }
 
 /* Another change that must not run under an upgrade: 1 and why. */
@@ -607,6 +646,14 @@ static void flash(const char *path)
     pthread_mutex_unlock(&L);
     vg_log("mgmt: firmware upgrade: sysupgrade %s%s (%s -> %s)", arg, wipe ? " -n" : "",
            snap.from.id[0] ? snap.from.id : "?", snap.to[0] ? snap.to : "?");
+    {
+        char r[160], d[200];
+        pthread_mutex_lock(&L);
+        route(r, sizeof r);
+        pthread_mutex_unlock(&L);
+        snprintf(d, sizeof d, "%s%s", r, wipe ? ", settings reset" : "");
+        oplog_push(g_by_user, g_by_src[0] ? g_by_src : NULL, "firmware_upgrade", d);
+    }
     events_push(0, "firmware upgrade: do not power off");
     /* sysupgrade stops vigild within a second or two: the screen (a
      * refresh, a frame) and the pages (a WebSocket push) see the hand-over
@@ -706,6 +753,7 @@ static void fresh(int source, const char *what, int wipe, int confirm)
     g_st.started = time(NULL);
     g_confirmed = confirm != 0;
     g_cancel = 0;
+    take_actor();
 }
 
 int mgmt_fw_start(int source, const char *what, int wipe, int confirm, char *err, size_t cap)
@@ -856,6 +904,7 @@ int mgmt_fw_confirm(char *err, size_t cap)
     }
     if (busy(err, cap)) return MGMT_EBUSY;
     pthread_mutex_lock(&L);
+    take_actor();
     g_confirmed = 1;
     pthread_cond_broadcast(&C);
     pthread_mutex_unlock(&L);
@@ -987,6 +1036,9 @@ static void judge_log(void)
     rm(FW_MARKER);
     vg_log("mgmt: firmware upgrade failed: %s", msg);
     events_push(0, "firmware upgrade failed");
+    char o[300];
+    snprintf(o, sizeof o, "failed: %s", msg);
+    oplog_outcome(o);
 }
 
 /* sysupgrade still holds its lock: watched until it lets go. */
@@ -1083,6 +1135,9 @@ void mgmt_fw_init(void)
     pthread_mutex_unlock(&L);
     vg_log("mgmt: firmware: %s", msg);
     events_push(0, s == FWU_DONE ? "firmware upgraded" : "firmware upgrade failed");
+    char d[400];
+    snprintf(d, sizeof d, "%.60s -> %.60s: %s", from[0] ? from : "?", now, s == FWU_DONE ? "done" : "failed: the old build came back");
+    oplog_push("", "system", "firmware_upgrade", d);
 }
 
 void mgmt_fw_shutdown(void)

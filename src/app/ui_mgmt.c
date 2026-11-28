@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "logs.h"
 #include "mgmt.h"
 #include "secret.h"
 #include "sys.h"
@@ -28,11 +29,15 @@
 
 #define ETH "eth0"
 
-/* Copy, cut to fit: the model's fields are smaller than the backends'. */
+/* Copy, cut to fit. A loop, not strnlen(s, n - 1): the source is often
+ * the smaller buffer, and a bound past its end is what _FORTIFY_SOURCE's
+ * strnlen check aborts on (gcc -O2 warns of it, -Wstringop-overread). */
 static void cp(char *d, size_t n, const char *s)
 {
-    size_t l = strnlen(s, n - 1);
-    memcpy(d, s, l);
+    size_t l = 0;
+    if (s)
+        while (l + 1 < n && s[l]) ++l;
+    if (l) memcpy(d, s, l);
     d[l] = 0;
 }
 #define CP(dst, src) cp((dst), sizeof(dst), (src))
@@ -595,7 +600,10 @@ static int system_password(const char *current, const char *pass, char *field, s
 static int login_(const char *name, const char *pass, unsigned *perms, char *why, size_t cap)
 {
     users_reload();
-    return users_login(name, pass, perms, why, cap);
+    int rc = users_login(name, pass, perms, why, cap);
+    oplog_actor("", "screen", "");
+    oplog_login(name, rc == 1, 0, 0);
+    return rc;
 }
 #endif
 

@@ -9,6 +9,7 @@
 #include "icons.h"
 #include "ui_app.h"
 #include "ui_layout.h"
+#include "ui_logs.h"
 #include "ui_settings.h"
 #include "ui_theme.h"
 
@@ -248,6 +249,10 @@ static void info_close(void *st)
     free(s);
 }
 
+/* Operation > Logs: the system, alarm and operation logs in one pane
+ * (ui_logs.c), the alarms first. */
+static void *logs_open(ui_set_t *s, lv_obj_t *pane) { return ui_logs_pane_open(s, pane, UI_LOG_ALARMS); }
+
 /* Operation's entries, in UI_OPERATION_* order (ui_settings.h). The
  * configuration's three (ui_set_backup.c) check their own permissions:
  * system and users, the accounts being part of it. */
@@ -257,7 +262,7 @@ static const ui_set_item_t g_items[] = {
     { "Export", &ui_icon_nav_basic, ui_cfg_export_open, NULL, NULL, NULL, ui_cfg_export_close },
     { "Import", &ui_icon_nav_disks, ui_cfg_import_open, NULL, NULL, NULL, ui_cfg_import_close },
     { "Factory reset", &ui_icon_nav_maint, ui_cfg_reset_open, NULL, NULL, NULL, ui_cfg_reset_close },
-    /* Logs (the logs viewer) goes here, last. */
+    { "Logs", &ui_icon_nav_logs, logs_open, NULL, NULL, NULL, ui_logs_pane_close },
 };
 
 void ui_system_open(void) { ui_settings_open("Operation", g_items, (int)(sizeof g_items / sizeof g_items[0]), 0); }

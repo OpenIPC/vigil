@@ -15,8 +15,8 @@ configuration schema, and how to run and test it without a board.
 live view                  tiles over the whole screen, clock in a corner
  |  navigation bar         bottom edge; Main menu, layouts, < page >, Pin, totals, clock
  |  page arrows            < > at the left and right edges, half way down
- |  context menu           right button: Main menu, Channels, Playback, Record, PTZ,
- |                         Display, Split > (layouts)
+ |  context menu           right button: Main menu, Snapshot (of that tile), Channels,
+ |                         Playback, Record, PTZ, Display, Split > (layouts)
  |  PTZ panel              the camera full screen, a panel on the right: pad, zoom,
  |                         focus, iris, speed, presets, tours; the picture moves it
  +-> Main menu             cards: PLAYBACK, AI, ALARM, OPERATION, BACKUP, DISPLAY
@@ -33,7 +33,9 @@ live view                  tiles over the whole screen, clock in a corner
       +-> ACCOUNT          settings screen: Users, Groups
       +-> OPERATION        settings screen: Information (platform, version, uptime,
       |    |               memory, storage), Upgrade (the firmware), Export,
-      |    |               Import, Factory reset (the configuration)
+      |    |               Import, Factory reset (the configuration), Logs
+      |    |               (System, Alarm and Operation log: filters, 50 rows
+      |    |               a page, an entry whole, Export to a disk)
       |    +-> Channel info: every channel's state, stream, codec,
       |                   size, fps, main stream, recording, events
       +-> DISPLAY          settings screen: Output, OSD (Clock, Camera names,
@@ -159,9 +161,10 @@ every chip over the video. PgUp/PgDn and `[`/`]` do the same.
 ![Page arrow](../tests/ui/page_arrow.png)
 
 The **context menu** (right button, or the Menu key) is, in this order:
-**Main menu**; **Channels** (the Channels page); **Playback**; **Record**
-(the recording settings); **PTZ** (the camera the menu was opened on,
-[below](#ptz)); **Display** (the Display settings
+**Main menu**; **Snapshot**, of the tile it was opened on (there only on a
+tile with a camera; full screen, of that camera); **Channels** (the Channels
+page); **Playback**; **Record** (the recording settings); **PTZ** (the camera
+the menu was opened on, [below](#ptz)); **Display** (the Display settings
 screen, below); **Split**, a
 submenu of the layouts; and **Exit**: Logout, Reboot, Shutdown, Cancel
 (below). Nothing else (full screen is a double click or Enter, pages the
@@ -170,6 +173,18 @@ it is in the menu, muted, and says "not available yet" when chosen, a
 placeholder for what comes next.
 
 ![Context menu with Split](../tests/ui/split_menu16.png)
+
+**Snapshot** (also `S` or F12 for the selected tile, or the one full
+screen) keeps a still picture of the camera in the snapshot directory on
+the recording disk ([api.md](api.md#snapshots)): the camera's own JPEG at
+its full size when it gives one (NETIP, ONVIF, a snapshot URL), else the
+picture decoded for the screen, at the tile's size. It is taken off the
+UI thread; a toast says the file's name, or why there is none (no disk
+for it, the camera has none and the channel is not decoded). There is no
+page to look through them yet: the API lists and serves them, and the
+playback page to come will show them on its timeline.
+
+![A snapshot kept](../tests/ui/snapshot_toast.png)
 
 **A submenu opens under the pointer**, as on a desktop: resting on Split
 for 200 ms (`duration.submenu_open` in `src/ui/theme.json`) opens it, so
@@ -443,7 +458,8 @@ the video), **None** (hard-edged, no outline) and **Box** (the opaque chip
 of earlier versions). A save applies to the live view at once.
 
 **Operation.** A settings screen: Information, Upgrade, then the
-configuration's Export, Import and Factory reset (above). *Information*: what the box is and how it is doing, read
+configuration's Export, Import and Factory reset (above), and Logs
+(below). *Information*: what the box is and how it is doing, read
 only (platform, version, uptime, memory, storage, refreshed every second),
 and Channel info. *Upgrade*: the firmware (docs/management.md, "Firmware
 upgrade"). At the top what runs (its build, version, platform and SoC,
@@ -486,6 +502,48 @@ sysupgrade's words, with OK. Needs the `system` permission, as Operation.
 ![Display, Output: picture, margins, sound](../tests/ui/display_output.png)
 ![Display, OSD](../tests/ui/display_osd.png)
 ![Display, OSD, scrolled to the end](../tests/ui/display_osd_end.png)
+
+### Logs
+
+Operation's last entry, **Logs**, is one pane with three pages behind
+the buttons on its top: **System log**, **Alarm log** (first) and
+**Operation log** (what each holds and where it is kept:
+[management.md](management.md#logs)).
+
+![The alarm log](../tests/ui/logs_alarms.png)
+
+- **Filters** at the top: Time (Today, Last 24 hours, Last 7 days, All,
+  or From ... to ..., which shows two date fields, `YYYY-MM-DD` with a
+  time if wanted), Type (the alarm types) or Action (the operations),
+  Channel (alarms), From (operations: screen, web, api, onvif, netip,
+  rtsp, system) or Level (system: errors, warnings and worse, ...), and
+  Search: text anywhere in the entry, any case, applied half a second
+  after the last key or at once with Enter; a mouse user gets the
+  on-screen keyboard. The system log's second drop-down picks syslog or
+  the kernel's (dmesg).
+- **The table**, newest first, 50 rows a page: **Newer** and **Older**
+  move by a page, the line between them says which entries are shown
+  ("51 - 100", "(the oldest)" on the last page). The 50 rows are made
+  once and refilled, so a long log costs no more of LVGL's memory than a
+  short one; past the newest 1000 alarms or 500 operations the pages come
+  from the files on the disk. The first page follows what comes in
+  (checked every 2 s); the system log does with **Follow** on.
+- **An entry**: the arrows move over the rows, Enter (or a click) shows
+  it whole, wrapped.
+- **Export** writes what the filters show, every page, into a new file
+  on a mounted disk or USB stick (`/mnt/...`, `/media/...`), as CSV or
+  text: `vigil-alarms-20261126-143205.csv`. It runs on a thread of its
+  own; a toast says how many entries went where. The operation log notes
+  the export. For the system log this is the way to keep it: the
+  firmware's ring is in RAM.
+
+The page needs the `system` permission, the Operation card's. The
+source behind it is `ui_logs_src_t` (`src/ui/ui_logs.h`), filled by
+`src/app/ui_logs_bridge.c`; it is not in `ui_model.h`, so the page stays
+one file and one line in the Operation page. Another settings screen can
+list the logs as one of its entries (`ui_logs_pane_open` /
+`ui_logs_pane_close`: the three logs with buttons to switch on top) or
+one log per entry (`ui_logs_page_open` / `ui_logs_close`).
 
 ## PTZ
 
@@ -967,6 +1025,7 @@ longer opens the on-screen keyboard: type into it.
 | | `1`, `4`, `8`, `9`, `0` | 1, 4, 8, 9 or 16 windows, with the selected camera in view (up to what the platform shows) |
 | | PgUp / PgDn, `[` / `]` | previous / next page |
 | | `M`, F2 | main menu |
+| | `S`, F12 | a snapshot of the selected camera (or the one full screen), kept; a toast says where |
 | | Menu key, Shift+F10 | context menu of the selected camera; Right (or Enter) on Split opens it, Left or Esc closes it |
 | | Tab | to the navigation bar (it comes up while it has the focus) |
 | | `P` | PTZ of the selected camera |
@@ -1054,8 +1113,8 @@ zone, the user editor),
 arrows (`live-page-arrow-next.png`, `-prev`), every tile state and the
 empty slots' "+" (`live-16.png`), `live-empty-plus-hover.png`,
 `camera-add-channel-4.png`, the Channel info page (`channel-info.png`,
-`channel-info-16.png`), Operation → Configuration (`config-export.png`,
-`config-import.png`, `config-reset.png`) and the on-screen keyboard (`osk-letters.png`,
+`channel-info-16.png`), the Logs screen (`logs-alarms.png`,
+`logs-alarms-page2.png`, `logs-operations.png`, `logs-system.png`) and the on-screen keyboard (`osk-letters.png`,
 `osk-shifted.png`, `osk-symbols.png`, `osk-above.png`), the text over a
 picture (`live-16-text-over-video.png`), Exit (`context-menu-exit.png`,
 `exit-chooser.png`, `reboot-confirm.png`, `shutdown-confirm.png`), the

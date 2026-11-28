@@ -104,6 +104,7 @@ ICONS = [
     ("ptz_close", "x.svg", 20, 2.25),
     ("nav_info", "info-circle.svg", 22, 2),
     ("nav_upgrade", "download.svg", 22, 2),
+    ("nav_logs", "file-text.svg", 22, 2),
 ]
 
 

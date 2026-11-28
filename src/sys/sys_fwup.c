@@ -19,10 +19,15 @@
 
 #define TAR_TIMEOUT 180             /* a 16 MiB archive through gzip on a slow ARM core */
 
+/* Copy, cut to fit. A loop, not strnlen(s, n - 1): the source is often
+ * the smaller buffer, and a bound past its end is what _FORTIFY_SOURCE's
+ * strnlen check aborts on (gcc -O2 warns of it, -Wstringop-overread). */
 static void cp(char *d, size_t n, const char *s)
 {
-    size_t l = strnlen(s ? s : "", n - 1);
-    memcpy(d, s ? s : "", l);
+    size_t l = 0;
+    if (s)
+        while (l + 1 < n && s[l]) ++l;
+    if (l) memcpy(d, s, l);
     d[l] = 0;
 }
 #define CP(dst, src) cp((dst), sizeof(dst), (src))
