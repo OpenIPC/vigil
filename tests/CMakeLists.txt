@@ -8,6 +8,10 @@ add_test(NAME discovery COMMAND test_discovery ${CMAKE_CURRENT_SOURCE_DIR}/data)
 add_executable(test_onvif test_onvif.c)
 target_link_libraries(test_onvif PRIVATE vigil_core)
 add_test(NAME onvif COMMAND test_onvif)
+# The backup jobs against a made-up store, into a temporary directory.
+add_executable(test_backup test_backup.c bak_fake.c)
+target_link_libraries(test_backup PRIVATE vigil_core)
+add_test(NAME backup COMMAND test_backup)
 
 # src/sys on a fake root: fake /etc, /sys, /proc and /dev files, and a
 # recorder in place of ifup, mkfs, mount, date, ntpd, hostname, curl.
