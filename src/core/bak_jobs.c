@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* backup.c — the backup jobs (backup.h): one worker thread, a short queue,
+/* bak_jobs.c — the backup jobs (bak_jobs.h): one worker thread, a short queue,
  * files written through a paced sink. */
 #define _DEFAULT_SOURCE
-#include "backup.h"
+#include "bak_jobs.h"
 
 #include <errno.h>
 #include <fcntl.h>

@@ -310,7 +310,7 @@ without re-encoding:
   share. A watermark-free file: the recorder signs nothing yet.
 
 To a USB stick or a share, exports are **backup jobs** in vigild
-([management.md](management.md#backup), `src/core/backup.c`): a job reads
+([management.md](management.md#video-backup), `src/core/bak_jobs.c`): a job reads
 the store through `src/core/bak_rec.c` (the spans, sizes estimated from the
 chunk table; the cut at a size; the export above, fragment by fragment
 into a file), paced to a rate and held back while the writer's queue is
@@ -435,6 +435,27 @@ Where the code settles what the design leaves open, or differs from it:
 - **Ring**: the oldest by start time; a stream that finds no chunk while
   the pool is still being made or rebuilt waits, it is not "disk full".
   A camera's size quota counts its chunks at their full size.
+- **Room for the others on the disk**: the pool leaves, beside its
+  reserve, what the logs keep beside the recording directory (`vigil-logs`:
+  8 x 2 MiB of alarms, 4 x 512 KiB of operations) and, when the snapshots'
+  directory is on the same filesystem (`snapshot.path` empty:
+  `<record.path>/../snapshots`), `snapshot.max_mb` of it (1 GiB when it
+  has no cap), at most a tenth of the disk. An existing pool keeps the
+  chunks it was made with.
+- **Disk work**: a format or an unmount from Storage holds recording off
+  the disk (`channels_rec_hold`, which closes the pool and opens it again
+  at `channels_rec_release`) beside the logs' `logs_hold`. Freeing chunks
+  (`DELETE recordings`) and taking a pool over are the writer thread's
+  work inside the pool and need no hold.
+- **Two event logs, for now**: the pool's event log (per chunk, for the
+  timeline and search) and the logs' alarm log (logs-viewer:
+  what happened, for people) both take the camera event hub's edges.
+  One may come to read the other later.
+- **Random**: a new pool's id comes from the kernel (`vg_random_wait`, up
+  to 5 s on the writer thread); if it is still not ready, from
+  `VG_RAND_WEAK` (clocks, pid, counter), said in the log: the id is not a
+  secret, it only has to differ from other pools'. A chunk's use number is
+  a counter, not random.
 - **Pre-allocation**: `posix_fallocate`; where it is not supported the
   file is filled with zeros 1 MiB at a time, resting three times as long
   as each write took (the core is POSIX: no I/O priorities).

@@ -57,12 +57,17 @@ comments; options override the file.
 
 - `src/core/` — channel threads, the access-unit normalizer (`au_norm`), SPS
   parsing, the recording store (`rec_store`, `rec_pool`, `rec_read`, `mp4`:
-  `docs/recording.md`), the backup jobs that copy recordings to files
-  (`backup.c`, reading the store through `bak_rec.c`), the segment writer (local inputs), events, small net/md5 helpers, the
-  passwords' cipher (`secret.c`, AES-GCM through libmbedcrypto), and the
+  `docs/recording.md`), the video backup jobs that copy recordings to files
+  (`bak_jobs.c`, reading the store through `bak_rec.c`), the segment writer (local inputs), events, small net/md5 helpers, the
+  passwords' cipher (`secret.c`, AES-GCM through libmbedcrypto), random
+  numbers (`vg_random.c`: strong for keys, nonces and session tokens,
+  refused before the kernel's pool is ready; weak only where a value just
+  has to differ), and the
   configuration: `schema.c` (generic engine), `config_schema.c` (every
   setting as a table row), `schema_yaml.c` (the file's YAML, via libyaml,
   to and from the same cJSON document), `config.c` (the file and the store).
+- `src/core/ptz*.c` — moving the cameras (PTZ): a worker per channel,
+  NETIP and ONVIF backends, the moves' safety stops (`docs/api.md`, PTZ).
 - `src/core/source/` — camera protocols behind `source_ops_t`: RTSP
   (`rtsp_client`, `rtp_depay`), NETIP, `capture:N`. A new protocol is one
   `source_<name>.c` listed in `source.c`.

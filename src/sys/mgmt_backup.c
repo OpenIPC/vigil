@@ -32,6 +32,27 @@ static unsigned (*volatile g_pace)(void);
 
 void mgmt_backup_set_pace(unsigned (*fn)(void)) { g_pace = fn; }
 
+static unsigned long long (*volatile g_kept)(const char *dir);
+
+void mgmt_backup_set_kept(unsigned long long (*fn)(const char *dir)) { g_kept = fn; }
+
+/* `avail` less what must stay free on the filesystem of `dir`. */
+static unsigned long long usable_room(const char *dir, unsigned long long avail)
+{
+    unsigned long long (*fn)(const char *) = g_kept;
+    unsigned long long k = fn ? fn(dir) : 0;
+    return avail > k ? avail - k : 0;
+}
+
+/* The job's own check of the room, the same way (bak_cfg_t.avail). */
+static long long avail_hook(const char *dir, void *user)
+{
+    (void)user;
+    struct statvfs v;
+    if (statvfs(dir, &v) < 0) return -1;
+    return (long long)usable_room(dir, (unsigned long long)v.f_bavail * v.f_frsize);
+}
+
 static unsigned pace_hook(void *user)
 {
     (void)user;
@@ -127,6 +148,12 @@ int mgmt_backup_dests(bak_dest_t *out, int max)
         if (x->recording) snprintf(x->why, sizeof x->why, "the recording share: a backup takes room from video");
     }
     free(c);
+    /* On the recording disk, the pool's reserve and its neighbours' room
+     * (logs, snapshots) are not a backup's. */
+    for (int i = 0; i < n; ++i) {
+        char p[256];
+        out[i].avail = usable_room(sys_path(p, sizeof p, out[i].mnt), out[i].avail);
+    }
     qsort(out, (size_t)n, sizeof *out, order);
     return n;
 }
@@ -155,6 +182,7 @@ static int path_dest(const char *path, bak_dest_t *x, char *err, size_t cap)
         x->total = (unsigned long long)v.f_blocks * v.f_frsize;
         x->avail = (unsigned long long)v.f_bavail * v.f_frsize;
     }
+    x->avail = usable_room(real, x->avail);
     x->recording = c && c->record.path[0] && (under(c->record.path, real) || under(real, c->record.path));
     free(c);
     x->usable = pl == REC_PLACE_OK;
@@ -276,7 +304,7 @@ static void done_hook(bak_job_t *j, void *user)
 
 int mgmt_backup_init(void)
 {
-    bak_cfg_t cfg = { .thread_init = thread_init, .pace = pace_hook, .done = done_hook };
+    bak_cfg_t cfg = { .thread_init = thread_init, .pace = pace_hook, .done = done_hook, .avail = avail_hook };
     /* No source here: the recording store sets it (bak_set_source). */
     return bak_start(&cfg);
 }

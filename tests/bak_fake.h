@@ -7,7 +7,7 @@
 
 #include <stdint.h>
 
-#include "backup.h"
+#include "bak_jobs.h"
 
 #define FAKE_SPANS  16
 #define FAKE_EVENTS 32

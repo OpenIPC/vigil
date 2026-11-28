@@ -9,7 +9,7 @@
  *            to tick, the total, the destination with its free room
  *            (a warning when it does not fit), the file layout, what
  *            happens to gaps, unmounting when done; Back up.
- *   Jobs     the backups vigild runs (backup.h), newest first: progress
+ *   Jobs     the backups vigild runs (bak_jobs.h), newest first: progress
  *            of the whole and of the file being written, speed, time
  *            left, Cancel; once done, the files and Unmount (safe to
  *            remove). They run in vigild, not in the page: leaving it
@@ -18,7 +18,7 @@
  * What the search found stays (in this file, on the UI thread) while
  * vigild runs: a look at Jobs and back finds it as it was. The live
  * view's context menu backs up the last minutes of one camera to the
- * first destination that is not the recording disk (ui_backup_quick).
+ * first destination that is not the recording disk (ui_vbackup_quick).
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -42,7 +42,7 @@
 
 enum { PAGE_SEARCH, PAGE_JOBS };
 
-static const ui_backup_t *BK(void) { return ui_model()->backup; }
+static const ui_vbackup_t *BK(void) { return ui_model()->vbackup; }
 
 static const char *const EV_NAMES[UI_BAK_EV_TYPES] = { "",          "Motion",      "Human",  "Face",
                                                        "Vehicle",   "Line crossing", "Intrusion", "Video loss",
@@ -1119,7 +1119,7 @@ static void jobs_close(void *st)
 
 static ui_set_item_t g_items[2];
 
-void ui_backup_open(void)
+void ui_vbackup_open(void)
 {
     if (!BK()) {
         ui_not_yet("Backup");
@@ -1134,9 +1134,9 @@ void ui_backup_open(void)
     ui_settings_open(TR(S_BACKUP), g_items, 2, any_active() ? PAGE_JOBS : PAGE_SEARCH);
 }
 
-int ui_backup_quick(int ch, int minutes)
+int ui_vbackup_quick(int ch, int minutes)
 {
-    const ui_backup_t *b = BK();
+    const ui_vbackup_t *b = BK();
     char cam[48];
     cam_text(ch + 1, cam, sizeof cam);
     if (!b || !b->available || !b->available()) {

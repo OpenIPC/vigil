@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* mgmt_backup.h — where backups go, for the API and the UI alike
- * (docs/management.md, "Backup"); the jobs themselves are backup.h's.
+ * (docs/management.md, "Video backup"); the jobs themselves are bak_jobs.h's.
  *
  * A destination is a mounted disk or partition (a USB stick, a second
  * disk: sys_disk.h lists them) or the network storage mounted at
@@ -23,7 +23,7 @@
 
 #include <stddef.h>
 
-#include "backup.h"
+#include "bak_jobs.h"
 
 #define MGMT_DESTS_MAX 16
 
@@ -47,6 +47,11 @@ void mgmt_backup_stop(void);
 /* What holds the backup back (the recording writer's queue): ms to wait,
  * 0 none. NULL: nothing does. */
 void mgmt_backup_set_pace(unsigned (*fn)(void));
+
+/* What must stay free on the filesystem of a directory (the recording
+ * pool's reserve and its neighbours' room, there): taken off a
+ * destination's free room and off what a job may fill. NULL: nothing. */
+void mgmt_backup_set_kept(unsigned long long (*fn)(const char *dir));
 
 /* The destinations now, usable first. How many. */
 int mgmt_backup_dests(bak_dest_t *out, int max);

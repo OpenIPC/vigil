@@ -1,14 +1,14 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* ui_bak.c — the Backup page's model (ui_model.h: ui_backup_t) on top of
- * backup.h and mgmt_backup.h: plain copies between their structs and the
+/* ui_bak.c — the Backup page's model (ui_model.h: ui_vbackup_t) on top of
+ * bak_jobs.h and mgmt_backup.h: plain copies between their structs and the
  * model's. Searching reads the store's chunk table in RAM; the jobs run
- * on backup.h's worker, never on the UI thread. */
+ * on bak_jobs.h's worker, never on the UI thread. */
 #define _DEFAULT_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-#include "backup.h"
+#include "bak_jobs.h"
 #include "mgmt.h"
 #include "mgmt_backup.h"
 #include "ui_bridge.h"
@@ -158,9 +158,9 @@ static int eject(const char *dest, char *err, size_t cap)
     return rc;
 }
 
-static const ui_backup_t g_bak = {
+static const ui_vbackup_t g_bak = {
     .available = available, .faststart = faststart, .days = days, .search = search, .dests = dests, .start = start, .jobs = jobs,
     .job = job, .cancel = cancel, .forget = forget, .eject = eject,
 };
 
-const ui_backup_t *ui_backup_model(void) { return &g_bak; }
+const ui_vbackup_t *ui_vbackup_model(void) { return &g_bak; }

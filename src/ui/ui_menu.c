@@ -69,7 +69,7 @@ static void open_now(void *arg)
     } else if (fn == FN_DISPLAY) {
         ui_display_open();
     } else if (fn == FN_BACKUP) {
-        ui_backup_open();
+        ui_vbackup_open();
     }
 }
 

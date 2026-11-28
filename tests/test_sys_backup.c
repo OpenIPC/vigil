@@ -24,6 +24,12 @@ void test_sys_backup(void);
 
 static bak_fake_t g_f;
 
+/* The recording pool's reserve and its neighbours' room on sda1: all of it. */
+static unsigned long long kept_all_on_sda1(const char *dir)
+{
+    return strstr(dir, "/mnt/sda1") ? 1ull << 62 : 0;
+}
+
 static int wait_bak(unsigned id, int secs, bak_job_t *j)
 {
     for (int i = 0; i < secs * 50; ++i) {
@@ -129,6 +135,16 @@ void test_sys_backup(void)
     r->split_bytes = 0;
     id = mgmt_backup_start(r, "sda1", 1, err, sizeof err);
     CHECK(id > 0 && wait_bak((unsigned)id, 10, &j) == BAK_DONE && r->split_bytes == 0, "forced: %s", err);
+    /* What the pool keeps free there is not a backup's: no room left. */
+    mgmt_backup_set_kept(kept_all_on_sda1);
+    n = mgmt_backup_dests(d, MGMT_DESTS_MAX);
+    rec = dest(d, n, "sda1");
+    usb = dest(d, n, "sdb1");
+    CHECK(rec && rec->avail == 0 && usb && usb->avail > 0, "the pool's kept room is off the recording disk's");
+    id = mgmt_backup_start(r, "sda1", 1, err, sizeof err);
+    CHECK(id > 0 && wait_bak((unsigned)id, 10, &j) == BAK_FAILED && strstr(j.msg, "needs"),
+          "a job there fails before writing: %s", j.msg);
+    mgmt_backup_set_kept(NULL);
     r->eject = 1;
     id = mgmt_backup_start(r, "nas", 0, err, sizeof err);
     CHECK(id > 0 && !r->eject && wait_bak((unsigned)id, 10, &j) == BAK_DONE, "the share, no unmount: %s", err);

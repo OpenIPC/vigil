@@ -7,6 +7,7 @@
 
 #include <pthread.h>
 #include <stdio.h>
+#include <sys/stat.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -18,7 +19,7 @@
 #define EVENTS_MAX 20000
 #define PACE_MS    200
 
-_Static_assert(BAK_EV_TYPES == REC_EV_TYPES, "backup.h's event types are the store's");
+_Static_assert(BAK_EV_TYPES == REC_EV_TYPES, "bak_jobs.h's event types are the store's");
 _Static_assert(BAK_CAMS == REC_CAMS, "the same cameras");
 
 /* The pool, while one is mounted (ours, or another recorder's to read). */
@@ -225,4 +226,12 @@ unsigned bak_rec_pace(void)
     unsigned v = last;
     pthread_mutex_unlock(&mu);
     return v;
+}
+
+unsigned long long bak_rec_kept(const char *dir)
+{
+    rec_pool_t *p = pool();
+    struct stat a, b;
+    if (!p || stat(dir, &a) < 0 || stat(p->dir, &b) < 0 || a.st_dev != b.st_dev) return 0;
+    return rec_pool_kept(p);
 }

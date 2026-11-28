@@ -10,6 +10,7 @@
  */
 #define _DEFAULT_SOURCE
 #include <fcntl.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -31,14 +32,19 @@
 #include "hal_audio.h"
 #include "hal_ui.h"
 #include "input_evdev.h"
+#include "logs.h"
+#include "sys.h"
+#include "sys_log.h"
 #include "ui_app.h"
 #include "ui_bridge.h"
 #include "ui_cursor.h"
 #include "ui_layout.h"
+#include "ui_logs.h"
 #include "ui_osk.h"
 #include "ui_theme.h"
 #include "theme_tokens.h"
 #include "icons.h"
+#include "ui_settings.h"
 
 #define W 1280
 #define H 720
@@ -153,6 +159,7 @@ static int        g_channels = 4;       /* the platform's, as the model says */
 static void shots_status(int idx, ui_chan_t *st);
 static void quiet(void);
 static void key(int code);
+static void shots_logs(void);
 static lv_obj_t *focused(void);
 static int g_kbd[2];
 static lv_obj_t *nth_of(const lv_obj_class_t *cls, int nth);
@@ -214,6 +221,28 @@ static int g_ev;
 static time_t g_now = 1795703525;                       /* 2026-11-26 14:32:05 UTC */
 static time_t fake_now(void) { return g_now; }
 
+/* Snapshots: each request answers on its second look, the third
+ * channel's (an error on the tile) with a failure. */
+static int g_snap_ch[8], g_snap_n, g_snap_looks[8];
+static int fake_snapshot(int ch)
+{
+    if (g_snap_n >= 8) return -1;
+    g_snap_ch[g_snap_n] = ch;
+    g_snap_looks[g_snap_n] = 0;
+    return ++g_snap_n;
+}
+static int fake_snapshot_result(int id, char *msg, size_t cap)
+{
+    if (id < 1 || id > g_snap_n) return -1;
+    if (++g_snap_looks[id - 1] < 2) return 0;
+    if (g_snap_ch[id - 1] == 2) {
+        snprintf(msg, cap, "the camera: no answer in time; no picture");
+        return -1;
+    }
+    snprintf(msg, cap, "ch%02d_20261126-143205-000_manual.jpg", g_snap_ch[id - 1] + 1);
+    return 1;
+}
+
 static ui_event_t g_more[8];             /* pushed by the steps */
 static int        g_n_more, g_more_read;
 
@@ -235,6 +264,111 @@ static void push_event(int ch, const char *text)
     if (g_n_more == (int)(sizeof g_more / sizeof g_more[0])) abort();
     g_more[g_n_more] = (ui_event_t){ .ch = ch };
     snprintf(g_more[g_n_more++].text, sizeof g_more[0].text, "%s", text);
+}
+
+/* ---- PTZ: what the panel asks the camera, recorded --------------------------------------- */
+
+static ui_ptz_t g_fptz;
+static char     g_pl[256][64];
+static int      g_pn;
+
+static void fplog(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void fplog(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    if (g_pn < 256) vsnprintf(g_pl[g_pn++], sizeof g_pl[0], fmt, ap);
+    va_end(ap);
+}
+
+static int fpcount(const char *prefix)
+{
+    int n = 0;
+    for (int i = 0; i < g_pn; ++i) n += !strncmp(g_pl[i], prefix, strlen(prefix));
+    return n;
+}
+
+static const char *fplast(void) { return g_pn ? g_pl[g_pn - 1] : ""; }
+
+static void fptz_reset(void)
+{
+    memset(&g_fptz, 0, sizeof g_fptz);
+    g_fptz.state = UI_PTZ_READY;
+    snprintf(g_fptz.backend, sizeof g_fptz.backend, "netip");
+    g_fptz.caps = UI_PTZ_CAP_PAN_TILT | UI_PTZ_CAP_ZOOM | UI_PTZ_CAP_FOCUS | UI_PTZ_CAP_IRIS | UI_PTZ_CAP_PRESETS |
+                  UI_PTZ_CAP_TOURS | UI_PTZ_CAP_HOME;
+    static const char *const names[] = { "Gate", "Driveway", "" };
+    for (int i = 0; i < 3; ++i) {
+        snprintf(g_fptz.presets[i].token, sizeof g_fptz.presets[i].token, "%d", i + 1);
+        snprintf(g_fptz.presets[i].name, sizeof g_fptz.presets[i].name, "%s", names[i]);
+    }
+    g_fptz.n_presets = 3;
+    g_fptz.tours = 4;
+    g_fptz.gen = 1;
+    g_pn = 0;
+}
+
+static int fp_info(int ch, ui_ptz_t *o)
+{
+    (void)ch;
+    *o = g_fptz;
+    return 0;
+}
+static int fp_move(int ch, double p, double t, double z, int hold)
+{
+    (void)hold;
+    fplog("move %d %.2f %.2f %.2f", ch, p, t, z);
+    return 0;
+}
+static int fp_lens(int ch, int what, double d, int hold)
+{
+    (void)hold;
+    fplog("%s %d %.2f", what == UI_PTZ_IRIS ? "iris" : "focus", ch, d);
+    return 0;
+}
+static int fp_stop(int ch)
+{
+    fplog("stop %d", ch);
+    return 0;
+}
+static int fp_preset(int ch, int op, const char *tok, const char *name)
+{
+    fplog("preset %d %d %s %s", ch, op, tok && *tok ? tok : "-", name ? name : "-");
+    if (op == UI_PTZ_PRESET_SET && !(tok && *tok) && g_fptz.n_presets < UI_PTZ_PRESETS) {
+        ui_ptz_preset_t *p = &g_fptz.presets[g_fptz.n_presets++];
+        snprintf(p->token, sizeof p->token, "%d", g_fptz.n_presets);
+        snprintf(p->name, sizeof p->name, "%s", name ? name : "");
+        ++g_fptz.gen;
+    }
+    return 0;
+}
+static int fp_home(int ch)
+{
+    fplog("home %d", ch);
+    return 0;
+}
+static int fp_af(int ch)
+{
+    fplog("af %d", ch);
+    return 0;
+}
+static int fp_tour(int ch, int n, int start)
+{
+    fplog("tour %d %d %d", ch, n, start);
+    return 0;
+}
+
+static void fake_ptz(ui_model_t *m)
+{
+    fptz_reset();
+    m->ptz_info = fp_info;
+    m->ptz_move = fp_move;
+    m->ptz_lens = fp_lens;
+    m->ptz_stop = fp_stop;
+    m->ptz_preset = fp_preset;
+    m->ptz_home = fp_home;
+    m->ptz_focus_auto = fp_af;
+    m->ptz_tour = fp_tour;
 }
 
 static void fake_tiles(const ui_rect_t *t, int n)
@@ -1365,7 +1499,7 @@ static int fb_eject(const char *dest, char *err, size_t cap)
     return ++g_mg_jobs;
 }
 
-static const ui_backup_t g_fbk = {
+static const ui_vbackup_t g_fbk = {
     .available = fb_available, .days = fb_days, .search = fb_search, .dests = fb_dests, .start = fb_start,
     .jobs = fb_jobs, .job = fb_job, .cancel = fb_cancel, .forget = fb_forget, .eject = fb_eject,
 };
@@ -1375,6 +1509,93 @@ static int fm_rec_pool(char *out, size_t cap)
     snprintf(out, cap, "Pool: 1.8 TiB in 7420 chunks of 256 MiB, 1.2 TiB used; 2310 free, 2 recording. On disk, "
                        "flushed every 2 s.\nOldest video: CAM1 2026-11-02 08:14, CAM2 2026-11-02 08:14");
     return 2;
+}
+
+/* Operation -> Configuration: one stick, two exports on it; the
+ * protected one opens with "export-pw". */
+static char g_fc_dir[128], g_fc_pw[64], g_fc_path[256];
+static int  g_fc_applied, g_fc_reset = -1, g_fc_reset_net, g_fc_pending;
+static ui_cfg_result_t g_fc_r;
+static int fc_places(ui_cfg_place_t *out, int max)
+{
+    if (max < 1) return 0;
+    snprintf(out[0].path, sizeof out[0].path, "/mnt/sda1");
+    snprintf(out[0].label, sizeof out[0].label, "sda1  exfat  14.2 GB free  SanDisk Ultra");
+    return 1;
+}
+static int fc_files(ui_cfg_file_t *out, int max)
+{
+    static const char *const n[] = { "vigil-config-nvr-hall-20261126-1432.tar", "vigil-config-nvr-yard-20261101-0910.tar" };
+    int k = max < 2 ? max : 2;
+    for (int i = 0; i < k; ++i) {
+        snprintf(out[i].name, sizeof out[i].name, "%s", n[i]);
+        snprintf(out[i].path, sizeof out[i].path, "/mnt/sda1/%s", n[i]);
+        out[i].size = 26624;
+    }
+    return k;
+}
+static void fc_line(int kind, const char *t)
+{
+    if (g_fc_r.n_lines >= UI_CFG_LINES) return;
+    g_fc_r.kind[g_fc_r.n_lines] = kind;
+    snprintf(g_fc_r.line[g_fc_r.n_lines++], sizeof g_fc_r.line[0], "%s", t);
+}
+static int fc_export(const char *dir, const char *pw, char *err, size_t cap)
+{
+    (void)err, (void)cap;
+    snprintf(g_fc_dir, sizeof g_fc_dir, "%s", dir);
+    snprintf(g_fc_pw, sizeof g_fc_pw, "%s", pw ? pw : "");
+    memset(&g_fc_r, 0, sizeof g_fc_r);
+    snprintf(g_fc_r.path, sizeof g_fc_r.path, "%s/vigil-config-nvr-hall-20261126-1432.tar", dir);
+    snprintf(g_fc_r.msg, sizeof g_fc_r.msg, "Saved as %s", g_fc_r.path);
+    g_fc_pending = 1;
+    return 0;
+}
+static int fc_import(const char *path, const char *pw, int hostname, int apply, char *err, size_t cap)
+{
+    (void)err, (void)cap, (void)hostname;
+    memset(&g_fc_r, 0, sizeof g_fc_r);
+    snprintf(g_fc_path, sizeof g_fc_path, "%s", path);
+    g_fc_pending = 1;
+    if (strcmp(pw, "export-pw")) {
+        g_fc_r.rc = UI_CFG_EPASSWORD;
+        snprintf(g_fc_r.msg, sizeof g_fc_r.msg, "%s", pw[0] ? "wrong password for this export"
+                                                           : "this export is protected by a password: type it");
+        return 0;
+    }
+    g_fc_r.secrets = 1;
+    fc_line(0, "From nvr-hall aa:bb:cc:00:00:01, made 2026-11-26T14:32:05Z by vigil 0.1.0 on ssr621q_lite");
+    fc_line(0, "From another recorder (MAC aa:bb:cc:00:00:01; this one is aa:bb:cc:00:00:02).");
+    fc_line(0, "Cameras: 4 (now 3)");
+    fc_line(0, "Users: 2 (now 1): anna, bob; groups: 3");
+    fc_line(1, "root's password (the console's, SSH's and the system account's) is set from the export.");
+    fc_line(0, "Host name: nvr-hall (now nvr-gate)");
+    fc_line(0, "Ethernet: static 192.168.1.50/255.255.255.0 via 192.168.1.1 (now DHCP), from the next boot");
+    fc_line(1, "After the reboot the recorder is at 192.168.1.50, not 192.168.1.10: it can only be reached there.");
+    fc_line(1, "The network settings apply after a reboot.");
+    g_fc_r.applied = apply;
+    g_fc_r.reboot = g_fc_r.net_cuts = 1;
+    g_fc_applied += apply;
+    snprintf(g_fc_r.msg, sizeof g_fc_r.msg, "%s", apply ? "Imported" : "Checked");
+    return 0;
+}
+static int fc_reset(int level, int network, char *err, size_t cap)
+{
+    (void)err, (void)cap;
+    g_fc_reset = level;
+    g_fc_reset_net = network;
+    memset(&g_fc_r, 0, sizeof g_fc_r);
+    snprintf(g_fc_r.msg, sizeof g_fc_r.msg, "%s", level ? "Factory reset: vigild stops, the firmware resets and reboots"
+                                                        : "vigil's settings are the image's again");
+    g_fc_pending = 1;
+    return 0;
+}
+static int fc_poll(ui_cfg_result_t *r)
+{
+    if (!g_fc_pending) return UI_MGMT_EINVAL;
+    g_fc_pending = 0;
+    *r = g_fc_r;
+    return 0;
 }
 
 static void fake_mgmt(ui_model_t *m)
@@ -1435,8 +1656,14 @@ static void fake_mgmt(ui_model_t *m)
     g_mg.system_password = fa_system_password;
     g_mg.system_user = fa_system_user;
     g_mg.power = fa_power;
+    g_mg.cfg_places = fc_places;
+    g_mg.cfg_files = fc_files;
+    g_mg.cfg_export = fc_export;
+    g_mg.cfg_import = fc_import;
+    g_mg.cfg_reset = fc_reset;
+    g_mg.cfg_poll = fc_poll;
     m->mgmt = &g_mg;
-    m->backup = &g_fbk;
+    m->vbackup = &g_fbk;
 }
 
 /* ---- finding widgets ------------------------------------------------------------------------- */
@@ -1698,9 +1925,10 @@ static void test_context_and_full_screen(void)
     button(BTN_RIGHT);
     run(50);
     CHECK(ui_popup_is_open() && !find("Full screen", 1) && !find("Pin navigation bar", 1) &&
-          !find("Next page", 1), "the context menu has nothing but its seven items");
+          !find("Next page", 1), "the context menu has nothing but its eight items");
     {
-        static const char *const order[] = { "Main menu", "Channels", "Playback", "Record", "PTZ", "Display", "Split" };
+        static const char *const order[] = { "Main menu", "Snapshot", "Channels", "Playback", "Record", "PTZ",
+                                             "Display", "Split" };
         int prev = -1, ok = 1;
         for (size_t i = 0; i < sizeof order / sizeof order[0]; ++i) {
             lv_obj_t *l = find(order[i], 1);
@@ -1709,7 +1937,7 @@ static void test_context_and_full_screen(void)
             ok &= l && y > prev;
             prev = l ? y : prev;
         }
-        CHECK(ok, "context menu: Main menu, Channels, Playback, Record, PTZ, Display, Split");
+        CHECK(ok, "context menu: Main menu, Snapshot, Channels, Playback, Record, PTZ, Display, Split");
     }
     shot("context");
     button(BTN_RIGHT);                          /* right again: closed */
@@ -1914,8 +2142,10 @@ static void test_submenu_hover(void)
     run(VG_DURATION_SUBMENU_CLOSE + 100);
     CHECK(ui_popup_sub_is_open() && find("4 windows", 1), "hover: the diagonal way keeps the submenu");
 
-    /* Out of both menus: everything stays. */
-    glide(200, 650, 16);
+    /* Out of both menus (below them: the way there crosses no item):
+     * everything stays. */
+    glide((four.x1 + four.x2) / 2, H - 4, 16);
+    glide(150, H - 4, 16);
     run(VG_DURATION_SUBMENU_CLOSE + 200);
     CHECK(ui_popup_is_open() && ui_popup_sub_is_open(), "hover: leaving both menus closes nothing");
 
@@ -2406,6 +2636,152 @@ static void test_system(void)
     shot("system");
     button(BTN_RIGHT);
     button(BTN_RIGHT);
+    CHECK(!ui_page_top(), "back on the live view");
+}
+
+static void click_obj(lv_obj_t *o);
+
+/* The button whose label is `text` (after its symbol). */
+static lv_obj_t *btn_in(lv_obj_t *o, const char *text)
+{
+    if (lv_obj_check_type(o, &lv_button_class) && visible(o) && lv_obj_get_child_count(o)) {
+        lv_obj_t *l = lv_obj_get_child(o, 0);
+        if (lv_obj_check_type(l, &lv_label_class)) {
+            const char *t = lv_label_get_text(l);
+            size_t a = strlen(t), b = strlen(text);
+            if (a >= b && !strcmp(t + a - b, text) && (a == b || t[a - b - 1] == ' ')) return o;
+        }
+    }
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i) {
+        lv_obj_t *r = btn_in(lv_obj_get_child(o, (int32_t)i), text);
+        if (r) return r;
+    }
+    return NULL;
+}
+
+static lv_obj_t *btn(const char *text)
+{
+    lv_obj_t *b = btn_in(lv_layer_top(), text);
+    return b ? b : btn_in(lv_screen_active(), text);
+}
+
+static void click_btn(const char *text)
+{
+    lv_obj_t *b = btn(text);
+    CHECK(b, "no button '%s'", text);
+    if (b) click_obj(b);
+}
+
+/* Operation -> Configuration: export onto the stick with a password, an
+ * import checked (a wrong password first) and applied, the resets each
+ * behind its typed word. */
+static void test_backup_pages(void)
+{
+    run(VG_DURATION_TOAST);
+    move_to(W / 2, H - 1);
+    run(300);
+    click_text("Main menu");
+    click_text("OPERATION");
+    click_btn("Configuration");
+    lv_obj_t *dd = nth_of(&lv_dropdown_class, 0);
+    CHECK(find("Export the configuration", 0) && dd &&
+              !strcmp(lv_dropdown_get_options(dd), "/mnt/sda1  (sda1  exfat  14.2 GB free  SanDisk Ultra)"),
+          "Configuration: Export, the stick offered");
+    shot("config_export");
+    lv_textarea_set_text(textarea(0), "export-pw");
+    lv_textarea_set_text(textarea(1), "export-pX");
+    click_btn("Export now");
+    run(100);
+    CHECK(!g_fc_dir[0] && find("The two passwords differ", 1), "two passwords that differ: refused");
+    run(VG_DURATION_TOAST);
+    lv_textarea_set_text(textarea(1), "export-pw");
+    click_btn("Export now");
+    run(600);
+    CHECK(!strcmp(g_fc_dir, "/mnt/sda1") && !strcmp(g_fc_pw, "export-pw") &&
+              find("Saved as /mnt/sda1/vigil-config-nvr-hall-20261126-1432.tar", 1),
+          "exported with its password");
+    CHECK(!strcmp(lv_textarea_get_text(textarea(0)), ""), "the password fields emptied");
+    run(VG_DURATION_TOAST);
+
+    click_text("Import");
+    dd = nth_of(&lv_dropdown_class, 0);
+    CHECK(find("Import a configuration", 0) && dd &&
+              !strncmp(lv_dropdown_get_options(dd), "/mnt/sda1/vigil-config-nvr-hall-20261126-1432.tar\n", 50),
+          "Import: the newest export offered");
+    lv_textarea_set_text(textarea(0), "wrong");
+    click_btn("Check");
+    run(600);
+    CHECK(find("wrong password for this export", 1) && btn("Import now") &&
+              lv_obj_has_state(btn("Import now"), LV_STATE_DISABLED),
+          "a wrong password: said, Import stays off");
+    lv_textarea_set_text(textarea(0), "export-pw");
+    click_btn("Check");
+    run(600);
+    CHECK(find("What changes", 0) && find("Cameras: 4 (now 3)", 1) && find("it can only be reached there", 1),
+          "checked: the summary, the address warning");
+    run(VG_DURATION_TOAST);
+    shot("config_import");
+    click_btn("Import now");
+    CHECK(find("Replace this recorder's settings", 1), "asked first");
+    click_text("Import");                       /* the question's button, on the top layer */
+    run(600);
+    CHECK(g_fc_applied == 1 && find("Reboot now?", 1), "imported; a reboot offered for the network");
+    click_text("Cancel");
+    run(VG_DURATION_TOAST);
+
+    click_text("Factory reset");
+    CHECK(find("never touched", 1) && find("vigil's settings", 0) && find("The whole firmware", 0),
+          "Factory reset: two levels, the recordings stay");
+    lv_obj_t *go_v = btn("Reset vigil's settings");
+    CHECK(lv_obj_has_state(go_v, LV_STATE_DISABLED), "off until RESET is typed");
+    lv_obj_t *net = nth_of(&lv_switch_class, 0);
+    lv_obj_add_state(net, LV_STATE_CHECKED);
+    lv_obj_send_event(net, LV_EVENT_VALUE_CHANGED, NULL);
+    lv_textarea_set_text(textarea(0), "RESET");
+    lv_obj_send_event(textarea(0), LV_EVENT_VALUE_CHANGED, NULL);
+    run(50);
+    CHECK(!lv_obj_has_state(go_v, LV_STATE_DISABLED) && find("may no longer be where it is now", 1),
+          "typed: on, the network's warning shown");
+    shot("config_reset");
+    click_btn("Reset vigil's settings");
+    run(600);
+    CHECK(g_fc_reset == 0 && g_fc_reset_net == 1 && find("the image's again", 1), "vigil's settings reset");
+    run(VG_DURATION_TOAST);
+    lv_textarea_set_text(textarea(1), "FACTORY");
+    lv_obj_send_event(textarea(1), LV_EVENT_VALUE_CHANGED, NULL);
+    run(50);
+    click_btn("Reset the firmware");
+    run(600);
+    CHECK(g_fc_reset == 1, "the firmware's reset asked for");
+    run(VG_DURATION_TOAST);
+    button(BTN_RIGHT);
+    button(BTN_RIGHT);
+    button(BTN_RIGHT);
+    run(300);
+    CHECK(!ui_page_top(), "back on the live view");
+
+    /* Listed on another screen (Operation, with the firmware upgrade), a
+     * sub-page checks the permissions itself. */
+    schema_errors_t se = { 0 };
+    static const char on[] = "{\"login\":true}", off[] = "{\"login\":false}";
+    CHECK(config_put_json("ui", on, strlen(on), &se) == CONFIG_OK, "login on");
+    ui_app_refresh();
+    run(300);
+    static const ui_set_item_t rows[] = {
+        { "Import", &ui_icon_nav_disks, ui_cfg_import_open, NULL, NULL, NULL, ui_cfg_import_close },
+    };
+    ui_settings_open("Operation", rows, 1, 0);
+    run(100);
+    CHECK(find("Needs the system and users permissions", 0) && !find("Import a configuration", 0),
+          "nobody logged in: the sub-page says what it needs");
+    click_btn("Log in");
+    CHECK(ui_popup_is_open() && find("Wrong user or password", 1) == NULL, "and offers the login");
+    button(BTN_RIGHT);
+    button(BTN_RIGHT);
+    run(300);
+    CHECK(config_put_json("ui", off, strlen(off), &se) == CONFIG_OK, "login off");
+    ui_app_refresh();
+    run(300);
     CHECK(!ui_page_top(), "back on the live view");
 }
 
@@ -3396,7 +3772,7 @@ static int put_display(const char *json)
  * clicks still land where it is. Returns the new pointer. */
 static lv_indev_t *test_cursor_plane(lv_display_t *disp)
 {
-    static const input_hooks_t hooks = { ui_app_back, ui_app_key, ui_app_keyboards, ui_app_wheel };
+    static const input_hooks_t hooks = { ui_app_back, ui_app_key, ui_app_keyboards, ui_app_wheel, ui_app_key_up };
     uint32_t drawn = lv_obj_get_child_count(lv_layer_sys());
     input_evdev_delete();                       /* closes the test mouse's end */
     close(g_mouse[1]);
@@ -4050,6 +4426,47 @@ static lv_obj_t *focused(void)
 
 static int has_focus(lv_obj_t *o) { return o && lv_obj_has_state(o, LV_STATE_FOCUSED); }
 
+/* Snapshot from the context menu (of the tile it opened on) and from S or
+ * F12 (the selected tile): a toast when the worker answers. */
+static void test_snapshot_menu(void)
+{
+    quiet();
+    int n0 = g_snap_n;
+    move_to(900, 200);                          /* over CAM2 (Yard) */
+    button(BTN_RIGHT);
+    run(50);
+    click_text("Snapshot");
+    CHECK(g_snap_n == n0 + 1 && g_snap_ch[n0] == 1, "context menu Snapshot: of the tile under the pointer (CAM2)");
+    run(500);
+    CHECK(find("Yard: snapshot saved (ch02_20261126-143205-000_manual.jpg)", 1), "a toast with the file");
+    shot("snapshot_toast");
+    quiet();
+    move_to(300, 500);                          /* CAM3: its camera gives none */
+    button(BTN_RIGHT);
+    run(50);
+    click_text("Snapshot");
+    run(500);
+    CHECK(g_snap_ch[g_snap_n - 1] == 2 && find("no snapshot: the camera: no answer in time", 1),
+          "a failed snapshot says why");
+    quiet();
+}
+
+static void test_snapshot_keys(void)
+{
+    quiet();
+    int n0 = g_snap_n;
+    click_at(300, 200);                         /* CAM1 selected */
+    run(VG_DURATION_DOUBLE_CLICK + 100);
+    key(KEY_S);
+    run(500);
+    CHECK(g_snap_n == n0 + 1 && g_snap_ch[n0] == 0 && find("Gate: snapshot saved", 1), "S: a snapshot of CAM1");
+    quiet();
+    key(KEY_F12);
+    run(500);
+    CHECK(g_snap_n == n0 + 2 && g_snap_ch[n0 + 1] == 0, "F12: the same");
+    quiet();
+}
+
 static void test_keyboard_live(void)
 {
     if (pipe(g_kbd) < 0) abort();
@@ -4556,6 +4973,324 @@ static void test_session(void)
     --g_nfg;
 }
 
+
+/* ---- PTZ ----------------------------------------------------------------------------------- */
+
+/* The `nth` image showing `src` under `o` (depth first), or NULL. */
+static lv_obj_t *img_in(lv_obj_t *o, const void *src, int *nth)
+{
+    if (lv_obj_check_type(o, &lv_image_class) && lv_image_get_src(o) == src && visible(o) && (*nth)-- == 0) return o;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i) {
+        lv_obj_t *r = img_in(lv_obj_get_child(o, (int32_t)i), src, nth);
+        if (r) return r;
+    }
+    return NULL;
+}
+
+/* The button showing icon `src` (the `nth`), its middle in x, y. */
+static lv_obj_t *icon_button(const void *src, int nth, int *x, int *y)
+{
+    lv_obj_t *i = img_in(lv_screen_active(), src, &nth);
+    lv_obj_t *b = i ? lv_obj_get_parent(i) : NULL;
+    if (b && x) center_of(b, x, y);
+    return b;
+}
+
+static void press(int down)
+{
+    ev(EV_KEY, BTN_LEFT, down);
+    ev(EV_SYN, SYN_REPORT, 0);
+}
+
+/* The last move's pan, tilt, zoom; -1 when the last call was not one. */
+static int last_move(double *p, double *t, double *z)
+{
+    int ch;
+    return sscanf(fplast(), "move %d %lf %lf %lf", &ch, p, t, z) == 4 ? ch : -1;
+}
+
+static int stopped(void) { return !strncmp(fplast(), "stop", 4); }
+
+static void test_ptz(void)
+{
+    run(VG_DURATION_TOAST);
+    fptz_reset();
+    double p, t, z;
+    int x, y;
+
+    /* The context menu on CAM2 (top right of the 2x2): its PTZ. */
+    move_to(900, 200);
+    button(BTN_RIGHT);
+    run(50);
+    lv_obj_t *item = find("PTZ", 1);
+    CHECK(item && lv_obj_get_style_text_color(lv_obj_get_parent(item), 0).red != UI_C(TEXT2).red,
+          "PTZ is in the context menu, no longer muted");
+    click_text("PTZ");
+    run(100);
+    CHECK(ui_ptz_is_open() && ui_ptz_channel() == 1, "PTZ opened on the camera the menu was opened on");
+    CHECK(g_tiles[1].w == W && g_tiles[1].h == H && g_tiles[0].w == 0, "that camera full screen under the panel");
+    CHECK(find("Gate", 1) && find("Driveway", 1) && find("NETIP", 1), "the presets and the protocol");
+    CHECK(icon_button(&ui_icon_ptz_up_left, 0, NULL, NULL) && icon_button(&ui_icon_ptz_home, 0, NULL, NULL),
+          "the pad, home in the middle");
+    CHECK(img_in(lv_screen_active(), &ui_icon_ptz_iris, &(int){ 0 }) && find("Tour", 1),
+          "zoom, focus, iris rows and the tours, all of which this camera has");
+
+    /* Held on the picture, up and left of the middle: a move that way,
+     * faster further out, kept going, stopped on release. */
+    g_pn = 0;
+    move_to(160, 90);
+    press(1);
+    run(100);
+    CHECK(last_move(&p, &t, &z) == 1 && p < -0.6 && t > 0.6 && z == 0, "pressed up left: '%s'", fplast());
+    int n = fpcount("move");
+    run(800);
+    CHECK(fpcount("move") >= n + 2, "held: repeated while it holds (%d)", fpcount("move") - n);
+    CHECK(find("Moving up left", 1), "the chip says what moves");
+    move_to(170, 95);                           /* a nudge is not a new command */
+    CHECK(last_move(&p, &t, &z) == 1, "still the move");
+    press(0);
+    run(60);
+    CHECK(stopped(), "released: stopped ('%s')", fplast());
+
+    /* Pressed, then the pointer onto the panel: stopped there. */
+    g_pn = 0;
+    move_to(800, 600);
+    press(1);
+    run(100);
+    CHECK(last_move(&p, &t, &z) == 1 && p > 0 && t < 0, "pressed down right: '%s'", fplast());
+    move_to(1100, 600);
+    run(60);
+    CHECK(stopped(), "the pointer left the picture: stopped ('%s')", fplast());
+    press(0);
+    run(60);
+
+    /* The wheel over the picture zooms for a moment. */
+    g_pn = 0;
+    move_to(400, 300);
+    ev(EV_REL, REL_WHEEL, 1);
+    ev(EV_SYN, SYN_REPORT, 0);
+    run(100);
+    CHECK(last_move(&p, &t, &z) == 1 && z > 0 && !p && !t, "wheel up: zoom in ('%s')", fplast());
+    run(700);
+    CHECK(stopped(), "and stopped after it");
+    g_pn = 0;
+    ev(EV_REL, REL_WHEEL, -1);
+    ev(EV_SYN, SYN_REPORT, 0);
+    run(100);
+    CHECK(last_move(&p, &t, &z) == 1 && z < 0, "wheel down: zoom out");
+    run(700);
+
+    /* The pad's buttons and the lens ones, held. */
+    g_pn = 0;
+    CHECK(icon_button(&ui_icon_ptz_up, 0, &x, &y), "the up button");
+    move_to(x, y);
+    press(1);
+    run(400);
+    CHECK(last_move(&p, &t, &z) == 1 && p == 0 && t > 0.6 && t < 0.7, "up at the speed (5 of 8): '%s'", fplast());
+    press(0);
+    run(60);
+    CHECK(stopped(), "released: stopped");
+    g_pn = 0;
+    icon_button(&ui_icon_ptz_plus, 0, &x, &y);  /* zoom + (the first +) */
+    move_to(x, y);
+    press(1);
+    run(300);
+    CHECK(last_move(&p, &t, &z) == 1 && z > 0, "zoom + held: '%s'", fplast());
+    move_to(x + 200, y + 300);                   /* slid off it */
+    run(60);
+    CHECK(stopped(), "slid off the button: stopped");
+    press(0);
+    run(60);
+    g_pn = 0;
+    icon_button(&ui_icon_ptz_minus, 1, &x, &y);  /* focus - */
+    move_to(x, y);
+    press(1);
+    run(100);
+    CHECK(!strcmp(fplast(), "focus 1 -1.00"), "focus near: '%s'", fplast());
+    press(0);
+    run(60);
+    CHECK(stopped(), "and stopped");
+    icon_button(&ui_icon_ptz_home, 0, &x, &y);
+    click_at(x, y);
+    CHECK(fpcount("home 1") == 1, "the middle: home");
+
+    /* Keys: arrows held and let go, two at once, one whose release is
+     * never told; + and -, PgUp, digits, Home. */
+    move_to(400, 300);
+    g_pn = 0;
+    kev(g_kbd[1], KEY_LEFT, 1);
+    run(100);
+    CHECK(last_move(&p, &t, &z) == 1 && p < 0 && t == 0, "Left: '%s'", fplast());
+    for (int i = 0; i < 6; ++i) {
+        kev(g_kbd[1], KEY_LEFT, 2);
+        run(100);
+    }
+    CHECK(!fpcount("stop"), "held (the kernel's repeats): still moving");
+    kev(g_kbd[1], KEY_UP, 1);
+    run(100);
+    CHECK(last_move(&p, &t, &z) == 1 && p < 0 && t > 0, "Left and Up: a diagonal");
+    kev(g_kbd[1], KEY_LEFT, 0);
+    run(100);
+    CHECK(last_move(&p, &t, &z) == 1 && p == 0 && t > 0, "Left let go: up only");
+    kev(g_kbd[1], KEY_UP, 0);
+    run(100);
+    CHECK(stopped(), "both let go: stopped");
+    g_pn = 0;
+    kev(g_kbd[1], KEY_DOWN, 1);
+    run(100);
+    CHECK(last_move(&p, &t, &z) == 1 && t < 0, "Down");
+    run(VG_DURATION_PTZ_HOLD + 300);
+    CHECK(stopped(), "no repeat and no release (a keyboard gone): stopped after the hold");
+    kev(g_kbd[1], KEY_DOWN, 0);
+    run(60);
+    g_pn = 0;
+    kev(g_kbd[1], KEY_KPPLUS, 1);
+    run(100);
+    CHECK(last_move(&p, &t, &z) == 1 && z > 0, "+: zoom in");
+    kev(g_kbd[1], KEY_KPPLUS, 0);
+    run(60);
+    CHECK(stopped(), "+ let go");
+    kev(g_kbd[1], KEY_MINUS, 1);
+    run(100);
+    CHECK(last_move(&p, &t, &z) == 1 && z < 0, "-: zoom out");
+    kev(g_kbd[1], KEY_MINUS, 0);
+    run(60);
+    kev(g_kbd[1], KEY_PAGEUP, 1);
+    run(100);
+    CHECK(!strcmp(fplast(), "focus 1 1.00"), "PgUp: focus far");
+    kev(g_kbd[1], KEY_PAGEUP, 0);
+    run(60);
+    CHECK(stopped(), "PgUp let go");
+    g_pn = 0;
+    key(KEY_2);
+    CHECK(!strcmp(fplast(), "preset 1 0 2 -"), "2: preset 2 ('%s')", fplast());
+    key(KEY_7);
+    CHECK(fpcount("preset") == 1 && find("no preset 7", 1), "7: no such preset, said");
+    key(KEY_HOME);
+    CHECK(fpcount("home 1") == 1, "Home: the home position");
+    CHECK(ui_ptz_is_open() && g_tiles[1].w == W, "the keys did not change the live view");
+
+    /* A click on a preset goes there; a new one named with the keyboard. */
+    g_pn = 0;
+    click_text("Driveway");
+    CHECK(!strcmp(fplast(), "preset 1 0 2 -"), "a click on a preset: goto");
+    icon_button(&ui_icon_ptz_plus, 3, &x, &y);  /* the presets' + (after zoom, focus, iris) */
+    click_at(x, y);
+    CHECK(ui_popup_is_open() && find("New preset", 1), "+: the name dialog");
+    type("Porch");
+    key(KEY_ENTER);
+    run(300);
+    CHECK(fpcount("preset 1 1 - Porch") == 1 && !ui_popup_is_open(), "stored as a new preset: '%s'", fplast());
+    CHECK(find("Porch", 1), "and listed");
+    icon_button(&ui_icon_ptz_delete, 2, &x, &y);    /* the third row's */
+    click_at(x, y);
+    CHECK(find("Delete preset 3?", 1), "delete asks first");
+    lv_obj_t *yes = find_in(lv_layer_top(), "Delete", 0);
+    if (yes) {
+        center_of(yes, &x, &y);
+        click_at(x, y);
+    }
+    CHECK(!strcmp(fplast(), "preset 1 2 3 -"), "deleted: '%s'", fplast());
+    icon_button(&ui_icon_ptz_edit, 1, &x, &y);
+    click_at(x, y);
+    CHECK(find("Rename preset 2", 1), "rename: the dialog");
+    int seen = 0;
+    lv_obj_t *ta = find_textarea(lv_layer_top(), 0, &seen);
+    CHECK(ta && !strcmp(lv_textarea_get_text(ta), "Driveway"), "with the name in it");
+    if (ta) lv_textarea_set_text(ta, "Lane");
+    key(KEY_ENTER);
+    run(100);
+    CHECK(!strcmp(fplast(), "preset 1 3 2 Lane"), "renamed: '%s'", fplast());
+    icon_button(&ui_icon_ptz_save, 0, &x, &y);
+    click_at(x, y);
+    CHECK(find("Store the camera's position now as preset 1 (Gate)?", 1), "store asks first");
+    yes = find_in(lv_layer_top(), "Store", 0);
+    if (yes) {
+        center_of(yes, &x, &y);
+        click_at(x, y);
+    }
+    CHECK(!strcmp(fplast(), "preset 1 1 1 -"), "stored again: '%s'", fplast());
+    icon_button(&ui_icon_ptz_play, 0, &x, &y);
+    click_at(x, y);
+    CHECK(!strcmp(fplast(), "tour 1 1 1"), "tour 1 started: '%s'", fplast());
+
+    /* Esc: closed, stopped, the grid back. */
+    move_to(400, 300);
+    press(1);
+    run(100);
+    g_pn = 0;
+    key(KEY_ESC);
+    press(0);
+    run(100);
+    CHECK(!ui_ptz_is_open() && fpcount("stop 1") >= 1, "Esc while moving: closed and stopped");
+    CHECK(g_tiles[0].w == 640 && g_tiles[1].x == 640 && g_tiles[1].w == 640, "the 2x2 back");
+
+    /* P on the selected camera; the right button closes it, stopping. */
+    click_at(300, 200);
+    run(VG_DURATION_DOUBLE_CLICK + 100);
+    key(KEY_P);
+    run(100);
+    CHECK(ui_ptz_is_open() && ui_ptz_channel() == 0, "P: PTZ on the selected camera");
+    move_to(200, 600);
+    press(1);
+    run(100);
+    g_pn = 0;
+    button(BTN_RIGHT);
+    run(60);
+    press(0);
+    run(60);
+    CHECK(!ui_ptz_is_open() && fpcount("stop 0") >= 1, "right button: closed and stopped");
+
+    /* A camera without PTZ says so; one being asked shows its controls
+     * when it has answered; a lens-only camera has no pad. */
+    g_fptz.state = UI_PTZ_NONE;
+    snprintf(g_fptz.error, sizeof g_fptz.error, "the camera has no PTZ (Ret 607)");
+    key(KEY_P);
+    run(100);
+    CHECK(find("This camera has no PTZ: the camera has no PTZ (Ret 607)", 1) &&
+              !icon_button(&ui_icon_ptz_up, 0, NULL, NULL),
+          "no PTZ: said, no controls");
+    g_fptz.state = UI_PTZ_PROBING;
+    g_fptz.error[0] = 0;
+    ++g_fptz.gen;
+    run(300);
+    CHECK(find("Asking the camera", 1), "probing");
+    g_fptz.state = UI_PTZ_READY;
+    g_fptz.caps = UI_PTZ_CAP_ZOOM | UI_PTZ_CAP_FOCUS | UI_PTZ_CAP_FOCUS_AUTO;
+    ++g_fptz.gen;
+    run(300);
+    CHECK(!icon_button(&ui_icon_ptz_up, 0, NULL, NULL) && icon_button(&ui_icon_ptz_plus, 0, NULL, NULL) &&
+              !find("Presets", 0) && find("AF", 0),
+          "a lens without pan/tilt or presets: zoom, focus, AF");
+    g_pn = 0;
+    move_to(400, 300);
+    press(1);
+    run(100);
+    press(0);
+    run(60);
+    CHECK(fpcount("move") == 0, "the picture does not pan a lens");
+    click_text("AF");
+    CHECK(!strcmp(fplast(), "af 0"), "AF: the camera's own focus");
+    key(KEY_ESC);
+    run(100);
+    fptz_reset();
+
+    /* With the on-screen login on, PTZ asks for a user with ptz. */
+    schema_errors_t se = { 0 };
+    static const char on[] = "{\"login\":true}", off[] = "{\"login\":false}";
+    CHECK(config_put_json("ui", on, strlen(on), &se) == CONFIG_OK, "login on");
+    ui_app_refresh();
+    run(300);
+    key(KEY_P);
+    run(100);
+    CHECK(!ui_ptz_is_open() && ui_popup_is_open() && find("Log in", 1), "PTZ: the login first");
+    key(KEY_ESC);
+    run(100);
+    CHECK(config_put_json("ui", off, strlen(off), &se) == CONFIG_OK, "login off");
+    ui_app_refresh();
+    run(VG_DURATION_TOAST);
+}
+
 /* Caps Lock, Num Lock, a second keyboard, and unplugging with Shift held. */
 static void test_keyboard_plug(void)
 {
@@ -4809,11 +5544,12 @@ static int setup(int channels, const char *json, char *path, size_t cap)
     g_model.system_info = fake_info;
     if (!g_live) fake_discovery(&g_model);
     fake_mgmt(&g_model);
+    fake_ptz(&g_model);
     ui_app_create(&g_model);
     if (pipe(g_mouse) < 0 || pipe(g_kbd) < 0) return -1;
     fcntl(g_mouse[0], F_SETFL, O_NONBLOCK);
     fcntl(g_kbd[0], F_SETFL, O_NONBLOCK);
-    static const input_hooks_t hooks = { ui_app_back, ui_app_key, ui_app_keyboards, ui_app_wheel };
+    static const input_hooks_t hooks = { ui_app_back, ui_app_key, ui_app_keyboards, ui_app_wheel, ui_app_key_up };
     ui_app_set_pointer(input_evdev_create(disp, &hooks, 0));
     ui_app_set_keypad(input_evdev_keypad());
     input_evdev_attach(g_mouse[0], "test mouse", 0, 0, 0, 0, 0);
@@ -4964,6 +5700,53 @@ static void shots_osd(void)
     g_video_all = 0;
 }
 
+/* The PTZ panel (screens for people; test_ptz checks it). */
+static void shots_ptz(void)
+{
+    ui_popup_close();
+    fptz_reset();
+    move_to(300, 200);
+    button(BTN_RIGHT);
+    click_text("PTZ");
+    move_to(700, 500);
+    run(300);
+    shot("ptz-panel");
+    move_to(150, 100);
+    press(1);
+    run(400);
+    shot("ptz-moving");
+    press(0);
+    run(100);
+    int x, y;
+    icon_button(&ui_icon_ptz_plus, 3, &x, &y);
+    click_at(x, y);
+    int seen = 0;
+    lv_obj_t *ta = find_textarea(lv_layer_top(), 0, &seen);
+    if (ta) lv_textarea_set_text(ta, "Porch");
+    shot("ptz-new-preset");
+    button(BTN_RIGHT);                          /* the dialog closed */
+    icon_button(&ui_icon_ptz_delete, 1, &x, &y);
+    click_at(x, y);
+    shot("ptz-delete-preset");
+    button(BTN_RIGHT);
+    run(100);
+    g_fptz.caps = UI_PTZ_CAP_ZOOM | UI_PTZ_CAP_FOCUS | UI_PTZ_CAP_FOCUS_AUTO;
+    ++g_fptz.gen;
+    run(300);
+    shot("ptz-lens-only");
+    g_fptz.state = UI_PTZ_NONE;
+    snprintf(g_fptz.error, sizeof g_fptz.error, "the camera has no PTZ (Ret 607)");
+    ++g_fptz.gen;
+    run(300);
+    shot("ptz-none");
+    button(BTN_RIGHT);                          /* PTZ closed */
+    run(100);
+    fptz_reset();
+    move_to(300, 200);
+    button(BTN_RIGHT);
+    click_text("Split");
+}
+
 static int shots_4(void)
 {
     char path[512];
@@ -4975,6 +5758,7 @@ static int shots_4(void)
     shot("context-menu");
     click_text("Split");
     shot("context-split");
+    shots_ptz();
     click_text("1 window");
     shot("live-1x1");
     move_to(W - 20, H / 2);                     /* one camera a page: the page arrows */
@@ -5131,6 +5915,17 @@ static int shots_4(void)
     shot("system");
     click_text("Channel info");
     shot("channel-info");
+    button(BTN_RIGHT);
+    shots_logs();
+    click_btn("Configuration");
+    shot("config-export");
+    click_text("Import");
+    lv_textarea_set_text(textarea(0), "export-pw");
+    click_btn("Check");
+    run(600);
+    shot("config-import");
+    click_text("Factory reset");
+    shot("config-reset");
     button(BTN_RIGHT);
     button(BTN_RIGHT);
     button(BTN_RIGHT);
@@ -5400,6 +6195,278 @@ static int shots(void)
     return rc;
 }
 
+/* ---- Operation -> Logs ---------------------------------------------------------------------- */
+
+static char g_log_dir[256];
+
+static int fake_targets(char out[][96], int max)
+{
+    if (max < 1) return 0;
+    snprintf(out[0], 96, "%.95s", g_log_dir);
+    return 1;
+}
+
+static int logs_run(const char *const *argv, const char *input, int timeout_s, char *out, size_t cap)
+{
+    (void)input;
+    (void)timeout_s;
+    if (strcmp(argv[0], "logread")) {
+        snprintf(out, cap, "%s: not found", argv[0]);
+        return 127;
+    }
+    snprintf(out, cap,
+             "Nov 26 14:20:01 nvr daemon.info vigil[812]: platform generic: display yes, decoder yes; 2 camera(s)\n"
+             "Nov 26 14:20:02 nvr daemon.info vigil[812]: CAM1 192.168.1.10: online\n"
+             "Nov 26 14:21:40 nvr daemon.warn vigil[812]: CAM2 192.168.1.11: no video for 10 s, 0 frames\n"
+             "Nov 26 14:25:13 nvr daemon.err udhcpc[301]: sending discover failed\n"
+             "Nov 26 14:30:00 nvr user.notice kernel: usb 1-1: new high-speed USB device number 2\n"
+             "Nov 26 14:31:59 nvr daemon.info vigil[812]: auth: login failed from 192.168.1.66 (3 in a row)\n");
+    return 0;
+}
+
+static int logs_klog(char *buf, size_t cap)
+{
+    snprintf(buf, cap, "<6>[    0.000000] Booting Linux on physical CPU 0x0\n<4>[   12.500000] eth0: link down\n");
+    return (int)strlen(buf);
+}
+
+/* What the logs hold: alarms over the last hours of the fake clock, of
+ * every kind, more than two pages; operations by a few people. */
+static void logs_fill(void)
+{
+    logbook_clear(logs_alarms());
+    logbook_clear(logs_ops());
+    static const struct { int ch; const char *type; int active; const char *detail; } k_al[] = {
+        { 1, "motion", 1, "" }, { 1, "motion", 0, "" }, { 2, "human", 1, "RuleEngine/People" },
+        { 2, "human", 0, "" }, { 3, "offline", 1, "192.168.1.12: connection refused" },
+        { 3, "offline", 0, "online" }, { 4, "rec_failed", -1, "" }, { 0, "disk_full", 1, "sda1" },
+        { 0, "disk_smart", 1, "sda: warning: 8 reallocated sectors" }, { 2, "video_loss", 1, "" },
+    };
+    for (int i = 0; i < 130; ++i) {
+        logrec_t r = { 0 };
+        const int k = i % (int)(sizeof k_al / sizeof k_al[0]);
+        r.time = g_now - (129 - i) * 97;
+        r.ch = k_al[k].ch;
+        r.active = k_al[k].active;
+        snprintf(r.source, sizeof r.source, "vigild");
+        snprintf(r.type, sizeof r.type, "%s", k_al[k].type);
+        snprintf(r.detail, sizeof r.detail, "%s", k_al[k].detail);
+        logbook_push(logs_alarms(), &r);
+    }
+    static const struct { const char *who, *src, *act, *detail; } k_op[] = {
+        { "root", "screen", "login", "" }, { "root", "screen", "config_saved", "record: path, segment" },
+        { "", "api", "login_failed", "from 192.168.1.66, 3 in a row" },
+        { "", "api", "lockout", "from 192.168.1.66 refused for 2 s after 5 failed logins" },
+        { "anna", "web", "login", "from 192.168.1.30" }, { "root", "api", "user_added", "vera (group user)" },
+        { "root", "api", "disk_format", "sda1 as ext4" }, { "root", "screen", "logout", "" },
+        { "anna", "api", "config_saved", "cameras: [2] url, name" }, { "root", "screen", "reboot", "" },
+    };
+    for (int i = 0; i < 70; ++i) {
+        logrec_t r = { 0 };
+        const int k = i % (int)(sizeof k_op / sizeof k_op[0]);
+        r.time = g_now - (69 - i) * 311;
+        r.active = -1;
+        snprintf(r.who, sizeof r.who, "%s", k_op[k].who);
+        snprintf(r.source, sizeof r.source, "%s", k_op[k].src);
+        snprintf(r.type, sizeof r.type, "%s", k_op[k].act);
+        snprintf(r.detail, sizeof r.detail, "%s", k_op[k].detail);
+        logbook_push(logs_ops(), &r);
+    }
+}
+
+static int logs_rows_shown(void)
+{
+    int n = 0;
+    lv_obj_t *t = NULL;
+    /* The table: the gridnav container whose children are the rows. */
+    for (int i = 0; i < 400 && !t; ++i) {
+        lv_obj_t *o = nth_of(&lv_obj_class, i);
+        if (o && lv_obj_get_child_count(o) == 50 && lv_obj_check_type(lv_obj_get_child(o, 0), &lv_button_class)) t = o;
+    }
+    if (!t) return -1;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(t); ++i) n += !lv_obj_has_flag(lv_obj_get_child(t, i), LV_OBJ_FLAG_HIDDEN);
+    return n;
+}
+
+static long file_lines_in(const char *dir, const char *prefix)
+{
+    char cmd[600];
+    snprintf(cmd, sizeof cmd, "cat %s/%s* 2>/dev/null | wc -l", dir, prefix);
+    FILE *p = popen(cmd, "r");
+    long n = -1;
+    if (p && fscanf(p, "%ld", &n) != 1) n = -1;
+    if (p) pclose(p);
+    return n;
+}
+
+/* The logs' source with an export target of the test's, a system log of
+ * its own and the logs filled (logs_fill). */
+static void logs_setup(void)
+{
+    static ui_logs_src_t src;
+    static const sys_ops_t ops = { .run = logs_run, .klog = logs_klog };
+    if (ui_logs_source() != &src) src = *ui_logs_source();
+    src.export_targets = fake_targets;
+    ui_logs_set_source(&src);
+    snprintf(g_log_dir, sizeof g_log_dir, "%s/logs-export", g_out);
+    mkdir(g_log_dir, 0755);
+    char cmd[400];
+    snprintf(cmd, sizeof cmd, "rm -f '%s'/vigil-*", g_log_dir);
+    if (system(cmd)) {}
+    sys_set_ops(&ops);
+    sys_log_set_clock(fake_now);
+    logs_fill();
+}
+
+static void logs_done(void)
+{
+    sys_set_ops(NULL);
+    sys_log_set_clock(NULL);
+}
+
+/* The Logs screen's three pages, for looking at (--shots). */
+static void shots_logs(void)
+{
+    logs_setup();
+    click_text("Logs");
+    shot("logs-alarms");
+    click_text("Older " LV_SYMBOL_RIGHT);
+    shot("logs-alarms-page2");
+    click_text("Operation log");
+    shot("logs-operations");
+    click_text("System log");
+    shot("logs-system");
+    button(BTN_RIGHT);
+    logs_done();
+}
+
+static void *logs_pane_open(ui_set_t *s, lv_obj_t *pane) { return ui_logs_pane_open(s, pane, UI_LOG_ALARMS); }
+
+static void test_logs_page(void)
+{
+    logs_setup();
+
+    lv_mem_monitor_t m0, m1;
+    ui_menu_open();
+    click_text("OPERATION");
+    CHECK(find("Logs", 1), "Operation has Logs");
+    click_text("Logs");
+    CHECK(find("Alarm log", 0) && find("Detail", 0), "the Logs screen, on the alarm log");
+    CHECK(logs_rows_shown() == 50 && find("1 - 50", 0), "a page of 50 (%d)", logs_rows_shown());
+    CHECK(find("disk_smart", 0) && find("sda: warning: 8 reallocated sectors", 0), "the newest first");
+    shot("logs_alarms");
+    lv_mem_monitor(&m0);
+    click_text("Older " LV_SYMBOL_RIGHT);
+    CHECK(find("51 - 100", 0) && logs_rows_shown() == 50, "page 2");
+    click_text("Older " LV_SYMBOL_RIGHT);
+    CHECK(find("101 - 130 (the oldest)", 0) && logs_rows_shown() == 30, "page 3: the last 30 (%d)", logs_rows_shown());
+    lv_mem_monitor(&m1);
+    CHECK(m1.total_size - m1.free_size <= m0.total_size - m0.free_size + 2048,
+          "paging makes no widgets: %u -> %u bytes", (unsigned)(m0.total_size - m0.free_size),
+          (unsigned)(m1.total_size - m1.free_size));
+    click_text("Newer");
+    CHECK(find("51 - 100", 0), "back a page");
+
+    /* Filters: a type, a channel, the text. */
+    lv_obj_t *type = nth_of(&lv_dropdown_class, 1), *chan = nth_of(&lv_dropdown_class, 2);
+    dd_pick_text(type, "offline");
+    lv_obj_send_event(type, LV_EVENT_VALUE_CHANGED, NULL);
+    run(50);
+    CHECK(find("1 - 26 (the oldest)", 0) && find("offline", 0), "offline only: 26 (from 1)");
+    dd_pick(chan, 4);
+    CHECK(find("No entries match.", 0), "offline on channel 4: none");
+    dd_pick(chan, 3);
+    CHECK(find("1 - 26 (the oldest)", 0), "channel 3: all of them");
+    dd_pick(type, 0);
+    dd_pick(chan, 0);
+    lv_obj_t *search = textarea(0);
+    if (search) {
+        lv_textarea_set_text(search, "REALLOCATED");
+        lv_obj_send_event(search, LV_EVENT_READY, NULL);
+        run(50);
+    }
+    CHECK(find("1 - 13 (the oldest)", 0), "text, any case: 13");
+    shot("logs_alarms_search");
+    if (search) {
+        lv_textarea_set_text(search, "");
+        run(700);                                   /* the search follows the typing */
+    }
+    CHECK(find("1 - 50", 0), "the search cleared");
+
+    /* An entry, whole: Enter on a row from the keyboard. */
+    lv_obj_t *t = NULL;
+    for (int i = 0; i < 400 && !t; ++i) {
+        lv_obj_t *o = nth_of(&lv_obj_class, i);
+        if (o && lv_obj_get_child_count(o) == 50 && lv_obj_check_type(lv_obj_get_child(o, 0), &lv_button_class)) t = o;
+    }
+    if (pipe(g_kbd) == 0) {                     /* a keyboard, for this */
+        fcntl(g_kbd[0], F_SETFL, O_NONBLOCK);
+        input_evdev_attach_keyboard(g_kbd[0], "test keyboard");
+    }
+    run(50);
+    if (t) {
+        lv_group_focus_obj(t);                  /* the newest row */
+        key(KEY_DOWN);                          /* the next one */
+        key(KEY_ENTER);
+    }
+    CHECK(ui_popup_is_open() && find("Alarm", 0) && find("sda: warning: 8 reallocated sectors", 0),
+          "Enter on a row: the entry");
+    shot("logs_entry");
+    key(KEY_ENTER);                             /* Close has the focus */
+    CHECK(!ui_popup_is_open(), "closed");
+    close(g_kbd[1]);
+    g_kbd[1] = -1;
+    run(200);
+
+    /* Export: every page, to the disk chosen. */
+    click_text("Export");
+    CHECK(ui_popup_is_open() && find("Export", 0), "export: where to");
+    char csv[300];
+    snprintf(csv, sizeof csv, "CSV  %s", g_log_dir);
+    click_text(csv);
+    run(2500);
+    CHECK(file_lines_in(g_log_dir, "vigil-alarms-") == 131, "exported: a header and 130 entries (%ld)",
+          file_lines_in(g_log_dir, "vigil-alarms-"));
+    quiet();
+    logs_fill();                                /* without the export's own entry (the real clock's) */
+
+    click_text("Operation log");
+    CHECK(find("Action", 0) && find("1 - 50", 0), "the operation log");
+    CHECK(find("lockout", 0) || find("reboot", 0), "its entries");
+    shot("logs_operations");
+    dd_pick(nth_of(&lv_dropdown_class, 2), 3);      /* from: api */
+    CHECK(find("1 - 35 (the oldest)", 0), "from the API: 35");
+
+    click_text("System log");
+    CHECK(find("Message", 0) && find("sending discover failed", 0) && find("udhcpc", 0), "the system log");
+    shot("logs_system");
+    dd_pick(nth_of(&lv_dropdown_class, 2), 1);      /* errors */
+    CHECK(find("1 - 1 (the oldest)", 0) && find("sending discover failed", 0), "errors only");
+    dd_pick(nth_of(&lv_dropdown_class, 1), 1);      /* the kernel's */
+    dd_pick(nth_of(&lv_dropdown_class, 2), 0);
+    CHECK(find("eth0: link down", 0) && find("Booting Linux on physical CPU 0x0", 0), "dmesg");
+
+    button(BTN_RIGHT);
+    button(BTN_RIGHT);
+    button(BTN_RIGHT);
+    CHECK(!ui_page_top(), "back on the live view");
+
+    /* The three logs as one entry of another settings screen (Operation's
+     * list): the buttons on top switch the log. */
+    logs_fill();
+    static const ui_set_item_t items[] = { { "Logs", NULL, logs_pane_open, NULL, NULL, NULL, ui_logs_pane_close } };
+    ui_settings_open("Operation", items, 1, 0);
+    run(100);
+    CHECK(find("Channel", 0) && find("1 - 50", 0), "one entry: the alarm log first");
+    click_text("Operation log");
+    CHECK(find("Action", 0) && find("1 - 50", 0) && !find("Channel", 0), "its button: the operation log");
+    click_text("System log");
+    CHECK(find("Message", 0) && find("sending discover failed", 0), "and the system log");
+    button(BTN_RIGHT);
+    CHECK(!ui_page_top(), "closed");
+    logs_done();
+}
+
 int main(int argc, char **argv)
 {
     if (argc > 2 && !strcmp(argv[1], "--shots")) {
@@ -5457,16 +6524,19 @@ int main(int argc, char **argv)
     if (ui_bridge_init(&g_model) < 0) return 1;
     g_model.chan_status = fake_status;
     g_model.next_event = fake_event;
+    g_model.snapshot = fake_snapshot;
+    g_model.snapshot_result = fake_snapshot_result;
     g_model.show_tiles = fake_tiles;
     g_model.now = fake_now;
     g_model.system_info = fake_info;
     fake_discovery(&g_model);
     fake_mgmt(&g_model);
+    fake_ptz(&g_model);
     ui_app_create(&g_model);
 
     if (pipe(g_mouse) < 0) return 1;
     fcntl(g_mouse[0], F_SETFL, O_NONBLOCK);
-    static const input_hooks_t hooks = { ui_app_back, ui_app_key, ui_app_keyboards, ui_app_wheel };
+    static const input_hooks_t hooks = { ui_app_back, ui_app_key, ui_app_keyboards, ui_app_wheel, ui_app_key_up };
     lv_indev_t *ptr = input_evdev_create(disp, &hooks, 0);
     ui_app_set_pointer(ptr);
     ui_app_set_keypad(input_evdev_keypad());
@@ -5476,6 +6546,7 @@ int main(int argc, char **argv)
     test_live();
     test_navbar();
     test_context_and_full_screen();
+    test_snapshot_menu();
     test_submenu_hover();
     test_menu_and_settings();
     test_cameras();
@@ -5483,12 +6554,16 @@ int main(int argc, char **argv)
     test_channels_scroll();
     test_channels_manual();
     test_system();
+    test_logs_page();
+    test_backup_pages();
     test_same_redacted_urls();
     test_stale_and_cancel();
     test_two_mice(ptr);
     test_keyboard_live();
+    test_snapshot_keys();
     test_keyboard_settings();
     test_keyboard_dropdown();
+    test_ptz();
     test_keyboard_plug();
     test_empty_slot();
     test_session();

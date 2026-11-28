@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* backup.h — copying recordings off the recorder (docs/recording.md,
+/* bak_jobs.h — copying recordings off the recorder (docs/recording.md,
  * "Export"; docs/ui.md, "Backup"): a queue of jobs run by one thread of
  * vigild, each writing MP4 files into a directory on a USB disk or a
  * network share.
@@ -31,8 +31,8 @@
  * Times are UTC microseconds; cameras 1-based; streams 0 main, 1 sub.
  * Thread-safe; nothing here blocks on the disk except the worker.
  */
-#ifndef BACKUP_H
-#define BACKUP_H
+#ifndef BAK_JOBS_H
+#define BAK_JOBS_H
 
 #include <stddef.h>
 #include <stdint.h>
@@ -231,4 +231,4 @@ const char *bak_gaps_name(int gaps);        /* "keep", "remove", "split" */
 int bak_layout_parse(const char *s);        /* -1 */
 int bak_gaps_parse(const char *s);          /* -1 */
 
-#endif /* BACKUP_H */
+#endif /* BAK_JOBS_H */

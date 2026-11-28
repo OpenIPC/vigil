@@ -30,10 +30,12 @@
 #include <unistd.h>
 
 #include "log.h"
+#include "logs.h"
 #include "mp4.h"
 #include "rec_place.h"
 #include "rec_pool.h"
 #include "sps.h"
+#include "vg_random.h"
 
 #define TICKS_PER_S   90000
 #define FRAG_PAD_MIN  20                /* [size]['free']["vgfr"][use][flags] */
@@ -173,18 +175,19 @@ static int id_write(const char *dir, const id_t_ *id)
     return 0;
 }
 
+/* A new pool's id. It need not be secret (nothing checks it as a key),
+ * only never the same as another pool's: it seeds every record's CRC, so
+ * a disk or a chunk file of another pool never passes for this one's.
+ * The kernel's bytes, waited for a few seconds on the writer thread (a
+ * pool made right after power-on, before the pool is initialised); past
+ * that, vg_random's weak mix of clocks, pid and counter, which differs
+ * from another recorder's all the same. */
 static uint64_t random_id(void)
 {
     uint64_t v = 0;
-    int fd = open("/dev/urandom", O_RDONLY);
-    if (fd >= 0) {
-        if (read(fd, &v, sizeof v) != (ssize_t)sizeof v) v = 0;
-        close(fd);
-    }
-    if (!v) {
-        struct timespec ts;
-        clock_gettime(CLOCK_REALTIME, &ts);
-        v = (uint64_t)ts.tv_sec * 1000000007ull ^ (uint64_t)ts.tv_nsec << 20 ^ (uint64_t)getpid();
+    if (vg_random_wait(&v, sizeof v, 5000) < 0) {
+        vg_log("rec: the kernel's random numbers are not ready; the new pool's id from the clocks");
+        vg_random(&v, sizeof v, VG_RAND_WEAK);
     }
     return v ? v : 1;
 }
@@ -643,14 +646,56 @@ static uint64_t reserve_of(uint64_t total)
     return r;
 }
 
-/* How many chunks the pool should have: what fits beside the reserve,
- * no more than pool_mb. */
+/* The device of `path` or of its deepest part that exists. */
+static int dev_of(const char *path, dev_t *dev)
+{
+    char p[256];
+    snprintf(p, sizeof p, "%s", path);
+    struct stat st;
+    for (;;) {
+        if (stat(p, &st) == 0) {
+            *dev = st.st_dev;
+            return 0;
+        }
+        char *slash = strrchr(p, '/');
+        if (!slash || slash == p) return -1;
+        *slash = 0;
+    }
+}
+
+/* The space the others keep on the pool's disk (`total` bytes), left
+ * beside the reserve: the logs' files (logs.h: they go beside the
+ * recording directory) and the snapshots' cap when their directory is on
+ * the same filesystem (snapshot.max_mb; with no cap, 1 GiB), at most a
+ * tenth of the disk (a small disk's snapshots go by their own cap). */
+static uint64_t others_of(const rec_pool_t *p, uint64_t total)
+{
+    uint64_t b = (uint64_t)LOGS_ALARMS_FILE * 8 + (uint64_t)LOGS_OPS_FILE * 4;
+    dev_t pd, sd;
+    int same = !p->cfg.snap_path[0] || (dev_of(p->dir, &pd) == 0 && dev_of(p->cfg.snap_path, &sd) == 0 && pd == sd);
+    if (same) {
+        uint64_t snap = (uint64_t)(p->cfg.snap_mb ? p->cfg.snap_mb : 1024) << 20;
+        b += snap < total / 10 ? snap : total / 10;
+    }
+    return b;
+}
+
+uint64_t rec_pool_kept(rec_pool_t *p)
+{
+    struct statvfs fs;
+    if (!p->mounted || statvfs(p->dir, &fs) < 0) return 0;
+    uint64_t total = (uint64_t)fs.f_blocks * fs.f_frsize;
+    return reserve_of(total) + others_of(p, total);
+}
+
+/* How many chunks the pool should have: what fits beside the reserve and
+ * the others' share, no more than pool_mb. */
 static uint32_t want_of(const rec_pool_t *p, uint32_t have)
 {
     struct statvfs fs;
     if (statvfs(p->dir, &fs) < 0) return have;
     uint64_t total = (uint64_t)fs.f_blocks * fs.f_frsize, avail = (uint64_t)fs.f_bavail * fs.f_frsize;
-    uint64_t res = reserve_of(total);
+    uint64_t res = reserve_of(total) + others_of(p, total);
     uint64_t more = avail > res ? (avail - res) / p->chunk_bytes : 0;
     uint64_t want = have + more;
     if (p->cfg.pool_mb) {
@@ -915,6 +960,8 @@ void rec_pool_update(rec_pool_t *p, const rec_pool_cfg_t *cfg)
     memcpy(p->cfg.quota_bytes, cfg->quota_bytes, sizeof p->cfg.quota_bytes);
     memcpy(p->cfg.quota_age, cfg->quota_age, sizeof p->cfg.quota_age);
     p->cfg.stop_when_full = cfg->stop_when_full;
+    snprintf(p->cfg.snap_path, sizeof p->cfg.snap_path, "%s", cfg->snap_path);
+    p->cfg.snap_mb = cfg->snap_mb;
     p->cfg.fragment_s = cfg->fragment_s;
     p->cfg.index_save_s = cfg->index_save_s;
     if (cfg->flush_s) p->flush_s = cfg->flush_s;
@@ -1837,7 +1884,8 @@ void rec_pool_prealloc(rec_pool_t *p, volatile int *stop)
         }
         uint64_t need = st.st_size < (off_t)p->chunk_bytes ? p->chunk_bytes - (uint64_t)st.st_size : 0;
         if (need && (statvfs(p->dir, &fs) < 0 ||
-                     (uint64_t)fs.f_bavail * fs.f_frsize < need + reserve_of((uint64_t)fs.f_blocks * fs.f_frsize))) {
+                     (uint64_t)fs.f_bavail * fs.f_frsize < need + reserve_of((uint64_t)fs.f_blocks * fs.f_frsize) +
+                                                                others_of(p, (uint64_t)fs.f_blocks * fs.f_frsize))) {
             close(fd);
             vg_log("rec: %s: room for %u chunks, not %u", p->dir, i, want);
             pthread_mutex_lock(&p->mu);

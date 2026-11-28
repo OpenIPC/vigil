@@ -8,6 +8,8 @@
  *   -> channels_start (one thread per camera: source -> decode + record)
  *   -> mgmt_start (the management pages' jobs and timers: network
  *      rollback, NTP, DDNS, network storage, alarm center, mail)
+ *   -> snapshot_start (still pictures: on camera events, for the screen)
+ *   -> ptz_start (the cameras' PTZ: a worker per channel once used)
  *   -> api_start (HTTP/WebSocket API on its own threads, if configured),
  *      web_start (the zero channel), onvif_start (the ONVIF server and
  *      WS-Discovery, while onvif_server.enabled), netip_server_start (the
@@ -16,7 +18,8 @@
  *   -> frontend_run (LVGL quad view, or status lines when headless); on
  *      this thread, a configuration the API saved is applied
  *      (channels_apply)
- *   -> SIGINT/SIGTERM: api_stop, channels_stop, hal_shutdown.
+ *   -> SIGINT/SIGTERM: api_stop, ptz_shutdown (every move stopped),
+ *      channels_stop, hal_shutdown.
  */
 #include <dirent.h>
 #include <errno.h>
@@ -29,6 +32,9 @@
 #include <unistd.h>
 
 #include "api.h"
+#ifdef VIGIL_HAVE_USERS
+#include "backup.h"
+#endif
 #include "cJSON.h"
 #include "netip_srv.h"
 #include "cam_events.h"
@@ -41,6 +47,7 @@
 #include "hal_display.h"
 #include "hal_audio.h"
 #include "log.h"
+#include "logs.h"
 #include "mgmt.h"
 #include "net.h"
 #include "source.h"
@@ -48,12 +55,33 @@
 #include "rec_store.h"
 #include "bak_rec.h"
 #include "mgmt_backup.h"
+#include "ptz.h"
 #include "onvif_events.h"
 #include "rtsp_server.h"
 #include "secret.h"
+#include "snapshot.h"
 #include "web.h"
 
 static volatile sig_atomic_t g_stop;
+
+/* The API's snapshots (api.h) are snapshot.h's. */
+static int api_snap_take(int ch, const char *source, unsigned char **jpeg, size_t *len, char *used, size_t ucap,
+                         int *status, char *err, size_t cap)
+{
+    int src = snapshot_src(source);
+    return snapshot_take(ch, src < 0 ? SNAPSHOT_AUTO : (snapshot_src_t)src, jpeg, len, used, ucap, status, err, cap);
+}
+
+static int api_snap_save(int ch, const char *source, char *name, size_t ncap, char *used, size_t ucap, int *status,
+                         char *err, size_t cap)
+{
+    int src = snapshot_src(source);
+    return snapshot_save(ch, src < 0 ? SNAPSHOT_AUTO : (snapshot_src_t)src, "manual", name, ncap, used, ucap, status,
+                         err, cap);
+}
+
+static const api_snapshot_ops_t g_snap_ops = { api_snap_take, api_snap_save };
+
 static void on_signal(int s) { (void)s; g_stop = 1; }
 
 /* ---- -s: everything written to stdout/stderr goes to syslog ---------------
@@ -394,7 +422,44 @@ static void apply_store(const vigil_config_t *c)
     rec_store_configure(&rc);
 }
 
+/* The cameras as the PTZ core takes them (ptz_apply). */
+static void apply_ptz(const vigil_config_t *c)
+{
+    static ptz_camera_t cams[PTZ_CH_MAX];
+    int n = c->n_cameras < PTZ_CH_MAX ? c->n_cameras : PTZ_CH_MAX;
+    memset(cams, 0, sizeof cams);
+    for (int i = 0; i < n; ++i) {
+        snprintf(cams[i].url, sizeof cams[i].url, "%s", c->cameras[i].url);
+        snprintf(cams[i].mode, sizeof cams[i].mode, "%s", c->cameras[i].ptz[0] ? c->cameras[i].ptz : "auto");
+        snprintf(cams[i].onvif_url, sizeof cams[i].onvif_url, "%s", c->cameras[i].onvif_url);
+        cams[i].enabled = c->cameras[i].enabled;
+    }
+    ptz_apply(cams, n);
+    memset(cams, 0, sizeof cams);
+}
+
+/* The preset names next to the configuration file: /etc/vigil.ptz.json. */
+static void ptz_names_path(char *out, size_t cap)
+{
+    const char *cfg = config_path(), *slash = cfg ? strrchr(cfg, '/') : NULL;
+    if (slash) snprintf(out, cap, "%.*s/vigil.ptz.json", (int)(slash - cfg), cfg);
+    else snprintf(out, cap, "vigil.ptz.json");
+}
+
+static void apply_config_(void);
+
+/* On the main thread, which is also the screen's: what applying a
+ * configuration changes by itself (a port put back) is the system's. */
 static void apply_config(void)
+{
+    char user[32], source[16], addr[48];
+    oplog_actor_get(user, sizeof user, source, sizeof source, addr, sizeof addr);
+    oplog_actor("", "system", "");
+    apply_config_();
+    oplog_actor(user, source, addr);
+}
+
+static void apply_config_(void)
 {
     if (mgmt_power_pending() != MGMT_POWER_NONE) g_stop = 1;    /* reboot or shutdown: stop first */
     if (config_generation() == g_applied_gen) return;
@@ -408,6 +473,7 @@ static void apply_config(void)
     apply_store(&c);
     onvif_ev_set_self_port(c.onvif_server.enabled ? c.onvif_server.port : 0);
     int failed = channels_apply(&cc);
+    apply_ptz(&c);
     apply_output(c.display.output);
     apply_output_adj(&c.display, 0);
     channels_set_aspect(video_aspect(c.display.video_aspect));
@@ -514,7 +580,9 @@ int main(int argc, char **argv)
             memset(cam, 0, sizeof *cam);
             snprintf(cam->url, sizeof cam->url, "%s", urls[i]);
             snprintf(cam->events, sizeof cam->events, "auto");
+            snprintf(cam->snapshot_on_event, sizeof cam->snapshot_on_event, "off");
             cam->enabled = 1;
+            snprintf(cam->ptz, sizeof cam->ptz, "auto");
         }
     }
     if (rec_dir) snprintf(cfg.record.path, sizeof cfg.record.path, "%s", strcmp(rec_dir, "none") ? rec_dir : "");
@@ -546,20 +614,32 @@ int main(int argc, char **argv)
         log_to_syslog_stop();
         return wrc;
     }
-    /* The passwords' key (secret.h), made now if there is none, so that
-     * it exists before the first password is set. Not for -w, which may
-     * run on a build host (-f /dev/null). */
-    secret_ensure_key();
+    /* The passwords' key (secret.h) is not made here but when the first
+     * password is sealed: just after a first power-on the kernel's random
+     * numbers may not be ready yet, and start-up does not wait for them. */
+    /* The alarm and operation logs: their copies on flash beside the
+     * configuration, the recording disk once there is one (logs.h). */
+    char logdir[300];
+    snprintf(logdir, sizeof logdir, "%s", cfg_path);
+    char *slash = strrchr(logdir, '/');
+    if (slash) snprintf(slash + 1, sizeof logdir - (size_t)(slash + 1 - logdir), "%s", LOGS_DIR);
+    else snprintf(logdir, sizeof logdir, "%s", LOGS_DIR);
+    if (logs_start(logdir, alarm_feed_poll) < 0) vg_log("logs: cannot start their thread; the alarm and operation logs stay in memory");
+    oplog_push("", "system", "start", "vigild " VIGIL_VERSION);
 
     vg_mode_t out = { SCREEN_W, SCREEN_H, 60 };
     if (config_output_mode(cfg.display.output, &out.w, &out.h, &out.hz) < 0) vg_log("display.output: bad");
     snprintf(g_output, sizeof g_output, "%s", cfg.display.output);
     if (hal_init(SCREEN_W, SCREEN_H, &out) < 0) {
         vg_log("platform init failed");
+        logs_stop();
         log_to_syslog_stop();
         return 1;
     }
     const hal_caps_t *caps = hal_caps();
+#ifdef VIGIL_HAVE_USERS
+    backup_set_platform(caps->name);
+#endif
     apply_output_adj(&cfg.display, 1);
     vg_log("platform %s: display %s, decoder %s, capture inputs %d; %d camera(s)",
            caps->name, caps->display ? "yes" : "no", caps->decoder ? "yes" : "no",
@@ -580,13 +660,21 @@ int main(int argc, char **argv)
     apply_store(&running);
     onvif_ev_set_self_port(running.onvif_server.enabled ? running.onvif_server.port : 0);
     if (cam_events_start() < 0) vg_log("camera events: cannot start the ticker; a pulse's stop comes late");
+    if (alarm_feed_start() < 0) vg_log("logs: no room to subscribe to the camera events; not in the alarm log");
     if (channels_start(&cc, caps->display ? tiles : NULL) == 0) {
         config_mark_applied(g_applied_gen);
         /* Backups read the recording store, and wait while its writer is busy. */
         bak_set_source(bak_rec_source());
         mgmt_backup_set_pace(bak_rec_pace);
+        mgmt_backup_set_kept(bak_rec_kept);
         if (mgmt_start() < 0) vg_log("mgmt: cannot start its threads; the management pages will not act");
         disc_set_max_channels(caps->max_channels);
+        if (snapshot_start() < 0) vg_log("snapshots: cannot start the worker; none on events or from the screen");
+        api_set_snapshots(&g_snap_ops);
+        char ptz_path[256];
+        ptz_names_path(ptz_path, sizeof ptz_path);
+        ptz_start(ptz_path);
+        apply_ptz(&running);
         api_start();                    /* failing to start it is logged, not fatal */
         web_start();                    /* the same */
         onvif_start();                  /* the same */
@@ -598,13 +686,18 @@ int main(int argc, char **argv)
         onvif_stop();
         web_stop();
         api_stop();
+        ptz_shutdown();                 /* every move stopped before the channels go */
+        snapshot_stop();
         disc_shutdown();
         mgmt_stop();
         channels_stop();
     }
     rec_store_shutdown();               /* the open chunks closed, the index saved */
+    alarm_feed_stop();
     cam_events_stop();
     hal_shutdown();
+    if (mgmt_power_pending() == MGMT_POWER_NONE) oplog_push("", "system", "stop", NULL);
+    logs_stop();                        /* written out: the disk, the flash copies */
     vg_log("stopped");
     /* Reboot or shutdown asked for (UI, API): after the clean stop. */
     if (mgmt_power_pending() != MGMT_POWER_NONE) mgmt_power_run(mgmt_power_pending());

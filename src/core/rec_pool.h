@@ -45,6 +45,12 @@ typedef struct {
     uint64_t quota_bytes[REC_CAMS];
     time_t   quota_age[REC_CAMS];
     char     owner[64], host[64];
+    /* What others keep on the same disk, left free beside the reserve
+     * (docs/recording.md "Phase 1 as built"): the snapshots' directory
+     * when it is there (snap_path ""; or on the pool's filesystem) up to
+     * snap_mb, and the logs (logs.h). */
+    char     snap_path[192];
+    unsigned snap_mb;
 } rec_pool_cfg_t;
 
 /* An access unit handed to the writer: NAL units with 4-byte big-endian
@@ -231,5 +237,10 @@ void rec_pool_chunk_path(const rec_pool_t *p, uint32_t idx, char *out, size_t ca
 /* What the medium under `dir` is ("disk", "flash", "share") and its
  * default flush interval, from the mount and /sys/block's rotational flag. */
 unsigned rec_media_flush(const char *dir, char *kind, size_t cap);
+
+/* What the pool leaves free on its disk and others must not take (a
+ * backup written there): the reserve and the logs' and snapshots' share,
+ * as want_of counts them. 0 when not mounted. */
+uint64_t rec_pool_kept(rec_pool_t *p);
 
 #endif /* REC_POOL_H */

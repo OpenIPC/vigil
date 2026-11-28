@@ -1,291 +1,305 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""backup_test.py VIGILD DATA_DIR [SECONDS]
+"""End-to-end test of the configuration export and import, and of the
+reset of vigil's settings (docs/management.md, "Configuration").
 
-Backups end to end (docs/api.md, "Backup"): two fake NETIP cameras
-recorded into the store for about a minute and a half (SECONDS, 90 by
-default), CAM1 gone for a while in the middle (a gap) and a motion event;
-then backups through the API into a directory standing for a USB stick:
-both cameras over the whole range with the gap kept, one file per span,
-the gap removed, only around the event, and files cut at 1 MiB. Every
-file is checked with ffprobe: it decodes, starts at its range's start
-(the edit list), lasts its range, and holds the frames recorded in it;
-the 1 MiB parts are under the limit, follow each other, and hold the
-same frames as the whole. A backup is cancelled half way: no part file
-is left.
+    backup_test.py VIGILD CLIP
+
+Two vigild, A and B, each with a key and a shadow file of its own. A
+exports its configuration through the API, with the passwords sealed by a
+password and without them; the export is opened here independently
+(PBKDF2-HMAC-SHA256 and AES-256-GCM as docs/security.md describes them)
+and holds no password in the clear. B refuses a wrong password, a changed
+file and a settings change that cannot apply (A still holds the ports),
+leaving its old configuration and accounts; once A is gone B imports it,
+re-seals every password with its own key, and its camera, the user and
+root log in with the passwords they had on A. Then B's settings are reset.
 """
+import base64
+import hashlib
+import io
 import json
 import os
 import shutil
 import socket
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import urllib.error
 import urllib.request
 
-FAILS = 0
+import netip_srv_test
+import secrets_test
+import vigil_secret
+
+HASH = netip_srv_test.HASH                  # "secret"
+CAM_PASS = "Cam-Exp0rt-pw"
+ROOT_PASS = "R00t-exp0rt"
+USER_PASS = "Dora pw 22"
+EXPORT_PASS = "the export's pw"
+
+check = secrets_test.check
+failures = secrets_test.failures
 
 
-def check(cond, what):
-    global FAILS
-    print("%s %s" % ("ok  " if cond else "FAIL", what), flush=True)
-    if not cond:
-        FAILS += 1
-    return cond
+def req(port, method, path, password, body=None, raw=None, headers=None, user="root"):
+    data = raw if raw is not None else None if body is None else json.dumps(body).encode()
+    r = urllib.request.Request("http://127.0.0.1:%d%s" % (port, path), method=method, data=data)
+    r.add_header("Authorization", "Basic " + base64.b64encode(("%s:%s" % (user, password)).encode()).decode())
+    r.add_header("Content-Type", "application/x-tar" if raw is not None else "application/json")
+    for k, v in (headers or {}).items():
+        r.add_header(k, v)
+    try:
+        with urllib.request.urlopen(r, timeout=60) as resp:
+            return resp.status, resp.read(), dict(resp.headers)
+    except urllib.error.HTTPError as e:
+        return e.code, e.read(), dict(e.headers)
+    except OSError as e:
+        return 0, str(e).encode(), {}
 
 
-def free_port():
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    p = s.getsockname()[1]
-    s.close()
-    return p
+def recorder(tmp, name, ports, cams):
+    d = os.path.join(tmp, name)
+    os.mkdir(d)
+    shadow, users = os.path.join(d, "shadow"), os.path.join(d, "users.yaml")
+    with open(shadow, "w") as f:
+        f.write("root:%s:19000:0:99999:7:::\n" % HASH)
+    os.chmod(shadow, 0o600)
+    cfg, rom = os.path.join(d, "vigil.yaml"), os.path.join(d, "rom.yaml")
+    for path, c in ((cfg, cams), (rom, " []")):
+        with open(path, "w") as f:
+            f.write(settings(c, ports, shadow, users))
+    return {"dir": d, "cfg": cfg, "rom": rom, "users": users, "shadow": shadow, "key": os.path.join(d, "vigil.key"),
+            "log": os.path.join(d, "vigild.log"), "ports": ports}
 
 
-class Api:
-    def __init__(self, port):
-        self.base = "http://127.0.0.1:%d" % port
-
-    def json(self, method, path, body=None):
-        data = json.dumps(body).encode() if body is not None else None
-        req = urllib.request.Request(self.base + path, data=data, method=method)
-        if data:
-            req.add_header("Content-Type", "application/json")
-        try:
-            with urllib.request.urlopen(req, timeout=30) as r:
-                raw = r.read()
-                return r.status, json.loads(raw) if raw else None
-        except urllib.error.HTTPError as e:
-            raw = e.read()
-            try:
-                return e.code, json.loads(raw) if raw else None
-            except ValueError:
-                return e.code, None
-        except OSError:
-            return 0, None
+def settings(cams, ports, shadow, users):
+    return ("cameras:%s\nrecord:\n  path: \"\"\n"
+                "api:\n  listen: \"127.0.0.1:%d\"\n  shadow: %s\n  users: %s\n"
+                "web:\n  enabled: false\n"
+                "rtsp_server:\n  port: %d\n"
+                "onvif_server:\n  enabled: false\n"
+                "netip_server:\n  port: %d\n"
+            % (cams, ports["api"], json.dumps(shadow), json.dumps(users), ports["rtsp"], ports["netip"]))
 
 
-def wait_for(fn, secs, step=0.3):
+def live(port, password, secs=20):
     end = time.time() + secs
     while time.time() < end:
-        v = fn()
-        if v:
-            return v
-        time.sleep(step)
-    return fn()
+        st, body, _ = req(port, "GET", "/api/v1/status", password)
+        if st == 200:
+            ch = json.loads(body)["channels"]
+            if ch and ch[0].get("live"):
+                return True
+        time.sleep(0.3)
+    return False
 
 
-def probe(path):
-    """frames, duration, start, codec; and whether it decodes cleanly."""
-    r = subprocess.run(["ffprobe", "-v", "error", "-count_frames", "-select_streams", "v:0", "-show_entries",
-                        "stream=codec_name,nb_read_frames,start_time:format=duration", "-of", "json", path],
-                       capture_output=True, text=True)
-    try:
-        p = json.loads(r.stdout)
-    except ValueError:
-        p = {}
-    s = (p.get("streams") or [{}])[0]
-    e = subprocess.run(["ffmpeg", "-v", "error", "-i", path, "-fps_mode", "passthrough", "-f", "null", "-"],
-                       capture_output=True, text=True).stderr
-    errs = "\n".join(line for line in e.splitlines()
-                     if "non monotonically increasing dts" not in line and "Last message repeated" not in line)
-    return {"frames": int(s.get("nb_read_frames", 0) or 0), "duration": float(p.get("format", {}).get("duration", 0)),
-            "start": float(s.get("start_time", 0) or 0), "codec": s.get("codec_name"), "errors": errs.strip()}
+def up(port, password, secs=20):
+    end = time.time() + secs
+    while time.time() < end:
+        if req(port, "GET", "/api/v1/me", password)[0] == 200:
+            return True
+        time.sleep(0.3)
+    return False
+
+
+def members(blob):
+    with tarfile.open(fileobj=io.BytesIO(blob)) as t:
+        return {m.name: t.extractfile(m).read().decode() for m in t.getmembers()}
+
+
+def repack(files):
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w", format=tarfile.USTAR_FORMAT) as t:
+        for name, text in files.items():
+            data = text.encode()
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            t.addfile(info, io.BytesIO(data))
+    return out.getvalue()
+
+
+def open_export(man, password, aad, value):
+    """An export's sealed value opened as docs/security.md says: the key
+    PBKDF2-HMAC-SHA256(password, salt, iterations), AES-256-GCM."""
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    k = man["kdf"]
+    key = hashlib.pbkdf2_hmac("sha256", password.encode(), base64.b64decode(k["salt"]), int(k["iterations"]), 32)
+    assert value.startswith("enc:p1:")
+    raw = base64.b64decode(value[7:])
+    return AESGCM(key).decrypt(raw[:12], raw[12:], aad.encode()).decode()
 
 
 def main():
-    vigild, data = sys.argv[1], sys.argv[2]
-    secs = int(sys.argv[3]) if len(sys.argv) > 3 else 90
-    here = os.path.dirname(os.path.abspath(__file__))
-    if not shutil.which("ffprobe") or not shutil.which("ffmpeg"):
-        print("skip: no ffprobe / ffmpeg")
-        return 77
-    # In the build tree: recordings need a disk, allow_rootfs the root filesystem.
-    tmp = tempfile.mkdtemp(prefix="vigil-bak-", dir=os.getcwd())
+    vigild, clip = sys.argv[1], sys.argv[2]
+    tmp = tempfile.mkdtemp(prefix="vigil-backup-", dir=os.getcwd())
     procs = []
     try:
-        return run(vigild, data, secs, here, tmp, procs)
+        run(vigild, clip, tmp, procs)
     finally:
         for p in procs:
             if p.poll() is None:
-                p.kill()
-                p.wait()
-        if FAILS == 0 and not os.environ.get("KEEP"):
-            shutil.rmtree(tmp, ignore_errors=True)
-        else:
-            print("kept", tmp)
+                secrets_test.stop(p)
+        shutil.rmtree(tmp, ignore_errors=True)
+    print("%d failure(s)" % len(failures))
+    return 1 if failures else 0
 
 
-def run_job(api, body, secs=60):
-    st, j = api.json("POST", "/api/v1/backup/jobs", body)
-    if not check(st == 202 and j and j["id"] > 0, "queued: %s (%s %s)" % (body.get("gaps", "keep"), st, j)):
-        return None
+def start(vigild, r, procs):
+    # A reset goes back to the image's vigil.yaml (/rom on the firmware):
+    # here the recorder's own, without cameras.
+    env = dict(os.environ, VIGIL_DEFAULTS=r["rom"])
+    p = subprocess.Popen([vigild, "-f", r["cfg"], "-t", "400"], stdout=open(r["log"], "a"),
+                         stderr=subprocess.STDOUT, env=env)
+    procs.append(p)
+    return p
 
-    def ended():
-        st, d = api.json("GET", "/api/v1/backup/jobs/%d" % j["id"])
-        return d if st == 200 and d["state"] not in ("queued", "running") else None
-    return wait_for(ended, secs, 0.2)
 
+def run(vigild, clip, tmp, procs):
+    free = netip_srv_test.free_port
+    cam = free()
+    procs.append(subprocess.Popen([sys.executable, os.path.join(os.path.dirname(__file__), "netip_server.py"), clip,
+                                   "--port", str(cam), "--password", CAM_PASS],
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT))
+    pa = {"api": free(), "rtsp": free(), "netip": free()}
+    pb = {"api": free(), "rtsp": free(), "netip": free()}
+    a = recorder(tmp, "a", pa, "\n  - url: \"netip://admin:%s@127.0.0.1:%d/\"\n    name: Gate" % (CAM_PASS, cam))
+    b = recorder(tmp, "b", pb, " []")
+    va = start(vigild, a, procs)
+    vb = start(vigild, b, procs)
+    if not check(live(pa["api"], "secret") and up(pb["api"], "secret"), "A (camera live) and B are up"):
+        print(open(a["log"]).read(), open(b["log"]).read())
+        return
+    st, body, _ = req(pa["api"], "PUT", "/api/v1/users/root", "secret", {"password": ROOT_PASS})
+    check(st == 200, "A: root's password set (%s)" % st)
+    st, body, _ = req(pa["api"], "POST", "/api/v1/users", ROOT_PASS,
+                      {"name": "dora", "group": "user", "password": USER_PASS})
+    check(st == 201, "A: dora added (%s)" % st)
 
-def run(vigild, data, secs, here, tmp, procs):
-    api_port, c1, c2 = free_port(), free_port(), free_port()
-    rec, usb = os.path.join(tmp, "rec"), os.path.join(tmp, "usb")
-    os.mkdir(usb)
-    cfg = os.path.join(tmp, "vigil.yaml")
-    with open(cfg, "w") as f:
-        f.write("cameras:\n"
-                "  - url: \"netip://admin:@127.0.0.1:%d/\"\n    name: Front gate\n"
-                "  - url: \"netip://admin:@127.0.0.1:%d/\"\n    name: Yard\n"
-                "record:\n  path: %s\n  allow_rootfs: true\n  chunk_mb: 4\n  pool_mb: 96\n  flush_s: 1\n"
-                "api:\n  listen: \"127.0.0.1:%d\"\n  auth: false\n"
-                "web:\n  enabled: false\nrtsp_server:\n  enabled: false\nonvif_server:\n  enabled: false\n"
-                "netip_server:\n  enabled: false\n" % (c1, c2, json.dumps(rec), api_port))
+    # ---- the export, with the passwords sealed by a password
+    st, body, _ = req(pa["api"], "POST", "/api/v1/system/config/export", ROOT_PASS, {"secrets": "password"})
+    check(st == 400, "an export with the passwords needs a password (%s)" % st)
+    st, body, _ = req(pa["api"], "POST", "/api/v1/system/config/export", "dora", {"secrets": "none"}, user="dora")
+    check(st in (401, 403), "dora (live view, playback) may not export (%s)" % st)
+    t0 = time.time()
+    st, blob, hdr = req(pa["api"], "POST", "/api/v1/system/config/export", ROOT_PASS,
+                        {"secrets": "password", "password": EXPORT_PASS})
+    took = time.time() - t0
+    check(st == 200 and hdr.get("Content-Type") == "application/x-tar" and
+          "vigil-config-" in hdr.get("Content-Disposition", ""),
+          "exported (%s, %.1f s, %d bytes)" % (st, took, len(blob)))
+    for s in (CAM_PASS, ROOT_PASS, USER_PASS, EXPORT_PASS, HASH):
+        check(s.encode() not in blob, "no %r in the export" % s)
+    key_a = open(a["key"]).read().strip()
+    check(key_a.encode() not in blob and b"$6$" not in blob, "nor A's key, nor a password hash")
+    files = members(blob)
+    check(sorted(files) == ["manifest.json", "system.json", "vigil.users.yaml", "vigil.yaml"] or
+          sorted(files) == ["manifest.json", "vigil.users.yaml", "vigil.yaml"], "its files: %s" % sorted(files))
+    man = json.loads(files["manifest.json"])
+    check(man["format"] == "vigil-config" and man["secrets"] == "password" and man["kdf"]["iterations"] >= 100000 and
+          man["included"]["cameras"] == 1 and man["included"]["user_passwords"] == 1 and
+          man["included"]["root_password"] is True and "vigil.key (the recorder's own key)" in man["not_included"],
+          "the manifest: %s" % {k: man[k] for k in ("secrets", "kdf", "included")})
+    if vigil_secret.HAVE:
+        import re
+        url = re.search(r'url: "(netip://admin:enc:p1:[^@]+)@', files["vigil.yaml"]).group(1)
+        check(open_export(man, EXPORT_PASS, "config:cameras[0].url", url.split("admin:")[1]) == CAM_PASS,
+              "opened here with the export's password: the camera's password")
+        sealed = re.findall(r'password_enc: "(enc:p1:[^"]+)"', files["vigil.users.yaml"])
+        check(open_export(man, EXPORT_PASS, "users:dora.password", sealed[0]) == USER_PASS and
+              open_export(man, EXPORT_PASS, "users:system:root.password", sealed[1]) == ROOT_PASS,
+              "dora's and root's")
+        check(open_export(man, EXPORT_PASS, "export:check", man["check"]) == "vigil-config", "the check value")
 
-    def camera(port, clip):
-        p = subprocess.Popen([sys.executable, os.path.join(here, "netip_server.py"), os.path.join(data, clip),
-                              "--port", str(port)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        procs.append(p)
-        return p
+    st, plain, _ = req(pa["api"], "POST", "/api/v1/system/config/export", ROOT_PASS, {"secrets": "none"})
+    pf = members(plain) if st == 200 else {}
+    check(st == 200 and all(s.encode() not in plain for s in (CAM_PASS, ROOT_PASS, USER_PASS)) and
+          b"enc:p1:" not in plain.replace(b"(enc:p1:...)", b"") and
+          json.loads(pf["manifest.json"])["secrets"] == "none",
+          "the export without passwords has none")
 
-    cam1 = camera(c1, "testsrc_640x360.h264")
-    camera(c2, "majestic_1080p.h265")
-    log = open(os.path.join(tmp, "vigild.log"), "w")
-    procs.append(subprocess.Popen([vigild, "-f", cfg], stdout=log, stderr=subprocess.STDOUT))
-    api = Api(api_port)
-    t_start = time.time()
+    # ---- B refuses what it should, and changes nothing
+    def imp(body):
+        st, out, _ = req(pb["api"], "POST", "/api/v1/system/config/import", "secret", body)
+        try:
+            return st, json.loads(out)
+        except ValueError:
+            return st, {"raw": out}
 
-    def recording(n):
-        def f():
-            st, d = api.json("GET", "/api/v1/status")
-            return st == 200 and sum(1 for c in d["channels"][:n] if c["recording"]) == n
-        return f
-    if not check(wait_for(recording(2), 25), "both cameras recording"):
-        return 1
-    time.sleep(max(0, t_start + secs * 0.35 - time.time()))
-    cam1.kill()
-    cam1.wait()
-    t_gap = time.time()
-    time.sleep(12)
-    cam1 = camera(c1, "testsrc_640x360.h264")
-    check(wait_for(recording(2), 25), "CAM1 back")
-    time.sleep(4)
-    st, _ = api.json("POST", "/api/v1/channels/1/events", {"events": ["motion"]})
-    t_motion = time.time()
-    check(st == 200, "a motion event for CAM1")
-    time.sleep(max(0, t_start + secs - time.time()))
-    t_end = time.time() - 3                     # flushed by now
-    frm, to = t_start - 30, t_end
+    b64 = base64.b64encode(blob).decode()
+    st, out = imp({"file": b64, "password": "wrong", "dry_run": True})
+    check(st == 403 and out.get("code") == "password", "B: a wrong password (%s %s)" % (st, out.get("error")))
+    st, out = imp({"file": b64, "dry_run": True})
+    check(st == 403 and out.get("code") == "password", "B: no password (%s)" % st)
+    changed = dict(files)
+    changed["vigil.yaml"] = files["vigil.yaml"].replace("name: Gate", "name: Evil")
+    st, out = imp({"file": base64.b64encode(repack(changed)).decode(), "password": EXPORT_PASS, "dry_run": True})
+    check(st == 422 and out.get("code") == "changed", "B: a changed file (%s %s)" % (st, out.get("error")))
+    newer = dict(files)
+    m2 = dict(man, format_version=2)
+    newer["manifest.json"] = json.dumps(m2)
+    st, out = imp({"file": base64.b64encode(repack(newer)).decode(), "password": EXPORT_PASS, "dry_run": True})
+    check(st == 409 and out.get("code") == "version", "B: a newer format (%s %s)" % (st, out.get("error")))
+    st, out = imp({"file": b64, "password": EXPORT_PASS, "dry_run": True})
+    check(st == 200 and out["cameras"] == {"now": 0, "import": 1} and out["users"]["import"] == 1 and
+          out["root_password"] is True and not out["applied"],
+          "B: the dry run's summary (%s %s)" % (st, [l["text"] for l in out.get("lines", [])]))
+    rst, rout, _ = req(pb["api"], "POST", "/api/v1/system/config/import?dry_run=1", "secret", raw=blob,
+                       headers={"X-Config-Password": EXPORT_PASS})
+    check(rst == 200 and json.loads(rout)["applied"] is False, "B: the file itself as application/x-tar (%s)" % rst)
 
-    st, s = api.json("GET", "/api/v1/backup/search?cameras=1,2&from=%.3f&to=%.3f" % (frm, to))
-    spans = s["spans"] if st == 200 else []
-    print("  spans:", [(x["camera"], round(x["from"] - t_start, 1), round(x["to"] - t_start, 1), x["bytes"])
-                       for x in spans])
-    c1s = [x for x in spans if x["camera"] == 1]
-    check(len(c1s) == 2 and len([x for x in spans if x["camera"] == 2]) == 1 and all(x["bytes"] > 0 for x in spans),
-          "search: CAM1 in two spans around its gap, CAM2 in one, with sizes")
-    check(c1s and t_gap - 6 < c1s[0]["to"] <= t_gap + 1, "CAM1's first span ends at the gap")
-    st, s = api.json("GET", "/api/v1/backup/search?cameras=1&events=motion&from=%.3f&to=%.3f" % (frm, to))
-    ev = s["spans"] if st == 200 else []
-    check(len(ev) == 1 and ev[0]["events"] == ["motion"] and ev[0]["from"] <= t_motion - 4,
-          "search, events: one window around the motion (%s)" % ev)
-    recorded = {cam: sum(x["to"] - x["from"] for x in spans if x["camera"] == cam) for cam in (1, 2)}
+    # A still holds the ports the export moves B to: refused, the old
+    # configuration and accounts kept.
+    users_before = open(b["users"]).read() if os.path.exists(b["users"]) else None
+    st, out = imp({"file": b64, "password": EXPORT_PASS})
+    check(st == 400 and "not saved" in out.get("error", ""), "B: refused while A holds the ports (%s %s)" %
+          (st, out.get("error")))
+    after = open(b["users"]).read() if os.path.exists(b["users"]) else None
+    check(after == users_before and req(pb["api"], "GET", "/api/v1/me", USER_PASS, user="dora")[0] == 401 and
+          req(pb["api"], "GET", "/api/v1/me", "secret")[0] == 200, "B: its accounts as they were")
 
-    def files_of(job):
-        return [f for f in job["files"] if f["state"] == "done"]
-
-    def check_file(f, what, fps=25):
-        path = os.path.join(usb, "vigil-backup", f["name"])
-        p = probe(path)
-        rng = f["to"] - f["from"]
-        print("  %s: %s, %d frames, %.2f s from %.3f, range %.2f s, %d bytes" %
-              (what, f["name"], p["frames"], p["duration"], p["start"], rng, os.path.getsize(path)))
-        check(os.path.getsize(path) == f["bytes"] and not p["errors"], "%s: decodes without errors %s" %
-              (what, p["errors"][:200]))
-        return p
-
-    # ---- the whole range, gaps kept: one file a camera
-    job = run_job(api, {"cameras": [1, 2], "from": frm, "to": to, "dest": usb})
-    if job:
-        fs = files_of(job)
-        check(job["state"] == "done" and len(fs) == 2 and job["files_done"] == 2,
-              "keep: done, 2 files (%s: %s)" % (job["state"], job["message"]))
-        names = [f["name"] for f in fs]
-        check(any(n.startswith("CAM1_Front-gate_") for n in names) and any(n.startswith("CAM2_Yard_") for n in names),
-              "named CAM<n>_<name>_<start>-<end>.mp4: %s" % names)
-        for f in fs:
-            p = check_file(f, "keep CAM%d" % f["camera"])
-            rng = f["to"] - f["from"]
-            check(p["codec"] == ("h264" if f["camera"] == 1 else "hevc"), "keep CAM%d: %s" % (f["camera"], p["codec"]))
-            # the edit list starts the picture at the span's start; gaps on the clock
-            check(-4.5 <= p["start"] <= 0.1 and abs(p["duration"] + p["start"] - rng) < 4.5,
-                  "keep CAM%d: lasts its range (%.2f of %.2f s)" % (f["camera"], p["duration"], rng))
-            check(abs(p["frames"] / 25.0 - recorded[f["camera"]]) < 5,
-                  "keep CAM%d: %d frames for %.1f s recorded" % (f["camera"], p["frames"], recorded[f["camera"]]))
-        keep_frames = {f["camera"]: probe(os.path.join(usb, "vigil-backup", f["name"]))["frames"] for f in fs}
-    else:
-        keep_frames = {}
-
-    # ---- one file per span
-    job = run_job(api, {"cameras": [1], "from": frm, "to": to, "dest": usb, "gaps": "split"})
-    if job:
-        fs = files_of(job)
-        check(job["state"] == "done" and len(fs) == 2, "split: CAM1's two spans, two files (%d)" % len(fs))
-        for f in fs:
-            p = check_file(f, "split")
-            check(abs(p["duration"] + p["start"] - (f["to"] - f["from"])) < 4.5, "split: the span's length")
-
-    # ---- the gap removed
-    job = run_job(api, {"cameras": [1], "from": frm, "to": to, "dest": usb, "gaps": "remove"})
-    if job:
-        fs = files_of(job)
-        p = check_file(fs[0], "remove") if fs else {"duration": 0, "frames": 0}
-        check(len(fs) == 1 and abs(p["duration"] - recorded[1]) < 5 and abs(p["frames"] - keep_frames.get(1, 0)) < 3,
-              "remove: the same frames, no gap: %.1f s for %.1f s recorded" % (p["duration"], recorded[1]))
-
-    # ---- only around the event
-    job = run_job(api, {"cameras": [1], "from": frm, "to": to, "dest": usb, "events": ["motion"], "pre": 5,
-                        "post": 10})
-    if job:
-        fs = files_of(job)
-        p = check_file(fs[0], "event") if fs else {"duration": 0, "start": 0}
-        check(len(fs) == 1 and 12 < p["duration"] + p["start"] < 30 and fs[0]["from"] <= t_motion - 4,
-              "event: one clip from before the motion to after it (%.1f s)" % p["duration"])
-
-    # ---- files cut at 1 MiB: under it, one after the other, the same frames
-    job = run_job(api, {"cameras": [2], "from": frm, "to": to, "dest": usb, "split_mb": 1}, 90)
-    if job:
-        fs = files_of(job)
-        sizes = [f["bytes"] for f in fs]
-        check(job["state"] == "done" and len(fs) >= 3 and max(sizes) <= 1 << 20,
-              "split_mb 1: %d parts, the largest %d bytes" % (len(fs), max(sizes) if sizes else 0))
-        frames = 0
-        follow = all(abs(a["to"] - b["from"]) < 0.002 for a, b in zip(fs, fs[1:]))
-        for f in fs:
-            p = check_file(f, "part")
-            frames += p["frames"]
-            check(-0.05 <= p["start"] <= 0.05 or f is fs[0], "part: starts at its first frame (%.3f)" % p["start"])
-        check(follow, "the parts follow each other: %s" % [(round(f["from"] - t_start, 2), round(f["to"] - t_start, 2))
-                                                           for f in fs])
-        check(abs(frames - keep_frames.get(2, 0)) <= 2, "the parts hold the frames of the whole: %d and %d" %
-              (frames, keep_frames.get(2, 0)))
-
-    # ---- cancelled half way: the file under way goes
-    st, j = api.json("POST", "/api/v1/backup/jobs", {"cameras": [1, 2], "from": frm, "to": to, "dest": usb,
-                                                     "gaps": "split", "split_mb": 1})
-    st, j = api.json("DELETE", "/api/v1/backup/jobs/%d" % j["id"]) if st == 202 else (st, None)
+    # ---- A gone: B takes its configuration, and its ports
+    secrets_test.stop(va)
+    st, out = imp({"file": b64, "password": EXPORT_PASS})
+    check(st == 200 and out["applied"], "B: imported (%s %s)" % (st, out.get("error")))
     time.sleep(1)
-    st, j = api.json("GET", "/api/v1/backup/jobs/%d" % j["id"]) if j else (0, None)
-    parts = [n for n in os.listdir(os.path.join(usb, "vigil-backup")) if n.endswith(".part")]
-    check(j and j["state"] == "cancelled" and not parts, "cancelled: %s, no part file left (%s)" %
-          (j and j["state"], parts))
-    st, d = api.json("GET", "/api/v1/backup/jobs")
-    check(st == 200 and len(d["jobs"]) == 6 and d["jobs"][0]["id"] > d["jobs"][-1]["id"], "the jobs, newest first")
-    st, d = api.json("DELETE", "/api/v1/backup/jobs/%d" % d["jobs"][-1]["id"])
-    check(st == 200 and d["state"] == "forgotten", "an ended job forgotten")
-    print("%d failure(s)" % FAILS)
-    return 1 if FAILS else 0
+    check(live(pa["api"], ROOT_PASS, 30), "B, now on A's API port: the camera live with its password, re-sealed")
+    check(req(pa["api"], "GET", "/api/v1/me", USER_PASS, user="dora")[0] == 200, "B: dora logs in")
+    check(secrets_test.netip_ok(pa["netip"], "dora", USER_PASS) == 100,
+          "B: dora over NETIP (her sealed password opened with B's key)")
+    check(secrets_test.rtsp_ok(pa["rtsp"], "root", ROOT_PASS) == 200, "B: root over RTSP with A's password")
+    sh = open(b["shadow"]).read()
+    check(sh.startswith("root:$") and HASH not in sh, "B's shadow file: root's password from the export")
+    cfg_b = open(b["cfg"]).read()
+    key_b = open(b["key"]).read().strip()
+    check(key_b != key_a and CAM_PASS not in cfg_b and "enc:p1:" not in cfg_b.replace("(enc:p1:...)", ""),
+          "B's vigil.yaml: no password in the clear, nothing sealed for the export")
+    if vigil_secret.HAVE:
+        import re
+        sealed = re.search(r"enc:v1:[A-Za-z0-9+/=]+", cfg_b).group(0)
+        check(vigil_secret.open_value(bytes.fromhex(key_b), "config:cameras[0].url", sealed) == CAM_PASS,
+              "and the camera's password opens with B's own key")
+
+    # ---- reset B's settings: the defaults, no users, a new key
+    st, body, _ = req(pa["api"], "POST", "/api/v1/system/reset", ROOT_PASS, {"level": "factory"})
+    check(st == 409 and json.loads(body)["code"] == "unmanaged", "no factory reset of a desktop (%s)" % st)
+    st, body, _ = req(pa["api"], "POST", "/api/v1/system/reset", ROOT_PASS, {"level": "vigil"})
+    check(st == 200 and json.loads(body)["rebooting"] is False, "B: vigil's settings reset (%s %s)" % (st, body))
+    time.sleep(1.5)
+    check(up(pb["api"], ROOT_PASS), "B: back on its own port (the image's settings); root as it was")
+    st, body, _ = req(pb["api"], "GET", "/api/v1/config/cameras", ROOT_PASS)
+    check(st == 200 and json.loads(body) == [], "B: no cameras (%s)" % body[:80])
+    check(req(pb["api"], "GET", "/api/v1/me", USER_PASS, user="dora")[0] == 401, "B: dora gone")
+    cfg_b = open(b["cfg"]).read()
+    check("name: Gate" not in cfg_b and open(b["key"]).read().strip() != key_b, "B: no cameras in the file, a new key")
+    users_b = open(b["users"]).read()
+    check("dora" not in users_b, "B: no users")
+    log = open(b["log"]).read() + open(a["log"]).read()
+    check(not any(s in log for s in (CAM_PASS, ROOT_PASS, USER_PASS, EXPORT_PASS)), "no password in the logs")
+    secrets_test.stop(vb)
 
 
 if __name__ == "__main__":
