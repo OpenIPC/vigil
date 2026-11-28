@@ -2,6 +2,10 @@
 add_executable(test_core test_core.c)
 target_link_libraries(test_core PRIVATE vigil_core)
 add_test(NAME core COMMAND test_core ${CMAKE_CURRENT_SOURCE_DIR}/data)
+# The recording store: records, boxes, the ring, power cuts, rebuild, export.
+add_executable(test_rec test_rec.c)
+target_link_libraries(test_rec PRIVATE vigil_core)
+add_test(NAME rec COMMAND test_rec ${CMAKE_CURRENT_SOURCE_DIR}/data ${CMAKE_CURRENT_BINARY_DIR}/rec-work)
 add_executable(test_discovery test_discovery.c)
 target_link_libraries(test_discovery PRIVATE vigil_core)
 add_test(NAME discovery COMMAND test_discovery ${CMAKE_CURRENT_SOURCE_DIR}/data)
@@ -154,6 +158,13 @@ if(Python3_FOUND)
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/secrets_test.py $<TARGET_FILE:vigild>
                      ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264)
     set_tests_properties(secrets_e2e PROPERTIES RUN_SERIAL TRUE)
+    # The recording store end to end: two minutes of two cameras into a
+    # small pool (the ring goes round), a gap, an event, SIGKILL and the
+    # recovery, the queries, exports checked with ffprobe, the MSE pieces.
+    add_test(NAME rec_e2e
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/rec_test.py $<TARGET_FILE:vigild>
+                     ${CMAKE_CURRENT_SOURCE_DIR}/data)
+    set_tests_properties(rec_e2e PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 400 RUN_SERIAL TRUE)
     # The cameras' events: NETIP alarms and ONVIF events from fake cameras,
     # held, ended, through the status and the WebSocket.
     add_test(NAME events_e2e
@@ -192,3 +203,9 @@ if(Python3_FOUND)
     set_tests_properties(rtsp_${name} PROPERTIES SKIP_RETURN_CODE 77)
   endforeach()
 endif()
+
+# A pool never takes more than this in a test, whatever the test's
+# configuration says (rec_pool.c): a record.path in the build tree must
+# not fill the build machine's disk.
+get_property(_vigil_tests DIRECTORY PROPERTY TESTS)
+set_property(TEST ${_vigil_tests} APPEND PROPERTY ENVIRONMENT "VIGIL_REC_POOL_MB_MAX=64")

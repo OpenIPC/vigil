@@ -21,6 +21,7 @@
  *   -> SIGINT/SIGTERM: api_stop, ptz_shutdown (every move stopped),
  *      channels_stop, hal_shutdown.
  */
+#include <dirent.h>
 #include <errno.h>
 #include <pthread.h>
 #include <signal.h>
@@ -51,6 +52,7 @@
 #include "net.h"
 #include "source.h"
 #include "onvif.h"
+#include "rec_store.h"
 #include "ptz.h"
 #include "onvif_events.h"
 #include "rtsp_server.h"
@@ -379,6 +381,45 @@ static int listen_check(const char *what, const char *listen, char *err, size_t 
     return net_listen_check(listen, err, cap);
 }
 
+/* Who owns a recording pool (vigil-rec.id): this recorder's MAC address
+ * (the first interface that has one, by name), and its host name. */
+static void recorder_id(char *id, size_t cap, char *host, size_t hcap)
+{
+    id[0] = 0;
+    if (gethostname(host, hcap) < 0) host[0] = 0;
+    host[hcap - 1] = 0;
+    DIR *d = opendir("/sys/class/net");
+    char best[32] = "";
+    struct dirent *e;
+    while (d && (e = readdir(d))) {
+        if (e->d_name[0] == '.' || !strcmp(e->d_name, "lo") || strlen(e->d_name) > 15) continue;
+        if (best[0] && strcmp(e->d_name, best) > 0) continue;
+        char path[64], mac[32] = "";
+        snprintf(path, sizeof path, "/sys/class/net/%.15s/address", e->d_name);
+        FILE *f = fopen(path, "r");
+        if (!f) continue;
+        if (!fgets(mac, sizeof mac, f)) mac[0] = 0;
+        fclose(f);
+        mac[strcspn(mac, "\r\n")] = 0;
+        if (strlen(mac) != 17 || !strcmp(mac, "00:00:00:00:00:00")) continue;
+        snprintf(best, sizeof best, "%.15s", e->d_name);
+        snprintf(id, cap, "%s", mac);
+    }
+    if (d) closedir(d);
+    if (!id[0]) snprintf(id, cap, "%s", host);
+}
+
+static void apply_store(const vigil_config_t *c)
+{
+    static char id[32], host[64];
+    if (!id[0]) recorder_id(id, sizeof id, host, sizeof host);
+    rec_store_cfg_t rc;
+    config_to_store(c, &rc);
+    snprintf(rc.pool.owner, sizeof rc.pool.owner, "%s", id);
+    snprintf(rc.pool.host, sizeof rc.pool.host, "%s", host);
+    rec_store_configure(&rc);
+}
+
 /* The cameras as the PTZ core takes them (ptz_apply). */
 static void apply_ptz(const vigil_config_t *c)
 {
@@ -427,6 +468,7 @@ static void apply_config_(void)
     rec_week_t weeks[CHANNEL_MAX];
     rec_sched_set(weeks, config_to_schedule(&c, weeks));
     apply_qos(&c);
+    apply_store(&c);
     onvif_ev_set_self_port(c.onvif_server.enabled ? c.onvif_server.port : 0);
     int failed = channels_apply(&cc);
     apply_ptz(&c);
@@ -613,6 +655,7 @@ int main(int argc, char **argv)
     rec_week_t weeks[CHANNEL_MAX];
     rec_sched_set(weeks, config_to_schedule(&running, weeks));
     apply_qos(&running);
+    apply_store(&running);
     onvif_ev_set_self_port(running.onvif_server.enabled ? running.onvif_server.port : 0);
     if (cam_events_start() < 0) vg_log("camera events: cannot start the ticker; a pulse's stop comes late");
     if (alarm_feed_start() < 0) vg_log("logs: no room to subscribe to the camera events; not in the alarm log");
@@ -643,6 +686,7 @@ int main(int argc, char **argv)
         mgmt_stop();
         channels_stop();
     }
+    rec_store_shutdown();               /* the open chunks closed, the index saved */
     alarm_feed_stop();
     cam_events_stop();
     hal_shutdown();

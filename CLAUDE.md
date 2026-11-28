@@ -56,7 +56,8 @@ comments; options override the file.
 ## Layout
 
 - `src/core/` — channel threads, the access-unit normalizer (`au_norm`), SPS
-  parsing, the segment writer, events, small net/md5 helpers, the
+  parsing, the recording store (`rec_store`, `rec_pool`, `rec_read`, `mp4`:
+  `docs/recording.md`), the segment writer (local inputs), events, small net/md5 helpers, the
   passwords' cipher (`secret.c`, AES-GCM through libmbedcrypto), random
   numbers (`vg_random.c`: strong for keys, nonces and session tokens,
   refused before the kernel's pool is ready; weak only where a value just
