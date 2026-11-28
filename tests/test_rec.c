@@ -119,16 +119,19 @@ static void clip_load(clip_t *c, const char *name, vg_codec_t codec)
 
 static clip_t g_h264, g_h265;
 
-/* Feed AU i of a clip as camera `cam`'s, at `t_us` (pts and wall alike). */
-static void feed(rec_pool_t *p, const clip_t *c, int i, int cam, uint64_t t_us)
+/* Feed AU i of a clip as stream `stream` of camera `cam`, at `t_us` (pts
+ * and wall alike). */
+static void feed_s(rec_pool_t *p, const clip_t *c, int i, int cam, int stream, uint64_t t_us)
 {
     vg_au_t au = { .codec = c->codec, .data = c->au[i % c->n].p, .len = c->au[i % c->n].len,
                    .pts_us = t_us, .key = c->au[i % c->n].key };
-    rec_au_t *a = rec_au_from(cam, 0, &au, t_us, 0);
+    rec_au_t *a = rec_au_from(cam, stream, &au, t_us, 0);
     if (!a) return;
     rec_pool_put(p, a);
     free(a);
 }
+
+static void feed(rec_pool_t *p, const clip_t *c, int i, int cam, uint64_t t_us) { feed_s(p, c, i, cam, 0, t_us); }
 
 #define T0 1795000000000000ull            /* 2026-11-18, a Unix time in us */
 #define FRAME 40000ull
@@ -710,7 +713,7 @@ static void test_ring(void)
 
     /* A quota: CAM2 limited to 2 chunks takes back its own; CAM1 keeps
      * the rest. */
-    cfg.quota_bytes[1] = 2u << 20;
+    cfg.quota_bytes[1][0] = 2u << 20;
     rec_pool_update(&p, &cfg);
     for (int k = 0; k < 3; ++k) t = record(&p, &g_h264, 1, t, 60);
     int c2 = 0;
@@ -718,7 +721,7 @@ static void test_ring(void)
     CHECK(c2 <= 2, "CAM2 within its quota of 2 chunks: %d", c2);
     /* on_full stop: nothing is reused, the stream says it is full */
     cfg.stop_when_full = 1;
-    cfg.quota_bytes[1] = 0;
+    cfg.quota_bytes[1][0] = 0;
     rec_pool_update(&p, &cfg);
     uint32_t uses[64];
     for (uint32_t i = 0; i < p.n; ++i) uses[i] = p.tab[i].use;
@@ -728,14 +731,14 @@ static void test_ring(void)
     CHECK(reused == 0 && p.ws[0][0].full, "on_full stop: no chunk reused, full (%d)", reused);
     /* the age quota frees CAM2's chunks */
     cfg.stop_when_full = 0;
-    cfg.quota_age[1] = 60;
+    cfg.quota_age[1][0] = 60;
     rec_pool_update(&p, &cfg);
     p.next_quota = 0;
     rec_pool_tick(&p, (time_t)(t / 1000000) + 3600, t + 3600000000ull);
     c2 = 0;
     for (uint32_t i = 0; i < p.n; ++i) c2 += p.tab[i].cam == 2 && p.tab[i].state == RC_CLOSED;
     CHECK(c2 == 0, "age quota: CAM2's old chunks freed (%d left)", c2);
-    CHECK(rec_pool_delete(&p, 1, 0, UINT64_MAX) >= 1, "delete frees CAM1's closed chunks");
+    CHECK(rec_pool_delete(&p, 1, -1, 0, UINT64_MAX) >= 1, "delete frees CAM1's closed chunks");
     rec_pool_unmount(&p);
     CHECK(mount_full(&p, &cfg) == 0, "mounted after the frees");
     int alive = 0;
@@ -743,6 +746,207 @@ static void test_ring(void)
     CHECK(alive == 0, "the freed chunks stay free: %d closed", alive);
     rec_pool_unmount(&p);
     rec_pool_free(&p);
+}
+
+/* ---- sub-streams ---------------------------------------------------------------------- */
+
+/* Record camera `cam`'s main stream (the clip at 25 fps) and its sub-stream
+ * (`sub`, the clip at a quarter of that: a quarter of the bitrate) for
+ * `secs` seconds from `t0`; returns the time after. */
+static uint64_t record_both(rec_pool_t *p, const clip_t *main, const clip_t *sub, int cam, uint64_t t0, int secs,
+                            int *sub_i)
+{
+    uint64_t t = t0;
+    for (int i = 0; i < secs * 25; ++i, t += FRAME) {
+        feed_s(p, main, i, cam, 0, t);
+        if (i % 4 == 0) feed_s(p, sub, (*sub_i)++, cam, 1, t);
+        if (i % 25 == 24) rec_pool_tick(p, (time_t)(t / 1000000), t);
+    }
+    return t;
+}
+
+typedef struct {
+    int      chunks[REC_STREAMS];
+    uint64_t oldest[REC_STREAMS];
+} kinds_t;
+
+static kinds_t kinds(const rec_pool_t *p, int cam)
+{
+    kinds_t k;
+    memset(&k, 0, sizeof k);
+    for (uint32_t i = 0; i < p->n; ++i) {
+        const rec_chunk_t *c = &p->tab[i];
+        if ((c->state != RC_OPEN && c->state != RC_CLOSED) || c->cam != cam || c->stream >= REC_STREAMS) continue;
+        k.chunks[c->stream]++;
+        if (!k.oldest[c->stream] || c->start_us < k.oldest[c->stream]) k.oldest[c->stream] = c->start_us;
+    }
+    return k;
+}
+
+static void test_sub_streams(void)
+{
+    char dir[600], path[700];
+    snprintf(dir, sizeof dir, "%s/sub", g_work);
+    rm_rf(dir);
+    rec_pool_t p;
+    rec_pool_init(&p);
+    rec_pool_cfg_t cfg = pool_cfg(dir, 1, 12);
+    CHECK(mount_full(&p, &cfg) == 0 && p.n == 12, "a pool of 12 for the sub-streams");
+    int si = 0;
+
+    /* Both streams of one camera, each into chunks of its own. */
+    uint64_t t = record_both(&p, &g_h264, &g_h264, 0, T0, 120, &si);
+    rec_pool_event(&p, 0, REC_EV_MOTION, 1, t - 20000000);
+    t = record_both(&p, &g_h264, &g_h264, 0, t, 10, &si);
+    rec_pool_event(&p, 0, REC_EV_MOTION, 0, t - 5000000);
+    t = record_both(&p, &g_h264, &g_h264, 0, t, 10, &si);
+    kinds_t k = kinds(&p, 1);
+    CHECK(k.chunks[0] >= 2 && k.chunks[1] >= 1 && k.chunks[1] < k.chunks[0] && p.ws[0][0].open && p.ws[0][1].open,
+          "both streams written: %d main chunks, %d sub", k.chunks[0], k.chunks[1]);
+    rec_span_t *sp;
+    int n = rec_q_spans(&p, 1, 1, T0 - 1000000, t + 1, &sp);
+    CHECK(n == 1 && sp[0].from_us <= T0 + 100 && sp[0].to_us > t - 2000000, "the sub-stream: one span (%d)", n);
+    free(sp);
+    rec_event_t *ev;
+    n = rec_q_events(&p, 1, 0, T0, t, 0, 10, &ev);
+    CHECK(n == 1 && ev[0].chunk < p.n && p.tab[ev[0].chunk].stream == 0 && ev[0].dur_ms == 25000,
+          "the event logged once, in the main stream's chunk (%d, %u ms)", n, n ? ev[0].dur_ms : 0);
+    free(ev);
+    int in[REC_STREAMS] = { 0 };
+    uint32_t sub_dur = 0;
+    for (uint32_t i = 0; i < p.n; ++i) {
+        rec_event_t *ce;
+        int m = rec_pool_chunk_events(&p, i, &ce);
+        for (int j = 0; j < m; ++j)
+            if (ce[j].type == REC_EV_MOTION && p.tab[i].stream < REC_STREAMS) {
+                in[p.tab[i].stream]++;
+                if (p.tab[i].stream) sub_dur = ce[j].dur_ms;
+            }
+        free(ce);
+    }
+    CHECK(in[0] == 1 && in[1] == 1 && sub_dur == 25000, "the event is in both streams' chunks (%d, %d; %u ms)", in[0],
+          in[1], sub_dur);
+
+    /* The sub-stream changes its format: its chunk closes, the next is
+     * of the new one; a plan stops there. */
+    uint32_t old_idx = p.ws[0][1].idx;
+    uint64_t t_change = t;
+    for (int i = 0; i < 25 * 20; ++i, t += FRAME) {
+        feed_s(&p, &g_h264, i, 0, 0, t);
+        if (i % 4 == 0) feed_s(&p, &g_h265, i / 4, 0, 1, t);
+        if (i % 25 == 24) rec_pool_tick(&p, (time_t)(t / 1000000), t);
+    }
+    CHECK(p.tab[old_idx].state == RC_CLOSED && p.ws[0][1].open && p.ws[0][1].idx != old_idx &&
+          p.tab[p.ws[0][1].idx].codec == VG_CODEC_H265 && p.tab[p.ws[0][1].idx].stream == 1,
+          "a sub-stream codec change closes its chunk (%u, now %u)", old_idx, p.ws[0][1].idx);
+    rec_plan_t pl;
+    CHECK(rec_q_plan(&p, 1, 1, t_change - 30000000, t, 0, 0, &pl) == 0 && pl.n > 0 && pl.format_change &&
+          !strncmp(pl.codecs, "avc1", 4), "a sub-stream plan stops at the change (%d, %s)", pl.n, pl.codecs);
+    rec_plan_free(&pl);
+    CHECK(rec_q_plan(&p, 1, 1, t_change + 2000000, t, 0, 0, &pl) == 0 && pl.n > 0 && !strncmp(pl.codecs, "hvc1", 4),
+          "and the H.265 part plays from there (%s)", pl.codecs);
+    rec_plan_free(&pl);
+    CHECK(rec_q_plan(&p, 1, 0, t_change - 30000000, t, 0, 0, &pl) == 0 && pl.n > 0 && !pl.format_change,
+          "the main stream goes on unchanged");
+    rec_plan_free(&pl);
+
+    /* No split: the oldest chunk goes, whichever stream. Record until the
+     * ring went round. */
+    t = record_both(&p, &g_h264, &g_h264, 0, t, 900, &si);
+    k = kinds(&p, 1);
+    uint64_t now = t;
+    CHECK(k.chunks[0] + k.chunks[1] == 12 && k.oldest[0] > T0 + 60000000ull,
+          "no split: the ring went round (%d main, %d sub; main from -%.0f s, sub from -%.0f s)", k.chunks[0],
+          k.chunks[1], (now - k.oldest[0]) / 1e6, (now - k.oldest[1]) / 1e6);
+    CHECK(k.oldest[1] + 400000000ull > k.oldest[0], "no split: the sub-stream kept about as long (%.0f s vs %.0f s)",
+          (now - k.oldest[1]) / 1e6, (now - k.oldest[0]) / 1e6);
+
+    /* Half the pool for the sub-streams: the main stream's oldest go
+     * first until the sub-stream has its half; then each kind goes round
+     * in its own. At a quarter of the bitrate, the sub-stream is kept
+     * about four times as long. */
+    cfg.sub_share = 50;
+    rec_pool_update(&p, &cfg);
+    uint32_t uses[64];
+    uint8_t was[64];
+    for (uint32_t i = 0; i < p.n; ++i) {
+        uses[i] = p.tab[i].use;
+        was[i] = p.tab[i].stream;
+    }
+    int sub_taken = 0;
+    for (int step = 0; step < 30; ++step) {
+        t = record_both(&p, &g_h264, &g_h264, 0, t, 30, &si);
+        k = kinds(&p, 1);
+        for (uint32_t i = 0; i < p.n; ++i) {
+            if (p.tab[i].use != uses[i] && was[i] == 1 && p.tab[i].stream == 0 && k.chunks[1] < 6) ++sub_taken;
+            uses[i] = p.tab[i].use;
+            was[i] = p.tab[i].stream;
+        }
+    }
+    k = kinds(&p, 1);
+    now = t;
+    CHECK(!sub_taken, "split: a sub-stream within its share loses no chunk to the main stream (%d)", sub_taken);
+    CHECK(k.chunks[1] == 6 && k.chunks[0] == 6, "split: 6 chunks each (%d main, %d sub)", k.chunks[0], k.chunks[1]);
+    CHECK(now - k.oldest[1] > 2 * (now - k.oldest[0]),
+          "split: the sub-stream kept longer (main %.0f s, sub %.0f s)", (now - k.oldest[0]) / 1e6,
+          (now - k.oldest[1]) / 1e6);
+    printf("sub-streams: kept with sub_share 50 %%: main %.0f s, sub (a quarter of the bitrate) %.0f s\n",
+           (now - k.oldest[0]) / 1e6, (now - k.oldest[1]) / 1e6);
+
+    /* A size quota on the sub-stream alone: it takes back its own. */
+    cfg.quota_bytes[0][1] = 3u << 20;
+    rec_pool_update(&p, &cfg);
+    p.next_quota = 0;
+    t = record_both(&p, &g_h264, &g_h264, 0, t, 600, &si);
+    k = kinds(&p, 1);
+    CHECK(k.chunks[1] <= 3 && k.chunks[0] >= 8, "a sub-stream quota of 3 chunks: %d sub, %d main", k.chunks[1],
+          k.chunks[0]);
+    cfg.quota_bytes[0][1] = 0;
+
+    /* An age quota on the main stream: its old chunks go, the sub's stay. */
+    rec_pool_break(&p, 0, 0);
+    rec_pool_break(&p, 0, 1);
+    rec_pool_close_stream(&p, 0, 0);
+    rec_pool_close_stream(&p, 0, 1);
+    kinds_t before = kinds(&p, 1);
+    cfg.quota_age[0][0] = 60;
+    rec_pool_update(&p, &cfg);
+    p.next_quota = 0;
+    rec_pool_tick(&p, (time_t)(t / 1000000) + 3600, t + 3600000000ull);
+    k = kinds(&p, 1);
+    CHECK(k.chunks[0] == 0 && k.chunks[1] == before.chunks[1] && before.chunks[1] > 0,
+          "a main-stream age quota frees the main stream's chunks only (%d main, %d of %d sub)", k.chunks[0],
+          k.chunks[1], before.chunks[1]);
+    cfg.quota_age[0][0] = 0;
+    rec_pool_update(&p, &cfg);
+    t = record_both(&p, &g_h264, &g_h264, 0, t + 3600000000ull, 120, &si);
+    rec_pool_close_stream(&p, 0, 0);
+    rec_pool_close_stream(&p, 0, 1);
+    before = kinds(&p, 1);
+    CHECK(rec_pool_delete(&p, 1, 1, 0, UINT64_MAX) == before.chunks[1] && kinds(&p, 1).chunks[0] == before.chunks[0] &&
+          kinds(&p, 1).chunks[1] == 0, "delete stream=sub frees the sub-stream's chunks only (%d, %d main kept)",
+          before.chunks[1], before.chunks[0]);
+
+    /* An event in both streams' chunks comes back once from a rebuild. */
+    t = record_both(&p, &g_h264, &g_h264, 0, t, 20, &si);
+    rec_pool_event(&p, 0, REC_EV_HUMAN, 1, t - 10000000);
+    t = record_both(&p, &g_h264, &g_h264, 0, t, 5, &si);
+    rec_pool_event(&p, 0, REC_EV_HUMAN, 0, t - 1000000);
+    t = record_both(&p, &g_h264, &g_h264, 0, t, 5, &si);
+    rec_pool_unmount(&p);
+    static const char *const files[] = { "index/chunks.a", "index/chunks.b", "index/journal", "index/events.log" };
+    for (int i = 0; i < 4; ++i) {
+        snprintf(path, sizeof path, "%s/%s", dir, files[i]);
+        unlink(path);
+    }
+    CHECK(mount_full(&p, &cfg) == 0, "rebuilt");
+    n = rec_q_events(&p, 1, REC_EV_HUMAN, 0, UINT64_MAX, 0, 10, &ev);
+    CHECK(n == 1 && ev[0].dur_ms == 14000, "a rebuilt log has the event once (%d)", n);
+    free(ev);
+    CHECK(verify_pool(&p, "sub-streams") > 0, "every chunk reads back");
+    rec_pool_unmount(&p);
+    rec_pool_free(&p);
+    rm_rf(dir);
 }
 
 /* ---- the rebuild equals the index ---------------------------------------------------- */
@@ -945,11 +1149,13 @@ static int pc_run(const char *dir, long cut, int revert, long *writes)
     p.on_flush = pc_flush;
     pc_flush(NULL);
     uint64_t t = T0;
-    /* Two cameras, the ring going round once, a pause. */
+    /* Two cameras, the first with its sub-stream too (both of its
+     * streams open at the cut), the ring going round once, a pause. */
     for (int k = 0; k < 3; ++k) {
         for (int i = 0; i < 25 * 30; ++i, t += FRAME) {
             feed(&p, &g_h264, i, 0, t);
             if (i % 2 == 0) feed(&p, &g_h265, i / 2, 1, t);
+            if (i % 4 == 0) feed_s(&p, &g_h265, k * 200 + i / 4, 0, 1, t);
             if (i % 25 == 24) rec_pool_tick(&p, (time_t)(t / 1000000), t);
         }
         rec_pool_break(&p, 0, 0);
@@ -1526,6 +1732,7 @@ int main(int argc, char **argv)
     test_mp4_audio();
     test_pool_basic();
     test_ring();
+    test_sub_streams();
     test_rebuild();
     test_bframes();
     test_export_day();

@@ -57,6 +57,7 @@ typedef struct {
     char ptz[8];                    /* "auto" | "netip" | "onvif" | "off" (ptz.h) */
     char snapshot_url[256];         /* "": the camera's own (NETIP, ONVIF), else the decoder's */
     char snapshot_on_event[4];      /* "off" | "on" */
+    char record_sub[4];             /* "off" | "on": its sub-stream recorded too */
 } config_camera_t;
 
 typedef struct {
@@ -70,6 +71,7 @@ typedef struct {
     int  fragment_s;                /* longest fragment */
     int  flush_s;                   /* 0: by the medium */
     int  index_save_s;              /* chunk table save interval */
+    int  sub_share;                 /* the sub-streams' share of a full pool, percent; 0: no split */
 } config_record_t;
 
 /* Still pictures (snapshot.h, snap_store.h). */
@@ -94,6 +96,7 @@ typedef struct {
     int camera;                     /* 1-based */
     int max_gb;                     /* 0: no limit */
     int max_days;                   /* 0: no limit */
+    int sub_max_gb, sub_max_days;   /* the same for its sub-stream */
 } config_quota_t;
 
 typedef struct {

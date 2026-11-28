@@ -405,8 +405,15 @@ the current position outlined; the counts per class, speed, elapsed and
 left, the bad LBA ranges. Write first opens a panel naming the disk's
 model, serial and size and wants its name typed. The scan runs in vigild:
 the page can be left and shows it again when opened (on the scan's tab).
-*Disk Quota*: per
-camera, the most gigabytes and days. *Network Storage*: whether SMB and NFS
+*Disk Quota*: the
+sub-streams' share of a full pool (`record.sub_share`), then per camera
+the most gigabytes and days of its main stream, and a row for its
+sub-stream: whether it is recorded too (`cameras[].record_sub`) and its
+own most gigabytes and days; a save writes only the sections that changed
+(`record`, `quota`, `cameras`, the cameras' passwords kept). *Basic*'s
+pool lines show, once a sub-stream is recorded, what the main streams and
+the sub-streams take and the share, and each camera's oldest video of
+both, with the days each covers. *Network Storage*: whether SMB and NFS
 can be mounted here and why not, the share's state, its form, Test, and
 "Record here" (`record.path` = `/mnt/nas/rec`).
 

@@ -22,11 +22,11 @@ The same actions are in the HTTP API ([api.md](api.md#management)).
 | | Alarm center | works | Every event POSTed as JSON to `http://server:port/path`, and a heartbeat. |
 | | QoS | works | DSCP marking of vigild's own packets (`qos`): off, standard (RFC 4594: video AF41, management CS2, cameras AF41, alarms AF21) or custom values 0..63 per class; applied at once. Other programs (sshd, ntpd) are not marked: the firmware's kernel has no netfilter, so no iptables `DSCP` target. |
 | | P2P | none | vigil has no P2P service; the page says so. |
-| Storage | Basic | works | The recording pool's state: size, chunks, free and recording, the medium, the oldest video of each camera, a rebuild's progress ([recording.md](recording.md)); when the disk is full: overwrite the oldest recordings, or stop (event `REC disk full`); segment length in minutes (local inputs only); the recording directory. |
+| Storage | Basic | works | The recording pool's state: size, chunks, free and recording, the medium, what the main streams and the recorded sub-streams take, the oldest video of each camera's streams, a rebuild's progress ([recording.md](recording.md)); when the disk is full: overwrite the oldest recordings, or stop (event `REC disk full`); segment length in minutes (local inputs only); the recording directory. |
 | | Schedule | works | A week per camera in half hours: continuous, motion only, off. Motion only records while the camera reports a detection, or an alarm whose rule records ([api.md](api.md#alarms)). |
 | | Disk Manager | works | Disks and partitions with their state; format (ext4 by default where `mkfs.ext4` exists, else exFAT; FAT32), mount, unmount. |
 | | Disk Maintenance | works | SMART of a SATA disk or a USB enclosure that passes ATA commands (verdict, identity, attributes with the important ones highlighted, self-tests and their log); a surface scan (Read, Verify, Write) with a sector map. |
-| | Disk Quota | works | Per camera: the most space (GB) and the most days its recordings may take. |
+| | Disk Quota | works | The sub-streams' share of a full pool; per camera: the most space (GB) and the most days its main stream's recordings may take, whether its sub-stream is recorded too, and the same limits for that one. |
 | | Network Storage | works | SMB (CIFS, SMB2/3; SMB1 only where the kernel has nothing else) and NFS v3, mounted at `/mnt/nas`; Test mounts, writes and reads a file. |
 | System | General | works | Device name (host name), language (English for now), date and time, time zone with DST, NTP, date and time format. |
 | Alarm | Live alarms, Camera events, System alarms, Actions | works | The alarm rules ([api.md](api.md#alarms), [ui.md](ui.md#alarm)): what each alarm does and when it is armed. The system's own alarms come from here ([below](#the-systems-alarms)). |
@@ -245,11 +245,22 @@ files.
   `stop`: nothing is reused; a stream that needs a chunk stops with the
   event `REC disk full` and the state `disk full`, until one is free
   (recordings deleted, `DELETE /api/v1/record/recordings`).
-- `quota`: per camera, the most gigabytes and the most days. A camera
-  whose chunks (counted at their full size) would go over its size takes
-  back its own oldest chunk instead of a free one; once a minute, its
-  chunks whose video ended more than its days ago are freed. Other
-  cameras' recordings are never touched.
+- `quota`: per camera, the most gigabytes and the most days of its main
+  stream (`max_gb`, `max_days`) and of its recorded sub-stream
+  (`sub_max_gb`, `sub_max_days`). A stream whose chunks (counted at their
+  full size) would go over its size takes back its own oldest chunk
+  instead of a free one; once a minute, a stream over its size (one
+  lowered meanwhile) frees its oldest chunks down to it, and its chunks
+  whose video ended more than its days ago are freed. Other cameras' and
+  the other stream's recordings are never touched.
+- `cameras[].record_sub`: the camera's sub-stream recorded too, into
+  chunks of its own, by the same schedule and the same alarm record
+  action as its main stream. Switched on or off without reconnecting.
+- `record.sub_share`: when the pool is full, the part of it the recorded
+  sub-streams keep (percent); the main streams keep the rest and each
+  kind reuses its own oldest chunk inside its part, so the low-resolution
+  copy is kept longer ([recording.md](recording.md#sub-streams)). 0 (the
+  default): the oldest chunk goes, whichever stream it holds.
 - `schedule`: per camera, 7 strings of 48 letters, one per half hour from
   00:00 local time, Monday first: `C` continuous, `M` motion only, `-` off.
   Off, the channel stops handing its stream to the pool (what follows is a

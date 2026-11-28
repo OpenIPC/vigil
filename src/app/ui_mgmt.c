@@ -772,14 +772,32 @@ static int rec_pool(char *out, size_t cap)
         ADDF("\nRebuilding the index: %u of %u chunks read.", st.rebuild_done, st.chunks);
         ++lines;
     }
+    if (st.kind[1].chunks) {
+        /* Sub-streams recorded too: what each kind holds and keeps. */
+        char mb[24], sb[24];
+        human(mb, sizeof mb, st.kind[0].bytes);
+        human(sb, sizeof sb, st.kind[1].bytes);
+        ADDF("\nMain streams %s, sub-streams %s", mb, sb);
+        if (st.sub_share) ADDF(" (their share: %u %%)", st.sub_share);
+        ADDF(".");
+        ++lines;
+    }
     int first = 1;
     for (int i = 0; i < REC_CAMS; ++i) {
-        if (!st.cam[i].chunks) continue;
-        time_t t = (time_t)(st.cam[i].oldest_us / 1000000);
-        struct tm tm;
-        localtime_r(&t, &tm);
-        ADDF("%sCAM%d %04d-%02d-%02d %02d:%02d", first ? "\nOldest video: " : ", ", i + 1, tm.tm_year + 1900,
-             tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min);
+        if (!st.cam[i].chunks && !st.sub[i].chunks) continue;
+        ADDF("%sCAM%d ", first ? "\nOldest video: " : ", ", i + 1);
+        for (int s = 0; s < REC_STREAMS; ++s) {
+            const rec_store_cam_t *k = s ? &st.sub[i] : &st.cam[i];
+            if (!k->chunks) continue;
+            time_t t = (time_t)(k->oldest_us / 1000000);
+            struct tm tm;
+            localtime_r(&t, &tm);
+            double days = (double)(k->newest_us - k->oldest_us) / 86400e6;
+            if (s && st.cam[i].chunks) ADDF(", sub ");
+            else if (s) ADDF("sub ");
+            ADDF("%04d-%02d-%02d %02d:%02d", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min);
+            if (days >= 1) ADDF(" (%.0f d)", days);
+        }
         first = 0;
     }
     if (!first) ++lines;

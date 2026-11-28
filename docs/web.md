@@ -172,8 +172,10 @@ One camera and stream, a day: the days of the month with video
 them (`/record/spans`); a click plays from there (between spans, from the
 next one). The player is Media Source Extensions over the recording
 store's own fMP4: `/record/init` (its `X-Vigil-Codecs` checked with
-`isTypeSupported`: an H.265 recording in a browser without H.265 says so
-and suggests the sub-stream), then `/record/fragments` eight at a time,
+`isTypeSupported`: an H.265 recording in a browser without H.265 falls
+back to the camera's recorded sub-stream, `cameras[].record_sub`, when
+that one plays (the stream choice switches to it and says why), else
+says so), then `/record/fragments` eight at a time,
 from the keyframe before the time asked and on with `cont=1` from
 `X-Vigil-Next`, kept 20 s ahead of the playhead; decode times are seconds
 since `X-Vigil-Base` (local midnight), so the clock under the picture is

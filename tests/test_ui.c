@@ -1532,9 +1532,11 @@ static const ui_vbackup_t g_fbk = {
 
 static int fm_rec_pool(char *out, size_t cap)
 {
-    snprintf(out, cap, "Pool: 1.8 TiB in 7420 chunks of 256 MiB, 1.2 TiB used; 2310 free, 2 recording. On disk, "
-                       "flushed every 2 s.\nOldest video: CAM1 2026-11-02 08:14, CAM2 2026-11-02 08:14");
-    return 2;
+    snprintf(out, cap, "Pool: 1.8 TiB in 7420 chunks of 256 MiB, 1.2 TiB used; 2310 free, 3 recording. On disk, "
+                       "flushed every 2 s.\nMain streams 1.0 TiB, sub-streams 210.4 GiB (their share: 20 %%)."
+                       "\nOldest video: CAM1 2026-11-02 08:14 (24 d), sub 2026-10-05 08:14 (52 d), CAM2 2026-11-02 "
+                       "08:14 (24 d)");
+    return 3;
 }
 
 /* Operation -> Configuration: one stick, two exports on it; the
@@ -3614,14 +3616,35 @@ static void test_storage_pages(void)
     memset(&g_mg_scan, 0, sizeof g_mg_scan);
 
     nav_to("Disk Quota");
-    lv_obj_t *gb = textarea(0);
-    CHECK(gb && find("Max size (GB)", 0), "Disk Quota: a row per camera");
+    /* The sub-streams' share first, then per camera: main GB and days,
+     * the sub-stream's switch, its GB and days. */
+    lv_obj_t *share = textarea(0), *gb = textarea(1), *sgb = textarea(3), *sub_sw = nth_of(&lv_switch_class, 0);
+    CHECK(gb && find("Max size (GB)", 0) && find("Recorded", 0) && find("Sub-streams' share (%)", 0) &&
+          sub_sw && !lv_obj_has_state(sub_sw, LV_STATE_CHECKED), "Disk Quota: a row per camera, its sub-stream too");
     if (gb) lv_textarea_set_text(gb, "50");
     click_text(SAVE);
     run(100);
     config_get(&c);
-    CHECK(c.n_quotas == 1 && c.quota[0].camera == 1 && c.quota[0].max_gb == 50 && !c.quota[0].max_days,
-          "saved: CAM1 50 GB (%d entries)", c.n_quotas);
+    CHECK(c.n_quotas == 1 && c.quota[0].camera == 1 && c.quota[0].max_gb == 50 && !c.quota[0].max_days &&
+          !c.quota[0].sub_max_gb, "saved: CAM1 50 GB (%d entries)", c.n_quotas);
+    share = textarea(0);
+    sgb = textarea(3);
+    sub_sw = nth_of(&lv_switch_class, 0);
+    char url0[sizeof c.cameras[0].url];
+    snprintf(url0, sizeof url0, "%s", c.cameras[0].url);
+    if (share) lv_textarea_set_text(share, "30");
+    if (sgb) lv_textarea_set_text(sgb, "5");
+    if (sub_sw) lv_obj_add_state(sub_sw, LV_STATE_CHECKED);
+    click_text(SAVE);
+    run(100);
+    config_get(&c);
+    CHECK(c.n_quotas == 1 && c.quota[0].max_gb == 50 && c.quota[0].sub_max_gb == 5 && c.record.sub_share == 30 &&
+          !strcmp(c.cameras[0].record_sub, "on") && !strcmp(c.cameras[1].record_sub, "off"),
+          "saved: CAM1's sub-stream recorded, 5 GB of it, the sub-streams' share 30 %% (%d, %s)", c.record.sub_share,
+          c.cameras[0].record_sub);
+    sub_sw = nth_of(&lv_switch_class, 0);
+    CHECK(sub_sw && lv_obj_has_state(sub_sw, LV_STATE_CHECKED) && !strcmp(c.cameras[0].url, url0),
+          "shown as saved, the camera's URL (and password) kept: %s", c.cameras[0].url);
 
     nav_to("Network Storage");
     CHECK(find("CONFIG_NFS_V3", 1) && find("Not mounted", 1), "Network Storage: NFS needs a kernel option");

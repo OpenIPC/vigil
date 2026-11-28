@@ -8,7 +8,8 @@ and no events, and so cannot be searched or played by time.
 
 Status: phase 1 is built (the store, recovery and rebuild, the read API,
 fMP4 export; "Phase 1 as built" at the end says where it settles what
-this page left open or differs from it). The phases say what comes next.
+this page left open or differs from it), and sub-stream recording from
+phase 4 ("Sub-streams"). The phases say what comes next.
 
 ## What it must do
 
@@ -87,8 +88,10 @@ at 4 Mbit/s about 8.5 minutes, at 512 kbit/s about an hour.
   as files are ready (recording starts with what is there).
 - **Ring**: when a stream needs a chunk and none is free, the oldest
   closed chunk on the target is reused, whichever camera it held, subject
-  to the quotas (`record.quota`): a camera over its quota gives up its own
-  oldest chunk first. `record.on_full: stop` reuses nothing and stops
+  to the quotas (`record.quota`): a stream over its quota gives up its own
+  oldest chunk first; with the pool split between main streams and
+  sub-streams (`record.sub_share`), a kind over its share gives up its own
+  ("Sub-streams"). `record.on_full: stop` reuses nothing and stops
   recording when the pool is used up.
 - **Rewritten in place**: a reused chunk is written from its start over the
   old data; the file is never deleted or truncated, so the filesystem's
@@ -280,8 +283,8 @@ take it over (or to set up a pool of its own in another directory).
 - **Schedule** (`record.schedule`, unchanged): continuous, motion
   (events) only, or off, per half hour per camera.
 - **Streams**: the main stream as now; the sub-stream too when
-  `record.sub` is on (per camera), into chunks of its own, for remote
-  playback over slow links (below).
+  `cameras[].record_sub` is on, into chunks of its own, for remote
+  playback over slow links (below, and "Sub-streams").
 - **Flash media**: `fstrim` weekly on SSDs; the surface scan's Write mode
   refuses flash; SMART wear (percentage used, wear levelling count) shown
   and alarmed, with an estimate of the remaining life from the measured
@@ -333,7 +336,7 @@ request per few fragments, or HLS with fMP4 segments) or the API's
 WebSocket. No conversion on the recorder.
 
 - **Slow links**: the recorder cannot lower a bitrate (no encoder). The
-  answers are the sub-stream's recordings (`record.sub`), and keyframes
+  answers are the sub-stream's recordings (`cameras[].record_sub`), and keyframes
   only (about one picture per GOP, a fraction of the bitrate; also how
   fast-forward works).
 - **H.265**: browsers decode it only with hardware support (Safari; Chrome
@@ -410,7 +413,8 @@ and go):
 | `fragment_s` | 4 | Longest fragment, seconds |
 | `flush_s` | auto | 2 on disks and shares, 5 on flash |
 | `pre_s`, `post_s` | 5, 10 | Event recording before and after |
-| `sub` | per camera, false | Record the sub-stream too |
+| `cameras[].record_sub` | off | Record the camera's sub-stream too |
+| `sub_share` | 0 | Percent of a full pool the sub-streams keep (0: no split) |
 | `index_save_s` | 300 | Chunk table save interval |
 
 ## Old recordings
@@ -443,8 +447,127 @@ from the file names and the frame count, but not planned.)
    `rec_sched_alarm`: the motion slots kept recording until the alarm's
    end plus `alarm_actions.record_post`) is where an alarm starts and
    ends such a recording.
-4. **More**: sub-stream recording, RTSP playback and ONVIF Profile G,
-   audio, several targets (disk + share), flash wear estimates.
+4. **More**: sub-stream recording (built: "Sub-streams"), RTSP playback
+   and ONVIF Profile G, audio, several targets (disk + share), flash wear
+   estimates.
+
+## Sub-streams
+
+Every camera's two streams are connected all the time (the main one for
+recording and large tiles, the sub-stream for small ones), so recording
+the sub-stream too costs no connection, only disk. It buys:
+
+- playback over slow links: 0.5-1 Mbit/s instead of 4 or more;
+- four cameras played at once on the SSR621Q's four decoders, smoothly;
+- a low-resolution copy kept longer than the full one;
+- H.264 for a browser when the main stream is H.265 (the player asks
+  `MediaSource.isTypeSupported` and falls back to `stream=sub`).
+
+**Configuration**: `cameras[].record_sub: on` per camera (off by default;
+changed without reconnecting), `record.sub_share` for the pool, and per
+camera `quota[].sub_max_gb` and `sub_max_days` beside the main stream's
+`max_gb` and `max_days`. On the screen: Storage, Disk Quota.
+
+**Writing**: the sub-stream's session hands its access units to the
+store as stream 1 of the camera, through the same queue, writer, flush,
+journal and recovery as the main stream; its chunks say `sub` in their
+vgch, in the chunk table and in the journal, as the format always
+allowed. The session never waits: the store copies the AU into its
+queue, and a sub-stream may fill only three quarters of it, so a disk
+that falls behind drops the sub-streams to their next keyframe first. A
+change of the sub-stream's codec or size closes its chunk, as the main
+stream's does. The schedule, the hold for disk work and the alarm rules'
+record action apply to both streams alike (a motion slot records both
+while a detection or an alarm lasts); a stream not recorded any more
+tells the writer, so what follows is a new span.
+
+**Sound**: the camera's sound is recorded with the pictures of each
+stream that carries it (an audio track per chunk, a `traf` of it per
+fragment, as for the main stream): the sub session hands the sub-stream's
+own sound to the sub chunks, held back with its pictures and dropped
+with them.
+
+**Diagnosis**: `record/status` counts the AUs each camera's stream lost
+for a full queue (`dropped`, per camera and stream and per kind) and
+keeps the store's own last 32 lines (`log`: a drop and its end with how
+much it cost, a recovery, an error). On the emulated SSR621Q the
+kernel's display interrupt fills the syslog ring with debug lines and
+vigild's own are gone within seconds; these stay.
+
+**Events** go into the log once, pointing into the main stream's chunk
+(the sub-stream's when the main one is not being written), and into the
+vgix of every chunk being written for the camera, so a sub chunk that
+outlives the main ones keeps its events, and a rebuild finds them there
+(an event in both chunks comes back once).
+
+**When the pool is full** (the order `pick_chunk` takes):
+
+1. a stream over its own size quota (`max_gb`, `sub_max_gb`) reuses its
+   own oldest chunk;
+2. else a free chunk is taken;
+3. else, with `on_full: stop`, none: the stream stops, `disk full`;
+4. else, with `record.sub_share` set, the pool is split between the two
+   kinds of stream, every camera's main streams and every camera's
+   sub-streams: a kind that one more chunk would put over its share
+   (`sub_share` percent of the usable chunks for the sub-streams, the
+   rest for the main streams) reuses its own oldest chunk, and a kind
+   within its share takes the other kind's oldest. Each kind is a ring
+   inside its share: the main streams' oldest go first while the
+   sub-streams grow into theirs, and the sub-streams keep their days;
+5. else (no split) the oldest closed chunk, whichever camera and stream.
+
+The share a kind does not use is the other's: free chunks are taken
+first, so with no sub-stream recorded the main streams fill the pool; a
+sub-stream switched on later takes main chunks until it has its share. A
+sub-stream at a fifth of its main stream's bitrate is kept as long as the
+main stream with a share of 17 %, 2.5 times as long with 33 %, five times
+with 50 %. Once a minute, a stream older than its days (`max_days`,
+`sub_max_days`) frees those chunks, and a stream over its size (one
+lowered meanwhile) frees its oldest down to it.
+
+Why a share of the pool rather than "keep N days of sub-stream": a share
+is bounded by construction (the main streams always keep the rest), needs
+no rate estimate, and cannot starve the main streams when the sub-streams
+run faster than expected; the days it gives show in the status (per
+camera and stream, and `streams.sub.days_kept`), and `sub_max_days` caps
+them.
+
+**Reading**: days, spans, events, init, fragments and export take
+`stream=sub`, unchanged; an export of a sub-stream is named
+`CAM1_sub_….mp4`. `GET record/status` has `streams.main` and
+`streams.sub` (chunks, bytes, write rate, span, days kept) and per camera
+the main stream's figures at the top, as before, with `sub` beside them;
+`DELETE record/recordings` takes `stream=`. `GET /api/v1/status` has each
+channel's `sub_recording`, `sub_rec_state` and `sub_rec_bytes`.
+
+**Tests**: `test_rec` records both streams of a camera (events in both
+chunks, a sub-stream codec change closing its chunk, quotas per stream,
+the order above with and without a split, a rebuild with the event in
+both), and its power-cut scenario has both of a camera's streams open
+(every one of its 4 347 writes cut, torn, with and without the unsynced
+writes: nothing vouched for lost); `rec_sub_e2e` runs vigild with an
+H.265 camera whose H.264 sub-stream is recorded, the pool split, the ring
+gone round, the read API with `stream=sub` (exports checked with
+ffprobe), a SIGKILL with both streams open, `record_sub` switched off
+through the API, and `DELETE stream=sub`.
+
+**Measured** (QEMU's `ssr621q` machine, not a board): four NETIP
+cameras, 720p 15 fps main streams (~2.5 Mbit/s, one H.265) and 640x360
+sub-streams (~0.45 Mbit/s) all recorded, into 16 MiB chunks of a 512 MiB
+pool on ext4 with `sub_share: 40`. The ring went round with the main
+streams kept about 4 minutes and the sub-streams about 14 (3.4 times as
+long while they were still growing into their share; at a sixth of the
+bitrate and 40 % the share holds about 3.8 times). vigild's CPU did not
+differ beyond the emulator's own noise with the sub-streams recorded or
+not (15-32 % of a core either way, sampled in turns of 90 s); its writer
+thread used about half as much again (5 to 7.5 % of a core), and its
+resident size stayed at 20 MiB, 27 MiB at most. The machine killed (a
+power cut) with all eight streams open: after the reboot every stream's
+chunk was recovered, 1.4 to 5.5 s lost before the cut (a flush of 2 s
+and the fragment in progress), and an export of 300 s of a sub-stream
+(16 MiB, H.264 and H.265) and of 60 s of a main stream decoded without an
+error. While the emulator stalled on its host, the writer's queue
+dropped AUs in bursts (none in quiet minutes).
 
 ## Phase 1 as built
 
@@ -452,8 +575,9 @@ Where the code settles what the design leaves open, or differs from it:
 
 - **Configuration**: `chunk_mb` (4..1024), `pool_mb` (new: a pool's
   largest size; a pool grows to a larger value, never shrinks),
-  `fragment_s`, `flush_s`, `index_save_s`. `pre_s`, `post_s` and `sub` are
-  not there yet (phases 3 and 4). `segment` and `keep` stay, for the local
+  `fragment_s`, `flush_s`, `index_save_s`. `pre_s` and `post_s` are
+  not there yet (phase 3); the sub-stream's settings came later
+  ("Sub-streams"). `segment` and `keep` stay, for the local
   inputs only: a board's own encoder (`capture:N`, hi3520dv200) is still
   recorded by `seg_writer`; every camera goes into the pool. The
   environment variable `VIGIL_REC_POOL_MB_MAX` caps every pool's size

@@ -182,6 +182,13 @@ if(Python3_FOUND)
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/rec_test.py $<TARGET_FILE:vigild>
                      ${CMAKE_CURRENT_SOURCE_DIR}/data)
     set_tests_properties(rec_e2e PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 400 RUN_SERIAL TRUE)
+    # Sub-stream recording: an H.265 camera with its H.264 sub-stream recorded
+    # too, the pool split between them (the sub-stream kept longer), the read
+    # API with stream=sub, SIGKILL with both open, record_sub off live.
+    add_test(NAME rec_sub_e2e
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/rec_sub_test.py $<TARGET_FILE:vigild>
+                     ${CMAKE_CURRENT_SOURCE_DIR}/data)
+    set_tests_properties(rec_sub_e2e PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300 RUN_SERIAL TRUE)
     # Video backups end to end: a minute and a half of two cameras with a
     # gap and an event, backed up through the API to a directory standing
     # for a USB stick in every way (gaps kept, split, removed; an event;
