@@ -694,6 +694,7 @@ static const char *const k_help[][2] = {
     { "1  4  8  9  0", "Split: 1, 4, 8, 9, 16 windows" },
     { "PgUp PgDn   [ ]", "Previous, next page" },
     { "M   F2", "Main menu" },
+    { "A", "Sound from the selected camera, and off" },
     { "Menu   Shift+F10", "Context menu (Right: Split)" },
     { NULL, "Everywhere" },
     { "Tab   Shift+Tab", "Next, previous item" },
@@ -722,6 +723,7 @@ void ui_help_toggle(void)
             lv_obj_set_style_pad_top(h, VG_SPACE_SM, 0);
             continue;
         }
+        if (!strcmp(k_help[i][0], "A") && !ui_model()->audio_select) continue;     /* no sound here */
         lv_obj_t *r = lv_obj_create(panel);
         ui_plain(r);
         ui_inert(r);

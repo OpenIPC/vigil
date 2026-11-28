@@ -14,6 +14,9 @@ then:
     and the G.711 tone is 1 kHz; its first sound and picture are within
     300 ms of each other (the tracks' sender reports line them up);
   - a vigild B taking A's NETIP server hears the same codec;
+  - a vigild with -a CH:WAV decodes and resamples that camera's sound
+    into a WAV file: 48 kHz stereo, as long as it ran, the 1 kHz tone
+    (AAC and Opus when the build has their decoders);
 and the failures: an RTSP camera refusing its audio SETUP, one sending
 garbage for sound, one with cameras[].audio off: the video plays, the
 status says no sound. Skipped (77) without ffprobe.
@@ -222,6 +225,31 @@ def main():
                 a = (bc[i] if len(bc) > i else {}).get("audio") or {}
                 check(a.get("codec") == codec and a.get("rate") == rate,
                       "%s through vigild's NETIP server: %s %d Hz (%s)" % (name, codec, rate, a))
+        # decoding and resampling to a WAV file, one camera each
+        for i, (name, _, _, codec, rate, _) in enumerate(CASES):
+            wav = os.path.join(tmp, "out-%s.wav" % name)
+            clog = os.path.join(tmp, "c-%s.log" % name)
+            ccfg = os.path.join(tmp, "c.yaml")
+            with open(ccfg, "w") as f:
+                f.write("api:\n  listen: \"\"\nweb:\n  enabled: false\nonvif_server:\n  enabled: false\n"
+                        "netip_server:\n  enabled: false\nrtsp_server:\n  enabled: false\n")
+            t0 = time.time()
+            r = run([vigild, "-f", ccfg, "-t", "5", "-o", "none", "-a", "1:" + wav, "-c", cams[i][0]], 30)
+            ran = time.time() - t0
+            open(clog, "w").write((r.stdout + r.stderr) if r else "timed out")
+            text = open(clog).read()
+            if codec in ("AAC", "Opus") and ("%s (" % codec) not in text.split("decoders:")[-1].split("\n")[0]:
+                print("skip: no %s decoder in this build" % codec)
+                continue
+            ok = os.path.exists(wav)
+            w = wave.open(wav) if ok else None
+            dur = w.getnframes() / w.getframerate() if w else 0
+            check(w and w.getframerate() == 48000 and w.getnchannels() == 2 and 3.5 < dur < ran + 0.2,
+                  "%s decoded to a WAV: 48 kHz stereo, %.2f s of a %.1f s run" % (name, dur, ran))
+            if w:
+                hz = tone_hz(wav)
+                check(abs(hz - 1000) < 20, "%s decoded: the 1 kHz tone (%.0f Hz)" % (name, hz))
+            check("playing" in text, "%s: the log says it plays" % name)
     finally:
         for p in procs:
             p.terminate()

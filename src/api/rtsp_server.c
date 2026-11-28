@@ -972,7 +972,7 @@ static int sdp_audio(char *out, size_t cap, const vg_audio_info_t *ai)
     out[0] = 0;
     if (!ai || ai->codec == VG_AUDIO_NONE) return 0;
     int pt = audio_pt(ai), n;
-    char ch[8] = "";
+    char ch[16] = "";
     if (ai->channels > 1) snprintf(ch, sizeof ch, "/%u", ai->channels);
     if (ai->codec == VG_AUDIO_AAC) {
         char hex[2 * VG_AUDIO_CONFIG_MAX + 1] = "";

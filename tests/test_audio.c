@@ -8,8 +8,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "audio_dec.h"
 #include "audio_fmt.h"
 #include "av_sync.h"
+#include "resample.h"
 #include "hal_capture.h"
 #include "rtp_audio.h"
 #include "rtsp_client.h"
@@ -454,15 +456,188 @@ static void test_netip(void)
     source_destroy(s);
 }
 
+/* ---- decoding and resampling --------------------------------------------------------- */
+
+static const char *g_data = "tests/data";
+
+static uint8_t *load(const char *name, size_t *len)
+{
+    char path[512];
+    snprintf(path, sizeof path, "%s/%s", g_data, name);
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END);
+    *len = (size_t)ftell(f);
+    rewind(f);
+    uint8_t *b = malloc(*len);
+    if (b && fread(b, 1, *len, f) != *len) {
+        free(b);
+        b = NULL;
+    }
+    fclose(f);
+    return b;
+}
+
+/* The frequency of a tone by its zero crossings, and its peak. */
+static double tone(const int16_t *x, size_t n, unsigned step, unsigned rate, int *peak)
+{
+    size_t cross = 0;
+    *peak = 0;
+    for (size_t i = step; i < n * step; i += step) {
+        if ((x[i - step] < 0) != (x[i] < 0)) ++cross;
+        if (abs(x[i]) > *peak) *peak = abs(x[i]);
+    }
+    return cross / 2.0 / ((double)n / rate);
+}
+
+static void test_g711(void)
+{
+    /* G.711 tables: the codes' well-known values */
+    CHECK(g711_alaw(0xD5) == 8 && g711_alaw(0x55) == -8 && g711_alaw(0xAA) == 32256 && g711_alaw(0x2A) == -32256,
+          "A-law: %d %d %d %d", g711_alaw(0xD5), g711_alaw(0x55), g711_alaw(0xAA), g711_alaw(0x2A));
+    CHECK(g711_ulaw(0xFF) == 0 && g711_ulaw(0x7F) == 0 && g711_ulaw(0x80) == 32124 && g711_ulaw(0x00) == -32124,
+          "mu-law: %d %d %d %d", g711_ulaw(0xFF), g711_ulaw(0x7F), g711_ulaw(0x80), g711_ulaw(0x00));
+    int mono = 1;
+    for (int i = 1; i < 128; ++i)                    /* positive A-law codes rise with the magnitude */
+        if (g711_alaw((uint8_t)((i | 0x80) ^ 0x55)) <= g711_alaw((uint8_t)(((i - 1) | 0x80) ^ 0x55))) mono = 0;
+    CHECK(mono, "A-law: monotonic");
+    vg_audio_info_t ai = { .codec = VG_AUDIO_PCMA, .rate = 8000, .channels = 1 };
+    char err[80];
+    audio_dec_t *d = audio_dec_open(&ai, err, sizeof err);
+    uint8_t in[160];
+    int16_t pcm[160];
+    memset(in, 0xD5, sizeof in);
+    unsigned rate, ch;
+    CHECK(d && audio_dec_frame(d, in, 160, pcm, 160, &rate, &ch) == 160 && pcm[5] == 8 && rate == 8000 && ch == 1,
+          "G.711 decoder: 160 samples");
+    audio_dec_close(d);
+}
+
+static void test_resample(void)
+{
+    /* 1 kHz at 8 kHz -> 48 kHz stereo, in blocks of 160: 6 x the samples,
+     * the tone's frequency and level kept, both channels alike. */
+    static int16_t in[8000], out[2 * 48100];
+    for (int i = 0; i < 8000; ++i) in[i] = (int16_t)(10000 * sin(2 * 3.14159265358979 * 1000 * i / 8000));
+    resampler_t *r = resample_new(8000, 48000, 1, 2);
+    size_t got = 0;
+    for (int b = 0; b < 50; ++b) got += resample_run(r, in + b * 160, 160, out + 2 * got, 48100 - got);
+    CHECK(got == 48000, "8 kHz -> 48 kHz: 48000 frames (%zu)", got);
+    int peak;
+    double hz = tone(out + 2 * 2000, 44000, 2, 48000, &peak);
+    CHECK(fabs(hz - 1000) < 5 && peak > 9000 && peak < 11000, "the tone kept: %.1f Hz, peak %d", hz, peak);
+    CHECK(out[2 * 30000] == out[2 * 30000 + 1], "mono on both channels");
+    resample_free(r);
+
+    /* 16 kHz -> 48 kHz, a 5 kHz tone stays (the pass band ends near 6 kHz); 44.1
+     * kHz -> 48 kHz with an odd ratio (160/147) counts right */
+    static int16_t in2[16000];
+    for (int i = 0; i < 16000; ++i) in2[i] = (int16_t)(8000 * sin(2 * 3.14159265358979 * 5000 * i / 16000));
+    r = resample_new(16000, 48000, 1, 1);
+    got = resample_run(r, in2, 16000, out, 48100);
+    hz = tone(out + 1000, 46000, 1, 48000, &peak);
+    CHECK(got == 48000 && fabs(hz - 5000) < 20 && peak > 7500 && peak < 8500, "16 kHz -> 48 kHz, 5 kHz tone: %zu, %.0f Hz, %d", got,
+          hz, peak);
+    resample_free(r);
+    r = resample_new(44100, 48000, 2, 2);
+    static int16_t st[2 * 4410];
+    got = 0;
+    for (int b = 0; b < 10; ++b) got += resample_run(r, st, 441, out + 2 * got, 48100 - got);
+    CHECK(r && got == 4800, "44.1 -> 48 kHz: 4410 frames make 4800 (%zu)", got);
+    resample_free(r);
+    /* 48 -> 48: as it is (but for the filter's delay) */
+    r = resample_new(48000, 48000, 1, 2);
+    got = resample_run(r, in, 8000, out, 48100);
+    CHECK(got == 8000, "48 -> 48: 8000 frames");
+    resample_free(r);
+    CHECK(resample_new(48000, 47999, 1, 2) == NULL, "a ratio of over 1024 phases: refused");
+}
+
+static void test_decoders(void)
+{
+    char err[80];
+    size_t len;
+    uint8_t *aac = load("tone_16k.aac", &len);
+    if (!audio_dec_available(VG_AUDIO_AAC)) {
+        printf("skip: no AAC decoder in this build\n");
+    } else if (aac) {
+        size_t hl, fl, off = 0;
+        uint8_t asc[2];
+        vg_audio_info_t ai = { .codec = VG_AUDIO_AAC };
+        adts_parse(aac, len, &hl, &fl, asc);
+        memcpy(ai.config, asc, 2);
+        ai.config_len = 2;
+        ai.rate = 16000;
+        ai.channels = 1;
+        audio_dec_t *d = audio_dec_open(&ai, err, sizeof err);
+        static int16_t pcm[AUDIO_DEC_MAX_SAMPLES], all[16000 * 5];
+        size_t n_all = 0;
+        unsigned rate = 0, ch = 0;
+        while (d && off + 7 <= len && adts_parse(aac + off, len - off, &hl, &fl, asc) == 0) {
+            int n = audio_dec_frame(d, aac + off + hl, fl - hl, pcm, AUDIO_DEC_MAX_SAMPLES, &rate, &ch);
+            for (int i = 0; n > 0 && i < n && n_all < sizeof all / sizeof all[0]; ++i) all[n_all++] = pcm[(size_t)i * ch];
+            off += fl;
+        }
+        int peak;
+        double hz = n_all > 32000 && rate ? tone(all + 8000, 24000, 1, rate, &peak) : 0;
+        CHECK(d && rate == 16000 && n_all > 60000 && fabs(hz - 1000) < 10, "AAC (faad2): %zu samples at %u, %.0f Hz",
+              n_all, rate, hz);
+        audio_dec_close(d);
+    }
+    free(aac);
+
+    uint8_t *ogg = load("tone_48k.opus", &len);
+    if (!audio_dec_available(VG_AUDIO_OPUS)) {
+        printf("skip: no Opus decoder in this build\n");
+    } else if (ogg) {
+        vg_audio_info_t ai = { .codec = VG_AUDIO_OPUS, .rate = 48000, .channels = 1 };
+        audio_dec_t *d = audio_dec_open(&ai, err, sizeof err);
+        static int16_t pcm[AUDIO_DEC_MAX_SAMPLES], all[48000 * 5];
+        static uint8_t pkt[8192];
+        size_t n_all = 0, plen = 0;
+        int pkts = 0;
+        unsigned rate = 0, ch = 0;
+        /* Ogg pages: the packets after the two headers */
+        for (size_t i = 0; d && i + 27 <= len && !memcmp(ogg + i, "OggS", 4);) {
+            unsigned nseg = ogg[i + 26];
+            size_t p = i + 27 + nseg;
+            for (unsigned k = 0; k < nseg; ++k) {
+                unsigned l = ogg[i + 27 + k];
+                if (plen + l <= sizeof pkt) memcpy(pkt + plen, ogg + p, l);
+                plen += l;
+                p += l;
+                if (l < 255) {
+                    if (++pkts > 2 && plen) {
+                        int n = audio_dec_frame(d, pkt, plen, pcm, AUDIO_DEC_MAX_SAMPLES, &rate, &ch);
+                        for (int j = 0; n > 0 && j < n && n_all < sizeof all / sizeof all[0]; ++j) all[n_all++] = pcm[j];
+                    }
+                    plen = 0;
+                }
+            }
+            i = p;
+        }
+        int peak;
+        double hz = n_all > 96000 ? tone(all + 24000, 72000, 1, 48000, &peak) : 0;
+        CHECK(d && rate == 48000 && n_all > 180000 && fabs(hz - 1000) < 10, "Opus (libopus): %zu samples, %.0f Hz",
+              n_all, hz);
+        audio_dec_close(d);
+    }
+    free(ogg);
+    vg_audio_info_t none = { .codec = VG_AUDIO_NONE };
+    CHECK(audio_dec_open(&none, err, sizeof err) == NULL, "no decoder for no codec: %s", err);
+}
+
 int main(int argc, char **argv)
 {
-    (void)argc;
-    (void)argv;
+    if (argc > 1) g_data = argv[1];
     test_formats();
     test_sdp();
     test_depay();
     test_av_sync();
     test_netip();
+    test_g711();
+    test_resample();
+    test_decoders();
     printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

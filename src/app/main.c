@@ -28,6 +28,7 @@
 #include <unistd.h>
 
 #include "api.h"
+#include "audio_out.h"
 #include "cJSON.h"
 #include "netip_srv.h"
 #include "cam_events.h"
@@ -163,7 +164,7 @@ static void log_to_syslog_stop(void)
 
 static void usage(const char *argv0)
 {
-    printf("usage: %s [-f FILE] [-c URL]... [-o DIR|none] [-S SECS] [-K N] [-t SECS] [-s] [-w OUT]\n"
+    printf("usage: %s [-f FILE] [-c URL]... [-o DIR|none] [-S SECS] [-K N] [-t SECS] [-a CH[:WAV]] [-s] [-w OUT]\n"
            "  -f FILE  configuration (default %s; missing = defaults);\n"
            "           YAML, or JSON when the name ends in .json\n"
            "  -c URL   camera source, in tile order (up to %d); replaces the file's cameras:\n"
@@ -174,6 +175,8 @@ static void usage(const char *argv0)
            "  -S SECS  segment length (default 60)\n"
            "  -K N     segments kept per camera (default 3; 0 = keep all)\n"
            "  -t SECS  exit after SECS seconds (default: run until SIGINT)\n"
+           "  -a CH[:WAV]  play camera CH's sound (1-based) from the start; with WAV,\n"
+           "           into that file (48 kHz 16-bit stereo) instead of the HDMI output\n"
            "  -s       log to syslog (tag vigil) instead of stderr\n"
            "  -w OUT   write the configuration (the file with the options applied) to\n"
            "           OUT and exit: YAML, or JSON when OUT ends in .json; - = stdout\n"
@@ -386,6 +389,8 @@ int main(int argc, char **argv)
 {
     const char *cfg_path = CONFIG_DEFAULT_PATH, *rec_dir = NULL, *seg = NULL, *keep = NULL;
     const char *write_path = NULL;
+    const char *audio_wav = NULL;
+    int audio_ch = 0;
     const char *urls[CHANNEL_MAX];
     int n_urls = 0, run_secs = 0, use_syslog = 0;
 
@@ -429,6 +434,15 @@ int main(int argc, char **argv)
             run_secs = atoi(v);
         } else if (!strcmp(a, "-w") && v) {
             write_path = v;
+        } else if (!strcmp(a, "-a") && v) {
+            audio_ch = atoi(v);
+            const char *colon = strchr(v, ':');
+            audio_wav = colon && colon[1] ? colon + 1 : NULL;
+            if (audio_ch < 1 || audio_ch > CHANNEL_MAX) {
+                fprintf(stderr, "-a %s: a camera 1..%d\n", v, CHANNEL_MAX);
+                log_to_syslog_stop();
+                return 2;
+            }
         } else {
             usage(argv[0]);
             log_to_syslog_stop();
@@ -545,7 +559,12 @@ int main(int argc, char **argv)
         onvif_start();                  /* the same */
         netip_server_start(&running.netip_server, caps->name);     /* the same */
         rtsp_server_start();            /* the same */
+        /* The cameras' sound, one at a time, where the board plays sound
+         * (or into a WAV file, -a CH:WAV). */
+        if ((caps->audio_out || audio_wav) && audio_out_start(audio_wav) < 0) vg_log("audio: cannot start its thread");
+        if (audio_ch > 0) audio_out_select(audio_ch - 1);
         rc = frontend_run(run_secs, &g_stop, apply_config) < 0 ? 1 : 0;
+        audio_out_stop();
         rtsp_server_stop();
         netip_server_stop();
         onvif_stop();

@@ -83,7 +83,9 @@ add_library(vigil_core STATIC
   src/core/aspect.c
   src/core/cam_events.c
   src/core/au_norm.c
+  src/core/audio_dec.c
   src/core/audio_fmt.c
+  src/core/audio_out.c
   src/core/channel.c
   src/core/config.c
   src/core/config_schema.c
@@ -106,6 +108,7 @@ add_library(vigil_core STATIC
   src/core/sha1.c
   src/core/rec_place.c
   src/core/rec_sched.c
+  src/core/resample.c
   src/core/seg_writer.c
   src/core/stream_tap.c
   src/core/sps.c
@@ -119,6 +122,37 @@ add_library(vigil_core STATIC
   src/core/source/source_rtsp.c)
 target_include_directories(vigil_core PUBLIC src/core src/core/source src/hal)
 target_link_libraries(vigil_core PUBLIC cjson vigil_yaml vigil_mbedcrypto Threads::Threads m)
+
+# The cameras' sound on the HDMI output: G.711 always; AAC with faad2
+# (GPL-2.0-or-later, as vigil's GPL-3.0-or-later allows) and Opus with
+# libopus (BSD) when they are found, each optional (src/core/audio_dec.h).
+# fdk-aac is not used: its licence is not GPL-compatible.
+option(VIGIL_AAC "Decode AAC (faad2) for the HDMI output, when found" ON)
+option(VIGIL_OPUS "Decode Opus (libopus) for the HDMI output, when found" ON)
+if(VIGIL_AAC)
+  find_path(FAAD2_INCLUDE_DIR neaacdec.h)
+  find_library(FAAD2_LIBRARY NAMES faad)
+  if(FAAD2_INCLUDE_DIR AND FAAD2_LIBRARY)
+    target_include_directories(vigil_core PRIVATE ${FAAD2_INCLUDE_DIR})
+    target_link_libraries(vigil_core PUBLIC ${FAAD2_LIBRARY})
+    target_compile_definitions(vigil_core PRIVATE VIGIL_HAVE_FAAD2)
+    message(STATUS "AAC decoding: faad2 ${FAAD2_LIBRARY}")
+  else()
+    message(STATUS "AAC decoding: off (no faad2: neaacdec.h, libfaad)")
+  endif()
+endif()
+if(VIGIL_OPUS)
+  find_path(OPUS_INCLUDE_DIR opus/opus.h)
+  find_library(OPUS_LIBRARY NAMES opus)
+  if(OPUS_INCLUDE_DIR AND OPUS_LIBRARY)
+    target_include_directories(vigil_core PRIVATE ${OPUS_INCLUDE_DIR})
+    target_link_libraries(vigil_core PUBLIC ${OPUS_LIBRARY})
+    target_compile_definitions(vigil_core PRIVATE VIGIL_HAVE_OPUS)
+    message(STATUS "Opus decoding: libopus ${OPUS_LIBRARY}")
+  else()
+    message(STATUS "Opus decoding: off (no libopus: opus/opus.h, libopus)")
+  endif()
+endif()
 
 # ---- sys: looking after the system vigild runs on (src/sys, Linux) ------------
 # Network, time, host name, disks, network storage, mail: OS work the
