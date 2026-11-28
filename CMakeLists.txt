@@ -122,6 +122,7 @@ target_link_libraries(vigil_core PUBLIC cjson vigil_yaml vigil_mbedcrypto Thread
 # command goes through src/sys/sys.h, so the tests run it on a fake root.
 add_library(vigil_sys STATIC
   src/sys/mgmt.c
+  src/sys/mgmt_backup.c
   src/sys/sys.c
   src/sys/sys_ata.c
   src/sys/sys_net.c

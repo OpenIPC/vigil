@@ -177,7 +177,7 @@ typedef struct {
 } bak_file_t;
 
 typedef struct {
-    bak_src_t src;
+    bak_src_t src;                      /* none (NULL spans): bak_set_source's */
     /* On the worker as it starts (I/O priority). NULL: nothing. */
     void (*thread_init)(void *user);
     /* Before each write: milliseconds to hold back (recording is busy), 0 go on. */

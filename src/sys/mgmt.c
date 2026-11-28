@@ -16,6 +16,7 @@
 #include "events.h"
 #include "log.h"
 #include "mgmt.h"
+#include "mgmt_backup.h"
 #include "sys.h"
 #include "sys_curl.h"
 #include "sys_disk.h"
@@ -574,6 +575,7 @@ int mgmt_start(void)
     for (int q = 0; q < Q_N; ++q)
         if (pthread_create(&g_workers[q], NULL, worker, (void *)(intptr_t)q) != 0) return -1;
     if (pthread_create(&g_timer, NULL, timer, NULL) != 0) return -1;
+    if (mgmt_backup_init() < 0) vg_log("mgmt: cannot start the backup worker");
     vg_log("mgmt: %s", sys_managed() ? "managing this system (OpenIPC)"
                                      : "not an OpenIPC system: network, time and disks are left alone");
     return 0;
@@ -589,6 +591,9 @@ void mgmt_stop(void)
     g_stop = 1;
     pthread_cond_broadcast(&g_wake);
     pthread_mutex_unlock(&g_lock);
+    /* A backup is cancelled (its file under way removed): it starts
+     * again from the page. */
+    mgmt_backup_stop();
     /* A surface scan is stopped, not waited for: it can take a day. */
     scan_shutdown();
     /* A job under way (a format) is waited for: stopping halfway through
@@ -834,6 +839,18 @@ static int disk_job(jkind_t kind, const char *name, const char *fs, char *err, s
     if (busy) {
         snprintf(err, cap, "%s is busy with another change", name);
         return MGMT_EBUSY;
+    }
+    /* A backup writing to it: the files would be cut short. */
+    if (kind == J_FORMAT || kind == J_UNMOUNT) {
+        char mnts[8][128];
+        int nm = sys_disk_mounts(name, mnts, 8);
+        for (int i = 0; i < nm; ++i) {
+            char p[256];
+            if (bak_busy(sys_path(p, sizeof p, mnts[i]))) {
+                snprintf(err, cap, "a backup is writing to %.100s: wait for it or cancel it", mnts[i]);
+                return MGMT_EBUSY;
+            }
+        }
     }
     /* A scan reads the disk under the format; a written one has no
      * filesystem left to mount. */

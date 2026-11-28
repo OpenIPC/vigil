@@ -1,0 +1,65 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* mgmt_backup.h — where backups go, for the API and the UI alike
+ * (docs/management.md, "Backup"); the jobs themselves are backup.h's.
+ *
+ * A destination is a mounted disk or partition (a USB stick, a second
+ * disk: sys_disk.h lists them) or the network storage mounted at
+ * MGMT_NAS_MOUNT; the files go into <mount>/vigil-backup. Never the
+ * system's devices, never a read-only mount, never flash or RAM
+ * (rec_place.h's rules), and the recording target itself only when asked
+ * for twice (`force`): a backup there takes the room the oldest video
+ * would have. vfat gets files under 4 GiB.
+ *
+ * The API may also name a directory by its absolute path, judged by the
+ * same rules (with record.allow_rootfs): a disk mounted elsewhere on a
+ * plain Linux recorder, the end-to-end tests' "USB stick".
+ *
+ * The worker runs at the lowest best-effort I/O priority, held back
+ * while the recording writer is busy (mgmt_backup_set_pace). When a job
+ * that asked for it ends, its disk is unmounted: safe to remove.
+ */
+#ifndef MGMT_BACKUP_H
+#define MGMT_BACKUP_H
+
+#include <stddef.h>
+
+#include "backup.h"
+
+#define MGMT_DESTS_MAX 16
+
+typedef struct {
+    char id[32];                    /* "sdb1", "nas", or the path */
+    char label[64];                 /* "SanDisk Ultra (USB)", "Network storage" */
+    char mnt[128];
+    char dir[160];                  /* where the files go: <mnt>/vigil-backup */
+    char fs[16];
+    unsigned long long total, avail;
+    int  removable;                 /* a disk that can be unmounted and pulled */
+    int  recording;                 /* the recording directory is on it */
+    int  usable;                    /* may be written (with force when recording) */
+    char why[96];                   /* not usable, or recording: why */
+} bak_dest_t;
+
+/* Start and stop the worker (mgmt_start / mgmt_stop do). */
+int  mgmt_backup_init(void);
+void mgmt_backup_stop(void);
+
+/* What holds the backup back (the recording writer's queue): ms to wait,
+ * 0 none. NULL: nothing does. */
+void mgmt_backup_set_pace(unsigned (*fn)(void));
+
+/* The destinations now, usable first. How many. */
+int mgmt_backup_dests(bak_dest_t *out, int max);
+/* One by id (or an absolute path): 0, or -1 with `err`. */
+int mgmt_backup_dest(const char *id, bak_dest_t *out, char *err, size_t cap);
+
+/* Queue `r` (items, events, layout, gaps, eject, user) for destination
+ * `dest`: the directory, the label, the split and the cameras' names are
+ * filled in here. The job's id, or MGMT_EINVAL / MGMT_EBUSY with `err`. */
+int mgmt_backup_start(bak_req_t *r, const char *dest, int force, char *err, size_t cap);
+
+/* Unmount the disk of destination `dest` (when no backup writes to it):
+ * a management job's id, or an error with `err`. */
+int mgmt_backup_eject(const char *dest, char *err, size_t cap);
+
+#endif /* MGMT_BACKUP_H */

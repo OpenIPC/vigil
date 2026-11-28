@@ -911,7 +911,7 @@ int bak_start(const bak_cfg_t *cfg)
         return 0;
     }
     g_cfg = *cfg;
-    g_src = cfg->src;
+    if (cfg->src.spans) g_src = cfg->src;     /* else the one set before, if any */
     g_quit = g_exited = 0;
     int rc = pthread_create(&g_th, NULL, worker, NULL);
     g_up = rc == 0;

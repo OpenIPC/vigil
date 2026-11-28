@@ -30,7 +30,7 @@
 #define NETIP_HASH 16                   /* Xiongmai's hash is 8 characters */
 
 const char *const users_perm_names[PERM_N] = {
-    "live", "playback", "ptz", "cameras", "storage", "network", "system", "users", "remote",
+    "live", "playback", "ptz", "cameras", "storage", "network", "system", "users", "remote", "backup",
 };
 
 unsigned users_perm_bit(const char *name)
@@ -131,6 +131,7 @@ static const schema_field_t group_fields[] = {
     PERM_FIELD(6, "system", "Time, host name, UI and the whole configuration"),
     PERM_FIELD(7, "users", "Users, groups and the API's settings"),
     PERM_FIELD(8, "remote", "The zero channel: the screen, mouse and keyboard from a browser"),
+    PERM_FIELD(9, "backup", "Backup: copying recordings to a USB disk or a share on the recorder"),
 };
 
 #define OLD_HELP "From an older vigild; left out once the sealed password replaces it."
