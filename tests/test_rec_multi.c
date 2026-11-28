@@ -720,11 +720,47 @@ static void test_migrate(void)
     CHECK(config_check_targets(&vc, &errs) < 0 && errs.n && strstr(errs.e[0].msg, "sata"), "config: ids unique");
 }
 
+/* The top of the filesystem `dir` is on: up while the device stays the
+ * same. 0, or -1. */
+static int mount_of(const char *dir, char *out, size_t cap)
+{
+    struct stat st, up;
+    char p[sizeof g_work];
+    snprintf(p, sizeof p, "%s", dir);
+    if (stat(p, &st) < 0) return -1;
+    for (;;) {
+        char *slash = strrchr(p, '/');
+        if (!slash || slash == p) {
+            if (stat("/", &up) == 0 && up.st_dev == st.st_dev) snprintf(p, sizeof p, "/");
+            break;
+        }
+        *slash = 0;
+        if (stat(p, &up) < 0 || up.st_dev != st.st_dev) {
+            *slash = '/';
+            break;
+        }
+    }
+    snprintf(out, cap, "%s", p);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     g_data = argc > 1 ? argv[1] : "tests/data";
     snprintf(g_work, sizeof g_work, "%s", argc > 2 ? argv[2] : "/tmp/vigil-test-rec-multi");
     mkdir(g_work, 0755);
+    /* A pool's path is at most 191 characters (rec_store.h): a build tree
+     * deep down works at the top of its own filesystem instead (a disk, as
+     * the build tree is), and removes it after. */
+    char short_dir[sizeof g_work] = "";
+    if (strlen(g_work) > 120) {
+        char mnt[sizeof g_work];
+        if (mount_of(g_work, mnt, sizeof mnt) == 0 && strlen(mnt) < 60 && access(mnt, W_OK) == 0) {
+            snprintf(short_dir, sizeof short_dir, "%s/vigil-rec-multi-%d", strcmp(mnt, "/") ? mnt : "", (int)getpid());
+            mkdir(short_dir, 0755);
+            snprintf(g_work, sizeof g_work, "%s", short_dir);
+        }
+    }
     clip_load("testsrc_640x360.h264");
     CHECK(g_clip.n >= 50 && g_clip.key[0], "clip: %d AUs", g_clip.n);
     g_t = (wall_us() / 1000000 + 60) * 1000000;
@@ -736,6 +772,7 @@ int main(int argc, char **argv)
     if (!only || strstr(only, "unplug")) test_unplug();
     if (!only || strstr(only, "swap")) test_swap();
     if (!only || strstr(only, "migrate")) test_migrate();
+    if (short_dir[0] && !g_fail) rm_rf(short_dir);
     printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

@@ -113,6 +113,9 @@ def main():
                 p.kill()
                 p.wait()
         if FAILS == 0 and not os.environ.get("KEEP"):
+            link = os.path.join(tmp, "usb")
+            if os.path.islink(link):
+                shutil.rmtree(os.readlink(link), ignore_errors=True)
             shutil.rmtree(tmp, ignore_errors=True)
         else:
             print("kept", tmp)
@@ -132,7 +135,21 @@ def run_job(api, body, secs=60):
 def run(vigild, data, secs, here, tmp, procs):
     api_port, c1, c2 = free_port(), free_port(), free_port()
     rec, usb = os.path.join(tmp, "rec"), os.path.join(tmp, "usb")
-    os.mkdir(usb)
+    if len(usb) > 100:
+        # The API takes a destination directory of at most 120 characters,
+        # and the files' paths in it: a build tree deep down backs up to a
+        # short directory at the top of its own filesystem instead (a disk,
+        # as the build tree is), removed with the test's.
+        mnt = tmp
+        while not os.path.ismount(mnt):
+            mnt = os.path.dirname(mnt)
+        if len(mnt) < 70 and os.access(mnt, os.W_OK):
+            usb = tempfile.mkdtemp(prefix="vigil-bak-usb-", dir=mnt)
+            os.symlink(usb, os.path.join(tmp, "usb"))
+        else:
+            os.mkdir(usb)
+    else:
+        os.mkdir(usb)
     cfg = os.path.join(tmp, "vigil.yaml")
     with open(cfg, "w") as f:
         f.write("cameras:\n"

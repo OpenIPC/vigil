@@ -7364,6 +7364,13 @@ static void logs_setup(void)
     src.export_targets = fake_targets;
     ui_logs_set_source(&src);
     snprintf(g_log_dir, sizeof g_log_dir, "%s/logs-export", g_out);
+    /* An export target is at most 95 characters (fake_targets): a build
+     * tree deep down exports to a short directory of its own instead. */
+    if (strlen(g_log_dir) > 95) {
+        const char *t = getenv("TMPDIR");
+        snprintf(g_log_dir, sizeof g_log_dir, "%s/vigil-ui-logs-%d", t && *t && strlen(t) < 60 ? t : "/tmp",
+                 (int)getuid());
+    }
     mkdir(g_log_dir, 0755);
     char cmd[400];
     snprintf(cmd, sizeof cmd, "rm -f '%s'/vigil-*", g_log_dir);
