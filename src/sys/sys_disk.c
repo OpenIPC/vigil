@@ -343,7 +343,7 @@ int sys_disk_list(sys_disk_t *out, int max, const char *rec_path)
         sys_disk_t *d = &out[n++];
         fill(d, disks[i], NULL, m, nm, root, rec_path);
         char dir[64], parts[SYS_DISK_MAX][32];
-        snprintf(dir, sizeof dir, "/sys/block/%s", disks[i]);
+        snprintf(dir, sizeof dir, "/sys/block/%.31s", disks[i]);
         int np = names(dir, parts, SYS_DISK_MAX, keep_part);
         int rec = 0, mounted = 0;
         for (int k = 0; k < np && n < max; ++k) {
