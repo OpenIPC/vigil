@@ -65,6 +65,7 @@
 #include "rtsp_server.h"
 #include "secret.h"
 #include "sys.h"
+#include "sys_disk.h"
 #include "snapshot.h"
 #include "web.h"
 
@@ -448,9 +449,17 @@ static void recorder_id(char *id, size_t cap, char *host, size_t hcap)
     if (!id[0]) snprintf(id, cap, "%s", host);
 }
 
+/* A recording target named by its disk ("uuid:..."): where that disk is
+ * mounted now, whatever its device is called (rec_store_set_resolver). */
+static int resolve_disk(const char *disk, char *mnt, size_t cap, char *why, size_t wcap)
+{
+    return sys_disk_find(disk, mnt, cap, NULL, 0, why, wcap);
+}
+
 static void apply_store(const vigil_config_t *c)
 {
     static char id[32], host[64];
+    rec_store_set_resolver(resolve_disk);
     if (!id[0]) recorder_id(id, sizeof id, host, sizeof host);
     rec_store_cfg_t rc;
     config_to_store(c, &rc);

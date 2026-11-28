@@ -106,6 +106,80 @@ static int holds(const char *mnt, const char *path)
 
 /* ---- the superblock --------------------------------------------------------------- */
 
+static void hex_uuid(const unsigned char *u, char *out, size_t cap)
+{
+    snprintf(out, cap, "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x", u[0], u[1], u[2],
+             u[3], u[4], u[5], u[6], u[7], u[8], u[9], u[10], u[11], u[12], u[13], u[14], u[15]);
+}
+
+static int all_zero(const unsigned char *b, size_t n)
+{
+    for (size_t i = 0; i < n; ++i)
+        if (b[i]) return 0;
+    return 1;
+}
+
+static void label_of(const unsigned char *b, size_t n, char *out, size_t cap)
+{
+    size_t k = 0;
+    for (size_t i = 0; i < n && b[i] && k + 1 < cap; ++i)
+        out[k++] = b[i] >= 0x20 && b[i] < 0x7F && b[i] != '/' ? (char)b[i] : '_';
+    while (k && out[k - 1] == ' ') --k;
+    out[k] = 0;
+}
+
+/* A FAT or exFAT volume serial, as blkid shows it. */
+static void serial4(const unsigned char *b, char *out, size_t cap)
+{
+    unsigned v = (unsigned)b[0] | (unsigned)b[1] << 8 | (unsigned)b[2] << 16 | (unsigned)b[3] << 24;
+    if (v) snprintf(out, cap, "%04X-%04X", v >> 16, v & 0xFFFF);
+}
+
+/* The filesystem on /dev/<name> by its magic (`fs` may be NULL), its
+ * UUID and its label from its superblock. */
+static void probe_dev(const char *name, char *fs, size_t cap, char *uuid, size_t ucap, char *label, size_t lcap)
+{
+    char dev[64], p[512], t[16] = "";
+    unsigned char b[4096];
+    if (fs) fs[0] = 0;
+    uuid[0] = label[0] = 0;
+    snprintf(dev, sizeof dev, "/dev/%s", name);
+    int fd = open(sys_path(p, sizeof p, dev), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return;
+    ssize_t n = pread(fd, b, sizeof b, 0);
+    close(fd);
+    if (n < 1100) return;
+    if (!memcmp(b + 3, "EXFAT   ", 8)) {
+        snprintf(t, sizeof t, "exfat");
+        serial4(b + 0x64, uuid, ucap);
+    } else if (!memcmp(b + 3, "NTFS    ", 8)) {
+        snprintf(t, sizeof t, "ntfs");
+        if (!all_zero(b + 0x48, 8))
+            snprintf(uuid, ucap, "%02X%02X%02X%02X%02X%02X%02X%02X", b[0x4F], b[0x4E], b[0x4D], b[0x4C], b[0x4B],
+                     b[0x4A], b[0x49], b[0x48]);
+    } else if (!memcmp(b, "XFSB", 4)) {
+        snprintf(t, sizeof t, "xfs");
+        if (!all_zero(b + 32, 16)) hex_uuid(b + 32, uuid, ucap);
+        label_of(b + 108, 12, label, lcap);
+    } else if (b[0x438] == 0x53 && b[0x439] == 0xEF) {
+        snprintf(t, sizeof t, "ext4");
+        if (!all_zero(b + 0x468, 16)) hex_uuid(b + 0x468, uuid, ucap);
+        label_of(b + 0x478, 16, label, lcap);
+    } else if (b[0x400] == 0x10 && b[0x401] == 0x20 && b[0x402] == 0xF5 && b[0x403] == 0xF2) {
+        snprintf(t, sizeof t, "f2fs");
+    } else if (b[510] == 0x55 && b[511] == 0xAA && !memcmp(b + 0x52, "FAT32   ", 8)) {
+        snprintf(t, sizeof t, "vfat");
+        serial4(b + 0x43, uuid, ucap);
+        label_of(b + 0x47, 11, label, lcap);
+    } else if (b[510] == 0x55 && b[511] == 0xAA && (!memcmp(b + 0x36, "FAT16   ", 8) || !memcmp(b + 0x36, "FAT12   ", 8))) {
+        snprintf(t, sizeof t, "vfat");
+        serial4(b + 0x27, uuid, ucap);
+        label_of(b + 0x2B, 11, label, lcap);
+    }
+    if (!strcmp(label, "NO NAME")) label[0] = 0;
+    if (fs) snprintf(fs, cap, "%s", t);
+}
+
 /* The filesystem on /dev/<name>, by its magic; "" when none is known. */
 static void probe_fs(const char *name, char *fs, size_t cap)
 {
@@ -228,6 +302,15 @@ static void fill(sys_disk_t *d, const char *name, const char *parent, const mnt_
             break;
         }
     if (!d->fs[0] && d->size) probe_fs(name, d->fs, sizeof d->fs);
+    if (d->size && (parent || d->fs[0])) probe_dev(name, NULL, 0, d->uuid, sizeof d->uuid, d->label, sizeof d->label);
+    /* A USB disk's device sits under a USB host controller in sysfs. */
+    char link[160], target[512], lp[512];
+    snprintf(link, sizeof link, "/sys/block/%s", disk);
+    ssize_t ln = readlink(sys_path(lp, sizeof lp, link), target, sizeof target - 1);
+    if (ln > 0) {
+        target[ln] = 0;
+        d->usb = strstr(target, "/usb") != NULL;
+    }
     if (d->mnt[0]) {
         char p[512];
         struct statvfs fs;
@@ -281,6 +364,47 @@ int sys_disk_list(sys_disk_t *out, int max, const char *rec_path)
     }
     free(m);
     return n;
+}
+
+void sys_disk_ident(const sys_disk_t *d, char *out, size_t cap)
+{
+    if (d->uuid[0]) snprintf(out, cap, "uuid:%s", d->uuid);
+    else if (d->label[0] && !strpbrk(d->label, " \t")) snprintf(out, cap, "label:%s", d->label);
+    else snprintf(out, cap, "dev:%s", d->name);
+}
+
+int sys_disk_find(const char *ident, char *mnt, size_t cap, char *name, size_t ncap, char *why, size_t wcap)
+{
+    mnt[0] = 0;
+    if (name && ncap) name[0] = 0;
+    int by = !strncmp(ident, "uuid:", 5) ? 0 : !strncmp(ident, "label:", 6) ? 1 : !strncmp(ident, "dev:", 4) ? 2 : -1;
+    if (by < 0) {
+        snprintf(why, wcap, "%s: not a disk's name (uuid:, label:, dev:)", ident);
+        return -1;
+    }
+    const char *want = strchr(ident, ':') + 1;
+    sys_disk_t *all = calloc(SYS_DISK_MAX, sizeof *all);
+    if (!all) {
+        snprintf(why, wcap, "out of memory");
+        return -1;
+    }
+    int n = sys_disk_list(all, SYS_DISK_MAX, NULL), rc = -1;
+    snprintf(why, wcap, "not connected");
+    for (int i = 0; i < n; ++i) {
+        const sys_disk_t *d = &all[i];
+        const char *have = by == 0 ? d->uuid : by == 1 ? d->label : d->name;
+        if (!have[0] || (by == 0 ? strcasecmp(have, want) : strcmp(have, want))) continue;
+        if (name && ncap) snprintf(name, ncap, "%s", d->name);
+        if (!d->mnt[0]) {
+            snprintf(why, wcap, "%s is not mounted", d->name);
+            continue;
+        }
+        snprintf(mnt, cap, "%s", d->mnt);
+        rc = 0;
+        break;
+    }
+    free(all);
+    return rc;
 }
 
 /* One device by name, with its disk's entry when it is a partition. */
