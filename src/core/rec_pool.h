@@ -45,6 +45,12 @@ typedef struct {
     uint64_t quota_bytes[REC_CAMS];
     time_t   quota_age[REC_CAMS];
     char     owner[64], host[64];
+    /* What others keep on the same disk, left free beside the reserve
+     * (docs/recording.md "Phase 1 as built"): the snapshots' directory
+     * when it is there (snap_path ""; or on the pool's filesystem) up to
+     * snap_mb, and the logs (logs.h). */
+    char     snap_path[192];
+    unsigned snap_mb;
 } rec_pool_cfg_t;
 
 /* An access unit handed to the writer: NAL units with 4-byte big-endian

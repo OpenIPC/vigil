@@ -15,8 +15,10 @@ configuration schema, and how to run and test it without a board.
 live view                  tiles over the whole screen, clock in a corner
  |  navigation bar         bottom edge; Main menu, layouts, < page >, Pin, totals, clock
  |  page arrows            < > at the left and right edges, half way down
- |  context menu           right button: Main menu, Channels, Playback, Record, PTZ,
- |                         Display, Split > (layouts)
+ |  context menu           right button: Main menu, Snapshot (of that tile), Channels,
+ |                         Playback, Record, PTZ, Display, Split > (layouts)
+ |  PTZ panel              the camera full screen, a panel on the right: pad, zoom,
+ |                         focus, iris, speed, presets, tours; the picture moves it
  +-> Main menu             cards: PLAYBACK, AI, ALARM, OPERATION, BACKUP, DISPLAY
       |                    MANAGEMENT: CAMERA, NETWORK, STORAGE, SYSTEM, ACCOUNT
       +-> CAMERA           Channels: cameras found on the network (Search, Add,
@@ -30,8 +32,12 @@ live view                  tiles over the whole screen, clock in a corner
       +-> SYSTEM           settings screen: General, HTTP API
       +-> ACCOUNT          settings screen: Users, Groups
       +-> OPERATION        platform, version, uptime, memory, storage (read-only)
+      |               +-> Logs: System log, Alarm log, Operation log (filters,
+      |               |   50 rows a page, an entry whole, Export to a disk)
       |               +-> Channel info: every channel's state, stream, codec,
-      |                   size, fps, main stream, recording, events
+      |               |   size, fps, main stream, recording, events
+      |               +-> Configuration: settings screen: Export, Import,
+      |                   Factory reset
       +-> DISPLAY          settings screen: Output, OSD (Clock, Camera names,
                            Status icons, Video, Tiles on one page)
 ```
@@ -155,17 +161,30 @@ every chip over the video. PgUp/PgDn and `[`/`]` do the same.
 ![Page arrow](../tests/ui/page_arrow.png)
 
 The **context menu** (right button, or the Menu key) is, in this order:
-**Main menu**; **Channels** (the Channels page); **Playback**; **Record**
-(the recording settings); **PTZ**; **Display** (the Display settings
+**Main menu**; **Snapshot**, of the tile it was opened on (there only on a
+tile with a camera; full screen, of that camera); **Channels** (the Channels
+page); **Playback**; **Record** (the recording settings); **PTZ** (the camera
+the menu was opened on, [below](#ptz)); **Display** (the Display settings
 screen, below); **Split**, a
 submenu of the layouts; and **Exit**: Logout, Reboot, Shutdown, Cancel
 (below). Nothing else (full screen is a double click or Enter, pages the
-arrows, pinning the bar its own button). Playback and
-PTZ are not in vigil yet: they
-are in the menu, muted, and say "not available yet" when chosen; they are
-placeholders for what comes next.
+arrows, pinning the bar its own button). Playback is not in vigil yet:
+it is in the menu, muted, and says "not available yet" when chosen, a
+placeholder for what comes next.
 
 ![Context menu with Split](../tests/ui/split_menu16.png)
+
+**Snapshot** (also `S` or F12 for the selected tile, or the one full
+screen) keeps a still picture of the camera in the snapshot directory on
+the recording disk ([api.md](api.md#snapshots)): the camera's own JPEG at
+its full size when it gives one (NETIP, ONVIF, a snapshot URL), else the
+picture decoded for the screen, at the tile's size. It is taken off the
+UI thread; a toast says the file's name, or why there is none (no disk
+for it, the camera has none and the channel is not decoded). There is no
+page to look through them yet: the API lists and serves them, and the
+playback page to come will show them on its timeline.
+
+![A snapshot kept](../tests/ui/snapshot_toast.png)
 
 **A submenu opens under the pointer**, as on a desktop: resting on Split
 for 200 ms (`duration.submenu_open` in `src/ui/theme.json`) opens it, so
@@ -211,7 +230,7 @@ on-screen UI does not log in yet, so there is no log-out either), six function c
 **MANAGEMENT** row of the settings. The cards: PLAYBACK, AI, ALARM,
 OPERATION (the System page), BACKUP and DISPLAY (the Display page).
 PLAYBACK, AI, ALARM and BACKUP are not in vigil yet: their cards are
-there and say "not available yet", the same as Playback and PTZ in the
+there and say "not available yet", the same as Playback in the
 context menu. Six cards fill one page at 1280x720, so there are no page
 dots. The management row: CAMERA (the Channels page), NETWORK, STORAGE,
 SYSTEM and ACCOUNT, each a settings screen (below). The arrows move over
@@ -228,6 +247,32 @@ actions (Save, Cancel, Add) and the clock. Back is the header button, the
 on-screen keyboard or a question first). The **mouse wheel** scrolls the
 list or page under the pointer (`ui_app_wheel`; LVGL's pointer has no
 wheel), two table rows a notch; lists that can scroll show a scroll bar.
+
+**Operation → Configuration** (`ui_set_backup.c`), from the System
+page's header, needs the `system` and `users` permissions (it holds the
+accounts). A settings screen of three sub-pages with nothing to save:
+
+- **Export**: where to (the mounted disks, by path, filesystem, free
+  space and model; none: plug a stick in), the passwords included and
+  protected by one typed twice, or left out; *Export now* writes
+  `vigil-config-<host>-<date>.tar` and says where. What is in the file and
+  what is not is on the page.
+- **Import**: the exports found at the top of the disks, the newest
+  first; the export's password; *Take its host name*. *Check* reads it
+  and lists what changes under *What changes* (warnings in amber: the
+  address after the reboot, root's password, passwords left out); a wrong
+  password, a changed file or a newer vigil is said in words and Import
+  stays off. *Import now* asks once more, applies it, and offers the
+  reboot the network settings need.
+- **Factory reset**: vigil's settings (with *Also the network* and its
+  warning) behind typing `RESET`, the whole firmware behind `FACTORY`;
+  "Recordings on the disks are never touched" above both.
+
+The work runs on a thread of the bridge's (the export's key takes a
+second to derive); the page shows "Exporting...", "Checking...", then the
+outcome.
+
+![Configuration, Import checked](../tests/ui/config_import.png)
 
 ### Settings screens
 
@@ -415,6 +460,100 @@ of earlier versions). A save applies to the live view at once.
 ![Display, OSD](../tests/ui/display_osd.png)
 ![Display, OSD, scrolled to the end](../tests/ui/display_osd_end.png)
 
+### Logs
+
+Operation's **Logs** opens a settings screen of three pages: **System
+log**, **Alarm log** (first) and **Operation log** (what each holds and
+where it is kept: [management.md](management.md#logs)).
+
+![The alarm log](../tests/ui/logs_alarms.png)
+
+- **Filters** at the top: Time (Today, Last 24 hours, Last 7 days, All,
+  or From ... to ..., which shows two date fields, `YYYY-MM-DD` with a
+  time if wanted), Type (the alarm types) or Action (the operations),
+  Channel (alarms), From (operations: screen, web, api, onvif, netip,
+  rtsp, system) or Level (system: errors, warnings and worse, ...), and
+  Search: text anywhere in the entry, any case, applied half a second
+  after the last key or at once with Enter; a mouse user gets the
+  on-screen keyboard. The system log's second drop-down picks syslog or
+  the kernel's (dmesg).
+- **The table**, newest first, 50 rows a page: **Newer** and **Older**
+  move by a page, the line between them says which entries are shown
+  ("51 - 100", "(the oldest)" on the last page). The 50 rows are made
+  once and refilled, so a long log costs no more of LVGL's memory than a
+  short one; past the newest 1000 alarms or 500 operations the pages come
+  from the files on the disk. The first page follows what comes in
+  (checked every 2 s); the system log does with **Follow** on.
+- **An entry**: the arrows move over the rows, Enter (or a click) shows
+  it whole, wrapped.
+- **Export** writes what the filters show, every page, into a new file
+  on a mounted disk or USB stick (`/mnt/...`, `/media/...`), as CSV or
+  text: `vigil-alarms-20261126-143205.csv`. It runs on a thread of its
+  own; a toast says how many entries went where. The operation log notes
+  the export. For the system log this is the way to keep it: the
+  firmware's ring is in RAM.
+
+The page needs the `system` permission, the Operation card's. The
+source behind it is `ui_logs_src_t` (`src/ui/ui_logs.h`), filled by
+`src/app/ui_logs_bridge.c`; it is not in `ui_model.h`, so the page stays
+one file and one line in the Operation page. Another settings screen can
+list the logs as one of its entries (`ui_logs_pane_open` /
+`ui_logs_pane_close`: the three logs with buttons to switch on top) or
+one log per entry (`ui_logs_page_open` / `ui_logs_close`).
+
+## PTZ
+
+The context menu's **PTZ** (or **P** on the selected camera) shows the
+camera the menu was opened on full screen, with the PTZ panel on the right
+edge of the screen, top to bottom; closing it (the X, Esc, the right
+button) brings back the grid it came from. Everything on it is opaque and
+square, like every chip over the video.
+
+- The top: PTZ, the camera's name, and what the panel knows: the
+  protocol (NETIP or ONVIF) and "moving", "Asking the camera what it can
+  do..." while the camera is being asked, or why there is no PTZ ("This
+  camera has no PTZ", "Cannot reach its PTZ: ...").
+- A **direction pad**: eight directions held down to move, and in the
+  middle the home position (a camera without one: stop). Beside it
+  **zoom**, **focus** and **iris**, each - and +, held. The **speed**
+  (1 to 8) for the pad, the keys and the wheel; **AF** for a camera with
+  its own automatic focus.
+- The **presets**: a click on one goes there; beside each, store the
+  position now as that preset (asks first), rename, delete (asks first);
+  **+** stores the position now as a new preset, with a name typed on
+  the keyboard or the on-screen keyboard. Below, the **tours** the camera
+  has: start or stop one.
+- **On the picture**: press and hold moves the camera towards the
+  pointer, faster further from the middle (nothing close to it), and the
+  chip at the top says where; letting go stops it, and so does the pointer
+  leaving the picture for the panel. The **wheel** zooms in or out a
+  moment per notch.
+
+Only what the camera can do is shown (the capabilities its protocol
+reports: a lens with zoom and focus has no pad and no presets).
+
+**Nothing is left moving.** A move lasts while something holds it, and the
+panel repeats it every 250 ms (`duration.ptz_repeat`) for a 1 s hold in
+the core (`duration.ptz_hold`), so the camera stops within a second of the
+panel no longer asking: on the release of the button, the key or the
+picture, when the pointer slides off what it pressed, on Esc, the right
+button or closing the panel, and after two minutes held without a change.
+A key is kept going by its own repeats (the kernel's, or the browser's),
+not by the panel, so a keyboard unplugged with an arrow down, which never
+says it was let go, stops the camera after the hold. The core stops it
+again if anything was lost on the way ([api.md](api.md#ptz)).
+
+**Keys**: the arrows move (two at once: a diagonal), + and - zoom, PgUp
+and PgDn focus far and near, all while held; 1 to 9 go to preset 1 to 9
+(0: 10; a camera whose presets are not numbered: the one at that place
+in the list), Home to the home position, Esc closes. Tab moves over the
+panel; with the speed slider or the tour list focused the arrows change
+it instead. The zero channel's browser does all of this too, as a USB
+mouse and keyboard.
+
+With the on-screen login on, PTZ asks for a user with the `ptz`
+permission.
+
 ## Login and Exit
 
 **Exit**, the context menu's last item, offers Logout, Reboot, Shutdown and
@@ -461,6 +600,7 @@ src/ui/ui_set_display.c Display: Output (the resolution with its keep-or-undo qu
 src/ui/ui_layout.c      tile geometry (plain C, shared with frontend_tiles)
 src/ui/ui_theme.c       LVGL styles from the design tokens
 src/ui/ui_cursor.c      the mouse pointer's arrow
+src/ui/ui_ptz.c         the PTZ panel over a camera full screen (model->ptz_*, src/core/ptz.c)
 ```
 
 The layering rule holds: `src/ui` includes LVGL and `hal_ui.h` only. All
@@ -765,7 +905,10 @@ button clicks; the **right button** calls `ui_app_back`.
 LVGL's own evdev driver (`LV_USE_EVDEV`) is not used: it opens one device
 and reports only `BTN_MOUSE`/`BTN_TOUCH`, so the right button and the keys
 would be lost. Button changes are queued, so a click shorter than LVGL's
-input poll (16 ms) still counts. The reader is in `src/app` rather than
+input poll (16 ms) still counts. A key's release is not LVGL's to see (each
+press reaches it as a press and a release), but it goes to a hook
+(`key_up`, `ui_app_key_up`), so the PTZ panel stops what a key held
+moving. The reader is in `src/app` rather than
 `src/core` (it needs Linux headers, which the core must not depend on) or
 `src/ui` (LVGL only); it is plain Linux, so every platform with a display
 uses it.
@@ -837,9 +980,16 @@ longer opens the on-screen keyboard: type into it.
 | | `1`, `4`, `8`, `9`, `0` | 1, 4, 8, 9 or 16 windows, with the selected camera in view (up to what the platform shows) |
 | | PgUp / PgDn, `[` / `]` | previous / next page |
 | | `M`, F2 | main menu |
+| | `S`, F12 | a snapshot of the selected camera (or the one full screen), kept; a toast says where |
 | | Menu key, Shift+F10 | context menu of the selected camera; Right (or Enter) on Split opens it, Left or Esc closes it |
 | | Tab | to the navigation bar (it comes up while it has the focus) |
+| | `P` | PTZ of the selected camera |
 | | Esc | close a menu or popup; from the navigation bar back to the tiles |
+| PTZ | arrows, `+` / `-` | move, zoom, while held (two arrows: a diagonal) |
+| | PgUp / PgDn | focus far / near, while held |
+| | `1` .. `9`, `0` | preset 1 to 9, 10 |
+| | Home | the home position |
+| | Esc | close (the camera stops) |
 | everywhere | Tab / Shift+Tab | next / previous item |
 | | arrows | move between items (in a text field Left/Right move the cursor) |
 | | Enter, Space | activate a button, turn a switch on or off |
@@ -878,7 +1028,16 @@ the context menu, the help, the main menu by the arrows, typing into a
 field (with a held key's repeats, Shift and Caps Lock), Enter to the next
 field, a number stepped by the arrows, Ctrl+S saved and in force, Esc
 asking before it discards, the camera list's rows, a switch, a drop-down,
-and a keyboard unplugged with Shift held.
+and a keyboard unplugged with Shift held. The PTZ panel, over a fake that
+records each command: opened from the context menu on the camera
+clicked (full screen, the grid back on close), a move held on the
+picture (its direction and speed, repeated, stopped on release and when
+the pointer reaches the panel), the wheel, the pad and lens buttons held
+and slid off, arrows held, together and with the release never told, +,
+-, PgUp, digits and Home, presets stored, named, renamed, deleted and
+gone to, a tour, Esc and the right button stopping what moves, a camera
+without PTZ, one still being asked, a lens without pan and tilt, and the
+login it asks for.
 
 `tests/ui_compare.py` compares those with the references in `tests/ui/*.png`
 (a pixel differs when a channel is off by more than 24; at most 0.3 % may
@@ -909,11 +1068,15 @@ zone, the user editor),
 arrows (`live-page-arrow-next.png`, `-prev`), every tile state and the
 empty slots' "+" (`live-16.png`), `live-empty-plus-hover.png`,
 `camera-add-channel-4.png`, the Channel info page (`channel-info.png`,
-`channel-info-16.png`) and the on-screen keyboard (`osk-letters.png`,
+`channel-info-16.png`), the Logs screen (`logs-alarms.png`,
+`logs-alarms-page2.png`, `logs-operations.png`, `logs-system.png`), Operation → Configuration (`config-export.png`,
+`config-import.png`, `config-reset.png`) and the on-screen keyboard (`osk-letters.png`,
 `osk-shifted.png`, `osk-symbols.png`, `osk-above.png`), the text over a
 picture (`live-16-text-over-video.png`), Exit (`context-menu-exit.png`,
 `exit-chooser.png`, `reboot-confirm.png`, `shutdown-confirm.png`) and the
-login (`login.png`, `login-keyboard.png`). They are for people reviewing
+login (`login.png`, `login-keyboard.png`), and the PTZ panel (`ptz-panel.png`, `ptz-moving.png`,
+`ptz-new-preset.png`, `ptz-delete-preset.png`, `ptz-lens-only.png`,
+`ptz-none.png`, over a fake camera that records what it is asked). They are for people reviewing
 a change to the UI, not committed: run it after changing a screen or a
 menu and look at the set. The `ui_screenshots` test only checks that the
 walk still gets through every screen; the references above guard the
