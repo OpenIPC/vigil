@@ -27,16 +27,32 @@ if(NOT VIGIL_CRYPT_IN_LIBC)
   set(_crypt_lib crypt)
 endif()
 
-# The zero channel's pages, built in (cmake/embed.cmake).
-set(_web_assets ${CMAKE_SOURCE_DIR}/src/api/web/login.html ${CMAKE_SOURCE_DIR}/src/api/web/kvm.html
-                ${CMAKE_SOURCE_DIR}/src/api/web/kvm.js)
+# The web interface's pages, built in (cmake/embed.cmake): the login form
+# as it is (vigild puts its message in), the rest gzip-compressed here
+# when the build host has gzip, sent as they are stored. A page added by
+# another feature is one more file in _web_serve (docs/web.md).
+set(_web_raw ${CMAKE_SOURCE_DIR}/src/api/web/login.html)
+set(_web_serve ${CMAKE_SOURCE_DIR}/src/api/web/index.html ${CMAKE_SOURCE_DIR}/src/api/web/app.css
+               ${CMAKE_SOURCE_DIR}/src/api/web/app.js ${CMAKE_SOURCE_DIR}/src/api/web/live.js
+               ${CMAKE_SOURCE_DIR}/src/api/web/settings.js ${CMAKE_SOURCE_DIR}/src/api/web/kvm.html
+               ${CMAKE_SOURCE_DIR}/src/api/web/kvm.js ${CMAKE_SOURCE_DIR}/web/theme.css)
+find_program(VIGIL_GZIP gzip)
+set(_web_gz "")
+if(VIGIL_GZIP)
+  set(_web_gz -DGZIP=${VIGIL_GZIP})
+else()
+  message(STATUS "web interface: no gzip on the build host; its pages are built in uncompressed")
+endif()
+file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/web_gz)
 add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/web_assets.c
-                   COMMAND ${CMAKE_COMMAND} -DOUT=${CMAKE_BINARY_DIR}/web_assets.c "-DIN=${_web_assets}"
+                   COMMAND ${CMAKE_COMMAND} -DOUT=${CMAKE_BINARY_DIR}/web_assets.c "-DIN=${_web_raw}"
+                           "-DSERVE=${_web_serve}" ${_web_gz} -DTMP=${CMAKE_BINARY_DIR}/web_gz
                            -P ${CMAKE_SOURCE_DIR}/cmake/embed.cmake
-                   DEPENDS ${_web_assets} ${CMAKE_SOURCE_DIR}/cmake/embed.cmake VERBATIM)
+                   DEPENDS ${_web_raw} ${_web_serve} ${CMAKE_SOURCE_DIR}/cmake/embed.cmake VERBATIM)
 
 add_library(vigil_api STATIC ${CMAKE_SOURCE_DIR}/src/api/api.c ${CMAKE_SOURCE_DIR}/src/api/api_disc.c
-            ${CMAKE_SOURCE_DIR}/src/api/web.c ${CMAKE_BINARY_DIR}/web_assets.c
+            ${CMAKE_SOURCE_DIR}/src/api/web.c ${CMAKE_SOURCE_DIR}/src/api/web_live.c
+            ${CMAKE_BINARY_DIR}/web_assets.c
             ${CMAKE_SOURCE_DIR}/src/api/api_mgmt.c ${CMAKE_SOURCE_DIR}/src/api/api_perm.c
             ${CMAKE_SOURCE_DIR}/src/api/api_users.c ${CMAKE_SOURCE_DIR}/src/api/auth.c
             ${CMAKE_SOURCE_DIR}/src/api/netip_srv.c ${CMAKE_SOURCE_DIR}/src/api/rtsp_server.c

@@ -325,21 +325,30 @@ api:
   # /etc/vigil.users.yaml.
   users: /etc/vigil.users.yaml
 
-# Zero channel
+# Web interface
 web:
-  # On: This screen, with its mouse and keyboard, in a browser at http://<this
-  # recorder>/ (docs/api.md, Zero channel). Only users whose group has the
-  # remote permission (admin) get in, and nobody until such an account has a
-  # password. Default true.
+  # On: The web interface at http://<this recorder>/ (docs/web.md): the live
+  # view and the settings, each user with what the group's permissions allow,
+  # and the zero channel, this screen with its mouse and keyboard in a browser
+  # (docs/api.md, Zero channel), for groups with the remote permission
+  # (admin). Nobody gets in until an account has a password. Default true.
   enabled: true
   # Listen on: IPv4 address and port of its web server, or just the port.
   # Empty: off. A change moves it at once (Network -> Ports); a port that is
   # taken is refused. Default 0.0.0.0:80.
   listen: "0.0.0.0:80"
-  # Pictures a second, at most: Fewer when nothing moves, the network or the
-  # browser is slower, or encoding would take more than half a CPU core.
-  # 1..30, default 15.
+  # Pictures a second, at most: The zero channel's. Fewer when nothing moves,
+  # the network or the browser is slower, or encoding would take more than
+  # half a CPU core. 1..30, default 15.
   fps: 15
+  # Browsers with live video, at most: Browser windows showing the live view
+  # at once; one more is told the recorder is busy. 0: no video in browsers
+  # (the zero channel still shows the screen). 0..8, default 4.
+  live_viewers: 4
+  # Camera streams to browsers, at most: Every browser's tiles together; each
+  # is the camera's stream as it comes (no re-encoding), a copy of it in
+  # memory per browser. A tile past the limit says so. 1..64, default 16.
+  live_streams: 16
 
 # NETIP server: The cameras over Xiongmai's NETIP (DVRIP), for XM's clients
 # (docs/api.md, NETIP server).

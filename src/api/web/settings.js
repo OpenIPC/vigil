@@ -1,0 +1,827 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// settings.js: the settings (docs/web.md "Settings"), the on-screen UI's
+// groups and sub-pages. A sub-page is a form built from GET /api/v1/schema
+// over one section of GET /api/v1/config (the model the on-screen UI uses,
+// saved with PUT, the API's errors shown at their fields), or a page of
+// its own over the management endpoints. VG.subpage adds one (another
+// feature's page; docs/web.md "Adding a page").
+'use strict';
+(function () {
+  const { h, icon } = VG;
+
+  const GROUPS = [
+    { id: 'channels', title: 'Channels', icon: 'cctv' },
+    { id: 'recording', title: 'Recording', icon: 'rec' },
+    { id: 'display', title: 'Display', icon: 'display' },
+    { id: 'network', title: 'Network', icon: 'network' },
+    { id: 'storage', title: 'Storage', icon: 'storage' },
+    { id: 'system', title: 'System', icon: 'settings' },
+    { id: 'accounts', title: 'Accounts', icon: 'users' },
+  ];
+  const SUB = [];
+  // VG.subpage({group, id, title, perm, probe, order, render(pane, args) -> cleanup})
+  VG.subpage = function (p) {
+    const i = SUB.findIndex((x) => x.group === p.group && x.id === p.id);
+    const old = i >= 0 ? SUB[i] : null;
+    const n = Object.assign({ order: 50 }, old && old.placeholder ? { probe: old.probe, order: old.order } : {}, p);
+    if (i >= 0) SUB[i] = n; else SUB.push(n);
+    if (n.probe) probe(n);
+  };
+  async function probe(p) {
+    if (p.perm && !VG.me) { setTimeout(() => probe(p), 300); return; }
+    const r = await VG.api('GET', p.probe);
+    p.avail = r.status === 404 || r.status === 0 ? false : r.status !== 403;
+  }
+
+  // ---- the schema ----------------------------------------------------------------
+  let schema = null;
+  async function sections() {
+    if (!schema) {
+      const d = await VG.get('/schema');
+      schema = {};
+      for (const s of d.sections) schema[s.key] = s;
+    }
+    return schema;
+  }
+
+  // One setting's widget: {el, get(), set(v)}.
+  function widget(f, v) {
+    let el;
+    if (f.type === 'boolean') {
+      el = h('input', { type: 'checkbox' });
+      el.checked = !!v;
+      return { el, get: () => el.checked, set: (x) => { el.checked = !!x; } };
+    }
+    if (f.type === 'enum') {
+      el = h('select', f.values.map((x) => h('option', { value: x }, x)));
+      el.value = v == null ? f.default : v;
+      return { el, get: () => el.value, set: (x) => { el.value = x; } };
+    }
+    if (f.type === 'integer') {
+      el = h('input', { type: 'number', step: '1', min: f.min, max: f.max, inputmode: 'numeric' });
+      el.value = v == null ? '' : v;
+      return { el, get: () => (el.value === '' ? null : Number(el.value)), set: (x) => { el.value = x; } };
+    }
+    el = h('input', { type: f.secret === 'password' ? 'password' : 'text', maxlength: f.max_length || null,
+                      autocomplete: f.secret ? 'new-password' : 'off', spellcheck: 'false' });
+    el.value = v == null ? '' : v;
+    if (f.secret === 'password') el.placeholder = v ? 'set (kept unless changed)' : '';
+    return { el, get: () => el.value, set: (x) => { el.value = x; } };
+  }
+
+  function row(label, ctl, help, path) {
+    const err = h('div.err.hidden');
+    const r = h('div.row', { dataset: { path: path || '' } }, h('label', label),
+      h('div.ctl', ctl, help ? h('div.help', help) : null, err));
+    r.err = (m) => { r.classList.toggle('bad', !!m); err.textContent = m || ''; err.classList.toggle('hidden', !m); };
+    return r;
+  }
+
+  // A form over an object section (or some of its fields).
+  function objForm(sec, doc, only) {
+    const ws = {}, rows = [];
+    const el = h('div.panel');
+    for (const f of sec.fields) {
+      if (only && only.indexOf(f.key) < 0) continue;
+      const w = ws[f.key] = widget(f, doc[f.key]);
+      const help = (f.help || '') + (f.live === false ? ' Takes effect when vigild starts again.' : '');
+      const r = row(f.label || f.key, w.el, help, f.path);
+      rows.push(r);
+      el.appendChild(r);
+    }
+    return {
+      el,
+      collect() { const o = Object.assign({}, doc); for (const k in ws) o[k] = ws[k].get(); return o; },
+      clear() { rows.forEach((r) => r.err('')); },
+    };
+  }
+
+  // The API's validation errors at their fields; the rest in a toast.
+  function showErrors(root, r) {
+    for (const r2 of root.querySelectorAll('.row')) if (r2.err) r2.err('');
+    for (const c of root.querySelectorAll('[data-path].bad')) c.classList.remove('bad');
+    const left = [];
+    for (const e of (r.data && r.data.errors) || []) {
+      const p = e.path.replace(/\[\d+\]/g, '[]');
+      const row = root.querySelector('.row[data-path="' + e.path + '"]') || root.querySelector('.row[data-path="' + p + '"]');
+      const cell = root.querySelector('[data-path="' + e.path + '"]');
+      if (row && row.err) row.err(e.message);
+      else if (cell) { cell.classList.add('bad'); cell.title = e.message; left.push(e.path + ': ' + e.message); }
+      else left.push(e.path + ': ' + e.message);
+    }
+    VG.toast(VG.why(r) + (left.length ? ': ' + left.join('; ') : ''), 'bad');
+  }
+
+  function saveBar(onSave, onCancel, extra) {
+    return h('div.acts.sticky', h('button.primary', { type: 'button', on: { click: onSave } }, 'Save'),
+      onCancel ? h('button', { type: 'button', on: { click: onCancel } }, 'Cancel') : null, extra || null);
+  }
+
+  function title(pane, t, lead) {
+    pane.appendChild(h('h2', t));
+    if (lead) pane.appendChild(h('p.lead', lead));
+  }
+
+  // A sub-page that is one section (or part of one) of vigil.yaml.
+  function sectionPage(key, opt) {
+    opt = opt || {};
+    return async function (pane) {
+      const s = (await sections())[key];
+      const doc = await VG.get('/config/' + key);
+      title(pane, opt.title || s.label, opt.lead || s.help);
+      const parts = (opt.parts || [[null, null]]).map(([head, only]) => {
+        const f = objForm(s, doc, only);
+        if (head) pane.appendChild(h('h4', head));
+        pane.appendChild(f.el);
+        return f;
+      });
+      if (opt.after) await opt.after(pane, doc);
+      pane.appendChild(saveBar(async () => {
+        let body = Object.assign({}, doc);
+        for (const f of parts) body = Object.assign(body, f.collect());
+        const r = await VG.api('PUT', '/config/' + key, body);
+        if (!r.ok) { showErrors(pane, r); return; }
+        Object.assign(doc, r.data);
+        for (const f of parts) f.clear();
+        VG.toast('Saved', 'ok');
+      }, () => VG.route(), opt.action));
+    };
+  }
+
+  // An array section as a table (quota, ...): a row per item.
+  function arrayPage(key, opt) {
+    opt = opt || {};
+    return async function (pane) {
+      const s = (await sections())[key];
+      let items = await VG.get('/config/' + key);
+      title(pane, opt.title || s.label, s.help);
+      const box = h('div.scroll'), add = h('button', { type: 'button' }, icon('plus'), ' Add');
+      pane.appendChild(box);
+      pane.appendChild(h('div.acts', add));
+      let rows = [];
+      function draw() {
+        box.textContent = '';
+        rows = [];
+        const tb = h('tbody');
+        items.forEach((it, i) => {
+          const ws = {};
+          const tr = h('tr', s.fields.map((f) => {
+            const w = ws[f.key] = widget(f, it[f.key]);
+            return h('td', { dataset: { path: key + '[' + i + '].' + f.key } }, w.el);
+          }), h('td', h('button', { type: 'button', title: 'Remove', on: { click: () => { items = collect(); items.splice(i, 1); draw(); } } }, '✕')));
+          rows.push(ws);
+          tb.appendChild(tr);
+        });
+        box.appendChild(h('table.t', h('thead', h('tr', s.fields.map((f) => h('th', { title: f.help }, f.label)), h('th'))), tb));
+        if (!items.length) box.appendChild(h('p.muted', opt.empty || 'None.'));
+      }
+      function collect() { return rows.map((ws, i) => { const o = Object.assign({}, items[i]); for (const k in ws) o[k] = ws[k].get(); return o; }); }
+      add.onclick = () => {
+        items = collect();
+        if (items.length >= (s.max_items || 16)) return;
+        const o = {};
+        for (const f of s.fields) o[f.key] = f.default;
+        if (opt.fresh) opt.fresh(o, items);
+        items.push(o);
+        draw();
+      };
+      draw();
+      pane.appendChild(saveBar(async () => {
+        const r = await VG.api('PUT', '/config/' + key, collect());
+        if (!r.ok) { showErrors(pane, r); return; }
+        items = r.data;
+        draw();
+        VG.toast('Saved', 'ok');
+      }, () => VG.route()));
+    };
+  }
+
+  function kv(pairs) {
+    return h('div.panel', pairs.filter((p) => p).map(([k, v]) => h('div.row.ro', h('label', k), h('div.ctl', v == null || v === '' ? '—' : v))));
+  }
+  const fmtTime = (t) => (t ? new Date(t * 1000).toLocaleString() : 'never');
+  const gb = (b) => (b ? (b / 1e9).toFixed(b < 1e10 ? 1 : 0) + ' GB' : '—');
+
+  // ---- Channels --------------------------------------------------------------------
+  async function cameras(pane) {
+    const s = (await sections()).cameras;
+    let cams = await VG.get('/config/cameras');
+    title(pane, 'Cameras', 'One camera per channel, in tile order: the first is CAM1. Passwords are shown as *** and kept unless changed. ' +
+      'Search finds cameras on the network (the Search page).');
+    const box = h('div.scroll'), editor = h('div');
+    pane.appendChild(box);
+    pane.appendChild(editor);
+    const live = (i) => ((VG.status && VG.status.channels) || [])[i] || {};
+    function stat(i) {
+      const c = live(i), st = c.status || 'empty';
+      const cls = st === 'live' ? 'ok' : st === 'empty' || st === 'disabled' ? '' : st === 'connecting' ? 'warn' : 'bad';
+      const what = st === 'live' ? (c.codec || '') + ' ' + (c.width ? c.width + '×' + c.height : '') + (c.fps ? ' ' + c.fps + ' fps' : '') : (c.state || st);
+      return h('span', h('span.dot.' + (cls || 'none')), what);
+    }
+    function draw() {
+      box.textContent = '';
+      const n = Math.max(cams.length, (VG.status && VG.status.platform && VG.status.platform.max_channels) || 0);
+      const tb = h('tbody');
+      for (let i = 0; i < Math.min(n, s.max_items || 16); ++i) {
+        const c = cams[i] || {};
+        tb.appendChild(h('tr', { dataset: { path: 'cameras[' + i + '].url' } }, h('td', 'CAM' + (i + 1)), h('td', c.name || ''),
+          h('td', { style: { wordBreak: 'break-all' } }, c.url || h('span.muted', 'none')), h('td', stat(i)),
+          h('td', h('button', { type: 'button', on: { click: () => edit(i) } }, c.url ? 'Edit' : 'Add'))));
+      }
+      box.appendChild(h('table.t', h('thead', h('tr', ['Channel', 'Name', 'URL', 'State', ''].map((x) => h('th', x)))), tb));
+    }
+    function edit(i) {
+      editor.textContent = '';
+      const doc = Object.assign({}, cams[i] || {});
+      if (!cams[i]) for (const f of s.fields) doc[f.key] = f.default;
+      const f = objForm(s, doc);
+      for (const r of f.el.querySelectorAll('.row')) r.dataset.path = r.dataset.path.replace('[]', '[' + i + ']');
+      editor.appendChild(h('h4', 'CAM' + (i + 1)));
+      editor.appendChild(f.el);
+      editor.appendChild(h('div.acts',
+        h('button.primary', { type: 'button', on: { click: () => save(i, f.collect()) } }, 'Save'),
+        cams[i] && cams[i].url ? h('button.danger', { type: 'button', on: { click: () => { if (confirm('Remove CAM' + (i + 1) + '?')) save(i, null); } } }, 'Remove') : null,
+        h('button', { type: 'button', on: { click: () => { editor.textContent = ''; } } }, 'Close')));
+      editor.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+    async function save(i, item) {
+      const list = cams.slice();
+      while (list.length < i) list.push({ url: '' });
+      if (item) list[i] = item;
+      else if (i === list.length - 1) list.pop();
+      else list[i] = { url: '' };
+      const r = await VG.api('PUT', '/config/cameras', list);
+      if (!r.ok) { showErrors(pane, r); return; }
+      cams = r.data;
+      editor.textContent = '';
+      draw();
+      VG.toast('Saved', 'ok');
+    }
+    draw();
+    const off = VG.on('status', draw);
+    return off;
+  }
+
+  async function search(pane) {
+    title(pane, 'Search', 'Cameras on this network that answer NETIP (Xiongmai, OpenIPC), ONVIF or DHIP (Dahua) searches. ' +
+      'Add puts one on a channel with the user and password given here.');
+    const user = h('input', { value: 'admin', autocomplete: 'off', spellcheck: 'false' });
+    const pass = h('input', { type: 'password', autocomplete: 'new-password' });
+    const go = h('button.primary', { type: 'button' }, icon('search'), ' Search');
+    const state = h('span.muted');
+    pane.appendChild(h('div.panel', row('User', user), row('Password', pass, 'For the cameras added: what they log in with.')));
+    pane.appendChild(h('div.acts', go, state));
+    const box = h('div.scroll');
+    pane.appendChild(box);
+    let timer = null, gen = -1;
+    async function poll() {
+      const r = await VG.api('GET', '/discovery');
+      if (!r.ok) { state.textContent = VG.why(r); return; }
+      const d = r.data;
+      state.textContent = d.running ? 'Searching… ' + (d.job ? d.job.found + ' found' : '') : d.count + ' device(s)' + (d.job && d.job.message ? ': ' + d.job.message : '');
+      if (d.generation !== gen) { gen = d.generation; list(d.devices); }
+      clearTimeout(timer);
+      if (d.running) timer = setTimeout(poll, 500);
+    }
+    function free() {
+      const ch = (VG.status && VG.status.channels) || [];
+      const i = ch.findIndex((c) => c.status === 'empty');
+      return i >= 0 ? i + 1 : ch.length + 1;
+    }
+    function list(devs) {
+      box.textContent = '';
+      if (!devs.length) return;
+      box.appendChild(h('table.t', h('thead', h('tr', ['Address', 'Device', 'Protocols', 'MAC', 'Channel', ''].map((x) => h('th', x)))),
+        h('tbody', devs.map((d) => h('tr', h('td', d.ip), h('td', [d.vendor, d.model, d.name].filter(Boolean).join(' ')),
+          h('td', (d.protocols || []).join(', ')), h('td', d.mac || ''), h('td', d.channel ? 'CAM' + d.channel : ''),
+          h('td', d.channel ? '' : h('button', { type: 'button', on: { click: () => assign(d) } }, 'Add')))))));
+    }
+    async function assign(d) {
+      const n = free();
+      state.textContent = 'Adding ' + d.ip + ' as CAM' + n + '…';
+      const r = await VG.api('POST', '/channels/' + n + '/assign', { device: d.device, user: user.value, password: pass.value });
+      if (!r.ok && r.status !== 202) { VG.toast(VG.why(r), 'bad'); state.textContent = ''; return; }
+      VG.toast((r.data && r.data.message) || 'Added as CAM' + n, 'ok');
+      poll();
+    }
+    go.onclick = async () => {
+      const r = await VG.api('POST', '/discovery/scan', {});
+      if (!r.ok && r.status !== 202) { VG.toast(VG.why(r), 'bad'); return; }
+      poll();
+    };
+    poll();
+    pane.appendChild(h('h4', 'Search settings'));
+    await sectionPage('discovery', { title: ' ' })(pane.appendChild(h('div')));
+    return () => clearTimeout(timer);
+  }
+
+  // ---- Recording -------------------------------------------------------------------
+  const DAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
+  async function schedule(pane) {
+    let weeks = await VG.get('/config/schedule');
+    title(pane, 'Schedule', 'A week per camera, in half hours: Continuous, Motion only (when the camera reports motion), or Off. ' +
+      'A camera without a schedule records all the time. Click or drag to paint.');
+    const n = (VG.status && VG.status.channels && VG.status.channels.length) || 4;
+    const cam = h('select', Array.from({ length: Math.max(n, 1) }, (_, i) => h('option', { value: i + 1 }, 'CAM' + (i + 1))));
+    let brush = 'C';
+    const brushes = [['C', 'Continuous'], ['M', 'Motion only'], ['-', 'Off']].map(([b, t]) => {
+      const e = h('button', { type: 'button', on: { click: () => { brush = b; brushes.forEach((x) => x.classList.toggle('on', x === e)); } } }, t);
+      if (b === brush) e.classList.add('on');
+      return e;
+    });
+    const grid = h('div.scroll');
+    pane.appendChild(h('div.acts', h('label', 'Camera '), cam, h('span', '  '), brushes,
+      h('button', { type: 'button', on: { click: () => { const w = week(); for (const d of DAYS) w[d] = w.mon; draw(); } } }, 'Monday to every day'),
+      h('button', { type: 'button', on: { click: () => { const w = week(); for (const d of DAYS) w[d] = brush.repeat(48); draw(); } } }, 'All week')));
+    pane.appendChild(grid);
+    function week() {
+      const c = Number(cam.value);
+      let w = weeks.find((x) => x.camera === c);
+      if (!w) { w = { camera: c }; for (const d of DAYS) w[d] = 'C'.repeat(48); weeks.push(w); }
+      return w;
+    }
+    let painting = false;
+    function draw() {
+      const w = weeks.find((x) => x.camera === Number(cam.value)) || {};
+      const t = h('table.sched', h('tr', h('th'), Array.from({ length: 24 }, (_, i) => h('th', { colspan: '2', style: { textAlign: 'left' } }, String(i)))));
+      DAYS.forEach((d) => {
+        const s = (w[d] || 'C'.repeat(48)).padEnd(48, 'C');
+        t.appendChild(h('tr', h('th', d), Array.from(s).map((c, i) => {
+          const td = h('td', { class: c === '-' ? 'N' : c, title: d + ' ' + String(i >> 1).padStart(2, '0') + ':' + (i & 1 ? '30' : '00') });
+          const set = () => {
+            const wk = week();
+            wk[d] = wk[d].slice(0, i) + brush + wk[d].slice(i + 1);
+            td.className = brush === '-' ? 'N' : brush;
+          };
+          td.addEventListener('pointerdown', (e) => { painting = true; set(); e.preventDefault(); });
+          td.addEventListener('pointerenter', () => { if (painting) set(); });
+          return td;
+        })));
+      });
+      grid.textContent = '';
+      grid.appendChild(t);
+    }
+    const up = () => { painting = false; };
+    window.addEventListener('pointerup', up);
+    cam.onchange = draw;
+    draw();
+    pane.appendChild(saveBar(async () => {
+      // A week that is all Continuous is no entry, as the on-screen page writes it.
+      const body = weeks.filter((w) => DAYS.some((d) => w[d] && w[d] !== 'C'.repeat(48)));
+      const r = await VG.api('PUT', '/config/schedule', body);
+      if (!r.ok) { showErrors(pane, r); return; }
+      weeks = r.data;
+      draw();
+      VG.toast('Saved', 'ok');
+    }, () => VG.route()));
+    return () => window.removeEventListener('pointerup', up);
+  }
+
+  // ---- Network -----------------------------------------------------------------------
+  async function ethernet(pane) {
+    const d = await VG.get('/network/ethernet');
+    title(pane, 'Ethernet', d.managed ? 'A change is undone after 60 s unless it is kept: a wrong address cannot lock you out.'
+      : 'vigild does not manage this system\'s network: shown, not changed.');
+    const st = d.status;
+    pane.appendChild(kv([['Interface', st.interface + (st.present ? '' : ' (not present)')], ['Link', st.link ? (st.speed ? st.speed + ' Mbit/s ' : '') + (st.duplex || '') : 'down'],
+      ['MAC', st.mac], ['Address', st.address + (st.netmask ? ' / ' + st.netmask : '')], ['Gateway', st.gateway], ['DNS', (st.dns || []).join(', ')]]));
+    const c = d.config, F = {};
+    const dhcp = h('input', { type: 'checkbox' });
+    dhcp.checked = c.dhcp;
+    const panel = h('div.panel', row('DHCP', dhcp, 'Off: the address below.', 'dhcp'));
+    for (const [k, l] of [['address', 'Address'], ['netmask', 'Netmask'], ['gateway', 'Gateway'], ['dns1', 'DNS 1'], ['dns2', 'DNS 2'], ['mtu', 'MTU']]) {
+      F[k] = h('input', { value: c[k] || '', inputmode: k === 'mtu' ? 'numeric' : 'decimal', spellcheck: 'false' });
+      panel.appendChild(row(l, F[k], null, k));
+    }
+    pane.appendChild(panel);
+    const pend = h('div.acts');
+    pane.appendChild(pend);
+    async function keep(ok) {
+      const r = await VG.api('POST', '/network/ethernet/' + (ok ? 'confirm' : 'revert'));
+      VG.toast(r.ok ? (ok ? 'Kept' : 'Undone') : VG.why(r), r.ok ? 'ok' : 'bad');
+      pend.textContent = '';
+    }
+    pane.appendChild(saveBar(async () => {
+      const body = { dhcp: dhcp.checked };
+      for (const k in F) body[k] = k === 'mtu' ? Number(F[k].value || 0) : F[k].value;
+      const r = await VG.api('PUT', '/network/ethernet', body);
+      if (!r.ok) { showErrors(pane, r); return; }
+      pend.textContent = '';
+      pend.appendChild(h('span', 'Applied. Keep these network settings? '));
+      pend.appendChild(h('button.primary', { type: 'button', on: { click: () => keep(true) } }, 'Keep'));
+      pend.appendChild(h('button', { type: 'button', on: { click: () => keep(false) } }, 'Undo'));
+    }, () => VG.route()));
+  }
+
+  async function wifi(pane) {
+    const d = await VG.get('/network/wifi');
+    title(pane, 'Wi-Fi', 'A USB Wi-Fi adapter: the network to join.');
+    if (!d.present && !(d.adapters || []).length) { pane.appendChild(h('p.muted', 'No Wi-Fi adapter.')); return; }
+    pane.appendChild(kv((d.adapters || []).map((a) => [a.name || a.usb_id, a.driver + (a.bound ? ', in use' : '')])
+      .concat([['Interface', d.interface], d.status ? ['State', d.status.up ? 'up ' + (d.status.address || '') : 'down'] : null])));
+    const ssid = h('input', { value: d.ssid || '', spellcheck: 'false' }), pw = h('input', { type: 'password', autocomplete: 'new-password', placeholder: d.password_set ? 'set (kept unless changed)' : '' });
+    pane.appendChild(h('div.panel', row('Network (SSID)', ssid, null, 'ssid'), row('Password', pw, null, 'password')));
+    pane.appendChild(saveBar(async () => {
+      const body = { ssid: ssid.value };
+      if (pw.value) body.password = pw.value;
+      const r = await VG.api('PUT', '/network/wifi', body);
+      if (!r.ok && r.status !== 202) { showErrors(pane, r); return; }
+      VG.toast('Saved', 'ok');
+    }, () => VG.route()));
+  }
+
+  // Network -> Ports: each server's port, in its own section.
+  async function ports(pane) {
+    title(pane, 'Ports', 'Where vigild\'s servers listen. A port another one uses, or one that is taken, is refused. ' +
+      'Moving this web interface\'s port reloads the page at the new one.');
+    const P = [['web', 'listen', 'Web interface (this page)', 'users'], ['api', 'listen', 'HTTP API', 'users'],
+      ['rtsp_server', 'port', 'RTSP server', 'users'], ['onvif_server', 'port', 'ONVIF server', 'network'],
+      ['netip_server', 'port', 'NETIP server', 'network']].filter((p) => VG.can(p[3]));
+    const docs = {}, ins = {};
+    const panel = h('div.panel');
+    for (const [sec, k, label] of P) {
+      docs[sec] = await VG.get('/config/' + sec);
+      const v = docs[sec][k];
+      ins[sec] = h('input', { value: k === 'listen' ? String(v).replace(/^.*:/, '') : v, inputmode: 'numeric' });
+      panel.appendChild(row(label, ins[sec], k === 'listen' ? 'Address kept: ' + (String(v).indexOf(':') >= 0 ? String(v).replace(/:[^:]*$/, '') : 'every one') : null, sec + '.' + k));
+    }
+    pane.appendChild(panel);
+    pane.appendChild(saveBar(async () => {
+      let moved = null;
+      for (const [sec, k] of P) {
+        const old = docs[sec][k], val = ins[sec].value.trim();
+        const nv = k === 'listen' ? (String(old).indexOf(':') >= 0 ? String(old).replace(/:[^:]*$/, ':') + val : val) : Number(val);
+        if (String(nv) === String(old)) continue;
+        if (sec === 'web') { moved = val; continue; }             // last: the page goes with it
+        const r = await VG.api('PUT', '/config/' + sec, Object.assign({}, docs[sec], { [k]: nv }));
+        if (!r.ok) { showErrors(pane, r); return; }
+        docs[sec] = r.data;
+      }
+      if (moved) {
+        const r = await VG.api('PUT', '/config/web', Object.assign({}, docs.web, { listen: String(docs.web.listen).indexOf(':') >= 0 ? String(docs.web.listen).replace(/:[^:]*$/, ':') + moved : moved }));
+        if (!r.ok) { showErrors(pane, r); return; }
+        location.href = location.protocol + '//' + location.hostname + ':' + moved + '/';
+        return;
+      }
+      VG.toast('Saved', 'ok');
+    }, () => VG.route()));
+  }
+
+  function serviceAction(path, label) {
+    return h('button', { type: 'button', on: { click: async () => {
+      const r = await VG.api('POST', path);
+      if (!r.ok && r.status !== 202) { VG.toast(VG.why(r), 'bad'); return; }
+      VG.toast(label + ': started (it uses the saved settings)', 'ok');
+      if (r.data && r.data.job) { const j = await VG.job(r.data.job); VG.toast(label + ': ' + (j.message || j.state), j.state === 'done' ? 'ok' : 'bad'); }
+    } } }, label);
+  }
+  async function serviceState(pane, key) {
+    const r = await VG.api('GET', '/network/services');
+    const s = r.ok && r.data[key];
+    if (s && 'last' in s) pane.appendChild(kv([['Last', fmtTime(s.last) + (s.last ? (s.ok ? ', OK' : ', failed') : '')], ['Result', s.result]]));
+    else if (s && s.note) pane.appendChild(h('p.muted', s.note));
+  }
+
+  // ---- Storage -------------------------------------------------------------------------
+  async function disks(pane) {
+    title(pane, 'Disks', 'The disks and their partitions. Format erases a disk; nothing that holds the system is offered.');
+    const box = h('div.scroll');
+    pane.appendChild(box);
+    let timer;
+    async function draw() {
+      const r = await VG.api('GET', '/disks');
+      if (!r.ok) { box.textContent = VG.why(r); return; }
+      const d = r.data;
+      box.textContent = '';
+      if (!d.managed) box.appendChild(h('p.muted', 'vigild does not manage this system\'s disks: shown, not changed.'));
+      if (!d.disks.length) { box.appendChild(h('p.muted', 'No disks.')); return; }
+      box.appendChild(h('table.t', h('thead', h('tr', ['Device', 'Model / filesystem', 'Size', 'Free', 'Mounted on', 'State', ''].map((x) => h('th', x)))),
+        h('tbody', d.disks.map((k) => h('tr', h('td', (k.partition ? ' ' : '') + k.name), h('td', k.partition ? k.fs || '' : k.model || ''),
+          h('td', gb(k.size)), h('td', k.total ? gb(k.free) : ''), h('td', k.mount || ''), h('td', k.state || ''),
+          h('td', k.system || !d.managed ? '' : [
+            k.mount ? act(k, 'unmount', 'Unmount') : (k.fs ? act(k, 'mount', 'Mount') : null),
+            act(k, 'format', 'Format', d.formats)]))))));
+    }
+    function act(k, what, label, formats) {
+      return h('button', { type: 'button', on: { click: async () => {
+        let body = {};
+        if (what === 'format') {
+          const fs = prompt('Filesystem for ' + k.name + ' (' + formats.join(', ') + '):', formats[0]);
+          if (!fs) return;
+          const c = prompt('Formatting erases everything on ' + k.name + '. Type its name (' + k.name + ') to go on:');
+          if (c !== k.name) return;
+          body = { fs, confirm: c };
+        }
+        const r = await VG.api('POST', '/disks/' + encodeURIComponent(k.name) + '/' + what, body);
+        if (!r.ok && r.status !== 202) { VG.toast(VG.why(r), 'bad'); return; }
+        if (r.data && r.data.job) { const j = await VG.job(r.data.job); VG.toast(label + ' ' + k.name + ': ' + (j.message || j.state), j.state === 'done' ? 'ok' : 'bad'); }
+        draw();
+      } } }, label);
+    }
+    await draw();
+    timer = setInterval(draw, 4000);
+    return () => clearInterval(timer);
+  }
+
+  async function maintenance(pane) {
+    title(pane, 'Disk maintenance', 'SMART, read from the drive, and the surface scan\'s state. A scan is started on the recorder\'s screen (or the Console).');
+    const d = await VG.get('/disks');
+    const whole = d.disks.filter((k) => !k.partition);
+    const sel = h('select', whole.map((k) => h('option', { value: k.name }, k.name + ' ' + (k.model || ''))));
+    const box = h('div');
+    pane.appendChild(h('div.acts', sel, h('button', { type: 'button', on: { click: () => smart() } }, 'Read SMART')));
+    pane.appendChild(box);
+    const scan = h('div');
+    pane.appendChild(h('h4', 'Surface scan'));
+    pane.appendChild(scan);
+    async function smart() {
+      if (!sel.value) { box.textContent = 'No disk.'; return; }
+      box.textContent = 'Reading…';
+      const r = await VG.api('GET', '/disks/' + encodeURIComponent(sel.value) + '/smart');
+      box.textContent = '';
+      if (!r.ok) { box.appendChild(h('p.muted', VG.why(r))); return; }
+      const s = r.data;
+      if (!s.available) { box.appendChild(h('p.muted', 'No SMART: ' + (s.why || ''))); return; }
+      box.appendChild(kv([['Verdict', h('span.lv-' + (s.verdict === 'good' ? 'good' : s.verdict === 'unknown' ? '' : s.verdict), s.verdict + (s.reason ? ': ' + s.reason : ''))],
+        ['Model', s.model], ['Serial', s.serial], ['Firmware', s.firmware], ['Capacity', gb(s.capacity)],
+        ['Rotation', s.rotation === 'ssd' ? 'SSD' : s.rotation ? s.rotation + ' rpm' : null], ['Temperature', s.temperature != null ? s.temperature + ' °C' : null],
+        ['Power-on hours', s.power_on_hours], ['Health', s.health],
+        ['Self-test', s.self_test && (s.self_test.running ? 'running, ' + s.self_test.remaining + '% left' : s.self_test.status)]]));
+      if (s.self_test && s.self_test.supported) {
+        box.appendChild(h('div.acts', ['short', 'extended', 'abort'].map((t) => h('button', { type: 'button', on: { click: async () => {
+          const q = await VG.api('POST', '/disks/' + encodeURIComponent(sel.value) + '/selftest', { type: t });
+          VG.toast(q.ok ? 'Self-test: ' + t : VG.why(q), q.ok ? 'ok' : 'bad');
+        } } }, t === 'abort' ? 'Abort self-test' : (t === 'short' ? 'Short' : 'Extended') + ' self-test'))));
+      }
+      if ((s.attributes || []).length) {
+        box.appendChild(h('div.scroll', h('table.t', h('thead', h('tr', ['ID', 'Attribute', 'Value', 'Worst', 'Threshold', 'Raw'].map((x) => h('th', x)))),
+          h('tbody', s.attributes.map((a) => h('tr', { class: 'lv-' + a.level }, h('td', a.id), h('td', a.name), h('td', a.value), h('td', a.worst), h('td', a.threshold), h('td', a.raw_text || a.raw)))))));
+      }
+    }
+    async function scanState() {
+      const r = await VG.api('GET', '/storage/scan');
+      scan.textContent = '';
+      if (!r.ok) { scan.appendChild(h('p.muted', VG.why(r))); return; }
+      const s = r.data;
+      if (s.state === 'idle') { scan.appendChild(h('p.muted', 'No scan has run since vigild started.')); return; }
+      scan.appendChild(kv([['State', s.state + (s.message ? ': ' + s.message : '')], ['Disk', s.disk + ' ' + (s.model || '')], ['Mode', s.mode],
+        ['Progress', s.progress != null ? s.progress + ' %' : null], ['Speed', s.mbps != null ? s.mbps + ' MB/s' : null],
+        ['Bad blocks', s.counts ? String(s.counts.error) : null]]));
+    }
+    scanState();
+    const t = setInterval(scanState, 3000);
+    return () => clearInterval(t);
+  }
+
+  // ---- System ---------------------------------------------------------------------------
+  async function general(pane) {
+    title(pane, 'General', 'The device name and the clock.');
+    const host = await VG.get('/system/hostname');
+    const tm = await VG.get('/system/time');
+    const zones = await VG.get('/system/zones').catch(() => []);
+    const name = h('input', { value: host.hostname, spellcheck: 'false' });
+    if (tm.zone && !zones.some((z) => z.name === tm.zone)) zones.unshift({ name: tm.zone });
+    const zone = h('select', [h('option', { value: '' }, 'Custom (' + (tm.tz || 'POSIX string') + ')')].concat(zones.map((z) => h('option', { value: z.name }, z.name))));
+    zone.value = zones.some((z) => z.name === tm.zone) ? tm.zone : '';
+    const ntp = h('input', { type: 'checkbox' });
+    ntp.checked = tm.ntp.enabled;
+    const servers = h('input', { value: (tm.ntp.servers || []).join(' '), spellcheck: 'false', placeholder: 'the firmware\'s' });
+    const interval = h('input', { type: 'number', value: tm.ntp.interval, min: '1' });
+    const now = h('input', { type: 'datetime-local', step: '1' });
+    pane.appendChild(kv([['Time now', tm.local + ' (' + tm.zone + ')'], ['Last NTP sync', fmtTime(tm.ntp.last_ok) + (tm.ntp.result ? ': ' + tm.ntp.result : '')]]));
+    if (!tm.managed) pane.appendChild(h('p.muted', 'vigild does not manage this system\'s time: shown, not changed.'));
+    pane.appendChild(h('div.panel', row('Device name', name, 'The host name: in the menu bar and the API\'s status.', 'hostname'),
+      row('Time zone', zone, null, 'zone'), row('NTP', ntp, 'Set the clock from time servers.', 'ntp.enabled'),
+      row('NTP servers', servers, 'Separated by spaces; empty: the firmware\'s.', 'ntp.servers'),
+      row('Check every (minutes)', interval, null, 'ntp.interval'),
+      row('Set the clock', h('div.acts', now, h('button', { type: 'button', on: { click: async () => {
+        if (!now.value) return;
+        const r = await VG.api('PUT', '/system/time', { time: Math.floor(new Date(now.value).getTime() / 1000) });
+        VG.toast(r.ok ? 'Clock set' : VG.why(r), r.ok ? 'ok' : 'bad');
+      } } }, 'Set'), serviceAction('/system/time/sync', 'Sync now')), null, 'time')));
+    pane.appendChild(saveBar(async () => {
+      if (name.value !== host.hostname) {
+        const r = await VG.api('PUT', '/system/hostname', { hostname: name.value });
+        if (!r.ok) { showErrors(pane, r); return; }
+        host.hostname = name.value;
+      }
+      const body = { ntp: { enabled: ntp.checked, servers: servers.value.split(/[\s,]+/).filter(Boolean), interval: Number(interval.value) } };
+      if (zone.value && zone.value !== tm.zone) body.zone = zone.value;
+      const r = await VG.api('PUT', '/system/time', body);
+      if (!r.ok) { showErrors(pane, r); return; }
+      VG.toast('Saved', 'ok');
+    }, () => VG.route()));
+  }
+
+  function power(pane) {
+    title(pane, 'Power', 'vigild closes the recordings, syncs the disks, then the board reboots or turns off. This page goes with it.');
+    const b = (what, label) => h('button.danger', { type: 'button', on: { click: async () => {
+      if (!confirm(label + ' the recorder?')) return;
+      const r = await VG.api('POST', '/system/' + what);
+      VG.toast(r.ok ? label + '…' : VG.why(r), r.ok ? 'ok' : 'bad');
+    } } }, label);
+    pane.appendChild(h('div.acts', b('reboot', 'Reboot'), b('shutdown', 'Shut down')));
+  }
+
+  // ---- Accounts ---------------------------------------------------------------------------
+  const PERMS = [['live', 'Live'], ['playback', 'Playback'], ['ptz', 'PTZ'], ['cameras', 'Cameras'], ['storage', 'Storage'],
+    ['network', 'Network'], ['system', 'System'], ['users', 'Users'], ['remote', 'Remote (Console)']];
+
+  async function users(pane) {
+    title(pane, 'Users', 'vigil\'s own users, each in a group that says what it may do. The system account (root) always logs in, as an administrator.');
+    const box = h('div'), ed = h('div');
+    pane.appendChild(box);
+    pane.appendChild(h('div.acts', h('button', { type: 'button', on: { click: () => edit(null) } }, icon('plus'), ' Add')));
+    pane.appendChild(ed);
+    let groups = [];
+    async function draw() {
+      const list = await VG.get('/users');
+      groups = await VG.get('/groups');
+      box.textContent = '';
+      box.appendChild(h('div.scroll', h('table.t', h('thead', h('tr', ['Name', 'Group', 'Enabled', 'Password', ''].map((x) => h('th', x)))),
+        h('tbody', list.map((u) => h('tr', h('td', u.name), h('td', u.group), h('td', u.enabled ? 'yes' : 'no'), h('td', u.password_set ? 'set' : 'none'),
+          h('td', h('button', { type: 'button', on: { click: () => edit(u) } }, 'Edit'), ' ',
+            h('button.danger', { type: 'button', on: { click: async () => {
+              if (!confirm('Remove ' + u.name + '?')) return;
+              const r = await VG.api('DELETE', '/users/' + encodeURIComponent(u.name));
+              VG.toast(r.ok ? 'Removed' : VG.why(r), r.ok ? 'ok' : 'bad');
+              draw();
+            } } }, 'Remove'))))))));
+      if (!list.length) box.appendChild(h('p.muted', 'No users yet: only the system account logs in.'));
+    }
+    function edit(u) {
+      ed.textContent = '';
+      const name = h('input', { value: u ? u.name : '', disabled: !!u, autocapitalize: 'none', spellcheck: 'false' });
+      const grp = h('select', groups.map((g) => h('option', { value: g.name }, g.name)));
+      grp.value = u ? u.group : 'user';
+      const en = h('input', { type: 'checkbox' });
+      en.checked = u ? u.enabled : true;
+      const pw = h('input', { type: 'password', autocomplete: 'new-password', placeholder: u ? 'unchanged' : '' });
+      ed.appendChild(h('h4', u ? u.name : 'New user'));
+      const f = h('div.panel', row('Name', name, '1 to 31 of a-z 0-9 _ . -', 'user.name'), row('Group', grp, null, 'user.group'),
+        row('Enabled', en, null, 'user.enabled'), row('Password', pw, u ? 'Empty: kept.' : 'At least 4 characters.', 'user.password'));
+      ed.appendChild(f);
+      ed.appendChild(h('div.acts', h('button.primary', { type: 'button', on: { click: async () => {
+        const body = { group: grp.value, enabled: en.checked };
+        if (pw.value) body.password = pw.value;
+        if (!u) body.name = name.value;
+        const r = u ? await VG.api('PUT', '/users/' + encodeURIComponent(u.name), body) : await VG.api('POST', '/users', body);
+        if (!r.ok) { showErrors(ed, r); return; }
+        VG.toast('Saved', 'ok');
+        ed.textContent = '';
+        draw();
+      } } }, 'Save'), h('button', { type: 'button', on: { click: () => { ed.textContent = ''; } } }, 'Cancel')));
+    }
+    await draw();
+  }
+
+  async function groupsPage(pane) {
+    title(pane, 'Groups', 'What each group\'s users may do. admin has every permission; user cannot be removed.');
+    const box = h('div.scroll');
+    pane.appendChild(box);
+    let list = [], boxes = {};
+    async function draw() {
+      list = await VG.get('/groups');
+      boxes = {};
+      box.textContent = '';
+      box.appendChild(h('table.t', h('thead', h('tr', h('th', 'Group'), PERMS.map(([, l]) => h('th', l)), h('th'))),
+        h('tbody', list.map((g) => h('tr', h('td', g.name + (g.members ? ' (' + g.members + ')' : '')), PERMS.map(([k]) => {
+          const c = h('input', { type: 'checkbox', disabled: !g.editable });
+          c.checked = !!g.permissions[k];
+          (boxes[g.name] = boxes[g.name] || {})[k] = c;
+          return h('td', c);
+        }), h('td', g.builtin ? '' : h('button.danger', { type: 'button', on: { click: async () => {
+          if (!confirm('Remove the group ' + g.name + '?')) return;
+          const r = await VG.api('DELETE', '/groups/' + encodeURIComponent(g.name));
+          VG.toast(r.ok ? 'Removed' : VG.why(r), r.ok ? 'ok' : 'bad');
+          draw();
+        } } }, 'Remove')))))));
+    }
+    const nn = h('input', { placeholder: 'new group', autocapitalize: 'none', spellcheck: 'false' });
+    pane.appendChild(h('div.acts', nn, h('button', { type: 'button', on: { click: async () => {
+      const r = await VG.api('POST', '/groups', { name: nn.value, permissions: { live: true } });
+      if (!r.ok) { VG.toast(VG.why(r) + ((r.data && r.data.errors) || []).map((e) => ': ' + e.message).join(''), 'bad'); return; }
+      nn.value = '';
+      draw();
+    } } }, icon('plus'), ' Add group')));
+    await draw();
+    pane.appendChild(saveBar(async () => {
+      for (const g of list) {
+        if (!g.editable) continue;
+        const p = {};
+        let diff = false;
+        for (const [k] of PERMS) { p[k] = boxes[g.name][k].checked; diff = diff || p[k] !== !!g.permissions[k]; }
+        if (!diff) continue;
+        const r = await VG.api('PUT', '/groups/' + encodeURIComponent(g.name), { permissions: p });
+        if (!r.ok) { VG.toast(g.name + ': ' + VG.why(r), 'bad'); return; }
+      }
+      VG.toast('Saved', 'ok');
+      draw();
+    }, () => draw()));
+  }
+
+  async function sysPassword(pane) {
+    title(pane, 'System account password', 'root\'s password: the board\'s console and SSH login too, and what RTSP, ONVIF and NETIP clients log in with as root. ' +
+      'Only the system account itself may change it.');
+    const a = h('input', { type: 'password', autocomplete: 'new-password' }), b = h('input', { type: 'password', autocomplete: 'new-password' });
+    pane.appendChild(h('div.panel', row('New password', a, null, 'user.password'), row('Again', b)));
+    pane.appendChild(saveBar(async () => {
+      if (a.value !== b.value) { VG.toast('The two passwords differ', 'bad'); return; }
+      const r = await VG.api('PUT', '/users/root', { password: a.value });
+      if (!r.ok) { showErrors(pane, r); return; }
+      VG.toast('Password changed: log in again', 'ok');
+    }));
+  }
+
+  // ---- the list ---------------------------------------------------------------------------
+  const S = (group, id, t, perm, render, order) => VG.subpage({ group, id, title: t, perm, render, order });
+  S('channels', 'cameras', 'Cameras', 'cameras', cameras, 10);
+  S('channels', 'search', 'Search', 'cameras', search, 20);
+  S('recording', 'record', 'Recording', 'storage', sectionPage('record'), 10);
+  S('recording', 'schedule', 'Schedule', 'storage', schedule, 20);
+  S('recording', 'quota', 'Disk quota', 'storage', arrayPage('quota', {
+    empty: 'No quotas: every camera may use the whole disk.',
+    fresh: (o, items) => { o.camera = Math.max(0, ...items.map((x) => x.camera || 0)) + 1; },
+  }), 30);
+  S('display', 'output', 'Output', 'system', sectionPage('display', {
+    title: 'Output', lead: 'The recorder\'s HDMI/VGA output: these change the monitor, not this page.',
+    parts: [[null, ['output', 'picture', 'margin_top', 'margin_bottom', 'margin_left', 'margin_right', 'hdmi_volume', 'hdmi_mute']]],
+  }), 10);
+  S('display', 'osd', 'OSD', 'system', sectionPage('display', {
+    title: 'OSD', lead: 'What the monitor draws over the video.',
+    parts: [['Clock', ['clock_position', 'clock_size', 'clock_background']], ['Camera names', ['name_position', 'name_size', 'name_background']],
+      ['Status icons', ['rec_icon', 'alarm_icons', 'icons_position', 'icons_background']], ['Video and tiles', ['video_aspect', 'tile_dividers', 'alert_frame']]],
+  }), 20);
+  S('display', 'live', 'Live view', 'live', sectionPage('live', { lead: 'The monitor\'s live view: its layout and page.' }), 30);
+  S('network', 'ethernet', 'Ethernet', 'network', ethernet, 10);
+  S('network', 'wifi', 'Wi-Fi', 'network', wifi, 20);
+  S('network', 'ports', 'Ports', 'network', ports, 30);
+  S('network', 'qos', 'QoS', 'network', sectionPage('qos'), 40);
+  S('network', 'ddns', 'DDNS', 'network', sectionPage('ddns', { after: (p) => serviceState(p, 'ddns'), action: serviceAction('/network/ddns/update', 'Update now') }), 50);
+  S('network', 'upnp', 'UPnP', 'network', sectionPage('upnp', { after: (p) => serviceState(p, 'upnp') }), 60);
+  S('network', 'smtp', 'Mail', 'network', sectionPage('smtp', { after: (p) => serviceState(p, 'smtp'), action: serviceAction('/network/smtp/test', 'Send test mail') }), 70);
+  S('network', 'alarm', 'Alarm center', 'network', sectionPage('alarm', { after: (p) => serviceState(p, 'alarm') }), 80);
+  S('network', 'rtsp', 'RTSP server', 'users', sectionPage('rtsp_server'), 90);
+  S('network', 'onvif', 'ONVIF server', 'network', sectionPage('onvif_server'), 91);
+  S('network', 'netip', 'NETIP server', 'network', sectionPage('netip_server'), 92);
+  S('storage', 'disks', 'Disks', 'storage', disks, 10);
+  S('storage', 'maintenance', 'Disk maintenance', 'storage', maintenance, 20);
+  S('storage', 'nas', 'Network storage', 'storage', sectionPage('nas', {
+    after: async (p) => {
+      const r = await VG.api('GET', '/storage/nas');
+      if (r.ok) p.appendChild(kv([['SMB/CIFS', r.data.support.cifs.ok ? 'yes' : r.data.support.cifs.why], ['NFS', r.data.support.nfs.ok ? 'yes' : r.data.support.nfs.why],
+        ['Mounted at ' + r.data.mount, r.data.mounted ? 'yes' : 'no'], ['Last test', r.data.status && r.data.status.result]]));
+    },
+    action: serviceAction('/storage/nas/test', 'Test'),
+  }), 30);
+  S('system', 'general', 'General', 'system', general, 10);
+  S('system', 'ui', 'On-screen UI', 'system', sectionPage('ui'), 20);
+  S('system', 'api', 'HTTP API', 'users', sectionPage('api'), 30);
+  S('system', 'web', 'Web interface', 'users', sectionPage('web'), 40);
+  S('system', 'power', 'Power', 'system', power, 90);
+  // What the firmware-upgrade and configuration-backup branches deliver.
+  for (const [id, t, probePath, order] of [['firmware', 'Firmware upgrade', '/system/firmware', 60], ['configuration', 'Configuration', '/system/config/files', 70]]) {
+    VG.subpage({
+      group: 'system', id, title: t, perm: 'system', probe: probePath, order, placeholder: true,
+      render(pane) {
+        const p = SUB.find((x) => x.id === id);
+        title(pane, t, p.avail ? 'This recorder\'s API has it; its web page is not built in yet.' :
+          'Not available yet: ' + (id === 'firmware' ? 'upgrading the firmware from a file or online.' : 'exporting and importing the configuration.'));
+      },
+    });
+  }
+  S('accounts', 'users', 'Users', 'users', users, 10);
+  S('accounts', 'groups', 'Groups', 'users', groupsPage, 20);
+  S('accounts', 'password', 'System account', 'users', sysPassword, 30);
+
+  // ---- the page -------------------------------------------------------------------------------
+  VG.page({
+    id: 'settings', title: 'Settings', icon: 'settings', order: 80,
+    render(el, args) {
+      const mine = SUB.filter((p) => !p.perm || VG.can(p.perm)).sort((a, b) => a.order - b.order);
+      if (!mine.length) { el.appendChild(h('div.na-page', h('h2', 'Settings'), h('p', 'Your group may change none of them.'))); return null; }
+      const cur = mine.find((p) => p.group === args[0] && p.id === args[1]) || mine.find((p) => p.group === args[0]) ||
+        mine.find((p) => p.group === GROUPS.find((g) => mine.some((q) => q.group === g.id)).id);
+      const aside = h('aside');
+      for (const g of GROUPS) {
+        const subs = mine.filter((p) => p.group === g.id);
+        if (!subs.length) continue;
+        aside.appendChild(h('h3', g.title));
+        for (const p of subs) {
+          const a = h('a', { href: '#/settings/' + g.id + '/' + p.id, title: p.avail === false ? 'not available yet' : '' }, p.title);
+          if (p === cur) a.classList.add('cur');
+          if (p.avail === false) a.style.opacity = '.55';
+          aside.appendChild(a);
+        }
+      }
+      const pane = h('div.pane');
+      el.appendChild(h('div.set', aside, pane));
+      let stop = null, gone = false;
+      Promise.resolve(cur.render(pane, args.slice(2))).then((r) => { if (gone && typeof r === 'function') r(); else stop = r; })
+        .catch((e) => { pane.appendChild(h('p.err', 'Cannot show this page: ' + e.message)); });
+      const cs = aside.querySelector('a.cur');
+      if (cs && cs.scrollIntoView && window.innerWidth <= 720) cs.scrollIntoView({ inline: 'center', block: 'nearest' });
+      return () => { gone = true; if (typeof stop === 'function') stop(); };
+    },
+  });
+})();

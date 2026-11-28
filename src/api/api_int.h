@@ -51,6 +51,17 @@ int  api_login_with(const char *addr, const char *user, int (*check)(const char 
 const char *api_request_user(void);
 unsigned    api_request_perms(void);
 
+/* The API on another of vigild's servers (web.c, port 80), whose own
+ * authorization hook logged the user in: api_mount registers the API's
+ * request and WebSocket handlers on `ctx` (api_unmount after its
+ * mg_stop); for each request the hook calls api_request_as with who it
+ * is, the permissions and its session token (kept with a WebSocket, which
+ * closes once api_session_check's function says the session is over). */
+void api_mount(struct mg_context *ctx);
+void api_unmount(void);
+void api_request_as(const char *user, unsigned perms, const char *session);
+void api_session_check(int (*alive)(const char *sess));
+
 /* /api/v1/me, /api/v1/users..., /api/v1/groups... (api_users.c). */
 int api_users_request(struct mg_connection *conn, const char *uri, const char *method);
 
