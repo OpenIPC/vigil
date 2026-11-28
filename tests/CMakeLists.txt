@@ -2,6 +2,10 @@
 add_executable(test_core test_core.c)
 target_link_libraries(test_core PRIVATE vigil_core)
 add_test(NAME core COMMAND test_core ${CMAKE_CURRENT_SOURCE_DIR}/data)
+# The cameras' sound: formats, RTP and NETIP audio, A/V timestamps.
+add_executable(test_audio test_audio.c)
+target_link_libraries(test_audio PRIVATE vigil_core)
+add_test(NAME audio COMMAND test_audio)
 add_executable(test_discovery test_discovery.c)
 target_link_libraries(test_discovery PRIVATE vigil_core)
 add_test(NAME discovery COMMAND test_discovery ${CMAKE_CURRENT_SOURCE_DIR}/data)

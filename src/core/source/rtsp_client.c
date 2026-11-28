@@ -367,29 +367,41 @@ static void add_sprop(rtsp_t *r, const char *b64, size_t n)
     if (l) r->sprop_len[r->sprop_n++] = l;
 }
 
-static int parse_sdp(rtsp_t *r, const char *sdp, const char *base)
+/* The absolute URL of a track's a=control, the way ffmpeg/live555 do it:
+ * appended to the base. */
+static void resolve_control(char *out, size_t cap, const char *control, const char *base)
 {
-    int in_video = 0;
+    if (strncmp(control, "rtsp://", 7) == 0)
+        snprintf(out, cap, "%s", control);
+    else if (!control[0] || strcmp(control, "*") == 0)
+        snprintf(out, cap, "%s", base);
+    else
+        snprintf(out, cap, "%s%s%s", base, base[0] && base[strlen(base) - 1] == '/' ? "" : "/", control);
+}
+
+/* The line at l up to its end, as a string (without the line break). */
+static void line_copy(const char *l, char *out, size_t cap)
+{
+    size_t n = strcspn(l, "\r\n");
+    if (n >= cap) n = cap - 1;
+    memcpy(out, l, n);
+    out[n] = 0;
+}
+
+/* One m=video section [sec, end): the first one's format, if H.264/H.265. */
+static void sdp_video(rtsp_t *r, const char *sec, const char *end, const char *base)
+{
+    const char *s = strstr(sec, "RTP/AVP");
+    r->pt = s && s < end ? atoi(s + 8) : -1;
     char control[256] = "";
-    for (const char *l = sdp; l && *l; l = strchr(l, '\n'), l = l ? l + 1 : NULL) {
-        if (strncmp(l, "m=", 2) == 0) {
-            if (in_video) break;                        /* only the first video stream */
-            in_video = strncmp(l, "m=video", 7) == 0;
-            if (in_video) {
-                const char *s = strstr(l, "RTP/AVP");
-                r->pt = s ? atoi(s + 8) : -1;
-            }
-            continue;
-        }
-        if (!in_video) continue;
+    for (const char *l = sec; l && l < end; l = strchr(l, '\n'), l = l ? l + 1 : NULL) {
         if (strncmp(l, "a=rtpmap:", 9) == 0 && atoi(l + 9) == r->pt) {
             const char *c = strchr(l, ' ');
             if (c && strncasecmp(c + 1, "H264/", 5) == 0) r->codec = VG_CODEC_H264;
             else if (c && (strncasecmp(c + 1, "H265/", 5) == 0 || strncasecmp(c + 1, "HEVC/", 5) == 0))
                 r->codec = VG_CODEC_H265;
         } else if (strncmp(l, "a=fmtp:", 7) == 0 && atoi(l + 7) == r->pt) {
-            const char *s;
-            if ((s = strstr(l, "sprop-parameter-sets=")) != NULL) {
+            if ((s = strstr(l, "sprop-parameter-sets=")) != NULL && s < end) {
                 s += 21;
                 while (*s && *s != ';' && *s != '\r' && *s != '\n') {
                     size_t n = strcspn(s, ",;\r\n");
@@ -400,15 +412,71 @@ static int parse_sdp(rtsp_t *r, const char *sdp, const char *base)
             }
             static const char *const keys[] = { "sprop-vps=", "sprop-sps=", "sprop-pps=" };
             for (int k = 0; k < 3; ++k)
-                if ((s = strstr(l, keys[k])) != NULL) {
+                if ((s = strstr(l, keys[k])) != NULL && s < end) {
                     s += strlen(keys[k]);
                     add_sprop(r, s, strcspn(s, ";\r\n "));
                 }
         } else if (strncmp(l, "a=control:", 10) == 0) {
-            size_t n = strcspn(l + 10, "\r\n");
-            if (n >= sizeof control) n = sizeof control - 1;
-            memcpy(control, l + 10, n);
-            control[n] = 0;
+            line_copy(l + 10, control, sizeof control);
+        }
+    }
+    if (r->codec != VG_CODEC_NONE) resolve_control(r->control, sizeof r->control, control, base);
+}
+
+/* One m=audio section: the first of its formats vigil takes. */
+static void sdp_audio(rtsp_t *r, const char *sec, const char *end, const char *base)
+{
+    const char *s = strstr(sec, "RTP/AVP");
+    if (!s || s >= end) return;
+    s += 7;
+    char control[256] = "";
+    for (const char *l = sec; l && l < end; l = strchr(l, '\n'), l = l ? l + 1 : NULL)
+        if (strncmp(l, "a=control:", 10) == 0) line_copy(l + 10, control, sizeof control);
+    /* The formats in the m= line's order: the camera's preference. */
+    while (*s == ' ' || (*s >= '0' && *s <= '9')) {
+        while (*s == ' ') ++s;
+        if (*s < '0' || *s > '9') break;
+        int pt = (int)strtol(s, (char **)&s, 10);
+        char rtpmap[96] = "", fmtp[512] = "";
+        int have_map = 0, have_fmtp = 0;
+        for (const char *l = sec; l && l < end; l = strchr(l, '\n'), l = l ? l + 1 : NULL) {
+            const char *v;
+            if (strncmp(l, "a=rtpmap:", 9) == 0 && atoi(l + 9) == pt && (v = strchr(l, ' ')) != NULL) {
+                line_copy(v + 1, rtpmap, sizeof rtpmap);
+                have_map = 1;
+            } else if (strncmp(l, "a=fmtp:", 7) == 0 && atoi(l + 7) == pt && (v = strchr(l, ' ')) != NULL) {
+                line_copy(v + 1, fmtp, sizeof fmtp);
+                have_fmtp = 1;
+            }
+        }
+        char other[48];
+        if (rtp_audio_fmt(&r->afmt, pt, have_map ? rtpmap : NULL, have_fmtp ? fmtp : NULL, other, sizeof other)) {
+            r->audio_found = 1;
+            resolve_control(r->acontrol, sizeof r->acontrol, control, base);
+            return;
+        }
+        if (!r->audio_other[0]) snprintf(r->audio_other, sizeof r->audio_other, "%s", other);
+    }
+}
+
+int rtsp_parse_sdp(rtsp_t *r, const char *sdp, const char *base)
+{
+    r->codec = VG_CODEC_NONE;
+    r->sprop_n = 0;
+    r->audio_found = 0;
+    r->audio_other[0] = 0;
+    r->control[0] = r->acontrol[0] = 0;
+    int video_done = 0;
+    for (const char *l = sdp; l && *l; l = strchr(l, '\n'), l = l ? l + 1 : NULL) {
+        if (strncmp(l, "m=", 2) != 0) continue;
+        const char *end = l + 2;
+        while ((end = strchr(end, '\n')) != NULL && strncmp(end + 1, "m=", 2) != 0) ++end;
+        end = end ? end + 1 : l + strlen(l);
+        if (!video_done && strncmp(l, "m=video", 7) == 0) {
+            video_done = 1;                     /* only the first video stream */
+            sdp_video(r, l, end, base);
+        } else if (!r->audio_found && strncmp(l, "m=audio", 7) == 0) {
+            sdp_audio(r, l, end, base);
         }
     }
     if (r->codec == VG_CODEC_NONE) {
@@ -416,14 +484,6 @@ static int parse_sdp(rtsp_t *r, const char *sdp, const char *base)
         r->fail = SRC_FAIL_CODEC;
         return -1;
     }
-    /* Resolve the control URL the way ffmpeg/live555 do: append to the base. */
-    if (strncmp(control, "rtsp://", 7) == 0)
-        snprintf(r->control, sizeof r->control, "%s", control);
-    else if (!control[0] || strcmp(control, "*") == 0)
-        snprintf(r->control, sizeof r->control, "%s", base);
-    else
-        snprintf(r->control, sizeof r->control, "%s%s%s", base,
-                 base[strlen(base) - 1] == '/' ? "" : "/", control);
     return 0;
 }
 
@@ -439,6 +499,8 @@ int rtsp_open(rtsp_t *r, int connect_ms)
     r->session_timeout = 60;
     r->buf_off = r->buf_len = 0;
     r->rtp_channel = 0;
+    r->audio_channel = -1;
+    r->audio_err[0] = 0;
     r->codec = VG_CODEC_NONE;
     r->sprop_n = 0;
     r->err[0] = 0;
@@ -460,7 +522,7 @@ int rtsp_open(rtsp_t *r, int connect_ms)
     if (!header_get(h, "Content-Base", base, sizeof base) &&
         !header_get(h, "Content-Location", base, sizeof base))
         snprintf(base, sizeof base, "%s", r->url);
-    if (parse_sdp(r, b, base) < 0) goto fail;
+    if (rtsp_parse_sdp(r, b, base) < 0) goto fail;
 
     st = request(r, "SETUP", r->control,
                  "Transport: RTP/AVP/TCP;unicast;interleaved=0-1\r\n", h, HEAD, b, BODY);
@@ -480,6 +542,26 @@ int rtsp_open(rtsp_t *r, int connect_ms)
             *semi = 0;
         }
         snprintf(r->session, sizeof r->session, "%s", sess);
+    }
+
+    /* The audio track, on channels 2-3. A camera that refuses it plays
+     * its video alone; a SETUP that broke the connection does not. */
+    if (r->want_audio && r->audio_found) {
+        st = request(r, "SETUP", r->acontrol, "Transport: RTP/AVP/TCP;unicast;interleaved=2-3\r\n", h, HEAD, b,
+                     BODY);
+        if (st == 200 && header_get(h, "Transport", transport, sizeof transport)) {
+            r->audio_channel = rtsp_transport_channel(transport);
+            if (r->audio_channel == r->rtp_channel || r->audio_channel == r->rtp_channel + 1) {
+                snprintf(r->audio_err, sizeof r->audio_err, "SETUP: on the video's channel");
+                r->audio_channel = -1;
+            }
+        } else if (r->stop && *r->stop) {
+            goto fail;
+        } else {
+            /* No answer at all: the PLAY finds out whether the connection
+             * is still good (a late reply is skipped by its CSeq). */
+            snprintf(r->audio_err, sizeof r->audio_err, st > 0 ? "SETUP: %d" : "SETUP: no answer", st);
+        }
     }
 
     st = request(r, "PLAY", r->url, "Range: npt=0.000-\r\n", h, HEAD, b, BODY);

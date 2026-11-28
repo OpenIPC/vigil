@@ -725,7 +725,8 @@ For example:
       "events": ["motion"], "decoding": true, "view": "main", "no_decoder": false, "recording": true, "rec_state": "recording",
       "rec_bytes": 73400320,
       "codec": "H.265", "width": 1920, "height": 1080, "fps": 25,
-      "main_kbps": 4096, "sub_kbps": 0 }
+      "main_kbps": 4096, "sub_kbps": 0,
+      "audio": { "codec": "G.711A", "rate": 8000, "channels": 1 } }
   ]
 }
 ```
@@ -774,7 +775,10 @@ until the stream says. `main_kbps` and `sub_kbps` are what each stream
 brings in, kbit/s of video averaged over 2 s (0 while it does not run);
 the platform's `max_in_kbps` is the chip's rated incoming bandwidth for
 network cameras, every stream together (0: not known), which the Channels
-page shows their sum against.
+page shows their sum against. `audio` is the camera's sound while it
+arrives (its main stream's: `codec` `G.711A`, `G.711U`, `AAC` or `Opus`,
+`rate` in Hz, `channels`), `null` when it sends none, uses a codec vigil
+does not take, or `cameras[].audio` is `off`.
 
 ### `GET /api/v1/schema`
 

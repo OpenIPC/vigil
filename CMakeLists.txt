@@ -83,6 +83,7 @@ add_library(vigil_core STATIC
   src/core/aspect.c
   src/core/cam_events.c
   src/core/au_norm.c
+  src/core/audio_fmt.c
   src/core/channel.c
   src/core/config.c
   src/core/config_schema.c
@@ -108,6 +109,8 @@ add_library(vigil_core STATIC
   src/core/seg_writer.c
   src/core/stream_tap.c
   src/core/sps.c
+  src/core/source/av_sync.c
+  src/core/source/rtp_audio.c
   src/core/source/rtp_depay.c
   src/core/source/rtsp_client.c
   src/core/source/source.c

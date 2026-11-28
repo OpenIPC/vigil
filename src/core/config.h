@@ -53,6 +53,7 @@ typedef struct {
     int  enabled;
     char events[8];                 /* "auto" | "netip" | "onvif" | "off" (ch_events_mode) */
     char onvif_url[160];            /* "": found from the camera's address */
+    char audio[8];                  /* "auto" | "off" (channels_config_t.audio_off) */
 } config_camera_t;
 
 typedef struct {

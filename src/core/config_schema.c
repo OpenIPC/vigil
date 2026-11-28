@@ -251,6 +251,7 @@ static int check_onvif_url(const char *v, char *msg, size_t cap)
 }
 
 static const char *const events_modes[] = { "auto", "netip", "onvif", "off", NULL };
+static const char *const audio_modes[] = { "auto", "off", NULL };
 static const char *const on_full_values[] = { "overwrite", "stop", NULL };
 static const char *const nas_types[] = { "none", "cifs", "nfs", NULL };
 static const char *const ddns_providers[] = { "dyndns", "noip", "custom", NULL };
@@ -323,6 +324,11 @@ static const schema_field_t camera_fields[] = {
       .label = "ONVIF address",
       .help = "Its ONVIF device service for the events, http://host[:port]/onvif/device_service; "
               "the URL's user and password log in. Empty: found from its address." },
+    { .key = "audio", ENUM(config_camera_t, audio, audio_modes), .def_str = "auto", .live = 1,
+      .label = "Audio",
+      .help = "The camera's sound (G.711, AAC or Opus, from its main stream): auto takes it when the "
+              "camera sends some, for the HDMI output and vigild's RTSP and NETIP servers; off leaves "
+              "it out. A change reconnects the camera's main stream." },
 };
 
 static const schema_field_t record_fields[] = {

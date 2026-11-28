@@ -16,6 +16,7 @@
 #include "cJSON.h"
 
 #include "api.h"
+#include "audio_fmt.h"
 #include "api_int.h"
 #include "netip_srv.h"
 #include "auth.h"
@@ -441,6 +442,17 @@ static cJSON *status_json(void)
         cJSON_AddNumberToObject(o, "fps", st.fps);
         cJSON_AddNumberToObject(o, "main_kbps", st.main_kbps);
         cJSON_AddNumberToObject(o, "sub_kbps", st.sub_kbps);
+        /* The camera's sound while it arrives: {codec, rate, channels}, or null. */
+        if (st.audio.codec != VG_AUDIO_NONE) {
+            cJSON *a = cJSON_AddObjectToObject(o, "audio");
+            if (a) {
+                cJSON_AddStringToObject(a, "codec", audio_codec_name(st.audio.codec));
+                cJSON_AddNumberToObject(a, "rate", st.audio.rate);
+                cJSON_AddNumberToObject(a, "channels", st.audio.channels);
+            }
+        } else {
+            cJSON_AddNullToObject(o, "audio");
+        }
         cJSON_AddItemToArray(chans, o);
     }
     free(c);

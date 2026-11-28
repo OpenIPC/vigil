@@ -470,6 +470,7 @@ int main(int argc, char **argv)
             memset(cam, 0, sizeof *cam);
             snprintf(cam->url, sizeof cam->url, "%s", urls[i]);
             snprintf(cam->events, sizeof cam->events, "auto");
+            snprintf(cam->audio, sizeof cam->audio, "auto");
             cam->enabled = 1;
         }
     }
