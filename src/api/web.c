@@ -53,8 +53,10 @@
 #include "config.h"
 #include "kvm.h"
 #include "log.h"
+#include "logs.h"
 #include "net.h"
 #include "users.h"
+#include "vg_random.h"
 #include "web.h"
 #include "web_int.h"
 
@@ -119,14 +121,14 @@ static void stat_or_none(const char *path, struct stat *st)
     if (stat(path, st) < 0) memset(st, 0, sizeof *st);
 }
 
+/* A session token: strong or none (vg_random.h); -1 just after power-on,
+ * before the kernel's random numbers are ready, and the login is asked to
+ * come back. */
 static int random_hex(char *out, size_t bytes)
 {
     unsigned char r[32];
     if (bytes > sizeof r) return -1;
-    int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
-    ssize_t n = fd >= 0 ? read(fd, r, bytes) : -1;
-    if (fd >= 0) close(fd);
-    if (n != (ssize_t)bytes) return -1;
+    if (vg_random(r, bytes, VG_RAND_STRONG) < 0) return -1;
     for (size_t i = 0; i < bytes; ++i) snprintf(out + 2 * i, 3, "%02x", r[i]);
     return 0;
 }
@@ -304,6 +306,7 @@ static int do_login(struct mg_connection *conn)
     for (size_t i = 0; i < sizeof body; ++i) w[i] = 0;
     unsigned perms = 0;
     long retry = 0;
+    oplog_actor("", "web", ri->remote_addr);
     int rc = api_login(ri->remote_addr, user, pass, &perms, &retry);
     w = pass;
     for (size_t i = 0; i < sizeof pass; ++i) w[i] = 0;
@@ -315,7 +318,12 @@ static int do_login(struct mg_connection *conn)
     }
     if (rc != 1) return login_page(conn, 401, "Wrong user name or password.", NULL, NULL);
     char tok[65], cookie[160];
-    if (sess_new(user, perms, tok) < 0) return login_page(conn, 500, "No random numbers for a session.", NULL, NULL);
+    if (sess_new(user, perms, tok) < 0) {
+        vg_log("web: %s from %s: no random numbers for a session yet (just started); asked to retry", user,
+               ri->remote_addr);
+        return login_page(conn, 503, "The recorder has just started: try again in a few seconds.", "Retry-After",
+                          "5");
+    }
     snprintf(cookie, sizeof cookie, COOKIE "=%s; Path=/; HttpOnly; SameSite=Strict", tok);
     vg_log("web: %s logged in from %s", user, ri->remote_addr);
     return redirect(conn, 303, "/", cookie);
@@ -405,6 +413,7 @@ static int api_auth(struct mg_connection *conn, void *cbdata)
         send_json_error(conn, 403, "not from this host's page");
         return 0;
     }
+    oplog_actor(user, "web", ri->remote_addr);    /* the operation log's "who" */
     api_request_as(user, perms, tok);
     return 1;
 }
@@ -445,6 +454,7 @@ static int request_handler(struct mg_connection *conn, void *cbdata)
         if (in) {
             sess_drop(tok);
             vg_log("web: %s logged out", user);
+            oplog_pushf(user, "web", "logout", "from %s", ri->remote_addr);
         }
         return redirect(conn, 303, "/login", COOKIE "=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0");
     }

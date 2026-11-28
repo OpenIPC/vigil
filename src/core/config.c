@@ -15,8 +15,10 @@
 #include "config.h"
 #include "rec_store.h"
 #include "log.h"
+#include "logs.h"
 #include "schema_yaml.h"
 #include "secret.h"
+#include "vg_random.h"
 
 #define FILE_MAX (256u << 10)       /* far above any real configuration */
 
@@ -71,6 +73,8 @@ void config_to_store(const vigil_config_t *c, rec_store_cfg_t *rc)
     rc->pool.flush_s = (unsigned)c->record.flush_s;
     rc->pool.index_save_s = (unsigned)c->record.index_save_s;
     rc->pool.stop_when_full = !strcmp(c->record.on_full, "stop");
+    snprintf(rc->pool.snap_path, sizeof rc->pool.snap_path, "%s", c->snapshot.path);
+    rc->pool.snap_mb = c->snapshot.max_mb > 0 ? (unsigned)c->snapshot.max_mb : 0;
     for (int i = 0; i < c->n_quotas; ++i) {
         int k = c->quota[i].camera - 1;
         if (k < 0 || k >= REC_CAMS) continue;
@@ -135,6 +139,8 @@ typedef struct {
     int lost;                       /* sealed ones that did not open */
     secret_rc_t why;                /* the first failure */
     kept_t *kept;                   /* opening: those that did not open; sealing: those to keep */
+    config_secret_fn fn;            /* instead of sealing or opening: an export's (config_export_text) */
+    void *ctx;
 } seal_stats_t;
 
 /* The sealed values of the store's file that did not open (config_init). */
@@ -188,7 +194,7 @@ static int keep_field(cJSON *v, const char *aad, seal_stats_t *st)
 static int seal_field(cJSON *o, const schema_field_t *f, const char *aad, int seal, seal_stats_t *st)
 {
     cJSON *v = cJSON_GetObjectItemCaseSensitive(o, f->key);
-    if (seal && st->kept) {
+    if (seal && st->kept && !st->fn) {
         int k = keep_field(v, aad, st);
         if (k) {
             if (k < 0) st->why = SECRET_ENOMEM;
@@ -212,7 +218,13 @@ static int seal_field(cJSON *o, const schema_field_t *f, const char *aad, int se
     memcpy(part, s + b, plen);
     part[plen] = 0;
     res[0] = 0;
-    if (seal) {
+    if (st->fn) {
+        if (st->fn(st->ctx, aad, part, res, cap) < 0) {
+            st->why = SECRET_EAUTH;
+            rc = -1;
+            goto out;
+        }
+    } else if (seal) {
         /* Even one that looks sealed: it is opened once, and is itself again. */
         secret_rc_t r = secret_seal(aad, part, res, cap);
         if (r != SECRET_OK) {
@@ -472,6 +484,51 @@ char *config_file_text(const vigil_config_t *c, config_format_t fmt)
     return text;
 }
 
+static const char export_header[] =
+    "vigil configuration export: https://github.com/OpenIPC/vigil/blob/main/docs/management.md\n"
+    "The passwords are sealed with the export's password (enc:p1:...), or left out;\n"
+    "vigild seals them with the recorder's own key when the export is imported.";
+
+char *config_export_text(const vigil_config_t *c, config_secret_fn fn, void *ctx, char *err, size_t cap)
+{
+    if (config_check_text(c, CONFIG_YAML, err, cap) < 0) return NULL;
+    cJSON *doc = schema_to_json(&config_schema, c, 0);
+    seal_stats_t st = { .fn = fn, .ctx = ctx };
+    char *text = NULL;
+    if (!doc) snprintf(err, cap, "out of memory");
+    else if (seal_doc(doc, 1, &st) < 0) snprintf(err, cap, "cannot seal the passwords for the export");
+    else if (!(text = schema_yaml_emit(&config_schema, doc, export_header))) snprintf(err, cap, "out of memory");
+    /* The document held the passwords in the clear until sealed. */
+    if (doc && !text) {
+        char *p = cJSON_PrintUnformatted(doc);
+        if (p) secret_wipe(p, strlen(p));
+        free(p);
+    }
+    cJSON_Delete(doc);
+    return text;
+}
+
+int config_import_text(const char *text, size_t len, config_secret_fn fn, void *ctx, vigil_config_t *c,
+                       schema_errors_t *errs)
+{
+    config_defaults(c);
+    cJSON *doc = schema_yaml_parse(&config_schema, text, len, errs);
+    if (!doc) return -1;
+    seal_stats_t st = { .fn = fn, .ctx = ctx };
+    if (seal_doc(doc, 0, &st) < 0) {
+        schema_error(errs, "", "a password in the export does not open with its password: the file was changed");
+        cJSON_Delete(doc);
+        return -1;
+    }
+    /* As a file is loaded: a key this vigild does not know is skipped. */
+    int rc = schema_from_json(&config_schema, doc, c, 0, errs);
+    cJSON_Delete(doc);
+    if (rc == 0) rc = schema_validate(&config_schema, c, errs);
+    if (rc == 0) rc = config_check_ports(c, errs);
+    if (rc < 0) config_defaults(c);
+    return rc;
+}
+
 int config_save_file(const char *path, const vigil_config_t *c, char *err, size_t cap)
 {
     if (config_check_text(c, config_format(path), err, cap) < 0) return -1;
@@ -525,6 +582,77 @@ static void log_errors(const char *what, const schema_errors_t *errs)
     if (errs->total > errs->n) vg_log("%s: %d more errors", what, errs->total - errs->n);
 }
 
+/* Passwords found in the clear by config_init while the kernel's random
+ * numbers were not ready yet (just after a first power-on): start-up does
+ * not wait for them. The file as loaded is sealed by seal_later once they
+ * are, unless a save (commit_locked) has sealed everything first. Under
+ * g_write. */
+static vigil_config_t *g_plain_cfg;
+static char            g_plain_path[256];
+static int             g_plain_waits;   /* seal_later runs */
+
+static void plain_drop(void)
+{
+    if (g_plain_cfg) {
+        secret_wipe(g_plain_cfg, sizeof *g_plain_cfg);
+        free(g_plain_cfg);
+        g_plain_cfg = NULL;
+    }
+}
+
+static void *seal_later(void *arg)
+{
+    (void)arg;
+    unsigned char x;
+    int ready = vg_random_wait(&x, 1, -1) == 0;
+    pthread_mutex_lock(&g_write);
+    vigil_config_t *c = g_plain_cfg;
+    g_plain_cfg = NULL;
+    g_plain_waits = 0;
+    if (c && ready) {
+        char err[700];
+        if (config_save_file(g_plain_path, c, err, sizeof err) < 0)
+            vg_log("%s: the password(s) in the clear still not sealed: %s", g_plain_path, err);
+        else
+            vg_log("%s: the password(s) found in the clear sealed, now that there are random numbers", g_plain_path);
+    }
+    pthread_mutex_unlock(&g_write);
+    if (c) {
+        secret_wipe(c, sizeof *c);
+        free(c);
+    }
+    return NULL;
+}
+
+static void seal_when_ready(const vigil_config_t *loaded, int n)
+{
+    vigil_config_t *c = malloc(sizeof *c);
+    if (!c) return;
+    *c = *loaded;
+    pthread_mutex_lock(&g_write);
+    plain_drop();
+    g_plain_cfg = c;
+    snprintf(g_plain_path, sizeof g_plain_path, "%s", g_path);
+    if (!g_plain_waits) {
+        pthread_t t;
+        pthread_attr_t a;
+        pthread_attr_init(&a);
+        pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
+        g_plain_waits = pthread_create(&t, &a, seal_later, NULL) == 0;
+        pthread_attr_destroy(&a);
+    }
+    if (!g_plain_waits) {
+        g_plain_cfg = NULL;
+        secret_wipe(c, sizeof *c);
+        free(c);
+        vg_log("%s: %d password(s) in the clear, not sealed: no thread to wait for random numbers", g_path, n);
+    } else {
+        vg_log("%s: %d password(s) found in the clear: sealed once the kernel's random numbers are ready", g_path,
+               n);
+    }
+    pthread_mutex_unlock(&g_write);
+}
+
 int config_init(const char *path)
 {
     vigil_config_t c;
@@ -545,11 +673,16 @@ int config_init(const char *path)
     if (rc != 0) kept_free(st.kept);
     if (rc == 0 && st.lost)
         vg_log("%s: %d password(s) cannot be read; kept sealed in the file until set again", g_path, st.lost);
+    pthread_mutex_lock(&g_write);
+    plain_drop();                       /* another file now */
+    pthread_mutex_unlock(&g_write);
     if (rc == 0 && st.plain) {
         /* Passwords in the clear (a file from before they were sealed, or
          * typed in by hand): sealed now, not at the next change. */
         char err[700];
-        if (config_save_file(g_path, &c, err, sizeof err) < 0)
+        if (!vg_random_ready())
+            seal_when_ready(&c, st.plain);
+        else if (config_save_file(g_path, &c, err, sizeof err) < 0)
             vg_log("%s: %d password(s) in the clear, not sealed: %s", g_path, st.plain, err);
         else
             vg_log("%s: %d password(s) found in the clear, sealed", g_path, st.plain);
@@ -682,6 +815,48 @@ static int resolve_secrets(vigil_config_t *nc, const vigil_config_t *old, schema
     return rc;
 }
 
+/* Under g_write: save `nc` (checked) and make it the settings in force. */
+static config_rc_t commit_locked(vigil_config_t *nc, const char *what, schema_errors_t *errs)
+{
+    config_trim(nc);
+
+    char err[700];
+    if (g_file_bad) {
+        /* The file the user wrote failed to load; it is not replaced
+         * unless a copy of it is kept. */
+        char bad[300];
+        snprintf(bad, sizeof bad, "%s.bad", g_path);
+        if (keep_copy(g_path, bad, err, sizeof err) < 0) {
+            vg_log("config: %s; not saving over it", err);
+            schema_error(errs, "", "%s; not saving over it", err);
+            return CONFIG_EIO;
+        }
+        vg_log("the invalid %s is kept as %s", g_path, bad);
+    }
+    int saved = config_save_file(g_path, nc, err, sizeof err);
+    if (saved < 0) {
+        vg_log("config: %s", err);
+        schema_error(errs, "", "%s", err);
+        return CONFIG_EIO;
+    }
+    /* Saved, or at least renamed into place (saved == 1): the new file is
+     * what the next start reads, so it is also what runs now. Every
+     * password in it is sealed: seal_later has nothing left to do. */
+    plain_drop();
+    pthread_mutex_lock(&g_lock);
+    g_cfg = *nc;
+    g_file_bad = 0;
+    ++g_gen;
+    pthread_mutex_unlock(&g_lock);
+    if (saved > 0) {
+        vg_log("config: %s; it is in force, but may not survive a power cut", err);
+        schema_error(errs, "", "%s; the configuration is in force, but may not survive a power cut", err);
+        return CONFIG_EUNSYNCED;
+    }
+    vg_log("config: %s saved", what);
+    return CONFIG_OK;
+}
+
 config_rc_t config_put_json(const char *section, const char *body, size_t len,
                             schema_errors_t *errs)
 {
@@ -738,44 +913,39 @@ config_rc_t config_put_json_at(const char *section, const char *body, size_t len
         pthread_mutex_unlock(&g_write);
         return CONFIG_EINVAL;
     }
-    config_trim(&nc);
-
-    char err[700];
-    if (g_file_bad) {
-        /* The file the user wrote failed to load; it is not replaced
-         * unless a copy of it is kept. */
-        char bad[300];
-        snprintf(bad, sizeof bad, "%s.bad", g_path);
-        if (keep_copy(g_path, bad, err, sizeof err) < 0) {
-            pthread_mutex_unlock(&g_write);
-            vg_log("config: %s; not saving over it", err);
-            schema_error(errs, "", "%s; not saving over it", err);
-            return CONFIG_EIO;
-        }
-        vg_log("the invalid %s is kept as %s", g_path, bad);
-    }
-    int saved = config_save_file(g_path, &nc, err, sizeof err);
-    if (saved < 0) {
-        pthread_mutex_unlock(&g_write);
-        vg_log("config: %s", err);
-        schema_error(errs, "", "%s", err);
-        return CONFIG_EIO;
-    }
-    /* Saved, or at least renamed into place (saved == 1): the new file is
-     * what the next start reads, so it is also what runs now. */
-    pthread_mutex_lock(&g_lock);
-    g_cfg = nc;
-    g_file_bad = 0;
-    ++g_gen;
-    pthread_mutex_unlock(&g_lock);
+    config_rc_t r = commit_locked(&nc, section ? section : "configuration", errs);
     pthread_mutex_unlock(&g_write);
-    if (saved > 0) {
-        vg_log("config: %s; it is in force, but may not survive a power cut", err);
-        schema_error(errs, "", "%s; the configuration is in force, but may not survive a power cut", err);
-        return CONFIG_EUNSYNCED;
+    if (r == CONFIG_OK || r == CONFIG_EUNSYNCED) oplog_config_saved(section, &old, &nc);
+    return r;
+}
+
+config_rc_t config_replace(const vigil_config_t *c, schema_errors_t *errs)
+{
+    pthread_mutex_lock(&g_write);
+    vigil_config_t old, nc = *c;
+    config_get(&old);
+    int rc = schema_check_utf8(&config_schema, NULL, &nc, errs);
+    if (rc == 0) rc = schema_validate(&config_schema, &nc, errs);
+    if (rc == 0) rc = config_check_ports(&nc, errs);
+    if (rc == 0) rc = check_listens(&nc, &old, errs);
+    if (rc < 0) {
+        pthread_mutex_unlock(&g_write);
+        return CONFIG_EINVAL;
     }
-    vg_log("config: %s saved", section ? section : "configuration");
-    return CONFIG_OK;
+    /* Everything is replaced: a sealed value kept from a lost key belongs
+     * to settings that are gone. */
+    pthread_mutex_lock(&g_kept_lock);
+    kept_t *kept = g_kept;
+    g_kept = NULL;
+    pthread_mutex_unlock(&g_kept_lock);
+    config_rc_t r = commit_locked(&nc, "configuration (replaced)", errs);
+    pthread_mutex_lock(&g_kept_lock);
+    if (r == CONFIG_EIO && !g_kept) g_kept = kept;      /* nothing changed: still the file's */
+    else kept_free(kept);
+    pthread_mutex_unlock(&g_kept_lock);
+    pthread_mutex_unlock(&g_write);
+    if (r == CONFIG_OK || r == CONFIG_EUNSYNCED) oplog_config_saved(NULL, &old, &nc);
+    return r;
 }
 
 char *config_get_json(const char *section, int redact)
