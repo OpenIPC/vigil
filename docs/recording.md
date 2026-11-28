@@ -8,7 +8,10 @@ and no events, and so cannot be searched or played by time.
 
 Status: phase 1 is built (the store, recovery and rebuild, the read API,
 fMP4 export; "Phase 1 as built" at the end says where it settles what
-this page left open or differs from it). The phases say what comes next.
+this page left open or differs from it). Of phase 2, playback on the
+screen is built ("Phase 2: the screen's playback as built"); the
+browser's player, classic MP4 and export to USB and shares are not yet.
+The phases say what comes next.
 
 ## What it must do
 
@@ -492,3 +495,84 @@ Where the code settles what the design leaves open, or differs from it:
   writer alone (`test_rec --bench`) wrote 16 streams of 4 Mbit/s there at
   11 times real time, 9 % of a core at real time. On the build host the
   calendar and a day's timeline on a 32 000-chunk table take 0.1-0.3 ms.
+
+## Phase 2: the screen's playback as built
+
+PLAYBACK ([ui.md](ui.md#playback)) on the store, with the API untouched:
+
+- **The player** (`src/core/playback.c`, `playback.h`) is the core's,
+  not the UI's: up to four tracks (a camera's main or sub-stream each) on
+  one clock, into whatever decoders the caller gives it, so a later
+  reader of the same kind (RTSP playback, a VMS) can use it. A reader
+  thread reads fragments with `rec_q_plan` (windows of 32 fragments,
+  joined across chunks; a format change opens the decoder again) and
+  `rec_q_read` (one fragment, or its first sample only), about 3 s of
+  real time ahead of the clock and at most 4 MiB per track, the track
+  furthest behind first; samples become Annex-B access units again, the
+  init segment's parameter sets before each keyframe (`mp4_init_track`).
+  A feeder thread moves the clock and sends each picture when the clock
+  reaches its decode time.
+- **Sync**: one clock for every track. A track whose reader has not
+  produced what the clock has reached holds the clock there (the slowest
+  gates the rest); a track with nothing recorded at the clock holds
+  nothing and says "no recording". When no track has anything within
+  2 s, the clock jumps to the next video of any of them, and says so.
+- **Speeds**: in quarters, 1/4x to 4x every picture at the pace; 8x to
+  64x and -1x to -64x (reverse) only the keyframe each fragment starts
+  with (fragments are GOPs), and of those at most eight a second per
+  track: at 64x with 1 s GOPs, one in two. Reverse reads windows of time
+  before the clock (2 minutes, widened when empty, up to a month) from
+  their end.
+- **Steps**: paused, forward sends the next picture of any track; back
+  seeks to just before the newest picture shown, which decodes from the
+  GOP's keyframe up to it. The platforms put on the screen what they
+  decode, so those pictures flash by; a decoder that could decode
+  without showing would hide them.
+- **Seeks** start at the keyframe at or before the time and send every
+  picture up to it at once (the decoder catches up), then the pace; the
+  decoders stay open across seeks.
+- **Decoders**: HAL channels 0..3 (the display's input ports are the
+  HAL's channel numbers, so playback has no channels of its own): the
+  live view lends them (`channels_lend`) and hides its tiles while the
+  page is open, and gets them back from its GOP caches when it closes.
+  Recording goes on throughout.
+- **Reading off the UI thread**: the calendar's days come from the chunk
+  table in RAM (`rec_q_days`); a day's spans and events (which may read
+  fragment tables and the event log) from a thread of the app's bridge;
+  the video from the reader. The reader and that thread lower their I/O
+  priority to the lowest best-effort level (`ioprio_set`, in the app: the
+  core is POSIX), below the writer.
+- **A still** of the picture shown is the decoder's next picture
+  (`hal_display_still`); paused, the bridge has the player decode the
+  picture again every 400 ms until the snapshot is taken.
+- **Days**: `rec_q_days` marks every day a chunk's start and end span; a
+  chunk with a gap across midnight (a stream that stopped and came back
+  within the minute an idle chunk stays open) marks the days in between
+  too. The spans of a day are exact.
+- **Measured** (QEMU's `ssr621q` machine, not a board; a loaded build
+  host): four NETIP cameras at 720p 15 fps (~2.6 Mbit/s each) recorded
+  for 16 minutes into 32 MiB chunks, events injected through the API
+  every 30 s, one camera off for 106 s. On the page: the gap jumped with
+  its note; 4x moved 20 s of video in about 5 s, 8x 40 s, 64x 192 s in
+  about 3 s, -8x 32 s back in about 4 s; forward steps one picture each
+  (the fake cameras number their pictures); the four cameras played
+  together on the 2x2, each row with its spans and events. The recording
+  went on without a gap through one- and four-camera playback and back
+  (one span per camera, nothing dropped). vigild took about 0.94 of one
+  core with four main streams playing and four cameras recording, 0.57
+  with the live 2x2 instead; the player's two threads about 3 % of a core
+  each, the page's UI thread about 18 % (the timeline redrawn as the
+  clock moves). 21 MiB resident either way. Effects of the emulation, not
+  of vigild: a decoder takes seconds to make there, so the live pictures
+  were back about 14 s after closing the page (the GOP caches replay as
+  soon as the decoders exist); the emulated display shows the picture
+  before the newest decoded one, so a paused picture is one behind the
+  clock there, and the first step back after steps forward showed a
+  picture the decoder still held; a playback still was the decoder's
+  newest picture, named after the recorded moment.
+- **Not yet**: the browser's player (the web UI), the sub-stream's
+  recording (`record.sub`, phase 4: "Auto" picks it where it is there),
+  audio (the page has a hook for a camera's sound on HDMI), backing up a
+  range from the timeline (In and Out are there; the backup jobs are
+  another branch).
+

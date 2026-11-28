@@ -32,6 +32,12 @@
  *
  * The caller's thread only gives commands and reads the status (any
  * thread; the screen's is the UI thread).
+ *
+ * Sound: chunks hold one video track today. When they carry the camera's
+ * audio (the audio branch), the reader takes its samples from the same
+ * fragments and the feeder hands one track's (the page's choice, its
+ * source's `audio`) to an `audio` member of play_ops_t on the same clock,
+ * at 1x only; the HDMI output is hal_audio.h's.
  */
 #ifndef PLAYBACK_H
 #define PLAYBACK_H

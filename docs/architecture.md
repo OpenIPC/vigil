@@ -43,7 +43,7 @@ decoder and capture inputs can mix the two.
    |                        |                |
 src/core                 src/ui           src/api      HTTP/WebSocket API
  channel  source/*  au_norm  sps          (CivetWeb, crypt)
- rec_store/pool  mp4  events  net
+ rec_store/pool  mp4  playback  events  net
  config  schema                LVGL app: live view, menus, schema-driven
                                settings; sees only ui_model.h and hal_ui.h
    |                        |                |
@@ -226,6 +226,19 @@ and rebuilds a lost index. Readers (`rec_read.c`, the API's `record/`
 endpoints) take the chunk table and open chunks' fragment tables under
 the pool's lock and read the chunk files themselves.
 
+Playback on the screen (`playback.c`, docs/recording.md "On the screen")
+is a player of up to four tracks on one clock: a reader thread reads each
+track's fragments (`rec_q_plan`, `rec_q_read`) a few seconds ahead,
+turns the samples back into Annex-B access units with the init segment's
+parameter sets before each keyframe, and queues them; a feeder thread
+moves the clock at the speed and hands each picture to its decoder when
+the clock reaches it, holding the clock for a track whose reader is behind
+and jumping over gaps in every track. The core's player knows no HAL: the
+app's bridge (`src/app/ui_play_bridge.c`) gives it the HAL's decoders on
+channels the live view lends (`channels_lend`: the live sessions close
+those decoders and leave them, their tiles and their aspect alone until
+`channels_reclaim`; connections, GOP caches and recording go on).
+
 What is recorded is the normalizer's output, so it is not a byte-for-byte
 copy of the network data: picture-less units are merged into the next
 picture, and anything before the first keyframe is dropped. The pictures
@@ -360,6 +373,9 @@ page having put them in force already as the user moved them.
 | one per channel in a small tile | sub-stream: source → `au_norm` → decoder (`channel.c`) |
 | recording writer | the queue of AUs into the pool's chunks, flushes, the index (`rec_store.c`, `rec_pool.c`) |
 | recording background | creates the chunk files, rebuilds a lost index (`rec_store.c`) |
+| playback reader | while the playback page plays: each track's fragments read ahead of the clock, at the lowest best-effort I/O priority (`playback.c`) |
+| playback feeder | moves the clock, hands each picture to its decoder on time (`playback.c`) |
+| playback day queries | a day's spans and events for the timeline, off the UI thread, low I/O priority (`src/app/ui_play_bridge.c`) |
 | platform threads | e.g. capture readers (hi3520dv200), as each platform needs |
 | CivetWeb master + up to 8 workers (started on demand) | HTTP requests and WebSocket sessions (`src/api`) |
 | API pusher | gathers status, events and configuration changes for the WebSocket clients |

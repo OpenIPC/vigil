@@ -157,8 +157,11 @@ ui_cal_t *ui_cal_create(lv_obj_t *parent, lv_group_t *grp, int cell_w, int cell_
         lv_obj_set_size(b, cell_w, cell_h);
         lv_obj_set_style_min_height(b, 0, 0);
         lv_obj_set_style_pad_all(b, 0, 0);
+        /* lit while chosen, under the pointer too */
         lv_obj_set_style_bg_color(b, UI_C(ACCENT), LV_STATE_CHECKED);
         lv_obj_set_style_bg_opa(b, LV_OPA_COVER, LV_STATE_CHECKED);
+        lv_obj_set_style_bg_color(b, UI_C(ACCENT), LV_STATE_CHECKED | LV_STATE_HOVERED);
+        lv_obj_set_style_bg_opa(b, LV_OPA_COVER, LV_STATE_CHECKED | LV_STATE_HOVERED);
         lv_obj_add_event_cb(b, day_cb, LV_EVENT_CLICKED, c);
         c->day[i] = b;
     }

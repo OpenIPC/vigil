@@ -973,8 +973,11 @@ static void build(pg_t *g)
         lv_obj_set_size(b, 248, 32);
         lv_obj_set_flex_align(b, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
         lv_label_set_long_mode(ui_btn_label(b), LV_LABEL_LONG_DOT);
+        /* lit while chosen, under the pointer too */
         lv_obj_set_style_bg_color(b, UI_C(ACCENT), LV_STATE_CHECKED);
         lv_obj_set_style_bg_opa(b, LV_OPA_COVER, LV_STATE_CHECKED);
+        lv_obj_set_style_bg_color(b, UI_C(ACCENT), LV_STATE_CHECKED | LV_STATE_HOVERED);
+        lv_obj_set_style_bg_opa(b, LV_OPA_COVER, LV_STATE_CHECKED | LV_STATE_HOVERED);
         lv_obj_add_event_cb(b, cam_cb, LV_EVENT_CLICKED, (void *)(intptr_t)k);
         g->cam_btn[k] = b;
         lv_obj_t *s = ui_btn(g->cams, NULL, "Auto");
@@ -1011,8 +1014,11 @@ static void build(pg_t *g)
     for (int i = 0; i < Z_N; ++i) {
         lv_obj_t *b = ui_btn(tr, NULL, k_zoom_name[i]);
         lv_obj_set_size(b, 50, TR_H - 4);
+        /* lit while chosen, under the pointer too */
         lv_obj_set_style_bg_color(b, UI_C(ACCENT), LV_STATE_CHECKED);
         lv_obj_set_style_bg_opa(b, LV_OPA_COVER, LV_STATE_CHECKED);
+        lv_obj_set_style_bg_color(b, UI_C(ACCENT), LV_STATE_CHECKED | LV_STATE_HOVERED);
+        lv_obj_set_style_bg_opa(b, LV_OPA_COVER, LV_STATE_CHECKED | LV_STATE_HOVERED);
         lv_obj_add_event_cb(b, zoom_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
         lv_group_add_obj(p->group, b);
         g->zoom_btn[i] = b;

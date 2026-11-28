@@ -16,11 +16,13 @@ live view                  tiles over the whole screen, clock in a corner
  |  navigation bar         bottom edge; Main menu, layouts, < page >, Pin, totals, clock
  |  page arrows            < > at the left and right edges, half way down
  |  context menu           right button: Main menu, Snapshot (of that tile), Channels,
- |                         Playback, Record, PTZ, Display, Split > (layouts)
+ |                         Playback (that camera, 5 min ago), Record, PTZ, Display, Split >
  |  PTZ panel              the camera full screen, a panel on the right: pad, zoom,
  |                         focus, iris, speed, presets, tours; the picture moves it
  +-> Main menu             cards: PLAYBACK, AI, ALARM, OPERATION, BACKUP, DISPLAY
       |                    MANAGEMENT: CAMERA, NETWORK, STORAGE, SYSTEM, ACCOUNT
+      +-> PLAYBACK         the recordings: video (1 or 2x2), calendar, cameras,
+      |                    transport, the day's timeline (spans, events, playhead)
       +-> CAMERA           Channels: cameras found on the network (Search, Add,
       |    |               Change IP, Mass change, Auto add, Manual add; Show) and every
       |    |               channel (bandwidth; X / +; Clear, Delete, Edit, Title)
@@ -163,14 +165,13 @@ every chip over the video. PgUp/PgDn and `[`/`]` do the same.
 The **context menu** (right button, or the Menu key) is, in this order:
 **Main menu**; **Snapshot**, of the tile it was opened on (there only on a
 tile with a camera; full screen, of that camera); **Channels** (the Channels
-page); **Playback**; **Record** (the recording settings); **PTZ** (the camera
+page); **Playback** (the camera the menu was opened on, from five minutes
+ago: [below](#playback)); **Record** (the recording settings); **PTZ** (the camera
 the menu was opened on, [below](#ptz)); **Display** (the Display settings
 screen, below); **Split**, a
 submenu of the layouts; and **Exit**: Logout, Reboot, Shutdown, Cancel
 (below). Nothing else (full screen is a double click or Enter, pages the
-arrows, pinning the bar its own button). Playback is not in vigil yet:
-it is in the menu, muted, and says "not available yet" when chosen, a
-placeholder for what comes next.
+arrows, pinning the bar its own button).
 
 ![Context menu with Split](../tests/ui/split_menu16.png)
 
@@ -181,8 +182,7 @@ its full size when it gives one (NETIP, ONVIF, a snapshot URL), else the
 picture decoded for the screen, at the tile's size. It is taken off the
 UI thread; a toast says the file's name, or why there is none (no disk
 for it, the camera has none and the channel is not decoded). There is no
-page to look through them yet: the API lists and serves them, and the
-playback page to come will show them on its timeline.
+page to look through them yet: the API lists and serves them.
 
 ![A snapshot kept](../tests/ui/snapshot_toast.png)
 
@@ -229,9 +229,8 @@ on-screen UI does not log in yet, so there is no log-out either), six function c
 (3 x 2, a large icon, an upper-case title and what it is for), and the
 **MANAGEMENT** row of the settings. The cards: PLAYBACK, AI, ALARM,
 OPERATION (the System page), BACKUP and DISPLAY (the Display page).
-PLAYBACK, AI, ALARM and BACKUP are not in vigil yet: their cards are
-there and say "not available yet", the same as Playback in the
-context menu. Six cards fill one page at 1280x720, so there are no page
+AI, ALARM and BACKUP are not in vigil yet: their cards are there and say
+"not available yet". Six cards fill one page at 1280x720, so there are no page
 dots. The management row: CAMERA (the Channels page), NETWORK, STORAGE,
 SYSTEM and ACCOUNT, each a settings screen (below). The arrows move over
 the cards and along the row, Tab goes from the cards to the row to LIVE,
@@ -500,6 +499,84 @@ one file and one line in the Operation page. Another settings screen can
 list the logs as one of its entries (`ui_logs_pane_open` /
 `ui_logs_pane_close`: the three logs with buttons to switch on top) or
 one log per entry (`ui_logs_page_open` / `ui_logs_close`).
+
+## Playback
+
+**PLAYBACK** (the main menu's card, or the context menu's **Playback**
+for the camera under the pointer, from five minutes ago) plays the
+recordings ([recording.md](recording.md)) on the screen. It needs the
+`playback` permission.
+
+![Playback, four cameras](../tests/ui/playback_quad.png)
+
+- **Video**, at the left, 16:9: one camera large, or two to four in a 2x2
+  grid, each with its name and the stream it plays. The live view is
+  hidden while the page is open and has given its decoders over (the SSR621Q
+  has four); closing the page brings it back at once, from the GOP each
+  stream keeps. Recording never stops. A tile with nothing recorded at the
+  clock says **No recording**; at the end of what is recorded, **End of
+  the recordings**; with no decoder to be had, **No decoder free** (asked
+  for again). A click on a tile makes it the one Snapshot takes.
+- **Calendar**: a month, the days with video of the chosen cameras
+  underlined in the accent, today outlined, the day shown lit; a click on
+  a day plays it from its first video. The arrows change the month.
+  (`ui_calendar.c`, the look BACKUP's search has.)
+- **Cameras**: every configured channel; a click adds or removes it, at
+  most four at once (the decoders: more says so). Each plays **Auto**,
+  **Main** or **Sub** (the button beside it cycles): Auto is the main
+  stream for one camera, and for two to four the sub-stream where that
+  day has it recorded (`record.sub`), else the main one, as small live
+  tiles show the sub-stream.
+- **Transport**: slower and faster (`<<` `>>`), a picture back and
+  forward (when paused), play/pause, the speed, the clock; zoom 24h, 6h,
+  1h, 10m; **In** and **Out** (a range, shaded on the timeline);
+  **Snapshot** (of the picture shown, kept in the snapshot directory and
+  named after the recorded moment); **Back up** (the range In..Out of
+  the chosen tile's camera: with the backup jobs, when they are in vigil;
+  until then it says not yet).
+- **Speeds**: 1/4x, 1/2x, 1x, 2x, 4x decode every picture at that pace;
+  8x, 16x, 32x, 64x decode only the keyframes ("key" beside the speed),
+  at most eight a second per camera; slower than 1/4x goes backwards,
+  -1x to -64x, keyframe by keyframe. A picture forward decodes the next
+  one; a picture back decodes from the keyframe before the previous
+  picture up to it (the pictures between flash by: the decoders show
+  whatever they decode).
+- **Timeline**: the day, a row per camera: its recorded spans (green; the
+  sub-stream's blue), its events as marks above them in their type's
+  colour (motion amber, person red, face magenta, vehicle cyan, line
+  violet, intrusion red, video loss grey, tamper orange, alarm input
+  yellow), the playhead white. 24 h shows the whole day, the others a
+  window that follows the playhead. A click seeks; a drag shows where it
+  would go and seeks on release. The wheel over it zooms. While today is
+  shown, its spans are read again every 10 s. Playing past midnight
+  moves the page to the next day.
+- **Gaps** are jumped: when no camera has video for 2 s, the clock goes
+  on to the next video of any of them, and "No recording: on to 14:37:12"
+  shows for a moment. The cameras play on one clock: one whose video has
+  not been read yet holds the others.
+
+![Zoomed to one hour](../tests/ui/playback_zoom.png)
+
+Keys (the help, F1, lists them): **Left**/**Right** back or on 10 s
+(**Shift** a minute), **Space** pause and play, **+**/**-** faster,
+slower, **,**/**.** a picture back, on, **Home**/**End** the day's start
+and its last video, **PgUp**/**PgDn** the day before, after, **I**/**O**
+In and Out, **S** snapshot, **Z** the next zoom, **Up**/**Down** zoom on
+the timeline when it has the focus, **Esc** back. The arrows keep moving
+in the calendar and the camera list when one of them has the focus.
+
+What the page shows comes from `ui_play_src_t` (`src/ui/ui_play.h`),
+filled by `src/app/ui_play_bridge.c`, never from the disk on the UI
+thread: the calendar's days from the chunk table in RAM, a day's spans and
+events from a thread of the bridge (asked for, picked up when ready), the
+video from the player's reader thread (`src/core/playback.c`). The bridge
+hides the live tiles (`channels_set_tiles`), borrows HAL channels 0..3
+(`channels_lend`) for the player's four tracks, places their tiles and
+gives everything back when the page closes (`channels_reclaim`; the live
+view places its tiles again, `ui_live_tiles_again`). The source has room
+for two more: `backup` (a range to the backup jobs) and `audio` (a
+camera's sound on HDMI once recordings carry audio); the page offers them
+when they are set.
 
 ## PTZ
 
