@@ -25,9 +25,11 @@
 #include "hal.h"
 #include "hal_display.h"
 #include "hal_audio.h"
+#include "logs.h"
 #include "log.h"
 #include "ptz.h"
 #include "ui_bridge.h"
+#include "ui_logs.h"
 
 #ifndef VIGIL_VERSION
 #define VIGIL_VERSION "dev"
@@ -749,7 +751,13 @@ static int alarms_note_ui(ui_alarm_note_t *n)
     return 1;
 }
 
-static int alarms_ack_ui(unsigned id, const char *who, long long now) { return alarm_ack_at(id, who, (time_t)now); }
+static int alarms_ack_ui(unsigned id, const char *who, long long now)
+{
+    int n = alarm_ack_at(id, who, (time_t)now);
+    if (n && id) oplog_pushf(who, "screen", "alarm_ack", "alarm %u", id);
+    else if (n) oplog_pushf(who, "screen", "alarm_ack", "all: %d", n);
+    return n;
+}
 
 static int buzzer_test_ui(int on)
 {
@@ -763,8 +771,8 @@ static const ui_alarms_t k_alarms = {
     .n_sources = ALARM_SRC_N, .source_keys = alarm_src_keys, .source_label = alarm_src_label,
     .per_camera = alarm_src_per_camera, .gen = alarm_gen, .list = alarms_list_ui, .history = alarms_history_ui,
     .ack = alarms_ack_ui, .next_note = alarms_note_ui, .buzzing = alarm_buzzing, .buzzer_test = buzzer_test_ui,
-    /* With the snapshots (snapshot.h) the action takes pictures. */
-    .snapshots = 0,
+    /* vigild's snapshots (snapshot.h) take the action's pictures. */
+    .snapshots = 1,
 };
 
 int ui_bridge_init(ui_model_t *m)
@@ -816,5 +824,6 @@ int ui_bridge_init(ui_model_t *m)
     m->out_margins = out_margins;
     m->out_picture = out_picture;
     m->out_volume = out_volume;
+    ui_logs_set_source(ui_logs_bridge());
     return 0;
 }

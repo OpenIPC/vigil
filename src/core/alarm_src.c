@@ -21,8 +21,8 @@ const char *const alarm_src_labels[ALARM_SRC_N] = {
     "Network cable unplugged", "IP address conflict", "Logins locked out",
 };
 
-_Static_assert((int)CH_EV_TYPES == (int)ALARM_CAMERA_OFFLINE && (1u << ALARM_VIDEO_LOSS) == CH_EV_VIDEO_LOSS &&
-                   (1u << ALARM_OTHER) == CH_EV_OTHER && (1u << ALARM_LINE) == CH_EV_LINE,
+_Static_assert((int)CH_EV_TYPES == (int)ALARM_SRC_CAMERA_OFFLINE && (1u << ALARM_SRC_VIDEO_LOSS) == CH_EV_VIDEO_LOSS &&
+                   (1u << ALARM_SRC_OTHER) == CH_EV_OTHER && (1u << ALARM_SRC_LINE) == CH_EV_LINE,
                "the camera events come first, by their bit");
 
 const char *alarm_src_name(int src) { return src >= 0 && src < ALARM_SRC_N ? alarm_src_keys[src] : NULL; }
@@ -35,7 +35,7 @@ int alarm_src_bit(const char *name)
     return -1;
 }
 
-int alarm_src_per_camera(int src) { return (src >= 0 && src < CH_EV_TYPES) || src == ALARM_CAMERA_OFFLINE; }
+int alarm_src_per_camera(int src) { return (src >= 0 && src < CH_EV_TYPES) || src == ALARM_SRC_CAMERA_OFFLINE; }
 
 const char *alarm_act_name(int bit)
 {

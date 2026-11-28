@@ -18,7 +18,7 @@ The same actions are in the HTTP API ([api.md](api.md#management)).
 | | Ports | works | The web server's (`web.listen`, 80), the API's (`api.listen`, 8080), ONVIF's (`onvif_server.port`, 8899) and NETIP's (`netip_server.port`, 34567) ports, moved at once when saved, each with what it listens on now (or why not); the RTSP port (554) kept for a server vigild does not have yet, said so on the page. No two on one port; a port that is taken is refused with the reason. |
 | | DDNS | works | dyndns2 (Dyn and compatibles), No-IP, or a custom URL, every N minutes, through curl. |
 | | UPnP | stored | The settings are kept; vigild has no UPnP client yet. |
-| | SMTP | works | A test mail; trouble (disk full, recording failed, a camera offline) mailed, at most one mail per 10 minutes, through curl. |
+| | SMTP | works | A test mail; trouble (disk full, recording failed, a camera offline) mailed, at most one mail per 10 minutes, through curl. A camera event's snapshots mailed as attachments when `snapshot.mail` is on ([Snapshots](#snapshots)); no page sets that yet. |
 | | Alarm center | works | Every event POSTed as JSON to `http://server:port/path`, and a heartbeat. |
 | | QoS | works | DSCP marking of vigild's own packets (`qos`): off, standard (RFC 4594: video AF41, management CS2, cameras AF41, alarms AF21) or custom values 0..63 per class; applied at once. Other programs (sshd, ntpd) are not marked: the firmware's kernel has no netfilter, so no iptables `DSCP` target. |
 | | P2P | none | vigil has no P2P service; the page says so. |
@@ -37,7 +37,7 @@ The same actions are in the HTTP API ([api.md](api.md#management)).
 
 Settings that are vigild's own live in `/etc/vigil.yaml` like every other
 setting ([api.md](api.md#the-configuration-file)): `record.on_full`,
-`schedule`, `quota`, `nas`, `ddns`, `upnp`, `smtp`, `alarm`, `time.ntp`,
+`snapshot`, `schedule`, `quota`, `nas`, `ddns`, `upnp`, `smtp`, `alarm`, `time.ntp`,
 `time.ntp_interval`, `ui.language`, `ui.date_format`, `ui.time_format`.
 Users and groups are in `/etc/vigil.users.yaml` (mode 0600). Passwords in
 either file are sealed with the key in `/etc/vigil.key` ([security.md](security.md)). What belongs to
@@ -201,6 +201,27 @@ each LBA range once.
 - `record.segment` stays in seconds in the file and the API, so existing
   files, `-S` and clients keep working; the UI shows minutes.
 
+## Snapshots
+
+Still pictures ([api.md](api.md#snapshots)) are kept in one directory of
+JPEG files on the recording disk: `snapshot.path`, else next to the
+recordings (`record.path` `/mnt/sda1/rec`: `/mnt/sda1/snapshots`), or a
+USB stick by giving its path. Like a recording directory it is used only
+on a disk: never the root filesystem (the flash) unless
+`record.allow_rootfs`, never a RAM or flash filesystem, never read-only;
+with no disk there a picture is refused, not written to the flash. The
+files' names say the channel, the time and why (`manual`, or the camera
+event: `motion`, `human`, ...). After each picture the oldest go while the
+directory's snapshots take more than `snapshot.max_mb` (1 GiB by default;
+nothing but snapshots' files is touched). While a disk is being unmounted
+or formatted (Disk Manager), no picture is written to it. An event's
+pictures (`cameras[].snapshot_on_event`, `snapshot.event_count`,
+`snapshot.event_interval`) are mailed together through the SMTP settings
+when `snapshot.mail` is on: a `multipart/mixed` message with the JPEGs as
+base64 attachments, through curl like the other mails. The settings have no
+page of their own yet (the Alarm page will hold the per-event actions);
+they are in `vigil.yaml` and the API's `snapshot` section.
+
 ## Time
 
 The time zone is one of a list of named zones (tzdata's strings, each one
@@ -358,6 +379,77 @@ posts to the alarm center through the same job as the event feed's. The
 buzzer is a GPIO through `/sys/class/gpio` (`sys_gpio.c`) when
 `alarm_actions.buzzer_gpio` names one, else the board's own
 (`hal_buzzer`; on the SSR621Q NVR GPIO 34, not tried on the board yet).
+
+## Logs
+
+Operation -> **Logs** ([ui.md](ui.md#logs)) and `/api/v1/logs`
+([api.md](api.md#logs)) show three logs.
+
+| Log | What | Kept |
+|---|---|---|
+| System | The firmware's syslog (BusyBox `logread`; vigild's own lines are in it, it runs with `-s`) and the kernel's (dmesg), read when shown, filtered by level and text. | The firmware's RAM ring only. Export saves it to a disk. |
+| Alarm | A camera's events as they start and stop (`motion`, `human`, `face`, `vehicle`, ... as the camera reports them), a camera `offline` (it cannot be reached, or the stream was lost; with why) and back, `rec_failed` (writing failed), `rec_off` (no disk, not a disk, read-only) and back, `disk_full` (`record.on_full: stop`) and room again, `disk_error` (a format failed), `disk_smart` (SMART turned warning or failing, and good again), `disk_bad_sectors` (a surface scan found bad ranges), `no_decoder`. Each with the time, the channel (or none), the type, start / stop, a detail. | vigild: RAM, the disk, a short copy on flash (below). |
+| Operation | Who did what: `login` (the screen, the web page, the API; NETIP, RTSP and ONVIF clients too), `login_failed` (with the user name tried, the address, how many in a row), `lockout`, `logout`, `config_saved` (the section and the names of the fields that changed, never a value: `record: path, segment`, `cameras: 2 -> 3 items; [3] url, name`), `user_added`, `user_changed`, `user_deleted`, `group_*`, `password_changed`, `reboot`, `shutdown`, `factory_reset`,
+`config_export`, `config_import`, `config_reset`, `ptz_preset_set` /
+`remove` / `rename`, `start` and `stop` of vigild, `disk_format`, `disk_mount`, `disk_unmount`, `scan_start` / `pause` / `resume` / `stop`, `smart_selftest`, `network_changed` / `confirmed` / `rolled_back`, `wifi_changed`, `time_zone_set`, `clock_set`, `ntp_servers_set`, `hostname_set`, `log_export`. Each with the user, where from (`screen`, `web`, `api`, `onvif`, `netip`, `rtsp`, `system`) and a detail. | As the alarm log. |
+
+A login through the API is a check of every request: it is logged once
+per user and address, and again after a quiet half hour (so are RTSP,
+ONVIF and NETIP sessions); a login on the screen or the web page is logged
+each time. Every failure is logged; an address that keeps failing is
+locked out (logged once per lockout) and its refused attempts are not.
+
+**Where they are kept, and the flash.** The board's NOR flash is 16 MiB
+with a jffs2 overlay: a motion event written to it every few seconds
+would wear it out in months. So:
+
+- **RAM** first: the newest 1000 alarms and 500 operations, in rings that
+  any thread adds to without touching a file.
+- **The recording disk**, when there is one: once a second the new
+  entries are appended to `vigil-logs/alarms.log` and
+  `vigil-logs/operations.log` beside the recording directory, on its disk
+  (`record.path` `/mnt/sda1/rec` -> `/mnt/sda1/vigil-logs/`; inside the
+  recording directory when it is the disk's top). One line an entry,
+  tab-separated; past 2 MiB (alarms) or 512 KiB (operations) a file is
+  rotated, 8 and 4 files kept: about 16 MiB and 2 MiB of history. A disk
+  that comes later gets what happened meanwhile; one that fails is let go
+  (logged) and taken back when it is there again. A format or an unmount
+  of that disk (Disk Manager, the API) closes the files first, as it holds
+  recording off, so the logs never keep it busy. Mode 0600.
+- **The flash**, rarely and small: the newest 200 operations in
+  `/etc/vigil-logs/operations-recent.log` (beside `vigil.yaml`), written
+  whole and atomically (a new file, fsync, rename) at most every 10
+  minutes when something new happened, and at a clean stop (a reboot or
+  shutdown from the UI or the API, SIGTERM). The newest 100 alarms go
+  to `alarms-recent.log` the same way, but only while there is no disk.
+  At most 144 writes of about 30 KiB a day, typically a few.
+
+At the next start the flash copies come back into RAM; with a disk, the
+entries it lacks are appended to it, and every entry has an id unique
+across boots, so none is there twice. What a crash costs: the last
+second on the disk, the last 10 minutes of the flash copy without one.
+The audit survives a formatted or swapped recording disk through its
+flash copy (the last 200).
+
+**For other parts of vigild.** `oplog_push(user, source, action,
+detail)` (`src/core/logs.h`; `NULL` user and source: the thread's
+actor, see below) and `alarmlog_push(channel, type, active, detail)`.
+Already called: `config_put_json`, `users.c` (users, groups, the system
+password), `mgmt.c` (reboot, shutdown, format, mount, unmount, scans,
+self-tests, network, time, host name, factory reset), `backup.c`
+(`config_export` with the file's name and whether the passwords are in
+it, `config_import` when applied or refused with where it came from and
+what it brought, `config_reset`; an import or reset is also a
+`config_saved` naming the sections that changed), `ptz.c`
+(`ptz_preset_set`, `ptz_preset_remove`, `ptz_preset_rename`), the logins
+of the API, the zero channel, ONVIF, NETIP, RTSP and the screen, the
+screen's logout, the exports. Waiting for its branch: `firmware_upgrade`
+(start, done, failed: the detail says which image and why; never a
+password). The actor: whoever takes requests on a thread says who sends
+them (`oplog_actor(user, source, address)`: the API's authorization
+hook, the zero channel's login, ONVIF, the NETIP and RTSP servers, the
+UI bridge for the main thread), so code called from any of them logs the
+right user without being told. A secret never goes into a detail.
 
 ## On systems vigild does not manage
 

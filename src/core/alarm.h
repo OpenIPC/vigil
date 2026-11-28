@@ -47,16 +47,16 @@
 
 typedef enum {
     /* 0..CH_EV_TYPES-1: the camera's events, 1 << src their CH_EV_* bit (channel.h) */
-    ALARM_MOTION = 0, ALARM_HUMAN, ALARM_FACE, ALARM_VEHICLE, ALARM_LINE, ALARM_INTRUSION, ALARM_VIDEO_LOSS,
-    ALARM_TAMPER, ALARM_ALARM_IN, ALARM_OTHER,
-    ALARM_CAMERA_OFFLINE,      /* a camera's stream cannot be had for ALARM_OFFLINE_SECS */
-    ALARM_DISK_FULL,                /* recording stopped for want of room (record.on_full: stop) */
-    ALARM_DISK_ERROR,               /* the recording disk read-only or failing, or SMART says failing */
-    ALARM_NO_DISK,                  /* recording is set up and waits for its disk */
-    ALARM_REC_FAILED,               /* a camera's recording failed to write */
-    ALARM_NET_DOWN,                 /* the Ethernet cable is unplugged (no carrier) */
-    ALARM_IP_CONFLICT,              /* another device answers for this recorder's address */
-    ALARM_LOGIN_LOCKOUT,            /* logins from an address locked out after wrong passwords */
+    ALARM_SRC_MOTION = 0, ALARM_SRC_HUMAN, ALARM_SRC_FACE, ALARM_SRC_VEHICLE, ALARM_SRC_LINE, ALARM_SRC_INTRUSION, ALARM_SRC_VIDEO_LOSS,
+    ALARM_SRC_TAMPER, ALARM_SRC_ALARM_IN, ALARM_SRC_OTHER,
+    ALARM_SRC_CAMERA_OFFLINE,      /* a camera's stream cannot be had for ALARM_OFFLINE_SECS */
+    ALARM_SRC_DISK_FULL,                /* recording stopped for want of room (record.on_full: stop) */
+    ALARM_SRC_DISK_ERROR,               /* the recording disk read-only or failing, or SMART says failing */
+    ALARM_SRC_NO_DISK,                  /* recording is set up and waits for its disk */
+    ALARM_SRC_REC_FAILED,               /* a camera's recording failed to write */
+    ALARM_SRC_NET_DOWN,                 /* the Ethernet cable is unplugged (no carrier) */
+    ALARM_SRC_IP_CONFLICT,              /* another device answers for this recorder's address */
+    ALARM_SRC_LOGIN_LOCKOUT,            /* logins from an address locked out after wrong passwords */
     ALARM_SRC_N
 } alarm_src_t;
 

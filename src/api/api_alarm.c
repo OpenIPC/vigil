@@ -18,6 +18,7 @@
 #include "api_int.h"
 #include "cJSON.h"
 #include "civetweb.h"
+#include "logs.h"
 
 static cJSON *actions_json(unsigned acts)
 {
@@ -126,6 +127,10 @@ static int do_ack(struct mg_connection *conn)
     const char *who = api_request_user();
     int n = alarm_ack_by(id ? (unsigned)v : 0, who && who[0] ? who : "api");
     if (id && !n) return send_error(conn, 404, "no such alarm waiting to be acknowledged", NULL);
+    if (n) {
+        if (id) oplog_pushf(NULL, NULL, "alarm_ack", "alarm %u", (unsigned)v);
+        else oplog_pushf(NULL, NULL, "alarm_ack", "all: %d", n);
+    }
     cJSON *out = cJSON_CreateObject();
     cJSON_AddNumberToObject(out, "acknowledged", n);
     return send_json(conn, 200, out);

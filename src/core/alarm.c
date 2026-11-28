@@ -341,7 +341,7 @@ static void start(akey_t *k, int src, int ch, time_t t, const char *detail, time
         ui_add(ALARM_UI_TOAST, ch, src, 0, text);
         acts |= ALARM_ACT_TOAST;
     }
-    if (rule->popup && ch >= 0 && src != ALARM_CAMERA_OFFLINE) {
+    if (rule->popup && ch >= 0 && src != ALARM_SRC_CAMERA_OFFLINE) {
         ui_add(ALARM_UI_POPUP, ch, src, g_set.popup_secs, NULL);
         acts |= ALARM_ACT_POPUP;
     }
@@ -623,10 +623,10 @@ static void tell(int src, int ch, int on, const char *detail, time_t now)
 void alarm_poll_channels(time_t now)
 {
     static const struct { int src; const char *const states[4]; } rec[] = {
-        { ALARM_DISK_FULL, { "disk full" } },
-        { ALARM_REC_FAILED, { "failed" } },
-        { ALARM_DISK_ERROR, { "read-only", "error", "not a disk" } },
-        { ALARM_NO_DISK, { "waiting for disk" } },
+        { ALARM_SRC_DISK_FULL, { "disk full" } },
+        { ALARM_SRC_REC_FAILED, { "failed" } },
+        { ALARM_SRC_DISK_ERROR, { "read-only", "error", "not a disk" } },
+        { ALARM_SRC_NO_DISK, { "waiting for disk" } },
     };
     char cams[sizeof rec / sizeof rec[0]][64];
     memset(cams, 0, sizeof cams);
@@ -638,8 +638,8 @@ void alarm_poll_channels(time_t now)
         if (!there || up) g_poll.down_since[i] = 0;
         else if (!g_poll.down_since[i]) g_poll.down_since[i] = now;
         int offline = g_poll.down_since[i] && now - g_poll.down_since[i] >= ALARM_OFFLINE_SECS;
-        tell(ALARM_CAMERA_OFFLINE, i, offline, st.main_state, now);
-        tell(ALARM_VIDEO_LOSS, i, there && st.main_status == CH_NO_VIDEO, "no video", now);
+        tell(ALARM_SRC_CAMERA_OFFLINE, i, offline, st.main_state, now);
+        tell(ALARM_SRC_VIDEO_LOSS, i, there && st.main_status == CH_NO_VIDEO, "no video", now);
         for (size_t r = 0; there && r < sizeof rec / sizeof rec[0]; ++r)
             for (int k = 0; k < 4 && rec[r].states[k]; ++k)
                 if (!strcmp(st.rec_state, rec[r].states[k])) {

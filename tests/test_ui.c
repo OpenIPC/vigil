@@ -34,10 +34,14 @@
 #include "hal_audio.h"
 #include "hal_ui.h"
 #include "input_evdev.h"
+#include "logs.h"
+#include "sys.h"
+#include "sys_log.h"
 #include "ui_app.h"
 #include "ui_bridge.h"
 #include "ui_cursor.h"
 #include "ui_layout.h"
+#include "ui_logs.h"
 #include "ui_osk.h"
 #include "ui_theme.h"
 #include "theme_tokens.h"
@@ -166,6 +170,7 @@ static int        g_channels = 4;       /* the platform's, as the model says */
 static void shots_status(int idx, ui_chan_t *st);
 static void quiet(void);
 static void key(int code);
+static void shots_logs(void);
 static lv_obj_t *focused(void);
 static int g_kbd[2];
 static lv_obj_t *nth_of(const lv_obj_class_t *cls, int nth);
@@ -226,6 +231,28 @@ static int g_ev;
 
 static time_t g_now = 1795703525;                       /* 2026-11-26 14:32:05 UTC */
 static time_t fake_now(void) { return g_now; }
+
+/* Snapshots: each request answers on its second look, the third
+ * channel's (an error on the tile) with a failure. */
+static int g_snap_ch[8], g_snap_n, g_snap_looks[8];
+static int fake_snapshot(int ch)
+{
+    if (g_snap_n >= 8) return -1;
+    g_snap_ch[g_snap_n] = ch;
+    g_snap_looks[g_snap_n] = 0;
+    return ++g_snap_n;
+}
+static int fake_snapshot_result(int id, char *msg, size_t cap)
+{
+    if (id < 1 || id > g_snap_n) return -1;
+    if (++g_snap_looks[id - 1] < 2) return 0;
+    if (g_snap_ch[id - 1] == 2) {
+        snprintf(msg, cap, "the camera: no answer in time; no picture");
+        return -1;
+    }
+    snprintf(msg, cap, "ch%02d_20261126-143205-000_manual.jpg", g_snap_ch[id - 1] + 1);
+    return 1;
+}
 
 static ui_event_t g_more[8];             /* pushed by the steps */
 static int        g_n_more, g_more_read;
@@ -1700,9 +1727,10 @@ static void test_context_and_full_screen(void)
     button(BTN_RIGHT);
     run(50);
     CHECK(ui_popup_is_open() && !find("Full screen", 1) && !find("Pin navigation bar", 1) &&
-          !find("Next page", 1), "the context menu has nothing but its seven items");
+          !find("Next page", 1), "the context menu has nothing but its eight items");
     {
-        static const char *const order[] = { "Main menu", "Channels", "Playback", "Record", "PTZ", "Display", "Split" };
+        static const char *const order[] = { "Main menu", "Snapshot", "Channels", "Playback", "Record", "PTZ",
+                                             "Display", "Split" };
         int prev = -1, ok = 1;
         for (size_t i = 0; i < sizeof order / sizeof order[0]; ++i) {
             lv_obj_t *l = find(order[i], 1);
@@ -1711,7 +1739,7 @@ static void test_context_and_full_screen(void)
             ok &= l && y > prev;
             prev = l ? y : prev;
         }
-        CHECK(ok, "context menu: Main menu, Channels, Playback, Record, PTZ, Display, Split");
+        CHECK(ok, "context menu: Main menu, Snapshot, Channels, Playback, Record, PTZ, Display, Split");
     }
     shot("context");
     button(BTN_RIGHT);                          /* right again: closed */
@@ -4007,10 +4035,14 @@ static void test_alarm_pages(void)
     run(100);
     CHECK(find("this camera's", 0) && find("Full screen, Message, Mail, PTZ", 1),
           "Yard's motion: a rule of its own, what it does");
-    lv_obj_t *ev = dd_near("Its events from");
+    lv_obj_t *ev = dd_near("Its events from"), *pics = dd_near("Pictures");
     if (ev) {
         lv_dropdown_set_selected(ev, 2);
         lv_obj_send_event(ev, LV_EVENT_VALUE_CHANGED, NULL);
+    }
+    if (pics) {
+        lv_dropdown_set_selected(pics, 1);
+        lv_obj_send_event(pics, LV_EVENT_VALUE_CHANGED, NULL);
     }
     static vigil_config_t c, before;
     config_get(&before);
@@ -4029,11 +4061,13 @@ static void test_alarm_pages(void)
     for (int i = 0; same && i < c.n_cameras; ++i)
         same = !strcmp(c.cameras[i].url, before.cameras[i].url) && !strcmp(c.cameras[i].name, before.cameras[i].name) &&
                (i == 1 || !strcmp(c.cameras[i].events, before.cameras[i].events));
-    CHECK(!strcmp(c.cameras[1].events, "onvif") && same,
+    CHECK(!strcmp(c.cameras[1].events, "onvif") && !strcmp(c.cameras[1].snapshot_on_event, "on") && same,
           "Yard's events from ONVIF, the cameras otherwise as they were, passwords too (%s)", c.cameras[1].events);
-    if (ev) {
+    if (ev && pics) {
         lv_dropdown_set_selected(ev, 0);
         lv_obj_send_event(ev, LV_EVENT_VALUE_CHANGED, NULL);
+        lv_dropdown_set_selected(pics, 0);
+        lv_obj_send_event(pics, LV_EVENT_VALUE_CHANGED, NULL);
         click_text(SAVE);
         run(100);
     }
@@ -4073,8 +4107,9 @@ static void test_alarm_pages(void)
 
     /* Actions: the buzzer test (the board's own: hal_buzzer). */
     nav_to("Actions");
-    CHECK(find("Full screen for (s)", 0) && find("Buzzer GPIO", 0) && find("Mail alarms to", 0),
-          "Actions: alarm_actions' form");
+    CHECK(find("Full screen for (s)", 0) && find("Buzzer GPIO", 0) && find("Mail alarms to", 0) &&
+              find("Snapshots", 0) && find("Pictures per event", 0),
+          "Actions: alarm_actions' form, and the snapshots'");
     g_buzzer = -1;
     click_btn("Test the buzzer");
     CHECK(g_buzzer == 1 && find("Sounding for a second", 0), "the buzzer on");
@@ -4088,7 +4123,7 @@ static void test_alarm_pages(void)
     /* Yard's motion: Yard full screen for popup_secs, then the grid back. */
     alarm_apply(&c);
     time_t t = g_now;
-    alarm_report_at(ALARM_MOTION, 1, ALARM_ORIG_CAMERA, ALARM_START, "VideoMotion", t);
+    alarm_report_at(ALARM_SRC_MOTION, 1, ALARM_ORIG_CAMERA, ALARM_START, "VideoMotion", t);
     alarm_turn(t);
     CHECK(g_tiles[1].w == W && g_tiles[0].w == 0, "the popup: Yard full screen (%d)", g_tiles[1].w);
     CHECK(find("Yard: Motion: VideoMotion", 1), "its message");
@@ -4096,7 +4131,7 @@ static void test_alarm_pages(void)
     shot("alarm_popup");
     run(c.alarm_actions.popup_secs * 1000 + 200);
     CHECK(g_tiles[0].w == W / 2 && g_tiles[1].w == W / 2, "after %d s: the grid it came from", c.alarm_actions.popup_secs);
-    alarm_report_at(ALARM_MOTION, 1, ALARM_ORIG_CAMERA, ALARM_STOP, NULL, t + 12);
+    alarm_report_at(ALARM_SRC_MOTION, 1, ALARM_ORIG_CAMERA, ALARM_STOP, NULL, t + 12);
     alarm_turn(t + 12);
     CHECK(!find("alarm on", 1), "over: the chip gone");
 
@@ -4104,18 +4139,18 @@ static void test_alarm_pages(void)
     move_to(W / 2, H - 1);
     run(300);
     click_text("Main menu");
-    alarm_report_at(ALARM_MOTION, 1, ALARM_ORIG_CAMERA, ALARM_START, NULL, t + 60);
+    alarm_report_at(ALARM_SRC_MOTION, 1, ALARM_ORIG_CAMERA, ALARM_START, NULL, t + 60);
     alarm_turn(t + 60);
     while (ui_page_top()) button(BTN_RIGHT);
     run(200);
     CHECK(g_tiles[0].w == W / 2, "a menu was open: no popup");
-    alarm_report_at(ALARM_MOTION, 1, ALARM_ORIG_CAMERA, ALARM_STOP, NULL, t + 61);
+    alarm_report_at(ALARM_SRC_MOTION, 1, ALARM_ORIG_CAMERA, ALARM_STOP, NULL, t + 61);
 
     /* Disk full: the buzzer until acknowledged; F9. */
-    alarm_report_at(ALARM_DISK_FULL, -1, ALARM_ORIG_STATE, ALARM_START, "CAM1", t + 62);
+    alarm_report_at(ALARM_SRC_DISK_FULL, -1, ALARM_ORIG_STATE, ALARM_START, "CAM1", t + 62);
     alarm_turn(t + 62);
     CHECK(g_alarm_buzz == 1 && g_buzzer == 1, "disk full: the buzzer sounds");
-    alarm_report_at(ALARM_DISK_FULL, -1, ALARM_ORIG_STATE, ALARM_STOP, NULL, t + 63);
+    alarm_report_at(ALARM_SRC_DISK_FULL, -1, ALARM_ORIG_STATE, ALARM_STOP, NULL, t + 63);
     alarm_turn(t + 63);
     CHECK(g_buzzer == 1 && find("1 alarm over, to acknowledge", 0), "over, latched: still sounding, the chip says so");
     move_to(W / 2, H / 2);
@@ -4128,8 +4163,8 @@ static void test_alarm_pages(void)
     CHECK(g_buzzer == 0 && !find("to acknowledge", 1) && find("1 alarm acknowledged", 1), "F9: acknowledged, silent");
 
     /* Live alarms: what is on now and the history. */
-    alarm_report_at(ALARM_TAMPER, 0, ALARM_ORIG_CAMERA, ALARM_START, "VideoBlind", t + 70);
-    alarm_report_at(ALARM_LOGIN_LOCKOUT, -1, ALARM_ORIG_AUTH, ALARM_PULSE, "192.168.1.66", t + 70);
+    alarm_report_at(ALARM_SRC_TAMPER, 0, ALARM_ORIG_CAMERA, ALARM_START, "VideoBlind", t + 70);
+    alarm_report_at(ALARM_SRC_LOGIN_LOCKOUT, -1, ALARM_ORIG_AUTH, ALARM_PULSE, "192.168.1.66", t + 70);
     alarm_turn(t + 70);
     run(3 * VG_DURATION_TOAST);
     move_to(W / 2, H - 1);
@@ -4144,7 +4179,7 @@ static void test_alarm_pages(void)
     run(100);
     CHECK(find("on, acknowledged", 0), "one acknowledged: still on");
     while (ui_page_top()) button(BTN_RIGHT);
-    alarm_report_at(ALARM_TAMPER, 0, ALARM_ORIG_CAMERA, ALARM_STOP, NULL, t + 80);
+    alarm_report_at(ALARM_SRC_TAMPER, 0, ALARM_ORIG_CAMERA, ALARM_STOP, NULL, t + 80);
     alarm_turn(t + 90);
     g_now = t;
     ui_app_refresh();
@@ -4328,6 +4363,47 @@ static lv_obj_t *focused(void)
 }
 
 static int has_focus(lv_obj_t *o) { return o && lv_obj_has_state(o, LV_STATE_FOCUSED); }
+
+/* Snapshot from the context menu (of the tile it opened on) and from S or
+ * F12 (the selected tile): a toast when the worker answers. */
+static void test_snapshot_menu(void)
+{
+    quiet();
+    int n0 = g_snap_n;
+    move_to(900, 200);                          /* over CAM2 (Yard) */
+    button(BTN_RIGHT);
+    run(50);
+    click_text("Snapshot");
+    CHECK(g_snap_n == n0 + 1 && g_snap_ch[n0] == 1, "context menu Snapshot: of the tile under the pointer (CAM2)");
+    run(500);
+    CHECK(find("Yard: snapshot saved (ch02_20261126-143205-000_manual.jpg)", 1), "a toast with the file");
+    shot("snapshot_toast");
+    quiet();
+    move_to(300, 500);                          /* CAM3: its camera gives none */
+    button(BTN_RIGHT);
+    run(50);
+    click_text("Snapshot");
+    run(500);
+    CHECK(g_snap_ch[g_snap_n - 1] == 2 && find("no snapshot: the camera: no answer in time", 1),
+          "a failed snapshot says why");
+    quiet();
+}
+
+static void test_snapshot_keys(void)
+{
+    quiet();
+    int n0 = g_snap_n;
+    click_at(300, 200);                         /* CAM1 selected */
+    run(VG_DURATION_DOUBLE_CLICK + 100);
+    key(KEY_S);
+    run(500);
+    CHECK(g_snap_n == n0 + 1 && g_snap_ch[n0] == 0 && find("Gate: snapshot saved", 1), "S: a snapshot of CAM1");
+    quiet();
+    key(KEY_F12);
+    run(500);
+    CHECK(g_snap_n == n0 + 2 && g_snap_ch[n0 + 1] == 0, "F12: the same");
+    quiet();
+}
 
 static void test_keyboard_live(void)
 {
@@ -5778,6 +5854,7 @@ static int shots_4(void)
     click_text("Channel info");
     shot("channel-info");
     button(BTN_RIGHT);
+    shots_logs();
     click_btn("Configuration");
     shot("config-export");
     click_text("Import");
@@ -6054,6 +6131,278 @@ static int shots(void)
     return rc;
 }
 
+/* ---- Operation -> Logs ---------------------------------------------------------------------- */
+
+static char g_log_dir[256];
+
+static int fake_targets(char out[][96], int max)
+{
+    if (max < 1) return 0;
+    snprintf(out[0], 96, "%.95s", g_log_dir);
+    return 1;
+}
+
+static int logs_run(const char *const *argv, const char *input, int timeout_s, char *out, size_t cap)
+{
+    (void)input;
+    (void)timeout_s;
+    if (strcmp(argv[0], "logread")) {
+        snprintf(out, cap, "%s: not found", argv[0]);
+        return 127;
+    }
+    snprintf(out, cap,
+             "Nov 26 14:20:01 nvr daemon.info vigil[812]: platform generic: display yes, decoder yes; 2 camera(s)\n"
+             "Nov 26 14:20:02 nvr daemon.info vigil[812]: CAM1 192.168.1.10: online\n"
+             "Nov 26 14:21:40 nvr daemon.warn vigil[812]: CAM2 192.168.1.11: no video for 10 s, 0 frames\n"
+             "Nov 26 14:25:13 nvr daemon.err udhcpc[301]: sending discover failed\n"
+             "Nov 26 14:30:00 nvr user.notice kernel: usb 1-1: new high-speed USB device number 2\n"
+             "Nov 26 14:31:59 nvr daemon.info vigil[812]: auth: login failed from 192.168.1.66 (3 in a row)\n");
+    return 0;
+}
+
+static int logs_klog(char *buf, size_t cap)
+{
+    snprintf(buf, cap, "<6>[    0.000000] Booting Linux on physical CPU 0x0\n<4>[   12.500000] eth0: link down\n");
+    return (int)strlen(buf);
+}
+
+/* What the logs hold: alarms over the last hours of the fake clock, of
+ * every kind, more than two pages; operations by a few people. */
+static void logs_fill(void)
+{
+    logbook_clear(logs_alarms());
+    logbook_clear(logs_ops());
+    static const struct { int ch; const char *type; int active; const char *detail; } k_al[] = {
+        { 1, "motion", 1, "" }, { 1, "motion", 0, "" }, { 2, "human", 1, "RuleEngine/People" },
+        { 2, "human", 0, "" }, { 3, "offline", 1, "192.168.1.12: connection refused" },
+        { 3, "offline", 0, "online" }, { 4, "rec_failed", -1, "" }, { 0, "disk_full", 1, "sda1" },
+        { 0, "disk_smart", 1, "sda: warning: 8 reallocated sectors" }, { 2, "video_loss", 1, "" },
+    };
+    for (int i = 0; i < 130; ++i) {
+        logrec_t r = { 0 };
+        const int k = i % (int)(sizeof k_al / sizeof k_al[0]);
+        r.time = g_now - (129 - i) * 97;
+        r.ch = k_al[k].ch;
+        r.active = k_al[k].active;
+        snprintf(r.source, sizeof r.source, "vigild");
+        snprintf(r.type, sizeof r.type, "%s", k_al[k].type);
+        snprintf(r.detail, sizeof r.detail, "%s", k_al[k].detail);
+        logbook_push(logs_alarms(), &r);
+    }
+    static const struct { const char *who, *src, *act, *detail; } k_op[] = {
+        { "root", "screen", "login", "" }, { "root", "screen", "config_saved", "record: path, segment" },
+        { "", "api", "login_failed", "from 192.168.1.66, 3 in a row" },
+        { "", "api", "lockout", "from 192.168.1.66 refused for 2 s after 5 failed logins" },
+        { "anna", "web", "login", "from 192.168.1.30" }, { "root", "api", "user_added", "vera (group user)" },
+        { "root", "api", "disk_format", "sda1 as ext4" }, { "root", "screen", "logout", "" },
+        { "anna", "api", "config_saved", "cameras: [2] url, name" }, { "root", "screen", "reboot", "" },
+    };
+    for (int i = 0; i < 70; ++i) {
+        logrec_t r = { 0 };
+        const int k = i % (int)(sizeof k_op / sizeof k_op[0]);
+        r.time = g_now - (69 - i) * 311;
+        r.active = -1;
+        snprintf(r.who, sizeof r.who, "%s", k_op[k].who);
+        snprintf(r.source, sizeof r.source, "%s", k_op[k].src);
+        snprintf(r.type, sizeof r.type, "%s", k_op[k].act);
+        snprintf(r.detail, sizeof r.detail, "%s", k_op[k].detail);
+        logbook_push(logs_ops(), &r);
+    }
+}
+
+static int logs_rows_shown(void)
+{
+    int n = 0;
+    lv_obj_t *t = NULL;
+    /* The table: the gridnav container whose children are the rows. */
+    for (int i = 0; i < 400 && !t; ++i) {
+        lv_obj_t *o = nth_of(&lv_obj_class, i);
+        if (o && lv_obj_get_child_count(o) == 50 && lv_obj_check_type(lv_obj_get_child(o, 0), &lv_button_class)) t = o;
+    }
+    if (!t) return -1;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(t); ++i) n += !lv_obj_has_flag(lv_obj_get_child(t, i), LV_OBJ_FLAG_HIDDEN);
+    return n;
+}
+
+static long file_lines_in(const char *dir, const char *prefix)
+{
+    char cmd[600];
+    snprintf(cmd, sizeof cmd, "cat %s/%s* 2>/dev/null | wc -l", dir, prefix);
+    FILE *p = popen(cmd, "r");
+    long n = -1;
+    if (p && fscanf(p, "%ld", &n) != 1) n = -1;
+    if (p) pclose(p);
+    return n;
+}
+
+/* The logs' source with an export target of the test's, a system log of
+ * its own and the logs filled (logs_fill). */
+static void logs_setup(void)
+{
+    static ui_logs_src_t src;
+    static const sys_ops_t ops = { .run = logs_run, .klog = logs_klog };
+    if (ui_logs_source() != &src) src = *ui_logs_source();
+    src.export_targets = fake_targets;
+    ui_logs_set_source(&src);
+    snprintf(g_log_dir, sizeof g_log_dir, "%s/logs-export", g_out);
+    mkdir(g_log_dir, 0755);
+    char cmd[400];
+    snprintf(cmd, sizeof cmd, "rm -f '%s'/vigil-*", g_log_dir);
+    if (system(cmd)) {}
+    sys_set_ops(&ops);
+    sys_log_set_clock(fake_now);
+    logs_fill();
+}
+
+static void logs_done(void)
+{
+    sys_set_ops(NULL);
+    sys_log_set_clock(NULL);
+}
+
+/* The Logs screen's three pages, for looking at (--shots). */
+static void shots_logs(void)
+{
+    logs_setup();
+    click_text("Logs");
+    shot("logs-alarms");
+    click_text("Older " LV_SYMBOL_RIGHT);
+    shot("logs-alarms-page2");
+    click_text("Operation log");
+    shot("logs-operations");
+    click_text("System log");
+    shot("logs-system");
+    button(BTN_RIGHT);
+    logs_done();
+}
+
+static void *logs_pane_open(ui_set_t *s, lv_obj_t *pane) { return ui_logs_pane_open(s, pane, UI_LOG_ALARMS); }
+
+static void test_logs_page(void)
+{
+    logs_setup();
+
+    lv_mem_monitor_t m0, m1;
+    ui_menu_open();
+    click_text("OPERATION");
+    CHECK(find("Logs", 1), "Operation has Logs");
+    click_text("Logs");
+    CHECK(find("Alarm log", 0) && find("Detail", 0), "the Logs screen, on the alarm log");
+    CHECK(logs_rows_shown() == 50 && find("1 - 50", 0), "a page of 50 (%d)", logs_rows_shown());
+    CHECK(find("disk_smart", 0) && find("sda: warning: 8 reallocated sectors", 0), "the newest first");
+    shot("logs_alarms");
+    lv_mem_monitor(&m0);
+    click_text("Older " LV_SYMBOL_RIGHT);
+    CHECK(find("51 - 100", 0) && logs_rows_shown() == 50, "page 2");
+    click_text("Older " LV_SYMBOL_RIGHT);
+    CHECK(find("101 - 130 (the oldest)", 0) && logs_rows_shown() == 30, "page 3: the last 30 (%d)", logs_rows_shown());
+    lv_mem_monitor(&m1);
+    CHECK(m1.total_size - m1.free_size <= m0.total_size - m0.free_size + 2048,
+          "paging makes no widgets: %u -> %u bytes", (unsigned)(m0.total_size - m0.free_size),
+          (unsigned)(m1.total_size - m1.free_size));
+    click_text("Newer");
+    CHECK(find("51 - 100", 0), "back a page");
+
+    /* Filters: a type, a channel, the text. */
+    lv_obj_t *type = nth_of(&lv_dropdown_class, 1), *chan = nth_of(&lv_dropdown_class, 2);
+    dd_pick_text(type, "offline");
+    lv_obj_send_event(type, LV_EVENT_VALUE_CHANGED, NULL);
+    run(50);
+    CHECK(find("1 - 26 (the oldest)", 0) && find("offline", 0), "offline only: 26 (from 1)");
+    dd_pick(chan, 4);
+    CHECK(find("No entries match.", 0), "offline on channel 4: none");
+    dd_pick(chan, 3);
+    CHECK(find("1 - 26 (the oldest)", 0), "channel 3: all of them");
+    dd_pick(type, 0);
+    dd_pick(chan, 0);
+    lv_obj_t *search = textarea(0);
+    if (search) {
+        lv_textarea_set_text(search, "REALLOCATED");
+        lv_obj_send_event(search, LV_EVENT_READY, NULL);
+        run(50);
+    }
+    CHECK(find("1 - 13 (the oldest)", 0), "text, any case: 13");
+    shot("logs_alarms_search");
+    if (search) {
+        lv_textarea_set_text(search, "");
+        run(700);                                   /* the search follows the typing */
+    }
+    CHECK(find("1 - 50", 0), "the search cleared");
+
+    /* An entry, whole: Enter on a row from the keyboard. */
+    lv_obj_t *t = NULL;
+    for (int i = 0; i < 400 && !t; ++i) {
+        lv_obj_t *o = nth_of(&lv_obj_class, i);
+        if (o && lv_obj_get_child_count(o) == 50 && lv_obj_check_type(lv_obj_get_child(o, 0), &lv_button_class)) t = o;
+    }
+    if (pipe(g_kbd) == 0) {                     /* a keyboard, for this */
+        fcntl(g_kbd[0], F_SETFL, O_NONBLOCK);
+        input_evdev_attach_keyboard(g_kbd[0], "test keyboard");
+    }
+    run(50);
+    if (t) {
+        lv_group_focus_obj(t);                  /* the newest row */
+        key(KEY_DOWN);                          /* the next one */
+        key(KEY_ENTER);
+    }
+    CHECK(ui_popup_is_open() && find("Alarm", 0) && find("sda: warning: 8 reallocated sectors", 0),
+          "Enter on a row: the entry");
+    shot("logs_entry");
+    key(KEY_ENTER);                             /* Close has the focus */
+    CHECK(!ui_popup_is_open(), "closed");
+    close(g_kbd[1]);
+    g_kbd[1] = -1;
+    run(200);
+
+    /* Export: every page, to the disk chosen. */
+    click_text("Export");
+    CHECK(ui_popup_is_open() && find("Export", 0), "export: where to");
+    char csv[300];
+    snprintf(csv, sizeof csv, "CSV  %s", g_log_dir);
+    click_text(csv);
+    run(2500);
+    CHECK(file_lines_in(g_log_dir, "vigil-alarms-") == 131, "exported: a header and 130 entries (%ld)",
+          file_lines_in(g_log_dir, "vigil-alarms-"));
+    quiet();
+    logs_fill();                                /* without the export's own entry (the real clock's) */
+
+    click_text("Operation log");
+    CHECK(find("Action", 0) && find("1 - 50", 0), "the operation log");
+    CHECK(find("lockout", 0) || find("reboot", 0), "its entries");
+    shot("logs_operations");
+    dd_pick(nth_of(&lv_dropdown_class, 2), 3);      /* from: api */
+    CHECK(find("1 - 35 (the oldest)", 0), "from the API: 35");
+
+    click_text("System log");
+    CHECK(find("Message", 0) && find("sending discover failed", 0) && find("udhcpc", 0), "the system log");
+    shot("logs_system");
+    dd_pick(nth_of(&lv_dropdown_class, 2), 1);      /* errors */
+    CHECK(find("1 - 1 (the oldest)", 0) && find("sending discover failed", 0), "errors only");
+    dd_pick(nth_of(&lv_dropdown_class, 1), 1);      /* the kernel's */
+    dd_pick(nth_of(&lv_dropdown_class, 2), 0);
+    CHECK(find("eth0: link down", 0) && find("Booting Linux on physical CPU 0x0", 0), "dmesg");
+
+    button(BTN_RIGHT);
+    button(BTN_RIGHT);
+    button(BTN_RIGHT);
+    CHECK(!ui_page_top(), "back on the live view");
+
+    /* The three logs as one entry of another settings screen (Operation's
+     * list): the buttons on top switch the log. */
+    logs_fill();
+    static const ui_set_item_t items[] = { { "Logs", NULL, logs_pane_open, NULL, NULL, NULL, ui_logs_pane_close } };
+    ui_settings_open("Operation", items, 1, 0);
+    run(100);
+    CHECK(find("Channel", 0) && find("1 - 50", 0), "one entry: the alarm log first");
+    click_text("Operation log");
+    CHECK(find("Action", 0) && find("1 - 50", 0) && !find("Channel", 0), "its button: the operation log");
+    click_text("System log");
+    CHECK(find("Message", 0) && find("sending discover failed", 0), "and the system log");
+    button(BTN_RIGHT);
+    CHECK(!ui_page_top(), "closed");
+    logs_done();
+}
+
 int main(int argc, char **argv)
 {
     if (argc > 2 && !strcmp(argv[1], "--shots")) {
@@ -6111,6 +6460,8 @@ int main(int argc, char **argv)
     if (ui_bridge_init(&g_model) < 0) return 1;
     g_model.chan_status = fake_status;
     g_model.next_event = fake_event;
+    g_model.snapshot = fake_snapshot;
+    g_model.snapshot_result = fake_snapshot_result;
     g_model.show_tiles = fake_tiles;
     g_model.now = fake_now;
     g_model.system_info = fake_info;
@@ -6131,6 +6482,7 @@ int main(int argc, char **argv)
     test_live();
     test_navbar();
     test_context_and_full_screen();
+    test_snapshot_menu();
     test_submenu_hover();
     test_menu_and_settings();
     test_cameras();
@@ -6138,11 +6490,13 @@ int main(int argc, char **argv)
     test_channels_scroll();
     test_channels_manual();
     test_system();
+    test_logs_page();
     test_backup_pages();
     test_same_redacted_urls();
     test_stale_and_cancel();
     test_two_mice(ptr);
     test_keyboard_live();
+    test_snapshot_keys();
     test_keyboard_settings();
     test_keyboard_dropdown();
     test_ptz();
