@@ -15,7 +15,12 @@
  *     once, so there the start gets no answer (a JSON reply among the
  *     media would be taken for a frame);
  *   - media as 1412 messages of at most 8 KiB, each frame its XM header
- *     and payload, the channel in the header's byte 12, sequence from 1.
+ *     and payload, the channel in the header's byte 12, sequence from 1;
+ *     the camera's sound among the pictures as 0x1FA frames, its codec in
+ *     XM's numbering (audio_fmt.h: 14 G.711A, 10 G.711U, 26 AAC in ADTS
+ *     frames, 0x30 Opus, vigil's own). XM's clients play G.711; what they
+ *     make of AAC and Opus is theirs to say, vigil's NETIP source plays
+ *     all of them.
  * Everything else is read-only: the few configurations clients read at
  * login are answered from the channels' status, writes are refused
  * (107, no permission), unknown configurations get 607 (no such
@@ -42,6 +47,7 @@
 #include <unistd.h>
 
 #include "api_int.h"
+#include "audio_fmt.h"
 #include "auth.h"
 #include "cJSON.h"
 #include "channel.h"
@@ -105,6 +111,7 @@ typedef struct {
     int             need_key;
     int             started;            /* its first keyframe is in */
     int             too_big;            /* a picture larger than the queue was logged */
+    int             audio_told;         /* a sound XM's frames cannot carry was logged */
     unsigned        dropped;            /* frames a full queue lost */
     stream_tap_t   *tap;
     /* The tap's thread only. */
@@ -359,6 +366,49 @@ static void on_au(void *user, const vg_au_t *au, const vg_stream_info_t *si, vg_
                (unsigned)((c->mon_sub ? RING_SUB : RING_MAIN) >> 10));
 }
 
+/* The camera's sound: an XM audio frame between the pictures, once the
+ * pictures have started; dropped while the queue is behind. */
+static void on_audio(void *user, const vg_audio_t *a)
+{
+    conn_t *c = user;
+    uint8_t head[8 + 7];
+    uint8_t code = netip_audio_code(a->info->codec);
+    uint8_t rate = a->info->codec == VG_AUDIO_OPUS ? netip_audio_rate_code(48000) : netip_audio_rate_code(a->info->rate);
+    size_t hl = 8, pl = a->len;
+    if (a->info->codec == VG_AUDIO_AAC) {
+        if (adts_make(a->info, a->len, head + 8) < 0) code = 0;
+        hl += 7;
+        pl += 7;
+    }
+    if (!code || !rate || pl > 0xFFFF) {
+        if (!c->audio_told) {
+            c->audio_told = 1;
+            char t[48];
+            audio_info_text(a->info, t, sizeof t);
+            vg_log("netip server: CAM%d: %s does not fit XM's audio frames; pictures only", c->mon_ch + 1, t);
+        }
+        return;
+    }
+    head[0] = head[1] = 0;
+    head[2] = 1;
+    head[3] = 0xFA;
+    head[4] = code;
+    head[5] = rate;
+    head[6] = (uint8_t)pl;
+    head[7] = (uint8_t)(pl >> 8);
+    uint32_t total = (uint32_t)(hl + a->len);
+    int wake = 0;
+    pthread_mutex_lock(&c->qlock);
+    if (c->ring && c->started && !c->need_key && c->cap - (c->head - c->tail) >= 4 + (size_t)total) {
+        wake = c->head == c->tail;
+        ring_put(c, &total, 4);
+        ring_put(c, head, hl);
+        ring_put(c, a->data, a->len);
+    }
+    pthread_mutex_unlock(&c->qlock);
+    if (wake && write(c->wake[1], "m", 1) < 0) { /* full: it is awake anyway */ }
+}
+
 /* A claim takes its stream's queue out of the budget (under g_lock): 0,
  * or -1 when STREAMS_MAX streams or RING_BUDGET are taken. */
 static int reserve(conn_t *c, int sub)
@@ -393,9 +443,10 @@ static int mon_start(conn_t *c)
     c->need_key = 1;                        /* a tap may open mid-GOP */
     c->started = 0;
     c->too_big = 0;
+    c->audio_told = 0;
     c->dropped = 0;
     pthread_mutex_unlock(&c->qlock);
-    c->tap = stream_tap_open(ch, sub, on_au, c);
+    c->tap = stream_tap_open_av(ch, sub, on_au, on_audio, c);
     if (!c->tap) {
         pthread_mutex_lock(&c->qlock);
         c->ring = NULL;

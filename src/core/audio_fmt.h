@@ -41,6 +41,11 @@ int aac_rate_index(unsigned rate);
  * one carrying several raw data blocks). */
 int adts_parse(const uint8_t *p, size_t len, size_t *hdr_len, size_t *frame_len, uint8_t asc[2]);
 
+/* An ADTS header (7 bytes, no CRC) for a raw access unit of `au_len`
+ * bytes of the AAC stream `ai`. 7, or -1 when its configuration does not
+ * fit ADTS (an object type above 4, a rate outside the table). */
+int adts_make(const vg_audio_info_t *ai, size_t au_len, uint8_t out[7]);
+
 /* The samples per channel of one AAC access unit at `ai`'s rate (1024 or
  * 960 at the core's; twice that where the rate given is the SBR's). */
 unsigned aac_au_samples(const vg_audio_info_t *ai);

@@ -117,6 +117,24 @@ int adts_parse(const uint8_t *p, size_t len, size_t *hdr_len, size_t *frame_len,
     return aac_asc_make(profile + 1, AAC_RATES[fi], ch, asc) < 0 ? -1 : 0;
 }
 
+int adts_make(const vg_audio_info_t *ai, size_t au_len, uint8_t out[7])
+{
+    aac_asc_t a;
+    if (aac_asc_parse(ai->config, ai->config_len, &a) < 0) return -1;
+    int fi = aac_rate_index(a.rate);
+    unsigned aot = a.aot == 5 || a.aot == 29 ? 2 : a.aot;     /* SBR/PS: signalled implicitly */
+    size_t fl = au_len + 7;
+    if (fi < 0 || aot < 1 || aot > 4 || a.channels < 1 || a.channels > 7 || fl > 0x1FFF) return -1;
+    out[0] = 0xFF;
+    out[1] = 0xF1;
+    out[2] = (uint8_t)((aot - 1) << 6 | (unsigned)fi << 2 | a.channels >> 2);
+    out[3] = (uint8_t)((a.channels & 3) << 6 | fl >> 11);
+    out[4] = (uint8_t)(fl >> 3);
+    out[5] = (uint8_t)((fl & 7) << 5 | 0x1F);
+    out[6] = 0xFC;
+    return 7;
+}
+
 unsigned aac_au_samples(const vg_audio_info_t *ai)
 {
     aac_asc_t a;
