@@ -10,6 +10,8 @@
  *      rollback, NTP, DDNS, network storage, alarm center, mail)
  *   -> snapshot_start (still pictures: on camera events, for the screen)
  *   -> ptz_start (the cameras' PTZ: a worker per channel once used)
+ *   -> alarm_start (the alarm rules' worker, alarm.h: camera events and
+ *      the recorder's own alarms to their actions)
  *   -> api_start (HTTP/WebSocket API on its own threads, if configured),
  *      web_start (the zero channel), onvif_start (the ONVIF server and
  *      WS-Discovery, while onvif_server.enabled), netip_server_start (the
@@ -18,7 +20,8 @@
  *   -> frontend_run (LVGL quad view, or status lines when headless); on
  *      this thread, a configuration the API saved is applied
  *      (channels_apply)
- *   -> SIGINT/SIGTERM: api_stop, ptz_shutdown (every move stopped),
+ *   -> SIGINT/SIGTERM: api_stop, alarm_stop (the buzzer off),
+ *      ptz_shutdown (every move stopped),
  *      channels_stop, hal_shutdown.
  */
 #include <dirent.h>
@@ -31,8 +34,10 @@
 #include <syslog.h>
 #include <unistd.h>
 
+#include "alarm.h"
 #include "api.h"
 #include "audio_out.h"
+#include "buzzer.h"
 #ifdef VIGIL_HAVE_USERS
 #include "backup.h"
 #endif
@@ -54,10 +59,13 @@
 #include "source.h"
 #include "onvif.h"
 #include "rec_store.h"
+#include "bak_rec.h"
+#include "mgmt_backup.h"
 #include "ptz.h"
 #include "onvif_events.h"
 #include "rtsp_server.h"
 #include "secret.h"
+#include "sys.h"
 #include "snapshot.h"
 #include "web.h"
 
@@ -384,6 +392,37 @@ static int listen_check(const char *what, const char *listen, char *err, size_t 
     return net_listen_check(listen, err, cap);
 }
 
+/* A firmware upgrade past its confirmation wants the servers others
+ * stream from stopped (mgmt_fw_quiet): no client holds a camera's
+ * stream, a socket or memory while sysupgrade takes over. Started again
+ * if the upgrade is refused with vigild still running. */
+static int g_servers_quiet;
+
+static void servers_quiet(void)
+{
+    int q = mgmt_fw_quiet();
+    if (q == g_servers_quiet) return;
+    if (q) {
+        rtsp_server_stop();
+        netip_server_stop();
+        onvif_stop();
+        disc_scan_stop();
+        vg_log("firmware upgrade: the RTSP, ONVIF and NETIP servers stopped");
+    } else {
+        vigil_config_t *c = malloc(sizeof *c);
+        if (c) {
+            config_get(c);
+            onvif_start();
+            netip_server_start(&c->netip_server, hal_caps()->name);
+            rtsp_server_start();
+            free(c);
+        }
+        vg_log("firmware upgrade not done: the servers are back");
+    }
+    g_servers_quiet = q;
+    mgmt_fw_quiet_ack(q);
+}
+
 /* Who owns a recording pool (vigil-rec.id): this recorder's MAC address
  * (the first interface that has one, by name), and its host name. */
 static void recorder_id(char *id, size_t cap, char *host, size_t hcap)
@@ -439,6 +478,85 @@ static void apply_ptz(const vigil_config_t *c)
     memset(cams, 0, sizeof cams);
 }
 
+/* ---- the alarm rules' actions (alarm.h), on its worker thread ---------------------- */
+
+static void alarm_buzzer(void *user, int on)
+{
+    (void)user;
+    char err[160] = "";
+    static int told;
+    int rc = app_buzzer(on, err, sizeof err);
+    if (rc < 0 && !told) vg_log("alarm: buzzer: %s", err);
+    told = rc < 0;
+    if (rc == 0) vg_log("alarm: buzzer %s", on ? "on" : "off");
+}
+
+/* The rules' record action. Recording goes into the recording store's
+ * pool (rec_store.h) through the channel, which writes in a motion slot
+ * while rec_sched_alarm says so; the store's event log already has the
+ * camera events. Phase 1 of the store has no pre/post event recording
+ * (docs/recording.md, phase 3): when it does, this is where an alarm
+ * starts and ends one, `until` its post. */
+static void alarm_record(void *user, int ch, time_t until)
+{
+    (void)user;
+    rec_sched_alarm(ch, until);
+}
+
+/* The pictures the rules' snapshot action asked for since the last alarm
+ * mail: the next one attaches those taken by then. */
+static pthread_mutex_t g_snap_lock = PTHREAD_MUTEX_INITIALIZER;
+static int             g_snap_ids[MGMT_MAIL_FILES];
+static int             g_n_snaps;
+
+static void alarm_snapshot(void *user, int ch, const char *kind)
+{
+    (void)user;
+    int id = snapshot_request_as(ch, kind);
+    if (id < 0) {
+        vg_log("alarm: CAM%d: no snapshot (the queue is full or snapshots are off)", ch + 1);
+        return;
+    }
+    pthread_mutex_lock(&g_snap_lock);
+    if (g_n_snaps < MGMT_MAIL_FILES) g_snap_ids[g_n_snaps++] = id;
+    pthread_mutex_unlock(&g_snap_lock);
+}
+
+static void alarm_mail(void *user, const char *to, const char *subject, const char *body)
+{
+    (void)user;
+    char files[MGMT_MAIL_FILES][320];
+    const char *fp[MGMT_MAIL_FILES];
+    int n = 0;
+    pthread_mutex_lock(&g_snap_lock);
+    for (int i = 0; i < g_n_snaps; ++i)
+        if (snapshot_result_path(g_snap_ids[i], files[n], sizeof files[n]) == 1 && files[n][0]) {
+            fp[n] = files[n];
+            ++n;
+        }
+    g_n_snaps = 0;
+    pthread_mutex_unlock(&g_snap_lock);
+    if (mgmt_alarm_mail(to, subject, body, fp, n) < 0) vg_log("alarm: mail not sent: the job queue is full");
+}
+
+static void alarm_post_center(void *user, const char *json)
+{
+    (void)user;
+    if (mgmt_alarm_post(json) < 0) vg_log("alarm: alarm center: none set (alarm.host), or the job queue is full");
+}
+
+static void alarm_ptz(void *user, int ch, const char *preset)
+{
+    (void)user;
+    int rc = ptz_preset_goto(ch, preset);
+    if (rc < 0) vg_log("alarm: CAM%d to preset %s: %s", ch + 1, preset, ptz_rc_text(rc));
+}
+
+static const alarm_ops_t k_alarm_ops = {
+    .buzzer = alarm_buzzer, .record = alarm_record, .mail = alarm_mail, .post = alarm_post_center,
+    .ptz_goto = alarm_ptz, .snapshot = alarm_snapshot,
+};
+
 /* The preset names next to the configuration file: /etc/vigil.ptz.json. */
 static void ptz_names_path(char *out, size_t cap)
 {
@@ -463,6 +581,7 @@ static void apply_config(void)
 static void apply_config_(void)
 {
     if (mgmt_power_pending() != MGMT_POWER_NONE) g_stop = 1;    /* reboot or shutdown: stop first */
+    servers_quiet();
     if (config_generation() == g_applied_gen) return;
     static vigil_config_t c;            /* channels_config_t points into it */
     unsigned gen = config_get(&c);
@@ -475,10 +594,11 @@ static void apply_config_(void)
     onvif_ev_set_self_port(c.onvif_server.enabled ? c.onvif_server.port : 0);
     int failed = channels_apply(&cc);
     apply_ptz(&c);
+    alarm_apply(&c);
     apply_output(c.display.output);
     apply_output_adj(&c.display, 0);
     channels_set_aspect(video_aspect(c.display.video_aspect));
-    rtsp_server_apply();
+    if (!g_servers_quiet) rtsp_server_apply();
     g_applied_gen = gen;
     config_mark_applied(gen);
     if (failed) {
@@ -490,7 +610,7 @@ static void apply_config_(void)
     }
     if (strcmp(c.api.listen, g_api_listen) != 0) relisten("api", c.api.listen, g_api_listen, api_restart);
     if (strcmp(c.web.listen, g_web_listen) != 0) relisten("web", c.web.listen, g_web_listen, web_restart);
-    netip_server_apply(&c.netip_server);
+    if (!g_servers_quiet) netip_server_apply(&c.netip_server);
 }
 
 int main(int argc, char **argv)
@@ -515,6 +635,10 @@ int main(int argc, char **argv)
     signal(SIGINT, on_signal);
     signal(SIGTERM, on_signal);
     signal(SIGPIPE, SIG_IGN);
+    /* For the tests (tests/fwup_test.py): the system vigild looks after is
+     * a fake one under this directory (sys.h), which it then manages. */
+    const char *sys_root = getenv("VIGIL_SYS_ROOT");
+    if (sys_root && *sys_root) sys_set_root(sys_root);
 
     if (use_syslog && log_to_syslog_start() < 0)
         perror("vigild: cannot log to syslog, logging to stderr");
@@ -676,7 +800,12 @@ int main(int argc, char **argv)
     if (alarm_feed_start() < 0) vg_log("logs: no room to subscribe to the camera events; not in the alarm log");
     if (channels_start(&cc, caps->display ? tiles : NULL) == 0) {
         config_mark_applied(g_applied_gen);
+        /* Backups read the recording store, and wait while its writer is busy. */
+        bak_set_source(bak_rec_source());
+        mgmt_backup_set_pace(bak_rec_pace);
+        mgmt_backup_set_kept(bak_rec_kept);
         if (mgmt_start() < 0) vg_log("mgmt: cannot start its threads; the management pages will not act");
+        mgmt_fw_quiet_hook(1);
         disc_set_max_channels(caps->max_channels);
         if (snapshot_start() < 0) vg_log("snapshots: cannot start the worker; none on events or from the screen");
         api_set_snapshots(&g_snap_ops);
@@ -684,6 +813,9 @@ int main(int argc, char **argv)
         ptz_names_path(ptz_path, sizeof ptz_path);
         ptz_start(ptz_path);
         apply_ptz(&running);
+        alarm_set_ops(&k_alarm_ops);
+        alarm_apply(&running);
+        if (alarm_start() < 0) vg_log("alarm: cannot start its worker; the alarm rules do nothing");
         api_start();                    /* failing to start it is logged, not fatal */
         web_start();                    /* the same */
         onvif_start();                  /* the same */
@@ -695,11 +827,20 @@ int main(int argc, char **argv)
         if (audio_ch > 0) audio_out_select(audio_ch - 1);
         rc = frontend_run(run_secs, &g_stop, apply_config) < 0 ? 1 : 0;
         audio_out_stop();
+        /* Stopped by sysupgrade (S95vigil stop) under an upgrade: the
+         * screen's last picture says "do not power off" until the board
+         * reboots, so the display is left on. */
+        if (mgmt_fw_keep_screen()) {
+            vg_log("stopping for the firmware upgrade: the screen stays as it is");
+            hal_keep_screen();
+        }
+        mgmt_fw_quiet_hook(0);
         rtsp_server_stop();
         netip_server_stop();
         onvif_stop();
         web_stop();
         api_stop();
+        alarm_stop();
         ptz_shutdown();                 /* every move stopped before the channels go */
         snapshot_stop();
         disc_shutdown();

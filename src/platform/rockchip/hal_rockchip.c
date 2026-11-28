@@ -195,6 +195,13 @@ int hal_init(unsigned w, unsigned h, const vg_mode_t *out)
     return 0;
 }
 
+/* The planes are this process's DRM framebuffers: the kernel takes them
+ * down when vigild exits whatever is done here, so only the explicit
+ * blanking is skipped. */
+static int g_keep_screen;
+
+void hal_keep_screen(void) { g_keep_screen = 1; }
+
 void hal_shutdown(void)
 {
     for (int i = 0; i < MAX_CH; ++i) hal_dec_close(i);
@@ -203,7 +210,7 @@ void hal_shutdown(void)
         pthread_join(g_comp, NULL);
         g_comp_up = 0;
     }
-    rk_display_close();
+    if (!g_keep_screen) rk_display_close();
 }
 
 int hal_display_set_tile(int ch, const vg_rect_t *r)
@@ -394,3 +401,5 @@ int hal_audio_set_volume(unsigned volume, int mute) { (void)volume; (void)mute; 
 int  hal_audio_open(unsigned rate, unsigned channels) { (void)rate; (void)channels; return -1; }
 int  hal_audio_write(const int16_t *pcm, unsigned frames) { (void)pcm; (void)frames; return -1; }
 void hal_audio_close(void) {}
+/* No buzzer known on these boards (alarm_actions.buzzer_gpio names one). */
+int hal_buzzer(int on) { (void)on; return -1; }

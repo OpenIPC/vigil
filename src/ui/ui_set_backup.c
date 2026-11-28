@@ -514,18 +514,8 @@ void ui_cfg_reset_close(void *st)
 
 /* ---- the screen -------------------------------------------------------------------- */
 
-static ui_set_item_t g_items[3];
-
-static void open_now(void *arg)
-{
-    const ui_set_item_t items[] = {
-        { "Export", &ui_icon_nav_basic, ui_cfg_export_open, NULL, NULL, NULL, ui_cfg_export_close },
-        { "Import", &ui_icon_nav_disks, ui_cfg_import_open, NULL, NULL, NULL, ui_cfg_import_close },
-        { "Factory reset", &ui_icon_nav_maint, ui_cfg_reset_open, NULL, NULL, NULL, ui_cfg_reset_close },
-    };
-    memcpy(g_items, items, sizeof items);
-    ui_settings_open("Configuration", g_items, 3, (int)(intptr_t)arg);
-}
+/* The three are entries of Operation (ui_system.c). */
+static void open_now(void *arg) { ui_operation_open(UI_OPERATION_EXPORT + (int)(intptr_t)arg); }
 
 void ui_backup_open(int first)
 {

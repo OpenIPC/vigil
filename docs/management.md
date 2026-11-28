@@ -1,8 +1,8 @@
-# Management: network, storage, system, accounts
+# Management: network, storage, system, accounts, firmware
 
 The main menu's MANAGEMENT row opens the recorder's settings: **Network**,
 **Storage**, **System** and **Account** (CAMERA is the camera list,
-[ui.md](ui.md)). Most of them change the operating system rather than
+[ui.md](ui.md)); the OPERATION card has the firmware upgrade. Most of them change the operating system rather than
 vigild: the interfaces, the clock, the host name, the disks. vigild does
 that the way OpenIPC firmware does it, so the firmware's init scripts, its
 web UI and a person at the shell keep agreeing with what vigild wrote.
@@ -23,14 +23,16 @@ The same actions are in the HTTP API ([api.md](api.md#management)).
 | | QoS | works | DSCP marking of vigild's own packets (`qos`): off, standard (RFC 4594: video AF41, management CS2, cameras AF41, alarms AF21) or custom values 0..63 per class; applied at once. Other programs (sshd, ntpd) are not marked: the firmware's kernel has no netfilter, so no iptables `DSCP` target. |
 | | P2P | none | vigil has no P2P service; the page says so. |
 | Storage | Basic | works | The recording pool's state: size, chunks, free and recording, the medium, the oldest video of each camera, a rebuild's progress ([recording.md](recording.md)); when the disk is full: overwrite the oldest recordings, or stop (event `REC disk full`); segment length in minutes (local inputs only); the recording directory. |
-| | Schedule | works | A week per camera in half hours: continuous, motion only, off. Motion only records while the camera reports motion, which no source does yet. |
+| | Schedule | works | A week per camera in half hours: continuous, motion only, off. Motion only records while the camera reports a detection, or an alarm whose rule records ([api.md](api.md#alarms)). |
 | | Disk Manager | works | Disks and partitions with their state; format (ext4 by default where `mkfs.ext4` exists, else exFAT; FAT32), mount, unmount. |
 | | Disk Maintenance | works | SMART of a SATA disk or a USB enclosure that passes ATA commands (verdict, identity, attributes with the important ones highlighted, self-tests and their log); a surface scan (Read, Verify, Write) with a sector map. |
 | | Disk Quota | works | Per camera: the most space (GB) and the most days its recordings may take. |
 | | Network Storage | works | SMB (CIFS, SMB2/3; SMB1 only where the kernel has nothing else) and NFS v3, mounted at `/mnt/nas`; Test mounts, writes and reads a file. |
 | System | General | works | Device name (host name), language (English for now), date and time, time zone with DST, NTP, date and time format. |
-| Operation | Configuration | works | Export the configuration to a disk (or the browser, through the API), import one, reset vigil's settings or the whole firmware ([below](#configuration-export-import-factory-reset)). |
+| Alarm | Live alarms, Camera events, System alarms, Actions | works | The alarm rules ([api.md](api.md#alarms), [ui.md](ui.md#alarm)): what each alarm does and when it is armed. The system's own alarms come from here ([below](#the-systems-alarms)). |
+| Operation | Export, Import, Factory reset | works | Export the configuration to a disk (or the browser, through the API), import one, reset vigil's settings or the whole firmware ([below](#configuration-export-import-factory-reset)). |
 | Account | Users, Groups | works | vigild's own users in groups with permissions, enforced by the API ([api.md](api.md#accounts-and-permissions)). The on-screen UI does not ask for a login yet. |
+| Operation | Upgrade | works | The firmware, by OpenIPC's `sysupgrade`: from OpenIPC's build index (a channel or a build), a release archive on a USB stick or disk, or an upload through the API; checked and named before anything is written, settings kept or reset ([below](#firmware-upgrade)). U-Boot is never written. |
 
 ## Where things are kept
 
@@ -54,6 +56,8 @@ the system is written where the firmware keeps it:
 | Host name | `/etc/hostname`, `/etc/hosts` | the name, the `127.0.1.1` line; `/etc/hostname.auto` so `S31hostname` keeps it |
 | Disks | `/mnt/<dev>` | mounted where the firmware's automount (`/lib/mdev/automount.sh`) mounts them |
 | Network storage | `/mnt/nas` | mounted by vigild while `nas.type` is set |
+| A firmware upgrade under way | `/tmp/vigil-fwup/` (RAM) | an upload or a download (`upload.tgz`, `download.tgz`), sysupgrade's output (`sysupgrade.log`) and what was started (`state`) |
+| The upgrade expected | `/etc/vigil.upgrade` (the overlay) | the builds from and to, read back after the reboot and removed; sysupgrade keeps its own record in `/etc/sysupgrade.history` |
 
 Every file is replaced atomically (a new file, `fsync`, `rename`). Before an
 interface is changed, its old stanza is kept so the change can be undone.
@@ -121,6 +125,54 @@ opens again when the job ends), its partitions are unmounted, and then:
 **Unmount** holds recording off the disk and unmounts it; recording then
 waits for a disk as it does when one is pulled. **Mount** mounts at
 `/mnt/<dev>`, loading the filesystem's module when the kernel asks for it.
+
+## Video backup
+
+Recordings copied off the recorder (the BACKUP page, [ui.md](ui.md#video-backup);
+`/api/v1/backup/…`, [api.md](api.md#video-backup)) are **jobs in vigild**
+(`src/core/bak_jobs.c`, the destinations in `src/sys/mgmt_backup.c`), not
+in the page or the API request: one worker, at most 8 queued or running,
+the last 16 remembered.
+
+**Destinations.** Every mounted disk or partition the Disk Manager lists
+(not a system device), and the network storage when mounted at
+`/mnt/nas`; the files go into `vigil-backup/` there. A read-only mount is
+listed, not usable. The disk that holds `record.path` is usable only when
+asked for twice (the screen asks; the API wants `force`): a backup there
+takes the room the oldest video would have. Its free room, as shown and
+as a job counts it, leaves out the pool's reserve and the room the pool
+leaves the logs and the snapshots ([recording.md](recording.md)): a
+backup never takes those. The API may also name a
+directory by its path, judged as a recording directory is (on a disk, not
+flash, RAM or read-only; the root filesystem only with
+`record.allow_rootfs`). On vfat a file stays under 4 GiB (4 GiB less
+64 MiB, for the moov of a classic MP4); a smaller size can be asked for.
+
+**A job** looks the recordings up first (the spans in each range, or the
+windows around the events asked for), plans the files (one per run of
+spans with no other recorded video between them, or one per span), refuses
+to start when the estimate does not fit in the free room, then writes
+them one after the other: `<name>.part`, synced and renamed when complete.
+A file is cut at a fragment where the size limit or a change of the
+stream's format falls, the next one starting with the fragment that
+starts there, so no frame is lost or written twice. A chunk that the ring
+reused while a job waited fails its file (said, the others go on); a
+destination that fills up or fails ends the job and removes the file
+under way. Cancel stops at the next write, the same.
+
+**Recording first.** The worker runs at the lowest best-effort I/O
+priority and at nice 10; it writes at most 12 MiB/s; it waits while the
+recording writer's queue is over half full (the disk cannot keep up with
+both: "waiting: recording is busy"); and every 8 MiB written is synced and
+dropped from the page cache, so a 4 GiB backup does not push the
+recorder's own buffers out of 84 MB of RAM.
+
+**Safe to remove.** A job that asked for it unmounts its disk when it ends
+well (and no other backup goes there): "sdb unmounted: safe to remove",
+also an event; the Jobs page offers Unmount afterwards. A disk is neither
+unmounted nor formatted while a backup writes to it, and vigild's stop
+cancels a backup under way (waiting 2 s for a write to a stick that went
+away).
 
 ## Disk maintenance
 
@@ -255,9 +307,120 @@ system, users), the built-in groups `admin` and `user`, and the system
 account (root) that always logs in as an administrator, so nobody is
 locked out.
 
+## Firmware upgrade
+
+The firmware is OpenIPC's and so is the tool that writes it:
+`/usr/sbin/sysupgrade` (OpenIPC/firmware `general/overlay/usr/sbin/sysupgrade`).
+vigild does what sysupgrade cannot do with a screen, before handing over:
+it gets the archive, checks it, says what will change and asks, then
+gets the recorder ready and runs `sysupgrade --archive=<file> [-n]`. The
+Upgrade page (Operation, [ui.md](ui.md)) and the API
+([api.md](api.md#firmware-upgrade)) do the same, through `mgmt.h`.
+
+**Where the firmware comes from.**
+
+- *OpenIPC's build index* (the manifest,
+  `https://openipc.github.io/firmware/manifest.flat`, or builder's for a
+  device profile; `MANIFEST_URL` in vigild's environment overrides it, as
+  for sysupgrade): Check online reads it for this board's platform key
+  (`<soc>_<variant>` from `BUILD_PLATFORM`, after the manifest's `@alias`
+  records), the `nightly` and `latest` channels and each build, newest
+  first, with its size; per build the split NOR package
+  (`openipc.<soc>-nor-<variant>-split.tgz`) where one is listed. vigild
+  downloads it with curl into `/tmp/vigil-fwup`, as sysupgrade would,
+  showing the bytes as they come; a stalled transfer is given up after a
+  minute, a slow one finishes.
+- *A release archive on a mounted disk*: `*.tgz` in the directories under
+  `/mnt` and one level below, named like a release archive
+  (`openipc.<soc>-...`, `<soc>_<variant>_<device>-...`); one for another
+  SoC is listed as such. It is read where it is, not copied.
+- *An upload* through the API, streamed into `/tmp/vigil-fwup` as it
+  arrives.
+
+`/tmp` is RAM. Before an upload or a download is stored, vigild checks
+that RAM holds it twice over (the archive and sysupgrade's unpack of it)
+plus 8 MB for sysupgrade's RAM root and its reserve, and refuses with the
+numbers otherwise. vigild's own memory is not counted: sysupgrade stops
+it before it unpacks.
+
+**The check**, before anything changes: the archive's listing (which
+decompresses all of it: a cut-short upload fails here); its images for
+this SoC (`firmware.bin.<soc>`, the split NOR image, or `uImage.<soc>`
+and `rootfs.squashfs.<soc>`), each covered by a `.md5sum`; their
+checksums; the kernel's uImage header (its name must end in this SoC; its
+date); and the build in its rootfs: the squashfs is copied out to
+`/tmp/vigil-fwup` (when RAM allows) and its `/etc/os-release` read out
+of it (`BUILD_ID`, `GITHUB_VERSION`) without mounting it, walking the
+squashfs and decompressing its blocks with `xzcat`. sysupgrade itself
+mounts the image through a loop device to read the same file, and the
+ssr621q's kernel has none: its own look says "not readable" there, and
+its history records the new build as `unknown`. When vigild cannot read
+it either, the question says the build is not known before writing and
+gives the kernel's name and date. sysupgrade checks it all again.
+
+**The question** names the build running (`/etc/os-release`) and the one
+to be written, where it comes from, and the settings: kept (sysupgrade
+carries the overlay over: on the split NOR layout it stages the overlay's
+files after the new image for the first boot to restore) or reset (`-n`:
+the overlay is erased; cameras, users, passwords, everything; the
+recordings on the disks stay). The API can skip it (`"confirm": true`,
+its default).
+
+**Then**, in this order:
+
+1. The RTSP, ONVIF and NETIP servers and a camera search are stopped
+   (vigild's main loop does it), recording into `record.path` is held (the
+   channels close their segments) and the disks are synced.
+2. `/tmp/vigil-fwup/state` and, unless the settings are reset,
+   `/etc/vigil.upgrade` say what is being written.
+3. The screen shows the upgrade's screen (the steps, "do not power off"),
+   and the pages get it over the WebSocket; 0.7 s later sysupgrade starts,
+   in a session of its own, its output into
+   `/tmp/vigil-fwup/sysupgrade.log`, which vigild reads for the stages.
+4. sysupgrade takes its lock (`/tmp/sysupgrade.lock`), and as it frees
+   resources for the unpack it stops vigild with `S95vigil stop` (SIGTERM),
+   within a second or two. vigild draws its last frame, leaves the display
+   on (`hal_keep_screen`: on SigmaStar the display device stays enabled
+   and fbdev.ko's GOP keeps the frame; on HiSilicon VO keeps running under
+   hifb) and exits. S95vigil's supervisor does not start it again while
+   the lock is there. A sysupgrade that takes `--vigil` (its script
+   handles the option; proposed for OpenIPC/firmware, as `--web` keeps
+   majestic) is given it, and stops vigild only just before the flash,
+   so the screen and the API follow its unpack and checks too.
+5. sysupgrade unpacks, checks, prints the from and to, moves the flash
+   phase into RAM (on the split NOR layout it hands PID 1 over to a RAM
+   root, which ends every other process), writes `firmware.bin` and the
+   settings, and reboots. While it writes it serves its log on port 80
+   (`curl -sN http://NVR/`), which vigild's web server has left free.
+6. After the reboot vigild finds `/etc/vigil.upgrade`: the build running
+   is the one written, and the page and the API say Upgraded, from which
+   build (or that the recorder came back on the old one).
+
+A refusal before sysupgrade's first write (a checksum, a SoC, the
+memory, a card that will not unmount) leaves the recorder as it was:
+sysupgrade puts its services back and starts vigild again, which finds
+the state and the log in `/tmp` and reports the failure in sysupgrade's
+own words ("... Nothing was written."). A failure while vigild still runs
+(another sysupgrade holds the lock) is reported at once, and the servers
+and recording come back.
+
+**What is refused**: a second upgrade, a sysupgrade started elsewhere (its
+lock names a live process), a format, mount or unmount under way, a
+surface scan (stop it first, Storage, Disk Maintenance), a network change
+waiting for its confirmation. Getting and checking can be cancelled; from
+the confirmation on nothing can be stopped.
+
+**How long**: on the ssr621q's 16 MiB NOR the flash phase writes about
+7.5 MB, then the board boots. In emulation (qemu-bench's `ssr621q`, whose
+flash takes almost no time to write) vigild was stopped 3 to 4 s after the
+confirmation, the upgrade's picture stayed on the screen until about 21 s,
+U-Boot's logo followed, and the live view was back on the new firmware
+about 34 s after the confirmation. A real NOR chip erases and programs far
+slower, so the upgrade's screen says "a few minutes".
+
 ## Configuration: export, import, factory reset
 
-Operation → **Configuration** on the screen, `/api/v1/system/config/…`
+Operation → **Export**, **Import** and **Factory reset** on the screen, `/api/v1/system/config/…`
 and `/api/v1/system/reset` in the API ([api.md](api.md#configuration-export-and-import)),
 both with the `system` and `users` permissions.
 
@@ -369,6 +532,26 @@ it (it is not in `ssr621q_lite_defconfig`, and the image has no
 factory reset. Where a board has it, the button's reset is the full one
 above, without vigild stopping first: the segment being written is cut.
 
+## The system's alarms
+
+The alarm rules ([api.md](api.md#alarms)) take some of their alarms from
+what only the system knows; `mgmt.c`'s timer looks once a second, on
+OpenIPC firmware (or a test root) only:
+
+| Alarm | How |
+|---|---|
+| `net_down` | `/sys/class/net/eth0/flags` up and `carrier` not 1, looked at every 2 s. |
+| `ip_conflict` | `arping -D -q -c 2 -w 3 -I eth0 <its address>` (busybox) once a minute as a job, while the cable is in: exit 1 is another device answering for the address. Nothing without `arping`. |
+| `disk_error` | Every disk's SMART read as a job five minutes after vigild starts and every six hours (not removable ones, not flash); a cached verdict of failing is an alarm, as are the recording directory's own troubles (read-only, not a disk, an error) that the channels report. |
+| `login_lockout` | The API's, the web page's and ONVIF's logins (`api.c`) and the NETIP server's: an address locked out after five wrong passwords. |
+
+The rules' mails go through the same queue as the test mail (one
+`smtp-test`-like job each, to `alarm_actions.mail_to` when set) and their
+posts to the alarm center through the same job as the event feed's. The
+buzzer is a GPIO through `/sys/class/gpio` (`sys_gpio.c`) when
+`alarm_actions.buzzer_gpio` names one, else the board's own
+(`hal_buzzer`; on the SSR621Q NVR GPIO 34, not tried on the board yet).
+
 ## Logs
 
 Operation -> **Logs** ([ui.md](ui.md#logs)) and `/api/v1/logs`
@@ -377,10 +560,10 @@ Operation -> **Logs** ([ui.md](ui.md#logs)) and `/api/v1/logs`
 | Log | What | Kept |
 |---|---|---|
 | System | The firmware's syslog (BusyBox `logread`; vigild's own lines are in it, it runs with `-s`) and the kernel's (dmesg), read when shown, filtered by level and text. | The firmware's RAM ring only. Export saves it to a disk. |
-| Alarm | A camera's events as they start and stop (`motion`, `human`, `face`, `vehicle`, ... as the camera reports them), a camera `offline` (it cannot be reached, or the stream was lost; with why) and back, `rec_failed` (writing failed), `rec_off` (no disk, not a disk, read-only) and back, `disk_full` (`record.on_full: stop`) and room again, `disk_error` (a format failed), `disk_smart` (SMART turned warning or failing, and good again), `disk_bad_sectors` (a surface scan found bad ranges), `no_decoder`. Each with the time, the channel (or none), the type, start / stop, a detail. | vigild: RAM, the disk, a short copy on flash (below). |
+| Alarm | A camera's events as they start and stop (`motion`, `human`, `face`, `vehicle`, ... as the camera reports them), a camera `offline` (it cannot be reached, or the stream was lost; with why) and back, `rec_failed` (writing failed), `rec_off` (no disk, not a disk, read-only) and back, `disk_full` (`record.on_full: stop`) and room again, `disk_error` (a format failed), `disk_smart` (SMART turned warning or failing, and good again), `disk_bad_sectors` (a surface scan found bad ranges), `no_decoder`, `net_down` (eth0's cable out) and back, `ip_conflict` (another device on the recorder's address) and over. Each with the time, the channel (or none), the type, start / stop, a detail. | vigild: RAM, the disk, a short copy on flash (below). |
 | Operation | Who did what: `login` (the screen, the web page, the API; NETIP, RTSP and ONVIF clients too), `login_failed` (with the user name tried, the address, how many in a row), `lockout`, `logout`, `config_saved` (the section and the names of the fields that changed, never a value: `record: path, segment`, `cameras: 2 -> 3 items; [3] url, name`), `user_added`, `user_changed`, `user_deleted`, `group_*`, `password_changed`, `reboot`, `shutdown`, `factory_reset`,
 `config_export`, `config_import`, `config_reset`, `ptz_preset_set` /
-`remove` / `rename`, `start` and `stop` of vigild, `disk_format`, `disk_mount`, `disk_unmount`, `scan_start` / `pause` / `resume` / `stop`, `smart_selftest`, `network_changed` / `confirmed` / `rolled_back`, `wifi_changed`, `time_zone_set`, `clock_set`, `ntp_servers_set`, `hostname_set`, `log_export`. Each with the user, where from (`screen`, `web`, `api`, `onvif`, `netip`, `rtsp`, `system`) and a detail. | As the alarm log. |
+`remove` / `rename`, `alarm_ack` (an alarm acknowledged: its id, or `all: N`), `start` and `stop` of vigild, `disk_format`, `disk_mount`, `disk_unmount`, `scan_start` / `pause` / `resume` / `stop`, `smart_selftest`, `network_changed` / `confirmed` / `rolled_back`, `wifi_changed`, `time_zone_set`, `clock_set`, `ntp_servers_set`, `hostname_set`, `log_export`. Each with the user, where from (`screen`, `web`, `api`, `onvif`, `netip`, `rtsp`, `system`) and a detail. | As the alarm log. |
 
 A login through the API is a check of every request: it is logged once
 per user and address, and again after a quiet half hour (so are RTSP,
@@ -432,9 +615,11 @@ what it brought, `config_reset`; an import or reset is also a
 `config_saved` naming the sections that changed), `ptz.c`
 (`ptz_preset_set`, `ptz_preset_remove`, `ptz_preset_rename`), the logins
 of the API, the zero channel, ONVIF, NETIP, RTSP and the screen, the
-screen's logout, the exports. Waiting for its branch: `firmware_upgrade`
-(start, done, failed: the detail says which image and why; never a
-password). The actor: whoever takes requests on a thread says who sends
+screen's logout, the exports. And
+`mgmt_fw.c`'s `firmware_upgrade`: "<from> -> <to>" when the upgrade goes
+ahead (by whoever confirmed it; ", settings reset" with `-n`), then its
+outcome, by the system: "...: failed: <why>" in sysupgrade's words, or
+after the reboot "...: done". The actor: whoever takes requests on a thread says who sends
 them (`oplog_actor(user, source, address)`: the API's authorization
 hook, the zero channel's login, ONVIF, the NETIP and RTSP servers, the
 UI bridge for the main thread), so code called from any of them logs the
@@ -486,6 +671,7 @@ Found on the ssr621q image (`ssr621q_lite`, OpenIPC/firmware branch
 | NFS storage | NFS v3 (`nfsv3`, loaded by vigild; mounted with `addr=`, `nolock`, `vers=3`) | there, as a module |
 | RTC | `hwclock` and `/dev/rtc0` | `hwclock` there; `CONFIG_MS_RTC=y` |
 | NTP | busybox `ntpd` | there |
+| Firmware upgrade | `sysupgrade` (OpenIPC's), `gzip`, `tar`, `md5sum`, `head`, `tail`, `od`; `curl` for the build index; `xzcat` to read the new build's name first (the squashfs is not mounted: this kernel has no loop device) | there |
 
 Older images (before those firmware changes) lack Wi-Fi, the modem
 drivers, `mkfs.ext4`, NFS v3 and SMB2/3; the pages then say what is

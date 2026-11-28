@@ -68,4 +68,9 @@ int qos_mark_listeners(int port, qos_class_t c);
  * upgrade). 0, or -1 if there is no such socket. */
 int qos_mark_peer(int local_port, const char *peer_addr, int peer_port, qos_class_t c);
 
+/* The descriptor of that connection, or -1 (a server library that does
+ * not hand its sockets out: the web server's live video sets its send
+ * buffer, web_live.c). */
+int qos_find_peer(int local_port, const char *peer_addr, int peer_port);
+
 #endif /* QOS_H */

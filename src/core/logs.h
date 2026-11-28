@@ -125,6 +125,8 @@ void oplog_config_saved(const char *section, const void *old, const void *nc);
 #define ALARM_DISK_SMART  "disk_smart"      /* SMART says warning or failing (start), good (stop) */
 #define ALARM_DISK_BAD    "disk_bad_sectors" /* a surface scan found bad ranges */
 #define ALARM_NO_DECODER  "no_decoder"
+#define ALARM_NET_DOWN    "net_down"        /* eth0's cable out (start), back (stop) */
+#define ALARM_IP_CONFLICT "ip_conflict"     /* another device answers for the recorder's address */
 
 /* Every alarm type: the camera events' (ch_event_name), then vigild's
  * own above. Returns how many (at most `max`). */

@@ -66,8 +66,11 @@ Rules that keep the layers apart:
 - `src/api` knows CivetWeb, `crypt(3)` and the core's public headers. It
   reads snapshots and writes the configuration store; it never drives the
   channels or the UI itself. What it asks of a camera (discovery's jobs,
-  a PTZ command) is queued for a thread of the core's that does it. The zero channel's web server (`web.c`) gets
-  the screen's pictures and hands the browser's input on through `kvm.h`,
+  a PTZ command) is queued for a thread of the core's that does it. The
+  web interface's server (`web.c`, [web.md](web.md)) serves the API's own
+  handlers as each session's user, and its live view (`web_live.c`)
+  remuxes stream taps into fMP4 for the browsers' Media Source Extensions.
+  Its zero channel gets the screen's pictures and hands the browser's input on through `kvm.h`,
   which the app implements (`src/app/kvm.c`): the pictures are composed
   from LVGL's flushes and the platform's `hal_display_grab`, the input
   goes into the evdev reader as one more mouse and keyboard. The NETIP
@@ -351,9 +354,28 @@ cam_events_unsubscribe(id);                     /* after it, on_event is not run
 A subscriber is called on the reporting thread, one edge at a time and in
 order; it must be quick (queue the work) and must not report events
 itself. `cam_events_held(ch, now)` is the current state, for one that
-starts late. The alarm log is one (`alarm_feed.c`, [management.md](management.md#logs));
-the recorder's event log and motion recording, and the Alarm page, are
-meant to be others.
+starts late. The alarm log is one (`alarm_feed.c`, [management.md](management.md#logs)),
+and so are the alarm rules; the recorder's event log and motion recording
+are meant to be others.
+
+### Alarm rules
+
+`alarm.c` subscribes to the camera events and adds the recorder's own
+alarms (from the channels' state, which its worker reads once a second:
+a camera offline, no video, the recording's trouble; from `mgmt.c`'s timer:
+the cable, an address conflict, SMART; from the logins: a lockout).
+`alarm_report` only queues, from any thread. The worker matches each
+start with `alarm_rules` (the camera's own rule, else every camera's),
+its arming week and cooldown, and runs the actions, the app's
+(`alarm_ops_t`, set in `main.c`: mail and the alarm center as `mgmt`
+jobs, `ptz_preset_goto`, `rec_sched_alarm` for recording in the motion
+hours, the buzzer through `hal_buzzer` or a sysfs GPIO) or the screen's
+(a popup and a toast queued for the UI thread, `alarm_ui_next`). What it
+lists, the history and the acknowledgements are read by the API
+(`/api/v1/alarms`, the WebSocket's `alarm` messages) and the Alarm page
+through `ui_model_t.alarms`. The core stays POSIX: the engine knows the
+actions only as callbacks, and `test_core` runs it with fakes and a
+clock of its own (`alarm_process(now)`).
 
 ## Management
 
@@ -424,8 +446,9 @@ page having put them in force already as the user moved them.
 | platform threads | e.g. capture readers (hi3520dv200), as each platform needs |
 | CivetWeb master + up to 8 workers (started on demand) | HTTP requests and WebSocket sessions (`src/api`) |
 | API pusher | gathers status, events and configuration changes for the WebSocket clients |
-| API writers (4) | one per WebSocket client: writes its messages, so a stalled client stalls only itself |
-| zero channel: CivetWeb master + up to 6 workers | its page, logins and WebSockets (`src/api/web.c`) |
+| API writers (6) | one per WebSocket client (of either port): writes its messages, so a stalled client stalls only itself |
+| web interface: CivetWeb master + up to 20 workers | its pages, logins, the API on port 80 and the WebSockets (`src/api/web.c`) |
+| live view writers (up to 8) | one per browser with the live view, at nice 10: sends its tiles' fMP4 from a bounded queue (`src/api/web_live.c`) |
 | zero channel viewers (2) | one per viewer, at nice 10: composes, encodes and sends its pictures (`kvm_next`) |
 | NETIP server: listener | accepts NETIP connections, answers XM's LAN search (`src/api/netip_srv.c`) |
 | NETIP server: one per connection (24 at most) | its requests, and its stream's queue onto the socket; the camera's session thread only copies into that queue |
@@ -610,6 +633,10 @@ adding a platform is covered in [porting.md](porting.md).
   `tests/fake_onvif_events.py`, an ONVIF event service (pull point,
   reference parameters, renewal, a camera that forgets its subscriptions),
   and switched off without a reconnect (`tests/events_test.py`).
+- `alarm_e2e`: the alarm rules against two fake cameras, a fake SMTP
+  server and a fake alarm center: a rule's actions (the PTZ preset on the
+  emulator's head, one mail, the posts, recording kept on), the latch
+  and acknowledgement, the cooldown, a lockout (`tests/alarm_test.py`).
 - `fault_*`: misbehaving servers. A NETIP login that is never answered
   while other messages keep coming, a message body that stops halfway
   (vigild must not spin the CPU), a camera sending only audio (the channel

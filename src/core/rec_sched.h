@@ -5,8 +5,9 @@
  * hour from 00:00 local time (record.schedule in the configuration):
  *
  *   C  continuous: record
- *   M  motion only: record while the camera reports motion
- *      (channel_status_t.events; no source reports it yet)
+ *   M  motion only: record while the camera reports a detection
+ *      (cam_events_held: motion, a person, a vehicle, a line crossed,
+ *      ...) or an alarm rule's record action says so (rec_sched_alarm)
  *   -  off
  *
  * A camera without a week records all the time. The table is replaced as
@@ -33,6 +34,13 @@ void rec_sched_set(const rec_week_t *weeks, int n);
 
 /* The letter for channel `idx` (0-based) at `now` in local time. */
 char rec_sched_mode(int idx, time_t now);
+
+/* An alarm (alarm.h, its record action) wants channel `idx` recorded
+ * until `until` in its motion hours; a later `until` extends it, an
+ * earlier one is ignored. Any thread. */
+void rec_sched_alarm(int idx, time_t until);
+/* Whether such an alarm still wants `idx` recorded at `now`. */
+int  rec_sched_alarm_on(int idx, time_t now);
 
 /* The letter of `w` for a broken-down local time (tm_wday 0 = Sunday). */
 char rec_week_at(const rec_week_t *w, const struct tm *tm);

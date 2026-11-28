@@ -12,6 +12,7 @@
 #include <unistd.h>
 #include <sys/wait.h>
 
+#include "alarm.h"
 #include "cJSON.h"
 #include "channel.h"
 #include "config.h"
@@ -19,6 +20,7 @@
 #include "log.h"
 #include "logs.h"
 #include "mgmt.h"
+#include "mgmt_backup.h"
 #include "sys.h"
 #include "sys_curl.h"
 #include "sys_disk.h"
@@ -31,7 +33,7 @@
 
 typedef enum {
     J_NET, J_WIFI, J_NTP_SYNC, J_NTP_CHECK, J_NTP_DAEMON, J_DDNS, J_SMTP_TEST, J_MAIL, J_ALARM,
-    J_FORMAT, J_MOUNT, J_UNMOUNT, J_NAS_TEST, J_NAS_MOUNT, J_SMART,
+    J_FORMAT, J_MOUNT, J_UNMOUNT, J_NAS_TEST, J_NAS_MOUNT, J_SMART, J_IPCHECK,
 } jkind_t;
 
 /* Two queues, so a format that takes minutes does not hold up an NTP
@@ -46,6 +48,9 @@ typedef struct {
     net_cfg_t  net;
     int        confirm, flag;
     char       a[64], b[96], c[48];
+    char       to[256];             /* an alarm mail's addresses ("": smtp.to) */
+    char       att[MGMT_MAIL_FILES][320];  /* an alarm mail's pictures */
+    int        n_att;
     char      *payload;             /* mail text, alarm JSON (malloc'd) */
 } slot_t;
 
@@ -92,7 +97,7 @@ static const char *kind_name(jkind_t k)
 {
     static const char *const n[] = { "network", "wifi", "ntp-sync", "ntp-check", "ntp-daemon", "ddns",
                                      "smtp-test", "mail", "alarm", "format", "mount", "unmount",
-                                     "nas-test", "nas-mount", "smart" };
+                                     "nas-test", "nas-mount", "smart", "ip-check" };
     return n[k];
 }
 
@@ -128,7 +133,7 @@ static int submit(slot_t *proto)
     s->pub.msg[0] = 0;
     s->pub.started = s->pub.finished = 0;
     s->queue = s->kind == J_NTP_SYNC || s->kind == J_NTP_CHECK || s->kind == J_DDNS || s->kind == J_SMTP_TEST ||
-               s->kind == J_MAIL || s->kind == J_ALARM || s->kind == J_SMART ? Q_IO : Q_SLOW;
+               s->kind == J_MAIL || s->kind == J_ALARM || s->kind == J_SMART || s->kind == J_IPCHECK ? Q_IO : Q_SLOW;
     int id = s->pub.id;
     pthread_cond_broadcast(&g_wake);
     pthread_mutex_unlock(&g_lock);
@@ -155,6 +160,7 @@ static void cfg_get(vigil_config_t **c)
 }
 
 static int  smart_job(const char *name, char *msg, size_t cap);
+static int  ip_check(const char *ifname, char *msg, size_t cap);
 static const char *disk_of(const char *name);
 
 /* ---- running a job ------------------------------------------------------------------ */
@@ -286,7 +292,11 @@ static int run_job(slot_t *s, char *msg, size_t cap)
         if (s->kind == J_SMTP_TEST) snprintf(subj, sizeof subj, "vigil on %s: test mail", host);
         else snprintf(subj, sizeof subj, "vigil on %.63s: %.50s", host, s->b);
         const char *body = s->payload ? s->payload : "This is a test mail from vigil. Mail settings work.\n";
-        rc = c ? mail_send(&c->smtp, subj, body, err, sizeof err) : -1;
+        if (c && s->to[0]) snprintf(c->smtp.to, sizeof c->smtp.to, "%s", s->to);
+        const char *files[MGMT_MAIL_FILES];
+        for (int i = 0; i < s->n_att; ++i) files[i] = s->att[i];
+        rc = !c ? -1 : s->n_att ? mail_send_files(&c->smtp, subj, body, files, s->n_att, err, sizeof err)
+                                : mail_send(&c->smtp, subj, body, err, sizeof err);
         free(c);
         svc_set(&g_svc.smtp, rc == 0, err);
         snprintf(msg, cap, "%s", err);
@@ -332,6 +342,8 @@ static int run_job(slot_t *s, char *msg, size_t cap)
     case J_SMART:
         rc = smart_job(s->a, msg, cap);
         return rc;
+    case J_IPCHECK:
+        return ip_check(s->a, msg, cap);
     case J_NAS_TEST: {
         vigil_config_t *c;
         cfg_get(&c);
@@ -443,6 +455,143 @@ static void alarm_post(const vigil_config_t *c, cJSON *doc)
     if (j.payload) submit(&j);
 }
 
+/* ---- the system's alarms (alarm.h) ------------------------------------------------------ */
+
+#define WATCH_IF      "eth0"
+#define IPCHECK_EVERY 60            /* s between address conflict checks */
+#define SMART_EVERY   (6 * 3600)    /* s between SMART reads of each disk */
+#define SMART_FIRST   300           /* the first, this long after vigild starts */
+
+static struct {
+    int    net_down, conflict, smart_fail;
+    time_t net_at, ip_at, smart_at, smart_read_at;
+} g_watch;
+
+/* Another device answers for this recorder's address (ARP duplicate
+ * address detection, busybox arping -D: 1 when something replied). */
+static int ip_check(const char *ifname, char *msg, size_t cap)
+{
+    char addr[16] = "", mask[16] = "";
+    if (sys_ops()->ifaddr(ifname, addr, mask, sizeof addr) < 0 || !addr[0]) {
+        snprintf(msg, cap, "%s has no address", ifname);
+        return 0;
+    }
+    char out[256];
+    int rc = sys_run(out, sizeof out, 6, "arping", "-D", "-q", "-c", "2", "-w", "3", "-I", ifname, addr, NULL);
+    if (rc != 0 && rc != 1) {
+        snprintf(msg, cap, "arping: exit %d", rc);
+        return -1;
+    }
+    int conflict = rc == 1;
+    if (conflict != g_watch.conflict) {
+        g_watch.conflict = conflict;
+        char d[48];
+        snprintf(d, sizeof d, "%.15s %.15s", ifname, addr);
+        alarm_report(ALARM_SRC_IP_CONFLICT, -1, ALARM_ORIG_SYSTEM, conflict ? ALARM_START : ALARM_STOP, d);
+        alarmlog_push(0, ALARM_IP_CONFLICT, conflict, d);
+        vg_log("mgmt: %s: %s", d, conflict ? "another device answers for this address" : "the address is ours again");
+    }
+    snprintf(msg, cap, "%s: %s", addr, conflict ? "in use by another device" : "not in use elsewhere");
+    return 0;
+}
+
+/* Once a second, on the timer thread: the cable, an address conflict
+ * (a job), a disk SMART calls failing (read now and then, as a job). */
+static void alarm_watch(time_t now, time_t started)
+{
+    if (!sys_managed()) return;
+    if (now - g_watch.net_at >= 2) {
+        g_watch.net_at = now;
+        char p[96], fl[32];
+        snprintf(p, sizeof p, "/sys/class/net/%s/flags", WATCH_IF);
+        int present = sys_exists(p);
+        int up = present && (strtol(sys_read_line(p, fl, sizeof fl), NULL, 0) & 1) != 0;
+        snprintf(p, sizeof p, "/sys/class/net/%s/carrier", WATCH_IF);
+        int down = up && sys_read_ll(p, 1) != 1;
+        if (down != g_watch.net_down) {
+            g_watch.net_down = down;
+            alarm_report(ALARM_SRC_NET_DOWN, -1, ALARM_ORIG_SYSTEM, down ? ALARM_START : ALARM_STOP, WATCH_IF);
+            alarmlog_push(0, ALARM_NET_DOWN, down, WATCH_IF);
+            vg_log("mgmt: %s: %s", WATCH_IF, down ? "no carrier: the cable is out" : "carrier back");
+        }
+    }
+    if (now - g_watch.ip_at >= IPCHECK_EVERY && !g_watch.net_down && sys_have("arping")) {
+        g_watch.ip_at = now;
+        slot_t j = { .kind = J_IPCHECK, .internal = 1 };
+        snprintf(j.a, sizeof j.a, "%s", WATCH_IF);
+        submit(&j);
+    }
+    if (now - started >= SMART_FIRST && (!g_watch.smart_read_at || now - g_watch.smart_read_at >= SMART_EVERY)) {
+        g_watch.smart_read_at = now;
+        sys_disk_t d[16];
+        int n = sys_disk_list(d, 16, NULL);
+        for (int i = 0; i < n; ++i)
+            if (!d[i].is_part && !d[i].removable && strncmp(d[i].name, "mmcblk", 6) && strncmp(d[i].name, "mtd", 3)) {
+                slot_t j = { .kind = J_SMART, .internal = 1 };
+                snprintf(j.a, sizeof j.a, "%.31s", d[i].name);
+                submit(&j);
+            }
+    }
+    if (now - g_watch.smart_at >= 60) {
+        g_watch.smart_at = now;
+        sys_disk_t d[16];
+        int n = sys_disk_list(d, 16, NULL);
+        char bad[64] = "";
+        for (int i = 0; i < n; ++i) {
+            smart_info_t *si = d[i].is_part ? NULL : malloc(sizeof *si);
+            time_t when;
+            if (si && mgmt_smart_cached(d[i].name, si, &when) == 0 && si->available && si->verdict == SMART_FAIL) {
+                size_t l = strlen(bad);
+                snprintf(bad + l, sizeof bad - l, "%s%.16s SMART failing", l ? ", " : "", d[i].name);
+            }
+            free(si);
+        }
+        int fail = bad[0] != 0;
+        if (fail != g_watch.smart_fail) {
+            g_watch.smart_fail = fail;
+            alarm_report(ALARM_SRC_DISK_ERROR, -1, ALARM_ORIG_SYSTEM, fail ? ALARM_START : ALARM_STOP, bad);
+        }
+    }
+}
+
+void mgmt_alarm_watch_now(void)
+{
+    pthread_mutex_lock(&g_lock);
+    g_watch.net_at = g_watch.ip_at = g_watch.smart_at = 0;
+    pthread_mutex_unlock(&g_lock);
+}
+
+int mgmt_alarm_mail(const char *to, const char *subject, const char *body, const char *const *files, int n)
+{
+    slot_t j = { .kind = J_MAIL, .internal = 1 };
+    snprintf(j.b, sizeof j.b, "%s", subject);
+    snprintf(j.to, sizeof j.to, "%s", to ? to : "");
+    for (int i = 0; i < n && j.n_att < MGMT_MAIL_FILES; ++i)
+        if (files[i] && files[i][0]) snprintf(j.att[j.n_att++], sizeof j.att[0], "%s", files[i]);
+    j.payload = strdup(body);
+    return j.payload ? submit(&j) : -1;
+}
+
+static void alarm_post(const vigil_config_t *c, cJSON *doc);
+
+int mgmt_alarm_post(const char *json)
+{
+    vigil_config_t *c;
+    cfg_get(&c);
+    if (!c || !c->alarm.host[0]) {
+        free(c);
+        return -1;
+    }
+    cJSON *doc = cJSON_Parse(json);
+    if (!doc) {
+        free(c);
+        return -1;
+    }
+    alarm_post(c, doc);
+    free(c);
+    return 0;
+}
+
 static void *timer(void *arg)
 {
     (void)arg;
@@ -452,7 +601,7 @@ static void *timer(void *arg)
     memset(&nas_applied, 0, sizeof nas_applied);
     int ntp_applied = -1, nas_known = 0;
     time_t now0 = mono(), ntp_at = now0 + 30, ddns_at = now0 + 20, nas_at = now0 + 2, beat_at = now0;
-    time_t mail_at = 0;
+    time_t mail_at = 0, started = now0;
     uint64_t cursor = events_head();
     char mail[MAIL_LINES * 64] = "";
     int mail_n = 0;
@@ -522,6 +671,8 @@ static void *timer(void *arg)
             nas_known = 1;
         }
 
+        alarm_watch(now, started);
+
         /* Events: to the alarm center as they come, and the troubling
          * ones by mail, gathered. */
         event_t ev;
@@ -587,6 +738,8 @@ int mgmt_start(void)
     for (int q = 0; q < Q_N; ++q)
         if (pthread_create(&g_workers[q], NULL, worker, (void *)(intptr_t)q) != 0) return -1;
     if (pthread_create(&g_timer, NULL, timer, NULL) != 0) return -1;
+    if (mgmt_backup_init() < 0) vg_log("mgmt: cannot start the backup worker");
+    mgmt_fw_init();
     vg_log("mgmt: %s", sys_managed() ? "managing this system (OpenIPC)"
                                      : "not an OpenIPC system: network, time and disks are left alone");
     return 0;
@@ -602,8 +755,13 @@ void mgmt_stop(void)
     g_stop = 1;
     pthread_cond_broadcast(&g_wake);
     pthread_mutex_unlock(&g_lock);
+    /* A backup is cancelled (its file under way removed): it starts
+     * again from the page. */
+    mgmt_backup_stop();
     /* A surface scan is stopped, not waited for: it can take a day. */
     scan_shutdown();
+    /* An upgrade handed over to sysupgrade is left to it. */
+    mgmt_fw_shutdown();
     /* A job under way (a format) is waited for: stopping halfway through
      * would leave the disk without a filesystem. */
     for (int q = 0; q < Q_N; ++q) pthread_join(g_workers[q], NULL);
@@ -897,6 +1055,18 @@ static int disk_job(jkind_t kind, const char *name, const char *fs, char *err, s
         snprintf(err, cap, "%s is busy with another change", name);
         return MGMT_EBUSY;
     }
+    /* A backup writing to it: the files would be cut short. */
+    if (kind == J_FORMAT || kind == J_UNMOUNT) {
+        char mnts[8][128];
+        int nm = sys_disk_mounts(name, mnts, 8);
+        for (int i = 0; i < nm; ++i) {
+            char p[256];
+            if (bak_busy(sys_path(p, sizeof p, mnts[i]))) {
+                snprintf(err, cap, "a backup is writing to %.100s: wait for it or cancel it", mnts[i]);
+                return MGMT_EBUSY;
+            }
+        }
+    }
     /* A scan reads the disk under the format; a written one has no
      * filesystem left to mount. */
     int scan = scan_active(disk_of(name));
@@ -913,6 +1083,20 @@ static int disk_job(jkind_t kind, const char *name, const char *fs, char *err, s
     if (kind == J_FORMAT) oplog_pushf(NULL, NULL, "disk_format", "%s as %s", name, fs);
     else oplog_push(NULL, NULL, kind == J_MOUNT ? "disk_mount" : "disk_unmount", name);
     return id;
+}
+
+int mgmt_disk_busy(char *what, size_t cap)
+{
+    int busy = 0;
+    pthread_mutex_lock(&g_lock);
+    for (int i = 0; i < JOBS && !busy; ++i)
+        if (g_jobs[i].pub.id && g_jobs[i].pub.state < JOB_DONE &&
+            (g_jobs[i].kind == J_FORMAT || g_jobs[i].kind == J_MOUNT || g_jobs[i].kind == J_UNMOUNT)) {
+            busy = 1;
+            if (what) snprintf(what, cap, "%s of %s", g_jobs[i].pub.kind, g_jobs[i].pub.target);
+        }
+    pthread_mutex_unlock(&g_lock);
+    return busy;
 }
 
 int mgmt_disk_format(const char *name, const char *fs, const char *confirm, char *err, size_t cap)

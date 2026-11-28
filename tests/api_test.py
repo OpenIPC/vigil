@@ -238,7 +238,7 @@ def main():
         st, _, _ = Api(api_port, user="nobody").call("GET", "/api/v1/status")
         check(st == 401, "other account: 401 (%s)" % st)
         st, _, me = Api(api_port, user="admin").json("GET", "/api/v1/me")
-        check(st == 200 and me["user"] == "admin" and len(me["permissions"]) == 9,
+        check(st == 200 and me["user"] == "admin" and len(me["permissions"]) == 10,
               "admin is root's other name while no user admin exists (%s)" % st)
 
         # ---- the three documents
@@ -254,7 +254,8 @@ def main():
         secs = {s["key"]: s for s in schema["sections"]} if st == 200 else {}
         seg = [f for f in secs.get("record", {}).get("fields", []) if f["key"] == "segment"]
         check(set(secs) == {"cameras", "record", "snapshot", "schedule", "quota", "nas", "ddns", "upnp", "smtp",
-                              "alarm", "time", "ui", "display", "live", "api", "web", "discovery", "onvif_server",
+                              "alarm", "alarm_rules", "alarm_actions", "time", "ui", "display", "live", "api", "web",
+                              "discovery", "onvif_server",
                               "qos", "rtsp_server", "netip_server"} and seg and seg[0]["min"] == 10 and
               seg[0]["max"] == 3600 and seg[0]["live"], "schema: sections and limits")
         st, _, _ = api.json("GET", "/api/v1/nothing")
@@ -320,6 +321,34 @@ def main():
         check(st == 400 and err["errors"][0]["path"] == "mode", "scan: an unknown mode (%s)" % st)
         st, _, _ = api.json("POST", "/api/v1/storage/scan/stop", {})
         check(st == 409, "scan: nothing to stop (%s)" % st)
+        # ---- backup: the requests checked; the jobs themselves need recordings
+        st, _, d = api.json("GET", "/api/v1/backup/destinations")
+        check(st == 200 and isinstance(d["destinations"], list), "backup: destinations (%s)" % st)
+        st, _, d = api.json("GET", "/api/v1/backup/jobs")
+        check(st == 200 and d == {"jobs": []}, "backup: no jobs (%s %s)" % (st, d))
+        usb = os.path.join(tmp, "usb")
+        os.mkdir(usb)
+        st, _, err = api.json("POST", "/api/v1/backup/jobs", {"cameras": [1], "from": 1795874400, "to": 1795874700})
+        check(st == 400 and err["errors"][0]["path"] == "dest", "backup: a destination needed (%s)" % st)
+        st, _, err = api.json("POST", "/api/v1/backup/jobs", {"cameras": [17], "from": 1, "to": 2, "dest": usb})
+        check(st == 400 and err["errors"][0]["path"] == "cameras", "backup: camera 17 (%s)" % st)
+        st, _, err = api.json("POST", "/api/v1/backup/jobs",
+                              {"cameras": "all", "from": 2, "to": 2, "dest": usb, "gaps": "keep"})
+        check(st == 400 and err["errors"][0]["path"] == "to", "backup: an empty range (%s)" % st)
+        st, _, err = api.json("POST", "/api/v1/backup/jobs",
+                              {"spans": [{"camera": 1, "from": 1, "to": 2}], "dest": usb, "gaps": "glue"})
+        check(st == 400 and err["errors"][0]["path"] == "gaps", "backup: gaps keep/remove/split (%s)" % st)
+        st, _, err = api.json("POST", "/api/v1/backup/jobs",
+                              {"cameras": [1], "from": 1, "to": 2, "dest": usb, "events": ["meteor"]})
+        check(st == 400 and err["errors"][0]["path"] == "events", "backup: an unknown event type (%s)" % st)
+        st, _, err = api.json("POST", "/api/v1/backup/jobs", {"cameras": [1], "from": 1, "to": 2, "dest": "/nope"})
+        check(st == 400 and "no such directory" in err["error"], "backup: no such directory (%s)" % st)
+        st, _, _ = api.json("GET", "/api/v1/backup/jobs/99")
+        check(st == 404, "backup: no such job (%s)" % st)
+        st, _, _ = api.json("PUT", "/api/v1/backup/jobs")
+        check(st == 405, "backup: PUT jobs 405 (%s)" % st)
+        st, _, _ = api.json("POST", "/api/v1/backup/destinations/nas/eject", {})
+        check(st == 400, "backup: a share is not ejected (%s)" % st)
         st, _, sv = api.json("GET", "/api/v1/network/services")
         check(st == 200 and sv["upnp"]["active"] is False and sv["p2p"]["available"] is False,
               "services: UPnP not active, no P2P")
@@ -599,6 +628,10 @@ def main():
         check(st == 200, "storage user: disks 200 (%s)" % st)
         st, _, _ = kim.json("GET", "/api/v1/storage/scan")
         check(st == 200, "storage user: scan status 200 (%s)" % st)
+        st, _, err = vera.json("GET", "/api/v1/backup/jobs")
+        check(st == 403 and err["needs"] == "backup", "viewer: backup 403 (%s)" % st)
+        st, _, err = kim.json("POST", "/api/v1/backup/jobs", {})
+        check(st == 403 and err["needs"] == "backup", "storage user: backup 403 (%s)" % st)
         st, _, err = vera.json("GET", "/api/v1/storage/scan")
         check(st == 403 and err["needs"] == "storage", "viewer: scan status 403 (%s)" % st)
         st, _, err = vera.json("GET", "/api/v1/disks/sda/smart")

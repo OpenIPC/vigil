@@ -679,7 +679,8 @@ static const char *rec_blocked(channel_t *c, time_t now)
     char mode = rec_sched_mode(c->idx, now);
     if (mode == REC_SCHED_OFF) return "schedule off";
     if (mode == REC_SCHED_MOTION) {
-        if (!(cam_events_held(c->idx, now) & CH_EV_DETECTIONS)) return "waiting for motion";
+        if (!(cam_events_held(c->idx, now) & CH_EV_DETECTIONS) && !rec_sched_alarm_on(c->idx, now))
+            return "waiting for motion";
     }
     return "";
 }

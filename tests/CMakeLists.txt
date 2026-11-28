@@ -20,6 +20,10 @@ add_test(NAME logs COMMAND test_logs ${CMAKE_CURRENT_BINARY_DIR})
 add_executable(test_onvif test_onvif.c)
 target_link_libraries(test_onvif PRIVATE vigil_core)
 add_test(NAME onvif COMMAND test_onvif ${CMAKE_CURRENT_SOURCE_DIR}/data)
+# The video backup jobs against a made-up store, into a temporary directory.
+add_executable(test_vbackup test_vbackup.c bak_fake.c)
+target_link_libraries(test_vbackup PRIVATE vigil_core)
+add_test(NAME vbackup COMMAND test_vbackup)
 add_executable(test_ptz test_ptz.c)
 target_link_libraries(test_ptz PRIVATE vigil_core)
 add_test(NAME ptz COMMAND test_ptz ${CMAKE_CURRENT_BINARY_DIR})
@@ -27,9 +31,10 @@ add_test(NAME ptz COMMAND test_ptz ${CMAKE_CURRENT_BINARY_DIR})
 # src/sys on a fake root: fake /etc, /sys, /proc and /dev files, and a
 # recorder in place of ifup, mkfs, mount, date, ntpd, hostname, curl.
 add_executable(test_sys test_sys.c sys_fake.c test_sys_net.c test_sys_time.c test_sys_curl.c
-               test_sys_disk.c test_sys_mgmt.c test_sys_maint.c test_sys_log.c)
+               test_sys_disk.c test_sys_mgmt.c test_sys_maint.c test_sys_fwup.c test_sys_log.c test_sys_backup.c bak_fake.c)
 target_include_directories(test_sys PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(test_sys PRIVATE vigil_sys)
+target_compile_definitions(test_sys PRIVATE FAKE_SYSUPGRADE="${CMAKE_CURRENT_SOURCE_DIR}/fake_sysupgrade.sh")
 add_test(NAME sys COMMAND test_sys)
 
 # snapshot.c (src/app) on a faked decoder picture; snapshot_nvr decodes
@@ -55,7 +60,8 @@ if(TARGET vigil_ui)
   # The on-screen UI on an in-memory display, with the real evdev reader,
   # the bridge and the configuration store, and fake channels.
   add_executable(test_ui test_ui.c ${CMAKE_SOURCE_DIR}/src/app/ui_bridge.c ${CMAKE_SOURCE_DIR}/src/app/ui_logs_bridge.c
-                 ${CMAKE_SOURCE_DIR}/src/app/ui_mgmt.c ${CMAKE_SOURCE_DIR}/src/app/input_evdev.c)
+                 ${CMAKE_SOURCE_DIR}/src/app/buzzer.c
+                 ${CMAKE_SOURCE_DIR}/src/app/ui_mgmt.c ${CMAKE_SOURCE_DIR}/src/app/ui_bak.c ${CMAKE_SOURCE_DIR}/src/app/input_evdev.c)
   target_include_directories(test_ui PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
   target_compile_definitions(test_ui PRIVATE VIGIL_VERSION="${PROJECT_VERSION}")
   target_link_libraries(test_ui PRIVATE vigil_ui vigil_sys vigil_core)
@@ -138,6 +144,13 @@ if(Python3_FOUND)
                                     $<TARGET_FILE:test_kvm>)
       set_tests_properties(web_e2e PROPERTIES SKIP_RETURN_CODE 77)
     endif()
+    # The web interface: its built-in files, the API on port 80 as the
+    # session's user, the live view's fMP4 (ffprobe, ffmpeg) and, with
+    # Chrome or Chromium installed, the pages playing it through MSE and
+    # saving a setting.
+    add_test(NAME webui_e2e COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/webui_test.py
+                                    $<TARGET_FILE:vigild> ${CMAKE_CURRENT_SOURCE_DIR}/data)
+    set_tests_properties(webui_e2e PROPERTIES SKIP_RETURN_CODE 77)
     # The RTSP server: logins, both codecs over TCP and UDP (ffprobe), and
     # a second vigild recording the first one's stream.
     add_test(NAME rtsp_server_e2e
@@ -169,6 +182,14 @@ if(Python3_FOUND)
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/rec_test.py $<TARGET_FILE:vigild>
                      ${CMAKE_CURRENT_SOURCE_DIR}/data)
     set_tests_properties(rec_e2e PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 400 RUN_SERIAL TRUE)
+    # Video backups end to end: a minute and a half of two cameras with a
+    # gap and an event, backed up through the API to a directory standing
+    # for a USB stick in every way (gaps kept, split, removed; an event;
+    # 1 MiB parts; a cancel), every file checked with ffprobe.
+    add_test(NAME vbackup_e2e
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/vbackup_test.py $<TARGET_FILE:vigild>
+                     ${CMAKE_CURRENT_SOURCE_DIR}/data)
+    set_tests_properties(vbackup_e2e PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300 RUN_SERIAL TRUE)
     # The cameras' events: NETIP alarms and ONVIF events from fake cameras,
     # held, ended, through the status and the WebSocket.
     add_test(NAME events_e2e
@@ -192,11 +213,22 @@ if(Python3_FOUND)
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/backup_test.py $<TARGET_FILE:vigild>
                      ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264)
     set_tests_properties(backup_e2e PROPERTIES RUN_SERIAL TRUE)
+    # The alarm rules against fake cameras, a fake SMTP server and a fake
+    # alarm center: actions, the latch and acknowledgement, the cooldown,
+    # recording kept on, the lockout, through the API and the WebSocket.
+    add_test(NAME alarm_e2e
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/alarm_test.py $<TARGET_FILE:vigild>
+                     ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264)
     # PTZ through the API against the NETIP emulator's simulated head:
     # moves that stop on their own, presets, refusals, permissions.
     add_test(NAME ptz_e2e
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/ptz_test.py $<TARGET_FILE:vigild>
                      ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264)
+    # The firmware upgrade through the API on a fake system, with a fake
+    # sysupgrade that stops vigild as the real one does.
+    add_test(NAME fwup_e2e
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/fwup_test.py $<TARGET_FILE:vigild>
+                     ${CMAKE_CURRENT_SOURCE_DIR}/fake_sysupgrade.sh)
     add_test(NAME api_e2e
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/api_test.py $<TARGET_FILE:vigild>
                      ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264)

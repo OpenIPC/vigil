@@ -141,6 +141,32 @@ typedef struct {
     int  interval;                  /* heartbeat, seconds; 0: none */
 } config_alarm_t;
 
+/* The alarm rules (alarm.h): what happens when a source goes off. */
+#define ALARM_RULES_MAX 64
+typedef struct {
+    char source[16];                /* alarm_src_keys */
+    int  camera;                    /* 1-based; 0 every camera (and the system's sources) */
+    int  enabled;
+    char day[7][CONFIG_DAY_SLOTS + 1];  /* mon .. sun: 'A' armed, '-' not */
+    int  latch;                     /* listed until acknowledged */
+    int  cooldown;                  /* s after the actions ran in which a new start runs none */
+    int  popup, toast, buzzer, record;
+    char record_cameras[48];        /* also these, "1,3" */
+    int  snapshot, mail, center;
+    int  ptz_camera;                /* 1-based; 0 none */
+    char ptz_preset[32];
+} config_alarm_rule_t;
+
+typedef struct {
+    int  popup_secs;                /* a popup's time full screen */
+    int  buzzer_gpio;               /* -1: the board's own (hal_buzzer) */
+    int  buzzer_active_low;
+    int  buzzer_secs;               /* at most this long; 0: until acknowledged or over */
+    int  record_post;               /* s recorded after an alarm ends */
+    char mail_to[256];              /* "": smtp.to */
+    int  mail_interval;             /* s between alarm mails, at least */
+} config_alarm_actions_t;
+
 typedef struct {
     int ntp;                        /* sync the clock from the servers in /etc/ntp.conf */
     int ntp_interval;               /* minutes between vigild's own checks */
@@ -200,6 +226,8 @@ typedef struct {
     int  enabled;
     char listen[64];                /* "addr:port", "port"; "" = off */
     int  fps;                       /* at most this many pictures a second */
+    int  live_viewers;              /* browsers with the live view at once */
+    int  live_streams;              /* camera streams to those browsers, all together */
 } config_web_t;
 
 /* vigild's RTSP server: the cameras' streams to other clients (docs/rtsp.md). */
@@ -247,6 +275,9 @@ typedef struct {
     config_upnp_t   upnp;
     config_smtp_t   smtp;
     config_alarm_t  alarm;
+    int             n_alarm_rules;
+    config_alarm_rule_t alarm_rule[ALARM_RULES_MAX];
+    config_alarm_actions_t alarm_actions;
     config_time_t   time;
     config_ui_t     ui;
     config_display_t display;
