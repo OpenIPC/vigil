@@ -91,6 +91,9 @@ add_library(vigil_core STATIC
   src/core/channel.c
   src/core/config.c
   src/core/config_schema.c
+  src/core/detect.c
+  src/core/detect_netip.c
+  src/core/detect_onvif.c
   src/core/disc_ops.c
   src/core/disc_proto.c
   src/core/discovery.c
@@ -101,6 +104,7 @@ add_library(vigil_core STATIC
   src/core/md5.c
   src/core/mp4.c
   src/core/net.c
+  src/core/netip_ctl.c
   src/core/netip_proto.c
   src/core/overscan.c
   src/core/picture.c

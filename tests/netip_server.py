@@ -16,6 +16,7 @@ bits 8-9 in the codec byte's high nibble (0x13: H.265, 2048 or more wide).
                     [--chatty] [--stall] [--video-frames N] [--no-title]
                     [--alarm-script S] [--alarm-ctl PORT] [--alarm-refuse] [--drop-after SECS]
                     [--ptz-log FILE] [--no-ptz] [--snapshot FILE] [--snap-mode M]
+                    [--detect KIND] [--detect-log FILE] [--detect-stubborn]
 
 Alarms: a client that sends AlarmSet (1500) is answered 1501 and pushed
 AlarmInfo (1504) messages, {"AlarmInfo": {"Channel", "Event", "StartTime",
@@ -44,6 +45,19 @@ command with Preset -1 stops it; Set/Goto/ClearPreset keep a table of
 positions; Start/StopTour are recorded. --ptz-log appends one JSON line
 per command: time, peer, Command, Channel, Preset, Step, Tour and the
 position after it. --no-ptz answers Ret 607 (majestic without PTZ).
+
+Detection settings (XM's configuration, ConfigGet 1042 / ConfigSet 1040,
+and SystemFunction over 1360): Detect.MotionDetect (Enable, Level 1..6, an
+18-row Region of hex masks, an EventHandler), Detect.HumanDetection
+(Enable, Sensitivity 1..3, four PedRule slots of lines or areas, 0..8191),
+Detect.FaceDetection, Detect.CarShapeDetection, a channel each; the state
+is shared by every connection. Other configuration names stay unanswered.
+  --detect KIND       xm (all of them, the default), motion (MotionDetect
+                      only; the others answer Ret 607), none (607 for each)
+  --detect-log FILE   append each ConfigSet as a JSON line: time, peer, name,
+                      the value
+  --detect-stubborn   answer ConfigSet Ret 100 and keep the old values (a
+                      camera that says OK and changes nothing)
 
 Fault modes for tests:
   --chatty          never answer the login; send unrelated messages instead
@@ -157,6 +171,64 @@ class Head:
             with open(self.log, "a") as f:
                 f.write(json.dumps(line) + "\n")
         print("netip_server: ptz %s" % json.dumps(line), flush=True)
+def xm_rule(enable=False, rtype=0):
+    return {"Enable": enable, "RuleType": rtype,
+            "RuleLine": {"AlarmDirect": 0, "Pts": {"StartX": 0, "StartY": 0, "StopX": 0, "StopY": 0}},
+            "RuleRegion": {"AlarmDirect": 0, "PtsNum": 0, "Pts": [{"X": 0, "Y": 0} for _ in range(4)]}}
+
+
+class Detect:
+    """XM's Detect configuration of a one-channel camera."""
+
+    def __init__(self, kind, log, stubborn):
+        self.lock = threading.Lock()
+        self.kind, self.log, self.stubborn = kind, log, stubborn
+        handler = {"AlarmOutEnable": False, "RecordEnable": True, "RecordLatch": 30, "SnapEnable": False,
+                   "MessageEnable": True, "TimeSection": [["1 00:00:00-24:00:00"] + ["0 00:00:00-24:00:00"] * 5] * 7}
+        line = xm_rule(True, 0)
+        line["RuleLine"] = {"AlarmDirect": 0, "Pts": {"StartX": 1024, "StartY": 6144, "StopX": 7168, "StopY": 6144}}
+        self.cfg = {
+            "Detect.MotionDetect": [{"Enable": True, "Level": 3, "Region": ["0x003FFFFF"] * 18,
+                                     "EventHandler": handler}],
+            "Detect.HumanDetection": [{"Enable": True, "Sensitivity": 2, "ShowRule": 1, "ShowTrack": 1,
+                                       "ObjectType": 0, "PedRule": [line, xm_rule(), xm_rule(), xm_rule()]}],
+            "Detect.FaceDetection": [{"Enable": False, "Sensitivity": 2}],
+            "Detect.CarShapeDetection": [{"Enable": False}],
+        }
+        self.sysfn = {"AlarmFunction": {"MotionDetect": True, "BlindDetect": True, "LossDetect": True,
+                                        "HumanDection": True, "PEAInHumanPed": True, "NetAlarm": True}}
+
+    def has(self, name):
+        if self.kind == "none":
+            return False
+        return name == "Detect.MotionDetect" or self.kind == "xm"
+
+    def get(self, name):
+        with self.lock:
+            if name == "SystemFunction":
+                fn = json.loads(json.dumps(self.sysfn))
+                if self.kind != "xm":
+                    fn["AlarmFunction"].pop("HumanDection")
+                    fn["AlarmFunction"].pop("PEAInHumanPed")
+                return 100, fn
+            if name in self.cfg and self.has(name):
+                return 100, json.loads(json.dumps(self.cfg[name]))
+            return 607, None
+
+    def set(self, peer, name, value):
+        with self.lock:
+            if name not in self.cfg or not self.has(name) or not isinstance(value, list):
+                return 607
+            if self.log:
+                with open(self.log, "a") as f:
+                    f.write(json.dumps({"t": round(time.time(), 3), "peer": peer, "name": name, "value": value}) + "\n")
+            print("netip_server: ConfigSet %s" % name, flush=True)
+            if not self.stubborn:
+                self.cfg[name] = value
+            return 100
+
+
+DETECT = [None]
 CLIENTS = set()
 CLIENTS_LOCK = threading.Lock()
 DROPPED = [False]
@@ -314,6 +386,18 @@ class Client(threading.Thread):
                     threading.Thread(target=self.stream, daemon=True).start()
                 elif msgid == 1560:
                     self.snapshot(req)
+                elif msgid in (1042, 1360) and (req.get("Name", "").startswith("Detect.") or
+                                                req.get("Name") == "SystemFunction"):
+                    name = req.get("Name")
+                    ret, value = DETECT[0].get(name)
+                    ans = {"Name": name, "Ret": ret, "SessionID": "0x%08X" % self.session}
+                    if value is not None:
+                        ans[name] = value
+                    self.send(msgid + 1, ans)
+                elif msgid == 1040 and req.get("Name", "").startswith("Detect."):
+                    name = req.get("Name")
+                    ret = DETECT[0].set("%s:%d" % self.s.getpeername(), name, req.get(name))
+                    self.send(1041, {"Name": name, "Ret": ret, "SessionID": "0x%08X" % self.session})
                 elif msgid == 1500:
                     print("netip_server: alarm subscription", flush=True)
                     if self.args.alarm_refuse:
@@ -376,7 +460,11 @@ def main():
     ap.add_argument("--drop-after", type=float, default=0)
     ap.add_argument("--snapshot", default="")
     ap.add_argument("--snap-mode", default="one", choices=["one", "split", "framed", "refuse", "silent"])
+    ap.add_argument("--detect", default="xm", choices=["xm", "motion", "none"])
+    ap.add_argument("--detect-log", default="")
+    ap.add_argument("--detect-stubborn", action="store_true")
     args = ap.parse_args()
+    DETECT[0] = Detect(args.detect, args.detect_log, args.detect_stubborn)
     snap = args.snapshot or os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "snapshot_640x360.jpg")
     SNAPSHOT[0] = open(snap, "rb").read()
     h265 = args.file.endswith((".h265", ".hevc", ".265"))
