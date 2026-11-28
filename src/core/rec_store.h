@@ -113,10 +113,22 @@ void rec_store_break(int cam, int stream);
 int  rec_store_hold(const char *dir, int timeout_ms);
 void rec_store_release(void);
 
+/* What a camera's stream holds in the pool: its video's oldest and
+ * newest times, the bytes written into its chunks, the chunks. */
 typedef struct {
     uint64_t oldest_us, newest_us, bytes;
     uint32_t chunks;
+    uint64_t dropped;                   /* AUs dropped for a full queue since vigild started */
 } rec_store_cam_t;
+
+/* A stream kind, every camera's (the main streams, the sub-streams). */
+typedef struct {
+    uint32_t chunks;
+    uint64_t bytes;
+    unsigned rate;                      /* bytes/s written, over 10 s */
+    uint64_t oldest_us, newest_us;
+    uint64_t dropped;                   /* AUs dropped for a full queue */
+} rec_store_kind_t;
 
 typedef struct {
     rec_pstate_t state;
@@ -134,7 +146,10 @@ typedef struct {
     uint32_t     queue_bytes, queue_max;
     uint64_t     dropped;               /* AUs dropped for a full queue */
     uint64_t     oldest_us, newest_us;
-    rec_store_cam_t cam[REC_CAMS];
+    unsigned     sub_share;             /* record.sub_share, percent (0: no split) */
+    rec_store_kind_t kind[REC_STREAMS]; /* [0] main, [1] sub */
+    rec_store_cam_t cam[REC_CAMS];      /* the main streams */
+    rec_store_cam_t sub[REC_CAMS];      /* the sub-streams */
 } rec_store_status_t;
 
 /* Every target together: the state of the best (ready, read-only,
@@ -162,6 +177,8 @@ typedef struct {
     uint32_t     io_errors;
     uint64_t     oldest_us, newest_us;
     uint32_t     writing;               /* bit c: camera c + 1 writing here now */
+    unsigned     sub_share;             /* record.sub_share, applied in this pool */
+    rec_store_kind_t kind[REC_STREAMS]; /* its main streams' and sub-streams' chunks (no dropped: the store's) */
 } rec_target_status_t;
 
 /* The targets, in the configuration's order. Returns how many. */
@@ -183,7 +200,7 @@ typedef struct {
     int      open;                      /* a chunk open */
     int      writing;                   /* written in the last 3 s */
     int      failed, full, dropping;
-    uint64_t bytes;
+    uint64_t bytes, dropped;
     char     target[24];                /* the target it goes to */
     char     why[24];                   /* not on: its group's targets' place ("waiting for disk") */
 } rec_stream_status_t;
@@ -194,11 +211,12 @@ void rec_store_stream(int cam, int stream, rec_stream_status_t *s);
 rec_pool_t *rec_store_pool(void);
 
 /* Take over another recorder's pool (every target that is one, or the
- * target `id`); free the chunks of `cam` (1-based, 0 all) wholly inside
- * [from, to) on every target. Done by the writer threads. */
+ * target `id`); free the chunks of `cam` (1-based, 0 all) and `stream`
+ * (0 main, 1 sub, -1 both) wholly inside [from, to) on every target.
+ * Done by the writer threads. */
 int  rec_store_takeover(void);
 int  rec_store_takeover_target(const char *id);
-int  rec_store_delete(int cam, uint64_t from_us, uint64_t to_us);
+int  rec_store_delete(int cam, int stream, uint64_t from_us, uint64_t to_us);
 
 /* Is a target's pool under `dir` (a mount point; "/": any)? Disk work there
  * holds recording first (rec_store_hold). */

@@ -32,6 +32,10 @@ add_test(NAME vbackup COMMAND test_vbackup)
 add_executable(test_ptz test_ptz.c)
 target_link_libraries(test_ptz PRIVATE vigil_core)
 add_test(NAME ptz COMMAND test_ptz ${CMAKE_CURRENT_BINARY_DIR})
+# The cameras' detection settings: XM's and ONVIF's wire, checks, JSON, the calls.
+add_executable(test_detect test_detect.c)
+target_link_libraries(test_detect PRIVATE vigil_core)
+add_test(NAME detect COMMAND test_detect)
 
 # src/sys on a fake root: fake /etc, /sys, /proc and /dev files, and a
 # recorder in place of ifup, mkfs, mount, date, ntpd, hostname, curl.
@@ -66,9 +70,10 @@ if(TARGET vigil_ui)
   # the bridge and the configuration store, and fake channels.
   add_executable(test_ui test_ui.c ${CMAKE_SOURCE_DIR}/src/app/ui_bridge.c ${CMAKE_SOURCE_DIR}/src/app/ui_logs_bridge.c
                  ${CMAKE_SOURCE_DIR}/src/app/buzzer.c
-                 ${CMAKE_SOURCE_DIR}/src/app/ui_mgmt.c ${CMAKE_SOURCE_DIR}/src/app/ui_bak.c ${CMAKE_SOURCE_DIR}/src/app/input_evdev.c)
+                 ${CMAKE_SOURCE_DIR}/src/app/ui_mgmt.c ${CMAKE_SOURCE_DIR}/src/app/ui_bak.c ${CMAKE_SOURCE_DIR}/src/app/input_evdev.c
+                 ${CMAKE_SOURCE_DIR}/src/app/ui_ai_bridge.c ${CMAKE_SOURCE_DIR}/src/app/jpeg_dec.c)
   target_include_directories(test_ui PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
-  target_compile_definitions(test_ui PRIVATE VIGIL_VERSION="${PROJECT_VERSION}")
+  target_compile_definitions(test_ui PRIVATE VIGIL_VERSION="${PROJECT_VERSION}" VIGIL_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data")
   target_link_libraries(test_ui PRIVATE vigil_ui vigil_sys vigil_core)
   if(TARGET vigil_api)
     target_link_libraries(test_ui PRIVATE vigil_api)
@@ -187,6 +192,13 @@ if(Python3_FOUND)
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/rec_test.py $<TARGET_FILE:vigild>
                      ${CMAKE_CURRENT_SOURCE_DIR}/data)
     set_tests_properties(rec_e2e PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 400 RUN_SERIAL TRUE)
+    # Sub-stream recording: an H.265 camera with its H.264 sub-stream recorded
+    # too, the pool split between them (the sub-stream kept longer), the read
+    # API with stream=sub, SIGKILL with both open, record_sub off live.
+    add_test(NAME rec_sub_e2e
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/rec_sub_test.py $<TARGET_FILE:vigild>
+                     ${CMAKE_CURRENT_SOURCE_DIR}/data)
+    set_tests_properties(rec_sub_e2e PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300 RUN_SERIAL TRUE)
     # Video backups end to end: a minute and a half of two cameras with a
     # gap and an event, backed up through the API to a directory standing
     # for a USB stick in every way (gaps kept, split, removed; an event;
@@ -228,6 +240,11 @@ if(Python3_FOUND)
     # moves that stop on their own, presets, refusals, permissions.
     add_test(NAME ptz_e2e
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/ptz_test.py $<TARGET_FILE:vigild>
+                     ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264)
+    # The cameras' detection settings through the API against fake XM and
+    # ONVIF cameras; the AI page's event search and statistics.
+    add_test(NAME detect_e2e
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/detect_test.py $<TARGET_FILE:vigild>
                      ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264)
     # The firmware upgrade through the API on a fake system, with a fake
     # sysupgrade that stops vigild as the real one does.

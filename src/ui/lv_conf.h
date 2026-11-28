@@ -72,7 +72,7 @@
 #define LV_USE_GIF                      0
 #define LV_USE_BIN_DECODER              1
 #define LV_USE_BMP                      0
-#define LV_USE_TJPGD                    0
+#define LV_USE_TJPGD                    1   /* src/app/jpeg_dec.c: the AI page's pictures */
 #define LV_USE_LIBJPEG_TURBO            0
 #define LV_USE_LIBPNG                   0
 #define LV_USE_LODEPNG                  0

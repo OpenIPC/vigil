@@ -14,7 +14,11 @@
  *                    only, Remove), each with its role, group, state,
  *                    health, use and oldest video; refreshed every 2 s
  *   Disk Groups      which cameras record onto which disks and shares
- *   Disk Quota       per camera: the most gigabytes and days
+ *   Disk Quota       per camera: the most gigabytes and days of its main
+ *                    stream, whether its sub-stream is recorded too
+ *                    (cameras[].record_sub) and that one's gigabytes and
+ *                    days; the sub-streams' share of a full pool
+ *                    (record.sub_share)
  *   Network Storage  what the kernel can mount, the nas form, Test, and
  *                    "Record here"
  *
@@ -154,7 +158,7 @@ static void rec_state_text(lv_obj_t *l);
 /* The pool (docs/recording.md): size, chunks, oldest video, a rebuild. */
 static void pool_text(basic_t *b)
 {
-    char text[512] = "";
+    char text[1536] = "";
     int n = MG() && MG()->rec_pool ? MG()->rec_pool(text, sizeof text) : 0;
     if (n) lv_label_set_text(b->pool, text);
     if (n) lv_obj_remove_flag(b->pool, LV_OBJ_FLAG_HIDDEN);
@@ -1576,6 +1580,7 @@ static void groups_close(void *st)
 
 /* ---- Disk Quota -------------------------------------------------------------------- */
 
+/* Per camera: [0] the main stream's, [1] the sub-stream's. */
 typedef struct {
     ui_set_t *s;
     int       sec;
@@ -1583,38 +1588,85 @@ typedef struct {
     int       n;
     int       ch[CAMS];
     char      names[CAMS][32];
-    int       gb0[CAMS], days0[CAMS];
-    lv_obj_t *gb[CAMS], *days[CAMS];
+    int       gb0[CAMS][2], days0[CAMS][2], sub0[CAMS], share0;
+    int       has_sub;                  /* this build has cameras[].record_sub and the sub quotas */
+    lv_obj_t *gb[CAMS][2], *days[CAMS][2], *sub[CAMS], *share;
 } quota_t;
+
+static int switch_on(lv_obj_t *sw) { return lv_obj_has_state(sw, LV_STATE_CHECKED); }
+
+static void switch_set(lv_obj_t *sw, int on)
+{
+    if (on) lv_obj_add_state(sw, LV_STATE_CHECKED);
+    else lv_obj_remove_state(sw, LV_STATE_CHECKED);
+}
 
 static void quota_load(quota_t *q)
 {
     q->gen = generation();
     memset(q->gb0, 0, sizeof q->gb0);
     memset(q->days0, 0, sizeof q->days0);
+    memset(q->sub0, 0, sizeof q->sub0);
+    q->share0 = 0;
     rows_t r;
-    if (rows_load(&r, "quota") < 0) return;
-    for (int i = 0; i < r.n_items; ++i) {
-        const char *cs = cell(&r, i, "camera"), *g = cell(&r, i, "max_gb"), *d = cell(&r, i, "max_days");
-        int ch = cs ? atoi(cs) : 0;
-        for (int c = 0; c < q->n; ++c)
-            if (q->ch[c] == ch) {
-                q->gb0[c] = g ? atoi(g) : 0;
-                q->days0[c] = d ? atoi(d) : 0;
-            }
+    if (rows_load(&r, "quota") == 0) {
+        q->has_sub = field_of(r.sec, "sub_max_gb") >= 0;
+        for (int i = 0; i < r.n_items; ++i) {
+            const char *cs = cell(&r, i, "camera");
+            const char *v[2][2] = { { cell(&r, i, "max_gb"), cell(&r, i, "max_days") },
+                                    { cell(&r, i, "sub_max_gb"), cell(&r, i, "sub_max_days") } };
+            int ch = cs ? atoi(cs) : 0;
+            for (int c = 0; c < q->n; ++c)
+                if (q->ch[c] == ch)
+                    for (int k = 0; k < 2; ++k) {
+                        q->gb0[c][k] = v[k][0] ? atoi(v[k][0]) : 0;
+                        q->days0[c][k] = v[k][1] ? atoi(v[k][1]) : 0;
+                    }
+        }
+        rows_free(&r);
     }
-    rows_free(&r);
+    if (rows_load(&r, "cameras") == 0) {
+        if (field_of(r.sec, "record_sub") < 0) q->has_sub = 0;
+        for (int c = 0; c < q->n; ++c) {
+            const char *v = q->ch[c] - 1 < r.n_items ? cell(&r, q->ch[c] - 1, "record_sub") : NULL;
+            q->sub0[c] = v && !strcmp(v, "on");
+        }
+        rows_free(&r);
+    }
+    if (rows_load(&r, "record") == 0) {
+        const char *v = cell(&r, 0, "sub_share");
+        if (!v) q->has_sub = 0;
+        q->share0 = v ? atoi(v) : 0;
+        rows_free(&r);
+    }
+}
+
+static void number_set(lv_obj_t *ta, int v)
+{
+    char b[16];
+    snprintf(b, sizeof b, "%d", v);
+    lv_textarea_set_text(ta, b);
 }
 
 static void quota_fill(quota_t *q)
 {
-    for (int c = 0; c < q->n; ++c) {
-        char b[16];
-        snprintf(b, sizeof b, "%d", q->gb0[c]);
-        lv_textarea_set_text(q->gb[c], b);
-        snprintf(b, sizeof b, "%d", q->days0[c]);
-        lv_textarea_set_text(q->days[c], b);
-    }
+    for (int c = 0; c < q->n; ++c)
+        for (int k = 0; k < (q->has_sub ? 2 : 1); ++k) {
+            number_set(q->gb[c][k], q->gb0[c][k]);
+            number_set(q->days[c][k], q->days0[c][k]);
+        }
+    if (!q->has_sub) return;
+    for (int c = 0; c < q->n; ++c) switch_set(q->sub[c], q->sub0[c]);
+    number_set(q->share, q->share0);
+}
+
+/* A label and its number, wrapping together. */
+static lv_obj_t *quota_number(ui_set_t *s, lv_obj_t *box, const char *label, int v, int max)
+{
+    lv_obj_t *h = ui_set_hbox(box);
+    lv_obj_t *l = ui_label(h, label, VG_FONT_SM_LV, UI_C(TEXT2));
+    lv_obj_set_width(l, 100);
+    return ui_set_number(s, h, v, 0, max);
 }
 
 static void *quota_open(ui_set_t *s, lv_obj_t *pane)
@@ -1635,35 +1687,63 @@ static void *quota_open(ui_set_t *s, lv_obj_t *pane)
     ui_set_note(pane, "The most space and the most days of recordings each camera may keep; beyond them its "
                       "oldest recordings are deleted (checked once a minute). 0: no limit; the disk's own "
                       "rule (Basic: when the disk is full) applies either way.", UI_C(TEXT2));
+    if (q->has_sub) {
+        lv_obj_t *top = ui_set_section(pane, NULL);
+        q->share = ui_set_number(s, ui_set_row(top, "Sub-streams' share (%)",
+                                               "When the disk is full, the recorded sub-streams keep up to this "
+                                               "part of it, the main streams the rest, each losing its own oldest "
+                                               "first: the low-resolution copy outlives the full one. 0: the "
+                                               "oldest video goes first, whichever stream."),
+                                 q->share0, 0, 90);
+    }
     lv_obj_t *sec = ui_set_section(pane, NULL);
     for (int c = 0; c < q->n; ++c) {
         lv_obj_t *box = ui_set_row(sec, q->names[c], NULL);
-        /* A unit and its number wrap together. */
+        q->gb[c][0] = quota_number(s, box, "Max size (GB)", q->gb0[c][0], 100000);
+        q->days[c][0] = quota_number(s, box, "Max days", q->days0[c][0], 3650);
+        if (!q->has_sub) continue;
+        /* Its sub-stream on a row of its own: recorded or not, and its limits. */
+        char name[48];
+        snprintf(name, sizeof name, "%s: sub-stream", q->names[c]);
+        box = ui_set_row(sec, name, NULL);
         lv_obj_t *h = ui_set_hbox(box);
-        lv_obj_t *l = ui_label(h, "Max size (GB)", VG_FONT_SM_LV, UI_C(TEXT2));
+        lv_obj_set_width(h, LV_PCT(100));
+        lv_obj_t *l = ui_label(h, "Recorded", VG_FONT_SM_LV, UI_C(TEXT2));
         lv_obj_set_width(l, 100);
-        q->gb[c] = ui_set_number(s, h, q->gb0[c], 0, 100000);
-        h = ui_set_hbox(box);
-        l = ui_label(h, "Max days", VG_FONT_SM_LV, UI_C(TEXT2));
-        lv_obj_set_width(l, 100);
-        q->days[c] = ui_set_number(s, h, q->days0[c], 0, 3650);
+        q->sub[c] = ui_set_switch(s, h, q->sub0[c]);
+        q->gb[c][1] = quota_number(s, box, "Max size (GB)", q->gb0[c][1], 100000);
+        q->days[c][1] = quota_number(s, box, "Max days", q->days0[c][1], 3650);
     }
+    quota_fill(q);
     return q;
 }
+
+static int quota_rows_dirty(const quota_t *q)
+{
+    for (int c = 0; c < q->n; ++c)
+        for (int k = 0; k < (q->has_sub ? 2 : 1); ++k)
+            if (ui_set_number_get(q->gb[c][k]) != q->gb0[c][k] || ui_set_number_get(q->days[c][k]) != q->days0[c][k])
+                return 1;
+    return 0;
+}
+
+static int quota_subs_dirty(const quota_t *q)
+{
+    for (int c = 0; q->has_sub && c < q->n; ++c)
+        if (switch_on(q->sub[c]) != q->sub0[c]) return 1;
+    return 0;
+}
+
+static int quota_share_dirty(const quota_t *q) { return q->has_sub && ui_set_number_get(q->share) != q->share0; }
 
 static int quota_dirty(void *st)
 {
     quota_t *q = st;
-    if (!q) return 0;
-    for (int c = 0; c < q->n; ++c)
-        if (ui_set_number_get(q->gb[c]) != q->gb0[c] || ui_set_number_get(q->days[c]) != q->days0[c]) return 1;
-    return 0;
+    return q && (quota_rows_dirty(q) || quota_subs_dirty(q) || quota_share_dirty(q));
 }
 
-static int quota_save(void *st)
+static int quota_save_rows(quota_t *q, unsigned gen)
 {
-    quota_t *q = st;
-    if (!q) return 0;
     rows_t r;
     if (rows_load(&r, "quota") < 0) return -1;
     int nf = r.n_fields, max = ui_model()->sections[q->sec].max_items;
@@ -1682,20 +1762,107 @@ static int quota_save(void *st)
         ++n;
     }
     for (int c = 0; c < q->n && n < max; ++c) {
-        int g = ui_set_number_get(q->gb[c]), d = ui_set_number_get(q->days[c]);
-        if (!g && !d) continue;
+        int g[2] = { 0 }, d[2] = { 0 };
+        for (int k = 0; k < (q->has_sub ? 2 : 1); ++k) {
+            g[k] = ui_set_number_get(q->gb[c][k]);
+            d[k] = ui_set_number_get(q->days[c][k]);
+        }
+        if (!g[0] && !d[0] && !g[1] && !d[1]) continue;
         for (int f = 0; f < nf; ++f) {
             const char *key = ui_model()->sections[q->sec].fields[f].key;
-            if (!strcmp(key, "camera")) snprintf(v[n * nf + f], VAL_MAX, "%d", q->ch[c]);
-            else if (!strcmp(key, "max_gb")) snprintf(v[n * nf + f], VAL_MAX, "%d", g);
-            else if (!strcmp(key, "max_days")) snprintf(v[n * nf + f], VAL_MAX, "%d", d);
+            int val = -1;
+            if (!strcmp(key, "camera")) val = q->ch[c];
+            else if (!strcmp(key, "max_gb")) val = g[0];
+            else if (!strcmp(key, "max_days")) val = d[0];
+            else if (!strcmp(key, "sub_max_gb")) val = g[1];
+            else if (!strcmp(key, "sub_max_days")) val = d[1];
+            if (val >= 0) snprintf(v[n * nf + f], VAL_MAX, "%d", val);
         }
         ++n;
     }
     rows_free(&r);
     ui_errors_t errs;
-    int rc = save_rows(q->sec, n, v, q->gen, &errs);
+    int rc = save_rows(q->sec, n, v, gen, &errs);
     free(v);
+    return rc;
+}
+
+/* cameras[] again with record_sub as the switches say: every other
+ * field as it is read (a redacted URL keeps its password: `origin`). */
+static int quota_save_subs(quota_t *q, unsigned gen)
+{
+    int sec = ui_set_section_index("cameras");
+    if (sec < 0) return -1;
+    const ui_section_t *s = &ui_model()->sections[sec];
+    int nf = s->n_fields, items = ui_model()->item_count(sec), fr = field_of(sec, "record_sub");
+    if (fr < 0) return -1;
+    if (items > UI_MAX_ITEMS) items = UI_MAX_ITEMS;
+    char(*v)[VAL_MAX] = calloc((size_t)(items ? items : 1) * (size_t)nf, VAL_MAX);
+    const char **p = calloc((size_t)(items ? items : 1) * (size_t)nf, sizeof *p);
+    int origin[UI_MAX_ITEMS];
+    if (!v || !p) {
+        free(v);
+        free(p);
+        return -1;
+    }
+    for (int k = 0; k < items; ++k) {
+        origin[k] = k;
+        for (int f = 0; f < nf; ++f) {
+            ui_model()->get_value(sec, k, f, v[k * nf + f], VAL_MAX);
+            p[k * nf + f] = v[k * nf + f];
+        }
+    }
+    for (int c = 0; c < q->n; ++c)
+        if (q->ch[c] - 1 < items)
+            snprintf(v[(q->ch[c] - 1) * nf + fr], VAL_MAX, "%s", switch_on(q->sub[c]) ? "on" : "off");
+    ui_errors_t errs;
+    memset(&errs, 0, sizeof errs);
+    ui_save_rc_t rc = ui_model()->save(sec, items, p, origin, gen, &errs);
+    memset(v, 0, (size_t)(items ? items : 1) * (size_t)nf * VAL_MAX);   /* camera passwords */
+    free(v);
+    free(p);
+    switch (rc) {
+    case UI_SAVE_OK:
+    case UI_SAVE_UNSYNCED:
+        ui_toast(UI_TOAST_OK, "%s", TR(S_SAVED));
+        return 0;
+    case UI_SAVE_STALE:
+        ui_toast(UI_TOAST_WARN, "Not saved: the settings were changed elsewhere meanwhile. Showing them now.");
+        return -1;
+    default:
+        ui_toast(UI_TOAST_BAD, "Not saved: %s", errs.n ? errs.e[0].msg : "error");
+        return -1;
+    }
+}
+
+static int quota_save_share(quota_t *q, unsigned gen)
+{
+    rows_t r;
+    if (rows_load(&r, "record") < 0) return -1;
+    char *v = cell(&r, 0, "sub_share");
+    if (v) snprintf(v, VAL_MAX, "%d", ui_set_number_get(q->share));
+    ui_errors_t errs;
+    int rc = v ? save_rows(r.sec, 1, r.v, gen, &errs) : -1;
+    rows_free(&r);
+    return rc;
+}
+
+/* Up to three sections, each only when changed: the first saved against
+ * what the page was read from, the next against what that save left. */
+static int quota_save(void *st)
+{
+    quota_t *q = st;
+    if (!q) return 0;
+    int rc = 0, saved = 0;
+    if (quota_rows_dirty(q)) {
+        rc = quota_save_rows(q, q->gen);
+        saved = 1;
+    }
+    if (rc == 0 && quota_subs_dirty(q)) {
+        rc = quota_save_subs(q, saved ? generation() : q->gen);
+        saved = 1;
+    }
+    if (rc == 0 && quota_share_dirty(q)) rc = quota_save_share(q, saved ? generation() : q->gen);
     quota_load(q);
     quota_fill(q);
     return rc;

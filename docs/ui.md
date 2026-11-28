@@ -22,6 +22,9 @@ live view                  tiles over the whole screen, clock in a corner
  |                         focus, iris, speed, presets, tours; the picture moves it
  +-> Main menu             cards: PLAYBACK, AI, ALARM, OPERATION, BACKUP, DISPLAY
       |                    MANAGEMENT: CAMERA, NETWORK, STORAGE, SYSTEM, ACCOUNT
+      +-> AI               settings screen: Detection (per camera, drawn on its
+      |                    picture, written to the camera), Event search,
+      |                    Statistics
       +-> ALARM            settings screen: Live alarms, Camera events, System
       |                    alarms, Actions
       +-> CAMERA           Channels: cameras found on the network (Search, Add,
@@ -262,9 +265,9 @@ on-screen UI does not log in yet, so there is no log-out either), six function c
 (3 x 2, a large icon, an upper-case title and what it is for), and the
 **MANAGEMENT** row of the settings. The cards: PLAYBACK, AI, ALARM,
 OPERATION (Information and the firmware Upgrade), BACKUP (the video backup,
-below) and DISPLAY (the Display page). PLAYBACK and AI are not in vigil
-yet: their cards are there and say "not available yet", the same as Playback in the
-context menu. Six cards fill one page at 1280x720, so there are no page
+below), DISPLAY (the Display page) and AI ([below](#ai)). PLAYBACK is not
+in vigil yet: its card is there and says "not available yet", the same as
+Playback in the context menu. Six cards fill one page at 1280x720, so there are no page
 dots. The management row: CAMERA (the Channels page), NETWORK, STORAGE,
 SYSTEM and ACCOUNT, each a settings screen (below). The arrows move over
 the cards and along the row, Tab goes from the cards to the row to LIVE,
@@ -422,8 +425,15 @@ the current position outlined; the counts per class, speed, elapsed and
 left, the bad LBA ranges. Write first opens a panel naming the disk's
 model, serial and size and wants its name typed. The scan runs in vigild:
 the page can be left and shows it again when opened (on the scan's tab).
-*Disk Quota*: per
-camera, the most gigabytes and days. *Network Storage*: whether SMB and NFS
+*Disk Quota*: the
+sub-streams' share of a full pool (`record.sub_share`), then per camera
+the most gigabytes and days of its main stream, and a row for its
+sub-stream: whether it is recorded too (`cameras[].record_sub`) and its
+own most gigabytes and days; a save writes only the sections that changed
+(`record`, `quota`, `cameras`, the cameras' passwords kept). *Basic*'s
+pool lines show, once a sub-stream is recorded, what the main streams and
+the sub-streams take and the share, and each camera's oldest video of
+both, with the days each covers. *Network Storage*: whether SMB and NFS
 can be mounted here and why not, the share's state, its form, Test, and
 "Record here" (`record.path` = `/mnt/nas/rec`).
 
@@ -639,6 +649,88 @@ one file and one line in the Operation page. Another settings screen can
 list the logs as one of its entries (`ui_logs_pane_open` /
 `ui_logs_pane_close`: the three logs with buttons to switch on top) or
 one log per entry (`ui_logs_page_open` / `ui_logs_close`).
+
+## AI
+
+The recorder detects nothing itself: an SSR621Q has no NPU and two
+Cortex-A7s, and the cameras detect motion, people, faces, vehicles, a line
+crossed and a field entered on their own chips. The main menu's **AI**
+(the playback permission) is where they are set up and where what they
+reported is found again (`ui_ai.c`, the model's `ui_ai_t`, filled by
+`ui_ai_bridge.c` from `detect.h` and `ai_events.h`; the API's side is
+[api.md](api.md#detection)).
+
+**Detection.** A camera at the top; it is read from the camera
+(`detect.h`: NETIP's `Detect.*` configuration for a `netip://` camera,
+ONVIF's Analytics service for the others, as `cameras[].events` says)
+with its picture: the camera's own JPEG (its snapshot, `snapshot.h`), or
+the decoder's when there is none or it is one TJpgDec cannot read (4:4:0),
+made small off the UI thread (`jpeg_dec.c`). On the right a row per kind:
+a switch where the camera can turn it on and off here, its sensitivity
+(0..100 on the camera's steps: XM's motion in 20s), "not supported by this
+camera" where it has none, or "On (set in the camera)" where it cannot be
+switched from here (ONVIF: a line crossed is on while a line is drawn).
+On the picture, in three modes (only those the camera has):
+
+- **Motion area**: the camera's cell grid (22 x 18 on XM), the watched
+  cells tinted. A drag from a cell not watched watches the cells it
+  passes; from a watched one, unwatches them. All, None, Invert.
+- **Lines**: New line, then a drag from A to B. A drag on an end moves
+  it, on the line moves it whole; a click picks one, for **Direction**
+  (both ways, A to B: crossing from its left to its right walking from A
+  to B, B to A; the arrows show the side that counts) and Delete.
+- **Fields**: New field, then a click per corner; a click on the first
+  corner (or Finish) closes it. Corners and whole fields are dragged;
+  a click inside picks one for Delete.
+
+Nothing is sent while drawing. **Save** asks first ("Write these
+detection settings to Gate? The camera's own settings change"), writes
+them to the camera, reads it back and says how it went: written and read
+back, or the camera answered but reads back otherwise (what differs, also
+under the picture: XM's ONVIF answers OK and keeps its rules). Cancel
+returns to what the camera has; another camera, or Read again, with
+changes asks to discard them. Changing a camera's detection needs the
+cameras permission; without it the page says so.
+
+![AI, Detection: the camera's picture, its motion cells, a line](../tests/ui/ai_detection.png)
+![AI, Detection: a line and a field drawn](../tests/ui/ai_shapes.png)
+![AI, Detection: a camera that kept its own](../tests/ui/ai_mismatch.png)
+
+**Event search.** Cameras and kinds as chips (All, or any of them; Other
+is video loss, tamper, alarm input and the rest), a time (the last hour,
+today, yesterday, the last 24 hours, 7 or 30 days), Search: the events,
+newest first, five a page, each with the picture taken when it began
+(`cameras[].snapshot_on_event`) or its kind's icon, when, the camera, the
+kind, how long, and whether it was recorded. A click (or Play) plays it
+from `record.pre_s` (5 s) before, once there is a playback screen (until
+then it says "Playback is not available yet"); **Back up** copies it, from
+those seconds before to `record.post_s` (10 s) after, to the first USB disk
+or share, as the live view's quick backup does. The events are the
+store's event log, with the alarm log for what the store has not (no disk
+then): `ai_events.h`.
+
+![AI, Event search](../tests/ui/ai_search.png)
+
+**Statistics.** Today or the last 24 hours by hour, the last 7 or 30 days
+by day, every camera or one: totals (events, people, vehicles, motion),
+stacked bars per hour or day (motion, people, vehicles, lines and fields,
+other) and a row per camera.
+
+![AI, Statistics](../tests/ui/ai_stats.png)
+
+**No detector on the recorder.** A light motion detector on the decoded
+pictures (luma differences, a few times a second) was considered for
+cameras that report nothing, and left out: a picture is decoded only for a
+camera on the screen (the live view's tiles; playback borrows the
+decoders), so it would stop whenever the layout changed; taking the
+decoder's output buffers competes with the zero channel and snapshots for
+the same port; and in emulation there is nothing to measure its cost on.
+
+`test_ui` runs the page with the real bridge and detection core over a
+fake camera (`det_set_ops_for_tests`): the picture decoded (the camera's
+4:4:0 JPEG refused, the decoder's used), cells dragged, a line and a field
+drawn and saved, what the camera got checked, a camera that keeps its own,
+one without detection; the search and counts are faked.
 
 ## Alarm
 

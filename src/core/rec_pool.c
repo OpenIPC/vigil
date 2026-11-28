@@ -20,6 +20,7 @@
 #define _DEFAULT_SOURCE
 #include <dirent.h>
 #include <errno.h>
+#include <stdarg.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -200,7 +201,7 @@ static uint64_t random_id(void)
 {
     uint64_t v = 0;
     if (vg_random_wait(&v, sizeof v, 5000) < 0) {
-        vg_log("rec: the kernel's random numbers are not ready; the new pool's id from the clocks");
+        rec_note("the kernel's random numbers are not ready; the new pool's id from the clocks");
         vg_random(&v, sizeof v, VG_RAND_WEAK);
     }
     return v ? v : 1;
@@ -375,7 +376,7 @@ static void journal_replay(rec_pool_t *p)
         }
     }
     close(fd);
-    if (n) vg_log("rec: %d journal records replayed", n);
+    if (n) rec_note("%d journal records replayed", n);
 }
 
 /* ---- the event log --------------------------------------------------------- */
@@ -647,7 +648,7 @@ static int recover_chunk(rec_pool_t *p, rec_chunk_t *c, uint32_t vouched)
     close(fd);
     free(fr);
     free(ev);
-    vg_log("rec: chunk %u recovered: %u fragments (%u in the journal), %u bytes", c->no, nf, vouched, v.bytes);
+    rec_note("chunk %u recovered: %u fragments (%u in the journal), %u bytes", c->no, nf, vouched, v.bytes);
     *c = v;
     return (int)nf;
 }
@@ -847,7 +848,7 @@ int rec_pool_mount(rec_pool_t *p, const rec_pool_cfg_t *cfg, time_t now)
             st.st_size >= (1 << 20)) {
             id.pool_id = rec_vgch_pool(box);
             id.chunk_mb = (unsigned)(st.st_size >> 20);
-            vg_log("rec: %s has chunks but no vigil-rec.id: taking pool %016llx", p->dir,
+            rec_note("%s has chunks but no vigil-rec.id: taking pool %016llx", p->dir,
                    (unsigned long long)id.pool_id);
         } else if (cfg->readonly) {
             if (fd >= 0) close(fd);
@@ -864,7 +865,7 @@ int rec_pool_mount(rec_pool_t *p, const rec_pool_cfg_t *cfg, time_t now)
         p->chunk_bytes = id.chunk_mb << 20;
     }
     if (cfg->chunk_mb != id.chunk_mb && !fresh)
-        vg_log("rec: the pool in %s has %u MiB chunks (record.chunk_mb %u applies to a new pool)", p->dir,
+        rec_note("the pool in %s has %u MiB chunks (record.chunk_mb %u applies to a new pool)", p->dir,
                id.chunk_mb, cfg->chunk_mb);
     uint32_t files = count_files(p);
     if (!readonly) {
@@ -932,7 +933,7 @@ int rec_pool_mount(rec_pool_t *p, const rec_pool_cfg_t *cfg, time_t now)
         }
         journal_replay(p);
     }
-    if (p->rebuilding) vg_log("rec: %s: no valid chunk table; rebuilding it from the %u chunks", p->dir, n);
+    if (p->rebuilding) rec_note("%s: no valid chunk table; rebuilding it from the %u chunks", p->dir, n);
 
     char path[300];
     path_of(p, "index/journal", path, sizeof path);
@@ -984,7 +985,7 @@ int rec_pool_mount(rec_pool_t *p, const rec_pool_cfg_t *cfg, time_t now)
     pthread_mutex_unlock(&p->mu);
     for (int c = 0; c < REC_CAMS; ++c)
         for (int s = 0; s < REC_STREAMS; ++s) p->ws[c][s].fd = -1;
-    vg_log("rec: pool %016llx in %s: %u of %u chunks of %u MiB, on %s (flush every %u s)%s",
+    rec_note("pool %016llx in %s: %u of %u chunks of %u MiB, on %s (flush every %u s)%s",
            (unsigned long long)p->pool_id, p->dir, p->n, p->want, p->chunk_bytes >> 20, p->media, p->flush_s,
            readonly ? ", read-only: another recorder's" : "");
     return 0;
@@ -996,6 +997,7 @@ void rec_pool_update(rec_pool_t *p, const rec_pool_cfg_t *cfg)
     memcpy(p->cfg.quota_bytes, cfg->quota_bytes, sizeof p->cfg.quota_bytes);
     memcpy(p->cfg.quota_age, cfg->quota_age, sizeof p->cfg.quota_age);
     p->cfg.stop_when_full = cfg->stop_when_full;
+    p->cfg.sub_share = cfg->sub_share;
     snprintf(p->cfg.snap_path, sizeof p->cfg.snap_path, "%s", cfg->snap_path);
     p->cfg.snap_mb = cfg->snap_mb;
     p->cfg.fragment_s = cfg->fragment_s;
@@ -1066,7 +1068,7 @@ int rec_pool_save(rec_pool_t *p)
     pthread_mutex_unlock(&p->mu);
     if (rebuilding) return 0;
     if (table_write(p) < 0) {
-        vg_log("rec: cannot save the chunk table in %s: %s", p->dir, strerror(errno));
+        rec_note("cannot save the chunk table in %s: %s", p->dir, strerror(errno));
         return -1;
     }
     int rc = journal_reset(p);
@@ -1078,31 +1080,61 @@ int rec_pool_save(rec_pool_t *p)
 
 /* ---- the writer ------------------------------------------------------------------ */
 
-/* The chunk a stream of camera `cam` (1-based) takes next (under mu): a
- * camera over its size quota gives up its own oldest; else a free one;
- * else the oldest closed one of any camera, unless on_full is stop. */
-static int64_t pick_chunk(rec_pool_t *p, int cam)
+/* The oldest closed chunk (under mu) of camera `cam` (1-based; 0 any)
+ * and stream `stream` (-1 any); -1 none. */
+static int64_t oldest_of(const rec_pool_t *p, int cam, int stream)
 {
-    if (p->cfg.quota_bytes[cam - 1]) {
+    int64_t oldest = -1;
+    for (uint32_t i = 0; i < p->n; ++i) {
+        const rec_chunk_t *c = &p->tab[i];
+        if (!p->known[i] || c->state != RC_CLOSED || (cam && c->cam != cam) || (stream >= 0 && c->stream != stream))
+            continue;
+        if (oldest < 0 || c->start_us < p->tab[oldest].start_us) oldest = i;
+    }
+    return oldest;
+}
+
+/* The chunk stream `stream` of camera `cam` (1-based) takes next (under
+ * mu):
+ *   1. a stream over its own size quota gives up its own oldest;
+ *   2. else a free chunk;
+ *   3. else none when on_full is stop;
+ *   4. else, with the pool split (sub_share), the stream kind (main or
+ *      sub, every camera's) that one more chunk would put over its share
+ *      gives up its own oldest, and a kind within its share takes the
+ *      other kind's oldest: each kind is a ring inside its share, and the
+ *      share a kind does not use (no sub-stream recorded) is the other's;
+ *   5. else the oldest closed chunk, whichever camera and stream. */
+static int64_t pick_chunk(rec_pool_t *p, int cam, int stream)
+{
+    if (p->cfg.quota_bytes[cam - 1][stream]) {
         uint64_t used = 0;
-        int64_t oldest = -1;
         for (uint32_t i = 0; i < p->n; ++i) {
             const rec_chunk_t *c = &p->tab[i];
-            if (!p->known[i] || c->cam != cam || (c->state != RC_OPEN && c->state != RC_CLOSED)) continue;
-            used += p->chunk_bytes;
-            if (c->state == RC_CLOSED && (oldest < 0 || c->start_us < p->tab[oldest].start_us)) oldest = i;
+            if (p->known[i] && c->cam == cam && c->stream == stream && (c->state == RC_OPEN || c->state == RC_CLOSED))
+                used += p->chunk_bytes;
         }
-        if (used + p->chunk_bytes > p->cfg.quota_bytes[cam - 1] && oldest >= 0) return oldest;
+        int64_t own = oldest_of(p, cam, stream);
+        if (used + p->chunk_bytes > p->cfg.quota_bytes[cam - 1][stream] && own >= 0) return own;
     }
     for (uint32_t i = 0; i < p->n; ++i)
         if (p->known[i] && p->tab[i].state == RC_FREE) return i;
     if (p->cfg.stop_when_full) return -1;
-    int64_t oldest = -1;
-    for (uint32_t i = 0; i < p->n; ++i) {
-        const rec_chunk_t *c = &p->tab[i];
-        if (p->known[i] && c->state == RC_CLOSED && (oldest < 0 || c->start_us < p->tab[oldest].start_us)) oldest = i;
+    if (p->cfg.sub_share) {
+        uint32_t kind[REC_STREAMS] = { 0 }, usable = 0;
+        for (uint32_t i = 0; i < p->n; ++i) {
+            const rec_chunk_t *c = &p->tab[i];
+            if (!p->known[i] || c->state == RC_BAD) continue;
+            ++usable;
+            if ((c->state == RC_OPEN || c->state == RC_CLOSED) && c->stream < REC_STREAMS) kind[c->stream]++;
+        }
+        uint32_t share[REC_STREAMS];
+        share[1] = (uint32_t)((uint64_t)usable * (p->cfg.sub_share > 100 ? 100 : p->cfg.sub_share) / 100);
+        share[0] = usable - share[1];
+        int64_t k = oldest_of(p, 0, kind[stream] + 1 > share[stream] ? stream : !stream);
+        if (k >= 0) return k;
     }
-    return oldest;
+    return oldest_of(p, 0, -1);
 }
 
 /* The stream's video as an MP4 track. */
@@ -1131,7 +1163,7 @@ static int to_mp4_audio(const vg_audio_info_t *ai, mp4_audio_t *m)
 static int chunk_open(rec_pool_t *p, rec_wstream_t *w, int cam, int stream, int64_t first_p)
 {
     pthread_mutex_lock(&p->mu);
-    int64_t idx = pick_chunk(p, cam + 1);
+    int64_t idx = pick_chunk(p, cam + 1, stream);
     if (idx < 0) {
         /* Full, or no chunk ready yet (being made, or not read back by
          * the rebuild yet): only the first is "disk full". */
@@ -1160,7 +1192,7 @@ static int chunk_open(rec_pool_t *p, rec_wstream_t *w, int cam, int stream, int6
     mp4_put(&b, head, REC_VGCH_SIZE);
     free(head);
     if (mp4_init_av(&b, &t, with_audio ? &ma : NULL, -1, 0) < 0 || b.len - REC_VGCH_SIZE > 0xFFFF) {
-        vg_log("rec: CAM%d: its parameter sets do not make an init segment", cam + 1);
+        rec_note("CAM%d: its parameter sets do not make an init segment", cam + 1);
         goto fail;
     }
     rec_chunk_t r = { .state = RC_OPEN, .cam = (uint8_t)(cam + 1), .stream = (uint8_t)stream,
@@ -1375,6 +1407,7 @@ static void frag_finish(rec_pool_t *p, rec_wstream_t *w, int64_t next_p)
     }
     w->bytes_total += msz + 8 + data_len;
     p->rate_bytes += msz + 8 + data_len;
+    if (w->rec.stream < REC_STREAMS) p->rate_kind_bytes[w->rec.stream] += msz + 8 + data_len;
     pthread_mutex_unlock(&p->mu);
     w->last_end = w->start_tick + (int64_t)(tfdt + sum);
     if (data_len + msz > w->max_frag_bytes) w->max_frag_bytes = data_len + (uint32_t)msz;
@@ -1411,7 +1444,7 @@ static void chunk_close(rec_pool_t *p, rec_wstream_t *w)
     if (bad) {
         /* What the journal holds stands; the recovery closes it at the
          * next mount. */
-        vg_log("rec: CAM%d: closing chunk %u failed: %s", r.cam, r.no, strerror(errno));
+        rec_note("CAM%d: closing chunk %u failed: %s", r.cam, r.no, strerror(errno));
         pthread_mutex_lock(&p->mu);
         w->open = 0;
         w->failed = 1;
@@ -1432,7 +1465,7 @@ static void chunk_close(rec_pool_t *p, rec_wstream_t *w)
     pthread_mutex_unlock(&p->mu);
     w->a_chunk = w->a_room = 0;
     if (w->a_dropped) {
-        vg_log("rec: CAM%d: %u of the sound's frames did not fit their fragments", r.cam, w->a_dropped);
+        rec_note("CAM%d: %u of the sound's frames did not fit their fragments", r.cam, w->a_dropped);
         w->a_dropped = 0;
     }
 }
@@ -1555,7 +1588,7 @@ void rec_pool_put(rec_pool_t *p, const rec_au_t *au)
         /* Sound of another format than the chunk's (or sound where it has
          * none): a chunk of its own from this keyframe on. */
         if (w->a_change && w->open) {
-            vg_log("rec: CAM%d: the camera's sound changed; a new chunk", au->cam + 1);
+            rec_note("CAM%d: the camera's sound changed; a new chunk", au->cam + 1);
             chunk_close(p, w);
         }
         w->a_change = 0;
@@ -1632,7 +1665,7 @@ void rec_pool_put(rec_pool_t *p, const rec_au_t *au)
         return;
     }
     if (write_all(p, w->fd, au->data, au->len, w->cursor) < 0) {
-        vg_log("rec: CAM%d: writing chunk %u failed: %s", au->cam + 1, w->idx, strerror(errno));
+        rec_note("CAM%d: writing chunk %u failed: %s", au->cam + 1, w->idx, strerror(errno));
         w->frag_open = 0;
         w->cursor = w->frag_at;
         chunk_close(p, w);
@@ -1748,20 +1781,29 @@ void rec_pool_put_audio(rec_pool_t *p, const rec_aframe_t *a)
 /* ---- events ------------------------------------------------------------------- */
 
 /* End event (c, t) at its `last` time: its record gets the duration,
- * in the log and in the vgix of the chunk it began in while that is still
- * open. Under mu. */
+ * in the log and in the vgix of the chunks it began in (main, sub) while
+ * they are still open. Under mu. */
 static void event_end(rec_pool_t *p, int c, int t)
 {
     rec_active_t *a = &p->active[c][t];
     a->on = 0;
-    rec_wstream_t *w = &p->ws[c][0];
     uint32_t dur = (uint32_t)((a->last - a->start) / 1000);
-    for (uint32_t i = w->nev; i-- > 0;)
-        if (w->ev[i].seq == a->seq) {
-            w->ev[i].dur_ms = dur;
-            ev_pend(p, &w->ev[i]);
-            return;
-        }
+    const rec_event_t *main_copy = NULL;
+    for (int s = 0; s < REC_STREAMS; ++s) {
+        rec_wstream_t *w = &p->ws[c][s];
+        for (uint32_t i = w->nev; i-- > 0;)
+            if (w->ev[i].seq == a->seq) {
+                w->ev[i].dur_ms = dur;
+                if (!s) main_copy = &w->ev[i];
+                break;
+            }
+    }
+    /* The main chunk's copy is the log's record (rec_pool_event); a sub
+     * chunk's points into the sub chunk. */
+    if (main_copy) {
+        ev_pend(p, main_copy);
+        return;
+    }
     /* Not in an open chunk any more: rewrite it from what it was. */
     rec_event_t e = { .time_us = a->start, .dur_ms = dur, .cam = (uint8_t)(c + 1), .type = (uint8_t)t,
                       .seq = a->seq, .chunk = REC_NONE, .frag = REC_NONE };
@@ -1793,17 +1835,27 @@ void rec_pool_event(rec_pool_t *p, int cam, int type, int active, uint64_t now_u
         pthread_mutex_unlock(&p->mu);
         return;
     }
-    rec_wstream_t *w = &p->ws[cam][0];
-    /* In the chunk while its stream is being written, not merely open
-     * (the camera gone for a moment). */
-    int rec = w->open && (uint64_t)w->last_write * 1000000 + 3000000 >= now_us;
+    /* In a chunk while its stream is being written, not merely open
+     * (the camera gone for a moment). The log's record points into the
+     * main stream's chunk, else the sub-stream's; each chunk being
+     * written keeps a copy in its vgix (a sub chunk outlives the main
+     * one, and a rebuild finds the events there). */
+    int rec[REC_STREAMS], first = -1;
+    for (int s = 0; s < REC_STREAMS; ++s) {
+        const rec_wstream_t *w = &p->ws[cam][s];
+        rec[s] = w->open && (uint64_t)w->last_write * 1000000 + 3000000 >= now_us;
+        if (rec[s] && first < 0) first = s;
+    }
     rec_event_t e = { .time_us = now_us, .cam = (uint8_t)(cam + 1), .type = (uint8_t)type, .seq = p->ev_head++,
-                      .chunk = rec ? w->idx : REC_NONE, .frag = rec ? w->nfrag : REC_NONE };
+                      .chunk = first >= 0 ? p->ws[cam][first].idx : REC_NONE,
+                      .frag = first >= 0 ? p->ws[cam][first].nfrag : REC_NONE };
     a->seq = e.seq;
     a->start = a->last = now_us;
     a->on = 1;
     ev_pend(p, &e);
-    if (rec && w->nev < EV_PER_CHUNK) {
+    for (int s = 0; s < REC_STREAMS; ++s) {
+        rec_wstream_t *w = &p->ws[cam][s];
+        if (!rec[s] || w->nev >= EV_PER_CHUNK) continue;
         if (w->nev == w->cap_ev) {
             uint32_t cap = w->cap_ev ? w->cap_ev * 2 : 16;
             rec_event_t *n = realloc(w->ev, cap * sizeof *n);
@@ -1813,7 +1865,10 @@ void rec_pool_event(rec_pool_t *p, int cam, int type, int active, uint64_t now_u
             }
         }
         if (w->nev < w->cap_ev) {
-            w->ev[w->nev++] = e;
+            rec_event_t c = e;
+            c.chunk = w->idx;
+            c.frag = w->nfrag;
+            w->ev[w->nev++] = c;
             w->rec.flags |= RCF_EVENTS;
             p->tab[w->idx].flags |= RCF_EVENTS;
         }
@@ -1859,7 +1914,7 @@ static int chunk_free(rec_pool_t *p, uint32_t idx)
     return 0;
 }
 
-int rec_pool_delete(rec_pool_t *p, int cam, uint64_t from_us, uint64_t to_us)
+int rec_pool_delete(rec_pool_t *p, int cam, int stream, uint64_t from_us, uint64_t to_us)
 {
     if (!p->mounted || p->state != RP_READY) return 0;
     int n = 0;
@@ -1868,7 +1923,9 @@ int rec_pool_delete(rec_pool_t *p, int cam, uint64_t from_us, uint64_t to_us)
         rec_chunk_t c = p->tab[i];
         int k = p->known[i];
         pthread_mutex_unlock(&p->mu);
-        if (!k || c.state != RC_CLOSED || (cam && c.cam != cam) || c.start_us < from_us || c.end_us > to_us) continue;
+        if (!k || c.state != RC_CLOSED || (cam && c.cam != cam) || (stream >= 0 && c.stream != stream) ||
+            c.start_us < from_us || c.end_us > to_us)
+            continue;
         n += chunk_free(p, i) == 0;
     }
     if (n) rec_pool_save(p);
@@ -1880,11 +1937,37 @@ static void age_quota(rec_pool_t *p, uint64_t now_us)
     for (uint32_t i = 0; i < p->n; ++i) {
         pthread_mutex_lock(&p->mu);
         rec_chunk_t c = p->tab[i];
-        time_t age = c.cam >= 1 && c.cam <= REC_CAMS ? p->cfg.quota_age[c.cam - 1] : 0;
+        time_t age = c.cam >= 1 && c.cam <= REC_CAMS && c.stream < REC_STREAMS ? p->cfg.quota_age[c.cam - 1][c.stream] : 0;
         int k = p->known[i];
         pthread_mutex_unlock(&p->mu);
         if (k && c.state == RC_CLOSED && age && c.end_us + (uint64_t)age * 1000000 < now_us) chunk_free(p, i);
     }
+}
+
+/* A stream over its size quota (lowered, or its other kind's chunks
+ * taken into account only now) frees its oldest chunks down to it:
+ * pick_chunk alone would keep it where it is. */
+static void size_quota(rec_pool_t *p)
+{
+    for (int cam = 1; cam <= REC_CAMS; ++cam)
+        for (int s = 0; s < REC_STREAMS; ++s) {
+            for (;;) {
+                pthread_mutex_lock(&p->mu);
+                uint64_t q = p->cfg.quota_bytes[cam - 1][s], used = 0;
+                int64_t oldest = -1;
+                if (q) {
+                    for (uint32_t i = 0; i < p->n; ++i) {
+                        const rec_chunk_t *c = &p->tab[i];
+                        if (p->known[i] && c->cam == cam && c->stream == s &&
+                            (c->state == RC_OPEN || c->state == RC_CLOSED))
+                            used += p->chunk_bytes;
+                    }
+                    if (used > q) oldest = oldest_of(p, cam, s);
+                }
+                pthread_mutex_unlock(&p->mu);
+                if (oldest < 0 || chunk_free(p, (uint32_t)oldest) < 0) break;
+            }
+        }
 }
 
 void rec_pool_tick(rec_pool_t *p, time_t now, uint64_t now_us)
@@ -1898,6 +1981,7 @@ void rec_pool_tick(rec_pool_t *p, time_t now, uint64_t now_us)
     if (now >= p->next_quota) {
         p->next_quota = now + 60;
         age_quota(p, now_us);
+        size_quota(p);
     }
     if (now >= p->next_flush) {
         rec_pool_flush(p);
@@ -1909,8 +1993,13 @@ void rec_pool_tick(rec_pool_t *p, time_t now, uint64_t now_us)
     }
     pthread_mutex_lock(&p->mu);
     if (now - p->rate_at >= 10) {
-        if (p->rate_at) p->rate = (unsigned)(p->rate_bytes / (uint64_t)(now - p->rate_at));
+        if (p->rate_at) {
+            p->rate = (unsigned)(p->rate_bytes / (uint64_t)(now - p->rate_at));
+            for (int k = 0; k < REC_STREAMS; ++k)
+                p->rate_kind[k] = (unsigned)(p->rate_kind_bytes[k] / (uint64_t)(now - p->rate_at));
+        }
         p->rate_bytes = 0;
+        memset(p->rate_kind_bytes, 0, sizeof p->rate_kind_bytes);
         p->rate_at = now;
     }
     pthread_mutex_unlock(&p->mu);
@@ -1974,7 +2063,7 @@ int rec_pool_takeover(rec_pool_t *p, time_t now)
     snprintf(id.owner, sizeof id.owner, "%s", p->cfg.owner);
     snprintf(id.host, sizeof id.host, "%s", p->cfg.host);
     if (id_write(p->dir, &id) < 0) return -1;
-    vg_log("rec: taking over the pool in %s", p->dir);
+    rec_note("taking over the pool in %s", p->dir);
     rec_pool_cfg_t cfg = p->cfg;
     return rec_pool_mount(p, &cfg, now);
 }
@@ -2039,6 +2128,21 @@ static void events_refill(rec_pool_t *p, volatile int *stop)
         all[n++] = e;
     }
     qsort(all, n, sizeof *all, cmp_ev);
+    /* An event recorded in both streams is in both chunks' vgix: once. */
+    uint32_t u = 0;
+    for (uint32_t i = 0; i < n; ++i) {
+        uint32_t k = u;
+        while (k > 0 && all[k - 1].time_us == all[i].time_us &&
+               !(all[k - 1].cam == all[i].cam && all[k - 1].type == all[i].type))
+            --k;
+        if (k > 0 && all[k - 1].time_us == all[i].time_us && all[k - 1].cam == all[i].cam &&
+            all[k - 1].type == all[i].type) {
+            if (all[i].dur_ms > all[k - 1].dur_ms) all[k - 1].dur_ms = all[i].dur_ms;
+            continue;
+        }
+        all[u++] = all[i];
+    }
+    n = u;
     if (n > p->ev_cap) {
         memmove(all, all + (n - p->ev_cap), p->ev_cap * sizeof *all);
         n = p->ev_cap;
@@ -2058,7 +2162,7 @@ static void events_refill(rec_pool_t *p, volatile int *stop)
     p->save_due = 1;
     pthread_mutex_unlock(&p->mu);
     free(all);
-    vg_log("rec: event log rebuilt from the chunks: %u events", n);
+    rec_note("event log rebuilt from the chunks: %u events", n);
 }
 
 void rec_pool_rebuild(rec_pool_t *p, volatile int *stop)
@@ -2087,7 +2191,7 @@ void rec_pool_rebuild(rec_pool_t *p, volatile int *stop)
         p->rebuilding = 0;
         p->save_due = 1;
         pthread_mutex_unlock(&p->mu);
-        vg_log("rec: chunk table rebuilt: %u chunks", n);
+        rec_note("chunk table rebuilt: %u chunks", n);
     }
     pthread_mutex_lock(&p->mu);
     int refill = p->events_rebuild;
@@ -2138,7 +2242,7 @@ void rec_pool_prealloc(rec_pool_t *p, volatile int *stop)
         struct stat st;
         int fd = open(path, O_RDWR | O_CREAT, 0644);
         if (fd < 0 || fstat(fd, &st) < 0) {
-            vg_log("rec: cannot create %s: %s", path, strerror(errno));
+            rec_note("cannot create %s: %s", path, strerror(errno));
             if (fd >= 0) close(fd);
             pthread_mutex_lock(&p->mu);
             p->want = i;
@@ -2150,7 +2254,7 @@ void rec_pool_prealloc(rec_pool_t *p, volatile int *stop)
                      (uint64_t)fs.f_bavail * fs.f_frsize < need + reserve_of((uint64_t)fs.f_blocks * fs.f_frsize) +
                                                                 others_of(p, (uint64_t)fs.f_blocks * fs.f_frsize))) {
             close(fd);
-            vg_log("rec: %s: room for %u chunks, not %u", p->dir, i, want);
+            rec_note("%s: room for %u chunks, not %u", p->dir, i, want);
             pthread_mutex_lock(&p->mu);
             p->want = i;
             pthread_mutex_unlock(&p->mu);
@@ -2163,7 +2267,7 @@ void rec_pool_prealloc(rec_pool_t *p, volatile int *stop)
             rc = fdatasync(fd) < 0 ? errno : 0;
         close(fd);
         if (rc) {
-            if (!*stop) vg_log("rec: cannot allocate %s: %s", path, strerror(rc));
+            if (!*stop) rec_note("cannot allocate %s: %s", path, strerror(rc));
             pthread_mutex_lock(&p->mu);
             if (!*stop) p->want = i;
             pthread_mutex_unlock(&p->mu);
@@ -2314,4 +2418,36 @@ unsigned rec_media_flush(const char *dir, char *kind, size_t cap)
         return 5;
     }
     return 2;
+}
+
+/* ---- notes -------------------------------------------------------------------------- */
+
+static pthread_mutex_t g_note_mu = PTHREAD_MUTEX_INITIALIZER;
+static rec_note_t      g_notes[REC_NOTES];
+static unsigned        g_note_n;            /* notes ever made */
+
+void rec_note(const char *fmt, ...)
+{
+    char text[sizeof g_notes[0].text];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(text, sizeof text, fmt, ap);
+    va_end(ap);
+    vg_log("rec: %s", text);
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    pthread_mutex_lock(&g_note_mu);
+    rec_note_t *n = &g_notes[g_note_n++ % REC_NOTES];
+    n->time_us = (uint64_t)ts.tv_sec * 1000000 + (uint64_t)ts.tv_nsec / 1000;
+    memcpy(n->text, text, sizeof text);
+    pthread_mutex_unlock(&g_note_mu);
+}
+
+int rec_notes(rec_note_t *out, int max)
+{
+    pthread_mutex_lock(&g_note_mu);
+    unsigned have = g_note_n < REC_NOTES ? g_note_n : REC_NOTES, k = 0;
+    for (unsigned i = g_note_n - have; i < g_note_n && (int)k < max; ++i) out[k++] = g_notes[i % REC_NOTES];
+    pthread_mutex_unlock(&g_note_mu);
+    return (int)k;
 }

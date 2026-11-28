@@ -43,7 +43,8 @@ enum { LANE_MAIN = 0, LANE_COPY = 1, LANES };
 
 /* A stream as its session thread sees it: dropping to a keyframe, a gap to mark. */
 typedef struct {
-    int drop, gap;
+    int      drop, gap;
+    uint64_t dropped, run;              /* AUs dropped in all, and in this drop */
 } sess_t;
 
 typedef struct {
@@ -56,10 +57,11 @@ typedef struct {
     uint64_t         in_bytes, dropped;
     pthread_cond_t   qcond;
     unsigned         hold_seen;
-    int              cmd, cmd_cam, cmd_rc, cmd_done;
+    int              cmd, cmd_cam, cmd_stream, cmd_rc, cmd_done;
     uint64_t         cmd_from, cmd_to;
     /* for the choice of a target (qmu; the writer fills it) */
     uint64_t         free_bytes, oldest_us;
+    uint64_t         oldest_kind[REC_STREAMS];  /* the oldest closed chunk of each stream kind */
     uint32_t         want_chunks;
     unsigned         quota_pm;          /* its share of the group's quotas, per mille */
     /* shown (qmu) */
@@ -164,15 +166,19 @@ static int lane_of(const tgt_t *t, int cam)
  * the most free chunks; when none has any, the one whose oldest chunk is
  * the oldest, so the group is one ring. `prefer` wins a tie. -1 none
  * ready. Under qmu. */
-static int pick_target(int grp, int prefer)
+static int pick_target(int grp, int prefer, int stream)
 {
+    /* With record.sub_share each pool keeps the sub-streams' share inside
+     * itself, a ring per kind: the ring of the stream's kind goes across
+     * the group's targets. */
+    int by_kind = g.cfg.pool.sub_share && stream >= 0 && stream < REC_STREAMS;
     if (grp < 0 || grp >= REC_GROUPS) return -1;
     int best = -1;
     uint64_t best_free = 0, best_old = 0;
     for (int s = 0; s < REC_TARGETS; ++s) {
         tgt_t *t = &g.t[s];
         if (!(g.gslots[grp] >> s & 1) || !t->used || !atomic_load(&t->accept)) continue;
-        uint64_t old = t->oldest_us ? t->oldest_us : UINT64_MAX;
+        uint64_t o = by_kind ? t->oldest_kind[stream] : t->oldest_us, old = o ? o : UINT64_MAX;
         int better;
         if (best < 0) better = 1;
         else if (t->free_bytes || best_free) better = t->free_bytes > best_free;
@@ -191,15 +197,20 @@ static int pick_target(int grp, int prefer)
 static void summarize(tgt_t *t)
 {
     rec_pool_t *p = &t->pool;
-    uint64_t free_b = 0, oldest = 0;
+    uint64_t free_b = 0, oldest = 0, ok[REC_STREAMS] = { 0 };
     uint32_t want = 0;
     pthread_mutex_lock(&p->mu);
     if (p->mounted && p->state == RP_READY) {
         for (uint32_t i = 0; i < p->n; ++i) {
             const rec_chunk_t *c = &p->tab[i];
             if (!p->known[i]) continue;
-            if (c->state == RC_FREE) free_b += p->chunk_bytes;
-            else if (c->state == RC_CLOSED && (!oldest || c->start_us < oldest)) oldest = c->start_us;
+            if (c->state == RC_FREE) {
+                free_b += p->chunk_bytes;
+            } else if (c->state == RC_CLOSED) {
+                if (!oldest || c->start_us < oldest) oldest = c->start_us;
+                if (c->stream < REC_STREAMS && (!ok[c->stream] || c->start_us < ok[c->stream]))
+                    ok[c->stream] = c->start_us;
+            }
         }
         want = p->want;
     }
@@ -207,6 +218,7 @@ static void summarize(tgt_t *t)
     pthread_mutex_lock(&g.qmu);
     t->free_bytes = free_b;
     t->oldest_us = oldest;
+    memcpy(t->oldest_kind, ok, sizeof ok);
     t->want_chunks = want;
     pthread_mutex_unlock(&g.qmu);
 }
@@ -227,7 +239,7 @@ static int on_chunk(void *user, rec_pool_t *p, int cam, int stream)
     for (int s = 0; s < REC_TARGETS; ++s)
         if (slots >> s & 1 || s == t->slot) summarize(&g.t[s]);
     pthread_mutex_lock(&g.qmu);
-    int best = pick_target(grp, t->slot);
+    int best = pick_target(grp, t->slot, stream);
     pthread_mutex_unlock(&g.qmu);
     t->move_to = best;
     return best >= 0 && best != t->slot;
@@ -384,7 +396,7 @@ static int lane_put(int lane, int cam, int stream, int key, int discont, qitem_t
         ss->gap = 1;
     }
     if (*r < 0) {
-        int t = key ? pick_target(g.cam_group[lane][cam], -1) : -1;
+        int t = key ? pick_target(g.cam_group[lane][cam], -1, stream) : -1;
         if (t < 0) {
             free(it);
             return key ? 1 : -1;
@@ -396,20 +408,34 @@ static int lane_put(int lane, int cam, int stream, int key, int discont, qitem_t
     uint32_t out = it->au.len;
     t->in_bytes += out;
     if (ss->drop && !key) {
-        free(it);
-        return -1;
-    }
-    if (t->qbytes + out > t->qmax) {
-        if (!ss->drop) {
-            vg_log("rec: CAM%d: target %s does not keep up; dropping to the next keyframe", cam + 1, t->cfg.id);
-            events_push(cam + 1, "REC dropped");
-        }
-        ss->drop = 1;
-        ss->gap = 1;
+        ss->dropped++;
+        ss->run++;
         t->dropped++;
         free(it);
         return -1;
     }
+    /* A sub-stream gives up first: it may fill three quarters of the
+     * target's queue, so a disk that falls behind costs the main streams
+     * last. */
+    uint32_t room = stream ? t->qmax / 4 * 3 : t->qmax;
+    if (t->qbytes + out > room) {
+        if (!ss->drop) {
+            rec_note("CAM%d%s: target %s does not keep up; dropping to the next keyframe", cam + 1,
+                     stream ? " sub" : "", t->cfg.id);
+            events_push(cam + 1, "REC dropped");
+            ss->run = 0;
+        }
+        ss->drop = 1;
+        ss->gap = 1;
+        ss->dropped++;
+        ss->run++;
+        t->dropped++;
+        free(it);
+        return -1;
+    }
+    if (ss->drop)
+        rec_note("CAM%d%s: recording again at a keyframe, %llu AUs dropped", cam + 1, stream ? " sub" : "",
+                 (unsigned long long)ss->run);
     ss->drop = 0;
     it->au.gap = (uint8_t)(ss->gap || discont);
     ss->gap = 0;
@@ -447,8 +473,10 @@ static int lane_put_audio(int lane, int cam, int stream, qitem_t *it)
 {
     int r = g.route[lane][cam][stream];
     uint32_t out = it->af->len;
+    /* With the pictures: dropped while they drop to a keyframe, and a
+     * sub-stream's in three quarters of the queue as its pictures. */
     if (r < 0 || !atomic_load(&g.t[r].accept) || g.sess[lane][cam][stream].drop ||
-        g.t[r].qbytes + out > g.t[r].qmax) {
+        g.t[r].qbytes + out > (stream ? g.t[r].qmax / 4 * 3 : g.t[r].qmax)) {
         item_free(it);
         return -1;
     }
@@ -590,7 +618,7 @@ static void unmount(tgt_t *t)
     pthread_mutex_unlock(&g.qmu);
     if (t->pool.mounted) {
         rec_pool_unmount(&t->pool);
-        vg_log("rec: %s: %s closed", t->wid, t->pool.dir);
+        rec_note("%s: %s closed", t->wid, t->pool.dir);
     }
 }
 
@@ -603,10 +631,11 @@ static void pool_cfg_of(const tgt_t *t, const rec_target_cfg_t *tc, const char *
     pc->readonly = tc->role == REC_ROLE_READONLY;
     (void)t;
     for (int c = 0; c < REC_CAMS; ++c)
-        if (pc->quota_bytes[c] && pm < 1000) {
-            pc->quota_bytes[c] = pc->quota_bytes[c] / 1000 * pm;
-            if (!pc->quota_bytes[c]) pc->quota_bytes[c] = 1;
-        }
+        for (int k = 0; k < REC_STREAMS; ++k)
+            if (pc->quota_bytes[c][k] && pm < 1000) {
+                pc->quota_bytes[c][k] = pc->quota_bytes[c][k] / 1000 * pm;
+                if (!pc->quota_bytes[c][k]) pc->quota_bytes[c][k] = 1;
+            }
 }
 
 /* Where target `t` is now: its path, or its disk's mount point. 0, or
@@ -644,7 +673,7 @@ static void tell(tgt_t *t, const char *place, const char *what)
     if (t->told && !strcmp(t->told_place, place)) return;
     t->told = 1;
     snprintf(t->told_place, sizeof t->told_place, "%s", place);
-    vg_log("rec: %s: %s", t->wid, what);
+    rec_note("%s: %s", t->wid, what);
     rec_event(t, place);
 }
 
@@ -709,7 +738,7 @@ static void try_mount(tgt_t *t, const rec_target_cfg_t *tc, time_t now)
  * groups; its table stays for the queries. */
 static void go_offline(tgt_t *t, const char *place, int fault, const char *why, time_t now)
 {
-    vg_log("rec: %s: offline (%s): %s; its cameras go on in their group's other targets", t->wid, place, why);
+    rec_note("%s: offline (%s): %s; its cameras go on in their group's other targets", t->wid, place, why);
     rec_event(t, place);
     atomic_store(&t->accept, 0);
     set_any_accept();
@@ -841,7 +870,7 @@ static void quota_share(tgt_t *t, const rec_target_cfg_t *tc)
 static void commands(tgt_t *t)
 {
     if (!t->cmd || t->cmd_done) return;
-    int cmd = t->cmd, cam = t->cmd_cam;
+    int cmd = t->cmd, cam = t->cmd_cam, stream = t->cmd_stream;
     uint64_t from = t->cmd_from, to = t->cmd_to;
     pthread_mutex_unlock(&g.qmu);
     int rc = -1;
@@ -849,7 +878,7 @@ static void commands(tgt_t *t)
         rc = rec_pool_takeover(&t->pool, time(NULL));
         t->bg_kick = 1;
     } else if (cmd == CMD_DELETE) {
-        rc = rec_pool_delete(&t->pool, cam, from, to);
+        rc = rec_pool_delete(&t->pool, cam, stream, from, to);
     } else if (cmd == CMD_SYNC) {
         rc = rec_pool_flush(&t->pool) < 0 ? -1 : 0;
     }
@@ -1093,11 +1122,11 @@ static int start_target(tgt_t *t)
 {
     if (t->running) return 0;
     if (pthread_create(&t->writer, NULL, writer_main, t) != 0) {
-        vg_log("rec: cannot start the writer thread of %s", t->cfg.id);
+        rec_note("cannot start the writer thread of %s", t->cfg.id);
         return -1;
     }
     if (pthread_create(&t->bg, NULL, bg_main, t) != 0) {
-        vg_log("rec: cannot start the background thread of %s", t->cfg.id);
+        rec_note("cannot start the background thread of %s", t->cfg.id);
         g.stop = 1;
         pthread_join(t->writer, NULL);
         g.stop = 0;
@@ -1221,7 +1250,7 @@ void rec_store_release(void)
 
 /* Command `cmd` on each running target of `mask`, one after the other.
  * The results summed (a delete's chunks); -1 when none ran or all failed. */
-static int command(int cmd, int cam, uint64_t from, uint64_t to, uint32_t mask)
+static int command(int cmd, int cam, int stream, uint64_t from, uint64_t to, uint32_t mask)
 {
     pthread_once(&g.once, init_once);
     pthread_mutex_lock(&g.qmu);
@@ -1233,6 +1262,7 @@ static int command(int cmd, int cam, uint64_t from, uint64_t to, uint32_t mask)
         if (!(mask >> k & 1) || !t->running || !t->used) continue;
         t->cmd = cmd;
         t->cmd_cam = cam;
+        t->cmd_stream = stream;
         t->cmd_from = from;
         t->cmd_to = to;
         t->cmd_done = 0;
@@ -1266,7 +1296,7 @@ int rec_store_takeover(void)
 {
     pthread_once(&g.once, init_once);
     uint32_t m = readonly_slots();
-    return m ? command(CMD_TAKEOVER, 0, 0, 0, m) : -1;
+    return m ? command(CMD_TAKEOVER, 0, -1, 0, 0, m) : -1;
 }
 
 int rec_store_takeover_target(const char *id)
@@ -1277,12 +1307,12 @@ int rec_store_takeover_target(const char *id)
     for (int k = 0; k < REC_TARGETS; ++k)
         if (g.t[k].used && !strcmp(g.t[k].cfg.id, id)) one = 1u << k;
     pthread_mutex_unlock(&g.qmu);
-    return m & one ? command(CMD_TAKEOVER, 0, 0, 0, one) : -1;
+    return m & one ? command(CMD_TAKEOVER, 0, -1, 0, 0, one) : -1;
 }
 
-int rec_store_delete(int cam, uint64_t from_us, uint64_t to_us)
+int rec_store_delete(int cam, int stream, uint64_t from_us, uint64_t to_us)
 {
-    return command(CMD_DELETE, cam, from_us, to_us, 0xFFFFFFFFu);
+    return command(CMD_DELETE, cam, stream, from_us, to_us, 0xFFFFFFFFu);
 }
 
 int rec_store_under(const char *dir)
@@ -1314,7 +1344,7 @@ int rec_store_main_dir(char *out, size_t cap)
     return rc;
 }
 
-int rec_store_sync(void) { return command(CMD_SYNC, 0, 0, 0, 0xFFFFFFFFu) < 0 ? -1 : 0; }
+int rec_store_sync(void) { return command(CMD_SYNC, 0, -1, 0, 0, 0xFFFFFFFFu) < 0 ? -1 : 0; }
 
 rec_pool_t *rec_store_pool(void)
 {
@@ -1334,6 +1364,15 @@ static int state_rank(rec_pstate_t s)
     case RP_ERROR: return 1;
     default: return 0;
     }
+}
+
+/* A chunk into a stream kind's totals. */
+static void kind_add(rec_store_kind_t *kd, const rec_chunk_t *c)
+{
+    kd->chunks++;
+    kd->bytes += c->bytes;
+    if (!kd->oldest_us || c->start_us < kd->oldest_us) kd->oldest_us = c->start_us;
+    if (c->end_us > kd->newest_us) kd->newest_us = c->end_us;
 }
 
 static void target_status(int slot, rec_target_status_t *o)
@@ -1371,6 +1410,8 @@ static void target_status(int slot, rec_target_status_t *o)
         o->rebuilding = p->rebuilding;
         o->rebuild_done = p->rebuild_done;
         o->rate = p->mounted ? p->rate : 0;
+        o->sub_share = p->cfg.sub_share;
+        for (int k = 0; k < REC_STREAMS; ++k) o->kind[k].rate = p->mounted ? p->rate_kind[k] : 0;
         o->flush_s = p->flush_s;
         snprintf(o->media, sizeof o->media, "%s", p->media);
         o->size_bytes = (uint64_t)p->n * p->chunk_bytes;
@@ -1386,6 +1427,7 @@ static void target_status(int slot, rec_target_status_t *o)
             o->used_bytes += c->bytes;
             if (!o->oldest_us || c->start_us < o->oldest_us) o->oldest_us = c->start_us;
             if (c->end_us > o->newest_us) o->newest_us = c->end_us;
+            if (c->stream < REC_STREAMS) kind_add(&o->kind[c->stream], c);
         }
     }
     pthread_mutex_unlock(&p->mu);
@@ -1451,6 +1493,14 @@ void rec_store_status(rec_store_status_t *st)
         if (g.t[k].used) st->queue_max += g.t[k].qmax;
         st->dropped += g.t[k].dropped;
     }
+    /* What each stream dropped, in both lanes (its group, its copy). */
+    for (int c = 0; c < REC_CAMS; ++c)
+        for (int l = 0; l < LANES; ++l) {
+            st->cam[c].dropped += g.sess[l][c][0].dropped;
+            st->sub[c].dropped += g.sess[l][c][1].dropped;
+            for (int s = 0; s < REC_STREAMS; ++s) st->kind[s].dropped += g.sess[l][c][s].dropped;
+        }
+    st->sub_share = g.cfg.pool.sub_share;
     pthread_mutex_unlock(&g.qmu);
     int best = -1;
     for (int i = 0; i < n; ++i) {
@@ -1478,7 +1528,10 @@ void rec_store_status(rec_store_status_t *st)
             st->want += p->want;
             st->rebuilding |= p->rebuilding;
             st->rebuild_done += p->rebuild_done;
-            if (p->mounted) st->rate += p->rate;
+            if (p->mounted) {
+                st->rate += p->rate;
+                for (int k = 0; k < REC_STREAMS; ++k) st->kind[k].rate += p->rate_kind[k];
+            }
             st->size_bytes += (uint64_t)p->n * p->chunk_bytes;
             for (uint32_t k = 0; k < p->n; ++k) {
                 const rec_chunk_t *c = &p->tab[k];
@@ -1492,8 +1545,10 @@ void rec_store_status(rec_store_status_t *st)
                 st->used_bytes += c->bytes;
                 if (!st->oldest_us || c->start_us < st->oldest_us) st->oldest_us = c->start_us;
                 if (c->end_us > st->newest_us) st->newest_us = c->end_us;
+                if (c->stream >= REC_STREAMS) continue;
+                kind_add(&st->kind[c->stream], c);
                 if (c->cam < 1 || c->cam > REC_CAMS) continue;
-                rec_store_cam_t *k2 = &st->cam[c->cam - 1];
+                rec_store_cam_t *k2 = c->stream ? &st->sub[c->cam - 1] : &st->cam[c->cam - 1];
                 k2->chunks++;
                 k2->bytes += c->bytes;
                 if (!k2->oldest_us || c->start_us < k2->oldest_us) k2->oldest_us = c->start_us;
@@ -1512,6 +1567,7 @@ void rec_store_stream(int cam, int stream, rec_stream_status_t *s)
     pthread_mutex_lock(&g.qmu);
     int r = g.route[LANE_MAIN][cam][stream], grp = g.cam_group[LANE_MAIN][cam];
     s->dropping = g.sess[LANE_MAIN][cam][stream].drop;
+    s->dropped = g.sess[LANE_MAIN][cam][stream].dropped;
     if (grp >= 0) {
         for (int k = 0; k < REC_TARGETS; ++k) {
             if (!(g.gslots[grp] >> k & 1)) continue;

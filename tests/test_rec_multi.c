@@ -119,6 +119,8 @@ static uint64_t wall_us(void)
 
 /* `secs` of video of each camera in `cams` (bit c: camera c, 0-based),
  * 25 fps, the writers caught up with every 2 s of it. */
+static int g_sub;                       /* feed the sub-streams too */
+
 static void feed(unsigned cams, int secs)
 {
     for (int i = 0; i < secs * 25; ++i, ++g_frame, g_t += FRAME) {
@@ -126,7 +128,10 @@ static void feed(unsigned cams, int secs)
         vg_au_t au = { .codec = VG_CODEC_H264, .data = g_clip.au[k], .len = g_clip.len[k], .pts_us = g_t,
                        .key = g_clip.key[k] };
         for (int c = 0; c < REC_CAMS; ++c)
-            if (cams >> c & 1) rec_store_put_at(c, 0, &au, g_t);
+            if (cams >> c & 1) {
+                rec_store_put_at(c, 0, &au, g_t);
+                if (g_sub) rec_store_put_at(c, 1, &au, g_t);
+            }
         if (i % 50 == 49) {
             rec_store_sync();
             rec_store_sync();           /* what was handed to another target meanwhile */
@@ -421,6 +426,48 @@ static void test_redundant(void)
     rec_store_shutdown();
 }
 
+/* Main and sub-streams over two targets with record.sub_share: both
+ * kinds recorded across the group, the totals per kind summed, a
+ * sub-stream read back across targets. */
+static void test_sub(void)
+{
+    char a[450], b[450];
+    dir_of("suba", a, sizeof a);
+    dir_of("subb", b, sizeof b);
+    rm_rf(a);
+    rm_rf(b);
+    rec_store_cfg_t c = base_cfg();
+    c.pool.sub_share = 40;
+    c.pool.quota_bytes[0][1] = 8ull << 20;      /* CAM1's sub-stream: two chunks in all */
+    add_target(&c, "a", a, NULL, REC_ROLE_RECORD, 0);
+    add_target(&c, "b", b, NULL, REC_ROLE_RECORD, 0);
+    rec_store_configure(&c);
+    const char *ids[] = { "a", "b" };
+    CHECK(wait_ready(ids, 2, 20) == 0, "sub: both targets ready");
+    g_sub = 1;
+    feed(0x3, 200);                     /* the pools go round */
+    g_sub = 0;
+    rec_store_status_t *st = calloc(1, sizeof *st);
+    rec_store_status(st);
+    rec_target_status_t ta, tb;
+    target("a", &ta);
+    target("b", &tb);
+    printf("sub: main %u chunks, sub %u (a %u+%u, b %u+%u); CAM1 sub %u chunks\n", st->kind[0].chunks,
+           st->kind[1].chunks, ta.kind[0].chunks, ta.kind[1].chunks, tb.kind[0].chunks, tb.kind[1].chunks,
+           st->sub[0].chunks);
+    CHECK(st->kind[1].chunks && st->kind[0].chunks && st->kind[1].chunks == ta.kind[1].chunks + tb.kind[1].chunks &&
+          st->sub_share == 40 && ta.sub_share == 40, "sub: both kinds, summed over the targets");
+    /* The quota is split between the two targets by size: one chunk each. */
+    CHECK(st->sub[0].chunks >= 1 && st->sub[0].chunks <= 3, "sub: CAM1's sub-stream within its quota (%u chunks)",
+          st->sub[0].chunks);
+    rec_plan_t pl;
+    int ok = rec_q_plan(rec_store_pool(), 2, 1, 0, UINT64_MAX, 0, 0, &pl) == 0 && pl.n > 0;
+    rec_plan_free(&pl);
+    CHECK(ok, "sub: CAM2's sub-stream read back");
+    free(st);
+    rec_store_shutdown();
+}
+
 /* Disks named by their UUID: where each is now. */
 static struct {
     char uuid[4][16], mnt[4][450];
@@ -685,6 +732,7 @@ int main(int argc, char **argv)
     if (!only || strstr(only, "group")) test_one_group();
     if (!only || strstr(only, "two")) test_two_groups();
     if (!only || strstr(only, "redundant")) test_redundant();
+    if (!only || strstr(only, "sub")) test_sub();
     if (!only || strstr(only, "unplug")) test_unplug();
     if (!only || strstr(only, "swap")) test_swap();
     if (!only || strstr(only, "migrate")) test_migrate();

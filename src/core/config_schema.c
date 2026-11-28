@@ -421,6 +421,11 @@ static const schema_field_t camera_fields[] = {
       .label = "Snapshots on events",
       .help = "on: when the camera reports an event (motion, people, a line crossed, ...), "
               "snapshot.event_count pictures are taken and kept, named after it." },
+    { .key = "record_sub", ENUM(config_camera_t, record_sub, off_on), .def_str = "off", .live = 1,
+      .label = "Record sub-stream",
+      .help = "on: its sub-stream is recorded too, beside the main stream, by the same schedule: for "
+              "playback over slow links, four cameras at once, an H.264 copy of an H.265 camera, and "
+              "a low-resolution copy kept longer (record.sub_share, quota[].sub_max_gb)." },
 };
 
 static const schema_field_t snapshot_fields[] = {
@@ -488,6 +493,13 @@ static const schema_field_t record_fields[] = {
       .live = 1, .label = "Index save interval (s)",
       .help = "How often the chunk table is saved whole (and at every chunk closed); the journal "
               "covers what came between." },
+    { .key = "sub_share", INT(config_record_t, sub_share), .def_int = 0, .min = 0, .max = 90, .live = 1,
+      .label = "Sub-streams' share (%)",
+      .help = "When the pool is full, the recorded sub-streams (cameras[].record_sub) keep up to this "
+              "part of it and the main streams the rest; each gives up its own oldest video inside its "
+              "part: a sub-stream at a fifth of the main stream's bitrate is kept as long as it given 17 %, "
+              "2.5 times as long given 33 %, five times given 50 %. 0: no split, the oldest video goes "
+              "first, whichever stream it is." },
 };
 
 
@@ -540,10 +552,17 @@ static const schema_field_t quota_fields[] = {
       .live = 1, .label = "Camera", .help = "CAMn: the camera's channel." },
     { .key = "max_gb", INT(config_quota_t, max_gb), .def_int = 0, .min = 0, .max = 1000000, .live = 1,
       .label = "Largest size (GB)",
-      .help = "The camera's oldest recordings are deleted beyond this. 0: no limit." },
+      .help = "The camera's oldest main-stream recordings are deleted beyond this. 0: no limit." },
     { .key = "max_days", INT(config_quota_t, max_days), .def_int = 0, .min = 0, .max = 3650, .live = 1,
       .label = "Kept at most (days)",
       .help = "Recordings older than this are deleted. 0: no limit." },
+    { .key = "sub_max_gb", INT(config_quota_t, sub_max_gb), .def_int = 0, .min = 0, .max = 1000000, .live = 1,
+      .label = "Sub-stream: largest size (GB)",
+      .help = "The same for its recorded sub-stream (cameras[].record_sub); max_gb and max_days are the "
+              "main stream's. 0: no limit." },
+    { .key = "sub_max_days", INT(config_quota_t, sub_max_days), .def_int = 0, .min = 0, .max = 3650, .live = 1,
+      .label = "Sub-stream: kept at most (days)",
+      .help = "Its sub-stream's recordings older than this are deleted. 0: no limit." },
 };
 
 static const schema_field_t nas_fields[] = {
