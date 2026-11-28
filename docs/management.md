@@ -1,8 +1,8 @@
-# Management: network, storage, system, accounts
+# Management: network, storage, system, accounts, firmware
 
 The main menu's MANAGEMENT row opens the recorder's settings: **Network**,
 **Storage**, **System** and **Account** (CAMERA is the camera list,
-[ui.md](ui.md)). Most of them change the operating system rather than
+[ui.md](ui.md)); the OPERATION card has the firmware upgrade. Most of them change the operating system rather than
 vigild: the interfaces, the clock, the host name, the disks. vigild does
 that the way OpenIPC firmware does it, so the firmware's init scripts, its
 web UI and a person at the shell keep agreeing with what vigild wrote.
@@ -30,6 +30,7 @@ The same actions are in the HTTP API ([api.md](api.md#management)).
 | | Network Storage | works | SMB (CIFS, SMB2/3; SMB1 only where the kernel has nothing else) and NFS v3, mounted at `/mnt/nas`; Test mounts, writes and reads a file. |
 | System | General | works | Device name (host name), language (English for now), date and time, time zone with DST, NTP, date and time format. |
 | Account | Users, Groups | works | vigild's own users in groups with permissions, enforced by the API ([api.md](api.md#accounts-and-permissions)). The on-screen UI does not ask for a login yet. |
+| Operation | Upgrade | works | The firmware, by OpenIPC's `sysupgrade`: from OpenIPC's build index (a channel or a build), a release archive on a USB stick or disk, or an upload through the API; checked and named before anything is written, settings kept or reset ([below](#firmware-upgrade)). U-Boot is never written. |
 
 ## Where things are kept
 
@@ -53,6 +54,8 @@ the system is written where the firmware keeps it:
 | Host name | `/etc/hostname`, `/etc/hosts` | the name, the `127.0.1.1` line; `/etc/hostname.auto` so `S31hostname` keeps it |
 | Disks | `/mnt/<dev>` | mounted where the firmware's automount (`/lib/mdev/automount.sh`) mounts them |
 | Network storage | `/mnt/nas` | mounted by vigild while `nas.type` is set |
+| A firmware upgrade under way | `/tmp/vigil-fwup/` (RAM) | an upload or a download (`upload.tgz`, `download.tgz`), sysupgrade's output (`sysupgrade.log`) and what was started (`state`) |
+| The upgrade expected | `/etc/vigil.upgrade` (the overlay) | the builds from and to, read back after the reboot and removed; sysupgrade keeps its own record in `/etc/sysupgrade.history` |
 
 Every file is replaced atomically (a new file, `fsync`, `rename`). Before an
 interface is changed, its old stanza is kept so the change can be undone.
@@ -223,6 +226,114 @@ system, users), the built-in groups `admin` and `user`, and the system
 account (root) that always logs in as an administrator, so nobody is
 locked out.
 
+## Firmware upgrade
+
+The firmware is OpenIPC's and so is the tool that writes it:
+`/usr/sbin/sysupgrade` (OpenIPC/firmware `general/overlay/usr/sbin/sysupgrade`).
+vigild does what sysupgrade cannot do with a screen, before handing over:
+it gets the archive, checks it, says what will change and asks, then
+gets the recorder ready and runs `sysupgrade --archive=<file> [-n]`. The
+Upgrade page (Operation, [ui.md](ui.md)) and the API
+([api.md](api.md#firmware-upgrade)) do the same, through `mgmt.h`.
+
+**Where the firmware comes from.**
+
+- *OpenIPC's build index* (the manifest,
+  `https://openipc.github.io/firmware/manifest.flat`, or builder's for a
+  device profile; `MANIFEST_URL` in vigild's environment overrides it, as
+  for sysupgrade): Check online reads it for this board's platform key
+  (`<soc>_<variant>` from `BUILD_PLATFORM`, after the manifest's `@alias`
+  records), the `nightly` and `latest` channels and each build, newest
+  first, with its size; per build the split NOR package
+  (`openipc.<soc>-nor-<variant>-split.tgz`) where one is listed. vigild
+  downloads it with curl into `/tmp/vigil-fwup`, as sysupgrade would,
+  showing the bytes as they come; a stalled transfer is given up after a
+  minute, a slow one finishes.
+- *A release archive on a mounted disk*: `*.tgz` in the directories under
+  `/mnt` and one level below, named like a release archive
+  (`openipc.<soc>-...`, `<soc>_<variant>_<device>-...`); one for another
+  SoC is listed as such. It is read where it is, not copied.
+- *An upload* through the API, streamed into `/tmp/vigil-fwup` as it
+  arrives.
+
+`/tmp` is RAM. Before an upload or a download is stored, vigild checks
+that RAM holds it twice over (the archive and sysupgrade's unpack of it)
+plus 8 MB for sysupgrade's RAM root and its reserve, and refuses with the
+numbers otherwise. vigild's own memory is not counted: sysupgrade stops
+it before it unpacks.
+
+**The check**, before anything changes: the archive's listing (which
+decompresses all of it: a cut-short upload fails here); its images for
+this SoC (`firmware.bin.<soc>`, the split NOR image, or `uImage.<soc>`
+and `rootfs.squashfs.<soc>`), each covered by a `.md5sum`; their
+checksums; the kernel's uImage header (its name must end in this SoC; its
+date); and the build in its rootfs: the squashfs is copied out to
+`/tmp/vigil-fwup` (when RAM allows) and its `/etc/os-release` read out
+of it (`BUILD_ID`, `GITHUB_VERSION`) without mounting it, walking the
+squashfs and decompressing its blocks with `xzcat`. sysupgrade itself
+mounts the image through a loop device to read the same file, and the
+ssr621q's kernel has none: its own look says "not readable" there, and
+its history records the new build as `unknown`. When vigild cannot read
+it either, the question says the build is not known before writing and
+gives the kernel's name and date. sysupgrade checks it all again.
+
+**The question** names the build running (`/etc/os-release`) and the one
+to be written, where it comes from, and the settings: kept (sysupgrade
+carries the overlay over: on the split NOR layout it stages the overlay's
+files after the new image for the first boot to restore) or reset (`-n`:
+the overlay is erased; cameras, users, passwords, everything; the
+recordings on the disks stay). The API can skip it (`"confirm": true`,
+its default).
+
+**Then**, in this order:
+
+1. The RTSP, ONVIF and NETIP servers and a camera search are stopped
+   (vigild's main loop does it), recording into `record.path` is held (the
+   channels close their segments) and the disks are synced.
+2. `/tmp/vigil-fwup/state` and, unless the settings are reset,
+   `/etc/vigil.upgrade` say what is being written.
+3. The screen shows the upgrade's screen (the steps, "do not power off"),
+   and the pages get it over the WebSocket; 0.7 s later sysupgrade starts,
+   in a session of its own, its output into
+   `/tmp/vigil-fwup/sysupgrade.log`, which vigild reads for the stages.
+4. sysupgrade takes its lock (`/tmp/sysupgrade.lock`), and as it frees
+   resources for the unpack it stops vigild with `S95vigil stop` (SIGTERM),
+   within a second or two. vigild draws its last frame, leaves the display
+   on (`hal_keep_screen`: on SigmaStar the display device stays enabled
+   and fbdev.ko's GOP keeps the frame; on HiSilicon VO keeps running under
+   hifb) and exits. S95vigil's supervisor does not start it again while
+   the lock is there.
+5. sysupgrade unpacks, checks, prints the from and to, moves the flash
+   phase into RAM (on the split NOR layout it hands PID 1 over to a RAM
+   root, which ends every other process), writes `firmware.bin` and the
+   settings, and reboots. While it writes it serves its log on port 80
+   (`curl -sN http://NVR/`), which vigild's web server has left free.
+6. After the reboot vigild finds `/etc/vigil.upgrade`: the build running
+   is the one written, and the page and the API say Upgraded, from which
+   build (or that the recorder came back on the old one).
+
+A refusal before sysupgrade's first write (a checksum, a SoC, the
+memory, a card that will not unmount) leaves the recorder as it was:
+sysupgrade puts its services back and starts vigild again, which finds
+the state and the log in `/tmp` and reports the failure in sysupgrade's
+own words ("... Nothing was written."). A failure while vigild still runs
+(another sysupgrade holds the lock) is reported at once, and the servers
+and recording come back.
+
+**What is refused**: a second upgrade, a sysupgrade started elsewhere (its
+lock names a live process), a format, mount or unmount under way, a
+surface scan (stop it first, Storage, Disk Maintenance), a network change
+waiting for its confirmation. Getting and checking can be cancelled; from
+the confirmation on nothing can be stopped.
+
+**How long**: on the ssr621q's 16 MiB NOR the flash phase writes about
+7.5 MB, then the board boots. In emulation (qemu-bench's `ssr621q`, whose
+flash takes almost no time to write) vigild was stopped 3 to 4 s after the
+confirmation, the upgrade's picture stayed on the screen until about 21 s,
+U-Boot's logo followed, and the live view was back on the new firmware
+about 34 s after the confirmation. A real NOR chip erases and programs far
+slower, so the upgrade's screen says "a few minutes".
+
 ## On systems vigild does not manage
 
 All of this runs only on OpenIPC firmware (`/etc/os-release` names an
@@ -269,6 +380,7 @@ Found on the ssr621q image (`ssr621q_lite`, OpenIPC/firmware branch
 | NFS storage | NFS v3 (`nfsv3`, loaded by vigild; mounted with `addr=`, `nolock`, `vers=3`) | there, as a module |
 | RTC | `hwclock` and `/dev/rtc0` | `hwclock` there; `CONFIG_MS_RTC=y` |
 | NTP | busybox `ntpd` | there |
+| Firmware upgrade | `sysupgrade` (OpenIPC's), `gzip`, `tar`, `md5sum`, `head`, `tail`, `od`; `curl` for the build index; `xzcat` to read the new build's name first (the squashfs is not mounted: this kernel has no loop device) | there |
 
 Older images (before those firmware changes) lack Wi-Fi, the modem
 drivers, `mkfs.ext4`, NFS v3 and SMB2/3; the pages then say what is
