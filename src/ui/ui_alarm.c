@@ -355,7 +355,7 @@ static void state_text(const ui_alarm_t *a, char *out, size_t cap, lv_color_t *c
         snprintf(out, cap, a->acked ? "on, acknowledged" : a->cooled ? "on (cooldown)" : "on");
         *c = a->acked ? UI_C(WARN) : UI_C(BAD);
     } else {
-        snprintf(out, cap, "over, unacknowledged");
+        snprintf(out, cap, "over, waiting");
         *c = UI_C(WARN);
     }
 }
@@ -671,7 +671,7 @@ static void editor_close(rules_t *p)
     p->sw_popup = p->sw_rec = p->sw_snap = NULL;
     lv_obj_clean(p->editor);
     lv_obj_add_flag(p->editor, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_remove_flag(p->list, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_remove_flag(lv_obj_get_parent(p->list), LV_OBJ_FLAG_HIDDEN);
     if (p->ev_row) lv_obj_remove_flag(p->ev_row, LV_OBJ_FLAG_HIDDEN);
     rules_list(p);
     lv_obj_scroll_to_y(lv_obj_get_parent(p->editor), 0, LV_ANIM_OFF);
@@ -743,7 +743,7 @@ static void editor_open(rules_t *p, const char *src)
     p->edit_created = created;
     rule_t *r = &p->r[i];
     ui_set_t *s = p->s;
-    lv_obj_add_flag(p->list, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(lv_obj_get_parent(p->list), LV_OBJ_FLAG_HIDDEN);
     if (p->ev_row) lv_obj_add_flag(p->ev_row, LV_OBJ_FLAG_HIDDEN);
     lv_obj_remove_flag(p->editor, LV_OBJ_FLAG_HIDDEN);
 
@@ -973,7 +973,7 @@ static void rules_cancel(void *st)
         p->edit = -1;
         lv_obj_clean(p->editor);
         lv_obj_add_flag(p->editor, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_remove_flag(p->list, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_remove_flag(lv_obj_get_parent(p->list), LV_OBJ_FLAG_HIDDEN);
         if (p->ev_row) lv_obj_remove_flag(p->ev_row, LV_OBJ_FLAG_HIDDEN);
     }
     memcpy(p->r, p->stored, sizeof p->r);

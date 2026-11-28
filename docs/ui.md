@@ -456,7 +456,7 @@ The main menu's **ALARM** (the live permission) opens a settings screen
 **Live alarms.** What is going off now and what waits to be acknowledged:
 since when, the camera (or Recorder for its own), the alarm and the
 camera's name for it, its state (on; on, not armed; on, acknowledged;
-over, unacknowledged) and what its rule did, with **OK** per alarm and
+over, waiting) and what its rule did, with **OK** per alarm and
 **Acknowledge all**, which also stops the buzzer; below, the latest of the
 history (began, with what it did; ended; acknowledged by whom). It follows
 the engine as alarms come and go.
