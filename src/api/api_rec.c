@@ -438,7 +438,7 @@ static int h_delete(struct mg_connection *conn)
     if (qint(conn, "camera", 0, 0, REC_CAMS, &cam) < 0) return send_error(conn, 400, "camera: 1..16", NULL);
     if (range(conn, &from, &to, &rc) < 0) return rc;
     if (!pool_or_503(conn, &rc)) return rc;
-    int n = rec_store_delete((int)cam, from, to);
+    int n = rec_store_delete((int)cam, -1, from, to);
     if (n < 0) return send_error(conn, 409, "the pool is not writable here", NULL);
     cJSON *d = cJSON_CreateObject();
     cJSON_AddNumberToObject(d, "freed", n);

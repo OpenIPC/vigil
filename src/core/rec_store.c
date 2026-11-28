@@ -46,7 +46,7 @@ static struct {
     unsigned        cfg_gen, cfg_applied;
     char            hold[192];
     int             hold_on, hold_ack;
-    int             cmd, cmd_cam, cmd_rc, cmd_seq, cmd_done;
+    int             cmd, cmd_cam, cmd_stream, cmd_rc, cmd_seq, cmd_done;
     uint64_t        cmd_from, cmd_to;
     pthread_t       writer, bg;
     int             running;
@@ -167,8 +167,13 @@ int rec_store_put(int cam, int stream, const vg_au_t *au)
         free(it);
         return -1;
     }
-    if (g.qbytes + out > g.qmax) {
-        if (!ss->drop) vg_log("rec: CAM%d: the disk does not keep up; dropping to the next keyframe", cam + 1);
+    /* A sub-stream gives up first: it may fill three quarters of the
+     * queue, so a disk that falls behind costs the main streams last. */
+    uint32_t room = stream ? g.qmax / 4 * 3 : g.qmax;
+    if (g.qbytes + out > room) {
+        if (!ss->drop)
+            vg_log("rec: CAM%d%s: the disk does not keep up; dropping to the next keyframe", cam + 1,
+                   stream ? " sub" : "");
         if (!ss->drop) events_push(cam + 1, "REC dropped");
         ss->drop = 1;
         ss->gap = 1;
@@ -299,7 +304,7 @@ static void try_mount(const rec_store_cfg_t *cfg, time_t now)
 static void commands(void)
 {
     if (!g.cmd || g.cmd_done) return;
-    int cmd = g.cmd, cam = g.cmd_cam;
+    int cmd = g.cmd, cam = g.cmd_cam, stream = g.cmd_stream;
     uint64_t from = g.cmd_from, to = g.cmd_to;
     pthread_mutex_unlock(&g.qmu);
     int rc = -1;
@@ -307,7 +312,7 @@ static void commands(void)
         rc = rec_pool_takeover(&g.pool, time(NULL));
         g.bg_kick = 1;
     } else if (cmd == CMD_DELETE) {
-        rc = rec_pool_delete(&g.pool, cam, from, to);
+        rc = rec_pool_delete(&g.pool, cam, stream, from, to);
     }
     pthread_mutex_lock(&g.qmu);
     g.cmd_rc = rc;
@@ -525,7 +530,7 @@ void rec_store_release(void)
     pthread_mutex_unlock(&g.qmu);
 }
 
-static int command(int cmd, int cam, uint64_t from, uint64_t to)
+static int command(int cmd, int cam, int stream, uint64_t from, uint64_t to)
 {
     pthread_once(&g.once, init_once);
     pthread_mutex_lock(&g.qmu);
@@ -536,6 +541,7 @@ static int command(int cmd, int cam, uint64_t from, uint64_t to)
     }
     g.cmd = cmd;
     g.cmd_cam = cam;
+    g.cmd_stream = stream;
     g.cmd_from = from;
     g.cmd_to = to;
     g.cmd_done = 0;
@@ -548,9 +554,12 @@ static int command(int cmd, int cam, uint64_t from, uint64_t to)
     return rc;
 }
 
-int rec_store_takeover(void) { return command(CMD_TAKEOVER, 0, 0, 0); }
+int rec_store_takeover(void) { return command(CMD_TAKEOVER, 0, -1, 0, 0); }
 
-int rec_store_delete(int cam, uint64_t from_us, uint64_t to_us) { return command(CMD_DELETE, cam, from_us, to_us); }
+int rec_store_delete(int cam, int stream, uint64_t from_us, uint64_t to_us)
+{
+    return command(CMD_DELETE, cam, stream, from_us, to_us);
+}
 
 rec_pool_t *rec_store_pool(void)
 {
@@ -583,6 +592,8 @@ void rec_store_status(rec_store_status_t *st)
         st->rebuilding = p->rebuilding;
         st->rebuild_done = p->rebuild_done;
         st->rate = p->rate;
+        st->sub_share = p->cfg.sub_share;
+        for (int k = 0; k < REC_STREAMS; ++k) st->kind[k].rate = p->rate_kind[k];
         st->flush_s = p->flush_s;
         snprintf(st->media, sizeof st->media, "%s", p->media);
         st->size_bytes = (uint64_t)p->n * p->chunk_bytes;
@@ -598,8 +609,14 @@ void rec_store_status(rec_store_status_t *st)
             st->used_bytes += c->bytes;
             if (!st->oldest_us || c->start_us < st->oldest_us) st->oldest_us = c->start_us;
             if (c->end_us > st->newest_us) st->newest_us = c->end_us;
+            if (c->stream >= REC_STREAMS) continue;
+            rec_store_kind_t *kd = &st->kind[c->stream];
+            kd->chunks++;
+            kd->bytes += c->bytes;
+            if (!kd->oldest_us || c->start_us < kd->oldest_us) kd->oldest_us = c->start_us;
+            if (c->end_us > kd->newest_us) kd->newest_us = c->end_us;
             if (c->cam < 1 || c->cam > REC_CAMS) continue;
-            rec_store_cam_t *k = &st->cam[c->cam - 1];
+            rec_store_cam_t *k = c->stream ? &st->sub[c->cam - 1] : &st->cam[c->cam - 1];
             k->chunks++;
             k->bytes += c->bytes;
             if (!k->oldest_us || c->start_us < k->oldest_us) k->oldest_us = c->start_us;

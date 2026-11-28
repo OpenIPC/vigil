@@ -78,8 +78,8 @@ void config_to_store(const vigil_config_t *c, rec_store_cfg_t *rc)
     for (int i = 0; i < c->n_quotas; ++i) {
         int k = c->quota[i].camera - 1;
         if (k < 0 || k >= REC_CAMS) continue;
-        rc->pool.quota_bytes[k] = (uint64_t)c->quota[i].max_gb * 1000000000ull;
-        rc->pool.quota_age[k] = (time_t)c->quota[i].max_days * 86400;
+        rc->pool.quota_bytes[k][0] = (uint64_t)c->quota[i].max_gb * 1000000000ull;
+        rc->pool.quota_age[k][0] = (time_t)c->quota[i].max_days * 86400;
     }
 }
 
