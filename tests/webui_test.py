@@ -380,6 +380,13 @@ def browser(port, tmp, cfg_path, file_config, shots):
         ok = c.wait("[...document.querySelectorAll('#toast div')].some(d => d.textContent === 'Saved')", 10)
         check(ok and wait_for(lambda: file_config().get("record", {}).get("segment") == 240, 5),
               "browser: saved through the form: vigil.yaml has record.segment 240")
+        # a page of several parts of one section (OSD: four parts of display)
+        c.js("location.hash = '#/settings/display/osd'")
+        c.wait("!!document.querySelector('.row[data-path=\"display.clock_position\"] select')")
+        c.js("(() => { const s = document.querySelector('.row[data-path=\"display.clock_position\"] select'); s.value = 'top-left';"
+             " [...document.querySelectorAll('button')].find(b => b.textContent === 'Save').click(); })()")
+        check(wait_for(lambda: file_config().get("display", {}).get("clock_position") == "top-left", 8),
+              "browser: OSD's first part saved with the others (display.clock_position top-left)")
         if shots:
             c.shot(os.path.join(shots, "webui-settings-1280x800.png"))
             for hsh, name in (("#/settings/channels/cameras", "cameras"), ("#/settings/accounts/groups", "groups"),

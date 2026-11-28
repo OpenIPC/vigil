@@ -91,7 +91,8 @@
     }
     return {
       el,
-      collect() { const o = Object.assign({}, doc); for (const k in ws) o[k] = ws[k].get(); return o; },
+      own() { const o = {}; for (const k in ws) o[k] = ws[k].get(); return o; },
+      collect() { return Object.assign({}, doc, this.own()); },
       clear() { rows.forEach((r) => r.err('')); },
     };
   }
@@ -138,7 +139,7 @@
       if (opt.after) await opt.after(pane, doc);
       pane.appendChild(saveBar(async () => {
         let body = Object.assign({}, doc);
-        for (const f of parts) body = Object.assign(body, f.collect());
+        for (const f of parts) body = Object.assign(body, f.own());     // each part its own fields
         const r = await VG.api('PUT', '/config/' + key, body);
         if (!r.ok) { showErrors(pane, r); return; }
         Object.assign(doc, r.data);
