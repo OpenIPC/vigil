@@ -214,7 +214,7 @@ int qos_mark_listeners(int port, qos_class_t c)
     return n;
 }
 
-int qos_mark_peer(int local_port, const char *peer_addr, int peer_port, qos_class_t c)
+int qos_find_peer(int local_port, const char *peer_addr, int peer_port)
 {
     int max = scan_limit();
     for (int fd = 0; fd < max; ++fd) {
@@ -226,8 +226,14 @@ int qos_mark_peer(int local_port, const char *peer_addr, int peer_port, qos_clas
         char a[INET6_ADDRSTRLEN];
         addr_text(&ss, a, sizeof a);
         if (strcmp(a, peer_addr) || !is_stream(fd, 0)) continue;
-        return qos_mark(fd, c, 1);
+        return fd;
     }
     errno = ENOENT;
     return -1;
+}
+
+int qos_mark_peer(int local_port, const char *peer_addr, int peer_port, qos_class_t c)
+{
+    int fd = qos_find_peer(local_port, peer_addr, peer_port);
+    return fd < 0 ? -1 : qos_mark(fd, c, 1);
 }

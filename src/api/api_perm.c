@@ -23,6 +23,8 @@ static const struct { const char *key; unsigned perm; } SECTIONS[] = {
     { "alarm", PERM_NETWORK }, { "qos", PERM_NETWORK }, { "onvif_server", PERM_NETWORK },
     { "netip_server", PERM_NETWORK },
     { "time", PERM_SYSTEM }, { "ui", PERM_SYSTEM }, { "display", PERM_SYSTEM },
+    /* What the alarms do: the buzzer's GPIO, mails, the alarm center. */
+    { "alarm_rules", PERM_SYSTEM }, { "alarm_actions", PERM_SYSTEM },
     /* The live view's layout and page: what the screen's Split and page
      * arrows change, which need no login there either. */
     { "live", PERM_LIVE },
@@ -35,6 +37,8 @@ unsigned api_perm_needed(const char *method, const char *uri)
 {
     int get = !strcmp(method, "GET") || !strcmp(method, "HEAD");
     if (!strcmp(uri, "/api/v1/status") || !strcmp(uri, "/api/v1/ws")) return PERM_LIVE;
+    /* The alarms listed, and acknowledging them: whoever watches the screen. */
+    if (at(uri, "/api/v1/alarms")) return PERM_LIVE;
     if (!strcmp(uri, "/api/v1/schema") || !strcmp(uri, "/api/v1/me") || at(uri, "/api/v1/jobs")) return 0;
     /* Every permission the API itself knows: "remote" is the zero
      * channel's (web.c), and a group with all the others always could. */
@@ -58,6 +62,9 @@ unsigned api_perm_needed(const char *method, const char *uri)
     if (at(uri, "/api/v1/system/config") || at(uri, "/api/v1/system/reset")) return PERM_SYSTEM | PERM_USERS;
     if (at(uri, "/api/v1/system")) return PERM_SYSTEM;
     if (!strncmp(uri, "/api/v1/disks", 13) || at(uri, "/api/v1/storage")) return PERM_STORAGE;
+    /* Files written on the recorder's disks and shares; a download to the
+     * browser is the recordings' (playback). */
+    if (at(uri, "/api/v1/backup")) return PERM_BACKUP;
     /* A picture of a camera is what its live view shows; the kept ones are
      * like recordings (and removing one is the storage's). */
     int ch, used = 0;

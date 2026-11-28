@@ -83,7 +83,10 @@
     X(S_PASSWORD, "Password") \
     X(S_WRONG_LOGIN, "Wrong user or password") \
     X(S_NO_PERMISSION, "no permission for this") \
-    X(S_LOGGED_OUT, "Logged out")
+    X(S_LOGGED_OUT, "Logged out") \
+    X(S_BACKUP, "Backup") \
+    X(S_SEARCH, "Search") \
+    X(S_JOBS, "Jobs")
 
 typedef enum {
 #define UI_STR_ID(id, en) id,

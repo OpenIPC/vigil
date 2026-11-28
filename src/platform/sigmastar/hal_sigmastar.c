@@ -112,7 +112,7 @@ static const hal_caps_t g_caps = {
      * mi_vdec may take only 4 (above) */
     .dec_shown_only = 1,
     .margins = 1, .picture = 1,
-    /* HDMI sound: kept for when something plays (hal_audio_set_volume) */
+    /* HDMI sound: MI_AO device 3 (HDMI and line out) or 2 (hal_audio_open) */
     .audio_out = 1,
     /* 64 Mbit/s of camera streams coming in. SigmaStar publishes no
      * SSR621Q datasheet or product brief; this is the figure every
@@ -284,7 +284,16 @@ int hal_init(unsigned w, unsigned h, const vg_mode_t *out)
         fprintf(stderr, "sigmastar: MI_DISP_Enable 0x%x\n", rc);
         goto fail_sys;
     }
-    if ((rc = MI_DISP_BindVideoLayer(DISP_LAYER, DISP_DEV)) != MI_SUCCESS ||
+    /* A vigild that ended without its hal_shutdown (killed, or keeping the
+     * screen for an upgrade) leaves the layer bound, and mi_disp refuses
+     * to bind it again ("VideoLayer:0 is binded"): unbound first. */
+    if ((rc = MI_DISP_BindVideoLayer(DISP_LAYER, DISP_DEV)) != MI_SUCCESS) {
+        MI_DISP_DisableVideoLayer(DISP_LAYER);
+        MI_DISP_UnBindVideoLayer(DISP_LAYER, DISP_DEV);
+        if ((rc = MI_DISP_BindVideoLayer(DISP_LAYER, DISP_DEV)) == MI_SUCCESS)
+            fprintf(stderr, "sigmastar: the video layer was left bound; bound again\n");
+    }
+    if (rc != MI_SUCCESS ||
         (rc = layer_size(mode)) != MI_SUCCESS ||
         (rc = MI_DISP_EnableVideoLayer(DISP_LAYER)) != MI_SUCCESS) {
         fprintf(stderr, "sigmastar: video layer 0x%x\n", rc);
@@ -318,6 +327,10 @@ fail_sys:
     return -1;
 }
 
+static int g_keep_screen;
+
+void hal_keep_screen(void) { g_keep_screen = 1; }
+
 void hal_shutdown(void)
 {
     for (int i = 0; i < MAX_CH; ++i) {
@@ -326,6 +339,10 @@ void hal_shutdown(void)
     }
     MI_DISP_DisableVideoLayer(DISP_LAYER);
     MI_DISP_UnBindVideoLayer(DISP_LAYER, DISP_DEV);
+    /* The UI's GOP layer is fbdev.ko's and stays on with its picture as
+     * long as the display device does: the device is left enabled (the
+     * video layer under the opaque UI is not needed for that). */
+    if (g_keep_screen) return;
     MI_DISP_Disable(DISP_DEV);
     MI_SYS_Exit();
 }
@@ -1565,25 +1582,204 @@ int hal_display_set_picture(const vg_picture_t *p)
 
 /*
  * HDMI sound. The i2m's audio block feeds the HDMI transmitter itself
- * (open_mhal's HalAud2Hdmi): MI_AO device 2 is HDMI, 3 HDMI and the line
- * out, and MI_AO_SetVolume (whole dB, -60..+30, the shared digital gain)
- * is the volume. It answers only once the device is enabled
- * (MI_AO_Enable, "has not been enabled" before), and vigild plays nothing
- * yet: the volume is kept here for the audio output to set as it starts,
- * 0 muted, 1..100 as (v - 100) / 2 dB (100: 0 dB, never above: camera
- * sound would clip). docs/platforms/sigmastar.md has the path.
+ * (open_mhal's HalAud2Hdmi routes its DMA there when an output device with
+ * the HDMI flag opens): MI_AO device 3 is HDMI and the line out, 2 HDMI
+ * alone (device 3 tried first, 2 when it is refused). HDMI takes 32, 44.1
+ * or 48 kHz; the core resamples to 48 kHz stereo. MI_AO_SetVolume (whole
+ * dB, -60..+30, the shared digital gain) is the volume, 0 muted, 1..100 as
+ * (v - 100) / 2 dB (100: 0 dB, never above: camera sound would clip); it
+ * answers only once the device is enabled, so it is kept and set at open.
+ * The transmitter sends no audio packets unless open_hdmi says so
+ * (/sys/kernel/open_hdmi/audio: the rate, or off); open_hdmi keeps it
+ * through a mode switch (hal_display_set_mode writes `output` again) and
+ * the transmitter's own hot-plug handling sets the audio up again with
+ * the rest. Written from the SDK's headers and demo; not run on a board
+ * (docs/platforms/sigmastar.md, "HDMI sound").
  */
+#include "mi_ao.h"
+
+#define HDMI_AUDIO_SYSFS "/sys/kernel/open_hdmi/audio"
+#define AO_PT_PER_FRM    1024       /* samples a frame of the device's buffer: 21 ms */
+#define AO_FRM_NUM       8          /* ... and frames: 170 ms */
+#define AO_SEND_MS       100
+
 static struct {
+    pthread_mutex_t lock;
     unsigned volume;
     int      mute;
-} g_audio = { 80, 0 };
+    int      dev;                   /* the device opened, -1 none */
+    unsigned rate, channels;
+    int      told;                  /* a failure was said */
+} g_audio = { PTHREAD_MUTEX_INITIALIZER, 80, 0, -1, 0, 0, 0 };
+
+static int ao_db(void)
+{
+    return g_audio.volume ? ((int)g_audio.volume - 100) / 2 : -60;
+}
+
+/* Under g_audio.lock, with a device open. */
+static void ao_volume(void)
+{
+    MI_S32 r = MI_AO_SetVolume(g_audio.dev, ao_db());
+    MI_S32 m = MI_AO_SetMute(g_audio.dev, g_audio.mute || !g_audio.volume);
+    if (r != MI_SUCCESS || m != MI_SUCCESS)
+        fprintf(stderr, "sigmastar: MI_AO_SetVolume %d dB: 0x%x, SetMute: 0x%x\n", ao_db(), (unsigned)r, (unsigned)m);
+}
 
 int hal_audio_set_volume(unsigned volume, int mute)
 {
+    pthread_mutex_lock(&g_audio.lock);
     g_audio.volume = volume > 100 ? 100 : volume;
     g_audio.mute = mute;
-    int db = g_audio.volume ? ((int)g_audio.volume - 100) / 2 : -60;
-    fprintf(stderr, "sigmastar: HDMI volume %u (%d dB)%s, kept: nothing plays yet\n", g_audio.volume, db,
-            mute || !g_audio.volume ? ", muted" : "");
+    if (g_audio.dev >= 0) ao_volume();
+    else
+        fprintf(stderr, "sigmastar: HDMI volume %u (%d dB)%s, set when sound plays\n", g_audio.volume, ao_db(),
+                mute || !g_audio.volume ? ", muted" : "");
+    pthread_mutex_unlock(&g_audio.lock);
     return 0;
+}
+
+/* open_hdmi's audio attribute: the rate, or "off". */
+static void hdmi_audio(const char *what)
+{
+    FILE *f = fopen(HDMI_AUDIO_SYSFS, "w");
+    if (!f) {
+        fprintf(stderr, "sigmastar: %s missing: an open_hdmi without audio, the TV gets none\n", HDMI_AUDIO_SYSFS);
+        return;
+    }
+    if (fprintf(f, "%s\n", what) < 0 || fclose(f) != 0)
+        fprintf(stderr, "sigmastar: %s %s refused\n", HDMI_AUDIO_SYSFS, what);
+    else
+        fprintf(stderr, "sigmastar: HDMI audio %s\n", what);
+}
+
+static int ao_open_dev(int dev, unsigned rate)
+{
+    MI_AUDIO_Attr_t a;
+    memset(&a, 0, sizeof a);
+    a.eSamplerate = (MI_AUDIO_SampleRate_e)rate;
+    a.eBitwidth = E_MI_AUDIO_BIT_WIDTH_16;
+    a.eWorkmode = E_MI_AUDIO_MODE_I2S_MASTER;
+    a.eSoundmode = E_MI_AUDIO_SOUND_MODE_STEREO;
+    a.u32FrmNum = AO_FRM_NUM;
+    a.u32PtNumPerFrm = AO_PT_PER_FRM;
+    a.u32ChnCnt = 1;
+    MI_S32 r = MI_AO_SetPubAttr(dev, &a);
+    if (r == MI_SUCCESS) r = MI_AO_Enable(dev);
+    if (r == MI_SUCCESS) {
+        r = MI_AO_EnableChn(dev, 0);
+        if (r != MI_SUCCESS) MI_AO_Disable(dev);
+    }
+    if (r != MI_SUCCESS && !g_audio.told)
+        fprintf(stderr, "sigmastar: MI_AO device %d at %u Hz: 0x%x\n", dev, rate, (unsigned)r);
+    return r == MI_SUCCESS ? 0 : -1;
+}
+
+int hal_audio_open(unsigned rate, unsigned channels)
+{
+    if ((rate != 32000 && rate != 44100 && rate != 48000) || channels != 2) return -1;
+    pthread_mutex_lock(&g_audio.lock);
+    if (g_audio.dev >= 0) {
+        pthread_mutex_unlock(&g_audio.lock);
+        return 0;
+    }
+    char r[16];
+    snprintf(r, sizeof r, "%u", rate);
+    hdmi_audio(r);
+    int dev = ao_open_dev(3, rate) == 0 ? 3 : ao_open_dev(2, rate) == 0 ? 2 : -1;
+    if (dev < 0) {
+        if (!g_audio.told) fprintf(stderr, "sigmastar: no sound output (MI_AO would not start)\n");
+        g_audio.told = 1;
+        hdmi_audio("off");
+        pthread_mutex_unlock(&g_audio.lock);
+        return -1;
+    }
+    g_audio.told = 0;
+    g_audio.dev = dev;
+    g_audio.rate = rate;
+    g_audio.channels = channels;
+    ao_volume();
+    fprintf(stderr, "sigmastar: sound on MI_AO device %d (%s), %u Hz stereo, %d dB%s\n", dev,
+            dev == 3 ? "HDMI and line out" : "HDMI", rate, ao_db(), g_audio.mute ? ", muted" : "");
+    pthread_mutex_unlock(&g_audio.lock);
+    return 0;
+}
+
+int hal_audio_write(const int16_t *pcm, unsigned frames)
+{
+    pthread_mutex_lock(&g_audio.lock);
+    int dev = g_audio.dev;
+    pthread_mutex_unlock(&g_audio.lock);
+    if (dev < 0) return -1;
+    /* Called from the audio thread only, which also closes: dev stays. */
+    MI_AUDIO_Frame_t f;
+    memset(&f, 0, sizeof f);
+    f.eBitwidth = E_MI_AUDIO_BIT_WIDTH_16;
+    f.eSoundmode = E_MI_AUDIO_SOUND_MODE_STEREO;
+    f.apVirAddr[0] = (void *)pcm;
+    f.u32Len = frames * 4;              /* interleaved, as the SDK's demo sends it */
+    for (int tries = 0; tries < 10; ++tries) {
+        MI_S32 r = MI_AO_SendFrame(dev, 0, &f, AO_SEND_MS);
+        if (r == MI_SUCCESS) return (int)frames;
+        /* Full: the output plays on, try again (the call waited already). */
+        if (r != MI_AO_ERR_NOBUF && r != MI_AO_ERR_BUSY) {
+            fprintf(stderr, "sigmastar: MI_AO_SendFrame: 0x%x\n", (unsigned)r);
+            return -1;
+        }
+    }
+    return 0;
+}
+
+void hal_audio_close(void)
+{
+    pthread_mutex_lock(&g_audio.lock);
+    if (g_audio.dev >= 0) {
+        MI_AO_DisableChn(g_audio.dev, 0);
+        MI_AO_Disable(g_audio.dev);
+        g_audio.dev = -1;
+        hdmi_audio("off");
+    }
+    pthread_mutex_unlock(&g_audio.lock);
+}
+
+/* ---- the buzzer ------------------------------------------------------------------------
+ *
+ * Xiongmai's SSR621Q NVR (NBD80S16S-KL) has its buzzer on GPIO 34
+ * (PAD_TTL15), active high: the stock firmware's board file
+ * (usr/jsons/LIBXMDVR.json, "BuzzerParams": {"BuzzerGpio": [0, 34]})
+ * names group 0 pin 34, XmGpio.ko numbers group 0 from 0, and its
+ * SystemBeep drives the pin high, waits, drives it low. The stock device
+ * tree muxes that pad to EJTAG; a sysfs export asks the kernel's GPIO
+ * driver for the pad, which puts it into GPIO mode. Other boards of this
+ * chip set alarm_actions.buzzer_gpio instead.
+ */
+#define BUZZER_GPIO 34
+
+static int gpio_put(const char *path, const char *text)
+{
+    FILE *f = fopen(path, "w");
+    if (!f) return -1;
+    int ok = fputs(text, f) >= 0;
+    return fclose(f) == 0 && ok ? 0 : -1;
+}
+
+int hal_buzzer(int on)
+{
+    static int ready;
+    char p[64];
+    if (!ready) {
+        snprintf(p, sizeof p, "/sys/class/gpio/gpio%d/direction", BUZZER_GPIO);
+        FILE *f = fopen(p, "r");
+        char n[8];
+        snprintf(n, sizeof n, "%d", BUZZER_GPIO);
+        if (f) fclose(f);
+        else gpio_put("/sys/class/gpio/export", n);
+        if (gpio_put(p, "out") < 0) {
+            fprintf(stderr, "sigmastar: buzzer: GPIO %d cannot be an output\n", BUZZER_GPIO);
+            return -1;
+        }
+        ready = 1;
+    }
+    snprintf(p, sizeof p, "/sys/class/gpio/gpio%d/value", BUZZER_GPIO);
+    return gpio_put(p, on ? "1" : "0");
 }

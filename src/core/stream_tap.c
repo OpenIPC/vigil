@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "audio_fmt.h"
 #include "channel.h"
 #include "stream_tap.h"
 
@@ -19,13 +20,15 @@ struct stream_tap {
     stream_tap_t *next;
     int           ch, sub;
     stream_tap_fn fn;
+    stream_tap_audio_fn afn;
     void         *user;
     int           started;              /* past its first keyframe (or the GOP so far) */
 };
 
 typedef struct {
     pthread_mutex_t  lock;
-    atomic_int       n_taps;
+    atomic_int       n_taps;            /* taps with a video callback (they keep the GOP) */
+    atomic_int       n_audio;           /* taps with an audio callback */
     atomic_uint      gen;               /* the feeder's info_gen last seen (0: none) */
     stream_tap_t    *taps;
     int              present;
@@ -35,13 +38,22 @@ typedef struct {
 } tap_stream_t;
 
 static tap_stream_t   g_st[CHANNEL_MAX][2];
+/* Each channel's sound: what its frames are, while they arrive. */
+static struct {
+    pthread_mutex_t lock;
+    int             on;
+    vg_audio_info_t ai;
+} g_audio[CHANNEL_MAX];
 static pthread_once_t g_once = PTHREAD_ONCE_INIT;
 static atomic_int     g_standby;
 
 static void init_once(void)
 {
     for (int i = 0; i < CHANNEL_MAX; ++i)
+    {
         for (int s = 0; s < 2; ++s) pthread_mutex_init(&g_st[i][s].lock, NULL);
+        pthread_mutex_init(&g_audio[i].lock, NULL);
+    }
 }
 
 static tap_stream_t *stream_of(int ch, int sub)
@@ -51,16 +63,18 @@ static tap_stream_t *stream_of(int ch, int sub)
     return &g_st[ch][sub];
 }
 
-stream_tap_t *stream_tap_open(int ch, int sub, stream_tap_fn fn, void *user)
+stream_tap_t *stream_tap_open_av(int ch, int sub, stream_tap_fn fn, stream_tap_audio_fn afn, void *user)
 {
     tap_stream_t *st = stream_of(ch, sub);
-    if (!st || !fn) return NULL;
+    if (!st || (!fn && !afn)) return NULL;
     stream_tap_t *t = calloc(1, sizeof *t);
     if (!t) return NULL;
     t->ch = ch;
     t->sub = sub;
     t->fn = fn;
+    t->afn = afn;
     t->user = user;
+    t->started = !fn;
     pthread_mutex_lock(&st->lock);
     if (!st->present) {
         pthread_mutex_unlock(&st->lock);
@@ -69,9 +83,15 @@ stream_tap_t *stream_tap_open(int ch, int sub, stream_tap_fn fn, void *user)
     }
     t->next = st->taps;
     st->taps = t;
-    atomic_fetch_add(&st->n_taps, 1);
+    if (fn) atomic_fetch_add(&st->n_taps, 1);
+    if (afn) atomic_fetch_add(&st->n_audio, 1);
     pthread_mutex_unlock(&st->lock);
     return t;
+}
+
+stream_tap_t *stream_tap_open(int ch, int sub, stream_tap_fn fn, void *user)
+{
+    return fn ? stream_tap_open_av(ch, sub, fn, NULL, user) : NULL;
 }
 
 void stream_tap_close(stream_tap_t *t)
@@ -82,7 +102,8 @@ void stream_tap_close(stream_tap_t *t)
     for (stream_tap_t **p = &st->taps; *p; p = &(*p)->next)
         if (*p == t) {
             *p = t->next;
-            atomic_fetch_sub(&st->n_taps, 1);
+            if (t->fn) atomic_fetch_sub(&st->n_taps, 1);
+            if (t->afn) atomic_fetch_sub(&st->n_audio, 1);
             break;
         }
     pthread_mutex_unlock(&st->lock);
@@ -150,8 +171,9 @@ void stream_tap_present(int ch, int sub, int present)
     memset(&st->ps, 0, sizeof st->ps);
     /* Taps stay open across a restart of the session (a new URL, a
      * reconnect): the stream goes on at its next keyframe. */
-    for (stream_tap_t *t = st->taps; t; t = t->next) t->started = 0;
+    for (stream_tap_t *t = st->taps; t; t = t->next) t->started = !t->fn;
     pthread_mutex_unlock(&st->lock);
+    if (!sub && !present) stream_tap_feed_audio(ch, NULL);
 }
 
 /* The byte after the next start code (00 00 01) at or after `i`, or len. */
@@ -222,6 +244,7 @@ void stream_tap_feed(int ch, int sub, const vg_au_t *au, const vg_stream_info_t 
     st->codec = au->codec;
     if (new_ps && (ps.n != st->ps.n || memcmp(&ps, &st->ps, sizeof ps))) st->ps = ps;
     for (stream_tap_t *t = st->taps; t; t = t->next) {
+        if (!t->fn) continue;
         if (!t->started) {
             /* The GOP so far, this AU its last: the tap starts at its keyframe. */
             if (gop && gop_cache_ready(gop) && gop->gen == gen && gop->n > 0) {
@@ -239,4 +262,35 @@ void stream_tap_feed(int ch, int sub, const vg_au_t *au, const vg_stream_info_t 
         t->fn(t->user, au, si, au->codec);
     }
     pthread_mutex_unlock(&st->lock);
+}
+
+int stream_tap_audio_info(int ch, vg_audio_info_t *ai)
+{
+    if (!stream_of(ch, 0)) return -1;
+    pthread_mutex_lock(&g_audio[ch].lock);
+    int on = g_audio[ch].on;
+    if (on && ai) *ai = g_audio[ch].ai;
+    pthread_mutex_unlock(&g_audio[ch].lock);
+    return on ? 0 : -1;
+}
+
+void stream_tap_feed_audio(int ch, const vg_audio_t *a)
+{
+    if (!stream_of(ch, 0)) return;
+    pthread_mutex_lock(&g_audio[ch].lock);
+    if (!a) g_audio[ch].on = 0;
+    else if (!g_audio[ch].on || !audio_info_same(&g_audio[ch].ai, a->info)) {
+        g_audio[ch].on = 1;
+        g_audio[ch].ai = *a->info;
+    }
+    pthread_mutex_unlock(&g_audio[ch].lock);
+    if (!a) return;
+    for (int sub = 0; sub < 2; ++sub) {
+        tap_stream_t *st = &g_st[ch][sub];
+        if (!atomic_load(&st->n_audio)) continue;
+        pthread_mutex_lock(&st->lock);
+        for (stream_tap_t *t = st->taps; t; t = t->next)
+            if (t->afn && t->started) t->afn(t->user, a);
+        pthread_mutex_unlock(&st->lock);
+    }
 }

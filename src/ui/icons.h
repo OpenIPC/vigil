@@ -30,6 +30,7 @@ extern const lv_image_dsc_t ui_icon_ev_tamper;    /* 20 px, eye-off.svg */
 extern const lv_image_dsc_t ui_icon_ev_alarm_in;    /* 20 px, bell-bolt.svg */
 extern const lv_image_dsc_t ui_icon_ev_other;    /* 20 px, alert-triangle.svg */
 extern const lv_image_dsc_t ui_icon_add;    /* 20 px, plus.svg */
+extern const lv_image_dsc_t ui_icon_audio;    /* 20 px, volume.svg */
 extern const lv_image_dsc_t ui_icon_search;    /* 24 px, search.svg */
 extern const lv_image_dsc_t ui_icon_channels;    /* 24 px, device-cctv.svg */
 extern const lv_image_dsc_t ui_icon_nav_ethernet;    /* 22 px, network.svg */
@@ -53,6 +54,9 @@ extern const lv_image_dsc_t ui_icon_nav_users;    /* 22 px, users.svg */
 extern const lv_image_dsc_t ui_icon_nav_groups;    /* 22 px, users-group.svg */
 extern const lv_image_dsc_t ui_icon_nav_output;    /* 22 px, device-desktop.svg */
 extern const lv_image_dsc_t ui_icon_nav_osd;    /* 22 px, clock.svg */
+extern const lv_image_dsc_t ui_icon_nav_cam_events;    /* 22 px, device-cctv.svg */
+extern const lv_image_dsc_t ui_icon_nav_sys_alarms;    /* 22 px, alert-triangle.svg */
+extern const lv_image_dsc_t ui_icon_nav_actions;    /* 22 px, bell-bolt.svg */
 extern const lv_image_dsc_t ui_icon_ptz_up;    /* 24 px, arrow-up.svg */
 extern const lv_image_dsc_t ui_icon_ptz_down;    /* 24 px, arrow-down.svg */
 extern const lv_image_dsc_t ui_icon_ptz_left;    /* 24 px, arrow-left.svg */
@@ -73,5 +77,10 @@ extern const lv_image_dsc_t ui_icon_ptz_delete;    /* 18 px, trash.svg */
 extern const lv_image_dsc_t ui_icon_ptz_play;    /* 18 px, player-play.svg */
 extern const lv_image_dsc_t ui_icon_ptz_stop;    /* 18 px, player-stop.svg */
 extern const lv_image_dsc_t ui_icon_ptz_close;    /* 20 px, x.svg */
+extern const lv_image_dsc_t ui_icon_nav_info;    /* 22 px, info-circle.svg */
+extern const lv_image_dsc_t ui_icon_nav_upgrade;    /* 22 px, download.svg */
+extern const lv_image_dsc_t ui_icon_nav_logs;    /* 22 px, file-text.svg */
+extern const lv_image_dsc_t ui_icon_nav_search;    /* 22 px, search.svg */
+extern const lv_image_dsc_t ui_icon_nav_export;    /* 22 px, database-export.svg */
 
 #endif /* ICONS_H */

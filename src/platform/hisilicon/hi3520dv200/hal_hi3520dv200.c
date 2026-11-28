@@ -68,11 +68,16 @@ int hal_init(unsigned w, unsigned h, const vg_mode_t *out)
     return 0;
 }
 
+static int g_keep_screen;
+
+/* hifb keeps its picture while VO runs: VO is left running. */
+void hal_keep_screen(void) { g_keep_screen = 1; }
+
 void hal_shutdown(void)
 {
     for (int i = 0; i < VENC_READER_CHANNELS; ++i) venc_reader_stop(i);
     hi_video_pipe_stop();
-    hi_display_stop();
+    if (!g_keep_screen) hi_display_stop();
 }
 
 /* The VI pipeline places its own tiles. */
@@ -114,3 +119,10 @@ int  hal_display_still(int ch, hal_pic_t *pic, int timeout_ms) { (void)ch; (void
 int hal_display_set_margins(const vg_margins_t *m) { (void)m; return -1; }
 int hal_display_set_picture(const vg_picture_t *p) { (void)p; return -1; }
 int hal_audio_set_volume(unsigned volume, int mute) { (void)volume; (void)mute; return -1; }
+/* No sound output here (yet): the cameras' sound is received, recorded
+ * and served, not played. */
+int  hal_audio_open(unsigned rate, unsigned channels) { (void)rate; (void)channels; return -1; }
+int  hal_audio_write(const int16_t *pcm, unsigned frames) { (void)pcm; (void)frames; return -1; }
+void hal_audio_close(void) {}
+/* No buzzer known on these boards (alarm_actions.buzzer_gpio names one). */
+int hal_buzzer(int on) { (void)on; return -1; }

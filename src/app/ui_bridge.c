@@ -15,6 +15,10 @@
 #include <sys/statvfs.h>
 #include <sys/sysinfo.h>
 
+#include "audio_fmt.h"
+#include "audio_out.h"
+#include "alarm.h"
+#include "buzzer.h"
 #include "cJSON.h"
 #include "channel.h"
 #include "config.h"
@@ -23,6 +27,8 @@
 #include "hal.h"
 #include "hal_display.h"
 #include "hal_audio.h"
+#include "logs.h"
+#include "log.h"
 #include "ptz.h"
 #include "ui_bridge.h"
 #include "ui_logs.h"
@@ -91,6 +97,10 @@ static void chan_status(int idx, ui_chan_t *st)
     st->main_kbps = cs.main_kbps;
     st->sub_kbps = cs.sub_kbps;
     st->no_decoder = cs.no_decoder;
+    st->audio[0] = 0;
+    if (cs.audio.codec != VG_AUDIO_NONE)
+        snprintf(st->audio, sizeof st->audio, "%s %u kHz", audio_codec_name(cs.audio.codec),
+                 (cs.audio.rate + 500) / 1000);
 }
 
 static int next_event(ui_event_t *ev)
@@ -680,6 +690,98 @@ static int ptz_preset_ui(int ch, int op, const char *token, const char *name)
     return PTZ_EINVAL;
 }
 
+/* ---- alarms (alarm.h) ----------------------------------------------------------------- */
+
+_Static_assert((unsigned)UI_ALARM_ACT_POPUP == (unsigned)ALARM_ACT_POPUP &&
+                   (unsigned)UI_ALARM_ACT_PTZ == (unsigned)ALARM_ACT_PTZ &&
+                   (int)UI_ALARM_N_ACTS == (int)ALARM_N_ACTS && (int)UI_ALARMS_MAX == (int)ALARM_ACTIVE_MAX &&
+                   (int)UI_ALARM_HIST == (int)ALARM_HISTORY && (int)UI_ALARM_START == (int)ALARM_REC_START &&
+                   (int)UI_ALARM_ACK == (int)ALARM_REC_ACK && (int)UI_ALARM_NOTE_TOAST == (int)ALARM_UI_TOAST,
+               "the UI's alarm bits and kinds are the core's");
+
+static int alarms_list_ui(ui_alarm_t *out, int max)
+{
+    alarm_entry_t l[ALARM_ACTIVE_MAX];
+    int n = alarm_list(l, max < ALARM_ACTIVE_MAX ? max : ALARM_ACTIVE_MAX);
+    for (int i = 0; i < n; ++i) {
+        ui_alarm_t *u = &out[i];
+        memset(u, 0, sizeof *u);
+        u->id = l[i].id;
+        u->src = l[i].src;
+        u->ch = l[i].ch;
+        u->active = l[i].active;
+        u->armed = l[i].armed;
+        u->latched = l[i].latched;
+        u->acked = l[i].acked;
+        u->cooled = l[i].cooled;
+        u->actions = l[i].actions;
+        u->start = l[i].start;
+        u->end = l[i].end;
+        snprintf(u->detail, sizeof u->detail, "%s", l[i].detail);
+    }
+    return n;
+}
+
+static int alarms_history_ui(ui_alarm_rec_t *out, int max)
+{
+    static alarm_rec_t h[ALARM_HISTORY];
+    int k = 0;
+    alarm_rec_t r;
+    for (uint64_t cur = 0; alarm_next(&cur, &r);) h[k++ % ALARM_HISTORY] = r;
+    int n = 0;
+    for (int i = 0; i < k && i < ALARM_HISTORY && n < max; ++i, ++n) {
+        const alarm_rec_t *x = &h[(k - 1 - i) % ALARM_HISTORY];
+        ui_alarm_rec_t *u = &out[n];
+        memset(u, 0, sizeof *u);
+        u->id = x->id;
+        u->what = (int)x->what;
+        u->src = x->src;
+        u->ch = x->ch;
+        u->time = x->time;
+        u->armed = x->armed;
+        u->cooled = x->cooled;
+        u->actions = x->actions;
+        snprintf(u->detail, sizeof u->detail, "%s", x->detail);
+    }
+    return n;
+}
+
+static int alarms_note_ui(ui_alarm_note_t *n)
+{
+    alarm_ui_t a;
+    if (!alarm_ui_next(&a)) return 0;
+    n->kind = (int)a.kind;
+    n->ch = a.ch;
+    n->secs = a.secs;
+    n->src = a.src;
+    snprintf(n->text, sizeof n->text, "%s", a.text);
+    return 1;
+}
+
+static int alarms_ack_ui(unsigned id, const char *who, long long now)
+{
+    int n = alarm_ack_at(id, who, (time_t)now);
+    if (n && id) oplog_pushf(who, "screen", "alarm_ack", "alarm %u", id);
+    else if (n) oplog_pushf(who, "screen", "alarm_ack", "all: %d", n);
+    return n;
+}
+
+static int buzzer_test_ui(int on)
+{
+    char err[160];
+    int rc = app_buzzer(on, err, sizeof err);
+    if (rc < 0) vg_log("alarm: buzzer: %s", err);
+    return rc;
+}
+
+static const ui_alarms_t k_alarms = {
+    .n_sources = ALARM_SRC_N, .source_keys = alarm_src_keys, .source_label = alarm_src_label,
+    .per_camera = alarm_src_per_camera, .gen = alarm_gen, .list = alarms_list_ui, .history = alarms_history_ui,
+    .ack = alarms_ack_ui, .next_note = alarms_note_ui, .buzzing = alarm_buzzing, .buzzer_test = buzzer_test_ui,
+    /* vigild's snapshots (snapshot.h) take the action's pictures. */
+    .snapshots = 1,
+};
+
 int ui_bridge_init(ui_model_t *m)
 {
     if (!g_sections && sections_build() < 0) return -1;
@@ -714,6 +816,7 @@ int ui_bridge_init(ui_model_t *m)
     m->disc_autoadd = disc_autoadd_ui;
     m->disc_test = disc_test_ui;
     m->disc_assign_manual = disc_assign_manual_ui;
+    m->alarms = &k_alarms;
     m->ptz_info = ptz_info_ui;
     m->ptz_move = ptz_move;
     m->ptz_lens = ptz_lens_ui;
@@ -724,10 +827,14 @@ int ui_bridge_init(ui_model_t *m)
     m->ptz_tour = ptz_tour;
     g_ev_cursor = 0;                    /* every event still kept, the start-up ones too */
     m->mgmt = ui_mgmt_model();
+    m->vbackup = ui_vbackup_model();
     m->out_adj_caps = out_adj_caps;
     m->out_margins = out_margins;
     m->out_picture = out_picture;
     m->out_volume = out_volume;
+    /* The cameras' sound, where the board plays some (audio_out.h runs). */
+    m->audio_select = hal_caps()->audio_out ? audio_out_select : NULL;
+    m->audio_selected = hal_caps()->audio_out ? audio_out_selected : NULL;
     ui_logs_set_source(ui_logs_bridge());
     ui_play_set_source(ui_play_bridge());
     return 0;

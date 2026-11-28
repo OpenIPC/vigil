@@ -1,0 +1,806 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* web_live.c — the live view's video for browsers (web_int.h, docs/web.md
+ * "Live video").
+ *
+ * One WebSocket per browser window (/live) carries all of its tiles: the
+ * page says which camera and stream each tile shows, and gets, per tile,
+ * a "track" message (the codec string for Media Source Extensions), an
+ * fMP4 init segment, then one moof+mdat fragment per access unit, as the
+ * camera sent it (stream_tap.h: no re-encoding; the SoC has no encoder).
+ * A tile starts at the stream's cached GOP, so a picture is there at once,
+ * and one frame per fragment keeps the delay at what the network adds.
+ *
+ * The taps' callbacks run on the channels' session threads and must not
+ * block: they turn the AU into the fragment's payload (4-byte NAL lengths
+ * instead of start codes, the parameter sets and delimiters left out)
+ * with room in front for the boxes, and queue it. One writer thread per
+ * browser sends what is queued. What a browser may have queued is bounded
+ * (LIVE_QUEUE): when it is full, a tile drops pictures until its next
+ * keyframe, and goes on with keyframes only while its browser stays
+ * behind, so a slow link or browser gets fewer pictures, never a backlog
+ * held in the recorder's memory.
+ *
+ * Binary messages: 8 bytes (kind 'I' init / 'M' media, the tile, flags:
+ * bit 0 a keyframe; a sequence number, little-endian), then the segment.
+ */
+#define _GNU_SOURCE
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <time.h>
+#include <sys/resource.h>
+#include <sys/socket.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+#include "civetweb.h"
+#include "cJSON.h"
+
+#include "api_int.h"
+#include "au_norm.h"
+#include "channel.h"
+#include "log.h"
+#include "mp4.h"
+#include "qos.h"
+#include "stream_tap.h"
+#include "users.h"
+#include "web_int.h"
+
+#define LIVE_MAX     8                  /* browsers; web.live_viewers says how many may come */
+#define LIVE_TILES   16                 /* a browser's tiles: 4x4 */
+#define LIVE_QUEUE   (1536u << 10)      /* bytes one browser may have waiting (a 4 MP keyframe fits) */
+#define LIVE_RESUME  (LIVE_QUEUE / 4)   /* ... below which a keyframe ends keyframes-only */
+#define LIVE_LAG_MS  1500               /* ... or what waits that long: the browser is behind */
+#define HDR          8                  /* our message header */
+#define MOOF1        mp4_moof_size(1, 0) /* one sample, no composition offsets */
+#define ROOM         (HDR + MOOF1 + 8)  /* in front of a sample: header, moof, mdat header */
+#define STATS_MS     2000
+#define LIVE_SNDBUF  (96 << 10)         /* the kernel doubles it */
+
+typedef struct item {
+    struct item *next;
+    int          tile;
+    unsigned     gen;
+    int          key;
+    vg_codec_t   codec;
+    unsigned     width, height;
+    uint64_t     t_us;                  /* the camera's time, or when it came */
+    long long    in_ms;                 /* when it was queued */
+    size_t       len;                   /* the sample */
+    size_t       alloc;                 /* counted against LIVE_QUEUE */
+    int          n_ps;
+    size_t       ps_off[3], ps_len[3];  /* a keyframe's parameter sets, after the sample */
+    uint8_t      data[];                /* ROOM, the sample, the parameter sets */
+} item_t;
+
+struct viewer;
+
+typedef struct {
+    struct viewer *v;
+    int            id;
+    int            want;                /* the page asked for this tile */
+    int            ch, sub;             /* asked: 0-based channel, 1 the sub-stream */
+    int            cur_sub;             /* what plays (a camera without a sub-stream: main) */
+    int            keys_only;           /* the page asked for keyframes only */
+    stream_tap_t  *tap;
+    unsigned       gen;                 /* bumped when what the tile shows changes */
+    int            skipping;            /* behind: dropping up to a keyframe */
+    unsigned       dropped, bad;
+    char           told[96];            /* the last state the page was told */
+} tile_t;
+
+/* The writer's own, per tile. */
+typedef struct {
+    unsigned   gen;
+    int        inited;
+    vg_codec_t codec;
+    uint64_t   ps_hash;                 /* of the parameter sets its init segment has */
+    uint32_t   seq;
+    uint64_t   tfdt, last_us;
+    uint32_t   last_dur;
+    int        have_last;
+    uint64_t   bytes;
+    unsigned   frames;
+} wtile_t;
+
+typedef struct viewer {
+    const struct mg_connection *reserved;
+    struct mg_connection       *conn;
+    char            user[USERS_NAME_MAX], addr[48], tok[65];
+    pthread_t       thread;
+    int             thread_up, stop;
+    pthread_mutex_t ops;                /* opening and closing taps */
+    tile_t          tiles[LIVE_TILES];
+    wtile_t         w[LIVE_TILES];
+    unsigned        codecs;             /* bit per vg_codec_t the browser plays */
+    /* the queue, under g_lock */
+    item_t         *head, *tail;
+    size_t          queued, queued_max;
+    uint32_t        msg_seq;
+} viewer_t;
+
+static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;   /* the slots and every queue */
+static pthread_cond_t  g_cond = PTHREAD_COND_INITIALIZER;
+static viewer_t        g_v[LIVE_MAX];
+static int             g_streams;                            /* taps open, every browser */
+
+static long long mono_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec * 1000LL + ts.tv_nsec / 1000000;
+}
+
+static int codec_bit(vg_codec_t c) { return 1 << (int)c; }
+
+static const char *codec_word(vg_codec_t c) { return c == VG_CODEC_H265 ? "h265" : c == VG_CODEC_H264 ? "h264" : "?"; }
+
+void web_live_counts(int *viewers, int *streams)
+{
+    pthread_mutex_lock(&g_lock);
+    int n = 0;
+    for (int i = 0; i < LIVE_MAX; ++i) n += g_v[i].conn != NULL;
+    if (viewers) *viewers = n;
+    if (streams) *streams = g_streams;
+    pthread_mutex_unlock(&g_lock);
+}
+
+/* ---- the taps' side: an AU into the queue ------------------------------------------- */
+
+static int nal_kind(vg_codec_t c, const uint8_t *nal, int *ps_slot)
+{
+    *ps_slot = -1;
+    if (c == VG_CODEC_H265) {
+        int t = (nal[0] >> 1) & 0x3f;
+        if (t >= 32 && t <= 34) *ps_slot = t - 32;
+        return t == 35 || (t >= 32 && t <= 34) ? 0 : 1;      /* AUD, VPS/SPS/PPS: not in the sample */
+    }
+    int t = nal[0] & 0x1f;
+    if (t == 7 || t == 8) *ps_slot = t - 7;
+    return t == 9 || t == 7 || t == 8 ? 0 : 1;
+}
+
+static void on_au(void *user, const vg_au_t *au, const vg_stream_info_t *si, vg_codec_t codec)
+{
+    tile_t *t = user;
+    viewer_t *v = t->v;
+    pthread_mutex_lock(&g_lock);
+    unsigned gen = t->gen;
+    int skip = v->stop || (!au->key && (t->skipping || t->keys_only));
+    if (skip && !v->stop) ++t->dropped;
+    pthread_mutex_unlock(&g_lock);
+    if (skip) return;
+
+    /* sizes first: the sample, the parameter sets */
+    size_t pos = 0, nl, sample = 0, ps = 0;
+    const uint8_t *nal;
+    while ((nal = au_next_nal(au->data, au->len, &pos, &nl)) != NULL) {
+        if (!nl) continue;
+        int slot;
+        if (nal_kind(codec, nal, &slot)) sample += 4 + nl;
+        else if (slot >= 0 && au->key) ps += nl;
+    }
+    if (!sample) return;
+    size_t alloc = sizeof(item_t) + ROOM + sample + ps;
+    item_t *it = malloc(alloc);
+    if (!it) return;
+    memset(it, 0, sizeof *it);
+    it->tile = t->id;
+    it->gen = gen;
+    it->key = au->key;
+    it->codec = codec;
+    it->width = si ? si->width : 0;
+    it->height = si ? si->height : 0;
+    if (au->pts_us) {
+        it->t_us = au->pts_us;
+    } else {
+        struct timespec ts;
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        it->t_us = (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u;
+    }
+    it->alloc = alloc;
+    uint8_t *o = it->data + ROOM, *p = o + sample;
+    pos = 0;
+    while ((nal = au_next_nal(au->data, au->len, &pos, &nl)) != NULL) {
+        if (!nl) continue;
+        int slot;
+        if (nal_kind(codec, nal, &slot)) {
+            o[0] = (uint8_t)(nl >> 24);
+            o[1] = (uint8_t)(nl >> 16);
+            o[2] = (uint8_t)(nl >> 8);
+            o[3] = (uint8_t)nl;
+            memcpy(o + 4, nal, nl);
+            o += 4 + nl;
+        } else if (slot >= 0 && au->key && it->n_ps < 3) {
+            it->ps_off[it->n_ps] = (size_t)(p - it->data);
+            it->ps_len[it->n_ps++] = nl;
+            memcpy(p, nal, nl);
+            p += nl;
+        }
+    }
+    it->len = sample;
+
+    it->in_ms = mono_ms();
+    pthread_mutex_lock(&g_lock);
+    int ok = !v->stop && gen == t->gen;
+    int behind = v->queued + alloc > LIVE_QUEUE || (v->head && it->in_ms - v->head->in_ms > LIVE_LAG_MS);
+    if (ok && au->key && behind) {
+        /* A keyframe while the browser is behind: what this tile still has
+         * waiting is old news, and this picture starts it again. */
+        for (item_t **pp = &v->head; *pp;) {
+            item_t *x = *pp;
+            if (x->tile == t->id) {
+                *pp = x->next;
+                v->queued -= x->alloc;
+                ++t->dropped;
+                free(x);
+            } else {
+                pp = &x->next;
+            }
+        }
+        for (v->tail = v->head; v->tail && v->tail->next;) v->tail = v->tail->next;
+        behind = v->queued + alloc > LIVE_QUEUE || (v->head && it->in_ms - v->head->in_ms > LIVE_LAG_MS);
+        t->skipping = 1;
+    }
+    if (ok && behind && !au->key) {
+        /* Behind: this picture goes, and the next ones up to a keyframe. */
+        ok = 0;
+        t->skipping = 1;
+        ++t->dropped;
+    } else if (ok && v->queued + alloc > LIVE_QUEUE) {
+        ok = 0;                         /* a keyframe that does not fit either */
+        ++t->dropped;
+    } else if (ok && au->key && t->skipping && !behind && v->queued <= LIVE_RESUME) {
+        t->skipping = 0;
+    }
+    if (ok) {
+        if (v->tail) v->tail->next = it;
+        else v->head = it;
+        v->tail = it;
+        v->queued += alloc;
+        if (v->queued > v->queued_max) v->queued_max = v->queued;
+        pthread_cond_broadcast(&g_cond);
+    }
+    pthread_mutex_unlock(&g_lock);
+    if (!ok) free(it);
+}
+
+/* ---- tiles ---------------------------------------------------------------------------- */
+
+/* Tile messages for the page (on the writer's or the worker's thread;
+ * CivetWeb serialises writes to one connection). */
+static void tell(viewer_t *v, tile_t *t, const char *type, const char *code, const char *msg)
+{
+    char key[96];
+    snprintf(key, sizeof key, "%s:%s", type, code);
+    if (!strcmp(key, t->told)) return;
+    snprintf(t->told, sizeof t->told, "%s", key);
+    web_ws_text(v->conn, "{\"type\":\"%s\",\"id\":%d,\"camera\":%d,\"code\":\"%s\",\"message\":\"%s\"}", type, t->id,
+                t->ch + 1, code, msg);
+}
+
+static void tile_close(viewer_t *v, tile_t *t)
+{
+    pthread_mutex_lock(&g_lock);
+    stream_tap_t *tap = t->tap;
+    t->tap = NULL;
+    ++t->gen;
+    t->skipping = 0;
+    if (tap) --g_streams;
+    pthread_mutex_unlock(&g_lock);
+    (void)v;
+    stream_tap_close(tap);              /* after it, on_au is not running for it */
+}
+
+/* Open the stream the tile should show, if it can be: the sub-stream in
+ * a grid, the main one enlarged; a camera without a sub-stream gives its
+ * main stream; a codec the browser cannot play gives the other stream
+ * when that one can be played. Caller holds v->ops. */
+static void tile_open(viewer_t *v, tile_t *t)
+{
+    if (t->tap || !t->want) return;
+    int sub = t->sub && stream_tap_exists(t->ch, 1) ? 1 : 0;
+    vg_codec_t c;
+    if (stream_tap_info(t->ch, sub, NULL, &c) == 0 && !(v->codecs & codec_bit(c))) {
+        vg_codec_t c2;
+        int other = !sub;
+        if (stream_tap_exists(t->ch, other) && stream_tap_info(t->ch, other, NULL, &c2) == 0 &&
+            (v->codecs & codec_bit(c2))) {
+            char m[160];
+            snprintf(m, sizeof m, "%s %s stream: this browser cannot play it; the %s stream (%s) instead",
+                     vg_codec_name(c), sub ? "sub" : "main", other ? "sub" : "main", vg_codec_name(c2));
+            tell(v, t, "note", "codec", m);
+            sub = other;
+        } else {
+            char m[200];
+            snprintf(m, sizeof m, "%s: this browser cannot play it, and the camera has no stream it can; "
+                     "the Console (zero channel) shows it", vg_codec_name(c));
+            tell(v, t, "error", "codec", m);
+            return;
+        }
+    }
+    config_web_t cfg = web_config(NULL);
+    pthread_mutex_lock(&g_lock);
+    int full = g_streams >= cfg.live_streams;
+    if (!full) ++g_streams;
+    ++t->gen;
+    t->cur_sub = sub;
+    t->skipping = 0;
+    pthread_mutex_unlock(&g_lock);
+    if (full) {
+        char m[120];
+        snprintf(m, sizeof m, "%d camera streams go to browsers already (web.live_streams)", cfg.live_streams);
+        tell(v, t, "error", "limit", m);
+        return;
+    }
+    stream_tap_t *tap = stream_tap_open(t->ch, sub, on_au, t);
+    pthread_mutex_lock(&g_lock);
+    if (tap) t->tap = tap;
+    else --g_streams;
+    pthread_mutex_unlock(&g_lock);
+    if (!tap) tell(v, t, "error", "offline", "no video from this camera");
+    else t->told[0] = 0;
+}
+
+/* {"t":"play","codecs":["h264","h265"],"tiles":[{"id":0,"camera":1,"stream":"sub","keys":false}]} */
+static void play(viewer_t *v, const cJSON *o)
+{
+    const cJSON *codecs = cJSON_GetObjectItemCaseSensitive(o, "codecs");
+    const cJSON *tiles = cJSON_GetObjectItemCaseSensitive(o, "tiles"), *e;
+    pthread_mutex_lock(&v->ops);
+    if (cJSON_IsArray(codecs)) {
+        unsigned b = 0;
+        cJSON_ArrayForEach(e, codecs) if (cJSON_IsString(e)) {
+            if (!strcmp(e->valuestring, "h264")) b |= codec_bit(VG_CODEC_H264);
+            if (!strcmp(e->valuestring, "h265")) b |= codec_bit(VG_CODEC_H265);
+        }
+        v->codecs = b;
+    }
+    int asked[LIVE_TILES] = { 0 };
+    cJSON_ArrayForEach(e, tiles)
+    {
+        const cJSON *id = cJSON_GetObjectItemCaseSensitive(e, "id");
+        const cJSON *cam = cJSON_GetObjectItemCaseSensitive(e, "camera");
+        const cJSON *st = cJSON_GetObjectItemCaseSensitive(e, "stream");
+        const cJSON *keys = cJSON_GetObjectItemCaseSensitive(e, "keys");
+        if (!cJSON_IsNumber(id) || !cJSON_IsNumber(cam) || id->valueint < 0 || id->valueint >= LIVE_TILES ||
+            cam->valueint < 1 || cam->valueint > CHANNEL_MAX)
+            continue;
+        tile_t *t = &v->tiles[id->valueint];
+        int sub = !(cJSON_IsString(st) && !strcmp(st->valuestring, "main"));
+        asked[t->id] = 1;
+        int same = t->want && t->ch == cam->valueint - 1 && t->sub == sub;
+        pthread_mutex_lock(&g_lock);
+        t->keys_only = cJSON_IsTrue(keys);
+        pthread_mutex_unlock(&g_lock);
+        if (same && t->tap) continue;
+        tile_close(v, t);
+        t->want = 1;
+        t->ch = cam->valueint - 1;
+        t->sub = sub;
+        t->told[0] = 0;
+        tile_open(v, t);
+    }
+    for (int i = 0; i < LIVE_TILES; ++i)
+        if (!asked[i] && v->tiles[i].want) {
+            tile_close(v, &v->tiles[i]);
+            v->tiles[i].want = 0;
+        }
+    pthread_mutex_unlock(&v->ops);
+}
+
+/* ---- the writer -------------------------------------------------------------------------- */
+
+static void put_le32(uint8_t *p, uint32_t x)
+{
+    p[0] = (uint8_t)x;
+    p[1] = (uint8_t)(x >> 8);
+    p[2] = (uint8_t)(x >> 16);
+    p[3] = (uint8_t)(x >> 24);
+}
+
+static int send_bin(viewer_t *v, uint8_t *msg, size_t len, char kind, int tile, int key)
+{
+    msg[0] = (uint8_t)kind;
+    msg[1] = (uint8_t)tile;
+    msg[2] = (uint8_t)(key ? 1 : 0);
+    msg[3] = 0;
+    put_le32(msg + 4, ++v->msg_seq);
+    return mg_websocket_write(v->conn, MG_WEBSOCKET_OPCODE_BINARY, (const char *)msg, len);
+}
+
+/* FNV-1a over a keyframe's parameter sets, their lengths between them. */
+static uint64_t ps_hash(const item_t *it)
+{
+    uint64_t h = 1469598103934665603ull;
+    for (int i = 0; i < it->n_ps; ++i) {
+        h = (h ^ it->ps_len[i]) * 1099511628211ull;
+        for (size_t k = 0; k < it->ps_len[i]; ++k) h = (h ^ it->data[it->ps_off[i] + k]) * 1099511628211ull;
+    }
+    return h;
+}
+
+/* The parameter sets of a keyframe changed (or came first): a new init
+ * segment, and the page starts the tile's player again. -1: the
+ * connection failed; 0: sent; 1: not playable here (told). */
+static int send_init(viewer_t *v, tile_t *t, wtile_t *w, const item_t *it)
+{
+    mp4_track_t tr = { .codec = it->codec, .width = it->width, .height = it->height, .n_ps = it->n_ps };
+    for (int i = 0; i < it->n_ps; ++i) {
+        tr.ps[i] = it->data + it->ps_off[i];
+        tr.ps_len[i] = it->ps_len[i];
+    }
+    if (!(v->codecs & codec_bit(it->codec))) return 1;
+    char codecs[64];
+    mp4_buf_t b = { 0 };
+    mp4_put(&b, "\0\0\0\0\0\0\0\0", HDR);
+    if (mp4_codec_string(&tr, codecs, sizeof codecs) < 0 || mp4_init(&b, &tr, -1, 0) < 0 || b.err) {
+        mp4_buf_free(&b);
+        ++t->bad;
+        return 2;
+    }
+    w->inited = 1;
+    w->codec = it->codec;
+    w->ps_hash = ps_hash(it);
+    w->seq = 0;
+    w->tfdt = 0;
+    w->have_last = 0;
+    channel_status_t cs;
+    channels_status(t->ch, &cs);
+    char name[sizeof cs.name * 2 + 8] = "";
+    for (size_t i = 0, n = 0; cs.name[i] && n + 7 < sizeof name; ++i) {
+        unsigned char c = (unsigned char)cs.name[i];
+        if (c == '"' || c == '\\') name[n++] = '\\';
+        if (c >= 0x20) name[n++] = (char)c;
+        name[n] = 0;
+    }
+    int rc = web_ws_text(v->conn,
+                         "{\"type\":\"track\",\"id\":%d,\"camera\":%d,\"stream\":\"%s\",\"codec\":\"%s\","
+                         "\"codecs\":\"%s\",\"width\":%u,\"height\":%u,\"name\":\"%s\"}",
+                         t->id, t->ch + 1, t->cur_sub ? "sub" : "main", codec_word(it->codec), codecs, it->width,
+                         it->height, name);
+    if (rc > 0) rc = send_bin(v, b.p, b.len, 'I', t->id, 1);
+    mp4_buf_free(&b);
+    t->told[0] = 0;
+    return rc > 0 ? 0 : -1;
+}
+
+static int ps_changed(const wtile_t *w, const item_t *it)
+{
+    return !w->inited || w->codec != it->codec || w->ps_hash != ps_hash(it);
+}
+
+/* One AU out: -1 when the connection failed. */
+static int send_item(viewer_t *v, item_t *it)
+{
+    tile_t *t = &v->tiles[it->tile];
+    wtile_t *w = &v->w[it->tile];
+    pthread_mutex_lock(&g_lock);
+    unsigned cur = t->gen;
+    pthread_mutex_unlock(&g_lock);
+    if (it->gen != cur) return 0;               /* the tile shows something else now */
+    if (w->gen != cur) {
+        memset(w, 0, sizeof *w);
+        w->gen = cur;
+    }
+    if (it->key && it->n_ps && ps_changed(w, it)) {
+        int rc = send_init(v, t, w, it);
+        if (rc < 0) return -1;
+        if (rc == 1) {
+            /* Learnt only now (the stream's codec was not known when the
+             * tile opened): close it and open it again, which picks the
+             * other stream or says why not. */
+            pthread_mutex_lock(&v->ops);
+            tile_close(v, t);
+            tile_open(v, t);
+            pthread_mutex_unlock(&v->ops);
+            return 0;
+        }
+        if (rc) return 0;
+    }
+    if (!w->inited) return 0;
+    /* Durations from the camera's clock, one sample behind: this one
+     * lasts what the last gap was. Gapless decode times (their sum), so
+     * a dropped run of pictures is no hole the player stops at. */
+    uint32_t dur = w->last_dur ? w->last_dur : 3600;        /* 40 ms until known */
+    if (w->have_last) {
+        int64_t d = (int64_t)(it->t_us - w->last_us);
+        if (d >= 1000 && d <= 1000000) dur = (uint32_t)(d * 9 / 100);
+    }
+    w->last_us = it->t_us;
+    w->have_last = 1;
+    w->last_dur = dur;
+    mp4_sample_t s = { .size = (uint32_t)it->len, .dur = dur, .flags = it->key ? MP4_SYNC : MP4_NON_SYNC };
+    uint8_t *m = it->data;
+    mp4_moof_build(m + HDR, ++w->seq, w->tfdt, &s, 1, 0);
+    w->tfdt += dur;
+    uint8_t *mdat = m + HDR + MOOF1;
+    uint32_t ml = (uint32_t)(8 + it->len);
+    mdat[0] = (uint8_t)(ml >> 24);
+    mdat[1] = (uint8_t)(ml >> 16);
+    mdat[2] = (uint8_t)(ml >> 8);
+    mdat[3] = (uint8_t)ml;
+    memcpy(mdat + 4, "mdat", 4);
+    if (send_bin(v, m, ROOM + it->len, 'M', t->id, it->key) <= 0) return -1;
+    w->bytes += ROOM + it->len;
+    ++w->frames;
+    return 0;
+}
+
+static void send_stats(viewer_t *v, long long ms)
+{
+    char buf[1024];
+    int n = snprintf(buf, sizeof buf, "{\"type\":\"stats\",\"queued\":%zu,\"queued_max\":%zu,\"tiles\":[", v->queued,
+                     v->queued_max);
+    int first = 1;
+    for (int i = 0; i < LIVE_TILES && n < (int)sizeof buf - 160; ++i) {
+        tile_t *t = &v->tiles[i];
+        wtile_t *w = &v->w[i];
+        if (!t->want) continue;
+        pthread_mutex_lock(&g_lock);
+        int skipping = t->skipping;
+        unsigned dropped = t->dropped;
+        pthread_mutex_unlock(&g_lock);
+        n += snprintf(buf + n, sizeof buf - (size_t)n,
+                      "%s{\"id\":%d,\"kbps\":%.0f,\"fps\":%.1f,\"keys_only\":%s,\"dropped\":%u}", first ? "" : ",",
+                      i, w->bytes * 8.0 / (double)ms, w->frames * 1000.0 / (double)ms,
+                      skipping || t->keys_only ? "true" : "false", dropped);
+        w->bytes = 0;
+        w->frames = 0;
+        first = 0;
+    }
+    n += snprintf(buf + n, sizeof buf - (size_t)n, "]}");
+    mg_websocket_write(v->conn, MG_WEBSOCKET_OPCODE_TEXT, buf, (size_t)n);
+    v->queued_max = v->queued;
+}
+
+static void *writer(void *arg)
+{
+    viewer_t *v = arg;
+    /* Below the channel threads: a browser never slows the cameras. */
+    setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 10);
+    web_ws_text(v->conn, "{\"type\":\"hello\",\"user\":\"%s\",\"tiles\":%d}", v->user, LIVE_TILES);
+    long long check_at = mono_ms(), stats_at = check_at;
+    for (;;) {
+        pthread_mutex_lock(&g_lock);
+        while (!v->stop && !v->head) {
+            struct timespec t;
+            clock_gettime(CLOCK_REALTIME, &t);
+            t.tv_nsec += 250 * 1000000L;
+            if (t.tv_nsec >= 1000000000L) {
+                ++t.tv_sec;
+                t.tv_nsec -= 1000000000L;
+            }
+            if (pthread_cond_timedwait(&g_cond, &g_lock, &t) != 0) break;
+        }
+        item_t *it = v->stop ? NULL : v->head;
+        if (it) {
+            v->head = it->next;
+            if (!v->head) v->tail = NULL;
+            v->queued -= it->alloc;
+        }
+        int stop = v->stop;
+        pthread_mutex_unlock(&g_lock);
+        if (stop) {
+            free(it);
+            break;
+        }
+        int rc = it ? send_item(v, it) : 0;
+        free(it);
+        if (rc < 0) break;
+        long long now = mono_ms();
+        if (now - check_at >= 1000) {
+            check_at = now;
+            config_web_t cfg = web_config(NULL);
+            if (!cfg.enabled || !cfg.live_viewers) {
+                web_ws_text(v->conn, "{\"type\":\"error\",\"message\":\"the live view in browsers was turned off\"}");
+                break;
+            }
+            if (!web_session_alive(v->tok)) {
+                vg_log("web: %s's session ended; live view closed", v->user);
+                web_ws_text(v->conn, "{\"type\":\"error\",\"message\":\"the session ended: log in again\"}");
+                break;
+            }
+            /* tiles whose camera was not there yet */
+            pthread_mutex_lock(&v->ops);
+            for (int i = 0; i < LIVE_TILES; ++i)
+                if (v->tiles[i].want && !v->tiles[i].tap) tile_open(v, &v->tiles[i]);
+            pthread_mutex_unlock(&v->ops);
+        }
+        if (now - stats_at >= STATS_MS) {
+            send_stats(v, now - stats_at);
+            stats_at = now;
+        }
+    }
+    mg_websocket_write(v->conn, MG_WEBSOCKET_OPCODE_CONNECTION_CLOSE, "", 0);
+    return NULL;
+}
+
+/* ---- the WebSocket ------------------------------------------------------------------------ */
+
+static int ws_connect(const struct mg_connection *conn, void *cbdata)
+{
+    (void)cbdata;
+    const char *addr = mg_get_request_info(conn)->remote_addr;
+    char user[USERS_NAME_MAX], tok[65];
+    unsigned perms = 0;
+    config_web_t cfg = web_config(NULL);
+    if (!cfg.enabled) {
+        web_refuse(conn, 503, "the web interface is turned off\n");
+        return 1;
+    }
+    if (!web_session(conn, user, sizeof user, &perms, tok)) {
+        web_refuse(conn, 401, "log in first\n");
+        return 1;
+    }
+    if (!(perms & PERM_LIVE)) {
+        web_refuse(conn, 403, "needs the live permission\n");
+        return 1;
+    }
+    if (!web_origin_ok(conn)) {
+        vg_log("web: live view from %s refused: Origin %s is not this host", addr, mg_get_header(conn, "Origin"));
+        web_refuse(conn, 403, "not from this host's page\n");
+        return 1;
+    }
+    viewer_t *v = NULL;
+    int n = 0;
+    pthread_mutex_lock(&g_lock);
+    for (int i = 0; i < LIVE_MAX; ++i) n += g_v[i].conn || g_v[i].reserved || g_v[i].thread_up;
+    for (int i = 0; i < LIVE_MAX && !v && n < cfg.live_viewers; ++i)
+        if (!g_v[i].conn && !g_v[i].reserved && !g_v[i].thread_up) v = &g_v[i];
+    if (v) {
+        v->reserved = conn;
+        snprintf(v->user, sizeof v->user, "%s", user);
+        snprintf(v->addr, sizeof v->addr, "%s", addr);
+        snprintf(v->tok, sizeof v->tok, "%s", tok);
+    }
+    pthread_mutex_unlock(&g_lock);
+    if (!v) {
+        vg_log("web: live view for %s at %s refused: %d browsers already (web.live_viewers)", user, addr, n);
+        web_refuse(conn, 503, "too many browsers with the live view\n");
+        return 1;
+    }
+    return 0;
+}
+
+static void ws_ready(struct mg_connection *conn, void *cbdata)
+{
+    (void)cbdata;
+    api_qos_conn(conn, QOS_VIDEO);
+    /* What the kernel holds for a browser is bounded too (Linux would let
+     * it grow to megabytes): a slow one then backs up into our queue,
+     * where pictures are dropped up to a keyframe, not into seconds of
+     * delay in the socket. Enough for 8 Mbit/s over 200 ms. */
+    const struct mg_request_info *ri = mg_get_request_info(conn);
+    int fd = qos_find_peer(ri->server_port, ri->remote_addr, ri->remote_port), sb = LIVE_SNDBUF;
+    if (fd >= 0) setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sb, sizeof sb);
+    pthread_mutex_lock(&g_lock);
+    for (int i = 0; i < LIVE_MAX; ++i) {
+        viewer_t *v = &g_v[i];
+        if (v->reserved != conn) continue;
+        v->reserved = NULL;
+        v->conn = conn;
+        v->stop = 0;
+        v->codecs = codec_bit(VG_CODEC_H264);
+        for (int k = 0; k < LIVE_TILES; ++k) {
+            memset(&v->tiles[k], 0, sizeof v->tiles[k]);
+            memset(&v->w[k], 0, sizeof v->w[k]);
+            v->tiles[k].v = v;
+            v->tiles[k].id = k;
+        }
+        v->thread_up = pthread_create(&v->thread, NULL, writer, v) == 0;
+        if (v->thread_up) {
+            vg_log("web: live view to %s at %s", v->user, v->addr);
+            /* Every stream's GOP kept while a browser watches, room
+             * permitting, so a tile opened or enlarged starts at once. */
+            stream_tap_standby(1);
+        } else {
+            vg_log("web: cannot start a thread for %s's live view", v->user);
+        }
+        break;
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+static viewer_t *viewer_of(const struct mg_connection *conn)
+{
+    for (int i = 0; i < LIVE_MAX; ++i)
+        if (g_v[i].conn == conn) return &g_v[i];
+    return NULL;
+}
+
+static int ws_data(struct mg_connection *conn, int bits, char *data, size_t len, void *cbdata)
+{
+    (void)cbdata;
+    int op = bits & 0x0f;
+    if (op == MG_WEBSOCKET_OPCODE_CONNECTION_CLOSE) return 0;
+    if (op != MG_WEBSOCKET_OPCODE_TEXT || len > 4096) return 1;
+    pthread_mutex_lock(&g_lock);
+    viewer_t *v = viewer_of(conn);
+    int up = v && v->thread_up && !v->stop;
+    pthread_mutex_unlock(&g_lock);
+    if (!up) return 1;
+    cJSON *o = cJSON_ParseWithLength(data, len);
+    const cJSON *t = cJSON_GetObjectItemCaseSensitive(o, "t");
+    if (cJSON_IsString(t)) {
+        if (!strcmp(t->valuestring, "play")) {
+            play(v, o);
+        } else if (!strcmp(t->valuestring, "ping")) {
+            const cJSON *c = cJSON_GetObjectItemCaseSensitive(o, "c");
+            web_ws_text(conn, "{\"type\":\"pong\",\"c\":%.3f}", cJSON_IsNumber(c) ? c->valuedouble : 0.0);
+        }
+    }
+    cJSON_Delete(o);
+    return 1;
+}
+
+static void viewer_end(viewer_t *v)
+{
+    pthread_mutex_lock(&g_lock);
+    v->stop = 1;
+    pthread_cond_broadcast(&g_cond);
+    pthread_mutex_unlock(&g_lock);
+    if (v->thread_up) pthread_join(v->thread, NULL);
+    pthread_mutex_lock(&v->ops);
+    for (int i = 0; i < LIVE_TILES; ++i) {
+        tile_close(v, &v->tiles[i]);
+        v->tiles[i].want = 0;
+    }
+    pthread_mutex_unlock(&v->ops);
+    pthread_mutex_lock(&g_lock);
+    for (item_t *it = v->head, *nx; it; it = nx) {
+        nx = it->next;
+        free(it);
+    }
+    v->head = v->tail = NULL;
+    v->queued = 0;
+    int was_up = v->thread_up;
+    if (was_up) vg_log("web: live view to %s at %s closed", v->user, v->addr);
+    v->thread_up = 0;
+    v->conn = NULL;
+    pthread_mutex_unlock(&g_lock);
+    if (was_up) stream_tap_standby(0);
+}
+
+/* CivetWeb frees the connection after this returns: the writer goes
+ * first (a write under way ends at its timeout, or at once on mg_stop),
+ * then the taps. */
+static void ws_close(const struct mg_connection *conn, void *cbdata)
+{
+    (void)cbdata;
+    pthread_mutex_lock(&g_lock);
+    viewer_t *v = NULL;
+    for (int i = 0; i < LIVE_MAX && !v; ++i) {
+        if (g_v[i].reserved == conn) {
+            g_v[i].reserved = NULL;
+            pthread_mutex_unlock(&g_lock);
+            return;
+        }
+        if (g_v[i].conn == conn) v = &g_v[i];
+    }
+    pthread_mutex_unlock(&g_lock);
+    if (v) viewer_end(v);
+}
+
+static void init_locks(void)
+{
+    for (int i = 0; i < LIVE_MAX; ++i) pthread_mutex_init(&g_v[i].ops, NULL);
+}
+
+void web_live_mount(struct mg_context *ctx)
+{
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, init_locks);
+    mg_set_websocket_handler(ctx, "/live", ws_connect, ws_ready, ws_data, ws_close, NULL);
+}
+
+/* After mg_stop every connection was closed (ws_close): nothing is left
+ * but what a failed handshake may have reserved. */
+void web_live_stop(void)
+{
+    pthread_mutex_lock(&g_lock);
+    for (int i = 0; i < LIVE_MAX; ++i) g_v[i].reserved = NULL;
+    pthread_mutex_unlock(&g_lock);
+}

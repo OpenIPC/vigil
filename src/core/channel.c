@@ -40,6 +40,7 @@
 
 #include "aspect.h"
 #include "au_norm.h"
+#include "audio_fmt.h"
 #include "cam_events.h"
 #include "channel.h"
 #include "events.h"
@@ -105,6 +106,11 @@ typedef struct {
     unsigned        fps, width, height;
     vg_codec_t      codec;
     uint64_t        bytes;          /* video received since the last rate (its thread's) */
+    /* The camera's sound (the main session's): its thread's own, but for
+     * the status (`audio`, under c->lock). */
+    time_t          last_audio;
+    vg_audio_info_t audio;
+    int             audio_on;       /* frames came within LIVE_SECS (status) */
     unsigned        kbps;           /* ... over 2 s, under c->lock */
 } sess_t;
 
@@ -115,6 +121,7 @@ struct channel {
      * changes it. */
     char            url[512], sub_url[512], rec_dir[192];
     int             seg_secs, keep, allow_rootfs, stop_when_full;
+    int             audio_off;      /* cameras[].audio off */
     uint64_t        quota_bytes;
     time_t          quota_age;
     int             self_displayed; /* the platform shows its source (local capture) */
@@ -287,6 +294,7 @@ void channels_status(int idx, channel_status_t *st)
         st->fps = v->fps;
         st->main_kbps = c->s[S_MAIN].kbps;
         st->sub_kbps = sub_up ? sub->kbps : 0;
+        if (c->s[S_MAIN].audio_on) st->audio = c->s[S_MAIN].audio;
         for (int i = 0; i < S_N; ++i) {
             const sess_t *si = &c->s[i];
             if (i == S_SUB && !sub_up) continue;
@@ -685,7 +693,8 @@ static const char *rec_blocked(channel_t *c, time_t now)
     char mode = rec_sched_mode(c->idx, now);
     if (mode == REC_SCHED_OFF) return "schedule off";
     if (mode == REC_SCHED_MOTION) {
-        if (!(cam_events_held(c->idx, now) & CH_EV_DETECTIONS)) return "waiting for motion";
+        if (!(cam_events_held(c->idx, now) & CH_EV_DETECTIONS) && !rec_sched_alarm_on(c->idx, now))
+            return "waiting for motion";
     }
     return "";
 }
@@ -847,6 +856,38 @@ static void on_au(void *user, const vg_au_t *au)
     }
 }
 
+/* An audio frame of the main session's camera: to the taps (vigild's
+ * servers, the HDMI sound), to the recording, and what it is to the status. Nothing here
+ * blocks or touches the video. */
+static void on_audio(void *user, const vg_audio_t *a)
+{
+    sess_t *s = user;
+    channel_t *c = s->c;
+    time_t now = time(NULL);
+    if (!s->audio_on || now != s->last_audio || !audio_info_same(&s->audio, a->info)) {
+        pthread_mutex_lock(c->lock);
+        s->audio = *a->info;
+        s->audio_on = 1;
+        pthread_mutex_unlock(c->lock);
+    }
+    s->last_audio = now;
+    stream_tap_feed_audio(c->idx, a);
+    /* Recorded with the pictures, as track 2 of their chunk: whatever
+     * holds the pictures back (the schedule, a hold) holds it too. */
+    if (s->id == S_MAIN && c->store && c->rec_on && !c->rec_why[0]) rec_store_put_audio(c->idx, 0, a);
+}
+
+/* Its sound stopped (the connection ended, or none for LIVE_SECS). */
+static void audio_gone(sess_t *s)
+{
+    if (!s->audio_on) return;
+    pthread_mutex_lock(s->c->lock);
+    s->audio_on = 0;
+    memset(&s->audio, 0, sizeof s->audio);
+    pthread_mutex_unlock(s->c->lock);
+    stream_tap_feed_audio(s->c->idx, NULL);
+}
+
 /* Raw AU from the source: (re)start normalization on a codec change. */
 static void on_raw_au(void *user, const vg_au_t *au)
 {
@@ -973,6 +1014,7 @@ static void *sess_thread(void *arg)
                 pthread_mutex_unlock(c->lock);
                 sec = now;
             }
+            if (s->audio_on && now - s->last_audio >= LIVE_SECS) audio_gone(s);
             /* Live = video within the last LIVE_SECS, not "fps > 0". */
             int live = s->frames_total && now - s->last_video < LIVE_SECS;
             if (s->frames_total && s->status == CH_CONNECTING) {
@@ -984,6 +1026,7 @@ static void *sess_thread(void *arg)
             }
         }
         s->src->ops->close(s->src);
+        audio_gone(s);
         if (main && c->store) rec_store_break(c->idx, 0);
         pthread_mutex_lock(c->lock);
         if (main) rec_close(c);
@@ -1019,6 +1062,14 @@ static int sess_start(channel_t *c, int id, const char *url)
     s->id = id;
     s->stop = 0;
     s->src->stop = &s->stop;
+    /* The sound is the main stream's: the recording's, and the one
+     * connection that is there whatever the view. */
+    if (id == S_MAIN && !c->audio_off) {
+        s->src->audio = on_audio;
+        s->src->audio_user = s;
+    }
+    s->audio_on = 0;
+    memset(&s->audio, 0, sizeof s->audio);
     s->dec_ok = s->was_viewed = s->title_taken = 0;
     s->frames = 0;
     s->info_at = 0;
@@ -1117,6 +1168,7 @@ static int slot_matches(const channel_t *c, const channels_config_t *cfg, int i)
     return url && !strcmp(c->url, url) && !strcmp(c->rec_dir, str_or_empty(cfg->rec_dir)) &&
            c->seg_secs == cfg->seg_secs && c->keep == cfg->keep && c->allow_rootfs == cfg->allow_rootfs &&
            c->stop_when_full == cfg->stop_when_full && c->quota_bytes == cfg->quota_bytes[i] &&
+           c->audio_off == !!cfg->audio_off[i] &&
            c->quota_age == cfg->quota_age[i];
 }
 
@@ -1213,6 +1265,7 @@ static int slot_start(int i, const channels_config_t *cfg)
     c->stop_when_full = cfg->stop_when_full;
     c->quota_bytes = cfg->quota_bytes[i];
     c->quota_age = cfg->quota_age[i];
+    c->audio_off = !!cfg->audio_off[i];
     c->st.configured = 1;
     snprintf(c->st.name, sizeof c->st.name, "%s", name);
     c->store = !c->self_displayed;

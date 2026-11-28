@@ -22,6 +22,8 @@
 
 #include "lvgl.h"
 
+#include "alarm.h"
+#include "buzzer.h"
 #include "channel.h"
 #include "config.h"
 #include "discovery.h"
@@ -29,6 +31,7 @@
 #include "hal_capture.h"
 #include "hal_decoder.h"
 #include "hal_display.h"
+#include "audio_out.h"
 #include "hal_audio.h"
 #include "hal_ui.h"
 #include "input_evdev.h"
@@ -48,6 +51,7 @@
 #include "theme_tokens.h"
 #include "icons.h"
 #include "ui_settings.h"
+#include "ui_i18n.h"
 
 #define W 1280
 #define H 720
@@ -62,6 +66,14 @@ static const hal_caps_t g_caps = { .name = "test", .display = 1, .decoder = 1, .
                                    .dec_max_h = 1080, .max_channels = 4, .max_in_kbps = 64000,
                                    .margins = 1, .picture = 1, .audio_out = 1 };
 const hal_caps_t *hal_caps(void) { return &g_caps; }
+/* The board's buzzer: what the alarms (and the Alarm page's test) last asked. */
+static int g_buzzer = -1, g_buzzer_calls;
+int hal_buzzer(int on)
+{
+    g_buzzer = on;
+    ++g_buzzer_calls;
+    return 0;
+}
 /* Decoders: only playback opens them here (the channels are fakes); what
  * each was given. */
 static struct { int open, opens, closes; unsigned long sent; uint64_t last_pts; } g_fdec[16];
@@ -144,6 +156,9 @@ int hal_audio_set_volume(unsigned volume, int mute)
     g_mute = mute;
     return 0;
 }
+int  hal_audio_open(unsigned rate, unsigned channels) { (void)rate; (void)channels; return -1; }
+int  hal_audio_write(const int16_t *pcm, unsigned frames) { (void)pcm; (void)frames; return -1; }
+void hal_audio_close(void) {}
 
 /* Black holes for the tests' references; for the screenshots, the boards'
  * magenta key, replaced by a picture when the screen is written (shot),
@@ -212,7 +227,18 @@ static int g_xm_chan4;
 static int      g_ev0_set;
 static unsigned g_ev0;
 
+/* CAM1 and CAM2 send sound (test_audio_selection). */
+static int g_fake_audio;
+
+static void fake_status_base(int idx, ui_chan_t *st);
 static void fake_status(int idx, ui_chan_t *st)
+{
+    fake_status_base(idx, st);
+    if (g_fake_audio && idx == 0) snprintf(st->audio, sizeof st->audio, "G.711A 8 kHz");
+    if (g_fake_audio && idx == 1) snprintf(st->audio, sizeof st->audio, "AAC 16 kHz");
+}
+
+static void fake_status_base(int idx, ui_chan_t *st)
 {
     switch (idx) {
     case 0:
@@ -1349,6 +1375,206 @@ static int fa_power(int reboot)
     return 0;
 }
 
+/* ---- Backup: recordings, destinations and jobs made up ------------------------------------ */
+
+#define FB_DAY  1795651200ull           /* 2026-11-26 00:00 UTC, the fake clock's day */
+#define FB_US(s) ((unsigned long long)(s) * 1000000ull)
+
+static int           g_fb_avail = 1;
+static ui_bak_job_t  g_fb_jobs[UI_BAK_JOBS];
+static int           g_fb_n;
+static unsigned      g_fb_next = 1;
+static ui_bak_file_t g_fb_files[8];
+static int           g_fb_nfiles;
+static ui_bak_req_t  g_fb_last;
+static ui_bak_row_t  g_fb_rows[64];
+static int           g_fb_ejects, g_fb_cancels;
+
+static int fb_available(void) { return g_fb_avail; }
+
+static int fb_days(unsigned cams, int stream, int y, int m, uint32_t *mask)
+{
+    (void)stream;
+    *mask = y == 2026 && m == 11 && (cams & 3) ? 0x3F80000u : 0;    /* the 20th to the 26th */
+    return 0;
+}
+
+static int fb_add(ui_bak_row_t *out, int n, int max, int cam, unsigned long long a, unsigned long long b,
+                  unsigned long long from, unsigned long long to, double bps, unsigned ev)
+{
+    if (a < from) a = from;
+    if (b > to) b = to;
+    if (b <= a || n >= max) return n;
+    out[n] = (ui_bak_row_t){ cam, 0, a, b, (unsigned long long)((double)(b - a) / 1e6 * bps), ev };
+    return n + 1;
+}
+
+static int fb_search(unsigned cams, int stream, unsigned long long from, unsigned long long to, unsigned events,
+                     ui_bak_row_t *out, int max)
+{
+    (void)stream;
+    int n = 0;
+    if (events) {
+        if (cams & 1) n = fb_add(out, n, max, 1, FB_US(FB_DAY + 14 * 3600 + 3 * 60 + 5), FB_US(FB_DAY + 14 * 3600 + 3 * 60 + 27),
+                                 from, to, 320000, 1u << 1);
+        if (cams & 2) n = fb_add(out, n, max, 2, FB_US(FB_DAY + 11 * 3600 + 47 * 60), FB_US(FB_DAY + 11 * 3600 + 47 * 60 + 41),
+                                 from, to, 250000, (1u << 2) | (1u << 4));
+        return n;
+    }
+    if (cams & 1) {
+        n = fb_add(out, n, max, 1, FB_US(FB_DAY + 14 * 3600 + 5), FB_US(FB_DAY + 14 * 3600 + 12 * 60 + 44), from, to,
+                   320000, 0);
+        n = fb_add(out, n, max, 1, FB_US(FB_DAY + 14 * 3600 + 20 * 60), FB_US(FB_DAY + 14 * 3600 + 32 * 60), from, to,
+                   320000, 0);
+    }
+    if (cams & 2) {
+        for (int d = 6; d >= 1; --d)
+            n = fb_add(out, n, max, 2, FB_US(FB_DAY - d * 86400ull), FB_US(FB_DAY - (d - 1) * 86400ull), from, to,
+                       250000, 0);
+        n = fb_add(out, n, max, 2, FB_US(FB_DAY + 9 * 3600), FB_US(FB_DAY + 14 * 3600 + 32 * 60 + 5), from, to,
+                   250000, 0);
+    }
+    return n;
+}
+
+static int fb_dests(ui_bak_dest_t *o, int max)
+{
+    static const ui_bak_dest_t d[] = {
+        { "sdb1", "SanDisk Ultra sdb1", "vfat", 31900000000ull, 14200000000ull, 1, 0, 1, "" },
+        { "nas", "Network storage 10.0.0.5:bak", "cifs", 2000000000000ull, 1100000000000ull, 0, 0, 1, "" },
+        { "sda1", "WDC WD10PURZ sda1", "exfat", 1000170000000ull, 612400000000ull, 1, 1, 1,
+          "the recording disk: a backup takes room from video" },
+    };
+    int n = (int)(sizeof d / sizeof d[0]);
+    if (n > max) n = max;
+    memcpy(o, d, (size_t)n * sizeof *o);
+    return n;
+}
+
+static int fb_start(const ui_bak_req_t *r, char *err, size_t cap)
+{
+    if (r->n < 1) {
+        snprintf(err, cap, "nothing chosen");
+        return -1;
+    }
+    g_fb_last = *r;
+    int n = r->n < 64 ? r->n : 64;
+    memcpy(g_fb_rows, r->rows, (size_t)n * sizeof *g_fb_rows);
+    g_fb_last.rows = g_fb_rows;
+    if (g_fb_n == UI_BAK_JOBS) --g_fb_n;
+    memmove(&g_fb_jobs[1], &g_fb_jobs[0], (size_t)g_fb_n * sizeof g_fb_jobs[0]);
+    g_fb_n++;
+    ui_bak_job_t *j = &g_fb_jobs[0];
+    memset(j, 0, sizeof *j);
+    j->id = g_fb_next++;
+    j->state = UI_BAK_RUNNING;
+    j->planned = 1;
+    snprintf(j->dest, sizeof j->dest, "%s", r->dest);
+    snprintf(j->label, sizeof j->label, "%s", !strcmp(r->dest, "sdb1") ? "SanDisk Ultra sdb1" : r->dest);
+    j->eject = r->eject;
+    g_fb_nfiles = n < 8 ? n : 8;
+    j->n_files = g_fb_nfiles;
+    for (int i = 0; i < g_fb_nfiles; ++i) {
+        ui_bak_file_t *f = &g_fb_files[i];
+        time_t a = (time_t)(r->rows[i].from_us / 1000000), b = (time_t)(r->rows[i].to_us / 1000000);
+        struct tm ta, tb;
+        gmtime_r(&a, &ta);
+        gmtime_r(&b, &tb);
+        snprintf(f->name, sizeof f->name, "CAM%d%s_%04d%02d%02d-%02d%02d%02d-%02d%02d%02d.mp4", r->rows[i].cam,
+                 r->rows[i].cam == 1 ? "_Gate" : r->rows[i].cam == 2 ? "_Yard" : "", ta.tm_year + 1900,
+                 ta.tm_mon + 1, ta.tm_mday, ta.tm_hour, ta.tm_min, ta.tm_sec, tb.tm_hour, tb.tm_min, tb.tm_sec);
+        f->est = r->rows[i].bytes;
+        f->state = i == 0 ? UI_BAK_F_DONE : i == 1 ? UI_BAK_F_WRITING : UI_BAK_F_WAITING;
+        f->bytes = i == 0 ? f->est : 0;
+        j->total += f->est;
+    }
+    j->files_done = 1;
+    j->cur = g_fb_nfiles > 1 ? 1 : -1;
+    j->cur_est = g_fb_nfiles > 1 ? g_fb_files[1].est : 0;
+    j->cur_bytes = j->cur_est * 2 / 5;
+    j->done = g_fb_files[0].est + j->cur_bytes;
+    j->bps = 8500000;
+    j->eta = (long)((j->total - j->done) / j->bps);
+    j->created = j->started = g_now;
+    return (int)j->id;
+}
+
+/* The newest job ends well: its files done. */
+static void fb_finish(void)
+{
+    ui_bak_job_t *j = &g_fb_jobs[0];
+    j->state = UI_BAK_DONE;
+    j->cur = -1;
+    j->files_done = j->n_files;
+    j->done = j->total;
+    j->bps = 0;
+    j->eta = 0;
+    j->finished = g_now + 140;
+    for (int i = 0; i < g_fb_nfiles; ++i) {
+        g_fb_files[i].state = UI_BAK_F_DONE;
+        g_fb_files[i].bytes = g_fb_files[i].est;
+    }
+    snprintf(j->msg, sizeof j->msg, "%d files, %.1f GB", j->n_files, (double)j->total / 1e9);
+}
+
+static int fb_jobs(ui_bak_job_t *o, int max)
+{
+    int n = g_fb_n < max ? g_fb_n : max;
+    memcpy(o, g_fb_jobs, (size_t)n * sizeof *o);
+    return n;
+}
+
+static int fb_job(unsigned id, ui_bak_job_t *o, ui_bak_file_t *f, int first, int max, int *n)
+{
+    for (int i = 0; i < g_fb_n; ++i)
+        if (g_fb_jobs[i].id == id) {
+            *o = g_fb_jobs[i];
+            int k = 0;
+            for (int x = first; x < g_fb_nfiles && k < max; ++x) f[k++] = g_fb_files[x];
+            if (n) *n = k;
+            return 0;
+        }
+    return -1;
+}
+
+static int fb_cancel(unsigned id)
+{
+    for (int i = 0; i < g_fb_n; ++i)
+        if (g_fb_jobs[i].id == id && g_fb_jobs[i].state <= UI_BAK_RUNNING) {
+            g_fb_jobs[i].state = UI_BAK_CANCELLED;
+            snprintf(g_fb_jobs[i].msg, sizeof g_fb_jobs[i].msg, "cancelled");
+            ++g_fb_cancels;
+            return 0;
+        }
+    return -1;
+}
+
+static int fb_forget(unsigned id)
+{
+    for (int i = 0; i < g_fb_n; ++i)
+        if (g_fb_jobs[i].id == id) {
+            memmove(&g_fb_jobs[i], &g_fb_jobs[i + 1], (size_t)(g_fb_n - i - 1) * sizeof g_fb_jobs[0]);
+            --g_fb_n;
+            return 0;
+        }
+    return -1;
+}
+
+static int fb_eject(const char *dest, char *err, size_t cap)
+{
+    (void)err;
+    (void)cap;
+    for (int i = 0; i < g_fb_n; ++i)
+        if (!strcmp(g_fb_jobs[i].dest, dest)) g_fb_jobs[i].ejected = 1;
+    ++g_fb_ejects;
+    return ++g_mg_jobs;
+}
+
+static const ui_vbackup_t g_fbk = {
+    .available = fb_available, .days = fb_days, .search = fb_search, .dests = fb_dests, .start = fb_start,
+    .jobs = fb_jobs, .job = fb_job, .cancel = fb_cancel, .forget = fb_forget, .eject = fb_eject,
+};
+
 static int fm_rec_pool(char *out, size_t cap)
 {
     snprintf(out, cap, "Pool: 1.8 TiB in 7420 chunks of 256 MiB, 1.2 TiB used; 2310 free, 2 recording. On disk, "
@@ -1443,6 +1669,107 @@ static int fc_poll(ui_cfg_result_t *r)
     return 0;
 }
 
+/* ---- the firmware upgrade, faked: what runs, an archive on a disk, an
+ * online check, and the steps as the page and the overlay see them ---- */
+static ui_fw_t        g_fw;
+static ui_fw_online_t g_fw_on;
+static int            g_fw_src, g_fw_wipe, g_fw_confirmed;
+static char           g_fw_what[192];
+
+static void fw_reset(void)
+{
+    memset(&g_fw, 0, sizeof g_fw);
+    memset(&g_fw_on, 0, sizeof g_fw_on);
+    snprintf(g_fw.from.build, sizeof g_fw.from.build, "nightly-20261127-11d097c");
+    snprintf(g_fw.from.version, sizeof g_fw.from.version, "master+11d097c, 2026-11-27");
+    snprintf(g_fw.from.platform, sizeof g_fw.from.platform, "ssr621q_lite");
+    snprintf(g_fw.from.soc, sizeof g_fw.from.soc, "ssr621q");
+    g_fw.from.date = 1795737600;
+    g_fw_src = g_fw_wipe = g_fw_confirmed = 0;
+    g_fw_what[0] = 0;
+}
+
+static void ffw_status(ui_fw_t *o) { *o = g_fw; }
+static void ffw_online(ui_fw_online_t *o) { *o = g_fw_on; }
+
+static int ffw_files(ui_fw_file_t *out, int max, int *others)
+{
+    static const ui_fw_file_t F[2] = {
+        { "/mnt/sda1/openipc.ssr621q-nor-lite-split.tgz", 7578371, 1795800000, "ssr621q", 1 },
+        { "/mnt/sda1/old/openipc.ssc335-nor-lite-split.tgz", 7221071, 1795000000, "ssc335", 0 },
+    };
+    int n = max < 2 ? max : 2;
+    memcpy(out, F, (size_t)n * sizeof F[0]);
+    *others = 0;
+    return n;
+}
+
+static int ffw_check(char *err, size_t cap)
+{
+    (void)err;
+    (void)cap;
+    memset(&g_fw_on, 0, sizeof g_fw_on);
+    g_fw_on.checked = (long long)fake_now();
+    g_fw_on.ok = 1;
+    g_fw_on.listed = 1;
+    snprintf(g_fw_on.platform, sizeof g_fw_on.platform, "ssr621q_lite");
+    snprintf(g_fw_on.nightly, sizeof g_fw_on.nightly, "nightly-20261128-aaaaaaa");
+    snprintf(g_fw_on.latest, sizeof g_fw_on.latest, "nightly-20261126-2c494ee");
+    static const ui_fw_offer_t B[3] = { { "nightly-20261128-aaaaaaa", 1795824000, 5804947, 0 },
+                                        { "nightly-20261127-11d097c", 1795737600, 5805090, 1 },
+                                        { "nightly-20261126-2c494ee", 1795651200, 5804868, 0 } };
+    memcpy(g_fw_on.b, B, sizeof B);
+    g_fw_on.n = 3;
+    return 0;
+}
+
+static int ffw_start(int src, const char *what, int wipe, int confirm, char *err, size_t cap)
+{
+    (void)confirm;
+    (void)err;
+    (void)cap;
+    g_fw_src = src;
+    g_fw_wipe = wipe;
+    snprintf(g_fw_what, sizeof g_fw_what, "%s", what);
+    g_fw.state = UI_FW_READY;
+    g_fw.source = src;
+    g_fw.wipe = wipe;
+    g_fw.percent = 50;
+    snprintf(g_fw.what, sizeof g_fw.what, "%s", what);
+    snprintf(g_fw.stage, sizeof g_fw.stage, "ready");
+    snprintf(g_fw.to, sizeof g_fw.to, "nightly-20261128-aaaaaaa (master+aaaaaaa, 2026-11-28)");
+    snprintf(g_fw.to_id, sizeof g_fw.to_id, "nightly-20261128-aaaaaaa");
+    snprintf(g_fw.kernel, sizeof g_fw.kernel, "Linux-4.9.84-ssr621q");
+    g_fw.size = 7667712;
+    return 0;
+}
+
+static int ffw_confirm(char *err, size_t cap)
+{
+    (void)err;
+    (void)cap;
+    g_fw_confirmed = 1;
+    g_fw.state = UI_FW_FLASHING;
+    g_fw.percent = 58;
+    snprintf(g_fw.stage, sizeof g_fw.stage, "stopping services");
+    return 0;
+}
+
+static int ffw_cancel(void)
+{
+    if (g_fw.state < UI_FW_RECEIVING || g_fw.state > UI_FW_READY) return -1;
+    g_fw.state = UI_FW_CANCELLED;
+    return 0;
+}
+
+static void ffw_dismiss(void)
+{
+    if (g_fw.state < UI_FW_FAILED) return;
+    ui_fw_build_t from = g_fw.from;
+    memset(&g_fw, 0, sizeof g_fw);
+    g_fw.from = from;
+}
+
 static void fake_mgmt(ui_model_t *m)
 {
     g_mg = *m->mgmt;                    /* real: time zone parsing */
@@ -1507,7 +1834,17 @@ static void fake_mgmt(ui_model_t *m)
     g_mg.cfg_import = fc_import;
     g_mg.cfg_reset = fc_reset;
     g_mg.cfg_poll = fc_poll;
+    g_mg.fw_status = ffw_status;
+    g_mg.fw_online = ffw_online;
+    g_mg.fw_files = ffw_files;
+    g_mg.fw_check = ffw_check;
+    g_mg.fw_start = ffw_start;
+    g_mg.fw_confirm = ffw_confirm;
+    g_mg.fw_cancel = ffw_cancel;
+    g_mg.fw_dismiss = ffw_dismiss;
+    fw_reset();
     m->mgmt = &g_mg;
+    m->vbackup = &g_fbk;
 }
 
 /* ---- finding widgets ------------------------------------------------------------------------- */
@@ -1986,8 +2323,10 @@ static void test_submenu_hover(void)
     run(VG_DURATION_SUBMENU_CLOSE + 100);
     CHECK(ui_popup_sub_is_open() && find("4 windows", 1), "hover: the diagonal way keeps the submenu");
 
-    /* Out of both menus: everything stays. */
-    glide(200, 650, 16);
+    /* Out of both menus (below them: the way there crosses no item):
+     * everything stays. */
+    glide((four.x1 + four.x2) / 2, H - 4, 16);
+    glide(150, H - 4, 16);
     run(VG_DURATION_SUBMENU_CLOSE + 200);
     CHECK(ui_popup_is_open() && ui_popup_sub_is_open(), "hover: leaving both menus closes nothing");
 
@@ -2090,9 +2429,13 @@ static void test_menu_and_settings(void)
     CHECK(find("SYSTEM", 0) && !ui_popup_is_open(), "back in the menu");
 
     /* A function vigil does not have yet: said so. */
-    click_text("BACKUP");
-    CHECK(ui_popup_is_open() && find("Backup is not available yet", 1), "BACKUP: not there yet");
+    click_text("AI");
+    CHECK(ui_popup_is_open() && find("not available yet", 1), "AI: not there yet");
     button(BTN_RIGHT);
+    /* PLAYBACK with no recordings (no pool here): says why, stays. */
+    click_text("PLAYBACK");
+    CHECK(!ui_play_is_open() && find("Playback: nothing is recorded", 1), "PLAYBACK: no recordings, said why");
+    run(VG_DURATION_TOAST + 600);
     click_text("DISPLAY");
     CHECK(find("Resolution", 0), "DISPLAY: the display page");
     button(BTN_RIGHT);
@@ -2514,9 +2857,9 @@ static void click_btn(const char *text)
     if (b) click_obj(b);
 }
 
-/* Operation -> Configuration: export onto the stick with a password, an
- * import checked (a wrong password first) and applied, the resets each
- * behind its typed word. */
+/* Operation's Export, Import and Factory reset: export onto the stick
+ * with a password, an import checked (a wrong password first) and applied,
+ * the resets each behind its typed word. */
 static void test_backup_pages(void)
 {
     run(VG_DURATION_TOAST);
@@ -2524,7 +2867,7 @@ static void test_backup_pages(void)
     run(300);
     click_text("Main menu");
     click_text("OPERATION");
-    click_btn("Configuration");
+    click_text("Export");
     lv_obj_t *dd = nth_of(&lv_dropdown_class, 0);
     CHECK(find("Export the configuration", 0) && dd &&
               !strcmp(lv_dropdown_get_options(dd), "/mnt/sda1  (sda1  exfat  14.2 GB free  SanDisk Ultra)"),
@@ -2598,7 +2941,6 @@ static void test_backup_pages(void)
     run(VG_DURATION_TOAST);
     button(BTN_RIGHT);
     button(BTN_RIGHT);
-    button(BTN_RIGHT);
     run(300);
     CHECK(!ui_page_top(), "back on the live view");
 
@@ -2625,6 +2967,150 @@ static void test_backup_pages(void)
     ui_app_refresh();
     run(300);
     CHECK(!ui_page_top(), "back on the live view");
+}
+
+static lv_obj_t *dd_in(lv_obj_t *o, const char *option)
+{
+    if (lv_obj_check_type(o, &lv_dropdown_class) && strstr(lv_dropdown_get_options(o), option)) return o;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i) {
+        lv_obj_t *r = dd_in(lv_obj_get_child(o, (int32_t)i), option);
+        if (r) return r;
+    }
+    return NULL;
+}
+
+static void click_obj(lv_obj_t *o);
+
+static void click_found(lv_obj_t *o, const char *what)
+{
+    CHECK(o, "no %s on screen", what);
+    if (o) click_obj(o);
+}
+
+/* Operation > Upgrade through its states; `pre` names the shots
+ * ("upgrade" for the tests, "operation-upgrade" for people). */
+static void upgrade_walk(const char *pre)
+{
+    char name[64];
+#define SHOT(s) (snprintf(name, sizeof name, "%s%s", pre, s), shot(name))
+    fw_reset();
+    click_text("Upgrade");
+    run(300);
+    CHECK(find("nightly-20261127-11d097c", 0) && find("openipc.ssr621q-nor-lite-split.tgz", 0) &&
+          find("for ssc335", 0) && find("Check online", 1), "Upgrade: what runs, the archives, the check");
+    SHOT("");
+    click_text("Check online");
+    run(1300);
+    CHECK(find("a newer build is out", 1) && dd_in(lv_screen_active(), "Nightly: nightly-20261128-aaaaaaa"),
+          "online: the builds on offer");
+    SHOT("-online");
+    /* From the disk: asked, naming both builds. */
+    click_found(find_nth(lv_screen_active(), LV_SYMBOL_DOWNLOAD "  Upgrade...", 1), "the archive's Upgrade");
+    run(300);
+    CHECK(g_fw_src == UI_FW_SRC_FILE && !strcmp(g_fw_what, "/mnt/sda1/openipc.ssr621q-nor-lite-split.tgz") &&
+          !g_fw_wipe, "started from the disk, settings kept (%d %s)", g_fw_src, g_fw_what);
+    CHECK(ui_popup_is_open() && find("Upgrade the firmware?", 0) &&
+          find("nightly-20261127-11d097c (master+11d097c, 2026-11-27)", 0) &&
+          find("nightly-20261128-aaaaaaa (master+aaaaaaa, 2026-11-28)", 0), "the question names from and to");
+    SHOT("-confirm");
+    click_found(find_in(lv_layer_top(), "Cancel", 0), "the question's Cancel");
+    run(1300);
+    CHECK(!ui_popup_is_open() && g_fw.state == UI_FW_IDLE && !g_fw_confirmed, "Cancel: nothing done");
+    /* Online, the settings reset: asked in red, then the upgrade's screen. */
+    lv_obj_t *dd = dd_in(lv_screen_active(), "Reset to the factory defaults");
+    if (dd) {
+        lv_dropdown_set_selected(dd, 1);
+        lv_obj_send_event(dd, LV_EVENT_VALUE_CHANGED, NULL);
+    }
+    run(300);
+    CHECK(find("Every camera, user, password and setting is erased", 1), "the reset is spelt out");
+    click_found(find_nth(lv_screen_active(), LV_SYMBOL_DOWNLOAD "  Upgrade...", 0), "the online Upgrade");
+    run(300);
+    CHECK(g_fw_src == UI_FW_SRC_ONLINE && !strcmp(g_fw_what, "nightly") && g_fw_wipe && find("RESET", 1),
+          "online, nightly, reset (%d %s %d)", g_fw_src, g_fw_what, g_fw_wipe);
+    SHOT("-confirm-reset");
+    click_found(find_in(lv_layer_top(), LV_SYMBOL_DOWNLOAD "  Reset and upgrade", 0), "Reset and upgrade");
+    run(600);
+    CHECK(g_fw_confirmed && ui_fwup_blocking() && find("Do not power off", 1) && find("Write it to the flash", 1),
+          "confirmed: the upgrade's screen over everything");
+    SHOT("-flashing");
+    button(BTN_RIGHT);
+    ui_app_key(LV_KEY_ESC, 0);
+    run(300);
+    CHECK(ui_fwup_blocking() && ui_page_top(), "no way out of it");
+    /* sysupgrade refused: back on the page, saying why. */
+    g_fw.state = UI_FW_FAILED;
+    snprintf(g_fw.msg, sizeof g_fw.msg, "Wrong checksum! Nothing was written.");
+    run(1300);
+    CHECK(!ui_fwup_blocking() && find("The upgrade did not happen", 1) && find("Wrong checksum!", 1),
+          "a refusal, in sysupgrade's words");
+    SHOT("-failed");
+    click_text(LV_SYMBOL_OK "  OK");
+    run(300);
+    /* A download under way, cancelled. */
+    g_fw.state = UI_FW_DOWNLOADING;
+    g_fw.source = UI_FW_SRC_ONLINE;
+    snprintf(g_fw.what, sizeof g_fw.what, "nightly");
+    snprintf(g_fw.stage, sizeof g_fw.stage, "downloading nightly-20261128-aaaaaaa");
+    g_fw.bytes = 2202009;
+    g_fw.total = 5804947;
+    g_fw.percent = 15;
+    run(1300);
+    CHECK(find("downloading nightly-20261128-aaaaaaa:", 1) && !ui_fwup_blocking(), "a download: on the page");
+    SHOT("-download");
+    click_text(LV_SYMBOL_CLOSE "  Cancel");
+    run(1300);
+    CHECK(g_fw.state == UI_FW_IDLE, "cancelled and forgotten");
+    /* After the reboot. */
+    g_fw.state = UI_FW_DONE;
+    snprintf(g_fw.msg, sizeof g_fw.msg, "upgraded from nightly-20261126-2c494ee to nightly-20261127-11d097c");
+    run(1300);
+    CHECK(find("Upgraded", 1) && find("upgraded from nightly-20261126-2c494ee", 1), "done");
+    SHOT("-done");
+    click_text(LV_SYMBOL_OK "  OK");
+    /* A board the index does not list. */
+    memset(&g_fw_on, 0, sizeof g_fw_on);
+    g_fw_on.checked = (long long)fake_now() + 60;
+    g_fw_on.ok = 1;
+    snprintf(g_fw_on.platform, sizeof g_fw_on.platform, "ssr621q_lite");
+    run(1300);
+    CHECK(find("has no builds for ssr621q_lite yet", 1), "not in the index: said so");
+    SHOT("-not-listed");
+    fw_reset();
+#undef SHOT
+}
+
+static void test_upgrade(void)
+{
+    run(VG_DURATION_TOAST);
+    move_to(W / 2, H - 1);
+    run(300);
+    click_text("Main menu");
+    click_text("OPERATION");
+    upgrade_walk("upgrade");
+    button(BTN_RIGHT);
+    button(BTN_RIGHT);
+    CHECK(!ui_page_top(), "back on the live view");
+    /* Started from the API, refused while the user watches the live view:
+     * the upgrade's screen, then a word about how it ended. */
+    g_fw.state = UI_FW_FLASHING;
+    g_fw.percent = 58;
+    run(600);
+    CHECK(ui_fwup_blocking(), "the upgrade's screen over the live view");
+    g_fw.state = UI_FW_FAILED;
+    snprintf(g_fw.msg, sizeof g_fw.msg, "/tmp/firmware.bin.ssr621q runs past the end of its squashfs (0x7b0000): not "
+             "a firmware.bin as the build packs it. Nothing was written.");
+    run(600);
+    CHECK(!ui_fwup_blocking() && ui_popup_is_open() && find("The firmware upgrade did not happen", 1) &&
+          find("runs past the end of its squashfs", 1), "how it ended, said on the live view");
+    shot("upgrade-announce");
+    click_found(find_in(lv_layer_top(), "Details", 0), "Details");
+    run(600);
+    CHECK(ui_page_top() && find("From a USB stick or disk", 0), "Details: Operation, Upgrade");
+    button(BTN_RIGHT);
+    fw_reset();
+    run(300);
+    CHECK(!ui_page_top() && !ui_popup_is_open(), "back on the live view");
 }
 
 /* Two cameras whose URLs differ only in the password redact the same way;
@@ -3325,6 +3811,130 @@ static void click_obj(lv_obj_t *o)
     click_at(x, y);
 }
 
+/* BACKUP: search, the results, the options, a job under way and done,
+ * the page opening on a job under way. */
+static void bshot(const char *name)
+{
+    if (g_shots) shot(name);
+}
+
+static void test_backup_page(void)
+{
+    /* From wherever the run is: the live view, then the menu. */
+    for (int i = 0; i < 6 && (ui_page_top() || ui_popup_is_open()); ++i) {
+        button(BTN_RIGHT);
+        run(100);
+    }
+    quiet();
+    move_to(W / 2, H - 1);
+    run(300);
+    click_text("Main menu");
+    click_text("BACKUP");
+    run(300);
+    CHECK(find("Choose cameras and days, then Search.", 0) && find("November 2026", 0) &&
+          find("No backups yet.", 0) == NULL, "BACKUP: Search first, the calendar");
+    lv_obj_t *d20 = find("20", 0);
+    CHECK(d20 && lv_obj_get_style_border_width(lv_obj_get_parent(d20), 0) == 3 &&
+          lv_obj_get_style_border_width(lv_obj_get_parent(find("19", 0)), 0) == 0, "the days with video marked");
+    bshot("backup-search");
+
+    /* A week of both cameras: too much for the stick. */
+    click_text("20");
+    click_text("26");
+    click_text(LV_SYMBOL_REFRESH "  Search");
+    run(200);
+    CHECK(find("Results: 9 spans", 1) && find("9 of 9 chosen", 1) && find("CAM 1", 1) && find("CAM 2", 1),
+          "the week: 9 spans, all chosen");
+    CHECK(find("Does not fit", 1) && disabled(LV_SYMBOL_DOWNLOAD "  Back up"), "does not fit: Back up disabled");
+    bshot("backup-results");
+
+    /* Today only, one span left out. */
+    click_text("26");
+    click_text("26");
+    click_text(LV_SYMBOL_REFRESH "  Search");
+    run(200);
+    CHECK(find("Results: 3 spans", 1) && find("14.2 GB free", 1) && !disabled(LV_SYMBOL_DOWNLOAD "  Back up"),
+          "today: 3 spans, fits");
+    click_text("09:00:00 - 14:32:05");
+    run(100);
+    CHECK(find("2 of 3 chosen", 1), "one left out");
+
+    /* Options: a file per span, unmount when done; the recording disk warns. */
+    dd_pick(nth_of(&lv_dropdown_class, 4), UI_BAK_GAPS_SPLIT);
+    click_obj(nth_of(&lv_switch_class, 0));
+    dd_pick(nth_of(&lv_dropdown_class, 2), 2);
+    CHECK(find("the recording disk", 1) && lv_obj_has_state(nth_of(&lv_switch_class, 0), LV_STATE_DISABLED) == 0,
+          "the recording disk: a warning");
+    click_text(LV_SYMBOL_DOWNLOAD "  Back up");
+    run(100);
+    CHECK(find("Back up onto the disk that holds the recordings?", 1), "asked first");
+    bshot("backup-options");
+    click_text("Cancel");
+    run(100);
+    dd_pick(nth_of(&lv_dropdown_class, 2), 1);
+    CHECK(lv_obj_has_state(nth_of(&lv_switch_class, 0), LV_STATE_DISABLED), "a share: nothing to unmount");
+    dd_pick(nth_of(&lv_dropdown_class, 2), 0);
+    click_obj(nth_of(&lv_switch_class, 0));
+    CHECK(find("vfat: files over 4 GB are split", 1), "vfat said");
+    click_text(LV_SYMBOL_DOWNLOAD "  Back up");
+    run(400);
+    CHECK(g_fb_last.n == 2 && g_fb_last.gaps == UI_BAK_GAPS_SPLIT && g_fb_last.eject && !g_fb_last.force &&
+          !strcmp(g_fb_last.dest, "sdb1") && g_fb_last.rows[0].cam == 1, "the job asked for: %d spans to %s",
+          g_fb_last.n, g_fb_last.dest);
+    CHECK(find("Backup 1 to SanDisk Ultra sdb1: under way", 0) && find("file 2 of 2", 1) && find("8.5 MB/s", 1) &&
+          find(LV_SYMBOL_STOP "  Cancel", 0), "Jobs: under way");
+    quiet();
+    bshot("backup-progress");
+    fb_finish();
+    run(700);
+    CHECK(find("Backup 1 to SanDisk Ultra sdb1: done", 0) && find(LV_SYMBOL_EJECT "  Unmount sdb1", 0) &&
+          find("2 files", 1), "done: Unmount");
+    bshot("backup-done");
+    click_text(LV_SYMBOL_EJECT "  Unmount sdb1");
+    run(900);
+    CHECK(g_fb_ejects == 1 && !find(LV_SYMBOL_EJECT "  Unmount sdb1", 0) &&
+          find("sdb1 unmounted: safe to remove", 0), "unmounted: safe to remove");
+
+    /* Search again: as it was. Another backup, then away and back: Jobs. */
+    nav_to("Search");
+    CHECK(find("2 of 3 chosen", 1), "the search kept");
+    click_text(LV_SYMBOL_DOWNLOAD "  Back up");
+    run(300);
+    button(BTN_RIGHT);
+    run(200);
+    click_text("BACKUP");
+    run(300);
+    CHECK(find("Backup 2 to SanDisk Ultra sdb1: under way", 0), "reopened on the backup under way");
+    click_text(LV_SYMBOL_STOP "  Cancel");
+    run(700);
+    CHECK(g_fb_cancels == 1 && find("Backup 2 to SanDisk Ultra sdb1: cancelled", 0), "cancelled");
+    click_text(LV_SYMBOL_TRASH "  Remove");
+    run(700);
+    CHECK(g_fb_n == 1, "removed from the list: %d left", g_fb_n);
+    button(BTN_RIGHT);
+    run(200);
+    button(BTN_RIGHT);
+    run(200);
+    CHECK(!ui_page_top(), "back on the live view");
+
+    /* The live view's context menu: the last 15 minutes of the tile's camera. */
+    quiet();
+    int x = 300, y = 200;
+    if (g_tiles[0].w) x = g_tiles[0].x + g_tiles[0].w / 2, y = g_tiles[0].y + g_tiles[0].h / 2;
+    move_to(x, y);
+    button(BTN_RIGHT);
+    run(100);
+    CHECK(find(LV_SYMBOL_DOWNLOAD "  Back up CAM 1", 0) != NULL, "context menu: Back up CAM 1");
+    click_text(LV_SYMBOL_DOWNLOAD "  Back up CAM 1");
+    run(100);
+    bshot("backup-quick");
+    click_text("Last 15 minutes");
+    run(300);
+    CHECK(g_fb_last.n == 1 && g_fb_last.rows[0].cam == 1 && g_fb_last.rows[0].from_us == FB_US(FB_DAY + 14 * 3600 + 20 * 60) &&
+          !strcmp(g_fb_last.dest, "sdb1") && g_fb_last.gaps == UI_BAK_GAPS_KEEP, "quick: CAM1's span of the last 15 min to sdb1");
+    CHECK(!ui_popup_is_open() && !ui_page_top(), "the menu closed, still the live view");
+}
+
 static int zone_index(const char *name)
 {
     for (int i = 0; i < g_mg.zones(); ++i)
@@ -3972,6 +4582,269 @@ static void test_clock_digits(void)
     put_display("{}");
 }
 
+/* ---- Alarm: the rules on the page, the popup, the chip, F9 ------------------------------------ */
+
+/* The first object of class `cls` under `o` (in tree order, visible). */
+static lv_obj_t *first_of(lv_obj_t *o, const lv_obj_class_t *cls)
+{
+    if (!o) return NULL;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i) {
+        lv_obj_t *c = lv_obj_get_child(o, (int32_t)i);
+        if (lv_obj_check_type(c, cls) && visible(c)) return c;
+        lv_obj_t *r = first_of(c, cls);
+        if (r) return r;
+    }
+    return NULL;
+}
+
+/* The settings row (or table row) whose label says `label`, and a widget in it. */
+static lv_obj_t *row_with(const char *label)
+{
+    lv_obj_t *l = find(label, 0);
+    return l ? lv_obj_get_parent(l) : NULL;
+}
+
+static lv_obj_t *switch_in_row(const char *label) { return first_of(row_with(label), &lv_switch_class); }
+
+static void set_switch(lv_obj_t *sw, int on)
+{
+    if (!sw || !!lv_obj_has_state(sw, LV_STATE_CHECKED) == !!on) return;
+    click_obj(sw);
+}
+
+static int g_alarm_buzz = -1;
+static void alarm_buzz(void *u, int on)
+{
+    (void)u;
+    char err[96];
+    g_alarm_buzz = on;
+    app_buzzer(on, err, sizeof err);
+}
+
+/* The engine's turn at `t`, the screen's clock there too. */
+static void alarm_turn(time_t t)
+{
+    g_now = t;
+    alarm_process(t);
+    ui_app_refresh();
+    run(100);
+}
+
+static void test_alarm_pages(void)
+{
+    while (ui_page_top()) button(BTN_RIGHT);
+    run(VG_DURATION_TOAST);
+    alarm_reset();
+    static const alarm_ops_t ops = { .buzzer = alarm_buzz };
+    alarm_set_ops(&ops);
+
+    move_to(W / 2, H - 1);
+    run(300);
+    click_text("Main menu");
+    click_text("ALARM");
+    CHECK(ui_page_top() && find("Live alarms", 0) && find("Nothing is going off.", 0) && !find(SAVE, 0),
+          "ALARM: Live alarms, nothing on, nothing to save");
+
+    /* Camera events: Yard's motion shown full screen, mailed, PTZ Gate to 3, not on Sundays. */
+    nav_to("Camera events");
+    CHECK(find("Every camera's rule applies", 1) && find("Motion", 0) && find("Line crossing", 0) &&
+              find("Alarm input", 0), "Camera events: a row per type");
+    lv_obj_t *cam = dd_near("Camera");
+    CHECK(cam && lv_dropdown_get_option_count(cam) == 4, "every camera, Gate, Yard, CAM 3 (%u)",
+          cam ? lv_dropdown_get_option_count(cam) : 0);
+    if (cam) {
+        lv_dropdown_set_selected(cam, 2);
+        lv_obj_send_event(cam, LV_EVENT_VALUE_CHANGED, NULL);
+        run(100);
+    }
+    CHECK(find("Its events from", 0), "a camera: where its events come from");
+    lv_obj_t *mrow = row_with("Motion");
+    click_obj(btn_in(mrow, TR(S_EDIT)));
+    run(100);
+    CHECK(find("Motion: Yard", 0) && find("Show full screen", 0) && find("PTZ camera", 0) && find("Armed", 0),
+          "the editor: Yard's motion");
+    set_switch(switch_in_row("Show full screen"), 1);
+    set_switch(switch_in_row("Mail"), 1);
+    lv_obj_t *ptz = first_of(row_with("PTZ camera"), &lv_dropdown_class);
+    if (ptz) lv_dropdown_set_selected(ptz, 1);
+    lv_obj_t *pre = first_of(row_with("PTZ camera"), &lv_textarea_class);
+    if (pre) lv_textarea_set_text(pre, "3");
+    click_btn("Off");
+    /* The week: after the row of its buttons. */
+    lv_obj_t *grid = NULL, *copy = find(LV_SYMBOL_COPY "  Copy the day to all days", 0);
+    if (copy) {
+        lv_obj_t *hb = lv_obj_get_parent(lv_obj_get_parent(copy));
+        grid = lv_obj_get_child(lv_obj_get_parent(hb), (int32_t)lv_obj_get_index(hb) + 1);
+    }
+    CHECK(grid != NULL, "the arming week");
+    if (grid) {
+        lv_obj_scroll_to_view_recursive(grid, LV_ANIM_OFF);
+        run(100);
+        drag_slots(grid, 6, 0, 47);
+    }
+    shot("alarm_editor");
+    click_btn("Done");
+    run(100);
+    CHECK(find("this camera's", 0) && find("Full screen, Message, Mail, PTZ", 1),
+          "Yard's motion: a rule of its own, what it does");
+    lv_obj_t *ev = dd_near("Its events from"), *pics = find("Pictures", 0);
+    pics = pics ? lv_obj_get_child(lv_obj_get_parent(pics), (int32_t)lv_obj_get_index(pics) + 1) : NULL;
+    if (ev) {
+        lv_dropdown_set_selected(ev, 2);
+        lv_obj_send_event(ev, LV_EVENT_VALUE_CHANGED, NULL);
+    }
+    if (pics) {
+        lv_dropdown_set_selected(pics, 1);
+        lv_obj_send_event(pics, LV_EVENT_VALUE_CHANGED, NULL);
+    }
+    static vigil_config_t c, before;
+    config_get(&before);
+    click_text(SAVE);
+    run(100);
+    config_get(&c);
+    const config_alarm_rule_t *r = c.n_alarm_rules == 1 ? &c.alarm_rule[0] : NULL;
+    CHECK(r && !strcmp(r->source, "motion") && r->camera == 2 && r->enabled && r->popup && r->mail && r->toast &&
+              r->ptz_camera == 1 && !strcmp(r->ptz_preset, "3") && strspn(r->day[6], "-") == 48 &&
+              strspn(r->day[0], "A") == 48,
+          "saved: Yard's motion rule (%d rules: %s cam %d en %d popup %d mail %d toast %d ptz %d '%s' sun %s)",
+          c.n_alarm_rules, c.alarm_rule[0].source, c.alarm_rule[0].camera, c.alarm_rule[0].enabled,
+          c.alarm_rule[0].popup, c.alarm_rule[0].mail, c.alarm_rule[0].toast, c.alarm_rule[0].ptz_camera,
+          c.alarm_rule[0].ptz_preset, c.alarm_rule[0].day[6]);
+    int same = c.n_cameras == before.n_cameras;
+    for (int i = 0; same && i < c.n_cameras; ++i)
+        same = !strcmp(c.cameras[i].url, before.cameras[i].url) && !strcmp(c.cameras[i].name, before.cameras[i].name) &&
+               (i == 1 || !strcmp(c.cameras[i].events, before.cameras[i].events));
+    CHECK(!strcmp(c.cameras[1].events, "onvif") && !strcmp(c.cameras[1].snapshot_on_event, "on") && same,
+          "Yard's events from ONVIF, the cameras otherwise as they were, passwords too (%s)", c.cameras[1].events);
+    if (ev && pics) {
+        lv_dropdown_set_selected(ev, 0);
+        lv_obj_send_event(ev, LV_EVENT_VALUE_CHANGED, NULL);
+        lv_dropdown_set_selected(pics, 0);
+        lv_obj_send_event(pics, LV_EVENT_VALUE_CHANGED, NULL);
+        click_text(SAVE);
+        run(100);
+    }
+
+    /* Every camera: tamper armed by its switch; shown for Gate as every camera's. */
+    if (cam) {
+        lv_dropdown_set_selected(cam, 0);
+        lv_obj_send_event(cam, LV_EVENT_VALUE_CHANGED, NULL);
+        run(100);
+    }
+    set_switch(switch_in_row("Tamper"), 1);
+    run(VG_DURATION_TOAST);
+    shot("alarm_cameras");
+    click_text(SAVE);
+    run(100);
+    config_get(&c);
+    CHECK(c.n_alarm_rules == 2 && !strcmp(c.alarm_rule[1].source, "tamper") && c.alarm_rule[1].camera == 0 &&
+              c.alarm_rule[1].enabled, "tamper for every camera");
+
+    /* System alarms: disk full with the buzzer, latched. */
+    nav_to("System alarms");
+    CHECK(find("Disk full", 0) && find("Logins locked out", 0) && find("Network cable unplugged", 0) &&
+              !find("Motion", 0), "System alarms: the recorder's own");
+    click_obj(btn_in(row_with("Disk full"), TR(S_EDIT)));
+    run(100);
+    CHECK(!find("Show full screen", 0) && find("Buzzer", 0), "no full screen for the recorder's own");
+    set_switch(switch_in_row("Buzzer"), 1);
+    set_switch(switch_in_row("Until acknowledged"), 1);
+    click_btn("Done");
+    run(VG_DURATION_TOAST);
+    shot("alarm_system");
+    click_text(SAVE);
+    run(100);
+    config_get(&c);
+    CHECK(c.n_alarm_rules == 3 && !strcmp(c.alarm_rule[2].source, "disk_full") && c.alarm_rule[2].buzzer &&
+              c.alarm_rule[2].latch, "disk full: buzzer, latched");
+
+    /* Actions: the buzzer test (the board's own: hal_buzzer). */
+    nav_to("Actions");
+    CHECK(find("Full screen for (s)", 0) && find("Buzzer GPIO", 0) && find("Mail alarms to", 0) &&
+              find("Snapshots", 0) && find("Pictures per event", 0),
+          "Actions: alarm_actions' form, and the snapshots'");
+    g_buzzer = -1;
+    click_btn("Test the buzzer");
+    CHECK(g_buzzer == 1 && find("Sounding for a second", 0), "the buzzer on");
+    run(1100);
+    CHECK(g_buzzer == 0, "and off after a second");
+    run(VG_DURATION_TOAST);
+    shot("alarm_actions");
+    while (ui_page_top()) button(BTN_RIGHT);
+    run(VG_DURATION_TOAST);
+
+    /* Yard's motion: Yard full screen for popup_secs, then the grid back. */
+    alarm_apply(&c);
+    time_t t = g_now;
+    alarm_report_at(ALARM_SRC_MOTION, 1, ALARM_ORIG_CAMERA, ALARM_START, "VideoMotion", t);
+    alarm_turn(t);
+    CHECK(g_tiles[1].w == W && g_tiles[0].w == 0, "the popup: Yard full screen (%d)", g_tiles[1].w);
+    CHECK(find("Yard: Motion: VideoMotion", 1), "its message");
+    CHECK(find("1 alarm on", 0) && btn("Acknowledge (F9)"), "the chip: one alarm, Acknowledge");
+    shot("alarm_popup");
+    run(c.alarm_actions.popup_secs * 1000 + 200);
+    CHECK(g_tiles[0].w == W / 2 && g_tiles[1].w == W / 2, "after %d s: the grid it came from", c.alarm_actions.popup_secs);
+    alarm_report_at(ALARM_SRC_MOTION, 1, ALARM_ORIG_CAMERA, ALARM_STOP, NULL, t + 12);
+    alarm_turn(t + 12);
+    CHECK(!find("alarm on", 1), "over: the chip gone");
+
+    /* Not while a menu is open. */
+    move_to(W / 2, H - 1);
+    run(300);
+    click_text("Main menu");
+    alarm_report_at(ALARM_SRC_MOTION, 1, ALARM_ORIG_CAMERA, ALARM_START, NULL, t + 60);
+    alarm_turn(t + 60);
+    while (ui_page_top()) button(BTN_RIGHT);
+    run(200);
+    CHECK(g_tiles[0].w == W / 2, "a menu was open: no popup");
+    alarm_report_at(ALARM_SRC_MOTION, 1, ALARM_ORIG_CAMERA, ALARM_STOP, NULL, t + 61);
+
+    /* Disk full: the buzzer until acknowledged; F9. */
+    alarm_report_at(ALARM_SRC_DISK_FULL, -1, ALARM_ORIG_STATE, ALARM_START, "CAM1", t + 62);
+    alarm_turn(t + 62);
+    CHECK(g_alarm_buzz == 1 && g_buzzer == 1, "disk full: the buzzer sounds");
+    alarm_report_at(ALARM_SRC_DISK_FULL, -1, ALARM_ORIG_STATE, ALARM_STOP, NULL, t + 63);
+    alarm_turn(t + 63);
+    CHECK(g_buzzer == 1 && find("1 alarm over, to acknowledge", 0), "over, latched: still sounding, the chip says so");
+    move_to(W / 2, H / 2);
+    run(3 * VG_DURATION_TOAST + VG_DURATION_NAVBAR_HIDE);
+    shot("alarm_chip");
+    g_now = t + 64;
+    ui_app_key(UI_KEY_F(9), 0);
+    run(100);
+    alarm_turn(t + 64);
+    CHECK(g_buzzer == 0 && !find("to acknowledge", 1) && find("1 alarm acknowledged", 1), "F9: acknowledged, silent");
+
+    /* Live alarms: what is on now and the history. */
+    alarm_report_at(ALARM_SRC_TAMPER, 0, ALARM_ORIG_CAMERA, ALARM_START, "VideoBlind", t + 70);
+    alarm_report_at(ALARM_SRC_LOGIN_LOCKOUT, -1, ALARM_ORIG_AUTH, ALARM_PULSE, "192.168.1.66", t + 70);
+    alarm_turn(t + 70);
+    run(3 * VG_DURATION_TOAST);
+    move_to(W / 2, H - 1);
+    run(300);
+    click_text("Main menu");
+    click_text("ALARM");
+    CHECK(find("Gate", 0) && find("Tamper: VideoBlind", 0) && find("Logins locked out: 192.1", 1) &&
+              find("on, not armed", 0) && find("acknowledged by screen", 0),
+          "Live alarms: tamper and the lockout on, the history");
+    shot("alarm_live");
+    click_obj(btn_in(row_with("Tamper: VideoBlind"), "OK"));
+    run(100);
+    CHECK(find("on, acknowledged", 0), "one acknowledged: still on");
+    while (ui_page_top()) button(BTN_RIGHT);
+    alarm_report_at(ALARM_SRC_TAMPER, 0, ALARM_ORIG_CAMERA, ALARM_STOP, NULL, t + 80);
+    alarm_turn(t + 90);
+    g_now = t;
+    ui_app_refresh();
+    alarm_set_ops(NULL);
+    alarm_reset();
+    schema_errors_t e;
+    memset(&e, 0, sizeof e);
+    CHECK(config_put_json("alarm_rules", "[]", 2, &e) == CONFIG_OK, "no rules again");
+    ui_app_refresh();
+    run(VG_DURATION_TOAST);
+}
+
 static void test_account_pages(void)
 {
     run(VG_DURATION_TOAST);
@@ -4091,6 +4964,126 @@ static void shots_account(void)
 }
 
 /* ---- the keyboard ------------------------------------------------------------------------------- */
+
+/* The speaker on tile `t`: shown, and in the accent colour (heard) or not. */
+static lv_obj_t *speaker(lv_obj_t *o)
+{
+    if (!o) return NULL;
+    if (lv_obj_check_type(o, &lv_image_class) && visible(o) &&
+        (lv_image_get_src(o) == &ui_icon_audio || lv_obj_get_user_data(o) == &ui_icon_audio))
+        return o;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i) {
+        lv_obj_t *r = speaker(lv_obj_get_child(o, (int32_t)i));
+        if (r) return r;
+    }
+    return NULL;
+}
+
+static int heard_shown(lv_obj_t *t)
+{
+    lv_obj_t *s = speaker(t);
+    return s && lv_color_eq(lv_obj_get_style_image_recolor(s, 0), lv_color_hex(VG_COLOR_ACCENT));
+}
+
+static lv_obj_t *nth_tile(int i)
+{
+    lv_obj_t *grid = lv_obj_get_child(lv_screen_active(), 0);
+    return grid ? lv_obj_get_child(grid, i) : NULL;
+}
+
+/* One camera's sound at a time: the tile picked in the grid (the context
+ * menu, A, the speaker of the selected tile), the camera full screen,
+ * never two; the speaker on the tile heard. */
+static void test_audio_selection(void)
+{
+    g_fake_audio = 1;
+    run(300);
+    CHECK(audio_out_selected() == -1 && !heard_shown(nth_tile(0)) && !heard_shown(nth_tile(1)), "nothing heard at first");
+    move_to(300, 200);                          /* CAM1 */
+    button(BTN_RIGHT);
+    run(50);
+    CHECK(find("Audio from this camera", 1), "the context menu offers CAM1's sound");
+    shot("audio_menu");
+    click_text("Audio from this camera");
+    run(100);
+    CHECK(audio_out_selected() == 0 && heard_shown(nth_tile(0)) && !speaker(nth_tile(1)),
+          "CAM1 heard, its speaker shown (%d)", audio_out_selected());
+    move_to(900, 600);                          /* CAM4: no sound */
+    button(BTN_RIGHT);
+    run(50);
+    CHECK(!find("Audio from this camera", 1) && !find("Audio off", 1), "no sound item for a camera without sound");
+    button(BTN_RIGHT);
+    run(50);
+    move_to(900, 200);                          /* CAM2 */
+    button(BTN_RIGHT);
+    click_text("Audio from this camera");
+    run(100);
+    CHECK(audio_out_selected() == 1 && heard_shown(nth_tile(1)) && !heard_shown(nth_tile(0)),
+          "CAM2 instead, never both (%d)", audio_out_selected());
+    /* The selected tile with sound, not heard: a dim speaker to click. */
+    click_at(300, 200);
+    run(VG_DURATION_DOUBLE_CLICK + 100);
+    lv_obj_t *dim = speaker(nth_tile(0));
+    CHECK(dim && !heard_shown(nth_tile(0)), "CAM1 selected: its dim speaker");
+    shot("audio_tile");
+    if (dim) {
+        int x, y;
+        center_of(dim, &x, &y);
+        click_at(x, y);
+        run(VG_DURATION_DOUBLE_CLICK + 100);
+    }
+    CHECK(audio_out_selected() == 0 && heard_shown(nth_tile(0)) && g_tiles[0].w == 640,
+          "its speaker clicked: CAM1 heard, the layout kept");
+    move_to(300, 200);
+    button(BTN_RIGHT);
+    click_text("Audio off");
+    run(100);
+    CHECK(audio_out_selected() == -1 && !heard_shown(nth_tile(0)), "Audio off: nothing heard");
+
+    /* Full screen: the camera shown is heard, and back: the grid's choice. */
+    click_at(900, 200);
+    run(100);
+    click_at(900, 200);
+    run(100);
+    CHECK(g_tiles[1].w == W && audio_out_selected() == 1 && heard_shown(nth_tile(0)), "CAM2 full screen: heard");
+    shot("audio_fullscreen");
+    button(BTN_RIGHT);
+    click_text("Audio off");
+    run(100);
+    CHECK(audio_out_selected() == -1, "turned off full screen");
+    click_at(640, 300);
+    run(100);
+    click_at(640, 300);
+    run(100);
+    CHECK(g_tiles[0].w == 640 && audio_out_selected() == -1, "back on the grid: none picked there");
+    click_at(300, 200);
+    run(100);
+    click_at(300, 200);
+    run(100);
+    CHECK(g_tiles[0].w == W && audio_out_selected() == 0, "CAM1 full screen: heard (%d)", audio_out_selected());
+    click_at(640, 300);
+    run(100);
+    click_at(640, 300);
+    run(VG_DURATION_DOUBLE_CLICK + 100);
+
+    /* A on the selected tile, twice. */
+    if (pipe(g_kbd) < 0) abort();
+    fcntl(g_kbd[0], F_SETFL, O_NONBLOCK);
+    input_evdev_attach_keyboard(g_kbd[0], "test keyboard");
+    click_at(900, 200);                         /* CAM2 selected */
+    run(VG_DURATION_DOUBLE_CLICK + 100);
+    key(KEY_A);
+    run(100);
+    CHECK(audio_out_selected() == 1, "A: CAM2 heard (%d)", audio_out_selected());
+    key(KEY_A);
+    run(100);
+    CHECK(audio_out_selected() == -1, "A again: off");
+    close(g_kbd[1]);
+    g_kbd[1] = -1;
+    run(100);
+    g_fake_audio = 0;
+    run(300);
+}
 
 static int g_kbd[2] = { -1, -1 };      /* pipe: test -> evdev reader, as a keyboard */
 
@@ -4283,9 +5276,9 @@ static void test_keyboard_settings(void)
     CHECK(has_focus(backup), "Right, Down: BACKUP");
     shot("menu_focus");
     key(KEY_ENTER);
-    CHECK(ui_popup_is_open() && find("Backup is not available yet", 1), "Enter: not there yet");
-    key(KEY_ENTER);
-    CHECK(!ui_popup_is_open(), "Enter: closed");
+    CHECK(find("November 2026", 0) && find("Choose all", 0), "Enter: BACKUP opens");
+    key(KEY_ESC);
+    CHECK(find("DISPLAY", 0) && !ui_popup_is_open(), "Esc: back in the menu");
 
     /* The mouse on another card: the ring moves there, one ring only. */
     click_text("DISPLAY");
@@ -5505,7 +6498,7 @@ static int shots_4(void)
     run(300);
     click_text("Main menu");
     shot("menu-p1");
-    click_text("BACKUP");
+    click_text("AI");
     shot("not-available");
     button(BTN_RIGHT);
     click_text("CAMERA");
@@ -5634,8 +6627,8 @@ static int shots_4(void)
     click_text("Channel info");
     shot("channel-info");
     button(BTN_RIGHT);
-    shots_logs();
-    click_btn("Configuration");
+    upgrade_walk("operation-upgrade");
+    click_text("Export");
     shot("config-export");
     click_text("Import");
     lv_textarea_set_text(textarea(0), "export-pw");
@@ -5644,8 +6637,7 @@ static int shots_4(void)
     shot("config-import");
     click_text("Factory reset");
     shot("config-reset");
-    button(BTN_RIGHT);
-    button(BTN_RIGHT);
+    shots_logs();                               /* its Back closes Operation */
     button(BTN_RIGHT);
 
     /* A text field low on the screen: the keyboard above it. */
@@ -5694,6 +6686,8 @@ static int shots_4(void)
     key(KEY_ESC);
     key(KEY_ESC);
     key(KEY_ESC);
+
+    test_backup_page();
 
     /* Exit, a reboot asked, and the on-screen login (turned on here);
      * the keyboard unplugged: the on-screen keyboard is back. */
@@ -5757,7 +6751,6 @@ static int shots_16(void)
 {
     char path[512];
     if (setup(16, k_shots16_json, path, sizeof path) < 0) return 1;
-    shots_playback();
     move_to(300, 200);
     button(BTN_RIGHT);
     click_text("Channels");
@@ -5791,6 +6784,7 @@ static int shots_16(void)
     click_text("OPERATION");
     click_text("Channel info");
     shot("channel-info-16");
+    shots_playback();
     input_evdev_delete();
     unlink(path);
     return g_fail ? 1 : 0;
@@ -6462,8 +7456,9 @@ static void test_logs_page(void)
     g_kbd[1] = -1;
     run(200);
 
-    /* Export: every page, to the disk chosen. */
-    click_text("Export");
+    /* Export: every page, to the disk chosen (the button: Operation's list
+     * has an Export too). */
+    click_btn("Export");
     CHECK(ui_popup_is_open() && find("Export", 0), "export: where to");
     char csv[300];
     snprintf(csv, sizeof csv, "CSV  %s", g_log_dir);
@@ -6492,8 +7487,7 @@ static void test_logs_page(void)
 
     button(BTN_RIGHT);
     button(BTN_RIGHT);
-    button(BTN_RIGHT);
-    CHECK(!ui_page_top(), "back on the live view");
+    CHECK(!ui_page_top() && !ui_popup_is_open(), "back on the live view");
 
     /* The three logs as one entry of another settings screen (Operation's
      * list): the buttons on top switch the log. */
@@ -6598,6 +7592,7 @@ int main(int argc, char **argv)
     test_channels_scroll();
     test_channels_manual();
     test_system();
+    test_upgrade();
     test_logs_page();
     test_backup_pages();
     test_same_redacted_urls();
@@ -6613,11 +7608,14 @@ int main(int argc, char **argv)
     test_session();
     test_network_pages();
     test_storage_pages();
+    test_backup_page();
     test_system_pages();
     test_account_pages();
     test_display_pages();
     test_camera_event_icons();
+    test_audio_selection();
     test_clock_digits();
+    test_alarm_pages();
     test_cursor_plane(disp);
     test_playback_page();
 

@@ -3,7 +3,8 @@
  * (docs/rtsp.md): rtsp://<recorder>:<rtsp_server.port>/ch1/main, /ch1/sub
  * and the paths Hikvision and Dahua recorders use, as the cameras send
  * them (stream_tap.h; no re-encoding). RTP over the RTSP connection
- * (interleaved) or over UDP unicast; H.264 and H.265, video only.
+ * (interleaved) or over UDP unicast; H.264 and H.265, and the camera's
+ * sound as a second track (G.711, AAC, Opus) when it has some.
  * Digest logins against vigil's users (users.h), whose group needs the
  * live permission.
  *
@@ -43,9 +44,10 @@ int  rtsp_server_listening(char *listen, size_t cap, char *why, size_t wcap);
  * &subtype=0|1. A "/trackID=..." after it is the track. 0, or -1. */
 int rtsp_server_path(const char *url, int *ch, int *sub);
 
-/* The SDP of a stream. Returns its length, or -1 if it does not fit. */
+/* The SDP of a stream, with an audio track (trackID=1) when `ai` has a
+ * codec (NULL: none). Returns its length, or -1 if it does not fit. */
 int rtsp_server_sdp(char *out, size_t cap, vg_codec_t codec, const stream_tap_ps_t *ps,
-                    const char *local_ip, const char *title, unsigned long id);
+                    const vg_audio_info_t *ai, const char *local_ip, const char *title, unsigned long id);
 
 /* A Digest response (RFC 2617) from HA1: with qop "auth" when `qop` is
  * given, the legacy form otherwise. */

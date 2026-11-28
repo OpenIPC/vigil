@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "alarm.h"
 #include "config.h"
 #include "disc_proto.h"
 #include "overscan.h"
@@ -113,6 +114,33 @@ static int check_slots(const char *v, char *msg, size_t cap)
         snprintf(msg, cap, "must be %d letters, one per half hour: C (continuous), M (motion), - (off)",
                  CONFIG_DAY_SLOTS);
         return -1;
+    }
+    return 0;
+}
+
+/* An alarm rule's arming week: one letter a half hour, A armed, - not. */
+static int check_arm(const char *v, char *msg, size_t cap)
+{
+    if (strlen(v) != CONFIG_DAY_SLOTS || strspn(v, "A-") != CONFIG_DAY_SLOTS) {
+        snprintf(msg, cap, "must be %d letters, one per half hour: A (armed), - (not)", CONFIG_DAY_SLOTS);
+        return -1;
+    }
+    return 0;
+}
+
+/* "1,3,5": channels, separated by commas. */
+static int check_channels(const char *v, char *msg, size_t cap)
+{
+    for (const char *p = v; *p;) {
+        while (*p == ',' || *p == ' ') ++p;
+        if (!*p) break;
+        char *end;
+        long n = strtol(p, &end, 10);
+        if (end == p || n < 1 || n > CHANNEL_MAX || (*end && *end != ',' && *end != ' ')) {
+            snprintf(msg, cap, "channels 1..%d, separated by commas", CHANNEL_MAX);
+            return -1;
+        }
+        p = end;
     }
     return 0;
 }
@@ -256,6 +284,7 @@ static int check_snapshot_url(const char *v, char *msg, size_t cap) { return che
 static const char *const off_on[] = { "off", "on", NULL };
 static const char *const snapshot_sources[] = { "auto", "camera", "nvr", NULL };
 static const char *const events_modes[] = { "auto", "netip", "onvif", "off", NULL };
+static const char *const audio_modes[] = { "auto", "off", NULL };
 static const char *const ptz_modes[] = { "auto", "netip", "onvif", "off", NULL };
 static const char *const on_full_values[] = { "overwrite", "stop", NULL };
 static const char *const nas_types[] = { "none", "cifs", "nfs", NULL };
@@ -329,6 +358,11 @@ static const schema_field_t camera_fields[] = {
       .label = "ONVIF address",
       .help = "Its ONVIF device service for the events and PTZ, http://host[:port]/onvif/device_service; "
               "the URL's user and password log in. Empty: found from its address." },
+    { .key = "audio", ENUM(config_camera_t, audio, audio_modes), .def_str = "auto", .live = 1,
+      .label = "Audio",
+      .help = "The camera's sound (G.711, AAC or Opus, from its main stream): auto takes it when the "
+              "camera sends some, for the recordings, the HDMI output and vigild's RTSP and NETIP "
+              "servers; off leaves it out. A change reconnects the camera's main stream." },
     { .key = "ptz", ENUM(config_camera_t, ptz, ptz_modes), .def_str = "auto", .live = 1, .label = "PTZ",
       .help = "How the camera is moved (pan, tilt, zoom, focus, presets). auto: NETIP's PTZ control for a "
               "netip:// camera, ONVIF's PTZ service for the others when the camera has one; netip, onvif: "
@@ -523,6 +557,78 @@ static const schema_field_t alarm_fields[] = {
       .label = "Heartbeat (s)", .help = "A heartbeat this often while there are no events. 0: none." },
 };
 
+#define ARM_ALL "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+#define ARM(K, I, L) { .key = K, STR(config_alarm_rule_t, day[I]), .def_str = ARM_ALL, .live = 1, \
+                       .check = check_arm, .label = L }
+static const schema_field_t alarm_rule_fields[] = {
+    { .key = "source", ENUM(config_alarm_rule_t, source, alarm_src_keys), .def_str = "motion", .required = 1,
+      .live = 1, .label = "Alarm",
+      .help = "A camera's event (motion, human, face, vehicle, line_crossing, intrusion, video_loss, tamper, "
+              "alarm_input, other) or the recorder's own: camera_offline, disk_full, disk_error, no_disk, "
+              "rec_failed, net_down (the Ethernet cable out), ip_conflict, login_lockout." },
+    { .key = "camera", INT(config_alarm_rule_t, camera), .def_int = 0, .min = 0, .max = CHANNEL_MAX, .live = 1,
+      .label = "Camera",
+      .help = "CAMn the rule is for; 0: every camera (a camera's own rule comes first). The recorder's own "
+              "alarms (all but the camera events and camera_offline) take 0." },
+    { .key = "enabled", BOOL(config_alarm_rule_t, enabled), .def_int = 1, .live = 1, .label = "Enabled",
+      .help = "Off: this alarm does nothing (for this camera, when the rule is a camera's own)." },
+    ARM("mon", 0, "Monday"), ARM("tue", 1, "Tuesday"), ARM("wed", 2, "Wednesday"), ARM("thu", 3, "Thursday"),
+    ARM("fri", 4, "Friday"), ARM("sat", 5, "Saturday"), ARM("sun", 6, "Sunday"),
+    { .key = "latch", BOOL(config_alarm_rule_t, latch), .def_int = 0, .live = 1, .label = "Until acknowledged",
+      .help = "The alarm stays listed (and the buzzer on) after it ends, until somebody acknowledges it." },
+    { .key = "cooldown", INT(config_alarm_rule_t, cooldown), .def_int = 30, .min = 0, .max = 86400, .live = 1,
+      .label = "Cooldown (s)",
+      .help = "After the actions ran, a new start within this runs none (a flapping event does not "
+              "spam); it is still listed." },
+    { .key = "popup", BOOL(config_alarm_rule_t, popup), .def_int = 0, .live = 1, .label = "Show full screen",
+      .help = "The camera full screen on the live view for alarm_actions.popup_secs, then the view before; "
+              "not while a menu is open." },
+    { .key = "toast", BOOL(config_alarm_rule_t, toast), .def_int = 1, .live = 1, .label = "Message on screen",
+      .help = "A line at the top of the screen." },
+    { .key = "buzzer", BOOL(config_alarm_rule_t, buzzer), .def_int = 0, .live = 1, .label = "Buzzer",
+      .help = "The recorder's buzzer while the alarm lasts (alarm_actions.buzzer_*)." },
+    { .key = "record", BOOL(config_alarm_rule_t, record), .def_int = 0, .live = 1, .label = "Record",
+      .help = "The camera records in the schedule's motion hours (M) while the alarm lasts and "
+              "alarm_actions.record_post s after; hours that record anyway are not changed." },
+    { .key = "record_cameras", STR(config_alarm_rule_t, record_cameras), .def_str = "", .live = 1,
+      .check = check_channels, .label = "Also record cameras",
+      .help = "Other channels recorded the same way, separated by commas (\"1,3\")." },
+    { .key = "snapshot", BOOL(config_alarm_rule_t, snapshot), .def_int = 0, .live = 1, .label = "Snapshot",
+      .help = "A picture of the camera as the alarm starts (snapshot.*), named after it; the alarm's mail "
+              "attaches it when it is taken by then." },
+    { .key = "mail", BOOL(config_alarm_rule_t, mail), .def_int = 0, .live = 1, .label = "Mail",
+      .help = "A mail through smtp to alarm_actions.mail_to (else smtp.to): alarms that start together go in "
+              "one mail, at most one every alarm_actions.mail_interval s." },
+    { .key = "center", BOOL(config_alarm_rule_t, center), .def_int = 0, .live = 1, .label = "Alarm center",
+      .help = "The alarm's start and stop POSTed as JSON to the alarm center (alarm.host)." },
+    { .key = "ptz_camera", INT(config_alarm_rule_t, ptz_camera), .def_int = 0, .min = 0, .max = CHANNEL_MAX,
+      .live = 1, .label = "PTZ camera", .help = "CAMn that goes to ptz_preset when the alarm starts; 0: none." },
+    { .key = "ptz_preset", STR(config_alarm_rule_t, ptz_preset), .def_str = "", .live = 1, .check = check_word,
+      .label = "PTZ preset", .help = "The preset's id (NETIP: 1..255; ONVIF: its token)." },
+};
+
+static const schema_field_t alarm_actions_fields[] = {
+    { .key = "popup_secs", INT(config_alarm_actions_t, popup_secs), .def_int = 10, .min = 3, .max = 600,
+      .live = 1, .label = "Full screen for (s)",
+      .help = "How long an alarm shows its camera full screen before the live view goes back." },
+    { .key = "buzzer_gpio", INT(config_alarm_actions_t, buzzer_gpio), .def_int = -1, .min = -1, .max = 1023,
+      .live = 1, .label = "Buzzer GPIO",
+      .help = "The GPIO the buzzer is on (/sys/class/gpio numbering). -1: the board's own, where vigil "
+              "knows it (the SSR621Q NVR's, GPIO 34), else none." },
+    { .key = "buzzer_active_low", BOOL(config_alarm_actions_t, buzzer_active_low), .def_int = 0, .live = 1,
+      .label = "Buzzer active low", .help = "With buzzer_gpio: the buzzer sounds when the GPIO is low." },
+    { .key = "buzzer_secs", INT(config_alarm_actions_t, buzzer_secs), .def_int = 30, .min = 0, .max = 3600,
+      .live = 1, .label = "Buzzer at most (s)",
+      .help = "After the alarm started; 0: until it is acknowledged (or ends, unless latched)." },
+    { .key = "record_post", INT(config_alarm_actions_t, record_post), .def_int = 30, .min = 0, .max = 3600,
+      .live = 1, .label = "Record after (s)", .help = "Recording goes on this long after an alarm ends." },
+    { .key = "mail_to", STR(config_alarm_actions_t, mail_to), .def_str = "", .live = 1, .check = check_mails,
+      .label = "Mail alarms to", .help = "Addresses, separated by commas. Empty: smtp.to." },
+    { .key = "mail_interval", INT(config_alarm_actions_t, mail_interval), .def_int = 60, .min = 10, .max = 86400,
+      .live = 1, .label = "A mail at most every (s)",
+      .help = "Alarms meanwhile wait and go in the next mail." },
+};
+
 static const schema_field_t time_fields[] = {
     { .key = "ntp", BOOL(config_time_t, ntp), .def_int = 1, .live = 1, .label = "Synchronise with NTP",
       .help = "Keep the clock from the servers in /etc/ntp.conf (the firmware's ntpd)." },
@@ -652,17 +758,27 @@ static const schema_field_t api_fields[] = {
 
 static const schema_field_t web_fields[] = {
     { .key = "enabled", BOOL(config_web_t, enabled), .def_int = 1, .live = 1, .label = "On",
-      .help = "This screen, with its mouse and keyboard, in a browser at http://<this recorder>/ "
-              "(docs/api.md, Zero channel). Only users whose group has the remote permission "
-              "(admin) get in, and nobody until such an account has a password." },
+      .help = "The web interface at http://<this recorder>/ (docs/web.md): the live view and the "
+              "settings, each user with what the group's permissions allow, and the zero channel, "
+              "this screen with its mouse and keyboard in a browser (docs/api.md, Zero channel), for "
+              "groups with the remote permission (admin). Nobody gets in until an account has a "
+              "password." },
     { .key = "listen", STR(config_web_t, listen), .def_str = "0.0.0.0:80", .check = check_listen, .live = 1,
       .label = "Listen on", .help = "IPv4 address and port of its web server, or just the port. "
                                     "Empty: off. A change moves it at once (Network -> Ports); a port "
                                     "that is taken is refused." },
     { .key = "fps", INT(config_web_t, fps), .def_int = 15, .min = 1, .max = 30, .live = 1,
       .label = "Pictures a second, at most",
-      .help = "Fewer when nothing moves, the network or the browser is slower, or encoding would "
-              "take more than half a CPU core." },
+      .help = "The zero channel's. Fewer when nothing moves, the network or the browser is slower, or "
+              "encoding would take more than half a CPU core." },
+    { .key = "live_viewers", INT(config_web_t, live_viewers), .def_int = 4, .min = 0, .max = 8, .live = 1,
+      .label = "Browsers with live video, at most",
+      .help = "Browser windows showing the live view at once; one more is told the recorder is busy. "
+              "0: no video in browsers (the zero channel still shows the screen)." },
+    { .key = "live_streams", INT(config_web_t, live_streams), .def_int = 16, .min = 1, .max = 64, .live = 1,
+      .label = "Camera streams to browsers, at most",
+      .help = "Every browser's tiles together; each is the camera's stream as it comes (no "
+              "re-encoding), a copy of it in memory per browser. A tile past the limit says so." },
 };
 
 static const schema_field_t rtsp_server_fields[] = {
@@ -822,6 +938,15 @@ static const schema_section_t sections[] = {
     OBJECT("upnp", upnp, upnp_fields, "UPnP"),
     OBJECT("smtp", smtp, smtp_fields, "Mail (SMTP)"),
     OBJECT("alarm", alarm, alarm_fields, "Alarm center"),
+    { .key = "alarm_rules", .is_array = 1, .off = offsetof(vigil_config_t, alarm_rule),
+      .count_off = offsetof(vigil_config_t, n_alarm_rules), .item_size = sizeof(config_alarm_rule_t),
+      .max_items = ALARM_RULES_MAX, .fields = alarm_rule_fields, .n_fields = N(alarm_rule_fields),
+      .label = "Alarm rules",
+      .help = "What happens when an alarm goes off: when it is armed (a week of half hours, A armed) and its "
+              "actions. An alarm without a rule is shown on its tile and listed, nothing more." },
+    { .key = "alarm_actions", .off = offsetof(vigil_config_t, alarm_actions), .fields = alarm_actions_fields,
+      .n_fields = N(alarm_actions_fields), .label = "Alarm actions",
+      .help = "The settings the rules' actions share." },
     OBJECT("time", time, time_fields, "Time"),
     OBJECT("ui", ui, ui_fields, "On-screen UI"),
     { .key = "display", .off = offsetof(vigil_config_t, display), .fields = display_fields,
@@ -834,7 +959,7 @@ static const schema_section_t sections[] = {
               "at once." },
     { .key = "api", .off = offsetof(vigil_config_t, api), .fields = api_fields,
       .n_fields = N(api_fields), .label = "HTTP API" },
-    OBJECT("web", web, web_fields, "Zero channel"),
+    OBJECT("web", web, web_fields, "Web interface"),
     { .key = "netip_server", .off = offsetof(vigil_config_t, netip_server), .fields = netip_server_fields,
       .n_fields = N(netip_server_fields), .label = "NETIP server",
       .help = "The cameras over Xiongmai's NETIP (DVRIP), for XM's clients (docs/api.md, NETIP server)." },

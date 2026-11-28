@@ -48,10 +48,9 @@ void ui_network_open(int first);
 void ui_storage_open(int first);
 void ui_sysset_open(int first);
 void ui_account_open(int first);
-/* Operation -> Configuration (ui_set_backup.c): export, import, factory
- * reset, a screen of their own; needs the system and users permissions.
- * The three sub-pages are also rows another settings screen can list
- * (ui_set_item_t: open, close), each checking the permissions itself. */
+/* The configuration (ui_set_backup.c): export, import, factory reset,
+ * entries of Operation (ui_system.c), each checking the system and users
+ * permissions itself. ui_backup_open: Operation on one of them. */
 enum { UI_BACKUP_EXPORT, UI_BACKUP_IMPORT, UI_BACKUP_RESET };
 void  ui_backup_open(int first);
 void *ui_cfg_export_open(ui_set_t *s, lv_obj_t *pane);
@@ -60,6 +59,11 @@ void *ui_cfg_import_open(ui_set_t *s, lv_obj_t *pane);
 void  ui_cfg_import_close(void *st);
 void *ui_cfg_reset_open(ui_set_t *s, lv_obj_t *pane);
 void  ui_cfg_reset_close(void *st);
+/* Alarm (ui_alarm.c): Live alarms, Camera events, System alarms,
+ * Actions. Needs the live permission; saving the rules, system. */
+enum { UI_ALARM_LIVE, UI_ALARM_CAMERAS, UI_ALARM_SYSTEM, UI_ALARM_ACTIONS };
+void ui_alarm_open(int first);
+
 /* Display (ui_set_display.c; ui_display_open in ui_app.h: Output first). */
 enum { UI_DISPLAY_OUTPUT, UI_DISPLAY_OSD };
 void ui_display_open_at(int first);
@@ -74,6 +78,16 @@ void *ui_maint_open(ui_set_t *s, lv_obj_t *pane);
 void  ui_maint_close(void *st);
 int   ui_maint_scan_line(char *out, size_t cap, char *disk, size_t dcap);
 
+/* Operation > Upgrade (ui_set_fwup.c): the firmware upgrade. */
+void *ui_fwup_open(ui_set_t *s, lv_obj_t *pane);
+void  ui_fwup_close(void *st);
+/* Operation, on entry `first`. */
+enum {
+    UI_OPERATION_INFO, UI_OPERATION_UPGRADE, UI_OPERATION_EXPORT, UI_OPERATION_IMPORT, UI_OPERATION_RESET,
+    UI_OPERATION_LOGS,
+};
+void  ui_operation_open(int first);
+
 lv_group_t *ui_set_group(ui_set_t *s);
 lv_obj_t   *ui_set_save_btn(ui_set_t *s);
 lv_obj_t   *ui_set_kb(ui_set_t *s);
@@ -82,6 +96,9 @@ lv_obj_t   *ui_set_kb(ui_set_t *s);
 void        ui_set_hide_actions(ui_set_t *s);
 /* Rebuild the sub-page shown (after a change it cannot show in place). */
 void        ui_set_reopen(ui_set_t *s);
+/* Show sub-page `i` once the current event is handled (from a widget of
+ * the sub-page shown, which goes with it). */
+void        ui_set_goto(ui_set_t *s, int i);
 
 /* Section `key` of the model's settings, or -1. */
 int ui_set_section_index(const char *key);

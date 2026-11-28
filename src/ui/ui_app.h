@@ -210,6 +210,11 @@ lv_group_t *ui_live_group(void);
 int       ui_live_key(uint32_t key, unsigned mods);
 void      ui_live_context_menu(const lv_point_t *at);
 void      ui_live_event(const ui_event_t *ev);
+/* An alarm's popup or message (model->alarms->next_note); the alarms
+ * listed changed (the chip); acknowledge every alarm (F9, the chip). */
+void      ui_live_alarm(const ui_alarm_note_t *n);
+void      ui_live_alarms_changed(void);
+void      ui_live_alarm_ack(void);
 void      ui_live_flush(void);          /* ui_app_flush */
 void      ui_menu_open(void);
 void      ui_form_open(int sec, int item);  /* item -1: object section; n: new item */
@@ -228,7 +233,12 @@ int        ui_form_embed_dirty(ui_form_t *f);
 int        ui_form_embed_save(ui_form_t *f);       /* 0 saved; errors shown under the fields */
 void       ui_form_embed_reset(ui_form_t *f);      /* the widgets show what is stored */
 void       ui_form_embed_free(ui_form_t *f);
-void      ui_system_open(void);
+void      ui_system_open(void);     /* Operation */
+/* The firmware upgrade's screen over everything while vigild hands over
+ * to sysupgrade (ui_set_fwup.c): kept up to date from the refresh, and
+ * while it shows the UI takes no input. */
+void      ui_fwup_tick(void);
+int       ui_fwup_blocking(void);
 void      ui_display_open(void);
 /* PTZ (ui_ptz.c): the panel over channel `ch`'s picture on the live
  * screen `scr` (full screen: ui_live_ptz puts it so); `on_close` after it
@@ -283,6 +293,14 @@ void ui_format_datetime(const struct tm *tm, int seconds, char *buf, size_t cap)
 void ui_chan_title(int ch, char *buf, size_t cap);
 /* What a channel is doing, in words ("Live", "Authentication error", ...). */
 const char *ui_chan_status_word(const ui_chan_t *st);
+
+/* BACKUP (ui_backup.c): search the recordings, back them up to a USB disk
+ * or a share, follow the jobs. */
+void      ui_vbackup_open(void);
+/* Back up the last `minutes` of channel `ch` (0-based) to the first
+ * destination that is not the recording disk: the job's id, or -1 (a
+ * toast says why). */
+int       ui_vbackup_quick(int ch, int minutes);
 
 /* Channels: the cameras found on the network and the channels, in two
  * panes (ui_channels.c); what "Channels" and CAMERA open. */
