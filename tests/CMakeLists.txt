@@ -107,6 +107,13 @@ if(Python3_FOUND)
                                     $<TARGET_FILE:test_kvm>)
       set_tests_properties(web_e2e PROPERTIES SKIP_RETURN_CODE 77)
     endif()
+    # The web interface: its built-in files, the API on port 80 as the
+    # session's user, the live view's fMP4 (ffprobe, ffmpeg) and, with
+    # Chrome or Chromium installed, the pages playing it through MSE and
+    # saving a setting.
+    add_test(NAME webui_e2e COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/webui_test.py
+                                    $<TARGET_FILE:vigild> ${CMAKE_CURRENT_SOURCE_DIR}/data)
+    set_tests_properties(webui_e2e PROPERTIES SKIP_RETURN_CODE 77)
     # The RTSP server: logins, both codecs over TCP and UDP (ffprobe), and
     # a second vigild recording the first one's stream.
     add_test(NAME rtsp_server_e2e
