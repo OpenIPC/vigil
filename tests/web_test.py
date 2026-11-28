@@ -75,7 +75,7 @@ class Ws:
     checked), masked frames out, frames in (fragments joined, pings
     answered)."""
 
-    def __init__(self, host, port, path="/ws", cookie=None, origin=None, timeout=20):
+    def __init__(self, host, port, path="/ws", cookie=None, origin=None, timeout=20, headers=()):
         self.s = socket.create_connection((host, port), timeout=timeout)
         key = base64.b64encode(os.urandom(16)).decode()
         req = ["GET %s HTTP/1.1" % path, "Host: %s:%d" % (host, port), "Upgrade: websocket",
@@ -84,6 +84,7 @@ class Ws:
             req.append("Cookie: " + cookie)
         if origin:
             req.append("Origin: " + origin)
+        req.extend(headers)
         self.s.sendall(("\r\n".join(req) + "\r\n\r\n").encode())
         head = b""
         while b"\r\n\r\n" not in head:

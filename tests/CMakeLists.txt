@@ -224,6 +224,12 @@ if(Python3_FOUND)
     add_test(NAME alarm_e2e
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/alarm_test.py $<TARGET_FILE:vigild>
                      ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264)
+    # Talking to the cameras' speakers: a tone through the talk WebSocket
+    # into fake NETIP and ONVIF back-channel cameras (their WAVs checked),
+    # the cameras without talk, one talker at a time, the permission.
+    add_test(NAME talk_e2e
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/talk_test.py $<TARGET_FILE:vigild>
+                     ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264)
     # PTZ through the API against the NETIP emulator's simulated head:
     # moves that stop on their own, presets, refusals, permissions.
     add_test(NAME ptz_e2e
