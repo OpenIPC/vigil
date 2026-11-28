@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* rec_sched.c — the recording schedule (see rec_sched.h). */
 #include <pthread.h>
+#include <stdatomic.h>
 #include <string.h>
 
 #include "cam_events.h"
@@ -14,6 +15,9 @@ static time_t          g_alarm_until[CHANNEL_MAX];
 static time_t          g_ev_until[CHANNEL_MAX];
 static unsigned        g_post = 10;
 static int             g_sub = -1;
+static atomic_uint     g_gen[CHANNEL_MAX];
+
+unsigned rec_sched_gen(int idx) { return idx >= 0 && idx < CHANNEL_MAX ? atomic_load(&g_gen[idx]) : 0; }
 
 void rec_sched_set(const rec_week_t *weeks, int n)
 {
@@ -21,6 +25,7 @@ void rec_sched_set(const rec_week_t *weeks, int n)
     memset(g_weeks, 0, sizeof g_weeks);
     for (int i = 0; i < n && i < CHANNEL_MAX; ++i) g_weeks[i] = weeks[i];
     pthread_mutex_unlock(&g_lock);
+    for (int i = 0; i < CHANNEL_MAX; ++i) atomic_fetch_add(&g_gen[i], 1);
 }
 
 char rec_week_at(const rec_week_t *w, const struct tm *tm)
@@ -47,8 +52,10 @@ void rec_sched_alarm(int idx, time_t until)
 {
     if (idx < 0 || idx >= CHANNEL_MAX) return;
     pthread_mutex_lock(&g_lock);
-    if (until > g_alarm_until[idx]) g_alarm_until[idx] = until;
+    int later = until > g_alarm_until[idx];
+    if (later) g_alarm_until[idx] = until;
     pthread_mutex_unlock(&g_lock);
+    if (later) atomic_fetch_add(&g_gen[idx], 1);
 }
 
 int rec_sched_alarm_on(int idx, time_t now)
@@ -92,6 +99,7 @@ void rec_sched_event(int idx, unsigned held, time_t t)
         if (until > g_ev_until[idx]) g_ev_until[idx] = until;
     }
     pthread_mutex_unlock(&g_lock);
+    atomic_fetch_add(&g_gen[idx], 1);
 }
 
 int rec_sched_event_on(int idx, time_t now)

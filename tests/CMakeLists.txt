@@ -174,6 +174,13 @@ if(Python3_FOUND)
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/rec_test.py $<TARGET_FILE:vigild>
                      ${CMAKE_CURRENT_SOURCE_DIR}/data)
     set_tests_properties(rec_e2e PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 400 RUN_SERIAL TRUE)
+    # Event recording with pre and post: motion through the API in
+    # motion-only hours, merged and separate recordings, a continuous
+    # camera switched to motion only and back, the exports' timelines.
+    add_test(NAME prepost_e2e
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/prepost_test.py $<TARGET_FILE:vigild>
+                     ${CMAKE_CURRENT_SOURCE_DIR}/data)
+    set_tests_properties(prepost_e2e PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 200 RUN_SERIAL TRUE)
     # The cameras' events: NETIP alarms and ONVIF events from fake cameras,
     # held, ended, through the status and the WebSocket.
     add_test(NAME events_e2e

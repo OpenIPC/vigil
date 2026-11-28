@@ -138,7 +138,8 @@ struct channel {
     /* Set up, but not writing now and why: "disk full", "schedule off",
      * "waiting for motion", "paused" (status, under lock); "" writing. */
     char            rec_why[24];
-    time_t          rec_why_at;     /* the schedule and the hold were last looked at */
+    time_t          rec_why_at;     /* the schedule and the hold were last looked at ... */
+    unsigned        rec_sched_gen;  /* ... and rec_sched_gen then */
     int             full_told;
 
     /* The session whose picture the tile wants: S_MAIN, S_SUB or
@@ -668,11 +669,15 @@ static int held(const char *dir)
 /* Why the main session must not write now ("" when it may): the hold,
  * the schedule (a motion slot records while a detection lasts and
  * record.post_s after, or while an alarm's record action says so).
- * Looked at once a second. */
+ * Looked at once a second, and when rec_sched says something changed. */
 static const char *rec_blocked(channel_t *c, time_t now)
 {
-    if (now == c->rec_why_at) return NULL;              /* unchanged */
+    /* At once when an event begins or ends: the pre-record buffer covers
+     * pre_s before the AU that flushes it. */
+    unsigned gen = rec_sched_gen(c->idx);
+    if (now == c->rec_why_at && gen == c->rec_sched_gen) return NULL;  /* unchanged */
     c->rec_why_at = now;
+    c->rec_sched_gen = gen;
     if (held(c->rec_dir)) return "paused";
     char mode = rec_sched_mode(c->idx, now);
     if (mode == REC_SCHED_OFF) return "schedule off";

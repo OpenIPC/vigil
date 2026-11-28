@@ -56,6 +56,12 @@ void rec_sched_event(int idx, unsigned held, time_t t);
  * post_s before. */
 int  rec_sched_event_on(int idx, time_t now);
 
+/* Changes whenever what rec_sched_mode, rec_sched_event_on or
+ * rec_sched_alarm_on say of `idx` may have changed other than by the
+ * clock (a detection began or ended, an alarm, a new table): a reader
+ * that looks at them once a second looks again at once. */
+unsigned rec_sched_gen(int idx);
+
 /* The letter of `w` for a broken-down local time (tm_wday 0 = Sunday). */
 char rec_week_at(const rec_week_t *w, const struct tm *tm);
 

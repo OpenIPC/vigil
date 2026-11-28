@@ -185,10 +185,11 @@ void rec_pre_keep(rec_pre_t *p, rec_item_t *it, rec_list_t *out)
     if (it->au.key) {
         if (s->nkey == REC_PRE_KEYS) pop_gop(p, s);
         s->key[s->nkey++] = it;
-        /* The newest keyframe at least pre_s old and what follows it. */
-        uint64_t keep = (uint64_t)p->pre_ms * 1000;
-        while (s->nkey > 1 && s->key[1]->au.wall_us + keep <= it->au.wall_us) pop_gop(p, s);
     }
+    /* The newest keyframe at least pre_s old and what follows it: pre_s
+     * to pre_s plus a GOP before the next AU, whenever it comes. */
+    uint64_t keep = (uint64_t)p->pre_ms * 1000;
+    while (s->nkey > 1 && s->key[1]->au.wall_us + keep <= it->au.wall_us) pop_gop(p, s);
     fit(p, it->au.wall_us);
     if (p->used > p->peak) p->peak = p->used;
 }
