@@ -135,7 +135,7 @@ def main():
                 "    name: Gate\n"
                 "  - url: %s\n"
                 "    name: Yard\n"
-                "record:\n  path: %s\n  allow_rootfs: true\n"
+                "record:\n  path: %s\n  allow_rootfs: true\n  chunk_mb: 4\n  pool_mb: 16\n"
                 "schedule:\n  - camera: 2\n%s"
                 "smtp:\n  enabled: true\n  server: 127.0.0.1\n  port: %d\n  security: none\n"
                 "  from: nvr@example.org\n  to: owner@example.org\n"
@@ -237,8 +237,11 @@ def main():
               "the alarm center got the start: %s" % Center.posts)
         check(wait_for(lambda: any(x["cmd"] == "GotoPreset" and x["preset"] == 3 for x in ptz_lines()), 5),
               "CAM1 went to preset 3: %s" % ptz_lines()[-3:])
-        check(wait_for(lambda: smtp.mails, 15), "a mail came")
-        m = smtp.mails[0] if smtp.mails else {"rcpt": [], "text": ""}
+        # A trouble mail (smtp.to) may come too: the alarm's is the one to mail_to.
+        def alarm_mails():
+            return [x for x in smtp.mails if x["rcpt"] == ["guard@example.org"]]
+        check(wait_for(alarm_mails, 15), "a mail came")
+        m = alarm_mails()[0] if alarm_mails() else {"rcpt": [], "text": ""}
         check(m["rcpt"] == ["guard@example.org"] and "CAM2 Yard: Motion" in m["text"],
               "to alarm_actions.mail_to, about CAM2's motion: %s %s" % (m["rcpt"], m["text"][-300:]))
         check("image/jpeg" in m["text"] and "motion" in m["text"].split("image/jpeg", 1)[-1][:300],
