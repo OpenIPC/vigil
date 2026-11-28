@@ -388,3 +388,5 @@ int  hal_display_grab(const hal_pic_t *pic) { (void)pic; return -1; }
 int hal_display_set_margins(const vg_margins_t *m) { (void)m; return -1; }
 int hal_display_set_picture(const vg_picture_t *p) { (void)p; return -1; }
 int hal_audio_set_volume(unsigned volume, int mute) { (void)volume; (void)mute; return -1; }
+/* No buzzer known on these boards (alarm_actions.buzzer_gpio names one). */
+int hal_buzzer(int on) { (void)on; return -1; }

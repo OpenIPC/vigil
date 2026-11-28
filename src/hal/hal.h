@@ -45,4 +45,10 @@ int  hal_init(unsigned w, unsigned h, const vg_mode_t *out);
 const hal_caps_t *hal_caps(void);
 void hal_shutdown(void);
 
+/* The board's own buzzer (the alarm rules' buzzer action), on (1) or off
+ * (0): 0, or -1 where the platform knows of none (the default
+ * alarm_actions.buzzer_gpio -1 then sounds nothing; a GPIO set there is
+ * driven through sysfs instead of this). Any thread; quick. */
+int hal_buzzer(int on);
+
 #endif /* HAL_H */

@@ -15,6 +15,7 @@
 #include "civetweb.h"
 #include "cJSON.h"
 
+#include "alarm.h"
 #include "api.h"
 #include "api_int.h"
 #include "netip_srv.h"
@@ -218,6 +219,8 @@ static int login_counted(const char *addr, int ok, const char *why)
             fe->locked_until = fe->last + (s >= 6 ? LOCKOUT_MAX_S : 1 << s);
         }
     }
+    /* The lockout begins: an alarm (alarm.h), once per run of failures. */
+    int lockout = !ok && fails == FAIL_FREE;
     int tell = why[0] && strcmp(why, g_why_told) != 0;
     if (tell) snprintf(g_why_told, sizeof g_why_told, "%s", why);
     pthread_mutex_unlock(&g_auth_lock);
@@ -225,6 +228,7 @@ static int login_counted(const char *addr, int ok, const char *why)
     /* "auth": the API's logins, the zero channel's (web.c) and ONVIF's alike */
     if (tell) vg_log("auth: cannot check passwords: %s", why);
     vg_log("auth: login failed from %s (%d in a row)", addr, fails);
+    if (lockout) alarm_report(ALARM_LOGIN_LOCKOUT, -1, ALARM_ORIG_AUTH, ALARM_PULSE, addr);
     sleep(FAIL_DELAY_S);
     return 0;
 }

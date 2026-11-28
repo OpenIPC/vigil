@@ -1,18 +1,22 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* test_sys_mgmt.c — the management layer's jobs and timers on a fake
  * system: a network change confirmed and one rolled back, NTP, mail and
- * the alarm center from events, a refused format (mgmt.h). */
+ * the alarm center from events, the alarm rules' mail and posts and the
+ * system's alarms (the cable, an address conflict), a refused format
+ * (mgmt.h). */
 #define _DEFAULT_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
+#include "alarm.h"
 #include "config.h"
 #include "events.h"
 #include "mgmt.h"
 #include "sys.h"
 #include "sys_fake.h"
+#include "sys_gpio.h"
 
 void test_sys_mgmt(void);
 
@@ -32,6 +36,22 @@ static int wait_for(const char *substr, int secs)
 {
     for (int i = 0; i < secs * 20; ++i) {
         if (fake_ran(substr)) return 1;
+        usleep(50 * 1000);
+    }
+    return 0;
+}
+
+/* Alarm `src` listed and on (`on`) or not listed, within 4 s; with
+ * `detail` when given. */
+static int wait_alarm(int src, int on, const char *detail)
+{
+    for (int i = 0; i < 80; ++i) {
+        alarm_process(time(NULL));
+        alarm_entry_t al[8];
+        int n = alarm_list(al, 8), found = 0;
+        for (int k = 0; k < n; ++k)
+            if (al[k].src == src && al[k].active && (!detail || !strcmp(al[k].detail, detail))) found = 1;
+        if (found == on) return 1;
         usleep(50 * 1000);
     }
     return 0;
@@ -132,6 +152,54 @@ void test_sys_mgmt(void)
     CHECK(wait_for("curl -K -\ncurl -K -", 5), "event: alarm post and mail: %s", fake_log);
     mgmt_services(&sv);
     CHECK(sv.alarm.last && sv.alarm.ok, "alarm status");
+
+    /* The alarm rules' actions: a mail to their own addresses, a post. */
+    fake_clear_log();
+    id = mgmt_alarm_mail("guard@example.org, boss@example.org", "CAM2: Motion", "Alarms on this recorder:\n\nx\n");
+    CHECK(wait_job(id, 5, &j) == JOB_DONE && strstr(fake_stdin, "mail-rcpt = \"guard@example.org\"") &&
+              strstr(fake_stdin, "mail-rcpt = \"boss@example.org\"") && !strstr(fake_stdin, "me@example.org"),
+          "an alarm mail to alarm_actions.mail_to: %s", fake_stdin);
+    id = mgmt_alarm_mail("", "Disk full", "x\n");
+    CHECK(wait_job(id, 5, &j) == JOB_DONE && strstr(fake_stdin, "mail-rcpt = \"me@example.org\""),
+          "... or to smtp.to");
+    fake_clear_log();
+    CHECK(mgmt_alarm_post("{\"type\":\"alarm\",\"state\":\"start\",\"source\":\"motion\"}") == 0 &&
+              wait_for("curl -K -", 5) && strstr(fake_stdin, "http://10.0.0.5:8000/events"),
+          "an alarm to the alarm center: %s", fake_stdin);
+    CHECK(mgmt_alarm_post("not json") < 0, "not JSON: refused");
+
+    /* An address conflict, the cable out: alarms for the rules. */
+    alarm_reset();
+    fake_file("/sys/class/net/eth0/flags", "0x1003\n");
+    fake_file("/sys/class/net/eth0/carrier", "1\n");
+    fake_answer("arping", 1, "");
+    fake_ifaddr("eth0", "10.0.2.15", "255.255.255.0");
+    mgmt_alarm_watch_now();
+    CHECK(wait_alarm(ALARM_IP_CONFLICT, 1, "eth0 10.0.2.15") && fake_ran("arping -D -q -c 2 -w 3 -I eth0 10.0.2.15"),
+          "arping -D answered: an address conflict (%s)", fake_log);
+    fake_file("/sys/class/net/eth0/carrier", "0\n");
+    CHECK(wait_alarm(ALARM_NET_DOWN, 1, "eth0"), "no carrier: the cable is out");
+    fake_file("/sys/class/net/eth0/carrier", "1\n");
+    fake_answer("arping", 0, "");
+    CHECK(wait_alarm(ALARM_NET_DOWN, 0, NULL), "the carrier back: over");
+    mgmt_alarm_watch_now();
+    CHECK(wait_alarm(ALARM_IP_CONFLICT, 0, NULL), "nobody else answers: over");
+    alarm_reset();
+
+    /* The buzzer on a GPIO: exported, made an output, set. */
+    fake_file("/sys/class/gpio/export", "");
+    fake_file("/sys/class/gpio/gpio34/direction", "in\n");
+    fake_file("/sys/class/gpio/gpio34/value", "0\n");
+    CHECK(sys_gpio_set(34, 1, err, sizeof err) == 0, "GPIO 34 set: %s", err);
+    t = fake_read("/sys/class/gpio/gpio34/direction");
+    char *v = fake_read("/sys/class/gpio/gpio34/value");
+    CHECK(t && v && !strcmp(t, "out") && !strcmp(v, "1"), "an output, high (%s, %s)", t, v);
+    free(t);
+    free(v);
+    CHECK(sys_gpio_set(7, 1, err, sizeof err) < 0, "GPIO 7: the kernel made nothing of the export: %s", err);
+    t = fake_read("/sys/class/gpio/export");
+    CHECK(t && !strcmp(t, "7"), "it was asked for (%s)", t);
+    free(t);
 
     /* Disks: a format must be confirmed by the name; no such disk. */
     CHECK(mgmt_disk_format("sda", "exfat", "sdb", err, sizeof err) == MGMT_EINVAL && strstr(err, "type"),

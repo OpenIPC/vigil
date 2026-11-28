@@ -41,6 +41,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "alarm.h"
 #include "api_int.h"
 #include "auth.h"
 #include "cJSON.h"
@@ -506,6 +507,7 @@ static int locked_out(uint32_t ip)
 static void login_result(uint32_t ip, int ok)
 {
     time_t now = mono();
+    int locked = 0;
     pthread_mutex_lock(&g_lock);
     size_t n = sizeof g_fail / sizeof g_fail[0], k = n, old = 0;
     for (size_t i = 0; i < n; ++i) {
@@ -525,9 +527,16 @@ static void login_result(uint32_t ip, int ok)
         if (++g_fail[k].fails >= FAILS_MAX) {
             g_fail[k].fails = 0;
             g_fail[k].until = now + LOCK_SECS;
+            locked = 1;
         }
     }
     pthread_mutex_unlock(&g_lock);
+    if (locked) {
+        char a[24];
+        snprintf(a, sizeof a, "NETIP %u.%u.%u.%u", (unsigned)(ip >> 24), (unsigned)(ip >> 16 & 255),
+                 (unsigned)(ip >> 8 & 255), (unsigned)(ip & 255));
+        alarm_report(ALARM_LOGIN_LOCKOUT, -1, ALARM_ORIG_AUTH, ALARM_PULSE, a);
+    }
 }
 
 /* A session id nobody can guess: a second connection that names it gets
