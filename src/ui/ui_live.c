@@ -45,6 +45,14 @@
  * a speaker among its icons; the selected tile, when its camera has sound
  * and is not the one heard, a dimmed speaker to click.
  *
+ * Talk (where the recorder has an audio input: model->talk_start): the
+ * camera shown in single view, when it takes talk, has a chip at the
+ * bottom: held, the recorder's microphone goes to its speaker while held;
+ * a short click talks until the next one; T does the same, Esc stops.
+ * The chip says connecting, talking (with the input's level) or who else
+ * is talking to that camera; a talk that ends by itself says why in a
+ * toast. Leaving the camera (another view, PTZ, a menu) stops it.
+ *
  * Alarms (alarm.h, through model->alarms): a rule's popup shows its camera
  * full screen for a while and then the view before, as a double click
  * would but by itself, unless the user changed the view meanwhile, and
@@ -75,6 +83,9 @@
 #define NAME_W        200       /* px a name takes at most, for keeping it off the clock */
 #define ICONS_W       140       /* ... the icons: REC and a few events at once */
 #define ICON_PX       20        /* the icons' size (icons.h) */
+#define TALK_POLL     150       /* ms between looks at the talk's state */
+#define TALK_HOLD     300       /* ms: a press longer talks while held, a shorter one until the next */
+#define TALK_METER_W  80
 
 typedef struct {
     int         ch;
@@ -130,6 +141,13 @@ static struct {
     int        pop_ch, pop_layout, pop_page, pop_fs, pop_fs_layout, pop_fs_page;
     lv_timer_t *pop_timer;
     lv_obj_t  *alarm_chip, *alarm_text;
+    /* Talking to the camera shown: the chip, the channel this screen
+     * talks to (-1 none), pressed when (0: not held), latched (a click:
+     * until the next), the press that was a stop. */
+    lv_obj_t  *talk_chip, *talk_icon, *talk_text, *talk_meter, *talk_level;
+    lv_timer_t *talk_timer;
+    int        talk_ch, talk_latched, talk_stop_press;
+    uint32_t   talk_down_ms;
 } L;
 
 static int n_channels(void)
@@ -1399,9 +1417,20 @@ static void key_async(void *arg)
     }
 }
 
+static void talk_key_async(void *u);
+static void talk_end(void);
+
 int ui_live_key(uint32_t key, unsigned mods)
 {
     if (ui_ptz_is_open()) return ui_ptz_key(key, mods);
+    if (key == 't' || key == 'T') {
+        lv_async_call(talk_key_async, NULL);
+        return 1;
+    }
+    if (key == LV_KEY_ESC && L.talk_ch >= 0) {
+        talk_end();
+        return 1;
+    }
     int act;
     switch (key) {
     case '1': act = ACT_LAYOUT + 1; break;
@@ -1426,6 +1455,194 @@ int ui_live_key(uint32_t key, unsigned mods)
     }
     lv_async_call(key_async, (void *)(intptr_t)act);
     return 1;
+}
+
+/* ---- talking to the camera shown (the recorder's audio input) ----------------------------- */
+
+/* The channel the chip is for: single view's camera, when the recorder
+ * can talk and nothing covers the view; -1 otherwise. */
+static int talk_cam(void)
+{
+    if (!ui_model()->talk_start || !ui_model()->talk_get || L.layout != 1 || !L.n_cells || ui_ptz_is_open() ||
+        lv_screen_active() != L.scr)
+        return -1;
+    int ch = L.cells[0].ch;
+    if (ch < 0) return -1;
+    ui_ch_status_t s = ui_channel(ch)->status;
+    return s == UI_CH_EMPTY || s == UI_CH_DISABLED ? -1 : ch;
+}
+
+static void talk_refresh(void);
+
+static void talk_now(void *arg)
+{
+    int ch = (int)(intptr_t)arg;
+    if (ch != talk_cam()) return;               /* the view changed under a login */
+    char why[160];
+    if (ui_model()->talk_start(ch, ui_session_user(), why, sizeof why) < 0) {
+        ui_toast(UI_TOAST_BAD, "CAM%d: %s", ch + 1, why);
+        L.talk_ch = -1;
+    } else {
+        L.talk_ch = ch;
+    }
+    talk_refresh();
+}
+
+static void talk_begin(int ch, int latched)
+{
+    L.talk_latched = latched;
+    ui_with_perm(UI_PERM_TALK, talk_now, (void *)(intptr_t)ch);
+}
+
+static void talk_end(void)
+{
+    if (L.talk_ch >= 0 && ui_model()->talk_stop) ui_model()->talk_stop();
+    L.talk_ch = -1;
+    L.talk_latched = 0;
+    L.talk_down_ms = 0;
+    talk_refresh();
+}
+
+static void talk_press_cb(lv_event_t *e)
+{
+    lv_event_code_t code = lv_event_get_code(e);
+    int ch = talk_cam();
+    if (code == LV_EVENT_PRESSED) {
+        L.talk_stop_press = 0;
+        if (L.talk_ch >= 0) {                   /* talking (a click's latch): this press stops it */
+            L.talk_stop_press = 1;
+            talk_end();
+            return;
+        }
+        if (ch < 0) return;
+        L.talk_down_ms = lv_tick_get();
+        talk_begin(ch, 0);
+    } else if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
+        if (L.talk_stop_press || !L.talk_down_ms) {
+            L.talk_stop_press = 0;
+            return;
+        }
+        uint32_t held = lv_tick_elaps(L.talk_down_ms);
+        L.talk_down_ms = 0;
+        if (code == LV_EVENT_RELEASED && held < TALK_HOLD && L.talk_ch >= 0) L.talk_latched = 1;
+        else if (!L.talk_latched) talk_end();
+    }
+}
+
+static void talk_make_chip(void)
+{
+    L.talk_chip = lv_obj_create(L.scr);
+    ui_plain(L.talk_chip);
+    lv_obj_add_style(L.talk_chip, &ui_st_chip, 0);
+    lv_obj_set_style_border_width(L.talk_chip, 2, 0);
+    lv_obj_set_style_pad_hor(L.talk_chip, VG_SPACE_MD, 0);
+    lv_obj_set_style_pad_ver(L.talk_chip, VG_SPACE_SM, 0);
+    lv_obj_set_style_pad_column(L.talk_chip, VG_SPACE_SM, 0);
+    lv_obj_set_size(L.talk_chip, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_layout(L.talk_chip, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(L.talk_chip, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(L.talk_chip, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_add_flag(L.talk_chip, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(L.talk_chip, talk_press_cb, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(L.talk_chip, talk_press_cb, LV_EVENT_RELEASED, NULL);
+    lv_obj_add_event_cb(L.talk_chip, talk_press_cb, LV_EVENT_PRESS_LOST, NULL);
+    L.talk_icon = ui_icon(L.talk_chip, &ui_icon_talk, VG_COLOR_TEXT);
+    L.talk_text = ui_label(L.talk_chip, "", VG_FONT_MD_LV, UI_C(TEXT));
+    /* The level: square and opaque, as everything over the video. */
+    L.talk_meter = lv_obj_create(L.talk_chip);
+    ui_plain(L.talk_meter);
+    ui_inert(L.talk_meter);
+    lv_obj_set_size(L.talk_meter, TALK_METER_W, 8);
+    lv_obj_set_style_bg_opa(L.talk_meter, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(L.talk_meter, UI_C(LINE), 0);
+    L.talk_level = lv_obj_create(L.talk_meter);
+    ui_plain(L.talk_level);
+    ui_inert(L.talk_level);
+    lv_obj_set_size(L.talk_level, 0, 8);
+    lv_obj_set_style_bg_opa(L.talk_level, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(L.talk_level, UI_C(OK), 0);
+}
+
+static void talk_refresh(void)
+{
+    int ch = talk_cam();
+    if (L.talk_ch >= 0 && ch != L.talk_ch) {    /* the camera left the view */
+        if (ui_model()->talk_stop) ui_model()->talk_stop();
+        L.talk_ch = -1;
+        L.talk_latched = 0;
+        L.talk_down_ms = 0;
+    }
+    ui_talk_t t;
+    if (ch >= 0) ui_model()->talk_get(ch, &t);
+    if (ch >= 0 && L.talk_ch == ch && t.state == UI_TALK_IDLE) {    /* ended by itself */
+        if (t.error[0]) ui_toast(UI_TOAST_BAD, "CAM%d: talk ended: %s", ch + 1, t.error);
+        L.talk_ch = -1;
+        L.talk_latched = 0;
+    }
+    if (ch < 0 || (t.supported == 0 && t.state == UI_TALK_IDLE)) {
+        if (L.talk_chip) lv_obj_add_flag(L.talk_chip, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+    if (!L.talk_chip) talk_make_chip();
+    uint32_t border = VG_COLOR_LINE, icon = VG_COLOR_TEXT;
+    int meter = 0;
+    char cam[48];
+    ui_chan_title(ch, cam, sizeof cam);
+    if (t.state == UI_TALK_TALKING) {
+        lv_label_set_text_fmt(L.talk_text, "Talking to %s%s%s%s: %s", cam, t.codec[0] ? " (" : "", t.codec,
+                              t.codec[0] ? ")" : "", L.talk_latched ? "click or T to stop" : "let go to stop");
+        border = icon = VG_COLOR_BAD;
+        meter = 1;
+    } else if (t.state == UI_TALK_CONNECTING || L.talk_ch == ch) {
+        lv_label_set_text_fmt(L.talk_text, "Connecting to %s...", cam);
+        border = icon = VG_COLOR_ACCENT;
+    } else if (t.busy) {
+        lv_label_set_text_fmt(L.talk_text, "%s is talking to this camera", t.who);
+        icon = VG_COLOR_TEXT2;
+    } else {
+        lv_label_set_text(L.talk_text, t.supported < 0 ? "Talk (asking the camera...)" : "Hold to talk, or click (T)");
+    }
+    lv_obj_set_style_border_color(L.talk_chip, lv_color_hex(border), 0);
+    lv_obj_set_style_image_recolor(L.talk_icon, lv_color_hex(icon), 0);
+    show(L.talk_meter, meter);
+    lv_obj_set_width(L.talk_level, (int32_t)(TALK_METER_W * (t.level > 100 ? 100 : t.level) / 100));
+    lv_obj_align(L.talk_chip, LV_ALIGN_BOTTOM_MID, 0, -(VG_SPACE_LG + 56));
+    lv_obj_remove_flag(L.talk_chip, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(L.talk_chip);
+}
+
+static void talk_timer_cb(lv_timer_t *t)
+{
+    (void)t;
+    if (L.talk_ch >= 0 || talk_cam() >= 0 || (L.talk_chip && !lv_obj_has_flag(L.talk_chip, LV_OBJ_FLAG_HIDDEN)))
+        talk_refresh();
+}
+
+/* T: talk to the camera shown, until T again (or Esc). */
+static void talk_key(void)
+{
+    if (L.talk_ch >= 0) {
+        talk_end();
+        return;
+    }
+    int ch = talk_cam();
+    if (ch < 0) {
+        if (ui_model()->talk_start && L.layout != 1) ui_toast(UI_TOAST_WARN, "Talk: show the camera full screen first");
+        return;
+    }
+    ui_talk_t t;
+    ui_model()->talk_get(ch, &t);
+    if (t.supported == 0) {
+        ui_toast(UI_TOAST_WARN, "CAM%d has no talk%s%s", ch + 1, t.error[0] ? ": " : "", t.error);
+        return;
+    }
+    talk_begin(ch, 1);
+}
+
+static void talk_key_async(void *u)
+{
+    (void)u;
+    talk_key();
 }
 
 /* ---- events --------------------------------------------------------------------------------- */
@@ -1672,5 +1889,7 @@ lv_obj_t *ui_live_create(void)
     lv_subject_add_observer_obj(&ui_subj_config, osd_cb, L.scr, NULL);
     lv_subject_add_observer_obj(&ui_subj_config, live_cfg_cb, L.scr, NULL);
     L.alert_timer = lv_timer_create(alert_tick_cb, 250, NULL);
+    L.talk_ch = -1;
+    L.talk_timer = lv_timer_create(talk_timer_cb, TALK_POLL, NULL);
     return L.scr;
 }

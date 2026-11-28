@@ -27,5 +27,5 @@ set(VIGIL_UI_COLOR_DEPTH 32)        # the GOP takes ARGB8888
 set(_ss ${CMAKE_SOURCE_DIR}/src/platform/sigmastar)
 set(VIGIL_PLATFORM_SOURCES ${_ss}/hal_sigmastar.c ${_ss}/hal_ui_fbdev.c)
 set(VIGIL_PLATFORM_INCLUDES ${SIGMASTAR_INCLUDE_DIR})
-# libmi_ao.so takes CamOs* from libmi_common.so without saying so (no NEEDED).
-set(VIGIL_PLATFORM_LIBS -L${SIGMASTAR_LIB_DIR} mi_vdec mi_disp mi_ao mi_common mi_sys)
+# libmi_ao.so and libmi_ai.so take CamOs* from libmi_common.so without saying so (no NEEDED).
+set(VIGIL_PLATFORM_LIBS -L${SIGMASTAR_LIB_DIR} mi_vdec mi_disp mi_ao mi_ai mi_common mi_sys)

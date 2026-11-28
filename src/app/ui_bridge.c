@@ -30,6 +30,7 @@
 #include "logs.h"
 #include "log.h"
 #include "ptz.h"
+#include "talk_local.h"
 #include "ui_bridge.h"
 #include "ui_logs.h"
 
@@ -652,6 +653,43 @@ _Static_assert((int)UI_PTZ_READY == (int)PTZ_READY && (int)UI_PTZ_ERROR == (int)
                    (unsigned)UI_PTZ_CAP_IRIS == (unsigned)PTZ_CAP_IRIS && UI_PTZ_PRESETS == PTZ_PRESETS_MAX,
                "ui_ptz_t follows ptz_info_t");
 
+/* ---- talking to a camera from the recorder (talk_local.h) ---------------------------- */
+
+static int talk_start_ui(int ch, const char *user, char *why, size_t cap)
+{
+    char owner[TALK_OWNER_LEN];
+    snprintf(owner, sizeof owner, "%s (screen)", user && user[0] ? user : "the recorder");
+    char who[TALK_OWNER_LEN];
+    int rc = talk_local_start(ch, owner, who, sizeof who);
+    if (rc == TALK_OK) return 0;
+    if (rc == TALK_EBUSY) snprintf(why, cap, "%s is talking to this camera", who);
+    else if (rc == TALK_ENOTALK) snprintf(why, cap, "No talk: %s", who);
+    else snprintf(why, cap, "%s", who[0] ? who : talk_rc_text(rc));
+    return -1;
+}
+
+static void talk_get_ui(int ch, ui_talk_t *out)
+{
+    memset(out, 0, sizeof *out);
+    talk_info_t in;
+    if (talk_info(ch, &in, 1) < 0) return;
+    out->supported = in.state == TALK_READY ? 1 : in.state == TALK_NONE || in.state == TALK_OFF ? 0 : -1;
+    if (out->supported == 0) snprintf(out->error, sizeof out->error, "%s", in.error);
+    talk_local_t l;
+    talk_local_state(&l);
+    if (l.ch == ch) {
+        out->state = l.st.state == TALK_S_TALKING ? UI_TALK_TALKING : UI_TALK_CONNECTING;
+        snprintf(out->codec, sizeof out->codec, "%s", audio_codec_name(l.st.codec));
+        out->level = l.level;
+    } else {
+        if (l.error[0]) snprintf(out->error, sizeof out->error, "%s", l.error);
+        if (in.busy) {
+            out->busy = 1;
+            snprintf(out->who, sizeof out->who, "%s", in.owner);
+        }
+    }
+}
+
 static int ptz_info_ui(int ch, ui_ptz_t *out)
 {
     static ptz_info_t i;                /* the UI's thread only */
@@ -834,6 +872,10 @@ int ui_bridge_init(ui_model_t *m)
     /* The cameras' sound, where the board plays some (audio_out.h runs). */
     m->audio_select = hal_caps()->audio_out ? audio_out_select : NULL;
     m->audio_selected = hal_caps()->audio_out ? audio_out_selected : NULL;
+    /* Talking to the cameras, where the board has an input (or -A). */
+    m->talk_start = talk_local_available() ? talk_start_ui : NULL;
+    m->talk_stop = talk_local_available() ? talk_local_stop : NULL;
+    m->talk_get = talk_local_available() ? talk_get_ui : NULL;
     ui_logs_set_source(ui_logs_bridge());
     return 0;
 }

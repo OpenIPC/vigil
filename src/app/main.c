@@ -65,6 +65,7 @@
 #include "mgmt_backup.h"
 #include "ptz.h"
 #include "talk.h"
+#include "talk_local.h"
 #include "onvif_events.h"
 #include "rtsp_server.h"
 #include "secret.h"
@@ -205,7 +206,7 @@ static void log_to_syslog_stop(void)
 
 static void usage(const char *argv0)
 {
-    printf("usage: %s [-f FILE] [-c URL]... [-o DIR|none] [-S SECS] [-K N] [-t SECS] [-a CH[:WAV]] [-s] [-w OUT]\n"
+    printf("usage: %s [-f FILE] [-c URL]... [-o DIR|none] [-S SECS] [-K N] [-t SECS] [-a CH[:WAV]] [-A WAV] [-s] [-w OUT]\n"
            "  -f FILE  configuration (default %s; missing = defaults);\n"
            "           YAML, or JSON when the name ends in .json\n"
            "  -c URL   camera source, in tile order (up to %d); replaces the file's cameras:\n"
@@ -218,6 +219,8 @@ static void usage(const char *argv0)
            "  -t SECS  exit after SECS seconds (default: run until SIGINT)\n"
            "  -a CH[:WAV]  play camera CH's sound (1-based) from the start; with WAV,\n"
            "           into that file (48 kHz 16-bit stereo) instead of the HDMI output\n"
+           "  -A WAV   talking to a camera from the recorder (the screen's Talk) takes\n"
+           "           this file (16-bit PCM, looped) instead of the board's audio input\n"
            "  -s       log to syslog (tag vigil) instead of stderr\n"
            "  -w OUT   write the configuration (the file with the options applied) to\n"
            "           OUT and exit: YAML, or JSON when OUT ends in .json; - = stdout\n"
@@ -647,7 +650,7 @@ int main(int argc, char **argv)
         const char *a = argv[i];
         if (!strcmp(a, "-s"))
             use_syslog = 1;
-        else if (a[0] == '-' && a[1] && !a[2] && strchr("fcoSKtw", a[1]))
+        else if (a[0] == '-' && a[1] && !a[2] && strchr("fcoSKtwA", a[1]))
             ++i;                                    /* skip the option's value */
     }
 
@@ -685,6 +688,8 @@ int main(int argc, char **argv)
             run_secs = atoi(v);
         } else if (!strcmp(a, "-w") && v) {
             write_path = v;
+        } else if (!strcmp(a, "-A") && v) {
+            talk_local_set_wav(v);
         } else if (!strcmp(a, "-a") && v) {
             audio_ch = atoi(v);
             const char *colon = strchr(v, ':');
@@ -862,6 +867,7 @@ int main(int argc, char **argv)
         api_stop();
         alarm_stop();
         ptz_shutdown();                 /* every move stopped before the channels go */
+        talk_local_shutdown();
         talk_shutdown();                /* every camera told to stop talking */
         snapshot_stop();
         disc_shutdown();

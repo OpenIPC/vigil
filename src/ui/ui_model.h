@@ -82,6 +82,22 @@ typedef struct {
     int x, y, w, h;
 } ui_rect_t;
 
+/* ---- talking to a camera ----------------------------------------------------------- */
+
+/* A channel's talk as the screen shows it: whether the camera takes it
+ * (the core's talk_info), whether this screen talks to it now (the app's
+ * talk_local), or someone else does. */
+enum { UI_TALK_IDLE = 0, UI_TALK_CONNECTING, UI_TALK_TALKING };
+typedef struct {
+    int      supported;             /* 1 the camera takes talk, 0 not, -1 not known yet */
+    int      state;                 /* UI_TALK_*: this screen's talk to the channel */
+    int      busy;                  /* someone else talks to it: `who` */
+    char     who[112];
+    char     codec[12];             /* "G.711A" while talking */
+    unsigned level;                 /* the input's level, 0..100, while talking */
+    char     error[112];            /* why not (supported 0), or why the last talk ended */
+} ui_talk_t;
+
 /* ---- PTZ ------------------------------------------------------------------------ */
 
 /* A channel's PTZ (the core's ptz_info_t): its state, what it can do
@@ -869,6 +885,16 @@ typedef struct ui_model {
     int  (*audio_selected)(void);
     /* Backup (NULL: none in this build). */
     const ui_vbackup_t *vbackup;
+
+    /* Talking to a camera from the recorder's own audio input (NULL: the
+     * board has none). talk_start, as `user` ("": nobody logged in on the
+     * screen): 0, or -1 with `why` (busy: who talks; no talk; the input
+     * would not start); talk_stop lets go; talk_get
+     * says how it goes (asking starts finding out whether the camera
+     * takes talk). Each returns at once. */
+    int  (*talk_start)(int ch, const char *user, char *why, size_t cap);
+    void (*talk_stop)(void);
+    void (*talk_get)(int ch, ui_talk_t *out);
 } ui_model_t;
 
 enum { UI_OUT_MARGINS = 1u, UI_OUT_PICTURE = 2u, UI_OUT_AUDIO = 4u };
