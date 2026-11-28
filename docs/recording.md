@@ -118,8 +118,8 @@ applies) up to the point written so far:
   CRC. Rewritten in place when the chunk closes, with its end time and the
   offset of `vgix`.
 - **`moov`**: one video track (H.264 `avc1` / H.265 `hvc1` with the
-  parameter sets in `avcC`/`hvcC`), and later one audio track. Timescale
-  90 kHz. A stream that changes size or codec closes the chunk and opens a
+  parameter sets in `avcC`/`hvcC`), timescale 90 kHz, and, when the
+  camera sends sound, one audio track ([The sound](#the-sound)). A stream that changes size or codec closes the chunk and opens a
   new one: one chunk, one format.
 - **Fragments**: one per GOP, cut at the keyframe that starts the next
   one, at most `record.fragment_s` (default 4 s; a longer GOP is cut at
@@ -138,6 +138,65 @@ applies) up to the point written so far:
 
 A chunk file copied off the disk plays in VLC or ffmpeg as it is, and
 `vgix` lets any tool find events and times without the index.
+
+### The sound
+
+The camera's sound (vigil's `audio` branch: G.711, AAC or Opus from its
+main stream, `vg_audio_t` frames stamped on the video's clock) is track 2
+of the same chunk, recorded as it came, never transcoded:
+
+| Camera | Sample entry | Codec box | Timescale | MSE codecs |
+|---|---|---|---|---|
+| AAC | `mp4a` | `esds` (MPEG-4 audio, the AudioSpecificConfig) | its rate | `mp4a.40.2` (`.5` HE-AAC) |
+| Opus | `Opus` | `dOps` (InputSampleRate 48000, as the entry's) | 48000 | `opus` |
+| G.711 A-law, µ-law | `alaw`, `ulaw` | none | its rate (8000) | none |
+
+- Each fragment's `moof` has a second `traf` (track 2: `tfhd`, `tfdt` in
+  the audio's timescale, `trun` with each frame's size and duration);
+  the `mdat` holds the fragment's pictures, then its sound. The frames in
+  a fragment are those whose time falls before the keyframe that cuts
+  the next one; a gap in the sound (lost frames, a reconnect) shows as a
+  `tfdt` past the end of the previous fragment's sound.
+- An edit list is per track, in its own timescale: `mp4_init_edit`
+  scales the video's media time into the audio's.
+- VLC and ffmpeg play all of it. Browsers (MSE) play AAC everywhere, Opus
+  in MP4 in Chrome, Edge and Firefox (Safari's support varies with its
+  version), and G.711 nowhere: a G.711 camera's recordings need the
+  sound transcoded for the web (recommended: to Opus with libopus's
+  encoder, cheap at 8 kHz mono), the picture plays without it.
+
+How it is written (`rec_pool.c`):
+
+- `channel.c`'s `on_audio` hands the main session's frames to
+  `rec_store_put_audio` while the pictures are recorded (the schedule and
+  a hold stop both); they go through the writer's queue with the AUs,
+  dropped, never waited for, when it is full or the pictures are dropping
+  to a keyframe.
+- A chunk opens with the camera's sound as the writer last saw it
+  (`vg_audio_info_t` to `mp4_audio_t`: PCMA `alaw`, PCMU `ulaw`, AAC with
+  its config, Opus with PreSkip 0: RTP and NETIP do not carry the
+  encoder's). A chunk opened before any sound (a NETIP camera's first
+  picture comes before its first audio frame) keeps 1 KiB of room in its
+  first fragment: sound arriving during that fragment rewrites the init
+  with the audio track in place (then the chunk header with its new
+  length), so a reconnect does not cost a chunk. Sound of another format
+  than the chunk's, or sound coming later into a chunk without it, closes
+  the chunk at the next keyframe, as a picture that changes size does;
+  `RCF_AUDIO` marks a chunk with sound.
+- The fragment's frames are kept in RAM (at most 512 frames, 512 KiB) and
+  written after its pictures when the fragment is cut; the moof keeps
+  room for their traf. Their time is the camera's (on the pictures'
+  clock, the same anchor), in samples from the chunk's start, carried on
+  from the fragment before when it follows on within 200 ms, a gap
+  otherwise; a gap between two frames lengthens the first.
+- The recovery after a power cut checks the mdat against both trafs.
+- Readers: `rec_q_send` moves each fragment's sound with its pictures
+  (the same distance between them, in the sound's timescale), keep or
+  remove the gaps; exports keep track 2 whatever its codec, with its edit
+  list; the plan's `codecs` add the sound's when MSE takes it, and the
+  API's MSE init and fragments leave G.711 out (`mp4_init_drop_audio`,
+  the audio traf turned into a `free` box of the same size: the
+  `Content-Length` stays what the fragment table says).
 
 ### The index
 
@@ -311,6 +370,17 @@ without re-encoding:
 - Destinations: the browser (download), a USB stick on the recorder, a
   share. A watermark-free file: the recorder signs nothing yet.
 
+To a USB stick or a share, exports are **backup jobs** in vigild
+([management.md](management.md#video-backup), `src/core/bak_jobs.c`): a job reads
+the store through `src/core/bak_rec.c` (the spans, sizes estimated from the
+chunk table; the cut at a size; the export above, fragment by fragment
+into a file), paced to a rate and held back while the writer's queue is
+over half full, so recording never waits for it. A size cut or a format
+change ends a file at a fragment's start, and the next file starts with
+that fragment (`rec_q_plan`'s `cont`), so the parts hold every frame once.
+Files are `CAM<n>_<name>_<YYYYmmdd-HHMMSS>-<HHMMSS>.mp4`. The browser's
+download stays `GET /api/v1/record/export.mp4`.
+
 ## The API
 
 Under `/api/v1/record/` (permission `playback`):
@@ -367,7 +437,8 @@ from the file names and the frame count, but not planned.)
    ring and quota order, a 24 h range export across chunks with gaps.
 2. **Playback**: on the screen (timeline, calendar, speeds, four cameras)
    and in the browser (MSE player in the web UI, sub-stream and keyframe
-   modes), classic MP4 export, export to USB and shares.
+   modes), classic MP4 export, export to USB and shares (built: the
+   backup jobs, fMP4 only so far).
 3. **Events**: camera events (NETIP alarms, ONVIF events) into the log and
    the timeline, event recording with pre/post (built: "Pre and post"
    below), search by type. The alarm rules' record action (`alarm_record`

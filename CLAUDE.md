@@ -57,7 +57,8 @@ comments; options override the file.
 
 - `src/core/` — channel threads, the access-unit normalizer (`au_norm`), SPS
   parsing, the recording store (`rec_store`, `rec_pool`, `rec_read`, `mp4`:
-  `docs/recording.md`), the segment writer (local inputs), events, small net/md5 helpers, the
+  `docs/recording.md`), the video backup jobs that copy recordings to files
+  (`bak_jobs.c`, reading the store through `bak_rec.c`), the segment writer (local inputs), events, small net/md5 helpers, the
   passwords' cipher (`secret.c`, AES-GCM through libmbedcrypto), random
   numbers (`vg_random.c`: strong for keys, nonces and session tokens,
   refused before the kernel's pool is ready; weak only where a value just
@@ -94,7 +95,8 @@ comments; options override the file.
   `src/core/onvif_proto.c`).
 - `src/sys/` — looking after the system vigild runs on (`docs/management.md`):
   interfaces, time zone and NTP, host name, disks (with SMART and a surface
-  scan), network storage, mail and DDNS through curl, and `mgmt.c`, the jobs and timers both front ends use.
+  scan), network storage, mail and DDNS through curl, and `mgmt.c`, the jobs and timers both front ends use;
+  `mgmt_backup.c`, where backups may go.
   Linux, outside the POSIX-only core; every file and command goes through
   `sys.h` (a root prefix and replaceable actions), so `test_sys` runs it all
   on a fake system.

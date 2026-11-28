@@ -43,7 +43,9 @@ typedef struct {
     int          n;
     uint8_t     *init;                  /* the first chunk's init segment */
     uint32_t     init_len;
-    char         codecs[64];
+    char         codecs[64];            /* video, and the sound's when MSE takes it */
+    unsigned     arate;                 /* the sound's rate (track 2's timescale); 0: none */
+    int          amse;                  /* ... and MSE takes it (AAC, Opus; not G.711) */
     uint16_t     width, height;
     int          format_change;         /* stopped at a chunk of another format: at next_us */
     uint64_t     next_us;               /* where the fragments after these start (0: none known) */
@@ -63,9 +65,13 @@ void rec_plan_free(rec_plan_t *pl);
 typedef int (*rec_sink_fn)(void *user, const void *data, size_t len);
 
 enum { REC_GAPS_KEEP = 0, REC_GAPS_REMOVE = 1 };
+/* With either: leave the sound out (its traf turned into a 'free' box),
+ * for a player given the init without it (mp4_init_drop_audio). */
+#define REC_SEND_NO_AUDIO 0x10
 
 /* The plan's fragments, their decode times re-based: KEEP, absolute time
- * less `base_tick` (gaps stay on the clock); REMOVE, one after the other.
+ * less `base_tick` (gaps stay on the clock); REMOVE, one after the other;
+ * the sound's kept where it was against the pictures.
  * Sequence numbers from `seq0`. 0, or -1 (a read failed, a chunk was
  * reused meanwhile, or the sink stopped). */
 int rec_q_send(rec_pool_t *p, const rec_plan_t *pl, int64_t base_tick, int gaps, uint32_t seq0, rec_sink_fn fn,

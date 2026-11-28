@@ -341,7 +341,10 @@ alarm center, QoS), `system` (time, host name, the UI's settings, the whole
 configuration), `users` (accounts, and the `api`, `web` and
 `rtsp_server` sections, which decide who gets in at all), `remote` (the [zero
 channel](#zero-channel): the screen, mouse and keyboard from a browser,
-which is the console). Two groups always exist: **admin**, every
+which is the console), `backup` (copying recordings to files on the
+recorder's disks and shares, [Video backup](#video-backup): apart from `storage`,
+which formats disks, and from `playback`, which is enough to download a
+recording to the browser). Two groups always exist: **admin**, every
 permission, which cannot be changed or deleted, and **user**, live view
 and playback to start with, which can be changed but not deleted. At most
 16 groups and 32 users; user and group names are 1 to 31 of `a-z 0-9 _ . -`.
@@ -890,6 +893,7 @@ Errors are `{"error": "…"}`; validation errors add a list:
 | `POST /api/v1/discovery/autoadd` | Add every new device to the empty channels. |
 | `POST /api/v1/devices/test` | Connect to a camera described by hand: codec and size, or why not. |
 | `GET /api/v1/record/…` | The recordings: status, days, spans, events, MSE pieces, export ([Recordings](#recordings)). |
+| `… /api/v1/backup/…` | Video backups to the recorder's disks and shares: destinations, search, jobs ([Video backup](#video-backup)). |
 | `GET /api/v1/logs/...` | The alarm, operation and system logs ([Logs](#logs)). |
 
 A `PUT` is validated as a whole (every error is reported, at most 16 listed,
@@ -955,7 +959,8 @@ For example:
       "events": ["motion"], "decoding": true, "view": "main", "no_decoder": false, "recording": true, "rec_state": "recording",
       "rec_bytes": 73400320,
       "codec": "H.265", "width": 1920, "height": 1080, "fps": 25,
-      "main_kbps": 4096, "sub_kbps": 0 }
+      "main_kbps": 4096, "sub_kbps": 0,
+      "audio": { "codec": "G.711A", "rate": 8000, "channels": 1 } }
   ]
 }
 ```
@@ -1008,7 +1013,10 @@ until the stream says. `main_kbps` and `sub_kbps` are what each stream
 brings in, kbit/s of video averaged over 2 s (0 while it does not run);
 the platform's `max_in_kbps` is the chip's rated incoming bandwidth for
 network cameras, every stream together (0: not known), which the Channels
-page shows their sum against.
+page shows their sum against. `audio` is the camera's sound while it
+arrives (its main stream's: `codec` `G.711A`, `G.711U`, `AAC` or `Opus`,
+`rate` in Hz, `channels`), `null` when it sends none, uses a codec vigil
+does not take, or `cameras[].audio` is `off`.
 
 ### `GET /api/v1/schema`
 
@@ -1670,9 +1678,9 @@ default) or `sub`. Reading needs `playback`. With no pool mounted (no
 | `GET /api/v1/record/days?camera=&stream=&month=YYYY-MM` | `{"days": [1, 5, 28]}`: the days of the month (local time) with video. |
 | `GET /api/v1/record/spans?camera=&stream=&from=&to=` | `{"spans": [{"from", "to", "events": [{"time", "type", "duration"}]}]}`: the recorded spans in the range, in time order, each with the events in it. |
 | `GET /api/v1/record/events?camera=&type=&from=&to=&limit=&order=asc\|desc` | `{"events": [{"time", "duration", "camera", "type", "recorded"}]}`: events starting in the range (camera and type optional; types as in [Camera events](#camera-events)); `recorded`: the camera's stream was being recorded then; `duration` so far for one going on. `limit` 1..100000, default 1000. |
-| `GET /api/v1/record/init?camera=&stream=&at=` | The MSE init segment (`ftyp`+`moov`) of the video at or after `at`; `X-Vigil-Codecs` has the codecs string for `MediaSource.isTypeSupported` (`avc1.640028`, `hvc1.1.6.L120.90`). |
-| `GET /api/v1/record/fragments?camera=&stream=&from=&count=&cont=&base=` | `count` (1..64, default 4) fragments (`moof`+`mdat`), from the one holding `from` back to its keyframe, or with `cont=1` from the first starting at or after `from`. Their decode times are seconds since `base` (default: local midnight of `from`, in `X-Vigil-Base`), so requests one after another make one timeline; `X-Vigil-Next` is where the next request starts (`cont=1`). `X-Vigil-Format-Change: 1`: the video after these is of another format: ask for a new init there. |
-| `GET /api/v1/record/export.mp4?camera=&stream=&from=&to=&gaps=&layout=frag` | The range as one fragmented MP4, made while it is sent (`Content-Length` known ahead, `Content-Disposition` `CAM1_YYYYmmdd_HHMMSS.mp4`): the init segment with an edit list that starts the picture at `from` and the durations filled in, a segment index (`sidx`: each fragment's size and time, for a player to know the length and seek), then the fragments from the keyframe at or before `from` to the one holding `to`. `gaps=keep` (default) keeps the gaps on the clock; `remove` plays the spans one after the other; `split` answers `{"files": [{"from", "to", "url"}]}`, one export per span. A change of format inside the range ends the file there (`X-Vigil-Format-Change`). `layout=faststart` is not there yet (`501`). `404`: no video in the range. |
+| `GET /api/v1/record/init?camera=&stream=&at=` | The MSE init segment (`ftyp`+`moov`) of the video at or after `at`; `X-Vigil-Codecs` has the codecs string for `MediaSource.isTypeSupported` (`avc1.640028`, `hvc1.1.6.L120.90`), with the camera's sound when a browser plays it (`avc1.640028,mp4a.40.2`, `…,opus`). `X-Vigil-Audio`: `included`, `none`, or `left out` (G.711, which MSE does not take: the init has the picture alone, and the fragments' sound is hidden, a `free` box, so the picture plays). |
+| `GET /api/v1/record/fragments?camera=&stream=&from=&count=&cont=&base=` | `count` (1..64, default 4) fragments (`moof`+`mdat`), from the one holding `from` back to its keyframe, or with `cont=1` from the first starting at or after `from`. Their decode times are seconds since `base` (default: local midnight of `from`, in `X-Vigil-Base`), so requests one after another make one timeline; `X-Vigil-Next` is where the next request starts (`cont=1`). `X-Vigil-Format-Change: 1`: the video after these is of another format (or another sound: a chunk of its own): ask for a new init there. |
+| `GET /api/v1/record/export.mp4?camera=&stream=&from=&to=&gaps=&layout=frag` | The range as one fragmented MP4, made while it is sent (`Content-Length` known ahead, `Content-Disposition` `CAM1_YYYYmmdd_HHMMSS.mp4`): the init segment with an edit list that starts the picture at `from` and the durations filled in, a segment index (`sidx`: each fragment's size and time, for a player to know the length and seek), then the fragments from the keyframe at or before `from` to the one holding `to`. `gaps=keep` (default) keeps the gaps on the clock; `remove` plays the spans one after the other; `split` answers `{"files": [{"from", "to", "url"}]}`, one export per span. A change of format inside the range ends the file there (`X-Vigil-Format-Change`). `layout=faststart` is not there yet (`501`). `404`: no video in the range. The camera's sound, when it was recorded, is the file's second track, whatever its codec (G.711 too: players other than browsers take it). |
 | `DELETE /api/v1/record/recordings?camera=&from=&to=` | Frees the chunks of the camera (0 or none: every camera) wholly inside the range: `{"freed": n}`. Needs `storage`. |
 | `POST /api/v1/record/takeover` | Another recorder's pool (`state` `read-only`) becomes this one's: answered with the status. `409` when it is ours already. Needs `storage`. |
 
@@ -1680,6 +1688,37 @@ default) or `sub`. Reading needs `playback`. With no pool mounted (no
 # today's spans of camera 1, then 10 minutes of it as a file
 curl -u root:pw "http://nvr:8080/api/v1/record/spans?camera=1&from=$(date -d 00:00 +%s)&to=$(date +%s)"
 curl -u root:pw -OJ "http://nvr:8080/api/v1/record/export.mp4?camera=1&from=1795700000&to=1795700600"
+```
+
+## Video backup
+
+Recordings copied to files on a disk or share of the recorder, by jobs
+that run in vigild ([management.md](management.md#video-backup)): a client
+that goes away changes nothing. Permission `backup`. To download a range
+to the browser instead, `GET /api/v1/record/export.mp4` (above,
+`playback`). Times are Unix seconds, cameras 1-based.
+
+| Method and path | |
+|---|---|
+| `GET /api/v1/backup/destinations` | `{"destinations": [{"id", "label", "mount", "fs", "total", "available", "removable", "recording", "usable", "split_4g", "why"}]}`: the mounted disks and partitions (not the system's), and `nas` when the network storage is mounted; usable ones first, the recording disk after them. `why`: not usable (read-only), or the warning for the recording disk. |
+| `POST /api/v1/backup/destinations/<id>/eject` | Unmount that destination's disk (all its partitions): `202 {"job"}`, a [management job](#management). `409` while a backup writes to it; `400` for the share. |
+| `GET /api/v1/backup/search?cameras=&stream=&from=&to=&events=` | What a backup would hold: `{"spans": [{"camera", "stream", "from", "to", "bytes", "events"}], "bytes"}`. `cameras` `1,2,5` or `all` (default); `events` `any` or a list of types (`motion,human`): only the windows around them (5 s before, 10 s after), with the types inside; `bytes` an estimate from the chunk table. |
+| `POST /api/v1/backup/jobs` | Queue a backup → `202` with the job. The body: `cameras` (a list, or `"all"`) with `from` and `to`, or `spans` (`[{"camera", "from", "to", "stream"}]`, a search's choice); `stream` (`main`, `sub`); `events` (`true` for any, or a list of types) with `pre` and `post` (seconds, default 5 and 10); `layout` (`frag`, the default; `faststart` fails until the store makes classic MP4); `gaps` (`keep`, the default: one file per run of spans with nothing else recorded between them, the gaps on its clock; `remove`; `split`: a file per span); `split_mb` (the largest file, MiB; 0 auto: under 4 GiB on vfat); `dest` (an `id` from `destinations`, or the absolute path of a directory, judged as `record.path` would be); `force` (onto the recording disk); `eject` (unmount the disk when done). `400` with the field; `409` when 8 backups are queued already; `503` without recordings. |
+| `GET /api/v1/backup/jobs` | `{"jobs": [...]}`, the last 16, newest first. |
+| `GET /api/v1/backup/jobs/<id>` | One job, with its `files` (`[{"name", "camera", "stream", "from", "to", "bytes", "estimate", "state"}]`, `state` `waiting`, `writing`, `done`, `failed`, `empty`). |
+| `DELETE /api/v1/backup/jobs/<id>` | Cancel it (queued or running: the file being written is removed, the done ones stay), or forget it once it ended (`{"id", "state": "forgotten"}`). |
+
+A job: `{"id", "state": "queued" | "running" | "done" | "failed" | "cancelled", "dest", "label", "dir", "user", "cameras", "from", "to", "events", "layout", "gaps", "eject", "ejected", "planned", "files_total", "files_done", "files_failed", "current", "bytes_total", "bytes_done", "current_bytes", "current_estimate", "progress", "speed" (bytes/s), "eta" (s), "held" (waiting for the recording writer), "created", "started", "finished", "message"}`.
+A job is `done` when its files are written even if some could not be read
+(a chunk the ring reused meanwhile: `files_failed`, said in `message`), and
+`failed` when nothing was there, the destination had no room for the
+estimate, or it filled up or failed while writing.
+
+```sh
+# the last hour of cameras 1 and 2 to the USB stick, unmounted when done
+curl -u root:pw -X POST http://nvr:8080/api/v1/backup/jobs \
+     -d "{\"cameras\": [1, 2], \"from\": $(($(date +%s) - 3600)), \"to\": $(date +%s), \"dest\": \"sdb1\", \"eject\": true}"
+curl -u root:pw http://nvr:8080/api/v1/backup/jobs/1
 ```
 
 ## Inside

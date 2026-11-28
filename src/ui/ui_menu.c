@@ -8,7 +8,7 @@
  *   MANAGEMENT   the settings: a button per section of the schema (a new
  *                section shows up here by itself), System, Account
  *
- * Functions vigil does not have yet (playback, AI, backup)
+ * Functions vigil does not have yet (playback, AI)
  * are there and say so (ui_not_yet), so the menu has its final shape. The
  * cards and the management row are gridnav containers for the keyboard;
  * Tab goes from one to the other and to LIVE.
@@ -46,7 +46,7 @@ static const card_t k_cards[] = {
       FN_ALARM },
     { &ui_icon_operation, VG_COLOR_ICON_OPERATION, "OPERATION",
       "System information; update, configuration import and export.", NULL, FN_OPERATION },
-    { &ui_icon_backup, VG_COLOR_ICON_BACKUP, "BACKUP", "Search and back up video files.", "Backup", FN_BACKUP },
+    { &ui_icon_backup, VG_COLOR_ICON_BACKUP, "BACKUP", "Search and back up video files.", NULL, FN_BACKUP },
     { &ui_icon_display, VG_COLOR_ICON_DISPLAY, "DISPLAY", "Output resolution and display settings.", NULL,
       FN_DISPLAY },
 };
@@ -68,6 +68,8 @@ static void open_now(void *arg)
         ui_system_open();
     } else if (fn == FN_DISPLAY) {
         ui_display_open();
+    } else if (fn == FN_BACKUP) {
+        ui_vbackup_open();
     } else if (fn == FN_ALARM) {
         ui_alarm_open(UI_ALARM_LIVE);
     }
@@ -81,6 +83,7 @@ static unsigned perm_of(int fn)
     case FN_NETWORK: return UI_PERM_NETWORK;
     case FN_STORAGE: return UI_PERM_STORAGE;
     case FN_ACCOUNT: return UI_PERM_USERS;
+    case FN_BACKUP:  return UI_PERM_BACKUP;
     /* What goes off is for whoever watches the screen; changing what it
      * does asks for system on Save (ui_alarm.c). */
     case FN_ALARM:   return UI_PERM_LIVE;

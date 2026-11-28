@@ -3,8 +3,10 @@
  *
  * RTP over the RTSP TCP connection (interleaved, RFC 2326 §10.12), so no
  * UDP ports, no loss on I-frame bursts and no NAT trouble. Basic and Digest
- * (RFC 2617, no qop) authentication. Only the first video stream of the
- * SDP is set up, and only H.264 / H.265.
+ * (RFC 2617, no qop) authentication. The first video stream of the SDP is
+ * set up, H.264 or H.265, and when asked for (want_audio) its first audio
+ * stream vigil takes (rtp_audio.h) on interleaved channels 2-3; a camera
+ * that refuses that SETUP plays its video alone.
  */
 #ifndef RTSP_CLIENT_H
 #define RTSP_CLIENT_H
@@ -12,6 +14,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "rtp_audio.h"
 #include "vg_types.h"
 
 #define RTSP_SPROP_MAX    3
@@ -43,6 +46,18 @@ typedef struct {
     uint8_t sprop[RTSP_SPROP_MAX][RTSP_SPROP_BYTES];
     size_t  sprop_len[RTSP_SPROP_MAX];
     int     sprop_n;
+
+    /* The audio track: asked for (set before rtsp_open); what the SDP has
+     * (audio_found: one vigil takes, in afmt; else audio_other names the
+     * first it does not, "" for none); set up on interleaved channel
+     * audio_channel (-1: not), or why not in audio_err. */
+    int     want_audio;
+    int     audio_found;
+    rtp_audio_fmt_t afmt;
+    char    acontrol[800];
+    char    audio_other[48];
+    char    audio_err[64];
+    int     audio_channel;
 
     /* Receive buffer. */
     uint8_t *buf;
@@ -79,6 +94,12 @@ void rtsp_digest_response(const char *user, const char *realm, const char *pass,
                           const char *method, const char *uri, const char *nonce,
                           const char *nc, const char *cnonce, const char *qop,
                           char out[33]);
+
+/* The SDP of a DESCRIBE reply, against base URL `base`: the video track
+ * (r->codec, pt, control, sprop) and the audio track (audio_found, afmt,
+ * acontrol, audio_other). 0, or -1 with r->err set when there is no
+ * H.264/H.265 video. Exposed for tests. */
+int rtsp_parse_sdp(rtsp_t *r, const char *sdp, const char *base);
 
 /* RTP channel from a Transport header's "interleaved=a-b" (a), or 0. */
 int rtsp_transport_channel(const char *transport);

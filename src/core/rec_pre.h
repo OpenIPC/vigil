@@ -55,12 +55,14 @@
  * beyond it the oldest GOP goes, whatever pre_s says. */
 #define REC_PRE_KEYS   72
 
-/* A queue item: an AU for the writer, or a mark. rec_au_from puts the
- * AU's data right after `au`: au stays last. */
+/* A queue item: an AU for the writer, an audio frame (`af`, its own
+ * allocation), or a mark.
+ * rec_au_from puts the AU's data right after `au`: au stays last. */
 enum { REC_ITEM_AU = 0, REC_ITEM_BREAK = 1, REC_ITEM_PAUSE = 2 };
 typedef struct rec_item {
     struct rec_item *next;
     int              brk;               /* REC_ITEM_* */
+    rec_aframe_t    *af;                /* an audio frame (its data after it), not an AU */
     rec_au_t         au;
 } rec_item_t;
 

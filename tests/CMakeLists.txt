@@ -2,6 +2,10 @@
 add_executable(test_core test_core.c)
 target_link_libraries(test_core PRIVATE vigil_core)
 add_test(NAME core COMMAND test_core ${CMAKE_CURRENT_SOURCE_DIR}/data)
+# The cameras' sound: formats, RTP and NETIP audio, A/V timestamps.
+add_executable(test_audio test_audio.c)
+target_link_libraries(test_audio PRIVATE vigil_core)
+add_test(NAME audio COMMAND test_audio ${CMAKE_CURRENT_SOURCE_DIR}/data)
 # The recording store: records, boxes, the ring, power cuts, rebuild, export.
 add_executable(test_rec test_rec.c)
 target_link_libraries(test_rec PRIVATE vigil_core)
@@ -16,6 +20,10 @@ add_test(NAME logs COMMAND test_logs ${CMAKE_CURRENT_BINARY_DIR})
 add_executable(test_onvif test_onvif.c)
 target_link_libraries(test_onvif PRIVATE vigil_core)
 add_test(NAME onvif COMMAND test_onvif ${CMAKE_CURRENT_SOURCE_DIR}/data)
+# The video backup jobs against a made-up store, into a temporary directory.
+add_executable(test_vbackup test_vbackup.c bak_fake.c)
+target_link_libraries(test_vbackup PRIVATE vigil_core)
+add_test(NAME vbackup COMMAND test_vbackup)
 add_executable(test_ptz test_ptz.c)
 target_link_libraries(test_ptz PRIVATE vigil_core)
 add_test(NAME ptz COMMAND test_ptz ${CMAKE_CURRENT_BINARY_DIR})
@@ -23,7 +31,7 @@ add_test(NAME ptz COMMAND test_ptz ${CMAKE_CURRENT_BINARY_DIR})
 # src/sys on a fake root: fake /etc, /sys, /proc and /dev files, and a
 # recorder in place of ifup, mkfs, mount, date, ntpd, hostname, curl.
 add_executable(test_sys test_sys.c sys_fake.c test_sys_net.c test_sys_time.c test_sys_curl.c
-               test_sys_disk.c test_sys_mgmt.c test_sys_maint.c test_sys_fwup.c test_sys_log.c)
+               test_sys_disk.c test_sys_mgmt.c test_sys_maint.c test_sys_fwup.c test_sys_log.c test_sys_backup.c bak_fake.c)
 target_include_directories(test_sys PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(test_sys PRIVATE vigil_sys)
 target_compile_definitions(test_sys PRIVATE FAKE_SYSUPGRADE="${CMAKE_CURRENT_SOURCE_DIR}/fake_sysupgrade.sh")
@@ -53,7 +61,7 @@ if(TARGET vigil_ui)
   # the bridge and the configuration store, and fake channels.
   add_executable(test_ui test_ui.c ${CMAKE_SOURCE_DIR}/src/app/ui_bridge.c ${CMAKE_SOURCE_DIR}/src/app/ui_logs_bridge.c
                  ${CMAKE_SOURCE_DIR}/src/app/buzzer.c
-                 ${CMAKE_SOURCE_DIR}/src/app/ui_mgmt.c ${CMAKE_SOURCE_DIR}/src/app/input_evdev.c)
+                 ${CMAKE_SOURCE_DIR}/src/app/ui_mgmt.c ${CMAKE_SOURCE_DIR}/src/app/ui_bak.c ${CMAKE_SOURCE_DIR}/src/app/input_evdev.c)
   target_include_directories(test_ui PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
   target_compile_definitions(test_ui PRIVATE VIGIL_VERSION="${PROJECT_VERSION}")
   target_link_libraries(test_ui PRIVATE vigil_ui vigil_sys vigil_core)
@@ -181,11 +189,25 @@ if(Python3_FOUND)
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/prepost_test.py $<TARGET_FILE:vigild>
                      ${CMAKE_CURRENT_SOURCE_DIR}/data)
     set_tests_properties(prepost_e2e PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 200 RUN_SERIAL TRUE)
+    # Video backups end to end: a minute and a half of two cameras with a
+    # gap and an event, backed up through the API to a directory standing
+    # for a USB stick in every way (gaps kept, split, removed; an event;
+    # 1 MiB parts; a cancel), every file checked with ffprobe.
+    add_test(NAME vbackup_e2e
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/vbackup_test.py $<TARGET_FILE:vigild>
+                     ${CMAKE_CURRENT_SOURCE_DIR}/data)
+    set_tests_properties(vbackup_e2e PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300 RUN_SERIAL TRUE)
     # The cameras' events: NETIP alarms and ONVIF events from fake cameras,
     # held, ended, through the status and the WebSocket.
     add_test(NAME events_e2e
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/events_test.py $<TARGET_FILE:vigild>
                      ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264)
+    # The cameras' sound: RTSP and NETIP cameras with G.711, AAC and Opus,
+    # through vigild's RTSP server (ffprobe, ffmpeg) and NETIP server.
+    add_test(NAME audio_e2e
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/audio_test.py $<TARGET_FILE:vigild>
+                     ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264)
+    set_tests_properties(audio_e2e PROPERTIES SKIP_RETURN_CODE 77)
     # Snapshots: the cameras' own (NETIP, ONVIF, a URL), the API's logins
     # (Digest too), the ONVIF server's GetSnapshotUri, pictures on events,
     # mailed, and the directory's cap.

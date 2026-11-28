@@ -16,7 +16,8 @@ live view                  tiles over the whole screen, clock in a corner
  |  navigation bar         bottom edge; Main menu, layouts, < page >, Pin, totals, clock
  |  page arrows            < > at the left and right edges, half way down
  |  context menu           right button: Main menu, Snapshot (of that tile), Channels,
- |                         Playback, Record, PTZ, Display, Split > (layouts)
+ |                         Playback, Record, Back up CAM n > (last 5, 15, 60 minutes),
+ |                         PTZ, Display, Split > (layouts)
  |  PTZ panel              the camera full screen, a panel on the right: pad, zoom,
  |                         focus, iris, speed, presets, tours; the picture moves it
  +-> Main menu             cards: PLAYBACK, AI, ALARM, OPERATION, BACKUP, DISPLAY
@@ -33,6 +34,8 @@ live view                  tiles over the whole screen, clock in a corner
       |                    Disk Maintenance, Disk Quota, Network Storage
       +-> SYSTEM           settings screen: General, HTTP API
       +-> ACCOUNT          settings screen: Users, Groups
+      +-> BACKUP           Search (cameras, days, events; the spans to tick, where
+      |                    they go, how) and Jobs (progress, Cancel, Unmount)
       +-> OPERATION        settings screen: Information (platform, version, uptime,
       |    |               memory, storage), Upgrade (the firmware), Export,
       |    |               Import, Factory reset (the configuration), Logs
@@ -165,8 +168,14 @@ every chip over the video. PgUp/PgDn and `[`/`]` do the same.
 The **context menu** (right button, or the Menu key) is, in this order:
 **Main menu**; **Snapshot**, of the tile it was opened on (there only on a
 tile with a camera; full screen, of that camera); **Channels** (the Channels
-page); **Playback**; **Record** (the recording settings); **PTZ** (the camera
-the menu was opened on, [below](#ptz)); **Display** (the Display settings
+page); **Playback**; **Record** (the recording settings); **Back up CAM n**,
+on a camera's tile, a submenu: the last 5 minutes, 15 minutes or hour of
+that camera to the first USB disk or share that is not the recording
+disk (a toast says where; BACKUP's Jobs follows it; it needs the `backup`
+permission); **PTZ** (the camera
+the menu was opened on, [below](#ptz)); **Audio from this camera** / **Audio
+off** (a camera with sound, on a board that plays it: [below](#sound));
+**Display** (the Display settings
 screen, below); **Split**, a
 submenu of the layouts; and **Exit**: Logout, Reboot, Shutdown, Cancel
 (below). Nothing else (full screen is a double click or Enter, pages the
@@ -187,6 +196,27 @@ page to look through them yet: the API lists and serves them, and the
 playback page to come will show them on its timeline.
 
 ![A snapshot kept](../tests/ui/snapshot_toast.png)
+
+### Sound
+
+On a board that plays sound (SigmaStar; `hal_caps()->audio_out`)
+one camera is heard at a time, never two mixed (`src/core/audio_out.c`):
+
+- full screen (a double click, Enter, Split's 1 window): the camera shown,
+  unless the user turned it off there (the context menu's **Audio off**);
+  the next camera shown full screen is heard again;
+- in a grid: the tile the user picked, none at first: the context menu of
+  a camera that sends sound has **Audio from this camera** (and **Audio
+  off** on the one heard), `A` does the same on the selected tile, and the
+  selected tile shows a dim speaker among its icons that does it when
+  clicked.
+
+The tile heard shows the speaker in the accent colour. A camera without
+sound has neither the menu item nor a speaker. The volume and mute are
+Display → Output's (`display.hdmi_volume`, `hdmi_mute`).
+
+![Audio from this camera](../tests/ui/audio_menu.png)
+![The tile heard and the selected one's speaker](../tests/ui/audio_tile.png)
 
 **A submenu opens under the pointer**, as on a desktop: resting on Split
 for 200 ms (`duration.submenu_open` in `src/ui/theme.json`) opens it, so
@@ -230,10 +260,9 @@ clock, **LIVE** back to the live view, and the account icon, muted: the
 on-screen UI does not log in yet, so there is no log-out either), six function cards
 (3 x 2, a large icon, an upper-case title and what it is for), and the
 **MANAGEMENT** row of the settings. The cards: PLAYBACK, AI, ALARM,
-OPERATION (Information and the firmware Upgrade), BACKUP and DISPLAY (the
-Display page).
-PLAYBACK, AI, ALARM and BACKUP are not in vigil yet: their cards are
-there and say "not available yet", the same as Playback in the
+OPERATION (Information and the firmware Upgrade), BACKUP (the video backup,
+below) and DISPLAY (the Display page). PLAYBACK and AI are not in vigil
+yet: their cards are there and say "not available yet", the same as Playback in the
 context menu. Six cards fill one page at 1280x720, so there are no page
 dots. The management row: CAMERA (the Channels page), NETWORK, STORAGE,
 SYSTEM and ACCOUNT, each a settings screen (below). The arrows move over
@@ -508,6 +537,48 @@ sysupgrade's words, with OK. Needs the `system` permission, as Operation.
 ![Display, OSD](../tests/ui/display_osd.png)
 ![Display, OSD, scrolled to the end](../tests/ui/display_osd_end.png)
 
+### Video backup
+
+BACKUP (`ui_backup.c`, permission `backup`) finds recordings and copies
+them to a USB disk or a share, in the settings layout with two
+sub-pages.
+
+**Search.** On the left, what to look for: the cameras (All, or each
+configured one), the stream (main or sub), **All recordings** or only
+**events** (any, or one type: the windows around them, 5 s before and
+10 s after), the days on a calendar (the days with video of the cameras
+chosen underlined in the accent colour, today outlined; a click picks a
+day, a second click the last day of a range), the hours (From, To,
+HH:MM), and **Search**. On the right, what was found: a row per
+recorded span (camera, date once per day, start and end, length, size
+from the chunk table), all ticked at first; a click on a row ticks or
+unticks it, Choose all / Choose none. Under the list the total chosen,
+the destination (the mounted disks and the network storage, with their
+filesystem and free room; the recording disk last, and only after a
+question, since a backup there takes the room the oldest video would
+have), a line about it (free room against what is chosen; **Does not fit**
+in red, and Back up stays off; vfat splits files over 4 GB), the files'
+layout (fragmented MP4; classic MP4 once the store makes it), gaps kept
+on the clock, removed, or a file per span, the largest file (auto: under
+4 GB on vfat; 512 MB, 1 GB, 2 GB), and **Unmount when done** for a disk.
+The search stays while vigild runs: Jobs and back, or the page closed
+and opened again, find it as it was.
+
+**Jobs.** The backups vigild runs ([management.md](management.md#video-backup)),
+newest first: the destination and the state, a bar for the whole, the
+bytes, the file being written of how many, the speed and the time left
+(and "waiting: recording is busy" while the recording writer holds it
+back); the newest one's files around the one being written, each with
+its size. **Cancel** stops one queued or under way (the file being
+written is removed, the ones done stay); once done, **Unmount sdb1**
+unmounts the stick ("safe to remove"), and **Remove** takes the job off
+the list. The jobs run in vigild, not in the page: leaving it leaves them
+running, and BACKUP opens on Jobs while one is under way.
+
+The files are named `CAM<n>_<name>_<YYYYmmdd-HHMMSS>-<HHMMSS>.mp4`
+(local time; the end with its date when it is another day; `_sub` for the
+sub-stream, `_2` when the name is taken) in `vigil-backup` on the
+destination, and each plays on its own (VLC, a browser).
 ### Logs
 
 Operation's last entry, **Logs**, is one pane with three pages behind
@@ -718,6 +789,7 @@ src/ui/ui_form.c        settings forms and lists, from the schema
 src/ui/ui_channels.c    Channels: camera search (discovery jobs) and the channel table
 src/ui/ui_system.c      Operation: Information, Channel info
 src/ui/ui_set_fwup.c    Operation > Upgrade, and the upgrade's screen over everything
+src/ui/ui_backup.c      BACKUP: Search and Jobs (the jobs are vigild's: src/app/ui_bak.c, bak_jobs.h)
 src/ui/ui_set_display.c Display: Output (the resolution with its keep-or-undo question, picture, margins, HDMI volume) and OSD (clock, names, icons, video, tiles)
 src/ui/ui_layout.c      tile geometry (plain C, shared with frontend_tiles)
 src/ui/ui_theme.c       LVGL styles from the design tokens
@@ -1103,6 +1175,7 @@ longer opens the on-screen keyboard: type into it.
 | | PgUp / PgDn, `[` / `]` | previous / next page |
 | | `M`, F2 | main menu |
 | | `S`, F12 | a snapshot of the selected camera (or the one full screen), kept; a toast says where |
+| | `A` | the selected camera's sound, and off again (where the board plays sound) |
 | | Menu key, Shift+F10 | context menu of the selected camera; Right (or Enter) on Split opens it, Left or Esc closes it |
 | | Tab | to the navigation bar (it comes up while it has the focus) |
 | | `P` | PTZ of the selected camera |

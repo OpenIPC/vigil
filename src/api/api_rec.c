@@ -319,10 +319,21 @@ static int h_init(struct mg_connection *conn)
         rec_plan_free(&pl);
         return send_error(conn, 404, "no video at or after that time", NULL);
     }
-    video_head(conn, pl.init_len, pl.codecs);
+    /* For MSE: the camera's sound when a browser plays it (AAC, Opus);
+     * G.711 left out, the picture plays without it (the fragments too). */
+    mp4_buf_t v = { 0 };
+    const uint8_t *init = pl.init;
+    size_t len = pl.init_len;
+    if (pl.arate && !pl.amse && mp4_init_drop_audio(pl.init, pl.init_len, &v) == 0) {
+        init = v.p;
+        len = v.len;
+    }
+    video_head(conn, len, pl.codecs);
     hdr_time(conn, "X-Vigil-Start", pl.p[0].chunk_start_us + (uint64_t)pl.p[0].t_ms * 1000);
+    mg_response_header_add(conn, "X-Vigil-Audio", !pl.arate ? "none" : pl.amse ? "included" : "left out", -1);
     mg_response_header_send(conn);
-    if (!is_head(conn)) mg_write(conn, pl.init, pl.init_len);
+    if (!is_head(conn)) mg_write(conn, init, len);
+    mp4_buf_free(&v);
     rec_plan_free(&pl);
     return 200;
 }
@@ -365,7 +376,8 @@ static int h_fragments(struct mg_connection *conn)
     mg_response_header_send(conn);
     if (!is_head(conn)) {
         sink_t s = { conn };
-        rec_q_send(p, &pl, (int64_t)(base * 9 / 100), REC_GAPS_KEEP, 1, sink, &s);
+        rec_q_send(p, &pl, (int64_t)(base * 9 / 100), REC_GAPS_KEEP | (pl.arate && !pl.amse ? REC_SEND_NO_AUDIO : 0),
+                   1, sink, &s);
     }
     rec_plan_free(&pl);
     return 200;

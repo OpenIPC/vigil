@@ -74,6 +74,23 @@ typedef struct {
     uint8_t  key;
 } rec_wsamp_t;
 
+/* An audio frame handed to the writer: the camera's sound as the source
+ * gave it (vg_audio_t), on the video's clock; data right after it. */
+typedef struct {
+    uint8_t         cam, stream;
+    vg_audio_info_t info;
+    uint64_t        pts_us;
+    unsigned        samples;
+    const uint8_t  *data;
+    uint32_t        len;
+} rec_aframe_t;
+
+/* An audio frame of the open fragment, its bytes in rec_wstream_t.a_buf. */
+typedef struct {
+    uint32_t size, samples;
+    int64_t  p;                         /* its time, absolute 90 kHz ticks */
+} rec_wafr_t;
+
 /* A stream's writer state. */
 typedef struct {
     /* time: P = anchor_tick + (pts - anchor_pts) at 90 kHz */
@@ -108,6 +125,19 @@ typedef struct {
     uint32_t   nev, cap_ev;
     int        dirty, need_key, gap_next;
     time_t     last_au;
+    /* The camera's sound: the latest frames' format (a_known); the open
+     * chunk's track (a_chunk, a_cinfo); sound of another format waiting
+     * for the next keyframe to start a chunk of its own (a_change); room
+     * kept in the first fragment for an init with sound (a_room); where
+     * the next fragment's sound starts, in samples from the chunk's start;
+     * the open fragment's frames. */
+    vg_audio_info_t a_info, a_cinfo;
+    int        a_known, a_chunk, a_change, a_room, a_have_next;
+    int64_t    a_next;
+    uint8_t   *a_buf;
+    uint32_t   a_len, a_cap;
+    rec_wafr_t *a_fr;
+    uint32_t   a_n, a_capn, a_dropped;
     /* status (under mu) */
     uint64_t   bytes_total;
     time_t     last_write;
@@ -198,6 +228,9 @@ void rec_pool_update(rec_pool_t *p, const rec_pool_cfg_t *cfg);
 /* The writer: one AU of a stream; the stream stops (a gap follows);
  * timers (flush, save, idle chunks, events, age quota). */
 void rec_pool_put(rec_pool_t *p, const rec_au_t *au);
+/* An audio frame of a stream: into its open fragment, as track 2 of the
+ * chunk (docs/recording.md, "The sound"). */
+void rec_pool_put_audio(rec_pool_t *p, const rec_aframe_t *a);
 void rec_pool_break(rec_pool_t *p, int cam, int stream);
 /* The stream pauses without a gap (rec_pre.h: it waits for an event,
  * and may go on where it stopped): its fragment is closed now, its
@@ -246,5 +279,10 @@ void rec_pool_chunk_path(const rec_pool_t *p, uint32_t idx, char *out, size_t ca
 /* What the medium under `dir` is ("disk", "flash", "share") and its
  * default flush interval, from the mount and /sys/block's rotational flag. */
 unsigned rec_media_flush(const char *dir, char *kind, size_t cap);
+
+/* What the pool leaves free on its disk and others must not take (a
+ * backup written there): the reserve and the logs' and snapshots' share,
+ * as want_of counts them. 0 when not mounted. */
+uint64_t rec_pool_kept(rec_pool_t *p);
 
 #endif /* REC_POOL_H */

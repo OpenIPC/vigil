@@ -21,7 +21,7 @@
 #define RETRY_SECS  10                  /* a target not there yet is looked at again */
 #define CHECK_SECS  5                   /* a mounted target: is its disk still there? */
 
-/* An AU, a break or a pause (rec_pre.h). */
+/* An AU, an audio frame, a break or a pause (rec_pre.h). */
 typedef rec_item_t qitem_t;
 
 enum { CMD_NONE, CMD_TAKEOVER, CMD_DELETE };
@@ -224,6 +224,41 @@ int rec_store_put_at(int cam, int stream, const vg_au_t *au, uint64_t wall_us)
     return 0;
 }
 
+int rec_store_put_audio(int cam, int stream, const vg_audio_t *a)
+{
+    pthread_once(&g.once, init_once);
+    if (cam < 0 || cam >= REC_CAMS || stream < 0 || stream >= REC_STREAMS || !a->len || a->len > (1u << 20)) return 1;
+    if (!atomic_load(&g.accept)) return 1;
+    qitem_t *it = calloc(1, sizeof *it);
+    rec_aframe_t *f = it ? malloc(sizeof *f + a->len) : NULL;
+    if (!f) {
+        free(it);
+        return -1;
+    }
+    *f = (rec_aframe_t){ .cam = (uint8_t)cam, .stream = (uint8_t)stream, .info = *a->info, .pts_us = a->pts_us,
+                         .samples = a->samples, .data = (const uint8_t *)(f + 1), .len = (uint32_t)a->len };
+    memcpy(f + 1, a->data, a->len);
+    it->af = f;
+    uint32_t out = f->len;
+    pthread_mutex_lock(&g.qmu);
+    sess_t *ss = &g.sess[cam][stream];
+    /* With the pictures: dropped while they drop to a keyframe. */
+    if (ss->drop || g.qbytes + out > g.qmax) {
+        pthread_mutex_unlock(&g.qmu);
+        free(f);
+        free(it);
+        return -1;
+    }
+    g.in_bytes += out;
+    if (g.tail) g.tail->next = it;
+    else g.head = it;
+    g.tail = it;
+    g.qbytes += out;
+    pthread_cond_signal(&g.qcond);
+    pthread_mutex_unlock(&g.qmu);
+    return 0;
+}
+
 void rec_store_break(int cam, int stream)
 {
     pthread_once(&g.once, init_once);
@@ -296,6 +331,7 @@ static void drain(qitem_t *it)
 {
     while (it) {
         qitem_t *n = it->next;
+        free(it->af);
         free(it);
         it = n;
     }
@@ -474,8 +510,10 @@ static void *writer_main(void *arg)
             if (g.pool.mounted) {
                 if (it->brk == REC_ITEM_BREAK) rec_pool_break(&g.pool, it->au.cam, it->au.stream);
                 else if (it->brk == REC_ITEM_PAUSE) rec_pool_pause(&g.pool, it->au.cam, it->au.stream);
+                else if (it->af) rec_pool_put_audio(&g.pool, it->af);
                 else rec_pool_put(&g.pool, &it->au);
             }
+            free(it->af);
             free(it);
             it = n;
         }
