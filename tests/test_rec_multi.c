@@ -629,6 +629,15 @@ static void test_migrate(void)
           rc.targets[1].group == 0 && !rc.targets[1].path[0] && !strcmp(rc.targets[1].dir, "nvr") &&
           rc.targets[2].group == 1 && !strcmp(rc.targets[2].path, "/mnt/nas/rec"),
           "config: targets and groups (%d targets, %d groups)", rc.n_targets, rc.n_groups);
+    /* Targets without record.path: the cameras still record (into the store). */
+    vc.record.path[0] = 0;
+    channels_config_t cc;
+    config_to_channels(&vc, &cc);
+    CHECK(cc.rec_dir && !cc.rec_dir[0], "config: targets alone, the channels record");
+    vc.n_rec_targets = 0;
+    config_to_channels(&vc, &cc);
+    CHECK(!cc.rec_dir, "config: neither, no recording");
+    vc.n_rec_targets = 3;
     schema_errors_t errs = { 0 };
     snprintf(vc.rec_target[2].id, 24, "sata");
     CHECK(config_check_targets(&vc, &errs) < 0 && errs.n && strstr(errs.e[0].msg, "sata"), "config: ids unique");
