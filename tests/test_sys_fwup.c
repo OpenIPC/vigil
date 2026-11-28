@@ -10,6 +10,8 @@
 #include <unistd.h>
 #include <sys/stat.h>
 
+#include "config.h"
+#include "mgmt.h"
 #include "sys.h"
 #include "sys_fake.h"
 #include "sys_fwup.h"
@@ -53,6 +55,18 @@ static int t_run(const char *const *argv, const char *input, int timeout_s, char
         return 0;
     }
     return g_real.run(argv, input, timeout_s, out, cap);
+}
+
+/* The host's programs (the real `have` looks under the fake root). */
+static int t_have(const char *name)
+{
+    static const char *const dirs[] = { "/usr/sbin", "/usr/bin", "/sbin", "/bin" };
+    char p[300];
+    for (int i = 0; i < 4; ++i) {
+        snprintf(p, sizeof p, "%s/%s", dirs[i], name);
+        if (access(p, X_OK) == 0) return 1;
+    }
+    return 0;
 }
 
 static void sh(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
@@ -148,12 +162,227 @@ static const char k_log_flash[] =
     "\033[1;32mFirmware updated\033[0m\n"
     "\033[1;37m\nUnconditional reboot\033[0m\n";
 
+static mgmt_fw_state_t wait_fw(mgmt_fw_state_t want, int secs, mgmt_fw_status_t *st)
+{
+    for (int i = 0; i < secs * 20; ++i) {
+        mgmt_fw_status(st);
+        if (st->state == want || (st->state >= FWU_FAILED && want < FWU_FAILED)) return st->state;
+        usleep(50 * 1000);
+    }
+    mgmt_fw_status(st);
+    return st->state;
+}
+
+/* The upgrade job (mgmt_fw.c) with the fake sysupgrade: from a disk,
+ * online, uploaded; refused, cancelled, failed in sysupgrade, and what
+ * the next vigild finds. */
+static void test_job(const char *ap)
+{
+    char p[600], args[600], err[256];
+    sys_path(p, sizeof p, "/usr/sbin");
+    sh("mkdir -p '%s' && cp '%s' '%s/sysupgrade'", p, FAKE_SYSUPGRADE, p);
+    sys_path(args, sizeof args, "/tmp/su-args");
+    setenv("FAKE_SU_ROOT", fake_root, 1);
+    setenv("FAKE_SU_ARGS", args, 1);
+    setenv("FAKE_SU_DELAY", "0.05", 1);
+    unsetenv("FAKE_SU_FAIL");
+    fake_file("/etc/os-release", "OPENIPC_VERSION=2.6\nBUILD_ID=local-20261127-build\n"
+                                 "GITHUB_VERSION=\"local+build, 2026-11-27\"\nBUILD_PLATFORM=ssr621q_lite\n");
+    fake_file("/proc/meminfo", "MemTotal: 84000 kB\nMemAvailable: 51200 kB\n");
+    snprintf(g_peek_release, sizeof g_peek_release, "%s", "BUILD_ID=nightly-20261128-aaaaaaa\n"
+                                                         "GITHUB_VERSION=\"master+aaaaaaa, 2026-11-28\"\n");
+    CHECK(mgmt_start() == 0, "mgmt start");
+    mgmt_fw_status_t st;
+
+    /* From a disk, asked first: it stops at ready with from -> to. */
+    CHECK(mgmt_fw_start(FWU_SRC_FILE, "/mnt/sda1/../etc/x.tgz", 0, 0, err, sizeof err) == MGMT_EINVAL,
+          "a path outside /mnt: refused");
+    CHECK(mgmt_fw_start(FWU_SRC_FILE, "/mnt/sda1/nothing.tgz", 0, 0, err, sizeof err) == MGMT_EINVAL,
+          "no such file: refused (%s)", err);
+    CHECK(mgmt_fw_start(FWU_SRC_FILE, ap, 0, 0, err, sizeof err) == MGMT_OK, "start: %s", err);
+    CHECK(wait_fw(FWU_READY, 20, &st) == FWU_READY, "ready: %s %s", mgmt_fw_state_name(st.state), st.msg);
+    CHECK(!strcmp(st.from.id, "local-20261127-build") && !strcmp(st.to_id, "nightly-20261128-aaaaaaa") &&
+          strstr(st.to, "master+aaaaaaa") && !strcmp(st.kernel, "Linux-4.9.84-ssr621q") && st.percent == 50,
+          "from -> to: %s -> %s (%s), %d%%", st.from.id, st.to, st.kernel, st.percent);
+    CHECK(mgmt_fw_start(FWU_SRC_FILE, ap, 0, 0, err, sizeof err) == MGMT_EBUSY, "a second one: busy (%s)", err);
+    char pid[32];
+    snprintf(pid, sizeof pid, "%d\n", (int)getpid());
+    fake_file(FW_LOCK, pid);
+    CHECK(mgmt_fw_confirm(err, sizeof err) == MGMT_EBUSY && strstr(err, "sysupgrade is already running"),
+          "another sysupgrade holds the lock: not confirmed (%s)", err);
+    unlink(sys_path(p, sizeof p, FW_LOCK));
+    CHECK(mgmt_fw_confirm(err, sizeof err) == MGMT_OK, "confirmed: %s", err);
+    CHECK(wait_fw(FWU_FLASHING, 10, &st) == FWU_FLASHING && mgmt_fw_quiet() && mgmt_fw_keep_screen(),
+          "flashing, the servers quiet, the screen to be kept");
+    for (int i = 0; i < 100 && !strstr(st.msg, "finished"); ++i) {
+        usleep(50 * 1000);
+        mgmt_fw_status(&st);
+    }
+    char *a = fake_read("/tmp/su-args");
+    char want[600];
+    snprintf(want, sizeof want, "--archive=%s%s\n", fake_root, ap);
+    CHECK(a && !strcmp(a, want), "sysupgrade --archive=<the file on the disk>: %s", a ? a : "");
+    free(a);
+    CHECK(st.state == FWU_FLASHING && st.su_stage == FW_SU_REBOOT && st.percent == 100 && st.written &&
+          strstr(st.msg, "finished"), "sysupgrade went through: %d %d%% %s", st.su_stage, st.percent, st.msg);
+    char *m = fake_read("/etc/vigil.upgrade");
+    CHECK(m && strstr(m, "to_id=nightly-20261128-aaaaaaa") && strstr(m, "from=local-20261127-build") &&
+          fake_exists(FW_DIR "/state"), "the marker on the overlay, the state in RAM");
+    free(m);
+    char log[4096];
+    mgmt_fw_log(log, sizeof log);
+    CHECK(strstr(log, "Unconditional reboot") && !strchr(log, '\033'), "the log, plain");
+
+    /* The reboot: /tmp is gone, the new build runs. */
+    mgmt_stop();
+    sh("rm -rf '%s%s'", fake_root, FW_DIR);
+    fake_mkdir(FW_DIR);
+    fake_file("/etc/os-release", "OPENIPC_VERSION=2.6\nBUILD_ID=nightly-20261128-aaaaaaa\nBUILD_PLATFORM=ssr621q_lite\n");
+    CHECK(mgmt_start() == 0, "mgmt start");
+    mgmt_fw_status(&st);
+    CHECK(st.state == FWU_DONE && strstr(st.msg, "upgraded from local-20261127-build to nightly-20261128-aaaaaaa") &&
+          !fake_exists("/etc/vigil.upgrade") && !mgmt_fw_keep_screen(), "after the reboot: done (%s)", st.msg);
+    mgmt_fw_dismiss();
+    mgmt_fw_status(&st);
+    CHECK(st.state == FWU_IDLE, "dismissed");
+
+    /* sysupgrade refuses (a bad checksum after the unpack): failed, in
+     * its words; recording and the servers back. */
+    fake_file("/etc/os-release", "OPENIPC_VERSION=2.6\nBUILD_ID=local-20261127-build\nBUILD_PLATFORM=ssr621q_lite\n");
+    mgmt_stop();
+    CHECK(mgmt_start() == 0, "mgmt start");
+    setenv("FAKE_SU_FAIL", "md5", 1);
+    CHECK(mgmt_fw_start(FWU_SRC_FILE, ap, 1, 1, err, sizeof err) == MGMT_OK, "start, confirmed, -n: %s", err);
+    CHECK(wait_fw(FWU_FAILED, 20, &st) == FWU_FAILED && strstr(st.msg, "Wrong checksum!") &&
+          strstr(st.msg, "Nothing was written") && !mgmt_fw_quiet() && !mgmt_fw_keep_screen() &&
+          !fake_exists("/etc/vigil.upgrade") && !fake_exists(FW_DIR "/state"), "refused: %s", st.msg);
+    a = fake_read("/tmp/su-args");
+    CHECK(a && strstr(a, " -n"), "-n passed: %s", a ? a : "");
+    free(a);
+
+    /* ... and what a vigild started after the refusal finds (the state
+     * and the log in /tmp, no lock): the same answer. */
+    mgmt_stop();
+    fake_file(FW_DIR "/state", "source=3\nwhat=/mnt/sda1/x.tgz\nwipe=0\nfrom=local-20261127-build\n"
+                               "to=nightly-20261128-aaaaaaa\nto_id=nightly-20261128-aaaaaaa\nstarted=1\n");
+    fake_file(FW_DIR "/sysupgrade.log", "\033[1;37m\nStop services, sync files, free up memory\033[0m\n"
+                                        "\033[1;31mCannot unmount /mnt/mmcblk0p1: it is in use (by vigild[311]). "
+                                        "Aborting.\033[0m\n");
+    fake_file("/etc/vigil.upgrade", "from=local-20261127-build\nto_id=nightly-20261128-aaaaaaa\n");
+    CHECK(mgmt_start() == 0, "mgmt start");
+    mgmt_fw_status(&st);
+    CHECK(st.state == FWU_FAILED && strstr(st.msg, "Cannot unmount /mnt/mmcblk0p1") && !strcmp(st.what, "/mnt/sda1/x.tgz") &&
+          !fake_exists(FW_DIR "/state") && !fake_exists("/etc/vigil.upgrade"), "found after a restart: %s", st.msg);
+    mgmt_fw_dismiss();
+
+    /* A refusal while vigild still runs (another sysupgrade), cancel at
+     * ready, a scan or a format under way. */
+    setenv("FAKE_SU_FAIL", "lock", 1);
+    CHECK(mgmt_fw_start(FWU_SRC_FILE, ap, 0, 1, err, sizeof err) == MGMT_OK, "start: %s", err);
+    CHECK(wait_fw(FWU_FAILED, 20, &st) == FWU_FAILED && strstr(st.msg, "Another sysupgrade"), "its lock: %s",
+          st.msg);
+    unsetenv("FAKE_SU_FAIL");
+    CHECK(mgmt_fw_start(FWU_SRC_FILE, ap, 0, 0, err, sizeof err) == MGMT_OK, "start: %s", err);
+    CHECK(wait_fw(FWU_READY, 20, &st) == FWU_READY, "ready");
+    CHECK(mgmt_fw_cancel() == MGMT_OK && wait_fw(FWU_CANCELLED, 5, &st) == FWU_CANCELLED, "cancelled at ready");
+    CHECK(mgmt_fw_cancel() == MGMT_EINVAL, "nothing to cancel");
+
+    /* An upload: room checked first, the file then verified. */
+    unsigned long long big = FW_MAX_BYTES + 1;
+    char up[512];
+    CHECK(mgmt_fw_upload_begin(big, "x.tgz", 0, 0, up, sizeof up, err, sizeof err) == MGMT_EINVAL, "too large: %s",
+          err);
+    fake_file("/proc/meminfo", "MemTotal: 84000 kB\nMemAvailable: 12000 kB\n");
+    CHECK(mgmt_fw_upload_begin(7578371, "x.tgz", 0, 0, up, sizeof up, err, sizeof err) == MGMT_EFAIL &&
+          strstr(err, "not enough free memory"), "short of RAM: %s", err);
+    fake_file("/proc/meminfo", "MemTotal: 84000 kB\nMemAvailable: 51200 kB\n");
+    char src[512];
+    sys_path(src, sizeof src, ap);
+    struct stat sst;
+    stat(src, &sst);
+    CHECK(mgmt_fw_upload_begin((unsigned long long)sst.st_size, "fw.tgz", 0, 0, up, sizeof up, err, sizeof err) ==
+          MGMT_OK && strstr(up, FW_DIR "/upload.tgz"), "upload: %s", err);
+    mgmt_fw_status(&st);
+    CHECK(st.state == FWU_RECEIVING && st.source == FWU_SRC_UPLOAD && !strcmp(st.what, "fw.tgz"), "receiving");
+    sh("cp '%s' '%s'", src, up);
+    CHECK(mgmt_fw_upload_progress((unsigned long long)sst.st_size) == 0, "progress");
+    mgmt_fw_upload_end(1, NULL);
+    CHECK(wait_fw(FWU_READY, 20, &st) == FWU_READY && !strcmp(st.to_id, "nightly-20261128-aaaaaaa"),
+          "the upload verified: %s %s", mgmt_fw_state_name(st.state), st.msg);
+    mgmt_fw_cancel();
+    CHECK(wait_fw(FWU_CANCELLED, 5, &st) == FWU_CANCELLED && !fake_exists(FW_DIR "/upload.tgz"),
+          "cancelled: the upload gone from RAM");
+    CHECK(mgmt_fw_upload_begin(100, "fw.tgz", 0, 1, up, sizeof up, err, sizeof err) == MGMT_OK, "upload: %s", err);
+    mgmt_fw_upload_end(0, "the client went away");
+    mgmt_fw_status(&st);
+    CHECK(st.state == FWU_FAILED && strstr(st.msg, "the client went away"), "a cut upload: %s", st.msg);
+
+    /* Online: the manifest and the archive behind file:// URLs. */
+    if (sys_have("curl")) {
+        char srv[512], man[2048];
+        sys_path(srv, sizeof srv, ap);
+        snprintf(man, sizeof man, "nightly-20261128-aaaaaaa ssr621q_lite nor_split %lld file://%s\n"
+                                  "nightly-20261127-11d097c ssr621q_lite nor_split 99 file:///nowhere/x.tgz\n"
+                                  "@channel nightly nightly-20261128-aaaaaaa\n@channel latest nightly-20261127-11d097c\n",
+                 (long long)sst.st_size, srv);
+        fake_file("/srv/manifest.flat", man);
+        char murl[600];
+        snprintf(murl, sizeof murl, "file://%s/srv/manifest.flat", fake_root);
+        setenv("MANIFEST_URL", murl, 1);
+        CHECK(mgmt_fw_check(err, sizeof err) == MGMT_OK, "check: %s", err);
+        mgmt_fw_online_t on;
+        for (int i = 0; i < 200; ++i) {
+            mgmt_fw_online(&on);
+            if (!on.running) break;
+            usleep(50 * 1000);
+        }
+        CHECK(on.ok && on.checked && on.index.n == 2 && !strcmp(on.index.nightly, "nightly-20261128-aaaaaaa") &&
+              !on.index.listed, "online: %d builds, nightly %s (%s)", on.index.n, on.index.nightly, on.error);
+        CHECK(mgmt_fw_start(FWU_SRC_ONLINE, "nightly", 0, 0, err, sizeof err) == MGMT_OK, "online: %s", err);
+        CHECK(wait_fw(FWU_READY, 20, &st) == FWU_READY && st.bytes == (unsigned long long)sst.st_size &&
+              !strcmp(st.to_id, "nightly-20261128-aaaaaaa"), "downloaded and verified: %s %llu %s",
+              mgmt_fw_state_name(st.state), st.bytes, st.msg);
+        mgmt_fw_cancel();
+        CHECK(wait_fw(FWU_CANCELLED, 5, &st) == FWU_CANCELLED && !fake_exists(FW_DIR "/download.tgz"),
+              "cancelled: the download gone");
+        CHECK(mgmt_fw_start(FWU_SRC_ONLINE, "latest", 0, 0, err, sizeof err) == MGMT_OK, "online: %s", err);
+        CHECK(wait_fw(FWU_FAILED, 20, &st) == FWU_FAILED && strstr(st.msg, "download"), "a dead URL: %s", st.msg);
+        CHECK(mgmt_fw_start(FWU_SRC_ONLINE, "nightly-20250101-x", 0, 0, err, sizeof err) == MGMT_OK, "online");
+        CHECK(wait_fw(FWU_FAILED, 20, &st) == FWU_FAILED && strstr(st.msg, "not one of ssr621q_lite's builds"),
+              "not listed: %s", st.msg);
+        CHECK(mgmt_fw_start(FWU_SRC_ONLINE, "x;rm -rf /", 0, 0, err, sizeof err) == MGMT_EINVAL, "not a build id");
+        fake_file("/srv/manifest.flat", "nightly-20261128-aaaaaaa ssc335_lite nor_split 1 file:///x\n");
+        mgmt_fw_check(err, sizeof err);
+        for (int i = 0; i < 200; ++i) {
+            mgmt_fw_online(&on);
+            if (!on.running) break;
+            usleep(50 * 1000);
+        }
+        CHECK(on.ok && on.index.n == 0 && !strcmp(on.index.key, "ssr621q_lite"), "this board not listed: none");
+        snprintf(murl, sizeof murl, "file://%s/srv/none.flat", fake_root);
+        setenv("MANIFEST_URL", murl, 1);
+        mgmt_fw_check(err, sizeof err);
+        usleep(100 * 1000);
+        for (int i = 0; i < 200; ++i) {
+            mgmt_fw_online(&on);
+            if (!on.running) break;
+            usleep(50 * 1000);
+        }
+        CHECK(!on.ok && on.error[0], "no manifest: %s", on.error);
+        unsetenv("MANIFEST_URL");
+    }
+    mgmt_stop();
+    unsetenv("FAKE_SU_ROOT");
+    unsetenv("FAKE_SU_ARGS");
+    unsetenv("FAKE_SU_DELAY");
+}
+
 void test_sys_fwup(void)
 {
     sys_set_ops(NULL);
     g_real = *sys_ops();
     fake_init();
-    static const sys_ops_t ops = { .run = t_run };
+    static const sys_ops_t ops = { .run = t_run, .have = t_have };
     sys_set_ops(&ops);
     fake_mkdir(FW_DIR);
 
@@ -324,6 +553,8 @@ void test_sys_fwup(void)
     n = fw_history(h, FW_HIST);
     CHECK(n == 2 && !strcmp(h[0].to, "local-20261127-build") && !strcmp(h[0].door, "web") &&
           !strcmp(h[1].from, "nightly-20261119-a"), "history, newest first");
+    unlink(sys_path(full, sizeof full, FW_LOCK));
+    test_job(ap);
     fake_done();
     sys_set_ops(NULL);
 }

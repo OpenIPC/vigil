@@ -15,6 +15,7 @@ add_executable(test_sys test_sys.c sys_fake.c test_sys_net.c test_sys_time.c tes
                test_sys_disk.c test_sys_mgmt.c test_sys_maint.c test_sys_fwup.c)
 target_include_directories(test_sys PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(test_sys PRIVATE vigil_sys)
+target_compile_definitions(test_sys PRIVATE FAKE_SYSUPGRADE="${CMAKE_CURRENT_SOURCE_DIR}/fake_sysupgrade.sh")
 add_test(NAME sys COMMAND test_sys)
 
 if(TARGET vigil_api)
