@@ -44,5 +44,11 @@ typedef struct {
 int  hal_init(unsigned w, unsigned h, const vg_mode_t *out);
 const hal_caps_t *hal_caps(void);
 void hal_shutdown(void);
+/* The next hal_shutdown leaves the output on, showing the UI layer's last
+ * picture (vigild is ending for a firmware upgrade, and the screen says
+ * "do not power off" until the board reboots); the decoders still close.
+ * Where the output goes with the process (a DRM master's planes), the
+ * screen goes dark all the same. */
+void hal_keep_screen(void);
 
 #endif /* HAL_H */

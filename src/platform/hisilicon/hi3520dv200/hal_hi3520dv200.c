@@ -68,11 +68,16 @@ int hal_init(unsigned w, unsigned h, const vg_mode_t *out)
     return 0;
 }
 
+static int g_keep_screen;
+
+/* hifb keeps its picture while VO runs: VO is left running. */
+void hal_keep_screen(void) { g_keep_screen = 1; }
+
 void hal_shutdown(void)
 {
     for (int i = 0; i < VENC_READER_CHANNELS; ++i) venc_reader_stop(i);
     hi_video_pipe_stop();
-    hi_display_stop();
+    if (!g_keep_screen) hi_display_stop();
 }
 
 /* The VI pipeline places its own tiles. */

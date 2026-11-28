@@ -90,13 +90,18 @@ int hal_init(unsigned w, unsigned h, const vg_mode_t *out)
     return 0;
 }
 
+static int g_keep_screen;
+
+/* hifb keeps its picture while VO runs: VO is left running. */
+void hal_keep_screen(void) { g_keep_screen = 1; }
+
 void hal_shutdown(void)
 {
     for (int i = 0; i < MAX_CH; ++i) {
         hal_dec_close(i);
         hal_display_clear_tile(i);
     }
-    hi_display_stop();
+    if (!g_keep_screen) hi_display_stop();
 }
 
 /* ---- display ------------------------------------------------------------- */

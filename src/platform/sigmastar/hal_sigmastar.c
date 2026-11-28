@@ -318,12 +318,19 @@ fail_sys:
     return -1;
 }
 
+static int g_keep_screen;
+
+void hal_keep_screen(void) { g_keep_screen = 1; }
+
 void hal_shutdown(void)
 {
     for (int i = 0; i < MAX_CH; ++i) {
         hal_dec_close(i);
         hal_display_clear_tile(i);
     }
+    /* The UI's GOP layer is fbdev.ko's and stays on with its picture as
+     * long as the display device does: the device is left enabled. */
+    if (g_keep_screen) return;
     MI_DISP_DisableVideoLayer(DISP_LAYER);
     MI_DISP_UnBindVideoLayer(DISP_LAYER, DISP_DEV);
     MI_DISP_Disable(DISP_DEV);
