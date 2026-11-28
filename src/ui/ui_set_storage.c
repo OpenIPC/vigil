@@ -818,7 +818,7 @@ static void disks_build(disks_t *dk)
         char name[48], what[96], size[24], avail[24];
         snprintf(name, sizeof name, "%s%.31s", d->is_part ? "    " : "", d->name);
         if (d->is_part || !d->model[0]) snprintf(what, sizeof what, "%s", d->fs[0] ? d->fs : "-");
-        else snprintf(what, sizeof what, "%s%s", d->model, d->removable ? " (USB)" : "");
+        else snprintf(what, sizeof what, "%s%s", d->model, d->removable || d->usb ? " (USB)" : "");
         ui_set_size_text(d->size, size, sizeof size);
         if (d->mnt[0]) ui_set_size_text(d->avail, avail, sizeof avail);
         else snprintf(avail, sizeof avail, "-");

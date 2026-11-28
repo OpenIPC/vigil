@@ -560,6 +560,17 @@ static int resolve(const rec_target_cfg_t *tc, char *path, size_t cap, char *why
     return 0;
 }
 
+/* An event of target `t`: "REC <what>" with one target (as before
+ * there were several), "REC <id> <what>" with more. */
+static void rec_event(const tgt_t *t, const char *what)
+{
+    pthread_mutex_lock(&g.qmu);
+    int several = g.n_order > 1;
+    pthread_mutex_unlock(&g.qmu);
+    if (several) events_push(0, "REC %s %s", t->wid, what);
+    else events_push(0, "REC %s", what);
+}
+
 /* Once per state: `what` in the log, the place in the events. */
 static void tell(tgt_t *t, const char *place, const char *what)
 {
@@ -567,7 +578,7 @@ static void tell(tgt_t *t, const char *place, const char *what)
     t->told = 1;
     snprintf(t->told_place, sizeof t->told_place, "%s", place);
     vg_log("rec: %s: %s", t->wid, what);
-    events_push(0, "REC %s %s", t->wid, place);
+    rec_event(t, place);
 }
 
 /* Is the target where a recording may go? Mount it when it is. */
@@ -621,7 +632,7 @@ static void try_mount(tgt_t *t, const rec_target_cfg_t *tc, time_t now)
     t->checked_at = now;
     t->bg_kick = 1;
     shown(t, "", 0, now);
-    if (!t->told || t->told_place[0]) events_push(0, "REC %s on", t->wid);
+    if (!t->told || t->told_place[0]) rec_event(t, "on");
     t->told = 1;
     t->told_place[0] = 0;
     events_late_start(t);
@@ -632,7 +643,7 @@ static void try_mount(tgt_t *t, const rec_target_cfg_t *tc, time_t now)
 static void go_offline(tgt_t *t, const char *place, int fault, const char *why, time_t now)
 {
     vg_log("rec: %s: offline (%s): %s; its cameras go on in their group's other targets", t->wid, place, why);
-    events_push(0, "REC %s %s", t->wid, place);
+    rec_event(t, place);
     atomic_store(&t->accept, 0);
     set_any_accept();
     pthread_mutex_lock(&g.qmu);
