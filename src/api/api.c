@@ -15,6 +15,7 @@
 #include "civetweb.h"
 #include "cJSON.h"
 
+#include "alarm.h"
 #include "api.h"
 #include "api_int.h"
 #include "netip_srv.h"
@@ -309,6 +310,8 @@ static int login_counted(const char *addr, const char *user, int ok, const char 
             lock_s = (long)(fe->locked_until - fe->last);
         }
     }
+    /* The lockout begins: an alarm (alarm.h), once per run of failures. */
+    int lockout = !ok && fails == FAIL_FREE;
     int tell = why[0] && strcmp(why, g_why_told) != 0;
     if (tell) snprintf(g_why_told, sizeof g_why_told, "%s", why);
     pthread_mutex_unlock(&g_auth_lock);
@@ -322,6 +325,7 @@ static int login_counted(const char *addr, const char *user, int ok, const char 
     /* "auth": the API's logins, the zero channel's (web.c) and ONVIF's alike */
     if (tell) vg_log("auth: cannot check passwords: %s", why);
     vg_log("auth: login failed from %s (%d in a row)", addr, fails);
+    if (lockout) alarm_report(ALARM_SRC_LOGIN_LOCKOUT, -1, ALARM_ORIG_AUTH, ALARM_PULSE, addr);
     sleep(FAIL_DELAY_S);
     return 0;
 }
@@ -689,6 +693,7 @@ static int request_handler(struct mg_connection *conn, void *cbdata)
     if ((rc = api_rec_request(conn, uri, m))) return rc;
     if ((rc = api_snap_request(conn, uri, m)) != 0) return rc;
     if ((rc = api_ptz_request(conn, uri, m)) != 0) return rc;
+    if ((rc = api_alarm_request(conn, uri, m)) != 0) return rc;
     if (!strncmp(uri, "/api/v1/discovery", 17) || !strncmp(uri, "/api/v1/channels/", 17) ||
         !strncmp(uri, "/api/v1/devices/", 16))
         return api_disc_request(conn, uri, m);
@@ -943,10 +948,12 @@ static void ws_close(const struct mg_connection *conn, void *cbdata)
 static void *pusher(void *arg)
 {
     (void)arg;
-    uint64_t cursor = events_head();
+    uint64_t cursor = events_head(), alarm_cursor = alarm_head();
     unsigned gen = config_generation(), applied = config_applied();
     time_t last_status = 0;
     char sig[CHANNEL_MAX * 160], last_sig[sizeof sig] = "";
+    char fw[320], last_fw[sizeof fw] = "";
+    api_fw_signature(last_fw, sizeof last_fw);
 
     while (!g_pusher_stop) {
         usleep(PUSH_MS * 1000);
@@ -971,12 +978,23 @@ static void *pusher(void *arg)
             }
             broadcast(message("event", d), 0);
         }
+        alarm_rec_t ar;
+        while (alarm_next(&alarm_cursor, &ar))
+            if (n) broadcast(message("alarm", api_alarm_rec_json(&ar)), 0);
 
         unsigned g = config_generation(), a = config_applied();
         if (g != gen || a != applied) {
             gen = g;
             applied = a;
             if (n) broadcast(config_message(g), 0);
+        }
+
+        /* The firmware upgrade, as it moves: a page shows its progress
+         * without polling, until vigild is stopped for the flash. */
+        api_fw_signature(fw, sizeof fw);
+        if (strcmp(fw, last_fw)) {
+            if (n) broadcast(message("upgrade", api_fw_status_json()), 0);
+            memcpy(last_fw, fw, sizeof fw);
         }
 
         status_signature(sig, sizeof sig);

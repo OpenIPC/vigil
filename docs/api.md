@@ -105,7 +105,22 @@ defaults, commented.
 | `ddns.enabled`, `provider`, `host`, `user`, `password`, `url`, `interval` | | off, `dyndns`, 10 min | Dynamic DNS: `dyndns`, `noip` or `custom` (`url` with `{host}`, `{user}`, `{password}`). |
 | `upnp.enabled`, `http_port`, `rtsp_port` | | off | Kept; no UPnP client yet. |
 | `smtp.enabled`, `server`, `port`, `security`, `user`, `password`, `from`, `to` | | off, 587, `starttls` | Mail: trouble events, and a test mail. `to` is a comma-separated list. |
-| `alarm.enabled`, `protocol`, `host`, `port`, `path`, `interval` | | off, `http`, 80, `/`, 60 s | Every event POSTed as JSON, and a heartbeat. |
+| `alarm.enabled`, `protocol`, `host`, `port`, `path`, `interval` | | off, `http`, 80, `/`, 60 s | Every event POSTed as JSON, and a heartbeat. An alarm rule's `center` posts there too ([Alarms](#alarms)). |
+| `alarm_rules[]` | array, up to 64 | `[]` | What an alarm does ([Alarms](#alarms)). |
+| `alarm_rules[].source` | enum, required | | `motion`, `human`, `face`, `vehicle`, `line_crossing`, `intrusion`, `video_loss`, `tamper`, `alarm_input`, `other` (a camera's events), `camera_offline`, `disk_full`, `disk_error`, `no_disk`, `rec_failed`, `net_down`, `ip_conflict`, `login_lockout` (the recorder's own). |
+| `alarm_rules[].camera` | integer 0..16 | 0 | CAMn the rule is for; 0 every camera (a camera's own rule comes first). The recorder's own alarms take 0. |
+| `alarm_rules[].enabled` | boolean | `true` | Off: the alarm is only shown and listed. |
+| `alarm_rules[].mon` … `sun` | 48 letters of `A`, `-` | all `A` | Armed, per half hour from 00:00 local time; outside, the alarm is only listed. |
+| `alarm_rules[].latch` | boolean | `false` | Listed (and the buzzer on) after it ends, until acknowledged. |
+| `alarm_rules[].cooldown` | seconds 0..86400 | 30 | A start this soon after the actions ran runs none. |
+| `alarm_rules[].popup`, `toast`, `buzzer`, `record`, `snapshot`, `mail`, `center` | booleans | `toast` on | The actions ([Alarms](#alarms)). |
+| `alarm_rules[].record_cameras` | `"1,3"` | `""` | Channels recorded too. |
+| `alarm_rules[].ptz_camera`, `ptz_preset` | 0..16, string | 0, `""` | A PTZ camera sent to a preset when the alarm starts. |
+| `alarm_actions.popup_secs` | seconds 3..600 | 10 | How long a popup shows its camera full screen. |
+| `alarm_actions.buzzer_gpio`, `buzzer_active_low` | -1..1023, boolean | -1, `false` | The buzzer's GPIO (sysfs numbering); -1 the board's own (SSR621Q NVR: GPIO 34), else none. |
+| `alarm_actions.buzzer_secs` | seconds 0..3600 | 30 | At most this long after the alarm started; 0 until acknowledged or over. |
+| `alarm_actions.record_post` | seconds 0..3600 | 30 | Recording goes on this long after an alarm ends. |
+| `alarm_actions.mail_to`, `mail_interval` | addresses, seconds 10..86400 | `""` (`smtp.to`), 60 | Where alarm mails go, and at most one this often. |
 | `time.ntp`, `time.ntp_interval` | boolean, minutes 10..1440 | `true`, 60 | NTP on (the firmware's ntpd, with the servers of `/etc/ntp.conf`), and how often vigild checks itself. |
 | `ui.language`, `date_format`, `time_format` | enums | `en`, `YYYY-MM-DD`, `24h` | The on-screen UI. |
 | `api.listen` | `"port"` or `"a.b.c.d:port"` | `"0.0.0.0:8080"` | Where the API listens (IPv4). Empty: no API. A change moves it at once ([Ports](#ports)). |
@@ -349,13 +364,14 @@ saved over it until it is fixed or removed.
 | Endpoint | Needs |
 |---|---|
 | `GET /status`, `/ws` | `live` |
+| `GET /alarms`, `POST /alarms/ack` | `live` |
 | `GET /schema`, `/me`, `/jobs/…` | a login |
 | `GET /config` | `system` |
 | `PUT /config` | every permission but `remote` |
 | `/config/cameras`, `discovery` | `cameras` |
 | `/config/record`, `snapshot`, `schedule`, `quota`, `nas` | `storage` |
 | `/config/ddns`, `upnp`, `smtp`, `alarm`, `onvif_server`, `qos`, `netip_server` | `network` |
-| `/config/time`, `ui`, `display` | `system` |
+| `/config/time`, `ui`, `display`, `alarm_rules`, `alarm_actions` | `system` |
 | `/config/live` | `live` |
 | `/config/api`, `web`, `rtsp_server` | `users` |
 | `/network/…` | `network` |
@@ -640,6 +656,84 @@ field rules hold `intrusion` until both are over. All of a device's
 notifications go to its channel; an ONVIF NVR's channels are not told
 apart.
 
+## Alarms
+
+An **alarm** is a camera's event (the types above) or one of the
+recorder's own: `camera_offline` (its stream cannot be had for 10 s),
+`disk_full` (recording stopped for want of room, `record.on_full: stop`),
+`disk_error` (the recording directory read-only, not a disk, failing, or
+a disk whose SMART says failing; vigild reads it every six hours),
+`no_disk` (recording waits for its disk), `rec_failed` (a write failed),
+`net_down` (eth0's cable out: no carrier), `ip_conflict` (another device
+answers ARP for the recorder's address; busybox `arping -D` once a
+minute), `login_lockout` (an address locked out after five wrong
+passwords, on the API, the web page, ONVIF or NETIP). `video_loss` is a
+camera's report or its stream connected with no picture for 3 s.
+
+`alarm_rules` say what each does. For an alarm on CAMn the first rule of
+its source with `camera: n` applies, else the first with `camera: 0`; the
+recorder's own alarms take the `camera: 0` one. An alarm without a rule,
+with its rule off, or in a half hour its rule's week does not arm (`-`)
+is listed and shown on its tile, nothing more. Otherwise its actions run
+as it starts, unless the same alarm (source and camera) ran them less than
+`cooldown` s before (a flapping camera); the alarm is listed either way:
+
+| Action | |
+|---|---|
+| `popup` | The camera full screen on the live view for `alarm_actions.popup_secs`, then the view before (unless the user changed it meanwhile); not over a menu, a popup or PTZ. |
+| `toast` | A line at the top of the screen. |
+| `buzzer` | The buzzer while the alarm lasts (latched: until acknowledged), at most `alarm_actions.buzzer_secs`. |
+| `record` | The camera (and `record_cameras`) records in the schedule's motion hours (`M`) while the alarm lasts and `alarm_actions.record_post` s after; hours that record anyway are not changed, hours that are off stay off. It goes into the recording pool ([recording.md](recording.md)) like any recording; the pool's pre/post event recording (its phase 3) is not there yet. |
+| `snapshot` | A picture of the camera as the alarm starts ([Snapshots](#snapshots): `snapshot.*`), named after the alarm; the burst's mail attaches those taken by then (at most 4). |
+| `mail` | Through `smtp`, to `alarm_actions.mail_to` (else `smtp.to`): alarms that start within 5 s of each other go in one mail, with the rules' snapshots taken by then attached, and the next waits `alarm_actions.mail_interval` s. |
+| `center` | The start and the stop POSTed to the alarm center (`alarm.host`, `port`, `path`, whatever `alarm.enabled`), as the WebSocket's `alarm` message with `"type": "alarm"` and `"device"` added. |
+| `ptz_camera`, `ptz_preset` | That camera goes to the preset. |
+
+Every action runs on the alarm worker's thread or is queued from it (a
+mail, a post), so a camera's thread never waits for one. With `latch`, an
+alarm that ended stays listed until somebody acknowledges it (the screen's
+OK or Acknowledge all, F9, or the API); acknowledging an alarm that goes
+on silences the buzzer for it.
+
+**The buzzer.** `alarm_actions.buzzer_gpio` -1 uses the board's own: on
+the SigmaStar SSR621Q NVR (Xiongmai's NBD80S16S-KL board) GPIO 34
+(`PAD_TTL15`), active high, as the stock firmware's board file names it
+and its `SystemBeep` drives it; elsewhere none. A GPIO number drives that
+line through `/sys/class/gpio` (`buzzer_active_low` for one that sounds
+low). The Alarm page's Actions has a one-second test.
+
+### `GET /api/v1/alarms`
+
+`?recent=N` (0..128, default 50) is how much of the history comes too.
+
+```json
+{ "active": [ { "id": 12, "source": "motion", "label": "Motion", "camera": 2, "detail": "VideoMotion",
+                "active": true, "armed": true, "latched": true, "acknowledged": false, "cooldown": false,
+                "actions": ["popup", "toast", "mail", "ptz"], "rule": 0, "start": 1795700820, "end": null },
+              { "id": 11, "source": "disk_full", "label": "Disk full", "camera": 0, "detail": "CAM1, CAM2",
+                "active": false, "armed": true, "latched": true, "acknowledged": false, "cooldown": false,
+                "actions": ["buzzer"], "rule": 3, "start": 1795700700, "end": 1795700790 } ],
+  "recent": [ { "seq": 31, "state": "start", "id": 12, "source": "motion", "label": "Motion", "camera": 2,
+                "detail": "VideoMotion", "time": 1795700820, "armed": true, "cooldown": false,
+                "actions": ["popup", "toast", "mail", "ptz"] }, … ],
+  "buzzer": true }
+```
+
+`camera` 0 is the recorder's own; `rule` the index in `alarm_rules` (-1
+none); `cooldown` true when the actions were held back. The history keeps
+the last 128 starts, stops and acknowledgements since vigild started.
+
+### `POST /api/v1/alarms/ack`
+
+`{"id": 12}` acknowledges that alarm, `{}` (or no body) every one: `200
+{"acknowledged": N}`; `404` when that id is not waiting; `400` a bad id.
+The history and the WebSocket name the user (`"by"`); the operation log
+has it as `alarm_ack`.
+
+```sh
+curl -u root:PASSWORD -X POST $NVR/api/v1/alarms/ack -d '{}'
+```
+
 ## Passwords in camera URLs
 
 Camera URLs carry their passwords (`rtsp://admin:12345@…`). The API never
@@ -769,10 +863,12 @@ Errors are `{"error": "…"}`; validation errors add a list:
 | `GET /api/v1/status` | Platform, uptime, configuration generation, one entry per camera. |
 | `GET /api/v1/config` | The configuration in force, passwords redacted. |
 | `PUT /api/v1/config` | Replace the whole configuration. Sections and keys it omits get their defaults. |
-| `GET /api/v1/config/<section>` | One section (`cameras`, `record`, `snapshot`, `schedule`, `quota`, `nas`, `ddns`, `upnp`, `smtp`, `alarm`, `time`, `ui`, `display`, `live`, `api`, `discovery`, `qos`, `rtsp_server`, `onvif_server`, `netip_server`). |
+| `GET /api/v1/config/<section>` | One section (`cameras`, `record`, `snapshot`, `schedule`, `quota`, `nas`, `ddns`, `upnp`, `smtp`, `alarm`, `alarm_rules`, `alarm_actions`, `time`, `ui`, `display`, `live`, `api`, `discovery`, `qos`, `rtsp_server`, `onvif_server`, `netip_server`). |
 | `PUT /api/v1/config/<section>` | Replace one section; the others stay. |
 | `GET /api/v1/schema` | Every setting: type, default, limits, label, help. |
-| `GET /api/v1/ws` | WebSocket: pushed status, events and configuration changes. |
+| `GET /api/v1/ws` | WebSocket: pushed status, events, alarms and configuration changes. |
+| `GET /api/v1/alarms` | The alarms listed now and the latest history ([Alarms](#alarms)). |
+| `POST /api/v1/alarms/ack` | Acknowledge one alarm, or every one (the buzzer stops). |
 | `POST /api/v1/discovery/scan` | Search the LAN for cameras ([Discovery](#discovery)). |
 | `GET /api/v1/discovery` | The devices found (so far, while a scan runs), and the current or last discovery job. |
 | `POST /api/v1/discovery/stop` | End a running scan now, keeping what it found. |
@@ -943,7 +1039,9 @@ answering.
 |---|---|---|
 | `status` | On connect, every second, and at once when a camera goes live, offline or changes state | as `GET /api/v1/status` |
 | `event` | As they happen | `{"seq": 42, "time": 1795700819, "camera": 2, "text": "online"}` — `camera` 0 is the system; `missed` counts events lost by a slow reader. A camera's event also has `event` (its name, as in the status), `state` (`start` or `stop`) and, when the camera names it, `detail`: `{"seq": 43, "time": 1795700820, "camera": 1, "text": "motion start", "event": "motion", "state": "start", "detail": "VideoMotion"}` |
+| `alarm` | An alarm starts, stops or is acknowledged ([Alarms](#alarms)) | `{"seq": 7, "state": "start", "id": 3, "source": "motion", "label": "Motion", "camera": 2, "detail": "VideoMotion", "time": 1795700820, "armed": true, "cooldown": false, "actions": ["popup", "mail", "ptz"]}`; an acknowledgement has `"by": "root"` |
 | `config` | On connect, and when a configuration is saved or applied | `{"generation": 8, "applied": 7}` |
+| `upgrade` | When the firmware upgrade moves (state, percent, stage, message) | as `GET /api/v1/system/firmware/upgrade` without `log` ([Firmware upgrade](#firmware-upgrade)) |
 
 Events are the same ones the TV's event strip shows: `online`, `offline`,
 `down`, `no decoder`, `REC failed`, `REC on`, `REC waiting for disk`,
@@ -1007,6 +1105,119 @@ and `GET /api/v1/jobs/7` says how it goes:
 | `GET /api/v1/storage/nas` | `{"support": {"cifs": {"ok", "why"}, "nfs": {…}}, "mount": "/mnt/nas", "mounted", "status"}` |
 | `POST /api/v1/storage/nas/test` | `202`: mount the share in force at a test directory, write and read a file, unmount. |
 | `GET /api/v1/jobs/<id>` | A job, as above. |
+| `GET /api/v1/system/firmware` | The build that runs, the online check's result, release archives on the disks, the upgrade's state and the upgrades this board has been through ([below](#firmware-upgrade)). |
+| `POST /api/v1/system/firmware/check` | `202`: fetch the manifest and look this board's builds up, in the background. |
+| `GET`/`POST /api/v1/system/firmware/upgrade` | The upgrade's state; start one from an upload, a build or channel, or an archive on a disk. |
+| `POST /api/v1/system/firmware/upgrade/confirm`, `/cancel`, `/dismiss` | Go on from `ready`; cancel before the flash; forget a finished one. |
+
+### Firmware upgrade
+
+The firmware is OpenIPC's, written by its `sysupgrade`; vigild gets the
+archive, checks it, asks, and hands over (the steps:
+[management.md](management.md#firmware-upgrade)). Everything here needs the
+`system` permission and answers `409` where vigild does not manage the
+system. U-Boot is never written.
+
+`GET /api/v1/system/firmware`:
+
+```json
+{ "managed": true,
+  "current": { "build": "nightly-20261127-11d097c", "version": "master+11d097c, 2026-11-27",
+               "platform": "ssr621q_lite", "soc": "ssr621q", "openipc": "2.6.11.27", "date": 1795737600 },
+  "online": { "running": false, "checked": 1795800000, "ok": true, "error": null,
+              "manifest": "https://openipc.github.io/firmware/manifest.flat", "platform": "ssr621q_lite",
+              "listed": true,
+              "nightly": { "build": "nightly-20261128-aaaaaaa", "date": 1795824000, "size": 5804947,
+                           "flash": "nor_split", "url": "https://github.com/…/openipc.ssr621q-nor-lite-split.tgz",
+                           "current": false },
+              "latest": { … }, "builds": [ { … }, … ], "more": 0 },
+  "archives": [ { "path": "/mnt/sda1/openipc.ssr621q-nor-lite-split.tgz", "size": 7578371,
+                  "mtime": 1795800000, "soc": "ssr621q", "ours": true } ],
+  "other_archives": 0,
+  "upgrade": { … as GET …/upgrade … },
+  "history": [ { "time": "2026-11-27T21:50:00Z", "from": "…", "to": "…", "door": "cli" } ] }
+```
+
+`online` is `{"running": false, "checked": null}` until a check ran. A board
+the manifest does not list yet has `"builds": []` and `nightly`/`latest`
+null. `builds` are newest first (at most 20, `more` counts the rest); per
+build the split NOR package where one is published. `archives`: `*.tgz`
+named like release archives (`openipc.<soc>-…`, `<soc>_…`) in the
+directories mounted under `/mnt` and one level below, this board's SoC
+first; `other_archives` counts other `.tgz` files seen. `history` is
+sysupgrade's own record (`/etc/sysupgrade.history`), newest first.
+
+`POST /api/v1/system/firmware/upgrade` starts one, from
+
+- a build of the manifest: `{"channel": "nightly"}` (or `"latest"`) or
+  `{"build": "nightly-20261128-aaaaaaa"}`;
+- an archive on a disk: `{"path": "/mnt/sda1/openipc.ssr621q-nor-lite-split.tgz"}`;
+- an upload: the archive as the body (any `Content-Type` but JSON and
+  multipart, e.g. `application/gzip`), with `?wipe=1` and `?confirm=0` in
+  the query, or a `multipart/form-data` form whose file field is the
+  archive (`wipe` and `confirm` fields before it, or in the query).
+
+and `"wipe": true` to reset the settings to the firmware's (`sysupgrade -n`:
+cameras, users, passwords, everything), `"confirm": false` to stop at
+`ready` with from and to known (the screen asks then; `…/confirm` goes on).
+An upload is streamed into `/tmp` as it arrives, never held in memory; it
+is refused before a byte is stored when it is over 24 MiB or RAM cannot
+hold it and sysupgrade's unpack of it (`507`, "not enough free memory …:
+/tmp is RAM"). The answer is `202` with the state. `409` while another
+upgrade, a sysupgrade started elsewhere, a disk format, mount or unmount, a
+surface scan or a network change waiting for its confirmation is under
+way; `400` for a bad request (`errors` says why: no such file, not under
+`/mnt`, not a build id, an unknown channel).
+
+`GET /api/v1/system/firmware/upgrade` (and the WebSocket's `upgrade`
+messages, without `log`):
+
+```json
+{ "state": "flashing", "source": "file", "what": "/mnt/sda1/openipc.ssr621q-nor-lite-split.tgz",
+  "wipe": false, "percent": 58, "stage": "stopping services", "message": "",
+  "bytes": 0, "total": 0,
+  "from": { "build": "nightly-20261127-11d097c", … },
+  "to": { "build": "nightly-20261128-aaaaaaa", "text": "nightly-20261128-aaaaaaa (master+aaaaaaa, 2026-11-28)",
+          "note": null, "kernel": "Linux-4.9.84-ssr621q", "kernel_time": 1795805739, "size": 7667712 },
+  "sysupgrade": "stopping services", "written": false,
+  "started": 1795800100, "finished": null,
+  "log": "OpenIPC System Updater v1.0.87\n…" }
+```
+
+`state`: `idle`; `receiving` (an upload, `bytes` of `total`),
+`downloading` (likewise), `verifying` (the archive's images for this SoC,
+their checksums, the kernel's header, the build in the rootfs), `ready`
+(waits for `confirm` or `cancel`), `stopping` (the servers stopped,
+recording held, the disks synced), `flashing` (sysupgrade runs: `stage`
+and `sysupgrade` are what it is doing, `log` the end of its output);
+`failed` (`message`: why, in sysupgrade's words when it refused — "Nothing
+was written." when nothing was), `cancelled`, `done` (after the reboot: the
+build that runs is the new one). `to.build` is null when the rootfs could
+not be looked into before writing (`to.note` says why); sysupgrade checks
+it again. `percent` is of the whole upgrade: up to 40 getting the archive,
+50 at `ready`, 55 when sysupgrade starts.
+
+sysupgrade stops vigild within a second or two of starting (it stops
+`S95vigil` as it frees memory for the unpack), so the API and the
+WebSocket go away with `state` `flashing`: the board then writes its flash
+and reboots, minutes later. While it writes, sysupgrade serves its own log
+on port 80 (`curl -sN http://NVR/`), vigild's zero channel being gone. Poll
+`GET /api/v1/system/firmware` until it answers again: `upgrade.state` is
+`done` and `current.build` the new one, or `failed`, `message` saying why.
+A refusal before the flash starts vigild again at once, and the same `GET`
+says why.
+
+```sh
+# upload and go
+curl -u root:PASSWORD -H 'Content-Type: application/gzip' --data-binary @openipc.ssr621q-nor-lite-split.tgz \
+     http://NVR:8080/api/v1/system/firmware/upgrade
+# or as a form, resetting the settings
+curl -u root:PASSWORD -F wipe=1 -F firmware=@openipc.ssr621q-nor-lite-split.tgz \
+     http://NVR:8080/api/v1/system/firmware/upgrade
+# the newest nightly build
+curl -u root:PASSWORD -H 'Content-Type: application/json' -d '{"channel": "nightly"}' \
+     http://NVR:8080/api/v1/system/firmware/upgrade
+```
 
 ### Configuration export and import
 

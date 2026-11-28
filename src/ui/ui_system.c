@@ -1,9 +1,12 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* ui_system.c — System: what the box is and how it is doing, read-only.
- * Refreshed every second while shown (uptime, memory). */
+/* ui_system.c — Operation: what the box is and how it is doing (read-only,
+ * refreshed every second: uptime, memory), every channel's state, and the
+ * firmware upgrade (ui_set_fwup.c). */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
+#include "icons.h"
 #include "ui_app.h"
 #include "ui_layout.h"
 #include "ui_logs.h"
@@ -15,6 +18,7 @@
 typedef struct {
     lv_obj_t *value[INFO_MAX];
     int       n;
+    lv_obj_t *panel;
 } sys_t;
 
 /* Label and value rows in `panel`; the value labels into `value` (may be NULL). */
@@ -62,13 +66,6 @@ static void sys_fill(sys_t *s)
 static void sys_tick_cb(lv_timer_t *t)
 {
     sys_fill(lv_timer_get_user_data(t));
-}
-
-static void sys_close(ui_page_t *p)
-{
-    lv_timer_t *t = lv_obj_get_user_data(p->body);
-    if (t) lv_timer_delete(t);
-    lv_free(p->user);
 }
 
 /* ---- Channel info: every channel's state and stream --------------------------------------- */
@@ -217,42 +214,60 @@ static void channel_info_cb(lv_event_t *e)
     ui_channel_info_open();
 }
 
-static void logs_cb(lv_event_t *e)
+/* Operation > Information. */
+static void *info_open(ui_set_t *st, lv_obj_t *pane)
 {
-    (void)e;
-    ui_logs_open(UI_LOG_ALARMS);
-}
-
-static void configuration_cb(lv_event_t *e)
-{
-    (void)e;
-    ui_backup_open(UI_BACKUP_EXPORT);
-}
-
-void ui_system_open(void)
-{
-    sys_t *s = lv_malloc_zeroed(sizeof *s);
-    if (!s) return;
-    ui_page_t *p = ui_page_push("System");
-    if (!p) {
-        lv_free(s);
-        return;
-    }
-    p->user = s;
-    p->on_close = sys_close;
-    /* The system, alarm and operation logs (ui_logs.c). */
-    lv_obj_t *logs_btn = ui_btn(p->actions, LV_SYMBOL_FILE, "Logs");
-    lv_obj_add_event_cb(logs_btn, logs_cb, LV_EVENT_CLICKED, NULL);
-
-    lv_obj_t *panel = info_panel(p);
+    ui_set_hide_actions(st);
+    sys_t *s = calloc(1, sizeof *s);
+    if (!s) return NULL;
+    lv_obj_t *panel = lv_obj_create(pane);
+    ui_plain(panel);
+    lv_obj_add_style(panel, &ui_st_panel, 0);
+    lv_obj_set_size(panel, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_layout(panel, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(panel, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(panel, 0, 0);
+    lv_obj_set_style_pad_hor(panel, VG_SPACE_LG, 0);
     ui_info_t info[INFO_MAX];
     int n = ui_model()->system_info ? ui_model()->system_info(info, INFO_MAX) : 0;
     info_rows(panel, info, n, s->value);
     s->n = n;
-    lv_obj_set_user_data(p->body, lv_timer_create(sys_tick_cb, 1000, s));
-    lv_obj_t *ci_btn = ui_btn(p->actions, LV_SYMBOL_LIST, "Channel info");
-    lv_obj_add_event_cb(ci_btn, channel_info_cb, LV_EVENT_CLICKED, NULL);
-    lv_obj_t *cfg_btn = ui_btn(p->actions, LV_SYMBOL_SAVE, "Configuration");
-    lv_obj_add_event_cb(cfg_btn, configuration_cb, LV_EVENT_CLICKED, NULL);
-    ui_page_ready(p);
+    lv_obj_t *row = ui_set_hbox(pane);
+    lv_obj_t *ci = ui_set_button(st, row, LV_SYMBOL_LIST, "Channel info");
+    lv_obj_add_event_cb(ci, channel_info_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_set_user_data(panel, lv_timer_create(sys_tick_cb, 1000, s));
+    s->panel = panel;
+    return s;
+}
+
+static void info_close(void *st)
+{
+    sys_t *s = st;
+    if (!s) return;
+    lv_timer_t *t = lv_obj_get_user_data(s->panel);
+    if (t) lv_timer_delete(t);
+    free(s);
+}
+
+/* Operation > Logs: the system, alarm and operation logs in one pane
+ * (ui_logs.c), the alarms first. */
+static void *logs_open(ui_set_t *s, lv_obj_t *pane) { return ui_logs_pane_open(s, pane, UI_LOG_ALARMS); }
+
+/* Operation's entries, in UI_OPERATION_* order (ui_settings.h). The
+ * configuration's three (ui_set_backup.c) check their own permissions:
+ * system and users, the accounts being part of it. */
+static const ui_set_item_t g_items[] = {
+    { "Information", &ui_icon_nav_info, info_open, NULL, NULL, NULL, info_close },
+    { "Upgrade", &ui_icon_nav_upgrade, ui_fwup_open, NULL, NULL, NULL, ui_fwup_close },
+    { "Export", &ui_icon_nav_basic, ui_cfg_export_open, NULL, NULL, NULL, ui_cfg_export_close },
+    { "Import", &ui_icon_nav_disks, ui_cfg_import_open, NULL, NULL, NULL, ui_cfg_import_close },
+    { "Factory reset", &ui_icon_nav_maint, ui_cfg_reset_open, NULL, NULL, NULL, ui_cfg_reset_close },
+    { "Logs", &ui_icon_nav_logs, logs_open, NULL, NULL, NULL, ui_logs_pane_close },
+};
+
+void ui_system_open(void) { ui_settings_open("Operation", g_items, (int)(sizeof g_items / sizeof g_items[0]), 0); }
+
+void ui_operation_open(int first)
+{
+    ui_settings_open("Operation", g_items, (int)(sizeof g_items / sizeof g_items[0]), first);
 }

@@ -338,7 +338,7 @@ static struct {
     int             up, stop, sub;
     int             next_id;
     job_t           jobs[JOBS];
-    struct { int id, rc; char msg[200]; } res[RESULTS];
+    struct { int id, rc; char msg[200], path[320]; } res[RESULTS];
     int             res_at;
 } W = { .lock = PTHREAD_MUTEX_INITIALIZER, .wake = PTHREAD_COND_INITIALIZER, .sub = -1 };
 
@@ -367,20 +367,39 @@ static int job_add(int ch, const char *kind, int event, time_t when)
 }
 
 /* Locked. */
-static void result_put(int id, int rc, const char *msg)
+static void result_put(int id, int rc, const char *msg, const char *path)
 {
     W.res[W.res_at].id = id;
     W.res[W.res_at].rc = rc;
     snprintf(W.res[W.res_at].msg, sizeof W.res[W.res_at].msg, "%s", msg);
+    snprintf(W.res[W.res_at].path, sizeof W.res[W.res_at].path, "%s", path ? path : "");
     W.res_at = (W.res_at + 1) % RESULTS;
 }
 
-int snapshot_request(int ch)
+int snapshot_request_as(int ch, const char *kind)
 {
     pthread_mutex_lock(&W.lock);
-    int id = W.up && !W.stop ? job_add(ch, "manual", 0, time(NULL)) : -1;
+    int id = W.up && !W.stop ? job_add(ch, kind && kind[0] ? kind : "manual", 0, time(NULL)) : -1;
     pthread_mutex_unlock(&W.lock);
     return id;
+}
+
+int snapshot_request(int ch) { return snapshot_request_as(ch, "manual"); }
+
+int snapshot_result_path(int id, char *path, size_t cap)
+{
+    pthread_mutex_lock(&W.lock);
+    int rc = -1;
+    path[0] = 0;
+    for (int i = 0; i < JOBS; ++i)
+        if (W.jobs[i].id == id) rc = 0;
+    for (int i = 0; i < RESULTS && rc; ++i)
+        if (W.res[i].id == id) {
+            rc = W.res[i].rc;
+            snprintf(path, cap, "%s", W.res[i].path);
+        }
+    pthread_mutex_unlock(&W.lock);
+    return rc;
 }
 
 int snapshot_result(int id, char *msg, size_t cap)
@@ -457,7 +476,7 @@ static void run_job(job_t *j)
     --j->left;
     if (!j->event) {
         pthread_mutex_lock(&W.lock);
-        result_put(j->id, rc == 0 ? 1 : -1, rc == 0 ? name : err);
+        result_put(j->id, rc == 0 ? 1 : -1, rc == 0 ? name : err, rc == 0 ? path : NULL);
         pthread_mutex_unlock(&W.lock);
     } else if (j->left <= 0) {
         mail_event(c, j, j->taken < MAIL_FILES_MAX ? j->taken : MAIL_FILES_MAX);

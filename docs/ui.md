@@ -22,6 +22,8 @@ live view                  tiles over the whole screen, clock in a corner
  |                         focus, iris, speed, presets, tours; the picture moves it
  +-> Main menu             cards: PLAYBACK, AI, ALARM, OPERATION, BACKUP, DISPLAY
       |                    MANAGEMENT: CAMERA, NETWORK, STORAGE, SYSTEM, ACCOUNT
+      +-> ALARM            settings screen: Live alarms, Camera events, System
+      |                    alarms, Actions
       +-> CAMERA           Channels: cameras found on the network (Search, Add,
       |    |               Change IP, Mass change, Auto add, Manual add; Show) and every
       |    |               channel (bandwidth; X / +; Clear, Delete, Edit, Title)
@@ -34,13 +36,13 @@ live view                  tiles over the whole screen, clock in a corner
       +-> ACCOUNT          settings screen: Users, Groups
       +-> BACKUP           Search (cameras, days, events; the spans to tick, where
       |                    they go, how) and Jobs (progress, Cancel, Unmount)
-      +-> OPERATION        platform, version, uptime, memory, storage (read-only)
-      |               +-> Logs: System log, Alarm log, Operation log (filters,
-      |               |   50 rows a page, an entry whole, Export to a disk)
-      |               +-> Channel info: every channel's state, stream, codec,
-      |               |   size, fps, main stream, recording, events
-      |               +-> Configuration: settings screen: Export, Import,
-      |                   Factory reset
+      +-> OPERATION        settings screen: Information (platform, version, uptime,
+      |    |               memory, storage), Upgrade (the firmware), Export,
+      |    |               Import, Factory reset (the configuration), Logs
+      |    |               (System, Alarm and Operation log: filters, 50 rows
+      |    |               a page, an entry whole, Export to a disk)
+      |    +-> Channel info: every channel's state, stream, codec,
+      |                   size, fps, main stream, recording, events
       +-> DISPLAY          settings screen: Output, OSD (Clock, Camera names,
                            Status icons, Video, Tiles on one page)
 ```
@@ -235,9 +237,9 @@ clock, **LIVE** back to the live view, and the account icon, muted: the
 on-screen UI does not log in yet, so there is no log-out either), six function cards
 (3 x 2, a large icon, an upper-case title and what it is for), and the
 **MANAGEMENT** row of the settings. The cards: PLAYBACK, AI, ALARM,
-OPERATION (the System page), BACKUP (the video backup, below) and
-DISPLAY (the Display page). PLAYBACK, AI and ALARM are not in vigil yet:
-their cards are there and say "not available yet", the same as Playback in the
+OPERATION (Information and the firmware Upgrade), BACKUP (the video backup,
+below) and DISPLAY (the Display page). PLAYBACK and AI are not in vigil
+yet: their cards are there and say "not available yet", the same as Playback in the
 context menu. Six cards fill one page at 1280x720, so there are no page
 dots. The management row: CAMERA (the Channels page), NETWORK, STORAGE,
 SYSTEM and ACCOUNT, each a settings screen (below). The arrows move over
@@ -255,9 +257,10 @@ on-screen keyboard or a question first). The **mouse wheel** scrolls the
 list or page under the pointer (`ui_app_wheel`; LVGL's pointer has no
 wheel), two table rows a notch; lists that can scroll show a scroll bar.
 
-**Operation → Configuration** (`ui_set_backup.c`), from the System
-page's header, needs the `system` and `users` permissions (it holds the
-accounts). A settings screen of three sub-pages with nothing to save:
+**Operation → Export, Import, Factory reset** (`ui_set_backup.c`): the
+configuration, three entries of the Operation screen with nothing to
+save, each needing the `system` and `users` permissions (it holds the
+accounts) and saying so, with Log in, when the user lacks them:
 
 - **Export**: where to (the mounted disks, by path, filesystem, free
   space and model; none: plug a stick in), the passwords included and
@@ -354,8 +357,9 @@ Off) and the week as one drawn grid of 7 days by 48 half hours; click or
 drag to paint, or with the keyboard move a cursor with the arrows and paint
 with Space or Enter; copy a day to every day, a week to every camera,
 Always, Never. Edits to several cameras are kept until Save; a week that is
-all Continuous writes no entry. Motion only is explained: no camera source
-reports motion yet. *Disk Manager*: disks and their partitions (model or
+all Continuous writes no entry. Motion only records while the camera
+reports a detection, or an alarm whose rule records (Alarm, below). The
+grid is `ui_week.c`, which the Alarm page's arming week draws too. *Disk Manager*: disks and their partitions (model or
 filesystem, size, free, mount point, state), refreshed every 2 s so a disk
 plugged in shows up; Format, Mount and Unmount per row (never on a device
 that holds the system); Format (ext4 by default where the firmware has
@@ -462,6 +466,47 @@ built in; another family would cost the firmware's flash). Backgrounds are
 the video), **None** (hard-edged, no outline) and **Box** (the opaque chip
 of earlier versions). A save applies to the live view at once.
 
+**Operation.** A settings screen: Information, Upgrade, then the
+configuration's Export, Import and Factory reset (above), and Logs
+(below). *Information*: what the box is and how it is doing, read
+only (platform, version, uptime, memory, storage, refreshed every second),
+and Channel info. *Upgrade*: the firmware (docs/management.md, "Firmware
+upgrade"). At the top what runs (its build, version, platform and SoC,
+the build's date). **Online**: Check online reads OpenIPC's build index
+for this board, then says whether a newer build is out and offers the
+nightly and latest channels and each build (date, size, "running now")
+with Upgrade...; a board the index does not list yet, or a check that
+failed (no network, a wrong clock for the certificate), is said in a line.
+**From a USB stick or disk**: the release archives found on the mounted
+disks (`openipc.<soc>-....tgz` in a disk's top folder or one below), with
+Upgrade... for this board's and "for <soc>" for another's; the list
+follows a stick plugged in. **After the upgrade**: Settings, Keep them
+(default) or Reset to the factory defaults, spelt out in red. Upgrade...
+gets the archive (a download shows its progress, with Cancel), checks it,
+then asks, naming the build running and the one in the archive (read from
+its rootfs before anything is written), where it comes from and what
+happens to the settings; Enter on the question cancels, writing takes a
+move to its button (red, "Reset and upgrade", with the reset). From then
+on, **the upgrade's screen** covers everything, whatever is open and
+whether the upgrade came from here or the API: the steps (got, checked,
+recording stopped, writing the flash, restart), the bar and sysupgrade's
+stage, **Do not power off or unplug the recorder**, and that this picture
+stays while the flash is written. It takes no click or key. sysupgrade
+stops vigild a second or two into it and the screen keeps that last
+picture (`hal_keep_screen`) until the board restarts on the new firmware;
+the page then says Upgraded, from which build. A refusal before anything
+was written brings vigild back at once, and the page says why, in
+sysupgrade's words, with OK. Needs the `system` permission, as Operation.
+
+![Operation, Upgrade](../tests/ui/upgrade.png)
+![Operation, Upgrade: after Check online](../tests/ui/upgrade-online.png)
+![Operation, Upgrade: the question](../tests/ui/upgrade-confirm.png)
+![Operation, Upgrade: the question, settings reset](../tests/ui/upgrade-confirm-reset.png)
+![Operation, Upgrade: a download](../tests/ui/upgrade-download.png)
+![The upgrade's screen](../tests/ui/upgrade-flashing.png)
+![Operation, Upgrade: refused](../tests/ui/upgrade-failed.png)
+![Operation, Upgrade: done](../tests/ui/upgrade-done.png)
+
 ![Display, Output](../tests/ui/display.png)
 ![Display, Output: picture, margins, sound](../tests/ui/display_output.png)
 ![Display, OSD](../tests/ui/display_osd.png)
@@ -511,9 +556,10 @@ sub-stream, `_2` when the name is taken) in `vigil-backup` on the
 destination, and each plays on its own (VLC, a browser).
 ### Logs
 
-Operation's **Logs** opens a settings screen of three pages: **System
-log**, **Alarm log** (first) and **Operation log** (what each holds and
-where it is kept: [management.md](management.md#logs)).
+Operation's last entry, **Logs**, is one pane with three pages behind
+the buttons on its top: **System log**, **Alarm log** (first) and
+**Operation log** (what each holds and where it is kept:
+[management.md](management.md#logs)).
 
 ![The alarm log](../tests/ui/logs_alarms.png)
 
@@ -549,6 +595,78 @@ one file and one line in the Operation page. Another settings screen can
 list the logs as one of its entries (`ui_logs_pane_open` /
 `ui_logs_pane_close`: the three logs with buttons to switch on top) or
 one log per entry (`ui_logs_page_open` / `ui_logs_close`).
+
+## Alarm
+
+The main menu's **ALARM** (the live permission) opens a settings screen
+(`ui_alarm.c`) for the alarm rules ([api.md](api.md#alarms)):
+
+**Live alarms.** What is going off now and what waits to be acknowledged:
+since when, the camera (or Recorder for its own), the alarm and the
+camera's name for it, its state (on; on, not armed; on, acknowledged;
+over, waiting) and what its rule did, with **OK** per alarm and
+**Acknowledge all**, which also stops the buzzer; below, the latest of the
+history (began, with what it did; ended; acknowledged by whom). It follows
+the engine as alarms come and go.
+
+![Alarm, Live alarms](../tests/ui/alarm_live.png)
+
+**Camera events.** A camera (or All cameras) at the top and, for a camera,
+where its events come from (`cameras[].events`: Auto, NETIP, ONVIF, Off)
+and whether its events take pictures (`cameras[].snapshot_on_event`,
+Pictures: Off, On).
+A row per event type: Armed (the rule's switch), which rule applies (this
+camera's own, every camera's, none), what it does (and whether it is armed
+all week), Edit. Turning a camera's switch, or changing anything in its
+editor, makes it a rule of its own from every camera's; left unchanged,
+it keeps every camera's. **System alarms** is the same for the
+recorder's own alarms (camera offline, disk full, disk error, no disk,
+recording failed, network cable unplugged, IP address conflict, logins
+locked out), without Show full screen.
+
+![Alarm, Camera events](../tests/ui/alarm_cameras.png)
+![Alarm, System alarms](../tests/ui/alarm_system.png)
+
+The **editor** opens in the pane in place of the list: Enabled, Until
+acknowledged, Cooldown; what it does (Show full screen, Message on screen,
+Buzzer, Record, Also record cameras, Snapshot, Mail, Alarm center, a PTZ camera and its preset, with
+the camera's presets listed when it has some); and the arming week, the
+Storage schedule's grid with the brushes Armed (red) and Off, Always,
+Never and Copy the day. Done keeps the edit on the page; Save writes
+`alarm_rules` (and `cameras` for an event source or pictures). Saving the rules needs
+the system permission, an event source the cameras permission; without
+them the page says so.
+
+![Alarm, a rule's editor](../tests/ui/alarm_editor.png)
+
+**Actions.** `alarm_actions` as a form (the popup's time, the buzzer's GPIO
+and polarity and its longest time, the time recorded after an alarm, where
+alarm mails go and how often) and **Test the buzzer** (a second, with the
+saved settings); under it **Snapshots**, the `snapshot` section's form
+(where pictures go, from the camera or the decoder, how many per event,
+mailed or not), which had no page of its own (saving it needs the
+storage permission).
+
+![Alarm, Actions](../tests/ui/alarm_actions.png)
+
+**On the live view.** A rule's popup shows its camera full screen for
+`popup_secs` and then the view it came from, as a double click would
+both ways; if the user changes the view meanwhile (another layout, a
+double click, PTZ) it stays as the user left it, and with a menu, a popup
+or the PTZ panel open there is no popup at all. A rule's message is a
+toast, the same alarm on more cameras replacing the one shown. While
+alarms wait to be acknowledged a chip at the top middle (under the clock
+when that is there) says how many are on and how many over, with
+**Acknowledge (F9)**; a click elsewhere on it opens Live alarms. F9 does
+the same from any screen.
+
+![An alarm's popup](../tests/ui/alarm_popup.png)
+![The chip: an alarm over, waiting](../tests/ui/alarm_chip.png)
+
+`test_ui` drives the engine (`alarm_process`) with the real configuration
+store: rules made on the pages and saved, the popup and its return, none
+over a menu, the buzzer (`hal_buzzer`, faked) on a latched disk full until
+F9, acknowledging one alarm.
 
 ## PTZ
 
@@ -644,8 +762,9 @@ src/ui/ui_live.c        live view, clock, navigation bar, context menu, event to
 src/ui/ui_menu.c        main menu
 src/ui/ui_form.c        settings forms and lists, from the schema
 src/ui/ui_channels.c    Channels: camera search (discovery jobs) and the channel table
-src/ui/ui_system.c      System page
-src/ui/ui_backup.c      BACKUP: Search and Jobs (the jobs are vigild's: src/app/ui_bak.c, backup.h)
+src/ui/ui_system.c      Operation: Information, Channel info
+src/ui/ui_set_fwup.c    Operation > Upgrade, and the upgrade's screen over everything
+src/ui/ui_backup.c      BACKUP: Search and Jobs (the jobs are vigild's: src/app/ui_bak.c, bak_jobs.h)
 src/ui/ui_set_display.c Display: Output (the resolution with its keep-or-undo question, picture, margins, HDMI volume) and OSD (clock, names, icons, video, tiles)
 src/ui/ui_layout.c      tile geometry (plain C, shared with frontend_tiles)
 src/ui/ui_theme.c       LVGL styles from the design tokens
@@ -1045,6 +1164,7 @@ longer opens the on-screen keyboard: type into it.
 | | Enter, Space | activate a button, turn a switch on or off |
 | | Esc | back, as the right button; closes a popup first |
 | | F1, `?` | help |
+| | F9 | acknowledge every alarm (the buzzer stops) |
 | forms | typing | goes into the focused text field |
 | | Enter in a text field | next field (after the last: Save) |
 | | Up / Down on a number | +1 / -1 |
@@ -1119,12 +1239,15 @@ arrows (`live-page-arrow-next.png`, `-prev`), every tile state and the
 empty slots' "+" (`live-16.png`), `live-empty-plus-hover.png`,
 `camera-add-channel-4.png`, the Channel info page (`channel-info.png`,
 `channel-info-16.png`), the Logs screen (`logs-alarms.png`,
-`logs-alarms-page2.png`, `logs-operations.png`, `logs-system.png`), Operation → Configuration (`config-export.png`,
-`config-import.png`, `config-reset.png`) and the on-screen keyboard (`osk-letters.png`,
+`logs-alarms-page2.png`, `logs-operations.png`, `logs-system.png`) and the on-screen keyboard (`osk-letters.png`,
 `osk-shifted.png`, `osk-symbols.png`, `osk-above.png`), the text over a
 picture (`live-16-text-over-video.png`), Exit (`context-menu-exit.png`,
-`exit-chooser.png`, `reboot-confirm.png`, `shutdown-confirm.png`) and the
-login (`login.png`, `login-keyboard.png`), and the PTZ panel (`ptz-panel.png`, `ptz-moving.png`,
+`exit-chooser.png`, `reboot-confirm.png`, `shutdown-confirm.png`), the
+login (`login.png`, `login-keyboard.png`), the firmware upgrade
+(`operation-upgrade*.png`: the page, online, the questions, a download,
+the upgrade's screen, refused, done, a board not in the index), the
+configuration (`config-export.png`, `config-import.png`,
+`config-reset.png`) and the PTZ panel (`ptz-panel.png`, `ptz-moving.png`,
 `ptz-new-preset.png`, `ptz-delete-preset.png`, `ptz-lens-only.png`,
 `ptz-none.png`, over a fake camera that records what it is asked). They are for people reviewing
 a change to the UI, not committed: run it after changing a screen or a

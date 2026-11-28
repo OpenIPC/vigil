@@ -61,6 +61,13 @@ int  api_login_with(const char *addr, const char *user, int (*check)(const char 
 const char *api_request_user(void);
 unsigned    api_request_perms(void);
 
+/* /api/v1/system/firmware... (api_fw.c); 0 when `uri` is not one of
+ * them. The upgrade's state as JSON (GET .../upgrade, the WebSocket's
+ * "upgrade" messages), and what changes when it moves. */
+int   api_fw_request(struct mg_connection *conn, const char *uri, const char *method);
+cJSON *api_fw_status_json(void);
+void  api_fw_signature(char *out, size_t cap);
+
 /* /api/v1/record/... (api_rec.c); 0 when `uri` is not one of them. */
 int api_rec_request(struct mg_connection *conn, const char *uri, const char *method);
 
@@ -76,6 +83,13 @@ int api_logs_request(struct mg_connection *conn, const char *uri, const char *me
 
 /* /api/v1/channels/N/ptz (api_ptz.c); 0 when `uri` is not that. */
 int api_ptz_request(struct mg_connection *conn, const char *uri, const char *method);
+
+/* /api/v1/alarms, /api/v1/alarms/ack (api_alarm.c); 0 when `uri` is not
+ * one of them. api_alarm_rec_json: a history record as the API and the
+ * WebSocket's "alarm" message give it. */
+struct alarm_rec;
+int    api_alarm_request(struct mg_connection *conn, const char *uri, const char *method);
+cJSON *api_alarm_rec_json(const struct alarm_rec *r);
 
 /* /api/v1/discovery..., /api/v1/channels/N/assign (api_disc.c). */
 int api_disc_request(struct mg_connection *conn, const char *uri, const char *method);

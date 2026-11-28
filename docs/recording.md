@@ -379,7 +379,11 @@ from the file names and the frame count, but not planned.)
    modes), classic MP4 export, export to USB and shares (built: the
    backup jobs, fMP4 only so far).
 3. **Events**: camera events (NETIP alarms, ONVIF events) into the log and
-   the timeline, event recording with pre/post, search by type.
+   the timeline, event recording with pre/post, search by type. The alarm
+   rules' record action (`alarm_record` in `main.c`, today
+   `rec_sched_alarm`: the motion slots kept recording until the alarm's
+   end plus `alarm_actions.record_post`) is where an alarm starts and
+   ends such a recording.
 4. **More**: sub-stream recording, RTSP playback and ONVIF Profile G,
    audio, several targets (disk + share), flash wear estimates.
 

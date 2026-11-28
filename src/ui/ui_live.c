@@ -35,6 +35,13 @@
  * PTZ (the context menu's, or P) shows the camera full screen with the
  * PTZ panel over it (ui_ptz.c), which has the keys, the wheel and the
  * right button while it is open; closing it brings the grid back.
+ *
+ * Alarms (alarm.h, through model->alarms): a rule's popup shows its camera
+ * full screen for a while and then the view before, as a double click
+ * would but by itself, unless the user changed the view meanwhile, and
+ * never while a menu, a popup or PTZ is open; a rule's message is a toast.
+ * While alarms wait to be acknowledged a chip at the top says so, with
+ * Acknowledge (or F9).
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -46,6 +53,7 @@
 #include "ui_i18n.h"
 #include "ui_settings.h"
 #include "ui_layout.h"
+#include "ui_settings.h"
 #include "ui_theme.h"
 
 #define NAV_EDGE   3            /* px from the bottom that bring the bar up */
@@ -103,6 +111,11 @@ static struct {
     unsigned   alert_tick;
     int        menu_ch;                 /* the channel the context menu was opened on */
     int        ptz_ch, ptz_switched;    /* PTZ open on: full screen for it (back on close) */
+    /* An alarm's popup: the camera full screen until the timer, then
+     * the view it came from (pop_*); pop_ch -1: none. */
+    int        pop_ch, pop_layout, pop_page, pop_fs, pop_fs_layout, pop_fs_page;
+    lv_timer_t *pop_timer;
+    lv_obj_t  *alarm_chip, *alarm_text;
 } L;
 
 static int n_channels(void)
@@ -1389,10 +1402,147 @@ void ui_live_event(const ui_event_t *ev)
     }
 }
 
+/* ---- alarms --------------------------------------------------------------------------------- */
+
+static void popup_end_cb(lv_timer_t *t)
+{
+    (void)t;
+    L.pop_timer = NULL;
+    int ch = L.pop_ch;
+    L.pop_ch = -1;
+    /* The user took over (another layout, a double click, PTZ): leave it. */
+    if (ch < 0 || !L.fs || L.layout != 1 || L.page != ch || ui_ptz_is_open()) return;
+    show_layout(L.pop_layout, L.pop_page);
+    L.fs = L.pop_fs;
+    L.fs_layout = L.pop_fs_layout;
+    L.fs_page = L.pop_fs_page;
+}
+
+static void alarm_popup(int ch, int secs)
+{
+    if (ui_model()->fixed_tiles || ch < 0 || ch >= n_channels()) return;
+    if (lv_screen_active() != L.scr || ui_popup_is_open() || ui_ptz_is_open()) return;
+    if (L.pop_ch < 0) {
+        if (L.layout == 1 && L.page == ch) return;     /* already on it, the user's own view */
+        L.pop_layout = L.layout;
+        L.pop_page = L.page;
+        L.pop_fs = L.fs;
+        L.pop_fs_layout = L.fs_layout;
+        L.pop_fs_page = L.fs_page;
+        if (!L.fs) {
+            L.fs_layout = L.layout;
+            L.fs_page = L.page;
+        }
+    }
+    show_layout(1, ch);
+    L.fs = 1;
+    L.pop_ch = ch;
+    if (L.pop_timer) lv_timer_delete(L.pop_timer);
+    L.pop_timer = lv_timer_create(popup_end_cb, (uint32_t)(secs > 0 ? secs : 10) * 1000, NULL);
+    lv_timer_set_repeat_count(L.pop_timer, 1);
+}
+
+void ui_live_alarm(const ui_alarm_note_t *n)
+{
+    if (n->kind == UI_ALARM_NOTE_POPUP) {
+        alarm_popup(n->ch, n->secs);
+        return;
+    }
+    char text[160], who[40], key[24];
+    if (n->ch >= 0) {
+        ui_chan_title(n->ch, who, sizeof who);
+        snprintf(text, sizeof text, "%s: %s", who, n->text);
+    } else {
+        snprintf(text, sizeof text, "%s", n->text);
+    }
+    /* The same alarm on another camera replaces it rather than waiting. */
+    snprintf(key, sizeof key, "alarm:%d:%d", n->src, n->ch);
+    ui_toast_event(UI_TOAST_WARN, key, text);
+}
+
+static void chip_ack_now(void *u)
+{
+    (void)u;
+    const ui_alarms_t *al = ui_model()->alarms;
+    if (!al) return;
+    const char *who = ui_session_user();
+    int n = al->ack(0, who && who[0] ? who : "screen", (long long)ui_model()->now());
+    if (n) ui_toast(UI_TOAST_OK, "%d alarm%s acknowledged", n, n == 1 ? "" : "s");
+    ui_live_alarms_changed();
+}
+
+void ui_live_alarm_ack(void) { ui_with_perm(UI_PERM_LIVE, chip_ack_now, NULL); }
+
+static void chip_ack_cb(lv_event_t *e)
+{
+    (void)e;
+    ui_live_alarm_ack();
+}
+
+static void chip_open_now(void *u)
+{
+    (void)u;
+    ui_alarm_open(UI_ALARM_LIVE);
+}
+
+static void chip_open_cb(lv_event_t *e)
+{
+    (void)e;
+    ui_with_perm(UI_PERM_LIVE, chip_open_now, NULL);
+}
+
+/* The chip: how many wait to be acknowledged; hidden when none. */
+void ui_live_alarms_changed(void)
+{
+    const ui_alarms_t *al = ui_model()->alarms;
+    if (!al || !L.scr) return;
+    static ui_alarm_t l[UI_ALARMS_MAX];
+    int n = al->list(l, UI_ALARMS_MAX), waiting = 0, on = 0;
+    for (int i = 0; i < n; ++i)
+        if (l[i].armed && !l[i].acked) {
+            ++waiting;
+            on += l[i].active;
+        }
+    if (!waiting) {
+        if (L.alarm_chip) lv_obj_add_flag(L.alarm_chip, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+    if (!L.alarm_chip) {
+        L.alarm_chip = lv_obj_create(L.scr);
+        ui_plain(L.alarm_chip);
+        lv_obj_add_style(L.alarm_chip, &ui_st_chip, 0);
+        lv_obj_set_style_border_color(L.alarm_chip, UI_C(BAD), 0);
+        lv_obj_set_style_border_width(L.alarm_chip, 2, 0);
+        lv_obj_set_style_pad_hor(L.alarm_chip, VG_SPACE_MD, 0);
+        lv_obj_set_style_pad_ver(L.alarm_chip, VG_SPACE_XS, 0);
+        lv_obj_set_style_pad_column(L.alarm_chip, VG_SPACE_MD, 0);
+        lv_obj_set_size(L.alarm_chip, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+        lv_obj_set_layout(L.alarm_chip, LV_LAYOUT_FLEX);
+        lv_obj_set_flex_flow(L.alarm_chip, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(L.alarm_chip, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_add_flag(L.alarm_chip, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(L.alarm_chip, chip_open_cb, LV_EVENT_CLICKED, NULL);
+        ui_icon(L.alarm_chip, &ui_icon_ev_alarm_in, VG_COLOR_BAD);
+        L.alarm_text = ui_label(L.alarm_chip, "", VG_FONT_MD_LV, UI_C(TEXT));
+        lv_obj_t *b = ui_btn(L.alarm_chip, LV_SYMBOL_OK, "Acknowledge (F9)");
+        lv_obj_add_event_cb(b, chip_ack_cb, LV_EVENT_CLICKED, NULL);
+    }
+    int over = waiting - on;
+    if (!over) lv_label_set_text_fmt(L.alarm_text, "%d alarm%s on", on, on == 1 ? "" : "s");
+    else if (!on) lv_label_set_text_fmt(L.alarm_text, "%d alarm%s over, to acknowledge", over, over == 1 ? "" : "s");
+    else lv_label_set_text_fmt(L.alarm_text, "%d alarm%s on, %d over", on, on == 1 ? "" : "s", over);
+    /* Top middle, below the clock when that is there too. */
+    int y = VG_SPACE_SM + (L.osd.clock == UI_POS_TC ? 40 : 0);
+    lv_obj_align(L.alarm_chip, LV_ALIGN_TOP_MID, 0, y);
+    lv_obj_remove_flag(L.alarm_chip, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(L.alarm_chip);
+}
+
 lv_obj_t *ui_live_create(void)
 {
     memset(&L, 0, sizeof L);
     L.click_ch = -1;
+    L.pop_ch = -1;
     L.sel_ch = 0;
     L.sw = lv_display_get_horizontal_resolution(NULL);
     L.sh = lv_display_get_vertical_resolution(NULL);

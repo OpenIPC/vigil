@@ -22,7 +22,7 @@
 
 #define UI_MAX_CHANNELS 64          /* the largest layout; platforms have fewer */
 #define UI_ERRORS_MAX   16
-#define UI_MAX_ITEMS    16          /* items of an array section */
+#define UI_MAX_ITEMS    64          /* items of an array section (alarm_rules: ALARM_RULES_MAX) */
 
 /* ---- live view ------------------------------------------------------------------ */
 
@@ -113,6 +113,66 @@ typedef struct {
 
 enum { UI_PTZ_PRESET_GOTO, UI_PTZ_PRESET_SET, UI_PTZ_PRESET_REMOVE, UI_PTZ_PRESET_RENAME };
 enum { UI_PTZ_FOCUS, UI_PTZ_IRIS };
+
+/* ---- alarms (the core's alarm.h) ------------------------------------------------ */
+
+/* The actions a rule ran (ALARM_ACT_*, the same bits). */
+enum {
+    UI_ALARM_ACT_POPUP = 1u << 0, UI_ALARM_ACT_TOAST = 1u << 1, UI_ALARM_ACT_BUZZER = 1u << 2,
+    UI_ALARM_ACT_RECORD = 1u << 3, UI_ALARM_ACT_SNAPSHOT = 1u << 4, UI_ALARM_ACT_MAIL = 1u << 5,
+    UI_ALARM_ACT_CENTER = 1u << 6, UI_ALARM_ACT_PTZ = 1u << 7, UI_ALARM_N_ACTS = 8,
+};
+#define UI_ALARMS_MAX  64
+#define UI_ALARM_HIST  128
+
+/* An alarm listed now: on, or over and waiting to be acknowledged. */
+typedef struct {
+    unsigned  id;
+    int       src;                  /* index in ui_alarms_t.source_keys */
+    int       ch;                   /* 0-based; -1 the recorder's own */
+    int       active, armed, latched, acked, cooled;
+    unsigned  actions;              /* UI_ALARM_ACT_* that ran */
+    long long start, end;           /* end 0 while on */
+    char      detail[48];
+} ui_alarm_t;
+
+enum { UI_ALARM_START, UI_ALARM_STOP, UI_ALARM_ACK };
+typedef struct {
+    unsigned  id;
+    int       what;                 /* UI_ALARM_START / STOP / ACK */
+    int       src, ch;
+    long long time;
+    int       armed, cooled;
+    unsigned  actions;
+    char      detail[48];           /* ACK: who */
+} ui_alarm_rec_t;
+
+/* For the live view: show a camera full screen, or a line. */
+enum { UI_ALARM_NOTE_POPUP, UI_ALARM_NOTE_TOAST };
+typedef struct {
+    int  kind;
+    int  ch;                        /* -1: the recorder's own (a toast) */
+    int  secs;                      /* POPUP: how long */
+    int  src;
+    char text[96];                  /* TOAST */
+} ui_alarm_note_t;
+
+typedef struct {
+    int                n_sources;
+    const char *const *source_keys;         /* alarm_rules[].source */
+    const char *(*source_label)(int src);   /* "Motion", "Disk full" */
+    int  (*per_camera)(int src);            /* a camera's (its rules can be per camera) */
+    unsigned (*gen)(void);                  /* moves when list or history would change */
+    int  (*list)(ui_alarm_t *out, int max); /* oldest first */
+    int  (*history)(ui_alarm_rec_t *out, int max);  /* newest first */
+    int  (*ack)(unsigned id, const char *who, long long now);  /* id 0: every one; how many */
+    int  (*next_note)(ui_alarm_note_t *n);  /* 1 and `n`, 0 when none */
+    int  (*buzzing)(void);
+    /* The buzzer now (alarm_actions.buzzer_gpio, else the board's): 0, or
+     * -1 when there is none to sound. */
+    int  (*buzzer_test)(int on);
+    int  snapshots;                         /* the snapshot action works in this build */
+} ui_alarms_t;
 
 /* ---- settings -------------------------------------------------------------------- */
 
@@ -434,6 +494,58 @@ typedef struct {
     char why[200];
 } ui_listen_t;
 
+/* The firmware upgrade (Operation -> Upgrade; mgmt.h's, the bridge
+ * asserts the enums agree). */
+enum {
+    UI_FW_IDLE, UI_FW_RECEIVING, UI_FW_DOWNLOADING, UI_FW_VERIFYING, UI_FW_READY, UI_FW_STOPPING, UI_FW_FLASHING,
+    UI_FW_FAILED, UI_FW_CANCELLED, UI_FW_DONE,
+};
+enum { UI_FW_SRC_NONE, UI_FW_SRC_UPLOAD, UI_FW_SRC_ONLINE, UI_FW_SRC_FILE };
+#define UI_FW_OFFERS 12
+#define UI_FW_FILES  8
+
+typedef struct {
+    char      build[64], version[64], platform[48], soc[24];
+    long long date;                 /* of the build id, 0 */
+} ui_fw_build_t;
+
+typedef struct {
+    int       state, source, wipe, percent;
+    char      what[192];            /* the file, the build or channel, the upload's name */
+    char      stage[96], msg[256];
+    unsigned long long bytes, total, size;
+    ui_fw_build_t from;
+    char      to[96], to_id[64], note[96], kernel[33];
+    long long kernel_time;
+    int       written;
+} ui_fw_t;
+
+typedef struct {
+    char      build[64];
+    long long date;
+    unsigned long long size;
+    int       current;              /* the build running */
+} ui_fw_offer_t;
+
+typedef struct {
+    int       running;
+    long long checked;              /* 0: never */
+    int       ok;
+    char      error[200], platform[48];
+    int       listed;               /* the running build is among the published ones */
+    char      nightly[64], latest[64];
+    int       n;                    /* newest first */
+    ui_fw_offer_t b[UI_FW_OFFERS];
+} ui_fw_online_t;
+
+typedef struct {
+    char      path[192];
+    unsigned long long size;
+    long long mtime;
+    char      soc[24];
+    int       ours;                 /* named for this recorder's SoC */
+} ui_fw_file_t;
+
 /* Permissions, users.h's PERM_* bits (the bridge asserts they agree). */
 enum {
     UI_PERM_LIVE = 1u << 0, UI_PERM_PLAYBACK = 1u << 1, UI_PERM_PTZ = 1u << 2, UI_PERM_CAMERAS = 1u << 3,
@@ -554,6 +666,19 @@ typedef struct {
     int  (*power)(int reboot);
     /* UI_SERVER_*; NULL: not known in this build */
     void (*listening)(int server, ui_listen_t *out);
+
+    /* firmware upgrade: the state, the online check's result (fw_check
+     * starts one), the archives on the disks; fw_start (UI_FW_SRC_ONLINE:
+     * "nightly", "latest" or a build id; UI_FW_SRC_FILE: a path) with
+     * confirm 0 stops at UI_FW_READY for fw_confirm. 0, or < 0 with err. */
+    void (*fw_status)(ui_fw_t *st);
+    void (*fw_online)(ui_fw_online_t *o);
+    int  (*fw_files)(ui_fw_file_t *out, int max, int *others);
+    int  (*fw_check)(char *err, size_t cap);
+    int  (*fw_start)(int source, const char *what, int wipe, int confirm, char *err, size_t cap);
+    int  (*fw_confirm)(char *err, size_t cap);
+    int  (*fw_cancel)(void);
+    void (*fw_dismiss)(void);
 } ui_mgmt_t;
 
 /* ---- backup (backup.h, mgmt_backup.h) ------------------------------------------------ */
@@ -721,6 +846,9 @@ typedef struct ui_model {
 
     /* The management pages (NULL: none in this build). */
     const ui_mgmt_t *mgmt;
+
+    /* The alarm rules' state (NULL: none in this build). */
+    const ui_alarms_t *alarms;
 
     /* The output's adjustments (Display -> Output): what the board has
      * (UI_OUT_* bits; 0 or NULL: none), and each put in force now, not

@@ -23,6 +23,8 @@ static const struct { const char *key; unsigned perm; } SECTIONS[] = {
     { "alarm", PERM_NETWORK }, { "qos", PERM_NETWORK }, { "onvif_server", PERM_NETWORK },
     { "netip_server", PERM_NETWORK },
     { "time", PERM_SYSTEM }, { "ui", PERM_SYSTEM }, { "display", PERM_SYSTEM },
+    /* What the alarms do: the buzzer's GPIO, mails, the alarm center. */
+    { "alarm_rules", PERM_SYSTEM }, { "alarm_actions", PERM_SYSTEM },
     /* The live view's layout and page: what the screen's Split and page
      * arrows change, which need no login there either. */
     { "live", PERM_LIVE },
@@ -35,6 +37,8 @@ unsigned api_perm_needed(const char *method, const char *uri)
 {
     int get = !strcmp(method, "GET") || !strcmp(method, "HEAD");
     if (!strcmp(uri, "/api/v1/status") || !strcmp(uri, "/api/v1/ws")) return PERM_LIVE;
+    /* The alarms listed, and acknowledging them: whoever watches the screen. */
+    if (at(uri, "/api/v1/alarms")) return PERM_LIVE;
     if (!strcmp(uri, "/api/v1/schema") || !strcmp(uri, "/api/v1/me") || at(uri, "/api/v1/jobs")) return 0;
     /* Every permission the API itself knows: "remote" is the zero
      * channel's (web.c), and a group with all the others always could. */

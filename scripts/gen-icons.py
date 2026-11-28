@@ -81,6 +81,9 @@ ICONS = [
     ("nav_groups", "users-group.svg", 22, 2),
     ("nav_output", "device-desktop.svg", 22, 2),
     ("nav_osd", "clock.svg", 22, 2),
+    ("nav_cam_events", "device-cctv.svg", 22, 2),
+    ("nav_sys_alarms", "alert-triangle.svg", 22, 2),
+    ("nav_actions", "bell-bolt.svg", 22, 2),
     # the PTZ panel (ui_ptz.c): its direction pad, lens and preset buttons
     ("ptz_up", "arrow-up.svg", 24, 2.25),
     ("ptz_down", "arrow-down.svg", 24, 2.25),
@@ -102,6 +105,9 @@ ICONS = [
     ("ptz_play", "player-play.svg", 18, 2),
     ("ptz_stop", "player-stop.svg", 18, 2),
     ("ptz_close", "x.svg", 20, 2.25),
+    ("nav_info", "info-circle.svg", 22, 2),
+    ("nav_upgrade", "download.svg", 22, 2),
+    ("nav_logs", "file-text.svg", 22, 2),
     ("nav_search", "search.svg", 22, 2),
     ("nav_export", "database-export.svg", 22, 2),
 ]

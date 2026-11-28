@@ -290,9 +290,28 @@ cam_events_unsubscribe(id);                     /* after it, on_event is not run
 A subscriber is called on the reporting thread, one edge at a time and in
 order; it must be quick (queue the work) and must not report events
 itself. `cam_events_held(ch, now)` is the current state, for one that
-starts late. The alarm log is one (`alarm_feed.c`, [management.md](management.md#logs));
-the recorder's event log and motion recording, and the Alarm page, are
-meant to be others.
+starts late. The alarm log is one (`alarm_feed.c`, [management.md](management.md#logs)),
+and so are the alarm rules; the recorder's event log and motion recording
+are meant to be others.
+
+### Alarm rules
+
+`alarm.c` subscribes to the camera events and adds the recorder's own
+alarms (from the channels' state, which its worker reads once a second:
+a camera offline, no video, the recording's trouble; from `mgmt.c`'s timer:
+the cable, an address conflict, SMART; from the logins: a lockout).
+`alarm_report` only queues, from any thread. The worker matches each
+start with `alarm_rules` (the camera's own rule, else every camera's),
+its arming week and cooldown, and runs the actions, the app's
+(`alarm_ops_t`, set in `main.c`: mail and the alarm center as `mgmt`
+jobs, `ptz_preset_goto`, `rec_sched_alarm` for recording in the motion
+hours, the buzzer through `hal_buzzer` or a sysfs GPIO) or the screen's
+(a popup and a toast queued for the UI thread, `alarm_ui_next`). What it
+lists, the history and the acknowledgements are read by the API
+(`/api/v1/alarms`, the WebSocket's `alarm` messages) and the Alarm page
+through `ui_model_t.alarms`. The core stays POSIX: the engine knows the
+actions only as callbacks, and `test_core` runs it with fakes and a
+clock of its own (`alarm_process(now)`).
 
 ## Management
 
@@ -534,6 +553,10 @@ adding a platform is covered in [porting.md](porting.md).
   `tests/fake_onvif_events.py`, an ONVIF event service (pull point,
   reference parameters, renewal, a camera that forgets its subscriptions),
   and switched off without a reconnect (`tests/events_test.py`).
+- `alarm_e2e`: the alarm rules against two fake cameras, a fake SMTP
+  server and a fake alarm center: a rule's actions (the PTZ preset on the
+  emulator's head, one mail, the posts, recording kept on), the latch
+  and acknowledgement, the cooldown, a lockout (`tests/alarm_test.py`).
 - `fault_*`: misbehaving servers. A NETIP login that is never answered
   while other messages keep coming, a message body that stops halfway
   (vigild must not spin the CPU), a camera sending only audio (the channel

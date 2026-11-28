@@ -13,6 +13,7 @@ static const hal_caps_t g_caps = { .name = "generic" };
 int hal_init(unsigned w, unsigned h, const vg_mode_t *out) { (void)w; (void)h; (void)out; return 0; }
 const hal_caps_t *hal_caps(void) { return &g_caps; }
 void hal_shutdown(void) {}
+void hal_keep_screen(void) {}
 
 int  hal_display_set_tile(int ch, const vg_rect_t *r) { (void)ch; (void)r; return -1; }
 void hal_display_clear_tile(int ch) { (void)ch; }
@@ -40,3 +41,5 @@ int  hal_display_still(int ch, hal_pic_t *pic, int timeout_ms) { (void)ch; (void
 int hal_display_set_margins(const vg_margins_t *m) { (void)m; return -1; }
 int hal_display_set_picture(const vg_picture_t *p) { (void)p; return -1; }
 int hal_audio_set_volume(unsigned volume, int mute) { (void)volume; (void)mute; return -1; }
+/* No buzzer known on these boards (alarm_actions.buzzer_gpio names one). */
+int hal_buzzer(int on) { (void)on; return -1; }
