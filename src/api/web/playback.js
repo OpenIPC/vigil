@@ -70,6 +70,9 @@
       if (video.getAttribute('src')) { video.removeAttribute('src'); video.load(); }
     }
 
+    const playable = (codecs) => !!window.MediaSource && MediaSource.isTypeSupported('video/mp4; codecs="' + codecs + '"');
+    const codecName = (codecs) => (codecs.startsWith('hvc1') || codecs.startsWith('hev1') ? 'H.265' : codecs);
+
     async function play(t) {
       reset();
       stop = false;
@@ -78,9 +81,24 @@
       if (!r || !r.ok) { msg.textContent = r ? 'No video there (' + r.status + ')' : 'The recorder does not answer'; return; }
       const codecs = r.headers.get('X-Vigil-Codecs') || '';
       const mime = 'video/mp4; codecs="' + codecs + '"';
-      if (!window.MediaSource || !MediaSource.isTypeSupported(mime)) {
-        msg.textContent = 'This browser cannot play ' + (codecs.startsWith('hvc1') || codecs.startsWith('hev1') ? 'H.265' : codecs) +
-          (stream.value === 'main' ? ': try the sub-stream, if the camera records one.' : '.');
+      if (!playable(codecs)) {
+        // The main stream in a codec this browser lacks (H.265, mostly):
+        // the camera's recorded sub-stream (cameras[].record_sub), often
+        // H.264, when it has one there.
+        if (stream.value === 'main') {
+          const s = await VG.raw('GET', '/record/init?camera=' + cam.value + '&stream=sub&at=' + t);
+          const sc = s && s.ok ? s.headers.get('X-Vigil-Codecs') || '' : '';
+          if (sc && playable(sc)) {
+            stream.value = 'sub';
+            loadDays();
+            await loadDay();
+            await play(t);
+            msg.textContent = 'This browser cannot play ' + codecName(codecs) + ': playing the sub-stream (' + codecName(sc) + ').';
+            return;
+          }
+        }
+        msg.textContent = 'This browser cannot play ' + codecName(codecs) +
+          (stream.value === 'main' ? ', and the camera has no recorded sub-stream it can play there.' : '.');
         return;
       }
       const init = await r.arrayBuffer();

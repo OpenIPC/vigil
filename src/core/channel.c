@@ -99,6 +99,12 @@ typedef struct {
     int             title_taken;    /* the source's title went to the channel */
     time_t          last_video;     /* last access unit from the source */
     time_t          info_at;        /* sub: its first SPS came then */
+    /* Its recording into the pool (rec_feed; the session thread's own):
+     * when the schedule and the hold were last looked at, and what was
+     * last said of the disk being full and of a failure. */
+    time_t          rec_why_at;
+    int             rec_full_told, rec_fail_told;
+    int             rec_was_on;     /* sub: was being recorded (record_sub) */
     /* Status, under c->lock. */
     ch_state_t      status;
     char            state[48];
@@ -145,8 +151,11 @@ struct channel {
     /* Set up, but not writing now and why: "disk full", "schedule off",
      * "waiting for motion", "paused" (status, under lock); "" writing. */
     char            rec_why[24];
-    time_t          rec_why_at;     /* the schedule and the hold were last looked at */
-    int             full_told;
+    char            sub_rec_why[24];    /* the same for the sub-stream */
+    int             full_told;          /* a local input's segments (seg_writer) */
+    /* Record the sub-stream too (channels_config_t.record_sub): set by the
+     * thread that calls channels_apply, read by the sub's session. */
+    atomic_int      rec_sub;
 
     /* The session whose picture the tile wants: S_MAIN, S_SUB or
      * VIEW_NONE (off screen where decoders are scarce). Set by the thread
@@ -253,6 +262,32 @@ static ch_state_t sess_status(const sess_t *s)
 
 static const char *view_name(int v) { return v == S_SUB ? "sub" : v == S_MAIN ? "main" : ""; }
 
+/* A stream's recording into the pool, for the status (under c->lock):
+ * writing, the state's word, the bytes written. */
+static void store_state(const channel_t *c, int stream, const char *why, int *writing, char state[24],
+                        uint64_t *bytes)
+{
+    rec_stream_status_t rs;
+    rec_store_stream(c->idx, stream, &rs);
+    *writing = rs.writing;              /* a chunk open and data going into it */
+    *bytes = rs.bytes;
+    const char *w;
+    if (why[0]) {
+        w = why;
+    } else if (!rs.on && rs.why[0]) {
+        w = rs.why;                     /* every target of the camera's group is away: why */
+    } else if (!rs.on) {
+        rec_store_status_t ss;
+        rec_store_status(&ss);
+        w = ss.state == RP_WAITING && ss.place[0] ? ss.place
+            : ss.state == RP_READONLY ? "read-only"
+            : ss.state == RP_READY ? "paused" : "error";
+    } else {
+        w = rs.full ? "disk full" : rs.failed ? "failed" : rs.open ? "recording" : "ready";
+    }
+    snprintf(state, 24, "%s", w);
+}
+
 void channels_status(int idx, channel_status_t *st)
 {
     memset(st, 0, sizeof *st);
@@ -307,23 +342,9 @@ void channels_status(int idx, channel_status_t *st)
         st->recording = c->rec_on && c->seg.f != NULL;
         st->rec_bytes = c->seg.bytes;
         if (c->store && c->rec_on) {
-            rec_stream_status_t rs;
-            rec_store_stream(c->idx, 0, &rs);
-            st->recording = rs.writing;     /* a chunk open and data going into it */
-            st->rec_bytes = rs.bytes;
-            if (c->rec_why[0]) {
-                snprintf(st->rec_state, sizeof st->rec_state, "%s", c->rec_why);
-            } else if (!rs.on) {
-                rec_store_status_t ss;
-                rec_store_status(&ss);
-                snprintf(st->rec_state, sizeof st->rec_state, "%s",
-                         ss.state == RP_WAITING && ss.place[0] ? ss.place
-                         : ss.state == RP_READONLY ? "read-only"
-                         : ss.state == RP_READY ? "paused" : "error");
-            } else {
-                snprintf(st->rec_state, sizeof st->rec_state, "%s",
-                         rs.full ? "disk full" : rs.failed ? "failed" : rs.open ? "recording" : "ready");
-            }
+            store_state(c, 0, c->rec_why, &st->recording, st->rec_state, &st->rec_bytes);
+            if (atomic_load(&c->rec_sub) && c->sub_url[0])
+                store_state(c, 1, c->sub_rec_why, &st->sub_recording, st->sub_rec_state, &st->sub_rec_bytes);
         } else if (c->rec_on)
             snprintf(st->rec_state, sizeof st->rec_state, "%s",
                      c->rec_why[0] ? c->rec_why
@@ -685,10 +706,10 @@ static int held(const char *dir)
 
 /* Why the main session must not write now ("" when it may): the hold,
  * the schedule. Looked at once a second. */
-static const char *rec_blocked(channel_t *c, time_t now)
+static const char *rec_blocked(channel_t *c, sess_t *s, time_t now)
 {
-    if (now == c->rec_why_at) return NULL;              /* unchanged */
-    c->rec_why_at = now;
+    if (now == s->rec_why_at) return NULL;              /* unchanged */
+    s->rec_why_at = now;
     if (held(c->rec_dir)) return "paused";
     char mode = rec_sched_mode(c->idx, now);
     if (mode == REC_SCHED_OFF) return "schedule off";
@@ -737,46 +758,70 @@ void channels_rec_release(void)
     rec_store_release();
 }
 
-/* The main stream into the pool: the writer thread does the rest. The
- * schedule and the hold are looked at once a second; a stream that stops
- * being recorded tells the writer, so what follows is a new span. */
-static void rec_feed(channel_t *c, const vg_au_t *au)
+/* A stream into the pool: the writer thread does the rest. The schedule
+ * and the hold are looked at once a second, and apply to the main stream
+ * and the sub-stream alike (a motion slot records both while a detection
+ * or an alarm's record action lasts); a stream that stops being recorded
+ * tells the writer, so what follows is a new span. Never waits: the
+ * store copies the AU into its queue (rec_store_put). */
+static void rec_feed(channel_t *c, sess_t *s, const vg_au_t *au)
 {
     if (!c->rec_on) return;
-    const char *why = rec_blocked(c, time(NULL));
-    if (why) {
-        pthread_mutex_lock(c->lock);
-        int was = c->rec_why[0] != 0;
-        if (*why) snprintf(c->rec_why, sizeof c->rec_why, "%s", why);
-        else c->rec_why[0] = 0;
-        pthread_mutex_unlock(c->lock);
-        if (*why && !was) {
-            vg_log("CAM%d: not recording: %s", c->idx + 1, why);
-            rec_store_break(c->idx, 0);
-        }
-        rec_stream_status_t rs;
-        rec_store_stream(c->idx, 0, &rs);
-        if (rs.full != c->full_told) {
-            c->full_told = rs.full;
-            if (rs.full) {
-                vg_log("CAM%d: the disk is full; recording stops until there is room (record.on_full: stop)",
-                       c->idx + 1);
-                events_push(c->idx + 1, "REC disk full");
+    int sub = s->id == S_SUB;
+    char *why_now = sub ? c->sub_rec_why : c->rec_why;
+    const char *tag = sub ? " sub" : "";
+    if (sub) {
+        /* record_sub switched on or off, without a restart */
+        int on = atomic_load(&c->rec_sub);
+        if (on != s->rec_was_on) {
+            s->rec_was_on = on;
+            s->rec_why_at = 0;
+            pthread_mutex_lock(c->lock);
+            why_now[0] = 0;
+            pthread_mutex_unlock(c->lock);
+            if (!on) {
+                rec_store_break(c->idx, 1);
+                vg_log("CAM%d: sub-stream no longer recorded", c->idx + 1);
             } else {
-                vg_log("CAM%d: room on the disk again; recording", c->idx + 1);
-                events_push(c->idx + 1, "REC on");
+                vg_log("CAM%d: recording the sub-stream too", c->idx + 1);
             }
         }
-        if (rs.failed != c->rec_fail_told) {
-            c->rec_fail_told = rs.failed;
+        if (!on) return;
+    }
+    const char *why = rec_blocked(c, s, time(NULL));
+    if (why) {
+        pthread_mutex_lock(c->lock);
+        int was = why_now[0] != 0;
+        if (*why) snprintf(why_now, sizeof c->rec_why, "%s", why);
+        else why_now[0] = 0;
+        pthread_mutex_unlock(c->lock);
+        if (*why && !was) {
+            vg_log("CAM%d%s: not recording: %s", c->idx + 1, tag, why);
+            rec_store_break(c->idx, s->id);
+        }
+        rec_stream_status_t rs;
+        rec_store_stream(c->idx, s->id, &rs);
+        if (rs.full != s->rec_full_told) {
+            s->rec_full_told = rs.full;
+            if (rs.full) {
+                vg_log("CAM%d%s: the disk is full; recording stops until there is room (record.on_full: stop)",
+                       c->idx + 1, tag);
+                if (!sub) events_push(c->idx + 1, "REC disk full");
+            } else {
+                vg_log("CAM%d%s: room on the disk again; recording", c->idx + 1, tag);
+                if (!sub) events_push(c->idx + 1, "REC on");
+            }
+        }
+        if (rs.failed != s->rec_fail_told) {
+            s->rec_fail_told = rs.failed;
             if (rs.failed) {
-                vg_log("CAM%d: recording failed", c->idx + 1);
-                events_push(c->idx + 1, "REC failed");
+                vg_log("CAM%d%s: recording failed", c->idx + 1, tag);
+                events_push(c->idx + 1, "REC failed");     /* either stream: the disk failed it */
             }
         }
     }
-    if (c->rec_why[0]) return;
-    rec_store_put(c->idx, 0, au);
+    if (why_now[0]) return;
+    rec_store_put(c->idx, s->id, au);
 }
 
 /* ---- per-session thread --------------------------------------------------- */
@@ -797,15 +842,15 @@ static void on_au(void *user, const vg_au_t *au)
         pthread_mutex_unlock(c->lock);
     }
     ++s->frames;
-    if (s->id != S_MAIN) return;            /* recording is the main stream's */
     if (c->store) {
-        rec_feed(c, au);
+        rec_feed(c, s, au);
         return;
     }
+    if (s->id != S_MAIN) return;            /* a local input: the main stream's segments */
 
     if (!c->rec_on && c->rec_dir[0] && au->key) rec_retry(c, au->codec);
     if (c->rec_on) {
-        const char *why = rec_blocked(c, time(NULL));
+        const char *why = rec_blocked(c, s, time(NULL));
         if (why) {
             pthread_mutex_lock(c->lock);
             int was = c->rec_why[0] != 0 && strcmp(c->rec_why, "disk full") != 0;
@@ -858,11 +903,18 @@ static void on_au(void *user, const vg_au_t *au)
 
 /* An audio frame of the main session's camera: to the taps (vigild's
  * servers, the HDMI sound), to the recording, and what it is to the status. Nothing here
- * blocks or touches the video. */
+ * blocks or touches the video. The sub-stream's sound (when the camera
+ * puts some in it) goes only into the sub-stream's recording, as track 2
+ * of its chunks: the taps and the status are the main stream's. */
 static void on_audio(void *user, const vg_audio_t *a)
 {
     sess_t *s = user;
     channel_t *c = s->c;
+    if (s->id == S_SUB) {
+        if (c->store && c->rec_on && atomic_load(&c->rec_sub) && s->rec_was_on && !c->sub_rec_why[0])
+            rec_store_put_audio(c->idx, 1, a);
+        return;
+    }
     time_t now = time(NULL);
     if (!s->audio_on || now != s->last_audio || !audio_info_same(&s->audio, a->info)) {
         pthread_mutex_lock(c->lock);
@@ -1027,7 +1079,7 @@ static void *sess_thread(void *arg)
         }
         s->src->ops->close(s->src);
         audio_gone(s);
-        if (main && c->store) rec_store_break(c->idx, 0);
+        if (c->store) rec_store_break(c->idx, s->id);
         pthread_mutex_lock(c->lock);
         if (main) rec_close(c);
         s->fps = 0;
@@ -1063,8 +1115,9 @@ static int sess_start(channel_t *c, int id, const char *url)
     s->stop = 0;
     s->src->stop = &s->stop;
     /* The sound is the main stream's: the recording's, and the one
-     * connection that is there whatever the view. */
-    if (id == S_MAIN && !c->audio_off) {
+     * connection that is there whatever the view. The sub-stream's, when
+     * it has any, is recorded with it (cameras[].record_sub). */
+    if (!c->audio_off) {
         s->src->audio = on_audio;
         s->src->audio_user = s;
     }
@@ -1197,7 +1250,10 @@ static void slot_teardown(channel_t *c)
     pthread_mutex_lock(c->lock);
     rec_close(c);
     pthread_mutex_unlock(c->lock);
-    if (c->store) rec_store_break(c->idx, 0);
+    if (c->store) {
+        rec_store_break(c->idx, 0);
+        rec_store_break(c->idx, 1);
+    }
 }
 
 /* ---- events ------------------------------------------------------------------ */
@@ -1269,6 +1325,7 @@ static int slot_start(int i, const channels_config_t *cfg)
     c->st.configured = 1;
     snprintf(c->st.name, sizeof c->st.name, "%s", name);
     c->store = !c->self_displayed;
+    atomic_store(&c->rec_sub, c->store && cfg->record_sub[i]);
     if (cfg->rec_dir && c->store) {
         /* The store looks after the place itself (rec_store.h). */
         c->rec_on = 1;
@@ -1326,6 +1383,8 @@ int channels_apply(const channels_config_t *cfg)
                 snprintf(c->st.name, sizeof c->st.name, "%s", name);
                 pthread_mutex_unlock(c->lock);
                 events_apply(c, cfg->events[i], cfg->onvif_urls[i]);
+                /* Its sub-stream recorded or not: the sub's session sees it at its next AU. */
+                atomic_store(&c->rec_sub, c->store && cfg->record_sub[i]);
                 /* A new sub-stream: only that session starts again. */
                 char sub[sizeof c->sub_url];
                 if (!c->self_displayed) sub_url_of(cfg, i, sub, sizeof sub);

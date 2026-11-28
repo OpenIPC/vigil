@@ -43,6 +43,11 @@ version: 1
 #     event (motion, people, a line crossed, ...), snapshot.event_count
 #     pictures are taken and kept, named after it. One of: off, on. Default
 #     off.
+#   record_sub: Record sub-stream. on: its sub-stream is recorded too, beside
+#     the main stream, by the same schedule: for playback over slow links,
+#     four cameras at once, an H.264 copy of an H.265 camera, and a
+#     low-resolution copy kept longer (record.sub_share, quota[].sub_max_gb).
+#     One of: off, on. Default off.
 cameras:
   - url: "rtsp://admin@192.168.1.10/stream=0"
     name: Gate
@@ -54,6 +59,7 @@ cameras:
     ptz: auto
     snapshot_url: ""
     snapshot_on_event: "off"
+    record_sub: "off"
   - url: "netip://admin:@192.168.1.11:34567/?ch=0&stream=main"
     name: Yard
     enabled: true
@@ -64,6 +70,7 @@ cameras:
     ptz: auto
     snapshot_url: ""
     snapshot_on_event: "off"
+    record_sub: "off"
   - url: "rtsp://192.168.1.12:554/live"
     name: Garage
     enabled: false
@@ -74,6 +81,7 @@ cameras:
     ptz: auto
     snapshot_url: ""
     snapshot_on_event: "off"
+    record_sub: "off"
 
 # Recording
 record:
@@ -116,6 +124,43 @@ record:
   # every chunk closed); the journal covers what came between. 30..3600,
   # default 300.
   index_save_s: 300
+  # Sub-streams' share (%): When the pool is full, the recorded sub-streams
+  # (cameras[].record_sub) keep up to this part of it and the main streams the
+  # rest; each gives up its own oldest video inside its part: a sub-stream at
+  # a fifth of the main stream's bitrate is kept as long as it given 17 %, 2.5
+  # times as long given 33 %, five times given 50 %. 0: no split, the oldest
+  # video goes first, whichever stream it is. 0..90, default 0.
+  sub_share: 0
+
+# Recording targets: The disks and shares recorded onto, each with a pool of
+# its own. None: record.path is the one target (named main). At most 8. Each
+# one:
+#   id: Name. The target's name in the status, the groups and the log (sata,
+#     usb1, nas). Required.
+#   disk: Disk. The disk, as what stays when devices are named anew (a USB
+#     stick found before the SATA disk makes the disk sdb): uuid:<its
+#     filesystem's UUID>, label:<its label>, or dev:sda1 (by the name, which
+#     does not stay). The pool goes into `dir` wherever it is mounted. Empty:
+#     `path`.
+#   dir: Directory on the disk. With a disk: the pool's directory under its
+#     mount point. Default rec.
+#   path: Directory. Without a disk: the pool's directory (a share's,
+#     /mnt/nas/rec; a fixed mount's).
+#   role: Role. record: its group's cameras record here; redundant: a second
+#     copy of its group's cameras (the group's targets all redundant);
+#     read-only: playback only (a disk from another recorder, an old pool).
+#     One of: record, redundant, read-only. Default record.
+#   group: Group. The disk group it belongs to (record_groups); empty: main.
+record_targets: []
+
+# Disk groups: Which cameras record into which targets: a group is one ring
+# over its targets. None: every camera into every target. At most 8. Each one:
+#   name: Group. The group's name, as record_targets[].group names it.
+#     Required.
+#   cameras: Cameras. The channels that record into this group ("1,3"), "all",
+#     or none. A camera in no group records into the first record target's
+#     group; in a redundant group, a camera is copied there as well.
+record_groups: []
 
 # Snapshots: Still pictures of the cameras: taken from the live view, the API,
 # and on camera events.
@@ -160,10 +205,15 @@ schedule: []
 # Disk quota: Per camera; a camera without one is limited only by the disk. At
 # most 16. Each one:
 #   camera: Camera. CAMn: the camera's channel. 1..16, default 0.
-#   max_gb: Largest size (GB). The camera's oldest recordings are deleted
-#     beyond this. 0: no limit. 0..1000000, default 0.
+#   max_gb: Largest size (GB). The camera's oldest main-stream recordings are
+#     deleted beyond this. 0: no limit. 0..1000000, default 0.
 #   max_days: Kept at most (days). Recordings older than this are deleted. 0:
 #     no limit. 0..3650, default 0.
+#   sub_max_gb: Sub-stream: largest size (GB). The same for its recorded
+#     sub-stream (cameras[].record_sub); max_gb and max_days are the main
+#     stream's. 0: no limit. 0..1000000, default 0.
+#   sub_max_days: Sub-stream: kept at most (days). Its sub-stream's recordings
+#     older than this are deleted. 0: no limit. 0..3650, default 0.
 quota: []
 
 # Network storage

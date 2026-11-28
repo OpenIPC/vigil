@@ -34,6 +34,7 @@
     X(S_DISK_MANAGER, "Disk Manager") \
     X(S_DISK_MAINT, "Disk Maintenance") \
     X(S_DISK_QUOTA, "Disk Quota") \
+    X(S_DISK_GROUPS, "Disk Groups") \
     X(S_NET_STORAGE, "Network Storage") \
     X(S_GENERAL, "General") \
     X(S_USERS, "Users") \

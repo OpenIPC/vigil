@@ -63,7 +63,7 @@ typedef struct {
 } ui_play_day_t;
 
 /* A track's state (the core's play_tstate_t, in the same order). */
-enum { UI_PLAY_T_OFF, UI_PLAY_T_READING, UI_PLAY_T_SHOWING, UI_PLAY_T_NONE, UI_PLAY_T_NODEC };
+enum { UI_PLAY_T_OFF, UI_PLAY_T_READING, UI_PLAY_T_SHOWING, UI_PLAY_T_NONE, UI_PLAY_T_NODEC, UI_PLAY_T_OFFLINE };
 
 typedef struct {
     int       running, paused, speed, keyframes, at_end;

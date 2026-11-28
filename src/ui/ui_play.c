@@ -432,6 +432,15 @@ static void tl_draw_cb(lv_event_t *e)
         if (k < 0) continue;
         int s = g->stream[i];
         lv_color_t sc = s ? UI_C(REC_SUB) : UI_C(REC);
+        /* The other stream's video, a line under the row: where Main (or
+         * Sub) would play what this one has not. */
+        for (int j = 0; j < g->day->n_spans[k][!s]; ++j) {
+            const ui_play_span_t *sp = &g->day->spans[k][!s][j];
+            if (sp->to_ms <= g->view0 || sp->from_ms >= g->view0 + g->view_len) continue;
+            int xa = x_of(g, &a, sp->from_ms > g->view0 ? sp->from_ms : g->view0);
+            int xb = x_of(g, &a, sp->to_ms < g->view0 + g->view_len ? sp->to_ms : g->view0 + g->view_len);
+            rect(layer, xa, y + rh - 2, xb > xa ? xb : xa, y + rh - 1, s ? UI_C(REC) : UI_C(REC_SUB), LV_OPA_COVER);
+        }
         for (int j = 0; j < g->day->n_spans[k][s]; ++j) {
             const ui_play_span_t *sp = &g->day->spans[k][s][j];
             if (sp->to_ms <= g->view0 || sp->from_ms >= g->view0 + g->view_len) continue;
@@ -614,7 +623,7 @@ static void backup_now(void *arg)
 {
     (void)arg;
     ui_vbackup_range(g_bak.ch, g_bak.stream, (unsigned long long)g_bak.from * 1000,
-                     (unsigned long long)g_bak.to * 1000);
+                     (unsigned long long)g_bak.to * 1000, NULL);
 }
 
 /* In..Out of the chosen tile's camera to the backup jobs (BACKUP's
@@ -765,6 +774,7 @@ static const char *state_word(int s)
     case UI_PLAY_T_READING: return "Loading...";
     case UI_PLAY_T_NONE: return "No recording";
     case UI_PLAY_T_NODEC: return "No decoder free";
+    case UI_PLAY_T_OFFLINE: return "Disk offline";
     default: return "";
     }
 }
@@ -810,7 +820,9 @@ static void poll_cb(lv_timer_t *t)
         char b[32];
         hm_text(g->st.gap_to_ms, 1, b, sizeof b);
         char note[64];
-        snprintf(note, sizeof note, "No recording: on to %s", b);
+        int off = 0;
+        for (int i = 0; i < g->st.n; ++i) off |= g->st.t[i].state == UI_PLAY_T_OFFLINE;
+        snprintf(note, sizeof note, "%s: on to %s", off ? "Disk offline" : "No recording", b);
         ui_outlined_set_text(g->note, note);
         lv_obj_remove_flag(g->note, LV_OBJ_FLAG_HIDDEN);
         g->gap_until = lv_tick_get() + GAP_NOTE_MS;

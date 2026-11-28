@@ -85,6 +85,7 @@ typedef enum {
     PLAY_T_SHOWING,                     /* pictures going to its decoder */
     PLAY_T_NONE,                        /* nothing recorded at the clock */
     PLAY_T_NODEC,                       /* no decoder to be had (asked for again) */
+    PLAY_T_OFFLINE,                     /* recorded on a target that is offline now (rec_plan_t.offline) */
 } play_tstate_t;
 
 typedef struct {

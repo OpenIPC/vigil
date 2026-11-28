@@ -586,6 +586,64 @@ static void test_audio(play_t *p)
     play_stop(p);
 }
 
+/* ---- several targets: a view, one gone offline -------------------------------------------- */
+
+static rec_pool_t g_ta, g_tb, g_view;
+static rec_pool_t *const g_members[2] = { &g_ta, &g_tb };
+static rec_pool_t *view_get(void) { return &g_view; }
+
+static void test_offline(const char *work)
+{
+    char da[500], db[500];
+    snprintf(da, sizeof da, "%s/ta", work);
+    snprintf(db, sizeof db, "%s/tb", work);
+    rm_rf(da);
+    rm_rf(db);
+    rec_pool_init(&g_ta);
+    rec_pool_init(&g_tb);
+    rec_pool_cfg_t ca = pool_cfg(da, 4, 32), cb = pool_cfg(db, 4, 32);
+    CHECK(mount_full(&g_ta, &ca) == 0 && mount_full(&g_tb, &cb) == 0, "two targets");
+    /* CAM6: its first half on target A, the rest on B. */
+    record(&g_ta, &g_h264, 5, T0, 30);
+    rec_pool_close_stream(&g_ta, 5, 0);
+    record(&g_tb, &g_h264, 5, T0 + 30 * S, 30);
+    rec_pool_close_stream(&g_tb, 5, 0);
+    rec_pool_init(&g_view);
+    g_view.members = g_members;
+    g_view.n_members = 2;
+
+    play_t *p = play_new(view_get, &k_ops);
+    play_track_t tr[1] = { { 6, 0 } };
+    forget();
+    CHECK(play_start(p, tr, 1, T0 + 40 * S, PLAY_Q, 1) == 0, "CAM6 at +40 s, on B");
+    WAIT_FOR(p, last(0).pts + 40000 > T0 + 40 * S);
+    CHECK(last(0).pts <= T0 + 40 * S && last(0).pts + 40000 > T0 + 40 * S, "read from target B through the view");
+    play_seek(p, T0 + 10 * S);
+    WAIT_FOR(p, last(0).pts >= T0 + 10 * S - 40000 && last(0).pts <= T0 + 10 * S);
+    CHECK(last(0).pts <= T0 + 10 * S && last(0).pts + 40000 > T0 + 10 * S, "+10 s: from target A");
+    /* A unplugged: its video is not read, the tile says so, and played the
+     * clock goes on to B's. */
+    rec_pool_offline(&g_ta, "unplugged");
+    forget();
+    play_seek(p, T0 + 10 * S);
+    settle();
+    play_status_t st = status(p);
+    CHECK(st.t[0].state == PLAY_T_OFFLINE && count(0) == 0, "A offline: the tile says disk offline (%d)",
+          st.t[0].state);
+    play_pause(p, 0);
+    advance(300);
+    st = status(p);
+    CHECK(st.pos_us >= T0 + 30 * S && last(0).pts >= T0 + 30 * S && st.gap_to_us >= T0 + 30 * S,
+          "played: on to B's video at +30 s (+%.1f s)", (double)(st.pos_us - T0) / 1e6);
+    play_free(p);
+    rec_pool_free(&g_view);
+    rec_pool_unmount(&g_tb);
+    rec_pool_free(&g_ta);
+    rec_pool_free(&g_tb);
+    rm_rf(da);
+    rm_rf(db);
+}
+
 int main(int argc, char **argv)
 {
     g_data = argc > 1 ? argv[1] : "tests/data";
@@ -607,6 +665,7 @@ int main(int argc, char **argv)
     test_sync(p);
     test_steps(p);
     test_audio(p);
+    test_offline(work);
     play_free(p);
     rec_pool_unmount(&g_pool);
     rec_pool_free(&g_pool);

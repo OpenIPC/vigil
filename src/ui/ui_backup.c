@@ -1068,7 +1068,8 @@ void ui_vbackup_open(void)
 }
 
 /* Channel `ch`'s (0-based) `stream` in [from, to) to the first destination
- * that is not the recording disk; `what` says which part in the toasts. */
+ * that is not the recording disk: the job's id, or -1 (a toast says why);
+ * `what` says which part in the toasts. */
 static int vbackup_range(int ch, int stream, unsigned long long from, unsigned long long to, const char *what)
 {
     const ui_vbackup_t *b = BK();
@@ -1089,8 +1090,13 @@ static int vbackup_range(int ch, int stream, unsigned long long from, unsigned l
     ui_bak_row_t rows[32];
     int n = b->search(1u << ch, stream, from, to, 0, rows, 32);
     if (n <= 0) {
-        ui_toast(UI_TOAST_WARN, "Nothing recorded on %s in %s", cam, what);
+        ui_toast(UI_TOAST_WARN, "Nothing recorded on %s %s", cam, what);
         return -1;
+    }
+    /* Only the range asked for, not the whole spans around it. */
+    for (int i = 0; i < n && i < 32; ++i) {
+        if (rows[i].from_us < from) rows[i].from_us = from;
+        if (rows[i].to_us > to) rows[i].to_us = to;
     }
     ui_bak_req_t r = { rows, n < 32 ? n : 32, 0, UI_BAK_LAYOUT_FRAG, UI_BAK_GAPS_KEEP, 0, 0, 0, "", "" };
     snprintf(r.dest, sizeof r.dest, "%s", d[pick].id);
@@ -1102,7 +1108,7 @@ static int vbackup_range(int ch, int stream, unsigned long long from, unsigned l
         ui_toast(UI_TOAST_BAD, "%s", err[0] ? err : "The backup cannot start");
         return -1;
     }
-    ui_toast(UI_TOAST_OK, "Backing up %s of %s to %s", what, cam, d[pick].label);
+    ui_toast(UI_TOAST_OK, "Backing up %s %s to %s", cam, what, d[pick].label);
     return id;
 }
 
@@ -1110,20 +1116,23 @@ int ui_vbackup_quick(int ch, int minutes)
 {
     unsigned long long to = (unsigned long long)now_s() * 1000000, from = to - (unsigned long long)minutes * 60000000;
     char what[48];
-    snprintf(what, sizeof what, "the last %d min", minutes);
+    snprintf(what, sizeof what, "in the last %d minutes", minutes);
     return vbackup_range(ch, 0, from, to, what);
 }
 
-int ui_vbackup_range(int ch, int stream, unsigned long long from_us, unsigned long long to_us)
+int ui_vbackup_range(int ch, int stream, unsigned long long from_us, unsigned long long to_us, const char *what)
 {
     if (to_us <= from_us) return -1;
-    char what[64], a[16], b[16];
-    time_t fa = (time_t)(from_us / 1000000), tb = (time_t)(to_us / 1000000);
-    struct tm tm;
-    localtime_r(&fa, &tm);
-    strftime(a, sizeof a, "%H:%M:%S", &tm);
-    localtime_r(&tb, &tm);
-    strftime(b, sizeof b, "%H:%M:%S", &tm);
-    snprintf(what, sizeof what, "%s-%s", a, b);
+    char t[64], a[16], b[16];
+    if (!what) {
+        time_t fa = (time_t)(from_us / 1000000), tb = (time_t)(to_us / 1000000);
+        struct tm tm;
+        localtime_r(&fa, &tm);
+        strftime(a, sizeof a, "%H:%M:%S", &tm);
+        localtime_r(&tb, &tm);
+        strftime(b, sizeof b, "%H:%M:%S", &tm);
+        snprintf(t, sizeof t, "from %s to %s", a, b);
+        what = t;
+    }
     return vbackup_range(ch, stream, from_us, to_us, what);
 }

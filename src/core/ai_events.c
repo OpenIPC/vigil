@@ -1,0 +1,242 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* ai_events.c — the cameras' detections found again (ai_events.h). */
+#define _DEFAULT_SOURCE
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "ai_events.h"
+#include "channel.h"
+#include "config.h"
+#include "logs.h"
+#include "rec_read.h"
+#include "rec_store.h"
+
+#define SNAPS_MAX 4096                  /* pictures looked at, newest first */
+
+void ai_sources_now(ai_sources_t *src, char *dir, size_t cap)
+{
+    memset(src, 0, sizeof *src);
+    rec_store_status_t *st = malloc(sizeof *st);
+    if (st) {
+        rec_store_status(st);
+        if (st->state == RP_READY || st->state == RP_READONLY) src->pool = rec_store_pool();
+        free(st);
+    }
+    src->alarms = logs_alarms();
+    vigil_config_t *c = malloc(sizeof *c);
+    char why[160];
+    if (c && dir && cap) {
+        config_get(c);
+        if (snap_dir(c->snapshot.path, c->record.path, c->record.allow_rootfs, dir, cap, why, sizeof why) == 0)
+            src->snap_dir = dir;
+    }
+    free(c);
+}
+
+static int wanted(const ai_query_t *q, int cam, int type, time_t t)
+{
+    if (type < REC_EV_MOTION || type > REC_EV_OTHER) return 0;
+    if (cam < 1 || cam > AI_CAMS) return 0;
+    if (q->cams && !(q->cams & (1u << (cam - 1)))) return 0;
+    if (q->types && !(q->types & (1u << type))) return 0;
+    return t >= q->from && t < q->to;
+}
+
+typedef struct {
+    ai_event_t *ev;
+    int         n, cap;
+    int         store_n;                /* the first store_n are the store's */
+    const ai_query_t *q;
+} acc_t;
+
+static int push(acc_t *a, const ai_event_t *e)
+{
+    if (a->n >= AI_EV_MAX) return -1;
+    if (a->n == a->cap) {
+        int nc = a->cap ? a->cap * 2 : 256;
+        ai_event_t *p = realloc(a->ev, (size_t)nc * sizeof *p);
+        if (!p) return -1;
+        a->ev = p;
+        a->cap = nc;
+    }
+    a->ev[a->n++] = *e;
+    return 0;
+}
+
+static int by_time(const void *x, const void *y)
+{
+    const ai_event_t *a = x, *b = y;
+    if (a->time != b->time) return a->time < b->time ? -1 : 1;
+    if (a->cam != b->cam) return a->cam - b->cam;
+    return a->type - b->type;
+}
+
+/* Is it one the store has already? (sorted store events: a binary search) */
+static int in_store(const acc_t *a, int cam, int type, time_t t)
+{
+    int lo = 0, hi = a->store_n;
+    while (lo < hi) {
+        int mid = (lo + hi) / 2;
+        if (a->ev[mid].time < t - 2) lo = mid + 1;
+        else hi = mid;
+    }
+    for (int i = lo; i < a->store_n && a->ev[i].time <= t + 2; ++i)
+        if (a->ev[i].cam == cam && a->ev[i].type == type) return 1;
+    return 0;
+}
+
+static int log_rec(void *user, const logrec_t *r)
+{
+    acc_t *a = user;
+    if (r->active == 0) return 0;                   /* an end */
+    int type = rec_event_type(r->type);
+    if (!wanted(a->q, r->ch, type, r->time) || in_store(a, r->ch, type, r->time)) return 0;
+    ai_event_t e;
+    memset(&e, 0, sizeof e);
+    e.time = r->time;
+    e.cam = r->ch;
+    e.type = type;
+    e.from_log = 1;
+    return push(a, &e) < 0 ? -1 : 0;
+}
+
+/* Everything `q` asks for, oldest first, in a->ev. 0, or -1. */
+static int gather(const ai_sources_t *src, const ai_query_t *q, acc_t *a)
+{
+    memset(a, 0, sizeof *a);
+    a->q = q;
+    if (q->to <= q->from) return 0;
+    if (src->pool) {
+        rec_event_t *ev = NULL;
+        int n = rec_q_events(src->pool, 0, 0, (uint64_t)q->from * 1000000, (uint64_t)q->to * 1000000, 0, AI_EV_MAX,
+                             &ev);
+        for (int i = 0; i < n; ++i) {
+            time_t t = (time_t)(ev[i].time_us / 1000000);
+            if (!wanted(q, ev[i].cam, ev[i].type, t)) continue;
+            ai_event_t e;
+            memset(&e, 0, sizeof e);
+            e.time = t;
+            e.dur_ms = ev[i].dur_ms;
+            e.cam = ev[i].cam;
+            e.type = ev[i].type;
+            e.recorded = ev[i].chunk != REC_NONE;
+            if (push(a, &e) < 0) break;
+        }
+        free(ev);
+        qsort(a->ev, (size_t)a->n, sizeof *a->ev, by_time);
+        a->store_n = a->n;
+    }
+    if (src->alarms) {
+        char types[256] = "";
+        size_t o = 0;
+        for (int t = REC_EV_MOTION; t <= REC_EV_OTHER; ++t)
+            if (!q->types || (q->types & (1u << t))) {
+                int w = snprintf(types + o, sizeof types - o, "%s%s", o ? "," : "", rec_event_name(t));
+                if (w > 0) o += (size_t)w;
+            }
+        logfilter_t f;
+        memset(&f, 0, sizeof f);
+        f.from = q->from;
+        f.to = q->to - 1;
+        f.ch = -1;
+        f.type = types;
+        logbook_each(src->alarms, &f, log_rec, a);
+    }
+    qsort(a->ev, (size_t)a->n, sizeof *a->ev, by_time);
+    return 0;
+}
+
+/* Each event's picture: the nearest of its camera and kind at or after
+ * its start, within AI_SNAP_WINDOW. */
+static void pictures(const char *dir, ai_event_t *ev, int n)
+{
+    if (!dir || !n) return;
+    snap_file_t *f = malloc(SNAPS_MAX * sizeof *f);
+    if (!f) return;
+    int nf = snap_list(dir, f, SNAPS_MAX, NULL);
+    if (nf > SNAPS_MAX) nf = SNAPS_MAX;
+    for (int i = 0; i < n; ++i) {
+        const char *kind = rec_event_name(ev[i].type);
+        long best = AI_SNAP_WINDOW + 1;
+        for (int k = 0; k < nf; ++k) {
+            long d = (long)(f[k].time - ev[i].time);
+            if (f[k].ch != ev[i].cam || d < -1 || d > AI_SNAP_WINDOW || strcmp(f[k].kind, kind)) continue;
+            if (labs(d) < best) {
+                best = labs(d);
+                snprintf(ev[i].snapshot, sizeof ev[i].snapshot, "%s", f[k].name);
+            }
+        }
+    }
+    free(f);
+}
+
+int ai_events_search(const ai_sources_t *src, const ai_query_t *q, ai_event_t *out, int max)
+{
+    acc_t a;
+    if (gather(src, q, &a) < 0) return -1;
+    int take = out && max > 0 ? (a.n < max ? a.n : max) : 0;
+    for (int i = 0; i < take; ++i) out[i] = a.ev[q->oldest_first ? i : a.n - 1 - i];
+    pictures(src->snap_dir, out, take);
+    free(a.ev);
+    return a.n;
+}
+
+/* ---- statistics ---------------------------------------------------------------------------- */
+
+int ai_stats_init(ai_stats_t *st, time_t from, time_t to, int bucket_s)
+{
+    memset(st, 0, sizeof *st);
+    if (to <= from || (bucket_s != 3600 && bucket_s != 86400)) return -1;
+    st->bucket_s = bucket_s;
+    struct tm tm;
+    localtime_r(&from, &tm);
+    tm.tm_sec = tm.tm_min = 0;
+    if (bucket_s == 86400) tm.tm_hour = 0;
+    tm.tm_isdst = -1;
+    time_t t = mktime(&tm);
+    int n = 0;
+    while (t < to && n < AI_BUCKETS_MAX) {
+        st->start[n++] = t;
+        if (bucket_s == 86400) {
+            ++tm.tm_mday;
+            tm.tm_hour = 0;
+            tm.tm_isdst = -1;
+            t = mktime(&tm);
+        } else {
+            t += 3600;
+        }
+    }
+    st->start[n] = t;
+    st->n_buckets = n;
+    return 0;
+}
+
+void ai_stats_add(ai_stats_t *st, const ai_event_t *e)
+{
+    if (e->type < 1 || e->type >= REC_EV_TYPES || e->cam < 1 || e->cam > AI_CAMS) return;
+    int lo = 0, hi = st->n_buckets;
+    if (!hi || e->time < st->start[0] || e->time >= st->start[hi]) return;
+    while (hi - lo > 1) {
+        int mid = (lo + hi) / 2;
+        if (st->start[mid] <= e->time) lo = mid;
+        else hi = mid;
+    }
+    ++st->by_bucket[lo][e->type];
+    ++st->by_cam[e->cam][e->type];
+    ++st->total[e->type];
+    ++st->events;
+}
+
+int ai_stats_collect(const ai_sources_t *src, const ai_query_t *q, ai_stats_t *st)
+{
+    ai_query_t q2 = *q;
+    q2.from = st->start[0];
+    q2.to = st->start[st->n_buckets];
+    q2.oldest_first = 1;
+    acc_t a;
+    if (gather(src, &q2, &a) < 0) return -1;
+    for (int i = 0; i < a.n; ++i) ai_stats_add(st, &a.ev[i]);
+    free(a.ev);
+    return 0;
+}

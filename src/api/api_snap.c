@@ -25,6 +25,7 @@
 #include "channel.h"
 #include "config.h"
 #include "snap_store.h"
+#include "rec_store.h"
 
 #define LIST_MAX 2000
 
@@ -98,8 +99,9 @@ static int snap_dir_of(struct mg_connection *conn, char *dir, size_t cap, uint64
         return -1;
     }
     config_get(c);
-    char why[200];
-    int r = snap_dir(c->snapshot.path, c->record.path, c->record.allow_rootfs, dir, cap, why, sizeof why);
+    char why[200], main_dir[192];
+    const char *rp = c->record.path[0] || rec_store_main_dir(main_dir, sizeof main_dir) < 0 ? c->record.path : main_dir;
+    int r = snap_dir(c->snapshot.path, rp, c->record.allow_rootfs, dir, cap, why, sizeof why);
     if (max_bytes) *max_bytes = (uint64_t)c->snapshot.max_mb << 20;
     free(c);
     if (r < 0) {

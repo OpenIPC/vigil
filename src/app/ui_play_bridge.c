@@ -37,7 +37,8 @@
 
 _Static_assert(UI_PLAY_MAX == PLAY_TRACKS, "the page's cameras are the player's tracks");
 _Static_assert(UI_PLAY_Q == PLAY_Q, "speeds in the same quarters");
-_Static_assert((int)UI_PLAY_T_NODEC == (int)PLAY_T_NODEC && (int)UI_PLAY_T_NONE == (int)PLAY_T_NONE,
+_Static_assert((int)UI_PLAY_T_NODEC == (int)PLAY_T_NODEC && (int)UI_PLAY_T_NONE == (int)PLAY_T_NONE &&
+                   (int)UI_PLAY_T_OFFLINE == (int)PLAY_T_OFFLINE,
                "the tracks' states in the same order");
 
 #define SNAP_REDECODE_MS 400            /* a paused picture decoded again while a still waits */
@@ -73,11 +74,10 @@ static void io_low(void *user)
 #endif
 }
 
-static rec_pool_t *pool_now(void)
-{
-    rec_pool_t *p = g_pool();
-    return p && p->mounted ? p : NULL;
-}
+/* The store's view over every target (rec_store_pool), or the tests'
+ * pool: rec_read.h's queries check what is mounted themselves; nothing
+ * here reads a pool's table. */
+static rec_pool_t *pool_now(void) { return g_pool(); }
 
 /* ---- the player's decoders: the HAL's, on the channels lent ---------------------------- */
 
@@ -235,7 +235,8 @@ static int available(char *why, size_t cap)
     }
     rec_store_status_t st;
     rec_store_status(&st);
-    if (st.state == RP_READY || st.state == RP_READONLY) return 1;
+    /* Offline: what it held still shows on the timeline ("disk offline"). */
+    if (st.state == RP_READY || st.state == RP_READONLY || st.state == RP_OFFLINE) return 1;
     if (st.state == RP_OFF) snprintf(why, cap, "nothing is recorded (record.path is empty)");
     else snprintf(why, cap, "the recordings are not there: %s", st.why[0] ? st.why : "the disk is not ready");
     return 0;

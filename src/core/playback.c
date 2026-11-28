@@ -92,10 +92,12 @@ typedef struct {
     int      eos;                       /* nothing more that way, for now */
     uint64_t replan_at;
     uint64_t read_bytes;
+    int      offline;                   /* the clock is in video of a target that is offline */
     pau_t   *ahead, *atail;              /* its sound, in time order */
     /* The reader's own. */
     rec_plan_t pl;
     int      pi, planned, started;
+    int      plan_offline;              /* the last window began in an offline target's video */
     uint64_t cursor, want, win;
     uint8_t *init;
     uint32_t init_len;
@@ -223,6 +225,7 @@ static void new_epoch(play_t *p, uint64_t at, int mode)
         t->replan_at = 0;
         t->sent_any = 0;
         t->shown = 0;
+        t->offline = 0;
     }
     pthread_cond_broadcast(&p->rd_cv);
     pthread_cond_broadcast(&p->fd_cv);
@@ -310,6 +313,7 @@ typedef struct {
     size_t   bytes;
     uint64_t next_us;
     int      eos;
+    int      offline;                   /* the window read began in an offline target's video */
 } rd_out_t;
 
 static void out_add(rd_out_t *o, pau_t *a)
@@ -378,8 +382,12 @@ static int plan_fwd(play_t *p, track_t *t, int max)
     rec_plan_free(&t->pl);
     t->pi = 0;
     rec_pool_t *pool = p->pool();
-    if (!pool || rec_q_plan(pool, t->tr.cam, t->tr.stream, t->cursor, t->cursor + PLAN_SPAN_US, max, t->started,
-                            &t->pl) < 0 || !t->pl.n) {
+    int ok = pool && rec_q_plan(pool, t->tr.cam, t->tr.stream, t->cursor, t->cursor + PLAN_SPAN_US, max, t->started,
+                                &t->pl) == 0;
+    /* `from` in video of a target gone offline: said, and on to what can
+     * be read (the clock jumps there as over a gap). */
+    t->plan_offline = ok && (t->pl.offline & REC_PLAN_OFFLINE_FIRST);
+    if (!ok || !t->pl.n) {
         rec_plan_free(&t->pl);
         return -1;
     }
@@ -477,6 +485,7 @@ static void rd_reset(play_t *p, track_t *t)
     t->cursor = p->mode == M_KEY_REV ? p->seek_us + 1 : p->seek_us;
     t->want = p->seek_us;
     t->win = REV_WINDOW_US;
+    t->plan_offline = 0;
 }
 
 /* Should the reader read more of track t now (locked)? *ahead: how far
@@ -559,6 +568,7 @@ static void *reader(void *arg)
             t->eos = 1;
             t->replan_at = now_us(p) + REPLAN_US;
         }
+        t->offline = t->plan_offline;
         pthread_cond_broadcast(&p->fd_cv);
     }
     pthread_mutex_unlock(&p->mu);
@@ -1002,6 +1012,7 @@ void play_status(play_t *p, play_status_t *st)
         play_tstate_t s;
         if (!p->running) s = PLAY_T_OFF;
         else if (t->nodec) s = PLAY_T_NODEC;
+        else if (t->offline && (!t->sent_any || dist(p->pos, t->shown) > hold)) s = PLAY_T_OFFLINE;
         else if (t->sent_any) s = dist(p->pos, t->shown) > hold && (!t->head || dist(t->head->dts, p->pos) > hold)
                                     ? PLAY_T_NONE : PLAY_T_SHOWING;
         else if (t->head) s = upto(dir, t->head->dts, p->pos) || dist(t->head->dts, p->pos) <= hold

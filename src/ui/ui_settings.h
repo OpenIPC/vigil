@@ -64,6 +64,14 @@ void  ui_cfg_reset_close(void *st);
 enum { UI_ALARM_LIVE, UI_ALARM_CAMERAS, UI_ALARM_SYSTEM, UI_ALARM_ACTIONS };
 void ui_alarm_open(int first);
 
+/* AI (ui_ai.c): Detection (the cameras' own, set in them), Event search,
+ * Statistics. Needs playback; changing a camera's detection, cameras.
+ * ui_ai_picture_area: where Detection's picture is on the screen (the
+ * tests'), 0, or -1 when it is not shown. */
+enum { UI_AI_DETECTION, UI_AI_SEARCH, UI_AI_STATS };
+void ui_ai_open(int first);
+int  ui_ai_picture_area(lv_area_t *out);
+
 /* Display (ui_set_display.c; ui_display_open in ui_app.h: Output first). */
 enum { UI_DISPLAY_OUTPUT, UI_DISPLAY_OSD };
 void ui_display_open_at(int first);
