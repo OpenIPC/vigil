@@ -23,7 +23,7 @@ The same actions are in the HTTP API ([api.md](api.md#management)).
 | | QoS | works | DSCP marking of vigild's own packets (`qos`): off, standard (RFC 4594: video AF41, management CS2, cameras AF41, alarms AF21) or custom values 0..63 per class; applied at once. Other programs (sshd, ntpd) are not marked: the firmware's kernel has no netfilter, so no iptables `DSCP` target. |
 | | P2P | none | vigil has no P2P service; the page says so. |
 | Storage | Basic | works | The recording pool's state: size, chunks, free and recording, the medium, the oldest video of each camera, a rebuild's progress ([recording.md](recording.md)); when the disk is full: overwrite the oldest recordings, or stop (event `REC disk full`); segment length in minutes (local inputs only); the recording directory. |
-| | Schedule | works | A week per camera in half hours: continuous, motion only, off. Motion only records while the camera reports a detection, or an alarm whose rule records ([api.md](api.md#alarms)). |
+| | Schedule | works | A week per camera in half hours: continuous, motion only, off. Motion only records while the camera reports a detection, or an alarm whose rule records ([api.md](api.md#alarms)), from `record.pre_s` before to `record.post_s` after ([recording.md](recording.md#pre-and-post)). |
 | | Disk Manager | works | Disks and partitions with their state; format (ext4 by default where `mkfs.ext4` exists, else exFAT; FAT32), mount, unmount. |
 | | Disk Maintenance | works | SMART of a SATA disk or a USB enclosure that passes ATA commands (verdict, identity, attributes with the important ones highlighted, self-tests and their log); a surface scan (Read, Verify, Write) with a sector map. |
 | | Disk Quota | works | Per camera: the most space (GB) and the most days its recordings may take. |
@@ -206,9 +206,13 @@ files.
   00:00 local time, Monday first: `C` continuous, `M` motion only, `-` off.
   Off, the channel stops handing its stream to the pool (what follows is a
   new span) and keeps its stream; recording resumes at the next keyframe
-  in an on slot. A schedule change restarts nothing.
-- `record.chunk_mb`, `pool_mb`, `fragment_s`, `flush_s`, `index_save_s`:
-  the pool's ([api.md](api.md#the-configuration-file)). A pool keeps the
+  in an on slot. Motion only between events, the stream goes to the
+  pre-record buffer instead, and an event (or a continuous slot) records
+  it first: `record.pre_s` before the event, `record.post_s` after
+  ([recording.md](recording.md#pre-and-post)). A schedule change restarts
+  nothing.
+- `record.chunk_mb`, `pool_mb`, `fragment_s`, `flush_s`, `index_save_s`,
+  `pre_s`, `post_s`: the pool's ([api.md](api.md#the-configuration-file)). A pool keeps the
   chunk size it was made with.
 - `record.segment` (local inputs only) stays in seconds in the file and the
   API, so existing files, `-S` and clients keep working; the UI shows

@@ -352,7 +352,9 @@ drag to paint, or with the keyboard move a cursor with the arrows and paint
 with Space or Enter; copy a day to every day, a week to every camera,
 Always, Never. Edits to several cameras are kept until Save; a week that is
 all Continuous writes no entry. Motion only records while the camera
-reports a detection, or an alarm whose rule records (Alarm, below). The
+reports a detection, or an alarm whose rule records (Alarm, below), from
+"Before an event (s)" (`record.pre_s`) before to "After it ends (s)"
+(`record.post_s`) after, the two numbers under the grid, saved with it. The
 grid is `ui_week.c`, which the Alarm page's arming week draws too. *Disk Manager*: disks and their partitions (model or
 filesystem, size, free, mount point, state), refreshed every 2 s so a disk
 plugged in shows up; Format, Mount and Unmount per row (never on a device

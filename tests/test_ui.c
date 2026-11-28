@@ -3266,6 +3266,20 @@ static void test_storage_pages(void)
     run(100);
     config_get(&c);
     CHECK(c.n_schedules == 0, "Always: no entry needed (%d)", c.n_schedules);
+    /* The motion hours' seconds before and after an event. */
+    lv_obj_t *pre = textarea(0), *post = textarea(1);
+    CHECK(find("Before an event (s)", 0) && find("After it ends (s)", 0) && pre && post &&
+              !strcmp(lv_textarea_get_text(pre), "5") && !strcmp(lv_textarea_get_text(post), "10"),
+          "Schedule: pre_s 5 and post_s 10 shown");
+    if (pre && post) {
+        lv_textarea_set_text(pre, "8");
+        lv_textarea_set_text(post, "30");
+    }
+    click_text(SAVE);
+    run(100);
+    config_get(&c);
+    CHECK(c.record.pre_s == 8 && c.record.post_s == 30 && c.n_schedules == 0, "saved: pre_s %d, post_s %d",
+          c.record.pre_s, c.record.post_s);
 
     nav_to("Disk Manager");
     CHECK(find("sda1", 1) && find("recording", 0) && find("sdb1", 1) && find("WDC WD10PURZ", 0) && !find(SAVE, 0),
