@@ -1366,6 +1366,8 @@ static void test_config_file(void)
     snprintf(c.cameras[1].audio, sizeof c.cameras[1].audio, "off");
     snprintf(c.cameras[0].ptz, sizeof c.cameras[0].ptz, "auto");
     snprintf(c.cameras[1].ptz, sizeof c.cameras[1].ptz, "netip");
+    snprintf(c.cameras[0].talk, sizeof c.cameras[0].talk, "auto");
+    snprintf(c.cameras[1].talk, sizeof c.cameras[1].talk, "off");
     snprintf(c.record.path, sizeof c.record.path, "/mnt/sda1/rec");
     c.record.segment = 300;
     /* A world-readable file and a symlink where an older vigild put its

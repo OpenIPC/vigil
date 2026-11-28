@@ -87,6 +87,7 @@ add_library(vigil_core STATIC
   src/core/cam_events.c
   src/core/au_norm.c
   src/core/audio_dec.c
+  src/core/audio_enc.c
   src/core/audio_fmt.c
   src/core/audio_out.c
   src/core/bak_jobs.c
@@ -104,6 +105,7 @@ add_library(vigil_core STATIC
   src/core/md5.c
   src/core/mp4.c
   src/core/net.c
+  src/core/netip_cli.c
   src/core/netip_proto.c
   src/core/overscan.c
   src/core/picture.c
@@ -128,6 +130,9 @@ add_library(vigil_core STATIC
   src/core/snap_cam.c
   src/core/snap_store.c
   src/core/stream_tap.c
+  src/core/talk.c
+  src/core/talk_netip.c
+  src/core/talk_rtsp.c
   src/core/tar.c
   src/core/vg_random.c
   src/core/sps.c

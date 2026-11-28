@@ -581,6 +581,212 @@ fail:
     return -1;
 }
 
+/* ---- the ONVIF back channel ------------------------------------------------ */
+
+/* One m=audio section [sec, end) marked sendonly: its first G.711 at 8 kHz. */
+static int bc_section(const char *sec, const char *end, const char *base, rtsp_backchannel_t *bc)
+{
+    int sendonly = 0;
+    char control[256] = "";
+    for (const char *l = sec; l && l < end; l = strchr(l, '\n'), l = l ? l + 1 : NULL) {
+        if (!strncmp(l, "a=sendonly", 10)) sendonly = 1;
+        else if (!strncmp(l, "a=control:", 10)) line_copy(l + 10, control, sizeof control);
+    }
+    if (!sendonly) return -1;
+    const char *s = strstr(sec, "RTP/AVP");
+    if (!s || s >= end) return -1;
+    s += 7;
+    if (*s == '/') s += strcspn(s, " ");             /* RTP/AVP/TCP */
+    while (*s == ' ' || (*s >= '0' && *s <= '9')) {
+        while (*s == ' ') ++s;
+        if (*s < '0' || *s > '9') break;
+        int pt = (int)strtol(s, (char **)&s, 10);
+        char map[96] = "";
+        for (const char *l = sec; l && l < end; l = strchr(l, '\n'), l = l ? l + 1 : NULL) {
+            const char *v;
+            if (!strncmp(l, "a=rtpmap:", 9) && atoi(l + 9) == pt && (v = strchr(l, ' ')) != NULL)
+                line_copy(v + 1, map, sizeof map);
+        }
+        vg_acodec_t c = VG_AUDIO_NONE;
+        unsigned rate = 8000;
+        if (map[0]) {
+            const char *slash = strchr(map, '/');
+            rate = slash ? (unsigned)atoi(slash + 1) : 8000;
+            if (!strncasecmp(map, "PCMU/", 5)) c = VG_AUDIO_PCMU;
+            else if (!strncasecmp(map, "PCMA/", 5)) c = VG_AUDIO_PCMA;
+        } else if (pt == 0) {
+            c = VG_AUDIO_PCMU;
+        } else if (pt == 8) {
+            c = VG_AUDIO_PCMA;
+        }
+        if (c != VG_AUDIO_NONE && rate == 8000) {
+            bc->codec = c;
+            bc->pt = pt;
+            bc->rate = rate;
+            resolve_control(bc->control, sizeof bc->control, control, base);
+            return 0;
+        }
+        if (!bc->other[0]) {
+            if (map[0]) snprintf(bc->other, sizeof bc->other, "%.*s", (int)strcspn(map, " \r\n"), map);
+            else snprintf(bc->other, sizeof bc->other, "payload type %d", pt);
+        }
+    }
+    return 1;
+}
+
+int rtsp_parse_backchannel(const char *sdp, const char *base, rtsp_backchannel_t *bc)
+{
+    memset(bc, 0, sizeof *bc);
+    int found = -1;
+    for (const char *l = sdp; l && *l; l = strchr(l, '\n'), l = l ? l + 1 : NULL) {
+        if (strncmp(l, "m=", 2) != 0) continue;
+        const char *end = l + 2;
+        while ((end = strchr(end, '\n')) != NULL && strncmp(end + 1, "m=", 2) != 0) ++end;
+        end = end ? end + 1 : l + strlen(l);
+        if (strncmp(l, "m=audio", 7) != 0) continue;
+        int rc = bc_section(l, end, base, bc);
+        if (rc == 0) return 0;
+        if (rc == 1) found = 1;
+    }
+    return found;
+}
+
+#define REQUIRE_BC "Require: " RTSP_BACKCHANNEL "\r\n"
+
+int rtsp_open_backchannel(rtsp_t *r, int connect_ms, int setup, rtsp_backchannel_t *bc)
+{
+    enum { HEAD = 4096, BODY = 8192 };
+    char base[512];
+    memset(bc, 0, sizeof *bc);
+    r->cseq = 0;
+    r->session[0] = 0;
+    r->session_timeout = 60;
+    r->buf_off = r->buf_len = 0;
+    r->rtp_channel = 0;
+    r->err[0] = 0;
+    r->fail = SRC_FAIL_OTHER;
+    r->handed_out = 0;
+    if (tcp_connect(r, connect_ms) < 0) return -1;
+    char *h = malloc(HEAD), *b = malloc(BODY);
+    int rc = -1;
+    if (!h || !b) goto out;
+    int st = request(r, "DESCRIBE", r->url, "Accept: application/sdp\r\n" REQUIRE_BC, h, HEAD, b, BODY);
+    if (st == 551) {
+        set_err(r, "the camera has no audio back channel (551)%s", NULL);
+        rc = 1;
+        goto out;
+    }
+    if (st != 200) {
+        if (st > 0) snprintf(r->err, sizeof r->err, "DESCRIBE: %d", st);
+        if (st == 401 || st == 403) r->fail = SRC_FAIL_AUTH;
+        goto out;
+    }
+    if (!header_get(h, "Content-Base", base, sizeof base) &&
+        !header_get(h, "Content-Location", base, sizeof base))
+        snprintf(base, sizeof base, "%s", r->url);
+    int found = rtsp_parse_backchannel(b, base, bc);
+    if (found != 0) {
+        if (found == 1) snprintf(r->err, sizeof r->err, "the camera's back channel is %s, not G.711 at 8 kHz", bc->other);
+        else set_err(r, "the camera has no audio back channel%s", NULL);
+        rc = 1;
+        goto out;
+    }
+    if (!setup) {
+        rc = 0;
+        goto out;
+    }
+    st = request(r, "SETUP", bc->control, "Transport: RTP/AVP/TCP;unicast;interleaved=0-1\r\n" REQUIRE_BC, h, HEAD,
+                 b, BODY);
+    if (st != 200) {
+        if (st > 0) snprintf(r->err, sizeof r->err, "back channel SETUP: %d", st);
+        goto out;
+    }
+    char transport[256], sess[sizeof r->session];
+    r->rtp_channel = header_get(h, "Transport", transport, sizeof transport) ? rtsp_transport_channel(transport) : 0;
+    if (header_get(h, "Session", sess, sizeof sess)) {
+        char *semi = strchr(sess, ';');
+        if (semi) {
+            const char *t = strstr(semi, "timeout=");
+            if (t && atoi(t + 8) > 0) r->session_timeout = atoi(t + 8);
+            *semi = 0;
+        }
+        snprintf(r->session, sizeof r->session, "%s", sess);
+    }
+    st = request(r, "PLAY", r->url, "Range: npt=0.000-\r\n" REQUIRE_BC, h, HEAD, b, BODY);
+    if (st != 200) {
+        if (st > 0) snprintf(r->err, sizeof r->err, "back channel PLAY: %d", st);
+        goto out;
+    }
+    free(h);
+    free(b);
+    return 0;
+out:
+    free(h);
+    free(b);
+    rtsp_close(r);
+    return rc;
+}
+
+int rtsp_send_interleaved(rtsp_t *r, int channel, const uint8_t *pkt, size_t len)
+{
+    if (r->fd < 0 || len > 0xFFFF) return -1;
+    uint8_t buf[4 + 2048];
+    if (len > sizeof buf - 4) return -1;
+    buf[0] = '$';
+    buf[1] = (uint8_t)channel;
+    buf[2] = (uint8_t)(len >> 8);
+    buf[3] = (uint8_t)len;
+    memcpy(buf + 4, pkt, len);
+    if (send(r->fd, buf, len + 4, MSG_NOSIGNAL) != (ssize_t)(len + 4)) {
+        set_err(r, "send: %s", strerror(errno));
+        return -1;
+    }
+    return 0;
+}
+
+int rtsp_drain(rtsp_t *r)
+{
+    if (r->fd < 0) return -1;
+    if (r->handed_out) {
+        consume(r, r->handed_out);
+        r->handed_out = 0;
+    }
+    for (;;) {
+        /* What is complete goes: interleaved packets, replies, junk. */
+        while (AVAIL(r) > 0) {
+            if (DATA(r)[0] == '$') {
+                size_t n = AVAIL(r) >= 4 ? ((size_t)DATA(r)[2] << 8) | DATA(r)[3] : 0;
+                if (AVAIL(r) < 4 || AVAIL(r) < 4 + n) break;
+                consume(r, 4 + n);
+            } else if (isupper(DATA(r)[0])) {
+                size_t hl, total = message_len(r, &hl);
+                if (!total) break;
+                consume(r, total);
+            } else {
+                uint8_t *d = memchr(DATA(r) + 1, '$', AVAIL(r) - 1);
+                consume(r, d ? (size_t)(d - DATA(r)) : AVAIL(r));
+            }
+        }
+        if (r->buf_off) {
+            memmove(r->buf, DATA(r), AVAIL(r));
+            r->buf_len -= r->buf_off;
+            r->buf_off = 0;
+        }
+        if (r->buf_len == r->buf_cap) {
+            set_err(r, "receive buffer overflow%s", NULL);
+            return -1;
+        }
+        ssize_t n = recv(r->fd, r->buf + r->buf_len, r->buf_cap - r->buf_len, MSG_DONTWAIT);
+        if (n > 0) {
+            r->buf_len += (size_t)n;
+            continue;
+        }
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) return 0;
+        set_err(r, "connection closed%s", n < 0 ? strerror(errno) : NULL);
+        return -1;
+    }
+}
+
 int rtsp_read(rtsp_t *r, const uint8_t **pkt, size_t *len, int *channel)
 {
     if (r->handed_out) {

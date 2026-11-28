@@ -286,6 +286,7 @@ static const char *const snapshot_sources[] = { "auto", "camera", "nvr", NULL };
 static const char *const events_modes[] = { "auto", "netip", "onvif", "off", NULL };
 static const char *const audio_modes[] = { "auto", "off", NULL };
 static const char *const ptz_modes[] = { "auto", "netip", "onvif", "off", NULL };
+static const char *const talk_modes[] = { "auto", "netip", "onvif", "off", NULL };
 static const char *const on_full_values[] = { "overwrite", "stop", NULL };
 static const char *const nas_types[] = { "none", "cifs", "nfs", NULL };
 static const char *const ddns_providers[] = { "dyndns", "noip", "custom", NULL };
@@ -367,6 +368,10 @@ static const schema_field_t camera_fields[] = {
       .help = "How the camera is moved (pan, tilt, zoom, focus, presets). auto: NETIP's PTZ control for a "
               "netip:// camera, ONVIF's PTZ service for the others when the camera has one; netip, onvif: "
               "that one (an RTSP camera's NETIP on port 34567 of its host); off: no PTZ for this camera." },
+    { .key = "talk", ENUM(config_camera_t, talk, talk_modes), .def_str = "auto", .live = 1, .label = "Talk",
+      .help = "Talking to the camera's speaker (two-way audio). auto: NETIP's talk for a netip:// camera, "
+              "the RTSP audio back channel (ONVIF) for an rtsp:// one; netip, onvif: that one (an RTSP "
+              "camera's NETIP on port 34567 of its host); off: nobody talks to this camera." },
     { .key = "snapshot_url", STR(config_camera_t, snapshot_url), .def_str = "", .live = 1,
       .check = check_snapshot_url, .label = "Snapshot URL",
       .help = "Where the camera gives a JPEG over HTTP (http://host/cgi-bin/snapshot.cgi), for a camera "

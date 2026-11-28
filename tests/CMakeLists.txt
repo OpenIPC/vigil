@@ -6,6 +6,11 @@ add_test(NAME core COMMAND test_core ${CMAKE_CURRENT_SOURCE_DIR}/data)
 add_executable(test_audio test_audio.c)
 target_link_libraries(test_audio PRIVATE vigil_core)
 add_test(NAME audio COMMAND test_audio ${CMAKE_CURRENT_SOURCE_DIR}/data)
+# Talking to the cameras: G.711, XM's talk messages, the back channel's
+# SDP, the sessions with fake backends.
+add_executable(test_talk test_talk.c)
+target_link_libraries(test_talk PRIVATE vigil_core m)
+add_test(NAME talk COMMAND test_talk)
 # The recording store: records, boxes, the ring, power cuts, rebuild, export.
 add_executable(test_rec test_rec.c)
 target_link_libraries(test_rec PRIVATE vigil_core)
