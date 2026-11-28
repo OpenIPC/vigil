@@ -182,11 +182,64 @@ static void overlay_fill(const ui_fw_t *f)
     lv_obj_set_style_text_color(O.settings, f->wipe ? UI_C(BAD) : UI_C(TEXT2), 0);
 }
 
+static int g_page_open;              /* Operation > Upgrade is open: it says it itself */
+
+static void details_now(void *arg)
+{
+    (void)arg;
+    ui_operation_open(UI_OPERATION_UPGRADE);
+}
+
+static void announce_cb(lv_event_t *e)
+{
+    int more = lv_obj_get_user_data(lv_event_get_target(e)) != NULL;
+    ui_popup_close();
+    if (more) ui_with_perm(UI_PERM_SYSTEM, details_now, NULL);
+}
+
+/* How an upgrade ended, said once wherever the user is: after a refusal
+ * (the upgrade's screen goes, or sysupgrade started vigild again) or
+ * after the reboot onto the new firmware. */
+static void announce(const ui_fw_t *f)
+{
+    int ok = f->state == UI_FW_DONE;
+    lv_obj_t *panel = ui_popup_open(NULL, 620);
+    lv_obj_set_style_pad_all(panel, VG_SPACE_XL, 0);
+    lv_obj_set_style_pad_row(panel, VG_SPACE_LG, 0);
+    lv_obj_set_style_border_color(panel, ok ? UI_C(OK) : UI_C(BAD), 0);
+    ui_label(panel, ok ? LV_SYMBOL_OK "  Firmware upgraded" : LV_SYMBOL_WARNING "  The firmware upgrade did not happen",
+             VG_FONT_LG_LV, ok ? UI_C(OK) : UI_C(BAD));
+    lv_obj_t *l = ui_label(panel, f->msg[0] ? f->msg : "-", VG_FONT_MD_LV, UI_C(TEXT));
+    lv_obj_set_width(l, LV_PCT(100));
+    lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
+    lv_obj_t *row = lv_obj_create(panel);
+    ui_plain(row);
+    ui_ring_room(row);
+    lv_obj_set_size(row, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_layout(row, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(row, VG_SPACE_MD, 0);
+    lv_obj_t *more = ui_btn(row, NULL, "Details");
+    lv_obj_set_user_data(more, (void *)1);
+    lv_obj_add_event_cb(more, announce_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *close = ui_btn(row, NULL, "Close");
+    ui_btn_accent(close);
+    lv_obj_add_event_cb(close, announce_cb, LV_EVENT_CLICKED, NULL);
+    ui_popup_focus(row, close, LV_GRIDNAV_CTRL_ROLLOVER);
+    ui_popup_place(NULL);
+}
+
 void ui_fwup_tick(void)
 {
     if (!have()) return;
     ui_fw_t f;
     MG()->fw_status(&f);
+    static int last = -1;
+    int ended = (f.state == UI_FW_FAILED || f.state == UI_FW_DONE) &&
+                (last < 0 || flash_state(last) || (last != f.state && !busy_state(last) && last != UI_FW_READY));
+    if (ended && !g_page_open && !(ui_popup_is_open())) announce(&f);
+    last = f.state;
     int on = flash_state(f.state);
     if (on && !O.shown) {
         ui_popup_close();
@@ -719,12 +772,14 @@ void *ui_fwup_open(ui_set_t *s, lv_obj_t *pane)
     poll(u);
     build(u);
     u->timer = lv_timer_create(tick, TICK_MS, u);
+    g_page_open = 1;
     return u;
 }
 
 void ui_fwup_close(void *st)
 {
     fwup_t *u = st;
+    g_page_open = 0;
     if (!u) return;
     lv_timer_delete(u->timer);
     /* The question is this page's: it goes with it. */

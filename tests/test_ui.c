@@ -2426,6 +2426,26 @@ static void test_upgrade(void)
     button(BTN_RIGHT);
     button(BTN_RIGHT);
     CHECK(!ui_page_top(), "back on the live view");
+    /* Started from the API, refused while the user watches the live view:
+     * the upgrade's screen, then a word about how it ended. */
+    g_fw.state = UI_FW_FLASHING;
+    g_fw.percent = 58;
+    run(600);
+    CHECK(ui_fwup_blocking(), "the upgrade's screen over the live view");
+    g_fw.state = UI_FW_FAILED;
+    snprintf(g_fw.msg, sizeof g_fw.msg, "/tmp/firmware.bin.ssr621q runs past the end of its squashfs (0x7b0000): not "
+             "a firmware.bin as the build packs it. Nothing was written.");
+    run(600);
+    CHECK(!ui_fwup_blocking() && ui_popup_is_open() && find("The firmware upgrade did not happen", 1) &&
+          find("runs past the end of its squashfs", 1), "how it ended, said on the live view");
+    shot("upgrade-announce");
+    click_found(find_in(lv_layer_top(), "Details", 0), "Details");
+    run(600);
+    CHECK(ui_page_top() && find("From a USB stick or disk", 0), "Details: Operation, Upgrade");
+    button(BTN_RIGHT);
+    fw_reset();
+    run(300);
+    CHECK(!ui_page_top() && !ui_popup_is_open(), "back on the live view");
 }
 
 /* Two cameras whose URLs differ only in the password redact the same way;
