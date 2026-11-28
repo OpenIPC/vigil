@@ -4,7 +4,9 @@
 // enlarged; each tile a <video> fed with Media Source Extensions from one
 // WebSocket (/live) that carries every tile's fMP4 as the camera sends it.
 // Names, state, recording and the cameras' events come from the status
-// and event messages of /api/v1/ws (app.js).
+// and event messages of /api/v1/ws (app.js). Talking to a camera: the
+// microphone through an AudioWorklet (talk-worklet.js) to the channel's
+// talk WebSocket (docs/web.md "Talk").
 'use strict';
 (function () {
   const { h, icon } = VG;
@@ -107,6 +109,111 @@
     }
   }
 
+  // ---- talking to a camera --------------------------------------------------------------
+  // One talk at a time from this page: the microphone (getUserMedia, which
+  // browsers give only to a secure page: https, or http on localhost), 20 ms
+  // blocks of 16-bit PCM at the AudioContext's rate (16 kHz where the
+  // browser resamples the microphone for us, else its own) to
+  // /api/v1/channels/N/talk, each with a 4-byte header (rate, 0). The
+  // server says connecting, talking, ended or refused (busy: who talks).
+  const TALK_RATE = 16000;
+  function micWhy(e) {
+    if (!window.isSecureContext) {
+      return 'The browser gives the microphone only to a secure page: this one is ' + location.origin +
+        '. Open the recorder over https, or as http://localhost (an SSH tunnel), to talk.';
+    }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return 'This browser has no microphone access.';
+    if (!e) return '';
+    if (e.name === 'NotAllowedError' || e.name === 'SecurityError') return 'The microphone was refused: allow it in the browser\'s settings for this site.';
+    if (e.name === 'NotFoundError' || e.name === 'OverconstrainedError') return 'No microphone found.';
+    if (e.name === 'NotReadableError') return 'The microphone is in use or not working.';
+    return 'The microphone: ' + (e.message || e.name);
+  }
+  VG.micWhy = micWhy;
+
+  class Talk {
+    constructor(cam, onState) { this.cam = cam; this.onState = onState; this.state = 'starting'; this.level = 0; }
+    async start() {
+      const why = micWhy();
+      if (why) return this.fail(why);
+      this.ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/api/v1/channels/' + this.cam + '/talk');
+      this.ws.binaryType = 'arraybuffer';
+      this.ws.onmessage = (e) => {
+        let m;
+        try { m = JSON.parse(e.data); } catch (err) { return; }
+        if (m.state === 'refused' || m.state === 'ended') {
+          const busy = m.owner ? 'CAM' + this.cam + ': ' + m.owner + ' is talking to this camera.' : '';
+          this.fail(busy || ('CAM' + this.cam + ': ' + (m.error || m.state)), m.state === 'ended' && !m.error);
+        } else {
+          this.state = m.state;
+          this.codec = m.codec || '';
+          this.backend = m.backend || '';
+          this.onState(this);
+        }
+      };
+      this.ws.onclose = (e) => {
+        if (this.state === 'done' || this.state === 'failed') return;
+        this.fail(e.code === 1006 && this.state === 'starting'
+          ? 'CAM' + this.cam + ': the recorder refused the talk (no talk permission?)' : 'CAM' + this.cam + ': the talk connection closed');
+      };
+      try {
+        this.stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+      } catch (e) { return this.fail(micWhy(e)); }
+      if (this.state === 'done' || this.state === 'failed') return this.stop();
+      try {
+        // Firefox will not connect a microphone to a context at another
+        // rate than the device's: then the device's, resampled by vigild.
+        try {
+          this.ctx = new AudioContext({ sampleRate: TALK_RATE });
+          this.src = this.ctx.createMediaStreamSource(this.stream);
+        } catch (e) {
+          if (this.ctx) this.ctx.close();
+          this.ctx = new AudioContext();
+          this.src = this.ctx.createMediaStreamSource(this.stream);
+        }
+        await this.ctx.audioWorklet.addModule('/talk-worklet.js');
+        if (this.state === 'done' || this.state === 'failed') return this.stop();
+        this.node = new AudioWorkletNode(this.ctx, 'vigil-talk');
+        const rate = this.ctx.sampleRate;
+        this.node.port.onmessage = (e) => {
+          this.level = e.data.level;
+          if (!this.ws || this.ws.readyState !== 1) return;
+          const pcm = new Uint8Array(e.data.pcm), msg = new Uint8Array(4 + pcm.length);
+          new DataView(msg.buffer).setUint16(0, rate, true);
+          msg.set(pcm, 4);
+          this.ws.send(msg.buffer);
+          this.onState(this);
+        };
+        this.src.connect(this.node);
+        if (this.ctx.state === 'suspended') await this.ctx.resume();
+      } catch (e) { return this.fail('The microphone could not start: ' + (e.message || e.name)); }
+      return true;
+    }
+    fail(why, quiet) {
+      if (this.state === 'failed' || this.state === 'done') return false;
+      this.state = 'failed';
+      this.error = quiet ? '' : why;
+      this.stop();
+      return false;
+    }
+    // Let go: the microphone off; the WebSocket closes once what was
+    // said has gone, and vigild sends the camera what it queued.
+    stop() {
+      if (this.state !== 'failed') this.state = 'done';
+      if (this.node) { this.node.port.onmessage = null; try { this.src.disconnect(); } catch (e) { /* gone */ } }
+      if (this.stream) this.stream.getTracks().forEach((t) => t.stop());
+      if (this.ctx) this.ctx.close().catch(() => {});
+      this.node = this.src = this.stream = this.ctx = null;
+      const ws = this.ws;
+      this.ws = null;
+      if (ws) {
+        const close = () => { if (ws.readyState <= 1 && ws.bufferedAmount) setTimeout(close, 50); else ws.close(); };
+        if (ws.readyState === 0) ws.onopen = () => ws.close(); else close();
+      }
+      this.onState(this);
+    }
+  }
+
   function render(el) {
     let layout = VG.load('layout', 4), page = VG.load('page', 0), big = null;
     if (LAYOUTS.indexOf(layout) < 0) layout = 4;
@@ -114,6 +221,8 @@
     const ev = {};             // camera -> Set of events held now
     const tiles = [];          // shown: {el, video, player, cam, ...}
     let ws = null, retry = 0, closed = false, liveMsg = 'Connecting…', builtCount = 0, ptzStop = null;
+    let talk = null;           // the one talk going on from this page
+    const talkCaps = {};       // camera -> GET .../talk's answer
 
     const grid = h('div.grid');
     const lbtn = LAYOUTS.map((n) => h('button', { title: n === 1 ? 'One camera' : n + ' cameras', on: { click: () => setLayout(n) } }, String(n)));
@@ -152,7 +261,10 @@
       const fs = h('button', { title: 'Full screen', on: { click: (e) => { e.stopPropagation(); fullscreen(cam); } } }, icon('full'));
       const en = h('button', { title: big ? 'All cameras' : 'Enlarge (main stream)', on: { click: (e) => { e.stopPropagation(); enlarge(big ? null : cam); } } }, icon(big ? 'back' : 'expand'));
       const sn = h('button', { title: 'Snapshot (a JPEG from the camera, or the recorder\'s picture)', on: { click: (e) => { e.stopPropagation(); snapshot(cam); } } }, icon('camera'));
-      t.el = h('div.tile', { tabindex: '0', dataset: { cam: String(cam) } }, video, t.msg, t.name, t.icons, t.info, h('div.btns', sn, en, fs));
+      t.mic = VG.can('talk') ? micButton(t) : null;
+      t.talkBar = h('div.talkbar.hidden', h('span.lbl'), h('span.meter', h('i')));
+      t.el = h('div.tile', { tabindex: '0', dataset: { cam: String(cam) } }, video, t.msg, t.name, t.icons, t.info, t.talkBar,
+        h('div.btns', t.mic, sn, en, fs));
       t.el.addEventListener('dblclick', () => enlarge(big ? null : cam));
       t.player = new Player(video, (why) => { t.why = why; paint(t); });
       video.addEventListener('playing', () => { t.playing = true; t.why = ''; paint(t); });
@@ -179,8 +291,73 @@
       t.video.classList.toggle('hidden', !wanted(c));
     }
 
+    // The tile's microphone: held, it talks while held; a short click
+    // talks until the next click (or Esc, or leaving the view).
+    function micButton(t) {
+      const b = h('button.mic.hidden', { type: 'button', title: 'Talk to the camera: hold, or click to start and click again to stop' }, icon('mic'));
+      let downAt = 0, latched = false;
+      b.addEventListener('pointerdown', (e) => {
+        if (e.button) return;
+        e.preventDefault(); e.stopPropagation();
+        if (talk && talk.cam === t.cam && latched) { latched = false; talkStop(); downAt = 0; return; }
+        downAt = Date.now();
+        talkStart(t);
+        try { b.setPointerCapture(e.pointerId); } catch (err) { /* old browser */ }
+      });
+      const up = (e) => {
+        if (!downAt) return;
+        e.stopPropagation();
+        const held = Date.now() - downAt;
+        downAt = 0;
+        if (held < 300 && e.type === 'pointerup' && talk && talk.cam === t.cam) { latched = true; return; }
+        latched = false;
+        talkStop();
+      };
+      for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) b.addEventListener(ev, up);
+      b.addEventListener('click', (e) => e.stopPropagation());
+      b.addEventListener('dblclick', (e) => e.stopPropagation());
+      b.addEventListener('contextmenu', (e) => e.preventDefault());
+      return b;
+    }
+    function talkStart(t) {
+      if (talk) talk.stop();
+      const c = talkCaps[t.cam];
+      if (c && c.supported === false) { VG.toast('CAM' + t.cam + ': ' + (c.error || 'this camera has no talk'), 'bad'); return; }
+      if (c && c.busy) { VG.toast('CAM' + t.cam + ': ' + c.owner + ' is talking to this camera.', 'bad'); return; }
+      talk = new Talk(t.cam, (x) => talkPaint(x));
+      talk.start();
+    }
+    function talkStop() { if (talk) { const x = talk; talk = null; x.stop(); } }
+    function talkPaint(x) {
+      const t = tiles.find((y) => y.cam === x.cam);
+      if (x.state === 'failed' && x.error && !x.told) { x.told = true; VG.toast(x.error, 'bad'); }
+      if (x.state === 'failed' || x.state === 'done') { if (talk === x) talk = null; }
+      if (!t) return;
+      const on = talk === x && x.state !== 'failed' && x.state !== 'done';
+      t.el.classList.toggle('talking', on);
+      if (t.mic) t.mic.classList.toggle('on', on);
+      t.talkBar.classList.toggle('hidden', !on);
+      t.talkBar.firstChild.textContent = x.state === 'talking' ? 'Talking to CAM' + x.cam + (x.codec ? ' (' + x.codec + ')' : '')
+        : 'Connecting to CAM' + x.cam + '…';
+      t.talkBar.lastChild.firstChild.style.width = Math.min(100, Math.round(Math.sqrt(x.level || 0) * 140)) + '%';
+    }
+    // Which cameras take talk: the button shows where they may.
+    function talkProbe(t) {
+      if (!t.mic) return;
+      VG.api('GET', '/channels/' + t.cam + '/talk?wait=4000').then((r) => {
+        if (!r.ok) return;
+        talkCaps[t.cam] = r.data;
+        const s = r.data.state;
+        t.mic.classList.toggle('hidden', s === 'off' || s === 'none');
+        if (s === 'ready' || s === 'error' || s === 'unknown' || s === 'probing')
+          t.mic.title = 'Talk to CAM' + t.cam + (r.data.codec ? ' (' + r.data.backend.toUpperCase() + ', ' + r.data.codec + ')' : '') +
+            ': hold, or click to start and click again to stop' + (micWhy() ? ' \u2014 ' + micWhy() : '');
+      });
+    }
+
     function build() {
       if (ptzStop) { ptzStop(); ptzStop = null; }
+      talkStop();
       for (const t of tiles) t.player.reset();
       tiles.length = 0;
       grid.textContent = '';
@@ -196,7 +373,7 @@
         if (cam > count()) { t.el.classList.add('empty'); t.cam = 0; t.el.textContent = ''; }
         tiles.push(t);
         grid.appendChild(t.el);
-        if (t.cam) paint(t);
+        if (t.cam) { paint(t); if (wanted(chan(t.cam))) talkProbe(t); }
       }
       lbtn.forEach((b, i) => b.classList.toggle('on', !big && LAYOUTS[i] === layout));
       backBtn.classList.toggle('hidden', !big);
@@ -344,16 +521,32 @@
       if (d.state === 'stop') s.delete(d.event); else s.add(d.event);
       for (const t of tiles) if (t.cam === d.camera) paint(t);
     });
-    const onKey = (e) => { if (e.key === 'Escape' && big && !document.fullscreenElement) enlarge(null); };
+    // The enlarged camera: T held talks to it (a tap keeps talking until
+    // the next one), Esc stops.
+    let tDown = 0;
+    const onKey = (e) => {
+      if (e.target && /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName)) return;
+      if (e.key === 'Escape' && talk) { talkStop(); return; }
+      if (e.key === 'Escape' && big && !document.fullscreenElement) enlarge(null);
+      if ((e.key === 't' || e.key === 'T') && big && tiles[0] && tiles[0].mic && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (talk) { talkStop(); tDown = 0; } else { tDown = Date.now(); talkStart(tiles[0]); }
+      }
+    };
+    const onKeyUp = (e) => {
+      if ((e.key === 't' || e.key === 'T') && tDown) { if (Date.now() - tDown >= 300) talkStop(); tDown = 0; }
+    };
     document.addEventListener('keydown', onKey);
+    document.addEventListener('keyup', onKeyUp);
 
     build();
     connect();
     return () => {
       closed = true;
       if (ptzStop) ptzStop();
+      talkStop();
       offStatus(); offEvent();
       document.removeEventListener('keydown', onKey);
+      document.removeEventListener('keyup', onKeyUp);
       if (ws) ws.close();
       for (const t of tiles) t.player.reset();
     };

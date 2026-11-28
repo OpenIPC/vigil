@@ -55,6 +55,7 @@ typedef struct {
     char onvif_url[160];            /* "": found from the camera's address */
     char audio[8];                  /* "auto" | "off" (channels_config_t.audio_off) */
     char ptz[8];                    /* "auto" | "netip" | "onvif" | "off" (ptz.h) */
+    char talk[8];                   /* "auto" | "netip" | "onvif" | "off" (talk.h) */
     char snapshot_url[256];         /* "": the camera's own (NETIP, ONVIF), else the decoder's */
     char snapshot_on_event[4];      /* "off" | "on" */
     char record_sub[4];             /* "off" | "on": its sub-stream recorded too */

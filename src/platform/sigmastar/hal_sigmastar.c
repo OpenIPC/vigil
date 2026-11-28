@@ -114,6 +114,9 @@ static const hal_caps_t g_caps = {
     .margins = 1, .picture = 1,
     /* HDMI sound: MI_AO device 3 (HDMI and line out) or 2 (hal_audio_open) */
     .audio_out = 1,
+    /* the codec's microphone or line input (MI_AI, hal_audio_in_open):
+     * offered, the open says whether it starts */
+    .audio_in = 1,
     /* 64 Mbit/s of camera streams coming in. SigmaStar publishes no
      * SSR621Q datasheet or product brief; this is the figure every
      * SSR621Q recorder's spec sheet gives (and so, most likely, the
@@ -1740,6 +1743,120 @@ void hal_audio_close(void)
         hdmi_audio("off");
     }
     pthread_mutex_unlock(&g_audio.lock);
+}
+
+/*
+ * The board's audio input, for talking to a camera from the recorder. The
+ * i2m's codec has an analog microphone input and a line input (the
+ * stock XM firmware's device tree sets micin-gain-level and
+ * linein-gain-level for it, and its App opens MI_AI for its own talk:
+ * "MIC Open"); whether a board wires either to a connector is the
+ * board's. MI_AI device 0 is the analog microphone and 3 the line input
+ * (libmi_ai's gain checks: "Amic Front Gain only support 0~21", "Linein
+ * Front Gain only support 0~7"); 0 is tried first, 3 when it is refused.
+ * Mono, 16-bit, 20 ms frames (the rate / 50 samples). Written from the
+ * SDK's headers; not run on a board, and in emulation the device gives no
+ * sound (docs/platforms/sigmastar.md, "Talk").
+ */
+#include "mi_ai.h"
+
+#define AI_FRM_NUM 8
+
+static struct {
+    pthread_mutex_t lock;
+    int      dev;                   /* opened, -1 none */
+    unsigned rate;
+    int16_t  left[2048];            /* a frame's samples not yet read */
+    unsigned left_n, left_off;
+    int      told;
+} g_ai = { PTHREAD_MUTEX_INITIALIZER, -1, 0, { 0 }, 0, 0, 0 };
+
+static int ai_open_dev(int dev, unsigned rate)
+{
+    MI_AUDIO_Attr_t a;
+    memset(&a, 0, sizeof a);
+    a.eSamplerate = (MI_AUDIO_SampleRate_e)rate;
+    a.eBitwidth = E_MI_AUDIO_BIT_WIDTH_16;
+    a.eWorkmode = E_MI_AUDIO_MODE_I2S_MASTER;
+    a.eSoundmode = E_MI_AUDIO_SOUND_MODE_MONO;
+    a.u32FrmNum = AI_FRM_NUM;
+    a.u32PtNumPerFrm = rate / 50;
+    a.u32ChnCnt = 1;
+    MI_S32 r = MI_AI_SetPubAttr(dev, &a);
+    if (r == MI_SUCCESS) r = MI_AI_Enable(dev);
+    if (r == MI_SUCCESS) {
+        r = MI_AI_EnableChn(dev, 0);
+        if (r != MI_SUCCESS) MI_AI_Disable(dev);
+    }
+    if (r != MI_SUCCESS && !g_ai.told)
+        fprintf(stderr, "sigmastar: MI_AI device %d at %u Hz: 0x%x\n", dev, rate, (unsigned)r);
+    return r == MI_SUCCESS ? 0 : -1;
+}
+
+int hal_audio_in_open(unsigned rate)
+{
+    if (rate != 8000 && rate != 16000 && rate != 48000) return -1;
+    pthread_mutex_lock(&g_ai.lock);
+    if (g_ai.dev < 0) {
+        int dev = ai_open_dev(0, rate) == 0 ? 0 : ai_open_dev(3, rate) == 0 ? 3 : -1;
+        if (dev < 0) {
+            if (!g_ai.told) fprintf(stderr, "sigmastar: no audio input (MI_AI would not start)\n");
+            g_ai.told = 1;
+            pthread_mutex_unlock(&g_ai.lock);
+            return -1;
+        }
+        g_ai.told = 0;
+        g_ai.dev = dev;
+        g_ai.rate = rate;
+        g_ai.left_n = g_ai.left_off = 0;
+        fprintf(stderr, "sigmastar: audio input on MI_AI device %d (%s), %u Hz mono\n", dev,
+                dev == 0 ? "microphone" : "line in", rate);
+    }
+    int ok = g_ai.rate == rate;
+    pthread_mutex_unlock(&g_ai.lock);
+    return ok ? 0 : -1;
+}
+
+int hal_audio_in_read(int16_t *pcm, unsigned frames, int timeout_ms)
+{
+    /* One reader, which also closes: dev stays while it reads. */
+    pthread_mutex_lock(&g_ai.lock);
+    int dev = g_ai.dev;
+    pthread_mutex_unlock(&g_ai.lock);
+    if (dev < 0) return -1;
+    if (!g_ai.left_n) {
+        MI_AUDIO_Frame_t f;
+        MI_AUDIO_AecFrame_t aec;
+        memset(&f, 0, sizeof f);
+        memset(&aec, 0, sizeof aec);
+        MI_S32 r = MI_AI_GetFrame(dev, 0, &f, &aec, timeout_ms);
+        if (r != MI_SUCCESS) return 0;          /* nothing in time (or a hiccup: the reader tries again) */
+        unsigned n = f.u32Len / 2;
+        if (n > sizeof g_ai.left / sizeof g_ai.left[0]) n = sizeof g_ai.left / sizeof g_ai.left[0];
+        if (f.apVirAddr[0]) memcpy(g_ai.left, f.apVirAddr[0], n * 2);
+        else n = 0;
+        MI_AI_ReleaseFrame(dev, 0, &f, &aec);
+        g_ai.left_n = n;
+        g_ai.left_off = 0;
+        if (!n) return 0;
+    }
+    unsigned k = frames < g_ai.left_n ? frames : g_ai.left_n;
+    memcpy(pcm, g_ai.left + g_ai.left_off, k * 2);
+    g_ai.left_off += k;
+    g_ai.left_n -= k;
+    return (int)k;
+}
+
+void hal_audio_in_close(void)
+{
+    pthread_mutex_lock(&g_ai.lock);
+    if (g_ai.dev >= 0) {
+        MI_AI_DisableChn(g_ai.dev, 0);
+        MI_AI_Disable(g_ai.dev);
+        fprintf(stderr, "sigmastar: audio input closed\n");
+        g_ai.dev = -1;
+    }
+    pthread_mutex_unlock(&g_ai.lock);
 }
 
 /* ---- the buzzer ------------------------------------------------------------------------

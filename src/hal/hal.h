@@ -31,6 +31,8 @@ typedef struct {
     int      margins;           /* hal_display_set_margins */
     int      picture;           /* hal_display_set_picture */
     int      audio_out;         /* hal_audio_set_volume reaches the HDMI sound */
+    int      audio_in;          /* the board has an audio input (hal_audio_in_open)
+                                 * someone may talk to a camera through */
     unsigned max_in_kbps;       /* the chip's rated incoming bandwidth for
                                  * network cameras (every stream, main and
                                  * sub), kbit/s, as its datasheet or product

@@ -6,6 +6,11 @@ add_test(NAME core COMMAND test_core ${CMAKE_CURRENT_SOURCE_DIR}/data)
 add_executable(test_audio test_audio.c)
 target_link_libraries(test_audio PRIVATE vigil_core)
 add_test(NAME audio COMMAND test_audio ${CMAKE_CURRENT_SOURCE_DIR}/data)
+# Talking to the cameras: G.711, XM's talk messages, the back channel's
+# SDP, the sessions with fake backends.
+add_executable(test_talk test_talk.c)
+target_link_libraries(test_talk PRIVATE vigil_core m)
+add_test(NAME talk COMMAND test_talk)
 # The recording store: records, boxes, the ring, power cuts, rebuild, export.
 add_executable(test_rec test_rec.c)
 target_link_libraries(test_rec PRIVATE vigil_core)
@@ -72,7 +77,7 @@ endif()
 if(TARGET vigil_ui)
   # The on-screen UI on an in-memory display, with the real evdev reader,
   # the bridge and the configuration store, and fake channels.
-  add_executable(test_ui test_ui.c ${CMAKE_SOURCE_DIR}/src/app/ui_bridge.c ${CMAKE_SOURCE_DIR}/src/app/ui_logs_bridge.c
+  add_executable(test_ui test_ui.c ${CMAKE_SOURCE_DIR}/src/app/ui_bridge.c ${CMAKE_SOURCE_DIR}/src/app/talk_local.c ${CMAKE_SOURCE_DIR}/src/app/ui_logs_bridge.c
                  ${CMAKE_SOURCE_DIR}/src/app/buzzer.c
                  ${CMAKE_SOURCE_DIR}/src/app/ui_mgmt.c ${CMAKE_SOURCE_DIR}/src/app/ui_bak.c ${CMAKE_SOURCE_DIR}/src/app/input_evdev.c
                  ${CMAKE_SOURCE_DIR}/src/app/ui_ai_bridge.c ${CMAKE_SOURCE_DIR}/src/app/jpeg_dec.c
@@ -241,6 +246,12 @@ if(Python3_FOUND)
     # recording kept on, the lockout, through the API and the WebSocket.
     add_test(NAME alarm_e2e
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/alarm_test.py $<TARGET_FILE:vigild>
+                     ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264)
+    # Talking to the cameras' speakers: a tone through the talk WebSocket
+    # into fake NETIP and ONVIF back-channel cameras (their WAVs checked),
+    # the cameras without talk, one talker at a time, the permission.
+    add_test(NAME talk_e2e
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/talk_test.py $<TARGET_FILE:vigild>
                      ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264)
     # PTZ through the API against the NETIP emulator's simulated head:
     # moves that stop on their own, presets, refusals, permissions.

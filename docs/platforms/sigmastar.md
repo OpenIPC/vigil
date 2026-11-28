@@ -415,6 +415,47 @@ rate, before the resampler learned to copy rather than filter then). The
 video stayed live and vigild's RTSP server gave ffprobe each camera's
 picture and sound.
 
+## Talk
+
+Talking to a camera ([api.md](../api.md#talk)) needs nothing of the
+platform when the voice comes from a browser: the core sends it to the
+camera over the network. Talking from the recorder itself (the screen's
+talk chip, [ui.md](../ui.md#talk)) reads the board's audio input
+(`hal_audio_in_*`): the i2m's codec has an analog microphone input and a
+line input, and `libmi_ai.so` (the i2m NVR SDK's, shipped with
+`sigmastar-osdrv-infinity2m`) reads them. vigild opens MI_AI device 0 (the
+microphone input) at 16 kHz mono, 20 ms frames, or device 3 (line in) when
+0 is refused; the numbering is read off libmi_ai's own gain checks ("Amic
+Front Gain only support 0~21", "Linein Front Gain only support 0~7"),
+not from a document.
+
+Whether a board has either input on a connector is the board's. On the
+XM NBD80S16S-KL (an SSR621Q NVR) the stock firmware's device tree enables
+the codec with `micin-gain-level`, `linein-gain-level` and an amplifier
+GPIO (`sound`, `sstar,audio`), and its `App` opens MI_AI for its own talk
+("MIC Open", "MI_AI_EnableAenc"), so its codec input is used by the
+vendor; which pins reach a jack on that board was not looked at (no board
+here).
+
+Measured in QEMU (`ssr621q`), which models no audio block: MI_AI device 0
+opens (`sigmastar: audio input on MI_AI device 0 (microphone), 16000 Hz
+mono`; libmi_ai logs that it cannot load `libBF_LINUX.so`, its optional
+noise filter) and never fills a frame, so the screen's talk connects to
+the camera and ends 3 s later saying "the audio input gives no sound",
+the input closed again. With `vigild -A WAV` standing in for it, T on the
+camera shown sent the file's 1 kHz tone to a fake NETIP camera on the
+host (5.1 s of 1 kHz for T pressed twice 5 s apart), and talking from
+headless Chrome on the host (the web interface forwarded to
+`http://localhost:2380`, a secure context; a fake microphone playing a
+1 kHz tone) and through the API reached a fake NETIP camera and a fake
+ONVIF camera's back channel as 3.0 s of 1 kHz each; vigild's share of
+the emulated A7 moved within its noise while talking (3.7-6.4 % with
+CAM1's sound on HDMI, 3.7-4.5 % without talk). Unverified on a board:
+MI_AI's frames on the real codec (the attributes, `u32ChnCnt` 1 for mono,
+the gain), the input's level, and any echo when the recorder plays the
+camera's sound on its line out while its microphone listens (MI_AI's AEC
+is not enabled).
+
 ## Verified
 
 Only in emulation: [qemu-bench](https://github.com/OpenIPC/qemu-bench)'s

@@ -35,6 +35,11 @@ version: 1
 #     others when the camera has one; netip, onvif: that one (an RTSP camera's
 #     NETIP on port 34567 of its host); off: no PTZ for this camera. One of:
 #     auto, netip, onvif, off. Default auto.
+#   talk: Talk. Talking to the camera's speaker (two-way audio). auto: NETIP's
+#     talk for a netip:// camera, the RTSP audio back channel (ONVIF) for an
+#     rtsp:// one; netip, onvif: that one (an RTSP camera's NETIP on port
+#     34567 of its host); off: nobody talks to this camera. One of: auto,
+#     netip, onvif, off. Default auto.
 #   snapshot_url: Snapshot URL. Where the camera gives a JPEG over HTTP
 #     (http://host/cgi-bin/snapshot.cgi), for a camera with neither NETIP nor
 #     ONVIF; the URL's user and password log in. Empty: the camera's NETIP or
@@ -57,6 +62,7 @@ cameras:
     onvif_url: ""
     audio: auto
     ptz: auto
+    talk: auto
     snapshot_url: ""
     snapshot_on_event: "off"
     record_sub: "off"
@@ -68,6 +74,7 @@ cameras:
     onvif_url: ""
     audio: auto
     ptz: auto
+    talk: auto
     snapshot_url: ""
     snapshot_on_event: "off"
     record_sub: "off"
@@ -79,6 +86,7 @@ cameras:
     onvif_url: ""
     audio: auto
     ptz: auto
+    talk: auto
     snapshot_url: ""
     snapshot_on_event: "off"
     record_sub: "off"

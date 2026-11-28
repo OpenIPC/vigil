@@ -38,35 +38,20 @@
 #include <sys/socket.h>
 
 #include "cJSON.h"
-#include "md5.h"
-#include "net.h"
+#include "netip_ctl.h"
 #include "netip_proto.h"
 #include "ptz.h"
 #include "source.h"
 
-#define NETIP_PORT     34567
 #define MSG_PTZ        1400
-#define CALL_SECS      3
 #define IDLE_CLOSE_MS  60000        /* the connection goes after a minute without a command */
 #define PRESET_START   65535
 #define PRESET_STOP    (-1)
 #define DEAD_ZONE      0.15
 
 typedef struct {
-    char user[64], pass[64], host[128];
-    int  port, channel;
-    const volatile int *quit;
-    int  fd;
-    uint32_t session, seq;
-    int  alive;                     /* keepalive interval, s */
-    time_t last_sent;
+    netip_ctl_t c;
 } netip_ptz_t;
-
-static void wipe(void *p, size_t n)
-{
-    volatile unsigned char *q = p;
-    while (n--) *q++ = 0;
-}
 
 /* ---- the encoding (pure, tested) --------------------------------------------------------- */
 
@@ -122,126 +107,7 @@ int ptz_netip_body(char *out, size_t cap, unsigned session, const char *cmd, int
 static void hangup(void *v)
 {
     netip_ptz_t *n = v;
-    if (n->fd >= 0) close(n->fd);
-    n->fd = -1;
-}
-
-static int send_msg(netip_ptz_t *n, int msgid, const char *json)
-{
-    size_t jl = strlen(json);
-    uint8_t buf[NETIP_HDR_LEN + 1024];
-    if (jl + NETIP_HDR_LEN + 2 > sizeof buf) return -1;
-    netip_hdr_t h = { .version = 0, .session = n->session, .seq = n->seq++, .msgid = (uint16_t)msgid,
-                      .len = (uint32_t)(jl + 2) };
-    netip_hdr_put(buf, &h);
-    memcpy(buf + NETIP_HDR_LEN, json, jl);
-    buf[NETIP_HDR_LEN + jl] = '\n';
-    buf[NETIP_HDR_LEN + jl + 1] = 0;
-    size_t total = NETIP_HDR_LEN + jl + 2;
-    ssize_t w = send(n->fd, buf, total, MSG_NOSIGNAL);
-    wipe(buf, sizeof buf);
-    if (w != (ssize_t)total) return -1;
-    n->last_sent = time(NULL);
-    return 0;
-}
-
-static int recv_all(netip_ptz_t *n, uint8_t *b, size_t len, time_t deadline)
-{
-    size_t got = 0;
-    while (got < len) {
-        if ((n->quit && *n->quit) || time(NULL) >= deadline) return -2;
-        ssize_t r = recv(n->fd, b + got, len - got, 0);
-        if (r > 0) {
-            got += (size_t)r;
-            continue;
-        }
-        if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) continue;
-        return -1;
-    }
-    return 0;
-}
-
-/* Send and wait for msgid + 1 (CALL_SECS), whatever comes before it. The
- * reply parsed, or NULL with `err`. */
-static cJSON *call(netip_ptz_t *n, int msgid, const char *json, char *err, size_t cap)
-{
-    if (n->fd < 0 || send_msg(n, msgid, json) < 0) {
-        snprintf(err, cap, "cannot send to the camera");
-        hangup(n);
-        return NULL;
-    }
-    time_t deadline = time(NULL) + CALL_SECS;
-    for (;;) {
-        uint8_t hb[NETIP_HDR_LEN];
-        netip_hdr_t h;
-        int rc = recv_all(n, hb, sizeof hb, deadline);
-        if (rc == 0 && netip_hdr_get(hb, &h) < 0) rc = -1;
-        if (rc == 0 && h.len > 64 * 1024) rc = -1;
-        char *b = rc == 0 ? malloc(h.len + 1) : NULL;
-        if (rc == 0 && !b) rc = -1;
-        if (rc == 0) rc = recv_all(n, (uint8_t *)b, h.len, deadline);
-        if (rc < 0) {
-            free(b);
-            snprintf(err, cap, rc == -2 ? "no answer from the camera within %d s" : "the camera closed the connection",
-                     CALL_SECS);
-            hangup(n);
-            return NULL;
-        }
-        b[h.len] = 0;
-        if (h.msgid == msgid + 1) {
-            if (h.session) n->session = h.session;
-            cJSON *doc = cJSON_Parse(b);
-            free(b);
-            if (!doc) snprintf(err, cap, "the camera's answer is not JSON");
-            return doc;
-        }
-        free(b);
-    }
-}
-
-static int ret_of(const cJSON *doc)
-{
-    const cJSON *r = cJSON_GetObjectItemCaseSensitive(doc, "Ret");
-    return cJSON_IsNumber(r) ? r->valueint : -1;
-}
-
-static int login(netip_ptz_t *n, char *err, size_t cap)
-{
-    if (n->fd >= 0) return 0;
-    n->session = n->seq = 0;
-    n->fd = net_connect(n->host, n->port, 3000, n->quit, err, cap);
-    if (n->fd < 0) return -1;
-    char hash[9], req[256];
-    md5_sofia(n->pass, hash);
-    cJSON *o = cJSON_CreateObject();
-    cJSON_AddStringToObject(o, "EncryptType", "MD5");
-    cJSON_AddStringToObject(o, "LoginType", "DVRIP-Web");
-    cJSON_AddStringToObject(o, "PassWord", hash);
-    cJSON_AddStringToObject(o, "UserName", n->user);
-    int ok = o && cJSON_PrintPreallocated(o, req, sizeof req, 0);
-    cJSON_Delete(o);
-    wipe(hash, sizeof hash);
-    if (!ok) {
-        snprintf(err, cap, "the user name is too long");
-        hangup(n);
-        return -1;
-    }
-    cJSON *r = call(n, NETIP_LOGIN, req, err, cap);
-    wipe(req, sizeof req);
-    if (!r) return -1;
-    int ret = ret_of(r);
-    const cJSON *a = cJSON_GetObjectItemCaseSensitive(r, "AliveInterval");
-    const cJSON *sid = cJSON_GetObjectItemCaseSensitive(r, "SessionID");
-    uint32_t sv;
-    if (cJSON_IsString(sid) && netip_session_parse(sid->valuestring, &sv) == 0) n->session = sv;
-    n->alive = cJSON_IsNumber(a) && a->valueint > 0 ? a->valueint : 20;
-    cJSON_Delete(r);
-    if (ret != 100 && ret != 515) {
-        snprintf(err, cap, "login refused (Ret %d)%s", ret, ret == 203 || ret == 205 || ret == 206 ? ": user/password" : "");
-        hangup(n);
-        return -1;
-    }
-    return 0;
+    netip_ctl_hangup(&n->c);
 }
 
 /* One OPPTZControl, logged in first; tried once more on a new connection
@@ -249,19 +115,19 @@ static int login(netip_ptz_t *n, char *err, size_t cap)
 static int ptz_cmd(netip_ptz_t *n, const char *cmd, int preset, int step, int tour, char *err, size_t cap)
 {
     for (int attempt = 0; attempt < 2; ++attempt) {
-        int fresh = n->fd < 0;
-        if (login(n, err, cap) < 0) return -1;
+        int fresh = n->c.fd < 0;
+        if (netip_ctl_login(&n->c, err, cap) < 0) return -1;
         char body[512];
-        if (ptz_netip_body(body, sizeof body, n->session, cmd, n->channel, preset, step, tour) < 0) {
+        if (ptz_netip_body(body, sizeof body, n->c.session, cmd, n->c.channel, preset, step, tour) < 0) {
             snprintf(err, cap, "request too long");
             return -1;
         }
-        cJSON *r = call(n, MSG_PTZ, body, err, cap);
+        cJSON *r = netip_ctl_call(&n->c, MSG_PTZ, body, err, cap);
         if (!r) {
             if (fresh) return -1;
             continue;                           /* a connection that had gone stale */
         }
-        int ret = ret_of(r);
+        int ret = netip_ctl_ret(r);
         cJSON_Delete(r);
         return ret;
     }
@@ -287,30 +153,17 @@ static void *create(const ptz_camera_t *cam, const volatile int *quit, char *err
 {
     netip_ptz_t *n = calloc(1, sizeof *n);
     if (!n) return NULL;
-    const char *path = "";
-    int is_netip = !strncmp(cam->url, "netip://", 8);
-    n->port = is_netip ? NETIP_PORT : 0;
-    if (url_split(cam->url, is_netip ? "netip" : "rtsp", n->user, sizeof n->user, n->pass, sizeof n->pass,
-                  n->host, sizeof n->host, &n->port, &path) < 0) {
-        snprintf(err, cap, "not a camera URL NETIP can use");
+    if (netip_ctl_init(&n->c, cam->url, quit, err, cap) < 0) {
         free(n);
         return NULL;
     }
-    /* ptz: netip on an RTSP camera: the same host, NETIP's port. */
-    if (!is_netip) n->port = NETIP_PORT;
-    if (!n->user[0]) snprintf(n->user, sizeof n->user, "admin");
-    char v[16];
-    n->channel = is_netip && url_query(path, "ch", v, sizeof v) ? atoi(v) : 0;
-    n->fd = -1;
-    n->quit = quit;
     return n;
 }
 
 static void destroy(void *v)
 {
     netip_ptz_t *n = v;
-    hangup(n);
-    wipe(n, sizeof *n);
+    netip_ctl_close(&n->c);
     free(n);
 }
 
@@ -367,15 +220,15 @@ static int tour(void *v, int t, int start, char *err, size_t cap)
 static void idle(void *v, long long idle_ms)
 {
     netip_ptz_t *n = v;
-    if (n->fd < 0) return;
+    if (n->c.fd < 0) return;
     if (idle_ms >= IDLE_CLOSE_MS) {
-        hangup(n);
+        netip_ctl_hangup(&n->c);
         return;
     }
-    if (time(NULL) - n->last_sent >= n->alive) {
+    if (time(NULL) - n->c.last_sent >= n->c.alive) {
         char req[96], err[64];
-        snprintf(req, sizeof req, "{\"Name\":\"KeepAlive\",\"SessionID\":\"0x%08X\"}", n->session);
-        cJSON *r = call(n, NETIP_KEEPALIVE, req, err, sizeof err);
+        snprintf(req, sizeof req, "{\"Name\":\"KeepAlive\",\"SessionID\":\"0x%08X\"}", n->c.session);
+        cJSON *r = netip_ctl_call(&n->c, NETIP_KEEPALIVE, req, err, sizeof err);
         cJSON_Delete(r);
     }
 }

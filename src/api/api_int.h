@@ -60,6 +60,12 @@ int  api_login_with(const char *addr, const char *user, int (*check)(const char 
  * permissions. */
 const char *api_request_user(void);
 unsigned    api_request_perms(void);
+/* The web server's session token the request came in on; "" on the API's port. */
+const char *api_request_session(void);
+/* Whether the web session `sess` still holds (always, with no web server). */
+int api_session_alive(const char *sess);
+/* The request came from this host's own page, or names no Origin. */
+int api_origin_ok(const struct mg_connection *conn);
 
 /* /api/v1/system/firmware... (api_fw.c); 0 when `uri` is not one of
  * them. The upgrade's state as JSON (GET .../upgrade, the WebSocket's
@@ -94,6 +100,10 @@ int api_logs_request(struct mg_connection *conn, const char *uri, const char *me
 
 /* /api/v1/channels/N/ptz (api_ptz.c); 0 when `uri` is not that. */
 int api_ptz_request(struct mg_connection *conn, const char *uri, const char *method);
+/* Talk (api_talk.c): GET /api/v1/channels/N/talk, and its WebSocket mounted
+ * on each server's context. */
+int  api_talk_request(struct mg_connection *conn, const char *uri, const char *method);
+void api_talk_mount(struct mg_context *ctx);
 
 /* /api/v1/channels/N/detection, /api/v1/ai/... (api_ai.c); 0 when not one of them. */
 int api_ai_request(struct mg_connection *conn, const char *uri, const char *method);

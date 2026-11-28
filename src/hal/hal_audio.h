@@ -27,4 +27,16 @@ int  hal_audio_open(unsigned rate, unsigned channels);
 int  hal_audio_write(const int16_t *pcm, unsigned frames);
 void hal_audio_close(void);
 
+/* The board's own audio input (a microphone or line input wired to the
+ * SoC's codec), for talking to a camera from the recorder itself
+ * (talk.h, src/app/talk_local.c). Mono 16-bit PCM at `rate` (the core
+ * asks for 16000; 8000 where that is what the input takes): 0, or -1
+ * where the platform has none (hal_caps()->audio_in 0) or it will not
+ * start (logged by the platform). One reader thread. */
+int  hal_audio_in_open(unsigned rate);
+/* Up to `frames` samples, waiting at most `timeout_ms`: the samples read,
+ * 0 when none came in time, -1 when the input failed. */
+int  hal_audio_in_read(int16_t *pcm, unsigned frames, int timeout_ms);
+void hal_audio_in_close(void);
+
 #endif /* HAL_AUDIO_H */

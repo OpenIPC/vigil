@@ -88,6 +88,7 @@ add_library(vigil_core STATIC
   src/core/cam_events.c
   src/core/au_norm.c
   src/core/audio_dec.c
+  src/core/audio_enc.c
   src/core/audio_fmt.c
   src/core/audio_out.c
   src/core/bak_jobs.c
@@ -134,6 +135,9 @@ add_library(vigil_core STATIC
   src/core/snap_cam.c
   src/core/snap_store.c
   src/core/stream_tap.c
+  src/core/talk.c
+  src/core/talk_netip.c
+  src/core/talk_rtsp.c
   src/core/tar.c
   src/core/vg_random.c
   src/core/sps.c
@@ -212,7 +216,8 @@ add_library(vigil_platform OBJECT ${VIGIL_PLATFORM_SOURCES})
 target_include_directories(vigil_platform PRIVATE src/core src/core/source src/hal ${VIGIL_PLATFORM_INCLUDES})
 target_compile_definitions(vigil_platform PRIVATE ${VIGIL_PLATFORM_DEFS})
 
-set(VIGILD_SOURCES src/app/main.c src/app/frontend_common.c src/app/buzzer.c src/app/snapshot.c src/app/jpeg_enc.c)
+set(VIGILD_SOURCES src/app/main.c src/app/frontend_common.c src/app/buzzer.c src/app/snapshot.c src/app/jpeg_enc.c
+    src/app/talk_local.c)
 # The UI (src/ui: LVGL and hal_ui.h only) as a library: vigild links it on
 # platforms with a display, the host build for its screenshot tests.
 set(VIGIL_UI_SOURCES src/ui/ui_app.c src/ui/ui_backup.c src/ui/ui_channels.c src/ui/icons.c src/ui/ui_cursor.c src/ui/ui_form.c src/ui/ui_i18n.c src/ui/ui_settings.c src/ui/ui_set_network.c src/ui/ui_set_storage.c src/ui/ui_set_maint.c src/ui/ui_set_fwup.c

@@ -93,7 +93,10 @@ def post_raw(api, path, ctype, data):
 
 def main():
     vigild, fake = sys.argv[1], sys.argv[2]
-    tmp = tempfile.mkdtemp(prefix="vigil-fwup-", dir=os.getcwd())
+    # The manifest's and the archives' file:// URLs under it must fit
+    # vigild's URL buffers (160 bytes): a build tree deep down works in the
+    # system's temporary directory instead (nothing here needs a disk).
+    tmp = tempfile.mkdtemp(prefix="vigil-fwup-", dir=os.getcwd() if len(os.getcwd()) < 60 else None)
     root = os.path.join(tmp, "root")
     for d in ("etc", "tmp", "proc", "usr/sbin", "mnt/sda1", "srv"):
         os.makedirs(os.path.join(root, d), exist_ok=True)

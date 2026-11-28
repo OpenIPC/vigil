@@ -9,7 +9,8 @@
  *   -> mgmt_start (the management pages' jobs and timers: network
  *      rollback, NTP, DDNS, network storage, alarm center, mail)
  *   -> snapshot_start (still pictures: on camera events, for the screen)
- *   -> ptz_start (the cameras' PTZ: a worker per channel once used)
+ *   -> ptz_start (the cameras' PTZ: a worker per channel once used),
+ *      talk_apply (talking to the cameras: a worker per session)
  *   -> det_apply (the cameras' detection settings, detect.h: read and
  *      written only when asked)
  *   -> alarm_start (the alarm rules' worker, alarm.h: camera events and
@@ -23,7 +24,8 @@
  *      this thread, a configuration the API saved is applied
  *      (channels_apply)
  *   -> SIGINT/SIGTERM: api_stop, alarm_stop (the buzzer off),
- *      ptz_shutdown (every move stopped), det_shutdown,
+ *      ptz_shutdown (every move stopped), talk_shutdown (every talk
+ *      ended), det_shutdown,
  *      channels_stop, hal_shutdown.
  */
 #include <dirent.h>
@@ -64,6 +66,8 @@
 #include "bak_rec.h"
 #include "mgmt_backup.h"
 #include "ptz.h"
+#include "talk.h"
+#include "talk_local.h"
 #include "detect.h"
 #include "onvif_events.h"
 #include "rtsp_server.h"
@@ -206,7 +210,7 @@ static void log_to_syslog_stop(void)
 
 static void usage(const char *argv0)
 {
-    printf("usage: %s [-f FILE] [-c URL]... [-o DIR|none] [-S SECS] [-K N] [-t SECS] [-a CH[:WAV]] [-s] [-w OUT]\n"
+    printf("usage: %s [-f FILE] [-c URL]... [-o DIR|none] [-S SECS] [-K N] [-t SECS] [-a CH[:WAV]] [-A WAV] [-s] [-w OUT]\n"
            "  -f FILE  configuration (default %s; missing = defaults);\n"
            "           YAML, or JSON when the name ends in .json\n"
            "  -c URL   camera source, in tile order (up to %d); replaces the file's cameras:\n"
@@ -219,6 +223,8 @@ static void usage(const char *argv0)
            "  -t SECS  exit after SECS seconds (default: run until SIGINT)\n"
            "  -a CH[:WAV]  play camera CH's sound (1-based) from the start; with WAV,\n"
            "           into that file (48 kHz 16-bit stereo) instead of the HDMI output\n"
+           "  -A WAV   talking to a camera from the recorder (the screen's Talk) takes\n"
+           "           this file (16-bit PCM, looped) instead of the board's audio input\n"
            "  -s       log to syslog (tag vigil) instead of stderr\n"
            "  -w OUT   write the configuration (the file with the options applied) to\n"
            "           OUT and exit: YAML, or JSON when OUT ends in .json; - = stdout\n"
@@ -490,6 +496,21 @@ static void apply_ptz(const vigil_config_t *c)
     memset(cams, 0, sizeof cams);
 }
 
+/* The cameras as talk takes them (talk_apply). */
+static void apply_talk(const vigil_config_t *c)
+{
+    static talk_camera_t cams[TALK_CH_MAX];
+    int n = c->n_cameras < TALK_CH_MAX ? c->n_cameras : TALK_CH_MAX;
+    memset(cams, 0, sizeof cams);
+    for (int i = 0; i < n; ++i) {
+        snprintf(cams[i].url, sizeof cams[i].url, "%s", c->cameras[i].url);
+        snprintf(cams[i].mode, sizeof cams[i].mode, "%s", c->cameras[i].talk[0] ? c->cameras[i].talk : "auto");
+        cams[i].enabled = c->cameras[i].enabled;
+    }
+    talk_apply(cams, n);
+    memset(cams, 0, sizeof cams);
+}
+
 /* The cameras as the detection settings take them (det_apply). */
 static void apply_detect(const vigil_config_t *c)
 {
@@ -622,6 +643,7 @@ static void apply_config_(void)
     onvif_ev_set_self_port(c.onvif_server.enabled ? c.onvif_server.port : 0);
     int failed = channels_apply(&cc);
     apply_ptz(&c);
+    apply_talk(&c);
     apply_detect(&c);
     alarm_apply(&c);
     apply_output(c.display.output);
@@ -657,7 +679,7 @@ int main(int argc, char **argv)
         const char *a = argv[i];
         if (!strcmp(a, "-s"))
             use_syslog = 1;
-        else if (a[0] == '-' && a[1] && !a[2] && strchr("fcoSKtw", a[1]))
+        else if (a[0] == '-' && a[1] && !a[2] && strchr("fcoSKtwA", a[1]))
             ++i;                                    /* skip the option's value */
     }
 
@@ -695,6 +717,8 @@ int main(int argc, char **argv)
             run_secs = atoi(v);
         } else if (!strcmp(a, "-w") && v) {
             write_path = v;
+        } else if (!strcmp(a, "-A") && v) {
+            talk_local_set_wav(v);
         } else if (!strcmp(a, "-a") && v) {
             audio_ch = atoi(v);
             const char *colon = strchr(v, ':');
@@ -750,6 +774,7 @@ int main(int argc, char **argv)
             snprintf(cam->record_sub, sizeof cam->record_sub, "off");
             cam->enabled = 1;
             snprintf(cam->ptz, sizeof cam->ptz, "auto");
+            snprintf(cam->talk, sizeof cam->talk, "auto");
         }
     }
     if (rec_dir) snprintf(cfg.record.path, sizeof cfg.record.path, "%s", strcmp(rec_dir, "none") ? rec_dir : "");
@@ -843,6 +868,7 @@ int main(int argc, char **argv)
         ptz_names_path(ptz_path, sizeof ptz_path);
         ptz_start(ptz_path);
         apply_ptz(&running);
+        apply_talk(&running);
         apply_detect(&running);
         alarm_set_ops(&k_alarm_ops);
         alarm_apply(&running);
@@ -873,6 +899,8 @@ int main(int argc, char **argv)
         api_stop();
         alarm_stop();
         ptz_shutdown();                 /* every move stopped before the channels go */
+        talk_local_shutdown();
+        talk_shutdown();                /* every camera told to stop talking */
         det_shutdown();
         snapshot_stop();
         disc_shutdown();

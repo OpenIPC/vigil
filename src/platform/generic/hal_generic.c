@@ -46,5 +46,8 @@ int hal_audio_set_volume(unsigned volume, int mute) { (void)volume; (void)mute; 
 int  hal_audio_open(unsigned rate, unsigned channels) { (void)rate; (void)channels; return -1; }
 int  hal_audio_write(const int16_t *pcm, unsigned frames) { (void)pcm; (void)frames; return -1; }
 void hal_audio_close(void) {}
+int  hal_audio_in_open(unsigned rate) { (void)rate; return -1; }
+int  hal_audio_in_read(int16_t *pcm, unsigned frames, int timeout_ms) { (void)pcm; (void)frames; (void)timeout_ms; return -1; }
+void hal_audio_in_close(void) {}
 /* No buzzer known on these boards (alarm_actions.buzzer_gpio names one). */
 int hal_buzzer(int on) { (void)on; return -1; }

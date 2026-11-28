@@ -36,7 +36,8 @@ set(_web_serve ${CMAKE_SOURCE_DIR}/src/api/web/index.html ${CMAKE_SOURCE_DIR}/sr
                ${CMAKE_SOURCE_DIR}/src/api/web/app.js ${CMAKE_SOURCE_DIR}/src/api/web/live.js
                ${CMAKE_SOURCE_DIR}/src/api/web/settings.js ${CMAKE_SOURCE_DIR}/src/api/web/playback.js
                ${CMAKE_SOURCE_DIR}/src/api/web/logs.js ${CMAKE_SOURCE_DIR}/src/api/web/kvm.html
-               ${CMAKE_SOURCE_DIR}/src/api/web/kvm.js ${CMAKE_SOURCE_DIR}/web/theme.css)
+               ${CMAKE_SOURCE_DIR}/src/api/web/kvm.js ${CMAKE_SOURCE_DIR}/src/api/web/talk-worklet.js
+               ${CMAKE_SOURCE_DIR}/web/theme.css)
 find_program(VIGIL_GZIP gzip)
 set(_web_gz "")
 if(VIGIL_GZIP)
@@ -52,7 +53,7 @@ add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/web_assets.c
                    DEPENDS ${_web_raw} ${_web_serve} ${CMAKE_SOURCE_DIR}/cmake/embed.cmake VERBATIM)
 
 add_library(vigil_api STATIC ${CMAKE_SOURCE_DIR}/src/api/api.c ${CMAKE_SOURCE_DIR}/src/api/api_disc.c
-            ${CMAKE_SOURCE_DIR}/src/api/api_ptz.c
+            ${CMAKE_SOURCE_DIR}/src/api/api_ptz.c ${CMAKE_SOURCE_DIR}/src/api/api_talk.c
             ${CMAKE_SOURCE_DIR}/src/api/api_ai.c
             ${CMAKE_SOURCE_DIR}/src/api/api_alarm.c
             ${CMAKE_SOURCE_DIR}/src/api/web.c ${CMAKE_SOURCE_DIR}/src/api/web_live.c

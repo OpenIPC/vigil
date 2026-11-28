@@ -1,8 +1,14 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Sound for the fake cameras (fake_rtsp.py, netip_server.py): G.711
-encoding, a tone, ADTS and Ogg Opus files split into frames."""
+encoding and decoding, a tone, ADTS and Ogg Opus files split into frames,
+and the talk a camera's speaker receives kept as a WAV file."""
+import json
 import math
+import struct
+import threading
+import time
+import wave
 
 
 def alaw(s):
@@ -24,6 +30,71 @@ def ulaw(s):
     seg = s.bit_length() - 8
     v = (seg << 4) | ((s >> (seg + 3)) & 0x0F)
     return ~(sign | v) & 0xFF
+
+
+def alaw_dec(v):
+    """G.711 A-law -> 16-bit sample."""
+    v ^= 0x55
+    t = (v & 0x0F) << 4
+    seg = (v & 0x70) >> 4
+    t = t + 8 if seg == 0 else t + 0x108 if seg == 1 else (t + 0x108) << (seg - 1)
+    return t if v & 0x80 else -t
+
+
+def ulaw_dec(v):
+    """G.711 mu-law -> 16-bit sample."""
+    v = ~v & 0xFF
+    t = (((v & 0x0F) << 3) + 0x84) << ((v & 0x70) >> 4)
+    return 0x84 - t if v & 0x80 else t - 0x84
+
+
+class Speaker:
+    """A camera's speaker: the talk it receives (G.711 at 8 kHz), every
+    session after the other in one WAV file (16-bit mono), rewritten at
+    each session's end, and a JSON line a session in `log`."""
+    def __init__(self, wav, log):
+        self.wav, self.log = wav, log
+        self.lock = threading.Lock()
+        self.pcm = bytearray()
+        self.session = None
+
+    def start(self, peer, how):
+        with self.lock:
+            self.session = {"peer": peer, "how": how, "start": round(time.time(), 3), "bytes": 0, "frames": 0,
+                            "codecs": []}
+        self._line(dict(self.session, event="start"))
+
+    def audio(self, codec, data):
+        dec = alaw_dec if codec in ("pcma", 14) else ulaw_dec
+        with self.lock:
+            if self.session is None:
+                return
+            self.pcm += struct.pack("<%dh" % len(data), *[dec(b) for b in data])
+            self.session["bytes"] += len(data)
+            self.session["frames"] += 1
+            if codec not in self.session["codecs"]:
+                self.session["codecs"].append(codec)
+
+    def stop(self, why="stop"):
+        with self.lock:
+            s, self.session = self.session, None
+            if s is None:
+                return
+            s.update(event="stop", why=why, end=round(time.time(), 3))
+            if self.wav:
+                w = wave.open(self.wav, "wb")
+                w.setnchannels(1)
+                w.setsampwidth(2)
+                w.setframerate(8000)
+                w.writeframes(bytes(self.pcm))
+                w.close()
+        self._line(s)
+
+    def _line(self, d):
+        print("fake camera: talk %s" % json.dumps(d), flush=True)
+        if self.log:
+            with open(self.log, "a") as f:
+                f.write(json.dumps(d) + "\n")
 
 
 def adts_frames(data):

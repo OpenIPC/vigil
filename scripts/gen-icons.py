@@ -57,6 +57,7 @@ ICONS = [
     ("ev_other", "alert-triangle.svg", 20, 2.25),
     ("add", "plus.svg", 20, 2),
     ("audio", "volume.svg", 20, 2.25),
+    ("talk", "microphone.svg", 20, 2.25),
     # The Channels page: its two panes.
     ("search", "search.svg", 24, 2),
     ("channels", "device-cctv.svg", 24, 2),

@@ -101,6 +101,46 @@ void rtsp_digest_response(const char *user, const char *realm, const char *pass,
  * H.264/H.265 video. Exposed for tests. */
 int rtsp_parse_sdp(rtsp_t *r, const char *sdp, const char *base);
 
+/* ---- the ONVIF audio back channel (talking to the camera) ------------------
+ *
+ * ONVIF Streaming Specification 5.3: a DESCRIBE with "Require:
+ * www.onvif.org/ver20/backchannel" is answered with an SDP that has the
+ * back channel as an audio track marked a=sendonly (the client sends), or
+ * 551 Option not supported. The track is set up and played like any
+ * other, with the Require header on each request, and the client sends
+ * RTP on its interleaved channel. vigil sends G.711 at 8 kHz, so it takes
+ * the first PCMU or PCMA format of that track. */
+
+#define RTSP_BACKCHANNEL "www.onvif.org/ver20/backchannel"
+
+typedef struct {
+    vg_acodec_t codec;              /* PCMA or PCMU */
+    int         pt;
+    unsigned    rate;               /* its RTP clock: 8000 */
+    char        control[800];       /* absolute URL to SETUP */
+    char        other[48];          /* no G.711 at 8 kHz: the first format it has */
+} rtsp_backchannel_t;
+
+/* The back channel of an SDP (against `base`): 0 with `bc`; 1 when it
+ * has one but not in G.711 at 8 kHz (bc->other says what); -1 none.
+ * Exposed for tests. */
+int rtsp_parse_backchannel(const char *sdp, const char *base, rtsp_backchannel_t *bc);
+
+/* Connect, DESCRIBE asking for the back channel, and (`setup`) SETUP it
+ * on interleaved channels 0-1 and PLAY. 0 with `bc` (and, set up, its
+ * channel in r->rtp_channel); 1 when the camera has none (r->err why);
+ * -1 with r->err, the connection closed. Without `setup` the connection
+ * is closed after the DESCRIBE either way. */
+int rtsp_open_backchannel(rtsp_t *r, int connect_ms, int setup, rtsp_backchannel_t *bc);
+
+/* One interleaved packet on `channel`. 0, or -1 with r->err. */
+int rtsp_send_interleaved(rtsp_t *r, int channel, const uint8_t *pkt, size_t len);
+
+/* Whether anything has come from the camera (an RTCP report, a reply):
+ * read and drop it without waiting. 0, or -1 when the connection has
+ * gone. */
+int rtsp_drain(rtsp_t *r);
+
 /* RTP channel from a Transport header's "interleaved=a-b" (a), or 0. */
 int rtsp_transport_channel(const char *transport);
 

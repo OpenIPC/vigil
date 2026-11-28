@@ -238,13 +238,13 @@ def find_chrome():
 
 
 class Chrome:
-    def __init__(self, exe, tmp, w, h):
+    def __init__(self, exe, tmp, w, h, extra=()):
         self.prof = tempfile.mkdtemp(prefix="chrome-", dir=tmp)
         port = free_port()
         self.p = subprocess.Popen([exe, "--headless=new", "--no-sandbox", "--disable-gpu", "--no-first-run",
                                    "--autoplay-policy=no-user-gesture-required", "--remote-debugging-port=%d" % port,
                                    "--user-data-dir=" + self.prof, "--window-size=%d,%d" % (w, h),
-                                   "--hide-scrollbars", "about:blank"],
+                                   "--hide-scrollbars"] + list(extra) + ["about:blank"],
                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         pages = []
         for _ in range(150):

@@ -60,27 +60,68 @@ static void hangup(netip_ctl_t *c)
     c->fd = -1;
 }
 
+void netip_ctl_hangup(netip_ctl_t *c) { hangup(c); }
+
 void netip_ctl_close(netip_ctl_t *c)
 {
     hangup(c);
     wipe(c->pass, sizeof c->pass);
 }
 
-static int send_msg(netip_ctl_t *c, int msgid, const char *json)
+int netip_ctl_send(netip_ctl_t *c, int msgid, const void *body, size_t len, int json)
 {
-    size_t jl = strlen(json), total = NETIP_HDR_LEN + jl + 2;
+    if (c->fd < 0) return -1;
+    size_t bl = len + (json ? 2 : 0), total = NETIP_HDR_LEN + bl;
     uint8_t *buf = malloc(total);
     if (!buf) return -1;
     netip_hdr_t h = { .version = 0, .session = c->session, .seq = c->seq++, .msgid = (uint16_t)msgid,
-                      .len = (uint32_t)(jl + 2) };
+                      .len = (uint32_t)bl };
     netip_hdr_put(buf, &h);
-    memcpy(buf + NETIP_HDR_LEN, json, jl);
-    buf[NETIP_HDR_LEN + jl] = '\n';
-    buf[NETIP_HDR_LEN + jl + 1] = 0;
+    memcpy(buf + NETIP_HDR_LEN, body, len);
+    if (json) {
+        buf[NETIP_HDR_LEN + len] = '\n';
+        buf[NETIP_HDR_LEN + len + 1] = 0;
+    }
     ssize_t w = send(c->fd, buf, total, MSG_NOSIGNAL);
     wipe(buf, total);
     free(buf);
-    return w == (ssize_t)total ? 0 : -1;
+    if (w != (ssize_t)total) {
+        hangup(c);
+        return -1;
+    }
+    c->last_sent = time(NULL);
+    return 0;
+}
+
+static int send_msg(netip_ctl_t *c, int msgid, const char *json)
+{
+    return netip_ctl_send(c, msgid, json, strlen(json), 1);
+}
+
+void netip_ctl_keepalive(netip_ctl_t *c)
+{
+    if (c->fd < 0 || time(NULL) - c->last_sent < (c->alive > 0 ? c->alive : 20)) return;
+    char req[96];
+    int n = snprintf(req, sizeof req, "{\"Name\":\"KeepAlive\",\"SessionID\":\"0x%08X\"}", c->session);
+    netip_ctl_send(c, NETIP_KEEPALIVE, req, (size_t)n, 1);
+}
+
+int netip_ctl_drain(netip_ctl_t *c, char *err, size_t cap)
+{
+    if (c->fd < 0) {
+        snprintf(err, cap, "not connected");
+        return -1;
+    }
+    uint8_t buf[4096];
+    for (int i = 0; i < 64; ++i) {
+        ssize_t r = recv(c->fd, buf, sizeof buf, MSG_DONTWAIT);
+        if (r > 0) continue;
+        if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) return 0;
+        snprintf(err, cap, "the camera closed the connection");
+        hangup(c);
+        return -1;
+    }
+    return 0;
 }
 
 static int recv_all(netip_ctl_t *c, uint8_t *b, size_t len, time_t deadline)
@@ -182,6 +223,8 @@ int netip_ctl_login(netip_ctl_t *c, char *err, size_t cap)
     wipe(req, sizeof req);
     if (!r) return -1;
     int ret = netip_ctl_ret(r);
+    const cJSON *a = cJSON_GetObjectItemCaseSensitive(r, "AliveInterval");
+    c->alive = cJSON_IsNumber(a) && a->valueint > 0 ? a->valueint : 20;
     const cJSON *sid = cJSON_GetObjectItemCaseSensitive(r, "SessionID");
     uint32_t sv;
     if (cJSON_IsString(sid) && netip_session_parse(sid->valuestring, &sv) == 0) c->session = sv;

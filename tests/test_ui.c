@@ -163,6 +163,9 @@ int hal_audio_set_volume(unsigned volume, int mute)
 int  hal_audio_open(unsigned rate, unsigned channels) { (void)rate; (void)channels; return -1; }
 int  hal_audio_write(const int16_t *pcm, unsigned frames) { (void)pcm; (void)frames; return -1; }
 void hal_audio_close(void) {}
+int  hal_audio_in_open(unsigned rate) { (void)rate; return -1; }
+int  hal_audio_in_read(int16_t *pcm, unsigned frames, int timeout_ms) { (void)pcm; (void)frames; (void)timeout_ms; return -1; }
+void hal_audio_in_close(void) {}
 
 /* Black holes for the tests' references; for the screenshots, the boards'
  * magenta key, replaced by a picture when the screen is written (shot),
@@ -5300,6 +5303,149 @@ static void test_audio_selection(void)
     run(300);
 }
 
+static void press(int down);
+
+/* Talking from the recorder (model->talk_*), faked: CAM1 and CAM2 take
+ * talk, CAM3 not; CAM2 is talked to by someone on the web; a start
+ * connects at once and talks the next look after. */
+static int  g_talk_ch = -1, g_talk_starts, g_talk_stops, g_talk_looks;
+static char g_talk_user[32];
+
+static int fake_talk_start(int ch, const char *user, char *why, size_t cap)
+{
+    ++g_talk_starts;
+    if (ch == 1) {
+        snprintf(why, cap, "admin (web 192.168.1.20) is talking to this camera");
+        return -1;
+    }
+    g_talk_ch = ch;
+    g_talk_looks = 0;
+    snprintf(g_talk_user, sizeof g_talk_user, "%s", user);
+    return 0;
+}
+static void fake_talk_stop(void)
+{
+    ++g_talk_stops;
+    g_talk_ch = -1;
+}
+static void fake_talk_get(int ch, ui_talk_t *out)
+{
+    memset(out, 0, sizeof *out);
+    out->supported = ch <= 1 ? 1 : 0;
+    if (!out->supported) snprintf(out->error, sizeof out->error, "the camera has no audio back channel (551)");
+    if (ch == 1) {
+        out->busy = 1;
+        snprintf(out->who, sizeof out->who, "admin (web 192.168.1.20)");
+    }
+    if (ch == g_talk_ch) {
+        out->state = g_talk_looks++ ? UI_TALK_TALKING : UI_TALK_CONNECTING;
+        snprintf(out->codec, sizeof out->codec, "G.711A");
+        out->level = 60;
+    }
+}
+
+static int talk_chip_shown(const char *text)
+{
+    lv_obj_t *o = find(text, 1);
+    return o && !lv_obj_has_flag(lv_obj_get_parent(o), LV_OBJ_FLAG_HIDDEN);
+}
+
+/* Talking to the camera full screen through the recorder's input: the
+ * chip, held, clicked, T, Esc, busy, a camera without talk, a grid. */
+static void test_talk_chip(void)
+{
+    ui_model_t *m = (ui_model_t *)ui_model();
+    m->talk_start = fake_talk_start;
+    m->talk_stop = fake_talk_stop;
+    m->talk_get = fake_talk_get;
+    run(300);
+    CHECK(!talk_chip_shown("Hold to talk"), "a grid: no talk chip");
+    click_at(300, 200);                         /* CAM1 full screen */
+    run(100);
+    click_at(300, 200);
+    run(400);
+    CHECK(g_tiles[0].w == W && talk_chip_shown("Hold to talk"), "CAM1 full screen: the talk chip");
+    shot("talk_chip");
+    lv_obj_t *chip = find("Hold to talk", 1);
+    int x = 0, y = 0;
+    if (chip) center_of(chip, &x, &y);
+    /* Held: talks while held. */
+    move_to(x, y);
+    press(1);
+    run(500);
+    CHECK(g_talk_ch == 0 && talk_chip_shown("Talking to "), "held: talking to CAM1 (%d)", g_talk_ch);
+    shot("talk_talking");
+    press(0);
+    run(300);
+    CHECK(g_talk_ch == -1 && g_talk_stops == 1 && talk_chip_shown("Hold to talk"), "let go: stopped");
+    /* A click: talks until the next click. */
+    press(1);
+    run(60);
+    press(0);
+    run(500);
+    CHECK(g_talk_ch == 0 && talk_chip_shown("click or T to stop"), "a click: talking, latched");
+    click_at(x, y);
+    run(300);
+    CHECK(g_talk_ch == -1 && g_talk_stops == 2, "a second click: stopped");
+    /* T, then T; T, then Esc. */
+    if (pipe(g_kbd) < 0) abort();
+    fcntl(g_kbd[0], F_SETFL, O_NONBLOCK);
+    input_evdev_attach_keyboard(g_kbd[0], "test keyboard");
+    key(KEY_T);
+    run(300);
+    CHECK(g_talk_ch == 0, "T: talking");
+    key(KEY_T);
+    run(300);
+    CHECK(g_talk_ch == -1 && g_talk_stops == 3, "T again: stopped");
+    key(KEY_T);
+    run(300);
+    key(KEY_ESC);
+    run(300);
+    CHECK(g_talk_ch == -1 && g_talk_stops == 4 && g_tiles[0].w == W, "Esc: stopped, still full screen");
+    /* Talking, and back to the grid: stopped. */
+    key(KEY_T);
+    run(300);
+    click_at(640, 300);
+    run(100);
+    click_at(640, 300);
+    run(400);
+    CHECK(g_talk_ch == -1 && g_talk_stops == 5 && !talk_chip_shown("Hold to talk"), "the grid again: stopped");
+    /* CAM2: someone else talks; CAM3: no talk. */
+    click_at(900, 200);
+    run(100);
+    click_at(900, 200);
+    run(400);
+    CHECK(talk_chip_shown("is talking to this camera"), "CAM2: who talks");
+    shot("talk_busy");
+    key(KEY_T);
+    run(300);
+    CHECK(g_talk_ch == -1 && find("admin (web 192.168.1.20) is talking", 1), "CAM2: T refused, said");
+    click_at(640, 300);
+    run(100);
+    click_at(640, 300);
+    run(400);
+    click_at(300, 600);                         /* CAM3 */
+    run(100);
+    click_at(300, 600);
+    run(400);
+    CHECK(!talk_chip_shown("Hold to talk") && !talk_chip_shown("Talking to"), "CAM3: no talk, no chip");
+    int starts = g_talk_starts;
+    key(KEY_T);
+    run(300);
+    CHECK(g_talk_starts == starts && find("has no talk", 1), "CAM3: T says it has no talk");
+    click_at(640, 300);
+    run(100);
+    click_at(640, 300);
+    run(VG_DURATION_DOUBLE_CLICK + 400);
+    close(g_kbd[1]);
+    g_kbd[1] = -1;
+    m->talk_start = NULL;
+    m->talk_stop = NULL;
+    m->talk_get = NULL;
+    move_to(900, 200);                          /* where the tests before left the pointer */
+    run(300);
+}
+
 static int g_kbd[2] = { -1, -1 };      /* pipe: test -> evdev reader, as a keyboard */
 
 static void kev(int fd, int code, int value)
@@ -7642,6 +7788,13 @@ static void logs_setup(void)
     src.export_targets = fake_targets;
     ui_logs_set_source(&src);
     snprintf(g_log_dir, sizeof g_log_dir, "%s/logs-export", g_out);
+    /* An export target is at most 95 characters (fake_targets): a build
+     * tree deep down exports to a short directory of its own instead. */
+    if (strlen(g_log_dir) > 95) {
+        const char *t = getenv("TMPDIR");
+        snprintf(g_log_dir, sizeof g_log_dir, "%s/vigil-ui-logs-%d", t && *t && strlen(t) < 60 ? t : "/tmp",
+                 (int)getuid());
+    }
     mkdir(g_log_dir, 0755);
     char cmd[400];
     snprintf(cmd, sizeof cmd, "rm -f '%s'/vigil-*", g_log_dir);
@@ -8300,6 +8453,7 @@ int main(int argc, char **argv)
     test_display_pages();
     test_camera_event_icons();
     test_audio_selection();
+    test_talk_chip();
     test_clock_digits();
     test_alarm_pages();
     test_ai_pages();

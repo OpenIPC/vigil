@@ -31,6 +31,7 @@ extern const lv_image_dsc_t ui_icon_ev_alarm_in;    /* 20 px, bell-bolt.svg */
 extern const lv_image_dsc_t ui_icon_ev_other;    /* 20 px, alert-triangle.svg */
 extern const lv_image_dsc_t ui_icon_add;    /* 20 px, plus.svg */
 extern const lv_image_dsc_t ui_icon_audio;    /* 20 px, volume.svg */
+extern const lv_image_dsc_t ui_icon_talk;    /* 20 px, microphone.svg */
 extern const lv_image_dsc_t ui_icon_search;    /* 24 px, search.svg */
 extern const lv_image_dsc_t ui_icon_channels;    /* 24 px, device-cctv.svg */
 extern const lv_image_dsc_t ui_icon_nav_ethernet;    /* 22 px, network.svg */

@@ -222,6 +222,34 @@ Display → Output's (`display.hdmi_volume`, `hdmi_mute`).
 ![Audio from this camera](../tests/ui/audio_menu.png)
 ![The tile heard and the selected one's speaker](../tests/ui/audio_tile.png)
 
+### Talk
+
+Where the recorder has an audio input (a microphone or line input on the
+board, `hal_caps()->audio_in`; or `vigild -A WAV`), the camera shown full
+screen, when it takes talk ([api.md](api.md#talk)), has a chip at the
+bottom, "Hold to talk, or click (T)":
+
+- **held** (the mouse button down on it), the recorder's input goes to the
+  camera's speaker while it is held; letting go stops it;
+- **a click** talks until the next click on the chip;
+- **T** talks until T again, **Esc** stops (the view stays).
+
+While it talks the chip says "Connecting to CAM1..." and then "Talking to
+CAM1 (G.711A): let go to stop" (or "click or T to stop"), with a red
+microphone and the input's level; leaving the camera (another layout or
+camera, PTZ, the main menu) stops it. When someone else talks to that camera
+(from a browser, the API) the chip says who, "admin (web 192.168.1.20) is
+talking to this camera", and holding it says the same in a toast. A
+camera without talk has no chip, and T says it has none; a talk that ends
+by itself (the camera hung up, the input gives no sound) says why in a
+toast. With the on-screen login on, talking asks for a user with the
+`talk` permission. The camera's own sound goes on meanwhile (above), so a
+half-duplex camera speaker may cut in and out as it does.
+
+![The talk chip on the camera full screen](../tests/ui/talk_chip.png)
+![Talking: the level](../tests/ui/talk_talking.png)
+![Someone else talks to the camera](../tests/ui/talk_busy.png)
+
 **A submenu opens under the pointer**, as on a desktop: resting on Split
 for 200 ms (`duration.submenu_open` in `src/ui/theme.json`) opens it, so
 sweeping across the menu opens nothing; a click (or Enter, or Right)
@@ -1375,6 +1403,7 @@ longer opens the on-screen keyboard: type into it.
 | | `M`, F2 | main menu |
 | | `S`, F12 | a snapshot of the selected camera (or the one full screen), kept; a toast says where |
 | | `A` | the selected camera's sound, and off again (where the board plays sound) |
+| | `T` | the camera full screen: talk to it until `T` again (where the recorder has an audio input); `Esc` stops |
 | | Menu key, Shift+F10 | context menu of the selected camera; Right (or Enter) on Split opens it, Left or Esc closes it |
 | | Tab | to the navigation bar (it comes up while it has the focus) |
 | | `P` | PTZ of the selected camera |

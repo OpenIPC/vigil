@@ -15,12 +15,17 @@
  * Sources: Xiongmai's "DVR interface protocol" V1.0.0 and "configuration
  * exchange format" V2.0 (OpenIPC python-dvr, doc/), python-dvr's
  * get_info / set_info. Answers up to 256 KiB, in one message or split by
- * the header's total/current packet bytes; each call waits CALL_SECS. */
+ * the header's total/current packet bytes; each call waits CALL_SECS.
+ * Its users: the detection settings (detect_netip.c), PTZ (ptz_netip.c)
+ * and talk (talk_netip.c), which also sends media (1432) on it, keeps it
+ * alive (KeepAlive 1006 at the login's AliveInterval) and drops what the
+ * camera sends meanwhile. */
 #ifndef NETIP_CTL_H
 #define NETIP_CTL_H
 
 #include <stddef.h>
 #include <stdint.h>
+#include <time.h>
 
 #define NETIP_CTL_PORT 34567
 
@@ -32,6 +37,8 @@ typedef struct {
     const volatile int *quit;
     int      fd;
     uint32_t session, seq;
+    int      alive;                     /* keepalive interval, s (the login's AliveInterval) */
+    time_t   last_sent;
 } netip_ctl_t;
 
 /* For the camera at `url` (netip://user:pass@host[:port]/?ch=N; another
@@ -42,6 +49,19 @@ int  netip_ctl_init(netip_ctl_t *c, const char *url, const volatile int *quit, c
 int  netip_ctl_login(netip_ctl_t *c, char *err, size_t cap);
 /* Close the connection and forget the password. */
 void netip_ctl_close(netip_ctl_t *c);
+/* Close the connection only (logged in again on the next call). */
+void netip_ctl_hangup(netip_ctl_t *c);
+
+/* One message without waiting for an answer: `len` bytes of body, and
+ * "\n\0" after them for a JSON request (`json`). 0, or -1 (the
+ * connection is closed then). */
+int  netip_ctl_send(netip_ctl_t *c, int msgid, const void *body, size_t len, int json);
+/* A KeepAlive when one is due (its answer left to netip_ctl_drain or the
+ * next call). */
+void netip_ctl_keepalive(netip_ctl_t *c);
+/* Read and drop whatever the camera has sent, without waiting. 0, or -1
+ * with `err` when it closed the connection. */
+int  netip_ctl_drain(netip_ctl_t *c, char *err, size_t cap);
 
 /* Send `json` as `msgid`, the answer (msgid + 1) parsed; NULL with `err`. */
 struct cJSON *netip_ctl_call(netip_ctl_t *c, int msgid, const char *json, char *err, size_t cap);

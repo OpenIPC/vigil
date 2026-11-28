@@ -238,7 +238,7 @@ def main():
         st, _, _ = Api(api_port, user="nobody").call("GET", "/api/v1/status")
         check(st == 401, "other account: 401 (%s)" % st)
         st, _, me = Api(api_port, user="admin").json("GET", "/api/v1/me")
-        check(st == 200 and me["user"] == "admin" and len(me["permissions"]) == 10,
+        check(st == 200 and me["user"] == "admin" and len(me["permissions"]) == 11,
               "admin is root's other name while no user admin exists (%s)" % st)
 
         # ---- the three documents

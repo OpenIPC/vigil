@@ -6,6 +6,7 @@ vigil's audio tests.
     fake_rtsp.py VIDEO [--port 8554] [--fps 25] [--audio pcma|pcmu|aac|opus|none]
                  [--rate 8000] [--aac FILE.aac] [--opus FILE.opus] [--tone 1000]
                  [--audio-first] [--audio-refuse] [--audio-garbage] [--no-sr]
+                 [--backchannel pcmu|pcma|aac|none] [--bc-551] [--talk-wav FILE] [--talk-log FILE]
 
 Serves the Annex-B H.264/H.265 file VIDEO in a loop as live video at
 rtsp://host:PORT/live (any path), RTP interleaved over the RTSP connection
@@ -18,6 +19,16 @@ Both tracks send RTCP sender reports every second, with one wall clock
   --audio-first    the SDP lists the audio track before the video
   --audio-refuse   the audio SETUP is answered 461 (the video must go on)
   --audio-garbage  the audio track's packets are not what the SDP says
+
+The ONVIF audio back channel (the camera's speaker): a DESCRIBE with
+"Require: www.onvif.org/ver20/backchannel" gets a third track,
+trackID=9, a=sendonly, in --backchannel's format (pcmu: PT 0, pcma: PT
+8, aac: MPEG4-GENERIC, which a G.711 client must refuse); set up and
+played (alone or with the others), the RTP it is sent on its
+interleaved channel is the talk, kept in --talk-wav (16-bit mono 8 kHz,
+each session after the other) and a JSON line a session in --talk-log.
+--backchannel none (the default) ignores the Require header, as cameras
+without one do; --bc-551 answers it 551 Option not supported instead.
 """
 import argparse
 import os
@@ -30,7 +41,9 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from netip_server import access_units  # noqa: E402
-from fake_audio import load  # noqa: E402
+from fake_audio import load, Speaker  # noqa: E402
+
+SPEAKER = [None]
 
 
 class Media:
@@ -42,7 +55,17 @@ class Media:
         self.rate, self.ch, self.asc = a.rate, 1, None
         self.frames, self.samples, self.rate, self.ch, self.asc = load(a.audio, a.rate, a.aac, a.opus, a.tone)
 
-    def sdp(self, a, ip):
+    def backchannel(self, a):
+        k = a.backchannel
+        if k == "pcmu":
+            return "m=audio 0 RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\na=control:trackID=9\r\na=sendonly\r\n"
+        if k == "pcma":
+            return "m=audio 0 RTP/AVP 8\r\na=rtpmap:8 PCMA/8000\r\na=control:trackID=9\r\na=sendonly\r\n"
+        return ("m=audio 0 RTP/AVP 97\r\na=rtpmap:97 MPEG4-GENERIC/16000/1\r\n"
+                "a=fmtp:97 streamtype=5;profile-level-id=15;mode=AAC-hbr;config=1408;sizelength=13;"
+                "indexlength=3;indexdeltalength=3\r\na=control:trackID=9\r\na=sendonly\r\n")
+
+    def sdp(self, a, ip, bc=False):
         v = "m=video 0 RTP/AVP 96\r\na=rtpmap:96 %s/90000\r\na=control:trackID=0\r\n" % ("H265" if self.h265 else "H264")
         if self.kind == "none":
             au = ""
@@ -61,7 +84,7 @@ class Media:
                   "a=control:trackID=1\r\n" % (1 if self.ch == 2 else 0))
         body = ("v=0\r\no=- 1 1 IN IP4 %s\r\ns=fake\r\nt=0 0\r\na=control:*\r\n" % ip) + \
                (au + v if a.audio_first else v + au)
-        return body
+        return body + (self.backchannel(a) if bc else "")
 
     def audio_pt(self):
         return {"pcma": 8 if self.rate == 8000 else 97, "pcmu": 0 if self.rate == 8000 else 97,
@@ -77,8 +100,9 @@ class Client(threading.Thread):
         super().__init__(daemon=True)
         self.s, self.a, self.m = sock, a, media
         self.lock = threading.Lock()
-        self.vch, self.ach = None, None
+        self.vch, self.ach, self.bch = None, None, None
         self.playing = False
+        self.talking = False
 
     def send(self, data):
         with self.lock:
@@ -185,6 +209,10 @@ class Client(threading.Thread):
                         n = 4 + struct.unpack(">H", buf[2:4])[0]
                         if len(buf) < n:
                             break
+                        if self.talking and buf[1] == self.bch and n >= 16 and buf[4] >> 6 == 2:
+                            pt = buf[5] & 0x7F
+                            cc = buf[4] & 0x0F
+                            SPEAKER[0].audio("pcma" if pt == 8 else "pcmu", buf[16 + 4 * cc:n])
                         buf = buf[n:]
                         continue
                     end = buf.find(b"\r\n\r\n")
@@ -196,6 +224,9 @@ class Client(threading.Thread):
             pass
         finally:
             self.playing = False
+            if self.talking:
+                self.talking = False
+                SPEAKER[0].stop("hung up")
             self.s.close()
 
     def handle(self, req):
@@ -212,14 +243,24 @@ class Client(threading.Thread):
         elif method == "DESCRIBE":
             ip = self.s.getsockname()[0]
             base = url if url.endswith("/") else url + "/"
-            self.reply(cseq, extra="Content-Base: %s\r\n" % base, body=self.m.sdp(self.a, ip))
+            req = "www.onvif.org/ver20/backchannel" in hdr.get("require", "")
+            if req and self.a.bc_551:
+                self.reply(cseq, "551 Option not supported", extra="Unsupported: www.onvif.org/ver20/backchannel\r\n")
+                return
+            bc = req and self.a.backchannel != "none"
+            self.reply(cseq, extra="Content-Base: %s\r\n" % base, body=self.m.sdp(self.a, ip, bc))
         elif method == "SETUP":
             tr = hdr.get("transport", "")
             if "interleaved=" not in tr:
                 self.reply(cseq, "461 Unsupported Transport")
                 return
             ch = int(tr.split("interleaved=")[1].split("-")[0])
-            if "trackID=1" in url:
+            if "trackID=9" in url:
+                if self.a.backchannel == "none":
+                    self.reply(cseq, "404 Not Found")
+                    return
+                self.bch = ch
+            elif "trackID=1" in url:
                 if self.a.audio_refuse or self.m.kind == "none":
                     self.reply(cseq, "461 Unsupported Transport")
                     return
@@ -230,12 +271,18 @@ class Client(threading.Thread):
             print("fake_rtsp: SETUP %s on %d" % (url, ch), flush=True)
         elif method == "PLAY":
             self.reply(cseq, extra="Range: npt=0.000-\r\n")
+            if self.bch is not None and not self.talking:
+                self.talking = True
+                SPEAKER[0].start("%s:%d" % self.s.getpeername(), "PLAY")
             if not self.playing and self.vch is not None:
                 self.playing = True
                 threading.Thread(target=self.stream, daemon=True).start()
         elif method == "TEARDOWN":
             self.reply(cseq)
             self.playing = False
+            if self.talking:
+                self.talking = False
+                SPEAKER[0].stop()
         else:
             self.reply(cseq)
 
@@ -255,7 +302,12 @@ def main():
     ap.add_argument("--audio-refuse", action="store_true")
     ap.add_argument("--audio-garbage", action="store_true")
     ap.add_argument("--no-sr", action="store_true")
+    ap.add_argument("--backchannel", default="none", choices=["pcmu", "pcma", "aac", "none"])
+    ap.add_argument("--bc-551", action="store_true")
+    ap.add_argument("--talk-wav", default="")
+    ap.add_argument("--talk-log", default="")
     a = ap.parse_args()
+    SPEAKER[0] = Speaker(a.talk_wav, a.talk_log)
     m = Media(a)
     srv = socket.socket()
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)

@@ -19,6 +19,7 @@ bits 8-9 in the codec byte's high nibble (0x13: H.265, 2048 or more wide).
                     [--sub-file FILE [--sub-fps N]]
                     [--detect KIND] [--detect-log FILE] [--detect-stubborn]
                     [--audio pcma|pcmu|aac|opus] [--audio-rate 8000] [--audio-code N]
+                    [--talk-wav FILE] [--talk-log FILE] [--talk-codec alaw|ulaw] [--no-talk]
 
 Audio: --audio interleaves 0x1FA frames with the video, as XM cameras do
 (u8 codec 14 G.711A / 10 G.711U / 26 AAC in ADTS / 0x30 Opus, vigil's own;
@@ -26,6 +27,16 @@ u8 rate code 2 = 8000, 4 = 16000, 9 = 48000; u16 length): a 1 kHz tone
 for G.711, tests/data/tone_16k.aac and tone_48k.opus otherwise.
 --audio-code sends another codec byte (a codec vigil does not take).
 
+Talk (the camera's speaker, XM's OPTalk): SystemFunction (1360) says
+PreviewFunction.Talk and TalkAudioFormat (1360) the --talk-codec;
+OPTalk Claim (1434 -> 1435) and Start (1430 -> 1431) take the speaker,
+which one client has at a time (Ret 503 for another); 1432 messages
+carry 0x1FA frames of G.711 at 8 kHz; Stop (1430) or the connection
+closing gives it back. What it heard goes into --talk-wav (16-bit mono
+8 kHz, every session after the other, written at each end) and a JSON
+line a session into --talk-log (peer, bytes, frames, codec bytes seen).
+--no-talk: SystemFunction says Talk false and OPTalk is answered Ret 607
+(majestic without talk).
 A claim for the sub-stream (StreamType "Extra") gets --sub-file when it is
 given (at --sub-fps, 25 by default), else FILE as the main stream does.
 
@@ -133,6 +144,11 @@ def access_units(data, h265):
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from fake_audio import load as load_audio  # noqa: E402
+from fake_audio import Speaker  # noqa: E402
+
+SPEAKER = [None]                # the one Speaker
+TALKER = [None]                 # the Client that has it
+TALK_LOCK = threading.Lock()
 
 AUDIO_CODES = {"pcma": 14, "pcmu": 10, "aac": 26, "opus": 0x30}
 RATE_CODES = {8000: 2, 11025: 3, 16000: 4, 22050: 6, 32000: 7, 44100: 8, 48000: 9}
@@ -407,12 +423,64 @@ class Client(threading.Thread):
                 t_next += 1.0 / fps
                 time.sleep(max(0.0, t_next - time.monotonic()))
 
+    def talk(self, msgid, req, body):
+        """OPTalk (1434, 1430) and its audio (1432); 1 when handled."""
+        sid = "0x%08X" % self.session
+        if msgid == 1432:
+            if TALKER[0] is self and len(body) >= 8 and body[:4] == b"\x00\x00\x01\xfa":
+                n = struct.unpack("<H", body[6:8])[0]
+                SPEAKER[0].audio(body[4], body[8:8 + n])
+            return 1
+        if msgid not in (1430, 1434):
+            return 0
+        action = (req.get("OPTalk") or {}).get("Action", "")
+        if self.args.no_talk:
+            self.send(msgid + 1, {"Name": "OPTalk", "Ret": 607, "SessionID": sid})
+            return 1
+        with TALK_LOCK:
+            if action in ("Claim", "Start"):
+                if TALKER[0] not in (None, self):
+                    ret = 503
+                else:
+                    ret = 100
+                    if TALKER[0] is None:
+                        TALKER[0] = self
+                        SPEAKER[0].start("%s:%d" % self.s.getpeername(), action)
+            elif action == "Stop":
+                ret = 100 if TALKER[0] is self else 504
+                if TALKER[0] is self:
+                    TALKER[0] = None
+                    SPEAKER[0].stop()
+            else:
+                ret = 103
+        print("netip_server: OPTalk %s -> %d" % (action, ret), flush=True)
+        self.send(msgid + 1, {"Name": "OPTalk", "Ret": ret, "SessionID": sid})
+        return 1
+
+    def ability(self, req):
+        name = req.get("Name", "")
+        sid = "0x%08X" % self.session
+        if name == "SystemFunction":
+            _, fn = DETECT[0].get(name)                 # the detection's abilities, and talk's
+            fn.setdefault("PreviewFunction", {}).update({"Talk": not self.args.no_talk, "Tour": True})
+            self.send(1361, {"Name": name, "Ret": 100, "SessionID": sid, "SystemFunction": fn})
+        elif name == "TalkAudioFormat":
+            enc = "G711_ULAW" if self.args.talk_codec == "ulaw" else "G711_ALAW"
+            self.send(1361, {"Name": name, "Ret": 100, "SessionID": sid, "TalkAudioFormat": {"TalkAudio": [
+                {"BitRate": 64, "EncodeType": enc, "SampleBit": 8, "SampleRate": 8000}]}})
+        else:
+            self.send(1361, {"Name": name, "Ret": 607, "SessionID": sid})
+
     def run(self):
         try:
             while True:
                 head, ver, sess, seq, msgid, length = HDR.unpack(self.recv_exact(20))
                 body = self.recv_exact(length)
+                if msgid == 1432 and self.talk(msgid, {}, body):
+                    continue
                 req = json.loads(body.rstrip(b"\x00\x0a") or b"{}")
+                if self.talk(msgid, req, body):
+                    continue
                 if msgid == 1000 and self.args.chatty:
                     while True:
                         self.send(1007, {"Ret": 100, "Name": "KeepAlive"})
@@ -447,8 +515,9 @@ class Client(threading.Thread):
                     threading.Thread(target=self.stream, daemon=True).start()
                 elif msgid == 1560:
                     self.snapshot(req)
-                elif msgid in (1042, 1360) and (req.get("Name", "").startswith("Detect.") or
-                                                req.get("Name") == "SystemFunction"):
+                elif msgid == 1360 and req.get("Name") in ("SystemFunction", "TalkAudioFormat"):
+                    self.ability(req)
+                elif msgid == 1042 and req.get("Name", "").startswith("Detect."):
                     name = req.get("Name")
                     ret, value = DETECT[0].get(name)
                     ans = {"Name": name, "Ret": ret, "SessionID": "0x%08X" % self.session}
@@ -476,6 +545,10 @@ class Client(threading.Thread):
         except (ConnectionError, OSError, ValueError):
             pass
         finally:
+            with TALK_LOCK:
+                if TALKER[0] is self:
+                    TALKER[0] = None
+                    SPEAKER[0].stop("hung up")
             self.streaming = False
             self.alarms = False
             with CLIENTS_LOCK:
@@ -522,6 +595,10 @@ def main():
     ap.add_argument("--audio", default="", choices=["", "pcma", "pcmu", "aac", "opus"])
     ap.add_argument("--audio-rate", type=int, default=8000)
     ap.add_argument("--audio-code", type=int, default=-1)
+    ap.add_argument("--talk-wav", default="")
+    ap.add_argument("--talk-log", default="")
+    ap.add_argument("--talk-codec", default="alaw", choices=["alaw", "ulaw"])
+    ap.add_argument("--no-talk", action="store_true")
     ap.add_argument("--snapshot", default="")
     ap.add_argument("--snap-mode", default="one", choices=["one", "split", "framed", "refuse", "silent"])
     ap.add_argument("--sub-file", default="")
@@ -530,6 +607,7 @@ def main():
     ap.add_argument("--detect-log", default="")
     ap.add_argument("--detect-stubborn", action="store_true")
     args = ap.parse_args()
+    SPEAKER[0] = Speaker(args.talk_wav, args.talk_log)
     DETECT[0] = Detect(args.detect, args.detect_log, args.detect_stubborn)
     snap = args.snapshot or os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "snapshot_640x360.jpg")
     SNAPSHOT[0] = open(snap, "rb").read()
