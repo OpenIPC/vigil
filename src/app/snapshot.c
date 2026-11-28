@@ -19,6 +19,7 @@
 #include "snap_store.h"
 #include "snapshot.h"
 #include "sys_curl.h"
+#include "rec_store.h"
 
 #define CAMERA_MS    8000           /* the camera's whole answer */
 #define STILL_MS     1000           /* a decoder's next picture (1 fps is the slowest camera) */
@@ -270,8 +271,9 @@ int snapshot_take(int ch, snapshot_src_t src, unsigned char **jpeg, size_t *len,
 static int save_cfg(const vigil_config_t *c, int ch, snapshot_src_t src, const char *kind, char *name, size_t ncap,
                     char *used, size_t ucap, char *path, size_t pcap, int *status, char *err, size_t cap)
 {
-    char dir[256], why[200];
-    if (snap_dir(c->snapshot.path, c->record.path, c->record.allow_rootfs, dir, sizeof dir, why, sizeof why) < 0) {
+    char dir[256], why[200], main_dir[192];
+    const char *rp = c->record.path[0] || rec_store_main_dir(main_dir, sizeof main_dir) < 0 ? c->record.path : main_dir;
+    if (snap_dir(c->snapshot.path, rp, c->record.allow_rootfs, dir, sizeof dir, why, sizeof why) < 0) {
         *status = 507;
         snprintf(err, cap, "nowhere to keep it: %s", why);
         return -1;

@@ -196,6 +196,13 @@ int  rec_store_takeover(void);
 int  rec_store_takeover_target(const char *id);
 int  rec_store_delete(int cam, uint64_t from_us, uint64_t to_us);
 
+/* Is a target's pool under `dir` (a mount point; "/": any)? Disk work there
+ * holds recording first (rec_store_hold). */
+int  rec_store_under(const char *dir);
+/* The directory of the first record target that is writing (the logs and
+ * snapshots go beside it when record.path is empty). 0, or -1 none. */
+int  rec_store_main_dir(char *out, size_t cap);
+
 /* Every AU queued so far written and flushed (tests). 0, -1 not running. */
 int  rec_store_sync(void);
 

@@ -138,10 +138,12 @@ static uint64_t now_us(void)
     return (uint64_t)ts.tv_sec * 1000000 + (uint64_t)ts.tv_nsec / 1000;
 }
 
+/* Is `dir` `top` or below it? "/" holds every absolute path. */
 static int under(const char *dir, const char *top)
 {
     size_t n = strlen(top);
     while (n > 1 && top[n - 1] == '/') --n;
+    if (n == 1 && top[0] == '/') return dir[0] == '/';
     return n && !strncmp(dir, top, n) && (dir[n] == 0 || dir[n] == '/');
 }
 
@@ -554,7 +556,7 @@ static int resolve(const rec_target_cfg_t *tc, char *path, size_t cap, char *why
         return -1;
     }
     if (g.resolve(tc->disk, mnt, sizeof mnt, why, wcap) < 0) return -1;
-    snprintf(path, cap, "%s/%s", mnt, tc->dir[0] ? tc->dir : "rec");
+    snprintf(path, cap, "%.127s/%.63s", mnt, tc->dir[0] ? tc->dir : "rec");
     return 0;
 }
 
@@ -1201,6 +1203,35 @@ int rec_store_takeover_target(const char *id)
 int rec_store_delete(int cam, uint64_t from_us, uint64_t to_us)
 {
     return command(CMD_DELETE, cam, from_us, to_us, 0xFFFFFFFFu);
+}
+
+int rec_store_under(const char *dir)
+{
+    pthread_once(&g.once, init_once);
+    int on = 0;
+    pthread_mutex_lock(&g.qmu);
+    for (int k = 0; k < REC_TARGETS && !on; ++k) {
+        tgt_t *t = &g.t[k];
+        if (!t->used) continue;
+        on = (t->path[0] && under(t->path, dir)) || (!t->cfg.disk[0] && t->cfg.path[0] && under(t->cfg.path, dir));
+    }
+    pthread_mutex_unlock(&g.qmu);
+    return on;
+}
+
+int rec_store_main_dir(char *out, size_t cap)
+{
+    pthread_once(&g.once, init_once);
+    int rc = -1;
+    pthread_mutex_lock(&g.qmu);
+    for (int i = 0; i < g.n_order && rc < 0; ++i) {
+        tgt_t *t = &g.t[g.order[i]];
+        if (t->cfg.role != REC_ROLE_RECORD || !atomic_load(&t->accept) || !t->path[0]) continue;
+        snprintf(out, cap, "%s", t->path);
+        rc = 0;
+    }
+    pthread_mutex_unlock(&g.qmu);
+    return rc;
 }
 
 int rec_store_sync(void) { return command(CMD_SYNC, 0, 0, 0, 0xFFFFFFFFu) < 0 ? -1 : 0; }

@@ -49,7 +49,9 @@ void config_to_channels(const vigil_config_t *c, channels_config_t *cc)
         cc->events[i] = m < 0 ? CH_EVENTS_AUTO : (ch_events_mode_t)m;
         cc->onvif_urls[i] = c->cameras[i].onvif_url;
     }
-    cc->rec_dir = c->record.path[0] ? c->record.path : NULL;
+    /* The cameras record into the store: record.path, or record_targets
+     * without it (local inputs record into record.path only). */
+    cc->rec_dir = c->record.path[0] ? c->record.path : c->n_rec_targets ? "" : NULL;
     cc->stop_when_full = !strcmp(c->record.on_full, "stop");
     for (int i = 0; i < c->n_quotas; ++i) {
         int k = c->quota[i].camera - 1;

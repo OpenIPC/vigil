@@ -15,6 +15,7 @@
 #include "log.h"
 #include "logs.h"
 #include "rec_place.h"
+#include "rec_store.h"
 
 #define TICK_MS       500
 #define SYNC_SECS     1
@@ -343,8 +344,10 @@ static void disk_check(void)
     vigil_config_t *c = malloc(sizeof *c);
     if (!c) return;
     config_get(c);
-    char dir[300] = "";
-    if (logs_disk_dir(c->record.path, c->record.allow_rootfs, dir, sizeof dir) < 0) dir[0] = 0;
+    char dir[300] = "", main_dir[192];
+    /* Beside record.path, else beside the first recording target writing. */
+    const char *rp = c->record.path[0] || rec_store_main_dir(main_dir, sizeof main_dir) < 0 ? c->record.path : main_dir;
+    if (logs_disk_dir(rp, c->record.allow_rootfs, dir, sizeof dir) < 0) dir[0] = 0;
     free(c);
     pthread_mutex_lock(&g_disk_lock);
     if (g_held[0] && under(dir, g_held)) dir[0] = 0;
