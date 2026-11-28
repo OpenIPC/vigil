@@ -21,7 +21,9 @@ its Tabler icons (`src/ui/icons/`). They work at a phone's width.
 | `index.html` | The frame: the bar, the navigation, the page. |
 | `app.js` | Routes, the API client, the status and events, the page registry, placeholders. |
 | `app.css` | Styles over `theme.css`. |
-| `live.js` | The live view. |
+| `live.js` | The live view, with snapshots and PTZ. |
+| `playback.js` | Playback. |
+| `logs.js` | The logs. |
 | `settings.js` | The settings: the schema forms and the special pages. |
 | `kvm.js`, `kvm.html` | The zero channel: the Console page, and `/console` on its own. |
 | `login.html` | The login form (sent as it is: vigild puts its message in). |
@@ -85,10 +87,9 @@ The address's fragment is the route: `#/<page>/<args>`.
 | Route | Page | Needs |
 |---|---|---|
 | `#/live` | Live view | `live` |
-| `#/playback` | Playback (placeholder) | `playback` |
+| `#/playback` | Playback | `playback` |
 | `#/backup` | Backup (placeholder) | `playback` |
-| `#/ptz` | PTZ (placeholder) | `ptz` |
-| `#/logs` | Logs (placeholder) | `live` |
+| `#/logs/<alarms \| operations \| system>` | Logs | `live` for the alarms, `system` for the others |
 | `#/settings/<group>/<sub-page>` | Settings | each sub-page its own |
 | `#/console` | The zero channel | `remote`, and a screen on this platform |
 
@@ -101,7 +102,7 @@ Settings' groups and sub-pages follow the on-screen UI:
 | `display` | `output` and `osd` (the `display` section: they change the monitor, not the page), `live` (the monitor's layout and page) |
 | `network` | `ethernet` (the address, applied and undone after 60 s unless kept), `wifi`, `ports` (each server's port; moving this one reloads the page there), `qos`, `ddns`, `upnp`, `smtp`, `alarm`, `rtsp`, `onvif`, `netip` |
 | `storage` | `disks` (format, mount, unmount, as jobs), `maintenance` (SMART read now, self-tests, the surface scan's state), `nas` (the form, what this system can mount, Test) |
-| `system` | `general` (host name, time zone, NTP, set the clock, sync), `ui`, `api`, `web`, `firmware` and `configuration` (placeholders), `power` |
+| `system` | `general` (host name, time zone, NTP, set the clock, sync), `ui`, `api`, `web`, `firmware` (placeholder), `configuration` (export, import with a check first, reset; `system` and `users`), `power` |
 | `accounts` | `users`, `groups` (a permission per column), `password` (the system account's) |
 
 A sub-page that is one section of `vigil.yaml` is a form built from
@@ -131,16 +132,18 @@ VG.subpage({ group: 'system', id: 'firmware', title: 'Firmware upgrade', perm: '
              render(pane, args) { /* ... */ } });
 ```
 
-A page registered with the id of a placeholder replaces it (`playback`,
-`backup`, `ptz`, `logs`; `system/firmware`, `system/configuration`). Until
-then the placeholder asks the API whether the feature is there: its probe
-(`GET /api/v1/record/status`, `/backup`, `/channels/1/ptz`, `/logs`,
-`/system/firmware`, `/system/config/files`) answering `404` makes it "not
-available yet" (dimmed), `403` hides it (not for this user), anything else
-says the API has it but its page is not built in. What the pages may use:
+A page registered with the id of a placeholder replaces it (`backup`,
+`system/firmware` are left). Until then the placeholder asks the API
+whether the feature is there: its probe (`GET /api/v1/backup`,
+`/system/firmware`) answering `404` makes it "not available yet" (dimmed),
+`403` hides it (not for this user), anything else says the API has it but
+its page is not built in. A real page may probe too (Playback:
+`/record/status`; Logs: `/logs/alarms`), to be shown dimmed where the
+recorder has no such thing. What the pages may use:
 
 | | |
 |---|---|
+| `VG.raw(method, path, body, headers)`, `VG.save(blob, name)` | A request that is not JSON (a file up or down): the `Response`; a file the browser saves. |
 | `VG.api(method, path, body)` | `/api/v1` + path as the session's user, with `X-Vigil-Request`; `{status, ok, data}`. `401` goes to the login. |
 | `VG.get(path)` | The JSON, or a thrown `Error` with the API's message. |
 | `VG.job(id, onStep)` | Follows a `202 {"job": n}` to its end. |
@@ -149,6 +152,42 @@ says the API has it but its page is not built in. What the pages may use:
 | `VG.h(sel, props, ...children)`, `VG.icon(name)` | DOM without `innerHTML`: nothing from the recorder is ever parsed as markup. |
 | `VG.toast(text, 'ok' \| 'bad')`, `VG.go(hash)`, `VG.store/load` | |
 | `VG.playable()` | The codecs this browser's MSE plays (`h264`, `h265`). |
+
+## Snapshots, PTZ
+
+Each tile has a Snapshot button: `GET /api/v1/channels/<n>/snapshot.jpg`
+(the camera's own JPEG when it has one, else the recorder's decoded
+picture), saved by the browser as `CAM<n>_<date>-<time>.jpg`; why there is
+none is said in a toast. A user with `ptz` sees, on an enlarged tile of a
+camera whose PTZ is `ready`, a panel: eight directions (and home where the
+camera has one), zoom, focus and iris where it has them, its presets. A
+button held sends the move (`timeout` 1 s) again every 0.4 s and a stop
+when let go; leaving the view stops it too, and vigild stops a move that
+is not repeated.
+
+## Playback
+
+One camera and stream, a day: the days of the month with video
+(`/record/days`), the day's spans on a 24-hour bar with the events above
+them (`/record/spans`); a click plays from there (between spans, from the
+next one). The player is Media Source Extensions over the recording
+store's own fMP4: `/record/init` (its `X-Vigil-Codecs` checked with
+`isTypeSupported`: an H.265 recording in a browser without H.265 says so
+and suggests the sub-stream), then `/record/fragments` eight at a time,
+from the keyframe before the time asked and on with `cont=1` from
+`X-Vigil-Next`, kept 20 s ahead of the playhead; decode times are seconds
+since `X-Vigil-Base` (local midnight), so the clock under the picture is
+`base + currentTime`. A format change starts a new init there. Speeds
+1, 2, 4, 8x (the browser's `playbackRate`), and "Download 10 min"
+(`/record/export.mp4`).
+
+## Logs
+
+The alarm, operation and system logs (`/api/v1/logs/...`) as tables, the
+newest first, 100 at a time (More), filtered by range, event or action,
+camera, level and text; Export saves the log with those filters as CSV or
+text. A request made through the web interface is in the operation log as
+its user with the source `web`.
 
 ## Live video
 

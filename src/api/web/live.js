@@ -113,7 +113,7 @@
     const codecs = playable();
     const ev = {};             // camera -> Set of events held now
     const tiles = [];          // shown: {el, video, player, cam, ...}
-    let ws = null, retry = 0, closed = false, liveMsg = 'Connecting…', builtCount = 0;
+    let ws = null, retry = 0, closed = false, liveMsg = 'Connecting…', builtCount = 0, ptzStop = null;
 
     const grid = h('div.grid');
     const lbtn = LAYOUTS.map((n) => h('button', { title: n === 1 ? 'One camera' : n + ' cameras', on: { click: () => setLayout(n) } }, String(n)));
@@ -151,7 +151,8 @@
       };
       const fs = h('button', { title: 'Full screen', on: { click: (e) => { e.stopPropagation(); fullscreen(cam); } } }, icon('full'));
       const en = h('button', { title: big ? 'All cameras' : 'Enlarge (main stream)', on: { click: (e) => { e.stopPropagation(); enlarge(big ? null : cam); } } }, icon(big ? 'back' : 'expand'));
-      t.el = h('div.tile', { tabindex: '0', dataset: { cam: String(cam) } }, video, t.msg, t.name, t.icons, t.info, h('div.btns', en, fs));
+      const sn = h('button', { title: 'Snapshot (a JPEG from the camera, or the recorder\'s picture)', on: { click: (e) => { e.stopPropagation(); snapshot(cam); } } }, icon('camera'));
+      t.el = h('div.tile', { tabindex: '0', dataset: { cam: String(cam) } }, video, t.msg, t.name, t.icons, t.info, h('div.btns', sn, en, fs));
       t.el.addEventListener('dblclick', () => enlarge(big ? null : cam));
       t.player = new Player(video, (why) => { t.why = why; paint(t); });
       video.addEventListener('playing', () => { t.playing = true; t.why = ''; paint(t); });
@@ -179,6 +180,7 @@
     }
 
     function build() {
+      if (ptzStop) { ptzStop(); ptzStop = null; }
       for (const t of tiles) t.player.reset();
       tiles.length = 0;
       grid.textContent = '';
@@ -202,6 +204,67 @@
       which.textContent = big ? 'CAM' + big + ', main stream' : 'Cameras ' + first + (last > first ? '–' + last : '');
       prev.disabled = next.disabled = !!big || pages() < 2;
       play();
+      if (big && VG.can('ptz')) ptzPanel(tiles[0]);
+    }
+
+    // A still of the camera, saved by the browser: the camera's own JPEG
+    // when it has one, else the recorder's decoded picture.
+    async function snapshot(cam) {
+      const r = await VG.raw('GET', '/channels/' + cam + '/snapshot.jpg');
+      if (!r || !r.ok) {
+        let why = r ? 'HTTP ' + r.status : 'no answer';
+        try { why = (await r.json()).error || why; } catch (e) { /* not JSON */ }
+        VG.toast('CAM' + cam + ': no snapshot: ' + why, 'bad');
+        return;
+      }
+      VG.save(await r.blob(), 'CAM' + cam + '_' + VG.stamp() + '.jpg');
+      VG.toast('CAM' + cam + ' snapshot (' + (r.headers.get('X-Vigil-Source') || 'saved') + ')', 'ok');
+    }
+
+    // PTZ on the enlarged tile, for a camera that has it: hold a button to
+    // move (the move is sent again while held: vigild stops one that is
+    // not, after its timeout), let go to stop.
+    async function ptzPanel(t) {
+      const cam = t.cam;
+      const r = await VG.api('GET', '/channels/' + cam + '/ptz?wait=3000');
+      if (!r.ok || r.data.state !== 'ready' || big !== cam || !t.el.isConnected) return;
+      const caps = r.data.capabilities || [];
+      const send = (body) => VG.api('POST', '/channels/' + cam + '/ptz', body).then((x) => {
+        if (!x.ok) VG.toast('PTZ: ' + VG.why(x), 'bad');
+      });
+      let held = null;
+      const release = () => { if (held) { clearInterval(held); held = null; send({ stop: true }); } };
+      ptzStop = release;
+      const hold = (label, title, body) => {
+        const b = h('button', { type: 'button', title }, label);
+        b.addEventListener('pointerdown', (e) => {
+          e.preventDefault(); e.stopPropagation();
+          release();
+          send(Object.assign({ timeout: 1000 }, body));
+          held = setInterval(() => send(Object.assign({ timeout: 1000 }, body)), 400);
+        });
+        for (const ev of ['pointerup', 'pointerleave', 'pointercancel']) b.addEventListener(ev, release);
+        return b;
+      };
+      const S = 0.6;
+      const pad = h('div.ptz', { style: { position: 'absolute', left: '8px', top: '36px', zIndex: '4', display: 'grid',
+        gridTemplateColumns: 'repeat(3, 34px)', gap: '3px', background: 'rgba(0,0,0,.5)', padding: '6px', borderRadius: '6px' } });
+      if (caps.indexOf('pan_tilt') >= 0) {
+        const dirs = [['\u2196', -S, S], ['\u2191', 0, S], ['\u2197', S, S], ['\u2190', -S, 0], null, ['\u2192', S, 0], ['\u2199', -S, -S], ['\u2193', 0, -S], ['\u2198', S, -S]];
+        for (const d of dirs) pad.appendChild(d ? hold(d[0], 'Pan and tilt', { move: { pan: d[1], tilt: d[2] } })
+          : (caps.indexOf('home') >= 0 ? h('button', { type: 'button', title: 'Home position', on: { click: () => send({ home: true }) } }, '\u2302') : h('span')));
+      }
+      const row = (label, a, b) => [h('span', { style: { alignSelf: 'center', fontSize: '11px' } }, label), a, b];
+      if (caps.indexOf('zoom') >= 0) row('Zoom', hold('\u2212', 'Zoom out', { move: { zoom: -S } }), hold('+', 'Zoom in', { move: { zoom: S } })).forEach((x) => pad.appendChild(x));
+      if (caps.indexOf('focus') >= 0) row('Focus', hold('\u2212', 'Focus near', { focus: -S }), hold('+', 'Focus far', { focus: S })).forEach((x) => pad.appendChild(x));
+      if (caps.indexOf('iris') >= 0) row('Iris', hold('\u2212', 'Close the iris', { iris: -S }), hold('+', 'Open the iris', { iris: S })).forEach((x) => pad.appendChild(x));
+      if (caps.indexOf('presets') >= 0 && (r.data.presets || []).length) {
+        const sel = h('select', { style: { gridColumn: 'span 2', minWidth: '0' } }, r.data.presets.map((p) => h('option', { value: p.id }, p.name || 'Preset ' + p.id)));
+        pad.appendChild(sel);
+        pad.appendChild(h('button', { type: 'button', title: 'Go to the preset', on: { click: () => send({ preset: { goto: sel.value } }) } }, 'Go'));
+      }
+      pad.addEventListener('dblclick', (e) => e.stopPropagation());
+      t.el.appendChild(pad);
     }
 
     // Which camera and stream each tile shows; the server keeps a tile
@@ -288,6 +351,7 @@
     connect();
     return () => {
       closed = true;
+      if (ptzStop) ptzStop();
       offStatus(); offEvent();
       document.removeEventListener('keydown', onKey);
       if (ws) ws.close();

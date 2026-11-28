@@ -734,6 +734,88 @@
     }));
   }
 
+  // ---- System -> Configuration: export, import, reset --------------------------------------
+  async function configuration(pane) {
+    title(pane, 'Configuration', 'Every setting, the users and the passwords in one file, to keep or to set up another recorder ' +
+      '(docs/management.md). Recordings are not in it.');
+    const files = await VG.api('GET', '/system/config/files');
+    const dests = files.ok ? files.data.destinations || [] : [];
+    const disk = files.ok ? files.data.files || [] : [];
+    const fname = (r, def) => { const m = /filename="?([^";]+)/.exec(r.headers.get('Content-Disposition') || ''); return m ? m[1] : def; };
+    const why = async (r) => { if (!r) return 'no answer'; try { const d = await r.json(); return d.error || 'HTTP ' + r.status; } catch (e) { return 'HTTP ' + r.status; } };
+
+    // export
+    const secrets = h('select', h('option', { value: 'password' }, 'Sealed with a password'), h('option', { value: 'none' }, 'Left out'));
+    const epw = h('input', { type: 'password', autocomplete: 'new-password' });
+    const dest = h('select', h('option', { value: '' }, 'Download to this computer'), dests.map((d) => h('option', { value: d.path }, d.label || d.path)));
+    secrets.onchange = () => { epw.disabled = secrets.value !== 'password'; };
+    pane.appendChild(h('h4', 'Export'));
+    pane.appendChild(h('div.panel', row('Passwords', secrets, 'Left out: the cameras\' and users\' passwords must be typed again after an import.'),
+      row('Password of the file', epw, 'At least 4 characters; asked at the import.', 'password'), row('Where', dest)));
+    pane.appendChild(h('div.acts', h('button.primary', { type: 'button', on: { click: async () => {
+      const body = { secrets: secrets.value };
+      if (secrets.value === 'password') body.password = epw.value;
+      if (dest.value) body.destination = dest.value;
+      VG.toast('Exporting…');
+      const r = await VG.raw('POST', '/system/config/export', JSON.stringify(body), { 'Content-Type': 'application/json' });
+      if (!r || !r.ok) { VG.toast('Export: ' + await why(r), 'bad'); return; }
+      if (dest.value) { const d = await r.json(); VG.toast('Written to ' + d.path, 'ok'); return; }
+      VG.save(await r.blob(), fname(r, 'vigil-config.tar'));
+    } } }, icon('download'), ' Export')));
+
+    // import
+    const file = h('input', { type: 'file', accept: '.tar,application/x-tar' });
+    const from = h('select', h('option', { value: '' }, 'A file from this computer'), disk.map((f) => h('option', { value: f.path }, f.name)));
+    const ipw = h('input', { type: 'password', autocomplete: 'off' });
+    const keepHost = h('input', { type: 'checkbox' });
+    const sum = h('div');
+    pane.appendChild(h('h4', 'Import'));
+    pane.appendChild(h('div.panel', row('From', from), row('File', file), row('Password of the file', ipw),
+      row('Keep this recorder\'s host name', keepHost)));
+    async function imp(dry) {
+      let r;
+      if (from.value) {
+        r = await VG.raw('POST', '/system/config/import', JSON.stringify({ path: from.value, password: ipw.value || undefined, dry_run: dry, hostname: !keepHost.checked }),
+          { 'Content-Type': 'application/json' });
+      } else {
+        if (!file.files[0]) { VG.toast('Choose a file', 'bad'); return; }
+        const hd = { 'Content-Type': 'application/x-tar' };
+        if (ipw.value) hd['X-Config-Password'] = ipw.value;
+        r = await VG.raw('POST', '/system/config/import?dry_run=' + (dry ? 1 : 0) + '&hostname=' + (keepHost.checked ? 0 : 1), file.files[0], hd);
+      }
+      sum.textContent = '';
+      let d = null;
+      try { d = await r.json(); } catch (e) { /* none */ }
+      if (!r || !r.ok) { VG.toast('Import: ' + ((d && d.error) || (r ? 'HTTP ' + r.status : 'no answer')), 'bad'); }
+      const s2 = d && (d.summary || (d.lines ? d : null));
+      if (s2) {
+        sum.appendChild(h('div.panel', (s2.lines || []).map((l) => h('div.row.ro', h('label', l.kind), h('div.ctl', { class: l.kind === 'warning' ? 'lv-warning' : '' }, l.text)))));
+        if (s2.from) sum.appendChild(h('p.muted', 'Made on ' + (s2.from.hostname || '?') + ', ' + (s2.from.created || '') + ', vigil ' + (s2.from.vigil_version || '')));
+      }
+      if (r && r.ok && dry) sum.appendChild(h('div.acts', h('button.danger', { type: 'button', on: { click: () => { if (confirm('Replace this recorder\'s settings and users with the file\'s?')) imp(false); } } }, 'Import it')));
+      if (r && r.ok && !dry) {
+        VG.toast('Imported', 'ok');
+        if (d.reboot_required) sum.appendChild(h('div.acts', h('span', 'The network settings come in with a reboot. '),
+          h('button.danger', { type: 'button', on: { click: () => VG.api('POST', '/system/reboot') } }, 'Reboot now')));
+      }
+    }
+    pane.appendChild(h('div.acts', h('button', { type: 'button', on: { click: () => imp(true) } }, 'Check the file')));
+    pane.appendChild(sum);
+
+    // reset
+    const net = h('input', { type: 'checkbox' });
+    pane.appendChild(h('h4', 'Reset'));
+    pane.appendChild(h('div.panel', row('Also the network', net, 'The interfaces and the Wi-Fi network, then a reboot: the recorder may come back at another address.')));
+    const reset = async (body, ask) => {
+      if (!confirm(ask) || !confirm('Sure? This cannot be undone.')) return;
+      const r = await VG.api('POST', '/system/reset', body);
+      VG.toast(r.ok ? 'Reset' + (r.data.rebooting ? ': rebooting' : '') : VG.why(r), r.ok ? 'ok' : 'bad');
+    };
+    pane.appendChild(h('div.acts',
+      h('button.danger', { type: 'button', on: { click: () => reset({ level: 'vigil', network: net.checked }, 'Reset vigil\'s settings: the cameras, the users (all but root) and every setting go back to the image\'s?') } }, 'Reset vigil\'s settings'),
+      h('button.danger', { type: 'button', on: { click: () => reset({ level: 'factory' }, 'Factory reset: the whole firmware overlay is erased and the recorder reboots. Recordings stay.') } }, 'Factory reset')));
+  }
+
   // ---- the list ---------------------------------------------------------------------------
   const S = (group, id, t, perm, render, order) => VG.subpage({ group, id, title: t, perm, render, order });
   S('channels', 'cameras', 'Cameras', 'cameras', cameras, 10);
@@ -781,16 +863,17 @@
   S('system', 'web', 'Web interface', 'users', sectionPage('web'), 40);
   S('system', 'power', 'Power', 'system', power, 90);
   // What the firmware-upgrade and configuration-backup branches deliver.
-  for (const [id, t, probePath, order] of [['firmware', 'Firmware upgrade', '/system/firmware', 60], ['configuration', 'Configuration', '/system/config/files', 70]]) {
-    VG.subpage({
-      group: 'system', id, title: t, perm: 'system', probe: probePath, order, placeholder: true,
-      render(pane) {
-        const p = SUB.find((x) => x.id === id);
-        title(pane, t, p.avail ? 'This recorder\'s API has it; its web page is not built in yet.' :
-          'Not available yet: ' + (id === 'firmware' ? 'upgrading the firmware from a file or online.' : 'exporting and importing the configuration.'));
-      },
-    });
-  }
+  // What the firmware-upgrade branch delivers.
+  VG.subpage({
+    group: 'system', id: 'firmware', title: 'Firmware upgrade', perm: 'system', probe: '/system/firmware', order: 60, placeholder: true,
+    render(pane) {
+      const p = SUB.find((x) => x.id === 'firmware');
+      title(pane, 'Firmware upgrade', p.avail ? 'This recorder\'s API has it; its web page is not built in yet.' :
+        'Not available yet: upgrading the firmware from a file or online.');
+    },
+  });
+  VG.subpage({ group: 'system', id: 'configuration', title: 'Configuration', perm: 'system', perms: ['system', 'users'],
+               order: 70, render: configuration });
   S('accounts', 'users', 'Users', 'users', users, 10);
   S('accounts', 'groups', 'Groups', 'users', groupsPage, 20);
   S('accounts', 'password', 'System account', 'users', sysPassword, 30);
@@ -799,7 +882,7 @@
   VG.page({
     id: 'settings', title: 'Settings', icon: 'settings', order: 80,
     render(el, args) {
-      const mine = SUB.filter((p) => !p.perm || VG.can(p.perm)).sort((a, b) => a.order - b.order);
+      const mine = SUB.filter((p) => (p.perms || (p.perm ? [p.perm] : [])).every((x) => VG.can(x))).sort((a, b) => a.order - b.order);
       if (!mine.length) { el.appendChild(h('div.na-page', h('h2', 'Settings'), h('p', 'Your group may change none of them.'))); return null; }
       const cur = mine.find((p) => p.group === args[0] && p.id === args[1]) || mine.find((p) => p.group === args[0]) ||
         mine.find((p) => p.group === GROUPS.find((g) => mine.some((q) => q.group === g.id)).id);

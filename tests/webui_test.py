@@ -26,7 +26,11 @@ fake NETIP cameras, an H.264 one and an H.265 one, and checks:
     camera through Media Source Extensions (pixels checked) and saying why
     the H.265 one does not play where the browser cannot, a setting saved
     through its form into vigil.yaml and a validation error shown at its
-    field. With --shots, screenshots at desktop and phone widths.
+    field; PTZ from the enlarged tile's panel (the fake camera told to pan),
+    a snapshot from a tile, the operation log, and playback of what was
+    recorded meanwhile through MSE. Through port 80 also: snapshots, PTZ
+    and the logs with their permissions, a configuration export checked as
+    an import. With --shots, screenshots at desktop and phone widths.
 """
 import base64
 import gzip
@@ -367,6 +371,47 @@ def browser(port, tmp, cfg_path, file_config, shots):
         if shots:
             c.shot(os.path.join(shots, "webui-enlarged-1280x800.png"))
 
+        # PTZ on the enlarged tile: a button held moves the camera
+        c.js("VG.go('#/live')")              # the same hash: the page again, the grid
+        c.wait("document.querySelectorAll('.tile').length === 4", 10)
+        c.js("document.querySelector('.tile[data-cam=\"1\"]').dispatchEvent(new MouseEvent('dblclick', {bubbles: true}))")
+        ok = c.wait("!!document.querySelector('.ptz button[title=\"Pan and tilt\"]')", 15)
+        check(ok, "browser: the PTZ panel on the enlarged PTZ camera (%s)" % (
+            "" if ok else json.dumps(c.js("VG.api('GET', '/channels/1/ptz').then(r => r.data)"))))
+        if ok:
+            c.js("(() => { const b = [...document.querySelectorAll('.ptz button')].find(x => x.textContent === '\u2192');"
+                 " b.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true}));"
+                 " setTimeout(() => b.dispatchEvent(new PointerEvent('pointerup', {bubbles: true})), 900); })()")
+            moved = wait_for(lambda: os.path.exists(tmp + "/ptz.log") and "Right" in open(tmp + "/ptz.log").read(), 8)
+            check(moved, "browser: held right: the camera was told to pan right")
+            if shots:
+                c.shot(os.path.join(shots, "webui-ptz-1280x800.png"))
+        # a snapshot from a tile's button
+        c.js("document.querySelector('.tile .btns button[title^=\"Snapshot\"]').click()")
+        check(c.wait("[...document.querySelectorAll('#toast div')].some(d => /snapshot \\(camera/.test(d.textContent))", 10),
+              "browser: the snapshot button gets the camera's JPEG")
+        # the logs
+        c.js("location.hash = '#/logs/operations'")
+        n = c.wait("(() => { const r = document.querySelectorAll('table.t tbody tr'); return r.length; })()", 10)
+        check(n and n > 0, "browser: the operation log (%s rows)" % n)
+        if shots:
+            c.shot(os.path.join(shots, "webui-logs-1280x800.png"))
+        # playback: what was recorded since vigild started
+        c.js("location.hash = '#/playback'")
+        c.wait("(() => { const b = document.querySelector('.pane div[style*=\"cursor: pointer\"]'); return b && b.children.length > 1; })()", 15)
+        c.js("(() => { const b = document.querySelector('.pane div[style*=\"cursor: pointer\"]');"
+             " const s = [...b.children].filter(x => x.style.background.includes('ok')).pop();"
+             " const r = s.getBoundingClientRect(); b.dispatchEvent(new MouseEvent('click', {bubbles: true, clientX: r.left + r.width / 2, clientY: r.top + 2})); })()")
+        pt = c.wait("(() => { const v = document.querySelector('.pane video'); return v && v.readyState >= 2 && v.currentTime > 0 && v.currentTime; })()", 20)
+        check(pt, "browser: playback plays a recorded span through MSE (at %s s; %s)" % (
+            pt, "" if pt else c.js("[...document.querySelectorAll('.pane .muted')].map(x => x.textContent).join(' | ')")))
+        lit = c.js("(() => { const v = document.querySelector('.pane video'); const x = document.createElement('canvas'); x.width = 32; x.height = 18;"
+                   " const g = x.getContext('2d'); g.drawImage(v, 0, 0, 32, 18); const d = g.getImageData(0, 0, 32, 18).data; let n = 0;"
+                   " for (let i = 0; i < d.length; i += 4) if (d[i] + d[i+1] + d[i+2] > 60) ++n; return n / 576; })()")
+        check(lit and lit > 0.3, "browser: ... its picture not black (%s)" % lit)
+        if shots:
+            c.shot(os.path.join(shots, "webui-playback-1280x800.png"))
+
         # a setting through its form
         c.js("location.hash = '#/settings/recording/record'")
         check(c.wait("!!document.querySelector('.row[data-path=\"record.segment\"] input')"), "browser: Recording's form")
@@ -425,10 +470,15 @@ def main():
         f.write("cameras:\n"
                 "  - url: \"netip://admin:@127.0.0.1:%d/?stream=main\"\n    name: Front\n"
                 "  - url: \"netip://admin:@127.0.0.1:%d/?stream=main\"\n    name: Back\n"
+                "record:\n  path: %s/rec\n  allow_rootfs: true\n  chunk_mb: 4\n  pool_mb: 32\n  flush_s: 1\n"
                 "api:\n  listen: \"\"\n  shadow: %s/shadow\n  users: %s/users.yaml\n"
                 "web:\n  listen: \"127.0.0.1:%d\"\n"
                 "rtsp_server:\n  enabled: false\nonvif_server:\n  enabled: false\nnetip_server:\n  enabled: false\n"
-                % (cam1, cam2, tmp, tmp, port))
+                % (cam1, cam2, tmp, tmp, tmp, port))
+    os.makedirs(tmp + "/rec")
+    # a JPEG for CAM1's snapshot (NETIP OPSNAP)
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=320x240", "-frames:v", "1",
+                    tmp + "/snap.jpg"], check=True)
 
     def file_config():
         out = tmp + "/check.json"
@@ -437,7 +487,8 @@ def main():
             return json.load(f)
 
     cams = [subprocess.Popen([sys.executable, HERE + "/netip_server.py", data + "/testsrc_640x360.h264",
-                              "--port", str(cam1)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL),
+                              "--port", str(cam1), "--snapshot", tmp + "/snap.jpg", "--ptz-log", tmp + "/ptz.log"],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL),
             subprocess.Popen([sys.executable, HERE + "/netip_server.py", data + "/testsrc_640x360.h265",
                               "--port", str(cam2)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)]
     log_path = tmp + "/vigild.log"
@@ -629,6 +680,34 @@ def run(vigild, data, tmp, port, cfg_path, file_config, log_path, shots):
         keys = sum(k for t in sl.tiles.values() for k, _ in t["frags"])
         check(frames > 0 and keys > 0, "... and still gets pictures (%d, %d of them keyframes)" % (frames, keys))
         slow.close()
+
+        # ---- what other features brought, through port 80
+        st, hdr, body = web.req("GET", "/api/v1/channels/1/snapshot.jpg")
+        check(st == 200 and body[:2] == b"\xff\xd8" and hdr.get("x-vigil-source", "").startswith("camera"),
+              "a snapshot through port 80: CAM1's JPEG (%s %s)" % (st, hdr.get("x-vigil-source")))
+        st, doc = web.api("GET", "/channels/1/ptz?wait=5000")
+        check(st == 200 and doc["state"] == "ready" and "pan_tilt" in doc["capabilities"], "CAM1's PTZ: %s" % doc)
+        st, doc = viewer.api("POST", "/channels/1/ptz", {"stop": True})
+        check(st == 403, "the viewer cannot move a camera (%s)" % st)
+        st, doc = viewer.api("GET", "/logs/alarms?limit=5")
+        check(st == 200 and "entries" in doc, "the viewer reads the alarm log (%s)" % st)
+        st, doc = viewer.api("GET", "/logs/operations")
+        check(st == 403, "... not the operation log (%s)" % st)
+        st, doc = web.api("GET", "/logs/operations?source=web&limit=50")
+        check(st == 200 and any(e["user"] == "root" and e["source"] == "web" for e in doc["entries"]),
+              "the operation log names root and the web interface for what it did")
+        st, hdr, tar = web.req("POST", "/api/v1/system/config/export", {"secrets": "password", "password": "exportpw"},
+                               {"X-Vigil-Request": "1", "Origin": web.origin})
+        check(st == 200 and hdr.get("content-type") == "application/x-tar" and len(tar) > 1024,
+              "configuration export through port 80: a tar (%s, %d bytes)" % (st, len(tar)))
+        st, hdr, body = web.req("POST", "/api/v1/system/config/import?dry_run=1", tar,
+                                {"X-Vigil-Request": "1", "Origin": web.origin, "Content-Type": "application/x-tar",
+                                 "X-Config-Password": "exportpw"})
+        summ = json.loads(body) if body else {}
+        check(st == 200 and summ.get("cameras", {}).get("import") == 2 and summ.get("applied") is False,
+              "... and checked as an import (%s %s)" % (st, summ.get("cameras")))
+        st, doc = viewer.api("POST", "/system/config/export", {"secrets": "none"})
+        check(st == 403, "the viewer cannot export the configuration (%s)" % st)
 
         # ---- the session's end closes what it opened
         lv2 = Live(viewer.ws("/live"))

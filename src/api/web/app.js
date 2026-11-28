@@ -27,6 +27,9 @@
     desktop: 'M3 5a1 1 0 0 1 1 -1h16a1 1 0 0 1 1 1v10a1 1 0 0 1 -1 1h-16a1 1 0 0 1 -1 -1v-10|M7 20h10|M9 16v4|M15 16v4',
     display: 'M3 5a1 1 0 0 1 1 -1h16a1 1 0 0 1 1 1v10a1 1 0 0 1 -1 1h-16a1 1 0 0 1 -1 -1v-10|M7 20h10|M9 16v4|M15 16v4',
     play: 'M7 4v16l13 -8l-13 -8',
+    pause: 'M6 5h4v14h-4z|M14 5h4v14h-4z',
+    camera: 'M5 7h1a2 2 0 0 0 2 -2a1 1 0 0 1 1 -1h6a1 1 0 0 1 1 1a2 2 0 0 0 2 2h1a2 2 0 0 1 2 2v9a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-9a2 2 0 0 1 2 -2|M9 13a3 3 0 1 0 6 0a3 3 0 0 0 -6 0',
+    download: 'M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2 -2v-2|M7 11l5 5l5 -5|M12 4l0 12',
     backup: 'M4 6c0 1.657 3.582 3 8 3s8 -1.343 8 -3s-3.582 -3 -8 -3s-8 1.343 -8 3|M4 6v6c0 1.657 3.582 3 8 3c1.118 0 2.183 -.086 3.15 -.241|M20 12v-6|M4 12v6c0 1.657 3.582 3 8 3c.157 0 .312 -.002 .466 -.005|M16 19h6|M19 16l3 3l-3 3',
     search: 'M3 10a7 7 0 1 0 14 0a7 7 0 1 0 -14 0|M21 21l-6 -6',
     plus: 'M12 5l0 14|M5 12l14 0',
@@ -111,6 +114,25 @@
     try { data = await r.json(); } catch (e) { /* none */ }
     return { status: r.status, ok: r.ok, data };
   };
+  // A request whose body or answer is not JSON (a file up, a file down):
+  // the Response itself, after the same header and the same 401.
+  VG.raw = async function (method, path, body, headers) {
+    const h = Object.assign({ 'X-Vigil-Request': '1' }, headers || {});
+    let r;
+    try { r = await fetch('/api/v1' + path, { method, body, headers: h, cache: 'no-store', credentials: 'same-origin' }); } catch (e) { return null; }
+    if (r.status === 401) location.href = '/login';
+    return r;
+  };
+  // A file the browser saves: a Blob, under `name`.
+  VG.save = function (blob, name) {
+    const a = h('a', { href: URL.createObjectURL(blob), download: name });
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+  };
+  // Local time as the recorder's files name it: 20261128-153101.
+  VG.stamp = (d) => { const p = (n) => String(n).padStart(2, '0'); d = d || new Date();
+    return d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + '-' + p(d.getHours()) + p(d.getMinutes()) + p(d.getSeconds()); };
   VG.get = async function (path) { const r = await VG.api('GET', path); if (!r.ok) throw new Error(VG.why(r)); return r.data; };
   VG.why = (r) => (r.data && (r.data.error === 'permission denied' && r.data.needs ? 'permission denied: needs ' + r.data.needs : r.data.error)) ||
     (r.status ? 'HTTP ' + r.status : 'no answer');
@@ -182,10 +204,7 @@
       },
     });
   }
-  later('playback', 'Playback', 'play', 'playback', '/record/status', 'playing recordings back comes with the new recording store.', 20);
   later('backup', 'Backup', 'backup', 'playback', '/backup', 'copying recordings to a disk or a share.', 30);
-  later('ptz', 'PTZ', 'ptz', 'ptz', '/channels/1/ptz', 'turning and zooming cameras.', 35);
-  later('logs', 'Logs', 'logs', 'live', '/logs', 'the alarm, operation and system logs.', 40);
 
   const main = () => document.getElementById('main');
 
