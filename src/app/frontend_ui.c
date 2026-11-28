@@ -17,7 +17,19 @@
 #include "log.h"
 #include "snapshot.h"
 #include "ui_app.h"
+#include "ui_ai_bridge.h"
 #include "ui_bridge.h"
+
+/* The AI page's picture of a camera: the camera's own JPEG (else the
+ * decoder's), or the decoder's (on the page's picture worker; seconds at
+ * most). */
+static int ai_jpeg(int ch, int nvr, unsigned char **jpeg, size_t *len)
+{
+    char used[32], err[160];
+    int status;
+    return snapshot_take(ch, nvr ? SNAPSHOT_NVR : SNAPSHOT_AUTO, jpeg, len, used, sizeof used, &status, err,
+                         sizeof err);
+}
 
 static uint32_t tick_ms(void)
 {
@@ -39,6 +51,7 @@ int frontend_run(int run_secs, volatile sig_atomic_t *stop, void (*tick)(void))
     }
     model.snapshot = snapshot_request;
     model.snapshot_result = snapshot_result;
+    ui_ai_set_jpeg(ai_jpeg);
     ui_app_create(&model);
     static const input_hooks_t hooks = { ui_app_back, ui_app_key, ui_app_keyboards, ui_app_wheel, ui_app_key_up };
     ui_app_set_pointer(input_evdev_create(disp, &hooks, 1));
@@ -60,6 +73,7 @@ int frontend_run(int run_secs, volatile sig_atomic_t *stop, void (*tick)(void))
     lv_refr_now(NULL);
     ui_app_flush();                     /* a layout chosen just before the stop */
     kvm_detach();
+    ui_ai_stop();                       /* its pictures' worker, before LVGL goes */
     input_evdev_delete();
     lv_deinit();
     return 0;

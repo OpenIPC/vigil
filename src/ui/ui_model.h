@@ -755,6 +755,109 @@ typedef struct {
     int (*eject)(const char *dest, char *err, size_t cap);
 } ui_vbackup_t;
 
+/* ---- AI (detection set in the cameras, their events found again) ------------------- */
+
+/* What a camera detects and how it is set (the core's detect.h): kinds
+ * as UI_EV_* bits 0..5 (motion .. intrusion), sensitivities 0..100 on
+ * the camera's steps, the motion grid (row r: bit c, column c from the
+ * left), lines and fields in 0..UI_DET_COORD from the picture's top left. */
+#define UI_DET_KINDS   6
+#define UI_DET_GRID    32
+#define UI_DET_LINES   4
+#define UI_DET_FIELDS  4
+#define UI_DET_PTS     8
+#define UI_DET_COORD   10000
+enum { UI_DET_OFF, UI_DET_IDLE, UI_DET_BUSY, UI_DET_READY, UI_DET_NONE, UI_DET_ERROR };
+enum { UI_DIR_BOTH, UI_DIR_AB, UI_DIR_BA };
+
+typedef struct {
+    int x, y;
+} ui_pt_t;
+
+typedef struct {
+    ui_pt_t a, b;
+    int     dir;                    /* UI_DIR_* */
+} ui_det_line_t;
+
+typedef struct {
+    int     n;
+    ui_pt_t p[UI_DET_PTS];
+} ui_det_field_t;
+
+typedef struct {
+    int            state;           /* UI_DET_* */
+    char           backend[8];      /* "netip", "onvif" */
+    char           error[160];      /* why NONE or ERROR */
+    /* what can be set here */
+    unsigned       supported, switchable, sensitive;
+    int            sens_step[UI_DET_KINDS];
+    int            cols, rows;      /* 0: no grid here */
+    int            max_lines, max_fields, line_dir, field_pts, max_shapes;
+    /* how it is set */
+    unsigned       enabled;
+    int            sens[UI_DET_KINDS];      /* -1 not known */
+    uint32_t       grid[UI_DET_GRID];
+    int            n_lines;
+    ui_det_line_t  lines[UI_DET_LINES];
+    int            n_fields;
+    ui_det_field_t fields[UI_DET_FIELDS];
+    /* the last write: 1 read back as written, 0 not (`mismatch`), -1 none */
+    int            verified;
+    char           mismatch[160];
+    unsigned       gen;             /* moves with every result */
+} ui_det_t;
+
+/* A picture for the page, XRGB8888, owned by the model until
+ * pictures_drop. */
+typedef struct {
+    int             w, h;
+    const uint32_t *px;
+} ui_pic_t;
+
+/* An event found again: kinds are the store's (1 motion .. 10 other, as
+ * UI_BAK_EV_TYPES), cameras 1-based, times Unix seconds. */
+typedef struct {
+    long long time;
+    unsigned  dur_ms;               /* 0: not known */
+    int       cam, type;
+    int       recorded, from_log;
+    char      snapshot[64];         /* its picture (a snapshot file's name); "" none */
+} ui_ai_event_t;
+
+#define UI_AI_BUCKETS 96
+typedef struct {
+    int       n_buckets, bucket_s;
+    long long start[UI_AI_BUCKETS + 1];
+    unsigned  by_bucket[UI_AI_BUCKETS][UI_BAK_EV_TYPES];
+    unsigned  by_cam[17][UI_BAK_EV_TYPES];  /* [cam 1..16][type] */
+    unsigned  total[UI_BAK_EV_TYPES];
+    unsigned  events;
+} ui_ai_stats_t;
+
+typedef struct {
+    /* The camera of channel `ch` (0-based) read again, or `want` written
+     * to it (only from Save, after the user said yes): queued, the
+     * outcome in det_get (state UI_DET_BUSY meanwhile). 0, or -1. */
+    int  (*det_read)(int ch);
+    int  (*det_write)(int ch, const ui_det_t *want);
+    void (*det_get)(int ch, ui_det_t *out);
+    /* A picture: key "live:<ch>" (the camera's picture now, else the
+     * decoder's) or a snapshot file's name, at most max_w x max_h. 1 with
+     * `out`, 0 still coming (ask again), -1 none to be had. */
+    int  (*picture)(const char *key, int max_w, int max_h, ui_pic_t *out);
+    /* Every picture given is forgotten (none of them is shown any more). */
+    void (*pictures_drop)(void);
+    /* Events of `cams` (bit cam-1; 0 every one) and `types` (bit type; 0
+     * every kind) that began in [from, to), newest first, the first `max`;
+     * how many there are, or -1. */
+    int  (*search)(unsigned cams, unsigned types, long long from, long long to, ui_ai_event_t *out, int max);
+    /* Their counts in buckets of bucket_s (3600, or 86400 from local
+     * midnights). 0, or -1. */
+    int  (*stats)(unsigned cams, long long from, long long to, int bucket_s, ui_ai_stats_t *out);
+    /* Play channel `ch` from `t` (the playback screen); NULL: none yet. */
+    void (*play)(int ch, long long t);
+} ui_ai_t;
+
 typedef struct ui_model {
     /* platform */
     const char *role;           /* "NVR" / "DVR" */
@@ -861,6 +964,9 @@ typedef struct ui_model {
 
     /* Backup (NULL: none in this build). */
     const ui_vbackup_t *vbackup;
+
+    /* AI (NULL: none in this build). */
+    const ui_ai_t *ai;
 } ui_model_t;
 
 enum { UI_OUT_MARGINS = 1u, UI_OUT_PICTURE = 2u, UI_OUT_AUDIO = 4u };
