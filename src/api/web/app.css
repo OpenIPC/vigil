@@ -154,3 +154,8 @@ table.t tr.bad td { background: rgba(237, 64, 20, .08); }
   .live .tools { padding: 4px var(--vg-space-sm); }
 }
 td.bad input, td.bad select { border-color: var(--vg-color-bad); }
+@media (max-width: 720px) {
+  /* tiles at the cameras' usual shape, one under the other as the page scrolls */
+  .grid { grid-template-rows: none !important; align-content: start; overflow-y: auto; }
+  .tile { aspect-ratio: 16 / 9; }
+}

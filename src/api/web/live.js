@@ -238,11 +238,11 @@
         if (m.type === 'hello') { hello = true; retry = 0; liveMsg = 'Starting…'; play(); tiles.forEach((x) => x.cam && paint(x)); }
         else if (m.type === 'track' && t) {
           t.why = ''; t.playing = false;
-          t.info.textContent = m.width + '×' + m.height + ' ' + (m.codec === 'h265' ? 'H.265' : 'H.264') + (m.stream === 'sub' ? ', sub-stream' : '');
+          t.info.textContent = m.width + '×' + m.height + ' ' + (m.codec === 'h265' ? 'H.265' : 'H.264') + (m.stream === 'sub' ? ', sub-stream' : '') + (t.note ? ' \u2014 ' + t.note : '');
           t.player.track(m);
           paint(t);
         } else if (m.type === 'error' && t) { t.why = m.message; t.playing = false; t.player.reset(); paint(t); }
-        else if (m.type === 'note' && t) { t.info.textContent = m.message; }
+        else if (m.type === 'note' && t) { t.note = m.message; t.info.textContent = m.message; }
         else if (m.type === 'stats') {
           for (const s of m.tiles) {
             const x = tiles[s.id];
