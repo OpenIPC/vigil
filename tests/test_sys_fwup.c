@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* test_sys_fwup.c — the firmware backend (sys_fwup.h) on a fake root with
- * real release archives: gzip, tar and md5sum are the host's, `mount` of
- * the rootfs is faked (it would need root). */
+/* test_sys_fwup.c — the firmware backend (sys_fwup.h) and the upgrade job
+ * (mgmt_fw.c) on a fake root with real release archives: gzip, tar,
+ * md5sum, xzcat and mksquashfs are the host's (without mksquashfs the
+ * rootfs is not read), sysupgrade is tests/fake_sysupgrade.sh. */
 #define _DEFAULT_SOURCE
 #include <stdarg.h>
 #include <stdio.h>
@@ -21,33 +22,9 @@ void test_sys_fwup(void);
 static sys_ops_t g_real;
 static char      g_peek_release[512];       /* what the mounted rootfs's os-release says */
 
-/* The host's tools, but mount and umount of the peek and U-Boot's env. */
+/* The host's tools, but U-Boot's env. */
 static int t_run(const char *const *argv, const char *input, int timeout_s, char *out, size_t cap)
 {
-    if (!strcmp(argv[0], "mount")) {
-        int n = 0;
-        while (argv[n]) ++n;
-        char p[600];
-        snprintf(p, sizeof p, "%s/etc", argv[n - 1]);
-        mkdir(p, 0755);
-        snprintf(p, sizeof p, "%s/etc/os-release", argv[n - 1]);
-        FILE *f = fopen(p, "w");
-        if (f) {
-            fputs(g_peek_release, f);
-            fclose(f);
-        }
-        if (cap) out[0] = 0;
-        return g_peek_release[0] ? 0 : 32;
-    }
-    if (!strcmp(argv[0], "umount")) {
-        char p[600];
-        snprintf(p, sizeof p, "%s/etc/os-release", argv[1]);
-        unlink(p);
-        snprintf(p, sizeof p, "%s/etc", argv[1]);
-        rmdir(p);
-        if (cap) out[0] = 0;
-        return 0;
-    }
     if (!strcmp(argv[0], "fw_printenv")) {
         snprintf(out, cap, "ssr621q\n");
         return 0;
