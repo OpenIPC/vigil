@@ -78,6 +78,7 @@ defaults, commented.
 | `cameras[].onvif_url` | `http://…`, no user or password | `""` | Its ONVIF device service, for the events (the URL's user and password log in). Empty: found from its address. Set when a camera is added over ONVIF. |
 | `cameras[].snapshot_url` | `http://…`, no user or password | `""` | Where the camera gives a JPEG over HTTP, for a camera with neither NETIP's nor ONVIF's snapshot (the URL's user and password log in, Digest or Basic). Empty: NETIP's or ONVIF's ([Snapshots](#snapshots)). |
 | `cameras[].snapshot_on_event` | `off`, `on` | `off` | Take `snapshot.event_count` pictures when the camera reports an event. |
+| `cameras[].record_sub` | `off`, `on` | `off` | Record its sub-stream too, beside the main stream and by the same schedule ([recording.md](recording.md#sub-streams)): for playback over slow links, four cameras at once, an H.264 copy of an H.265 camera, a low-resolution copy kept longer. Changes without reconnecting the streams. |
 | `record.path` | absolute path, no `.` or `..` | `""` | Where streams are recorded: the pool of chunks and its index ([recording.md](recording.md)). Empty: no recording. Used only on a disk: see [Where recordings may go](#where-recordings-may-go). |
 | `record.segment` | integer 10..3600 | 60 | Local inputs only (a DVR board's own encoder, recorded as files of their own): segment length in seconds. |
 | `record.keep` | integer 0..64 | 3 | Local inputs only: segments kept per camera; 0 keeps all (the free-space reserve still applies). 64 is what the segment writer can track. |
@@ -88,6 +89,7 @@ defaults, commented.
 | `record.fragment_s` | integer 1..10 | 4 | Longest fragment: one starts at every keyframe and at least this often. |
 | `record.flush_s` | integer 0..60 | 0 | How often the recording is forced to the disk (at most this is lost in a power cut); 0: 2 s on disks and shares, 5 s on flash. |
 | `record.index_save_s` | integer 30..3600 | 300 | How often the chunk table is saved whole (and at every chunk closed); the journal covers what is between. |
+| `record.sub_share` | integer 0..90 | 0 | Percent of a full pool the recorded sub-streams keep; the main streams keep the rest, and each kind loses its own oldest video inside its part, so the sub-streams outlive the main ones. 0: no split, the oldest video goes first whichever stream it is ([recording.md](recording.md#sub-streams)). |
 | `snapshot.path` | absolute path, no `.` or `..` | `""` | Where snapshots are kept, on a disk or a USB stick (judged like `record.path`). Empty: next to `record.path` (`/mnt/sda1/rec` → `/mnt/sda1/snapshots`; inside it when its parent is not on the disk). |
 | `snapshot.source` | `auto`, `camera`, `nvr` | `auto` | Where the screen's and the events' pictures come from ([Snapshots](#snapshots)). |
 | `snapshot.max_mb` | integer 0..1000000 | 1024 | The snapshot directory's size; the oldest go past it. 0: no limit (the disk's own space is the limit). |
@@ -99,7 +101,8 @@ defaults, commented.
 | `schedule[].mon` … `sun` | 48 letters of `C`, `M`, `-` | all `C` | One per half hour from 00:00 local time: continuous, motion only, off. |
 | `quota[]` | array, up to 16 | `[]` | Per camera limits. |
 | `quota[].camera` | integer 1..16, required | | The camera's channel. |
-| `quota[].max_gb`, `max_days` | integer | 0 | The most gigabytes / days of its recordings; 0: no limit. |
+| `quota[].max_gb`, `max_days` | integer | 0 | The most gigabytes / days of its main stream's recordings; 0: no limit. |
+| `quota[].sub_max_gb`, `sub_max_days` | integer | 0 | The same for its recorded sub-stream (`cameras[].record_sub`). |
 | `nas.type` | `none`, `cifs`, `nfs` | `none` | Network storage mounted at `/mnt/nas`. |
 | `nas.server`, `share`, `user`, `password`, `options` | strings | `""` | The share; the password is shown as `***`. |
 | `ddns.enabled`, `provider`, `host`, `user`, `password`, `url`, `interval` | | off, `dyndns`, 10 min | Dynamic DNS: `dyndns`, `noip` or `custom` (`url` with `{host}`, `{user}`, `{password}`). |
@@ -946,7 +949,7 @@ For example:
       "state": "live", "status": "live", "title": "CAM01",
       "main": { "status": "live", "state": "" }, "sub": null,
       "events": ["motion"], "decoding": true, "view": "main", "no_decoder": false, "recording": true, "rec_state": "recording",
-      "rec_bytes": 73400320,
+      "rec_bytes": 73400320, "sub_recording": false, "sub_rec_state": "off", "sub_rec_bytes": 0,
       "codec": "H.265", "width": 1920, "height": 1080, "fps": 25,
       "main_kbps": 4096, "sub_kbps": 0 }
   ]
@@ -990,7 +993,10 @@ for a keyframe or for the camera), `failed` (the last write failed) or
 mounted there), `not a disk` (RAM or flash), `read-only` (the disk, or
 another recorder's pool), `error` (not a directory, no permission,
 mountinfo unreadable; the log says which);
-`rec_bytes` counts what was written since vigild started; `decoding`: a
+`rec_bytes` counts what was written since vigild started;
+`sub_recording`, `sub_rec_state` and `sub_rec_bytes` are the same for the
+sub-stream when `cameras[].record_sub` is on (`sub_rec_state` `off`
+otherwise); `decoding`: a
 decoder shows the channel; `no_decoder`: the tile wants a picture but the
 platform could not give a decoder (media memory, decoder channels), asked
 for again; `view`: the stream on screen, or about to be
@@ -1659,20 +1665,22 @@ default) or `sub`. Reading needs `playback`. With no pool mounted (no
 
 | Method and path | |
 |---|---|
-| `GET /api/v1/record/status` | The pool: `state` (`ready`, `waiting` with `place`, `read-only`, `error`, `off`), `why`, `path`, `pool` (`id`, `chunk_mb`, `chunks`, `wanted`, `free`, `open`, `closed`, `bad`, `size_bytes`, `used_bytes`), `rebuild` (`running`, `done`, `total`), `media` (`disk`, `flash`, `share`), `flush_s`, `write_kbps`, `queue` (`bytes`, `max`), `dropped` (AUs dropped for a disk that did not keep up), `oldest`, `newest`, `days_kept` (the pool at the write rate now), `cameras[]` (`camera`, `oldest`, `newest`, `chunks`, `bytes`). |
+| `GET /api/v1/record/status` | The pool: `state` (`ready`, `waiting` with `place`, `read-only`, `error`, `off`), `why`, `path`, `pool` (`id`, `chunk_mb`, `chunks`, `wanted`, `free`, `open`, `closed`, `bad`, `size_bytes`, `used_bytes`), `rebuild` (`running`, `done`, `total`), `media` (`disk`, `flash`, `share`), `flush_s`, `write_kbps`, `queue` (`bytes`, `max`), `dropped` (AUs dropped for a disk that did not keep up), `oldest`, `newest`, `days_kept` (the pool at the write rate now), `sub_share` (`record.sub_share`), `streams` (`main`, `sub`: each kind, every camera's: `chunks`, `bytes`, `write_kbps`, `oldest`, `newest`, `days_kept`: its part of the pool at its rate when the pool is split, else the whole pool at the total rate), `cameras[]` (`camera`, and its main stream's `oldest`, `newest`, `days` (newest less oldest), `chunks`, `bytes`; `sub` with the same for its sub-stream when it has one recorded). |
 | `GET /api/v1/record/days?camera=&stream=&month=YYYY-MM` | `{"days": [1, 5, 28]}`: the days of the month (local time) with video. |
 | `GET /api/v1/record/spans?camera=&stream=&from=&to=` | `{"spans": [{"from", "to", "events": [{"time", "type", "duration"}]}]}`: the recorded spans in the range, in time order, each with the events in it. |
 | `GET /api/v1/record/events?camera=&type=&from=&to=&limit=&order=asc\|desc` | `{"events": [{"time", "duration", "camera", "type", "recorded"}]}`: events starting in the range (camera and type optional; types as in [Camera events](#camera-events)); `recorded`: the camera's stream was being recorded then; `duration` so far for one going on. `limit` 1..100000, default 1000. |
 | `GET /api/v1/record/init?camera=&stream=&at=` | The MSE init segment (`ftyp`+`moov`) of the video at or after `at`; `X-Vigil-Codecs` has the codecs string for `MediaSource.isTypeSupported` (`avc1.640028`, `hvc1.1.6.L120.90`). |
 | `GET /api/v1/record/fragments?camera=&stream=&from=&count=&cont=&base=` | `count` (1..64, default 4) fragments (`moof`+`mdat`), from the one holding `from` back to its keyframe, or with `cont=1` from the first starting at or after `from`. Their decode times are seconds since `base` (default: local midnight of `from`, in `X-Vigil-Base`), so requests one after another make one timeline; `X-Vigil-Next` is where the next request starts (`cont=1`). `X-Vigil-Format-Change: 1`: the video after these is of another format: ask for a new init there. |
-| `GET /api/v1/record/export.mp4?camera=&stream=&from=&to=&gaps=&layout=frag` | The range as one fragmented MP4, made while it is sent (`Content-Length` known ahead, `Content-Disposition` `CAM1_YYYYmmdd_HHMMSS.mp4`): the init segment with an edit list that starts the picture at `from` and the durations filled in, a segment index (`sidx`: each fragment's size and time, for a player to know the length and seek), then the fragments from the keyframe at or before `from` to the one holding `to`. `gaps=keep` (default) keeps the gaps on the clock; `remove` plays the spans one after the other; `split` answers `{"files": [{"from", "to", "url"}]}`, one export per span. A change of format inside the range ends the file there (`X-Vigil-Format-Change`). `layout=faststart` is not there yet (`501`). `404`: no video in the range. |
-| `DELETE /api/v1/record/recordings?camera=&from=&to=` | Frees the chunks of the camera (0 or none: every camera) wholly inside the range: `{"freed": n}`. Needs `storage`. |
+| `GET /api/v1/record/export.mp4?camera=&stream=&from=&to=&gaps=&layout=frag` | The range as one fragmented MP4, made while it is sent (`Content-Length` known ahead, `Content-Disposition` `CAM1_YYYYmmdd_HHMMSS.mp4`, `CAM1_sub_…` for a sub-stream): the init segment with an edit list that starts the picture at `from` and the durations filled in, a segment index (`sidx`: each fragment's size and time, for a player to know the length and seek), then the fragments from the keyframe at or before `from` to the one holding `to`. `gaps=keep` (default) keeps the gaps on the clock; `remove` plays the spans one after the other; `split` answers `{"files": [{"from", "to", "url"}]}`, one export per span. A change of format inside the range ends the file there (`X-Vigil-Format-Change`). `layout=faststart` is not there yet (`501`). `404`: no video in the range. |
+| `DELETE /api/v1/record/recordings?camera=&stream=&from=&to=` | Frees the chunks of the camera (0 or none: every camera) and `stream` (`main`, `sub`; none: both) wholly inside the range: `{"freed": n}`. Needs `storage`. |
 | `POST /api/v1/record/takeover` | Another recorder's pool (`state` `read-only`) becomes this one's: answered with the status. `409` when it is ours already. Needs `storage`. |
 
 ```sh
 # today's spans of camera 1, then 10 minutes of it as a file
 curl -u root:pw "http://nvr:8080/api/v1/record/spans?camera=1&from=$(date -d 00:00 +%s)&to=$(date +%s)"
 curl -u root:pw -OJ "http://nvr:8080/api/v1/record/export.mp4?camera=1&from=1795700000&to=1795700600"
+# the same from its recorded sub-stream (cameras[].record_sub): a fraction of the size
+curl -u root:pw -OJ "http://nvr:8080/api/v1/record/export.mp4?camera=1&stream=sub&from=1795700000&to=1795700600"
 ```
 
 ## Inside

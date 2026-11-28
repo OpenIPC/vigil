@@ -16,6 +16,10 @@ bits 8-9 in the codec byte's high nibble (0x13: H.265, 2048 or more wide).
                     [--chatty] [--stall] [--video-frames N] [--no-title]
                     [--alarm-script S] [--alarm-ctl PORT] [--alarm-refuse] [--drop-after SECS]
                     [--ptz-log FILE] [--no-ptz] [--snapshot FILE] [--snap-mode M]
+                    [--sub-file FILE [--sub-fps N]]
+
+A claim for the sub-stream (StreamType "Extra") gets --sub-file when it is
+given (at --sub-fps, 25 by default), else FILE as the main stream does.
 
 Alarms: a client that sends AlarmSet (1500) is answered 1501 and pushed
 AlarmInfo (1504) messages, {"AlarmInfo": {"Channel", "Event", "StartTime",
@@ -171,9 +175,11 @@ def alarm_body(session, event, status, channel):
 
 
 class Client(threading.Thread):
-    def __init__(self, sock, args, aus, h265, head=None):
+    def __init__(self, sock, args, aus, h265, head=None, sub=None):
         super().__init__(daemon=True)
         self.s, self.args, self.aus, self.h265, self.head = sock, args, aus, h265, head
+        self.sub = sub                  # (aus, h265) of --sub-file
+        self.fps = args.fps
         self.session, self.streaming = 0x1234ABCD, False
         self.alarms = False
         self.lock = threading.Lock()
@@ -247,7 +253,7 @@ class Client(threading.Thread):
                 self.s.sendall(hdr + part)
 
     def stream(self):
-        fps = self.args.fps
+        fps = self.fps
         w, h = self.args.width // 8, self.args.height // 8
         codec = (3 if self.h265 else 2) | (w >> 8 & 3) << 4 | (h >> 8 & 3) << 6
         if self.args.stall:
@@ -302,6 +308,10 @@ class Client(threading.Thread):
                     self.send(1049, {"Name": "ChannelTitle", "ChannelTitle": titles, "Ret": 100,
                                      "SessionID": "0x%08X" % self.session})
                 elif msgid == 1413:
+                    claim = (req.get("OPMonitor") or {}).get("Parameter") or {}
+                    if self.sub and str(claim.get("StreamType", "")).lower().startswith("extra"):
+                        self.aus, self.h265 = self.sub
+                        self.fps = self.args.sub_fps
                     self.send(1414, {"Ret": 100, "SessionID": "0x%08X" % self.session})
                 elif msgid == 1400:
                     if self.args.no_ptz:
@@ -376,6 +386,8 @@ def main():
     ap.add_argument("--drop-after", type=float, default=0)
     ap.add_argument("--snapshot", default="")
     ap.add_argument("--snap-mode", default="one", choices=["one", "split", "framed", "refuse", "silent"])
+    ap.add_argument("--sub-file", default="")
+    ap.add_argument("--sub-fps", type=int, default=25)
     args = ap.parse_args()
     snap = args.snapshot or os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "snapshot_640x360.jpg")
     SNAPSHOT[0] = open(snap, "rb").read()
@@ -383,6 +395,10 @@ def main():
     aus = access_units(open(args.file, "rb").read(), h265)
     if not aus:
         sys.exit("no frames in " + args.file)
+    sub = None
+    if args.sub_file:
+        sub_h265 = args.sub_file.endswith((".h265", ".hevc", ".265"))
+        sub = (access_units(open(args.sub_file, "rb").read(), sub_h265), sub_h265)
     srv = socket.socket()
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     srv.bind(("0.0.0.0", args.port))
@@ -393,7 +409,7 @@ def main():
     head = Head(args.ptz_log)
     while True:
         c, _ = srv.accept()
-        Client(c, args, aus, h265, head).start()
+        Client(c, args, aus, h265, head, sub).start()
 
 
 if __name__ == "__main__":

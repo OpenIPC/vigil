@@ -104,6 +104,39 @@ static const char *state_name(rec_pstate_t s)
     }
 }
 
+/* A camera's stream in the pool: its video's span, the days that span
+ * covers, its chunks and bytes. */
+static void cam_json(cJSON *o, const rec_store_cam_t *c)
+{
+    if (c->chunks) {
+        cJSON_AddNumberToObject(o, "oldest", secs(c->oldest_us));
+        cJSON_AddNumberToObject(o, "newest", secs(c->newest_us));
+        cJSON_AddNumberToObject(o, "days", round((double)(c->newest_us - c->oldest_us) / 864e6) / 100);
+    }
+    cJSON_AddNumberToObject(o, "chunks", c->chunks);
+    cJSON_AddNumberToObject(o, "bytes", (double)c->bytes);
+}
+
+/* A stream kind, every camera's: its chunks, bytes, write rate, the span
+ * of its video, and how many days the pool would keep at that rate (its
+ * share of the pool when it is split; else the whole pool at the total
+ * rate, as days_kept). */
+static void kind_json(cJSON *o, const rec_store_status_t *st, int s)
+{
+    const rec_store_kind_t *k = &st->kind[s];
+    cJSON_AddNumberToObject(o, "chunks", k->chunks);
+    cJSON_AddNumberToObject(o, "bytes", (double)k->bytes);
+    cJSON_AddNumberToObject(o, "write_kbps", (double)k->rate * 8 / 1000);
+    if (k->chunks) {
+        cJSON_AddNumberToObject(o, "oldest", secs(k->oldest_us));
+        cJSON_AddNumberToObject(o, "newest", secs(k->newest_us));
+    }
+    double room = (double)st->size_bytes;
+    if (st->sub_share && st->kind[!s].rate) room = room * (s ? st->sub_share : 100 - st->sub_share) / 100;
+    unsigned rate = st->sub_share ? k->rate : st->rate;
+    if (k->rate && rate) cJSON_AddNumberToObject(o, "days_kept", round(room / rate / 864.0) / 100);
+}
+
 static int h_status(struct mg_connection *conn)
 {
     rec_store_status_t st;
@@ -141,15 +174,17 @@ static int h_status(struct mg_connection *conn)
         if (st.oldest_us) cJSON_AddNumberToObject(d, "oldest", secs(st.oldest_us));
         if (st.newest_us) cJSON_AddNumberToObject(d, "newest", secs(st.newest_us));
         if (st.rate) cJSON_AddNumberToObject(d, "days_kept", round((double)st.size_bytes / st.rate / 864.0) / 100);
+        cJSON_AddNumberToObject(d, "sub_share", st.sub_share);
+        cJSON *k = cJSON_AddObjectToObject(d, "streams");
+        for (int s = 0; s < REC_STREAMS; ++s) kind_json(cJSON_AddObjectToObject(k, s ? "sub" : "main"), &st, s);
         cJSON *cams = cJSON_AddArrayToObject(d, "cameras");
         for (int i = 0; i < REC_CAMS; ++i) {
-            if (!st.cam[i].chunks) continue;
+            if (!st.cam[i].chunks && !st.sub[i].chunks) continue;
             cJSON *c = cJSON_CreateObject();
             cJSON_AddNumberToObject(c, "camera", i + 1);
-            cJSON_AddNumberToObject(c, "oldest", secs(st.cam[i].oldest_us));
-            cJSON_AddNumberToObject(c, "newest", secs(st.cam[i].newest_us));
-            cJSON_AddNumberToObject(c, "chunks", st.cam[i].chunks);
-            cJSON_AddNumberToObject(c, "bytes", (double)st.cam[i].bytes);
+            /* The main stream's at the top, as before the sub-streams were recorded. */
+            cam_json(c, &st.cam[i]);
+            if (st.sub[i].chunks) cam_json(cJSON_AddObjectToObject(c, "sub"), &st.sub[i]);
             cJSON_AddItemToArray(cams, c);
         }
     }
@@ -417,8 +452,8 @@ static int h_export(struct mg_connection *conn)
     time_t t = (time_t)(from / 1000000);
     struct tm tm;
     localtime_r(&t, &tm);
-    snprintf(disp, sizeof disp, "attachment; filename=\"CAM%d_%04d%02d%02d_%02d%02d%02d.mp4\"", cam,
-             tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
+    snprintf(disp, sizeof disp, "attachment; filename=\"CAM%d%s_%04d%02d%02d_%02d%02d%02d.mp4\"", cam,
+             stream ? "_sub" : "", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
     mg_response_header_add(conn, "Content-Disposition", disp, -1);
     mg_response_header_send(conn);
     if (!is_head(conn)) {
@@ -436,9 +471,13 @@ static int h_delete(struct mg_connection *conn)
     int rc;
     uint64_t from, to;
     if (qint(conn, "camera", 0, 0, REC_CAMS, &cam) < 0) return send_error(conn, 400, "camera: 1..16", NULL);
+    char sv[8];
+    qvar(conn, "stream", sv, sizeof sv);
+    int stream = !sv[0] ? -1 : !strcmp(sv, "main") || !strcmp(sv, "0") ? 0 : !strcmp(sv, "sub") || !strcmp(sv, "1") ? 1 : -2;
+    if (stream == -2) return send_error(conn, 400, "stream: main or sub", NULL);
     if (range(conn, &from, &to, &rc) < 0) return rc;
     if (!pool_or_503(conn, &rc)) return rc;
-    int n = rec_store_delete((int)cam, -1, from, to);
+    int n = rec_store_delete((int)cam, stream, from, to);
     if (n < 0) return send_error(conn, 409, "the pool is not writable here", NULL);
     cJSON *d = cJSON_CreateObject();
     cJSON_AddNumberToObject(d, "freed", n);
