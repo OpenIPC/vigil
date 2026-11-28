@@ -48,6 +48,9 @@ unsigned api_perm_needed(const char *method, const char *uri)
             if (!strcmp(uri + 15, SECTIONS[i].key)) return SECTIONS[i].perm;
         return PERM_SYSTEM;
     }
+    /* Recordings: playing and exporting them; freeing or taking a pool over is storage work. */
+    if (at(uri, "/api/v1/record"))
+        return get ? PERM_PLAYBACK : PERM_STORAGE;
     /* The alarm log is what the live view shows as it happens (events,
      * a camera offline, recording failing): a viewer may read it. The
      * system and operation logs (addresses, users, who did what) are an
