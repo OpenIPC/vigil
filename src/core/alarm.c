@@ -520,11 +520,12 @@ int alarm_list(alarm_entry_t *out, int max)
     return n;
 }
 
-int alarm_ack_by(unsigned id, const char *who)
+int alarm_ack_by(unsigned id, const char *who) { return alarm_ack_at(id, who, time(NULL)); }
+
+int alarm_ack_at(unsigned id, const char *who, time_t now)
 {
     int n = 0;
     pthread_mutex_lock(&g_lock);
-    time_t now = time(NULL);
     for (int s = 0; s < ALARM_SRC_N; ++s)
         for (int c = 0; c < CH_KEYS; ++c) {
             akey_t *k = &g_key[s][c];

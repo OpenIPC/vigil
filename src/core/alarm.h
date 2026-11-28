@@ -163,6 +163,8 @@ int alarm_list(alarm_entry_t *out, int max);
  * buzzer stops for them. How many were acknowledged. */
 int alarm_ack(unsigned id);
 int alarm_ack_by(unsigned id, const char *who);
+/* The same, recorded at `now` (the screen's clock, tests). */
+int alarm_ack_at(unsigned id, const char *who, time_t now);
 
 /* What happened, for the history and the WebSocket. */
 typedef enum { ALARM_REC_START, ALARM_REC_STOP, ALARM_REC_ACK } alarm_what_t;

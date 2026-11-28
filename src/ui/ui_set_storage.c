@@ -28,6 +28,7 @@
 #include "ui_i18n.h"
 #include "ui_settings.h"
 #include "ui_theme.h"
+#include "ui_week.h"
 
 #define VAL_MAX   512
 #define FIELDS    16
@@ -318,27 +319,22 @@ static void basic_close(void *st)
 
 /* ---- Schedule ---------------------------------------------------------------------- */
 
-#define SLOTS   48
-#define CELL_W  18
-#define CELL_H  26
-#define DAY_W   52
-#define HEAD_H  22
+#define SLOTS   UI_WEEK_SLOTS
 
 static const char *const k_days[7] = { "mon", "tue", "wed", "thu", "fri", "sat", "sun" };
-static const char *const k_day_names[7] = { "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun" };
+#define k_day_names ui_week_day_names
 
 typedef struct {
-    ui_set_t *s;
-    int       sec;
-    unsigned  gen;
-    int       n, cur;
-    int       ch[CAMS];
-    char      names[CAMS][32];
-    char      week[CAMS][7][SLOTS + 1];
-    char      stored[CAMS][7][SLOTS + 1];
-    char      brush;
-    int       cx, cy;               /* the keyboard's cell */
-    lv_obj_t *cam, *grid, *brush_btn[3];
+    ui_set_t  *s;
+    int        sec;
+    unsigned   gen;
+    int        n, cur;
+    int        ch[CAMS];
+    char       names[CAMS][32];
+    char       week[CAMS][7][SLOTS + 1];
+    char       stored[CAMS][7][SLOTS + 1];
+    ui_week_t *grid;
+    lv_obj_t  *cam, *brush_btn[3];
 } sched_t;
 
 static const char k_brushes[3] = { 'C', 'M', '-' };
@@ -348,110 +344,9 @@ static lv_color_t slot_color(char c)
     return c == 'C' ? UI_C(OK) : c == 'M' ? UI_C(WARN) : UI_C(PANEL2);
 }
 
-static void grid_draw_cb(lv_event_t *e)
-{
-    sched_t *sc = lv_event_get_user_data(e);
-    lv_obj_t *o = lv_event_get_target(e);
-    lv_layer_t *layer = lv_event_get_layer(e);
-    lv_area_t a;
-    lv_obj_get_coords(o, &a);
-    lv_draw_label_dsc_t ld;
-    lv_draw_label_dsc_init(&ld);
-    ld.font = VG_FONT_SM_LV;
-    ld.color = UI_C(TEXT2);
-    char t[8];
-    for (int h = 0; h <= 24; h += 2) {
-        snprintf(t, sizeof t, "%d", h);
-        ld.text = t;
-        int x = a.x1 + DAY_W + h * 2 * CELL_W;
-        lv_area_t la = { x - 12, a.y1, x + 12, a.y1 + HEAD_H - 4 };
-        ld.align = LV_TEXT_ALIGN_CENTER;
-        lv_draw_label(layer, &ld, &la);
-    }
-    lv_draw_rect_dsc_t rd;
-    lv_draw_rect_dsc_init(&rd);
-    rd.radius = 0;
-    for (int d = 0; d < 7; ++d) {
-        int y = a.y1 + HEAD_H + d * CELL_H;
-        ld.text = k_day_names[d];
-        ld.align = LV_TEXT_ALIGN_LEFT;
-        ld.color = d == sc->cy ? UI_C(TEXT) : UI_C(TEXT2);
-        lv_area_t la = { a.x1, y + 4, a.x1 + DAY_W - 4, y + CELL_H - 2 };
-        lv_draw_label(layer, &ld, &la);
-        for (int k = 0; k < SLOTS; ++k) {
-            int x = a.x1 + DAY_W + k * CELL_W;
-            /* A gap between hours, a thinner one between half hours. */
-            lv_area_t ca = { x + (k % 2 ? 0 : 1), y + 1, x + CELL_W - 1, y + CELL_H - 2 };
-            rd.bg_color = slot_color(sc->week[sc->cur][d][k]);
-            rd.bg_opa = LV_OPA_COVER;
-            rd.border_width = 0;
-            lv_draw_rect(layer, &rd, &ca);
-        }
-    }
-    /* The keyboard's cell, while the grid has the focus. */
-    if (lv_obj_has_state(o, LV_STATE_FOCUSED) && ui_keyboard_in_use()) {
-        int x = a.x1 + DAY_W + sc->cx * CELL_W, y = a.y1 + HEAD_H + sc->cy * CELL_H;
-        lv_area_t ca = { x - 1, y - 1, x + CELL_W, y + CELL_H - 1 };
-        rd.bg_opa = LV_OPA_TRANSP;
-        rd.border_color = UI_C(FOCUS);
-        rd.border_width = 2;
-        rd.border_opa = LV_OPA_COVER;
-        lv_draw_rect(layer, &rd, &ca);
-    }
-}
-
-static void paint(sched_t *sc, int d, int k)
-{
-    if (d < 0 || d > 6 || k < 0 || k >= SLOTS) return;
-    sc->cx = k;
-    sc->cy = d;
-    sc->week[sc->cur][d][k] = sc->brush;
-    lv_obj_invalidate(sc->grid);
-}
-
-static void grid_press_cb(lv_event_t *e)
-{
-    sched_t *sc = lv_event_get_user_data(e);
-    lv_indev_t *in = lv_indev_active();
-    if (!in || lv_indev_get_type(in) != LV_INDEV_TYPE_POINTER) return;
-    lv_point_t p;
-    lv_indev_get_point(in, &p);
-    lv_area_t a;
-    lv_obj_get_coords(sc->grid, &a);
-    int x = p.x - a.x1 - DAY_W, y = p.y - a.y1 - HEAD_H;
-    if (x < 0 || y < 0) return;
-    paint(sc, y / CELL_H, x / CELL_W);
-}
-
-static void grid_key_cb(lv_event_t *e)
-{
-    sched_t *sc = lv_event_get_user_data(e);
-    uint32_t k = lv_event_get_key(e);
-    switch (k) {
-    case LV_KEY_LEFT: sc->cx = sc->cx > 0 ? sc->cx - 1 : SLOTS - 1; break;
-    case LV_KEY_RIGHT: sc->cx = (sc->cx + 1) % SLOTS; break;
-    case LV_KEY_UP: sc->cy = sc->cy > 0 ? sc->cy - 1 : 6; break;
-    case LV_KEY_DOWN: sc->cy = (sc->cy + 1) % 7; break;
-    case LV_KEY_ENTER:
-    case ' ':
-        paint(sc, sc->cy, sc->cx);
-        break;
-    default:
-        return;
-    }
-    lv_obj_invalidate(sc->grid);
-    lv_event_stop_processing(e);
-}
-
-static void grid_focus_cb(lv_event_t *e)
-{
-    sched_t *sc = lv_event_get_user_data(e);
-    lv_obj_invalidate(sc->grid);
-}
-
 static void brush_set(sched_t *sc, int i)
 {
-    sc->brush = k_brushes[i];
+    sc->grid->brush = k_brushes[i];
     for (int k = 0; k < 3; ++k) {
         if (k == i) lv_obj_add_state(sc->brush_btn[k], LV_STATE_CHECKED);
         else lv_obj_remove_state(sc->brush_btn[k], LV_STATE_CHECKED);
@@ -470,7 +365,7 @@ static void cam_cb(lv_event_t *e)
 {
     sched_t *sc = lv_event_get_user_data(e);
     sc->cur = (int)lv_dropdown_get_selected(sc->cam);
-    lv_obj_invalidate(sc->grid);
+    ui_week_show(sc->grid, sc->week[sc->cur]);
 }
 
 enum { ACT_COPY_DAY, ACT_COPY_CAMS, ACT_ALWAYS, ACT_NEVER };
@@ -483,8 +378,8 @@ static void act_cb(lv_event_t *e)
     switch (act) {
     case ACT_COPY_DAY:
         for (int d = 0; d < 7; ++d)
-            if (d != sc->cy) memcpy(w[d], w[sc->cy], SLOTS + 1);
-        ui_toast(UI_TOAST_OK, "%s copied to every day", k_day_names[sc->cy]);
+            if (d != sc->grid->cy) memcpy(w[d], w[sc->grid->cy], SLOTS + 1);
+        ui_toast(UI_TOAST_OK, "%s copied to every day", k_day_names[sc->grid->cy]);
         break;
     case ACT_COPY_CAMS:
         for (int c = 0; c < sc->n; ++c)
@@ -499,7 +394,7 @@ static void act_cb(lv_event_t *e)
         }
         break;
     }
-    lv_obj_invalidate(sc->grid);
+    lv_obj_invalidate(sc->grid->obj);
 }
 
 static lv_obj_t *act_btn(sched_t *sc, lv_obj_t *row, const char *sym, const char *text, int act)
@@ -561,7 +456,6 @@ static void *sched_open(ui_set_t *s, lv_obj_t *pane)
         return NULL;
     }
     sched_load(sc);
-    sc->brush = 'C';
 
     lv_obj_t *top = ui_set_hbox(pane);
     ui_label(top, "Camera", VG_FONT_MD_LV, UI_C(TEXT));
@@ -579,25 +473,14 @@ static void *sched_open(ui_set_t *s, lv_obj_t *pane)
         sc->brush_btn[i] = ui_set_button(s, top, NULL, brush_names[i]);
         lv_obj_add_event_cb(sc->brush_btn[i], brush_cb, LV_EVENT_CLICKED, sc);
     }
-    brush_set(sc, 0);
 
     lv_obj_t *panel = ui_set_section(pane, NULL);
-    sc->grid = lv_obj_create(panel);
-    ui_plain(sc->grid);
-    lv_obj_remove_flag(sc->grid, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_add_flag(sc->grid, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_remove_flag(sc->grid, LV_OBJ_FLAG_SCROLL_ON_FOCUS);
-    /* Room right of the last half hour for the "24" above it. */
-    lv_obj_set_size(sc->grid, DAY_W + SLOTS * CELL_W + 14, HEAD_H + 7 * CELL_H);
-    lv_obj_add_style(sc->grid, &ui_st_focus, LV_STATE_FOCUSED);
-    lv_obj_add_flag(sc->grid, UI_FLAG_ARROWS);
-    lv_obj_add_event_cb(sc->grid, grid_draw_cb, LV_EVENT_DRAW_MAIN, sc);
-    lv_obj_add_event_cb(sc->grid, grid_press_cb, LV_EVENT_PRESSED, sc);
-    lv_obj_add_event_cb(sc->grid, grid_press_cb, LV_EVENT_PRESSING, sc);
-    lv_obj_add_event_cb(sc->grid, grid_key_cb, LV_EVENT_KEY | LV_EVENT_PREPROCESS, sc);
-    lv_obj_add_event_cb(sc->grid, grid_focus_cb, LV_EVENT_FOCUSED, sc);
-    lv_obj_add_event_cb(sc->grid, grid_focus_cb, LV_EVENT_DEFOCUSED, sc);
-    lv_group_add_obj(ui_set_group(s), sc->grid);
+    sc->grid = ui_week_create(panel, ui_set_group(s), sc->week[0], slot_color);
+    if (!sc->grid) {
+        free(sc);
+        return NULL;
+    }
+    brush_set(sc, 0);
     lv_obj_t *leg = ui_set_hbox(panel);
     lv_obj_set_style_pad_column(leg, VG_SPACE_SM, 0);
     legend(leg, UI_C(OK), "Continuous   ");
@@ -612,8 +495,8 @@ static void *sched_open(ui_set_t *s, lv_obj_t *pane)
     ui_set_note(pane, "Click or drag over the half hours to paint them with the chosen kind; with a "
                       "keyboard, the arrows move over the grid and Space paints. \"Copy the day\" copies the "
                       "day last painted.", UI_C(TEXT2));
-    ui_set_note(pane, "Motion only records while the camera reports motion; no camera source reports motion "
-                      "yet, so these hours are not recorded for now.", UI_C(WARN));
+    ui_set_note(pane, "Motion only records while the camera reports a detection (motion, a person, a vehicle, a "
+                      "line crossed, ...) or an alarm whose rule records (Alarm).", UI_C(TEXT2));
     return sc;
 }
 
@@ -670,7 +553,7 @@ static int sched_save(void *st)
         int cur = sc->cur;
         sched_load(sc);
         sc->cur = cur;
-        lv_obj_invalidate(sc->grid);
+        lv_obj_invalidate(sc->grid->obj);
     }
     return rc;
 }
@@ -680,7 +563,7 @@ static void sched_cancel(void *st)
     sched_t *sc = st;
     if (!sc) return;
     memcpy(sc->week, sc->stored, sizeof sc->week);
-    lv_obj_invalidate(sc->grid);
+    lv_obj_invalidate(sc->grid->obj);
 }
 
 static void free_st(void *st) { free(st); }

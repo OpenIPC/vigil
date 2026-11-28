@@ -34,6 +34,7 @@
 
 #include "alarm.h"
 #include "api.h"
+#include "buzzer.h"
 #ifdef VIGIL_HAVE_USERS
 #include "backup.h"
 #endif
@@ -52,7 +53,6 @@
 #include "mgmt.h"
 #include "net.h"
 #include "source.h"
-#include "sys_gpio.h"
 #include "onvif.h"
 #include "ptz.h"
 #include "onvif_events.h"
@@ -383,17 +383,10 @@ static void apply_ptz(const vigil_config_t *c)
 static void alarm_buzzer(void *user, int on)
 {
     (void)user;
-    static vigil_config_t c;            /* only this thread */
-    config_get(&c);
-    const config_alarm_actions_t *a = &c.alarm_actions;
     char err[160] = "";
-    int rc = a->buzzer_gpio >= 0 ? sys_gpio_set(a->buzzer_gpio, on ^ a->buzzer_active_low, err, sizeof err)
-                                 : hal_buzzer(on);
     static int told;
-    if (rc < 0 && !told) {
-        if (a->buzzer_gpio >= 0) vg_log("alarm: buzzer GPIO %d: %s", a->buzzer_gpio, err);
-        else vg_log("alarm: this board has no buzzer vigil knows (alarm_actions.buzzer_gpio)");
-    }
+    int rc = app_buzzer(on, err, sizeof err);
+    if (rc < 0 && !told) vg_log("alarm: buzzer: %s", err);
     told = rc < 0;
     if (rc == 0) vg_log("alarm: buzzer %s", on ? "on" : "off");
 }

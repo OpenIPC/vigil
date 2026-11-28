@@ -81,6 +81,9 @@ ICONS = [
     ("nav_groups", "users-group.svg", 22, 2),
     ("nav_output", "device-desktop.svg", 22, 2),
     ("nav_osd", "clock.svg", 22, 2),
+    ("nav_cam_events", "device-cctv.svg", 22, 2),
+    ("nav_sys_alarms", "alert-triangle.svg", 22, 2),
+    ("nav_actions", "bell-bolt.svg", 22, 2),
     # the PTZ panel (ui_ptz.c): its direction pad, lens and preset buttons
     ("ptz_up", "arrow-up.svg", 24, 2.25),
     ("ptz_down", "arrow-down.svg", 24, 2.25),
