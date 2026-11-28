@@ -1678,9 +1678,10 @@ default) or `sub`. Reading needs `playback`. With no pool mounted (no
 ([recording.md](recording.md#several-targets)) the answers are the same in
 shape: a camera's recordings on several targets come merged, in time
 order. Video on a target that is offline is in `days` and `spans`, but
-`init`, `fragments` and `export.mp4` cannot read it: `503` "disk offline"
-when that is all there is, else the rest (an export says
-`X-Vigil-Offline: 1`).
+cannot be read: `init` and `fragments` asked for a time it holds answer
+`503` "disk offline" (not the video after it; `fragments` with `cont=1`
+goes on past it), and `export.mp4` leaves it out (`X-Vigil-Offline: 1`;
+`503` when that is all there is).
 
 | Method and path | |
 |---|---|

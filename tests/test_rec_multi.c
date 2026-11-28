@@ -503,7 +503,7 @@ static void test_unplug(void)
     uint64_t dur;
     int off = 0;
     plan_check(1, t0, t_cut, &srcs, &dur, &off);
-    CHECK(off, "unplug: a plan over it says offline");
+    CHECK(off & REC_PLAN_OFFLINE_FIRST, "unplug: a plan over it says offline, from its start (%d)", off);
 
     g_disks.there[0] = 1;               /* back */
     CHECK(wait_state("usb", RP_READY, 10) == 0, "unplug: usb back, recovered");

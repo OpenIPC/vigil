@@ -64,8 +64,12 @@ typedef struct {
     uint64_t     next_us;               /* where the fragments after these start (0: none known) */
     int64_t      first_tick;            /* the first fragment's decode time, absolute 90 kHz */
     uint64_t     bytes;                 /* the fragments' bytes */
-    int          offline;               /* chunks in the range on a target that is offline: left out */
+    int          offline;               /* chunks in the range on a target that is offline were left out:
+                                           REC_PLAN_OFFLINE, and REC_PLAN_OFFLINE_FIRST when one of them
+                                           comes before the first piece (`from` falls into it) */
 } rec_plan_t;
+
+enum { REC_PLAN_OFFLINE = 1, REC_PLAN_OFFLINE_FIRST = 2 };
 
 /* The fragments of a stream for [from, to): from the one holding `from`
  * (back to its keyframe), or with `cont` from the first starting at or

@@ -186,12 +186,15 @@ static void targets_json(cJSON *d)
     free(ts);
 }
 
-/* A plan with nothing in it because its target is offline: 503 says so. */
+/* A plan with nothing in it, or whose start is on a target that is
+ * offline: 503 says so. */
 static int empty_plan(struct mg_connection *conn, const rec_plan_t *pl, const char *msg)
 {
     if (pl->offline) return send_error(conn, 503, "disk offline: the recordings there cannot be read now", NULL);
     return send_error(conn, 404, msg, NULL);
 }
+
+static int offline_start(const rec_plan_t *pl) { return (pl->offline & REC_PLAN_OFFLINE_FIRST) != 0; }
 
 static int h_status(struct mg_connection *conn)
 {
@@ -399,7 +402,7 @@ static int h_init(struct mg_connection *conn)
     if (!p) return rc;
     rec_plan_t pl;
     rec_q_plan(p, cam, stream, at, UINT64_MAX, 1, 0, &pl);
-    if (!pl.n || !pl.init) {
+    if (!pl.n || !pl.init || offline_start(&pl)) {
         rc = empty_plan(conn, &pl, "no video at or after that time");
         rec_plan_free(&pl);
         return rc;
@@ -438,7 +441,9 @@ static int h_fragments(struct mg_connection *conn)
     if (!p) return rc;
     rec_plan_t pl;
     rec_q_plan(p, cam, stream, from, UINT64_MAX, (int)count, (int)cont, &pl);
-    if (!pl.n) {
+    /* Asked for video on a target that is offline: said so, not the video
+     * after it (a player going on, cont=1, goes on past it). */
+    if (!pl.n || (!cont && offline_start(&pl))) {
         rc = empty_plan(conn, &pl, "no video at or after that time");
         rec_plan_free(&pl);
         return rc;

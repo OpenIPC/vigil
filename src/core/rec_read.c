@@ -429,7 +429,8 @@ int rec_q_plan(rec_pool_t *p, int cam, int stream, uint64_t from, uint64_t to, i
         int there = m->mounted;
         pthread_mutex_unlock(&m->mu);
         if (!there) {
-            pl->offline = 1;            /* its target is gone: what it holds is not read */
+            /* its target is gone: what it holds is not read */
+            pl->offline |= REC_PLAN_OFFLINE | (pl->n ? 0 : REC_PLAN_OFFLINE_FIRST);
             continue;
         }
         int nf = rec_pool_frags(m, cs[k].idx, &c, &fr);
