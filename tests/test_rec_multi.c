@@ -5,7 +5,7 @@
  * away mid-recording and coming back, the queries and an export across
  * targets, disks that follow their UUID when the devices are named anew,
  * record.path as the one target, and record_targets/record_groups as the
- * store takes them. The store's own threads run; the AUs carry a clock
+ * store takes them, a read-only target. The store's own threads run; the AUs carry a clock
  * of their own that runs faster than the wall's.
  *
  *   test_rec_multi DATA_DIR WORK_DIR
@@ -600,6 +600,31 @@ static void test_migrate(void)
     rec_target_status_t t1;
     target("main", &t1);
     CHECK(t0.pool_id && t1.pool_id == t0.pool_id && t1.used_bytes >= t0.used_bytes, "the same pool");
+    rec_store_shutdown();
+
+    /* The old pool read only beside a new one: played, never written. */
+    char n[450];
+    dir_of("ro-new", n, sizeof n);
+    rm_rf(n);
+    rec_store_cfg_t e = base_cfg();
+    add_target(&e, "new", n, NULL, REC_ROLE_RECORD, 0);
+    add_target(&e, "old", m, NULL, REC_ROLE_READONLY, 0);
+    rec_store_configure(&e);
+    const char *ids2[] = { "new" };
+    CHECK(wait_ready(ids2, 1, 20) == 0 && wait_state("old", RP_READONLY, 10) == 0, "read-only: old mounted for playback");
+    uint64_t tn = g_t;
+    feed(0x1, 10);
+    rec_target_status_t to, tw;
+    target("old", &to);
+    target("new", &tw);
+    unsigned srcs;
+    uint64_t dur;
+    int np = plan_check(1, 0, UINT64_MAX, &srcs, &dur, NULL);
+    CHECK(to.used_bytes == t1.used_bytes && !to.writing && tw.used_bytes > 0 && np > 0 && __builtin_popcount(srcs) == 2,
+          "read-only: its video played with the new, nothing written to it (%llu, %llu; %#x)",
+          (unsigned long long)to.used_bytes, (unsigned long long)t1.used_bytes, srcs);
+    rec_span_t first;
+    CHECK(span_count(1, 0, UINT64_MAX, &first) >= 1 && first.from_us < tn, "read-only: the old video in the spans");
     rec_store_shutdown();
 
     /* record_targets and record_groups, as the store takes them. */
