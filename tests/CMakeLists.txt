@@ -210,6 +210,13 @@ if(Python3_FOUND)
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/rec_sub_test.py $<TARGET_FILE:vigild>
                      ${CMAKE_CURRENT_SOURCE_DIR}/data)
     set_tests_properties(rec_sub_e2e PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300 RUN_SERIAL TRUE)
+    # Event recording with pre and post: motion through the API in
+    # motion-only hours, merged and separate recordings, a continuous
+    # camera switched to motion only and back, the exports' timelines.
+    add_test(NAME prepost_e2e
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/prepost_test.py $<TARGET_FILE:vigild>
+                     ${CMAKE_CURRENT_SOURCE_DIR}/data)
+    set_tests_properties(prepost_e2e PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 200 RUN_SERIAL TRUE)
     # Video backups end to end: a minute and a half of two cameras with a
     # gap and an event, backed up through the API to a directory standing
     # for a USB stick in every way (gaps kept, split, removed; an event;

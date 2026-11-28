@@ -341,6 +341,12 @@ int rec_q_events(rec_pool_t *p, int cam, int type, uint64_t from, uint64_t to, i
         rec_event_t *a = &(*out)[k], *b = &(*out)[i];
         if (a->time_us == b->time_us && a->cam == b->cam && a->type == b->type) {
             if (b->dur_ms > a->dur_ms) a->dur_ms = b->dur_ms;
+            /* Recorded when any target recorded it (the one the stream
+             * went to; a pre-record flush goes to one of the group's). */
+            if (a->chunk == REC_NONE && b->chunk != REC_NONE) {
+                a->chunk = b->chunk;
+                a->frag = b->frag;
+            }
         } else {
             (*out)[++k] = *b;
         }

@@ -20,6 +20,7 @@
 #include "events.h"
 #include "log.h"
 #include "rec_place.h"
+#include "rec_pre.h"
 #include "rec_store.h"
 
 #define RETRY_SECS  10                  /* a target not there yet is looked at again */
@@ -27,16 +28,10 @@
 #define SUMMARY_SECS 2                  /* a target's free chunks and oldest, for the choice of one */
 #define IO_ERRORS_OFF 3                 /* failed writes within CHECK_SECS: the target is failing */
 
-enum { ITEM_AU = 0, ITEM_BREAK = 1, ITEM_CLOCK = 2 };
-
-/* rec_au_from puts the AU's data right after `au`: au must stay last. */
-typedef struct qitem {
-    struct qitem *next;
-    int           brk;                  /* ITEM_*: a break or a hand-over's clock, not an AU */
-    rec_aframe_t *af;                   /* an audio frame (its data after it), not an AU; au.cam
-                                           and au.stream say whose */
-    rec_au_t      au;
-} qitem_t;
+/* An AU, an audio frame, a break, a hand-over's clock or a pause
+ * (rec_pre.h's rec_item_t). */
+enum { ITEM_AU = REC_ITEM_AU, ITEM_BREAK = REC_ITEM_BREAK, ITEM_CLOCK = REC_ITEM_CLOCK, ITEM_PAUSE = REC_ITEM_PAUSE };
+typedef rec_item_t qitem_t;
 
 enum { CMD_NONE, CMD_TAKEOVER, CMD_DELETE, CMD_SYNC };
 enum { LANE_MAIN = 0, LANE_COPY = 1, LANES };
@@ -55,6 +50,7 @@ typedef struct {
     qitem_t         *head, *tail;
     uint32_t         qbytes, qmax;
     uint64_t         in_bytes, dropped;
+    size_t           qpre;              /* flushed pre-record items not yet taken (not in qbytes) */
     pthread_cond_t   qcond;
     unsigned         hold_seen;
     int              cmd, cmd_cam, cmd_stream, cmd_rc, cmd_done;
@@ -106,6 +102,7 @@ static struct {
     atomic_int      any_accept;
     int             ev_sub;             /* cam_events subscription, -1 none */
     rec_resolve_fn  resolve;
+    rec_pre_t       pre;                /* the pre-record buffers (rec_pre.h; qmu) */
     tgt_t           t[REC_TARGETS];
     rec_pool_t     *members[REC_TARGETS];
     rec_pool_t      view;
@@ -130,6 +127,7 @@ static void init_once(void)
         t->move_to = -1;
         g.members[i] = &t->pool;
     }
+    rec_pre_init(&g.pre, 0, REC_PRE_BUDGET);
     rec_pool_init(&g.view);
     g.view.members = g.members;
     g.view.n_members = REC_TARGETS;
@@ -250,6 +248,7 @@ static int on_chunk(void *user, rec_pool_t *p, int cam, int stream)
 /* The bytes an item holds in a queue. */
 static uint32_t item_bytes(const qitem_t *it)
 {
+    if (it->pre) return 0;                  /* counted in qpre */
     return it->af ? it->af->len : it->brk == ITEM_AU ? it->au.len : 0;
 }
 
@@ -444,15 +443,184 @@ static int lane_put(int lane, int cam, int stream, int key, int discont, qitem_t
     return 0;
 }
 
+/* ---- pre-record (rec_pre.h) ------------------------------------------------------- */
+
+/* A second copy of a pre-record item or mark for another lane. */
+static qitem_t *pre_copy(const qitem_t *it)
+{
+    if (it->brk == ITEM_AU && !it->af) return item_copy(it);
+    qitem_t *c = calloc(1, sizeof *c);
+    if (!c) return NULL;
+    *c = *it;
+    c->next = NULL;
+    c->af = NULL;
+    if (it->af) {
+        c->af = malloc(sizeof *it->af + it->af->len);
+        if (!c->af) {
+            free(c);
+            return NULL;
+        }
+        memcpy(c->af, it->af, sizeof *it->af + it->af->len);
+        c->af->data = (const uint8_t *)(c->af + 1);
+    }
+    return c;
+}
+
+/* An item of a stream's flushed pre-record buffer (or the break or pause
+ * before it) onto one lane: its target's queue, a target chosen at a
+ * keyframe when it has none, as lane_put does. Outside the live limit
+ * (it is not in qbytes, a flush never makes the live AUs drop) but
+ * within REC_QUEUE_MAX per target until the writer takes it: over it,
+ * the stream drops to its next keyframe. Takes `it`. Under qmu. */
+static void pre_lane(int lane, int cam, int stream, qitem_t *it)
+{
+    sess_t *ss = &g.sess[lane][cam][stream];
+    int8_t *r = &g.route[lane][cam][stream];
+    if (*r >= 0 && !atomic_load(&g.t[*r].accept)) {
+        *r = -1;
+        ss->gap = 1;
+    }
+    if (it->brk != ITEM_AU) {               /* a break or a pause: where the stream goes now */
+        if (*r < 0) {
+            if (it->brk == ITEM_BREAK) ss->gap = 1;
+            item_free(it);
+            return;
+        }
+        q_append(&g.t[*r], it);
+        pthread_cond_signal(&g.t[*r].qcond);
+        return;
+    }
+    int key = !it->af && it->au.key;
+    if (*r < 0) {
+        int t = key ? pick_target(g.cam_group[lane][cam], -1, stream) : -1;
+        if (t < 0) {
+            item_free(it);
+            return;
+        }
+        *r = (int8_t)t;
+        ss->drop = 0;
+    }
+    tgt_t *t = &g.t[*r];
+    uint32_t out = it->af ? it->af->len : it->au.len;
+    if ((ss->drop && (it->af || !key)) || t->qpre + out > REC_QUEUE_MAX) {
+        if (!it->af) {
+            ss->drop = 1;
+            ss->gap = 1;
+        }
+        item_free(it);
+        return;
+    }
+    if (!it->af) {
+        ss->drop = 0;
+        it->au.gap = (uint8_t)(ss->gap || it->au.gap);
+        ss->gap = 0;
+    }
+    it->pre = 1;
+    t->qpre += out;
+    q_append(t, it);
+    pthread_cond_signal(&t->qcond);
+}
+
+/* Onto every lane of the camera: the item, a copy for a redundant
+ * group's. Takes `it`. Under qmu. */
+static void pre_deliver(int cam, int stream, qitem_t *it)
+{
+    int lanes[LANES], n = 0;
+    for (int l = 0; l < LANES; ++l)
+        if (g.cam_group[l][cam] >= 0) lanes[n++] = l;
+    if (!n) {
+        item_free(it);
+        return;
+    }
+    for (int i = 0; i < n; ++i) {
+        qitem_t *x = i + 1 < n ? pre_copy(it) : it;
+        if (x) pre_lane(lanes[i], cam, stream, x);
+    }
+}
+
+static void pre_deliver_list(int cam, int stream, rec_list_t *l)
+{
+    for (qitem_t *it = l->head, *n; it; it = n) {
+        n = it->next;
+        it->next = NULL;
+        pre_deliver(cam, stream, it);
+    }
+    l->head = l->tail = NULL;
+}
+
+/* The stream is recorded again: its pre-buffer (and a break first, when
+ * something was let go) goes ahead of its next AU. Under qmu. */
+static void pre_flush(int cam, int stream)
+{
+    if (rec_pre_tail(&g.pre, cam, stream)) return;     /* recording already */
+    rec_list_t l = { 0 };
+    rec_pre_flush(&g.pre, cam, stream, SIZE_MAX, &l);
+    pre_deliver_list(cam, stream, &l);
+}
+
+int rec_store_pre(int cam, int stream, const vg_au_t *au) { return rec_store_pre_at(cam, stream, au, now_us()); }
+
+int rec_store_pre_at(int cam, int stream, const vg_au_t *au, uint64_t wall_us)
+{
+    pthread_once(&g.once, init_once);
+    if (cam < 0 || cam >= REC_CAMS || stream < 0 || stream >= REC_STREAMS) return 1;
+    pthread_mutex_lock(&g.qmu);
+    int accept = atomic_load(&g.any_accept);
+    if (!accept) rec_pre_drop(&g.pre, cam, stream);
+    int tail = accept && rec_pre_tail(&g.pre, cam, stream) && !au->key;
+    int want = accept && !tail && rec_pre_wants(&g.pre, cam, stream, au->key);
+    pthread_mutex_unlock(&g.qmu);
+    if (tail) return rec_store_put_at(cam, stream, au, wall_us);   /* the GOP being recorded, to its end */
+    if (!want) return 1;
+    qitem_t *it = rec_item_au(cam, stream, au, wall_us);
+    if (!it) return 1;
+    rec_list_t l = { 0 };
+    pthread_mutex_lock(&g.qmu);
+    it->au.gap = (uint8_t)!!au->discont;
+    rec_pre_keep(&g.pre, it, &l);
+    pre_deliver_list(cam, stream, &l);      /* the pause that ends a recorded GOP */
+    pthread_mutex_unlock(&g.qmu);
+    return 0;
+}
+
+int rec_store_pre_audio(int cam, int stream, const vg_audio_t *a)
+{
+    pthread_once(&g.once, init_once);
+    if (cam < 0 || cam >= REC_CAMS || stream < 0 || stream >= REC_STREAMS || !a->len || a->len > (1u << 20)) return 1;
+    pthread_mutex_lock(&g.qmu);
+    int accept = atomic_load(&g.any_accept);
+    int tail = accept && rec_pre_tail(&g.pre, cam, stream);
+    int want = accept && !tail && rec_pre_bytes(&g.pre, cam, stream) > 0;
+    pthread_mutex_unlock(&g.qmu);
+    if (tail) return rec_store_put_audio(cam, stream, a);    /* with the GOP being recorded */
+    if (!want) return 1;
+    qitem_t *it = rec_item_audio(cam, stream, a, now_us());
+    if (!it) return 1;
+    rec_list_t l = { 0 };
+    pthread_mutex_lock(&g.qmu);
+    rec_pre_keep(&g.pre, it, &l);
+    pre_deliver_list(cam, stream, &l);
+    pthread_mutex_unlock(&g.qmu);
+    return 0;
+}
+
 int rec_store_put_at(int cam, int stream, const vg_au_t *au, uint64_t wall_us)
 {
     pthread_once(&g.once, init_once);
     if (cam < 0 || cam >= REC_CAMS || stream < 0 || stream >= REC_STREAMS) return 1;
-    if (!atomic_load(&g.any_accept)) return 1;
+    if (!atomic_load(&g.any_accept)) {
+        /* What was kept before the targets went away must not come after
+         * what follows their return. */
+        pthread_mutex_lock(&g.qmu);
+        rec_pre_drop(&g.pre, cam, stream);
+        pthread_mutex_unlock(&g.qmu);
+        return 1;
+    }
     rec_au_t *a = rec_au_from(cam, stream, au, wall_us, offsetof(qitem_t, au));
     if (!a) return 0;
     qitem_t *it = (qitem_t *)((uint8_t *)a - offsetof(qitem_t, au));
     pthread_mutex_lock(&g.qmu);
+    pre_flush(cam, stream);
     qitem_t *copy = g.cam_group[LANE_COPY][cam] >= 0 ? item_copy(it) : NULL;
     int rc = g.cam_group[LANE_MAIN][cam] >= 0 ? lane_put(LANE_MAIN, cam, stream, au->key, au->discont, it) : 1;
     if (g.cam_group[LANE_MAIN][cam] < 0) free(it);
@@ -512,6 +680,7 @@ int rec_store_put_audio(int cam, int stream, const vg_audio_t *a)
     qitem_t *it = audio_item(cam, stream, a);
     if (!it) return -1;
     pthread_mutex_lock(&g.qmu);
+    pre_flush(cam, stream);                 /* what was kept goes first */
     qitem_t *copy = g.cam_group[LANE_COPY][cam] >= 0 ? audio_item(cam, stream, a) : NULL;
     int rc = -1;
     if (g.cam_group[LANE_MAIN][cam] >= 0) rc = lane_put_audio(LANE_MAIN, cam, stream, it);
@@ -524,7 +693,11 @@ int rec_store_put_audio(int cam, int stream, const vg_audio_t *a)
 void rec_store_break(int cam, int stream)
 {
     pthread_once(&g.once, init_once);
-    if (cam < 0 || cam >= REC_CAMS || stream < 0 || stream >= REC_STREAMS || !atomic_load(&g.any_accept)) return;
+    if (cam < 0 || cam >= REC_CAMS || stream < 0 || stream >= REC_STREAMS) return;
+    pthread_mutex_lock(&g.qmu);
+    rec_pre_drop(&g.pre, cam, stream);
+    pthread_mutex_unlock(&g.qmu);
+    if (!atomic_load(&g.any_accept)) return;
     pthread_mutex_lock(&g.qmu);
     for (int l = 0; l < LANES; ++l) {
         int r = g.route[l][cam][stream];
@@ -554,18 +727,24 @@ static uint32_t slots_of_cam(int cam)
     return m;
 }
 
+void rec_store_event_at(int cam, int type, int active, uint64_t us)
+{
+    pthread_once(&g.once, init_once);
+    if (cam < 0 || cam >= REC_CAMS) return;
+    pthread_mutex_lock(&g.qmu);
+    uint32_t slots = slots_of_cam(cam);
+    pthread_mutex_unlock(&g.qmu);
+    for (int s = 0; s < REC_TARGETS; ++s)
+        if (slots >> s & 1) rec_pool_event(&g.t[s].pool, cam, type, active, us);
+}
+
 static void on_cam_event(void *user, const cam_event_t *ev)
 {
     (void)user;
     if (ev->channel < 0 || ev->channel >= REC_CAMS) return;
-    pthread_mutex_lock(&g.qmu);
-    uint32_t slots = slots_of_cam(ev->channel);
-    pthread_mutex_unlock(&g.qmu);
     uint64_t us = now_us();
-    for (int s = 0; s < REC_TARGETS; ++s)
-        if (slots >> s & 1)
-            for (int b = 0; b < CH_EV_TYPES; ++b)
-                if (ev->type & (1u << b)) rec_pool_event(&g.t[s].pool, ev->channel, b + 1, ev->active, us);
+    for (int b = 0; b < CH_EV_TYPES; ++b)
+        if (ev->type & (1u << b)) rec_store_event_at(ev->channel, b + 1, ev->active, us);
 }
 
 /* Events going on when a pool is mounted: they begin now in its log. */
@@ -917,6 +1096,7 @@ static void *writer_main(void *arg)
         qitem_t *list = t->head;
         t->head = t->tail = NULL;
         t->qbytes = 0;
+        t->qpre = 0;
         int stop = g.stop, newcfg = t->gen != applied;
         rec_target_cfg_t want = t->cfg;
         int want_used = t->used, want_rootfs = g.cfg.allow_rootfs;
@@ -991,6 +1171,8 @@ static void *writer_main(void *arg)
             }
             if (it->brk == ITEM_BREAK) {
                 rec_pool_break(&t->pool, it->au.cam, it->au.stream);
+            } else if (it->brk == ITEM_PAUSE) {
+                rec_pool_pause(&t->pool, it->au.cam, it->au.stream);
             } else if (it->brk == ITEM_CLOCK) {
                 rec_pool_clock_set(&t->pool, it->au.cam, it->au.stream, (const rec_wclock_t *)(it + 1));
             } else if (it->af) {
@@ -1144,6 +1326,7 @@ void rec_store_configure(const rec_store_cfg_t *cfg)
     pthread_mutex_lock(&g.qmu);
     int common = memcmp(&c.pool, &g.cfg.pool, sizeof c.pool) || c.allow_rootfs != g.cfg.allow_rootfs;
     g.cfg = c;
+    rec_pre_set(&g.pre, c.pre_s);
     int taken[REC_TARGETS] = { 0 };
     g.n_order = 0;
     for (int i = 0; i < c.n_targets; ++i) {
@@ -1195,6 +1378,7 @@ void rec_store_shutdown(void)
     }
     atomic_store(&g.any_accept, 0);
     pthread_mutex_lock(&g.qmu);
+    rec_pre_free(&g.pre);                   /* nothing kept outlives the store */
     g.stop = 0;
     g.started = 0;
     pthread_mutex_unlock(&g.qmu);
@@ -1488,8 +1672,13 @@ void rec_store_status(rec_store_status_t *st)
     pthread_mutex_lock(&g.qmu);
     int order[REC_TARGETS], n = g.n_order;
     memcpy(order, g.order, sizeof order);
+    st->pre_s = g.pre.pre_ms / 1000;
+    st->pre_bytes = g.pre.used;
+    st->pre_peak = g.pre.peak;
+    st->pre_budget = g.pre.budget;
+    st->pre_trimmed = g.pre.trimmed;
     for (int k = 0; k < REC_TARGETS; ++k) {
-        st->queue_bytes += g.t[k].qbytes;
+        st->queue_bytes += g.t[k].qbytes + (uint32_t)g.t[k].qpre;
         if (g.t[k].used) st->queue_max += g.t[k].qmax;
         st->dropped += g.t[k].dropped;
     }
@@ -1568,6 +1757,8 @@ void rec_store_stream(int cam, int stream, rec_stream_status_t *s)
     int r = g.route[LANE_MAIN][cam][stream], grp = g.cam_group[LANE_MAIN][cam];
     s->dropping = g.sess[LANE_MAIN][cam][stream].drop;
     s->dropped = g.sess[LANE_MAIN][cam][stream].dropped;
+    s->pre_bytes = rec_pre_bytes(&g.pre, cam, stream);
+    s->pre_ms = (unsigned)(rec_pre_span_us(&g.pre, cam, stream) / 1000);
     if (grp >= 0) {
         for (int k = 0; k < REC_TARGETS; ++k) {
             if (!(g.gslots[grp] >> k & 1)) continue;

@@ -139,6 +139,16 @@ record:
   # times as long given 33 %, five times given 50 %. 0: no split, the oldest
   # video goes first, whichever stream it is. 0..90, default 0.
   sub_share: 0
+  # Pre-record (s): Motion-only hours: a recording starts this long before the
+  # event (from the last seconds kept in memory, whole GOPs: up to one GOP
+  # more). With many busy cameras the memory set aside for it (16 MiB)
+  # shortens it for the busiest. 0: from the event. 0..30, default 5.
+  pre_s: 5
+  # Post-record (s): Motion-only hours: a recording goes on this long after
+  # the camera's last detection ends; an alarm whose rule records keeps its
+  # own alarm_actions.record_post, and the longer of the two counts. Events
+  # closer than pre_s plus post_s are one recording. 0..3600, default 10.
+  post_s: 10
 
 # Recording targets: The disks and shares recorded onto, each with a pool of
 # its own. None: record.path is the one target (named main). At most 8. Each

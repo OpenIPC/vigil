@@ -1574,6 +1574,8 @@ static int same_format(const rec_wstream_t *w, const rec_au_t *au, unsigned wd, 
     return 1;
 }
 
+static void event_attach(rec_pool_t *p, rec_wstream_t *w, int cam, int stream, uint64_t wall_us);
+
 void rec_pool_put(rec_pool_t *p, const rec_au_t *au)
 {
     p->moved = 0;
@@ -1689,7 +1691,15 @@ void rec_pool_put(rec_pool_t *p, const rec_au_t *au)
     pthread_mutex_lock(&p->mu);
     w->last_write = w->last_au;
     w->failed = 0;
+    event_attach(p, w, au->cam, au->stream, au->wall_us);
     pthread_mutex_unlock(&p->mu);
+}
+
+void rec_pool_pause(rec_pool_t *p, int cam, int stream)
+{
+    if (cam < 0 || cam >= REC_CAMS || stream < 0 || stream >= REC_STREAMS || !p->mounted) return;
+    rec_wstream_t *w = &p->ws[cam][stream];
+    if (w->open) frag_finish(p, w, -1);
 }
 
 void rec_pool_break(rec_pool_t *p, int cam, int stream)
@@ -1820,6 +1830,58 @@ static void event_end(rec_pool_t *p, int c, int t)
     ev_pend(p, &e);
 }
 
+/* Event `e` (its chunk and fragment w's) into the vgix of w's open
+ * chunk. Under mu. */
+static void chunk_event(rec_pool_t *p, rec_wstream_t *w, const rec_event_t *e)
+{
+    if (w->nev >= EV_PER_CHUNK) return;
+    if (w->nev == w->cap_ev) {
+        uint32_t cap = w->cap_ev ? w->cap_ev * 2 : 16;
+        rec_event_t *n = realloc(w->ev, cap * sizeof *n);
+        if (n) {
+            w->ev = n;
+            w->cap_ev = cap;
+        }
+    }
+    if (w->nev < w->cap_ev) {
+        w->ev[w->nev++] = *e;
+        w->rec.flags |= RCF_EVENTS;
+        p->tab[w->idx].flags |= RCF_EVENTS;
+    }
+}
+
+/* Stream `stream` of `cam` has just written an AU that came at `wall_us`:
+ * events that began while it was not recorded and that this recording
+ * reaches (it began before them: a pre-record flush) go into its chunk,
+ * at the fragment being written; the log's record points there unless
+ * it points into the main stream's chunk already. Under mu. */
+static void event_attach(rec_pool_t *p, rec_wstream_t *w, int cam, int stream, uint64_t wall_us)
+{
+    for (int t = 1; t < REC_EV_TYPES; ++t) {
+        rec_active_t *a = &p->active[cam][t];
+        if (!(a->attach >> stream & 1) || wall_us < a->start) continue;
+        a->attach &= ~(1u << stream);
+        if (wall_us > a->start + REC_ATTACH_US || w->rec.start_us > a->start) continue;
+        /* Its latest record: the duration may be in already. */
+        rec_event_t e = { .time_us = a->start, .cam = (uint8_t)(cam + 1), .type = (uint8_t)t, .seq = a->seq,
+                          .chunk = REC_NONE, .frag = REC_NONE };
+        int found = 0;
+        for (uint32_t i = p->n_ev_pend; i-- > 0;)
+            if (p->ev_pend[i].seq == a->seq) {
+                e = p->ev_pend[i];
+                found = 1;
+                break;
+            }
+        rec_event_t d;
+        if (!found && p->events_fd >= 0 && ev_read(p, p->events_fd, a->seq, &d) == 0) e = d;
+        rec_event_t c = e;
+        c.chunk = w->idx;
+        c.frag = w->nfrag;
+        chunk_event(p, w, &c);
+        if (!stream || e.chunk == REC_NONE) ev_pend(p, &c);
+    }
+}
+
 void rec_pool_event(rec_pool_t *p, int cam, int type, int active, uint64_t now_us)
 {
     if (cam < 0 || cam >= REC_CAMS || type <= 0 || type >= REC_EV_TYPES) return;
@@ -1852,26 +1914,17 @@ void rec_pool_event(rec_pool_t *p, int cam, int type, int active, uint64_t now_u
     a->seq = e.seq;
     a->start = a->last = now_us;
     a->on = 1;
+    a->attach = 0;
     ev_pend(p, &e);
     for (int s = 0; s < REC_STREAMS; ++s) {
-        rec_wstream_t *w = &p->ws[cam][s];
-        if (!rec[s] || w->nev >= EV_PER_CHUNK) continue;
-        if (w->nev == w->cap_ev) {
-            uint32_t cap = w->cap_ev ? w->cap_ev * 2 : 16;
-            rec_event_t *n = realloc(w->ev, cap * sizeof *n);
-            if (n) {
-                w->ev = n;
-                w->cap_ev = cap;
-            }
+        if (!rec[s]) {
+            a->attach |= 1u << s;
+            continue;
         }
-        if (w->nev < w->cap_ev) {
-            rec_event_t c = e;
-            c.chunk = w->idx;
-            c.frag = w->nfrag;
-            w->ev[w->nev++] = c;
-            w->rec.flags |= RCF_EVENTS;
-            p->tab[w->idx].flags |= RCF_EVENTS;
-        }
+        rec_event_t c = e;
+        c.chunk = p->ws[cam][s].idx;
+        c.frag = p->ws[cam][s].nfrag;
+        chunk_event(p, &p->ws[cam][s], &c);
     }
     pthread_mutex_unlock(&p->mu);
 }

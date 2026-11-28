@@ -73,6 +73,8 @@ typedef struct {
     int  flush_s;                   /* 0: by the medium */
     int  index_save_s;              /* chunk table save interval */
     int  sub_share;                 /* the sub-streams' share of a full pool, percent; 0: no split */
+    int  pre_s;                     /* event recording: kept before an event (rec_store_pre) */
+    int  post_s;                    /* ... and recorded after it ends (rec_sched_set_post) */
 } config_record_t;
 
 /* Recording targets and groups (rec_store.h, docs/recording.md

@@ -174,12 +174,18 @@ typedef enum {
                                            queries, its chunks not read (rec_pool_offline) */
 } rec_pstate_t;
 
-/* An event going on: its record in the log, when it began (and ended). */
+/* An event going on: its record in the log, when it began (and ended).
+ * `attach`: the streams (bit 0 main, bit 1 sub) that were not being
+ * recorded when it began; a recording of one that reaches its start
+ * within REC_ATTACH_US (one flushed from the pre-record buffer,
+ * rec_pre.h) takes it into its chunk. */
 typedef struct {
     uint32_t seq;
     uint64_t start, last;
     int      on;
+    unsigned attach;
 } rec_active_t;
+#define REC_ATTACH_US 2000000
 
 typedef struct rec_pool {
     pthread_mutex_t mu;
@@ -262,6 +268,10 @@ void rec_pool_put(rec_pool_t *p, const rec_au_t *au);
  * chunk (docs/recording.md, "The sound"). */
 void rec_pool_put_audio(rec_pool_t *p, const rec_aframe_t *a);
 void rec_pool_break(rec_pool_t *p, int cam, int stream);
+/* The stream pauses without a gap (rec_pre.h: it waits for an event,
+ * and may go on where it stopped): its fragment is closed now, its
+ * clock kept. */
+void rec_pool_pause(rec_pool_t *p, int cam, int stream);
 void rec_pool_tick(rec_pool_t *p, time_t now, uint64_t now_us);
 /* fdatasync the open chunks, append the journal, write the events. */
 int  rec_pool_flush(rec_pool_t *p);

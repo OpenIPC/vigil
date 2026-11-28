@@ -75,6 +75,7 @@ typedef struct rec_store_cfg {
     int            n_groups;
     rec_group_cfg_t groups[REC_GROUPS];
     unsigned       check_s, retry_s;    /* a mounted target looked at, one not there tried again (0: 5, 10) */
+    unsigned       pre_s;               /* record.pre_s: kept before an event (rec_store_pre) */
 } rec_store_cfg_t;
 
 /* Apply settings (from the main thread): a target whose place or role
@@ -104,8 +105,28 @@ rec_au_t *rec_au_from(int cam, int stream, const vg_au_t *au, uint64_t wall_us, 
  * as the chunk's track 2: the same as rec_store_put. */
 int  rec_store_put_audio(int cam, int stream, const vg_audio_t *a);
 
-/* The stream stops (a reconnect, a pause): what comes next follows a gap. */
+/* The stream stops (a reconnect, a pause): what comes next follows a gap.
+ * Its pre-buffer is forgotten. */
 void rec_store_break(int cam, int stream);
+
+/* Pre-record (record.pre_s, rec_pre.h): an AU of a stream that is not
+ * recorded now but would be at an event (a motion slot waiting for one).
+ * The store keeps the last pre_s seconds of such a stream, whole GOPs,
+ * with the times they came; the next rec_store_put of the stream records
+ * them first, then the stream goes on live. A stream that was being
+ * recorded records its GOP to its end first. 0 kept, 1 not (no pool,
+ * pre_s 0, before the first keyframe). The stream's own thread, as
+ * rec_store_put. */
+int  rec_store_pre(int cam, int stream, const vg_au_t *au);
+/* The camera's sound of such a stream: kept with its pictures (behind a
+ * keyframe kept), recorded with a GOP being recorded to its end. */
+int  rec_store_pre_audio(int cam, int stream, const vg_audio_t *a);
+/* An event of camera `cam` (0-based) of `type` (REC_EV_*) begins or ends
+ * at `us`, in the event logs of the camera's targets (the camera event
+ * hub's edges come here; tests). */
+void rec_store_event_at(int cam, int type, int active, uint64_t us);
+/* rec_store_pre for an AU that came at `wall_us` (tests). */
+int  rec_store_pre_at(int cam, int stream, const vg_au_t *au, uint64_t wall_us);
 
 /* Disk work under `dir` (an unmount, a format): the pool there closes
  * its files and opens none until rec_store_release. 0 when it is closed
@@ -145,6 +166,9 @@ typedef struct {
     char         media[8];
     uint32_t     queue_bytes, queue_max;
     uint64_t     dropped;               /* AUs dropped for a full queue */
+    unsigned     pre_s;                 /* record.pre_s */
+    uint64_t     pre_bytes, pre_peak, pre_budget;  /* the pre-record buffers: now, the most, their cap */
+    uint64_t     pre_trimmed;           /* GOPs they gave up for the cap */
     uint64_t     oldest_us, newest_us;
     unsigned     sub_share;             /* record.sub_share, percent (0: no split) */
     rec_store_kind_t kind[REC_STREAMS]; /* [0] main, [1] sub */
@@ -203,6 +227,8 @@ typedef struct {
     uint64_t bytes, dropped;
     char     target[24];                /* the target it goes to */
     char     why[24];                   /* not on: its group's targets' place ("waiting for disk") */
+    uint64_t pre_bytes;                 /* its pre-record buffer ... */
+    unsigned pre_ms;                    /* ... and the time it covers */
 } rec_stream_status_t;
 
 void rec_store_stream(int cam, int stream, rec_stream_status_t *s);

@@ -279,6 +279,12 @@ static int h_status(struct mg_connection *conn)
         cJSON_AddNumberToObject(q, "bytes", st.queue_bytes);
         cJSON_AddNumberToObject(q, "max", st.queue_max);
         cJSON_AddNumberToObject(d, "dropped", (double)st.dropped);
+        cJSON *pre = cJSON_AddObjectToObject(d, "pre");
+        cJSON_AddNumberToObject(pre, "seconds", st.pre_s);
+        cJSON_AddNumberToObject(pre, "bytes", (double)st.pre_bytes);
+        cJSON_AddNumberToObject(pre, "peak", (double)st.pre_peak);
+        cJSON_AddNumberToObject(pre, "max", (double)st.pre_budget);
+        cJSON_AddNumberToObject(pre, "trimmed", (double)st.pre_trimmed);
         if (st.oldest_us) cJSON_AddNumberToObject(d, "oldest", secs(st.oldest_us));
         if (st.newest_us) cJSON_AddNumberToObject(d, "newest", secs(st.newest_us));
         if (st.rate) cJSON_AddNumberToObject(d, "days_kept", round((double)st.size_bytes / st.rate / 864.0) / 100);

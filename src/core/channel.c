@@ -103,6 +103,7 @@ typedef struct {
      * when the schedule and the hold were last looked at, and what was
      * last said of the disk being full and of a failure. */
     time_t          rec_why_at;
+    unsigned        rec_sched_gen;  /* rec_sched_gen when they were looked at */
     int             rec_full_told, rec_fail_told;
     int             rec_was_on;     /* sub: was being recorded (record_sub) */
     /* Status, under c->lock. */
@@ -704,18 +705,27 @@ static int held(const char *dir)
     return h;
 }
 
-/* Why the main session must not write now ("" when it may): the hold,
- * the schedule. Looked at once a second. */
+/* A motion slot between events: the stream goes to the pre-record
+ * buffer (rec_store_pre), not to the disk. */
+#define REC_WAIT_MOTION "waiting for motion"
+
+/* Why session s must not write now ("" when it may): the hold, the
+ * schedule (a motion slot records while a detection lasts and
+ * record.post_s after, or while an alarm's record action says so).
+ * Looked at once a second, and when rec_sched says something changed. */
 static const char *rec_blocked(channel_t *c, sess_t *s, time_t now)
 {
-    if (now == s->rec_why_at) return NULL;              /* unchanged */
+    /* At once when an event begins or ends: the pre-record buffer covers
+     * pre_s before the AU that flushes it. */
+    unsigned gen = rec_sched_gen(c->idx);
+    if (now == s->rec_why_at && gen == s->rec_sched_gen) return NULL;  /* unchanged */
     s->rec_why_at = now;
+    s->rec_sched_gen = gen;
     if (held(c->rec_dir)) return "paused";
     char mode = rec_sched_mode(c->idx, now);
     if (mode == REC_SCHED_OFF) return "schedule off";
     if (mode == REC_SCHED_MOTION) {
-        if (!(cam_events_held(c->idx, now) & CH_EV_DETECTIONS) && !rec_sched_alarm_on(c->idx, now))
-            return "waiting for motion";
+        if (!rec_sched_event_on(c->idx, now) && !rec_sched_alarm_on(c->idx, now)) return REC_WAIT_MOTION;
     }
     return "";
 }
@@ -762,8 +772,12 @@ void channels_rec_release(void)
  * and the hold are looked at once a second, and apply to the main stream
  * and the sub-stream alike (a motion slot records both while a detection
  * or an alarm's record action lasts); a stream that stops being recorded
- * tells the writer, so what follows is a new span. Never waits: the
- * store copies the AU into its queue (rec_store_put). */
+ * tells the writer, so what follows is a new span. In a motion slot
+ * between events each stream goes to its pre-record buffer instead,
+ * which the next recorded AU flushes ahead of it: the recording begins
+ * record.pre_s before the event, and one that stops for less than that
+ * goes on as one span (rec_pre.h). Never waits: the store copies the AU
+ * into its queue (rec_store_put). */
 static void rec_feed(channel_t *c, sess_t *s, const vg_au_t *au)
 {
     if (!c->rec_on) return;
@@ -791,14 +805,14 @@ static void rec_feed(channel_t *c, sess_t *s, const vg_au_t *au)
     const char *why = rec_blocked(c, s, time(NULL));
     if (why) {
         pthread_mutex_lock(c->lock);
-        int was = why_now[0] != 0;
+        int was = why_now[0] != 0, was_waiting = !strcmp(why_now, REC_WAIT_MOTION);
         if (*why) snprintf(why_now, sizeof c->rec_why, "%s", why);
         else why_now[0] = 0;
         pthread_mutex_unlock(c->lock);
-        if (*why && !was) {
-            vg_log("CAM%d%s: not recording: %s", c->idx + 1, tag, why);
-            rec_store_break(c->idx, s->id);
-        }
+        if (*why && !was) vg_log("CAM%d%s: not recording: %s", c->idx + 1, tag, why);
+        /* Off or paused: what follows is a new span, and nothing kept
+         * from before goes into it. */
+        if (*why && strcmp(why, REC_WAIT_MOTION) && (!was || was_waiting)) rec_store_break(c->idx, s->id);
         rec_stream_status_t rs;
         rec_store_stream(c->idx, s->id, &rs);
         if (rs.full != s->rec_full_told) {
@@ -820,8 +834,8 @@ static void rec_feed(channel_t *c, sess_t *s, const vg_au_t *au)
             }
         }
     }
-    if (why_now[0]) return;
-    rec_store_put(c->idx, s->id, au);
+    if (!why_now[0]) rec_store_put(c->idx, s->id, au);
+    else if (!strcmp(why_now, REC_WAIT_MOTION)) rec_store_pre(c->idx, s->id, au);
 }
 
 /* ---- per-session thread --------------------------------------------------- */
@@ -911,8 +925,10 @@ static void on_audio(void *user, const vg_audio_t *a)
     sess_t *s = user;
     channel_t *c = s->c;
     if (s->id == S_SUB) {
-        if (c->store && c->rec_on && atomic_load(&c->rec_sub) && s->rec_was_on && !c->sub_rec_why[0])
-            rec_store_put_audio(c->idx, 1, a);
+        if (c->store && c->rec_on && atomic_load(&c->rec_sub) && s->rec_was_on) {
+            if (!c->sub_rec_why[0]) rec_store_put_audio(c->idx, 1, a);
+            else if (!strcmp(c->sub_rec_why, REC_WAIT_MOTION)) rec_store_pre_audio(c->idx, 1, a);
+        }
         return;
     }
     time_t now = time(NULL);
@@ -925,8 +941,12 @@ static void on_audio(void *user, const vg_audio_t *a)
     s->last_audio = now;
     stream_tap_feed_audio(c->idx, a);
     /* Recorded with the pictures, as track 2 of their chunk: whatever
-     * holds the pictures back (the schedule, a hold) holds it too. */
-    if (s->id == S_MAIN && c->store && c->rec_on && !c->rec_why[0]) rec_store_put_audio(c->idx, 0, a);
+     * holds the pictures back (the schedule, a hold) holds it too, and
+     * between events it goes to the pre-record buffer with them. */
+    if (s->id == S_MAIN && c->store && c->rec_on) {
+        if (!c->rec_why[0]) rec_store_put_audio(c->idx, 0, a);
+        else if (!strcmp(c->rec_why, REC_WAIT_MOTION)) rec_store_pre_audio(c->idx, 0, a);
+    }
 }
 
 /* Its sound stopped (the connection ended, or none for LIVE_SECS). */

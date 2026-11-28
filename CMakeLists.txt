@@ -128,6 +128,7 @@ add_library(vigil_core STATIC
   src/core/rec_pool.c
   src/core/rec_read.c
   src/core/playback.c
+  src/core/rec_pre.c
   src/core/rec_sched.c
   src/core/resample.c
   src/core/rec_store.c

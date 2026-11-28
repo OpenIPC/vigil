@@ -25,8 +25,12 @@
 #include "logbook.h"
 #include "mp4.h"
 #include "rec_fmt.h"
+#include "cam_events.h"
+#include "channel.h"
 #include "rec_pool.h"
+#include "rec_pre.h"
 #include "rec_read.h"
+#include "rec_sched.h"
 #include "rec_store.h"
 #include "snap_store.h"
 #include "sps.h"
@@ -1472,6 +1476,486 @@ static void test_bframes(void)
     rm_rf(dir);
 }
 
+/* ---- pre and post event recording ------------------------------------------------------ */
+
+/* AU i of a clip at t_us; `pad` grows it with filler to about that many
+ * bytes (a higher bitrate). `buf` holds a padded one. */
+static void clip_au(const clip_t *c, int i, uint64_t t_us, size_t pad, uint8_t *buf, vg_au_t *au)
+{
+    i %= c->n;
+    size_t n = c->au[i].len;
+    *au = (vg_au_t){ .codec = c->codec, .data = c->au[i].p, .len = n, .pts_us = t_us, .key = c->au[i].key };
+    if (pad <= n + 8) return;
+    memcpy(buf, c->au[i].p, n);
+    buf[n] = 0; buf[n + 1] = 0; buf[n + 2] = 1; buf[n + 3] = 12;   /* H.264 filler */
+    memset(buf + n + 4, 0xFF, pad - n - 5);
+    buf[pad - 1] = 0x80;
+    au->data = buf;
+    au->len = pad;
+}
+
+static int list_len(const rec_list_t *l, int *marks, rec_item_t **first_au)
+{
+    int n = 0;
+    if (marks) *marks = 0;
+    if (first_au) *first_au = NULL;
+    for (rec_item_t *it = l->head; it; it = it->next) {
+        if (it->brk == REC_ITEM_AU) {
+            ++n;
+            if (first_au && !*first_au) *first_au = it;
+        } else if (marks) {
+            ++*marks;
+        }
+    }
+    return n;
+}
+
+static void list_free(rec_list_t *l)
+{
+    for (rec_item_t *it = l->head, *n; it; it = n) {
+        n = it->next;
+        free(it);
+    }
+    memset(l, 0, sizeof *l);
+}
+
+static void pre_keep(rec_pre_t *p, int cam, const clip_t *c, int i, uint64_t t, size_t pad, rec_list_t *out)
+{
+    static uint8_t buf[64 << 10];
+    vg_au_t au;
+    clip_au(c, i, t, pad, buf, &au);
+    if (!rec_pre_wants(p, cam, 0, au.key)) return;
+    rec_item_t *it = rec_item_au(cam, 0, &au, t);
+    if (it) rec_pre_keep(p, it, out);
+}
+
+/* The buffer itself: whole GOPs, at least pre_s, a flush with the times
+ * kept, the pause that lets a recording go on, the memory cap. */
+static void test_pre_buffer(void)
+{
+    rec_pre_t p;
+    rec_pre_init(&p, 5, 64u << 20);
+    rec_list_t out = { 0 };
+    uint64_t t = T0;
+    int ok_start = 1, ok_cover = 1, before_key = 0;
+    /* From the middle of a GOP: nothing until the keyframe (frame 25). */
+    for (int i = 10; i < 10 + 20 * 25; ++i, t += FRAME) {
+        pre_keep(&p, 0, &g_h264, i, t, 0, &out);
+        const rec_pre_stream_t *s = &p.s[0][0];
+        if (i < 25) before_key += s->head != NULL;
+        if (s->head) ok_start &= s->head->au.key && s->head == s->key[0];
+        uint64_t span = rec_pre_span_us(&p, 0, 0);
+        if (t - T0 >= 7000000) ok_cover &= span >= 5000000 - FRAME && span < 6000000;
+    }
+    CHECK(!before_key && ok_start && ok_cover && !out.head,
+          "pre-buffer: from a keyframe, 5 s to 5 s + a GOP, nothing for the writer (%d %d %d)", before_key, ok_start,
+          ok_cover);
+    uint64_t newest = t - FRAME;
+    int marks;
+    rec_item_t *first;
+    rec_pre_flush(&p, 0, 0, SIZE_MAX, &out);
+    int n = list_len(&out, &marks, &first);
+    CHECK(out.head && out.head->brk == REC_ITEM_BREAK && marks == 1 && first && first->au.key &&
+          newest - first->au.wall_us >= 5000000 - FRAME && newest - first->au.wall_us < 6000000 && n >= 125 && n <= 150,
+          "flush: a break (GOPs were let go), then %d AUs from a keyframe %.2f s back, times kept", n,
+          first ? (double)(newest - first->au.wall_us) / 1e6 : -1.0);
+    CHECK(rec_pre_tail(&p, 0, 0) && p.used == 0 && rec_pre_wants(&p, 0, 0, 0), "flushed: live, nothing held");
+    list_free(&out);
+
+    /* Live, then waiting again: the GOP's end was the caller's; the
+     * keyframe pauses the writer and starts the buffer; a flush within
+     * pre_s goes on without a break. */
+    int i0 = 10 + 20 * 25;
+    while (!g_h264.au[i0 % g_h264.n].key) ++i0, t += FRAME;
+    uint64_t k0 = t;
+    for (int i = i0; i < i0 + 3 * 25; ++i, t += FRAME) pre_keep(&p, 0, &g_h264, i, t, 0, &out);
+    CHECK(out.head && out.head->brk == REC_ITEM_PAUSE && !out.head->next, "stopped at a keyframe: a pause");
+    list_free(&out);
+    rec_pre_flush(&p, 0, 0, SIZE_MAX, &out);
+    n = list_len(&out, &marks, &first);
+    CHECK(marks == 0 && n == 75 && first && first->au.wall_us == k0,
+          "flushed within pre_s: no break, the 75 AUs since the pause (%d, %d marks)", n, marks);
+    list_free(&out);
+
+    /* Sound: none before a keyframe is kept, then in the order it came,
+     * out with the pictures, and gone with their GOP. */
+    {
+        static const vg_audio_info_t ai = { .codec = VG_AUDIO_PCMA, .rate = 8000, .channels = 1 };
+        static const uint8_t pcm[160];
+        rec_pre_t q;
+        rec_pre_init(&q, 2, 64u << 20);
+        rec_list_t o = { 0 };
+        uint64_t u = T0;
+        int na = 0;
+        for (int i = 10; i < 10 + 6 * 25; ++i, u += FRAME) {
+            pre_keep(&q, 0, &g_h264, i, u, 0, &o);
+            vg_audio_t a = { .info = &ai, .data = pcm, .len = sizeof pcm, .pts_us = u, .samples = 160 };
+            rec_pre_keep(&q, rec_item_audio(0, 0, &a, u), &o);
+        }
+        rec_pre_flush(&q, 0, 0, SIZE_MAX, &o);
+        uint64_t prev = 0;
+        int ordered = 1, first_key = 0, seen_au = 0;
+        for (rec_item_t *it = o.head; it; it = it->next) {
+            if (it->brk) continue;
+            if (!seen_au) first_key = !it->af && it->au.key;
+            seen_au = 1;
+            na += it->af != NULL;
+            ordered &= it->au.wall_us >= prev;
+            prev = it->au.wall_us;
+        }
+        int nv = list_len(&o, NULL, NULL) - na;
+        CHECK(first_key && ordered && na == nv && nv >= 50 && nv <= 75,
+              "pre-buffer with sound: from a keyframe, %d pictures and %d frames of sound in order", nv, na);
+        for (rec_item_t *it = o.head, *n; it; it = n) {
+            n = it->next;
+            rec_item_free(it);
+        }
+        rec_pre_free(&q);
+    }
+
+    /* pre_s 0: nothing kept, a break before the next recording. */
+    rec_pre_set(&p, 0);
+    for (int i = 0; i < 50; ++i, t += FRAME) pre_keep(&p, 0, &g_h264, i, t, 0, &out);
+    CHECK(p.used == 0 && out.head && out.head->brk == REC_ITEM_PAUSE, "pre_s 0: nothing kept");
+    list_free(&out);
+    rec_pre_flush(&p, 0, 0, SIZE_MAX, &out);
+    CHECK(out.head && out.head->brk == REC_ITEM_BREAK && !out.head->next, "pre_s 0: a break, then live");
+    list_free(&out);
+    rec_pre_free(&p);
+
+    /* The cap: two small streams (~50 KiB/s) and two big ones (~500
+     * KiB/s) want ~6.6 MiB; 4 MiB are there. The big ones are shortened,
+     * the small ones keep their 5 s, all from a keyframe. */
+    rec_pre_init(&p, 5, 4u << 20);
+    int over = 0;
+    t = T0;
+    for (int i = 0; i < 20 * 25; ++i, t += FRAME) {
+        for (int cam = 0; cam < 4; ++cam) pre_keep(&p, cam, &g_h264, i, t, cam >= 2 ? 20000 : 0, &out);
+        over |= p.used > p.budget;
+    }
+    int heads = 1;
+    for (int cam = 0; cam < 4; ++cam) heads &= p.s[cam][0].head && p.s[cam][0].head->au.key;
+    double small = rec_pre_span_us(&p, 0, 0) / 1e6, big = rec_pre_span_us(&p, 2, 0) / 1e6;
+    printf("pre-buffer cap: 4 MiB for 2 x 50 + 2 x 500 KiB/s: %.2f s and %.2f s kept, %llu GOPs given up, peak %zu KiB\n",
+           small, big, (unsigned long long)p.trimmed, p.peak >> 10);
+    CHECK(!over && heads && small >= 5 - 0.04 && big >= 1 && big < 5 && p.trimmed > 0 && p.over_told &&
+              rec_pre_span_us(&p, 3, 0) < 5e6,
+          "cap: within it (%d), the busiest shortened (%.2f s), the others whole (%.2f s)", over, big, small);
+    /* So small that not even the current GOPs fit: whole buffers go. */
+    rec_pre_free(&p);
+    rec_pre_init(&p, 5, 300u << 10);
+    over = 0;
+    for (int i = 0; i < 10 * 25; ++i, t += FRAME) {
+        for (int cam = 0; cam < 4; ++cam) pre_keep(&p, cam, &g_h264, i, t, 20000, &out);
+        over |= p.used > p.budget;
+    }
+    heads = 1;
+    for (int cam = 0; cam < 4; ++cam) heads &= !p.s[cam][0].head || p.s[cam][0].head->au.key;
+    CHECK(!over && heads && !out.head, "cap below a GOP each: within it, what is kept starts at a keyframe");
+    rec_pre_free(&p);
+}
+
+/* The post: a detection's end, its post_s, a later end extends it. */
+static void test_post(void)
+{
+    cam_events_reset();
+    rec_sched_set_post(10);
+    rec_sched_event(3, 0, 1000);
+    CHECK(rec_sched_event_on(3, 1009) && !rec_sched_event_on(3, 1010) && !rec_sched_event_on(2, 1005),
+          "post: 10 s after the end");
+    rec_sched_event(3, 0, 1003);
+    rec_sched_event(3, 0, 1001);
+    CHECK(rec_sched_event_on(3, 1012) && !rec_sched_event_on(3, 1013), "post: the later end counts");
+    /* Through the camera events: held, then 10 s after its stop. */
+    cam_event_report_at(4, CH_EV_MOTION, CAM_EV_START, CAM_EV_SRC_API, NULL, 2000);
+    CHECK(rec_sched_event_on(4, 2100), "held: on");
+    cam_event_report_at(4, CH_EV_MOTION, CAM_EV_STOP, CAM_EV_SRC_API, NULL, 2200);
+    CHECK(rec_sched_event_on(4, 2209) && !rec_sched_event_on(4, 2210), "a stop: on for post_s");
+    /* Video loss is not a detection. */
+    cam_event_report_at(5, CH_EV_VIDEO_LOSS, CAM_EV_START, CAM_EV_SRC_API, NULL, 3000);
+    cam_event_report_at(5, CH_EV_VIDEO_LOSS, CAM_EV_STOP, CAM_EV_SRC_API, NULL, 3001);
+    CHECK(!rec_sched_event_on(5, 3002), "video loss records nothing");
+    cam_events_reset();
+}
+
+/* A scenario fed through the store (its queue, writer and pool), with
+ * the times the AUs came: what the channel does in a motion slot. */
+typedef struct {
+    double c_from[2], c_to[2];              /* continuous slots (seconds from the start) */
+    double ev_from[3], ev_to[3];            /* events */
+    int    n_c, n_ev;
+} pp_cam_t;
+
+static int pp_wants(const pp_cam_t *k, double s, double post)
+{
+    for (int i = 0; i < k->n_c; ++i)
+        if (s >= k->c_from[i] && s < k->c_to[i]) return 1;
+    for (int i = 0; i < k->n_ev; ++i)
+        if (s >= k->ev_from[i] && s < k->ev_to[i] + post) return 1;
+    return 0;
+}
+
+/* Frames of an export of stream `stream` of `cam` over [from, to) and
+ * the largest step between two frames' times inside it. */
+static int export_frames(rec_pool_t *p, int cam, int stream, uint64_t from, uint64_t to, const char *name,
+                         double *max_step, int *jumps)
+{
+    char file[700];
+    snprintf(file, sizeof file, "%s/%s", g_work, name);
+    rec_plan_t pl;
+    if (rec_q_plan(p, cam, stream, from, to, 0, 0, &pl) < 0 || !pl.n) return -1;
+    mp4_buf_t init = { 0 };
+    fsink_t s = { fopen(file, "wb"), 0 };
+    int rc = rec_q_export_init(&pl, from, to, 0, &init) == 0 && rec_q_export_sidx(&pl, 0, &init) == 0 && s.f &&
+             to_file(&s, init.p, init.len) == 0 && rec_q_send(p, &pl, pl.first_tick, 0, 1, to_file, &s) == 0;
+    if (s.f) fclose(s.f);
+    mp4_buf_free(&init);
+    rec_plan_free(&pl);
+    if (!rc) return -1;
+    *max_step = 0;
+    *jumps = 0;
+    if (system("command -v ffprobe >/dev/null 2>&1")) return -2;
+    char cmd[900];
+    snprintf(cmd, sizeof cmd, "ffprobe -v error -select_streams v:0 -show_entries packet=pts_time -of csv=p=0 '%s'",
+             file);
+    FILE *f = popen(cmd, "r");
+    if (!f) return -2;
+    int n = 0;
+    double prev = 0, v;
+    while (fscanf(f, "%lf", &v) == 1) {
+        if (n) {
+            double d = v - prev;
+            if (d > 1) ++*jumps;
+            else if (d > *max_step) *max_step = d;
+            if (d <= 0) *max_step = 99;     /* back, or twice the same */
+        }
+        prev = v;
+        ++n;
+    }
+    pclose(f);
+    return n;
+}
+
+/* The member pool of the store's view that is in `dir`. */
+static rec_pool_t *member_in(const char *dir)
+{
+    rec_pool_t *ms[16];
+    int n = rec_pool_members(rec_store_pool(), ms, 16);
+    for (int i = 0; i < n; ++i)
+        if (!strcmp(ms[i]->dir, dir)) return ms[i];
+    return NULL;
+}
+
+/* Through the store (its queues, writers, pools), with the times the AUs
+ * came: what the channel does in a motion slot. Layout 0: record.path,
+ * one target. Layout 1: two targets in one group (the streams move
+ * between them at their chunks) and a redundant group copying CAM1 onto
+ * a third. CAM1 records its sub-stream too, with the same schedule, and
+ * has sound. */
+static void test_prepost_run(int layout)
+{
+    char dir[3][192];
+    const char *tag = layout ? "two targets and a copy" : "one target";
+    for (int i = 0; i < 3; ++i) {
+        snprintf(dir[i], sizeof dir[i], "%.150s/prepost%d%c", g_work, layout, "abr"[i]);
+        rm_rf(dir[i]);
+    }
+    rec_store_cfg_t sc;
+    memset(&sc, 0, sizeof sc);
+    sc.allow_rootfs = 1;
+    sc.pre_s = 5;
+    sc.check_s = 1;
+    sc.retry_s = 1;
+    if (!layout) {
+        sc.pool = pool_cfg(dir[0], 1, 24);
+    } else {
+        sc.pool = pool_cfg("", 1, 12);
+        sc.n_groups = 2;
+        snprintf(sc.groups[0].name, sizeof sc.groups[0].name, "main");
+        sc.groups[0].cams = 0x3;
+        snprintf(sc.groups[1].name, sizeof sc.groups[1].name, "copy");
+        sc.groups[1].cams = 0x1;
+        static const char *ids[] = { "a", "b", "r" };
+        for (int i = 0; i < 3; ++i) {
+            rec_target_cfg_t *t = &sc.targets[sc.n_targets++];
+            memset(t, 0, sizeof *t);
+            snprintf(t->id, sizeof t->id, "%s", ids[i]);
+            snprintf(t->path, sizeof t->path, "%s", dir[i]);
+            t->role = i == 2 ? REC_ROLE_REDUNDANT : REC_ROLE_RECORD;
+            t->group = i == 2;
+        }
+    }
+    rec_store_configure(&sc);
+    rec_store_status_t st;
+    int up = 0, want = sc.n_targets ? sc.n_targets : 1;
+    for (int i = 0; i < 300 && !up; ++i) {
+        rec_target_status_t ts[REC_TARGETS];
+        int n = rec_store_targets(ts, REC_TARGETS), ready = 0;
+        for (int k = 0; k < n; ++k) ready += ts[k].state == RP_READY && ts[k].chunks && ts[k].chunks == ts[k].want;
+        up = ready == want;
+        if (!up) usleep(20000);
+    }
+    CHECK(up, "%s: the store is up", tag);
+    if (!up) {
+        rec_store_shutdown();
+        return;
+    }
+    const double post = 10;
+    /* CAM1 motion only: an event, a second one 2.7 s after the first
+     * one's post (merged), a third long after (a span of its own). CAM2:
+     * continuous, then motion only with an event, then continuous again. */
+    pp_cam_t k[2] = {
+        { .n_ev = 3, .ev_from = { 20.5, 38.2, 70.3 }, .ev_to = { 25.5, 40.0, 72.0 } },
+        { .n_c = 2, .c_from = { 0, 60 }, .c_to = { 30.3, 90 }, .n_ev = 1, .ev_from = { 45.5 }, .ev_to = { 47.0 } },
+    };
+    /* Near the real clock: the writer closes a chunk idle for a minute of it. */
+    struct timespec now;
+    clock_gettime(CLOCK_REALTIME, &now);
+    uint64_t base = ((uint64_t)now.tv_sec - 5) * 1000000;
+    static const vg_audio_info_t alaw = { .codec = VG_AUDIO_PCMA, .rate = 8000, .channels = 1 };
+    static uint8_t silence[160];
+    memset(silence, 0xD5, sizeof silence);
+    for (int i = 0; i < 90 * 25; ++i) {
+        uint64_t t = base + (uint64_t)i * FRAME;
+        double s = i / 25.0;
+        for (int cam = 0; cam < 2; ++cam) {
+            for (int e = 0; e < k[cam].n_ev; ++e) {
+                uint64_t a = base + (uint64_t)(k[cam].ev_from[e] * 1e6), b = base + (uint64_t)(k[cam].ev_to[e] * 1e6);
+                if (a > t - FRAME && a <= t) rec_store_event_at(cam, REC_EV_MOTION, 1, a);
+                if (b > t - FRAME && b <= t) rec_store_event_at(cam, REC_EV_MOTION, 0, b);
+            }
+            vg_au_t au;
+            clip_au(&g_h264, i, t, 0, NULL, &au);
+            int live = pp_wants(&k[cam], s, post);
+            for (int stream = 0; stream < (cam ? 1 : 2); ++stream) {
+                if (live) rec_store_put_at(cam, stream, &au, t);
+                else rec_store_pre_at(cam, stream, &au, t);
+            }
+            if (cam) continue;
+            /* CAM1's sound: G.711, 20 ms a frame, kept and recorded with
+             * its pictures. */
+            for (int h = 0; h < 2; ++h) {
+                vg_audio_t a = { .info = &alaw, .data = silence, .len = sizeof silence,
+                                 .pts_us = t + (uint64_t)h * 20000, .samples = 160 };
+                if (live) rec_store_put_audio(cam, 0, &a);
+                else rec_store_pre_audio(cam, 0, &a);
+            }
+        }
+        if (i % 25 == 24) {
+            rec_store_sync();
+            rec_store_sync();               /* what was handed to another target meanwhile */
+        }
+    }
+    /* Every stream stops: the fragments being written are closed. */
+    for (int cam = 0; cam < 2; ++cam)
+        for (int stream = 0; stream < 2; ++stream) rec_store_break(cam, stream);
+    rec_store_sync();
+    rec_store_sync();
+    rec_store_status(&st);
+    CHECK(!st.dropped && st.pre_s == 5 && st.pre_peak > 0, "%s: nothing dropped, pre-record peak %llu KiB", tag,
+          (unsigned long long)(st.pre_peak >> 10));
+
+    rec_pool_t *p = rec_store_pool();
+    uint64_t end = base + 91 * 1000000ull;
+#define REL(u) (((double)(u) - (double)base) / 1e6)
+#define NEAR(v, w) ((v) > (w) - 0.05 && (v) < (w) + 0.05)
+    /* CAM1, both streams, and in layout 1 its copy: the pre-buffer's
+     * keyframe 5.5 s before the first event, the post and the GOP's end;
+     * the second event within pre_s of the post: the same span; the third:
+     * its own, from 5.3 s before it. */
+    rec_pool_t *where[3] = { p, p, layout ? member_in(dir[2]) : NULL };
+    const char *what[3] = { "CAM1", "CAM1 sub", "CAM1's copy" };
+    rec_span_t *sp0 = NULL;
+    int n0 = 0;
+    for (int w = 0; w < 3; ++w) {
+        if (!where[w] && w == 2) continue;
+        rec_span_t *sp;
+        int n = where[w] ? rec_q_spans(where[w], 1, w == 1, base - 1000000, end, &sp) : -1;
+        for (int i = 0; i < n; ++i) printf("  %s: %s span %.2f .. %.2f\n", tag, what[w], REL(sp[i].from_us), REL(sp[i].to_us));
+        CHECK(n == 2 && NEAR(REL(sp[0].from_us), 15.0) && NEAR(REL(sp[0].to_us), 50.0) && NEAR(REL(sp[1].from_us), 65.0) &&
+                  NEAR(REL(sp[1].to_us), 82.0),
+              "%s: %s: two spans, 15..50 and 65..82 (%d)", tag, what[w], n);
+        if (!w) {
+            sp0 = sp;
+            n0 = n;
+        } else if (n > 0) {
+            free(sp);
+        }
+    }
+    /* CAM2: continuous to the GOP after 30.3; the event's pre from 40;
+     * the post's end (57) and continuous from 60 one span. */
+    rec_span_t *sp1;
+    int n1 = rec_q_spans(p, 2, 0, base - 1000000, end, &sp1);
+    for (int i = 0; i < n1; ++i) printf("  %s: CAM2 span %.2f .. %.2f\n", tag, REL(sp1[i].from_us), REL(sp1[i].to_us));
+    CHECK(n1 == 2 && NEAR(REL(sp1[0].from_us), 0.0) && NEAR(REL(sp1[0].to_us), 31.0) &&
+              NEAR(REL(sp1[1].from_us), 40.0) && NEAR(REL(sp1[1].to_us), 90.0),
+          "%s: CAM2: C to M to C: 0..31 and 40..90 (%d)", tag, n1);
+    rec_event_t *ev;
+    int ne = rec_q_events(p, 1, 0, base - 1000000, end, 0, 100, &ev);
+    int in = ne == 3;
+    for (int i = 0; in && i < ne; ++i) {
+        int s = i < 2 ? 0 : 1;
+        in = n0 == 2 && ev[i].time_us >= sp0[s].from_us && ev[i].time_us < sp0[s].to_us && ev[i].chunk != REC_NONE;
+        printf("  %s: CAM1 event %.2f (%.2f s into its span, chunk %u frag %u)\n", tag, REL(ev[i].time_us),
+               n0 == 2 ? (double)(ev[i].time_us - sp0[s].from_us) / 1e6 : -1.0, ev[i].chunk, ev[i].frag);
+    }
+    CHECK(in && ev[0].time_us - sp0[0].from_us >= 5000000 && ev[2].time_us - sp0[1].from_us >= 5000000,
+          "%s: CAM1: each event inside its span, in its chunk, after pre_s of video (%d)", tag, ne);
+    free(ev);
+    /* The merged span: every frame once, one timeline, the main stream
+     * and the sub-stream, across the targets. */
+    double step;
+    int jumps;
+    for (int stream = 0; stream < 2 && n0 == 2; ++stream) {
+        char name[32];
+        snprintf(name, sizeof name, "pp%d-cam1-%d.mp4", layout, stream);
+        int fr = export_frames(p, 1, stream, sp0[0].from_us, sp0[0].to_us - 1, name, &step, &jumps);
+        if (fr != -2)
+            CHECK(fr == 35 * 25 && step < 0.045 && !jumps,
+                  "%s: CAM1%s's merged span exports: %d frames (875), steps up to %.3f s", tag, stream ? " sub" : "",
+                  fr, step);
+    }
+    /* Its sound from the first kept picture to the last recorded one. */
+    if (n0 == 2) {
+        char file[700], out[512];
+        rec_plan_t pl;
+        snprintf(file, sizeof file, "%s/pp%d-cam1-av.mp4", g_work, layout);
+        int ok = export_av(p, 1, sp0[0].from_us, sp0[0].to_us - 1, file, 0, &pl) == 0;
+        rec_plan_free(&pl);
+        probe_all(file, out, sizeof out);
+        if (out[0]) {
+            double ad = stream_dur(out, "pcm_alaw");
+            CHECK(ok && ad > 34.8 && ad < 35.2 && !decode_errors(file),
+                  "%s: CAM1's merged span has its sound throughout: %.2f s of 35 (%s)", tag, ad, out);
+        }
+    }
+    char name[32];
+    snprintf(name, sizeof name, "pp%d-cam2.mp4", layout);
+    int fr = export_frames(p, 2, 0, base, end, name, &step, &jumps);
+    if (fr != -2)
+        CHECK(fr == (31 + 50) * 25 && step < 0.045 && jumps == 1,
+              "%s: CAM2: C to M to C exports %d frames (2025: none twice), one jump, steps up to %.3f s", tag, fr,
+              step);
+    if (layout) {
+        /* Both targets of the group took part. */
+        int used[2] = { 0, 0 };
+        for (int i = 0; i < 2; ++i) {
+            rec_pool_t *m = member_in(dir[i]);
+            if (!m) continue;
+            pthread_mutex_lock(&m->mu);
+            for (uint32_t c = 0; c < m->n; ++c) used[i] += m->tab[c].nfrag && m->tab[c].cam == 1;
+            pthread_mutex_unlock(&m->mu);
+        }
+        CHECK(used[0] && used[1], "%s: CAM1's chunks on both targets of its group (%d, %d)", tag, used[0], used[1]);
+    }
+#undef NEAR
+#undef REL
+    free(sp0);
+    free(sp1);
+    rec_store_shutdown();
+    for (int i = 0; i < 3; ++i) rm_rf(dir[i]);
+}
+
 /* ---- queries on an 8 TB table ----------------------------------------------------------- */
 
 static void test_query_speed(void)
@@ -1721,6 +2205,10 @@ int main(int argc, char **argv)
     test_bframes();
     test_export_day();
     test_pool_audio();
+    test_pre_buffer();
+    test_post();
+    test_prepost_run(0);
+    test_prepost_run(1);
     test_query_speed();
     test_power_cut(all);
     printf("%d checks, %d failed\n", g_checks, g_fail);

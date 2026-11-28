@@ -320,7 +320,8 @@
   const DAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
   async function schedule(pane) {
     let weeks = await VG.get('/config/schedule');
-    title(pane, 'Schedule', 'A week per camera, in half hours: Continuous, Motion only (when the camera reports motion), or Off. ' +
+    title(pane, 'Schedule', 'A week per camera, in half hours: Continuous, Motion only (when the camera reports motion, ' +
+      'from Pre-record seconds before to Post-record seconds after: Recording), or Off. ' +
       'A camera without a schedule records all the time. Click or drag to paint.');
     const n = (VG.status && VG.status.channels && VG.status.channels.length) || 4;
     const cam = h('select', Array.from({ length: Math.max(n, 1) }, (_, i) => h('option', { value: i + 1 }, 'CAM' + (i + 1))));

@@ -10,7 +10,8 @@ Status: phase 1 is built (the store, recovery and rebuild, the read API,
 fMP4 export; "Phase 1 as built" at the end says where it settles what
 this page left open or differs from it), sub-stream recording from
 phase 4 ("Sub-streams") and several targets in disk groups ("Several
-targets"). Of phase 2, playback on the screen is built ("Phase 2: the
+targets"), and of phase 3 the event recording with pre and post ("Pre
+and post"). Of phase 2, playback on the screen is built ("Phase 2: the
 screen's playback as built"); the browser's player, classic MP4 and
 export to USB and shares are not yet. The phases say what comes next.
 
@@ -280,10 +281,10 @@ take it over (or to set up a pool of its own in another directory).
   most that. Index and journal appends are batched with the flush, never
   written one record at a time.
 - **Pre-record**: event recording starts `record.pre_s` (default 5 s)
-  before the event, from the stream's GOP cache (`src/core/gop_cache.c`,
-  which already keeps the current GOP; for pre-record it keeps the last
-  `pre_s` seconds of the recorded streams), and goes on `record.post_s`
-  (default 10 s) after it ends.
+  before the event, from a buffer of the last seconds of each stream
+  that waits for an event, and goes on `record.post_s` (default 10 s)
+  after it ends ("Pre and post" below: why the buffer is not the GOP
+  cache).
 - **Schedule** (`record.schedule`, unchanged): continuous, motion
   (events) only, or off, per half hour per camera.
 - **Streams**: the main stream as now; the sub-stream too when
@@ -581,11 +582,11 @@ video; Disk Groups puts targets and cameras in groups ([ui.md](ui.md)).
    modes), classic MP4 export, export to USB and shares (built: the
    backup jobs, fMP4 only so far).
 3. **Events**: camera events (NETIP alarms, ONVIF events) into the log and
-   the timeline, event recording with pre/post, search by type. The alarm
-   rules' record action (`alarm_record` in `main.c`, today
-   `rec_sched_alarm`: the motion slots kept recording until the alarm's
-   end plus `alarm_actions.record_post`) is where an alarm starts and
-   ends such a recording.
+   the timeline, event recording with pre/post (built: "Pre and post"
+   below), search by type. The alarm rules' record action (`alarm_record`
+   in `main.c`, `rec_sched_alarm`: the motion slots keep recording until
+   the alarm's end plus `alarm_actions.record_post`) starts and ends such
+   a recording like a camera's own detection.
 4. **More**: sub-stream recording (built: "Sub-streams"), RTSP playback
    and ONVIF Profile G, audio, several targets (built: "Several
    targets"), flash wear estimates.
@@ -714,8 +715,8 @@ Where the code settles what the design leaves open, or differs from it:
 
 - **Configuration**: `chunk_mb` (4..1024), `pool_mb` (new: a pool's
   largest size; a pool grows to a larger value, never shrinks),
-  `fragment_s`, `flush_s`, `index_save_s`. `pre_s` and `post_s` are
-  not there yet (phase 3); the sub-stream's settings came later
+  `fragment_s`, `flush_s`, `index_save_s`; `pre_s` and `post_s` came
+  with phase 3 ("Pre and post"), the sub-stream's settings later
   ("Sub-streams"). `segment` and `keep` stay, for the local
   inputs only: a board's own encoder (`capture:N`, hi3520dv200) is still
   recorded by `seg_writer`; every camera goes into the pool. The
@@ -925,4 +926,118 @@ PLAYBACK ([ui.md](ui.md#playback)) on the store, with the API untouched:
   to four cameras play and that day has it, its main stream's spans drawn
   as a line under the row (where Main would play more).
 - **Not yet**: the browser's player (the web UI).
+
+## Pre and post
+
+Event recording as built (phase 3). In a motion-only slot (`M`) a camera
+records while it reports a detection (motion, a person, a vehicle, a line
+crossed, ...) or an alarm rule's record action says so, and the recording
+reaches back `record.pre_s` before and goes on `record.post_s` after:
+
+- **The buffer** (`src/core/rec_pre.c`, a stage in front of the store's
+  queue): a stream that waits for an event hands its AUs to the store
+  with `rec_store_pre` instead of `rec_store_put`. Each AU is converted
+  to the writer's form once (`rec_au_from`: length-prefixed NAL units, the
+  parameter sets beside them) and kept as a queue item with the time it
+  came. The buffer starts at a keyframe and keeps the newest keyframe at
+  least `pre_s` old and everything after it: `pre_s` to `pre_s` plus one
+  GOP before the event (`pre_s` 0..30).
+- **Event start** (a detection begins, an alarm's record action, a
+  continuous slot begins): the channel looks at the schedule again at
+  once (`rec_sched_gen`), and its next `rec_store_put` splices the buffer
+  into the queue ahead of that AU, without a copy. The writer stamps each
+  AU with the time it came (`wall_us`) and the camera's timestamps, so the
+  span starts `pre_s` before the event and the chunk's timeline stays
+  continuous and monotonic. What a flush adds to the queue does not count
+  against the live AUs' limit (a flush never makes a stream drop), but is
+  bounded by `REC_QUEUE_MAX` until the writer takes it (a disk that does
+  not keep up loses the buffer, not the live stream).
+- **Post**: after the camera's last detection ends, the slot goes on
+  recording `record.post_s` (default 10; `rec_sched_event_on`, to the
+  second). An alarm rule's record action keeps its own
+  `alarm_actions.record_post` (default 30, for the cameras it names,
+  which may not be the one that reported): the two are separate settings
+  and the later end counts.
+- **Stopping**: a stream that stops being recorded (the post is over,
+  continuous to motion-only) records its GOP to its end, then the writer
+  closes the fragment without a gap (`REC_ITEM_PAUSE`, `rec_pool_pause`:
+  the clock and the chunk kept) and the buffer starts at that keyframe.
+  Flushed while it still holds every AU since (nothing let go), the
+  recording goes on as one span: overlapping events are one recording,
+  and events whose gap (the first one's post end to the next one's start)
+  is shorter than `pre_s` are too, which is two events closer than
+  `pre_s` + `post_s`. Once the buffer has let a GOP go, a flush begins
+  with a break (a gap: a new span). Continuous to motion-only to
+  continuous writes every frame once: the buffer only ever holds what
+  was not recorded.
+- **Events in their spans**: an event that begins while its camera is not
+  recorded is logged with no chunk at once (`recorded` false for now);
+  when the flushed recording reaches its start (within 2 s), the record
+  is rewritten with the chunk and fragment it falls in and goes into that
+  chunk's `vgix`. So an event's mark lies inside its span, after `pre_s`
+  of video, in the log and in the chunk.
+- **Memory**: all buffers together within 16 MiB (`REC_PRE_BUDGET`), a cap
+  of their own beside the GOP caches' 24 MiB: a decoder's GOP (a live
+  view's switch) and a buffer never take each other's room. Four 4 Mbit/s
+  main streams with 2 s GOPs need about 14 MiB for 5 s; sixteen would need
+  56 MiB. Over the cap the stream holding the most gives up its oldest GOP
+  (then the next biggest...), so the busiest cameras get less than
+  `pre_s` first (sixteen such cameras keep about two seconds); said once
+  in the log (`rec: the pre-record buffers are over their ...`), again
+  only after a minute well within it. When not even each stream's
+  current GOP fits, the biggest buffer goes whole until its next
+  keyframe. `GET record/status` says what they hold (`pre`).
+- **Why not the GOP cache**: the design above meant to stretch
+  `gop_cache.c` over `pre_s` seconds, to keep one copy. As built, the
+  pre-record buffer is a copy of its own: the GOP cache holds AUs as they
+  came (Annex-B), the writer wants them converted, and converting a 5 s
+  buffer at the event's moment would copy it again exactly when many
+  cameras trigger at once (an alarm input wired to all of them); a
+  camera's main stream has a GOP cache only while it is on screen (four
+  of sixteen on the SSR621Q), so arming it would make one anyway; and the
+  GOP cache is one contiguous GOP, where a buffer drops GOPs from its
+  front. What is held twice is the current GOP of a main stream that is
+  on screen and waiting for an event.
+- **Sound**: a camera's audio frames (track 2, "The sound") go into the
+  buffer beside its pictures, in the order they came (none before the
+  first keyframe kept), leave with the GOP they follow when it is let
+  go, and are flushed with them (`rec_store_pre_audio`); the GOP that ends
+  a recording takes its sound to its end too. A recording has its sound
+  from its first picture.
+- **Sub-streams**: the buffer is per stream (camera and main/sub): a
+  recorded sub-stream (`record_sub`) has its own, with the main stream's
+  schedule, post and events, so both streams' recordings start and end
+  together; its sound goes with it.
+- **Several targets**: the buffers sit in front of the targets' queues.
+  A flush goes the way the stream's live AUs go: onto the target the
+  stream is routed to in its group (one is chosen at the buffer's
+  keyframe when it has none), and a copy onto its redundant group's when
+  the camera has one; the pause and the break go to the targets the
+  stream is on. What a flush queues on a target is outside that target's
+  live limit and within `REC_QUEUE_MAX` until its writer takes it; over
+  that, the stream drops to its next keyframe there. A stream that moves
+  to another target at a new chunk takes its flushed AUs with it. The
+  queries merge the targets' event logs, and an event counts as recorded
+  when any of them recorded it.
+- **Measured** (QEMU's `ssr621q` machine, not a board): four NETIP
+  cameras at 720p 15 fps, 2 s GOPs, ~2.6 Mbit/s, all in motion-only hours
+  (`pre_s` 5, `post_s` 10): the four buffers hold 7.1 MiB (8.6 MiB at their
+  peak, nothing trimmed), vigild 16.4 MiB resident against 8.5-9 MiB
+  recording continuously. Motion through the API: recordings start 5.3 to
+  7.0 s before their events (5 s and up to a GOP, the arrival times'
+  jitter), end 11.4 s after (the post, to the second, and the GOP's end);
+  two events 13 s apart (the first one's post over 3 s before the second)
+  are one recording of 56 s whose export has its 840 frames at 15.0 fps,
+  none twice and no hole; two 32 s apart are two. A camera switched
+  continuous, motion only for 5 s, continuous again: one span, 570 frames
+  in 38 s.
+- **Tests**: `tests/test_rec.c` (the buffer's contents, the flush, the
+  pause, the cap, sound; a store fed 90 s of two cameras with events, one
+  with its sub-stream and sound, first into one target, then into two
+  targets of a group with a redundant copy: the spans of both streams and
+  of the copy, the events in them, the exports' frames and sound counted
+  with ffprobe) and `tests/prepost_test.py` (vigild with fake NETIP
+  cameras on two targets and a redundant one, a sub-stream recorded,
+  events through the API, a continuous camera switched to motion only and
+  back).
 

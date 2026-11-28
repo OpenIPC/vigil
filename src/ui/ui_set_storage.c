@@ -7,7 +7,9 @@
  *                    file keeps seconds), the recording directory with the
  *                    mounted disks as shortcuts, allow_rootfs
  *   Schedule         a week per camera, half hours, painted on one grid
- *                    object (drawn, not 336 widgets: the LVGL heap is 1 MiB)
+ *                    object (drawn, not 336 widgets: the LVGL heap is 1 MiB);
+ *                    record.pre_s and post_s, the motion hours' seconds
+ *                    before and after an event
  *   Disk Manager     the disks and partitions, Format (the name typed to
  *                    confirm), Mount, Unmount, a surface scan under way;
  *                    what is recorded onto (record_targets: Record, Read
@@ -371,6 +373,8 @@ typedef struct {
     char       stored[CAMS][7][SLOTS + 1];
     ui_week_t *grid;
     lv_obj_t  *cam, *brush_btn[3];
+    lv_obj_t  *pre, *post;          /* record.pre_s, post_s; NULL without them */
+    int        pre0, post0;
 } sched_t;
 
 static const char k_brushes[3] = { 'C', 'M', '-' };
@@ -465,6 +469,28 @@ static void sched_load(sched_t *sc)
         rows_free(&r);
     }
     memcpy(sc->stored, sc->week, sizeof sc->stored);
+    sc->pre0 = 5;
+    sc->post0 = 10;
+    if (rows_load(&r, "record") == 0) {
+        const char *pre = cell(&r, 0, "pre_s"), *post = cell(&r, 0, "post_s");
+        if (pre) sc->pre0 = atoi(pre);
+        if (post) sc->post0 = atoi(post);
+        rows_free(&r);
+    }
+}
+
+/* The numbers as stored. */
+static void sched_numbers(sched_t *sc)
+{
+    char v[16];
+    if (sc->pre) {
+        snprintf(v, sizeof v, "%d", sc->pre0);
+        lv_textarea_set_text(sc->pre, v);
+    }
+    if (sc->post) {
+        snprintf(v, sizeof v, "%d", sc->post0);
+        lv_textarea_set_text(sc->post, v);
+    }
 }
 
 static void legend(lv_obj_t *row, lv_color_t c, const char *text)
@@ -532,14 +558,57 @@ static void *sched_open(ui_set_t *s, lv_obj_t *pane)
                       "keyboard, the arrows move over the grid and Space paints. \"Copy the day\" copies the "
                       "day last painted.", UI_C(TEXT2));
     ui_set_note(pane, "Motion only records while the camera reports a detection (motion, a person, a vehicle, a "
-                      "line crossed, ...) or an alarm whose rule records (Alarm).", UI_C(TEXT2));
+                      "line crossed, ...) or an alarm whose rule records (Alarm), with the seconds before and "
+                      "after set here; events closer than both together are one recording.", UI_C(TEXT2));
+    rows_t r;
+    if (rows_load(&r, "record") == 0) {
+        int has = field_of(r.sec, "pre_s") >= 0 && field_of(r.sec, "post_s") >= 0;
+        rows_free(&r);
+        if (has) {
+            lv_obj_t *sec = ui_set_section(pane, NULL);
+            sc->pre = ui_set_number(s, ui_set_row(sec, "Before an event (s)",
+                                                  "Motion only: the recording starts this long before the "
+                                                  "detection, from the last seconds kept in memory (whole GOPs: "
+                                                  "up to one more)."),
+                                    sc->pre0, 0, 30);
+            sc->post = ui_set_number(s, ui_set_row(sec, "After it ends (s)",
+                                                   "Motion only: the recording goes on this long after the last "
+                                                   "detection ends (an alarm keeps its own record time, the longer "
+                                                   "counts)."),
+                                     sc->post0, 0, 3600);
+        }
+    }
     return sc;
+}
+
+static int numbers_dirty(const sched_t *sc)
+{
+    return (sc->pre && ui_set_number_get(sc->pre) != sc->pre0) ||
+           (sc->post && ui_set_number_get(sc->post) != sc->post0);
 }
 
 static int sched_dirty(void *st)
 {
     sched_t *sc = st;
-    return sc && memcmp(sc->week, sc->stored, sizeof sc->week) != 0;
+    return sc && (memcmp(sc->week, sc->stored, sizeof sc->week) != 0 || numbers_dirty(sc));
+}
+
+/* record.pre_s and post_s into the record section as it is now (the
+ * schedule's save before has changed the generation). */
+static int numbers_save(sched_t *sc)
+{
+    rows_t r;
+    if (!numbers_dirty(sc)) return 0;
+    unsigned gen = generation();
+    if (rows_load(&r, "record") < 0) return -1;
+    int f;
+    if (sc->pre && (f = field_of(r.sec, "pre_s")) >= 0) snprintf(r.v[f], VAL_MAX, "%d", ui_set_number_get(sc->pre));
+    if (sc->post && (f = field_of(r.sec, "post_s")) >= 0)
+        snprintf(r.v[f], VAL_MAX, "%d", ui_set_number_get(sc->post));
+    ui_errors_t errs;
+    int rc = save_rows(r.sec, 1, r.v, gen, &errs);
+    rows_free(&r);
+    return rc;
 }
 
 static int all_on(char w[7][SLOTS + 1])
@@ -583,12 +652,15 @@ static int sched_save(void *st)
     }
     rows_free(&r);
     ui_errors_t errs;
-    int rc = save_rows(sc->sec, n, v, sc->gen, &errs);
+    memset(&errs, 0, sizeof errs);
+    int rc = memcmp(sc->week, sc->stored, sizeof sc->week) ? save_rows(sc->sec, n, v, sc->gen, &errs) : 0;
     free(v);
+    if (rc == 0) rc = numbers_save(sc);
     if (rc == 0 || !errs.n) {
         int cur = sc->cur;
         sched_load(sc);
         sc->cur = cur;
+        sched_numbers(sc);
         lv_obj_invalidate(sc->grid->obj);
     }
     return rc;
@@ -599,6 +671,7 @@ static void sched_cancel(void *st)
     sched_t *sc = st;
     if (!sc) return;
     memcpy(sc->week, sc->stored, sizeof sc->week);
+    sched_numbers(sc);
     lv_obj_invalidate(sc->grid->obj);
 }
 

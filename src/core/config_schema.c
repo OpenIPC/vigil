@@ -505,6 +505,17 @@ static const schema_field_t record_fields[] = {
               "part: a sub-stream at a fifth of the main stream's bitrate is kept as long as it given 17 %, "
               "2.5 times as long given 33 %, five times given 50 %. 0: no split, the oldest video goes "
               "first, whichever stream it is." },
+    /* docs/recording.md "Pre and post"; REC_PRE_MAX_S. */
+    { .key = "pre_s", INT(config_record_t, pre_s), .def_int = 5, .min = 0, .max = 30, .live = 1,
+      .label = "Pre-record (s)",
+      .help = "Motion-only hours: a recording starts this long before the event (from the last "
+              "seconds kept in memory, whole GOPs: up to one GOP more). With many busy cameras "
+              "the memory set aside for it (16 MiB) shortens it for the busiest. 0: from the event." },
+    { .key = "post_s", INT(config_record_t, post_s), .def_int = 10, .min = 0, .max = 3600, .live = 1,
+      .label = "Post-record (s)",
+      .help = "Motion-only hours: a recording goes on this long after the camera's last detection "
+              "ends; an alarm whose rule records keeps its own alarm_actions.record_post, and the "
+              "longer of the two counts. Events closer than pre_s plus post_s are one recording." },
 };
 
 
