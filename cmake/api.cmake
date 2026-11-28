@@ -36,7 +36,8 @@ set(_web_serve ${CMAKE_SOURCE_DIR}/src/api/web/index.html ${CMAKE_SOURCE_DIR}/sr
                ${CMAKE_SOURCE_DIR}/src/api/web/app.js ${CMAKE_SOURCE_DIR}/src/api/web/live.js
                ${CMAKE_SOURCE_DIR}/src/api/web/settings.js ${CMAKE_SOURCE_DIR}/src/api/web/playback.js
                ${CMAKE_SOURCE_DIR}/src/api/web/logs.js ${CMAKE_SOURCE_DIR}/src/api/web/kvm.html
-               ${CMAKE_SOURCE_DIR}/src/api/web/kvm.js ${CMAKE_SOURCE_DIR}/web/theme.css)
+               ${CMAKE_SOURCE_DIR}/src/api/web/kvm.js ${CMAKE_SOURCE_DIR}/src/api/web/talk-worklet.js
+               ${CMAKE_SOURCE_DIR}/web/theme.css)
 find_program(VIGIL_GZIP gzip)
 set(_web_gz "")
 if(VIGIL_GZIP)

@@ -43,6 +43,7 @@
     keyboard: 'M2 8a2 2 0 0 1 2 -2h16a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-16a2 2 0 0 1 -2 -2z|M6 10h.01|M10 10h.01|M14 10h.01|M18 10h.01|M7 14h10',
     ptz: 'M12 3l3 3h-6z|M12 21l3 -3h-6z|M3 12l3 -3v6z|M21 12l-3 -3v6z|M10 12a2 2 0 1 0 4 0a2 2 0 1 0 -4 0',
     logs: 'M9 5h-2a2 2 0 0 0 -2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2 -2v-12a2 2 0 0 0 -2 -2h-2|M9 3h6v4h-6z|M9 12h6|M9 16h6',
+    mic: 'M9 5a3 3 0 0 1 3 -3a3 3 0 0 1 3 3v5a3 3 0 0 1 -3 3a3 3 0 0 1 -3 -3z|M5 10a7 7 0 0 0 14 0|M8 21l8 0|M12 17l0 4',
   };
   const SVGNS = 'http://www.w3.org/2000/svg';
   function icon(name, title) {

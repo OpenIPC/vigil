@@ -24,8 +24,17 @@ interface on another; then:
   - a talker that goes quiet is ended after 5 s, the channel freed;
   - the talk permission: a viewer is refused (403, the GET too), and a
     WebSocket from another site's page; the web interface's session (its
-    cookie, this host's Origin) talks as its user.
-Only the standard library.
+    cookie, this host's Origin) talks as its user;
+  - with Chrome or Chromium installed, the page itself, its microphone a
+    fake one playing a 1 kHz tone (--use-fake-device-for-media-stream,
+    --use-file-for-fake-audio-capture): the tile's microphone button held
+    for 2.5 s at http://127.0.0.1 (a secure context) reaches the NETIP
+    camera's speaker as the tone, the level meter moves, a tap talks until
+    the next, a camera without talk has no button, a busy camera says who
+    talks; and the same page under a name that is not this host (no
+    secure context) says the microphone needs https or localhost instead
+    of asking for it.
+Only the standard library (and the browser). --shots DIR keeps screenshots.
 """
 import base64
 import json
@@ -43,7 +52,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import web_test as W                                    # noqa: E402  the WebSocket client
 from api_test import HASH, Api, check, failures, free_port, wait_for  # noqa: E402
-from webui_test import Web                              # noqa: E402
+from webui_test import Chrome, Web, find_chrome         # noqa: E402
 
 
 def wav_info(path):
@@ -119,8 +128,149 @@ class Talker:
         self.ws.close()
 
 
+def tone_wav(path, secs=30, hz=1000, rate=48000):
+    w = wave.open(path, "wb")
+    w.setnchannels(1)
+    w.setsampwidth(2)
+    w.setframerate(rate)
+    w.writeframes(struct.pack("<%dh" % (secs * rate), *[int(12000 * math.sin(2 * math.pi * hz * i / rate))
+                                                         for i in range(secs * rate)]))
+    w.close()
+
+
+def center(c, sel):
+    return c.js("(() => { const b = document.querySelector(%s); if (!b) return null; const r = b.getBoundingClientRect();"
+                " return [r.left + r.width / 2, r.top + r.height / 2]; })()" % json.dumps(sel))
+
+
+def hold(c, sel, ms):
+    """Press `sel` with the mouse for `ms`, as a user would."""
+    r = center(c, sel)
+    if not r:
+        return False
+    x, y = r
+    c.call("Input.dispatchMouseEvent", type="mouseMoved", x=x, y=y)
+    c.call("Input.dispatchMouseEvent", type="mousePressed", x=x, y=y, button="left", clickCount=1)
+    time.sleep(ms / 1000)
+    c.call("Input.dispatchMouseEvent", type="mouseReleased", x=x, y=y, button="left", clickCount=1)
+    return True
+
+
+def stops(tlog):
+    return [l for l in log_lines(tlog) if l["event"] == "stop"]
+
+
+def browser(web_port, tmp, api, wav, tlog, shots):
+    exe = find_chrome()
+    if not exe:
+        print("skip: no Chrome or Chromium for the page itself")
+        return
+    tone = os.path.join(tmp, "mic.wav")
+    tone_wav(tone)
+    c = Chrome(exe, tmp, 1280, 800, ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream",
+                                     "--use-file-for-fake-audio-capture=" + tone,
+                                     "--host-resolver-rules=MAP vigil-nvr.test 127.0.0.1"])
+    try:
+        def login(base):
+            c.go(base + "/login")
+            c.wait("!!document.querySelector('#password')")
+            c.js("document.querySelector('#user').value='root'; document.querySelector('#password').value='secret';"
+                 "document.querySelector('form').submit()")
+            return c.wait("location.pathname === '/' && window.VG && VG.me && VG.me.user === 'root'")
+        check(login("http://127.0.0.1:%d" % web_port), "browser: logged in")
+        check(c.js("window.isSecureContext") is True, "browser: http://127.0.0.1 is a secure context")
+        c.js("VG.store('layout', 9); VG.go('#/live')")
+        shown = c.wait("(() => { const b = [...document.querySelectorAll('.tile .btns button.mic')];"
+                       " return b.length >= 8 && b.filter(x => !x.classList.contains('hidden'))"
+                       ".map(x => x.closest('.tile').dataset.cam).join(','); })()", 15)
+        check(shown == "1,2,6", "browser: the microphone on the cameras that take talk (%s)" % shown)
+        if shots:
+            c.wait("(() => { const v = document.querySelector('.tile[data-cam=\"1\"] video'); return v && v.readyState >= 2; })()", 15)
+            c.js("document.querySelectorAll('.tile .btns').forEach(b => b.style.opacity = 1)")
+            c.shot(os.path.join(shots, "web-talk-grid-1280x800.png"))
+        before = len(stops(tlog))
+        c.js("document.querySelector('.tile[data-cam=\"1\"]').dispatchEvent(new MouseEvent('dblclick', {bubbles: true}))")
+        c.wait("document.querySelectorAll('.tile').length === 1", 10)
+        sel = ".tile[data-cam=\"1\"] button.mic"
+        c.wait("!!document.querySelector(%s) && !document.querySelector(%s).classList.contains('hidden')"
+               % (json.dumps(sel), json.dumps(sel)), 10)
+        if shots:
+            c.wait("(() => { const v = document.querySelector('.tile[data-cam=\"1\"] video'); return v && v.readyState >= 2; })()", 15)
+        x, y = center(c, sel)
+        c.call("Input.dispatchMouseEvent", type="mouseMoved", x=x, y=y)
+        c.call("Input.dispatchMouseEvent", type="mousePressed", x=x, y=y, button="left", clickCount=1)
+        t0 = time.time()
+        talking = c.wait("(() => { const b = document.querySelector('.tile .talkbar'); return b && !b.classList.contains('hidden')"
+                         " && /Talking to CAM1/.test(b.textContent) && b.textContent; })()", 5)
+        check(talking, "browser: held: %s" % talking)
+        lvl = c.wait("(() => { const i = document.querySelector('.tile .talkbar .meter i'); const w = parseFloat(i.style.width);"
+                     " return w > 20 ? w : 0; })()", 3)
+        check(lvl, "browser: the level meter moves (%s%%)" % lvl)
+        busy = api.json("GET", "/api/v1/channels/1/talk")[2]
+        check(busy["busy"] and busy["owner"].startswith("root (web "), "browser: the channel busy, root (web): %s" %
+              busy["owner"])
+        if shots:
+            c.shot(os.path.join(shots, "web-talk-enlarged-1280x800.png"))
+        time.sleep(max(0, 2.5 - (time.time() - t0)))
+        c.call("Input.dispatchMouseEvent", type="mouseReleased", x=x, y=y, button="left", clickCount=1)
+        ok = wait_for(lambda: len(stops(tlog)) > before, 6)
+        check(ok, "browser: let go: the camera was told to stop")
+        if ok:
+            tail = stops(tlog)[-1]["bytes"]
+            w = wave.open(wav)
+            n = w.getnframes()
+            w.setpos(max(0, n - tail))
+            d = struct.unpack("<%dh" % tail, w.readframes(tail))
+            mid = d[len(d) // 4: len(d) * 3 // 4]
+            cross = sum(1 for i in range(1, len(mid)) if (mid[i - 1] < 0) != (mid[i] < 0))
+            hz = cross / 2 / (len(mid) / 8000) if mid else 0
+            check(1.5 <= tail / 8000 <= 3.5, "browser: %.2f s of the microphone at the camera (held 2.5 s)" % (tail / 8000))
+            check(abs(hz - 1000) < 30, "browser: the fake microphone's 1 kHz tone at the camera: %.1f Hz" % hz)
+        check(c.wait("document.querySelector('.tile .talkbar').classList.contains('hidden')", 3), "browser: the bar goes")
+        # A tap talks until the next tap.
+        hold(c, sel, 100)
+        check(c.wait("document.querySelector('.tile').classList.contains('talking')", 5), "browser: a tap keeps talking")
+        time.sleep(1)
+        check(c.js("document.querySelector('.tile').classList.contains('talking')"), "browser: ... a second after it")
+        hold(c, sel, 100)
+        check(c.wait("!document.querySelector('.tile').classList.contains('talking')", 5), "browser: a second tap stops")
+        wait_for(lambda: not api.json("GET", "/api/v1/channels/1/talk")[2]["busy"], 5)
+        # Busy: someone else has CAM1.
+        t = Talker(int(api.base.rsplit(":", 1)[1]), 1, auth=api.auth)
+        threading.Thread(target=t.tone, args=(4.0, 8000), daemon=True).start()
+        wait_for(lambda: "talking" in t.states(), 3)
+        c.js("document.querySelectorAll('#toast div').forEach(d => d.remove())")
+        hold(c, sel, 600)
+        msg = c.wait("(() => { const d = [...document.querySelectorAll('#toast div')].find(x => /is talking/.test(x.textContent));"
+                     " return d && d.textContent; })()", 6)
+        check(msg and "root (api" in msg, "browser: busy: %s" % msg)
+        if shots:
+            c.shot(os.path.join(shots, "web-talk-busy-1280x800.png"))
+        t.close()
+        wait_for(lambda: not api.json("GET", "/api/v1/channels/1/talk")[2]["busy"], 5)
+        # Not a secure context: a name that is not this host's loopback.
+        check(login("http://vigil-nvr.test:%d" % web_port), "browser: logged in as http://vigil-nvr.test")
+        check(c.js("window.isSecureContext") is False and c.js("!navigator.mediaDevices"),
+              "browser: http://vigil-nvr.test is no secure context, no navigator.mediaDevices")
+        c.js("VG.store('layout', 1); VG.go('#/live')")
+        sel1 = ".tile[data-cam=\"1\"] button.mic:not(.hidden)"
+        c.wait("!!document.querySelector(%s)" % json.dumps(sel1), 10)
+        c.js("document.querySelectorAll('#toast div').forEach(d => d.remove())")
+        hold(c, sel1, 300)
+        msg = c.wait("(() => { const d = [...document.querySelectorAll('#toast div')].find(x => /secure page/.test(x.textContent));"
+                     " return d && d.textContent; })()", 5)
+        check(msg and "localhost" in msg and "https" in msg, "browser: it says why: %s" % msg)
+        if shots:
+            c.shot(os.path.join(shots, "web-talk-insecure-1280x800.png"))
+        check(not api.json("GET", "/api/v1/channels/1/talk")[2]["busy"], "browser: ... and opened no talk")
+        check(not c.errors, "browser: no script errors (%s)" % c.errors[:3])
+    finally:
+        c.close()
+
+
 def main():
     vigild, clip = sys.argv[1], sys.argv[2]
+    shots = sys.argv[sys.argv.index("--shots") + 1] if "--shots" in sys.argv else None
     tmp = tempfile.mkdtemp(prefix="vigil-talk-", dir=os.getcwd())
     procs = []
     api_port, web_port = free_port(), free_port()
@@ -289,6 +439,7 @@ def main():
             text = f.read()
         check("talk: root (api 127.0.0.1) talks to CAM1 (netip, G.711A)" in text, "the log says who talked")
         check("cam@" not in text, "no camera password in the log")
+        browser(web_port, tmp, api, wav["netip"], tlog["netip"], shots)
     finally:
         vd.terminate()
         try:
