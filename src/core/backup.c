@@ -706,7 +706,7 @@ static int write_file(slot_t *s, const bak_src_t *src, int i, sink_t *k, char *m
     snprintf(part, sizeof part, "%s/%s.part", r->dir, f.name);
     int fd = open(part, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
     if (fd < 0) {
-        snprintf(msg, cap, "cannot write %s: %s", r->dir, strerror(errno));
+        snprintf(msg, cap, "cannot write %.120s: %s", r->dir, strerror(errno));
         file_state(s, i, BAK_F_FAILED, 0);
         return -1;
     }
@@ -748,7 +748,7 @@ static int write_file(slot_t *s, const bak_src_t *src, int i, sink_t *k, char *m
             snprintf(msg, cap, "%s", err[0] ? err : "that layout cannot be made yet");
             return -1;
         }
-        snprintf(msg, cap, "%s: %s", f.name, err[0] ? err : "cannot read the recording");
+        snprintf(msg, cap, "%.90s: %.100s", f.name, err[0] ? err : "cannot read the recording");
         return 1;
     }
     /* The stream changed format at `end`: the rest is another file. */

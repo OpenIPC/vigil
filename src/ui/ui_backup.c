@@ -261,7 +261,7 @@ static void chip_cb(lv_event_t *e)
 
 static void range_sync(search_t *k)
 {
-    char a[32], b[32];
+    char a[48], b[48];
     date_text(g.from_day, a, sizeof a);
     date_text(g.to_day, b, sizeof b);
     lv_label_set_text(k->from_lbl, a);
@@ -501,7 +501,7 @@ static void results_build(search_t *k)
             lv_label_set_text_fmt(k->found, "Results: the first %d of %d spans, about %s", g.n, g.found, t);
         else lv_label_set_text_fmt(k->found, "Results: %d span%s, about %s", g.n, g.n == 1 ? "" : "s", t);
     }
-    char prev[24] = "";
+    char prev[48] = "";
     for (int i = 0; i < g.n; ++i) {
         const ui_bak_row_t *r = &g.rows[i];
         lv_obj_t *b = ui_btn(k->list, NULL, NULL);
@@ -519,7 +519,7 @@ static void results_build(search_t *k)
         lv_obj_add_event_cb(b, row_cb, LV_EVENT_CLICKED, k);
         k->row[i] = b;
         k->mark[i] = cell(b, "", 20, UI_C(ACCENT));
-        char cam[48], date[24], a[16], z[16], dz[24], len[16], sz[24];
+        char cam[48], date[48], a[48], z[48], dz[48], len[32], sz[24];
         cam_text(r->cam, cam, sizeof cam);
         if (r->stream) snprintf(cam + strlen(cam), sizeof cam - strlen(cam), " (sub)");
         cell(b, cam, 124, UI_C(TEXT));
@@ -532,7 +532,7 @@ static void results_build(search_t *k)
         long long to_s = (long long)(r->to_us / 1000000), from_s = (long long)(r->from_us / 1000000);
         int day_end = to_s > from_s && midnight((time_t)to_s) == to_s && midnight((time_t)(to_s - 1)) ==
                                                                           midnight((time_t)from_s);
-        char span[48];
+        char span[112];
         if (day_end) snprintf(span, sizeof span, "%s - 24:00:00", a);
         else snprintf(span, sizeof span, "%s - %s%s", a, z, strcmp(date, dz) ? " +1" : "");
         lv_obj_t *sl = cell(b, span, 186, UI_C(TEXT));
@@ -853,7 +853,7 @@ typedef struct {
     int           n;
     ui_bak_job_t  j[UI_BAK_JOBS];
     card_t        c[UI_BAK_JOBS];
-    char          sig[UI_BAK_JOBS * 24];
+    char          sig[UI_BAK_JOBS * 32];
     lv_timer_t   *timer;
 } jobs_t;
 
@@ -984,7 +984,7 @@ static void card_sync(jobs_t *J, int i)
                 ui_set_size_text(f[k].est, a, sizeof a);
                 snprintf(sz, sizeof sz, "%s of %s", s1, a);
             } else ui_set_size_text(f[k].est, sz, sizeof sz);
-            snprintf(line, sizeof line, "%s  %s", SYM[f[k].state >= 0 && f[k].state <= 4 ? f[k].state : 0],
+            snprintf(line, sizeof line, "%s  %.96s", SYM[f[k].state >= 0 && f[k].state <= 4 ? f[k].state : 0],
                      f[k].name);
             lv_obj_t *r = box(c->files, LV_FLEX_FLOW_ROW);
             lv_obj_t *l = ui_label(r, line, VG_FONT_SM_LV,
@@ -1005,15 +1005,16 @@ static void jobs_tick(lv_timer_t *t)
     J->n = BK()->jobs(J->j, UI_BAK_JOBS);
     char sig[sizeof J->sig] = "";
     for (int i = 0; i < J->n; ++i)
-        snprintf(sig + strlen(sig), sizeof sig - strlen(sig), "%u.%d.%d|", J->j[i].id, J->j[i].state,
-                 J->j[i].ejected);
+        snprintf(sig + strlen(sig), sizeof sig - strlen(sig), "%u.%d.%d.%zu|", J->j[i].id, J->j[i].state,
+                 J->j[i].ejected, strlen(J->j[i].msg));
     if (strcmp(sig, J->sig)) {
         snprintf(J->sig, sizeof J->sig, "%s", sig);
         jobs_build(J);
         return;
     }
+    /* Only what moves: an ended job changes with its state (rebuilt above). */
     for (int i = 0; i < J->n; ++i)
-        if (J->j[i].state <= UI_BAK_RUNNING || i == 0) card_sync(J, i);
+        if (J->j[i].state <= UI_BAK_RUNNING) card_sync(J, i);
 }
 
 static void jobs_build(jobs_t *J)
@@ -1099,8 +1100,8 @@ static void *jobs_open(ui_set_t *s, lv_obj_t *pane)
     ui_set_hide_actions(s);
     J->n = BK()->jobs(J->j, UI_BAK_JOBS);
     for (int i = 0; i < J->n; ++i)
-        snprintf(J->sig + strlen(J->sig), sizeof J->sig - strlen(J->sig), "%u.%d.%d|", J->j[i].id, J->j[i].state,
-                 J->j[i].ejected);
+        snprintf(J->sig + strlen(J->sig), sizeof J->sig - strlen(J->sig), "%u.%d.%d.%zu|", J->j[i].id,
+                 J->j[i].state, J->j[i].ejected, strlen(J->j[i].msg));
     jobs_build(J);
     J->timer = lv_timer_create(jobs_tick, TICK_MS, J);
     return J;
