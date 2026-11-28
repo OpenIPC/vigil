@@ -298,6 +298,22 @@ static void test_job(const char *ap)
     CHECK(mgmt_fw_cancel() == MGMT_OK && wait_fw(FWU_CANCELLED, 5, &st) == FWU_CANCELLED, "cancelled at ready");
     CHECK(mgmt_fw_cancel() == MGMT_EINVAL, "nothing to cancel");
 
+    /* A sysupgrade that knows --vigil gets it. */
+    char real_su[600];
+    sys_path(real_su, sizeof real_su, "/usr/sbin/sysupgrade");
+    sh("mv '%s' '%s.fake'", real_su, real_su);
+    fake_file("/usr/sbin/sysupgrade", "#!/bin/sh\n# --vigil) keep it until the flash\n"
+                                      "echo \"$*\" > \"$FAKE_SU_ARGS\"\n"
+                                      "echo 'Another sysupgrade process is already running!'\nexit 1\n");
+    sh("chmod +x '%s'", real_su);
+    CHECK(mgmt_fw_start(FWU_SRC_FILE, ap, 0, 1, err, sizeof err) == MGMT_OK, "start: %s", err);
+    CHECK(wait_fw(FWU_FAILED, 20, &st) == FWU_FAILED, "ended: %s", st.msg);
+    a = fake_read("/tmp/su-args");
+    CHECK(a && strstr(a, " --vigil"), "--vigil passed to a sysupgrade that takes it: %s", a ? a : "");
+    free(a);
+    sh("mv '%s.fake' '%s'", real_su, real_su);
+    mgmt_fw_dismiss();
+
     /* An upload: room checked first, the file then verified. */
     unsigned long long big = FW_MAX_BYTES + 1;
     char up[512];
@@ -567,6 +583,12 @@ void test_sys_fwup(void)
     fw_su_line(&q, "\rErasing blocks: 1/30 (3%)\rErasing blocks: 30/30 (100%)\rWriting data: 512k/1920k (26%)");
     CHECK(q.stage == FW_SU_KERNEL && q.write_pct == 26 && q.percent == 58 + (100 + 26) / 3 * 17 / 100 && q.wrote,
           "flashcp's \\r lines: %d%% (%d)", q.write_pct, q.percent);
+    fw_su_t w;
+    memset(&w, 0, sizeof w);
+    fw_su_line(&w, "Writing /tmp/firmware.bin.ssr621q at 0x50000");
+    fw_su_line(&w, "Written: 50% (3.6 of 7.3 MB)");
+    CHECK(w.stage == FW_SU_FIRMWARE && w.write_pct == 50 && w.percent == 76, "the split image's write: %d%%",
+          w.percent);
     fw_su_line(&q, "\033[1;31mWriting firmware.bin failed: the flash does not read back as the image. Aborting.\033[0m");
     CHECK(q.failed && !strcmp(q.error, "Writing firmware.bin failed: the flash does not read back as the image."),
           "a refusal: %s", q.error);

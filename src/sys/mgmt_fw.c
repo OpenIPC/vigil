@@ -529,6 +529,18 @@ static void flash_tick(fw_su_t *su)
     pthread_mutex_unlock(&L);
 }
 
+/* Whether the sysupgrade at `prog` (absolute) takes --vigil. */
+static int knows_vigil(const char *prog)
+{
+    FILE *f = fopen(prog, "r");
+    if (!f) return 0;
+    char line[512];
+    int yes = 0;
+    while (!yes && fgets(line, sizeof line, f)) yes = strstr(line, "--vigil)") != NULL;
+    fclose(f);
+    return yes;
+}
+
 /* Hand over to sysupgrade. Returns when it ended (vigild still up) or
  * vigild is stopping. */
 static void flash(const char *path)
@@ -581,7 +593,13 @@ static void flash(const char *path)
     kv_write(FW_STATE, &snap);
     if (!wipe) kv_write(FW_MARKER, &snap);
     sync();
-    const char *argv[] = { prog, arg, wipe ? "-n" : NULL, NULL };
+    /* A sysupgrade that knows --vigil keeps vigild running until just
+     * before the flash, as --web keeps majestic (docs/management.md): the
+     * screen then shows its unpack and checks too. */
+    const char *argv[4] = { prog, arg, NULL, NULL };
+    int k = 2;
+    if (wipe) argv[k++] = "-n";
+    if (knows_vigil(prog)) argv[k++] = "--vigil";
     pthread_mutex_lock(&L);
     step(FWU_FLASHING, 55, "starting sysupgrade");
     g_st.msg[0] = 0;

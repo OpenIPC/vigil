@@ -302,7 +302,10 @@ its default).
    on (`hal_keep_screen`: on SigmaStar the display device stays enabled
    and fbdev.ko's GOP keeps the frame; on HiSilicon VO keeps running under
    hifb) and exits. S95vigil's supervisor does not start it again while
-   the lock is there.
+   the lock is there. A sysupgrade that takes `--vigil` (its script
+   handles the option; proposed for OpenIPC/firmware, as `--web` keeps
+   majestic) is given it, and stops vigild only just before the flash,
+   so the screen and the API follow its unpack and checks too.
 5. sysupgrade unpacks, checks, prints the from and to, moves the flash
    phase into RAM (on the split NOR layout it hands PID 1 over to a RAM
    root, which ends every other process), writes `firmware.bin` and the

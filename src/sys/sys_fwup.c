@@ -972,6 +972,7 @@ static void su_segment(fw_su_t *p, char *s)
         int f = part < 0 ? w : (part * 100 + w) / 3;
         if (p->stage == FW_SU_KERNEL) reach(p, FW_SU_KERNEL, 58 + f * 17 / 100, NULL);
         else if (p->stage == FW_SU_ROOTFS) reach(p, FW_SU_ROOTFS, 76 + f * 19 / 100, NULL);
+        else if (p->stage == FW_SU_FIRMWARE) reach(p, FW_SU_FIRMWARE, 60 + f * 32 / 100, NULL);
     }
 }
 
