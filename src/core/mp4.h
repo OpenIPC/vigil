@@ -66,6 +66,12 @@ int mp4_init_edit(const uint8_t *init, size_t len, int64_t elst_media, uint64_t 
 /* The codecs string of a stored init segment (from its avcC / hvcC). */
 int mp4_init_codecs(const uint8_t *init, size_t len, char *out, size_t cap);
 
+/* The stream a stored init segment describes: codec, the sample entry's
+ * size, and its parameter sets (pointers into `init`, which must outlive
+ * `t`), for a decoder fed from the recording. 0, or -1 when it is not one
+ * mp4_init wrote. */
+int mp4_init_track(const uint8_t *init, size_t len, mp4_track_t *t);
+
 typedef struct {
     uint32_t size, dur, flags;
     int32_t  cts;                       /* composition offset, ticks */
