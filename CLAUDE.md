@@ -63,6 +63,9 @@ comments; options override the file.
   to and from the same cJSON document), `config.c` (the file and the store).
 - `src/core/ptz*.c` — moving the cameras (PTZ): a worker per channel,
   NETIP and ONVIF backends, the moves' safety stops (`docs/api.md`, PTZ).
+- `src/core/alarm.c` — the alarm rules (`docs/api.md`, Alarms): camera
+  events and the recorder's own alarms matched with `alarm_rules`, their
+  actions run from a worker through callbacks the app sets.
 - `src/core/source/` — camera protocols behind `source_ops_t`: RTSP
   (`rtsp_client`, `rtp_depay`), NETIP, `capture:N`. A new protocol is one
   `source_<name>.c` listed in `source.c`.

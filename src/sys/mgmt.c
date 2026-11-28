@@ -470,7 +470,7 @@ static int ip_check(const char *ifname, char *msg, size_t cap)
     if (conflict != g_watch.conflict) {
         g_watch.conflict = conflict;
         char d[48];
-        snprintf(d, sizeof d, "%s %s", ifname, addr);
+        snprintf(d, sizeof d, "%.15s %.15s", ifname, addr);
         alarm_report(ALARM_IP_CONFLICT, -1, ALARM_ORIG_SYSTEM, conflict ? ALARM_START : ALARM_STOP, d);
         vg_log("mgmt: %s: %s", d, conflict ? "another device answers for this address" : "the address is ours again");
     }
@@ -510,7 +510,7 @@ static void alarm_watch(time_t now, time_t started)
         for (int i = 0; i < n; ++i)
             if (!d[i].is_part && !d[i].removable && strncmp(d[i].name, "mmcblk", 6) && strncmp(d[i].name, "mtd", 3)) {
                 slot_t j = { .kind = J_SMART, .internal = 1 };
-                snprintf(j.a, sizeof j.a, "%s", d[i].name);
+                snprintf(j.a, sizeof j.a, "%.31s", d[i].name);
                 submit(&j);
             }
     }
@@ -524,7 +524,7 @@ static void alarm_watch(time_t now, time_t started)
             time_t when;
             if (si && mgmt_smart_cached(d[i].name, si, &when) == 0 && si->available && si->verdict == SMART_FAIL) {
                 size_t l = strlen(bad);
-                snprintf(bad + l, sizeof bad - l, "%s%s SMART failing", l ? ", " : "", d[i].name);
+                snprintf(bad + l, sizeof bad - l, "%s%.16s SMART failing", l ? ", " : "", d[i].name);
             }
             free(si);
         }

@@ -23,12 +23,13 @@ The same actions are in the HTTP API ([api.md](api.md#management)).
 | | QoS | works | DSCP marking of vigild's own packets (`qos`): off, standard (RFC 4594: video AF41, management CS2, cameras AF41, alarms AF21) or custom values 0..63 per class; applied at once. Other programs (sshd, ntpd) are not marked: the firmware's kernel has no netfilter, so no iptables `DSCP` target. |
 | | P2P | none | vigil has no P2P service; the page says so. |
 | Storage | Basic | works | When the disk is full: overwrite the oldest recordings, or stop (event `REC disk full`); segment length in minutes; the recording directory. |
-| | Schedule | works | A week per camera in half hours: continuous, motion only, off. Motion only records while the camera reports motion, which no source does yet. |
+| | Schedule | works | A week per camera in half hours: continuous, motion only, off. Motion only records while the camera reports a detection, or an alarm whose rule records ([api.md](api.md#alarms)). |
 | | Disk Manager | works | Disks and partitions with their state; format (ext4 by default where `mkfs.ext4` exists, else exFAT; FAT32), mount, unmount. |
 | | Disk Maintenance | works | SMART of a SATA disk or a USB enclosure that passes ATA commands (verdict, identity, attributes with the important ones highlighted, self-tests and their log); a surface scan (Read, Verify, Write) with a sector map. |
 | | Disk Quota | works | Per camera: the most space (GB) and the most days its recordings may take. |
 | | Network Storage | works | SMB (CIFS, SMB2/3; SMB1 only where the kernel has nothing else) and NFS v3, mounted at `/mnt/nas`; Test mounts, writes and reads a file. |
 | System | General | works | Device name (host name), language (English for now), date and time, time zone with DST, NTP, date and time format. |
+| Alarm | Live alarms, Camera events, System alarms, Actions | works | The alarm rules ([api.md](api.md#alarms), [ui.md](ui.md#alarm)): what each alarm does and when it is armed. The system's own alarms come from here ([below](#the-systems-alarms)). |
 | Operation | Configuration | works | Export the configuration to a disk (or the browser, through the API), import one, reset vigil's settings or the whole firmware ([below](#configuration-export-import-factory-reset)). |
 | Account | Users, Groups | works | vigild's own users in groups with permissions, enforced by the API ([api.md](api.md#accounts-and-permissions)). The on-screen UI does not ask for a login yet. |
 
@@ -337,6 +338,26 @@ it (it is not in `ssr621q_lite_defconfig`, and the image has no
 `gpio.conf`), so on this recorder the screen and the API are the way to a
 factory reset. Where a board has it, the button's reset is the full one
 above, without vigild stopping first: the segment being written is cut.
+
+## The system's alarms
+
+The alarm rules ([api.md](api.md#alarms)) take some of their alarms from
+what only the system knows; `mgmt.c`'s timer looks once a second, on
+OpenIPC firmware (or a test root) only:
+
+| Alarm | How |
+|---|---|
+| `net_down` | `/sys/class/net/eth0/flags` up and `carrier` not 1, looked at every 2 s. |
+| `ip_conflict` | `arping -D -q -c 2 -w 3 -I eth0 <its address>` (busybox) once a minute as a job, while the cable is in: exit 1 is another device answering for the address. Nothing without `arping`. |
+| `disk_error` | Every disk's SMART read as a job five minutes after vigild starts and every six hours (not removable ones, not flash); a cached verdict of failing is an alarm, as are the recording directory's own troubles (read-only, not a disk, an error) that the channels report. |
+| `login_lockout` | The API's, the web page's and ONVIF's logins (`api.c`) and the NETIP server's: an address locked out after five wrong passwords. |
+
+The rules' mails go through the same queue as the test mail (one
+`smtp-test`-like job each, to `alarm_actions.mail_to` when set) and their
+posts to the alarm center through the same job as the event feed's. The
+buzzer is a GPIO through `/sys/class/gpio` (`sys_gpio.c`) when
+`alarm_actions.buzzer_gpio` names one, else the board's own
+(`hal_buzzer`; on the SSR621Q NVR GPIO 34, not tried on the board yet).
 
 ## On systems vigild does not manage
 
