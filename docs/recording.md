@@ -524,6 +524,24 @@ Disk Manager's first change (Record, Read only, Remove) turns it into the
 target `main` on its disk's UUID; removing the last target empties
 `record.path` too.
 
+**Measured** (QEMU's `ssr621q` machine, not a board): four NETIP
+cameras (720p 15 fps, ~2.6 Mbit/s) into an IDE disk and a USB disk
+(`usb-storage`, which the kernel found first: `sda`, the IDE disk `sdb`),
+each named by its UUID, 256 MiB pools of 32 MiB chunks, one group. The
+ring went round across both (the IDE disk's oldest went, then the USB
+disk's, the group's oldest). The USB disk pulled (the monitor's
+`device_del`) while idle: offline within 3 s, `no_disk` raised, nothing
+else stopped. Pulled while three cameras wrote to it: its writes failed,
+it went offline (`disk_error`, then `no_disk` once its mount was gone),
+and the three cameras went on on the IDE disk after 2 s each, the fourth
+without a gap. Put back (`device_add`): the automount mounted it, the
+store found it by its UUID, recovered its open chunks and wrote to it
+again; exports across the cut (2 250 and 6 060 frames) decoded without
+an error. A power cut (QEMU killed) and the reboot: both pools back. The
+emulated USB disk wrote about 1 MB/s with the guest's CPU saturated, so
+three cameras on it dropped a few frames; the balance goes by room, not
+by a disk's speed.
+
 **Status**: `GET /api/v1/record/status` lists `targets[]` and `groups[]`
 ([api.md](api.md#recordings)); Storage, Disk Manager shows each target
 with its role, group, state, its disk's SMART verdict, use and oldest
