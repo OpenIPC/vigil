@@ -119,5 +119,10 @@ int  hal_display_still(int ch, hal_pic_t *pic, int timeout_ms) { (void)ch; (void
 int hal_display_set_margins(const vg_margins_t *m) { (void)m; return -1; }
 int hal_display_set_picture(const vg_picture_t *p) { (void)p; return -1; }
 int hal_audio_set_volume(unsigned volume, int mute) { (void)volume; (void)mute; return -1; }
+/* No sound output here (yet): the cameras' sound is received, recorded
+ * and served, not played. */
+int  hal_audio_open(unsigned rate, unsigned channels) { (void)rate; (void)channels; return -1; }
+int  hal_audio_write(const int16_t *pcm, unsigned frames) { (void)pcm; (void)frames; return -1; }
+void hal_audio_close(void) {}
 /* No buzzer known on these boards (alarm_actions.buzzer_gpio names one). */
 int hal_buzzer(int on) { (void)on; return -1; }

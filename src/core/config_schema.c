@@ -284,6 +284,7 @@ static int check_snapshot_url(const char *v, char *msg, size_t cap) { return che
 static const char *const off_on[] = { "off", "on", NULL };
 static const char *const snapshot_sources[] = { "auto", "camera", "nvr", NULL };
 static const char *const events_modes[] = { "auto", "netip", "onvif", "off", NULL };
+static const char *const audio_modes[] = { "auto", "off", NULL };
 static const char *const ptz_modes[] = { "auto", "netip", "onvif", "off", NULL };
 static const char *const on_full_values[] = { "overwrite", "stop", NULL };
 static const char *const nas_types[] = { "none", "cifs", "nfs", NULL };
@@ -357,6 +358,11 @@ static const schema_field_t camera_fields[] = {
       .label = "ONVIF address",
       .help = "Its ONVIF device service for the events and PTZ, http://host[:port]/onvif/device_service; "
               "the URL's user and password log in. Empty: found from its address." },
+    { .key = "audio", ENUM(config_camera_t, audio, audio_modes), .def_str = "auto", .live = 1,
+      .label = "Audio",
+      .help = "The camera's sound (G.711, AAC or Opus, from its main stream): auto takes it when the "
+              "camera sends some, for the recordings, the HDMI output and vigild's RTSP and NETIP "
+              "servers; off leaves it out. A change reconnects the camera's main stream." },
     { .key = "ptz", ENUM(config_camera_t, ptz, ptz_modes), .def_str = "auto", .live = 1, .label = "PTZ",
       .help = "How the camera is moved (pan, tilt, zoom, focus, presets). auto: NETIP's PTZ control for a "
               "netip:// camera, ONVIF's PTZ service for the others when the camera has one; netip, onvif: "

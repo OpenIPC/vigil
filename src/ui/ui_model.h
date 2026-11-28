@@ -69,6 +69,7 @@ typedef struct {
     int      no_decoder;        /* live, but the platform has no decoder for it now */
     unsigned width, height, fps;
     unsigned main_kbps, sub_kbps;   /* what each stream brings in (2 s average), 0: not running */
+    char     audio[24];         /* the camera's sound while it comes: "G.711A 8 kHz"; "": none */
 } ui_chan_t;
 
 typedef struct {
@@ -859,6 +860,12 @@ typedef struct ui_model {
     int  (*out_picture)(const char *preset);
     int  (*out_volume)(int volume, int mute);
 
+    /* The cameras' sound on the HDMI output: play channel `ch` (0-based),
+     * -1 none; one at a time, never mixed. NULL: the board plays none. */
+    void (*audio_select)(int ch);
+    /* What is heard now (vigild -a CH chose it before the UI came up), -1
+     * none; NULL as audio_select. */
+    int  (*audio_selected)(void);
     /* Backup (NULL: none in this build). */
     const ui_vbackup_t *vbackup;
 } ui_model_t;
