@@ -1322,6 +1322,8 @@ lv_obj_t *ui_live_create(void)
     L.click_ch = -1;
     L.audio_ch = L.audio_off_ch = -1;
     L.audio_sent = -2;
+    /* A camera heard before the UI came up (vigild -a CH) stays heard. */
+    if (ui_model()->audio_selected) L.audio_ch = L.audio_sent = ui_model()->audio_selected();
     L.sel_ch = 0;
     L.sw = lv_display_get_horizontal_resolution(NULL);
     L.sh = lv_display_get_vertical_resolution(NULL);

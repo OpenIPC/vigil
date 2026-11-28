@@ -5,7 +5,8 @@
  * sample k = n*M / L, phase p = n*M % L, and
  *   y = sum_j h[p + j*L] * x[k - j],  j = 0 .. RESAMPLE_TAPS - 1,
  * h the prototype low-pass at the upsampled rate (L * RESAMPLE_TAPS taps,
- * gain L). The last taps-1 input samples are kept between calls. */
+ * gain L). The last taps-1 input samples are kept between calls. The
+ * same rate in and out is a copy. */
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -101,6 +102,20 @@ static int16_t clip(float v)
 
 size_t resample_run(resampler_t *r, const int16_t *in, size_t n, int16_t *out, size_t cap)
 {
+    if (r->L == 1 && r->M == 1) {
+        /* The same rate (Opus at 48 kHz): only the channels change. */
+        size_t got = n < cap ? n : cap;
+        for (size_t i = 0; i < got; ++i) {
+            int a = in[i * r->in_ch], b = r->in_ch == 2 ? in[i * 2 + 1] : a;
+            if (r->out_ch == 1) {
+                out[i] = (int16_t)((a + b) / 2);
+            } else {
+                out[2 * i] = (int16_t)a;
+                out[2 * i + 1] = (int16_t)b;
+            }
+        }
+        return got;
+    }
     size_t need = (T - 1 + n) * r->in_ch;
     if (need > r->w_cap) {
         float *w = realloc(r->w, need * sizeof *w);

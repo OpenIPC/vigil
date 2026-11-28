@@ -178,6 +178,65 @@ A decoder the platform cannot give (out of media memory or decoder
 channels) is retried after 10 s, or as soon as another channel closes its
 decoder.
 
+### Sound
+
+A camera's sound comes with its main stream (`source_t.audio`, set by the
+channel unless `cameras[].audio` is `off`): the RTSP source sets up the
+SDP's first audio track vigil takes on interleaved channels 2-3, the NETIP
+source takes the `0x1FA` frames between the pictures. Codecs: G.711 A-law
+and µ-law, AAC (RFC 3640 AAC-hbr over RTSP, ADTS frames over NETIP) and
+Opus (RFC 7587); anything else (G.726, L16, MP4A-LATM) is named once in
+the log and the video goes on alone, as it does when the camera refuses
+the audio SETUP or sends malformed packets. Only video holds off the
+no-data reconnect.
+
+Frames (`vg_audio_t`: a G.711 block, an AAC access unit or an Opus packet,
+with its `vg_audio_info_t`) are stamped on the **video's clock**
+(`av_sync.c`): over RTSP from both tracks' RTCP sender reports (which RTP
+time is which wall-clock time), checked against when the frame arrives;
+before the reports, or when they are more than 500 ms off what arrives,
+from the arrival anchored to the newest picture's and then counted on by
+the samples. NETIP has no times: its pictures are stamped as they arrive
+and its sound counted by samples from its first frame's arrival.
+
+The channel hands the frames to the audio taps (`stream_tap_open_av`) on
+the session thread, as it does the pictures, and says what the camera
+sends in its status (`channel_status_t.audio`, the API's
+`channels[].audio`):
+
+```
+ source --(audio frames, on the video's clock)--> channel on_audio
+     +--> RTSP server: a second track in the stream's ring
+     +--> NETIP server: 0x1FA frames between the pictures
+     +--> audio_out: the one camera heard on HDMI (below)
+```
+
+**Playing** (`audio_out.c`) is one camera at a time, never mixed: the one
+the UI selects (full screen, or the tile picked; [ui.md](ui.md)). Its
+frames go from an audio tap into a short queue (the camera's thread copies
+and returns); a thread of its own decodes them (`audio_dec.c`: G.711
+tables; AAC with faad2 and Opus with libopus, each optional when vigild
+is built), resamples to 48 kHz stereo (`resample.c`: polyphase
+windowed-sinc, 24 taps a phase) and writes them to the platform
+(`hal_audio.h`), which plays them on HDMI and its line out. Lost frames
+become silence so the sound keeps its time; a queue more than 400 ms
+ahead of the output (a camera's clock faster than the output's) drops
+frames; an output that fails is opened again 10 s later. The volume is
+the platform's (`hal_audio_set_volume`). `vigild -a CH:WAV` writes the
+sound into a WAV file instead, for tests and boards without sound.
+
+Decoders and licences: vigil is GPL-3.0-or-later; faad2 is
+GPL-2.0-or-later and libopus BSD, both compatible. fdk-aac is not used:
+its licence is not GPL-compatible. A build without faad2 or libopus still
+receives, serves and (with the recording store) records AAC and Opus; only
+the HDMI output cannot play them.
+
+Not done: the sound in the recordings (the recording store's MP4 has room
+for a second track: docs/recording.md on the recording branch), in the
+browser (AAC and Opus play in MSE, G.711 needs transcoding, e.g. to Opus),
+and talking to a camera (NETIP's talk messages 1430-1434, ONVIF's audio
+back channel).
+
 ### The picture's shape
 
 A picture is shown at its camera's display aspect ratio, fitted inside its
@@ -347,6 +406,7 @@ page having put them in force already as the user moved them.
 | zero channel viewers (2) | one per viewer, at nice 10: composes, encodes and sends its pictures (`kvm_next`) |
 | NETIP server: listener | accepts NETIP connections, answers XM's LAN search (`src/api/netip_srv.c`) |
 | NETIP server: one per connection (24 at most) | its requests, and its stream's queue onto the socket; the camera's session thread only copies into that queue |
+| audio out (where the board plays sound, or `-a CH:WAV`) | the camera heard: decodes, resamples and writes its sound (`audio_out.c`) |
 | ONVIF events: one per camera that has them | its pull-point subscription: PullMessages, Renew, subscribing again (`onvif_events.c`) |
 | camera events ticker | ends momentary events when their 5 s are over (`cam_events.c`) |
 | log reader (`-s`) | turns stdout/stderr lines into syslog messages |
@@ -355,8 +415,8 @@ page having put them in force already as the user moved them.
 
 | URL | Protocol | Driver |
 |---|---|---|
-| `rtsp://[user:pass@]host[:554]/path` | RTSP, RTP interleaved over TCP; Basic and Digest auth; H.264 and H.265 | `source_rtsp.c`, `rtsp_client.c`, `rtp_depay.c` |
-| `netip://[user:pass@]host[:34567]/[?ch=N&stream=main\|extra]` | Xiongmai NETIP / DVRIP: XM cameras and DVRs, and OpenIPC majestic with `netip` enabled | `source_netip.c` |
+| `rtsp://[user:pass@]host[:554]/path` | RTSP, RTP interleaved over TCP; Basic and Digest auth; H.264 and H.265; sound: G.711, AAC, Opus | `source_rtsp.c`, `rtsp_client.c`, `rtp_depay.c`, `rtp_audio.c` |
+| `netip://[user:pass@]host[:34567]/[?ch=N&stream=main\|extra]` | Xiongmai NETIP / DVRIP: XM cameras and DVRs, and OpenIPC majestic with `netip` enabled; sound: G.711, AAC, Opus | `source_netip.c` |
 | `capture:N` | Local video input N of the board (DVR) | `source_capture.c` → `hal_capture.h` |
 
 A driver implements `source_ops_t` (`source.h`): `create` parses the URL,
@@ -390,6 +450,7 @@ answers by their endpoint reference (`disc_set_self`).
 | `hal_display.h` | Where each channel's tile is on the screen, and the display aspect ratio its picture is fitted inside it at (`aspect_fit`), stretched over it, or covering it with the overflow cut off (`aspect_crop`). The output modes it can switch to, the one in force, and a switch while running (the screen keeps its size, scaled to the mode). |
 | `hal_capture.h` | Local inputs: start input N in tile `ch` (the platform shows it itself) and deliver its *encoded* AUs to a callback for recording. |
 | `hal_ui.h` | Create the LVGL display on the graphics layer above the video, and say how the UI makes a tile transparent (a colour key, or alpha). |
+| `hal_audio.h` | The HDMI output's volume and mute, and its sound: open for 16-bit PCM at 48 kHz stereo, write (blocking while the output's buffer is full), close. Platforms without sound return -1. |
 
 Video never passes through the core as raw pixels. Decoded and captured
 pictures stay inside the platform (VDEC→VPSS→VO on HiSilicon, MPP→RGA→DRM
@@ -438,6 +499,19 @@ adding a platform is covered in [porting.md](porting.md).
 
 `ctest` in a generic build runs:
 
+- `audio`: the cameras' sound: AudioSpecificConfig and ADTS, Opus
+  packets' lengths, XM's codec and rate codes, SDP audio formats, RTP
+  depacketizing (G.711, AAC-hbr with several AUs and with fragments, loss,
+  Opus), timestamps by sender reports, across the RTP clocks' wrap and by
+  arrival, NETIP audio frames, the G.711 tables, resampling, and AAC and
+  Opus decoded from `tests/data` when the build has the decoders.
+  `audio_e2e`: RTSP cameras (`tests/fake_rtsp.py`, plain Python, with
+  sender reports) and NETIP cameras (`netip_server.py --audio`) with
+  G.711, AAC and Opus behind vigild: the status, vigild's RTSP server
+  through ffprobe and ffmpeg (both tracks over TCP and UDP, the 1 kHz tone,
+  picture and sound together), a second vigild hearing each codec through
+  the NETIP server, `-a` decoding each into a WAV, and cameras that refuse
+  the audio track, send garbage or have it off.
 - `core`: unit tests for SPS parsing, the normalizer, RTP depacketizing,
   RTSP framing and helpers, the capture source (with a fake HAL), the
   segment writer, the settings schema (types, limits, enums, unknown keys),

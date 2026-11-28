@@ -44,7 +44,8 @@ static struct {
     unsigned        gen;            /* the tap's: frames of an older one are dropped */
     qframe_t       *q;
     int             qh, qn;
-    unsigned        dropped;
+    unsigned        dropped;        /* frames the full queue lost */
+    unsigned        queued;         /* frames taken from the tap */
     audio_out_status_t st;
     /* the WAV file, when that is the output (the thread's own) */
     char            wav_path[256];
@@ -150,6 +151,7 @@ static void on_frame(void *user, const vg_audio_t *a)
         f->pts = a->pts_us;
         f->samples = a->samples;
         ++A.qn;
+        ++A.queued;
         pthread_cond_signal(&A.cond);
     }
     pthread_mutex_unlock(&A.lock);
@@ -204,6 +206,7 @@ typedef struct {
     int             told_playing;
     uint64_t        start_at, start_cpu;  /* the thread's start, for its total at the end */
     uint64_t        played;             /* frames out, at AUDIO_OUT_RATE */
+    unsigned        frames, behind, bad;    /* camera frames: played, dropped (ahead), broken */
 } player_t;
 
 static void player_reset(player_t *p)
@@ -268,7 +271,9 @@ static void player_frame(player_t *p, const qframe_t *f)
     if (p->dec_failed || !p->dec) return;
     unsigned rate = 0, ch = 0;
     int n = audio_dec_frame(p->dec, f->data, f->len, p->pcm, AUDIO_DEC_MAX_SAMPLES, &rate, &ch);
+    if (n < 0) ++p->bad;
     if (n <= 0 || !rate || !ch) return;
+    ++p->frames;
     /* More than two channels: the first two. */
     const int16_t *in = p->pcm;
     unsigned in_ch = ch;
@@ -404,14 +409,17 @@ static void *audio_thread(void *arg)
         pthread_mutex_unlock(&A.lock);
         p.last_frame_at = mono_us();
         if (ahead_us <= (uint64_t)AUDIO_OUT_MAX_MS * 1000u) player_frame(&p, f);
+        else ++p.behind;
         pthread_mutex_lock(&A.lock);
     }
     pthread_mutex_unlock(&A.lock);
-    if (p.played) {
+    if (A.queued) {
         uint64_t wall = mono_us() - p.start_at, cpu = thread_cpu_us() - p.start_cpu;
         unsigned pm = wall ? (unsigned)(cpu * 1000u / wall) : 0;
-        vg_log("audio: %.1f s played in %.1f s, decoding and resampling took %.1f%% of a core",
-               (double)p.played / AUDIO_OUT_RATE, (double)wall / 1e6, pm / 10.0);
+        vg_log("audio: %.1f s played in %.1f s, decoding and resampling took %.1f%% of a core; camera frames: "
+               "%u taken, %u played, %u dropped behind the output, %u lost to a full queue, %u broken",
+               (double)p.played / AUDIO_OUT_RATE, (double)wall / 1e6, pm / 10.0, A.queued, p.frames, p.behind,
+               A.dropped, p.bad);
     }
     if (p.tap) stream_tap_close(p.tap);
     player_reset(&p);

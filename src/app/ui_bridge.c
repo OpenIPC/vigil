@@ -680,5 +680,6 @@ int ui_bridge_init(ui_model_t *m)
     m->out_volume = out_volume;
     /* The cameras' sound, where the board plays some (audio_out.h runs). */
     m->audio_select = hal_caps()->audio_out ? audio_out_select : NULL;
+    m->audio_selected = hal_caps()->audio_out ? audio_out_selected : NULL;
     return 0;
 }

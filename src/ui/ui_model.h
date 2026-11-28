@@ -559,6 +559,9 @@ typedef struct ui_model {
     /* The cameras' sound on the HDMI output: play channel `ch` (0-based),
      * -1 none; one at a time, never mixed. NULL: the board plays none. */
     void (*audio_select)(int ch);
+    /* What is heard now (vigild -a CH chose it before the UI came up), -1
+     * none; NULL as audio_select. */
+    int  (*audio_selected)(void);
 } ui_model_t;
 
 enum { UI_OUT_MARGINS = 1u, UI_OUT_PICTURE = 2u, UI_OUT_AUDIO = 4u };

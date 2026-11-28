@@ -167,6 +167,25 @@ placeholders for what comes next.
 
 ![Context menu with Split](../tests/ui/split_menu16.png)
 
+**Sound.** On a board that plays sound (SigmaStar; `hal_caps()->audio_out`)
+one camera is heard at a time, never two mixed (`src/core/audio_out.c`):
+
+- full screen (a double click, Enter, Split's 1 window): the camera shown,
+  unless the user turned it off there (the context menu's **Audio off**);
+  the next camera shown full screen is heard again;
+- in a grid: the tile the user picked, none at first: the context menu of
+  a camera that sends sound has **Audio from this camera** (and **Audio
+  off** on the one heard), `A` does the same on the selected tile, and the
+  selected tile shows a dim speaker among its icons that does it when
+  clicked.
+
+The tile heard shows the speaker in the accent colour. A camera without
+sound has neither the menu item nor a speaker. The volume and mute are
+Display → Output's (`display.hdmi_volume`, `hdmi_mute`).
+
+![Audio from this camera](../tests/ui/audio_menu.png)
+![The tile heard and the selected one's speaker](../tests/ui/audio_tile.png)
+
 **A submenu opens under the pointer**, as on a desktop: resting on Split
 for 200 ms (`duration.submenu_open` in `src/ui/theme.json`) opens it, so
 sweeping across the menu opens nothing; a click (or Enter, or Right)
@@ -837,6 +856,7 @@ longer opens the on-screen keyboard: type into it.
 | | `1`, `4`, `8`, `9`, `0` | 1, 4, 8, 9 or 16 windows, with the selected camera in view (up to what the platform shows) |
 | | PgUp / PgDn, `[` / `]` | previous / next page |
 | | `M`, F2 | main menu |
+| | `A` | the selected camera's sound, and off again (where the board plays sound) |
 | | Menu key, Shift+F10 | context menu of the selected camera; Right (or Enter) on Split opens it, Left or Esc closes it |
 | | Tab | to the navigation bar (it comes up while it has the focus) |
 | | Esc | close a menu or popup; from the navigation bar back to the tiles |
