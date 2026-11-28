@@ -744,6 +744,7 @@ int main(int argc, char **argv)
             snprintf(cam->snapshot_on_event, sizeof cam->snapshot_on_event, "off");
             cam->enabled = 1;
             snprintf(cam->ptz, sizeof cam->ptz, "auto");
+            snprintf(cam->talk, sizeof cam->talk, "auto");
         }
     }
     if (rec_dir) snprintf(cfg.record.path, sizeof cfg.record.path, "%s", strcmp(rec_dir, "none") ? rec_dir : "");
