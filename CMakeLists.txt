@@ -109,7 +109,6 @@ add_library(vigil_core STATIC
   src/core/md5.c
   src/core/mp4.c
   src/core/net.c
-  src/core/netip_cli.c
   src/core/netip_ctl.c
   src/core/netip_proto.c
   src/core/overscan.c

@@ -38,20 +38,19 @@
 #include <sys/socket.h>
 
 #include "cJSON.h"
-#include "netip_cli.h"
+#include "netip_ctl.h"
 #include "netip_proto.h"
 #include "ptz.h"
 #include "source.h"
 
 #define MSG_PTZ        1400
-#define CALL_SECS      3
 #define IDLE_CLOSE_MS  60000        /* the connection goes after a minute without a command */
 #define PRESET_START   65535
 #define PRESET_STOP    (-1)
 #define DEAD_ZONE      0.15
 
 typedef struct {
-    netip_cli_t c;
+    netip_ctl_t c;
 } netip_ptz_t;
 
 /* ---- the encoding (pure, tested) --------------------------------------------------------- */
@@ -108,7 +107,7 @@ int ptz_netip_body(char *out, size_t cap, unsigned session, const char *cmd, int
 static void hangup(void *v)
 {
     netip_ptz_t *n = v;
-    netip_cli_hangup(&n->c);
+    netip_ctl_hangup(&n->c);
 }
 
 /* One OPPTZControl, logged in first; tried once more on a new connection
@@ -117,18 +116,18 @@ static int ptz_cmd(netip_ptz_t *n, const char *cmd, int preset, int step, int to
 {
     for (int attempt = 0; attempt < 2; ++attempt) {
         int fresh = n->c.fd < 0;
-        if (netip_cli_login(&n->c, err, cap) < 0) return -1;
+        if (netip_ctl_login(&n->c, err, cap) < 0) return -1;
         char body[512];
         if (ptz_netip_body(body, sizeof body, n->c.session, cmd, n->c.channel, preset, step, tour) < 0) {
             snprintf(err, cap, "request too long");
             return -1;
         }
-        cJSON *r = netip_cli_call(&n->c, MSG_PTZ, body, CALL_SECS, err, cap);
+        cJSON *r = netip_ctl_call(&n->c, MSG_PTZ, body, err, cap);
         if (!r) {
             if (fresh) return -1;
             continue;                           /* a connection that had gone stale */
         }
-        int ret = netip_cli_ret(r);
+        int ret = netip_ctl_ret(r);
         cJSON_Delete(r);
         return ret;
     }
@@ -154,7 +153,7 @@ static void *create(const ptz_camera_t *cam, const volatile int *quit, char *err
 {
     netip_ptz_t *n = calloc(1, sizeof *n);
     if (!n) return NULL;
-    if (netip_cli_init(&n->c, cam->url, quit, err, cap) < 0) {
+    if (netip_ctl_init(&n->c, cam->url, quit, err, cap) < 0) {
         free(n);
         return NULL;
     }
@@ -164,7 +163,7 @@ static void *create(const ptz_camera_t *cam, const volatile int *quit, char *err
 static void destroy(void *v)
 {
     netip_ptz_t *n = v;
-    netip_cli_free(&n->c);
+    netip_ctl_close(&n->c);
     free(n);
 }
 
@@ -223,13 +222,13 @@ static void idle(void *v, long long idle_ms)
     netip_ptz_t *n = v;
     if (n->c.fd < 0) return;
     if (idle_ms >= IDLE_CLOSE_MS) {
-        netip_cli_hangup(&n->c);
+        netip_ctl_hangup(&n->c);
         return;
     }
     if (time(NULL) - n->c.last_sent >= n->c.alive) {
         char req[96], err[64];
         snprintf(req, sizeof req, "{\"Name\":\"KeepAlive\",\"SessionID\":\"0x%08X\"}", n->c.session);
-        cJSON *r = netip_cli_call(&n->c, NETIP_KEEPALIVE, req, CALL_SECS, err, sizeof err);
+        cJSON *r = netip_ctl_call(&n->c, NETIP_KEEPALIVE, req, err, sizeof err);
         cJSON_Delete(r);
     }
 }

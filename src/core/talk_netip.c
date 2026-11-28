@@ -34,14 +34,13 @@
 
 #include "audio_fmt.h"
 #include "cJSON.h"
-#include "netip_cli.h"
+#include "netip_ctl.h"
 #include "netip_proto.h"
 #include "talk.h"
 
 #define MSG_TALK_REQ    1430
 #define MSG_TALK_DATA   1432
 #define MSG_TALK_CLAIM  1434
-#define CALL_SECS       3
 #define FRAME_BYTES     320          /* 40 ms at 8 kHz, what XM clients send */
 
 /* ---- the encoding (pure, tested) --------------------------------------------------------- */
@@ -124,7 +123,7 @@ int talk_netip_has_talk(const char *json)
 /* ---- the backend ------------------------------------------------------------------------- */
 
 typedef struct {
-    netip_cli_t c;
+    netip_ctl_t c;
     vg_acodec_t codec;
     int         started;
     uint8_t     pend[FRAME_BYTES];  /* G.711 waiting to fill a message */
@@ -135,7 +134,7 @@ static void *create(const char *url, const volatile int *quit, char *err, size_t
 {
     netip_talk_t *t = calloc(1, sizeof *t);
     if (!t) return NULL;
-    if (netip_cli_init(&t->c, url, quit, err, cap) < 0) {
+    if (netip_ctl_init(&t->c, url, quit, err, cap) < 0) {
         free(t);
         return NULL;
     }
@@ -145,7 +144,7 @@ static void *create(const char *url, const volatile int *quit, char *err, size_t
 static void destroy(void *v)
 {
     netip_talk_t *t = v;
-    netip_cli_free(&t->c);
+    netip_ctl_close(&t->c);
     free(t);
 }
 
@@ -154,9 +153,9 @@ static char *ability(netip_talk_t *t, const char *name, char *err, size_t cap)
 {
     char req[128];
     snprintf(req, sizeof req, "{\"Name\":\"%s\",\"SessionID\":\"0x%08X\"}", name, t->c.session);
-    cJSON *r = netip_cli_call(&t->c, NETIP_ABILITY_GET, req, CALL_SECS, err, cap);
+    cJSON *r = netip_ctl_call(&t->c, NETIP_ABILITY_GET, req, err, cap);
     if (!r) return NULL;
-    char *text = netip_cli_ret(r) == 100 ? cJSON_PrintUnformatted(r) : NULL;
+    char *text = netip_ctl_ret(r) == 100 ? cJSON_PrintUnformatted(r) : NULL;
     cJSON_Delete(r);
     return text;
 }
@@ -191,9 +190,9 @@ static int ask(netip_talk_t *t, vg_acodec_t *codec, char *err, size_t cap)
 static int probe(void *v, vg_acodec_t *codec, char *err, size_t cap)
 {
     netip_talk_t *t = v;
-    if (netip_cli_login(&t->c, err, cap) < 0) return -1;
+    if (netip_ctl_login(&t->c, err, cap) < 0) return -1;
     int rc = ask(t, codec, err, cap);
-    netip_cli_hangup(&t->c);
+    netip_ctl_hangup(&t->c);
     return rc;
 }
 
@@ -202,9 +201,9 @@ static int optalk(netip_talk_t *t, int msgid, const char *action, char *err, siz
 {
     char body[256];
     if (talk_netip_body(body, sizeof body, t->c.session, action, t->codec) < 0) return -1;
-    cJSON *r = netip_cli_call(&t->c, msgid, body, CALL_SECS, err, cap);
+    cJSON *r = netip_ctl_call(&t->c, msgid, body, err, cap);
     if (!r) return -1;
-    int ret = netip_cli_ret(r);
+    int ret = netip_ctl_ret(r);
     cJSON_Delete(r);
     if (ret == 100 || ret == 515) return 0;
     if (ret == 503) snprintf(err, cap, "the camera is talking with another client (Ret 503)");
@@ -215,15 +214,15 @@ static int optalk(netip_talk_t *t, int msgid, const char *action, char *err, siz
 static int open_(void *v, vg_acodec_t *codec, unsigned *frame, char *err, size_t cap)
 {
     netip_talk_t *t = v;
-    if (netip_cli_login(&t->c, err, cap) < 0) return -1;
+    if (netip_ctl_login(&t->c, err, cap) < 0) return -1;
     int rc = ask(t, &t->codec, err, cap);
     if (rc) {
-        netip_cli_hangup(&t->c);
+        netip_ctl_hangup(&t->c);
         return rc;
     }
     if ((rc = optalk(t, MSG_TALK_CLAIM, "Claim", err, cap)) != 0 ||
         (rc = optalk(t, MSG_TALK_REQ, "Start", err, cap)) != 0) {
-        netip_cli_hangup(&t->c);
+        netip_ctl_hangup(&t->c);
         return rc;
     }
     t->started = 1;
@@ -247,7 +246,7 @@ static int send_(void *v, const uint8_t *g711, size_t n, char *err, size_t cap)
         uint8_t msg[8 + FRAME_BYTES];
         size_t len = talk_netip_frame(msg, t->codec, t->pend, FRAME_BYTES);
         t->pend_n = 0;
-        if (netip_cli_send(&t->c, MSG_TALK_DATA, msg, len, 0) < 0) {
+        if (netip_ctl_send(&t->c, MSG_TALK_DATA, msg, len, 0) < 0) {
             snprintf(err, cap, "the camera closed the talk connection");
             return -1;
         }
@@ -258,8 +257,8 @@ static int send_(void *v, const uint8_t *g711, size_t n, char *err, size_t cap)
 static int poll_(void *v, char *err, size_t cap)
 {
     netip_talk_t *t = v;
-    if (netip_cli_drain(&t->c, err, cap) < 0) return -1;
-    netip_cli_keepalive(&t->c);
+    if (netip_ctl_drain(&t->c, err, cap) < 0) return -1;
+    netip_ctl_keepalive(&t->c);
     return t->c.fd < 0 ? -1 : 0;
 }
 
@@ -276,7 +275,7 @@ static void close_(void *v)
         optalk(t, MSG_TALK_REQ, "Stop", err, sizeof err);
     }
     t->started = 0;
-    netip_cli_hangup(&t->c);
+    netip_ctl_hangup(&t->c);
 }
 
 const talk_drv_t talk_drv_netip = {
