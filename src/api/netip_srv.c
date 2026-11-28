@@ -55,6 +55,7 @@
 #include "events.h"
 #include "discovery.h"
 #include "log.h"
+#include "logs.h"
 #include "md5.h"
 #include "netip_proto.h"
 #include "netip_srv.h"
@@ -62,6 +63,7 @@
 #include "stream_tap.h"
 #include "sys_net.h"
 #include "users.h"
+#include "vg_random.h"
 
 #ifndef VIGIL_VERSION
 #define VIGIL_VERSION "0"
@@ -554,8 +556,10 @@ static int locked_out(uint32_t ip)
     return out;
 }
 
-static void login_result(uint32_t ip, int ok)
+/* Returns 1 when this failure starts a lockout. */
+static int login_result(uint32_t ip, int ok)
 {
+    int locked = 0;
     time_t now = mono();
     pthread_mutex_lock(&g_lock);
     size_t n = sizeof g_fail / sizeof g_fail[0], k = n, old = 0;
@@ -576,21 +580,22 @@ static void login_result(uint32_t ip, int ok)
         if (++g_fail[k].fails >= FAILS_MAX) {
             g_fail[k].fails = 0;
             g_fail[k].until = now + LOCK_SECS;
+            locked = 1;
         }
     }
     pthread_mutex_unlock(&g_lock);
+    return locked;
 }
 
 /* A session id nobody can guess: a second connection that names it gets
  * its login's media (do_monitor). 31 bits, never 0: some clients read
- * "0x%08X" into a signed int. 0, or -1 without randomness. */
+ * "0x%08X" into a signed int. 0, or -1 without strong randomness (just
+ * after power-on, before the kernel's pool is ready: vg_random.h). */
 static int session_id(uint32_t *s)
 {
-    int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
-    ssize_t n = fd < 0 ? -1 : read(fd, s, sizeof *s);
-    if (fd >= 0) close(fd);
+    int rc = vg_random(s, sizeof *s, VG_RAND_STRONG);
     *s &= 0x7fffffffu;
-    return n == (ssize_t)sizeof *s ? 0 : -1;
+    return rc;
 }
 
 static int do_login(conn_t *c, const netip_hdr_t *h, const cJSON *req)
@@ -603,20 +608,26 @@ static int do_login(conn_t *c, const netip_hdr_t *h, const cJSON *req)
     }
     unsigned perms = 0;
     char why[200] = "";
+    oplog_actor("", "netip", c->peer_s);
     int ok = users_login_netip(user, pass, &perms, why, sizeof why);
     if (ok != 1) {
-        login_result(c->peer, 0);
+        oplog_login(user, 0, 0, 0);
+        if (login_result(c->peer, 0)) oplog_lockout(FAILS_MAX, LOCK_SECS);
         vg_log("netip server: %s: login as '%.31s' refused%s%s", c->peer_s, user, why[0] ? ": " : "", why);
         reply_ret(c, h, "", 203);
         return -1;                          /* as XM devices: the connection ends */
     }
     login_result(c->peer, 1);
+    oplog_login(user, 1, 0, 1800);
     pthread_mutex_lock(&g_lock);
     uint32_t s = 0;
     for (int clash = 1; clash;) {
         if (session_id(&s) < 0) {
             pthread_mutex_unlock(&g_lock);
-            vg_log("netip server: %s: no random numbers (/dev/urandom) for a session", c->peer_s);
+            /* Refused rather than given a guessable id; XM clients log in
+             * again on their own. */
+            vg_log("netip server: %s: no random numbers for a session yet (just started): login refused, to be "
+                   "tried again", c->peer_s);
             reply_ret(c, h, "", 101);
             return -1;
         }

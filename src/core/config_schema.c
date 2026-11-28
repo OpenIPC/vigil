@@ -250,8 +250,14 @@ static int check_onvif_url(const char *v, char *msg, size_t cap)
     return check_word(v, msg, cap);
 }
 
+/* As onvif_url: the camera URL's user and password log in. */
+static int check_snapshot_url(const char *v, char *msg, size_t cap) { return check_onvif_url(v, msg, cap); }
+
+static const char *const off_on[] = { "off", "on", NULL };
+static const char *const snapshot_sources[] = { "auto", "camera", "nvr", NULL };
 static const char *const events_modes[] = { "auto", "netip", "onvif", "off", NULL };
 static const char *const audio_modes[] = { "auto", "off", NULL };
+static const char *const ptz_modes[] = { "auto", "netip", "onvif", "off", NULL };
 static const char *const on_full_values[] = { "overwrite", "stop", NULL };
 static const char *const nas_types[] = { "none", "cifs", "nfs", NULL };
 static const char *const ddns_providers[] = { "dyndns", "noip", "custom", NULL };
@@ -322,26 +328,63 @@ static const schema_field_t camera_fields[] = {
               "when it has them; netip; onvif (a NETIP camera's too); off." },
     { .key = "onvif_url", STR(config_camera_t, onvif_url), .def_str = "", .live = 1, .check = check_onvif_url,
       .label = "ONVIF address",
-      .help = "Its ONVIF device service for the events, http://host[:port]/onvif/device_service; "
+      .help = "Its ONVIF device service for the events and PTZ, http://host[:port]/onvif/device_service; "
               "the URL's user and password log in. Empty: found from its address." },
     { .key = "audio", ENUM(config_camera_t, audio, audio_modes), .def_str = "auto", .live = 1,
       .label = "Audio",
       .help = "The camera's sound (G.711, AAC or Opus, from its main stream): auto takes it when the "
               "camera sends some, for the HDMI output and vigild's RTSP and NETIP servers; off leaves "
               "it out. A change reconnects the camera's main stream." },
+    { .key = "ptz", ENUM(config_camera_t, ptz, ptz_modes), .def_str = "auto", .live = 1, .label = "PTZ",
+      .help = "How the camera is moved (pan, tilt, zoom, focus, presets). auto: NETIP's PTZ control for a "
+              "netip:// camera, ONVIF's PTZ service for the others when the camera has one; netip, onvif: "
+              "that one (an RTSP camera's NETIP on port 34567 of its host); off: no PTZ for this camera." },
+    { .key = "snapshot_url", STR(config_camera_t, snapshot_url), .def_str = "", .live = 1,
+      .check = check_snapshot_url, .label = "Snapshot URL",
+      .help = "Where the camera gives a JPEG over HTTP (http://host/cgi-bin/snapshot.cgi), for a camera "
+              "with neither NETIP nor ONVIF; the URL's user and password log in. Empty: the camera's "
+              "NETIP or ONVIF snapshot, else the recorder's own picture of it." },
+    { .key = "snapshot_on_event", ENUM(config_camera_t, snapshot_on_event, off_on), .def_str = "off", .live = 1,
+      .label = "Snapshots on events",
+      .help = "on: when the camera reports an event (motion, people, a line crossed, ...), "
+              "snapshot.event_count pictures are taken and kept, named after it." },
+};
+
+static const schema_field_t snapshot_fields[] = {
+    { .key = "path", STR(config_snapshot_t, path), .def_str = "", .live = 1, .check = check_rec_path,
+      .label = "Snapshot directory",
+      .help = "Where snapshots are kept; on a disk or a USB stick, never the flash. Empty: next to "
+              "record.path (/mnt/sda1/rec: /mnt/sda1/snapshots)." },
+    { .key = "source", ENUM(config_snapshot_t, source, snapshot_sources), .def_str = "auto", .live = 1,
+      .label = "Source",
+      .help = "auto: the camera's own JPEG (NETIP, ONVIF, snapshot_url: full size), else the picture the "
+              "recorder decodes for the screen; camera; nvr (only a channel on screen has one)." },
+    { .key = "max_mb", INT(config_snapshot_t, max_mb), .def_int = 1024, .min = 0, .max = 1000000, .live = 1,
+      .label = "Space (MB)", .help = "The oldest snapshots go when they take more. 0: no limit." },
+    { .key = "quality", INT(config_snapshot_t, quality), .def_int = 85, .min = 10, .max = 95, .live = 1,
+      .label = "JPEG quality", .help = "Of the recorder's own pictures (a camera's JPEG is kept as it comes)." },
+    { .key = "event_count", INT(config_snapshot_t, event_count), .def_int = 3, .min = 1, .max = 10, .live = 1,
+      .label = "Pictures per event", .help = "Taken when a camera with snapshot_on_event reports an event." },
+    { .key = "event_interval", INT(config_snapshot_t, event_interval), .def_int = 1, .min = 1, .max = 60,
+      .live = 1, .label = "Interval (s)", .help = "Between an event's pictures." },
+    { .key = "mail", BOOL(config_snapshot_t, mail), .def_int = 0, .live = 1, .label = "Mail them",
+      .help = "An event's pictures go to smtp.to as attachments (smtp.enabled)." },
 };
 
 static const schema_field_t record_fields[] = {
     { .key = "path", STR(config_record_t, path), .def_str = "", .live = 1, .check = check_rec_path,
       .label = "Recording directory",
-      .help = "Where the streams are recorded, as received. Empty: no recording." },
+      .help = "Where the streams are recorded, as received: the pool of chunks and its index "
+              "(docs/recording.md). Empty: no recording." },
     { .key = "segment", INT(config_record_t, segment), .def_int = 60, .min = 10, .max = 3600,
       .live = 1, .label = "Segment length (s)",
-      .help = "A new file starts at the first keyframe after this many seconds." },
+      .help = "Local inputs (a DVR board's own encoder) only, recorded as files of their own: a new "
+              "file starts at the first keyframe after this many seconds. Cameras go into the pool." },
     /* The writer remembers the files it made in a ring of SEG_KEEP_MAX. */
     { .key = "keep", INT(config_record_t, keep), .def_int = 3, .min = 0, .max = SEG_KEEP_MAX,
       .live = 1, .label = "Segments kept per camera",
-      .help = "0: all (the oldest recordings are deleted anyway when the disk runs low)." },
+      .help = "Local inputs only. 0: all (the oldest recordings are deleted anyway when the disk runs "
+              "low)." },
     { .key = "allow_rootfs", BOOL(config_record_t, allow_rootfs), .def_int = 0, .live = 1,
       .label = "Record onto the root filesystem",
       .help = "Off: recording waits until a disk is mounted where the path leads, and never "
@@ -352,6 +395,26 @@ static const schema_field_t record_fields[] = {
       .live = 1, .label = "When the disk is full",
       .help = "overwrite: the oldest recordings, whichever camera made them, make room; stop: "
               "recording stops (event \"REC disk full\") until there is room again." },
+    /* docs/recording.md: the pool, its chunks and its index. */
+    { .key = "chunk_mb", INT(config_record_t, chunk_mb), .def_int = 256, .min = 4, .max = 1024, .live = 1,
+      .label = "Chunk size (MiB)",
+      .help = "The pool's files, all this size, each one camera's stream for a while (256 MiB: about "
+              "8 minutes at 4 Mbit/s). Set when the pool is made; a pool keeps its own." },
+    { .key = "pool_mb", INT(config_record_t, pool_mb), .def_int = 0, .min = 0, .max = 100000000, .live = 1,
+      .label = "Pool size (MiB)",
+      .help = "The most the pool takes on the disk. 0: all of it but a reserve (2%, at least 1 GiB, "
+              "less on small media). A pool grows to a larger value, never shrinks." },
+    { .key = "fragment_s", INT(config_record_t, fragment_s), .def_int = 4, .min = 1, .max = 10, .live = 1,
+      .label = "Longest fragment (s)",
+      .help = "A fragment starts at every keyframe and at least this often." },
+    { .key = "flush_s", INT(config_record_t, flush_s), .def_int = 0, .min = 0, .max = 60, .live = 1,
+      .label = "Flush interval (s)",
+      .help = "How often what was written is forced to the disk: at most this much is lost in a "
+              "power cut. 0: 2 s on hard disks and shares, 5 s on flash (fewer small writes)." },
+    { .key = "index_save_s", INT(config_record_t, index_save_s), .def_int = 300, .min = 30, .max = 3600,
+      .live = 1, .label = "Index save interval (s)",
+      .help = "How often the chunk table is saved whole (and at every chunk closed); the journal "
+              "covers what came between." },
 };
 
 
@@ -745,6 +808,9 @@ static const schema_section_t sections[] = {
       .label = "Cameras", .help = "In tile order: the first is CAM1." },
     { .key = "record", .off = offsetof(vigil_config_t, record), .fields = record_fields,
       .n_fields = N(record_fields), .label = "Recording" },
+    { .key = "snapshot", .off = offsetof(vigil_config_t, snapshot), .fields = snapshot_fields,
+      .n_fields = N(snapshot_fields), .label = "Snapshots",
+      .help = "Still pictures of the cameras: taken from the live view, the API, and on camera events." },
 #define ARRAY(K, M, T, F, L, H) \
     { .key = K, .is_array = 1, .off = offsetof(vigil_config_t, M), \
       .count_off = offsetof(vigil_config_t, n_##M##s), .item_size = sizeof(T), \

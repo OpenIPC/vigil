@@ -54,15 +54,34 @@ typedef struct {
     char events[8];                 /* "auto" | "netip" | "onvif" | "off" (ch_events_mode) */
     char onvif_url[160];            /* "": found from the camera's address */
     char audio[8];                  /* "auto" | "off" (channels_config_t.audio_off) */
+    char ptz[8];                    /* "auto" | "netip" | "onvif" | "off" (ptz.h) */
+    char snapshot_url[256];         /* "": the camera's own (NETIP, ONVIF), else the decoder's */
+    char snapshot_on_event[4];      /* "off" | "on" */
 } config_camera_t;
 
 typedef struct {
-    char path[192];                 /* seg_writer_t.dir; "" = not recording */
-    int  segment;                   /* seconds */
-    int  keep;                      /* segments per camera, 0 = all */
+    char path[192];                 /* the pool's directory (rec_store.h); "" = not recording */
+    int  segment;                   /* seconds; local inputs' segments only (seg_writer.h) */
+    int  keep;                      /* segments per camera, 0 = all; local inputs only */
     int  allow_rootfs;              /* the root filesystem counts as a disk (rec_place.h) */
-    char on_full[12];               /* "overwrite" | "stop" (seg_writer.h) */
+    char on_full[12];               /* "overwrite" | "stop" */
+    int  chunk_mb;                  /* chunk size of a new pool */
+    int  pool_mb;                   /* the most the pool takes; 0: the target less its reserve */
+    int  fragment_s;                /* longest fragment */
+    int  flush_s;                   /* 0: by the medium */
+    int  index_save_s;              /* chunk table save interval */
 } config_record_t;
+
+/* Still pictures (snapshot.h, snap_store.h). */
+typedef struct {
+    char path[192];                 /* "": next to record.path (snap_store.h) */
+    char source[8];                 /* "auto" | "camera" | "nvr" */
+    int  max_mb;                    /* the directory's cap; 0: no limit */
+    int  quality;                   /* the NVR's own JPEGs, 10..95 */
+    int  event_count;               /* pictures per camera event */
+    int  event_interval;            /* seconds between them */
+    int  mail;                      /* send them with smtp */
+} config_snapshot_t;
 
 /* A camera's week: one letter per half hour, 48 a day (rec_sched.h). */
 #define CONFIG_DAY_SLOTS 48
@@ -218,6 +237,7 @@ typedef struct {
     int             n_cameras;
     config_camera_t cameras[CHANNEL_MAX];
     config_record_t record;
+    config_snapshot_t snapshot;
     int             n_schedules;
     config_sched_t  schedule[CHANNEL_MAX];
     int             n_quotas;
@@ -255,6 +275,11 @@ void config_defaults(vigil_config_t *c);
 void config_trim(vigil_config_t *c);
 
 void config_to_channels(const vigil_config_t *c, channels_config_t *cc);
+
+/* The recording store's settings (rec_store.h); owner and host are the
+ * caller's to fill. */
+struct rec_store_cfg;
+void config_to_store(const vigil_config_t *c, struct rec_store_cfg *rc);
 
 /* The cameras' weeks (record schedule) for rec_sched_set; returns the
  * number of entries (CHANNEL_MAX). A camera listed twice: the last wins. */
@@ -370,6 +395,27 @@ config_rc_t config_put_json(const char *section, const char *body, size_t len,
  * from generation `gen` cannot overwrite a newer change it has not seen. */
 config_rc_t config_put_json_at(const char *section, const char *body, size_t len, unsigned gen,
                                schema_errors_t *errs);
+
+/* ---- configuration exports (src/api/backup.c) ---------------------------------------
+ * A password of the settings on its way into or out of an export: `in`
+ * (as it is in memory, or as the export has it) into `out` (cap bytes,
+ * enough for a sealed value), "" to leave it out. 0, or -1 to stop. */
+typedef int (*config_secret_fn)(void *ctx, const char *aad, const char *in, char *out, size_t cap);
+
+/* `c` as the YAML of an export, every password through `fn`. malloc'd, or
+ * NULL with `err`. */
+char *config_export_text(const vigil_config_t *c, config_secret_fn fn, void *ctx, char *err, size_t cap);
+
+/* The settings of an export's YAML into `c`, every password through `fn`
+ * (opened). As when the file is loaded, a key this vigild does not know is
+ * skipped and a missing one gets its default. 0, or -1 with `errs`. */
+int config_import_text(const char *text, size_t len, config_secret_fn fn, void *ctx, vigil_config_t *c,
+                       schema_errors_t *errs);
+
+/* Replace the whole configuration with `c` (an import, a reset), checked
+ * as config_put_json checks a document, saved (the passwords sealed with
+ * the key in force), then in force. */
+config_rc_t config_replace(const vigil_config_t *c, schema_errors_t *errs);
 
 /* The settings in force as JSON text (malloc'd; NULL for an unknown
  * section). `redact` hides camera passwords. */
