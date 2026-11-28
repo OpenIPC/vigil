@@ -13,7 +13,8 @@ records CAM2 and is latched; CAM2's alarm input records it in the
 schedule's motion hours. Then: the alarm listed with its actions, the
 WebSocket's alarm messages, the mail (one for the burst), the posts, the
 preset, the latched alarm after its stop, acknowledging it, the cooldown,
-recording kept on by the alarm input, and logins locked out as an alarm.
+recording kept on by the alarm input, the snapshot attached to the mail,
+and logins locked out as an alarm.
 """
 import base64
 import http.client
@@ -201,7 +202,7 @@ def main():
 
         # ---- the rules, as the Alarm page saves them
         rules = [rule("motion", 2, popup=True, toast=True, mail=True, center=True, ptz_camera=1, ptz_preset="3",
-                      record=True, latch=True, cooldown=20),
+                      record=True, latch=True, cooldown=20, snapshot=True),
                  rule("alarm_input", 2, toast=False, record=True),
                  rule("motion", 0, enabled=False)]
         st, _, err = api.json("PUT", "/api/v1/config/alarm_rules", rules)
@@ -225,7 +226,7 @@ def main():
         check(wait_for(lambda: active("motion", 2), 5), "CAM2 motion listed")
         a = (active("motion", 2) or [{}])[0]
         check(a.get("armed") and a.get("active") and a.get("latched") and not a.get("acknowledged") and
-              set(a.get("actions", [])) == {"popup", "toast", "record", "mail", "center", "ptz"} and a.get("rule") == 0,
+              set(a.get("actions", [])) == {"popup", "toast", "record", "snapshot", "mail", "center", "ptz"} and a.get("rule") == 0,
               "armed by CAM2's own rule, its actions ran: %s" % a)
         check(not active("motion", 1), "CAM1 has none")
         check(wait_for(lambda: ws.find(lambda m: m["type"] == "alarm" and m["data"]["state"] == "start" and
@@ -240,6 +241,8 @@ def main():
         m = smtp.mails[0] if smtp.mails else {"rcpt": [], "text": ""}
         check(m["rcpt"] == ["guard@example.org"] and "CAM2 Yard: Motion" in m["text"],
               "to alarm_actions.mail_to, about CAM2's motion: %s %s" % (m["rcpt"], m["text"][-300:]))
+        check("image/jpeg" in m["text"] and "motion" in m["text"].split("image/jpeg", 1)[-1][:300],
+              "the rule's snapshot attached, named after the alarm")
         check(rec_state(2) in ("recording", "ready"), "CAM2 records in its motion hours (%s)" % rec_state(2))
 
         # ---- its stop: latched, still listed until acknowledged
