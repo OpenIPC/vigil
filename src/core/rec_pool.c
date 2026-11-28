@@ -67,7 +67,10 @@ static int write_all(rec_pool_t *p, int fd, const void *buf, size_t n, off_t off
     while (n) {
         ssize_t w = io_pwrite(p, fd, b, n, off);
         if (w < 0 && errno == EINTR) continue;
-        if (w <= 0) return -1;
+        if (w <= 0) {
+            p->io_errors++;
+            return -1;
+        }
         b += w;
         n -= (size_t)w;
         off += w;
@@ -77,7 +80,9 @@ static int write_all(rec_pool_t *p, int fd, const void *buf, size_t n, off_t off
 
 static int io_sync(rec_pool_t *p, int fd)
 {
-    return p->io.fdatasync ? p->io.fdatasync(fd) : fdatasync(fd);
+    int rc = p->io.fdatasync ? p->io.fdatasync(fd) : fdatasync(fd);
+    if (rc < 0) p->io_errors++;
+    return rc;
 }
 
 static int read_all(int fd, void *buf, size_t n, off_t off)
@@ -807,18 +812,30 @@ int rec_pool_mount(rec_pool_t *p, const rec_pool_cfg_t *cfg, time_t now)
     snprintf(p->dir, sizeof p->dir, "%s", cfg->path);
     pthread_mutex_unlock(&p->mu);
     char sub[300];
-    if (mkdirs(p->dir) < 0) return fail(p, RP_ERROR, "cannot create %.100s: %s", p->dir);
-    path_of(p, "pool", sub, sizeof sub);
-    if (mkdir(sub, 0755) < 0 && errno != EEXIST) return fail(p, RP_ERROR, "cannot create %.100s: %s", sub);
-    path_of(p, "index", sub, sizeof sub);
-    if (mkdir(sub, 0755) < 0 && errno != EEXIST) return fail(p, RP_ERROR, "cannot create %.100s: %s", sub);
+    if (cfg->readonly) {
+        /* Playback only: nothing is made, a pool must be there. */
+        struct stat st;
+        rec_pool_chunk_path(p, 0, sub, sizeof sub);
+        char idf[300];
+        path_of(p, "vigil-rec.id", idf, sizeof idf);
+        if (stat(idf, &st) < 0 && stat(sub, &st) < 0) {
+            errno = ENOENT;
+            return fail(p, RP_ERROR, "%.100s: no recordings there: %s", p->dir);
+        }
+    } else {
+        if (mkdirs(p->dir) < 0) return fail(p, RP_ERROR, "cannot create %.100s: %s", p->dir);
+        path_of(p, "pool", sub, sizeof sub);
+        if (mkdir(sub, 0755) < 0 && errno != EEXIST) return fail(p, RP_ERROR, "cannot create %.100s: %s", sub);
+        path_of(p, "index", sub, sizeof sub);
+        if (mkdir(sub, 0755) < 0 && errno != EEXIST) return fail(p, RP_ERROR, "cannot create %.100s: %s", sub);
+    }
 
     id_t_ id;
     int fresh = 0, readonly = 0;
     if (id_read(p->dir, &id) == 0) {
         p->pool_id = id.pool_id;
         p->chunk_bytes = id.chunk_mb << 20;
-        readonly = cfg->owner[0] && id.owner[0] && strcmp(cfg->owner, id.owner);
+        readonly = cfg->readonly || (cfg->owner[0] && id.owner[0] && strcmp(cfg->owner, id.owner));
     } else {
         /* No id: chunks of a pool whose id file is gone take theirs. */
         char c0[300];
@@ -833,11 +850,16 @@ int rec_pool_mount(rec_pool_t *p, const rec_pool_cfg_t *cfg, time_t now)
             id.chunk_mb = (unsigned)(st.st_size >> 20);
             rec_note("%s has chunks but no vigil-rec.id: taking pool %016llx", p->dir,
                    (unsigned long long)id.pool_id);
+        } else if (cfg->readonly) {
+            if (fd >= 0) close(fd);
+            errno = ENOENT;
+            return fail(p, RP_ERROR, "%.100s: no recording pool there: %s", p->dir);
         } else {
             id.pool_id = random_id();
             id.chunk_mb = cfg->chunk_mb;
             fresh = 1;
         }
+        readonly = cfg->readonly;
         if (fd >= 0) close(fd);
         p->pool_id = id.pool_id;
         p->chunk_bytes = id.chunk_mb << 20;
@@ -951,7 +973,9 @@ int rec_pool_mount(rec_pool_t *p, const rec_pool_cfg_t *cfg, time_t now)
     snprintf(p->media, sizeof p->media, "%s", kind);
     p->flush_s = cfg->flush_s ? cfg->flush_s : fl;
     p->state = readonly ? RP_READONLY : RP_READY;
-    if (readonly)
+    if (readonly && cfg->readonly)
+        snprintf(p->why, sizeof p->why, "read only (%s's pool)", id.host[0] ? id.host : id.owner[0] ? id.owner : "a recorder");
+    else if (readonly)
         snprintf(p->why, sizeof p->why, "owned by %s (%s)", id.host[0] ? id.host : "another recorder", id.owner);
     else p->why[0] = 0;
     p->mounted = 1;
@@ -1508,6 +1532,40 @@ static int64_t map_time(rec_wstream_t *w, const rec_au_t *au)
     return p;
 }
 
+static void clock_get(const rec_wstream_t *w, rec_wclock_t *c)
+{
+    *c = (rec_wclock_t){ .clock = w->clock, .anchor_pts = w->anchor_pts, .anchor_tick = w->anchor_tick,
+                         .last_p = w->last_p, .last_dur = w->last_dur, .last_end = w->last_end,
+                         .last_raw = w->last_raw, .avg = w->avg, .sum_int = w->sum_int, .n_int = w->n_int,
+                         .bframes = w->bframes };
+}
+
+void rec_pool_clock_set(rec_pool_t *p, int cam, int stream, const rec_wclock_t *c)
+{
+    if (cam < 0 || cam >= REC_CAMS || stream < 0 || stream >= REC_STREAMS) return;
+    rec_wstream_t *w = &p->ws[cam][stream];
+    w->clock = c->clock;
+    w->anchor_pts = c->anchor_pts;
+    w->anchor_tick = c->anchor_tick;
+    w->last_p = c->last_p;
+    w->last_dur = c->last_dur;
+    w->last_end = c->last_end;
+    w->last_raw = c->last_raw;
+    w->avg = c->avg;
+    w->sum_int = c->sum_int;
+    w->n_int = c->n_int;
+    w->bframes = c->bframes;
+}
+
+/* Another target takes the stream's next chunk (rec_store.c decides):
+ * the AU is not written here. */
+static int moves_on(rec_pool_t *p, const rec_au_t *au)
+{
+    if (!p->on_chunk || !p->on_chunk(p->on_chunk_user, p, au->cam, au->stream)) return 0;
+    p->moved = 1;
+    return 1;
+}
+
 static int same_format(const rec_wstream_t *w, const rec_au_t *au, unsigned wd, unsigned ht)
 {
     if (w->codec != au->codec || w->width != wd || w->height != ht || w->n_ps != au->n_ps) return 0;
@@ -1518,12 +1576,14 @@ static int same_format(const rec_wstream_t *w, const rec_au_t *au, unsigned wd, 
 
 void rec_pool_put(rec_pool_t *p, const rec_au_t *au)
 {
+    p->moved = 0;
     if (!p->mounted || p->state != RP_READY || au->cam >= REC_CAMS || au->stream >= REC_STREAMS) return;
     rec_wstream_t *w = &p->ws[au->cam][au->stream];
     w->last_au = (time_t)(au->wall_us / 1000000);
     if (au->gap) w->gap_next = 1;
     if (w->need_key && !au->key) return;
     if (au->key) {
+        clock_get(w, &p->clk_key);
         w->need_key = 0;
         /* Sound of another format than the chunk's (or sound where it has
          * none): a chunk of its own from this keyframe on. */
@@ -1560,7 +1620,7 @@ void rec_pool_put(rec_pool_t *p, const rec_au_t *au)
     }
     int64_t pt = map_time(w, au);
     if (!w->open) {
-        if (!au->key || chunk_open(p, w, au->cam, au->stream, pt) < 0) {
+        if (!au->key || moves_on(p, au) || chunk_open(p, w, au->cam, au->stream, pt) < 0) {
             w->need_key = 1;
             return;
         }
@@ -1580,9 +1640,9 @@ void rec_pool_put(rec_pool_t *p, const rec_au_t *au)
                 /* no room for a whole GOP, but for this AU: on to the next keyframe */
             } else {
                 chunk_close(p, w);
-                if (!au->key || chunk_open(p, w, au->cam, au->stream, pt) < 0) {
+                if (!au->key || moves_on(p, au) || chunk_open(p, w, au->cam, au->stream, pt) < 0) {
                     w->need_key = 1;
-                    w->gap_next = 1;
+                    w->gap_next = !p->moved;
                     return;
                 }
                 vgix = (uint32_t)rec_vgix_size(2, 0) + 64;
@@ -1967,6 +2027,32 @@ void rec_pool_abandon(rec_pool_t *p)
     pthread_mutex_lock(&p->mu);
     p->state = RP_OFF;
     pthread_mutex_unlock(&p->mu);
+}
+
+void rec_pool_offline(rec_pool_t *p, const char *why)
+{
+    pthread_mutex_lock(&p->mu);
+    for (int c = 0; c < REC_CAMS; ++c)
+        for (int s = 0; s < REC_STREAMS; ++s) {
+            if (p->ws[c][s].fd >= 0 && p->ws[c][s].open) close(p->ws[c][s].fd);
+            ws_reset(&p->ws[c][s]);
+        }
+    if (p->journal_fd >= 0) close(p->journal_fd);
+    if (p->events_fd >= 0) close(p->events_fd);
+    p->journal_fd = p->events_fd = -1;
+    free(p->ev_pend);
+    p->ev_pend = NULL;
+    p->n_ev_pend = p->cap_ev_pend = 0;
+    p->ev_cap = 0;
+    p->mounted = 0;
+    p->rebuilding = 0;
+    memset(p->active, 0, sizeof p->active);
+    p->state = RP_OFFLINE;
+    snprintf(p->why, sizeof p->why, "%s", why ? why : "offline");
+    pthread_mutex_unlock(&p->mu);
+    free(p->jbuf);
+    p->jbuf = NULL;
+    p->jlen = p->jcap = 0;
 }
 
 int rec_pool_takeover(rec_pool_t *p, time_t now)

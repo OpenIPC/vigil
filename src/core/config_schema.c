@@ -145,6 +145,50 @@ static int check_channels(const char *v, char *msg, size_t cap)
     return 0;
 }
 
+/* A target's or a group's name: letters, digits, "-", "_"; 1..23. */
+static int check_name(const char *v, char *msg, size_t cap)
+{
+    size_t n = strspn(v, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_");
+    if (v[n] || n > 23) {
+        snprintf(msg, cap, "letters, digits, - and _ only, at most 23");
+        return -1;
+    }
+    return 0;
+}
+
+/* A disk by what stays when the devices are named anew: uuid:, label:,
+ * or dev: (the device's name, which does not stay). */
+static int check_disk_id(const char *v, char *msg, size_t cap)
+{
+    if (!*v) return 0;
+    const char *val = !strncmp(v, "uuid:", 5) || !strncmp(v, "dev:", 4) ? strchr(v, ':') + 1
+                    : !strncmp(v, "label:", 6) ? v + 6 : NULL;
+    size_t n = val ? strspn(val, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.") : 0;
+    if (!val || !*val || val[n]) {
+        snprintf(msg, cap, "uuid:<filesystem UUID>, label:<label> or dev:<device>");
+        return -1;
+    }
+    return 0;
+}
+
+/* A directory under a mount point: relative, no "." or "..". */
+static int check_rel_dir(const char *v, char *msg, size_t cap)
+{
+    if (v[0] == '/') {
+        snprintf(msg, cap, "relative to the disk (rec, nvr/rec)");
+        return -1;
+    }
+    char abs[80];
+    snprintf(abs, sizeof abs, "/%s", v);
+    return check_rec_path(abs, msg, cap);
+}
+
+/* "all", "" or channels. */
+static int check_group_cams(const char *v, char *msg, size_t cap)
+{
+    return strcmp(v, "all") ? check_channels(v, msg, cap) : 0;
+}
+
 /* A host name or an IPv4 address; "" = not set. */
 static int check_host(const char *v, char *msg, size_t cap)
 {
@@ -287,6 +331,7 @@ static const char *const events_modes[] = { "auto", "netip", "onvif", "off", NUL
 static const char *const audio_modes[] = { "auto", "off", NULL };
 static const char *const ptz_modes[] = { "auto", "netip", "onvif", "off", NULL };
 static const char *const on_full_values[] = { "overwrite", "stop", NULL };
+static const char *const rec_roles[] = { "record", "redundant", "read-only", NULL };
 static const char *const nas_types[] = { "none", "cifs", "nfs", NULL };
 static const char *const ddns_providers[] = { "dyndns", "noip", "custom", NULL };
 static const char *const smtp_security[] = { "none", "starttls", "tls", NULL };
@@ -462,6 +507,37 @@ static const schema_field_t record_fields[] = {
 #define ALL_DAY "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"
 #define DAY(K, I, L) { .key = K, STR(config_sched_t, day[I]), .def_str = ALL_DAY, .live = 1, \
                        .check = check_slots, .label = L }
+
+static const schema_field_t rec_target_fields[] = {
+    { .key = "id", STR(config_rec_target_t, id), .required = 1, .live = 1, .check = check_name, .label = "Name",
+      .help = "The target's name in the status, the groups and the log (sata, usb1, nas)." },
+    { .key = "disk", STR(config_rec_target_t, disk), .def_str = "", .live = 1, .check = check_disk_id,
+      .label = "Disk",
+      .help = "The disk, as what stays when devices are named anew (a USB stick found before the SATA disk "
+              "makes the disk sdb): uuid:<its filesystem's UUID>, label:<its label>, or dev:sda1 (by the "
+              "name, which does not stay). The pool goes into `dir` wherever it is mounted. Empty: `path`." },
+    { .key = "dir", STR(config_rec_target_t, dir), .def_str = "rec", .live = 1, .check = check_rel_dir,
+      .label = "Directory on the disk", .help = "With a disk: the pool's directory under its mount point." },
+    { .key = "path", STR(config_rec_target_t, path), .def_str = "", .live = 1, .check = check_rec_path,
+      .label = "Directory",
+      .help = "Without a disk: the pool's directory (a share's, /mnt/nas/rec; a fixed mount's)." },
+    { .key = "role", ENUM(config_rec_target_t, role, rec_roles), .def_str = "record", .live = 1, .label = "Role",
+      .help = "record: its group's cameras record here; redundant: a second copy of its group's cameras "
+              "(the group's targets all redundant); read-only: playback only (a disk from another recorder, "
+              "an old pool)." },
+    { .key = "group", STR(config_rec_target_t, group), .def_str = "", .live = 1, .check = check_name,
+      .label = "Group", .help = "The disk group it belongs to (record_groups); empty: main." },
+};
+
+static const schema_field_t rec_group_fields[] = {
+    { .key = "name", STR(config_rec_group_t, name), .required = 1, .live = 1, .check = check_name,
+      .label = "Group", .help = "The group's name, as record_targets[].group names it." },
+    { .key = "cameras", STR(config_rec_group_t, cameras), .def_str = "", .live = 1, .check = check_group_cams,
+      .label = "Cameras",
+      .help = "The channels that record into this group (\"1,3\"), \"all\", or none. A camera in no group "
+              "records into the first record target's group; in a redundant group, a camera is copied there "
+              "as well." },
+};
 
 static const schema_field_t sched_fields[] = {
     { .key = "camera", INT(config_sched_t, camera), .min = 1, .max = CHANNEL_MAX, .required = 1,
@@ -928,6 +1004,34 @@ int config_check_ports(const vigil_config_t *c, schema_errors_t *errs)
     return rc;
 }
 
+int config_check_targets(const vigil_config_t *c, schema_errors_t *errs)
+{
+    int rc = 0;
+    for (int i = 0; i < c->n_rec_targets; ++i) {
+        const config_rec_target_t *t = &c->rec_target[i];
+        char path[48];
+        snprintf(path, sizeof path, "record_targets[%d]", i);
+        if (!t->id[0] || (!t->disk[0] && !t->path[0])) {
+            schema_error(errs, path, !t->id[0] ? "an id" : "a disk or a path");
+            rc = -1;
+        }
+        for (int k = 0; k < i; ++k)
+            if (!strcmp(c->rec_target[k].id, t->id)) {
+                schema_error(errs, path, "id %s is record_targets[%d]'s already", t->id, k);
+                rc = -1;
+            }
+    }
+    for (int i = 0; i < c->n_rec_groups; ++i)
+        for (int k = 0; k < i; ++k)
+            if (!strcmp(c->rec_group[k].name, c->rec_group[i].name)) {
+                char path[48];
+                snprintf(path, sizeof path, "record_groups[%d]", i);
+                schema_error(errs, path, "group %s is listed already", c->rec_group[i].name);
+                rc = -1;
+            }
+    return rc;
+}
+
 #define N(a) (int)(sizeof(a) / sizeof((a)[0]))
 
 static const schema_section_t sections[] = {
@@ -937,6 +1041,18 @@ static const schema_section_t sections[] = {
       .label = "Cameras", .help = "In tile order: the first is CAM1." },
     { .key = "record", .off = offsetof(vigil_config_t, record), .fields = record_fields,
       .n_fields = N(record_fields), .label = "Recording" },
+    { .key = "record_targets", .is_array = 1, .off = offsetof(vigil_config_t, rec_target),
+      .count_off = offsetof(vigil_config_t, n_rec_targets), .item_size = sizeof(config_rec_target_t),
+      .max_items = CONFIG_REC_TARGETS, .fields = rec_target_fields, .n_fields = N(rec_target_fields),
+      .label = "Recording targets",
+      .help = "The disks and shares recorded onto, each with a pool of its own. None: record.path is the one "
+              "target (named main)." },
+    { .key = "record_groups", .is_array = 1, .off = offsetof(vigil_config_t, rec_group),
+      .count_off = offsetof(vigil_config_t, n_rec_groups), .item_size = sizeof(config_rec_group_t),
+      .max_items = CONFIG_REC_GROUPS, .fields = rec_group_fields, .n_fields = N(rec_group_fields),
+      .label = "Disk groups",
+      .help = "Which cameras record into which targets: a group is one ring over its targets. None: every "
+              "camera into every target." },
     { .key = "snapshot", .off = offsetof(vigil_config_t, snapshot), .fields = snapshot_fields,
       .n_fields = N(snapshot_fields), .label = "Snapshots",
       .help = "Still pictures of the cameras: taken from the live view, the API, and on camera events." },

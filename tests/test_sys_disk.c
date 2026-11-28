@@ -411,9 +411,64 @@ static void test_nas(void)
     fake_done();
 }
 
+/* A disk named by its filesystem's UUID is found wherever it is mounted:
+ * a USB stick found first takes sda, the SATA disk becomes sdb. */
+static void test_ident(void)
+{
+    setup();
+    unsigned char sb[2048] = { 0 };
+    sb[0x438] = 0x53;
+    sb[0x439] = 0xEF;
+    for (int i = 0; i < 16; ++i) sb[0x468 + i] = (unsigned char)(0x10 + i);
+    memcpy(sb + 0x478, "vigil", 5);
+    unsigned char fat[512] = { 0 };
+    memcpy(fat + 0x52, "FAT32   ", 8);
+    fat[0x43] = 0xEF; fat[0x44] = 0xCD; fat[0x45] = 0xAB; fat[0x46] = 0x89;
+    memcpy(fat + 0x47, "STICK      ", 11);
+    fat[510] = 0x55;
+    fat[511] = 0xAA;
+    /* at the first boot: sda the SATA disk (ext4), sdc the stick (FAT32) */
+    fake_dev("sda1", 2 * MIB, 0, sb, sizeof sb);
+    fake_file("/sys/block/sdc/sdc1/partition", "1\n");
+    fake_file("/sys/block/sdc/sdc1/size", "4096\n");
+    fake_dev("sdc1", 2 * MIB, 0, fat, sizeof fat);
+    fake_mkdir("/mnt/sdc1");
+    fake_file("/proc/mounts", "/dev/sda1 /mnt/sda1 ext4 rw 0 0\n/dev/sdc1 /mnt/sdc1 vfat rw 0 0\n");
+    sys_disk_t d[SYS_DISK_MAX];
+    int n = sys_disk_list(d, SYS_DISK_MAX, NULL);
+    const sys_disk_t *a1 = get(d, n, "sda1"), *c1 = get(d, n, "sdc1");
+    CHECK(a1 && !strcmp(a1->uuid, "10111213-1415-1617-1819-1a1b1c1d1e1f") && !strcmp(a1->label, "vigil"),
+          "ext4: UUID %s, label %s", a1 ? a1->uuid : "", a1 ? a1->label : "");
+    CHECK(c1 && !strcmp(c1->uuid, "89AB-CDEF") && !strcmp(c1->label, "STICK"), "FAT32: serial %s, label %s",
+          c1 ? c1->uuid : "", c1 ? c1->label : "");
+    char id[80], mnt[128], name[32], why[96];
+    sys_disk_ident(a1, id, sizeof id);
+    CHECK(!strcmp(id, "uuid:10111213-1415-1617-1819-1a1b1c1d1e1f"), "the disk's identity: %s", id);
+    CHECK(sys_disk_find(id, mnt, sizeof mnt, name, sizeof name, why, sizeof why) == 0 && !strcmp(mnt, "/mnt/sda1") &&
+          !strcmp(name, "sda1"), "found at %s (%s)", mnt, name);
+    CHECK(sys_disk_find("uuid:89ab-cdef", mnt, sizeof mnt, NULL, 0, why, sizeof why) == 0 && !strcmp(mnt, "/mnt/sdc1"),
+          "a FAT serial in any case: %s", mnt);
+    /* the next boot: the stick is sda, the disk sdc */
+    fake_dev("sda1", 2 * MIB, 0, fat, sizeof fat);
+    fake_dev("sdc1", 2 * MIB, 0, sb, sizeof sb);
+    CHECK(sys_disk_find(id, mnt, sizeof mnt, name, sizeof name, why, sizeof why) == 0 && !strcmp(mnt, "/mnt/sdc1") &&
+          !strcmp(name, "sdc1"), "the disk followed: %s (%s)", mnt, name);
+    fake_file("/proc/mounts", "/dev/sda1 /mnt/sda1 vfat rw 0 0\n");
+    CHECK(sys_disk_find(id, mnt, sizeof mnt, NULL, 0, why, sizeof why) < 0 && strstr(why, "sdc1 is not mounted"),
+          "there, not mounted: %s", why);
+    fake_dev("sdc1", 2 * MIB, 0, fat, sizeof fat);
+    CHECK(sys_disk_find(id, mnt, sizeof mnt, NULL, 0, why, sizeof why) < 0 && !strcmp(why, "not connected"),
+          "gone: %s", why);
+    CHECK(sys_disk_find("label:STICK", mnt, sizeof mnt, NULL, 0, why, sizeof why) == 0 && !strcmp(mnt, "/mnt/sda1"),
+          "by label: %s", mnt);
+    CHECK(sys_disk_find("sda1", mnt, sizeof mnt, NULL, 0, why, sizeof why) < 0, "not an identity: %s", why);
+    fake_done();
+}
+
 void test_sys_disk(void)
 {
     test_list();
+    test_ident();
     test_refusals();
     test_format();
     test_mount();

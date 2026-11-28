@@ -51,11 +51,26 @@ typedef struct {
     char state[24];                 /* "recording" (the recording directory is on it),
                                        "mounted", "read-only", "not mounted",
                                        "unformatted", "no medium", "system", "error" */
+    char uuid[40];                  /* the filesystem's UUID, as blkid shows it ("" none) */
+    char label[32];                 /* its label */
+    int  usb;                       /* on a USB bus (the disk's /sys/block/<disk> path) */
 } sys_disk_t;
 
 /* Every disk, each followed by its partitions; `rec_path` (may be NULL or
  * "") marks the one recorded onto. Returns how many were filled. */
 int sys_disk_list(sys_disk_t *out, int max, const char *rec_path);
+
+/* Where the disk named `ident` is mounted: "uuid:<UUID>" (its
+ * filesystem's, any case), "label:<label>", "dev:<device>". 0 with
+ * `mnt`, or -1 with `why` ("not connected", "sdb1 is not mounted").
+ * `name` (may be NULL) gets the device found. What lets a recording
+ * target follow its disk when the devices are named anew (a USB stick
+ * found before the SATA disk). */
+int sys_disk_find(const char *ident, char *mnt, size_t cap, char *name, size_t ncap, char *why, size_t wcap);
+
+/* A partition's identity for record_targets[].disk: "uuid:..." when its
+ * filesystem has one, else "label:...", else "dev:<name>". */
+void sys_disk_ident(const sys_disk_t *d, char *out, size_t cap);
 
 /* The filesystems this system can make, best (the default) first: ext4
  * (mkfs.ext4), exfat (mkfs.exfat), vfat (mkfs.vfat); only those whose

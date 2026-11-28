@@ -25,6 +25,7 @@
 #include "sys_curl.h"
 #include "sys_disk.h"
 #include "sys_nas.h"
+#include "rec_store.h"
 
 #define JOBS          16
 #define NAS_RETRY     60            /* seconds between attempts to mount the share */
@@ -165,8 +166,9 @@ static const char *disk_of(const char *name);
 
 /* ---- running a job ------------------------------------------------------------------ */
 
-/* Recording is held off the mount that holds record.path, if it is one
- * of `name`'s. Returns 1 when a hold was taken (release it after). */
+/* Recording is held off the mount that holds record.path or a recording
+ * target, if it is one of `name`'s. Returns 1 when a hold was taken
+ * (release it after). */
 static int hold_for(const char *name)
 {
     char mnts[8][128];
@@ -175,8 +177,8 @@ static int hold_for(const char *name)
     cfg_get(&c);
     for (int i = 0; c && i < n && !held; ++i) {
         size_t l = strlen(mnts[i]);
-        if (c->record.path[0] && !strncmp(c->record.path, mnts[i], l) &&
-            (c->record.path[l] == '/' || !c->record.path[l])) {
+        if ((c->record.path[0] && !strncmp(c->record.path, mnts[i], l) &&
+             (c->record.path[l] == '/' || !c->record.path[l])) || rec_store_under(mnts[i])) {
             int open = channels_rec_hold(mnts[i], 5000);
             logs_hold(mnts[i]);             /* the logs' files are there too */
             vg_log("mgmt: recording held off %s for %s%s", mnts[i], name, open ? " (segments still open)" : "");
@@ -1035,6 +1037,16 @@ int mgmt_disks(sys_disk_t *out, int max)
     cfg_get(&c);
     int n = sys_disk_list(out, max, c && c->record.path[0] ? c->record.path : NULL);
     free(c);
+    /* A recording target's disk records too (record_targets). */
+    for (int i = 0; i < n; ++i) {
+        if (!out[i].mnt[0] || strcmp(out[i].state, "mounted") || !rec_store_under(out[i].mnt)) continue;
+        snprintf(out[i].state, sizeof out[i].state, "recording");
+        for (int k = i; k-- > 0;)
+            if (!out[k].is_part) {
+                if (out[i].is_part && !strcmp(out[k].name, out[i].parent)) snprintf(out[k].state, sizeof out[k].state, "recording");
+                break;
+            }
+    }
     return n;
 }
 

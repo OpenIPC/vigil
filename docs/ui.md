@@ -34,7 +34,8 @@ live view                  tiles over the whole screen, clock in a corner
       +-> NETWORK          settings screen: Ethernet, Wi-Fi, LTE, Ports, DDNS,
       |                    UPnP, SMTP, Alarm center, QoS, P2P
       +-> STORAGE          settings screen: Basic, Schedule, Disk Manager,
-      |                    Disk Maintenance, Disk Quota, Network Storage
+      |                    Disk Groups, Disk Maintenance, Disk Quota,
+      |                    Network Storage
       +-> SYSTEM           settings screen: General, HTTP API
       +-> ACCOUNT          settings screen: Users, Groups
       +-> BACKUP           Search (cameras, days, events; the spans to tick, where
@@ -393,6 +394,22 @@ that holds the system); Format (ext4 by default where the firmware has
 filesystem, a field to type the device's name and a Format button that
 works only when the name matches; it runs as a job. A surface scan under
 way shows as a line above the table and its disk's state, `scanning`.
+Under the disks, what is recorded onto: each recording target (record.path's
+`main` until there are `record_targets`) with its disk or share (the
+device it is now, or its UUID while it is away), role and group, state
+(recording, ready, offline, waiting for disk, read-only, error), its
+disk's SMART verdict (good, warning, failing, `-` before one is read or
+for a share), how full its pool is, and its oldest video; then the mounted
+disks and the mounted share that are not used, "not used". Record, Read
+only and Remove edit `record_targets` (a disk added by its filesystem's
+UUID, else its label, else its name); the first edit makes `record.path`
+the target `main` on its disk's UUID; Remove of the last target empties
+`record.path` too. *Disk Groups*: each target's group (a drop-down, with
+Add group) and, per group, a button per camera: a camera is in one group
+(ticking it in one unticks it in the others), except in a group of
+redundant targets, where the cameras ticked are copied; a camera in no
+group shows in the first, where it records. Save writes `record_groups`
+and the targets' groups.
 *Disk Maintenance*: a disk (whole disks only) and two tabs. *SMART*: the
 verdict (Good, Warning, Failing, or Unknown where the drive gives none, as
 a USB stick) with its reason, the identity (model, serial, firmware,
@@ -421,6 +438,10 @@ can be mounted here and why not, the share's state, its form, Test, and
 "Record here" (`record.path` = `/mnt/nas/rec`).
 
 ![Storage, Schedule](../tests/ui/storage_schedule.png)
+
+![Storage, Disk Manager: the recording targets, a USB stick offline](../tests/ui/storage_disks_offline.png)
+
+![Storage, Disk Groups](../tests/ui/storage_groups.png)
 
 ![Storage, Disk Maintenance: SMART](../tests/ui/storage_maint.png)
 

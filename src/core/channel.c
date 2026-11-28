@@ -268,6 +268,8 @@ static void store_state(const channel_t *c, int stream, const char *why, int *wr
     const char *w;
     if (why[0]) {
         w = why;
+    } else if (!rs.on && rs.why[0]) {
+        w = rs.why;                     /* every target of the camera's group is away: why */
     } else if (!rs.on) {
         rec_store_status_t ss;
         rec_store_status(&ss);
