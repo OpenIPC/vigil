@@ -505,6 +505,9 @@ static void release(void)
     rm(FW_MARKER);
 }
 
+/* sysupgrade's refusals mostly say so themselves. */
+static int said_unwritten(const char *s) { return strstr(s, "othing was written") != NULL; }
+
 static void flash_tick(fw_su_t *su)
 {
     memset(su, 0, sizeof *su);
@@ -623,7 +626,7 @@ static void flash(const char *path)
     int wrote = su.wrote;
     release();
     if (wrote) end(FWU_FAILED, "%.200s (the flash was written: the recorder reboots)", why);
-    else end(FWU_FAILED, "%.200s Nothing was written.", why);
+    else end(FWU_FAILED, "%.200s%s", why, said_unwritten(why) ? "" : " Nothing was written.");
 }
 
 static void *fw_main(void *arg)
@@ -950,8 +953,10 @@ static void judge_log(void)
     char msg[256];
     if (su.wrote) snprintf(msg, sizeof msg, "%.180s (the flash was touched: reboot the recorder)",
                            su.failed ? su.error : su.last);
-    else snprintf(msg, sizeof msg, "%.200s Nothing was written.",
-                  su.failed ? su.error : su.last[0] ? su.last : "sysupgrade ended.");
+    else {
+        const char *why = su.failed ? su.error : su.last[0] ? su.last : "sysupgrade ended.";
+        snprintf(msg, sizeof msg, "%.200s%s", why, said_unwritten(why) ? "" : " Nothing was written.");
+    }
     pthread_mutex_lock(&L);
     g_st.state = FWU_FAILED;
     g_st.su_stage = su.stage;
