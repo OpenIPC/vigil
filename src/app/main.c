@@ -58,6 +58,8 @@
 #include "source.h"
 #include "onvif.h"
 #include "rec_store.h"
+#include "bak_rec.h"
+#include "mgmt_backup.h"
 #include "ptz.h"
 #include "onvif_events.h"
 #include "rtsp_server.h"
@@ -783,6 +785,10 @@ int main(int argc, char **argv)
     if (alarm_feed_start() < 0) vg_log("logs: no room to subscribe to the camera events; not in the alarm log");
     if (channels_start(&cc, caps->display ? tiles : NULL) == 0) {
         config_mark_applied(g_applied_gen);
+        /* Backups read the recording store, and wait while its writer is busy. */
+        bak_set_source(bak_rec_source());
+        mgmt_backup_set_pace(bak_rec_pace);
+        mgmt_backup_set_kept(bak_rec_kept);
         if (mgmt_start() < 0) vg_log("mgmt: cannot start its threads; the management pages will not act");
         mgmt_fw_quiet_hook(1);
         disc_set_max_channels(caps->max_channels);

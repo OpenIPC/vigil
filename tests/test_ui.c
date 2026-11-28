@@ -1315,6 +1315,206 @@ static int fa_power(int reboot)
     return 0;
 }
 
+/* ---- Backup: recordings, destinations and jobs made up ------------------------------------ */
+
+#define FB_DAY  1795651200ull           /* 2026-11-26 00:00 UTC, the fake clock's day */
+#define FB_US(s) ((unsigned long long)(s) * 1000000ull)
+
+static int           g_fb_avail = 1;
+static ui_bak_job_t  g_fb_jobs[UI_BAK_JOBS];
+static int           g_fb_n;
+static unsigned      g_fb_next = 1;
+static ui_bak_file_t g_fb_files[8];
+static int           g_fb_nfiles;
+static ui_bak_req_t  g_fb_last;
+static ui_bak_row_t  g_fb_rows[64];
+static int           g_fb_ejects, g_fb_cancels;
+
+static int fb_available(void) { return g_fb_avail; }
+
+static int fb_days(unsigned cams, int stream, int y, int m, uint32_t *mask)
+{
+    (void)stream;
+    *mask = y == 2026 && m == 11 && (cams & 3) ? 0x3F80000u : 0;    /* the 20th to the 26th */
+    return 0;
+}
+
+static int fb_add(ui_bak_row_t *out, int n, int max, int cam, unsigned long long a, unsigned long long b,
+                  unsigned long long from, unsigned long long to, double bps, unsigned ev)
+{
+    if (a < from) a = from;
+    if (b > to) b = to;
+    if (b <= a || n >= max) return n;
+    out[n] = (ui_bak_row_t){ cam, 0, a, b, (unsigned long long)((double)(b - a) / 1e6 * bps), ev };
+    return n + 1;
+}
+
+static int fb_search(unsigned cams, int stream, unsigned long long from, unsigned long long to, unsigned events,
+                     ui_bak_row_t *out, int max)
+{
+    (void)stream;
+    int n = 0;
+    if (events) {
+        if (cams & 1) n = fb_add(out, n, max, 1, FB_US(FB_DAY + 14 * 3600 + 3 * 60 + 5), FB_US(FB_DAY + 14 * 3600 + 3 * 60 + 27),
+                                 from, to, 320000, 1u << 1);
+        if (cams & 2) n = fb_add(out, n, max, 2, FB_US(FB_DAY + 11 * 3600 + 47 * 60), FB_US(FB_DAY + 11 * 3600 + 47 * 60 + 41),
+                                 from, to, 250000, (1u << 2) | (1u << 4));
+        return n;
+    }
+    if (cams & 1) {
+        n = fb_add(out, n, max, 1, FB_US(FB_DAY + 14 * 3600 + 5), FB_US(FB_DAY + 14 * 3600 + 12 * 60 + 44), from, to,
+                   320000, 0);
+        n = fb_add(out, n, max, 1, FB_US(FB_DAY + 14 * 3600 + 20 * 60), FB_US(FB_DAY + 14 * 3600 + 32 * 60), from, to,
+                   320000, 0);
+    }
+    if (cams & 2) {
+        for (int d = 6; d >= 1; --d)
+            n = fb_add(out, n, max, 2, FB_US(FB_DAY - d * 86400ull), FB_US(FB_DAY - (d - 1) * 86400ull), from, to,
+                       250000, 0);
+        n = fb_add(out, n, max, 2, FB_US(FB_DAY + 9 * 3600), FB_US(FB_DAY + 14 * 3600 + 32 * 60 + 5), from, to,
+                   250000, 0);
+    }
+    return n;
+}
+
+static int fb_dests(ui_bak_dest_t *o, int max)
+{
+    static const ui_bak_dest_t d[] = {
+        { "sdb1", "SanDisk Ultra sdb1", "vfat", 31900000000ull, 14200000000ull, 1, 0, 1, "" },
+        { "nas", "Network storage 10.0.0.5:bak", "cifs", 2000000000000ull, 1100000000000ull, 0, 0, 1, "" },
+        { "sda1", "WDC WD10PURZ sda1", "exfat", 1000170000000ull, 612400000000ull, 1, 1, 1,
+          "the recording disk: a backup takes room from video" },
+    };
+    int n = (int)(sizeof d / sizeof d[0]);
+    if (n > max) n = max;
+    memcpy(o, d, (size_t)n * sizeof *o);
+    return n;
+}
+
+static int fb_start(const ui_bak_req_t *r, char *err, size_t cap)
+{
+    if (r->n < 1) {
+        snprintf(err, cap, "nothing chosen");
+        return -1;
+    }
+    g_fb_last = *r;
+    int n = r->n < 64 ? r->n : 64;
+    memcpy(g_fb_rows, r->rows, (size_t)n * sizeof *g_fb_rows);
+    g_fb_last.rows = g_fb_rows;
+    if (g_fb_n == UI_BAK_JOBS) --g_fb_n;
+    memmove(&g_fb_jobs[1], &g_fb_jobs[0], (size_t)g_fb_n * sizeof g_fb_jobs[0]);
+    g_fb_n++;
+    ui_bak_job_t *j = &g_fb_jobs[0];
+    memset(j, 0, sizeof *j);
+    j->id = g_fb_next++;
+    j->state = UI_BAK_RUNNING;
+    j->planned = 1;
+    snprintf(j->dest, sizeof j->dest, "%s", r->dest);
+    snprintf(j->label, sizeof j->label, "%s", !strcmp(r->dest, "sdb1") ? "SanDisk Ultra sdb1" : r->dest);
+    j->eject = r->eject;
+    g_fb_nfiles = n < 8 ? n : 8;
+    j->n_files = g_fb_nfiles;
+    for (int i = 0; i < g_fb_nfiles; ++i) {
+        ui_bak_file_t *f = &g_fb_files[i];
+        time_t a = (time_t)(r->rows[i].from_us / 1000000), b = (time_t)(r->rows[i].to_us / 1000000);
+        struct tm ta, tb;
+        gmtime_r(&a, &ta);
+        gmtime_r(&b, &tb);
+        snprintf(f->name, sizeof f->name, "CAM%d%s_%04d%02d%02d-%02d%02d%02d-%02d%02d%02d.mp4", r->rows[i].cam,
+                 r->rows[i].cam == 1 ? "_Gate" : r->rows[i].cam == 2 ? "_Yard" : "", ta.tm_year + 1900,
+                 ta.tm_mon + 1, ta.tm_mday, ta.tm_hour, ta.tm_min, ta.tm_sec, tb.tm_hour, tb.tm_min, tb.tm_sec);
+        f->est = r->rows[i].bytes;
+        f->state = i == 0 ? UI_BAK_F_DONE : i == 1 ? UI_BAK_F_WRITING : UI_BAK_F_WAITING;
+        f->bytes = i == 0 ? f->est : 0;
+        j->total += f->est;
+    }
+    j->files_done = 1;
+    j->cur = g_fb_nfiles > 1 ? 1 : -1;
+    j->cur_est = g_fb_nfiles > 1 ? g_fb_files[1].est : 0;
+    j->cur_bytes = j->cur_est * 2 / 5;
+    j->done = g_fb_files[0].est + j->cur_bytes;
+    j->bps = 8500000;
+    j->eta = (long)((j->total - j->done) / j->bps);
+    j->created = j->started = g_now;
+    return (int)j->id;
+}
+
+/* The newest job ends well: its files done. */
+static void fb_finish(void)
+{
+    ui_bak_job_t *j = &g_fb_jobs[0];
+    j->state = UI_BAK_DONE;
+    j->cur = -1;
+    j->files_done = j->n_files;
+    j->done = j->total;
+    j->bps = 0;
+    j->eta = 0;
+    j->finished = g_now + 140;
+    for (int i = 0; i < g_fb_nfiles; ++i) {
+        g_fb_files[i].state = UI_BAK_F_DONE;
+        g_fb_files[i].bytes = g_fb_files[i].est;
+    }
+    snprintf(j->msg, sizeof j->msg, "%d files, %.1f GB", j->n_files, (double)j->total / 1e9);
+}
+
+static int fb_jobs(ui_bak_job_t *o, int max)
+{
+    int n = g_fb_n < max ? g_fb_n : max;
+    memcpy(o, g_fb_jobs, (size_t)n * sizeof *o);
+    return n;
+}
+
+static int fb_job(unsigned id, ui_bak_job_t *o, ui_bak_file_t *f, int first, int max, int *n)
+{
+    for (int i = 0; i < g_fb_n; ++i)
+        if (g_fb_jobs[i].id == id) {
+            *o = g_fb_jobs[i];
+            int k = 0;
+            for (int x = first; x < g_fb_nfiles && k < max; ++x) f[k++] = g_fb_files[x];
+            if (n) *n = k;
+            return 0;
+        }
+    return -1;
+}
+
+static int fb_cancel(unsigned id)
+{
+    for (int i = 0; i < g_fb_n; ++i)
+        if (g_fb_jobs[i].id == id && g_fb_jobs[i].state <= UI_BAK_RUNNING) {
+            g_fb_jobs[i].state = UI_BAK_CANCELLED;
+            snprintf(g_fb_jobs[i].msg, sizeof g_fb_jobs[i].msg, "cancelled");
+            ++g_fb_cancels;
+            return 0;
+        }
+    return -1;
+}
+
+static int fb_forget(unsigned id)
+{
+    for (int i = 0; i < g_fb_n; ++i)
+        if (g_fb_jobs[i].id == id) {
+            memmove(&g_fb_jobs[i], &g_fb_jobs[i + 1], (size_t)(g_fb_n - i - 1) * sizeof g_fb_jobs[0]);
+            --g_fb_n;
+            return 0;
+        }
+    return -1;
+}
+
+static int fb_eject(const char *dest, char *err, size_t cap)
+{
+    (void)err;
+    (void)cap;
+    for (int i = 0; i < g_fb_n; ++i)
+        if (!strcmp(g_fb_jobs[i].dest, dest)) g_fb_jobs[i].ejected = 1;
+    ++g_fb_ejects;
+    return ++g_mg_jobs;
+}
+
+static const ui_vbackup_t g_fbk = {
+    .available = fb_available, .days = fb_days, .search = fb_search, .dests = fb_dests, .start = fb_start,
+    .jobs = fb_jobs, .job = fb_job, .cancel = fb_cancel, .forget = fb_forget, .eject = fb_eject,
+};
+
 static int fm_rec_pool(char *out, size_t cap)
 {
     snprintf(out, cap, "Pool: 1.8 TiB in 7420 chunks of 256 MiB, 1.2 TiB used; 2310 free, 2 recording. On disk, "
@@ -1584,6 +1784,7 @@ static void fake_mgmt(ui_model_t *m)
     g_mg.fw_dismiss = ffw_dismiss;
     fw_reset();
     m->mgmt = &g_mg;
+    m->vbackup = &g_fbk;
 }
 
 /* ---- finding widgets ------------------------------------------------------------------------- */
@@ -2062,8 +2263,10 @@ static void test_submenu_hover(void)
     run(VG_DURATION_SUBMENU_CLOSE + 100);
     CHECK(ui_popup_sub_is_open() && find("4 windows", 1), "hover: the diagonal way keeps the submenu");
 
-    /* Out of both menus: everything stays. */
-    glide(200, 650, 16);
+    /* Out of both menus (below them: the way there crosses no item):
+     * everything stays. */
+    glide((four.x1 + four.x2) / 2, H - 4, 16);
+    glide(150, H - 4, 16);
     run(VG_DURATION_SUBMENU_CLOSE + 200);
     CHECK(ui_popup_is_open() && ui_popup_sub_is_open(), "hover: leaving both menus closes nothing");
 
@@ -2166,8 +2369,8 @@ static void test_menu_and_settings(void)
     CHECK(find("SYSTEM", 0) && !ui_popup_is_open(), "back in the menu");
 
     /* A function vigil does not have yet: said so. */
-    click_text("BACKUP");
-    CHECK(ui_popup_is_open() && find("Backup is not available yet", 1), "BACKUP: not there yet");
+    click_text("PLAYBACK");
+    CHECK(ui_popup_is_open() && find("Playback is not available yet", 1), "PLAYBACK: not there yet");
     button(BTN_RIGHT);
     click_text("DISPLAY");
     CHECK(find("Resolution", 0), "DISPLAY: the display page");
@@ -3544,6 +3747,130 @@ static void click_obj(lv_obj_t *o)
     click_at(x, y);
 }
 
+/* BACKUP: search, the results, the options, a job under way and done,
+ * the page opening on a job under way. */
+static void bshot(const char *name)
+{
+    if (g_shots) shot(name);
+}
+
+static void test_backup_page(void)
+{
+    /* From wherever the run is: the live view, then the menu. */
+    for (int i = 0; i < 6 && (ui_page_top() || ui_popup_is_open()); ++i) {
+        button(BTN_RIGHT);
+        run(100);
+    }
+    quiet();
+    move_to(W / 2, H - 1);
+    run(300);
+    click_text("Main menu");
+    click_text("BACKUP");
+    run(300);
+    CHECK(find("Choose cameras and days, then Search.", 0) && find("November 2026", 0) &&
+          find("No backups yet.", 0) == NULL, "BACKUP: Search first, the calendar");
+    lv_obj_t *d20 = find("20", 0);
+    CHECK(d20 && lv_obj_get_style_border_width(lv_obj_get_parent(d20), 0) == 3 &&
+          lv_obj_get_style_border_width(lv_obj_get_parent(find("19", 0)), 0) == 0, "the days with video marked");
+    bshot("backup-search");
+
+    /* A week of both cameras: too much for the stick. */
+    click_text("20");
+    click_text("26");
+    click_text(LV_SYMBOL_REFRESH "  Search");
+    run(200);
+    CHECK(find("Results: 9 spans", 1) && find("9 of 9 chosen", 1) && find("CAM 1", 1) && find("CAM 2", 1),
+          "the week: 9 spans, all chosen");
+    CHECK(find("Does not fit", 1) && disabled(LV_SYMBOL_DOWNLOAD "  Back up"), "does not fit: Back up disabled");
+    bshot("backup-results");
+
+    /* Today only, one span left out. */
+    click_text("26");
+    click_text("26");
+    click_text(LV_SYMBOL_REFRESH "  Search");
+    run(200);
+    CHECK(find("Results: 3 spans", 1) && find("14.2 GB free", 1) && !disabled(LV_SYMBOL_DOWNLOAD "  Back up"),
+          "today: 3 spans, fits");
+    click_text("09:00:00 - 14:32:05");
+    run(100);
+    CHECK(find("2 of 3 chosen", 1), "one left out");
+
+    /* Options: a file per span, unmount when done; the recording disk warns. */
+    dd_pick(nth_of(&lv_dropdown_class, 4), UI_BAK_GAPS_SPLIT);
+    click_obj(nth_of(&lv_switch_class, 0));
+    dd_pick(nth_of(&lv_dropdown_class, 2), 2);
+    CHECK(find("the recording disk", 1) && lv_obj_has_state(nth_of(&lv_switch_class, 0), LV_STATE_DISABLED) == 0,
+          "the recording disk: a warning");
+    click_text(LV_SYMBOL_DOWNLOAD "  Back up");
+    run(100);
+    CHECK(find("Back up onto the disk that holds the recordings?", 1), "asked first");
+    bshot("backup-options");
+    click_text("Cancel");
+    run(100);
+    dd_pick(nth_of(&lv_dropdown_class, 2), 1);
+    CHECK(lv_obj_has_state(nth_of(&lv_switch_class, 0), LV_STATE_DISABLED), "a share: nothing to unmount");
+    dd_pick(nth_of(&lv_dropdown_class, 2), 0);
+    click_obj(nth_of(&lv_switch_class, 0));
+    CHECK(find("vfat: files over 4 GB are split", 1), "vfat said");
+    click_text(LV_SYMBOL_DOWNLOAD "  Back up");
+    run(400);
+    CHECK(g_fb_last.n == 2 && g_fb_last.gaps == UI_BAK_GAPS_SPLIT && g_fb_last.eject && !g_fb_last.force &&
+          !strcmp(g_fb_last.dest, "sdb1") && g_fb_last.rows[0].cam == 1, "the job asked for: %d spans to %s",
+          g_fb_last.n, g_fb_last.dest);
+    CHECK(find("Backup 1 to SanDisk Ultra sdb1: under way", 0) && find("file 2 of 2", 1) && find("8.5 MB/s", 1) &&
+          find(LV_SYMBOL_STOP "  Cancel", 0), "Jobs: under way");
+    quiet();
+    bshot("backup-progress");
+    fb_finish();
+    run(700);
+    CHECK(find("Backup 1 to SanDisk Ultra sdb1: done", 0) && find(LV_SYMBOL_EJECT "  Unmount sdb1", 0) &&
+          find("2 files", 1), "done: Unmount");
+    bshot("backup-done");
+    click_text(LV_SYMBOL_EJECT "  Unmount sdb1");
+    run(900);
+    CHECK(g_fb_ejects == 1 && !find(LV_SYMBOL_EJECT "  Unmount sdb1", 0) &&
+          find("sdb1 unmounted: safe to remove", 0), "unmounted: safe to remove");
+
+    /* Search again: as it was. Another backup, then away and back: Jobs. */
+    nav_to("Search");
+    CHECK(find("2 of 3 chosen", 1), "the search kept");
+    click_text(LV_SYMBOL_DOWNLOAD "  Back up");
+    run(300);
+    button(BTN_RIGHT);
+    run(200);
+    click_text("BACKUP");
+    run(300);
+    CHECK(find("Backup 2 to SanDisk Ultra sdb1: under way", 0), "reopened on the backup under way");
+    click_text(LV_SYMBOL_STOP "  Cancel");
+    run(700);
+    CHECK(g_fb_cancels == 1 && find("Backup 2 to SanDisk Ultra sdb1: cancelled", 0), "cancelled");
+    click_text(LV_SYMBOL_TRASH "  Remove");
+    run(700);
+    CHECK(g_fb_n == 1, "removed from the list: %d left", g_fb_n);
+    button(BTN_RIGHT);
+    run(200);
+    button(BTN_RIGHT);
+    run(200);
+    CHECK(!ui_page_top(), "back on the live view");
+
+    /* The live view's context menu: the last 15 minutes of the tile's camera. */
+    quiet();
+    int x = 300, y = 200;
+    if (g_tiles[0].w) x = g_tiles[0].x + g_tiles[0].w / 2, y = g_tiles[0].y + g_tiles[0].h / 2;
+    move_to(x, y);
+    button(BTN_RIGHT);
+    run(100);
+    CHECK(find(LV_SYMBOL_DOWNLOAD "  Back up CAM 1", 0) != NULL, "context menu: Back up CAM 1");
+    click_text(LV_SYMBOL_DOWNLOAD "  Back up CAM 1");
+    run(100);
+    bshot("backup-quick");
+    click_text("Last 15 minutes");
+    run(300);
+    CHECK(g_fb_last.n == 1 && g_fb_last.rows[0].cam == 1 && g_fb_last.rows[0].from_us == FB_US(FB_DAY + 14 * 3600 + 20 * 60) &&
+          !strcmp(g_fb_last.dest, "sdb1") && g_fb_last.gaps == UI_BAK_GAPS_KEEP, "quick: CAM1's span of the last 15 min to sdb1");
+    CHECK(!ui_popup_is_open() && !ui_page_top(), "the menu closed, still the live view");
+}
+
 static int zone_index(const char *name)
 {
     for (int i = 0; i < g_mg.zones(); ++i)
@@ -4765,9 +5092,9 @@ static void test_keyboard_settings(void)
     CHECK(has_focus(backup), "Right, Down: BACKUP");
     shot("menu_focus");
     key(KEY_ENTER);
-    CHECK(ui_popup_is_open() && find("Backup is not available yet", 1), "Enter: not there yet");
-    key(KEY_ENTER);
-    CHECK(!ui_popup_is_open(), "Enter: closed");
+    CHECK(find("November 2026", 0) && find("Choose all", 0), "Enter: BACKUP opens");
+    key(KEY_ESC);
+    CHECK(find("DISPLAY", 0) && !ui_popup_is_open(), "Esc: back in the menu");
 
     /* The mouse on another card: the ring moves there, one ring only. */
     click_text("DISPLAY");
@@ -5987,7 +6314,7 @@ static int shots_4(void)
     run(300);
     click_text("Main menu");
     shot("menu-p1");
-    click_text("BACKUP");
+    click_text("PLAYBACK");
     shot("not-available");
     button(BTN_RIGHT);
     click_text("CAMERA");
@@ -6175,6 +6502,8 @@ static int shots_4(void)
     key(KEY_ESC);
     key(KEY_ESC);
     key(KEY_ESC);
+
+    test_backup_page();
 
     /* Exit, a reboot asked, and the on-screen login (turned on here);
      * the keyboard unplugged: the on-screen keyboard is back. */
@@ -6767,6 +7096,7 @@ int main(int argc, char **argv)
     test_session();
     test_network_pages();
     test_storage_pages();
+    test_backup_page();
     test_system_pages();
     test_account_pages();
     test_display_pages();

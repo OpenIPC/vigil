@@ -33,6 +33,10 @@ int api_mgmt_request(struct mg_connection *conn, const char *uri, const char *me
  * `uri` is not one of them. */
 int api_backup_request(struct mg_connection *conn, const char *uri, const char *method);
 
+/* /api/v1/backup/...: video backups to the recorder's disks and shares
+ * (api_vbackup.c); 0 when `uri` is not one of them. */
+int api_vbackup_request(struct mg_connection *conn, const char *uri, const char *method);
+
 /* The permissions (users.h PERM_*) a request needs, all of them; 0: any
  * logged-in user. One table for every endpoint (api_perm.c). */
 unsigned api_perm_needed(const char *method, const char *uri);

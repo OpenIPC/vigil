@@ -575,7 +575,8 @@ _Static_assert((unsigned)UI_PERM_LIVE == (unsigned)PERM_LIVE && (unsigned)UI_PER
                    (unsigned)UI_PERM_STORAGE == (unsigned)PERM_STORAGE &&
                    (unsigned)UI_PERM_NETWORK == (unsigned)PERM_NETWORK &&
                    (unsigned)UI_PERM_SYSTEM == (unsigned)PERM_SYSTEM && (unsigned)UI_PERM_USERS == (unsigned)PERM_USERS &&
-                   (unsigned)UI_PERM_REMOTE == (unsigned)PERM_REMOTE,
+                   (unsigned)UI_PERM_REMOTE == (unsigned)PERM_REMOTE &&
+                   (unsigned)UI_PERM_BACKUP == (unsigned)PERM_BACKUP,
                "UI_PERM_* are users.h's PERM_*");
 
 static void system_user(char *buf, size_t cap);

@@ -680,6 +680,14 @@ static uint64_t others_of(const rec_pool_t *p, uint64_t total)
     return b;
 }
 
+uint64_t rec_pool_kept(rec_pool_t *p)
+{
+    struct statvfs fs;
+    if (!p->mounted || statvfs(p->dir, &fs) < 0) return 0;
+    uint64_t total = (uint64_t)fs.f_blocks * fs.f_frsize;
+    return reserve_of(total) + others_of(p, total);
+}
+
 /* How many chunks the pool should have: what fits beside the reserve and
  * the others' share, no more than pool_mb. */
 static uint32_t want_of(const rec_pool_t *p, uint32_t have)

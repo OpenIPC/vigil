@@ -1170,6 +1170,34 @@ static void split_open(lv_obj_t *item)
     ui_popup_sub_place(cur);
 }
 
+/* Back up: the last minutes of the tile's camera, to the first USB disk
+ * or share (ui_vbackup_quick), with the backup permission. */
+static void backup_now(void *arg)
+{
+    intptr_t v = (intptr_t)arg;
+    ui_vbackup_quick((int)(v / 1000), (int)(v % 1000));
+}
+
+static void backup_pick_cb(lv_event_t *e)
+{
+    intptr_t min = (intptr_t)lv_event_get_user_data(e), ch = L.menu_ch;
+    ui_popup_close();
+    ui_with_perm(UI_PERM_BACKUP, backup_now, (void *)(ch * 1000 + min));
+}
+
+static void backup_open(lv_obj_t *item)
+{
+    lv_obj_t *sub = ui_popup_sub(item, 220);
+    static const struct { int min; const char *text; } T[] = {
+        { 5, "Last 5 minutes" }, { 15, "Last 15 minutes" }, { 60, "Last hour" },
+    };
+    for (size_t i = 0; i < sizeof T / sizeof T[0]; ++i) {
+        lv_obj_t *b = menu_item(sub, NULL, T[i].text, 0, -1);
+        lv_obj_add_event_cb(b, backup_pick_cb, LV_EVENT_CLICKED, (void *)(intptr_t)T[i].min);
+    }
+    ui_popup_sub_place(NULL);
+}
+
 /* The channel whose tile is at `at` (the keyboard's when NULL or none). */
 static int channel_at(const lv_point_t *at)
 {
@@ -1181,7 +1209,7 @@ static int channel_at(const lv_point_t *at)
     return L.sel_ch;
 }
 
-/* Main menu, Snapshot, Channels, Playback, Record, PTZ, Display, Split, Exit:
+/* Main menu, Snapshot, Channels, Playback, Record, Back up CAM n, PTZ, Display, Split, Exit:
  * nothing else (full screen is a double click or Enter, pages the edge arrows or
  * PgUp/PgDn, pinning the bar its own button). Snapshot and PTZ are for the
  * camera whose tile the menu was opened on. */
@@ -1195,6 +1223,14 @@ void ui_live_context_menu(const lv_point_t *at)
     if (section_of("cameras") >= 0) menu_item(panel, LV_SYMBOL_VIDEO, "Channels", ACT_CHANNELS, -1);
     menu_item_later(panel, LV_SYMBOL_PLAY, "Playback");
     if (section_of("record") >= 0) menu_item(panel, LV_SYMBOL_SAVE, "Record", ACT_RECORD, -1);
+    if (ui_model()->vbackup && L.menu_ch >= 0 && L.menu_ch < n_channels() && ui_channel(L.menu_ch)->configured) {
+        char t[48];
+        snprintf(t, sizeof t, "Back up CAM %d", L.menu_ch + 1);
+        lv_obj_t *bk = menu_item(panel, LV_SYMBOL_DOWNLOAD, t, 0, -1);
+        lv_obj_set_flex_grow(ui_btn_label(bk), 1);
+        ui_label(bk, LV_SYMBOL_RIGHT, VG_FONT_SM_LV, UI_C(TEXT2));
+        ui_popup_sub_item(bk, backup_open);
+    }
     if (ui_model()->ptz_info) menu_item(panel, LV_SYMBOL_GPS, "PTZ", ACT_PTZ, L.menu_ch);
     else menu_item_later(panel, LV_SYMBOL_GPS, "PTZ");
     menu_item(panel, LV_SYMBOL_SETTINGS, "Display", ACT_DISPLAY, -1);

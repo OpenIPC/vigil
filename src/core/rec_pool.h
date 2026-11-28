@@ -238,4 +238,9 @@ void rec_pool_chunk_path(const rec_pool_t *p, uint32_t idx, char *out, size_t ca
  * default flush interval, from the mount and /sys/block's rotational flag. */
 unsigned rec_media_flush(const char *dir, char *kind, size_t cap);
 
+/* What the pool leaves free on its disk and others must not take (a
+ * backup written there): the reserve and the logs' and snapshots' share,
+ * as want_of counts them. 0 when not mounted. */
+uint64_t rec_pool_kept(rec_pool_t *p);
+
 #endif /* REC_POOL_H */

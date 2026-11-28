@@ -108,6 +108,8 @@ ICONS = [
     ("nav_info", "info-circle.svg", 22, 2),
     ("nav_upgrade", "download.svg", 22, 2),
     ("nav_logs", "file-text.svg", 22, 2),
+    ("nav_search", "search.svg", 22, 2),
+    ("nav_export", "database-export.svg", 22, 2),
 ]
 
 

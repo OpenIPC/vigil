@@ -79,5 +79,7 @@ extern const lv_image_dsc_t ui_icon_ptz_close;    /* 20 px, x.svg */
 extern const lv_image_dsc_t ui_icon_nav_info;    /* 22 px, info-circle.svg */
 extern const lv_image_dsc_t ui_icon_nav_upgrade;    /* 22 px, download.svg */
 extern const lv_image_dsc_t ui_icon_nav_logs;    /* 22 px, file-text.svg */
+extern const lv_image_dsc_t ui_icon_nav_search;    /* 22 px, search.svg */
+extern const lv_image_dsc_t ui_icon_nav_export;    /* 22 px, database-export.svg */
 
 #endif /* ICONS_H */
