@@ -97,6 +97,23 @@ static int main_shape(int cam, vg_stream_info_t *si)
     return rc;
 }
 
+/* Each slot's decoder as the player last opened it. The player closes
+ * its decoders when it stops, which a change of cameras does; a decoder
+ * is made again only when the stream needs another (on the SSR621Q a new
+ * decoder takes a moment, and in emulation seconds), so a closed one is
+ * kept until the page closes or the slot is no longer used. */
+static struct {
+    int              open, parked;
+    vg_codec_t       codec;
+    vg_stream_info_t si;
+} g_dec[PLAY_TRACKS];
+
+static void dec_release(int slot)
+{
+    if (g_dec[slot].open) hal_dec_close(slot);
+    memset(&g_dec[slot], 0, sizeof g_dec[slot]);
+}
+
 static int dec_open(void *u, int slot, vg_codec_t codec, const vg_stream_info_t *si, int sub)
 {
     (void)u;
@@ -106,14 +123,28 @@ static int dec_open(void *u, int slot, vg_codec_t codec, const vg_stream_info_t 
     vg_ratio_t a = { 0, 0 };
     if (how != VG_ASPECT_STRETCH) a = aspect_of_camera(si, sub, have_main ? &m : NULL);
     hal_display_set_aspect(slot, a.w, a.h, how);
+    if (g_dec[slot].open && g_dec[slot].codec == codec && g_dec[slot].si.width == si->width &&
+        g_dec[slot].si.height == si->height && g_dec[slot].si.refs >= si->refs) {
+        g_dec[slot].parked = 0;             /* the same shape: the next keyframe starts it */
+        return 0;
+    }
     int rc = hal_dec_open(slot, codec, si);
+    if (rc < 0) hal_dec_close(slot);        /* whatever the platform left, as channel.c does */
+    g_dec[slot].open = rc == 0;
+    g_dec[slot].parked = 0;
+    g_dec[slot].codec = codec;
+    g_dec[slot].si = *si;
     vg_log("playback: slot %d: CAM%d %s %s %ux%u%s", slot, slot < g_n ? g_tr[slot].cam : 0, sub ? "sub" : "main",
            vg_codec_name(codec), si->width, si->height, rc < 0 ? ": no decoder" : "");
     return rc;
 }
 
 static int  dec_send(void *u, int slot, const vg_au_t *au) { (void)u; return hal_dec_send(slot, au); }
-static void dec_close(void *u, int slot) { (void)u; hal_dec_close(slot); }
+static void dec_close(void *u, int slot)
+{
+    (void)u;
+    g_dec[slot].parked = 1;
+}
 
 static play_ops_t ops(void)
 {
@@ -155,6 +186,7 @@ static void take(void)
 
 static void give_back(void)
 {
+    for (int i = 0; i < PLAY_TRACKS; ++i) dec_release(i);
     if (!g_lent) return;
     if (hal_caps()->display)
         for (int i = 0; i < PLAY_TRACKS; ++i) hal_display_clear_tile(i);
@@ -314,6 +346,7 @@ static int start(const ui_play_track_t *t, int n, long long at_ms, int speed, in
     take();
     tiles_apply();
     for (int i = 0; i < n; ++i) g_tr[i] = (play_track_t){ t[i].ch + 1, t[i].stream };
+    for (int i = n; i < PLAY_TRACKS; ++i) dec_release(i);       /* slots no longer used */
     g_n = n;
     g_pos_hint = at_ms;
     return play_start(g_play, g_tr, n, (uint64_t)at_ms * 1000, speed, paused);

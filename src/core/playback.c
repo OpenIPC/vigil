@@ -23,7 +23,10 @@
 #define REV_WINDOW_US   (120ull * 1000000)
 #define REV_SPAN_MAX_US (31ull * 86400 * 1000000)
 #define REPLAN_US       1000000ull      /* past the newest video: look again (recording goes on) */
-#define PLAN_SPAN_US    (2ull * 86400 * 1000000)
+/* How far on a window looks for the next video: a camera off for days
+ * still plays on into what it recorded next (the plan stops at WINDOW
+ * fragments, so a long span costs only the chunk table's scan). */
+#define PLAN_SPAN_US    (366ull * 86400 * 1000000)
 #define NODEC_RETRY_US  2000000ull
 #define WAIT_MAX_US     20000ull        /* the feeder looks at least this often while playing */
 #define WAIT_IDLE_US    200000ull
@@ -393,9 +396,13 @@ static void rd_step(play_t *p, track_t *t, int mode, int speed, rd_out_t *o)
             rec_pool_t *pool = p->pool();
             if (!pool || rec_q_plan(pool, t->tr.cam, t->tr.stream, from, t->cursor, 0, 1, &t->pl) < 0 || !t->pl.n) {
                 rec_plan_free(&t->pl);
+                /* A month of nothing before: the start of the recordings. */
+                if (t->win >= REV_SPAN_MAX_US) {
+                    o->eos = 1;
+                    return;
+                }
                 t->cursor = from;
-                if (t->win < REV_SPAN_MAX_US) t->win *= 4;
-                else if (from) t->cursor = from;
+                t->win *= 4;
                 continue;
             }
             t->win = REV_WINDOW_US;

@@ -36,7 +36,8 @@ static int g_fail, g_checks;
 static rec_pool_t g_pool;
 static rec_pool_t *pool_get(void) { return &g_pool; }
 
-/* CAM1 main H.264: T0..+60 s, a gap, +90..+150 s (two chunks or more)
+/* CAM1 main H.264: T0..+60 s, a gap, +90..+150 s (two chunks or more),
+ *                  and three days later 10 s more
  * CAM2 main H.265: +5..+125 s
  * CAM3 main H.264: T0..+150 s (left open: read from the writer's RAM)
  * CAM4 main H.265 and sub H.264: T0..+150 s */
@@ -52,6 +53,8 @@ static void fill(const char *dir)
     record(&g_pool, &g_h264, 0, T0, 60);
     rec_pool_break(&g_pool, 0, 0);
     record(&g_pool, &g_h264, 0, T0 + 90 * S, 60);
+    rec_pool_break(&g_pool, 0, 0);
+    record(&g_pool, &g_h264, 0, T0 + 3 * 86400 * S, 10);
     record(&g_pool, &g_h265, 1, T0 + 5 * S, 120);
     record(&g_pool, &g_h264, 2, T0, 150);
     record(&g_pool, &g_h265, 3, T0, 150);
@@ -286,6 +289,14 @@ static void test_seek(play_t *p)
     advance(100);
     g = status(p);
     CHECK(count(0) > 0 && last(0).pts >= T0 && g.pos_us >= T0, "an hour early: the first video");
+    /* Three days without video: played on into what came next. */
+    play_pause(p, 1);
+    play_seek(p, T0 + 149 * S);
+    play_pause(p, 0);
+    advance(1500);
+    g = status(p);
+    CHECK(g.pos_us >= T0 + 3 * 86400 * S && last(0).pts >= T0 + 3 * 86400 * S,
+          "three days later: on into the next video (+%.0f s)", (double)(g.pos_us - T0) / 1e6);
     play_stop(p);
     CHECK(g_dec[0].closes == 1, "stopped: its decoder closed");
 }
