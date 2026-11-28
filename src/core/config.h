@@ -69,6 +69,8 @@ typedef struct {
     int  fragment_s;                /* longest fragment */
     int  flush_s;                   /* 0: by the medium */
     int  index_save_s;              /* chunk table save interval */
+    int  pre_s;                     /* event recording: kept before an event (rec_store_pre) */
+    int  post_s;                    /* ... and recorded after it ends (rec_sched_set_post) */
 } config_record_t;
 
 /* Still pictures (snapshot.h, snap_store.h). */

@@ -488,10 +488,11 @@ static void alarm_buzzer(void *user, int on)
 
 /* The rules' record action. Recording goes into the recording store's
  * pool (rec_store.h) through the channel, which writes in a motion slot
- * while rec_sched_alarm says so; the store's event log already has the
- * camera events. Phase 1 of the store has no pre/post event recording
- * (docs/recording.md, phase 3): when it does, this is where an alarm
- * starts and ends one, `until` its post. */
+ * while rec_sched_alarm says so (`until`: the alarm's end plus
+ * alarm_actions.record_post) or a detection and record.post_s after it
+ * do, whichever is later; the record.pre_s before come from the store's
+ * pre-record buffer, flushed as the channel starts writing
+ * (docs/recording.md "Pre and post"). */
 static void alarm_record(void *user, int ch, time_t until)
 {
     (void)user;
@@ -584,6 +585,7 @@ static void apply_config_(void)
     config_to_channels(&c, &cc);
     rec_week_t weeks[CHANNEL_MAX];
     rec_sched_set(weeks, config_to_schedule(&c, weeks));
+    rec_sched_set_post((unsigned)c.record.post_s);
     apply_qos(&c);
     apply_store(&c);
     onvif_ev_set_self_port(c.onvif_server.enabled ? c.onvif_server.port : 0);
@@ -776,6 +778,7 @@ int main(int argc, char **argv)
     config_to_channels(&running, &cc);
     rec_week_t weeks[CHANNEL_MAX];
     rec_sched_set(weeks, config_to_schedule(&running, weeks));
+    rec_sched_set_post((unsigned)running.record.post_s);
     apply_qos(&running);
     apply_store(&running);
     onvif_ev_set_self_port(running.onvif_server.enabled ? running.onvif_server.port : 0);

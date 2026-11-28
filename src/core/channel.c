@@ -661,8 +661,14 @@ static int held(const char *dir)
     return h;
 }
 
+/* A motion slot between events: the stream goes to the pre-record
+ * buffer (rec_store_pre), not to the disk. */
+#define REC_WAIT_MOTION "waiting for motion"
+
 /* Why the main session must not write now ("" when it may): the hold,
- * the schedule. Looked at once a second. */
+ * the schedule (a motion slot records while a detection lasts and
+ * record.post_s after, or while an alarm's record action says so).
+ * Looked at once a second. */
 static const char *rec_blocked(channel_t *c, time_t now)
 {
     if (now == c->rec_why_at) return NULL;              /* unchanged */
@@ -671,8 +677,7 @@ static const char *rec_blocked(channel_t *c, time_t now)
     char mode = rec_sched_mode(c->idx, now);
     if (mode == REC_SCHED_OFF) return "schedule off";
     if (mode == REC_SCHED_MOTION) {
-        if (!(cam_events_held(c->idx, now) & CH_EV_DETECTIONS) && !rec_sched_alarm_on(c->idx, now))
-            return "waiting for motion";
+        if (!rec_sched_event_on(c->idx, now) && !rec_sched_alarm_on(c->idx, now)) return REC_WAIT_MOTION;
     }
     return "";
 }
@@ -717,21 +722,25 @@ void channels_rec_release(void)
 
 /* The main stream into the pool: the writer thread does the rest. The
  * schedule and the hold are looked at once a second; a stream that stops
- * being recorded tells the writer, so what follows is a new span. */
+ * being recorded tells the writer, so what follows is a new span. In a
+ * motion slot between events it goes to the pre-record buffer instead,
+ * which the next recorded AU flushes ahead of it: the recording begins
+ * record.pre_s before the event, and one that stops for less than that
+ * goes on as one span (rec_pre.h). */
 static void rec_feed(channel_t *c, const vg_au_t *au)
 {
     if (!c->rec_on) return;
     const char *why = rec_blocked(c, time(NULL));
     if (why) {
         pthread_mutex_lock(c->lock);
-        int was = c->rec_why[0] != 0;
+        int was = c->rec_why[0] != 0, was_waiting = !strcmp(c->rec_why, REC_WAIT_MOTION);
         if (*why) snprintf(c->rec_why, sizeof c->rec_why, "%s", why);
         else c->rec_why[0] = 0;
         pthread_mutex_unlock(c->lock);
-        if (*why && !was) {
-            vg_log("CAM%d: not recording: %s", c->idx + 1, why);
-            rec_store_break(c->idx, 0);
-        }
+        if (*why && !was) vg_log("CAM%d: not recording: %s", c->idx + 1, why);
+        /* Off or paused: what follows is a new span, and nothing kept
+         * from before goes into it. */
+        if (*why && strcmp(why, REC_WAIT_MOTION) && (!was || was_waiting)) rec_store_break(c->idx, 0);
         rec_stream_status_t rs;
         rec_store_stream(c->idx, 0, &rs);
         if (rs.full != c->full_told) {
@@ -753,8 +762,8 @@ static void rec_feed(channel_t *c, const vg_au_t *au)
             }
         }
     }
-    if (c->rec_why[0]) return;
-    rec_store_put(c->idx, 0, au);
+    if (!c->rec_why[0]) rec_store_put(c->idx, 0, au);
+    else if (!strcmp(c->rec_why, REC_WAIT_MOTION)) rec_store_pre(c->idx, 0, au);
 }
 
 /* ---- per-session thread --------------------------------------------------- */

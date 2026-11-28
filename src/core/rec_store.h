@@ -31,6 +31,7 @@
 typedef struct rec_store_cfg {
     rec_pool_cfg_t pool;                /* pool.path "": no recording */
     int            allow_rootfs;
+    unsigned       pre_s;               /* record.pre_s: kept before an event (rec_store_pre) */
 } rec_store_cfg_t;
 
 /* Apply settings (from the main thread): a new path closes the pool and
@@ -48,8 +49,22 @@ int  rec_store_put(int cam, int stream, const vg_au_t *au);
  * AU holds nothing to record. */
 rec_au_t *rec_au_from(int cam, int stream, const vg_au_t *au, uint64_t wall_us, size_t head);
 
-/* The stream stops (a reconnect, a pause): what comes next follows a gap. */
+/* The stream stops (a reconnect, a pause): what comes next follows a gap.
+ * Its pre-buffer is forgotten. */
 void rec_store_break(int cam, int stream);
+
+/* Pre-record (record.pre_s, rec_pre.h): an AU of a stream that is not
+ * recorded now but would be at an event (a motion slot waiting for one).
+ * The store keeps the last pre_s seconds of such a stream, whole GOPs,
+ * with the times they came; the next rec_store_put of the stream records
+ * them first, then the stream goes on live. A stream that was being
+ * recorded records its GOP to its end first. 0 kept, 1 not (no pool,
+ * pre_s 0, before the first keyframe). The stream's own thread, as
+ * rec_store_put. */
+int  rec_store_pre(int cam, int stream, const vg_au_t *au);
+/* The two above for an AU that came at `wall_us` (tests). */
+int  rec_store_put_at(int cam, int stream, const vg_au_t *au, uint64_t wall_us);
+int  rec_store_pre_at(int cam, int stream, const vg_au_t *au, uint64_t wall_us);
 
 /* Disk work under `dir` (an unmount, a format): the pool there closes
  * its files and opens none until rec_store_release. 0 when it is closed
@@ -77,6 +92,9 @@ typedef struct {
     char         media[8];
     uint32_t     queue_bytes, queue_max;
     uint64_t     dropped;               /* AUs dropped for a full queue */
+    unsigned     pre_s;                 /* record.pre_s */
+    uint64_t     pre_bytes, pre_peak, pre_budget;  /* the pre-record buffers: now, the most, their cap */
+    uint64_t     pre_trimmed;           /* GOPs they gave up for the cap */
     uint64_t     oldest_us, newest_us;
     rec_store_cam_t cam[REC_CAMS];
 } rec_store_status_t;
@@ -89,6 +107,8 @@ typedef struct {
     int      writing;                   /* written in the last 3 s */
     int      failed, full, dropping;
     uint64_t bytes;
+    uint64_t pre_bytes;                 /* its pre-record buffer ... */
+    unsigned pre_ms;                    /* ... and the time it covers */
 } rec_stream_status_t;
 
 void rec_store_stream(int cam, int stream, rec_stream_status_t *s);

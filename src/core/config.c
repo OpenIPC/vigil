@@ -72,6 +72,7 @@ void config_to_store(const vigil_config_t *c, rec_store_cfg_t *rc)
     rc->pool.fragment_s = (unsigned)c->record.fragment_s;
     rc->pool.flush_s = (unsigned)c->record.flush_s;
     rc->pool.index_save_s = (unsigned)c->record.index_save_s;
+    rc->pre_s = c->record.pre_s > 0 ? (unsigned)c->record.pre_s : 0;
     rc->pool.stop_when_full = !strcmp(c->record.on_full, "stop");
     snprintf(rc->pool.snap_path, sizeof rc->pool.snap_path, "%s", c->snapshot.path);
     rc->pool.snap_mb = c->snapshot.max_mb > 0 ? (unsigned)c->snapshot.max_mb : 0;
