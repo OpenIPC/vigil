@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* api_rec.c — the recordings (docs/api.md "Recordings", docs/recording.md):
  *
- *   GET    /api/v1/record/status        the pool: state, sizes, oldest video, rebuild
+ *   GET    /api/v1/record/status        the pools: state, sizes, oldest video, rebuild; per
+ *                                        target and per group
  *   GET    /api/v1/record/days          days of a month with video
  *   GET    /api/v1/record/spans         recorded spans of a range, with their events
  *   GET    /api/v1/record/events        events of a range
@@ -9,7 +10,8 @@
  *   GET    /api/v1/record/fragments     MSE fragments from a time, re-based
  *   GET    /api/v1/record/export.mp4    a range as one fragmented MP4
  *   DELETE /api/v1/record/recordings    free the chunks inside a range (storage)
- *   POST   /api/v1/record/takeover      record into another recorder's pool (storage)
+ *   POST   /api/v1/record/takeover      record into another recorder's pool (storage;
+ *                                        ?target= one target)
  *
  * Times are Unix seconds (decimals allowed), cameras 1-based, stream
  * main (default) or sub. Reads only: the writer thread is told what to
@@ -87,7 +89,7 @@ static rec_pool_t *pool_or_503(struct mg_connection *conn, int *status)
 {
     rec_store_status_t st;
     rec_store_status(&st);
-    if (st.state == RP_READY || st.state == RP_READONLY) return rec_store_pool();
+    if (st.state == RP_READY || st.state == RP_READONLY || st.state == RP_OFFLINE) return rec_store_pool();
     *status = send_error(conn, 503, st.state == RP_OFF ? "not recording: record.path is empty"
                                     : st.why[0] ? st.why : "the recording pool is not mounted", NULL);
     return NULL;
@@ -100,9 +102,147 @@ static const char *state_name(rec_pstate_t s)
     case RP_WAITING: return "waiting";
     case RP_READONLY: return "read-only";
     case RP_ERROR: return "error";
+    case RP_OFFLINE: return "offline";
     default: return "off";
     }
 }
+
+/* A camera's stream in the pool: its video's span, the days that span
+ * covers, its chunks and bytes. */
+static void cam_json(cJSON *o, const rec_store_cam_t *c)
+{
+    if (c->chunks) {
+        cJSON_AddNumberToObject(o, "oldest", secs(c->oldest_us));
+        cJSON_AddNumberToObject(o, "newest", secs(c->newest_us));
+        cJSON_AddNumberToObject(o, "days", round((double)(c->newest_us - c->oldest_us) / 864e6) / 100);
+    }
+    cJSON_AddNumberToObject(o, "chunks", c->chunks);
+    cJSON_AddNumberToObject(o, "bytes", (double)c->bytes);
+    cJSON_AddNumberToObject(o, "dropped", (double)c->dropped);
+}
+
+/* A stream kind, every camera's: its chunks, bytes, write rate, the span
+ * of its video, and how many days the pool would keep at that rate (its
+ * share of the pool when it is split; else the whole pool at the total
+ * rate, as days_kept). */
+static void kind_json(cJSON *o, const rec_store_status_t *st, int s)
+{
+    const rec_store_kind_t *k = &st->kind[s];
+    cJSON_AddNumberToObject(o, "chunks", k->chunks);
+    cJSON_AddNumberToObject(o, "bytes", (double)k->bytes);
+    cJSON_AddNumberToObject(o, "write_kbps", (double)k->rate * 8 / 1000);
+    cJSON_AddNumberToObject(o, "dropped", (double)k->dropped);
+    if (k->chunks) {
+        cJSON_AddNumberToObject(o, "oldest", secs(k->oldest_us));
+        cJSON_AddNumberToObject(o, "newest", secs(k->newest_us));
+    }
+    double room = (double)st->size_bytes;
+    if (st->sub_share && st->kind[!s].rate) room = room * (s ? st->sub_share : 100 - st->sub_share) / 100;
+    unsigned rate = st->sub_share ? k->rate : st->rate;
+    if (k->rate && rate) cJSON_AddNumberToObject(o, "days_kept", round(room / rate / 864.0) / 100);
+}
+
+static const char *role_name(int r)
+{
+    return r == REC_ROLE_REDUNDANT ? "redundant" : r == REC_ROLE_READONLY ? "read-only" : "record";
+}
+
+static cJSON *cam_list(uint32_t bits)
+{
+    cJSON *a = cJSON_CreateArray();
+    for (int c = 0; c < REC_CAMS; ++c)
+        if (bits >> c & 1) cJSON_AddItemToArray(a, cJSON_CreateNumber(c + 1));
+    return a;
+}
+
+/* Each target and each group (docs/api.md, "Several targets"). */
+static void targets_json(cJSON *d)
+{
+    rec_target_status_t *ts = calloc(REC_TARGETS, sizeof *ts);
+    rec_group_status_t gs[REC_GROUPS];
+    if (!ts) return;
+    int nt = rec_store_targets(ts, REC_TARGETS), ng = rec_store_groups(gs, REC_GROUPS);
+    cJSON *ta = cJSON_AddArrayToObject(d, "targets");
+    for (int i = 0; i < nt; ++i) {
+        const rec_target_status_t *t = &ts[i];
+        cJSON *o = cJSON_CreateObject();
+        cJSON_AddStringToObject(o, "id", t->id);
+        cJSON_AddStringToObject(o, "role", role_name(t->role));
+        cJSON_AddStringToObject(o, "group", t->group);
+        if (t->disk[0]) cJSON_AddStringToObject(o, "disk", t->disk);
+        cJSON_AddStringToObject(o, "path", t->path);
+        cJSON_AddStringToObject(o, "state", state_name(t->state));
+        if (t->place[0]) cJSON_AddStringToObject(o, "place", t->place);
+        if (t->why[0]) cJSON_AddStringToObject(o, "why", t->why);
+        if (t->fault) cJSON_AddStringToObject(o, "alarm", t->fault == 1 ? "no_disk" : "disk_error");
+        if (t->since) cJSON_AddNumberToObject(o, "since", (double)t->since);
+        if (t->pool_id) {
+            char id[20];
+            snprintf(id, sizeof id, "%016llx", (unsigned long long)t->pool_id);
+            cJSON_AddStringToObject(o, "pool_id", id);
+            cJSON_AddNumberToObject(o, "chunk_mb", t->chunk_mb);
+            cJSON_AddNumberToObject(o, "chunks", t->chunks);
+            cJSON_AddNumberToObject(o, "wanted", t->want);
+            cJSON_AddNumberToObject(o, "free", t->free);
+            cJSON_AddNumberToObject(o, "open", t->open);
+            cJSON_AddNumberToObject(o, "closed", t->closed);
+            cJSON_AddNumberToObject(o, "bad", t->bad);
+            cJSON_AddNumberToObject(o, "size_bytes", (double)t->size_bytes);
+            cJSON_AddNumberToObject(o, "used_bytes", (double)t->used_bytes);
+            cJSON_AddStringToObject(o, "media", t->media);
+            if (t->rebuilding) cJSON_AddNumberToObject(o, "rebuild_done", t->rebuild_done);
+        }
+        cJSON_AddNumberToObject(o, "write_kbps", (double)t->rate * 8 / 1000);
+        cJSON_AddNumberToObject(o, "queue_bytes", t->queue_bytes);
+        cJSON_AddNumberToObject(o, "dropped", (double)t->dropped);
+        cJSON_AddNumberToObject(o, "io_errors", t->io_errors);
+        if (t->oldest_us) cJSON_AddNumberToObject(o, "oldest", secs(t->oldest_us));
+        if (t->newest_us) cJSON_AddNumberToObject(o, "newest", secs(t->newest_us));
+        cJSON_AddItemToObject(o, "writing", cam_list(t->writing));
+        if (t->sub_share) cJSON_AddNumberToObject(o, "sub_share", t->sub_share);
+        cJSON *ks = cJSON_AddObjectToObject(o, "streams");
+        for (int s = 0; s < REC_STREAMS; ++s) {
+            const rec_store_kind_t *kd = &t->kind[s];
+            cJSON *ko = cJSON_AddObjectToObject(ks, s ? "sub" : "main");
+            cJSON_AddNumberToObject(ko, "chunks", kd->chunks);
+            cJSON_AddNumberToObject(ko, "bytes", (double)kd->bytes);
+            cJSON_AddNumberToObject(ko, "write_kbps", (double)kd->rate * 8 / 1000);
+            if (kd->chunks) {
+                cJSON_AddNumberToObject(ko, "oldest", secs(kd->oldest_us));
+                cJSON_AddNumberToObject(ko, "newest", secs(kd->newest_us));
+            }
+        }
+        cJSON_AddItemToArray(ta, o);
+    }
+    cJSON *ga = cJSON_AddArrayToObject(d, "groups");
+    for (int i = 0; i < ng; ++i) {
+        const rec_group_status_t *g = &gs[i];
+        cJSON *o = cJSON_CreateObject();
+        cJSON_AddStringToObject(o, "name", g->name);
+        cJSON_AddBoolToObject(o, "redundant", g->redundant);
+        cJSON_AddItemToObject(o, "cameras", cam_list(g->cams));
+        cJSON *tl = cJSON_AddArrayToObject(o, "targets");
+        for (int k = 0; k < nt; ++k)
+            if (g->targets >> k & 1) cJSON_AddItemToArray(tl, cJSON_CreateString(ts[k].id));
+        cJSON_AddNumberToObject(o, "ready", g->ready);
+        cJSON_AddNumberToObject(o, "size_bytes", (double)g->size_bytes);
+        cJSON_AddNumberToObject(o, "used_bytes", (double)g->used_bytes);
+        if (g->oldest_us) cJSON_AddNumberToObject(o, "oldest", secs(g->oldest_us));
+        if (g->newest_us) cJSON_AddNumberToObject(o, "newest", secs(g->newest_us));
+        cJSON_AddItemToArray(ga, o);
+    }
+    free(ts);
+}
+
+/* A plan with nothing in it, or whose start is on a target that is
+ * offline: 503 says so. */
+static int empty_plan(struct mg_connection *conn, const rec_plan_t *pl, const char *msg)
+{
+    if (pl->offline) return send_error(conn, 503, "disk offline: the recordings there cannot be read now", NULL);
+    return send_error(conn, 404, msg, NULL);
+}
+
+static int offline_start(const rec_plan_t *pl) { return (pl->offline & REC_PLAN_OFFLINE_FIRST) != 0; }
 
 static int h_status(struct mg_connection *conn)
 {
@@ -113,7 +253,8 @@ static int h_status(struct mg_connection *conn)
     if (st.state == RP_WAITING && st.place[0]) cJSON_AddStringToObject(d, "place", st.place);
     if (st.why[0]) cJSON_AddStringToObject(d, "why", st.why);
     cJSON_AddStringToObject(d, "path", st.path);
-    if (st.state == RP_READY || st.state == RP_READONLY) {
+    targets_json(d);
+    if (st.state == RP_READY || st.state == RP_READONLY || st.state == RP_OFFLINE) {
         char id[20];
         snprintf(id, sizeof id, "%016llx", (unsigned long long)st.pool_id);
         cJSON *p = cJSON_AddObjectToObject(d, "pool");
@@ -147,18 +288,32 @@ static int h_status(struct mg_connection *conn)
         if (st.oldest_us) cJSON_AddNumberToObject(d, "oldest", secs(st.oldest_us));
         if (st.newest_us) cJSON_AddNumberToObject(d, "newest", secs(st.newest_us));
         if (st.rate) cJSON_AddNumberToObject(d, "days_kept", round((double)st.size_bytes / st.rate / 864.0) / 100);
+        cJSON_AddNumberToObject(d, "sub_share", st.sub_share);
+        cJSON *k = cJSON_AddObjectToObject(d, "streams");
+        for (int s = 0; s < REC_STREAMS; ++s) kind_json(cJSON_AddObjectToObject(k, s ? "sub" : "main"), &st, s);
         cJSON *cams = cJSON_AddArrayToObject(d, "cameras");
         for (int i = 0; i < REC_CAMS; ++i) {
-            if (!st.cam[i].chunks) continue;
+            if (!st.cam[i].chunks && !st.sub[i].chunks && !st.cam[i].dropped && !st.sub[i].dropped) continue;
             cJSON *c = cJSON_CreateObject();
             cJSON_AddNumberToObject(c, "camera", i + 1);
-            cJSON_AddNumberToObject(c, "oldest", secs(st.cam[i].oldest_us));
-            cJSON_AddNumberToObject(c, "newest", secs(st.cam[i].newest_us));
-            cJSON_AddNumberToObject(c, "chunks", st.cam[i].chunks);
-            cJSON_AddNumberToObject(c, "bytes", (double)st.cam[i].bytes);
+            /* The main stream's at the top, as before the sub-streams were recorded. */
+            cam_json(c, &st.cam[i]);
+            if (st.sub[i].chunks || st.sub[i].dropped) cam_json(cJSON_AddObjectToObject(c, "sub"), &st.sub[i]);
             cJSON_AddItemToArray(cams, c);
         }
     }
+    /* The store's own last lines: on a board whose syslog the kernel
+     * floods, the only place left to read them. */
+    rec_note_t *notes = malloc(REC_NOTES * sizeof *notes);
+    int nn = notes ? rec_notes(notes, REC_NOTES) : 0;
+    cJSON *lg = cJSON_AddArrayToObject(d, "log");
+    for (int i = 0; i < nn; ++i) {
+        cJSON *o = cJSON_CreateObject();
+        cJSON_AddNumberToObject(o, "time", secs(notes[i].time_us));
+        cJSON_AddStringToObject(o, "text", notes[i].text);
+        cJSON_AddItemToArray(lg, o);
+    }
+    free(notes);
     return send_json(conn, 200, d);
 }
 
@@ -315,9 +470,10 @@ static int h_init(struct mg_connection *conn)
     if (!p) return rc;
     rec_plan_t pl;
     rec_q_plan(p, cam, stream, at, UINT64_MAX, 1, 0, &pl);
-    if (!pl.n || !pl.init) {
+    if (!pl.n || !pl.init || offline_start(&pl)) {
+        rc = empty_plan(conn, &pl, "no video at or after that time");
         rec_plan_free(&pl);
-        return send_error(conn, 404, "no video at or after that time", NULL);
+        return rc;
     }
     /* For MSE: the camera's sound when a browser plays it (AAC, Opus);
      * G.711 left out, the picture plays without it (the fragments too). */
@@ -364,9 +520,12 @@ static int h_fragments(struct mg_connection *conn)
     if (!p) return rc;
     rec_plan_t pl;
     rec_q_plan(p, cam, stream, from, UINT64_MAX, (int)count, (int)cont, &pl);
-    if (!pl.n) {
+    /* Asked for video on a target that is offline: said so, not the video
+     * after it (a player going on, cont=1, goes on past it). */
+    if (!pl.n || (!cont && offline_start(&pl))) {
+        rc = empty_plan(conn, &pl, "no video at or after that time");
         rec_plan_free(&pl);
-        return send_error(conn, 404, "no video at or after that time", NULL);
+        return rc;
     }
     video_head(conn, pl.bytes, pl.codecs);
     hdr_time(conn, "X-Vigil-Base", base);
@@ -422,11 +581,14 @@ static int h_export(struct mg_connection *conn)
     rec_q_plan(p, cam, stream, from, to, PLAN_MAX, 0, &pl);
     mp4_buf_t init = { 0 };
     if (!pl.n || rec_q_export_init(&pl, from, to, mode, &init) < 0 || rec_q_export_sidx(&pl, mode, &init) < 0) {
+        rc = empty_plan(conn, &pl, "no video in that range");
         rec_plan_free(&pl);
         mp4_buf_free(&init);
-        return send_error(conn, 404, "no video in that range", NULL);
+        return rc;
     }
     video_head(conn, init.len + pl.bytes, pl.codecs);
+    /* Part of the range is on a target that is offline: left out. */
+    if (pl.offline) mg_response_header_add(conn, "X-Vigil-Offline", "1", -1);
     uint64_t first = (uint64_t)pl.first_tick * 100 / 9;
     hdr_time(conn, "X-Vigil-Start", first);
     if (pl.format_change) hdr_time(conn, "X-Vigil-Format-Change", pl.next_us);
@@ -435,8 +597,8 @@ static int h_export(struct mg_connection *conn)
     time_t t = (time_t)(from / 1000000);
     struct tm tm;
     localtime_r(&t, &tm);
-    snprintf(disp, sizeof disp, "attachment; filename=\"CAM%d_%04d%02d%02d_%02d%02d%02d.mp4\"", cam,
-             tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
+    snprintf(disp, sizeof disp, "attachment; filename=\"CAM%d%s_%04d%02d%02d_%02d%02d%02d.mp4\"", cam,
+             stream ? "_sub" : "", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
     mg_response_header_add(conn, "Content-Disposition", disp, -1);
     mg_response_header_send(conn);
     if (!is_head(conn)) {
@@ -454,9 +616,13 @@ static int h_delete(struct mg_connection *conn)
     int rc;
     uint64_t from, to;
     if (qint(conn, "camera", 0, 0, REC_CAMS, &cam) < 0) return send_error(conn, 400, "camera: 1..16", NULL);
+    char sv[8];
+    qvar(conn, "stream", sv, sizeof sv);
+    int stream = !sv[0] ? -1 : !strcmp(sv, "main") || !strcmp(sv, "0") ? 0 : !strcmp(sv, "sub") || !strcmp(sv, "1") ? 1 : -2;
+    if (stream == -2) return send_error(conn, 400, "stream: main or sub", NULL);
     if (range(conn, &from, &to, &rc) < 0) return rc;
     if (!pool_or_503(conn, &rc)) return rc;
-    int n = rec_store_delete((int)cam, from, to);
+    int n = rec_store_delete((int)cam, stream, from, to);
     if (n < 0) return send_error(conn, 409, "the pool is not writable here", NULL);
     cJSON *d = cJSON_CreateObject();
     cJSON_AddNumberToObject(d, "freed", n);
@@ -474,10 +640,10 @@ int api_rec_request(struct mg_connection *conn, const char *uri, const char *met
     }
     if (!strcmp(r, "takeover")) {
         if (strcmp(method, "POST")) return method_not_allowed(conn, "POST");
-        rec_store_status_t st;
-        rec_store_status(&st);
-        if (st.state != RP_READONLY) return send_error(conn, 409, "the pool is not another recorder's", NULL);
-        if (rec_store_takeover() < 0) return send_error(conn, 500, "cannot take the pool over", NULL);
+        char tid[24];
+        qvar(conn, "target", tid, sizeof tid);
+        int r = tid[0] ? rec_store_takeover_target(tid) : rec_store_takeover();
+        if (r < 0) return send_error(conn, 409, "no pool of another recorder to take over", NULL);
         return h_status(conn);
     }
     static const struct { const char *name; int (*fn)(struct mg_connection *); } GETS[] = {

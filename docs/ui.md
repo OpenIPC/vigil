@@ -16,12 +16,17 @@ live view                  tiles over the whole screen, clock in a corner
  |  navigation bar         bottom edge; Main menu, layouts, < page >, Pin, totals, clock
  |  page arrows            < > at the left and right edges, half way down
  |  context menu           right button: Main menu, Snapshot (of that tile), Channels,
- |                         Playback, Record, Back up CAM n > (last 5, 15, 60 minutes),
- |                         PTZ, Display, Split > (layouts)
+ |                         Playback (that camera, 5 min ago), Record, Back up CAM n >
+ |                         (last 5, 15, 60 minutes), PTZ, Audio, Display, Split >
  |  PTZ panel              the camera full screen, a panel on the right: pad, zoom,
  |                         focus, iris, speed, presets, tours; the picture moves it
  +-> Main menu             cards: PLAYBACK, AI, ALARM, OPERATION, BACKUP, DISPLAY
       |                    MANAGEMENT: CAMERA, NETWORK, STORAGE, SYSTEM, ACCOUNT
+      +-> PLAYBACK         the recordings: video (1 or 2x2), calendar, cameras,
+      |                    transport, the day's timeline (spans, events, playhead)
+      +-> AI               settings screen: Detection (per camera, drawn on its
+      |                    picture, written to the camera), Event search,
+      |                    Statistics
       +-> ALARM            settings screen: Live alarms, Camera events, System
       |                    alarms, Actions
       +-> CAMERA           Channels: cameras found on the network (Search, Add,
@@ -31,7 +36,8 @@ live view                  tiles over the whole screen, clock in a corner
       +-> NETWORK          settings screen: Ethernet, Wi-Fi, LTE, Ports, DDNS,
       |                    UPnP, SMTP, Alarm center, QoS, P2P
       +-> STORAGE          settings screen: Basic, Schedule, Disk Manager,
-      |                    Disk Maintenance, Disk Quota, Network Storage
+      |                    Disk Groups, Disk Maintenance, Disk Quota,
+      |                    Network Storage
       +-> SYSTEM           settings screen: General, HTTP API
       +-> ACCOUNT          settings screen: Users, Groups
       +-> BACKUP           Search (cameras, days, events; the spans to tick, where
@@ -168,7 +174,8 @@ every chip over the video. PgUp/PgDn and `[`/`]` do the same.
 The **context menu** (right button, or the Menu key) is, in this order:
 **Main menu**; **Snapshot**, of the tile it was opened on (there only on a
 tile with a camera; full screen, of that camera); **Channels** (the Channels
-page); **Playback**; **Record** (the recording settings); **Back up CAM n**,
+page); **Playback** (the camera the menu was opened on, from five minutes
+ago: [below](#playback)); **Record** (the recording settings); **Back up CAM n**,
 on a camera's tile, a submenu: the last 5 minutes, 15 minutes or hour of
 that camera to the first USB disk or share that is not the recording
 disk (a toast says where; BACKUP's Jobs follows it; it needs the `backup`
@@ -179,9 +186,7 @@ off** (a camera with sound, on a board that plays it: [below](#sound));
 screen, below); **Split**, a
 submenu of the layouts; and **Exit**: Logout, Reboot, Shutdown, Cancel
 (below). Nothing else (full screen is a double click or Enter, pages the
-arrows, pinning the bar its own button). Playback is not in vigil yet:
-it is in the menu, muted, and says "not available yet" when chosen, a
-placeholder for what comes next.
+arrows, pinning the bar its own button).
 
 ![Context menu with Split](../tests/ui/split_menu16.png)
 
@@ -192,8 +197,7 @@ its full size when it gives one (NETIP, ONVIF, a snapshot URL), else the
 picture decoded for the screen, at the tile's size. It is taken off the
 UI thread; a toast says the file's name, or why there is none (no disk
 for it, the camera has none and the channel is not decoded). There is no
-page to look through them yet: the API lists and serves them, and the
-playback page to come will show them on its timeline.
+page to look through them yet: the API lists and serves them.
 
 ![A snapshot kept](../tests/ui/snapshot_toast.png)
 
@@ -261,9 +265,7 @@ on-screen UI does not log in yet, so there is no log-out either), six function c
 (3 x 2, a large icon, an upper-case title and what it is for), and the
 **MANAGEMENT** row of the settings. The cards: PLAYBACK, AI, ALARM,
 OPERATION (Information and the firmware Upgrade), BACKUP (the video backup,
-below) and DISPLAY (the Display page). PLAYBACK and AI are not in vigil
-yet: their cards are there and say "not available yet", the same as Playback in the
-context menu. Six cards fill one page at 1280x720, so there are no page
+below), DISPLAY (the Display page) and AI ([below](#ai)). Six cards fill one page at 1280x720, so there are no page
 dots. The management row: CAMERA (the Channels page), NETWORK, STORAGE,
 SYSTEM and ACCOUNT, each a settings screen (below). The arrows move over
 the cards and along the row, Tab goes from the cards to the row to LIVE,
@@ -392,6 +394,22 @@ that holds the system); Format (ext4 by default where the firmware has
 filesystem, a field to type the device's name and a Format button that
 works only when the name matches; it runs as a job. A surface scan under
 way shows as a line above the table and its disk's state, `scanning`.
+Under the disks, what is recorded onto: each recording target (record.path's
+`main` until there are `record_targets`) with its disk or share (the
+device it is now, or its UUID while it is away), role and group, state
+(recording, ready, offline, waiting for disk, read-only, error), its
+disk's SMART verdict (good, warning, failing, `-` before one is read or
+for a share), how full its pool is, and its oldest video; then the mounted
+disks and the mounted share that are not used, "not used". Record, Read
+only and Remove edit `record_targets` (a disk added by its filesystem's
+UUID, else its label, else its name); the first edit makes `record.path`
+the target `main` on its disk's UUID; Remove of the last target empties
+`record.path` too. *Disk Groups*: each target's group (a drop-down, with
+Add group) and, per group, a button per camera: a camera is in one group
+(ticking it in one unticks it in the others), except in a group of
+redundant targets, where the cameras ticked are copied; a camera in no
+group shows in the first, where it records. Save writes `record_groups`
+and the targets' groups.
 *Disk Maintenance*: a disk (whole disks only) and two tabs. *SMART*: the
 verdict (Good, Warning, Failing, or Unknown where the drive gives none, as
 a USB stick) with its reason, the identity (model, serial, firmware,
@@ -407,12 +425,23 @@ the current position outlined; the counts per class, speed, elapsed and
 left, the bad LBA ranges. Write first opens a panel naming the disk's
 model, serial and size and wants its name typed. The scan runs in vigild:
 the page can be left and shows it again when opened (on the scan's tab).
-*Disk Quota*: per
-camera, the most gigabytes and days. *Network Storage*: whether SMB and NFS
+*Disk Quota*: the
+sub-streams' share of a full pool (`record.sub_share`), then per camera
+the most gigabytes and days of its main stream, and a row for its
+sub-stream: whether it is recorded too (`cameras[].record_sub`) and its
+own most gigabytes and days; a save writes only the sections that changed
+(`record`, `quota`, `cameras`, the cameras' passwords kept). *Basic*'s
+pool lines show, once a sub-stream is recorded, what the main streams and
+the sub-streams take and the share, and each camera's oldest video of
+both, with the days each covers. *Network Storage*: whether SMB and NFS
 can be mounted here and why not, the share's state, its form, Test, and
 "Record here" (`record.path` = `/mnt/nas/rec`).
 
 ![Storage, Schedule](../tests/ui/storage_schedule.png)
+
+![Storage, Disk Manager: the recording targets, a USB stick offline](../tests/ui/storage_disks_offline.png)
+
+![Storage, Disk Groups](../tests/ui/storage_groups.png)
 
 ![Storage, Disk Maintenance: SMART](../tests/ui/storage_maint.png)
 
@@ -620,6 +649,178 @@ one file and one line in the Operation page. Another settings screen can
 list the logs as one of its entries (`ui_logs_pane_open` /
 `ui_logs_pane_close`: the three logs with buttons to switch on top) or
 one log per entry (`ui_logs_page_open` / `ui_logs_close`).
+
+## Playback
+
+**PLAYBACK** (the main menu's card, or the context menu's **Playback**
+for the camera under the pointer, from five minutes ago) plays the
+recordings ([recording.md](recording.md)) on the screen. It needs the
+`playback` permission.
+
+![Playback, four cameras](../tests/ui/playback_quad.png)
+
+- **Video**, at the left, 16:9: one camera large, or two to four in a 2x2
+  grid, each with its name and the stream it plays. The live view is
+  hidden while the page is open and has given its decoders over (the SSR621Q
+  has four); closing the page brings it back at once, from the GOP each
+  stream keeps. Recording never stops. A tile with nothing recorded at the
+  clock says **No recording**; at the end of what is recorded, **End of
+  the recordings**; with no decoder to be had, **No decoder free** (asked
+  for again); recorded on a disk that is offline now, **Disk offline**. A click on a tile makes it the one Snapshot takes.
+- **Calendar**: a month, the days with video of the chosen cameras
+  underlined in the accent, today outlined, the day shown lit; a click on
+  a day plays it from its first video. The arrows change the month.
+  (`ui_calendar.c`, which BACKUP's search uses too.)
+- **Cameras**: every configured channel; a click adds or removes it, at
+  most four at once (the decoders: more says so). Each plays **Auto**,
+  **Main** or **Sub** (the button beside it cycles): Auto is the main
+  stream for one camera, and for two to four the sub-stream where that
+  day has it recorded (`record_sub`), else the main one, as small live
+  tiles show the sub-stream. The timeline draws the other stream's video
+  as a line under each row.
+- **Transport**: slower and faster (`<<` `>>`), a picture back and
+  forward (when paused), play/pause, the speed, the clock; zoom 24h, 6h,
+  1h, 10m; **In** and **Out** (a range, shaded on the timeline);
+  **Snapshot** (of the picture shown, kept in the snapshot directory and
+  named after the recorded moment); **Back up** (In..Out of the chosen
+  tile's camera and stream to the first USB disk or share that is not the
+  recording disk, as the live view's Back up CAM n does: a job BACKUP's
+  Jobs follows; the `backup` permission); **Sound** (the chosen tile's
+  recorded sound on HDMI, [below](#sound)).
+- **Sound**: a camera recorded with its sound (G.711, AAC, Opus) is heard
+  at 1x going forward, one at a time as in live view: the tile heard has
+  a speaker beside its name, **A** or the button turns it on and off.
+  Paused, at other speeds and across a seek it is silent. The camera
+  heard on the live view before the page opened is heard again when it
+  closes.
+- **Speeds**: 1/4x, 1/2x, 1x, 2x, 4x decode every picture at that pace;
+  8x, 16x, 32x, 64x decode only the keyframes ("key" beside the speed),
+  at most eight a second per camera; slower than 1/4x goes backwards,
+  -1x to -64x, keyframe by keyframe. A picture forward decodes the next
+  one; a picture back decodes from the keyframe before the previous
+  picture up to it (the pictures between flash by: the decoders show
+  whatever they decode).
+- **Timeline**: the day, a row per camera: its recorded spans (green; the
+  sub-stream's blue), its events as marks above them in their type's
+  colour (motion amber, person red, face magenta, vehicle cyan, line
+  violet, intrusion red, video loss grey, tamper orange, alarm input
+  yellow), the playhead white. 24 h shows the whole day, the others a
+  window that follows the playhead. A click seeks; a drag shows where it
+  would go and seeks on release. The wheel over it zooms. While today is
+  shown, its spans are read again every 10 s. Playing past midnight
+  moves the page to the next day.
+- **Gaps** are jumped: when no camera has video for 2 s, the clock goes
+  on to the next video of any of them, and "No recording: on to 14:37:12"
+  shows for a moment. The cameras play on one clock: one whose video has
+  not been read yet holds the others.
+
+![Zoomed to one hour](../tests/ui/playback_zoom.png)
+
+Keys (the help, F1, lists them): **Left**/**Right** back or on 10 s
+(**Shift** a minute), **Space** pause and play, **+**/**-** faster,
+slower, **,**/**.** a picture back, on, **Home**/**End** the day's start
+and its last video, **PgUp**/**PgDn** the day before, after, **I**/**O**
+In and Out, **S** snapshot, **A** sound, **Z** the next zoom, **Up**/**Down** zoom on
+the timeline when it has the focus, **Esc** back. The arrows keep moving
+in the calendar and the camera list when one of them has the focus.
+
+What the page shows comes from `ui_play_src_t` (`src/ui/ui_play.h`),
+filled by `src/app/ui_play_bridge.c`, never from the disk on the UI
+thread: the calendar's days from the chunk table in RAM, a day's spans and
+events from a thread of the bridge (asked for, picked up when ready), the
+video from the player's reader thread (`src/core/playback.c`). The bridge
+hides the live tiles (`channels_set_tiles`), borrows HAL channels 0..3
+(`channels_lend`) for the player's four tracks, places their tiles and
+gives everything back when the page closes (`channels_reclaim`; the live
+view places its tiles again, `ui_live_tiles_again`). Back up goes through
+the model's video backup (`ui_vbackup_range`, `ui_backup.c`); the sound
+through the source's `audio` (the bridge hands the player's frames to
+`audio_out_feed` / `audio_out_push`). Each frame step logs, per camera,
+the pictures sent, the last one's time and its place after its keyframe,
+and the one shown before (`playback: step back: CAM2 main: 15 pictures
+sent, ...`), to hold against what the screen shows on a board.
+
+## AI
+
+The recorder detects nothing itself: an SSR621Q has no NPU and two
+Cortex-A7s, and the cameras detect motion, people, faces, vehicles, a line
+crossed and a field entered on their own chips. The main menu's **AI**
+(the playback permission) is where they are set up and where what they
+reported is found again (`ui_ai.c`, the model's `ui_ai_t`, filled by
+`ui_ai_bridge.c` from `detect.h` and `ai_events.h`; the API's side is
+[api.md](api.md#detection)).
+
+**Detection.** A camera at the top; it is read from the camera
+(`detect.h`: NETIP's `Detect.*` configuration for a `netip://` camera,
+ONVIF's Analytics service for the others, as `cameras[].events` says)
+with its picture: the camera's own JPEG (its snapshot, `snapshot.h`), or
+the decoder's when there is none or it is one TJpgDec cannot read (4:4:0),
+made small off the UI thread (`jpeg_dec.c`). On the right a row per kind:
+a switch where the camera can turn it on and off here, its sensitivity
+(0..100 on the camera's steps: XM's motion in 20s), "not supported by this
+camera" where it has none, or "On (set in the camera)" where it cannot be
+switched from here (ONVIF: a line crossed is on while a line is drawn).
+On the picture, in three modes (only those the camera has):
+
+- **Motion area**: the camera's cell grid (22 x 18 on XM), the watched
+  cells tinted. A drag from a cell not watched watches the cells it
+  passes; from a watched one, unwatches them. All, None, Invert.
+- **Lines**: New line, then a drag from A to B. A drag on an end moves
+  it, on the line moves it whole; a click picks one, for **Direction**
+  (both ways, A to B: crossing from its left to its right walking from A
+  to B, B to A; the arrows show the side that counts) and Delete.
+- **Fields**: New field, then a click per corner; a click on the first
+  corner (or Finish) closes it. Corners and whole fields are dragged;
+  a click inside picks one for Delete.
+
+Nothing is sent while drawing. **Save** asks first ("Write these
+detection settings to Gate? The camera's own settings change"), writes
+them to the camera, reads it back and says how it went: written and read
+back, or the camera answered but reads back otherwise (what differs, also
+under the picture: XM's ONVIF answers OK and keeps its rules). Cancel
+returns to what the camera has; another camera, or Read again, with
+changes asks to discard them. Changing a camera's detection needs the
+cameras permission; without it the page says so.
+
+![AI, Detection: the camera's picture, its motion cells, a line](../tests/ui/ai_detection.png)
+![AI, Detection: a line and a field drawn](../tests/ui/ai_shapes.png)
+![AI, Detection: a camera that kept its own](../tests/ui/ai_mismatch.png)
+
+**Event search.** Cameras and kinds as chips (All, or any of them; Other
+is video loss, tamper, alarm input and the rest), a time (the last hour,
+today, yesterday, the last 24 hours, 7 or 30 days), Search: the events,
+newest first, five a page, each with the picture taken when it began
+(`cameras[].snapshot_on_event`) or its kind's icon, when, the camera, the
+kind, how long, and whether it was recorded. A click (or Play) opens
+PLAYBACK ([above](#playback)) on its camera from `record.pre_s` (5 s)
+before it; **Back up** copies it, from
+those seconds before to `record.post_s` (10 s) after, to the first USB disk
+or share, as the live view's quick backup does. The events are the
+store's event log, with the alarm log for what the store has not (no disk
+then): `ai_events.h`.
+
+![AI, Event search](../tests/ui/ai_search.png)
+
+**Statistics.** Today or the last 24 hours by hour, the last 7 or 30 days
+by day, every camera or one: totals (events, people, vehicles, motion),
+stacked bars per hour or day (motion, people, vehicles, lines and fields,
+other) and a row per camera.
+
+![AI, Statistics](../tests/ui/ai_stats.png)
+
+**No detector on the recorder.** A light motion detector on the decoded
+pictures (luma differences, a few times a second) was considered for
+cameras that report nothing, and left out: a picture is decoded only for a
+camera on the screen (the live view's tiles; playback borrows the
+decoders), so it would stop whenever the layout changed; taking the
+decoder's output buffers competes with the zero channel and snapshots for
+the same port; and in emulation there is nothing to measure its cost on.
+
+`test_ui` runs the page with the real bridge and detection core over a
+fake camera (`det_set_ops_for_tests`): the picture decoded (the camera's
+4:4:0 JPEG refused, the decoder's used), cells dragged, a line and a field
+drawn and saved, what the camera got checked, a camera that keeps its own,
+one without detection; the search and counts are faked.
 
 ## Alarm
 

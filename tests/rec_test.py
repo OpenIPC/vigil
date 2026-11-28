@@ -173,6 +173,12 @@ def run(vigild, data, secs, here, tmp, procs):
     st, s0 = api.json("GET", "/api/v1/record/status")
     check(st == 200 and s0["state"] == "ready" and s0["pool"]["chunk_mb"] == 4 and s0["pool"]["wanted"] == 4,
           "record/status: ready, 4 chunks of 4 MiB (%s)" % (s0 and s0.get("pool")))
+    tg = (s0 or {}).get("targets") or [{}]
+    gr = (s0 or {}).get("groups") or [{}]
+    check(len(tg) == 1 and tg[0].get("id") == "main" and tg[0].get("state") == "ready" and
+          tg[0].get("role") == "record" and tg[0].get("group") == "main" and tg[0].get("chunks") == 4 and
+          len(gr) == 1 and gr[0].get("targets") == ["main"] and gr[0].get("cameras") == list(range(1, 17)),
+          "record/status: record.path is the one target, main, every camera (%s, %s)" % (tg, gr))
 
     # CAM1 goes away for a while: a gap in its recording.
     time.sleep(max(0, t_start + secs * 0.3 - time.time()))

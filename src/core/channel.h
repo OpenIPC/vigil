@@ -58,6 +58,9 @@ typedef struct {
      * restart of the camera's streams. */
     ch_events_mode_t events[CHANNEL_MAX];
     const char *onvif_urls[CHANNEL_MAX];
+    /* Record the camera's sub-stream too (into the pool, rec_store.h),
+     * by the same schedule as its main stream. Changed without a restart. */
+    char        record_sub[CHANNEL_MAX];
     /* The camera's sound is not asked for (cameras[].audio off): its RTSP
      * audio track is not set up, NETIP audio frames are dropped. A change
      * restarts the camera's main stream. */
@@ -148,6 +151,12 @@ typedef struct {
                                        set up: "waiting for disk", "not a disk", "read-only",
                                        "error" */
     uint64_t   rec_bytes;
+    /* The sub-stream's recording (cameras[].record_sub): the same as
+     * `recording`, `rec_state` and `rec_bytes`; 0 and "" when it is not
+     * asked for. */
+    int        sub_recording;
+    char       sub_rec_state[24];
+    uint64_t   sub_rec_bytes;
     vg_codec_t codec;
     unsigned   width, height, fps;  /* fps averaged over 2 s */
     /* What each stream brings in, kbit/s of video averaged over 2 s (the
@@ -190,6 +199,19 @@ void channels_stop(void);
  * neither the connections nor the recording are affected. */
 void channels_set_tiles(const vg_rect_t *tiles);
 
+/* Lend the decoders and tiles of HAL channels `mask` (bit i: channel i;
+ * the platform's decoder and display window numbers) to another feeder of
+ * pictures: playback (playback.h) uses channels 0..3 for its tracks. The
+ * live view of those channels closes its decoder now and leaves the
+ * decoder, the tile and its aspect alone until channels_reclaim; the
+ * connections, the GOP caches and the recording go on, so the live
+ * picture is back at once afterwards. Where decoders are scarce
+ * (hal_caps()->dec_shown_only), the channels off screen give theirs back
+ * now too: hide the live tiles first (channels_set_tiles). From the
+ * thread that calls channels_apply. */
+void channels_lend(unsigned mask);
+void channels_reclaim(void);
+
 /* The screen's size, which tile sizes are judged by: a tile of a quarter
  * of it or less shows a camera's sub-stream, a larger one its main stream.
  * Unset (0), the main stream everywhere. Before channels_start. */
@@ -200,6 +222,8 @@ void channels_set_screen(unsigned w, unsigned h);
  * over the whole tile; or covering it at that ratio, the overflow cut off.
  * From the thread that calls channels_apply; applies at once. */
 void channels_set_aspect(vg_aspect_t how);
+/* ... as it is now (any thread): playback fills its tiles the same way. */
+vg_aspect_t channels_aspect(void);
 
 /* Stop recording into `dir` and everything under it (a disk about to be
  * unmounted or formatted): the channels recording there close their

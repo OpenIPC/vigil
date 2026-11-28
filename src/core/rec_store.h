@@ -2,17 +2,32 @@
 /* rec_store.h — the recording store: where the cameras' streams are
  * recorded (docs/recording.md).
  *
- * One target (record.path) holds a pool of pre-allocated fragmented-MP4
- * chunks used as a ring, with a chunk table, a journal and an event log
- * of its own (rec_pool.h). A writer thread does every write: the camera
- * sessions hand it their access units through a bounded queue (a copy,
- * never waiting on the disk; ~10 s at the measured rate, at most
- * REC_QUEUE_MAX), and a stream whose AUs do not fit drops to its next
- * keyframe, the gap marked. A background thread rebuilds a lost index
- * and creates the chunk files still wanted. The target is used only
- * where rec_place.h allows, checked again every few seconds; it is set
- * up by itself once its disk is there. The cameras' events
- * (cam_events.h) go into the pool's event log as they begin and end.
+ * Each target (a disk's directory, a share's; record_targets, or
+ * record.path alone) holds a pool of pre-allocated fragmented-MP4 chunks
+ * used as a ring, with a chunk table, a journal, an event log and an
+ * owner lock of its own (rec_pool.h), and has a writer thread that does
+ * every write to it: the camera sessions hand it their access units
+ * through a bounded queue (a copy, never waiting on the disk; ~10 s at
+ * the measured rate, at most REC_QUEUE_MAX), and a stream whose AUs do
+ * not fit drops to its next keyframe, the gap marked. A background
+ * thread per target rebuilds a lost index and creates the chunk files
+ * still wanted. A target is used only where rec_place.h allows, checked
+ * again every few seconds; it is set up by itself once its disk is there
+ * (a disk named by its filesystem's UUID is found wherever it is
+ * mounted: rec_store_set_resolver).
+ *
+ * Targets form groups: a group is one ring for the cameras assigned to
+ * it. A stream's next chunk goes to the group's target with the most
+ * free chunks, or, when none has any, to the one whose oldest chunk is
+ * the oldest (so the group's oldest video goes first); the stream is
+ * handed over at that keyframe, its clock with it. A target that goes
+ * away or fails is offline: its streams go on in the group's other
+ * targets, its chunk table stays for the queries, and it is mounted
+ * again (recovered) when it comes back. A redundant group's cameras are
+ * recorded there too, a second copy; a read-only target is for playback
+ * only. The cameras' events (cam_events.h) go into the event logs of the
+ * targets of their groups as they begin and end. rec_store_pool() is a
+ * view over all targets for rec_read.h's queries.
  *
  * Cameras are 0-based here (as channel.c), streams 0 main, 1 sub.
  */
@@ -28,15 +43,50 @@
 #define REC_QUEUE_MIN  (4u << 20)
 #define REC_QUEUE_MAX  (24u << 20)
 
+#define REC_TARGETS    8
+#define REC_GROUPS     8
+
+enum { REC_ROLE_RECORD = 0, REC_ROLE_REDUNDANT, REC_ROLE_READONLY };
+
+typedef struct {
+    char id[24];
+    char path[192];                     /* the pool's directory; with `disk`, found by the resolver */
+    char disk[64];                      /* "uuid:...", "label:...", "dev:sda1": the disk, wherever it is mounted */
+    char dir[64];                       /* with `disk`: under its mount point ("" rec) */
+    int  role;                          /* REC_ROLE_* */
+    int  group;                         /* index in groups[] */
+} rec_target_cfg_t;
+
+typedef struct {
+    char     name[24];
+    uint32_t cams;                      /* bit c: camera c + 1 (a redundant group's: copied there) */
+} rec_group_cfg_t;
+
 typedef struct rec_store_cfg {
-    rec_pool_cfg_t pool;                /* pool.path "": no recording */
+    rec_pool_cfg_t pool;                /* settings of every pool; pool.path: the one target
+                                           when there is no targets[] (record.path) */
     int            allow_rootfs;
+    int            n_targets;
+    rec_target_cfg_t targets[REC_TARGETS];
+    /* A camera records in the first group that is not redundant (whose
+     * targets are not all REC_ROLE_REDUNDANT) and has its bit; with none,
+     * in group 0. A redundant group with its bit records a copy. No
+     * groups: one, every camera, every target. */
+    int            n_groups;
+    rec_group_cfg_t groups[REC_GROUPS];
+    unsigned       check_s, retry_s;    /* a mounted target looked at, one not there tried again (0: 5, 10) */
     unsigned       pre_s;               /* record.pre_s: kept before an event (rec_store_pre) */
 } rec_store_cfg_t;
 
-/* Apply settings (from the main thread): a new path closes the pool and
- * opens the new one; the rest applies at once. */
+/* Apply settings (from the main thread): a target whose place or role
+ * changes is closed and opened again; the rest applies at once. */
 void rec_store_configure(const rec_store_cfg_t *cfg);
+
+/* Where a disk named by `disk` ("uuid:...") is mounted, for the targets
+ * that name one (the app's: sys_disk.h). 0 with `mnt`, or -1 with `why`
+ * ("not connected", "not mounted"). Called from the writer threads. */
+typedef int (*rec_resolve_fn)(const char *disk, char *mnt, size_t cap, char *why, size_t wcap);
+void rec_store_set_resolver(rec_resolve_fn fn);
 /* Close every chunk, save the index, stop the threads. */
 void rec_store_shutdown(void);
 
@@ -44,6 +94,8 @@ void rec_store_shutdown(void);
  * parameter sets). 0 queued, 1 not recording (no pool), -1 dropped (the
  * queue is full: the stream waits for its next keyframe). Any thread. */
 int  rec_store_put(int cam, int stream, const vg_au_t *au);
+/* The same for an AU that came at `wall_us` (tests). */
+int  rec_store_put_at(int cam, int stream, const vg_au_t *au, uint64_t wall_us);
 /* The writer's copy of an AU: `head` bytes of the caller's, then the
  * rec_au_t, then the data it points to; free() the start. NULL when the
  * AU holds nothing to record. */
@@ -69,8 +121,11 @@ int  rec_store_pre(int cam, int stream, const vg_au_t *au);
 /* The camera's sound of such a stream: kept with its pictures (behind a
  * keyframe kept), recorded with a GOP being recorded to its end. */
 int  rec_store_pre_audio(int cam, int stream, const vg_audio_t *a);
-/* rec_store_put and rec_store_pre for an AU that came at `wall_us` (tests). */
-int  rec_store_put_at(int cam, int stream, const vg_au_t *au, uint64_t wall_us);
+/* An event of camera `cam` (0-based) of `type` (REC_EV_*) begins or ends
+ * at `us`, in the event logs of the camera's targets (the camera event
+ * hub's edges come here; tests). */
+void rec_store_event_at(int cam, int type, int active, uint64_t us);
+/* rec_store_pre for an AU that came at `wall_us` (tests). */
 int  rec_store_pre_at(int cam, int stream, const vg_au_t *au, uint64_t wall_us);
 
 /* Disk work under `dir` (an unmount, a format): the pool there closes
@@ -79,10 +134,22 @@ int  rec_store_pre_at(int cam, int stream, const vg_au_t *au, uint64_t wall_us);
 int  rec_store_hold(const char *dir, int timeout_ms);
 void rec_store_release(void);
 
+/* What a camera's stream holds in the pool: its video's oldest and
+ * newest times, the bytes written into its chunks, the chunks. */
 typedef struct {
     uint64_t oldest_us, newest_us, bytes;
     uint32_t chunks;
+    uint64_t dropped;                   /* AUs dropped for a full queue since vigild started */
 } rec_store_cam_t;
+
+/* A stream kind, every camera's (the main streams, the sub-streams). */
+typedef struct {
+    uint32_t chunks;
+    uint64_t bytes;
+    unsigned rate;                      /* bytes/s written, over 10 s */
+    uint64_t oldest_us, newest_us;
+    uint64_t dropped;                   /* AUs dropped for a full queue */
+} rec_store_kind_t;
 
 typedef struct {
     rec_pstate_t state;
@@ -103,29 +170,88 @@ typedef struct {
     uint64_t     pre_bytes, pre_peak, pre_budget;  /* the pre-record buffers: now, the most, their cap */
     uint64_t     pre_trimmed;           /* GOPs they gave up for the cap */
     uint64_t     oldest_us, newest_us;
-    rec_store_cam_t cam[REC_CAMS];
+    unsigned     sub_share;             /* record.sub_share, percent (0: no split) */
+    rec_store_kind_t kind[REC_STREAMS]; /* [0] main, [1] sub */
+    rec_store_cam_t cam[REC_CAMS];      /* the main streams */
+    rec_store_cam_t sub[REC_CAMS];      /* the sub-streams */
 } rec_store_status_t;
 
+/* Every target together: the state of the best (ready, read-only,
+ * offline, waiting, error), sizes and counts summed. */
 void rec_store_status(rec_store_status_t *st);
+
+/* One target. */
+typedef struct {
+    char         id[24], path[192], disk[64], group[24];
+    int          role;                  /* REC_ROLE_* */
+    rec_pstate_t state;
+    char         why[160];
+    char         place[24];             /* not there or failed: rec_place_name, "I/O errors", ... */
+    int          fault;                 /* 0, 1 its disk is missing, 2 it failed (alarm.c) */
+    time_t       since;                 /* in this state since */
+    uint64_t     pool_id;
+    uint32_t     chunk_mb, chunks, want, free, open, closed, bad;
+    uint64_t     size_bytes, used_bytes;
+    int          rebuilding;
+    uint32_t     rebuild_done;
+    unsigned     rate, flush_s;
+    char         media[8];
+    uint32_t     queue_bytes, queue_max;
+    uint64_t     dropped;
+    uint32_t     io_errors;
+    uint64_t     oldest_us, newest_us;
+    uint32_t     writing;               /* bit c: camera c + 1 writing here now */
+    unsigned     sub_share;             /* record.sub_share, applied in this pool */
+    rec_store_kind_t kind[REC_STREAMS]; /* its main streams' and sub-streams' chunks (no dropped: the store's) */
+} rec_target_status_t;
+
+/* The targets, in the configuration's order. Returns how many. */
+int rec_store_targets(rec_target_status_t *out, int max);
+
+typedef struct {
+    char     name[24];
+    uint32_t cams;                      /* bit c: camera c + 1 records here (a redundant group: copied) */
+    uint32_t targets;                   /* bit i: rec_store_targets' i */
+    int      redundant;
+    int      ready, total;              /* targets writing, of all */
+    uint64_t size_bytes, used_bytes, oldest_us, newest_us;
+} rec_group_status_t;
+
+int rec_store_groups(rec_group_status_t *out, int max);
 
 typedef struct {
     int      on;                        /* a pool to record into */
     int      open;                      /* a chunk open */
     int      writing;                   /* written in the last 3 s */
     int      failed, full, dropping;
-    uint64_t bytes;
+    uint64_t bytes, dropped;
+    char     target[24];                /* the target it goes to */
+    char     why[24];                   /* not on: its group's targets' place ("waiting for disk") */
     uint64_t pre_bytes;                 /* its pre-record buffer ... */
     unsigned pre_ms;                    /* ... and the time it covers */
 } rec_stream_status_t;
 
 void rec_store_stream(int cam, int stream, rec_stream_status_t *s);
 
-/* The pool, for rec_read.h's queries (they check it is mounted). */
+/* The view over every target's pool, for rec_read.h's queries. */
 rec_pool_t *rec_store_pool(void);
 
-/* Take over another recorder's pool; free the chunks of `cam` (1-based,
- * 0 all) wholly inside [from, to). Done by the writer thread. */
+/* Take over another recorder's pool (every target that is one, or the
+ * target `id`); free the chunks of `cam` (1-based, 0 all) and `stream`
+ * (0 main, 1 sub, -1 both) wholly inside [from, to) on every target.
+ * Done by the writer threads. */
 int  rec_store_takeover(void);
-int  rec_store_delete(int cam, uint64_t from_us, uint64_t to_us);
+int  rec_store_takeover_target(const char *id);
+int  rec_store_delete(int cam, int stream, uint64_t from_us, uint64_t to_us);
+
+/* Is a target's pool under `dir` (a mount point; "/": any)? Disk work there
+ * holds recording first (rec_store_hold). */
+int  rec_store_under(const char *dir);
+/* The directory of the first record target that is writing (the logs and
+ * snapshots go beside it when record.path is empty). 0, or -1 none. */
+int  rec_store_main_dir(char *out, size_t cap);
+
+/* Every AU queued so far written and flushed (tests). 0, -1 not running. */
+int  rec_store_sync(void);
 
 #endif /* REC_STORE_H */

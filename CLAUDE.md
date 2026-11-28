@@ -68,6 +68,13 @@ comments; options override the file.
   to and from the same cJSON document), `config.c` (the file and the store).
 - `src/core/ptz*.c` — moving the cameras (PTZ): a worker per channel,
   NETIP and ONVIF backends, the moves' safety stops (`docs/api.md`, PTZ).
+- `src/core/detect*.c` — what the cameras detect and how they are set
+  (motion grid, sensitivities, lines, fields), read from and written to
+  the camera over NETIP's `Detect.*` configuration (`netip_ctl.c`, a
+  NETIP control connection) or ONVIF's Analytics service; written only
+  when asked, read back after. `ai_events.c`: their events found again
+  (the store's event log, the alarm log, the pictures) and counted, for
+  the AI page and `/api/v1/ai/*`.
 - `src/core/alarm.c` — the alarm rules (`docs/api.md`, Alarms): camera
   events and the recorder's own alarms matched with `alarm_rules`, their
   actions run from a worker through callbacks the app sets.

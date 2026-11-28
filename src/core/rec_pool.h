@@ -42,8 +42,15 @@ typedef struct {
     unsigned flush_s;                   /* 0: by the medium (rec_media_flush) */
     unsigned index_save_s;
     int      stop_when_full;
-    uint64_t quota_bytes[REC_CAMS];
-    time_t   quota_age[REC_CAMS];
+    /* Per camera and stream (0 main, 1 sub): the most it may keep, in
+     * bytes (its chunks counted at their full size) and in age. 0: none. */
+    uint64_t quota_bytes[REC_CAMS][REC_STREAMS];
+    time_t   quota_age[REC_CAMS][REC_STREAMS];
+    /* The sub-streams' share of the pool when it is full, percent (0: no
+     * split, the oldest chunk goes whichever stream it holds): each
+     * stream kind is a ring of its own inside its share (pick_chunk,
+     * docs/recording.md "Sub-streams"). */
+    unsigned sub_share;
     char     owner[64], host[64];
     /* What others keep on the same disk, left free beside the reserve
      * (docs/recording.md "Phase 1 as built"): the snapshots' directory
@@ -51,6 +58,9 @@ typedef struct {
      * snap_mb, and the logs (logs.h). */
     char     snap_path[192];
     unsigned snap_mb;
+    /* A target in the role read-only (rec_store.h): mounted as another
+     * recorder's pool is, for playback only; nothing is created. */
+    int      readonly;
 } rec_pool_cfg_t;
 
 /* An access unit handed to the writer: NAL units with 4-byte big-endian
@@ -73,6 +83,16 @@ typedef struct {
     int64_t  p;                         /* presentation, absolute 90 kHz ticks */
     uint8_t  key;
 } rec_wsamp_t;
+
+/* A stream's clock (map_time in rec_pool.c), handed from one target to
+ * another with the stream (rec_pool_clock_set): its times go on where
+ * they were instead of anchoring again. */
+typedef struct {
+    int      clock;
+    uint64_t anchor_pts;
+    int64_t  anchor_tick, last_p, last_dur, last_end, last_raw, avg, sum_int;
+    int      n_int, bframes;
+} rec_wclock_t;
 
 /* An audio frame handed to the writer: the camera's sound as the source
  * gave it (vg_audio_t), on the video's clock; data right after it. */
@@ -150,21 +170,24 @@ typedef enum {
     RP_READY,                           /* mounted, writing */
     RP_READONLY,                        /* another recorder's pool: playback only */
     RP_ERROR,                           /* cannot be set up: `why` */
+    RP_OFFLINE,                         /* gone (unplugged, I/O errors): its table kept for the
+                                           queries, its chunks not read (rec_pool_offline) */
 } rec_pstate_t;
 
 /* An event going on: its record in the log, when it began (and ended).
- * `attach`: it began while its camera was not being recorded; a
- * recording that reaches its start within REC_ATTACH_US (one flushed
- * from the pre-record buffer, rec_pre.h) takes it into its chunk. */
+ * `attach`: the streams (bit 0 main, bit 1 sub) that were not being
+ * recorded when it began; a recording of one that reaches its start
+ * within REC_ATTACH_US (one flushed from the pre-record buffer,
+ * rec_pre.h) takes it into its chunk. */
 typedef struct {
     uint32_t seq;
     uint64_t start, last;
     int      on;
-    int      attach;
+    unsigned attach;
 } rec_active_t;
 #define REC_ATTACH_US 2000000
 
-typedef struct {
+typedef struct rec_pool {
     pthread_mutex_t mu;
     rec_pool_cfg_t  cfg;
     rec_io_t        io;
@@ -201,13 +224,26 @@ typedef struct {
     uint32_t        rebuild_done;
     int             prealloc_running;
     int             events_rebuild;     /* the event log was lost: refill it from the chunks' vgix */
-    /* rate (bytes/s over the last 10 s) */
-    uint64_t        rate_bytes;
+    /* rate (bytes/s over the last 10 s), in all and per stream kind */
+    uint64_t        rate_bytes, rate_kind_bytes[REC_STREAMS];
     time_t          rate_at;
-    unsigned        rate;
+    unsigned        rate, rate_kind[REC_STREAMS];
     /* flush hook for the tests: what the disk now holds for sure */
     void          (*on_flush)(void *user);
     void           *on_flush_user;
+    /* Several targets (rec_store.c). on_chunk: a stream is about to take
+     * a chunk; nonzero sends it to another target instead, and
+     * rec_pool_put returns with `moved` set (the AU not written, the
+     * stream's clock before it in clk_key). io_errors: writes and syncs
+     * that failed. members: a view over several pools (rec_store_pool),
+     * which rec_read.h's queries merge; such a pool holds no chunk itself. */
+    int           (*on_chunk)(void *user, struct rec_pool *p, int cam, int stream);
+    void           *on_chunk_user;
+    int             moved;
+    rec_wclock_t    clk_key;
+    uint32_t        io_errors;
+    struct rec_pool *const *members;
+    int             n_members;
 } rec_pool_t;
 
 void rec_pool_init(rec_pool_t *p);
@@ -258,9 +294,18 @@ int  rec_pool_prealloc_due(rec_pool_t *p);
  * (`active`) or ends now (cam_events.h's edges). */
 void rec_pool_event(rec_pool_t *p, int cam, int type, int active, uint64_t now_us);
 
-/* Free the chunks of `cam` (1-based; 0 every camera) wholly inside
- * [from, to); returns how many. */
-int  rec_pool_delete(rec_pool_t *p, int cam, uint64_t from_us, uint64_t to_us);
+/* Free the chunks of `cam` (1-based; 0 every camera) and `stream` (0
+ * main, 1 sub, -1 both) wholly inside [from, to); returns how many. */
+int  rec_pool_delete(rec_pool_t *p, int cam, int stream, uint64_t from_us, uint64_t to_us);
+
+/* The target went away (unplugged, failing): close every file and write
+ * nothing more, as a power cut would, but keep the chunk table, so the
+ * queries still show what it holds (state RP_OFFLINE; its chunks are not
+ * read). rec_pool_mount starts afresh. */
+void rec_pool_offline(rec_pool_t *p, const char *why);
+
+/* A stream's clock comes from another target (rec_pool_t.clk_key there). */
+void rec_pool_clock_set(rec_pool_t *p, int cam, int stream, const rec_wclock_t *c);
 
 /* Take over another recorder's pool (RP_READONLY): it becomes ours. */
 int  rec_pool_takeover(rec_pool_t *p, time_t now);
@@ -275,6 +320,19 @@ int  rec_pool_frags(rec_pool_t *p, uint32_t idx, rec_chunk_t *rec, rec_frag_t **
 int  rec_pool_chunk_events(rec_pool_t *p, uint32_t idx, rec_event_t **out);
 /* The chunk file's path. */
 void rec_pool_chunk_path(const rec_pool_t *p, uint32_t idx, char *out, size_t cap);
+
+/* The store's own lines ("rec: ..."): logged, and the last REC_NOTES of
+ * them kept in RAM for record/status, since a board's syslog ring can be
+ * flooded by its kernel's debug lines (the SSR621Q's display interrupt)
+ * and lose them within seconds. Any thread. */
+#define REC_NOTES 32
+typedef struct {
+    uint64_t time_us;
+    char     text[160];
+} rec_note_t;
+void rec_note(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+/* The notes kept, oldest first; returns how many. */
+int  rec_notes(rec_note_t *out, int max);
 
 /* What the medium under `dir` is ("disk", "flash", "share") and its
  * default flush interval, from the mount and /sys/block's rotational flag. */

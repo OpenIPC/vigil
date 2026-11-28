@@ -8,7 +8,8 @@
  *   MANAGEMENT   the settings: a button per section of the schema (a new
  *                section shows up here by itself), System, Account
  *
- * Functions vigil does not have yet (playback, AI)
+ * Every function card leads somewhere now; the cards of functions a build
+ * lacks say so (ui_not_yet).
  * are there and say so (ui_not_yet), so the menu has its final shape. The
  * cards and the management row are gridnav containers for the keyboard;
  * Tab goes from one to the other and to LIVE.
@@ -20,6 +21,7 @@
 #include "icons.h"
 #include "ui_app.h"
 #include "ui_i18n.h"
+#include "ui_play.h"
 #include "ui_settings.h"
 #include "ui_theme.h"
 
@@ -38,10 +40,9 @@ typedef struct {
 } card_t;
 
 static const card_t k_cards[] = {
-    { &ui_icon_playback, VG_COLOR_ICON_PLAYBACK, "PLAYBACK", "View, search and play recorded video.", "Playback",
+    { &ui_icon_playback, VG_COLOR_ICON_PLAYBACK, "PLAYBACK", "View, search and play recorded video.", NULL,
       FN_PLAYBACK },
-    { &ui_icon_ai, VG_COLOR_ICON_AI, "AI", "Motion and smart detection: what the cameras see.", "AI detection",
-      FN_AI },
+    { &ui_icon_ai, VG_COLOR_ICON_AI, "AI", "Motion and smart detection: what the cameras see.", NULL, FN_AI },
     { &ui_icon_alarm, VG_COLOR_ICON_ALARM, "ALARM", "View live alarms and configure alarm actions.", NULL,
       FN_ALARM },
     { &ui_icon_operation, VG_COLOR_ICON_OPERATION, "OPERATION",
@@ -72,6 +73,8 @@ static void open_now(void *arg)
         ui_vbackup_open();
     } else if (fn == FN_ALARM) {
         ui_alarm_open(UI_ALARM_LIVE);
+    } else if (fn == FN_AI) {
+        ui_ai_open(UI_AI_DETECTION);
     }
 }
 
@@ -87,14 +90,21 @@ static unsigned perm_of(int fn)
     /* What goes off is for whoever watches the screen; changing what it
      * does asks for system on Save (ui_alarm.c). */
     case FN_ALARM:   return UI_PERM_LIVE;
+    /* The detections found again are the recordings'; changing what a
+     * camera detects asks for cameras on Save (ui_ai.c). */
+    case FN_AI:      return UI_PERM_PLAYBACK;
     default:         return UI_PERM_SYSTEM;     /* System, Operation, Display */
     }
 }
 
 static void open_fn(int fn, const char *later)
 {
-    if (later) {
-        ui_not_yet(later);
+    if (fn == FN_PLAYBACK && !later && ui_play_source()) {
+        ui_play_open(-1, 0);                /* asks for the playback permission itself */
+        return;
+    }
+    if (later || fn == FN_PLAYBACK) {
+        ui_not_yet(later ? later : "Playback");
         return;
     }
     ui_with_perm(perm_of(fn), open_now, (void *)(intptr_t)fn);

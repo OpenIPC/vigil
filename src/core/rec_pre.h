@@ -57,13 +57,16 @@
  * beyond it the oldest GOP goes, whatever pre_s says. */
 #define REC_PRE_KEYS   72
 
-/* A queue item: an AU for the writer, an audio frame (`af`, its own
- * allocation; `au` has only its camera, stream and wall_us), or a mark.
- * rec_au_from puts the AU's data right after `au`: au stays last. */
-enum { REC_ITEM_AU = 0, REC_ITEM_BREAK = 1, REC_ITEM_PAUSE = 2 };
+/* A queue item (rec_store.c's): an AU for the writer, an audio frame
+ * (`af`, its own allocation; `au` has only its camera, stream and
+ * wall_us), or a mark: a break, a hand-over's clock (its rec_wclock_t
+ * after the item), a pause. rec_au_from puts the AU's data right after
+ * `au`: au stays last. */
+enum { REC_ITEM_AU = 0, REC_ITEM_BREAK = 1, REC_ITEM_CLOCK = 2, REC_ITEM_PAUSE = 3 };
 typedef struct rec_item {
     struct rec_item *next;
     int              brk;               /* REC_ITEM_* */
+    int              pre;               /* flushed from a pre-record buffer: not in the live queue's bytes */
     rec_aframe_t    *af;                /* an audio frame (its data after it), not an AU */
     rec_au_t         au;
 } rec_item_t;

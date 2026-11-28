@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""rec_check.py DIR [--none] [--cameras N] [--codec h264|hevc ...] [--min-frames N]
+"""rec_check.py DIR [--none] [--cameras N] [--codec h264|hevc ...] [--sub-codec C ...] [--min-frames N]
 
 What a vigild recorded into the pool in DIR (docs/recording.md): the chunk
-files' own headers (vgch) say which hold video, of which camera. Each
-camera's first chunk is a plain MP4 once closed: ffprobe counts its frames
-and ffmpeg decodes it without an error.
+files' own headers (vgch) say which hold video, of which camera and
+stream. Each camera's stream's first chunk is a plain MP4 once closed:
+ffprobe counts its frames and ffmpeg decodes it without an error.
 
   --none        nothing may have been recorded
   --cameras N   N cameras recorded (1 by default)
-  --codec C     the codec of each camera in turn (ffprobe's name)
+  --codec C     the codec of each camera's main stream in turn (ffprobe's name)
+  --sub-codec C the codec of each camera's recorded sub-stream in turn ("-": none recorded)
 """
 import argparse
 import glob
@@ -45,31 +46,39 @@ def main():
     ap.add_argument("--none", action="store_true")
     ap.add_argument("--cameras", type=int, default=1)
     ap.add_argument("--codec", action="append", default=[])
+    ap.add_argument("--sub-codec", action="append", default=[])
     ap.add_argument("--min-frames", type=int, default=50)
     a = ap.parse_args()
     chunks = {}
     for p in sorted(glob.glob(os.path.join(a.dir, "pool", "c*.mp4"))):
         r = chunk_record(p)
         if r and r[0] in (1, 2) and r[5] > 0:
-            chunks.setdefault(r[1], []).append((r[6], p, r))
-    for cam in sorted(chunks):
-        for start, p, r in sorted(chunks[cam]):
-            print("CAM%d: %s %s, %d fragments, %.1f s" % (cam, os.path.basename(p), STATES[r[0]], r[5],
-                                                          (r[7] - r[6]) / 1e6))
+            chunks.setdefault((r[1], r[2]), []).append((r[6], p, r))
+    for cam, stream in sorted(chunks):
+        for start, p, r in sorted(chunks[(cam, stream)]):
+            print("CAM%d%s: %s %s, %d fragments, %.1f s" % (cam, " sub" if stream else "", os.path.basename(p),
+                                                            STATES[r[0]], r[5], (r[7] - r[6]) / 1e6))
+    cams = sorted({cam for cam, _ in chunks})
     if a.none:
         if chunks:
             print("FAIL: recorded, and should not have")
             return 1
         print("nothing recorded")
         return 0
-    if len(chunks) != a.cameras:
-        print("FAIL: %d camera(s) recorded, not %d" % (len(chunks), a.cameras))
+    if len(cams) != a.cameras:
+        print("FAIL: %d camera(s) recorded, not %d" % (len(cams), a.cameras))
         return 1
+    for k, cam in enumerate(cams):
+        want = a.sub_codec[k] if k < len(a.sub_codec) else "-"
+        if ((cam, 1) in chunks) != (want != "-"):
+            print("FAIL: CAM%d's sub-stream %srecorded" % (cam, "" if (cam, 1) in chunks else "not "))
+            return 1
     if not shutil.which("ffprobe"):
         return 0
-    for k, cam in enumerate(sorted(chunks)):
-        path = sorted(chunks[cam])[0][1]
-        out = subprocess.run(["ffprobe", "-v", "error", "-count_frames", "-show_entries",
+    for cam, stream in sorted(chunks):
+        k = cams.index(cam)
+        path = sorted(chunks[(cam, stream)])[0][1]
+        out = subprocess.run(["ffprobe", "-v", "error", "-count_frames", "-select_streams", "v:0", "-show_entries",
                               "stream=codec_name,nb_read_frames", "-of", "csv=p=0", path],
                              capture_output=True, text=True).stdout.strip()
         errs = subprocess.run(["ffmpeg", "-v", "error", "-i", path, "-fps_mode", "passthrough", "-f", "null", "-"],
@@ -77,9 +86,11 @@ def main():
         # the null muxer rounding a faster stream to the frame rate its SPS says: not the file's
         errs = "\n".join(x for x in errs.splitlines()
                          if "non monotonically increasing dts to muxer" not in x and "Last message repeated" not in x)
-        print("CAM%d: %s -> %s, decode errors: %s" % (cam, os.path.basename(path), out, errs or "none"))
+        print("CAM%d%s: %s -> %s, decode errors: %s" % (cam, " sub" if stream else "", os.path.basename(path), out,
+                                                        errs or "none"))
         codec, _, frames = out.partition(",")
-        want = a.codec[k] if k < len(a.codec) else None
+        names = a.sub_codec if stream else a.codec
+        want = names[k] if k < len(names) else None
         if (want and codec != want) or not frames.isdigit() or int(frames) < a.min_frames or errs:
             print("FAIL")
             return 1

@@ -211,6 +211,12 @@ void rec_pre_keep(rec_pre_t *p, rec_item_t *it, rec_list_t *out)
         s->live = 0;
         rec_list_add(out, rec_item_mark(it->au.cam, it->au.stream, REC_ITEM_PAUSE));
     }
+    if (s->tail && it->au.wall_us < s->tail->au.wall_us) {
+        /* The clock went back (set by hand, NTP): what is kept would come
+         * after what follows it. */
+        forget(p, s);
+        s->hole = 1;
+    }
     if (!p->pre_ms || (!s->head && !it->au.key)) {
         rec_item_free(it);
         s->hole = 1;

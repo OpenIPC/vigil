@@ -8,9 +8,12 @@ record.post_s 4) with motion reported through the API -- one event, a
 second one shortly after the first one's post (one recording), a third
 long after (a recording of its own) -- and a second camera recorded
 continuously, switched to motion only for a moment and back (one
-recording, every frame once). Then the spans and the events through the
-API, and the exports checked with ffprobe: where they start, their frames,
-and that their timeline has no hole and no frame twice.
+recording, every frame once). The store has two targets in one group and
+a redundant third copying CAM1, and CAM1 records its sub-stream too: the
+pre-record buffers go where each stream is routed, and to the copy. Then
+the spans and the events through the API, and the exports checked with
+ffprobe: where they start, their frames, and that their timeline has no
+hole and no frame twice.
 """
 import json
 import os
@@ -121,18 +124,23 @@ def run(vigild, data, here, tmp, procs):
     api_port, c1, c2 = free_port(), free_port(), free_port()
     rec = os.path.join(tmp, "rec")
     cfg = os.path.join(tmp, "vigil.yaml")
+    targets = "".join("  - id: %s\n    path: %s\n    role: %s\n    group: %s\n" %
+                      (i, json.dumps(os.path.join(tmp, "rec-" + i)), "redundant" if i == "r" else "record",
+                       "copy" if i == "r" else "main") for i in ("a", "b", "r"))
     m = week("M")
     with open(cfg, "w") as f:
         f.write("cameras:\n"
-                "  - url: \"netip://admin:@127.0.0.1:%d/\"\n    name: Gate\n"
+                "  - url: \"netip://admin:@127.0.0.1:%d/\"\n    name: Gate\n    record_sub: on\n"
                 "  - url: \"netip://admin:@127.0.0.1:%d/\"\n    name: Yard\n"
                 "record:\n  path: %s\n  allow_rootfs: true\n  chunk_mb: 4\n  pool_mb: 32\n  flush_s: 1\n"
                 "  pre_s: %d\n  post_s: %d\n"
+                "record_targets:\n%s"
+                "record_groups:\n  - name: main\n    cameras: all\n  - name: copy\n    cameras: \"1\"\n"
                 "schedule:\n  - camera: 1\n%s"
                 "api:\n  listen: \"127.0.0.1:%d\"\n  auth: false\n"
                 "web:\n  enabled: false\nrtsp_server:\n  enabled: false\nonvif_server:\n  enabled: false\n"
                 "netip_server:\n  enabled: false\n" %
-                (c1, c2, json.dumps(rec), PRE, POST, "".join("    %s: \"%s\"\n" % kv for kv in m.items()), api_port))
+                (c1, c2, json.dumps(rec), PRE, POST, targets, "".join("    %s: \"%s\"\n" % kv for kv in m.items()), api_port))
     for port in (c1, c2):
         procs.append(subprocess.Popen([sys.executable, os.path.join(here, "netip_server.py"),
                                        os.path.join(data, "testsrc_640x360.h264"), "--port", str(port), "--fps", "25"],
@@ -204,6 +212,18 @@ def run(vigild, data, here, tmp, procs):
               "the events in their spans: %s" % [[round(x - s["from"], 2) for x in e] for s, e in zip(spans, evs)])
         check(evs[0] and evs[0][0] - a["from"] >= PRE - 0.1 and evs[1] and evs[1][0] - c["from"] >= PRE - 0.1,
               "each recording has pre_s of video before its event")
+    # Its sub-stream: the same recordings, from its own pre-record buffer.
+    st, sp = api.json("GET", "/api/v1/record/spans?camera=1&stream=sub&from=%.3f&to=%.3f" % (ta - 60, t_end + 5))
+    subs = sp["spans"] if st == 200 else []
+    print("  CAM1 sub spans:", [(round(s["from"] - ta, 2), round(s["to"] - ta, 2)) for s in subs])
+    check(len(subs) == 2 and len(spans) == 2 and all(abs(x["from"] - y["from"]) < 1.2 and abs(x["to"] - y["to"]) < 1.2
+                                                     for x, y in zip(subs, spans)),
+          "CAM1's sub-stream: the same two recordings")
+    st, s = api.json("GET", "/api/v1/record/status")
+    tg = {t["id"]: t for t in (s or {}).get("targets", [])}
+    check(all(tg.get(i, {}).get("state") == "ready" for i in ("a", "b", "r")) and
+          tg.get("r", {}).get("used_bytes", 0) > 0,
+          "three targets ready, the copy holds CAM1 (%s)" % {i: (t.get("state"), t.get("used_bytes")) for i, t in tg.items()})
     st, ev = api.json("GET", "/api/v1/record/events?camera=1&from=%.3f&to=%.3f" % (ta - 60, t_end + 5))
     check(st == 200 and len(ev["events"]) == 3 and all(e["recorded"] for e in ev["events"]),
           "events: three, each recorded (%s)" % [e.get("recorded") for e in (ev or {}).get("events", [])])

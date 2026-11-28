@@ -539,6 +539,44 @@ int mp4_init_audio(const uint8_t *init, size_t len, mp4_acodec_t *codec, unsigne
     return a.codec == MP4_AUDIO_NONE ? -1 : 0;
 }
 
+int mp4_init_audio_info(const uint8_t *init, size_t len, vg_audio_info_t *ai)
+{
+    memset(ai, 0, sizeof *ai);
+    size_t tl, dl, l;
+    const uint8_t *t = audio_trak_of(init, len, &tl);
+    const uint8_t *mdia = t ? child(t + 8, tl - 8, "mdia", &dl) : NULL;
+    if (!mdia) return -1;
+    const uint8_t *mdhd = child(mdia + 8, dl - 8, "mdhd", &l);
+    if (!mdhd || l < 24) return -1;
+    ai->rate = rd32(mdhd + (mdhd[8] == 1 ? 28 : 20));
+    const uint8_t *b = mdia;
+    size_t bl = dl;
+    static const char *const path[] = { "minf", "stbl", "stsd" };
+    for (size_t i = 0; i < 3 && b; ++i) b = child(b + 8, bl - 8, path[i], &bl);
+    if (!b || bl < 16 + 36) return -1;
+    const uint8_t *e = b + 16;
+    size_t el = rd32(e);
+    if (el > bl - 16 || el < 36) return -1;
+    ai->channels = rd32(e + 24) >> 16;
+    if (!memcmp(e + 4, "mp4a", 4)) {
+        ai->codec = VG_AUDIO_AAC;
+        /* the DecoderSpecificInfo (tag 5, one-byte length as written here):
+         * the whole AudioSpecificConfig, which the decoder needs */
+        const uint8_t *es = child(e + 36, el - 36, "esds", &l);
+        for (size_t i = 12; es && i + 2 < l; ++i)
+            if (es[i] == 0x05 && es[i + 1] >= 1 && es[i + 1] <= VG_AUDIO_CONFIG_MAX && i + 2 + es[i + 1] <= l) {
+                memcpy(ai->config, es + i + 2, es[i + 1]);
+                ai->config_len = es[i + 1];
+                break;
+            }
+        return ai->config_len ? 0 : -1;
+    }
+    if (!memcmp(e + 4, "Opus", 4)) ai->codec = VG_AUDIO_OPUS;
+    else if (!memcmp(e + 4, "alaw", 4)) ai->codec = VG_AUDIO_PCMA;
+    else if (!memcmp(e + 4, "ulaw", 4)) ai->codec = VG_AUDIO_PCMU;
+    return ai->codec == VG_AUDIO_NONE ? -1 : 0;
+}
+
 int mp4_init_drop_audio(const uint8_t *init, size_t len, mp4_buf_t *out)
 {
     size_t tl;
@@ -616,6 +654,82 @@ int mp4_init_video_codecs(const uint8_t *init, size_t len, char *out, size_t cap
     if (!memcmp(e + 4, "hvc1", 4) && (c = child(e + 86, el - 86, "hvcC", &cl)) && cl >= 8 + 13) {
         hvc1_string(c + 9, out, cap);
         return 0;
+    }
+    return -1;
+}
+
+/* The sample entry of a stored init segment (avc1 / hvc1), or NULL. */
+static const uint8_t *sample_entry(const uint8_t *init, size_t len, size_t *elen)
+{
+    static const char *const path[] = { "moov", "trak", "mdia", "minf", "stbl", "stsd" };
+    const uint8_t *b = init;
+    size_t bl = len;
+    for (size_t i = 0; i < sizeof path / sizeof path[0]; ++i) {
+        b = child(i ? b + 8 : b, i ? bl - 8 : bl, path[i], &bl);
+        if (!b) return NULL;
+    }
+    if (bl < 16 + 86) return NULL;
+    const uint8_t *e = b + 16;
+    size_t el = rd32(e);
+    if (el > bl - 16 || el < 86) return NULL;
+    *elen = el;
+    return e;
+}
+
+int mp4_init_track(const uint8_t *init, size_t len, mp4_track_t *t)
+{
+    memset(t, 0, sizeof *t);
+    size_t el, cl;
+    const uint8_t *e = sample_entry(init, len, &el), *c;
+    if (!e) return -1;
+    t->width = (unsigned)(e[32] << 8 | e[33]);
+    t->height = (unsigned)(e[34] << 8 | e[35]);
+    if (!memcmp(e + 4, "avc1", 4) && (c = child(e + 86, el - 86, "avcC", &cl)) && cl >= 16) {
+        /* version, profile, compatibility, level, length size; then the
+         * SPSs and the PPSs, each a 16-bit length and the unit */
+        size_t at = 13;
+        for (int kind = 0; kind < 2; ++kind) {
+            if (at >= cl) return -1;
+            unsigned n = kind ? c[at] : c[at] & 0x1F;
+            ++at;
+            for (unsigned k = 0; k < n; ++k) {
+                if (at + 2 > cl) return -1;
+                size_t l = (size_t)(c[at] << 8 | c[at + 1]);
+                if (at + 2 + l > cl) return -1;
+                if (!k && t->n_ps == kind && l) {
+                    t->ps[t->n_ps] = c + at + 2;
+                    t->ps_len[t->n_ps++] = l;
+                }
+                at += 2 + l;
+            }
+        }
+        t->codec = VG_CODEC_H264;
+        return t->n_ps == 2 ? 0 : -1;
+    }
+    if (!memcmp(e + 4, "hvc1", 4) && (c = child(e + 86, el - 86, "hvcC", &cl)) && cl >= 8 + 23) {
+        /* 22 bytes of configuration, then arrays of a type and its units */
+        size_t at = 8 + 22;
+        unsigned arrays = c[at++];
+        static const uint8_t want[3] = { 32, 33, 34 };          /* VPS, SPS, PPS */
+        for (unsigned a = 0; a < arrays; ++a) {
+            if (at + 3 > cl) return -1;
+            unsigned type = c[at] & 0x3F, n = (unsigned)(c[at + 1] << 8 | c[at + 2]);
+            at += 3;
+            for (unsigned k = 0; k < n; ++k) {
+                if (at + 2 > cl) return -1;
+                size_t l = (size_t)(c[at] << 8 | c[at + 1]);
+                if (at + 2 + l > cl) return -1;
+                for (int i = 0; i < 3; ++i)
+                    if (type == want[i] && !k && !t->ps_len[i] && l) {
+                        t->ps[i] = c + at + 2;
+                        t->ps_len[i] = l;
+                    }
+                at += 2 + l;
+            }
+        }
+        t->codec = VG_CODEC_H265;
+        t->n_ps = 3;
+        return t->ps_len[0] && t->ps_len[1] && t->ps_len[2] ? 0 : -1;
     }
     return -1;
 }

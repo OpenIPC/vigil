@@ -8,9 +8,12 @@ and no events, and so cannot be searched or played by time.
 
 Status: phase 1 is built (the store, recovery and rebuild, the read API,
 fMP4 export; "Phase 1 as built" at the end says where it settles what
-this page left open or differs from it), and of phase 3 the event
-recording with pre and post ("Pre and post" at the end). The phases say
-what comes next.
+this page left open or differs from it), sub-stream recording from
+phase 4 ("Sub-streams") and several targets in disk groups ("Several
+targets"), and of phase 3 the event recording with pre and post ("Pre
+and post"). Of phase 2, playback on the screen is built ("Phase 2: the
+screen's playback as built"); the browser's player, classic MP4 and
+export to USB and shares are not yet. The phases say what comes next.
 
 ## What it must do
 
@@ -47,9 +50,10 @@ index of its own.
 
 ## On the disk
 
-Everything lives in one directory on the recording target, `record.path`
-(e.g. `/mnt/sda1/rec`, or a directory on a share), so a disk or share
-carries all it needs to be played elsewhere:
+Everything lives in one directory on each recording target (`record.path`,
+e.g. `/mnt/sda1/rec`, or a directory on a share; with several targets,
+each its own: "Several targets" below), so a disk or share carries all it
+needs to be played elsewhere:
 
 ```
 <path>/
@@ -89,8 +93,10 @@ at 4 Mbit/s about 8.5 minutes, at 512 kbit/s about an hour.
   as files are ready (recording starts with what is there).
 - **Ring**: when a stream needs a chunk and none is free, the oldest
   closed chunk on the target is reused, whichever camera it held, subject
-  to the quotas (`record.quota`): a camera over its quota gives up its own
-  oldest chunk first. `record.on_full: stop` reuses nothing and stops
+  to the quotas (`record.quota`): a stream over its quota gives up its own
+  oldest chunk first; with the pool split between main streams and
+  sub-streams (`record.sub_share`), a kind over its share gives up its own
+  ("Sub-streams"). `record.on_full: stop` reuses nothing and stops
   recording when the pool is used up.
 - **Rewritten in place**: a reused chunk is written from its start over the
   old data; the file is never deleted or truncated, so the filesystem's
@@ -282,8 +288,8 @@ take it over (or to set up a pool of its own in another directory).
 - **Schedule** (`record.schedule`, unchanged): continuous, motion
   (events) only, or off, per half hour per camera.
 - **Streams**: the main stream as now; the sub-stream too when
-  `record.sub` is on (per camera), into chunks of its own, for remote
-  playback over slow links (below).
+  `cameras[].record_sub` is on, into chunks of its own, for remote
+  playback over slow links (below, and "Sub-streams").
 - **Flash media**: `fstrim` weekly on SSDs; the surface scan's Write mode
   refuses flash; SMART wear (percentage used, wear levelling count) shown
   and alarmed, with an estimate of the remaining life from the measured
@@ -335,7 +341,7 @@ request per few fragments, or HLS with fMP4 segments) or the API's
 WebSocket. No conversion on the recorder.
 
 - **Slow links**: the recorder cannot lower a bitrate (no encoder). The
-  answers are the sub-stream's recordings (`record.sub`), and keyframes
+  answers are the sub-stream's recordings (`cameras[].record_sub`), and keyframes
   only (about one picture per GOP, a fraction of the bitrate; also how
   fast-forward works).
 - **H.265**: browsers decode it only with hardware support (Safari; Chrome
@@ -412,7 +418,8 @@ and go):
 | `fragment_s` | 4 | Longest fragment, seconds |
 | `flush_s` | auto | 2 on disks and shares, 5 on flash |
 | `pre_s`, `post_s` | 5, 10 | Event recording before and after |
-| `sub` | per camera, false | Record the sub-stream too |
+| `cameras[].record_sub` | off | Record the camera's sub-stream too |
+| `sub_share` | 0 | Percent of a full pool the sub-streams keep (0: no split) |
 | `index_save_s` | 300 | Chunk table save interval |
 
 ## Old recordings
@@ -425,6 +432,141 @@ from the file names and the frame count, but not planned.)
 
 `seg_writer` stays for the DVR boards that record their own encoder
 (`hi3520dv200`) until they move to the pool too.
+
+## Several targets
+
+A recorder may record onto several disks and shares at once: the SATA
+disk, USB disks and sticks, an NFS or SMB share. Each is a **target** with
+a pool of its own as above (its own owner lock, chunk table, journal,
+event log), and a writer thread and a background thread of its own, so a
+slow or hung target (a share gone) never holds another up.
+
+```yaml
+record_targets:
+  - id: sata
+    disk: uuid:3f1c0b6e-9d0e-4b8b-a1f4-0c2d5e7a9b10    # its filesystem's UUID
+    dir: rec                                            # the pool: <its mount point>/rec
+  - id: usb1
+    disk: uuid:89AB-CDEF
+  - id: nas
+    path: /mnt/nas/rec                                  # a directory: a share's
+    group: yard
+  - id: old
+    disk: label:OLDNVR
+    role: read-only                                     # playback only
+record_groups:
+  - name: yard
+    cameras: "5,6"
+```
+
+**A disk by what stays.** Disks are mounted at `/mnt/<device>`, and
+devices are named in the order the kernel finds them: a USB stick found
+before the SATA disk makes the disk `sdb` (seen on QEMU's `ssr621q`
+machine), and a target at `/mnt/sda1/rec` would then record onto the
+stick. A target names its disk instead: `uuid:` (its filesystem's UUID,
+as `blkid` shows it: ext4 and XFS a UUID, FAT and exFAT the volume
+serial `89AB-CDEF`, NTFS its serial), `label:`, or `dev:sda1` (the name,
+which does not stay). vigild reads the UUIDs and labels from the
+superblocks (`sys_disk_find`) and records into `dir` under wherever that
+disk is mounted now; a target found at another mount point than before is
+closed there and opened at the new place. A share, or a fixed mount, is a
+`path`.
+
+**Groups.** A group is one ring over its targets for the cameras assigned
+to it (`record_groups[].cameras`; a target's `group`, empty: `main`). A
+camera records in the first group that lists it; a camera in no group
+records in the group of the first record target. With no
+`record_groups`, every camera records into every target.
+
+- **Balance**: when a stream needs a new chunk (the one it fills is full,
+  or it starts), the group's target with the most free chunks takes it;
+  with equal room the target it is on keeps it. One camera alone goes
+  back and forth between two empty disks; several spread over them.
+- **One ring**: when no target of the group has a free chunk, the
+  target whose oldest chunk is the group's oldest takes the stream, and
+  reuses that chunk: the group's oldest video goes first, whichever disk
+  holds it. `record.on_full: stop` stops when the whole group is full.
+- **Hand-over**: the stream moves at the keyframe that opens the chunk,
+  with its clock (rec_pool's time mapping), so its times run on without a
+  jump: the spans show one recording across the targets, and an export
+  reads it fragment by fragment from both.
+- **Quotas** (`quota[]`) are split between a group's targets in
+  proportion to their size, so a camera keeps what its quota says across
+  the group.
+
+**Roles.** `record` (the default); `redundant`: a group whose targets are
+all redundant holds a second copy of the cameras it lists (`cameras:
+all` for every one): their AUs are queued to both groups, each with its
+own queue, so a slow copy drops its own frames, never the first copy's;
+`read-only`: mounted for playback whoever owns it (another recorder's
+disk, an old pool), nothing created or written, in no group.
+
+**A target that goes away** (its disk not found any more, its mount point
+on the root filesystem, the disk mounted elsewhere, three writes failing
+within the check) is **offline**: its files are closed as a power cut
+would close them, its streams look for another target of their group at
+their next keyframe (a gap of at most a GOP), and the other targets and
+groups go on untouched. Its chunk table stays in RAM: the calendar and the
+timeline still show its recordings, while a plan over them leaves them out
+and says so (`rec_plan_t.offline`; the API answers `503 disk offline`). It
+is looked for every 10 s; when its disk is back it is mounted again and
+recovered (the open chunks closed where the journal and the fragments
+say), its video readable again, and new chunks go there again as the
+balance says. Each target missing raises `no_disk`, each failing
+`disk_error`, its name in the alarm's detail (`alarm.c`), while it lasts.
+
+**Queries** are unchanged in shape: `rec_store_pool()` is a view over every
+target's pool (`rec_pool_t.members`), and the queries merge the members'
+answers in time order: days, spans (joined across targets), events (one
+per event, though logged on every target of the camera's groups), plans
+and sends (each piece read from its target: `rec_piece_t.src`,
+`rec_piece_pool`). What is held twice (a redundant copy, the overlap of a
+hand-over) is taken once. The playback on the screen, the browser's, the
+exports and the backup jobs all read through them.
+
+**record.path** stays: with no `record_targets`, it is the one target,
+named `main`, in one group with every camera, the pool the same as
+before. The logs and the snapshots go beside `record.path` as before.
+Disk Manager's first change (Record, Read only, Remove) turns it into the
+target `main` on its disk's UUID; removing the last target empties
+`record.path` too.
+
+**With sub-streams** ("Sub-streams" below): a camera's two streams
+are routed each on its own, so its main and its sub-stream may be on
+different targets of its group; both go to the camera's groups (and its
+redundant copy). Each pool keeps `record.sub_share` inside itself, as
+one pool does; the ring of a kind goes across the group: with the share
+set, a stream that finds no free chunk in the group goes to the target
+whose oldest chunk *of its own kind* is the group's oldest of that kind
+(without it, the oldest of any kind). A sub-stream gives up first in its
+target's queue (three quarters of it). Camera quotas, the main stream's
+and the sub-stream's, are split between a group's targets by their
+size. `record/status` sums every target: `streams.main` and
+`streams.sub`, each camera's `dropped` (both lanes), the store's `log`;
+each of `targets[]` has its own `streams` and `sub_share`.
+
+**Measured** (QEMU's `ssr621q` machine, not a board): four NETIP
+cameras (720p 15 fps, ~2.6 Mbit/s) into an IDE disk and a USB disk
+(`usb-storage`, which the kernel found first: `sda`, the IDE disk `sdb`),
+each named by its UUID, 256 MiB pools of 32 MiB chunks, one group. The
+ring went round across both (the IDE disk's oldest went, then the USB
+disk's, the group's oldest). The USB disk pulled (the monitor's
+`device_del`) while idle: offline within 3 s, `no_disk` raised, nothing
+else stopped. Pulled while three cameras wrote to it: its writes failed,
+it went offline (`disk_error`, then `no_disk` once its mount was gone),
+and the three cameras went on on the IDE disk after 2 s each, the fourth
+without a gap. Put back (`device_add`): the automount mounted it, the
+store found it by its UUID, recovered its open chunks and wrote to it
+again; exports across the cut (2 250 and 6 060 frames) decoded without
+an error. A power cut (QEMU killed) and the reboot: both pools back. The
+emulated USB disk wrote about 1 MB/s with the guest's CPU saturated, so
+three cameras on it dropped a few frames; the balance goes by room, not
+by a disk's speed.
+
+**Status**: `GET /api/v1/record/status` lists `targets[]` and `groups[]`
+([api.md](api.md#recordings)); Storage, Disk Manager shows each target
+with its role, group, state, its disk's SMART verdict, use and oldest
+video; Disk Groups puts targets and cameras in groups ([ui.md](ui.md)).
 
 ## Phases
 
@@ -445,8 +587,127 @@ from the file names and the frame count, but not planned.)
    in `main.c`, `rec_sched_alarm`: the motion slots keep recording until
    the alarm's end plus `alarm_actions.record_post`) starts and ends such
    a recording like a camera's own detection.
-4. **More**: sub-stream recording, RTSP playback and ONVIF Profile G,
-   audio, several targets (disk + share), flash wear estimates.
+4. **More**: sub-stream recording (built: "Sub-streams"), RTSP playback
+   and ONVIF Profile G, audio, several targets (built: "Several
+   targets"), flash wear estimates.
+
+## Sub-streams
+
+Every camera's two streams are connected all the time (the main one for
+recording and large tiles, the sub-stream for small ones), so recording
+the sub-stream too costs no connection, only disk. It buys:
+
+- playback over slow links: 0.5-1 Mbit/s instead of 4 or more;
+- four cameras played at once on the SSR621Q's four decoders, smoothly;
+- a low-resolution copy kept longer than the full one;
+- H.264 for a browser when the main stream is H.265 (the player asks
+  `MediaSource.isTypeSupported` and falls back to `stream=sub`).
+
+**Configuration**: `cameras[].record_sub: on` per camera (off by default;
+changed without reconnecting), `record.sub_share` for the pool, and per
+camera `quota[].sub_max_gb` and `sub_max_days` beside the main stream's
+`max_gb` and `max_days`. On the screen: Storage, Disk Quota.
+
+**Writing**: the sub-stream's session hands its access units to the
+store as stream 1 of the camera, through the same queue, writer, flush,
+journal and recovery as the main stream; its chunks say `sub` in their
+vgch, in the chunk table and in the journal, as the format always
+allowed. The session never waits: the store copies the AU into its
+queue, and a sub-stream may fill only three quarters of it, so a disk
+that falls behind drops the sub-streams to their next keyframe first. A
+change of the sub-stream's codec or size closes its chunk, as the main
+stream's does. The schedule, the hold for disk work and the alarm rules'
+record action apply to both streams alike (a motion slot records both
+while a detection or an alarm lasts); a stream not recorded any more
+tells the writer, so what follows is a new span.
+
+**Sound**: the camera's sound is recorded with the pictures of each
+stream that carries it (an audio track per chunk, a `traf` of it per
+fragment, as for the main stream): the sub session hands the sub-stream's
+own sound to the sub chunks, held back with its pictures and dropped
+with them.
+
+**Diagnosis**: `record/status` counts the AUs each camera's stream lost
+for a full queue (`dropped`, per camera and stream and per kind) and
+keeps the store's own last 32 lines (`log`: a drop and its end with how
+much it cost, a recovery, an error). On the emulated SSR621Q the
+kernel's display interrupt fills the syslog ring with debug lines and
+vigild's own are gone within seconds; these stay.
+
+**Events** go into the log once, pointing into the main stream's chunk
+(the sub-stream's when the main one is not being written), and into the
+vgix of every chunk being written for the camera, so a sub chunk that
+outlives the main ones keeps its events, and a rebuild finds them there
+(an event in both chunks comes back once).
+
+**When the pool is full** (the order `pick_chunk` takes):
+
+1. a stream over its own size quota (`max_gb`, `sub_max_gb`) reuses its
+   own oldest chunk;
+2. else a free chunk is taken;
+3. else, with `on_full: stop`, none: the stream stops, `disk full`;
+4. else, with `record.sub_share` set, the pool is split between the two
+   kinds of stream, every camera's main streams and every camera's
+   sub-streams: a kind that one more chunk would put over its share
+   (`sub_share` percent of the usable chunks for the sub-streams, the
+   rest for the main streams) reuses its own oldest chunk, and a kind
+   within its share takes the other kind's oldest. Each kind is a ring
+   inside its share: the main streams' oldest go first while the
+   sub-streams grow into theirs, and the sub-streams keep their days;
+5. else (no split) the oldest closed chunk, whichever camera and stream.
+
+The share a kind does not use is the other's: free chunks are taken
+first, so with no sub-stream recorded the main streams fill the pool; a
+sub-stream switched on later takes main chunks until it has its share. A
+sub-stream at a fifth of its main stream's bitrate is kept as long as the
+main stream with a share of 17 %, 2.5 times as long with 33 %, five times
+with 50 %. Once a minute, a stream older than its days (`max_days`,
+`sub_max_days`) frees those chunks, and a stream over its size (one
+lowered meanwhile) frees its oldest down to it.
+
+Why a share of the pool rather than "keep N days of sub-stream": a share
+is bounded by construction (the main streams always keep the rest), needs
+no rate estimate, and cannot starve the main streams when the sub-streams
+run faster than expected; the days it gives show in the status (per
+camera and stream, and `streams.sub.days_kept`), and `sub_max_days` caps
+them.
+
+**Reading**: days, spans, events, init, fragments and export take
+`stream=sub`, unchanged; an export of a sub-stream is named
+`CAM1_sub_….mp4`. `GET record/status` has `streams.main` and
+`streams.sub` (chunks, bytes, write rate, span, days kept) and per camera
+the main stream's figures at the top, as before, with `sub` beside them;
+`DELETE record/recordings` takes `stream=`. `GET /api/v1/status` has each
+channel's `sub_recording`, `sub_rec_state` and `sub_rec_bytes`.
+
+**Tests**: `test_rec` records both streams of a camera (events in both
+chunks, a sub-stream codec change closing its chunk, quotas per stream,
+the order above with and without a split, a rebuild with the event in
+both), and its power-cut scenario has both of a camera's streams open
+(every one of its 4 347 writes cut, torn, with and without the unsynced
+writes: nothing vouched for lost); `rec_sub_e2e` runs vigild with an
+H.265 camera whose H.264 sub-stream is recorded, the pool split, the ring
+gone round, the read API with `stream=sub` (exports checked with
+ffprobe), a SIGKILL with both streams open, `record_sub` switched off
+through the API, and `DELETE stream=sub`.
+
+**Measured** (QEMU's `ssr621q` machine, not a board): four NETIP
+cameras, 720p 15 fps main streams (~2.5 Mbit/s, one H.265) and 640x360
+sub-streams (~0.45 Mbit/s) all recorded, into 16 MiB chunks of a 512 MiB
+pool on ext4 with `sub_share: 40`. The ring went round with the main
+streams kept about 4 minutes and the sub-streams about 14 (3.4 times as
+long while they were still growing into their share; at a sixth of the
+bitrate and 40 % the share holds about 3.8 times). vigild's CPU did not
+differ beyond the emulator's own noise with the sub-streams recorded or
+not (15-32 % of a core either way, sampled in turns of 90 s); its writer
+thread used about half as much again (5 to 7.5 % of a core), and its
+resident size stayed at 20 MiB, 27 MiB at most. The machine killed (a
+power cut) with all eight streams open: after the reboot every stream's
+chunk was recovered, 1.4 to 5.5 s lost before the cut (a flush of 2 s
+and the fragment in progress), and an export of 300 s of a sub-stream
+(16 MiB, H.264 and H.265) and of 60 s of a main stream decoded without an
+error. While the emulator stalled on its host, the writer's queue
+dropped AUs in bursts (none in quiet minutes).
 
 ## Phase 1 as built
 
@@ -454,8 +715,9 @@ Where the code settles what the design leaves open, or differs from it:
 
 - **Configuration**: `chunk_mb` (4..1024), `pool_mb` (new: a pool's
   largest size; a pool grows to a larger value, never shrinks),
-  `fragment_s`, `flush_s`, `index_save_s`; `pre_s` and `post_s` came with
-  phase 3 ("Pre and post"), `sub` is not there yet (phase 4). `segment` and `keep` stay, for the local
+  `fragment_s`, `flush_s`, `index_save_s`; `pre_s` and `post_s` came
+  with phase 3 ("Pre and post"), the sub-stream's settings later
+  ("Sub-streams"). `segment` and `keep` stay, for the local
   inputs only: a board's own encoder (`capture:N`, hi3520dv200) is still
   recorded by `seg_writer`; every camera goes into the pool. The
   environment variable `VIGIL_REC_POOL_MB_MAX` caps every pool's size
@@ -570,6 +832,101 @@ Where the code settles what the design leaves open, or differs from it:
   11 times real time, 9 % of a core at real time. On the build host the
   calendar and a day's timeline on a 32 000-chunk table take 0.1-0.3 ms.
 
+## Phase 2: the screen's playback as built
+
+PLAYBACK ([ui.md](ui.md#playback)) on the store, with the API untouched:
+
+- **The player** (`src/core/playback.c`, `playback.h`) is the core's,
+  not the UI's: up to four tracks (a camera's main or sub-stream each) on
+  one clock, into whatever decoders the caller gives it, so a later
+  reader of the same kind (RTSP playback, a VMS) can use it. A reader
+  thread reads fragments with `rec_q_plan` (windows of 32 fragments,
+  joined across chunks; a format change opens the decoder again) and
+  `rec_q_read` (one fragment, or its first sample only), about 3 s of
+  real time ahead of the clock and at most 4 MiB per track, the track
+  furthest behind first; samples become Annex-B access units again, the
+  init segment's parameter sets before each keyframe (`mp4_init_track`).
+  A feeder thread moves the clock and sends each picture when the clock
+  reaches its decode time.
+- **Sync**: one clock for every track. A track whose reader has not
+  produced what the clock has reached holds the clock there (the slowest
+  gates the rest); a track with nothing recorded at the clock holds
+  nothing and says "no recording". When no track has anything within
+  2 s, the clock jumps to the next video of any of them, and says so.
+- **Speeds**: in quarters, 1/4x to 4x every picture at the pace; 8x to
+  64x and -1x to -64x (reverse) only the keyframe each fragment starts
+  with (fragments are GOPs), and of those at most eight a second per
+  track: at 64x with 1 s GOPs, one in two. Reverse reads windows of time
+  before the clock (2 minutes, widened when empty, up to a month) from
+  their end.
+- **Steps**: paused, forward sends the next picture of any track; back
+  seeks to just before the newest picture shown, which decodes from the
+  GOP's keyframe up to it. The platforms put on the screen what they
+  decode, so those pictures flash by; a decoder that could decode
+  without showing would hide them.
+- **Seeks** start at the keyframe at or before the time and send every
+  picture up to it at once (the decoder catches up), then the pace; the
+  decoders stay open across seeks.
+- **Decoders**: HAL channels 0..3 (the display's input ports are the
+  HAL's channel numbers, so playback has no channels of its own): the
+  live view lends them (`channels_lend`) and hides its tiles while the
+  page is open, and gets them back from its GOP caches when it closes.
+  Recording goes on throughout.
+- **Reading off the UI thread**: the calendar's days come from the chunk
+  table in RAM (`rec_q_days`); a day's spans and events (which may read
+  fragment tables and the event log) from a thread of the app's bridge;
+  the video from the reader. The reader and that thread lower their I/O
+  priority to the lowest best-effort level (`ioprio_set`, in the app: the
+  core is POSIX), below the writer.
+- **A still** of the picture shown is the decoder's next picture
+  (`hal_display_still`); paused, the bridge has the player decode the
+  picture again every 400 ms until the snapshot is taken.
+- **Days**: `rec_q_days` marks every day a chunk's start and end span; a
+  chunk with a gap across midnight (a stream that stopped and came back
+  within the minute an idle chunk stays open) marks the days in between
+  too. The spans of a day are exact.
+- **Measured** (QEMU's `ssr621q` machine, not a board; a loaded build
+  host): four NETIP cameras at 720p 15 fps (~2.6 Mbit/s each) recorded
+  for 16 minutes into 32 MiB chunks, events injected through the API
+  every 30 s, one camera off for 106 s. On the page: the gap jumped with
+  its note; 4x moved 20 s of video in about 5 s, 8x 40 s, 64x 192 s in
+  about 3 s, -8x 32 s back in about 4 s; forward steps one picture each
+  (the fake cameras number their pictures); the four cameras played
+  together on the 2x2, each row with its spans and events. The recording
+  went on without a gap through one- and four-camera playback and back
+  (one span per camera, nothing dropped). vigild took about 0.94 of one
+  core with four main streams playing and four cameras recording, 0.57
+  with the live 2x2 instead; the player's two threads about 3 % of a core
+  each, the page's UI thread about 18 % (the timeline redrawn as the
+  clock moves). 21 MiB resident either way. Effects of the emulation, not
+  of vigild: a decoder takes seconds to make there, so the live pictures
+  were back about 14 s after closing the page (the GOP caches replay as
+  soon as the decoders exist); the emulated display shows the picture
+  before the newest decoded one, so a paused picture is one behind the
+  clock there, and the first step back after steps forward showed a
+  picture the decoder still held; a playback still was the decoder's
+  newest picture, named after the recorded moment.
+- **Sound**: a chunk's audio track (track 2 of each fragment) is read
+  with the pictures; at 1x going forward the feeder hands one camera's
+  frames, on the clock, to the HDMI output's one sound (`audio_out_feed`:
+  decoded and resampled as a live camera's; the live choice back when
+  playback ends). Other speeds, pauses and seeks break it off.
+- **Back up** from the timeline: In..Out of a camera's stream to the
+  video backup's jobs (`ui_vbackup_range`).
+- **Frame steps** log what was sent (pictures, times, the place after the
+  keyframe) and what was shown before, for judging a board's decoder
+  against the emulated one, which shows the picture before the newest.
+- **Several targets**: the player reads the store's view over every
+  target (`rec_store_pool`), each fragment from the target that holds it
+  (`rec_piece_pool`). Video on a target gone offline is not read: a
+  camera whose clock falls into it says "Disk offline" (the plan's
+  `REC_PLAN_OFFLINE_FIRST`) and the clock goes on to what can be read,
+  as over a gap; the timeline still shows its spans.
+- **Sub-streams** (`record_sub`): Auto plays a camera's sub-stream when two
+  to four cameras play and that day has it, its main stream's spans drawn
+  as a line under the row (where Main would play more).
+- **Not yet**: the browser's player (the web UI).
+
 ## Pre and post
 
 Event recording as built (phase 3). In a motion-only slot (`M`) a camera
@@ -647,8 +1004,21 @@ reaches back `record.pre_s` before and goes on `record.post_s` after:
   go, and are flushed with them (`rec_store_pre_audio`); the GOP that ends
   a recording takes its sound to its end too. A recording has its sound
   from its first picture.
-- **Sub-streams**: the buffer is per stream (camera and main/sub), so a
-  recorded sub-stream gets its own the same way.
+- **Sub-streams**: the buffer is per stream (camera and main/sub): a
+  recorded sub-stream (`record_sub`) has its own, with the main stream's
+  schedule, post and events, so both streams' recordings start and end
+  together; its sound goes with it.
+- **Several targets**: the buffers sit in front of the targets' queues.
+  A flush goes the way the stream's live AUs go: onto the target the
+  stream is routed to in its group (one is chosen at the buffer's
+  keyframe when it has none), and a copy onto its redundant group's when
+  the camera has one; the pause and the break go to the targets the
+  stream is on. What a flush queues on a target is outside that target's
+  live limit and within `REC_QUEUE_MAX` until its writer takes it; over
+  that, the stream drops to its next keyframe there. A stream that moves
+  to another target at a new chunk takes its flushed AUs with it. The
+  queries merge the targets' event logs, and an event counts as recorded
+  when any of them recorded it.
 - **Measured** (QEMU's `ssr621q` machine, not a board): four NETIP
   cameras at 720p 15 fps, 2 s GOPs, ~2.6 Mbit/s, all in motion-only hours
   (`pre_s` 5, `post_s` 10): the four buffers hold 7.1 MiB (8.6 MiB at their
@@ -662,7 +1032,12 @@ reaches back `record.pre_s` before and goes on `record.post_s` after:
   continuous, motion only for 5 s, continuous again: one span, 570 frames
   in 38 s.
 - **Tests**: `tests/test_rec.c` (the buffer's contents, the flush, the
-  pause, the cap; a store fed 90 s of two cameras with events: the spans,
-  the events in them, the exports' frames counted with ffprobe) and
-  `tests/prepost_test.py` (vigild with fake NETIP cameras, events through
-  the API, a continuous camera switched to motion only and back).
+  pause, the cap, sound; a store fed 90 s of two cameras with events, one
+  with its sub-stream and sound, first into one target, then into two
+  targets of a group with a redundant copy: the spans of both streams and
+  of the copy, the events in them, the exports' frames and sound counted
+  with ffprobe) and `tests/prepost_test.py` (vigild with fake NETIP
+  cameras on two targets and a redundant one, a sub-stream recorded,
+  events through the API, a continuous camera switched to motion only and
+  back).
+
