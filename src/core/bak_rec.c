@@ -115,10 +115,11 @@ static int cut(void *user, int cam, int stream, uint64_t from, uint64_t to, uint
     if (!p) return -1;
     rec_plan_t pl;
     if (rec_q_plan(p, cam, stream, from, to, PLAN_MAX, 0, &pl) < 0) return -1;
-    /* Room for the init segment with its edit list. */
+    /* Room for the init segment with its edit list, and the segment
+     * index's entry of each fragment (12 bytes). */
     uint64_t sum = (uint64_t)pl.init_len + 4096;
     for (int i = 0; i < pl.n; ++i) {
-        sum += pl.p[i].size;
+        sum += pl.p[i].size + 12;
         if (sum > max && i > 0 && piece_us(&pl.p[i]) > from) {
             *cut_us = piece_us(&pl.p[i]);
             break;
@@ -175,7 +176,11 @@ static int export_mp4(void *user, const bak_export_t *x, bak_sink_fn fn, void *s
         *end_us = pl.next_us;
     mp4_buf_t init = { 0 };
     int rc = 0;
-    if (rec_q_export_init(&pl, x->from_us, *end_us, gaps, &init) < 0 || init.err) {
+    /* The init segment, then a segment index: players learn the length and
+     * where to seek without reading the whole file (Chrome reads neither
+     * mehd nor the edit list). */
+    if (rec_q_export_init(&pl, x->from_us, *end_us, gaps, &init) < 0 || rec_q_export_sidx(&pl, gaps, &init) < 0 ||
+        init.err) {
         snprintf(err, cap, "cannot make the file's header");
         rc = BAK_EFAIL;
     } else {
