@@ -59,6 +59,11 @@ void *ui_cfg_import_open(ui_set_t *s, lv_obj_t *pane);
 void  ui_cfg_import_close(void *st);
 void *ui_cfg_reset_open(ui_set_t *s, lv_obj_t *pane);
 void  ui_cfg_reset_close(void *st);
+/* Alarm (ui_alarm.c): Live alarms, Camera events, System alarms,
+ * Actions. Needs the live permission; saving the rules, system. */
+enum { UI_ALARM_LIVE, UI_ALARM_CAMERAS, UI_ALARM_SYSTEM, UI_ALARM_ACTIONS };
+void ui_alarm_open(int first);
+
 /* Display (ui_set_display.c; ui_display_open in ui_app.h: Output first). */
 enum { UI_DISPLAY_OUTPUT, UI_DISPLAY_OSD };
 void ui_display_open_at(int first);

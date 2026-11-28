@@ -152,6 +152,20 @@ typedef struct {
 void mgmt_services(mgmt_services_t *s);
 
 int mgmt_ddns_update(void);         /* job id */
+
+/* The alarm rules' actions (alarm.h): a mail to `to` ("" for smtp.to)
+ * through the settings in force, with up to MGMT_MAIL_FILES pictures
+ * attached (`files`, `n`; the snapshots taken for it), and an alarm's JSON to the alarm center
+ * (alarm.host, port, path, with "device" added): a job id, or -1 (no
+ * alarm center set, the queue full). The timer also watches what only
+ * the system knows for the rules: the Ethernet cable (carrier), another
+ * device on this recorder's address (arping -D), a disk whose SMART says
+ * failing (read every few hours). */
+#define MGMT_MAIL_FILES 4
+int mgmt_alarm_mail(const char *to, const char *subject, const char *body, const char *const *files, int n);
+int mgmt_alarm_post(const char *json);
+/* For the tests: the next timer tick looks at everything again now. */
+void mgmt_alarm_watch_now(void);
 int mgmt_smtp_test(void);           /* job id: a test mail with the settings in force */
 
 /* ---- disks and network storage --------------------------------------------------------- */

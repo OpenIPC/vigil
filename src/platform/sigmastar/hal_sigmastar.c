@@ -1604,3 +1604,45 @@ int hal_audio_set_volume(unsigned volume, int mute)
             mute || !g_audio.volume ? ", muted" : "");
     return 0;
 }
+
+/* ---- the buzzer ------------------------------------------------------------------------
+ *
+ * Xiongmai's SSR621Q NVR (NBD80S16S-KL) has its buzzer on GPIO 34
+ * (PAD_TTL15), active high: the stock firmware's board file
+ * (usr/jsons/LIBXMDVR.json, "BuzzerParams": {"BuzzerGpio": [0, 34]})
+ * names group 0 pin 34, XmGpio.ko numbers group 0 from 0, and its
+ * SystemBeep drives the pin high, waits, drives it low. The stock device
+ * tree muxes that pad to EJTAG; a sysfs export asks the kernel's GPIO
+ * driver for the pad, which puts it into GPIO mode. Other boards of this
+ * chip set alarm_actions.buzzer_gpio instead.
+ */
+#define BUZZER_GPIO 34
+
+static int gpio_put(const char *path, const char *text)
+{
+    FILE *f = fopen(path, "w");
+    if (!f) return -1;
+    int ok = fputs(text, f) >= 0;
+    return fclose(f) == 0 && ok ? 0 : -1;
+}
+
+int hal_buzzer(int on)
+{
+    static int ready;
+    char p[64];
+    if (!ready) {
+        snprintf(p, sizeof p, "/sys/class/gpio/gpio%d/direction", BUZZER_GPIO);
+        FILE *f = fopen(p, "r");
+        char n[8];
+        snprintf(n, sizeof n, "%d", BUZZER_GPIO);
+        if (f) fclose(f);
+        else gpio_put("/sys/class/gpio/export", n);
+        if (gpio_put(p, "out") < 0) {
+            fprintf(stderr, "sigmastar: buzzer: GPIO %d cannot be an output\n", BUZZER_GPIO);
+            return -1;
+        }
+        ready = 1;
+    }
+    snprintf(p, sizeof p, "/sys/class/gpio/gpio%d/value", BUZZER_GPIO);
+    return gpio_put(p, on ? "1" : "0");
+}

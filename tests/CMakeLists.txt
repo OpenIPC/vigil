@@ -52,6 +52,7 @@ if(TARGET vigil_ui)
   # The on-screen UI on an in-memory display, with the real evdev reader,
   # the bridge and the configuration store, and fake channels.
   add_executable(test_ui test_ui.c ${CMAKE_SOURCE_DIR}/src/app/ui_bridge.c ${CMAKE_SOURCE_DIR}/src/app/ui_logs_bridge.c
+                 ${CMAKE_SOURCE_DIR}/src/app/buzzer.c
                  ${CMAKE_SOURCE_DIR}/src/app/ui_mgmt.c ${CMAKE_SOURCE_DIR}/src/app/input_evdev.c)
   target_include_directories(test_ui PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
   target_compile_definitions(test_ui PRIVATE VIGIL_VERSION="${PROJECT_VERSION}")
@@ -183,6 +184,12 @@ if(Python3_FOUND)
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/backup_test.py $<TARGET_FILE:vigild>
                      ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264)
     set_tests_properties(backup_e2e PROPERTIES RUN_SERIAL TRUE)
+    # The alarm rules against fake cameras, a fake SMTP server and a fake
+    # alarm center: actions, the latch and acknowledgement, the cooldown,
+    # recording kept on, the lockout, through the API and the WebSocket.
+    add_test(NAME alarm_e2e
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/alarm_test.py $<TARGET_FILE:vigild>
+                     ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264)
     # PTZ through the API against the NETIP emulator's simulated head:
     # moves that stop on their own, presets, refusals, permissions.
     add_test(NAME ptz_e2e

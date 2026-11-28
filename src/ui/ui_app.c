@@ -242,6 +242,16 @@ void ui_app_refresh(void)
     }
     ui_event_t ev;
     while (g_model->next_event && g_model->next_event(&ev)) ui_live_event(&ev);
+    if (g_model->alarms) {
+        static unsigned alarm_gen;
+        ui_alarm_note_t an;
+        while (g_model->alarms->next_note(&an)) ui_live_alarm(&an);
+        unsigned g = g_model->alarms->gen();
+        if (g != alarm_gen) {
+            alarm_gen = g;
+            ui_live_alarms_changed();
+        }
+    }
     if (g_model->config_generation) {
         int gen = (int)g_model->config_generation();
         if (gen != lv_subject_get_int(&ui_subj_config)) lv_subject_set_int(&ui_subj_config, gen);
@@ -711,6 +721,7 @@ static const char *const k_help[][2] = {
     { "Enter   Space", "Activate; turn a switch on or off" },
     { "Enter in a text field", "Next field" },
     { "Ctrl+S", "Save the page" },
+    { "F9", "Acknowledge the alarms" },
     { "Esc", "Back, close (asks before losing changes)" },
     { "F1   ?", "This help" },
 };
@@ -932,6 +943,12 @@ static void esc_async(void *u)
 
 static int is_type(lv_obj_t *o, const lv_obj_class_t *c) { return o && lv_obj_check_type(o, c); }
 
+static void alarm_ack_async(void *u)
+{
+    (void)u;
+    ui_live_alarm_ack();
+}
+
 uint32_t ui_app_key(uint32_t key, unsigned mods)
 {
     if (ui_fwup_blocking()) return 0;
@@ -951,6 +968,11 @@ uint32_t ui_app_key(uint32_t key, unsigned mods)
     }
     if (mods & (UI_MOD_CTRL | UI_MOD_ALT)) {
         if (mods == UI_MOD_CTRL && key == 's') lv_async_call(save_async, NULL);
+        return 0;
+    }
+    /* Acknowledge every alarm (and silence the buzzer), from any screen. */
+    if (key == UI_KEY_F(9)) {
+        lv_async_call(alarm_ack_async, NULL);
         return 0;
     }
     if (key == UI_KEY_F(10) && (mods & UI_MOD_SHIFT)) key = UI_KEY_MENU;

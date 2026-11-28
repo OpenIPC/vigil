@@ -58,4 +58,10 @@ int snapshot_request(int ch);
  * -1 failed (or forgotten), `msg` why. */
 int snapshot_result(int id, char *msg, size_t cap);
 
+/* The same request named `kind` (an alarm's source: the file is named
+ * after it), and once kept (1) the file's whole path (an alarm mail
+ * attaches it). */
+int snapshot_request_as(int ch, const char *kind);
+int snapshot_result_path(int id, char *path, size_t cap);
+
 #endif /* SNAPSHOT_H */

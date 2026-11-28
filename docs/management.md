@@ -23,12 +23,13 @@ The same actions are in the HTTP API ([api.md](api.md#management)).
 | | QoS | works | DSCP marking of vigild's own packets (`qos`): off, standard (RFC 4594: video AF41, management CS2, cameras AF41, alarms AF21) or custom values 0..63 per class; applied at once. Other programs (sshd, ntpd) are not marked: the firmware's kernel has no netfilter, so no iptables `DSCP` target. |
 | | P2P | none | vigil has no P2P service; the page says so. |
 | Storage | Basic | works | The recording pool's state: size, chunks, free and recording, the medium, the oldest video of each camera, a rebuild's progress ([recording.md](recording.md)); when the disk is full: overwrite the oldest recordings, or stop (event `REC disk full`); segment length in minutes (local inputs only); the recording directory. |
-| | Schedule | works | A week per camera in half hours: continuous, motion only, off. Motion only records while the camera reports motion, which no source does yet. |
+| | Schedule | works | A week per camera in half hours: continuous, motion only, off. Motion only records while the camera reports a detection, or an alarm whose rule records ([api.md](api.md#alarms)). |
 | | Disk Manager | works | Disks and partitions with their state; format (ext4 by default where `mkfs.ext4` exists, else exFAT; FAT32), mount, unmount. |
 | | Disk Maintenance | works | SMART of a SATA disk or a USB enclosure that passes ATA commands (verdict, identity, attributes with the important ones highlighted, self-tests and their log); a surface scan (Read, Verify, Write) with a sector map. |
 | | Disk Quota | works | Per camera: the most space (GB) and the most days its recordings may take. |
 | | Network Storage | works | SMB (CIFS, SMB2/3; SMB1 only where the kernel has nothing else) and NFS v3, mounted at `/mnt/nas`; Test mounts, writes and reads a file. |
 | System | General | works | Device name (host name), language (English for now), date and time, time zone with DST, NTP, date and time format. |
+| Alarm | Live alarms, Camera events, System alarms, Actions | works | The alarm rules ([api.md](api.md#alarms), [ui.md](ui.md#alarm)): what each alarm does and when it is armed. The system's own alarms come from here ([below](#the-systems-alarms)). |
 | Operation | Export, Import, Factory reset | works | Export the configuration to a disk (or the browser, through the API), import one, reset vigil's settings or the whole firmware ([below](#configuration-export-import-factory-reset)). |
 | Account | Users, Groups | works | vigild's own users in groups with permissions, enforced by the API ([api.md](api.md#accounts-and-permissions)). The on-screen UI does not ask for a login yet. |
 | Operation | Upgrade | works | The firmware, by OpenIPC's `sysupgrade`: from OpenIPC's build index (a channel or a build), a release archive on a USB stick or disk, or an upload through the API; checked and named before anything is written, settings kept or reset ([below](#firmware-upgrade)). U-Boot is never written. |
@@ -483,6 +484,26 @@ it (it is not in `ssr621q_lite_defconfig`, and the image has no
 factory reset. Where a board has it, the button's reset is the full one
 above, without vigild stopping first: the segment being written is cut.
 
+## The system's alarms
+
+The alarm rules ([api.md](api.md#alarms)) take some of their alarms from
+what only the system knows; `mgmt.c`'s timer looks once a second, on
+OpenIPC firmware (or a test root) only:
+
+| Alarm | How |
+|---|---|
+| `net_down` | `/sys/class/net/eth0/flags` up and `carrier` not 1, looked at every 2 s. |
+| `ip_conflict` | `arping -D -q -c 2 -w 3 -I eth0 <its address>` (busybox) once a minute as a job, while the cable is in: exit 1 is another device answering for the address. Nothing without `arping`. |
+| `disk_error` | Every disk's SMART read as a job five minutes after vigild starts and every six hours (not removable ones, not flash); a cached verdict of failing is an alarm, as are the recording directory's own troubles (read-only, not a disk, an error) that the channels report. |
+| `login_lockout` | The API's, the web page's and ONVIF's logins (`api.c`) and the NETIP server's: an address locked out after five wrong passwords. |
+
+The rules' mails go through the same queue as the test mail (one
+`smtp-test`-like job each, to `alarm_actions.mail_to` when set) and their
+posts to the alarm center through the same job as the event feed's. The
+buzzer is a GPIO through `/sys/class/gpio` (`sys_gpio.c`) when
+`alarm_actions.buzzer_gpio` names one, else the board's own
+(`hal_buzzer`; on the SSR621Q NVR GPIO 34, not tried on the board yet).
+
 ## Logs
 
 Operation -> **Logs** ([ui.md](ui.md#logs)) and `/api/v1/logs`
@@ -491,10 +512,10 @@ Operation -> **Logs** ([ui.md](ui.md#logs)) and `/api/v1/logs`
 | Log | What | Kept |
 |---|---|---|
 | System | The firmware's syslog (BusyBox `logread`; vigild's own lines are in it, it runs with `-s`) and the kernel's (dmesg), read when shown, filtered by level and text. | The firmware's RAM ring only. Export saves it to a disk. |
-| Alarm | A camera's events as they start and stop (`motion`, `human`, `face`, `vehicle`, ... as the camera reports them), a camera `offline` (it cannot be reached, or the stream was lost; with why) and back, `rec_failed` (writing failed), `rec_off` (no disk, not a disk, read-only) and back, `disk_full` (`record.on_full: stop`) and room again, `disk_error` (a format failed), `disk_smart` (SMART turned warning or failing, and good again), `disk_bad_sectors` (a surface scan found bad ranges), `no_decoder`. Each with the time, the channel (or none), the type, start / stop, a detail. | vigild: RAM, the disk, a short copy on flash (below). |
+| Alarm | A camera's events as they start and stop (`motion`, `human`, `face`, `vehicle`, ... as the camera reports them), a camera `offline` (it cannot be reached, or the stream was lost; with why) and back, `rec_failed` (writing failed), `rec_off` (no disk, not a disk, read-only) and back, `disk_full` (`record.on_full: stop`) and room again, `disk_error` (a format failed), `disk_smart` (SMART turned warning or failing, and good again), `disk_bad_sectors` (a surface scan found bad ranges), `no_decoder`, `net_down` (eth0's cable out) and back, `ip_conflict` (another device on the recorder's address) and over. Each with the time, the channel (or none), the type, start / stop, a detail. | vigild: RAM, the disk, a short copy on flash (below). |
 | Operation | Who did what: `login` (the screen, the web page, the API; NETIP, RTSP and ONVIF clients too), `login_failed` (with the user name tried, the address, how many in a row), `lockout`, `logout`, `config_saved` (the section and the names of the fields that changed, never a value: `record: path, segment`, `cameras: 2 -> 3 items; [3] url, name`), `user_added`, `user_changed`, `user_deleted`, `group_*`, `password_changed`, `reboot`, `shutdown`, `factory_reset`,
 `config_export`, `config_import`, `config_reset`, `ptz_preset_set` /
-`remove` / `rename`, `start` and `stop` of vigild, `disk_format`, `disk_mount`, `disk_unmount`, `scan_start` / `pause` / `resume` / `stop`, `smart_selftest`, `network_changed` / `confirmed` / `rolled_back`, `wifi_changed`, `time_zone_set`, `clock_set`, `ntp_servers_set`, `hostname_set`, `log_export`. Each with the user, where from (`screen`, `web`, `api`, `onvif`, `netip`, `rtsp`, `system`) and a detail. | As the alarm log. |
+`remove` / `rename`, `alarm_ack` (an alarm acknowledged: its id, or `all: N`), `start` and `stop` of vigild, `disk_format`, `disk_mount`, `disk_unmount`, `scan_start` / `pause` / `resume` / `stop`, `smart_selftest`, `network_changed` / `confirmed` / `rolled_back`, `wifi_changed`, `time_zone_set`, `clock_set`, `ntp_servers_set`, `hostname_set`, `log_export`. Each with the user, where from (`screen`, `web`, `api`, `onvif`, `netip`, `rtsp`, `system`) and a detail. | As the alarm log. |
 
 A login through the API is a check of every request: it is logged once
 per user and address, and again after a quiet half hour (so are RTSP,

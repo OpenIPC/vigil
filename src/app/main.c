@@ -10,6 +10,8 @@
  *      rollback, NTP, DDNS, network storage, alarm center, mail)
  *   -> snapshot_start (still pictures: on camera events, for the screen)
  *   -> ptz_start (the cameras' PTZ: a worker per channel once used)
+ *   -> alarm_start (the alarm rules' worker, alarm.h: camera events and
+ *      the recorder's own alarms to their actions)
  *   -> api_start (HTTP/WebSocket API on its own threads, if configured),
  *      web_start (the zero channel), onvif_start (the ONVIF server and
  *      WS-Discovery, while onvif_server.enabled), netip_server_start (the
@@ -18,7 +20,8 @@
  *   -> frontend_run (LVGL quad view, or status lines when headless); on
  *      this thread, a configuration the API saved is applied
  *      (channels_apply)
- *   -> SIGINT/SIGTERM: api_stop, ptz_shutdown (every move stopped),
+ *   -> SIGINT/SIGTERM: api_stop, alarm_stop (the buzzer off),
+ *      ptz_shutdown (every move stopped),
  *      channels_stop, hal_shutdown.
  */
 #include <dirent.h>
@@ -31,7 +34,9 @@
 #include <syslog.h>
 #include <unistd.h>
 
+#include "alarm.h"
 #include "api.h"
+#include "buzzer.h"
 #ifdef VIGIL_HAVE_USERS
 #include "backup.h"
 #endif
@@ -468,6 +473,85 @@ static void apply_ptz(const vigil_config_t *c)
     memset(cams, 0, sizeof cams);
 }
 
+/* ---- the alarm rules' actions (alarm.h), on its worker thread ---------------------- */
+
+static void alarm_buzzer(void *user, int on)
+{
+    (void)user;
+    char err[160] = "";
+    static int told;
+    int rc = app_buzzer(on, err, sizeof err);
+    if (rc < 0 && !told) vg_log("alarm: buzzer: %s", err);
+    told = rc < 0;
+    if (rc == 0) vg_log("alarm: buzzer %s", on ? "on" : "off");
+}
+
+/* The rules' record action. Recording goes into the recording store's
+ * pool (rec_store.h) through the channel, which writes in a motion slot
+ * while rec_sched_alarm says so; the store's event log already has the
+ * camera events. Phase 1 of the store has no pre/post event recording
+ * (docs/recording.md, phase 3): when it does, this is where an alarm
+ * starts and ends one, `until` its post. */
+static void alarm_record(void *user, int ch, time_t until)
+{
+    (void)user;
+    rec_sched_alarm(ch, until);
+}
+
+/* The pictures the rules' snapshot action asked for since the last alarm
+ * mail: the next one attaches those taken by then. */
+static pthread_mutex_t g_snap_lock = PTHREAD_MUTEX_INITIALIZER;
+static int             g_snap_ids[MGMT_MAIL_FILES];
+static int             g_n_snaps;
+
+static void alarm_snapshot(void *user, int ch, const char *kind)
+{
+    (void)user;
+    int id = snapshot_request_as(ch, kind);
+    if (id < 0) {
+        vg_log("alarm: CAM%d: no snapshot (the queue is full or snapshots are off)", ch + 1);
+        return;
+    }
+    pthread_mutex_lock(&g_snap_lock);
+    if (g_n_snaps < MGMT_MAIL_FILES) g_snap_ids[g_n_snaps++] = id;
+    pthread_mutex_unlock(&g_snap_lock);
+}
+
+static void alarm_mail(void *user, const char *to, const char *subject, const char *body)
+{
+    (void)user;
+    char files[MGMT_MAIL_FILES][320];
+    const char *fp[MGMT_MAIL_FILES];
+    int n = 0;
+    pthread_mutex_lock(&g_snap_lock);
+    for (int i = 0; i < g_n_snaps; ++i)
+        if (snapshot_result_path(g_snap_ids[i], files[n], sizeof files[n]) == 1 && files[n][0]) {
+            fp[n] = files[n];
+            ++n;
+        }
+    g_n_snaps = 0;
+    pthread_mutex_unlock(&g_snap_lock);
+    if (mgmt_alarm_mail(to, subject, body, fp, n) < 0) vg_log("alarm: mail not sent: the job queue is full");
+}
+
+static void alarm_post_center(void *user, const char *json)
+{
+    (void)user;
+    if (mgmt_alarm_post(json) < 0) vg_log("alarm: alarm center: none set (alarm.host), or the job queue is full");
+}
+
+static void alarm_ptz(void *user, int ch, const char *preset)
+{
+    (void)user;
+    int rc = ptz_preset_goto(ch, preset);
+    if (rc < 0) vg_log("alarm: CAM%d to preset %s: %s", ch + 1, preset, ptz_rc_text(rc));
+}
+
+static const alarm_ops_t k_alarm_ops = {
+    .buzzer = alarm_buzzer, .record = alarm_record, .mail = alarm_mail, .post = alarm_post_center,
+    .ptz_goto = alarm_ptz, .snapshot = alarm_snapshot,
+};
+
 /* The preset names next to the configuration file: /etc/vigil.ptz.json. */
 static void ptz_names_path(char *out, size_t cap)
 {
@@ -505,6 +589,7 @@ static void apply_config_(void)
     onvif_ev_set_self_port(c.onvif_server.enabled ? c.onvif_server.port : 0);
     int failed = channels_apply(&cc);
     apply_ptz(&c);
+    alarm_apply(&c);
     apply_output(c.display.output);
     apply_output_adj(&c.display, 0);
     channels_set_aspect(video_aspect(c.display.video_aspect));
@@ -707,6 +792,9 @@ int main(int argc, char **argv)
         ptz_names_path(ptz_path, sizeof ptz_path);
         ptz_start(ptz_path);
         apply_ptz(&running);
+        alarm_set_ops(&k_alarm_ops);
+        alarm_apply(&running);
+        if (alarm_start() < 0) vg_log("alarm: cannot start its worker; the alarm rules do nothing");
         api_start();                    /* failing to start it is logged, not fatal */
         web_start();                    /* the same */
         onvif_start();                  /* the same */
@@ -726,6 +814,7 @@ int main(int argc, char **argv)
         onvif_stop();
         web_stop();
         api_stop();
+        alarm_stop();
         ptz_shutdown();                 /* every move stopped before the channels go */
         snapshot_stop();
         disc_shutdown();

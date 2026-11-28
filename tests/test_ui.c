@@ -22,6 +22,8 @@
 
 #include "lvgl.h"
 
+#include "alarm.h"
+#include "buzzer.h"
 #include "channel.h"
 #include "config.h"
 #include "discovery.h"
@@ -45,6 +47,7 @@
 #include "theme_tokens.h"
 #include "icons.h"
 #include "ui_settings.h"
+#include "ui_i18n.h"
 
 #define W 1280
 #define H 720
@@ -59,6 +62,14 @@ static const hal_caps_t g_caps = { .name = "test", .display = 1, .decoder = 1, .
                                    .dec_max_h = 1080, .max_channels = 4, .max_in_kbps = 64000,
                                    .margins = 1, .picture = 1, .audio_out = 1 };
 const hal_caps_t *hal_caps(void) { return &g_caps; }
+/* The board's buzzer: what the alarms (and the Alarm page's test) last asked. */
+static int g_buzzer = -1, g_buzzer_calls;
+int hal_buzzer(int on)
+{
+    g_buzzer = on;
+    ++g_buzzer_calls;
+    return 0;
+}
 int  hal_dec_open(int ch, vg_codec_t c, const vg_stream_info_t *si) { (void)ch; (void)c; (void)si; return -1; }
 int  hal_dec_send(int ch, const vg_au_t *au) { (void)ch; (void)au; return -1; }
 void hal_dec_reset(int ch) { (void)ch; }
@@ -4180,6 +4191,269 @@ static void test_clock_digits(void)
     put_display("{}");
 }
 
+/* ---- Alarm: the rules on the page, the popup, the chip, F9 ------------------------------------ */
+
+/* The first object of class `cls` under `o` (in tree order, visible). */
+static lv_obj_t *first_of(lv_obj_t *o, const lv_obj_class_t *cls)
+{
+    if (!o) return NULL;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i) {
+        lv_obj_t *c = lv_obj_get_child(o, (int32_t)i);
+        if (lv_obj_check_type(c, cls) && visible(c)) return c;
+        lv_obj_t *r = first_of(c, cls);
+        if (r) return r;
+    }
+    return NULL;
+}
+
+/* The settings row (or table row) whose label says `label`, and a widget in it. */
+static lv_obj_t *row_with(const char *label)
+{
+    lv_obj_t *l = find(label, 0);
+    return l ? lv_obj_get_parent(l) : NULL;
+}
+
+static lv_obj_t *switch_in_row(const char *label) { return first_of(row_with(label), &lv_switch_class); }
+
+static void set_switch(lv_obj_t *sw, int on)
+{
+    if (!sw || !!lv_obj_has_state(sw, LV_STATE_CHECKED) == !!on) return;
+    click_obj(sw);
+}
+
+static int g_alarm_buzz = -1;
+static void alarm_buzz(void *u, int on)
+{
+    (void)u;
+    char err[96];
+    g_alarm_buzz = on;
+    app_buzzer(on, err, sizeof err);
+}
+
+/* The engine's turn at `t`, the screen's clock there too. */
+static void alarm_turn(time_t t)
+{
+    g_now = t;
+    alarm_process(t);
+    ui_app_refresh();
+    run(100);
+}
+
+static void test_alarm_pages(void)
+{
+    while (ui_page_top()) button(BTN_RIGHT);
+    run(VG_DURATION_TOAST);
+    alarm_reset();
+    static const alarm_ops_t ops = { .buzzer = alarm_buzz };
+    alarm_set_ops(&ops);
+
+    move_to(W / 2, H - 1);
+    run(300);
+    click_text("Main menu");
+    click_text("ALARM");
+    CHECK(ui_page_top() && find("Live alarms", 0) && find("Nothing is going off.", 0) && !find(SAVE, 0),
+          "ALARM: Live alarms, nothing on, nothing to save");
+
+    /* Camera events: Yard's motion shown full screen, mailed, PTZ Gate to 3, not on Sundays. */
+    nav_to("Camera events");
+    CHECK(find("Every camera's rule applies", 1) && find("Motion", 0) && find("Line crossing", 0) &&
+              find("Alarm input", 0), "Camera events: a row per type");
+    lv_obj_t *cam = dd_near("Camera");
+    CHECK(cam && lv_dropdown_get_option_count(cam) == 4, "every camera, Gate, Yard, CAM 3 (%u)",
+          cam ? lv_dropdown_get_option_count(cam) : 0);
+    if (cam) {
+        lv_dropdown_set_selected(cam, 2);
+        lv_obj_send_event(cam, LV_EVENT_VALUE_CHANGED, NULL);
+        run(100);
+    }
+    CHECK(find("Its events from", 0), "a camera: where its events come from");
+    lv_obj_t *mrow = row_with("Motion");
+    click_obj(btn_in(mrow, TR(S_EDIT)));
+    run(100);
+    CHECK(find("Motion: Yard", 0) && find("Show full screen", 0) && find("PTZ camera", 0) && find("Armed", 0),
+          "the editor: Yard's motion");
+    set_switch(switch_in_row("Show full screen"), 1);
+    set_switch(switch_in_row("Mail"), 1);
+    lv_obj_t *ptz = first_of(row_with("PTZ camera"), &lv_dropdown_class);
+    if (ptz) lv_dropdown_set_selected(ptz, 1);
+    lv_obj_t *pre = first_of(row_with("PTZ camera"), &lv_textarea_class);
+    if (pre) lv_textarea_set_text(pre, "3");
+    click_btn("Off");
+    /* The week: after the row of its buttons. */
+    lv_obj_t *grid = NULL, *copy = find(LV_SYMBOL_COPY "  Copy the day to all days", 0);
+    if (copy) {
+        lv_obj_t *hb = lv_obj_get_parent(lv_obj_get_parent(copy));
+        grid = lv_obj_get_child(lv_obj_get_parent(hb), (int32_t)lv_obj_get_index(hb) + 1);
+    }
+    CHECK(grid != NULL, "the arming week");
+    if (grid) {
+        lv_obj_scroll_to_view_recursive(grid, LV_ANIM_OFF);
+        run(100);
+        drag_slots(grid, 6, 0, 47);
+    }
+    shot("alarm_editor");
+    click_btn("Done");
+    run(100);
+    CHECK(find("this camera's", 0) && find("Full screen, Message, Mail, PTZ", 1),
+          "Yard's motion: a rule of its own, what it does");
+    lv_obj_t *ev = dd_near("Its events from"), *pics = find("Pictures", 0);
+    pics = pics ? lv_obj_get_child(lv_obj_get_parent(pics), (int32_t)lv_obj_get_index(pics) + 1) : NULL;
+    if (ev) {
+        lv_dropdown_set_selected(ev, 2);
+        lv_obj_send_event(ev, LV_EVENT_VALUE_CHANGED, NULL);
+    }
+    if (pics) {
+        lv_dropdown_set_selected(pics, 1);
+        lv_obj_send_event(pics, LV_EVENT_VALUE_CHANGED, NULL);
+    }
+    static vigil_config_t c, before;
+    config_get(&before);
+    click_text(SAVE);
+    run(100);
+    config_get(&c);
+    const config_alarm_rule_t *r = c.n_alarm_rules == 1 ? &c.alarm_rule[0] : NULL;
+    CHECK(r && !strcmp(r->source, "motion") && r->camera == 2 && r->enabled && r->popup && r->mail && r->toast &&
+              r->ptz_camera == 1 && !strcmp(r->ptz_preset, "3") && strspn(r->day[6], "-") == 48 &&
+              strspn(r->day[0], "A") == 48,
+          "saved: Yard's motion rule (%d rules: %s cam %d en %d popup %d mail %d toast %d ptz %d '%s' sun %s)",
+          c.n_alarm_rules, c.alarm_rule[0].source, c.alarm_rule[0].camera, c.alarm_rule[0].enabled,
+          c.alarm_rule[0].popup, c.alarm_rule[0].mail, c.alarm_rule[0].toast, c.alarm_rule[0].ptz_camera,
+          c.alarm_rule[0].ptz_preset, c.alarm_rule[0].day[6]);
+    int same = c.n_cameras == before.n_cameras;
+    for (int i = 0; same && i < c.n_cameras; ++i)
+        same = !strcmp(c.cameras[i].url, before.cameras[i].url) && !strcmp(c.cameras[i].name, before.cameras[i].name) &&
+               (i == 1 || !strcmp(c.cameras[i].events, before.cameras[i].events));
+    CHECK(!strcmp(c.cameras[1].events, "onvif") && !strcmp(c.cameras[1].snapshot_on_event, "on") && same,
+          "Yard's events from ONVIF, the cameras otherwise as they were, passwords too (%s)", c.cameras[1].events);
+    if (ev && pics) {
+        lv_dropdown_set_selected(ev, 0);
+        lv_obj_send_event(ev, LV_EVENT_VALUE_CHANGED, NULL);
+        lv_dropdown_set_selected(pics, 0);
+        lv_obj_send_event(pics, LV_EVENT_VALUE_CHANGED, NULL);
+        click_text(SAVE);
+        run(100);
+    }
+
+    /* Every camera: tamper armed by its switch; shown for Gate as every camera's. */
+    if (cam) {
+        lv_dropdown_set_selected(cam, 0);
+        lv_obj_send_event(cam, LV_EVENT_VALUE_CHANGED, NULL);
+        run(100);
+    }
+    set_switch(switch_in_row("Tamper"), 1);
+    run(VG_DURATION_TOAST);
+    shot("alarm_cameras");
+    click_text(SAVE);
+    run(100);
+    config_get(&c);
+    CHECK(c.n_alarm_rules == 2 && !strcmp(c.alarm_rule[1].source, "tamper") && c.alarm_rule[1].camera == 0 &&
+              c.alarm_rule[1].enabled, "tamper for every camera");
+
+    /* System alarms: disk full with the buzzer, latched. */
+    nav_to("System alarms");
+    CHECK(find("Disk full", 0) && find("Logins locked out", 0) && find("Network cable unplugged", 0) &&
+              !find("Motion", 0), "System alarms: the recorder's own");
+    click_obj(btn_in(row_with("Disk full"), TR(S_EDIT)));
+    run(100);
+    CHECK(!find("Show full screen", 0) && find("Buzzer", 0), "no full screen for the recorder's own");
+    set_switch(switch_in_row("Buzzer"), 1);
+    set_switch(switch_in_row("Until acknowledged"), 1);
+    click_btn("Done");
+    run(VG_DURATION_TOAST);
+    shot("alarm_system");
+    click_text(SAVE);
+    run(100);
+    config_get(&c);
+    CHECK(c.n_alarm_rules == 3 && !strcmp(c.alarm_rule[2].source, "disk_full") && c.alarm_rule[2].buzzer &&
+              c.alarm_rule[2].latch, "disk full: buzzer, latched");
+
+    /* Actions: the buzzer test (the board's own: hal_buzzer). */
+    nav_to("Actions");
+    CHECK(find("Full screen for (s)", 0) && find("Buzzer GPIO", 0) && find("Mail alarms to", 0) &&
+              find("Snapshots", 0) && find("Pictures per event", 0),
+          "Actions: alarm_actions' form, and the snapshots'");
+    g_buzzer = -1;
+    click_btn("Test the buzzer");
+    CHECK(g_buzzer == 1 && find("Sounding for a second", 0), "the buzzer on");
+    run(1100);
+    CHECK(g_buzzer == 0, "and off after a second");
+    run(VG_DURATION_TOAST);
+    shot("alarm_actions");
+    while (ui_page_top()) button(BTN_RIGHT);
+    run(VG_DURATION_TOAST);
+
+    /* Yard's motion: Yard full screen for popup_secs, then the grid back. */
+    alarm_apply(&c);
+    time_t t = g_now;
+    alarm_report_at(ALARM_SRC_MOTION, 1, ALARM_ORIG_CAMERA, ALARM_START, "VideoMotion", t);
+    alarm_turn(t);
+    CHECK(g_tiles[1].w == W && g_tiles[0].w == 0, "the popup: Yard full screen (%d)", g_tiles[1].w);
+    CHECK(find("Yard: Motion: VideoMotion", 1), "its message");
+    CHECK(find("1 alarm on", 0) && btn("Acknowledge (F9)"), "the chip: one alarm, Acknowledge");
+    shot("alarm_popup");
+    run(c.alarm_actions.popup_secs * 1000 + 200);
+    CHECK(g_tiles[0].w == W / 2 && g_tiles[1].w == W / 2, "after %d s: the grid it came from", c.alarm_actions.popup_secs);
+    alarm_report_at(ALARM_SRC_MOTION, 1, ALARM_ORIG_CAMERA, ALARM_STOP, NULL, t + 12);
+    alarm_turn(t + 12);
+    CHECK(!find("alarm on", 1), "over: the chip gone");
+
+    /* Not while a menu is open. */
+    move_to(W / 2, H - 1);
+    run(300);
+    click_text("Main menu");
+    alarm_report_at(ALARM_SRC_MOTION, 1, ALARM_ORIG_CAMERA, ALARM_START, NULL, t + 60);
+    alarm_turn(t + 60);
+    while (ui_page_top()) button(BTN_RIGHT);
+    run(200);
+    CHECK(g_tiles[0].w == W / 2, "a menu was open: no popup");
+    alarm_report_at(ALARM_SRC_MOTION, 1, ALARM_ORIG_CAMERA, ALARM_STOP, NULL, t + 61);
+
+    /* Disk full: the buzzer until acknowledged; F9. */
+    alarm_report_at(ALARM_SRC_DISK_FULL, -1, ALARM_ORIG_STATE, ALARM_START, "CAM1", t + 62);
+    alarm_turn(t + 62);
+    CHECK(g_alarm_buzz == 1 && g_buzzer == 1, "disk full: the buzzer sounds");
+    alarm_report_at(ALARM_SRC_DISK_FULL, -1, ALARM_ORIG_STATE, ALARM_STOP, NULL, t + 63);
+    alarm_turn(t + 63);
+    CHECK(g_buzzer == 1 && find("1 alarm over, to acknowledge", 0), "over, latched: still sounding, the chip says so");
+    move_to(W / 2, H / 2);
+    run(3 * VG_DURATION_TOAST + VG_DURATION_NAVBAR_HIDE);
+    shot("alarm_chip");
+    g_now = t + 64;
+    ui_app_key(UI_KEY_F(9), 0);
+    run(100);
+    alarm_turn(t + 64);
+    CHECK(g_buzzer == 0 && !find("to acknowledge", 1) && find("1 alarm acknowledged", 1), "F9: acknowledged, silent");
+
+    /* Live alarms: what is on now and the history. */
+    alarm_report_at(ALARM_SRC_TAMPER, 0, ALARM_ORIG_CAMERA, ALARM_START, "VideoBlind", t + 70);
+    alarm_report_at(ALARM_SRC_LOGIN_LOCKOUT, -1, ALARM_ORIG_AUTH, ALARM_PULSE, "192.168.1.66", t + 70);
+    alarm_turn(t + 70);
+    run(3 * VG_DURATION_TOAST);
+    move_to(W / 2, H - 1);
+    run(300);
+    click_text("Main menu");
+    click_text("ALARM");
+    CHECK(find("Gate", 0) && find("Tamper: VideoBlind", 0) && find("Logins locked out: 192.1", 1) &&
+              find("on, not armed", 0) && find("acknowledged by screen", 0),
+          "Live alarms: tamper and the lockout on, the history");
+    shot("alarm_live");
+    click_obj(btn_in(row_with("Tamper: VideoBlind"), "OK"));
+    run(100);
+    CHECK(find("on, acknowledged", 0), "one acknowledged: still on");
+    while (ui_page_top()) button(BTN_RIGHT);
+    alarm_report_at(ALARM_SRC_TAMPER, 0, ALARM_ORIG_CAMERA, ALARM_STOP, NULL, t + 80);
+    alarm_turn(t + 90);
+    g_now = t;
+    ui_app_refresh();
+    alarm_set_ops(NULL);
+    alarm_reset();
+    schema_errors_t e;
+    memset(&e, 0, sizeof e);
+    CHECK(config_put_json("alarm_rules", "[]", 2, &e) == CONFIG_OK, "no rules again");
+    ui_app_refresh();
+    run(VG_DURATION_TOAST);
+}
+
 static void test_account_pages(void)
 {
     run(VG_DURATION_TOAST);
@@ -6498,6 +6772,7 @@ int main(int argc, char **argv)
     test_display_pages();
     test_camera_event_icons();
     test_clock_digits();
+    test_alarm_pages();
     test_cursor_plane(disp);
 
     lv_mem_monitor_t mon;

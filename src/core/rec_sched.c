@@ -8,6 +8,7 @@
 
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static rec_week_t      g_weeks[CHANNEL_MAX];
+static time_t          g_alarm_until[CHANNEL_MAX];
 
 void rec_sched_set(const rec_week_t *weeks, int n)
 {
@@ -35,4 +36,21 @@ char rec_sched_mode(int idx, time_t now)
     char c = rec_week_at(&g_weeks[idx], &tm);
     pthread_mutex_unlock(&g_lock);
     return c;
+}
+
+void rec_sched_alarm(int idx, time_t until)
+{
+    if (idx < 0 || idx >= CHANNEL_MAX) return;
+    pthread_mutex_lock(&g_lock);
+    if (until > g_alarm_until[idx]) g_alarm_until[idx] = until;
+    pthread_mutex_unlock(&g_lock);
+}
+
+int rec_sched_alarm_on(int idx, time_t now)
+{
+    if (idx < 0 || idx >= CHANNEL_MAX) return 0;
+    pthread_mutex_lock(&g_lock);
+    int on = now < g_alarm_until[idx];
+    pthread_mutex_unlock(&g_lock);
+    return on;
 }

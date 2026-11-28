@@ -21,6 +21,8 @@ live view                  tiles over the whole screen, clock in a corner
  |                         focus, iris, speed, presets, tours; the picture moves it
  +-> Main menu             cards: PLAYBACK, AI, ALARM, OPERATION, BACKUP, DISPLAY
       |                    MANAGEMENT: CAMERA, NETWORK, STORAGE, SYSTEM, ACCOUNT
+      +-> ALARM            settings screen: Live alarms, Camera events, System
+      |                    alarms, Actions
       +-> CAMERA           Channels: cameras found on the network (Search, Add,
       |    |               Change IP, Mass change, Auto add, Manual add; Show) and every
       |    |               channel (bandwidth; X / +; Clear, Delete, Edit, Title)
@@ -349,8 +351,9 @@ Off) and the week as one drawn grid of 7 days by 48 half hours; click or
 drag to paint, or with the keyboard move a cursor with the arrows and paint
 with Space or Enter; copy a day to every day, a week to every camera,
 Always, Never. Edits to several cameras are kept until Save; a week that is
-all Continuous writes no entry. Motion only is explained: no camera source
-reports motion yet. *Disk Manager*: disks and their partitions (model or
+all Continuous writes no entry. Motion only records while the camera
+reports a detection, or an alarm whose rule records (Alarm, below). The
+grid is `ui_week.c`, which the Alarm page's arming week draws too. *Disk Manager*: disks and their partitions (model or
 filesystem, size, free, mount point, state), refreshed every 2 s so a disk
 plugged in shows up; Format, Mount and Unmount per row (never on a device
 that holds the system); Format (ext4 by default where the firmware has
@@ -544,6 +547,78 @@ one file and one line in the Operation page. Another settings screen can
 list the logs as one of its entries (`ui_logs_pane_open` /
 `ui_logs_pane_close`: the three logs with buttons to switch on top) or
 one log per entry (`ui_logs_page_open` / `ui_logs_close`).
+
+## Alarm
+
+The main menu's **ALARM** (the live permission) opens a settings screen
+(`ui_alarm.c`) for the alarm rules ([api.md](api.md#alarms)):
+
+**Live alarms.** What is going off now and what waits to be acknowledged:
+since when, the camera (or Recorder for its own), the alarm and the
+camera's name for it, its state (on; on, not armed; on, acknowledged;
+over, waiting) and what its rule did, with **OK** per alarm and
+**Acknowledge all**, which also stops the buzzer; below, the latest of the
+history (began, with what it did; ended; acknowledged by whom). It follows
+the engine as alarms come and go.
+
+![Alarm, Live alarms](../tests/ui/alarm_live.png)
+
+**Camera events.** A camera (or All cameras) at the top and, for a camera,
+where its events come from (`cameras[].events`: Auto, NETIP, ONVIF, Off)
+and whether its events take pictures (`cameras[].snapshot_on_event`,
+Pictures: Off, On).
+A row per event type: Armed (the rule's switch), which rule applies (this
+camera's own, every camera's, none), what it does (and whether it is armed
+all week), Edit. Turning a camera's switch, or changing anything in its
+editor, makes it a rule of its own from every camera's; left unchanged,
+it keeps every camera's. **System alarms** is the same for the
+recorder's own alarms (camera offline, disk full, disk error, no disk,
+recording failed, network cable unplugged, IP address conflict, logins
+locked out), without Show full screen.
+
+![Alarm, Camera events](../tests/ui/alarm_cameras.png)
+![Alarm, System alarms](../tests/ui/alarm_system.png)
+
+The **editor** opens in the pane in place of the list: Enabled, Until
+acknowledged, Cooldown; what it does (Show full screen, Message on screen,
+Buzzer, Record, Also record cameras, Snapshot, Mail, Alarm center, a PTZ camera and its preset, with
+the camera's presets listed when it has some); and the arming week, the
+Storage schedule's grid with the brushes Armed (red) and Off, Always,
+Never and Copy the day. Done keeps the edit on the page; Save writes
+`alarm_rules` (and `cameras` for an event source or pictures). Saving the rules needs
+the system permission, an event source the cameras permission; without
+them the page says so.
+
+![Alarm, a rule's editor](../tests/ui/alarm_editor.png)
+
+**Actions.** `alarm_actions` as a form (the popup's time, the buzzer's GPIO
+and polarity and its longest time, the time recorded after an alarm, where
+alarm mails go and how often) and **Test the buzzer** (a second, with the
+saved settings); under it **Snapshots**, the `snapshot` section's form
+(where pictures go, from the camera or the decoder, how many per event,
+mailed or not), which had no page of its own (saving it needs the
+storage permission).
+
+![Alarm, Actions](../tests/ui/alarm_actions.png)
+
+**On the live view.** A rule's popup shows its camera full screen for
+`popup_secs` and then the view it came from, as a double click would
+both ways; if the user changes the view meanwhile (another layout, a
+double click, PTZ) it stays as the user left it, and with a menu, a popup
+or the PTZ panel open there is no popup at all. A rule's message is a
+toast, the same alarm on more cameras replacing the one shown. While
+alarms wait to be acknowledged a chip at the top middle (under the clock
+when that is there) says how many are on and how many over, with
+**Acknowledge (F9)**; a click elsewhere on it opens Live alarms. F9 does
+the same from any screen.
+
+![An alarm's popup](../tests/ui/alarm_popup.png)
+![The chip: an alarm over, waiting](../tests/ui/alarm_chip.png)
+
+`test_ui` drives the engine (`alarm_process`) with the real configuration
+store: rules made on the pages and saved, the popup and its return, none
+over a menu, the buzzer (`hal_buzzer`, faked) on a latched disk full until
+F9, acknowledging one alarm.
 
 ## PTZ
 
@@ -1040,6 +1115,7 @@ longer opens the on-screen keyboard: type into it.
 | | Enter, Space | activate a button, turn a switch on or off |
 | | Esc | back, as the right button; closes a popup first |
 | | F1, `?` | help |
+| | F9 | acknowledge every alarm (the buzzer stops) |
 | forms | typing | goes into the focused text field |
 | | Enter in a text field | next field (after the last: Save) |
 | | Up / Down on a number | +1 / -1 |
