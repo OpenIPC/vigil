@@ -1,0 +1,281 @@
+# The web interface
+
+`http://<recorder>/` (port 80, `web.listen`) is the recorder in a browser:
+the live view, the settings, and the zero channel (the monitor's own
+screen with its mouse and keyboard), each user with what the group's
+permissions allow. It is `vigild`'s second web server (`src/api/web.c`),
+beside the HTTP API (`api.listen`, port 8080), and it works with the API's
+port turned off.
+
+The pages are plain HTML, CSS and JavaScript (ES2017) in `src/api/web/`:
+no framework, no npm, no bundler, nothing to build but what CMake already
+does. They are built into `vigild` (`cmake/embed.cmake`), gzip-compressed at
+build time when the build host has `gzip`, each with an ETag; nothing is
+read from the filesystem at run time. They look like the on-screen UI:
+the colours, sizes and times are its design tokens (`web/theme.css`,
+generated from `src/ui/theme.json` by `scripts/gen-theme.py`), the icons
+its Tabler icons (`src/ui/icons/`). They work at a phone's width.
+
+| File | |
+|---|---|
+| `index.html` | The frame: the bar, the navigation, the page. |
+| `app.js` | Routes, the API client, the status and events, the page registry, placeholders. |
+| `app.css` | Styles over `theme.css`. |
+| `live.js` | The live view, with snapshots and PTZ. |
+| `playback.js` | Playback. |
+| `logs.js` | The logs. |
+| `settings.js` | The settings: the schema forms and the special pages. |
+| `kvm.js`, `kvm.html` | The zero channel: the Console page, and `/console` on its own. |
+| `login.html` | The login form (sent as it is: vigild puts its message in). |
+
+Size: about 32 KB gzip-compressed in all (app.js 6, live.js 5, settings.js
+13, kvm.js 4, the styles 4). With the server code (`web.c`, `web_live.c`)
+the stripped `vigild` for SigmaStar grows by 56 KiB (1,412,724 to
+1,470,076 bytes); the pages, already compressed, take as much in the
+squashfs image.
+
+## Who gets in
+
+Logging in is always required (`POST /login`, a form), whatever `api.auth`
+says: vigil's users and the system account, checked as the API checks
+them, failures counted with the API's (five in a row from one address lock
+it out for a doubling time). A login is a session cookie (`HttpOnly`,
+`SameSite=Strict`, 12 hours at most), ended by `POST /logout`, or when the
+shadow or users file changes (a password changed, a user disabled or moved
+to another group). Each account's first login after its password was set
+writes its sealed copy into the users file ([security.md](security.md)),
+which also ends the other sessions open then: they log in again once.
+
+The pages may not be framed, run no inline script (`Content-Security-Policy`),
+and every request that changes something must come from this host's page
+(`Origin`) **and** carry the header `X-Vigil-Request`: a page of another
+site cannot add a header without a CORS preflight, which this server never
+grants, and the cookie is `SameSite=Strict` besides. The WebSockets check
+`Origin` too. Like the API, it has no TLS: on an untrusted network, put a
+TLS proxy or an SSH tunnel in front.
+
+## The API behind the pages
+
+`/api/v1/...` on this port is the API itself (`api_mount`): the same
+handlers, run as the session's user, so the permissions are those of the
+API's one table (`src/api/api_perm.c`) and nothing is decided twice. A
+viewer's group with `live` alone sees the live view and the status; a
+`PUT` of a section it may not change is `403 {"error": "permission
+denied", "needs": "storage"}`, as on port 8080. Without a session the
+answer is `401` without a Basic challenge (no browser login dialog). The
+status WebSocket (`/api/v1/ws`, [api.md](api.md)) is the API's too, shared
+with port 8080 (six clients at most, both ports together), and closes when
+the session ends.
+
+| Path | |
+|---|---|
+| `GET /` | The web interface; without a session `302` to `/login`. |
+| `GET /login`, `POST /login` | The login form; `303` to `/` with the cookie, or the form again with `401`, `403` (posted from another site), `429` (locked out). |
+| `POST /logout` | `303` to `/login`, the cookie cleared. |
+| `GET /session` | `{"user", "permissions": [...], "console": true}`, or `401`. |
+| `GET /app.js`, `/app.css`, ... | The pages' files: `Content-Encoding: gzip` (`406` for a client that takes no gzip), `ETag`, `Cache-Control: no-cache` (a `304` when unchanged). |
+| `GET /console` | The zero channel alone in a page (`remote`). |
+| `/api/v1/...` | The API as the session's user. |
+| WebSocket `/api/v1/ws` | The API's status, events and configuration messages (`live`). |
+| WebSocket `/live` | The live video (`live`), below. |
+| WebSocket `/ws` | The zero channel (`remote`, [api.md](api.md#zero-channel)). |
+
+## Pages and routes
+
+The address's fragment is the route: `#/<page>/<args>`.
+
+| Route | Page | Needs |
+|---|---|---|
+| `#/live` | Live view | `live` |
+| `#/playback` | Playback | `playback` |
+| `#/backup` | Backup (placeholder) | `playback` |
+| `#/logs/<alarms \| operations \| system>` | Logs | `live` for the alarms, `system` for the others |
+| `#/settings/<group>/<sub-page>` | Settings | each sub-page its own |
+| `#/console` | The zero channel | `remote`, and a screen on this platform |
+
+Settings' groups and sub-pages follow the on-screen UI:
+
+| Group | Sub-pages |
+|---|---|
+| `channels` | `cameras` (the list with each camera's state; Add/Edit a channel with the schema's form), `search` (discovery: search, Add a device found to the next empty channel, the search settings) |
+| `recording` | `record`, `schedule` (the week as a grid of half hours, painted with a brush), `quota` (a table) |
+| `display` | `output` and `osd` (the `display` section: they change the monitor, not the page), `live` (the monitor's layout and page) |
+| `network` | `ethernet` (the address, applied and undone after 60 s unless kept), `wifi`, `ports` (each server's port; moving this one reloads the page there), `qos`, `ddns`, `upnp`, `smtp`, `alarm`, `rtsp`, `onvif`, `netip` |
+| `storage` | `disks` (format, mount, unmount, as jobs), `maintenance` (SMART read now, self-tests, the surface scan's state), `nas` (the form, what this system can mount, Test) |
+| `system` | `general` (host name, time zone, NTP, set the clock, sync), `ui`, `api`, `web`, `firmware` (placeholder), `configuration` (export, import with a check first, reset; `system` and `users`), `power` |
+| `accounts` | `users`, `groups` (a permission per column), `password` (the system account's) |
+
+A sub-page that is one section of `vigil.yaml` is a form built from
+`GET /api/v1/schema` (each setting's type, limits, label and help) over
+`GET /api/v1/config/<section>`, saved with `PUT`; a refused value is shown
+at its field with the API's message (`errors[].path`, e.g.
+`record.segment`), and a password is sent back as `***` to keep it, as the
+API expects. The others are small pages over the management endpoints.
+Not every special page of the on-screen UI has its full web version yet:
+the surface scan is shown, not started (start it on the screen or in the
+Console), and the Ethernet page asks to keep a change with two buttons
+instead of the screen's countdown dialog.
+
+### Adding a page (other features)
+
+A feature that brings its own page adds one file to `src/api/web/`, lists
+it in `_web_serve` (`cmake/api.cmake`) and in a `<script src>` of
+`index.html` after `app.js`, and registers what it shows:
+
+```js
+// a page of its own, in the bar
+VG.page({ id: 'playback', title: 'Playback', icon: 'play', order: 20, perm: 'playback',
+          render(el, args) { /* fill el; return a function that stops what runs */ } });
+
+// a sub-page of the settings
+VG.subpage({ group: 'system', id: 'firmware', title: 'Firmware upgrade', perm: 'system', order: 60,
+             render(pane, args) { /* ... */ } });
+```
+
+A page registered with the id of a placeholder replaces it (`backup`,
+`system/firmware` are left). Until then the placeholder asks the API
+whether the feature is there: its probe (`GET /api/v1/backup`,
+`/system/firmware`) answering `404` makes it "not available yet" (dimmed),
+`403` hides it (not for this user), anything else says the API has it but
+its page is not built in. A real page may probe too (Playback:
+`/record/status`; Logs: `/logs/alarms`), to be shown dimmed where the
+recorder has no such thing. What the pages may use:
+
+| | |
+|---|---|
+| `VG.raw(method, path, body, headers)`, `VG.save(blob, name)` | A request that is not JSON (a file up or down): the `Response`; a file the browser saves. |
+| `VG.api(method, path, body)` | `/api/v1` + path as the session's user, with `X-Vigil-Request`; `{status, ok, data}`. `401` goes to the login. |
+| `VG.get(path)` | The JSON, or a thrown `Error` with the API's message. |
+| `VG.job(id, onStep)` | Follows a `202 {"job": n}` to its end. |
+| `VG.me`, `VG.can(perm)` | Who is logged in, with which permissions. |
+| `VG.status`, `VG.on('status' \| 'event' \| 'config', fn)` | The API's WebSocket messages (`on` returns what unsubscribes). |
+| `VG.h(sel, props, ...children)`, `VG.icon(name)` | DOM without `innerHTML`: nothing from the recorder is ever parsed as markup. |
+| `VG.toast(text, 'ok' \| 'bad')`, `VG.go(hash)`, `VG.store/load` | |
+| `VG.playable()` | The codecs this browser's MSE plays (`h264`, `h265`). |
+
+## Snapshots, PTZ
+
+Each tile has a Snapshot button: `GET /api/v1/channels/<n>/snapshot.jpg`
+(the camera's own JPEG when it has one, else the recorder's decoded
+picture), saved by the browser as `CAM<n>_<date>-<time>.jpg`; why there is
+none is said in a toast. A user with `ptz` sees, on an enlarged tile of a
+camera whose PTZ is `ready`, a panel: eight directions (and home where the
+camera has one), zoom, focus and iris where it has them, its presets. A
+button held sends the move (`timeout` 1 s) again every 0.4 s and a stop
+when let go; leaving the view stops it too, and vigild stops a move that
+is not repeated.
+
+## Playback
+
+One camera and stream, a day: the days of the month with video
+(`/record/days`), the day's spans on a 24-hour bar with the events above
+them (`/record/spans`); a click plays from there (between spans, from the
+next one). The player is Media Source Extensions over the recording
+store's own fMP4: `/record/init` (its `X-Vigil-Codecs` checked with
+`isTypeSupported`: an H.265 recording in a browser without H.265 says so
+and suggests the sub-stream), then `/record/fragments` eight at a time,
+from the keyframe before the time asked and on with `cont=1` from
+`X-Vigil-Next`, kept 20 s ahead of the playhead; decode times are seconds
+since `X-Vigil-Base` (local midnight), so the clock under the picture is
+`base + currentTime`. A format change starts a new init there. Speeds
+1, 2, 4, 8x (the browser's `playbackRate`), and "Download 10 min"
+(`/record/export.mp4`).
+
+## Logs
+
+The alarm, operation and system logs (`/api/v1/logs/...`) as tables, the
+newest first, 100 at a time (More), filtered by range, event or action,
+camera, level and text; Export saves the log with those filters as CSV or
+text. A request made through the web interface is in the operation log as
+its user with the source `web`.
+
+## Live video
+
+The live view is a grid of 1, 4, 9 or 16 tiles; each tile shows its
+camera's sub-stream, and the one enlarged (double-click, or its button)
+its main stream; Full screen is per tile. Over the picture: the name, the
+REC mark, and the camera's events as icons (from the status and the
+`event` messages of `/api/v1/ws`, the camera-events hub's), held while the
+camera says they go on.
+
+**Transport.** One WebSocket per browser window (`/live`,
+`src/api/web_live.c`) carries every tile. The page says what each tile
+shows; vigild opens a stream tap ([stream_tap.h](../src/core/stream_tap.h))
+per tile and sends, for each, a `track` message, an fMP4 init segment
+(`ftyp`+`moov`, `avcC`/`hvcC` from the keyframe's parameter sets) and then
+one `moof`+`mdat` fragment per access unit, the camera's own bytes with
+4-byte NAL lengths instead of start codes (the SoC has no encoder; nothing
+is re-encoded). The boxes are the recording store's MP4 writer
+(`src/core/mp4.c`). The page feeds each tile's `<video>` through Media
+Source Extensions.
+
+| From the page (JSON) | |
+|---|---|
+| `{"t": "play", "codecs": ["h264", "h265"], "tiles": [{"id": 0, "camera": 1, "stream": "sub", "keys": false}]}` | What each tile shows (`id` 0..15; `keys`: keyframes only). A tile left out is closed; one asked for again as it is goes on untouched. `codecs`: what this browser decodes. |
+| `{"t": "ping", "c"}` | `pong`. |
+
+| From vigild | |
+|---|---|
+| `{"type": "hello", "user", "tiles": 16}` | First. |
+| `{"type": "track", "id", "camera", "stream": "main" \| "sub", "codec": "h264" \| "h265", "codecs": "avc1.4D401E", "width", "height", "name"}` | Before each init segment: the tile's player starts again. |
+| binary | 8 bytes (`'I'` init or `'M'` media, the tile, flags: bit 0 a keyframe, 0; a sequence number, little-endian), then the segment. |
+| `{"type": "error", "id", "camera", "code", "message"}` | The tile cannot show it: `codec` (no stream this browser plays), `offline` (no video yet: tried again every second), `limit` (`web.live_streams`). |
+| `{"type": "note", "id", "code", "message"}` | Shown instead: the other stream, for its codec. |
+| `{"type": "stats", "queued", "queued_max", "tiles": [{"id", "kbps", "fps", "keys_only", "dropped"}]}` | Every 2 s. |
+| `{"type": "error", "message"}` | Before a close: the session ended, the live view turned off. |
+
+**Delay.** A tile starts at the stream's GOP so far (the tap replays the
+cached GOP; vigild keeps every stream's GOP while a browser watches,
+room permitting), so the first picture comes at once, and the page jumps to
+the newest picture. One fragment per frame: the delay is the network's and
+the browser's (about 0.2 to 0.8 s in Chrome). Decode times are the sum of
+the durations (each frame lasts what the camera's clock says since the
+last one), so a dropped run of pictures leaves no hole the player stops at.
+The page keeps 6 s behind the playhead and jumps when more than 1 s
+behind.
+
+**A slow browser or link.** The taps' callbacks run on the cameras'
+threads and never wait: each AU is copied once, with room for the boxes in
+front, into the browser's queue. At most 1.5 MiB waits per browser, and
+nothing older than 1.5 s: past that a tile drops pictures up to its next
+keyframe, a keyframe drops what its tile still had waiting, and the tile
+goes on with keyframes only while its browser stays behind (`keys_only`
+in the stats, said on the tile). The socket's own send buffer is bounded
+too (192 KiB), so the backlog is in the queue, where it can be dropped,
+not seconds of video in the kernel. The page does the same with its own
+buffer (a tab in the background). A browser that reads nothing for 10 s
+is closed (CivetWeb's write timeout) and reconnects.
+
+**H.265.** Browsers decode H.265 only with the platform's decoder (Safari;
+Chrome and Edge with hardware support; Firefox mostly not), so the page
+asks `MediaSource.isTypeSupported` and tells vigild what it plays. A tile
+whose stream it cannot play gets the camera's other stream when that one
+is H.264 (an H.265 main stream enlarged: the H.264 sub-stream, said under
+the tile), or a message saying why, with the Console (the zero channel,
+which always works) as the way to see it.
+
+**Limits.** `web.live_viewers` (default 4, at most 8) browser windows with
+the live view at once (one more gets `503`, said on the page), and
+`web.live_streams` (default 16) camera streams to all of them together
+(a tile past it says so). Each viewer has a writer thread below the
+cameras' priority.
+
+## Measured
+
+QEMU `ssr621q` (the emulator's two Cortex-A7, TCG: far slower than the
+chip, and shared with other guests on the host, so a minute's figure moves
+by ±10 points), four fake NETIP cameras (1280x720 main, 640x360 sub,
+10 fps; CAM4 an H.265 main with an H.264 sub), vigild showing the 2x2
+view on HDMI and recording, 60 s per figure, browsers in headless Chrome
+on the host showing four sub-streams each:
+
+| | vigild, % of one core | the live view's writer threads | VmRSS |
+|---|---|---|---|
+| no browser | 16 to 23 | | 9.4 MiB |
+| 1 browser | 12 to 24 | 3.4 to 6.9 | 9.4 MiB |
+| 2 browsers | 28 | 13.0 | 9.4 MiB |
+
+The writers' share is what a browser costs beyond the copy each AU gets on
+its camera's thread; the resident memory did not move (each browser's
+queue held a few frames). In Chrome the pictures were 0.2 to 0.8 s behind
+the newest one buffered (0.15 to 0.4 s with two browsers).

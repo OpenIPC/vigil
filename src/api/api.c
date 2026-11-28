@@ -34,8 +34,8 @@
 #include "vg_random.h"
 
 #define BODY_MAX        (64u << 10)  /* a full configuration is ~10 KiB */
-#define WS_MAX          4            /* each WebSocket holds a CivetWeb worker and a writer */
-#define THREADS         "8"          /* WS_MAX + room for plain requests */
+#define WS_MAX          6            /* each holds a CivetWeb worker (of its server) and a writer */
+#define THREADS         "8"          /* WebSockets here + room for plain requests */
 #define PUSH_MS         200
 #define STATUS_SECS     1
 #define FAIL_FREE       5            /* failed logins in a row (per address) that start a lockout */
@@ -150,9 +150,17 @@ static char            g_why_told[200];     /* last "cannot check" reason logged
  * the same CivetWeb worker thread: the hook leaves who it let in here. */
 static _Thread_local unsigned t_perms;
 static _Thread_local char     t_user[USERS_NAME_MAX + 96];
+static _Thread_local char     t_sess[72];  /* the web server's session, when it let the request in */
 
 const char *api_request_user(void) { return t_user; }
 unsigned    api_request_perms(void) { return t_perms; }
+
+void api_request_as(const char *user, unsigned perms, const char *session)
+{
+    snprintf(t_user, sizeof t_user, "%s", user ? user : "");
+    t_perms = perms;
+    snprintf(t_sess, sizeof t_sess, "%s", session ? session : "");
+}
 
 static void cache_digest(const char *user, const char *pass, const char *files, unsigned char d[16])
 {
@@ -414,6 +422,7 @@ static int auth_handler(struct mg_connection *conn, void *cbdata)
     free(c);
     t_perms = 0;
     t_user[0] = 0;
+    t_sess[0] = 0;
     /* Who asks, for the operation log: the user once the login is checked. */
     oplog_actor("", "api", mg_get_request_info(conn)->remote_addr);
     if (!auth) {
@@ -712,7 +721,8 @@ static int request_handler(struct mg_connection *conn, void *cbdata)
 typedef struct {
     const struct mg_connection *reserved;   /* connect accepted, handshake not done */
     struct mg_connection       *conn;       /* ready: messages go here */
-    int             closing, busy, dead;
+    char            sess[72];               /* from the web server: its session ("": the API's own) */
+    int             closing, busy, dead, end;   /* end: the session is over, close it */
     char           *q[WS_QUEUE];
     int             q_head, q_n;
     char           *status;
@@ -728,6 +738,8 @@ static int             g_ws_stop;
 static pthread_t       g_pusher;
 static volatile int    g_pusher_stop;
 static int             g_pusher_up;
+static int             g_ws_users;          /* servers with the WebSocket: the API, the web server */
+static int           (*g_sess_alive)(const char *sess);
 
 static char *message(const char *type, cJSON *data)
 {
@@ -809,6 +821,18 @@ static void *writer(void *arg)
     pthread_mutex_lock(&g_ws_lock);
     while (!g_ws_stop) {
         char *msg = NULL;
+        if (c->conn && !c->closing && !c->dead && c->end) {
+            struct mg_connection *conn = c->conn;
+            c->busy = 1;
+            pthread_mutex_unlock(&g_ws_lock);
+            mg_websocket_write(conn, MG_WEBSOCKET_OPCODE_CONNECTION_CLOSE, "", 0);
+            pthread_mutex_lock(&g_ws_lock);
+            c->busy = 0;
+            c->dead = 1;
+            client_clear(c);
+            pthread_cond_broadcast(&g_ws_idle);
+            continue;
+        }
         if (c->conn && !c->closing && !c->dead) {
             if (c->q_n) {
                 msg = c->q[c->q_head];
@@ -874,6 +898,7 @@ static int ws_connect(const struct mg_connection *conn, void *cbdata)
         ws_client_t *c = &g_wsc[i];
         if (c->thread_up && !c->conn && !c->reserved) {
             c->reserved = conn;
+            snprintf(c->sess, sizeof c->sess, "%s", t_sess);
             got = 1;
         }
     }
@@ -934,7 +959,8 @@ static void ws_close(const struct mg_connection *conn, void *cbdata)
         while (c->busy) pthread_cond_wait(&g_ws_idle, &g_ws_lock);
         client_clear(c);
         c->conn = NULL;
-        c->closing = c->dead = 0;
+        c->closing = c->dead = c->end = 0;
+        c->sess[0] = 0;
         break;
     }
     pthread_mutex_unlock(&g_ws_lock);
@@ -949,7 +975,7 @@ static void *pusher(void *arg)
     (void)arg;
     uint64_t cursor = events_head(), alarm_cursor = alarm_head();
     unsigned gen = config_generation(), applied = config_applied();
-    time_t last_status = 0;
+    time_t last_status = 0, last_sess_check = 0;
     char sig[CHANNEL_MAX * 160], last_sig[sizeof sig] = "";
     char fw[320], last_fw[sizeof fw] = "";
     api_fw_signature(last_fw, sizeof last_fw);
@@ -996,8 +1022,23 @@ static void *pusher(void *arg)
             memcpy(last_fw, fw, sizeof fw);
         }
 
-        status_signature(sig, sizeof sig);
         time_t now = mono();
+        if (n && g_sess_alive && now != last_sess_check) {
+            /* A browser's WebSocket lasts as long as its login: logged
+             * out, or the password or the group changed, it is closed. */
+            last_sess_check = now;
+            pthread_mutex_lock(&g_ws_lock);
+            for (int i = 0; i < WS_MAX; ++i) {
+                ws_client_t *c = &g_wsc[i];
+                if (c->conn && c->sess[0] && !c->closing && !c->dead && !c->end && !g_sess_alive(c->sess)) {
+                    c->end = 1;
+                    pthread_cond_signal(&c->wake);
+                }
+            }
+            pthread_mutex_unlock(&g_ws_lock);
+        }
+
+        status_signature(sig, sizeof sig);
         if (n && (now - last_status >= STATUS_SECS || strcmp(sig, last_sig) != 0)) {
             broadcast(message("status", status_json()), 1);
             last_status = now;
@@ -1028,6 +1069,58 @@ static void random_key_once(void)
     for (size_t i = 0; i < sizeof g_cache_key; ++i)       /* printable for %.16s */
         g_cache_key[i] = (unsigned char)('!' + g_cache_key[i] % 90);
 }
+
+/* The writers and the pusher run while either server has the WebSocket:
+ * the API, the web server (port 80, its pages' status and events), or
+ * both. The first mount starts them, the last unmount stops them. */
+static pthread_mutex_t g_mount_lock = PTHREAD_MUTEX_INITIALIZER;
+
+void api_mount(struct mg_context *ctx)
+{
+    mg_set_request_handler(ctx, "/api/v1", request_handler, NULL);
+    mg_set_websocket_handler(ctx, "/api/v1/ws", ws_connect, ws_ready, ws_data, ws_close, NULL);
+    pthread_mutex_lock(&g_mount_lock);
+    if (g_ws_users++ == 0) {
+        if (!g_t0) g_t0 = mono();
+        g_ws_stop = 0;
+        for (int i = 0; i < WS_MAX; ++i) {
+            ws_client_t *c = &g_wsc[i];
+            pthread_cond_init(&c->wake, NULL);
+            c->thread_up = pthread_create(&c->thread, NULL, writer, c) == 0;
+        }
+        g_pusher_stop = 0;
+        g_pusher_up = pthread_create(&g_pusher, NULL, pusher, NULL) == 0;
+        if (!g_pusher_up) vg_log("api: cannot start the WebSocket thread; no pushed updates");
+    }
+    pthread_mutex_unlock(&g_mount_lock);
+}
+
+/* After the server's mg_stop: its WebSockets are closed. */
+void api_unmount(void)
+{
+    pthread_mutex_lock(&g_mount_lock);
+    if (g_ws_users > 0 && --g_ws_users == 0) {
+        if (g_pusher_up) {
+            g_pusher_stop = 1;
+            pthread_join(g_pusher, NULL);
+            g_pusher_up = 0;
+        }
+        pthread_mutex_lock(&g_ws_lock);
+        g_ws_stop = 1;
+        for (int i = 0; i < WS_MAX; ++i) pthread_cond_signal(&g_wsc[i].wake);
+        pthread_mutex_unlock(&g_ws_lock);
+        for (int i = 0; i < WS_MAX; ++i) {
+            ws_client_t *c = &g_wsc[i];
+            if (c->thread_up) pthread_join(c->thread, NULL);
+            c->thread_up = 0;
+            client_clear(c);
+            pthread_cond_destroy(&c->wake);
+        }
+    }
+    pthread_mutex_unlock(&g_mount_lock);
+}
+
+void api_session_check(int (*alive)(const char *sess)) { g_sess_alive = alive; }
 
 void api_qos_listeners(const struct mg_context *ctx, qos_class_t c)
 {
@@ -1155,18 +1248,7 @@ static int start_at(const char *listen, int auth)
     set_listening(api.listen, "");
     api_qos_listeners(g_ctx, QOS_MANAGEMENT);
     mg_set_auth_handler(g_ctx, "/api", auth_handler, NULL);
-    mg_set_request_handler(g_ctx, "/api/v1", request_handler, NULL);
-    mg_set_websocket_handler(g_ctx, "/api/v1/ws", ws_connect, ws_ready, ws_data, ws_close, NULL);
-
-    g_ws_stop = 0;
-    for (int i = 0; i < WS_MAX; ++i) {
-        ws_client_t *c = &g_wsc[i];
-        pthread_cond_init(&c->wake, NULL);
-        c->thread_up = pthread_create(&c->thread, NULL, writer, c) == 0;
-    }
-    g_pusher_stop = 0;
-    g_pusher_up = pthread_create(&g_pusher, NULL, pusher, NULL) == 0;
-    if (!g_pusher_up) vg_log("api: cannot start the WebSocket thread; no pushed updates");
+    api_mount(g_ctx);
     vg_log("api: listening on %s%s", api.listen,
            api.auth ? "" : " WITHOUT authentication (api.auth is off)");
     return 0;
@@ -1198,26 +1280,11 @@ int api_restart(const char *listen, char *err, size_t cap)
 void api_stop(void)
 {
     if (!g_ctx) return;
-    if (g_pusher_up) {
-        g_pusher_stop = 1;
-        pthread_join(g_pusher, NULL);
-        g_pusher_up = 0;
-    }
     /* mg_stop cuts short any write in progress, and each connection's
      * close (ws_close) waits for its writer to let go of it. */
     mg_stop(g_ctx);
     g_ctx = NULL;
-    pthread_mutex_lock(&g_ws_lock);
-    g_ws_stop = 1;
-    for (int i = 0; i < WS_MAX; ++i) pthread_cond_signal(&g_wsc[i].wake);
-    pthread_mutex_unlock(&g_ws_lock);
-    for (int i = 0; i < WS_MAX; ++i) {
-        ws_client_t *c = &g_wsc[i];
-        if (c->thread_up) pthread_join(c->thread, NULL);
-        c->thread_up = 0;
-        client_clear(c);
-        pthread_cond_destroy(&c->wake);
-    }
+    api_unmount();
     mg_exit_library();
     set_listening("", "stopped");
 }

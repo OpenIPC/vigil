@@ -97,6 +97,7 @@ add_library(vigil_core STATIC
   src/core/logbook.c
   src/core/logs.c
   src/core/md5.c
+  src/core/mp4.c
   src/core/net.c
   src/core/netip_proto.c
   src/core/overscan.c
@@ -111,7 +112,6 @@ add_library(vigil_core STATIC
   src/core/schema_yaml.c
   src/core/secret.c
   src/core/sha1.c
-  src/core/mp4.c
   src/core/rec_fmt.c
   src/core/rec_place.c
   src/core/rec_pool.c

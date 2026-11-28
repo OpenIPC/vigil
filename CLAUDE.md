@@ -85,9 +85,11 @@ comments; options override the file.
   platform's `hal_display_grab`, changed blocks as JPEGs from its own
   encoder, `jpeg_enc.c`).
 - `src/api/` — the HTTP/WebSocket API (`docs/api.md`), its password check,
-  vigil's users and groups (`users.c`) and the permission table; the zero
-  channel's web server on port 80 (`web.c`, pages in `src/api/web/`, built
-  in), which reaches the screen only through `kvm.h`; the ONVIF server and
+  vigil's users and groups (`users.c`) and the permission table; the web
+  interface on port 80 (`web.c`, `docs/web.md`: the API's handlers as each
+  session's user, the live view's fMP4 in `web_live.c`, plain HTML/JS pages
+  in `src/api/web/`, built in), whose zero channel reaches the screen only
+  through `kvm.h`; the ONVIF server and
   WS-Discovery responder (`onvif.c`, `docs/onvif.md`; its wire formats in
   `src/core/onvif_proto.c`).
 - `src/sys/` — looking after the system vigild runs on (`docs/management.md`):
@@ -99,7 +101,8 @@ comments; options override the file.
 - `cmake/platforms/<name>.cmake` — sources, includes, libraries per platform.
 - `scripts/` — board bring-up (HiSilicon module staging, Rockchip library build).
 - `tests/` — `test_core.c` unit tests, `test_api.c` (password check),
-  `test_kvm.c` and `web_test.py` (the zero channel), a NETIP
+  `test_kvm.c` and `web_test.py` (the zero channel), `webui_test.py`
+  (the web interface, with Chrome when there is one), a NETIP
   camera emulator, a GStreamer RTSP server, the scripts that run `vigild`
   against them, `api_test.py` (the API end to end), and `test_ui.c` with
   `ui_compare.py` (the UI headless, screenshots against `tests/ui/*.png`;

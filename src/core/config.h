@@ -225,6 +225,8 @@ typedef struct {
     int  enabled;
     char listen[64];                /* "addr:port", "port"; "" = off */
     int  fps;                       /* at most this many pictures a second */
+    int  live_viewers;              /* browsers with the live view at once */
+    int  live_streams;              /* camera streams to those browsers, all together */
 } config_web_t;
 
 /* vigild's RTSP server: the cameras' streams to other clients (docs/rtsp.md). */

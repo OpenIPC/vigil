@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// kvm.js: the zero channel's page (docs/api.md "Zero channel"). Pictures
+// kvm.js: the zero channel (docs/api.md "Zero channel"): the Console page
+// of the web interface, and on its own at /console (kvm.html). Pictures
 // come over /ws as changed parts, each a JPEG (src/app/kvm_enc.h); the
 // mouse, wheel, touch and keyboard go back as JSON (src/app/kvm_input.h).
 'use strict';
 (function () {
-  const cv = document.getElementById('screen'), ctx = cv.getContext('2d');
-  const wrap = document.getElementById('wrap'), msgEl = document.getElementById('msg');
-  const $ = (id) => document.getElementById(id);
-  let ws = null, scrW = 1280, scrH = 720, retry = 0, chain = Promise.resolve();
+// The console in `root`, whose elements are #k-screen, #k-wrap, ...;
+// returns what stops it.
+function mount(root) {
+  const $ = (id) => root.querySelector('#k-' + id);
+  const cv = $('screen'), ctx = cv.getContext('2d');
+  const wrap = $('wrap'), msgEl = $('msg');
+  let ws = null, scrW = 1280, scrH = 720, retry = 0, chain = Promise.resolve(), stopped = false;
   let drawn = 0, drawnAt = performance.now(), rtt = null, pingT = null;
   const held = new Set();                       // keys down, released on blur
   let buttons = 0;                              // mouse buttons down (bits)
@@ -22,7 +26,7 @@
 
   function state(text, cls) {
     $('state').textContent = text;
-    $('dot').className = cls || '';
+    $('dot').className = 'kdot' + (cls ? ' ' + cls : '');
   }
   function message(text) { msgEl.textContent = text || ''; msgEl.style.display = text ? 'flex' : 'none'; }
   function send(o) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); }
@@ -36,6 +40,8 @@
     cv.style.left = Math.floor((W - w) / 2) + 'px'; cv.style.top = Math.floor((H - h) / 2) + 'px';
   }
   window.addEventListener('resize', fit);
+  const ro = window.ResizeObserver ? new ResizeObserver(fit) : null;
+  if (ro) ro.observe(wrap);
 
   // ---- pictures -------------------------------------------------------------------------
   function picture(buf) {
@@ -60,6 +66,7 @@
   }
 
   function connect() {
+    if (stopped) return;
     state(retry ? 'reconnecting' : 'connecting', 'wait');
     ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
     ws.binaryType = 'arraybuffer';
@@ -87,6 +94,7 @@
     };
     ws.onclose = () => {
       ws = null;
+      if (stopped) return;
       releaseAll();
       if (!hello) {
         // Refused at the door: logged out (or the session ended)?
@@ -105,7 +113,7 @@
     setTimeout(connect, s * 1000);
   }
 
-  setInterval(() => {
+  const tick = setInterval(() => {
     const now = performance.now();
     $('fps').textContent = (drawn * 1000 / (now - drawnAt)).toFixed(1) + ' fps';
     drawn = 0; drawnAt = now;
@@ -138,7 +146,8 @@
     move(pos(e));
     if (e.button <= 2) button(e.button, true);
   });
-  window.addEventListener('mouseup', (e) => { if (e.button <= 2 && buttons & (1 << e.button)) button(e.button, false); });
+  const onUp = (e) => { if (e.button <= 2 && buttons & (1 << e.button)) button(e.button, false); };
+  window.addEventListener('mouseup', onUp);
   cv.addEventListener('contextmenu', (e) => e.preventDefault());
   let wheelAcc = 0;
   cv.addEventListener('wheel', (e) => {
@@ -181,10 +190,47 @@
     for (let b = 0; b < 3; ++b) if (buttons & (1 << b)) button(b, false);
   }
   cv.addEventListener('blur', releaseAll);
-  for (const b of document.querySelectorAll('button[data-key]')) {
+  for (const b of root.querySelectorAll('button[data-key]')) {
     b.addEventListener('click', () => { key(b.dataset.key, 1); key(b.dataset.key, 0); cv.focus(); });
   }
 
   fit();
   connect();
+  return () => {
+    stopped = true;
+    clearInterval(tick);
+    window.removeEventListener('resize', fit);
+    window.removeEventListener('mouseup', onUp);
+    if (ro) ro.disconnect();
+    if (ws) { releaseAll(); ws.close(); }
+  };
+}
+
+if (window.VG) {
+  const { h } = VG;
+  const K = (key, label, title) => h('button', { type: 'button', dataset: { key }, title }, label);
+  VG.page({
+    id: 'console', title: 'Console', icon: 'desktop', order: 90, perm: 'remote',
+    hidden: () => !VG.me.console,          // no screen on this platform
+    render(el) {
+      if (!VG.me.console) {
+        el.appendChild(h('div.na-page', h('h2', 'Console'), h('p', 'This recorder has no screen to show (no display on this platform).')));
+        return null;
+      }
+      const sel = (id, opts) => h('select#k-' + id, opts.map(([v, t, on]) => h('option', { value: v, selected: !!on }, t)));
+      const root = h('div.console',
+        h('div.bar', h('span.kdot#k-dot'), h('span#k-state', 'connecting'),
+          h('span.num#k-fps'), h('span.num#k-rtt'), h('span.num#k-rate'), h('span.sp'),
+          K('Escape', 'Esc', 'Esc: back'), K('F1', 'F1', 'F1: help'), K('ContextMenu', 'Menu', 'Menu key: the menu'),
+          sel('size', [['1', 'Full size'], ['2', 'Half size']]),
+          sel('quality', [['85', 'High'], ['70', 'Normal', 1], ['45', 'Low']]),
+          h('span.num#k-user'), h('a', { href: '/console', target: '_blank', title: 'The console alone in a window' }, 'Own window')),
+        h('div.kwrap#k-wrap', h('canvas#k-screen', { tabindex: '0', width: '1280', height: '720' }), h('div.kmsg#k-msg', 'Connecting\u2026')));
+      el.appendChild(root);
+      return mount(root);
+    },
+  });
+} else {
+  mount(document);
+}
 })();

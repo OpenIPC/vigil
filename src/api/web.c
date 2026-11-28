@@ -1,28 +1,34 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* web.c — the zero channel's web server (web.h, docs/api.md "Zero channel").
+/* web.c — the web interface's server (web.h, docs/web.md).
  *
- * A second CivetWeb server, at web.listen (port 80), with one job: a page
- * that shows the monitor's picture live and sends the browser's mouse and
- * keyboard back to the UI. That is the console, so:
+ * A second CivetWeb server, at web.listen (port 80): the browser's pages
+ * (built in, web_int.h), the API behind them, the live view's video
+ * (web_live.c) and the zero channel, the monitor's picture with the
+ * browser's mouse and keyboard going back to the UI.
  *
  *   - Logging in is always required, whatever api.auth says, with the
  *     API's accounts and its check (api_login: vigil's users, the system
  *     account; failures from an address count with the API's and lock it
- *     out the same way). Until the system account has a password and no
- *     user of the file has the permission, nobody gets in.
- *   - Only users whose group has the "remote" permission (admin's has
- *     every permission) get in. What they do on screen is then what
- *     someone at the monitor could do: with ui.login on, the menus still
- *     ask for the UI's own login and check that user's permissions.
+ *     out the same way). Until an account has a password, nobody gets in.
  *   - A login is a session cookie (HttpOnly, SameSite=Strict), not cached
- *     Basic credentials; the WebSocket must come from this host's own page
- *     (Origin), and the pages may not be framed.
+ *     Basic credentials. What a user may do is what the group's
+ *     permissions allow, and the API itself decides it: /api/... here is
+ *     the API's own handlers (api_mount), run as the session's user.
+ *     A request that changes something must come from this host's page
+ *     (Origin) and carry X-Vigil-Request, which another site's page cannot
+ *     send without a CORS preflight this server never grants; the
+ *     WebSockets must come from this host's page too, and the pages may
+ *     not be framed.
+ *   - The zero channel is the console: only users whose group has the
+ *     "remote" permission (admin's has every permission) get it. What they
+ *     do on screen is then what someone at the monitor could do: with
+ *     ui.login on, the menus still ask for the UI's own login.
  *
- * The page talks over one WebSocket (/ws): binary pictures (kvm_enc.h),
- * acked by the browser, so at most two are on the way and a slow link or
- * browser slows the pictures down rather than queueing them; JSON for
- * input (kvm_input.h), options, pings and stats. The pictures and the
- * input are the app's (kvm.h): this file never touches the UI.
+ * The zero channel talks over one WebSocket (/ws): binary pictures
+ * (kvm_enc.h), acked by the browser, so at most two are on the way and a
+ * slow link or browser slows the pictures down rather than queueing them;
+ * JSON for input (kvm_input.h), options, pings and stats. The pictures and
+ * the input are the app's (kvm.h): this file never touches the UI.
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -45,7 +51,6 @@
 #include "api_int.h"
 #include "auth.h"
 #include "config.h"
-#include "hal.h"
 #include "kvm.h"
 #include "log.h"
 #include "logs.h"
@@ -53,8 +58,12 @@
 #include "users.h"
 #include "vg_random.h"
 #include "web.h"
+#include "web_int.h"
 
-#define THREADS      "6"            /* KVM_CLIENTS WebSockets + pages and logins */
+/* Each WebSocket holds a worker: KVM_CLIENTS zero channels, up to 8 live
+ * views, the API's status WebSockets (6, shared with the API's port),
+ * and a few for pages, logins and API calls. */
+#define THREADS      "20"
 #define SESS_MAX     16
 #define SESS_SECS    (12 * 3600)    /* a login lasts this long at most */
 #define COOKIE       "vigil_zc"
@@ -62,8 +71,8 @@
 #define ACK_WAIT_MS  3000           /* ... after which the next goes anyway */
 #define STATS_MS     1000
 
-extern const unsigned char web_login_html[], web_kvm_html[], web_kvm_js[];
-extern const size_t        web_login_html_len, web_kvm_html_len, web_kvm_js_len;
+extern const unsigned char web_login_html[];
+extern const size_t        web_login_html_len;
 
 static struct mg_context *g_ctx;
 
@@ -81,7 +90,7 @@ static long long mono_ms(void)
     return ts.tv_sec * 1000LL + ts.tv_nsec / 1000000;
 }
 
-static config_web_t web_config(config_api_t *api)
+config_web_t web_config(config_api_t *api)
 {
     config_web_t w = { 0 };
     vigil_config_t *c = malloc(sizeof *c);
@@ -182,8 +191,10 @@ static int sess_find(const char *t, char *user, size_t ucap, unsigned *perms)
     return ok;
 }
 
+int web_session_alive(const char *tok) { return sess_find(tok, NULL, 0, NULL); }
+
 /* The request's session (its cookie), with its token. */
-static int sess_get(const struct mg_connection *conn, char *user, size_t ucap, unsigned *perms, char tok[65])
+int web_session(const struct mg_connection *conn, char *user, size_t ucap, unsigned *perms, char tok[65])
 {
     const char *hdr = mg_get_header(conn, "Cookie");
     char t[80];
@@ -203,18 +214,18 @@ static void sess_drop(const char *tok)
 
 /* ---- pages ----------------------------------------------------------------------------- */
 
-static void common_headers(struct mg_connection *conn)
+static void common_headers(struct mg_connection *conn, const char *cache)
 {
-    mg_response_header_add(conn, "Cache-Control", "no-store", -1);
+    mg_response_header_add(conn, "Cache-Control", cache ? cache : "no-store", -1);
     mg_response_header_add(conn, "X-Frame-Options", "DENY", -1);
     mg_response_header_add(conn, "X-Content-Type-Options", "nosniff", -1);
     /* Not no-referrer: with it browsers send "Origin: null" with the
      * login form, which origin_ok must refuse. */
     mg_response_header_add(conn, "Referrer-Policy", "same-origin", -1);
     mg_response_header_add(conn, "Content-Security-Policy",
-                           "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; "
-                           "img-src 'self' blob: data:; connect-src 'self'; form-action 'self'; "
-                           "frame-ancestors 'none'; base-uri 'none'", -1);
+                           "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+                           "img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self'; "
+                           "form-action 'self'; frame-ancestors 'none'; base-uri 'none'", -1);
 }
 
 static int send_body(struct mg_connection *conn, int status, const char *type, const void *body, size_t len,
@@ -225,7 +236,7 @@ static int send_body(struct mg_connection *conn, int status, const char *type, c
     mg_response_header_start(conn, status);
     mg_response_header_add(conn, "Content-Type", type, -1);
     mg_response_header_add(conn, "Content-Length", cl, -1);
-    common_headers(conn);
+    common_headers(conn, NULL);
     if (h1) mg_response_header_add(conn, h1, v1, -1);
     if (h2) mg_response_header_add(conn, h2, v2, -1);
     mg_response_header_send(conn);
@@ -270,7 +281,7 @@ static int login_page(struct mg_connection *conn, int status, const char *msg, c
 /* A browser sends its page's Origin with a POST and a WebSocket upgrade:
  * it must be this host's, so another site cannot log a browser in or
  * drive the console through its cookie. */
-static int origin_ok(const struct mg_connection *conn)
+int web_origin_ok(const struct mg_connection *conn)
 {
     const char *origin = mg_get_header(conn, "Origin");
     const char *host = mg_get_header(conn, "Host");
@@ -283,7 +294,7 @@ static int origin_ok(const struct mg_connection *conn)
 static int do_login(struct mg_connection *conn)
 {
     const struct mg_request_info *ri = mg_get_request_info(conn);
-    if (!origin_ok(conn)) return login_page(conn, 403, "This login did not come from this page.", NULL, NULL);
+    if (!web_origin_ok(conn)) return login_page(conn, 403, "This login did not come from this page.", NULL, NULL);
     char body[1024];
     int n = 0, r;
     while (n < (int)sizeof body - 1 && (r = mg_read(conn, body + n, sizeof body - 1 - (size_t)n)) > 0) n += r;
@@ -306,11 +317,6 @@ static int do_login(struct mg_connection *conn)
         return login_page(conn, 429, m, "Retry-After", ra);
     }
     if (rc != 1) return login_page(conn, 401, "Wrong user name or password.", NULL, NULL);
-    if (!(perms & PERM_REMOTE)) {
-        vg_log("web: %s logged in from %s, but has no remote permission", user, ri->remote_addr);
-        return login_page(conn, 403, "This user may not use the zero channel (it needs the remote permission).",
-                          NULL, NULL);
-    }
     char tok[65], cookie[160];
     if (sess_new(user, perms, tok) < 0) {
         vg_log("web: %s from %s: no random numbers for a session yet (just started); asked to retry", user,
@@ -323,6 +329,95 @@ static int do_login(struct mg_connection *conn)
     return redirect(conn, 303, "/", cookie);
 }
 
+/* ---- the pages' files ------------------------------------------------------------------ */
+
+static const web_asset_t *asset(const char *name)
+{
+    for (size_t i = 0; i < web_assets_n; ++i)
+        if (!strcmp(web_assets[i].name, name)) return &web_assets[i];
+    return NULL;
+}
+
+/* A token of a comma-separated header (Accept-Encoding, If-None-Match). */
+static int header_has(const char *hdr, const char *tok)
+{
+    size_t n = strlen(tok);
+    for (const char *p = hdr; p && *p;) {
+        while (*p == ' ' || *p == ',') ++p;
+        if (!strncasecmp(p, tok, n) && (p[n] == 0 || p[n] == ',' || p[n] == ';' || p[n] == ' ')) return 1;
+        p = strchr(p, ',');
+    }
+    return 0;
+}
+
+/* A built-in file, as stored: compressed ones say so (every browser takes
+ * gzip; vigild does not inflate them for a client that does not), each
+ * with its ETag, so a browser asks again cheaply (304) and never keeps an
+ * old page after vigild was updated. */
+static int send_asset(struct mg_connection *conn, const web_asset_t *a)
+{
+    const char *inm = mg_get_header(conn, "If-None-Match");
+    if (a->gzip && !header_has(mg_get_header(conn, "Accept-Encoding"), "gzip")) {
+        static const char no[] = "This page is sent gzip-compressed, and this client does not take that.\n";
+        return send_body(conn, 406, "text/plain; charset=utf-8", no, sizeof no - 1, NULL, NULL, NULL, NULL);
+    }
+    int same = inm && (header_has(inm, a->etag) || !strcmp(inm, "*"));
+    char cl[24];
+    snprintf(cl, sizeof cl, "%zu", same ? (size_t)0 : a->len);
+    mg_response_header_start(conn, same ? 304 : 200);
+    if (!same) {
+        mg_response_header_add(conn, "Content-Type", a->type, -1);
+        mg_response_header_add(conn, "Content-Length", cl, -1);
+        if (a->gzip) mg_response_header_add(conn, "Content-Encoding", "gzip", -1);
+    }
+    mg_response_header_add(conn, "ETag", a->etag, -1);
+    mg_response_header_add(conn, "Vary", "Accept-Encoding, Cookie", -1);
+    common_headers(conn, "no-cache, private");
+    mg_response_header_send(conn);
+    if (!same && strcmp(mg_get_request_info(conn)->request_method, "HEAD") != 0) mg_write(conn, a->data, a->len);
+    return same ? 304 : 200;
+}
+
+/* ---- the API, as the session's user --------------------------------------------------------- */
+
+static int send_json_error(struct mg_connection *conn, int status, const char *msg)
+{
+    char j[160];
+    int n = snprintf(j, sizeof j, "{\"error\":\"%s\"}\n", msg);
+    return send_body(conn, status, "application/json", j, (size_t)n, NULL, NULL, NULL, NULL);
+}
+
+/* CivetWeb's authorization hook for /api here: the session's user, with
+ * the group's permissions, which the API's own table then checks
+ * (api_perm.c). No Basic login on this port: a browser would offer its
+ * own dialog and then send the password with every request. */
+static int api_auth(struct mg_connection *conn, void *cbdata)
+{
+    (void)cbdata;
+    const struct mg_request_info *ri = mg_get_request_info(conn);
+    const char *m = ri->request_method;
+    if (!web_config(NULL).enabled) {
+        send_json_error(conn, 503, "the web interface is turned off (web.enabled)");
+        return 0;
+    }
+    char user[USERS_NAME_MAX], tok[65];
+    unsigned perms = 0;
+    if (!web_session(conn, user, sizeof user, &perms, tok)) {
+        if (mg_get_header(conn, "Upgrade")) web_refuse(conn, 401, "log in first\n");
+        else send_json_error(conn, 401, "log in first");
+        return 0;
+    }
+    int safe = !strcmp(m, "GET") || !strcmp(m, "HEAD");
+    if (!safe && (!web_origin_ok(conn) || !mg_get_header(conn, "X-Vigil-Request"))) {
+        vg_log("web: %s %s from %s refused: not from this host's page", m, ri->local_uri, ri->remote_addr);
+        send_json_error(conn, 403, "not from this host's page");
+        return 0;
+    }
+    oplog_actor(user, "web", ri->remote_addr);    /* the operation log's "who" */
+    api_request_as(user, perms, tok);
+    return 1;
+}
+
 static int request_handler(struct mg_connection *conn, void *cbdata)
 {
     (void)cbdata;
@@ -330,29 +425,32 @@ static int request_handler(struct mg_connection *conn, void *cbdata)
     const char *uri = ri->local_uri, *m = ri->request_method;
     int get = !strcmp(m, "GET") || !strcmp(m, "HEAD"), post = !strcmp(m, "POST");
     if (!web_config(NULL).enabled) {
-        static const char off[] = "The zero channel is turned off (web.enabled).\n";
+        static const char off[] = "The web interface is turned off (web.enabled).\n";
         return send_body(conn, 503, "text/plain; charset=utf-8", off, sizeof off - 1, NULL, NULL, NULL, NULL);
     }
     char user[USERS_NAME_MAX], tok[65];
     unsigned perms = 0;
-    int in = sess_get(conn, user, sizeof user, &perms, tok) && (perms & PERM_REMOTE);
+    int in = web_session(conn, user, sizeof user, &perms, tok);
 
-    if (!strcmp(uri, "/")) {
+    if (!strcmp(uri, "/") || !strcmp(uri, "/console")) {
         if (!get) return send_body(conn, 405, "text/plain", "", 0, "Allow", "GET, HEAD", NULL, NULL);
         if (!in) return redirect(conn, 302, "/login", NULL);
-        return send_body(conn, 200, "text/html; charset=utf-8", web_kvm_html, web_kvm_html_len, NULL, NULL, NULL, NULL);
+        if (uri[1] && !(perms & PERM_REMOTE)) {
+            static const char no[] = "The zero channel needs the remote permission.\n";
+            return send_body(conn, 403, "text/plain; charset=utf-8", no, sizeof no - 1, NULL, NULL, NULL, NULL);
+        }
+        const web_asset_t *a = asset(uri[1] ? "kvm.html" : "index.html");
+        return a ? send_asset(conn, a) : send_body(conn, 500, "text/plain", "", 0, NULL, NULL, NULL, NULL);
     }
-    if (!strcmp(uri, "/kvm.js") && get)
-        return send_body(conn, 200, "text/javascript; charset=utf-8", web_kvm_js, web_kvm_js_len, NULL, NULL, NULL,
-                         NULL);
     if (!strcmp(uri, "/login")) {
         if (post) return do_login(conn);
         if (!get) return send_body(conn, 405, "text/plain", "", 0, "Allow", "GET, HEAD, POST", NULL, NULL);
+        if (in) return redirect(conn, 302, "/", NULL);
         return login_page(conn, 200, NULL, NULL, NULL);
     }
     if (!strcmp(uri, "/logout")) {
         if (!post) return send_body(conn, 405, "text/plain", "", 0, "Allow", "POST", NULL, NULL);
-        if (!origin_ok(conn)) return send_body(conn, 403, "text/plain", "", 0, NULL, NULL, NULL, NULL);
+        if (!web_origin_ok(conn)) return send_body(conn, 403, "text/plain", "", 0, NULL, NULL, NULL, NULL);
         if (in) {
             sess_drop(tok);
             vg_log("web: %s logged out", user);
@@ -361,14 +459,27 @@ static int request_handler(struct mg_connection *conn, void *cbdata)
         return redirect(conn, 303, "/login", COOKIE "=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0");
     }
     if (!strcmp(uri, "/session")) {
-        /* For the page: still logged in (after its WebSocket closed)? */
+        /* For the pages: still logged in, as whom, allowed what? */
         if (!in) return send_body(conn, 401, "application/json", "{\"user\":null}", 13, NULL, NULL, NULL, NULL);
-        char j[96];
-        int n = snprintf(j, sizeof j, "{\"user\":\"%s\"}", user);
+        char j[384];
+        int n = snprintf(j, sizeof j, "{\"user\":\"%s\",\"permissions\":[", user);
+        for (int i = 0, first = 1; i < PERM_N && n < (int)sizeof j - 40; ++i)
+            if (perms & (1u << i)) {
+                n += snprintf(j + n, sizeof j - (size_t)n, "%s\"%s\"", first ? "" : ",", users_perm_names[i]);
+                first = 0;
+            }
+        n += snprintf(j + n, sizeof j - (size_t)n, "],\"console\":%s}", kvm_available() ? "true" : "false");
         return send_body(conn, 200, "application/json", j, (size_t)n, NULL, NULL, NULL, NULL);
     }
-    if (!strcmp(uri, "/ws"))
+    if (!strcmp(uri, "/ws") || !strcmp(uri, "/live"))
         return send_body(conn, 400, "text/plain", "WebSocket upgrade required\n", 27, NULL, NULL, NULL, NULL);
+    /* The pages' scripts and styles: nothing in them is secret, and the
+     * login form needs none of them. The two pages are the routes above. */
+    const web_asset_t *a = uri[0] == '/' ? asset(uri + 1) : NULL;
+    if (a && strcmp(a->name, "index.html") != 0 && strcmp(a->name, "kvm.html") != 0) {
+        if (!get) return send_body(conn, 405, "text/plain", "", 0, "Allow", "GET, HEAD", NULL, NULL);
+        return send_asset(conn, a);
+    }
     return send_body(conn, 404, "text/plain", "not found\n", 10, NULL, NULL, NULL, NULL);
 }
 
@@ -391,7 +502,7 @@ static ws_t            g_ws[KVM_CLIENTS];
 
 /* A refused upgrade, written as it goes on the wire (CivetWeb's header
  * API is closed to those). */
-static void refuse(const struct mg_connection *conn, int status, const char *why)
+void web_refuse(const struct mg_connection *conn, int status, const char *why)
 {
     struct mg_connection *c = (struct mg_connection *)conn;
     mg_printf(c, "HTTP/1.1 %d %s\r\nContent-Type: text/plain\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n%s",
@@ -405,20 +516,20 @@ static int ws_connect(const struct mg_connection *conn, void *cbdata)
     char user[USERS_NAME_MAX], tok[65];
     unsigned perms = 0;
     if (!web_config(NULL).enabled) {
-        refuse(conn, 503, "the zero channel is turned off\n");
+        web_refuse(conn, 503, "the zero channel is turned off\n");
         return 1;
     }
-    if (!sess_get(conn, user, sizeof user, &perms, tok)) {
-        refuse(conn, 401, "log in first\n");
+    if (!web_session(conn, user, sizeof user, &perms, tok)) {
+        web_refuse(conn, 401, "log in first\n");
         return 1;
     }
     if (!(perms & PERM_REMOTE)) {
-        refuse(conn, 403, "needs the remote permission\n");
+        web_refuse(conn, 403, "needs the remote permission\n");
         return 1;
     }
-    if (!origin_ok(conn)) {
+    if (!web_origin_ok(conn)) {
         vg_log("web: WebSocket from %s refused: Origin %s is not this host", addr, mg_get_header(conn, "Origin"));
-        refuse(conn, 403, "not from this host's page\n");
+        web_refuse(conn, 403, "not from this host's page\n");
         return 1;
     }
     ws_t *w = NULL;
@@ -435,16 +546,15 @@ static int ws_connect(const struct mg_connection *conn, void *cbdata)
     pthread_mutex_unlock(&g_ws_lock);
     if (!w) {
         vg_log("web: zero channel for %s at %s refused: %d viewers already", user, addr, KVM_CLIENTS);
-        refuse(conn, 503, "too many viewers\n");
+        web_refuse(conn, 503, "too many viewers\n");
         return 1;
     }
     return 0;
 }
 
-static int ws_text(struct mg_connection *conn, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
-static int ws_text(struct mg_connection *conn, const char *fmt, ...)
+int web_ws_text(struct mg_connection *conn, const char *fmt, ...)
 {
-    char buf[512];
+    char buf[1024];
     va_list ap;
     va_start(ap, fmt);
     int n = vsnprintf(buf, sizeof buf, fmt, ap);
@@ -470,12 +580,12 @@ static void *viewer(void *arg)
     struct mg_connection *conn = w->conn;
     pthread_mutex_unlock(&g_ws_lock);
     if (!k) {
-        ws_text(conn, "{\"type\":\"error\",\"message\":\"%s\"}", why);
+        web_ws_text(conn, "{\"type\":\"error\",\"message\":\"%s\"}", why);
         mg_websocket_write(conn, MG_WEBSOCKET_OPCODE_CONNECTION_CLOSE, "", 0);
         return NULL;
     }
     config_web_t cfg = web_config(NULL);
-    ws_text(conn, "{\"type\":\"hello\",\"width\":%u,\"height\":%u,\"user\":\"%s\",\"fps\":%d}", sw, sh, w->user,
+    web_ws_text(conn, "{\"type\":\"hello\",\"width\":%u,\"height\":%u,\"user\":\"%s\",\"fps\":%d}", sw, sh, w->user,
             cfg.fps);
     long long stats_at = mono_ms(), cfg_at = stats_at;
     unsigned frames = 0;
@@ -486,14 +596,14 @@ static void *viewer(void *arg)
             cfg = web_config(NULL);
             cfg_at = now;
             if (!cfg.enabled) {
-                ws_text(conn, "{\"type\":\"error\",\"message\":\"the zero channel was turned off\"}");
+                web_ws_text(conn, "{\"type\":\"error\",\"message\":\"the zero channel was turned off\"}");
                 break;
             }
             /* Logged out elsewhere, the password or the group changed: the
              * console is not kept open on an old login. */
             if (!sess_find(w->tok, NULL, 0, NULL)) {
                 vg_log("web: %s's session ended; zero channel closed", w->user);
-                ws_text(conn, "{\"type\":\"error\",\"message\":\"the session ended: log in again\"}");
+                web_ws_text(conn, "{\"type\":\"error\",\"message\":\"the session ended: log in again\"}");
                 break;
             }
         }
@@ -501,7 +611,7 @@ static void *viewer(void *arg)
             unsigned ms;
             size_t last;
             kvm_last(k, &ms, &last);
-            if (ws_text(conn, "{\"type\":\"stats\",\"fps\":%.1f,\"kbps\":%.0f,\"ms\":%u}",
+            if (web_ws_text(conn, "{\"type\":\"stats\",\"fps\":%.1f,\"kbps\":%.0f,\"ms\":%u}",
                         frames * 1000.0 / (double)(now - stats_at), bytes * 8.0 / (double)(now - stats_at), ms) <= 0)
                 break;
             frames = 0;
@@ -529,7 +639,7 @@ static void *viewer(void *arg)
         size_t len;
         int rc = kvm_next(k, cfg.fps, &msg, &len, 250);
         if (rc < 0) {
-            ws_text(conn, "{\"type\":\"error\",\"message\":\"the screen is gone\"}");
+            web_ws_text(conn, "{\"type\":\"error\",\"message\":\"the screen is gone\"}");
             break;
         }
         if (!rc) continue;
@@ -609,7 +719,7 @@ static int ws_data(struct mg_connection *conn, int bits, char *data, size_t len,
             kvm_options(k, cJSON_IsNumber(sc) ? sc->valueint : 1, cJSON_IsNumber(q) ? q->valueint : 75);
         } else if (!strcmp(t->valuestring, "ping")) {
             const cJSON *c = cJSON_GetObjectItemCaseSensitive(o, "c");
-            ws_text(conn, "{\"type\":\"pong\",\"c\":%.3f}", cJSON_IsNumber(c) ? c->valuedouble : 0.0);
+            web_ws_text(conn, "{\"type\":\"pong\",\"c\":%.3f}", cJSON_IsNumber(c) ? c->valuedouble : 0.0);
         }
     }
     cJSON_Delete(o);
@@ -667,18 +777,13 @@ static int start_at(const char *listen)
     config_web_t cfg = web_config(NULL);
     snprintf(cfg.listen, sizeof cfg.listen, "%s", listen);
     if (!cfg.enabled || !cfg.listen[0]) {
-        vg_log("web: zero channel off (web.%s)", cfg.enabled ? "listen is empty" : "enabled is false");
+        vg_log("web: web interface off (web.%s)", cfg.enabled ? "listen is empty" : "enabled is false");
         set_listening("", cfg.enabled ? "off: web.listen is empty" : "off: web.enabled is off");
-        return 0;
-    }
-    if (!hal_caps()->display) {
-        vg_log("web: no screen on this platform; zero channel off");
-        set_listening("", "off: no screen on this platform");
         return 0;
     }
     char why[128];
     if (net_listen_check(cfg.listen, why, sizeof why) < 0) {
-        vg_log("web: cannot listen on %s: %s; no zero channel", cfg.listen, why);
+        vg_log("web: cannot listen on %s: %s; no web interface", cfg.listen, why);
         set_listening("", why);
         return -1;
     }
@@ -698,7 +803,7 @@ static int start_at(const char *listen)
     mg_init_library(0);
     g_ctx = mg_start(&cb, NULL, options);
     if (!g_ctx) {
-        vg_log("web: cannot listen on %s; no zero channel", cfg.listen);
+        vg_log("web: cannot listen on %s; no web interface", cfg.listen);
         set_listening("", "the web server library could not start there");
         mg_exit_library();
         return -1;
@@ -707,7 +812,12 @@ static int start_at(const char *listen)
     api_qos_listeners(g_ctx, QOS_MANAGEMENT);
     mg_set_request_handler(g_ctx, "/", request_handler, NULL);
     mg_set_websocket_handler(g_ctx, "/ws", ws_connect, ws_ready, ws_data, ws_close, NULL);
-    vg_log("web: zero channel on %s", cfg.listen);
+    /* The API behind the pages, as each session's user. */
+    mg_set_auth_handler(g_ctx, "/api", api_auth, NULL);
+    api_session_check(web_session_alive);
+    api_mount(g_ctx);
+    web_live_mount(g_ctx);
+    vg_log("web: web interface on %s%s", cfg.listen, kvm_available() ? "" : " (no screen here: no zero channel)");
     return 0;
 }
 
@@ -727,6 +837,8 @@ void web_stop(void)
     /* mg_stop closes every connection; ws_close ends each viewer. */
     mg_stop(g_ctx);
     g_ctx = NULL;
+    web_live_stop();
+    api_unmount();
     mg_exit_library();
     set_listening("", "stopped");
 }
