@@ -572,6 +572,18 @@ reaches back `record.pre_s` before and goes on `record.post_s` after:
   on screen and waiting for an event.
 - **Sub-streams**: the buffer is per stream (camera and main/sub), so a
   recorded sub-stream gets its own the same way.
+- **Measured** (QEMU's `ssr621q` machine, not a board): four NETIP
+  cameras at 720p 15 fps, 2 s GOPs, ~2.6 Mbit/s, all in motion-only hours
+  (`pre_s` 5, `post_s` 10): the four buffers hold 7.1 MiB (8.6 MiB at their
+  peak, nothing trimmed), vigild 16.4 MiB resident against 8.5-9 MiB
+  recording continuously. Motion through the API: recordings start 5.3 to
+  7.0 s before their events (5 s and up to a GOP, the arrival times'
+  jitter), end 11.4 s after (the post, to the second, and the GOP's end);
+  two events 13 s apart (the first one's post over 3 s before the second)
+  are one recording of 56 s whose export has its 840 frames at 15.0 fps,
+  none twice and no hole; two 32 s apart are two. A camera switched
+  continuous, motion only for 5 s, continuous again: one span, 570 frames
+  in 38 s.
 - **Tests**: `tests/test_rec.c` (the buffer's contents, the flush, the
   pause, the cap; a store fed 90 s of two cameras with events: the spans,
   the events in them, the exports' frames counted with ffprobe) and
