@@ -58,6 +58,9 @@ typedef struct {
      * restart of the camera's streams. */
     ch_events_mode_t events[CHANNEL_MAX];
     const char *onvif_urls[CHANNEL_MAX];
+    /* Record the camera's sub-stream too (into the pool, rec_store.h),
+     * by the same schedule as its main stream. Changed without a restart. */
+    char        record_sub[CHANNEL_MAX];
 } channels_config_t;
 
 /* What a channel is doing, for the tile and the API (ch_state_name). */
@@ -144,6 +147,12 @@ typedef struct {
                                        set up: "waiting for disk", "not a disk", "read-only",
                                        "error" */
     uint64_t   rec_bytes;
+    /* The sub-stream's recording (cameras[].record_sub): the same as
+     * `recording`, `rec_state` and `rec_bytes`; 0 and "" when it is not
+     * asked for. */
+    int        sub_recording;
+    char       sub_rec_state[24];
+    uint64_t   sub_rec_bytes;
     vg_codec_t codec;
     unsigned   width, height, fps;  /* fps averaged over 2 s */
     /* What each stream brings in, kbit/s of video averaged over 2 s (the

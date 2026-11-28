@@ -48,6 +48,7 @@ void config_to_channels(const vigil_config_t *c, channels_config_t *cc)
         int m = ch_events_mode(c->cameras[i].events);
         cc->events[i] = m < 0 ? CH_EVENTS_AUTO : (ch_events_mode_t)m;
         cc->onvif_urls[i] = c->cameras[i].onvif_url;
+        cc->record_sub[i] = !strcmp(c->cameras[i].record_sub, "on");
     }
     cc->rec_dir = c->record.path[0] ? c->record.path : NULL;
     cc->stop_when_full = !strcmp(c->record.on_full, "stop");
@@ -80,7 +81,10 @@ void config_to_store(const vigil_config_t *c, rec_store_cfg_t *rc)
         if (k < 0 || k >= REC_CAMS) continue;
         rc->pool.quota_bytes[k][0] = (uint64_t)c->quota[i].max_gb * 1000000000ull;
         rc->pool.quota_age[k][0] = (time_t)c->quota[i].max_days * 86400;
+        rc->pool.quota_bytes[k][1] = (uint64_t)c->quota[i].sub_max_gb * 1000000000ull;
+        rc->pool.quota_age[k][1] = (time_t)c->quota[i].sub_max_days * 86400;
     }
+    rc->pool.sub_share = c->record.sub_share > 0 ? (unsigned)c->record.sub_share : 0;
 }
 
 int config_to_schedule(const vigil_config_t *c, rec_week_t weeks[CHANNEL_MAX])

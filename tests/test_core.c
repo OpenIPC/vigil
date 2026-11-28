@@ -1266,6 +1266,8 @@ static void test_config_file(void)
     snprintf(c.cameras[1].events, sizeof c.cameras[1].events, "onvif");
     snprintf(c.cameras[0].snapshot_on_event, sizeof c.cameras[0].snapshot_on_event, "off");
     snprintf(c.cameras[1].snapshot_on_event, sizeof c.cameras[1].snapshot_on_event, "on");
+    snprintf(c.cameras[0].record_sub, sizeof c.cameras[0].record_sub, "off");
+    snprintf(c.cameras[1].record_sub, sizeof c.cameras[1].record_sub, "on");
     snprintf(c.cameras[1].onvif_url, sizeof c.cameras[1].onvif_url, "http://10.0.0.3:8899/onvif/device_service");
     snprintf(c.cameras[0].ptz, sizeof c.cameras[0].ptz, "auto");
     snprintf(c.cameras[1].ptz, sizeof c.cameras[1].ptz, "netip");
@@ -3685,8 +3687,10 @@ static void test_rec_policies(void)
     config_defaults(&c);
     schema_errors_t e = { 0 };
     cJSON *doc = cJSON_Parse("{\"schedule\":[{\"camera\":3,\"sat\":\"------------------------------------------------\"}],"
-                             "\"quota\":[{\"camera\":2,\"max_gb\":5,\"max_days\":7}],"
-                             "\"record\":{\"path\":\"/x\",\"on_full\":\"stop\"}}");
+                             "\"quota\":[{\"camera\":2,\"max_gb\":5,\"max_days\":7,\"sub_max_gb\":2,"
+                             "\"sub_max_days\":30}],"
+                             "\"cameras\":[{\"url\":\"rtsp://a/1\"},{\"url\":\"rtsp://b/1\",\"record_sub\":\"on\"}],"
+                             "\"record\":{\"path\":\"/x\",\"on_full\":\"stop\",\"sub_share\":30}}");
     CHECK(schema_from_json(&config_schema, doc, &c, 1, &e) == 0, "schedule and quota load: %s",
           e.n ? e.e[0].msg : "");
     cJSON_Delete(doc);
@@ -3699,6 +3703,13 @@ static void test_rec_policies(void)
     config_to_channels(&c, &cc);
     CHECK(cc.stop_when_full && cc.quota_bytes[1] == 5000000000ull && cc.quota_age[1] == 7 * 86400 &&
           !cc.quota_bytes[0], "on_full and quotas reach the channels");
+    CHECK(!cc.record_sub[0] && cc.record_sub[1], "record_sub reaches the channels");
+    rec_store_cfg_t rsc;
+    config_to_store(&c, &rsc);
+    CHECK(rsc.pool.quota_bytes[1][0] == 5000000000ull && rsc.pool.quota_age[1][0] == 7 * 86400 &&
+          rsc.pool.quota_bytes[1][1] == 2000000000ull && rsc.pool.quota_age[1][1] == 30 * 86400 &&
+          !rsc.pool.quota_bytes[0][0] && !rsc.pool.quota_bytes[0][1] && rsc.pool.sub_share == 30,
+          "per-stream quotas and the sub-streams' share reach the store");
     e = (schema_errors_t){ 0 };
     doc = cJSON_Parse("{\"schedule\":[{\"camera\":1,\"mon\":\"CCX\"}]}");
     CHECK(schema_from_json(&config_schema, doc, &c, 1, &e) < 0 && e.n && !strcmp(e.e[0].path, "schedule[0].mon"),
