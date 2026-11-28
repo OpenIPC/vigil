@@ -54,6 +54,10 @@ void snapshot_stop(void);
 /* A picture of channel `ch` kept, by the worker (the screen's: it must not
  * wait). The request's id, or -1 when the queue is full or not running. */
 int snapshot_request(int ch);
+/* ... the picture decoder `dec` (the platform's channel) shows now, kept as
+ * channel `ch`'s, named after `at_ms` (Unix ms: the recorded moment it
+ * shows; 0 now), kind "playback": a still of the screen's playback. */
+int snapshot_request_still(int ch, int dec, long long at_ms);
 /* How request `id` went: 0 still to come; 1 kept, `msg` the file's name;
  * -1 failed (or forgotten), `msg` why. */
 int snapshot_result(int id, char *msg, size_t cap);

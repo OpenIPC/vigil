@@ -183,6 +183,19 @@ void channels_stop(void);
  * neither the connections nor the recording are affected. */
 void channels_set_tiles(const vg_rect_t *tiles);
 
+/* Lend the decoders and tiles of HAL channels `mask` (bit i: channel i;
+ * the platform's decoder and display window numbers) to another feeder of
+ * pictures: playback (playback.h) uses channels 0..3 for its tracks. The
+ * live view of those channels closes its decoder now and leaves the
+ * decoder, the tile and its aspect alone until channels_reclaim; the
+ * connections, the GOP caches and the recording go on, so the live
+ * picture is back at once afterwards. Where decoders are scarce
+ * (hal_caps()->dec_shown_only), the channels off screen give theirs back
+ * now too: hide the live tiles first (channels_set_tiles). From the
+ * thread that calls channels_apply. */
+void channels_lend(unsigned mask);
+void channels_reclaim(void);
+
 /* The screen's size, which tile sizes are judged by: a tile of a quarter
  * of it or less shows a camera's sub-stream, a larger one its main stream.
  * Unset (0), the main stream everywhere. Before channels_start. */

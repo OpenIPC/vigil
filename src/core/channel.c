@@ -191,6 +191,12 @@ static atomic_int      g_aspect;    /* display.video_aspect: a vg_aspect_t */
 /* Decoders closed so far: a channel that could not get one (memory, the
  * decoder's channels) tries again as soon as another lets its go. */
 static atomic_uint     g_dec_frees;
+/* HAL channels lent to playback (channels_lend): bit i, channel i's
+ * decoder and tile are not the live view's. Changed under every lent
+ * channel's dec_lock, so a session holding it sees it stable. */
+static atomic_uint     g_lent;
+
+static int lent(int i) { return (atomic_load(&g_lent) >> i) & 1; }
 
 static void locks_init(void)
 {
@@ -333,7 +339,7 @@ int channels_count(void)
  * camera's display aspect ratio (0:0 when stretched over the tile). */
 static void aspect_tell(channel_t *c, const vg_stream_info_t *si, int id)
 {
-    if (!hal_caps()->display || c->self_displayed) return;
+    if (!hal_caps()->display || c->self_displayed || lent(c->idx)) return;
     vg_aspect_t how = (vg_aspect_t)atomic_load(&g_aspect);
     vg_ratio_t a = { 0, 0 };
     if (how != VG_ASPECT_STRETCH)
@@ -495,6 +501,14 @@ static void dec_feed(sess_t *s, const vg_au_t *au)
         return;
     }
     pthread_mutex_lock(c->dec_lock);
+    if (lent(c->idx)) {
+        /* Playback has its decoder (channels_lend): the GOP cache and the
+         * recording go on, the picture comes back at channels_reclaim. */
+        s->dec_ok = 0;
+        s->was_viewed = 0;
+        pthread_mutex_unlock(c->dec_lock);
+        return;
+    }
     int holder = atomic_load(&c->dec_holder);
     stand_in = stand_in && holder == VIEW_NONE;
     if (viewed && !s->was_viewed) c->dec_failed_at = 0;  /* back on screen: try at once */
@@ -1127,7 +1141,7 @@ static void slot_teardown(channel_t *c)
     pthread_mutex_lock(c->dec_lock);
     decoder_close(c);
     pthread_mutex_unlock(c->dec_lock);
-    if (!c->self_displayed && hal_caps()->display) hal_display_clear_tile(c->idx);
+    if (!c->self_displayed && hal_caps()->display && !lent(c->idx)) hal_display_clear_tile(c->idx);
     pthread_mutex_lock(c->lock);
     rec_close(c);
     pthread_mutex_unlock(c->lock);
@@ -1209,7 +1223,7 @@ static int slot_start(int i, const channels_config_t *cfg)
         rec_setup(c, VG_CODEC_NONE);
         if (!c->rec_on) c->rec_retry_at = time(NULL);
     }
-    if (g_have_tiles && hal_caps()->display && !c->self_displayed && g_tiles[i].w > 0)
+    if (g_have_tiles && hal_caps()->display && !c->self_displayed && g_tiles[i].w > 0 && !lent(i))
         hal_display_set_tile(i, &g_tiles[i]);
     view_set(c, i);
     if (sess_start(c, S_MAIN, url) < 0) {
@@ -1342,13 +1356,68 @@ void channels_set_tiles(const vg_rect_t *tiles)
         channel_t *c = &g_ch[i];
         /* Only this thread starts and stops channels: active and
          * self_displayed are stable here. */
-        if (!c->active || c->self_displayed) continue;
+        if (!c->active || c->self_displayed || lent(i)) continue;
         if (g_tiles[i].w > 0 && g_tiles[i].h > 0) {
             if (hal_display_set_tile(i, &g_tiles[i]) < 0)
                 vg_log("CAM%d: cannot move its picture to %dx%d at %d,%d", i + 1, g_tiles[i].w,
                        g_tiles[i].h, g_tiles[i].x, g_tiles[i].y);
         } else
             hal_display_clear_tile(i);
+    }
+    views_update();
+}
+
+void channels_lend(unsigned mask)
+{
+    pthread_once(&g_once, locks_init);
+    /* Every lent channel's lock held while the mask changes: a session
+     * feeding its decoder finishes that AU first, and the next one sees
+     * the channel lent. */
+    unsigned m = mask & ((1u << CHANNEL_MAX) - 1);
+    for (int i = 0; i < CHANNEL_MAX; ++i)
+        if (m >> i & 1) pthread_mutex_lock(&g_dec_locks[i]);
+    atomic_store(&g_lent, m);
+    for (int i = 0; i < CHANNEL_MAX; ++i) {
+        if (!(m >> i & 1)) continue;
+        channel_t *c = &g_ch[i];
+        if (c->active) {
+            decoder_close(c);
+            c->aspect_told = 0;             /* playback tells the platform its own */
+        }
+        pthread_mutex_unlock(&g_dec_locks[i]);
+        if (hal_caps()->display && !(c->active && c->self_displayed)) hal_display_clear_tile(i);
+    }
+    /* Off-screen channels give their decoders back at their next AU;
+     * where decoders are scarce, they are needed now. */
+    for (int i = 0; g_shown_only && i < CHANNEL_MAX; ++i) {
+        channel_t *c = &g_ch[i];
+        if ((m >> i & 1) || !c->active || atomic_load(&c->view) != VIEW_NONE) continue;
+        pthread_mutex_lock(c->dec_lock);
+        if (atomic_load(&c->view) == VIEW_NONE) decoder_close(c);
+        pthread_mutex_unlock(c->dec_lock);
+    }
+}
+
+void channels_reclaim(void)
+{
+    pthread_once(&g_once, locks_init);
+    unsigned m = atomic_load(&g_lent);
+    if (!m) return;
+    for (int i = 0; i < CHANNEL_MAX; ++i)
+        if (m >> i & 1) pthread_mutex_lock(&g_dec_locks[i]);
+    atomic_store(&g_lent, 0);
+    for (int i = 0; i < CHANNEL_MAX; ++i) {
+        if (!(m >> i & 1)) continue;
+        g_ch[i].dec_failed_at = 0;          /* try at once */
+        pthread_mutex_unlock(&g_dec_locks[i]);
+    }
+    atomic_fetch_add(&g_dec_frees, 1);
+    /* The tiles as the live view last placed them; it usually places
+     * them again (channels_set_tiles). */
+    for (int i = 0; i < CHANNEL_MAX; ++i) {
+        channel_t *c = &g_ch[i];
+        if (!(m >> i & 1) || !c->active || c->self_displayed || !hal_caps()->display) continue;
+        if (g_have_tiles && g_tiles[i].w > 0 && g_tiles[i].h > 0) hal_display_set_tile(i, &g_tiles[i]);
     }
     views_update();
 }
