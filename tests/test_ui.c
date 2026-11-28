@@ -23,6 +23,7 @@
 #include "lvgl.h"
 
 #include "alarm.h"
+#include "cJSON.h"
 #include "buzzer.h"
 #include "channel.h"
 #include "config.h"
@@ -929,10 +930,11 @@ static int  fm_disks(ui_disk_t *o, int max)
     static const ui_disk_t d[] = {
         { .name = "sda", .size = 1000204886016ull, .model = "WDC WD10PURZ" },
         { .name = "sda1", .parent = "sda", .is_part = 1, .size = 1000203837440ull, .fs = "exfat",
-          .mnt = "/mnt/sda1", .total = 1000170000000ull, .avail = 612400000000ull, .state = "recording" },
+          .mnt = "/mnt/sda1", .total = 1000170000000ull, .avail = 612400000000ull, .state = "recording",
+          .uuid = "4C2A-11F0" },
         { .name = "sdb", .size = 31914983424ull, .model = "SanDisk Ultra", .removable = 1 },
         { .name = "sdb1", .parent = "sdb", .is_part = 1, .size = 31913934848ull, .fs = "vfat",
-          .state = "not mounted" },
+          .state = "not mounted", .uuid = "7E1D-0A3B", .usb = 1 },
     };
     int n = (int)(sizeof d / sizeof d[0]);
     if (n > max) n = max;
@@ -1515,6 +1517,49 @@ static const ui_vbackup_t g_fbk = {
     .jobs = fb_jobs, .job = fb_job, .cancel = fb_cancel, .forget = fb_forget, .eject = fb_eject,
 };
 
+/* The recording targets, as the store would show the configuration's:
+ * record.path's "main" without record_targets; the stick (sdb1) away
+ * while g_fm_stick_gone. */
+static int g_fm_stick_gone;
+static int fm_rec_targets(ui_rec_target_t *o, int max)
+{
+    static vigil_config_t c;
+    config_get(&c);
+    int n = 0;
+    if (!c.n_rec_targets && c.record.path[0] && max > 0) {
+        o[0] = (ui_rec_target_t){ .id = "main", .role = "record", .group = "main", .state = "recording",
+                                  .health = UI_SMART_WARN, .size = 980000000000ull, .used = 612000000000ull,
+                                  .oldest = 1795290000, .writing = 0x3 };
+        snprintf(o[0].path, sizeof o[0].path, "%s", c.record.path);
+        snprintf(o[0].dev, sizeof o[0].dev, "sda1");
+        return 1;
+    }
+    for (int i = 0; i < c.n_rec_targets && n < max; ++i) {
+        const config_rec_target_t *t = &c.rec_target[i];
+        ui_rec_target_t *u = &o[n++];
+        memset(u, 0, sizeof *u);
+        snprintf(u->id, sizeof u->id, "%s", t->id);
+        snprintf(u->disk, sizeof u->disk, "%s", t->disk);
+        snprintf(u->role, sizeof u->role, "%s", t->role);
+        snprintf(u->group, sizeof u->group, "%s", t->group[0] ? t->group : "main");
+        int stick = !strcmp(t->disk, "uuid:7E1D-0A3B"), sata = !strcmp(t->disk, "uuid:4C2A-11F0");
+        snprintf(u->path, sizeof u->path, "%s", sata ? "/mnt/sda1/rec" : stick ? "/mnt/sdb1/rec" : t->path);
+        snprintf(u->dev, sizeof u->dev, "%s", sata ? "sda1" : stick && !g_fm_stick_gone ? "sdb1" : "");
+        u->health = sata ? UI_SMART_WARN : -1;
+        if (!strcmp(t->role, "read-only")) snprintf(u->state, sizeof u->state, "read-only");
+        else if (stick && g_fm_stick_gone) {
+            snprintf(u->state, sizeof u->state, "offline");
+            snprintf(u->why, sizeof u->why, "waiting for disk: not connected");
+            u->fault = 1;
+        } else snprintf(u->state, sizeof u->state, "recording");
+        u->size = sata ? 980000000000ull : 30000000000ull;
+        u->used = sata ? 612000000000ull : 4200000000ull;
+        u->oldest = sata ? 1795290000 : 1795800000;
+        u->writing = sata ? 0x1 : 0x2;
+    }
+    return n;
+}
+
 static int fm_rec_pool(char *out, size_t cap)
 {
     snprintf(out, cap, "Pool: 1.8 TiB in 7420 chunks of 256 MiB, 1.2 TiB used; 2310 free, 2 recording. On disk, "
@@ -1736,6 +1781,7 @@ static void fake_mgmt(ui_model_t *m)
     g_mg.job = fm_job;
     g_mg.disks = fm_disks;
     g_mg.rec_pool = fm_rec_pool;
+    g_mg.rec_targets = fm_rec_targets;
     g_mg.disk_formats = fm_formats;
     g_mg.disk_format = fm_disk_format;
     g_mg.disk_mount = fm_disk_act;
@@ -3411,6 +3457,150 @@ static void drag_slots(lv_obj_t *grid, int day, int from, int to)
     run(60);
 }
 
+/* A section of the configuration as JSON, saved again with `edit` done to it. */
+static void config_edit(const char *section, void (*edit)(vigil_config_t *c))
+{
+    static vigil_config_t c;
+    config_get(&c);
+    edit(&c);
+    cJSON *j = schema_section_to_json(schema_section(&config_schema, section), &c, 0);
+    char *t = cJSON_PrintUnformatted(j);
+    schema_errors_t se = { 0 };
+    CHECK(t && config_put_json(section, t, strlen(t), &se) == CONFIG_OK, "%s saved: %s", section,
+          se.n ? se.e[0].msg : "");
+    free(t);
+    cJSON_Delete(j);
+}
+
+static char g_saved_rec_path[192];
+static void edit_rec_path(vigil_config_t *c)
+{
+    snprintf(g_saved_rec_path, sizeof g_saved_rec_path, "%s", c->record.path);
+    snprintf(c->record.path, sizeof c->record.path, "/mnt/sda1/rec");
+}
+static void edit_rec_path_back(vigil_config_t *c) { snprintf(c->record.path, sizeof c->record.path, "%s", g_saved_rec_path); }
+static void edit_no_targets(vigil_config_t *c) { c->n_rec_targets = 0; }
+static void edit_no_groups(vigil_config_t *c) { c->n_rec_groups = 0; }
+
+/* The row of the recording section whose first or second column is `what`: its `nth` button. */
+static lv_obj_t *rec_row_button(const char *where, int nth)
+{
+    lv_obj_t *l = NULL;
+    for (int k = 0; (l = find_nth(lv_screen_active(), where, k)); ++k) {
+        lv_obj_t *row = lv_obj_get_parent(l);
+        if (lv_obj_get_index(l) > 1) continue;
+        for (uint32_t i = 0; i < lv_obj_get_child_count(row); ++i) {
+            lv_obj_t *b = lv_obj_get_child(row, (int32_t)i);
+            if (lv_obj_check_type(b, &lv_button_class) && nth-- == 0) return b;
+        }
+    }
+    return NULL;
+}
+
+/* Disk Manager's recording section and Disk Groups: record.path made a
+ * target on its disk, the stick added, a group of its own for CAM2. */
+static void test_rec_targets(void)
+{
+    config_edit("record", edit_rec_path);
+    nav_to("Disk Groups");
+    CHECK(find("Every camera records into the recording directory", 1), "Disk Groups: record.path only");
+    nav_to("Disk Manager");
+    run(2200);
+    CHECK(find("main", 0) && find("record, main", 0) && find("not used", 0), "Disk Manager: main, sdb1 not used");
+    lv_obj_t *rec = rec_row_button("sdb1", 0);
+    CHECK(rec && find("Record", 0), "sdb1: Record");
+    int x, y;
+    if (rec) {
+        center_of(rec, &x, &y);
+        click_at(x, y);
+    }
+    run(300);
+    static vigil_config_t c;
+    config_get(&c);
+    CHECK(c.n_rec_targets == 2 && !strcmp(c.rec_target[0].id, "main") &&
+          !strcmp(c.rec_target[0].disk, "uuid:4C2A-11F0") && !strcmp(c.rec_target[0].dir, "rec") &&
+          !strcmp(c.rec_target[1].id, "sdb1") && !strcmp(c.rec_target[1].disk, "uuid:7E1D-0A3B") &&
+          !strcmp(c.rec_target[1].role, "record"),
+          "Record: record.path became main on its disk's UUID, the stick by its own (%d)", c.n_rec_targets);
+    run(2200);
+    shot("storage_disks_targets");
+
+    nav_to("Disk Groups");
+    CHECK(find("Add group", 1) && find("main", 0), "Disk Groups: the targets, the groups");
+    int chs[16];
+    char cnames[16][32];
+    int ncam = 0;
+    {
+        static vigil_config_t cc;
+        config_get(&cc);
+        for (int i = 0; i < cc.n_cameras && ncam < 16; ++i)
+            if (cc.cameras[i].url[0]) chs[ncam++] = i + 1;
+    }
+    (void)cnames;
+    click_text(LV_SYMBOL_PLUS "  Add group");
+    run(200);
+    /* sdb1 into group2 */
+    lv_obj_t *dd = nth_of(&lv_dropdown_class, 1);
+    CHECK(dd != NULL, "sdb1's group drop-down");
+    if (dd) {
+        lv_dropdown_set_selected(dd, 1);
+        lv_obj_send_event(dd, LV_EVENT_VALUE_CHANGED, NULL);
+    }
+    run(200);
+    /* The second camera into group2: its button in the second row */
+    char second[8];
+    snprintf(second, sizeof second, "%d", ncam > 1 ? chs[1] : 1);
+    lv_obj_t *two = find_nth(lv_screen_active(), second, 1);
+    if (two) {
+        center_of(two, &x, &y);
+        click_at(x, y);
+    }
+    run(200);
+    shot("storage_groups");
+    click_text(SAVE);
+    run(300);
+    config_get(&c);
+    char rest[96] = "";
+    for (int i = 0; i < ncam; ++i)
+        if (i != 1) snprintf(rest + strlen(rest), sizeof rest - strlen(rest), "%s%d", rest[0] ? "," : "", chs[i]);
+    CHECK(ncam >= 2 && c.n_rec_groups == 2 && !strcmp(c.rec_group[0].name, "main") &&
+          !strcmp(c.rec_group[0].cameras, rest) && !strcmp(c.rec_group[1].name, "group2") &&
+          !strcmp(c.rec_group[1].cameras, second) &&
+          !strcmp(c.rec_target[1].group, "group2"),
+          "groups saved: %d, %s [%s], %s [%s], sdb1 in %s", c.n_rec_groups, c.rec_group[0].name,
+          c.rec_group[0].cameras, c.rec_group[1].name, c.rec_group[1].cameras, c.rec_target[1].group);
+
+    /* The stick pulled out: offline, its alarm; Read only and Remove. */
+    g_fm_stick_gone = 1;
+    nav_to("Disk Manager");
+    run(2200);
+    CHECK(find("offline", 0) && find("record, group2", 0), "the stick offline");
+    shot("storage_disks_offline");
+    lv_obj_t *ro = rec_row_button("sdb1", 0);
+    if (ro) {
+        center_of(ro, &x, &y);
+        click_at(x, y);
+    }
+    run(300);
+    config_get(&c);
+    CHECK(c.n_rec_targets == 2 && !strcmp(c.rec_target[1].role, "read-only"), "Read only: %s", c.rec_target[1].role);
+    g_fm_stick_gone = 0;
+    run(2200);
+    lv_obj_t *rm = rec_row_button("sdb1", 1);
+    if (rm) {
+        center_of(rm, &x, &y);
+        click_at(x, y);
+    }
+    run(300);
+    config_get(&c);
+    CHECK(c.n_rec_targets == 1 && !strcmp(c.rec_target[0].id, "main"), "Remove: %d left", c.n_rec_targets);
+    config_edit("record_targets", edit_no_targets);
+    config_edit("record_groups", edit_no_groups);
+    config_edit("record", edit_rec_path_back);
+    nav_to("Disk Manager");
+    run(2200);
+}
+
 static void test_storage_pages(void)
 {
     run(VG_DURATION_TOAST);
@@ -3505,6 +3695,7 @@ static void test_storage_pages(void)
     }
     run(1000);
     CHECK(g_mg_formatted && find("/mnt/sdb1", 0), "formatted: mounted at /mnt/sdb1");
+    test_rec_targets();
     g_mg_formatted = 0;
 
     /* Disk Maintenance: SMART of sda, the verdict and the highlighted rows. */
@@ -3675,9 +3866,9 @@ static void shots_maint(void)
 
 static void shots_storage(void)
 {
-    static const char *const items[] = { "Basic", "Schedule", "Disk Manager", "Disk Maintenance", "Disk Quota",
-                                         "Network Storage" };
-    shots_settings("STORAGE", "storage", items, 6);
+    static const char *const items[] = { "Basic", "Schedule", "Disk Manager", "Disk Groups", "Disk Maintenance",
+                                         "Disk Quota", "Network Storage" };
+    shots_settings("STORAGE", "storage", items, 7);
     click_text("STORAGE");
     nav_to("Schedule");
     lv_obj_t *grid = sched_grid();

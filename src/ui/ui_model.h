@@ -390,7 +390,27 @@ typedef struct {
     unsigned long long total, avail;
     int  system;
     char state[24];
+    char uuid[40], label[32];       /* the filesystem's (a recording target names the disk by them) */
+    int  usb;
 } ui_disk_t;
+
+/* A recording target (rec_store.h: a disk or a share recorded onto), as
+ * Disk Manager shows it. */
+typedef struct {
+    char id[24];
+    char disk[64];                  /* "uuid:...": the disk it is; "" a directory (a share) */
+    char path[192];                 /* where its pool is (or was) */
+    char dev[32];                   /* the device its disk is now ("" not connected, a share) */
+    char role[12];                  /* "record", "redundant", "read-only" */
+    char group[24];
+    char state[24];                 /* "recording", "ready", "offline", "waiting for disk", "read-only", "error" */
+    char why[96];
+    int  fault;                     /* 0, 1 its disk missing, 2 failing (an alarm) */
+    int  health;                    /* its disk's SMART verdict: UI_SMART_*; -1 none (a share, not read) */
+    unsigned long long size, used;
+    long long oldest;               /* its oldest video, Unix seconds; 0 none */
+    unsigned writing;               /* bit c: CAMc+1 writing there */
+} ui_rec_target_t;
 
 /* Disk Maintenance: a disk's SMART (sys_smart.h), as the page shows it. */
 enum { UI_SMART_GOOD, UI_SMART_WARN, UI_SMART_FAIL, UI_SMART_UNKNOWN };
@@ -609,6 +629,8 @@ typedef struct {
     int  (*disk_format)(const char *name, const char *fs, const char *confirm, char *err, size_t cap);
     int  (*disk_mount)(const char *name, char *err, size_t cap);
     int  (*disk_unmount)(const char *name, char *err, size_t cap);
+    /* the recording targets now (record_targets, or record.path's one) */
+    int  (*rec_targets)(ui_rec_target_t *out, int max);
 
     /* disk maintenance: SMART (smart_read is a job; smart_get the last
      * read, 0, or -1 before one), self-tests (1 short, 2 extended, 0
