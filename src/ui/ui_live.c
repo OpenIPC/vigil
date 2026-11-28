@@ -51,7 +51,7 @@
  * a short click talks until the next one; T does the same, Esc stops.
  * The chip says connecting, talking (with the input's level) or who else
  * is talking to that camera; a talk that ends by itself says why in a
- * toast. Leaving the camera (another view, PTZ, a menu) stops it.
+ * toast. Leaving the camera (another view, PTZ, the main menu) stops it.
  *
  * Alarms (alarm.h, through model->alarms): a rule's popup shows its camera
  * full screen for a while and then the view before, as a double click

@@ -233,7 +233,7 @@ bottom, "Hold to talk, or click (T)":
 While it talks the chip says "Connecting to CAM1..." and then "Talking to
 CAM1 (G.711A): let go to stop" (or "click or T to stop"), with a red
 microphone and the input's level; leaving the camera (another layout or
-camera, PTZ, a menu) stops it. When someone else talks to that camera
+camera, PTZ, the main menu) stops it. When someone else talks to that camera
 (from a browser, the API) the chip says who, "admin (web 192.168.1.20) is
 talking to this camera", and holding it says the same in a toast. A
 camera without talk has no chip, and T says it has none; a talk that ends
