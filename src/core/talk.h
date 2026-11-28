@@ -43,7 +43,7 @@
 #define TALK_RATE        8000       /* G.711 to the cameras */
 #define TALK_IDLE_MS     5000       /* no sound from the owner this long ends the session */
 #define TALK_QUEUE_MS    600        /* the most queued for the camera; older sound is dropped */
-#define TALK_OWNER_LEN   64
+#define TALK_OWNER_LEN   112
 
 typedef enum { TALK_BACKEND_NONE = 0, TALK_BACKEND_NETIP, TALK_BACKEND_ONVIF } talk_backend_t;
 const char *talk_backend_name(talk_backend_t b);        /* "", "netip", "onvif" */

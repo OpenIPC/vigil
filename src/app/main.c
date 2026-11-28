@@ -9,7 +9,8 @@
  *   -> mgmt_start (the management pages' jobs and timers: network
  *      rollback, NTP, DDNS, network storage, alarm center, mail)
  *   -> snapshot_start (still pictures: on camera events, for the screen)
- *   -> ptz_start (the cameras' PTZ: a worker per channel once used)
+ *   -> ptz_start (the cameras' PTZ: a worker per channel once used),
+ *      talk_apply (talking to the cameras: a worker per session)
  *   -> alarm_start (the alarm rules' worker, alarm.h: camera events and
  *      the recorder's own alarms to their actions)
  *   -> api_start (HTTP/WebSocket API on its own threads, if configured),
@@ -21,7 +22,8 @@
  *      this thread, a configuration the API saved is applied
  *      (channels_apply)
  *   -> SIGINT/SIGTERM: api_stop, alarm_stop (the buzzer off),
- *      ptz_shutdown (every move stopped),
+ *      ptz_shutdown (every move stopped), talk_shutdown (every talk
+ *      ended),
  *      channels_stop, hal_shutdown.
  */
 #include <dirent.h>
@@ -62,6 +64,7 @@
 #include "bak_rec.h"
 #include "mgmt_backup.h"
 #include "ptz.h"
+#include "talk.h"
 #include "onvif_events.h"
 #include "rtsp_server.h"
 #include "secret.h"
@@ -478,6 +481,21 @@ static void apply_ptz(const vigil_config_t *c)
     memset(cams, 0, sizeof cams);
 }
 
+/* The cameras as talk takes them (talk_apply). */
+static void apply_talk(const vigil_config_t *c)
+{
+    static talk_camera_t cams[TALK_CH_MAX];
+    int n = c->n_cameras < TALK_CH_MAX ? c->n_cameras : TALK_CH_MAX;
+    memset(cams, 0, sizeof cams);
+    for (int i = 0; i < n; ++i) {
+        snprintf(cams[i].url, sizeof cams[i].url, "%s", c->cameras[i].url);
+        snprintf(cams[i].mode, sizeof cams[i].mode, "%s", c->cameras[i].talk[0] ? c->cameras[i].talk : "auto");
+        cams[i].enabled = c->cameras[i].enabled;
+    }
+    talk_apply(cams, n);
+    memset(cams, 0, sizeof cams);
+}
+
 /* ---- the alarm rules' actions (alarm.h), on its worker thread ---------------------- */
 
 static void alarm_buzzer(void *user, int on)
@@ -594,6 +612,7 @@ static void apply_config_(void)
     onvif_ev_set_self_port(c.onvif_server.enabled ? c.onvif_server.port : 0);
     int failed = channels_apply(&cc);
     apply_ptz(&c);
+    apply_talk(&c);
     alarm_apply(&c);
     apply_output(c.display.output);
     apply_output_adj(&c.display, 0);
@@ -813,6 +832,7 @@ int main(int argc, char **argv)
         ptz_names_path(ptz_path, sizeof ptz_path);
         ptz_start(ptz_path);
         apply_ptz(&running);
+        apply_talk(&running);
         alarm_set_ops(&k_alarm_ops);
         alarm_apply(&running);
         if (alarm_start() < 0) vg_log("alarm: cannot start its worker; the alarm rules do nothing");
@@ -842,6 +862,7 @@ int main(int argc, char **argv)
         api_stop();
         alarm_stop();
         ptz_shutdown();                 /* every move stopped before the channels go */
+        talk_shutdown();                /* every camera told to stop talking */
         snapshot_stop();
         disc_shutdown();
         mgmt_stop();

@@ -36,7 +36,7 @@
 
 #define BODY_MAX        (64u << 10)  /* a full configuration is ~10 KiB */
 #define WS_MAX          6            /* each holds a CivetWeb worker (of its server) and a writer */
-#define THREADS         "8"          /* WebSockets here + room for plain requests */
+#define THREADS         "12"         /* WebSockets here, talk's (api_talk.c) + room for plain requests */
 #define PUSH_MS         200
 #define STATUS_SECS     1
 #define FAIL_FREE       5            /* failed logins in a row (per address) that start a lockout */
@@ -155,6 +155,7 @@ static _Thread_local char     t_sess[72];  /* the web server's session, when it 
 
 const char *api_request_user(void) { return t_user; }
 unsigned    api_request_perms(void) { return t_perms; }
+const char *api_request_session(void) { return t_sess; }
 
 void api_request_as(const char *user, unsigned perms, const char *session)
 {
@@ -714,6 +715,7 @@ static int request_handler(struct mg_connection *conn, void *cbdata)
     if ((rc = api_rec_request(conn, uri, m))) return rc;
     if ((rc = api_snap_request(conn, uri, m)) != 0) return rc;
     if ((rc = api_ptz_request(conn, uri, m)) != 0) return rc;
+    if ((rc = api_talk_request(conn, uri, m)) != 0) return rc;
     if ((rc = api_alarm_request(conn, uri, m)) != 0) return rc;
     if (!strncmp(uri, "/api/v1/discovery", 17) || !strncmp(uri, "/api/v1/channels/", 17) ||
         !strncmp(uri, "/api/v1/devices/", 16))
@@ -883,7 +885,7 @@ static void *writer(void *arg)
  * cached Basic credentials with it: a page from elsewhere must not get to
  * read the NVR's status through the user's login. Clients that are not
  * browsers send no Origin. */
-static int origin_ok(const struct mg_connection *conn)
+int api_origin_ok(const struct mg_connection *conn)
 {
     const char *origin = mg_get_header(conn, "Origin");
     const char *host = mg_get_header(conn, "Host");
@@ -900,7 +902,7 @@ static int ws_connect(const struct mg_connection *conn, void *cbdata)
         send_denied((struct mg_connection *)conn, PERM_LIVE);
         return 1;
     }
-    if (!origin_ok(conn)) {
+    if (!api_origin_ok(conn)) {
         vg_log("api: WebSocket from %s refused: Origin %s is not this host",
                mg_get_request_info(conn)->remote_addr, mg_get_header(conn, "Origin"));
         return 1;
@@ -1092,6 +1094,7 @@ void api_mount(struct mg_context *ctx)
 {
     mg_set_request_handler(ctx, "/api/v1", request_handler, NULL);
     mg_set_websocket_handler(ctx, "/api/v1/ws", ws_connect, ws_ready, ws_data, ws_close, NULL);
+    api_talk_mount(ctx);
     pthread_mutex_lock(&g_mount_lock);
     if (g_ws_users++ == 0) {
         if (!g_t0) g_t0 = mono();
@@ -1134,6 +1137,7 @@ void api_unmount(void)
 }
 
 void api_session_check(int (*alive)(const char *sess)) { g_sess_alive = alive; }
+int  api_session_alive(const char *sess) { return !g_sess_alive || g_sess_alive(sess); }
 
 void api_qos_listeners(const struct mg_context *ctx, qos_class_t c)
 {

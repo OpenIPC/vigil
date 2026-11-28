@@ -40,9 +40,10 @@ unsigned api_perm_needed(const char *method, const char *uri)
     /* The alarms listed, and acknowledging them: whoever watches the screen. */
     if (at(uri, "/api/v1/alarms")) return PERM_LIVE;
     if (!strcmp(uri, "/api/v1/schema") || !strcmp(uri, "/api/v1/me") || at(uri, "/api/v1/jobs")) return 0;
-    /* Every permission the API itself knows: "remote" is the zero
-     * channel's (web.c), and a group with all the others always could. */
-    if (!strcmp(uri, "/api/v1/config")) return get ? PERM_SYSTEM : PERM_ALL & ~PERM_REMOTE;
+    /* Every permission over the configuration: "remote" (the zero
+     * channel's, web.c) and "talk" give no say in it, and a group with
+     * all the others always could. */
+    if (!strcmp(uri, "/api/v1/config")) return get ? PERM_SYSTEM : PERM_ALL & ~(PERM_REMOTE | PERM_TALK);
     if (!strncmp(uri, "/api/v1/config/", 15)) {
         for (size_t i = 0; i < sizeof SECTIONS / sizeof SECTIONS[0]; ++i)
             if (!strcmp(uri + 15, SECTIONS[i].key)) return SECTIONS[i].perm;
@@ -75,6 +76,10 @@ unsigned api_perm_needed(const char *method, const char *uri)
     /* Moving a camera is its own permission, reading its PTZ too. */
     used = 0;
     if (sscanf(uri, "/api/v1/channels/%d/ptz%n", &ch, &used) == 1 && used && !uri[used]) return PERM_PTZ;
+    /* Talking to a camera is heard wherever it stands: its own, apart
+     * from watching it; asking whether it can, too. */
+    used = 0;
+    if (sscanf(uri, "/api/v1/channels/%d/talk%n", &ch, &used) == 1 && used && !uri[used]) return PERM_TALK;
     if (!strncmp(uri, "/api/v1/discovery", 17) || at(uri, "/api/v1/channels")) return PERM_CAMERAS;
     if (!strncmp(uri, "/api/v1/users", 13) || !strncmp(uri, "/api/v1/groups", 14)) return PERM_USERS;
     return PERM_SYSTEM;

@@ -62,8 +62,9 @@
 
 /* Each WebSocket holds a worker: KVM_CLIENTS zero channels, up to 8 live
  * views, the API's status WebSockets (6, shared with the API's port),
- * and a few for pages, logins and API calls. */
-#define THREADS      "20"
+ * up to 4 talking to cameras (shared too), and a few for pages, logins
+ * and API calls. */
+#define THREADS      "24"
 #define SESS_MAX     16
 #define SESS_SECS    (12 * 3600)    /* a login lasts this long at most */
 #define COOKIE       "vigil_zc"

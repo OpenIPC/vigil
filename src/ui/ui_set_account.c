@@ -43,6 +43,7 @@ static const char *perm_label(const char *name)
         { "live", "Live" }, { "playback", "Playback" }, { "ptz", "PTZ" }, { "cameras", "Cameras" },
         { "storage", "Storage" }, { "network", "Network" }, { "system", "System" }, { "users", "Users" },
         { "remote", "Remote" }, { "backup", "Backup" },
+        { "talk", "Talk" },
     };
     for (size_t i = 0; i < sizeof m / sizeof m[0]; ++i)
         if (!strcmp(m[i].k, name)) return m[i].v;

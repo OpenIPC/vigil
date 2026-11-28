@@ -323,7 +323,7 @@ static void *worker(void *arg)
         while (!s->quit && !g_down && s->st.state == TALK_S_TALKING) {
             long long now = mono_ms();
             if (!s->closing && now - s->last_write_ms > TALK_IDLE_MS) {
-                snprintf(err, sizeof err, "no sound from %s for %d s", s->owner, TALK_IDLE_MS / 1000);
+                snprintf(err, sizeof err, "no sound from the talker for %d s", TALK_IDLE_MS / 1000);
                 break;
             }
             if (s->q_n >= frame || (s->closing && s->q_n > 0)) {
