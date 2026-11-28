@@ -309,6 +309,17 @@ without re-encoding:
 - Destinations: the browser (download), a USB stick on the recorder, a
   share. A watermark-free file: the recorder signs nothing yet.
 
+To a USB stick or a share, exports are **backup jobs** in vigild
+([management.md](management.md#backup), `src/core/backup.c`): a job reads
+the store through `src/core/bak_rec.c` (the spans, sizes estimated from the
+chunk table; the cut at a size; the export above, fragment by fragment
+into a file), paced to a rate and held back while the writer's queue is
+over half full, so recording never waits for it. A size cut or a format
+change ends a file at a fragment's start, and the next file starts with
+that fragment (`rec_q_plan`'s `cont`), so the parts hold every frame once.
+Files are `CAM<n>_<name>_<YYYYmmdd-HHMMSS>-<HHMMSS>.mp4`. The browser's
+download stays `GET /api/v1/record/export.mp4`.
+
 ## The API
 
 Under `/api/v1/record/` (permission `playback`):
@@ -365,7 +376,8 @@ from the file names and the frame count, but not planned.)
    ring and quota order, a 24 h range export across chunks with gaps.
 2. **Playback**: on the screen (timeline, calendar, speeds, four cameras)
    and in the browser (MSE player in the web UI, sub-stream and keyframe
-   modes), classic MP4 export, export to USB and shares.
+   modes), classic MP4 export, export to USB and shares (built: the
+   backup jobs, fMP4 only so far).
 3. **Events**: camera events (NETIP alarms, ONVIF events) into the log and
    the timeline, event recording with pre/post, search by type.
 4. **More**: sub-stream recording, RTSP playback and ONVIF Profile G,

@@ -121,6 +121,51 @@ opens again when the job ends), its partitions are unmounted, and then:
 waits for a disk as it does when one is pulled. **Mount** mounts at
 `/mnt/<dev>`, loading the filesystem's module when the kernel asks for it.
 
+## Backup
+
+Recordings copied off the recorder (the BACKUP page, [ui.md](ui.md#backup);
+`/api/v1/backup/…`, [api.md](api.md#backup)) are **jobs in vigild**
+(`src/core/backup.c`, the destinations in `src/sys/mgmt_backup.c`), not
+in the page or the API request: one worker, at most 8 queued or running,
+the last 16 remembered.
+
+**Destinations.** Every mounted disk or partition the Disk Manager lists
+(not a system device), and the network storage when mounted at
+`/mnt/nas`; the files go into `vigil-backup/` there. A read-only mount is
+listed, not usable. The disk that holds `record.path` is usable only when
+asked for twice (the screen asks; the API wants `force`): a backup there
+takes the room the oldest video would have. The API may also name a
+directory by its path, judged as a recording directory is (on a disk, not
+flash, RAM or read-only; the root filesystem only with
+`record.allow_rootfs`). On vfat a file stays under 4 GiB (4 GiB less
+64 MiB, for the moov of a classic MP4); a smaller size can be asked for.
+
+**A job** looks the recordings up first (the spans in each range, or the
+windows around the events asked for), plans the files (one per run of
+spans with no other recorded video between them, or one per span), refuses
+to start when the estimate does not fit in the free room, then writes
+them one after the other: `<name>.part`, synced and renamed when complete.
+A file is cut at a fragment where the size limit or a change of the
+stream's format falls, the next one starting with the fragment that
+starts there, so no frame is lost or written twice. A chunk that the ring
+reused while a job waited fails its file (said, the others go on); a
+destination that fills up or fails ends the job and removes the file
+under way. Cancel stops at the next write, the same.
+
+**Recording first.** The worker runs at the lowest best-effort I/O
+priority and at nice 10; it writes at most 12 MiB/s; it waits while the
+recording writer's queue is over half full (the disk cannot keep up with
+both: "waiting: recording is busy"); and every 8 MiB written is synced and
+dropped from the page cache, so a 4 GiB backup does not push the
+recorder's own buffers out of 84 MB of RAM.
+
+**Safe to remove.** A job that asked for it unmounts its disk when it ends
+well (and no other backup goes there): "sdb unmounted: safe to remove",
+also an event; the Jobs page offers Unmount afterwards. A disk is neither
+unmounted nor formatted while a backup writes to it, and vigild's stop
+cancels a backup under way (waiting 2 s for a write to a stick that went
+away).
+
 ## Disk maintenance
 
 **SMART** is read by vigild itself: the firmware has no room for

@@ -310,7 +310,10 @@ alarm center, QoS), `system` (time, host name, the UI's settings, the whole
 configuration), `users` (accounts, and the `api`, `web` and
 `rtsp_server` sections, which decide who gets in at all), `remote` (the [zero
 channel](#zero-channel): the screen, mouse and keyboard from a browser,
-which is the console). Two groups always exist: **admin**, every
+which is the console), `backup` (copying recordings to files on the
+recorder's disks and shares, [Backup](#backup): apart from `storage`,
+which formats disks, and from `playback`, which is enough to download a
+recording to the browser). Two groups always exist: **admin**, every
 permission, which cannot be changed or deleted, and **user**, live view
 and playback to start with, which can be changed but not deleted. At most
 16 groups and 32 users; user and group names are 1 to 31 of `a-z 0-9 _ . -`.
@@ -671,6 +674,7 @@ Errors are `{"error": "…"}`; validation errors add a list:
 | `POST /api/v1/discovery/autoadd` | Add every new device to the empty channels. |
 | `POST /api/v1/devices/test` | Connect to a camera described by hand: codec and size, or why not. |
 | `GET /api/v1/record/…` | The recordings: status, days, spans, events, MSE pieces, export ([Recordings](#recordings)). |
+| `… /api/v1/backup/…` | Backups to the recorder's disks and shares: destinations, search, jobs ([Backup](#backup)). |
 
 A `PUT` is validated as a whole (every error is reported, at most 16 listed,
 `more_errors` counts the rest); unknown keys are errors here, to catch
@@ -1110,6 +1114,37 @@ default) or `sub`. Reading needs `playback`. With no pool mounted (no
 # today's spans of camera 1, then 10 minutes of it as a file
 curl -u root:pw "http://nvr:8080/api/v1/record/spans?camera=1&from=$(date -d 00:00 +%s)&to=$(date +%s)"
 curl -u root:pw -OJ "http://nvr:8080/api/v1/record/export.mp4?camera=1&from=1795700000&to=1795700600"
+```
+
+## Backup
+
+Recordings copied to files on a disk or share of the recorder, by jobs
+that run in vigild ([management.md](management.md#backup)): a client
+that goes away changes nothing. Permission `backup`. To download a range
+to the browser instead, `GET /api/v1/record/export.mp4` (above,
+`playback`). Times are Unix seconds, cameras 1-based.
+
+| Method and path | |
+|---|---|
+| `GET /api/v1/backup/destinations` | `{"destinations": [{"id", "label", "mount", "fs", "total", "available", "removable", "recording", "usable", "split_4g", "why"}]}`: the mounted disks and partitions (not the system's), and `nas` when the network storage is mounted; usable ones first, the recording disk after them. `why`: not usable (read-only), or the warning for the recording disk. |
+| `POST /api/v1/backup/destinations/<id>/eject` | Unmount that destination's disk (all its partitions): `202 {"job"}`, a [management job](#management). `409` while a backup writes to it; `400` for the share. |
+| `GET /api/v1/backup/search?cameras=&stream=&from=&to=&events=` | What a backup would hold: `{"spans": [{"camera", "stream", "from", "to", "bytes", "events"}], "bytes"}`. `cameras` `1,2,5` or `all` (default); `events` `any` or a list of types (`motion,human`): only the windows around them (5 s before, 10 s after), with the types inside; `bytes` an estimate from the chunk table. |
+| `POST /api/v1/backup/jobs` | Queue a backup → `202` with the job. The body: `cameras` (a list, or `"all"`) with `from` and `to`, or `spans` (`[{"camera", "from", "to", "stream"}]`, a search's choice); `stream` (`main`, `sub`); `events` (`true` for any, or a list of types) with `pre` and `post` (seconds, default 5 and 10); `layout` (`frag`, the default; `faststart` fails until the store makes classic MP4); `gaps` (`keep`, the default: one file per run of spans with nothing else recorded between them, the gaps on its clock; `remove`; `split`: a file per span); `split_mb` (the largest file, MiB; 0 auto: under 4 GiB on vfat); `dest` (an `id` from `destinations`, or the absolute path of a directory, judged as `record.path` would be); `force` (onto the recording disk); `eject` (unmount the disk when done). `400` with the field; `409` when 8 backups are queued already; `503` without recordings. |
+| `GET /api/v1/backup/jobs` | `{"jobs": [...]}`, the last 16, newest first. |
+| `GET /api/v1/backup/jobs/<id>` | One job, with its `files` (`[{"name", "camera", "stream", "from", "to", "bytes", "estimate", "state"}]`, `state` `waiting`, `writing`, `done`, `failed`, `empty`). |
+| `DELETE /api/v1/backup/jobs/<id>` | Cancel it (queued or running: the file being written is removed, the done ones stay), or forget it once it ended (`{"id", "state": "forgotten"}`). |
+
+A job: `{"id", "state": "queued" | "running" | "done" | "failed" | "cancelled", "dest", "label", "dir", "user", "cameras", "from", "to", "events", "layout", "gaps", "eject", "ejected", "planned", "files_total", "files_done", "files_failed", "current", "bytes_total", "bytes_done", "current_bytes", "current_estimate", "progress", "speed" (bytes/s), "eta" (s), "held" (waiting for the recording writer), "created", "started", "finished", "message"}`.
+A job is `done` when its files are written even if some could not be read
+(a chunk the ring reused meanwhile: `files_failed`, said in `message`), and
+`failed` when nothing was there, the destination had no room for the
+estimate, or it filled up or failed while writing.
+
+```sh
+# the last hour of cameras 1 and 2 to the USB stick, unmounted when done
+curl -u root:pw -X POST http://nvr:8080/api/v1/backup/jobs \
+     -d "{\"cameras\": [1, 2], \"from\": $(($(date +%s) - 3600)), \"to\": $(date +%s), \"dest\": \"sdb1\", \"eject\": true}"
+curl -u root:pw http://nvr:8080/api/v1/backup/jobs/1
 ```
 
 ## Inside
