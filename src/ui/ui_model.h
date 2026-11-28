@@ -470,6 +470,78 @@ typedef struct {
     void (*listening)(int server, ui_listen_t *out);
 } ui_mgmt_t;
 
+/* ---- backup (backup.h, mgmt_backup.h) ------------------------------------------------ */
+
+/* Times are UTC microseconds, cameras 1-based, streams 0 main, 1 sub.
+ * Event types are the recording store's (1 motion .. 10 disk), as bits
+ * 1u << type. */
+#define UI_BAK_EV_TYPES 11
+enum { UI_BAK_LAYOUT_FRAG, UI_BAK_LAYOUT_FASTSTART };
+enum { UI_BAK_GAPS_KEEP, UI_BAK_GAPS_REMOVE, UI_BAK_GAPS_SPLIT };
+enum { UI_BAK_QUEUED, UI_BAK_RUNNING, UI_BAK_DONE, UI_BAK_FAILED, UI_BAK_CANCELLED };
+enum { UI_BAK_F_WAITING, UI_BAK_F_WRITING, UI_BAK_F_DONE, UI_BAK_F_FAILED, UI_BAK_F_EMPTY };
+
+typedef struct {
+    int                cam, stream;
+    unsigned long long from_us, to_us, bytes;   /* bytes: an estimate */
+    unsigned           events;
+} ui_bak_row_t;
+
+typedef struct {
+    char               id[32], label[64], fs[16];
+    unsigned long long total, avail;
+    int                removable, recording, usable;
+    char               why[96];
+} ui_bak_dest_t;
+
+typedef struct {
+    const ui_bak_row_t *rows;           /* the spans chosen */
+    int                 n;
+    unsigned            events;         /* 0: as they are; else only around these */
+    int                 layout, gaps, eject, force;
+    char                dest[32];
+    char                user[32];       /* who asked ("" with the login off) */
+} ui_bak_req_t;
+
+typedef struct {
+    unsigned           id;
+    int                state;           /* UI_BAK_QUEUED .. */
+    char               dest[32], label[64], msg[200];
+    int                planned, n_files, files_done, files_failed, cur;     /* cur -1: none */
+    unsigned long long total, done, cur_bytes, cur_est;
+    unsigned           bps;
+    long               eta;             /* s, -1 unknown */
+    int                held, eject, ejected;
+    long long          created, started, finished;
+} ui_bak_job_t;
+
+typedef struct {
+    char               name[96];
+    int                state;           /* UI_BAK_F_* */
+    unsigned long long est, bytes;
+} ui_bak_file_t;
+
+#define UI_BAK_JOBS 16
+
+typedef struct {
+    int (*available)(void);             /* there are recordings to back up (a store) */
+    /* Days of a month with video on any of `cams` (bit cam-1). 0, or -1. */
+    int (*days)(unsigned cams, int stream, int year, int month, uint32_t *mask);
+    /* The spans of `cams` in [from, to), at most `max`; how many there
+     * are (may be more than max), or -1 (no recordings here). */
+    int (*search)(unsigned cams, int stream, unsigned long long from_us, unsigned long long to_us, unsigned events,
+                  ui_bak_row_t *out, int max);
+    int (*dests)(ui_bak_dest_t *out, int max);              /* usable first */
+    int (*start)(const ui_bak_req_t *r, char *err, size_t cap);    /* the job's id, or < 0 with err */
+    int (*jobs)(ui_bak_job_t *out, int max);                /* newest first */
+    /* A job and up to `max` of its files from `first` (*n: copied); -1 when gone. */
+    int (*job)(unsigned id, ui_bak_job_t *out, ui_bak_file_t *files, int first, int max, int *n);
+    int (*cancel)(unsigned id);
+    int (*forget)(unsigned id);
+    /* Unmount the disk of a destination: a management job (ui_mgmt_t.job). */
+    int (*eject)(const char *dest, char *err, size_t cap);
+} ui_backup_t;
+
 typedef struct ui_model {
     /* platform */
     const char *role;           /* "NVR" / "DVR" */
@@ -548,6 +620,9 @@ typedef struct ui_model {
     int  (*out_margins)(int top, int bottom, int left, int right);     /* % of the output */
     int  (*out_picture)(const char *preset);
     int  (*out_volume)(int volume, int mute);
+
+    /* Backup (NULL: none in this build). */
+    const ui_backup_t *backup;
 } ui_model_t;
 
 enum { UI_OUT_MARGINS = 1u, UI_OUT_PICTURE = 2u, UI_OUT_AUDIO = 4u };

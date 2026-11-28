@@ -12,4 +12,7 @@ int ui_bridge_init(ui_model_t *m);
 /* The management pages' part of the model (ui_mgmt.c). */
 const ui_mgmt_t *ui_mgmt_model(void);
 
+/* The Backup page's part (ui_bak.c). */
+const ui_backup_t *ui_backup_model(void);
+
 #endif /* UI_BRIDGE_H */

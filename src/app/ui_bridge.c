@@ -658,6 +658,7 @@ int ui_bridge_init(ui_model_t *m)
     m->disc_assign_manual = disc_assign_manual_ui;
     g_ev_cursor = 0;                    /* every event still kept, the start-up ones too */
     m->mgmt = ui_mgmt_model();
+    m->backup = ui_backup_model();
     m->out_adj_caps = out_adj_caps;
     m->out_margins = out_margins;
     m->out_picture = out_picture;

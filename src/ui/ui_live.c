@@ -74,6 +74,7 @@ static struct {
     lv_obj_t  *scr, *grid, *clock, *summary;
     lv_group_t *group;                  /* the grid, then the navigation bar */
     int        sel_ch;                  /* the tile the keyboard selected (its channel) */
+    int        ctx_ch;                  /* the context menu's camera: the tile it opened on */
     lv_obj_t  *nav, *nav_page, *nav_prev, *nav_next, *nav_pin;
     lv_obj_t  *arrow[2];                /* previous / next page, at the screen's edges */
     lv_point_t arrow_pt;                /* where the pointer was */
@@ -1069,6 +1070,47 @@ static void split_open(lv_obj_t *item)
     ui_popup_sub_place(cur);
 }
 
+/* Back up: the last minutes of the tile's camera, to the first USB disk
+ * or share (ui_backup_quick), with the backup permission. */
+static void backup_now(void *arg)
+{
+    intptr_t v = (intptr_t)arg;
+    ui_backup_quick((int)(v / 1000), (int)(v % 1000));
+}
+
+static void backup_pick_cb(lv_event_t *e)
+{
+    intptr_t min = (intptr_t)lv_event_get_user_data(e), ch = L.ctx_ch;
+    ui_popup_close();
+    ui_with_perm(UI_PERM_BACKUP, backup_now, (void *)(ch * 1000 + min));
+}
+
+static void backup_open(lv_obj_t *item)
+{
+    lv_obj_t *sub = ui_popup_sub(item, 220);
+    static const struct { int min; const char *text; } T[] = {
+        { 5, "Last 5 minutes" }, { 15, "Last 15 minutes" }, { 60, "Last hour" },
+    };
+    for (size_t i = 0; i < sizeof T / sizeof T[0]; ++i) {
+        lv_obj_t *b = menu_item(sub, NULL, T[i].text, 0, -1);
+        lv_obj_add_event_cb(b, backup_pick_cb, LV_EVENT_CLICKED, (void *)(intptr_t)T[i].min);
+    }
+    ui_popup_sub_place(NULL);
+}
+
+/* The camera of the tile at `at` (else the one selected), -1 none. */
+static int ch_at(const lv_point_t *at)
+{
+    for (int i = 0; at && i < L.n_cells; ++i) {
+        lv_area_t a;
+        lv_obj_get_coords(L.cells[i].obj, &a);
+        if (L.cells[i].ch >= 0 && !lv_obj_has_flag(L.cells[i].obj, LV_OBJ_FLAG_HIDDEN) && at->x >= a.x1 &&
+            at->x <= a.x2 && at->y >= a.y1 && at->y <= a.y2)
+            return L.cells[i].ch;
+    }
+    return L.sel_ch;
+}
+
 /* Main menu, Channels, Playback, Record, PTZ, Display, Split, Exit:
  * nothing else (full screen is a double click or Enter, pages the edge arrows or
  * PgUp/PgDn, pinning the bar its own button). */
@@ -1079,6 +1121,15 @@ void ui_live_context_menu(const lv_point_t *at)
     if (section_of("cameras") >= 0) menu_item(panel, LV_SYMBOL_VIDEO, "Channels", ACT_CHANNELS, -1);
     menu_item_later(panel, LV_SYMBOL_PLAY, "Playback");
     if (section_of("record") >= 0) menu_item(panel, LV_SYMBOL_SAVE, "Record", ACT_RECORD, -1);
+    L.ctx_ch = ch_at(at);
+    if (ui_model()->backup && L.ctx_ch >= 0 && ui_channel(L.ctx_ch) && ui_channel(L.ctx_ch)->configured) {
+        char t[48];
+        snprintf(t, sizeof t, "Back up CAM %d", L.ctx_ch + 1);
+        lv_obj_t *bk = menu_item(panel, LV_SYMBOL_DOWNLOAD, t, 0, -1);
+        lv_obj_set_flex_grow(ui_btn_label(bk), 1);
+        ui_label(bk, LV_SYMBOL_RIGHT, VG_FONT_SM_LV, UI_C(TEXT2));
+        ui_popup_sub_item(bk, backup_open);
+    }
     menu_item_later(panel, LV_SYMBOL_GPS, "PTZ");
     menu_item(panel, LV_SYMBOL_SETTINGS, "Display", ACT_DISPLAY, -1);
     if (!ui_model()->fixed_tiles) {

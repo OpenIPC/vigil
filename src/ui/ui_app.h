@@ -260,6 +260,14 @@ void ui_chan_title(int ch, char *buf, size_t cap);
 /* What a channel is doing, in words ("Live", "Authentication error", ...). */
 const char *ui_chan_status_word(const ui_chan_t *st);
 
+/* BACKUP (ui_backup.c): search the recordings, back them up to a USB disk
+ * or a share, follow the jobs. */
+void      ui_backup_open(void);
+/* Back up the last `minutes` of channel `ch` (0-based) to the first
+ * destination that is not the recording disk: the job's id, or -1 (a
+ * toast says why). */
+int       ui_backup_quick(int ch, int minutes);
+
 /* Channels: the cameras found on the network and the channels, in two
  * panes (ui_channels.c); what "Channels" and CAMERA open. */
 void ui_channels_open(void);
