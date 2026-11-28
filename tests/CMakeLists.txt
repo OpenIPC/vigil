@@ -218,6 +218,11 @@ if(Python3_FOUND)
     add_test(NAME ptz_e2e
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/ptz_test.py $<TARGET_FILE:vigild>
                      ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264)
+    # The cameras' detection settings through the API against fake XM and
+    # ONVIF cameras; the AI page's event search and statistics.
+    add_test(NAME detect_e2e
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/detect_test.py $<TARGET_FILE:vigild>
+                     ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264)
     # The firmware upgrade through the API on a fake system, with a fake
     # sysupgrade that stops vigild as the real one does.
     add_test(NAME fwup_e2e

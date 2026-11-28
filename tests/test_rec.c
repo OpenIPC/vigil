@@ -18,12 +18,16 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "ai_events.h"
 #include "au_norm.h"
+#include "hal_capture.h"
+#include "logbook.h"
 #include "mp4.h"
 #include "rec_fmt.h"
 #include "rec_pool.h"
 #include "rec_read.h"
 #include "rec_store.h"
+#include "snap_store.h"
 #include "sps.h"
 
 static int g_fail, g_checks;
@@ -1091,6 +1095,122 @@ static int bench(const char *dir, int secs)
     return 0;
 }
 
+/* ai_events.c reads the configuration, whose URL check can make a capture source: no HAL here. */
+int hal_cap_start(int in, int ch, hal_cap_cb cb, void *user) { (void)in; (void)ch; (void)cb; (void)user; return -1; }
+void hal_cap_stop(int in) { (void)in; }
+
+/* ---- the AI page's search and statistics (ai_events.h) ------------------------------- */
+
+static void test_ai_events(void)
+{
+    char dir[600], snaps[700];
+    snprintf(dir, sizeof dir, "%s/ai", g_work);
+    snprintf(snaps, sizeof snaps, "%s/ai-snaps", g_work);
+    rm_rf(dir);
+    rm_rf(snaps);
+    mkdir(snaps, 0755);
+    rec_pool_t p;
+    rec_pool_init(&p);
+    rec_pool_cfg_t cfg = pool_cfg(dir, 1, 8);
+    CHECK(mount_full(&p, &cfg) == 0, "a pool for the events: %s", p.why);
+    time_t t0 = (time_t)(T0 / 1000000);
+    record(&p, &g_h264, 0, T0, 20);
+    /* CAM1: motion at +2 s (recorded), human at +3 h; CAM2: vehicle at +1 h,
+     * +25 h (the next day); CAM3 a disk event that is not the cameras'. */
+    rec_pool_event(&p, 0, REC_EV_MOTION, 1, T0 + 2000000);
+    rec_pool_event(&p, 0, REC_EV_MOTION, 0, T0 + 6000000);
+    rec_pool_event(&p, 1, REC_EV_VEHICLE, 1, T0 + 3600000000ull);
+    rec_pool_event(&p, 1, REC_EV_VEHICLE, 0, T0 + 3601000000ull);
+    rec_pool_event(&p, 0, REC_EV_HUMAN, 1, T0 + 3 * 3600000000ull);
+    rec_pool_event(&p, 0, REC_EV_HUMAN, 0, T0 + 3 * 3600000000ull + 2000000);
+    rec_pool_event(&p, 1, REC_EV_VEHICLE, 1, T0 + 25 * 3600000000ull);
+    rec_pool_event(&p, 1, REC_EV_VEHICLE, 0, T0 + 25 * 3600000000ull + 1000000);
+    rec_pool_event(&p, 2, REC_EV_DISK, 1, T0 + 4 * 3600000000ull);
+    rec_pool_tick(&p, t0 + 30 * 3600, T0 + 30 * 3600000000ull);
+
+    /* The alarm log: the same CAM1 motion (not twice), and CAM4's line
+     * crossing from before the disk. */
+    logbook_conf_t lc = { "ai-test", 100, 0, 0, 0, 0, 0 };
+    logbook_t *lb = logbook_create(&lc);
+    logrec_t r;
+    memset(&r, 0, sizeof r);
+    r.time = t0 + 3;
+    r.ch = 1;
+    r.active = 1;
+    snprintf(r.type, sizeof r.type, "motion");
+    logbook_push(lb, &r);
+    r.time = t0 - 600;
+    r.ch = 4;
+    snprintf(r.type, sizeof r.type, "line_crossing");
+    logbook_push(lb, &r);
+    r.active = 0;
+    r.time = t0 - 590;
+    logbook_push(lb, &r);
+    r.time = t0 - 100;
+    r.active = 1;
+    snprintf(r.type, sizeof r.type, "offline");
+    logbook_push(lb, &r);
+
+    /* CAM1's motion picture, and one of CAM2 too late for its event. */
+    char name[SNAP_NAME_MAX], err[128];
+    snap_name(name, sizeof name, 1, t0 + 4, 120, "motion");
+    CHECK(snap_save(snaps, name, "\xff\xd8\xff\xd9", 4, err, sizeof err) == 0, "a picture: %s", err);
+    char late[SNAP_NAME_MAX];
+    snap_name(late, sizeof late, 2, t0 + 3600 + 300, 0, "vehicle");
+    snap_save(snaps, late, "\xff\xd8\xff\xd9", 4, err, sizeof err);
+
+    ai_sources_t src = { &p, lb, snaps };
+    ai_query_t q = { t0 - 3600, t0 + 2 * 86400, 0, 0, 0 };
+    ai_event_t ev[16];
+    int n = ai_events_search(&src, &q, ev, 16);
+    CHECK(n == 5, "five camera events: the disk's not, the log's motion once: %d", n);
+    CHECK(n == 5 && ev[0].cam == 2 && ev[0].type == REC_EV_VEHICLE && ev[0].time == t0 + 25 * 3600,
+          "newest first: CAM2's vehicle the next day");
+    CHECK(n == 5 && ev[4].cam == 4 && ev[4].type == REC_EV_LINE && ev[4].from_log && !ev[4].recorded,
+          "oldest: CAM4's line crossing, only in the alarm log");
+    CHECK(n == 5 && ev[3].cam == 1 && ev[3].type == REC_EV_MOTION && ev[3].recorded && ev[3].dur_ms == 4000 &&
+              !ev[3].from_log && !strcmp(ev[3].snapshot, name), "CAM1's motion: recorded, 4 s, its picture %s",
+          n == 5 ? ev[3].snapshot : "");
+    int veh = -1;
+    for (int i = 0; i < n; ++i)
+        if (ev[i].cam == 2 && ev[i].time == t0 + 3600) veh = i;
+    CHECK(veh >= 0 && !ev[veh].snapshot[0], "a picture 5 min later is not the event's");
+
+    ai_query_t q2 = q;
+    q2.cams = 1u << 1;
+    q2.oldest_first = 1;
+    n = ai_events_search(&src, &q2, ev, 16);
+    CHECK(n == 2 && ev[0].time < ev[1].time && ev[0].cam == 2, "CAM2 only, oldest first: %d", n);
+    q2.cams = 0;
+    q2.types = 1u << REC_EV_HUMAN | 1u << REC_EV_LINE;
+    n = ai_events_search(&src, &q2, NULL, 0);
+    CHECK(n == 2, "people and lines: %d", n);
+
+    ai_stats_t st;
+    CHECK(ai_stats_init(&st, t0, t0 + 2 * 86400, 86400) == 0 && st.n_buckets >= 2 && st.n_buckets <= 3,
+          "days: %d buckets", st.n_buckets);
+    CHECK(ai_stats_collect(&src, &q, &st) == 0, "collected");
+    CHECK(st.total[REC_EV_VEHICLE] == 2 && st.total[REC_EV_HUMAN] == 1 && st.total[REC_EV_MOTION] == 1 &&
+              st.by_cam[2][REC_EV_VEHICLE] == 2 && st.total[REC_EV_DISK] == 0,
+          "totals: 2 vehicles, 1 person, 1 motion (%u %u %u)", st.total[REC_EV_VEHICLE], st.total[REC_EV_HUMAN],
+          st.total[REC_EV_MOTION]);
+    unsigned sum = 0;
+    for (int b = 0; b < st.n_buckets; ++b) sum += st.by_bucket[b][REC_EV_VEHICLE];
+    CHECK(sum == 2 && st.by_bucket[st.n_buckets - 1][REC_EV_VEHICLE] + st.by_bucket[st.n_buckets - 2][REC_EV_VEHICLE] >= 1,
+          "vehicles over the days");
+    CHECK(ai_stats_init(&st, t0, t0 + 6 * 3600, 3600) == 0 && st.n_buckets >= 6 && ai_stats_collect(&src, &q, &st) == 0 &&
+              st.events == 3, "hours: three events in the first six hours (%u)", st.events);
+    CHECK(ai_stats_init(&st, t0, t0 + 400 * 3600, 3600) == 0 && st.n_buckets == AI_BUCKETS_MAX, "the range cut");
+    CHECK(ai_stats_init(&st, t0, t0, 3600) < 0 && ai_stats_init(&st, t0, t0 + 10, 60) < 0, "bad ranges refused");
+
+    /* No store: the alarm log alone. */
+    ai_sources_t only_log = { NULL, lb, NULL };
+    n = ai_events_search(&only_log, &q, ev, 16);
+    CHECK(n == 2, "the log alone: its motion and line crossing (%d)", n);
+    logbook_destroy(lb);
+    rec_pool_unmount(&p);
+}
+
 int main(int argc, char **argv)
 {
     g_data = argc > 1 ? argv[1] : "tests/data";
@@ -1104,6 +1224,7 @@ int main(int argc, char **argv)
     test_records();
     test_mp4();
     test_pool_basic();
+    test_ai_events();
     test_ring();
     test_rebuild();
     test_bframes();

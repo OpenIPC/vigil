@@ -95,6 +95,9 @@ int api_logs_request(struct mg_connection *conn, const char *uri, const char *me
 /* /api/v1/channels/N/ptz (api_ptz.c); 0 when `uri` is not that. */
 int api_ptz_request(struct mg_connection *conn, const char *uri, const char *method);
 
+/* /api/v1/channels/N/detection, /api/v1/ai/... (api_ai.c); 0 when not one of them. */
+int api_ai_request(struct mg_connection *conn, const char *uri, const char *method);
+
 /* /api/v1/alarms, /api/v1/alarms/ack (api_alarm.c); 0 when `uri` is not
  * one of them. api_alarm_rec_json: a history record as the API and the
  * WebSocket's "alarm" message give it. */
