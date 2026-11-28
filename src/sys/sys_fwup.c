@@ -419,8 +419,301 @@ static int member_head(const char *ap, const char *m, unsigned char *hdr)
     return n == 64 ? 0 : -1;
 }
 
-/* The build in the squashfs: copied out of member `m` from byte `off`,
- * mounted read-only, its os-release read. Fails open into to_note. */
+/* ---- a file out of a squashfs, without mounting it ---------------------------------------------
+ *
+ * The ssr621q's kernel has no loop device, so neither vigild nor
+ * sysupgrade (whose own look fails there) can mount the new rootfs to
+ * read its build. Its os-release is found by walking the squashfs (v4)
+ * instead: the superblock, the root directory, etc, os-release (a
+ * symlink followed), and its bytes in a fragment or a data block. Blocks
+ * are xz streams (OpenIPC builds squashfs with -comp xz), decompressed
+ * one at a time by the system's xzcat (busybox has it); a block stored
+ * uncompressed is read as it is. */
+
+#define SQ_META 8192u
+
+typedef struct {
+    FILE              *f;
+    unsigned long long len;
+    int                comp;            /* 4: xz */
+    unsigned           block;           /* data block size */
+    unsigned long long root, inode_tbl, dir_tbl, frag_tbl;
+} sq_t;
+
+typedef struct {
+    int                type;            /* 1 dir, 2 file, 3 symlink (extended ones folded in) */
+    unsigned           start, offset;   /* dir: listing's block and offset */
+    unsigned long long size;            /* dir: listing's size + 3; file: bytes */
+    unsigned long long blocks;          /* file: its first data block */
+    unsigned           frag, frag_off;  /* file: fragment, 0xFFFFFFFF none */
+    unsigned           bsize0;          /* file: the first block's stored size */
+    char               target[256];     /* symlink */
+} sq_ino_t;
+
+static unsigned long long le(const unsigned char *b, int n)
+{
+    unsigned long long v = 0;
+    for (int i = n - 1; i >= 0; --i) v = v << 8 | b[i];
+    return v;
+}
+
+static int sq_pread(sq_t *s, unsigned long long at, void *buf, size_t n)
+{
+    if (at + n > s->len || fseeko(s->f, (off_t)at, SEEK_SET) != 0) return -1;
+    return fread(buf, 1, n, s->f) == n ? 0 : -1;
+}
+
+/* `n` stored bytes at `at`, decompressed (or not: `raw`) into out. The
+ * length, or -1. */
+static long sq_block(sq_t *s, unsigned long long at, size_t n, int raw, unsigned char *out, size_t cap)
+{
+    unsigned char *in = malloc(n ? n : 1);
+    if (!in || sq_pread(s, at, in, n) < 0) {
+        free(in);
+        return -1;
+    }
+    if (raw) {
+        size_t k = n < cap ? n : cap;
+        memcpy(out, in, k);
+        free(in);
+        return (long)k;
+    }
+    char ip[512], op[512], msg[160];
+    sys_path(ip, sizeof ip, FW_DIR "/sq.in");
+    sys_path(op, sizeof op, FW_DIR "/sq.out");
+    FILE *f = fopen(ip, "wb");
+    int ok = f && fwrite(in, 1, n, f) == n;
+    if (f && fclose(f) != 0) ok = 0;
+    free(in);
+    long got = -1;
+    if (ok && sys_run(msg, sizeof msg, 30, "sh", "-c", "xzcat \"$1\" > \"$2\"", "sh", ip, op, NULL) == 0) {
+        FILE *g = fopen(op, "rb");
+        if (g) {
+            got = (long)fread(out, 1, cap, g);
+            fclose(g);
+        }
+    }
+    unlink(ip);
+    unlink(op);
+    return got;
+}
+
+/* `n` bytes of metadata from the block at `at` (absolute), `off` into its
+ * contents, on into the blocks after it. 0, or -1. */
+static int sq_meta(sq_t *s, unsigned long long at, unsigned off, unsigned char *out, size_t n)
+{
+    unsigned char *blk = malloc(SQ_META);
+    if (!blk) return -1;
+    size_t done = 0;
+    int rc = 0;
+    while (done < n) {
+        unsigned char h[2];
+        if (sq_pread(s, at, h, 2) < 0) {
+            rc = -1;
+            break;
+        }
+        unsigned hdr = (unsigned)le(h, 2), size = hdr & 0x7FFF;
+        long got = sq_block(s, at + 2, size, (hdr & 0x8000) != 0, blk, SQ_META);
+        if (got < 0 || off > (unsigned long)got) {
+            rc = -1;
+            break;
+        }
+        size_t k = (size_t)got - off < n - done ? (size_t)got - off : n - done;
+        memcpy(out + done, blk + off, k);
+        done += k;
+        off = 0;
+        at += 2 + size;
+    }
+    free(blk);
+    return rc;
+}
+
+static int sq_inode(sq_t *s, unsigned long long ref, sq_ino_t *ino)
+{
+    memset(ino, 0, sizeof *ino);
+    unsigned char b[64 + 256];
+    unsigned long long at = s->inode_tbl + (ref >> 16);
+    if (sq_meta(s, at, (unsigned)(ref & 0xFFFF), b, 64) < 0) return -1;
+    int t = (int)le(b, 2);
+    switch (t) {
+    case 1:
+        ino->type = 1;
+        ino->start = (unsigned)le(b + 16, 4);
+        ino->size = le(b + 24, 2);
+        ino->offset = (unsigned)le(b + 26, 2);
+        return 0;
+    case 8:
+        ino->type = 1;
+        ino->size = le(b + 20, 4);
+        ino->start = (unsigned)le(b + 24, 4);
+        ino->offset = (unsigned)le(b + 34, 2);
+        return 0;
+    case 2:
+        ino->type = 2;
+        ino->blocks = le(b + 16, 4);
+        ino->frag = (unsigned)le(b + 20, 4);
+        ino->frag_off = (unsigned)le(b + 24, 4);
+        ino->size = le(b + 28, 4);
+        ino->bsize0 = (unsigned)le(b + 32, 4);
+        return 0;
+    case 9:
+        ino->type = 2;
+        ino->blocks = le(b + 16, 8);
+        ino->size = le(b + 24, 8);
+        ino->frag = (unsigned)le(b + 44, 4);
+        ino->frag_off = (unsigned)le(b + 48, 4);
+        ino->bsize0 = (unsigned)le(b + 56, 4);
+        return 0;
+    case 3:
+    case 10: {
+        unsigned n = (unsigned)le(b + 20, 4);
+        if (n >= sizeof ino->target) return -1;
+        if (sq_meta(s, at, (unsigned)(ref & 0xFFFF), b, 24 + n) < 0) return -1;
+        memcpy(ino->target, b + 24, n);
+        ino->target[n] = 0;
+        ino->type = 3;
+        return 0;
+    }
+    default: return -1;
+    }
+}
+
+/* `name` in directory `dir`: its inode reference. */
+static int sq_lookup(sq_t *s, const sq_ino_t *dir, const char *name, unsigned long long *ref)
+{
+    if (dir->type != 1 || dir->size < 3 || dir->size > (1u << 20)) return -1;
+    size_t n = (size_t)dir->size - 3;
+    unsigned char *b = malloc(n ? n : 1);
+    if (!b || sq_meta(s, s->dir_tbl + dir->start, dir->offset, b, n) < 0) {
+        free(b);
+        return -1;
+    }
+    size_t want = strlen(name), pos = 0;
+    int rc = -1;
+    while (rc < 0 && pos + 12 <= n) {
+        unsigned count = (unsigned)le(b + pos, 4) + 1, start = (unsigned)le(b + pos + 4, 4);
+        pos += 12;
+        for (unsigned i = 0; i < count && pos + 8 <= n; ++i) {
+            unsigned off = (unsigned)le(b + pos, 2);
+            size_t len = (size_t)le(b + pos + 6, 2) + 1;
+            if (pos + 8 + len > n) break;
+            if (len == want && !memcmp(b + pos + 8, name, len)) {
+                *ref = (unsigned long long)start << 16 | off;
+                rc = 0;
+                break;
+            }
+            pos += 8 + len;
+        }
+    }
+    free(b);
+    return rc;
+}
+
+/* The first `cap` - 1 bytes of regular file `f`, NUL-terminated. */
+static long sq_file(sq_t *s, const sq_ino_t *f, char *out, size_t cap)
+{
+    unsigned char *blk = malloc(s->block);
+    if (!blk) return -1;
+    size_t want = f->size < cap - 1 ? (size_t)f->size : cap - 1;
+    long got = -1;
+    if (f->frag != 0xFFFFFFFFu && f->size < s->block) {
+        unsigned char ptr[8], e[16];
+        if (sq_pread(s, s->frag_tbl + (unsigned long long)(f->frag / 512) * 8, ptr, 8) == 0 &&
+            sq_meta(s, le(ptr, 8), (f->frag % 512) * 16, e, 16) == 0) {
+            unsigned sz = (unsigned)le(e + 8, 4);
+            got = sq_block(s, le(e, 8), sz & 0xFFFFFF, (sz & (1u << 24)) != 0, blk, s->block);
+            if (got >= 0 && (unsigned long)got >= f->frag_off + want) memmove(blk, blk + f->frag_off, want);
+            else got = -1;
+        }
+    } else {
+        got = sq_block(s, f->blocks, f->bsize0 & 0xFFFFFF, (f->bsize0 & (1u << 24)) != 0, blk, s->block);
+        if (got >= 0 && (size_t)got < want) got = -1;
+    }
+    if (got >= 0) {
+        memcpy(out, blk, want);
+        out[want] = 0;
+        got = (long)want;
+    }
+    free(blk);
+    return got;
+}
+
+/* The inode at absolute `path` (symlinks followed, a few deep). */
+static int sq_path(sq_t *s, const char *path, sq_ino_t *ino, int depth)
+{
+    char p[256], parent[256] = "";
+    snprintf(p, sizeof p, "%s", path);
+    if (sq_inode(s, s->root, ino) < 0) return -1;
+    for (char *save = NULL, *c = strtok_r(p, "/", &save); c; c = strtok_r(NULL, "/", &save)) {
+        unsigned long long ref;
+        if (sq_lookup(s, ino, c, &ref) < 0 || sq_inode(s, ref, ino) < 0) return -1;
+        if (ino->type == 3) {
+            if (depth > 4) return -1;
+            char t[512];
+            if (ino->target[0] == '/') snprintf(t, sizeof t, "%s", ino->target);
+            else snprintf(t, sizeof t, "%s/%s", parent, ino->target);
+            char rest[256] = "";
+            for (char *r = strtok_r(NULL, "", &save); r; r = NULL) snprintf(rest, sizeof rest, "/%s", r);
+            /* "a/../b" in place. */
+            char norm[512] = "", part[1024];
+            snprintf(part, sizeof part, "%s%s", t, rest);
+            for (char *sv = NULL, *q = strtok_r(part, "/", &sv); q; q = strtok_r(NULL, "/", &sv)) {
+                if (!strcmp(q, ".")) continue;
+                if (!strcmp(q, "..")) {
+                    char *sl = strrchr(norm, '/');
+                    if (sl) *sl = 0;
+                    continue;
+                }
+                size_t l = strlen(norm);
+                snprintf(norm + l, sizeof norm - l, "/%s", q);
+            }
+            return sq_path(s, norm, ino, depth + 1);
+        }
+        size_t l = strlen(parent);
+        snprintf(parent + l, sizeof parent - l, "/%s", c);
+    }
+    return 0;
+}
+
+/* `path` out of the squashfs image at `img` (under the root), into `out`.
+ * Its length, or -1 with `why`. */
+long fw_squashfs_read(const char *img, const char *path, char *out, size_t cap, char *why, size_t wcap)
+{
+    char p[512];
+    sq_t s;
+    memset(&s, 0, sizeof s);
+    s.f = fopen(sys_path(p, sizeof p, img), "rb");
+    if (!s.f) {
+        snprintf(why, wcap, "cannot open the rootfs");
+        return -1;
+    }
+    struct stat st;
+    fstat(fileno(s.f), &st);
+    s.len = (unsigned long long)st.st_size;
+    unsigned char sb[96];
+    long rc = -1;
+    if (sq_pread(&s, 0, sb, sizeof sb) < 0 || memcmp(sb, "hsqs", 4) || le(sb + 28, 2) != 4) {
+        snprintf(why, wcap, "the rootfs is not a squashfs (version 4)");
+    } else {
+        s.comp = (int)le(sb + 20, 2);
+        s.block = (unsigned)le(sb + 12, 4);
+        s.root = le(sb + 32, 8);
+        s.inode_tbl = le(sb + 64, 8);
+        s.dir_tbl = le(sb + 72, 8);
+        s.frag_tbl = le(sb + 80, 8);
+        sq_ino_t ino;
+        if (s.comp != 4) snprintf(why, wcap, "the rootfs is not xz-compressed: not read before writing");
+        else if (s.block < 4096 || s.block > (1u << 20)) snprintf(why, wcap, "the rootfs is damaged");
+        else if (sq_path(&s, path, &ino, 0) < 0 || ino.type != 2) snprintf(why, wcap, "the image has no %s", path);
+        else if ((rc = sq_file(&s, &ino, out, cap)) < 0) snprintf(why, wcap, "cannot read %s in the image", path);
+    }
+    fclose(s.f);
+    return rc;
+}
+
+/* The build in the squashfs: copied out of member `m` from byte `off`
+ * into FW_DIR, its os-release read. Fails open into to_note, as
+ * sysupgrade's own look does. */
 static void peek_rootfs(const char *ap, fw_archive_t *a, const char *m, unsigned long long off,
                         unsigned long long len)
 {
@@ -434,34 +727,18 @@ static void peek_rootfs(const char *ap, fw_archive_t *a, const char *m, unsigned
         snprintf(a->to_note, sizeof a->to_note, "not enough free memory to look inside before writing");
         return;
     }
-    char img[512], dir[512], rel[512], out[256];
+    char img[512], out[256];
     sys_path(img, sizeof img, FW_DIR "/peek.squashfs");
-    sys_path(dir, sizeof dir, FW_DIR "/peek");
-    mkdir(dir, 0700);
     char offs[24];
     snprintf(offs, sizeof offs, "%llu", off + 1);
     int rc = sys_run(out, sizeof out, TAR_TIMEOUT, "sh", "-c",
                      "gzip -dc \"$1\" | tar -xOf - \"$2\" | tail -c +\"$3\" > \"$4\"", "sh", ap, m, offs, img, NULL);
-    unsigned char magic[4] = { 0 };
-    FILE *f = rc == 0 ? fopen(img, "rb") : NULL;
-    if (f) {
-        if (fread(magic, 1, 4, f) != 4) magic[0] = 0;
-        fclose(f);
-    }
-    if (rc != 0 || memcmp(magic, "hsqs", 4)) {
-        snprintf(a->to_note, sizeof a->to_note, rc ? "could not copy the rootfs out to look at it"
-                                                   : "the rootfs is not a squashfs");
-    } else if (sys_run(out, sizeof out, 30, "mount", "-t", "squashfs", "-o", "loop,ro", img, dir, NULL) != 0) {
-        snprintf(a->to_note, sizeof a->to_note, "not readable: this kernel cannot mount the image");
-    } else {
-        char buf[2048];
-        snprintf(rel, sizeof rel, "%s/peek/etc/os-release", FW_DIR);
-        if (sys_read(rel, buf, sizeof buf) < 0 || fw_release_parse(buf, &a->to) < 0)
-            snprintf(a->to_note, sizeof a->to_note, "the image carries no build ID");
-        sys_run(out, sizeof out, 30, "umount", dir, NULL);
-    }
+    char buf[2048], why[96];
+    if (rc != 0) snprintf(a->to_note, sizeof a->to_note, "could not copy the rootfs out to look at it");
+    else if (fw_squashfs_read(FW_DIR "/peek.squashfs", "/etc/os-release", buf, sizeof buf, why, sizeof why) < 0)
+        snprintf(a->to_note, sizeof a->to_note, "%s", why);
+    else if (fw_release_parse(buf, &a->to) < 0) snprintf(a->to_note, sizeof a->to_note, "the image carries no build ID");
     unlink(img);
-    rmdir(dir);
 }
 
 int fw_archive_check(const char *path, fw_archive_t *a, char *err, size_t cap)

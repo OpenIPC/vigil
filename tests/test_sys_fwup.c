@@ -20,7 +20,6 @@ void test_sys_fwup(void);
 
 static sys_ops_t g_real;
 static char      g_peek_release[512];       /* what the mounted rootfs's os-release says */
-static int       g_mounts;
 
 /* The host's tools, but mount and umount of the peek and U-Boot's env. */
 static int t_run(const char *const *argv, const char *input, int timeout_s, char *out, size_t cap)
@@ -37,7 +36,6 @@ static int t_run(const char *const *argv, const char *input, int timeout_s, char
             fputs(g_peek_release, f);
             fclose(f);
         }
-        ++g_mounts;
         if (cap) out[0] = 0;
         return g_peek_release[0] ? 0 : 32;
     }
@@ -80,9 +78,36 @@ static void sh(const char *fmt, ...)
     if (system(cmd) != 0) CHECK(0, "setup: %s", cmd);
 }
 
+static int g_have_mksquashfs;
+
+/* A squashfs (xz) at `img` holding /etc/os-release as buildroot lays it
+ * out (a link to /usr/lib/os-release) with `release` in it, and more files
+ * beside, so the lookups walk real directories. 0, or -1 without
+ * mksquashfs. */
+static int make_squashfs(const char *img, const char *release)
+{
+    if (!g_have_mksquashfs) return -1;
+    char d[512];
+    snprintf(d, sizeof d, "%s/build-sq", fake_root);
+    sh("rm -rf '%s' && mkdir -p '%s/etc/init.d' '%s/usr/lib' '%s/usr/bin'", d, d, d, d);
+    for (int i = 0; i < 40; ++i) sh("echo file %d > '%s/etc/f%02d.conf'", i, d, i);
+    sh("head -c 300000 /dev/urandom > '%s/usr/bin/big'", d);
+    FILE *f;
+    char p[600];
+    snprintf(p, sizeof p, "%s/usr/lib/os-release", d);
+    if ((f = fopen(p, "w"))) {
+        fputs(release, f);
+        fclose(f);
+    }
+    sh("ln -s ../usr/lib/os-release '%s/etc/os-release'", d);
+    sh("rm -f '%s' && mksquashfs '%s' '%s' -comp xz -all-root -noappend -b 128K -quiet >/dev/null", img, d, img);
+    return 0;
+}
+
 /* A release archive at `rel` (under the root): firmware.bin.<soc> (a
- * uImage named for `ksoc`, then a squashfs at the next 64 KiB), its
- * .md5sum (`bad_md5`: of something else; `no_md5`: none). */
+ * uImage named for `ksoc`, then a squashfs at the next 64 KiB: a real
+ * one with g_peek_release in it where mksquashfs is there, else only its
+ * magic), its .md5sum (`bad_md5`: of something else; `no_md5`: none). */
 static void make_archive(const char *rel, const char *soc, const char *ksoc, int bad_md5, int no_md5)
 {
     char d[512];
@@ -108,8 +133,17 @@ static void make_archive(const char *rel, const char *soc, const char *ksoc, int
     for (unsigned i = 0; i < size; ++i) fputc((int)(i * 7 & 0xff), f);
     long pad = 65536 * 2 - (64 + size);
     for (long i = 0; i < pad; ++i) fputc(0xff, f);
-    fwrite("hsqs", 1, 4, f);
-    for (int i = 0; i < 50000; ++i) fputc(i & 0xff, f);
+    char sq[600];
+    snprintf(sq, sizeof sq, "%s/sq.img", d);
+    if (g_peek_release[0] && make_squashfs(sq, g_peek_release) == 0) {
+        FILE *q = fopen(sq, "rb");
+        int c;
+        while (q && (c = fgetc(q)) != EOF) fputc(c, f);
+        if (q) fclose(q);
+    } else {
+        fwrite("hsqs", 1, 4, f);
+        for (int i = 0; i < 50000; ++i) fputc(i & 0xff, f);
+    }
     fclose(f);
     if (!no_md5) {
         if (bad_md5) sh("cd '%s' && echo 0123456789abcdef0123456789abcdef'  'firmware.bin.%s > firmware.bin.%s.md5sum", d,
@@ -442,31 +476,57 @@ void test_sys_fwup(void)
           "not a manifest: %s", err);
 
     /* ---- archives ---- */
+    g_have_mksquashfs = system("command -v mksquashfs >/dev/null 2>&1 && command -v xzcat >/dev/null 2>&1") == 0;
+    if (!g_have_mksquashfs) printf("no mksquashfs or xzcat here: the rootfs is not read in these tests\n");
+    char why[128], txt[512];
+    if (g_have_mksquashfs) {
+        /* os-release out of a real squashfs: the link followed, a fragment. */
+        char img[512];
+        sys_path(img, sizeof img, FW_DIR "/t.squashfs");
+        make_squashfs(img, k_release);
+        CHECK(fw_squashfs_read(FW_DIR "/t.squashfs", "/etc/os-release", txt, sizeof txt, why, sizeof why) ==
+                  (long)strlen(k_release) && !strcmp(txt, k_release), "os-release out of a squashfs: %s", why);
+        CHECK(fw_squashfs_read(FW_DIR "/t.squashfs", "/etc/f07.conf", txt, sizeof txt, why, sizeof why) > 0 &&
+              !strcmp(txt, "file 7\n"), "another file: %s", txt);
+        CHECK(fw_squashfs_read(FW_DIR "/t.squashfs", "/usr/bin/big", txt, 100, why, sizeof why) == 99,
+              "a file of whole blocks: its start");
+        CHECK(fw_squashfs_read(FW_DIR "/t.squashfs", "/etc/none", txt, sizeof txt, why, sizeof why) < 0 &&
+              strstr(why, "no /etc/none"), "a missing file: %s", why);
+        sh("mksquashfs '%s/build-sq' '%s' -comp gzip -all-root -noappend -quiet >/dev/null", fake_root, img);
+        CHECK(fw_squashfs_read(FW_DIR "/t.squashfs", "/etc/os-release", txt, sizeof txt, why, sizeof why) < 0 &&
+              strstr(why, "not xz"), "gzip: not read (%s)", why);
+        unlink(img);
+    }
+    fake_file(FW_DIR "/t.squashfs", "not a squashfs at all");
+    CHECK(fw_squashfs_read(FW_DIR "/t.squashfs", "/etc/os-release", txt, sizeof txt, why, sizeof why) < 0 &&
+          strstr(why, "not a squashfs"), "garbage: %s", why);
+
     fw_archive_t a;
     const char *ap = "/mnt/sda1/openipc.ssr621q-nor-lite-split.tgz";
-    make_archive(ap, "ssr621q", "ssr621q", 0, 0);
-    CHECK(fw_archive_list(ap, "ssr621q", &a, err, sizeof err) == 0, "list: %s", err);
-    CHECK(a.combined && a.n == 1 && !strcmp(a.img[0].name, "firmware.bin.ssr621q") && strlen(a.img[0].md5) == 32 &&
-          a.img[0].size == 65536 * 2 + 50004 && !strcmp(a.soc, "ssr621q") && a.mtime > 0 && a.bytes > 0,
-          "a split NOR archive: %s %llu %s", a.img[0].name, a.img[0].size, a.img[0].md5);
     snprintf(g_peek_release, sizeof g_peek_release, "%s", "BUILD_ID=nightly-20261128-aaaaaaa\n"
                                                          "GITHUB_VERSION=\"master+aaaaaaa, 2026-11-28\"\n"
                                                          "BUILD_PLATFORM=ssr621q_lite\n");
-    g_mounts = 0;
+    make_archive(ap, "ssr621q", "ssr621q", 0, 0);
+    CHECK(fw_archive_list(ap, "ssr621q", &a, err, sizeof err) == 0, "list: %s", err);
+    CHECK(a.combined && a.n == 1 && !strcmp(a.img[0].name, "firmware.bin.ssr621q") && strlen(a.img[0].md5) == 32 &&
+          a.img[0].size > 65536 * 2 && !strcmp(a.soc, "ssr621q") && a.mtime > 0 && a.bytes > 0,
+          "a split NOR archive: %s %llu %s", a.img[0].name, a.img[0].size, a.img[0].md5);
     fake_file("/proc/meminfo", "MemTotal: 84000 kB\nMemAvailable: 51200 kB\n");
     CHECK(fw_archive_check(ap, &a, err, sizeof err) == 0, "check: %s", err);
     CHECK(!strcmp(a.kernel, "Linux-4.9.84-ssr621q") && a.kernel_time == 0x69290f00 &&
-          !strcmp(a.to.id, "nightly-20261128-aaaaaaa") && !a.to_note[0] && g_mounts == 1 &&
-          !fake_exists(FW_DIR "/peek.squashfs") && !fake_exists(FW_DIR "/peek"),
-          "kernel, build in the rootfs, peek cleaned up: %s %s %s", a.kernel, a.to.id, a.to_note);
+          (!g_have_mksquashfs || (!strcmp(a.to.id, "nightly-20261128-aaaaaaa") && !a.to_note[0])) &&
+          !fake_exists(FW_DIR "/peek.squashfs"),
+          "kernel, build in the rootfs, the copy gone: %s %s %s", a.kernel, a.to.id, a.to_note);
     /* Short of memory: no look inside, still fine. */
     fake_file("/proc/meminfo", "MemTotal: 84000 kB\nMemAvailable: 9000 kB\n");
     CHECK(fw_archive_check(ap, &a, err, sizeof err) == 0 && strstr(a.to_note, "memory") && !a.to.id[0],
           "short of memory: not looked at (%s)", a.to_note);
     fake_file("/proc/meminfo", "MemTotal: 84000 kB\nMemAvailable: 51200 kB\n");
     g_peek_release[0] = 0;
-    CHECK(fw_archive_check(ap, &a, err, sizeof err) == 0 && strstr(a.to_note, "cannot mount"),
-          "a rootfs that does not mount: said, not refused (%s)", a.to_note);
+    make_archive("/tmp/nosq.tgz", "ssr621q", "ssr621q", 0, 0);
+    CHECK(fw_archive_list("/tmp/nosq.tgz", "ssr621q", &a, err, sizeof err) == 0 &&
+          fw_archive_check("/tmp/nosq.tgz", &a, err, sizeof err) == 0 && a.to_note[0] && !a.to.id[0],
+          "a rootfs that cannot be read: said, not refused (%s)", a.to_note);
 
     make_archive("/tmp/bad.tgz", "ssr621q", "ssr621q", 1, 0);
     CHECK(fw_archive_list("/tmp/bad.tgz", "ssr621q", &a, err, sizeof err) == 0 &&

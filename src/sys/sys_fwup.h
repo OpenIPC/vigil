@@ -120,11 +120,17 @@ typedef struct {
  * ssr621q", "no .md5sum for ...", "not a gzip archive", ...). */
 int fw_archive_list(const char *path, const char *soc, fw_archive_t *a, char *err, size_t cap);
 /* The images' checksums against their .md5sum files, the kernel's
- * header, and the build in its rootfs (the squashfs copied to FW_DIR
- * and mounted read-only for a moment, when RAM allows: else to_note
- * says why not, and the upgrade goes on without knowing it, as
+ * header, and the build in its rootfs (the squashfs copied to FW_DIR and
+ * its os-release read out of it, fw_squashfs_read, when RAM allows: else
+ * to_note says why not, and the upgrade goes on without knowing it, as
  * sysupgrade's own look does). 0, or -1 with `err`. */
 int fw_archive_check(const char *path, fw_archive_t *a, char *err, size_t cap);
+
+/* File `path` (absolute, symlinks followed) out of the squashfs image at
+ * `img` (under the root), without mounting it: its first `cap` - 1 bytes,
+ * NUL-terminated. Its length, or -1 with `why`. xz-compressed images only
+ * (the blocks go through xzcat). */
+long fw_squashfs_read(const char *img, const char *path, char *out, size_t cap, char *why, size_t wcap);
 
 /* ---- archives on disks -------------------------------------------------------------------- */
 
