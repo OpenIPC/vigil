@@ -109,6 +109,29 @@ static cJSON *svc_json(const mgmt_svc_status_t *s, int enabled)
 
 /* ---- network ------------------------------------------------------------------------- */
 
+/* Every IPv4 address of `ifname` (NULL: of every interface) as ip listed
+ * them at vigild's last look; null when it has not looked (a system it
+ * does not manage). */
+static cJSON *addrs_json(const char *ifname)
+{
+    net_addr_t a[NET_ADDRS_MAX];
+    int n = mgmt_net_addrs(ifname, a, NET_ADDRS_MAX);
+    if (n < 0) return cJSON_CreateNull();
+    cJSON *arr = cJSON_CreateArray();
+    for (int i = 0; i < n; ++i) {
+        cJSON *o = cJSON_CreateObject();
+        char cidr[24];
+        snprintf(cidr, sizeof cidr, "%s/%d", a[i].addr, a[i].prefix);
+        cJSON_AddStringToObject(o, "interface", a[i].ifname);
+        cJSON_AddStringToObject(o, "address", cidr);
+        cJSON_AddStringToObject(o, "label", a[i].label);
+        cJSON_AddBoolToObject(o, "alias", a[i].ours);
+        cJSON_AddBoolToObject(o, "auto", a[i].is_auto);
+        cJSON_AddItemToArray(arr, o);
+    }
+    return arr;
+}
+
 static cJSON *net_status_json(const char *ifname)
 {
     net_status_t st;
@@ -128,6 +151,7 @@ static cJSON *net_status_json(const char *ifname)
     cJSON *dns = cJSON_AddArrayToObject(o, "dns");
     if (st.dns1[0]) cJSON_AddItemToArray(dns, cJSON_CreateString(st.dns1));
     if (st.dns2[0]) cJSON_AddItemToArray(dns, cJSON_CreateString(st.dns2));
+    cJSON_AddItemToObject(o, "addresses", addrs_json(ifname));
     return o;
 }
 
@@ -193,6 +217,65 @@ static int ethernet(struct mg_connection *conn, const char *m)
     char path[48];
     snprintf(path, sizeof path, "%s", field);
     return answer(conn, rc, path, err);
+}
+
+/* GET: the aliases set, VNIC, and the addresses in force; PUT: VNIC and
+ * the user's aliases (VNIC's own stay as they are). */
+static int aliases(struct mg_connection *conn, const char *m)
+{
+    mgmt_alias_t a[IP_ALIASES_MAX];
+    int vnic = 0, n = mgmt_aliases(&vnic, a, IP_ALIASES_MAX);
+    if (get(m)) {
+        cJSON *d = cJSON_CreateObject();
+        cJSON_AddBoolToObject(d, "managed", sys_managed());
+        cJSON_AddBoolToObject(d, "vnic", vnic);
+        cJSON *arr = cJSON_AddArrayToObject(d, "aliases");
+        for (int i = 0; i < n; ++i) {
+            cJSON *o = cJSON_CreateObject();
+            cJSON_AddStringToObject(o, "interface", a[i].ifname);
+            cJSON_AddStringToObject(o, "address", a[i].address);
+            cJSON_AddBoolToObject(o, "auto", a[i].is_auto);
+            cJSON_AddBoolToObject(o, "applied", a[i].applied);
+            cJSON_AddItemToArray(arr, o);
+        }
+        cJSON_AddItemToObject(d, "addresses", addrs_json(NULL));
+        return send_json(conn, 200, d);
+    }
+    if (!is(m, "PUT")) return method_not_allowed(conn, "GET, HEAD, PUT");
+    cJSON *b = body_json(conn);
+    if (!b) return 400;
+    /* What the body leaves out stays as it is. */
+    vnic = jint(b, "vnic", vnic);
+    const cJSON *list = cJSON_GetObjectItemCaseSensitive(b, "aliases");
+    if (list && !cJSON_IsArray(list)) {
+        cJSON_Delete(b);
+        return bad_request(conn, "aliases", "a list of {\"interface\", \"address\"}");
+    }
+    if (list) {
+        n = 0;
+        const cJSON *it;
+        cJSON_ArrayForEach(it, list) {
+            const char *addr = jstr(it, "address", NULL);
+            char path[24];
+            snprintf(path, sizeof path, "aliases[%d]", n);
+            if (!cJSON_IsObject(it) || !addr || strlen(addr) >= sizeof a[0].address ||
+                strlen(jstr(it, "interface", ETH)) >= sizeof a[0].ifname) {
+                cJSON_Delete(b);
+                return bad_request(conn, path, "an object with \"address\" (192.168.1.250/24) and \"interface\"");
+            }
+            if (n >= IP_ALIASES_MAX) {
+                cJSON_Delete(b);
+                return bad_request(conn, path, "too many aliases");
+            }
+            memset(&a[n], 0, sizeof a[n]);
+            snprintf(a[n].ifname, sizeof a[n].ifname, "%s", jstr(it, "interface", ETH));
+            snprintf(a[n].address, sizeof a[n].address, "%s", addr);
+            ++n;
+        }
+    }
+    cJSON_Delete(b);
+    char field[32], err[160];
+    return answer(conn, mgmt_aliases_set(vnic, a, n, field, sizeof field, err, sizeof err), field, err);
 }
 
 static cJSON *radios_json(const usb_radio_t *r, int n)
@@ -1032,6 +1115,7 @@ int api_mgmt_request(struct mg_connection *conn, const char *uri, const char *m)
         if (rc < 0) return send_error(conn, 409, "no network change is waiting for a confirmation", NULL);
         return answer(conn, MGMT_OK, NULL, NULL);
     }
+    if (!strcmp(uri, "/api/v1/network/aliases")) return aliases(conn, m);
     if (!strcmp(uri, "/api/v1/network/wifi")) return wifi(conn, m);
     if (!strcmp(uri, "/api/v1/network/wifi/scan")) return wifi_scan_req(conn, m);
     if (!strcmp(uri, "/api/v1/network/lte")) return lte(conn, m);

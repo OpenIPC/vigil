@@ -386,7 +386,8 @@
       : 'vigild does not manage this system\'s network: shown, not changed.');
     const st = d.status;
     pane.appendChild(kv([['Interface', st.interface + (st.present ? '' : ' (not present)')], ['Link', st.link ? (st.speed ? st.speed + ' Mbit/s ' : '') + (st.duplex || '') : 'down'],
-      ['MAC', st.mac], ['Address', st.address + (st.netmask ? ' / ' + st.netmask : '')], ['Gateway', st.gateway], ['DNS', (st.dns || []).join(', ')]]));
+      ['MAC', st.mac], ['Address', st.address + (st.netmask ? ' / ' + st.netmask : '')], ['Addresses in force', addrsText(st.addresses)],
+      ['Gateway', st.gateway], ['DNS', (st.dns || []).join(', ')]]));
     const c = d.config, F = {};
     const dhcp = h('input', { type: 'checkbox' });
     dhcp.checked = c.dhcp;
@@ -413,6 +414,62 @@
       pend.appendChild(h('button.primary', { type: 'button', on: { click: () => keep(true) } }, 'Keep'));
       pend.appendChild(h('button', { type: 'button', on: { click: () => keep(false) } }, 'Undo'));
     }, () => VG.route()));
+    await aliasesPanel(pane, 'eth0', true);
+  }
+
+  // Every IPv4 address ip listed at vigild's last look, the aliases marked.
+  function addrsText(list) {
+    if (!list) return null;
+    return list.map((a) => a.address + (a.auto ? ' (alias, auto: VNIC)' : a.alias ? ' (alias)' : '')).join(', ');
+  }
+
+  // IP aliases of `ifname` (and VNIC on Ethernet): saved on their own, at once,
+  // without the interface's countdown. VNIC's aliases are shown, not removable.
+  async function aliasesPanel(pane, ifname, withVnic) {
+    const d = await VG.get('/network/aliases');
+    let list = d.aliases.map((a) => Object.assign({}, a));
+    pane.appendChild(h('h4', 'IP aliases'));
+    const panel = h('div.panel');
+    pane.appendChild(panel);
+    const vnic = h('input', { type: 'checkbox' });
+    vnic.checked = d.vnic;
+    const rows = h('div'), addr = h('input', { placeholder: '192.168.1.250/24', spellcheck: 'false', inputmode: 'decimal' });
+    const addRow = row('Add an address', h('span', addr, ' ', h('button', { type: 'button', on: { click: add } }, 'Add')),
+      'With its prefix. Kept beside the interface\'s own address, static or DHCP.', 'add');
+    if (withVnic) panel.appendChild(row('VNIC', vnic, 'A camera added at a private address that none of the recorder\'s ' +
+      'addresses reaches (XM\'s 192.168.1.10) gets an address in its /24 here, the first free one from .250 down (auto). ' +
+      'It goes when no camera is left in that subnet.', 'vnic'));
+    panel.appendChild(rows);
+    panel.appendChild(addRow);
+    function draw() {
+      rows.textContent = '';
+      list.forEach((a, i) => {
+        if (a.interface !== ifname) return;
+        const state = a.applied === undefined ? 'new: added when saved' : a.applied ? 'in force' : 'not on the interface yet';
+        rows.appendChild(row(a.address, h('span', (a.auto ? 'auto (VNIC), ' : '') + state + ' ',
+          a.auto ? null : h('button', { type: 'button', on: { click: () => { list.splice(i, 1); draw(); } } }, 'Remove')),
+          null, 'aliases[' + list.filter((x) => !x.auto).indexOf(a) + ']'));
+      });
+      if (!rows.childNodes.length) rows.appendChild(h('p.muted', 'No aliases: the interface has its own address only.'));
+    }
+    function add() {
+      const v = addr.value.trim(), ip = v.split('/')[0];
+      if (!/^\d+\.\d+\.\d+\.\d+\/\d+$/.test(v)) { addRow.err('An address and its prefix: 192.168.1.250/24'); return; }
+      if (list.some((a) => a.address.split('/')[0] === ip)) { addRow.err('Listed already'); return; }
+      addRow.err('');
+      list.push({ interface: ifname, address: v, auto: false });
+      addr.value = '';
+      draw();
+    }
+    draw();
+    pane.appendChild(h('div.acts', h('button.primary', { type: 'button', on: { click: async () => {
+      const body = { vnic: withVnic ? vnic.checked : d.vnic,
+                     aliases: list.filter((a) => !a.auto).map((a) => ({ interface: a.interface, address: a.address })) };
+      const r = await VG.api('PUT', '/network/aliases', body);
+      if (!r.ok) { showErrors(panel, r); return; }
+      VG.toast('IP aliases saved', 'ok');
+      VG.route();
+    } } }, 'Save IP aliases')));
   }
 
   async function wifi(pane) {
@@ -420,7 +477,8 @@
     title(pane, 'Wi-Fi', 'A USB Wi-Fi adapter: the network to join.');
     if (!d.present && !(d.adapters || []).length) { pane.appendChild(h('p.muted', 'No Wi-Fi adapter.')); return; }
     pane.appendChild(kv((d.adapters || []).map((a) => [a.name || a.usb_id, a.driver + (a.bound ? ', in use' : '')])
-      .concat([['Interface', d.interface], d.status ? ['State', d.status.up ? 'up ' + (d.status.address || '') : 'down'] : null])));
+      .concat([['Interface', d.interface], d.status ? ['State', d.status.up ? 'up ' + (d.status.address || '') : 'down'] : null,
+              d.status && d.status.addresses ? ['Addresses in force', addrsText(d.status.addresses)] : null])));
     const ssid = h('input', { value: d.ssid || '', spellcheck: 'false' }), pw = h('input', { type: 'password', autocomplete: 'new-password', placeholder: d.password_set ? 'set (kept unless changed)' : '' });
     pane.appendChild(h('div.panel', row('Network (SSID)', ssid, null, 'ssid'), row('Password', pw, null, 'password')));
     pane.appendChild(saveBar(async () => {
@@ -430,6 +488,7 @@
       if (!r.ok && r.status !== 202) { showErrors(pane, r); return; }
       VG.toast('Saved', 'ok');
     }, () => VG.route()));
+    if (d.interface) await aliasesPanel(pane, d.interface, false);
   }
 
   // Network -> Ports: each server's port, in its own section.

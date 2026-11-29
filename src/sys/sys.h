@@ -79,6 +79,11 @@ char *sys_path(char *buf, size_t cap, const char *path);
 int  sys_managed(void);
 void sys_set_managed(int on);
 
+/* A test root with the real commands (VIGIL_SYS_ROOT: the files are
+ * fake, the programs run are the host's): what would change the host's
+ * own interfaces is left alone then. */
+int sys_fake_files_only(void);
+
 /* Shorthands for sys_ops()->run with a NULL-terminated argument list. */
 int sys_run(char *out, size_t cap, int timeout_s, const char *prog, ...);
 int sys_have(const char *prog);

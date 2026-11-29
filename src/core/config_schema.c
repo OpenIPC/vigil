@@ -1093,6 +1093,69 @@ static const schema_field_t netip_server_fields[] = {
       .live = 1, .label = "TCP port", .help = "NETIP's port, 34567 on XM devices." },
 };
 
+int config_cidr(const char *s, uint32_t *ip, int *prefix, char *err, size_t cap)
+{
+    char a[20];
+    const char *slash = strchr(s, '/');
+    size_t n = slash ? (size_t)(slash - s) : 0;
+    char *end = NULL;
+    long p = slash ? strtol(slash + 1, &end, 10) : 0;
+    if (!slash || n >= sizeof a || slash[1] < '0' || slash[1] > '9' || *end || p < 1 || p > 32) {
+        snprintf(err, cap, "an address and its prefix: 192.168.1.250/24");
+        return -1;
+    }
+    memcpy(a, s, n);
+    a[n] = 0;
+    uint32_t v;
+    if (disc_ip_parse(a, &v) < 0) {
+        snprintf(err, cap, "'%s' is not an IPv4 address", a);
+        return -1;
+    }
+    if ((v >> 24) == 0 || (v >> 24) == 127 || (v >> 24) >= 224) {
+        snprintf(err, cap, "%s is not an address a host can have", a);
+        return -1;
+    }
+    uint32_t host = p == 32 ? 0 : 0xffffffffu >> p;
+    if (p <= 30 && ((v & host) == 0 || (v & host) == host)) {
+        snprintf(err, cap, "%s is the subnet's own or broadcast address", a);
+        return -1;
+    }
+    if (ip) *ip = v;
+    if (prefix) *prefix = (int)p;
+    return 0;
+}
+
+static int check_cidr(const char *v, char *msg, size_t cap) { return config_cidr(v, NULL, NULL, msg, cap); }
+
+/* An interface an address can be given to: its name, short enough for
+ * the label vigild marks its aliases with ("eth0:vg", 15 at most). */
+static int check_alias_if(const char *v, char *msg, size_t cap)
+{
+    size_t n = strspn(v, "abcdefghijklmnopqrstuvwxyz0123456789_.-");
+    if (!*v || v[n] || v[0] == '.' || n > 12) {
+        snprintf(msg, cap, "an interface name (eth0, wlan0), 12 characters at most");
+        return -1;
+    }
+    return 0;
+}
+
+static const schema_field_t network_fields[] = {
+    { .key = "vnic", BOOL(config_network_t, vnic), .def_int = 0, .live = 1, .label = "VNIC",
+      .help = "A camera added at a private address (10/8, 172.16/12, 192.168/16) that none of the "
+              "recorder's addresses reaches gets an address in its /24 on eth0: an automatic alias, the "
+              "highest free one from .250 down (asked by ARP first). It goes again when no camera is left "
+              "in that subnet. XM cameras come at 192.168.1.10." },
+};
+
+static const schema_field_t ip_alias_fields[] = {
+    { .key = "interface", STR(config_ip_alias_t, interface), .def_str = "eth0", .live = 1,
+      .check = check_alias_if, .label = "Interface" },
+    { .key = "address", STR(config_ip_alias_t, address), .def_str = "", .required = 1, .live = 1,
+      .check = check_cidr, .label = "Address", .help = "With its prefix: 192.168.1.250/24." },
+    { .key = "auto", BOOL(config_ip_alias_t, is_auto), .def_int = 0, .live = 1, .label = "Automatic",
+      .help = "Added by VNIC for a camera's subnet; removed with the last camera there." },
+};
+
 static const schema_field_t discovery_fields[] = {
     { .key = "interfaces", STR(config_discovery_t, interfaces), .def_str = "", .live = 1,
       .check = check_ifaces, .label = "Search on interfaces",
@@ -1231,6 +1294,39 @@ int config_check_p2p(const vigil_config_t *c, schema_errors_t *errs)
     return rc;
 }
 
+static config_alias_check_fn g_alias_check;
+
+void config_set_alias_check(config_alias_check_fn fn) { g_alias_check = fn; }
+
+int config_check_aliases(const vigil_config_t *c, const vigil_config_t *old, schema_errors_t *errs)
+{
+    int rc = 0;
+    for (int i = 0; i < c->n_ip_aliases; ++i) {
+        const config_ip_alias_t *a = &c->ip_alias[i];
+        char path[48], err[128];
+        snprintf(path, sizeof path, "ip_aliases[%d].address", i);
+        uint32_t ip, ip2;
+        if (config_cidr(a->address, &ip, NULL, err, sizeof err) < 0) continue;     /* schema_validate's */
+        int dup = 0;
+        for (int k = 0; k < i && !dup; ++k)
+            if (config_cidr(c->ip_alias[k].address, &ip2, NULL, err, sizeof err) == 0 && ip2 == ip) {
+                schema_error(errs, path, "listed already (ip_aliases[%d])", k);
+                rc = dup = -1;
+            }
+        if (dup || !g_alias_check) continue;
+        int known = 0;
+        for (int k = 0; old && k < old->n_ip_aliases && !known; ++k)
+            known = !strcmp(old->ip_alias[k].address, a->address) &&
+                    !strcmp(old->ip_alias[k].interface, a->interface);
+        err[0] = 0;
+        if (!known && g_alias_check(a->interface, ip, err, sizeof err) < 0) {
+            schema_error(errs, path, "%s", err[0] ? err : "the system has this address already");
+            rc = -1;
+        }
+    }
+    return rc;
+}
+
 int config_check_targets(const vigil_config_t *c, schema_errors_t *errs)
 {
     int rc = 0;
@@ -1364,6 +1460,17 @@ static const schema_section_t sections[] = {
     { .key = "discovery", .off = offsetof(vigil_config_t, discovery), .fields = discovery_fields,
       .n_fields = N(discovery_fields), .label = "Camera search" },
     OBJECT("onvif_server", onvif_server, onvif_server_fields, "ONVIF server"),
+    { .key = "network", .off = offsetof(vigil_config_t, network), .fields = network_fields,
+      .n_fields = N(network_fields), .label = "Network",
+      .help = "The interfaces themselves are set in /etc/network/interfaces.d (Network -> Ethernet, "
+              "Wi-Fi); these are vigild's own additions." },
+    { .key = "ip_aliases", .is_array = 1, .off = offsetof(vigil_config_t, ip_alias),
+      .count_off = offsetof(vigil_config_t, n_ip_aliases), .item_size = sizeof(config_ip_alias_t),
+      .max_items = IP_ALIASES_MAX, .fields = ip_alias_fields, .n_fields = N(ip_alias_fields),
+      .label = "IP aliases",
+      .help = "More IPv4 addresses for an interface, beside its own (static or DHCP): vigild adds them "
+              "with ip addr, labelled <interface>:vg, and puts them back when the interface loses them "
+              "(a restart, a DHCP renewal)." },
     { .key = "qos", .off = offsetof(vigil_config_t, qos), .fields = qos_fields, .n_fields = N(qos_fields),
       .label = "QoS", .help = "DSCP marking of vigild's packets, so that the network can prioritise them." },
     OBJECT("rtsp_server", rtsp_server, rtsp_server_fields, "RTSP server"),

@@ -323,12 +323,29 @@ typedef struct {
     int  mtu;
 } ui_net_cfg_t;
 
+/* An address of an interface as ip lists it: "a.b.c.d/p", vigild's alias
+ * or not, VNIC's or not. */
+typedef struct {
+    char address[20];
+    int  alias, is_auto;
+} ui_addr_t;
+
 typedef struct {
     int  present, up, link, speed;
     char duplex[8], mac[18];
     int  mtu;
     char address[16], netmask[16], gateway[16], dns1[46], dns2[46];
+    ui_addr_t addrs[8];             /* every IPv4 address in force, at vigild's last look */
+    int  n_addrs;                   /* -1: not looked (a system vigild does not manage) */
 } ui_net_status_t;
+
+/* An extra address of an interface (ip_aliases). */
+typedef struct {
+    char ifname[16];
+    char address[20];               /* "a.b.c.d/p" */
+    int  is_auto;                   /* VNIC's */
+    int  applied;                   /* the interface has it */
+} ui_alias_t;
 
 /* A USB Wi-Fi adapter or modem plugged in, and the firmware's profile
  * (U-Boot wlandev) that loads its driver. */
@@ -645,6 +662,13 @@ typedef struct {
     /* `profile` ("" or NULL: as it is) becomes wlandev; a job id */
     int  (*wifi_set)(const char *ssid, const char *password, const char *profile, char *err, size_t cap);
     void (*lte_get)(ui_lte_t *l, ui_net_status_t *st);
+    /* IP aliases and VNIC: what is set (every interface's), the check of
+     * one being added (not `list`'s, not an interface's own address: 0,
+     * or < 0 with a short reason), and saving them with VNIC (VNIC's own
+     * aliases in `list` are skipped: they stay VNIC's). */
+    int  (*aliases_get)(int *vnic, ui_alias_t *out, int max);
+    int  (*alias_check)(const char *ifname, const char *cidr, const ui_alias_t *list, int n, char *err, size_t cap);
+    int  (*aliases_set)(int vnic, const ui_alias_t *list, int n, char *err, size_t cap);
     int  (*lte_profile)(const char *profile, char *msg, size_t cap);   /* 0, or < 0 with msg */
 
     /* services: the last DDNS update, mail, alarm post */

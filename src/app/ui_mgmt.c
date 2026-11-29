@@ -67,6 +67,56 @@ static void status_copy(const char *ifname, ui_net_status_t *u)
     CP(u->gateway, st.gateway);
     CP(u->dns1, st.dns1);
     CP(u->dns2, st.dns2);
+    net_addr_t a[8];
+    int n = mgmt_net_addrs(ifname, a, 8);
+    u->n_addrs = n;
+    for (int i = 0; i < n; ++i) {
+        snprintf(u->addrs[i].address, sizeof u->addrs[i].address, "%.15s/%d", a[i].addr, a[i].prefix);
+        u->addrs[i].alias = a[i].ours;
+        u->addrs[i].is_auto = a[i].is_auto;
+    }
+}
+
+static void alias_to(mgmt_alias_t *m, const ui_alias_t *u)
+{
+    memset(m, 0, sizeof *m);
+    CP(m->ifname, u->ifname);
+    CP(m->address, u->address);
+    m->is_auto = u->is_auto;
+}
+
+static int aliases_get(int *vnic, ui_alias_t *out, int max)
+{
+    mgmt_alias_t a[IP_ALIASES_MAX];
+    int n = mgmt_aliases(vnic, a, IP_ALIASES_MAX);
+    if (n > max) n = max;
+    for (int i = 0; i < n; ++i) {
+        memset(&out[i], 0, sizeof out[i]);
+        CP(out[i].ifname, a[i].ifname);
+        CP(out[i].address, a[i].address);
+        out[i].is_auto = a[i].is_auto;
+        out[i].applied = a[i].applied;
+    }
+    return n;
+}
+
+static int alias_check(const char *ifname, const char *cidr, const ui_alias_t *list, int n, char *err, size_t cap)
+{
+    mgmt_alias_t a[IP_ALIASES_MAX];
+    if (n > IP_ALIASES_MAX) n = IP_ALIASES_MAX;
+    for (int i = 0; i < n; ++i) alias_to(&a[i], &list[i]);
+    return mgmt_alias_check(ifname, cidr, a, n, err, cap) == MGMT_OK ? 0 : UI_MGMT_EINVAL;
+}
+
+static int aliases_set(int vnic, const ui_alias_t *list, int n, char *err, size_t cap)
+{
+    mgmt_alias_t a[IP_ALIASES_MAX];
+    if (n > IP_ALIASES_MAX) n = IP_ALIASES_MAX;
+    for (int i = 0; i < n; ++i) alias_to(&a[i], &list[i]);
+    char field[32];
+    int rc = mgmt_aliases_set(vnic, a, n, field, sizeof field, err, cap);
+    return rc == MGMT_OK ? 0 : rc == MGMT_EUNMANAGED ? UI_MGMT_EUNMANAGED : rc == MGMT_EINVAL ? UI_MGMT_EINVAL
+                                                                                          : UI_MGMT_EFAIL;
 }
 
 static void eth_get(ui_net_cfg_t *c, ui_net_status_t *st)
@@ -1123,6 +1173,7 @@ static int p2p_states(ui_p2p_state_t *out, int max)
 
 static const ui_mgmt_t g_mgmt = {
     .managed = managed,
+    .aliases_get = aliases_get, .alias_check = alias_check, .aliases_set = aliases_set,
     .eth_get = eth_get, .eth_apply = eth_apply, .net_pending = net_pending, .net_confirm = net_confirm,
     .net_revert = net_revert, .wifi_get = wifi_get, .wifi_scan_start = wifi_scan_start, .wifi_scan = wifi_scan_, .wifi_set = wifi_set_,
     .lte_get = lte_get, .lte_profile = mgmt_lte_profile,
