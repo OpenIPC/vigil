@@ -157,17 +157,49 @@ def center(c, sel):
                 " return [r.left + r.width / 2, r.top + r.height / 2]; })()" % json.dumps(sel))
 
 
-def hold(c, sel, ms):
-    """Press `sel` with the mouse for `ms`, as a user would."""
+# Headless Chrome now and then takes no mouse input at all in a page (one
+# run in 20 to 40, here and in CI): no event of any kind reaches the
+# document, a reload does not help, another site's page does. The page is
+# what is under test, so a press the page never saw is given to the
+# button as the pointer events a press makes, and said.
+PRESS_JS = """(() => { const b = document.querySelector(%s); if (!b) return false;
+  const r = b.getBoundingClientRect(), o = {bubbles: true, cancelable: true, composed: true, button: 0, buttons: %d,
+    pointerId: 1, pointerType: 'mouse', isPrimary: true, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2};
+  b.dispatchEvent(new PointerEvent('%s', o)); return true; })()"""
+
+
+def press(c, sel):
+    """Press `sel` with the mouse: True through Chrome's input, "js" when
+    Chrome dropped it and the pointer events were sent, False if no button."""
     r = center(c, sel)
     if not r:
         return False
     x, y = r
+    c.js("window.__down = 0; document.addEventListener('pointerdown', () => ++__down, {capture: true, once: true})")
     c.call("Input.dispatchMouseEvent", type="mouseMoved", x=x, y=y)
     c.call("Input.dispatchMouseEvent", type="mousePressed", x=x, y=y, button="left", clickCount=1)
-    time.sleep(ms / 1000)
+    if c.wait("window.__down > 0", 2):
+        return True
+    print("     (Chrome dropped the mouse press: the button gets the pointer events)")
     c.call("Input.dispatchMouseEvent", type="mouseReleased", x=x, y=y, button="left", clickCount=1)
-    return True
+    c.js(PRESS_JS % (json.dumps(sel), 1, "pointerdown"))
+    return "js"
+
+
+def release(c, sel, how):
+    if how == "js":
+        c.js(PRESS_JS % (json.dumps(sel), 0, "pointerup"))
+    elif how:
+        x, y = center(c, sel)
+        c.call("Input.dispatchMouseEvent", type="mouseReleased", x=x, y=y, button="left", clickCount=1)
+
+
+def hold(c, sel, ms):
+    """Press `sel` with the mouse for `ms`, as a user would."""
+    how = press(c, sel)
+    time.sleep(ms / 1000)
+    release(c, sel, how)
+    return bool(how)
 
 
 def stops(tlog):
@@ -218,9 +250,7 @@ def browser(web_port, tmp, api, wav, tlog, shots):
                % (json.dumps(sel), json.dumps(sel)), 10)
         if shots:
             c.wait("(() => { const v = document.querySelector('.tile[data-cam=\"1\"] video'); return v && v.readyState >= 2; })()", 15)
-        x, y = center(c, sel)
-        c.call("Input.dispatchMouseEvent", type="mouseMoved", x=x, y=y)
-        c.call("Input.dispatchMouseEvent", type="mousePressed", x=x, y=y, button="left", clickCount=1)
+        how = press(c, sel)
         t0 = time.time()
         talking = c.wait("(() => { const b = document.querySelector('.tile .talkbar'); return b && !b.classList.contains('hidden')"
                          " && /Talking to CAM1/.test(b.textContent) && b.textContent; })()", 10)
@@ -237,7 +267,7 @@ def browser(web_port, tmp, api, wav, tlog, shots):
         if shots:
             c.shot(os.path.join(shots, "web-talk-enlarged-1280x800.png"))
         time.sleep(max(0, 2.5 - (time.time() - t0)))
-        c.call("Input.dispatchMouseEvent", type="mouseReleased", x=x, y=y, button="left", clickCount=1)
+        release(c, sel, how)
         held = time.time() - t0             # 2.5 s, or longer where the waits above were slow
         ok = wait_for(lambda: len(stops(tlog)) > before, 10)
         check(ok, "browser: let go: the camera was told to stop")
