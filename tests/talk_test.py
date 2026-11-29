@@ -96,6 +96,10 @@ class Talker:
             while True:
                 op, data = self.ws.recv()
                 if op == 8:
+                    # Answered and closed, as a browser does: vigild holds a
+                    # talk WebSocket (4 at most) until then, and a later
+                    # one was refused with 503 while refused ones lingered.
+                    self.ws.close()
                     break
                 if op == 1:
                     with self.lock:
@@ -413,7 +417,7 @@ def main():
         for ch in (3, 4, 7, 8):
             t = Talker(api_port, ch, auth=auth)
             wait_for(lambda: t.closed, 3)
-            check(t.last().get("state") == "refused", "CAM%d: refused (%s)" % (ch, t.last().get("error")))
+            check(t.last().get("state") == "refused", "CAM%d: refused (%s %s)" % (ch, t.status, t.last().get("error")))
         st, _, g = api.json("POST", "/api/v1/groups", {"name": "viewer", "permissions": {"live": True}})
         st2, _, _ = api.json("POST", "/api/v1/users", {"name": "vera", "group": "viewer", "password": "verapw"})
         check(st == 201 and st2 == 201 and not g["permissions"]["talk"], "a viewer without talk (%s %s)" % (st, st2))
