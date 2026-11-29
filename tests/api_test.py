@@ -257,7 +257,7 @@ def main():
                               "nas", "ddns", "upnp", "smtp",
                               "alarm", "alarm_rules", "alarm_actions", "time", "ui", "display", "live", "api", "web",
                               "discovery", "onvif_server",
-                              "qos", "rtsp_server", "netip_server"} and seg and seg[0]["min"] == 10 and
+                              "qos", "rtsp_server", "netip_server", "network", "ip_aliases"} and seg and seg[0]["min"] == 10 and
               seg[0]["max"] == 3600 and seg[0]["live"], "schema: sections and limits")
         st, _, _ = api.json("GET", "/api/v1/nothing")
         check(st == 404, "unknown endpoint: 404")
@@ -288,6 +288,29 @@ def main():
         check(st == 409 and "does not manage" in err["error"], "ethernet: PUT refused here (%s)" % st)
         st, _, _ = api.json("POST", "/api/v1/network/ethernet/confirm")
         check(st == 409, "confirm without a change: 409 (%s)" % st)
+        check(eth["status"].get("addresses", "missing") is None, "ethernet: no addresses read here")
+        # aliases and VNIC: settings of vigil.yaml, applied only where vigild manages the network
+        st, _, al = api.json("GET", "/api/v1/network/aliases")
+        check(st == 200 and al["managed"] is False and al["vnic"] is False and al["aliases"] == [] and
+              al["addresses"] is None, "aliases: none, VNIC off, nothing read here (%s %s)" % (st, al))
+        st, _, err = api.json("PUT", "/api/v1/network/aliases", {"vnic": True,
+                                                                 "aliases": [{"address": "192.168.1.250/24"}]})
+        check(st == 409 and "does not manage" in err["error"], "aliases: PUT refused here (%s)" % st)
+        st, _, err = api.json("PUT", "/api/v1/network/aliases", {"aliases": {"address": "192.168.1.250/24"}})
+        check(st == 400 and err["errors"][0]["path"] == "aliases", "aliases: not a list, 400 (%s)" % st)
+        st, _, err = api.json("PUT", "/api/v1/config/ip_aliases", [{"address": "192.168.1.250/24"},
+                                                                    {"interface": "wlan0",
+                                                                     "address": "192.168.1.250/16"}])
+        check(st == 400 and err["errors"][0]["path"] == "ip_aliases[1].address" and
+              "listed already" in err["errors"][0]["message"], "ip_aliases: a duplicate refused (%s)" % err)
+        st, _, err = api.json("PUT", "/api/v1/config/ip_aliases", [{"address": "192.168.1.0/24"}])
+        check(st == 400 and "subnet's own" in err["errors"][0]["message"], "ip_aliases: the subnet's own address")
+        st, _, _ = api.json("PUT", "/api/v1/config/ip_aliases", [{"address": "192.168.1.250/24"}])
+        st2, _, al = api.json("GET", "/api/v1/network/aliases")
+        check(st == 200 and al["aliases"] == [{"interface": "eth0", "address": "192.168.1.250/24", "auto": False,
+                                               "applied": False}], "ip_aliases saved, not applied here (%s)" % al)
+        st, _, _ = api.json("PUT", "/api/v1/config/ip_aliases", [])
+        check(st == 200 and file_config()["ip_aliases"] == [], "ip_aliases: emptied again")
         st, _, z = api.json("GET", "/api/v1/system/zones")
         check(st == 200 and {"name": "Europe/Berlin", "tz": "CET-1CEST,M3.5.0,M10.5.0/3"} in z, "zones")
         st, _, t = api.json("GET", "/api/v1/system/time")

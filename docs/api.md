@@ -110,6 +110,11 @@ defaults, commented.
 | `ddns.enabled`, `provider`, `host`, `user`, `password`, `url`, `interval` | | off, `dyndns`, 10 min | Dynamic DNS: `dyndns`, `noip` or `custom` (`url` with `{host}`, `{user}`, `{password}`). |
 | `upnp.enabled`, `http_port`, `rtsp_port` | | off | Kept; no UPnP client yet. |
 | `smtp.enabled`, `server`, `port`, `security`, `user`, `password`, `from`, `to` | | off, 587, `starttls` | Mail: trouble events, and a test mail. `to` is a comma-separated list. |
+| `network.vnic` | boolean | `false` | VNIC: a camera at a private address (10/8, 172.16/12, 192.168/16) that none of the recorder's addresses reaches gets an automatic alias in its /24 on `eth0` ([Management](#management), aliases). |
+| `ip_aliases[]` | array, up to 16 | `[]` | More IPv4 addresses for an interface, kept by vigild (`ip addr add`, labelled `<interface>:vg`) beside its static or DHCP address. |
+| `ip_aliases[].interface` | interface name, 12 characters at most | `eth0` | |
+| `ip_aliases[].address` | `a.b.c.d/prefix`, required | | Not 0/8, 127/8 or multicast; below /31 not the subnet's own or broadcast address. Listed twice (on any interface), or an address an interface has already (its own, its static one): `400` at this path. |
+| `ip_aliases[].auto` | boolean | `false` | Added by VNIC; it removes it again. |
 | `alarm.enabled`, `protocol`, `host`, `port`, `path`, `interval` | | off, `http`, 80, `/`, 60 s | Every event POSTed as JSON, and a heartbeat. An alarm rule's `center` posts there too ([Alarms](#alarms)). |
 | `alarm_rules[]` | array, up to 64 | `[]` | What an alarm does ([Alarms](#alarms)). |
 | `alarm_rules[].source` | enum, required | | `motion`, `human`, `face`, `vehicle`, `line_crossing`, `intrusion`, `video_loss`, `tamper`, `alarm_input`, `other` (a camera's events), `camera_offline`, `disk_full`, `disk_error`, `no_disk`, `rec_failed`, `net_down`, `ip_conflict`, `login_lockout` (the recorder's own). |
@@ -387,7 +392,7 @@ saved over it until it is fixed or removed.
 | `PUT /config` | every permission but `remote` and `talk` |
 | `/config/cameras`, `discovery` | `cameras` |
 | `/config/record`, `snapshot`, `schedule`, `quota`, `nas` | `storage` |
-| `/config/ddns`, `upnp`, `smtp`, `alarm`, `onvif_server`, `qos`, `netip_server` | `network` |
+| `/config/ddns`, `upnp`, `smtp`, `alarm`, `onvif_server`, `qos`, `netip_server`, `network`, `ip_aliases` | `network` |
 | `/config/time`, `ui`, `display`, `alarm_rules`, `alarm_actions` | `system` |
 | `/config/live` | `live` |
 | `/config/api`, `web`, `rtsp_server` | `users` |
@@ -1114,6 +1119,8 @@ and `GET /api/v1/jobs/7` says how it goes:
 | `PUT /api/v1/network/ethernet` | Any of the `config` keys (the others stay) → `202` `{"job", "confirm_within": 60}`. Undone after 60 s unless confirmed; `"confirm": false` skips that. `400` with the field on a bad address, netmask, gateway, DNS or MTU. |
 | `POST /api/v1/network/ethernet/confirm` | Keep the change; `409` when none waits. |
 | `POST /api/v1/network/ethernet/revert` | Undo it now. |
+| `GET /api/v1/network/aliases` | `{"managed", "vnic", "aliases": [{"interface", "address", "auto", "applied"}], "addresses": [{"interface", "address", "label", "alias", "auto"}] \| null}`: `ip_aliases` with whether the interface has each, and every IPv4 address as `ip -4 addr show` listed them at vigild's last look (every 10 s; `null` where vigild does not manage the system), vigild's aliases marked `alias`, VNIC's `auto`. `status.addresses` of `/network/ethernet` is the same for `eth0`. |
+| `PUT /api/v1/network/aliases` | `{"vnic", "aliases": [{"interface", "address"}]}`, each optional (what is left out stays) → `{"ok": true}`, applied within a second. The list is the user's aliases; VNIC's stay as they are (all gone with `"vnic": false`). `400` at `aliases[n]` with the reason: not `a.b.c.d/prefix`, listed already, an interface's own or static address. |
 | `GET /api/v1/network/wifi` | `{"present", "interface", "profile" (wlandev), "adapters": [{"usb_id", "name", "driver", "profile", "bound"}]}`, and with an adapter `ssid`, `password_set`, `can_scan`, and the interface's `status`. |
 | `PUT /api/v1/network/wifi` | `{"ssid", "password", "profile"}` → `202`; `profile` (default: the adapter's, when `wlandev` is unset) becomes `wlandev`, and with no interface yet its driver is loaded the firmware's way. `409` without an adapter. |
 | `GET /api/v1/network/wifi/scan` | `{"networks": [{"ssid", "signal", "secured"}]}`; `501` without `iw`. |
