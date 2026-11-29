@@ -139,6 +139,16 @@ grow. `hal_display_clear_tile(ch)` hides the channel until it is placed
 again; nothing of its picture may stay on screen, including in parts of
 the screen no other tile covers now.
 
+`hal_display_set_zoom(ch, z)` (optional, `hal_caps()->zoom`; 0: a no-op
+and the UI offers no zoom) is the UI's digital zoom: tile `ch` shows part
+`z` of what it shows at 1x, enlarged over the tile, `z` in `VG_ZOOM_ONE`
+units of the tile (NULL: 1x). Keep it as given and turn it into pixels
+whenever the tile, the aspect or the decoder changes: `aspect_zoom` takes
+the window and the part of the picture at 1x and gives them under the
+zoom (a crop in the scaler's or the display's path, and in fit a smaller
+window where the zoomed part reaches into the bars). Only what is shown
+changes.
+
 `hal_display_modes()` lists the output modes the board can run at,
 `hal_display_mode()` the one in force, and `hal_display_set_mode()` switches
 while running (the Display page tries a mode before saving it, and puts

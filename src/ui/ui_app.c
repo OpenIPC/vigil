@@ -681,6 +681,7 @@ static const char *const k_help[][2] = {
     { "S   F12", "Snapshot of the selected camera" },
     { "Menu   Shift+F10", "Context menu (Right: Split)" },
     { "P", "PTZ of the selected camera" },
+    { "+ -   Esc", "Zoom the selected camera in, out; 1x" },
     { NULL, "Playback" },
     { "Left Right   Shift", "Back, on 10 s; with Shift 1 min" },
     { "Space   + -   , .", "Pause; slower, faster; a picture back, on" },
