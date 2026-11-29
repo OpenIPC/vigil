@@ -5,6 +5,7 @@
 
 #include "icons.h"
 #include "ui_theme.h"
+#include "src/themes/lv_theme_private.h"   /* lv_theme_t itself, for a theme over LVGL's */
 
 lv_style_t ui_st_screen, ui_st_panel, ui_st_btn, ui_st_btn_hover, ui_st_btn_pressed,
     ui_st_btn_checked, ui_st_btn_disabled, ui_st_chip, ui_st_focus, ui_st_focus_in;
@@ -53,13 +54,36 @@ static void st_init(lv_style_t *st)
     else lv_style_init(st);
 }
 
+/* Text fields and drop-downs as tall as a button, with its padding:
+ * LVGL's own theme pads them more, which made a field beside its - and +
+ * taller than they are. Applied to every one made, through a theme on top
+ * of LVGL's. */
+static lv_style_t st_input;
+static lv_theme_t g_th;
+
+static void input_apply_cb(lv_theme_t *th, lv_obj_t *o)
+{
+    (void)th;
+    if (lv_obj_check_type(o, &lv_textarea_class) || lv_obj_check_type(o, &lv_dropdown_class))
+        lv_obj_add_style(o, &st_input, 0);
+    /* a long line scrolls under the cursor: no bar over the text */
+    if (lv_obj_check_type(o, &lv_textarea_class)) lv_obj_set_scrollbar_mode(o, LV_SCROLLBAR_MODE_OFF);
+}
+
 void ui_theme_init(lv_display_t *disp)
 {
     /* LVGL's own theme sizes its widgets (a switch, a drop-down's list, a
      * slider's knob) in LV_DPX, by the display's DPI: at the UI's size. */
     lv_display_set_dpi(disp, (LV_DPI_DEF * ui_scale_pct + 50) / 100);
     lv_theme_t *th = lv_theme_default_init(disp, UI_C(ACCENT), UI_C(OK), 1, VG_FONT_MD_LV);
-    lv_display_set_theme(disp, th);
+    st_init(&st_input);
+    lv_style_set_pad_ver(&st_input, VG_SPACE_XS);
+    lv_style_set_pad_hor(&st_input, VG_SPACE_SM);
+    lv_style_set_min_height(&st_input, VG_SIZE_BUTTON);
+    g_th = *th;
+    lv_theme_set_parent(&g_th, th);
+    lv_theme_set_apply_cb(&g_th, input_apply_cb);
+    lv_display_set_theme(disp, &g_th);
     if (!g_init) {
         lv_style_init(&ui_st_focus);
         lv_style_init(&ui_st_focus_in);
@@ -88,7 +112,7 @@ void ui_theme_init(lv_display_t *disp)
     lv_style_set_border_color(&ui_st_btn, UI_C(LINE));
     lv_style_set_border_width(&ui_st_btn, 1);
     lv_style_set_pad_hor(&ui_st_btn, VG_SPACE_MD);
-    lv_style_set_pad_ver(&ui_st_btn, VG_SPACE_SM);
+    lv_style_set_pad_ver(&ui_st_btn, VG_SPACE_XS);
     lv_style_set_pad_column(&ui_st_btn, VG_SPACE_SM);
     lv_style_set_min_height(&ui_st_btn, VG_SIZE_BUTTON);
     lv_style_set_text_color(&ui_st_btn, UI_C(TEXT));
