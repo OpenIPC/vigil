@@ -101,6 +101,9 @@ int disc_set_prefer(const char *list);
 /* Snapshot of the table (live entries), sorted by address; returns the
  * count. */
 int disc_devices(disc_device_t *out, int max);
+/* The same, with the job (disc_job_get) taken under the same lock: its
+ * "found" counts exactly the devices in this snapshot. */
+int disc_devices_job(disc_device_t *out, int max, disc_job_t *job);
 
 /* The 1-based channel whose camera URL points at `d`'s address; 0 none. */
 int disc_device_channel(const disc_device_t *d);

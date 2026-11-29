@@ -27,6 +27,7 @@ import tempfile
 import time
 import urllib.request
 import uuid
+from test_ports import free_port                  # noqa: E402  one registry for parallel ctest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 # openssl passwd -6 -salt vigiltestsalt secret
@@ -44,14 +45,6 @@ def check(cond, what):
     if not cond:
         failures.append(what)
     return cond
-
-
-def free_port(kind=socket.SOCK_STREAM):
-    s = socket.socket(socket.AF_INET, kind)
-    s.bind(("127.0.0.1", 0))
-    p = s.getsockname()[1]
-    s.close()
-    return p
 
 
 def wsse(user, password, nonce=None, created=None):

@@ -49,6 +49,7 @@ import urllib.request
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import web_test as W                     # noqa: E402  the WebSocket client
+from test_ports import free_port                  # noqa: E402  one registry for parallel ctest
 
 FAILS = []
 
@@ -58,14 +59,6 @@ def check(cond, what):
     if not cond:
         FAILS.append(what)
     return cond
-
-
-def free_port():
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    p = s.getsockname()[1]
-    s.close()
-    return p
 
 
 def wait_for(pred, secs, step=0.2):

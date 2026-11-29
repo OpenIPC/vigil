@@ -2537,15 +2537,34 @@ static void test_pool_images_share(void)
     } else {
         rec_pool_t p;
         rec_pool_init(&p);
-        rec_pool_cfg_t cfg = pool_cfg(a, 64, 0);
-        CHECK(rec_pool_mount(&p, &cfg, (time_t)(T0 / 1000000)) == 0, "a pool, no share: %s", p.why);
-        uint32_t want0 = p.want;
-        rec_pool_unmount(&p);
-        cfg = pool_cfg(b, 64, 0);
-        cfg.images_pct = 5;
-        CHECK(rec_pool_mount(&p, &cfg, (time_t)(T0 / 1000000)) == 0, "a pool beside a 5 %% share: %s", p.why);
-        uint32_t want5 = p.want;
-        rec_pool_unmount(&p);
+        rec_pool_cfg_t cfg;
+        uint32_t want0 = 0, want5 = 0;
+        /* A pool's size follows the disk's free space, which other tests
+         * on the same disk change (parallel ctest: hundreds of MiB between
+         * the two mounts). Measured again until the free space held still
+         * across both, for a chunk's worth. */
+        for (int tries = 0; tries < 20; ++tries) {
+            struct statvfs f0, f1;
+            if (tries) {
+                rm_rf(a);
+                mkdir(a, 0755);
+            }
+            statvfs(a, &f0);
+            cfg = pool_cfg(a, 64, 0);
+            CHECK(rec_pool_mount(&p, &cfg, (time_t)(T0 / 1000000)) == 0, "a pool, no share: %s", p.why);
+            want0 = p.want;
+            rec_pool_unmount(&p);
+            rm_rf(b);
+            cfg = pool_cfg(b, 64, 0);
+            cfg.images_pct = 5;
+            CHECK(rec_pool_mount(&p, &cfg, (time_t)(T0 / 1000000)) == 0, "a pool beside a 5 %% share: %s", p.why);
+            want5 = p.want;
+            rec_pool_unmount(&p);
+            statvfs(a, &f1);
+            uint64_t x0 = (uint64_t)f0.f_bavail * f0.f_frsize, x1 = (uint64_t)f1.f_bavail * f1.f_frsize;
+            if ((x0 > x1 ? x0 - x1 : x1 - x0) < (32u << 20)) break;
+            usleep(200 * 1000);
+        }
         long d = (long)want0 - (long)want5, expect = (long)(total / 100 * 5 / (64u << 20));
         CHECK(d >= expect - 1 && d <= expect + 1, "the share's chunks left out: %ld (%ld expected; %u, %u)", d, expect,
               want0, want5);
