@@ -1955,6 +1955,23 @@ static void center_of(lv_obj_t *o, int *x, int *y)
     *y = (a.y1 + a.y2) / 2;
 }
 
+/* A visible clickable widget showing icon `img` (a tile's toolbar
+ * button, quick playback's bar). */
+static lv_obj_t *icon_btn_in(lv_obj_t *o, const void *img)
+{
+    if (lv_obj_has_flag(o, LV_OBJ_FLAG_CLICKABLE) && lv_obj_get_child_count(o) == 1 && visible(o)) {
+        lv_obj_t *i = lv_obj_get_child(o, 0);
+        if (lv_obj_check_type(i, &lv_image_class) && lv_image_get_src(i) == img) return o;
+    }
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i) {
+        lv_obj_t *r = icon_btn_in(lv_obj_get_child(o, (int32_t)i), img);
+        if (r) return r;
+    }
+    return NULL;
+}
+
+static lv_obj_t *icon_btn(const void *img) { return icon_btn_in(lv_screen_active(), img); }
+
 /* Click the widget showing `text` (a button's label clicks the button). */
 static int click_text(const char *text)
 {
@@ -2162,10 +2179,11 @@ static void test_context_and_full_screen(void)
     button(BTN_RIGHT);
     run(50);
     CHECK(ui_popup_is_open() && !find("Full screen", 1) && !find("Pin navigation bar", 1) &&
-          !find("Next page", 1), "the context menu has nothing but its eight items");
+          !find("Next page", 1) && !find("Snapshot", 1) && !find("Back up", 1) && !find("Audio", 1),
+          "the context menu has nothing but its seven items");
     {
-        static const char *const order[] = { "Main menu", "Snapshot", "Channels", "Playback", "Record", "PTZ",
-                                             "Display", "Split" };
+        static const char *const order[] = { "Main menu", "Channels", "Playback", "Record", "PTZ", "Display",
+                                             "Split" };
         int prev = -1, ok = 1;
         for (size_t i = 0; i < sizeof order / sizeof order[0]; ++i) {
             lv_obj_t *l = find(order[i], 1);
@@ -2174,7 +2192,7 @@ static void test_context_and_full_screen(void)
             ok &= l && y > prev;
             prev = l ? y : prev;
         }
-        CHECK(ok, "context menu: Main menu, Snapshot, Channels, Playback, Record, PTZ, Display, Split");
+        CHECK(ok, "context menu: Main menu, Channels, Playback, Record, PTZ, Display, Split");
     }
     shot("context");
     button(BTN_RIGHT);                          /* right again: closed */
@@ -4158,21 +4176,16 @@ static void test_backup_page(void)
     run(200);
     CHECK(!ui_page_top(), "back on the live view");
 
-    /* The live view's context menu: the last 15 minutes of the tile's camera. */
+    /* Backing up is BACKUP's, not the live view's context menu. */
     quiet();
     int x = 300, y = 200;
     if (g_tiles[0].w) x = g_tiles[0].x + g_tiles[0].w / 2, y = g_tiles[0].y + g_tiles[0].h / 2;
     move_to(x, y);
     button(BTN_RIGHT);
     run(100);
-    CHECK(find(LV_SYMBOL_DOWNLOAD "  Back up CAM 1", 0) != NULL, "context menu: Back up CAM 1");
-    click_text(LV_SYMBOL_DOWNLOAD "  Back up CAM 1");
+    CHECK(ui_popup_is_open() && !find("Back up CAM", 1), "the context menu has no Back up");
+    button(BTN_RIGHT);
     run(100);
-    bshot("backup-quick");
-    click_text("Last 15 minutes");
-    run(300);
-    CHECK(g_fb_last.n == 1 && g_fb_last.rows[0].cam == 1 && g_fb_last.rows[0].from_us == FB_US(FB_DAY + 14 * 3600 + 20 * 60) &&
-          !strcmp(g_fb_last.dest, "sdb1") && g_fb_last.gaps == UI_BAK_GAPS_KEEP, "quick: CAM1's span of the last 15 min to sdb1");
     CHECK(!ui_popup_is_open() && !ui_page_top(), "the menu closed, still the live view");
 }
 
@@ -5232,9 +5245,25 @@ static lv_obj_t *nth_tile(int i)
     return grid ? lv_obj_get_child(grid, i) : NULL;
 }
 
-/* One camera's sound at a time: the tile picked in the grid (the context
- * menu, A, the speaker of the selected tile), the camera full screen,
- * never two; the speaker on the tile heard. */
+/* The toolbar's speaker on the tile under the pointer (muted or heard). */
+static lv_obj_t *tb_speaker(int x, int y)
+{
+    move_to(x, y);
+    run(200);
+    lv_obj_t *b = icon_btn(&ui_icon_tb_mute);
+    return b ? b : icon_btn(&ui_icon_audio);
+}
+
+static void tb_speaker_click(int x, int y)
+{
+    lv_obj_t *b = tb_speaker(x, y);
+    if (b) click_obj(b);
+    run(VG_DURATION_DOUBLE_CLICK + 100);
+}
+
+/* One camera's sound at a time, none at first: a tile's toolbar speaker
+ * turns its camera on, and the one heard before off; again, off. Full
+ * screen and back keep it; A does the same for the selected tile. */
 static void test_audio_selection(void)
 {
     g_fake_audio = 1;
@@ -5243,65 +5272,46 @@ static void test_audio_selection(void)
     move_to(300, 200);                          /* CAM1 */
     button(BTN_RIGHT);
     run(50);
-    CHECK(find("Audio from this camera", 1), "the context menu offers CAM1's sound");
-    shot("audio_menu");
-    click_text("Audio from this camera");
-    run(100);
-    CHECK(audio_out_selected() == 0 && heard_shown(nth_tile(0)) && !speaker(nth_tile(1)),
-          "CAM1 heard, its speaker shown (%d)", audio_out_selected());
+    CHECK(!find("Audio from this camera", 1), "the context menu has no sound item");
+    button(BTN_RIGHT);
+    run(50);
+    lv_obj_t *b = tb_speaker(300, 200);
+    CHECK(b && lv_image_get_src(lv_obj_get_child(b, 0)) == &ui_icon_tb_mute, "CAM1's toolbar: muted");
+    shot("audio_tile");
+    tb_speaker_click(300, 200);
+    CHECK(audio_out_selected() == 0 && heard_shown(nth_tile(0)) && g_tiles[0].w == 640,
+          "its speaker clicked: CAM1 heard, the layout kept (%d)", audio_out_selected());
     move_to(900, 600);                          /* CAM4: no sound */
-    button(BTN_RIGHT);
-    run(50);
-    CHECK(!find("Audio from this camera", 1) && !find("Audio off", 1), "no sound item for a camera without sound");
-    button(BTN_RIGHT);
-    run(50);
-    move_to(900, 200);                          /* CAM2 */
-    button(BTN_RIGHT);
-    click_text("Audio from this camera");
-    run(100);
+    run(200);
+    CHECK(!icon_btn(&ui_icon_tb_mute) && !icon_btn(&ui_icon_audio), "no speaker on the toolbar of a camera without sound");
+    tb_speaker_click(900, 200);                 /* CAM2 */
     CHECK(audio_out_selected() == 1 && heard_shown(nth_tile(1)) && !heard_shown(nth_tile(0)),
           "CAM2 instead, never both (%d)", audio_out_selected());
-    /* The selected tile with sound, not heard: a dim speaker to click. */
-    click_at(300, 200);
-    run(VG_DURATION_DOUBLE_CLICK + 100);
-    lv_obj_t *dim = speaker(nth_tile(0));
-    CHECK(dim && !heard_shown(nth_tile(0)), "CAM1 selected: its dim speaker");
-    shot("audio_tile");
-    if (dim) {
-        int x, y;
-        center_of(dim, &x, &y);
-        click_at(x, y);
-        run(VG_DURATION_DOUBLE_CLICK + 100);
-    }
-    CHECK(audio_out_selected() == 0 && heard_shown(nth_tile(0)) && g_tiles[0].w == 640,
-          "its speaker clicked: CAM1 heard, the layout kept");
-    move_to(300, 200);
-    button(BTN_RIGHT);
-    click_text("Audio off");
-    run(100);
-    CHECK(audio_out_selected() == -1 && !heard_shown(nth_tile(0)), "Audio off: nothing heard");
+    shot("audio_menu");
+    tb_speaker_click(900, 200);
+    CHECK(audio_out_selected() == -1 && !heard_shown(nth_tile(1)), "CAM2's speaker again: nothing heard");
 
-    /* Full screen: the camera shown is heard, and back: the grid's choice. */
+    /* Full screen: muted too, until its speaker; back to the grid: kept. */
     click_at(900, 200);
     run(100);
     click_at(900, 200);
     run(100);
-    CHECK(g_tiles[1].w == W && audio_out_selected() == 1 && heard_shown(nth_tile(0)), "CAM2 full screen: heard");
+    CHECK(g_tiles[1].w == W && audio_out_selected() == -1, "CAM2 full screen: still muted");
+    tb_speaker_click(640, 300);
+    CHECK(audio_out_selected() == 1 && heard_shown(nth_tile(0)), "CAM2 full screen, its speaker: heard");
     shot("audio_fullscreen");
-    button(BTN_RIGHT);
-    click_text("Audio off");
-    run(100);
-    CHECK(audio_out_selected() == -1, "turned off full screen");
     click_at(640, 300);
     run(100);
     click_at(640, 300);
-    run(100);
-    CHECK(g_tiles[0].w == 640 && audio_out_selected() == -1, "back on the grid: none picked there");
+    run(VG_DURATION_DOUBLE_CLICK + 100);
+    CHECK(g_tiles[0].w == 640 && audio_out_selected() == 1 && heard_shown(nth_tile(1)), "back on the grid: CAM2 still heard");
+    /* Full screen on another camera: CAM2 is not on the screen, so off. */
     click_at(300, 200);
     run(100);
     click_at(300, 200);
     run(100);
-    CHECK(g_tiles[0].w == W && audio_out_selected() == 0, "CAM1 full screen: heard (%d)", audio_out_selected());
+    CHECK(g_tiles[0].w == W && audio_out_selected() == -1, "CAM1 full screen: CAM2 off, CAM1 muted (%d)",
+          audio_out_selected());
     click_at(640, 300);
     run(100);
     click_at(640, 300);
@@ -5425,14 +5435,30 @@ static void test_talk_chip(void)
     key(KEY_ESC);
     run(300);
     CHECK(g_talk_ch == -1 && g_talk_stops == 4 && g_tiles[0].w == W, "Esc: stopped, still full screen");
-    /* Talking, and back to the grid: stopped. */
+    /* Talking, and back to the grid, where CAM1 still is: still talking;
+     * its toolbar's Talk stops it, and starts it again. */
     key(KEY_T);
     run(300);
     click_at(640, 300);
     run(100);
     click_at(640, 300);
     run(400);
-    CHECK(g_talk_ch == -1 && g_talk_stops == 5 && !talk_chip_shown("Hold to talk"), "the grid again: stopped");
+    CHECK(g_tiles[0].w == 640 && g_talk_ch == 0 && talk_chip_shown("Talking to "), "the grid again: still talking");
+    move_to(300, 200);
+    run(200);
+    lv_obj_t *tb = icon_btn(&ui_icon_talk);
+    CHECK(tb != NULL, "CAM1's toolbar: Talk");
+    shot("talk_grid");
+    if (tb) click_obj(tb);
+    run(300);
+    CHECK(g_talk_ch == -1 && g_talk_stops == 5 && !talk_chip_shown("Hold to talk"), "its Talk: stopped, no chip in a grid");
+    if ((tb = icon_btn(&ui_icon_talk))) click_obj(tb);
+    run(500);
+    CHECK(g_talk_ch == 0 && talk_chip_shown("click or T to stop"), "its Talk again: talking to CAM1 from the grid");
+    if ((tb = icon_btn(&ui_icon_talk))) click_obj(tb);
+    run(300);
+    CHECK(g_talk_ch == -1 && g_talk_stops == 6, "and stopped");
+    run(VG_DURATION_DOUBLE_CLICK);
     /* CAM2: someone else talks; CAM3: no talk. */
     click_at(900, 200);
     run(100);
@@ -5521,25 +5547,26 @@ static lv_obj_t *focused(void)
 
 static int has_focus(lv_obj_t *o) { return o && lv_obj_has_state(o, LV_STATE_FOCUSED); }
 
-/* Snapshot from the context menu (of the tile it opened on) and from S or
- * F12 (the selected tile): a toast when the worker answers. */
+/* Snapshot from a tile's toolbar (its camera) and from S or F12 (the
+ * selected tile): a toast when the worker answers. */
 static void test_snapshot_menu(void)
 {
     quiet();
     int n0 = g_snap_n;
     move_to(900, 200);                          /* over CAM2 (Yard) */
-    button(BTN_RIGHT);
-    run(50);
-    click_text("Snapshot");
-    CHECK(g_snap_n == n0 + 1 && g_snap_ch[n0] == 1, "context menu Snapshot: of the tile under the pointer (CAM2)");
+    run(200);
+    lv_obj_t *b = icon_btn(&ui_icon_tb_snapshot);
+    CHECK(b != NULL, "the pointer on CAM2: its toolbar, with Snapshot");
+    shot("tile_toolbar");
+    if (b) click_obj(b);
+    CHECK(g_snap_n == n0 + 1 && g_snap_ch[n0] == 1, "toolbar Snapshot: of that tile's camera (CAM2)");
     run(500);
     CHECK(find("Yard: snapshot saved (ch02_20261126-143205-000_manual.jpg)", 1), "a toast with the file");
     shot("snapshot_toast");
     quiet();
     move_to(300, 500);                          /* CAM3: its camera gives none */
-    button(BTN_RIGHT);
-    run(50);
-    click_text("Snapshot");
+    run(200);
+    if ((b = icon_btn(&ui_icon_tb_snapshot))) click_obj(b);
     run(500);
     CHECK(g_snap_ch[g_snap_n - 1] == 2 && find("no snapshot: the camera: no answer in time", 1),
           "a failed snapshot says why");
@@ -7659,6 +7686,54 @@ static void test_playback_page(void)
     CHECK(ui_play_is_open() && st.n == 1 && find("Yard  main", 0), "context menu Playback: CAM2");
     key(KEY_ESC);
     run(200);
+
+    /* Quick playback in CAM1's tile, from its toolbar: its own decoder
+     * (channel 0), the rest of the grid left live. */
+    move_to(320, 180);
+    run(200);
+    lv_obj_t *q = icon_btn(&ui_icon_tb_quick);
+    CHECK(q != NULL, "CAM1's toolbar: Quick playback");
+    int opens0 = g_fdec[0].opens;
+    unsigned long sent1 = g_fdec[1].sent;
+    if (q) click_obj(q);
+    psettle(400);
+    st = pstatus();
+    CHECK(!ui_play_is_open() && st.running && st.n == 1 && ui_play_source()->in_tile() == 0 &&
+              st.pos_ms >= (long long)(AT(14, 27, 5) / 1000) && st.pos_ms < (long long)(AT(14, 27, 8) / 1000),
+          "quick playback: CAM1 from five minutes ago, in its tile (%lld)", st.pos_ms);
+    CHECK(g_fdec[0].opens > opens0 && g_fdec[0].sent > 0 && g_fdec[1].sent == sent1,
+          "on CAM1's own decoder (channel 0) alone");
+    CHECK(find("Playback 14:27:0", 1) != NULL, "its bar: the recorded time");
+    shot("quick_playback");
+    lv_obj_t *qb = icon_btn(&ui_icon_tb_back30);
+    if (qb) click_obj(qb);
+    psettle(300);
+    st = pstatus();
+    CHECK(st.pos_ms >= (long long)(AT(14, 26, 34) / 1000) && st.pos_ms < (long long)(AT(14, 26, 40) / 1000),
+          "30 s back (%lld)", st.pos_ms);
+    if ((qb = icon_btn(&ui_icon_tb_pause))) click_obj(qb);
+    psettle(200);
+    CHECK(pstatus().paused && icon_btn(&ui_icon_tb_play) && find("Paused 14:26:3", 1), "paused, said on its bar");
+    /* The full page takes the player over; back from it, the tile is live. */
+    move_to(960, 180);
+    button(BTN_RIGHT);
+    click_text("Playback");
+    psettle(300);
+    CHECK(ui_play_is_open() && ui_play_source()->in_tile() == -1, "the page instead");
+    key(KEY_ESC);
+    run(300);
+    CHECK(!find("Paused 14:", 1) && !find("Playback 14:", 1), "no quick playback bar left");
+    /* Again, and closed: the decoder lent back. */
+    move_to(320, 180);
+    run(200);
+    if ((q = icon_btn(&ui_icon_tb_quick))) click_obj(q);
+    psettle(400);
+    CHECK(ui_play_source()->in_tile() == 0, "quick playback again");
+    if ((qb = icon_btn(&ui_icon_tb_close))) click_obj(qb);
+    run(300);
+    st = pstatus();
+    CHECK(ui_play_source()->in_tile() == -1 && !st.running && !g_fdec[0].open && !find("Playback 14:", 1),
+          "closed: live again, its decoder given back");
     ui_play_set_source(ui_play_bridge());
 }
 

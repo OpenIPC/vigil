@@ -58,6 +58,15 @@ ICONS = [
     ("add", "plus.svg", 20, 2),
     ("audio", "volume.svg", 20, 2.25),
     ("talk", "microphone.svg", 20, 2.25),
+    # A tile's toolbar (shown while the pointer is on it), and its quick playback.
+    ("tb_quick", "history.svg", 20, 2.25),
+    ("tb_snapshot", "camera.svg", 20, 2.25),
+    ("tb_mute", "volume-off.svg", 20, 2.25),
+    ("tb_back30", "rewind-backward-30.svg", 20, 2),
+    ("tb_fwd30", "rewind-forward-30.svg", 20, 2),
+    ("tb_pause", "player-pause.svg", 20, 2.25),
+    ("tb_play", "player-play.svg", 20, 2.25),
+    ("tb_close", "x.svg", 20, 2.25),
     # The Channels page: its two panes.
     ("search", "search.svg", 24, 2),
     ("channels", "device-cctv.svg", 24, 2),

@@ -110,6 +110,15 @@ typedef struct ui_play_src {
      * camera's (one at a time; the live one is back when the page closes);
      * on 0: none. 0, or -1 (no sound output on this board). NULL: none. */
     int  (*audio)(int slot, int on);
+    /* Camera `ch`'s `stream` played in its own live tile `r` (screen
+     * pixels) from `at_ms`, at 1x: that channel's decoder and window lent,
+     * the other tiles live (the live view's quick playback). Then seek,
+     * pause, status and stop as for the page; the page's start ends it.
+     * 0, or -1. NULL: none. */
+    int  (*start_in_tile)(int ch, int stream, const ui_rect_t *r, long long at_ms);
+    /* The channel playing in its tile now, -1 none (the page's, or
+     * nothing). NULL: none. */
+    int  (*in_tile)(void);
 } ui_play_src_t;
 
 /* The source (it must outlive the UI); NULL: PLAYBACK says not there. */
