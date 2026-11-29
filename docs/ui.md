@@ -400,7 +400,23 @@ in use, refreshed every 2 s; DHCP, address, netmask, gateway, two DNS
 servers, MTU. A bad value is marked and named in a toast; an applied change
 asks "Keep these network settings?" with the seconds left before it is
 undone (Keep, Undo) — on whatever screen is open by then, since the
-recorder may have been cut off by the change. *Wi-Fi*: a USB adapter (its name and USB id,
+recorder may have been cut off by the change. *Addresses in force* lists
+every IPv4 address `ip` showed at vigild's last look (every 10 s), each of
+vigild's aliases marked "alias", VNIC's "alias, auto (VNIC)". Under it,
+*IP aliases* (`ip_aliases`, [management.md](management.md#ip-aliases-and-vnic)):
+the VNIC switch, the interface's aliases (each "in force", "not on the
+interface yet" or "new: added when you save", VNIC's marked "auto (VNIC)"
+and without Remove: VNIC removes them), and *Add an address*: the address
+and its prefix, checked at once, the reason in red under the field when
+refused (no prefix, listed already, VNIC's, the interface's own address).
+Save applies the aliases at once, without the countdown, which only an
+interface's own settings need; a change to both does both. *Wi-Fi* has
+the same list for its interface once it is up, without VNIC (which is
+eth0's).
+
+![Network, Ethernet: IP aliases](../tests/ui/network_aliases_refused.png)
+
+*Wi-Fi*: a USB adapter (its name and USB id,
 its driver and the firmware profile that loads it, `wlandev`), the
 interface's state once it is up, the network to join (Scan once the
 interface is up and `iw` is there) and the password; with an adapter whose
