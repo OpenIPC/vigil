@@ -256,6 +256,13 @@ from the chunks; it exists to answer queries without reading them.
   record by its number, else (a refilled event log numbers events again)
   by its time and camera. The search reads the plates' log alone (a
   binary search on time, then the text matched).
+- **Animals.** A camera that says it saw an animal (an ONVIF `DogCat` or
+  `Animal` rule, an object detector's `Animal`, `Dog`, `Cat` or `Pet`
+  item; a NETIP alarm with `Animal` in its name) has events of type
+  `animal` (13, after `plate`: the types' numbers are on the disk, so a
+  new one goes at the end; a vigild from before reads them as an unnamed
+  type). The camera's own event bit is `animal` too (`CH_EV_ANIMAL`, bit
+  10, after `other`), an alarm source and a kind of the AI search.
 - **Versions.** The event log's header says its version: 1 (vigild before
   the plates), 2 (it may hold `plate` records). The records are the same;
   a version-1 log is read as it is and written as version 2 at its next

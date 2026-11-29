@@ -76,6 +76,7 @@ ICONS = [
     ("ev_tamper", "eye-off.svg", 20, 2.25),
     ("ev_alarm_in", "bell-bolt.svg", 20, 2.25),
     ("ev_other", "alert-triangle.svg", 20, 2.25),
+    ("ev_animal", "paw.svg", 20, 2.25),
     ("add", "plus.svg", 20, 2),
     ("audio", "volume.svg", 20, 2.25),
     ("talk", "microphone.svg", 20, 2.25),

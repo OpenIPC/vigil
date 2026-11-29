@@ -419,8 +419,8 @@ static void test_events_parse(void)
     CHECK(parse_sample("xm_pull.xml", &t) == 6, "xm: 6 notifications");
     CHECK(note_is(&t, 0, CH_EV_MOTION, CAM_EV_STOP) && note_is(&t, 1, CH_EV_HUMAN, CAM_EV_START) &&
               note_is(&t, 2, CH_EV_VEHICLE, CAM_EV_START) && note_is(&t, 3, CH_EV_FACE, CAM_EV_START) &&
-              note_is(&t, 4, CH_EV_OTHER, CAM_EV_START) && note_is(&t, 5, CH_EV_VIDEO_LOSS, CAM_EV_START),
-          "xm: motion off, people, vehicle, face, dog/cat (other), signal loss");
+              note_is(&t, 4, CH_EV_ANIMAL, CAM_EV_START) && note_is(&t, 5, CH_EV_VIDEO_LOSS, CAM_EV_START),
+          "xm: motion off, people, vehicle, face, dog/cat (animal), signal loss");
 
     /* Axis: an I/O port ("state" 1), its own VMD topic ("active"), an
      * object detector that says the class, day/night (not an alarm). */
@@ -441,6 +441,11 @@ static void test_events_parse(void)
               onvif_ev_topic_type("tns1:RuleEngine/ObjectDetector/Object", "ObjectType=Vehicle;") == CH_EV_VEHICLE &&
               onvif_ev_topic_type("", NULL) == 0 && onvif_ev_topic_type(NULL, NULL) == 0,
           "topics");
+    CHECK(onvif_ev_topic_type("tnsaxis:CameraApplicationPlatform/ObjectAnalytics/DogCatDetect", NULL) == CH_EV_ANIMAL &&
+              onvif_ev_topic_type("tns1:RuleEngine/ObjectDetector/Object", "ObjectType=Animal;") == CH_EV_ANIMAL &&
+              onvif_ev_topic_type("tns1:RuleEngine/ObjectDetector/Object", "ObjectType=Cat;") == CH_EV_ANIMAL &&
+              onvif_ev_topic_type("tns1:RuleEngine/ObjectDetector/Object", "ObjectType=Car;") == CH_EV_VEHICLE,
+          "animals: a dog/cat rule, an object detector's animal or cat");
 
     /* Subscribing: the address, reference parameters, the life. */
     char addr[256], refs[256];

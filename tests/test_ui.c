@@ -6029,6 +6029,7 @@ static void test_camera_event_icons(void)
         { UI_EV_LINE, &ui_icon_ev_line }, { UI_EV_INTRUSION, &ui_icon_ev_intrusion },
         { UI_EV_VIDEO_LOSS, &ui_icon_ev_video_loss }, { UI_EV_TAMPER, &ui_icon_ev_tamper },
         { UI_EV_ALARM_IN, &ui_icon_ev_alarm_in }, { UI_EV_OTHER, &ui_icon_ev_other },
+        { UI_EV_ANIMAL, &ui_icon_ev_animal },
     };
     CHECK(sizeof k / sizeof k[0] == UI_EV_N, "an icon for each of the %d types", UI_EV_N);
     CHECK(put_display("{\"alert_frame\":true}") == CONFIG_OK, "the alarm frame on");
@@ -9687,7 +9688,6 @@ static void test_playback_page(void)
     move_to(300, 200);
     psettle(200);
     CHECK(find("64x keyframes", 0), "said: 64x keyframes");
-    shot("playback_fell_back");
     __atomic_store_n(&g_fdec_rate, 0, __ATOMIC_SEQ_CST);
     for (int i = 0; i < 6; ++i) click_obj(pbtn(&ui_icon_pb_slower));
     psettle(200);

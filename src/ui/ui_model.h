@@ -44,8 +44,8 @@ typedef enum {
 enum {
     UI_EV_MOTION = 1u << 0, UI_EV_HUMAN = 1u << 1, UI_EV_FACE = 1u << 2, UI_EV_VEHICLE = 1u << 3,
     UI_EV_LINE = 1u << 4, UI_EV_INTRUSION = 1u << 5, UI_EV_VIDEO_LOSS = 1u << 6, UI_EV_TAMPER = 1u << 7,
-    UI_EV_ALARM_IN = 1u << 8, UI_EV_OTHER = 1u << 9,
-    UI_EV_N = 10,
+    UI_EV_ALARM_IN = 1u << 8, UI_EV_OTHER = 1u << 9, UI_EV_ANIMAL = 1u << 10,
+    UI_EV_N = 11,
 };
 
 typedef struct {
@@ -799,7 +799,7 @@ typedef struct {
 /* Times are UTC microseconds, cameras 1-based, streams 0 main, 1 sub.
  * Event types are the recording store's (1 motion .. 11 disk), as bits
  * 1u << type. */
-#define UI_BAK_EV_TYPES 13
+#define UI_BAK_EV_TYPES 14
 enum { UI_BAK_LAYOUT_FRAG, UI_BAK_LAYOUT_FASTSTART };
 enum { UI_BAK_GAPS_KEEP, UI_BAK_GAPS_REMOVE, UI_BAK_GAPS_SPLIT };
 enum { UI_BAK_QUEUED, UI_BAK_RUNNING, UI_BAK_DONE, UI_BAK_FAILED, UI_BAK_CANCELLED };

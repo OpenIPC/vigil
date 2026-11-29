@@ -13,6 +13,7 @@
   const EVENTS = {
     motion: 'Motion', human: 'Person', face: 'Face', vehicle: 'Vehicle', line_crossing: 'Line crossed',
     intrusion: 'Intrusion', video_loss: 'Video loss', tamper: 'Tampering', alarm_input: 'Alarm input', other: 'Event',
+    animal: 'Animal',
   };
   const STATES = {
     empty: 'No camera', disabled: 'Disabled', connecting: 'Connecting…', offline: 'Offline', no_video: 'No video',

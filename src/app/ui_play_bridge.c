@@ -329,6 +329,7 @@ static int kind_of(int type)
     case REC_EV_PLATE: return UI_PLAY_K_VEHICLE;
     case REC_EV_HUMAN:
     case REC_EV_FACE: return UI_PLAY_K_HUMAN;
+    case REC_EV_ANIMAL: return UI_PLAY_K_ANIMAL;
     default: return UI_PLAY_K_ALARM;
     }
 }

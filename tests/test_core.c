@@ -2844,7 +2844,10 @@ static void test_netip_alarm_parse(void)
               netip_alarm_type("FaceDetect") == CH_EV_FACE && netip_alarm_type("VideoAnalyze") == CH_EV_OTHER &&
               netip_alarm_type("PedestrianDetect") == CH_EV_HUMAN && netip_alarm_type("TripwireAlarm") == CH_EV_LINE &&
               netip_alarm_type("PerimeterAlarm") == CH_EV_INTRUSION && netip_alarm_type("Offline") == 0 &&
-              netip_alarm_type("") == 0 && netip_alarm_type(NULL) == 0,
+              netip_alarm_type("") == 0 && netip_alarm_type(NULL) == 0 &&
+              netip_alarm_type("AnimalDetect") == CH_EV_ANIMAL && rec_event_of_bit(10) == REC_EV_ANIMAL &&
+              rec_event_of_bit(9) == REC_EV_OTHER && !strcmp(rec_event_name(REC_EV_ANIMAL), "animal") &&
+              !strcmp(ch_event_name(10), "animal"),
           "names to types");
 }
 

@@ -356,14 +356,14 @@ alarm:
 # of half hours, A armed) and its actions. An alarm without a rule is shown on
 # its tile and listed, nothing more. At most 64. Each one:
 #   source: Alarm. A camera's event (motion, human, face, vehicle,
-#     line_crossing, intrusion, video_loss, tamper, alarm_input, other) or the
-#     recorder's own: camera_offline, disk_full, disk_error, no_disk,
-#     rec_failed, net_down (the Ethernet cable out), ip_conflict,
+#     line_crossing, intrusion, video_loss, tamper, alarm_input, other,
+#     animal) or the recorder's own: camera_offline, disk_full, disk_error,
+#     no_disk, rec_failed, net_down (the Ethernet cable out), ip_conflict,
 #     login_lockout; plate: a camera read a licence plate of
 #     alarm_actions.plates. One of: motion, human, face, vehicle,
 #     line_crossing, intrusion, video_loss, tamper, alarm_input, other,
-#     camera_offline, disk_full, disk_error, no_disk, rec_failed, net_down,
-#     ip_conflict, login_lockout, plate. Default motion.
+#     animal, camera_offline, disk_full, disk_error, no_disk, rec_failed,
+#     net_down, ip_conflict, login_lockout, plate. Default motion.
 #   camera: Camera. CAMn the rule is for; 0: every camera (a camera's own rule
 #     comes first). The recorder's own alarms (all but the camera events and
 #     camera_offline) take 0. 0..16, default 0.

@@ -147,13 +147,17 @@ typedef struct {
 } rec_event_t;
 
 /* Types: the camera events (channel.h's CH_EV_* bit b is type b + 1, the
- * same names), then the recorder's own. */
+ * same names, up to other; animal came later, after the recorder's own),
+ * then the recorder's own. Numbers on the disk: new ones go at the end. */
 enum {
     REC_EV_MOTION = 1, REC_EV_HUMAN, REC_EV_FACE, REC_EV_VEHICLE,
     REC_EV_LINE, REC_EV_INTRUSION, REC_EV_VIDEO_LOSS, REC_EV_TAMPER, REC_EV_ALARM_IN, REC_EV_OTHER, REC_EV_DISK,
     REC_EV_PLATE,                       /* a licence plate read (a moment, plate.h): its text in plates.log */
+    REC_EV_ANIMAL,                      /* CH_EV_ANIMAL */
     REC_EV_TYPES
 };
+/* The type of CH_EV_* bit `b`. */
+static inline int rec_event_of_bit(int b) { return b == 10 ? REC_EV_ANIMAL : b + 1; }
 /* "motion", ...; NULL for an unknown type. */
 const char *rec_event_name(int type);
 int rec_event_type(const char *name);   /* 0 when unknown */

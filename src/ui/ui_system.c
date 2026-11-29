@@ -124,7 +124,7 @@ static lv_color_t status_color(ui_ch_status_t s)
 static void ci_fill(ci_t *ci)
 {
     static const char *const ev[UI_EV_N] = { "motion", "human", "face", "vehicle", "line", "intrusion",
-                                             "video loss", "tamper", "alarm in", "other" };
+                                             "video loss", "tamper", "alarm in", "other", "animal" };
     for (int ch = 0; ch < ci->n; ++ch) {
         const ui_chan_t *st = ui_channel(ch);
         char v[CI_COLS][64];
