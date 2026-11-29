@@ -34,6 +34,18 @@ static char g_snap_prog[64], g_snap_path[256];
 static struct { char prog[64]; int status; char out[1024]; } g_ans[ANSWERS];
 static struct { char prog[64]; int there; } g_have[ANSWERS];
 static struct { char ifname[16], addr[16], mask[16]; } g_if[8];
+static struct { char prog[64]; fake_fn fn; } g_fn[8];
+static void fake_net_reset(void);
+
+void fake_handler(const char *prog, fake_fn fn)
+{
+    for (int i = 0; i < 8; ++i)
+        if (!g_fn[i].prog[0] || !strcmp(g_fn[i].prog, prog)) {
+            snprintf(g_fn[i].prog, sizeof g_fn[i].prog, "%s", fn ? prog : "");
+            g_fn[i].fn = fn;
+            return;
+        }
+}
 
 static void logf_(const char *line)
 {
@@ -78,6 +90,8 @@ static int f_run(const char *const *argv, const char *input, int timeout_s, char
             snprintf(out, cap, "%s: not found", argv[0]);
             return 127;
         }
+    for (int i = 0; i < 8; ++i)
+        if (g_fn[i].fn && !strcmp(g_fn[i].prog, base)) return g_fn[i].fn(argv, out, cap);
     for (int i = 0; i < ANSWERS; ++i)
         if (g_ans[i].prog[0] && (!strcmp(g_ans[i].prog, base) || !strcmp(g_ans[i].prog, argv[0]))) {
             snprintf(out, cap, "%s", g_ans[i].out);
@@ -194,6 +208,8 @@ void fake_init(void)
     memset(g_ans, 0, sizeof g_ans);
     memset(g_have, 0, sizeof g_have);
     memset(g_if, 0, sizeof g_if);
+    memset(g_fn, 0, sizeof g_fn);
+    fake_net_reset();
     fake_log[0] = fake_hostname[0] = fake_mounted[0] = fake_umounted[0] = fake_stdin[0] = 0;
     fake_time = 0;
     fake_mount_errno = fake_umount_errno = fake_mount_errno_once = 0;
@@ -293,6 +309,170 @@ void fake_snapshot(const char *prog, const char *path)
 int fake_ran(const char *substr) { return strstr(fake_log, substr) != NULL; }
 
 void fake_clear_log(void) { fake_log[0] = 0; }
+
+/* ---- a fake ip and arping ---------------------------------------------------------- */
+
+#include <pthread.h>
+
+#define NET_FAKE_MAX 32
+static pthread_mutex_t g_net_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct { char ifname[16], cidr[24], label[16]; } g_net[NET_FAKE_MAX];
+static char g_taken[16][16];
+
+static void fake_net_reset(void)
+{
+    pthread_mutex_lock(&g_net_lock);
+    memset(g_net, 0, sizeof g_net);
+    memset(g_taken, 0, sizeof g_taken);
+    pthread_mutex_unlock(&g_net_lock);
+}
+
+static void net_put(const char *ifname, const char *cidr, const char *label)
+{
+    for (int i = 0; i < NET_FAKE_MAX; ++i)
+        if (!g_net[i].ifname[0]) {
+            snprintf(g_net[i].ifname, sizeof g_net[i].ifname, "%s", ifname);
+            snprintf(g_net[i].cidr, sizeof g_net[i].cidr, "%s", cidr);
+            snprintf(g_net[i].label, sizeof g_net[i].label, "%s", label && *label ? label : ifname);
+            return;
+        }
+}
+
+/* ip -4 addr show [dev X], ip addr add CIDR brd + dev X [label L], ip addr del CIDR dev X */
+static int f_ip(const char *const *argv, char *out, size_t cap)
+{
+    int n = 0;
+    while (argv[n]) ++n;
+    const char *dev = NULL, *label = NULL;
+    for (int i = 1; i + 1 < n; ++i) {
+        if (!strcmp(argv[i], "dev")) dev = argv[i + 1];
+        if (!strcmp(argv[i], "label")) label = argv[i + 1];
+    }
+    pthread_mutex_lock(&g_net_lock);
+    int rc = 0;
+    size_t len = 0;
+    if (n >= 3 && !strcmp(argv[1], "-4") && !strcmp(argv[2], "addr")) {
+        const char *ifs[8];
+        int ni = 0;
+        for (int i = 0; i < NET_FAKE_MAX; ++i) {
+            if (!g_net[i].ifname[0] || (dev && strcmp(dev, g_net[i].ifname))) continue;
+            int seen = 0;
+            for (int k = 0; k < ni; ++k) seen |= !strcmp(ifs[k], g_net[i].ifname);
+            if (!seen && ni < 8) ifs[ni++] = g_net[i].ifname;
+        }
+        if (dev && !ni) {
+            char p[64];
+            snprintf(p, sizeof p, "/sys/class/net/%s", dev);
+            if (!fake_exists(p)) {
+                snprintf(out, cap, "Device \"%s\" does not exist.", dev);
+                pthread_mutex_unlock(&g_net_lock);
+                return 1;
+            }
+        }
+        for (int k = 0; k < ni; ++k) {
+            len += (size_t)snprintf(out + len, len < cap ? cap - len : 0,
+                                    "%d: %s: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc pfifo_fast qlen 1000\n",
+                                    k + 2, ifs[k]);
+            char first_net[24] = "";
+            for (int i = 0; i < NET_FAKE_MAX; ++i) {
+                if (strcmp(g_net[i].ifname, ifs[k])) continue;
+                char net[24];
+                snprintf(net, sizeof net, "%s", g_net[i].cidr);
+                *strrchr(net, '.') = 0;         /* close enough for a /24 */
+                int sec = first_net[0] && !strcmp(first_net, net);
+                if (!first_net[0]) snprintf(first_net, sizeof first_net, "%s", net);
+                len += (size_t)snprintf(out + len, len < cap ? cap - len : 0,
+                                        "    inet %s brd %s.255 scope global %s%s\n", g_net[i].cidr, net,
+                                        sec ? "secondary " : "", g_net[i].label);
+            }
+        }
+    } else if (n >= 4 && !strcmp(argv[1], "addr") && (!strcmp(argv[2], "add") || !strcmp(argv[2], "del")) && dev) {
+        int found = -1;
+        for (int i = 0; i < NET_FAKE_MAX; ++i)
+            if (!strcmp(g_net[i].ifname, dev) && !strcmp(g_net[i].cidr, argv[3])) found = i;
+        if (!strcmp(argv[2], "add")) {
+            if (found >= 0) {
+                snprintf(out, cap, "RTNETLINK answers: File exists");
+                rc = 2;
+            } else {
+                net_put(dev, argv[3], label);
+            }
+        } else if (found < 0) {
+            snprintf(out, cap, "RTNETLINK answers: Cannot assign requested address");
+            rc = 2;
+        } else {
+            memset(&g_net[found], 0, sizeof g_net[found]);
+        }
+    }
+    pthread_mutex_unlock(&g_net_lock);
+    return rc;
+}
+
+/* arping -D ... ADDR: 1 when it is taken */
+static int f_arping(const char *const *argv, char *out, size_t cap)
+{
+    (void)cap;
+    out[0] = 0;
+    int n = 0;
+    while (argv[n]) ++n;
+    pthread_mutex_lock(&g_net_lock);
+    int taken = 0;
+    for (int i = 0; i < 16 && n; ++i) taken |= !strcmp(g_taken[i], argv[n - 1]);
+    pthread_mutex_unlock(&g_net_lock);
+    return taken;
+}
+
+void fake_net_on(void)
+{
+    fake_handler("ip", f_ip);
+    fake_handler("arping", f_arping);
+}
+
+void fake_net_addr(const char *ifname, const char *cidr, const char *label)
+{
+    pthread_mutex_lock(&g_net_lock);
+    net_put(ifname, cidr, label);
+    pthread_mutex_unlock(&g_net_lock);
+}
+
+void fake_net_flush(const char *ifname)
+{
+    pthread_mutex_lock(&g_net_lock);
+    for (int i = 0; i < NET_FAKE_MAX; ++i)
+        if (!strcmp(g_net[i].ifname, ifname)) memset(&g_net[i], 0, sizeof g_net[i]);
+    pthread_mutex_unlock(&g_net_lock);
+}
+
+int fake_net_has(const char *ifname, const char *cidr)
+{
+    int r = 0;
+    pthread_mutex_lock(&g_net_lock);
+    for (int i = 0; i < NET_FAKE_MAX; ++i)
+        if (!strcmp(g_net[i].ifname, ifname) && !strcmp(g_net[i].cidr, cidr))
+            r = strcmp(g_net[i].label, ifname) ? 2 : 1;
+    pthread_mutex_unlock(&g_net_lock);
+    return r;
+}
+
+int fake_net_count(const char *ifname)
+{
+    int r = 0;
+    pthread_mutex_lock(&g_net_lock);
+    for (int i = 0; i < NET_FAKE_MAX; ++i) r += !strcmp(g_net[i].ifname, ifname);
+    pthread_mutex_unlock(&g_net_lock);
+    return r;
+}
+
+void fake_net_taken(const char *addr)
+{
+    pthread_mutex_lock(&g_net_lock);
+    for (int i = 0; i < 16; ++i)
+        if (!g_taken[i][0]) {
+            snprintf(g_taken[i], sizeof g_taken[i], "%s", addr);
+            break;
+        }
+    pthread_mutex_unlock(&g_net_lock);
+}
 
 /* ---- no platform: the core's channels are never started here ----------------------- */
 

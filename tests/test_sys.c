@@ -12,6 +12,7 @@
 
 void test_sys_seams(void);
 void test_sys_net(void);
+void test_sys_alias(void);
 void test_sys_time(void);
 void test_sys_curl(void);
 void test_sys_disk(void);
@@ -93,6 +94,7 @@ int main(void)
 {
     test_sys_seams();
     test_sys_net();
+    test_sys_alias();
     test_sys_time();
     test_sys_curl();
     test_sys_disk();

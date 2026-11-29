@@ -196,6 +196,7 @@ add_library(vigil_sys STATIC
   src/sys/sys_ata.c
   src/sys/sys_gpio.c
   src/sys/sys_net.c
+  src/sys/sys_alias.c
   src/sys/sys_curl.c
   src/sys/sys_disk.c
   src/sys/sys_fwup.c
