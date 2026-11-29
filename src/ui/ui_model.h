@@ -935,21 +935,22 @@ typedef struct {
 #define UI_STAT_DISKS    6
 #define UI_STAT_IFS      4
 #define UI_STAT_TARGETS  4
+#define UI_STAT_SHARES   8
 
 typedef struct {
     int     n;
     int32_t v[UI_STAT_N];
 } ui_hist_t;
 
-/* A disk, or the network share. A disk that holds a recording pool
+/* A disk. One that holds a recording pool
  * (docs/recording.md) is full by design, its space taken up front: `pool`
  * says so, and `size` and `used` are then the pool's (its chunks holding
  * video), not the filesystem's. */
 typedef struct {
-    char name[32];                  /* "sda", "Share" */
-    char what[48];                  /* its model, "USB", the share's address */
+    char name[32];                  /* "sda" */
+    char what[48];                  /* its model */
     int  pool;
-    int  usb, share;
+    int  usb;
     unsigned long long size, used;  /* bytes; size 0: not mounted (no filesystem to measure) */
     int  health;                    /* UI_SMART_*: the last SMART read's verdict; -1 never read */
     int  temp;                      /* C, from that read; -1 */
@@ -963,6 +964,14 @@ typedef struct {
     unsigned long long rx, tx;      /* bytes/s now */
     ui_hist_t rx_h, tx_h;           /* kbit/s */
 } ui_stat_if_t;
+
+/* A network share (Storage -> Network Storage's). Its room matters unless
+ * a recording pool is on it (`pool`: size and used are then the pool's). */
+typedef struct {
+    char name[24];
+    int  mounted, pool;
+    unsigned long long size, used;  /* bytes; size 0: not known (not mounted, or not looked at yet) */
+} ui_stat_share_t;
 
 /* A recording target (Storage -> Disk Manager's). */
 typedef struct {
@@ -997,7 +1006,9 @@ typedef struct {
     int  alarms;                    /* active now */
     ui_hist_t alarm_h;
     long long uptime, running;      /* s: the system's, vigild's */
-    int  shares, shares_up;         /* network shares set, mounted */
+    int  n_shares;
+    ui_stat_share_t share[UI_STAT_SHARES];
+    ui_hist_t share_h;              /* shares mounted */
 } ui_status_t;
 
 typedef struct ui_model {

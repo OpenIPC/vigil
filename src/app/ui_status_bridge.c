@@ -21,12 +21,10 @@
 
 #include "alarm.h"
 #include "channel.h"
-#include "config.h"
 #include "hal_decoder.h"
 #include "mgmt.h"
 #include "rec_store.h"
 #include "sys.h"
-#include "sys_nas.h"
 #include "sys_stat.h"
 #include "ui_bridge.h"
 
@@ -34,6 +32,13 @@ _Static_assert(UI_STAT_N == STAT_HIST_N, "a graph is the ring");
 _Static_assert(UI_STAT_NONE == STAT_NONE, "unknown samples");
 
 #define DISKS_EVERY 30                      /* s between looks at the disks and their SMART */
+
+/* A share's room, looked at with the disks. */
+typedef struct {
+    char name[24];
+    int  pool;
+    unsigned long long size, used;
+} room_t;
 
 /* A list item's two rings, kept by name across the lists' changes. */
 typedef struct {
@@ -47,7 +52,9 @@ static struct {
     int             running, stop;
     int             have;                   /* a sample was taken */
     ui_status_t     cur;                    /* the figures (its graphs unused) */
-    stat_hist_t     load, temp, mem, heap, in, rec, dec, alarm;
+    stat_hist_t     load, temp, mem, heap, in, rec, dec, alarm, share;
+    room_t          room[UI_STAT_SHARES];
+    int             n_room;
     keyed_t         dk[UI_STAT_DISKS], ik[UI_STAT_IFS], tk[UI_STAT_TARGETS];
 } g = { .lock = PTHREAD_MUTEX_INITIALIZER };
 
@@ -80,7 +87,7 @@ static int32_t permille(unsigned long long part, unsigned long long whole)
 
 /* ---- the disks, every DISKS_EVERY s ----------------------------------------------------- */
 
-static void disks_look(ui_status_t *s, const vigil_config_t *cfg)
+static void disks_look(ui_status_t *s)
 {
     const ui_mgmt_t *m = ui_mgmt_model();
     ui_disk_t *d = calloc(32, sizeof *d);
@@ -136,31 +143,28 @@ static void disks_look(ui_status_t *s, const vigil_config_t *cfg)
             r->temp = sm->temp;
         }
     }
-    /* The network share: a pool when a target records onto it. */
-    if (strcmp(cfg->nas.type, "none") && cfg->nas.type[0] && n < UI_STAT_DISKS) {
-        ui_stat_disk_t *r = &rows[n++];
+    /* The network shares' room, or their pool's when a target records
+     * onto one. A share that does not answer holds this thread up, not
+     * the UI. */
+    mgmt_nas_status_t ns[UI_STAT_SHARES];
+    int nn = mgmt_nas_status(ns, UI_STAT_SHARES);
+    room_t room[UI_STAT_SHARES];
+    for (int i = 0; i < nn; ++i) {
+        room_t *r = &room[i];
         memset(r, 0, sizeof *r);
-        snprintf(r->name, sizeof r->name, "Share");
-        snprintf(r->what, sizeof r->what, "%.20s %.24s", cfg->nas.type, cfg->nas.server);
-        r->share = 1;
-        r->health = r->temp = -1;
-        size_t ml = strlen(MGMT_NAS_MOUNT);
+        snprintf(r->name, sizeof r->name, "%.23s", ns[i].name);
+        size_t ml = strlen(ns[i].mount);
         for (int k = 0; k < nt; ++k)
-            if (!strncmp(t[k].path, MGMT_NAS_MOUNT, ml) && (t[k].path[ml] == '/' || !t[k].path[ml])) {
+            if (!strncmp(t[k].path, ns[i].mount, ml) && (t[k].path[ml] == '/' || !t[k].path[ml])) {
                 r->pool = 1;
                 r->size += t[k].size;
                 r->used += t[k].used;
             }
-        if (!sys_nas_mounted(MGMT_NAS_MOUNT)) {
-            snprintf(r->state, sizeof r->state, "not mounted");
-            r->fault = 1;
-        } else if (!r->pool) {
-            struct statvfs fs;
-            char p[256];
-            if (statvfs(sys_path(p, sizeof p, MGMT_NAS_MOUNT), &fs) == 0) {
-                r->size = (unsigned long long)fs.f_blocks * fs.f_frsize;
-                r->used = r->size - (unsigned long long)fs.f_bavail * fs.f_frsize;
-            }
+        struct statvfs fs;
+        char p[256];
+        if (!r->pool && ns[i].mounted && statvfs(sys_path(p, sizeof p, ns[i].mount), &fs) == 0) {
+            r->size = (unsigned long long)fs.f_blocks * fs.f_frsize;
+            r->used = r->size - (unsigned long long)fs.f_bavail * fs.f_frsize;
         }
     }
     pthread_mutex_lock(&g.lock);
@@ -169,6 +173,8 @@ static void disks_look(ui_status_t *s, const vigil_config_t *cfg)
     rekey(g.dk, s->n_disks, (const char (*)[32])names, n);
     for (int i = 0; i < n; ++i) s->disk[i] = rows[i];
     s->n_disks = n;
+    memcpy(g.room, room, (size_t)nn * sizeof *room);
+    g.n_room = nn;
     pthread_mutex_unlock(&g.lock);
 out:
     free(d);
@@ -243,6 +249,10 @@ static void sample(time_t started)
         channels_status(i, &cs);
         if (cs.configured) in_kbps += cs.main_kbps + cs.sub_kbps;
     }
+    /* TODO: the P2P links up, once p2p-camex gives them a status (vigil
+     * has no P2P service yet). */
+    mgmt_nas_status_t ns[UI_STAT_SHARES];
+    int nn = mgmt_nas_status(ns, UI_STAT_SHARES);
     alarm_entry_t al[ALARM_ACTIVE_MAX];
     int na = alarm_list(al, ALARM_ACTIVE_MAX), active = 0;
     for (int i = 0; i < na; ++i) active += al[i].active;
@@ -307,6 +317,22 @@ static void sample(time_t started)
     stat_hist_push(&g.in, (int32_t)in_kbps);
     s->alarms = active;
     stat_hist_push(&g.alarm, active);
+    int up = 0;
+    s->n_shares = nn;
+    for (int i = 0; i < nn; ++i) {
+        ui_stat_share_t *u = &s->share[i];
+        memset(u, 0, sizeof *u);
+        snprintf(u->name, sizeof u->name, "%.23s", ns[i].name);
+        u->mounted = ns[i].mounted;
+        up += u->mounted;
+        for (int k = 0; k < g.n_room; ++k)
+            if (!strcmp(g.room[k].name, u->name) && (u->mounted || g.room[k].pool)) {
+                u->pool = g.room[k].pool;
+                u->size = g.room[k].size;
+                u->used = g.room[k].used;
+            }
+    }
+    stat_hist_push(&g.share, nn ? up : STAT_NONE);
     s->uptime = sys_uptime();
     s->running = time(NULL) - started;
     g.have = 1;
@@ -324,28 +350,15 @@ static void *sampler(void *arg)
 {
     (void)arg;
     time_t started = time(NULL), disks_at = 0;
-    vigil_config_t *cfg = malloc(sizeof *cfg);
     while (!g.stop) {
         time_t t = time(NULL);
-        if (cfg && (!disks_at || t - disks_at >= DISKS_EVERY || t < disks_at)) {
+        if (!disks_at || t - disks_at >= DISKS_EVERY || t < disks_at) {
             disks_at = t;
-            config_get(cfg);
-            /* The network share: the one config_nas_t sets. TODO: a count of
-             * every share once nas-list's list of them is in, and of the P2P
-             * links up once p2p-camex gives them a status (vigil has no P2P
-             * service yet). */
-            int shares = strcmp(cfg->nas.type, "none") && cfg->nas.type[0];
-            int up = shares && sys_nas_mounted(MGMT_NAS_MOUNT);
-            pthread_mutex_lock(&g.lock);
-            g.cur.shares = shares;
-            g.cur.shares_up = up;
-            pthread_mutex_unlock(&g.lock);
-            disks_look(&g.cur, cfg);
+            disks_look(&g.cur);
         }
         sample(started);
         for (int i = 0; i < UI_STAT_MS / 100 && !g.stop; ++i) usleep(100 * 1000);
     }
-    free(cfg);
     return NULL;
 }
 
@@ -383,6 +396,7 @@ int ui_status_get(ui_status_t *out)
     hist_out(&out->rec_h, &g.rec);
     hist_out(&out->dec_h, &g.dec);
     hist_out(&out->alarm_h, &g.alarm);
+    hist_out(&out->share_h, &g.share);
     for (int i = 0; i < out->n_disks; ++i) {
         hist_out(&out->disk[i].wr, &g.dk[i].a);
         hist_out(&out->disk[i].rd, &g.dk[i].b);

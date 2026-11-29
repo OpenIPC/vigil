@@ -59,13 +59,19 @@ typedef struct {
     void   (*scale)(int32_t v, char *out, size_t cap);     /* the shared top, written in the corner */
 } graph_t;
 
-/* 1, 2 or 5 times a power of ten, at least v. */
+/* A round number at least v (1, 1.5, 2, 2.5, 3, 4, 5, 6, 8 times a power
+ * of ten): the scale's top, close enough above the data to show its shape. */
 static int32_t nice_top(int32_t v)
 {
+    static const int steps[] = { 10, 15, 20, 25, 30, 40, 50, 60, 80, 100 };
     long long p = 1;
-    while (p * 10 <= v) p *= 10;
-    long long t = v <= p ? p : v <= 2 * p ? 2 * p : v <= 5 * p ? 5 * p : 10 * p;
-    return t > INT32_MAX ? INT32_MAX : (int32_t)t;
+    while (p * 10 < v) p *= 10;
+    for (size_t i = 0; i < sizeof steps / sizeof steps[0]; ++i)
+        if (steps[i] * p >= (long long)v * 10) {
+            long long t = steps[i] * p / 10;
+            return t < 1 ? 1 : t > INT32_MAX ? INT32_MAX : (int32_t)t;
+        }
+    return v;
 }
 
 static void hline(lv_layer_t *layer, int x1, int x2, int y, lv_color_t c)
@@ -211,7 +217,7 @@ static void set_color(lv_obj_t *l, int lvl)
 
 /* ---- tiles -------------------------------------------------------------------------------- */
 
-enum { T_CPU, T_MEM, T_CAM, T_NET, T_DISK, T_REC, T_DEC, T_ALARM, T_SYS, T_N };
+enum { T_CPU, T_MEM, T_CAM, T_DEC, T_NET, T_DISK, T_SHARE, T_REC, T_ALARM, T_SYS, T_N };
 
 typedef struct {
     lv_obj_t *box, *head, *fig, *fig2, *line1, *line2, *rows, *graph;
@@ -269,14 +275,14 @@ static lv_obj_t *line_label(lv_obj_t *parent, const lv_font_t *f, lv_color_t c)
 
 /* A tile: its title (and `head`, a figure on the title's right), then
  * what the caller adds. */
-static tile_t *tile(stat_t *s, int i, const char *title, int row, int col)
+static tile_t *tile(stat_t *s, int i, const char *title, int row, int col, int span)
 {
     tile_t *t = &s->t[i];
     t->box = lv_obj_create(s->grid);
     ui_plain(t->box);
     ui_inert(t->box);
     lv_obj_add_style(t->box, &ui_st_panel, 0);
-    lv_obj_set_grid_cell(t->box, LV_GRID_ALIGN_STRETCH, col, 1, LV_GRID_ALIGN_STRETCH, row, 1);
+    lv_obj_set_grid_cell(t->box, LV_GRID_ALIGN_STRETCH, col, span, LV_GRID_ALIGN_STRETCH, row, 1);
     lv_obj_set_style_pad_all(t->box, VG_SPACE_MD, 0);
     lv_obj_set_style_pad_row(t->box, UI_PX(3), 0);
     lv_obj_set_layout(t->box, LV_LAYOUT_FLEX);
@@ -387,8 +393,8 @@ static void fill_cpu(stat_t *s)
     else snprintf(b, sizeof b, "Load -");
     set_text(t->fig2, b);
     set_color(t->fig2, st->load >= 0 ? level(st->load, LOAD_WARN, LOAD_BAD) : L_DIM);
-    t->g = (graph_t){ .h = { &st->temp_h, &st->load_h }, .color = { C_B, C_A }, .max = { 100, 1000 }, .n = 2 };
-    if (st->temp == UI_STAT_NONE) t->g.h[0] = NULL;
+    t->g = (graph_t){ .h = { &st->load_h, &st->temp_h }, .color = { C_A, C_B }, .max = { 1000, 100 }, .n = 2 };
+    if (st->temp == UI_STAT_NONE) t->g.n = 1;
 }
 
 static void fill_mem(stat_t *s)
@@ -403,17 +409,17 @@ static void fill_mem(stat_t *s)
     set_color(t->fig, level(pm, MEM_WARN, MEM_BAD));
     mib_text(st->mem_used, u, sizeof u);
     mib_text(st->mem_total, tot, sizeof tot);
-    snprintf(a, sizeof a, "RAM %s of %s", u, tot);
+    snprintf(a, sizeof a, "%llu / %s", st->mem_used >> 20, tot);
     set_text(t->fig2, a);
     if (st->heap_total > 0 && st->heap_free >= 0) {
         int fpm = (int)(st->heap_free * 1000 / st->heap_total);
         mib_text((unsigned long long)st->heap_free, u, sizeof u);
         mib_text((unsigned long long)st->heap_total, tot, sizeof tot);
-        snprintf(a, sizeof a, "Media heap: %s free of %s", u, tot);
+        snprintf(a, sizeof a, "Heap free %llu / %s", (unsigned long long)st->heap_free >> 20, tot);
         set_text(t->line1, a);
         set_color(t->line1, fpm <= HEAP_BAD ? L_BAD : fpm <= HEAP_WARN ? L_WARN : L_OK);
     } else {
-        set_text(t->line1, "Media heap: none to show");
+        set_text(t->line1, "No media heap");
         set_color(t->line1, L_DIM);
     }
     t->g = (graph_t){ .h = { &st->mem_h, &st->heap_h }, .color = { C_A, C_B }, .max = { 1000, 1000 }, .n = 2 };
@@ -519,7 +525,7 @@ static void fill_disk(stat_t *s)
             lvl = level(pm, FULL_WARN, FULL_BAD);
         } else {
             snprintf(a, sizeof a, "%s", d->state[0] ? d->state : "-");
-            lvl = d->share ? L_WARN : L_DIM;
+            lvl = L_DIM;
         }
         set_text(r->l1, a);
         set_color(r->l1, lvl);
@@ -529,9 +535,6 @@ static void fill_disk(stat_t *s)
         if (d->fault && d->size) {
             snprintf(a, sizeof a, "%s", d->state);
             lvl = L_BAD;
-        } else if (d->share) {
-            snprintf(a, sizeof a, "%s", d->state[0] ? d->state : "Network share, mounted");
-            lvl = d->state[0] ? L_WARN : L_DIM;
         } else if (d->health >= 0 && d->health <= 3) {
             if (d->temp >= 0) snprintf(a, sizeof a, "%s, %d C", verdict[d->health], d->temp);
             else snprintf(a, sizeof a, "%s", verdict[d->health]);
@@ -650,19 +653,63 @@ static void fill_sys(stat_t *s)
     uptime_text(st->running, v, sizeof v);
     snprintf(a, sizeof a, "vigild running %s", v);
     set_text(t->line1, a);
-    if (st->shares) {
-        snprintf(a, sizeof a, "Network shares: %d of %d mounted", st->shares_up, st->shares);
-        set_text(t->line2, a);
-        set_color(t->line2, st->shares_up < st->shares ? L_WARN : L_DIM);
-    } else {
-        set_text(t->line2, "No network share");
-        set_color(t->line2, L_DIM);
+}
+
+/* The network shares: mounted of set; their room matters (backups,
+ * snapshots) unless a recording pool is on one. */
+static void fill_share(stat_t *s)
+{
+    tile_t *t = &s->t[T_SHARE];
+    const ui_status_t *st = s->st;
+    char a[96] = "", b[64] = "";
+    if (!s->ok) return;
+    if (!st->n_shares) {
+        set_text(t->fig, "None");
+        set_color(t->fig, L_DIM);
+        set_text(t->fig2, "");
+        set_text(t->line1, "Storage > Network Storage adds them");
+        set_color(t->line1, L_DIM);
+        set_text(t->line2, "");
+        t->g.n = 0;
+        return;
     }
+    int up = 0, full = -1, full_pm = -1;
+    for (int i = 0; i < st->n_shares; ++i) {
+        const ui_stat_share_t *h = &st->share[i];
+        if (h->mounted) ++up;
+        else {
+            size_t l = strlen(a);
+            snprintf(a + l, sizeof a - l, "%s%s", l ? ", " : "Not mounted: ", h->name);
+        }
+        if (h->mounted && !h->pool && h->size) {
+            int pm = (int)(h->used * 1000 / h->size);
+            if (pm > full_pm) {
+                full_pm = pm;
+                full = i;
+            }
+        }
+    }
+    snprintf(b, sizeof b, "%d / %d", up, st->n_shares);
+    set_text(t->fig, b);
+    set_color(t->fig, up < st->n_shares ? L_WARN : L_OK);
+    set_text(t->fig2, "mounted");
+    set_text(t->line1, a);
+    set_color(t->line1, L_WARN);
+    if (full >= 0) {
+        char u[24], z[24];
+        ui_set_size_text(st->share[full].used, u, sizeof u);
+        ui_set_size_text(st->share[full].size, z, sizeof z);
+        snprintf(b, sizeof b, "%s: %s / %s used", st->share[full].name, u, z);
+        set_text(t->line2, b);
+        set_color(t->line2, level(full_pm, FULL_WARN, FULL_BAD) == L_OK ? L_DIM : level(full_pm, FULL_WARN, FULL_BAD));
+    } else {
+        set_text(t->line2, "");
+    }
+    t->g = (graph_t){ .h = { &st->share_h }, .color = { C_A }, .max = { st->n_shares }, .n = 1 };
 }
 
 static void fill(stat_t *s)
 {
-    if (!s->ok) s->ok = ui_model()->status && ui_model()->status(s->st) == 0;
     fill_cpu(s);
     fill_mem(s);
     fill_cam(s);
@@ -672,6 +719,7 @@ static void fill(stat_t *s)
     fill_dec(s);
     fill_alarm(s);
     fill_sys(s);
+    fill_share(s);
     for (int i = 0; i < T_N; ++i)
         if (s->t[i].graph) lv_obj_invalidate(s->t[i].graph);
     for (int i = 0; i < s->n_disk; ++i) lv_obj_invalidate(s->disk[i].graph);
@@ -697,8 +745,9 @@ void *ui_status_open(ui_set_t *set, lv_obj_t *pane)
         if (s) free(s);
         return NULL;
     }
-    /* Three by three, filling the pane at any UI size. */
-    static int32_t cols[] = { LV_GRID_FR(1), LV_GRID_FR(1), LV_GRID_FR(1), LV_GRID_TEMPLATE_LAST };
+    /* Four by three, filling the pane at any UI size; the disks and the
+     * recording targets two wide, for their rows. */
+    static int32_t cols[] = { LV_GRID_FR(1), LV_GRID_FR(1), LV_GRID_FR(1), LV_GRID_FR(1), LV_GRID_TEMPLATE_LAST };
     static int32_t rows[] = { LV_GRID_FR(1), LV_GRID_FR(1), LV_GRID_FR(1), LV_GRID_TEMPLATE_LAST };
     s->grid = lv_obj_create(pane);
     ui_plain(s->grid);
@@ -709,42 +758,45 @@ void *ui_status_open(ui_set_t *set, lv_obj_t *pane)
     lv_obj_set_style_pad_column(s->grid, VG_SPACE_MD, 0);
     lv_obj_set_style_pad_row(s->grid, VG_SPACE_MD, 0);
 
-    tile_t *t = tile(s, T_CPU, "CPU", 0, 0);
+    tile_t *t = tile(s, T_CPU, "CPU", 0, 0, 1);
     figures(t, C_B, C_A);
     tile_graph(t);
-    t = tile(s, T_MEM, "Memory", 0, 1);
+    t = tile(s, T_MEM, "Memory", 0, 1, 1);
     figures(t, C_A, 0);
-    t->line1 = line_label(t->box, VG_FONT_SM_LV, UI_C(TEXT));
-    tile_graph(t);
-    /* The heap's swatch, before its line. */
+    /* The heap's line, with its swatch. */
     lv_obj_t *hb = hbox(t->box);
-    lv_obj_move_to_index(hb, 2);
     swatch(hb, C_B);
-    lv_obj_set_parent(t->line1, hb);
+    t->line1 = ui_label(hb, "", VG_FONT_SM_LV, UI_C(TEXT));
     lv_obj_set_flex_grow(t->line1, 1);
-    lv_obj_set_width(t->line1, LV_SIZE_CONTENT);
-    t = tile(s, T_CAM, "Cameras", 0, 2);
+    lv_obj_set_height(t->line1, lv_font_get_line_height(VG_FONT_SM_LV));
+    lv_label_set_long_mode(t->line1, LV_LABEL_LONG_DOT);
+    tile_graph(t);
+    t = tile(s, T_CAM, "Cameras", 0, 2, 1);
     figures(t, 0, 0);
     t->line1 = line_label(t->box, VG_FONT_SM_LV, UI_C(TEXT));
     t->line2 = line_label(t->box, VG_FONT_SM_LV, UI_C(WARN));
     tile_graph(t);
-    t = tile(s, T_NET, "Network", 1, 0);
-    tile_rows(t);
-    t = tile(s, T_DISK, "Disks", 1, 1);
-    tile_rows(t);
-    t = tile(s, T_REC, "Recording", 1, 2);
-    tile_rows(t);
-    t = tile(s, T_DEC, "Decoders", 2, 0);
+    t = tile(s, T_DEC, "Decoders", 0, 3, 1);
     figures(t, 0, 0);
     tile_graph(t);
-    t = tile(s, T_ALARM, "Alarms", 2, 1);
+    t = tile(s, T_NET, "Network", 1, 0, 1);
+    tile_rows(t);
+    t = tile(s, T_DISK, "Disks", 1, 1, 2);
+    tile_rows(t);
+    t = tile(s, T_SHARE, "Network shares", 1, 3, 1);
+    figures(t, 0, 0);
+    t->line1 = line_label(t->box, VG_FONT_SM_LV, UI_C(WARN));
+    t->line2 = line_label(t->box, VG_FONT_SM_LV, UI_C(TEXT2));
+    tile_graph(t);
+    t = tile(s, T_REC, "Recording", 2, 0, 2);
+    tile_rows(t);
+    t = tile(s, T_ALARM, "Alarms", 2, 2, 1);
     figures(t, 0, 0);
     t->line1 = line_label(t->box, VG_FONT_SM_LV, UI_C(BAD));
     tile_graph(t);
-    t = tile(s, T_SYS, "System", 2, 2);
+    t = tile(s, T_SYS, "System", 2, 3, 1);
     figures(t, 0, 0);
     t->line1 = line_label(t->box, VG_FONT_SM_LV, UI_C(TEXT2));
-    t->line2 = line_label(t->box, VG_FONT_SM_LV, UI_C(TEXT2));
 
     s->ok = ui_model()->status && ui_model()->status(s->st) == 0;
     fill(s);
