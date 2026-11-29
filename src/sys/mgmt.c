@@ -34,7 +34,7 @@
 
 typedef enum {
     J_NET, J_WIFI, J_NTP_SYNC, J_NTP_CHECK, J_NTP_DAEMON, J_DDNS, J_SMTP_TEST, J_MAIL, J_ALARM,
-    J_FORMAT, J_MOUNT, J_UNMOUNT, J_NAS_TEST, J_NAS_MOUNT, J_SMART, J_IPCHECK,
+    J_FORMAT, J_MOUNT, J_UNMOUNT, J_NAS_TEST, J_NAS_MOUNT, J_SMART, J_IPCHECK, J_ALIAS,
 } jkind_t;
 
 /* Two queues, so a format that takes minutes does not hold up an NTP
@@ -98,7 +98,7 @@ static const char *kind_name(jkind_t k)
 {
     static const char *const n[] = { "network", "wifi", "ntp-sync", "ntp-check", "ntp-daemon", "ddns",
                                      "smtp-test", "mail", "alarm", "format", "mount", "unmount",
-                                     "nas-test", "nas-mount", "smart", "ip-check" };
+                                     "nas-test", "nas-mount", "smart", "ip-check", "aliases" };
     return n[k];
 }
 
@@ -134,7 +134,8 @@ static int submit(slot_t *proto)
     s->pub.msg[0] = 0;
     s->pub.started = s->pub.finished = 0;
     s->queue = s->kind == J_NTP_SYNC || s->kind == J_NTP_CHECK || s->kind == J_DDNS || s->kind == J_SMTP_TEST ||
-               s->kind == J_MAIL || s->kind == J_ALARM || s->kind == J_SMART || s->kind == J_IPCHECK ? Q_IO : Q_SLOW;
+               s->kind == J_MAIL || s->kind == J_ALARM || s->kind == J_SMART || s->kind == J_IPCHECK ||
+               s->kind == J_ALIAS ? Q_IO : Q_SLOW;
     int id = s->pub.id;
     pthread_cond_broadcast(&g_wake);
     pthread_mutex_unlock(&g_lock);
@@ -216,6 +217,8 @@ static int run_job(slot_t *s, char *msg, size_t cap)
         if (g_confirm_secs >= 10) sleep(1);
         char *old = NULL;
         rc = net_apply(&s->net, &old, err, sizeof err);
+        /* ifdown took the interface's aliases along. */
+        mgmt_alias_kick();
         if (rc < 0 && old) {
             /* ifup failed: put the old file back at once. */
             char e2[256];
@@ -346,6 +349,8 @@ static int run_job(slot_t *s, char *msg, size_t cap)
         return rc;
     case J_IPCHECK:
         return ip_check(s->a, msg, cap);
+    case J_ALIAS:
+        return mgmt_alias_job(msg, cap);
     case J_NAS_TEST: {
         vigil_config_t *c;
         cfg_get(&c);
@@ -634,6 +639,7 @@ static void *timer(void *arg)
         if (revert) {
             char err[256];
             int rc = net_restore(ifname, had_old ? old : NULL, err, sizeof err);
+            mgmt_alias_kick();
             vg_log("mgmt: %s: no confirmation in time; previous settings restored%s%s", ifname,
                    rc ? ": " : "", rc ? err : "");
             events_push(0, "network: rolled back");
@@ -641,8 +647,12 @@ static void *timer(void *arg)
             free(old);
         }
 
-        config_get(c);
+        unsigned gen = config_get(c);
         if (sys_managed()) {
+            if (mgmt_alias_due(now, gen)) {
+                slot_t j = { .kind = J_ALIAS, .internal = 1 };
+                if (submit(&j) < 0) mgmt_alias_done();
+            }
             if (c->time.ntp != ntp_applied) {
                 /* At start only stop a daemon the settings turn off; the
                  * firmware starts it, and restarting it for nothing would
@@ -739,6 +749,7 @@ int mgmt_start(void)
     pthread_mutex_unlock(&g_lock);
     for (int q = 0; q < Q_N; ++q)
         if (pthread_create(&g_workers[q], NULL, worker, (void *)(intptr_t)q) != 0) return -1;
+    mgmt_alias_init();
     if (pthread_create(&g_timer, NULL, timer, NULL) != 0) return -1;
     if (mgmt_backup_init() < 0) vg_log("mgmt: cannot start the backup worker");
     mgmt_fw_init();
@@ -768,6 +779,7 @@ void mgmt_stop(void)
      * would leave the disk without a filesystem. */
     for (int q = 0; q < Q_N; ++q) pthread_join(g_workers[q], NULL);
     pthread_join(g_timer, NULL);
+    mgmt_alias_shutdown();
     pthread_mutex_lock(&g_lock);
     g_up = 0;
     for (int i = 0; i < JOBS; ++i) {

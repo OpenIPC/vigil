@@ -190,6 +190,7 @@ endif()
 # command goes through src/sys/sys.h, so the tests run it on a fake root.
 add_library(vigil_sys STATIC
   src/sys/mgmt.c
+  src/sys/mgmt_alias.c
   src/sys/mgmt_backup.c
   src/sys/mgmt_fw.c
   src/sys/sys.c

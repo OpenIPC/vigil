@@ -29,6 +29,7 @@
 #include <stddef.h>
 #include <time.h>
 
+#include "sys_alias.h"
 #include "sys_disk.h"
 #include "sys_fwup.h"
 #include "sys_net.h"
@@ -94,6 +95,49 @@ int mgmt_wifi_set(const char *ifname, const char *ssid, const char *password, co
 /* LTE: wlandev = a modem profile; the firmware loads it at the next boot.
  * `err` gets the message either way. */
 int mgmt_lte_profile(const char *profile, char *err, size_t cap);
+
+/* ---- aliases and VNIC (mgmt_alias.c) ------------------------------------------------
+ *
+ * ip_aliases and network.vnic in vigil.yaml, applied by a job of the
+ * timer's: when the settings change (a camera added anywhere, an alias
+ * on a page), after a network change, and every few seconds, which puts
+ * back what an interface lost (ifdown, a DHCP deconfig). VNIC's aliases
+ * are written to ip_aliases (auto: true) by that job. */
+
+typedef struct {
+    char ifname[16];
+    char address[20];               /* "a.b.c.d/p" */
+    int  is_auto;                   /* VNIC's */
+    int  applied;                   /* the interface has it (as of the last look) */
+} mgmt_alias_t;
+
+/* The aliases set (ip_aliases) and network.vnic: their number. */
+int mgmt_aliases(int *vnic, mgmt_alias_t *out, int max);
+/* An alias the user is adding, before it is saved: the address form, not
+ * one of `list` (n), not an address an interface has. MGMT_OK, or
+ * MGMT_EINVAL with a short reason. */
+int mgmt_alias_check(const char *ifname, const char *cidr, const mgmt_alias_t *list, int n, char *err, size_t cap);
+/* Save network.vnic and the user's aliases (`list`'s entries with
+ * is_auto are skipped: VNIC's are kept as they are, all dropped when
+ * `vnic` is 0), then apply them. MGMT_OK, or an error with `field`
+ * ("aliases[1]") and `err`. */
+int mgmt_aliases_set(int vnic, const mgmt_alias_t *list, int n, char *field, size_t fcap, char *err, size_t cap);
+/* The addresses of `ifname` (NULL: every interface) as ip listed them at
+ * the last look, VNIC's marked (is_auto): their number, -1 when not
+ * looked yet (a system vigild does not manage). */
+int mgmt_net_addrs(const char *ifname, net_addr_t *out, int max);
+/* For the tests: how often the interfaces are looked at, and how long
+ * after the start VNIC waits before adding one (the DHCP lease). */
+void mgmt_alias_timing(int every_s, int settle_s);
+
+/* mgmt.c's: the job, whether it is due (and taken), its end, and a look
+ * now (after a network change); init and shutdown with mgmt_start/stop. */
+int  mgmt_alias_job(char *msg, size_t cap);
+int  mgmt_alias_due(time_t now, unsigned gen);
+void mgmt_alias_done(void);
+void mgmt_alias_kick(void);
+void mgmt_alias_init(void);
+void mgmt_alias_shutdown(void);
 
 /* ---- time and name ----------------------------------------------------------------- */
 

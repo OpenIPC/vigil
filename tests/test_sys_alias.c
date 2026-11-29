@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "sys.h"
 #include "sys_alias.h"
@@ -131,5 +132,177 @@ void test_sys_alias(void)
     fake_have("arping", 0);
     CHECK(vnic_pick("eth0", 0xac100a0au, NULL, 0, cidr, sizeof cidr, err, sizeof err) < 0 && strstr(err, "arping"),
           "no arping: nothing taken unasked (%s)", err);
+    fake_done();
+}
+
+/* ---- through the management layer: kept, refused, VNIC ------------------------------- */
+
+#include "config.h"
+#include "mgmt.h"
+
+void test_sys_vnic(void);
+
+static int g_w_if;
+static const char *g_w_cidr;
+static int has_it(void) { return fake_net_has("eth0", g_w_cidr) == g_w_if; }
+
+/* fake_net_has(eth0, cidr) == want within `secs`. */
+static int wait_net(const char *cidr, int want, int secs)
+{
+    g_w_cidr = cidr;
+    g_w_if = want;
+    for (int i = 0; i < secs * 20; ++i) {
+        if (has_it()) return 1;
+        usleep(50 * 1000);
+    }
+    return 0;
+}
+
+/* ip_aliases holds `cidr` (auto as `is_auto`), or not (`there` 0). */
+static int wait_cfg(const char *cidr, int there, int is_auto, int secs)
+{
+    for (int i = 0; i < secs * 20; ++i) {
+        mgmt_alias_t a[IP_ALIASES_MAX];
+        int n = mgmt_aliases(NULL, a, IP_ALIASES_MAX), found = 0;
+        for (int k = 0; k < n; ++k) found |= !strcmp(a[k].address, cidr) && a[k].is_auto == is_auto;
+        if (found == there) return 1;
+        usleep(50 * 1000);
+    }
+    return 0;
+}
+
+static int put(const char *section, const char *json)
+{
+    schema_errors_t e = { 0 };
+    config_rc_t rc = config_put_json(section, json, strlen(json), &e);
+    if (rc != CONFIG_OK) fprintf(stderr, "put %s: %s %s\n", section, e.n ? e.e[0].path : "", e.n ? e.e[0].msg : "");
+    return rc == CONFIG_OK;
+}
+
+void test_sys_vnic(void)
+{
+    fake_init();
+    fake_net_on();
+    fake_mkdir("/tmp");
+    fake_mkdir("/sys/class/net/eth0");
+    fake_file("/etc/network/interfaces.d/eth0", "iface eth0 inet dhcp\n");
+    fake_net_addr("eth0", "10.0.2.15/24", NULL);        /* the DHCP lease */
+    fake_ifaddr("eth0", "10.0.2.15", "255.255.255.0");
+    fake_file("/etc/vigil.yaml", "ip_aliases:\n  - interface: eth0\n    address: 172.16.9.250/24\n");
+    char cfgpath[300];
+    snprintf(cfgpath, sizeof cfgpath, "%s/etc/vigil.yaml", fake_root);
+    CHECK(config_init(cfgpath) == 0, "config loaded");
+    mgmt_alias_timing(1, 0);
+    CHECK(mgmt_start() == 0, "start");
+
+    CHECK(wait_net("172.16.9.250/24", 2, 4), "the alias in the file: applied at start, labelled");
+    net_addr_t ad[8];
+    int na = 0;
+    for (int i = 0; i < 40 && na < 2; ++i, usleep(50 * 1000)) na = mgmt_net_addrs("eth0", ad, 8);
+    CHECK(na == 2 && !strcmp(ad[0].addr, "10.0.2.15") && !ad[0].ours && ad[1].ours && !ad[1].is_auto,
+          "the addresses in force, the alias marked (%d)", na);
+
+    /* lost with the lease (udhcpc's deconfig), a new lease: back by itself */
+    fake_net_flush("eth0");
+    fake_net_addr("eth0", "10.0.2.16/24", NULL);
+    CHECK(wait_net("172.16.9.250/24", 2, 4), "lost: back within the next look");
+    CHECK(fake_net_count("eth0") == 2, "nothing twice");
+
+    /* refused: the interface's own address, a duplicate, a bad form */
+    mgmt_alias_t l[4] = { { "eth0", "172.16.9.250/24" }, { "eth0", "10.0.2.16/24" } };
+    char field[32], err[160];
+    CHECK(mgmt_aliases_set(0, l, 2, field, sizeof field, err, sizeof err) == MGMT_EINVAL &&
+          !strcmp(field, "aliases[1]") && strstr(err, "10.0.2.16 is eth0's own address"), "own address: %s: %s",
+          field, err);
+    snprintf(l[1].address, sizeof l[1].address, "172.16.9.250/16");
+    CHECK(mgmt_aliases_set(0, l, 2, field, sizeof field, err, sizeof err) == MGMT_EINVAL &&
+          strstr(err, "listed already"), "the same address twice: %s", err);
+    CHECK(mgmt_alias_check("eth0", "172.16.9.250/24", l, 1, err, sizeof err) == MGMT_EINVAL &&
+          strstr(err, "listed already"), "Add's check: a duplicate (%s)", err);
+    CHECK(mgmt_alias_check("eth0", "10.0.2.16/24", NULL, 0, err, sizeof err) == MGMT_EINVAL &&
+          strstr(err, "own address"), "Add's check: the lease's address (%s)", err);
+    CHECK(mgmt_alias_check("eth0", "10.0.3.250", NULL, 0, err, sizeof err) == MGMT_EINVAL && strstr(err, "prefix"),
+          "Add's check: no prefix (%s)", err);
+    CHECK(mgmt_alias_check("eth0", "10.0.3.250/24", l, 1, err, sizeof err) == MGMT_OK, "Add's check: a free one");
+
+    /* one more, then the first removed: on the interface as in the list */
+    snprintf(l[1].address, sizeof l[1].address, "10.0.3.250/24");
+    CHECK(mgmt_aliases_set(0, l, 2, field, sizeof field, err, sizeof err) == MGMT_OK, "two saved: %s", err);
+    CHECK(wait_net("10.0.3.250/24", 2, 4), "the second applied");
+    CHECK(mgmt_aliases_set(0, l + 1, 1, field, sizeof field, err, sizeof err) == MGMT_OK, "the first removed");
+    CHECK(wait_net("172.16.9.250/24", 0, 4) && fake_net_has("eth0", "10.0.3.250/24") &&
+          fake_net_has("eth0", "10.0.2.16/24"), "removed from the interface; the other and the lease stay");
+    mgmt_alias_t got[4];
+    CHECK(mgmt_aliases(NULL, got, 4) == 1 && got[0].applied && !got[0].is_auto, "listed: applied");
+
+    /* VNIC off: a camera on another subnet changes nothing */
+    CHECK(put("cameras", "[{\"url\":\"rtsp://192.168.1.10/stream\"}]"), "XM camera added");
+    usleep(1300 * 1000);
+    CHECK(fake_net_count("eth0") == 2 && wait_cfg("192.168.1.250/24", 0, 1, 1), "without VNIC: no alias");
+
+    /* VNIC on: an address in the camera's /24, the first free from .250 */
+    fake_net_taken("192.168.1.250");
+    CHECK(mgmt_aliases_set(1, l + 1, 1, field, sizeof field, err, sizeof err) == MGMT_OK, "VNIC on: %s", err);
+    CHECK(wait_cfg("192.168.1.249/24", 1, 1, 4) && wait_net("192.168.1.249/24", 2, 4),
+          "VNIC: 192.168.1.249/24 (.250 answers ARP), in ip_aliases as auto, on eth0");
+    CHECK(fake_ran("arping -D -q -c 2 -w 2 -I eth0 192.168.1.250") &&
+          fake_ran("arping -D -q -c 2 -w 2 -I eth0 192.168.1.249"), "asked by ARP first");
+    int marked = 0;
+    for (int i = 0; i < 40 && !marked; ++i, usleep(50 * 1000)) {
+        na = mgmt_net_addrs("eth0", ad, 8);
+        for (int k = 0; k < na; ++k) marked |= ad[k].is_auto && ad[k].ours && !strcmp(ad[k].addr, "192.168.1.249");
+    }
+    CHECK(na == 3 && marked, "in force, marked auto");
+    char *yaml = fake_read("/etc/vigil.yaml");
+    CHECK(yaml && strstr(yaml, "address: \"192.168.1.249/24\"") && strstr(yaml, "auto: true"), "in the file");
+    free(yaml);
+
+    /* more cameras: the same subnet, the lease's, a public one, a name: nothing more */
+    fake_clear_log();
+    CHECK(put("cameras", "[{\"url\":\"rtsp://192.168.1.10/stream\"},{\"url\":\"netip://192.168.1.11:34567/\"},"
+                         "{\"url\":\"rtsp://10.0.2.77/x\"},{\"url\":\"rtsp://8.8.8.8/x\"},"
+                         "{\"url\":\"rtsp://cam.example.org/x\"}]"), "four more cameras");
+    usleep(1300 * 1000);
+    CHECK(!fake_ran("arping -D -q -c 2 -w 2 -I eth0 10.") && !fake_ran("arping -D -q -c 2 -w 2 -I eth0 8.") &&
+          fake_net_count("eth0") == 3, "one alias for the subnet, none for the others: %s", fake_log);
+    /* the user's alias kept by a save with VNIC on; Save does not drop VNIC's */
+    CHECK(mgmt_aliases_set(1, l + 1, 1, field, sizeof field, err, sizeof err) == MGMT_OK &&
+          wait_cfg("192.168.1.249/24", 1, 1, 1), "a page's save keeps VNIC's alias");
+    CHECK(mgmt_alias_check("eth0", "192.168.1.249/24", got, mgmt_aliases(NULL, got, 4), err, sizeof err) ==
+          MGMT_EINVAL && strstr(err, "VNIC"), "Add's check: VNIC's address is listed (%s)", err);
+
+    /* the last camera of the subnet goes: so does the alias */
+    CHECK(put("cameras", "[{\"url\":\"netip://192.168.1.11:34567/\"}]"), "192.168.1.10 removed");
+    usleep(1300 * 1000);
+    CHECK(wait_cfg("192.168.1.249/24", 1, 1, 1) && fake_net_has("eth0", "192.168.1.249/24"),
+          "192.168.1.11 still there: kept");
+    CHECK(put("cameras", "[{\"url\":\"rtsp://10.0.2.77/x\"}]"), "the subnet's last camera removed");
+    CHECK(wait_cfg("192.168.1.249/24", 0, 1, 4) && wait_net("192.168.1.249/24", 0, 4),
+          "removed from ip_aliases and from eth0");
+    CHECK(fake_net_has("eth0", "10.0.3.250/24") == 2, "the user's alias stays");
+
+    /* a disabled camera needs none; VNIC off takes its aliases along */
+    CHECK(put("cameras", "[{\"url\":\"rtsp://192.168.5.10/x\",\"enabled\":false}]"), "a disabled camera");
+    usleep(1300 * 1000);
+    CHECK(wait_cfg("192.168.5.250/24", 0, 1, 1), "disabled: no alias");
+    CHECK(put("cameras", "[{\"url\":\"rtsp://192.168.5.10/x\"}]"), "enabled");
+    CHECK(wait_cfg("192.168.5.250/24", 1, 1, 4) && wait_net("192.168.5.250/24", 2, 4), "enabled: its alias");
+    CHECK(mgmt_aliases_set(0, l + 1, 1, field, sizeof field, err, sizeof err) == MGMT_OK, "VNIC off");
+    CHECK(wait_cfg("192.168.5.250/24", 0, 1, 2) && wait_net("192.168.5.250/24", 0, 4), "VNIC off: its alias gone");
+
+    /* no free address: none taken, said so */
+    for (int h = 250; h > 240; --h) {
+        char t[16];
+        snprintf(t, sizeof t, "192.168.7.%d", h);
+        fake_net_taken(t);
+    }
+    CHECK(put("cameras", "[{\"url\":\"rtsp://192.168.7.10/x\"}]") &&
+          mgmt_aliases_set(1, l + 1, 1, field, sizeof field, err, sizeof err) == MGMT_OK, "a crowded subnet");
+    usleep(1300 * 1000);
+    mgmt_alias_t now[4];
+    CHECK(mgmt_aliases(NULL, now, 4) == 1, "nothing taken where everything answers");
+
+    mgmt_stop();
+    mgmt_alias_timing(10, 30);
     fake_done();
 }
