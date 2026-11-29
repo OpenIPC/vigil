@@ -23,6 +23,7 @@
 #include "channel.h"
 #include "hal_decoder.h"
 #include "mgmt.h"
+#include "mgmt_p2p.h"
 #include "rec_store.h"
 #include "sys.h"
 #include "sys_stat.h"
@@ -249,8 +250,12 @@ static void sample(time_t started)
         channels_status(i, &cs);
         if (cs.configured) in_kbps += cs.main_kbps + cs.sub_kbps;
     }
-    /* TODO: the P2P links up, once p2p-camex gives them a status (vigil
-     * has no P2P service yet). */
+    mgmt_p2p_status_t ps[CONFIG_P2P_MAX];
+    int np = mgmt_p2p_status(ps, CONFIG_P2P_MAX), p2p_set = 0, p2p_up = 0;
+    for (int i = 0; i < np; ++i) {
+        p2p_set += ps[i].enabled;
+        p2p_up += ps[i].enabled && ps[i].state == P2P_CONNECTED;
+    }
     mgmt_nas_status_t ns[UI_STAT_SHARES];
     int nn = mgmt_nas_status(ns, UI_STAT_SHARES);
     alarm_entry_t al[ALARM_ACTIVE_MAX];
@@ -316,6 +321,8 @@ static void sample(time_t started)
     stat_hist_push(&g.rec, clamp32(s->rec_rate * 8 / 1000));
     stat_hist_push(&g.in, (int32_t)in_kbps);
     s->alarms = active;
+    s->p2p_set = p2p_set;
+    s->p2p_up = p2p_up;
     stat_hist_push(&g.alarm, active);
     int up = 0;
     s->n_shares = nn;

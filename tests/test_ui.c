@@ -551,6 +551,8 @@ static int fake_stat(ui_status_t *st)
     st->share[1] = (ui_stat_share_t){ .name = "archive" };
     st->share_h.n = UI_STAT_N;
     for (int i = 0; i < UI_STAT_N; ++i) st->share_h.v[i] = i < 250 ? 2 : 1;
+    st->p2p_set = 2;
+    st->p2p_up = 1;
     return 0;
 }
 
@@ -3661,6 +3663,7 @@ static void test_system(void)
     CHECK(find("Not mounted: archive", 0) && find("backup: 76 % full", 0) &&
               find("3 d 04:05", 0) && find("vigild running 1 d 02:00", 0),
           "Status: the shares, uptime");
+    CHECK(find("P2P: 1 / 2 connected", 0), "Status: the P2P networks connected of those set");
     shot("operation_status");
     /* Refreshed every 2 s; a kernel without a sensor says so. */
     g_fstat_nosensor = 1;

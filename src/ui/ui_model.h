@@ -1054,6 +1054,7 @@ typedef struct {
     int  n_shares;
     ui_stat_share_t share[UI_STAT_SHARES];
     ui_hist_t share_h;              /* shares mounted */
+    int  p2p_set, p2p_up;           /* P2P networks enabled, and connected */
 } ui_status_t;
 /* ---- Channels: a camera's link and a device's picture ------------------------------ */
 
