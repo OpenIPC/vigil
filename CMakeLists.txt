@@ -203,6 +203,7 @@ add_library(vigil_sys STATIC
   src/sys/sys_nas.c
   src/sys/sys_scan.c
   src/sys/sys_smart.c
+  src/sys/sys_stat.c
   src/sys/sys_time.c)
 target_include_directories(vigil_sys PUBLIC src/sys)
 target_link_libraries(vigil_sys PUBLIC vigil_core)
