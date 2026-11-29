@@ -16,9 +16,10 @@
  *             chip is rated for (hal_caps max_in_kbps; amber from 80 %,
  *             red over it); every channel: its number, a check box (the
  *             header's checks every channel or none), the camera's
- *             address, Op (edit: the camera form; delete its camera,
- *             asked first; on an empty one, + instead of delete: the one
- *             device checked above, else Manual add for that channel),
+ *             address, Op (edit: the camera in the Manual add window,
+ *             filled in; delete its camera, asked first; on an empty one,
+ *             + instead of delete: the one device checked above, else
+ *             Manual add for that channel, as edit does there),
  *             protocol, state, name, Diag (the link to its camera in a
  *             window: round trips, loss, a graph, its bitrate and
  *             streams). Clear (every camera), Delete (the checked
@@ -34,9 +35,9 @@
  * the list stays usable: adding a device, or opening Change IP and the
  * other pages, ends the search first (one discovery job at a time).
  *
- * Opened for a channel (the "+" of an empty tile), that channel's row is
- * marked and shown, Add puts the first device checked there, and Manual
- * add offers it first.
+ * Opened for a channel (the "+" of an empty tile, with Manual add for it
+ * on top), that channel's row is marked and shown, Add puts the first
+ * device checked there, and Manual add offers it first.
  *
  * A device row's "Add to..." opens a small menu of the empty channels.
  * Change IP, Mass change and Auto add are pages of their own with the
@@ -50,8 +51,8 @@
  * table's header check box, the channel table, the header's actions. In
  * the device table the arrows move and Enter or Space checks a device, V
  * previews it; in the channel table Enter or Space checks a channel, E
- * edits it, Delete deletes its camera, A or + puts the device checked
- * above on an empty one (+), D opens its Diag window.
+ * edits its camera (adds one), Delete deletes it, A or + puts the device
+ * checked above on an empty one (+), D opens its Diag window.
  */
 #define _DEFAULT_SOURCE
 #include <stdio.h>
@@ -850,10 +851,12 @@ static void rm_one(chans_t *c, int ch)
  * delete its camera (asked first), + on an empty one; and its Diag. */
 static int btn_ch(lv_event_t *e) { return (int)(intptr_t)lv_obj_get_user_data(lv_event_get_current_target(e)); }
 
+static void edit_open(chans_t *c, int ch);
+
 static void edit_cb(lv_event_t *e)
 {
     chans_t *c = lv_event_get_user_data(e);
-    ui_form_open_slot(c->sec, btn_ch(e));
+    edit_open(c, btn_ch(e));
 }
 
 static void x_cb(lv_event_t *e) { rm_one(lv_event_get_user_data(e), btn_ch(e)); }
@@ -914,7 +917,7 @@ static void chan_key_cb(lv_event_t *e)
     int ch = (int)(intptr_t)lv_obj_get_user_data(row);
     uint32_t k = lv_event_get_key(e);
     if (k == ' ') chan_toggle(c, row);
-    else if (k == 'e' || k == 'E') ui_form_open_slot(c->sec, ch);
+    else if (k == 'e' || k == 'E') edit_open(c, ch);
     else if (k == LV_KEY_DEL) rm_one(c, ch);
     else if (k == 'a' || k == 'A' || k == '+') plus_on(c, ch);
     else if ((k == 'd' || k == 'D') && !slot_empty(c, ch)) diag_open(c, ch);
@@ -2334,7 +2337,18 @@ static void autoadd_open(chans_t *c)
     sub_finish(s, "Add all");
 }
 
-/* ---- Manual add: a camera entered by hand --------------------------------------------------- */
+/* ---- Manual add: a camera entered by hand, and edited -------------------------------------- */
+
+/* One window adds a camera by hand ("Add channel 3": Manual add, an empty
+ * channel's + and edit icon, the live view's "+") and edits one ("Edit
+ * CAM3": a channel's edit icon, E), filled from its URLs then
+ * (ui_manual_from_url). Editing, the channel is that one (a camera is not
+ * moved here), the password is the stored one as "***" until typed over
+ * (the model takes the stored one for it: Test and Save work untouched),
+ * Save changes the URLs only when a field they come from changed, and the
+ * name, and keeps the camera's every other setting. "More settings..."
+ * opens the camera form for the rest. A URL the window cannot show
+ * (capture:N, ...) opens the camera form at once. */
 
 static const char *const k_manual_opts = "NETIP (XMeye)\nONVIF\nDahua (DHIP/RTSP)\nGeneric RTSP";
 
@@ -2354,6 +2368,10 @@ typedef struct {
     int            target_ch[UI_MAX_CHANNELS];      /* dropdown index -> channel (1-based) */
     int            occupied[UI_MAX_CHANNELS];
     ui_disc_job_t *jb;
+    int            edit_ch;         /* editing this channel's camera (0-based); -1: adding */
+    ui_manual_t    orig;            /* editing: the fields as filled, to tell a change */
+    unsigned       gen;             /* editing: the configuration's generation they came from */
+    lv_obj_t      *more, *pass_hint;
 } man_t;
 
 static int man_back(ui_page_t *p) { return osk_back(((man_t *)p->user)->kb); }
@@ -2428,7 +2446,33 @@ static void man_read(man_t *m, ui_manual_t *u)
         snprintf(u->main_path, sizeof u->main_path, "%s", lv_textarea_get_text(m->mainp));
         snprintf(u->sub_path, sizeof u->sub_path, "%s", lv_textarea_get_text(m->subp));
     }
+    u->stored = m->edit_ch >= 0 ? m->edit_ch + 1 : 0;
 }
+
+/* The channel Save puts the camera on (1-based), 0: none. */
+static int man_channel(const man_t *m)
+{
+    if (m->edit_ch >= 0) return m->edit_ch + 1;
+    uint32_t sel = lv_dropdown_get_selected(m->target);
+    return sel < UI_MAX_CHANNELS ? m->target_ch[sel] : 0;
+}
+
+/* The title says what Save does: "Add channel 3", "Edit CAM3". */
+static void man_title(man_t *m)
+{
+    char t[48], ref[16];
+    if (m->edit_ch >= 0) {
+        ui_chan_ref(m->edit_ch, ref, sizeof ref);
+        snprintf(t, sizeof t, "Edit %s", ref);
+    } else if (man_channel(m)) {
+        snprintf(t, sizeof t, "Add channel %d", man_channel(m));
+    } else {
+        snprintf(t, sizeof t, "Add a camera");
+    }
+    lv_label_set_text(m->page->title, t);
+}
+
+static void man_target_cb(lv_event_t *e) { man_title(lv_event_get_user_data(e)); }
 
 /* The words for a failure: the tiles' (Authentication error, Offline,
  * ...), and what the device said underneath. */
@@ -2484,7 +2528,10 @@ static void man_poll_cb(lv_timer_t *t)
     if (m->saving) {
         m->saving = 0;
         if (r->ok) {
-            ui_toast(UI_TOAST_OK, "Added to channel %d", r->channel);
+            char ref[16];
+            if (m->edit_ch >= 0) ui_chan_ref(m->edit_ch, ref, sizeof ref);
+            if (m->edit_ch >= 0) ui_toast(UI_TOAST_OK, "%s saved", ref);
+            else ui_toast(UI_TOAST_OK, "Added to channel %d", r->channel);
             ui_page_close(m->page);
         } else {
             man_show(m, fail_word(r), r->msg, UI_C(BAD));
@@ -2527,11 +2574,24 @@ static void man_save(man_t *m, int replace)
     ui_manual_t u;
     char err[96] = "";
     man_read(m, &u);
-    uint32_t sel = lv_dropdown_get_selected(m->target);
-    int ch = sel < UI_MAX_CHANNELS ? m->target_ch[sel] : 0;
-    int id = M()->disc_assign_manual ? M()->disc_assign_manual(&u, ch, lv_textarea_get_text(m->name), replace,
-                                                               err, sizeof err)
-                                     : -1;
+    int ch = man_channel(m), id;
+    const char *name = lv_textarea_get_text(m->name);
+    if (m->edit_ch >= 0 && m->gen && M()->config_generation && M()->config_generation() != m->gen) {
+        /* The camera may be another one now, or gone: not over it. */
+        memset(&u, 0, sizeof u);
+        ui_toast(UI_TOAST_WARN, "Not saved: the settings were changed elsewhere meanwhile");
+        ui_page_close(m->page);
+        return;
+    }
+    if (m->edit_ch >= 0) {
+        /* Nothing the URLs come from changed: they stay exactly as they
+         * are (an ONVIF camera is not asked again, a URL read back with
+         * defaults filled in is not rewritten). */
+        int same = !memcmp(&u, &m->orig, sizeof u);
+        id = M()->disc_edit_manual(same ? NULL : &u, ch, name, err, sizeof err);
+    } else {
+        id = M()->disc_assign_manual ? M()->disc_assign_manual(&u, ch, name, replace, err, sizeof err) : -1;
+    }
     memset(&u, 0, sizeof u);
     if (id < 0) {
         man_show(m, "Not saved", err[0] ? err : "cannot start", UI_C(BAD));
@@ -2549,13 +2609,33 @@ static void man_save_cb(lv_event_t *e)
 {
     man_t *m = lv_event_get_user_data(e);
     uint32_t sel = lv_dropdown_get_selected(m->target);
-    if (sel < UI_MAX_CHANNELS && m->occupied[sel]) {
+    if (m->edit_ch < 0 && sel < UI_MAX_CHANNELS && m->occupied[sel]) {
         char q[96];
         snprintf(q, sizeof q, "Channel %d has a camera. Replace it?", m->target_ch[sel]);
         ui_confirm(q, "Replace", man_replace_yes, m);
         return;
     }
     man_save(m, 0);
+}
+
+/* The camera form for the channel, for what this window does not show
+ * (events, audio, PTZ, ...): in place of the window. */
+static void man_more_cb(lv_event_t *e)
+{
+    man_t *m = lv_event_get_user_data(e);
+    int sec = m->c->sec, ch = man_channel(m);
+    if (!ch) return;
+    ui_page_close(m->page);
+    ui_form_open_slot(sec, ch - 1);
+}
+
+/* A password field still "***" stands for the stored one. */
+static void man_pass_cb(lv_event_t *e)
+{
+    man_t *m = lv_event_get_user_data(e);
+    if (!m->pass_hint) return;
+    if (!strcmp(lv_textarea_get_text(m->pass), "***")) lv_obj_remove_flag(m->pass_hint, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(m->pass_hint, LV_OBJ_FLAG_HIDDEN);
 }
 
 static lv_obj_t *man_row(man_t *m, const char *label, lv_obj_t **row)
@@ -2567,14 +2647,16 @@ static lv_obj_t *man_row(man_t *m, const char *label, lv_obj_t **row)
     return r;
 }
 
-/* Manual add; the channel `at` (0-based) chosen in it, else the one the
- * page was opened for, else the first empty one. */
-static void manual_open(chans_t *c, int at)
+/* The window: adding (`edit` NULL), the channel `at` (0-based) chosen
+ * in it, else the one the page was opened for, else the first empty one;
+ * or editing channel `at`'s camera, `edit` its fields (`fit`: how they
+ * hold its URLs). */
+static void man_open(chans_t *c, int at, const ui_manual_t *edit, ui_url_fit_t fit)
 {
     man_t *m = lv_malloc_zeroed(sizeof *m);
     if (!m) return;
     m->jb = lv_malloc_zeroed(sizeof *m->jb);
-    ui_page_t *p = ui_page_push("Manual add");
+    ui_page_t *p = ui_page_push("Add a camera");
     if (!p || !m->jb) {
         lv_free(m->jb);
         lv_free(m);
@@ -2582,6 +2664,7 @@ static void manual_open(chans_t *c, int at)
     }
     m->c = c;
     m->page = p;
+    m->edit_ch = edit ? at : -1;
     p->user = m;
     p->on_back = man_back;
     p->on_close = man_close;
@@ -2590,6 +2673,7 @@ static void manual_open(chans_t *c, int at)
     m->kb = osk_for(p);
     const char *user, *pass;
     creds(c, &user, &pass);
+    if (edit) user = edit->user, pass = edit->pass;
 
     lv_obj_t *r = man_row(m, "Protocol", NULL);
     m->proto = lv_dropdown_create(r);
@@ -2606,7 +2690,12 @@ static void manual_open(chans_t *c, int at)
     lv_obj_set_flex_grow(m->port_hint, 1);
     lv_label_set_long_mode(m->port_hint, LV_LABEL_LONG_WRAP);
     m->user = field(man_row(m, "User", NULL), p, m->kb, user, 320, 0, NULL, 63);
-    m->pass = field(man_row(m, "Password", NULL), p, m->kb, pass, 320, 1, NULL, 63);
+    r = man_row(m, "Password", NULL);
+    m->pass = field(r, p, m->kb, pass, 320, 1, NULL, 63);
+    if (edit && !strcmp(pass, "***")) {
+        m->pass_hint = ui_label(r, "the stored one; clear it to type another", VG_FONT_SM_LV, UI_C(TEXT2));
+        lv_obj_add_event_cb(m->pass, man_pass_cb, LV_EVENT_VALUE_CHANGED, m);
+    }
     r = man_row(m, "Device channel", &m->row_devch);
     m->devch = field(r, p, m->kb, "1", 120, 0, "0123456789", 3);
     ui_label(r, "of an NVR or DVR; 1 for a camera", VG_FONT_SM_LV, UI_C(TEXT2));
@@ -2642,9 +2731,25 @@ static void manual_open(chans_t *c, int at)
     if (first >= 0) lv_dropdown_set_selected(m->target, (uint32_t)first);
     lv_obj_set_width(m->target, UI_PX(320));
     ui_focus_style(m->target);
-    lv_group_add_obj(p->group, m->target);
-    m->name = field(man_row(m, "Name", NULL), p, m->kb, "", 320, 0, NULL, 31);
+    if (edit) {
+        /* Its own channel: moving a camera is not this window's. */
+        snprintf(opts, sizeof opts, "%d  this camera", at + 1);
+        lv_dropdown_set_options(m->target, opts);
+        lv_obj_add_state(m->target, LV_STATE_DISABLED);
+    } else {
+        lv_group_add_obj(p->group, m->target);
+        lv_obj_add_event_cb(m->target, man_target_cb, LV_EVENT_VALUE_CHANGED, m);
+    }
+    nm[0] = 0;
+    if (edit) slot_value(c, at, "name", nm, sizeof nm);
+    m->name = field(man_row(m, "Name", NULL), p, m->kb, nm, 320, 0, NULL, 31);
     lv_textarea_set_placeholder_text(m->name, "optional");
+    if (fit == UI_URL_WHOLE) {
+        lv_obj_t *w = ui_label(p->body, LV_SYMBOL_WARNING " Not all of its URL fits the fields: a stream is kept as "
+                               "its whole URL.", VG_FONT_SM_LV, UI_C(WARN));
+        lv_obj_set_width(w, LV_PCT(100));
+        lv_label_set_long_mode(w, LV_LABEL_LONG_WRAP);
+    }
 
     r = row_box(p->body, VG_SPACE_MD);
     m->test = ui_btn(r, LV_SYMBOL_REFRESH, "Test");
@@ -2655,6 +2760,9 @@ static void manual_open(chans_t *c, int at)
     lv_obj_add_event_cb(m->save, man_save_cb, LV_EVENT_CLICKED, m);
     lv_group_add_obj(p->group, m->save);
     p->save = m->save;
+    m->more = ui_btn(r, LV_SYMBOL_SETTINGS, "More settings...");
+    lv_obj_add_event_cb(m->more, man_more_cb, LV_EVENT_CLICKED, m);
+    lv_group_add_obj(p->group, m->more);
     lv_obj_t *col = lv_obj_create(r);
     ui_plain(col);
     lv_obj_set_height(col, LV_SIZE_CONTENT);
@@ -2670,8 +2778,57 @@ static void manual_open(chans_t *c, int at)
     for (size_t i = 0; i < sizeof conn / sizeof conn[0]; ++i)
         lv_obj_add_event_cb(conn[i], man_edited_cb, LV_EVENT_VALUE_CHANGED, m);
     m->kind = UI_MANUAL_NETIP;
+    if (edit) {
+        char num[16];
+        m->kind = (int)edit->kind;
+        lv_dropdown_set_selected(m->proto, (uint32_t)m->kind);
+        lv_textarea_set_text(m->host, edit->host);
+        snprintf(num, sizeof num, "%d", edit->port > 0 ? edit->port : manual_port(m->kind));
+        lv_textarea_set_text(m->port, num);
+        snprintf(num, sizeof num, "%d", edit->dev_channel > 0 ? edit->dev_channel : 1);
+        lv_textarea_set_text(m->devch, num);
+        lv_textarea_set_text(m->mainp, edit->main_path);
+        lv_textarea_set_text(m->subp, edit->sub_path);
+        man_read(m, &m->orig);
+        m->edited = 0;
+        m->gen = M()->config_generation ? M()->config_generation() : 0;
+    }
     man_rows(m);
+    man_title(m);
     m->timer = lv_timer_create(man_poll_cb, POLL_MS, m);
     if (m->kb) lv_obj_move_foreground(m->kb);
     ui_page_ready(p);
+}
+
+static void manual_open(chans_t *c, int at) { man_open(c, at, NULL, UI_URL_NONE); }
+
+/* A channel's edit icon, E: its camera in the window, filled in; one it
+ * cannot show (capture:N, ...), and a build without the model's editing,
+ * in the camera form. An empty channel: the window adding one there. */
+static void edit_open(chans_t *c, int ch)
+{
+    if (slot_empty(c, ch)) {
+        scan_out_of_the_way(c);
+        manual_open(c, ch);
+        return;
+    }
+    char url[1024], sub[1024], onvif[256];
+    slot_value(c, ch, "url", url, sizeof url);
+    slot_value(c, ch, "sub_url", sub, sizeof sub);
+    slot_value(c, ch, "onvif_url", onvif, sizeof onvif);
+    ui_manual_t u;
+    ui_url_fit_t fit = ui_manual_from_url(url, sub, onvif, &u);
+    if (fit == UI_URL_NONE || !M()->disc_edit_manual) {
+        ui_form_open_slot(c->sec, ch);
+        return;
+    }
+    scan_out_of_the_way(c);
+    man_open(c, ch, &u, fit);
+    memset(&u, 0, sizeof u);
+}
+
+void ui_channels_add_at(int ch)
+{
+    ui_channels_open_at(ch);
+    if (g_ch && ch >= 0 && ch < n_channels()) manual_open(g_ch, ch);
 }

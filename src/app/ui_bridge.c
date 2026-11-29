@@ -580,6 +580,7 @@ static void manual_to_core(const ui_manual_t *u, disc_manual_t *m)
     m->dev_channel = u->dev_channel;
     snprintf(m->main_path, sizeof m->main_path, "%s", u->main_path);
     snprintf(m->sub_path, sizeof m->sub_path, "%s", u->sub_path);
+    m->stored = u->stored;
 }
 
 static int disc_test_ui(const ui_manual_t *u, char *err, size_t cap)
@@ -602,6 +603,17 @@ static int disc_assign_manual_ui(const ui_manual_t *u, int channel, const char *
     if (id < 0) job_err(err, cap);
     volatile char *w = (volatile char *)&m;
     for (size_t i = 0; i < sizeof m; ++i) w[i] = 0;
+    return id;
+}
+
+static int disc_edit_manual_ui(const ui_manual_t *u, int channel, const char *name, char *err, size_t cap)
+{
+    disc_manual_t m;
+    if (u) manual_to_core(u, &m);
+    int id = disc_edit_manual_job(u ? &m : NULL, channel, name);
+    if (id < 0) job_err(err, cap);
+    volatile char *w = (volatile char *)&m;
+    for (size_t i = 0; u && i < sizeof m; ++i) w[i] = 0;
     return id;
 }
 
@@ -904,6 +916,7 @@ int ui_bridge_init(ui_model_t *m)
     m->disc_autoadd = disc_autoadd_ui;
     m->disc_test = disc_test_ui;
     m->disc_assign_manual = disc_assign_manual_ui;
+    m->disc_edit_manual = disc_edit_manual_ui;
     m->alarms = &k_alarms;
     m->ptz_info = ptz_info_ui;
     m->ptz_move = ptz_move;

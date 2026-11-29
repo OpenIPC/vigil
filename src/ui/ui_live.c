@@ -585,10 +585,11 @@ static void toggle_full_screen(int ch)
 /* After the click's event: the new layout deletes the tile clicked. */
 static void full_screen_async(void *ch) { toggle_full_screen((int)(intptr_t)ch); }
 
-/* An empty tile's "+": Channels, as the context menu opens it, with this
- * channel marked, so a camera found can go straight there (after the
- * click's event). */
-static void add_now(void *ch) { ui_channels_open_at((int)(intptr_t)ch); }
+/* An empty tile's "+": the window a camera is added in for this channel,
+ * over Channels (as the context menu opens it) with the channel marked,
+ * where Back goes for a camera the search finds (after the click's
+ * event). */
+static void add_now(void *ch) { ui_channels_add_at((int)(intptr_t)ch); }
 
 static void add_async(void *ch) { ui_with_perm(UI_PERM_CAMERAS, add_now, ch); }
 

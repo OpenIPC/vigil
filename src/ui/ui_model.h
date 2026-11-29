@@ -309,6 +309,8 @@ typedef struct {
     char user[64], pass[64];
     int  dev_channel;               /* 1-based, of an NVR/DVR */
     char main_path[256], sub_path[256];     /* RTSP: paths or whole URLs */
+    int  stored;                    /* editing channel `stored` (1-based): a password "***" is
+                                     * its camera's stored one; 0: adding */
 } ui_manual_t;
 
 
@@ -1181,6 +1183,10 @@ typedef struct ui_model {
     int  (*disc_test)(const ui_manual_t *m, char *err, size_t cap);
     int  (*disc_assign_manual)(const ui_manual_t *m, int channel, const char *name, int replace, char *err,
                                size_t cap);
+    /* Channel `channel`'s camera edited in the same window: its URLs
+     * built from `m` (NULL: kept), its name, every other setting kept. A
+     * job as above. NULL: cameras are edited in the camera form. */
+    int  (*disc_edit_manual)(const ui_manual_t *m, int channel, const char *name, char *err, size_t cap);
 
     /* PTZ (NULL: none in this build). Every call returns at once (the
      * core's worker talks to the camera); what came of it shows in

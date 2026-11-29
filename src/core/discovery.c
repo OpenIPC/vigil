@@ -324,6 +324,7 @@ typedef struct {
     unsigned         proto;
     disc_manual_t    manual;        /* TEST, and ASSIGN with is_manual */
     int              is_manual;
+    int              is_edit, keep; /* ASSIGN: channel's camera edited; keep: its URLs */
 } job_args_t;
 
 static void *job_main(void *arg);
@@ -1077,6 +1078,36 @@ char *disc_cameras_with(const char *cameras, int ch, const char *url, const char
     return text;
 }
 
+char *disc_cameras_edit(const char *cameras, int ch, const char *url, const char *sub_url, const char *name,
+                        const char *onvif_url)
+{
+    if (ch < 1 || ch > CHANNEL_MAX || !cameras) return NULL;
+    cJSON *arr = cJSON_Parse(cameras);
+    cJSON *cam = cJSON_IsArray(arr) ? cJSON_GetArrayItem(arr, ch - 1) : NULL;
+    cJSON *was = cam ? cJSON_GetObjectItemCaseSensitive(cam, "url") : NULL;
+    if (!cJSON_IsObject(cam) || !cJSON_IsString(was) || !was->valuestring[0]) {
+        cJSON_Delete(arr);
+        return NULL;
+    }
+    struct { const char *key, *v; } set[] = {
+        { "url", url }, { "sub_url", url ? (sub_url ? sub_url : "") : NULL }, { "name", name },
+        { "onvif_url", onvif_url },
+    };
+    for (size_t i = 0; i < sizeof set / sizeof set[0]; ++i) {
+        if (!set[i].v) continue;
+        cJSON *v = cJSON_CreateString(set[i].v);
+        if (!v || (cJSON_HasObjectItem(cam, set[i].key) ? !cJSON_ReplaceItemInObjectCaseSensitive(cam, set[i].key, v)
+                                                         : !cJSON_AddItemToObject(cam, set[i].key, v))) {
+            cJSON_Delete(v);
+            cJSON_Delete(arr);
+            return NULL;
+        }
+    }
+    char *text = cJSON_PrintUnformatted(arr);
+    cJSON_Delete(arr);
+    return text;
+}
+
 /* A device's ONVIF device service, for a camera's onvif_url: the one it
  * answered discovery with (any of its protocols may have added it). */
 static const char *onvif_url_of(const disc_device_t *d)
@@ -1557,6 +1588,27 @@ disc_rc_t disc_test_url(const char *url, int secs, char codec[8], int *width, in
     return rc;
 }
 
+/* A camera being edited (`stored`): its stored password where the
+ * screen showed "***". */
+static disc_rc_t manual_stored(disc_manual_t *m, char *err, size_t errcap)
+{
+    if (m->stored <= 0) return DISC_OK;
+    vigil_config_t *c = malloc(sizeof *c);
+    if (!c) {
+        snprintf(err, errcap, "out of memory");
+        return DISC_EPROTO;
+    }
+    config_get(c);
+    int rc = 0;
+    if (m->stored > 0 && m->stored <= c->n_cameras && m->stored <= CHANNEL_MAX) {
+        const config_camera_t *cam = &c->cameras[m->stored - 1];
+        rc = disc_manual_unredact(m, cam->url, cam->sub_url, err, errcap);
+    }
+    wipe(c, sizeof *c);
+    free(c);
+    return rc < 0 ? DISC_EINVAL : DISC_OK;
+}
+
 #define TEST_SECS 6
 
 static void run_test(job_args_t *a)
@@ -1567,8 +1619,10 @@ static void run_test(job_args_t *a)
     r.proto = a->manual.kind == DISC_MANUAL_NETIP ? DISC_NETIP : a->manual.kind == DISC_MANUAL_ONVIF ? DISC_ONVIF
             : a->manual.kind == DISC_MANUAL_DAHUA ? DISC_DHIP : 0;
     char url[512], sub[512];
+    url[0] = sub[0] = 0;
     job_msg("%s", a->manual.kind == DISC_MANUAL_ONVIF ? "asking for the streams" : "connecting");
-    r.rc = disc_manual_urls(&a->manual, url, sizeof url, sub, sizeof sub, r.msg, sizeof r.msg);
+    r.rc = manual_stored(&a->manual, r.msg, sizeof r.msg);
+    if (r.rc == DISC_OK) r.rc = disc_manual_urls(&a->manual, url, sizeof url, sub, sizeof sub, r.msg, sizeof r.msg);
     if (r.rc == DISC_OK) {
         schema_redact_url(url, r.url, sizeof r.url);
         if (sub[0]) schema_redact_url(sub, r.sub_url, sizeof r.sub_url);
@@ -1647,6 +1701,218 @@ out:
     free(c);
 }
 
+/* ---- editing a camera --------------------------------------------------------------------- */
+
+/* "scheme://[user[:pass]@]host[:port]...": where its host is (the last
+ * '@' before the path, as the drivers read it); 0, or -1 with none. */
+static int url_host_span(const char *url, const char **host, size_t *len)
+{
+    const char *p = url ? strstr(url, "://") : NULL;
+    if (!p) return -1;
+    p += 3;
+    size_t auth = strcspn(p, "/?#");
+    for (const char *q = p; q < p + auth; ++q)
+        if (*q == '@') p = q + 1, auth = strcspn(p, "/?#");
+    size_t n = strcspn(p, ":/?#");
+    if (*p == '[') n = strcspn(p, "]/?#") + (p[strcspn(p, "]/?#")] == ']');
+    if (!n) return -1;
+    *host = p;
+    *len = n;
+    return 0;
+}
+
+static int url_host_is(const char *url, const char *host)
+{
+    const char *h;
+    size_t n;
+    return url_host_span(url, &h, &n) == 0 && strlen(host) == n && !strncasecmp(h, host, n);
+}
+
+/* Two URLs for the same host. */
+static int same_host(const char *a, const char *b)
+{
+    const char *h, *k;
+    size_t n, m;
+    return url_host_span(a, &h, &n) == 0 && url_host_span(b, &k, &m) == 0 && n == m && !strncasecmp(h, k, n);
+}
+
+/* The password in "scheme://user:pass@host...", where schema_redact_url
+ * puts its "***": the span, or -1 (none, or an empty one). */
+static int url_pass_span(const char *url, const char **pass, size_t *len)
+{
+    const char *auth = url ? strstr(url, "://") : NULL;
+    if (!auth) return -1;
+    auth += 3;
+    const char *at = strrchr(auth, '@');
+    const char *colon = at ? memchr(auth, ':', (size_t)(at - auth)) : NULL;
+    if (!colon || colon + 1 == at) return -1;
+    *pass = colon + 1;
+    *len = (size_t)(at - colon - 1);
+    return 0;
+}
+
+/* A whole URL given as a path, its "***" given `pass`; 0, -1 (too long). */
+static int path_unredact(char *path, size_t cap, const char *pass)
+{
+    const char *p;
+    size_t n;
+    if (url_pass_span(path, &p, &n) < 0 || n != 3 || strncmp(p, SCHEMA_REDACTED, 3)) return 0;
+    char out[sizeof ((disc_manual_t *)0)->main_path];
+    size_t head = (size_t)(p - path);
+    int k = snprintf(out, sizeof out, "%.*s%s%s", (int)head, path, pass, p + 3);
+    if (k < 0 || (size_t)k >= sizeof out || (size_t)k >= cap) {
+        wipe(out, sizeof out);
+        return -1;
+    }
+    memcpy(path, out, (size_t)k + 1);
+    wipe(out, sizeof out);
+    return 0;
+}
+
+int disc_manual_unredact(disc_manual_t *m, const char *url, const char *sub_url, char *err, size_t errcap)
+{
+    const char *from = url, *p;
+    size_t n;
+    if (url_pass_span(from, &p, &n) < 0 && url_pass_span(from = sub_url, &p, &n) < 0) return 0;
+    const char *ask = "the address changed: type the password again";
+    char stored[sizeof m->pass];
+    if (n >= sizeof stored) n = sizeof stored - 1;
+    memcpy(stored, p, n);
+    stored[n] = 0;
+    int typed = m->pass[0] && strcmp(m->pass, SCHEMA_REDACTED) != 0;
+    if (!strcmp(m->pass, SCHEMA_REDACTED)) {
+        if (!url_host_is(from, m->host)) {
+            snprintf(err, errcap, "%s", ask);
+            wipe(stored, sizeof stored);
+            return -1;
+        }
+        memcpy(m->pass, stored, sizeof m->pass);
+    }
+    /* A whole URL with "***": the stored URL it is the redacted form of,
+     * else the password typed (or the stored one) put in. */
+    char *paths[] = { m->main_path, m->sub_path };
+    const char *olds[] = { url, sub_url };
+    int rc = 0;
+    for (int i = 0; i < 2 && !rc; ++i) {
+        const char *q;
+        size_t k;
+        if (url_pass_span(paths[i], &q, &k) < 0 || k != 3 || strncmp(q, SCHEMA_REDACTED, 3)) continue;
+        char red[sizeof m->main_path + 8];
+        int done = 0;
+        for (int j = 0; j < 2 && !done && !typed; ++j) {
+            if (!olds[j] || strlen(olds[j]) >= sizeof m->main_path) continue;
+            schema_redact_url(olds[j], red, sizeof red);
+            if (!strcmp(red, paths[i])) {
+                snprintf(paths[i], sizeof m->main_path, "%s", olds[j]);
+                done = 1;
+            }
+        }
+        if (done) continue;
+        if (!same_host(paths[i], from)) {       /* a whole URL: its own host counts */
+            snprintf(err, errcap, "%s", ask);
+            rc = -1;
+        } else if (path_unredact(paths[i], sizeof m->main_path, typed ? m->pass : stored) < 0) {
+            snprintf(err, errcap, "the stream URL is too long");
+            rc = -1;
+        }
+    }
+    wipe(stored, sizeof stored);
+    return rc;
+}
+
+/* `url` with its host `host`; 0, or -1. */
+static int url_with_host(const char *url, const char *host, char *out, size_t cap)
+{
+    const char *h;
+    size_t n;
+    if (url_host_span(url, &h, &n) < 0) return -1;
+    int k = snprintf(out, cap, "%.*s%s%s", (int)(h - url), url, host, h + n);
+    return k > 0 && (size_t)k < cap ? 0 : -1;
+}
+
+disc_rc_t disc_edit_camera(const disc_manual_t *m, int channel, const char *name, char *err, size_t errcap)
+{
+    vigil_config_t *c = malloc(sizeof *c);
+    disc_manual_t *mm = m ? malloc(sizeof *mm) : NULL;
+    char url[512], sub[512], onvif[sizeof c->cameras[0].onvif_url], *cams = NULL, *text = NULL;
+    const char *onv = NULL;
+    disc_rc_t rc = DISC_EPROTO;
+    url[0] = sub[0] = 0;
+    err[0] = 0;
+    if (!c || (m && !mm)) {
+        snprintf(err, errcap, "out of memory");
+        goto out;
+    }
+    unsigned gen = config_get(c);
+    if (channel < 1 || channel > g_max_ch || channel > c->n_cameras || !c->cameras[channel - 1].url[0]) {
+        rc = DISC_EINVAL;
+        snprintf(err, errcap, "channel %d has no camera", channel);
+        goto out;
+    }
+    if (name && strlen(name) >= sizeof c->cameras[0].name) {
+        rc = DISC_EINVAL;
+        snprintf(err, errcap, "the name is too long");
+        goto out;
+    }
+    const config_camera_t *cam = &c->cameras[channel - 1];
+    if (mm) {
+        *mm = *m;
+        if (disc_manual_unredact(mm, cam->url, cam->sub_url, err, errcap) < 0) {
+            rc = DISC_EINVAL;
+            goto out;
+        }
+        rc = disc_manual_urls(mm, url, sizeof url, sub, sizeof sub, err, errcap);
+        if (rc != DISC_OK) goto out;
+        if (mm->kind == DISC_MANUAL_ONVIF) {
+            /* As adding sets it; a longer one is left as it was. */
+            int n = snprintf(onvif, sizeof onvif, "http://%s:%d/onvif/device_service", mm->host,
+                             mm->port > 0 ? mm->port : disc_manual_port(DISC_MANUAL_ONVIF));
+            if (n > 0 && (size_t)n < sizeof onvif) onv = onvif;
+        } else if (cam->onvif_url[0] && same_host(cam->onvif_url, cam->url) && !same_host(url, cam->url)) {
+            /* Its events and PTZ were at its old address: at the new one now. */
+            const char *h;
+            size_t n;
+            char host[130];
+            if (url_host_span(url, &h, &n) == 0 && n < sizeof host) {
+                snprintf(host, sizeof host, "%.*s", (int)n, h);
+                if (url_with_host(cam->onvif_url, host, onvif, sizeof onvif) == 0) onv = onvif;
+            }
+        }
+    }
+    cams = config_get_json("cameras", 0);
+    text = cams ? disc_cameras_edit(cams, channel, mm ? url : NULL, sub, name ? name : cam->name, onv) : NULL;
+    if (!text) {
+        rc = DISC_EPROTO;
+        snprintf(err, errcap, "out of memory");
+        goto out;
+    }
+    rc = save_cameras(text, gen, err, errcap);
+out:
+    if (cams) wipe(cams, strlen(cams));
+    if (text) wipe(text, strlen(text));
+    free(cams);
+    free(text);
+    wipe(url, sizeof url);
+    wipe(sub, sizeof sub);
+    if (mm) wipe(mm, sizeof *mm);
+    free(mm);
+    if (c) wipe(c, sizeof *c);
+    free(c);
+    return rc;
+}
+
+static void run_edit(job_args_t *a)
+{
+    disc_result_t r = { .done = 1, .channel = a->channel };
+    snprintf(r.key, sizeof r.key, "%.23s", a->manual.host);
+    snprintf(r.ip, sizeof r.ip, "%.15s", a->manual.host);
+    job_msg("saving channel %d", a->channel);
+    r.rc = disc_edit_camera(a->keep ? NULL : &a->manual, a->channel, a->name, r.msg, sizeof r.msg);
+    if (r.rc == DISC_OK) snprintf(r.msg, sizeof r.msg, "channel %d saved", a->channel);
+    job_result(0, &r);
+    job_msg("%s", r.msg);
+}
+
 static void *job_main(void *arg)
 {
     job_args_t *a = arg;
@@ -1655,7 +1921,11 @@ static void *job_main(void *arg)
     case DISC_JOB_SCAN:    run_scan(a); break;
     case DISC_JOB_IP:      run_ip(a); break;
     case DISC_JOB_TEST:    run_test(a); break;
-    case DISC_JOB_ASSIGN:  if (a->is_manual) run_assign_manual(a); else run_assign(a); break;
+    case DISC_JOB_ASSIGN:
+        if (a->is_edit) run_edit(a);
+        else if (a->is_manual) run_assign_manual(a);
+        else run_assign(a);
+        break;
     case DISC_JOB_AUTOADD: run_autoadd(a); break;
     default: break;
     }
@@ -1769,6 +2039,22 @@ int disc_assign_manual_job(const disc_manual_t *m, int channel, const char *name
     a->is_manual = 1;
     a->channel = channel;
     a->replace = replace;
+    snprintf(a->name, sizeof a->name, "%s", name ? name : "");
+    return job_start(a);
+}
+
+int disc_edit_manual_job(const disc_manual_t *m, int channel, const char *name)
+{
+    if ((m && !manual_ok(m)) || channel < 1 || channel > CHANNEL_MAX || (name && strlen(name) >= 32)) {
+        errno = EINVAL;
+        return -1;
+    }
+    job_args_t *a = args_new(DISC_JOB_ASSIGN, NULL, NULL);
+    if (!a) return -1;
+    if (m) a->manual = *m;
+    a->is_edit = 1;
+    a->keep = !m;
+    a->channel = channel;
     snprintf(a->name, sizeof a->name, "%s", name ? name : "");
     return job_start(a);
 }
