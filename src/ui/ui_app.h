@@ -332,6 +332,9 @@ void ui_channels_open(void);
 /* ... opened for channel `ch` (0-based; an empty tile's "+"): its row
  * marked and in view, Add and Manual add putting a camera there. */
 void ui_channels_open_at(int ch);
+/* The same, and over it the window a camera is added in by hand, for
+ * channel `ch` (0-based): the live view's "+". */
+void ui_channels_add_at(int ch);
 
 /* A camera's URLs, as the model shows them (the password "***"), read
  * back into the add window's fields (ui_cam_url.c): EXACT, the fields

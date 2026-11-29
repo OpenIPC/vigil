@@ -35,9 +35,9 @@
  * the list stays usable: adding a device, or opening Change IP and the
  * other pages, ends the search first (one discovery job at a time).
  *
- * Opened for a channel (the "+" of an empty tile), that channel's row is
- * marked and shown, Add puts the first device checked there, and Manual
- * add offers it first.
+ * Opened for a channel (the "+" of an empty tile, with Manual add for it
+ * on top), that channel's row is marked and shown, Add puts the first
+ * device checked there, and Manual add offers it first.
  *
  * A device row's "Add to..." opens a small menu of the empty channels.
  * Change IP, Mass change and Auto add are pages of their own with the
@@ -2340,7 +2340,7 @@ static void autoadd_open(chans_t *c)
 /* ---- Manual add: a camera entered by hand, and edited -------------------------------------- */
 
 /* One window adds a camera by hand ("Add channel 3": Manual add, an empty
- * channel's + and edit icon) and edits one ("Edit
+ * channel's + and edit icon, the live view's "+") and edits one ("Edit
  * CAM3": a channel's edit icon, E), filled from its URLs then
  * (ui_manual_from_url). Editing, the channel is that one (a camera is not
  * moved here), the password is the stored one as "***" until typed over
@@ -2825,4 +2825,10 @@ static void edit_open(chans_t *c, int ch)
     scan_out_of_the_way(c);
     man_open(c, ch, &u, fit);
     memset(&u, 0, sizeof u);
+}
+
+void ui_channels_add_at(int ch)
+{
+    ui_channels_open_at(ch);
+    if (g_ch && ch >= 0 && ch < n_channels()) manual_open(g_ch, ch);
 }

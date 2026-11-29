@@ -7427,12 +7427,20 @@ static void test_empty_slot(void)
     center_of(plus, &x, &y);
     click_at(x, y);
     run(100);
-    CHECK(find("Channel 4: check a device above", 1), "\"+\": Channels, for channel 4");
+    char sel[32] = "";
+    lv_obj_t *dd = dd_near("Channel");
+    if (dd) lv_dropdown_get_selected_str(dd, sel, sizeof sel);
+    CHECK(find("Add channel 4", 0) && !strcmp(sel, "4  empty") && !strcmp(lv_textarea_get_text(textarea(1)), "34567"),
+          "\"+\": the add window, for channel 4 (%s)", sel);
+    shot("tile_add");
+    button(BTN_RIGHT);
+    run(100);
+    CHECK(find("Channel 4: check a device above", 1), "Back: Channels, for channel 4");
     shot("tile_add_channels");
     /* Its row's "+", nothing checked above: the same window, channel 4. */
     click_chan_icon(3, CH_OP, OP_DEL);
-    char sel[32] = "";
-    lv_obj_t *dd = dd_near("Channel");
+    sel[0] = 0;
+    dd = dd_near("Channel");
     if (dd) lv_dropdown_get_selected_str(dd, sel, sizeof sel);
     CHECK(find("Add channel 4", 0) && !strcmp(sel, "4  empty"), "+: Add channel 4 (%s)", sel);
     button(BTN_RIGHT);
@@ -8720,7 +8728,8 @@ static int shots_4(void)
     shot("osk-above");
     button(BTN_RIGHT);
 
-    /* An empty channel's "+": the form for that channel. */
+    /* An empty channel's "+": Manual add's window for that channel, over
+     * Channels. */
     lv_obj_t *t4 = tile("CAM 4");
     for (uint32_t i = 0; t4 && i < lv_obj_get_child_count(t4); ++i) {
         lv_obj_t *o = lv_obj_get_child(t4, (int32_t)i);
@@ -8731,6 +8740,8 @@ static int shots_4(void)
             click_at(x, y);
             run(100);
             shot("camera-add-channel-4");
+            button(BTN_RIGHT);
+            run(100);
             button(BTN_RIGHT);
             break;
         }
