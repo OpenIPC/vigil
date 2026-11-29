@@ -480,6 +480,94 @@ static int fake_info(ui_info_t *info, int max)
     return n;
 }
 
+/* Operation -> Status: a recorder days into its work, its graphs full;
+ * g_fstat_nosensor: a kernel with no temperature sensor. */
+static int g_fstat_nosensor;
+
+static void fake_wave(ui_hist_t *h, int n, int base, int amp, int period, int phase)
+{
+    /* A triangle wave with a step: cheap, and the same on every run. */
+    h->n = n;
+    for (int i = 0; i < n; ++i) {
+        int k = (i + phase) % period, tri = k < period / 2 ? k : period - k;
+        h->v[i] = base + amp * tri * 2 / period + ((i / 37) % 3) * amp / 8;
+    }
+}
+
+static int fake_stat(ui_status_t *st)
+{
+    memset(st, 0, sizeof *st);
+    st->now = 1795851600;
+    st->temp = g_fstat_nosensor ? UI_STAT_NONE : 58;
+    st->load = 234;
+    fake_wave(&st->temp_h, UI_STAT_N, 52, 8, 90, 0);
+    fake_wave(&st->load_h, UI_STAT_N, 120, 260, 40, 5);
+    st->mem_total = 84ull << 20;
+    st->mem_used = 61ull << 20;
+    st->heap_total = 160ll << 20;
+    st->heap_free = 42ll << 20;
+    fake_wave(&st->mem_h, UI_STAT_N, 690, 50, 120, 0);
+    fake_wave(&st->heap_h, UI_STAT_N, 680, 60, 150, 30);
+    st->n_disks = 2;
+    st->disk[0] = (ui_stat_disk_t){ .name = "sda", .what = "WDC WD10PURZ", .pool = 1, .size = 996000000000ull,
+                                    .used = 911000000000ull, .health = UI_SMART_GOOD, .temp = 38 };
+    st->disk[1] = (ui_stat_disk_t){ .name = "sdb", .what = "SanDisk Ultra", .usb = 1, .size = 15400000000ull,
+                                    .used = 14200000000ull, .health = -1, .temp = -1 };
+    fake_wave(&st->disk[0].wr, UI_STAT_N, 240, 80, 30, 0);
+    fake_wave(&st->disk[0].rd, UI_STAT_N, 0, 40, 100, 0);
+    fake_wave(&st->disk[1].wr, 120, 0, 900, 60, 0);
+    fake_wave(&st->disk[1].rd, 120, 0, 100, 60, 10);
+    st->n_ifs = 1;
+    st->ifs[0] = (ui_stat_if_t){ .name = "eth0", .rx = 2300000, .tx = 150000 };
+    fake_wave(&st->ifs[0].rx_h, UI_STAT_N, 15000, 6000, 50, 0);
+    fake_wave(&st->ifs[0].tx_h, UI_STAT_N, 600, 1600, 80, 20);
+    fake_wave(&st->in_h, UI_STAT_N, 4200, 900, 60, 0);
+    st->n_targets = 2;
+    st->target[0] = (ui_stat_target_t){ .id = "sata", .state = "recording", .oldest = st->now - (12 * 86400 + 4 * 3600),
+                                         .rate = 262000, .chunks = 1900, .used = 1834 };
+    st->target[1] = (ui_stat_target_t){ .id = "usb", .state = "waiting for disk" };
+    fake_wave(&st->target[0].rate_h, UI_STAT_N, 1900, 500, 60, 0);
+    st->rec_rate = 262000;
+    fake_wave(&st->rec_h, UI_STAT_N, 1900, 500, 60, 0);
+    st->dec_open = 3;
+    st->dec_max = 4;
+    fake_wave(&st->dec_h, UI_STAT_N, 2, 2, 150, 0);
+    st->alarms = 0;
+    st->alarm_h.n = UI_STAT_N;
+    for (int i = 200; i < 230; ++i) st->alarm_h.v[i] = 1;
+    st->uptime = 3 * 86400 + 4 * 3600 + 5 * 60;
+    st->running = 86400 + 2 * 3600;
+    st->n_shares = 2;
+    st->share[0] = (ui_stat_share_t){ .name = "backup", .mounted = 1, .size = 500000000000ull, .used = 380000000000ull };
+    st->share[1] = (ui_stat_share_t){ .name = "archive" };
+    st->share_h.n = UI_STAT_N;
+    for (int i = 0; i < UI_STAT_N; ++i) st->share_h.v[i] = i < 250 ? 2 : 1;
+    return 0;
+}
+
+/* The real sampler (ui_status_bridge.c) on this host's /proc: a sample
+ * within a moment, the rings as long as there are samples, and a clean
+ * stop. Its figures are the host's; only their shape is checked here. */
+static void test_status_sampler(void)
+{
+    ui_status_t *st = malloc(sizeof *st);
+    if (!st) return;
+    CHECK(ui_status_get(st) == -1, "no sample before the sampler runs");
+    ui_status_start();
+    int ok = -1;
+    for (int i = 0; i < 50 && ok; ++i) {
+        usleep(100 * 1000);
+        ok = ui_status_get(st);
+    }
+    CHECK(ok == 0 && st->mem_total > st->mem_used && st->mem_used > 0 && st->load_h.n >= 1 &&
+              st->load_h.n <= UI_STAT_N && st->mem_h.n == st->load_h.n && st->dec_max == 16 &&
+              st->heap_total == 160ll << 20 && st->running >= 0,
+          "a sample: RAM %llu of %llu, %d samples, decoders of %d", st->mem_used, st->mem_total, st->load_h.n,
+          st->dec_max);
+    ui_status_stop();
+    free(st);
+}
+
 /* ---- display, clock and mouse ------------------------------------------------------------ */
 
 /* ---- camera discovery: fake devices and jobs ----------------------------------------- */
@@ -3068,6 +3156,31 @@ static void test_system(void)
 {
     run(VG_DURATION_TOAST);
     click_text("OPERATION");
+    run(100);
+    /* Status first: every tile's figures from the model's samples. */
+    CHECK(find("58 C", 0) && find("Load 23 %", 0) && find("73 %", 0) && find("61 / 84 MiB", 0) &&
+              find("Heap free 42 / 160 MiB", 0) && find("3 / 4", 0) && find("1 / 2", 0),
+          "Status: CPU, memory, decoders, shares");
+    CHECK(find("eth0", 0) && find(LV_SYMBOL_DOWN " 18.4 Mbit/s", 0) && find(LV_SYMBOL_UP " 1.2 Mbit/s", 0),
+          "Status: eth0 in and out");
+    lv_obj_t *pool = find("Pool 911.0 GB of 996.0 GB", 0), *usb = find("14.2 GB of 15.4 GB used", 0);
+    CHECK(pool && usb && find("SMART good, 38 C", 0), "Status: the pool's own figures, the stick's room, SMART");
+    CHECK(pool && lv_color_eq(lv_obj_get_style_text_color(pool, 0), UI_C(TEXT)),
+          "a pool is full by design: never amber");
+    CHECK(usb && lv_color_eq(lv_obj_get_style_text_color(usb, 0), UI_C(WARN)), "a stick 92 %% full: amber");
+    CHECK(find("12 d 04 h back", 0) && find("recording, 2.0 Mbit/s", 0) && find("waiting for disk, 0 kbit/s", 0) &&
+              find("Writing 2.0 Mbit/s", 0),
+          "Status: record depth and state per target");
+    CHECK(find("Not mounted: archive", 0) && find("backup: 380.0 GB / 500.0 GB used", 0) &&
+              find("3 d 04:05", 0) && find("vigild running 1 d 02:00", 0),
+          "Status: the shares, uptime");
+    shot("operation_status");
+    /* Refreshed every 2 s; a kernel without a sensor says so. */
+    g_fstat_nosensor = 1;
+    run(UI_STAT_MS + 200);
+    CHECK(find("No sensor", 0) && !find("58 C", 0) && find("Load 23 %", 0), "no temperature sensor");
+    g_fstat_nosensor = 0;
+    click_text("Information");
     CHECK(find("vigild 0.1.0", 0) && find("0 d 01:02:03", 0), "system page");
     shot("system");
     button(BTN_RIGHT);
@@ -6376,6 +6489,7 @@ static void test_empty_slot(void)
     run(300);
     click_text("Main menu");
     click_text("OPERATION");
+    click_text("Information");
     g_xm_chan4 = 1;
     click_text("Channel info");
     run(1100);
@@ -7100,6 +7214,7 @@ static int setup(int channels, const char *json, char *path, size_t cap)
     g_model.show_tiles = fake_tiles;
     g_model.now = fake_now;
     g_model.system_info = fake_info;
+    g_model.status = fake_stat;
     if (!g_live) fake_discovery(&g_model);
     fake_mgmt(&g_model);
     fake_ptz(&g_model);
@@ -7496,6 +7611,9 @@ static int shots_4(void)
     shots_ai();
     quiet();
     click_text("OPERATION");
+    run(100);
+    shot("operation-status");
+    click_text("Information");
     shot("system");
     click_text("Channel info");
     shot("channel-info");
@@ -7655,6 +7773,7 @@ static int shots_16(void)
     run(300);
     click_text("Main menu");
     click_text("OPERATION");
+    click_text("Information");
     click_text("Channel info");
     shot("channel-info-16");
     shots_playback();
@@ -8966,6 +9085,7 @@ int main(int argc, char **argv)
     lv_display_set_flush_cb(disp, flush_cb);
 
     if (ui_bridge_init(&g_model) < 0) return 1;
+    test_status_sampler();
     g_model.chan_status = fake_status;
     g_model.next_event = fake_event;
     g_model.snapshot = fake_snapshot;
@@ -8973,6 +9093,7 @@ int main(int argc, char **argv)
     g_model.show_tiles = fake_tiles;
     g_model.now = fake_now;
     g_model.system_info = fake_info;
+    g_model.status = fake_stat;
     fake_discovery(&g_model);
     fake_mgmt(&g_model);
     fake_ptz(&g_model);
