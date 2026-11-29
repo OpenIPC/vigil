@@ -248,6 +248,10 @@ static void take(void)
  * where it last placed them (channels_reclaim). */
 static void give_back(void)
 {
+    /* No zoom left on a channel the live view takes back (the page resets
+     * its tiles' first; a tile's quick playback has none). */
+    if (g_lent && hal_caps()->zoom)
+        for (int i = 0; i < slots_used(); ++i) hal_display_set_zoom(g_hw[i], NULL);
     for (int i = 0; i < PLAY_TRACKS; ++i) dec_release(i);
     if (g_lent) {
         if (hal_caps()->display)
@@ -613,7 +617,14 @@ static int audio(int slot, int on)
 
 static void volume(int pct) { audio_out_feed_gain(pct < 0 ? 0u : (unsigned)pct); }
 
-static const ui_play_src_t k_src = {
+/* ui_zoom.h's units are the HAL's: passed as they are. */
+static void zoom(int slot, const ui_rect_t *z)
+{
+    if (slot < 0 || slot >= PLAY_TRACKS) return;
+    hal_display_set_zoom(g_hw[slot], z ? &(vg_rect_t){ z->x, z->y, z->w, z->h } : NULL);
+}
+
+static ui_play_src_t k_src = {
     .available = available,
     .days = days,
     .picture = play_picture,
@@ -631,11 +642,16 @@ static const ui_play_src_t k_src = {
     .snapshot = snapshot,
     .audio = audio,
     .volume = volume,
+    .zoom = zoom,
     .start_in_tile = start_in_tile,
     .in_tile = in_tile,
 };
 
-const ui_play_src_t *ui_play_bridge(void) { return &k_src; }
+const ui_play_src_t *ui_play_bridge(void)
+{
+    k_src.zoom = hal_caps()->zoom && hal_caps()->display ? zoom : NULL;
+    return &k_src;
+}
 
 void ui_play_bridge_test(rec_pool_t *(*pool)(void), uint64_t (*now_us)(void *))
 {

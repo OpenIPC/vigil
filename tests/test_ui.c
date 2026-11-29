@@ -9922,6 +9922,43 @@ static void test_playback_page(void)
     key(KEY_ESC);
     run(100);
 
+    /* Digital zoom, as the live view's: the wheel over the tile, Esc; an
+     * area drawn in the 1-camera view; 1x when the cameras change and when
+     * the page closes. */
+    const int ONE = UI_ZOOM_ONE;
+    psettle(200);
+    CHECK(pstatus().t[0].state == UI_PLAY_T_SHOWING, "CAM1 showing");
+    move_to(640, 300);
+    wheel(3);
+    psettle(50);
+    CHECK(abs(g_hzoom[0].w - ONE / 2) <= 2 && g_hzoom[0].w == g_hzoom[0].h && find("2.0x", 0),
+          "the wheel over the tile: 2x about the pointer (%d)", g_hzoom[0].w);
+    shot("playback_zoomed");
+    key(KEY_ESC);
+    run(100);
+    CHECK(zoom_is(0, 0) && ui_play_is_open() && !find("2.0x", 0), "Esc: 1x, the page still open");
+    run(VG_DURATION_DOUBLE_CLICK + 100);
+    drag(400, 150, 600, 250);
+    CHECK(zoom_is(0, 0), "a drag at 1x: an area, no zoom yet");
+    click_at(500, 200);
+    psettle(50);
+    CHECK(g_hzoom[0].w > 0 && g_hzoom[0].w < ONE / 4 && g_hzoom[0].w == g_hzoom[0].h,
+          "a click in it: zoomed to the area (%d)", g_hzoom[0].w);
+    run(VG_DURATION_DOUBLE_CLICK + 100);
+    key(KEY_ESC);
+    run(100);
+    CHECK(zoom_is(0, 0) && ui_play_is_open(), "Esc: 1x");
+    move_to(640, 300);
+    wheel(3);
+    psettle(50);
+    CHECK(!zoom_is(0, 0), "zoomed again");
+    click_obj(play_cam(2));
+    psettle(100);
+    CHECK(zoom_is(0, 0) && !zoom_is(1, 1) && !find("2.0x", 0), "CAM2 added: every tile at 1x");
+    click_obj(play_cam(2));
+    psettle(300);
+    CHECK(pstatus().n == 1, "CAM2 off again");
+
     /* Transport: pause, keyboard seeks, a picture on. */
     key(KEY_SPACE);
     psettle(100);
@@ -10216,6 +10253,19 @@ static void test_playback_page(void)
     CHECK(lv_obj_has_state(cal_day("26"), LV_STATE_CHECKED), "the 26th clicked");
     key(KEY_ESC);
     run(100);
+
+    /* Closed while zoomed: the decoder's channel back to the live view at 1x. */
+    seek_page(AT(14, 29, 0));
+    psettle(400);
+    move_to(320, 200);
+    wheel(3);
+    psettle(50);
+    CHECK(!zoom_is(0, 0), "a tile zoomed before closing");
+    ui_page_close(ui_page_top());
+    run(200);
+    CHECK(!ui_play_is_open() && zoom_is(0, 0) && zoom_is(1, 0), "closed: no zoom left on the channels");
+    click_text("PLAYBACK");
+    psettle(300);
 
     /* Esc: back, the live view's decoders and tiles back. */
     key(KEY_ESC);

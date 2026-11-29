@@ -932,6 +932,16 @@ page with a side panel had 960x548).
   is hidden while the page is open and has given its decoders over (the
   SSR621Q has four); closing the page brings it back at once, from the GOP
   each stream keeps. Recording never stops.
+- **Digital zoom**, as the live view's ([Digital zoom](#digital-zoom): `ui_zoom.c`, where
+  the platform crops, `hal_caps()->zoom`): the wheel over a tile showing a
+  picture zooms it about the pointer; with one camera, a drag draws an
+  area and a click inside it zooms to it; zoomed, a drag pans; the chip
+  at the top right ("2.0x") or **Esc** goes back to 1x (Esc drops an area
+  first, and only then closes the page). Every tile is back at 1x when
+  the cameras, their streams or the layout change and when the page
+  closes, so no zoom is left on a channel the live view takes back
+  (`ui_play_src_t.zoom`, the bridge's `hal_display_set_zoom` on the
+  slot's channel).
 - **The controls**, one bar, in groups:
   - **Play/Pause**, **Stop** (paused at the scissors' start, else at the
     day's first video), **Backwards** (lit while playing backwards; again:

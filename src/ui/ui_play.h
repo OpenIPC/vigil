@@ -18,6 +18,8 @@
  *              chosen tile's stream (Auto, Main, Sub); the events shown;
  *              snapshot; the timeline's zoom; the day (a calendar) and the
  *              clock
+ *   zoom       digital zoom of a tile (ui_zoom.h): the wheel over it, an
+ *              area drawn in the 1-camera view, a chip for 1x, Esc
  *   tracks     four, one bar each: the recording green, its events over
  *              it in their kind's colour (UI_PLAY_K_*), the playhead; 24 h,
  *              6 h, 1 h or 10 min wide; a click or a drag seeks; an event
@@ -132,6 +134,10 @@ typedef struct ui_play_src {
     int  (*audio)(int slot, int on);
     /* That sound's volume, 0..100 % of the output's. NULL: none. */
     void (*volume)(int pct);
+    /* Track `slot`'s tile shows part `z` of its picture (ui_zoom.h's
+     * units), NULL 1x (hal_display_set_zoom). NULL: the platform cannot
+     * crop, no zoom offered. */
+    void (*zoom)(int slot, const ui_rect_t *z);
     /* Camera `ch`'s `stream` played in its own live tile `r` (screen
      * pixels) from `at_ms`, at 1x: that channel's decoder and window lent,
      * the other tiles live (the live view's quick playback). Then seek,

@@ -31,6 +31,7 @@
 #include "ui_calendar.h"
 #include "ui_play.h"
 #include "ui_theme.h"
+#include "ui_zoom.h"
 
 /* Geometry: the cameras in the header; the video the whole width, under
  * it one bar of controls and the four tracks. The controls and the
@@ -114,6 +115,7 @@ typedef struct {
     int            heard;               /* the tile whose sound plays, -1 muted (as the source said) */
     /* widgets */
     lv_obj_t      *video, *tile[UI_PLAY_MAX], *tile_state[UI_PLAY_MAX];
+    ui_zoom_t      zoom_t[UI_PLAY_MAX];   /* each tile's digital zoom (obj NULL: none offered) */
     lv_obj_t      *note, *empty;
     ui_cal_t      *cal;                 /* the calendar, while its popup is open */
     lv_obj_t      *cams;
@@ -275,8 +277,17 @@ static int stream_for(const pg_t *g, const sel_t *s)
     return (m >> (tm.tm_mday - 1)) & 1;
 }
 
+/* Every tile at 1x, its selection dropped: before the tiles move, the
+ * cameras change, or the decoders go back to the live view. */
+static void zoom_reset_all(pg_t *g)
+{
+    for (int i = 0; i < UI_PLAY_MAX; ++i)
+        if (g->zoom_t[i].obj) ui_zoom_reset(&g->zoom_t[i]);
+}
+
 static void tiles_place(pg_t *g)
 {
+    zoom_reset_all(g);
     ui_rect_t r[UI_PLAY_MAX];
     memset(r, 0, sizeof r);
     int hw = VID_W / 2, hh = VID_H / 2;
@@ -292,6 +303,7 @@ static void tiles_place(pg_t *g)
         lv_obj_set_pos(t, r[i].x - VID_X, r[i].y - VID_Y);
         lv_obj_set_size(t, r[i].w, r[i].h);
         lv_obj_set_style_border_width(t, i == g->cur && g->n > 1 ? 2 : 0, 0);
+        g->zoom_t[i].select = g->n == 1;          /* an area drawn: one camera's view */
     }
     if (g->n) lv_obj_add_flag(g->empty, LV_OBJ_FLAG_HIDDEN);
     else lv_obj_remove_flag(g->empty, LV_OBJ_FLAG_HIDDEN);
@@ -1532,7 +1544,12 @@ int ui_play_wheel(int steps)
     if (!g || !ui_play_is_open() || !ui_pointer(&p)) return 0;
     lv_area_t a;
     lv_obj_get_coords(g->tl, &a);
-    if (p.x < a.x1 || p.x > a.x2 || p.y < a.y1 || p.y > a.y2) return 0;
+    if (p.x < a.x1 || p.x > a.x2 || p.y < a.y1 || p.y > a.y2) {
+        /* Over a tile: its digital zoom about the pointer. */
+        for (int i = 0; i < g->n; ++i)
+            if (g->zoom_t[i].obj && ui_zoom_wheel_at(&g->zoom_t[i], steps, &p)) return 1;
+        return 0;
+    }
     zoom_set(g, g->zoom + (steps > 0 ? 1 : -1));
     return 1;
 }
@@ -1615,12 +1632,41 @@ static lv_obj_t *time_field(lv_obj_t *row, lv_group_t *grp, const char *hint)
 static void tile_cb(lv_event_t *e)
 {
     pg_t *g = G;
-    if (g) choose_tile(g, (int)(intptr_t)lv_event_get_user_data(e));
+    int i = (int)(intptr_t)lv_event_get_user_data(e);
+    /* The end of a zoom's drag, or a click on its area: not the tile's. */
+    if (!g || ui_zoom_click_taken(&g->zoom_t[i])) return;
+    choose_tile(g, i);
+}
+
+static void zoom_apply(void *u, const ui_rect_t *z)
+{
+    pg_t *g = G;
+    if (g && g->src->zoom) g->src->zoom((int)(intptr_t)u, z);
+}
+
+/* A picture to zoom, nothing over it (a list, the calendar). */
+static int zoom_allowed(void *u)
+{
+    pg_t *g = G;
+    int i = (int)(intptr_t)u;
+    return g && g->started && i < g->n && i < g->st.n && g->st.t[i].state == UI_PLAY_T_SHOWING &&
+           lv_screen_active() == g->page->scr && !ui_popup_is_open();
+}
+
+/* Esc or the right button: a tile's area or zoom first, then the page. */
+static int page_back(ui_page_t *p)
+{
+    pg_t *g = p->user;
+    int taken = 0;
+    for (int i = 0; i < UI_PLAY_MAX; ++i)
+        if (g->zoom_t[i].obj) taken |= ui_zoom_escape(&g->zoom_t[i]);
+    return taken;
 }
 
 static void page_closed(ui_page_t *p)
 {
     pg_t *g = p->user;
+    zoom_reset_all(g);                  /* no zoom left on the channels the live view takes back */
     if (g->timer) lv_timer_delete(g->timer);
     if (g->src->pictures_drop) g->src->pictures_drop();
     /* The live view's decoders back whether anything played or not. */
@@ -1721,6 +1767,11 @@ static void build(pg_t *g)
         g->tile_state[i] = ui_osd_text(t, VG_FONT_LG_LV, VG_COLOR_TEXT, UI_OSD_BOX);
         lv_obj_center(g->tile_state[i]);
         lv_obj_add_flag(g->tile_state[i], LV_OBJ_FLAG_HIDDEN);
+        /* Digital zoom: the wheel anywhere; an area in one camera's view. */
+        if (g->src->zoom) {
+            ui_zoom_attach(&g->zoom_t[i], t, 1, zoom_apply, zoom_allowed, (void *)(intptr_t)i);
+            lv_obj_align(ui_zoom_chip(&g->zoom_t[i]), LV_ALIGN_TOP_RIGHT, -VG_SPACE_SM, VG_SPACE_SM);
+        }
     }
     g->empty = ui_label(g->video, "Choose the cameras to play at the top", VG_FONT_LG_LV, UI_C(TEXT2));
     lv_obj_center(g->empty);
@@ -1846,6 +1897,7 @@ static void open_now(void *arg)
     g->heard = -1;                      /* muted at each opening */
     p->user = g;
     p->on_close = page_closed;
+    p->on_back = page_back;
     build(g);
 
     /* The cameras: the one asked for, else those of the last time, else the first. */
