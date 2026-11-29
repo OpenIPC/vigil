@@ -185,6 +185,12 @@ since `X-Vigil-Base` (local midnight), so the clock under the picture is
 1, 2, 4, 8x (the browser's `playbackRate`), and "Download 10 min"
 (`/record/export.mp4`).
 
+Under the bar, the pictures the camera sent with its AI detections that
+day (`/ai/images`, [api.md](api.md#event-images)): each detection's
+target (the plate, the person) else its frame, with its time; the title
+says the kind, the plate and the confidence, and a click plays from 5 s
+before it.
+
 The camera's sound comes with the picture when it was recorded and the
 browser plays it: AAC and Opus are in the init and the fragments, and in
 `X-Vigil-Codecs` (`avc1.4D401E,mp4a.40.2`), so the one SourceBuffer takes

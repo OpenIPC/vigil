@@ -15,7 +15,9 @@ subscriptions, the msgid logged, a plate with both pictures found by the
 plate search and the event search, its pictures over the API, the same
 plate pushed again kept once, a person's pictures in the other order
 with ImgType said, a split record, an unknown kind dropped, the status,
-the API's refusals, and everything still there after a restart.
+the API's refusals, the web interface's Playback showing the day's
+pictures (with Chrome or Chromium; AIIMG_SHOTS=DIR keeps a screenshot),
+and everything still there after a restart.
 """
 import json
 import os
@@ -44,10 +46,36 @@ def free_udp_port():
     return port
 
 
+def browser(port, tmp):
+    import webui_test as WU
+    exe = WU.find_chrome()
+    if not exe:
+        print("skip: no Chrome or Chromium for the web interface's pictures")
+        return
+    c = WU.Chrome(exe, tmp, 1280, 800)
+    try:
+        c.go("http://127.0.0.1:%d/" % port)
+        c.wait("location.pathname === '/login' && !!document.querySelector('#password')")
+        c.js("document.querySelector('#user').value='root'; document.querySelector('#password').value='secret';"
+             "document.querySelector('form').submit()")
+        check(c.wait("location.pathname === '/' && window.VG && VG.me && VG.me.user === 'root'"), "browser: logged in")
+        c.js("VG.store('pb-cam', 1); location.hash = '#/playback'")
+        n = c.wait("(() => { const i = [...document.querySelectorAll('img[src*=\"/ai/images/\"]')];"
+                   " return i.length && i.every(x => x.complete && x.naturalWidth > 0) ? i.length : 0; })()", 15)
+        check(n == 2, "browser: Playback shows CAM1's two detections' pictures under the day's bar (%s)" % n)
+        shots = os.environ.get("AIIMG_SHOTS")
+        if shots:
+            os.makedirs(shots, exist_ok=True)
+            c.shot(os.path.join(shots, "webui-playback-pictures.png"))
+        check(not c.errors, "browser: no script errors (%s)" % c.errors)
+    finally:
+        c.close()
+
+
 def main():
     vigild, clip = sys.argv[1], sys.argv[2]
     tmp = tempfile.mkdtemp(prefix="vigil-aiimg-", dir=os.getcwd())
-    api_port, cam1, cam2 = free_port(), free_port(), free_port()
+    api_port, web_port, cam1, cam2 = free_port(), free_port(), free_port(), free_port()
     ctl1, ctl2 = free_udp_port(), free_udp_port()
     shadow = os.path.join(tmp, "shadow")
     with open(shadow, "w") as f:
@@ -67,9 +95,9 @@ def main():
                 "onvif_server:\n  enabled: false\n"
                 "netip_server:\n  enabled: false\n"
                 "rtsp_server:\n  enabled: false\n"
-                "web:\n  listen: \"\"\n"
+                "web:\n  listen: \"127.0.0.1:%d\"\n"
                 % (cam1, onvif[0], cam2, onvif[1], json.dumps(rec), api_port, json.dumps(shadow),
-                   json.dumps(os.path.join(tmp, "users.yaml"))))
+                   json.dumps(os.path.join(tmp, "users.yaml")), web_port))
 
     cam_logs = [os.path.join(tmp, "cam1.log"), os.path.join(tmp, "cam2.log")]
     fakes = [
@@ -219,6 +247,9 @@ def main():
         day = time.strftime("%Y/%m/%d")
         idx = os.path.join(tmp, "disk", "vigil-images", day, "index")
         check(os.path.exists(idx) and len(open(idx).read().splitlines()) == 3, "the day's index on the disk: %s" % idx)
+
+        # ---- the web interface: Playback has the day's pictures
+        browser(web_port, tmp)
 
         # ---- a restart: all there
         vd.terminate()
