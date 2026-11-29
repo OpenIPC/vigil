@@ -47,7 +47,8 @@ static const ui_vbackup_t *BK(void) { return ui_model()->vbackup; }
 
 static const char *const EV_NAMES[UI_BAK_EV_TYPES] = { "",          "Motion",      "Human",  "Face",
                                                        "Vehicle",   "Line crossing", "Intrusion", "Video loss",
-                                                       "Tamper",    "Alarm input", "Other", "Disk" };
+                                                       "Tamper",    "Alarm input", "Other", "Disk",
+                                                       "Plate" };
 
 /* ---- what the search had ---------------------------------------------------------------------- */
 

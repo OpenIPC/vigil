@@ -9,6 +9,7 @@
  *                         the chunk's own header (vgch): what a chunk holds
  *   journal record 32 B   index/journal: what changed since the table was saved
  *   event record   32 B   index/events.log, and the events in a chunk's vgix
+ *   plate record   64 B   index/plates.log: a licence plate event's text
  *   fragment entry 16 B   a chunk's fragment table (vgix, and RAM while open)
  *
  * Each CRC starts from the pool id, so a record of another pool (a disk
@@ -23,6 +24,7 @@
 #define REC_CHUNK_REC   64
 #define REC_JREC        32
 #define REC_EVREC       32
+#define REC_PLREC       64
 #define REC_FRAG        16
 #define REC_VGCH_SIZE   4096            /* the chunk header box; the init segment follows */
 #define REC_VGCH_A      64              /* the copy written when the chunk opens */
@@ -30,6 +32,12 @@
 #define REC_TABLE_HDR   64
 #define REC_JOURNAL_HDR 32
 #define REC_EVLOG_HDR   4096            /* two header copies, at 0 and 512, then the records */
+#define REC_PLLOG_HDR   4096            /* the same for the plates' log */
+/* The event log's version: 1, the camera's and the recorder's events;
+ * 2, also REC_EV_PLATE records (their text in the plates' log). The
+ * records are the same 32 bytes; a version-1 log is read as it is and
+ * written as version 2 at its next header save. */
+#define REC_EVLOG_VERSION 2
 #define REC_NONE        0xFFFFFFFFu
 
 /* 'uuid' box user types: vigil's chunk header and fragment table. */
@@ -143,6 +151,7 @@ typedef struct {
 enum {
     REC_EV_MOTION = 1, REC_EV_HUMAN, REC_EV_FACE, REC_EV_VEHICLE,
     REC_EV_LINE, REC_EV_INTRUSION, REC_EV_VIDEO_LOSS, REC_EV_TAMPER, REC_EV_ALARM_IN, REC_EV_OTHER, REC_EV_DISK,
+    REC_EV_PLATE,                       /* a licence plate read (a moment, plate.h): its text in plates.log */
     REC_EV_TYPES
 };
 /* "motion", ...; NULL for an unknown type. */
@@ -151,6 +160,22 @@ int rec_event_type(const char *name);   /* 0 when unknown */
 
 void rec_event_encode(const rec_event_t *e, uint64_t pool_id, uint8_t out[REC_EVREC]);
 int  rec_event_decode(rec_event_t *e, uint64_t pool_id, const uint8_t in[REC_EVREC]);
+
+/* ---- plate record ----
+ * [u64 time_us][u32 event seq][u8 cam][u8 conf][u16 0][text 24][country 4]
+ * [kind 12][u32 seq][u32 CRC]: the strings UTF-8, NUL-padded (a full
+ * field has no NUL). */
+typedef struct {
+    uint64_t time_us;
+    uint32_t ev_seq;                    /* its REC_EV_PLATE record in the event log */
+    uint8_t  cam;                       /* 1-based */
+    uint8_t  conf;                      /* 0..100; 255 not said */
+    char     text[25], country[5], kind[13];
+    uint32_t seq;                       /* its number in the plates' log, from 0 */
+} rec_plate_t;
+
+void rec_plate_encode(const rec_plate_t *e, uint64_t pool_id, uint8_t out[REC_PLREC]);
+int  rec_plate_decode(rec_plate_t *e, uint64_t pool_id, const uint8_t in[REC_PLREC]);
 
 /* ---- file headers ---- */
 typedef struct {
@@ -170,8 +195,14 @@ typedef struct {
     uint32_t cap;                       /* records */
     uint32_t head;                      /* the next record's seq */
 } rec_evlog_hdr_t;
+/* Written as REC_EVLOG_VERSION; versions 1 and 2 are read. */
 void rec_evlog_hdr_encode(const rec_evlog_hdr_t *h, uint8_t out[64]);
 int  rec_evlog_hdr_decode(rec_evlog_hdr_t *h, const uint8_t in[64]);
+/* A version-1 header (tests: a log of an older vigild). */
+void rec_evlog_hdr_encode_v1(const rec_evlog_hdr_t *h, uint8_t out[64]);
+/* The plates' log ("VGPL", version 1, 64-byte records): the same fields. */
+void rec_pllog_hdr_encode(const rec_evlog_hdr_t *h, uint8_t out[64]);
+int  rec_pllog_hdr_decode(rec_evlog_hdr_t *h, const uint8_t in[64]);
 
 /* The vgix box's fixed part (after it: nfrag fragment entries, then nev
  * event records), and the whole box's size. */

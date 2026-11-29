@@ -340,7 +340,7 @@ static int h_days(struct mg_connection *conn)
     return send_json(conn, 200, d);
 }
 
-static cJSON *event_json(const rec_event_t *e)
+static cJSON *event_json(rec_pool_t *p, const rec_event_t *e)
 {
     cJSON *o = cJSON_CreateObject();
     cJSON_AddNumberToObject(o, "time", secs(e->time_us));
@@ -350,6 +350,8 @@ static cJSON *event_json(const rec_event_t *e)
     cJSON_AddStringToObject(o, "type", t ? t : "other");
     if (e->detail) cJSON_AddNumberToObject(o, "detail", e->detail);
     cJSON_AddBoolToObject(o, "recorded", e->chunk != REC_NONE);
+    rec_plate_t pl;
+    if (e->type == REC_EV_PLATE && rec_q_plate_of(p, e, &pl) == 0) cJSON_AddStringToObject(o, "plate", pl.text);
     return o;
 }
 
@@ -419,7 +421,7 @@ static int h_events(struct mg_connection *conn)
     int n = rec_q_events(p, (int)cam, type, from, to, !strcmp(o, "desc"), (int)limit, &ev);
     cJSON *d = cJSON_CreateObject();
     cJSON *a = cJSON_AddArrayToObject(d, "events");
-    for (int i = 0; i < n; ++i) cJSON_AddItemToArray(a, event_json(&ev[i]));
+    for (int i = 0; i < n; ++i) cJSON_AddItemToArray(a, event_json(p, &ev[i]));
     free(ev);
     return send_json(conn, 200, d);
 }

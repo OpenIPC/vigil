@@ -454,6 +454,95 @@ static void ev_pend(rec_pool_t *p, const rec_event_t *e)
     p->ev_pend[p->n_ev_pend++] = *e;
 }
 
+/* ---- the plates' log -------------------------------------------------------- */
+
+static off_t pl_off(const rec_pool_t *p, uint32_t seq) { return REC_PLLOG_HDR + (off_t)(seq % p->pl_cap) * REC_PLREC; }
+
+static int pl_read(const rec_pool_t *p, int fd, uint32_t seq, rec_plate_t *e)
+{
+    uint8_t b[REC_PLREC];
+    if (read_all(fd, b, sizeof b, pl_off(p, seq)) < 0 || rec_plate_decode(e, p->pool_id, b) < 0) return -1;
+    return e->seq == seq ? 0 : -1;
+}
+
+/* Its header, the newest of the two copies that check: 0, or -1. */
+static int pllog_hdr(rec_pool_t *p, int fd, rec_evlog_hdr_t *best)
+{
+    uint8_t b[64];
+    rec_evlog_hdr_t h;
+    int have = 0;
+    for (int k = 0; k < 2; ++k)
+        if (read_all(fd, b, sizeof b, k * 512) == 0 && rec_pllog_hdr_decode(&h, b) == 0 && h.pool_id == p->pool_id &&
+            h.cap && (!have || h.generation > best->generation)) {
+            *best = h;
+            have = 1;
+        }
+    return have ? 0 : -1;
+}
+
+/* A plate is a fraction of the events: a quarter of the event log's
+ * records, at twice their size. A pool of an older vigild gets one at
+ * its first mount here; a lost one starts empty (the events keep their
+ * REC_EV_PLATE records, without their text). */
+static int pllog_open(rec_pool_t *p, int readonly)
+{
+    char path[300];
+    path_of(p, "index/plates.log", path, sizeof path);
+    p->plates_fd = open(path, readonly ? O_RDONLY : O_RDWR | O_CREAT, 0644);
+    if (p->plates_fd < 0) return readonly ? 0 : -1;
+    rec_evlog_hdr_t h;
+    if (pllog_hdr(p, p->plates_fd, &h) == 0) {
+        p->pl_cap = h.cap;
+        p->pl_head = h.head;
+        p->pl_gen = h.generation;
+        rec_plate_t e;
+        for (uint32_t k = 0; k < p->pl_cap && pl_read(p, p->plates_fd, p->pl_head, &e) == 0; ++k) ++p->pl_head;
+        return 0;
+    }
+    if (readonly) {
+        close(p->plates_fd);
+        p->plates_fd = -1;
+        return 0;
+    }
+    uint32_t cap = p->ev_cap / 4;
+    p->pl_cap = cap < 1024 ? 1024 : cap > (1u << 20) ? (1u << 20) : cap;
+    p->pl_head = 0;
+    if (ftruncate(p->plates_fd, REC_PLLOG_HDR + (off_t)p->pl_cap * REC_PLREC) < 0) return -1;
+    uint8_t b[64];
+    rec_evlog_hdr_t nh = { .pool_id = p->pool_id, .generation = 1, .cap = p->pl_cap, .head = 0 };
+    rec_pllog_hdr_encode(&nh, b);
+    if (write_all(p, p->plates_fd, b, sizeof b, 0) < 0) return -1;
+    p->pl_gen = 1;
+    return 0;
+}
+
+static int pllog_hdr_save(rec_pool_t *p)
+{
+    if (p->plates_fd < 0 || !p->pl_cap) return 0;
+    uint8_t b[64];
+    pthread_mutex_lock(&p->mu);
+    rec_evlog_hdr_t h = { .pool_id = p->pool_id, .generation = p->pl_gen + 1, .cap = p->pl_cap, .head = p->pl_head };
+    pthread_mutex_unlock(&p->mu);
+    rec_pllog_hdr_encode(&h, b);
+    if (write_all(p, p->plates_fd, b, sizeof b, (off_t)(h.generation & 1) * 512) < 0 || io_sync(p, p->plates_fd) < 0)
+        return -1;
+    p->pl_gen = h.generation;
+    return 0;
+}
+
+/* Under mu. */
+static void pl_pend(rec_pool_t *p, const rec_plate_t *e)
+{
+    if (p->n_pl_pend == p->cap_pl_pend) {
+        uint32_t cap = p->cap_pl_pend ? p->cap_pl_pend * 2 : 16;
+        rec_plate_t *n = realloc(p->pl_pend, cap * sizeof *n);
+        if (!n) return;
+        p->pl_pend = n;
+        p->cap_pl_pend = cap;
+    }
+    p->pl_pend[p->n_pl_pend++] = *e;
+}
+
 /* ---- chunk headers --------------------------------------------------------- */
 
 static int vgch_write(rec_pool_t *p, int fd, const rec_chunk_t *a)
@@ -734,7 +823,7 @@ void rec_pool_init(rec_pool_t *p)
 {
     memset(p, 0, sizeof *p);
     pthread_mutex_init(&p->mu, NULL);
-    p->table_fd = p->journal_fd = p->events_fd = -1;
+    p->table_fd = p->journal_fd = p->events_fd = p->plates_fd = -1;
 }
 
 static void ws_reset(rec_wstream_t *w)
@@ -757,11 +846,16 @@ static void release(rec_pool_t *p)
         }
     if (p->journal_fd >= 0) close(p->journal_fd);
     if (p->events_fd >= 0) close(p->events_fd);
-    p->journal_fd = p->events_fd = -1;
+    if (p->plates_fd >= 0) close(p->plates_fd);
+    p->journal_fd = p->events_fd = p->plates_fd = -1;
     pthread_mutex_lock(&p->mu);
     free(p->tab);
     free(p->known);
     free(p->ev_pend);
+    free(p->pl_pend);
+    p->pl_pend = NULL;
+    p->n_pl_pend = p->cap_pl_pend = 0;
+    p->pl_cap = 0;
     p->tab = NULL;
     p->known = NULL;
     p->ev_pend = NULL;
@@ -948,8 +1042,11 @@ int rec_pool_mount(rec_pool_t *p, const rec_pool_cfg_t *cfg, time_t now)
             p->ev_cap = eh.cap;
             p->ev_head = eh.head;
         }
+        pllog_open(p, 1);
     } else if (evlog_open(p, fresh || !n) < 0) {
         return fail(p, RP_ERROR, "cannot open %.100s/index/events.log: %s", p->dir);
+    } else if (pllog_open(p, 0) < 0) {
+        return fail(p, RP_ERROR, "cannot open %.100s/index/plates.log: %s", p->dir);
     }
 
     if (!readonly) {
@@ -1055,6 +1152,21 @@ int rec_pool_flush(rec_pool_t *p)
         if (io_sync(p, p->events_fd) < 0) rc = -1;
         free(ev);
     }
+    pthread_mutex_lock(&p->mu);
+    uint32_t npl = p->n_pl_pend;
+    rec_plate_t *pl = npl && p->plates_fd >= 0 ? malloc(npl * sizeof *pl) : NULL;
+    if (pl) memcpy(pl, p->pl_pend, npl * sizeof *pl);
+    p->n_pl_pend = 0;
+    pthread_mutex_unlock(&p->mu);
+    for (uint32_t i = 0; pl && i < npl; ++i) {
+        uint8_t b[REC_PLREC];
+        rec_plate_encode(&pl[i], p->pool_id, b);
+        if (write_all(p, p->plates_fd, b, sizeof b, pl_off(p, pl[i].seq)) < 0) rc = -1;
+    }
+    if (pl) {
+        if (io_sync(p, p->plates_fd) < 0) rc = -1;
+        free(pl);
+    }
     if (p->on_flush) p->on_flush(p->on_flush_user);
     return rc;
 }
@@ -1073,6 +1185,7 @@ int rec_pool_save(rec_pool_t *p)
     }
     int rc = journal_reset(p);
     if (evlog_hdr_save(p) < 0) rc = -1;
+    if (pllog_hdr_save(p) < 0) rc = -1;
     p->save_due = 0;
     if (p->on_flush) p->on_flush(p->on_flush_user);
     return rc;
@@ -1929,6 +2042,52 @@ void rec_pool_event(rec_pool_t *p, int cam, int type, int active, uint64_t now_u
     pthread_mutex_unlock(&p->mu);
 }
 
+void rec_pool_plate(rec_pool_t *p, int cam, const rec_plate_t *pl, uint64_t now_us)
+{
+    if (cam < 0 || cam >= REC_CAMS || !pl || !pl->text[0]) return;
+    pthread_mutex_lock(&p->mu);
+    if (!p->mounted || p->state != RP_READY || !p->ev_cap) {
+        pthread_mutex_unlock(&p->mu);
+        return;
+    }
+    /* A moment: its record is whole at once; a recording flushed from the
+     * pre-record buffer that reaches it takes it in (event_attach). */
+    int first = -1, rec[REC_STREAMS];
+    for (int s = 0; s < REC_STREAMS; ++s) {
+        const rec_wstream_t *w = &p->ws[cam][s];
+        rec[s] = w->open && (uint64_t)w->last_write * 1000000 + 3000000 >= now_us;
+        if (rec[s] && first < 0) first = s;
+    }
+    rec_event_t e = { .time_us = now_us, .cam = (uint8_t)(cam + 1), .type = REC_EV_PLATE, .seq = p->ev_head++,
+                      .chunk = first >= 0 ? p->ws[cam][first].idx : REC_NONE,
+                      .frag = first >= 0 ? p->ws[cam][first].nfrag : REC_NONE };
+    rec_active_t *a = &p->active[cam][REC_EV_PLATE];
+    a->seq = e.seq;
+    a->start = a->last = now_us;
+    a->on = 0;
+    a->attach = 0;
+    ev_pend(p, &e);
+    for (int s = 0; s < REC_STREAMS; ++s) {
+        if (!rec[s]) {
+            a->attach |= 1u << s;
+            continue;
+        }
+        rec_event_t c = e;
+        c.chunk = p->ws[cam][s].idx;
+        c.frag = p->ws[cam][s].nfrag;
+        chunk_event(p, &p->ws[cam][s], &c);
+    }
+    if (p->pl_cap) {
+        rec_plate_t r = *pl;
+        r.time_us = now_us;
+        r.ev_seq = e.seq;
+        r.cam = (uint8_t)(cam + 1);
+        r.seq = p->pl_head++;
+        pl_pend(p, &r);
+    }
+    pthread_mutex_unlock(&p->mu);
+}
+
 /* Every event still on ends now (a clean stop: the next start begins them again). */
 static void events_end_all(rec_pool_t *p, uint64_t now_us)
 {
@@ -2092,11 +2251,16 @@ void rec_pool_offline(rec_pool_t *p, const char *why)
         }
     if (p->journal_fd >= 0) close(p->journal_fd);
     if (p->events_fd >= 0) close(p->events_fd);
-    p->journal_fd = p->events_fd = -1;
+    if (p->plates_fd >= 0) close(p->plates_fd);
+    p->journal_fd = p->events_fd = p->plates_fd = -1;
     free(p->ev_pend);
     p->ev_pend = NULL;
     p->n_ev_pend = p->cap_ev_pend = 0;
     p->ev_cap = 0;
+    free(p->pl_pend);
+    p->pl_pend = NULL;
+    p->n_pl_pend = p->cap_pl_pend = 0;
+    p->pl_cap = 0;
     p->mounted = 0;
     p->rebuilding = 0;
     memset(p->active, 0, sizeof p->active);

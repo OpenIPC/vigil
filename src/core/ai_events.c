@@ -9,6 +9,7 @@
 #include "channel.h"
 #include "config.h"
 #include "logs.h"
+#include "plate.h"
 #include "rec_read.h"
 #include "rec_store.h"
 
@@ -36,7 +37,7 @@ void ai_sources_now(ai_sources_t *src, char *dir, size_t cap)
 
 static int wanted(const ai_query_t *q, int cam, int type, time_t t)
 {
-    if (type < REC_EV_MOTION || type > REC_EV_OTHER) return 0;
+    if ((type < REC_EV_MOTION || type > REC_EV_OTHER) && type != REC_EV_PLATE) return 0;
     if (cam < 1 || cam > AI_CAMS) return 0;
     if (q->cams && !(q->cams & (1u << (cam - 1)))) return 0;
     if (q->types && !(q->types & (1u << type))) return 0;
@@ -121,6 +122,9 @@ static int gather(const ai_sources_t *src, const ai_query_t *q, acc_t *a)
             e.cam = ev[i].cam;
             e.type = ev[i].type;
             e.recorded = ev[i].chunk != REC_NONE;
+            rec_plate_t pl;
+            if (e.type == REC_EV_PLATE && rec_q_plate_of(src->pool, &ev[i], &pl) == 0)
+                snprintf(e.plate, sizeof e.plate, "%s", pl.text);
             if (push(a, &e) < 0) break;
         }
         free(ev);
@@ -180,6 +184,46 @@ int ai_events_search(const ai_sources_t *src, const ai_query_t *q, ai_event_t *o
     pictures(src->snap_dir, out, take);
     free(a.ev);
     return a.n;
+}
+
+/* ---- licence plates ------------------------------------------------------------------------- */
+
+int ai_plates_search(const ai_sources_t *src, const ai_query_t *q, const char *match, ai_plate_t *out, int max)
+{
+    if (!src->pool || q->to <= q->from) return 0;
+    rec_plate_q_t *r = NULL;
+    int n = rec_q_plates(src->pool, 0, (uint64_t)q->from * 1000000, (uint64_t)q->to * 1000000, match,
+                         !q->oldest_first, AI_EV_MAX, &r);
+    if (n < 0) return -1;
+    int total = 0;
+    ai_event_t *ev = out && max > 0 ? calloc((size_t)max, sizeof *ev) : NULL;
+    for (int i = 0; i < n; ++i) {
+        const rec_plate_t *p = &r[i].pl;
+        if (p->cam < 1 || p->cam > AI_CAMS || (q->cams && !(q->cams & (1u << (p->cam - 1))))) continue;
+        if (ev && total < max) {
+            ai_plate_t *o = &out[total];
+            memset(o, 0, sizeof *o);
+            o->time = (time_t)(p->time_us / 1000000);
+            o->cam = p->cam;
+            o->conf = p->conf <= 100 ? p->conf : -1;
+            o->recorded = r[i].chunk != REC_NONE;
+            snprintf(o->text, sizeof o->text, "%s", p->text);
+            snprintf(o->country, sizeof o->country, "%s", p->country);
+            snprintf(o->kind, sizeof o->kind, "%s", p->kind);
+            ev[total].time = o->time;
+            ev[total].cam = o->cam;
+            ev[total].type = REC_EV_PLATE;
+        }
+        ++total;
+    }
+    free(r);
+    if (ev) {
+        int k = total < max ? total : max;
+        pictures(src->snap_dir, ev, k);
+        for (int i = 0; i < k; ++i) snprintf(out[i].snapshot, sizeof out[i].snapshot, "%s", ev[i].snapshot);
+        free(ev);
+    }
+    return total;
 }
 
 /* ---- statistics ---------------------------------------------------------------------------- */

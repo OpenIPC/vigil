@@ -17,6 +17,7 @@
 #include "log.h"
 #include "snap_cam.h"
 #include "snap_store.h"
+#include "plate.h"
 #include "snapshot.h"
 #include "sys_curl.h"
 #include "rec_store.h"
@@ -339,7 +340,7 @@ typedef struct {
     int       id;                   /* 0: free */
     int       ch;
     char      kind[SNAP_KIND_MAX];
-    int       event;                /* taken for a camera event (its settings apply) */
+    int       event;                /* taken for a camera event (its settings apply): 1, or 2 a licence plate */
     int       dec;                  /* >= 0: from that decoder (snapshot_request_still) */
     long long at_ms;                /* ... the moment it shows */
     int       taken, left;          /* event: pictures so far and to come */
@@ -352,12 +353,12 @@ static struct {
     pthread_mutex_t lock;
     pthread_cond_t  wake;
     pthread_t       thread;
-    int             up, stop, sub;
+    int             up, stop, sub, plate_sub;
     int             next_id;
     job_t           jobs[JOBS];
     struct { int id, rc; char msg[200], path[320]; } res[RESULTS];
     int             res_at;
-} W = { .lock = PTHREAD_MUTEX_INITIALIZER, .wake = PTHREAD_COND_INITIALIZER, .sub = -1 };
+} W = { .lock = PTHREAD_MUTEX_INITIALIZER, .wake = PTHREAD_COND_INITIALIZER, .sub = -1, .plate_sub = -1 };
 
 /* Locked. */
 static int job_add(int ch, const char *kind, int event, time_t when)
@@ -367,7 +368,7 @@ static int job_add(int ch, const char *kind, int event, time_t when)
         job_t *j = &W.jobs[i];
         /* An event's pictures under way are that event's: a second type
          * starting with it (motion, then a person) adds none. */
-        if (j->id && event && j->event && j->ch == ch) return -1;
+        if (j->id && event == 1 && j->event == 1 && j->ch == ch) return -1;
         if (!j->id && !free_job) free_job = j;
     }
     if (!free_job) return -1;
@@ -463,6 +464,17 @@ static void on_event(void *user, const cam_event_t *ev)
     pthread_mutex_unlock(&W.lock);
 }
 
+/* A licence plate (plate.h): a picture named "plate", with the camera's
+ * snapshot_on_event. */
+static void on_plate(void *user, const plate_t *p)
+{
+    (void)user;
+    if (p->ch < 0 || p->ch >= CHANNEL_MAX) return;
+    pthread_mutex_lock(&W.lock);
+    if (W.up && !W.stop) job_add(p->ch, "plate", 2, (time_t)(p->time_us / 1000000));
+    pthread_mutex_unlock(&W.lock);
+}
+
 static void mail_event(const vigil_config_t *c, const job_t *j, int n)
 {
     if (!c->snapshot.mail || !c->smtp.enabled || n <= 0) return;
@@ -494,7 +506,8 @@ static void run_job(job_t *j)
             free(c);
             return;
         }
-        j->left = c->snapshot.event_count;
+        /* A plate: the one picture of the vehicle as it was read. */
+        j->left = j->event == 2 ? 1 : c->snapshot.event_count;
     }
     char name[SNAP_NAME_MAX] = "", used[24], err[160], path[320];
     int status;
@@ -509,7 +522,7 @@ static void run_job(job_t *j)
         pthread_mutex_lock(&W.lock);
         result_put(j->id, rc == 0 ? 1 : -1, rc == 0 ? name : err, rc == 0 ? path : NULL);
         pthread_mutex_unlock(&W.lock);
-    } else if (j->left <= 0) {
+    } else if (j->left <= 0 && j->event == 1) {
         mail_event(c, j, j->taken < MAIL_FILES_MAX ? j->taken : MAIL_FILES_MAX);
     }
     j->next_at = mono_ms() + (long long)c->snapshot.event_interval * 1000;
@@ -569,6 +582,7 @@ int snapshot_start(void)
     if (!W.up) return -1;
     W.sub = cam_events_subscribe(on_event, NULL);
     if (W.sub < 0) vg_log("snapshots: no room for another camera events subscriber; no pictures on events");
+    W.plate_sub = plate_subscribe(on_plate, NULL);
     return 0;
 }
 
@@ -576,6 +590,8 @@ void snapshot_stop(void)
 {
     if (W.sub >= 0) cam_events_unsubscribe(W.sub);
     W.sub = -1;
+    if (W.plate_sub >= 0) plate_unsubscribe(W.plate_sub);
+    W.plate_sub = -1;
     pthread_mutex_lock(&W.lock);
     int up = W.up;
     W.stop = 1;

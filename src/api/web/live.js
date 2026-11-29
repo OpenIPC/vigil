@@ -516,6 +516,8 @@
       if (changed) play();
     });
     const offEvent = VG.on('event', (d) => {
+      // A licence plate read: a moment, said in a toast, not held on the tile.
+      if (d.plate && d.camera) { VG.toast('CAM' + d.camera + ': ' + d.plate, 'ok'); return; }
       if (!d.event || !d.camera) return;
       const s = ev[d.camera] = ev[d.camera] || new Set();
       if (d.state === 'stop') s.delete(d.event); else s.add(d.event);

@@ -20,8 +20,10 @@ version: 1
 #   events: Camera events. Where its alarms (motion, people, vehicles, line
 #     crossing, video loss, tamper, alarm input) come from. auto: NETIP alarms
 #     for a netip:// camera, else ONVIF events when it has them; netip; onvif
-#     (a NETIP camera's too); off. One of: auto, netip, onvif, off. Default
-#     auto.
+#     (a NETIP camera's too); majestic: as auto, and the licence plates of
+#     OpenIPC majestic's own analytics feed (http://host/api/v1/analytics; its
+#     format not confirmed yet); off. One of: auto, netip, onvif, majestic,
+#     off. Default auto.
 #   onvif_url: ONVIF address. Its ONVIF device service for the events and PTZ,
 #     http://host[:port]/onvif/device_service; the URL's user and password log
 #     in. Empty: found from its address.
@@ -29,6 +31,12 @@ version: 1
 #     stream): auto takes it when the camera sends some, for the recordings,
 #     the HDMI output and vigild's RTSP and NETIP servers; off leaves it out.
 #     A change reconnects the camera's main stream. One of: auto, off. Default
+#     auto.
+#   metadata: Analytics metadata. The camera's ONVIF analytics metadata (its
+#     RTSP stream's metadata track), for the licence plates it reads. auto:
+#     taken when the camera's stream offers it and its events are auto or
+#     onvif; on: whenever offered; off: never. A change that turns it on or
+#     off reconnects the camera's main stream. One of: auto, on, off. Default
 #     auto.
 #   ptz: PTZ. How the camera is moved (pan, tilt, zoom, focus, presets). auto:
 #     NETIP's PTZ control for a netip:// camera, ONVIF's PTZ service for the
@@ -61,6 +69,7 @@ cameras:
     events: auto
     onvif_url: ""
     audio: auto
+    metadata: auto
     ptz: auto
     talk: auto
     snapshot_url: ""
@@ -73,6 +82,7 @@ cameras:
     events: auto
     onvif_url: ""
     audio: auto
+    metadata: auto
     ptz: auto
     talk: auto
     snapshot_url: ""
@@ -85,6 +95,7 @@ cameras:
     events: auto
     onvif_url: ""
     audio: auto
+    metadata: auto
     ptz: auto
     talk: auto
     snapshot_url: ""
@@ -331,10 +342,11 @@ alarm:
 #     line_crossing, intrusion, video_loss, tamper, alarm_input, other) or the
 #     recorder's own: camera_offline, disk_full, disk_error, no_disk,
 #     rec_failed, net_down (the Ethernet cable out), ip_conflict,
-#     login_lockout. One of: motion, human, face, vehicle, line_crossing,
-#     intrusion, video_loss, tamper, alarm_input, other, camera_offline,
-#     disk_full, disk_error, no_disk, rec_failed, net_down, ip_conflict,
-#     login_lockout. Default motion.
+#     login_lockout; plate: a camera read a licence plate of
+#     alarm_actions.plates. One of: motion, human, face, vehicle,
+#     line_crossing, intrusion, video_loss, tamper, alarm_input, other,
+#     camera_offline, disk_full, disk_error, no_disk, rec_failed, net_down,
+#     ip_conflict, login_lockout, plate. Default motion.
 #   camera: Camera. CAMn the rule is for; 0: every camera (a camera's own rule
 #     comes first). The recorder's own alarms (all but the camera events and
 #     camera_offline) take 0. 0..16, default 0.
@@ -443,6 +455,11 @@ alarm_actions:
   # A mail at most every (s): Alarms meanwhile wait and go in the next mail.
   # 10..86400, default 60.
   mail_interval: 60
+  # Listed plates: Licence plates that raise the alarm "plate" (Listed plate)
+  # when a camera reads one, separated by commas: "A123BC77, K777OO". Case,
+  # spaces and the Latin and Cyrillic look-alikes do not count; ? stands for
+  # any one character, * alone for every plate. Empty: none.
+  plates: ""
 
 # Time
 time:

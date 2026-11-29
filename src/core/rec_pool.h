@@ -9,7 +9,7 @@
  *
  *   <path>/vigil-rec.id   pool id, owner, host, chunk size, chunks wanted
  *   <path>/pool/c<6 digits>.mp4
- *   <path>/index/chunks.a, chunks.b, journal, events.log
+ *   <path>/index/chunks.a, chunks.b, journal, events.log, plates.log
  */
 #ifndef REC_POOL_H
 #define REC_POOL_H
@@ -212,6 +212,12 @@ typedef struct rec_pool {
     rec_active_t    active[REC_CAMS][REC_EV_TYPES];
     rec_event_t    *ev_pend;            /* records to write at the next flush */
     uint32_t        n_ev_pend, cap_ev_pend;
+    /* the plates' log (under mu): a REC_EV_PLATE event's text */
+    int             plates_fd;
+    uint32_t        pl_cap, pl_head;
+    uint64_t        pl_gen;
+    rec_plate_t    *pl_pend;
+    uint32_t        n_pl_pend, cap_pl_pend;
     /* writing */
     rec_wstream_t   ws[REC_CAMS][REC_STREAMS];
     uint8_t        *jbuf;               /* journal records to append at the next flush */
@@ -293,6 +299,11 @@ int  rec_pool_prealloc_due(rec_pool_t *p);
 /* An event of camera `cam` (0-based) of `type` (REC_EV_*) begins
  * (`active`) or ends now (cam_events.h's edges). */
 void rec_pool_event(rec_pool_t *p, int cam, int type, int active, uint64_t now_us);
+/* A licence plate camera `cam` (0-based) read at `us`: a REC_EV_PLATE
+ * event of no length in the event log (and the chunks being written),
+ * its text, country, kind and conf (pl's; the rest set here) in the
+ * plates' log. */
+void rec_pool_plate(rec_pool_t *p, int cam, const rec_plate_t *pl, uint64_t us);
 
 /* Free the chunks of `cam` (1-based; 0 every camera) and `stream` (0
  * main, 1 sub, -1 both) wholly inside [from, to); returns how many. */

@@ -325,8 +325,9 @@ static int day_read(const int *chs, int n, long long from, long long to, ui_play
         int ch = ev[i].cam ? ev[i].cam - 1 : -1, mine = ch < 0;
         for (int k = 0; k < n; ++k) mine |= chs[k] == ch;
         if (!mine || ev[i].type < 1) continue;
-        d->ev[d->n_events++] = (ui_play_event_t){ (long long)(ev[i].time_us / 1000), (int)ev[i].dur_ms, ch,
-                                                  ev[i].type - 1 };
+        /* A plate read is its vehicle's moment on the timeline. */
+        int kind = ev[i].type == REC_EV_PLATE ? REC_EV_VEHICLE - 1 : ev[i].type - 1;
+        d->ev[d->n_events++] = (ui_play_event_t){ (long long)(ev[i].time_us / 1000), (int)ev[i].dur_ms, ch, kind };
     }
     free(ev);
     return 0;

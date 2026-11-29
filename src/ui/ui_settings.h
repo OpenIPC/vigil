@@ -71,7 +71,7 @@ void ui_alarm_open(int first);
  * Statistics. Needs playback; changing a camera's detection, cameras.
  * ui_ai_picture_area: where Detection's picture is on the screen (the
  * tests'), 0, or -1 when it is not shown. */
-enum { UI_AI_DETECTION, UI_AI_SEARCH, UI_AI_STATS };
+enum { UI_AI_DETECTION, UI_AI_SEARCH, UI_AI_PLATES, UI_AI_STATS };
 void ui_ai_open(int first);
 int  ui_ai_picture_area(lv_area_t *out);
 

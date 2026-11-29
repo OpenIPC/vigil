@@ -114,6 +114,9 @@ add_library(vigil_core STATIC
   src/core/netip_proto.c
   src/core/overscan.c
   src/core/picture.c
+  src/core/plate.c
+  src/core/plate_majestic.c
+  src/core/plate_onvif.c
   src/core/onvif_events.c
   src/core/ptz.c
   src/core/ptz_netip.c

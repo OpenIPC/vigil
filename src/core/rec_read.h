@@ -41,6 +41,20 @@ int rec_q_spans(rec_pool_t *p, int cam, int stream, uint64_t from_us, uint64_t t
 int rec_q_events(rec_pool_t *p, int cam, int type, uint64_t from_us, uint64_t to_us, int newest_first, int limit,
                  rec_event_t **out);
 
+/* Licence plates (camera 0: any) read in [from, to) whose text holds
+ * `match` (plate_match: look-alikes, case, spaces; NULL or "": any),
+ * oldest first or newest first, at most `limit` (*out malloc'ed), each
+ * with the chunk its event fell in (REC_NONE: not recorded). */
+typedef struct {
+    rec_plate_t pl;
+    uint32_t    chunk;
+} rec_plate_q_t;
+int rec_q_plates(rec_pool_t *p, int cam, uint64_t from_us, uint64_t to_us, const char *match, int newest_first,
+                 int limit, rec_plate_q_t **out);
+/* The plate of a REC_EV_PLATE event. 0 with `out`, or -1 (its text is not
+ * in the plates' log). */
+int rec_q_plate_of(rec_pool_t *p, const rec_event_t *e, rec_plate_t *out);
+
 /* A fragment to send. */
 typedef struct {
     uint32_t chunk, use, off, size;     /* size: moof + mdat */

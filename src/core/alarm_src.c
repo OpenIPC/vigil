@@ -12,13 +12,13 @@
 const char *const alarm_src_keys[ALARM_SRC_N + 1] = {
     "motion", "human", "face", "vehicle", "line_crossing", "intrusion", "video_loss", "tamper", "alarm_input",
     "other", "camera_offline", "disk_full", "disk_error", "no_disk", "rec_failed", "net_down", "ip_conflict",
-    "login_lockout", NULL,
+    "login_lockout", "plate", NULL,
 };
 
 const char *const alarm_src_labels[ALARM_SRC_N] = {
     "Motion", "Human", "Face", "Vehicle", "Line crossing", "Intrusion", "Video loss", "Tamper", "Alarm input",
     "Other alarm", "Camera offline", "Disk full", "Disk error", "No disk", "Recording failed",
-    "Network cable unplugged", "IP address conflict", "Logins locked out",
+    "Network cable unplugged", "IP address conflict", "Logins locked out", "Listed plate",
 };
 
 _Static_assert((int)CH_EV_TYPES == (int)ALARM_SRC_CAMERA_OFFLINE && (1u << ALARM_SRC_VIDEO_LOSS) == CH_EV_VIDEO_LOSS &&
@@ -35,7 +35,10 @@ int alarm_src_bit(const char *name)
     return -1;
 }
 
-int alarm_src_per_camera(int src) { return (src >= 0 && src < CH_EV_TYPES) || src == ALARM_SRC_CAMERA_OFFLINE; }
+int alarm_src_per_camera(int src)
+{
+    return (src >= 0 && src < CH_EV_TYPES) || src == ALARM_SRC_CAMERA_OFFLINE || src == ALARM_SRC_PLATE;
+}
 
 const char *alarm_act_name(int bit)
 {

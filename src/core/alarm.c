@@ -13,6 +13,7 @@
 #include "cam_events.h"
 #include "channel.h"
 #include "log.h"
+#include "plate.h"
 
 /* The sources' names: alarm_src.c (config_schema.c needs them without
  * the engine). */
@@ -79,7 +80,7 @@ static char   g_mail_subject[96];
 
 static pthread_t     g_thread;
 static volatile int  g_thread_stop;
-static int           g_thread_up, g_sub = -1;
+static int           g_thread_up, g_sub = -1, g_plate_sub = -1;
 
 /* ---- reports -------------------------------------------------------------------------- */
 
@@ -671,6 +672,17 @@ static void on_cam_event(void *user, const cam_event_t *ev)
     alarm_report_at(b, ev->channel, ALARM_ORIG_CAMERA, ev->active ? ALARM_START : ALARM_STOP, ev->detail, ev->time);
 }
 
+/* A plate read: an alarm when it is one of alarm_actions.plates. */
+static void on_plate(void *user, const plate_t *p)
+{
+    (void)user;
+    pthread_mutex_lock(&g_lock);
+    int listed = plate_listed(p->text, g_set.plates);
+    pthread_mutex_unlock(&g_lock);
+    if (listed)
+        alarm_report_at(ALARM_SRC_PLATE, p->ch, ALARM_ORIG_CAMERA, ALARM_PULSE, p->text, (time_t)(p->time_us / 1000000));
+}
+
 static void *worker(void *arg)
 {
     (void)arg;
@@ -706,6 +718,7 @@ int alarm_start(void)
     g_thread_up = 1;
     g_sub = cam_events_subscribe(on_cam_event, NULL);
     if (g_sub < 0) vg_log("alarm: cannot subscribe to the camera events");
+    g_plate_sub = plate_subscribe(on_plate, NULL);
     return 0;
 }
 
@@ -714,6 +727,8 @@ void alarm_stop(void)
     if (!g_thread_up) return;
     cam_events_unsubscribe(g_sub);
     g_sub = -1;
+    plate_unsubscribe(g_plate_sub);
+    g_plate_sub = -1;
     pthread_mutex_lock(&g_qlock);
     g_thread_stop = 1;
     pthread_cond_signal(&g_qwake);

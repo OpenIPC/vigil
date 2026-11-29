@@ -30,6 +30,9 @@ typedef struct {
     unsigned cam_type;
     int      cam_active;
     char     cam_detail[48];
+    /* A licence plate the camera read (plate.h): its text, "" for any
+     * other event. */
+    char     plate[24];
 } event_t;
 
 /* Queue an event for channel `ch` (1-based; 0 = system). Thread-safe. */
@@ -39,6 +42,10 @@ void events_push(int ch, const char *fmt, ...) __attribute__((format(printf, 2, 
  * began (`active`) or ended, as the camera calls it (`detail`, may be
  * NULL). Its text is "<name> start" / "<name> stop". */
 void events_push_camera(int ch, unsigned cam_type, int active, const char *name, const char *detail);
+
+/* A licence plate read by channel `ch`'s camera (1-based), as the camera
+ * wrote it (UTF-8). Its text is "plate <text>". */
+void events_push_plate(int ch, const char *plate);
 
 /* The next event after *cursor (start at 0 for every kept event, or at
  * events_head() for new ones only): 1 with `ev` and the cursor advanced,

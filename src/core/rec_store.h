@@ -125,6 +125,10 @@ int  rec_store_pre_audio(int cam, int stream, const vg_audio_t *a);
  * at `us`, in the event logs of the camera's targets (the camera event
  * hub's edges come here; tests). */
 void rec_store_event_at(int cam, int type, int active, uint64_t us);
+/* A licence plate camera `cam` (0-based) read at `us`, into the same logs
+ * (plate.h's plates come here; tests). */
+struct plate;
+void rec_store_plate_at(int cam, const struct plate *pl, uint64_t us);
 /* rec_store_pre for an AU that came at `wall_us` (tests). */
 int  rec_store_pre_at(int cam, int stream, const vg_au_t *au, uint64_t wall_us);
 

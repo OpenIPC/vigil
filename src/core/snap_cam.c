@@ -576,8 +576,8 @@ int snap_url_creds(const char *url, char *user, size_t ul, char *pass, size_t pl
     return 0;
 }
 
-snap_rc_t snap_http_get(const char *url, const char *user, const char *pass, int timeout_ms,
-                        const volatile int *stop, snap_jpeg_t *out, char *err, size_t cap)
+static snap_rc_t http_fetch(const char *url, const char *user, const char *pass, int timeout_ms,
+                            const volatile int *stop, snap_jpeg_t *out, char *err, size_t cap, int jpeg)
 {
     memset(out, 0, sizeof *out);
     if (strncasecmp(url, "http://", 7) != 0) {
@@ -640,10 +640,14 @@ snap_rc_t snap_http_get(const char *url, const char *user, const char *pass, int
         snprintf(err, cap, "the camera refused the user or the password (HTTP %d)", a.status);
         rc = SNAP_EAUTH;
     } else if (a.status == 404 || a.status == 501) {
-        snprintf(err, cap, "no snapshot there (HTTP %d)", a.status);
+        snprintf(err, cap, "%s (HTTP %d)", jpeg ? "no snapshot there" : "nothing there", a.status);
         rc = SNAP_EUNSUPPORTED;
     } else if (a.status != 200) {
         snprintf(err, cap, "HTTP %d", a.status);
+    } else if (!jpeg) {
+        *out = a.body;
+        a.body = (snap_jpeg_t){ 0 };
+        rc = SNAP_OK;
     } else {
         size_t n = a.body.len;
         if (snap_jpeg_check(a.body.p, &n, NULL, NULL) < 0) {
@@ -659,6 +663,18 @@ snap_rc_t snap_http_get(const char *url, const char *user, const char *pass, int
 out:
     wipe(pw, sizeof pw);
     return rc;
+}
+
+snap_rc_t snap_http_get(const char *url, const char *user, const char *pass, int timeout_ms,
+                        const volatile int *stop, snap_jpeg_t *out, char *err, size_t cap)
+{
+    return http_fetch(url, user, pass, timeout_ms, stop, out, err, cap, 1);
+}
+
+snap_rc_t snap_http_fetch(const char *url, const char *user, const char *pass, int timeout_ms,
+                          const volatile int *stop, snap_jpeg_t *out, char *err, size_t cap)
+{
+    return http_fetch(url, user, pass, timeout_ms, stop, out, err, cap, 0);
 }
 
 /* ---- ONVIF ------------------------------------------------------------------------------ */

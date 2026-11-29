@@ -77,6 +77,9 @@ typedef struct {
     int    ch;                  /* 1-based; 0 = system */
     time_t time;
     char   text[40];
+    /* A licence plate the camera read, as the screen's font draws it (its
+     * Cyrillic look-alikes as Latin letters); "" for any other event. */
+    char   plate[32];
 } ui_event_t;
 
 typedef struct {
@@ -794,7 +797,7 @@ typedef struct {
 /* Times are UTC microseconds, cameras 1-based, streams 0 main, 1 sub.
  * Event types are the recording store's (1 motion .. 11 disk), as bits
  * 1u << type. */
-#define UI_BAK_EV_TYPES 12
+#define UI_BAK_EV_TYPES 13
 enum { UI_BAK_LAYOUT_FRAG, UI_BAK_LAYOUT_FASTSTART };
 enum { UI_BAK_GAPS_KEEP, UI_BAK_GAPS_REMOVE, UI_BAK_GAPS_SPLIT };
 enum { UI_BAK_QUEUED, UI_BAK_RUNNING, UI_BAK_DONE, UI_BAK_FAILED, UI_BAK_CANCELLED };
@@ -930,7 +933,21 @@ typedef struct {
     int       cam, type;
     int       recorded, from_log;
     char      snapshot[64];         /* its picture (a snapshot file's name); "" none */
+    char      plate[32];            /* kind 12, a licence plate: as the screen draws it; "" */
 } ui_ai_event_t;
+
+/* A licence plate found again: cameras 1-based, times Unix seconds, the
+ * plate as the screen's font draws it (its Cyrillic look-alikes as Latin
+ * letters: the font has no Cyrillic). */
+typedef struct {
+    long long time;
+    int       cam;
+    char      plate[32];
+    char      country[8], kind[16];
+    int       conf;                 /* 0..100; -1 not said */
+    int       recorded;
+    char      snapshot[64];         /* the picture taken as it was read; "" none */
+} ui_ai_plate_t;
 
 #define UI_AI_BUCKETS 96
 typedef struct {
@@ -959,6 +976,11 @@ typedef struct {
      * every kind) that began in [from, to), newest first, the first `max`;
      * how many there are, or -1. */
     int  (*search)(unsigned cams, unsigned types, long long from, long long to, ui_ai_event_t *out, int max);
+    /* Licence plates of `cams` read in [from, to) whose text holds `match`
+     * (case, spaces and the Latin and Cyrillic look-alikes do not count;
+     * '?' any one character; "" every plate), newest first, the first
+     * `max`; how many there are, or -1. NULL: none in this build. */
+    int  (*plates)(unsigned cams, const char *match, long long from, long long to, ui_ai_plate_t *out, int max);
     /* Their counts in buckets of bucket_s (3600, or 86400 from local
      * midnights). 0, or -1. */
     int  (*stats)(unsigned cams, long long from, long long to, int bucket_s, ui_ai_stats_t *out);

@@ -94,6 +94,11 @@ struct source {
      * (codec VG_AUDIO_NONE: none). */
     audio_emit_fn audio;
     void       *audio_user;
+    /* Set by the channel before open: take the camera's ONVIF analytics
+     * metadata (RTSP: its metadata track, when the SDP has one) and report
+     * the licence plates in it to plate.h as channel `index`'s. Like the
+     * sound, it never costs the video. */
+    int         metadata;
     vg_audio_info_t audio_info;
     void       *priv;
 };

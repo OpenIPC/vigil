@@ -9,10 +9,15 @@
  *   GET /api/v1/ai/events              detections found again: the store's
  *                                      event log, the alarm log, pictures
  *   GET /api/v1/ai/stats               counts per hour or day, camera, kind
+ *   GET /api/v1/ai/plates              licence plates found again by their
+ *                                      text (look-alikes, case, spaces)
+ *   POST /api/v1/channels/N/plates     a plate read by the camera, from
+ *                                      another reader (plate.h, origin api)
  *
  * Reading and writing the camera's settings block this request's thread
  * for seconds (detect.h); the camera is changed only by a PUT.
- * Permissions: cameras for detection, playback for events and stats. */
+ * Permissions: cameras for detection and posting a plate, playback for
+ * events, stats and plates. */
 #define _DEFAULT_SOURCE
 #include <math.h>
 #include <stdio.h>
@@ -25,6 +30,7 @@
 #include "civetweb.h"
 #include "detect.h"
 #include "logs.h"
+#include "plate.h"
 
 #define EVENTS_MAX 5000
 
@@ -122,8 +128,8 @@ static int query(struct mg_connection *conn, ai_query_t *q, int *status)
     qvar(conn, "type", t, sizeof t);
     for (char *save = NULL, *tok = strtok_r(t, ",", &save); tok; tok = strtok_r(NULL, ",", &save)) {
         int ty = rec_event_type(tok);
-        if (ty < REC_EV_MOTION || ty > REC_EV_OTHER) {
-            *status = send_error(conn, 400, "type: camera event kinds (motion, human, ...)", NULL);
+        if ((ty < REC_EV_MOTION || ty > REC_EV_OTHER) && ty != REC_EV_PLATE) {
+            *status = send_error(conn, 400, "type: camera event kinds (motion, human, ..., plate)", NULL);
             return -1;
         }
         q->types |= 1u << ty;
@@ -140,6 +146,7 @@ static cJSON *kinds_obj(const unsigned *counts)
     cJSON *o = cJSON_CreateObject();
     for (int t = REC_EV_MOTION; t <= REC_EV_OTHER; ++t)
         if (counts[t]) cJSON_AddNumberToObject(o, rec_event_name(t), counts[t]);
+    if (counts[REC_EV_PLATE]) cJSON_AddNumberToObject(o, rec_event_name(REC_EV_PLATE), counts[REC_EV_PLATE]);
     return o;
 }
 
@@ -172,6 +179,7 @@ static int h_events(struct mg_connection *conn)
         cJSON_AddBoolToObject(e, "recorded", ev[i].recorded);
         cJSON_AddStringToObject(e, "source", ev[i].from_log ? "alarm_log" : "store");
         if (ev[i].snapshot[0]) cJSON_AddStringToObject(e, "snapshot", ev[i].snapshot);
+        if (ev[i].plate[0]) cJSON_AddStringToObject(e, "plate", ev[i].plate);
         cJSON_AddItemToArray(a, e);
     }
     free(ev);
@@ -204,6 +212,7 @@ static int h_stats(struct mg_connection *conn)
     cJSON_AddItemToObject(d, "totals", kinds_obj(st->total));
     cJSON_AddNumberToObject(d, "people", st->total[REC_EV_HUMAN] + st->total[REC_EV_FACE]);
     cJSON_AddNumberToObject(d, "vehicles", st->total[REC_EV_VEHICLE]);
+    cJSON_AddNumberToObject(d, "plates", st->total[REC_EV_PLATE]);
     cJSON *bs = cJSON_AddArrayToObject(d, "buckets");
     for (int i = 0; i < st->n_buckets; ++i) {
         cJSON *o = cJSON_CreateObject();
@@ -225,6 +234,84 @@ static int h_stats(struct mg_connection *conn)
     return send_json(conn, 200, d);
 }
 
+/* ---- licence plates ------------------------------------------------------------------------- */
+
+static int h_plates(struct mg_connection *conn)
+{
+    ai_query_t q;
+    int status;
+    long limit;
+    if (query(conn, &q, &status) < 0) return status;
+    if (qint(conn, "limit", 500, 1, EVENTS_MAX, &limit) < 0) return send_error(conn, 400, "limit: 1..5000", NULL);
+    char o[8], match[96];
+    qvar(conn, "order", o, sizeof o);
+    q.oldest_first = !strcmp(o, "asc");
+    if (qvar(conn, "plate", match, sizeof match) == 0 && strlen(match) >= sizeof match - 1)
+        return send_error(conn, 400, "plate: at most 94 bytes", NULL);
+    ai_sources_t src;
+    char dir[256];
+    ai_sources_now(&src, dir, sizeof dir);
+    ai_plate_t *pl = malloc((size_t)limit * sizeof *pl);
+    if (!pl) return send_error(conn, 500, "out of memory", NULL);
+    int n = ai_plates_search(&src, &q, match, pl, (int)limit);
+    cJSON *d = cJSON_CreateObject();
+    cJSON_AddNumberToObject(d, "total", n < 0 ? 0 : n);
+    cJSON *a = cJSON_AddArrayToObject(d, "plates");
+    for (int i = 0; i < n && i < limit; ++i) {
+        cJSON *e = cJSON_CreateObject();
+        cJSON_AddNumberToObject(e, "time", (double)pl[i].time);
+        cJSON_AddNumberToObject(e, "camera", pl[i].cam);
+        cJSON_AddStringToObject(e, "plate", pl[i].text);
+        if (pl[i].country[0]) cJSON_AddStringToObject(e, "country", pl[i].country);
+        if (pl[i].kind[0]) cJSON_AddStringToObject(e, "kind", pl[i].kind);
+        if (pl[i].conf >= 0) cJSON_AddNumberToObject(e, "confidence", pl[i].conf);
+        cJSON_AddBoolToObject(e, "recorded", pl[i].recorded);
+        if (pl[i].snapshot[0]) cJSON_AddStringToObject(e, "snapshot", pl[i].snapshot);
+        cJSON_AddItemToArray(a, e);
+    }
+    free(pl);
+    return send_json(conn, 200, d);
+}
+
+static void json_str(const cJSON *d, const char *key, char *out, size_t cap)
+{
+    const cJSON *v = cJSON_GetObjectItemCaseSensitive(d, key);
+    out[0] = 0;
+    if (cJSON_IsString(v) && v->valuestring) plate_clean(v->valuestring, strlen(v->valuestring), out, cap);
+}
+
+static int plate_post(struct mg_connection *conn, int ch)
+{
+    int status;
+    size_t len;
+    char *body = read_body(conn, &len, &status);
+    if (!body) return status;
+    cJSON *d = cJSON_ParseWithLength(body, len);
+    free(body);
+    if (!cJSON_IsObject(d)) {
+        cJSON_Delete(d);
+        return send_error(conn, 400, "the body is not a JSON object", NULL);
+    }
+    plate_t p;
+    memset(&p, 0, sizeof p);
+    p.ch = ch - 1;
+    p.src = PLATE_SRC_API;
+    p.conf = -1;
+    json_str(d, "plate", p.text, sizeof p.text);
+    json_str(d, "country", p.country, sizeof p.country);
+    json_str(d, "kind", p.kind, sizeof p.kind);
+    json_str(d, "object", p.object, sizeof p.object);
+    const cJSON *c = cJSON_GetObjectItemCaseSensitive(d, "confidence");
+    if (cJSON_IsNumber(c) && c->valuedouble >= 0 && c->valuedouble <= 100) p.conf = (int)(c->valuedouble + 0.5);
+    cJSON_Delete(d);
+    if (!p.text[0]) return send_error(conn, 400, "plate: the plate's text", NULL);
+    int rc = plate_report(&p);
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddStringToObject(o, "plate", p.text);
+    cJSON_AddBoolToObject(o, "new", rc == 1);
+    return send_json(conn, 200, o);
+}
+
 int api_ai_request(struct mg_connection *conn, const char *uri, const char *method)
 {
     int get = !strcmp(method, "GET") || !strcmp(method, "HEAD");
@@ -237,5 +324,11 @@ int api_ai_request(struct mg_connection *conn, const char *uri, const char *meth
     }
     if (!strcmp(uri, "/api/v1/ai/events")) return get ? h_events(conn) : method_not_allowed(conn, "GET, HEAD");
     if (!strcmp(uri, "/api/v1/ai/stats")) return get ? h_stats(conn) : method_not_allowed(conn, "GET, HEAD");
+    if (!strcmp(uri, "/api/v1/ai/plates")) return get ? h_plates(conn) : method_not_allowed(conn, "GET, HEAD");
+    if (sscanf(uri, "/api/v1/channels/%d/plates%n", &ch, &used) == 1 && used && !uri[used]) {
+        if (strcmp(method, "POST")) return method_not_allowed(conn, "POST");
+        if (ch < 1 || ch > CHANNEL_MAX) return send_error(conn, 404, "no such channel", NULL);
+        return plate_post(conn, ch);
+    }
     return 0;
 }

@@ -1020,6 +1020,11 @@ static void *pusher(void *arg)
                     cJSON_AddStringToObject(d, "state", ev.cam_active ? "start" : "stop");
                     if (ev.cam_detail[0]) cJSON_AddStringToObject(d, "detail", ev.cam_detail);
                 }
+                /* A licence plate the camera read. */
+                if (ev.plate[0]) {
+                    cJSON_AddStringToObject(d, "event", "plate");
+                    cJSON_AddStringToObject(d, "plate", ev.plate);
+                }
             }
             broadcast(message("event", d), 0);
         }

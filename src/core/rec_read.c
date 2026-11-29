@@ -8,6 +8,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "plate.h"
 #include "rec_read.h"
 
 #define SPAN_JOIN_US 500000             /* fragments this close are one span */
@@ -353,6 +354,166 @@ int rec_q_events(rec_pool_t *p, int cam, int type, uint64_t from, uint64_t to, i
     }
     n = k + 1;
     return n < limit ? n : limit;
+}
+
+/* ---- plates --------------------------------------------------------------------------- */
+
+typedef struct {
+    rec_pool_t  *p;
+    rec_plate_t *pend;
+    uint32_t     npend;
+} plsrc_t;
+
+static int pl_get(plsrc_t *s, uint32_t seq, rec_plate_t *e)
+{
+    for (uint32_t i = s->npend; i-- > 0;)
+        if (s->pend[i].seq == seq) {
+            *e = s->pend[i];
+            return 0;
+        }
+    uint8_t b[REC_PLREC];
+    off_t off = REC_PLLOG_HDR + (off_t)(seq % s->p->pl_cap) * REC_PLREC;
+    if (s->p->plates_fd < 0 || pread_all(s->p->plates_fd, b, sizeof b, off) < 0 ||
+        rec_plate_decode(e, s->p->pool_id, b) < 0 || e->seq != seq)
+        return -1;
+    return 0;
+}
+
+/* The plate's REC_EV_PLATE event: by its number, else (a refilled event
+ * log numbers them again) by its time and camera. 0 with `e`, or -1. */
+static int plate_event(evsrc_t *s, uint32_t head, const rec_plate_t *pl, rec_event_t *e)
+{
+    if (ev_get(s, pl->ev_seq, e) == 0 && e->type == REC_EV_PLATE && e->cam == pl->cam && e->time_us == pl->time_us)
+        return 0;
+    uint32_t lo = head > s->p->ev_cap ? head - s->p->ev_cap : 0, a = lo, b = head;
+    while (a < b) {
+        uint32_t m = a + (b - a) / 2;
+        rec_event_t x;
+        if (ev_get(s, m, &x) < 0 || x.time_us < pl->time_us) a = m + 1; else b = m;
+    }
+    for (uint32_t k = a; k < head; ++k) {
+        if (ev_get(s, k, e) < 0 || e->time_us > pl->time_us) break;
+        if (e->type == REC_EV_PLATE && e->cam == pl->cam) return 0;
+    }
+    return -1;
+}
+
+static int plates_one(rec_pool_t *p, int cam, uint64_t from, uint64_t to, const char *match, int newest_first,
+                      int limit, rec_plate_q_t **out)
+{
+    *out = NULL;
+    plsrc_t s = { .p = p };
+    evsrc_t es = { .p = p };
+    pthread_mutex_lock(&p->mu);
+    if (!p->mounted || !p->pl_cap || !p->ev_cap) {
+        pthread_mutex_unlock(&p->mu);
+        return 0;
+    }
+    uint32_t head = p->pl_head, lo = head > p->pl_cap ? head - p->pl_cap : 0, ev_head = p->ev_head;
+    s.npend = p->n_pl_pend;
+    s.pend = s.npend ? malloc(s.npend * sizeof *s.pend) : NULL;
+    if (s.pend) memcpy(s.pend, p->pl_pend, s.npend * sizeof *s.pend);
+    else s.npend = 0;
+    es.npend = p->n_ev_pend;
+    es.pend = es.npend ? malloc(es.npend * sizeof *es.pend) : NULL;
+    if (es.pend) memcpy(es.pend, p->ev_pend, es.npend * sizeof *es.pend);
+    else es.npend = 0;
+    pthread_mutex_unlock(&p->mu);
+    if (limit <= 0 || limit > 100000) limit = 100000;
+    /* In time order, as the event log. */
+    uint32_t a = lo, b = head;
+    while (a < b) {
+        uint32_t m = a + (b - a) / 2;
+        rec_plate_t e;
+        if (pl_get(&s, m, &e) < 0 || e.time_us < from) a = m + 1; else b = m;
+    }
+    uint32_t first = a;
+    b = head;
+    while (a < b) {
+        uint32_t m = a + (b - a) / 2;
+        rec_plate_t e;
+        if (pl_get(&s, m, &e) == 0 && e.time_us >= to) b = m; else a = m + 1;
+    }
+    uint32_t end = a;
+    int n = 0, cap = 0;
+    for (uint32_t k = 0; k < end - first && n < limit; ++k) {
+        uint32_t seq = newest_first ? end - 1 - k : first + k;
+        rec_plate_q_t q;
+        memset(&q, 0, sizeof q);
+        if (pl_get(&s, seq, &q.pl) < 0) continue;
+        if ((cam && q.pl.cam != cam) || q.pl.time_us < from || q.pl.time_us >= to) continue;
+        if (match && *match && !plate_match(q.pl.text, match)) continue;
+        rec_event_t e;
+        q.chunk = plate_event(&es, ev_head, &q.pl, &e) == 0 ? e.chunk : REC_NONE;
+        if (n == cap) {
+            cap = cap ? cap * 2 : 64;
+            rec_plate_q_t *r = realloc(*out, (size_t)cap * sizeof *r);
+            if (!r) break;
+            *out = r;
+        }
+        (*out)[n++] = q;
+    }
+    free(s.pend);
+    free(es.pend);
+    return n;
+}
+
+static int cmp_pl_asc(const void *a, const void *b)
+{
+    const rec_plate_q_t *x = a, *y = b;
+    if (x->pl.time_us != y->pl.time_us) return x->pl.time_us < y->pl.time_us ? -1 : 1;
+    if (x->pl.cam != y->pl.cam) return x->pl.cam < y->pl.cam ? -1 : 1;
+    return strcmp(x->pl.text, y->pl.text);
+}
+
+static int cmp_pl_desc(const void *a, const void *b) { return cmp_pl_asc(b, a); }
+
+int rec_q_plates(rec_pool_t *p, int cam, uint64_t from, uint64_t to, const char *match, int newest_first, int limit,
+                 rec_plate_q_t **out)
+{
+    if (!p->members) return plates_one(p, cam, from, to, match, newest_first, limit, out);
+    *out = NULL;
+    rec_pool_t *ms[MEMBERS_MAX];
+    int nm = rec_pool_members(p, ms, MEMBERS_MAX), n = 0;
+    if (limit <= 0 || limit > 100000) limit = 100000;
+    for (int k = 0; k < nm; ++k) {
+        rec_plate_q_t *e = NULL;
+        int ne = plates_one(ms[k], cam, from, to, match, newest_first, limit, &e);
+        if (ne > 0) {
+            rec_plate_q_t *r = realloc(*out, (size_t)(n + ne) * sizeof *r);
+            if (r) {
+                memcpy(r + n, e, (size_t)ne * sizeof *e);
+                *out = r;
+                n += ne;
+            }
+        }
+        free(e);
+    }
+    if (n < 2) return n;
+    qsort(*out, (size_t)n, sizeof **out, newest_first ? cmp_pl_desc : cmp_pl_asc);
+    /* A plate logged on several targets: once, recorded when any recorded it. */
+    int k = 0;
+    for (int i = 1; i < n; ++i) {
+        rec_plate_q_t *a = &(*out)[k], *b = &(*out)[i];
+        if (a->pl.time_us == b->pl.time_us && a->pl.cam == b->pl.cam && !strcmp(a->pl.text, b->pl.text)) {
+            if (a->chunk == REC_NONE) a->chunk = b->chunk;
+        } else {
+            (*out)[++k] = *b;
+        }
+    }
+    n = k + 1;
+    return n < limit ? n : limit;
+}
+
+int rec_q_plate_of(rec_pool_t *p, const rec_event_t *e, rec_plate_t *out)
+{
+    if (e->type != REC_EV_PLATE) return -1;
+    rec_plate_q_t *q = NULL;
+    int n = rec_q_plates(p, e->cam, e->time_us, e->time_us + 1, NULL, 0, 4, &q);
+    int rc = n > 0 ? 0 : -1;
+    if (n > 0) *out = q[0].pl;
+    free(q);
+    return rc;
 }
 
 /* ---- plans ------------------------------------------------------------------------------ */

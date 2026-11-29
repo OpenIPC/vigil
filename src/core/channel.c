@@ -50,6 +50,7 @@
 #include "hal_display.h"
 #include "log.h"
 #include "onvif_events.h"
+#include "plate_majestic.h"
 #include "rec_place.h"
 #include "rec_sched.h"
 #include "rec_store.h"
@@ -129,6 +130,7 @@ struct channel {
     char            url[512], sub_url[512], rec_dir[192];
     int             seg_secs, keep, allow_rootfs, stop_when_full;
     int             audio_off;      /* cameras[].audio off */
+    int             metadata;       /* channels_config_t.metadata */
     uint64_t        quota_bytes;
     time_t          quota_age;
     int             self_displayed; /* the platform shows its source (local capture) */
@@ -141,6 +143,7 @@ struct channel {
     ch_events_mode_t ev_mode;
     char            onvif_url[160];
     onvif_ev_t     *onvif;          /* the ONVIF events' watcher; NULL none */
+    plate_mj_t     *majestic;       /* majestic's plates (events majestic); NULL none */
 
     sess_t          s[S_N];
     seg_writer_t    seg;            /* the main session's */
@@ -1141,6 +1144,8 @@ static int sess_start(channel_t *c, int id, const char *url)
         s->src->audio = on_audio;
         s->src->audio_user = s;
     }
+    /* The analytics metadata, the plates in it, comes with the main stream. */
+    s->src->metadata = id == S_MAIN && c->metadata;
     s->audio_on = 0;
     memset(&s->audio, 0, sizeof s->audio);
     s->dec_ok = s->was_viewed = s->title_taken = 0;
@@ -1241,7 +1246,7 @@ static int slot_matches(const channel_t *c, const channels_config_t *cfg, int i)
     return url && !strcmp(c->url, url) && !strcmp(c->rec_dir, str_or_empty(cfg->rec_dir)) &&
            c->seg_secs == cfg->seg_secs && c->keep == cfg->keep && c->allow_rootfs == cfg->allow_rootfs &&
            c->stop_when_full == cfg->stop_when_full && c->quota_bytes == cfg->quota_bytes[i] &&
-           c->audio_off == !!cfg->audio_off[i] &&
+           c->audio_off == !!cfg->audio_off[i] && c->metadata == !!cfg->metadata[i] &&
            c->quota_age == cfg->quota_age[i];
 }
 
@@ -1257,6 +1262,8 @@ static void slot_teardown(channel_t *c)
     for (int i = 0; i < S_N; ++i) sess_reap(c, i);
     onvif_ev_join(c->onvif);
     c->onvif = NULL;
+    plate_mj_stop(c->majestic);
+    c->majestic = NULL;
     /* The camera is gone: nothing it said goes on. */
     cam_events_clear(c->idx, CAM_EV_SRC_NETIP);
     cam_events_clear(c->idx, CAM_EV_SRC_ONVIF);
@@ -1289,6 +1296,17 @@ static void events_apply(channel_t *c, ch_events_mode_t mode, const char *onvif_
     if (!onvif_url) onvif_url = "";
     int changed = c->ev_mode != mode || strcmp(c->onvif_url, onvif_url) != 0;
     c->ev_mode = mode;
+    /* majestic: its own feed's plates, and the events as auto. */
+    int majestic = mode == CH_EVENTS_MAJESTIC && !c->self_displayed && strstr(c->url, "://");
+    if (c->majestic && !majestic) {
+        plate_mj_stop(c->majestic);
+        c->majestic = NULL;
+    }
+    if (majestic && !c->majestic) {
+        c->majestic = plate_mj_start(c->idx, c->url);
+        if (!c->majestic) vg_log("CAM%d: cannot read majestic's plates", c->idx + 1);
+    }
+    if (mode == CH_EVENTS_MAJESTIC) mode = CH_EVENTS_AUTO;
     snprintf(c->onvif_url, sizeof c->onvif_url, "%s", onvif_url);
     int netip = is_netip(c->url) && (mode == CH_EVENTS_AUTO || mode == CH_EVENTS_NETIP);
     int onvif = !c->self_displayed && strstr(c->url, "://") &&
@@ -1342,6 +1360,7 @@ static int slot_start(int i, const channels_config_t *cfg)
     c->quota_bytes = cfg->quota_bytes[i];
     c->quota_age = cfg->quota_age[i];
     c->audio_off = !!cfg->audio_off[i];
+    c->metadata = !!cfg->metadata[i];
     c->st.configured = 1;
     snprintf(c->st.name, sizeof c->st.name, "%s", name);
     c->store = !c->self_displayed;

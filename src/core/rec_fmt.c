@@ -43,7 +43,8 @@ uint32_t rec_crc_seed(uint64_t pool_id)
 
 /* ---- chunk record ---- */
 
-_Static_assert(REC_CHUNK_REC == 64 && REC_JREC == 32 && REC_EVREC == 32 && REC_FRAG == 16, "record sizes");
+_Static_assert(REC_CHUNK_REC == 64 && REC_JREC == 32 && REC_EVREC == 32 && REC_PLREC == 64 && REC_FRAG == 16,
+               "record sizes");
 _Static_assert(REC_VGCH_B >= 512 && REC_VGCH_B + REC_CHUNK_REC <= REC_VGCH_SIZE, "vgch copies in different sectors");
 
 void rec_chunk_encode(const rec_chunk_t *c, uint64_t pool_id, uint8_t o[REC_CHUNK_REC])
@@ -209,7 +210,7 @@ void rec_frag_decode(rec_frag_t *f, const uint8_t in[REC_FRAG])
 
 static const char *const k_ev_names[REC_EV_TYPES] = {
     NULL, "motion", "human", "face", "vehicle", "line_crossing", "intrusion", "video_loss", "tamper", "alarm_input",
-    "other", "disk",
+    "other", "disk", "plate",
 };
 
 const char *rec_event_name(int type)
@@ -299,12 +300,12 @@ int rec_journal_hdr_decode(rec_journal_hdr_t *h, const uint8_t in[REC_JOURNAL_HD
     return 0;
 }
 
-void rec_evlog_hdr_encode(const rec_evlog_hdr_t *h, uint8_t o[64])
+static void log_hdr_encode(const rec_evlog_hdr_t *h, const char *magic, int version, int rec, uint8_t o[64])
 {
     memset(o, 0, 64);
-    memcpy(o, "VGEV", 4);
-    rec_put16(o + 4, 1);
-    rec_put16(o + 6, REC_EVREC);
+    memcpy(o, magic, 4);
+    rec_put16(o + 4, (uint16_t)version);
+    rec_put16(o + 6, (uint16_t)rec);
     rec_put64(o + 8, h->pool_id);
     rec_put64(o + 16, h->generation);
     rec_put32(o + 24, h->cap);
@@ -312,15 +313,76 @@ void rec_evlog_hdr_encode(const rec_evlog_hdr_t *h, uint8_t o[64])
     rec_put32(o + 60, rec_crc32c(0, o, 60));
 }
 
-int rec_evlog_hdr_decode(rec_evlog_hdr_t *h, const uint8_t in[64])
+static int log_hdr_decode(rec_evlog_hdr_t *h, const char *magic, int vmax, int rec, const uint8_t in[64])
 {
-    if (memcmp(in, "VGEV", 4) || rec_get16(in + 4) != 1 || rec_get16(in + 6) != REC_EVREC ||
+    int v = rec_get16(in + 4);
+    if (memcmp(in, magic, 4) || v < 1 || v > vmax || rec_get16(in + 6) != rec ||
         rec_get32(in + 60) != rec_crc32c(0, in, 60))
         return -1;
     h->pool_id = rec_get64(in + 8);
     h->generation = rec_get64(in + 16);
     h->cap = rec_get32(in + 24);
     h->head = rec_get32(in + 28);
+    return 0;
+}
+
+void rec_evlog_hdr_encode(const rec_evlog_hdr_t *h, uint8_t o[64])
+{
+    log_hdr_encode(h, "VGEV", REC_EVLOG_VERSION, REC_EVREC, o);
+}
+
+void rec_evlog_hdr_encode_v1(const rec_evlog_hdr_t *h, uint8_t o[64]) { log_hdr_encode(h, "VGEV", 1, REC_EVREC, o); }
+
+int rec_evlog_hdr_decode(rec_evlog_hdr_t *h, const uint8_t in[64])
+{
+    return log_hdr_decode(h, "VGEV", REC_EVLOG_VERSION, REC_EVREC, in);
+}
+
+void rec_pllog_hdr_encode(const rec_evlog_hdr_t *h, uint8_t o[64]) { log_hdr_encode(h, "VGPL", 1, REC_PLREC, o); }
+
+int rec_pllog_hdr_decode(rec_evlog_hdr_t *h, const uint8_t in[64]) { return log_hdr_decode(h, "VGPL", 1, REC_PLREC, in); }
+
+/* ---- plates ---- */
+
+static void put_str(uint8_t *o, const char *s, size_t n)
+{
+    size_t l = strnlen(s, n);
+    memcpy(o, s, l);
+    memset(o + l, 0, n - l);
+}
+
+static void get_str(char *out, const uint8_t *in, size_t n)
+{
+    size_t l = strnlen((const char *)in, n);
+    memcpy(out, in, l);
+    out[l] = 0;
+}
+
+void rec_plate_encode(const rec_plate_t *e, uint64_t pool_id, uint8_t o[REC_PLREC])
+{
+    memset(o, 0, REC_PLREC);
+    rec_put64(o, e->time_us);
+    rec_put32(o + 8, e->ev_seq);
+    o[12] = e->cam;
+    o[13] = e->conf;
+    put_str(o + 16, e->text, 24);
+    put_str(o + 40, e->country, 4);
+    put_str(o + 44, e->kind, 12);
+    rec_put32(o + 56, e->seq);
+    rec_put32(o + 60, rec_crc32c(rec_crc_seed(pool_id), o, 60));
+}
+
+int rec_plate_decode(rec_plate_t *e, uint64_t pool_id, const uint8_t in[REC_PLREC])
+{
+    if (rec_get32(in + 60) != rec_crc32c(rec_crc_seed(pool_id), in, 60)) return -1;
+    e->time_us = rec_get64(in);
+    e->ev_seq = rec_get32(in + 8);
+    e->cam = in[12];
+    e->conf = in[13];
+    get_str(e->text, in + 16, 24);
+    get_str(e->country, in + 40, 4);
+    get_str(e->kind, in + 44, 12);
+    e->seq = rec_get32(in + 56);
     return 0;
 }
 

@@ -6,7 +6,9 @@
  * (RFC 2617, no qop) authentication. The first video stream of the SDP is
  * set up, H.264 or H.265, and when asked for (want_audio) its first audio
  * stream vigil takes (rtp_audio.h) on interleaved channels 2-3; a camera
- * that refuses that SETUP plays its video alone.
+ * that refuses that SETUP plays its video alone. When asked for
+ * (want_meta), its ONVIF analytics metadata track too (plate_onvif.h) on
+ * channels 4-5, on the same terms.
  */
 #ifndef RTSP_CLIENT_H
 #define RTSP_CLIENT_H
@@ -59,6 +61,16 @@ typedef struct {
     char    audio_err[64];
     int     audio_channel;
 
+    /* The ONVIF metadata track (m=application, vnd.onvif.metadata): asked
+     * for (set before rtsp_open); whether the SDP has one (meta_found,
+     * meta_control); set up on interleaved channel meta_channel (-1: not),
+     * or why not in meta_err. */
+    int     want_meta;
+    int     meta_found;
+    char    mcontrol[800];
+    char    meta_err[64];
+    int     meta_channel;
+
     /* Receive buffer. */
     uint8_t *buf;
     size_t   buf_off, buf_len, buf_cap;   /* unread data is [buf_off, buf_len) */
@@ -96,8 +108,8 @@ void rtsp_digest_response(const char *user, const char *realm, const char *pass,
                           char out[33]);
 
 /* The SDP of a DESCRIBE reply, against base URL `base`: the video track
- * (r->codec, pt, control, sprop) and the audio track (audio_found, afmt,
- * acontrol, audio_other). 0, or -1 with r->err set when there is no
+ * (r->codec, pt, control, sprop), the audio track (audio_found, afmt,
+ * acontrol, audio_other) and the metadata track (meta_found, mcontrol). 0, or -1 with r->err set when there is no
  * H.264/H.265 video. Exposed for tests. */
 int rtsp_parse_sdp(rtsp_t *r, const char *sdp, const char *base);
 

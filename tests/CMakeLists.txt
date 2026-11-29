@@ -279,6 +279,12 @@ if(Python3_FOUND)
     add_test(NAME fwup_e2e
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/fwup_test.py $<TARGET_FILE:vigild>
                      ${CMAKE_CURRENT_SOURCE_DIR}/fake_sysupgrade.sh)
+    # Licence plates from a fake RTSP camera's ONVIF metadata track and a fake
+    # majestic feed: one event per plate, the store, the search, pictures,
+    # the WebSocket, the alarm for a listed plate.
+    add_test(NAME plates_e2e
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/plates_test.py $<TARGET_FILE:vigild>
+                     ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264)
     add_test(NAME api_e2e
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/api_test.py $<TARGET_FILE:vigild>
                      ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264)
