@@ -51,6 +51,8 @@ int frontend_run(int run_secs, volatile sig_atomic_t *stop, void (*tick)(void))
     }
     model.snapshot = snapshot_request;
     model.snapshot_result = snapshot_result;
+    model.status = ui_status_get;
+    ui_status_start();
     ui_ai_set_jpeg(ai_jpeg);
     ui_app_create(&model);
     static const input_hooks_t hooks = { ui_app_back, ui_app_key, ui_app_keyboards, ui_app_wheel, ui_app_key_up };
@@ -73,6 +75,7 @@ int frontend_run(int run_secs, volatile sig_atomic_t *stop, void (*tick)(void))
     lv_refr_now(NULL);
     ui_app_flush();                     /* a layout chosen just before the stop */
     kvm_detach();
+    ui_status_stop();
     ui_ai_stop();                       /* its pictures' worker, before LVGL goes */
     input_evdev_delete();
     lv_deinit();
