@@ -1339,16 +1339,18 @@ static void diag_poll_cb(lv_timer_t *t)
         g_diag.gen = g_diag.d.gen;
         diag_show();
     }
-    if (g_diag.c->bw_shown_t != g_diag.rate_t) {
+    if (g_diag.c && g_diag.c->bw_shown_t != g_diag.rate_t) {
         g_diag.rate_t = g_diag.c->bw_shown_t;
         diag_rate();
     }
 }
 
-/* The window gone, however it was closed: the probing stops. */
+/* The window gone, however it was closed: the probing stops. (A popup
+ * goes after the event that closed it: one opened meanwhile is not this
+ * one, and keeps its probing.) */
 static void diag_gone_cb(lv_event_t *e)
 {
-    (void)e;
+    if (lv_event_get_target(e) != g_diag.panel) return;
     if (M()->diag_stop) M()->diag_stop();
     if (g_diag.timer) lv_timer_delete(g_diag.timer);
     memset(&g_diag, 0, sizeof g_diag);
@@ -1395,6 +1397,7 @@ static void diag_open(chans_t *c, int ch)
         return;
     }
     lv_obj_t *panel = ui_popup_open(NULL, 640);
+    if (g_diag.timer) lv_timer_delete(g_diag.timer);    /* a window not yet gone */
     memset(&g_diag, 0, sizeof g_diag);
     g_diag.c = c;
     g_diag.ch = ch;
@@ -1499,7 +1502,7 @@ static void preview_poll_cb(lv_timer_t *t)
 
 static void preview_gone_cb(lv_event_t *e)
 {
-    (void)e;
+    if (lv_event_get_target(e) != g_pv.panel) return;   /* as diag_gone_cb */
     if (M()->preview_stop) M()->preview_stop();
     if (g_pv.timer) lv_timer_delete(g_pv.timer);
     if (g_pv.img) lv_image_cache_drop(&g_pv.dsc);
@@ -1524,6 +1527,9 @@ static void preview_open(chans_t *c, int i)
         return;
     }
     lv_obj_t *panel = ui_popup_open(NULL, PREVIEW_W + 48);
+    if (g_pv.timer) lv_timer_delete(g_pv.timer);        /* a popup not yet gone: */
+    if (g_pv.img) lv_obj_add_flag(g_pv.img, LV_OBJ_FLAG_HIDDEN);   /* its picture not drawn again */
+    free(g_pv.px);
     memset(&g_pv, 0, sizeof g_pv);
     g_pv.panel = panel;
     g_pv.px = px;
@@ -1917,6 +1923,7 @@ static int chans_back(ui_page_t *p) { return osk_back(((chans_t *)p->user)->kb);
 static void chans_close(ui_page_t *p)
 {
     chans_t *c = p->user;
+    if (g_diag.c == c) g_diag.c = NULL;         /* its window may go after the page */
     if (c->timer) lv_timer_delete(c->timer);
     if (g_ch == c) g_ch = NULL;
     lv_free(c->jb);
