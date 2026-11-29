@@ -4511,15 +4511,15 @@ static void test_display_pages(void)
     config_get(&c);
     CHECK(g_mode.w == 1280 && !strcmp(c.display.output, "1280x720@60"), "back to 1280x720, kept");
 
-    /* The picture, the margins and the HDMI sound: in force and saved as
+    /* The picture, the margins and the volume: in force and saved as
      * they change, without Save. */
-    CHECK(find("Picture", 0) && find("Margins (overscan)", 0) && find("Sound (HDMI)", 0),
-          "Output: picture, margins, sound");
+    CHECK(find("Picture", 0) && find("Margins (overscan)", 0) && find("Volume", 0),
+          "Output: picture, margins, volume");
     dd_pick(nth_of(&lv_dropdown_class, 1), 1);          /* Bright */
     config_get(&c);
     CHECK(!strcmp(c.display.picture, "bright") && g_picture.gamma == 80 && g_picture.luma == 54,
           "Bright: in force and saved (%s, gamma %u)", c.display.picture, g_picture.gamma);
-    lv_obj_t *sl = nth_of(&lv_slider_class, 0);         /* top */
+    lv_obj_t *sl = nth_of(&lv_slider_class, 1);         /* top (0 is the Volume, in Output) */
     if (sl) {
         lv_obj_add_state(sl, LV_STATE_PRESSED);         /* dragged: in force, not saved */
         lv_slider_set_value(sl, 4, LV_ANIM_OFF);
@@ -4534,7 +4534,7 @@ static void test_display_pages(void)
     } else {
         CHECK(0, "the margins' sliders");
     }
-    sl = nth_of(&lv_slider_class, 3);                   /* right, from the keyboard: saved at once */
+    sl = nth_of(&lv_slider_class, 4);                   /* right, from the keyboard: saved at once */
     if (sl) {
         lv_slider_set_value(sl, 2, LV_ANIM_OFF);
         lv_obj_send_event(sl, LV_EVENT_VALUE_CHANGED, NULL);
@@ -4543,21 +4543,18 @@ static void test_display_pages(void)
         CHECK(g_margins.right == 2 && g_margins.top == 4 && c.display.margin_right == 2,
               "a key: in force and saved (%u, %d)", g_margins.right, c.display.margin_right);
     }
-    sl = nth_of(&lv_slider_class, 4);                   /* volume */
-    lv_obj_t *mute = nth_of(&lv_switch_class, 0);
-    if (sl && mute) {
+    sl = nth_of(&lv_slider_class, 0);                   /* Volume, in Output: no Mute, no note */
+    CHECK(sl && find("Volume", 0) && !find("Mute", 0) && !find("Sound (HDMI)", 0) && !nth_of(&lv_switch_class, 0),
+          "Output: a Volume slider, nothing else for sound");
+    if (sl) {
         lv_slider_set_value(sl, 55, LV_ANIM_OFF);
         lv_obj_send_event(sl, LV_EVENT_VALUE_CHANGED, NULL);
-        lv_obj_add_state(mute, LV_STATE_CHECKED);
-        lv_obj_send_event(mute, LV_EVENT_VALUE_CHANGED, NULL);
         run(50);
         config_get(&c);
-        CHECK(g_volume == 55 && g_mute && c.display.hdmi_volume == 55 && c.display.hdmi_mute,
-              "volume 55, muted: in force and saved (%u %d, %d %d)", g_volume, g_mute, c.display.hdmi_volume, c.display.hdmi_mute);
-    } else {
-        CHECK(0, "the volume slider and mute");
+        CHECK(g_volume == 55 && !g_mute && c.display.hdmi_volume == 55 && !c.display.hdmi_mute,
+              "volume 55: in force and saved (%u %d, %d %d)", g_volume, g_mute, c.display.hdmi_volume, c.display.hdmi_mute);
+        lv_obj_scroll_to_view_recursive(sl, LV_ANIM_OFF);
     }
-    if (mute) lv_obj_scroll_to_view_recursive(mute, LV_ANIM_OFF);
     shot("display_output");
     lv_obj_t *none = find(LV_SYMBOL_REFRESH "  No margins", 0);
     CHECK(none, "No margins");
