@@ -9388,7 +9388,10 @@ static void test_logs_page(void)
     run(2500);
     CHECK(file_lines_in(g_log_dir, "vigil-alarms-") == 131, "exported: a header and 130 entries (%ld)",
           file_lines_in(g_log_dir, "vigil-alarms-"));
+    /* the export's toast comes when its job ends, maybe after quiet(): gone
+     * before the shots */
     quiet();
+    for (int i = 0; i < 50 && find("exported to", 1); ++i) run(200);
     logs_fill();                                /* without the export's own entry (the real clock's) */
 
     click_text("Operation log");
