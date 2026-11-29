@@ -1794,6 +1794,22 @@ void rec_pool_put(rec_pool_t *p, const rec_au_t *au)
         }
         return;
     }
+    /* Its sample's place first: a picture written but not described is
+     * lost, and the pictures after it would need it. Without memory,
+     * this one goes and the stream starts again at a keyframe, after a
+     * gap. */
+    if (w->n_smp == w->cap_smp) {
+        uint32_t cap = w->cap_smp ? w->cap_smp * 2 : 64;
+        rec_wsamp_t *n = realloc(w->smp, cap * sizeof *n);
+        if (!n) {
+            rec_note("CAM%d: out of memory for a fragment's samples; on at the next keyframe", au->cam + 1);
+            w->need_key = 1;
+            if (w->n_smp) w->gap_next = 1;
+            return;
+        }
+        w->smp = n;
+        w->cap_smp = cap;
+    }
     if (write_all(p, w->fd, au->data, au->len, w->cursor) < 0) {
         rec_note("CAM%d: writing chunk %u failed: %s", au->cam + 1, w->idx, strerror(errno));
         w->frag_open = 0;
@@ -1805,13 +1821,6 @@ void rec_pool_put(rec_pool_t *p, const rec_au_t *au)
         w->need_key = 1;
         w->gap_next = 1;
         return;
-    }
-    if (w->n_smp == w->cap_smp) {
-        uint32_t cap = w->cap_smp ? w->cap_smp * 2 : 64;
-        rec_wsamp_t *n = realloc(w->smp, cap * sizeof *n);
-        if (!n) return;
-        w->smp = n;
-        w->cap_smp = cap;
     }
     w->smp[w->n_smp++] = (rec_wsamp_t){ .size = au->len, .p = pt, .key = (uint8_t)au->key };
     w->cursor += au->len;
