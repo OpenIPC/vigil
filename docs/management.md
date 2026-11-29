@@ -39,7 +39,7 @@ The same actions are in the HTTP API ([api.md](api.md#management)).
 
 Settings that are vigild's own live in `/etc/vigil.yaml` like every other
 setting ([api.md](api.md#the-configuration-file)): `record.on_full`,
-`snapshot`, `schedule`, `quota`, `nas`, `ddns`, `upnp`, `smtp`, `alarm`, `time.ntp`,
+`snapshot`, `schedule`, `quota`, `nas`, `network.vnic`, `ip_aliases`, `ddns`, `upnp`, `smtp`, `alarm`, `time.ntp`,
 `time.ntp_interval`, `ui.language`, `ui.date_format`, `ui.time_format`.
 Users and groups are in `/etc/vigil.users.yaml` (mode 0600). Passwords in
 either file are sealed with the key in `/etc/vigil.key` ([security.md](security.md)). What belongs to
@@ -91,6 +91,45 @@ undone after 60 s unless `POST /api/v1/network/ethernet/confirm` comes
 first; on the screen, a question with a countdown asks to keep it. Undoing
 puts the last confirmed file back and restarts the interface. If `ifup`
 fails outright, the old file is back at once.
+
+### IP aliases and VNIC
+
+More IPv4 addresses for an interface (`ip_aliases` in vigil.yaml, the
+Ethernet and Wi-Fi pages, `/api/v1/network/aliases`) are vigild's own, not
+the stanza's: the interface's address stays what the stanza says, static
+or DHCP, and vigild adds the aliases beside it with busybox `ip`:
+
+```
+ip addr add 192.168.1.250/24 brd + dev eth0 label eth0:vg
+```
+
+The label marks them: vigild removes only addresses labelled
+`<interface>:vg` (`ip addr del`, after setting the interface's
+`promote_secondaries`, so that removing the first address of a subnet
+does not take the others along), never the interface's own address or
+one a script of the user's added. An interface loses its aliases when it
+is taken down (a network change, `ifdown`) and when the DHCP client
+deconfigures it; vigild looks at `ip -4 addr show` every 10 s, after a
+network change and when the settings change, and puts back what is
+missing. An alias that is an interface's own or static address, or one
+listed twice, is refused when it is saved.
+
+**VNIC** (`network.vnic`, off by default). The classic recorder's
+"virtual NIC": cameras ship at a fixed private address (XM's
+192.168.1.10) that the recorder's own subnet does not reach. With VNIC on,
+an enabled camera at an address in 10/8, 172.16/12 or 192.168/16 that none
+of the recorder's addresses covers (VNIC's own aside) gets an alias in its
+/24 on `eth0`, however it was added (the Channels page, the API, a search's
+auto-add). The address is the first from .250 down that is not a
+camera's and that no device answers for: each is asked with
+`arping -D` (duplicate address detection, sent from 0.0.0.0, so it needs
+no address in that subnet), eight at most. Without `arping` none is taken.
+It is written to `ip_aliases` with `auto: true` (the pages show it as
+"auto") and removed when no enabled camera is left in its subnet, when an
+address of the recorder's own comes to cover that subnet, or when VNIC is
+turned off. VNIC waits 30 s after vigild starts, so that a DHCP lease that
+covers the camera comes first; a subnet where every address asked answers
+is tried again after 5 minutes.
 
 ## Disks
 
@@ -733,6 +772,7 @@ Found on the ssr621q image (`ssr621q_lite`, OpenIPC/firmware branch
 | Feature | Needs | On ssr621q |
 |---|---|---|
 | Ethernet | busybox `ifup`/`ifdown`, `udhcpc`, `ip` | there |
+| IP aliases, VNIC | busybox `ip` (`addr add ... label`), `arping` | `ip` there; `arping` not checked on this image (VNIC takes no address without it) |
 | Wi-Fi | mac80211, a driver, `iw`, `wpa_supplicant`, `wpa_passphrase` (used by `wlan_conf`) | there: mac80211, `mt7601u` and `rt2800usb` as modules, `iw`, `wpa_supplicant`, `wpa_passphrase` |
 | LTE | modem drivers (`rndis_host`, `cdc_ether`, `cdc_ncm`, `qmi_wwan`, `option`, `usbserial`) | there, as modules |
 | Mail, DDNS, alarm center | `curl` with TLS and SMTP | there (libcurl-openipc, mbedTLS) |

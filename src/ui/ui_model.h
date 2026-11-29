@@ -323,12 +323,29 @@ typedef struct {
     int  mtu;
 } ui_net_cfg_t;
 
+/* An address of an interface as ip lists it: "a.b.c.d/p", vigild's alias
+ * or not, VNIC's or not. */
+typedef struct {
+    char address[20];
+    int  alias, is_auto;
+} ui_addr_t;
+
 typedef struct {
     int  present, up, link, speed;
     char duplex[8], mac[18];
     int  mtu;
     char address[16], netmask[16], gateway[16], dns1[46], dns2[46];
+    ui_addr_t addrs[8];             /* every IPv4 address in force, at vigild's last look */
+    int  n_addrs;                   /* -1: not looked (a system vigild does not manage) */
 } ui_net_status_t;
+
+/* An extra address of an interface (ip_aliases). */
+typedef struct {
+    char ifname[16];
+    char address[20];               /* "a.b.c.d/p" */
+    int  is_auto;                   /* VNIC's */
+    int  applied;                   /* the interface has it */
+} ui_alias_t;
 
 /* A USB Wi-Fi adapter or modem plugged in, and the firmware's profile
  * (U-Boot wlandev) that loads its driver. */
@@ -629,6 +646,13 @@ typedef struct {
     /* `profile` ("" or NULL: as it is) becomes wlandev; a job id */
     int  (*wifi_set)(const char *ssid, const char *password, const char *profile, char *err, size_t cap);
     void (*lte_get)(ui_lte_t *l, ui_net_status_t *st);
+    /* IP aliases and VNIC: what is set (every interface's), the check of
+     * one being added (not `list`'s, not an interface's own address: 0,
+     * or < 0 with a short reason), and saving them with VNIC (VNIC's own
+     * aliases in `list` are skipped: they stay VNIC's). */
+    int  (*aliases_get)(int *vnic, ui_alias_t *out, int max);
+    int  (*alias_check)(const char *ifname, const char *cidr, const ui_alias_t *list, int n, char *err, size_t cap);
+    int  (*aliases_set)(int vnic, const ui_alias_t *list, int n, char *err, size_t cap);
     int  (*lte_profile)(const char *profile, char *msg, size_t cap);   /* 0, or < 0 with msg */
 
     /* services: the last DDNS update, mail, alarm post */
@@ -1010,6 +1034,36 @@ typedef struct {
     ui_stat_share_t share[UI_STAT_SHARES];
     ui_hist_t share_h;              /* shares mounted */
 } ui_status_t;
+/* ---- Channels: a camera's link and a device's picture ------------------------------ */
+
+/* Channels -> Diag: a camera's link probed once a second (the app's
+ * worker), the last UI_DIAG_HIST probes and what they come to. */
+#define UI_DIAG_HIST 120
+typedef struct {
+    int      running;
+    char     method[40];            /* "ICMP echo", "TCP connect to port 554" */
+    char     note[96];              /* why that way ("no ICMP socket here: ..."); "" */
+    char     target[64];            /* the address probed */
+    char     error[96];             /* the last probe's failure; "" */
+    int      sent, lost;            /* over the window */
+    int      min_us, avg_us, max_us, jitter_us;     /* -1: none yet */
+    int      loss_permille;
+    int      n;                     /* rtt_us[0..n): oldest first, -1 lost */
+    int32_t  rtt_us[UI_DIAG_HIST];
+    unsigned gen;                   /* moves with every probe */
+} ui_diag_t;
+
+/* Channels -> Preview: a device found by a search, its picture now and
+ * again (the app's worker), with the credentials Add would use. */
+enum { UI_PREVIEW_OFF = 0, UI_PREVIEW_WAIT, UI_PREVIEW_LIVE, UI_PREVIEW_FAILED };
+typedef struct {
+    int      state;                 /* UI_PREVIEW_* */
+    char     how[40];               /* "NETIP snapshot", "ONVIF snapshot", ... */
+    char     msg[96];               /* WAIT: what it does; FAILED: why */
+    unsigned frames;                /* pictures so far */
+    unsigned gen;                   /* moves with every picture */
+    int      w, h;                  /* the newest picture's */
+} ui_preview_t;
 
 typedef struct ui_model {
     /* platform */
@@ -1138,6 +1192,22 @@ typedef struct ui_model {
     /* Operation -> Status: the samples so far into `out` (~40 KB): 0, or
      * -1 (none yet). NULL: no status page. */
     int (*status)(ui_status_t *out);
+
+    /* Channels -> Diag (NULL: none in this build): probe channel `ch`'s
+     * camera (0-based) until diag_stop, one at a time; 0, or -1 with
+     * `err`. diag_get: how it goes. Each returns at once. */
+    int  (*diag_start)(int ch, char *err, size_t cap);
+    void (*diag_get)(ui_diag_t *out);
+    void (*diag_stop)(void);
+    /* Channels -> Preview (NULL: none): device `key` (ui_disc_dev_t)
+     * with `user`/`pass`, pictures at most max_w x max_h, until
+     * preview_stop; 0, or -1 with `err`. preview_get: how it goes, and
+     * the newest picture (XRGB8888) copied into `px` (`cap` pixels) when
+     * it is newer than `have` (a gen): 1 then, else 0. At once. */
+    int  (*preview_start)(const char *key, const char *user, const char *pass, int max_w, int max_h, char *err,
+                          size_t cap);
+    int  (*preview_get)(ui_preview_t *st, unsigned have, uint32_t *px, size_t cap);
+    void (*preview_stop)(void);
 } ui_model_t;
 
 enum { UI_OUT_MARGINS = 1u, UI_OUT_PICTURE = 2u, UI_OUT_AUDIO = 4u };

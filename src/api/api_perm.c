@@ -21,7 +21,7 @@ static const struct { const char *key; unsigned perm; } SECTIONS[] = {
     { "nas", PERM_STORAGE },
     { "ddns", PERM_NETWORK }, { "upnp", PERM_NETWORK }, { "smtp", PERM_NETWORK },
     { "alarm", PERM_NETWORK }, { "qos", PERM_NETWORK }, { "onvif_server", PERM_NETWORK },
-    { "netip_server", PERM_NETWORK },
+    { "netip_server", PERM_NETWORK }, { "network", PERM_NETWORK }, { "ip_aliases", PERM_NETWORK },
     { "time", PERM_SYSTEM }, { "ui", PERM_SYSTEM }, { "display", PERM_SYSTEM },
     /* What the alarms do: the buzzer's GPIO, mails, the alarm center. */
     { "alarm_rules", PERM_SYSTEM }, { "alarm_actions", PERM_SYSTEM },

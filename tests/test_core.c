@@ -35,6 +35,7 @@
 #include "hal_display.h"
 #include "disc_proto.h"
 #include "mp4.h"
+#include "link_stats.h"
 #include "net.h"
 #include "netip_proto.h"
 #include "overscan.h"
@@ -4063,6 +4064,99 @@ static void test_ports(void)
     rmdir(dir);
 }
 
+/* ip_aliases: the address form, a duplicate, and an address the system
+ * has (the check vigild sets) refused with the entry's path; one already
+ * saved is not asked again. */
+static uint32_t g_own_ip;
+static int      g_alias_asked;
+static int fake_alias_check(const char *ifname, uint32_t ip, char *err, size_t cap)
+{
+    ++g_alias_asked;
+    if (ip != g_own_ip) return 0;
+    snprintf(err, cap, "%s's own address", ifname);
+    return -1;
+}
+
+static void test_alias_config(void)
+{
+    uint32_t ip;
+    int p;
+    char err[128];
+    CHECK(config_cidr("192.168.1.250/24", &ip, &p, err, sizeof err) == 0 && ip == 0xc0a801fau && p == 24,
+          "a.b.c.d/24");
+    CHECK(config_cidr("10.1.2.3/32", &ip, &p, err, sizeof err) == 0 && p == 32, "/32: a host address");
+    CHECK(config_cidr("192.168.1.250", NULL, NULL, err, sizeof err) < 0 && strstr(err, "prefix"), "no prefix: %s", err);
+    CHECK(config_cidr("192.168.1.0/24", NULL, NULL, err, sizeof err) < 0 && strstr(err, "subnet's own"),
+          "the subnet's own: %s", err);
+    CHECK(config_cidr("192.168.1.255/24", NULL, NULL, err, sizeof err) < 0, "broadcast refused");
+    CHECK(config_cidr("127.0.0.2/8", NULL, NULL, err, sizeof err) < 0 && config_cidr("224.0.0.1/4", NULL, NULL, err,
+          sizeof err) < 0 && config_cidr("1.2.3.4/33", NULL, NULL, err, sizeof err) < 0 &&
+          config_cidr("1.2.3.4/x", NULL, NULL, err, sizeof err) < 0 && config_cidr("1.2.3/24", NULL, NULL, err,
+          sizeof err) < 0, "loopback, multicast, /33, /x, three octets: refused");
+
+    vigil_config_t c;
+    config_defaults(&c);
+    CHECK(!c.network.vnic && c.n_ip_aliases == 0, "defaults: no VNIC, no aliases");
+    schema_errors_t e = { 0 };
+    const schema_section_t *sec = schema_section(&config_schema, "ip_aliases");
+    cJSON *j = cJSON_Parse("[{\"address\":\"192.168.1.250/24\"},{\"interface\":\"wlan0\",\"address\":\"10.0.0.9/8\","
+                           "\"auto\":true}]");
+    CHECK(sec && schema_section_from_json(&config_schema, sec, j, &c, 1, &e) == 0 && c.n_ip_aliases == 2 &&
+          !strcmp(c.ip_alias[0].interface, "eth0") && c.ip_alias[1].is_auto && !c.ip_alias[0].is_auto,
+          "two aliases: eth0 by default, the second automatic");
+    cJSON_Delete(j);
+    memset(&e, 0, sizeof e);
+    j = cJSON_Parse("[{\"interface\":\"eth0 up\",\"address\":\"192.168.1.250/24\"}]");
+    CHECK(sec && schema_section_from_json(&config_schema, sec, j, &c, 1, &e) < 0, "an interface with a space: refused");
+    cJSON_Delete(j);
+    memset(&e, 0, sizeof e);
+    j = cJSON_Parse("[{\"address\":\"192.168.1.250\"}]");
+    CHECK(sec && schema_section_from_json(&config_schema, sec, j, &c, 1, &e) < 0 &&
+          !strcmp(e.e[0].path, "ip_aliases[0].address"), "no prefix: refused at its path (%s)", e.n ? e.e[0].path : "");
+    cJSON_Delete(j);
+
+    /* through the store: a duplicate, the system's own address, then good */
+    char dir[] = "/tmp/vigil-alias-XXXXXX", path[128];
+    if (!mkdtemp(dir)) return;
+    snprintf(path, sizeof path, "%s/vigil.yaml", dir);
+    write_file(path, "");
+    config_init(path);
+    const char *dup = "[{\"address\":\"192.168.1.250/24\"},{\"interface\":\"wlan0\",\"address\":\"192.168.1.250/16\"}]";
+    memset(&e, 0, sizeof e);
+    CHECK(config_put_json("ip_aliases", dup, strlen(dup), &e) == CONFIG_EINVAL && e.n &&
+          !strcmp(e.e[0].path, "ip_aliases[1].address") && strstr(e.e[0].msg, "listed already"),
+          "the same address twice (another interface, another prefix): refused (%s)", e.n ? e.e[0].msg : "");
+    g_own_ip = 0xc0a80114u;             /* 192.168.1.20 */
+    config_set_alias_check(fake_alias_check);
+    const char *own = "[{\"address\":\"192.168.1.20/24\"}]";
+    memset(&e, 0, sizeof e);
+    CHECK(config_put_json("ip_aliases", own, strlen(own), &e) == CONFIG_EINVAL && e.n &&
+          strstr(e.e[0].msg, "eth0's own address"), "the interface's own address: refused (%s)", e.n ? e.e[0].msg : "");
+    const char *good = "[{\"address\":\"192.168.1.250/24\"}]";
+    memset(&e, 0, sizeof e);
+    g_alias_asked = 0;
+    CHECK(config_put_json("ip_aliases", good, strlen(good), &e) == CONFIG_OK && g_alias_asked == 1, "a free one: saved");
+    g_own_ip = 0xc0a801fau;             /* the system has it now (it is applied) */
+    g_alias_asked = 0;
+    const char *more = "[{\"address\":\"192.168.1.250/24\"},{\"address\":\"10.0.0.250/24\"}]";
+    memset(&e, 0, sizeof e);
+    CHECK(config_put_json("ip_aliases", more, strlen(more), &e) == CONFIG_OK && g_alias_asked == 1,
+          "the saved one is not asked again, the new one is");
+    vigil_config_t now;
+    config_get(&now);
+    CHECK(now.n_ip_aliases == 2 && !strcmp(now.ip_alias[1].address, "10.0.0.250/24"), "in force");
+    config_set_alias_check(NULL);
+    const char *vn = "{\"vnic\":true}";
+    CHECK(config_put_json("network", vn, strlen(vn), &e) == CONFIG_OK && (config_get(&now), now.network.vnic),
+          "network.vnic saved");
+    char *txt = read_file(path);
+    CHECK(txt && strstr(txt, "vnic: true") && strstr(txt, "address: \"10.0.0.250/24\""), "in the file:\n%s",
+          txt ? txt : "");
+    free(txt);
+    unlink(path);
+    rmdir(dir);
+}
+
 static void test_display_config(void)
 {
     vigil_config_t c;
@@ -4772,6 +4866,54 @@ static void test_random_pool(const char *keydir)
     secret_set_key_path(old);
 }
 
+/* Channels -> Diag: the round trips' window and what it comes to. */
+static void test_link_stats(void)
+{
+    link_ring_t r;
+    link_sum_t s;
+    link_ring_init(&r);
+    link_ring_sum(&r, &s);
+    CHECK(s.sent == 0 && s.min_us == -1 && s.avg_us == -1 && s.max_us == -1 && s.jitter_us == -1 &&
+          s.loss_permille == 0, "nothing sent: nothing to say");
+    link_ring_add(&r, -1);
+    link_ring_sum(&r, &s);
+    CHECK(s.sent == 1 && s.lost == 1 && s.min_us == -1 && s.loss_permille == 1000, "one lost: 100 %%");
+    /* 1000, lost, 3000, 2000: min 1000, avg 2000, max 3000; jitter over
+     * the answers in order, the lost one skipped: (2000 + 1000) / 2. */
+    link_ring_init(&r);
+    link_ring_add(&r, 1000);
+    link_ring_add(&r, -1);
+    link_ring_add(&r, 3000);
+    link_ring_add(&r, 2000);
+    link_ring_sum(&r, &s);
+    CHECK(s.sent == 4 && s.lost == 1 && s.min_us == 1000 && s.avg_us == 2000 && s.max_us == 3000 &&
+          s.jitter_us == 1500 && s.loss_permille == 250,
+          "min/avg/max/jitter/loss: %d %d %d %d %d", s.min_us, s.avg_us, s.max_us, s.jitter_us, s.loss_permille);
+    /* One answer: no jitter yet. Rounding: 1/3 lost is 333 per mille. */
+    link_ring_init(&r);
+    link_ring_add(&r, 500);
+    link_ring_add(&r, -1);
+    link_ring_add(&r, -1);
+    link_ring_sum(&r, &s);
+    CHECK(s.jitter_us == -1 && s.avg_us == 500 && s.loss_permille == 667, "one answer of three (%d)",
+          s.loss_permille);
+    /* The window: the last LINK_HIST probes; the oldest goes. */
+    link_ring_init(&r);
+    for (int i = 0; i < LINK_HIST; ++i) link_ring_add(&r, i < 10 ? -1 : 10000);
+    link_ring_sum(&r, &s);
+    CHECK(s.sent == LINK_HIST && s.lost == 10 && s.jitter_us == 0, "a full window, 10 lost");
+    for (int i = 0; i < 10; ++i) link_ring_add(&r, 20000);
+    link_ring_sum(&r, &s);
+    CHECK(s.sent == LINK_HIST && s.lost == 0 && s.min_us == 10000 && s.max_us == 20000 &&
+          s.avg_us == (110 * 10000 + 10 * 20000) / LINK_HIST && s.jitter_us == (10000 + LINK_HIST / 2) / (LINK_HIST - 1),
+          "the losses slid out of it: avg %d jitter %d", s.avg_us, s.jitter_us);
+    int32_t v[LINK_HIST];
+    int n = link_ring_get(&r, v, LINK_HIST);
+    CHECK(n == LINK_HIST && v[0] == 10000 && v[LINK_HIST - 1] == 20000, "oldest first");
+    n = link_ring_get(&r, v, 3);
+    CHECK(n == 3 && v[0] == 20000 && v[2] == 20000, "the newest three");
+}
+
 int main(int argc, char **argv)
 {
     g_data = argc > 1 ? argv[1] : "tests/data";
@@ -4830,8 +4972,10 @@ int main(int argc, char **argv)
     test_qos_config();
     test_qos_sockets();
     test_ports();
+    test_alias_config();
     test_snap_cam();
     test_snap_store();
+    test_link_stats();
     char cmd[100];
     snprintf(cmd, sizeof cmd, "rm -rf %s", keydir);
     if (system(cmd)) {}
