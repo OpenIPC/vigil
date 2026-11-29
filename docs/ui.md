@@ -40,7 +40,8 @@ live view                  tiles over the whole screen, clock in a corner
       |    |               Change IP, Mass change, Auto add, Manual add; Show; Preview)
       |    |               and every channel (bandwidth; Op: edit, delete / +; Diag;
       |    |               Clear, Delete, Title)
-      |    +-> a camera    form: URL, name, enabled
+      |    +-> a camera    Manual add's window, filled in ("Edit CAM3"); More
+      |                    settings...: the camera form (URL, name, enabled, ...)
       +-> NETWORK          settings screen: Ethernet, Wi-Fi, LTE, Ports, DDNS,
       |                    UPnP, SMTP, Alarm center, QoS, P2P
       +-> STORAGE          settings screen: Basic, Schedule, Disk Manager,
@@ -110,11 +111,11 @@ recorded):
 
 The **"+"** of an empty slot, a 36-pixel disc with "Add camera" under it
 while it is hovered or its tile has the keyboard (a click, or Enter on its
-tile) opens the Channels page, as the context menu's Channels does (and
-with the same `cameras` permission), with that channel marked and scrolled
-into view: a device found goes straight there (Add, or "Add checked" on
-its row), Manual add offers it first, and its row's Add opens the camera
-form for it ("Cameras 7: new"); saving puts the camera at that position,
+tile) opens Manual add's window for that channel ("Add channel 7"), over
+the Channels page as the context menu's Channels opens it (and with the
+same `cameras` permission), that channel marked and scrolled into view:
+Back goes there, where a device found goes straight to the channel (Add,
+or "Add checked" on its row). Saving puts the camera at that position,
 the slots before it staying empty. There is a tile for
 every channel the platform shows (`hal_caps()->max_channels`), paged by
 the layout. A tile flashes when its camera has an event.
@@ -1357,7 +1358,7 @@ has no snapshot at all says so.
 
 ![Preview of a device found](../tests/ui/channels_preview.png)
 
-**Manual add** opens a page for a camera that the search does not find:
+**Manual add** opens a window for a camera that the search does not find:
 the protocol (NETIP (XMeye), ONVIF, Dahua (DHIP/RTSP), Generic RTSP), the
 address or host name, the port (34567, 80, 554, 554 by protocol; it follows
 a change of protocol until edited), user and password, the device's channel
@@ -1370,8 +1371,39 @@ and says "OK: H.264 1920x1080", or why not in the tiles' words
 (Authentication error, Offline, Unsupported codec, No video, Not an ONVIF
 device) with the device's message under it. **Save** puts the camera there
 (for ONVIF with the stream URIs the camera gives then) and closes the page.
+**More settings...** opens the camera form for the channel chosen instead,
+for what the window does not show. The title says what Save does: "Add
+channel 3", following the channel chosen.
 
 ![Manual add, tested](../tests/ui/manual_test_ok.png)
+
+The same window **edits a camera** ("Edit CAM3": a channel's edit icon, E
+on its row), filled in from its URLs as the model shows them:
+
+| URL | Fields |
+|---|---|
+| `netip://user:pass@host:port/?ch=N&stream=main`, sub-stream none or the same with `stream=extra` | NETIP (XMeye), device channel N+1 |
+| `rtsp://.../cam/realmonitor?channel=N&subtype=0`, sub-stream the same with `subtype=1` | Dahua, device channel N |
+| `rtsp://...` with an `onvif_url` on the same host | ONVIF, the port its device service's; the paths kept for Generic RTSP |
+| any other `rtsp://user:pass@host:port/path` | Generic RTSP, the paths; a sub-stream on another device or with other credentials as its whole URL |
+| an `rtsp://` URL the fields cannot hold (an `@` past the host) | Generic RTSP with the whole URL as the main stream, said above the buttons |
+| `capture:N`, a NETIP URL with other parameters (`stream=extra` as the main stream) or a sub-stream of its own, an IPv6 host, another scheme | not the window: the camera form, as before |
+
+The channel is the camera's own (greyed: a camera is not moved here). The
+password shows as dots for the stored "***" ("the stored one; clear it to
+type another"): left so, Test and Save use the stored password, but only
+for the camera's own address. With another address the stored password is
+not sent there; Save says "the address changed: type the password again".
+Save rewrites the URLs only when a field they are built from changed (an
+ONVIF camera is then asked for its streams again, a NETIP camera's
+sub-stream is derived again), else only the name; every other setting of
+the camera (enabled, events, ONVIF address, audio, PTZ, talk, metadata,
+snapshot, recording the sub-stream) is kept, and an ONVIF address on its
+old host follows it to a new one. Saved after the settings changed
+elsewhere (the API), it is refused: "Not saved: the settings were changed
+elsewhere meanwhile". **More settings...** opens the camera form for it.
+
+![Editing a NETIP camera](../tests/ui/channel_edit_netip.png)
 
 **Channels** (bottom): after the title, **Bandwidth**: what the cameras
 bring in, every stream (main and sub-stream) of every channel, against
@@ -1384,11 +1416,11 @@ figure), and the figure shown changes only every 5 s, so it reads as a
 level rather than jumping at every refresh. It turns amber from 80 % of
 the rating and red over it. One row per channel: its number, a check box
 (the one in the header checks every channel, or none when every one is),
-the camera's address (no URL, no password), **Op**: edit (the camera
-form; a new camera on an empty channel) and delete (the camera off the
-channel, asked first), or on an empty channel **+** in place of delete
-(the one device checked above goes there; otherwise Manual add opens
-with that channel chosen), protocol, state (as the tiles say it;
+the camera's address (no URL, no password), **Op**: edit (the camera in
+Manual add's window, filled in; on an empty channel, the window adding
+one there) and delete (the camera off the channel, asked first), or on
+an empty channel **+** in place of delete (the one device checked above
+goes there; otherwise Manual add opens with that channel chosen), protocol, state (as the tiles say it;
 "Disabled" for a camera switched off), the channel's name (the configured
 one, else the camera's), and **Diag**. A click on a row checks it. The
 buttons beside the title act on the channels checked: **Clear** deletes
@@ -1690,7 +1722,7 @@ longer opens the on-screen keyboard: type into it.
 | Channels: devices | arrows, Enter or Space | move, check the device |
 | | V | preview the device |
 | Channels: channels | arrows, Enter or Space | move, check the channel |
-| | E | edit the camera (an empty channel: add one) |
+| | E | edit the camera in Manual add's window (an empty channel: add one) |
 | | Delete | delete the channel's camera (asks first) |
 | | A, + | an empty channel: the device checked above, else Manual add for it |
 | | D | the camera's link (Diag) |
