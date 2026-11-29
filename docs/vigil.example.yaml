@@ -700,3 +700,26 @@ rtsp_server:
   # Clients of one stream share its buffer (2 to 4 MiB for a main stream, less
   # for a sub-stream). 1..32, default 8.
   max_clients: 8
+
+# P2P: Camex networks this recorder joins (docs/p2p.md): a camex client each,
+# started again when it ends. Needs camex on the image. At most 8. Each one:
+#   name: Name. A label of yours (office, site-2); the API names the entry by
+#     it. Required.
+#   enabled: Enabled. Join the network: vigild runs a camex client for it, and
+#     starts it again when it ends. Default true.
+#   server: Server. The camex server: host name or IPv4 address. Required.
+#   port: Port. The server's port, UDP (or TCP with --transport=tcp in
+#     options). 1..65535, default 5800.
+#   network: Network name. The network's name is its key: whoever knows it can
+#     join. Shown as ***; sent back as *** it is kept. Sealed in this file
+#     (docs/security.md). Required.
+#   server_pubkey: Server key. The server's public_key (camex --genkey).
+#     Empty: the key the server gives first is kept and checked from then on.
+#   client_id: Client ID. This recorder's ID on the server; its tunnel address
+#     follows from it. Empty: the MAC of the default route's interface, as
+#     camex takes it.
+#   options: Options. More of camex's client options: --mtu=N,
+#     --transport=tcp, --keepalive=S, --server-timeout=S,
+#     --network-selector=WORD, --create-network, --web-port=N,
+#     --bind-dev=IFACE, --verbose.
+p2p: []

@@ -264,6 +264,20 @@ typedef struct {
     int max_clients;                /* streams being sent at once */
 } config_rtsp_server_t;
 
+/* P2P: the Camex networks joined (docs/p2p.md), a camex client each. */
+#define CONFIG_P2P_MAX      8
+#define CONFIG_P2P_NAME_MAX 23
+typedef struct {
+    char name[24];                  /* a label, unique */
+    int  enabled;
+    char server[128];               /* the camex server's host */
+    int  port;
+    char network[64];               /* the network's name: its key (sealed in the file) */
+    char server_pubkey[48];         /* base64; "": the key the server gives, kept */
+    char client_id[32];             /* "": camex's own, the default route's MAC */
+    char options[128];              /* more of camex's client options */
+} config_p2p_t;
+
 typedef struct {
     int  enabled;
     int  port;                      /* TCP; discovery answers on UDP 34569 */
@@ -319,6 +333,8 @@ typedef struct {
     config_onvif_server_t onvif_server;
     config_qos_t    qos;
     config_rtsp_server_t rtsp_server;
+    int             n_p2ps;
+    config_p2p_t    p2p[CONFIG_P2P_MAX];
 } vigil_config_t;
 
 /* "mon".."sun" */
@@ -345,6 +361,19 @@ void config_to_store(const vigil_config_t *c, struct rec_store_cfg *rc);
 /* record_targets: ids unique, each a disk or a path. 0, or -1 with the
  * error at the later one's path. config_put_json checks it. */
 int config_check_targets(const vigil_config_t *c, schema_errors_t *errs);
+
+/* p2p: names unique, no network joined twice with one client ID (the
+ * server would take them for one client), no network name left "***"
+ * (a redacted one sent for a new entry). 0, or -1 with the error at the
+ * later one's path. config_put_json checks it. */
+int config_check_p2p(const vigil_config_t *c, schema_errors_t *errs);
+/* The entry named `name`, or NULL. */
+const config_p2p_t *config_p2p_find(const vigil_config_t *c, const char *name);
+/* An entry's options as camex arguments: each "--name=value" (or
+ * "--name") into `buf`, pointed to by argv[0..]. Only the client options
+ * vigild passes on, their values checked. The count, or -1 with `msg`. */
+int config_p2p_options(const char *opts, char *buf, size_t cap, const char **argv, int max, char *msg,
+                       size_t mcap);
 
 /* The cameras' weeks (record schedule) for rec_sched_set; returns the
  * number of entries (CHANNEL_MAX). A camera listed twice: the last wins. */

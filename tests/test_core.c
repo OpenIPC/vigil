@@ -3853,6 +3853,95 @@ static void test_secrets(void)
     if (system(cmd)) {}
 }
 
+/* p2p: the network's name sealed in the file like a password, *** in the
+ * API and kept when sent back so, the entries' checks, the options. */
+static void test_config_p2p(void)
+{
+    char dir[] = "/tmp/vigil-p2p-XXXXXX", path[128];
+    if (!mkdtemp(dir)) return;
+    snprintf(path, sizeof path, "%s/vigil.yaml", dir);
+    write_file(path, "p2p:\n  - name: office\n    server: vpn.example.org\n    network: \"north site cameras\"\n");
+    CHECK(config_init(path) == 0, "loaded");
+    vigil_config_t c;
+    config_get(&c);
+    CHECK(c.n_p2ps == 1 && !strcmp(c.p2p[0].network, "north site cameras") && c.p2p[0].port == 5800 &&
+              c.p2p[0].enabled == 1 && !c.p2p[0].client_id[0] && !c.p2p[0].server_pubkey[0],
+          "an entry, its defaults: port 5800, enabled");
+    char *t = read_file(path);
+    CHECK(t && !strstr(t, "north site") && strstr(t, "network: \"enc:v1:"),
+          "a name found in the clear: sealed at once:\n%s", t ? t : "");
+    free(t);
+    char *j = config_get_json("p2p", 1);
+    CHECK(j && strstr(j, "\"network\":\t\"***\"") && !strstr(j, "north") && !strstr(j, "enc:v1"),
+          "the API shows ***: %s", j ? j : "");
+    free(j);
+
+    schema_errors_t e = { 0 };
+    const char *body = "[{\"name\":\"head office\",\"server\":\"vpn.example.org\",\"network\":\"***\"},"
+                       "{\"name\":\"lab\",\"server\":\"10.0.0.9\",\"port\":5801,\"network\":\"lab network\","
+                       "\"client_id\":\"nvr-1\",\"enabled\":false,"
+                       "\"server_pubkey\":\"08/L44r+k5Xqrv8CCooDPTJXsbrnC/qynZNfjAYM8ws=\","
+                       "\"options\":\"--mtu 1280 --transport=tcp --create-network\"}]";
+    CHECK(config_put_json("p2p", body, strlen(body), &e) == CONFIG_OK, "PUT: %s", e.n ? e.e[0].msg : "");
+    config_get(&c);
+    CHECK(c.n_p2ps == 2 && !strcmp(c.p2p[0].network, "north site cameras") && !strcmp(c.p2p[0].name, "head office") &&
+              !strcmp(c.p2p[1].network, "lab network") && !c.p2p[1].enabled,
+          "*** kept the stored name; a new one taken");
+    t = read_file(path);
+    CHECK(t && !strstr(t, "north site") && !strstr(t, "lab network") && strstr(t, "network: \"enc:v1:"),
+          "both sealed in the file:\n%s", t ? t : "");
+    free(t);
+    vigil_config_t d;
+    memset(&e, 0, sizeof e);
+    CHECK(config_load_file(path, &d, &e) == 0 && !strcmp(d.p2p[1].network, "lab network") &&
+              !strcmp(d.p2p[1].options, "--mtu 1280 --transport=tcp --create-network"),
+          "read back");
+
+    char buf[256];
+    const char *argv[16];
+    char msg[160];
+    int n = config_p2p_options(c.p2p[1].options, buf, sizeof buf, argv, 16, msg, sizeof msg);
+    CHECK(n == 3 && !strcmp(argv[0], "--mtu=1280") && !strcmp(argv[1], "--transport=tcp") &&
+              !strcmp(argv[2], "--create-network"),
+          "options as camex's arguments: %d", n);
+    static const char *const bad[] = { "--mode server", "--pid-file=/etc/passwd", "--mtu 100", "--mtu",
+                                       "--transport=quic", "--create-network=yes", "mtu=1280",
+                                       "--bind-dev=eth0;reboot", NULL };
+    for (int i = 0; bad[i]; ++i)
+        CHECK(config_p2p_options(bad[i], buf, sizeof buf, argv, 16, msg, sizeof msg) < 0, "refused: %s", bad[i]);
+    CHECK(config_p2p_options("", buf, sizeof buf, argv, 16, msg, sizeof msg) == 0, "none");
+
+    /* The checks: a field each, and the list's own. */
+    static const struct { const char *body, *path; } refuse[] = {
+        { "[{\"name\":\"a/b\",\"server\":\"h\",\"network\":\"n\"}]", "p2p[0].name" },
+        { "[{\"name\":\"a\",\"server\":\"h\"}]", "p2p[0].network" },
+        { "[{\"name\":\"a\",\"server\":\"h h\",\"network\":\"n\"}]", "p2p[0].server" },
+        { "[{\"name\":\"a\",\"server\":\"h\",\"network\":\"n\",\"server_pubkey\":\"short\"}]", "p2p[0].server_pubkey" },
+        { "[{\"name\":\"a\",\"server\":\"h\",\"network\":\"n\",\"client_id\":\"a b\"}]", "p2p[0].client_id" },
+        { "[{\"name\":\"a\",\"server\":\"h\",\"network\":\"n\",\"options\":\"--mode=server\"}]", "p2p[0].options" },
+        { "[{\"name\":\"a\",\"server\":\"h\",\"network\":\"n\"},{\"name\":\"a\",\"server\":\"g\",\"network\":\"m\"}]",
+          "p2p[1].name" },
+        { "[{\"name\":\"a\",\"server\":\"h\",\"network\":\"n\"},{\"name\":\"b\",\"server\":\"h\",\"network\":\"n\"}]",
+          "p2p[1].network" },
+        { "[{\"name\":\"a\",\"server\":\"h\",\"network\":\"***\"},{\"name\":\"b\",\"server\":\"vpn.example.org\","
+          "\"network\":\"***\"},{\"name\":\"c\",\"server\":\"x\",\"network\":\"***\"}]", "p2p[2].network" },
+    };
+    for (size_t i = 0; i < sizeof refuse / sizeof refuse[0]; ++i) {
+        memset(&e, 0, sizeof e);
+        CHECK(config_put_json("p2p", refuse[i].body, strlen(refuse[i].body), &e) == CONFIG_EINVAL && e.n &&
+                  !strcmp(e.e[0].path, refuse[i].path),
+              "refused at %s: %s %s", refuse[i].path, e.n ? e.e[0].path : "-", e.n ? e.e[0].msg : "");
+    }
+    body = "[{\"name\":\"a\",\"server\":\"h\",\"network\":\"n\"},{\"name\":\"b\",\"server\":\"h\",\"network\":\"n\","
+           "\"client_id\":\"second\"}]";
+    memset(&e, 0, sizeof e);
+    CHECK(config_put_json("p2p", body, strlen(body), &e) == CONFIG_OK, "one network twice, another client ID: %s",
+          e.n ? e.e[0].msg : "");
+    char cmd[80];
+    snprintf(cmd, sizeof cmd, "rm -rf %s", dir);
+    if (system(cmd)) {}
+}
+
 /* display: the output mode and what the live view draws over the video. */
 /* ---- QoS (DSCP marking) ------------------------------------------------------------- */
 
@@ -4742,6 +4831,7 @@ int main(int argc, char **argv)
     test_rec_policies();
     test_secrets();
     test_config_seal();
+    test_config_p2p();
     test_display_config();
     test_qos_config();
     test_qos_sockets();
