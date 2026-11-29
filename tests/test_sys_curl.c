@@ -61,16 +61,13 @@ void test_sys_curl(void)
     const char *files[] = { "/nonexistent/ch01_x.jpg" };
     CHECK(mail_send_files(&s, "T", "x", files, 1, msg, sizeof msg) < 0 && strstr(msg, "cannot read") &&
           !fake_ran("curl"), "an unreadable attachment: %s", msg);
-    char att[] = "/tmp/vigil-att-XXXXXX";
-    int afd = mkstemp(att);
-    if (afd >= 0) {
-        if (write(afd, "\xff\xd8jpeg\xff\xd9", 8) != 8) {}
-        close(afd);
-    }
-    const char *ok_files[] = { att };
+    /* The picture is read under the root, as every file here: the fake
+     * system's, not the host's. */
+    fake_file("/mnt/sda1/snapshots/ch01_x.jpg", "\xff\xd8jpeg\xff\xd9");
+    const char *ok_files[] = { "/mnt/sda1/snapshots/ch01_x.jpg" };
     CHECK(mail_send_files(&s, "T", "x", ok_files, 1, msg, sizeof msg) == 0 && fake_ran("curl -K -") &&
-          strstr(fake_stdin, "upload-file = \"") && tmp_files() == 0, "with an attachment: sent, the message removed");
-    unlink(att);
+          strstr(fake_stdin, "upload-file = \"") && tmp_files() == 0,
+          "with an attachment under the root: sent, the message removed (%s)", msg);
     fake_have("curl", 0);
     CHECK(mail_send(&s, "T", "x", msg, sizeof msg) < 0 && strstr(msg, "no curl"), "no curl: %s", msg);
     fake_have("curl", 1);

@@ -157,10 +157,12 @@ int mail_send(const config_smtp_t *s, const char *subject, const char *body, cha
     return mail_run(s, message(s, subject, body), msg, cap);
 }
 
-/* A file's bytes (malloc'd), at most `max`. NULL when it cannot be read. */
+/* A file's bytes (malloc'd), at most `max`, under the root (sys_path).
+ * NULL when it cannot be read. */
 static unsigned char *read_file(const char *path, size_t max, size_t *len)
 {
-    FILE *f = fopen(path, "rb");
+    char p[640];
+    FILE *f = fopen(sys_path(p, sizeof p, path), "rb");
     if (!f) return NULL;
     unsigned char *b = NULL;
     size_t n = 0, cap = 0;
