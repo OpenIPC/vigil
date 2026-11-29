@@ -32,20 +32,39 @@
 #include "ui_settings.h"
 #include "ui_theme.h"
 
-#define BOX_W      576                  /* the picture to draw on, 16:9 */
-#define BOX_H      324
+/* The picture to draw on, 16:9: 576 x 324 at 100 %, larger at a smaller
+ * UI size, where the column beside it (KINDS_W) and the rows under it
+ * (BOX_ROOM) take less (det_box). */
+#define BOX_W100   576
+#define KINDS_W    UI_PX(372)
+#define BOX_ROOM   UI_PX(720 - 324)
 #define POLL_MS    250
-#define HIT_END    16                   /* px: a press this near an end or corner takes it */
-#define HIT_LINE   10
-#define LINE_MIN   20                   /* px: a shorter new line is a slip */
-#define ROWS       5                    /* events per page: the page without scrolling */
+#define HIT_END    UI_PX(16)            /* px: a press this near an end or corner takes it */
+#define HIT_LINE   UI_PX(10)
+#define LINE_MIN   UI_PX(20)            /* px: a shorter new line is a slip */
+/* Events per page: as many as the page holds without scrolling, 5 at
+ * 100 %; the rows keep their pictures' size (THUMB_*), the rest above
+ * them (LIST_TOP, at 100 %) gets smaller. */
+#define ROWS_MAX   8
+#define LIST_TOP   (290 + 24)
+#define ROWS       rows_per_page()
 #define FOUND_MAX  210
-#define THUMB_W    96
+#define THUMB_W    96                   /* the events' pictures: not scaled, they are the content */
 #define THUMB_H    54
-#define CHART_W    880
-#define CHART_H    190
+/* The chart: 880 x 190 at 100 %; the pane's width less CHART_ROOM, and
+ * what the page leaves of the screen's height (stats_open). */
+#define CHART_W100 880
+#define CHART_ROOM UI_PX(972 - 880)
+#define CHART_REST UI_PX(720 - 190)
+#define NAV_W      UI_PX(260)           /* ui_settings.c's left pane */
 
 static const ui_ai_t *AI(void) { return ui_model()->ai; }
+
+static int rows_per_page(void)
+{
+    int n = (lv_display_get_vertical_resolution(NULL) - UI_PX(LIST_TOP)) / (THUMB_H + UI_PX(10) + VG_SPACE_XS);
+    return n < 5 ? 5 : n > ROWS_MAX ? ROWS_MAX : n;
+}
 
 /* The detection kinds: UI_EV_* bits 0..5. */
 static const struct {
@@ -159,6 +178,7 @@ typedef struct {
     lv_image_dsc_t dsc;
     int           have_pic;
     lv_area_t     prect;                /* the picture inside `pic` */
+    int           box_w, box_h;         /* `pic`'s size (det_box) */
     lv_timer_t   *timer;
 } det_t;
 
@@ -269,7 +289,7 @@ static void draw_dot(lv_layer_t *layer, lv_point_t p, int r, lv_color_t fill, lv
     dd.bg_color = fill;
     dd.radius = LV_RADIUS_CIRCLE;
     dd.border_color = border;
-    dd.border_width = 2;
+    dd.border_width = UI_PX(2);
     lv_area_t a = { p.x - r, p.y - r, p.x + r, p.y + r };
     lv_draw_rect(layer, &dd, &a);
 }
@@ -288,8 +308,8 @@ static void draw_text(lv_layer_t *layer, lv_point_t p, const char *t, lv_color_t
     lv_draw_rect_dsc_init(&bg);
     bg.bg_color = lv_color_hex(VG_COLOR_CHIP);
     bg.bg_opa = LV_OPA_70;
-    bg.radius = 3;
-    lv_area_t ba = { p.x - 3, p.y - 1, p.x + sz.x + 2, p.y + sz.y };
+    bg.radius = UI_PX(3);
+    lv_area_t ba = { p.x - UI_PX(3), p.y - 1, p.x + sz.x + UI_PX(2), p.y + sz.y };
     lv_draw_rect(layer, &bg, &ba);
     lv_area_t a = { p.x, p.y, p.x + sz.x, p.y + sz.y };
     lv_draw_label(layer, &ld, &a);
@@ -311,14 +331,16 @@ static void draw_arrow(lv_layer_t *layer, lv_point_t a, lv_point_t b, int sign, 
     if (len < 1) return;
     lv_point_t m = { (a.x + b.x) / 2, (a.y + b.y) / 2 };
     /* The right-hand normal in screen coordinates (y down) is (-dy, dx). */
-    lv_point_t tip = { (int32_t)(m.x + sign * -dy * 28 / len), (int32_t)(m.y + sign * dx * 28 / len) };
-    draw_line(layer, m, tip, c, 3, LV_OPA_COVER);
-    lv_point_t l1 = { (int32_t)(tip.x - sign * -dy * 10 / len + dx * 7 / len),
-                      (int32_t)(tip.y - sign * dx * 10 / len + dy * 7 / len) };
-    lv_point_t l2 = { (int32_t)(tip.x - sign * -dy * 10 / len - dx * 7 / len),
-                      (int32_t)(tip.y - sign * dx * 10 / len - dy * 7 / len) };
-    draw_line(layer, tip, l1, c, 3, LV_OPA_COVER);
-    draw_line(layer, tip, l2, c, 3, LV_OPA_COVER);
+    long L = UI_PX(28), B = UI_PX(10), H = UI_PX(7);
+    int lw = UI_PX(3);
+    lv_point_t tip = { (int32_t)(m.x + sign * -dy * L / len), (int32_t)(m.y + sign * dx * L / len) };
+    draw_line(layer, m, tip, c, lw, LV_OPA_COVER);
+    lv_point_t l1 = { (int32_t)(tip.x - sign * -dy * B / len + dx * H / len),
+                      (int32_t)(tip.y - sign * dx * B / len + dy * H / len) };
+    lv_point_t l2 = { (int32_t)(tip.x - sign * -dy * B / len - dx * H / len),
+                      (int32_t)(tip.y - sign * dx * B / len - dy * H / len) };
+    draw_line(layer, tip, l1, c, lw, LV_OPA_COVER);
+    draw_line(layer, tip, l2, c, lw, LV_OPA_COVER);
 }
 
 static void fill_polygon(lv_layer_t *layer, const lv_point_t *p, int n, lv_color_t c, lv_opa_t opa)
@@ -377,39 +399,39 @@ static void pic_draw_cb(lv_event_t *e)
         lv_color_t c = lv_color_hex(VG_COLOR_EV_FIELD);
         fill_polygon(layer, p, x->fields[i].n, c, sel ? LV_OPA_40 : LV_OPA_20);
         for (int k = 0; k < x->fields[i].n; ++k)
-            draw_line(layer, p[k], p[(k + 1) % x->fields[i].n], c, sel ? 3 : 2, LV_OPA_COVER);
+            draw_line(layer, p[k], p[(k + 1) % x->fields[i].n], c, UI_PX(sel ? 3 : 2), LV_OPA_COVER);
         if (d->mode == M_FIELDS)
             for (int k = 0; k < x->fields[i].n; ++k)
-                draw_dot(layer, p[k], sel ? 6 : 4, c, lv_color_hex(sel ? VG_COLOR_TEXT : VG_COLOR_OUTLINE));
+                draw_dot(layer, p[k], UI_PX(sel ? 6 : 4), c, lv_color_hex(sel ? VG_COLOR_TEXT : VG_COLOR_OUTLINE));
         char t[16];
         snprintf(t, sizeof t, "%d", i + 1);
-        draw_text(layer, (lv_point_t){ p[0].x + 6, p[0].y + 4 }, t, lv_color_hex(VG_COLOR_TEXT));
+        draw_text(layer, (lv_point_t){ p[0].x + UI_PX(6), p[0].y + UI_PX(4) }, t, lv_color_hex(VG_COLOR_TEXT));
     }
     if (d->mode == M_FIELDS && d->adding && d->new_n) {
         lv_point_t p[UI_DET_PTS];
         for (int k = 0; k < d->new_n; ++k) p[k] = to_px(&a, d->new_p[k]);
         for (int k = 0; k + 1 < d->new_n; ++k)
-            draw_line(layer, p[k], p[k + 1], lv_color_hex(VG_COLOR_EV_FIELD), 2, LV_OPA_COVER);
+            draw_line(layer, p[k], p[k + 1], lv_color_hex(VG_COLOR_EV_FIELD), UI_PX(2), LV_OPA_COVER);
         for (int k = 0; k < d->new_n; ++k)
-            draw_dot(layer, p[k], k ? 4 : 7, lv_color_hex(VG_COLOR_EV_FIELD), lv_color_hex(VG_COLOR_TEXT));
+            draw_dot(layer, p[k], UI_PX(k ? 4 : 7), lv_color_hex(VG_COLOR_EV_FIELD), lv_color_hex(VG_COLOR_TEXT));
     }
     /* Lines, their ends A and B, and the side a crossing counts toward. */
     for (int i = 0; i < x->n_lines; ++i) {
         lv_point_t p = to_px(&a, x->lines[i].a), q = to_px(&a, x->lines[i].b);
         int sel = d->mode == M_LINES && i == d->sel_line;
         lv_color_t c = lv_color_hex(VG_COLOR_EV_LINE);
-        draw_line(layer, p, q, c, sel ? 4 : 3, LV_OPA_COVER);
+        draw_line(layer, p, q, c, UI_PX(sel ? 4 : 3), LV_OPA_COVER);
         int dir = x->lines[i].dir;
         if (dir == UI_DIR_BOTH || dir == UI_DIR_AB) draw_arrow(layer, p, q, 1, c);
         if (dir == UI_DIR_BOTH || dir == UI_DIR_BA) draw_arrow(layer, p, q, -1, c);
         lv_color_t ring = lv_color_hex(sel ? VG_COLOR_TEXT : VG_COLOR_OUTLINE);
-        draw_dot(layer, p, sel ? 7 : 5, c, ring);
-        draw_dot(layer, q, sel ? 7 : 5, c, ring);
+        draw_dot(layer, p, UI_PX(sel ? 7 : 5), c, ring);
+        draw_dot(layer, q, UI_PX(sel ? 7 : 5), c, ring);
         char t[16];
         snprintf(t, sizeof t, "A%d", i + 1);
-        draw_text(layer, (lv_point_t){ p.x + 8, p.y - 20 }, t, lv_color_hex(VG_COLOR_TEXT));
+        draw_text(layer, (lv_point_t){ p.x + UI_PX(8), p.y - UI_PX(20) }, t, lv_color_hex(VG_COLOR_TEXT));
         snprintf(t, sizeof t, "B%d", i + 1);
-        draw_text(layer, (lv_point_t){ q.x + 8, q.y - 20 }, t, lv_color_hex(VG_COLOR_TEXT));
+        draw_text(layer, (lv_point_t){ q.x + UI_PX(8), q.y - UI_PX(20) }, t, lv_color_hex(VG_COLOR_TEXT));
     }
 }
 
@@ -787,11 +809,11 @@ static void det_build_kinds(det_t *d)
     for (int k = 0; k < UI_DET_KINDS; ++k) {
         lv_obj_t *row = hbox(d->kinds_box);
         lv_obj_set_width(row, LV_PCT(100));
-        lv_obj_set_height(row, 36);
+        lv_obj_set_height(row, UI_PX(36));
         int sup = x->state == UI_DET_READY && (x->supported & bit(k));
         ui_icon(row, K[k].icon, sup ? K[k].color : VG_COLOR_TEXT2);
         lv_obj_t *n = ui_label(row, K[k].name, VG_FONT_MD_LV, UI_C(TEXT));
-        lv_obj_set_width(n, 116);
+        lv_obj_set_width(n, UI_PX(116));
         if (x->state != UI_DET_READY) continue;
         if (!sup) {
             ui_label(row, "Not supported by this camera", VG_FONT_SM_LV, UI_C(TEXT2));
@@ -807,14 +829,14 @@ static void det_build_kinds(det_t *d)
         }
         if (x->sensitive & bit(k)) {
             lv_obj_t *sr = hbox(d->kinds_box);
-            lv_obj_set_style_pad_left(sr, 28, 0);
-            lv_obj_set_height(sr, 30);
+            lv_obj_set_style_pad_left(sr, UI_PX(28), 0);
+            lv_obj_set_height(sr, UI_PX(30));
             lv_obj_t *t = ui_label(sr, "Sensitivity", VG_FONT_SM_LV, UI_C(TEXT2));
-            lv_obj_set_width(t, 90);
+            lv_obj_set_width(t, UI_PX(90));
             lv_obj_t *sl = lv_slider_create(sr);
             lv_slider_set_range(sl, 0, 100);
             lv_slider_set_value(sl, x->sens[k] < 0 ? 50 : x->sens[k], LV_ANIM_OFF);
-            lv_obj_set_width(sl, 150);
+            lv_obj_set_width(sl, UI_PX(150));
             lv_obj_set_style_margin_hor(sl, VG_SPACE_SM, 0);
             ui_focus_style(sl);
             lv_group_add_obj(ui_set_group(d->s), sl);
@@ -895,7 +917,7 @@ static void det_picture(det_t *d)
     char key[16];
     snprintf(key, sizeof key, "live:%d", d->ch);
     ui_pic_t p;
-    int rc = AI()->picture(key, BOX_W, BOX_H, &p);
+    int rc = AI()->picture(key, d->box_w, d->box_h, &p);
     if (rc == 0) return;
     d->have_pic = 1;
     if (rc < 0) {
@@ -913,7 +935,7 @@ static void det_picture(det_t *d)
     d->dsc.data_size = (uint32_t)(p.w * p.h * 4);
     lv_image_set_src(d->img, &d->dsc);
     lv_obj_remove_flag(d->img, LV_OBJ_FLAG_HIDDEN);
-    int x0 = (BOX_W - p.w) / 2, y0 = (BOX_H - p.h) / 2;
+    int x0 = (d->box_w - p.w) / 2, y0 = (d->box_h - p.h) / 2;
     lv_obj_set_pos(d->img, x0, y0);
     d->prect = (lv_area_t){ x0, y0, x0 + p.w - 1, y0 + p.h - 1 };
     lv_obj_invalidate(d->pic);
@@ -965,7 +987,7 @@ static void det_switch(det_t *d, int ch)
     g_det_ch = ch;
     d->have_pic = 0;
     d->writing = 0;
-    d->prect = (lv_area_t){ 0, 0, BOX_W - 1, BOX_H - 1 };
+    d->prect = (lv_area_t){ 0, 0, d->box_w - 1, d->box_h - 1 };
     lv_obj_add_flag(d->img, LV_OBJ_FLAG_HIDDEN);
     lv_obj_remove_flag(d->nopic, LV_OBJ_FLAG_HIDDEN);
     lv_label_set_text(d->nopic, "Getting the camera's picture...");
@@ -1034,6 +1056,19 @@ static lv_obj_t *tool_btn(det_t *d, lv_obj_t *row, const char *sym, const char *
     return b;
 }
 
+/* The picture's box: what the pane leaves beside the column of kinds, and
+ * above the rows under the picture, 16:9; 576 x 324 at 100 %. */
+static void det_box(det_t *d)
+{
+    int sw = lv_display_get_horizontal_resolution(NULL), sh = lv_display_get_vertical_resolution(NULL);
+    int w = sw - NAV_W - 2 * VG_SPACE_XL - VG_SPACE_XL - KINDS_W;
+    int hmax = sh - BOX_ROOM;
+    if (w * 9 / 16 > hmax) w = hmax * 16 / 9;
+    if (w < BOX_W100) w = BOX_W100;
+    d->box_w = w & ~1;
+    d->box_h = d->box_w * 9 / 16;
+}
+
 static void *det_open(ui_set_t *s, lv_obj_t *pane)
 {
     if (!AI() || !AI()->det_get) {
@@ -1045,6 +1080,7 @@ static void *det_open(ui_set_t *s, lv_obj_t *pane)
     if (!d) return NULL;
     d->s = s;
     d->sel_line = d->sel_field = -1;
+    det_box(d);
     g_det = d;
     d->n_chans = cameras(d->chans, 16);
     if (!d->n_chans) {
@@ -1084,7 +1120,7 @@ static void *det_open(ui_set_t *s, lv_obj_t *pane)
     /* The picture, and what is drawn on it. */
     d->pic = lv_obj_create(left);
     ui_plain(d->pic);
-    lv_obj_set_size(d->pic, BOX_W, BOX_H);
+    lv_obj_set_size(d->pic, d->box_w, d->box_h);
     lv_obj_set_style_bg_color(d->pic, lv_color_black(), 0);
     lv_obj_set_style_bg_opa(d->pic, LV_OPA_COVER, 0);
     lv_obj_add_flag(d->pic, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_PRESS_LOCK);
@@ -1100,7 +1136,7 @@ static void *det_open(ui_set_t *s, lv_obj_t *pane)
     lv_obj_add_flag(d->img, LV_OBJ_FLAG_HIDDEN);
     d->nopic = ui_label(d->pic, "", VG_FONT_SM_LV, UI_C(TEXT2));
     lv_obj_center(d->nopic);
-    d->prect = (lv_area_t){ 0, 0, BOX_W - 1, BOX_H - 1 };
+    d->prect = (lv_area_t){ 0, 0, d->box_w - 1, d->box_h - 1 };
 
     d->mode_row = hbox(left);
     static const char *const MODES[3] = { "Motion area", "Lines", "Fields" };
@@ -1124,7 +1160,7 @@ static void *det_open(ui_set_t *s, lv_obj_t *pane)
     d->finish = tool_btn(d, d->tools[M_FIELDS], LV_SYMBOL_OK, "Finish", finish_cb, 0);
     tool_btn(d, d->tools[M_FIELDS], LV_SYMBOL_TRASH, "Delete", del_field_cb, 0);
     d->hint = ui_label(left, "", VG_FONT_SM_LV, UI_C(TEXT2));
-    lv_obj_set_width(d->hint, BOX_W);
+    lv_obj_set_width(d->hint, d->box_w);
     lv_label_set_long_mode(d->hint, LV_LABEL_LONG_WRAP);
 
     d->kinds_box = vbox(main);
@@ -1241,9 +1277,9 @@ typedef struct {
     ui_set_t      *s;
     int            chans[16], n_chans;
     lv_obj_t      *cam_chip[17], *kind_chip[N_KIND_CHIPS + 1], *range_dd, *count, *list, *prev, *next, *pager;
-    lv_obj_t      *thumb[ROWS], *thumb_box[ROWS];
-    lv_image_dsc_t thumb_dsc[ROWS];
-    int            row_ev[ROWS], thumb_done[ROWS];
+    lv_obj_t      *thumb[ROWS_MAX], *thumb_box[ROWS_MAX];
+    lv_image_dsc_t thumb_dsc[ROWS_MAX];
+    int            row_ev[ROWS_MAX], thumb_done[ROWS_MAX];
     lv_timer_t    *timer;
 } srch_t;
 
@@ -1384,6 +1420,7 @@ static void results_build(srch_t *k)
     if (g_q.total > g_q.n) lv_label_set_text_fmt(k->count, "%d events, the newest %d shown", g_q.total, g_q.n);
     else lv_label_set_text_fmt(k->count, "%d event%s", g_q.total, g_q.total == 1 ? "" : "s");
     int pages = (g_q.n + ROWS - 1) / ROWS;
+    if (g_q.page >= pages) g_q.page = pages ? pages - 1 : 0;      /* a page at another UI size */
     if (pages > 1) {
         lv_obj_remove_flag(k->pager, LV_OBJ_FLAG_HIDDEN);
         lv_obj_t *pl = lv_obj_get_child(k->pager, 1);
@@ -1403,12 +1440,12 @@ static void results_build(srch_t *k)
         const ui_ai_event_t *ev = &g_q.ev[i];
         lv_obj_t *row = lv_button_create(k->list);
         lv_obj_remove_style_all(row);
-        lv_obj_set_size(row, LV_PCT(100), THUMB_H + 10);
+        lv_obj_set_size(row, LV_PCT(100), THUMB_H + UI_PX(10));
         lv_obj_set_style_bg_color(row, UI_C(PANEL2), 0);
         lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
         lv_obj_set_style_bg_color(row, UI_C(HOVER), LV_STATE_HOVERED);
         lv_obj_set_style_radius(row, VG_RADIUS_SM, 0);
-        lv_obj_set_style_pad_all(row, 5, 0);
+        lv_obj_set_style_pad_all(row, UI_PX(5), 0);
         lv_obj_set_style_pad_column(row, VG_SPACE_MD, 0);
         lv_obj_add_style(row, &ui_st_focus, LV_STATE_FOCUSED);
         lv_obj_set_layout(row, LV_LAYOUT_FLEX);
@@ -1522,7 +1559,7 @@ static void *srch_open(ui_set_t *s, lv_obj_t *pane)
     lv_obj_set_width(r1, LV_PCT(100));
     lv_obj_set_flex_flow(r1, LV_FLEX_FLOW_ROW_WRAP);
     lv_obj_t *l = ui_label(r1, "Cameras", VG_FONT_MD_LV, UI_C(TEXT));
-    lv_obj_set_width(l, 90);
+    lv_obj_set_width(l, UI_PX(90));
     k->cam_chip[0] = chip(k, r1, "All", cam_chip_cb);
     for (int i = 0; i < k->n_chans; ++i) {
         char t[48];
@@ -1533,12 +1570,12 @@ static void *srch_open(ui_set_t *s, lv_obj_t *pane)
     lv_obj_set_width(r2, LV_PCT(100));
     lv_obj_set_flex_flow(r2, LV_FLEX_FLOW_ROW_WRAP);
     l = ui_label(r2, "Kinds", VG_FONT_MD_LV, UI_C(TEXT));
-    lv_obj_set_width(l, 90);
+    lv_obj_set_width(l, UI_PX(90));
     k->kind_chip[0] = chip(k, r2, "All", kind_chip_cb);
     for (int i = 0; i < N_KIND_CHIPS; ++i) k->kind_chip[i + 1] = chip(k, r2, KIND_CHIPS[i].name, kind_chip_cb);
     lv_obj_t *r3 = hbox(f);
     l = ui_label(r3, "When", VG_FONT_MD_LV, UI_C(TEXT));
-    lv_obj_set_width(l, 90);
+    lv_obj_set_width(l, UI_PX(90));
     k->range_dd = ui_set_dropdown(s, r3, RANGES, g_q.range, 200);
     lv_obj_t *go = ui_set_button(s, r3, LV_SYMBOL_EYE_OPEN, "Search");
     ui_btn_accent(go);
@@ -1604,6 +1641,7 @@ typedef struct {
     lv_obj_t      *range_dd, *cam_dd, *tiles, *chart, *axis, *table, *note;
     ui_ai_stats_t *st;
     int            ok;
+    int            chart_w, chart_h;
 } stats_t;
 
 static int g_stat_range = 2, g_stat_cam;      /* last 7 days; every camera */
@@ -1630,7 +1668,7 @@ static void chart_draw_cb(lv_event_t *e)
         for (int i = 0; i < N_SERIES; ++i) s += series_sum(k->st->by_bucket[b], SERIES[i].types);
         if (s > max) max = s;
     }
-    int top = c.y1 + 20, bottom = c.y2 - 1, h = bottom - top;
+    int top = c.y1 + UI_PX(20), bottom = c.y2 - 1, h = bottom - top;
     int slot = lv_area_get_width(&c) / n, bw = slot * 7 / 10 > 2 ? slot * 7 / 10 : 2;
     lv_color_t grid = lv_color_hex(VG_COLOR_LINE);
     for (int g = 0; g <= 4; ++g) {
@@ -1639,7 +1677,7 @@ static void chart_draw_cb(lv_event_t *e)
     }
     char t[32];
     snprintf(t, sizeof t, "%u", max);
-    draw_text(layer, (lv_point_t){ c.x1 + 2, c.y1 }, t, lv_color_hex(VG_COLOR_TEXT2));
+    draw_text(layer, (lv_point_t){ c.x1 + UI_PX(2), c.y1 }, t, lv_color_hex(VG_COLOR_TEXT2));
     for (int b = 0; b < n; ++b) {
         int x = c.x1 + b * slot + (slot - bw) / 2, y = bottom;
         for (int i = 0; i < N_SERIES; ++i) {
@@ -1661,7 +1699,7 @@ static lv_obj_t *tile(lv_obj_t *parent, const char *label, unsigned v, uint32_t 
 {
     lv_obj_t *t = lv_obj_create(parent);
     lv_obj_add_style(t, &ui_st_panel, 0);
-    lv_obj_set_size(t, 200, 72);
+    lv_obj_set_size(t, UI_PX(200), UI_PX(72));
     lv_obj_set_style_pad_all(t, VG_SPACE_SM, 0);
     lv_obj_remove_flag(t, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_t *n = ui_label(t, "", VG_FONT_XL_LV, lv_color_hex(color));
@@ -1703,7 +1741,7 @@ static void stats_build(stats_t *k)
     tile(k->tiles, "Motion", st->total[1], VG_COLOR_EV_MOTION);
     /* Under the bars: hours every third, days every one (every fifth past 10). */
     int n = st->n_buckets, every = st->bucket_s == 3600 ? 3 : n > 10 ? 5 : 1;
-    int slot = n ? CHART_W / n : CHART_W;
+    int slot = n ? k->chart_w / n : k->chart_w;
     for (int b = 0; b < n; b += every) {
         time_t t = (time_t)st->start[b];
         struct tm tm;
@@ -1718,8 +1756,11 @@ static void stats_build(stats_t *k)
     /* Per camera. */
     lv_obj_t *hr = hbox(k->table);
     static const char *const COLS[] = { "Camera", "Motion", "People", "Vehicles", "Lines and fields", "Other", "All" };
-    static const int W[] = { 220, 90, 90, 90, 140, 80, 80 };
+    /* At 100 %; as wide as the chart is, in the same proportion. */
+    static const int W100[] = { 220, 90, 90, 90, 140, 80, 80 };
+    int W[7];
     for (int c = 0; c < 7; ++c) {
+        W[c] = W100[c] * k->chart_w / CHART_W100;
         lv_obj_t *l = ui_label(hr, COLS[c], VG_FONT_SM_LV, UI_C(TEXT2));
         lv_obj_set_width(l, W[c]);
     }
@@ -1781,23 +1822,26 @@ static void *stats_open(ui_set_t *s, lv_obj_t *pane)
     for (int i = 0; i < N_SERIES; ++i) {
         lv_obj_t *sq = lv_obj_create(legend);
         ui_plain(sq);
-        lv_obj_set_size(sq, 12, 12);
+        lv_obj_set_size(sq, UI_PX(12), UI_PX(12));
         lv_obj_set_style_bg_color(sq, lv_color_hex(SERIES[i].color), 0);
         lv_obj_set_style_bg_opa(sq, LV_OPA_COVER, 0);
         lv_obj_t *l = ui_label(legend, SERIES[i].name, VG_FONT_SM_LV, UI_C(TEXT2));
         lv_obj_set_style_pad_right(l, VG_SPACE_MD, 0);
     }
+    int sw = lv_display_get_horizontal_resolution(NULL), sh = lv_display_get_vertical_resolution(NULL);
+    k->chart_w = sw - NAV_W - 2 * VG_SPACE_XL - CHART_ROOM;
+    k->chart_h = sh - CHART_REST;
     k->chart = lv_obj_create(pane);
     ui_plain(k->chart);
-    lv_obj_set_size(k->chart, CHART_W, CHART_H);
+    lv_obj_set_size(k->chart, k->chart_w, k->chart_h);
     lv_obj_add_event_cb(k->chart, chart_draw_cb, LV_EVENT_DRAW_POST, k);
     k->axis = lv_obj_create(pane);
     ui_plain(k->axis);
-    lv_obj_set_size(k->axis, CHART_W + 40, 20);
+    lv_obj_set_size(k->axis, k->chart_w + UI_PX(40), UI_PX(20));
     lv_obj_set_style_pad_top(k->axis, 0, 0);
     k->note = ui_label(pane, "", VG_FONT_SM_LV, UI_C(TEXT2));
     k->table = vbox(pane);
-    lv_obj_set_style_pad_row(k->table, 4, 0);
+    lv_obj_set_style_pad_row(k->table, UI_PX(4), 0);
     stats_build(k);
     return k;
 }
