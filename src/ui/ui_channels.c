@@ -55,7 +55,7 @@
 
 #define POLL_MS     200
 #define QUEUE_MAX   UI_DISC_MAX
-#define SCROLLBAR_W 12              /* room at the tables' right for their scroll bar */
+#define SCROLLBAR_W UI_PX(12)       /* room at the tables' right for their scroll bar */
 
 typedef struct {
     ui_page_t     *page;
@@ -166,7 +166,7 @@ static lv_obj_t *trow(lv_obj_t *table, int header)
 {
     lv_obj_t *r = lv_obj_create(table);
     ui_plain(r);
-    lv_obj_set_size(r, LV_PCT(100), header ? LV_SIZE_CONTENT : 36);
+    lv_obj_set_size(r, LV_PCT(100), header ? LV_SIZE_CONTENT : UI_PX(36));
     lv_obj_set_style_pad_ver(r, header ? VG_SPACE_XS : 0, 0);
     lv_obj_set_style_pad_hor(r, VG_SPACE_SM, 0);
     lv_obj_set_style_pad_column(r, VG_SPACE_MD, 0);
@@ -185,13 +185,13 @@ static lv_obj_t *trow(lv_obj_t *table, int header)
     return r;
 }
 
-/* A cell `w` wide (0: takes the rest). */
+/* A cell `w` wide (pixels at 100 %, scaled here; 0: takes the rest). */
 static lv_obj_t *tcell(lv_obj_t *row, const char *text, int w, lv_color_t c)
 {
     lv_obj_t *l = ui_label(row, text, VG_FONT_SM_LV, c);
     /* One line, cut with "...": a label wraps unless its height is set. */
     lv_obj_set_height(l, lv_font_get_line_height(VG_FONT_SM_LV));
-    if (w) lv_obj_set_width(l, w);
+    if (w) lv_obj_set_width(l, UI_PX(w));
     else {
         lv_obj_set_width(l, 1);
         lv_obj_set_flex_grow(l, 1);
@@ -204,7 +204,7 @@ static lv_obj_t *tcell(lv_obj_t *row, const char *text, int w, lv_color_t c)
 static lv_obj_t *tbtn(lv_obj_t *row, const char *sym, const char *text, lv_event_cb_t cb, void *u, int v)
 {
     lv_obj_t *b = ui_btn(row, sym, text);
-    lv_obj_set_height(b, 30);
+    lv_obj_set_height(b, UI_PX(30));
     lv_obj_set_style_pad_hor(b, VG_SPACE_SM, 0);
     lv_obj_set_style_text_font(b, VG_FONT_SM_LV, 0);
     lv_obj_set_user_data(b, (void *)(intptr_t)v);
@@ -231,7 +231,7 @@ static lv_obj_t *tick(lv_obj_t *row)
     lv_obj_t *b = lv_obj_create(row);
     ui_plain(b);
     ui_inert(b);
-    lv_obj_set_size(b, 20, 20);
+    lv_obj_set_size(b, UI_PX(20), UI_PX(20));
     lv_obj_set_style_border_width(b, 2, 0);
     lv_obj_set_style_radius(b, VG_RADIUS_SM, 0);
     lv_obj_set_style_bg_color(b, UI_C(ACCENT), 0);
@@ -279,7 +279,7 @@ static lv_obj_t *field(lv_obj_t *parent, ui_page_t *p, lv_obj_t *kb, const char 
     if (max) lv_textarea_set_max_length(ta, (uint32_t)max);
     lv_textarea_set_text(ta, text);
     if (secret) lv_textarea_set_password_mode(ta, 1);
-    lv_obj_set_width(ta, w);
+    lv_obj_set_width(ta, UI_PX(w));          /* w: pixels at 100 % */
     lv_obj_add_event_cb(ta, ta_click_cb, LV_EVENT_CLICKED, kb);
     ui_focus_style(ta);
     lv_group_add_obj(p->group, ta);
@@ -292,7 +292,7 @@ static lv_obj_t *labelled(lv_obj_t *parent, ui_page_t *p, lv_obj_t *kb, const ch
 {
     lv_obj_t *r = row_box(parent, VG_SPACE_LG);
     lv_obj_t *l = ui_label(r, label, VG_FONT_MD_LV, UI_C(TEXT));
-    lv_obj_set_width(l, 220);
+    lv_obj_set_width(l, UI_PX(220));
     return field(r, p, kb, text, 320, secret, accept, max);
 }
 
@@ -402,7 +402,7 @@ static void add_to_cb(lv_event_t *e)
     lv_obj_get_coords(btn, &a);
     lv_point_t at = { a.x1, a.y2 };
     lv_obj_t *panel = ui_popup_open(&at, 220);
-    lv_obj_set_style_max_height(panel, 360, 0);
+    lv_obj_set_style_max_height(panel, UI_PX(360), 0);
     lv_obj_add_flag(panel, LV_OBJ_FLAG_SCROLLABLE);
     int n = M()->item_count(c->sec), shown = 0;
     lv_obj_t *first = NULL;
@@ -436,7 +436,7 @@ static lv_obj_t *dev_row_new(chans_t *c, int i)
     static const int w[] = { 130, 56, 150, 0, 150, 140 };
     for (size_t k = 0; k < sizeof w / sizeof w[0]; ++k) tcell(r, "", w[k], UI_C(TEXT));
     lv_obj_t *b = tbtn(r, LV_SYMBOL_PLUS, "Add to...", add_to_cb, c, i);
-    lv_obj_set_width(b, 96);
+    lv_obj_set_width(b, UI_PX(96));
     return r;
 }
 
@@ -526,6 +526,25 @@ static const col_t k_ch_cols[] = {
     { "#", 28 }, { "", 20 }, { "IP address", 150 }, { "", 34 }, { "Protocol", 70 }, { "State", 150 },
     { "Channel name", 0 },
 };
+
+/* The channel table's State column: 150 px at 100 %, and at a smaller UI
+ * size at least as wide as its longest word in the smaller font
+ * ("Authentication error"), the name column giving way. */
+#define CH_COL_STATE 5
+static int state_px(void)
+{
+    int w = UI_PX(150);
+    for (int k = UI_CH_EMPTY; k < UI_CH_ERROR; ++k) {
+        ui_chan_t st;
+        memset(&st, 0, sizeof st);
+        st.status = (ui_ch_status_t)k;
+        st.configured = k != UI_CH_EMPTY;
+        lv_point_t sz;
+        lv_text_get_size(&sz, ui_chan_status_word(&st), VG_FONT_SM_LV, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+        if (sz.x + UI_PX(4) > w) w = sz.x + UI_PX(4);
+    }
+    return w;
+}
 
 /* A table's header, above its scrolled rows (so it stays). */
 static void header(lv_obj_t *parent, const col_t *cols, size_t n)
@@ -790,7 +809,7 @@ static void chan_key_cb(lv_event_t *e)
 static lv_obj_t *icon_btn(lv_obj_t *row, chans_t *c, const char *sym, lv_event_cb_t cb, int ch, lv_color_t col)
 {
     lv_obj_t *b = tbtn(row, sym, NULL, cb, c, ch);
-    lv_obj_set_width(b, 34);
+    lv_obj_set_width(b, UI_PX(34));
     lv_obj_set_style_pad_hor(b, 0, 0);
     lv_obj_set_style_text_color(b, col, 0);
     return b;
@@ -831,6 +850,7 @@ static void chans_build(chans_t *c)
             icon_btn(r, c, LV_SYMBOL_PLUS, plus_cb, ch, UI_C(ACCENT));
             tcell(r, "-", 70, UI_C(TEXT2));
             c->state_cell[ch] = tcell(r, "-", 150, UI_C(TEXT2));
+            lv_obj_set_width(c->state_cell[ch], state_px());
             tcell(r, "-", 0, UI_C(TEXT2));
             continue;
         }
@@ -839,6 +859,7 @@ static void chans_build(chans_t *c)
         icon_btn(r, c, LV_SYMBOL_CLOSE, x_cb, ch, UI_C(BAD));
         tcell(r, scheme_word(url), 70, UI_C(TEXT));
         c->state_cell[ch] = tcell(r, ui_chan_status_word(st), 150, state_color(st));
+        lv_obj_set_width(c->state_cell[ch], state_px());
         slot_value(c, ch, "name", name, sizeof name);
         int named = name[0] != 0;
         if (!named) ui_chan_title(ch, name, sizeof name);
@@ -1434,7 +1455,7 @@ void ui_channels_open_at(int target)
     pane_title(r1, &ui_icon_search, "Search");
     c->proto = lv_dropdown_create(r1);
     lv_dropdown_set_options(c->proto, "All protocols\nNETIP\nONVIF\nDHIP");
-    lv_obj_set_width(c->proto, 150);
+    lv_obj_set_width(c->proto, UI_PX(150));
     ui_focus_style(c->proto);
     lv_group_add_obj(p->group, c->proto);
     c->search = toolbar_btn(r1, c, LV_SYMBOL_REFRESH, "Search", search_cb);
@@ -1454,7 +1475,7 @@ void ui_channels_open_at(int target)
     ui_label(r2, "Show", VG_FONT_SM_LV, UI_C(TEXT2));
     c->show = lv_dropdown_create(r2);
     lv_dropdown_set_options(c->show, "All\nNot added\nAdded");
-    lv_obj_set_width(c->show, 140);
+    lv_obj_set_width(c->show, UI_PX(140));
     ui_focus_style(c->show);
     lv_group_add_obj(p->group, c->show);
     lv_obj_add_event_cb(c->show, show_cb, LV_EVENT_VALUE_CHANGED, c);
@@ -1497,8 +1518,9 @@ void ui_channels_open_at(int target)
     c->ttl = toolbar_btn(r3, c, LV_SYMBOL_KEYBOARD, "Title", title_cb);
     /* A little lower than the search pane's: four channels without scrolling. */
     lv_obj_t *cb[] = { c->clr, c->del, c->edt, c->ttl };
-    for (int i = 0; i < 4; ++i) lv_obj_set_height(cb[i], 32);
+    for (int i = 0; i < 4; ++i) lv_obj_set_height(cb[i], UI_PX(32));
     header(cp, k_ch_cols, sizeof k_ch_cols / sizeof k_ch_cols[0]);
+    lv_obj_set_width(lv_obj_get_child(lv_obj_get_child(cp, -1), CH_COL_STATE), state_px());
     c->chans = table_rows(cp, 0);
     lv_subject_add_observer_obj(&ui_subj_config, config_cb, c->chans, c);
     ui_gridnav(c->chans, LV_GRIDNAV_CTRL_NONE);
@@ -1998,7 +2020,7 @@ static lv_obj_t *man_row(man_t *m, const char *label, lv_obj_t **row)
 {
     lv_obj_t *r = row_box(m->page->body, VG_SPACE_LG);
     lv_obj_t *l = ui_label(r, label, VG_FONT_MD_LV, UI_C(TEXT));
-    lv_obj_set_width(l, 200);
+    lv_obj_set_width(l, UI_PX(200));
     if (row) *row = r;
     return r;
 }
@@ -2030,7 +2052,7 @@ static void manual_open(chans_t *c, int at)
     lv_obj_t *r = man_row(m, "Protocol", NULL);
     m->proto = lv_dropdown_create(r);
     lv_dropdown_set_options(m->proto, k_manual_opts);
-    lv_obj_set_width(m->proto, 320);
+    lv_obj_set_width(m->proto, UI_PX(320));
     ui_focus_style(m->proto);
     lv_group_add_obj(p->group, m->proto);
     lv_obj_add_event_cb(m->proto, man_proto_cb, LV_EVENT_VALUE_CHANGED, m);
@@ -2076,7 +2098,7 @@ static void manual_open(chans_t *c, int at)
     int want = at >= 0 ? at : c->target;
     if (want >= 0 && want < n) first = want;
     if (first >= 0) lv_dropdown_set_selected(m->target, (uint32_t)first);
-    lv_obj_set_width(m->target, 320);
+    lv_obj_set_width(m->target, UI_PX(320));
     ui_focus_style(m->target);
     lv_group_add_obj(p->group, m->target);
     m->name = field(man_row(m, "Name", NULL), p, m->kb, "", 320, 0, NULL, 31);
