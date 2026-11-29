@@ -7,6 +7,9 @@
  * images in tests/ui/.
  *
  *   test_ui OUTDIR
+ *   test_ui --shots OUTDIR [--scale PCT] [--lint]
+ *                       every screen (display.ui_scale PCT; --lint: what
+ *                       each shows clipped or overlapping, on stderr)
  */
 #define _DEFAULT_SOURCE
 #include <fcntl.h>
@@ -814,10 +817,144 @@ static uint32_t video_at(int x, int y)
     return scene((double)x / W, (double)y / H, 0);
 }
 
+/* --lint (with --shots): what each screenshot shows clipped or on top of
+ * other text, on stderr: a label whose text does not fit it, a widget
+ * cut off by a container that does not scroll that way, or two texts
+ * over each other. For looking at the UI's sizes (display.ui_scale), not
+ * a test: some are meant (a long name cut with dots). */
+static int g_lint;
+
+static int lint_kind(lv_obj_t *o)
+{
+    static const lv_obj_class_t *const k[] = { &lv_label_class, &lv_image_class, &lv_button_class,
+                                               &lv_textarea_class, &lv_dropdown_class, &lv_switch_class,
+                                               &lv_slider_class };
+    for (size_t i = 0; i < sizeof k / sizeof k[0]; ++i)
+        if (lv_obj_check_type(o, k[i])) return 1;
+    return 0;
+}
+
+static void lint_name(lv_obj_t *o, char *buf, size_t cap)
+{
+    lv_obj_t *l = lv_obj_check_type(o, &lv_label_class) ? o : NULL;
+    for (uint32_t i = 0; !l && i < lv_obj_get_child_count(o); ++i)
+        if (lv_obj_check_type(lv_obj_get_child(o, (int32_t)i), &lv_label_class)) l = lv_obj_get_child(o, (int32_t)i);
+    const char *t = l ? lv_label_get_text(l) : "";
+    snprintf(buf, cap, "%s '%.40s'", lv_obj_check_type(o, &lv_label_class) ? "label" : lv_obj_check_type(o, &lv_image_class) ? "image" : "widget", t ? t : "");
+    for (char *c = buf; *c; ++c)
+        if (*c == '\n') *c = ' ';
+}
+
+/* The text's own area in label `l` (left, centred or right in it). */
+static int lint_text_area(lv_obj_t *l, lv_area_t *a, int32_t *tw, int32_t *th)
+{
+    const char *t = lv_label_get_text(l);
+    if (!t || !*t) return 0;
+    const lv_font_t *f = lv_obj_get_style_text_font(l, LV_PART_MAIN);
+    lv_point_t sz;
+    int wrap = lv_label_get_long_mode(l) == LV_LABEL_LONG_WRAP;
+    lv_area_t c;
+    lv_obj_get_content_coords(l, &c);
+    lv_text_get_size(&sz, t, f, lv_obj_get_style_text_letter_space(l, 0), lv_obj_get_style_text_line_space(l, 0),
+                     wrap ? lv_area_get_width(&c) : LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    *tw = sz.x;
+    *th = sz.y;
+    *a = c;
+    int32_t w = LV_MIN(sz.x, lv_area_get_width(&c));
+    lv_text_align_t al = lv_obj_get_style_text_align(l, 0);
+    if (al == LV_TEXT_ALIGN_CENTER) a->x1 += (lv_area_get_width(&c) - w) / 2;
+    else if (al == LV_TEXT_ALIGN_RIGHT) a->x1 = c.x2 + 1 - w;
+    a->x2 = a->x1 + w - 1;
+    a->y2 = a->y1 + LV_MIN(sz.y, lv_area_get_height(&c)) - 1;
+    return 1;
+}
+
+#define LINT_LABELS 1024
+static lv_obj_t *g_lint_l[LINT_LABELS];
+static lv_area_t g_lint_a[LINT_LABELS];
+static int       g_lint_n;
+
+static void lint_obj(const char *shot_name, lv_obj_t *o)
+{
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i) lint_obj(shot_name, lv_obj_get_child(o, (int32_t)i));
+    if (!lint_kind(o) || !lv_obj_is_visible(o) || lv_obj_get_width(o) <= 0) return;
+    char nm[96];
+    lv_area_t a;
+    lv_obj_get_coords(o, &a);
+    if (lv_obj_check_type(o, &lv_label_class)) {
+        lv_area_t ta;
+        int32_t tw, th;
+        if (lint_text_area(o, &ta, &tw, &th)) {
+            int32_t cw = lv_obj_get_content_width(o), ch = lv_obj_get_content_height(o);
+            lv_label_long_mode_t m = lv_label_get_long_mode(o);
+            lint_name(o, nm, sizeof nm);
+            if (m != LV_LABEL_LONG_WRAP && tw > cw + 1)
+                fprintf(stderr, "LINT %s: %s cut: text %d px wide in %d\n", shot_name, nm, (int)tw, (int)cw);
+            else if (m == LV_LABEL_LONG_WRAP && th > ch + 1)
+                fprintf(stderr, "LINT %s: %s cut: text %d px high in %d\n", shot_name, nm, (int)th, (int)ch);
+            if (g_lint_n < LINT_LABELS) {
+                g_lint_l[g_lint_n] = o;
+                g_lint_a[g_lint_n++] = ta;
+            }
+        }
+    }
+    /* Cut off by an ancestor that does not scroll that way. */
+    for (lv_obj_t *p = lv_obj_get_parent(o); p && lv_obj_get_parent(p); p = lv_obj_get_parent(p)) {
+        if (lv_obj_has_flag(p, LV_OBJ_FLAG_OVERFLOW_VISIBLE)) continue;
+        lv_area_t pa;
+        lv_obj_get_coords(p, &pa);
+        int scroll = lv_obj_has_flag(p, LV_OBJ_FLAG_SCROLLABLE);
+        lv_dir_t dir = lv_obj_get_scroll_dir(p);
+        int hor = (a.x1 < pa.x1 - 1 || a.x2 > pa.x2 + 1) && !(scroll && (dir & LV_DIR_HOR));
+        int ver = (a.y1 < pa.y1 - 1 || a.y2 > pa.y2 + 1) && !(scroll && (dir & LV_DIR_VER));
+        if (hor || ver) {
+            lint_name(o, nm, sizeof nm);
+            fprintf(stderr, "LINT %s: %s at %d,%d %dx%d cut by its container (%d,%d %dx%d)%s%s\n", shot_name, nm,
+                    (int)a.x1, (int)a.y1, (int)lv_area_get_width(&a), (int)lv_area_get_height(&a), (int)pa.x1,
+                    (int)pa.y1, (int)lv_area_get_width(&pa), (int)lv_area_get_height(&pa), hor ? " sideways" : "",
+                    ver ? " vertically" : "");
+            break;
+        }
+    }
+    if (a.x1 < 0 || a.y1 < 0 || a.x2 >= W || a.y2 >= H) {
+        lint_name(o, nm, sizeof nm);
+        fprintf(stderr, "LINT %s: %s off the screen at %d,%d %dx%d\n", shot_name, nm, (int)a.x1, (int)a.y1,
+                (int)lv_area_get_width(&a), (int)lv_area_get_height(&a));
+    }
+}
+
+static int lint_related(lv_obj_t *a, lv_obj_t *b)
+{
+    for (lv_obj_t *p = a; p; p = lv_obj_get_parent(p))
+        if (p == b) return 1;
+    for (lv_obj_t *p = b; p; p = lv_obj_get_parent(p))
+        if (p == a) return 1;
+    return 0;
+}
+
+static void lint(const char *shot_name)
+{
+    g_lint_n = 0;
+    lint_obj(shot_name, lv_screen_active());
+    lint_obj(shot_name, lv_layer_top());
+    for (int i = 0; i < g_lint_n; ++i)
+        for (int j = i + 1; j < g_lint_n; ++j) {
+            const lv_area_t *p = &g_lint_a[i], *q = &g_lint_a[j];
+            int32_t w = LV_MIN(p->x2, q->x2) - LV_MAX(p->x1, q->x1) + 1;
+            int32_t h = LV_MIN(p->y2, q->y2) - LV_MAX(p->y1, q->y1) + 1;
+            if (w < 3 || h < 3 || lint_related(g_lint_l[i], g_lint_l[j])) continue;
+            char a[96], b[96];
+            lint_name(g_lint_l[i], a, sizeof a);
+            lint_name(g_lint_l[j], b, sizeof b);
+            fprintf(stderr, "LINT %s: %s over %s\n", shot_name, a, b);
+        }
+}
+
 static void shot(const char *name)
 {
     run(400);                           /* animations end, timers settle */
     lv_refr_now(NULL);
+    if (g_lint) lint(name);
     char path[512];
     snprintf(path, sizeof path, "%s/%s.ppm", g_out, name);
     FILE *f = fopen(path, "wb");
@@ -4340,10 +4477,21 @@ static int below_screen(lv_obj_t *o)
     return a.y1 >= H;
 }
 
+static int g_scale_opt;                  /* --scale N: display.ui_scale for the screenshots */
+
+/* display.* as `json` has it, the rest default; display.ui_scale kept at
+ * --scale's. */
 static int put_display(const char *json)
 {
     schema_errors_t e;
     memset(&e, 0, sizeof e);
+    char buf[1024];
+    if (g_scale_opt && !strstr(json, "ui_scale")) {
+        const char *open = strchr(json, '{');
+        snprintf(buf, sizeof buf, "{\"ui_scale\":%d%s%s", g_scale_opt, open && open[1] != '}' ? "," : "",
+                 open ? open + 1 : "}");
+        json = buf;
+    }
     int rc = config_put_json("display", json, strlen(json), &e);
     run(300);                                   /* the generation is polled */
     return rc;
@@ -6652,6 +6800,13 @@ static int setup(int channels, const char *json, char *path, size_t cap)
         fclose(f);
     }
     CHECK(config_init(path) == 0, "config");
+    if (g_scale_opt) {
+        char js[48];
+        snprintf(js, sizeof js, "{\"ui_scale\":%d}", g_scale_opt);
+        schema_errors_t e;
+        memset(&e, 0, sizeof e);
+        CHECK(config_put_json("display", js, strlen(js), &e) == CONFIG_OK, "ui_scale %d", g_scale_opt);
+    }
     lv_init();
     lv_tick_set_cb(fake_ms);
     lv_display_t *disp = lv_display_create(W, H);
@@ -8470,6 +8625,10 @@ int main(int argc, char **argv)
     if (argc > 2 && !strcmp(argv[1], "--shots")) {
         g_out = argv[2];
         g_shots = 1;
+        for (int i = 3; i < argc; ++i) {
+            if (!strcmp(argv[i], "--scale") && i + 1 < argc) g_scale_opt = atoi(argv[++i]);
+            else if (!strcmp(argv[i], "--lint")) g_lint = 1;
+        }
         mkdir(g_out, 0755);                     /* may be there */
         setenv("TZ", "UTC", 1);
         tzset();
