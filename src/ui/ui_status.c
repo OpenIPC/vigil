@@ -696,10 +696,7 @@ static void fill_share(stat_t *s)
     set_text(t->line1, a);
     set_color(t->line1, L_WARN);
     if (full >= 0) {
-        char u[24], z[24];
-        ui_set_size_text(st->share[full].used, u, sizeof u);
-        ui_set_size_text(st->share[full].size, z, sizeof z);
-        snprintf(b, sizeof b, "%s: %s / %s used", st->share[full].name, u, z);
+        snprintf(b, sizeof b, "%s: %d %% full", st->share[full].name, (full_pm + 5) / 10);
         set_text(t->line2, b);
         set_color(t->line2, level(full_pm, FULL_WARN, FULL_BAD) == L_OK ? L_DIM : level(full_pm, FULL_WARN, FULL_BAD));
     } else {

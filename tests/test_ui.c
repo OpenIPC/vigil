@@ -3171,7 +3171,7 @@ static void test_system(void)
     CHECK(find("12 d 04 h back", 0) && find("recording, 2.0 Mbit/s", 0) && find("waiting for disk, 0 kbit/s", 0) &&
               find("Writing 2.0 Mbit/s", 0),
           "Status: record depth and state per target");
-    CHECK(find("Not mounted: archive", 0) && find("backup: 380.0 GB / 500.0 GB used", 0) &&
+    CHECK(find("Not mounted: archive", 0) && find("backup: 76 % full", 0) &&
               find("3 d 04:05", 0) && find("vigild running 1 d 02:00", 0),
           "Status: the shares, uptime");
     shot("operation_status");
