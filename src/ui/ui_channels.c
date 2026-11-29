@@ -6,16 +6,24 @@
  *             Add, Change IP..., Mass change..., Auto add all, Manual
  *             add; Select all (the rows shown), Show: All, Not added,
  *             Added (on a channel: a camera's address is the device's);
- *             the user and password Add uses
- *   Channels  the bandwidth the cameras bring in now, every stream, against
- *             what the chip is rated for (hal_caps max_in_kbps; amber
- *             from 80 %, red over it); every channel: a check box, the
- *             camera's address, X (delete its camera, asked first) or +
- *             on an empty one (the one device checked above, else Manual
- *             add for that channel), protocol, state, name. Clear (every
- *             camera), Delete (the checked channels'), Edit (one checked:
- *             the camera form) and Title (one checked: its name on the
- *             screen, in a dialog) act on the channels checked
+ *             the user and password Add uses. Each device: its number,
+ *             a check box, address, port, MAC, vendor and model,
+ *             protocols, status, Preview (its picture in a popup, the
+ *             model's worker fetching it with those credentials) and
+ *             Add to... (a menu of the empty channels)
+ *   Channels  the bandwidth the cameras bring in, every stream, averaged
+ *             (BW_TAU_MS) and shown every BW_SHOW_MS, against what the
+ *             chip is rated for (hal_caps max_in_kbps; amber from 80 %,
+ *             red over it); every channel: its number, a check box (the
+ *             header's checks every channel or none), the camera's
+ *             address, Op (edit: the camera form; delete its camera,
+ *             asked first; on an empty one, + instead of delete: the one
+ *             device checked above, else Manual add for that channel),
+ *             protocol, state, name, Diag (the link to its camera in a
+ *             window: round trips, loss, a graph, its bitrate and
+ *             streams). Clear (every camera), Delete (the checked
+ *             channels') and Title (one checked: its name on the screen,
+ *             in a dialog) act on the channels checked
  *
  * A search shows each device the moment it answers: the page polls the
  * model's generation (disc_gen) and reads the devices only when it moved.
@@ -32,16 +40,18 @@
  *
  * A device row's "Add to..." opens a small menu of the empty channels.
  * Change IP, Mass change and Auto add are pages of their own with the
- * credentials and the result of the job. All network work is a discovery
- * job of the model's (ui_model.h): this page starts one and follows it on
- * a timer; the screen never waits.
+ * credentials and the result of the job. All network work is the
+ * model's (ui_model.h): discovery jobs, Diag's probes and Preview's
+ * pictures, each on a thread of the app's; this page starts them and
+ * follows them on a timer, the screen never waits.
  *
  * Keyboard: Tab goes Back, the search row, Select all, Show, the
  * credentials, the device table, the channel pane's buttons, the channel
- * table, the header's actions. In the device table the arrows move and
- * Enter or Space checks a device; in the channel table Enter or Space
- * checks a channel, E edits it, Delete deletes its camera (X), A or +
- * puts the device checked above on an empty one (+).
+ * table's header check box, the channel table, the header's actions. In
+ * the device table the arrows move and Enter or Space checks a device, V
+ * previews it; in the channel table Enter or Space checks a channel, E
+ * edits it, Delete deletes its camera, A or + puts the device checked
+ * above on an empty one (+), D opens its Diag window.
  */
 #define _DEFAULT_SOURCE
 #include <stdio.h>
@@ -56,6 +66,13 @@
 #define POLL_MS     200
 #define QUEUE_MAX   UI_DISC_MAX
 #define SCROLLBAR_W UI_PX(12)       /* room at the tables' right for their scroll bar */
+/* The bandwidth: each stream's rate (the core's own 2 s average) averaged
+ * again, exponentially with this time constant (the last 30 s carry 95 %
+ * of it), and the figure on the screen changed only this often, so it
+ * reads as a level, not a flicker. */
+#define BW_TAU_MS   10000
+#define BW_SHOW_MS  5000
+#define ICON_COL    34              /* an icon column's width at 100 % */
 
 typedef struct {
     ui_page_t     *page;
@@ -65,7 +82,8 @@ typedef struct {
     lv_obj_t      *add, *chip, *mass, *autoadd, *manual, *all, *show;
     lv_obj_t      *devs, *chans, *empty;
     lv_obj_t      *bw, *chint;      /* the channel pane's bandwidth and hint */
-    lv_obj_t      *clr, *del, *edt, *ttl;
+    lv_obj_t      *clr, *del, *ttl;
+    lv_obj_t      *ch_all;          /* the channel table's header check box */
     lv_obj_t      *state_cell[UI_MAX_CHANNELS];
     lv_obj_t      *name_cell[UI_MAX_CHANNELS];  /* no name configured: the camera's, when it says */
     lv_timer_t    *timer;
@@ -89,6 +107,11 @@ typedef struct {
     char           q_err[96];
     int            pick_ch;         /* "Add to..." menu: the device's index */
     unsigned       gen;
+    /* Each channel's streams (main, sub) in kbit/s: averaged, and as shown. */
+    double         bw_avg[UI_MAX_CHANNELS][2];
+    unsigned       bw_shown[UI_MAX_CHANNELS][2];
+    uint32_t       bw_t, bw_shown_t;
+    int            bw_seeded;
 } chans_t;
 
 static chans_t *g_ch;               /* the open page, for the model's job timer */
@@ -205,8 +228,40 @@ static lv_obj_t *tbtn(lv_obj_t *row, const char *sym, const char *text, lv_event
 {
     lv_obj_t *b = ui_btn(row, sym, text);
     lv_obj_set_height(b, UI_PX(30));
+    lv_obj_set_style_min_height(b, 0, 0);           /* a row is lower than a button */
     lv_obj_set_style_pad_hor(b, VG_SPACE_SM, 0);
     lv_obj_set_style_text_font(b, VG_FONT_SM_LV, 0);
+    lv_obj_set_user_data(b, (void *)(intptr_t)v);
+    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, u);
+    return b;
+}
+
+/* A column of icon buttons `w` wide (at 100 %), the buttons centred. */
+static lv_obj_t *icon_col(lv_obj_t *row, int w)
+{
+    lv_obj_t *o = lv_obj_create(row);
+    ui_plain(o);
+    ui_ring_room(o);
+    lv_obj_set_size(o, UI_PX(w), LV_PCT(100));
+    lv_obj_set_layout(o, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(o, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(o, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(o, VG_SPACE_XS, 0);
+    ui_inert(o);
+    return o;
+}
+
+/* A row's icon button: a small square with the icon in `rgb`; `v` its
+ * user data (the channel, the device). */
+static lv_obj_t *ibtn(lv_obj_t *parent, const lv_image_dsc_t *img, uint32_t rgb, lv_event_cb_t cb, void *u, int v)
+{
+    lv_obj_t *b = ui_btn(parent, NULL, NULL);
+    lv_obj_delete(lv_obj_get_child(b, 0));          /* the empty label: the icon instead */
+    lv_obj_set_size(b, UI_PX(30), UI_PX(30));
+    lv_obj_set_style_min_height(b, 0, 0);
+    lv_obj_set_style_pad_all(b, 0, 0);
+    lv_obj_set_style_opa(b, LV_OPA_40, LV_STATE_DISABLED);
+    ui_icon(b, img, rgb);
     lv_obj_set_user_data(b, (void *)(intptr_t)v);
     lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, u);
     return b;
@@ -376,10 +431,14 @@ static void dev_click_cb(lv_event_t *e)
     lv_async_call(toggle_async, lv_obj_get_user_data(lv_event_get_current_target(e)));
 }
 
+static void preview_open(chans_t *c, int i);
+
 static void dev_key_cb(lv_event_t *e)
 {
-    if (lv_event_get_key(e) != ' ') return;
-    lv_async_call(toggle_async, lv_obj_get_user_data(lv_event_get_target(e)));
+    uint32_t k = lv_event_get_key(e);
+    void *i = lv_obj_get_user_data(lv_event_get_target(e));
+    if (k == ' ') lv_async_call(toggle_async, i);
+    else if ((k == 'v' || k == 'V') && g_ch) preview_open(g_ch, (int)(intptr_t)i);
 }
 
 static void assign_start(chans_t *c, const char *key, int ch, int replace);
@@ -425,6 +484,14 @@ static void add_to_cb(lv_event_t *e)
     ui_popup_place(&at);
 }
 
+static void dev_preview_cb(lv_event_t *e)
+{
+    preview_open(lv_event_get_user_data(e), (int)(intptr_t)lv_obj_get_user_data(lv_event_get_current_target(e)));
+}
+
+/* A device row's children. */
+enum { DEV_NUM, DEV_TICK, DEV_IP, DEV_PORT, DEV_MAC, DEV_VM, DEV_PROTOS, DEV_STATUS, DEV_PREVIEW, DEV_ADD };
+
 /* A device row: its cells, empty until dev_row_set fills them. */
 static lv_obj_t *dev_row_new(chans_t *c, int i)
 {
@@ -432,21 +499,26 @@ static lv_obj_t *dev_row_new(chans_t *c, int i)
     lv_obj_set_user_data(r, (void *)(intptr_t)i);
     lv_obj_add_event_cb(r, dev_click_cb, LV_EVENT_CLICKED, c);
     lv_obj_add_event_cb(r, dev_key_cb, LV_EVENT_KEY, c);
+    tcell(r, "", 28, UI_C(TEXT2));
     tick(r);
     static const int w[] = { 130, 56, 150, 0, 150, 140 };
     for (size_t k = 0; k < sizeof w / sizeof w[0]; ++k) tcell(r, "", w[k], UI_C(TEXT));
+    lv_obj_t *pv = ibtn(icon_col(r, 64), &ui_icon_row_preview, VG_COLOR_TEXT, dev_preview_cb, c, i);
+    if (!M()->preview_start) lv_obj_add_state(pv, LV_STATE_DISABLED);
     lv_obj_t *b = tbtn(r, LV_SYMBOL_PLUS, "Add to...", add_to_cb, c, i);
     lv_obj_set_width(b, UI_PX(96));
     return r;
 }
 
-/* Row `r` shows c->dev[i]; only what changed is set. */
-static void dev_row_set(chans_t *c, lv_obj_t *r, int i)
+/* Row `r`, the table's `k`th, shows c->dev[i]; only what changed is set. */
+static void dev_row_set(chans_t *c, lv_obj_t *r, int k, int i)
 {
     const ui_disc_dev_t *d = &c->dev[i];
     lv_obj_set_user_data(r, (void *)(intptr_t)i);                     /* the filter moves rows */
-    lv_obj_set_user_data(lv_obj_get_child(r, 7), (void *)(intptr_t)i);
-    char port[16], vm[160], pr[48], st[32];
+    lv_obj_set_user_data(lv_obj_get_child(r, DEV_ADD), (void *)(intptr_t)i);
+    lv_obj_set_user_data(lv_obj_get_child(lv_obj_get_child(r, DEV_PREVIEW), 0), (void *)(intptr_t)i);
+    char num[8], port[16], vm[160], pr[48], st[32];
+    snprintf(num, sizeof num, "%d", k + 1);
     snprintf(port, sizeof port, "%d", d->port);
     const char *who = d->model[0] ? d->model : d->name;
     snprintf(vm, sizeof vm, "%s%s%s", d->vendor, d->vendor[0] && who[0] ? " / " : "", who);
@@ -455,14 +527,15 @@ static void dev_row_set(chans_t *c, lv_obj_t *r, int i)
     else snprintf(st, sizeof st, "%s", d->stale ? "No answer" : "New");
     /* Not heard by the last search: dimmed until it answers. */
     lv_color_t text = d->stale ? UI_C(TEXT2) : UI_C(TEXT);
-    tick_set(lv_obj_get_child(r, 0), is_checked(c, d->key));
-    label_set(lv_obj_get_child(r, 1), d->ip, text);
-    label_set(lv_obj_get_child(r, 2), d->port ? port : "-", text);
-    label_set(lv_obj_get_child(r, 3), d->mac[0] ? d->mac : "-", text);
-    label_set(lv_obj_get_child(r, 4), vm[0] ? vm : "-", text);
-    label_set(lv_obj_get_child(r, 5), pr, text);
-    label_set(lv_obj_get_child(r, 6), st, d->stale ? UI_C(TEXT2) : d->channel ? UI_C(OK) : UI_C(ACCENT));
-    lv_obj_t *b = lv_obj_get_child(r, 7);
+    label_set(lv_obj_get_child(r, DEV_NUM), num, UI_C(TEXT2));
+    tick_set(lv_obj_get_child(r, DEV_TICK), is_checked(c, d->key));
+    label_set(lv_obj_get_child(r, DEV_IP), d->ip, text);
+    label_set(lv_obj_get_child(r, DEV_PORT), d->port ? port : "-", text);
+    label_set(lv_obj_get_child(r, DEV_MAC), d->mac[0] ? d->mac : "-", text);
+    label_set(lv_obj_get_child(r, DEV_VM), vm[0] ? vm : "-", text);
+    label_set(lv_obj_get_child(r, DEV_PROTOS), pr, text);
+    label_set(lv_obj_get_child(r, DEV_STATUS), st, d->stale ? UI_C(TEXT2) : d->channel ? UI_C(OK) : UI_C(ACCENT));
+    lv_obj_t *b = lv_obj_get_child(r, DEV_ADD);
     if (!!d->channel != lv_obj_has_state(b, LV_STATE_DISABLED)) {
         if (d->channel) lv_obj_add_state(b, LV_STATE_DISABLED);
         else lv_obj_remove_state(b, LV_STATE_DISABLED);
@@ -507,7 +580,7 @@ static void devs_build(chans_t *c)
     int rows = (int)lv_obj_get_child_count(t);
     for (int k = rows - 1; k >= c->n_shown; --k) lv_obj_delete(lv_obj_get_child(t, k));
     for (int k = rows; k < c->n_shown; ++k) dev_row_new(c, c->shown[k]);
-    for (int k = 0; k < c->n_shown; ++k) dev_row_set(c, lv_obj_get_child(t, k), c->shown[k]);
+    for (int k = 0; k < c->n_shown; ++k) dev_row_set(c, lv_obj_get_child(t, k), k, c->shown[k]);
     /* LVGL redraws only the rows added or taken: the scroll bar, beside
      * them, would keep its old length (or not appear). */
     if (rows != c->n_shown) lv_obj_invalidate(t);
@@ -519,18 +592,19 @@ typedef struct {
 } col_t;
 
 static const col_t k_dev_cols[] = {
-    { "", 20 }, { "IP address", 130 }, { "Port", 56 }, { "MAC", 150 }, { "Vendor / model", 0 },
-    { "Protocols", 150 }, { "Status", 140 }, { "", 96 },
+    { "#", 28 }, { "", 20 }, { "IP address", 130 }, { "Port", 56 }, { "MAC", 150 }, { "Vendor / model", 0 },
+    { "Protocols", 150 }, { "Status", 140 }, { "Preview", 64 }, { "", 96 },
 };
+/* The Op column: two icon buttons (edit; delete, or + on an empty channel). */
+#define OP_COL 68
 static const col_t k_ch_cols[] = {
-    { "#", 28 }, { "", 20 }, { "IP address", 150 }, { "", 34 }, { "Protocol", 70 }, { "State", 150 },
-    { "Channel name", 0 },
+    { "#", 28 }, { "", 20 }, { "IP address", 150 }, { "", OP_COL }, { "Protocol", 70 }, { "State", 150 },
+    { "Channel name", 0 }, { "Diag", 48 },
 };
 
 /* The channel table's State column: 150 px at 100 %, and at a smaller UI
  * size at least as wide as its longest word in the smaller font
  * ("Authentication error"), the name column giving way. */
-#define CH_COL_STATE 5
 static int state_px(void)
 {
     int w = UI_PX(150);
@@ -546,13 +620,19 @@ static int state_px(void)
     return w;
 }
 
-/* A table's header, above its scrolled rows (so it stays). */
-static void header(lv_obj_t *parent, const col_t *cols, size_t n)
+/* A table's header, above its scrolled rows (so it stays); an icon
+ * column's word centred over its buttons. */
+static lv_obj_t *header(lv_obj_t *parent, const col_t *cols, size_t n)
 {
     lv_obj_t *h = trow(parent, 1);
     lv_obj_set_style_pad_hor(h, VG_SPACE_SM + VG_SPACE_XS, 0);  /* the rows' own and their container's */
     lv_obj_set_style_pad_right(h, VG_SPACE_SM + SCROLLBAR_W, 0);
-    for (size_t i = 0; i < n; ++i) tcell(h, cols[i].t, cols[i].w, UI_C(TEXT2));
+    for (size_t i = 0; i < n; ++i) {
+        lv_obj_t *l = tcell(h, cols[i].t, cols[i].w, UI_C(TEXT2));
+        if (!strcmp(cols[i].t, "Diag") || !strcmp(cols[i].t, "Preview"))
+            lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+    }
+    return h;
 }
 
 /* ---- the channel table ---------------------------------------------------------------- */
@@ -766,15 +846,49 @@ static void rm_one(chans_t *c, int ch)
     rm_ask(c, pick);
 }
 
-/* A row's X (its camera deleted) and + (one put there). */
-static void x_cb(lv_event_t *e)
+/* A row's Op: edit (the camera form, a new camera on an empty channel),
+ * delete its camera (asked first), + on an empty one; and its Diag. */
+static int btn_ch(lv_event_t *e) { return (int)(intptr_t)lv_obj_get_user_data(lv_event_get_current_target(e)); }
+
+static void edit_cb(lv_event_t *e)
 {
-    rm_one(lv_event_get_user_data(e), (int)(intptr_t)lv_obj_get_user_data(lv_event_get_target(e)));
+    chans_t *c = lv_event_get_user_data(e);
+    ui_form_open_slot(c->sec, btn_ch(e));
 }
 
-static void plus_cb(lv_event_t *e)
+static void x_cb(lv_event_t *e) { rm_one(lv_event_get_user_data(e), btn_ch(e)); }
+
+static void plus_cb(lv_event_t *e) { plus_on(lv_event_get_user_data(e), btn_ch(e)); }
+
+static void diag_open(chans_t *c, int ch);
+
+static void diag_cb(lv_event_t *e) { diag_open(lv_event_get_user_data(e), btn_ch(e)); }
+
+/* A channel row's children. */
+enum { CH_NUM, CH_TICK, CH_IP, CH_OP, CH_PROTO, CH_STATE, CH_NAME, CH_DIAG };
+
+/* The header's check box shows whether every channel is checked. */
+static void all_sync(chans_t *c)
 {
-    plus_on(lv_event_get_user_data(e), (int)(intptr_t)lv_obj_get_user_data(lv_event_get_target(e)));
+    int n = n_channels(), on = n > 0;
+    for (int ch = 0; ch < n; ++ch)
+        if (!c->ch_checked[ch]) on = 0;
+    if (on != (lv_obj_get_child(c->ch_all, 0) != NULL)) tick_set(c->ch_all, on);
+}
+
+/* ... and checks every channel, or none when every one is. */
+static void all_cb(lv_event_t *e)
+{
+    chans_t *c = lv_event_get_user_data(e);
+    int n = n_channels(), all = n > 0;
+    for (int ch = 0; ch < n; ++ch)
+        if (!c->ch_checked[ch]) all = 0;
+    for (int ch = 0; ch < n; ++ch) {
+        c->ch_checked[ch] = (char)!all;
+        lv_obj_t *row = lv_obj_get_child(c->chans, ch);
+        if (row) tick_set(lv_obj_get_child(row, CH_TICK), !all);
+    }
+    buttons_sync(c);
 }
 
 static void chan_toggle(chans_t *c, lv_obj_t *row)
@@ -782,7 +896,7 @@ static void chan_toggle(chans_t *c, lv_obj_t *row)
     int ch = (int)(intptr_t)lv_obj_get_user_data(row);
     if (ch < 0 || ch >= UI_MAX_CHANNELS) return;
     c->ch_checked[ch] = !c->ch_checked[ch];
-    tick_set(lv_obj_get_child(row, 1), c->ch_checked[ch]);
+    tick_set(lv_obj_get_child(row, CH_TICK), c->ch_checked[ch]);
     buttons_sync(c);
 }
 
@@ -803,16 +917,7 @@ static void chan_key_cb(lv_event_t *e)
     else if (k == 'e' || k == 'E') ui_form_open_slot(c->sec, ch);
     else if (k == LV_KEY_DEL) rm_one(c, ch);
     else if (k == 'a' || k == 'A' || k == '+') plus_on(c, ch);
-}
-
-/* A row's X or +: a small square button. */
-static lv_obj_t *icon_btn(lv_obj_t *row, chans_t *c, const char *sym, lv_event_cb_t cb, int ch, lv_color_t col)
-{
-    lv_obj_t *b = tbtn(row, sym, NULL, cb, c, ch);
-    lv_obj_set_width(b, UI_PX(34));
-    lv_obj_set_style_pad_hor(b, 0, 0);
-    lv_obj_set_style_text_color(b, col, 0);
-    return b;
+    else if ((k == 'd' || k == 'D') && !slot_empty(c, ch)) diag_open(c, ch);
 }
 
 static void chans_build(chans_t *c)
@@ -845,29 +950,37 @@ static void chans_build(chans_t *c)
         tick_set(tick(r), c->ch_checked[ch]);
         slot_value(c, ch, "url", url, sizeof url);
         const ui_chan_t *st = ui_channel(ch);
-        if (!url[0]) {
+        int empty = !url[0];
+        if (empty) {
             tcell(r, "Empty", 150, UI_C(TEXT2));
-            icon_btn(r, c, LV_SYMBOL_PLUS, plus_cb, ch, UI_C(ACCENT));
-            tcell(r, "-", 70, UI_C(TEXT2));
-            c->state_cell[ch] = tcell(r, "-", 150, UI_C(TEXT2));
-            lv_obj_set_width(c->state_cell[ch], state_px());
+        } else {
+            url_host(url, host, sizeof host);
+            tcell(r, host, 150, UI_C(TEXT));
+        }
+        lv_obj_t *op = icon_col(r, OP_COL);
+        ibtn(op, &ui_icon_row_edit, VG_COLOR_TEXT, edit_cb, c, ch);
+        if (empty) ibtn(op, &ui_icon_row_add, VG_COLOR_ACCENT, plus_cb, c, ch);
+        else ibtn(op, &ui_icon_row_delete, VG_COLOR_BAD, x_cb, c, ch);
+        tcell(r, empty ? "-" : scheme_word(url), 70, empty ? UI_C(TEXT2) : UI_C(TEXT));
+        c->state_cell[ch] = tcell(r, empty ? "-" : ui_chan_status_word(st), 150, empty ? UI_C(TEXT2) : state_color(st));
+        lv_obj_set_width(c->state_cell[ch], state_px());
+        if (empty) {
             tcell(r, "-", 0, UI_C(TEXT2));
+            icon_col(r, 48);
             continue;
         }
-        url_host(url, host, sizeof host);
-        tcell(r, host, 150, UI_C(TEXT));
-        icon_btn(r, c, LV_SYMBOL_CLOSE, x_cb, ch, UI_C(BAD));
-        tcell(r, scheme_word(url), 70, UI_C(TEXT));
-        c->state_cell[ch] = tcell(r, ui_chan_status_word(st), 150, state_color(st));
-        lv_obj_set_width(c->state_cell[ch], state_px());
         slot_value(c, ch, "name", name, sizeof name);
         int named = name[0] != 0;
         if (!named) ui_chan_title(ch, name, sizeof name);
         lv_obj_t *nc = tcell(r, name, 0, UI_C(TEXT));
         if (!named) c->name_cell[ch] = nc;
+        /* A local input has no link to look at. */
+        lv_obj_t *b = ibtn(icon_col(r, 48), &ui_icon_row_diag, VG_COLOR_TEXT, diag_cb, c, ch);
+        if (!M()->diag_start || !strncmp(url, "capture:", 8)) lv_obj_add_state(b, LV_STATE_DISABLED);
     }
     if (first) ui_gridnav_focus(t, first);
     lv_obj_scroll_to_y(t, sy, LV_ANIM_OFF);
+    all_sync(c);
 }
 
 /* The states only, every poll. */
@@ -893,12 +1006,36 @@ static void mbps(char *out, size_t cap, unsigned kbps, int round)
     else snprintf(out, cap, "%u.%u", (kbps + 50) / 1000, (kbps + 50) % 1000 / 100);
 }
 
-/* What the cameras bring in now, every stream, against what the chip is
+/* Each stream's rate into its average, every poll; the figures shown
+ * move every BW_SHOW_MS (the first at once). 1 when they did. */
+static int bw_sample(chans_t *c)
+{
+    uint32_t now = lv_tick_get();
+    double a = 1;                       /* the first sample is the average */
+    if (c->bw_seeded) {
+        uint32_t dt = now - c->bw_t;
+        a = (double)dt / (BW_TAU_MS + dt);
+    }
+    for (int ch = 0; ch < n_channels(); ++ch) {
+        const ui_chan_t *st = ui_channel(ch);
+        c->bw_avg[ch][0] += (st->main_kbps - c->bw_avg[ch][0]) * a;
+        c->bw_avg[ch][1] += (st->sub_kbps - c->bw_avg[ch][1]) * a;
+    }
+    c->bw_t = now;
+    if (c->bw_seeded && now - c->bw_shown_t < BW_SHOW_MS) return 0;
+    c->bw_seeded = 1;
+    c->bw_shown_t = now;
+    for (int ch = 0; ch < n_channels(); ++ch)
+        for (int k = 0; k < 2; ++k) c->bw_shown[ch][k] = (unsigned)(c->bw_avg[ch][k] + 0.5);
+    return 1;
+}
+
+/* What the cameras bring in, every stream, against what the chip is
  * rated for: amber from 80 %, red over it. */
 static void bw_sync(chans_t *c)
 {
     unsigned now = 0, max = M()->max_in_kbps;
-    for (int ch = 0; ch < n_channels(); ++ch) now += ui_channel(ch)->main_kbps + ui_channel(ch)->sub_kbps;
+    for (int ch = 0; ch < n_channels(); ++ch) now += c->bw_shown[ch][0] + c->bw_shown[ch][1];
     char a[16], b[16], t[48];
     mbps(a, sizeof a, now, 0);
     if (max) {
@@ -921,13 +1058,6 @@ static void delete_cb(lv_event_t *e)
 {
     chans_t *c = lv_event_get_user_data(e);
     rm_ask(c, c->ch_checked);
-}
-
-static void edit_ch_cb(lv_event_t *e)
-{
-    chans_t *c = lv_event_get_user_data(e);
-    int ch;
-    if (chans_checked(c, NULL, &ch) == 1) ui_form_open_slot(c->sec, ch);
 }
 
 /* Title: the channel's name on the screen, in a small dialog. */
@@ -1034,6 +1164,401 @@ static void title_cb(lv_event_t *e)
         lv_obj_add_event_cb(g_title.osk, title_osk_cb, LV_EVENT_READY, NULL);
         lv_obj_add_event_cb(g_title.osk, title_osk_cb, LV_EVENT_CANCEL, NULL);
     }
+    ui_popup_place(NULL);
+}
+
+static void creds(const chans_t *c, const char **user, const char **pass);
+
+/* ---- Diag: a camera's link ------------------------------------------------------------ */
+
+/* The window: what the model's prober says, read every DIAG_POLL_MS; the
+ * camera's bitrate is the bandwidth's figure (averaged, moving every
+ * BW_SHOW_MS), its streams the channel's states. Closed (Close, back, a
+ * click outside), the probing stops. */
+#define DIAG_POLL_MS 250
+
+static struct {
+    chans_t   *c;
+    int        ch;
+    lv_obj_t  *panel, *how, *note, *err, *graph, *rate, *main_s, *sub_s;
+    lv_obj_t  *val[5];              /* min, avg, max, jitter, loss */
+    lv_timer_t *timer;
+    ui_diag_t  d;
+    unsigned   gen, rate_t;
+} g_diag;
+
+/* Microseconds as milliseconds: "0.42 ms", "12.3 ms", "143 ms"; "-". */
+static void ms_text(char *out, size_t cap, int us)
+{
+    if (us < 0) snprintf(out, cap, "-");
+    else if (us < 10000) snprintf(out, cap, "%d.%02d ms", us / 1000, us % 1000 / 10);
+    else if (us < 100000) snprintf(out, cap, "%d.%d ms", us / 1000, us % 1000 / 100);
+    else snprintf(out, cap, "%d ms", (us + 500) / 1000);
+}
+
+/* The graph's top: 1, 2 or 5 x 10^n ms, the first above the highest
+ * round trip (with an eighth of room); 1 ms at least. */
+static int graph_top_us(const ui_diag_t *d)
+{
+    static const int m[] = { 1, 2, 5 };
+    int max = 0;
+    for (int i = 0; i < d->n; ++i)
+        if (d->rtt_us[i] > max) max = d->rtt_us[i];
+    long need = max + max / 8;
+    for (long dec = 1000; dec < 100000000; dec *= 10)
+        for (int k = 0; k < 3; ++k)
+            if (m[k] * dec >= need) return (int)(m[k] * dec);
+    return 100000000;
+}
+
+static void diag_line(lv_layer_t *layer, int x1, int y1, int x2, int y2, lv_color_t col, int w)
+{
+    lv_draw_line_dsc_t l;
+    lv_draw_line_dsc_init(&l);
+    l.color = col;
+    l.width = w;
+    l.round_start = l.round_end = 1;
+    l.p1 = (lv_point_precise_t){ x1, y1 };
+    l.p2 = (lv_point_precise_t){ x2, y2 };
+    lv_draw_line(layer, &l);
+}
+
+/* The round trips of the window, newest at the right; a lost probe is a
+ * red mark at the top. */
+static void graph_draw_cb(lv_event_t *e)
+{
+    lv_layer_t *layer = lv_event_get_layer(e);
+    const ui_diag_t *d = &g_diag.d;
+    lv_area_t a;
+    lv_obj_get_content_coords(lv_event_get_current_target(e), &a);
+    int w = lv_area_get_width(&a), h = lv_area_get_height(&a);
+    int top = graph_top_us(d);
+    for (int g = 0; g <= 2; ++g) {
+        int y = a.y2 - h * g / 2;
+        diag_line(layer, a.x1, y, a.x2, y, UI_C(LINE), 1);
+    }
+    char t[24];
+    ms_text(t, sizeof t, top);
+    lv_draw_label_dsc_t ld;
+    lv_draw_label_dsc_init(&ld);
+    ld.color = UI_C(TEXT2);
+    ld.font = VG_FONT_SM_LV;
+    ld.text = t;
+    ld.text_local = 1;
+    lv_area_t ta = { a.x1 + UI_PX(4), a.y1 + UI_PX(2), a.x1 + UI_PX(160), a.y1 + UI_PX(2) + lv_font_get_line_height(ld.font) };
+    lv_draw_label(layer, &ld, &ta);
+    int px = -1, py = 0;
+    for (int i = 0; i < d->n; ++i) {
+        int x = a.x1 + (int)((long)(w - 1) * (UI_DIAG_HIST - d->n + i) / (UI_DIAG_HIST - 1));
+        int v = d->rtt_us[i];
+        if (v < 0) {
+            diag_line(layer, x, a.y1, x, a.y1 + h / 4, UI_C(BAD), UI_PX(2));
+            px = -1;
+            continue;
+        }
+        int y = a.y2 - (int)((long long)v * h / top);
+        if (y < a.y1) y = a.y1;
+        if (px >= 0) diag_line(layer, px, py, x, y, UI_C(ACCENT), UI_PX(2));
+        else diag_line(layer, x, y, x, y, UI_C(ACCENT), UI_PX(2));
+        px = x;
+        py = y;
+    }
+}
+
+/* One stream's state in words: "Live, H.265 1920x1080 25 fps". */
+static void stream_text(const ui_chan_t *st, int sub, char *out, size_t cap)
+{
+    ui_chan_t one;
+    memset(&one, 0, sizeof one);
+    one.configured = 1;
+    one.status = sub ? st->sub_status : st->main_status;
+    snprintf(one.state, sizeof one.state, "%s", sub ? st->sub_state : st->main_state);
+    if (sub && one.status == UI_CH_EMPTY) {
+        snprintf(out, cap, "not running");
+        return;
+    }
+    int shown = !strcmp(st->view, sub ? "sub" : "main");
+    if (one.status == UI_CH_LIVE && shown && st->width)
+        snprintf(out, cap, "%s, %s %ux%u %u fps", ui_chan_status_word(&one), st->codec, st->width, st->height, st->fps);
+    else snprintf(out, cap, "%s", ui_chan_status_word(&one));
+}
+
+static void diag_rate(void)
+{
+    chans_t *c = g_diag.c;
+    int ch = g_diag.ch;
+    char t[96], a[16], b[16], m[16];
+    unsigned mk = c->bw_shown[ch][0], sk = c->bw_shown[ch][1];
+    mbps(m, sizeof m, mk + sk, 0);
+    mbps(a, sizeof a, mk, 0);
+    mbps(b, sizeof b, sk, 0);
+    snprintf(t, sizeof t, "%s Mbps  (main %s, sub %s)", m, a, b);
+    label_set(g_diag.rate, t, UI_C(TEXT));
+    const ui_chan_t *st = ui_channel(ch);
+    stream_text(st, 0, t, sizeof t);
+    label_set(g_diag.main_s, t, st->main_status == UI_CH_LIVE ? UI_C(OK) : UI_C(TEXT2));
+    stream_text(st, 1, t, sizeof t);
+    label_set(g_diag.sub_s, t, st->sub_status == UI_CH_LIVE ? UI_C(OK) : UI_C(TEXT2));
+}
+
+static void diag_show(void)
+{
+    const ui_diag_t *d = &g_diag.d;
+    char t[160];
+    if (d->method[0]) snprintf(t, sizeof t, "%s  by %s", d->target, d->method);
+    else snprintf(t, sizeof t, "%s", d->running ? d->target : "Not probing");
+    label_set(g_diag.how, t, UI_C(TEXT2));
+    label_set(g_diag.note, d->note, UI_C(WARN));
+    label_set(g_diag.err, d->error, UI_C(BAD));
+    /* Each line there only when it says something. */
+    lv_obj_t *opt[] = { g_diag.note, g_diag.err };
+    for (int k = 0; k < 2; ++k) {
+        int empty = !lv_label_get_text(opt[k])[0];
+        if (empty != lv_obj_has_flag(opt[k], LV_OBJ_FLAG_HIDDEN)) {
+            if (empty) lv_obj_add_flag(opt[k], LV_OBJ_FLAG_HIDDEN);
+            else lv_obj_remove_flag(opt[k], LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+    int v[4] = { d->min_us, d->avg_us, d->max_us, d->jitter_us };
+    for (int k = 0; k < 4; ++k) {
+        ms_text(t, sizeof t, v[k]);
+        label_set(g_diag.val[k], t, UI_C(TEXT));
+    }
+    if (d->sent) snprintf(t, sizeof t, "%d.%d %%  (%d of %d)", d->loss_permille / 10, d->loss_permille % 10, d->lost, d->sent);
+    else snprintf(t, sizeof t, "-");
+    label_set(g_diag.val[4], t, d->lost ? UI_C(BAD) : UI_C(TEXT));
+    lv_obj_invalidate(g_diag.graph);
+}
+
+static void diag_poll_cb(lv_timer_t *t)
+{
+    (void)t;
+    if (!g_diag.panel) return;
+    if (M()->diag_get) M()->diag_get(&g_diag.d);
+    if (g_diag.d.gen != g_diag.gen || !g_diag.d.running) {
+        g_diag.gen = g_diag.d.gen;
+        diag_show();
+    }
+    if (g_diag.c->bw_shown_t != g_diag.rate_t) {
+        g_diag.rate_t = g_diag.c->bw_shown_t;
+        diag_rate();
+    }
+}
+
+/* The window gone, however it was closed: the probing stops. */
+static void diag_gone_cb(lv_event_t *e)
+{
+    (void)e;
+    if (M()->diag_stop) M()->diag_stop();
+    if (g_diag.timer) lv_timer_delete(g_diag.timer);
+    memset(&g_diag, 0, sizeof g_diag);
+}
+
+static void diag_close_cb(lv_event_t *e)
+{
+    (void)e;
+    ui_popup_close();
+}
+
+/* "Label: value" in a column of the stats row. */
+static lv_obj_t *stat(lv_obj_t *row, const char *label)
+{
+    lv_obj_t *col = lv_obj_create(row);
+    ui_plain(col);
+    lv_obj_set_size(col, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_flex_grow(col, 1);
+    lv_obj_set_layout(col, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
+    ui_label(col, label, VG_FONT_SM_LV, UI_C(TEXT2));
+    lv_obj_t *v = ui_label(col, "-", VG_FONT_MD_LV, UI_C(TEXT));
+    ui_tnum(v);
+    return v;
+}
+
+static lv_obj_t *kv(lv_obj_t *panel, const char *k)
+{
+    lv_obj_t *r = row_box(panel, VG_SPACE_MD);
+    lv_obj_t *l = ui_label(r, k, VG_FONT_SM_LV, UI_C(TEXT2));
+    lv_obj_set_width(l, UI_PX(120));
+    lv_obj_t *v = ui_label(r, "", VG_FONT_SM_LV, UI_C(TEXT));
+    lv_obj_set_flex_grow(v, 1);
+    lv_label_set_long_mode(v, LV_LABEL_LONG_DOT);
+    return v;
+}
+
+static void diag_open(chans_t *c, int ch)
+{
+    if (!M()->diag_start || ch < 0 || ch >= n_channels() || slot_empty(c, ch)) return;
+    char err[96] = "";
+    if (M()->diag_start(ch, err, sizeof err) < 0) {
+        ui_toast(UI_TOAST_BAD, "Diag: %s", err[0] ? err : "cannot start");
+        return;
+    }
+    lv_obj_t *panel = ui_popup_open(NULL, 640);
+    memset(&g_diag, 0, sizeof g_diag);
+    g_diag.c = c;
+    g_diag.ch = ch;
+    g_diag.panel = panel;
+    lv_obj_set_style_pad_all(panel, VG_SPACE_LG, 0);
+    lv_obj_set_style_pad_row(panel, VG_SPACE_SM, 0);
+    lv_obj_add_event_cb(panel, diag_gone_cb, LV_EVENT_DELETE, NULL);
+    char t[64], ref[16];
+    ui_chan_ref(ch, ref, sizeof ref);
+    lv_obj_t *r = row_box(panel, VG_SPACE_SM);
+    ui_icon(r, &ui_icon_row_diag, VG_COLOR_ACCENT);
+    snprintf(t, sizeof t, "%s: link diagnostics", ref);
+    ui_label(r, t, VG_FONT_LG_LV, UI_C(TEXT));
+    g_diag.how = ui_label(panel, "", VG_FONT_SM_LV, UI_C(TEXT2));
+    g_diag.note = ui_label(panel, "", VG_FONT_SM_LV, UI_C(WARN));
+    lv_obj_set_width(g_diag.note, LV_PCT(100));
+    lv_label_set_long_mode(g_diag.note, LV_LABEL_LONG_WRAP);
+    lv_obj_t *sr = row_box(panel, VG_SPACE_MD);
+    static const char *const names[5] = { "RTT min", "avg", "max", "Jitter", "Loss" };
+    for (int k = 0; k < 5; ++k) g_diag.val[k] = stat(sr, names[k]);
+    lv_obj_set_flex_grow(lv_obj_get_parent(g_diag.val[4]), 2);     /* "4.4 %  (2 of 45)" */
+    g_diag.graph = lv_obj_create(panel);
+    ui_plain(g_diag.graph);
+    lv_obj_set_size(g_diag.graph, LV_PCT(100), UI_PX(120));
+    lv_obj_set_style_bg_color(g_diag.graph, UI_C(BG), 0);
+    lv_obj_set_style_bg_opa(g_diag.graph, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(g_diag.graph, VG_RADIUS_SM, 0);
+    lv_obj_set_style_pad_all(g_diag.graph, VG_SPACE_XS, 0);
+    lv_obj_add_event_cb(g_diag.graph, graph_draw_cb, LV_EVENT_DRAW_MAIN_END, NULL);
+    ui_label(panel, "The last 2 minutes, a probe a second; red: no answer", VG_FONT_SM_LV, UI_C(TEXT2));
+    g_diag.err = ui_label(panel, "", VG_FONT_SM_LV, UI_C(BAD));
+    g_diag.rate = kv(panel, "Bitrate");
+    g_diag.main_s = kv(panel, "Main stream");
+    g_diag.sub_s = kv(panel, "Sub-stream");
+    lv_obj_t *br = row_box(panel, VG_SPACE_MD);
+    lv_obj_set_flex_align(br, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_t *close = ui_btn(br, LV_SYMBOL_CLOSE, "Close");
+    lv_obj_add_event_cb(close, diag_close_cb, LV_EVENT_CLICKED, NULL);
+    ui_popup_focus(br, close, LV_GRIDNAV_CTRL_NONE);
+    if (M()->diag_get) M()->diag_get(&g_diag.d);
+    g_diag.gen = g_diag.d.gen;
+    g_diag.rate_t = c->bw_shown_t;
+    diag_show();
+    diag_rate();
+    g_diag.timer = lv_timer_create(diag_poll_cb, DIAG_POLL_MS, NULL);
+    ui_popup_place(NULL);
+}
+
+/* ---- Preview: a device found, before it is added ------------------------------------ */
+
+/* The popup: the model's worker brings the device's pictures with the
+ * page's credentials; each new one is copied into the popup's buffer and
+ * shown. Closed, the worker stops and the buffer goes. */
+#define PREVIEW_POLL_MS 100
+#define PREVIEW_W       640         /* the picture's box at 100 % */
+#define PREVIEW_H       360
+
+static struct {
+    lv_obj_t      *panel, *box, *img, *msg;
+    lv_timer_t    *timer;
+    uint32_t      *px;
+    int            w, h;
+    size_t         cap;
+    unsigned       have;
+    lv_image_dsc_t dsc;
+} g_pv;
+
+static void preview_poll_cb(lv_timer_t *t)
+{
+    (void)t;
+    if (!g_pv.panel || !M()->preview_get) return;
+    ui_preview_t st;
+    if (M()->preview_get(&st, g_pv.have, g_pv.px, g_pv.cap)) {
+        g_pv.have = st.gen;
+        lv_image_cache_drop(&g_pv.dsc);
+        g_pv.dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
+        g_pv.dsc.header.cf = LV_COLOR_FORMAT_XRGB8888;
+        g_pv.dsc.header.w = (uint32_t)st.w;
+        g_pv.dsc.header.h = (uint32_t)st.h;
+        g_pv.dsc.header.stride = (uint32_t)st.w * 4;
+        g_pv.dsc.data = (const uint8_t *)g_pv.px;
+        g_pv.dsc.data_size = (uint32_t)(st.w * st.h * 4);
+        lv_image_set_src(g_pv.img, &g_pv.dsc);
+        lv_obj_center(g_pv.img);
+        lv_obj_remove_flag(g_pv.img, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_invalidate(g_pv.img);
+    }
+    char m[160];
+    lv_color_t col = UI_C(TEXT2);
+    if (st.state == UI_PREVIEW_FAILED) {
+        snprintf(m, sizeof m, LV_SYMBOL_WARNING "  No picture: %s", st.msg);
+        col = UI_C(BAD);
+    } else if (st.state == UI_PREVIEW_LIVE) {
+        snprintf(m, sizeof m, "%s, %dx%d shown, %u picture%s%s%s", st.how, st.w, st.h, st.frames,
+                 st.frames == 1 ? "" : "s", st.msg[0] ? "; " : "", st.msg);
+        if (st.msg[0]) col = UI_C(WARN);
+    } else {
+        snprintf(m, sizeof m, LV_SYMBOL_REFRESH "  %s...", st.msg[0] ? st.msg : "connecting");
+    }
+    label_set(g_pv.msg, m, col);
+}
+
+static void preview_gone_cb(lv_event_t *e)
+{
+    (void)e;
+    if (M()->preview_stop) M()->preview_stop();
+    if (g_pv.timer) lv_timer_delete(g_pv.timer);
+    if (g_pv.img) lv_image_cache_drop(&g_pv.dsc);
+    free(g_pv.px);
+    memset(&g_pv, 0, sizeof g_pv);
+}
+
+static void preview_open(chans_t *c, int i)
+{
+    if (!M()->preview_start || i < 0 || i >= c->n_dev) return;
+    const ui_disc_dev_t *d = &c->dev[i];
+    const char *user, *pass;
+    creds(c, &user, &pass);
+    int bw = UI_PX(PREVIEW_W), bh = UI_PX(PREVIEW_H);
+    size_t cap = (size_t)bw * (size_t)bh;
+    /* Outside LVGL's heap: a picture is most of a megabyte. */
+    uint32_t *px = malloc(cap * sizeof *px);
+    char err[96] = "";
+    if (!px || M()->preview_start(d->key, user, pass, bw, bh, err, sizeof err) < 0) {
+        free(px);
+        ui_toast(UI_TOAST_BAD, "Preview: %s", err[0] ? err : "out of memory");
+        return;
+    }
+    lv_obj_t *panel = ui_popup_open(NULL, PREVIEW_W + 48);
+    memset(&g_pv, 0, sizeof g_pv);
+    g_pv.panel = panel;
+    g_pv.px = px;
+    g_pv.cap = cap;
+    lv_obj_set_style_pad_all(panel, VG_SPACE_LG, 0);
+    lv_obj_set_style_pad_row(panel, VG_SPACE_SM, 0);
+    lv_obj_add_event_cb(panel, preview_gone_cb, LV_EVENT_DELETE, NULL);
+    lv_obj_t *r = row_box(panel, VG_SPACE_SM);
+    ui_icon(r, &ui_icon_row_preview, VG_COLOR_ACCENT);
+    char t[200];
+    const char *who = d->model[0] ? d->model : d->name;
+    snprintf(t, sizeof t, "%s%s%s%s%s", d->ip, d->vendor[0] || who[0] ? "  " : "", d->vendor,
+             d->vendor[0] && who[0] ? " / " : "", who);
+    lv_obj_t *tl = ui_label(r, t, VG_FONT_LG_LV, UI_C(TEXT));
+    lv_obj_set_flex_grow(tl, 1);
+    lv_label_set_long_mode(tl, LV_LABEL_LONG_DOT);
+    g_pv.box = lv_obj_create(panel);
+    ui_plain(g_pv.box);
+    lv_obj_set_size(g_pv.box, bw, bh);
+    lv_obj_set_style_bg_color(g_pv.box, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(g_pv.box, LV_OPA_COVER, 0);
+    g_pv.img = lv_image_create(g_pv.box);
+    lv_obj_add_flag(g_pv.img, LV_OBJ_FLAG_HIDDEN);
+    g_pv.msg = ui_label(panel, "", VG_FONT_SM_LV, UI_C(TEXT2));
+    lv_obj_set_width(g_pv.msg, LV_PCT(100));
+    lv_label_set_long_mode(g_pv.msg, LV_LABEL_LONG_DOT);
+    snprintf(t, sizeof t, "As user %s, the credentials Add would use", user);
+    ui_label(panel, t, VG_FONT_SM_LV, UI_C(TEXT2));
+    lv_obj_t *br = row_box(panel, VG_SPACE_MD);
+    lv_obj_set_flex_align(br, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_t *close = ui_btn(br, LV_SYMBOL_CLOSE, "Close");
+    lv_obj_add_event_cb(close, diag_close_cb, LV_EVENT_CLICKED, NULL);
+    ui_popup_focus(br, close, LV_GRIDNAV_CTRL_NONE);
+    preview_poll_cb(NULL);
+    g_pv.timer = lv_timer_create(preview_poll_cb, PREVIEW_POLL_MS, NULL);
     ui_popup_place(NULL);
 }
 
@@ -1267,8 +1792,8 @@ static void buttons_sync(chans_t *c)
     int n = chans_checked(c, &cams, &first);
     enable(c->clr, cams_all > 0);
     enable(c->del, cams > 0);
-    enable(c->edt, n == 1);
     enable(c->ttl, n == 1 && cams == 1);
+    all_sync(c);
     char t[96];
     if (n) snprintf(t, sizeof t, "%d checked", n);
     else if (c->target >= 0) snprintf(t, sizeof t, "Channel %d: check a device above, then + on its row.", c->target + 1);
@@ -1374,7 +1899,7 @@ static void poll_cb(lv_timer_t *t)
     }
     devices_poll(c);
     chans_states(c);
-    bw_sync(c);
+    if (bw_sample(c)) bw_sync(c);
     buttons_sync(c);
 }
 
@@ -1445,12 +1970,12 @@ void ui_channels_open_at(int target)
     lv_obj_set_style_pad_row(p->body, VG_SPACE_MD, 0);
     c->kb = osk_for(p);
 
-    /* Search, and Channels below, sharing the page 3:2 (the search pane's
-     * two rows of controls take room from its list), both lists scrolled
-     * inside: a search can find dozens of devices, a board has 16 channels. */
+    /* Search, and Channels below, sharing the page equally, both lists
+     * scrolled inside: a search can find dozens of devices, a board has
+     * 16 channels. */
     lv_obj_t *sp = pane(p->body);
     lv_obj_set_height(sp, 1);
-    lv_obj_set_flex_grow(sp, 3);
+    lv_obj_set_flex_grow(sp, 1);
     lv_obj_t *r1 = row_box(sp, VG_SPACE_SM);
     pane_title(r1, &ui_icon_search, "Search");
     c->proto = lv_dropdown_create(r1);
@@ -1498,9 +2023,10 @@ void ui_channels_open_at(int target)
     /* Channels */
     lv_obj_t *cp = pane(p->body);
     lv_obj_set_height(cp, 1);
-    lv_obj_set_flex_grow(cp, 2);
-    /* Its title, the bandwidth the cameras take now against the chip's,
-     * a hint, and the buttons for the channels checked. */
+    lv_obj_set_flex_grow(cp, 1);
+    /* Its title, the bandwidth the cameras take against the chip's, a
+     * hint, and the buttons for the channels checked (each row's Op has
+     * its own edit and delete). */
     lv_obj_t *r3 = row_box(cp, VG_SPACE_SM);
     ui_label(r3, "Channels", VG_FONT_LG_LV, UI_C(TEXT));
     lv_obj_t *bl = ui_label(r3, "Bandwidth", VG_FONT_SM_LV, UI_C(TEXT2));
@@ -1514,13 +2040,21 @@ void ui_channels_open_at(int target)
     lv_label_set_long_mode(c->chint, LV_LABEL_LONG_DOT);
     c->clr = toolbar_btn(r3, c, LV_SYMBOL_TRASH, "Clear", clear_all_cb);
     c->del = toolbar_btn(r3, c, LV_SYMBOL_CLOSE, "Delete", delete_cb);
-    c->edt = toolbar_btn(r3, c, LV_SYMBOL_EDIT, "Edit", edit_ch_cb);
     c->ttl = toolbar_btn(r3, c, LV_SYMBOL_KEYBOARD, "Title", title_cb);
     /* A little lower than the search pane's: four channels without scrolling. */
-    lv_obj_t *cb[] = { c->clr, c->del, c->edt, c->ttl };
-    for (int i = 0; i < 4; ++i) lv_obj_set_height(cb[i], UI_PX(32));
-    header(cp, k_ch_cols, sizeof k_ch_cols / sizeof k_ch_cols[0]);
-    lv_obj_set_width(lv_obj_get_child(lv_obj_get_child(cp, -1), CH_COL_STATE), state_px());
+    lv_obj_t *cb[] = { c->clr, c->del, c->ttl };
+    for (int i = 0; i < 3; ++i) lv_obj_set_height(cb[i], UI_PX(32));
+    lv_obj_t *ch_h = header(cp, k_ch_cols, sizeof k_ch_cols / sizeof k_ch_cols[0]);
+    lv_obj_set_width(lv_obj_get_child(ch_h, CH_STATE), state_px());
+    /* Its check box: every channel, or none. */
+    lv_obj_delete(lv_obj_get_child(ch_h, CH_TICK));
+    c->ch_all = tick(ch_h);
+    lv_obj_move_to_index(c->ch_all, CH_TICK);
+    lv_obj_add_flag(c->ch_all, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_ext_click_area(c->ch_all, VG_SPACE_XS);
+    lv_obj_add_style(c->ch_all, &ui_st_focus, LV_STATE_FOCUSED);
+    lv_obj_add_event_cb(c->ch_all, all_cb, LV_EVENT_CLICKED, c);
+    lv_group_add_obj(p->group, c->ch_all);
     c->chans = table_rows(cp, 0);
     lv_subject_add_observer_obj(&ui_subj_config, config_cb, c->chans, c);
     ui_gridnav(c->chans, LV_GRIDNAV_CTRL_NONE);
@@ -1536,6 +2070,7 @@ void ui_channels_open_at(int target)
     devs_build(c);
     chans_build(c);
     if (M()->disc_job) M()->disc_job(c->jb);
+    bw_sample(c);
     bw_sync(c);
     buttons_sync(c);
     c->timer = lv_timer_create(poll_cb, POLL_MS, c);
