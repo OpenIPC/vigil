@@ -2668,6 +2668,58 @@ static void open_form(const char *key)
     run(100);
 }
 
+/* A camera's URLs (as the model shows them) back into the add window's
+ * fields: every form the window builds, and what it cannot hold. */
+static void test_cam_url(void)
+{
+    ui_manual_t m;
+    CHECK(ui_manual_from_url("netip://admin:***@192.168.1.30:34567/?ch=1&stream=main", "", NULL, &m) ==
+                  UI_URL_EXACT &&
+              m.kind == UI_MANUAL_NETIP && !strcmp(m.host, "192.168.1.30") && m.port == 34567 &&
+              !strcmp(m.user, "admin") && !strcmp(m.pass, "***") && m.dev_channel == 2,
+          "netip: %s:%d %s ch %d", m.host, m.port, m.user, m.dev_channel);
+    CHECK(ui_manual_from_url("netip://cam.local/", "", NULL, &m) == UI_URL_EXACT && m.kind == UI_MANUAL_NETIP &&
+              m.port == 34567 && !m.user[0] && !m.pass[0] && m.dev_channel == 1,
+          "netip, nothing but the host");
+    CHECK(ui_manual_from_url("netip://u:***@h/?stream=main&ch=3", "netip://u:***@h:34567/?ch=3&stream=extra", NULL,
+                             &m) == UI_URL_EXACT && m.dev_channel == 4,
+          "netip: its derived sub-stream written out");
+    CHECK(ui_manual_from_url("netip://h/?ch=0&stream=extra", "", NULL, &m) == UI_URL_NONE, "netip: extra as main");
+    CHECK(ui_manual_from_url("netip://h/?ch=0&stream=main", "netip://other/?ch=0&stream=extra", NULL, &m) ==
+              UI_URL_NONE, "netip: a sub-stream of its own");
+    CHECK(ui_manual_from_url("netip://h/?ch=0&x=1", "", NULL, &m) == UI_URL_NONE, "netip: another parameter");
+    CHECK(ui_manual_from_url("rtsp://op:***@nvr:554/cam/realmonitor?channel=3&subtype=0",
+                             "rtsp://op:***@nvr/cam/realmonitor?channel=3&subtype=1", NULL, &m) == UI_URL_EXACT &&
+              m.kind == UI_MANUAL_DAHUA && m.dev_channel == 3 && m.port == 554 && !strcmp(m.user, "op"),
+          "dahua, channel %d", m.dev_channel);
+    CHECK(ui_manual_from_url("rtsp://op:***@nvr/cam/realmonitor?channel=3&subtype=0", "", NULL, &m) ==
+                  UI_URL_EXACT &&
+              m.kind == UI_MANUAL_RTSP && !strcmp(m.main_path, "/cam/realmonitor?channel=3&subtype=0"),
+          "dahua's path without its sub-stream: plain RTSP, as it is");
+    CHECK(ui_manual_from_url("rtsp://admin:***@10.0.0.5:554/Streaming/Channels/101",
+                             "rtsp://admin:***@10.0.0.5/Streaming/Channels/102",
+                             "http://10.0.0.5:8080/onvif/device_service", &m) == UI_URL_EXACT &&
+              m.kind == UI_MANUAL_ONVIF && m.port == 8080 && !strcmp(m.main_path, "/Streaming/Channels/101") &&
+              !strcmp(m.sub_path, "/Streaming/Channels/102"),
+          "onvif: its device service's port, the paths kept for RTSP");
+    CHECK(ui_manual_from_url("rtsp://10.0.0.5/x", "", "http://10.0.0.9/onvif/device_service", &m) == UI_URL_EXACT &&
+              m.kind == UI_MANUAL_RTSP, "an ONVIF address on another host: RTSP");
+    CHECK(ui_manual_from_url("rtsp://10.0.0.6:8554", "", NULL, &m) == UI_URL_EXACT && m.kind == UI_MANUAL_RTSP &&
+              m.port == 8554 && !m.user[0] && !strcmp(m.main_path, "/"), "rtsp, no path: /");
+    CHECK(ui_manual_from_url("rtsp://a:***@h/m", "rtsp://a:***@h2/s", NULL, &m) == UI_URL_WHOLE &&
+              !strcmp(m.main_path, "/m") && !strcmp(m.sub_path, "rtsp://a:***@h2/s"),
+          "a sub-stream elsewhere: whole");
+    CHECK(ui_manual_from_url("rtsp://a:***@h/x?k=v@w", "", NULL, &m) == UI_URL_WHOLE && m.kind == UI_MANUAL_RTSP &&
+              !strcmp(m.host, "h") && !strcmp(m.main_path, "rtsp://a:***@h/x?k=v@w") && !m.user[0],
+          "an '@' past the host: whole");
+    CHECK(ui_manual_from_url("rtsp://[fe80::1]/x", "", NULL, &m) == UI_URL_NONE, "IPv6");
+    CHECK(ui_manual_from_url("capture:0", "", NULL, &m) == UI_URL_NONE &&
+              ui_manual_from_url("", "", NULL, &m) == UI_URL_NONE &&
+              ui_manual_from_url("http://h/x", "", NULL, &m) == UI_URL_NONE &&
+              ui_manual_from_url("rtsp://h:99999/x", "", NULL, &m) == UI_URL_NONE,
+          "capture:N, empty, http, a bad port");
+}
+
 static void test_layout_math(void)
 {
     ui_cell_t c[UI_LAYOUT_MAX];
@@ -9920,6 +9972,7 @@ int main(int argc, char **argv)
     setenv("TZ", "UTC", 1);
     tzset();
     test_layout_math();
+    test_cam_url();
 
     /* More channels than the test platform has: each in a process of its
      * own, since LVGL and the UI are set up once per process. */
