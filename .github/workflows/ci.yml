@@ -1,6 +1,13 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 name: ci
-on: [push, pull_request]
+# main only: its pushes and the pull requests into it. The development
+# branches (nvr-dev and the feature branches) are built and tested
+# locally before they are merged.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
 jobs:
   ci:
     name: CI
