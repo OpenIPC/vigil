@@ -79,6 +79,7 @@ defaults, commented.
 | `cameras[].onvif_url` | `http://…`, no user or password | `""` | Its ONVIF device service, for the events (the URL's user and password log in). Empty: found from its address. Set when a camera is added over ONVIF. |
 | `cameras[].snapshot_url` | `http://…`, no user or password | `""` | Where the camera gives a JPEG over HTTP, for a camera with neither NETIP's nor ONVIF's snapshot (the URL's user and password log in, Digest or Basic). Empty: NETIP's or ONVIF's ([Snapshots](#snapshots)). |
 | `cameras[].snapshot_on_event` | `off`, `on` | `off` | Take `snapshot.event_count` pictures when the camera reports an event. |
+| `cameras[].ai_push` | `auto`, `plates`, `people`, `faces`, `all`, `off` | `auto` | A `netip://` camera's AI detections with their pictures, asked for over its NETIP connection ([Camera events](#camera-events), AI push) and kept in the images share ([Event images](#event-images)): `auto` licence plates and people, `all` plates, people and faces. A kind the camera refuses is asked again an hour later. Changes without reconnecting the streams. |
 | `cameras[].record_sub` | `off`, `on` | `off` | Record its sub-stream too, beside the main stream and by the same schedule ([recording.md](recording.md#sub-streams)): for playback over slow links, four cameras at once, an H.264 copy of an H.265 camera, a low-resolution copy kept longer. Changes without reconnecting the streams. |
 | `record.path` | absolute path, no `.` or `..` | `""` | Where streams are recorded: the pool of chunks and its index ([recording.md](recording.md)). Empty: no recording. Used only on a disk: see [Where recordings may go](#where-recordings-may-go). |
 | `record.segment` | integer 10..3600 | 60 | Local inputs only (a DVR board's own encoder, recorded as files of their own): segment length in seconds. |
@@ -93,6 +94,7 @@ defaults, commented.
 | `record.sub_share` | integer 0..90 | 0 | Percent of a full pool the recorded sub-streams keep; the main streams keep the rest, and each kind loses its own oldest video inside its part, so the sub-streams outlive the main ones. 0: no split, the oldest video goes first whichever stream it is ([recording.md](recording.md#sub-streams)). |
 | `record.pre_s` | integer 0..30 | 5 | Motion-only hours (`M`): a recording starts this long before the event, from the seconds kept in memory (whole GOPs, so up to one GOP more; all cameras' buffers share 16 MiB, and the busiest get less when they do not fit). 0: from the event. |
 | `record.post_s` | integer 0..3600 | 10 | Motion-only hours: a recording goes on this long after the camera's last detection ends. An alarm rule's record action keeps its own `alarm_actions.record_post`; the later end counts. Events closer than `pre_s` + `post_s` are one recording. |
+| `record.images_pct` | integer 0..20 | 1 | The share of the recording disk kept for the pictures the cameras send with their AI detections (`vigil-images` beside the recording directory; [recording.md](recording.md#event-images)). A pool made or grown leaves it free; an older pool is not made smaller (the share is then what is free beside it). The oldest day goes when they would take more. 0: none kept. |
 | `snapshot.path` | absolute path, no `.` or `..` | `""` | Where snapshots are kept, on a disk or a USB stick (judged like `record.path`). Empty: next to `record.path` (`/mnt/sda1/rec` → `/mnt/sda1/snapshots`; inside it when its parent is not on the disk). |
 | `snapshot.source` | `auto`, `camera`, `nvr` | `auto` | Where the screen's and the events' pictures come from ([Snapshots](#snapshots)). |
 | `snapshot.max_mb` | integer 0..1000000 | 1024 | The snapshot directory's size; the oldest go past it. 0: no limit (the disk's own space is the limit). |
@@ -659,7 +661,7 @@ every connection. An NVR's or DVR's other channels' alarms are left out
 | `VideoMotion` | `motion` |
 | `HumanDetect`, `appEventHumanDetectAlarm` (OpenIPC majestic) | `human` |
 | `FaceDetect` | `face` |
-| `CarShapeDetect` | `vehicle` |
+| `CarShapeDetect`, `PlateDetect` (a licence plate read) | `vehicle` |
 | `VideoLoss` | `video_loss` |
 | `VideoBlind` | `tamper` |
 | `LocalAlarm` | `alarm_input` |
@@ -668,6 +670,53 @@ every connection. An NVR's or DVR's other channels' alarms are left out
 A camera that refuses AlarmSet is logged once and streams on. Some XM
 firmwares accept it and push nothing: they send alarms only to the alarm
 server of their own settings.
+
+**NETIP AI push.** The same connection asks for the camera's AI
+detections with their pictures (`cameras[].ai_push`, whatever `events`
+says): `OPIntelAnalysePushImg` Start (msgid 2060) per kind, `CarPlate`,
+`HumanDetection`, `Face` (else `FDR`), both pictures (`ImgTypeMsk` 3),
+one at a time, each answered 2061. Each detection is then pushed as one
+record per picture (the frame, the target): a person's or a face's is an
+event of its kind (a moment), a plate a plate ([Licence plates](#licence-plates)),
+their pictures kept ([Event images](#event-images)). The push's msgid is
+not known yet: vigild recognises a record by what it holds and logs the
+msgid once (`CAM1 <host>: AI push (OPIntelAnalysePushImg) records arrive
+as msgid N`). A kind the camera refuses (or does not answer within 5 s)
+is logged once and asked again an hour later; one of a kind vigil does
+not know is logged once and dropped. Turning a kind off sends Stop.
+
+The wire, from OpenIPC/majestic#375 (`src/core/ai_push.h`):
+
+```
+-> 2060 {"Name": "OPIntelAnalysePushImg", "SessionID": "0x...",
+         "OPIntelAnalysePushImg": {"Channel": 0, "IntelType": "CarPlate",
+                                   "Opr": "Start", "ImgTypeMsk": 3}}
+<- 2061 {"Name": "OPIntelAnalysePushImg", "SessionID": "0x...", "Ret": 100}
+<- ?    u32 JPEG length, u32 0, u32 JSON length + 1, u32 0, 16 bytes reserved,
+        the JPEG, 16 bytes of padding, the JSON and its NUL:
+        {"Name": "OPIntelAnalysePushImg", "OPIntelAnalysePushImg": {
+          "FaceDetectType": "VehicleDetection", "VehicleID": "track-0001",
+          "Time": "2026-11-29 12:00:00", "CarPlate": "ABC123", "CarPlateColor": 0,
+          "CarPlateAccuracy": 95.0, "CarPlateX": 100, "CarPlateY": 200,
+          "CarPlateWidth": 120, "CarPlateHeight": 40,
+          "PlateCode": "ABC123", "PlateType": 1,
+          "PlateRect": {"TopY": 200, "LeftX": 100, "Width": 120, "Height": 40}}}
+```
+
+Either of XM's plate schemas is taken (the old `CarPlate…`, the new
+`PlateCode`/`PlateRect`), or both. `CarPlateColor` 0 blue, 1 yellow, 2
+white, 3 black, 4 other. A record is at most 2 MiB of picture and 64 KiB
+of JSON; one longer than its message goes on in the next messages of the
+same msgid (dropped when its rest does not come within 5 s); a media
+message is looked at only between frames. Which picture a record
+carries is not in the spec: a field that says so (`ImgType`, `PicType`,
+… 1 or `full`, 2 or `target`) is taken, else the two pictures of one
+detection (the same `VehicleID`/`ObjectID`, else the same time and plate,
+either order, the first held 2 s for the other) are told apart by size,
+and a picture alone is the frame when it is much larger than the
+target's box. The same plate pushed again within 30 s (a car tracked
+frame after frame), the same object within 30 s, or a detection without
+an id within 5 s keeps no new pictures.
 
 **ONVIF events.** A thread per camera finds the device's Events service
 (`GetCapabilities`, else `GetServices`) at `cameras[].onvif_url`, else at
@@ -705,7 +754,7 @@ apart.
 ## Licence plates
 
 A camera that reads the plates of the vehicles it detects reports each
-plate it read; vigild takes them from two places:
+plate it read; vigild takes them from three places:
 
 - **ONVIF analytics metadata** (`cameras[].metadata`, below): the
   metadata track of the camera's RTSP stream (SDP `m=application`,
@@ -729,6 +778,11 @@ plate it read; vigild takes them from two places:
   once (by its text and `read`); the confidence is its least sure
   character's. The first answer is where it starts. Off unless asked for;
   the WebSocket `/ws/analytics` is not used yet.
+- **a NETIP camera's AI push** (`cameras[].ai_push`, a `netip://`
+  camera; XM's `OPIntelAnalysePushImg`, which majestic implements): the
+  plate with the car's picture and the plate's, kept in the images share
+  ([Event images](#event-images), [recording.md](recording.md#event-images)).
+  Its origin is `netip`.
 
 | `cameras[].metadata` | |
 |---|---|
@@ -787,7 +841,9 @@ plates' log:
 "kind": "Normal", "confidence": 93, "recorded": true, "snapshot": "ch01_20261129-101334-598_plate.jpg"}]}`:
 `country`, `kind` (ONVIF's `PlateType`) and `confidence` (0..100) when the
 camera gave them; `recorded`, the camera's stream was being recorded
-then; `snapshot`, its picture (`GET /api/v1/snapshots/<file>`).
+then; `snapshot`, its picture (`GET /api/v1/snapshots/<file>`); `image`
+and `pictures`, the car and the plate the camera sent with it
+([Event images](#event-images)).
 
 ```sh
 # today's plates with "a123" in them, whichever alphabet the camera wrote
@@ -2062,11 +2118,47 @@ the answer), not the recorder's.
 | `bucket` | `/ai/stats` only: `hour` or `day` (default; from local midnight). At most 96 buckets: a longer range is cut. |
 
 `/ai/events`: `{"total", "events": [{"time", "duration", "camera", "type",
-"recorded", "source": "store" | "alarm_log", "snapshot", "plate"}]}` (`snapshot`:
-the file's name, `GET /api/v1/snapshots/<file>`). `/ai/stats`: `{"bucket",
+"recorded", "source": "store" | "alarm_log", "snapshot", "plate", "image",
+"pictures"}]}` (`snapshot`: the file's name, `GET /api/v1/snapshots/<file>`;
+`image` and `pictures`: the pictures the camera sent with it, below). `/ai/stats`: `{"bucket",
 "from", "to", "events", "totals": {"motion": 12, ...}, "people" (human and
 face), "vehicles", "plates", "buckets": [{"start", "counts"}], "cameras": [{"camera",
 "counts"}]}`.
+
+## Event images
+
+The pictures a camera sends with its AI detections (a NETIP camera's AI
+push, `cameras[].ai_push`: the whole frame and the target, a car and its
+plate, a person, a face; [recording.md](recording.md#event-images)),
+kept with what the camera said of them in the images share of the
+recording disk. A detection's id is its day and its number that day
+(`20261129000012`); `/ai/events` and `/ai/plates` give each event's as
+`image`, with `pictures` (`["full", "target"]`, those kept), when the
+camera sent some for it: the same camera and kind, from 2 s before the
+event to its end (at least 10 s), a plate's by its text within 30 s.
+Permission `playback`. `503` with the reason while there is no share
+(`record.images_pct` 0, no recording disk, the disk being worked on).
+
+| Method and path | |
+|---|---|
+| `GET /api/v1/ai/images?from=&to=&camera=&type=&kind=&limit=` | `{"total", "images": [...]}`: the detections kept in the range (at most 400 days), oldest first; `camera` 1..16, `type` event kinds (`plate,human`), `kind` `plate`, `human`, `face` or `vehicle`; `limit` 1..5000 (500). |
+| `GET /api/v1/ai/images/<id>` | One: `{"id", "time" (Unix s, ms in the decimals), "camera", "kind", "type" (its event kind), "plate", "plate_color" (`blue`, `yellow`, `white`, `black`, `other`), "confidence" (0..100), "object" (the camera's id of it), "detect" (the camera's word for it: `VehicleDetection`), "box" ({"x", "y", "w", "h"}: the target in the frame, the frame's pixels), "pictures": {"full": {"bytes", "width", "height"}, "target": {...}}}`, each when known. `404` for none. |
+| `GET /api/v1/ai/images/<id>/image?kind=full\|target` | The picture, `image/jpeg`, as the camera sent it; no `kind`: the target, else the frame. `404` when that one was not kept. |
+
+```sh
+# today's plates with their pictures; one of them, the car and its plate
+curl -u root:pw "http://nvr:8080/api/v1/ai/plates?from=$(date -d 00:00 +%s)&to=$(date +%s)"
+curl -u root:pw -o car.jpg   "http://nvr:8080/api/v1/ai/images/20261129000012/image?kind=full"
+curl -u root:pw -o plate.jpg "http://nvr:8080/api/v1/ai/images/20261129000012/image?kind=target"
+```
+
+`GET /api/v1/record/status` says how the share is, as `images`: `percent`
+(`record.images_pct`), `ready`, `path`, `why` (why not ready, or a note:
+an older pool leaves less than the share), `share_bytes`, `limit_bytes`
+(what may be taken now), `used_bytes`, `days`, `detections`,
+`oldest_day`, `newest_day` (YYYYMMDD), `kept` and `dropped` (detections
+since vigild started: kept, or their pictures not kept for want of room
+or a disk).
 
 ## Recordings
 

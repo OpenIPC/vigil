@@ -2,7 +2,7 @@
 /* api_rec.c — the recordings (docs/api.md "Recordings", docs/recording.md):
  *
  *   GET    /api/v1/record/status        the pools: state, sizes, oldest video, rebuild; per
- *                                        target and per group
+ *                                        target and per group; the event images' share
  *   GET    /api/v1/record/days          days of a month with video
  *   GET    /api/v1/record/spans         recorded spans of a range, with their events
  *   GET    /api/v1/record/events        events of a range
@@ -27,6 +27,7 @@
 #include "civetweb.h"
 #include "cJSON.h"
 
+#include "ai_img.h"
 #include "api_int.h"
 #include "rec_read.h"
 #include "rec_store.h"
@@ -244,6 +245,27 @@ static int empty_plan(struct mg_connection *conn, const rec_plan_t *pl, const ch
 
 static int offline_start(const rec_plan_t *pl) { return (pl->offline & REC_PLAN_OFFLINE_FIRST) != 0; }
 
+/* The event images' share (ai_img.h). */
+static void images_json(cJSON *d)
+{
+    ai_img_status_t st;
+    ai_img_status(&st);
+    cJSON *o = cJSON_AddObjectToObject(d, "images");
+    cJSON_AddNumberToObject(o, "percent", st.pct);
+    cJSON_AddBoolToObject(o, "ready", st.ready);
+    if (st.root[0]) cJSON_AddStringToObject(o, "path", st.root);
+    if (st.why[0]) cJSON_AddStringToObject(o, "why", st.why);
+    cJSON_AddNumberToObject(o, "share_bytes", (double)st.share);
+    cJSON_AddNumberToObject(o, "limit_bytes", (double)st.limit);
+    cJSON_AddNumberToObject(o, "used_bytes", (double)st.used);
+    cJSON_AddNumberToObject(o, "days", st.days);
+    cJSON_AddNumberToObject(o, "detections", st.records);
+    if (st.oldest_day) cJSON_AddNumberToObject(o, "oldest_day", st.oldest_day);
+    if (st.newest_day) cJSON_AddNumberToObject(o, "newest_day", st.newest_day);
+    cJSON_AddNumberToObject(o, "kept", st.kept);
+    cJSON_AddNumberToObject(o, "dropped", st.dropped);
+}
+
 static int h_status(struct mg_connection *conn)
 {
     rec_store_status_t st;
@@ -254,6 +276,7 @@ static int h_status(struct mg_connection *conn)
     if (st.why[0]) cJSON_AddStringToObject(d, "why", st.why);
     cJSON_AddStringToObject(d, "path", st.path);
     targets_json(d);
+    images_json(d);
     if (st.state == RP_READY || st.state == RP_READONLY || st.state == RP_OFFLINE) {
         char id[20];
         snprintf(id, sizeof id, "%016llx", (unsigned long long)st.pool_id);
