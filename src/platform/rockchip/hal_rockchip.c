@@ -283,6 +283,15 @@ void hal_dec_close(int ch)
     c->codec = VG_CODEC_NONE;
 }
 
+/* An MPP context per channel; their buffers come from the system's
+ * memory (DMA heaps), not a heap of their own. A context is made and
+ * dropped on its channel's thread: the count may be a moment behind. */
+void hal_dec_stats(hal_dec_stats_t *out)
+{
+    *out = (hal_dec_stats_t){ 0, MAX_CH, -1, -1 };
+    for (int i = 0; i < MAX_CH; ++i) out->open += g_ch[i].codec != VG_CODEC_NONE;
+}
+
 int hal_dec_open(int ch, vg_codec_t codec, const vg_stream_info_t *si)
 {
     if (ch < 0 || ch >= MAX_CH || codec == VG_CODEC_NONE) return -1;
