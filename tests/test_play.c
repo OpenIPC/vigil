@@ -4,9 +4,10 @@
  * chunk boundaries, played into fake decoders on a clock of the test's
  * own. Seeks land on the keyframe at or before the time and give the
  * decoder every picture up to it; the clock jumps over a gap; the pace
- * follows the speed; the fast and the reverse speeds send keyframes only,
- * as many as PLAY_KEYS_PER_S allows; four cameras stay on one clock;
- * frame steps forward and back.
+ * follows the speed; 8x..64x send every picture while the decoder keeps
+ * up and fall back to keyframes when a slow one does not; the fastest and
+ * the reverse speeds send keyframes only, as many as PLAY_KEYS_PER_S
+ * allows; four cameras stay on one clock; frame steps forward and back.
  *
  *   test_play DATA_DIR [WORK_DIR]
  */
@@ -105,6 +106,14 @@ static struct {
 } g_dec[PLAY_TRACKS];
 static volatile uint64_t g_clock = 1000 * S;
 static int g_refuse;                    /* slots whose decoder cannot be had: bits */
+/* A slow decoder: at most this many pictures a second of the test's clock
+ * (0: any), its send waiting for the clock as a full bitstream buffer
+ * makes a real one wait (at most 200 ms of real time). */
+static int      g_rate;
+static uint64_t g_rate_next[PLAY_TRACKS];
+
+static uint64_t f_now(void *u);
+static void nap(int ms);
 
 static int f_open(void *u, int slot, vg_codec_t c, const vg_stream_info_t *si, int sub)
 {
@@ -140,6 +149,13 @@ static int au_ok(const vg_au_t *au)
 
 static int f_send(void *u, int slot, const vg_au_t *au)
 {
+    int rate = __atomic_load_n(&g_rate, __ATOMIC_SEQ_CST);
+    if (rate) {
+        uint64_t now = f_now(u);
+        for (int i = 0; i < 200 && now < g_rate_next[slot]; ++i, now = f_now(u)) nap(1);
+        /* The clock moves in steps: what a step brings is taken at once. */
+        g_rate_next[slot] = (now > g_rate_next[slot] + 20000 ? now : g_rate_next[slot]) + S / (uint64_t)rate;
+    }
     (void)u;
     pthread_mutex_lock(&g_mu);
     if (g_dec[slot].n < MAXAU) g_dec[slot].au[g_dec[slot].n++] = (sent_t){ au->pts_us, au->key, au_ok(au) };
@@ -396,7 +412,7 @@ static void test_pace(play_t *p)
 static void test_keyframes(play_t *p)
 {
     play_track_t tr[1] = { { 3, 0 } };
-    static const int speeds[] = { 8 * PLAY_Q, 16 * PLAY_Q, 64 * PLAY_Q, -8 * PLAY_Q, -64 * PLAY_Q };
+    static const int speeds[] = { 128 * PLAY_Q, -8 * PLAY_Q, -64 * PLAY_Q };
     for (size_t i = 0; i < sizeof speeds / sizeof speeds[0]; ++i) {
         int sp = speeds[i], rev = sp < 0;
         char name[16];
@@ -423,7 +439,7 @@ static void test_keyframes(play_t *p)
         pthread_mutex_unlock(&g_mu);
         uint64_t moved = rev ? pos0 - st.pos_us : st.pos_us - pos0;
         uint64_t want = (uint64_t)(rev ? -sp : sp) * S / PLAY_Q;
-        /* a second at 8x: 8 s of video, a keyframe each; at 64x: 64 s, every 2nd */
+        /* a second at -8x: 8 s of video, a keyframe each; at 128x: 128 s, every 16th */
         int expect = (int)(want / (step > S ? step : S));
         CHECK(st.keyframes && n >= expect - 2 && n <= expect + 2 && keys && order && spaced,
               "%s: %d keyframes (about %d), in order %d, spaced %d", name, n, expect, order, spaced);
@@ -435,8 +451,8 @@ static void test_keyframes(play_t *p)
     play_status_t st = status(p);
     CHECK(st.at_end && last(0).pts == T0, "reverse: stopped at the first keyframe (+%.3f s, end %d)",
           (double)(last(0).pts - T0) / 1e6, st.at_end);
-    /* From 16x to 1x: every picture again, from the clock. */
-    CHECK(play_start(p, tr, 1, T0 + 30 * S, 16 * PLAY_Q, 0) == 0, "start 16x");
+    /* From 128x to 1x: every picture again, from the clock. */
+    CHECK(play_start(p, tr, 1, T0 + 30 * S, 128 * PLAY_Q, 0) == 0, "start 128x");
     advance(500);
     play_set_speed(p, PLAY_Q);
     settle();
@@ -445,6 +461,101 @@ static void test_keyframes(play_t *p)
     st = status(p);
     CHECK(!st.keyframes && count(0) >= 20 && count(0) <= 30, "back to 1x: %d pictures in a second", count(0));
     play_stop(p);
+}
+
+/* ---- every picture at the fast speeds, keyframes when the decoder lags ------------------------ */
+
+/* The test's clock on `ms` at real time, the reader given the time a disk
+ * would take (advance's three times faster is too much at 64x here). */
+static void advance_real(int ms)
+{
+    for (int k = 0; k < ms / 10; ++k) {
+        __atomic_add_fetch(&g_clock, 10000, __ATOMIC_SEQ_CST);
+        nap(10);
+    }
+    settle();
+}
+
+/* Pictures sent since forget(), and how many were keyframes. */
+static int sent_keys(int *keys)
+{
+    pthread_mutex_lock(&g_mu);
+    int n = g_dec[0].n;
+    *keys = 0;
+    for (int i = 0; i < n; ++i) *keys += g_dec[0].au[i].key;
+    pthread_mutex_unlock(&g_mu);
+    return n;
+}
+
+static void test_full(play_t *p)
+{
+    play_track_t tr[1] = { { 3, 0 } };
+    /* A decoder that keeps up: 16x and 64x get every picture, a
+     * timelapse (25 a second of video). */
+    static const struct { int speed, ms; } k[] = { { 16 * PLAY_Q, 1000 }, { 64 * PLAY_Q, 1000 } };
+    for (size_t i = 0; i < sizeof k / sizeof k[0]; ++i) {
+        char name[16];
+        play_speed_text(k[i].speed, name, sizeof name);
+        CHECK(play_start(p, tr, 1, T0 + 2 * S, k[i].speed, 1) == 0, "start %s", name);
+        WAIT_FOR(p, count(0) >= 1);
+        settle();
+        forget();
+        uint64_t pos0 = status(p).pos_us;
+        play_pause(p, 0);
+        advance_real(k[i].ms);
+        play_status_t st = status(p);
+        int keys, n = sent_keys(&keys);
+        uint64_t want = (uint64_t)k[i].ms * 1000 * (uint64_t)k[i].speed / PLAY_Q;
+        int expect = (int)(want / 40000);
+        CHECK(!st.keyframes && !st.fell_back && n >= expect * 9 / 10 && n <= expect * 11 / 10 && keys < n / 10,
+              "%s with a decoder that keeps up: every picture, %d (about %d, %d keyframes)", name, n, expect, keys);
+        CHECK(dist_ok(st.pos_us - pos0, want), "%s: the clock moved %.1f s of %.1f", name, (st.pos_us - pos0) / 1e6,
+              want / 1e6);
+        CHECK(st.behind_ms < PLAY_BEHIND_US / 1000, "%s: %u ms behind", name, st.behind_ms);
+    }
+    play_stop(p);
+
+    /* A decoder that takes 400 pictures a second: 8x (200) keeps up; 64x
+     * (1600) falls behind and goes to keyframes, said; 32x (800) too;
+     * then 64x is keyframes at once, 8x every picture again. */
+    __atomic_store_n(&g_rate, 400, __ATOMIC_SEQ_CST);
+    memset(g_rate_next, 0, sizeof g_rate_next);
+    CHECK(play_start(p, tr, 1, T0 + 2 * S, 8 * PLAY_Q, 0) == 0, "start 8x, the decoder slow");
+    advance_real(1500);
+    play_status_t st = status(p);
+    CHECK(!st.keyframes && !st.fell_back, "8x on a decoder of 400 a second: every picture (%u ms behind)",
+          st.behind_ms);
+    play_seek(p, T0 + 2 * S);
+    play_set_speed(p, 64 * PLAY_Q);
+    for (int i = 0; i < 30 && !status(p).fell_back; ++i) advance_real(100);
+    st = status(p);
+    CHECK(st.keyframes && st.fell_back, "64x on it: fell back to keyframes (keyframes %d, fell back %d)",
+          st.keyframes, st.fell_back);
+    settle();
+    forget();
+    advance_real(500);
+    int keys, n = sent_keys(&keys);
+    CHECK(n > 0 && keys == n, "... keyframes only now (%d of %d)", keys, n);
+    play_seek(p, T0 + 2 * S);
+    play_set_speed(p, 32 * PLAY_Q);
+    settle();
+    CHECK(!status(p).keyframes, "32x: every picture tried");
+    for (int i = 0; i < 30 && !status(p).fell_back; ++i) advance_real(100);
+    CHECK(status(p).fell_back, "32x: fell back too");
+    play_seek(p, T0 + 2 * S);
+    play_set_speed(p, 64 * PLAY_Q);
+    settle();
+    st = status(p);
+    CHECK(st.keyframes && st.fell_back, "64x again: keyframes at once");
+    play_set_speed(p, 8 * PLAY_Q);
+    settle();
+    CHECK(!status(p).keyframes, "8x again: every picture");
+    /* Other tracks (or the same started again): every picture tried again. */
+    CHECK(play_start(p, tr, 1, T0 + 2 * S, 64 * PLAY_Q, 0) == 0, "64x started again");
+    settle();
+    CHECK(!status(p).keyframes, "started again: every picture tried");
+    play_stop(p);
+    __atomic_store_n(&g_rate, 0, __ATOMIC_SEQ_CST);
 }
 
 /* ---- four cameras on one clock -------------------------------------------------------------- */
@@ -662,6 +773,7 @@ int main(int argc, char **argv)
     test_seek(p);
     test_pace(p);
     test_keyframes(p);
+    test_full(p);
     test_sync(p);
     test_steps(p);
     test_audio(p);
