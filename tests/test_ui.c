@@ -7295,7 +7295,11 @@ static void test_session(void)
     CHECK(find("Wrong user or password", 1) && !ui_logged_in(), "a wrong password: refused");
     shot("login_wrong");
     if (pw) lv_textarea_set_text(pw, "rootpw");
-    if (btn) click_at(bx, by);
+    /* the refusal's line moved the button */
+    if ((btn = find_nth(lv_layer_top(), "Log in", 1))) {
+        center_of(btn, &bx, &by);
+        click_at(bx, by);
+    }
     CHECK(ui_logged_in() && !strcmp(ui_session_user(), "root") && ui_page_top(), "root: in, the menu opens");
     button(BTN_RIGHT);
     move_to(300, 200);
