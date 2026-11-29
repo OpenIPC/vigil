@@ -104,6 +104,7 @@ add_library(vigil_core STATIC
   src/core/discovery.c
   src/core/events.c
   src/core/gop_cache.c
+  src/core/link_stats.c
   src/core/logbook.c
   src/core/logs.c
   src/core/md5.c
