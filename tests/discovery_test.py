@@ -79,6 +79,42 @@ class Api:
         return st, doc, raw
 
 
+def wait_for(pred, secs, step=0.1):
+    end = time.time() + secs
+    while time.time() < end:
+        v = pred()
+        if v:
+            return v
+        time.sleep(step)
+    return None
+
+
+def wait_lines(paths, text, secs):
+    """Every file in `paths` has `text` in it, within `secs`."""
+    def all_there():
+        for p in paths:
+            try:
+                with open(p) as f:
+                    if text not in f.read():
+                        return False
+            except OSError:
+                return False
+        return True
+    return wait_for(all_there, secs)
+
+
+def scan_done(api, secs=20):
+    """GET /api/v1/discovery once the scan under way has ended: a scan of
+    2 s takes longer on a loaded machine, and its result is whole only at
+    the end."""
+    end = time.time() + secs
+    while True:
+        st, doc, _ = api.call("GET", "/api/v1/discovery")
+        if not doc["running"] or time.time() > end:
+            return st, doc
+        time.sleep(0.2)
+
+
 def by_mac(devs):
     return {d["mac"]: d for d in devs}
 
@@ -137,6 +173,12 @@ def main():
             except OSError:
                 pass
             time.sleep(0.2)
+        # The fakes answer once they say so: a scan sent before would miss
+        # one on a loaded machine.
+        logs = [os.path.join(tmp, "fake%d.log" % i) for i in (1, 2, 3)]
+        ready = wait_lines(logs, "fake: ready", 15) and (not clip or wait_lines([os.path.join(tmp, "netip.log")],
+                                                                                "netip_server:", 15))
+        check(ready, "the fake devices are up")
         targets = ["127.0.0.10", "127.0.0.11", "127.0.0.12", "127.0.0.13"]
         scan = {"targets": targets, "broadcast": False, "seconds": 2,
                 "ports": {"netip": udp[0], "onvif": udp[1], "dhip": udp[2]}}
@@ -152,8 +194,7 @@ def main():
         check(st == 202 and doc["kind"] == "scan" and doc["running"], "scan started: %d %s" % (st, doc))
         st2, doc2, _ = api.call("POST", "/api/v1/discovery/scan", scan)
         check(st2 == 409, "a second job while one runs: 409 (%d)" % st2)
-        time.sleep(2.5)
-        st, doc, raw = api.call("GET", "/api/v1/discovery")
+        st, doc = scan_done(api)
         devs = by_mac(doc["devices"])
         check(set(devs) == {"02:00:00:00:00:1%d" % i for i in range(4)}, "four devices: %s" % sorted(devs))
         d10 = devs.get("02:00:00:00:00:10", {})
@@ -349,11 +390,14 @@ def main():
         check(seen[-1][4] == len(by_mac(doc["devices"])) == 7, "count: %d" % seen[-1][4])
 
         # Stop: the scan ends now, keeping what it heard.
+        # Stopped once the first answer (0.2 s) is in, long before the
+        # last one (2.5 s): what it heard is kept, the rest never comes.
         st, doc, raw = api.call("POST", "/api/v1/discovery/scan", dict(slow, seconds=10))
-        time.sleep(0.6)
+        t0 = time.time()
+        wait_for(lambda: api.call("GET", "/api/v1/discovery")[1]["job"]["found"] >= 1, 8)
         st, doc, raw = api.call("POST", "/api/v1/discovery/stop")
-        check(st == 200 and not doc["running"] and doc["message"].endswith("stopped") and doc["found"] == 1,
-              "stopped after 0.6 s: %d %s" % (st, doc))
+        check(st == 200 and not doc["running"] and doc["message"].endswith("stopped") and 1 <= doc["found"] < 3,
+              "stopped after %.1f s: %d %s" % (time.time() - t0, st, doc))
         st, doc, raw = api.call("POST", "/api/v1/discovery/stop")
         check(st == 409, "nothing to stop: 409 (%d)" % st)
         st, doc, raw = api.call("GET", "/api/v1/discovery/stop")
@@ -372,7 +416,7 @@ def main():
               "refused credentials are rate limited after %d: %s" % (ok_n, codes))
         st, doc, raw = api.call("POST", "/api/v1/discovery/scan", scan)
         check(st == 202, "a scan is not (%d)" % st)
-        time.sleep(2.5)
+        scan_done(api)
     finally:
         vd.terminate()
         try:
