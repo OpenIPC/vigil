@@ -316,6 +316,11 @@ lv_obj_t *ui_popup_open(const lv_point_t *at, int w)
     return panel;
 }
 
+void ui_popup_modal(void)
+{
+    if (g_popup) lv_obj_remove_event_cb(g_popup, popup_outside_cb);
+}
+
 void ui_popup_focus_add(lv_obj_t *o)
 {
     if (g_popup_group) lv_group_add_obj(g_popup_group, o);

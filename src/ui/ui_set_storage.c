@@ -21,8 +21,9 @@
  *                    (cameras[].record_sub) and that one's gigabytes and
  *                    days; the sub-streams' share of a full pool
  *                    (record.sub_share)
- *   Network Storage  what the kernel can mount, the nas form, Test, and
- *                    "Record here"
+ *   Network Storage  the shares (nas: SMB and NFS), each with its state;
+ *                    Add and Edit in a window (the type's fields, Test,
+ *                    what the kernel cannot mount), Remove asks first
  *
  * Settings go through model->save like every form: validated, saved
  * atomically, applied by the main loop. Disk work is a job of the
@@ -36,6 +37,7 @@
 
 #include "icons.h"
 #include "ui_i18n.h"
+#include "ui_osk.h"
 #include "ui_settings.h"
 #include "ui_theme.h"
 #include "ui_week.h"
@@ -273,7 +275,7 @@ static void *basic_open(ui_set_t *s, lv_obj_t *pane)
                                 "Recording goes only onto a disk: with none mounted where the path leads, it "
                                 "waits. Empty: no recording.");
     b->path = ui_set_text(s, pbox, b->path0, 191, 0);
-    /* The mounted disks and the network storage as shortcuts. */
+    /* The mounted disks and network shares as shortcuts. */
     ui_disk_t *d = calloc(DISKS, sizeof *d);
     int nd = d && MG() && MG()->disks ? MG()->disks(d, DISKS) : 0;
     for (int i = 0; i < nd; ++i) {
@@ -284,8 +286,13 @@ static void *basic_open(ui_set_t *s, lv_obj_t *pane)
         lv_obj_add_event_cb(bt, path_pick_cb, LV_EVENT_CLICKED, b);
     }
     free(d);
-    if (MG() && MG()->nas_mounted && MG()->nas_mounted()) {
-        lv_obj_t *bt = ui_set_button(s, pbox, NULL, "/mnt/nas/rec");
+    ui_nas_state_t ns[UI_NAS_MAX];
+    int nn = MG() && MG()->nas_states ? MG()->nas_states(ns, UI_NAS_MAX) : 0;
+    for (int i = 0; i < nn; ++i) {
+        if (!ns[i].mounted) continue;
+        char p[96];
+        snprintf(p, sizeof p, "%s/rec", ns[i].mount);
+        lv_obj_t *bt = ui_set_button(s, pbox, NULL, p);
         lv_obj_add_event_cb(bt, path_pick_cb, LV_EVENT_CLICKED, b);
     }
     b->rootfs = ui_set_switch(s, ui_set_row(sec, "Record onto the root filesystem",
@@ -685,7 +692,7 @@ static void free_st(void *st) { free(st); }
  * could be one. */
 typedef struct {
     int  target;                    /* index in dk->t, or -1: a candidate */
-    char name[32];                  /* the candidate's: a device or "nas" */
+    char name[32];                  /* the candidate's: a device or a share's name */
     char ident[80];                 /* its record_targets entry: "uuid:...", or a path */
 } rec_row_t;
 
@@ -695,7 +702,7 @@ typedef struct {
     int         n;
     ui_rec_target_t t[TARGETS];
     int         nt;
-    rec_row_t   rr[TARGETS + DISKS + 1];
+    rec_row_t   rr[TARGETS + DISKS + UI_NAS_MAX];
     int         nrr;
     lv_obj_t   *rec;
     lv_obj_t   *table, *job, *scan;
@@ -982,8 +989,15 @@ static void rec_rows(disks_t *dk)
         ident_of(d, r.ident, sizeof r.ident);
         if (!is_target(dk, d->name, r.ident, d->mnt)) dk->rr[dk->nrr++] = r;
     }
-    if (MG() && MG()->nas_mounted && MG()->nas_mounted() && !is_target(dk, "", "", "/mnt/nas"))
-        dk->rr[dk->nrr++] = (rec_row_t){ .target = -1, .name = "nas", .ident = "/mnt/nas/rec" };
+    ui_nas_state_t ns[UI_NAS_MAX];
+    int nn = MG() && MG()->nas_states ? MG()->nas_states(ns, UI_NAS_MAX) : 0;
+    for (int i = 0; i < nn; ++i) {
+        if (!ns[i].mounted || is_target(dk, "", "", ns[i].mount)) continue;
+        rec_row_t r = { .target = -1 };
+        snprintf(r.name, sizeof r.name, "%.23s", ns[i].name);
+        snprintf(r.ident, sizeof r.ident, "%.70s/rec", ns[i].mount);
+        dk->rr[dk->nrr++] = r;
+    }
 }
 
 static int field_set(rows_t *r, int item, const char *key, const char *v)
@@ -1949,101 +1963,580 @@ static void quota_cancel(void *st)
     quota_fill(q);
 }
 
-/* ---- Network Storage --------------------------------------------------------------- */
+/* ---- Network Storage ------------------------------------------------------------------- */
+
+/* The shares (vigil.yaml's nas list) as a table with each one's state, and
+ * Add, Edit and Remove under it; Add and Edit open a window with the
+ * share's form, Test and OK. */
+
+typedef struct nas_page nas_page_t;
 
 typedef struct {
-    ui_set_t  *s;
-    ui_form_t *form;
-    lv_obj_t  *job, *mounted;
-} nas_t;
+    nas_page_t *p;
+    int         item;               /* the share edited, -1 a new one */
+    char        stored[24];         /* its saved name ("" new) */
+    lv_obj_t   *type, *name, *server, *share, *user, *pass, *guest, *v3, *v4, *opts;
+    lv_obj_t   *support, *msg, *ok, *osk;
+} nas_win_t;
 
-static void nas_mounted_text(nas_t *n)
+struct nas_page {
+    ui_set_t   *s;
+    rows_t      rows;               /* the saved shares, as text */
+    unsigned    gen;
+    int         sel;                /* the selected row, -1 none */
+    lv_obj_t   *table, *edit, *remove;
+    lv_obj_t   *row[UI_NAS_MAX], *state[UI_NAS_MAX];
+    lv_timer_t *timer;
+    nas_win_t  *win;
+};
+
+static int is_nfs(const char *type) { return !strcmp(type, "nfs"); }
+
+static const char *nas_cell(nas_page_t *p, int i, const char *key)
 {
-    int m = MG() && MG()->nas_mounted && MG()->nas_mounted();
-    lv_label_set_text(n->mounted, m ? "Mounted at /mnt/nas" : "Not mounted (/mnt/nas)");
-    lv_obj_set_style_text_color(n->mounted, m ? UI_C(OK) : UI_C(TEXT2), 0);
+    const char *c = cell(&p->rows, i, key);
+    return c ? c : "";
 }
 
-static void nas_done(void *user, int ok, const char *msg)
+static void nas_state_text(nas_page_t *p, int i, const ui_nas_state_t *st, int nst)
 {
-    nas_t *n = user;
-    ui_toast(ok ? UI_TOAST_OK : UI_TOAST_BAD, "%s", msg && *msg ? msg : ok ? "The share works" : "Test failed");
-    nas_mounted_text(n);
+    const ui_nas_state_t *s = NULL;
+    for (int k = 0; k < nst && !s; ++k)
+        if (!strcmp(st[k].name, nas_cell(p, i, "name"))) s = &st[k];
+    lv_obj_t *l = p->state[i];
+    if (s && s->mounted) {
+        lv_label_set_text_fmt(l, "mounted%s%s", s->proto[0] ? ", " : "", s->proto);
+        lv_obj_set_style_text_color(l, UI_C(OK), 0);
+    } else if (s && s->last && !s->ok) {
+        /* "cannot mount 10.0.0.6:/export: the server did not answer": the why. */
+        const char *why = s->result, *c = strstr(why, "cannot mount ") == why ? strrchr(why, ':') : NULL;
+        lv_label_set_text(l, c && c[1] == ' ' ? c + 2 : why);
+        lv_obj_set_style_text_color(l, UI_C(BAD), 0);
+    } else {
+        lv_label_set_text(l, s && s->last ? "not mounted: trying again" : "mounting...");
+        lv_obj_set_style_text_color(l, s && s->last ? UI_C(WARN) : UI_C(TEXT2), 0);
+    }
 }
 
-static void nas_test_cb(lv_event_t *e)
+static void nas_states(nas_page_t *p)
 {
-    nas_t *n = lv_event_get_user_data(e);
-    if (ui_form_embed_dirty(n->form)) {
-        ui_toast(UI_TOAST_WARN, "Save the settings first: the test uses the saved ones");
+    ui_nas_state_t st[UI_NAS_MAX];
+    memset(st, 0, sizeof st);
+    int n = MG() && MG()->nas_states ? MG()->nas_states(st, UI_NAS_MAX) : 0;
+    for (int i = 0; i < p->rows.n_items && i < UI_NAS_MAX; ++i) nas_state_text(p, i, st, n);
+}
+
+static void nas_select(nas_page_t *p, int i)
+{
+    p->sel = i >= 0 && i < p->rows.n_items ? i : -1;
+    for (int k = 0; k < p->rows.n_items && k < UI_NAS_MAX; ++k) {
+        if (k == p->sel) lv_obj_add_state(p->row[k], LV_STATE_CHECKED);
+        else lv_obj_remove_state(p->row[k], LV_STATE_CHECKED);
+    }
+    if (p->sel < 0) {
+        lv_obj_add_state(p->edit, LV_STATE_DISABLED);
+        lv_obj_add_state(p->remove, LV_STATE_DISABLED);
+    } else {
+        lv_obj_remove_state(p->edit, LV_STATE_DISABLED);
+        lv_obj_remove_state(p->remove, LV_STATE_DISABLED);
+    }
+}
+
+static void nas_row_cb(lv_event_t *e)
+{
+    nas_page_t *p = lv_event_get_user_data(e);
+    lv_obj_t *r = lv_event_get_current_target(e);
+    for (int i = 0; i < p->rows.n_items && i < UI_NAS_MAX; ++i)
+        if (p->row[i] == r) nas_select(p, i);
+}
+
+/* A row of the table: the header, or a share's (a button, selected by a
+ * click or Enter). */
+static lv_obj_t *nas_trow(nas_page_t *p, int header)
+{
+    lv_obj_t *r = header ? lv_obj_create(p->table) : lv_button_create(p->table);
+    lv_obj_remove_style_all(r);
+    lv_obj_set_size(r, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_style_pad_ver(r, VG_SPACE_SM, 0);
+    lv_obj_set_style_pad_hor(r, VG_SPACE_SM, 0);
+    lv_obj_set_style_pad_column(r, VG_SPACE_MD, 0);
+    lv_obj_set_style_border_color(r, UI_C(LINE), 0);
+    lv_obj_set_style_border_side(r, LV_BORDER_SIDE_BOTTOM, 0);
+    lv_obj_set_style_border_width(r, 1, 0);
+    lv_obj_set_layout(r, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(r, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(r, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    if (header) {
+        ui_inert(r);
+        return r;
+    }
+    lv_obj_set_style_radius(r, VG_RADIUS_SM, 0);
+    lv_obj_set_style_bg_color(r, UI_C(HOVER), LV_STATE_HOVERED);
+    lv_obj_set_style_bg_opa(r, LV_OPA_COVER, LV_STATE_HOVERED);
+    lv_obj_set_style_bg_color(r, UI_C(CARD_HOVER), LV_STATE_CHECKED);
+    lv_obj_set_style_bg_opa(r, LV_OPA_COVER, LV_STATE_CHECKED);
+    lv_obj_add_style(r, &ui_st_focus, LV_STATE_FOCUSED);
+    lv_obj_add_event_cb(r, nas_row_cb, LV_EVENT_CLICKED, p);
+    lv_group_add_obj(ui_set_group(p->s), r);
+    return r;
+}
+
+/* A cell `pct` % of the row wide (0: the rest), one line cut with "...". */
+static lv_obj_t *nas_tcell(lv_obj_t *row, const char *text, int pct, lv_color_t c)
+{
+    lv_obj_t *l = ui_label(row, text, VG_FONT_MD_LV, c);
+    if (pct) {
+        lv_obj_set_width(l, LV_PCT(pct));
+    } else {
+        lv_obj_set_width(l, 0);
+        lv_obj_set_flex_grow(l, 1);
+    }
+    lv_obj_set_height(l, lv_font_get_line_height(VG_FONT_MD_LV));
+    lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
+    return l;
+}
+
+static void nas_build(nas_page_t *p)
+{
+    lv_obj_clean(p->table);
+    memset(p->row, 0, sizeof p->row);
+    memset(p->state, 0, sizeof p->state);
+    if (!p->rows.n_items) {
+        ui_set_note(p->table, "No network storage yet: Add one.", UI_C(TEXT2));
+        nas_select(p, -1);
         return;
     }
-    int id = MG() && MG()->nas_test ? MG()->nas_test() : -1;
-    if (id <= 0) {
-        ui_toast(UI_TOAST_BAD, "%s", id == UI_MGMT_EUNMANAGED ? "vigild does not manage this system"
-                                                              : "Cannot test now");
-        return;
+    lv_obj_t *h = nas_trow(p, 1);
+    static const char *const head[] = { "Name", "Type", "Server / share", "State" };
+    static const int pct[] = { 16, 10, 32, 0 };
+    for (int k = 0; k < 4; ++k) nas_tcell(h, head[k], pct[k], UI_C(TEXT2));
+    for (int i = 0; i < p->rows.n_items && i < UI_NAS_MAX; ++i) {
+        const char *type = nas_cell(p, i, "type"), *srv = nas_cell(p, i, "server"), *sh = nas_cell(p, i, "share");
+        char where[200];
+        if (is_nfs(type)) snprintf(where, sizeof where, "%s:%s", srv, sh);
+        else snprintf(where, sizeof where, "//%s/%s", srv, sh[0] == '/' ? sh + 1 : sh);
+        lv_obj_t *r = p->row[i] = nas_trow(p, 0);
+        nas_tcell(r, nas_cell(p, i, "name"), pct[0], UI_C(TEXT));
+        nas_tcell(r, is_nfs(type) ? (!strcmp(nas_cell(p, i, "nfs_version"), "3") ? "NFSv3" : "NFSv4") : "SMB", pct[1],
+                  UI_C(TEXT));
+        nas_tcell(r, where, pct[2], UI_C(TEXT));
+        p->state[i] = nas_tcell(r, "", pct[3], UI_C(TEXT2));
     }
-    ui_set_follow_job(n->s, id, n->job, nas_done, n);
+    nas_states(p);
+    nas_select(p, p->sel < p->rows.n_items ? p->sel : p->rows.n_items - 1);
 }
 
-static void nas_record_cb(lv_event_t *e)
+static int nas_load(nas_page_t *p)
+{
+    rows_free(&p->rows);
+    p->gen = generation();
+    return rows_load(&p->rows, "nas");
+}
+
+static void nas_tick(lv_timer_t *t)
+{
+    nas_page_t *p = lv_timer_get_user_data(t);
+    if (p->win) return;
+    if (generation() != p->gen) {
+        if (nas_load(p) == 0) nas_build(p);
+        return;
+    }
+    nas_states(p);
+}
+
+/* Save the list as `vals` (n items), item k read from stored item
+ * origin[k] (-1 new); the window's message line, or a toast, says why
+ * not. 0 when saved. */
+static int nas_save_list(nas_page_t *p, int n, char (*vals)[VAL_MAX], const int *origin, lv_obj_t *msg)
+{
+    const ui_section_t *sec = &ui_model()->sections[p->rows.sec];
+    const char **v = calloc((size_t)(n ? n : 1) * (size_t)sec->n_fields, sizeof *v);
+    if (!v) return -1;
+    for (int i = 0; i < n * sec->n_fields; ++i) v[i] = vals[i];
+    ui_errors_t errs;
+    memset(&errs, 0, sizeof errs);
+    ui_save_rc_t rc = ui_model()->save(p->rows.sec, n, v, origin, p->gen, &errs);
+    free(v);
+    if (rc == UI_SAVE_OK || rc == UI_SAVE_UNSYNCED) {
+        ui_toast(rc == UI_SAVE_OK ? UI_TOAST_OK : UI_TOAST_WARN, "%s",
+                 rc == UI_SAVE_OK ? TR(S_SAVED) : errs.n ? errs.e[0].msg : "Saved, but may not survive a power cut");
+        return 0;
+    }
+    char why[200];
+    const ui_error_t *e = errs.n ? &errs.e[0] : NULL;
+    if (rc == UI_SAVE_STALE) snprintf(why, sizeof why, "Changed elsewhere meanwhile: open it again");
+    else if (e && e->field >= 0) snprintf(why, sizeof why, "%.40s: %.150s", sec->fields[e->field].label, e->msg);
+    else snprintf(why, sizeof why, "%.190s", e ? e->msg : "error");
+    if (msg) {
+        lv_label_set_text_fmt(msg, LV_SYMBOL_WARNING "  %s", why);
+        lv_obj_set_style_text_color(msg, UI_C(BAD), 0);
+    } else {
+        ui_toast(UI_TOAST_BAD, "Not saved: %s", why);
+    }
+    return -1;
+}
+
+/* ---- the Add / Edit window ---- */
+
+static int win_nfs(const nas_win_t *w) { return lv_dropdown_get_selected(w->type) == 1; }
+
+static void win_entry(const nas_win_t *w, ui_nas_t *n)
+{
+    memset(n, 0, sizeof *n);
+    snprintf(n->type, sizeof n->type, "%s", win_nfs(w) ? "nfs" : "smb");
+    snprintf(n->name, sizeof n->name, "%s", lv_textarea_get_text(w->name));
+    snprintf(n->server, sizeof n->server, "%s", lv_textarea_get_text(w->server));
+    snprintf(n->share, sizeof n->share, "%s", lv_textarea_get_text(w->share));
+    snprintf(n->user, sizeof n->user, "%s", lv_textarea_get_text(w->user));
+    snprintf(n->password, sizeof n->password, "%s", lv_textarea_get_text(w->pass));
+    snprintf(n->options, sizeof n->options, "%s", lv_textarea_get_text(w->opts));
+    n->guest = lv_obj_has_state(w->guest, LV_STATE_CHECKED);
+    n->nfs_version = lv_obj_has_state(w->v3, LV_STATE_CHECKED) ? 3 : 4;
+}
+
+/* The row (label and widgets) a widget made by ui_set_row's box is in. */
+static lv_obj_t *row_of(lv_obj_t *w)
+{
+    return lv_obj_get_parent(lv_obj_get_parent(lv_obj_get_parent(w)));
+}
+
+static void show_if(lv_obj_t *o, int on)
+{
+    if (on) lv_obj_remove_flag(o, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void enable_if(lv_obj_t *o, int on)
+{
+    if (on) lv_obj_remove_state(o, LV_STATE_DISABLED);
+    else lv_obj_add_state(o, LV_STATE_DISABLED);
+}
+
+/* The fields of the type chosen; User and Password greyed for a guest;
+ * what the kernel cannot mount said, and OK refused. */
+static void win_sync(nas_win_t *w)
+{
+    int nfs = win_nfs(w), guest = lv_obj_has_state(w->guest, LV_STATE_CHECKED);
+    show_if(row_of(w->user), !nfs);
+    show_if(row_of(w->pass), !nfs);
+    show_if(row_of(w->guest), !nfs);
+    show_if(row_of(w->v3), nfs);
+    show_if(row_of(w->opts), nfs);
+    enable_if(w->user, !guest);
+    enable_if(w->pass, !guest);
+    lv_obj_t *ul = lv_obj_get_child(row_of(w->user), 0), *pl = lv_obj_get_child(row_of(w->pass), 0);
+    lv_obj_set_style_text_color(ul, guest ? UI_C(TEXT2) : UI_C(TEXT), 0);
+    lv_obj_set_style_text_color(pl, guest ? UI_C(TEXT2) : UI_C(TEXT), 0);
+    char why[160] = "";
+    int ok = MG() && MG()->nas_support &&
+             MG()->nas_support(nfs ? "nfs" : "smb", nfs ? (lv_obj_has_state(w->v3, LV_STATE_CHECKED) ? 3 : 4) : 0,
+                               why, sizeof why);
+    lv_label_set_text_fmt(w->support, LV_SYMBOL_WARNING "  %s", why[0] ? why : "Not available");
+    show_if(w->support, !ok);
+    enable_if(w->ok, ok);
+}
+
+static void win_sync_cb(lv_event_t *e) { win_sync(lv_event_get_user_data(e)); }
+
+static void win_radio_cb(lv_event_t *e)
+{
+    nas_win_t *w = lv_event_get_user_data(e);
+    lv_obj_t *on = lv_event_get_target(e);
+    lv_obj_add_state(on, LV_STATE_CHECKED);
+    lv_obj_remove_state(on == w->v3 ? w->v4 : w->v3, LV_STATE_CHECKED);
+    win_sync(w);
+}
+
+static void win_ta_click_cb(lv_event_t *e)
+{
+    nas_win_t *w = lv_event_get_user_data(e);
+    if (!ui_keyboard_in_use() && w->osk) ui_osk_show(w->osk, lv_event_get_target(e), 0);
+}
+
+/* Enter from a keyboard: the next field (the on-screen keyboard's OK
+ * only closes it). */
+static void win_ta_ready_cb(lv_event_t *e)
+{
+    lv_indev_t *in = lv_indev_active();
+    if (!in || lv_indev_get_type(in) != LV_INDEV_TYPE_KEYPAD) return;
+    lv_indev_wait_release(in);
+    lv_group_focus_next(lv_obj_get_group(lv_event_get_target(e)));
+}
+
+static void win_osk_done_cb(lv_event_t *e) { ui_osk_hide(lv_event_get_target(e)); }
+
+static lv_obj_t *win_text(nas_win_t *w, lv_obj_t *box, const char *value, int max_len, int password)
+{
+    lv_obj_t *ta = lv_textarea_create(box);
+    lv_textarea_set_one_line(ta, 1);
+    lv_textarea_set_max_length(ta, (uint32_t)max_len);
+    lv_textarea_set_text(ta, value);
+    lv_textarea_set_password_mode(ta, password);
+    lv_obj_set_width(ta, LV_PCT(100));
+    lv_obj_add_event_cb(ta, win_ta_click_cb, LV_EVENT_CLICKED, w);
+    lv_obj_add_event_cb(ta, win_ta_ready_cb, LV_EVENT_READY, w);
+    ui_focus_style(ta);
+    ui_popup_focus_add(ta);
+    return ta;
+}
+
+static lv_obj_t *win_check(lv_obj_t *box, const char *text, int on, int radio)
+{
+    lv_obj_t *cb = lv_checkbox_create(box);
+    lv_checkbox_set_text(cb, text);
+    if (on) lv_obj_add_state(cb, LV_STATE_CHECKED);
+    if (radio) {
+        /* A radio button: a ring, and a dot in it when chosen. */
+        lv_obj_set_style_radius(cb, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
+        lv_obj_set_style_bg_image_src(cb, NULL, LV_PART_INDICATOR | LV_STATE_CHECKED);
+        lv_obj_set_style_border_color(cb, UI_C(PANEL), LV_PART_INDICATOR | LV_STATE_CHECKED);
+        lv_obj_set_style_border_width(cb, VG_SIZE_FOCUS_RING, LV_PART_INDICATOR | LV_STATE_CHECKED);
+        lv_obj_set_style_outline_color(cb, UI_C(ACCENT), LV_PART_INDICATOR | LV_STATE_CHECKED);
+        lv_obj_set_style_outline_width(cb, VG_SIZE_FOCUS_GAP, LV_PART_INDICATOR | LV_STATE_CHECKED);
+        lv_obj_set_style_outline_pad(cb, 0, LV_PART_INDICATOR | LV_STATE_CHECKED);
+    }
+    ui_focus_style(cb);
+    ui_popup_focus_add(cb);
+    return cb;
+}
+
+static void win_free_cb(lv_event_t *e)
+{
+    nas_win_t *w = lv_event_get_user_data(e);
+    if (w->p->win == w) w->p->win = NULL;
+    free(w);
+}
+
+static void win_cancel_cb(lv_event_t *e)
 {
     (void)e;
-    rows_t r;
-    if (rows_load(&r, "record") < 0) return;
-    char *p = cell(&r, 0, "path");
-    if (p) snprintf(p, VAL_MAX, "/mnt/nas/rec");
-    ui_errors_t errs;
-    if (save_rows(r.sec, 1, r.v, generation(), &errs) == 0)
-        ui_toast(UI_TOAST_OK, "Recording into /mnt/nas/rec");
-    rows_free(&r);
+    ui_popup_close();
 }
 
-static void support_line(lv_obj_t *sec, const char *label, const char *type)
+static void win_test_done(void *user, int ok, const char *msg)
 {
-    char why[256] = "";
-    int ok = MG() && MG()->nas_support ? MG()->nas_support(type, why, sizeof why) : 0;
-    lv_obj_t *v = ui_set_info(sec, label, ok ? "can be mounted" : why[0] ? why : "not available");
-    lv_obj_set_style_text_color(v, ok ? UI_C(OK) : UI_C(WARN), 0);
-    lv_obj_set_width(v, LV_PCT(100));
-    lv_label_set_long_mode(v, LV_LABEL_LONG_WRAP);
+    (void)user;
+    ui_toast(ok ? UI_TOAST_OK : UI_TOAST_BAD, "%s", msg && *msg ? msg : ok ? "The share works" : "Test failed");
+}
+
+static void win_test_cb(lv_event_t *e)
+{
+    nas_win_t *w = lv_event_get_user_data(e);
+    ui_nas_t n;
+    win_entry(w, &n);
+    int id = MG() && MG()->nas_test ? MG()->nas_test(&n, w->stored) : -1;
+    memset(&n, 0, sizeof n);
+    if (id <= 0) {
+        lv_label_set_text(w->msg, id == UI_MGMT_EUNMANAGED ? LV_SYMBOL_WARNING "  vigild does not manage this system"
+                                                           : LV_SYMBOL_WARNING "  Cannot test now");
+        lv_obj_set_style_text_color(w->msg, UI_C(BAD), 0);
+        return;
+    }
+    ui_set_follow_job(w->p->s, id, w->msg, win_test_done, w);
+}
+
+static void win_ok_cb(lv_event_t *e)
+{
+    nas_win_t *w = lv_event_get_user_data(e);
+    nas_page_t *p = w->p;
+    const ui_section_t *sec = &ui_model()->sections[p->rows.sec];
+    int nf = sec->n_fields, n = p->rows.n_items + (w->item < 0), at = w->item < 0 ? n - 1 : w->item;
+    char (*v)[VAL_MAX] = calloc((size_t)n * (size_t)nf, VAL_MAX);
+    int *origin = calloc((size_t)n, sizeof *origin);
+    if (!v || !origin) {
+        free(v);
+        free(origin);
+        return;
+    }
+    memcpy(v, p->rows.v, (size_t)p->rows.n_items * (size_t)nf * VAL_MAX);
+    for (int k = 0; k < n; ++k) origin[k] = k < p->rows.n_items ? k : -1;
+    if (w->item < 0) item_defaults(p->rows.sec, v, at);
+    ui_nas_t x;
+    win_entry(w, &x);
+    char ver[4], guest[4];
+    snprintf(ver, sizeof ver, "%d", x.nfs_version);
+    snprintf(guest, sizeof guest, "%d", x.guest);
+    const char *kv[][2] = { { "name", x.name }, { "type", x.type }, { "server", x.server }, { "share", x.share },
+                            { "nfs_version", ver }, { "user", x.user }, { "password", x.password },
+                            { "guest", guest }, { "options", x.options } };
+    for (size_t k = 0; k < sizeof kv / sizeof kv[0]; ++k) {
+        int f = field_of(p->rows.sec, kv[k][0]);
+        if (f >= 0) snprintf(v[at * nf + f], VAL_MAX, "%s", kv[k][1]);
+    }
+    memset(&x, 0, sizeof x);
+    int rc = nas_save_list(p, n, v, origin, w->msg);
+    memset(v, 0, (size_t)n * (size_t)nf * VAL_MAX);
+    free(v);
+    free(origin);
+    if (rc < 0) return;
+    p->sel = at;
+    ui_popup_close();
+    if (nas_load(p) == 0) nas_build(p);
+}
+
+static void nas_window(nas_page_t *p, int item)
+{
+    nas_win_t *w = calloc(1, sizeof *w);
+    if (!w) return;
+    w->p = p;
+    w->item = item;
+    const char *val[] = { "name", "type", "server", "share", "nfs_version", "user", "password", "guest", "options" };
+    const char *v[9];
+    for (int k = 0; k < 9; ++k) v[k] = item >= 0 ? nas_cell(p, item, val[k]) : "";
+    if (item >= 0) snprintf(w->stored, sizeof w->stored, "%s", v[0]);
+    int nfs = item >= 0 && is_nfs(v[1]), v3 = item >= 0 && !strcmp(v[4], "3"), guest = item >= 0 && !strcmp(v[7], "1");
+
+    lv_obj_t *panel = ui_popup_open(NULL, lv_obj_get_width(lv_layer_top()) * 9 / 16);
+    ui_popup_modal();
+    p->win = w;
+    lv_obj_set_style_pad_all(panel, VG_SPACE_XL, 0);
+    lv_obj_set_style_pad_row(panel, VG_SPACE_MD, 0);
+    lv_obj_set_style_border_color(panel, UI_C(ACCENT), 0);
+    lv_obj_set_style_text_font(panel, VG_FONT_MD_LV, 0);     /* the fields as on the settings pages */
+    lv_obj_add_event_cb(panel, win_free_cb, LV_EVENT_DELETE, w);
+    ui_label(panel, item >= 0 ? "Edit network storage" : "Add network storage", VG_FONT_LG_LV, UI_C(TEXT));
+
+    lv_obj_t *sec = ui_set_section(panel, NULL);
+    w->type = lv_dropdown_create(ui_set_row(sec, "Type", NULL));
+    lv_dropdown_set_options(w->type, "SMB\nNFS");
+    lv_dropdown_set_selected(w->type, nfs);
+    lv_obj_set_width(w->type, LV_PCT(100));
+    ui_focus_style(w->type);
+    ui_popup_focus_add(w->type);
+    lv_obj_add_event_cb(w->type, win_sync_cb, LV_EVENT_VALUE_CHANGED, w);
+    w->name = win_text(w, ui_set_row(sec, "Name", NULL), v[0], 16, 0);
+    lv_textarea_set_accepted_chars(w->name, "abcdefghijklmnopqrstuvwxyz0123456789-_");
+    lv_textarea_set_placeholder_text(w->name, "office");
+    w->server = win_text(w, ui_set_row(sec, "Server", NULL), v[2], 63, 0);
+    lv_textarea_set_placeholder_text(w->server, "192.168.1.10");
+    w->share = win_text(w, ui_set_row(sec, "Share", NULL), v[3], 127, 0);
+    lv_textarea_set_placeholder_text(w->share, nfs ? "/export/nvr" : "video");
+    w->user = win_text(w, ui_set_row(sec, "User", NULL), v[5], 63, 0);
+    w->pass = win_text(w, ui_set_row(sec, "Password", NULL), v[6], 63, 1);
+    w->guest = win_check(ui_set_row(sec, "", NULL), "Guest", guest, 0);
+    lv_obj_add_event_cb(w->guest, win_sync_cb, LV_EVENT_VALUE_CHANGED, w);
+    lv_obj_t *vb = ui_set_row(sec, "Version", NULL);
+    w->v3 = win_check(vb, "NFSv3", v3, 1);
+    w->v4 = win_check(vb, "NFSv4", !v3, 1);
+    lv_obj_add_event_cb(w->v3, win_radio_cb, LV_EVENT_VALUE_CHANGED, w);
+    lv_obj_add_event_cb(w->v4, win_radio_cb, LV_EVENT_VALUE_CHANGED, w);
+    lv_obj_set_style_pad_column(vb, VG_SPACE_XL, 0);
+    w->opts = win_text(w, ui_set_row(sec, "Mount options", NULL), v[8], 127, 0);
+    lv_textarea_set_placeholder_text(w->opts, "optional");
+
+    w->support = ui_set_note(panel, "", UI_C(WARN));
+    w->msg = ui_set_note(panel, "", UI_C(TEXT2));
+
+    lv_obj_t *row = lv_obj_create(panel);
+    ui_plain(row);
+    ui_ring_room(row);
+    lv_obj_set_size(row, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_layout(row, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(row, VG_SPACE_MD, 0);
+    lv_obj_t *test = ui_btn(row, LV_SYMBOL_UPLOAD, TR(S_TEST));
+    lv_obj_add_event_cb(test, win_test_cb, LV_EVENT_CLICKED, w);
+    lv_obj_t *gap = lv_obj_create(row);
+    ui_plain(gap);
+    lv_obj_set_size(gap, 0, 1);
+    lv_obj_set_flex_grow(gap, 1);
+    ui_inert(gap);
+    lv_obj_t *no = ui_btn(row, LV_SYMBOL_CLOSE, TR(S_CANCEL));
+    lv_obj_add_event_cb(no, win_cancel_cb, LV_EVENT_CLICKED, w);
+    w->ok = ui_btn(row, LV_SYMBOL_OK, "OK");
+    ui_btn_accent(w->ok);
+    lv_obj_add_event_cb(w->ok, win_ok_cb, LV_EVENT_CLICKED, w);
+    ui_popup_focus(row, w->ok, LV_GRIDNAV_CTRL_ROLLOVER);
+    ui_popup_focus_obj(item >= 0 ? w->server : w->type);
+
+    /* The on-screen keyboard over the window, gone with it. */
+    w->osk = ui_osk_create(lv_obj_get_parent(panel));
+    if (w->osk) {
+        lv_obj_add_event_cb(w->osk, win_osk_done_cb, LV_EVENT_READY, NULL);
+        lv_obj_add_event_cb(w->osk, win_osk_done_cb, LV_EVENT_CANCEL, NULL);
+    }
+    win_sync(w);
+    ui_popup_place(NULL);
+}
+
+static void nas_add_cb(lv_event_t *e)
+{
+    nas_page_t *p = lv_event_get_user_data(e);
+    if (p->rows.n_items >= UI_NAS_MAX) {
+        ui_toast(UI_TOAST_WARN, "At most %d network storages", UI_NAS_MAX);
+        return;
+    }
+    nas_window(p, -1);
+}
+
+static void nas_edit_cb(lv_event_t *e)
+{
+    nas_page_t *p = lv_event_get_user_data(e);
+    if (p->sel >= 0) nas_window(p, p->sel);
+}
+
+static void nas_remove_yes(void *user)
+{
+    nas_page_t *p = user;
+    if (p->sel < 0 || p->sel >= p->rows.n_items) return;
+    int nf = p->rows.n_fields, n = p->rows.n_items - 1;
+    char (*v)[VAL_MAX] = calloc((size_t)(n ? n : 1) * (size_t)nf, VAL_MAX);
+    int *origin = calloc((size_t)(n ? n : 1), sizeof *origin);
+    if (v && origin) {
+        for (int k = 0, j = 0; k < p->rows.n_items; ++k) {
+            if (k == p->sel) continue;
+            memcpy(v[j * nf], p->rows.v[k * nf], (size_t)nf * VAL_MAX);
+            origin[j++] = k;
+        }
+        if (nas_save_list(p, n, v, origin, NULL) == 0 && nas_load(p) == 0) nas_build(p);
+    }
+    free(v);
+    free(origin);
+}
+
+static void nas_remove_cb(lv_event_t *e)
+{
+    nas_page_t *p = lv_event_get_user_data(e);
+    if (p->sel < 0) return;
+    char q[160];
+    snprintf(q, sizeof q, "Remove %s? It is unmounted; its files stay.", nas_cell(p, p->sel, "name"));
+    ui_confirm(q, TR(S_REMOVE), nas_remove_yes, p);
 }
 
 static void *nas_open(ui_set_t *s, lv_obj_t *pane)
 {
-    nas_t *n = calloc(1, sizeof *n);
-    if (!n) return NULL;
-    n->s = s;
-    lv_obj_t *sup = ui_set_section(pane, NULL);
-    support_line(sup, "SMB (CIFS)", "cifs");
-    support_line(sup, "NFS", "nfs");
-    lv_obj_t *row = ui_set_hbox(pane);
-    n->mounted = ui_label(row, "", VG_FONT_MD_LV, UI_C(TEXT2));
-    nas_mounted_text(n);
-    lv_obj_t *test = ui_btn(row, LV_SYMBOL_UPLOAD, TR(S_TEST));
-    lv_obj_t *rec = ui_btn(row, LV_SYMBOL_DRIVE, "Record here");
-    n->job = ui_set_note(pane, "", UI_C(TEXT2));
-    n->form = ui_set_form(s, pane, "nas");
-    /* After the form in the keyboard's order: the settings come first. */
-    lv_obj_add_event_cb(test, nas_test_cb, LV_EVENT_CLICKED, n);
-    lv_obj_add_event_cb(rec, nas_record_cb, LV_EVENT_CLICKED, n);
-    lv_group_add_obj(ui_set_group(s), test);
-    lv_group_add_obj(ui_set_group(s), rec);
-    return n;
+    nas_page_t *p = calloc(1, sizeof *p);
+    if (!p) return NULL;
+    p->s = s;
+    p->sel = 0;
+    if (nas_load(p) < 0) {
+        free(p);
+        ui_set_note(pane, "This build has no network storage settings.", UI_C(WARN));
+        return NULL;
+    }
+    p->table = ui_set_section(pane, NULL);
+    lv_obj_set_style_pad_row(p->table, 0, 0);
+    lv_obj_t *bar = ui_set_hbox(pane);
+    lv_obj_t *add = ui_set_button(s, bar, LV_SYMBOL_PLUS, TR(S_ADD));
+    p->edit = ui_set_button(s, bar, LV_SYMBOL_EDIT, TR(S_EDIT));
+    p->remove = ui_set_button(s, bar, LV_SYMBOL_TRASH, TR(S_REMOVE));
+    lv_obj_add_event_cb(add, nas_add_cb, LV_EVENT_CLICKED, p);
+    lv_obj_add_event_cb(p->edit, nas_edit_cb, LV_EVENT_CLICKED, p);
+    lv_obj_add_event_cb(p->remove, nas_remove_cb, LV_EVENT_CLICKED, p);
+    nas_build(p);
+    p->timer = lv_timer_create(nas_tick, REFRESH_MS, p);
+    return p;
 }
 
-static int nas_dirty(void *st) { return st && ui_form_embed_dirty(((nas_t *)st)->form); }
-static int nas_save(void *st) { return st ? ui_form_embed_save(((nas_t *)st)->form) : 0; }
-static void nas_cancel(void *st)
-{
-    if (st) ui_form_embed_reset(((nas_t *)st)->form);
-}
 static void nas_close(void *st)
 {
-    if (!st) return;
-    ui_form_embed_free(((nas_t *)st)->form);
-    free(st);
+    nas_page_t *p = st;
+    if (!p) return;
+    if (p->win) ui_popup_close();
+    lv_timer_delete(p->timer);
+    rows_free(&p->rows);
+    free(p);
 }
 
 /* ---- the screen ------------------------------------------------------------------------ */
@@ -2060,7 +2553,7 @@ void ui_storage_open(int first)
           groups_close },
         { TR(S_DISK_MAINT), &ui_icon_nav_maint, ui_maint_open, NULL, NULL, NULL, ui_maint_close },
         { TR(S_DISK_QUOTA), &ui_icon_nav_quota, quota_open, quota_dirty, quota_save, quota_cancel, free_st },
-        { TR(S_NET_STORAGE), &ui_icon_nav_nas, nas_open, nas_dirty, nas_save, nas_cancel, nas_close },
+        { TR(S_NET_STORAGE), &ui_icon_nav_nas, nas_open, NULL, NULL, NULL, nas_close },
     };
     memcpy(g_items, items, sizeof items);
     ui_settings_open(TR(S_STORAGE), g_items, 7, first);

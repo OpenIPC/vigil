@@ -123,7 +123,7 @@
 #define LV_USE_CALENDAR                 0
 #define LV_USE_CANVAS                   0
 #define LV_USE_CHART                    0
-#define LV_USE_CHECKBOX                 0
+#define LV_USE_CHECKBOX                 1
 #define LV_USE_DROPDOWN                 1
 #define LV_USE_KEYBOARD                 1
 #define LV_USE_MENU                     0

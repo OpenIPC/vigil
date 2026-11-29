@@ -133,6 +133,9 @@ void ui_confirm(const char *text, const char *yes, void (*on_yes)(void *), void 
  * it is placed at `at` (kept on screen) or centred when `at` is NULL. */
 lv_obj_t *ui_popup_open(const lv_point_t *at, int w);
 void      ui_popup_place(const lv_point_t *at);    /* after it is filled */
+/* A window with a form: a click outside it does not close it (and lose
+ * what was typed); its Cancel or back does. */
+void      ui_popup_modal(void);
 void      ui_popup_close(void);
 int       ui_popup_is_open(void);
 /* The keyboard moves among `cont`'s clickable children with the arrows
