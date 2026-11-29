@@ -69,6 +69,18 @@ def api(port, method, path, body=None, user="root", password="secret"):
             return e.code, None
 
 
+def listening(port, secs=15):
+    """The fake camera on `port` takes connections, within `secs`."""
+    end = time.time() + secs
+    while time.time() < end:
+        try:
+            socket.create_connection(("127.0.0.1", port), 1).close()
+            return True
+        except OSError:
+            time.sleep(0.05)
+    return False
+
+
 def jlines(path):
     try:
         with open(path) as f:
@@ -113,6 +125,16 @@ def main():
                                        "--port", str(onv[i]), "--password", "onv", "--log", olog[i]] + extra,
                                       stdout=open(os.path.join(tmp, "onvif%d.out" % i), "w"),
                                       stderr=subprocess.STDOUT))
+    # The fakes first: vigild answers at once, and a detection read is one
+    # connection to the camera, with no retry, so a fake still starting
+    # (a loaded CI runner) was "connect: Connection refused".
+    for port, name in [(cam1, "cam1"), (cam2, "cam2")] + [(onv[i], "onvif%d" % i) for i in range(3)]:
+        if not listening(port):
+            for pr in procs:
+                pr.kill()
+            check(False, "the fake %s listens on %d" % (name, port))
+            print("%d failure(s)" % len(failures))
+            sys.exit(1)
     vlog = os.path.join(tmp, "vigild.log")
     vd = subprocess.Popen([vigild, "-f", cfg, "-o", "none", "-t", "180"], stdout=open(vlog, "w"),
                           stderr=subprocess.STDOUT)
