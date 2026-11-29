@@ -914,7 +914,7 @@
   }), 30);
   S('display', 'output', 'Output', 'system', sectionPage('display', {
     title: 'Output', lead: 'The recorder\'s HDMI/VGA output: these change the monitor, not this page.',
-    parts: [[null, ['output', 'picture', 'margin_top', 'margin_bottom', 'margin_left', 'margin_right', 'hdmi_volume', 'hdmi_mute']]],
+    parts: [[null, ['output', 'ui_scale', 'picture', 'margin_top', 'margin_bottom', 'margin_left', 'margin_right', 'hdmi_volume', 'hdmi_mute']]],
   }), 10);
   S('display', 'osd', 'OSD', 'system', sectionPage('display', {
     title: 'OSD', lead: 'What the monitor draws over the video.',

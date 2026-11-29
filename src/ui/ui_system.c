@@ -36,7 +36,7 @@ static void info_rows(lv_obj_t *panel, const ui_info_t *info, int n, lv_obj_t **
         lv_obj_set_layout(r, LV_LAYOUT_FLEX);
         lv_obj_set_flex_flow(r, LV_FLEX_FLOW_ROW);
         lv_obj_t *k = ui_label(r, info[i].label, VG_FONT_MD_LV, UI_C(TEXT2));
-        lv_obj_set_width(k, 320);
+        lv_obj_set_width(k, UI_PX(320));
         lv_obj_t *v = ui_label(r, info[i].value, VG_FONT_MD_LV, UI_C(TEXT));
         lv_obj_set_flex_grow(v, 1);
         lv_label_set_long_mode(v, LV_LABEL_LONG_WRAP);
@@ -73,7 +73,22 @@ static void sys_tick_cb(lv_timer_t *t)
 #define CI_COLS 10
 static const char *const k_ci_head[CI_COLS] = { "#", "Name", "State", "Stream", "Codec", "Resolution",
                                                 "FPS", "Main stream", "Recording", "Events" };
-static const int k_ci_w[CI_COLS] = { 40, 150, 170, 70, 70, 110, 50, 200, 140, 130 };
+static const int k_ci_w[CI_COLS] = { 40, 150, 170, 70, 70, 110, 50, 200, 140, 130 };   /* px at 100 % */
+
+/* Column `c`'s width at the UI's size: the table keeps its width at 100 %,
+ * what the smaller columns leave going to the texts that run long (the
+ * name, the state, the main stream's state). */
+static int ci_w(int c)
+{
+    static const int grow[CI_COLS] = { [1] = 1, [2] = 1, [7] = 1 };
+    int sum = 0, scaled = 0, n = 0;
+    for (int i = 0; i < CI_COLS; ++i) {
+        sum += k_ci_w[i];
+        scaled += UI_PX(k_ci_w[i]);
+        n += grow[i];
+    }
+    return UI_PX(k_ci_w[c]) + (grow[c] ? (sum - scaled) / n : 0);
+}
 
 typedef struct {
     lv_obj_t *cell[UI_MAX_CHANNELS][CI_COLS];
@@ -184,13 +199,13 @@ void ui_channel_info_open(void)
     lv_obj_t *r = ci_row(table, 1);
     for (int c = 0; c < CI_COLS; ++c) {
         lv_obj_t *l = ui_label(r, k_ci_head[c], VG_FONT_SM_LV, UI_C(TEXT2));
-        lv_obj_set_width(l, k_ci_w[c]);
+        lv_obj_set_width(l, ci_w(c));
     }
     for (int ch = 0; ch < ci->n; ++ch) {
         r = ci_row(table, 0);
         for (int c = 0; c < CI_COLS; ++c) {
             lv_obj_t *l = ui_label(r, "", VG_FONT_SM_LV, UI_C(TEXT));
-            lv_obj_set_width(l, k_ci_w[c]);
+            lv_obj_set_width(l, ci_w(c));
             /* One line, cut with "...": a label wraps unless its height is set. */
             lv_obj_set_height(l, lv_font_get_line_height(VG_FONT_SM_LV));
             lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);

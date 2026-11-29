@@ -561,7 +561,11 @@ and asks "Keep this resolution?" with a 15 s countdown; Keep saves
 old mode back and save nothing, so a monitor that cannot show the new mode
 gets its picture back by itself. The menus keep their 1280x720 layout and
 are scaled to the output (stretched on a 5:4 or 16:10 monitor); a board
-with one mode says so. Below the resolution, where the board has them
+with one mode says so. **UI size** under it (`display.ui_scale`: 100, 90,
+80 or 70 %, default 80) makes the menus, panels, buttons and text smaller
+in that canvas, leaving more of the screen to the video ([UI size](#ui-size));
+it is saved and in force at once, the page coming back at the new size.
+Below them, where the board has them
 (`ui_model_t.out_adj_caps`, from `hal_caps()`; hidden otherwise), three
 controls that act at once, without Save, and are saved as they change:
 **Picture**, a preset for HDMI and VGA (`display.picture`: Standard as the
@@ -1074,9 +1078,10 @@ src/ui/ui_channels.c    Channels: camera search (discovery jobs) and the channel
 src/ui/ui_system.c      Operation: Information, Channel info
 src/ui/ui_set_fwup.c    Operation > Upgrade, and the upgrade's screen over everything
 src/ui/ui_backup.c      BACKUP: Search and Jobs (the jobs are vigild's: src/app/ui_bak.c, bak_jobs.h)
-src/ui/ui_set_display.c Display: Output (the resolution with its keep-or-undo question, picture, margins, HDMI volume) and OSD (clock, names, icons, video, tiles)
+src/ui/ui_set_display.c Display: Output (the resolution with its keep-or-undo question, the UI size, picture, margins, volume) and OSD (clock, names, icons, video, tiles)
 src/ui/ui_layout.c      tile geometry (plain C, shared with frontend_tiles)
 src/ui/ui_theme.c       LVGL styles from the design tokens
+src/ui/ui_scale.c       the UI's size (display.ui_scale): UI_PX, the fonts at each size
 src/ui/ui_cursor.c      the mouse pointer's arrow
 src/ui/ui_ptz.c         the PTZ panel over a camera full screen (model->ptz_*, src/core/ptz.c)
 ```
@@ -1326,12 +1331,55 @@ Both outputs are committed, so building needs no Python; the
 the look: edit `theme.json`, run `scripts/gen-theme.py`, regenerate the
 reference screenshots (below), commit all of it.
 
+### UI size
+
+The canvas is 1280x720 on every platform, scaled by the display hardware
+to the output; on SigmaStar it cannot be larger (the fbdev buffer is set
+when the module loads). So the UI does not grow its canvas: it shrinks
+itself in it. `display.ui_scale` (100, 90, 80 or 70 %; another number is
+taken as the nearest; default 80, the owners having found 100 % 15 to 25 %
+too large over the video) is the share of their full size that the UI's
+pixel sizes take:
+
+- `src/ui/ui_scale.h`: `ui_scale_pct` and `UI_PX(v)`, `v` pixels at 100 %
+  at the UI's size (rounded; `LV_PCT` and `LV_SIZE_CONTENT` pass through).
+  Every size in the pages goes through it, and `theme_tokens.h` writes the
+  spaces, radii and sizes as `UI_PX(value)`.
+- Fonts: the four theme sizes are the Montserrat sizes `theme.json` gives
+  for each scale (`font_scaled`): 14/16/20/24 at 100 %, 12/14/18/22 at 90,
+  12/12/16/20 at 80, 10/12/14/16 at 70 (Montserrat 10 to 24 compiled in).
+- Icons: rendered again at each size from the same SVGs (`gen-icons.py`),
+  picked by `ui_icon_at` (in `ui_icon`), so they stay sharp.
+- LVGL's own widgets (switch, drop-down list, slider) follow through the
+  display's DPI, which `ui_theme_init` sets to the scale.
+- Not scaled: the canvas, the live view's tiles and their colour-key holes
+  (the video always fills the screen; only what is drawn over it shrinks:
+  names, clock, icons, toolbar, chips, the navigation bar, menus and
+  popups), one-pixel lines and borders, the keyboard focus ring
+  (`theme.json`'s `unscaled`) and the pointer.
+- The pages that were laid out from 1280x720 give the freed space to their
+  content: PLAYBACK's picture grows, tables widen their flexible column,
+  lists grow; the main menu's cards keep their size and sit in the middle.
+
+Every object holds its sizes in pixels, so a new size rebuilds the UI
+(`ui_app_rescale`): the pages close, the live view is made again with the
+styles at the new size, and the Display page that asked comes back. A
+change through the API or the web interface waits until nothing is open
+over the live view, so no unsaved page is lost. The web interface does
+not scale (`web/theme.css` keeps the 100 % values).
+
+To look at the four sizes: `scripts/screenshots.sh build OUT PCT`, or
+`test_ui --shots OUT --scale PCT --lint`, which also lists per screenshot
+what is cut off or drawn over other text (the 100 % list is the baseline:
+some are meant). `ui_screens`' references are at the default, 80 %.
+
 ### Icons
 
 The main menu's icons are [Tabler Icons](https://tabler.io/icons) (MIT,
 `src/ui/icons/LICENSE`; the SVGs are in `src/ui/icons/`, from release
 3.50.0). `scripts/gen-icons.py` renders each at the size it is shown at
-(96 px on the cards, 28 px in the management row and the top bar) into
+(96 px on the cards, 28 px in the management row and the top bar; and at
+90, 80 and 70 % of that for the [UI size](#ui-size)) into
 `src/ui/icons.c` and `icons.h` as LVGL **A8** images: alpha only, one byte
 a pixel, coloured when drawn with `image_recolor` from the tokens
 (`icon_playback`, `icon_ai`, ... for the cards). That is a quarter of

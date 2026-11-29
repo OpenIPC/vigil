@@ -17,6 +17,7 @@ typedef struct ui_week {
     char    (*week)[UI_WEEK_SLOTS + 1];     /* 7 days, the caller's */
     char      brush;
     int       cx, cy;                       /* the keyboard's cell; cy also the day last painted */
+    int       cell_w;                       /* a half hour's width, px */
     lv_color_t (*color)(char letter);
     void     (*changed)(void *user);        /* after a paint (may be NULL) */
     void     *user;

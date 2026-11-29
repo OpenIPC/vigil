@@ -34,9 +34,9 @@
 #include "ui_osk.h"
 #include "ui_theme.h"
 
-#define PAD_GAP     4
-#define LENS_BTN    40
-#define ROW_H       36
+#define PAD_GAP     UI_PX(4)
+#define LENS_BTN    UI_PX(40)
+#define ROW_H       UI_PX(36)
 #define DEAD        0.08                /* of the half picture: no move near the middle */
 #define WHEEL_MS    400                 /* one notch of the wheel zooms this long */
 #define SPEED_DEF   5
@@ -476,7 +476,7 @@ static void presets_build(void)
         char text[80];
         snprintf(text, sizeof text, "%s   %s", p->token, p->name[0] ? p->name : "");
         lv_obj_t *go = ui_btn(row, NULL, text);
-        lv_obj_set_height(go, ROW_H - 4);
+        lv_obj_set_height(go, ROW_H - UI_PX(4));
         lv_obj_set_style_min_height(go, 0, 0);
         lv_obj_set_flex_grow(go, 1);
         lv_obj_set_flex_align(go, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
@@ -485,11 +485,11 @@ static void presets_build(void)
         lv_obj_set_flex_grow(gl, 1);
         lv_obj_add_event_cb(go, preset_go_cb, LV_EVENT_CLICKED, (void *)p->token);
         lv_group_add_obj(P.group, go);
-        lv_obj_t *b = icon_btn(row, &ui_icon_ptz_save, ROW_H - 4, ROW_H - 4);
+        lv_obj_t *b = icon_btn(row, &ui_icon_ptz_save, ROW_H - UI_PX(4), ROW_H - UI_PX(4));
         lv_obj_add_event_cb(b, preset_save_cb, LV_EVENT_CLICKED, (void *)p->token);
-        b = icon_btn(row, &ui_icon_ptz_edit, ROW_H - 4, ROW_H - 4);
+        b = icon_btn(row, &ui_icon_ptz_edit, ROW_H - UI_PX(4), ROW_H - UI_PX(4));
         lv_obj_add_event_cb(b, preset_edit_cb, LV_EVENT_CLICKED, (void *)p->token);
-        b = icon_btn(row, &ui_icon_ptz_delete, ROW_H - 4, ROW_H - 4);
+        b = icon_btn(row, &ui_icon_ptz_delete, ROW_H - UI_PX(4), ROW_H - UI_PX(4));
         lv_obj_add_event_cb(b, preset_delete_cb, LV_EVENT_CLICKED, (void *)p->token);
     }
 }
@@ -588,13 +588,13 @@ static void body_build(void)
     P.speed = lv_slider_create(r);
     lv_slider_set_range(P.speed, 1, 8);
     lv_slider_set_value(P.speed, speed_now(), LV_ANIM_OFF);
-    lv_obj_set_width(P.speed, has(UI_PTZ_CAP_FOCUS_AUTO) ? 136 : 192);
+    lv_obj_set_width(P.speed, UI_PX(has(UI_PTZ_CAP_FOCUS_AUTO) ? 136 : 192));
     lv_obj_set_style_margin_hor(P.speed, VG_SPACE_MD, 0);
     ui_focus_style(P.speed);
     lv_obj_add_event_cb(P.speed, speed_cb, LV_EVENT_VALUE_CHANGED, NULL);
     lv_group_add_obj(P.group, P.speed);
     P.speed_val = ui_label(r, "", VG_FONT_MD_LV, UI_C(TEXT));
-    lv_obj_set_style_min_width(P.speed_val, 12, 0);
+    lv_obj_set_style_min_width(P.speed_val, UI_PX(12), 0);
     speed_cb(NULL);
     if (has(UI_PTZ_CAP_FOCUS_AUTO)) {
         lv_obj_t *af = ui_btn(r, NULL, "AF");
@@ -606,7 +606,7 @@ static void body_build(void)
         lv_obj_t *h = hbox(P.body, VG_SIZE_BUTTON);
         lv_obj_set_flex_align(h, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
         ui_label(h, "Presets", VG_FONT_MD_LV, UI_C(TEXT));
-        lv_obj_t *add = icon_btn(h, &ui_icon_ptz_plus, VG_SIZE_BUTTON, VG_SIZE_BUTTON - 4);
+        lv_obj_t *add = icon_btn(h, &ui_icon_ptz_plus, VG_SIZE_BUTTON, VG_SIZE_BUTTON - UI_PX(4));
         lv_obj_add_event_cb(add, preset_new_cb, LV_EVENT_CLICKED, NULL);
         P.list = lv_obj_create(P.body);
         ui_plain(P.list);
@@ -630,13 +630,13 @@ static void body_build(void)
         for (int i = 1; i <= P.info.tours && i <= 8; ++i)
             snprintf(opts + strlen(opts), sizeof opts - strlen(opts), "%s%d", i > 1 ? "\n" : "", i);
         lv_dropdown_set_options(P.tour_dd, opts);
-        lv_obj_set_width(P.tour_dd, 72);
+        lv_obj_set_width(P.tour_dd, UI_PX(72));
         lv_obj_set_flex_grow(P.tour_dd, 1);
         ui_focus_style(P.tour_dd);
         lv_group_add_obj(P.group, P.tour_dd);
-        lv_obj_t *b = icon_btn(t, &ui_icon_ptz_play, VG_SIZE_BUTTON, VG_SIZE_BUTTON - 4);
+        lv_obj_t *b = icon_btn(t, &ui_icon_ptz_play, VG_SIZE_BUTTON, VG_SIZE_BUTTON - UI_PX(4));
         lv_obj_add_event_cb(b, tour_cb, LV_EVENT_CLICKED, (void *)(intptr_t)1);
-        b = icon_btn(t, &ui_icon_ptz_stop, VG_SIZE_BUTTON, VG_SIZE_BUTTON - 4);
+        b = icon_btn(t, &ui_icon_ptz_stop, VG_SIZE_BUTTON, VG_SIZE_BUTTON - UI_PX(4));
         lv_obj_add_event_cb(b, tour_cb, LV_EVENT_CLICKED, (void *)(intptr_t)0);
     }
     lv_obj_t *hint = ui_label(P.body, has(UI_PTZ_CAP_PAN_TILT) ? "On the picture: hold to move, wheel to zoom."
@@ -792,7 +792,7 @@ void ui_ptz_open(lv_obj_t *scr, int ch, void (*on_close)(void))
     lv_obj_set_style_margin_left(P.title, VG_SPACE_SM, 0);
     lv_label_set_long_mode(P.title, LV_LABEL_LONG_DOT);
     lv_obj_set_flex_grow(P.title, 1);
-    lv_obj_t *x = icon_btn(h, &ui_icon_ptz_close, VG_SIZE_BUTTON, VG_SIZE_BUTTON - 4);
+    lv_obj_t *x = icon_btn(h, &ui_icon_ptz_close, VG_SIZE_BUTTON, VG_SIZE_BUTTON - UI_PX(4));
     lv_obj_add_event_cb(x, close_cb, LV_EVENT_CLICKED, NULL);
     P.status = ui_label(P.panel, "", VG_FONT_SM_LV, UI_C(TEXT2));
     lv_label_set_long_mode(P.status, LV_LABEL_LONG_WRAP);

@@ -33,6 +33,11 @@ extern lv_style_t ui_st_focus_in;
  * same colours. */
 void ui_theme_init(lv_display_t *disp);
 
+/* The UI's size changed (ui_scale.h) and every object is gone: the hard
+ * icons and discs made for the old one are freed; ui_theme_init then
+ * sets the styles again at the new size. */
+void ui_theme_drop_images(void);
+
 /* Show (a keyboard is in use) or hide the focus styles. */
 void ui_theme_focus_visible(int on);
 /* Add ui_st_focus to a stock widget (text area, switch, drop-down). */

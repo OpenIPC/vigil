@@ -104,7 +104,7 @@ static void overlay_build(void)
     lv_obj_t *card = lv_obj_create(O.root);
     ui_plain(card);
     lv_obj_add_style(card, &ui_st_panel, 0);
-    lv_obj_set_size(card, 860, LV_SIZE_CONTENT);
+    lv_obj_set_size(card, UI_PX(860), LV_SIZE_CONTENT);
     lv_obj_center(card);
     lv_obj_set_style_pad_all(card, VG_SPACE_XL + VG_SPACE_SM, 0);
     lv_obj_set_style_pad_row(card, VG_SPACE_LG, 0);
@@ -123,7 +123,7 @@ static void overlay_build(void)
     for (int i = 0; i < 5; ++i) O.steps[i] = ui_label(list, "", VG_FONT_LG_LV, UI_C(TEXT2));
     lv_obj_t *track = lv_obj_create(card);
     ui_plain(track);
-    lv_obj_set_size(track, LV_PCT(100), 14);
+    lv_obj_set_size(track, LV_PCT(100), UI_PX(14));
     lv_obj_set_style_bg_color(track, UI_C(PANEL2), 0);
     lv_obj_set_style_bg_opa(track, LV_OPA_COVER, 0);
     lv_obj_set_style_radius(track, VG_RADIUS_SM, 0);
@@ -303,7 +303,7 @@ static lv_obj_t *track(lv_obj_t *parent, lv_obj_t **fill)
 {
     lv_obj_t *t = lv_obj_create(parent);
     ui_plain(t);
-    lv_obj_set_size(t, LV_PCT(100), 8);
+    lv_obj_set_size(t, LV_PCT(100), UI_PX(8));
     lv_obj_set_style_bg_color(t, UI_C(PANEL2), 0);
     lv_obj_set_style_bg_opa(t, LV_OPA_COVER, 0);
     lv_obj_set_style_radius(t, VG_RADIUS_SM, 0);
@@ -369,7 +369,7 @@ static void kv(lv_obj_t *panel, const char *k, const char *v, lv_color_t c)
     lv_obj_set_flex_flow(r, LV_FLEX_FLOW_ROW);
     lv_obj_set_style_pad_column(r, VG_SPACE_LG, 0);
     lv_obj_t *kl = ui_label(r, k, VG_FONT_MD_LV, UI_C(TEXT2));
-    lv_obj_set_width(kl, 170);
+    lv_obj_set_width(kl, UI_PX(170));
     lv_obj_t *vl = ui_label(r, v, VG_FONT_MD_LV, c);
     lv_obj_set_flex_grow(vl, 1);
     lv_label_set_long_mode(vl, LV_LABEL_LONG_WRAP);
@@ -625,7 +625,9 @@ static void files_build(fwup_t *u)
                  f->path);
         snprintf(t, sizeof t, "%s   %s   in %s", size, when, dir);
         lv_obj_t *l = ui_label(hb, t, VG_FONT_SM_LV, UI_C(TEXT2));
-        lv_obj_set_width(l, 380);
+        /* What a smaller UI leaves of the row's width goes to it. */
+        int sw = lv_display_get_horizontal_resolution(NULL);
+        lv_obj_set_width(l, UI_PX(380) + sw - UI_PX(sw));
         lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
         if (f->ours) {
             lv_obj_t *b = ui_set_button(u->s, hb, LV_SYMBOL_DOWNLOAD, "Upgrade...");

@@ -9,8 +9,10 @@
  * comes back, so a monitor that cannot show the new one gets its picture
  * back by itself. Only a kept mode is saved (display.output).
  *
- * Below it, where the board has them (ui_model_t.out_adj_caps): the
- * picture preset, the margins (overscan) and the volume (in the Output
+ * Below it the UI's size (display.ui_scale: 100, 90, 80, 70 %), saved
+ * at once, the UI then made again at that size (ui_app_rescale) and this
+ * page opened again. Then, where the board has them (ui_model_t.out_adj_caps):
+ * the picture preset, the margins (overscan) and the volume (in the Output
  * section: HDMI and the line out at once), each put in
  * force as it changes (a slider while it is dragged) and saved at once (a
  * slider when it is let go), without the page's Save.
@@ -194,6 +196,57 @@ static void keep_ask(void)
     keep_tick(NULL);
 }
 
+/* ---- Output: the UI's size (display.ui_scale: saved and in force at once) ------------ */
+
+static lv_obj_t *g_size_dd;             /* while the Output sub-page is open */
+
+static void size_deleted_cb(lv_event_t *e)
+{
+    if (g_size_dd == lv_event_get_target(e)) g_size_dd = NULL;
+}
+
+/* Back on this page after the UI was made again at the new size, on the
+ * same drop-down. */
+static void size_reopen(void)
+{
+    ui_display_open_at(UI_DISPLAY_OUTPUT);
+    if (g_size_dd && ui_keyboard_in_use()) lv_group_focus_obj(g_size_dd);
+}
+
+static void size_cb(lv_event_t *e)
+{
+    lv_obj_t *dd = lv_event_get_target(e);
+    int sel = dd_sel(dd);
+    if (sel < 0 || sel >= UI_SCALES || ui_scales[sel] == ui_scale_pct) return;
+    char v[8];
+    snprintf(v, sizeof v, "%d", ui_scales[sel]);
+    const char *k = "ui_scale", *vp = v;
+    if (save_fields("display", &k, &vp, 1) < 0) {
+        for (int i = 0; i < UI_SCALES; ++i)
+            if (ui_scales[i] == ui_scale_pct) lv_dropdown_set_selected(dd, (uint32_t)i);
+        return;
+    }
+    ui_app_rescale(size_reopen);
+}
+
+static void size_open(ui_set_t *s, lv_obj_t *pane)
+{
+    lv_obj_t *sect = ui_set_section(pane, "Menus");
+    lv_obj_t *box = ui_set_row(sect, "UI size",
+                               "The menus, panels, buttons and text on this screen; smaller leaves more of it "
+                               "to the video. In force at once. The web interface keeps its own size.");
+    char opts[UI_SCALES * 8] = "";
+    int sel = 0;
+    for (int i = 0; i < UI_SCALES; ++i) {
+        size_t l = strlen(opts);
+        snprintf(opts + l, sizeof opts - l, "%s%d %%", i ? "\n" : "", ui_scales[i]);
+        if (ui_scales[i] == ui_scale_pct) sel = i;
+    }
+    g_size_dd = ui_set_dropdown(s, box, opts, sel, 320);
+    lv_obj_add_event_cb(g_size_dd, size_cb, LV_EVENT_VALUE_CHANGED, NULL);
+    lv_obj_add_event_cb(g_size_dd, size_deleted_cb, LV_EVENT_DELETE, NULL);
+}
+
 static void *out_open(ui_set_t *s, lv_obj_t *pane)
 {
     const ui_model_t *m = ui_model();
@@ -227,6 +280,7 @@ static void *out_open(ui_set_t *s, lv_obj_t *pane)
         ui_set_note(pane, o->n ? "This board's output has one resolution." : "This board has no display output.",
                     UI_C(TEXT2));
     }
+    size_open(s, pane);
     adj_open(s, pane, sect);
     g_out = o;
     out_load(o);
@@ -451,12 +505,12 @@ static lv_obj_t *adj_slider(ui_set_t *s, lv_obj_t *box, int max, lv_obj_t **val,
     lv_obj_set_height(h, VG_SIZE_BUTTON);            /* centred on the row's label, as a drop-down is */
     lv_obj_t *sl = lv_slider_create(h);
     lv_slider_set_range(sl, 0, max);
-    lv_obj_set_width(sl, 300);
+    lv_obj_set_width(sl, UI_PX(300));
     lv_obj_set_style_margin_hor(sl, VG_SPACE_MD, 0);
     ui_focus_style(sl);
     lv_group_add_obj(ui_set_group(s), sl);
     *val = ui_label(h, "", VG_FONT_MD_LV, UI_C(TEXT));
-    lv_obj_set_width(*val, 64);
+    lv_obj_set_width(*val, UI_PX(64));
     lv_obj_add_event_cb(sl, cb, LV_EVENT_VALUE_CHANGED, NULL);
     lv_obj_add_event_cb(sl, cb, LV_EVENT_RELEASED, NULL);
     lv_obj_add_event_cb(sl, cb, LV_EVENT_PRESS_LOST, NULL);

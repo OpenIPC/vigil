@@ -33,7 +33,7 @@ void ui_logs_audit(const char *action, const char *detail)
 
 typedef struct {
     const char *head[COLS];
-    int         w[COLS];            /* the last one: what is left (0: none) */
+    int         w[COLS];            /* px at 100 %; the last one: what is left (0: none) */
 } cols_t;
 
 static const cols_t k_cols[UI_LOG_KINDS] = {
@@ -320,7 +320,7 @@ static void info_line(lv_obj_t *panel, const char *k, const char *v)
     lv_obj_set_flex_flow(r, LV_FLEX_FLOW_ROW);
     lv_obj_set_style_pad_column(r, VG_SPACE_MD, 0);
     lv_obj_t *a = ui_label(r, k, VG_FONT_SM_LV, UI_C(TEXT2));
-    lv_obj_set_width(a, 110);
+    lv_obj_set_width(a, UI_PX(110));
     lv_obj_t *b = ui_label(r, v, VG_FONT_MD_LV, UI_C(TEXT));
     lv_obj_set_flex_grow(b, 1);
     lv_label_set_long_mode(b, LV_LABEL_LONG_WRAP);
@@ -453,7 +453,7 @@ static lv_obj_t *table_row(lv_obj_t *table, int kind, int header)
     lv_obj_t *r = header ? lv_obj_create(table) : lv_button_create(table);
     lv_obj_remove_style_all(r);
     lv_obj_set_size(r, LV_PCT(100), LV_SIZE_CONTENT);
-    lv_obj_set_style_pad_ver(r, header ? VG_SPACE_SM : 3, 0);
+    lv_obj_set_style_pad_ver(r, header ? VG_SPACE_SM : UI_PX(3), 0);
     lv_obj_set_style_pad_hor(r, VG_SPACE_SM, 0);
     lv_obj_set_style_pad_column(r, VG_SPACE_MD, 0);
     lv_obj_set_style_border_color(r, UI_C(LINE), 0);
@@ -478,7 +478,7 @@ static lv_obj_t *table_row(lv_obj_t *table, int kind, int header)
 static lv_obj_t *cell(lv_obj_t *row, const char *text, int w, int header)
 {
     lv_obj_t *c = ui_label(row, text, VG_FONT_SM_LV, header ? UI_C(TEXT2) : UI_C(TEXT));
-    if (w > 0) lv_obj_set_width(c, w);
+    if (w > 0) lv_obj_set_width(c, UI_PX(w));
     else {
         lv_obj_set_width(c, 0);
         lv_obj_set_flex_grow(c, 1);
@@ -585,7 +585,7 @@ static void *logs_open(ui_set_t *s, lv_obj_t *pane, int kind)
     lv_obj_add_event_cb(l->newer, page_cb, LV_EVENT_CLICKED, l);
     l->pos = ui_label(nav, "", VG_FONT_SM_LV, UI_C(TEXT2));
     ui_tnum(l->pos);
-    lv_obj_set_style_min_width(l->pos, 150, 0);
+    lv_obj_set_style_min_width(l->pos, UI_PX(150), 0);
     lv_obj_set_style_text_align(l->pos, LV_TEXT_ALIGN_CENTER, 0);
     l->older = ui_set_button(s, nav, NULL, "Older " LV_SYMBOL_RIGHT);
     lv_obj_add_event_cb(l->older, page_cb, LV_EVENT_CLICKED, l);

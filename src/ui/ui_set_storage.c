@@ -504,7 +504,7 @@ static void legend(lv_obj_t *row, lv_color_t c, const char *text)
 {
     lv_obj_t *sw = lv_obj_create(row);
     ui_plain(sw);
-    lv_obj_set_size(sw, 16, 16);
+    lv_obj_set_size(sw, UI_PX(16), UI_PX(16));
     lv_obj_set_style_bg_color(sw, c, 0);
     lv_obj_set_style_bg_opa(sw, LV_OPA_COVER, 0);
     ui_label(row, text, VG_FONT_SM_LV, UI_C(TEXT2));
@@ -841,6 +841,19 @@ static void disk_act_cb(lv_event_t *e)
     ui_set_follow_job(dk->s, rc, dk->job, disk_job_done, dk);
 }
 
+/* A column `w` pixels wide at 100 % of a table whose columns add up to
+ * `sum` there: scaled to the UI's size (ui_scale.h), and with most of the
+ * width a smaller UI leaves in the pane shared out among the columns by
+ * their widths, so the table still spans it (a little is left for the
+ * buttons, whose text does not shrink quite as much). */
+static int col_w(int w, int sum)
+{
+    int sw = lv_display_get_horizontal_resolution(NULL);
+    return UI_PX(w) + (sw - UI_PX(sw)) * 9 / 10 * w / sum;
+}
+
+#define DISK_COLS 660                   /* the disk table's columns at 100 % */
+
 static lv_obj_t *col(lv_obj_t *row, const char *text, int w, lv_color_t c)
 {
     lv_obj_t *l = ui_label(row, text, VG_FONT_SM_LV, c);
@@ -854,7 +867,7 @@ static lv_obj_t *trow(lv_obj_t *table)
     lv_obj_t *r = lv_obj_create(table);
     ui_plain(r);
     ui_ring_room(r);
-    lv_obj_set_size(r, LV_PCT(100), 40);
+    lv_obj_set_size(r, LV_PCT(100), UI_PX(40));
     lv_obj_set_style_pad_hor(r, VG_SPACE_SM, 0);
     lv_obj_set_style_pad_column(r, VG_SPACE_SM, 0);
     lv_obj_set_style_border_color(r, UI_C(LINE), 0);
@@ -883,13 +896,13 @@ static void disks_build(disks_t *dk)
         foc_code = (intptr_t)lv_obj_get_user_data(foc);
     lv_obj_clean(dk->table);
     lv_obj_t *h = trow(dk->table);
-    lv_obj_set_height(h, 30);
-    col(h, "Device", 110, UI_C(TEXT2));
-    col(h, "Model / filesystem", 180, UI_C(TEXT2));
-    col(h, "Size", 80, UI_C(TEXT2));
-    col(h, "Free", 80, UI_C(TEXT2));
-    col(h, "Mounted at", 110, UI_C(TEXT2));
-    col(h, "State", 100, UI_C(TEXT2));
+    lv_obj_set_height(h, UI_PX(30));
+    col(h, "Device", col_w(110, DISK_COLS), UI_C(TEXT2));
+    col(h, "Model / filesystem", col_w(180, DISK_COLS), UI_C(TEXT2));
+    col(h, "Size", col_w(80, DISK_COLS), UI_C(TEXT2));
+    col(h, "Free", col_w(80, DISK_COLS), UI_C(TEXT2));
+    col(h, "Mounted at", col_w(110, DISK_COLS), UI_C(TEXT2));
+    col(h, "State", col_w(100, DISK_COLS), UI_C(TEXT2));
     if (!dk->n) {
         ui_set_note(dk->table, "No disk: plug in a USB disk, or connect a SATA one.", UI_C(TEXT2));
         return;
@@ -906,14 +919,14 @@ static void disks_build(disks_t *dk)
         ui_set_size_text(d->size, size, sizeof size);
         if (d->mnt[0]) ui_set_size_text(d->avail, avail, sizeof avail);
         else snprintf(avail, sizeof avail, "-");
-        col(r, name, 110, UI_C(TEXT));
-        col(r, what, 180, UI_C(TEXT));
-        col(r, size, 80, UI_C(TEXT));
-        col(r, avail, 80, UI_C(TEXT));
-        col(r, d->mnt[0] ? d->mnt : "-", 110, UI_C(TEXT));
+        col(r, name, col_w(110, DISK_COLS), UI_C(TEXT));
+        col(r, what, col_w(180, DISK_COLS), UI_C(TEXT));
+        col(r, size, col_w(80, DISK_COLS), UI_C(TEXT));
+        col(r, avail, col_w(80, DISK_COLS), UI_C(TEXT));
+        col(r, d->mnt[0] ? d->mnt : "-", col_w(110, DISK_COLS), UI_C(TEXT));
         const char *st = d->state[0] ? d->state : (has_parts(dk, d->name) ? "" : "-");
         if (!d->is_part && dk->scan_disk[0] && !strcmp(d->name, dk->scan_disk)) st = "scanning";
-        col(r, st, 100, state_color(st));
+        col(r, st, col_w(100, DISK_COLS), state_color(st));
         int whole_parts = !d->is_part && has_parts(dk, d->name);
         int can_format = !d->system && !(!d->is_part && has_system_part(dk, d->name));
         int can_mount = !d->system && !whole_parts && d->fs[0] && !d->mnt[0];
@@ -926,7 +939,7 @@ static void disks_build(disks_t *dk)
         for (size_t k = 0; k < sizeof b / sizeof b[0]; ++k) {
             if (!b[k].on) continue;
             lv_obj_t *bt = ui_set_button(dk->s, r, b[k].sym, b[k].text);
-            lv_obj_set_height(bt, 32);
+            lv_obj_set_height(bt, UI_PX(32));
             intptr_t code = (intptr_t)i * 4 + b[k].act;
             lv_obj_set_user_data(bt, (void *)code);
             lv_obj_add_event_cb(bt, disk_act_cb, LV_EVENT_CLICKED, dk);
@@ -1146,12 +1159,13 @@ static lv_color_t rec_state_color(const char *st)
 }
 
 /* The recording section's columns: what fits beside two buttons. */
-enum { RC_NAME = 70, RC_WHERE = 100, RC_ROLE = 110, RC_STATE = 92, RC_HEALTH = 60, RC_USED = 90, RC_OLDEST = 150 };
+enum { RC_NAME = 70, RC_WHERE = 100, RC_ROLE = 110, RC_STATE = 92, RC_HEALTH = 60, RC_USED = 90, RC_OLDEST = 150,
+       RC_SUM = RC_NAME + RC_WHERE + RC_ROLE + RC_STATE + RC_HEALTH + RC_USED + RC_OLDEST };
 
-/* A column of one line, cut with dots. */
+/* A column of one line, cut with dots; `w` at 100 % (col_w). */
 static lv_obj_t *rcol(lv_obj_t *row, const char *text, int w, lv_color_t c)
 {
-    lv_obj_t *l = col(row, text, w, c);
+    lv_obj_t *l = col(row, text, col_w(w, RC_SUM), c);
     lv_obj_set_height(l, lv_font_get_line_height(VG_FONT_SM_LV));
     return l;
 }
@@ -1176,7 +1190,7 @@ static void rec_build(disks_t *dk)
         foc_code = (intptr_t)lv_obj_get_user_data(foc);
     lv_obj_clean(dk->rec);
     lv_obj_t *h = trow(dk->rec);
-    lv_obj_set_height(h, 30);
+    lv_obj_set_height(h, UI_PX(30));
     rcol(h, "Target", RC_NAME, UI_C(TEXT2));
     rcol(h, "Disk / share", RC_WHERE, UI_C(TEXT2));
     rcol(h, "Role, group", RC_ROLE, UI_C(TEXT2));
@@ -1232,7 +1246,7 @@ static void rec_build(disks_t *dk)
         for (size_t k = 0; k < sizeof bt / sizeof bt[0]; ++k) {
             if (!bt[k].on || shown == 2) continue;
             lv_obj_t *btn = ui_set_button(dk->s, r, NULL, bt[k].text);
-            lv_obj_set_height(btn, 32);
+            lv_obj_set_height(btn, UI_PX(32));
             lv_obj_set_user_data(btn, (void *)((intptr_t)i * 4 + bt[k].act));
             lv_obj_add_event_cb(btn, rec_act_cb, LV_EVENT_CLICKED, dk);
             if ((intptr_t)i * 4 + bt[k].act == foc_code) refocus = btn;
@@ -1546,13 +1560,13 @@ static void groups_build(groups_t *g)
         snprintf(label, sizeof label, "%s%s", g->gname[gi], grp_redundant(g, gi) ? " (copy)" : "");
         lv_obj_t *box = ui_set_row(sec, label, tl[0] ? tl : "no disk: its cameras are not recorded");
         lv_obj_t *row = ui_set_hbox(box);
-        lv_obj_set_style_pad_column(row, 4, 0);
+        lv_obj_set_style_pad_column(row, UI_PX(4), 0);
         lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW_WRAP);
         for (int c = 0; c < g->ncam; ++c) {
             char n[8];
             snprintf(n, sizeof n, "%d", g->ch[c]);
             lv_obj_t *b = ui_set_button(g->s, row, NULL, n);
-            lv_obj_set_size(b, 44, 32);
+            lv_obj_set_size(b, UI_PX(44), UI_PX(32));
             lv_obj_set_user_data(b, (void *)(intptr_t)(gi * CAMS + c));
             lv_obj_add_event_cb(b, grp_cam_cb, LV_EVENT_CLICKED, g);
             g->cb[gi][c] = b;
@@ -1752,7 +1766,7 @@ static lv_obj_t *quota_number(ui_set_t *s, lv_obj_t *box, const char *label, int
 {
     lv_obj_t *h = ui_set_hbox(box);
     lv_obj_t *l = ui_label(h, label, VG_FONT_SM_LV, UI_C(TEXT2));
-    lv_obj_set_width(l, 100);
+    lv_obj_set_width(l, UI_PX(100));
     return ui_set_number(s, h, v, 0, max);
 }
 
@@ -1796,7 +1810,7 @@ static void *quota_open(ui_set_t *s, lv_obj_t *pane)
         lv_obj_t *h = ui_set_hbox(box);
         lv_obj_set_width(h, LV_PCT(100));
         lv_obj_t *l = ui_label(h, "Recorded", VG_FONT_SM_LV, UI_C(TEXT2));
-        lv_obj_set_width(l, 100);
+        lv_obj_set_width(l, UI_PX(100));
         q->sub[c] = ui_set_switch(s, h, q->sub0[c]);
         q->gb[c][1] = quota_number(s, box, "Max size (GB)", q->gb0[c][1], 100000);
         q->days[c][1] = quota_number(s, box, "Max days", q->days0[c][1], 3650);
@@ -2386,7 +2400,7 @@ static void nas_window(nas_page_t *p, int item)
     if (item >= 0) snprintf(w->stored, sizeof w->stored, "%s", v[0]);
     int nfs = item >= 0 && is_nfs(v[1]), v3 = item >= 0 && !strcmp(v[4], "3"), guest = item >= 0 && !strcmp(v[7], "1");
 
-    lv_obj_t *panel = ui_popup_open(NULL, lv_obj_get_width(lv_layer_top()) * 9 / 16);
+    lv_obj_t *panel = ui_popup_open(NULL, 720);    /* at 100 %: ui_popup_open scales it */
     ui_popup_modal();
     p->win = w;
     lv_obj_set_style_pad_all(panel, VG_SPACE_XL, 0);
