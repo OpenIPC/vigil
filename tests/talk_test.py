@@ -185,10 +185,16 @@ def browser(web_port, tmp, api, wav, tlog, shots):
         check(c.js("window.isSecureContext") is True, "browser: http://127.0.0.1 is a secure context")
         # What the page said, kept: a toast is gone after 6 s.
         c.js("window.__toasts = []; { const t = VG.toast; VG.toast = (x, k) => { __toasts.push(x); t(x, k); }; }")
+        # Each tile asks whether its camera takes talk; the buttons are
+        # counted once all seven cameras have answered, not at the first
+        # (a loaded machine: CAM1 alone, "1").
+        c.js("window.__probed = new Set(); { const a = VG.api; VG.api = (m, p, b) => a(m, p, b).then((r) => {"
+             " const x = /^\\/channels\\/(\\d+)\\/talk\\?/.exec(p); if (x) __probed.add(+x[1]); return r; }); }")
         c.js("VG.store('layout', 9); VG.go('#/live')")
         shown = c.wait("(() => { const b = [...document.querySelectorAll('.tile .btns button.mic')];"
-                       " return b.length >= 8 && b.filter(x => !x.classList.contains('hidden'))"
-                       ".map(x => x.closest('.tile').dataset.cam).join(','); })()", 15)
+                       " return b.length >= 8 && [1, 2, 3, 4, 5, 6, 7].every((n) => __probed.has(n)) &&"
+                       " b.filter(x => !x.classList.contains('hidden'))"
+                       ".map(x => x.closest('.tile').dataset.cam).join(','); })()", 20)
         check(shown == "1,2,6", "browser: the microphone on the cameras that take talk (%s)" % shown)
         if shots:
             c.wait("(() => { const v = document.querySelector('.tile[data-cam=\"1\"] video'); return v && v.readyState >= 2; })()", 15)
@@ -207,13 +213,13 @@ def browser(web_port, tmp, api, wav, tlog, shots):
         c.call("Input.dispatchMouseEvent", type="mousePressed", x=x, y=y, button="left", clickCount=1)
         t0 = time.time()
         talking = c.wait("(() => { const b = document.querySelector('.tile .talkbar'); return b && !b.classList.contains('hidden')"
-                         " && /Talking to CAM1/.test(b.textContent) && b.textContent; })()", 5)
+                         " && /Talking to CAM1/.test(b.textContent) && b.textContent; })()", 10)
         if not check(talking, "browser: held: %s" % talking):
             print("     toasts: %s; errors: %s" % (c.js("window.__toasts"), c.errors[:3]))
             with open(os.path.join(tmp, "vigild.log")) as f:
                 print("".join("     | " + l for l in f.readlines()[-15:]), end="")
         lvl = c.wait("(() => { const i = document.querySelector('.tile .talkbar .meter i'); const w = parseFloat(i.style.width);"
-                     " return w > 20 ? w : 0; })()", 3)
+                     " return w > 20 ? w : 0; })()", 10)
         check(lvl, "browser: the level meter moves (%s%%)" % lvl)
         busy = api.json("GET", "/api/v1/channels/1/talk")[2]
         check(busy["busy"] and busy["owner"].startswith("root (web "), "browser: the channel busy, root (web): %s" %
@@ -222,7 +228,8 @@ def browser(web_port, tmp, api, wav, tlog, shots):
             c.shot(os.path.join(shots, "web-talk-enlarged-1280x800.png"))
         time.sleep(max(0, 2.5 - (time.time() - t0)))
         c.call("Input.dispatchMouseEvent", type="mouseReleased", x=x, y=y, button="left", clickCount=1)
-        ok = wait_for(lambda: len(stops(tlog)) > before, 6)
+        held = time.time() - t0             # 2.5 s, or longer where the waits above were slow
+        ok = wait_for(lambda: len(stops(tlog)) > before, 10)
         check(ok, "browser: let go: the camera was told to stop")
         if ok:
             tail = stops(tlog)[-1]["bytes"]
@@ -233,25 +240,28 @@ def browser(web_port, tmp, api, wav, tlog, shots):
             mid = d[len(d) // 4: len(d) * 3 // 4]
             cross = sum(1 for i in range(1, len(mid)) if (mid[i - 1] < 0) != (mid[i] < 0))
             hz = cross / 2 / (len(mid) / 8000) if mid else 0
-            check(1.5 <= tail / 8000 <= 3.5, "browser: %.2f s of the microphone at the camera (held 2.5 s)" % (tail / 8000))
+            check(held - 1 <= tail / 8000 <= held + 1, "browser: %.2f s of the microphone at the camera (held %.1f s)"
+                  % (tail / 8000, held))
             check(abs(hz - 1000) < 30, "browser: the fake microphone's 1 kHz tone at the camera: %.1f Hz" % hz)
-        check(c.wait("document.querySelector('.tile .talkbar').classList.contains('hidden')", 3), "browser: the bar goes")
+        check(c.wait("document.querySelector('.tile .talkbar').classList.contains('hidden')", 10), "browser: the bar goes")
         # A tap talks until the next tap.
         hold(c, sel, 100)
-        check(c.wait("document.querySelector('.tile').classList.contains('talking')", 5), "browser: a tap keeps talking")
+        check(c.wait("document.querySelector('.tile').classList.contains('talking')", 10), "browser: a tap keeps talking")
         time.sleep(1)
         check(c.js("document.querySelector('.tile').classList.contains('talking')"), "browser: ... a second after it")
         hold(c, sel, 100)
-        check(c.wait("!document.querySelector('.tile').classList.contains('talking')", 5), "browser: a second tap stops")
+        check(c.wait("!document.querySelector('.tile').classList.contains('talking')", 10), "browser: a second tap stops")
         wait_for(lambda: not api.json("GET", "/api/v1/channels/1/talk")[2]["busy"], 5)
         # Busy: someone else has CAM1.
         t = Talker(int(api.base.rsplit(":", 1)[1]), 1, auth=api.auth)
-        threading.Thread(target=t.tone, args=(4.0, 8000), daemon=True).start()
-        wait_for(lambda: "talking" in t.states(), 3)
+        # Long enough to outlast the waits below on a slow machine: closed
+        # when done with.
+        threading.Thread(target=t.tone, args=(30.0, 8000), daemon=True).start()
+        wait_for(lambda: "talking" in t.states(), 10)
         c.js("document.querySelectorAll('#toast div').forEach(d => d.remove())")
         hold(c, sel, 600)
         msg = c.wait("(() => { const d = [...document.querySelectorAll('#toast div')].find(x => /is talking/.test(x.textContent));"
-                     " return d && d.textContent; })()", 6)
+                     " return d && d.textContent; })()", 10)
         check(msg and "root (api" in msg, "browser: busy: %s" % msg)
         n = c.js("[...document.querySelectorAll('#toast div')].filter(x => /is talking/.test(x.textContent)).length")
         check(n == 1, "browser: ... said once (%s)" % n)
@@ -370,14 +380,14 @@ def main():
             t.close()
             check(t.states()[:2] == ["connecting", "talking"] and t.msgs[1].get("codec") == codec,
                   "CAM%d: connecting, then talking in %s (%s)" % (ch, codec, t.msgs))
-            ok = wait_for(lambda: any(l["event"] == "stop" for l in log_lines(tlog[name])), 5)
+            ok = wait_for(lambda: any(l["event"] == "stop" for l in log_lines(tlog[name])), 10)
             secs, hz, peak = wav_info(wav[name])
             check(ok and 1.85 <= secs <= 2.25, "CAM%d: %.2f s of sound at the camera (2 s sent)" % (ch, secs))
             check(abs(hz - 1000) < 20 and peak > 6000, "CAM%d: the tone is %.1f Hz at the camera, peak %d" %
                   (ch, hz, peak))
             stop = [l for l in log_lines(tlog[name]) if l["event"] == "stop"][-1]
             check(stop["why"] == "stop", "CAM%d: the camera was told to stop (%s)" % (ch, stop["why"]))
-            check(wait_for(lambda: not api.json("GET", "/api/v1/channels/%d/talk" % ch)[2]["busy"], 3),
+            check(wait_for(lambda: not api.json("GET", "/api/v1/channels/%d/talk" % ch)[2]["busy"], 10),
                   "CAM%d: free again" % ch)
             print("     (CAM%d: %.1f s from open to close)" % (ch, time.monotonic() - t0))
         codes = [c for l in log_lines(tlog["netip"]) if l["event"] == "stop" for c in l["codecs"]]
@@ -389,16 +399,16 @@ def main():
 
         # ---- one talker ---------------------------------------------------------------------
         a = Talker(api_port, 1, auth=auth)
-        threading.Thread(target=a.tone, args=(3.0, 8000), daemon=True).start()
-        wait_for(lambda: "talking" in a.states(), 3)
+        threading.Thread(target=a.tone, args=(30.0, 8000), daemon=True).start()     # until closed
+        wait_for(lambda: "talking" in a.states(), 10)
         b = Talker(api_port, 1, auth=auth)
-        wait_for(lambda: b.closed, 3)
+        wait_for(lambda: b.closed, 10)
         m = b.last()
         check(m.get("state") == "refused" and m.get("owner", "").startswith("root (api ") and "someone else" in
               m.get("error", ""), "a second talker is refused, told who talks: %s" % m)
         check(b.closed, "... and closed")
         a.close()
-        check(wait_for(lambda: not api.json("GET", "/api/v1/channels/1/talk")[2]["busy"], 3), "free after the first")
+        check(wait_for(lambda: not api.json("GET", "/api/v1/channels/1/talk")[2]["busy"], 10), "free after the first")
         c = Talker(api_port, 1, auth=auth)
         c.tone(0.5, 8000)
         check("talking" in c.states(), "the next one talks (%s)" % c.states())
@@ -416,7 +426,7 @@ def main():
         # ---- cameras without talk, permissions, origins ----------------------------------------------
         for ch in (3, 4, 7, 8):
             t = Talker(api_port, ch, auth=auth)
-            wait_for(lambda: t.closed, 3)
+            wait_for(lambda: t.closed, 10)
             check(t.last().get("state") == "refused", "CAM%d: refused (%s %s)" % (ch, t.status, t.last().get("error")))
         st, _, g = api.json("POST", "/api/v1/groups", {"name": "viewer", "permissions": {"live": True}})
         st2, _, _ = api.json("POST", "/api/v1/users", {"name": "vera", "group": "viewer", "password": "verapw"})
