@@ -11,6 +11,7 @@
 #include <string.h>
 #include <strings.h>
 
+#include "ai_img.h"
 #include "logs.h"
 #include "mgmt.h"
 #include "mgmt_p2p.h"
@@ -953,6 +954,22 @@ static int rec_pool(char *out, size_t cap)
         first = 0;
     }
     if (!first) ++lines;
+    /* The cameras' AI pictures, in their share of the disk (ai_img.h). */
+    ai_img_status_t im;
+    ai_img_status(&im);
+    if (im.ready) {
+        char u[24], l[24], sh[24];
+        human(u, sizeof u, im.used);
+        human(l, sizeof l, im.limit);
+        human(sh, sizeof sh, im.share);
+        ADDF("\nEvent images: %s of %s (%d %% of the disk: %s), %u detection%s over %u day%s.", u, l, im.pct, sh,
+             im.records, im.records == 1 ? "" : "s", im.days, im.days == 1 ? "" : "s");
+        if (im.why[0]) ADDF(" %s.", im.why);
+        ++lines;
+    } else if (im.pct > 0 && im.why[0]) {
+        ADDF("\nEvent images: none kept: %s.", im.why);
+        ++lines;
+    }
 #undef ADDF
     return lines;
 }

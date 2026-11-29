@@ -19,6 +19,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "ai_img.h"
 #include "alarm.h"
 #include "channel.h"
 #include "hal_decoder.h"
@@ -319,6 +320,12 @@ static void sample(time_t started)
         stat_hist_push(&g.tk[i].a, clamp32((unsigned long long)t->rate * 8 / 1000));
     }
     stat_hist_push(&g.rec, clamp32(s->rec_rate * 8 / 1000));
+    ai_img_status_t im;
+    ai_img_status(&im);
+    s->img_ready = im.ready;
+    s->img_used = im.used;
+    s->img_limit = im.limit;
+    s->img_count = im.records;
     stat_hist_push(&g.in, (int32_t)in_kbps);
     s->alarms = active;
     s->p2p_set = p2p_set;

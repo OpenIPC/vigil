@@ -478,8 +478,11 @@ until there is room), the segment length in minutes (the file keeps
 `record.segment` in seconds; a value that is not whole minutes is shown
 rounded with what is stored, and kept unless changed), the recording
 directory with a button for each mounted disk's `/mnt/<dev>/rec` and each
-mounted share's `/mnt/nas/<name>/rec`, recording onto the root filesystem, and each camera's
-recording state. *Schedule*: a camera, a brush (Continuous, Motion only,
+mounted share's `/mnt/nas/<name>/rec`, recording onto the root filesystem, the
+event images' share (`record.images_pct`, % of the disk), and each camera's
+recording state; above them the pool in a few lines, the event images'
+last ("Event images: 734.0 MiB of 18.6 GiB (1 % of the disk), 4210
+detections over 27 days", or why none are kept). *Schedule*: a camera, a brush (Continuous, Motion only,
 Off) and the week as one drawn grid of 7 days by 48 half hours; click or
 drag to paint, or with the keyboard move a cursor with the arrows and paint
 with Space or Enter; copy a day to every day, a week to every camera,
@@ -667,7 +670,7 @@ Four tiles by three fill the pane at any UI size, without scrolling:
 | Network | per interface, in and out; the P2P networks connected of those set (when any is) | in above the line, out below | `/proc/net/dev`, between two readings; the camex clients' states (`mgmt_p2p.h`) |
 | Disks | per disk: used of size, or a recording pool's own figures; SMART's verdict and temperature | written above, read below | the disk list and the recording targets every 30 s; SMART as last read (mgmt's cache: never a read or a scan); `/proc/diskstats` |
 | Network shares | mounted of set, those not mounted, the fullest one's room | mounted | mgmt's share states |
-| Recording | per target: record depth (how far back its recordings go), state, write rate | write rate | the store's targets, in RAM (their oldest video from the chunk table) |
+| Recording | per target: record depth (how far back its recordings go), state, write rate; at the top, the write rate and the event images' share, what it holds of what it may ("Images 734 MB of 18 GB") | write rate | the store's targets, in RAM (their oldest video from the chunk table); `ai_img_status` |
 | Alarms | active, which | active | the alarm list |
 | System | uptime, vigild's | - | `/proc/uptime` |
 

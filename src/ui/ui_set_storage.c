@@ -151,9 +151,9 @@ typedef struct {
     ui_set_t *s;
     rows_t    rec;
     unsigned  gen;
-    int       seg_s, seg_min0, onfull0, rootfs0;
+    int       seg_s, seg_min0, onfull0, rootfs0, img0;
     char      path0[VAL_MAX];
-    lv_obj_t *onfull, *seg, *path, *rootfs, *state, *pool;
+    lv_obj_t *onfull, *seg, *path, *rootfs, *img, *state, *pool;
     lv_timer_t *timer;
 } basic_t;
 
@@ -213,6 +213,10 @@ static void basic_fill(basic_t *b)
     char m[16];
     snprintf(m, sizeof m, "%d", b->seg_min0);
     lv_textarea_set_text(b->seg, m);
+    if (b->img) {
+        snprintf(m, sizeof m, "%d", b->img0);
+        lv_textarea_set_text(b->img, m);
+    }
     lv_textarea_set_text(b->path, b->path0);
     lv_obj_remove_state(b->path, LV_STATE_USER_1);
     if (b->rootfs0) lv_obj_add_state(b->rootfs, LV_STATE_CHECKED);
@@ -233,6 +237,8 @@ static int basic_load(basic_t *b)
     if (b->seg_min0 > 60) b->seg_min0 = 60;
     snprintf(b->path0, sizeof b->path0, "%s", path ? path : "");
     b->rootfs0 = rf && !strcmp(rf, "1");
+    const char *ip = cell(&b->rec, 0, "images_pct");
+    b->img0 = ip ? atoi(ip) : -1;
     return 0;
 }
 
@@ -299,6 +305,14 @@ static void *basic_open(ui_set_t *s, lv_obj_t *pane)
                                             "Off: never onto the root filesystem (on a board, its flash). On "
                                             "only where the root filesystem is itself a disk."),
                               0);
+    /* The cameras' AI pictures: their share of the recording disk. */
+    if (b->img0 >= 0)
+        b->img = ui_set_number(s, ui_set_row(sec, "Event images (% of the disk)",
+                                             "The pictures the cameras send with their detections (a car and its "
+                                             "plate, a person), kept beside the recordings; the oldest day goes when "
+                                             "they take more. A pool made before is not made smaller: the share is "
+                                             "then what is free beside it. 0: none kept."),
+                               b->img0, 0, 20);
     basic_fill(b);
     return b;
 }
@@ -309,7 +323,8 @@ static int basic_dirty(void *st)
     if (!b) return 0;
     return (int)lv_dropdown_get_selected(b->onfull) != b->onfull0 || ui_set_number_get(b->seg) != b->seg_min0 ||
            strcmp(lv_textarea_get_text(b->path), b->path0) ||
-           lv_obj_has_state(b->rootfs, LV_STATE_CHECKED) != b->rootfs0;
+           lv_obj_has_state(b->rootfs, LV_STATE_CHECKED) != b->rootfs0 ||
+           (b->img && ui_set_number_get(b->img) != b->img0);
 }
 
 static int basic_save(void *st)
@@ -329,6 +344,8 @@ static int basic_save(void *st)
     if ((f = field_of(b->rec.sec, "path")) >= 0) snprintf(v[f], VAL_MAX, "%s", lv_textarea_get_text(b->path));
     if ((f = field_of(b->rec.sec, "allow_rootfs")) >= 0)
         snprintf(v[f], VAL_MAX, "%d", lv_obj_has_state(b->rootfs, LV_STATE_CHECKED) ? 1 : 0);
+    if (b->img && (f = field_of(b->rec.sec, "images_pct")) >= 0)
+        snprintf(v[f], VAL_MAX, "%d", ui_set_number_get(b->img));
     ui_errors_t errs;
     int rc = save_rows(b->rec.sec, 1, v, b->gen, &errs);
     free(v);

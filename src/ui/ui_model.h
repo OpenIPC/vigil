@@ -1094,6 +1094,11 @@ typedef struct {
     int  n_targets;
     ui_stat_target_t target[UI_STAT_TARGETS];
     unsigned long long rec_rate;    /* bytes/s written, every target */
+    /* The event images' share (the cameras' AI pictures): ready, what it
+     * holds and may hold (bytes), its detections. */
+    int  img_ready;
+    unsigned long long img_used, img_limit;
+    unsigned img_count;
     ui_hist_t rec_h;                /* kbit/s */
     int  dec_open, dec_max;         /* decoders; dec_max 0: not known */
     ui_hist_t dec_h;

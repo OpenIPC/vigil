@@ -548,6 +548,10 @@ static int fake_stat(ui_status_t *st)
     st->target[1] = (ui_stat_target_t){ .id = "usb", .state = "waiting for disk" };
     fake_wave(&st->target[0].rate_h, UI_STAT_N, 1900, 500, 60, 0);
     st->rec_rate = 262000;
+    st->img_ready = 1;
+    st->img_used = 734ull << 20;
+    st->img_limit = 18ull << 30;
+    st->img_count = 4210;
     fake_wave(&st->rec_h, UI_STAT_N, 1900, 500, 60, 0);
     st->dec_open = 3;
     st->dec_max = 4;
@@ -2201,8 +2205,9 @@ static int fm_rec_pool(char *out, size_t cap)
     snprintf(out, cap, "Pool: 1.8 TiB in 7420 chunks of 256 MiB, 1.2 TiB used; 2310 free, 3 recording. On disk, "
                        "flushed every 2 s.\nMain streams 1.0 TiB, sub-streams 210.4 GiB (their share: 20 %%)."
                        "\nOldest video: CAM1 2026-11-02 08:14 (24 d), sub 2026-10-05 08:14 (52 d), CAM2 2026-11-02 "
-                       "08:14 (24 d)");
-    return 3;
+                       "08:14 (24 d)\nEvent images: 734.0 MiB of 18.6 GiB (1 %% of the disk: 18.6 GiB), 4210 "
+                       "detections over 27 days.");
+    return 4;
 }
 
 /* Operation -> Configuration: one stick, two exports on it; the
@@ -3795,8 +3800,8 @@ static void test_system(void)
           "a pool is full by design: never amber");
     CHECK(usb && lv_color_eq(lv_obj_get_style_text_color(usb, 0), UI_C(WARN)), "a stick 92 %% full: amber");
     CHECK(find("12 d 04 h back", 0) && find("recording, 2.0 Mbit/s", 0) && find("waiting for disk, 0 kbit/s", 0) &&
-              find("Writing 2.0 Mbit/s", 0),
-          "Status: record depth and state per target");
+              find("Writing 2.0 Mbit/s   Images 734 MB of 18 GB", 0),
+          "Status: record depth and state per target, the event images' share");
     CHECK(find("Not mounted: archive", 0) && find("backup: 76 % full", 0) &&
               find("3 d 04:05", 0) && find("vigild running 1 d 02:00", 0),
           "Status: the shares, uptime");
