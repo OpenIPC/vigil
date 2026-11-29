@@ -646,8 +646,9 @@ static void size_text(uint64_t b, char *out, size_t cap)
 }
 
 /* The final name of file `f` in `dir`: its own, or with _2, _3, ... when
- * taken. */
-static void final_path(const char *dir, bak_file_t *f, char *out, size_t cap)
+ * taken. 0, or -1 when all of them are: rename() would replace the last
+ * one, an earlier backup. */
+static int final_path(const char *dir, bak_file_t *f, char *out, size_t cap)
 {
     char base[96];
     snprintf(base, sizeof base, "%s", f->name);
@@ -657,8 +658,10 @@ static void final_path(const char *dir, bak_file_t *f, char *out, size_t cap)
         if (k == 1) snprintf(f->name, sizeof f->name, "%.90s.mp4", base);
         else snprintf(f->name, sizeof f->name, "%.85s_%d.mp4", base, k);
         snprintf(out, cap, "%s/%s", dir, f->name);
-        if (access(out, F_OK) < 0) return;
+        if (access(out, F_OK) < 0) return 0;
     }
+    snprintf(f->name, sizeof f->name, "%.90s.mp4", base);
+    return -1;
 }
 
 static void file_state(slot_t *s, int i, int st, uint64_t bytes)
@@ -696,11 +699,20 @@ static int write_file(slot_t *s, const bak_src_t *src, int i, sink_t *k, char *m
         f.est -= rest.est;
         f.to_us = cut;
         pthread_mutex_lock(&g_lock);
-        file_insert(s, i + 1, &rest);
-        s->files[i].to_us = cut;
-        s->files[i].est = f.est;
-        s->pub.cur_est = f.est;
+        int added = file_insert(s, i + 1, &rest) == 0;
+        if (added) {
+            s->files[i].to_us = cut;
+            s->files[i].est = f.est;
+            s->pub.cur_est = f.est;
+        }
         pthread_mutex_unlock(&g_lock);
+        if (!added) {
+            /* Not written whole (too large for the destination) nor in
+             * parts: the job ends saying so, not with the part alone. */
+            snprintf(msg, cap, "%.90s: more parts than one backup may have (%d files)", f.name, BAK_FILES_MAX);
+            file_state(s, i, BAK_F_FAILED, 0);
+            return -1;
+        }
     }
 
     char part[400];
@@ -752,7 +764,10 @@ static int write_file(slot_t *s, const bak_src_t *src, int i, sink_t *k, char *m
         snprintf(msg, cap, "%.90s: %.100s", f.name, err[0] ? err : "cannot read the recording");
         return 1;
     }
-    /* The stream changed format at `end`: the rest is another file. */
+    /* The stream changed format at `end`: the rest is another file. When
+     * it cannot be (the job's files at their limit), what was written is
+     * kept and the job ends saying what is missing. */
+    char lost[200] = "";
     if (end > f.from_us && end < f.to_us) {
         bak_file_t rest = f;
         rest.from_us = end;
@@ -760,15 +775,23 @@ static int write_file(slot_t *s, const bak_src_t *src, int i, sink_t *k, char *m
         rest.state = BAK_F_WAITING;
         rest.cont = 1;
         file_named(r, &rest);
-        f.to_us = end;
         pthread_mutex_lock(&g_lock);
-        file_insert(s, i + 1, &rest);
-        s->files[i].to_us = end;
+        int added = file_insert(s, i + 1, &rest) == 0;
+        if (added) s->files[i].to_us = end;
         pthread_mutex_unlock(&g_lock);
+        if (!added)
+            snprintf(lost, sizeof lost, "%.90s: the rest after its format change is not in the backup (%d files at most)",
+                     rest.name, BAK_FILES_MAX);
+        f.to_us = end;
     }
     file_named(r, &f);
     char path[400];
-    final_path(r->dir, &f, path, sizeof path);
+    if (final_path(r->dir, &f, path, sizeof path) < 0) {
+        snprintf(msg, cap, "%.80s: every name up to _999 is taken in %.60s", f.name, r->dir);
+        unlink(part);
+        file_state(s, i, BAK_F_FAILED, 0);
+        return -1;
+    }
     if (rename(part, path) < 0) {
         snprintf(msg, cap, "cannot name %s: %s", f.name, strerror(errno));
         unlink(part);
@@ -783,6 +806,10 @@ static int write_file(slot_t *s, const bak_src_t *src, int i, sink_t *k, char *m
     s->pub.total_bytes = s->pub.total_bytes - (f.est < s->pub.total_bytes ? f.est : s->pub.total_bytes) + k->bytes;
     s->pub.files_done++;
     pthread_mutex_unlock(&g_lock);
+    if (lost[0]) {
+        snprintf(msg, cap, "%s", lost);
+        return -1;
+    }
     return 0;
 }
 
