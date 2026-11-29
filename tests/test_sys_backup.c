@@ -53,7 +53,7 @@ void test_sys_backup(void)
     fake_mkdir("/tmp");
     fake_mkdir("/mnt/sda1/rec");
     fake_mkdir("/mnt/sdb1");
-    fake_mkdir("/mnt/nas");
+    fake_mkdir("/mnt/nas/office");
     fake_file("/sys/block/sda/size", "262144\n");
     fake_file("/sys/block/sda/device/model", "WDC WD10PURZ\n");
     fake_file("/sys/block/sda/sda1/partition", "1\n");
@@ -71,13 +71,14 @@ void test_sys_backup(void)
                               "/dev/sda1 /mnt/sda1 ext4 rw,relatime 0 0\n"
                               "/dev/sdb1 /mnt/sdb1 vfat rw,relatime 0 0\n"
                               "/dev/sdc /mnt/sdc ext4 ro,relatime 0 0\n"
-                              "//10.0.0.5/bak /mnt/nas cifs rw,relatime 0 0\n");
+                              "//10.0.0.5/bak /mnt/nas/office cifs rw,relatime 0 0\n");
     fake_file("/proc/cmdline", "console=ttyS0,115200 root=/dev/mtdblock3\n");
     char cfgpath[300], yaml[600], abs[300];
     snprintf(cfgpath, sizeof cfgpath, "%s/etc/vigil.yaml", fake_root);
     snprintf(yaml, sizeof yaml,
              "record:\n  path: /mnt/sda1/rec\n  allow_rootfs: true\n"
-             "nas:\n  type: cifs\n  server: 10.0.0.5\n  share: bak\n"
+             "nas:\n  - name: office\n    type: smb\n    server: 10.0.0.5\n    share: bak\n    guest: true\n"
+             "  - name: away\n    type: nfs\n    server: 10.0.0.6\n    share: /export\n"
              "cameras:\n  - url: rtsp://10.0.0.11/main\n    name: Gate\n  - url: rtsp://10.0.0.12/main\n");
     fake_file("/etc/vigil.yaml", yaml);
     CHECK(config_init(cfgpath) == 0, "config loaded");
@@ -95,15 +96,17 @@ void test_sys_backup(void)
 
     bak_dest_t d[MGMT_DESTS_MAX];
     int n = mgmt_backup_dests(d, MGMT_DESTS_MAX);
-    const bak_dest_t *usb = dest(d, n, "sdb1"), *rec = dest(d, n, "sda1"), *nas = dest(d, n, "nas"),
+    const bak_dest_t *usb = dest(d, n, "sdb1"), *rec = dest(d, n, "sda1"), *nas = dest(d, n, "nas:office"),
                      *ro = dest(d, n, "sdc");
     CHECK(n == 4, "four destinations: %d", n);
     CHECK(usb && usb->usable && !usb->recording && !strcmp(usb->fs, "vfat") && strstr(usb->label, "Ultra") &&
           strstr(usb->dir, "/mnt/sdb1/vigil-backup"), "the stick: %s %s", usb ? usb->label : "", usb ? usb->dir : "");
     CHECK(rec && rec->usable && rec->recording && strstr(rec->why, "recording"), "the recording disk: %s",
           rec ? rec->why : "");
-    CHECK(nas && nas->usable && !strcmp(nas->fs, "cifs") && strstr(nas->label, "10.0.0.5"), "the share: %s",
-          nas ? nas->label : "");
+    CHECK(nas && nas->usable && !strcmp(nas->fs, "smb") && strstr(nas->label, "office") &&
+              strstr(nas->label, "10.0.0.5") && strstr(nas->dir, "/mnt/nas/office/vigil-backup"),
+          "the mounted share, by its name: %s", nas ? nas->label : "");
+    CHECK(!dest(d, n, "nas:away"), "not the share that is not mounted");
     CHECK(ro && !ro->usable && strstr(ro->why, "read-only"), "read-only: %s", ro ? ro->why : "");
     CHECK(n == 4 && d[0].usable && !d[0].recording && !d[1].recording && d[2].recording && !d[3].usable,
           "usable first, the recording disk after, the unusable last");
@@ -146,7 +149,7 @@ void test_sys_backup(void)
           "a job there fails before writing: %s", j.msg);
     mgmt_backup_set_kept(NULL);
     r->eject = 1;
-    id = mgmt_backup_start(r, "nas", 0, err, sizeof err);
+    id = mgmt_backup_start(r, "nas:office", 0, err, sizeof err);
     CHECK(id > 0 && !r->eject && wait_bak((unsigned)id, 10, &j) == BAK_DONE, "the share, no unmount: %s", err);
     snprintf(abs, sizeof abs, "%s/mnt/sdb1", fake_root);
     /* The fake root is where mkdtemp put it: on a disk the path is taken
@@ -173,7 +176,7 @@ void test_sys_backup(void)
     }
     CHECK(j.ejected && strstr(j.msg, "safe to remove") && strstr(fake_umounted, "/mnt/sdb1"),
           "unmounted when done: %s (%s)", j.msg, fake_umounted);
-    CHECK(mgmt_backup_eject("nas", err, sizeof err) == MGMT_EINVAL, "a share is not ejected: %s", err);
+    CHECK(mgmt_backup_eject("nas:office", err, sizeof err) == MGMT_EINVAL, "a share is not ejected: %s", err);
 
     mgmt_stop();
     free(r);

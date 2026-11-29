@@ -29,13 +29,14 @@
 #include "rec_store.h"
 
 #define JOBS          16
-#define NAS_RETRY     60            /* seconds between attempts to mount the share */
+#define NAS_RETRY     60            /* seconds between attempts to mount a share */
+#define NAS_STATES    (2 * CONFIG_NAS_MAX)
 #define MAIL_GAP      600           /* at most one trouble mail this often */
 #define MAIL_LINES    40
 
 typedef enum {
     J_NET, J_WIFI, J_NTP_SYNC, J_NTP_CHECK, J_NTP_DAEMON, J_DDNS, J_SMTP_TEST, J_MAIL, J_ALARM,
-    J_FORMAT, J_MOUNT, J_UNMOUNT, J_NAS_TEST, J_NAS_MOUNT, J_SMART, J_IPCHECK,
+    J_FORMAT, J_MOUNT, J_UNMOUNT, J_NAS_TEST, J_NAS_MOUNT, J_SMART, J_IPCHECK, J_NAS_UMOUNT,
 } jkind_t;
 
 /* Two queues, so a format that takes minutes does not hold up an NTP
@@ -54,6 +55,7 @@ typedef struct {
     char       att[MGMT_MAIL_FILES][320];  /* an alarm mail's pictures */
     int        n_att;
     char      *payload;             /* mail text, alarm JSON (malloc'd) */
+    config_nas_t nas;               /* the share a test mounts (its password wiped after) */
 } slot_t;
 
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -75,6 +77,14 @@ static struct {
 static int               g_confirm_secs = MGMT_CONFIRM_SECS;
 static mgmt_ntp_status_t g_ntp;
 static mgmt_services_t   g_svc;
+
+/* Each share's last mount, by name (g_lock). A removed share's goes with
+ * its unmount; a slot whose share is gone is taken when all are used. */
+static struct {
+    char              name[CONFIG_NAS_NAME_MAX + 1];
+    char              proto[16];
+    mgmt_svc_status_t st;
+} g_nas[NAS_STATES];
 
 static time_t mono(void)
 {
@@ -99,7 +109,7 @@ static const char *kind_name(jkind_t k)
 {
     static const char *const n[] = { "network", "wifi", "ntp-sync", "ntp-check", "ntp-daemon", "ddns",
                                      "smtp-test", "mail", "alarm", "format", "mount", "unmount",
-                                     "nas-test", "nas-mount", "smart", "ip-check" };
+                                     "nas-test", "nas-mount", "smart", "ip-check", "nas-unmount" };
     return n[k];
 }
 
@@ -205,6 +215,196 @@ static void svc_set(mgmt_svc_status_t *st, int ok, const char *msg)
     st->ok = ok;
     snprintf(st->result, sizeof st->result, "%s", msg);
     pthread_mutex_unlock(&g_lock);
+}
+
+/* ---- network storage ----------------------------------------------------------------- */
+
+void mgmt_nas_mount_path(const char *name, char *out, size_t cap)
+{
+    if (name && *name) snprintf(out, cap, "%s/%s", MGMT_NAS_MOUNT, name);
+    else snprintf(out, cap, "%s", MGMT_NAS_MOUNT);
+}
+
+/* g_nas's slot of `name` (g_lock held): its own, else a free one, else
+ * one whose share is gone. */
+static int nas_slot(const char *name, const vigil_config_t *c)
+{
+    int free_at = -1, gone = -1;
+    for (int i = 0; i < NAS_STATES; ++i) {
+        if (!strcmp(g_nas[i].name, name)) return i;
+        if (!g_nas[i].name[0] && free_at < 0) free_at = i;
+        if (g_nas[i].name[0] && gone < 0 && c && !config_nas_find(c, g_nas[i].name)) gone = i;
+    }
+    int i = free_at >= 0 ? free_at : gone >= 0 ? gone : 0;
+    memset(&g_nas[i], 0, sizeof g_nas[i]);
+    snprintf(g_nas[i].name, sizeof g_nas[i].name, "%s", name);
+    return i;
+}
+
+static void nas_set(const char *name, const vigil_config_t *c, int ok, const char *msg, const char *proto)
+{
+    pthread_mutex_lock(&g_lock);
+    int i = nas_slot(name, c);
+    g_nas[i].st.last = time(NULL);
+    g_nas[i].st.ok = ok;
+    snprintf(g_nas[i].st.result, sizeof g_nas[i].st.result, "%.159s", msg);
+    snprintf(g_nas[i].proto, sizeof g_nas[i].proto, "%s", ok ? proto : "");
+    pthread_mutex_unlock(&g_lock);
+}
+
+/* Off `mnt`: recording and the logs held off it first, as for a disk. */
+static int nas_off(const char *mnt, char *err, size_t cap)
+{
+    int open = channels_rec_hold(mnt, 5000);
+    logs_hold(mnt);
+    if (open) vg_log("mgmt: recording held off %s (segments still open)", mnt);
+    int rc = sys_nas_umount(mnt, err, cap);
+    channels_rec_release();
+    logs_release();
+    return rc;
+}
+
+/* Mount share `name` as the settings in force have it; `again`: its
+ * settings changed, off its old mount first. */
+static int nas_mount_job(const char *name, int again, char *msg, size_t cap)
+{
+    vigil_config_t *c;
+    cfg_get(&c);
+    if (!c) return -1;
+    char mnt[64], err[256] = "", proto[16] = "";
+    mgmt_nas_mount_path(name, mnt, sizeof mnt);
+    const config_nas_t *n = config_nas_find(c, name);
+    int rc;
+    if (again && sys_nas_mounted(mnt) && nas_off(mnt, err, sizeof err) < 0) {
+        rc = -1;
+    } else if (!n) {
+        snprintf(err, sizeof err, "%s is no longer set up", name);
+        free(c);
+        snprintf(msg, cap, "%s", err);
+        return 0;
+    } else {
+        pthread_mutex_lock(&g_lock);
+        int i = nas_slot(name, c), was_ok = g_nas[i].st.ok, tried = g_nas[i].st.last != 0;
+        pthread_mutex_unlock(&g_lock);
+        rc = sys_nas_mount(n, mnt, err, sizeof err, proto, sizeof proto);
+        if (rc == 0) {
+            events_push(0, "NAS %.24s mounted", name);
+            vg_log("mgmt: network storage %s: %s", name, err);
+        } else if (was_ok || !tried) {
+            vg_log("mgmt: network storage %s: %s", name, err);
+        }
+    }
+    nas_set(name, c, rc == 0, err, proto);
+    free(c);
+    snprintf(msg, cap, "%s", err);
+    return rc;
+}
+
+/* Share `name` was removed: unmounted, its mount point and state gone.
+ * "": an older vigild's one share, mounted at MGMT_NAS_MOUNT itself. */
+static int nas_umount_job(const char *name, char *msg, size_t cap)
+{
+    char mnt[64], err[256] = "", p[512];
+    mgmt_nas_mount_path(name, mnt, sizeof mnt);
+    int rc = sys_nas_mounted(mnt) ? nas_off(mnt, err, sizeof err) : 0;
+    if (rc == 0) {
+        if (!err[0]) snprintf(err, sizeof err, "%s not mounted", mnt);
+        if (*name) rmdir(sys_path(p, sizeof p, mnt));
+        pthread_mutex_lock(&g_lock);
+        for (int i = 0; i < NAS_STATES; ++i)
+            if (*name && !strcmp(g_nas[i].name, name)) memset(&g_nas[i], 0, sizeof g_nas[i]);
+        pthread_mutex_unlock(&g_lock);
+    }
+    vg_log("mgmt: network storage %s removed: %s", *name ? name : "(old)", err);
+    snprintf(msg, cap, "%s", err);
+    return rc;
+}
+
+int mgmt_nas_status(mgmt_nas_status_t *out, int max)
+{
+    vigil_config_t *c;
+    cfg_get(&c);
+    if (!c) return 0;
+    int n = 0;
+    for (int i = 0; i < c->n_nas && n < max; ++i) {
+        mgmt_nas_status_t *o = &out[n++];
+        memset(o, 0, sizeof *o);
+        snprintf(o->name, sizeof o->name, "%s", c->nas[i].name);
+        mgmt_nas_mount_path(o->name, o->mount, sizeof o->mount);
+        o->mounted = sys_nas_mounted(o->mount);
+        pthread_mutex_lock(&g_lock);
+        for (int k = 0; k < NAS_STATES; ++k)
+            if (!strcmp(g_nas[k].name, o->name)) {
+                o->st = g_nas[k].st;
+                snprintf(o->proto, sizeof o->proto, "%s", g_nas[k].proto);
+            }
+        pthread_mutex_unlock(&g_lock);
+    }
+    free(c);
+    return n;
+}
+
+static int nas_same(const config_nas_t *a, const config_nas_t *b)
+{
+    return !strcmp(a->name, b->name) && !strcmp(a->type, b->type) && !strcmp(a->server, b->server) &&
+           !strcmp(a->share, b->share) && a->nfs_version == b->nfs_version && !strcmp(a->user, b->user) &&
+           !strcmp(a->password, b->password) && a->guest == b->guest && !strcmp(a->options, b->options);
+}
+
+/* The timer's view of the shares: what it last saw of each, and when it
+ * next tries one that is not mounted. */
+typedef struct {
+    config_nas_t cfg;
+    time_t       at;
+} nas_seen_t;
+
+/* Mount what is set up and not mounted (every NAS_RETRY s), mount again
+ * what changed, unmount what was removed; the rest is left alone. */
+static void nas_tick(const vigil_config_t *c, nas_seen_t *seen, int *n_seen, int *known, time_t now)
+{
+    nas_seen_t next[CONFIG_NAS_MAX];
+    int n = 0;
+    if (!*known && sys_nas_mounted(MGMT_NAS_MOUNT)) {
+        /* An older vigild's share, mounted at MGMT_NAS_MOUNT itself: the
+         * shares go under it now. */
+        slot_t j = { .kind = J_NAS_UMOUNT, .internal = 1 };
+        submit(&j);
+    }
+    for (int i = 0; i < c->n_nas && n < CONFIG_NAS_MAX; ++i) {
+        const config_nas_t *e = &c->nas[i];
+        if (config_nas_find(c, e->name) != e) continue;     /* a name listed twice: the first */
+        const nas_seen_t *was = NULL;
+        for (int k = 0; k < *n_seen && !was; ++k)
+            if (!strcmp(seen[k].cfg.name, e->name)) was = &seen[k];
+        int changed = was && !nas_same(&was->cfg, e);
+        time_t at = was ? was->at : *known ? now : now + 2;
+        char mnt[64];
+        mgmt_nas_mount_path(e->name, mnt, sizeof mnt);
+        if (changed || (now >= at && !sys_nas_mounted(mnt))) {
+            slot_t j = { .kind = J_NAS_MOUNT, .internal = 1, .flag = changed };
+            snprintf(j.a, sizeof j.a, "%s", e->name);
+            snprintf(j.pub.target, sizeof j.pub.target, "%s", e->name);
+            submit(&j);
+            at = now + NAS_RETRY;
+        }
+        next[n].cfg = *e;
+        next[n++].at = at;
+    }
+    for (int k = 0; k < *n_seen; ++k) {
+        int kept = 0;
+        for (int i = 0; i < n && !kept; ++i) kept = !strcmp(next[i].cfg.name, seen[k].cfg.name);
+        if (!kept) {
+            slot_t j = { .kind = J_NAS_UMOUNT, .internal = 1 };
+            snprintf(j.a, sizeof j.a, "%s", seen[k].cfg.name);
+            snprintf(j.pub.target, sizeof j.pub.target, "%s", seen[k].cfg.name);
+            submit(&j);
+        }
+    }
+    memset(seen, 0, sizeof(nas_seen_t) * CONFIG_NAS_MAX);
+    memcpy(seen, next, sizeof next[0] * (size_t)n);
+    memset(next, 0, sizeof next);
+    *n_seen = n;
+    *known = 1;
 }
 
 static int run_job(slot_t *s, char *msg, size_t cap)
@@ -347,48 +547,15 @@ static int run_job(slot_t *s, char *msg, size_t cap)
         return rc;
     case J_IPCHECK:
         return ip_check(s->a, msg, cap);
-    case J_NAS_TEST: {
-        vigil_config_t *c;
-        cfg_get(&c);
-        rc = c ? sys_nas_test(&c->nas, err, sizeof err) : -1;
-        free(c);
+    case J_NAS_TEST:
+        rc = sys_nas_test(&s->nas, err, sizeof err);
+        memset(s->nas.password, 0, sizeof s->nas.password);
         snprintf(msg, cap, "%s", err);
         return rc;
-    }
-    case J_NAS_MOUNT: {
-        vigil_config_t *c;
-        cfg_get(&c);
-        if (!c) return -1;
-        if (s->flag && sys_nas_mounted(MGMT_NAS_MOUNT)) {
-            /* new settings: off the old share first */
-            int open = channels_rec_hold(MGMT_NAS_MOUNT, 5000);
-            (void)open;
-            logs_hold(MGMT_NAS_MOUNT);
-            rc = sys_nas_umount(MGMT_NAS_MOUNT, err, sizeof err);
-            channels_rec_release();
-            logs_release();
-            if (rc < 0) {
-                snprintf(msg, cap, "%s", err);
-                svc_set(&g_svc.nas, 0, err);
-                free(c);
-                return -1;
-            }
-        }
-        if (!strcmp(c->nas.type, "none")) {
-            free(c);
-            svc_set(&g_svc.nas, 1, "not used");
-            snprintf(msg, cap, "not used");
-            return 0;
-        }
-        rc = sys_nas_mount(&c->nas, MGMT_NAS_MOUNT, err, sizeof err);
-        free(c);
-        int was_ok = g_svc.nas.ok;
-        svc_set(&g_svc.nas, rc == 0, err);
-        if (rc == 0) events_push(0, "NAS mounted");
-        else if (was_ok || !g_svc.nas.last) vg_log("mgmt: network storage: %s", err);
-        snprintf(msg, cap, "%s", err);
-        return rc;
-    }
+    case J_NAS_MOUNT:
+        return nas_mount_job(s->a, s->flag, msg, cap);
+    case J_NAS_UMOUNT:
+        return nas_umount_job(s->a, msg, cap);
     }
     snprintf(msg, cap, "unknown job");
     return -1;
@@ -600,10 +767,13 @@ static void *timer(void *arg)
     (void)arg;
     vigil_config_t *c = malloc(sizeof *c);
     if (!c) return NULL;
-    config_nas_t nas_applied;
-    memset(&nas_applied, 0, sizeof nas_applied);
-    int ntp_applied = -1, nas_known = 0;
-    time_t now0 = mono(), ntp_at = now0 + 30, ddns_at = now0 + 20, nas_at = now0 + 2, beat_at = now0;
+    nas_seen_t *nas_seen = calloc(CONFIG_NAS_MAX, sizeof *nas_seen);
+    if (!nas_seen) {
+        free(c);
+        return NULL;
+    }
+    int ntp_applied = -1, nas_known = 0, n_nas_seen = 0;
+    time_t now0 = mono(), ntp_at = now0 + 30, ddns_at = now0 + 20, beat_at = now0;
     time_t mail_at = 0, started = now0;
     uint64_t cursor = events_head();
     char mail[MAIL_LINES * 64] = "";
@@ -664,14 +834,7 @@ static void *timer(void *arg)
                 submit(&j);
                 ddns_at = now + (time_t)c->ddns.interval * 60;
             }
-            int nas_changed = nas_known && memcmp(&nas_applied, &c->nas, sizeof nas_applied) != 0;
-            if (nas_changed || (strcmp(c->nas.type, "none") && now >= nas_at && !sys_nas_mounted(MGMT_NAS_MOUNT))) {
-                slot_t j = { .kind = J_NAS_MOUNT, .internal = 1, .flag = nas_changed };
-                submit(&j);
-                nas_at = now + NAS_RETRY;
-            }
-            nas_applied = c->nas;
-            nas_known = 1;
+            nas_tick(c, nas_seen, &n_nas_seen, &nas_known, now);
         }
 
         alarm_watch(now, started);
@@ -1157,11 +1320,22 @@ int mgmt_disk_unmount(const char *name, char *err, size_t cap)
     return disk_job(J_UNMOUNT, name, NULL, err, cap);
 }
 
-int mgmt_nas_test(void)
+int mgmt_nas_test(const config_nas_t *n, const char *stored)
 {
     if (!sys_managed()) return MGMT_EUNMANAGED;
-    slot_t j = { .kind = J_NAS_TEST };
-    return submit(&j);
+    slot_t j = { .kind = J_NAS_TEST, .nas = *n };
+    if (!strcmp(n->password, SCHEMA_REDACTED)) {
+        vigil_config_t *c;
+        cfg_get(&c);
+        const config_nas_t *o = c ? config_nas_find(c, stored && *stored ? stored : n->name) : NULL;
+        snprintf(j.nas.password, sizeof j.nas.password, "%s", o ? o->password : "");
+        if (c) memset(c, 0, sizeof *c);
+        free(c);
+    }
+    snprintf(j.pub.target, sizeof j.pub.target, "%s", n->name);
+    int id = submit(&j);
+    memset(&j.nas, 0, sizeof j.nas);
+    return id;
 }
 
 /* ---- disk maintenance ---------------------------------------------------------------- */

@@ -28,7 +28,7 @@ The same actions are in the HTTP API ([api.md](api.md#management)).
 | | Disk Groups | works | Which cameras record onto which disks and shares; a group of redundant disks keeps a copy. |
 | | Disk Maintenance | works | SMART of a SATA disk or a USB enclosure that passes ATA commands (verdict, identity, attributes with the important ones highlighted, self-tests and their log); a surface scan (Read, Verify, Write) with a sector map. |
 | | Disk Quota | works | The sub-streams' share of a full pool; per camera: the most space (GB) and the most days its main stream's recordings may take, whether its sub-stream is recorded too, and the same limits for that one. |
-| | Network Storage | works | SMB (CIFS, SMB2/3; SMB1 only where the kernel has nothing else) and NFS v3, mounted at `/mnt/nas`; Test mounts, writes and reads a file. |
+| | Network Storage | works | Up to 8 shares, SMB (CIFS, SMB2/3; SMB1 only where the kernel has nothing else, guest or a user) and NFS 3 or 4 (4.2, else 4.1, else 4.0), each mounted at `/mnt/nas/<name>`; Test mounts, writes and reads a file. |
 | System | General | works | Device name (host name), language (English for now), date and time, time zone with DST, NTP, date and time format. |
 | Alarm | Live alarms, Camera events, System alarms, Actions | works | The alarm rules ([api.md](api.md#alarms), [ui.md](ui.md#alarm)): what each alarm does and when it is armed. The system's own alarms come from here ([below](#the-systems-alarms)). |
 | Operation | Export, Import, Factory reset | works | Export the configuration to a disk (or the browser, through the API), import one, reset vigil's settings or the whole firmware ([below](#configuration-export-import-factory-reset)). |
@@ -56,7 +56,7 @@ the system is written where the firmware keeps it:
 | Clock | the kernel, the RTC | `settimeofday`; `hwclock -w -u` when `/dev/rtc0` is there; `fake-hwclock save` |
 | Host name | `/etc/hostname`, `/etc/hosts` | the name, the `127.0.1.1` line; `/etc/hostname.auto` so `S31hostname` keeps it |
 | Disks | `/mnt/<dev>` | mounted where the firmware's automount (`/lib/mdev/automount.sh`) mounts them |
-| Network storage | `/mnt/nas` | mounted by vigild while `nas.type` is set |
+| Network storage | `/mnt/nas/<name>` | each share of `nas[]`, mounted by vigild |
 | A firmware upgrade under way | `/tmp/vigil-fwup/` (RAM) | an upload or a download (`upload.tgz`, `download.tgz`), sysupgrade's output (`sysupgrade.log`) and what was started (`state`) |
 | The upgrade expected | `/etc/vigil.upgrade` (the overlay) | the builds from and to, read back after the reboot and removed; sysupgrade keeps its own record in `/etc/sysupgrade.history` |
 
@@ -147,6 +147,39 @@ makes it playback only, Remove takes it out of recording (its recordings
 stay on the disk). These edit the configuration (`record_targets`), so
 they work where vigild does not manage the system too.
 
+## Network storage
+
+`nas:` in `vigil.yaml` is a list of up to 8 shares (Storage > Network
+Storage, [ui.md](ui.md#storage); `/api/v1/storage/nas`,
+[api.md](api.md#management)). Each is mounted with mount(2) (busybox has
+no NFS helper; a password never shows on a command line) at
+`/mnt/nas/<name>`, by the management timer, and tried again every 60 s
+while it is not mounted. A share whose settings change is unmounted, with
+recording and the logs held off it as off a disk, and mounted again; a
+removed one is unmounted and its mount point removed; the others are left
+alone. Each has its own state: what mounted (`SMB 2.1`, `NFS 4.1`) or why
+not.
+
+- **SMB**: `//server/share`, `vers=2.1` unless the options say otherwise,
+  SMB1 only where the kernel has nothing newer. *Guest* logs in as the
+  guest (user `guest`, empty password: the 4.9 kernel's client ignores
+  `guest`); otherwise the user and the password.
+- **NFS 3**: `vers=3,nolock` (no statd on the board).
+- **NFS 4**: `vers=4.2`, else `4.1`, else `4.0`: the next is tried when
+  the kernel (built without that minor version) or the server refuses
+  one; a server that does not answer is not asked three times. A `vers=`
+  in the options is taken as it is.
+
+What the kernel can mount is looked up in `/proc/filesystems` and the
+module tree (`cifs.ko`, `nfsv3.ko`, `nfsv4.ko`); a type it cannot mount is
+said in one line, naming the kernel option. A path under
+`/mnt/nas/<name>` records onto the share (`record.path`, a
+`record_targets[].path`). An older `vigil.yaml` with one `nas:` object
+(mounted at `/mnt/nas` itself) is read as the share `nas`, its recording
+paths moved from `/mnt/nas/...` to `/mnt/nas/nas/...`, logged and written
+back in the list's form; a share still mounted at `/mnt/nas` itself is
+unmounted first.
+
 ## Video backup
 
 Recordings copied off the recorder (the BACKUP page, [ui.md](ui.md#video-backup);
@@ -156,8 +189,9 @@ in the page or the API request: one worker, at most 8 queued or running,
 the last 16 remembered.
 
 **Destinations.** Every mounted disk or partition the Disk Manager lists
-(not a system device), and the network storage when mounted at
-`/mnt/nas`; the files go into `vigil-backup/` there. A read-only mount is
+(not a system device), and each network share mounted at
+`/mnt/nas/<name>` (`nas:<name>`, labelled by its name); the files go into
+`vigil-backup/` there. A read-only mount is
 listed, not usable. The disk that holds `record.path` is usable only when
 asked for twice (the screen asks; the API wants `force`): a backup there
 takes the room the oldest video would have. Its free room, as shown and

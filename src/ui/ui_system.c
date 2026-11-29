@@ -264,6 +264,102 @@ static void info_close(void *st)
     free(s);
 }
 
+/* ---- Operation > Bitrate: every channel's streams and what they bring in ------------------- */
+
+#define BR_COLS 5
+#define BR_POLL 2000                    /* ms: the core's averages are over 2 s */
+static const char *const k_br_head[BR_COLS] = { "#", "Main res", "Sub res", "State", "Bitrate" };
+static const int k_br_w[BR_COLS] = { 50, 140, 140, 220, 220 };     /* px at 100 % */
+
+typedef struct {
+    lv_obj_t *cell[UI_MAX_CHANNELS][BR_COLS];
+    lv_obj_t *total;
+    lv_timer_t *timer;
+    int       n;
+} br_t;
+
+static void res_text(char *out, size_t cap, unsigned w, unsigned h)
+{
+    if (w && h) snprintf(out, cap, "%ux%u", w, h);
+    else snprintf(out, cap, "-");
+}
+
+static void kbps_text(char *out, size_t cap, unsigned kbps)
+{
+    if (kbps >= 1000) snprintf(out, cap, "%u.%02u Mbit/s", kbps / 1000, kbps % 1000 / 10);
+    else snprintf(out, cap, "%u kbit/s", kbps);
+}
+
+static void br_fill(br_t *b)
+{
+    unsigned sum = 0;
+    for (int ch = 0; ch < b->n; ++ch) {
+        const ui_chan_t *st = ui_channel(ch);
+        char v[BR_COLS][48];
+        int on = st->configured && st->status != UI_CH_EMPTY;
+        /* The connection's state: the main stream's (the recorded one). */
+        ui_ch_status_t s = on ? st->main_status : UI_CH_EMPTY;
+        unsigned kbps = st->main_kbps + st->sub_kbps;
+        sum += kbps;
+        snprintf(v[0], sizeof v[0], "%d", ch + 1);
+        res_text(v[1], sizeof v[1], st->main_w, st->main_h);
+        res_text(v[2], sizeof v[2], st->sub_w, st->sub_h);
+        snprintf(v[3], sizeof v[3], "%s", s == UI_CH_LIVE ? "Connected" : status_word(s, 0, st->main_state));
+        if (on && kbps) kbps_text(v[4], sizeof v[4], kbps);
+        else snprintf(v[4], sizeof v[4], "-");
+        for (int c = 0; c < BR_COLS; ++c)
+            if (strcmp(lv_label_get_text(b->cell[ch][c]), v[c])) lv_label_set_text(b->cell[ch][c], v[c]);
+        lv_obj_set_style_text_color(b->cell[ch][3], status_color(s), 0);
+    }
+    char t[32], line[48];
+    kbps_text(t, sizeof t, sum);
+    snprintf(line, sizeof line, "In all: %s", t);
+    if (strcmp(lv_label_get_text(b->total), line)) lv_label_set_text(b->total, line);
+}
+
+static void br_tick_cb(lv_timer_t *t) { br_fill(lv_timer_get_user_data(t)); }
+
+static void *bitrate_open(ui_set_t *st, lv_obj_t *pane)
+{
+    ui_set_hide_actions(st);
+    br_t *b = calloc(1, sizeof *b);
+    if (!b) return NULL;
+    b->n = ui_model()->channels < UI_MAX_CHANNELS ? ui_model()->channels : UI_MAX_CHANNELS;
+    lv_obj_t *table = lv_obj_create(pane);
+    ui_plain(table);
+    lv_obj_add_style(table, &ui_st_panel, 0);
+    lv_obj_set_size(table, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_layout(table, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(table, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(table, 0, 0);
+    lv_obj_set_style_pad_hor(table, VG_SPACE_LG, 0);
+    lv_obj_set_style_pad_ver(table, VG_SPACE_SM, 0);
+    lv_obj_t *r = ci_row(table, 1);
+    for (int c = 0; c < BR_COLS; ++c) lv_obj_set_width(ui_label(r, k_br_head[c], VG_FONT_SM_LV, UI_C(TEXT2)), UI_PX(k_br_w[c]));
+    for (int ch = 0; ch < b->n; ++ch) {
+        r = ci_row(table, 0);
+        for (int c = 0; c < BR_COLS; ++c) {
+            lv_obj_t *l = ui_label(r, "", VG_FONT_SM_LV, UI_C(TEXT));
+            lv_obj_set_width(l, UI_PX(k_br_w[c]));
+            lv_obj_set_height(l, lv_font_get_line_height(VG_FONT_SM_LV));
+            lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
+            b->cell[ch][c] = l;
+        }
+    }
+    b->total = ui_label(pane, "", VG_FONT_MD_LV, UI_C(TEXT));
+    br_fill(b);
+    b->timer = lv_timer_create(br_tick_cb, BR_POLL, b);
+    return b;
+}
+
+static void bitrate_close(void *st)
+{
+    br_t *b = st;
+    if (!b) return;
+    if (b->timer) lv_timer_delete(b->timer);
+    free(b);
+}
+
 /* Operation > Logs: the system, alarm and operation logs in one pane
  * (ui_logs.c), the alarms first. */
 static void *logs_open(ui_set_t *s, lv_obj_t *pane) { return ui_logs_pane_open(s, pane, UI_LOG_ALARMS); }
@@ -273,6 +369,7 @@ static void *logs_open(ui_set_t *s, lv_obj_t *pane) { return ui_logs_pane_open(s
  * system and users, the accounts being part of it. */
 static const ui_set_item_t g_items[] = {
     { "Information", &ui_icon_nav_info, info_open, NULL, NULL, NULL, info_close },
+    { "Bitrate", &ui_icon_nav_bitrate, bitrate_open, NULL, NULL, NULL, bitrate_close },
     { "Upgrade", &ui_icon_nav_upgrade, ui_fwup_open, NULL, NULL, NULL, ui_fwup_close },
     { "Export", &ui_icon_nav_basic, ui_cfg_export_open, NULL, NULL, NULL, ui_cfg_export_close },
     { "Import", &ui_icon_nav_disks, ui_cfg_import_open, NULL, NULL, NULL, ui_cfg_import_close },
