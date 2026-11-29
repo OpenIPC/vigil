@@ -178,16 +178,27 @@ static int cmp_ip(const void *a, const void *b)
     return x < y ? -1 : x > y;
 }
 
-int disc_devices(disc_device_t *out, int max)
+static void job_locked(disc_job_t *out)
+{
+    *out = g_job;
+    out->found = 0;
+    if (g_job.kind == DISC_JOB_SCAN)
+        for (int i = 0; i < g_ndev; ++i) out->found += g_dev[i].scan == g_job.id;
+}
+
+int disc_devices_job(disc_device_t *out, int max, disc_job_t *job)
 {
     pthread_mutex_lock(&g_lock);
     expire();
     int n = g_ndev < max ? g_ndev : max;
     memcpy(out, g_dev, (size_t)n * sizeof *out);
+    if (job) job_locked(job);
     pthread_mutex_unlock(&g_lock);
     qsort(out, (size_t)n, sizeof *out, cmp_ip);
     return n;
 }
+
+int disc_devices(disc_device_t *out, int max) { return disc_devices_job(out, max, NULL); }
 
 void disc_clear(void)
 {
@@ -305,10 +316,7 @@ static void job_result(int i, const disc_result_t *r)
 void disc_job_get(disc_job_t *out)
 {
     pthread_mutex_lock(&g_lock);
-    *out = g_job;
-    out->found = 0;
-    if (g_job.kind == DISC_JOB_SCAN)
-        for (int i = 0; i < g_ndev; ++i) out->found += g_dev[i].scan == g_job.id;
+    job_locked(out);
     pthread_mutex_unlock(&g_lock);
 }
 

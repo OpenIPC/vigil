@@ -525,13 +525,15 @@ static int list_devices(struct mg_connection *conn)
     /* The generation first: a client that sees it move polls again and
      * misses nothing that changed while this answer was made. */
     unsigned gen = disc_generation(), last = disc_last_scan();
-    int n = disc_devices(list, DISC_MAX);
+    /* The devices and the job in one snapshot: taken one after the
+     * other, a device added between said found 1 beside an empty list
+     * (seen under load). */
+    int n = disc_devices_job(list, DISC_MAX, j);
     time_t now = mono();
     cJSON *arr = cJSON_AddArrayToObject(doc, "devices");
     for (int i = 0; i < n && arr; ++i) cJSON_AddItemToArray(arr, device_json(&list[i], now, last));
     cJSON_AddNumberToObject(doc, "count", n);
     cJSON_AddNumberToObject(doc, "generation", gen);
-    disc_job_get(j);
     cJSON_AddBoolToObject(doc, "running", j->running);
     cJSON_AddItemToObject(doc, "job", job_json(j));
     free(list);
