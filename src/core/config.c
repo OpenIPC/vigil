@@ -1100,6 +1100,7 @@ config_rc_t config_put_json_at(const char *section, const char *body, size_t len
     if (rc == 0) rc = schema_validate(&config_schema, &nc, errs);
     if (rc == 0) rc = config_check_ports(&nc, errs);
     if (rc == 0) rc = config_check_targets(&nc, errs);
+    if (rc == 0) rc = config_check_aliases(&nc, &old, errs);
     if (rc == 0) rc = config_check_nas(&nc, errs);
     if (rc == 0) rc = check_listens(&nc, &old, errs);
     if (rc < 0) {
@@ -1121,6 +1122,7 @@ config_rc_t config_replace(const vigil_config_t *c, schema_errors_t *errs)
     if (rc == 0) rc = schema_validate(&config_schema, &nc, errs);
     if (rc == 0) rc = config_check_ports(&nc, errs);
     if (rc == 0) rc = config_check_targets(&nc, errs);
+    if (rc == 0) rc = config_check_aliases(&nc, &old, errs);
     if (rc == 0) rc = config_check_nas(&nc, errs);
     if (rc == 0) rc = check_listens(&nc, &old, errs);
     if (rc < 0) {

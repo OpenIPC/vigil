@@ -1143,7 +1143,73 @@ static void fm_status(ui_net_status_t *st, int wifi)
     snprintf(st->dns1, sizeof st->dns1, "192.168.1.1");
     st->mtu = 1500;
 }
-static void fm_eth_get(ui_net_cfg_t *c, ui_net_status_t *st) { *c = g_mg_eth; fm_status(st, 0); }
+/* IP aliases: one of the user's and one of VNIC's (a camera at
+ * 192.168.0.10), both in force. */
+static ui_alias_t g_mg_al[16] = { { "eth0", "10.10.0.250/24", 0, 1 }, { "eth0", "192.168.0.250/24", 1, 1 } };
+static int        g_mg_al_n = 2, g_mg_vnic = 1, g_mg_al_saves;
+static int  fm_aliases_get(int *vnic, ui_alias_t *out, int max)
+{
+    if (vnic) *vnic = g_mg_vnic;
+    int n = g_mg_al_n < max ? g_mg_al_n : max;
+    memcpy(out, g_mg_al, (size_t)n * sizeof *out);
+    return n;
+}
+static int  fm_alias_check(const char *ifname, const char *cidr, const ui_alias_t *list, int n, char *err, size_t cap)
+{
+    (void)ifname;
+    if (!strchr(cidr, '/') || cidr[0] == '/') {
+        snprintf(err, cap, "an address and its prefix: 192.168.1.250/24");
+        return UI_MGMT_EINVAL;
+    }
+    size_t l = strcspn(cidr, "/");
+    for (int i = 0; i < n; ++i)
+        if (!strncmp(list[i].address, cidr, l) && list[i].address[l] == '/') {
+            snprintf(err, cap, "listed already%s", list[i].is_auto ? " (VNIC's)" : "");
+            return UI_MGMT_EINVAL;
+        }
+    if (!strncmp(cidr, "192.168.1.20/", 13)) {
+        snprintf(err, cap, "192.168.1.20 is eth0's own address");
+        return UI_MGMT_EINVAL;
+    }
+    return 0;
+}
+static int  fm_aliases_set(int vnic, const ui_alias_t *list, int n, char *err, size_t cap)
+{
+    (void)err;
+    (void)cap;
+    ui_alias_t keep[16];
+    int k = 0;
+    for (int i = 0; vnic && i < g_mg_al_n; ++i)
+        if (g_mg_al[i].is_auto) keep[k++] = g_mg_al[i];
+    for (int i = 0; i < n && k < 16; ++i)
+        if (!list[i].is_auto) {
+            keep[k] = list[i];
+            keep[k++].applied = 0;          /* applied at the next look */
+        }
+    memcpy(g_mg_al, keep, sizeof keep);
+    g_mg_al_n = k;
+    g_mg_vnic = vnic;
+    ++g_mg_al_saves;
+    return 0;
+}
+static void fm_addrs(ui_net_status_t *st, const char *ifname)
+{
+    st->n_addrs = 0;
+    snprintf(st->addrs[st->n_addrs++].address, sizeof st->addrs[0].address, "%s/24", st->address);
+    for (int i = 0; i < g_mg_al_n && st->n_addrs < 8; ++i)
+        if (g_mg_al[i].applied && !strcmp(g_mg_al[i].ifname, ifname)) {
+            ui_addr_t *a = &st->addrs[st->n_addrs++];
+            snprintf(a->address, sizeof a->address, "%s", g_mg_al[i].address);
+            a->alias = 1;
+            a->is_auto = g_mg_al[i].is_auto;
+        }
+}
+static void fm_eth_get(ui_net_cfg_t *c, ui_net_status_t *st)
+{
+    *c = g_mg_eth;
+    fm_status(st, 0);
+    fm_addrs(st, "eth0");
+}
 static int  fm_eth_apply(const ui_net_cfg_t *c, char *field, size_t fcap, char *err, size_t cap)
 {
     if (!c->dhcp && strcmp(c->netmask, "255.255.255.0") && strcmp(c->netmask, "255.255.0.0")) {
@@ -1166,6 +1232,7 @@ static void fm_wifi_get(ui_wifi_t *w, ui_net_status_t *st)
 {
     memset(w, 0, sizeof *w);
     fm_status(st, 1);
+    fm_addrs(st, "wlan0");
     if (!g_mg_wifi) return;
     w->n_adapters = 1;
     ui_radio_t *a = &w->adapters[0];
@@ -2147,6 +2214,9 @@ static void fake_mgmt(ui_model_t *m)
     g_mg.wifi_set = fm_wifi_set;
     g_mg.lte_get = fm_lte_get;
     g_mg.lte_profile = fm_lte_profile;
+    g_mg.aliases_get = fm_aliases_get;
+    g_mg.alias_check = fm_alias_check;
+    g_mg.aliases_set = fm_aliases_set;
     g_mg.services = fm_services;
     g_mg.ddns_update = fm_job_start;
     g_mg.smtp_test = fm_job_start;
@@ -3831,6 +3901,124 @@ static void nav_to(const char *label)
     run(200);
 }
 
+/* Network -> Ethernet's IP aliases and VNIC: the addresses in force with
+ * the aliases marked, Add refused with the reason (a duplicate, VNIC's,
+ * the interface's own, no prefix), added and removed, saved without the
+ * interface's countdown; VNIC's alias shown as auto, without Remove. */
+static lv_obj_t *button_near(const char *text, int nth)
+{
+    int seen = 0;
+    for (int i = 0; i < 64; ++i) {
+        lv_obj_t *b = nth_of(&lv_button_class, i);
+        if (!b) break;
+        lv_obj_t *l = lv_obj_get_child_count(b) ? lv_obj_get_child(b, -1) : NULL;
+        if (l && lv_obj_check_type(l, &lv_label_class) && strstr(lv_label_get_text(l), text) && seen++ == nth)
+            return b;
+    }
+    return NULL;
+}
+
+static void press_btn(lv_obj_t *b)
+{
+    if (!b) return;
+    lv_obj_scroll_to_view_recursive(b, LV_ANIM_OFF);
+    run(50);
+    int x, y;
+    center_of(b, &x, &y);
+    click_at(x, y);
+    run(100);
+}
+
+static int count_buttons(const char *text)
+{
+    int n = 0;
+    while (button_near(text, n)) ++n;
+    return n;
+}
+
+static void alias_type(const char *addr, int prefix)
+{
+    lv_obj_t *a = textarea(6), *p = textarea(7);
+    if (a) lv_textarea_set_text(a, addr);
+    char t[8];
+    snprintf(t, sizeof t, "%d", prefix);
+    if (p) lv_textarea_set_text(p, t);
+    press_btn(button_near("Add", 0));
+}
+
+/* The pane scrolled so that the IP aliases section starts at its top. */
+static void show_aliases(void)
+{
+    lv_obj_t *t = find("IP aliases", 0);
+    if (!t) return;
+    lv_obj_t *pane = lv_obj_get_parent(t);
+    lv_obj_scroll_to_y(pane, lv_obj_get_y(t) - VG_SPACE_SM, LV_ANIM_OFF);
+    run(50);
+}
+
+static void test_network_aliases(void)
+{
+    run(VG_DURATION_TOAST);
+    move_to(W / 2, H - 1);
+    run(300);
+    click_text("Main menu");
+    click_text("NETWORK");
+    run(200);
+    CHECK(find("Addresses in force", 0) && find("10.10.0.250/24   alias", 1) &&
+          find("192.168.0.250/24   alias, auto (VNIC)", 1), "Ethernet: the addresses in force, the aliases marked");
+    CHECK(find("IP aliases", 0) && find("auto (VNIC), in force", 1) && count_buttons("Remove") == 1,
+          "the list: VNIC's shown as auto, only the user's removable");
+    lv_obj_t *vsw = nth_of(&lv_switch_class, 1);
+    CHECK(vsw && lv_obj_has_state(vsw, LV_STATE_CHECKED), "VNIC: on, as set");
+    show_aliases();
+    shot("network_aliases");
+
+    alias_type("10.10.0.250", 16);
+    CHECK(find("Not added: listed already", 1) && lv_obj_has_state(textarea(6), LV_STATE_USER_1) &&
+          g_mg_al_n == 2, "a duplicate (another prefix): refused, marked");
+    alias_type("192.168.0.250", 24);
+    CHECK(find("listed already (VNIC's)", 1), "VNIC's address: refused");
+    alias_type("192.168.1.20", 24);
+    CHECK(find("192.168.1.20 is eth0's own address", 1), "the interface's own address: refused");
+    show_aliases();
+    shot("network_aliases_refused");
+    alias_type("172.16.0.250", 24);
+    CHECK(find("172.16.0.250/24", 0) && find("new: added when you save", 1) &&
+          !lv_obj_has_state(textarea(6), LV_STATE_USER_1) && g_mg_al_n == 2, "a free one: listed, not saved yet");
+    press_btn(button_near("Remove", 0));
+    CHECK(!find("10.10.0.250/24", 0) && g_mg_al_n == 2, "Remove: off the list, not saved yet");
+    show_aliases();
+    shot("network_aliases_edit");
+    click_text(SAVE);
+    run(300);
+    CHECK(g_mg_al_saves == 1 && g_mg_al_n == 2 && !strcmp(g_mg_al[1].address, "172.16.0.250/24") &&
+          g_mg_al[0].is_auto && !g_mg_pending && !ui_popup_is_open() && find("IP aliases saved", 1),
+          "Save: the user's list, VNIC's kept, no countdown (the interface's own unchanged)");
+    CHECK(find("not on the interface yet", 1), "the new one: not on the interface until vigild applies it");
+    g_mg_al[1].applied = 1;
+    run(2200);
+    CHECK(find("172.16.0.250/24   alias", 1) && find("in force", 1), "applied: in force, in the status");
+
+    /* VNIC off: a save says so; VNIC's alias goes */
+    lv_obj_t *sw = nth_of(&lv_switch_class, 1);
+    if (sw) {
+        lv_obj_remove_state(sw, LV_STATE_CHECKED);
+        lv_obj_send_event(sw, LV_EVENT_VALUE_CHANGED, NULL);
+    }
+    click_text(SAVE);
+    run(300);
+    CHECK(g_mg_al_saves == 2 && !g_mg_vnic && g_mg_al_n == 1, "VNIC off: saved, its alias dropped");
+    CHECK(!find("auto (VNIC)", 1), "no auto alias listed");
+    button(BTN_RIGHT);
+    CHECK(find("Main menu", 0), "back in the menu");
+    button(BTN_RIGHT);
+    /* as it was, for the screenshots after */
+    g_mg_al_n = 2;
+    g_mg_vnic = 1;
+    g_mg_al[0] = (ui_alias_t){ "eth0", "10.10.0.250/24", 0, 1 };
+    g_mg_al[1] = (ui_alias_t){ "eth0", "192.168.0.250/24", 1, 1 };
+}
+
 static void test_network_pages(void)
 {
     run(VG_DURATION_TOAST);
@@ -3999,6 +4187,11 @@ static void shots_network(void)
     shots_settings("NETWORK", "network", items, (int)(sizeof items / sizeof items[0]));
     g_mg_wifi = 1;
     click_text("NETWORK");
+    show_aliases();
+    shot("network-ethernet-aliases");
+    nav_to("Wi-Fi");
+    show_aliases();
+    shot("network-wifi-aliases");
     nav_to("QoS");
     for (int t = 1; t <= 2; ++t) {
         lv_obj_t *qdd = nth_of(&lv_dropdown_class, 0);
@@ -9401,6 +9594,7 @@ int main(int argc, char **argv)
     test_empty_slot();
     test_session();
     test_network_pages();
+    test_network_aliases();
     test_storage_pages();
     test_backup_page();
     test_system_pages();
