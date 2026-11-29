@@ -5,6 +5,8 @@
  *   -> -w OUT: write that configuration to OUT and exit
  *   -> hal_init (media system + HDMI on platforms that have it, at
  *      display.output)
+ *   -> ai_img_start (the pictures of the cameras' AI detections, kept in
+ *      the images share of the recording disk: its writer thread)
  *   -> channels_start (one thread per camera: source -> decode + record)
  *   -> mgmt_start (the management pages' jobs and timers: network
  *      rollback, NTP, DDNS, network storage, alarm center, mail)
@@ -38,6 +40,7 @@
 #include <syslog.h>
 #include <unistd.h>
 
+#include "ai_img.h"
 #include "alarm.h"
 #include "api.h"
 #include "audio_out.h"
@@ -857,6 +860,7 @@ int main(int argc, char **argv)
     onvif_ev_set_self_port(running.onvif_server.enabled ? running.onvif_server.port : 0);
     if (cam_events_start() < 0) vg_log("camera events: cannot start the ticker; a pulse's stop comes late");
     if (alarm_feed_start() < 0) vg_log("logs: no room to subscribe to the camera events; not in the alarm log");
+    if (ai_img_start() < 0) vg_log("event images: cannot start the writer; no AI pictures kept");
     if (channels_start(&cc, caps->display ? tiles : NULL) == 0) {
         config_mark_applied(g_applied_gen);
         /* Backups read the recording store, and wait while its writer is busy. */
@@ -911,6 +915,7 @@ int main(int argc, char **argv)
         mgmt_stop();
         channels_stop();
     }
+    ai_img_stop();                      /* the pictures queued written out */
     rec_store_shutdown();               /* the open chunks closed, the index saved */
     alarm_feed_stop();
     cam_events_stop();

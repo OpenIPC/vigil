@@ -537,6 +537,12 @@ static const schema_field_t record_fields[] = {
       .help = "Motion-only hours: a recording goes on this long after the camera's last detection "
               "ends; an alarm whose rule records keeps its own alarm_actions.record_post, and the "
               "longer of the two counts. Events closer than pre_s plus post_s are one recording." },
+    { .key = "images_pct", INT(config_record_t, images_pct), .def_int = 1, .min = 0, .max = 20, .live = 1,
+      .label = "Event images (% of the disk)",
+      .help = "The share of the recording disk kept for the pictures the cameras send with their AI "
+              "detections (cameras[].ai_push), beside the recording directory (vigil-images); the oldest "
+              "day goes when they take more. A pool made or grown leaves it free; an older pool is not "
+              "made smaller, the share is then what is free beside it. 0: no pictures kept." },
 };
 
 

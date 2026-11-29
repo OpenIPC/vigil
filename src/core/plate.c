@@ -13,7 +13,7 @@
 
 const char *plate_src_name(plate_src_t s)
 {
-    static const char *const n[PLATE_SRC_N] = { "onvif", "majestic", "api" };
+    static const char *const n[PLATE_SRC_N] = { "onvif", "majestic", "api", "netip" };
     return (unsigned)s < PLATE_SRC_N ? n[s] : "?";
 }
 

@@ -1447,6 +1447,15 @@ int rec_store_hold(const char *dir, int timeout_ms)
     return still;
 }
 
+int rec_store_held(const char *path)
+{
+    pthread_once(&g.once, init_once);
+    pthread_mutex_lock(&g.qmu);
+    int held = g.hold_on && g.hold[0] && under(path, g.hold);
+    pthread_mutex_unlock(&g.qmu);
+    return held;
+}
+
 void rec_store_release(void)
 {
     pthread_once(&g.once, init_once);

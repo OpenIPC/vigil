@@ -16,10 +16,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <time.h>
 #include <unistd.h>
 
 #include "ai_events.h"
+#include "ai_img.h"
 #include "au_norm.h"
 #include "hal_capture.h"
 #include "logbook.h"
@@ -2233,6 +2235,8 @@ static int evlog_version(const char *dir)
     return v;
 }
 
+static ai_img_rec_t img_rec(int64_t t, int cam, ai_kind_t k, const char *plate);
+
 static void test_plates_store(void)
 {
     /* The record itself. */
@@ -2315,6 +2319,37 @@ static void test_plates_store(void)
     aq.types = 1u << REC_EV_PLATE;
     n = ai_events_search(&src, &aq, ae, 8);
     CHECK(n == 2 && ae[0].type == REC_EV_PLATE && !strcmp(ae[0].plate, "K777OO 99"), "ai: the event search has them");
+    /* The camera's pictures of them (ai_img.h): a plate's by its text (the
+     * Latin look-alikes of the Cyrillic one), within PLATE_SAME_S; CAM1's
+     * vehicle event (a PlateDetect alarm) takes its plate's pictures. */
+    char iroot[700], err[200];
+    snprintf(iroot, sizeof iroot, "%s/plates-images", g_work);
+    rm_rf(iroot);
+    ai_img_store_t is;
+    CHECK(ai_img_open(&is, iroot, err, sizeof err) == 0, "an images share: %s", err);
+    static uint8_t jf[5000], jt[800];
+    ai_img_rec_t ir = img_rec((int64_t)(T0 / 1000) + 5500, 1, AI_KIND_PLATE, "A123BC 77");
+    ai_img_put(&is, &ir, jf, sizeof jf, jt, sizeof jt, 1u << 30, 0, err, sizeof err);
+    uint64_t id_ru = ir.id;
+    ir = img_rec((int64_t)(T0 / 1000) + 9000, 2, AI_KIND_PLATE, "X000XX 99");       /* another plate */
+    ai_img_put(&is, &ir, jf, sizeof jf, NULL, 0, 1u << 30, 0, err, sizeof err);
+    ai_img_close(&is);
+    src.img_root = iroot;
+    aq.types = 0;
+    n = ai_events_search(&src, &aq, ae, 8);
+    int plate_ru = -1, plate_k = -1, vh = -1;
+    for (int i = 0; i < n && i < 8; ++i) {
+        if (ae[i].type == REC_EV_PLATE && ae[i].cam == 1) plate_ru = i;
+        if (ae[i].type == REC_EV_PLATE && ae[i].cam == 2) plate_k = i;
+        if (ae[i].type == REC_EV_VEHICLE) vh = i;
+    }
+    CHECK(plate_ru >= 0 && ae[plate_ru].img == id_ru && ae[plate_ru].img_pics == AI_PIC_BOTH && plate_k >= 0 &&
+              !ae[plate_k].img && vh >= 0 && ae[vh].img == id_ru,
+          "ai: events with the camera's pictures, by plate text (%d %d %d)", plate_ru, plate_k, vh);
+    n = ai_plates_search(&src, &aq, "", ap, 4);
+    CHECK(n == 2 && ap[1].cam == 1 && ap[1].img == id_ru && !ap[0].img, "ai: the plate search has them too");
+    src.img_root = NULL;
+    rm_rf(iroot);
     rec_pool_unmount(&p);
     CHECK(evlog_version(dir) == REC_EVLOG_VERSION, "the event log saved as version %d", REC_EVLOG_VERSION);
 
@@ -2347,6 +2382,191 @@ static void test_plates_store(void)
     rec_pool_free(&p);
 }
 
+/* ---- event images (ai_img.h) ------------------------------------------------------------- */
+
+static int64_t day_ms(int y, int m, int d, int h)
+{
+    struct tm tm = { .tm_year = y - 1900, .tm_mon = m - 1, .tm_mday = d, .tm_hour = h, .tm_isdst = -1 };
+    return (int64_t)mktime(&tm) * 1000;
+}
+
+static ai_img_rec_t img_rec(int64_t t, int cam, ai_kind_t k, const char *plate)
+{
+    ai_img_rec_t r;
+    memset(&r, 0, sizeof r);
+    r.time_ms = t;
+    r.cam = cam;
+    r.kind = k;
+    r.full_w = 1920;
+    r.full_h = 1080;
+    r.target_w = 120;
+    r.target_h = 40;
+    r.box = (ai_box_t){ 100, 200, 120, 40 };
+    r.conf = 95;
+    r.color = 1;
+    snprintf(r.object, sizeof r.object, "track\t%d", cam);      /* a tab: cleaned, not a new field */
+    snprintf(r.plate, sizeof r.plate, "%s", plate ? plate : "");
+    snprintf(r.detect, sizeof r.detect, "VehicleDetection");
+    return r;
+}
+
+static int file_size(const char *path)
+{
+    struct stat st;
+    return stat(path, &st) == 0 ? (int)st.st_size : -1;
+}
+
+static void test_images_store(void)
+{
+    char root[700], err[200], path[800];
+    snprintf(root, sizeof root, "%s/vigil-images", g_work);
+    rm_rf(root);
+    ai_img_store_t s;
+    CHECK(ai_img_open(&s, root, err, sizeof err) == 0 && s.n_days == 0 && s.used == 0, "a new share: %s", err);
+    static uint8_t full[20000], crop[3000];
+    full[0] = crop[0] = 0xFF;
+    full[1] = crop[1] = 0xD8;
+    uint64_t limit = 80000;                 /* room for three detections of 23 KB */
+    int64_t d1 = day_ms(2026, 11, 26, 10), d2 = day_ms(2026, 11, 27, 10), d3 = day_ms(2026, 11, 28, 10);
+    ai_img_rec_t r = img_rec(d1, 1, AI_KIND_PLATE, "ABC123");
+    CHECK(ai_img_put(&s, &r, full, sizeof full, crop, sizeof crop, limit, d1, err, sizeof err) == 0 &&
+              r.id == 20261126000000ull && r.pics == AI_PIC_BOTH && r.full_len == sizeof full,
+          "kept: id %llu (%s)", (unsigned long long)r.id, err);
+    r = img_rec(d1 + 1000, 2, AI_KIND_HUMAN, NULL);
+    CHECK(ai_img_put(&s, &r, full, sizeof full, NULL, 0, limit, d1, err, sizeof err) == 0 && r.id == 20261126000001ull &&
+              r.pics == AI_PIC_FULL,
+          "a person, the frame alone");
+    CHECK(ai_img_path(root, 20261126000000ull, AI_PIC_TARGET, path, sizeof path) == 0 &&
+              strstr(path, "/2026/11/26/000000-t.jpg") && file_size(path) == (int)sizeof crop,
+          "the files by id, without listing: %s", path);
+    ai_img_rec_t *all;
+    int n = ai_img_day_read(root, 20261126, &all);
+    CHECK(n == 2 && all[0].cam == 1 && all[0].kind == AI_KIND_PLATE && !strcmp(all[0].plate, "ABC123") &&
+              all[0].box.w == 120 && all[0].conf == 95 && all[0].color == 1 && all[0].target_w == 120 &&
+              !strcmp(all[0].object, "track 1") && all[1].kind == AI_KIND_HUMAN && all[1].pics == AI_PIC_FULL &&
+              all[1].time_ms == d1 + 1000,
+          "the day's index read back: %d", n);
+    free(all);
+    ai_img_rec_t g;
+    CHECK(ai_img_get(root, 20261126000001ull, &g) == 0 && g.cam == 2 && ai_img_get(root, 20261126000009ull, &g) < 0,
+          "one by id");
+    /* A torn line (a power cut in the middle of a write) is not read, and
+     * the next one starts on a line of its own. */
+    snprintf(path, sizeof path, "%s/2026/11/26/index", root);
+    FILE *f = fopen(path, "a");
+    fputs("2\t17", f);
+    fclose(f);
+    n = ai_img_day_read(root, 20261126, &all);
+    free(all);
+    CHECK(n == 2, "a torn last line is left out");
+    r = img_rec(d2, 1, AI_KIND_PLATE, "XYZ789");
+    CHECK(ai_img_put(&s, &r, full, sizeof full, crop, sizeof crop, limit, d2, err, sizeof err) == 0 &&
+              r.id == 20261127000000ull,
+          "the next day starts at 0");
+    r = img_rec(d1 + 2000, 3, AI_KIND_FACE, NULL);
+    CHECK(ai_img_put(&s, &r, NULL, 0, crop, sizeof crop, limit, d2, err, sizeof err) == 0 && r.id == 20261126000002ull,
+          "a late one into its own day: seq 2");
+    n = ai_img_day_read(root, 20261126, &all);
+    CHECK(n == 3 && all[2].kind == AI_KIND_FACE, "after the torn line: %d", n);
+    free(all);
+    CHECK(s.n_days == 2 && s.used > 60000 && s.used < limit, "two days, %llu bytes", (unsigned long long)s.used);
+    uint64_t used = s.used;
+    ai_img_close(&s);
+
+    /* A restart: the days file, the newest day counted again. */
+    CHECK(ai_img_open(&s, root, err, sizeof err) == 0 && s.n_days == 2 && s.used == used && s.days[1].n == 1,
+          "reopened: %d days, %llu bytes (%llu before)", s.n_days, (unsigned long long)s.used,
+          (unsigned long long)used);
+    /* The ring: a third day that does not fit beside the others takes
+     * the oldest day's room, whole. */
+    r = img_rec(d3, 1, AI_KIND_PLATE, "LAST01");
+    CHECK(ai_img_put(&s, &r, full, sizeof full, crop, sizeof crop, limit, d3, err, sizeof err) == 0 &&
+              s.n_days == 2 && s.days[0].ymd == 20261127 && s.days_gone == 1 && s.used <= limit,
+          "the oldest day gone for room: %d days from %d, %llu bytes", s.n_days, s.n_days ? s.days[0].ymd : 0,
+          (unsigned long long)s.used);
+    snprintf(path, sizeof path, "%s/2026/11/26", root);
+    struct stat st;
+    CHECK(stat(path, &st) < 0 && ai_img_get(root, 20261126000000ull, &g) < 0, "its directory and files removed");
+    snprintf(path, sizeof path, "%s/2026/11", root);
+    CHECK(stat(path, &st) == 0, "the month stays while it has days");
+    /* Today's alone over the limit: refused, nothing of today removed. */
+    r = img_rec(d3 + 1000, 1, AI_KIND_PLATE, "BIG001");
+    uint64_t before = s.used;
+    int rc = ai_img_put(&s, &r, full, sizeof full, crop, sizeof crop, 30000, d3, err, sizeof err);
+    CHECK(rc < 0 && errno == ENOSPC && s.n_days == 1 && s.days[0].ymd == 20261128,
+          "no room beside today's: refused (%s), the older day gone first", err);
+    (void)before;
+    ai_img_close(&s);
+    /* No days file (lost, or an older version): rebuilt from the directories. */
+    snprintf(path, sizeof path, "%s/days", root);
+    unlink(path);
+    CHECK(ai_img_open(&s, root, err, sizeof err) == 0 && s.n_days == 1 && s.days[0].ymd == 20261128 &&
+              s.days[0].n == 1 && s.used > 23000,
+          "rebuilt from the directories: %d days, %llu bytes", s.n_days, (unsigned long long)s.used);
+    ai_img_close(&s);
+
+    /* Matching an event: camera, kind, time, the plate's normalized text. */
+    ai_img_rec_t list[4] = { img_rec(1000000, 1, AI_KIND_PLATE, "A123BC 77"), img_rec(1005000, 1, AI_KIND_HUMAN, NULL),
+                             img_rec(1009000, 2, AI_KIND_PLATE, "A123BC77"), img_rec(1040000, 1, AI_KIND_PLATE, "K777OO") };
+    for (int i = 0; i < 4; ++i) list[i].pics = AI_PIC_FULL;
+    CHECK(ai_img_match(list, 4, 1, AI_KIND_PLATE, 999000, 30000, "A123BC77") == 0 &&
+              ai_img_match(list, 4, 2, AI_KIND_PLATE, 1000000, 30000, "A123BC77") == 2 &&
+              ai_img_match(list, 4, 1, AI_KIND_HUMAN, 1004000, 5000, NULL) == 1 &&
+              ai_img_match(list, 4, 1, AI_KIND_PLATE, 1000000, 30000, "K777OO") < 0 &&
+              ai_img_match(list, 4, 1, AI_KIND_FACE, 1000000, 30000, NULL) < 0,
+          "an event's pictures by camera, kind, time and plate");
+}
+
+/* A pool made beside the images' share leaves it free; one made before
+ * is not made smaller. */
+static void test_pool_images_share(void)
+{
+    char a[600], b[600];
+    snprintf(a, sizeof a, "%s/share-a", g_work);
+    snprintf(b, sizeof b, "%s/share-b", g_work);
+    rm_rf(a);
+    rm_rf(b);
+    mkdir(a, 0755);
+    struct statvfs fs;
+    char *cap = getenv("VIGIL_REC_POOL_MB_MAX") ? strdup(getenv("VIGIL_REC_POOL_MB_MAX")) : NULL;
+    unsetenv("VIGIL_REC_POOL_MB_MAX");
+    uint64_t total = statvfs(a, &fs) == 0 ? (uint64_t)fs.f_blocks * fs.f_frsize : 0;
+    uint64_t avail = (uint64_t)fs.f_bavail * fs.f_frsize;
+    if (!total || avail < total / 10 + rec_pool_reserve(total) + (4ull << 30)) {
+        printf("test_pool_images_share: skipped, too little room on the work directory's disk\n");
+    } else {
+        rec_pool_t p;
+        rec_pool_init(&p);
+        rec_pool_cfg_t cfg = pool_cfg(a, 64, 0);
+        CHECK(rec_pool_mount(&p, &cfg, (time_t)(T0 / 1000000)) == 0, "a pool, no share: %s", p.why);
+        uint32_t want0 = p.want;
+        rec_pool_unmount(&p);
+        cfg = pool_cfg(b, 64, 0);
+        cfg.images_pct = 5;
+        CHECK(rec_pool_mount(&p, &cfg, (time_t)(T0 / 1000000)) == 0, "a pool beside a 5 %% share: %s", p.why);
+        uint32_t want5 = p.want;
+        rec_pool_unmount(&p);
+        long d = (long)want0 - (long)want5, expect = (long)(total / 100 * 5 / (64u << 20));
+        CHECK(d >= expect - 1 && d <= expect + 1, "the share's chunks left out: %ld (%ld expected; %u, %u)", d, expect,
+              want0, want5);
+        /* The first pool again with the share: it keeps its size. */
+        cfg = pool_cfg(a, 64, 0);
+        cfg.images_pct = 5;
+        CHECK(rec_pool_mount(&p, &cfg, (time_t)(T0 / 1000000)) == 0 && p.want == want0,
+              "a pool made before the share is not made smaller: %u (%u)", p.want, want0);
+        uint64_t sh = 0, lim = ai_img_limit(a, 5, 0, &sh);
+        CHECK(sh == total / 100 * 5 && lim <= sh, "the share's limit: %llu of %llu", (unsigned long long)lim,
+              (unsigned long long)sh);
+        CHECK(ai_img_limit(a, 0, 0, &sh) == 0 && sh == 0, "no share at 0 %%");
+        rec_pool_unmount(&p);
+        rec_pool_free(&p);
+    }
+    if (cap) setenv("VIGIL_REC_POOL_MB_MAX", cap, 1);
+    free(cap);
+    rm_rf(a);
+    rm_rf(b);
+}
+
 int main(int argc, char **argv)
 {
     g_data = argc > 1 ? argv[1] : "tests/data";
@@ -2363,6 +2583,8 @@ int main(int argc, char **argv)
     test_pool_basic();
     test_ai_events();
     test_plates_store();
+    test_images_store();
+    test_pool_images_share();
     test_ring();
     test_sub_streams();
     test_rebuild();

@@ -2,8 +2,9 @@
 /* plate.h — licence plates the cameras read (docs/api.md, Licence plates).
  *
  * A camera that reads the plate of a vehicle it detects says so in its
- * ONVIF analytics metadata (plate_onvif.h: the RTSP metadata track) or in
- * a feed of its own (plate_majestic.h, OpenIPC majestic's). Whoever hears
+ * ONVIF analytics metadata (plate_onvif.h: the RTSP metadata track), in
+ * a feed of its own (plate_majestic.h, OpenIPC majestic's) or in the AI
+ * pushes of its NETIP connection, with pictures (ai_push.h, ai_img.h). Whoever hears
  * one reports it here (plate_report: any thread); this hub
  *
  *   - cleans the text: valid UTF-8 only, no control characters, white
@@ -41,8 +42,8 @@
 #define PLATE_SEEN_MAX 128          /* plates remembered for that, every camera's */
 #define PLATE_SUBS     6
 
-typedef enum { PLATE_SRC_ONVIF = 0, PLATE_SRC_MAJESTIC, PLATE_SRC_API, PLATE_SRC_N } plate_src_t;
-/* "onvif", "majestic", "api". */
+typedef enum { PLATE_SRC_ONVIF = 0, PLATE_SRC_MAJESTIC, PLATE_SRC_API, PLATE_SRC_NETIP, PLATE_SRC_N } plate_src_t;
+/* "onvif", "majestic", "api", "netip" (a NETIP camera's AI push, ai_push.h). */
 const char *plate_src_name(plate_src_t s);
 
 typedef struct plate {

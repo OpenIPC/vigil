@@ -35,6 +35,11 @@ void ai_sources_now(ai_sources_t *src, char *dir, size_t cap)
     free(c);
 }
 
+void ai_sources_img(ai_sources_t *src, char *img, size_t cap)
+{
+    src->img_root = img && cap && ai_img_root(img, cap) == 0 ? img : NULL;
+}
+
 static int wanted(const ai_query_t *q, int cam, int type, time_t t)
 {
     if ((type < REC_EV_MOTION || type > REC_EV_OTHER) && type != REC_EV_PLATE) return 0;
@@ -175,6 +180,88 @@ static void pictures(const char *dir, ai_event_t *ev, int n)
     free(f);
 }
 
+/* ---- the images share ------------------------------------------------------------------- */
+
+#define IMG_DAYS 6                      /* days' indexes held while matching */
+
+typedef struct {
+    const char *root;
+    struct {
+        int           ymd, n;
+        ai_img_rec_t *r;
+        unsigned      used;
+    } d[IMG_DAYS];
+    unsigned tick;
+} imgs_t;
+
+static void imgs_free(imgs_t *m)
+{
+    for (int i = 0; i < IMG_DAYS; ++i) free(m->d[i].r);
+}
+
+static int imgs_day(imgs_t *m, int ymd, ai_img_rec_t **r)
+{
+    int lru = 0;
+    for (int i = 0; i < IMG_DAYS; ++i) {
+        if (m->d[i].ymd == ymd) {
+            m->d[i].used = ++m->tick;
+            *r = m->d[i].r;
+            return m->d[i].n;
+        }
+        if (m->d[i].used < m->d[lru].used) lru = i;
+    }
+    free(m->d[lru].r);
+    m->d[lru].r = NULL;
+    int n = ai_img_day_read(m->root, ymd, &m->d[lru].r);
+    m->d[lru].ymd = ymd;
+    m->d[lru].n = n < 0 ? 0 : n;
+    m->d[lru].used = ++m->tick;
+    *r = m->d[lru].r;
+    return m->d[lru].n;
+}
+
+/* The pictures of camera `cam`'s detection of kind `k` near `t` (s) for
+ * `win_ms`, a plate's by its text: 0 with *id and *pics, or -1. */
+static int img_find(imgs_t *m, int cam, ai_kind_t k, time_t t, int64_t win_ms, const char *plate, uint64_t *id,
+                    int *pics)
+{
+    if (!m->root || k == AI_KIND_NONE) return -1;
+    char norm[PLATE_TEXT * 2] = "";
+    if (plate && plate[0]) plate_norm(plate, norm, sizeof norm);
+    int64_t t_ms = (int64_t)t * 1000;
+    int days[2] = { ai_img_day_of(t_ms - 2000), ai_img_day_of(t_ms + win_ms) };
+    for (int i = 0; i < 2; ++i) {
+        if (i && days[1] == days[0]) break;
+        ai_img_rec_t *r;
+        int n = imgs_day(m, days[i], &r);
+        int at = ai_img_match(r, n, cam, k, t_ms, win_ms, norm[0] ? norm : NULL);
+        if (at >= 0) {
+            *id = r[at].id;
+            *pics = r[at].pics;
+            return 0;
+        }
+    }
+    return -1;
+}
+
+static void images(const char *root, ai_event_t *ev, int n)
+{
+    if (!root || !n) return;
+    imgs_t m;
+    memset(&m, 0, sizeof m);
+    m.root = root;
+    for (int i = 0; i < n; ++i) {
+        ai_event_t *e = &ev[i];
+        int64_t win = e->type == REC_EV_PLATE ? PLATE_SAME_S * 1000 : (int64_t)e->dur_ms + 2000;
+        if (win < 10000) win = 10000;
+        ai_kind_t k = e->type == REC_EV_PLATE ? AI_KIND_PLATE : e->type == REC_EV_HUMAN ? AI_KIND_HUMAN
+                    : e->type == REC_EV_FACE ? AI_KIND_FACE : e->type == REC_EV_VEHICLE ? AI_KIND_VEHICLE : AI_KIND_NONE;
+        if (img_find(&m, e->cam, k, e->time, win, e->plate, &e->img, &e->img_pics) < 0 && k == AI_KIND_VEHICLE)
+            img_find(&m, e->cam, AI_KIND_PLATE, e->time, win, NULL, &e->img, &e->img_pics);   /* a PlateDetect alarm */
+    }
+    imgs_free(&m);
+}
+
 int ai_events_search(const ai_sources_t *src, const ai_query_t *q, ai_event_t *out, int max)
 {
     acc_t a;
@@ -182,6 +269,7 @@ int ai_events_search(const ai_sources_t *src, const ai_query_t *q, ai_event_t *o
     int take = out && max > 0 ? (a.n < max ? a.n : max) : 0;
     for (int i = 0; i < take; ++i) out[i] = a.ev[q->oldest_first ? i : a.n - 1 - i];
     pictures(src->snap_dir, out, take);
+    images(src->img_root, out, take);
     free(a.ev);
     return a.n;
 }
@@ -213,6 +301,7 @@ int ai_plates_search(const ai_sources_t *src, const ai_query_t *q, const char *m
             ev[total].time = o->time;
             ev[total].cam = o->cam;
             ev[total].type = REC_EV_PLATE;
+            snprintf(ev[total].plate, sizeof ev[total].plate, "%s", p->text);
         }
         ++total;
     }
@@ -220,7 +309,12 @@ int ai_plates_search(const ai_sources_t *src, const ai_query_t *q, const char *m
     if (ev) {
         int k = total < max ? total : max;
         pictures(src->snap_dir, ev, k);
-        for (int i = 0; i < k; ++i) snprintf(out[i].snapshot, sizeof out[i].snapshot, "%s", ev[i].snapshot);
+        images(src->img_root, ev, k);
+        for (int i = 0; i < k; ++i) {
+            snprintf(out[i].snapshot, sizeof out[i].snapshot, "%s", ev[i].snapshot);
+            out[i].img = ev[i].img;
+            out[i].img_pics = ev[i].img_pics;
+        }
         free(ev);
     }
     return total;

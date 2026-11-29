@@ -137,6 +137,8 @@ int  rec_store_pre_at(int cam, int stream, const vg_au_t *au, uint64_t wall_us);
  * within `timeout_ms` (or was not there), 1 still open. */
 int  rec_store_hold(const char *dir, int timeout_ms);
 void rec_store_release(void);
+/* Is `path` under the disk work's directory now? */
+int  rec_store_held(const char *path);
 
 /* What a camera's stream holds in the pool: its video's oldest and
  * newest times, the bytes written into its chunks, the chunks. */

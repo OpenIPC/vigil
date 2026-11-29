@@ -142,6 +142,7 @@ void config_to_store(const vigil_config_t *c, rec_store_cfg_t *rc)
     rc->pool.stop_when_full = !strcmp(c->record.on_full, "stop");
     snprintf(rc->pool.snap_path, sizeof rc->pool.snap_path, "%s", c->snapshot.path);
     rc->pool.snap_mb = c->snapshot.max_mb > 0 ? (unsigned)c->snapshot.max_mb : 0;
+    rc->pool.images_pct = c->record.images_pct > 0 ? (unsigned)c->record.images_pct : 0;
     for (int i = 0; i < c->n_quotas; ++i) {
         int k = c->quota[i].camera - 1;
         if (k < 0 || k >= REC_CAMS) continue;
