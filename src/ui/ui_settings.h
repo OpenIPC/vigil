@@ -127,7 +127,8 @@ lv_obj_t *ui_set_info(lv_obj_t *sect, const char *label, const char *value);
 
 /* Widgets that join the screen's group. A text field opens the
  * on-screen keyboard when clicked by a mouse user; Enter goes to the
- * next one. `w` 0: the row's width. */
+ * next one. `w`: pixels at 100 %, scaled to the UI's size here
+ * (ui_scale.h); 0: the row's width. */
 lv_obj_t *ui_set_text(ui_set_t *s, lv_obj_t *box, const char *value, int max_len, int w);
 lv_obj_t *ui_set_password(ui_set_t *s, lv_obj_t *box, int max_len, int w);
 /* A number: - [ n ] + within min..max (Up/Down step it). */

@@ -90,18 +90,18 @@
 
 #define NAV_EDGE   3            /* px from the bottom that bring the bar up */
 #define NAV_POLL   100          /* ms */
-#define ARROW_EDGE 80           /* px from the left or right edge that bring up a page arrow */
+#define ARROW_EDGE UI_PX(80)    /* px from the left or right edge that bring up a page arrow */
 #define ARROW_IDLE 2000         /* ms without the pointer moving that put it away */
 #define SAVE_DELAY 3000         /* ms after the last layout or page change that it is saved */
 
 #define N_EVENT_ICONS UI_EV_N
-#define NAME_W        200       /* px a name takes at most, for keeping it off the clock */
-#define ICONS_W       140       /* ... the icons: REC and a few events at once */
-#define ICON_PX       20        /* the icons' size (icons.h) */
+#define NAME_W        UI_PX(200)  /* px a name takes at most, for keeping it off the clock */
+#define ICONS_W       UI_PX(140)  /* ... the icons: REC and a few events at once */
+#define ICON_PX       UI_PX(20)   /* the icons' size (icons.h, at the UI's size) */
 #define TALK_POLL     150       /* ms between looks at the talk's state */
 #define TALK_HOLD     300       /* ms: a press longer talks while held, a shorter one until the next */
-#define TALK_METER_W  80
-#define TB_BTN        28        /* a toolbar button's side */
+#define TALK_METER_W  UI_PX(80)
+#define TB_BTN        UI_PX(28)   /* a toolbar button's side */
 #define QUICK_BACK_MS (5 * 60 * 1000)   /* quick playback starts this far back */
 #define QUICK_STEP_MS 30000
 #define QUICK_POLL    250       /* ms */
@@ -726,8 +726,9 @@ static void cell_build(cell_t *c, const ui_cell_t *g)
     lv_obj_add_event_cb(o, cell_deleted_cb, LV_EVENT_DELETE, c);
     c->obj = o;
 
-    int small = g->w < 400;
-    c->tiny = g->w < 240;
+    /* Small for the UI's size: at a smaller one, more fits. */
+    int small = g->w < UI_PX(400);
+    c->tiny = g->w < UI_PX(240);
     const ui_osd_t *osd = &L.osd;
     /* The name in its corner, a size smaller in a small tile, clear of the
      * clock. */
@@ -1358,7 +1359,7 @@ static void make_nav(void)
     if (any) nav_sep();
     L.nav_prev = nav_btn(LV_SYMBOL_LEFT, NULL, ACT_PREV);
     L.nav_page = ui_label(L.nav, "", VG_FONT_MD_LV, UI_C(TEXT));
-    lv_obj_set_style_min_width(L.nav_page, 64, 0);
+    lv_obj_set_style_min_width(L.nav_page, UI_PX(64), 0);
     lv_obj_set_style_text_align(L.nav_page, LV_TEXT_ALIGN_CENTER, 0);
     L.nav_next = nav_btn(LV_SYMBOL_RIGHT, NULL, ACT_NEXT);
     if (ui_model()->fixed_tiles) {
@@ -1450,7 +1451,7 @@ static void split_open(lv_obj_t *item)
             lv_obj_set_style_text_color(b, UI_C(ACCENT), 0);
             cur = b;
         } else {
-            lv_obj_set_style_pad_left(b, VG_SPACE_MD + 22, 0);     /* aligned with the checked one */
+            lv_obj_set_style_pad_left(b, VG_SPACE_MD + UI_PX(22), 0);  /* aligned with the checked one */
         }
     }
     ui_popup_sub_place(cur);
@@ -1901,13 +1902,13 @@ static void talk_make_chip(void)
     L.talk_meter = lv_obj_create(L.talk_chip);
     ui_plain(L.talk_meter);
     ui_inert(L.talk_meter);
-    lv_obj_set_size(L.talk_meter, TALK_METER_W, 8);
+    lv_obj_set_size(L.talk_meter, TALK_METER_W, UI_PX(8));
     lv_obj_set_style_bg_opa(L.talk_meter, LV_OPA_COVER, 0);
     lv_obj_set_style_bg_color(L.talk_meter, UI_C(LINE), 0);
     L.talk_level = lv_obj_create(L.talk_meter);
     ui_plain(L.talk_level);
     ui_inert(L.talk_level);
-    lv_obj_set_size(L.talk_level, 0, 8);
+    lv_obj_set_size(L.talk_level, 0, UI_PX(8));
     lv_obj_set_style_bg_opa(L.talk_level, LV_OPA_COVER, 0);
     lv_obj_set_style_bg_color(L.talk_level, UI_C(OK), 0);
 }
@@ -1956,7 +1957,7 @@ static void talk_refresh(void)
     lv_obj_set_style_image_recolor(L.talk_icon, lv_color_hex(icon), 0);
     show(L.talk_meter, meter);
     lv_obj_set_width(L.talk_level, (int32_t)(TALK_METER_W * (t.level > 100 ? 100 : t.level) / 100));
-    lv_obj_align(L.talk_chip, LV_ALIGN_BOTTOM_MID, 0, -(VG_SPACE_LG + 56));
+    lv_obj_align(L.talk_chip, LV_ALIGN_BOTTOM_MID, 0, -(VG_SPACE_LG + UI_PX(56)));
     lv_obj_remove_flag(L.talk_chip, LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_foreground(L.talk_chip);
 }
@@ -2210,7 +2211,7 @@ void ui_live_alarms_changed(void)
     else if (!on) lv_label_set_text_fmt(L.alarm_text, "%d alarm%s over, to acknowledge", over, over == 1 ? "" : "s");
     else lv_label_set_text_fmt(L.alarm_text, "%d alarm%s on, %d over", on, on == 1 ? "" : "s", over);
     /* Top middle, below the clock when that is there too. */
-    int y = VG_SPACE_SM + (L.osd.clock == UI_POS_TC ? 40 : 0);
+    int y = VG_SPACE_SM + (L.osd.clock == UI_POS_TC ? UI_PX(40) : 0);
     lv_obj_align(L.alarm_chip, LV_ALIGN_TOP_MID, 0, y);
     lv_obj_remove_flag(L.alarm_chip, LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_foreground(L.alarm_chip);

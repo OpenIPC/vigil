@@ -505,12 +505,12 @@ static lv_obj_t *adj_slider(ui_set_t *s, lv_obj_t *box, int max, lv_obj_t **val,
     lv_obj_set_height(h, VG_SIZE_BUTTON);            /* centred on the row's label, as a drop-down is */
     lv_obj_t *sl = lv_slider_create(h);
     lv_slider_set_range(sl, 0, max);
-    lv_obj_set_width(sl, 300);
+    lv_obj_set_width(sl, UI_PX(300));
     lv_obj_set_style_margin_hor(sl, VG_SPACE_MD, 0);
     ui_focus_style(sl);
     lv_group_add_obj(ui_set_group(s), sl);
     *val = ui_label(h, "", VG_FONT_MD_LV, UI_C(TEXT));
-    lv_obj_set_width(*val, 64);
+    lv_obj_set_width(*val, UI_PX(64));
     lv_obj_add_event_cb(sl, cb, LV_EVENT_VALUE_CHANGED, NULL);
     lv_obj_add_event_cb(sl, cb, LV_EVENT_RELEASED, NULL);
     lv_obj_add_event_cb(sl, cb, LV_EVENT_PRESS_LOST, NULL);

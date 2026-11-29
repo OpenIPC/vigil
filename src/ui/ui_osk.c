@@ -179,7 +179,7 @@ lv_obj_t *ui_osk_create(lv_obj_t *scr)
     lv_obj_set_style_border_width(kb, 1, 0);
     lv_obj_set_style_radius(kb, VG_RADIUS_MD, 0);
     lv_obj_set_style_pad_all(kb, VG_SPACE_XS, 0);
-    lv_obj_set_style_pad_gap(kb, 3, 0);
+    lv_obj_set_style_pad_gap(kb, UI_PX(3), 0);
     lv_obj_set_style_bg_color(kb, UI_C(PANEL2), LV_PART_ITEMS);
     lv_obj_set_style_text_color(kb, UI_C(TEXT), LV_PART_ITEMS);
     lv_obj_set_style_text_font(kb, VG_FONT_MD_LV, LV_PART_ITEMS);
