@@ -100,6 +100,7 @@ extern const lv_image_dsc_t ui_icon_nav_logs;    /* 22 px, file-text.svg */
 extern const lv_image_dsc_t ui_icon_nav_search;    /* 22 px, search.svg */
 extern const lv_image_dsc_t ui_icon_nav_export;    /* 22 px, database-export.svg */
 extern const lv_image_dsc_t ui_icon_nav_plates;    /* 22 px, badge-ad.svg */
+extern const lv_image_dsc_t ui_icon_bell;    /* 20 px, bell.svg */
 
 /* `icon` (one of the above) rendered for the UI's size `pct` (90 %, 80 %, 70 %:
  * ui_scale.h), the size above at 100 %; any other image as it is. */

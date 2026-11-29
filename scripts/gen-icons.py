@@ -153,6 +153,8 @@ ICONS = [
     ("nav_search", "search.svg", 22, 2),
     ("nav_export", "database-export.svg", 22, 2),
     ("nav_plates", "badge-ad.svg", 22, 2),
+    # the notifications' bell: the main menu's top bar, the live view's bar and corner
+    ("bell", "bell.svg", 20, 2.25),
 ]
 
 
