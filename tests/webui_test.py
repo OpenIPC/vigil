@@ -432,6 +432,24 @@ def browser(port, tmp, cfg_path, file_config, shots):
              " [...document.querySelectorAll('button')].find(b => b.textContent === 'Save').click(); })()")
         check(wait_for(lambda: file_config().get("display", {}).get("clock_position") == "top-left", 8),
               "browser: OSD's first part saved with the others (display.clock_position top-left)")
+        # Ethernet's IP aliases: the addresses in force, Add checked, the save refused on a host vigild does not manage
+        c.js("location.hash = '#/settings/network/ethernet'")
+        check(c.wait("[...document.querySelectorAll('h4')].some(x => x.textContent === 'IP aliases') &&"
+                     " !!document.querySelector('.row[data-path=\"vnic\"] input')"), "browser: Ethernet's IP aliases and VNIC")
+        c.js("(() => { const r = document.querySelector('.row[data-path=\"add\"]'); r.querySelector('input').value = '10.9.9.9';"
+             " [...r.querySelectorAll('button')].find(b => b.textContent === 'Add').click(); })()")
+        err = c.js("document.querySelector('.row[data-path=\"add\"] .err').textContent")
+        check(err and "prefix" in err, "browser: an alias without its prefix: refused at Add (%s)" % err)
+        c.js("(() => { const r = document.querySelector('.row[data-path=\"add\"]'); r.querySelector('input').value = '10.9.9.9/24';"
+             " [...r.querySelectorAll('button')].find(b => b.textContent === 'Add').click(); })()")
+        check(c.wait("[...document.querySelectorAll('.row label')].some(x => x.textContent === '10.9.9.9/24')"),
+              "browser: the alias listed, to be saved")
+        c.js("[...document.querySelectorAll('button')].find(b => b.textContent === 'Save IP aliases').click()")
+        msg = c.wait("(() => { const d = [...document.querySelectorAll('#toast div')].find(d => /manage/.test(d.textContent));"
+                     " return d && d.textContent; })()", 10)
+        check(msg and not file_config().get("ip_aliases"), "browser: saving aliases refused here, nothing saved (%s)" % msg)
+        if shots:
+            c.shot(os.path.join(shots, "webui-ethernet-aliases-1280x800.png"))
         if shots:
             c.shot(os.path.join(shots, "webui-settings-1280x800.png"))
             for hsh, name in (("#/settings/channels/cameras", "cameras"), ("#/settings/accounts/groups", "groups"),
