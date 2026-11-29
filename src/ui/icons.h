@@ -101,6 +101,16 @@ extern const lv_image_dsc_t ui_icon_nav_search;    /* 22 px, search.svg */
 extern const lv_image_dsc_t ui_icon_nav_export;    /* 22 px, database-export.svg */
 extern const lv_image_dsc_t ui_icon_nav_plates;    /* 22 px, badge-ad.svg */
 extern const lv_image_dsc_t ui_icon_bell;    /* 20 px, bell.svg */
+extern const lv_image_dsc_t ui_icon_pb_stop;    /* 20 px, player-stop.svg */
+extern const lv_image_dsc_t ui_icon_pb_reverse;    /* 20 px, player-play-reverse.svg */
+extern const lv_image_dsc_t ui_icon_pb_prev;    /* 20 px, player-skip-back.svg */
+extern const lv_image_dsc_t ui_icon_pb_next;    /* 20 px, player-skip-forward.svg */
+extern const lv_image_dsc_t ui_icon_pb_slower;    /* 20 px, player-track-prev.svg */
+extern const lv_image_dsc_t ui_icon_pb_faster;    /* 20 px, player-track-next.svg */
+extern const lv_image_dsc_t ui_icon_pb_scissors;    /* 20 px, scissors.svg */
+extern const lv_image_dsc_t ui_icon_pb_save;    /* 20 px, device-floppy.svg */
+extern const lv_image_dsc_t ui_icon_pb_filter;    /* 20 px, filter.svg */
+extern const lv_image_dsc_t ui_icon_pb_calendar;    /* 20 px, calendar.svg */
 
 /* `icon` (one of the above) rendered for the UI's size `pct` (90 %, 80 %, 70 %:
  * ui_scale.h), the size above at 100 %; any other image as it is. */

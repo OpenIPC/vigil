@@ -155,6 +155,18 @@ ICONS = [
     ("nav_plates", "badge-ad.svg", 22, 2),
     # the notifications' bell: the main menu's top bar, the live view's bar and corner
     ("bell", "bell.svg", 20, 2.25),
+    # PLAYBACK's controls (with tb_play, tb_pause, tb_snapshot, audio and
+    # tb_mute); player-play-reverse.svg is player-play.svg mirrored
+    ("pb_stop", "player-stop.svg", 20, 2.25),
+    ("pb_reverse", "player-play-reverse.svg", 20, 2.25),
+    ("pb_prev", "player-skip-back.svg", 20, 2.25),
+    ("pb_next", "player-skip-forward.svg", 20, 2.25),
+    ("pb_slower", "player-track-prev.svg", 20, 2.25),
+    ("pb_faster", "player-track-next.svg", 20, 2.25),
+    ("pb_scissors", "scissors.svg", 20, 2.25),
+    ("pb_save", "device-floppy.svg", 20, 2.25),
+    ("pb_filter", "filter.svg", 20, 2.25),
+    ("pb_calendar", "calendar.svg", 20, 2.25),
 ]
 
 
