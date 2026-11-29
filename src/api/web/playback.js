@@ -173,9 +173,13 @@
     bar.addEventListener('click', (e) => {
       const r = bar.getBoundingClientRect();
       const t = dayStart + Math.floor((e.clientX - r.left) / r.width * 86400);
-      // a click between spans plays from the next one
-      const s = spans.find((x) => x.to > t);
-      play(s && s.from > t ? s.from : t);
+      // A pixel of the bar is 86 s, wider than a short span: a click
+      // between spans plays from the next one, one past the last from the
+      // last one, and never in a span's last seconds, which the store may
+      // not have indexed yet (the span being recorded now).
+      const s = spans.find((x) => x.to > t) || spans[spans.length - 1];
+      if (!s) { play(t); return; }
+      play(Math.max(s.from, Math.min(t < s.from ? s.from : t, s.to - 3)));
     });
     playBtn.onclick = () => { if (video.paused) video.play().catch(() => {}); else video.pause(); };
     speed.onchange = () => { video.playbackRate = Number(speed.value); };
