@@ -721,6 +721,7 @@ static int request_handler(struct mg_connection *conn, void *cbdata)
     if ((rc = api_talk_request(conn, uri, m)) != 0) return rc;
     if ((rc = api_ai_request(conn, uri, m)) != 0) return rc;
     if ((rc = api_alarm_request(conn, uri, m)) != 0) return rc;
+    if ((rc = api_p2p_request(conn, uri, m)) != 0) return rc;
     if (!strncmp(uri, "/api/v1/discovery", 17) || !strncmp(uri, "/api/v1/channels/", 17) ||
         !strncmp(uri, "/api/v1/devices/", 16))
         return api_disc_request(conn, uri, m);

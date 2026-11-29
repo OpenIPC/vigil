@@ -257,7 +257,7 @@ def main():
                               "nas", "ddns", "upnp", "smtp",
                               "alarm", "alarm_rules", "alarm_actions", "time", "ui", "display", "live", "api", "web",
                               "discovery", "onvif_server",
-                              "qos", "rtsp_server", "netip_server", "network", "ip_aliases"} and seg and seg[0]["min"] == 10 and
+                              "qos", "rtsp_server", "netip_server", "network", "ip_aliases", "p2p"} and seg and seg[0]["min"] == 10 and
               seg[0]["max"] == 3600 and seg[0]["live"], "schema: sections and limits")
         st, _, _ = api.json("GET", "/api/v1/nothing")
         check(st == 404, "unknown endpoint: 404")
@@ -429,6 +429,50 @@ def main():
         st, _, job = api.json("GET", "/api/v1/jobs/%d" % j["job"])
         check(st == 200 and job["kind"] == "smtp-test" and job["state"] in ("queued", "running", "failed", "done"),
               "the job (%s)" % job)
+
+        # ---- P2P: the Camex networks, one at a time
+        st, _, pp = api.json("GET", "/api/v1/network/p2p")
+        check(st == 200 and pp["networks"] == [] and pp["max"] == 8 and isinstance(pp["available"], bool) and
+              pp["managed"] is False, "p2p: none yet (%s)" % st)
+        st, _, o = api.json("POST", "/api/v1/network/p2p",
+                            {"name": "office", "server": "vpn.example.org", "network": "north site cameras 42"})
+        check(st == 201 and o["name"] == "office" and o["network"] == "***" and o["port"] == 5800 and
+              o["enabled"] is True and o["status"]["state"] in ("unavailable", "connecting") and
+              o["status"]["peers"] == [], "p2p: added, the network shown as *** (%s %s)" % (st, o))
+        st, _, _ = api.json("POST", "/api/v1/network/p2p", {"name": "office", "server": "x", "network": "y"})
+        check(st == 409, "p2p: the name is taken (%s)" % st)
+        st, _, err = api.json("POST", "/api/v1/network/p2p", {"name": "lab", "server": "vpn.example.org"})
+        check(st == 400 and err["errors"][0]["path"] == "network", "p2p: a network is needed, at its field (%s)" % st)
+        st, _, err = api.json("POST", "/api/v1/network/p2p",
+                              {"name": "lab", "server": "h", "network": "n", "options": "--mode=server"})
+        check(st == 400 and err["errors"][0]["path"] == "options", "p2p: an option not passed on (%s)" % st)
+        st, _, err = api.json("POST", "/api/v1/network/p2p", {"name": "lab", "server": "h", "network": "***"})
+        check(st == 400 and err["errors"][0]["path"] == "network", "p2p: *** for a new one (%s)" % st)
+        st, _, o = api.json("PUT", "/api/v1/network/p2p/office",
+                            {"name": "head office", "network": "***", "port": 5801, "client_id": "nvr-hall",
+                             "options": "--mtu 1280", "status": {"state": "ignored"}})
+        check(st == 200 and o["name"] == "head office" and o["port"] == 5801 and o["client_id"] == "nvr-hall" and
+              o["network"] == "***" and o["options"] == "--mtu 1280", "p2p: renamed and changed (%s %s)" % (st, o))
+        st, _, _ = api.json("GET", "/api/v1/network/p2p/office")
+        check(st == 404, "p2p: the old name is gone (%s)" % st)
+        st, _, o = api.json("GET", "/api/v1/network/p2p/head%20office")
+        check(st == 200 and o["status"]["state"] in ("unavailable", "connecting"), "p2p: one, by its name (%s)" % st)
+        st, _, o = api.json("POST", "/api/v1/network/p2p",
+                            {"name": "lab", "server": "10.0.0.9", "network": "lab network", "enabled": False})
+        check(st == 201 and o["status"]["state"] == "off", "p2p: a disabled one is off (%s)" % st)
+        if vigil_secret.HAVE:
+            fc = file_config()
+            key = vigil_secret.read_key(os.path.join(tmp, "vigil.key"))
+            check([x["name"] for x in fc["p2p"]] == ["head office", "lab"] and
+                  vigil_secret.open_value(key, "config:p2p[0].network", fc["p2p"][0]["network"]) ==
+                  "north site cameras 42" and "north site" not in open(cfg_path).read(),
+                  "p2p: the network's name kept through the rename, sealed in the file")
+        st, _, _ = api.json("DELETE", "/api/v1/network/p2p/head%20office")
+        st2, _, pp = api.json("GET", "/api/v1/network/p2p")
+        check(st == 200 and [x["name"] for x in pp["networks"]] == ["lab"], "p2p: removed (%s)" % st)
+        st, _, _ = api.json("DELETE", "/api/v1/network/p2p/head%20office")
+        check(st == 404, "p2p: no such network (%s)" % st)
+        st, _, _ = api.json("DELETE", "/api/v1/network/p2p/lab")
 
         # ---- WebSocket
         bad = WebSocket(api_port, "Basic " + base64.b64encode(b"root:nope").decode())

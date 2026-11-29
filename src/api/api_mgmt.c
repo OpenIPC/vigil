@@ -15,6 +15,7 @@
 #include "api_int.h"
 #include "config.h"
 #include "mgmt.h"
+#include "mgmt_p2p.h"
 #include "sys.h"
 #include "sys_curl.h"
 #include "sys_nas.h"
@@ -391,8 +392,12 @@ static int services(struct mg_connection *conn, const char *m)
     cJSON_AddBoolToObject(u, "active", 0);
     cJSON_AddStringToObject(u, "note", "vigild has no UPnP client yet; the settings are kept");
     cJSON *p = cJSON_AddObjectToObject(d, "p2p");
-    cJSON_AddBoolToObject(p, "available", 0);
-    cJSON_AddStringToObject(p, "note", "vigil has no P2P service");
+    mgmt_p2p_status_t ps[CONFIG_P2P_MAX];
+    int np = mgmt_p2p_status(ps, CONFIG_P2P_MAX), up = 0;
+    for (int i = 0; i < np; ++i) up += ps[i].state == P2P_CONNECTED;
+    cJSON_AddBoolToObject(p, "available", mgmt_p2p_available(NULL, 0));
+    cJSON_AddNumberToObject(p, "networks", c->n_p2ps);
+    cJSON_AddNumberToObject(p, "connected", up);
     free(c);
     return send_json(conn, 200, d);
 }

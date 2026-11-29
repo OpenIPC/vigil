@@ -544,6 +544,76 @@
   }
 
   // ---- Storage -------------------------------------------------------------------------
+  // P2P: the Camex networks joined (GET /network/p2p) with their clients'
+  // state; Add and Edit open the network's form (POST, PUT
+  // /network/p2p/<name>), Remove asks first (DELETE).
+  async function p2pPage(pane) {
+    const s = (await sections()).p2p;
+    title(pane, 'P2P', 'Camex networks this recorder joins: its web page and cameras are then reached through the network\'s tunnel.');
+    const note = h('div'), box = h('div.scroll'), editor = h('div'), add = h('button', { type: 'button' }, icon('plus'), ' Add');
+    pane.appendChild(note);
+    pane.appendChild(box);
+    pane.appendChild(h('div.acts', add));
+    pane.appendChild(editor);
+    let timer;
+    const where = (x) => x.server + (x.port !== 5800 ? ':' + x.port : '');
+    function state(x) {
+      const st = x.status || {};
+      if (!x.enabled || st.state === 'off') return h('span', h('span.dot.none'), 'off');
+      if (st.state === 'connected') return h('span', h('span.dot.ok'), 'connected, ' + st.interface + ' ' + st.address);
+      if (st.state === 'error') return h('span', h('span.dot.bad'), (st.retry_in ? 'again in ' + st.retry_in + ' s: ' : '') + st.message);
+      if (st.state === 'unavailable') return h('span', h('span.dot.bad'), st.message || 'not available');
+      return h('span', h('span.dot.none'), 'connecting...' + (st.message ? ' ' + st.message : ''));
+    }
+    function peers(x) {
+      const p = (x.status && x.status.peers) || [];
+      return p.map((q) => q.id + (q.path === 'direct' ? ' (direct)' : ' (via server)')).join(', ');
+    }
+    async function draw() {
+      const r = await VG.api('GET', '/network/p2p');
+      if (!r.ok) { box.textContent = VG.why(r); return; }
+      note.textContent = '';
+      if (!r.data.available) note.appendChild(h('p.err', 'P2P is not available on this image: it has no camex.'));
+      else if (!r.data.managed) note.appendChild(h('p.err', 'vigild does not manage this system: nothing is started.'));
+      box.textContent = '';
+      if (!r.data.networks.length) { box.appendChild(h('p.muted', 'No networks yet.')); return; }
+      box.appendChild(h('table.t', h('thead', h('tr', ['Name', 'Server', 'State', 'Client ID', 'Peers', ''].map((x) => h('th', x)))),
+        h('tbody', r.data.networks.map((x) => h('tr', h('td', x.name), h('td', where(x)), h('td', state(x)),
+          h('td', (x.status && x.status.client_id) || x.client_id || ''), h('td', peers(x)), h('td',
+            h('button', { type: 'button', on: { click: () => edit(x) } }, 'Edit'), ' ',
+            h('button.danger', { type: 'button', on: { click: () => remove(x) } }, 'Remove')))))));
+    }
+    function edit(x) {
+      editor.textContent = '';
+      const doc = {};
+      for (const f of s.fields) doc[f.key] = x ? x[f.key] : f.default;
+      const f = objForm(s, doc);
+      for (const r of f.el.querySelectorAll('.row')) r.dataset.path = r.dataset.path.replace(/^p2p\[\]\./, '');
+      editor.appendChild(h('h4', x ? 'Edit ' + x.name : 'Add network'));
+      editor.appendChild(f.el);
+      editor.appendChild(h('div.acts', h('button.primary', { type: 'button', on: { click: async () => {
+        const v = f.own();
+        const r = x ? await VG.api('PUT', '/network/p2p/' + encodeURIComponent(x.name), v) : await VG.api('POST', '/network/p2p', v);
+        if (!r.ok) { showErrors(editor, r); return; }
+        editor.textContent = '';
+        VG.toast('Saved', 'ok');
+        draw();
+      } } }, 'Save'), h('button', { type: 'button', on: { click: () => { editor.textContent = ''; } } }, 'Cancel')));
+      editor.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+    async function remove(x) {
+      if (!confirm('Remove ' + x.name + '? Its client stops.')) return;
+      const r = await VG.api('DELETE', '/network/p2p/' + encodeURIComponent(x.name));
+      if (!r.ok) { VG.toast(VG.why(r), 'bad'); return; }
+      VG.toast('Removed', 'ok');
+      draw();
+    }
+    add.onclick = () => edit(null);
+    await draw();
+    timer = setInterval(() => { if (pane.isConnected) draw(); else clearInterval(timer); }, 3000);
+    return () => clearInterval(timer);
+  }
+
   // Network storage: the shares (GET /storage/nas) with their state; Add and
   // Edit open the share's form (POST, PUT /storage/nas/<name>), Test tries
   // the form as it is, Remove asks first (DELETE).
@@ -989,6 +1059,7 @@
   S('network', 'upnp', 'UPnP', 'network', sectionPage('upnp', { after: (p) => serviceState(p, 'upnp') }), 60);
   S('network', 'smtp', 'Mail', 'network', sectionPage('smtp', { after: (p) => serviceState(p, 'smtp'), action: serviceAction('/network/smtp/test', 'Send test mail') }), 70);
   S('network', 'alarm', 'Alarm center', 'network', sectionPage('alarm', { after: (p) => serviceState(p, 'alarm') }), 80);
+  S('network', 'p2p', 'P2P', 'network', p2pPage, 85);
   S('network', 'rtsp', 'RTSP server', 'users', sectionPage('rtsp_server'), 90);
   S('network', 'onvif', 'ONVIF server', 'network', sectionPage('onvif_server'), 91);
   S('network', 'netip', 'NETIP server', 'network', sectionPage('netip_server'), 92);

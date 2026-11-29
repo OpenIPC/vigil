@@ -49,10 +49,12 @@ add_test(NAME detect COMMAND test_detect)
 # src/sys on a fake root: fake /etc, /sys, /proc and /dev files, and a
 # recorder in place of ifup, mkfs, mount, date, ntpd, hostname, curl.
 add_executable(test_sys test_sys.c sys_fake.c test_sys_net.c test_sys_alias.c test_sys_time.c test_sys_curl.c
-               test_sys_disk.c test_sys_mgmt.c test_sys_maint.c test_sys_fwup.c test_sys_log.c test_sys_backup.c test_sys_stat.c bak_fake.c)
+               test_sys_disk.c test_sys_mgmt.c test_sys_maint.c test_sys_fwup.c test_sys_log.c test_sys_backup.c test_sys_stat.c test_sys_p2p.c
+               bak_fake.c)
 target_include_directories(test_sys PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(test_sys PRIVATE vigil_sys)
-target_compile_definitions(test_sys PRIVATE FAKE_SYSUPGRADE="${CMAKE_CURRENT_SOURCE_DIR}/fake_sysupgrade.sh")
+target_compile_definitions(test_sys PRIVATE FAKE_SYSUPGRADE="${CMAKE_CURRENT_SOURCE_DIR}/fake_sysupgrade.sh"
+                                            FAKE_CAMEX="${CMAKE_CURRENT_SOURCE_DIR}/fake_camex.sh")
 add_test(NAME sys COMMAND test_sys)
 
 # snapshot.c (src/app) on a faked decoder picture; snapshot_nvr decodes

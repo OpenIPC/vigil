@@ -54,7 +54,7 @@ extern const lv_image_dsc_t ui_icon_nav_ddns;    /* 22 px, world-www.svg */
 extern const lv_image_dsc_t ui_icon_nav_upnp;    /* 22 px, router.svg */
 extern const lv_image_dsc_t ui_icon_nav_smtp;    /* 22 px, mail.svg */
 extern const lv_image_dsc_t ui_icon_nav_alarm;    /* 22 px, bell-ringing.svg */
-extern const lv_image_dsc_t ui_icon_nav_p2p;    /* 22 px, cloud-off.svg */
+extern const lv_image_dsc_t ui_icon_nav_p2p;    /* 22 px, cloud-network.svg */
 extern const lv_image_dsc_t ui_icon_nav_qos;    /* 22 px, traffic-lights.svg */
 extern const lv_image_dsc_t ui_icon_nav_ports;    /* 22 px, plug-connected.svg */
 extern const lv_image_dsc_t ui_icon_nav_basic;    /* 22 px, device-floppy.svg */

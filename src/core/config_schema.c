@@ -931,6 +931,159 @@ static const schema_field_t rtsp_server_fields[] = {
               "buffer (2 to 4 MiB for a main stream, less for a sub-stream)." },
 };
 
+/* ---- P2P: Camex networks (docs/p2p.md) ----------------------------------------------- */
+
+/* A label: letters, digits, space, '.', '_', '-'; the API names an entry
+ * by it (/api/v1/network/p2p/<name>). */
+static int check_p2p_name(const char *v, char *msg, size_t cap)
+{
+    size_t n = strspn(v, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 ._-");
+    if (v[n] || !n || n > CONFIG_P2P_NAME_MAX || v[0] == ' ' || v[n - 1] == ' ') {
+        snprintf(msg, cap, "letters, digits, space, '.', '_' and '-', 1 to %d", CONFIG_P2P_NAME_MAX);
+        return -1;
+    }
+    return 0;
+}
+
+/* camex --genkey's public_key=: base64 of 32 bytes. */
+static int check_pubkey(const char *v, char *msg, size_t cap)
+{
+    if (!*v) return 0;
+    size_t n = strspn(v, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/");
+    if (n != 43 || strcmp(v + n, "=") != 0) {
+        snprintf(msg, cap, "the server's public_key (44 characters of base64, from camex --genkey)");
+        return -1;
+    }
+    return 0;
+}
+
+/* A client ID is a name on the server (its logs, nginx's host names). */
+static int check_client_id(const char *v, char *msg, size_t cap)
+{
+    size_t n = strspn(v, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-");
+    if (v[n] || n > 31) {
+        snprintf(msg, cap, "letters, digits, '.', '_' and '-', at most 31");
+        return -1;
+    }
+    return 0;
+}
+
+/* The client options vigild passes on, each with what its value may be:
+ * nothing else reaches camex's command line (a --mode, a --pid-file). */
+static const struct {
+    const char *name;
+    char kind;                      /* 0 no value, 'n' a number, 'w' a word, 't' udp or tcp */
+    int  min, max;                  /* 'n': the range; 'w': the longest */
+} k_p2p_opts[] = {
+    { "mtu", 'n', 576, 9000 },      { "transport", 't', 0, 0 },        { "keepalive", 'n', 0, 3600 },
+    { "server-timeout", 'n', 5, 3600 }, { "network-selector", 'w', 0, 63 }, { "create-network", 0, 0, 0 },
+    { "web-port", 'n', 1, 65535 },  { "bind-dev", 'w', 0, 15 },        { "verbose", 0, 0, 0 },
+};
+
+int config_p2p_options(const char *opts, char *buf, size_t cap, const char **argv, int max, char *msg,
+                       size_t mcap)
+{
+    int n = 0;
+    size_t used = 0;
+    const char *p = opts;
+    for (;;) {
+        while (*p == ' ' || *p == '\t') ++p;
+        if (!*p) return n;
+        size_t len = strcspn(p, " \t");
+        char tok[160];
+        snprintf(tok, sizeof tok, "%.*s", (int)(len < sizeof tok ? len : sizeof tok - 1), p);
+        p += len;
+        if (strncmp(tok, "--", 2) != 0) {
+            snprintf(msg, mcap, "%s: options are --name or --name=value", tok);
+            return -1;
+        }
+        char *val = strchr(tok, '=');
+        if (val) *val++ = 0;
+        int k = -1;
+        for (size_t i = 0; i < sizeof k_p2p_opts / sizeof k_p2p_opts[0] && k < 0; ++i)
+            if (!strcmp(tok + 2, k_p2p_opts[i].name)) k = (int)i;
+        if (k < 0) {
+            snprintf(msg, mcap, "%s: not passed on (--mtu, --transport, --keepalive, --server-timeout, "
+                                "--network-selector, --create-network, --web-port, --bind-dev, --verbose)", tok);
+            return -1;
+        }
+        char kind = k_p2p_opts[k].kind;
+        char v[80] = "";
+        if (kind && !val) {                 /* "--mtu 1280": the value is the next word */
+            while (*p == ' ' || *p == '\t') ++p;
+            size_t vl = strcspn(p, " \t");
+            snprintf(v, sizeof v, "%.*s", (int)(vl < sizeof v ? vl : sizeof v - 1), p);
+            p += vl;
+        } else if (val) {
+            snprintf(v, sizeof v, "%s", val);
+        }
+        if (!kind && val) {
+            snprintf(msg, mcap, "%s takes no value", tok);
+            return -1;
+        }
+        if (kind == 'n') {
+            char *end;
+            long x = strtol(v, &end, 10);
+            if (!*v || *end || x < k_p2p_opts[k].min || x > k_p2p_opts[k].max) {
+                snprintf(msg, mcap, "%s: a number %d..%d", tok, k_p2p_opts[k].min, k_p2p_opts[k].max);
+                return -1;
+            }
+        } else if (kind == 't' && strcmp(v, "udp") && strcmp(v, "tcp")) {
+            snprintf(msg, mcap, "%s: udp or tcp", tok);
+            return -1;
+        } else if (kind == 'w') {
+            size_t wl = strspn(v, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-");
+            if (!*v || v[wl] || wl > (size_t)k_p2p_opts[k].max) {
+                snprintf(msg, mcap, "%s: letters, digits, '.', '_' and '-', at most %d", tok, k_p2p_opts[k].max);
+                return -1;
+            }
+        }
+        char one[160];
+        int ol = kind ? snprintf(one, sizeof one, "%s=%s", tok, v) : snprintf(one, sizeof one, "%s", tok);
+        if (n >= max || used + (size_t)ol + 1 > cap) {
+            snprintf(msg, mcap, "too many options");
+            return -1;
+        }
+        memcpy(buf + used, one, (size_t)ol + 1);
+        argv[n++] = buf + used;
+        used += (size_t)ol + 1;
+    }
+}
+
+static int check_p2p_opts(const char *v, char *msg, size_t cap)
+{
+    char buf[256];
+    const char *argv[16];
+    return config_p2p_options(v, buf, sizeof buf, argv, 16, msg, cap) < 0 ? -1 : 0;
+}
+
+static const schema_field_t p2p_fields[] = {
+    { .key = "name", STR(config_p2p_t, name), .required = 1, .live = 1, .check = check_p2p_name, .label = "Name",
+      .help = "A label of yours (office, site-2); the API names the entry by it." },
+    { .key = "enabled", BOOL(config_p2p_t, enabled), .def_int = 1, .live = 1, .label = "Enabled",
+      .help = "Join the network: vigild runs a camex client for it, and starts it again when it ends." },
+    { .key = "server", STR(config_p2p_t, server), .required = 1, .live = 1, .check = check_host,
+      .label = "Server", .help = "The camex server: host name or IPv4 address." },
+    { .key = "port", INT(config_p2p_t, port), .def_int = 5800, .min = 1, .max = 65535, .live = 1, .label = "Port",
+      .help = "The server's port, UDP (or TCP with --transport=tcp in options)." },
+    { .key = "network", STR(config_p2p_t, network), .required = 1, .secret = SCHEMA_SECRET, .live = 1,
+      .label = "Network name",
+      .help = "The network's name is its key: whoever knows it can join. Shown as ***; sent back as *** it is "
+              "kept. Sealed in this file (docs/security.md)." },
+    { .key = "server_pubkey", STR(config_p2p_t, server_pubkey), .def_str = "", .live = 1, .check = check_pubkey,
+      .label = "Server key",
+      .help = "The server's public_key (camex --genkey). Empty: the key the server gives first is kept and "
+              "checked from then on." },
+    { .key = "client_id", STR(config_p2p_t, client_id), .def_str = "", .live = 1, .check = check_client_id,
+      .label = "Client ID",
+      .help = "This recorder's ID on the server; its tunnel address follows from it. Empty: the MAC of the "
+              "default route's interface, as camex takes it." },
+    { .key = "options", STR(config_p2p_t, options), .def_str = "", .live = 1, .check = check_p2p_opts,
+      .label = "Options",
+      .help = "More of camex's client options: --mtu=N, --transport=tcp, --keepalive=S, --server-timeout=S, "
+              "--network-selector=WORD, --create-network, --web-port=N, --bind-dev=IFACE, --verbose." },
+};
+
 static const schema_field_t netip_server_fields[] = {
     { .key = "enabled", BOOL(config_netip_server_t, enabled), .def_int = 1, .live = 1, .label = "On",
       .help = "Xiongmai's own clients (CMS, VMS, XMEye on the LAN) see this recorder as an XM one: "
@@ -1102,6 +1255,42 @@ int config_check_ports(const vigil_config_t *c, schema_errors_t *errs)
                 rc = -1;
                 break;
             }
+    return rc;
+}
+
+const config_p2p_t *config_p2p_find(const vigil_config_t *c, const char *name)
+{
+    for (int i = 0; i < c->n_p2ps; ++i)
+        if (!strcmp(c->p2p[i].name, name)) return &c->p2p[i];
+    return NULL;
+}
+
+int config_check_p2p(const vigil_config_t *c, schema_errors_t *errs)
+{
+    int rc = 0;
+    for (int i = 0; i < c->n_p2ps; ++i) {
+        const config_p2p_t *p = &c->p2p[i];
+        char path[48];
+        if (!strcmp(p->network, SCHEMA_REDACTED)) {
+            snprintf(path, sizeof path, "p2p[%d].network", i);
+            schema_error(errs, path, "send the network's name (*** keeps only a stored one)");
+            rc = -1;
+        }
+        for (int k = 0; k < i; ++k) {
+            const config_p2p_t *q = &c->p2p[k];
+            if (!strcmp(q->name, p->name)) {
+                snprintf(path, sizeof path, "p2p[%d].name", i);
+                schema_error(errs, path, "%s is p2p[%d]'s already", p->name, k);
+                rc = -1;
+            } else if (!strcmp(q->server, p->server) && q->port == p->port && !strcmp(q->network, p->network) &&
+                       !strcmp(q->client_id, p->client_id)) {
+                snprintf(path, sizeof path, "p2p[%d].network", i);
+                schema_error(errs, path, "p2p[%d] (%s) joins this network already with the same client ID", k,
+                             q->name);
+                rc = -1;
+            }
+        }
+    }
     return rc;
 }
 
@@ -1285,6 +1474,11 @@ static const schema_section_t sections[] = {
     { .key = "qos", .off = offsetof(vigil_config_t, qos), .fields = qos_fields, .n_fields = N(qos_fields),
       .label = "QoS", .help = "DSCP marking of vigild's packets, so that the network can prioritise them." },
     OBJECT("rtsp_server", rtsp_server, rtsp_server_fields, "RTSP server"),
+    { .key = "p2p", .is_array = 1, .off = offsetof(vigil_config_t, p2p), .count_off = offsetof(vigil_config_t, n_p2ps),
+      .item_size = sizeof(config_p2p_t), .max_items = CONFIG_P2P_MAX, .fields = p2p_fields, .n_fields = N(p2p_fields),
+      .label = "P2P",
+      .help = "Camex networks this recorder joins (docs/p2p.md): a camex client each, started again when it ends. "
+              "Needs camex on the image." },
 };
 
 const schema_t config_schema = {

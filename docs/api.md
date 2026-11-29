@@ -161,6 +161,14 @@ defaults, commented.
 | `qos.alarm` | integer 0..63 | 18 (AF21) | The API's event WebSocket (`/api/v1/ws`), the alarm center's POSTs, mails. |
 | `onvif_server.enabled`, `.port` | boolean, integer 1..65535 | `true`, 8899 | vigild as an ONVIF device ([onvif.md](onvif.md)); 80, ONVIF's usual port, is the web server's, 8899 is XM's. Its port counts in [Ports](#ports). |
 | `netip_server.enabled`, `.port` | boolean, integer 1..65535 | `true`, 34567 | vigild as an XM NETIP device ([NETIP server](#netip-server)); 34567 is XM's. Its port counts in [Ports](#ports). |
+| `p2p[]` | array, up to 8 | `[]` | Camex networks this recorder joins, a camex client each ([p2p.md](p2p.md), [P2P](#p2p)). |
+| `p2p[].name` | 1..23 of letters, digits, space, `.`, `_`, `-`; required, unique | | A label; the API names the entry by it. |
+| `p2p[].enabled` | boolean | `true` | Run its client. |
+| `p2p[].server`, `port` | host name or IPv4 address (required), integer 1..65535 | 5800 | The camex server. |
+| `p2p[].network` | string, 1..63 bytes, required | | The network's name, which is its key: shown as `***`, kept when sent back so (by position for `PUT /config/p2p`, by name for `/network/p2p/<name>`), sealed in the file. One network is joined once per client ID. |
+| `p2p[].server_pubkey` | base64, 44 characters | `""` | The server's `public_key` (`camex --genkey`); empty: the key the server gives first is kept and checked from then on. |
+| `p2p[].client_id` | 0..31 of letters, digits, `.`, `_`, `-` | `""` | The client's ID on the server, which its tunnel address follows from; empty: the MAC of the default route's interface. |
+| `p2p[].options` | string | `""` | More of camex's client options, `--name=value` or `--name value`: `--mtu`, `--transport` (`udp`, `tcp`), `--keepalive`, `--server-timeout`, `--network-selector`, `--create-network`, `--web-port`, `--bind-dev`, `--verbose`; nothing else. |
 
 `GET /api/v1/schema` returns this table as data (below), so it is never out
 of date for a client.
@@ -1132,7 +1140,8 @@ and `GET /api/v1/jobs/7` says how it goes:
 | `GET /api/v1/network/wifi/scan` | `{"networks": [{"ssid", "signal", "secured"}]}`; `501` without `iw`. |
 | `GET /api/v1/network/lte` | `{"present", "interface", "driver", "profile", "modems": [{"usb_id", "name", "driver", "profile", "bound"}], "status"}` |
 | `PUT /api/v1/network/lte` | `{"profile"}`: `wlandev` = that modem profile, for the next boot. |
-| `GET /api/v1/network/services` | The last DDNS update, mail and alarm post (`{"enabled", "last", "ok", "result"}`), `upnp` (`"active": false`), `p2p` (`"available": false`), and whether `curl` is there. |
+| `GET /api/v1/network/services` | The last DDNS update, mail and alarm post (`{"enabled", "last", "ok", "result"}`), `upnp` (`"active": false`), `p2p` (`{"available", "networks", "connected"}`: camex on the image, the networks listed, those connected), and whether `curl` is there. |
+| `GET`, `POST /api/v1/network/p2p`; `GET`, `PUT`, `DELETE /api/v1/network/p2p/<name>` | The Camex networks joined, each with its client's state: [P2P](#p2p). |
 | `POST /api/v1/network/ddns/update`, `/network/smtp/test` | `202`: an update now, a test mail with the settings in force. |
 | `GET /api/v1/system/time` | `{"time", "local", "zone", "tz", "rule": {"std_offset", "dst", "dst_offset", "start": {"month", "week", "wday", "minute"}, "end": {…}}, "rtc", "ntp": {"enabled", "interval", "servers", "last_try", "last_ok", "result"}}`; offsets in minutes east of UTC. |
 | `PUT /api/v1/system/time` | Any of `"zone"` (a name from `/system/zones`), `"tz"` (a POSIX string) or `"rule"` (as above: built into a POSIX string), `"time"` (Unix time: set the clock), `"ntp": {"enabled", "servers", "interval"}`. |
@@ -1163,6 +1172,37 @@ and `GET /api/v1/jobs/7` says how it goes:
 | `POST /api/v1/system/firmware/check` | `202`: fetch the manifest and look this board's builds up, in the background. |
 | `GET`/`POST /api/v1/system/firmware/upgrade` | The upgrade's state; start one from an upload, a build or channel, or an archive on a disk. |
 | `POST /api/v1/system/firmware/upgrade/confirm`, `/cancel`, `/dismiss` | Go on from `ready`; cancel before the flash; forget a finished one. |
+
+### P2P
+
+The Camex networks of `p2p[]` ([p2p.md](p2p.md)), one at a time, each with
+the state of its camex client. A change applies at once: only the client of
+the entry changed is stopped and started again (a rename alone keeps it).
+They need the `network` permission. The clients run only where vigild
+manages the system and camex is on the image; elsewhere the entries are
+kept and shown `unavailable`.
+
+| Method and path | |
+|---|---|
+| `GET /api/v1/network/p2p` | `{"available", "client": "/usr/bin/camex", "managed", "max": 8, "networks": [network]}`. A network is its `p2p[]` settings (`network` `***`) with `"status": {"state", "since", "interface", "address", "client_id", "message", "pid", "restarts", "retry_in", "peers": [{"id", "path": "direct" \| "relay", "address"}]}`. |
+| `POST /api/v1/network/p2p` | A network (`p2p[]`'s fields; left out: the defaults) → `201` and the network. `409` when the name is taken; `400` with the errors at the fields (`network`, `options`, …); at most 8. |
+| `GET /api/v1/network/p2p/<name>` | One network (the name URL-encoded: `head%20office`); `404` when there is none. |
+| `PUT /api/v1/network/p2p/<name>` | The fields sent change, the others stay; `"network": "***"` (or none) keeps the network's name, also through a rename; `status` is ignored. → `200` and the network. |
+| `DELETE /api/v1/network/p2p/<name>` | `{"ok": true}`; its client is stopped. |
+
+`state`: `off` (not enabled), `unavailable` (no camex, or a system vigild
+does not manage; `message` says which), `connecting` (started, no tunnel
+yet, or the server lost: `message` has camex's line), `connected`
+(`interface`, `address` as `10.151.232.12/16`, `since`), `error` (camex
+said why, or ended: `message`; `retry_in` seconds to the next start while
+none runs). `client_id` is the ID camex took (the MAC when the entry has
+none); `restarts` counts the times it ended by itself; `peers` are the
+mesh peers it reported, direct (with their address) or through the server.
+
+```sh
+curl -u admin:pass -X POST http://nvr/api/v1/network/p2p \
+     -d '{"name": "office", "server": "vpn.example.org", "network": "north site cameras 42"}'
+```
 
 ### Firmware upgrade
 

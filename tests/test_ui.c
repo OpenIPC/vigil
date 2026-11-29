@@ -551,6 +551,8 @@ static int fake_stat(ui_status_t *st)
     st->share[1] = (ui_stat_share_t){ .name = "archive" };
     st->share_h.n = UI_STAT_N;
     for (int i = 0; i < UI_STAT_N; ++i) st->share_h.v[i] = i < 250 ? 2 : 1;
+    st->p2p_set = 2;
+    st->p2p_up = 1;
     return 0;
 }
 
@@ -1412,6 +1414,51 @@ static int  fm_nas_support(const char *type, int v, char *why, size_t cap)
         return 0;
     }
     return 1;
+}
+/* P2P: camex on the image unless g_mg_p2p_none; "office..." connected
+ * with two mesh peers, "lab" refused by its server, the others connecting. */
+static int g_mg_p2p_none;
+static int fm_p2p_available(char *path, size_t cap)
+{
+    snprintf(path, cap, "%s", g_mg_p2p_none ? "" : "/usr/bin/camex");
+    return !g_mg_p2p_none;
+}
+static int fm_p2p_states(ui_p2p_state_t *o, int max)
+{
+    static vigil_config_t c;
+    config_get(&c);
+    int n = 0;
+    for (int i = 0; i < c.n_p2ps && n < max; ++i, ++n) {
+        ui_p2p_state_t *x = &o[n];
+        memset(x, 0, sizeof *x);
+        snprintf(x->name, sizeof x->name, "%s", c.p2p[i].name);
+        if (!c.p2p[i].enabled) {
+            x->state = UI_P2P_OFF;
+        } else if (g_mg_p2p_none) {
+            x->state = UI_P2P_UNAVAILABLE;
+            snprintf(x->message, sizeof x->message, "camex is not on this image");
+        } else if (strstr(c.p2p[i].name, "office")) {
+            x->state = UI_P2P_CONNECTED;
+            snprintf(x->iface, sizeof x->iface, "tun0");
+            snprintf(x->address, sizeof x->address, "10.151.232.12/16");
+            snprintf(x->client_id, sizeof x->client_id, "%s", c.p2p[i].client_id[0] ? c.p2p[i].client_id
+                                                                                       : "9C6B004CE02D");
+            x->n_peers = 2;
+            x->n_direct = 1;
+            snprintf(x->peers[0], sizeof x->peers[0], "CAM-b");
+            x->direct[0] = 1;
+            snprintf(x->peers[1], sizeof x->peers[1], "CAM-c");
+        } else if (!strcmp(c.p2p[i].name, "lab")) {
+            x->state = UI_P2P_ERROR;
+            x->retry_in = 8;
+            x->restarts = 3;
+            snprintf(x->message, sizeof x->message, "Server %s:%d does not know this network (or is not the real "
+                     "server)", c.p2p[i].server, c.p2p[i].port);
+        } else {
+            x->state = UI_P2P_CONNECTING;
+        }
+    }
+    return n;
 }
 /* The office shares mounted; an NFS one's server does not answer; the
  * others not tried yet. */
@@ -2316,6 +2363,8 @@ static void fake_mgmt(ui_model_t *m)
     g_mg.nas_test = fm_nas_test;
     g_mg.nas_support = fm_nas_support;
     g_mg.nas_states = fm_nas_states;
+    g_mg.p2p_available = fm_p2p_available;
+    g_mg.p2p_states = fm_p2p_states;
     g_mg.curl = fm_curl;
     g_mg.listening = fm_listening;
     g_mg.job = fm_job;
@@ -3614,6 +3663,7 @@ static void test_system(void)
     CHECK(find("Not mounted: archive", 0) && find("backup: 76 % full", 0) &&
               find("3 d 04:05", 0) && find("vigild running 1 d 02:00", 0),
           "Status: the shares, uptime");
+    CHECK(find("P2P: 1 / 2 connected", 0), "Status: the P2P networks connected of those set");
     shot("operation_status");
     /* Refreshed every 2 s; a kernel without a sensor says so. */
     g_fstat_nosensor = 1;
@@ -4019,6 +4069,8 @@ static void nav_to(const char *label)
     run(200);
 }
 
+static void test_p2p_page(void);
+
 /* Network -> Ethernet's IP aliases and VNIC: the addresses in force with
  * the aliases marked, Add refused with the reason (a duplicate, VNIC's,
  * the interface's own, no prefix), added and removed, saved without the
@@ -4274,8 +4326,7 @@ static void test_network_pages(void)
     config_get(&c);
     CHECK(!strcmp(c.qos.type, "custom") && c.qos.video == 46 && c.qos.management == 16,
           "QoS saved through the store: %s %d %d", c.qos.type, c.qos.video, c.qos.management);
-    nav_to("P2P");
-    CHECK(find("P2P is not available", 0), "P2P: said so");
+    test_p2p_page();
     button(BTN_RIGHT);
     CHECK(find("Main menu", 0), "back in the menu");
     button(BTN_RIGHT);
@@ -4695,6 +4746,110 @@ static void test_nas_page(void)
     nav_to("Basic");
     CHECK(find("/mnt/nas/office2/rec", 0), "Basic: the mounted share as a shortcut");
     if (ui_popup_is_open()) click_text("Discard");
+}
+
+/* Network > P2P: a network added in the window, a second one with a
+ * server key, a client ID and off, the list with their clients' states
+ * and the selected one's peers, one edited (renamed: its network's name,
+ * shown as dots, kept), one removed after a question; without camex on
+ * the image the page says so. */
+static void test_p2p_page(void)
+{
+    vigil_config_t c;
+    nav_to("P2P");
+    CHECK(find("No networks yet", 1) && off(btn(TR(S_EDIT))) && off(btn(TR(S_REMOVE))) &&
+              !find("not available on this image", 1), "none yet; Edit and Remove need a row");
+    nas_shot("network_p2p_empty");
+
+    click_btn(TR(S_ADD));
+    CHECK(find("Add network", 0) && win_ta(2) && !strcmp(lv_textarea_get_text(win_ta(2)), "5800") && win_cb(0) &&
+              lv_obj_has_state(win_cb(0), LV_STATE_CHECKED), "the window: port 5800, enabled");
+    CHECK(win_ta(3) && lv_textarea_get_password_mode(win_ta(3)), "the network's name in dots");
+    win_fill(0, "office");
+    win_fill(1, "vpn.example.org");
+    win_fill(3, "north site cameras 42");
+    nas_shot("network_p2p_add");
+    click_btn("OK");
+    run(100);
+    config_get(&c);
+    CHECK(!find("Add network", 0) && c.n_p2ps == 1 && !strcmp(c.p2p[0].name, "office") &&
+              !strcmp(c.p2p[0].network, "north site cameras 42") && c.p2p[0].port == 5800 && c.p2p[0].enabled,
+          "saved: office (%d)", c.n_p2ps);
+
+    /* A field the store refuses: said in the window, which stays. */
+    click_btn(TR(S_ADD));
+    win_fill(0, "lab");
+    win_fill(1, "lab.example.org");
+    win_fill(3, "lab network");
+    win_fill(4, "not a key");
+    click_btn("OK");
+    run(100);
+    CHECK(find("Add network", 0) && find("Server key:", 1), "a bad server key: said, the window stays");
+    win_fill(4, "08/L44r+k5Xqrv8CCooDPTJXsbrnC/qynZNfjAYM8ws=");
+    win_fill(5, "nvr-lab");
+    click_btn("OK");
+    run(100);
+    config_get(&c);
+    CHECK(c.n_p2ps == 2 && !strcmp(c.p2p[1].client_id, "nvr-lab") && c.p2p[1].server_pubkey[0], "saved: lab");
+    click_btn(TR(S_ADD));
+    win_fill(0, "site 2");
+    win_fill(1, "10.20.0.1");
+    win_fill(2, "5801");
+    win_fill(3, "second site");
+    click_obj(win_cb(0));
+    click_btn("OK");
+    run(100);
+    config_get(&c);
+    CHECK(c.n_p2ps == 3 && !c.p2p[2].enabled && c.p2p[2].port == 5801, "saved: site 2, off");
+
+    run(2200);
+    click_text("office");
+    run(100);
+    CHECK(find("connected, tun0 10.151.232.12/16", 0) && find("again in 8 s: Server lab.example.org:5800", 1) &&
+              find("10.20.0.1:5801", 0) && find("off", 0), "the list: each client's state");
+    CHECK(find("CAM-b (direct)", 1) && find("CAM-c (via server)", 1) && find("9C6B004CE02D", 1),
+          "the selected one: client ID and peers");
+    nas_shot("network_p2p");
+    click_text("lab");
+    run(100);
+    CHECK(find("Restarts: 3", 1) && find("nvr-lab", 1), "lab's details");
+
+    /* Edit office: renamed, the network's name left as it is. */
+    click_text("office");
+    click_btn(TR(S_EDIT));
+    CHECK(find("Edit network", 0) && win_ta(0) && !strcmp(lv_textarea_get_text(win_ta(0)), "office") &&
+              !strcmp(lv_textarea_get_text(win_ta(3)), "***"), "Edit: office's settings, the network's name as set");
+    win_fill(0, "head office");
+    nas_shot("network_p2p_edit");
+    click_btn("OK");
+    run(100);
+    config_get(&c);
+    CHECK(!strcmp(c.p2p[0].name, "head office") && !strcmp(c.p2p[0].network, "north site cameras 42"),
+          "renamed, the network's name kept: %s", c.p2p[0].name);
+
+    /* Remove office, asked first: lab moves up, its own name with it. */
+    click_text("head office");
+    click_btn(TR(S_REMOVE));
+    CHECK(find("Remove head office?", 1), "Remove asks first");
+    nas_shot("network_p2p_remove");
+    click_btn(TR(S_REMOVE));
+    run(100);
+    config_get(&c);
+    CHECK(c.n_p2ps == 2 && !strcmp(c.p2p[0].name, "lab") && !strcmp(c.p2p[0].network, "lab network"),
+          "removed; lab's network name its own (%d)", c.n_p2ps);
+
+    /* No camex on the image. */
+    g_mg_p2p_none = 1;
+    nav_to("QoS");
+    if (ui_popup_is_open()) click_text("Discard");
+    nav_to("P2P");
+    run(2200);
+    CHECK(find("not available on this image", 1) && find("camex is not on this image", 0), "no camex: said so");
+    nas_shot("network_p2p_unavailable");
+    g_mg_p2p_none = 0;
+    schema_errors_t e = { 0 };
+    config_put_json("p2p", "[]", 2, &e);
+    run(1200);
 }
 
 static void test_storage_pages(void)

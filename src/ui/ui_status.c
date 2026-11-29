@@ -496,6 +496,16 @@ static void fill_net(stat_t *s)
         snprintf(h, sizeof h, "%d of %d", n, st->n_ifs);
         set_text(t->head, h);
     }
+    /* The P2P networks (Network > P2P): connected of set, when any is. */
+    if (s->ok && st->p2p_set) {
+        char p[48];
+        snprintf(p, sizeof p, "P2P: %d / %d connected", st->p2p_up, st->p2p_set);
+        set_text(t->line1, p);
+        set_color(t->line1, st->p2p_up < st->p2p_set ? L_WARN : L_OK);
+        lv_obj_remove_flag(t->line1, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(t->line1, LV_OBJ_FLAG_HIDDEN);
+    }
 }
 
 static void fill_disk(stat_t *s)
@@ -778,6 +788,8 @@ void *ui_status_open(ui_set_t *set, lv_obj_t *pane)
     tile_graph(t);
     t = tile(s, T_NET, "Network", 1, 0, 1);
     tile_rows(t);
+    t->line1 = line_label(t->box, VG_FONT_SM_LV, UI_C(TEXT2));
+    lv_obj_add_flag(t->line1, LV_OBJ_FLAG_HIDDEN);
     t = tile(s, T_DISK, "Disks", 1, 1, 2);
     tile_rows(t);
     t = tile(s, T_SHARE, "Network shares", 1, 3, 1);

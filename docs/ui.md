@@ -447,7 +447,16 @@ searches), Cameras (vigild's connections to them), Alarms and events.
 Standard shows its values greyed; Custom makes them editable. Saved, it
 applies at once: new connections, the cameras' sessions and open
 WebSockets are marked again; an open web page or API connection keeps its
-mark until it reconnects. *P2P*: vigil has none, said so.
+mark until it reconnects. *P2P*: the Camex networks this recorder joins
+(`p2p`, [p2p.md](p2p.md)): a table of name, server and the state of each
+one's camex client (connected with the tunnel's interface and address,
+connecting, camex's error and the seconds to the next start, off, not
+available), refreshed every second; under it the selected one's client
+ID, mesh peers (direct or via the server) and restarts; Add, Edit and
+Remove, Remove asked first. Add and Edit open a window: Name, Server,
+Port, Network name (dots; left as it is, the stored one is kept), Server
+key, Client ID (both optional), Enabled. Without camex on the image the
+page says P2P is not available.
 
 **Storage** (also the context menu's Record). *Basic*: when the disk is
 full (Overwrite: the oldest recordings make room; Stop: recording stops
@@ -641,7 +650,7 @@ Four tiles by three fill the pane at any UI size, without scrolling:
 | Memory | RAM used, of the total; the media heap free | both, as shares | `/proc/meminfo` (MemAvailable); `hal_dec_stats` (SigmaStar: mi_sys_mma's heap line) |
 | Cameras | online of added, the offline ones (CAM3); incoming bitrate against the chip's rating | incoming bitrate, to the rating | the channels; `hal_caps()->max_in_kbps` |
 | Decoders | in use of the platform's most | in use | `hal_dec_stats` (SigmaStar: what mi_vdec takes, MaxChnNum) |
-| Network | per interface, in and out | in above the line, out below | `/proc/net/dev`, between two readings |
+| Network | per interface, in and out; the P2P networks connected of those set (when any is) | in above the line, out below | `/proc/net/dev`, between two readings; the camex clients' states (`mgmt_p2p.h`) |
 | Disks | per disk: used of size, or a recording pool's own figures; SMART's verdict and temperature | written above, read below | the disk list and the recording targets every 30 s; SMART as last read (mgmt's cache: never a read or a scan); `/proc/diskstats` |
 | Network shares | mounted of set, those not mounted, the fullest one's room | mounted | mgmt's share states |
 | Recording | per target: record depth (how far back its recordings go), state, write rate | write rate | the store's targets, in RAM (their oldest video from the chunk table) |

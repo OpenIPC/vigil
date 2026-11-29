@@ -1098,6 +1098,7 @@ config_rc_t config_put_json_at(const char *section, const char *body, size_t len
             if (!sec || sec == &config_schema.sections[i])
                 schema_keep_secrets(&config_schema.sections[i], &nc, &old);
     if (rc == 0) rc = schema_validate(&config_schema, &nc, errs);
+    if (rc == 0) rc = config_check_p2p(&nc, errs);
     if (rc == 0) rc = config_check_ports(&nc, errs);
     if (rc == 0) rc = config_check_targets(&nc, errs);
     if (rc == 0) rc = config_check_aliases(&nc, &old, errs);
@@ -1120,6 +1121,7 @@ config_rc_t config_replace(const vigil_config_t *c, schema_errors_t *errs)
     config_get(&old);
     int rc = schema_check_utf8(&config_schema, NULL, &nc, errs);
     if (rc == 0) rc = schema_validate(&config_schema, &nc, errs);
+    if (rc == 0) rc = config_check_p2p(&nc, errs);
     if (rc == 0) rc = config_check_ports(&nc, errs);
     if (rc == 0) rc = config_check_targets(&nc, errs);
     if (rc == 0) rc = config_check_aliases(&nc, &old, errs);
