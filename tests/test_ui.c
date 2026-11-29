@@ -8708,12 +8708,12 @@ static int shots_4(void)
     move_to(W / 2, H - 1);
     run(300);
     shot("live-navbar");
-    /* The bell: what came unasked, counted; its list. */
-    push_event(4, "offline");
-    push_event(2, "REC failed");
-    push_event(3, "no decoder");
-    push_plate(2, "A123BC 77");
-    ui_app_refresh();
+    /* The bell: what came unasked, counted; its list (the model here is
+     * the real bridge's: noted as the live view would). */
+    ui_note(UI_NOTE_WARN, "CAM4", NULL, "offline");
+    ui_note(UI_NOTE_WARN, "CAM2", NULL, "REC failed");
+    ui_note(UI_NOTE_BAD, "CAM3", NULL, "no decoder");
+    ui_note(UI_NOTE_INFO, "CAM2", NULL, "A123BC 77");
     run(300);
     shot("live-navbar-bell");
     move_to(W / 2, H / 2);
