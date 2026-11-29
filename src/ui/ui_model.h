@@ -922,6 +922,37 @@ typedef struct {
     void (*play)(int ch, long long t);
 } ui_ai_t;
 
+/* ---- Channels: a camera's link and a device's picture ------------------------------ */
+
+/* Channels -> Diag: a camera's link probed once a second (the app's
+ * worker), the last UI_DIAG_HIST probes and what they come to. */
+#define UI_DIAG_HIST 120
+typedef struct {
+    int      running;
+    char     method[40];            /* "ICMP echo", "TCP connect to port 554" */
+    char     note[96];              /* why that way ("no ICMP socket here: ..."); "" */
+    char     target[64];            /* the address probed */
+    char     error[96];             /* the last probe's failure; "" */
+    int      sent, lost;            /* over the window */
+    int      min_us, avg_us, max_us, jitter_us;     /* -1: none yet */
+    int      loss_permille;
+    int      n;                     /* rtt_us[0..n): oldest first, -1 lost */
+    int32_t  rtt_us[UI_DIAG_HIST];
+    unsigned gen;                   /* moves with every probe */
+} ui_diag_t;
+
+/* Channels -> Preview: a device found by a search, its picture now and
+ * again (the app's worker), with the credentials Add would use. */
+enum { UI_PREVIEW_OFF = 0, UI_PREVIEW_WAIT, UI_PREVIEW_LIVE, UI_PREVIEW_FAILED };
+typedef struct {
+    int      state;                 /* UI_PREVIEW_* */
+    char     how[40];               /* "NETIP snapshot", "ONVIF snapshot", ... */
+    char     msg[96];               /* WAIT: what it does; FAILED: why */
+    unsigned frames;                /* pictures so far */
+    unsigned gen;                   /* moves with every picture */
+    int      w, h;                  /* the newest picture's */
+} ui_preview_t;
+
 typedef struct ui_model {
     /* platform */
     const char *role;           /* "NVR" / "DVR" */
@@ -1046,6 +1077,22 @@ typedef struct ui_model {
     void (*talk_get)(int ch, ui_talk_t *out);
     /* AI (NULL: none in this build). */
     const ui_ai_t *ai;
+
+    /* Channels -> Diag (NULL: none in this build): probe channel `ch`'s
+     * camera (0-based) until diag_stop, one at a time; 0, or -1 with
+     * `err`. diag_get: how it goes. Each returns at once. */
+    int  (*diag_start)(int ch, char *err, size_t cap);
+    void (*diag_get)(ui_diag_t *out);
+    void (*diag_stop)(void);
+    /* Channels -> Preview (NULL: none): device `key` (ui_disc_dev_t)
+     * with `user`/`pass`, pictures at most max_w x max_h, until
+     * preview_stop; 0, or -1 with `err`. preview_get: how it goes, and
+     * the newest picture (XRGB8888) copied into `px` (`cap` pixels) when
+     * it is newer than `have` (a gen): 1 then, else 0. At once. */
+    int  (*preview_start)(const char *key, const char *user, const char *pass, int max_w, int max_h, char *err,
+                          size_t cap);
+    int  (*preview_get)(ui_preview_t *st, unsigned have, uint32_t *px, size_t cap);
+    void (*preview_stop)(void);
 } ui_model_t;
 
 enum { UI_OUT_MARGINS = 1u, UI_OUT_PICTURE = 2u, UI_OUT_AUDIO = 4u };

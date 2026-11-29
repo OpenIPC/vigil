@@ -35,6 +35,7 @@
 #include "hal_display.h"
 #include "disc_proto.h"
 #include "mp4.h"
+#include "link_stats.h"
 #include "net.h"
 #include "netip_proto.h"
 #include "overscan.h"
@@ -4772,6 +4773,54 @@ static void test_random_pool(const char *keydir)
     secret_set_key_path(old);
 }
 
+/* Channels -> Diag: the round trips' window and what it comes to. */
+static void test_link_stats(void)
+{
+    link_ring_t r;
+    link_sum_t s;
+    link_ring_init(&r);
+    link_ring_sum(&r, &s);
+    CHECK(s.sent == 0 && s.min_us == -1 && s.avg_us == -1 && s.max_us == -1 && s.jitter_us == -1 &&
+          s.loss_permille == 0, "nothing sent: nothing to say");
+    link_ring_add(&r, -1);
+    link_ring_sum(&r, &s);
+    CHECK(s.sent == 1 && s.lost == 1 && s.min_us == -1 && s.loss_permille == 1000, "one lost: 100 %%");
+    /* 1000, lost, 3000, 2000: min 1000, avg 2000, max 3000; jitter over
+     * the answers in order, the lost one skipped: (2000 + 1000) / 2. */
+    link_ring_init(&r);
+    link_ring_add(&r, 1000);
+    link_ring_add(&r, -1);
+    link_ring_add(&r, 3000);
+    link_ring_add(&r, 2000);
+    link_ring_sum(&r, &s);
+    CHECK(s.sent == 4 && s.lost == 1 && s.min_us == 1000 && s.avg_us == 2000 && s.max_us == 3000 &&
+          s.jitter_us == 1500 && s.loss_permille == 250,
+          "min/avg/max/jitter/loss: %d %d %d %d %d", s.min_us, s.avg_us, s.max_us, s.jitter_us, s.loss_permille);
+    /* One answer: no jitter yet. Rounding: 1/3 lost is 333 per mille. */
+    link_ring_init(&r);
+    link_ring_add(&r, 500);
+    link_ring_add(&r, -1);
+    link_ring_add(&r, -1);
+    link_ring_sum(&r, &s);
+    CHECK(s.jitter_us == -1 && s.avg_us == 500 && s.loss_permille == 667, "one answer of three (%d)",
+          s.loss_permille);
+    /* The window: the last LINK_HIST probes; the oldest goes. */
+    link_ring_init(&r);
+    for (int i = 0; i < LINK_HIST; ++i) link_ring_add(&r, i < 10 ? -1 : 10000);
+    link_ring_sum(&r, &s);
+    CHECK(s.sent == LINK_HIST && s.lost == 10 && s.jitter_us == 0, "a full window, 10 lost");
+    for (int i = 0; i < 10; ++i) link_ring_add(&r, 20000);
+    link_ring_sum(&r, &s);
+    CHECK(s.sent == LINK_HIST && s.lost == 0 && s.min_us == 10000 && s.max_us == 20000 &&
+          s.avg_us == (110 * 10000 + 10 * 20000) / LINK_HIST && s.jitter_us == (10000 + LINK_HIST / 2) / (LINK_HIST - 1),
+          "the losses slid out of it: avg %d jitter %d", s.avg_us, s.jitter_us);
+    int32_t v[LINK_HIST];
+    int n = link_ring_get(&r, v, LINK_HIST);
+    CHECK(n == LINK_HIST && v[0] == 10000 && v[LINK_HIST - 1] == 20000, "oldest first");
+    n = link_ring_get(&r, v, 3);
+    CHECK(n == 3 && v[0] == 20000 && v[2] == 20000, "the newest three");
+}
+
 int main(int argc, char **argv)
 {
     g_data = argc > 1 ? argv[1] : "tests/data";
@@ -4832,6 +4881,7 @@ int main(int argc, char **argv)
     test_ports();
     test_snap_cam();
     test_snap_store();
+    test_link_stats();
     char cmd[100];
     snprintf(cmd, sizeof cmd, "rm -rf %s", keydir);
     if (system(cmd)) {}
