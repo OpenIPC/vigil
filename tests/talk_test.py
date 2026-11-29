@@ -55,6 +55,18 @@ from api_test import HASH, Api, check, failures, free_port, wait_for  # noqa: E4
 from webui_test import Chrome, Web, find_chrome         # noqa: E402
 
 
+def tone_hz(d, rate):
+    """The pitch of a tone by zero crossings, where there is sound: the
+    silence padding at the ends, or a dropout on the way (35 ms once, on a
+    busy host), is not a wrong pitch. 0 when most of it is silent."""
+    win = rate // 200                       # 5 ms
+    loud = [max(abs(x) for x in d[i:i + win]) > 500 for i in range(0, len(d), win)]
+    cross = sum(1 for i in range(1, len(d)) if loud[i // win] and loud[(i - 1) // win] and
+                (d[i - 1] < 0) != (d[i] < 0))
+    n = sum(min(win, len(d) - i * win) for i, x in enumerate(loud) if x)
+    return cross / 2 / (n / rate) if n > len(d) // 2 else 0
+
+
 def wav_info(path):
     """(seconds, tone Hz by zero crossings, peak) of a mono 16-bit WAV."""
     try:
@@ -65,9 +77,7 @@ def wav_info(path):
     d = struct.unpack("<%dh" % n, w.readframes(n))
     if not d:
         return 0, 0, 0
-    cross = sum(1 for i in range(1, len(d)) if (d[i - 1] < 0) != (d[i] < 0))
-    # The middle: the first and last frames may be the silence padding.
-    return n / rate, cross / 2 / (n / rate), max(abs(x) for x in d)
+    return n / rate, tone_hz(d, rate), max(abs(x) for x in d)
 
 
 def log_lines(path):
@@ -237,9 +247,7 @@ def browser(web_port, tmp, api, wav, tlog, shots):
             n = w.getnframes()
             w.setpos(max(0, n - tail))
             d = struct.unpack("<%dh" % tail, w.readframes(tail))
-            mid = d[len(d) // 4: len(d) * 3 // 4]
-            cross = sum(1 for i in range(1, len(mid)) if (mid[i - 1] < 0) != (mid[i] < 0))
-            hz = cross / 2 / (len(mid) / 8000) if mid else 0
+            hz = tone_hz(d[len(d) // 4: len(d) * 3 // 4], 8000)
             check(held - 1 <= tail / 8000 <= held + 1, "browser: %.2f s of the microphone at the camera (held %.1f s)"
                   % (tail / 8000, held))
             check(abs(hz - 1000) < 30, "browser: the fake microphone's 1 kHz tone at the camera: %.1f Hz" % hz)
