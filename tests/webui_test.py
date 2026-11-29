@@ -432,6 +432,24 @@ def browser(port, tmp, cfg_path, file_config, shots):
              " [...document.querySelectorAll('button')].find(b => b.textContent === 'Save').click(); })()")
         check(wait_for(lambda: file_config().get("display", {}).get("clock_position") == "top-left", 8),
               "browser: OSD's first part saved with the others (display.clock_position top-left)")
+        # P2P: a network added through its form, listed with its client's state
+        c.js("location.hash = '#/settings/network/p2p'")
+        check(c.wait("[...document.querySelectorAll('.pane p')].some(p => p.textContent === 'No networks yet.')", 10),
+              "browser: P2P, no networks yet")
+        c.js("[...document.querySelectorAll('.pane button')].find(b => b.textContent.trim() === 'Add').click()")
+        c.wait("!!document.querySelector('.row[data-path=\"network\"] input')")
+        c.js("(() => { const set = (k, v) => { document.querySelector('.row[data-path=\"' + k + '\"] input').value = v; };"
+             " set('name', 'office'); set('server', 'vpn.example.org'); set('network', 'north site cameras 42');"
+             " [...document.querySelectorAll('.pane button')].find(b => b.textContent === 'Save').click(); })()")
+        listed = c.wait("[...document.querySelectorAll('.pane td')].some(t => t.textContent === 'office')", 10)
+        fc = file_config() if listed else {}
+        check(listed and [x.get("name") for x in fc.get("p2p", [])] == ["office"] and
+              "north site" not in open(cfg_path).read(), "browser: P2P network added, listed, its name sealed")
+        if shots:
+            c.shot(os.path.join(shots, "webui-p2p-1280x800.png"))
+        c.js("(() => { window.confirm = () => true;"
+             " [...document.querySelectorAll('.pane button')].find(b => b.textContent === 'Remove').click(); })()")
+        check(wait_for(lambda: file_config().get("p2p") == [], 8), "browser: P2P network removed")
         if shots:
             c.shot(os.path.join(shots, "webui-settings-1280x800.png"))
             for hsh, name in (("#/settings/channels/cameras", "cameras"), ("#/settings/accounts/groups", "groups"),
