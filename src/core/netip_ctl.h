@@ -27,6 +27,8 @@
 #include <stdint.h>
 #include <time.h>
 
+#include "netip_proto.h"
+
 #define NETIP_CTL_PORT 34567
 
 struct cJSON;
@@ -39,6 +41,13 @@ typedef struct {
     uint32_t session, seq;
     int      alive;                     /* keepalive interval, s (the login's AliveInterval) */
     time_t   last_sent;
+    /* A message netip_ctl_drain has begun to drop: the header's bytes so
+     * far, or (once whole) the body's bytes still to come. The next drain
+     * or call goes on from there, so the stream stays in step at message
+     * boundaries however TCP cut it. */
+    uint8_t  part[NETIP_HDR_LEN];
+    size_t   part_n;
+    uint32_t skip;
 } netip_ctl_t;
 
 /* For the camera at `url` (netip://user:pass@host[:port]/?ch=N; another
@@ -59,8 +68,10 @@ int  netip_ctl_send(netip_ctl_t *c, int msgid, const void *body, size_t len, int
 /* A KeepAlive when one is due (its answer left to netip_ctl_drain or the
  * next call). */
 void netip_ctl_keepalive(netip_ctl_t *c);
-/* Read and drop whatever the camera has sent, without waiting. 0, or -1
- * with `err` when it closed the connection. */
+/* Read and drop whatever the camera has sent, without waiting, message
+ * by message (a message only partly there is finished by the next drain
+ * or call). 0, or -1 with `err` when it closed the connection or sent
+ * what is not NETIP. */
 int  netip_ctl_drain(netip_ctl_t *c, char *err, size_t cap);
 
 /* Send `json` as `msgid`, the answer (msgid + 1) parsed; NULL with `err`. */
