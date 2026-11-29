@@ -37,8 +37,9 @@ live view                  tiles over the whole screen, clock in a corner
       +-> ALARM            settings screen: Live alarms, Camera events, System
       |                    alarms, Actions
       +-> CAMERA           Channels: cameras found on the network (Search, Add,
-      |    |               Change IP, Mass change, Auto add, Manual add; Show) and every
-      |    |               channel (bandwidth; X / +; Clear, Delete, Edit, Title)
+      |    |               Change IP, Mass change, Auto add, Manual add; Show; Preview)
+      |    |               and every channel (bandwidth; Op: edit, delete / +; Diag;
+      |    |               Clear, Delete, Title)
       |    +-> a camera    form: URL, name, enabled
       +-> NETWORK          settings screen: Ethernet, Wi-Fi, LTE, Ports, DDNS,
       |                    UPnP, SMTP, Alarm center, QoS, P2P
@@ -1083,6 +1084,8 @@ mouse, end the session and go back to the live view.
 src/app/frontend_ui.c   main loop: lv_timer_handler, applying configurations (tick)
 src/app/ui_bridge.c     ui_model_t from the core: channels_status, events cursor,
                         channels_set_tiles, config store + schema, system info
+src/app/link_ping.c     Channels -> Diag: a camera's link probed (ICMP, else TCP), a thread
+src/app/cam_preview.c   Channels -> Preview: a found device's snapshots, a thread
 src/app/input_evdev.c   mice / touch screens -> LVGL pointer, right button -> back
         |
         v  ui_model.h (no core types)
@@ -1090,7 +1093,7 @@ src/ui/ui_app.c         screen stack, subjects, popups, toasts, questions
 src/ui/ui_live.c        live view, clock, navigation bar, context menu, event toasts
 src/ui/ui_menu.c        main menu
 src/ui/ui_form.c        settings forms and lists, from the schema
-src/ui/ui_channels.c    Channels: camera search (discovery jobs) and the channel table
+src/ui/ui_channels.c    Channels: camera search (discovery jobs, Preview) and the channel table (Op, Diag)
 src/ui/ui_system.c      Operation: Information, Channel info
 src/ui/ui_set_fwup.c    Operation > Upgrade, and the upgrade's screen over everything
 src/ui/ui_backup.c      BACKUP: Search and Jobs (the jobs are vigild's: src/app/ui_bak.c, bak_jobs.h)
@@ -1210,9 +1213,10 @@ The page CAMERA and the context menu's **Channels** open
 
 **Search** (top): the protocol (all, NETIP, ONVIF, DHIP), **Search**
 (its progress and how many have answered beside it), and a table of the
-devices found: a check box, address, port, MAC, vendor and model, the
-protocols that answered, and "New" or "On channel N" (the channel whose
-camera URL points at that address). **Show** (after Select all) narrows
+devices found: the row's number, a check box, address, port, MAC, vendor
+and model, the protocols that answered, "New" or "On channel N" (the
+channel whose camera URL points at that address), **Preview** and **Add
+to...**. **Show** (after Select all) narrows
 the table to the devices **Not added** to a channel or those **Added**
 (as "On channel N" says), or shows **All**; the count beside it says "N
 found, M shown", **Select all** checks the rows shown, and a device the
@@ -1228,7 +1232,7 @@ found are dimmed, "No answer", until they answer this one. While it runs,
 Search is **Stop** (the search ends, keeping what it found), and the list
 stays usable: Add, Add to..., a channel's +, and the Change IP, Mass change,
 Auto add and Manual add pages stop it first (discovery runs one job at a
-time). The two panes share the page 3:2, each table scrolling inside
+time). The two panes share the page equally, each table scrolling inside
 (wheel, drag, or the keyboard's focus). A device row's **Add to...** opens a small menu of the empty
 channels. The buttons act on the checked devices: **Add** puts each on
 the next empty channel, **Change IP...** (one device) and **Mass
@@ -1244,6 +1248,29 @@ page starts its jobs through the model (`disc_*` in `ui_model.h`) and
 follows them on a timer, so the screen never waits for the network.
 **Search settings** in the header opens the `discovery` section
 (interfaces, addresses also asked, protocol order).
+
+A device row's **Preview** (the eye; V on the keyboard) shows the device
+before it is added, in a popup: its own JPEG snapshot, fetched with the
+credentials Add would use (**Add with user / password**) and fetched
+again as soon as the last one is shown, at most twice a second, so it
+reads as a slow live picture. The way is the first that gives a picture:
+NETIP's snapshot (OPSNAP) for a device that answered NETIP, else ONVIF's
+GetSnapshotUri (a Dahua answers it too), else Dahua's
+`/cgi-bin/snapshot.cgi`; the line under the picture says which, its size
+and how many have come, or why there is none ("the user or password was
+refused": then nothing more is asked; discovery's count of refused
+passwords applies, as for Add). The model's worker (`preview_*` in
+`ui_model.h`, `src/app/cam_preview.c`) fetches and decodes the pictures
+(`jpeg_dec.h`) off the UI thread; closing the popup (Close, back, a click
+outside) stops it and frees the picture. A snapshot rather than the
+sub-stream: decoders and their windows belong to the live view
+(`channels_lend` would take one from a camera on screen), a picture there
+would need a hole through the page and the popup, and a stream's first
+picture waits for a keyframe and a new decoder; a snapshot needs none of
+it and shows on every platform, the generic one included. A device that
+has no snapshot at all says so.
+
+![Preview of a device found](../tests/ui/channels_preview.png)
 
 **Manual add** opens a page for a camera that the search does not find:
 the protocol (NETIP (XMeye), ONVIF, Dahua (DHIP/RTSP), Generic RTSP), the
@@ -1262,25 +1289,54 @@ device) with the device's message under it. **Save** puts the camera there
 ![Manual add, tested](../tests/ui/manual_test_ok.png)
 
 **Channels** (bottom): after the title, **Bandwidth**: what the cameras
-bring in now, every stream (main and sub-stream) of every channel,
-averaged over 2 s (the channels' `main_kbps` and `sub_kbps`), against what
-the chip is rated for (`hal_caps()->max_in_kbps`: 64 Mbit/s on the
-SSR621Q, from its recorders' spec sheets; only the current figure where the
-platform does not know it). It turns amber from 80 % of the rating and red
-over it. One row per channel: a check box, the camera's address (no URL,
-no password), **X** on a channel with a camera (deletes it from the
-channel, asked first) or **+** on an empty one (the one device checked
-above goes there; otherwise Manual add opens with that channel chosen),
-protocol, state (as the tiles say it; "Disabled" for a camera switched
-off), and the channel's name (the configured one, else the camera's). A
-click on a row checks it. The buttons beside the title act on the
-channels checked: **Clear** deletes every channel's camera (asked first),
-**Delete** the checked channels' cameras (asked first), **Edit** (one
-checked) opens the camera form (a new camera on an empty channel), and
-**Title** (one checked, with a camera) asks for the name the screen shows
-for it, with the on-screen keyboard for the mouse; an empty name shows the
-camera's own. A button that does not apply is greyed. Deleting empties
-the slot: the cameras after it keep their channels.
+bring in, every stream (main and sub-stream) of every channel, against
+what the chip is rated for (`hal_caps()->max_in_kbps`: 64 Mbit/s on the
+SSR621Q, from its recorders' spec sheets; only the figure where the
+platform does not know it). The channels' rates (`main_kbps` and
+`sub_kbps`, the core's 2 s averages) are averaged again on the page,
+exponentially with a 10 s time constant (the last 30 s carry 95 % of the
+figure), and the figure shown changes only every 5 s, so it reads as a
+level rather than jumping at every refresh. It turns amber from 80 % of
+the rating and red over it. One row per channel: its number, a check box
+(the one in the header checks every channel, or none when every one is),
+the camera's address (no URL, no password), **Op**: edit (the camera
+form; a new camera on an empty channel) and delete (the camera off the
+channel, asked first), or on an empty channel **+** in place of delete
+(the one device checked above goes there; otherwise Manual add opens
+with that channel chosen), protocol, state (as the tiles say it;
+"Disabled" for a camera switched off), the channel's name (the configured
+one, else the camera's), and **Diag**. A click on a row checks it. The
+buttons beside the title act on the channels checked: **Clear** deletes
+every channel's camera (asked first), **Delete** the checked channels'
+cameras (asked first), and **Title** (one checked, with a camera) asks
+for the name the screen shows for it, with the on-screen keyboard for the
+mouse; an empty name shows the camera's own. A button that does not
+apply is greyed. Deleting empties the slot: the cameras after it keep
+their channels.
+
+**Diag** (D on the keyboard) opens a window on the link to that camera,
+"CAM*n*: link diagnostics". The model's worker (`diag_*` in `ui_model.h`,
+`src/app/link_ping.c`) probes the camera's address once a second for as
+long as the window is open, off the UI thread: by **ICMP echo** where
+vigild may send it (an unprivileged ping socket where
+`net.ipv4.ping_group_range` allows one, else a raw socket: root, as
+vigild is on the board), otherwise by the time a **TCP connection** to the
+camera's port (the URL's, else 554 for RTSP and 34567 for NETIP) takes to
+be answered, accepted or refused, then reset at once. The window says
+which, and why not ICMP. A TCP round trip includes the camera's stack
+accepting the connection, so it reads a little higher than ICMP's, and a
+camera that drops connections to a busy port shows loss ICMP would not.
+It shows the round trips' **min**, **avg** and **max**, the **jitter**
+(the mean change between consecutive answers, as mtr's) and the **loss**
+over the last two minutes (`src/core/link_stats.c`), a graph of every
+probe of those two minutes (newest at the right, a red mark for each lost
+one), the last probe's failure, the camera's **bitrate** (the
+bandwidth's figure for that channel, main and sub), and each stream's
+state. Closing it (Close, back, a click outside) stops the probing. A
+local input has no Diag.
+
+![Diag: a camera's link](../tests/ui/channels_diag.png)
+![Every channel checked from the header](../tests/ui/channels_check_all.png)
 
 ![A search running: the first two devices](../tests/ui/channels_searching.png)
 ![Search results, one device checked](../tests/ui/channels_results.png)
@@ -1547,10 +1603,12 @@ longer opens the on-screen keyboard: type into it.
 | | Ctrl+S | Save |
 | | Esc with unsaved changes | asks first (Cancel is focused: Enter keeps the page) |
 | Channels: devices | arrows, Enter or Space | move, check the device |
+| | V | preview the device |
 | Channels: channels | arrows, Enter or Space | move, check the channel |
 | | E | edit the camera (an empty channel: add one) |
 | | Delete | delete the channel's camera (asks first) |
 | | A, + | an empty channel: the device checked above, else Manual add for it |
+| | D | the camera's link (Diag) |
 
 ![Keyboard shortcuts](../tests/ui/help.png)
 

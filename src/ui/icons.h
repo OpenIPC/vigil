@@ -42,6 +42,11 @@ extern const lv_image_dsc_t ui_icon_tb_play;    /* 20 px, player-play.svg */
 extern const lv_image_dsc_t ui_icon_tb_close;    /* 20 px, x.svg */
 extern const lv_image_dsc_t ui_icon_search;    /* 24 px, search.svg */
 extern const lv_image_dsc_t ui_icon_channels;    /* 24 px, device-cctv.svg */
+extern const lv_image_dsc_t ui_icon_row_edit;    /* 18 px, pencil.svg */
+extern const lv_image_dsc_t ui_icon_row_delete;    /* 18 px, trash.svg */
+extern const lv_image_dsc_t ui_icon_row_add;    /* 18 px, plus.svg */
+extern const lv_image_dsc_t ui_icon_row_diag;    /* 18 px, activity-heartbeat.svg */
+extern const lv_image_dsc_t ui_icon_row_preview;    /* 18 px, eye.svg */
 extern const lv_image_dsc_t ui_icon_nav_ethernet;    /* 22 px, network.svg */
 extern const lv_image_dsc_t ui_icon_nav_wifi;    /* 22 px, wifi.svg */
 extern const lv_image_dsc_t ui_icon_nav_lte;    /* 22 px, antenna-bars-5.svg */

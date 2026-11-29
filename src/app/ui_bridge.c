@@ -19,6 +19,7 @@
 #include "audio_out.h"
 #include "alarm.h"
 #include "buzzer.h"
+#include "cam_preview.h"
 #include "cJSON.h"
 #include "channel.h"
 #include "config.h"
@@ -27,6 +28,7 @@
 #include "hal.h"
 #include "hal_display.h"
 #include "hal_audio.h"
+#include "link_ping.h"
 #include "logs.h"
 #include "log.h"
 #include "ptz.h"
@@ -828,6 +830,44 @@ static const ui_alarms_t k_alarms = {
     .snapshots = 1,
 };
 
+/* ---- Channels -> Diag ---------------------------------------------------------------- */
+
+/* The port of a camera URL: the one written, else the scheme's. */
+static int url_port(const char *url)
+{
+    const char *p = strstr(url, "://");
+    if (!p) return 0;
+    int def = !strncmp(url, "netip:", 6) ? 34567 : !strncmp(url, "rtsp:", 5) ? 554
+            : !strncmp(url, "https:", 6) ? 443 : !strncmp(url, "http:", 5) ? 80 : 0;
+    p += 3;
+    size_t auth = strcspn(p, "/?#");
+    const char *at = NULL;
+    for (const char *q = p; q < p + auth; ++q)
+        if (*q == '@') at = q;
+    if (at) p = at + 1;
+    size_t n = strcspn(p, ":/?#");
+    if (p[n] != ':') return def;
+    int port = atoi(p + n + 1);
+    return port > 0 && port < 65536 ? port : def;
+}
+
+/* Channel `ch`'s camera, at the address and port of its URL. */
+static int diag_start_ui(int ch, char *err, size_t cap)
+{
+    const vigil_config_t *c = cfg();
+    if (ch < 0 || ch >= c->n_cameras || !c->cameras[ch].url[0]) {
+        snprintf(err, cap, "no camera on this channel");
+        return -1;
+    }
+    char host[128];
+    disc_url_host(c->cameras[ch].url, host, sizeof host);
+    if (!host[0]) {
+        snprintf(err, cap, "not a network camera");
+        return -1;
+    }
+    return link_ping_start(host, url_port(c->cameras[ch].url), err, cap);
+}
+
 int ui_bridge_init(ui_model_t *m)
 {
     if (!g_sections && sections_build() < 0) return -1;
@@ -886,6 +926,12 @@ int ui_bridge_init(ui_model_t *m)
     m->talk_start = talk_local_available() ? talk_start_ui : NULL;
     m->talk_stop = talk_local_available() ? talk_local_stop : NULL;
     m->talk_get = talk_local_available() ? talk_get_ui : NULL;
+    m->diag_start = diag_start_ui;
+    m->diag_get = link_ping_get;
+    m->diag_stop = link_ping_stop;
+    m->preview_start = cam_preview_start;
+    m->preview_get = cam_preview_get;
+    m->preview_stop = cam_preview_stop;
     ui_logs_set_source(ui_logs_bridge());
     ui_play_set_source(ui_play_bridge());
     return 0;
