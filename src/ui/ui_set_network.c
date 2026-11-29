@@ -1039,18 +1039,6 @@ static void qos_cancel(void *st)
     if (st) qos_load(st);
 }
 
-/* ---- P2P --------------------------------------------------------------------------- */
-
-static void *p2p_open(ui_set_t *s, lv_obj_t *pane)
-{
-    ui_set_hide_actions(s);
-    lv_obj_t *sec = ui_set_section(pane, NULL);
-    ui_label(sec, "P2P is not available", VG_FONT_LG_LV, UI_C(TEXT));
-    ui_set_note(sec, "vigil has no P2P (cloud relay) service. Reach the recorder over the network: its "
-                     "HTTP API, a VPN, or DDNS with a forwarded port.", UI_C(TEXT2));
-    return NULL;
-}
-
 /* ---- the screen ------------------------------------------------------------------------ */
 
 static void free_st(void *st) { free(st); }
@@ -1069,7 +1057,7 @@ void ui_network_open(int first)
         { TR(S_SMTP), &ui_icon_nav_smtp, smtp_open, svc_dirty, svc_save, svc_cancel, svc_close },
         { TR(S_ALARM_CENTER), &ui_icon_nav_alarm, alarm_open, svc_dirty, svc_save, svc_cancel, svc_close },
         { TR(S_QOS), &ui_icon_nav_qos, qos_open, qos_dirty, qos_save, qos_cancel, free_st },
-        { TR(S_P2P), &ui_icon_nav_p2p, p2p_open, NULL, NULL, NULL, NULL },
+        { TR(S_P2P), &ui_icon_nav_p2p, ui_p2p_open, NULL, NULL, NULL, ui_p2p_close },
     };
     memcpy(g_items, items, sizeof items);
     ui_settings_open(TR(S_NETWORK), g_items, (int)(sizeof items / sizeof items[0]), first);

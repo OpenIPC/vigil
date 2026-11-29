@@ -13,6 +13,7 @@
 
 #include "logs.h"
 #include "mgmt.h"
+#include "mgmt_p2p.h"
 #include "rec_store.h"
 #include "secret.h"
 #include "sys.h"
@@ -1087,6 +1088,39 @@ static int cfg_poll(ui_cfg_result_t *r)
 }
 #endif
 
+/* ---- P2P ------------------------------------------------------------------------------- */
+
+static int p2p_states(ui_p2p_state_t *out, int max)
+{
+    mgmt_p2p_status_t st[CONFIG_P2P_MAX];
+    int n = mgmt_p2p_status(st, CONFIG_P2P_MAX);
+    if (n > max) n = max;
+    for (int i = 0; i < n; ++i) {
+        ui_p2p_state_t *o = &out[i];
+        memset(o, 0, sizeof *o);
+        CP(o->name, st[i].name);
+        o->state = st[i].state == P2P_OFF           ? UI_P2P_OFF
+                   : st[i].state == P2P_UNAVAILABLE ? UI_P2P_UNAVAILABLE
+                   : st[i].state == P2P_CONNECTED   ? UI_P2P_CONNECTED
+                   : st[i].state == P2P_ERROR       ? UI_P2P_ERROR
+                                                    : UI_P2P_CONNECTING;
+        o->since = st[i].since;
+        CP(o->iface, st[i].iface);
+        CP(o->address, st[i].address);
+        CP(o->client_id, st[i].client_id);
+        CP(o->message, st[i].message);
+        o->restarts = st[i].restarts;
+        o->retry_in = st[i].retry_in;
+        for (int k = 0; k < st[i].n_peers && k < UI_P2P_PEERS; ++k) {
+            CP(o->peers[k], st[i].peer[k].id);
+            o->direct[k] = st[i].peer[k].direct;
+            o->n_direct += st[i].peer[k].direct;
+            ++o->n_peers;
+        }
+    }
+    return n;
+}
+
 static const ui_mgmt_t g_mgmt = {
     .managed = managed,
     .eth_get = eth_get, .eth_apply = eth_apply, .net_pending = net_pending, .net_confirm = net_confirm,
@@ -1114,6 +1148,7 @@ static const ui_mgmt_t g_mgmt = {
     .system_user = system_user, .power = power,
     .fw_status = fw_status, .fw_online = fw_online, .fw_files = fw_files, .fw_check = fw_check,
     .fw_start = fw_start, .fw_confirm = mgmt_fw_confirm, .fw_cancel = mgmt_fw_cancel, .fw_dismiss = mgmt_fw_dismiss,
+    .p2p_available = mgmt_p2p_available, .p2p_states = p2p_states,
 };
 
 const ui_mgmt_t *ui_mgmt_model(void) { return &g_mgmt; }

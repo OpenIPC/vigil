@@ -398,6 +398,22 @@ typedef struct {
     char      result[160];
 } ui_svc_t;
 
+/* A P2P network's client (vigil.yaml's p2p list, mgmt_p2p.h): its state. */
+#define UI_P2P_MAX   8
+#define UI_P2P_PEERS 16
+enum { UI_P2P_OFF, UI_P2P_UNAVAILABLE, UI_P2P_CONNECTING, UI_P2P_CONNECTED, UI_P2P_ERROR };
+typedef struct {
+    char      name[24];
+    int       state;                /* UI_P2P_* */
+    long long since;
+    char      iface[16], address[24], client_id[32];
+    char      message[160];         /* the error's line; a warning while connecting */
+    int       restarts, retry_in;
+    int       n_peers, n_direct;
+    char      peers[UI_P2P_PEERS][32];  /* "CAM-b" */
+    int       direct[UI_P2P_PEERS];
+} ui_p2p_state_t;
+
 /* A network share as Storage > Network Storage edits it (vigil.yaml's
  * nas list), and its state. */
 #define UI_NAS_MAX 8
@@ -742,6 +758,11 @@ typedef struct {
     int  (*fw_confirm)(char *err, size_t cap);
     int  (*fw_cancel)(void);
     void (*fw_dismiss)(void);
+
+    /* P2P: camex on the image (1, with its path), each saved network's
+     * client in their order (the count) */
+    int  (*p2p_available)(char *path, size_t cap);
+    int  (*p2p_states)(ui_p2p_state_t *out, int max);
 } ui_mgmt_t;
 
 /* ---- backup (backup.h, mgmt_backup.h) ------------------------------------------------ */
