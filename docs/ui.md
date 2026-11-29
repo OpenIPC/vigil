@@ -249,8 +249,7 @@ one camera is heard at a time, never two mixed (`src/core/audio_out.c`):
 
 The tile heard shows the speaker in the accent colour among its icons
 (a click on it turns it off). A camera without sound has no speaker. The
-volume and mute are Display → Output's (`display.hdmi_volume`,
-`hdmi_mute`).
+volume is Display → Output's **Volume** (`display.hdmi_volume`).
 
 ![CAM2 heard, from its toolbar](../tests/ui/audio_menu.png)
 ![CAM1's toolbar, muted](../tests/ui/audio_tile.png)
@@ -556,10 +555,10 @@ pointer) is drawn inside what the margins leave, black around it, while
 the screen keeps its 1280x720 coordinates (mouse, layout, the zero
 channel's picture, which stays the whole screen). A slider is put in force
 while it is dragged and saved when it is let go (from the keyboard, at each
-step); **Sound (HDMI)**, a volume slider 0..100 and Mute
-(`display.hdmi_volume`, `display.hdmi_mute`), with a note that nothing
-plays yet (vigild does not decode the cameras' sound), kept for when it
-does. *OSD*: everything drawn over the video, on one page that scrolls,
+step). **Volume**, in the Output section, a slider 0..100 for HDMI and
+the line out at once (`display.hdmi_volume`; 0 is silent; a
+`display.hdmi_mute` set before shows as 0 and is cleared by a change).
+*OSD*: everything drawn over the video, on one page that scrolls,
 in sections, with one Save (one write per settings section changed:
 `display`, and `ui` for the clock's format). **Clock**: position (off, a
 corner, the middle of the top or bottom edge), size, background, and the

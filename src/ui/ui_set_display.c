@@ -10,7 +10,8 @@
  * back by itself. Only a kept mode is saved (display.output).
  *
  * Below it, where the board has them (ui_model_t.out_adj_caps): the
- * picture preset, the margins (overscan) and the HDMI volume, each put in
+ * picture preset, the margins (overscan) and the volume (in the Output
+ * section: HDMI and the line out at once), each put in
  * force as it changes (a slider while it is dragged) and saved at once (a
  * slider when it is let go), without the page's Save.
  *
@@ -77,7 +78,7 @@ static void stored(const char *sec_key, const char *key, char *out, size_t cap)
 
 static int dd_sel(lv_obj_t *d) { return (int)lv_dropdown_get_selected(d); }
 
-static void adj_open(ui_set_t *s, lv_obj_t *pane);
+static void adj_open(ui_set_t *s, lv_obj_t *pane, lv_obj_t *out_sect);
 
 /* ---- Output --------------------------------------------------------------------------- */
 
@@ -226,7 +227,7 @@ static void *out_open(ui_set_t *s, lv_obj_t *pane)
         ui_set_note(pane, o->n ? "This board's output has one resolution." : "This board has no display output.",
                     UI_C(TEXT2));
     }
-    adj_open(s, pane);
+    adj_open(s, pane, sect);
     g_out = o;
     out_load(o);
     return o;
@@ -284,8 +285,8 @@ typedef struct {
     int       margin0[4];               /* as stored */
     lv_obj_t *picture;
     int       picture0;
-    lv_obj_t *volume, *volume_val, *mute;
-    int       volume0, mute0;
+    lv_obj_t *volume, *volume_val;      /* HDMI and the line out at once; 0 is silent */
+    int       volume0, mute0;           /* as stored (display.hdmi_mute: cleared by a change) */
 } adj_t;
 
 static adj_t *g_adj;                    /* while the Output sub-page is open */
@@ -322,10 +323,9 @@ static void adj_load(adj_t *a)
         char v[16];
         stored("display", "hdmi_mute", v, sizeof v);
         a->mute0 = !strcmp(v, "1");
-        lv_slider_set_value(a->volume, a->volume0, LV_ANIM_OFF);
-        adj_label(a->volume_val, a->volume0, "");
-        if (a->mute0) lv_obj_add_state(a->mute, LV_STATE_CHECKED);
-        else lv_obj_remove_state(a->mute, LV_STATE_CHECKED);
+        /* An old mute shows as 0, what is heard. */
+        lv_slider_set_value(a->volume, a->mute0 ? 0 : a->volume0, LV_ANIM_OFF);
+        adj_label(a->volume_val, a->mute0 ? 0 : a->volume0, "");
     }
 }
 
@@ -340,7 +340,7 @@ static void adj_preview_margins(const adj_t *a)
 static void adj_preview_volume(const adj_t *a)
 {
     if (ui_model()->out_volume)
-        ui_model()->out_volume(lv_slider_get_value(a->volume), lv_obj_has_state(a->mute, LV_STATE_CHECKED));
+        ui_model()->out_volume(lv_slider_get_value(a->volume), 0);
 }
 
 /* The stored values back in force and on the page (a save that failed). */
@@ -370,7 +370,7 @@ static void margins_save(adj_t *a)
 
 static void volume_save(adj_t *a)
 {
-    int v = lv_slider_get_value(a->volume), m = lv_obj_has_state(a->mute, LV_STATE_CHECKED);
+    int v = lv_slider_get_value(a->volume), m = 0;
     if (v == a->volume0 && m == a->mute0) return;
     char vb[8];
     snprintf(vb, sizeof vb, "%d", v);
@@ -463,7 +463,7 @@ static lv_obj_t *adj_slider(ui_set_t *s, lv_obj_t *box, int max, lv_obj_t **val,
     return sl;
 }
 
-static void adj_open(ui_set_t *s, lv_obj_t *pane)
+static void adj_open(ui_set_t *s, lv_obj_t *pane, lv_obj_t *out_sect)
 {
     const ui_model_t *m = ui_model();
     unsigned caps = m->out_adj_caps ? m->out_adj_caps() : 0;
@@ -496,15 +496,10 @@ static void adj_open(ui_set_t *s, lv_obj_t *pane)
         lv_obj_add_event_cb(reset, margins_reset_cb, LV_EVENT_CLICKED, NULL);
     }
     if (caps & UI_OUT_AUDIO) {
-        lv_obj_t *sect = ui_set_section(pane, "Sound (HDMI)");
-        if (!first) first = sect;
-        lv_obj_t *box = ui_set_row(sect, "Volume", NULL);
+        /* In the Output section: HDMI and the line out play together. */
+        if (!first) first = out_sect;
+        lv_obj_t *box = ui_set_row(out_sect, "Volume", NULL);
         a->volume = adj_slider(s, box, 100, &a->volume_val, volume_cb);
-        box = ui_set_row(sect, "Mute", NULL);
-        a->mute = ui_set_switch(s, box, 0);
-        lv_obj_add_event_cb(a->mute, volume_cb, LV_EVENT_VALUE_CHANGED, NULL);
-        ui_set_note(sect, "Nothing plays on HDMI yet: the cameras' sound is not decoded. The volume is "
-                          "set on the output and kept for when it does.", UI_C(TEXT2));
     }
     g_adj = a;
     lv_obj_add_event_cb(first, adj_deleted_cb, LV_EVENT_DELETE, a);
