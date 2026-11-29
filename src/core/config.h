@@ -61,6 +61,7 @@ typedef struct {
     char snapshot_url[256];         /* "": the camera's own (NETIP, ONVIF), else the decoder's */
     char snapshot_on_event[4];      /* "off" | "on" */
     char record_sub[4];             /* "off" | "on": its sub-stream recorded too */
+    char ai_push[8];                /* "auto" | "plates" | "people" | "faces" | "all" | "off" (ai_push.h) */
 } config_camera_t;
 
 typedef struct {
@@ -382,6 +383,10 @@ void config_defaults(vigil_config_t *c);
 void config_trim(vigil_config_t *c);
 
 void config_to_channels(const vigil_config_t *c, channels_config_t *cc);
+
+/* A camera's ai_push setting as AI_SUB_* bits (ai_push.h): 0 for "off"
+ * and for a camera that is not netip://. */
+unsigned config_ai_push(const char *mode, const char *url);
 
 /* The recording store's settings (rec_store.h); owner and host are the
  * caller's to fill. */

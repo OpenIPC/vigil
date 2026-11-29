@@ -11,6 +11,7 @@
 #include <unistd.h>
 #include <sys/stat.h>
 
+#include "ai_push.h"
 #include "cJSON.h"
 #include "config.h"
 #include "rec_store.h"
@@ -33,6 +34,16 @@ void config_trim(vigil_config_t *c)
     while (c->n_cameras > 0 && !c->cameras[c->n_cameras - 1].url[0]) --c->n_cameras;
 }
 
+unsigned config_ai_push(const char *mode, const char *url)
+{
+    if (!url || strncmp(url, "netip://", 8) || !mode || !strcmp(mode, "off")) return 0;
+    if (!strcmp(mode, "plates")) return AI_SUB_PLATE;
+    if (!strcmp(mode, "people")) return AI_SUB_HUMAN;
+    if (!strcmp(mode, "faces")) return AI_SUB_FACE;
+    if (!strcmp(mode, "all")) return AI_SUB_PLATE | AI_SUB_HUMAN | AI_SUB_FACE;
+    return AI_SUB_PLATE | AI_SUB_HUMAN;
+}
+
 void config_to_channels(const vigil_config_t *c, channels_config_t *cc)
 {
     memset(cc, 0, sizeof *cc);
@@ -49,6 +60,7 @@ void config_to_channels(const vigil_config_t *c, channels_config_t *cc)
         cc->events[i] = m < 0 ? CH_EVENTS_AUTO : (ch_events_mode_t)m;
         cc->onvif_urls[i] = c->cameras[i].onvif_url;
         cc->record_sub[i] = !strcmp(c->cameras[i].record_sub, "on");
+        cc->ai_push[i] = (unsigned char)config_ai_push(c->cameras[i].ai_push, c->cameras[i].url);
         cc->audio_off[i] = !strcmp(c->cameras[i].audio, "off");
         const char *md = c->cameras[i].metadata;
         int rtsp = !strncmp(c->cameras[i].url, "rtsp://", 7);

@@ -341,6 +341,7 @@ static const char *const off_on[] = { "off", "on", NULL };
 static const char *const snapshot_sources[] = { "auto", "camera", "nvr", NULL };
 static const char *const events_modes[] = { "auto", "netip", "onvif", "majestic", "off", NULL };
 static const char *const metadata_modes[] = { "auto", "on", "off", NULL };
+static const char *const ai_push_modes[] = { "auto", "plates", "people", "faces", "all", "off", NULL };
 static const char *const audio_modes[] = { "auto", "off", NULL };
 static const char *const ptz_modes[] = { "auto", "netip", "onvif", "off", NULL };
 static const char *const talk_modes[] = { "auto", "netip", "onvif", "off", NULL };
@@ -452,6 +453,13 @@ static const schema_field_t camera_fields[] = {
       .help = "on: its sub-stream is recorded too, beside the main stream, by the same schedule: for "
               "playback over slow links, four cameras at once, an H.264 copy of an H.265 camera, and "
               "a low-resolution copy kept longer (record.sub_share, quota[].sub_max_gb)." },
+    { .key = "ai_push", ENUM(config_camera_t, ai_push, ai_push_modes), .def_str = "auto", .live = 1,
+      .label = "AI pictures",
+      .help = "A netip:// camera's AI detections with their pictures (the whole frame and the plate, the "
+              "person or the face), asked for over its NETIP connection (OPIntelAnalysePushImg) and kept in "
+              "the images share (record.images_pct). auto: licence plates and people, where the camera "
+              "pushes them; plates; people; faces; all (plates, people, faces); off. A kind the camera "
+              "refuses is asked again an hour later." },
 };
 
 static const schema_field_t snapshot_fields[] = {

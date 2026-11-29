@@ -72,6 +72,10 @@ typedef struct {
      * on, or auto with events auto or onvif. A change restarts the
      * camera's main stream. */
     char        metadata[CHANNEL_MAX];
+    /* The AI detections' pictures asked of a NETIP camera over its main
+     * connection (ai_push.h's AI_SUB_* bits; cameras[].ai_push). Changed
+     * without a restart. */
+    unsigned char ai_push[CHANNEL_MAX];
 } channels_config_t;
 
 /* What a channel is doing, for the tile and the API (ch_state_name). */

@@ -23,6 +23,14 @@
  *               then AlarmInfo (1504) pushed among the media, Start and
  *               Stop of each event (netip_proto.h). Asked again on every
  *               connection; a camera that refuses is said once.
+ *   AI push   : msgid 2060 OPIntelAnalysePushImg Start per kind the channel
+ *               wants (source_t.ai: CarPlate, HumanDetection, Face, else
+ *               FDR), one at a time, each answered 2061; then records of
+ *               a JPEG and JSON pushed (ai_push.h), recognised by what
+ *               they hold whatever their msgid (not known yet: said once
+ *               when seen), a record that does not fit one message taken
+ *               on from the next ones of the same msgid. A kind refused
+ *               (Ret != 100) or unanswered is asked again an hour later.
  *   media     : a frame starts with a big-endian tag and a header, and its
  *               payload may continue over the following messages:
  *                 0x000001FC  I-frame: u8 codec (2 = H.264, 3 = H.265,
@@ -49,6 +57,8 @@
 #include <unistd.h>
 #include <sys/socket.h>
 
+#include "ai_img.h"
+#include "ai_push.h"
 #include "audio_fmt.h"
 #include "av_sync.h"
 #include "cJSON.h"
@@ -69,6 +79,11 @@
 #define MSG_MONITOR_CLAIM 1413
 #define MSG_ALARM_SET    1500       /* python-dvr: AlarmSet (alarmStart) */
 #define MSG_ALARM_INFO   1504       /* pushed by the device: AlarmInfo */
+#define MSG_AI_SUB       2060       /* OPIntelAnalysePushImg (ai_push.h) */
+#define AI_WAIT_S        5          /* for a subscription's answer */
+#define AI_RETRY_S       3600       /* a kind refused or unanswered: asked again after */
+#define PUSH_PART_S      5          /* a record split over messages: its rest within */
+#define AI_ENTRIES       4
 #define FRAME_MAX        (4u << 20)
 
 typedef struct {
@@ -102,7 +117,30 @@ typedef struct {
     int      alarm_reported;        /* something went to cam_events since (to clear) */
     int      alarm_refused_told;    /* once per source: the camera said no */
     char     alarm_unknown[4][32];  /* event names said once as unknown */
+    /* AI pictures (source_t.ai, ai_push.h) */
+    unsigned ai_on;                 /* AI_SUB_* the camera pushes on this connection */
+    unsigned ai_asked;              /* bit e: k_ai[e] asked on this connection */
+    int      ai_wait;               /* k_ai entry waiting for its answer; -1 */
+    time_t   ai_wait_until;
+    time_t   ai_retry[AI_ENTRIES];  /* not asked again before (refused, unanswered); per source */
+    unsigned ai_told;               /* bit e: what the camera said of k_ai[e] was logged */
+    int      ai_msgid_told;
+    char     ai_unknown[4][32];     /* detection types said once as unknown */
+    uint8_t *push;                  /* a record split over messages, so far */
+    size_t   push_len, push_cap;
+    int      push_msgid;
+    time_t   push_at;
+    ai_pair_t pair;
 } netip_t;
+
+/* The kinds asked for, in this order; FDR (detection and recognition)
+ * only where Face is refused. */
+static const struct {
+    const char *intel;
+    unsigned    bit;
+} k_ai[AI_ENTRIES] = {
+    { "CarPlate", AI_SUB_PLATE }, { "HumanDetection", AI_SUB_HUMAN }, { "Face", AI_SUB_FACE }, { "FDR", AI_SUB_FACE },
+};
 
 static void put32(uint8_t *p, uint32_t v) { p[0] = v; p[1] = v >> 8; p[2] = v >> 16; p[3] = v >> 24; }
 static uint32_t get32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
@@ -151,6 +189,7 @@ static int recv_all(source_t *s, uint8_t *buf, size_t len, time_t deadline)
 }
 
 static void take_title(source_t *s, const uint8_t *body, size_t len);
+static void ai_reset(source_t *s);
 
 /* Request/response for the login, title and claim steps: the reply must
  * arrive within `secs`, however many unrelated messages come first. */
@@ -225,6 +264,8 @@ static int netip_create(source_t *s)
     if (url_query(path, "stream", v, sizeof v) && (v[0] == 'e' || v[0] == 'E' || v[0] == 's'))
         snprintf(n->stream, sizeof n->stream, "Extra");
     n->fd = -1;
+    n->ai_wait = -1;
+    ai_pair_init(&n->pair, AI_PIC_BOTH);
     snprintf(s->host, sizeof s->host, "%s", n->host);
     s->priv = n;
     return 0;
@@ -245,6 +286,7 @@ static void netip_close(source_t *s)
     if (n && n->fd >= 0) close(n->fd);
     if (n) {
         alarms_clear(s);
+        ai_reset(s);
         n->alarm_asked = 0;
         n->fd = -1;
         n->hdr_got = n->body_got = n->body_len = 0;
@@ -421,6 +463,183 @@ static void alarm_info(source_t *s, const uint8_t *body, size_t len)
     }
     n->alarm_reported = 1;
     cam_event_report(s->index, a.type, a.what, CAM_EV_SRC_NETIP, a.event);
+}
+
+/* ---- AI pictures ---------------------------------------------------------------------------- */
+
+static void shot_cb(void *user, const ai_shot_t *shot)
+{
+    source_t *s = user;
+    netip_t *n = s->priv;
+    if (shot->meta.kind != AI_KIND_NONE) {
+        ai_img_report(s->index, shot);
+        return;
+    }
+    const char *what = shot->meta.detect[0] ? shot->meta.detect : "(none said)";
+    int told = 0, free_slot = -1;
+    for (int i = 0; i < 4; ++i) {
+        if (!strcmp(n->ai_unknown[i], what)) told = 1;
+        if (!n->ai_unknown[i][0] && free_slot < 0) free_slot = i;
+    }
+    if (told) return;
+    vg_log("CAM%d %s: AI push of a kind vigil does not know (\"%s\"): dropped", s->index + 1, n->host, what);
+    if (free_slot >= 0) snprintf(n->ai_unknown[free_slot], sizeof n->ai_unknown[0], "%s", what);
+}
+
+static void push_reset(netip_t *n)
+{
+    n->push_len = 0;
+    n->push_msgid = 0;
+}
+
+/* The connection ends: what is held goes on as it is, the camera's
+ * subscriptions with it. */
+static void ai_reset(source_t *s)
+{
+    netip_t *n = s->priv;
+    ai_pair_flush(&n->pair, shot_cb, s);
+    push_reset(n);
+    n->ai_on = n->ai_asked = 0;
+    n->ai_wait = -1;
+}
+
+static int64_t mono_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static void push_got(source_t *s, const ai_push_t *p)
+{
+    netip_t *n = s->priv;
+    ai_pair_add(&n->pair, p, mono_ms(), shot_cb, s);
+}
+
+static void push_msgid_tell(source_t *s, int msgid)
+{
+    netip_t *n = s->priv;
+    if (n->ai_msgid_told == msgid) return;
+    n->ai_msgid_told = msgid;
+    vg_log("CAM%d %s: AI push (OPIntelAnalysePushImg) records arrive as msgid %d", s->index + 1, n->host, msgid);
+}
+
+static int push_append(netip_t *n, const uint8_t *b, size_t len)
+{
+    if (n->push_len + len > AI_PUSH_MAX) return -1;
+    if (n->push_len + len > n->push_cap) {
+        size_t c = n->push_cap ? n->push_cap : 64 * 1024;
+        while (c < n->push_len + len) c *= 2;
+        uint8_t *p = realloc(n->push, c);
+        if (!p) return -1;
+        n->push = p;
+        n->push_cap = c;
+    }
+    memcpy(n->push + n->push_len, b, len);
+    n->push_len += len;
+    return 0;
+}
+
+/* A message that may be (part of) an AI push record: 1 taken, 0 not one. */
+static int push_take(source_t *s, int msgid, const uint8_t *b, size_t len)
+{
+    netip_t *n = s->priv;
+    ai_push_t p;
+    size_t need = 0;
+    if (n->push_len && msgid == n->push_msgid) {
+        int rc = push_append(n, b, len) < 0 ? -1 : ai_push_parse(n->push, n->push_len, &p, &need);
+        if (rc == 0) push_got(s, &p);
+        if (rc != 1 || need > AI_PUSH_MAX) push_reset(n);
+        return 1;
+    }
+    if (n->push_len && time(NULL) - n->push_at > PUSH_PART_S) {
+        vg_log("CAM%d %s: an AI push record's rest did not come; dropped", s->index + 1, n->host);
+        push_reset(n);
+    }
+    /* Mid-frame media is the frame's, whatever it looks like. */
+    if ((msgid == MSG_MONITOR_DATA && n->frame_want) || !ai_push_looks(b, len)) return 0;
+    int rc = ai_push_parse(b, len, &p, &need);
+    if (rc < 0) return 0;
+    push_msgid_tell(s, msgid);
+    if (rc == 0) {
+        push_got(s, &p);
+        return 1;
+    }
+    push_reset(n);
+    if (need <= AI_PUSH_MAX && push_append(n, b, len) == 0) {
+        n->push_msgid = msgid;
+        n->push_at = time(NULL);
+    }
+    return 1;
+}
+
+static int ai_send(source_t *s, int e, const char *opr)
+{
+    netip_t *n = s->priv;
+    char req[320];
+    if (!ai_push_sub_json(req, sizeof req, n->session, n->channel, k_ai[e].intel, opr, AI_PIC_BOTH)) return -1;
+    return send_msg(n, MSG_AI_SUB, req);
+}
+
+/* The subscriptions the channel wants, one at a time; the ones it no
+ * longer wants stopped. 0, or -1 when the connection failed. */
+static int ai_tick(source_t *s)
+{
+    netip_t *n = s->priv;
+    time_t now = time(NULL);
+    unsigned want = s->ai;
+    if (n->ai_wait >= 0) {
+        if (now < n->ai_wait_until) return 0;
+        int e = n->ai_wait;
+        n->ai_wait = -1;
+        n->ai_retry[e] = now + AI_RETRY_S;
+        if (!(n->ai_told & 1u << e)) {
+            n->ai_told |= 1u << e;
+            vg_log("CAM%d %s: no answer to OPIntelAnalysePushImg %s; asked again in an hour", s->index + 1, n->host,
+                   k_ai[e].intel);
+        }
+    }
+    unsigned gone = n->ai_on & ~want;
+    for (int e = 0; gone && e < AI_ENTRIES; ++e)
+        if ((gone & k_ai[e].bit) && (n->ai_asked & 1u << e) && ai_send(s, e, "Stop") < 0) return -1;
+    n->ai_on &= want;
+    if (gone)
+        for (int e = 0; e < AI_ENTRIES; ++e)
+            if (gone & k_ai[e].bit) n->ai_asked &= ~(1u << e);
+    for (int e = 0; e < AI_ENTRIES; ++e) {
+        unsigned bit = k_ai[e].bit;
+        if (!(want & bit) || (n->ai_on & bit) || (n->ai_asked & 1u << e) || n->ai_retry[e] > now) continue;
+        if (e == 3 && n->ai_retry[2] <= now) continue;      /* FDR where Face was refused */
+        if (ai_send(s, e, "Start") < 0) return -1;
+        n->ai_asked |= 1u << e;
+        n->ai_wait = e;
+        n->ai_wait_until = now + AI_WAIT_S;
+        break;
+    }
+    ai_pair_due(&n->pair, mono_ms(), shot_cb, s);
+    return 0;
+}
+
+static void ai_answer(source_t *s, const uint8_t *body, size_t len)
+{
+    netip_t *n = s->priv;
+    int e = n->ai_wait;
+    if (e < 0) return;                      /* a Stop's */
+    n->ai_wait = -1;
+    int ret = ai_push_ret((const char *)body, len);
+    if (ret == 100) {
+        n->ai_on |= k_ai[e].bit;
+        n->ai_retry[e] = 0;
+    } else {
+        n->ai_retry[e] = time(NULL) + AI_RETRY_S;
+    }
+    if (n->ai_told & 1u << e && ret != 100) return;
+    n->ai_told |= 1u << e;
+    if (ret == 100)
+        vg_log("CAM%d %s: the camera pushes its %s detections with pictures", s->index + 1, n->host, k_ai[e].intel);
+    else
+        vg_log("CAM%d %s: the camera does not push %s pictures (OPIntelAnalysePushImg: Ret %d); asked again in an hour",
+               s->index + 1, n->host, k_ai[e].intel, ret);
 }
 
 static int netip_open(source_t *s)
@@ -706,6 +925,10 @@ static int netip_poll(source_t *s, au_emit_fn emit, void *user)
         return -1;
     }
     if (!s->events && n->alarm_reported) alarms_clear(s);
+    if (ai_tick(s) < 0) {
+        snprintf(s->err, sizeof s->err, "send failed");
+        return -1;
+    }
     /* The first read of each call waits (1 s socket timeout), whether it is
      * for a header or for the rest of a body; later ones only drain what is
      * already there. Never a busy loop. */
@@ -744,7 +967,9 @@ static int netip_poll(source_t *s, au_emit_fn emit, void *user)
             if (n->body_got < n->body_len) continue;
         }
         int msgid = n->hdr[14] | n->hdr[15] << 8;
-        if (msgid == MSG_MONITOR_DATA) {
+        if (push_take(s, msgid, n->body, n->body_len)) {
+            /* an AI push record (or a part of one) */
+        } else if (msgid == MSG_MONITOR_DATA) {
             media_chunk(s, n->body, n->body_len, emit, user);
             got = 1;
         } else if (msgid == MSG_TITLE + 1) {
@@ -753,6 +978,8 @@ static int netip_poll(source_t *s, au_emit_fn emit, void *user)
             alarm_info(s, n->body, n->body_len);
         } else if (msgid == MSG_ALARM_SET + 1) {
             alarm_answer(s, n->body, n->body_len);
+        } else if (msgid == MSG_AI_SUB + 1) {
+            ai_answer(s, n->body, n->body_len);
         }
         /* Other messages (keepalive replies) are ignored. */
         n->hdr_got = 0;
@@ -765,6 +992,8 @@ static void netip_destroy(source_t *s)
 {
     netip_t *n = s->priv;
     if (!n) return;
+    ai_pair_flush(&n->pair, NULL, NULL);
+    free(n->push);
     free(n->body);
     free(n->frame);
     free(n);
