@@ -8,10 +8,10 @@
 #include "ui_week.h"
 
 #define SLOTS   UI_WEEK_SLOTS
-#define CELL_W  18
-#define CELL_H  26
-#define DAY_W   52
-#define HEAD_H  22
+#define CELL_W  (w->cell_w)
+#define CELL_H  UI_PX(26)
+#define DAY_W   UI_PX(52)
+#define HEAD_H  UI_PX(22)
 
 const char *const ui_week_day_names[7] = { "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun" };
 
@@ -31,7 +31,7 @@ static void draw_cb(lv_event_t *e)
         snprintf(t, sizeof t, "%d", h);
         ld.text = t;
         int x = a.x1 + DAY_W + h * 2 * CELL_W;
-        lv_area_t la = { x - 12, a.y1, x + 12, a.y1 + HEAD_H - 4 };
+        lv_area_t la = { x - UI_PX(12), a.y1, x + UI_PX(12), a.y1 + HEAD_H - UI_PX(4) };
         ld.align = LV_TEXT_ALIGN_CENTER;
         lv_draw_label(layer, &ld, &la);
     }
@@ -43,7 +43,7 @@ static void draw_cb(lv_event_t *e)
         ld.text = ui_week_day_names[d];
         ld.align = LV_TEXT_ALIGN_LEFT;
         ld.color = d == w->cy ? UI_C(TEXT) : UI_C(TEXT2);
-        lv_area_t la = { a.x1, y + 4, a.x1 + DAY_W - 4, y + CELL_H - 2 };
+        lv_area_t la = { a.x1, y + UI_PX(4), a.x1 + DAY_W - UI_PX(4), y + CELL_H - 2 };
         lv_draw_label(layer, &ld, &la);
         for (int k = 0; k < SLOTS; ++k) {
             int x = a.x1 + DAY_W + k * CELL_W;
@@ -127,13 +127,19 @@ ui_week_t *ui_week_create(lv_obj_t *parent, lv_group_t *group, char (*week)[UI_W
     w->week = week;
     w->color = color;
     w->brush = week[0][0];
+    /* The row of 48 half hours across the parent (18 px each in the
+     * settings pane at 100 %), wider in the room a smaller UI size leaves;
+     * never narrower than 18 px at the UI's size. */
+    lv_obj_update_layout(parent);
+    int room = (lv_obj_get_content_width(parent) - DAY_W - UI_PX(14)) / SLOTS;
+    w->cell_w = room > UI_PX(18) ? room : UI_PX(18);
     w->obj = lv_obj_create(parent);
     ui_plain(w->obj);
     lv_obj_remove_flag(w->obj, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(w->obj, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_remove_flag(w->obj, LV_OBJ_FLAG_SCROLL_ON_FOCUS);
     /* Room right of the last half hour for the "24" above it. */
-    lv_obj_set_size(w->obj, DAY_W + SLOTS * CELL_W + 14, HEAD_H + 7 * CELL_H);
+    lv_obj_set_size(w->obj, DAY_W + SLOTS * CELL_W + UI_PX(14), HEAD_H + 7 * CELL_H);
     lv_obj_add_style(w->obj, &ui_st_focus, LV_STATE_FOCUSED);
     lv_obj_add_flag(w->obj, UI_FLAG_ARROWS);
     lv_obj_add_event_cb(w->obj, draw_cb, LV_EVENT_DRAW_MAIN, w);

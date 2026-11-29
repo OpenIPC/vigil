@@ -29,25 +29,33 @@
 #include "ui_play.h"
 #include "ui_theme.h"
 
-/* Geometry on 1280x720: the video 16:9 at the left, the side panel at
- * the right, the transport and the timeline under both. */
-#define VID_X     VG_SPACE_LG
-#define VID_Y     (VG_SIZE_PAGE_HEADER + VG_SPACE_SM)
-#define VID_W     880
-#define VID_H     495
-#define SIDE_X    (VID_X + VID_W + VG_SPACE_LG)
-#define TR_Y      (VID_Y + VID_H + VG_SPACE_SM)
+/* Geometry: the video at the left, the side panel at the right, the
+ * transport and the timeline under both. The side panel, the transport
+ * and the timeline take their size at the UI's size (ui_scale.h); the
+ * video takes the rest of the screen: 880x495 (16:9) at 100 %, and about
+ * 16:9 at the smaller sizes too, larger. Set by geo_set when the page is
+ * built. */
+static struct {
+    int vid_x, vid_y, vid_w, vid_h;
+    int side_x, side_w, tr_y, tl_y, tl_h, sw;
+} GEO;
+#define VID_X     GEO.vid_x
+#define VID_Y     GEO.vid_y
+#define VID_W     GEO.vid_w
+#define VID_H     GEO.vid_h
+#define SIDE_X    GEO.side_x
+#define TR_Y      GEO.tr_y
 #define TR_H      VG_SIZE_BUTTON
-#define TL_Y      (TR_Y + TR_H + VG_SPACE_XS)
-#define TL_NAMES  112                   /* the timeline's column of names */
-#define TL_AXIS   18
+#define TL_Y      GEO.tl_y
+#define TL_NAMES  UI_PX(112)            /* the timeline's column of names */
+#define TL_AXIS   UI_PX(18)
 #define POLL_MS   100
 #define DAY_REFRESH_MS 10000            /* today's spans grow while it is recorded */
 #define GAP_NOTE_MS    2500
 #define SEEK_S    10
 #define SEEK_BIG_S 60
-#define CAM_SQ    38                    /* a camera's square: eight to a row in the side panel */
-#define CAM_SQ_H  32
+#define CAM_SQ    UI_PX(38)             /* a camera's square: eight to a row in the side panel */
+#define CAM_SQ_H  UI_PX(32)
 
 enum { PREF_AUTO, PREF_MAIN, PREF_SUB };
 enum { Z_24H, Z_6H, Z_1H, Z_10M, Z_N };
@@ -401,7 +409,7 @@ static void tl_draw_cb(lv_event_t *e)
     int x0 = tl_x0(&a), x1 = x0 + tl_w(&a);
     int rows = g->n ? g->n : 1;
     int rh = (lv_area_get_height(&a) - TL_AXIS - VG_SPACE_XS) / rows;
-    if (rh > 26) rh = 26;
+    if (rh > UI_PX(26)) rh = UI_PX(26);
     int ry0 = a.y1 + TL_AXIS + 2;
     rect(layer, x0, ry0, x1, ry0 + rows * rh - 2, UI_C(PANEL2), LV_OPA_COVER);
 
@@ -413,11 +421,11 @@ static void tl_draw_cb(lv_event_t *e)
         if (t < g->view0) continue;
         int x = x_of(g, &a, t);
         int major = (t - g->day0) % lab == 0;
-        rect(layer, x, a.y1 + TL_AXIS - (major ? 6 : 3), x, a.y1 + TL_AXIS, UI_C(TEXT2), LV_OPA_COVER);
-        if (major && x + 40 < x1 + 20) {
+        rect(layer, x, a.y1 + TL_AXIS - UI_PX(major ? 6 : 3), x, a.y1 + TL_AXIS, UI_C(TEXT2), LV_OPA_COVER);
+        if (major && x + UI_PX(40) < x1 + UI_PX(20)) {
             char b[16];
             hm_text(t, g->view_len <= 1800000LL, b, sizeof b);
-            text(layer, x - 30, a.y1, 60, b, UI_C(TEXT2), LV_TEXT_ALIGN_CENTER);
+            text(layer, x - UI_PX(30), a.y1, UI_PX(60), b, UI_C(TEXT2), LV_TEXT_ALIGN_CENTER);
         }
     }
 
@@ -449,7 +457,7 @@ static void tl_draw_cb(lv_event_t *e)
             if (sp->to_ms <= g->view0 || sp->from_ms >= g->view0 + g->view_len) continue;
             int xa = x_of(g, &a, sp->from_ms > g->view0 ? sp->from_ms : g->view0);
             int xb = x_of(g, &a, sp->to_ms < g->view0 + g->view_len ? sp->to_ms : g->view0 + g->view_len);
-            rect(layer, xa, y + 6, xb > xa ? xb : xa, y + rh - 3, sc, LV_OPA_COVER);
+            rect(layer, xa, y + UI_PX(6), xb > xa ? xb : xa, y + rh - 3, sc, LV_OPA_COVER);   /* clear of the 2 px line */
         }
         for (int j = 0; j < g->day->n_events; ++j) {
             const ui_play_event_t *ev = &g->day->ev[j];
@@ -459,7 +467,7 @@ static void tl_draw_cb(lv_event_t *e)
             int xa = x_of(g, &a, ev->t_ms > g->view0 ? ev->t_ms : g->view0);
             int xb = x_of(g, &a, end < g->view0 + g->view_len ? end : g->view0 + g->view_len);
             if (xb < xa + 1) xb = xa + 1;
-            rect(layer, xa, y, xb, y + 4, ev_color(ev->type), LV_OPA_COVER);
+            rect(layer, xa, y, xb, y + UI_PX(4), ev_color(ev->type), LV_OPA_COVER);
         }
     }
     if (!g->n) text(layer, x0, ry0 + 2, x1 - x0, "Choose the cameras to play on the right", UI_C(TEXT2),
@@ -484,16 +492,17 @@ static void tl_draw_cb(lv_event_t *e)
     long long ph = g->st.pos_ms;
     if (g->started && ph >= g->view0 && ph <= g->view0 + g->view_len) {
         int x = x_of(g, &a, ph);
-        rect(layer, x - 1, a.y1 + TL_AXIS - 8, x, ry0 + rows * rh, UI_C(PLAYHEAD), LV_OPA_COVER);
+        rect(layer, x - 1, a.y1 + TL_AXIS - UI_PX(8), x, ry0 + rows * rh, UI_C(PLAYHEAD), LV_OPA_COVER);
     }
     if (g->drag) {
         int x = x_of(g, &a, g->drag_ms);
-        rect(layer, x, a.y1 + TL_AXIS - 8, x, ry0 + rows * rh, UI_C(ACCENT), LV_OPA_COVER);
+        rect(layer, x, a.y1 + TL_AXIS - UI_PX(8), x, ry0 + rows * rh, UI_C(ACCENT), LV_OPA_COVER);
         char b[16];
         hm_text(g->drag_ms, 1, b, sizeof b);
-        int lx = x + 4 + 70 > x1 ? x - 74 : x + 4;
-        rect(layer, lx - 2, a.y1, lx + 68, a.y1 + VG_FONT_SM + 2, UI_C(BG), LV_OPA_COVER);
-        text(layer, lx, a.y1, 70, b, UI_C(TEXT), LV_TEXT_ALIGN_LEFT);
+        int lw = UI_PX(70);
+        int lx = x + UI_PX(4) + lw > x1 ? x - UI_PX(4) - lw : x + UI_PX(4);
+        rect(layer, lx - 2, a.y1, lx + lw - 2, a.y1 + VG_FONT_SM + 2, UI_C(BG), LV_OPA_COVER);
+        text(layer, lx, a.y1, lw, b, UI_C(TEXT), LV_TEXT_ALIGN_LEFT);
     }
 }
 
@@ -951,8 +960,8 @@ int ui_play_wheel(int steps)
 static lv_obj_t *tbtn(lv_obj_t *row, lv_group_t *grp, const char *sym, const char *txt, int act, int w)
 {
     lv_obj_t *b = ui_btn(row, sym, txt);
-    if (w) lv_obj_set_width(b, w);
-    lv_obj_set_height(b, TR_H - 4);
+    if (w) lv_obj_set_width(b, UI_PX(w));
+    lv_obj_set_height(b, TR_H - UI_PX(4));
     lv_obj_add_event_cb(b, act_cb, LV_EVENT_CLICKED, (void *)(intptr_t)act);
     lv_group_add_obj(grp, b);
     return b;
@@ -981,8 +990,24 @@ static void page_closed(ui_page_t *p)
     ui_live_tiles_again();
 }
 
+static void geo_set(void)
+{
+    int sw = lv_display_get_horizontal_resolution(NULL), sh = lv_display_get_vertical_resolution(NULL);
+    GEO.sw = sw;
+    GEO.vid_x = VG_SPACE_LG;
+    GEO.vid_y = VG_SIZE_PAGE_HEADER + VG_SPACE_SM;
+    GEO.side_w = UI_PX(352);            /* the calendar, eight camera squares a row */
+    GEO.tl_h = UI_PX(101);
+    GEO.vid_w = sw - 3 * VG_SPACE_LG - GEO.side_w;
+    GEO.vid_h = sh - GEO.vid_y - VG_SPACE_SM - TR_H - VG_SPACE_XS - GEO.tl_h - VG_SPACE_SM;
+    GEO.side_x = GEO.vid_x + GEO.vid_w + VG_SPACE_LG;
+    GEO.tr_y = GEO.vid_y + GEO.vid_h + VG_SPACE_SM;
+    GEO.tl_y = GEO.tr_y + TR_H + VG_SPACE_XS;
+}
+
 static void build(pg_t *g)
 {
+    geo_set();
     ui_page_t *p = g->page;
     /* The page lays itself out: no flex body, no scrolling. */
     lv_obj_set_layout(p->body, LV_LAYOUT_NONE);
@@ -1025,7 +1050,7 @@ static void build(pg_t *g)
     ui_plain(side);
     ui_ring_room(side);
     lv_obj_set_pos(side, SIDE_X, VID_Y);
-    lv_obj_set_size(side, 1280 - SIDE_X - VG_SPACE_LG, VID_H);
+    lv_obj_set_size(side, GEO.side_w, VID_H);
     lv_obj_set_layout(side, LV_LAYOUT_FLEX);
     lv_obj_set_flex_flow(side, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(side, VG_SPACE_SM, 0);
@@ -1082,7 +1107,7 @@ static void build(pg_t *g)
     lv_obj_set_style_pad_column(srow, VG_SPACE_SM, 0);
     ui_label(srow, "Stream", VG_FONT_SM_LV, UI_C(TEXT2));
     g->b_stream = ui_btn(srow, NULL, "Auto");
-    lv_obj_set_size(g->b_stream, 140, 32);
+    lv_obj_set_size(g->b_stream, UI_PX(140), UI_PX(32));
     lv_obj_add_event_cb(g->b_stream, str_cb, LV_EVENT_CLICKED, NULL);
     lv_group_add_obj(p->group, g->b_stream);
 
@@ -1091,7 +1116,7 @@ static void build(pg_t *g)
     ui_plain(tr);
     ui_ring_room(tr);
     lv_obj_set_pos(tr, VID_X, TR_Y);
-    lv_obj_set_size(tr, 1280 - 2 * VID_X, TR_H);
+    lv_obj_set_size(tr, GEO.sw - 2 * VID_X, TR_H);
     lv_obj_set_layout(tr, LV_LAYOUT_FLEX);
     lv_obj_set_flex_flow(tr, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(tr, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
@@ -1103,14 +1128,14 @@ static void build(pg_t *g)
     g->b_fwd = tbtn(tr, p->group, LV_SYMBOL_NEXT, NULL, ACT_FWD, 44);
     g->b_faster = tbtn(tr, p->group, LV_SYMBOL_RIGHT LV_SYMBOL_RIGHT, NULL, ACT_FASTER, 52);
     g->speed_lbl = ui_label(tr, "1x", VG_FONT_MD_LV, UI_C(TEXT));
-    lv_obj_set_width(g->speed_lbl, 76);
+    lv_obj_set_width(g->speed_lbl, UI_PX(76));
     lv_obj_set_style_text_align(g->speed_lbl, LV_TEXT_ALIGN_CENTER, 0);
     g->time_lbl = ui_label(tr, "", VG_FONT_LG_LV, UI_C(TEXT));
     ui_tnum(g->time_lbl);
     lv_obj_set_flex_grow(g->time_lbl, 1);
     for (int i = 0; i < Z_N; ++i) {
         lv_obj_t *b = ui_btn(tr, NULL, k_zoom_name[i]);
-        lv_obj_set_size(b, 50, TR_H - 4);
+        lv_obj_set_size(b, UI_PX(50), TR_H - UI_PX(4));
         /* lit while chosen, under the pointer too */
         lv_obj_set_style_bg_color(b, UI_C(ACCENT), LV_STATE_CHECKED);
         lv_obj_set_style_bg_opa(b, LV_OPA_COVER, LV_STATE_CHECKED);
@@ -1132,7 +1157,7 @@ static void build(pg_t *g)
     ui_plain(g->tl);
     lv_obj_add_style(g->tl, &ui_st_panel, 0);
     lv_obj_set_pos(g->tl, VID_X, TL_Y);
-    lv_obj_set_size(g->tl, 1280 - 2 * VID_X, 720 - TL_Y - VG_SPACE_SM);
+    lv_obj_set_size(g->tl, GEO.sw - 2 * VID_X, GEO.tl_h);
     lv_obj_add_flag(g->tl, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_remove_flag(g->tl, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(g->tl, UI_FLAG_ARROWS);
