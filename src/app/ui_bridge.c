@@ -98,6 +98,10 @@ static void chan_status(int idx, ui_chan_t *st)
     st->fps = cs.fps;
     st->main_kbps = cs.main_kbps;
     st->sub_kbps = cs.sub_kbps;
+    st->main_w = cs.streams[0].width;
+    st->main_h = cs.streams[0].height;
+    st->sub_w = cs.streams[1].width;
+    st->sub_h = cs.streams[1].height;
     st->no_decoder = cs.no_decoder;
     st->audio[0] = 0;
     if (cs.audio.codec != VG_AUDIO_NONE)

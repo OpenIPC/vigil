@@ -264,7 +264,7 @@ static void fake_status_base(int idx, ui_chan_t *st)
                            .events = UI_EV_MOTION | UI_EV_HUMAN, .rec_bytes = 734u << 20, .name = "Gate",
                            .codec = "H.265", .width = 1920, .height = 1080, .fps = 25, .view = "main",
                            .rec_state = "recording", .main_status = UI_CH_LIVE, .main_kbps = 4096,
-                           .sub_kbps = 512 };
+                           .sub_kbps = 512, .main_w = 1920, .main_h = 1080, .sub_w = 704, .sub_h = 576 };
         break;
     case 1:
         *st = (ui_chan_t){ .configured = 1, .status = UI_CH_CONNECTING, .name = "Yard", .state = "CONNECTING",
@@ -6205,6 +6205,13 @@ static void test_empty_slot(void)
     shot("channel_info");
     g_xm_chan4 = 0;
     button(BTN_RIGHT);
+    /* Bitrate: each channel's streams, state and what it brings in, every 2 s. */
+    click_text("Bitrate");
+    run(100);
+    CHECK(find("1920x1080", 0) && find("704x576", 0) && find("Connected", 0) && find("4.60 Mbit/s", 0) &&
+              find("Connecting", 0) && find("In all: 4.60 Mbit/s", 0),
+          "Bitrate: CAM1's main and sub, connected, 4.60 Mbit/s; CAM2 connecting");
+    shot("operation_bitrate");
     button(BTN_RIGHT);
     button(BTN_RIGHT);
     CHECK(!ui_page_top(), "back on the live view");
