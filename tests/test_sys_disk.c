@@ -326,72 +326,138 @@ static void test_mount(void)
 static void test_nas(void)
 {
     fake_init();
-    char why[200], msg[300], src[300], data[700];
-    CHECK(!sys_nas_support("cifs", why, sizeof why) && strstr(why, "CONFIG_CIFS"), "no cifs: %s", why);
-    CHECK(!sys_nas_support("nfs", why, sizeof why) && strstr(why, "CONFIG_NFS_V3"), "no nfs: %s", why);
-    /* the ssr621q kernel: cifs, and NFS with version 2 only */
+    char why[200], msg[300], src[300], data[700], pr[16];
+    CHECK(!sys_nas_support("smb", 0, why, sizeof why) && strstr(why, "CONFIG_CIFS"), "no SMB: %s", why);
+    CHECK(!sys_nas_support("nfs", 4, why, sizeof why) && strstr(why, "CONFIG_NFS_FS"), "no NFS: %s", why);
+    /* the ssr621q kernel before firmware#2991: cifs, and NFS with version 2 only */
     fake_file("/lib/modules/4.9.84/kernel/fs/cifs/cifs.ko", "");
     fake_file("/lib/modules/4.9.84/kernel/fs/nfs/nfs.ko", "");
     fake_file("/lib/modules/4.9.84/kernel/fs/nfs/nfsv2.ko", "");
-    CHECK(sys_nas_support("cifs", why, sizeof why), "cifs.ko: usable");
-    CHECK(!sys_nas_support("nfs", why, sizeof why) && strstr(why, "CONFIG_NFS_V3") && strstr(why, "version 3"),
-          "NFS v2 only: %s", why);
+    CHECK(sys_nas_support("smb", 0, why, sizeof why) && sys_nas_support("cifs", 0, why, sizeof why),
+          "cifs.ko: SMB usable");
+    CHECK(!sys_nas_support("nfs", 3, why, sizeof why) && strstr(why, "CONFIG_NFS_V3") && strlen(why) < 60,
+          "NFS v2 only, no v3, in one short line: %s", why);
+    CHECK(!sys_nas_support("nfs", 4, why, sizeof why) && strstr(why, "CONFIG_NFS_V4"), "nor v4: %s", why);
+    CHECK(!sys_nas_support("nfs", 0, why, sizeof why), "no NFS version vigil mounts");
     fake_file("/lib/modules/4.9.84/kernel/fs/nfs/nfsv3.ko", "");
-    CHECK(sys_nas_support("nfs", why, sizeof why), "nfsv3.ko: usable");
+    CHECK(sys_nas_support("nfs", 3, why, sizeof why) && !sys_nas_support("nfs", 4, why, sizeof why) &&
+              sys_nas_support("nfs", 0, why, sizeof why), "nfsv3.ko: v3, not v4");
+    fake_file("/lib/modules/4.9.84/kernel/fs/nfs/nfsv4.ko", "");
+    CHECK(sys_nas_support("nfs", 4, why, sizeof why), "nfsv4.ko: v4");
 
-    config_nas_t n = { .type = "cifs", .server = "10.0.0.5", .share = "rec/nvr1", .user = "cam",
+    /* SMB: a user and a password (commas doubled), a folder in the share. */
+    config_nas_t n = { .type = "smb", .server = "10.0.0.5", .share = "rec/nvr1", .user = "cam",
                        .password = "a,b,c", .options = "" };
-    CHECK(sys_nas_mount_args(&n, "10.0.0.5", src, sizeof src, data, sizeof data, why, sizeof why) == 0 &&
-          !strcmp(src, "//10.0.0.5/rec/nvr1"), "cifs source: %s", src);
+    CHECK(sys_nas_mount_args(&n, "10.0.0.5", NULL, src, sizeof src, data, sizeof data, why, sizeof why) == 0 &&
+              !strcmp(src, "//10.0.0.5/rec/nvr1"), "smb source: %s", src);
     CHECK(!strcmp(data, "unc=\\\\10.0.0.5\\rec,ip=10.0.0.5,username=cam,password=a,,b,,c,prefixpath=nvr1,vers=2.1"),
-          "cifs data: %s", data);
+          "smb data: %s", data);
+    /* Guest: the guest login whatever the user and password say. */
+    n.guest = 1;
+    sys_nas_mount_args(&n, "10.0.0.5", NULL, src, sizeof src, data, sizeof data, why, sizeof why);
+    CHECK(!strcmp(data, "unc=\\\\10.0.0.5\\rec,ip=10.0.0.5,user=guest,password=,prefixpath=nvr1,vers=2.1") &&
+              !strstr(data, "a,,b"), "guest: a user with an empty password, not the stored ones: %s", data);
     snprintf(n.options, sizeof n.options, "vers=3.0,uid=0");
+    n.guest = 0;
     n.user[0] = 0;
     snprintf(n.share, sizeof n.share, "/rec");
-    sys_nas_mount_args(&n, "10.0.0.5", src, sizeof src, data, sizeof data, why, sizeof why);
+    sys_nas_mount_args(&n, "10.0.0.5", NULL, src, sizeof src, data, sizeof data, why, sizeof why);
     CHECK(!strcmp(data, "unc=\\\\10.0.0.5\\rec,ip=10.0.0.5,user=guest,password=,vers=3.0,uid=0"),
-          "guest: a user with an empty password, own vers: %s", data);
-    config_nas_t f = { .type = "nfs", .server = "10.0.0.6", .share = "/export/nvr" };
-    CHECK(sys_nas_mount_args(&f, "10.0.0.6", src, sizeof src, data, sizeof data, why, sizeof why) == 0 &&
-          !strcmp(src, "10.0.0.6:/export/nvr") && !strcmp(data, "addr=10.0.0.6,nolock,vers=3"),
-          "nfs: %s %s", src, data);
-    snprintf(f.share, sizeof f.share, "export");
-    CHECK(sys_nas_mount_args(&f, "10.0.0.6", src, sizeof src, data, sizeof data, why, sizeof why) < 0,
-          "an NFS share is a path");
+          "no user: the guest too; its own vers: %s", data);
+    snprintf(n.type, sizeof n.type, "cifs");
+    CHECK(sys_nas_mount_args(&n, "10.0.0.5", NULL, src, sizeof src, data, sizeof data, why, sizeof why) == 0,
+          "cifs is smb");
 
-    /* Mount and test, with the password nowhere but the mount data. */
+    /* NFS 3 and 4: the version asked, nolock only for 3. */
+    config_nas_t f = { .type = "nfs", .server = "10.0.0.6", .share = "/export/nvr", .nfs_version = 3 };
+    CHECK(sys_nas_mount_args(&f, "10.0.0.6", NULL, src, sizeof src, data, sizeof data, why, sizeof why) == 0 &&
+              !strcmp(src, "10.0.0.6:/export/nvr") && !strcmp(data, "addr=10.0.0.6,nolock,vers=3"),
+          "nfs 3: %s %s", src, data);
+    f.nfs_version = 4;
+    sys_nas_mount_args(&f, "10.0.0.6", NULL, src, sizeof src, data, sizeof data, why, sizeof why);
+    CHECK(!strcmp(data, "addr=10.0.0.6,vers=4.2"), "nfs 4: 4.2 first, no nolock: %s", data);
+    sys_nas_mount_args(&f, "10.0.0.6", "4.0", src, sizeof src, data, sizeof data, why, sizeof why);
+    CHECK(!strcmp(data, "addr=10.0.0.6,vers=4.0"), "nfs 4.0: %s", data);
+    snprintf(f.options, sizeof f.options, "vers=4.1,soft");
+    sys_nas_mount_args(&f, "10.0.0.6", NULL, src, sizeof src, data, sizeof data, why, sizeof why);
+    CHECK(!strcmp(data, "addr=10.0.0.6,vers=4.1,soft"), "its own vers: %s", data);
+    f.options[0] = 0;
+    snprintf(f.share, sizeof f.share, "export");
+    CHECK(sys_nas_mount_args(&f, "10.0.0.6", NULL, src, sizeof src, data, sizeof data, why, sizeof why) < 0,
+          "an NFS share is a path");
+    snprintf(f.share, sizeof f.share, "/export/nvr");
+
+    /* Mount and test, with the password nowhere but the mount data; the
+     * mount point's parent made too. */
     fake_mkdir("/tmp");
     fake_mkdir("/mnt");
-    config_nas_t c = { .type = "cifs", .server = "10.0.0.5", .share = "rec", .user = "cam",
+    config_nas_t c = { .name = "office", .type = "smb", .server = "10.0.0.5", .share = "rec", .user = "cam",
                        .password = "Pa55,word" };
-    CHECK(sys_nas_mount(&c, "/mnt/nas", msg, sizeof msg) == 0 && fake_exists("/mnt/nas"), "mount: %s", msg);
+    CHECK(sys_nas_mount(&c, "/mnt/nas/office", msg, sizeof msg, pr, sizeof pr) == 0 &&
+              fake_exists("/mnt/nas/office") && !strcmp(pr, "SMB 2.1"), "mount: %s (%s)", msg, pr);
     CHECK(strstr(fake_mounted, "password=Pa55,,word") && strstr(fake_mounted, " cifs "), "cifs mount(2)");
     CHECK(fake_ran("modprobe cifs"), "the module is loaded");
-    CHECK(!strstr(msg, "Pa55"), "no password in the message");
+    CHECK(!strstr(msg, "Pa55") && strstr(msg, "SMB 2.1"), "no password in the message: %s", msg);
     /* EINVAL for another reason (the 4.9 client's "No username
      * specified"): no SMB1 retry, no blaming SMB1, the kernel's words. */
     snprintf(fake_klog, sizeof fake_klog, "<3>[  12.0] CIFS VFS: No username specified\n");
     fake_mount_errno_once = EINVAL;
-    CHECK(sys_nas_mount(&c, "/mnt/nas", msg, sizeof msg) < 0 && !strstr(fake_mounted, "vers=1.0") &&
-          !strstr(msg, "SMB1") && strstr(msg, "No username specified"), "other EINVAL: %s", msg);
+    CHECK(sys_nas_mount(&c, "/mnt/nas/office", msg, sizeof msg, pr, sizeof pr) < 0 &&
+              !strstr(fake_mounted, "vers=1.0") && !strstr(msg, "SMB1") && strstr(msg, "No username specified") &&
+              !pr[0], "other EINVAL: %s", msg);
     /* A kernel without SMB2 (CONFIG_CIFS_SMB2): "Unknown vers=" for 2.1, then SMB1. */
     snprintf(fake_klog, sizeof fake_klog, "<3>[  13.0] CIFS VFS: Unknown vers= option specified: 2.1\n");
     fake_mount_errno_once = EINVAL;
-    CHECK(sys_nas_mount(&c, "/mnt/nas", msg, sizeof msg) == 0 && strstr(fake_mounted, "vers=1.0") &&
-          strstr(msg, "SMB1") && !strstr(msg, "Pa55"), "SMB1 fallback: %s", msg);
+    CHECK(sys_nas_mount(&c, "/mnt/nas/office", msg, sizeof msg, pr, sizeof pr) == 0 &&
+              strstr(fake_mounted, "vers=1.0") && strstr(msg, "SMB1") && !strstr(msg, "Pa55") && !strcmp(pr, "SMB 1.0"),
+          "SMB1 fallback: %s", msg);
     fake_mount_errno_once = EINVAL;
     fake_mount_errno = EHOSTUNREACH;
-    CHECK(sys_nas_mount(&c, "/mnt/nas", msg, sizeof msg) < 0 && strstr(msg, "CONFIG_CIFS_SMB2") &&
-          !strstr(msg, "nvalid"), "SMB1 fallback, the real error: %s", msg);
+    CHECK(sys_nas_mount(&c, "/mnt/nas/office", msg, sizeof msg, NULL, 0) < 0 && strstr(msg, "CONFIG_CIFS_SMB2") &&
+              !strstr(msg, "nvalid"), "SMB1 fallback, the real error: %s", msg);
     fake_klog[0] = 0;
     fake_mount_errno = 0;
     snprintf(c.options, sizeof c.options, "vers=3.0");
     fake_mount_errno_once = EINVAL;
-    CHECK(sys_nas_mount(&c, "/mnt/nas", msg, sizeof msg) < 0 && !strstr(fake_mounted, "vers=1.0"),
+    CHECK(sys_nas_mount(&c, "/mnt/nas/office", msg, sizeof msg, NULL, 0) < 0 && !strstr(fake_mounted, "vers=1.0"),
           "a vers= of one's own is not second-guessed: %s", msg);
+    CHECK(sys_nas_mount(&c, "/mnt/nas/office", msg, sizeof msg, pr, sizeof pr) == 0 && !strcmp(pr, "SMB 3.0"),
+          "its own version said: %s", pr);
     c.options[0] = 0;
+
+    /* NFS 4: 4.2, else 4.1, else 4.0; the status says which. */
     fake_clear_log();
-    CHECK(sys_nas_test(&c, msg, sizeof msg) == 0 && strstr(msg, "written"), "test: %s", msg);
+    CHECK(sys_nas_mount(&f, "/mnt/nas/nfs4", msg, sizeof msg, pr, sizeof pr) == 0 && !strcmp(pr, "NFS 4.2") &&
+              strstr(fake_mounted, " nfs ") && strstr(fake_mounted, "vers=4.2") && strstr(msg, "NFS 4.2"),
+          "4.2 first: %s", msg);
+    CHECK(fake_ran("modprobe nfsv4") && !fake_ran("modprobe nfsv3"), "nfsv4 loaded");
+    fake_clear_log();
+    fake_mount_errno_once = EINVAL;             /* a kernel without CONFIG_NFS_V4_2 */
+    CHECK(sys_nas_mount(&f, "/mnt/nas/nfs4", msg, sizeof msg, pr, sizeof pr) == 0 && !strcmp(pr, "NFS 4.1") &&
+              strstr(fake_mounted, "vers=4.1"), "the kernel refuses 4.2: 4.1 (%s)", pr);
+    fake_clear_log();
+    fake_mount_errno_once = EPROTONOSUPPORT;    /* a server with 4.0 only */
+    fake_mount_fail_n = 2;
+    CHECK(sys_nas_mount(&f, "/mnt/nas/nfs4", msg, sizeof msg, pr, sizeof pr) == 0 && !strcmp(pr, "NFS 4.0") &&
+              fake_ran("vers=4.2") && fake_ran("vers=4.1") && strstr(fake_mounted, "vers=4.0") && strstr(msg, "NFS 4.0"),
+          "the server takes 4.0 only: %s", msg);
+    fake_clear_log();
+    fake_mount_errno = EPROTONOSUPPORT;
+    CHECK(sys_nas_mount(&f, "/mnt/nas/nfs4", msg, sizeof msg, pr, sizeof pr) < 0 && fake_ran("vers=4.0") &&
+              strstr(msg, "protocol version") && !pr[0], "no 4.x at all: %s", msg);
+    fake_clear_log();
+    fake_mount_errno = ETIMEDOUT;
+    CHECK(sys_nas_mount(&f, "/mnt/nas/nfs4", msg, sizeof msg, pr, sizeof pr) < 0 && !fake_ran("vers=4.1") &&
+              strstr(msg, "did not answer"), "a server that does not answer is not asked three times: %s", msg);
+    fake_mount_errno = 0;
+    f.nfs_version = 3;
+    fake_clear_log();
+    CHECK(sys_nas_mount(&f, "/mnt/nas/nfs3", msg, sizeof msg, pr, sizeof pr) == 0 && !strcmp(pr, "NFS 3") &&
+              strstr(fake_mounted, "nolock,vers=3") && fake_ran("modprobe nfsv3"), "NFS 3: %s", msg);
+    f.nfs_version = 4;
+
+    fake_clear_log();
+    CHECK(sys_nas_test(&c, msg, sizeof msg) == 0 && strstr(msg, "written") && strstr(msg, "SMB 2.1"), "test: %s", msg);
     CHECK(fake_ran("umount") && !fake_exists(SYS_NAS_TEST_DIR), "unmounted and removed after the test");
     CHECK(!strstr(msg, "Pa55") && !strstr(fake_log, "Pa55,,word\n") , "no password in the message");
     fake_mount_errno = EACCES;
@@ -400,13 +466,14 @@ static void test_nas(void)
     CHECK(!fake_exists(SYS_NAS_TEST_DIR), "no test directory left behind");
     fake_mount_errno = 0;
     config_nas_t none = { .type = "none" };
-    CHECK(sys_nas_mount(&none, "/mnt/nas", msg, sizeof msg) < 0, "type none: %s", msg);
+    CHECK(sys_nas_mount(&none, "/mnt/nas/x", msg, sizeof msg, NULL, 0) < 0, "an unknown type: %s", msg);
 
-    fake_file("/proc/mounts", "//10.0.0.5/rec /mnt/nas cifs rw,relatime 0 0\n/dev/sda1 /mnt/sda1 vfat rw 0 0\n");
-    CHECK(sys_nas_mounted("/mnt/nas") && !sys_nas_mounted("/mnt/sda1") && !sys_nas_mounted("/mnt"),
-          "sys_nas_mounted");
+    fake_file("/proc/mounts", "//10.0.0.5/rec /mnt/nas/office cifs rw,relatime 0 0\n"
+                              "10.0.0.6:/export/nvr /mnt/nas/nfs4 nfs4 rw 0 0\n/dev/sda1 /mnt/sda1 vfat rw 0 0\n");
+    CHECK(sys_nas_mounted("/mnt/nas/office") && sys_nas_mounted("/mnt/nas/nfs4") && !sys_nas_mounted("/mnt/sda1") &&
+              !sys_nas_mounted("/mnt/nas"), "sys_nas_mounted");
     fake_umount_errno = EBUSY;
-    CHECK(sys_nas_umount("/mnt/nas", msg, sizeof msg) < 0 && strstr(msg, "in use"), "busy share: %s", msg);
+    CHECK(sys_nas_umount("/mnt/nas/office", msg, sizeof msg) < 0 && strstr(msg, "in use"), "busy share: %s", msg);
     fake_umount_errno = 0;
     fake_done();
 }

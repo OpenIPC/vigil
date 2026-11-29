@@ -146,6 +146,7 @@ ICONS = [
     ("ptz_stop", "player-stop.svg", 18, 2),
     ("ptz_close", "x.svg", 20, 2.25),
     ("nav_info", "info-circle.svg", 22, 2),
+    ("nav_bitrate", "chart-line.svg", 22, 2),
     ("nav_upgrade", "download.svg", 22, 2),
     ("nav_logs", "file-text.svg", 22, 2),
     ("nav_search", "search.svg", 22, 2),

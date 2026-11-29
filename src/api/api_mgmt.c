@@ -747,27 +747,255 @@ static int disk_action(struct mg_connection *conn, const char *m, const char *re
     return answer(conn, rc, "name", err);
 }
 
-static int nas(struct mg_connection *conn, const char *m, int test)
+/* ---- network storage: the shares (vigil.yaml's nas list) and their state ------------- */
+
+static const schema_section_t *nas_sec(void) { return schema_section(&config_schema, "nas"); }
+
+/* A JSON text that holds passwords, wiped before it is freed. */
+static void wipe_free(char *t)
 {
-    if (test) {
-        if (!is(m, "POST")) return method_not_allowed(conn, "POST");
-        return answer(conn, mgmt_nas_test(), NULL, NULL);
+    if (t) memset(t, 0, strlen(t));
+    free(t);
+}
+
+/* A share (or a list of them) whose passwords are wiped before it is freed. */
+static void wipe_pw(cJSON *o)
+{
+    cJSON *pw = cJSON_GetObjectItemCaseSensitive(o, "password");
+    if (cJSON_IsString(pw)) memset(pw->valuestring, 0, strlen(pw->valuestring));
+}
+
+static void wipe_delete(cJSON *o)
+{
+    cJSON *it;
+    if (cJSON_IsArray(o)) cJSON_ArrayForEach(it, o) wipe_pw(it);
+    else if (cJSON_IsObject(o)) wipe_pw(o);
+    cJSON_Delete(o);
+}
+
+/* The share at `i` of `c`, redacted, with its state. */
+static cJSON *nas_entry_json(const vigil_config_t *c, int i, const mgmt_nas_status_t *st, int nst)
+{
+    cJSON *all = schema_section_to_json(nas_sec(), c, 1);
+    cJSON *o = cJSON_DetachItemFromArray(all, i);
+    cJSON_Delete(all);
+    if (!o) return NULL;
+    char mnt[64];
+    mgmt_nas_mount_path(c->nas[i].name, mnt, sizeof mnt);
+    const mgmt_nas_status_t *s = NULL;
+    for (int k = 0; k < nst && !s; ++k)
+        if (!strcmp(st[k].name, c->nas[i].name)) s = &st[k];
+    cJSON_AddStringToObject(o, "mount", mnt);
+    cJSON_AddBoolToObject(o, "mounted", s && s->mounted);
+    cJSON_AddStringToObject(o, "protocol", s && s->mounted ? s->proto : "");
+    mgmt_svc_status_t none = { 0 };
+    cJSON_AddItemToObject(o, "status", svc_json(s ? &s->st : &none, 1));
+    return o;
+}
+
+static int nas_index(const vigil_config_t *c, const char *name)
+{
+    for (int i = 0; i < c->n_nas; ++i)
+        if (!strcmp(c->nas[i].name, name)) return i;
+    return -1;
+}
+
+/* `base` (a share as stored, unredacted; NULL: none) with the body's
+ * fields over it. A password sent as "***" keeps base's; "cifs" is smb. */
+static cJSON *nas_merge(const cJSON *base, const cJSON *body)
+{
+    cJSON *o = base ? cJSON_Duplicate(base, 1) : cJSON_CreateObject();
+    for (const cJSON *b = body ? body->child : NULL; o && b; b = b->next) {
+        if (!strcmp(b->string, "stored")) continue;
+        if (!strcmp(b->string, "password") && cJSON_IsString(b) && !strcmp(b->valuestring, SCHEMA_REDACTED) && base)
+            continue;
+        cJSON *v = !strcmp(b->string, "type") && cJSON_IsString(b) && !strcmp(b->valuestring, "cifs")
+                       ? cJSON_CreateString("smb") : cJSON_Duplicate(b, 1);
+        if (cJSON_GetObjectItemCaseSensitive(o, b->string)) cJSON_ReplaceItemInObjectCaseSensitive(o, b->string, v);
+        else cJSON_AddItemToObject(o, b->string, v);
     }
-    if (!get(m)) return method_not_allowed(conn, "GET, HEAD");
-    mgmt_services_t s;
-    mgmt_services(&s);
+    return o;
+}
+
+/* An error at "nas[k].field" of the share being changed, as "field". */
+static void nas_errors_local(schema_errors_t *e, int k)
+{
+    char pre[24];
+    snprintf(pre, sizeof pre, "nas[%d].", k);
+    size_t l = strlen(pre);
+    for (int i = 0; i < e->n; ++i) {
+        char *p = e->e[i].path;
+        if (!strncmp(p, pre, l)) memmove(p, p + l, strlen(p + l) + 1);
+    }
+}
+
+/* Change the list: `op` 'a' add `body`, 'u' update share `name` with
+ * `body`, 'd' delete `name`. Answers. */
+static int nas_change(struct mg_connection *conn, char op, const char *name, const cJSON *body)
+{
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        vigil_config_t *c = malloc(sizeof *c);
+        if (!c) return send_error(conn, 500, "out of memory", NULL);
+        unsigned gen = config_get(c);
+        int i = op == 'a' ? -1 : nas_index(c, name);
+        if (op != 'a' && i < 0) {
+            free(c);
+            return send_error(conn, 404, "no such share", NULL);
+        }
+        const cJSON *nm = cJSON_GetObjectItemCaseSensitive(body, "name");
+        const char *new_name = cJSON_IsString(nm) ? nm->valuestring : op == 'u' ? name : "";
+        int other = op == 'd' ? -1 : nas_index(c, new_name);
+        if (other >= 0 && other != i) {
+            free(c);
+            return send_error(conn, 409, "a share of that name exists", NULL);
+        }
+        if (op == 'a' && c->n_nas >= CONFIG_NAS_MAX) {
+            free(c);
+            return bad_request(conn, "", "at most 8 shares");
+        }
+        cJSON *list = schema_section_to_json(nas_sec(), c, 0);
+        int at = i;
+        if (op == 'd') {
+            cJSON_DeleteItemFromArray(list, i);
+        } else {
+            cJSON *it = nas_merge(op == 'u' ? cJSON_GetArrayItem(list, i) : NULL, body);
+            if (op == 'u') {
+                cJSON_ReplaceItemInArray(list, i, it);
+            } else {
+                cJSON_AddItemToArray(list, it);
+                at = cJSON_GetArraySize(list) - 1;
+            }
+        }
+        char *text = cJSON_PrintUnformatted(list);
+        wipe_delete(list);
+        schema_errors_t errs = { 0 };
+        config_rc_t rc = text ? config_put_json_at("nas", text, strlen(text), gen, &errs) : CONFIG_EIO;
+        wipe_free(text);
+        if (rc == CONFIG_ESTALE) {
+            free(c);
+            continue;
+        }
+        if (rc == CONFIG_EINVAL) {
+            free(c);
+            nas_errors_local(&errs, at);
+            return send_error(conn, 400, "invalid share", &errs);
+        }
+        if (rc == CONFIG_EIO) {
+            free(c);
+            return send_error(conn, 500, "cannot save the configuration", &errs);
+        }
+        if (op == 'd') {
+            free(c);
+            return answer(conn, MGMT_OK, NULL, NULL);
+        }
+        config_get(c);
+        mgmt_nas_status_t st[CONFIG_NAS_MAX];
+        int nst = mgmt_nas_status(st, CONFIG_NAS_MAX);
+        cJSON *d = nas_entry_json(c, nas_index(c, new_name), st, nst);
+        free(c);
+        return d ? send_json(conn, op == 'a' ? 201 : 200, d) : send_error(conn, 500, "out of memory", NULL);
+    }
+    return send_error(conn, 409, "the configuration keeps changing; try again", NULL);
+}
+
+/* Test the share in the body, not saved: over the saved one named
+ * "stored" (or its own name) when there is one, so that "***" and the
+ * fields left out are that one's. */
+static int nas_test(struct mg_connection *conn)
+{
+    cJSON *b = body_json(conn);
+    if (!b) return 400;
+    vigil_config_t *c = malloc(sizeof *c);
+    if (!c) {
+        wipe_delete(b);
+        return send_error(conn, 500, "out of memory", NULL);
+    }
+    config_get(c);
+    int i = nas_index(c, jstr(b, "stored", jstr(b, "name", "")));
+    cJSON *list = schema_section_to_json(nas_sec(), c, 0);
+    cJSON *it = nas_merge(i >= 0 ? cJSON_GetArrayItem(list, i) : NULL, b);
+    wipe_delete(list);
+    wipe_delete(b);
+    if (!cJSON_GetObjectItemCaseSensitive(it, "name")) cJSON_AddStringToObject(it, "name", "test");
+    cJSON *one = cJSON_CreateArray();
+    cJSON_AddItemToArray(one, it);
+    schema_errors_t errs = { 0 };
+    int rc = schema_section_from_json(&config_schema, nas_sec(), one, c, 1, &errs);
+    wipe_delete(one);
+    config_nas_t n = c->nas[0];
+    memset(c, 0, sizeof *c);
+    free(c);
+    if (rc < 0) {
+        memset(&n, 0, sizeof n);
+        nas_errors_local(&errs, 0);
+        return send_error(conn, 400, "invalid share", &errs);
+    }
+    int id = mgmt_nas_test(&n, NULL);
+    memset(&n, 0, sizeof n);
+    return answer(conn, id, NULL, NULL);
+}
+
+static void support_json(cJSON *sup, const char *key, const char *type, int v)
+{
+    char why[256] = "";
+    int ok = sys_nas_support(type, v, why, sizeof why);
+    cJSON *o = cJSON_AddObjectToObject(sup, key);
+    cJSON_AddBoolToObject(o, "ok", ok == 1);
+    cJSON_AddStringToObject(o, "why", ok == 1 ? "" : why);
+}
+
+/* /api/v1/storage/nas[/<name>|/test] */
+static int nas(struct mg_connection *conn, const char *m, const char *rest)
+{
+    if (!strcmp(rest, "/test") && is(m, "POST")) return nas_test(conn);
+    if (*rest) {
+        const char *name = rest + 1;
+        if (is(m, "DELETE")) return nas_change(conn, 'd', name, NULL);
+        if (is(m, "PUT")) {
+            cJSON *b = body_json(conn);
+            if (!b) return 400;
+            int rc = nas_change(conn, 'u', name, b);
+            wipe_delete(b);
+            return rc;
+        }
+        if (!get(m)) return method_not_allowed(conn, !strcmp(rest, "/test") ? "GET, HEAD, PUT, DELETE, POST"
+                                                                            : "GET, HEAD, PUT, DELETE");
+        vigil_config_t *c = malloc(sizeof *c);
+        if (!c) return send_error(conn, 500, "out of memory", NULL);
+        config_get(c);
+        int i = nas_index(c, name);
+        mgmt_nas_status_t st[CONFIG_NAS_MAX];
+        int nst = i >= 0 ? mgmt_nas_status(st, CONFIG_NAS_MAX) : 0;
+        cJSON *d = i >= 0 ? nas_entry_json(c, i, st, nst) : NULL;
+        free(c);
+        return d ? send_json(conn, 200, d) : send_error(conn, 404, "no such share", NULL);
+    }
+    if (is(m, "POST")) {
+        cJSON *b = body_json(conn);
+        if (!b) return 400;
+        int rc = nas_change(conn, 'a', NULL, b);
+        wipe_delete(b);
+        return rc;
+    }
+    if (!get(m)) return method_not_allowed(conn, "GET, HEAD, POST");
     cJSON *d = cJSON_CreateObject(), *sup = cJSON_AddObjectToObject(d, "support");
-    static const char *const types[] = { "cifs", "nfs" };
-    for (int i = 0; i < 2; ++i) {
-        char why[256] = "";
-        int ok = sys_nas_support(types[i], why, sizeof why);
-        cJSON *o = cJSON_AddObjectToObject(sup, types[i]);
-        cJSON_AddBoolToObject(o, "ok", ok == 1);
-        cJSON_AddStringToObject(o, "why", ok == 1 ? "" : why);
-    }
+    support_json(sup, "smb", "smb", 0);
+    support_json(sup, "nfs3", "nfs", 3);
+    support_json(sup, "nfs4", "nfs", 4);
     cJSON_AddStringToObject(d, "mount", MGMT_NAS_MOUNT);
-    cJSON_AddBoolToObject(d, "mounted", sys_nas_mounted(MGMT_NAS_MOUNT));
-    cJSON_AddItemToObject(d, "status", svc_json(&s.nas, 1));
+    cJSON_AddNumberToObject(d, "max", CONFIG_NAS_MAX);
+    vigil_config_t *c = malloc(sizeof *c);
+    cJSON *arr = cJSON_AddArrayToObject(d, "shares");
+    if (c) {
+        config_get(c);
+        mgmt_nas_status_t st[CONFIG_NAS_MAX];
+        int nst = mgmt_nas_status(st, CONFIG_NAS_MAX);
+        for (int i = 0; i < c->n_nas; ++i) {
+            cJSON *o = nas_entry_json(c, i, st, nst);
+            if (o) cJSON_AddItemToArray(arr, o);
+        }
+        free(c);
+    }
     return send_json(conn, 200, d);
 }
 
@@ -823,8 +1051,8 @@ int api_mgmt_request(struct mg_connection *conn, const char *uri, const char *m)
     }
     if (!strcmp(uri, "/api/v1/disks")) return disks(conn, m);
     if (!strncmp(uri, "/api/v1/disks/", 14)) return disk_action(conn, m, uri + 14);
-    if (!strcmp(uri, "/api/v1/storage/nas")) return nas(conn, m, 0);
-    if (!strcmp(uri, "/api/v1/storage/nas/test")) return nas(conn, m, 1);
+    if (!strncmp(uri, "/api/v1/storage/nas", 19) && (!uri[19] || (uri[19] == '/' && uri[20])))
+        return nas(conn, m, uri + 19);
     if (!strncmp(uri, "/api/v1/storage/scan", 20) && (!uri[20] || uri[20] == '/')) return scan_req(conn, m, uri + 20);
     if (!strncmp(uri, "/api/v1/jobs/", 13)) return job(conn, m, uri + 13);
     return 0;

@@ -100,6 +100,10 @@ static void chan_status(int idx, ui_chan_t *st)
     st->fps = cs.fps;
     st->main_kbps = cs.main_kbps;
     st->sub_kbps = cs.sub_kbps;
+    st->main_w = cs.streams[0].width;
+    st->main_h = cs.streams[0].height;
+    st->sub_w = cs.streams[1].width;
+    st->sub_h = cs.streams[1].height;
     st->no_decoder = cs.no_decoder;
     st->audio[0] = 0;
     if (cs.audio.codec != VG_AUDIO_NONE)
@@ -248,7 +252,8 @@ static ui_save_rc_t save(int sec, int n_items, const char *const *values, const 
                 row[i] = v[i];
                 /* An unchanged "***" stands for this item's own password:
                  * the store would take the first camera whose URL redacts
-                 * the same way, maybe another one's. */
+                 * the same way, maybe another one's, or the share of the
+                 * same name, which a renamed one is not. */
                 const schema_field_t *f = &s->fields[i];
                 int o = origin ? origin[k] : -1;
                 if (f->secret == SCHEMA_SECRET_URL && o >= 0 && o < stored) {
@@ -256,6 +261,8 @@ static ui_save_rc_t save(int sec, int n_items, const char *const *values, const 
                     const char *real = field_at(sec, o, f);
                     schema_redact_url(real, red, sizeof red);
                     if (!strcmp(red, v[i])) row[i] = real;
+                } else if (f->secret == SCHEMA_SECRET && o >= 0 && o < stored && !strcmp(v[i], SCHEMA_REDACTED)) {
+                    row[i] = field_at(sec, o, f);
                 }
             }
             cJSON *o = object_json(s, row);

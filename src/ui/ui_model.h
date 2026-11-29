@@ -69,6 +69,7 @@ typedef struct {
     int      no_decoder;        /* live, but the platform has no decoder for it now */
     unsigned width, height, fps;
     unsigned main_kbps, sub_kbps;   /* what each stream brings in (2 s average), 0: not running */
+    unsigned main_w, main_h, sub_w, sub_h;  /* each stream's picture, shown or not; 0: not known */
     char     audio[24];         /* the camera's sound while it comes: "G.711A 8 kHz"; "": none */
 } ui_chan_t;
 
@@ -397,6 +398,24 @@ typedef struct {
     char      result[160];
 } ui_svc_t;
 
+/* A network share as Storage > Network Storage edits it (vigil.yaml's
+ * nas list), and its state. */
+#define UI_NAS_MAX 8
+typedef struct {
+    char name[24], type[8], server[64], share[128], user[64], password[64], options[128];
+    int  nfs_version, guest;
+} ui_nas_t;
+
+typedef struct {
+    char      name[24];
+    char      mount[64];            /* /mnt/nas/<name> */
+    int       mounted;
+    char      proto[16];            /* what was mounted: "SMB 2.1", "NFS 4.1" */
+    long long last;                 /* the last attempt; 0: none yet */
+    int       ok;
+    char      result[160];          /* its outcome: why it did not mount */
+} ui_nas_state_t;
+
 typedef struct {
     char name[32], parent[32];
     int  is_part;
@@ -612,13 +631,17 @@ typedef struct {
     void (*lte_get)(ui_lte_t *l, ui_net_status_t *st);
     int  (*lte_profile)(const char *profile, char *msg, size_t cap);   /* 0, or < 0 with msg */
 
-    /* services: the last DDNS update, mail, alarm post, network storage mount */
-    void (*services)(ui_svc_t *ddns, ui_svc_t *smtp, ui_svc_t *alarm, ui_svc_t *nas);
+    /* services: the last DDNS update, mail, alarm post */
+    void (*services)(ui_svc_t *ddns, ui_svc_t *smtp, ui_svc_t *alarm);
     int  (*ddns_update)(void);
     int  (*smtp_test)(void);
-    int  (*nas_test)(void);
-    int  (*nas_support)(const char *type, char *why, size_t cap);  /* 1, or 0 with why */
-    int  (*nas_mounted)(void);
+    /* network storage: a test of `n` (not saved; a password "***" is the
+     * saved share's named `stored`) as a job; whether the kernel can
+     * mount `type` ("smb", "nfs") at `nfs_version` (1, or 0 with why);
+     * each saved share's state, in their order */
+    int  (*nas_test)(const ui_nas_t *n, const char *stored);
+    int  (*nas_support)(const char *type, int nfs_version, char *why, size_t cap);
+    int  (*nas_states)(ui_nas_state_t *out, int max);
     int  (*curl)(void);             /* mail and DDNS can work */
 
     int  (*job)(int id, ui_mjob_t *j);              /* 0, or -1 when forgotten */

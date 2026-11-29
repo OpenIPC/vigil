@@ -3,7 +3,7 @@
  * system: a network change confirmed and one rolled back, NTP, mail and
  * the alarm center from events, the alarm rules' mail and posts and the
  * system's alarms (the cable, an address conflict), a refused format
- * (mgmt.h). */
+ * (mgmt.h); the network shares mounted, changed, removed and tested. */
 #define _DEFAULT_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
@@ -20,6 +20,7 @@
 #include "sys_gpio.h"
 
 void test_sys_mgmt(void);
+void test_sys_nas_mounts(void);
 
 #define FW_ETH0 "iface eth0 inet dhcp\n    hwaddress ether $(get_mac eth0)\n"
 
@@ -242,5 +243,90 @@ void test_sys_mgmt(void)
           mgmt_hostname_set("x", err, sizeof err) == MGMT_EUNMANAGED &&
           mgmt_power_request(MGMT_POWER_OFF) == MGMT_EUNMANAGED, "unmanaged: refused");
     sys_set_managed(1);
+    fake_done();
+}
+
+static const mgmt_nas_status_t *nas_st(mgmt_nas_status_t *st, int n, const char *name)
+{
+    for (int i = 0; i < n; ++i)
+        if (!strcmp(st[i].name, name)) return &st[i];
+    return NULL;
+}
+
+/* The shares: each at /mnt/nas/<name>, an older vigild's share at
+ * /mnt/nas itself unmounted first; a changed one mounted again, a
+ * removed one unmounted, the others left alone; a test of settings not
+ * saved, its "***" the saved share's password. */
+void test_sys_nas_mounts(void)
+{
+    fake_init();
+    fake_mkdir("/tmp");
+    fake_mkdir("/mnt/nas");
+    fake_file("/proc/filesystems", "nodev\tcifs\nnodev\tnfs\nnodev\tnfs4\n");
+    fake_file("/proc/mounts", "//10.0.0.5/old /mnt/nas cifs rw 0 0\n");
+    char cfgpath[300], line[400];
+    snprintf(cfgpath, sizeof cfgpath, "%s/etc/vigil.yaml", fake_root);
+    fake_file("/etc/vigil.yaml", "nas:\n  - name: office\n    server: 10.0.0.5\n    share: rec\n    user: nvr\n"
+                                 "    password: Office-Pw\n  - name: lab\n    type: nfs\n    server: 10.0.0.6\n"
+                                 "    share: /export/nvr\n");
+    CHECK(config_init(cfgpath) == 0, "config loaded");
+    CHECK(mgmt_start() == 0, "start");
+    snprintf(line, sizeof line, "umount %s/mnt/nas 0", fake_root);
+    CHECK(wait_for(line, 5), "the older vigild's share at /mnt/nas unmounted");
+    CHECK(wait_for("/mnt/nas/office cifs", 5) && wait_for("/mnt/nas/lab nfs 0 addr=10.0.0.6,vers=4.2", 5),
+          "each share mounted at /mnt/nas/<name>:\n%s", fake_log);
+    fake_file("/proc/mounts", "//10.0.0.5/rec /mnt/nas/office cifs rw 0 0\n10.0.0.6:/export/nvr /mnt/nas/lab nfs4 rw 0 0\n");
+    mgmt_nas_status_t st[CONFIG_NAS_MAX];
+    int n = 0;
+    const mgmt_nas_status_t *o = NULL, *l = NULL;
+    for (int i = 0; i < 40 && !(o && l && o->st.ok && l->st.ok); ++i) {
+        usleep(100 * 1000);
+        n = mgmt_nas_status(st, CONFIG_NAS_MAX);
+        o = nas_st(st, n, "office");
+        l = nas_st(st, n, "lab");
+    }
+    CHECK(n == 2 && o && l && o->st.ok && o->mounted && !strcmp(o->proto, "SMB 2.1") && l->st.ok &&
+              !strcmp(l->proto, "NFS 4.2") && !strcmp(l->mount, "/mnt/nas/lab"),
+          "each with its state: %s (%s), %s (%s)", o ? o->st.result : "", o ? o->proto : "", l ? l->st.result : "",
+          l ? l->proto : "");
+
+    /* lab changed: off and on again; office left alone. */
+    fake_clear_log();
+    schema_errors_t e = { 0 };
+    const char *ch = "[{\"name\": \"office\", \"server\": \"10.0.0.5\", \"share\": \"rec\", \"user\": \"nvr\", "
+                     "\"password\": \"***\"}, {\"name\": \"lab\", \"type\": \"nfs\", \"nfs_version\": 3, "
+                     "\"server\": \"10.0.0.6\", \"share\": \"/export/nvr\"}]";
+    CHECK(config_put_json("nas", ch, strlen(ch), &e) == CONFIG_OK, "lab to NFS 3: %s", e.n ? e.e[0].msg : "");
+    snprintf(line, sizeof line, "umount %s/mnt/nas/lab 0", fake_root);
+    CHECK(wait_for(line, 5) && wait_for("/mnt/nas/lab nfs 0 addr=10.0.0.6,nolock,vers=3", 5),
+          "the changed share unmounted and mounted again:\n%s", fake_log);
+    usleep(1500 * 1000);
+    CHECK(!fake_ran("/mnt/nas/office"), "the other left alone");
+
+    /* office removed: unmounted, its mount point gone; lab left alone. */
+    fake_clear_log();
+    const char *rm = "[{\"name\": \"lab\", \"type\": \"nfs\", \"nfs_version\": 3, \"server\": \"10.0.0.6\", "
+                     "\"share\": \"/export/nvr\"}]";
+    CHECK(config_put_json("nas", rm, strlen(rm), &e) == CONFIG_OK, "office removed: %s", e.n ? e.e[0].msg : "");
+    snprintf(line, sizeof line, "umount %s/mnt/nas/office 0", fake_root);
+    CHECK(wait_for(line, 5), "the removed share unmounted");
+    for (int i = 0; i < 20 && fake_exists("/mnt/nas/office"); ++i) usleep(50 * 1000);
+    CHECK(!fake_exists("/mnt/nas/office") && !fake_ran("/mnt/nas/lab"), "its mount point gone, lab untouched");
+    n = mgmt_nas_status(st, CONFIG_NAS_MAX);
+    CHECK(n == 1 && !strcmp(st[0].name, "lab"), "one share left");
+
+    /* Test settings not saved: "***" is the saved share's password. */
+    fake_file("/etc/vigil.yaml", "nas:\n  - name: office\n    server: 10.0.0.5\n    share: rec\n    user: nvr\n"
+                                 "    password: Office-Pw\n");
+    CHECK(config_init(cfgpath) == 0, "office back");
+    fake_clear_log();
+    config_nas_t t = { .name = "office2", .type = "smb", .server = "10.0.0.7", .share = "bak", .user = "nvr",
+                       .password = "***" };
+    mgmt_job_t j;
+    int id = mgmt_nas_test(&t, "office");
+    CHECK(id > 0 && wait_job(id, 5, &j) == JOB_DONE && strstr(j.msg, "written") && !strstr(j.msg, "Office-Pw"),
+          "tested: %s", id > 0 ? j.msg : "no job");
+    CHECK(fake_ran("//10.0.0.7/bak") && fake_ran("password=Office-Pw"), "with the saved password");
+    mgmt_stop();
     fake_done();
 }
