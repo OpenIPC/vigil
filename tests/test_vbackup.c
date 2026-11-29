@@ -426,12 +426,14 @@ static void test_limits(void)
     g_f.piece_ms = 1;
     req_init(r);
     add(r, 2, 0, AT(0), AT(10));
+    /* Counted before a is queued: its worker may export before the
+     * next line runs (a loaded machine: "1"). */
+    int ex = g_f.exports;
     int a = bak_submit(r, err, sizeof err), b = bak_submit(r, err, sizeof err), c = bak_submit(r, err, sizeof err);
     CHECK(a > 0 && b == a + 1 && c == b + 1, "ids %d %d %d", a, b, c);
     bak_job((unsigned)b, &j, NULL, 0, 0, NULL);
     CHECK(j.state == BAK_QUEUED, "b waits: %s", bak_state_name(j.state));
     CHECK(bak_cancel((unsigned)b) == 0, "cancel b");
-    int ex = g_f.exports;
     CHECK(wait_job((unsigned)a, 10000, &j) == BAK_DONE && wait_job((unsigned)c, 10000, &j) == BAK_DONE, "a, c done");
     CHECK(g_f.exports == ex + 2, "two exports, not three: %d", g_f.exports - ex);
     bak_job((unsigned)b, &j, NULL, 0, 0, NULL);
