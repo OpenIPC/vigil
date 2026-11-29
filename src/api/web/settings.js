@@ -485,6 +485,91 @@
   }
 
   // ---- Storage -------------------------------------------------------------------------
+  // Network storage: the shares (GET /storage/nas) with their state; Add and
+  // Edit open the share's form (POST, PUT /storage/nas/<name>), Test tries
+  // the form as it is, Remove asks first (DELETE).
+  async function nasPage(pane) {
+    const s = (await sections()).nas;
+    title(pane, 'Network storage', 'SMB and NFS shares, each mounted at /mnt/nas/<name>: a recording path under it records onto the share.');
+    const box = h('div.scroll'), editor = h('div'), add = h('button', { type: 'button' }, icon('plus'), ' Add');
+    pane.appendChild(box);
+    pane.appendChild(h('div.acts', add));
+    pane.appendChild(editor);
+    let data = null, timer;
+    const where = (x) => (x.type === 'nfs' ? x.server + ':' + x.share : '//' + x.server + '/' + x.share.replace(/^\/+/, ''));
+    const kind = (x) => (x.type === 'nfs' ? 'NFSv' + x.nfs_version : 'SMB');
+    function state(x) {
+      if (x.mounted) return h('span', h('span.dot.ok'), 'mounted' + (x.protocol ? ', ' + x.protocol : ''));
+      if (x.status && x.status.last && !x.status.ok) return h('span', h('span.dot.bad'), x.status.result);
+      return h('span', h('span.dot.none'), x.status && x.status.last ? 'not mounted: trying again' : 'mounting...');
+    }
+    async function draw() {
+      const r = await VG.api('GET', '/storage/nas');
+      if (!r.ok) { box.textContent = VG.why(r); return; }
+      data = r.data;
+      box.textContent = '';
+      const sup = data.support;
+      const no = [['SMB', sup.smb], ['NFSv3', sup.nfs3], ['NFSv4', sup.nfs4]].filter(([, x]) => !x.ok);
+      if (no.length) box.appendChild(h('p.muted', no.map(([k, x]) => k + ': ' + x.why).join('; ')));
+      if (!data.shares.length) { box.appendChild(h('p.muted', 'No network storage yet.')); return; }
+      box.appendChild(h('table.t', h('thead', h('tr', ['Name', 'Type', 'Server / share', 'State', ''].map((x) => h('th', x)))),
+        h('tbody', data.shares.map((x) => h('tr', h('td', x.name), h('td', kind(x)), h('td', { style: { wordBreak: 'break-all' } }, where(x)),
+          h('td', state(x)), h('td',
+            h('button', { type: 'button', on: { click: () => edit(x) } }, 'Edit'), ' ',
+            h('button.danger', { type: 'button', on: { click: () => remove(x) } }, 'Remove')))))));
+    }
+    function edit(x) {
+      editor.textContent = '';
+      const doc = {};
+      for (const f of s.fields) doc[f.key] = x ? x[f.key] : f.default;
+      const f = objForm(s, doc);
+      for (const r of f.el.querySelectorAll('.row')) r.dataset.path = r.dataset.path.replace(/^nas\[\]\./, '');
+      const show = () => {
+        const v = f.own(), nfs = v.type === 'nfs', sup = data && data.support;
+        for (const r of f.el.querySelectorAll('.row')) {
+          const k = r.dataset.path;
+          r.classList.toggle('hidden', nfs ? ['user', 'password', 'guest'].includes(k) : k === 'nfs_version');
+        }
+        const ok = !sup || (nfs ? sup['nfs' + v.nfs_version] : sup.smb);
+        warn.textContent = ok && !ok.ok ? ok.why : '';
+        save.disabled = !!(ok && !ok.ok);
+      };
+      const warn = h('p.err'), save = h('button.primary', { type: 'button', on: { click: async () => {
+        const v = f.own();
+        const r = x ? await VG.api('PUT', '/storage/nas/' + encodeURIComponent(x.name), v) : await VG.api('POST', '/storage/nas', v);
+        if (!r.ok) { showErrors(editor, r); return; }
+        editor.textContent = '';
+        VG.toast('Saved', 'ok');
+        draw();
+      } } }, 'Save');
+      f.el.addEventListener('change', show);
+      editor.appendChild(h('h4', x ? 'Edit ' + x.name : 'Add network storage'));
+      editor.appendChild(f.el);
+      editor.appendChild(warn);
+      editor.appendChild(h('div.acts', save,
+        h('button', { type: 'button', on: { click: async () => {
+          const r = await VG.api('POST', '/storage/nas/test', Object.assign(f.own(), x ? { stored: x.name } : {}));
+          if (!r.ok && r.status !== 202) { showErrors(editor, r); return; }
+          VG.toast('Test: started', 'ok');
+          if (r.data && r.data.job) { const j = await VG.job(r.data.job); VG.toast('Test: ' + (j.message || j.state), j.state === 'done' ? 'ok' : 'bad'); }
+        } } }, 'Test'),
+        h('button', { type: 'button', on: { click: () => { editor.textContent = ''; } } }, 'Cancel')));
+      show();
+      editor.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+    async function remove(x) {
+      if (!confirm('Remove ' + x.name + '? It is unmounted; its files stay.')) return;
+      const r = await VG.api('DELETE', '/storage/nas/' + encodeURIComponent(x.name));
+      if (!r.ok) { VG.toast(VG.why(r), 'bad'); return; }
+      VG.toast('Removed', 'ok');
+      draw();
+    }
+    add.onclick = () => edit(null);
+    await draw();
+    timer = setInterval(() => { if (pane.isConnected) draw(); else clearInterval(timer); }, 3000);
+    return () => clearInterval(timer);
+  }
+
   async function disks(pane) {
     title(pane, 'Disks', 'The disks and their partitions. Format erases a disk; nothing that holds the system is offered.');
     const box = h('div.scroll');
@@ -850,14 +935,7 @@
   S('network', 'netip', 'NETIP server', 'network', sectionPage('netip_server'), 92);
   S('storage', 'disks', 'Disks', 'storage', disks, 10);
   S('storage', 'maintenance', 'Disk maintenance', 'storage', maintenance, 20);
-  S('storage', 'nas', 'Network storage', 'storage', sectionPage('nas', {
-    after: async (p) => {
-      const r = await VG.api('GET', '/storage/nas');
-      if (r.ok) p.appendChild(kv([['SMB/CIFS', r.data.support.cifs.ok ? 'yes' : r.data.support.cifs.why], ['NFS', r.data.support.nfs.ok ? 'yes' : r.data.support.nfs.why],
-        ['Mounted at ' + r.data.mount, r.data.mounted ? 'yes' : 'no'], ['Last test', r.data.status && r.data.status.result]]));
-    },
-    action: serviceAction('/storage/nas/test', 'Test'),
-  }), 30);
+  S('storage', 'nas', 'Network storage', 'storage', nasPage, 30);
   S('system', 'general', 'General', 'system', general, 10);
   S('system', 'ui', 'On-screen UI', 'system', sectionPage('ui'), 20);
   S('system', 'api', 'HTTP API', 'users', sectionPage('api'), 30);

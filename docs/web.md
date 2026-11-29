@@ -103,7 +103,7 @@ Settings' groups and sub-pages follow the on-screen UI:
 | `recording` | `record`, `schedule` (the week as a grid of half hours, painted with a brush), `quota` (a table) |
 | `display` | `output` and `osd` (the `display` section: they change the monitor, not the page), `live` (the monitor's layout and page) |
 | `network` | `ethernet` (the address, applied and undone after 60 s unless kept), `wifi`, `ports` (each server's port; moving this one reloads the page there), `qos`, `ddns`, `upnp`, `smtp`, `alarm`, `rtsp`, `onvif`, `netip` |
-| `storage` | `disks` (format, mount, unmount, as jobs), `maintenance` (SMART read now, self-tests, the surface scan's state), `nas` (the form, what this system can mount, Test) |
+| `storage` | `disks` (format, mount, unmount, as jobs), `maintenance` (SMART read now, self-tests, the surface scan's state), `nas` (the shares with their state; Add, Edit with Test, Remove; what this system cannot mount) |
 | `system` | `general` (host name, time zone, NTP, set the clock, sync), `ui`, `api`, `web`, `firmware` (placeholder), `configuration` (export, import with a check first, reset; `system` and `users`), `power` |
 | `accounts` | `users`, `groups` (a permission per column), `password` (the system account's) |
 

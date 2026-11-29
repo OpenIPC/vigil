@@ -7,13 +7,16 @@
  * cmdline) or in /proc/mounts (cifs hides it). The kernel cannot resolve
  * host names, so the server is resolved here and passed as an address.
  *
- *   cifs  "//IP/share[/dir]", unc=\\IP\share, ip=IP, the user and the
- *         password (commas doubled, the kernel's escape), or guest;
- *         vers=2.1 unless the options say otherwise (kernel 4.9 offers
- *         SMB1 by default, which current servers refuse).
- *   nfs   "IP:/export", addr=IP, nolock (no statd on the board), vers=3.
- *         The ssr621q kernel builds NFS with only version 2
- *         (CONFIG_NFS_V3 is not set): sys_nas_support says so.
+ *   smb   "//IP/share[/dir]" as fs "cifs": unc=\\IP\share, ip=IP, the
+ *         user and the password (commas doubled, the kernel's escape),
+ *         or the guest login; vers=2.1 unless the options say otherwise
+ *         (kernel 4.9 offers SMB1 by default, which current servers
+ *         refuse), SMB1 where the kernel has nothing else.
+ *   nfs   "IP:/export", addr=IP. Version 3: vers=3,nolock (no statd on
+ *         the board). Version 4: vers=4.2, else 4.1, else 4.0, the first
+ *         the kernel and the server take. A vers= in the options is
+ *         taken as it is. The ssr621q kernel used to build NFS with only
+ *         version 2 (CONFIG_NFS_V3 not set): sys_nas_support says so.
  *
  * Messages are for the UI and the API: they never hold the password.
  */
@@ -27,18 +30,21 @@
 /* Where sys_nas_test mounts the share for a moment. */
 #define SYS_NAS_TEST_DIR "/tmp/vigil-nas-test"
 
-/* Can this kernel mount `type` ("cifs", "nfs")? 1; 0 with `why` naming
+/* Can this kernel mount `type` ("smb", "cifs", "nfs"), NFS at
+ * `nfs_version` (3, 4; 0 either)? 1; 0 with `why`, one short line naming
  * the kernel option that is missing. */
-int sys_nas_support(const char *type, char *why, size_t cap);
+int sys_nas_support(const char *type, int nfs_version, char *why, size_t cap);
 
 /* The mount(2) source and data for `n`, with `ip` as the server's
- * address (the data holds the password: clear it after use). 0, or -1
- * with `why`. */
-int sys_nas_mount_args(const config_nas_t *n, const char *ip, char *src, size_t scap, char *data,
-                       size_t dcap, char *why, size_t wcap);
+ * address; NFS at `nfs_vers` ("3", "4.1"; NULL: n->nfs_version, 4 as
+ * 4.2), unless the options hold a vers=. The data holds the password:
+ * clear it after use. 0, or -1 with `why`. */
+int sys_nas_mount_args(const config_nas_t *n, const char *ip, const char *nfs_vers, char *src, size_t scap,
+                       char *data, size_t dcap, char *why, size_t wcap);
 
-/* Mount `n` at `target` (made if missing). 0 or -1, with `msg`. */
-int sys_nas_mount(const config_nas_t *n, const char *target, char *msg, size_t cap);
+/* Mount `n` at `target` (made if missing, and its parent). 0 or -1, with
+ * `msg`; `proto` (may be NULL) gets what was mounted: "SMB 2.1", "NFS 4.1". */
+int sys_nas_mount(const config_nas_t *n, const char *target, char *msg, size_t cap, char *proto, size_t pcap);
 
 /* Unmount `target`. 0 or -1, with `msg`. */
 int sys_nas_umount(const char *target, char *msg, size_t cap);

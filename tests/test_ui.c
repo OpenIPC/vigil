@@ -228,6 +228,8 @@ static void shots_playback(void);
 static lv_obj_t *focused(void);
 static int g_kbd[2];
 static lv_obj_t *nth_of(const lv_obj_class_t *cls, int nth);
+static lv_obj_t *nth_of_in(lv_obj_t *o, const lv_obj_class_t *cls, int nth, int *seen);
+static void dd_pick(lv_obj_t *dd, int sel);
 /* An image source is icon `icon` (icons.h) as drawn at the UI's size. */
 static int is_icon(const void *src, const void *icon)
 {
@@ -1095,23 +1097,54 @@ static int  fm_lte_profile(const char *profile, char *msg, size_t cap)
     snprintf(msg, cap, "wlandev is %s: the modem starts at the next boot", profile);
     return 0;
 }
-static void fm_services(ui_svc_t *d, ui_svc_t *m, ui_svc_t *a, ui_svc_t *n)
+static void fm_services(ui_svc_t *d, ui_svc_t *m, ui_svc_t *a)
 {
     *d = (ui_svc_t){ .last = 1795702800, .ok = 1, .result = "updated: good 203.0.113.7" };
     *m = (ui_svc_t){ 0 };
     *a = (ui_svc_t){ .last = 1795703400, .ok = 1, .result = "sent" };
-    *n = (ui_svc_t){ 0 };
 }
 static int  fm_job_start(void) { return ++g_mg_jobs; }
-static int  fm_nas_support(const char *type, char *why, size_t cap)
+/* The last share tested, and the saved name it was opened from. */
+static ui_nas_t g_mg_nas_tested;
+static char     g_mg_nas_stored[24];
+static int  fm_nas_test(const ui_nas_t *n, const char *stored)
 {
-    if (!strcmp(type, "nfs")) {
-        snprintf(why, cap, "the kernel has NFS without version 3: it needs CONFIG_NFS_V3");
+    g_mg_nas_tested = *n;
+    snprintf(g_mg_nas_stored, sizeof g_mg_nas_stored, "%s", stored ? stored : "");
+    return ++g_mg_jobs;
+}
+/* A kernel with SMB and NFS 4, without NFS 3. */
+static int  fm_nas_support(const char *type, int v, char *why, size_t cap)
+{
+    if (!strcmp(type, "nfs") && v == 3) {
+        snprintf(why, cap, "No NFSv3 in this kernel (CONFIG_NFS_V3)");
         return 0;
     }
     return 1;
 }
-static int  fm_nas_mounted(void) { return 0; }
+/* The office shares mounted; an NFS one's server does not answer; the
+ * others not tried yet. */
+static int  fm_nas_states(ui_nas_state_t *o, int max)
+{
+    static vigil_config_t c;
+    config_get(&c);
+    int n = 0;
+    for (int i = 0; i < c.n_nas && n < max; ++i, ++n) {
+        memset(&o[n], 0, sizeof o[n]);
+        snprintf(o[n].name, sizeof o[n].name, "%s", c.nas[i].name);
+        snprintf(o[n].mount, sizeof o[n].mount, "/mnt/nas/%s", c.nas[i].name);
+        if (!strncmp(c.nas[i].name, "office", 6)) {
+            o[n].mounted = o[n].ok = 1;
+            o[n].last = 1795702800;
+            snprintf(o[n].proto, sizeof o[n].proto, "SMB 2.1");
+        } else if (!strcmp(c.nas[i].type, "nfs")) {
+            o[n].last = 1795702800;
+            snprintf(o[n].result, sizeof o[n].result, "cannot mount %s:%s: the server did not answer",
+                     c.nas[i].server, c.nas[i].share);
+        }
+    }
+    return n;
+}
 static int  fm_curl(void) { return 1; }
 static int  g_mg_move_failed;           /* the API's last move failed */
 static void fm_listening(int server, ui_listen_t *out)
@@ -1594,7 +1627,7 @@ static int fb_dests(ui_bak_dest_t *o, int max)
 {
     static const ui_bak_dest_t d[] = {
         { "sdb1", "SanDisk Ultra sdb1", "vfat", 31900000000ull, 14200000000ull, 1, 0, 1, "" },
-        { "nas", "Network storage 10.0.0.5:bak", "cifs", 2000000000000ull, 1100000000000ull, 0, 0, 1, "" },
+        { "nas:office", "office (10.0.0.5:bak)", "smb", 2000000000000ull, 1100000000000ull, 0, 0, 1, "" },
         { "sda1", "WDC WD10PURZ sda1", "exfat", 1000170000000ull, 612400000000ull, 1, 1, 1,
           "the recording disk: a backup takes room from video" },
     };
@@ -1986,9 +2019,9 @@ static void fake_mgmt(ui_model_t *m)
     g_mg.services = fm_services;
     g_mg.ddns_update = fm_job_start;
     g_mg.smtp_test = fm_job_start;
-    g_mg.nas_test = fm_job_start;
+    g_mg.nas_test = fm_nas_test;
     g_mg.nas_support = fm_nas_support;
-    g_mg.nas_mounted = fm_nas_mounted;
+    g_mg.nas_states = fm_nas_states;
     g_mg.curl = fm_curl;
     g_mg.listening = fm_listening;
     g_mg.job = fm_job;
@@ -3835,6 +3868,158 @@ static void test_rec_targets(void)
     run(2200);
 }
 
+/* The window's widgets (on the top layer): its text fields in order
+ * (name, server, share, user, password, mount options), its check boxes
+ * (guest, NFSv3, NFSv4), its type. */
+static lv_obj_t *win_ta(int nth)
+{
+    int seen = 0;
+    return find_textarea(lv_layer_top(), nth, &seen);
+}
+static lv_obj_t *win_cb(int nth)
+{
+    int seen = 0;
+    return nth_of_in(lv_layer_top(), &lv_checkbox_class, nth, &seen);
+}
+static lv_obj_t *win_type(void)
+{
+    int seen = 0;
+    return nth_of_in(lv_layer_top(), &lv_dropdown_class, 0, &seen);
+}
+static void win_fill(int nth, const char *text)
+{
+    lv_obj_t *ta = win_ta(nth);
+    CHECK(ta, "the window's field %d", nth);
+    if (ta) lv_textarea_set_text(ta, text);
+}
+static int off(lv_obj_t *o) { return o && lv_obj_has_state(o, LV_STATE_DISABLED); }
+static void nas_shot(const char *name)
+{
+    if (!g_shots) shot(name);
+}
+
+/* Storage > Network Storage: an SMB share as the guest and an NFS 4 one
+ * added in the window (the type swaps the fields; Guest greys the user
+ * and password; NFS 3 is refused where the kernel has none), the list
+ * with their states, one edited (renamed, its password kept), one
+ * removed after a question. */
+static void test_nas_page(void)
+{
+    vigil_config_t c;
+    nav_to("Network Storage");
+    CHECK(find("No network storage yet", 1) && off(btn(TR(S_EDIT))) && off(btn(TR(S_REMOVE))),
+          "none yet; Edit and Remove need a row");
+    CHECK(!find("can be mounted", 1), "no more \"can be mounted\" lines");
+
+    /* SMB, the guest. */
+    click_btn(TR(S_ADD));
+    CHECK(find("Add network storage", 0) && win_type() && lv_dropdown_get_selected(win_type()) == 0,
+          "the window: SMB first");
+    CHECK(find("User", 0) && find("Password", 0) && visible(win_cb(0)) && !visible(win_cb(1)) &&
+              !find("Mount options", 0), "SMB: user, password, guest; no version, no options");
+    win_fill(0, "office");
+    win_fill(1, "10.0.0.5");
+    win_fill(2, "video");
+    win_fill(3, "nvr");
+    click_obj(win_cb(0));
+    CHECK(lv_obj_has_state(win_cb(0), LV_STATE_CHECKED) && off(win_ta(3)) && off(win_ta(4)),
+          "Guest greys the user and the password");
+    nas_shot("storage_nas_add_smb");
+    int jobs = g_mg_jobs;
+    click_btn(TR(S_TEST));
+    run(800);
+    CHECK(g_mg_jobs == jobs + 1 && g_mg_nas_tested.guest && !strcmp(g_mg_nas_tested.name, "office") &&
+              !strcmp(g_mg_nas_tested.type, "smb") && !g_mg_nas_stored[0] && find("done", 1),
+          "Test: the window's share, not saved, as a job (%s)", g_mg_nas_tested.name);
+    click_btn("OK");
+    run(100);
+    config_get(&c);
+    CHECK(!find("Add network storage", 0) && c.n_nas == 1 && !strcmp(c.nas[0].name, "office") &&
+              !strcmp(c.nas[0].type, "smb") && c.nas[0].guest && !strcmp(c.nas[0].share, "video") &&
+              !strcmp(c.nas[0].server, "10.0.0.5"), "saved: office, SMB guest (%d)", c.n_nas);
+
+    /* NFS: the type swaps the fields; version 4 by default; 3 refused. */
+    click_btn(TR(S_ADD));
+    dd_pick(win_type(), 1);
+    CHECK(visible(win_cb(1)) && visible(win_cb(2)) && find("Mount options", 0) && !find("User", 0) &&
+              !visible(win_cb(0)), "NFS: the version and the options, no user, no guest");
+    CHECK(win_cb(2) && lv_obj_has_state(win_cb(2), LV_STATE_CHECKED) && !lv_obj_has_state(win_cb(1), LV_STATE_CHECKED),
+          "NFSv4 chosen");
+    win_fill(0, "lab");
+    win_fill(1, "10.0.0.6");
+    win_fill(2, "/export/nvr");
+    nas_shot("storage_nas_add_nfs");
+    click_obj(win_cb(1));
+    CHECK(lv_obj_has_state(win_cb(1), LV_STATE_CHECKED) && !lv_obj_has_state(win_cb(2), LV_STATE_CHECKED) &&
+              find("CONFIG_NFS_V3", 1) && off(btn("OK")), "NFSv3: this kernel has none, said; OK refused");
+    nas_shot("storage_nas_nfs3");
+    click_obj(win_cb(2));
+    CHECK(!find("CONFIG_NFS_V3", 1) && !off(btn("OK")), "NFSv4 again: OK");
+    click_btn("OK");
+    run(100);
+    config_get(&c);
+    CHECK(c.n_nas == 2 && !strcmp(c.nas[1].name, "lab") && !strcmp(c.nas[1].type, "nfs") && c.nas[1].nfs_version == 4,
+          "saved: lab, NFS 4 (%d)", c.n_nas);
+
+    /* The list: each with its state. */
+    run(2200);
+    CHECK(find("office", 0) && find("lab", 0) && find("//10.0.0.5/video", 0) && find("10.0.0.6:/export/nvr", 0) &&
+              find("NFSv4", 0) && find("mounted, SMB 2.1", 0) && find("the server did not answer", 1),
+          "the list: name, type, server and share, state");
+    nas_shot("storage_nas");
+
+    /* Edit office: a user instead of the guest, then renamed with the
+     * password as it was ("***"): kept. */
+    click_text("office");
+    click_btn(TR(S_EDIT));
+    CHECK(find("Edit network storage", 0) && win_ta(0) && !strcmp(lv_textarea_get_text(win_ta(0)), "office") &&
+              lv_obj_has_state(win_cb(0), LV_STATE_CHECKED), "Edit: the window with office's settings");
+    click_obj(win_cb(0));
+    CHECK(!off(win_ta(3)) && !off(win_ta(4)), "no guest: the user and password again");
+    win_fill(3, "nvr");
+    win_fill(4, "Secret1");
+    nas_shot("storage_nas_edit");
+    click_btn("OK");
+    run(100);
+    config_get(&c);
+    CHECK(c.n_nas == 2 && !c.nas[0].guest && !strcmp(c.nas[0].user, "nvr") && !strcmp(c.nas[0].password, "Secret1"),
+          "office: the user nvr");
+    click_text("office");
+    click_btn(TR(S_EDIT));
+    CHECK(win_ta(4) && !strcmp(lv_textarea_get_text(win_ta(4)), "***"), "the password shown as set, not itself");
+    win_fill(0, "office2");
+    click_btn("OK");
+    run(100);
+    config_get(&c);
+    CHECK(c.n_nas == 2 && !strcmp(c.nas[0].name, "office2") && !strcmp(c.nas[0].password, "Secret1"),
+          "renamed, its password kept: %s", c.nas[0].name);
+    click_text("office2");
+    click_btn(TR(S_EDIT));
+    jobs = g_mg_jobs;
+    click_btn(TR(S_TEST));
+    run(200);
+    CHECK(g_mg_jobs == jobs + 1 && !strcmp(g_mg_nas_stored, "office2") && !strcmp(g_mg_nas_tested.password, "***"),
+          "Test of a saved share: its password by its saved name");
+    click_btn(TR(S_CANCEL));
+    run(100);
+
+    /* Remove lab, asked first; office2 moves up, its password with it. */
+    click_text("lab");
+    click_btn(TR(S_REMOVE));
+    CHECK(find("Remove lab?", 1), "Remove asks first");
+    nas_shot("storage_nas_remove");
+    click_btn(TR(S_REMOVE));
+    run(100);
+    config_get(&c);
+    CHECK(c.n_nas == 1 && !strcmp(c.nas[0].name, "office2") && !strcmp(c.nas[0].password, "Secret1") && !find("lab", 0),
+          "lab removed (%d)", c.n_nas);
+
+    /* A mounted share is a recording directory's shortcut. */
+    nav_to("Basic");
+    CHECK(find("/mnt/nas/office2/rec", 0), "Basic: the mounted share as a shortcut");
+    if (ui_popup_is_open()) click_text("Discard");
+}
+
 static void test_storage_pages(void)
 {
     run(VG_DURATION_TOAST);
@@ -4077,16 +4262,7 @@ static void test_storage_pages(void)
     CHECK(sub_sw && lv_obj_has_state(sub_sw, LV_STATE_CHECKED) && !strcmp(c.cameras[0].url, url0),
           "shown as saved, the camera's URL (and password) kept: %s", c.cameras[0].url);
 
-    nav_to("Network Storage");
-    CHECK(find("CONFIG_NFS_V3", 1) && find("Not mounted", 1), "Network Storage: NFS needs a kernel option");
-    int jobs = g_mg_jobs;
-    click_text(LV_SYMBOL_UPLOAD "  Test");
-    run(800);
-    CHECK(g_mg_jobs == jobs + 1 && find("done", 1), "Test: a job, followed");
-    click_text("Record here");
-    run(100);
-    config_get(&c);
-    CHECK(!strcmp(c.record.path, "/mnt/nas/rec"), "Record here: %s", c.record.path);
+    test_nas_page();
     button(BTN_RIGHT);
     CHECK(find("Main menu", 0), "back in the menu");
     button(BTN_RIGHT);

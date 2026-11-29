@@ -64,27 +64,30 @@ static int have_module(const char *mod)
     return find_ko("/lib/modules", ko, 6);
 }
 
-int sys_nas_support(const char *type, char *why, size_t cap)
+static int is_smb(const char *type) { return !strcmp(type, "smb") || !strcmp(type, "cifs"); }
+
+int sys_nas_support(const char *type, int nfs_version, char *why, size_t cap)
 {
-    if (!strcmp(type, "cifs")) {
+    if (is_smb(type)) {
         if (fs_registered("cifs") || have_module("cifs")) return 1;
-        snprintf(why, cap, "the kernel has no SMB/CIFS client: it needs CONFIG_CIFS");
+        snprintf(why, cap, "No SMB client in this kernel (CONFIG_CIFS)");
         return 0;
     }
     if (!strcmp(type, "nfs")) {
-        /* NFS_V3 is a module of its own when NFS is a module, so the
-         * module tree tells; a kernel with NFS built in cannot be asked
-         * which versions it has, and is taken at its word. */
-        if (have_module("nfsv3")) return 1;
-        if (have_module("nfs") || have_module("nfsv2")) {
-            snprintf(why, cap, "the kernel's NFS client has no version 3: it needs CONFIG_NFS_V3");
-            return 0;
-        }
-        if (fs_registered("nfs")) return 1;
-        snprintf(why, cap, "the kernel has no NFS client: it needs CONFIG_NFS_FS and CONFIG_NFS_V3");
+        /* NFS_V3 and NFS_V4 are modules of their own when NFS is a
+         * module, so the module tree tells. A kernel with NFS built in
+         * registers "nfs4" with version 4; whether it has version 3
+         * cannot be asked, and it is taken at its word. */
+        int nfs = have_module("nfs") || fs_registered("nfs");
+        int v3 = have_module("nfsv3") || (fs_registered("nfs") && !have_module("nfs"));
+        int v4 = have_module("nfsv4") || fs_registered("nfs4");
+        if (nfs_version == 3 ? v3 : nfs_version == 4 ? v4 : v3 || v4) return 1;
+        if (!nfs) snprintf(why, cap, "No NFS client in this kernel (CONFIG_NFS_FS)");
+        else if (nfs_version == 4) snprintf(why, cap, "No NFSv4 in this kernel (CONFIG_NFS_V4)");
+        else snprintf(why, cap, "No NFSv3 in this kernel (CONFIG_NFS_V3)");
         return 0;
     }
-    snprintf(why, cap, "unknown network storage type '%s'", type);
+    snprintf(why, cap, "Unknown network storage type '%s'", type);
     return 0;
 }
 
@@ -103,11 +106,12 @@ static int doubled(const char *s, char *out, size_t cap)
     return 0;
 }
 
-int sys_nas_mount_args(const config_nas_t *n, const char *ip, char *src, size_t scap, char *data,
-                       size_t dcap, char *why, size_t wcap)
+int sys_nas_mount_args(const config_nas_t *n, const char *ip, const char *nfs_vers, char *src, size_t scap,
+                       char *data, size_t dcap, char *why, size_t wcap)
 {
     int r;
-    if (!strcmp(n->type, "cifs")) {
+    int own_vers = strstr(n->options, "vers=") != NULL;
+    if (is_smb(n->type)) {
         const char *share = n->share;
         while (*share == '/') ++share;
         size_t sl = strcspn(share, "/");
@@ -116,25 +120,26 @@ int sys_nas_mount_args(const config_nas_t *n, const char *ip, char *src, size_t 
             snprintf(why, wcap, "no share given");
             return -1;
         }
-        if (strchr(n->user, ',')) {
+        int guest = n->guest || !n->user[0];
+        if (!guest && strchr(n->user, ',')) {
             snprintf(why, wcap, "the user name must not contain a comma");
             return -1;
         }
         char pw[160];
-        if (doubled(n->password, pw, sizeof pw) < 0) {
+        if (doubled(guest ? "" : n->password, pw, sizeof pw) < 0) {
             snprintf(why, wcap, "the password is too long");
             return -1;
         }
         char cred[300];
-        if (n->user[0]) snprintf(cred, sizeof cred, "username=%s,password=%s", n->user, pw);
         /* Guest: the 4.9 kernel's client ignores "guest" and refuses the
          * mount ("No username specified", EINVAL); a user with an empty
          * password is what a guest login is on the wire. */
-        else snprintf(cred, sizeof cred, "user=guest,password=");
+        if (guest) snprintf(cred, sizeof cred, "user=guest,password=");
+        else snprintf(cred, sizeof cred, "username=%s,password=%s", n->user, pw);
         memset(pw, 0, sizeof pw);
         snprintf(src, scap, "//%s/%s", ip, share);
         r = snprintf(data, dcap, "unc=\\\\%s\\%.*s,ip=%s,%s%s%s%s%s%s", ip, (int)sl, share, ip, cred,
-                     *prefix ? ",prefixpath=" : "", prefix, strstr(n->options, "vers=") ? "" : ",vers=2.1",
+                     *prefix ? ",prefixpath=" : "", prefix, own_vers ? "" : ",vers=2.1",
                      n->options[0] ? "," : "", n->options);
         memset(cred, 0, sizeof cred);
     } else if (!strcmp(n->type, "nfs")) {
@@ -142,9 +147,13 @@ int sys_nas_mount_args(const config_nas_t *n, const char *ip, char *src, size_t 
             snprintf(why, wcap, "an NFS share is the exported path (/export/nvr)");
             return -1;
         }
+        const char *v = nfs_vers ? nfs_vers : n->nfs_version == 3 ? "3" : "4.2";
         snprintf(src, scap, "%s:%s", ip, n->share);
-        r = snprintf(data, dcap, "addr=%s,nolock%s%s%s", ip, strstr(n->options, "vers=") ? "" : ",vers=3",
-                     n->options[0] ? "," : "", n->options);
+        /* nolock: version 3 locks through statd, which the board has not;
+         * version 4 locks in the protocol itself. */
+        int v3 = own_vers ? strstr(n->options, "vers=3") != NULL : v[0] == '3';
+        r = snprintf(data, dcap, "addr=%s%s%s%s%s%s", ip, v3 ? ",nolock" : "", own_vers ? "" : ",vers=",
+                     own_vers ? "" : v, n->options[0] ? "," : "", n->options);
     } else {
         snprintf(why, wcap, "no network storage type set");
         return -1;
@@ -213,11 +222,59 @@ static void kernel_says(char *out, size_t cap)
     free(buf);
 }
 
-int sys_nas_mount(const config_nas_t *n, const char *target, char *msg, size_t cap)
+/* mkdir -p for the mount point (under the root): /mnt/nas/<name>. */
+static int make_dirs(const char *target)
 {
-    char why[200], ip[64], src[300], data[700];
+    char rel[256], p[512];
+    snprintf(rel, sizeof rel, "%s", target);
+    for (char *s = rel + 1; ; ++s) {
+        if (*s && *s != '/') continue;
+        char c = *s;
+        *s = 0;
+        if (mkdir(sys_path(p, sizeof p, rel), 0755) < 0 && errno != EEXIST) return -1;
+        if (!c) return 0;
+        *s = c;
+    }
+}
+
+/* Errors after which another NFS 4 minor version may still mount: the
+ * kernel's (EINVAL for a minor version it was built without) or the
+ * server's (EPROTONOSUPPORT for one it does not speak). Not a server that
+ * cannot be reached, or refuses the export: every version would. */
+static int nfs_try_older(int e)
+{
+    return e == EINVAL || e == EPROTONOSUPPORT || e == EOPNOTSUPP || e == 524 /* ENOTSUPP */ || e == EIO;
+}
+
+static int mount_nfs(const config_nas_t *n, const char *ip, const char *p, char *src, size_t scap, char *proto,
+                     size_t pcap, char *why, size_t wcap)
+{
+    static const char *const v4[] = { "4.2", "4.1", "4.0" };
+    const char *own = strstr(n->options, "vers=");
+    int tries = !own && n->nfs_version == 4 ? 3 : 1, last = 0;
+    char data[700];
+    for (int i = 0; i < tries; ++i) {
+        const char *v = tries > 1 ? v4[i] : n->nfs_version == 3 ? "3" : "4.2";
+        if (sys_nas_mount_args(n, ip, v, src, scap, data, sizeof data, why, wcap) < 0) return -1;
+        if (sys_ops()->mount(src, p, "nfs", 0, data) == 0) {
+            if (own) snprintf(proto, pcap, "NFS %.*s", (int)strcspn(own + 5, ","), own + 5);
+            else snprintf(proto, pcap, "NFS %s", v);
+            return 0;
+        }
+        last = errno;
+        if (!nfs_try_older(last)) break;
+    }
+    errno = last;
+    return -1;
+}
+
+int sys_nas_mount(const config_nas_t *n, const char *target, char *msg, size_t cap, char *proto, size_t pcap)
+{
+    char why[200], ip[64], src[300], data[700], pr[16] = "";
     msg[0] = 0;
-    if (!sys_nas_support(n->type, why, sizeof why)) {
+    if (proto && pcap) proto[0] = 0;
+    int nfs = !strcmp(n->type, "nfs");
+    if (!sys_nas_support(n->type, nfs ? n->nfs_version : 0, why, sizeof why)) {
         snprintf(msg, cap, "%s", why);
         return -1;
     }
@@ -226,51 +283,66 @@ int sys_nas_mount(const config_nas_t *n, const char *target, char *msg, size_t c
         return -1;
     }
     if (resolve(n->server, ip, sizeof ip, why, sizeof why) < 0 ||
-        sys_nas_mount_args(n, ip, src, sizeof src, data, sizeof data, why, sizeof why) < 0) {
+        sys_nas_mount_args(n, ip, NULL, src, sizeof src, data, sizeof data, why, sizeof why) < 0) {
+        memset(data, 0, sizeof data);
         snprintf(msg, cap, "%s", why);
         return -1;
     }
     char p[512], out[256];
     sys_path(p, sizeof p, target);
-    if (mkdir(p, 0755) < 0 && errno != EEXIST) {
+    if (make_dirs(target) < 0) {
         snprintf(msg, cap, "cannot create %s: %s", target, strerror(errno));
         memset(data, 0, sizeof data);
         return -1;
     }
     /* The client is a module on the firmware's kernels, and nothing else
      * loads it. */
-    if (!strcmp(n->type, "cifs") ? !fs_registered("cifs") : have_module("nfsv3"))
-        sys_run(out, sizeof out, 30, "modprobe", !strcmp(n->type, "cifs") ? "cifs" : "nfsv3", NULL);
-    int rc = sys_ops()->mount(src, p, n->type, 0, data);
-    int e = errno, smb1 = 0;
-    memset(data, 0, sizeof data);
-    /* EINVAL says little: the kernel log says why. Only "Unknown vers="
-     * (a kernel without CONFIG_CIFS_SMB2) means SMB1 is all there is;
-     * then SMB1 is tried before anything is said. */
+    const char *mod = !nfs ? (fs_registered("cifs") ? NULL : "cifs")
+                    : n->nfs_version == 3 ? (have_module("nfsv3") ? "nfsv3" : NULL)
+                                          : (have_module("nfsv4") ? "nfsv4" : NULL);
+    if (mod) sys_run(out, sizeof out, 30, "modprobe", mod, NULL);
+    int rc, e, smb1 = 0;
     char klast[160] = "";
-    if (rc < 0 && e == EINVAL && !strcmp(n->type, "cifs")) {
-        kernel_says(klast, sizeof klast);
-        if (!strstr(n->options, "vers=") && strstr(klast, "Unknown vers=")) {
-            config_nas_t v1 = *n;
-            snprintf(v1.options, sizeof v1.options, "vers=1.0%s%.110s", n->options[0] ? "," : "", n->options);
-            if (sys_nas_mount_args(&v1, ip, src, sizeof src, data, sizeof data, why, sizeof why) == 0) {
-                rc = sys_ops()->mount(src, p, n->type, 0, data);
-                e = errno;
-                smb1 = 1;
-                if (rc < 0 && e == EINVAL) kernel_says(klast, sizeof klast);
-                else klast[0] = 0;
+    if (nfs) {
+        memset(data, 0, sizeof data);
+        rc = mount_nfs(n, ip, p, src, sizeof src, pr, sizeof pr, why, sizeof why);
+        e = errno;
+    } else {
+        rc = sys_ops()->mount(src, p, "cifs", 0, data);
+        e = errno;
+        memset(data, 0, sizeof data);
+        /* EINVAL says little: the kernel log says why. Only "Unknown vers="
+         * (a kernel without CONFIG_CIFS_SMB2) means SMB1 is all there is;
+         * then SMB1 is tried before anything is said. */
+        if (rc < 0 && e == EINVAL) {
+            kernel_says(klast, sizeof klast);
+            if (!strstr(n->options, "vers=") && strstr(klast, "Unknown vers=")) {
+                config_nas_t v1 = *n;
+                snprintf(v1.options, sizeof v1.options, "vers=1.0%s%.110s", n->options[0] ? "," : "", n->options);
+                if (sys_nas_mount_args(&v1, ip, NULL, src, sizeof src, data, sizeof data, why, sizeof why) == 0) {
+                    rc = sys_ops()->mount(src, p, "cifs", 0, data);
+                    e = errno;
+                    smb1 = 1;
+                    if (rc < 0 && e == EINVAL) kernel_says(klast, sizeof klast);
+                    else klast[0] = 0;
+                }
+                memset(data, 0, sizeof data);
+                memset(v1.password, 0, sizeof v1.password);
             }
-            memset(data, 0, sizeof data);
-            memset(v1.password, 0, sizeof v1.password);
         }
+        const char *own = strstr(n->options, "vers=");
+        if (smb1) snprintf(pr, sizeof pr, "SMB 1.0");
+        else if (own) snprintf(pr, sizeof pr, "SMB %.*s", (int)strcspn(own + 5, ","), own + 5);
+        else snprintf(pr, sizeof pr, "SMB 2.1");
     }
     if (rc < 0) {
         snprintf(msg, cap, "cannot mount %s: %s%s%.120s%s", src, mount_error(e), klast[0] ? " (kernel: " : "",
                  klast, klast[0] ? ")" : smb1 ? " (this kernel speaks SMB1 only: SMB2/3 need CONFIG_CIFS_SMB2)" : "");
         return -1;
     }
-    snprintf(msg, cap, "%s mounted at %s%s", src, target,
-             smb1 ? " with SMB1 (this kernel has no SMB2/3: CONFIG_CIFS_SMB2)" : "");
+    if (proto && pcap) snprintf(proto, pcap, "%s", pr);
+    snprintf(msg, cap, "%s mounted at %s, %s%s", src, target, pr,
+             smb1 ? " (SMB1 only: this kernel has no SMB2/3, CONFIG_CIFS_SMB2)" : "");
     return 0;
 }
 
@@ -303,7 +375,8 @@ int sys_nas_mounted(const char *target)
 int sys_nas_test(const config_nas_t *n, char *msg, size_t cap)
 {
     char m[300], p[512];
-    if (sys_nas_mount(n, SYS_NAS_TEST_DIR, m, sizeof m) < 0) {
+    char pr[16];
+    if (sys_nas_mount(n, SYS_NAS_TEST_DIR, m, sizeof m, pr, sizeof pr) < 0) {
         snprintf(msg, cap, "%s", m);
         rmdir(sys_path(p, sizeof p, SYS_NAS_TEST_DIR));
         return -1;
@@ -341,6 +414,6 @@ int sys_nas_test(const config_nas_t *n, char *msg, size_t cap)
         snprintf(msg, cap, "mounted, written and read, but %s", um);
         return -1;
     }
-    snprintf(msg, cap, "mounted, written to, read back and unmounted: it can be recorded onto");
+    snprintf(msg, cap, "%s: mounted, written to, read back and unmounted: it can be recorded onto", pr);
     return 0;
 }
