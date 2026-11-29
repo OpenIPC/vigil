@@ -15,6 +15,7 @@
 #include <mbedtls/gcm.h>
 #include <mbedtls/md.h>
 #include <mbedtls/pkcs5.h>
+#include <mbedtls/version.h>
 
 #include "config.h"
 #include "log.h"
@@ -325,10 +326,23 @@ int secret_is_export_sealed(const char *v)
 int secret_derive(const char *password, const unsigned char *salt, size_t salt_len, unsigned iterations,
                   unsigned char key[SECRET_KEY_LEN])
 {
+#if MBEDTLS_VERSION_NUMBER >= 0x03030000
     return mbedtls_pkcs5_pbkdf2_hmac_ext(MBEDTLS_MD_SHA256, (const unsigned char *)password, strlen(password), salt,
                                          salt_len, iterations, SECRET_KEY_LEN, key) == 0
                ? 0
                : -1;
+#else
+    /* mbedTLS before 3.3 (Debian's and Ubuntu's 2.28): the HMAC context is
+     * the caller's. */
+    mbedtls_md_context_t md;
+    mbedtls_md_init(&md);
+    int rc = mbedtls_md_setup(&md, mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), 1);
+    if (rc == 0)
+        rc = mbedtls_pkcs5_pbkdf2_hmac(&md, (const unsigned char *)password, strlen(password), salt, salt_len,
+                                       iterations, SECRET_KEY_LEN, key);
+    mbedtls_md_free(&md);
+    return rc == 0 ? 0 : -1;
+#endif
 }
 
 int secret_random(void *buf, size_t len) { return random_bytes(buf, len); }
