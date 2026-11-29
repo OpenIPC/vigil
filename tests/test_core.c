@@ -3821,7 +3821,7 @@ static void test_secrets(void)
     char dir[] = "/tmp/vigil-sec-XXXXXX", path[128];
     if (!mkdtemp(dir)) return;
     snprintf(path, sizeof path, "%s/vigil.yaml", dir);
-    write_file(path, "smtp:\n  server: mail.example.org\n  password: \"s3cret\"\nnas:\n  type: cifs\n");
+    write_file(path, "smtp:\n  server: mail.example.org\n  password: \"s3cret\"\nnas:\n  type: cifs\n  server: s\n  share: x\n");
     CHECK(config_init(path) == 0, "loaded");
     char *j = config_get_json("smtp", 1);
     CHECK(j && strstr(j, "\"password\":\t\"***\"") && !strstr(j, "s3cret"), "smtp password redacted: %s", j);
@@ -4230,6 +4230,84 @@ static void test_secret_cipher(const char *keydir)
     CHECK(secret_open("t:a", buf, out, sizeof out) == SECRET_OK && !strcmp(out, "pass word"), "the key again");
 }
 
+/* An older file's one network share (nas: type cifs|nfs|none, mounted
+ * at /mnt/nas) read as the list's share "nas" at /mnt/nas/nas, its
+ * password (sealed under config:nas.password) opened, the recording paths
+ * under /mnt/nas following it; rewritten in the list's form. */
+static void test_config_nas_upgrade(const char *path)
+{
+    char sealed[256], text[1024];
+    vigil_config_t d;
+    schema_errors_t e = { 0 };
+    CHECK(secret_seal("config:nas.password", "Old-Nas", sealed, sizeof sealed) == SECRET_OK, "sealed the old way");
+    snprintf(text, sizeof text,
+             "record:\n  path: /mnt/nas/rec\n"
+             "record_targets:\n  - id: share\n    path: /mnt/nas/rec2\n  - id: other\n    path: /mnt/nasty/rec\n"
+             "snapshot:\n  path: /mnt/nas\n"
+             "nas:\n  type: cifs\n  server: 10.0.0.5\n  share: rec\n  user: \"\"\n  password: \"%s\"\n"
+             "  options: vers=3.0\n", sealed);
+    CHECK(load_text(path, text, &d, &e) == 0, "an older file loads: %s", e.n ? e.e[0].msg : "");
+    CHECK(d.n_nas == 1 && !strcmp(d.nas[0].name, "nas") && !strcmp(d.nas[0].type, "smb") && d.nas[0].guest &&
+              !strcmp(d.nas[0].server, "10.0.0.5") && !strcmp(d.nas[0].share, "rec") &&
+              !strcmp(d.nas[0].options, "vers=3.0") && !strcmp(d.nas[0].password, "Old-Nas"),
+          "cifs without a user: the SMB guest share nas, its password opened (%d, %s, %s, %d, %s)", d.n_nas,
+          d.nas[0].name, d.nas[0].type, d.nas[0].guest, d.nas[0].password);
+    CHECK(!strcmp(d.record.path, "/mnt/nas/nas/rec") && !strcmp(d.rec_target[0].path, "/mnt/nas/nas/rec2") &&
+              !strcmp(d.rec_target[1].path, "/mnt/nasty/rec") && !strcmp(d.snapshot.path, "/mnt/nas/nas"),
+          "the paths under /mnt/nas follow it: %s %s %s %s", d.record.path, d.rec_target[0].path,
+          d.rec_target[1].path, d.snapshot.path);
+
+    CHECK(load_text(path, "nas:\n  type: nfs\n  server: nas.lan\n  share: /export/nvr\n", &d, &e) == 0 &&
+              d.n_nas == 1 && !strcmp(d.nas[0].type, "nfs") && d.nas[0].nfs_version == 3 && !d.nas[0].guest,
+          "NFS stays at version 3: %s %d", d.nas[0].type, d.nas[0].nfs_version);
+    CHECK(load_text(path, "nas:\n  type: cifs\n  server: nas.lan\n  share: rec\n  user: nvr\n", &d, &e) == 0 &&
+              d.n_nas == 1 && !d.nas[0].guest && !strcmp(d.nas[0].user, "nvr"), "SMB with a user");
+    CHECK(load_text(path, "record:\n  path: /mnt/nas/rec\nnas:\n  type: none\n  server: x\n", &d, &e) == 0 &&
+              d.n_nas == 0 && !strcmp(d.record.path, "/mnt/nas/rec"),
+          "none: no share, nothing moved (%d, %s)", d.n_nas, d.record.path);
+    CHECK(load_text(path, "nas:\n  - name: a\n    type: cifs\n    server: s\n    share: x\n    guest: true\n",
+                    &d, &e) == 0 && d.n_nas == 1 && !strcmp(d.nas[0].type, "smb") && d.nas[0].nfs_version == 4,
+          "a list's cifs is smb; NFS 4 by default: %s", e.n ? e.e[0].msg : d.nas[0].type);
+    CHECK(load_text(path, "nas:\n  - name: Bad.Name\n    server: s\n    share: x\n", &d, &e) < 0 &&
+              e.n && strstr(e.e[0].path, "nas[0].name"), "a name: a-z, 0-9, - and _");
+
+    /* config_init writes it back as a list, the password sealed anew. */
+    write_file(path, text);
+    CHECK(config_init(path) == 0, "the older file in force");
+    char *t = read_file(path);
+    CHECK(t && strstr(t, "  - name: nas") && strstr(t, "path: /mnt/nas/nas/rec") && !strstr(t, sealed) &&
+              !strstr(t, "Old-Nas") && strstr(t, "password: \"enc:v1:"),
+          "rewritten as a list:\n%s", t ? t : "");
+    free(t);
+    memset(&e, 0, sizeof e);
+    CHECK(config_load_file(path, &d, &e) == 0 && d.n_nas == 1 && !strcmp(d.nas[0].password, "Old-Nas"),
+          "and its password opens where it is now: %s", e.n ? e.e[0].msg : d.nas[0].password);
+
+    /* "***" is the stored share's of that name, wherever it is in the list. */
+    const char *two = "[{\"name\": \"b\", \"server\": \"s\", \"share\": \"x\", \"user\": \"u\", "
+                      "\"password\": \"B-Pass\"}, {\"name\": \"nas\", \"type\": \"cifs\", \"server\": \"10.0.0.5\", "
+                      "\"share\": \"rec\", \"guest\": true, \"password\": \"***\"}]";
+    memset(&e, 0, sizeof e);
+    CHECK(config_put_json("nas", two, strlen(two), &e) == CONFIG_OK, "two shares: %s", e.n ? e.e[0].msg : "");
+    config_get(&d);
+    CHECK(d.n_nas == 2 && !strcmp(d.nas[1].password, "Old-Nas") && !strcmp(d.nas[0].password, "B-Pass") &&
+              !strcmp(d.nas[1].type, "smb"), "*** kept by name, not by place");
+    const char *dup = "[{\"name\": \"b\", \"server\": \"s\", \"share\": \"x\", \"guest\": true}, "
+                      "{\"name\": \"b\", \"server\": \"s\", \"share\": \"y\", \"guest\": true}]";
+    memset(&e, 0, sizeof e);
+    CHECK(config_put_json("nas", dup, strlen(dup), &e) == CONFIG_EINVAL && e.n && !strcmp(e.e[0].path, "nas[1].name"),
+          "names unique: %s", e.n ? e.e[0].path : "");
+    const char *nouser = "[{\"name\": \"c\", \"server\": \"s\", \"share\": \"x\"}]";
+    memset(&e, 0, sizeof e);
+    CHECK(config_put_json("nas", nouser, strlen(nouser), &e) == CONFIG_EINVAL && e.n &&
+              !strcmp(e.e[0].path, "nas[0].user"), "SMB: a user or guest: %s", e.n ? e.e[0].path : "");
+    const char *renamed = "[{\"name\": \"z\", \"server\": \"s\", \"share\": \"x\", \"user\": \"u\", "
+                          "\"password\": \"***\"}]";
+    memset(&e, 0, sizeof e);
+    CHECK(config_put_json("nas", renamed, strlen(renamed), &e) == CONFIG_EINVAL && e.n &&
+              !strcmp(e.e[0].path, "nas[0].password"), "*** of a name not stored: send it");
+}
+
 /* The configuration's passwords: sealed in the file, themselves in memory. */
 static void test_config_seal(void)
 {
@@ -4247,7 +4325,9 @@ static void test_config_seal(void)
     for (int i = 0; i < 3; ++i) c.cameras[i].enabled = 1;
     snprintf(c.smtp.password, sizeof c.smtp.password, "Mail-Pa55");
     snprintf(c.ddns.password, sizeof c.ddns.password, "Ddns-Pa55");
-    snprintf(c.nas.password, sizeof c.nas.password, "Nass-Pa55");
+    c.n_nas = 1;
+    c.nas[0] = (config_nas_t){ .name = "nas", .type = "smb", .server = "10.0.0.5", .share = "rec", .user = "nvr",
+                               .password = "Nass-Pa55", .nfs_version = 4 };
     CHECK(config_save_file(path, &c, err, sizeof err) == 0, "save: %s", err);
     char *t = read_file(path);
     CHECK(t && !strstr(t, "Pa55") && strstr(t, "\"rtsp://admin:enc:v1:") && strstr(t, "password: \"enc:v1:") &&
@@ -4256,7 +4336,7 @@ static void test_config_seal(void)
     memset(&e, 0, sizeof e);
     CHECK(config_load_file(path, &d, &e) == 0 && !strcmp(d.cameras[0].url, c.cameras[0].url) &&
               !strcmp(d.cameras[0].sub_url, c.cameras[0].sub_url) && !strcmp(d.smtp.password, "Mail-Pa55") &&
-              !strcmp(d.ddns.password, "Ddns-Pa55") && !strcmp(d.nas.password, "Nass-Pa55") &&
+              !strcmp(d.ddns.password, "Ddns-Pa55") && !strcmp(d.nas[0].password, "Nass-Pa55") &&
               !strcmp(d.cameras[1].url, c.cameras[1].url),
           "read back as they were: %s", e.n ? e.e[0].msg : d.cameras[0].url);
 
@@ -4272,7 +4352,7 @@ static void test_config_seal(void)
             memcpy(q + 11, tmpv, lp);
             write_file(path, t);
             memset(&e, 0, sizeof e);
-            CHECK(config_load_file(path, &d, &e) == 0 && !d.nas.password[0] && !d.ddns.password[0] &&
+            CHECK(config_load_file(path, &d, &e) == 0 && !d.nas[0].password[0] && !d.ddns.password[0] &&
                       !strcmp(d.smtp.password, "Mail-Pa55"), "swapped between fields: neither opens");
         } else {
             CHECK(0, "nas and ddns sealed to different lengths (%zu, %zu)", lp, lq);
@@ -4295,6 +4375,10 @@ static void test_config_seal(void)
     CHECK(j && !strstr(j, "Old-") && !strstr(j, "enc:v1") && strstr(j, "admin:***@10.0.0.2"),
           "the API shows neither the password nor its sealed form");
     free(j);
+
+    char npath[160];
+    snprintf(npath, sizeof npath, "%s/nas.yaml", dir);
+    test_config_nas_upgrade(npath);
 
     /* Without the key (another board's file, the key deleted): the
      * passwords are unknown, the rest loads; nothing crashes. */
