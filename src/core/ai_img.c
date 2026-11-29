@@ -390,7 +390,9 @@ int ai_img_open(ai_img_store_t *s, const char *root, char *err, size_t cap)
 
 void ai_img_save(ai_img_store_t *s, int force, int64_t now_ms)
 {
-    if (!s->root[0] || (!s->dirty && !force) || (!force && now_ms - s->saved_ms < SAVE_MS && !s->dirty)) return;
+    /* A change of days at once; the newest day's growth at most once a
+     * minute (it is counted again at a start anyway). */
+    if (!s->root[0] || (!force && !s->dirty && now_ms - s->saved_ms < SAVE_MS)) return;
     char path[300], tmp[310];
     snprintf(path, sizeof path, "%s/days", s->root);
     snprintf(tmp, sizeof tmp, "%s.new", path);
@@ -545,6 +547,9 @@ int ai_img_put(ai_img_store_t *s, ai_img_rec_t *r, const void *full, size_t full
     uint64_t bytes = (uint64_t)r->full_len + r->target_len + (uint64_t)ll;
     day->bytes += bytes;
     day->n = (uint32_t)seq + 1;
+    /* Only the newest day is counted again at a start: another one (the
+     * clock set back) is saved now. */
+    if (day != &s->days[s->n_days - 1]) s->dirty = 1;
     s->used += bytes;
     ai_img_save(s, 0, now_ms);
     return 0;
@@ -685,8 +690,8 @@ static void look(void)
         limit = fl ? fl : ai_img_limit(G.st.root, pct, G.st.used, &share);
         if (fl) share = fl;
         if (!fl && limit < share)
-            snprintf(why, sizeof why, "%llu of the share's %llu MiB free: the recording pool was made before it "
-                     "and is not made smaller", (unsigned long long)(limit >> 20), (unsigned long long)(share >> 20));
+            snprintf(why, sizeof why, "only %llu of the share's %llu MiB free beside the recording pool (an older "
+                     "pool is not made smaller)", (unsigned long long)(limit >> 20), (unsigned long long)(share >> 20));
     }
     tell(why);
     publish();
