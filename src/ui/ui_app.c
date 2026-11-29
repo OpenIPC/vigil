@@ -324,6 +324,8 @@ void ui_popup_modal(void)
     if (g_popup) lv_obj_remove_event_cb(g_popup, popup_outside_cb);
 }
 
+lv_group_t *ui_popup_group(void) { return g_popup ? g_popup_group : NULL; }
+
 void ui_popup_focus_add(lv_obj_t *o)
 {
     if (g_popup_group) lv_group_add_obj(g_popup_group, o);
@@ -684,6 +686,8 @@ static const char *const k_help[][2] = {
     { "Left Right   Shift", "Back, on 10 s; with Shift 1 min" },
     { "Space   + -   , .", "Pause; slower, faster; a picture back, on" },
     { "Home End   PgUp PgDn", "The day's start, end; the day before, after" },
+    { "R   X   [ ]", "Backwards; stop; previous, next fragment" },
+    { "I O   A   S   Z", "Scissors' start, end; sound; snapshot; zoom" },
     { NULL, "PTZ" },
     { "Arrows   + -", "Move, zoom (while held)" },
     { "PgUp PgDn", "Focus far, near" },

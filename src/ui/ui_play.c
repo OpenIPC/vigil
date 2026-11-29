@@ -1,16 +1,18 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* ui_play.c — PLAYBACK (ui_play.h): the video of up to four cameras, a
- * calendar, the cameras to play, the transport and the day's timeline.
+/* ui_play.c — PLAYBACK (ui_play.h): the video of up to four cameras, the
+ * cameras to play, one bar of controls and four tracks.
  *
- *   +------------------------------------------------+-----------------+
- *   | < Back  Playback                        clock  |                 |
- *   +------------------------------------------------+-----------------+
- *   |                                                | calendar        |
- *   |   video: 1 camera, or 2..4 in 2x2              |                 |
- *   |                                                | cameras         |
- *   +------------------------------------------------+-----------------+
- *   | << |< > >| >>  1x   2026-11-28 14:37:12   24h 6h 1h 10m  In Out ...|
- *   | timeline: a row per camera, spans, events, the playhead            |
+ *   +--------------------------------------------------------------------+
+ *   | < Back  Playback  [1][2][3][4][5]...                         clock |
+ *   +--------------------------------------------------------------------+
+ *   |                                                                    |
+ *   |   video: 1 camera, or 2..4 in 2x2, the whole width                 |
+ *   |                                                                    |
+ *   +--------------------------------------------------------------------+
+ *   | > [] <| |< >| << >> 1x | spk --o-- | scissors | Auto | filter |    |
+ *   |   snapshot 24h                                 [cal 2026-11-26 14:37]|
+ *   | 1 ====green====[blue]=====[yellow]=====     |                       |
+ *   | 2 ...  four tracks, one bar each, the playhead across them         |
  *   +--------------------------------------------------------------------+
  *
  * The video tiles are holes in the UI layer the decoders show through
@@ -24,55 +26,63 @@
 #include <time.h>
 
 #include "hal_ui.h"
+#include "icons.h"
 #include "ui_app.h"
 #include "ui_calendar.h"
 #include "ui_play.h"
 #include "ui_theme.h"
 
-/* Geometry: the video at the left, the side panel at the right, the
- * transport and the timeline under both. The side panel, the transport
- * and the timeline take their size at the UI's size (ui_scale.h); the
- * video takes the rest of the screen: 880x495 (16:9) at 100 %, and about
- * 16:9 at the smaller sizes too, larger. Set by geo_set when the page is
- * built. */
+/* Geometry: the cameras in the header; the video the whole width, under
+ * it one bar of controls and the four tracks. The controls and the
+ * tracks take their size at the UI's size (ui_scale.h), the video the
+ * rest of the screen: 1268x570 at 1280x720 and 80 %. Set by geo_set when
+ * the page is built. */
 static struct {
     int vid_x, vid_y, vid_w, vid_h;
-    int side_x, side_w, tr_y, tl_y, tl_h, sw;
+    int tr_y, tl_y, tl_h, sw;
 } GEO;
 #define VID_X     GEO.vid_x
 #define VID_Y     GEO.vid_y
 #define VID_W     GEO.vid_w
 #define VID_H     GEO.vid_h
-#define SIDE_X    GEO.side_x
 #define TR_Y      GEO.tr_y
 #define TR_H      VG_SIZE_BUTTON
 #define TL_Y      GEO.tl_y
-#define TL_NAMES  UI_PX(112)            /* the timeline's column of names */
+#define TL_NAMES  UI_PX(28)             /* the tracks' numbers */
 #define TL_AXIS   UI_PX(18)
+#define TL_ROW    UI_PX(14)             /* a track's bar: about half the rows before (26) */
+#define TL_GAP    1
 #define POLL_MS   100
 #define DAY_REFRESH_MS 10000            /* today's spans grow while it is recorded */
 #define GAP_NOTE_MS    2500
 #define SEEK_S    10
 #define SEEK_BIG_S 60
-#define CAM_SQ    UI_PX(38)             /* a camera's square: eight to a row in the side panel */
-#define CAM_SQ_H  UI_PX(32)
+#define CAM_SQ    VG_SIZE_BUTTON        /* a camera's square in the header */
+#define FRAG_BACK_MS 2000               /* Previous this soon after a start: the one before */
 
 enum { PREF_AUTO, PREF_MAIN, PREF_SUB };
 enum { Z_24H, Z_6H, Z_1H, Z_10M, Z_N };
 static const long long k_zoom_ms[Z_N] = { 86400000LL, 6 * 3600000LL, 3600000LL, 600000LL };
 static const char *const k_zoom_name[Z_N] = { "24h", "6h", "1h", "10m" };
 
+/* The tracks' kinds: the filter's words and colours, in drawing order. */
+static const char *const k_kind_name[UI_PLAY_K_N] = { "Recording", "Alarm", "Motion", "Vehicle", "Human", "Animal" };
+static const uint32_t k_kind_rgb[UI_PLAY_K_N] = { VG_COLOR_REC,           VG_COLOR_TRACK_ALARM, VG_COLOR_TRACK_MOTION,
+                                                  VG_COLOR_TRACK_VEHICLE, VG_COLOR_TRACK_HUMAN, VG_COLOR_TRACK_ANIMAL };
+
 typedef struct {
     int ch;
     int pref;                           /* PREF_* */
 } sel_t;
 
-/* What was chosen, kept for the next opening. */
+/* What was chosen, kept for the next opening (the sound is muted at each). */
 static struct {
-    int   n;
-    sel_t sel[UI_PLAY_MAX];
-    int   zoom;
-} g_keep = { .zoom = Z_24H };
+    int      n;
+    sel_t    sel[UI_PLAY_MAX];
+    int      zoom;
+    unsigned filter;                    /* bit UI_PLAY_K_*: shown on the tracks */
+    int      volume;
+} g_keep = { .zoom = Z_24H, .filter = UI_PLAY_K_ALL, .volume = 80 };
 
 static const ui_play_src_t *g_src;
 
@@ -83,36 +93,38 @@ typedef struct {
     sel_t          sel[UI_PLAY_MAX];
     int            stream[UI_PLAY_MAX]; /* the stream each plays */
     int            speed, started;
-    int            cur;                 /* the tile Snapshot takes */
-    /* the day on the timeline */
+    int            cur;                 /* the chosen tile: Snapshot, Stream, the sound, Save */
+    /* the day on the tracks */
     long long      day0, day1;          /* local midnights */
     unsigned       q_id;
     int            q_wait;
     uint32_t       q_due;               /* lv_tick when today's spans are asked for again */
     ui_play_day_t *day;
     int            have_day;
-    /* the timeline's window */
+    /* the tracks' window */
     int            zoom;
     long long      view0, view_len;
     int            drag;
     long long      drag_ms;
-    long long      in_ms, out_ms;
+    long long      in_ms, out_ms;       /* the scissors' start and end; 0 not set */
     ui_play_status_t st;
     unsigned       gap_seen;
     uint32_t       gap_until;
     int            snap_id;
+    int            heard;               /* the tile whose sound plays, -1 muted (as the source said) */
     /* widgets */
-    lv_obj_t      *video, *tile[UI_PLAY_MAX], *tile_name[UI_PLAY_MAX], *tile_state[UI_PLAY_MAX];
+    lv_obj_t      *video, *tile[UI_PLAY_MAX], *tile_state[UI_PLAY_MAX];
     lv_obj_t      *note, *empty;
-    ui_cal_t      *cal;
+    ui_cal_t      *cal;                 /* the calendar, while its popup is open */
     lv_obj_t      *cams;
     int            n_cams;
     int            cam_ch[UI_MAX_CHANNELS];
     lv_obj_t      *cam_btn[UI_MAX_CHANNELS];
-    lv_obj_t      *b_stream;            /* the chosen tile's stream: Auto, Main, Sub */
-    lv_obj_t      *b_play, *b_slower, *b_faster, *b_back, *b_fwd;
-    lv_obj_t      *speed_lbl, *time_lbl, *zoom_btn[Z_N], *b_in, *b_out, *b_snap, *b_backup, *b_audio;
-    int            heard;               /* the tile whose sound plays, -1 none (as the source said) */
+    lv_obj_t      *b_play, *b_stop, *b_rev, *b_prev, *b_next, *b_slower, *b_faster, *speed_lbl;
+    lv_obj_t      *b_mute, *vol;
+    lv_obj_t      *b_scis, *scis, *ta_in, *ta_out, *b_save;
+    lv_obj_t      *b_stream, *b_filter, *filter_lbl, *b_snap, *b_zoom, *b_date, *date_lbl;
+    lv_obj_t      *filter_row[UI_PLAY_K_N + 1];
     lv_obj_t      *tl;
     /* the pictures of the event the pointer is on (card_sync) */
     lv_obj_t      *card, *card_pic[2];
@@ -182,6 +194,58 @@ static void hm_text(long long t_ms, int secs, char *buf, size_t cap)
     else snprintf(buf, cap, "%02d:%02d", tm.tm_hour, tm.tm_min);
 }
 
+/* "HH:MM[:SS]" (any separators), or "HHMM[SS]", on day `day0`: Unix ms,
+ * or -1. */
+static long long parse_hms(const char *s, long long day0)
+{
+    int v[3] = { 0, 0, 0 }, groups = 0, len[3] = { 0, 0, 0 }, in = 0;
+    for (; *s; ++s) {
+        if (*s < '0' || *s > '9') {
+            in = 0;
+            continue;
+        }
+        if (!in && groups++ == 3) return -1;
+        in = 1;
+        if (++len[groups - 1] > 6) return -1;
+        v[groups - 1] = v[groups - 1] * 10 + (*s - '0');
+    }
+    if (!groups) return -1;
+    if (groups == 1 && (len[0] == 4 || len[0] == 6)) {      /* HHMM, HHMMSS */
+        int x = v[0];
+        if (len[0] == 6) {
+            v[2] = x % 100;
+            x /= 100;
+        }
+        v[1] = x % 100;
+        v[0] = x / 100;
+    } else if (groups == 1 && len[0] > 2) {
+        return -1;
+    }
+    if (v[0] > 23 || v[1] > 59 || v[2] > 59) return -1;
+    return day0 + ((long long)v[0] * 3600 + v[1] * 60 + v[2]) * 1000;
+}
+
+/* ---- speeds ------------------------------------------------------------------------------ */
+
+/* Forward, in quarters (playback.h's play_speeds): 1/4x .. 4x every
+ * picture, 8x .. 64x every picture while the decoder keeps up, 128x
+ * keyframes. Backwards the same from 1x, keyframes. */
+static const int k_mag[] = { 1, 2, 4, 8, 16, 32, 64, 128, 256, 512 };
+#define N_MAG   (int)(sizeof k_mag / sizeof k_mag[0])
+#define REV_MIN 2                       /* backwards from 1x (k_mag[2]) */
+#define FAST    (8 * UI_PLAY_Q)         /* from here Auto plays the sub-stream */
+
+static int speed_step(int speed, int dir)
+{
+    int a = speed < 0 ? -speed : speed, i = 0;
+    while (i < N_MAG - 1 && k_mag[i] < a) ++i;
+    i += dir;
+    int lo = speed < 0 ? REV_MIN : 0;
+    if (i < lo) i = lo;
+    if (i >= N_MAG) i = N_MAG - 1;
+    return speed < 0 ? -k_mag[i] : k_mag[i];
+}
+
 static void speed_text(int speed, char *out, size_t cap)
 {
     int a = speed < 0 ? -speed : speed;
@@ -190,47 +254,25 @@ static void speed_text(int speed, char *out, size_t cap)
     else snprintf(out, cap, "%s1/%dx", sign, UI_PLAY_Q / a);
 }
 
-/* The speeds, as playback.h's play_speeds: reverse keyframes, 1/4x..4x
- * every picture, 8x..64x keyframes. */
-static const int k_speeds[] = { -256, -128, -64, -32, -16, -8, -4, 1, 2, 4, 8, 16, 32, 64, 128, 256 };
-#define N_SPEEDS (int)(sizeof k_speeds / sizeof k_speeds[0])
-
-static int speed_step(int speed, int dir)
-{
-    int i = 0;
-    while (i < N_SPEEDS - 1 && k_speeds[i] < speed) ++i;
-    i += dir;
-    return k_speeds[i < 0 ? 0 : i >= N_SPEEDS ? N_SPEEDS - 1 : i];
-}
-
 /* ---- the tracks ---------------------------------------------------------------------- */
 
 /* Sub where it was recorded that day when more than one camera plays (a
- * quarter of the video each: what the live view shows small tiles with),
- * else main; or what was chosen. */
+ * quarter of the video each: what the live view shows small tiles with)
+ * or at 8x and faster (every picture from a sub-stream is what a decoder
+ * can keep up with, and a quarter of the reading), else main; or what was
+ * chosen. */
 static int stream_for(const pg_t *g, const sel_t *s)
 {
     if (s->pref == PREF_MAIN) return 0;
     if (s->pref == PREF_SUB) return 1;
-    if (g->n < 2 || !g->src->days) return 0;
+    int a = g->speed < 0 ? -g->speed : g->speed;
+    if ((g->n < 2 && a < FAST) || !g->src->days) return 0;
     time_t t = (time_t)(g->day0 / 1000);
     struct tm tm;
     localtime_r(&t, &tm);
     uint32_t m = 0;
     if (g->src->days(1u << s->ch, 1, tm.tm_year + 1900, tm.tm_mon + 1, &m) < 0) return 0;
     return (m >> (tm.tm_mday - 1)) & 1;
-}
-
-/* Each tile's camera, its stream, and the speaker on the one heard. */
-static void tile_names(pg_t *g)
-{
-    for (int i = 0; i < g->n && i < UI_PLAY_MAX; ++i) {
-        char name[40], label[56];
-        ui_chan_ref(g->sel[i].ch, name, sizeof name);
-        snprintf(label, sizeof label, "%s  %s%s", name, g->stream[i] ? "sub" : "main",
-                 i == g->heard ? "  " LV_SYMBOL_VOLUME_MAX : "");
-        ui_outlined_set_text(g->tile_name[i], label);
-    }
 }
 
 static void tiles_place(pg_t *g)
@@ -249,14 +291,14 @@ static void tiles_place(pg_t *g)
         else r[i] = (ui_rect_t){ VID_X + (i % 2) * hw, VID_Y + (i / 2) * hh, hw, hh };
         lv_obj_set_pos(t, r[i].x - VID_X, r[i].y - VID_Y);
         lv_obj_set_size(t, r[i].w, r[i].h);
+        lv_obj_set_style_border_width(t, i == g->cur && g->n > 1 ? 2 : 0, 0);
     }
-    tile_names(g);
     if (g->n) lv_obj_add_flag(g->empty, LV_OBJ_FLAG_HIDDEN);
     else lv_obj_remove_flag(g->empty, LV_OBJ_FLAG_HIDDEN);
     if (g->src->tiles) g->src->tiles(r, g->n);
 }
 
-static void day_ask(pg_t *g);
+static void cams_sync(pg_t *g);
 
 /* Play the chosen cameras from `at` (the clock kept, paused or not). */
 static void restart(pg_t *g, long long at)
@@ -279,6 +321,18 @@ static void restart(pg_t *g, long long at)
     g->st.paused = paused;
 }
 
+/* The streams Auto picks changed (another speed): played again from the clock. */
+static void restreams(pg_t *g)
+{
+    for (int i = 0; i < g->n; ++i)
+        if (stream_for(g, &g->sel[i]) != g->stream[i]) {
+            restart(g, g->st.pos_ms);
+            cams_sync(g);
+            lv_obj_invalidate(g->tl);
+            return;
+        }
+}
+
 /* ---- the day ------------------------------------------------------------------------- */
 
 static unsigned sel_mask(const pg_t *g)
@@ -292,11 +346,22 @@ static unsigned sel_mask(const pg_t *g)
 
 static void cal_marks(pg_t *g)
 {
+    if (!g->cal) return;
     int y, m;
     ui_cal_month(g->cal, &y, &m);
     uint32_t mask = 0;
     if (g->src->days) g->src->days(sel_mask(g), -1, y, m, &mask);
     ui_cal_marks(g->cal, mask);
+}
+
+static void cal_show(pg_t *g)
+{
+    if (!g->cal) return;
+    long ymd = ymd_of(g->day0);
+    ui_cal_show(g->cal, (int)(ymd / 10000), (int)(ymd / 100 % 100));
+    ui_cal_select(g->cal, ymd, ymd);
+    ui_cal_today(g->cal, ymd_of(now_ms()));
+    cal_marks(g);
 }
 
 static void day_ask(pg_t *g)
@@ -316,21 +381,26 @@ static void day_ask(pg_t *g)
 
 static void view_follow(pg_t *g, long long pos, int force);
 
-/* Show day `day0` (a local midnight) on the timeline and the calendar. */
+/* Show day `day0` (a local midnight) on the tracks. */
 static void day_set(pg_t *g, long long day0)
 {
     g->day0 = day0;
     g->day1 = day_add(day0, 1);
-    long ymd = ymd_of(day0);
-    ui_cal_show(g->cal, (int)(ymd / 10000), (int)(ymd / 100 % 100));
-    ui_cal_select(g->cal, ymd, ymd);
-    ui_cal_today(g->cal, ymd_of(now_ms()));
-    cal_marks(g);
+    cal_show(g);
     view_follow(g, g->st.pos_ms, 1);
     day_ask(g);
 }
 
-/* ---- the timeline ------------------------------------------------------------------------ */
+/* The day's data of track `i`'s camera: its index in g->day, -1 none. */
+static int day_k(const pg_t *g, int i)
+{
+    if (!g->have_day || i < 0 || i >= g->n) return -1;
+    for (int j = 0; j < g->day->n_ch; ++j)
+        if (g->day->ch[j] == g->sel[i].ch) return j;
+    return -1;
+}
+
+/* ---- the tracks ------------------------------------------------------------------------ */
 
 static void view_follow(pg_t *g, long long pos, int force)
 {
@@ -363,14 +433,6 @@ static long long t_of(const pg_t *g, const lv_area_t *a, int x)
     return g->view0 + (long long)(x - tl_x0(a)) * g->view_len / (w ? w : 1);
 }
 
-static lv_color_t ev_color(int type)
-{
-    static const uint32_t c[] = { VG_COLOR_EV_MOTION, VG_COLOR_EV_HUMAN,      VG_COLOR_EV_FACE,   VG_COLOR_EV_VEHICLE,
-                                  VG_COLOR_EV_LINE,   VG_COLOR_EV_INTRUSION,  VG_COLOR_EV_VIDEO_LOSS,
-                                  VG_COLOR_EV_TAMPER, VG_COLOR_EV_ALARM_IN,   VG_COLOR_EV_OTHER,  VG_COLOR_EV_DISK };
-    return lv_color_hex(type >= 0 && type < (int)(sizeof c / sizeof c[0]) ? c[type] : VG_COLOR_EV_OTHER);
-}
-
 static void rect(lv_layer_t *layer, int x1, int y1, int x2, int y2, lv_color_t c, lv_opa_t opa)
 {
     if (x2 < x1 || y2 < y1) return;
@@ -383,18 +445,27 @@ static void rect(lv_layer_t *layer, int x1, int y1, int x2, int y2, lv_color_t c
     lv_draw_rect(layer, &d, &a);
 }
 
-static void text(lv_layer_t *layer, int x, int y, int w, const char *s, lv_color_t c, lv_text_align_t align)
+static void text_in(lv_layer_t *layer, const lv_font_t *f, int x, int y, int w, const char *s, lv_color_t c,
+                    lv_text_align_t align)
 {
     lv_draw_label_dsc_t d;
     lv_draw_label_dsc_init(&d);
     d.color = c;
-    d.font = VG_FONT_SM_LV;
+    d.font = f;
     d.text = s;
     d.text_local = 1;
     d.align = align;
-    lv_area_t a = { x, y, x + w - 1, y + VG_FONT_SM + 2 };
+    lv_area_t a = { x, y, x + w - 1, y + lv_font_get_line_height(f) };
     lv_draw_label(layer, &d, &a);
 }
+
+static void text(lv_layer_t *layer, int x, int y, int w, const char *s, lv_color_t c, lv_text_align_t align)
+{
+    text_in(layer, VG_FONT_SM_LV, x, y, w, s, c, align);
+}
+
+/* The tracks' numbers: a font no taller than a track. */
+static const lv_font_t *num_font(void) { return ui_scale_pct >= 100 ? &lv_font_montserrat_12 : &lv_font_montserrat_10; }
 
 /* The axis' ticks: the step between labelled ones and between plain ones. */
 static void axis_steps(long long len, long long *label, long long *tick)
@@ -405,14 +476,20 @@ static void axis_steps(long long len, long long *label, long long *tick)
     else *label = 60000LL, *tick = 30000LL;
 }
 
-/* The rows' height and the first one's top. */
-static int tl_rows(const pg_t *g, const lv_area_t *a, int *ry0)
+/* The first track's top; each is TL_ROW high, TL_GAP apart. */
+static int tl_ry0(const lv_area_t *a) { return a->y1 + TL_AXIS + 2; }
+#define ROW_Y(ry0, i) ((ry0) + (i) * (TL_ROW + TL_GAP))
+
+/* [from, to) on track row y: clipped to the view, at least 2 px wide. */
+static void bar(const pg_t *g, lv_layer_t *layer, const lv_area_t *a, int y, long long from, long long to,
+                lv_color_t c, lv_opa_t opa)
 {
-    int rows = g->n ? g->n : 1;
-    int rh = (lv_area_get_height(a) - TL_AXIS - VG_SPACE_XS) / rows;
-    if (rh > UI_PX(26)) rh = UI_PX(26);
-    *ry0 = a->y1 + TL_AXIS + 2;
-    return rh;
+    long long v1 = g->view0 + g->view_len;
+    if (to < g->view0 || from > v1) return;
+    int xa = x_of(g, a, from > g->view0 ? from : g->view0);
+    int xb = x_of(g, a, to < v1 ? to : v1);
+    if (xb < xa + 1) xb = xa + 1;
+    rect(layer, xa, y, xb, y + TL_ROW - 1, c, opa);
 }
 
 static void tl_draw_cb(lv_event_t *e)
@@ -423,9 +500,7 @@ static void tl_draw_cb(lv_event_t *e)
     lv_area_t a;
     lv_obj_get_coords(o, &a);
     int x0 = tl_x0(&a), x1 = x0 + tl_w(&a);
-    int rows = g->n ? g->n : 1, ry0;
-    int rh = tl_rows(g, &a, &ry0);
-    rect(layer, x0, ry0, x1, ry0 + rows * rh - 2, UI_C(PANEL2), LV_OPA_COVER);
+    int ry0 = tl_ry0(&a), ry1 = ROW_Y(ry0, UI_PLAY_MAX) - TL_GAP;
 
     /* the axis: local times */
     long long lab, tick;
@@ -443,74 +518,68 @@ static void tl_draw_cb(lv_event_t *e)
         }
     }
 
-    /* each camera: its name, its spans, its events */
-    for (int i = 0; i < g->n; ++i) {
-        int y = ry0 + i * rh;
-        char name[40];
-        ui_chan_ref(g->sel[i].ch, name, sizeof name);
-        text(layer, a.x1 + VG_SPACE_XS, y + (rh - VG_FONT_SM) / 2 - 2, TL_NAMES - VG_SPACE_SM, name,
-             i == g->cur ? UI_C(TEXT) : UI_C(TEXT2), LV_TEXT_ALIGN_LEFT);
-        if (!g->have_day) continue;
-        int k = -1;
-        for (int j = 0; j < g->day->n_ch; ++j)
-            if (g->day->ch[j] == g->sel[i].ch) k = j;
+    /* Four tracks, one bar each: the recording, then the events' kinds
+     * over it in their order (k_kind_rgb), those the filter shows. */
+    unsigned f = g_keep.filter;
+    for (int i = 0; i < UI_PLAY_MAX; ++i) {
+        int y = ROW_Y(ry0, i);
+        rect(layer, x0, y, x1, y + TL_ROW - 1, UI_C(PANEL2), LV_OPA_COVER);
+        if (i >= g->n) continue;
+        char num[16];
+        snprintf(num, sizeof num, "%d", g->sel[i].ch + 1);
+        if (i == g->cur && g->n > 1) rect(layer, a.x1 + 1, y, a.x1 + UI_PX(3), y + TL_ROW - 1, UI_C(ACCENT), LV_OPA_COVER);
+        const lv_font_t *nf = num_font();
+        text_in(layer, nf, a.x1 + UI_PX(4), y + (TL_ROW - lv_font_get_line_height(nf)) / 2, TL_NAMES - UI_PX(6), num,
+                i == g->cur ? UI_C(TEXT) : UI_C(TEXT2), LV_TEXT_ALIGN_CENTER);
+        int k = day_k(g, i);
         if (k < 0) continue;
         int s = g->stream[i];
-        lv_color_t sc = s ? UI_C(REC_SUB) : UI_C(REC);
-        /* The other stream's video, a line under the row: where Main (or
-         * Sub) would play what this one has not. */
-        for (int j = 0; j < g->day->n_spans[k][!s]; ++j) {
-            const ui_play_span_t *sp = &g->day->spans[k][!s][j];
-            if (sp->to_ms <= g->view0 || sp->from_ms >= g->view0 + g->view_len) continue;
-            int xa = x_of(g, &a, sp->from_ms > g->view0 ? sp->from_ms : g->view0);
-            int xb = x_of(g, &a, sp->to_ms < g->view0 + g->view_len ? sp->to_ms : g->view0 + g->view_len);
-            rect(layer, xa, y + rh - 2, xb > xa ? xb : xa, y + rh - 1, s ? UI_C(REC) : UI_C(REC_SUB), LV_OPA_COVER);
+        if (f & 1u << UI_PLAY_K_REC) {
+            /* The other stream's video dim under this one's: where Main
+             * (or Sub) would play what this one has not. */
+            for (int j = 0; j < g->day->n_spans[k][!s]; ++j)
+                bar(g, layer, &a, y, g->day->spans[k][!s][j].from_ms, g->day->spans[k][!s][j].to_ms, UI_C(REC),
+                    LV_OPA_40);
+            for (int j = 0; j < g->day->n_spans[k][s]; ++j)
+                bar(g, layer, &a, y, g->day->spans[k][s][j].from_ms, g->day->spans[k][s][j].to_ms, UI_C(REC),
+                    LV_OPA_COVER);
         }
-        for (int j = 0; j < g->day->n_spans[k][s]; ++j) {
-            const ui_play_span_t *sp = &g->day->spans[k][s][j];
-            if (sp->to_ms <= g->view0 || sp->from_ms >= g->view0 + g->view_len) continue;
-            int xa = x_of(g, &a, sp->from_ms > g->view0 ? sp->from_ms : g->view0);
-            int xb = x_of(g, &a, sp->to_ms < g->view0 + g->view_len ? sp->to_ms : g->view0 + g->view_len);
-            rect(layer, xa, y + UI_PX(6), xb > xa ? xb : xa, y + rh - 3, sc, LV_OPA_COVER);   /* clear of the 2 px line */
-        }
-        for (int j = 0; j < g->day->n_events; ++j) {
-            const ui_play_event_t *ev = &g->day->ev[j];
-            if (ev->ch != g->sel[i].ch) continue;
-            long long end = ev->t_ms + ev->dur_ms;
-            if (end < g->view0 || ev->t_ms > g->view0 + g->view_len) continue;
-            int xa = x_of(g, &a, ev->t_ms > g->view0 ? ev->t_ms : g->view0);
-            int xb = x_of(g, &a, end < g->view0 + g->view_len ? end : g->view0 + g->view_len);
-            if (xb < xa + 1) xb = xa + 1;
-            rect(layer, xa, y, xb, y + UI_PX(4), ev_color(ev->type), LV_OPA_COVER);
+        for (int kind = UI_PLAY_K_ALARM; kind < UI_PLAY_K_N; ++kind) {
+            if (!(f & 1u << kind)) continue;
+            for (int j = 0; j < g->day->n_events; ++j) {
+                const ui_play_event_t *ev = &g->day->ev[j];
+                if (ev->kind != kind || (ev->ch != g->sel[i].ch && ev->ch >= 0)) continue;
+                bar(g, layer, &a, y, ev->t_ms, ev->t_ms + ev->dur_ms, lv_color_hex(k_kind_rgb[kind]), LV_OPA_COVER);
+            }
         }
     }
-    if (!g->n) text(layer, x0, ry0 + 2, x1 - x0, "Choose the cameras to play on the right", UI_C(TEXT2),
+    if (!g->n) text(layer, x0, ry0 + 2, x1 - x0, "Choose the cameras to play at the top", UI_C(TEXT2),
                     LV_TEXT_ALIGN_CENTER);
 
-    /* In and Out */
+    /* the scissors' start and end */
     if (g->in_ms && g->out_ms > g->in_ms) {
         int xa = x_of(g, &a, g->in_ms < g->view0 ? g->view0 : g->in_ms);
         int xb = x_of(g, &a, g->out_ms > g->view0 + g->view_len ? g->view0 + g->view_len : g->out_ms);
-        rect(layer, xa, ry0, xb, ry0 + rows * rh - 2, UI_C(ACCENT), LV_OPA_30);
+        rect(layer, xa, ry0, xb, ry1, UI_C(ACCENT), LV_OPA_30);
     }
-    if (g->in_ms >= g->view0 && g->in_ms <= g->view0 + g->view_len) {
+    if (g->in_ms && g->in_ms >= g->view0 && g->in_ms <= g->view0 + g->view_len) {
         int x = x_of(g, &a, g->in_ms);
-        rect(layer, x, ry0 - 2, x + 1, ry0 + rows * rh, UI_C(ACCENT), LV_OPA_COVER);
+        rect(layer, x, ry0 - 2, x + 1, ry1 + 1, UI_C(ACCENT), LV_OPA_COVER);
     }
-    if (g->out_ms >= g->view0 && g->out_ms <= g->view0 + g->view_len) {
+    if (g->out_ms && g->out_ms >= g->view0 && g->out_ms <= g->view0 + g->view_len) {
         int x = x_of(g, &a, g->out_ms);
-        rect(layer, x - 1, ry0 - 2, x, ry0 + rows * rh, UI_C(ACCENT), LV_OPA_COVER);
+        rect(layer, x - 1, ry0 - 2, x, ry1 + 1, UI_C(ACCENT), LV_OPA_COVER);
     }
 
-    /* the playhead, and where a drag would take it */
+    /* the playhead across the four, and where a drag would take it */
     long long ph = g->st.pos_ms;
     if (g->started && ph >= g->view0 && ph <= g->view0 + g->view_len) {
         int x = x_of(g, &a, ph);
-        rect(layer, x - 1, a.y1 + TL_AXIS - UI_PX(8), x, ry0 + rows * rh, UI_C(PLAYHEAD), LV_OPA_COVER);
+        rect(layer, x - 1, a.y1 + TL_AXIS - UI_PX(8), x, ry1, UI_C(PLAYHEAD), LV_OPA_COVER);
     }
     if (g->drag) {
         int x = x_of(g, &a, g->drag_ms);
-        rect(layer, x, a.y1 + TL_AXIS - UI_PX(8), x, ry0 + rows * rh, UI_C(ACCENT), LV_OPA_COVER);
+        rect(layer, x, a.y1 + TL_AXIS - UI_PX(8), x, ry1, UI_C(ACCENT), LV_OPA_COVER);
         char b[16];
         hm_text(g->drag_ms, 1, b, sizeof b);
         int lw = UI_PX(70);
@@ -532,6 +601,8 @@ static void seek_to(pg_t *g, long long t)
     lv_obj_invalidate(g->tl);
 }
 
+static void choose_tile(pg_t *g, int i);
+
 static void tl_press_cb(lv_event_t *e)
 {
     pg_t *g = lv_event_get_user_data(e);
@@ -542,6 +613,12 @@ static void tl_press_cb(lv_event_t *e)
     lv_indev_get_point(in, &p);
     lv_area_t a;
     lv_obj_get_coords(g->tl, &a);
+    /* On a track's number: that tile chosen. */
+    if (p.x < tl_x0(&a) && !g->drag) {
+        int ry0 = tl_ry0(&a), row = p.y >= ry0 ? (p.y - ry0) / (TL_ROW + TL_GAP) : -1;
+        if (code == LV_EVENT_RELEASED && row >= 0 && row < g->n) choose_tile(g, row);
+        return;
+    }
     long long t = t_of(g, &a, p.x);
     if (code == LV_EVENT_PRESSED || code == LV_EVENT_PRESSING) {
         g->drag = 1;
@@ -561,38 +638,54 @@ static void zoom_set(pg_t *g, int z)
     if (z < 0) z = 0;
     if (z >= Z_N) z = Z_N - 1;
     g->zoom = g_keep.zoom = z;
-    for (int i = 0; i < Z_N; ++i) {
-        if (i == z) lv_obj_add_state(g->zoom_btn[i], LV_STATE_CHECKED);
-        else lv_obj_remove_state(g->zoom_btn[i], LV_STATE_CHECKED);
-    }
+    char t[24];
+    snprintf(t, sizeof t, "%s " LV_SYMBOL_DOWN, k_zoom_name[z]);
+    lv_label_set_text(ui_btn_label(g->b_zoom), t);
     view_follow(g, g->started ? g->st.pos_ms : g->day0, 1);
     lv_obj_invalidate(g->tl);
 }
 
-static void zoom_cb(lv_event_t *e)
+/* ---- the controls ---------------------------------------------------------------------- */
+
+static void icon_set(lv_obj_t *btn, const lv_image_dsc_t *img)
 {
-    pg_t *g = G;
-    int z = (int)(intptr_t)lv_event_get_user_data(e);
-    if (g) zoom_set(g, z);
+    lv_obj_t *i = lv_obj_get_child(btn, 0);
+    if (i && lv_obj_check_type(i, &lv_image_class)) lv_image_set_src(i, ui_icon_at(img, ui_scale_pct));
 }
 
-/* ---- the transport --------------------------------------------------------------------- */
+static void on_off(lv_obj_t *o, int on)
+{
+    if (on) lv_obj_add_state(o, LV_STATE_CHECKED);
+    else lv_obj_remove_state(o, LV_STATE_CHECKED);
+}
+
+static void scis_sync(pg_t *g)
+{
+    char b[16];
+    if (g->in_ms) hm_text(g->in_ms, 1, b, sizeof b);
+    else b[0] = 0;
+    if (lv_group_get_focused(g->page->group) != g->ta_in) lv_textarea_set_text(g->ta_in, b);
+    if (g->out_ms) hm_text(g->out_ms, 1, b, sizeof b);
+    else b[0] = 0;
+    if (lv_group_get_focused(g->page->group) != g->ta_out) lv_textarea_set_text(g->ta_out, b);
+}
 
 static void transport_sync(pg_t *g)
 {
     char sp[24], t[64];
     speed_text(g->speed, sp, sizeof sp);
-    /* Keyframes only, said: the picture jumps. */
-    lv_label_set_text_fmt(g->speed_lbl, "%s%s", sp, g->speed < 0 || g->speed > 4 * UI_PLAY_Q ? " key" : "");
-    lv_label_set_text(ui_btn_label(g->b_play), g->st.paused || !g->started ? LV_SYMBOL_PLAY : LV_SYMBOL_PAUSE);
+    /* Keyframes, said: the picture jumps (backwards, 128x, or a decoder
+     * that could not keep up with every picture). */
+    int keys = g->started && !g->st.paused ? g->st.keyframes : g->speed < 0 || g->speed > 64 * UI_PLAY_Q;
+    lv_label_set_text_fmt(g->speed_lbl, "%s%s", sp, keys ? " keyframes" : "");
+    lv_obj_set_style_text_font(g->speed_lbl, keys ? VG_FONT_SM_LV : VG_FONT_MD_LV, 0);
+    lv_obj_set_style_text_color(g->speed_lbl, g->st.fell_back && keys ? UI_C(WARN) : UI_C(TEXT), 0);
+    icon_set(g->b_play, g->st.paused || !g->started ? &ui_icon_tb_play : &ui_icon_tb_pause);
+    on_off(g->b_rev, g->speed < 0);
     if (g->started) time_text(g->st.pos_ms, 1, t, sizeof t);
-    else snprintf(t, sizeof t, "-");
-    lv_label_set_text(g->time_lbl, t);
-    lv_obj_t *st_dep[] = { g->b_back, g->b_fwd };
-    for (int i = 0; i < 2; ++i) {
-        if (g->started && g->st.paused) lv_obj_remove_state(st_dep[i], LV_STATE_DISABLED);
-        else lv_obj_add_state(st_dep[i], LV_STATE_DISABLED);
-    }
+    else time_text(g->day0, 0, t, sizeof t);
+    lv_label_set_text(g->date_lbl, t);
+    icon_set(g->b_mute, g->heard >= 0 ? &ui_icon_audio : &ui_icon_tb_mute);
 }
 
 static void do_pause(pg_t *g, int on)
@@ -603,12 +696,23 @@ static void do_pause(pg_t *g, int on)
     transport_sync(g);
 }
 
-static void do_speed(pg_t *g, int dir)
+static void speed_to(pg_t *g, int speed)
 {
-    g->speed = speed_step(g->speed, dir);
+    g->speed = speed;
     if (g->started && g->src->speed) g->src->speed(g->speed);
     if (g->st.paused) do_pause(g, 0);
+    restreams(g);
     transport_sync(g);
+}
+
+static void do_speed(pg_t *g, int dir) { speed_to(g, speed_step(g->speed, dir)); }
+
+/* Backwards and forwards again, at the same speed (backwards from 1x). */
+static void do_reverse(pg_t *g)
+{
+    int a = g->speed < 0 ? -g->speed : g->speed;
+    if (g->speed > 0 && a < UI_PLAY_Q) a = UI_PLAY_Q;
+    speed_to(g, g->speed > 0 ? -a : a);
 }
 
 static void do_step(pg_t *g, int dir)
@@ -616,6 +720,71 @@ static void do_step(pg_t *g, int dir)
     if (!g->started || !g->src->step) return;
     g->src->step(dir);
     g->st.paused = 1;
+    transport_sync(g);
+}
+
+static void do_play(pg_t *g)
+{
+    if (!g->started) restart(g, g->st.pos_ms ? g->st.pos_ms : now_ms() - 300000);
+    else do_pause(g, !g->st.paused);
+}
+
+/* The day's first video of the cameras played (their streams), 0 none. */
+static long long first_video(const pg_t *g)
+{
+    long long first = 0;
+    for (int i = 0; i < g->n; ++i) {
+        int k = day_k(g, i), s = g->stream[i];
+        if (k >= 0 && g->day->n_spans[k][s] && (!first || g->day->spans[k][s][0].from_ms < first))
+            first = g->day->spans[k][s][0].from_ms;
+    }
+    return first;
+}
+
+/* Stop: paused at the scissors' start, else the day's first video. */
+static void do_stop(pg_t *g)
+{
+    long long at = g->in_ms ? g->in_ms : first_video(g);
+    if (!at) at = g->day0;
+    if (!g->started) {
+        g->st.pos_ms = at;
+        lv_obj_invalidate(g->tl);
+        return;
+    }
+    do_pause(g, 1);
+    seek_to(g, at);
+    transport_sync(g);
+}
+
+/* The previous or next start of a recorded span or of an event (of the
+ * kinds shown) of the cameras played, on the day shown. */
+static void do_fragment(pg_t *g, int dir)
+{
+    if (!g->started) return;
+    long long pos = g->st.pos_ms, best = 0;
+    long long lo = pos - FRAG_BACK_MS, hi = pos + 500;
+    unsigned f = g_keep.filter;
+#define CONSIDER(t)                                                                                \
+    do {                                                                                           \
+        long long t_ = (t);                                                                        \
+        if (dir > 0 ? t_ > hi && (!best || t_ < best) : t_ < lo && (!best || t_ > best)) best = t_; \
+    } while (0)
+    for (int i = 0; i < g->n; ++i) {
+        int k = day_k(g, i), s = g->stream[i];
+        if (k < 0) continue;
+        if (f & 1u << UI_PLAY_K_REC)
+            for (int j = 0; j < g->day->n_spans[k][s]; ++j) CONSIDER(g->day->spans[k][s][j].from_ms);
+        for (int j = 0; j < g->day->n_events; ++j) {
+            const ui_play_event_t *ev = &g->day->ev[j];
+            if (ev->ch == g->sel[i].ch && ev->kind > UI_PLAY_K_REC && (f & 1u << ev->kind)) CONSIDER(ev->t_ms);
+        }
+    }
+#undef CONSIDER
+    if (!best) {
+        ui_toast(UI_TOAST_WARN, "%s", dir > 0 ? "Nothing more this day" : "Nothing before this day");
+        return;
+    }
+    seek_to(g, best);
     transport_sync(g);
 }
 
@@ -629,6 +798,14 @@ static void do_snapshot(pg_t *g)
     if (g->snap_id < 0) ui_toast(UI_TOAST_WARN, "Snapshot: busy, try again");
 }
 
+static void scis_show(pg_t *g, int on)
+{
+    on_off(g->b_scis, on);
+    if (on) lv_obj_remove_flag(g->scis, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(g->scis, LV_OBJ_FLAG_HIDDEN);
+}
+
+/* The scissors' start (out 0) or end from the clock; the two in order. */
 static void do_mark(pg_t *g, int out)
 {
     if (!g->started) return;
@@ -639,10 +816,12 @@ static void do_mark(pg_t *g, int out)
         g->in_ms = g->out_ms;
         g->out_ms = t;
     }
+    scis_show(g, 1);
+    scis_sync(g);
     lv_obj_invalidate(g->tl);
 }
 
-/* What Back up takes: the chosen tile's camera and stream, In..Out. */
+/* What Save takes: the chosen tile's camera and stream, start..end. */
 static struct { int ch, stream; long long from, to; } g_bak;
 
 static void backup_now(void *arg)
@@ -652,7 +831,7 @@ static void backup_now(void *arg)
                      (unsigned long long)g_bak.to * 1000, NULL);
 }
 
-/* In..Out of the chosen tile's camera to the backup jobs (BACKUP's
+/* Start..end of the chosen tile's camera to the backup jobs (BACKUP's
  * Jobs follows it), as the live view's Back up CAM n does. */
 static void do_backup(pg_t *g)
 {
@@ -661,7 +840,8 @@ static void do_backup(pg_t *g)
         return;
     }
     if (!g->n || !g->in_ms || g->out_ms <= g->in_ms) {
-        ui_toast(UI_TOAST_WARN, "Back up: mark In and Out on the timeline first");
+        ui_toast(UI_TOAST_WARN, "Save: set the start and the end first");
+        scis_show(g, 1);
         return;
     }
     g_bak.ch = g->sel[g->cur].ch;
@@ -671,52 +851,327 @@ static void do_backup(pg_t *g)
     ui_with_perm(UI_PERM_BACKUP, backup_now, NULL);
 }
 
-/* The chosen tile's recorded sound on HDMI, or off: one at a time, as
- * live (the camera heard before is heard again when the page closes). */
-static void do_audio(pg_t *g)
+/* The chosen tile's recorded sound on HDMI (sound on), or none (muted):
+ * one at a time, as live (the camera heard before is heard again when
+ * the page closes). */
+static int sound_on(pg_t *g, int quiet)
 {
-    if (!g->src->audio || !g->started || g->cur >= g->n) return;
-    if (g->heard == g->cur) {
-        g->src->audio(-1, 0);
-        g->heard = -1;
-        return;
-    }
+    if (!g->src->audio || !g->started || g->cur >= g->n) return -1;
     if (g->cur < g->st.n && !g->st.t[g->cur].acodec[0]) {
-        char name[40];
-        ui_chan_ref(g->sel[g->cur].ch, name, sizeof name);
-        ui_toast(UI_TOAST_WARN, "No sound recorded for %s here", name);
-        return;
+        if (!quiet) ui_toast(UI_TOAST_WARN, "No sound recorded for CAM%d here", g->sel[g->cur].ch + 1);
+        return -1;
     }
-    if (g->src->audio(g->cur, 1) < 0) ui_toast(UI_TOAST_WARN, "Sound: this recorder has no output for it");
-    else g->heard = g->cur;
+    if (g->src->volume) g->src->volume(g_keep.volume);
+    if (g->src->audio(g->cur, 1) < 0) {
+        if (!quiet) ui_toast(UI_TOAST_WARN, "Sound: this recorder has no output for it");
+        return -1;
+    }
+    g->heard = g->cur;
+    return 0;
 }
 
-enum { ACT_PLAY = 1, ACT_SLOWER, ACT_FASTER, ACT_BACK, ACT_FWD, ACT_IN, ACT_OUT, ACT_SNAP, ACT_BACKUP, ACT_AUDIO };
+static void sound_off(pg_t *g)
+{
+    if (g->src->audio && g->heard >= 0) g->src->audio(-1, 0);
+    g->heard = -1;
+}
+
+static void do_mute(pg_t *g)
+{
+    if (g->heard >= 0) sound_off(g);
+    else sound_on(g, 0);
+    transport_sync(g);
+}
+
+static void vol_cb(lv_event_t *e)
+{
+    pg_t *g = G;
+    if (!g) return;
+    g_keep.volume = lv_slider_get_value(g->vol);
+    if (lv_event_get_code(e) == LV_EVENT_VALUE_CHANGED) {
+        if (g->src->volume) g->src->volume(g_keep.volume);
+        return;
+    }
+    /* Let go: a volume chosen while muted is heard. */
+    if (g->heard < 0 && g_keep.volume > 0 && sound_on(g, 0) == 0) transport_sync(g);
+}
+
+enum {
+    ACT_PLAY = 1, ACT_STOP, ACT_REV, ACT_PREV, ACT_NEXT, ACT_SLOWER, ACT_FASTER, ACT_MUTE, ACT_SCIS, ACT_SAVE,
+    ACT_SNAP,
+};
 
 static void act_cb(lv_event_t *e)
 {
     pg_t *g = G;
     if (!g) return;
     switch ((int)(intptr_t)lv_event_get_user_data(e)) {
-    case ACT_PLAY:
-        if (!g->started) restart(g, g->st.pos_ms ? g->st.pos_ms : now_ms() - 300000);
-        else do_pause(g, !g->st.paused);
-        break;
+    case ACT_PLAY: do_play(g); break;
+    case ACT_STOP: do_stop(g); break;
+    case ACT_REV: do_reverse(g); break;
+    case ACT_PREV: do_fragment(g, -1); break;
+    case ACT_NEXT: do_fragment(g, 1); break;
     case ACT_SLOWER: do_speed(g, -1); break;
     case ACT_FASTER: do_speed(g, 1); break;
-    case ACT_BACK: do_step(g, -1); break;
-    case ACT_FWD: do_step(g, 1); break;
-    case ACT_IN: do_mark(g, 0); break;
-    case ACT_OUT: do_mark(g, 1); break;
+    case ACT_MUTE: do_mute(g); break;
+    case ACT_SCIS: scis_show(g, lv_obj_has_flag(g->scis, LV_OBJ_FLAG_HIDDEN)); break;
+    case ACT_SAVE: do_backup(g); break;
     case ACT_SNAP: do_snapshot(g); break;
-    case ACT_BACKUP: do_backup(g); break;
-    case ACT_AUDIO: do_audio(g); break;
+    }
+}
+
+/* A field of the scissors: a click takes the clock; typed (with a
+ * keyboard: Tab to it), Enter or leaving it takes what was typed. */
+static void ta_click_cb(lv_event_t *e)
+{
+    pg_t *g = G;
+    if (g) do_mark(g, lv_event_get_target(e) == g->ta_out);
+}
+
+static void ta_done_cb(lv_event_t *e)
+{
+    pg_t *g = G;
+    if (!g) return;
+    lv_obj_t *ta = lv_event_get_target(e);
+    long long t = parse_hms(lv_textarea_get_text(ta), g->day0);
+    if (t >= 0) {
+        if (ta == g->ta_out) g->out_ms = t;
+        else g->in_ms = t;
+        if (g->in_ms && g->out_ms && g->out_ms < g->in_ms) {
+            long long x = g->in_ms;
+            g->in_ms = g->out_ms;
+            g->out_ms = x;
+        }
+    } else if (lv_textarea_get_text(ta)[0]) {
+        ui_toast(UI_TOAST_WARN, "A time is HH:MM:SS");
+    }
+    if (lv_event_get_code(e) == LV_EVENT_READY) lv_group_focus_next(g->page->group);
+    scis_sync(g);
+    lv_obj_invalidate(g->tl);
+}
+
+/* ---- the drop-downs: stream, events, zoom, day --------------------------------------------- */
+
+static const char *const k_pref_name[] = { "Auto", "Main", "Sub" };
+
+/* A drop-down's popup over the control bar, from button `b`. */
+static lv_obj_t *drop_open(lv_obj_t *b, int w)
+{
+    lv_area_t a;
+    lv_obj_get_coords(b, &a);
+    lv_point_t at = { a.x1, a.y1 };
+    return ui_popup_open(&at, w);
+}
+
+/* ... placed above it, once filled. */
+static void drop_place(lv_obj_t *b, lv_obj_t *panel, lv_obj_t *first)
+{
+    lv_area_t a;
+    lv_obj_get_coords(b, &a);
+    lv_obj_update_layout(panel);
+    lv_point_t at = { a.x1, a.y1 - lv_obj_get_height(panel) - VG_SPACE_XS };
+    if (first) ui_popup_focus(panel, first, LV_GRIDNAV_CTRL_NONE);
+    ui_popup_place(&at);
+}
+
+static lv_obj_t *drop_item(lv_obj_t *panel, const char *t, int on, lv_event_cb_t cb, int v)
+{
+    lv_obj_t *b = ui_btn(panel, NULL, t);
+    lv_obj_set_width(b, LV_PCT(100));
+    lv_obj_set_flex_align(b, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    on_off(b, on);
+    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, (void *)(intptr_t)v);
+    return b;
+}
+
+static void stream_pick_cb(lv_event_t *e)
+{
+    pg_t *g = G;
+    int v = (int)(intptr_t)lv_event_get_user_data(e);
+    ui_popup_close();
+    if (!g || g->cur >= g->n) return;
+    g->sel[g->cur].pref = v;
+    restart(g, g->started ? g->st.pos_ms : now_ms() - 300000);
+    cams_sync(g);
+    lv_obj_invalidate(g->tl);
+}
+
+static void stream_cb(lv_event_t *e)
+{
+    pg_t *g = G;
+    if (!g) return;
+    if (g->cur >= g->n) {
+        ui_toast(UI_TOAST_WARN, "Choose a camera first");
+        return;
+    }
+    lv_obj_t *b = lv_event_get_target(e);
+    lv_obj_t *panel = drop_open(b, 150);
+    char t[32];
+    snprintf(t, sizeof t, "CAM%d's stream", g->sel[g->cur].ch + 1);
+    ui_label(panel, t, VG_FONT_SM_LV, UI_C(TEXT2));
+    lv_obj_t *first = NULL;
+    for (int i = 0; i < 3; ++i) {
+        lv_obj_t *it = drop_item(panel, k_pref_name[i], g->sel[g->cur].pref == i, stream_pick_cb, i);
+        if (g->sel[g->cur].pref == i || !first) first = it;
+    }
+    drop_place(b, panel, first);
+}
+
+static void filter_sync(pg_t *g)
+{
+    unsigned f = g_keep.filter;
+    int n = 0;
+    for (int k = 0; k < UI_PLAY_K_N; ++k) n += f >> k & 1;
+    char t[24];
+    if (n == UI_PLAY_K_N) snprintf(t, sizeof t, "All");
+    else snprintf(t, sizeof t, "%d of %d", n, UI_PLAY_K_N);
+    lv_label_set_text(g->filter_lbl, t);
+    for (int i = 0; i <= UI_PLAY_K_N; ++i) {
+        if (!g->filter_row[i]) continue;
+        int on = i == 0 ? f == UI_PLAY_K_ALL : (int)(f >> (i - 1) & 1);
+        lv_obj_t *cb = lv_obj_get_child(g->filter_row[i], 0);
+        if (on) lv_obj_add_state(cb, LV_STATE_CHECKED);
+        else lv_obj_remove_state(cb, LV_STATE_CHECKED);
+    }
+    lv_obj_invalidate(g->tl);
+}
+
+static void filter_pick_cb(lv_event_t *e)
+{
+    pg_t *g = G;
+    if (!g) return;
+    int i = (int)(intptr_t)lv_event_get_user_data(e);
+    if (i == 0) g_keep.filter = g_keep.filter == UI_PLAY_K_ALL ? 0 : UI_PLAY_K_ALL;
+    else g_keep.filter ^= 1u << (i - 1);
+    filter_sync(g);
+}
+
+static void filter_gone_cb(lv_event_t *e)
+{
+    pg_t *g = G;
+    if (g) memset(g->filter_row, 0, sizeof g->filter_row);
+    (void)e;
+}
+
+/* The events shown: a box per kind with its colour, and All. */
+static void filter_cb(lv_event_t *e)
+{
+    pg_t *g = G;
+    if (!g) return;
+    lv_obj_t *b = lv_event_get_target(e);
+    lv_obj_t *panel = drop_open(b, 190);
+    lv_obj_add_event_cb(panel, filter_gone_cb, LV_EVENT_DELETE, NULL);
+    for (int i = 0; i <= UI_PLAY_K_N; ++i) {
+        lv_obj_t *row = ui_btn(panel, NULL, i ? k_kind_name[i - 1] : "All");
+        lv_obj_set_width(row, LV_PCT(100));
+        lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_column(row, VG_SPACE_SM, 0);
+        lv_obj_set_style_bg_color(row, UI_C(PANEL), 0);
+        lv_obj_set_style_border_width(row, 0, 0);
+        lv_obj_t *cb = lv_checkbox_create(row);
+        lv_checkbox_set_text(cb, "");
+        lv_obj_remove_flag(cb, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_remove_flag(cb, LV_OBJ_FLAG_CLICK_FOCUSABLE);
+        lv_obj_move_to_index(cb, 0);
+        if (i) {
+            lv_obj_t *sw = lv_obj_create(row);
+            ui_plain(sw);
+            ui_inert(sw);
+            lv_obj_set_size(sw, UI_PX(18), UI_PX(12));
+            lv_obj_set_style_bg_color(sw, lv_color_hex(k_kind_rgb[i - 1]), 0);
+            lv_obj_set_style_bg_opa(sw, LV_OPA_COVER, 0);
+            lv_obj_move_to_index(sw, 1);
+        }
+        lv_obj_add_event_cb(row, filter_pick_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+        g->filter_row[i] = row;
+    }
+    filter_sync(g);
+    drop_place(b, panel, g->filter_row[0]);
+}
+
+static void zoom_pick_cb(lv_event_t *e)
+{
+    pg_t *g = G;
+    ui_popup_close();
+    if (g) zoom_set(g, (int)(intptr_t)lv_event_get_user_data(e));
+}
+
+static void zoom_cb(lv_event_t *e)
+{
+    pg_t *g = G;
+    if (!g) return;
+    lv_obj_t *b = lv_event_get_target(e);
+    lv_obj_t *panel = drop_open(b, 100);
+    lv_obj_t *first = NULL;
+    for (int i = 0; i < Z_N; ++i) {
+        lv_obj_t *it = drop_item(panel, k_zoom_name[i], g->zoom == i, zoom_pick_cb, i);
+        if (g->zoom == i) first = it;
+    }
+    drop_place(b, panel, first);
+}
+
+static void popup_close_async(void *arg)
+{
+    (void)arg;
+    ui_popup_close();
+}
+
+static void cal_day_cb(void *user, int y, int m, int d)
+{
+    pg_t *g = user;
+    struct tm tm = { .tm_year = y - 1900, .tm_mon = m - 1, .tm_mday = d, .tm_isdst = -1 };
+    long long day0 = (long long)mktime(&tm) * 1000;
+    /* Closed once the calendar's click is over: it is the calendar's. */
+    lv_async_call(popup_close_async, NULL);
+    day_set(g, day0);
+    /* From the day's start: the player goes on to its first video. */
+    if (g->started) seek_to(g, day0);
+    else if (g->n) restart(g, day0);
+    transport_sync(g);
+}
+
+static void cal_month_cb(void *user, int y, int m)
+{
+    (void)y;
+    (void)m;
+    cal_marks(user);
+}
+
+static void cal_gone_cb(lv_event_t *e)
+{
+    (void)e;
+    if (G) G->cal = NULL;
+}
+
+/* The day: a month in a popup, the days with video of the chosen
+ * cameras marked. */
+static void date_cb(lv_event_t *e)
+{
+    pg_t *g = G;
+    if (!g) return;
+    lv_obj_t *b = lv_event_get_target(e);
+    lv_obj_t *panel = drop_open(b, 340);
+    lv_obj_set_style_pad_all(panel, 0, 0);
+    lv_obj_set_style_border_width(panel, 0, 0);
+    ui_cal_cb_t cb = { cal_day_cb, cal_month_cb, g };
+    g->cal = ui_cal_create(panel, ui_popup_group(), 44, 30, &cb);
+    lv_obj_set_width(panel, LV_SIZE_CONTENT);
+    lv_obj_add_event_cb(ui_cal_obj(g->cal), cal_gone_cb, LV_EVENT_DELETE, NULL);
+    cal_show(g);
+    lv_obj_update_layout(panel);
+    lv_area_t a;
+    lv_obj_get_coords(b, &a);
+    lv_point_t at = { a.x2 - lv_obj_get_width(panel), a.y1 - lv_obj_get_height(panel) - VG_SPACE_XS };
+    ui_popup_place(&at);
+    long ymd = ymd_of(g->day0);
+    lv_obj_t *day = ui_cal_day_obj(g->cal, (int)(ymd % 100));
+    if (day) {
+        ui_gridnav_focus(lv_obj_get_parent(day), day);
+        ui_popup_focus_obj(lv_obj_get_parent(day));
     }
 }
 
 /* ---- the cameras ----------------------------------------------------------------------- */
-
-static const char *const k_pref_name[] = { "Auto", "Main", "Sub" };
 
 static int sel_index(const pg_t *g, int ch)
 {
@@ -727,24 +1182,14 @@ static int sel_index(const pg_t *g, int ch)
 
 static void cams_sync(pg_t *g)
 {
-    for (int k = 0; k < g->n_cams; ++k) {
-        int i = sel_index(g, g->cam_ch[k]);
-        if (i >= 0) lv_obj_add_state(g->cam_btn[k], LV_STATE_CHECKED);
-        else lv_obj_remove_state(g->cam_btn[k], LV_STATE_CHECKED);
-    }
-    /* The stream playing is on its tile; here, what was chosen for the
-     * chosen tile's camera. */
-    if (g->b_stream) {
-        char t[40];
-        if (g->cur < g->n) {
-            char cam[16];
-            ui_chan_ref(g->sel[g->cur].ch, cam, sizeof cam);
-            snprintf(t, sizeof t, "%s: %s", cam, k_pref_name[g->sel[g->cur].pref]);
-        } else {
-            snprintf(t, sizeof t, "%s", k_pref_name[PREF_AUTO]);
-        }
-        lv_label_set_text(ui_btn_label(g->b_stream), t);
-    }
+    for (int k = 0; k < g->n_cams; ++k) on_off(g->cam_btn[k], sel_index(g, g->cam_ch[k]) >= 0);
+    /* The chosen tile's: what was chosen, and for Auto what it plays. */
+    char t[40];
+    if (g->cur < g->n && g->sel[g->cur].pref == PREF_AUTO)
+        snprintf(t, sizeof t, "Auto (%s) " LV_SYMBOL_DOWN, g->stream[g->cur] ? "sub" : "main");
+    else
+        snprintf(t, sizeof t, "%s " LV_SYMBOL_DOWN, k_pref_name[g->cur < g->n ? g->sel[g->cur].pref : PREF_AUTO]);
+    lv_label_set_text(ui_btn_label(g->b_stream), t);
 }
 
 static void cam_cb(lv_event_t *e)
@@ -756,6 +1201,7 @@ static void cam_cb(lv_event_t *e)
     if (i >= 0) {
         memmove(&g->sel[i], &g->sel[i + 1], (size_t)(g->n - i - 1) * sizeof g->sel[0]);
         --g->n;
+        if (g->heard >= 0) sound_off(g);
     } else if (g->n >= UI_PLAY_MAX) {
         ui_toast(UI_TOAST_WARN, "At most %d cameras at once (the decoders)", UI_PLAY_MAX);
         cams_sync(g);
@@ -765,44 +1211,20 @@ static void cam_cb(lv_event_t *e)
     }
     restart(g, at);
     cams_sync(g);
-    cal_marks(g);
     day_ask(g);
+    transport_sync(g);
 }
 
-/* Stream: the chosen tile's camera's, Auto -> Main -> Sub. */
-static void str_cb(lv_event_t *e)
+/* The chosen tile: Snapshot, Stream and Save take it, the sound follows it. */
+static void choose_tile(pg_t *g, int i)
 {
-    (void)e;
-    pg_t *g = G;
-    if (!g) return;
-    int i = g->cur;
-    if (i < 0 || i >= g->n) {
-        ui_toast(UI_TOAST_WARN, "Choose a camera first");
-        return;
-    }
-    g->sel[i].pref = (g->sel[i].pref + 1) % 3;
-    restart(g, g->started ? g->st.pos_ms : now_ms() - 300000);
+    if (i < 0 || i >= g->n) return;
+    g->cur = i;
+    for (int k = 0; k < UI_PLAY_MAX; ++k) lv_obj_set_style_border_width(g->tile[k], k == g->cur && g->n > 1 ? 2 : 0, 0);
+    if (g->heard >= 0 && g->heard != i && sound_on(g, 1) < 0) sound_off(g);
+    lv_obj_invalidate(g->tl);
     cams_sync(g);
-}
-
-/* ---- the calendar's answers ------------------------------------------------------------- */
-
-static void cal_day_cb(void *user, int y, int m, int d)
-{
-    pg_t *g = user;
-    struct tm tm = { .tm_year = y - 1900, .tm_mon = m - 1, .tm_mday = d, .tm_isdst = -1 };
-    long long day0 = (long long)mktime(&tm) * 1000;
-    day_set(g, day0);
-    /* From the day's start: the player goes on to its first video. */
-    if (g->started) seek_to(g, day0);
-    else if (g->n) restart(g, day0);
-}
-
-static void cal_month_cb(void *user, int y, int m)
-{
-    (void)y;
-    (void)m;
-    cal_marks(user);
+    transport_sync(g);
 }
 
 /* ---- polling ----------------------------------------------------------------------------- */
@@ -818,7 +1240,7 @@ static const char *state_word(int s)
     }
 }
 
-/* ---- an event's pictures over the timeline ----------------------------------------------- */
+/* ---- an event's pictures over the tracks ------------------------------------------------- */
 
 #define CARD_FW  UI_PX(176)             /* the frame's room, 16:9 */
 #define CARD_FH  UI_PX(99)
@@ -843,13 +1265,13 @@ static const ui_play_event_t *hovered(pg_t *g, int *x)
     if (!g->have_day || !ui_pointer(&p) || ui_popup_is_open()) return NULL;
     lv_obj_get_coords(g->tl, &a);
     if (p.x < tl_x0(&a) || p.x > a.x2 || p.y < a.y1 || p.y > a.y2) return NULL;
-    int ry0, rh = tl_rows(g, &a, &ry0), row = rh > 0 && p.y >= ry0 ? (p.y - ry0) / rh : -1;
+    int ry0 = tl_ry0(&a), row = p.y >= ry0 ? (p.y - ry0) / (TL_ROW + TL_GAP) : -1;
     if (row < 0 || row >= g->n) return NULL;
     const ui_play_event_t *best = NULL;
     int bd = HOVER_PX + 1;
     for (int j = 0; j < g->day->n_events; ++j) {
         const ui_play_event_t *ev = &g->day->ev[j];
-        if (!ev->img || !ev->img_pics || ev->ch != g->sel[row].ch) continue;
+        if (!ev->img || !ev->img_pics || ev->ch != g->sel[row].ch || !(g_keep.filter & 1u << ev->kind)) continue;
         int xa = x_of(g, &a, ev->t_ms), xb = x_of(g, &a, ev->t_ms + ev->dur_ms);
         int d = p.x < xa ? xa - p.x : p.x > xb ? p.x - xb : 0;
         if (d < bd) {
@@ -915,20 +1337,23 @@ static void card_sync(pg_t *g)
             snprintf(key, sizeof key, "img:%llu:t", ev->img);
             card_pic(g, 1, row, ev->img_pics & UI_AI_PIC_FULL ? CARD_TW : CARD_FW, CARD_FH, key);
         }
-        static const char *const kind[] = { "Motion", "Person", "Face", "Vehicle", "Line crossed", "Intrusion",
-                                            "Video loss", "Tamper", "Alarm input", "Other", "Disk" };
+        static const char *const kind[] = { "Motion",     "Person", "Face",        "Vehicle", "Line crossed",
+                                            "Intrusion",  "Video loss", "Tamper",  "Alarm input",
+                                            "Other",      "Disk",   "Plate",       "Animal" };
         char cap[96], hm[16];
         hm_text(ev->t_ms, 1, hm, sizeof hm);
         if (ev->plate) snprintf(cap, sizeof cap, "%s   Plate %s", hm, ev->text[0] ? ev->text : "");
-        else snprintf(cap, sizeof cap, "%s   %s", hm, ev->type >= 0 && ev->type <= 10 ? kind[ev->type] : "Event");
+        else
+            snprintf(cap, sizeof cap, "%s   %s", hm,
+                     ev->type >= 0 && ev->type < (int)(sizeof kind / sizeof kind[0]) ? kind[ev->type] : "Event");
         ui_label(g->card, cap, VG_FONT_SM_LV, UI_C(TEXT));
         lv_obj_update_layout(g->card);
         int w = lv_obj_get_width(g->card), h = lv_obj_get_height(g->card);
         int cx = x - w / 2, sw = lv_display_get_horizontal_resolution(NULL);
         if (cx + w > sw - VG_SPACE_SM) cx = sw - VG_SPACE_SM - w;
         if (cx < VG_SPACE_SM) cx = VG_SPACE_SM;
-        /* Over the video's bottom, above the transport: the timeline and
-         * its buttons stay to be used. */
+        /* Over the video's bottom, above the controls: the tracks and the
+         * controls stay to be used. */
         lv_obj_set_pos(g->card, cx, TR_Y - h - VG_SPACE_XS);
         lv_obj_move_foreground(g->card);
     }
@@ -985,13 +1410,7 @@ static void poll_cb(lv_timer_t *t)
         if (w[0]) lv_obj_remove_flag(g->tile_state[i], LV_OBJ_FLAG_HIDDEN);
         else lv_obj_add_flag(g->tile_state[i], LV_OBJ_FLAG_HIDDEN);
     }
-    /* The sound: the tile heard says so, the button too. */
-    if (g->st.audio_slot != g->heard) {
-        g->heard = g->st.audio_slot;
-        tile_names(g);
-    }
-    if (g->b_audio)
-        lv_label_set_text(ui_btn_label(g->b_audio), g->heard >= 0 ? LV_SYMBOL_VOLUME_MAX : LV_SYMBOL_MUTE);
+    g->heard = g->st.audio_slot;
     /* A gap jumped: said for a moment. */
     if (g->st.gap_seq != g->gap_seen) {
         g->gap_seen = g->st.gap_seq;
@@ -1034,8 +1453,7 @@ int ui_play_key(uint32_t key, unsigned mods)
     long long pos = g->st.pos_ms;
     switch (key) {
     case ' ':
-        if (!g->started) restart(g, pos ? pos : now_ms() - 300000);
-        else do_pause(g, !g->st.paused);
+        do_play(g);
         return 1;
     case LV_KEY_LEFT:
     case LV_KEY_RIGHT:
@@ -1055,6 +1473,16 @@ int ui_play_key(uint32_t key, unsigned mods)
     case '_':
         do_speed(g, -1);
         return 1;
+    case 'r':
+        do_reverse(g);
+        return 1;
+    case 'x':
+        do_stop(g);
+        return 1;
+    case '[':
+    case ']':
+        do_fragment(g, key == '[' ? -1 : 1);
+        return 1;
     case LV_KEY_HOME:
         seek_to(g, g->day0);
         return 1;
@@ -1073,6 +1501,7 @@ int ui_play_key(uint32_t key, unsigned mods)
         long long d = day_add(g->day0, key == UI_KEY_PGUP ? -1 : 1);
         day_set(g, d);
         seek_to(g, d);
+        transport_sync(g);
         return 1;
     }
     case ',':
@@ -1087,7 +1516,7 @@ int ui_play_key(uint32_t key, unsigned mods)
         do_snapshot(g);
         return 1;
     case 'a':
-        do_audio(g);
+        do_mute(g);
         return 1;
     case 'z':
         zoom_set(g, (g->zoom + 1) % Z_N);
@@ -1110,25 +1539,83 @@ int ui_play_wheel(int steps)
 
 /* ---- the page ---------------------------------------------------------------------------- */
 
-static lv_obj_t *tbtn(lv_obj_t *row, lv_group_t *grp, const char *sym, const char *txt, int act, int w)
+/* A square button with an icon, in the controls. */
+static lv_obj_t *ibtn(lv_obj_t *row, lv_group_t *grp, const lv_image_dsc_t *img, int act)
 {
-    lv_obj_t *b = ui_btn(row, sym, txt);
-    if (w) lv_obj_set_width(b, UI_PX(w));
-    lv_obj_set_height(b, TR_H - UI_PX(4));
-    lv_obj_add_event_cb(b, act_cb, LV_EVENT_CLICKED, (void *)(intptr_t)act);
+    lv_obj_t *b = ui_btn(row, NULL, NULL);
+    lv_obj_delete(lv_obj_get_child(b, 0));
+    lv_obj_set_size(b, TR_H, TR_H);
+    lv_obj_set_style_pad_all(b, 0, 0);
+    lv_obj_set_style_min_height(b, 0, 0);
+    lv_obj_center(ui_icon(b, img, VG_COLOR_TEXT));
+    if (act) lv_obj_add_event_cb(b, act_cb, LV_EVENT_CLICKED, (void *)(intptr_t)act);
     lv_group_add_obj(grp, b);
     return b;
+}
+
+/* A drop-down's button: its text, a small arrow. */
+static lv_obj_t *dbtn(lv_obj_t *row, lv_group_t *grp, const char *t, lv_event_cb_t cb)
+{
+    lv_obj_t *b = ui_btn(row, NULL, t);
+    lv_obj_set_height(b, TR_H);
+    lv_obj_set_style_min_height(b, 0, 0);
+    lv_obj_set_style_pad_hor(b, VG_SPACE_SM, 0);
+    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, NULL);
+    lv_group_add_obj(grp, b);
+    return b;
+}
+
+/* A thin line between the groups. */
+static void divider(lv_obj_t *row)
+{
+    lv_obj_t *d = lv_obj_create(row);
+    ui_plain(d);
+    ui_inert(d);
+    lv_obj_set_size(d, 1, TR_H - UI_PX(8));
+    lv_obj_set_style_bg_color(d, UI_C(LINE), 0);
+    lv_obj_set_style_bg_opa(d, LV_OPA_COVER, 0);
+    lv_obj_set_style_margin_hor(d, UI_PX(2), 0);
+}
+
+static lv_obj_t *box_row(lv_obj_t *parent)
+{
+    lv_obj_t *r = lv_obj_create(parent);
+    ui_plain(r);
+    ui_ring_room(r);
+    lv_obj_set_size(r, LV_SIZE_CONTENT, TR_H);
+    lv_obj_set_layout(r, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(r, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(r, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(r, VG_SPACE_XS, 0);
+    return r;
+}
+
+static lv_obj_t *time_field(lv_obj_t *row, lv_group_t *grp, const char *hint)
+{
+    lv_obj_t *ta = lv_textarea_create(row);
+    lv_textarea_set_one_line(ta, 1);
+    lv_textarea_set_accepted_chars(ta, "0123456789:");
+    lv_textarea_set_max_length(ta, 8);
+    lv_textarea_set_placeholder_text(ta, hint);
+    lv_obj_set_size(ta, UI_PX(70), TR_H);
+    lv_obj_set_style_pad_top(ta, (TR_H - lv_font_get_line_height(VG_FONT_SM_LV)) / 2 - 1, 0);
+    lv_obj_set_style_pad_bottom(ta, 0, 0);
+    lv_obj_set_style_pad_hor(ta, UI_PX(6), 0);
+    lv_obj_set_style_text_font(ta, ui_tnum_font(VG_FONT_SM_LV), 0);
+    lv_obj_remove_flag(ta, LV_OBJ_FLAG_CLICK_FOCUSABLE);     /* a click takes the clock; Tab types */
+    lv_obj_remove_flag(ta, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(ta, ta_click_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(ta, ta_done_cb, LV_EVENT_READY, NULL);
+    lv_obj_add_event_cb(ta, ta_done_cb, LV_EVENT_DEFOCUSED, NULL);
+    ui_focus_style(ta);
+    lv_group_add_obj(grp, ta);
+    return ta;
 }
 
 static void tile_cb(lv_event_t *e)
 {
     pg_t *g = G;
-    if (!g) return;
-    g->cur = (int)(intptr_t)lv_event_get_user_data(e);
-    for (int i = 0; i < UI_PLAY_MAX; ++i)
-        lv_obj_set_style_border_width(g->tile[i], i == g->cur && g->n > 1 ? 2 : 0, 0);
-    lv_obj_invalidate(g->tl);
-    cams_sync(g);
+    if (g) choose_tile(g, (int)(intptr_t)lv_event_get_user_data(e));
 }
 
 static void page_closed(ui_page_t *p)
@@ -1148,26 +1635,69 @@ static void geo_set(void)
 {
     int sw = lv_display_get_horizontal_resolution(NULL), sh = lv_display_get_vertical_resolution(NULL);
     GEO.sw = sw;
-    GEO.vid_x = VG_SPACE_LG;
-    GEO.vid_y = VG_SIZE_PAGE_HEADER + VG_SPACE_SM;
-    GEO.side_w = UI_PX(352);            /* the calendar, eight camera squares a row */
-    GEO.tl_h = UI_PX(101);
-    GEO.vid_w = sw - 3 * VG_SPACE_LG - GEO.side_w;
-    GEO.vid_h = sh - GEO.vid_y - VG_SPACE_SM - TR_H - VG_SPACE_XS - GEO.tl_h - VG_SPACE_SM;
-    GEO.side_x = GEO.vid_x + GEO.vid_w + VG_SPACE_LG;
-    GEO.tr_y = GEO.vid_y + GEO.vid_h + VG_SPACE_SM;
-    GEO.tl_y = GEO.tr_y + TR_H + VG_SPACE_XS;
+    GEO.tl_h = TL_AXIS + 2 + UI_PLAY_MAX * (TL_ROW + TL_GAP) + UI_PX(4);
+    GEO.vid_x = VG_SPACE_SM;
+    GEO.vid_y = VG_SIZE_PAGE_HEADER + VG_SPACE_XS;
+    GEO.vid_w = sw - 2 * VG_SPACE_SM;
+    GEO.tl_y = sh - VG_SPACE_SM - GEO.tl_h;
+    GEO.tr_y = GEO.tl_y - VG_SPACE_XS - TR_H;
+    GEO.vid_h = GEO.tr_y - VG_SPACE_XS - GEO.vid_y;
 }
 
 static void build(pg_t *g)
 {
     geo_set();
     ui_page_t *p = g->page;
+    lv_group_t *grp = p->group;
     /* The page lays itself out: no flex body, no scrolling. */
     lv_obj_set_layout(p->body, LV_LAYOUT_NONE);
     lv_obj_remove_flag(p->body, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_style_pad_all(p->body, 0, 0);
     hal_ui_hole(&g->hole, &g->hole_opa);
+
+    /* The cameras, in the header after the title: a square per channel
+     * by its number, those without a camera greyed; a strip that scrolls
+     * when there are more than fit. */
+    lv_obj_set_flex_grow(p->title, 0);
+    g->cams = lv_obj_create(p->header);
+    ui_plain(g->cams);
+    ui_ring_room(g->cams);
+    lv_obj_move_to_index(g->cams, 2);
+    lv_obj_set_height(g->cams, CAM_SQ + 2 * VG_SIZE_FOCUS_RING);
+    lv_obj_set_flex_grow(g->cams, 1);
+    lv_obj_set_layout(g->cams, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(g->cams, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(g->cams, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(g->cams, VG_SPACE_XS, 0);
+    lv_obj_set_style_pad_hor(g->cams, VG_SIZE_FOCUS_RING, 0);
+    lv_obj_add_flag(g->cams, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scroll_dir(g->cams, LV_DIR_HOR);
+    lv_obj_set_scrollbar_mode(g->cams, LV_SCROLLBAR_MODE_OFF);
+    int nch = ui_model()->channels < UI_MAX_CHANNELS ? ui_model()->channels : UI_MAX_CHANNELS;
+    for (int ch = 0; ch < nch; ++ch) {
+        char num[16];
+        snprintf(num, sizeof num, "%d", ch + 1);
+        lv_obj_t *b = ui_btn(g->cams, NULL, num);
+        lv_obj_set_size(b, CAM_SQ, CAM_SQ);
+        lv_obj_set_style_min_height(b, 0, 0);
+        lv_obj_set_style_pad_all(b, 0, 0);
+        if (!ui_channel(ch)->configured) {
+            lv_obj_add_state(b, LV_STATE_DISABLED);
+            continue;
+        }
+        int k = g->n_cams++;
+        g->cam_ch[k] = ch;
+        /* lit while chosen, under the pointer too */
+        lv_obj_set_style_bg_color(b, UI_C(ACCENT), LV_STATE_CHECKED);
+        lv_obj_set_style_bg_opa(b, LV_OPA_COVER, LV_STATE_CHECKED);
+        lv_obj_set_style_bg_color(b, UI_C(ACCENT), LV_STATE_CHECKED | LV_STATE_HOVERED);
+        lv_obj_set_style_bg_opa(b, LV_OPA_COVER, LV_STATE_CHECKED | LV_STATE_HOVERED);
+        lv_obj_add_event_cb(b, cam_cb, LV_EVENT_CLICKED, (void *)(intptr_t)k);
+        g->cam_btn[k] = b;
+    }
+    if (!g->n_cams) ui_label(g->cams, "No cameras", VG_FONT_MD_LV, UI_C(TEXT2));
+    ui_gridnav(g->cams, LV_GRIDNAV_CTRL_ROLLOVER);
+    lv_group_add_obj(grp, g->cams);
 
     lv_obj_t *scr = p->scr;
     g->video = lv_obj_create(scr);
@@ -1187,131 +1717,85 @@ static void build(pg_t *g)
         lv_obj_set_style_border_width(t, 0, 0);
         lv_obj_add_event_cb(t, tile_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
         g->tile[i] = t;
-        g->tile_name[i] = ui_osd_text(t, VG_FONT_SM_LV, VG_COLOR_TEXT, UI_OSD_BOX);
-        lv_obj_align(g->tile_name[i], LV_ALIGN_TOP_LEFT, VG_SPACE_SM, VG_SPACE_SM);
+        /* Nothing over the picture but what the tile is doing instead. */
         g->tile_state[i] = ui_osd_text(t, VG_FONT_LG_LV, VG_COLOR_TEXT, UI_OSD_BOX);
         lv_obj_center(g->tile_state[i]);
         lv_obj_add_flag(g->tile_state[i], LV_OBJ_FLAG_HIDDEN);
     }
-    g->empty = ui_label(g->video, "Choose the cameras to play on the right", VG_FONT_LG_LV, UI_C(TEXT2));
+    g->empty = ui_label(g->video, "Choose the cameras to play at the top", VG_FONT_LG_LV, UI_C(TEXT2));
     lv_obj_center(g->empty);
     g->note = ui_osd_text(g->video, VG_FONT_MD_LV, VG_COLOR_WARN, UI_OSD_BOX);
     lv_obj_align(g->note, LV_ALIGN_BOTTOM_MID, 0, -VG_SPACE_LG);
     lv_obj_add_flag(g->note, LV_OBJ_FLAG_HIDDEN);
 
-    /* The side: the calendar, the cameras. */
-    lv_obj_t *side = lv_obj_create(scr);
-    ui_plain(side);
-    ui_ring_room(side);
-    lv_obj_set_pos(side, SIDE_X, VID_Y);
-    lv_obj_set_size(side, GEO.side_w, VID_H);
-    lv_obj_set_layout(side, LV_LAYOUT_FLEX);
-    lv_obj_set_flex_flow(side, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_style_pad_row(side, VG_SPACE_SM, 0);
-    ui_cal_cb_t cb = { cal_day_cb, cal_month_cb, g };
-    g->cal = ui_cal_create(side, p->group, 44, 30, &cb);
-    ui_label(side, "Cameras (up to 4)", VG_FONT_SM_LV, UI_C(TEXT2));
-    /* A square per channel, by its number, eight to a row; the channels
-     * without a camera greyed. */
-    g->cams = lv_obj_create(side);
-    ui_plain(g->cams);
-    ui_ring_room(g->cams);
-    lv_obj_set_width(g->cams, LV_PCT(100));
-    lv_obj_set_flex_grow(g->cams, 1);
-    lv_obj_set_layout(g->cams, LV_LAYOUT_FLEX);
-    lv_obj_set_flex_flow(g->cams, LV_FLEX_FLOW_ROW_WRAP);
-    lv_obj_set_style_pad_row(g->cams, VG_SPACE_XS, 0);
-    lv_obj_set_style_pad_column(g->cams, VG_SPACE_XS, 0);
-    lv_obj_add_flag(g->cams, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_scroll_dir(g->cams, LV_DIR_VER);
-    ui_scrollbar(g->cams);
-    int nch = ui_model()->channels < UI_MAX_CHANNELS ? ui_model()->channels : UI_MAX_CHANNELS;
-    for (int ch = 0; ch < nch; ++ch) {
-        char num[8];
-        snprintf(num, sizeof num, "%d", ch + 1);
-        lv_obj_t *b = ui_btn(g->cams, NULL, num);
-        lv_obj_set_size(b, CAM_SQ, CAM_SQ_H);
-        lv_obj_set_style_pad_hor(b, 0, 0);
-        lv_obj_set_flex_align(b, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        if (!ui_channel(ch)->configured) {
-            lv_obj_add_state(b, LV_STATE_DISABLED);
-            continue;
-        }
-        int k = g->n_cams++;
-        g->cam_ch[k] = ch;
-        /* lit while chosen, under the pointer too */
-        lv_obj_set_style_bg_color(b, UI_C(ACCENT), LV_STATE_CHECKED);
-        lv_obj_set_style_bg_opa(b, LV_OPA_COVER, LV_STATE_CHECKED);
-        lv_obj_set_style_bg_color(b, UI_C(ACCENT), LV_STATE_CHECKED | LV_STATE_HOVERED);
-        lv_obj_set_style_bg_opa(b, LV_OPA_COVER, LV_STATE_CHECKED | LV_STATE_HOVERED);
-        lv_obj_add_event_cb(b, cam_cb, LV_EVENT_CLICKED, (void *)(intptr_t)k);
-        g->cam_btn[k] = b;
-    }
-    if (!g->n_cams) ui_label(g->cams, "No cameras", VG_FONT_MD_LV, UI_C(TEXT2));
-    ui_gridnav(g->cams, LV_GRIDNAV_CTRL_ROLLOVER);
-    lv_group_add_obj(p->group, g->cams);
-    /* The stream of the chosen tile's camera. */
-    lv_obj_t *srow = lv_obj_create(side);
-    ui_plain(srow);
-    ui_ring_room(srow);
-    lv_obj_set_size(srow, LV_PCT(100), LV_SIZE_CONTENT);
-    lv_obj_set_layout(srow, LV_LAYOUT_FLEX);
-    lv_obj_set_flex_flow(srow, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(srow, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(srow, VG_SPACE_SM, 0);
-    ui_label(srow, "Stream", VG_FONT_SM_LV, UI_C(TEXT2));
-    g->b_stream = ui_btn(srow, NULL, "Auto");
-    lv_obj_set_size(g->b_stream, UI_PX(140), UI_PX(32));
-    lv_obj_add_event_cb(g->b_stream, str_cb, LV_EVENT_CLICKED, NULL);
-    lv_group_add_obj(p->group, g->b_stream);
-
-    /* The transport. */
-    lv_obj_t *tr = lv_obj_create(scr);
-    ui_plain(tr);
-    ui_ring_room(tr);
+    /* The controls, one bar: transport | sound | scissors | stream |
+     * events | snapshot, zoom ... the day and the clock. */
+    lv_obj_t *tr = box_row(scr);
     lv_obj_set_pos(tr, VID_X, TR_Y);
-    lv_obj_set_size(tr, GEO.sw - 2 * VID_X, TR_H);
-    lv_obj_set_layout(tr, LV_LAYOUT_FLEX);
-    lv_obj_set_flex_flow(tr, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(tr, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(tr, VG_SPACE_XS, 0);
-    g->b_slower = tbtn(tr, p->group, LV_SYMBOL_LEFT LV_SYMBOL_LEFT, NULL, ACT_SLOWER, 52);
-    g->b_back = tbtn(tr, p->group, LV_SYMBOL_PREV, NULL, ACT_BACK, 44);
-    g->b_play = tbtn(tr, p->group, LV_SYMBOL_PAUSE, NULL, ACT_PLAY, 56);
+    lv_obj_set_width(tr, VID_W);
+    g->b_play = ibtn(tr, grp, &ui_icon_tb_pause, ACT_PLAY);
     ui_btn_accent(g->b_play);
-    g->b_fwd = tbtn(tr, p->group, LV_SYMBOL_NEXT, NULL, ACT_FWD, 44);
-    g->b_faster = tbtn(tr, p->group, LV_SYMBOL_RIGHT LV_SYMBOL_RIGHT, NULL, ACT_FASTER, 52);
+    g->b_stop = ibtn(tr, grp, &ui_icon_pb_stop, ACT_STOP);
+    g->b_rev = ibtn(tr, grp, &ui_icon_pb_reverse, ACT_REV);
+    g->b_prev = ibtn(tr, grp, &ui_icon_pb_prev, ACT_PREV);
+    g->b_next = ibtn(tr, grp, &ui_icon_pb_next, ACT_NEXT);
+    g->b_slower = ibtn(tr, grp, &ui_icon_pb_slower, ACT_SLOWER);
+    g->b_faster = ibtn(tr, grp, &ui_icon_pb_faster, ACT_FASTER);
     g->speed_lbl = ui_label(tr, "1x", VG_FONT_MD_LV, UI_C(TEXT));
-    lv_obj_set_width(g->speed_lbl, UI_PX(76));
+    lv_obj_set_width(g->speed_lbl, UI_PX(80));
     lv_obj_set_style_text_align(g->speed_lbl, LV_TEXT_ALIGN_CENTER, 0);
-    g->time_lbl = ui_label(tr, "", VG_FONT_LG_LV, UI_C(TEXT));
-    ui_tnum(g->time_lbl);
-    lv_obj_set_flex_grow(g->time_lbl, 1);
-    for (int i = 0; i < Z_N; ++i) {
-        lv_obj_t *b = ui_btn(tr, NULL, k_zoom_name[i]);
-        lv_obj_set_size(b, UI_PX(50), TR_H - UI_PX(4));
-        /* lit while chosen, under the pointer too */
-        lv_obj_set_style_bg_color(b, UI_C(ACCENT), LV_STATE_CHECKED);
-        lv_obj_set_style_bg_opa(b, LV_OPA_COVER, LV_STATE_CHECKED);
-        lv_obj_set_style_bg_color(b, UI_C(ACCENT), LV_STATE_CHECKED | LV_STATE_HOVERED);
-        lv_obj_set_style_bg_opa(b, LV_OPA_COVER, LV_STATE_CHECKED | LV_STATE_HOVERED);
-        lv_obj_add_event_cb(b, zoom_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
-        lv_group_add_obj(p->group, b);
-        g->zoom_btn[i] = b;
+    divider(tr);
+    g->b_mute = ibtn(tr, grp, &ui_icon_tb_mute, ACT_MUTE);
+    g->vol = lv_slider_create(tr);
+    lv_slider_set_range(g->vol, 0, 100);
+    lv_slider_set_value(g->vol, g_keep.volume, LV_ANIM_OFF);
+    lv_obj_set_size(g->vol, UI_PX(72), UI_PX(6));
+    lv_obj_set_style_margin_hor(g->vol, VG_SPACE_SM, 0);
+    ui_focus_style(g->vol);
+    lv_obj_add_event_cb(g->vol, vol_cb, LV_EVENT_VALUE_CHANGED, NULL);
+    lv_obj_add_event_cb(g->vol, vol_cb, LV_EVENT_RELEASED, NULL);
+    lv_group_add_obj(grp, g->vol);
+    if (!g->src->audio) {
+        lv_obj_add_state(g->b_mute, LV_STATE_DISABLED);
+        lv_obj_add_state(g->vol, LV_STATE_DISABLED);
     }
-    g->b_in = tbtn(tr, p->group, NULL, "In", ACT_IN, 48);
-    g->b_out = tbtn(tr, p->group, NULL, "Out", ACT_OUT, 52);
-    g->b_snap = tbtn(tr, p->group, LV_SYMBOL_IMAGE, NULL, ACT_SNAP, 44);
-    g->b_backup = tbtn(tr, p->group, LV_SYMBOL_DOWNLOAD, NULL, ACT_BACKUP, 44);
-    if (g->src->audio) g->b_audio = tbtn(tr, p->group, LV_SYMBOL_MUTE, NULL, ACT_AUDIO, 44);
-    if (!ui_model()->vbackup) lv_obj_set_style_text_color(g->b_backup, UI_C(TEXT2), 0);
+    divider(tr);
+    g->b_scis = ibtn(tr, grp, &ui_icon_pb_scissors, ACT_SCIS);
+    g->scis = box_row(tr);
+    g->ta_in = time_field(g->scis, grp, "start");
+    ui_label(g->scis, "-", VG_FONT_MD_LV, UI_C(TEXT2));
+    g->ta_out = time_field(g->scis, grp, "end");
+    g->b_save = ibtn(g->scis, grp, &ui_icon_pb_save, ACT_SAVE);
+    if (!ui_model()->vbackup) lv_obj_add_state(g->b_save, LV_STATE_DISABLED);
+    lv_obj_add_flag(g->scis, LV_OBJ_FLAG_HIDDEN);
+    divider(tr);
+    g->b_stream = dbtn(tr, grp, "Auto " LV_SYMBOL_DOWN, stream_cb);
+    divider(tr);
+    g->b_filter = dbtn(tr, grp, "", filter_cb);
+    lv_obj_set_style_pad_column(g->b_filter, VG_SPACE_XS, 0);
+    g->filter_lbl = ui_btn_label(g->b_filter);
+    lv_obj_move_to_index(ui_icon(g->b_filter, &ui_icon_pb_filter, VG_COLOR_TEXT), 0);
+    divider(tr);
+    g->b_snap = ibtn(tr, grp, &ui_icon_tb_snapshot, ACT_SNAP);
+    g->b_zoom = dbtn(tr, grp, "24h " LV_SYMBOL_DOWN, zoom_cb);
+    lv_obj_t *grow = lv_obj_create(tr);
+    ui_plain(grow);
+    ui_inert(grow);
+    lv_obj_set_height(grow, 1);
+    lv_obj_set_flex_grow(grow, 1);
+    g->b_date = dbtn(tr, grp, "", date_cb);
+    lv_obj_set_style_pad_column(g->b_date, VG_SPACE_SM, 0);
+    g->date_lbl = ui_btn_label(g->b_date);
+    lv_obj_set_style_text_font(g->date_lbl, VG_FONT_SM_LV, 0);
+    ui_tnum(g->date_lbl);
+    lv_obj_move_to_index(ui_icon(g->b_date, &ui_icon_pb_calendar, VG_COLOR_TEXT), 0);
 
-    /* The timeline. */
+    /* The tracks. */
     g->tl = lv_obj_create(scr);
     ui_plain(g->tl);
     lv_obj_add_style(g->tl, &ui_st_panel, 0);
     lv_obj_set_pos(g->tl, VID_X, TL_Y);
-    lv_obj_set_size(g->tl, GEO.sw - 2 * VID_X, GEO.tl_h);
+    lv_obj_set_size(g->tl, VID_W, GEO.tl_h);
     lv_obj_add_flag(g->tl, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_remove_flag(g->tl, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(g->tl, UI_FLAG_ARROWS);
@@ -1321,7 +1805,7 @@ static void build(pg_t *g)
     lv_obj_add_event_cb(g->tl, tl_press_cb, LV_EVENT_PRESSING, g);
     lv_obj_add_event_cb(g->tl, tl_press_cb, LV_EVENT_RELEASED, g);
     lv_obj_add_event_cb(g->tl, tl_press_cb, LV_EVENT_PRESS_LOST, g);
-    lv_group_add_obj(p->group, g->tl);
+    lv_group_add_obj(grp, g->tl);
 }
 
 /* What ui_play_open asked for (a login may come between). */
@@ -1359,7 +1843,7 @@ static void open_now(void *arg)
     g->src = src;
     g->speed = UI_PLAY_Q;
     g->zoom = g_keep.zoom;
-    g->heard = -1;
+    g->heard = -1;                      /* muted at each opening */
     p->user = g;
     p->on_close = page_closed;
     build(g);
@@ -1384,8 +1868,10 @@ static void open_now(void *arg)
     g->st.pos_ms = at;
     day_set(g, midnight(at));
     zoom_set(g, g->zoom);
+    if (src->volume) src->volume(g_keep.volume);
     restart(g, at);
     cams_sync(g);
+    filter_sync(g);
     transport_sync(g);
     g->timer = lv_timer_create(poll_cb, POLL_MS, g);
     ui_page_ready(p);

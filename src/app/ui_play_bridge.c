@@ -314,6 +314,25 @@ static int play_picture(const char *key, int max_w, int max_h, ui_pic_t *out)
 
 static void play_pictures_drop(void) { ui_ai_pictures_drop(UI_AI_PICS_PLAY); }
 
+/* The tracks' kinds (ui_play.h's UI_PLAY_K_*, docs/ui.md): what the
+ * camera found is motion (line and field rules too), a vehicle (a plate
+ * read too), a person (a face too) or an animal; the rest, the alarm
+ * input, video loss, tamper, other alarms and the recorder's disk, an
+ * alarm. */
+static int kind_of(int type)
+{
+    switch (type) {
+    case REC_EV_MOTION:
+    case REC_EV_LINE:
+    case REC_EV_INTRUSION: return UI_PLAY_K_MOTION;
+    case REC_EV_VEHICLE:
+    case REC_EV_PLATE: return UI_PLAY_K_VEHICLE;
+    case REC_EV_HUMAN:
+    case REC_EV_FACE: return UI_PLAY_K_HUMAN;
+    default: return UI_PLAY_K_ALARM;
+    }
+}
+
 static int day_read(const int *chs, int n, long long from, long long to, ui_play_day_t *d)
 {
     memset(d, 0, sizeof *d);
@@ -343,9 +362,13 @@ static int day_read(const int *chs, int n, long long from, long long to, ui_play
         if (!mine || ev[i].type < 1) continue;
         /* A plate read is its vehicle's moment on the timeline. */
         int plate = ev[i].type == REC_EV_PLATE;
-        int kind = plate ? REC_EV_VEHICLE - 1 : ev[i].type - 1;
-        d->ev[d->n_events] = (ui_play_event_t){ (long long)(ev[i].time_us / 1000), (int)ev[i].dur_ms, ch, kind, plate,
-                                                "", 0, 0 };
+        int type = plate ? REC_EV_VEHICLE - 1 : ev[i].type - 1;
+        d->ev[d->n_events] = (ui_play_event_t){ .t_ms = (long long)(ev[i].time_us / 1000),
+                                                .dur_ms = (int)ev[i].dur_ms,
+                                                .ch = ch,
+                                                .type = type,
+                                                .kind = kind_of(ev[i].type),
+                                                .plate = plate };
         int t = ev[i].type;
         if (ai && at && ch >= 0 && (plate || t == REC_EV_HUMAN || t == REC_EV_FACE || t == REC_EV_VEHICLE)) {
             ai_event_t *e = &ai[n_ai];
@@ -539,6 +562,7 @@ static void status(ui_play_status_t *st)
     st->paused = ps.paused;
     st->speed = ps.speed;
     st->keyframes = ps.keyframes;
+    st->fell_back = ps.fell_back;
     st->at_end = ps.at_end;
     st->pos_ms = (long long)(ps.pos_us / 1000);
     st->gap_seq = ps.gap_seq;
@@ -586,6 +610,8 @@ static int audio(int slot, int on)
     return 0;
 }
 
+static void volume(int pct) { audio_out_feed_gain(pct < 0 ? 0u : (unsigned)pct); }
+
 static const ui_play_src_t k_src = {
     .available = available,
     .days = days,
@@ -603,6 +629,7 @@ static const ui_play_src_t k_src = {
     .status = status,
     .snapshot = snapshot,
     .audio = audio,
+    .volume = volume,
     .start_in_tile = start_in_tile,
     .in_tile = in_tile,
 };
