@@ -41,6 +41,7 @@ extern const lv_image_dsc_t ui_icon_tb_fwd30;    /* 20 px, rewind-forward-30.svg
 extern const lv_image_dsc_t ui_icon_tb_pause;    /* 20 px, player-pause.svg */
 extern const lv_image_dsc_t ui_icon_tb_play;    /* 20 px, player-play.svg */
 extern const lv_image_dsc_t ui_icon_tb_close;    /* 20 px, x.svg */
+extern const lv_image_dsc_t ui_icon_zoom;    /* 20 px, zoom-in.svg */
 extern const lv_image_dsc_t ui_icon_search;    /* 24 px, search.svg */
 extern const lv_image_dsc_t ui_icon_channels;    /* 24 px, device-cctv.svg */
 extern const lv_image_dsc_t ui_icon_row_edit;    /* 18 px, pencil.svg */

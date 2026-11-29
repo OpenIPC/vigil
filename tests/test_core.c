@@ -53,6 +53,7 @@
 #include "vg_random.h"
 #include "rtp_depay.h"
 #include "source.h"
+#include "sstar_geom.h"
 #include "rtsp_client.h"
 #include "schema.h"
 #include "schema_yaml.h"
@@ -558,6 +559,114 @@ static void test_aspect_fill(void)
                     }
             }
     CHECK(bad == 0, "%d of %d crops wrong", bad, cases);
+}
+
+/* Digital zoom: the window and the part of the picture under a zoom
+ * (aspect_zoom), and SigmaStar's port with fill and its decoder's size. */
+static int z_rect(int x, int y, int w, int h, vg_rect_t r) { return r.x == x && r.y == y && r.w == w && r.h == h; }
+
+static void test_aspect_zoom(void)
+{
+    const int ONE = VG_ZOOM_ONE, H2 = VG_ZOOM_ONE / 2, Q = VG_ZOOM_ONE / 4;
+    vg_rect_t t = { 0, 0, 1280, 720 }, src = { 0, 0, 1920, 1080 }, w, c;
+    vg_rect_t none = { 0, 0, ONE, ONE }, centre2 = { Q, Q, H2, H2 };
+    CHECK(!aspect_zoom(&t, &t, &src, NULL, 2, &w, &c) && !aspect_zoom(&t, &t, &src, &none, 2, &w, &c) &&
+          z_rect(0, 0, 1280, 720, w) && z_rect(0, 0, 1920, 1080, c), "no zoom: as at 1x");
+    CHECK(!aspect_zoomed(NULL) && !aspect_zoomed(&none) && aspect_zoomed(&centre2), "aspect_zoomed");
+    /* 2x in the middle of a stretched 16:9 picture: the middle quarter. */
+    CHECK(aspect_zoom(&t, &t, &src, &centre2, 2, &w, &c) && z_rect(0, 0, 1280, 720, w) &&
+          z_rect(480, 270, 960, 540, c), "2x in the middle: %d,%d %dx%d", c.x, c.y, c.w, c.h);
+    /* 4:3 fitted (bars at the sides, 160 px each), 2x at the left edge:
+     * the left bar's part stays a bar, the window starts at 320. */
+    vg_rect_t fit = { 160, 0, 960, 720 }, s43 = { 0, 0, 1440, 1080 }, left = { 0, Q, H2, H2 };
+    CHECK(aspect_zoom(&t, &fit, &s43, &left, 2, &w, &c) && z_rect(320, 0, 960, 720, w) &&
+          z_rect(0, 270, 720, 540, c), "2x at the left of a fitted 4:3: %d,%d %dx%d of %d,%d %dx%d", w.x, w.y,
+          w.w, w.h, c.x, c.y, c.w, c.h);
+    /* All bar: the picture's nearest edge, a sliver. */
+    vg_rect_t bar = { 0, 0, ONE / 8, ONE / 8 };
+    CHECK(aspect_zoom(&t, &fit, &s43, &bar, 2, &w, &c) && w.w == 2 && w.x == 1278 && c.x == 0 && c.w == 2,
+          "8x in the bar: %d,%d %dx%d", w.x, w.y, w.w, w.h);
+    /* A tile elsewhere on the screen; the source part a crop of its own. */
+    vg_rect_t t2 = { 640, 360, 640, 360 }, s2 = { 100, 50, 640, 360 };
+    CHECK(aspect_zoom(&t2, &t2, &s2, &centre2, 2, &w, &c) && z_rect(640, 360, 640, 360, w) &&
+          z_rect(260, 140, 320, 180, c), "a tile at 640,360: %d,%d %dx%d", c.x, c.y, c.w, c.h);
+    /* Out of range is clamped into the tile. */
+    vg_rect_t past = { ONE, -5, H2, H2 };
+    CHECK(aspect_zoom(&t, &t, &src, &past, 2, &w, &c) && z_rect(960, 0, 960, 540, c), "clamped: %d,%d %dx%d",
+          c.x, c.y, c.w, c.h);
+
+    /* Any zoom: a point of the tile shows what was at its place in the
+     * zoomed part at 1x (to within the rounding), edges aligned, inside. */
+    int bad = 0, cases = 0;
+    static const vg_rect_t tiles[] = { { 0, 0, 1280, 720 }, { 640, 0, 640, 360 }, { 426, 240, 426, 240 } };
+    for (size_t ti = 0; ti < 3; ++ti)
+        for (int f = 0; f < 2; ++f)
+            for (int zi = 0; zi < 200; ++zi) {
+                const vg_rect_t *tt = &tiles[ti];
+                vg_rect_t win = f ? aspect_fit(tt, (vg_ratio_t){ 4, 3 }, 2) : *tt, s = { 0, 0, 2560, 1920 };
+                if (!f) s = (vg_rect_t){ 0, 240, 2560, 1440 };
+                int zw = ONE / 8 + (int)((unsigned)zi * 2654435761u % (unsigned)(ONE - ONE / 8));
+                vg_rect_t z = { (int)((unsigned)zi * 40503u % (unsigned)(ONE - zw + 1)),
+                                (int)((unsigned)zi * 9973u % (unsigned)(ONE - zw + 1)), zw, zw };
+                aspect_zoom(tt, &win, &s, &z, 2, &w, &c);
+                ++cases;
+                int ok = w.x >= tt->x && w.x + w.w <= tt->x + tt->w && w.y >= tt->y && w.y + w.h <= tt->y + tt->h &&
+                         c.x >= s.x && c.x + c.w <= s.x + s.w && c.y >= s.y && c.y + c.h <= s.y + s.h &&
+                         !(w.x & 1) && !(w.w & 1) && !(c.x & 1) && !(c.w & 1) && w.w >= 2 && c.w >= 2;
+                /* the window's middle */
+                double mx = w.x + w.w / 2.0, my = w.y + w.h / 2.0;
+                double cx = c.x + c.w / 2.0, cy = c.y + c.h / 2.0;
+                /* where the middle was at 1x, and what showed there */
+                double ux = tt->x + (z.x + (mx - tt->x) / tt->w * z.w) / ONE * tt->w;
+                double uy = tt->y + (z.y + (my - tt->y) / tt->h * z.h) / ONE * tt->h;
+                double sx = s.x + (ux - win.x) / win.w * s.w, sy = s.y + (uy - win.y) / win.h * s.h;
+                double px = (double)s.w / win.w * ((double)z.w / ONE) * 3 + 3;    /* a few window pixels */
+                ok &= fabs(sx - cx) <= px && fabs(sy - cy) <= px * 2;
+                if (!ok) {
+                    if (bad < 5)
+                        fprintf(stderr, "  tile %d,%d %dx%d zoom %d,%d %d: win %d,%d %dx%d src %d,%d %dx%d (%f,%f)\n",
+                                tt->x, tt->y, tt->w, tt->h, z.x, z.y, z.w, w.x, w.y, w.w, w.h, c.x, c.y, c.w, c.h,
+                                sx, sy);
+                    ++bad;
+                }
+            }
+    CHECK(bad == 0, "%d of %d zooms wrong", bad, cases);
+
+    /* SigmaStar: the port's window and zoom-in window. A 2560x1440 picture
+     * decoded to 1280x720 full screen: 2x in the middle is its middle
+     * 640x360, even. */
+    vg_rect_t full = { 0, 0, 1280, 720 };
+    sstar_port(&full, (vg_ratio_t){ 16, 9 }, VG_ASPECT_FIT, &centre2, 1280, 720, &w, &c);
+    CHECK(z_rect(0, 0, 1280, 720, w) && z_rect(320, 180, 640, 360, c), "sigmastar 2x: %d,%d %dx%d", c.x, c.y,
+          c.w, c.h);
+    /* Fill: a 4:3 704x576 picture over a 16:9 tile, cut top and bottom
+     * (0,72 704x432 at 1x), then 2x in the middle of that: even edges,
+     * never larger than the window (the display only enlarges). */
+    vg_rect_t q = { 640, 360, 640, 360 };
+    sstar_port(&q, (vg_ratio_t){ 4, 3 }, VG_ASPECT_FILL, NULL, 640, 524, &w, &c);
+    vg_rect_t c1 = c;
+    sstar_port(&q, (vg_ratio_t){ 4, 3 }, VG_ASPECT_FILL, &centre2, 640, 524, &w, &c);
+    CHECK(z_rect(640, 360, 640, 360, w) && c1.w == 640 && c1.y > 0 && c.w == 320 && c.h == c1.h / 2 &&
+          abs(c.x - 160) <= 2 && abs(c.y - (c1.y + c1.h / 4)) <= 2 && !(c.x & 1) && !(c.y & 1) && !(c.h & 1),
+          "sigmastar fill 2x: %d,%d %dx%d of %d,%d %dx%d", c.x, c.y, c.w, c.h, c1.x, c1.y, c1.w, c1.h);
+    /* Fit with odd numbers everywhere: still even. */
+    vg_rect_t odd = { 0, 0, 1280, 720 }, zo = { 12345, 23457, 21845, 21845 };
+    sstar_port(&odd, (vg_ratio_t){ 4, 3 }, VG_ASPECT_FIT, &zo, 954, 718, &w, &c);
+    CHECK(!(w.x & 1) && !(w.y & 1) && !(w.w & 1) && !(w.h & 1) && !(c.x & 1) && !(c.y & 1) && !(c.w & 1) &&
+          !(c.h & 1) && c.w <= w.w && c.h <= w.h && c.x + c.w <= 954 && c.y + c.h <= 718,
+          "sigmastar 3x fitted: %d,%d %dx%d in %d,%d %dx%d", c.x, c.y, c.w, c.h, w.x, w.y, w.w, w.h);
+    /* The decoder: 1x the window's size, zoomed up to 2, 4, 8 times it,
+     * rounded down (1.5x: 1x; 3x: 2x), never past the picture. */
+    unsigned ow, oh;
+    vg_rect_t z15 = { 0, 0, ONE * 2 / 3, ONE * 2 / 3 }, z3 = { 0, 0, ONE / 3, ONE / 3 }, z8 = { 0, 0, ONE / 8, ONE / 8 };
+    sstar_out_size(&full, (vg_ratio_t){ 16, 9 }, VG_ASPECT_FIT, NULL, 3840, 2160, &ow, &oh);
+    CHECK(ow == 1280 && oh == 720, "decoder 1x: %ux%u", ow, oh);
+    sstar_out_size(&full, (vg_ratio_t){ 16, 9 }, VG_ASPECT_FIT, &z15, 3840, 2160, &ow, &oh);
+    CHECK(ow == 1280 && oh == 720, "decoder 1.5x: %ux%u", ow, oh);
+    sstar_out_size(&full, (vg_ratio_t){ 16, 9 }, VG_ASPECT_FIT, &z3, 3840, 2160, &ow, &oh);
+    CHECK(ow == 2560 && oh == 1440, "decoder 3x: %ux%u", ow, oh);
+    sstar_out_size(&full, (vg_ratio_t){ 16, 9 }, VG_ASPECT_FIT, &z8, 3840, 2160, &ow, &oh);
+    CHECK(ow == 3840 && oh == 2160, "decoder 8x: the picture's own %ux%u", ow, oh);
 }
 
 /* ---- au_norm --------------------------------------------------------------- */
@@ -5644,6 +5753,7 @@ int main(int argc, char **argv)
     test_picture();
     test_output_adj_config();
     test_aspect_fill();
+    test_aspect_zoom();
     test_channel_tiles();
     test_channel_decode();
     test_sub_url();

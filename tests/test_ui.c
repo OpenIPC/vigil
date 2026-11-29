@@ -13,6 +13,7 @@
  */
 #define _DEFAULT_SOURCE
 #include <fcntl.h>
+#include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -67,6 +68,7 @@
 #include "ui_settings.h"
 #include "ui_i18n.h"
 #include "ui_scale.h"
+#include "ui_zoom.h"
 
 #define W 1280
 #define H 720
@@ -79,7 +81,7 @@ static int g_fail, g_checks;
 
 static const hal_caps_t g_caps = { .name = "test", .display = 1, .decoder = 1, .dec_max_w = 1920,
                                    .dec_max_h = 1080, .max_channels = 4, .max_in_kbps = 64000,
-                                   .margins = 1, .picture = 1, .audio_out = 1 };
+                                   .margins = 1, .picture = 1, .audio_out = 1, .zoom = 1 };
 const hal_caps_t *hal_caps(void) { return &g_caps; }
 /* The board's buzzer: what the alarms (and the Alarm page's test) last asked. */
 static int g_buzzer = -1, g_buzzer_calls;
@@ -146,6 +148,15 @@ void hal_display_clear_tile(int ch)
     if (ch >= 0 && ch < 16) g_htile[ch] = (vg_rect_t){ 0, 0, 0, 0 };
 }
 void hal_display_set_aspect(int ch, unsigned w, unsigned h, vg_aspect_t how) { (void)ch; (void)w; (void)h; (void)how; }
+/* Each decoder's digital zoom as the platform was given it last (w 0:
+ * none), and how many times it was given one. */
+static vg_rect_t g_hzoom[16];
+static int       g_hzoom_calls;
+void hal_display_set_zoom(int ch, const vg_rect_t *z)
+{
+    ++g_hzoom_calls;
+    if (ch >= 0 && ch < 16) g_hzoom[ch] = z ? *z : (vg_rect_t){ 0, 0, 0, 0 };
+}
 int  hal_display_still(int ch, hal_pic_t *pic, int timeout_ms) { (void)ch; (void)pic; (void)timeout_ms; return -1; }
 int  hal_cap_start(int in, int ch, hal_cap_cb cb, void *user) { (void)in; (void)ch; (void)cb; (void)user; return -1; }
 void hal_cap_stop(int in) { (void)in; }
@@ -1096,17 +1107,31 @@ static uint32_t scene(double u, double v, int seed)
     return (uint32_t)r << 16 | (uint32_t)g << 8 | (uint32_t)b;
 }
 
+/* Where tile t's point x, y shows, as u, v of its picture, under the
+ * platform's zoom for decoder `ch` (what the tile shows at 1x, a part of
+ * it enlarged over the tile, as hal_display_set_zoom does it). */
+static void zoomed_uv(int ch, int x, int y, int tx, int ty, int tw, int th, double *u, double *v)
+{
+    *u = (double)(x - tx) / tw;
+    *v = (double)(y - ty) / th;
+    const vg_rect_t *z = ch >= 0 && ch < 16 ? &g_hzoom[ch] : NULL;
+    if (!z || z->w <= 0) return;
+    *u = (z->x + *u * z->w) / 65536.0;
+    *v = (z->y + *v * z->h) / 65536.0;
+}
+
 /* The picture behind a hole pixel: the tile it is in (the rectangles
  * handed to show_tiles), else the whole screen's. */
 static uint32_t video_at(int x, int y)
 {
+    double u, v;
     /* Playback: its decoders' tiles, a picture where one is fed. */
     for (int i = 0; ui_play_is_open() && i < 4; ++i) {
         const vg_rect_t *t = &g_htile[i];
-        if (t->w && x >= t->x && x < t->x + t->w && y >= t->y && y < t->y + t->h)
-            return __atomic_load_n(&g_fdec[i].open, __ATOMIC_SEQ_CST)
-                       ? scene((double)(x - t->x) / t->w, (double)(y - t->y) / t->h, i + 3)
-                       : 0x000000;
+        if (t->w && x >= t->x && x < t->x + t->w && y >= t->y && y < t->y + t->h) {
+            zoomed_uv(i, x, y, t->x, t->y, t->w, t->h, &u, &v);
+            return __atomic_load_n(&g_fdec[i].open, __ATOMIC_SEQ_CST) ? scene(u, v, i + 3) : 0x000000;
+        }
     }
     for (int i = 0; i < UI_MAX_CHANNELS; ++i) {
         const ui_rect_t *t = &g_tiles[i];
@@ -1116,7 +1141,8 @@ static uint32_t video_at(int x, int y)
             /* A picture only where the camera's video is decoded (or
              * everywhere, to judge the text over a picture). */
             if (!g_video_all && (st.status != UI_CH_LIVE || st.no_decoder)) return 0x000000;
-            return scene((double)(x - t->x) / t->w, (double)(y - t->y) / t->h, i);
+            zoomed_uv(i, x, y, t->x, t->y, t->w, t->h, &u, &v);
+            return scene(u, v, i);
         }
     }
     return scene((double)x / W, (double)y / H, 0);
@@ -7225,6 +7251,235 @@ static void key_with(int mod, int code)
 
 static void key(int code) { key_with(0, code); }
 
+/* ---- digital zoom ------------------------------------------------------------------------- */
+
+/* ui_zoom.c's rectangle: about a point, at the edges, an area, panning. */
+static void test_zoom_math(void)
+{
+    const int ONE = UI_ZOOM_ONE;
+    ui_rect_t z;
+    ui_zoom_none(&z);
+    CHECK(!ui_zoom_on(&z) && ui_zoom_factor(&z) == 1.0, "1x at first");
+    /* Three notches double, about the point under the pointer: what was
+     * under it (its place in the picture) still is. */
+    ui_zoom_wheel(&z, 3, 300, 200, 1280, 720);
+    double ax = 300.0 / 1280 * ONE, ay = 200.0 / 720 * ONE;
+    CHECK(z.w == ONE / 2 && z.h == ONE / 2 && fabs(z.x + 300.0 / 1280 * z.w - ax) < 2 &&
+              fabs(z.y + 200.0 / 720 * z.h - ay) < 2,
+          "3 notches: 2x about the pointer (%d,%d %d)", z.x, z.y, z.w);
+    ui_zoom_wheel(&z, 1, 900, 100, 1280, 720);
+    double bx = z.x + 900.0 / 1280 * z.w, by = z.y + 100.0 / 720 * z.h;
+    ui_zoom_wheel(&z, 2, 900, 100, 1280, 720);
+    CHECK(fabs(z.x + 900.0 / 1280 * z.w - bx) < 2 && fabs(z.y + 100.0 / 720 * z.h - by) < 2,
+          "two more about another point: it stays (%d,%d %d)", z.x, z.y, z.w);
+    CHECK(fabs(ui_zoom_factor(&z) - 4.0) < 0.01, "6 notches: 4x (%.3f)", ui_zoom_factor(&z));
+    /* At most 8x; back out to exactly 1x. */
+    ui_zoom_wheel(&z, 30, 640, 360, 1280, 720);
+    CHECK(z.w == ONE / 8 && z.h == ONE / 8, "at most 8x (%d)", z.w);
+    ui_zoom_wheel(&z, -30, 640, 360, 1280, 720);
+    CHECK(!ui_zoom_on(&z) && z.x == 0 && z.y == 0 && z.w == ONE, "back to 1x");
+    /* At a corner the picture's edge stays at the tile's: the point moves. */
+    ui_zoom_wheel(&z, 3, 2, 2, 1280, 720);
+    CHECK(z.x >= 0 && z.y >= 0 && z.x < 200 && z.y < 200, "top left corner (%d,%d)", z.x, z.y);
+    ui_zoom_none(&z);
+    ui_zoom_wheel(&z, 9, 1279, 719, 1280, 720);
+    CHECK(z.x + z.w <= ONE && z.y + z.h <= ONE && z.x + z.w > ONE - 64 && z.y + z.h > ONE - 128,
+          "bottom right corner: inside (%d,%d %d)", z.x, z.y, z.w);
+    /* Panning: the picture follows the pointer, no further than its edges. */
+    ui_zoom_none(&z);
+    ui_zoom_wheel(&z, 3, 640, 360, 1280, 720);
+    ui_rect_t c = z;
+    ui_zoom_pan(&z, 64, 36, 1280, 720);
+    CHECK(z.x == c.x - 64 * c.w / 1280 && z.y == c.y - 36 * c.h / 720 && z.w == c.w, "pan by 64,36 (%d,%d)", z.x,
+          z.y);
+    ui_zoom_pan(&z, 100000, 100000, 1280, 720);
+    CHECK(z.x == 0 && z.y == 0, "pan stops at the top left");
+    ui_zoom_pan(&z, -100000, -100000, 1280, 720);
+    CHECK(z.x == ONE - z.w && z.y == ONE - z.h, "... and at the bottom right");
+    ui_zoom_none(&z);
+    ui_zoom_pan(&z, 50, 50, 1280, 720);
+    CHECK(!ui_zoom_on(&z), "no pan at 1x");
+    /* An area: grown to the tile's shape about its middle. 200x100 of
+     * 1280x720 is the wider one way: 200/1280 of the tile, 6.4x. */
+    ui_zoom_area(&z, 400, 200, 200, 100, 1280, 720);
+    CHECK(z.w == z.h && z.w == 10240 && abs(z.x + z.w / 2 - 500 * ONE / 1280) <= 1 &&
+              abs(z.y + z.h / 2 - 250 * ONE / 720) <= 1,
+          "a 200x100 area: 6.4x about its middle (%d,%d %d)", z.x, z.y, z.w);
+    ui_zoom_none(&z);
+    ui_zoom_area(&z, 100, 100, 40, 300, 1280, 720);
+    CHECK(z.w == (int)lround(300.0 / 720 * ONE), "a tall area: its height (%d)", z.w);
+    ui_zoom_none(&z);
+    ui_zoom_area(&z, 10, 10, 20, 20, 1280, 720);
+    CHECK(z.w == ONE / 8 && z.x == 0 && z.y == 0, "a small area at the corner: 8x, inside (%d,%d %d)", z.x, z.y, z.w);
+    ui_zoom_area(&z, 0, 0, 1280, 720, 1280, 720);
+    CHECK(z.w == ONE / 8, "the whole of the zoomed view: as it is (%d)", z.w);
+    ui_zoom_none(&z);
+    ui_zoom_area(&z, 0, 0, 1280, 720, 1280, 720);
+    CHECK(!ui_zoom_on(&z), "the whole tile: 1x");
+}
+
+static void wheel(int n)
+{
+    ev(EV_REL, REL_WHEEL, n);
+    ev(EV_SYN, SYN_REPORT, 0);
+    run(60);
+}
+
+/* A left-button drag from x0, y0 to x1, y1 in a few moves. */
+static void drag(int x0, int y0, int x1, int y1)
+{
+    move_to(x0, y0);
+    ev(EV_KEY, BTN_LEFT, 1);
+    ev(EV_SYN, SYN_REPORT, 0);
+    run(40);
+    for (int i = 1; i <= 4; ++i) move_to(x0 + (x1 - x0) * i / 4, y0 + (y1 - y0) * i / 4);
+    ev(EV_KEY, BTN_LEFT, 0);
+    ev(EV_SYN, SYN_REPORT, 0);
+    run(60);
+}
+
+/* The selection's outline shown in tile `t`: an inert child with an
+ * accent border. */
+static int sel_box_shown(lv_obj_t *t)
+{
+    for (uint32_t i = 0; t && i < lv_obj_get_child_count(t); ++i) {
+        lv_obj_t *o = lv_obj_get_child(t, (int32_t)i);
+        if (!lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN) && !lv_obj_has_flag(o, LV_OBJ_FLAG_CLICKABLE) &&
+            lv_obj_get_style_border_width(o, 0) > 0 &&
+            lv_color_to_u32(lv_obj_get_style_border_color(o, 0)) == lv_color_to_u32(UI_C(ACCENT)) &&
+            lv_obj_get_width(o) < lv_obj_get_width(t) - 10)
+            return 1;
+    }
+    return 0;
+}
+
+static int zoom_is(int ch, int w) { return g_hzoom[ch].w == w && g_hzoom[ch].h == w; }
+
+/* The live view's zoom: the wheel over a tile, the chip, panning, an area
+ * in single view, Esc, + and -, and what puts it back to 1x. */
+static void test_zoom_live(void)
+{
+    const int ONE = UI_ZOOM_ONE;
+    if (pipe(g_kbd) < 0) abort();
+    fcntl(g_kbd[0], F_SETFL, O_NONBLOCK);
+    input_evdev_attach_keyboard(g_kbd[0], "test keyboard");
+    run(300);
+    key(KEY_4);
+    move_to(W / 2, H / 2);
+    run(VG_DURATION_NAVBAR_HIDE + 300);
+    CHECK(g_tiles[0].w == 640 && zoom_is(0, 0), "2x2, no zoom");
+
+    /* The wheel over CAM1 (live): 2x about the pointer. */
+    int calls = g_tile_calls;
+    move_to(300, 200);
+    wheel(3);
+    CHECK(zoom_is(0, ONE / 2) && fabs(g_hzoom[0].x + 300.0 / 640 * g_hzoom[0].w - 300.0 / 640 * ONE) < 2 &&
+              fabs(g_hzoom[0].y + 200.0 / 360 * g_hzoom[0].h - 200.0 / 360 * ONE) < 2,
+          "wheel over CAM1: 2x about the pointer (%d,%d %dx%d)", g_hzoom[0].x, g_hzoom[0].y, g_hzoom[0].w,
+          g_hzoom[0].h);
+    CHECK(find("2.0x", 0) && lv_obj_get_parent(lv_obj_get_parent(find("2.0x", 0))) == tile("Gate"),
+          "the chip on CAM1: 2.0x");
+    CHECK(g_tile_calls == calls, "the tiles stay where they are");
+    shot("zoom_grid");
+    /* CAM2 is connecting: nothing to zoom, the wheel passes. */
+    move_to(900, 200);
+    wheel(3);
+    CHECK(zoom_is(1, 0) && zoom_is(0, ONE / 2), "no zoom on a tile without a picture");
+
+    /* A drag pans the zoomed tile and is not a click. */
+    vg_rect_t before = g_hzoom[0];
+    drag(300, 200, 364, 236);
+    CHECK(g_hzoom[0].w == before.w && g_hzoom[0].x == before.x - 64 * before.w / 640 &&
+              g_hzoom[0].y == before.y - 36 * before.h / 360,
+          "drag: panned with the pointer (%d,%d from %d,%d)", g_hzoom[0].x, g_hzoom[0].y, before.x, before.y);
+    click_at(364, 236);                         /* a click after the drag: not a double click */
+    run(50);
+    CHECK(g_tile_calls == calls, "a drag and a click are no double click");
+    run(VG_DURATION_DOUBLE_CLICK + 100);
+
+    /* The chip: back to 1x. */
+    lv_obj_t *chip = find("2.0x", 0);
+    if (chip) click_obj(lv_obj_get_parent(chip));
+    CHECK(zoom_is(0, 0) && !find("2.0x", 0), "the chip clicked: 1x, the chip gone");
+
+    /* Zoomed, a double click still goes full screen, at 1x. */
+    move_to(300, 200);
+    wheel(2);
+    CHECK(g_hzoom[0].w > 0 && find("1.6x", 0), "2 notches: 1.6x");
+    click_at(300, 200);
+    run(100);
+    click_at(300, 200);
+    run(100);
+    CHECK(g_tiles[0].w == W && zoom_is(0, 0) && !find("1.6x", 0), "double click: full screen, back to 1x");
+
+    /* Single view: an area drawn, then clicked. */
+    int hz = g_hzoom_calls;
+    drag(400, 200, 600, 300);
+    CHECK(sel_box_shown(tile("Gate")) && zoom_is(0, 0) && g_hzoom_calls == hz && g_tiles[0].w == W,
+          "a drag at 1x: a rectangle, no zoom yet");
+    shot("zoom_select");
+    click_at(500, 250);
+    /* 201 x 101 pixels (both ends in): 201 / 1280 of the screen, 6.4x */
+    CHECK(g_hzoom[0].w == g_hzoom[0].h && abs(g_hzoom[0].w - 10291) <= 2 &&
+              abs(g_hzoom[0].x + g_hzoom[0].w / 2 - 500 * ONE / W) <= 64 &&
+              abs(g_hzoom[0].y + g_hzoom[0].h / 2 - 250 * ONE / H) <= 64 && !sel_box_shown(tile("Gate")) && find("6.4x", 0),
+          "clicked inside: zoomed to it at the screen's shape (%d,%d %d)", g_hzoom[0].x, g_hzoom[0].y, g_hzoom[0].w);
+    CHECK(g_tiles[0].w == W, "and still single view");
+    shot("zoom_area");
+    run(VG_DURATION_DOUBLE_CLICK + 100);
+    key(KEY_ESC);
+    CHECK(zoom_is(0, 0) && !find("6.4x", 0), "Esc: 1x");
+
+    /* A rectangle dropped by a click outside it, or by Esc. */
+    drag(400, 200, 600, 300);
+    click_at(900, 500);
+    CHECK(!sel_box_shown(tile("Gate")) && zoom_is(0, 0) && g_tiles[0].w == W, "a click outside: dropped");
+    drag(400, 200, 600, 300);
+    key(KEY_ESC);
+    CHECK(!sel_box_shown(tile("Gate")) && zoom_is(0, 0), "Esc: dropped");
+    /* Too small to be one. */
+    drag(400, 200, 405, 203);
+    CHECK(!sel_box_shown(tile("Gate")), "a few pixels: no rectangle");
+    run(VG_DURATION_DOUBLE_CLICK + 100);
+
+    /* + and - on the selected tile, about its middle. */
+    key_with(KEY_LEFTSHIFT, KEY_EQUAL);
+    CHECK(g_hzoom[0].w > 0 && abs(g_hzoom[0].x + g_hzoom[0].w / 2 - ONE / 2) <= 1, "+: zoomed about the middle");
+    key(KEY_EQUAL);
+    key(KEY_EQUAL);
+    CHECK(zoom_is(0, ONE / 2), "= twice more: 2x");
+    key(KEY_MINUS);
+    key(KEY_MINUS);
+    key(KEY_MINUS);
+    CHECK(zoom_is(0, 0), "- three times: 1x");
+
+    /* Another layout or page: 1x. */
+    move_to(640, 360);
+    wheel(4);
+    CHECK(g_hzoom[0].w > 0, "zoomed again");
+    key(KEY_PAGEDOWN);
+    CHECK(zoom_is(0, 0) && g_tiles[1].w == W, "the next page: CAM1 back to 1x");
+    key(KEY_PAGEUP);
+    wheel(3);
+    key(KEY_4);
+    CHECK(zoom_is(0, 0) && g_tiles[0].w == 640, "2x2 again: 1x");
+    /* Anything over the live view: 1x. */
+    move_to(300, 200);
+    wheel(3);
+    CHECK(g_hzoom[0].w > 0, "zoomed in the grid");
+    move_to(W / 2, H - 1);
+    run(300);
+    click_text("Main menu");
+    CHECK(zoom_is(0, 0), "the main menu over it: 1x");
+    while (ui_page_top()) button(BTN_RIGHT);
+    run(VG_DURATION_TOAST);
+
+    close(g_kbd[1]);
+    g_kbd[1] = -1;
+    move_to(900, 200);
+    run(VG_DURATION_NAVBAR_HIDE + 300);
+}
+
 /* Type ASCII text the way a US keyboard does. */
 static void type(const char *text)
 {
@@ -8700,6 +8955,41 @@ static void shots_ai(void)
     button(BTN_RIGHT);
 }
 
+/* Digital zoom over the made-up pictures: a grid tile, an area drawn and
+ * zoomed to in single view, panned; back to 2x2 at 1x. */
+static void shots_zoom(void)
+{
+    move_to(W / 2, H / 2);
+    run(VG_DURATION_NAVBAR_HIDE + 300);
+    move_to(200, 150);
+    wheel(3);
+    shot("zoom-grid-2x");
+    wheel(4);
+    shot("zoom-grid-5x");
+    click_obj(lv_obj_get_parent(find("5.0x", 0)));
+    run(VG_DURATION_DOUBLE_CLICK + 100);
+    click_at(300, 200);
+    run(100);
+    click_at(300, 200);                         /* CAM1 full screen */
+    run(VG_DURATION_DOUBLE_CLICK + 100);
+    move_to(W / 2, H / 2);
+    run(VG_DURATION_NAVBAR_HIDE + 300);
+    drag(560, 300, 820, 420);
+    shot("zoom-select");
+    click_at(690, 360);
+    shot("zoom-area");
+    drag(690, 360, 500, 300);
+    shot("zoom-area-panned");
+    move_to(1100, 600);
+    wheel(-30);
+    shot("zoom-back-1x");
+    run(VG_DURATION_DOUBLE_CLICK + 100);
+    click_at(640, 300);
+    run(100);
+    click_at(640, 300);
+    run(VG_DURATION_DOUBLE_CLICK + 100);
+}
+
 static int shots_4(void)
 {
     char path[512];
@@ -8756,6 +9046,7 @@ static int shots_4(void)
     click_at(640, 300);
     run(100);
     click_at(640, 300);
+    shots_zoom();
     move_to(W / 2, H - 1);
     run(300);
     click_text("Main menu");
@@ -10947,6 +11238,7 @@ int main(int argc, char **argv)
     setenv("TZ", "UTC", 1);
     tzset();
     test_layout_math();
+    test_zoom_math();
     test_cam_url();
 
     /* More channels than the test platform has: each in a process of its
@@ -11048,6 +11340,7 @@ int main(int argc, char **argv)
     test_camera_event_icons();
     test_audio_selection();
     test_talk_chip();
+    test_zoom_live();
     test_clock_digits();
     test_alarm_pages();
     test_ai_pages();

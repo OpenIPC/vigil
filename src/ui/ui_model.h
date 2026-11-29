@@ -1153,6 +1153,11 @@ typedef struct ui_model {
     int    (*next_event)(ui_event_t *ev);           /* 1 and `ev`, 0 when none */
     /* Show channel i in tiles[i] (screen pixels; w == 0: hidden), n == channels. */
     void   (*show_tiles)(const ui_rect_t *tiles, int n);
+    /* Digital zoom: channel i's tile shows part `z` of what it shows at
+     * 1x (ui_zoom.h: UI_ZOOM_ONE units of the tile), NULL 1x; the display
+     * alone (hal_display_set_zoom). NULL: the platform cannot crop, no
+     * zoom offered. */
+    void   (*zoom)(int ch, const ui_rect_t *z);
     time_t (*now)(void);
     /* A snapshot of channel `ch` (0-based) kept in the snapshot directory,
      * taken off the UI thread: the request's id, or -1 (busy); then how it

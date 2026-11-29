@@ -18,6 +18,7 @@
 #include "audio_fmt.h"
 #include "audio_out.h"
 #include "alarm.h"
+#include "aspect.h"
 #include "buzzer.h"
 #include "cam_preview.h"
 #include "cJSON.h"
@@ -134,6 +135,14 @@ static void show_tiles(const ui_rect_t *r, int n)
     memset(tiles, 0, sizeof tiles);
     for (int i = 0; i < n && i < CHANNEL_MAX; ++i) tiles[i] = (vg_rect_t){ r[i].x, r[i].y, r[i].w, r[i].h };
     channels_set_tiles(tiles);
+}
+
+/* ui_zoom.h's UI_ZOOM_ONE: the HAL's unit, passed as it is. */
+_Static_assert(VG_ZOOM_ONE == 65536, "UI_ZOOM_ONE");
+static void zoom(int ch, const ui_rect_t *z)
+{
+    vg_rect_t r = z ? (vg_rect_t){ z->x, z->y, z->w, z->h } : (vg_rect_t){ 0, 0, 0, 0 };
+    hal_display_set_zoom(ch, z ? &r : NULL);
 }
 
 static time_t now(void) { return time(NULL); }
@@ -896,6 +905,7 @@ int ui_bridge_init(ui_model_t *m)
     m->chan_status = chan_status;
     m->next_event = next_event;
     m->show_tiles = show_tiles;
+    m->zoom = c->zoom && c->display && !c->fixed_tiles ? zoom : NULL;
     m->now = now;
     m->sections = g_sections;
     m->n_sections = config_schema.n_sections;

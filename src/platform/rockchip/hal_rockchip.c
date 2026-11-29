@@ -8,8 +8,9 @@
  *                    its tile of the back NV12 mosaic (at the display
  *                    aspect ratio hal_display_set_aspect gave, black
  *                    bars, aspect_fit; stretched; or the middle of the
- *                    frame over the whole tile, aspect_crop), then flips
- *                    the mosaic onto the video plane
+ *                    frame over the whole tile, aspect_crop; under a
+ *                    digital zoom a part of that, aspect_zoom), then
+ *                    flips the mosaic onto the video plane
  *
  * Libraries: rockchip-linux/mpp and librga, built from source by
  * scripts/rockchip/build-deps.sh.
@@ -46,6 +47,7 @@ static const hal_caps_t g_caps = {
     .name = "rockchip", .display = 1, .decoder = 1,
     .dec_max_w = 8192, .dec_max_h = 4320,
     .max_channels = MAX_CH,
+    .zoom = 1,                          /* RGA's source rectangle (compose_one) */
 };
 
 typedef struct {
@@ -65,6 +67,7 @@ typedef struct {
     int              asp_set;           /* hal_display_set_aspect said: */
     vg_ratio_t       asp;               /* the picture's shape; 0:0 the frame's own */
     vg_aspect_t      how;               /* ... and how it fills the tile */
+    vg_rect_t        zoom;              /* hal_display_set_zoom's; w == 0: none */
 } chan_t;
 
 static chan_t          g_ch[MAX_CH];
@@ -116,6 +119,11 @@ static void compose_one(chan_t *c, rk_buf_t *dst)
     vg_rect_t d = aspect_fit(&c->tile, how == VG_ASPECT_FIT ? a : (vg_ratio_t){ 0, 0 }, 2);
     vg_rect_t s = { 0, 0, (int)w, (int)h };
     if (how == VG_ASPECT_FILL) s = aspect_crop(w, h, a, (unsigned)d.w, (unsigned)d.h, 2);
+    vg_rect_t zd, zs;
+    if (aspect_zoom(&c->tile, &d, &s, &c->zoom, 2, &zd, &zs)) {
+        d = zd;
+        s = zs;
+    }
     rga_buffer_t src = wrapbuffer_fd_t(fd, (int)w, (int)h, (int)hs, (int)vs, RK_FORMAT_YCbCr_420_SP);
     rga_buffer_t out = wrapbuffer_fd_t(dst->fd, (int)dst->width, (int)dst->height,
                                        (int)dst->pitch, (int)dst->height, RK_FORMAT_YCbCr_420_SP);
@@ -237,6 +245,16 @@ void hal_display_set_aspect(int ch, unsigned w, unsigned h, vg_aspect_t how)
     g_ch[ch].asp = w && h ? (vg_ratio_t){ w, h } : (vg_ratio_t){ 0, 0 };
     g_ch[ch].how = how;
     g_ch[ch].clear = 2;                 /* other bars: both mosaic buffers */
+    pthread_mutex_unlock(&g_ch[ch].lock);
+    __atomic_store_n(&g_repaint, 2, __ATOMIC_RELEASE);
+}
+
+void hal_display_set_zoom(int ch, const vg_rect_t *z)
+{
+    if (ch < 0 || ch >= MAX_CH) return;
+    pthread_mutex_lock(&g_ch[ch].lock);
+    g_ch[ch].zoom = aspect_zoomed(z) ? *z : (vg_rect_t){ 0, 0, 0, 0 };
+    g_ch[ch].clear = 2;                 /* the window may leave bars: both mosaic buffers */
     pthread_mutex_unlock(&g_ch[ch].lock);
     __atomic_store_n(&g_repaint, 2, __ATOMIC_RELEASE);
 }

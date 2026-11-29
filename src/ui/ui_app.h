@@ -269,6 +269,8 @@ lv_group_t *ui_live_group(void);
 /* A key on the live view with nothing over it: 1 when it was a shortcut
  * (started after the current input processing). */
 int       ui_live_key(uint32_t key, unsigned mods);
+/* The wheel over the live view: the tile under the pointer zoomed (ui_zoom.h); 1 when taken. */
+int       ui_live_wheel(int steps);
 void      ui_live_context_menu(const lv_point_t *at);
 void      ui_live_event(const ui_event_t *ev);
 /* An alarm's popup or message (model->alarms->next_note: the message

@@ -89,6 +89,8 @@ ICONS = [
     ("tb_pause", "player-pause.svg", 20, 2.25),
     ("tb_play", "player-play.svg", 20, 2.25),
     ("tb_close", "x.svg", 20, 2.25),
+    # a tile's digital zoom (ui_zoom.c): its chip
+    ("zoom", "zoom-in.svg", 20, 2.25),
     # The Channels page: its two panes.
     ("search", "search.svg", 24, 2),
     ("channels", "device-cctv.svg", 24, 2),
