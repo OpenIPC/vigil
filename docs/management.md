@@ -550,8 +550,9 @@ waiting for its confirmation. Getting and checking can be cancelled; from
 the confirmation on nothing can be stopped.
 
 **How long**: on the ssr621q's 16 MiB NOR the flash phase writes about
-7.5 MB, then the board boots. In emulation (qemu-bench's `ssr621q`, whose
-flash takes almost no time to write) vigild was stopped 3 to 4 s after the
+7.5 MB, then the board boots. In emulation (the `ssr621q` machine of
+[qemu-bench](https://github.com/OpenIPC/qemu-bench), OpenIPC's QEMU
+models, whose flash takes almost no time to write) vigild was stopped 3 to 4 s after the
 confirmation, the upgrade's picture stayed on the screen until about 21 s,
 U-Boot's logo followed, and the live view was back on the new firmware
 about 34 s after the confirmation. A real NOR chip erases and programs far
