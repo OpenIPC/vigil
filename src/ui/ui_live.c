@@ -177,7 +177,7 @@ static struct {
      * talks to (-1 none), pressed when (0: not held), latched (a click:
      * until the next), the press that was a stop. */
     lv_obj_t  *talk_chip, *talk_icon, *talk_text, *talk_meter, *talk_level;
-    lv_timer_t *talk_timer;
+    lv_timer_t *talk_timer, *nav_timer;
     int        talk_ch, talk_latched, talk_stop_press;
     uint32_t   talk_down_ms;
 } L;
@@ -423,6 +423,7 @@ static lv_obj_t *tb_btn(lv_obj_t *bar, const lv_image_dsc_t *img, lv_event_cb_t 
 static void tb_icon(lv_obj_t *b, const lv_image_dsc_t *img, uint32_t rgb)
 {
     lv_obj_t *i = lv_obj_get_child(b, 0);
+    img = ui_icon_at(img, ui_scale_pct);
     if (lv_image_get_src(i) != img) lv_image_set_src(i, img);
     lv_obj_set_style_image_recolor(i, lv_color_hex(rgb), 0);
 }
@@ -1382,7 +1383,7 @@ static void make_nav(void)
     lv_obj_set_style_pad_left(clk, VG_SPACE_LG, 0);
 
     lv_subject_add_observer_obj(&ui_subj_nav_pinned, pinned_cb, L.nav, NULL);
-    lv_timer_create(nav_poll_cb, NAV_POLL, NULL);
+    L.nav_timer = lv_timer_create(nav_poll_cb, NAV_POLL, NULL);
     ui_gridnav(L.nav, LV_GRIDNAV_CTRL_ROLLOVER);
     lv_obj_add_event_cb(L.nav, nav_focused_cb, LV_EVENT_FOCUSED, NULL);
     lv_group_add_obj(L.group, L.nav);
@@ -2213,6 +2214,22 @@ void ui_live_alarms_changed(void)
     lv_obj_align(L.alarm_chip, LV_ALIGN_TOP_MID, 0, y);
     lv_obj_remove_flag(L.alarm_chip, LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_foreground(L.alarm_chip);
+}
+
+void ui_live_destroy(void)
+{
+    if (!L.scr) return;
+    ui_live_flush();
+    quick_stop();
+    talk_end();
+    lv_timer_t **timers[] = { &L.alert_timer, &L.talk_timer, &L.nav_timer, &L.pop_timer };
+    for (size_t i = 0; i < sizeof timers / sizeof timers[0]; ++i) {
+        if (*timers[i]) lv_timer_delete(*timers[i]);
+        *timers[i] = NULL;
+    }
+    lv_obj_delete(L.scr);               /* the cells' own timers go with them */
+    lv_group_delete(L.group);
+    L.scr = NULL;
 }
 
 lv_obj_t *ui_live_create(void)

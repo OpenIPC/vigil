@@ -243,6 +243,15 @@ static void top_bar(ui_page_t *p)
     ui_icon(bar, &ui_icon_account, VG_COLOR_TEXT2);
 }
 
+static ui_page_t *g_menu;           /* the main menu while it is open */
+
+int ui_menu_is(const ui_page_t *p) { return p && p == g_menu; }
+
+static void menu_closed(ui_page_t *p)
+{
+    if (g_menu == p) g_menu = NULL;
+}
+
 static void menu_now(void *u)
 {
     (void)u;
@@ -258,6 +267,8 @@ void ui_menu_open(void)
     }
     ui_page_t *p = ui_page_push_plain();
     if (!p) return;
+    g_menu = p;
+    p->on_close = menu_closed;
     lv_obj_set_style_bg_color(p->body, UI_C(MENU_TOP), 0);
     lv_obj_set_style_bg_grad_color(p->body, UI_C(MENU_BOTTOM), 0);
     lv_obj_set_style_bg_grad_dir(p->body, LV_GRAD_DIR_VER, 0);

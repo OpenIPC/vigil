@@ -76,6 +76,14 @@ void ui_app_flush(void);
 
 /* ---- between the screens ------------------------------------------------------------- */
 
+/* The UI made again at display.ui_scale as stored (ui_scale.h), after the
+ * current input processing: every page closes (without asking about
+ * changes), the live view and the main menu, if it was open, come back,
+ * then `then()` (NULL: nothing), which reopens the page the change came
+ * from. A change through the API waits for the live view with nothing
+ * over it. */
+void ui_app_rescale(void (*then)(void));
+
 const ui_model_t *ui_model(void);
 
 /* Snapshots, published as subjects: one pointer subject per channel (its
@@ -129,7 +137,8 @@ void ui_toast_event(ui_toast_t kind, const char *key, const char *text);
 void ui_confirm(const char *text, const char *yes, void (*on_yes)(void *), void *user);
 
 /* One popup at a time (context menu, question) on the top layer, closed by
- * a click outside it or by back. ui_popup_open returns the panel to fill;
+ * a click outside it or by back. ui_popup_open returns the panel to fill,
+ * `w` pixels wide at 100 % (scaled to the UI's size here, as ui_popup_sub's);
  * it is placed at `at` (kept on screen) or centred when `at` is NULL. */
 lv_obj_t *ui_popup_open(const lv_point_t *at, int w);
 void      ui_popup_place(const lv_point_t *at);    /* after it is filled */
@@ -204,6 +213,9 @@ int ui_pointer(lv_point_t *p);
 
 /* Screens. */
 lv_obj_t *ui_live_create(void);
+/* The live view gone (its timers, quick playback, talk), for a new UI
+ * size: ui_live_create makes it again. */
+void      ui_live_destroy(void);
 lv_group_t *ui_live_group(void);
 /* A key on the live view with nothing over it: 1 when it was a shortcut
  * (started after the current input processing). */
@@ -217,6 +229,7 @@ void      ui_live_alarms_changed(void);
 void      ui_live_alarm_ack(void);
 void      ui_live_flush(void);          /* ui_app_flush */
 void      ui_menu_open(void);
+int       ui_menu_is(const ui_page_t *p);   /* `p` is the main menu */
 void      ui_form_open(int sec, int item);  /* item -1: object section; n: new item */
 /* A new item of array section `sec` at position `slot` (a camera on
  * channel slot + 1): the empty slots before it are kept empty. */

@@ -49,6 +49,8 @@ const ui_model_t *ui_model(void) { return g_model; }
 lv_subject_t *ui_subject_channel(int ch) { return &g_subj_ch[ch]; }
 const ui_chan_t *ui_channel(int ch) { return &g_status[ch]; }
 static void hover_cb(lv_event_t *e);
+static void scale_sync(void);
+static void scale_read(void);
 
 void ui_app_set_pointer(lv_indev_t *indev)
 {
@@ -138,7 +140,7 @@ void ui_inert(lv_obj_t *o)
     lv_obj_remove_flag(o, LV_OBJ_FLAG_CLICK_FOCUSABLE);
 }
 
-#define WHEEL_PX 72                 /* a notch: two table rows */
+#define WHEEL_PX UI_PX(72)          /* a notch: two table rows */
 
 void ui_app_wheel(int steps)
 {
@@ -264,6 +266,7 @@ void ui_app_refresh(void)
     clock_text(clk, sizeof clk);
     if (strcmp(clk, lv_subject_get_string(&ui_subj_clock))) lv_subject_copy_string(&ui_subj_clock, clk);
     ui_fwup_tick();
+    scale_sync();
 }
 
 void ui_app_flush(void) { ui_live_flush(); }
@@ -300,7 +303,7 @@ lv_obj_t *ui_popup_open(const lv_point_t *at, int w)
     lv_obj_add_style(panel, &ui_st_panel, 0);
     lv_obj_set_style_pad_all(panel, VG_SPACE_SM, 0);
     lv_obj_set_style_pad_row(panel, VG_SPACE_XS, 0);
-    lv_obj_set_width(panel, w);
+    lv_obj_set_width(panel, UI_PX(w));
     lv_obj_set_height(panel, LV_SIZE_CONTENT);
     lv_obj_set_layout(panel, LV_LAYOUT_FLEX);
     lv_obj_set_flex_flow(panel, LV_FLEX_FLOW_COLUMN);
@@ -362,7 +365,7 @@ lv_obj_t *ui_popup_sub(lv_obj_t *item, int w)
     lv_obj_set_style_pad_all(g_sub, VG_SPACE_SM, 0);
     lv_obj_set_style_pad_row(g_sub, VG_SPACE_XS, 0);
     lv_obj_set_style_border_color(g_sub, UI_C(ACCENT), 0);
-    lv_obj_set_width(g_sub, w);
+    lv_obj_set_width(g_sub, UI_PX(w));
     lv_obj_set_height(g_sub, LV_SIZE_CONTENT);
     lv_obj_set_layout(g_sub, LV_LAYOUT_FLEX);
     lv_obj_set_flex_flow(g_sub, LV_FLEX_FLOW_COLUMN);
@@ -577,13 +580,13 @@ static void toast_show(ui_toast_t kind, const char *key, const char *text)
     lv_obj_set_style_pad_hor(g_toast, VG_SPACE_XL, 0);
     lv_obj_set_style_pad_ver(g_toast, VG_SPACE_MD, 0);
     lv_obj_set_size(g_toast, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-    lv_obj_set_style_max_width(g_toast, 900, 0);
+    lv_obj_set_style_max_width(g_toast, UI_PX(900), 0);
     lv_obj_remove_flag(g_toast, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_t *l = ui_label(g_toast, "", VG_FONT_MD_LV, UI_C(TEXT));
     const char *sym = kind == UI_TOAST_OK ? LV_SYMBOL_OK : LV_SYMBOL_WARNING;
     lv_label_set_text_fmt(l, "%s  %s", sym, text);
     lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
-    lv_obj_set_style_max_width(l, 850, 0);
+    lv_obj_set_style_max_width(l, UI_PX(850), 0);
     lv_obj_align(g_toast, LV_ALIGN_TOP_MID, 0, VG_SIZE_PAGE_HEADER + VG_SPACE_LG);
     over_video(g_toast);
     g_toast_timer = lv_timer_create(toast_done_cb, VG_DURATION_TOAST, NULL);
@@ -758,9 +761,9 @@ void ui_help_toggle(void)
         ui_inert(r);
         lv_obj_set_size(r, LV_PCT(100), LV_SIZE_CONTENT);
         lv_obj_t *k = ui_label(r, k_help[i][0], VG_FONT_MD_LV, UI_C(TEXT));
-        lv_obj_set_width(k, 220);
+        lv_obj_set_width(k, UI_PX(220));
         lv_obj_t *v = ui_label(r, k_help[i][1], VG_FONT_MD_LV, UI_C(TEXT2));
-        lv_obj_set_pos(v, 230, 0);
+        lv_obj_set_pos(v, UI_PX(230), 0);
     }
     lv_obj_t *row = lv_obj_create(panel);
     ui_plain(row);
@@ -1034,6 +1037,89 @@ void ui_app_keyboards(int n)
     ui_theme_focus_visible(0);
 }
 
+/* ---- the UI's size (display.ui_scale) ---------------------------------------------------- */
+
+static int      g_scale_want = UI_SCALE_DEFAULT;    /* as stored, the nearest of ui_scales */
+static unsigned g_scale_gen;
+static int      g_rebuilding;                       /* a rebuild waits for lv_async_call */
+static void   (*g_rebuild_then)(void);
+
+static void scale_read(void)
+{
+    unsigned gen = g_model->config_generation ? g_model->config_generation() : 0;
+    if (gen == g_scale_gen && gen) return;
+    g_scale_gen = gen;
+    for (int i = 0; i < g_model->n_sections; ++i) {
+        const ui_section_t *sec = &g_model->sections[i];
+        if (strcmp(sec->key, "display") != 0) continue;
+        for (int f = 0; f < sec->n_fields; ++f) {
+            if (strcmp(sec->fields[f].key, "ui_scale") != 0) continue;
+            char v[16];
+            g_model->get_value(i, -1, f, v, sizeof v);
+            g_scale_want = ui_scale_nearest(*v ? atoi(v) : UI_SCALE_DEFAULT);
+        }
+    }
+}
+
+/* Everything made again at the stored size: every page and popup closed
+ * (as Back would, without its questions), the live view too, the styles
+ * set again, the live view back; the main menu again when it was open,
+ * then g_rebuild_then. The objects hold sizes in pixels, so nothing short
+ * of this changes them all. */
+static void rebuild_now(void *u)
+{
+    (void)u;
+    void (*then)(void) = g_rebuild_then;
+    g_rebuild_then = NULL;
+    g_rebuilding = 0;
+    if (ui_fwup_blocking()) return;
+    scale_read();
+    int menu = g_depth && ui_menu_is(g_stack[0]);
+    ui_popup_close();
+    if (g_toast_timer) lv_timer_delete(g_toast_timer);
+    if (g_toast) lv_obj_delete(g_toast);
+    g_toast = NULL;
+    g_toast_timer = NULL;
+    g_toast_key[0] = 0;
+    if (ui_ptz_is_open()) ui_ptz_close();
+    /* An empty screen meanwhile: LVGL needs an active one. */
+    lv_obj_t *blank = lv_obj_create(NULL);
+    lv_screen_load(blank);
+    while (g_depth) lv_obj_delete(g_stack[--g_depth]->scr);
+    ui_live_destroy();
+    g_live = NULL;
+
+    ui_scale_set(g_scale_want);
+    ui_theme_drop_images();
+    ui_theme_init(lv_display_get_default());
+    g_live = ui_live_create();
+    lv_screen_load(g_live);
+    lv_obj_delete(blank);
+    focus_sync();
+    ui_live_alarms_changed();
+    if (menu) ui_menu_open();
+    if (then) then();
+}
+
+void ui_app_rescale(void (*then)(void))
+{
+    g_rebuild_then = then;
+    if (g_rebuilding) return;
+    g_rebuilding = 1;
+    lv_async_call(rebuild_now, NULL);
+}
+
+/* display.ui_scale changed elsewhere (the API, the web interface): the
+ * live view is made again as soon as nothing else is open, so no page's
+ * unsaved changes are lost to it. */
+static void scale_sync(void)
+{
+    scale_read();
+    if (g_scale_want != ui_scale_pct && !g_rebuilding && !g_depth && !g_popup && !ui_ptz_is_open() &&
+        !ui_fwup_blocking())
+        ui_app_rescale(NULL);
+}
+
 void ui_app_create(const ui_model_t *m)
 {
     g_model = m;
@@ -1043,6 +1129,8 @@ void ui_app_create(const ui_model_t *m)
     lv_subject_init_string(&ui_subj_clock, g_clock, g_clock_prev, sizeof g_clock, g_clock);
     lv_subject_init_int(&ui_subj_nav_pinned, 0);
 
+    scale_read();
+    ui_scale_set(g_scale_want);
     ui_theme_init(lv_display_get_default());
     g_live = ui_live_create();
     lv_screen_load(g_live);
