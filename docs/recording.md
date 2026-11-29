@@ -63,6 +63,7 @@ needs to be played elsewhere:
   index/
     chunks.a  chunks.b    the chunk table, two alternating copies
     events.log            the event log (a ring)
+    plates.log            the licence plates' text (a ring)
     journal               appends since the last chunk-table save
 ```
 
@@ -235,6 +236,32 @@ from the chunks; it exists to answer queries without reading them.
   none: an event while not recording), CRC. Sized for about a year of a
   busy recorder (e.g. 4 M events, 128 MiB on a large disk; scaled down on
   small media). A per-day table of offsets into it is kept in RAM.
+- **Licence plates.** A plate a camera read ([api.md](api.md#licence-plates))
+  is an event of type `plate` (12, after `disk`) in the event log, a
+  moment (duration 0), in the chunks being written like any event (their
+  vgix too), so the timeline and the event search have it; the playback
+  timeline draws it as a vehicle. Its text does not fit a 32-byte record:
+  it is in **the plates' log** (`index/plates.log`), a ring like the
+  event log's: a 4 KiB header (`VGPL`, version 1, record size 64; two
+  copies at 0 and 512, the newer valid one used), then 64-byte records in
+  time order: time (µs), the number of its `plate` record in the event log,
+  camera, confidence (0..100, 255 not said), the plate (24 bytes, UTF-8,
+  NUL-padded: `А123ВС 77` is 13), country (4), plate type (12), its own
+  number, CRC (from the pool id). A quarter of the event log's records
+  (1024 at least, 1 M at most: 64 MiB). A plate's event is found from its
+  record by its number, else (a refilled event log numbers events again)
+  by its time and camera. The search reads the plates' log alone (a
+  binary search on time, then the text matched).
+- **Versions.** The event log's header says its version: 1 (vigild before
+  the plates), 2 (it may hold `plate` records). The records are the same;
+  a version-1 log is read as it is and written as version 2 at its next
+  header save, and a pool without a plates' log gets an empty one at its
+  mount: an older pool's events are all there, its plates begin then.
+  The other way, an older vigild refuses a version-2 log as not its own
+  and starts a new one, refilled from the chunks' vgix (the events of
+  what was recorded; the plates' text stays in `plates.log`, unread). A
+  lost plates' log starts empty: the events keep their `plate` records,
+  without their text.
 - **RAM**: chunk table plus day offsets, ~2-3 MiB for 8 TB. A fragment
   table is loaded from a chunk's `vgix` only while that chunk is played.
 

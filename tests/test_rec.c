@@ -2184,6 +2184,160 @@ static void test_ai_events(void)
     rec_pool_unmount(&p);
 }
 
+/* ---- licence plates in the event log ------------------------------------------------- */
+
+#define PLATE_RU "\xd0\x90" "123" "\xd0\x92\xd0\xa1" " 77"           /* А123ВС 77 */
+
+static rec_plate_t plate_of(const char *text, const char *cc, int conf)
+{
+    rec_plate_t r;
+    memset(&r, 0, sizeof r);
+    snprintf(r.text, sizeof r.text, "%s", text);
+    snprintf(r.country, sizeof r.country, "%s", cc);
+    snprintf(r.kind, sizeof r.kind, "Normal");
+    r.conf = (uint8_t)conf;
+    return r;
+}
+
+/* The event log as an older vigild left it: version 1 headers, no plates' log. */
+static void make_old(const char *dir)
+{
+    char path[700];
+    snprintf(path, sizeof path, "%s/index/events.log", dir);
+    int fd = open(path, O_RDWR);
+    uint8_t b[64];
+    rec_evlog_hdr_t h;
+    for (int k = 0; fd >= 0 && k < 2; ++k)
+        if (pread(fd, b, sizeof b, k * 512) == 64 && rec_evlog_hdr_decode(&h, b) == 0) {
+            rec_evlog_hdr_encode_v1(&h, b);
+            if (pwrite(fd, b, sizeof b, k * 512) != 64) {}
+        }
+    if (fd >= 0) close(fd);
+    snprintf(path, sizeof path, "%s/index/plates.log", dir);
+    unlink(path);
+}
+
+static int evlog_version(const char *dir)
+{
+    char path[700];
+    snprintf(path, sizeof path, "%s/index/events.log", dir);
+    int fd = open(path, O_RDONLY), v = -1;
+    uint8_t b[64];
+    rec_evlog_hdr_t h, best = { 0 };
+    for (int k = 0; fd >= 0 && k < 2; ++k)
+        if (pread(fd, b, sizeof b, k * 512) == 64 && rec_evlog_hdr_decode(&h, b) == 0 && h.generation >= best.generation) {
+            best = h;
+            v = rec_get16(b + 4);
+        }
+    if (fd >= 0) close(fd);
+    return v;
+}
+
+static void test_plates_store(void)
+{
+    /* The record itself. */
+    rec_plate_t a = plate_of(PLATE_RU, "RU", 93), b;
+    a.time_us = T0 + 5;
+    a.ev_seq = 7;
+    a.cam = 2;
+    a.seq = 3;
+    uint8_t raw[REC_PLREC];
+    rec_plate_encode(&a, 42, raw);
+    CHECK(rec_plate_decode(&b, 42, raw) == 0 && !strcmp(b.text, PLATE_RU) && !strcmp(b.country, "RU") &&
+              !strcmp(b.kind, "Normal") && b.conf == 93 && b.ev_seq == 7 && b.cam == 2 && b.seq == 3 &&
+              b.time_us == T0 + 5,
+          "plate record: round trip, the Cyrillic as it was");
+    CHECK(rec_plate_decode(&b, 43, raw) < 0, "plate record: another pool's does not check");
+    rec_plate_t full = plate_of("ABCDEFGHIJKLMNOPQRSTUVWX", "RUSX", 0);     /* every byte of the field */
+    rec_plate_encode(&full, 42, raw);
+    CHECK(rec_plate_decode(&b, 42, raw) == 0 && strlen(b.text) == 24 && !strcmp(b.country, "RUSX"),
+          "plate record: full fields without a NUL");
+    rec_evlog_hdr_t h = { 42, 5, 4096, 10 }, h2;
+    uint8_t hb[64];
+    rec_evlog_hdr_encode_v1(&h, hb);
+    CHECK(rec_evlog_hdr_decode(&h2, hb) == 0 && h2.cap == 4096 && h2.head == 10, "event log: version 1 still read");
+    rec_evlog_hdr_encode(&h, hb);
+    CHECK(rec_get16(hb + 4) == REC_EVLOG_VERSION && rec_evlog_hdr_decode(&h2, hb) == 0, "event log: written as 2");
+    rec_put16(hb + 4, 3);
+    rec_put32(hb + 60, rec_crc32c(0, hb, 60));
+    CHECK(rec_evlog_hdr_decode(&h2, hb) < 0, "event log: a later version is not taken for this one");
+    CHECK(rec_event_type("plate") == REC_EV_PLATE && !strcmp(rec_event_name(REC_EV_PLATE), "plate"), "type plate");
+
+    char dir[600];
+    snprintf(dir, sizeof dir, "%s/plates", g_work);
+    rm_rf(dir);
+    rec_pool_t p;
+    rec_pool_init(&p);
+    rec_pool_cfg_t cfg = pool_cfg(dir, 1, 8);
+    CHECK(mount_full(&p, &cfg) == 0 && p.pl_cap >= 1024, "a pool with a plates' log: %s", p.why);
+    /* CAM1 recorded: the event before the plates (an old log's). */
+    record(&p, &g_h264, 0, T0, 20);
+    rec_pool_event(&p, 0, REC_EV_VEHICLE, 1, T0 + 4000000);
+    rec_pool_event(&p, 0, REC_EV_VEHICLE, 0, T0 + 6000000);
+    rec_plate_t r1 = plate_of(PLATE_RU, "RU", 93), r2 = plate_of("K777OO 99", "", 255);
+    rec_pool_plate(&p, 0, &r1, T0 + 5000000);
+    rec_pool_plate(&p, 1, &r2, T0 + 8000000);          /* CAM2: not recorded */
+    rec_pool_tick(&p, (time_t)(T0 / 1000000) + 30, T0 + 30000000);
+
+    rec_plate_q_t *q;
+    int n = rec_q_plates(&p, 0, T0, T0 + 60000000, NULL, 0, 100, &q);
+    CHECK(n == 2 && !strcmp(q[0].pl.text, PLATE_RU) && q[0].pl.cam == 1 && q[0].pl.conf == 93 && q[0].chunk != REC_NONE &&
+              q[0].pl.time_us == T0 + 5000000 && !strcmp(q[1].pl.text, "K777OO 99") && q[1].pl.cam == 2 &&
+              q[1].chunk == REC_NONE && q[1].pl.conf == 255,
+          "plates: both, CAM1's recorded, CAM2's not: %d", n);
+    free(q);
+    n = rec_q_plates(&p, 0, T0, T0 + 60000000, "a123bc", 1, 100, &q);
+    CHECK(n == 1 && q[0].pl.cam == 1, "plates: \"a123bc\" finds the Cyrillic one: %d", n);
+    free(q);
+    n = rec_q_plates(&p, 2, T0, T0 + 60000000, "", 1, 100, &q);
+    CHECK(n == 1 && q[0].pl.cam == 2, "plates: of CAM2");
+    free(q);
+    rec_event_t *ev;
+    n = rec_q_events(&p, 0, REC_EV_PLATE, T0, T0 + 60000000, 0, 100, &ev);
+    rec_plate_t of;
+    CHECK(n == 2 && ev[0].dur_ms == 0 && rec_q_plate_of(&p, &ev[0], &of) == 0 && !strcmp(of.text, PLATE_RU),
+          "events: two plates, moments, their text found: %d", n);
+    free(ev);
+    int in_vgix = 0;
+    for (uint32_t i = 0; i < p.n; ++i) {
+        rec_event_t *ce;
+        int k = rec_pool_chunk_events(&p, i, &ce);
+        for (int j = 0; j < k; ++j) in_vgix += ce[j].type == REC_EV_PLATE;
+        free(ce);
+    }
+    CHECK(in_vgix == 1, "the recorded plate is in its chunk's vgix: %d", in_vgix);
+    rec_pool_unmount(&p);
+    CHECK(evlog_version(dir) == REC_EVLOG_VERSION, "the event log saved as version %d", REC_EVLOG_VERSION);
+
+    CHECK(mount_full(&p, &cfg) == 0, "mounted again");
+    n = rec_q_plates(&p, 0, T0, T0 + 60000000, "a 1 2 3", 0, 100, &q);
+    CHECK(n == 1 && !strcmp(q[0].pl.text, PLATE_RU) && q[0].chunk != REC_NONE, "plates kept across a mount");
+    free(q);
+    rec_pool_unmount(&p);
+
+    /* An older vigild's pool: a version-1 log, no plates' log. Its events
+     * read as before; plates begin with a new plates' log. */
+    make_old(dir);
+    CHECK(evlog_version(dir) == 1, "made old");
+    CHECK(mount_full(&p, &cfg) == 0 && p.pl_cap, "an old pool mounts, a plates' log made");
+    n = rec_q_events(&p, 0, 0, T0, T0 + 60000000, 0, 100, &ev);
+    int veh = 0;
+    for (int i = 0; i < n; ++i) veh += ev[i].type == REC_EV_VEHICLE && ev[i].dur_ms == 2000;
+    CHECK(n == 3 && veh == 1, "the old log's events read: %d", n);
+    free(ev);
+    n = rec_q_plates(&p, 0, T0, T0 + 60000000, NULL, 0, 100, &q);
+    CHECK(n == 0, "its plates' text was not there: none");
+    free(q);
+    rec_plate_t r3 = plate_of("O001OO 178", "RU", 80);
+    rec_pool_plate(&p, 0, &r3, T0 + 40000000);
+    n = rec_q_plates(&p, 0, T0, T0 + 60000000, "o001", 0, 100, &q);
+    CHECK(n == 1 && q[0].pl.ev_seq == 3, "a plate into the old pool: %d", n);
+    free(q);
+    rec_pool_unmount(&p);
+    CHECK(evlog_version(dir) == REC_EVLOG_VERSION, "the old log written as version %d", REC_EVLOG_VERSION);
+    rec_pool_free(&p);
+}
+
 int main(int argc, char **argv)
 {
     g_data = argc > 1 ? argv[1] : "tests/data";
@@ -2199,6 +2353,7 @@ int main(int argc, char **argv)
     test_mp4_audio();
     test_pool_basic();
     test_ai_events();
+    test_plates_store();
     test_ring();
     test_sub_streams();
     test_rebuild();

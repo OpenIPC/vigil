@@ -19,6 +19,7 @@
 #include "channel.h"
 #include "events.h"
 #include "log.h"
+#include "plate.h"
 #include "rec_place.h"
 #include "rec_pre.h"
 #include "rec_store.h"
@@ -101,12 +102,13 @@ static struct {
     int             started;
     atomic_int      any_accept;
     int             ev_sub;             /* cam_events subscription, -1 none */
+    int             pl_sub;             /* plate.h subscription, -1 none */
     rec_resolve_fn  resolve;
     rec_pre_t       pre;                /* the pre-record buffers (rec_pre.h; qmu) */
     tgt_t           t[REC_TARGETS];
     rec_pool_t     *members[REC_TARGETS];
     rec_pool_t      view;
-} g = { .once = PTHREAD_ONCE_INIT, .ev_sub = -1 };
+} g = { .once = PTHREAD_ONCE_INIT, .ev_sub = -1, .pl_sub = -1 };
 
 static int  on_chunk(void *user, rec_pool_t *p, int cam, int stream);
 
@@ -747,6 +749,29 @@ static void on_cam_event(void *user, const cam_event_t *ev)
         if (ev->type & (1u << b)) rec_store_event_at(ev->channel, b + 1, ev->active, us);
 }
 
+void rec_store_plate_at(int cam, const plate_t *pl, uint64_t us)
+{
+    pthread_once(&g.once, init_once);
+    if (cam < 0 || cam >= REC_CAMS || !pl) return;
+    rec_plate_t r;
+    memset(&r, 0, sizeof r);
+    snprintf(r.text, sizeof r.text, "%s", pl->text);
+    snprintf(r.country, sizeof r.country, "%s", pl->country);
+    snprintf(r.kind, sizeof r.kind, "%s", pl->kind);
+    r.conf = pl->conf >= 0 && pl->conf <= 100 ? (uint8_t)pl->conf : 255;
+    pthread_mutex_lock(&g.qmu);
+    uint32_t slots = slots_of_cam(cam);
+    pthread_mutex_unlock(&g.qmu);
+    for (int s = 0; s < REC_TARGETS; ++s)
+        if (slots >> s & 1) rec_pool_plate(&g.t[s].pool, cam, &r, us);
+}
+
+static void on_plate(void *user, const plate_t *pl)
+{
+    (void)user;
+    rec_store_plate_at(pl->ch, pl, pl->time_us ? pl->time_us : now_us());
+}
+
 /* Events going on when a pool is mounted: they begin now in its log. */
 static void events_late_start(tgt_t *t)
 {
@@ -1355,6 +1380,7 @@ void rec_store_configure(const rec_store_cfg_t *cfg)
     for (int k = 0; k < REC_TARGETS; ++k) pthread_cond_signal(&g.t[k].qcond);
     pthread_mutex_unlock(&g.qmu);
     if (subscribe) g.ev_sub = cam_events_subscribe(on_cam_event, NULL);
+    if (subscribe && g.pl_sub < 0) g.pl_sub = plate_subscribe(on_plate, NULL);
     for (int k = 0; k < REC_TARGETS; ++k)
         if (taken[k]) start_target(&g.t[k]);
 }
@@ -1368,6 +1394,8 @@ void rec_store_shutdown(void)
     pthread_mutex_unlock(&g.qmu);
     if (g.ev_sub >= 0) cam_events_unsubscribe(g.ev_sub);
     g.ev_sub = -1;
+    if (g.pl_sub >= 0) plate_unsubscribe(g.pl_sub);
+    g.pl_sub = -1;
     for (int k = 0; k < REC_TARGETS; ++k) {
         tgt_t *t = &g.t[k];
         if (!t->running) continue;

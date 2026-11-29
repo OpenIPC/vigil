@@ -54,7 +54,7 @@ enum { BAK_F_WAITING, BAK_F_WRITING, BAK_F_DONE, BAK_F_FAILED, BAK_F_EMPTY };
 
 /* Event types, the recording store's (REC_EV_*: 1 motion .. 11 disk);
  * as bits in masks: 1u << type. */
-#define BAK_EV_TYPES 12
+#define BAK_EV_TYPES 13
 extern const char *const bak_event_names[BAK_EV_TYPES];     /* [0] "" */
 unsigned bak_event_bit(const char *name);                   /* 0: none */
 

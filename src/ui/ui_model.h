@@ -794,7 +794,7 @@ typedef struct {
 /* Times are UTC microseconds, cameras 1-based, streams 0 main, 1 sub.
  * Event types are the recording store's (1 motion .. 11 disk), as bits
  * 1u << type. */
-#define UI_BAK_EV_TYPES 12
+#define UI_BAK_EV_TYPES 13
 enum { UI_BAK_LAYOUT_FRAG, UI_BAK_LAYOUT_FASTSTART };
 enum { UI_BAK_GAPS_KEEP, UI_BAK_GAPS_REMOVE, UI_BAK_GAPS_SPLIT };
 enum { UI_BAK_QUEUED, UI_BAK_RUNNING, UI_BAK_DONE, UI_BAK_FAILED, UI_BAK_CANCELLED };
