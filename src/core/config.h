@@ -37,6 +37,7 @@
 #define CONFIG_H
 
 #include <stddef.h>
+#include <stdint.h>
 
 #include "channel.h"
 #include "qos.h"
@@ -192,6 +193,20 @@ typedef struct {
     int  mail_interval;             /* s between alarm mails, at least */
 } config_alarm_actions_t;
 
+/* The recorder's own network beyond the interfaces' stanzas (sys_net.h):
+ * extra IPv4 addresses (aliases) and VNIC, which adds one by itself for a
+ * camera on a private subnet the recorder has no address in (mgmt.c). */
+typedef struct {
+    int vnic;
+} config_network_t;
+
+#define IP_ALIASES_MAX 16
+typedef struct {
+    char interface[16];             /* "eth0" */
+    char address[20];               /* "192.168.1.250/24" (config_cidr) */
+    int  is_auto;                   /* VNIC's: removed with the last camera of its subnet */
+} config_ip_alias_t;
+
 typedef struct {
     int ntp;                        /* sync the clock from the servers in /etc/ntp.conf */
     int ntp_interval;               /* minutes between vigild's own checks */
@@ -308,6 +323,9 @@ typedef struct {
     int             n_alarm_rules;
     config_alarm_rule_t alarm_rule[ALARM_RULES_MAX];
     config_alarm_actions_t alarm_actions;
+    config_network_t network;
+    int             n_ip_aliases;
+    config_ip_alias_t ip_alias[IP_ALIASES_MAX];
     config_time_t   time;
     config_ui_t     ui;
     config_display_t display;
@@ -374,6 +392,24 @@ int config_check_ports(const vigil_config_t *c, schema_errors_t *errs);
  * (the default): not asked. */
 typedef int (*config_listen_check_fn)(const char *what, const char *listen, char *err, size_t cap);
 void config_set_listen_check(config_listen_check_fn fn);
+
+/* An alias's "a.b.c.d/prefix": the address (host order) and the prefix
+ * (1..32). The address must be one a host can have (not 0/8, 127/8,
+ * multicast or above) and, below /31, neither the subnet's own nor its
+ * broadcast address. 0, or -1 with `err`. */
+int config_cidr(const char *s, uint32_t *ip, int *prefix, char *err, size_t cap);
+
+/* ip_aliases: no address listed twice (on any interface), and a new one
+ * (not in `old`, which may be NULL) not an address the system has
+ * already, as config_set_alias_check's function says. 0, or -1 with the
+ * error at the later one's path. config_put_json checks it. */
+int config_check_aliases(const vigil_config_t *c, const vigil_config_t *old, schema_errors_t *errs);
+
+/* Whether `ip` (host order) may be added to `ifname` as an alias: -1
+ * with `err` when it is an interface's own address. Set by vigild (src/sys
+ * knows the interfaces); NULL (the default): not asked. */
+typedef int (*config_alias_check_fn)(const char *ifname, uint32_t ip, char *err, size_t cap);
+void config_set_alias_check(config_alias_check_fn fn);
 
 /* display.output "1920x1080@60" as numbers; 0, or -1 when it is not one. */
 int config_output_mode(const char *s, unsigned *w, unsigned *h, unsigned *hz);

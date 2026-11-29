@@ -4063,6 +4063,99 @@ static void test_ports(void)
     rmdir(dir);
 }
 
+/* ip_aliases: the address form, a duplicate, and an address the system
+ * has (the check vigild sets) refused with the entry's path; one already
+ * saved is not asked again. */
+static uint32_t g_own_ip;
+static int      g_alias_asked;
+static int fake_alias_check(const char *ifname, uint32_t ip, char *err, size_t cap)
+{
+    ++g_alias_asked;
+    if (ip != g_own_ip) return 0;
+    snprintf(err, cap, "%s's own address", ifname);
+    return -1;
+}
+
+static void test_alias_config(void)
+{
+    uint32_t ip;
+    int p;
+    char err[128];
+    CHECK(config_cidr("192.168.1.250/24", &ip, &p, err, sizeof err) == 0 && ip == 0xc0a801fau && p == 24,
+          "a.b.c.d/24");
+    CHECK(config_cidr("10.1.2.3/32", &ip, &p, err, sizeof err) == 0 && p == 32, "/32: a host address");
+    CHECK(config_cidr("192.168.1.250", NULL, NULL, err, sizeof err) < 0 && strstr(err, "prefix"), "no prefix: %s", err);
+    CHECK(config_cidr("192.168.1.0/24", NULL, NULL, err, sizeof err) < 0 && strstr(err, "subnet's own"),
+          "the subnet's own: %s", err);
+    CHECK(config_cidr("192.168.1.255/24", NULL, NULL, err, sizeof err) < 0, "broadcast refused");
+    CHECK(config_cidr("127.0.0.2/8", NULL, NULL, err, sizeof err) < 0 && config_cidr("224.0.0.1/4", NULL, NULL, err,
+          sizeof err) < 0 && config_cidr("1.2.3.4/33", NULL, NULL, err, sizeof err) < 0 &&
+          config_cidr("1.2.3.4/x", NULL, NULL, err, sizeof err) < 0 && config_cidr("1.2.3/24", NULL, NULL, err,
+          sizeof err) < 0, "loopback, multicast, /33, /x, three octets: refused");
+
+    vigil_config_t c;
+    config_defaults(&c);
+    CHECK(!c.network.vnic && c.n_ip_aliases == 0, "defaults: no VNIC, no aliases");
+    schema_errors_t e = { 0 };
+    const schema_section_t *sec = schema_section(&config_schema, "ip_aliases");
+    cJSON *j = cJSON_Parse("[{\"address\":\"192.168.1.250/24\"},{\"interface\":\"wlan0\",\"address\":\"10.0.0.9/8\","
+                           "\"auto\":true}]");
+    CHECK(sec && schema_section_from_json(&config_schema, sec, j, &c, 1, &e) == 0 && c.n_ip_aliases == 2 &&
+          !strcmp(c.ip_alias[0].interface, "eth0") && c.ip_alias[1].is_auto && !c.ip_alias[0].is_auto,
+          "two aliases: eth0 by default, the second automatic");
+    cJSON_Delete(j);
+    memset(&e, 0, sizeof e);
+    j = cJSON_Parse("[{\"interface\":\"eth0 up\",\"address\":\"192.168.1.250/24\"}]");
+    CHECK(sec && schema_section_from_json(&config_schema, sec, j, &c, 1, &e) < 0, "an interface with a space: refused");
+    cJSON_Delete(j);
+    memset(&e, 0, sizeof e);
+    j = cJSON_Parse("[{\"address\":\"192.168.1.250\"}]");
+    CHECK(sec && schema_section_from_json(&config_schema, sec, j, &c, 1, &e) < 0 &&
+          !strcmp(e.e[0].path, "ip_aliases[0].address"), "no prefix: refused at its path (%s)", e.n ? e.e[0].path : "");
+    cJSON_Delete(j);
+
+    /* through the store: a duplicate, the system's own address, then good */
+    char dir[] = "/tmp/vigil-alias-XXXXXX", path[128];
+    if (!mkdtemp(dir)) return;
+    snprintf(path, sizeof path, "%s/vigil.yaml", dir);
+    write_file(path, "");
+    config_init(path);
+    const char *dup = "[{\"address\":\"192.168.1.250/24\"},{\"interface\":\"wlan0\",\"address\":\"192.168.1.250/16\"}]";
+    memset(&e, 0, sizeof e);
+    CHECK(config_put_json("ip_aliases", dup, strlen(dup), &e) == CONFIG_EINVAL && e.n &&
+          !strcmp(e.e[0].path, "ip_aliases[1].address") && strstr(e.e[0].msg, "listed already"),
+          "the same address twice (another interface, another prefix): refused (%s)", e.n ? e.e[0].msg : "");
+    g_own_ip = 0xc0a80114u;             /* 192.168.1.20 */
+    config_set_alias_check(fake_alias_check);
+    const char *own = "[{\"address\":\"192.168.1.20/24\"}]";
+    memset(&e, 0, sizeof e);
+    CHECK(config_put_json("ip_aliases", own, strlen(own), &e) == CONFIG_EINVAL && e.n &&
+          strstr(e.e[0].msg, "eth0's own address"), "the interface's own address: refused (%s)", e.n ? e.e[0].msg : "");
+    const char *good = "[{\"address\":\"192.168.1.250/24\"}]";
+    memset(&e, 0, sizeof e);
+    g_alias_asked = 0;
+    CHECK(config_put_json("ip_aliases", good, strlen(good), &e) == CONFIG_OK && g_alias_asked == 1, "a free one: saved");
+    g_own_ip = 0xc0a801fau;             /* the system has it now (it is applied) */
+    g_alias_asked = 0;
+    const char *more = "[{\"address\":\"192.168.1.250/24\"},{\"address\":\"10.0.0.250/24\"}]";
+    memset(&e, 0, sizeof e);
+    CHECK(config_put_json("ip_aliases", more, strlen(more), &e) == CONFIG_OK && g_alias_asked == 1,
+          "the saved one is not asked again, the new one is");
+    vigil_config_t now;
+    config_get(&now);
+    CHECK(now.n_ip_aliases == 2 && !strcmp(now.ip_alias[1].address, "10.0.0.250/24"), "in force");
+    config_set_alias_check(NULL);
+    const char *vn = "{\"vnic\":true}";
+    CHECK(config_put_json("network", vn, strlen(vn), &e) == CONFIG_OK && (config_get(&now), now.network.vnic),
+          "network.vnic saved");
+    char *txt = read_file(path);
+    CHECK(txt && strstr(txt, "vnic: true") && strstr(txt, "address: \"10.0.0.250/24\""), "in the file:\n%s",
+          txt ? txt : "");
+    free(txt);
+    unlink(path);
+    rmdir(dir);
+}
+
 static void test_display_config(void)
 {
     vigil_config_t c;
@@ -4746,6 +4839,7 @@ int main(int argc, char **argv)
     test_qos_config();
     test_qos_sockets();
     test_ports();
+    test_alias_config();
     test_snap_cam();
     test_snap_store();
     char cmd[100];
