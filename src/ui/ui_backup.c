@@ -401,7 +401,7 @@ static const ui_bak_dest_t *dest_cur(search_t *k)
     return i < (uint32_t)k->nd ? &k->d[i] : NULL;
 }
 
-static int is_disk(const ui_bak_dest_t *d) { return d && d->removable && strcmp(d->id, "nas") && strcmp(d->id, "dir"); }
+static int is_disk(const ui_bak_dest_t *d) { return d && d->removable && strncmp(d->id, "nas:", 4) && strcmp(d->id, "dir"); }
 
 static void summary_sync(search_t *k)
 {
@@ -973,7 +973,7 @@ static void jobs_build(jobs_t *J)
         c->title = ui_label(top, "", VG_FONT_MD_LV, UI_C(TEXT));
         lv_obj_set_flex_grow(c->title, 1);
         lv_label_set_long_mode(c->title, LV_LABEL_LONG_DOT);
-        int disk = j->dest[0] && strcmp(j->dest, "nas") && strcmp(j->dest, "dir");
+        int disk = j->dest[0] && strncmp(j->dest, "nas:", 4) && strcmp(j->dest, "dir");
         if (j->state <= UI_BAK_RUNNING) {
             lv_obj_t *b = ui_set_button(J->s, top, LV_SYMBOL_STOP, "Cancel");
             lv_obj_set_user_data(b, (void *)(uintptr_t)j->id);

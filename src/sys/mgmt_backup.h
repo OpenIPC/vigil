@@ -3,8 +3,9 @@
  * (docs/management.md, "Video backup"); the jobs themselves are bak_jobs.h's.
  *
  * A destination is a mounted disk or partition (a USB stick, a second
- * disk: sys_disk.h lists them) or the network storage mounted at
- * MGMT_NAS_MOUNT; the files go into <mount>/vigil-backup. Never the
+ * disk: sys_disk.h lists them) or a network share mounted at
+ * MGMT_NAS_MOUNT/<name> ("nas:<name>"); the files go into
+ * <mount>/vigil-backup. Never the
  * system's devices, never a read-only mount, never flash or RAM
  * (rec_place.h's rules), and the recording target itself only when asked
  * for twice (`force`): a backup there takes the room the oldest video
@@ -28,8 +29,8 @@
 #define MGMT_DESTS_MAX 16
 
 typedef struct {
-    char id[32];                    /* "sdb1", "nas", or "dir" (a directory named by its path) */
-    char label[64];                 /* "SanDisk Ultra (USB)", "Network storage" */
+    char id[32];                    /* "sdb1", "nas:<share>", or "dir" (a directory named by its path) */
+    char label[64];                 /* "SanDisk Ultra (USB)", "<share> (server:share)" */
     char mnt[128];
     char dir[160];                  /* where the files go: <mnt>/vigil-backup */
     char fs[16];

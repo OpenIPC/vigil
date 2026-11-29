@@ -16,6 +16,7 @@ void test_sys_time(void);
 void test_sys_curl(void);
 void test_sys_disk(void);
 void test_sys_mgmt(void);
+void test_sys_nas_mounts(void);
 void test_sys_smart(void);
 void test_sys_scan(void);
 void test_sys_fwup(void);
@@ -97,6 +98,7 @@ int main(void)
     test_sys_curl();
     test_sys_disk();
     test_sys_mgmt();
+    test_sys_nas_mounts();
     test_sys_smart();
     test_sys_scan();
     test_sys_fwup();
