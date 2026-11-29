@@ -10,7 +10,7 @@ configuration schema, and how to run and test it without a board.
 ![Live view](../tests/ui/live.png)
 
 Cameras are named by their channel everywhere ("CAM3": menus, lists,
-toasts, chips, PLAYBACK's squares and tiles), whatever their titles; the
+toasts, notifications, chips, PLAYBACK's squares and tiles), whatever their titles; the
 title is shown where it is the thing itself: on the tile (`display.name`)
 and on the Channels page, where it is set.
 
@@ -18,7 +18,10 @@ and on the Channels page, where it is set.
 
 ```
 live view                  tiles over the whole screen, clock in a corner
- |  navigation bar         bottom edge; Main menu, layouts, < page >, Pin, totals, clock
+ |  navigation bar         bottom edge; Main menu, layouts, < page >, Pin, the bell,
+ |                         totals, clock
+ |  the bell               a corner the clock leaves free, while it counts something:
+ |                         the alarms to acknowledge and the unread notifications
  |  page arrows            < > at the left and right edges, half way down
  |  tile toolbar           pointer on a tile: Quick playback, Snapshot, Talk, sound
  |  quick playback         that camera's last 5 min in its own tile: -30 s, pause,
@@ -87,7 +90,7 @@ and goes off at its stop (5 s after a momentary one, a line crossed). One
 icon per type, Tabler's: motion (activity), human (walk), face (face-id),
 vehicle (car), line crossing (arrow-bar-both), intrusion (fence), video
 loss (video-off), tamper (eye-off), alarm input (bell-bolt), other
-(alert-triangle). Camera events are not toasts and do not flash the tile:
+(alert-triangle). Camera events are not notifications and do not flash the tile:
 the icons and the frame say them. The stream's codec, size
 and frame rate are not on the tiles but on the Channel info page
 (System). The middle of a tile says something only when there is no
@@ -134,21 +137,47 @@ status, the API and `ui_chan_t` (the same bits, `UI_EV_*` = `CH_EV_*`);
 `test_ui` injects each type and checks its icon and the frame
 (`live_events.png`).
 
-**Events.** The live view has no event list; the HTTP API's WebSocket
-carries every event. A tile shows its channel's state all the time, so
-only what the tiles do not show becomes a toast at the top of the screen:
-recording trouble (`REC failed`, `REC waiting for disk`, ...), a channel
-that cannot run (`no decoder`, `bad URL`), a configuration that could not
-be applied, and a camera going offline or coming back while its tile is not
-on the screen. The same trouble on several cameras at once is one toast
-(`2 cameras: REC waiting for disk`). `REC on`, `online` for a tile in
-view, `config applied` and the like would only be noise. A licence plate
-a camera read ([api.md](api.md#licence-plates)) is not on the tile, so it
-is a toast, `CAM2: A123BC 77`; the camera's next plate takes its place at
-once rather than queueing behind it (a busy road would fill the queue),
-another camera's waits its turn.
+**Events: notifications and the bell.** Nothing the user did not ask for
+comes up over the screen. A tile shows its channel's state all the time;
+what the tiles do not show becomes a **notification**, a line in a list
+(`ui_notes.c`; the HTTP API's WebSocket carries every event): recording
+trouble (`REC failed`, `REC waiting for disk`, ...), a channel that cannot
+run (`no decoder`, `bad URL`), a configuration that could not be applied, a
+camera going offline or failing to connect (`down`) or coming back while
+its tile is not on the screen, an alarm's message (a rule's *Message on
+screen*), a licence plate a camera read ([api.md](api.md#licence-plates):
+`CAM2`, `A123BC 77`, each read a line), and the on-screen session ending for
+want of use. Each line has its time, the camera (`CAM3`, `Recorder` for the
+recorder's own) and the text, coloured by severity: red for what is broken
+(`no decoder`, an alarm), amber for trouble (`REC failed`, `offline`), white
+for information (a plate, a camera back). The same trouble on several
+cameras at once is one line (`2 cameras`, `REC waiting for disk`). `REC
+on`, `online` for a tile in view, `config applied` and the like would only
+be noise. The newest 200 are kept, in memory only (the logs keep what
+lasts: Operation > Logs).
 
-![A plate read](../tests/ui/toast-plate.png)
+The **bell** counts what wants a look: the alarms waiting to be
+acknowledged plus the unread red and amber notifications (a plate, a camera
+back and an alarm's message, whose alarm is counted already, are listed
+without adding to it). The number is in a red circle at the bell's bottom
+right, `99+` past 99, none at 0. There are three bells, all opening
+**Alarm > Live alarms** (the live permission): in the main menu's top bar
+between LIVE and the account; in the navigation bar, before the totals and
+the clock; and, as that bar is down most of the time, a small one in a
+corner of the live view while the number is not 0: the top left, or the
+first corner (top right, bottom left, bottom right) that the clock
+(`display.clock_position`), the tiles' names and their icons leave free.
+Opening the list reads the notifications, and the bell keeps only the
+alarms still to acknowledge.
+
+![The bell in the live view's corner](../tests/ui/live_bell.png)
+![The bell in the navigation bar](../tests/ui/navbar_bell.png)
+
+**Toasts** are only the answer to what the user just did: "Saved",
+"CAM2: snapshot saved (...)", "CAM3 has no talk", why a save failed, "1
+alarm acknowledged". One at a time (the next takes its place), small, at
+the bottom right just above where the navigation bar comes up, for 2.5 s:
+the middle of the screen stays the user's.
 
 **Cyrillic on the screen.** The UI's fonts (LVGL's Montserrat, compiled
 in) have no Cyrillic. A Russian plate's letters are exactly the twelve
@@ -337,7 +366,8 @@ The 16- and 64-channel pictures here come from the headless test, which
 fakes those capabilities.
 
 **Main menu.** A bar at the top (vigil and the role, "Main menu", the
-clock, **LIVE** back to the live view, and the account icon, muted: the
+clock, **LIVE** back to the live view, the bell (the alarms and
+notifications, [above](#screens)), and the account icon, muted: the
 on-screen UI does not log in yet, so there is no log-out either), six function cards
 (3 x 2, a large icon, an upper-case title and what it is for), and the
 **MANAGEMENT** row of the settings. The cards: PLAYBACK, AI, ALARM,
@@ -345,7 +375,8 @@ OPERATION (Information and the firmware Upgrade), BACKUP (the video backup,
 below), DISPLAY (the Display page) and AI ([below](#ai)). Six cards fill one page at 1280x720, so there are no page
 dots. The management row: CAMERA (the Channels page), NETWORK, STORAGE,
 SYSTEM and ACCOUNT, each a settings screen (below). The arrows move over
-the cards and along the row, Tab goes from the cards to the row to LIVE,
+the cards and along the row, Tab goes from the cards to the row to LIVE
+and the bell,
 Esc and the right button go back to the live view. The background is a
 dark navy vertical gradient (`menu_top`, `menu_bottom`), the cards a
 little lighter (`card`, `card_hover`).
@@ -1055,6 +1086,16 @@ the engine as alarms come and go.
 
 ![Alarm, Live alarms](../tests/ui/alarm_live.png)
 
+Between them, **Notifications**: the list the bells count, newest first
+(the time, with the date for another day; the camera; the text in its
+severity's colour), a blue dot on the lines not read when the page
+opened, how many there are and how many new, **Mark all read** and
+**Clear**. Opening the page reads them (what was new keeps its dot while
+the page is open); what comes while it is open is listed and counted
+until **Mark all read** or the next opening.
+
+![Alarm, Live alarms: the notifications](../tests/ui/alarm_notifications.png)
+
 **Camera events.** A camera (or All cameras) at the top and, for a camera,
 where its events come from (`cameras[].events`: Auto, NETIP, ONVIF, majestic, Off)
 and whether its events take pictures (`cameras[].snapshot_on_event`,
@@ -1098,14 +1139,13 @@ storage permission).
 both ways; if the user changes the view meanwhile (another layout, a
 double click, PTZ) it stays as the user left it, and with a menu, a popup
 or the PTZ panel open there is no popup at all. A rule's message is a
-toast, the same alarm on more cameras replacing the one shown. While
-alarms wait to be acknowledged a chip at the top middle (under the clock
-when that is there) says how many are on and how many over, with
-**Acknowledge (F9)**; a click elsewhere on it opens Live alarms. F9 does
-the same from any screen.
+notification (the same alarm again at once is one line). While alarms
+wait to be acknowledged the bell counts them (in the live view's corner
+too); its list, Live alarms, acknowledges them, and so does F9 from any
+screen.
 
 ![An alarm's popup](../tests/ui/alarm_popup.png)
-![The chip: an alarm over, waiting](../tests/ui/alarm_chip.png)
+![An alarm over, waiting: the bell](../tests/ui/alarm_bell.png)
 
 `test_ui` drives the engine (`alarm_process`) with the real configuration
 store: rules made on the pages and saved, the popup and its return, none
@@ -1204,7 +1244,8 @@ src/app/input_evdev.c   mice / touch screens -> LVGL pointer, right button -> ba
         |
         v  ui_model.h (no core types)
 src/ui/ui_app.c         screen stack, subjects, popups, toasts, questions
-src/ui/ui_live.c        live view, clock, navigation bar, context menu, event toasts
+src/ui/ui_notes.c       notifications (what came unasked) and the bell that counts them
+src/ui/ui_live.c        live view, clock, navigation bar, context menu, events as notifications
 src/ui/ui_menu.c        main menu
 src/ui/ui_form.c        settings forms and lists, from the schema
 src/ui/ui_channels.c    Channels: camera search (discovery jobs, Preview) and the channel table (Op, Diag)
@@ -1232,7 +1273,7 @@ Everything runs on the main thread. Channel threads never touch LVGL:
   subjects, so they redraw only when something changed.
 - **Events**: the UI has its own cursor on the events ring (as the API's
   WebSocket has), so it sees every event; each flashes its tile, and the
-  ones that need attention become toasts (above).
+  ones that need attention become notifications (above).
 - **Configuration**: the store's generation is a subject too. The camera
   list observes it and rebuilds when the configuration changed, whether
   the change came from this UI or from the HTTP API.

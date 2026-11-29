@@ -69,9 +69,10 @@
  * Alarms (alarm.h, through model->alarms): a rule's popup shows its camera
  * full screen for a while and then the view before, as a double click
  * would but by itself, unless the user changed the view meanwhile, and
- * never while a menu, a popup or PTZ is open; a rule's message is a toast.
- * While alarms wait to be acknowledged a chip at the top says so, with
- * Acknowledge (or F9).
+ * never while a menu, a popup or PTZ is open; a rule's message is a
+ * notification (ui_notes.c). The bell counts the alarms waiting to be
+ * acknowledged with the unread notifications: in the navigation bar, and
+ * in a corner of the screen while it counts something; F9 acknowledges.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -172,7 +173,7 @@ static struct {
      * the view it came from (pop_*); pop_ch -1: none. */
     int        pop_ch, pop_layout, pop_page, pop_fs, pop_fs_layout, pop_fs_page;
     lv_timer_t *pop_timer;
-    lv_obj_t  *alarm_chip, *alarm_text;
+    lv_obj_t  *bell;                    /* the corner's, while the bell's number is not 0 */
     /* Talking to the camera shown: the chip, the channel this screen
      * talks to (-1 none), pressed when (0: not held), latched (a click:
      * until the next), the press that was a stop. */
@@ -1069,6 +1070,8 @@ static void make_clock(void)
     lv_obj_update_layout(L.clock);
 }
 
+static void corner_place(void);
+
 /* display.* changed: the clock and the tiles again, the video where it is. */
 static void osd_cb(lv_observer_t *o, lv_subject_t *s)
 {
@@ -1079,6 +1082,7 @@ static void osd_cb(lv_observer_t *o, lv_subject_t *s)
     if (!memcmp(&n, &L.osd, sizeof n)) return;
     L.osd = n;
     make_clock();
+    corner_place();
     ui_rect_t tiles[UI_MAX_CHANNELS];
     cells_build(tiles);
 }
@@ -1375,6 +1379,7 @@ static void make_nav(void)
     lv_obj_set_height(spring, 1);
     lv_obj_set_flex_grow(spring, 1);
     L.nav_pin = nav_btn(LV_SYMBOL_DOWNLOAD, "Pin", ACT_PIN);
+    lv_obj_set_style_margin_right(ui_bell(L.nav, 0), UI_PX(6), 0);       /* the red circle's room */
     L.summary = ui_label(L.nav, "", VG_FONT_SM_LV, UI_C(TEXT2));
     lv_obj_set_style_pad_left(L.summary, VG_SPACE_LG, 0);
     for (int i = 0; i < n_channels(); ++i)
@@ -2023,41 +2028,38 @@ static int on_screen(int ch)
     return 0;
 }
 
-/* The live view has no event list (the HTTP API's WebSocket has every
- * event): a tile shows its channel's state all the time, so only what a
- * tile does not show becomes a toast. That is recording trouble (failed,
- * waiting for a disk), a channel that cannot run (no decoder, bad URL), a
+/* What the tiles do not show becomes a notification (ui_note: the
+ * bell's list, not over the screen): recording trouble (failed, waiting
+ * for a disk), a channel that cannot run (no decoder, bad URL), a
  * configuration that could not be applied, and a camera failing to
  * connect, going offline or coming back while its tile is not on the
- * screen. "REC on", "added", "config applied" and the rest are left to the
- * tiles. The same text from several cameras within a toast's time is one
- * toast ("3 cameras: ..."); different ones wait their turn. */
-static void event_toast(const ui_event_t *ev)
+ * screen; and every licence plate read. "REC on", "added", "config
+ * applied" and the rest are left to the tiles (the HTTP API's WebSocket
+ * has every event). The same text from several cameras within
+ * VG_DURATION_TOAST is one line ("3 cameras", "REC failed"). */
+static void event_note(const ui_event_t *ev)
 {
     static char     last[sizeof ev->text];
     static uint32_t last_ms;
-    static uint64_t chans;              /* the cameras it came from, within a toast's time */
+    static uint64_t chans;              /* the cameras it came from, within that time */
     const char *t = ev->text;
-    ui_toast_t kind;
+    ui_note_sev_t sev;
     int off = ev->ch > 0 && !on_screen(ev->ch - 1);
-    /* A licence plate read: "CAM2: A123BC 77", the camera's next plate
-     * taking its place rather than waiting behind it. */
+    char who[40] = "";
+    /* A licence plate read: "CAM2", "A123BC 77", each one a line. */
     if (ev->plate[0] && ev->ch > 0) {
-        char who[40], text[sizeof ev->plate + 48], key[24];
         ui_chan_ref(ev->ch - 1, who, sizeof who);
-        snprintf(text, sizeof text, "%s: %s", who, ev->plate);
-        snprintf(key, sizeof key, "plate:%d", ev->ch);
-        ui_toast_event(UI_TOAST_OK, key, text);
+        ui_note(UI_NOTE_INFO, who, NULL, ev->plate);
         return;
     }
     if (!strncmp(t, "REC ", 4) && strcmp(t, "REC on"))
-        kind = UI_TOAST_WARN;
+        sev = UI_NOTE_WARN;
     else if (!strcmp(t, "no decoder") || !strcmp(t, "bad URL") || (!strncmp(t, "config:", 7) && strstr(t, "failed")))
-        kind = UI_TOAST_BAD;
+        sev = UI_NOTE_BAD;
     else if (off && (!strcmp(t, "offline") || !strcmp(t, "down")))
-        kind = UI_TOAST_WARN;
+        sev = UI_NOTE_WARN;
     else if (off && !strcmp(t, "online"))
-        kind = UI_TOAST_OK;
+        sev = UI_NOTE_INFO;
     else
         return;
     if (strcmp(last, t) || lv_tick_elaps(last_ms) >= VG_DURATION_TOAST) chans = 0;
@@ -2066,21 +2068,16 @@ static void event_toast(const ui_event_t *ev)
     last_ms = lv_tick_get();
     int count = 0;
     for (uint64_t m = chans; m; m &= m - 1) ++count;
-    char text[sizeof ev->text + 48], who[40];
-    if (ev->ch <= 0) {
-        snprintf(text, sizeof text, "%s", t);
-    } else if (count > 1) {
-        snprintf(text, sizeof text, "%d cameras: %s", count, t);
-    } else {
-        ui_chan_ref(ev->ch - 1, who, sizeof who);
-        snprintf(text, sizeof text, "%s: %s", who, t);
-    }
-    ui_toast_event(kind, t, text);
+    if (count > 1) snprintf(who, sizeof who, "%d cameras", count);
+    else if (ev->ch > 0) ui_chan_ref(ev->ch - 1, who, sizeof who);
+    char key[sizeof ev->text + 8];
+    snprintf(key, sizeof key, "ev:%s", t);
+    ui_note(sev, who, key, t);
 }
 
 void ui_live_event(const ui_event_t *ev)
 {
-    event_toast(ev);
+    event_note(ev);
     for (int i = 0; ev->ch > 0 && i < L.n_cells; ++i) {
         cell_t *c = &L.cells[i];
         if (c->ch != ev->ch - 1) continue;
@@ -2138,19 +2135,14 @@ void ui_live_alarm(const ui_alarm_note_t *n)
         alarm_popup(n->ch, n->secs);
         return;
     }
-    char text[160], who[40], key[24];
-    if (n->ch >= 0) {
-        ui_chan_ref(n->ch, who, sizeof who);
-        snprintf(text, sizeof text, "%s: %s", who, n->text);
-    } else {
-        snprintf(text, sizeof text, "%s", n->text);
-    }
-    /* The same alarm on another camera replaces it rather than waiting. */
+    char who[40] = "", key[24];
+    if (n->ch >= 0) ui_chan_ref(n->ch, who, sizeof who);
+    /* The same alarm again at once is one line. */
     snprintf(key, sizeof key, "alarm:%d:%d", n->src, n->ch);
-    ui_toast_event(UI_TOAST_WARN, key, text);
+    ui_note(UI_NOTE_ALARM, who, key, n->text);
 }
 
-static void chip_ack_now(void *u)
+static void ack_now(void *u)
 {
     (void)u;
     const ui_alarms_t *al = ui_model()->alarms;
@@ -2158,74 +2150,52 @@ static void chip_ack_now(void *u)
     const char *who = ui_session_user();
     int n = al->ack(0, who && who[0] ? who : "screen", (long long)ui_model()->now());
     if (n) ui_toast(UI_TOAST_OK, "%d alarm%s acknowledged", n, n == 1 ? "" : "s");
-    ui_live_alarms_changed();
+    ui_bell_sync();
 }
 
-void ui_live_alarm_ack(void) { ui_with_perm(UI_PERM_LIVE, chip_ack_now, NULL); }
+void ui_live_alarm_ack(void) { ui_with_perm(UI_PERM_LIVE, ack_now, NULL); }
 
-static void chip_ack_cb(lv_event_t *e)
-{
-    (void)e;
-    ui_live_alarm_ack();
-}
+/* ---- the bell in the corner ------------------------------------------------------------------ */
 
-static void chip_open_now(void *u)
+/* The navigation bar is down most of the time: while there is something
+ * to see (the bell's number is not 0), a bell in a corner of the screen
+ * the clock, the tiles' names and their icons leave free, top left first. */
+static void corner_place(void)
 {
-    (void)u;
-    ui_alarm_open(UI_ALARM_LIVE);
-}
-
-static void chip_open_cb(lv_event_t *e)
-{
-    (void)e;
-    ui_with_perm(UI_PERM_LIVE, chip_open_now, NULL);
-}
-
-/* The chip: how many wait to be acknowledged; hidden when none. */
-void ui_live_alarms_changed(void)
-{
-    const ui_alarms_t *al = ui_model()->alarms;
-    if (!al || !L.scr) return;
-    static ui_alarm_t l[UI_ALARMS_MAX];
-    int n = al->list(l, UI_ALARMS_MAX), waiting = 0, on = 0;
-    for (int i = 0; i < n; ++i)
-        if (l[i].armed && !l[i].acked) {
-            ++waiting;
-            on += l[i].active;
+    if (!L.bell) return;
+    static const int order[] = { UI_POS_TL, UI_POS_TR, UI_POS_BL, UI_POS_BR };
+    int p = UI_POS_TL;
+    for (size_t i = 0; i < sizeof order / sizeof order[0]; ++i)
+        if (order[i] != L.osd.clock && order[i] != L.osd.name && order[i] != L.osd.icons) {
+            p = order[i];
+            break;
         }
-    if (!waiting) {
-        if (L.alarm_chip) lv_obj_add_flag(L.alarm_chip, LV_OBJ_FLAG_HIDDEN);
-        return;
+    /* Room on the right and below for the red circle past the bell. */
+    lv_align_t a = p == UI_POS_TL ? LV_ALIGN_TOP_LEFT : p == UI_POS_TR ? LV_ALIGN_TOP_RIGHT
+                 : p == UI_POS_BL ? LV_ALIGN_BOTTOM_LEFT : LV_ALIGN_BOTTOM_RIGHT;
+    int x = pos_left(p) ? VG_SPACE_SM : -(VG_SPACE_SM + UI_PX(6));
+    int y = pos_top(p) ? VG_SPACE_SM : -(VG_SPACE_SM + UI_PX(6));
+    lv_obj_align(L.bell, a, x, y);
+}
+
+static void corner_cb(lv_observer_t *o, lv_subject_t *s)
+{
+    (void)o;
+    if (lv_subject_get_int(s) > 0) {
+        lv_obj_remove_flag(L.bell, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_move_foreground(L.bell);
+        if (L.nav) lv_obj_move_foreground(L.nav);
+    } else {
+        lv_obj_add_flag(L.bell, LV_OBJ_FLAG_HIDDEN);
     }
-    if (!L.alarm_chip) {
-        L.alarm_chip = lv_obj_create(L.scr);
-        ui_plain(L.alarm_chip);
-        lv_obj_add_style(L.alarm_chip, &ui_st_chip, 0);
-        lv_obj_set_style_border_color(L.alarm_chip, UI_C(BAD), 0);
-        lv_obj_set_style_border_width(L.alarm_chip, 2, 0);
-        lv_obj_set_style_pad_hor(L.alarm_chip, VG_SPACE_MD, 0);
-        lv_obj_set_style_pad_ver(L.alarm_chip, VG_SPACE_XS, 0);
-        lv_obj_set_style_pad_column(L.alarm_chip, VG_SPACE_MD, 0);
-        lv_obj_set_size(L.alarm_chip, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-        lv_obj_set_layout(L.alarm_chip, LV_LAYOUT_FLEX);
-        lv_obj_set_flex_flow(L.alarm_chip, LV_FLEX_FLOW_ROW);
-        lv_obj_set_flex_align(L.alarm_chip, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        lv_obj_add_flag(L.alarm_chip, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_add_event_cb(L.alarm_chip, chip_open_cb, LV_EVENT_CLICKED, NULL);
-        ui_icon(L.alarm_chip, &ui_icon_ev_alarm_in, VG_COLOR_BAD);
-        L.alarm_text = ui_label(L.alarm_chip, "", VG_FONT_MD_LV, UI_C(TEXT));
-        lv_obj_t *b = ui_btn(L.alarm_chip, LV_SYMBOL_OK, "Acknowledge (F9)");
-        lv_obj_add_event_cb(b, chip_ack_cb, LV_EVENT_CLICKED, NULL);
-    }
-    int over = waiting - on;
-    if (!over) lv_label_set_text_fmt(L.alarm_text, "%d alarm%s on", on, on == 1 ? "" : "s");
-    else if (!on) lv_label_set_text_fmt(L.alarm_text, "%d alarm%s over, to acknowledge", over, over == 1 ? "" : "s");
-    else lv_label_set_text_fmt(L.alarm_text, "%d alarm%s on, %d over", on, on == 1 ? "" : "s", over);
-    /* Top middle, below the clock when that is there too. */
-    int y = VG_SPACE_SM + (L.osd.clock == UI_POS_TC ? UI_PX(40) : 0);
-    lv_obj_align(L.alarm_chip, LV_ALIGN_TOP_MID, 0, y);
-    lv_obj_remove_flag(L.alarm_chip, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_move_foreground(L.alarm_chip);
+}
+
+static void make_corner_bell(void)
+{
+    L.bell = ui_bell(L.scr, 1);
+    lv_obj_add_flag(L.bell, LV_OBJ_FLAG_HIDDEN);
+    corner_place();
+    lv_subject_add_observer_obj(&ui_subj_bell, corner_cb, L.bell, NULL);
 }
 
 void ui_live_destroy(void)
@@ -2277,6 +2247,7 @@ lv_obj_t *ui_live_create(void)
     make_clock();
     make_arrows();
     make_nav();
+    make_corner_bell();
     /* As it was left (live.*), on this board's layouts. */
     live_stored(&L.cfg_layout, &L.cfg_page);
     L.want_layout = L.cfg_layout ? layout_fit(L.cfg_layout) : default_layout();

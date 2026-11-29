@@ -342,7 +342,7 @@ Channel threads never touch the UI. They publish a status snapshot
 stream's state, the camera's own name for the channel) and
 short events ("CAM2 offline") through a thread-safe ring (`events.c`).
 The ring has many readers, each with its own cursor: the UI thread (tile
-flashes, toasts) and the API's WebSocket feed both see every event, and a reader that
+flashes, the notifications' list) and the API's WebSocket feed both see every event, and a reader that
 falls behind skips ahead and is told how many it missed. Without a display,
 `frontend_headless.c` prints the status to the log.
 
@@ -398,7 +398,7 @@ its arming week and cooldown, and runs the actions, the app's
 (`alarm_ops_t`, set in `main.c`: mail and the alarm center as `mgmt`
 jobs, `ptz_preset_goto`, `rec_sched_alarm` for recording in the motion
 hours, the buzzer through `hal_buzzer` or a sysfs GPIO) or the screen's
-(a popup and a toast queued for the UI thread, `alarm_ui_next`). What it
+(a popup and a message queued for the UI thread, `alarm_ui_next`). What it
 lists, the history and the acknowledgements are read by the API
 (`/api/v1/alarms`, the WebSocket's `alarm` messages) and the Alarm page
 through `ui_model_t.alarms`. The core stays POSIX: the engine knows the

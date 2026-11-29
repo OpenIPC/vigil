@@ -812,7 +812,8 @@ Each plate event:
 - takes a picture of the camera (`snapshot_on_event: on`; one, named
   `…_plate.jpg`; no mail);
 - is a WebSocket `event` (`"event": "plate"`, `"plate": "А123ВС 77"`, the
-  text `plate А123ВС 77`) and a toast on the screen (`CAM2: A123BC 77`)
+  text `plate А123ВС 77`), a line in the screen's notifications (the bell:
+  `CAM2`, `A123BC 77`)
   and in the web page's live view;
 - raises the alarm `plate` (Listed plate) when it is one of
   `alarm_actions.plates` ([Alarms](#alarms)).
@@ -887,7 +888,7 @@ as it starts, unless the same alarm (source and camera) ran them less than
 | Action | |
 |---|---|
 | `popup` | The camera full screen on the live view for `alarm_actions.popup_secs`, then the view before (unless the user changed it meanwhile); not over a menu, a popup or PTZ. |
-| `toast` | A line at the top of the screen. |
+| `toast` | A line in the screen's notifications (the bell's list, Alarm → Live alarms). |
 | `buzzer` | The buzzer while the alarm lasts (latched: until acknowledged), at most `alarm_actions.buzzer_secs`. |
 | `record` | The camera (and `record_cameras`) records in the schedule's motion hours (`M`) while the alarm lasts and `alarm_actions.record_post` s after; hours that record anyway are not changed, hours that are off stay off. It goes into the recording pool ([recording.md](recording.md)) like any recording, from `record.pre_s` before the alarm (the pre-record buffer); a camera's own detection keeps recording `record.post_s` after it, and the later end counts. |
 | `snapshot` | A picture of the camera as the alarm starts ([Snapshots](#snapshots): `snapshot.*`), named after the alarm; the burst's mail attaches those taken by then (at most 4). |
