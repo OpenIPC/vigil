@@ -127,23 +127,25 @@ int mgmt_backup_dests(bak_dest_t *out, int max)
         else if (x->recording) snprintf(x->why, sizeof x->why, "the recording disk: a backup takes room from video");
     }
     free(d);
-    if (n < max && sys_nas_mounted(MGMT_NAS_MOUNT)) {
+    for (int i = 0; c && i < c->n_nas && n < max; ++i) {
+        const config_nas_t *s = &c->nas[i];
+        char mnt[64];
+        mgmt_nas_mount_path(s->name, mnt, sizeof mnt);
+        if (!sys_nas_mounted(mnt)) continue;
         bak_dest_t *x = &out[n++];
         memset(x, 0, sizeof *x);
-        snprintf(x->id, sizeof x->id, "nas");
-        if (c && c->nas.server[0])
-            snprintf(x->label, sizeof x->label, "Network storage %.20s:%.24s", c->nas.server, c->nas.share);
-        else snprintf(x->label, sizeof x->label, "Network storage");
-        snprintf(x->mnt, sizeof x->mnt, "%s", MGMT_NAS_MOUNT);
-        snprintf(x->fs, sizeof x->fs, "%s", c && c->nas.type[0] ? c->nas.type : "share");
+        snprintf(x->id, sizeof x->id, "nas:%s", s->name);
+        snprintf(x->label, sizeof x->label, "%s (%.20s:%.24s)", s->name, s->server, s->share);
+        snprintf(x->mnt, sizeof x->mnt, "%s", mnt);
+        snprintf(x->fs, sizeof x->fs, "%s", s->type);
         dest_dir(x);
         char p[256];
         struct statvfs v;
-        if (statvfs(sys_path(p, sizeof p, MGMT_NAS_MOUNT), &v) == 0) {
+        if (statvfs(sys_path(p, sizeof p, mnt), &v) == 0) {
             x->total = (unsigned long long)v.f_blocks * v.f_frsize;
             x->avail = (unsigned long long)v.f_bavail * v.f_frsize;
         }
-        x->recording = rec[0] && under(rec, MGMT_NAS_MOUNT);
+        x->recording = rec[0] && under(rec, mnt);
         x->usable = 1;
         if (x->recording) snprintf(x->why, sizeof x->why, "the recording share: a backup takes room from video");
     }
@@ -209,7 +211,7 @@ int mgmt_backup_dest(const char *id, bak_dest_t *out, char *err, size_t cap)
             rc = 0;
         }
     free(d);
-    if (rc) snprintf(err, cap, "%.31s is not mounted (destinations: a mounted disk, \"nas\")", id);
+    if (rc) snprintf(err, cap, "%.31s is not mounted (destinations: a mounted disk, \"nas:<share>\")", id);
     return rc;
 }
 
@@ -231,7 +233,7 @@ int mgmt_backup_start(bak_req_t *r, const char *dest, int force, char *err, size
     snprintf(r->dest, sizeof r->dest, "%s", d.id);
     snprintf(r->label, sizeof r->label, "%s", d.label);
     if (is_fat(d.fs) && (!r->split_bytes || r->split_bytes > BAK_FAT_SPLIT)) r->split_bytes = BAK_FAT_SPLIT;
-    if (!strcmp(d.id, "dir") || !strcmp(d.id, "nas")) r->eject = 0;
+    if (!strcmp(d.id, "dir") || !strncmp(d.id, "nas:", 4)) r->eject = 0;
     if (r->events && !r->pre_s && !r->post_s) {
         r->pre_s = 5;
         r->post_s = 10;

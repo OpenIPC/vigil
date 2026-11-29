@@ -384,7 +384,7 @@ int main(void)
     config_get(c);
     CHECK(c->n_cameras == 2 && !strcmp(c->cameras[0].url, "rtsp://admin:camPass1@10.0.0.2/stream") &&
               !strcmp(c->cameras[0].sub_url, "rtsp://admin:subPass2@10.0.0.2/sub") &&
-              !strcmp(c->smtp.password, "mailPass9") && !strcmp(c->nas.password, "nasPass3"),
+              !strcmp(c->smtp.password, "mailPass9") && c->n_nas == 1 && !strcmp(c->nas[0].password, "nasPass3"),
           "the cameras' and services' passwords in force on B");
     CHECK(!strcmp(c->api.users, g_users) && !strcmp(c->api.shadow, g_shadow), "B's own account files");
     size_t fl_b;

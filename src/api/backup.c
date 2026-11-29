@@ -515,9 +515,12 @@ int backup_places(backup_place_t *out, int max)
                  d[i].model[0] ? "  " : "", d[i].model);
     }
     free(d);
-    if (n < max && sys_nas_mounted(MGMT_NAS_MOUNT)) {
-        snprintf(out[n].path, sizeof out[n].path, "%s", MGMT_NAS_MOUNT);
-        snprintf(out[n].label, sizeof out[n].label, "network storage");
+    mgmt_nas_status_t st[CONFIG_NAS_MAX];
+    int ns = mgmt_nas_status(st, CONFIG_NAS_MAX);
+    for (int i = 0; i < ns && n < max; ++i) {
+        if (!st[i].mounted) continue;
+        snprintf(out[n].path, sizeof out[n].path, "%s", st[i].mount);
+        snprintf(out[n].label, sizeof out[n].label, "%.17s  network storage", st[i].name);
         ++n;
     }
     return n;

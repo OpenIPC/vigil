@@ -7,7 +7,7 @@ encrypted with AES-256-GCM under one key that lives in a file of its own.
 | What | File | Kept as |
 |---|---|---|
 | The cameras' passwords (in `cameras[].url` and `sub_url`) | `/etc/vigil.yaml` | sealed, inside the URL: `rtsp://admin:enc:v1:…@10.0.0.2/stream` |
-| `smtp.password`, `ddns.password`, `nas.password` | `/etc/vigil.yaml` | sealed: `password: "enc:v1:…"` |
+| `smtp.password`, `ddns.password`, `nas[].password` | `/etc/vigil.yaml` | sealed: `password: "enc:v1:…"` |
 | vigil's users' passwords | `/etc/vigil.users.yaml` (`api.users`) | a `crypt(3)` hash (`password`) **and** sealed (`password_enc`) |
 | The system account's (`root`) password | `/etc/shadow` (`api.shadow`), and `/etc/vigil.users.yaml` | a `crypt(3)` hash in the shadow file; sealed in the users file's `system` section |
 | The key | `/etc/vigil.key` (beside the configuration file: `dirname(-f)/vigil.key`) | 64 hex digits, mode 0600 |

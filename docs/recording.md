@@ -75,7 +75,11 @@ needs to be played elsewhere:
   warning that a power cut can damage them (no journal). vfat cannot hold
   files over 4 GiB, which chunks never are.
 - **NFS and SMB** shares are a directory like any other (below for what
-  differs).
+  differs): each share of `nas[]` is mounted at `/mnt/nas/<name>`
+  ([management.md](management.md#network-storage)), so `record.path:
+  /mnt/nas/office/rec` records onto the share `office`. (An older file's
+  single share, at `/mnt/nas`, becomes the share `nas`, and its paths
+  `/mnt/nas/...` become `/mnt/nas/nas/...` when the file is read.)
 
 ### The chunk pool
 
@@ -449,7 +453,7 @@ record_targets:
   - id: usb1
     disk: uuid:89AB-CDEF
   - id: nas
-    path: /mnt/nas/rec                                  # a directory: a share's
+    path: /mnt/nas/office/rec                           # a directory: the share "office"'s
     group: yard
   - id: old
     disk: label:OLDNVR
