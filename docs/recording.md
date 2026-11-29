@@ -67,6 +67,10 @@ needs to be played elsewhere:
     journal               appends since the last chunk-table save
 ```
 
+Beside it on the same disk, `vigil-logs` (the alarm and operation logs)
+and `vigil-images` (the pictures of the cameras' AI detections, in a
+share of the disk: "Event images" below).
+
 ### Filesystem
 
 - **ext4** is the default, as now: journaled, readable on any Linux.
@@ -452,6 +456,7 @@ and go):
 | `cameras[].record_sub` | off | Record the camera's sub-stream too |
 | `sub_share` | 0 | Percent of a full pool the sub-streams keep (0: no split) |
 | `index_save_s` | 300 | Chunk table save interval |
+| `images_pct` | 1 | The event images' share of the disk, percent ("Event images"); 0: none kept |
 
 ## Old recordings
 
@@ -1072,3 +1077,98 @@ reaches back `record.pre_s` before and goes on `record.post_s` after:
   events through the API, a continuous camera switched to motion only and
   back).
 
+
+## Event images
+
+The pictures a camera sends with its AI detections: a NETIP camera's AI
+push (XM's `OPIntelAnalysePushImg`, which OpenIPC majestic implements:
+[api.md](api.md#camera-events)) brings, per detection, the whole frame
+and the target (a car and its plate, a person, a face) with what the
+camera says of them. They are neither video nor snapshots: a chunk holds
+one camera's stream and is reused whole, and the snapshot directory's
+names are its only index. So they get a share of the recording disk of
+their own, as the owner asked for in place of a partition: recorders here
+seldom have partitions, so a quota, `record.images_pct` (1 % by default,
+0..20, 0: none kept).
+
+**Where.** `vigil-images` beside the recording directory, on its disk,
+as the logs are (`/mnt/sda1/rec` → `/mnt/sda1/vigil-images`; inside it
+when its parent is another filesystem, a share's mount point: so on an
+NFS or SMB target it is on the share). With several targets, beside the
+first one recording (`rec_store_main_dir`), as the logs and snapshots.
+Never on the flash or a RAM disk (`rec_place.h`), and nothing is written
+while the disk is held for work (an unmount, a format).
+
+```
+vigil-images/
+  days                  "#vigil-images 1", then "YYYYMMDD <bytes> <detections>" a day; rewritten whole
+  2026/11/29/
+    index               a line per detection, appended
+    000012-f.jpg        detection 12's whole frame, as the camera sent it
+    000012-t.jpg        its target
+```
+
+An index line is tab-separated text, readable on a PC: seq, time (Unix
+ms), camera, kind (`plate`, `human`, `face`, `vehicle`), the pictures kept
+(1 the frame, 2 the target), each picture's bytes, width and height, the
+target's box in the frame (x y w h), confidence, plate colour, the
+camera's object id, the plate, the camera's word for the detection. A
+detection's id is its day and seq (`20261129000012`): the API and the
+screen go from an id to its day's index and its files without listing a
+directory. A line torn by a power cut (no newline) is not read, and the
+next one starts on a line of its own; a picture written whose line was
+not is dropped with its day. The pictures are written before their line.
+
+**Room.** The share is `images_pct` of the filesystem. A pool made or
+grown on that disk leaves it free beside its reserve, as it does the
+logs' and the snapshots' room (`rec_pool_cfg_t.images_pct`, `others_of`);
+every recording target keeps it, since the images move to the next one
+when the first goes. A pool made before the share is **not** made
+smaller (its chunks are not shrunk or dropped): the share is then what is
+free beside it, at most `images_pct`, never past the pool's reserve. The
+pool's mount says so (`the pool keeps its N chunks; the event images'
+share (1 %) has what is free beside them, M MiB`), and so does the
+status (`images.why`, the Storage page). When a detection's pictures
+would pass that limit, the oldest day goes whole, its files and its
+directory (a ring by day), never the day being written; one that does not
+fit beside today's alone is not kept (`dropped`).
+
+**Restarts.** The days file holds each day's bytes and count; at start
+the newest day is counted again from its index (it may have grown after
+the file was written), and without the file every day is counted from the
+directories. A detection's number goes on from its day's last.
+
+**Who writes.** `src/core/ai_img.c`: the camera's connection hands a
+detection to `ai_img_report` (any thread), which reports its plate to
+the plate hub (`plate.h`, origin `netip`) or its kind to the camera
+events (a person, a face, a vehicle: a moment), and queues the pictures
+(16 detections or 24 MiB at most; past that they are dropped and
+counted) for a writer thread of its own, so a camera's thread never
+waits for the disk. A camera pushes a detection for every frame it tracks
+it in: the same plate (as the plate hub compares them) or the same object
+id from the same camera within 30 s, or a detection without either
+within 5 s, keeps no new pictures.
+
+**Who reads.** The AI page's searches and PLAYBACK tie each event to its
+pictures (`ai_events_images`: the same camera and kind from 2 s before
+the event to its end, at least 10 s; a plate by its text within 30 s;
+a `PlateDetect` alarm's vehicle event takes its plate's), the API serves
+them ([api.md](api.md#event-images)), and the screen shows them
+([ui.md](ui.md#ai)). Readers read the index files themselves: one day's
+index is a few hundred KiB for thousands of detections.
+
+**Snapshots stay where they are.** The camera snapshots taken on events
+(`snapshot_on_event`) and by hand keep their own directory, cap and API:
+`snapshot.path` may point at another disk or a USB stick, their names
+are the index `GET /api/v1/snapshots` lists and mails attach, and the
+pool already leaves their cap free (`snapshot.max_mb`). Moving them under
+the images share would change all of that for no gain in room; the two
+sit side by side on the disk, each with its own limit.
+
+**Tests.** `test_rec` (`test_images_store`: the index, the ids, a torn
+line, a restart with and without the days file, the ring by day and a day
+that does not fit; `test_pool_images_share`: a new pool leaving the
+share, an older one not made smaller; the AI searches tying plates and
+events to their pictures); `test_core` (the push records and their
+pairing); `aiimg_e2e` (two fake NETIP cameras pushing, vigild keeping and
+serving the pictures, a restart).
