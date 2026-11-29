@@ -28,6 +28,7 @@
 
 #include "lvgl.h"
 
+#include "ai_img.h"
 #include "alarm.h"
 #include "cJSON.h"
 #include "buzzer.h"
@@ -9028,6 +9029,54 @@ static uint64_t pclock(void *u) { (void)u; return __atomic_load_n(&g_pclock, __A
 #define DAY0 1795651200ull                       /* 2026-11-26 00:00 UTC */
 #define AT(h, m, s) ((DAY0 + (uint64_t)(h) * 3600 + (uint64_t)(m) * 60 + (uint64_t)(s)) * 1000000ull)
 
+static void *slurp_data(const char *path, size_t *len)
+{
+    FILE *f = fopen(path, "rb");
+    void *b = f ? malloc(1 << 20) : NULL;
+    *len = b ? fread(b, 1, 1 << 20, f) : 0;
+    if (f) fclose(f);
+    return b;
+}
+
+static void play_images(void)
+{
+    char root[600], err[200];
+    snprintf(root, sizeof root, "%s/play-images", g_out);
+    rm_rf(root);
+    ai_img_store_t st;
+    if (ai_img_open(&st, root, err, sizeof err) < 0) {
+        CHECK(0, "an images share: %s", err);
+        return;
+    }
+    static const struct { int cam; ai_kind_t kind; int h, m, s; const char *full, *target, *plate; } k_img[] = {
+        { 1, AI_KIND_HUMAN, 14, 25, 2, "ai_person_640x360.jpg", "ai_person_90x200.jpg", "" },
+        { 2, AI_KIND_PLATE, 14, 28, 10, "ai_car_640x360.jpg", "ai_plate_200x60.jpg", "A123BC 77" },
+    };
+    for (size_t i = 0; i < sizeof k_img / sizeof k_img[0]; ++i) {
+        char pf[600], pt[600];
+        snprintf(pf, sizeof pf, VIGIL_TEST_DATA "/%s", k_img[i].full);
+        snprintf(pt, sizeof pt, VIGIL_TEST_DATA "/%s", k_img[i].target);
+        size_t fl, tl;
+        void *f = slurp_data(pf, &fl), *t = slurp_data(pt, &tl);
+        ai_img_rec_t r;
+        memset(&r, 0, sizeof r);
+        r.time_ms = (int64_t)(AT(k_img[i].h, k_img[i].m, k_img[i].s) / 1000) + 400;
+        r.cam = k_img[i].cam;
+        r.kind = k_img[i].kind;
+        r.conf = r.color = -1;
+        snprintf(r.plate, sizeof r.plate, "%s", k_img[i].plate);
+        CHECK(ai_img_put(&st, &r, f, fl, t, tl, 1u << 30, 0, err, sizeof err) == 0, "a detection's pictures: %s", err);
+        free(f);
+        free(t);
+    }
+    ai_img_close(&st);
+    ai_img_force(root, 64u << 20);
+    ai_img_start();
+    char got[300];
+    for (int i = 0; i < 200 && ai_img_root(got, sizeof got) < 0; ++i) usleep(10000);
+    CHECK(ai_img_root(got, sizeof got) == 0, "the images share open");
+}
+
 static void play_fill(void)
 {
     if (g_ppool_up) return;
@@ -9083,6 +9132,15 @@ static void play_fill(void)
         rec_pool_event(&g_ppool, k_ev[i].cam, k_ev[i].type, 1, t);
         rec_pool_event(&g_ppool, k_ev[i].cam, k_ev[i].type, 0, t + (uint64_t)k_ev[i].dur * 1000000);
     }
+    /* A plate CAM2's camera read at 14:28:10, and the pictures the
+     * cameras sent with it and with CAM1's person at 14:25 (ai_img.h), in
+     * an images share of the test's own. */
+    rec_plate_t pl;
+    memset(&pl, 0, sizeof pl);
+    snprintf(pl.text, sizeof pl.text, "A123BC 77");
+    pl.conf = 94;
+    rec_pool_plate(&g_ppool, 1, &pl, AT(14, 28, 10));
+    play_images();
     rec_pool_tick(&g_ppool, (time_t)(AT(14, 31, 5) / 1000000), AT(14, 31, 5));
     for (int c = 0; c < 4; ++c) rec_pool_close_stream(&g_ppool, c, 0);
     rec_pool_flush(&g_ppool);
@@ -9130,6 +9188,20 @@ static uint32_t tl_pixel(uint64_t t, int row, int y)
     lv_refr_now(NULL);
     int x = TLX0 + (int)((t / 1000 - DAY0 * 1000) * (uint64_t)TLW / 86400000ull);
     return g_fb[(TLY0 + row * UI_PX(26) + UI_PX(y)) * W + x] & 0xFFFFFF;
+}
+
+/* The pointer on camera row `row`'s events at time `t` (UTC us), 24 h shown. */
+static void hover_tl(uint64_t t, int row)
+{
+    int x = TLX0 + (int)((t / 1000 - DAY0 * 1000) * (uint64_t)TLW / 86400000ull);
+    move_to(x, TLY0 + row * UI_PX(26) + UI_PX(2));
+}
+
+static int wait_card(int ms)
+{
+    for (int i = 0; i < ms / 20 && !ui_play_card_shown(); ++i) psettle(20);
+    psettle(300);                               /* its pictures decoded */
+    return ui_play_card_shown();
 }
 
 static int wait_pixel(uint64_t t, int row, int y, uint32_t want)
@@ -9311,7 +9383,21 @@ static void test_playback_page(void)
     st = pstatus();
     CHECK(st.t[0].state == UI_PLAY_T_SHOWING && st.t[1].state == UI_PLAY_T_SHOWING, "both showing at about 14:29");
     CHECK(g_fdec[1].opens >= 1 && g_fdec[1].sent > 0, "slot 1's decoder fed");
+    move_to(300, 200);                          /* off the timeline: no event's pictures over it */
+    psettle(150);
     shot("playback_quad");
+    /* The pointer on CAM2's plate at 14:28:10: the car and the plate the
+     * camera sent, over the timeline; off it, gone. */
+    hover_tl(AT(14, 28, 10), 1);
+    CHECK(wait_card(2000) && find("14:28:10   Plate A123BC 77", 0), "the plate's pictures over the timeline");
+    shot("playback_card");
+    hover_tl(AT(13, 50, 0), 1);
+    psettle(200);
+    CHECK(!ui_play_card_shown(), "off the event: gone");
+    hover_tl(AT(14, 25, 2), 0);
+    CHECK(wait_card(2000) && find("14:25:00   Person", 0), "CAM1's person too");
+    move_to(300, 200);
+    psettle(200);
     click_text("1h");
     shot("playback_zoom");
     click_text("24h");
@@ -9452,6 +9538,11 @@ static void shots_playback(void)
     psettle(400);
     run(VG_DURATION_TOAST + 500);
     shot("playback-4cam");
+    hover_tl(AT(14, 28, 10), 1);
+    wait_card(2000);
+    shot("playback-card");
+    move_to(300, 200);
+    psettle(200);
     click_text("10m");
     psettle(200);
     run(VG_DURATION_TOAST + 500);

@@ -17,7 +17,9 @@
  *              (In..Out of the chosen tile's camera to BACKUP's jobs)
  *   timeline   the day: each camera's recorded spans, its events in their
  *              type's colour, the playhead; 24 h, 6 h, 1 h or 10 min wide;
- *              a click or a drag seeks
+ *              a click or a drag seeks; an event the camera sent pictures
+ *              with (a plate, a person) shows them in a card above it while
+ *              the pointer is on it
  *
  * What it shows and plays comes from the app (src/app/ui_play_bridge.c,
  * on the core's playback.h and the recording store), never from the
@@ -52,6 +54,10 @@ typedef struct {
     int       dur_ms;
     int       ch;                       /* 0-based; -1 the recorder */
     int       type;                     /* bit of UI_EV_* (0 motion .. 9 other), 10 disk */
+    int       plate;                    /* a licence plate read (type: vehicle) */
+    char      text[24];                 /* the plate, as the screen draws it; "" */
+    unsigned long long img;             /* the pictures the camera sent with it (ui_ai_image_t); 0 none */
+    int       img_pics;                 /* UI_AI_PIC_* */
 } ui_play_event_t;
 
 /* A day of some cameras: ui_play_src_t.day_query's answer. */
@@ -121,6 +127,11 @@ typedef struct ui_play_src {
     /* The channel playing in its tile now, -1 none (the page's, or
      * nothing). NULL: none. */
     int  (*in_tile)(void);
+    /* An event's picture (ui_ai_t.picture's keys "img:<id>:f|t"), decoded
+     * off this thread: 1 with `out`, 0 still coming, -1 none. Every one
+     * given is forgotten by pictures_drop. NULL: none. */
+    int  (*picture)(const char *key, int max_w, int max_h, ui_pic_t *out);
+    void (*pictures_drop)(void);
 } ui_play_src_t;
 
 /* The source (it must outlive the UI); NULL: PLAYBACK says not there. */
@@ -137,6 +148,8 @@ int  ui_play_is_open(void);
 int  ui_play_key(uint32_t key, unsigned mods);
 /* The mouse wheel over its timeline zooms: 1 when taken. */
 int  ui_play_wheel(int steps);
+/* An event's pictures are shown over the timeline now (the tests'). */
+int  ui_play_card_shown(void);
 
 /* The live view puts its tiles back (the playback page closed). */
 void ui_live_tiles_again(void);

@@ -114,6 +114,12 @@ typedef struct {
     lv_obj_t      *speed_lbl, *time_lbl, *zoom_btn[Z_N], *b_in, *b_out, *b_snap, *b_backup, *b_audio;
     int            heard;               /* the tile whose sound plays, -1 none (as the source said) */
     lv_obj_t      *tl;
+    /* the pictures of the event the pointer is on (card_sync) */
+    lv_obj_t      *card, *card_pic[2];
+    lv_image_dsc_t card_dsc[2];
+    char           card_key[2][48];
+    int            card_done[2];
+    unsigned long long card_img;
     lv_timer_t    *timer;
     lv_color_t     hole;
     lv_opa_t       hole_opa;
@@ -399,6 +405,16 @@ static void axis_steps(long long len, long long *label, long long *tick)
     else *label = 60000LL, *tick = 30000LL;
 }
 
+/* The rows' height and the first one's top. */
+static int tl_rows(const pg_t *g, const lv_area_t *a, int *ry0)
+{
+    int rows = g->n ? g->n : 1;
+    int rh = (lv_area_get_height(a) - TL_AXIS - VG_SPACE_XS) / rows;
+    if (rh > UI_PX(26)) rh = UI_PX(26);
+    *ry0 = a->y1 + TL_AXIS + 2;
+    return rh;
+}
+
 static void tl_draw_cb(lv_event_t *e)
 {
     pg_t *g = lv_event_get_user_data(e);
@@ -407,10 +423,8 @@ static void tl_draw_cb(lv_event_t *e)
     lv_area_t a;
     lv_obj_get_coords(o, &a);
     int x0 = tl_x0(&a), x1 = x0 + tl_w(&a);
-    int rows = g->n ? g->n : 1;
-    int rh = (lv_area_get_height(&a) - TL_AXIS - VG_SPACE_XS) / rows;
-    if (rh > UI_PX(26)) rh = UI_PX(26);
-    int ry0 = a.y1 + TL_AXIS + 2;
+    int rows = g->n ? g->n : 1, ry0;
+    int rh = tl_rows(g, &a, &ry0);
     rect(layer, x0, ry0, x1, ry0 + rows * rh - 2, UI_C(PANEL2), LV_OPA_COVER);
 
     /* the axis: local times */
@@ -804,9 +818,148 @@ static const char *state_word(int s)
     }
 }
 
+/* ---- an event's pictures over the timeline ----------------------------------------------- */
+
+#define CARD_FW  UI_PX(176)             /* the frame's room, 16:9 */
+#define CARD_FH  UI_PX(99)
+#define CARD_TW  UI_PX(72)              /* the target's */
+#define HOVER_PX UI_PX(5)               /* a pointer this near an event's mark is on it */
+
+static void card_hide(pg_t *g)
+{
+    if (!g->card) return;
+    lv_obj_delete(g->card);
+    g->card = NULL;
+    g->card_img = 0;
+    if (g->src->pictures_drop) g->src->pictures_drop();
+}
+
+/* The event under the pointer that the camera sent pictures with; NULL
+ * none. *x: its mark's middle. */
+static const ui_play_event_t *hovered(pg_t *g, int *x)
+{
+    lv_point_t p;
+    lv_area_t a;
+    if (!g->have_day || !ui_pointer(&p) || ui_popup_is_open()) return NULL;
+    lv_obj_get_coords(g->tl, &a);
+    if (p.x < tl_x0(&a) || p.x > a.x2 || p.y < a.y1 || p.y > a.y2) return NULL;
+    int ry0, rh = tl_rows(g, &a, &ry0), row = rh > 0 && p.y >= ry0 ? (p.y - ry0) / rh : -1;
+    if (row < 0 || row >= g->n) return NULL;
+    const ui_play_event_t *best = NULL;
+    int bd = HOVER_PX + 1;
+    for (int j = 0; j < g->day->n_events; ++j) {
+        const ui_play_event_t *ev = &g->day->ev[j];
+        if (!ev->img || !ev->img_pics || ev->ch != g->sel[row].ch) continue;
+        int xa = x_of(g, &a, ev->t_ms), xb = x_of(g, &a, ev->t_ms + ev->dur_ms);
+        int d = p.x < xa ? xa - p.x : p.x > xb ? p.x - xb : 0;
+        if (d < bd) {
+            bd = d;
+            best = ev;
+            *x = (xa + xb) / 2;
+        }
+    }
+    return best;
+}
+
+static void card_pic(pg_t *g, int k, lv_obj_t *parent, int w, int h, const char *key)
+{
+    lv_obj_t *box = lv_obj_create(parent);
+    ui_plain(box);
+    ui_inert(box);
+    lv_obj_set_size(box, w, h);
+    lv_obj_set_style_bg_color(box, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(box, LV_OPA_COVER, 0);
+    g->card_pic[k] = lv_image_create(box);
+    ui_inert(g->card_pic[k]);
+    snprintf(g->card_key[k], sizeof g->card_key[k], "%s", key);
+    g->card_done[k] = 0;
+}
+
+/* Show (or keep, or hide) the card of the event the pointer is on: its
+ * frame and its target as the camera sent them, its time and kind. */
+static void card_sync(pg_t *g)
+{
+    int x = 0;
+    const ui_play_event_t *ev = g->src->picture ? hovered(g, &x) : NULL;
+    if (!ev) {
+        card_hide(g);
+        return;
+    }
+    if (ev->img != g->card_img) {
+        card_hide(g);
+        g->card_img = ev->img;
+        g->card = lv_obj_create(g->page->scr);
+        ui_plain(g->card);
+        ui_inert(g->card);
+        lv_obj_add_style(g->card, &ui_st_panel, 0);
+        lv_obj_set_style_pad_all(g->card, VG_SPACE_XS, 0);
+        lv_obj_set_style_pad_row(g->card, VG_SPACE_XS, 0);
+        lv_obj_set_size(g->card, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+        lv_obj_set_layout(g->card, LV_LAYOUT_FLEX);
+        lv_obj_set_flex_flow(g->card, LV_FLEX_FLOW_COLUMN);
+        lv_obj_t *row = lv_obj_create(g->card);
+        ui_plain(row);
+        ui_inert(row);
+        lv_obj_set_size(row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+        lv_obj_set_layout(row, LV_LAYOUT_FLEX);
+        lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+        lv_obj_set_style_pad_column(row, VG_SPACE_XS, 0);
+        char key[48];
+        g->card_pic[0] = g->card_pic[1] = NULL;
+        g->card_key[0][0] = g->card_key[1][0] = 0;
+        if (ev->img_pics & UI_AI_PIC_FULL) {
+            snprintf(key, sizeof key, "img:%llu:f", ev->img);
+            card_pic(g, 0, row, CARD_FW, CARD_FH, key);
+        }
+        if (ev->img_pics & UI_AI_PIC_TARGET) {
+            snprintf(key, sizeof key, "img:%llu:t", ev->img);
+            card_pic(g, 1, row, ev->img_pics & UI_AI_PIC_FULL ? CARD_TW : CARD_FW, CARD_FH, key);
+        }
+        static const char *const kind[] = { "Motion", "Person", "Face", "Vehicle", "Line crossed", "Intrusion",
+                                            "Video loss", "Tamper", "Alarm input", "Other", "Disk" };
+        char cap[96], hm[16];
+        hm_text(ev->t_ms, 1, hm, sizeof hm);
+        if (ev->plate) snprintf(cap, sizeof cap, "%s   Plate %s", hm, ev->text[0] ? ev->text : "");
+        else snprintf(cap, sizeof cap, "%s   %s", hm, ev->type >= 0 && ev->type <= 10 ? kind[ev->type] : "Event");
+        ui_label(g->card, cap, VG_FONT_SM_LV, UI_C(TEXT));
+        lv_obj_update_layout(g->card);
+        int w = lv_obj_get_width(g->card), h = lv_obj_get_height(g->card);
+        int cx = x - w / 2, sw = lv_display_get_horizontal_resolution(NULL);
+        if (cx + w > sw - VG_SPACE_SM) cx = sw - VG_SPACE_SM - w;
+        if (cx < VG_SPACE_SM) cx = VG_SPACE_SM;
+        /* Over the video's bottom, above the transport: the timeline and
+         * its buttons stay to be used. */
+        lv_obj_set_pos(g->card, cx, TR_Y - h - VG_SPACE_XS);
+        lv_obj_move_foreground(g->card);
+    }
+    for (int k = 0; k < 2; ++k) {
+        if (!g->card_pic[k] || g->card_done[k]) continue;
+        ui_pic_t p;
+        lv_obj_t *box = lv_obj_get_parent(g->card_pic[k]);
+        int rc = g->src->picture(g->card_key[k], lv_obj_get_width(box), lv_obj_get_height(box), &p);
+        if (rc == 0) continue;
+        g->card_done[k] = 1;
+        if (rc < 0) continue;
+        lv_image_dsc_t *d = &g->card_dsc[k];
+        memset(d, 0, sizeof *d);
+        d->header.magic = LV_IMAGE_HEADER_MAGIC;
+        d->header.cf = LV_COLOR_FORMAT_XRGB8888;
+        d->header.w = (uint32_t)p.w;
+        d->header.h = (uint32_t)p.h;
+        d->header.stride = (uint32_t)p.w * 4;
+        d->data = (const uint8_t *)p.px;
+        d->data_size = (uint32_t)(p.w * p.h * 4);
+        lv_image_set_src(g->card_pic[k], d);
+        lv_obj_center(g->card_pic[k]);
+    }
+}
+
+int ui_play_card_shown(void) { return G && G->card != NULL; }
+
 static void poll_cb(lv_timer_t *t)
 {
     pg_t *g = lv_timer_get_user_data(t);
+    card_sync(g);
     if (g->q_wait && g->src->day_result) {
         int r = g->src->day_result(g->q_id, g->day);
         if (r) {
@@ -982,6 +1135,7 @@ static void page_closed(ui_page_t *p)
 {
     pg_t *g = p->user;
     if (g->timer) lv_timer_delete(g->timer);
+    if (g->src->pictures_drop) g->src->pictures_drop();
     /* The live view's decoders back whether anything played or not. */
     if (g->src->stop) g->src->stop();
     free(g->day);

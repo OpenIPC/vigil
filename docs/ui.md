@@ -880,12 +880,20 @@ recordings ([recording.md](recording.md)) on the screen. It needs the
   would go and seeks on release. The wheel over it zooms. While today is
   shown, its spans are read again every 10 s. Playing past midnight
   moves the page to the next day.
+- **An event's pictures**: with the pointer on an event the camera sent
+  pictures with (a NETIP camera's AI push: a plate, a person, a face;
+  [recording.md](recording.md#event-images)), a card over the video's
+  bottom shows them, the frame and the target side by side, with the
+  time and the kind ("14:28:10   Plate A123BC 77"); off the event it
+  goes. A click still seeks. The pictures are decoded off the UI thread
+  (the AI page's worker, a cache of PLAYBACK's own: `ui_play_src_t.picture`).
 - **Gaps** are jumped: when no camera has video for 2 s, the clock goes
   on to the next video of any of them, and "No recording: on to 14:37:12"
   shows for a moment. The cameras play on one clock: one whose video has
   not been read yet holds the others.
 
 ![Zoomed to one hour](../tests/ui/playback_zoom.png)
+![The pointer on CAM2's plate: the car and the plate the camera sent](../tests/ui/playback_card.png)
 
 Keys (the help, F1, lists them): **Left**/**Right** back or on 10 s
 (**Shift** a minute), **Space** pause and play, **+**/**-** faster,

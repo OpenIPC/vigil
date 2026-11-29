@@ -19,6 +19,8 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "ai_events.h"
+#include "ai_img.h"
 #include "aspect.h"
 #include "audio_fmt.h"
 #include "audio_out.h"
@@ -28,11 +30,13 @@
 #include "hal_display.h"
 #include "log.h"
 #include "mp4.h"
+#include "plate.h"
 #include "playback.h"
 #include "rec_read.h"
 #include "rec_store.h"
 #include "snapshot.h"
 #include "sps.h"
+#include "ui_ai_bridge.h"
 #include "ui_play_bridge.h"
 
 _Static_assert(UI_PLAY_MAX == PLAY_TRACKS, "the page's cameras are the player's tracks");
@@ -301,6 +305,15 @@ static struct {
     int             ok;
 } Q = { .mu = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER };
 
+/* The events' pictures: the AI page's decoder, a cache of PLAYBACK's own
+ * (the AI page may be under it, showing its own). */
+static int play_picture(const char *key, int max_w, int max_h, ui_pic_t *out)
+{
+    return ui_ai_picture(UI_AI_PICS_PLAY, key, max_w, max_h, out);
+}
+
+static void play_pictures_drop(void) { ui_ai_pictures_drop(UI_AI_PICS_PLAY); }
+
 static int day_read(const int *chs, int n, long long from, long long to, ui_play_day_t *d)
 {
     memset(d, 0, sizeof *d);
@@ -321,15 +334,45 @@ static int day_read(const int *chs, int n, long long from, long long to, ui_play
     }
     rec_event_t *ev;
     int m = rec_q_events(p, 0, 0, a, b, 0, 100000, &ev);
+    /* The cameras' detections, to be given their pictures (ai_img.h). */
+    ai_event_t *ai = calloc(UI_PLAY_EVENTS, sizeof *ai);
+    int *at = calloc(UI_PLAY_EVENTS, sizeof *at), n_ai = 0;
     for (int i = 0; i < m && d->n_events < UI_PLAY_EVENTS; ++i) {
         int ch = ev[i].cam ? ev[i].cam - 1 : -1, mine = ch < 0;
         for (int k = 0; k < n; ++k) mine |= chs[k] == ch;
         if (!mine || ev[i].type < 1) continue;
         /* A plate read is its vehicle's moment on the timeline. */
-        int kind = ev[i].type == REC_EV_PLATE ? REC_EV_VEHICLE - 1 : ev[i].type - 1;
-        d->ev[d->n_events++] = (ui_play_event_t){ (long long)(ev[i].time_us / 1000), (int)ev[i].dur_ms, ch, kind };
+        int plate = ev[i].type == REC_EV_PLATE;
+        int kind = plate ? REC_EV_VEHICLE - 1 : ev[i].type - 1;
+        d->ev[d->n_events] = (ui_play_event_t){ (long long)(ev[i].time_us / 1000), (int)ev[i].dur_ms, ch, kind, plate,
+                                                "", 0, 0 };
+        int t = ev[i].type;
+        if (ai && at && ch >= 0 && (plate || t == REC_EV_HUMAN || t == REC_EV_FACE || t == REC_EV_VEHICLE)) {
+            ai_event_t *e = &ai[n_ai];
+            e->time = (time_t)(ev[i].time_us / 1000000);
+            e->dur_ms = ev[i].dur_ms;
+            e->cam = ch + 1;
+            e->type = t;
+            rec_plate_t pl;
+            if (plate && rec_q_plate_of(p, &ev[i], &pl) == 0) {
+                snprintf(e->plate, sizeof e->plate, "%s", pl.text);
+                plate_latin(pl.text, d->ev[d->n_events].text, sizeof d->ev[d->n_events].text);
+            }
+            at[n_ai++] = d->n_events;
+        }
+        ++d->n_events;
     }
     free(ev);
+    char root[256];
+    if (n_ai && ai_img_root(root, sizeof root) == 0) {
+        ai_events_images(root, ai, n_ai);
+        for (int i = 0; i < n_ai; ++i) {
+            d->ev[at[i]].img = ai[i].img;
+            d->ev[at[i]].img_pics = ai[i].img_pics;
+        }
+    }
+    free(ai);
+    free(at);
     return 0;
 }
 
@@ -546,6 +589,8 @@ static int audio(int slot, int on)
 static const ui_play_src_t k_src = {
     .available = available,
     .days = days,
+    .picture = play_picture,
+    .pictures_drop = play_pictures_drop,
     .day_query = day_query,
     .day_result = day_result,
     .tiles = tiles,
