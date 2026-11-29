@@ -13,8 +13,8 @@
 #include "ui_settings.h"
 #include "ui_theme.h"
 
-#define NAV_W     260
-#define LABEL_W   280
+#define NAV_W     UI_PX(260)
+#define LABEL_W   UI_PX(280)
 #define ITEMS_MAX 12
 #define JOB_MS    300
 
@@ -384,7 +384,7 @@ static lv_obj_t *textarea(ui_set_t *s, lv_obj_t *box, const char *value, int max
     lv_textarea_set_one_line(ta, 1);
     if (max_len > 0) lv_textarea_set_max_length(ta, (uint32_t)max_len);
     lv_textarea_set_text(ta, value ? value : "");
-    lv_obj_set_width(ta, w > 0 ? w : LV_PCT(100));
+    lv_obj_set_width(ta, w > 0 ? UI_PX(w) : LV_PCT(100));
     lv_obj_add_event_cb(ta, ta_click_cb, LV_EVENT_CLICKED, s);
     lv_obj_add_event_cb(ta, ta_ready_cb, LV_EVENT_READY, s);
     lv_obj_set_style_border_color(ta, UI_C(BAD), LV_PART_MAIN | LV_STATE_USER_1);
@@ -494,7 +494,7 @@ lv_obj_t *ui_set_dropdown(ui_set_t *s, lv_obj_t *box, const char *options, int s
     lv_obj_t *d = lv_dropdown_create(box);
     lv_dropdown_set_options(d, options);
     if (sel >= 0) lv_dropdown_set_selected(d, (uint32_t)sel);
-    lv_obj_set_width(d, w > 0 ? w : 320);
+    lv_obj_set_width(d, UI_PX(w > 0 ? w : 320));
     ui_focus_style(d);
     lv_group_add_obj(s->page->group, d);
     return d;

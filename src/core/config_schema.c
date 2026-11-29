@@ -774,6 +774,12 @@ static const schema_field_t display_fields[] = {
       .label = "Output resolution",
       .help = "HDMI and VGA, as WIDTHxHEIGHT@HZ. The menus keep their layout, scaled to it; the video "
               "is shown at the output's own resolution. A mode the board does not drive is ignored." },
+    { .key = "ui_scale", INT(config_display_t, ui_scale), .def_int = 80, .min = 70, .max = 100, .live = 1,
+      .label = "UI size (%)",
+      .help = "The on-screen menus, panels, buttons and text at this share of their full size: 100, "
+              "90, 80 or 70 (another number is taken as the nearest of them). Smaller leaves more of "
+              "the screen to the video; the live view's tiles fill it at every size. The web "
+              "interface keeps its own." },
     { .key = "video_aspect", ENUM(config_display_t, video_aspect, video_aspects), .def_str = "fit", .live = 1,
       .label = "Video aspect",
       .help = "fit: each picture keeps its shape inside its tile or the full screen, with black bars "

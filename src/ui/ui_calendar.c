@@ -119,6 +119,8 @@ ui_cal_t *ui_cal_create(lv_obj_t *parent, lv_group_t *grp, int cell_w, int cell_
     ui_cal_t *c = calloc(1, sizeof *c);
     if (!c) return NULL;
     if (cb) c->cb = *cb;
+    cell_w = UI_PX(cell_w);                 /* given at 100 % */
+    cell_h = UI_PX(cell_h);
     time_t now = time(NULL);
     struct tm tm;
     localtime_r(&now, &tm);
@@ -137,14 +139,14 @@ ui_cal_t *ui_cal_create(lv_obj_t *parent, lv_group_t *grp, int cell_w, int cell_
 
     lv_obj_t *head = row(c->root);
     lv_obj_t *prev = ui_btn(head, LV_SYMBOL_LEFT, NULL);
-    lv_obj_set_size(prev, 40, 28);
+    lv_obj_set_size(prev, UI_PX(40), UI_PX(28));
     lv_obj_set_style_min_height(prev, 0, 0);
     lv_obj_add_event_cb(prev, month_cb, LV_EVENT_CLICKED, c);
     c->title = ui_label(head, "", VG_FONT_MD_LV, UI_C(TEXT));
     lv_obj_set_flex_grow(c->title, 1);
     lv_obj_set_style_text_align(c->title, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_t *next = ui_btn(head, LV_SYMBOL_RIGHT, NULL);
-    lv_obj_set_size(next, 40, 28);
+    lv_obj_set_size(next, UI_PX(40), UI_PX(28));
     lv_obj_set_style_min_height(next, 0, 0);
     lv_obj_set_user_data(next, (void *)1);
     lv_obj_add_event_cb(next, month_cb, LV_EVENT_CLICKED, c);

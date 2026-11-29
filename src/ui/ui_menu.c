@@ -4,7 +4,9 @@
  *   top bar      vigil and the role; the clock, LIVE (back to the live
  *                view), the account (not there yet: shown muted)
  *   cards        the functions, 3 x 2 on 1280x720: a large icon, an
- *                upper-case title, a line or two of what it is for
+ *                upper-case title, a line or two of what it is for;
+ *                at a smaller UI size (ui_scale.h), smaller, in the
+ *                middle of the screen
  *   MANAGEMENT   the settings: a button per section of the schema (a new
  *                section shows up here by itself), System, Account
  *
@@ -25,9 +27,10 @@
 #include "ui_settings.h"
 #include "ui_theme.h"
 
-#define MARGIN   52             /* (1280 - 3 cards - 2 gaps) / 2 */
 #define GAP      VG_SPACE_XL
 #define BAR_H    VG_SIZE_PAGE_HEADER
+#define MGMT_T   UI_PX(36)      /* MANAGEMENT's line, to the row under it */
+#define BOTTOM   UI_PX(92)      /* below the row */
 
 enum { FN_PLAYBACK, FN_AI, FN_ALARM, FN_OPERATION, FN_BACKUP, FN_DISPLAY, FN_CAMERA, FN_NETWORK, FN_STORAGE,
        FN_SYSTEM, FN_ACCOUNT };
@@ -140,10 +143,10 @@ static lv_obj_t *surface(lv_obj_t *parent)
     return b;
 }
 
-static void card(lv_obj_t *grid, const card_t *c)
+static void card(lv_obj_t *grid, const card_t *c, int w, int h)
 {
     lv_obj_t *b = surface(grid);
-    lv_obj_set_size(b, VG_SIZE_CARD_W, VG_SIZE_CARD_H);
+    lv_obj_set_size(b, w, h);
     lv_obj_set_style_pad_all(b, VG_SPACE_XL, 0);
     lv_obj_set_style_pad_column(b, VG_SPACE_XL, 0);
     lv_obj_set_layout(b, LV_LAYOUT_FLEX);
@@ -213,7 +216,8 @@ static void top_bar(ui_page_t *p)
     lv_obj_set_style_border_color(bar, UI_C(LINE), 0);
     lv_obj_set_style_border_side(bar, LV_BORDER_SIDE_BOTTOM, 0);
     lv_obj_set_style_border_width(bar, 1, 0);
-    lv_obj_set_style_pad_hor(bar, MARGIN, 0);
+    /* Its ends over the cards' (MARGIN at 100 %). */
+    lv_obj_set_style_pad_hor(bar, (lv_display_get_horizontal_resolution(NULL) - 3 * VG_SIZE_CARD_W - 2 * GAP) / 2, 0);
     lv_obj_set_layout(bar, LV_LAYOUT_FLEX);
     lv_obj_set_flex_flow(bar, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(bar, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
@@ -243,6 +247,15 @@ static void top_bar(ui_page_t *p)
     ui_icon(bar, &ui_icon_account, VG_COLOR_TEXT2);
 }
 
+static ui_page_t *g_menu;           /* the main menu while it is open */
+
+int ui_menu_is(const ui_page_t *p) { return p && p == g_menu; }
+
+static void menu_closed(ui_page_t *p)
+{
+    if (g_menu == p) g_menu = NULL;
+}
+
 static void menu_now(void *u)
 {
     (void)u;
@@ -258,34 +271,45 @@ void ui_menu_open(void)
     }
     ui_page_t *p = ui_page_push_plain();
     if (!p) return;
+    g_menu = p;
+    p->on_close = menu_closed;
     lv_obj_set_style_bg_color(p->body, UI_C(MENU_TOP), 0);
     lv_obj_set_style_bg_grad_color(p->body, UI_C(MENU_BOTTOM), 0);
     lv_obj_set_style_bg_grad_dir(p->body, LV_GRAD_DIR_VER, 0);
     lv_obj_set_style_bg_opa(p->body, LV_OPA_COVER, 0);
 
+    /* The cards and the management row in the middle of the screen: as
+     * at 100 % (MARGIN and BOTTOM around them) at that size, the space a
+     * smaller one leaves split around them. */
+    int sw = lv_display_get_horizontal_resolution(NULL), sh = lv_display_get_vertical_resolution(NULL);
+    int card_w = VG_SIZE_CARD_W, card_h = VG_SIZE_CARD_H, block_w = 3 * card_w + 2 * GAP;
+    int block_h = GAP + 2 * card_h + GAP + VG_SPACE_XL + MGMT_T + VG_SIZE_BUTTON + VG_SPACE_SM;
+    int x0 = (sw - block_w) / 2, extra = sh - BAR_H - block_h - BOTTOM;
+    int y0 = BAR_H + GAP + (extra > 0 ? extra / 2 : 0);
+
     /* The keyboard's order: the cards, the management row, LIVE. */
     lv_obj_t *grid = lv_obj_create(p->body);
     ui_plain(grid);
     ui_ring_room(grid);
-    lv_obj_set_pos(grid, MARGIN, BAR_H + GAP);
-    lv_obj_set_size(grid, 3 * VG_SIZE_CARD_W + 2 * GAP, 2 * VG_SIZE_CARD_H + GAP);
+    lv_obj_set_pos(grid, x0, y0);
+    lv_obj_set_size(grid, block_w, 2 * card_h + GAP);
     lv_obj_set_layout(grid, LV_LAYOUT_FLEX);
     lv_obj_set_flex_flow(grid, LV_FLEX_FLOW_ROW_WRAP);
     lv_obj_set_style_pad_row(grid, GAP, 0);
     lv_obj_set_style_pad_column(grid, GAP, 0);
     /* Six cards: one page at 1280x720, so no page dots. */
-    for (size_t i = 0; i < sizeof k_cards / sizeof k_cards[0]; ++i) card(grid, &k_cards[i]);
+    for (size_t i = 0; i < sizeof k_cards / sizeof k_cards[0]; ++i) card(grid, &k_cards[i], card_w, card_h);
     ui_gridnav(grid, LV_GRIDNAV_CTRL_ROLLOVER);
     lv_group_add_obj(p->group, grid);
 
-    int y = BAR_H + GAP + 2 * VG_SIZE_CARD_H + GAP + VG_SPACE_XL;
+    int y = y0 + 2 * card_h + GAP + VG_SPACE_XL;
     lv_obj_t *l = ui_label(p->body, "MANAGEMENT", VG_FONT_LG_LV, UI_C(TEXT2));
-    lv_obj_set_pos(l, MARGIN, y);
+    lv_obj_set_pos(l, x0, y);
     lv_obj_t *row = lv_obj_create(p->body);
     ui_plain(row);
     ui_ring_room(row);
-    lv_obj_set_pos(row, MARGIN, y + 36);
-    lv_obj_set_size(row, 3 * VG_SIZE_CARD_W + 2 * GAP, VG_SIZE_BUTTON + VG_SPACE_SM);
+    lv_obj_set_pos(row, x0, y + MGMT_T);
+    lv_obj_set_size(row, block_w, VG_SIZE_BUTTON + VG_SPACE_SM);
     lv_obj_set_layout(row, LV_LAYOUT_FLEX);
     lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(row, LV_FLEX_ALIGN_SPACE_EVENLY, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);

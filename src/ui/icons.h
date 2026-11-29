@@ -93,4 +93,8 @@ extern const lv_image_dsc_t ui_icon_nav_logs;    /* 22 px, file-text.svg */
 extern const lv_image_dsc_t ui_icon_nav_search;    /* 22 px, search.svg */
 extern const lv_image_dsc_t ui_icon_nav_export;    /* 22 px, database-export.svg */
 
+/* `icon` (one of the above) rendered for the UI's size `pct` (90 %, 80 %, 70 %:
+ * ui_scale.h), the size above at 100 %; any other image as it is. */
+const lv_image_dsc_t *ui_icon_at(const lv_image_dsc_t *icon, int pct);
+
 #endif /* ICONS_H */

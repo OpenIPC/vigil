@@ -36,10 +36,10 @@
 #define FOUND_MAX  150              /* rows shown: widgets on a small heap */
 #define DESTS      16
 #define FILES_SHOWN 10
-#define LEFT_W     336
+#define LEFT_W     UI_PX(336)
 #define TICK_MS    500
 #define DEST_MS    3000
-#define LIST_H     264
+#define LIST_H     UI_PX(264)      /* the results at least; more where the page has room */
 
 enum { PAGE_SEARCH, PAGE_JOBS };
 
@@ -204,11 +204,11 @@ static lv_obj_t *small(lv_obj_t *parent, const char *text, lv_color_t c)
     return ui_label(parent, text, VG_FONT_SM_LV, c);
 }
 
-/* One line, cut at `w`. */
+/* One line, cut at `w` (px at 100 %). */
 static lv_obj_t *cell_f(lv_obj_t *row, const char *text, int w, lv_color_t c, const lv_font_t *f)
 {
     lv_obj_t *l = ui_label(row, text, f, c);
-    lv_obj_set_size(l, w, lv_font_get_line_height(f));
+    lv_obj_set_size(l, UI_PX(w), lv_font_get_line_height(f));
     lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
     return l;
 }
@@ -465,12 +465,17 @@ static void results_build(search_t *k)
             lv_label_set_text_fmt(k->found, "Results: the first %d of %d spans, about %s", g.n, g.found, t);
         else lv_label_set_text_fmt(k->found, "Results: %d span%s, about %s", g.n, g.n == 1 ? "" : "s", t);
     }
+    /* The lengths' column as wide as the longest ("24:00:00"), at every
+     * UI size: the small fonts are a little larger than the scale. */
+    lv_point_t dz;
+    lv_text_get_size(&dz, "24:00:00", ui_tnum_font(VG_FONT_SM_LV), 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    int dur_w = LV_MAX(60, (dz.x + 1) * 100 / ui_scale_pct);
     char prev[48] = "";
     for (int i = 0; i < g.n; ++i) {
         const ui_bak_row_t *r = &g.rows[i];
         lv_obj_t *b = ui_btn(k->list, NULL, NULL);
         lv_obj_delete(ui_btn_label(b));
-        lv_obj_set_size(b, LV_PCT(100), 36);
+        lv_obj_set_size(b, LV_PCT(100), UI_PX(36));
         lv_obj_set_style_radius(b, 0, 0);
         lv_obj_set_style_pad_hor(b, VG_SPACE_SM, 0);
         lv_obj_set_style_pad_column(b, VG_SPACE_SM, 0);
@@ -502,7 +507,7 @@ static void results_build(search_t *k)
         lv_obj_t *sl = cell(b, span, 186, UI_C(TEXT));
         ui_tnum(sl);
         dur_text((long long)((r->to_us - r->from_us) / 1000000), len, sizeof len);
-        ui_tnum(cell_f(b, len, 60, UI_C(TEXT2), VG_FONT_SM_LV));
+        ui_tnum(cell_f(b, len, dur_w, UI_C(TEXT2), VG_FONT_SM_LV));
         ui_set_size_text(r->bytes, sz, sizeof sz);
         lv_obj_t *szl = cell_f(b, sz, 64, UI_C(TEXT2), VG_FONT_SM_LV);
         lv_obj_set_style_text_align(szl, LV_TEXT_ALIGN_RIGHT, 0);
@@ -663,7 +668,7 @@ static void *search_open(ui_set_t *s, lv_obj_t *pane)
         k->chip_cam[k->n_chips++] = i + 1;
     }
     for (int i = 0; i < k->n_chips; ++i) {
-        lv_obj_set_size(k->chip[i], i ? 52 : 64, 34);
+        lv_obj_set_size(k->chip[i], UI_PX(i ? 52 : 64), UI_PX(34));
         lit_when_checked(k->chip[i]);
         lv_obj_add_event_cb(k->chip[i], chip_cb, LV_EVENT_CLICKED, k);
     }
@@ -672,26 +677,26 @@ static void *search_open(ui_set_t *s, lv_obj_t *pane)
     chips_sync(k);
 
     lv_obj_t *r = box(left, LV_FLEX_FLOW_ROW);
-    k->stream_dd = dd(s, r, "Main stream\nSub-stream", g.stream, 140);
+    k->stream_dd = dd(s, r, "Main stream\nSub-stream", g.stream, 150);
     k->type_dd = dd(s, r, "All recordings\nEvents: any\nMotion\nHuman\nFace\nVehicle\nLine crossing\n"
-                          "Intrusion\nVideo loss\nTamper\nAlarm input\nOther", g.type, 186);
+                          "Intrusion\nVideo loss\nTamper\nAlarm input\nOther", g.type, 176);
 
     /* The calendar: the days with video marked (ui_calendar.c, PLAYBACK's too). */
     ui_cal_cb_t cb = { day_cb, month_cb, k };
-    /* Seven columns inside the 336-px column, its panel's padding and
+    /* Seven columns inside the 336-px (at 100 %) column, its panel's padding and
      * border taken off (44-px days wrapped Sunday to the next row). */
     k->cal = ui_cal_create(left, grp, 42, 30, &cb);
     lv_obj_set_width(ui_cal_obj(k->cal), LV_PCT(100));
 
     lv_obj_t *fr = box(left, LV_FLEX_FLOW_ROW);
-    lv_obj_set_width(small(fr, "From", UI_C(TEXT2)), 44);
+    lv_obj_set_width(small(fr, "From", UI_C(TEXT2)), UI_PX(44));
     k->from_lbl = ui_label(fr, "", VG_FONT_MD_LV, UI_C(TEXT));
-    lv_obj_set_width(k->from_lbl, 130);
+    lv_obj_set_width(k->from_lbl, UI_PX(130));
     k->from_ta = ui_set_text(s, fr, g.from_hm, 5, 92);
     lv_obj_t *tr = box(left, LV_FLEX_FLOW_ROW);
-    lv_obj_set_width(small(tr, "To", UI_C(TEXT2)), 44);
+    lv_obj_set_width(small(tr, "To", UI_C(TEXT2)), UI_PX(44));
     k->to_lbl = ui_label(tr, "", VG_FONT_MD_LV, UI_C(TEXT));
-    lv_obj_set_width(k->to_lbl, 130);
+    lv_obj_set_width(k->to_lbl, UI_PX(130));
     k->to_ta = ui_set_text(s, tr, g.to_hm, 5, 92);
     lv_obj_t *sb = ui_set_button(s, left, LV_SYMBOL_REFRESH, TR(S_SEARCH));
     ui_btn_accent(sb);
@@ -723,13 +728,13 @@ static void *search_open(ui_set_t *s, lv_obj_t *pane)
     k->sum = ui_label(right, "", VG_FONT_MD_LV, UI_C(TEXT));
 
     lv_obj_t *dr = box(right, LV_FLEX_FLOW_ROW);
-    lv_obj_set_width(small(dr, "To", UI_C(TEXT2)), 70);
+    lv_obj_set_width(small(dr, "To", UI_C(TEXT2)), UI_PX(70));
     k->dest_dd = dd(s, dr, "None", 0, 520);
     lv_obj_add_event_cb(k->dest_dd, dest_cb, LV_EVENT_VALUE_CHANGED, k);
     k->dest_note = ui_set_note(right, "", UI_C(TEXT2));
 
     lv_obj_t *or = box(right, LV_FLEX_FLOW_ROW);
-    lv_obj_set_width(small(or, "Files", UI_C(TEXT2)), 70);
+    lv_obj_set_width(small(or, "Files", UI_C(TEXT2)), UI_PX(70));
     /* Classic MP4 only where the store makes it. */
     int fs = BK()->faststart && BK()->faststart();
     k->layout_dd = dd(s, or, fs ? "Fragmented MP4\nMP4 (index first)" : "Fragmented MP4", fs ? g.layout : 0, 196);
@@ -737,7 +742,7 @@ static void *search_open(ui_set_t *s, lv_obj_t *pane)
     k->gaps_dd = dd(s, or, "Gaps kept\nGaps removed\nA file per span", g.gaps, 172);
     k->split_dd = dd(s, or, "Size: auto\nUp to 512 MB\nUp to 1 GB\nUp to 2 GB", g.split, 150);
     lv_obj_t *er = box(right, LV_FLEX_FLOW_ROW);
-    lv_obj_set_width(small(er, "", UI_C(TEXT2)), 70);
+    lv_obj_set_width(small(er, "", UI_C(TEXT2)), UI_PX(70));
     k->eject_sw = ui_set_switch(s, er, g.eject);
     ui_label(er, "Unmount when done (safe to remove)", VG_FONT_MD_LV, UI_C(TEXT));
     ui_set_note(right, "CAM<n>_<name>_<start>-<end>.mp4 in vigil-backup on the destination; each file plays "
@@ -750,6 +755,11 @@ static void *search_open(ui_set_t *s, lv_obj_t *pane)
     cal_build(k);
     dests_load(k);
     results_build(k);
+    /* The results take what the pane has left below them: at a smaller
+     * UI size (ui_scale.h) the rest shrinks and the list grows. */
+    lv_obj_update_layout(pane);
+    int32_t room = lv_obj_get_content_height(pane) - lv_obj_get_height(right);
+    if (room > 0) lv_obj_set_height(k->list, LIST_H + room);
     k->timer = lv_timer_create(dest_tick, DEST_MS, k);
     return k;
 }
@@ -992,7 +1002,7 @@ static void jobs_build(jobs_t *J)
         }
         lv_obj_t *track = lv_obj_create(p);
         ui_plain(track);
-        lv_obj_set_size(track, LV_PCT(100), 8);
+        lv_obj_set_size(track, LV_PCT(100), UI_PX(8));
         lv_obj_set_style_bg_color(track, UI_C(PANEL2), 0);
         lv_obj_set_style_bg_opa(track, LV_OPA_COVER, 0);
         lv_obj_set_style_radius(track, VG_RADIUS_SM, 0);

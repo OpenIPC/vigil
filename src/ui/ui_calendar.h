@@ -20,7 +20,8 @@ typedef struct {
     void *user;
 } ui_cal_cb_t;
 
-/* In `parent`, days `cell_w` x `cell_h` px; its grid joins `grp` (the
+/* In `parent`, days `cell_w` x `cell_h` px at 100 % (scaled to the UI's
+ * size here, ui_scale.h); its grid joins `grp` (the
  * arrows move among the days). Freed with its objects. */
 ui_cal_t *ui_cal_create(lv_obj_t *parent, lv_group_t *grp, int cell_w, int cell_h, const ui_cal_cb_t *cb);
 lv_obj_t *ui_cal_obj(ui_cal_t *c);

@@ -7,6 +7,9 @@
  * images in tests/ui/.
  *
  *   test_ui OUTDIR
+ *   test_ui --shots OUTDIR [--scale PCT] [--lint]
+ *                       every screen (display.ui_scale PCT; --lint: what
+ *                       each shows clipped or overlapping, on stderr)
  */
 #define _DEFAULT_SOURCE
 #include <fcntl.h>
@@ -56,6 +59,7 @@
 #include "icons.h"
 #include "ui_settings.h"
 #include "ui_i18n.h"
+#include "ui_scale.h"
 
 #define W 1280
 #define H 720
@@ -224,6 +228,11 @@ static void shots_playback(void);
 static lv_obj_t *focused(void);
 static int g_kbd[2];
 static lv_obj_t *nth_of(const lv_obj_class_t *cls, int nth);
+/* An image source is icon `icon` (icons.h) as drawn at the UI's size. */
+static int is_icon(const void *src, const void *icon)
+{
+    return src == icon || src == ui_icon_at(icon, ui_scale_pct);
+}
 static ui_rect_t  g_tiles[UI_MAX_CHANNELS];
 static int        g_tile_calls;
 
@@ -814,10 +823,144 @@ static uint32_t video_at(int x, int y)
     return scene((double)x / W, (double)y / H, 0);
 }
 
+/* --lint (with --shots): what each screenshot shows clipped or on top of
+ * other text, on stderr: a label whose text does not fit it, a widget
+ * cut off by a container that does not scroll that way, or two texts
+ * over each other. For looking at the UI's sizes (display.ui_scale), not
+ * a test: some are meant (a long name cut with dots). */
+static int g_lint;
+
+static int lint_kind(lv_obj_t *o)
+{
+    static const lv_obj_class_t *const k[] = { &lv_label_class, &lv_image_class, &lv_button_class,
+                                               &lv_textarea_class, &lv_dropdown_class, &lv_switch_class,
+                                               &lv_slider_class };
+    for (size_t i = 0; i < sizeof k / sizeof k[0]; ++i)
+        if (lv_obj_check_type(o, k[i])) return 1;
+    return 0;
+}
+
+static void lint_name(lv_obj_t *o, char *buf, size_t cap)
+{
+    lv_obj_t *l = lv_obj_check_type(o, &lv_label_class) ? o : NULL;
+    for (uint32_t i = 0; !l && i < lv_obj_get_child_count(o); ++i)
+        if (lv_obj_check_type(lv_obj_get_child(o, (int32_t)i), &lv_label_class)) l = lv_obj_get_child(o, (int32_t)i);
+    const char *t = l ? lv_label_get_text(l) : "";
+    snprintf(buf, cap, "%s '%.40s'", lv_obj_check_type(o, &lv_label_class) ? "label" : lv_obj_check_type(o, &lv_image_class) ? "image" : "widget", t ? t : "");
+    for (char *c = buf; *c; ++c)
+        if (*c == '\n') *c = ' ';
+}
+
+/* The text's own area in label `l` (left, centred or right in it). */
+static int lint_text_area(lv_obj_t *l, lv_area_t *a, int32_t *tw, int32_t *th)
+{
+    const char *t = lv_label_get_text(l);
+    if (!t || !*t) return 0;
+    const lv_font_t *f = lv_obj_get_style_text_font(l, LV_PART_MAIN);
+    lv_point_t sz;
+    int wrap = lv_label_get_long_mode(l) == LV_LABEL_LONG_WRAP;
+    lv_area_t c;
+    lv_obj_get_content_coords(l, &c);
+    lv_text_get_size(&sz, t, f, lv_obj_get_style_text_letter_space(l, 0), lv_obj_get_style_text_line_space(l, 0),
+                     wrap ? lv_area_get_width(&c) : LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    *tw = sz.x;
+    *th = sz.y;
+    *a = c;
+    int32_t w = LV_MIN(sz.x, lv_area_get_width(&c));
+    lv_text_align_t al = lv_obj_get_style_text_align(l, 0);
+    if (al == LV_TEXT_ALIGN_CENTER) a->x1 += (lv_area_get_width(&c) - w) / 2;
+    else if (al == LV_TEXT_ALIGN_RIGHT) a->x1 = c.x2 + 1 - w;
+    a->x2 = a->x1 + w - 1;
+    a->y2 = a->y1 + LV_MIN(sz.y, lv_area_get_height(&c)) - 1;
+    return 1;
+}
+
+#define LINT_LABELS 1024
+static lv_obj_t *g_lint_l[LINT_LABELS];
+static lv_area_t g_lint_a[LINT_LABELS];
+static int       g_lint_n;
+
+static void lint_obj(const char *shot_name, lv_obj_t *o)
+{
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i) lint_obj(shot_name, lv_obj_get_child(o, (int32_t)i));
+    if (!lint_kind(o) || !lv_obj_is_visible(o) || lv_obj_get_width(o) <= 0) return;
+    char nm[96];
+    lv_area_t a;
+    lv_obj_get_coords(o, &a);
+    if (lv_obj_check_type(o, &lv_label_class)) {
+        lv_area_t ta;
+        int32_t tw, th;
+        if (lint_text_area(o, &ta, &tw, &th)) {
+            int32_t cw = lv_obj_get_content_width(o), ch = lv_obj_get_content_height(o);
+            lv_label_long_mode_t m = lv_label_get_long_mode(o);
+            lint_name(o, nm, sizeof nm);
+            if (m != LV_LABEL_LONG_WRAP && tw > cw + 1)
+                fprintf(stderr, "LINT %s: %s cut: text %d px wide in %d\n", shot_name, nm, (int)tw, (int)cw);
+            else if (m == LV_LABEL_LONG_WRAP && th > ch + 1)
+                fprintf(stderr, "LINT %s: %s cut: text %d px high in %d\n", shot_name, nm, (int)th, (int)ch);
+            if (g_lint_n < LINT_LABELS) {
+                g_lint_l[g_lint_n] = o;
+                g_lint_a[g_lint_n++] = ta;
+            }
+        }
+    }
+    /* Cut off by an ancestor that does not scroll that way. */
+    for (lv_obj_t *p = lv_obj_get_parent(o); p && lv_obj_get_parent(p); p = lv_obj_get_parent(p)) {
+        if (lv_obj_has_flag(p, LV_OBJ_FLAG_OVERFLOW_VISIBLE)) continue;
+        lv_area_t pa;
+        lv_obj_get_coords(p, &pa);
+        int scroll = lv_obj_has_flag(p, LV_OBJ_FLAG_SCROLLABLE);
+        lv_dir_t dir = lv_obj_get_scroll_dir(p);
+        int hor = (a.x1 < pa.x1 - 1 || a.x2 > pa.x2 + 1) && !(scroll && (dir & LV_DIR_HOR));
+        int ver = (a.y1 < pa.y1 - 1 || a.y2 > pa.y2 + 1) && !(scroll && (dir & LV_DIR_VER));
+        if (hor || ver) {
+            lint_name(o, nm, sizeof nm);
+            fprintf(stderr, "LINT %s: %s at %d,%d %dx%d cut by its container (%d,%d %dx%d)%s%s\n", shot_name, nm,
+                    (int)a.x1, (int)a.y1, (int)lv_area_get_width(&a), (int)lv_area_get_height(&a), (int)pa.x1,
+                    (int)pa.y1, (int)lv_area_get_width(&pa), (int)lv_area_get_height(&pa), hor ? " sideways" : "",
+                    ver ? " vertically" : "");
+            break;
+        }
+    }
+    if (a.x1 < 0 || a.y1 < 0 || a.x2 >= W || a.y2 >= H) {
+        lint_name(o, nm, sizeof nm);
+        fprintf(stderr, "LINT %s: %s off the screen at %d,%d %dx%d\n", shot_name, nm, (int)a.x1, (int)a.y1,
+                (int)lv_area_get_width(&a), (int)lv_area_get_height(&a));
+    }
+}
+
+static int lint_related(lv_obj_t *a, lv_obj_t *b)
+{
+    for (lv_obj_t *p = a; p; p = lv_obj_get_parent(p))
+        if (p == b) return 1;
+    for (lv_obj_t *p = b; p; p = lv_obj_get_parent(p))
+        if (p == a) return 1;
+    return 0;
+}
+
+static void lint(const char *shot_name)
+{
+    g_lint_n = 0;
+    lint_obj(shot_name, lv_screen_active());
+    lint_obj(shot_name, lv_layer_top());
+    for (int i = 0; i < g_lint_n; ++i)
+        for (int j = i + 1; j < g_lint_n; ++j) {
+            const lv_area_t *p = &g_lint_a[i], *q = &g_lint_a[j];
+            int32_t w = LV_MIN(p->x2, q->x2) - LV_MAX(p->x1, q->x1) + 1;
+            int32_t h = LV_MIN(p->y2, q->y2) - LV_MAX(p->y1, q->y1) + 1;
+            if (w < 3 || h < 3 || lint_related(g_lint_l[i], g_lint_l[j])) continue;
+            char a[96], b[96];
+            lint_name(g_lint_l[i], a, sizeof a);
+            lint_name(g_lint_l[j], b, sizeof b);
+            fprintf(stderr, "LINT %s: %s over %s\n", shot_name, a, b);
+        }
+}
+
 static void shot(const char *name)
 {
     run(400);                           /* animations end, timers settle */
     lv_refr_now(NULL);
+    if (g_lint) lint(name);
     char path[512];
     snprintf(path, sizeof path, "%s/%s.ppm", g_out, name);
     FILE *f = fopen(path, "wb");
@@ -1961,7 +2104,7 @@ static lv_obj_t *icon_btn_in(lv_obj_t *o, const void *img)
 {
     if (lv_obj_has_flag(o, LV_OBJ_FLAG_CLICKABLE) && lv_obj_get_child_count(o) == 1 && visible(o)) {
         lv_obj_t *i = lv_obj_get_child(o, 0);
-        if (lv_obj_check_type(i, &lv_image_class) && lv_image_get_src(i) == img) return o;
+        if (lv_obj_check_type(i, &lv_image_class) && is_icon(lv_image_get_src(i), img)) return o;
     }
     for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i) {
         lv_obj_t *r = icon_btn_in(lv_obj_get_child(o, (int32_t)i), img);
@@ -2045,7 +2188,7 @@ static int icon_shown(lv_obj_t *o, const lv_image_dsc_t *img)
 {
     if (!o) return 0;
     if (lv_obj_check_type(o, &lv_image_class) && visible(o) &&
-        (lv_image_get_src(o) == img || lv_obj_get_user_data(o) == img))     /* a hard-edged copy (ui_osd_icon) */
+        (is_icon(lv_image_get_src(o), img) || lv_obj_get_user_data(o) == img))     /* a hard-edged copy (ui_osd_icon) */
         return 1;
     for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i)
         if (icon_shown(lv_obj_get_child(o, (int32_t)i), img)) return 1;
@@ -3523,8 +3666,11 @@ static void slot_at(lv_obj_t *grid, int day, int slot, int *x, int *y)
 {
     lv_area_t a;
     lv_obj_get_coords(grid, &a);
-    *x = a.x1 + 52 + slot * 18 + 9;
-    *y = a.y1 + 22 + day * 26 + 13;
+    /* ui_week.c's geometry at the UI's size: the days' column, the hours'
+     * row, 48 half hours across what is left but a margin. */
+    int cw = (lv_area_get_width(&a) - UI_PX(52) - UI_PX(14)) / 48, chh = UI_PX(26);
+    *x = a.x1 + UI_PX(52) + slot * cw + cw / 2;
+    *y = a.y1 + UI_PX(22) + day * chh + chh / 2;
 }
 
 /* Paint day `day` from slot `from` to `to` by dragging the mouse. */
@@ -4340,10 +4486,21 @@ static int below_screen(lv_obj_t *o)
     return a.y1 >= H;
 }
 
+static int g_scale_opt;                  /* --scale N: display.ui_scale for the screenshots */
+
+/* display.* as `json` has it, the rest default; display.ui_scale kept at
+ * --scale's. */
 static int put_display(const char *json)
 {
     schema_errors_t e;
     memset(&e, 0, sizeof e);
+    char buf[1024];
+    if (g_scale_opt && !strstr(json, "ui_scale")) {
+        const char *open = strchr(json, '{');
+        snprintf(buf, sizeof buf, "{\"ui_scale\":%d%s%s", g_scale_opt, open && open[1] != '}' ? "," : "",
+                 open ? open + 1 : "}");
+        json = buf;
+    }
     int rc = config_put_json("display", json, strlen(json), &e);
     run(300);                                   /* the generation is polled */
     return rc;
@@ -4447,6 +4604,93 @@ static void test_camera_event_icons(void)
     run(300);
 }
 
+/* The drop-down whose options start with `first` (NULL: none). */
+static lv_obj_t *dd_with(lv_obj_t *o, const char *first)
+{
+    if (lv_obj_check_type(o, &lv_dropdown_class) && !strncmp(lv_dropdown_get_options(o), first, strlen(first)))
+        return o;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i) {
+        lv_obj_t *d = dd_with(lv_obj_get_child(o, (int32_t)i), first);
+        if (d) return d;
+    }
+    return NULL;
+}
+
+/* The UI's size (display.ui_scale): 80 % by default; Display -> Output's
+ * "UI size" makes the UI again at once, back on the same page with every
+ * size smaller; a change through the API waits for the live view with
+ * nothing over it. */
+static void test_ui_scale(void)
+{
+    run(VG_DURATION_TOAST);
+    CHECK(ui_scale_pct == UI_SCALE_DEFAULT && UI_SCALE_DEFAULT == 80, "80 %% by default: %d", ui_scale_pct);
+    CHECK(VG_SIZE_PAGE_HEADER == 45 && VG_FONT_MD_LV == &lv_font_montserrat_12 && VG_SIZE_FOCUS_RING == 3,
+          "at 80 %%: a page's header 45 px (56 at 100), Montserrat 12, the focus ring as it is (%d)",
+          (int)VG_SIZE_PAGE_HEADER);
+    ui_menu_open();
+    run(100);
+    click_text("DISPLAY");
+    run(100);
+    ui_page_t *p = ui_page_top();
+    lv_obj_t *dd = dd_with(lv_screen_active(), "100 %");
+    CHECK(p && find("UI size", 0) && dd && lv_dropdown_get_selected(dd) == 2, "Display -> Output: UI size, 80 %%");
+    int32_t head80 = p ? lv_obj_get_height(p->header) : 0;
+    lv_obj_t *back = p ? lv_obj_get_child(p->header, 0) : NULL;
+    int32_t btn80 = back ? lv_obj_get_height(back) : 0;
+    lv_obj_t *old_scr = lv_screen_active();
+
+    dd_pick(dd, 3);                                    /* 70 % */
+    run(300);
+    vigil_config_t c;
+    config_get(&c);
+    p = ui_page_top();
+    back = p ? lv_obj_get_child(p->header, 0) : NULL;
+    dd = dd_with(lv_screen_active(), "100 %");
+    CHECK(c.display.ui_scale == 70 && ui_scale_pct == 70, "70 %%: saved and in force (%d, %d)", c.display.ui_scale,
+          ui_scale_pct);
+    CHECK(p && lv_screen_active() != old_scr && find("Display", 1) && find("UI size", 0) && dd &&
+              lv_dropdown_get_selected(dd) == 3,
+          "the UI made again, back on Display -> Output, 70 %% chosen");
+    CHECK(p && lv_obj_get_height(p->header) == 39 && lv_obj_get_height(p->header) < head80 && back &&
+              lv_obj_get_height(back) < btn80,
+          "smaller: the header %d px (%d at 80 %%), Back %d px (%d)", p ? (int)lv_obj_get_height(p->header) : 0,
+          (int)head80, back ? (int)lv_obj_get_height(back) : 0, (int)btn80);
+    CHECK(ui_icon_at(&ui_icon_nav_output, 70)->header.w == 15, "the icons drawn for 70 %%");
+    ui_app_back();                                     /* the main menu was under it: it still is */
+    run(100);
+    CHECK(ui_page_top() && find("MANAGEMENT", 0), "Back: the main menu, made again too");
+    ui_app_back();
+    run(100);
+    CHECK(!ui_page_top(), "Back: the live view");
+
+    /* Through the API: at once on the live view, after the page when one
+     * is open. */
+    move_to(W / 2, H - 1);
+    run(300);
+    lv_obj_t *menu = find("Main menu", 1);
+    lv_obj_t *nav = menu ? lv_obj_get_parent(menu) : NULL;
+    while (nav && lv_obj_get_parent(nav) != lv_screen_active()) nav = lv_obj_get_parent(nav);
+    int32_t nav70 = nav ? lv_obj_get_height(nav) : 0;
+    move_to(W / 2, H / 2);
+    ui_menu_open();
+    run(100);
+    CHECK(put_display("{\"ui_scale\":100}") == CONFIG_OK && ui_scale_pct == 70 && ui_page_top(),
+          "100 %% through the API: not over the open menu");
+    ui_app_back();
+    run(300);
+    CHECK(ui_scale_pct == 100 && !ui_page_top(), "the menu closed: 100 %% (%d)", ui_scale_pct);
+    move_to(W / 2, H - 1);
+    run(300);
+    menu = find("Main menu", 1);
+    nav = menu ? lv_obj_get_parent(menu) : NULL;
+    while (nav && lv_obj_get_parent(nav) != lv_screen_active()) nav = lv_obj_get_parent(nav);
+    CHECK(nav && lv_obj_get_height(nav) == 64 && nav70 == 45, "the navigation bar: 64 px at 100 %%, %d at 70 %%",
+          (int)nav70);
+    move_to(W / 2, H / 2);
+    CHECK(put_display("{}") == CONFIG_OK && ui_scale_pct == 80, "the default again: 80 %% (%d)", ui_scale_pct);
+    run(VG_DURATION_NAVBAR_HIDE + 300);
+}
+
 static void test_display_pages(void)
 {
     run(VG_DURATION_TOAST);
@@ -4515,7 +4759,7 @@ static void test_display_pages(void)
      * they change, without Save. */
     CHECK(find("Picture", 0) && find("Margins (overscan)", 0) && find("Volume", 0),
           "Output: picture, margins, volume");
-    dd_pick(nth_of(&lv_dropdown_class, 1), 1);          /* Bright */
+    dd_pick(nth_of(&lv_dropdown_class, 2), 1);          /* Bright (after the resolution and UI size) */
     config_get(&c);
     CHECK(!strcmp(c.display.picture, "bright") && g_picture.gamma == 80 && g_picture.luma == 54,
           "Bright: in force and saved (%s, gamma %u)", c.display.picture, g_picture.gamma);
@@ -4562,7 +4806,7 @@ static void test_display_pages(void)
     run(50);
     config_get(&c);
     CHECK(overscan_none(&g_margins) && !c.display.margin_top && !c.display.margin_right, "No margins: all 0");
-    dd_pick(nth_of(&lv_dropdown_class, 1), 0);          /* back to Standard */
+    dd_pick(nth_of(&lv_dropdown_class, 2), 0);          /* back to Standard */
     config_get(&c);
     CHECK(!strcmp(c.display.picture, "standard") && g_picture.gamma == 100, "Standard again");
 
@@ -5221,7 +5465,7 @@ static lv_obj_t *speaker(lv_obj_t *o)
 {
     if (!o) return NULL;
     if (lv_obj_check_type(o, &lv_image_class) && visible(o) &&
-        (lv_image_get_src(o) == &ui_icon_audio || lv_obj_get_user_data(o) == &ui_icon_audio))
+        (is_icon(lv_image_get_src(o), &ui_icon_audio) || lv_obj_get_user_data(o) == &ui_icon_audio))
         return o;
     for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i) {
         lv_obj_t *r = speaker(lv_obj_get_child(o, (int32_t)i));
@@ -5273,7 +5517,7 @@ static void test_audio_selection(void)
     button(BTN_RIGHT);
     run(50);
     lv_obj_t *b = tb_speaker(300, 200);
-    CHECK(b && lv_image_get_src(lv_obj_get_child(b, 0)) == &ui_icon_tb_mute, "CAM1's toolbar: muted");
+    CHECK(b && is_icon(lv_image_get_src(lv_obj_get_child(b, 0)), &ui_icon_tb_mute), "CAM1's toolbar: muted");
     shot("audio_tile");
     tb_speaker_click(300, 200);
     CHECK(audio_out_selected() == 0 && heard_shown(nth_tile(0)) && g_tiles[0].w == 640,
@@ -6098,7 +6342,7 @@ static void test_session(void)
 /* The `nth` image showing `src` under `o` (depth first), or NULL. */
 static lv_obj_t *img_in(lv_obj_t *o, const void *src, int *nth)
 {
-    if (lv_obj_check_type(o, &lv_image_class) && lv_image_get_src(o) == src && visible(o) && (*nth)-- == 0) return o;
+    if (lv_obj_check_type(o, &lv_image_class) && is_icon(lv_image_get_src(o), src) && visible(o) && (*nth)-- == 0) return o;
     for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i) {
         lv_obj_t *r = img_in(lv_obj_get_child(o, (int32_t)i), src, nth);
         if (r) return r;
@@ -6649,6 +6893,13 @@ static int setup(int channels, const char *json, char *path, size_t cap)
         fclose(f);
     }
     CHECK(config_init(path) == 0, "config");
+    if (g_scale_opt) {
+        char js[48];
+        snprintf(js, sizeof js, "{\"ui_scale\":%d}", g_scale_opt);
+        schema_errors_t e;
+        memset(&e, 0, sizeof e);
+        CHECK(config_put_json("display", js, strlen(js), &e) == CONFIG_OK, "ui_scale %d", g_scale_opt);
+    }
     lv_init();
     lv_tick_set_cb(fake_ms);
     lv_display_t *disp = lv_display_create(W, H);
@@ -7448,14 +7699,17 @@ static void pplay(int ms)
 
 /* The timeline's pixel at time `t` (UTC us) in camera row `row`: its span
  * (y 12 into the row) or its event strip (y 2). */
-#define TLX0 (16 + 112)
-#define TLW  (1280 - 32 - 112 - 8)
-#define TLY0 (VG_SIZE_PAGE_HEADER + 8 + 495 + 8 + 40 + 4 + 18 + 2)
+/* ui_play.c's geometry at the UI's size (geo_set): the timeline 101 px
+ * high at 100 % under the transport row, the picture taking what is left;
+ * its names' column 112, the axis 18, rows of 26 (up to three cameras). */
+#define TLX0 (VG_SPACE_LG + UI_PX(112))
+#define TLW  (W - 2 * VG_SPACE_LG - UI_PX(112) - VG_SPACE_SM)
+#define TLY0 (H - VG_SPACE_SM - UI_PX(101) + UI_PX(18) + 2)
 static uint32_t tl_pixel(uint64_t t, int row, int y)
 {
     lv_refr_now(NULL);
-    int x = TLX0 + (int)((t / 1000 - DAY0 * 1000) * TLW / 86400000ull);
-    return g_fb[(TLY0 + row * 26 + y) * W + x] & 0xFFFFFF;
+    int x = TLX0 + (int)((t / 1000 - DAY0 * 1000) * (uint64_t)TLW / 86400000ull);
+    return g_fb[(TLY0 + row * UI_PX(26) + UI_PX(y)) * W + x] & 0xFFFFFF;
 }
 
 static int wait_pixel(uint64_t t, int row, int y, uint32_t want)
@@ -7500,7 +7754,7 @@ static void seek_page(uint64_t t)
  * just its number (the calendar's days have the same text). */
 static lv_obj_t *play_cam_in(lv_obj_t *o, const char *t)
 {
-    if (lv_obj_check_type(o, &lv_button_class) && lv_obj_get_width(o) == 38 && visible(o)) {
+    if (lv_obj_check_type(o, &lv_button_class) && lv_obj_get_width(o) == UI_PX(38) && visible(o)) {
         lv_obj_t *l = lv_obj_get_child(o, 0);
         if (l && lv_obj_check_type(l, &lv_label_class) && !strcmp(lv_label_get_text(l), t)) return o;
     }
@@ -8340,13 +8594,16 @@ static void test_ai_pages(void)
           "the motion area, lines and fields can be drawn");
     CHECK(find("Not supported by this camera", 0) && find("Faces", 0), "faces: not supported by this camera");
     lv_area_t pa;
-    CHECK(ui_ai_picture_area(&pa) == 0 && lv_area_get_width(&pa) == 576 && lv_area_get_height(&pa) == 324,
-          "the camera's 640x360 picture fills the 576x324 box (%dx%d)", (int)lv_area_get_width(&pa),
-          (int)lv_area_get_height(&pa));
+    /* The box is 576x324 at 100 %, larger at a smaller UI size (the room
+     * the kinds' column leaves); the 640x360 picture is never enlarged. */
+    int pw = 0, ph = 0;
+    CHECK(ui_ai_picture_area(&pa) == 0 && (pw = lv_area_get_width(&pa)) >= 576 &&
+              (ph = lv_area_get_height(&pa)) >= 324 && pw <= 640 && pw * 9 == ph * 16,
+          "the camera's 640x360 picture in a 16:9 box of at least 576x324 (%dx%d)", pw, ph);
     /* The picture is the camera's: the test card's right red bar, at the top. */
     run(100);
     lv_refr_now(NULL);
-    uint32_t px = g_fb[(pa.y1 + 18) * W + pa.x1 + 450];
+    uint32_t px = g_fb[(pa.y1 + 18 * ph / 324) * W + pa.x1 + 450 * pw / 576];
     CHECK(((px >> 16) & 0xFF) > 160 && ((px >> 8) & 0xFF) < 120, "the picture's red bar is red (%06x)",
           (unsigned)(px & 0xFFFFFF));
     CHECK(g_fake_jpeg_nvr > 0, "the camera's 4:4:0 JPEG could not be decoded: the decoder's picture instead");
@@ -8467,6 +8724,10 @@ int main(int argc, char **argv)
     if (argc > 2 && !strcmp(argv[1], "--shots")) {
         g_out = argv[2];
         g_shots = 1;
+        for (int i = 3; i < argc; ++i) {
+            if (!strcmp(argv[i], "--scale") && i + 1 < argc) g_scale_opt = atoi(argv[++i]);
+            else if (!strcmp(argv[i], "--lint")) g_lint = 1;
+        }
         mkdir(g_out, 0755);                     /* may be there */
         setenv("TZ", "UTC", 1);
         tzset();
@@ -8578,6 +8839,7 @@ int main(int argc, char **argv)
     test_ai_pages();
     test_cursor_plane(disp);
     test_playback_page();
+    test_ui_scale();
 
     lv_mem_monitor_t mon;
     lv_mem_monitor(&mon);

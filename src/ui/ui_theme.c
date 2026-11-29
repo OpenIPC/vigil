@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "icons.h"
 #include "ui_theme.h"
 
 lv_style_t ui_st_screen, ui_st_panel, ui_st_btn, ui_st_btn_hover, ui_st_btn_pressed,
@@ -44,23 +45,34 @@ void ui_focus_style(lv_obj_t *o)
     lv_obj_add_style(o, &ui_st_focus, LV_STATE_FOCUS_KEY);
 }
 
+/* lv_style_init the first time; after that (a new UI size) the style is
+ * emptied and set again, its objects told by ui_theme_init. */
+static void st_init(lv_style_t *st)
+{
+    if (g_init) lv_style_reset(st);
+    else lv_style_init(st);
+}
+
 void ui_theme_init(lv_display_t *disp)
 {
+    /* LVGL's own theme sizes its widgets (a switch, a drop-down's list, a
+     * slider's knob) in LV_DPX, by the display's DPI: at the UI's size. */
+    lv_display_set_dpi(disp, (LV_DPI_DEF * ui_scale_pct + 50) / 100);
     lv_theme_t *th = lv_theme_default_init(disp, UI_C(ACCENT), UI_C(OK), 1, VG_FONT_MD_LV);
     lv_display_set_theme(disp, th);
-    if (g_init) return;
-    lv_style_init(&ui_st_focus);
-    lv_style_init(&ui_st_focus_in);
-    ui_theme_focus_visible(0);
-    g_init = 1;
+    if (!g_init) {
+        lv_style_init(&ui_st_focus);
+        lv_style_init(&ui_st_focus_in);
+        ui_theme_focus_visible(0);
+    }
 
-    lv_style_init(&ui_st_screen);
+    st_init(&ui_st_screen);
     lv_style_set_bg_color(&ui_st_screen, UI_C(BG));
     lv_style_set_bg_opa(&ui_st_screen, LV_OPA_COVER);
     lv_style_set_text_color(&ui_st_screen, UI_C(TEXT));
     lv_style_set_text_font(&ui_st_screen, VG_FONT_MD_LV);
 
-    lv_style_init(&ui_st_panel);
+    st_init(&ui_st_panel);
     lv_style_set_bg_color(&ui_st_panel, UI_C(PANEL));
     lv_style_set_bg_opa(&ui_st_panel, LV_OPA_COVER);
     lv_style_set_border_color(&ui_st_panel, UI_C(LINE));
@@ -69,7 +81,7 @@ void ui_theme_init(lv_display_t *disp)
     lv_style_set_pad_all(&ui_st_panel, VG_SPACE_LG);
     lv_style_set_text_color(&ui_st_panel, UI_C(TEXT));
 
-    lv_style_init(&ui_st_btn);
+    st_init(&ui_st_btn);
     lv_style_set_bg_color(&ui_st_btn, UI_C(PANEL2));
     lv_style_set_bg_opa(&ui_st_btn, LV_OPA_COVER);
     lv_style_set_radius(&ui_st_btn, VG_RADIUS_SM);
@@ -82,33 +94,33 @@ void ui_theme_init(lv_display_t *disp)
     lv_style_set_text_color(&ui_st_btn, UI_C(TEXT));
     lv_style_set_text_font(&ui_st_btn, VG_FONT_MD_LV);
 
-    lv_style_init(&ui_st_btn_hover);
+    st_init(&ui_st_btn_hover);
     lv_style_set_bg_color(&ui_st_btn_hover, UI_C(HOVER));
     lv_style_set_border_color(&ui_st_btn_hover, UI_C(ACCENT));
 
-    lv_style_init(&ui_st_btn_pressed);
+    st_init(&ui_st_btn_pressed);
     lv_style_set_bg_color(&ui_st_btn_pressed, lv_color_darken(UI_C(ACCENT), LV_OPA_30));
     lv_style_set_border_color(&ui_st_btn_pressed, UI_C(ACCENT));
 
-    lv_style_init(&ui_st_btn_checked);
+    st_init(&ui_st_btn_checked);
     lv_style_set_bg_color(&ui_st_btn_checked, UI_C(ACCENT));
     lv_style_set_border_color(&ui_st_btn_checked, UI_C(ACCENT));
     lv_style_set_text_color(&ui_st_btn_checked, lv_color_white());
 
-    lv_style_init(&st_accent);
+    st_init(&st_accent);
     lv_style_set_bg_color(&st_accent, UI_C(ACCENT));
     lv_style_set_border_color(&st_accent, UI_C(ACCENT));
     lv_style_set_text_color(&st_accent, lv_color_white());
-    lv_style_init(&st_accent_hover);
+    st_init(&st_accent_hover);
     lv_style_set_bg_color(&st_accent_hover, lv_color_lighten(UI_C(ACCENT), LV_OPA_20));
     lv_style_set_border_color(&st_accent_hover, lv_color_white());
 
-    lv_style_init(&ui_st_btn_disabled);
+    st_init(&ui_st_btn_disabled);
     lv_style_set_bg_color(&ui_st_btn_disabled, UI_C(PANEL));
     lv_style_set_border_color(&ui_st_btn_disabled, UI_C(LINE));
     lv_style_set_text_color(&ui_st_btn_disabled, UI_C(TEXT2));
 
-    lv_style_init(&ui_st_chip);
+    st_init(&ui_st_chip);
     lv_style_set_bg_color(&ui_st_chip, UI_C(CHIP));
     lv_style_set_bg_opa(&ui_st_chip, LV_OPA_COVER);
     /* Square: a rounded corner's soft edge over a tile would blend with
@@ -119,6 +131,9 @@ void ui_theme_init(lv_display_t *disp)
     lv_style_set_pad_column(&ui_st_chip, VG_SPACE_SM);
     lv_style_set_text_color(&ui_st_chip, UI_C(TEXT));
     lv_style_set_text_font(&ui_st_chip, VG_FONT_SM_LV);
+
+    if (g_init) lv_obj_report_style_change(NULL);
+    g_init = 1;
 }
 
 static void ring_room_cb(lv_event_t *e)
@@ -142,8 +157,8 @@ void ui_plain(lv_obj_t *o)
 void ui_scrollbar(lv_obj_t *o)
 {
     lv_obj_set_scrollbar_mode(o, LV_SCROLLBAR_MODE_AUTO);
-    lv_obj_set_style_width(o, 6, LV_PART_SCROLLBAR);
-    lv_obj_set_style_radius(o, 3, LV_PART_SCROLLBAR);
+    lv_obj_set_style_width(o, UI_PX(6), LV_PART_SCROLLBAR);
+    lv_obj_set_style_radius(o, UI_PX(3), LV_PART_SCROLLBAR);
     lv_obj_set_style_pad_right(o, 2, LV_PART_SCROLLBAR);
     lv_obj_set_style_pad_ver(o, 2, LV_PART_SCROLLBAR);
     lv_obj_set_style_bg_color(o, UI_C(TEXT2), LV_PART_SCROLLBAR);
@@ -188,7 +203,7 @@ lv_obj_t *ui_btn_label(lv_obj_t *btn) { return lv_obj_get_child(btn, 0); }
 lv_obj_t *ui_icon(lv_obj_t *parent, const lv_image_dsc_t *img, uint32_t rgb)
 {
     lv_obj_t *i = lv_image_create(parent);
-    lv_image_set_src(i, img);
+    lv_image_set_src(i, ui_icon_at(img, ui_scale_pct));     /* drawn for the UI's size */
     /* A8: the colour is the recolour */
     lv_obj_set_style_image_recolor(i, lv_color_hex(rgb), 0);
     lv_obj_set_style_image_recolor_opa(i, LV_OPA_COVER, 0);
@@ -199,7 +214,8 @@ lv_obj_t *ui_icon(lv_obj_t *parent, const lv_image_dsc_t *img, uint32_t rgb)
 
 /* ---- text over the video ------------------------------------------------------------- */
 
-#define HARD_FONTS 6
+/* Enough for the four sizes at two UI sizes (before and after a change). */
+#define HARD_FONTS 8
 static struct {
     const lv_font_t *base;
     lv_font_t        font;
@@ -241,7 +257,7 @@ const lv_font_t *ui_hard_font(const lv_font_t *base)
  * its glyph centred in it, and nothing is kerned (a digit next to ':'
  * would be by a different amount). A copy of `base` (a hard font too)
  * with its own glyph description, so it serves every style. */
-#define TNUM_FONTS 12
+#define TNUM_FONTS 24
 static struct {
     const lv_font_t *base;
     lv_font_t        font;
@@ -390,7 +406,7 @@ static void icon_outline_draw_cb(lv_event_t *e)
 lv_obj_t *ui_osd_icon(lv_obj_t *parent, const lv_image_dsc_t *img, uint32_t rgb, ui_osd_bg_t bg)
 {
     if (bg == UI_OSD_BOX) return ui_icon(parent, img, rgb);
-    lv_obj_t *i = ui_icon(parent, hard_icon(img), rgb);
+    lv_obj_t *i = ui_icon(parent, hard_icon(ui_icon_at(img, ui_scale_pct)), rgb);
     lv_obj_set_user_data(i, (void *)img);
     if (bg == UI_OSD_OUTLINE) {
         lv_obj_add_event_cb(i, icon_outline_draw_cb, LV_EVENT_DRAW_MAIN_BEGIN, NULL);
@@ -466,6 +482,14 @@ lv_obj_t *ui_disc_button(lv_obj_t *parent, int d)
         lv_obj_add_event_cb(b, disc_hover_cb, LV_EVENT_HOVER_LEAVE, disc);
     }
     return b;
+}
+
+void ui_theme_drop_images(void)
+{
+    for (int i = 0; i < HARD_ICONS; ++i) lv_free(g_hard_icon[i].px);
+    memset(g_hard_icon, 0, sizeof g_hard_icon);
+    for (int i = 0; i < DISCS_MAX; ++i) lv_free(g_discs[i].px);
+    memset(g_discs, 0, sizeof g_discs);
 }
 
 lv_obj_t *ui_label(lv_obj_t *parent, const char *text, const lv_font_t *font, lv_color_t color)
