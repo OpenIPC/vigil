@@ -719,19 +719,16 @@ plate it read; vigild takes them from two places:
   and the vehicle's `ObjectId` when given ([onvif.md](onvif.md#analytics-metadata-from-cameras)).
   A document that lost a packet is dropped; one over 128 KiB too.
 - **majestic's own feed** (`cameras[].events: majestic`): OpenIPC
-  majestic lists what it read at `http://<camera>/api/v1/analytics`, a
-  plate's record marked `"src": "plate"`. vigild asks every second, with
-  the user and password of the camera's URL (Basic or Digest), and takes
-  the records that were not in the answer before (the first answer is
-  where it starts). **Not confirmed**: only `"src": "plate"` is known; the
-  other field names are guesses kept in one table
-  (`src/core/plate_majestic.c`, `k_fields`): the text `plate` (or `text`,
-  `number`, `value`; `plate` may also be an object holding them), the time
-  `ts` (`time`, `timestamp`: Unix s or ms, or ISO 8601), the vehicle's
-  `id` (`track_id`, `object_id`), the confidence `conf` (`confidence`,
-  `score`: 0..1 or 0..100), `country`. A sample of the feed's answer (or
-  of a `/ws/analytics` message) settles them. Off unless asked for; the
-  WebSocket `/ws/analytics` is not used yet.
+  majestic gives the latest event of each of its detectors at
+  `http://<camera>/api/v1/analytics` (`{"sources":[...]}`, OpenIPC wiki
+  `en/analytics-metadata.md`); a plate's is `"src": "plate"`, the plate in
+  `text`, each character's confidence in `chars` (%), the read's number in
+  `read`, the time in `t` (µs), `active` while the plate is current (2 s;
+  `ru/majestic-lpr.md`). vigild asks every second, with the user and
+  password of the camera's URL (Basic or Digest), and takes each read
+  once (by its text and `read`); the confidence is its least sure
+  character's. The first answer is where it starts. Off unless asked for;
+  the WebSocket `/ws/analytics` is not used yet.
 
 | `cameras[].metadata` | |
 |---|---|

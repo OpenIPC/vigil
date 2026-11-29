@@ -17,17 +17,19 @@
 
 /* ---- the record's fields ----------------------------------------------------------
  *
- * NOT CONFIRMED: only "src": "plate" is known. The other names are
- * guesses, tried in this order; a sample of /api/v1/analytics or of a
- * /ws/analytics message settles them here. */
+ * As OpenIPC's wiki gives them (en/analytics-metadata.md, ru/majestic-lpr.md):
+ * /api/v1/analytics is {"sources":[...]}, the latest event of each
+ * detector; a plate's is "src":"plate" with the plate in "text", each
+ * character's confidence in "chars" (%), the read's number in "read", the
+ * time in "t" (µs) and "active", true while the plate is current (2 s). */
 enum { F_SRC, F_TEXT, F_TIME, F_OBJECT, F_CONF, F_COUNTRY, F_N };
 static const char *const k_fields[F_N][5] = {
     [F_SRC]     = { "src", NULL },                                      /* confirmed: "plate" */
-    [F_TEXT]    = { "plate", "text", "number", "value", NULL },         /* guessed */
-    [F_TIME]    = { "ts", "time", "timestamp", NULL },                  /* guessed: Unix s or ms, or ISO 8601 */
-    [F_OBJECT]  = { "id", "track_id", "object_id", "obj", NULL },       /* guessed: the vehicle's id */
-    [F_CONF]    = { "conf", "confidence", "score", "prob", NULL },      /* guessed: 0..1 or 0..100 */
-    [F_COUNTRY] = { "country", "cc", NULL },                            /* guessed */
+    [F_TEXT]    = { "text", NULL },
+    [F_TIME]    = { "t", NULL },                                        /* µs */
+    [F_OBJECT]  = { "read", NULL },                                     /* the read's number */
+    [F_CONF]    = { "conf", NULL },                                     /* none yet: from "chars" */
+    [F_COUNTRY] = { "country", NULL },                                  /* none yet (Russian plates) */
 };
 #define SRC_PLATE "plate"
 
@@ -67,6 +69,9 @@ static int record(const cJSON *rec, plate_t *p)
     if (!cJSON_IsObject(rec)) return -1;
     const cJSON *src = field(rec, F_SRC);
     if (!cJSON_IsString(src) || !src->valuestring || strcmp(src->valuestring, SRC_PLATE)) return -1;
+    /* "active": false: the plate withdrawn, nothing new */
+    const cJSON *act = cJSON_GetObjectItemCaseSensitive(rec, "active");
+    if (cJSON_IsFalse(act)) return -1;
     memset(p, 0, sizeof *p);
     p->src = PLATE_SRC_MAJESTIC;
     p->conf = -1;
@@ -86,6 +91,13 @@ static int record(const cJSON *rec, plate_t *p)
     if (cJSON_IsNumber(v) && v->valuedouble >= 0) {
         double d = v->valuedouble <= 1.0 ? v->valuedouble * 100 : v->valuedouble;
         p->conf = d > 100 ? 100 : (int)(d + 0.5);
+    }
+    /* No overall figure: the least sure character's. */
+    const cJSON *chars = cJSON_GetObjectItemCaseSensitive(rec, "chars"), *c;
+    if (p->conf < 0 && cJSON_IsArray(chars) && cJSON_GetArraySize(chars) > 0) {
+        int lo = 100;
+        cJSON_ArrayForEach(c, chars) if (cJSON_IsNumber(c) && c->valuedouble < lo) lo = (int)(c->valuedouble + 0.5);
+        p->conf = lo < 0 ? 0 : lo;
     }
     text_into(field(in, F_COUNTRY), p->country, sizeof p->country);
     return 0;
@@ -152,7 +164,8 @@ static void say(plate_mj_t *w, const char *msg)
 
 static void key_of(const plate_t *p, char *out, size_t cap)
 {
-    snprintf(out, cap, "%s|%s|%llu", p->text, p->object, (unsigned long long)(p->time_us / 1000000));
+    /* one read: the same however often it is repeated while current */
+    snprintf(out, cap, "%s|%s", p->text, p->object);
 }
 
 /* The records of one answer: those not in the last one are news. */

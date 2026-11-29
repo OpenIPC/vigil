@@ -3581,25 +3581,23 @@ static void test_plate_onvif(void)
 static void test_plate_majestic(void)
 {
     plate_t pl[8];
-    /* Guessed shapes: an array; an object holding one; one record. */
-    const char *a = "[{\"src\":\"motion\",\"id\":1},"
-                    "{\"src\":\"plate\",\"plate\":\"" PLATE_RU "\",\"ts\":1795700820,\"id\":7,\"conf\":0.91},"
-                    "{\"src\":\"plate\",\"text\":\"K777OO 99\",\"time\":\"2026-11-29T10:00:00Z\",\"confidence\":77}]";
+    /* /api/v1/analytics as OpenIPC's wiki shows it: the latest event of
+     * each detector under "sources"; a plate's text, chars, read, t. */
+    const char *a = "{\"sources\":[{\"src\":\"motion\",\"active\":true,\"w\":3840,\"h\":2160,\"n\":1,\"r\":[[1,2,3,4,0,0]]},"
+                    "{\"src\":\"plate\",\"active\":true,\"text\":\"" PLATE_RU "\",\"chars\":[99,97,91,98,99,96,95,99],"
+                    "\"read\":7,\"t\":1795700820123456}]}";
     int n = plate_majestic_parse(a, strlen(a), pl, 8);
-    CHECK(n == 2 && !strcmp(pl[0].text, PLATE_RU) && pl[0].time_us == 1795700820000000ull &&
-              !strcmp(pl[0].object, "7") && pl[0].conf == 91 && pl[0].src == PLATE_SRC_MAJESTIC &&
-              !strcmp(pl[1].text, "K777OO 99") && pl[1].conf == 77 && pl[1].time_us > 0,
-          "majestic: an array, the plates only: %d", n);
-    const char *o = "{\"objects\":[{\"src\":\"plate\",\"plate\":{\"text\":\"B456EK 99\",\"country\":\"RU\"},"
-                    "\"track_id\":\"v3\",\"timestamp\":1795700820123}]}";
-    n = plate_majestic_parse(o, strlen(o), pl, 8);
-    CHECK(n == 1 && !strcmp(pl[0].text, "B456EK 99") && !strcmp(pl[0].country, "RU") && !strcmp(pl[0].object, "v3") &&
-              pl[0].time_us == 1795700820123000ull,
-          "majestic: under a key, the plate an object");
-    const char *one = "{\"src\":\"plate\",\"number\":\"O001OO 178\"}";
+    CHECK(n == 1 && !strcmp(pl[0].text, PLATE_RU) && pl[0].time_us == 1795700820123456ull &&
+              !strcmp(pl[0].object, "7") && pl[0].conf == 91 && pl[0].src == PLATE_SRC_MAJESTIC,
+          "majestic: the plate among the sources, its least sure character's confidence: %d", n);
+    /* one /ws/analytics frame: a single entry */
+    const char *one = "{\"src\":\"plate\",\"active\":true,\"text\":\"O001OO 178\",\"read\":2}";
     n = plate_majestic_parse(one, strlen(one), pl, 8);
-    CHECK(n == 1 && !strcmp(pl[0].text, "O001OO 178") && pl[0].conf == -1 && !pl[0].time_us, "majestic: one record");
-    const char *none = "{\"src\":\"plate\",\"plate\":\"\"}";
+    CHECK(n == 1 && !strcmp(pl[0].text, "O001OO 178") && pl[0].conf == -1 && !pl[0].time_us && !strcmp(pl[0].object, "2"),
+          "majestic: one record");
+    const char *gone = "{\"src\":\"plate\",\"active\":false,\"text\":\"O001OO 178\",\"read\":2}";
+    CHECK(plate_majestic_parse(gone, strlen(gone), pl, 8) == 0, "majestic: a withdrawn plate is nothing new");
+    const char *none = "{\"src\":\"plate\",\"text\":\"\"}";
     CHECK(plate_majestic_parse(none, strlen(none), pl, 8) == 0 && plate_majestic_parse("<html>", 6, pl, 8) == -1,
           "majestic: no text, not JSON");
 }

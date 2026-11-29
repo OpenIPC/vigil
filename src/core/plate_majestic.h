@@ -3,26 +3,24 @@
  * feed (cameras[].events: majestic).
  *
  * A camera running majestic reads the plate of each vehicle its object
- * detection finds and lists what it read at /api/v1/analytics (and sends
- * it on /ws/analytics), a plate's record marked "src": "plate". That much
- * is what the camera's owner described; the record's other fields are NOT
- * CONFIRMED: no sample of the feed has been seen. The reader takes them by
- * the names of one small table in plate_majestic.c (k_fields: the plate's
- * text, its time, the vehicle object's id, a confidence, a country),
- * guessed from what a plate record needs, so that a sample changes that
- * table and nothing else.
+ * detection finds; /api/v1/analytics holds the latest event of each of its
+ * detectors (and /ws/analytics sends them), a plate's "src": "plate", its
+ * text in "text", each character's confidence in "chars", the read's
+ * number in "read", the time in "t" (µs) and "active" while it is current,
+ * as OpenIPC's wiki describes them (en/analytics-metadata.md,
+ * ru/majestic-lpr.md). The names are in one table in plate_majestic.c
+ * (k_fields).
  *
  * What it reads (pure, plate_majestic_parse): a JSON array of records, an
  * object with an array of them under any key, or one record. A record is
- * a plate's when its "src" is "plate"; its text is the first of the text
- * names that is a non-empty string (or, when "plate" is an object, the
- * same names inside it).
+ * a plate's when its "src" is "plate", it is not "active": false, and its
+ * "text" is a non-empty string.
  *
  * The watcher: a thread per camera that GETs
  * http://<camera's host>[:VIGIL_MAJESTIC_PORT]/api/v1/analytics every
  * second with the user and password of the camera's URL (Basic or Digest,
- * as snap_cam.h's client) and reports to plate.h the records that were
- * not in the answer before (the first answer is where it starts from:
+ * as snap_cam.h's client) and reports to plate.h each read once (by its
+ * text and "read") (the first answer is where it starts from:
  * what the camera read before vigild looked is not news). The WebSocket
  * is not used yet. A camera without the feed (404) is said once and asked
  * again every PLATE_MJ_RETRY s; any other failure is said once and asked

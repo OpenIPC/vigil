@@ -39,7 +39,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 CAM_PASS = "campw"
 PLATE_RU = "А123ВС 77"            # А123ВС 77, Cyrillic
 PLATE_FEED = "В456ЕК 99"          # В456ЕК 99, Cyrillic
-FEED = {"records": [{"src": "plate", "plate": "OLD001 77", "ts": 1700000000, "id": 1}], "asked": 0, "auth": 0}
+FEED = {"records": [{"src": "plate", "active": True, "text": "OLD001 77", "t": 1700000000000000, "read": 1}], "asked": 0, "auth": 0}
 JPEG = open(os.path.join(HERE, "data", "snapshot_640x360.jpg"), "rb").read()
 
 
@@ -68,7 +68,7 @@ class Fake(BaseHTTPRequestHandler):
             return
         FEED["auth"] += 1
         FEED["asked"] += 1
-        body = json.dumps(FEED["records"]).encode()
+        body = json.dumps({"sources": FEED["records"]}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
@@ -190,8 +190,8 @@ def main():
         time.sleep(1.5)
         check(not ws_plates(2), "the feed's old record is not news")
         FEED["records"] = FEED["records"] + [{"src": "motion", "id": 4},
-                                             {"src": "plate", "plate": PLATE_FEED, "ts": int(time.time()), "id": 5,
-                                              "conf": 0.8}]
+                                             {"src": "plate", "active": True, "text": PLATE_FEED,
+                                              "t": int(time.time() * 1e6), "read": 5, "chars": [80, 95, 90]}]
         check(wait_for(lambda: len(ws_plates(2)) == 1 and ws_plates(2)[0]["plate"] == PLATE_FEED, 5),
               "CAM2: the feed's new plate")
         asked = FEED["asked"]
