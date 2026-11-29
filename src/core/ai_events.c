@@ -42,7 +42,7 @@ void ai_sources_img(ai_sources_t *src, char *img, size_t cap)
 
 static int wanted(const ai_query_t *q, int cam, int type, time_t t)
 {
-    if ((type < REC_EV_MOTION || type > REC_EV_OTHER) && type != REC_EV_PLATE) return 0;
+    if ((type < REC_EV_MOTION || type > REC_EV_OTHER) && type != REC_EV_PLATE && type != REC_EV_ANIMAL) return 0;
     if (cam < 1 || cam > AI_CAMS) return 0;
     if (q->cams && !(q->cams & (1u << (cam - 1)))) return 0;
     if (q->types && !(q->types & (1u << type))) return 0;

@@ -126,7 +126,7 @@ defaults, commented.
 | `ip_aliases[].auto` | boolean | `false` | Added by VNIC; it removes it again. |
 | `alarm.enabled`, `protocol`, `host`, `port`, `path`, `interval` | | off, `http`, 80, `/`, 60 s | Every event POSTed as JSON, and a heartbeat. An alarm rule's `center` posts there too ([Alarms](#alarms)). |
 | `alarm_rules[]` | array, up to 64 | `[]` | What an alarm does ([Alarms](#alarms)). |
-| `alarm_rules[].source` | enum, required | | `motion`, `human`, `face`, `vehicle`, `line_crossing`, `intrusion`, `video_loss`, `tamper`, `alarm_input`, `other` (a camera's events), `camera_offline`, `disk_full`, `disk_error`, `no_disk`, `rec_failed`, `net_down`, `ip_conflict`, `login_lockout` (the recorder's own). |
+| `alarm_rules[].source` | enum, required | | `motion`, `human`, `face`, `vehicle`, `line_crossing`, `intrusion`, `video_loss`, `tamper`, `alarm_input`, `other`, `animal` (a camera's events), `camera_offline`, `disk_full`, `disk_error`, `no_disk`, `rec_failed`, `net_down`, `ip_conflict`, `login_lockout` (the recorder's own). |
 | `alarm_rules[].camera` | integer 0..16 | 0 | CAMn the rule is for; 0 every camera (a camera's own rule comes first). The recorder's own alarms take 0. |
 | `alarm_rules[].enabled` | boolean | `true` | Off: the alarm is only shown and listed. |
 | `alarm_rules[].mon` … `sun` | 48 letters of `A`, `-` | all `A` | Armed, per half hour from 00:00 local time; outside, the alarm is only listed. |
@@ -665,6 +665,7 @@ every connection. An NVR's or DVR's other channels' alarms are left out
 | `VideoLoss` | `video_loss` |
 | `VideoBlind` | `tamper` |
 | `LocalAlarm` | `alarm_input` |
+| any name with `Animal` or `PetDetect` (no XM name seen yet) | `animal` |
 | `VideoAnalyze`, `NetAlarm`, `Storage…`, `NetAbort`, `NetIPConflict`, unknown | `other` (an unknown name is logged once) |
 
 A camera that refuses AlarmSet is logged once and streams on. Some XM
@@ -741,7 +742,8 @@ logged. A camera added over ONVIF gets its device service as `onvif_url`.
 | `VideoSource/SignalLoss` | `video_loss` |
 | `VideoSource/GlobalSceneChange/…`, `RuleEngine/TamperDetector/Tamper`, `VideoSource/ImageToo…` | `tamper` |
 | `Device/Trigger/DigitalInput`, Axis `IO/Port` | `alarm_input` |
-| `…/DogCatDetect`, `Visitor`, `Device/HardwareFailure/…`, an object detector of another class | `other` |
+| `…/DogCatDetect`, `Animal`, an object detector's `Animal`, `Dog`, `Cat` or `Pet` item | `animal` |
+| `Visitor`, `Device/HardwareFailure/…`, an object detector of another class | `other` |
 | `Monitoring/…`, `Device/Trigger/Relay`, configuration changes | not an event (logged once with `VIGIL_DEBUG` set) |
 
 The first boolean Data item (`IsMotion`, `State`, `IsInside`, `IsTamper`,
@@ -1196,7 +1198,7 @@ NETIP camera calls the channel (its ChannelTitle, asked at each login),
 `""` when the camera does not say; with no `name` configured the UI shows
 it. `events` are the events the camera reports now: `motion`, `human`,
 `face`, `vehicle`, `line_crossing`, `intrusion`, `video_loss`, `tamper`,
-`alarm_input`, `other` — from its NETIP alarms or ONVIF events
+`alarm_input`, `other`, `animal` — from its NETIP alarms or ONVIF events
 (`cameras[].events`, [Camera events](#camera-events)) or the `POST` below;
 each is held while the camera says it goes on, and 5 s after a momentary
 report;

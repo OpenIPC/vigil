@@ -74,7 +74,8 @@ _Static_assert((unsigned)UI_EV_MOTION == (unsigned)CH_EV_MOTION && (unsigned)UI_
                    (unsigned)UI_EV_VIDEO_LOSS == (unsigned)CH_EV_VIDEO_LOSS &&
                    (unsigned)UI_EV_TAMPER == (unsigned)CH_EV_TAMPER &&
                    (unsigned)UI_EV_ALARM_IN == (unsigned)CH_EV_ALARM_IN &&
-                   (unsigned)UI_EV_OTHER == (unsigned)CH_EV_OTHER && (int)UI_EV_N == (int)CH_EV_TYPES,
+                   (unsigned)UI_EV_OTHER == (unsigned)CH_EV_OTHER &&
+                   (unsigned)UI_EV_ANIMAL == (unsigned)CH_EV_ANIMAL && (int)UI_EV_N == (int)CH_EV_TYPES,
                "UI_EV_* are CH_EV_*");
 
 static void chan_status(int idx, ui_chan_t *st)

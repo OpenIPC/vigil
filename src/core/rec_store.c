@@ -718,8 +718,9 @@ void rec_store_break(int cam, int stream)
 /* The cameras' events (cam_events.h), as they begin and end: into the
  * event logs of the targets of the camera's groups. Quick: a record
  * queued under each pool's lock. */
-_Static_assert((int)REC_EV_OTHER == (int)CH_EV_TYPES && CH_EV_OTHER == 1u << (REC_EV_OTHER - 1),
-               "REC_EV_* type b + 1 is CH_EV_* bit b");
+_Static_assert((int)REC_EV_OTHER == (int)CH_EV_TYPES - 1 && CH_EV_OTHER == 1u << (REC_EV_OTHER - 1) &&
+                   CH_EV_ANIMAL == 1u << 10,
+               "REC_EV_* type b + 1 is CH_EV_* bit b up to other; animal is rec_event_of_bit's");
 
 static uint32_t slots_of_cam(int cam)
 {
@@ -746,7 +747,7 @@ static void on_cam_event(void *user, const cam_event_t *ev)
     if (ev->channel < 0 || ev->channel >= REC_CAMS) return;
     uint64_t us = now_us();
     for (int b = 0; b < CH_EV_TYPES; ++b)
-        if (ev->type & (1u << b)) rec_store_event_at(ev->channel, b + 1, ev->active, us);
+        if (ev->type & (1u << b)) rec_store_event_at(ev->channel, rec_event_of_bit(b), ev->active, us);
 }
 
 void rec_store_plate_at(int cam, const plate_t *pl, uint64_t us)
@@ -784,7 +785,7 @@ static void events_late_start(tgt_t *t)
         if (!mine) continue;
         unsigned bits = cam_events_held(ch, now);
         for (int b = 0; b < CH_EV_TYPES; ++b)
-            if (bits & (1u << b)) rec_pool_event(&t->pool, ch, b + 1, 1, us);
+            if (bits & (1u << b)) rec_pool_event(&t->pool, ch, rec_event_of_bit(b), 1, us);
     }
 }
 

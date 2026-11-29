@@ -43,6 +43,7 @@ static struct {
     int             want;           /* the channel asked for, -1 none */
     int             want_fed;       /* ... its sound pushed (audio_out_feed: playback), not tapped */
     unsigned        brk;            /* +1 at each audio_out_feed_break */
+    unsigned        feed_gain;      /* playback's own volume, percent (atomic) */
     unsigned        gen;            /* the tap's: frames of an older one are dropped */
     qframe_t       *q;
     int             qh, qn;
@@ -54,7 +55,7 @@ static struct {
     FILE           *wav;
     uint64_t        wav_frames;
     time_t          wav_hdr_at;
-} A = { .lock = PTHREAD_MUTEX_INITIALIZER, .cond = PTHREAD_COND_INITIALIZER, .want = -1 };
+} A = { .lock = PTHREAD_MUTEX_INITIALIZER, .cond = PTHREAD_COND_INITIALIZER, .want = -1, .feed_gain = 100 };
 
 /* ---- the output: the platform's, or a WAV file ------------------------------ */
 
@@ -316,6 +317,10 @@ static void player_frame(player_t *p, const qframe_t *f)
         p->out_cap = need;
     }
     size_t got = resample_run(p->rs, in, (size_t)n, p->out, p->out_cap);
+    /* A recording at playback's own volume, under the output's. */
+    unsigned gain = p->fed ? __atomic_load_n(&A.feed_gain, __ATOMIC_RELAXED) : 100;
+    if (gain < 100)
+        for (size_t i = 0; i < got * 2; ++i) p->out[i] = (int16_t)(p->out[i] * (int)gain / 100);
 
     time_t now = time(NULL);
     if (!p->sink_up) {
@@ -514,6 +519,11 @@ void audio_out_push(const vg_audio_t *a)
     unsigned gen = A.gen;
     pthread_mutex_unlock(&A.lock);
     if (fed) on_frame((void *)(uintptr_t)gen, a);
+}
+
+void audio_out_feed_gain(unsigned pct)
+{
+    __atomic_store_n(&A.feed_gain, pct > 100 ? 100u : pct, __ATOMIC_RELAXED);
 }
 
 void audio_out_feed_break(void)

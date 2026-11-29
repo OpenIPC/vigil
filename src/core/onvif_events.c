@@ -156,7 +156,7 @@ unsigned onvif_ev_topic_type(const char *topic, const char *items)
         { "people", CH_EV_HUMAN }, { "human", CH_EV_HUMAN }, { "person", CH_EV_HUMAN }, { "pedestrian", CH_EV_HUMAN },
         { "vehicle", CH_EV_VEHICLE }, { "/car", CH_EV_VEHICLE }, { "carshape", CH_EV_VEHICLE },
         { "motion", CH_EV_MOTION }, { "/vmd", CH_EV_MOTION }, { "vmd/", CH_EV_MOTION },
-        { "dogcat", CH_EV_OTHER }, { "animal", CH_EV_OTHER }, { "visitor", CH_EV_OTHER },
+        { "dogcat", CH_EV_ANIMAL }, { "animal", CH_EV_ANIMAL }, { "visitor", CH_EV_OTHER },
         { "hardwarefailure", CH_EV_OTHER }, { "storagefailure", CH_EV_OTHER }, { "detectedsound", CH_EV_OTHER },
         { "fire", CH_EV_OTHER }, { "smoke", CH_EV_OTHER }, { "loitering", CH_EV_OTHER },
     };
@@ -169,6 +169,8 @@ unsigned onvif_ev_topic_type(const char *topic, const char *items)
         if (strstr(it, "=human") || strstr(it, "=person") || strstr(it, "=people")) return CH_EV_HUMAN;
         if (strstr(it, "=vehicle") || strstr(it, "=car") || strstr(it, "=motorvehicle")) return CH_EV_VEHICLE;
         if (strstr(it, "=face")) return CH_EV_FACE;
+        if (strstr(it, "=animal") || strstr(it, "=dog") || strstr(it, "=cat") || strstr(it, "=pet"))
+            return CH_EV_ANIMAL;
         if (!type && strstr(t, "objectdetect")) return CH_EV_OTHER;
     }
     return type;
