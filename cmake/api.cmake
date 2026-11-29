@@ -56,6 +56,7 @@ add_library(vigil_api STATIC ${CMAKE_SOURCE_DIR}/src/api/api.c ${CMAKE_SOURCE_DI
             ${CMAKE_SOURCE_DIR}/src/api/api_ptz.c ${CMAKE_SOURCE_DIR}/src/api/api_talk.c
             ${CMAKE_SOURCE_DIR}/src/api/api_ai.c
             ${CMAKE_SOURCE_DIR}/src/api/api_alarm.c
+            ${CMAKE_SOURCE_DIR}/src/api/api_p2p.c
             ${CMAKE_SOURCE_DIR}/src/api/web.c ${CMAKE_SOURCE_DIR}/src/api/web_live.c
             ${CMAKE_BINARY_DIR}/web_assets.c
             ${CMAKE_SOURCE_DIR}/src/api/api_mgmt.c ${CMAKE_SOURCE_DIR}/src/api/api_fw.c ${CMAKE_SOURCE_DIR}/src/api/api_perm.c ${CMAKE_SOURCE_DIR}/src/api/api_snap.c
