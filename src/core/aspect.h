@@ -66,4 +66,26 @@ vg_rect_t aspect_map(const vg_rect_t *r, unsigned from_w, unsigned from_h, unsig
 void aspect_scaled_size(unsigned src_w, unsigned src_h, unsigned want_w, unsigned want_h, unsigned align,
                         unsigned max_shrink, unsigned *out_w, unsigned *out_h);
 
+/* Digital zoom (hal_display_set_zoom): a part of what a tile shows at 1x,
+ * enlarged over the tile, as fractions of the tile in VG_ZOOM_ONE units
+ * of its width and height (x, y from its top left corner). The whole tile
+ * (or w or h 0) is no zoom. */
+#define VG_ZOOM_ONE 65536
+int aspect_zoomed(const vg_rect_t *z);
+
+/* What tile `t` shows under zoom `z` (NULL: none): at 1x the picture is
+ * in window `win` of the tile (aspect_fit's, or the tile) and shows part
+ * `src` of the decoded picture (all of it, or aspect_crop's in fill), in
+ * the picture's pixels. The zoomed part of the tile, enlarged to the
+ * tile, takes `*win_out`, which is smaller than the tile only where the
+ * part reaches into the bars, and shows `*src_out` of the picture: the
+ * same mapping, so what was under a point of the zoomed part is under its
+ * place on the tile. Edges are multiples of `align` (coordinates as they
+ * are, not from the tile's corner), the window inside the tile, the part
+ * inside `src`, neither smaller than `align`; a zoomed part that misses
+ * the picture leaves the edge of it nearest. 1 when zoomed, 0 when not
+ * (the outputs are `win` and `src`). */
+int aspect_zoom(const vg_rect_t *t, const vg_rect_t *win, const vg_rect_t *src, const vg_rect_t *z, unsigned align,
+                vg_rect_t *win_out, vg_rect_t *src_out);
+
 #endif /* ASPECT_H */

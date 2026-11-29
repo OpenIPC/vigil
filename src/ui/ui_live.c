@@ -66,6 +66,21 @@
  * that camera; a talk that ends by itself says why in a toast. Leaving
  * the camera (a view without it, PTZ, the main menu) stops it.
  *
+ * Digital zoom (where the platform crops the picture: model->zoom;
+ * ui_zoom.c): the wheel over a tile with a picture zooms it in or out
+ * about the point under the pointer, 1x to 8x, each tile on its own; in
+ * single view a left drag at 1x draws a rectangle, and a click inside it
+ * zooms to it (a click outside, or Esc, drops it); zoomed, a left drag
+ * pans. A short press stays a click (select, double click for full
+ * screen); a drag or a click on a rectangle is not one. A chip ("2.0x")
+ * in a free corner of a zoomed tile goes back to 1x when clicked, as Esc
+ * does (the selected tile), and + / - zoom the selected tile about its
+ * middle. Anything that builds the tiles again (another layout or page,
+ * full screen and back, the OSD's settings), PTZ, quick playback in the
+ * tile and anything over the live view (PLAYBACK, a menu page) go back
+ * to 1x. Only the display's crop: recording and the servers see the
+ * whole picture.
+ *
  * Alarms (alarm.h, through model->alarms): a rule's popup shows its camera
  * full screen for a while and then the view before, as a double click
  * would but by itself, unless the user changed the view meanwhile, and
@@ -88,6 +103,7 @@
 #include "ui_layout.h"
 #include "ui_settings.h"
 #include "ui_theme.h"
+#include "ui_zoom.h"
 
 #define NAV_EDGE   3            /* px from the bottom that bring the bar up */
 #define NAV_POLL   100          /* ms */
@@ -109,7 +125,8 @@
 #define QUICK_LIVE_MS 2000      /* this close to now is live again */
 
 enum { ACT_MENU = 1, ACT_PREV, ACT_NEXT, ACT_PIN, ACT_FULL, ACT_CONTEXT, ACT_ESC, ACT_CHANNELS, ACT_RECORD,
-       ACT_DISPLAY, ACT_EXIT, ACT_SNAPSHOT, ACT_PTZ, ACT_AUDIO, ACT_PLAYBACK, ACT_LAYOUT = 100 };
+       ACT_DISPLAY, ACT_EXIT, ACT_SNAPSHOT, ACT_PTZ, ACT_AUDIO, ACT_PLAYBACK, ACT_ZOOM_IN, ACT_ZOOM_OUT,
+       ACT_LAYOUT = 100 };
 
 typedef struct {
     int         ch;
@@ -128,6 +145,7 @@ typedef struct {
     /* Quick playback's bar (built when it starts here). */
     lv_obj_t   *qbar, *q_pause, *q_time;
     int         tiny;                  /* small tile: one line of state, a smaller "+" */
+    ui_zoom_t   zoom;                  /* its digital zoom (obj NULL: none offered) */
 } cell_t;
 
 #define N_LAYOUTS 7                    /* ui_n_layouts */
@@ -181,6 +199,7 @@ static struct {
     lv_timer_t *talk_timer, *nav_timer;
     int        talk_ch, talk_latched, talk_stop_press;
     uint32_t   talk_down_ms;
+    unsigned   zoomed;                  /* channels given a zoom (model->zoom), by bit */
 } L;
 
 static int n_channels(void)
@@ -632,6 +651,73 @@ static void add_hover_cb(lv_event_t *e)
                        (lv_obj_has_state(c->obj, LV_STATE_FOCUSED) && ui_keyboard_in_use()));
 }
 
+/* ---- digital zoom ------------------------------------------------------------------------ */
+
+static int clock_offset(const ui_cell_t *g, int p, int w, int h);
+
+static void zoom_apply(void *u, const ui_rect_t *z)
+{
+    cell_t *c = u;
+    if (c->ch < 0 || !ui_model()->zoom) return;
+    ui_model()->zoom(c->ch, z);
+    if (z) L.zoomed |= 1u << c->ch;
+    else L.zoomed &= ~(1u << c->ch);
+}
+
+/* A picture to zoom, nothing over it that has the pointer or the wheel. */
+static int zoom_allowed(void *u)
+{
+    cell_t *c = u;
+    if (c->ch < 0 || c->ch == L.quick_ch || lv_screen_active() != L.scr || ui_popup_is_open() || ui_ptz_is_open())
+        return 0;
+    const ui_chan_t *st = ui_channel(c->ch);
+    return st->status == UI_CH_LIVE && !st->no_decoder;
+}
+
+/* Every tile at 1x (their selections dropped), and any channel still
+ * given a zoom (its tile gone) too. */
+static void zoom_reset_all(void)
+{
+    for (int i = 0; i < L.n_cells; ++i) ui_zoom_reset(&L.cells[i].zoom);
+    for (int ch = 0; L.zoomed && ch < UI_MAX_CHANNELS; ++ch)
+        if (L.zoomed & 1u << ch) {
+            ui_model()->zoom(ch, NULL);
+            L.zoomed &= ~(1u << ch);
+        }
+}
+
+static void zoom_reset_ch(int ch)
+{
+    cell_t *c = cell_of(ch);
+    if (c) ui_zoom_reset(&c->zoom);
+}
+
+/* The zoom's chip in the first corner the name and the icons (with the
+ * toolbar) leave, clear of the clock. */
+static void zoom_chip_place(cell_t *c, const ui_cell_t *g)
+{
+    static const int corners[] = { UI_POS_TL, UI_POS_TR, UI_POS_BL, UI_POS_BR };
+    int p = UI_POS_TL;
+    for (size_t i = 0; i < sizeof corners / sizeof corners[0]; ++i)
+        if (corners[i] != L.osd.name && corners[i] != L.osd.icons) {
+            p = corners[i];
+            break;
+        }
+    lv_obj_t *chip = ui_zoom_chip(&c->zoom);
+    lv_obj_update_layout(chip);
+    osd_place(chip, p, clock_offset(g, p, lv_obj_get_width(chip), lv_obj_get_height(chip)));
+}
+
+/* The wheel over the live view: the tile under the pointer zooms. */
+int ui_live_wheel(int steps)
+{
+    lv_point_t p;
+    if (!L.scr || lv_screen_active() != L.scr || !ui_pointer(&p)) return 0;
+    for (int i = 0; i < L.n_cells; ++i)
+        if (ui_zoom_wheel_at(&L.cells[i].zoom, steps, &p)) return 1;
+    return 0;
+}
+
 static void cell_click_cb(lv_event_t *e)
 {
     cell_t *c = lv_event_get_user_data(e);
@@ -645,6 +731,8 @@ static void cell_click_cb(lv_event_t *e)
             lv_async_call(full_screen_async, (void *)(intptr_t)c->ch);
         return;
     }
+    /* The end of a zoom's drag, or a click on its rectangle: not the tile's. */
+    if (ui_zoom_click_taken(&c->zoom)) return;
     /* The keyboard's selection follows the mouse: Enter after a click
      * means the tile clicked. */
     ui_gridnav_focus(L.grid, c->obj);
@@ -727,6 +815,9 @@ static void cell_build(cell_t *c, const ui_cell_t *g)
     lv_obj_add_event_cb(o, cell_focused_cb, LV_EVENT_DEFOCUSED, c);
     lv_obj_add_event_cb(o, cell_deleted_cb, LV_EVENT_DELETE, c);
     c->obj = o;
+    /* Digital zoom: the wheel anywhere; a rectangle in single view. */
+    if (c->ch >= 0 && ui_model()->zoom && !ui_model()->fixed_tiles)
+        ui_zoom_attach(&c->zoom, o, L.n_cells == 1, zoom_apply, zoom_allowed, c);
 
     /* Small for the UI's size: at a smaller one, more fits. */
     int small = g->w < UI_PX(400);
@@ -788,6 +879,7 @@ static void cell_build(cell_t *c, const ui_cell_t *g)
         osd_place(c->bar, tp, tdy);
         lv_obj_add_flag(c->bar, LV_OBJ_FLAG_HIDDEN);
     }
+    if (c->zoom.obj) zoom_chip_place(c, g);
 
     c->mid = lv_obj_create(o);
     ui_plain(c->mid);
@@ -864,6 +956,7 @@ static void nav_update(void)
  * into `tiles`. */
 static void cells_build(ui_rect_t *tiles)
 {
+    zoom_reset_all();                           /* the tiles go: 1x */
     lv_obj_clean(L.grid);
     ui_cell_t g[UI_LAYOUT_MAX];
     L.n_cells = ui_layout_cells(L.sw, L.sh, L.layout, L.page, n_channels(), g);
@@ -1683,6 +1776,7 @@ static void quick_now(void *arg)
         return;
     }
     quick_stop();
+    zoom_reset_ch(ch);                          /* the player has the window now */
     if (src->start_in_tile(ch, stream, &L.tiles[ch], at) < 0) {
         ui_toast(UI_TOAST_BAD, "CAM%d: quick playback did not start", ch + 1);
         return;
@@ -1723,6 +1817,7 @@ static void ptz_now(void *arg)
         return;
     }
     quick_stop();
+    zoom_reset_ch(ch);                          /* the camera's own zoom, not the display's */
     L.ptz_ch = ch;
     L.ptz_switched = 0;
     if (!ui_model()->fixed_tiles && !(L.layout == 1 && L.page == ch)) {
@@ -1760,7 +1855,12 @@ static void key_async(void *arg)
             }
         ui_live_context_menu(&at);
     } else if (act == ACT_ESC) {
+        cell_t *c = cell_of(L.sel_ch);
         if (lv_obj_has_state(L.nav, LV_STATE_FOCUSED)) lv_group_focus_obj(L.grid);
+        else if (c) ui_zoom_escape(&c->zoom);  /* its rectangle, else its zoom */
+    } else if (act == ACT_ZOOM_IN || act == ACT_ZOOM_OUT) {
+        cell_t *c = cell_of(L.sel_ch);
+        if (c) ui_zoom_step(&c->zoom, act == ACT_ZOOM_IN ? 1 : -1);
     } else {
         do_action(act, L.sel_ch);
     }
@@ -1795,6 +1895,8 @@ int ui_live_key(uint32_t key, unsigned mods)
     case UI_KEY_MENU: act = ACT_CONTEXT; break;
     case 'p': case 'P': act = ACT_PTZ; break;
     case LV_KEY_ESC: act = ACT_ESC; break;
+    case '+': case '=': act = ACT_ZOOM_IN; break;
+    case '-': act = ACT_ZOOM_OUT; break;
     default: return 0;
     }
     if (act >= ACT_LAYOUT && (ui_model()->fixed_tiles || !layout_offered(act - ACT_LAYOUT))) return 1;
@@ -2214,6 +2316,14 @@ void ui_live_destroy(void)
     L.scr = NULL;
 }
 
+/* Something over the live view (PLAYBACK, which may take the decoders
+ * and their windows, a menu page): back to 1x. */
+static void unload_cb(lv_event_t *e)
+{
+    (void)e;
+    zoom_reset_all();
+}
+
 lv_obj_t *ui_live_create(void)
 {
     memset(&L, 0, sizeof L);
@@ -2232,6 +2342,7 @@ lv_obj_t *ui_live_create(void)
     L.scr = lv_obj_create(NULL);
     ui_plain(L.scr);
     lv_obj_add_style(L.scr, &ui_st_screen, 0);
+    lv_obj_add_event_cb(L.scr, unload_cb, LV_EVENT_SCREEN_UNLOAD_START, NULL);
 
     L.grid = lv_obj_create(L.scr);
     ui_plain(L.grid);

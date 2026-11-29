@@ -251,6 +251,53 @@ PTZ is open.
 
 ![A tile's toolbar](../tests/ui/tile_toolbar.png)
 
+### Digital zoom
+
+Where the platform can crop a tile's picture (`hal_caps()->zoom`:
+SigmaStar, hi3536dv100, Rockchip; `model->zoom`), a camera's picture can
+be enlarged on the screen. It is the display's crop alone: what is
+decoded, recorded and served stays the whole picture.
+
+- **Wheel** over a tile with a picture: in or out about the point under
+  the pointer, which stays under it (unless an edge of the picture would
+  come inside the tile: the picture stops at its edges). Three notches
+  double, from 1x to 8x; each tile on its own, in a grid too (a grid's
+  tile stays on its sub-stream).
+- **Drawing an area** (single view, at 1x): a left drag draws a thin
+  rectangle over the video; a click inside it zooms to it, the rectangle
+  grown to the screen's shape about its middle (at most 8x); a click
+  outside it, or Esc, drops it. A rectangle of a few pixels is none.
+- **Panning** (zoomed, any view): a left drag moves the picture with the
+  pointer, as far as its edges. The middle button is not used: not every
+  mouse has one, and evdev's reader passes on the left button only.
+- **Back to 1x**: the chip in the tile's first free corner ("2.0x", with
+  a magnifier and a cross; not where the name or the icons and toolbar
+  are, and clear of the clock), Esc (the selected tile), `-`, or the wheel
+  out. Every rebuild of the tiles (another layout or page, full screen and
+  back, the OSD's settings), PTZ (the camera's own zoom), quick playback in
+  the tile and anything over the live view (the main menu's pages,
+  PLAYBACK, which takes the windows) go back to 1x too.
+
+How it stays out of the other gestures: a press that moves less than
+8 pixels (at 100 %) is still a click, so a click selects the tile and two
+make a double click as before; the release of a drag, or of a click on a
+rectangle, is the zoom's and is not counted as a click
+(`ui_zoom_click_taken`). In a grid a drag at 1x means nothing and stays
+a click. The toolbar's buttons and the chip take their own presses; the
+right button is the context menu as always; with PTZ open the wheel and
+the picture are PTZ's, and nothing is zoomed.
+
+The gestures and the rectangle are `src/ui/ui_zoom.c`, for PLAYBACK too:
+a tile's rectangle is in `UI_ZOOM_ONE` (65536) units of the tile's width
+and height, always as wide as high in those units, so the picture keeps
+its shape; the platform turns it into pixels for the picture it has
+(`hal_display_set_zoom`, `aspect_zoom`: in fit, a part that reaches into
+the bars leaves bars, smaller).
+
+![The wheel over CAM1: 2x](../tests/ui/zoom_grid.png)
+![An area drawn in single view](../tests/ui/zoom_select.png)
+![... and clicked: zoomed to it](../tests/ui/zoom_area.png)
+
 ### Quick playback
 
 The toolbar's **Quick playback** plays the camera's last five minutes in
@@ -389,6 +436,9 @@ actions (Save, Cancel, Add) and the clock. Back is the header button, the
 on-screen keyboard or a question first). The **mouse wheel** scrolls the
 list or page under the pointer (`ui_app_wheel`; LVGL's pointer has no
 wheel), two table rows a notch; lists that can scroll show a scroll bar.
+Over the live view it goes, in this order, to PTZ while its panel is open,
+to PLAYBACK's timeline, and to the tile under the pointer ([digital
+zoom](#digital-zoom)).
 
 **Operation → Export, Import, Factory reset** (`ui_set_backup.c`): the
 configuration, three entries of the Operation screen with nothing to
@@ -1772,7 +1822,8 @@ longer opens the on-screen keyboard: type into it.
 | | Menu key, Shift+F10 | context menu of the selected camera; Right (or Enter) on Split opens it, Left or Esc closes it |
 | | Tab | to the navigation bar (it comes up while it has the focus) |
 | | `P` | PTZ of the selected camera |
-| | Esc | close a menu or popup; from the navigation bar back to the tiles |
+| | `+` (or `=`) / `-` | zoom the selected camera's picture in / out about its middle ([digital zoom](#digital-zoom)) |
+| | Esc | close a menu or popup; from the navigation bar back to the tiles; drop a zoom's rectangle, else the selected camera back to 1x |
 | PTZ | arrows, `+` / `-` | move, zoom, while held (two arrows: a diagonal) |
 | | PgUp / PgDn | focus far / near, while held |
 | | `1` .. `9`, `0` | preset 1 to 9, 10 |

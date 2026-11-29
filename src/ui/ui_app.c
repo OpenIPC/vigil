@@ -149,6 +149,7 @@ void ui_app_wheel(int steps)
     if (!steps || !ui_pointer(&p)) return;
     if (!g_popup && !ui_page_top() && ui_ptz_wheel(steps)) return;
     if (!g_popup && ui_play_wheel(steps)) return;
+    if (!g_popup && !ui_page_top() && ui_live_wheel(steps)) return;
     /* A popup on the top layer covers the screen: only it scrolls. */
     lv_obj_t *o = lv_indev_search_obj(lv_layer_top(), &p);
     if (!o || o == lv_layer_top()) o = lv_indev_search_obj(lv_screen_active(), &p);
@@ -680,6 +681,7 @@ static const char *const k_help[][2] = {
     { "S   F12", "Snapshot of the selected camera" },
     { "Menu   Shift+F10", "Context menu (Right: Split)" },
     { "P", "PTZ of the selected camera" },
+    { "+ -   Esc", "Zoom the selected camera in, out; 1x" },
     { NULL, "Playback" },
     { "Left Right   Shift", "Back, on 10 s; with Shift 1 min" },
     { "Space   + -   , .", "Pause; slower, faster; a picture back, on" },

@@ -132,6 +132,42 @@ for 2592x1944: the decoder gives 328x248 at least) the picture is cut, not
 squeezed: give such cameras a sub-stream. The SDK's decoder sample uses DIVP
 behind the decoder there.
 
+### Digital zoom
+
+The UI's digital zoom ([ui.md](../ui.md#digital-zoom)) reaches the
+display as `hal_display_set_zoom`: a rectangle of the tile in 1/65536ths
+of its width and height, kept per channel as it is and turned into
+pixels at every placement of the port (`port_place`, through
+`sstar_port` in `sstar_geom.c`), so it follows a new tile, fill, a new
+output mode or margins, and a new decoder (the sub-stream for the main
+one full screen, a new picture size) without the UI saying it again:
+
+- The window and the part of the picture at 1x are worked out as before
+  (fit's window, fill's crop of the decoder's output, never larger than
+  the window); `aspect_zoom` then takes the zoomed part of the tile: the
+  part of the picture it covers becomes the zoom-in window, and the
+  window is the tile, or less of it where the zoomed part reaches into
+  fit's bars. Every edge even, inside the decoder's picture, and the part
+  cut again to no larger than the window (mi_disp only enlarges).
+- x even is enough for mi_disp (open_mhal's crop check), as in fill; the
+  low four bits of x go to the MOP's ADDR16 field. The stock qemu-bench
+  MOP model ignored that field, and a crop whose x was not a multiple of
+  16 showed shifted by up to 15 source pixels: a zoom needs the changed
+  model, as fill did.
+- The decoder outputs the picture up to as many times larger than the
+  window as the zoom, rounded down to 2, 4 or 8 (`sstar_out_size`, still
+  no larger than the picture): the part shown at 2x is then the decoder's
+  own pixels at about 1:1, not the window's picture enlarged twice. The
+  rounding keeps the part no larger than the window (which the display
+  could not shrink), and keeps the decoders made again few: a larger
+  output is a new decoder from the next keyframe, as for a larger tile
+  (the old picture enlarged meanwhile), a smaller one is set at once. In
+  a grid a sub-stream's own size is the most it gets, so only single view
+  with a main stream asks the heap for much more (its decoder's frames at
+  up to the picture's size, counted in `dec_footprint` as any other).
+- The zero channel's picture follows: it reads the port's window and
+  zoom-in window as they are (`hal_display_grab`).
+
 ## Channels, decoders and memory
 
 | | limit | evidence |
@@ -533,6 +569,11 @@ crops, and the zero channel's picture matched the screendump. Back to fit
 and stretch, the whole picture came back, full screen included. What a
 board's MOP does with the crop, and the zero channel's on a board, are
 unverified.
+
+Digital zoom: built for the platform and its geometry checked by
+`test_core` (`sstar_port`, `sstar_out_size`: the part under a zoom,
+combined with fill, even, no larger than the window), but not run in
+emulation or on a board yet.
 
 The zero channel, also only in emulation (OpenIPC firmware image, the four
 NETIP cameras above at 10 pictures a second, a 2x2 live view at 720p, on

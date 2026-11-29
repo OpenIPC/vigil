@@ -33,6 +33,13 @@
  * about the size that covers the tile, and the display's zoom-in window
  * shows the middle of it (port_zoom).
  *
+ * Digital zoom (hal_display_set_zoom) is the same zoom-in window: the
+ * part of what the tile shows at 1x that is zoomed (aspect_zoom, combined
+ * with fill's own crop), the window shrinking only where that part
+ * reaches into fit's bars. The decoder outputs the picture up to as many
+ * times larger as the zoom (1, 2, 4 or 8: sstar_out_size), so the part
+ * shown is the decoder's own pixels and not the window's enlarged.
+ *
  * mi_disp needs the panel timings, PQ tables and memory map from /config,
  * and mi_vdec its firmware from /config/vdec_fw (paths built into the
  * modules); OpenIPC's sigmastar-osdrv-infinity2m installs them.
@@ -56,6 +63,7 @@
 #include "hal_decoder.h"
 #include "hal_display.h"
 #include "sstar_fb.h"
+#include "sstar_geom.h"
 
 /*
  * Channels: video layer 0 has 16 input ports (MI_DISP_INPUTPORT_MAX; the
@@ -116,6 +124,7 @@ static const hal_caps_t g_caps = {
      * mi_vdec may take only 4 (above) */
     .dec_shown_only = 1,
     .margins = 1, .picture = 1,
+    .zoom = 1,                      /* the zoom-in window (port_zoom) */
     /* HDMI sound: MI_AO device 3 (HDMI and line out) or 2 (hal_audio_open) */
     .audio_out = 1,
     /* the codec's microphone or line input (MI_AI, hal_audio_in_open):
@@ -143,6 +152,7 @@ static struct {
     int              asp_set;       /* hal_display_set_aspect was called: */
     vg_ratio_t       asp;           /* the picture's shape (0:0 the decoded size's) */
     vg_aspect_t      how;           /* ... and how it fills the tile */
+    vg_rect_t        zoom;          /* hal_display_set_zoom's (VG_ZOOM_ONE units); w == 0: none */
     /* The part of the port's picture shown (port_zoom), in the pixels of a
      * crop_bw x crop_bh picture; w == 0: all of it. */
     vg_rect_t        crop;
@@ -374,17 +384,11 @@ static vg_ratio_t shape_of(int ch, const vg_stream_info_t *si)
 
 static vg_aspect_t how_of(int ch) { return g_ch[ch].asp_set ? g_ch[ch].how : VG_ASPECT_FIT; }
 
-/* The window for a picture on the output: fitted inside the tile at its
- * shape, centred (aspect_fit), or the whole tile (stretch, fill). Sizes
- * and offsets even, as the SDK's display sample has them. */
-static vg_rect_t win_of(int ch, const vg_stream_info_t *si)
-{
-    vg_rect_t t = tile_or_default(ch);
-    vg_ratio_t a = how_of(ch) == VG_ASPECT_FIT ? shape_of(ch, si) : (vg_ratio_t){ 0, 0 };
-    return aspect_fit(&t, a, 2);
-}
-
 /*
+ * The window for a picture on the output: fitted inside the tile at its
+ * shape, centred (aspect_fit), or the whole tile (stretch, fill). Sizes
+ * and offsets even, as the SDK's display sample has them (sstar_win).
+ *
  * The size the decoder outputs: about the window's. mi_disp does not shrink
  * a picture: where the window is smaller than the picture, it shows the
  * picture's top left part (open_mhal's _HalDispIfSetInputPortAttr sets the
@@ -398,22 +402,19 @@ static vg_rect_t win_of(int ch, const vg_stream_info_t *si)
  * the few pixels left. mi_vdec itself only checks that the size is even,
  * 8..8192 and no larger than the picture (_MI_VDEC_ChkOutputPortAttr).
  * In fill the size wanted is the whole picture's covering the window
- * (aspect_cover), of which the display shows the window's part.
+ * (aspect_cover), of which the display shows the window's part; zoomed,
+ * that times the zoom, rounded down to 2, 4 or 8 (sstar_out_size).
  */
-#define VDEC_SCALE_ALIGN  8
-#define VDEC_SCALE_MAX    8
 static void out_size(int ch, const vg_stream_info_t *si, unsigned *ow, unsigned *oh)
 {
-    vg_rect_t w = win_of(ch, si);
-    if (how_of(ch) == VG_ASPECT_FILL) w = aspect_cover(&w, shape_of(ch, si));
-    aspect_scaled_size(si->width, si->height, (unsigned)w.w, (unsigned)w.h, VDEC_SCALE_ALIGN, VDEC_SCALE_MAX,
-                       ow, oh);
+    vg_rect_t t = tile_or_default(ch);
+    sstar_out_size(&t, shape_of(ch, si), how_of(ch), &g_ch[ch].zoom, si->width, si->height, ow, oh);
 }
 
 /*
- * In fill, the part of the port's sw x sh picture that shows in window
- * `win`: the middle of it at the window's shape (aspect_crop), given to the
- * display as the port's zoom-in window, in the port's source pixels (the
+ * The part of the port's sw x sh picture that shows in its window
+ * (sstar_port), `c`; in fill the middle of it at the window's shape
+ * (aspect_crop). It goes to the display as the port's zoom-in window, in the port's source pixels (the
  * SDK's NVR demo zooms that way, against MI_DISP_GetInputPortAttr's
  * u16SrcWidth). mi_disp keeps it and crops every picture to it on its way
  * to the MOP (MHAL_DISP_InputPortSetCropAttr: the plane's address moved to
@@ -428,22 +429,17 @@ static void out_size(int ch, const vg_stream_info_t *si, unsigned *ow, unsigned 
  * picture showed, enlarged, after fill went back to fit and the tile went
  * full screen (emulation). No call takes it away, so every placement of
  * the port sets it, outside fill to all of the picture (as the SDK's NVR
- * demo ends a zoom). Locked.
+ * demo ends a zoom).
+ *
+ * Under a digital zoom the part is the zoomed one's (sstar_port: the
+ * normalised rectangle kept, the pixels worked out again for every
+ * placement, so it follows a new decoder, a new picture size and fill),
+ * x even as for fill: the MOP takes x's low four bits from the ADDR16
+ * field (an emulator that ignores it shows the part shifted by up to 15
+ * source pixels, docs/platforms/sigmastar.md). Locked.
  */
-static void port_zoom(int ch, unsigned sw, unsigned sh, const vg_rect_t *win)
+static void port_zoom(int ch, unsigned sw, unsigned sh, vg_rect_t c)
 {
-    vg_rect_t c = { 0, 0, (int)sw, (int)sh };
-    if (how_of(ch) == VG_ASPECT_FILL) {
-        c = aspect_crop(sw, sh, shape_of(ch, &g_ch[ch].si), (unsigned)win->w, (unsigned)win->h, 2);
-        if (c.w > win->w) {
-            c.x += (c.w - win->w) / 2 & ~1;
-            c.w = win->w;
-        }
-        if (c.h > win->h) {
-            c.y += (c.h - win->h) / 2 & ~1;
-            c.h = win->h;
-        }
-    }
     int all = c.x == 0 && c.y == 0 && c.w == (int)sw && c.h == (int)sh;
     g_ch[ch].crop = all ? (vg_rect_t){ 0, 0, 0, 0 } : c;
     g_ch[ch].crop_bw = sw;
@@ -457,15 +453,16 @@ static void port_zoom(int ch, unsigned sw, unsigned sh, const vg_rect_t *win)
     }
 }
 
-/* Channel ch's input port: the decoder's output in the window win_of,
- * which the display enlarges it (in fill, its middle: port_zoom) to.
- * Locked. */
+/* Channel ch's input port: the decoder's output in its window
+ * (sstar_port), which the display enlarges it (in fill or zoomed, a part
+ * of it: port_zoom) to. Locked. */
 static int port_place(int ch)
 {
-    vg_rect_t w = win_of(ch, &g_ch[ch].si);
     /* the picture on the port: the old decoder's, until the new one's */
     unsigned sw = g_ch[ch].port_wait ? g_ch[ch].port_w : g_ch[ch].src_w;
     unsigned sh = g_ch[ch].port_wait ? g_ch[ch].port_h : g_ch[ch].src_h;
+    vg_rect_t t = tile_or_default(ch), w, c;
+    sstar_port(&t, shape_of(ch, &g_ch[ch].si), how_of(ch), &g_ch[ch].zoom, sw, sh, &w, &c);
 
     MI_DISP_InputPortAttr_t pa;
     memset(&pa, 0, sizeof pa);
@@ -482,7 +479,7 @@ static int port_place(int ch)
     }
     g_ch[ch].win = (vg_rect_t){ pa.stDispWin.u16X, pa.stDispWin.u16Y, pa.stDispWin.u16Width,
                                 pa.stDispWin.u16Height };
-    port_zoom(ch, sw, sh, &w);
+    port_zoom(ch, sw, sh, c);
     return 0;
 }
 
@@ -522,7 +519,7 @@ static void out_follow(int ch)
 /* A tile on the screen (the UI's coordinates) as a tile on the output,
  * the video layer: each edge scaled, even. On a 5:4 or 16:10 output the
  * UI is stretched, the tile with it; the picture is fitted inside the
- * stretched tile at its own shape (win_of), so it is not. */
+ * stretched tile at its own shape (sstar_win), so it is not. */
 static vg_rect_t to_output(const vg_rect_t *r)
 {
     return overscan_map(r, g_sw, g_sh, &g_inner, 2);       /* the margins' inner rectangle */
@@ -563,6 +560,24 @@ void hal_display_set_aspect(int ch, unsigned w, unsigned h, vg_aspect_t how)
         g_ch[ch].how = how;
         /* a decoder feeding the port: its output and window follow (a
          * larger output from its next keyframe, as for a larger tile) */
+        if (g_ch[ch].codec != VG_CODEC_NONE && g_ch[ch].tile.w) {
+            out_follow(ch);
+            port_place(ch);
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+void hal_display_set_zoom(int ch, const vg_rect_t *z)
+{
+    if (ch < 0 || ch >= MAX_CH) return;
+    vg_rect_t n = aspect_zoomed(z) ? *z : (vg_rect_t){ 0, 0, 0, 0 };
+    pthread_mutex_lock(&g_lock);
+    vg_rect_t *o = &g_ch[ch].zoom;
+    if (n.x != o->x || n.y != o->y || n.w != o->w || n.h != o->h) {
+        *o = n;
+        /* as for a new tile: a smaller output at once, a larger one from
+         * the next keyframe (the display enlarging the old one until then) */
         if (g_ch[ch].codec != VG_CODEC_NONE && g_ch[ch].tile.w) {
             out_follow(ch);
             port_place(ch);

@@ -30,6 +30,8 @@ typedef struct {
      * no-op returning -1, and the UI hides the control. */
     int      margins;           /* hal_display_set_margins */
     int      picture;           /* hal_display_set_picture */
+    int      zoom;              /* hal_display_set_zoom crops the picture; 0: a no-op,
+                                 * and the UI offers no digital zoom */
     int      audio_out;         /* hal_audio_set_volume reaches the HDMI sound */
     int      audio_in;          /* the board has an audio input (hal_audio_in_open)
                                  * someone may talk to a camera through */

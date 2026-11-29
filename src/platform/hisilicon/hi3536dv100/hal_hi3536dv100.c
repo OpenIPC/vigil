@@ -19,7 +19,10 @@
  * rectangle, black around it; NONE to stretch), or, before the core says,
  * at the picture's own (ASPECT_RATIO_AUTO). In fill the VPSS group crops
  * the decoded picture to its middle at the tile's shape (aspect_crop) and
- * the VO channel stretches that over the tile.
+ * the VO channel stretches that over the tile. A digital zoom
+ * (hal_display_set_zoom) is the same pair: the VPSS crop the zoomed part
+ * of that (aspect_zoom), the VO channel's rectangle for it the tile, or
+ * in fit the part of the tile it takes (MANUAL).
  *
  * Revision-2 Hi3536DV100 chips (SC_SYSID0 0x12050EE0 bits 31:24 = 2) need a
  * vdec.ko whose chip-revision check is bypassed: the stock SDK module reads
@@ -60,6 +63,7 @@ static const hal_caps_t g_caps = {
     .name = "hi3536dv100", .display = 1, .decoder = 1,
     .dec_max_w = 3072, .dec_max_h = 3072,           /* VDH_H26xD_MAX_* */
     .max_channels = MAX_CH,
+    .zoom = 1,                                      /* the VPSS crop and the VO rectangle */
 };
 
 static struct {
@@ -70,6 +74,7 @@ static struct {
     vg_ratio_t asp;                                 /* 0:0 the picture's own size */
     vg_aspect_t how;
     unsigned   pic_w, pic_h;                        /* the decoder's picture (0: none yet) */
+    vg_rect_t  zoom;                                /* hal_display_set_zoom's; w == 0: none */
 } g_ch[MAX_CH];
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 
@@ -106,6 +111,22 @@ void hal_shutdown(void)
 
 /* ---- display ------------------------------------------------------------- */
 
+/* Under a digital zoom, with a picture: the part of the tile it takes
+ * (relative to the channel's rectangle) and the part of the decoded
+ * picture shown there, multiples of 4 (grp_crop's). 0: not zoomed. */
+static int zoom_geom(int ch, vg_rect_t *win, vg_rect_t *crop)
+{
+    if (!aspect_zoomed(&g_ch[ch].zoom) || !g_ch[ch].pic_w || !g_ch[ch].tile.w) return 0;
+    vg_ratio_t a = g_ch[ch].asp.w ? g_ch[ch].asp : (vg_ratio_t){ g_ch[ch].pic_w, g_ch[ch].pic_h };
+    vg_aspect_t how = g_ch[ch].asp_set ? g_ch[ch].how : VG_ASPECT_FIT;
+    vg_rect_t w = aspect_fit(&g_ch[ch].tile, how == VG_ASPECT_FIT ? a : (vg_ratio_t){ 0, 0 }, 4);
+    vg_rect_t c = { 0, 0, (int)g_ch[ch].pic_w, (int)g_ch[ch].pic_h };
+    if (how == VG_ASPECT_FILL)
+        c = aspect_crop(g_ch[ch].pic_w, g_ch[ch].pic_h, g_ch[ch].asp, (unsigned)g_ch[ch].tile.w,
+                        (unsigned)g_ch[ch].tile.h, 4);
+    return aspect_zoom(&g_ch[ch].tile, &w, &c, &g_ch[ch].zoom, 4, win, crop);
+}
+
 /* The picture's place in VO channel ch: stVideoRect is relative to the
  * channel's rectangle. */
 static void chn_aspect(int ch)
@@ -114,7 +135,15 @@ static void chn_aspect(int ch)
     if (HI_MPI_VO_GetChnParam(HI_DISPLAY_VO_LAYER, ch, &vp) != HI_SUCCESS) return;
     vp.stAspectRatio.u32BgColor = 0x000000;
     vg_ratio_t a = g_ch[ch].asp.w ? g_ch[ch].asp : (vg_ratio_t){ g_ch[ch].pic_w, g_ch[ch].pic_h };
-    if (!g_ch[ch].asp_set || (g_ch[ch].how == VG_ASPECT_FIT && !a.w)) {
+    vg_rect_t zw, zc;
+    if (zoom_geom(ch, &zw, &zc)) {
+        int all = zw.w == g_ch[ch].tile.w && zw.h == g_ch[ch].tile.h;
+        vp.stAspectRatio.enMode = all ? ASPECT_RATIO_NONE : ASPECT_RATIO_MANUAL;
+        vp.stAspectRatio.stVideoRect.s32X = zw.x;
+        vp.stAspectRatio.stVideoRect.s32Y = zw.y;
+        vp.stAspectRatio.stVideoRect.u32Width = (HI_U32)zw.w;
+        vp.stAspectRatio.stVideoRect.u32Height = (HI_U32)zw.h;
+    } else if (!g_ch[ch].asp_set || (g_ch[ch].how == VG_ASPECT_FIT && !a.w)) {
         vp.stAspectRatio.enMode = ASPECT_RATIO_AUTO;
     } else if (g_ch[ch].how != VG_ASPECT_FIT) {
         vp.stAspectRatio.enMode = ASPECT_RATIO_NONE;  /* stretched, or the crop over the tile */
@@ -139,7 +168,11 @@ static void grp_crop(int ch)
     VPSS_CROP_INFO_S ci;
     memset(&ci, 0, sizeof ci);
     ci.enCropCoordinate = VPSS_CROP_ABS_COOR;
-    if (g_ch[ch].asp_set && g_ch[ch].how == VG_ASPECT_FILL && g_ch[ch].tile.w) {
+    vg_rect_t zw, zc;
+    if (zoom_geom(ch, &zw, &zc)) {
+        ci.bEnable = HI_TRUE;
+        ci.stCropRect = (RECT_S){ zc.x, zc.y, (HI_U32)zc.w, (HI_U32)zc.h };
+    } else if (g_ch[ch].asp_set && g_ch[ch].how == VG_ASPECT_FILL && g_ch[ch].tile.w) {
         vg_rect_t c = aspect_crop(g_ch[ch].pic_w, g_ch[ch].pic_h, g_ch[ch].asp, (unsigned)g_ch[ch].tile.w,
                                   (unsigned)g_ch[ch].tile.h, 4);
         ci.bEnable = c.w != (int)g_ch[ch].pic_w || c.h != (int)g_ch[ch].pic_h ? HI_TRUE : HI_FALSE;
@@ -156,6 +189,16 @@ void hal_display_set_aspect(int ch, unsigned w, unsigned h, vg_aspect_t how)
     g_ch[ch].asp_set = 1;
     g_ch[ch].asp = w && h ? (vg_ratio_t){ w, h } : (vg_ratio_t){ 0, 0 };
     g_ch[ch].how = how;
+    if (g_ch[ch].tile.w) chn_aspect(ch);
+    grp_crop(ch);
+    pthread_mutex_unlock(&g_lock);
+}
+
+void hal_display_set_zoom(int ch, const vg_rect_t *z)
+{
+    if (ch < 0 || ch >= MAX_CH) return;
+    pthread_mutex_lock(&g_lock);
+    g_ch[ch].zoom = aspect_zoomed(z) ? *z : (vg_rect_t){ 0, 0, 0, 0 };
     if (g_ch[ch].tile.w) chn_aspect(ch);
     grp_crop(ch);
     pthread_mutex_unlock(&g_lock);
