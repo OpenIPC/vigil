@@ -192,6 +192,7 @@ add_library(vigil_sys STATIC
   src/sys/mgmt.c
   src/sys/mgmt_backup.c
   src/sys/mgmt_fw.c
+  src/sys/mgmt_p2p.c
   src/sys/sys.c
   src/sys/sys_ata.c
   src/sys/sys_gpio.c

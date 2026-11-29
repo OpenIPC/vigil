@@ -21,6 +21,7 @@
 #include "logs.h"
 #include "mgmt.h"
 #include "mgmt_backup.h"
+#include "mgmt_p2p.h"
 #include "sys.h"
 #include "sys_curl.h"
 #include "sys_disk.h"
@@ -742,6 +743,7 @@ int mgmt_start(void)
     if (pthread_create(&g_timer, NULL, timer, NULL) != 0) return -1;
     if (mgmt_backup_init() < 0) vg_log("mgmt: cannot start the backup worker");
     mgmt_fw_init();
+    if (mgmt_p2p_init() < 0) vg_log("mgmt: cannot start the P2P clients' thread");
     vg_log("mgmt: %s", sys_managed() ? "managing this system (OpenIPC)"
                                      : "not an OpenIPC system: network, time and disks are left alone");
     return 0;
@@ -764,6 +766,8 @@ void mgmt_stop(void)
     scan_shutdown();
     /* An upgrade handed over to sysupgrade is left to it. */
     mgmt_fw_shutdown();
+    /* The camex clients go with vigild: the next one starts them. */
+    mgmt_p2p_shutdown();
     /* A job under way (a format) is waited for: stopping halfway through
      * would leave the disk without a filesystem. */
     for (int q = 0; q < Q_N; ++q) pthread_join(g_workers[q], NULL);
