@@ -444,8 +444,10 @@ static void bind_slots(void)
                 s->restarts = 0;
                 s->next_start = 0;
                 if (!s->pid) {
-                    s->message[0] = s->iface[0] = s->address[0] = s->client_id[0] = 0;
+                    /* Nothing of the entry it held before. */
+                    s->message[0] = s->iface[0] = s->address[0] = s->client_id[0] = s->last_err[0] = 0;
                     s->n_peers = 0;
+                    s->state = P2P_OFF;
                 }
                 taken[i] = done[e] = 1;
             }
