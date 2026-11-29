@@ -52,6 +52,11 @@
 #define VG_COLOR_EV_TAMPER           0xFF7A45
 #define VG_COLOR_EV_ALARM_IN         0xFFE14D
 #define VG_COLOR_EV_DISK             0xC9CED6
+#define VG_COLOR_TRACK_ALARM         0xE5383B
+#define VG_COLOR_TRACK_MOTION        0xFFD43B
+#define VG_COLOR_TRACK_VEHICLE       0x3B82F6
+#define VG_COLOR_TRACK_HUMAN         0xA855F7
+#define VG_COLOR_TRACK_ANIMAL        0x22D3EE
 
 /* space: pixels at 100 %, scaled to the UI's size (UI_PX) */
 #define VG_SPACE_XS                  UI_PX(4)

@@ -48,6 +48,11 @@
   --vg-color-ev-tamper: #ff7a45;
   --vg-color-ev-alarm-in: #ffe14d;
   --vg-color-ev-disk: #c9ced6;
+  --vg-color-track-alarm: #e5383b;
+  --vg-color-track-motion: #ffd43b;
+  --vg-color-track-vehicle: #3b82f6;
+  --vg-color-track-human: #a855f7;
+  --vg-color-track-animal: #22d3ee;
   --vg-space-xs: 4px;
   --vg-space-sm: 8px;
   --vg-space-md: 12px;
