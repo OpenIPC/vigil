@@ -86,7 +86,7 @@ static const struct {
 static const char *const TYPE_NAME[UI_BAK_EV_TYPES] = { "",        "Motion",       "Person",     "Face",
                                                         "Vehicle", "Line crossed", "Intrusion",  "Video loss",
                                                         "Tamper",  "Alarm input",  "Other",      "Disk",
-                                                        "Plate" };
+                                                        "Plate",   "Animal" };
 static const lv_image_dsc_t *type_icon(int t)
 {
     static const lv_image_dsc_t *const I[] = { NULL, &ui_icon_ev_motion, &ui_icon_ev_human, &ui_icon_ev_face,
@@ -94,6 +94,7 @@ static const lv_image_dsc_t *type_icon(int t)
                                                &ui_icon_ev_video_loss, &ui_icon_ev_tamper, &ui_icon_ev_alarm_in,
                                                &ui_icon_ev_other };
     if (t == 12) return &ui_icon_ev_vehicle;            /* a plate read: its vehicle */
+    if (t == 13) return &ui_icon_ev_animal;
     return t > 0 && t <= 10 ? I[t] : &ui_icon_ev_other;
 }
 static uint32_t type_color(int t)

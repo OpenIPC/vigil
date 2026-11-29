@@ -134,7 +134,7 @@ static int query(struct mg_connection *conn, ai_query_t *q, int *status)
     qvar(conn, "type", t, sizeof t);
     for (char *save = NULL, *tok = strtok_r(t, ",", &save); tok; tok = strtok_r(NULL, ",", &save)) {
         int ty = rec_event_type(tok);
-        if ((ty < REC_EV_MOTION || ty > REC_EV_OTHER) && ty != REC_EV_PLATE) {
+        if ((ty < REC_EV_MOTION || ty > REC_EV_OTHER) && ty != REC_EV_PLATE && ty != REC_EV_ANIMAL) {
             *status = send_error(conn, 400, "type: camera event kinds (motion, human, ..., plate)", NULL);
             return -1;
         }
@@ -153,6 +153,7 @@ static cJSON *kinds_obj(const unsigned *counts)
     for (int t = REC_EV_MOTION; t <= REC_EV_OTHER; ++t)
         if (counts[t]) cJSON_AddNumberToObject(o, rec_event_name(t), counts[t]);
     if (counts[REC_EV_PLATE]) cJSON_AddNumberToObject(o, rec_event_name(REC_EV_PLATE), counts[REC_EV_PLATE]);
+    if (counts[REC_EV_ANIMAL]) cJSON_AddNumberToObject(o, rec_event_name(REC_EV_ANIMAL), counts[REC_EV_ANIMAL]);
     return o;
 }
 

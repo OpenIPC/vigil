@@ -41,6 +41,9 @@ int  audio_out_selected(void);
 void audio_out_feed(int ch);
 void audio_out_push(const vg_audio_t *a);
 void audio_out_feed_break(void);
+/* The fed sound's own volume, 0..100 % (default 100) of what the output
+ * is set to (display.hdmi_volume): PLAYBACK's slider. Any thread. */
+void audio_out_feed_gain(unsigned pct);
 
 typedef struct {
     int             ch;             /* selected, -1 none */

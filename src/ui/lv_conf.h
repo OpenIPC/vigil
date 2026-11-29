@@ -26,8 +26,11 @@
  * (LV_LINUX_FBDEV_BUFFER_SIZE each, 2 of them, 300 KiB); 96 KiB was too
  * tight and triggered a buf1==NULL assert. The menus, forms and on-screen
  * keyboard add about 70 KiB at their peak (test_ui prints it); the rest
- * is headroom (a pool page costs RAM only once it is touched). */
-#define LV_MEM_SIZE                     (1024U * 1024U)
+ * is headroom (a pool page costs RAM only once it is touched). The live
+ * view's 8x8 grid takes about 890 KiB by itself (64 tiles, each with its
+ * event icons and zoom chip): with the draw buffers that is past 1 MiB,
+ * and test_ui's 64-channel run hit the allocator's limit at 1 MiB. */
+#define LV_MEM_SIZE                     (1536U * 1024U)
 #define LV_MEM_POOL_EXPAND_SIZE         0
 #define LV_USE_STDLIB_STRING            LV_STDLIB_BUILTIN
 #define LV_USE_STDLIB_SPRINTF           LV_STDLIB_BUILTIN

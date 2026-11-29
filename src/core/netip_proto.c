@@ -133,6 +133,7 @@ unsigned netip_alarm_type(const char *event)
         { "shelter", CH_EV_TAMPER }, { "cover", CH_EV_TAMPER }, { "tripwire", CH_EV_LINE },
         { "linecross", CH_EV_LINE }, { "crossline", CH_EV_LINE }, { "intrusion", CH_EV_INTRUSION },
         { "perimeter", CH_EV_INTRUSION }, { "localalarm", CH_EV_ALARM_IN }, { "alarmin", CH_EV_ALARM_IN },
+        { "animal", CH_EV_ANIMAL }, { "petdetect", CH_EV_ANIMAL },
     };
     if (!event || !*event) return 0;
     for (size_t i = 0; i < sizeof exact / sizeof exact[0]; ++i)

@@ -841,6 +841,7 @@ static void cell_build(cell_t *c, const ui_cell_t *g)
     static const lv_image_dsc_t *const ev_img[N_EVENT_ICONS] = {
         &ui_icon_ev_motion, &ui_icon_ev_human,      &ui_icon_ev_face,   &ui_icon_ev_vehicle,  &ui_icon_ev_line,
         &ui_icon_ev_intrusion, &ui_icon_ev_video_loss, &ui_icon_ev_tamper, &ui_icon_ev_alarm_in, &ui_icon_ev_other,
+        &ui_icon_ev_animal,
     };
     c->icons = icon_row(o, osd->icons_bg);
     int icons_h = ICON_PX + (osd->icons_bg == UI_OSD_BOX ? 2 * VG_SPACE_XS : 2);

@@ -24,7 +24,7 @@
 const char *const bak_event_names[BAK_EV_TYPES] = { "",           "motion",     "human",  "face",
                                                     "vehicle",    "line_crossing", "intrusion", "video_loss",
                                                     "tamper",     "alarm_input", "other",  "disk",
-                                                    "plate" };
+                                                    "plate",      "animal" };
 
 unsigned bak_event_bit(const char *name)
 {

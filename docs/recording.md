@@ -256,6 +256,13 @@ from the chunks; it exists to answer queries without reading them.
   record by its number, else (a refilled event log numbers events again)
   by its time and camera. The search reads the plates' log alone (a
   binary search on time, then the text matched).
+- **Animals.** A camera that says it saw an animal (an ONVIF `DogCat` or
+  `Animal` rule, an object detector's `Animal`, `Dog`, `Cat` or `Pet`
+  item; a NETIP alarm with `Animal` in its name) has events of type
+  `animal` (13, after `plate`: the types' numbers are on the disk, so a
+  new one goes at the end; a vigild from before reads them as an unnamed
+  type). The camera's own event bit is `animal` too (`CH_EV_ANIMAL`, bit
+  10, after `other`), an alarm source and a kind of the AI search.
 - **Versions.** The event log's header says its version: 1 (vigild before
   the plates), 2 (it may hold `plate` records). The records are the same;
   a version-1 log is read as it is and written as version 2 at its next
@@ -364,8 +371,10 @@ recorded spans; players skip the gaps.
 Playback uses the same decoders as live view: on the SSR621Q four
 pictures at once (`mi_vdec` MaxChnNum 4), so a four-camera synchronous
 playback replaces the live view while it runs. Speeds: 1/4x to 4x by
-pacing; faster, keyframes only (8x to 64x), backwards keyframe by
-keyframe. The timeline bar shows the recorded spans and the events.
+pacing; 8x to 64x every picture as fast as the decoder takes them (a
+timelapse), falling back to keyframes where it cannot keep up; 128x
+keyframes only; backwards keyframe by keyframe. The timeline's tracks
+show the recorded spans and the events.
 
 ### In a browser
 
@@ -889,12 +898,26 @@ PLAYBACK ([ui.md](ui.md#playback)) on the store, with the API untouched:
   gates the rest); a track with nothing recorded at the clock holds
   nothing and says "no recording". When no track has anything within
   2 s, the clock jumps to the next video of any of them, and says so.
-- **Speeds**: in quarters, 1/4x to 4x every picture at the pace; 8x to
-  64x and -1x to -64x (reverse) only the keyframe each fragment starts
-  with (fragments are GOPs), and of those at most eight a second per
-  track: at 64x with 1 s GOPs, one in two. Reverse reads windows of time
-  before the clock (2 minutes, widened when empty, up to a month) from
-  their end.
+- **Speeds**: in quarters, 1/4x to 4x every picture at the pace. 8x to
+  64x (`PLAY_FULL_MAX`) send every picture too, when the clock reaches
+  it: a timelapse rather than jumps, the decoder decoding 8 to 64 times
+  the camera's rate (at 25 fps, 64x is 1600 pictures a second) and the
+  display showing the newest at its own rate. The feeder measures, with
+  every picture it sends, how far the pictures trail the clock that speed
+  would give since the first (in real time: a lagging decoder's send
+  blocks, a reader that cannot read fast enough holds the clock); past
+  1 s, or after three pictures a decoder refused, it says so in the log
+  and goes on with keyframes from the clock, and that speed and the
+  faster ones stay keyframes (`play_status_t.fell_back`, "64x
+  keyframes" on the page) until the tracks change; a slower speed tries
+  every picture again. 128x and -1x to -128x (reverse) send only the
+  keyframe each fragment starts with (fragments are GOPs), and of those
+  at most eight a second per track: at 128x with 1 s GOPs, one in 16.
+  Reverse reads windows of time before the clock (2 minutes, widened
+  when empty, up to a month) from their end. Reading every picture at
+  64x reads 64 s of the stream a second (a 4 Mbit/s main stream: 32 MB/s
+  off the disk beside the recording), one more reason the page plays the
+  sub-stream at 8x and faster where it was recorded.
 - **Steps**: paused, forward sends the next picture of any track; back
   seeks to just before the newest picture shown, which decodes from the
   GOP's keyframe up to it. The platforms put on the screen what they

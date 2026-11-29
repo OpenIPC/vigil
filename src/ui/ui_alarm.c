@@ -615,7 +615,7 @@ typedef struct {
 } rules_t;
 
 static const char *const k_cam_sources[] = { "motion", "human", "face", "vehicle", "line_crossing", "intrusion",
-                                             "video_loss", "tamper", "alarm_input", "other" };
+                                             "video_loss", "tamper", "alarm_input", "other", "animal" };
 static const char *const k_sys_sources[] = { "camera_offline", "disk_full", "disk_error", "no_disk", "rec_failed",
                                              "net_down", "ip_conflict", "login_lockout" };
 

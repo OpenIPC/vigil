@@ -46,8 +46,14 @@
     "ev_video_loss":  "#9AA3AF",
     "ev_tamper":      "#FF7A45",
     "ev_alarm_in":    "#FFE14D",
-    "ev_disk":        "#C9CED6"
+    "ev_disk":        "#C9CED6",
+    "track_alarm":    "#E5383B",
+    "track_motion":   "#FFD43B",
+    "track_vehicle":  "#3B82F6",
+    "track_human":    "#A855F7",
+    "track_animal":   "#22D3EE"
   },
+  "_track_comment": "color.track_*: PLAYBACK's tracks, one bar each, drawn in this order, each over the one before: the recording (rec, green), then alarm, motion, vehicle, human, animal.",
   "space": { "xs": 4, "sm": 8, "md": 12, "lg": 16, "xl": 24 },
   "radius": { "sm": 4, "md": 8, "lg": 12 },
   "font": { "sm": 14, "md": 16, "lg": 20, "xl": 24 },

@@ -216,6 +216,9 @@ void      ui_not_yet(const char *what);
  * `o`. */
 void      ui_popup_focus_add(lv_obj_t *o);
 void      ui_popup_focus_obj(lv_obj_t *o);
+/* The popup's keyboard group (a widget that adds itself, a calendar);
+ * NULL: no popup. */
+lv_group_t *ui_popup_group(void);
 
 /* ---- the session (ui_session.c) ---------------------------------------------------- */
 

@@ -32,8 +32,8 @@ live view                  tiles over the whole screen, clock in a corner
  |                         focus, iris, speed, presets, tours; the picture moves it
  +-> Main menu             cards: PLAYBACK, AI, ALARM, OPERATION, BACKUP, DISPLAY
       |                    MANAGEMENT: CAMERA, NETWORK, STORAGE, SYSTEM, ACCOUNT
-      +-> PLAYBACK         the recordings: video (1 or 2x2), calendar, cameras,
-      |                    transport, the day's timeline (spans, events, playhead)
+      +-> PLAYBACK         the recordings: cameras in the header, video (1 or
+      |                    2x2) the whole width, one bar of controls, four tracks
       +-> AI               settings screen: Detection (per camera, drawn on its
       |                    picture, written to the camera), Event search,
       |                    Statistics
@@ -909,63 +909,105 @@ one log per entry (`ui_logs_page_open` / `ui_logs_close`).
 **PLAYBACK** (the main menu's card, or the context menu's **Playback**
 for the camera under the pointer, from five minutes ago) plays the
 recordings ([recording.md](recording.md)) on the screen. It needs the
-`playback` permission.
+`playback` permission. The video takes the most room the page can give
+it: the whole width, and the height the header, one bar of controls and
+four short tracks leave (1268x567 at 1280x720 and the default 80 %; the
+page with a side panel had 960x548).
 
-![Playback, four cameras](../tests/ui/playback_quad.png)
+![Playback, two cameras](../tests/ui/playback_quad.png)
 
-- **Video**, at the left, 16:9: one camera large, or two to four in a 2x2
-  grid, each with its name and the stream it plays. The live view is
-  hidden while the page is open and has given its decoders over (the SSR621Q
-  has four); closing the page brings it back at once, from the GOP each
-  stream keeps. Recording never stops. A tile with nothing recorded at the
-  clock says **No recording**; at the end of what is recorded, **End of
-  the recordings**; with no decoder to be had, **No decoder free** (asked
-  for again); recorded on a disk that is offline now, **Disk offline**. A click on a tile makes it the one Snapshot takes.
-- **Calendar**: a month, the days with video of the chosen cameras
-  filled with the accent, the day shown outlined in white, today in grey;
-  a click on
-  a day plays it from its first video. The arrows change the month.
-  (`ui_calendar.c`, which BACKUP's search uses too.)
-- **Cameras**: a square per channel with its number, eight to a row up
-  to the recorder's channels, those without a camera greyed; a click adds
-  or removes it, at most four at once (the decoders: more says so). Each
-  plays **Auto**, **Main** or **Sub**: **Stream** under the squares cycles
-  the chosen tile's camera ("CAM1: Auto"; a click on a tile chooses it). Auto is the main
-  stream for one camera, and for two to four the sub-stream where that
-  day has it recorded (`record_sub`), else the main one, as small live
-  tiles show the sub-stream. The timeline draws the other stream's video
-  as a line under each row.
-- **Transport**: slower and faster (`<<` `>>`), a picture back and
-  forward (when paused), play/pause, the speed, the clock; zoom 24h, 6h,
-  1h, 10m; **In** and **Out** (a range, shaded on the timeline);
-  **Snapshot** (of the picture shown, kept in the snapshot directory and
-  named after the recorded moment); **Back up** (In..Out of the chosen
-  tile's camera and stream to the first USB disk or share that is not the
-  recording disk: a job BACKUP's
-  Jobs follows; the `backup` permission); **Sound** (the chosen tile's
-  recorded sound on HDMI, [below](#sound)).
-- **Sound**: a camera recorded with its sound (G.711, AAC, Opus) is heard
-  at 1x going forward, one at a time as in live view: the tile heard has
-  a speaker beside its name, **A** or the button turns it on and off.
-  Paused, at other speeds and across a seek it is silent. The camera
-  heard on the live view before the page opened is heard again when it
-  closes.
-- **Speeds**: 1/4x, 1/2x, 1x, 2x, 4x decode every picture at that pace;
-  8x, 16x, 32x, 64x decode only the keyframes ("key" beside the speed),
-  at most eight a second per camera; slower than 1/4x goes backwards,
-  -1x to -64x, keyframe by keyframe. A picture forward decodes the next
-  one; a picture back decodes from the keyframe before the previous
-  picture up to it (the pictures between flash by: the decoders show
-  whatever they decode).
-- **Timeline**: the day, a row per camera: its recorded spans (green; the
-  sub-stream's blue), its events as marks above them in their type's
-  colour (motion amber, person red, face magenta, vehicle cyan, line
-  violet, intrusion red, video loss grey, tamper orange, alarm input
-  yellow), the playhead white. 24 h shows the whole day, the others a
-  window that follows the playhead. A click seeks; a drag shows where it
-  would go and seeks on release. The wheel over it zooms. While today is
-  shown, its spans are read again every 10 s. Playing past midnight
-  moves the page to the next day.
+- **Cameras**: in the header, a square per channel with its number (a
+  strip that scrolls when there are more than fit), those without a
+  camera greyed; a click adds or removes it, at most four at once (the
+  decoders: more says so).
+- **Video**: one camera, or two to four in a 2x2 grid, nothing written
+  over the picture but what a tile does instead of showing it: **No
+  recording** with nothing recorded at the clock, **End of the
+  recordings** at the end of what is recorded, **No decoder free** (asked
+  for again), **Disk offline** (recorded on a disk that is offline now),
+  **Loading...**. Which tile is which camera: the tracks' numbers, in the
+  tiles' order (left to right, top to bottom). A click on a tile, or on
+  a track's number, chooses it (an accent frame and a mark by its track):
+  Snapshot, Stream, the sound and Save take the chosen tile. The live view
+  is hidden while the page is open and has given its decoders over (the
+  SSR621Q has four); closing the page brings it back at once, from the GOP
+  each stream keeps. Recording never stops.
+- **Digital zoom**, as the live view's ([Digital zoom](#digital-zoom): `ui_zoom.c`, where
+  the platform crops, `hal_caps()->zoom`): the wheel over a tile showing a
+  picture zooms it about the pointer; with one camera, a drag draws an
+  area and a click inside it zooms to it; zoomed, a drag pans; the chip
+  at the top right ("2.0x") or **Esc** goes back to 1x (Esc drops an area
+  first, and only then closes the page). Every tile is back at 1x when
+  the cameras, their streams or the layout change and when the page
+  closes, so no zoom is left on a channel the live view takes back
+  (`ui_play_src_t.zoom`, the bridge's `hal_display_set_zoom` on the
+  slot's channel).
+- **The controls**, one bar, in groups:
+  - **Play/Pause**, **Stop** (paused at the scissors' start, else at the
+    day's first video), **Backwards** (lit while playing backwards; again:
+    forwards at the same speed), **Previous** and **Next fragment** (the
+    start of the previous or next recorded span or event, of the kinds
+    shown, of the cameras played, that day; Previous within 2 s of a start
+    goes to the one before), **Slower**, **Faster** and the speed.
+  - **Sound**: the speaker mutes and unmutes the chosen tile's recorded
+    sound on HDMI (choosing another tile moves the sound to it); the slider
+    is its volume, 0..100 % of the output's (`display.hdmi_volume`), kept
+    while vigild runs; a volume set while muted unmutes. Muted at each
+    opening of the page. A recording without sound says so.
+  - **Scissors**: shows a start and an end; a click on either takes the
+    clock, **I** and **O** too, and a keyboard (Tab to the field) types
+    one (`14:27:00`, `142700`); **Save** (the floppy) sends start..end of
+    the chosen tile's camera and stream to the first USB disk or share
+    that is not the recording disk: a job BACKUP's Jobs follows (the
+    `backup` permission). The range is shaded on the tracks.
+  - **Stream**: the chosen tile's camera plays **Auto**, **Main** or
+    **Sub** (the button says what Auto plays: "Auto (sub)"). Auto is the
+    sub-stream where that day has it recorded (`record_sub`) when two to
+    four cameras play (as small live tiles show it) or at 8x and faster
+    (every picture of a sub-stream is what a decoder can keep up with, and
+    a quarter of the reading), else the main one.
+  - **Events**: a list with a box per kind in its colour, and **All**
+    (the default): what the tracks draw, and what Previous and Next stop
+    at.
+  - **Snapshot** (of the picture shown, kept in the snapshot directory
+    and named after the recorded moment), and the tracks' **zoom**: 24h,
+    6h, 1h, 10m.
+  - At the end, the **day and the clock**: a click opens the calendar
+    (the days with video of the chosen cameras filled with the accent,
+    the day shown outlined, today marked; a click on a day plays it from
+    its first video; the arrows change the month: `ui_calendar.c`, which
+    BACKUP's search uses too).
+- **Speeds**: 1/4x, 1/2x, 1x, 2x, 4x decode every picture at that pace.
+  8x, 16x, 32x and 64x decode every picture too, as fast as the clock
+  wants them, a timelapse: the player measures how far the pictures fall
+  behind the clock; past a second (or with pictures the decoder refused)
+  that speed and the faster ones go on with keyframes, and the speed says
+  so in warning colour ("64x keyframes") until the cameras or their
+  streams change ([recording.md](recording.md#phase-2-the-screens-playback-as-built)).
+  128x and backwards (-1x to -128x) are keyframes only, said. A picture
+  forward (**.**) decodes the next one; a picture back (**,**) decodes
+  from the keyframe before the previous picture up to it (the pictures
+  between flash by: the decoders show whatever they decode).
+- **Tracks**: four, one bar each, about half as high as the rows before,
+  the camera's number at the left, the playhead across the four. On the
+  bar, each over the one before (the owner's order):
+
+  | Colour | Kind | The store's events |
+  |---|---|---|
+  | green (`rec`) | recording | the stream played's recorded spans; the other stream's dim under them |
+  | red (`track_alarm`) | alarm | alarm input, video loss, tamper, other, and the recorder's own (disk) on every track |
+  | yellow (`track_motion`) | motion | motion, line crossed, intrusion |
+  | blue (`track_vehicle`) | vehicle | vehicle, a licence plate read |
+  | purple (`track_human`) | human | person, face |
+  | cyan (`track_animal`) | animal | animal ([recording.md](recording.md)) |
+
+  So a vehicle during continuous recording is a blue mark over the green
+  for its time; a kind unchecked in **Events** shows what is under it. A
+  moment (a plate) is at least 2 px wide. 24 h shows the whole day, the
+  others a window that follows the playhead. A click seeks; a drag shows
+  where it would go and seeks on release. The wheel over them zooms.
+  While today is shown, its spans are read again every 10 s. Playing past
+  midnight moves the page to the next day.
 - **An event's pictures**: with the pointer on an event the camera sent
   pictures with (a NETIP camera's AI push: a plate, a person, a face;
   [recording.md](recording.md#event-images)), a card over the video's
@@ -978,16 +1020,32 @@ recordings ([recording.md](recording.md)) on the screen. It needs the
   shows for a moment. The cameras play on one clock: one whose video has
   not been read yet holds the others.
 
+![The events: Motion unchecked](../tests/ui/playback_filter.png)
+![The scissors, a start and an end](../tests/ui/playback_scissors.png)
 ![Zoomed to one hour](../tests/ui/playback_zoom.png)
 ![The pointer on CAM2's plate: the car and the plate the camera sent](../tests/ui/playback_card.png)
 
-Keys (the help, F1, lists them): **Left**/**Right** back or on 10 s
-(**Shift** a minute), **Space** pause and play, **+**/**-** faster,
-slower, **,**/**.** a picture back, on, **Home**/**End** the day's start
-and its last video, **PgUp**/**PgDn** the day before, after, **I**/**O**
-In and Out, **S** snapshot, **A** sound, **Z** the next zoom, **Up**/**Down** zoom on
-the timeline when it has the focus, **Esc** back. The arrows keep moving
-in the calendar and the camera list when one of them has the focus.
+Keys (the help, F1, lists them):
+
+| Key | |
+|---|---|
+| **Space** | play, pause |
+| **Left** / **Right** | back, on 10 s (**Shift**: a minute) |
+| **+** / **-** | faster, slower |
+| **R** | backwards, and forwards again |
+| **X** | stop |
+| **[** / **]** | the previous, next fragment |
+| **,** / **.** | a picture back, on |
+| **Home** / **End** | the day's start, its last video |
+| **PgUp** / **PgDn** | the day before, after |
+| **I** / **O** | the scissors' start, end from the clock |
+| **A** | the sound on, off |
+| **S** | snapshot |
+| **Z** | the next zoom; **Up**/**Down** zoom when the tracks have the focus |
+| **Esc** | close a list or the calendar; back |
+
+The arrows keep moving among the camera squares and in the calendar when
+one of them has the focus; a scissors' field takes what is typed.
 
 What the page shows comes from `ui_play_src_t` (`src/ui/ui_play.h`),
 filled by `src/app/ui_play_bridge.c`, never from the disk on the UI

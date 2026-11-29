@@ -11,18 +11,19 @@
 
 const char *const alarm_src_keys[ALARM_SRC_N + 1] = {
     "motion", "human", "face", "vehicle", "line_crossing", "intrusion", "video_loss", "tamper", "alarm_input",
-    "other", "camera_offline", "disk_full", "disk_error", "no_disk", "rec_failed", "net_down", "ip_conflict",
+    "other", "animal", "camera_offline", "disk_full", "disk_error", "no_disk", "rec_failed", "net_down", "ip_conflict",
     "login_lockout", "plate", NULL,
 };
 
 const char *const alarm_src_labels[ALARM_SRC_N] = {
     "Motion", "Human", "Face", "Vehicle", "Line crossing", "Intrusion", "Video loss", "Tamper", "Alarm input",
-    "Other alarm", "Camera offline", "Disk full", "Disk error", "No disk", "Recording failed",
+    "Other alarm", "Animal", "Camera offline", "Disk full", "Disk error", "No disk", "Recording failed",
     "Network cable unplugged", "IP address conflict", "Logins locked out", "Listed plate",
 };
 
 _Static_assert((int)CH_EV_TYPES == (int)ALARM_SRC_CAMERA_OFFLINE && (1u << ALARM_SRC_VIDEO_LOSS) == CH_EV_VIDEO_LOSS &&
-                   (1u << ALARM_SRC_OTHER) == CH_EV_OTHER && (1u << ALARM_SRC_LINE) == CH_EV_LINE,
+                   (1u << ALARM_SRC_OTHER) == CH_EV_OTHER && (1u << ALARM_SRC_LINE) == CH_EV_LINE &&
+                   (1u << ALARM_SRC_ANIMAL) == CH_EV_ANIMAL,
                "the camera events come first, by their bit");
 
 const char *alarm_src_name(int src) { return src >= 0 && src < ALARM_SRC_N ? alarm_src_keys[src] : NULL; }

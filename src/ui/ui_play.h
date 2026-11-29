@@ -1,25 +1,30 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* ui_play.h — PLAYBACK: recordings on the recorder's screen.
  *
- *   video      one camera large, or two to four in a 2x2 grid (the
- *              decoders: four on the SSR621Q); the live view is hidden
- *              and gives its decoders over while the page is open, and is
- *              back the moment it closes (recording never stops)
- *   calendar   a month (ui_calendar.h), the days with video of the chosen
- *              cameras marked; a click chooses the day
- *   cameras    a numbered square per channel, eight to a row; up to
- *              UI_PLAY_MAX at once, each main, sub or automatic (one
- *              camera: main; more: the sub-stream where it was recorded),
- *              chosen for the chosen tile's camera by Stream
- *   transport  play/pause, slower and faster (1/4x .. 4x every picture;
- *              8x .. 64x and backwards keyframes only), a picture back and
- *              forward when paused, the clock, Snapshot, In/Out and Back up
- *              (In..Out of the chosen tile's camera to BACKUP's jobs)
- *   timeline   the day: each camera's recorded spans, its events in their
- *              type's colour, the playhead; 24 h, 6 h, 1 h or 10 min wide;
- *              a click or a drag seeks; an event the camera sent pictures
- *              with (a plate, a person) shows them in a card above it while
- *              the pointer is on it
+ *   cameras    in the header: a numbered square per channel; up to
+ *              UI_PLAY_MAX at once
+ *   video      the whole width and what the controls and the tracks
+ *              leave: one camera, or two to four in a 2x2 grid (the
+ *              decoders: four on the SSR621Q); nothing written over it but
+ *              a tile's state. The live view is hidden and gives its
+ *              decoders over while the page is open, and is back the
+ *              moment it closes (recording never stops)
+ *   controls   one bar: play/pause, stop, backwards, the previous and next
+ *              fragment, slower, faster and the speed (1/4x .. 4x every
+ *              picture; 8x .. 64x every picture while the decoder keeps
+ *              up, else keyframes, said; 128x and backwards keyframes);
+ *              the sound (mute, muted at each opening, and a volume); the
+ *              scissors (a start and an end, Save: to BACKUP's jobs); the
+ *              chosen tile's stream (Auto, Main, Sub); the events shown;
+ *              snapshot; the timeline's zoom; the day (a calendar) and the
+ *              clock
+ *   zoom       digital zoom of a tile (ui_zoom.h): the wheel over it, an
+ *              area drawn in the 1-camera view, a chip for 1x, Esc
+ *   tracks     four, one bar each: the recording green, its events over
+ *              it in their kind's colour (UI_PLAY_K_*), the playhead; 24 h,
+ *              6 h, 1 h or 10 min wide; a click or a drag seeks; an event
+ *              the camera sent pictures with (a plate, a person) shows
+ *              them in a card above it while the pointer is on it
  *
  * What it shows and plays comes from the app (src/app/ui_play_bridge.c,
  * on the core's playback.h and the recording store), never from the
@@ -49,11 +54,19 @@ typedef struct {
     long long from_ms, to_ms;           /* Unix ms */
 } ui_play_span_t;
 
+/* What a track's bar shows, drawn in this order, each over the one
+ * before: the recording, then the events' kinds (the bridge maps the
+ * store's types onto them: docs/ui.md, Playback). */
+enum { UI_PLAY_K_REC, UI_PLAY_K_ALARM, UI_PLAY_K_MOTION, UI_PLAY_K_VEHICLE, UI_PLAY_K_HUMAN, UI_PLAY_K_ANIMAL,
+       UI_PLAY_K_N };
+#define UI_PLAY_K_ALL ((1u << UI_PLAY_K_N) - 1)
+
 typedef struct {
     long long t_ms;
     int       dur_ms;
-    int       ch;                       /* 0-based; -1 the recorder */
-    int       type;                     /* bit of UI_EV_* (0 motion .. 9 other), 10 disk */
+    int       ch;                       /* 0-based; -1 the recorder (every track) */
+    int       type;                     /* the store's REC_EV_* - 1: 0 motion .. 9 other, 10 disk, 12 animal */
+    int       kind;                     /* UI_PLAY_K_* */
     int       plate;                    /* a licence plate read (type: vehicle) */
     char      text[24];                 /* the plate, as the screen draws it; "" */
     unsigned long long img;             /* the pictures the camera sent with it (ui_ai_image_t); 0 none */
@@ -75,6 +88,7 @@ enum { UI_PLAY_T_OFF, UI_PLAY_T_READING, UI_PLAY_T_SHOWING, UI_PLAY_T_NONE, UI_P
 
 typedef struct {
     int       running, paused, speed, keyframes, at_end;
+    int       fell_back;                /* keyframes: every picture could not keep up at this speed */
     long long pos_ms;
     unsigned  gap_seq;                  /* +1 at each gap jumped (to gap_to_ms) */
     long long gap_to_ms;
@@ -118,6 +132,12 @@ typedef struct ui_play_src {
      * camera's (one at a time; the live one is back when the page closes);
      * on 0: none. 0, or -1 (no sound output on this board). NULL: none. */
     int  (*audio)(int slot, int on);
+    /* That sound's volume, 0..100 % of the output's. NULL: none. */
+    void (*volume)(int pct);
+    /* Track `slot`'s tile shows part `z` of its picture (ui_zoom.h's
+     * units), NULL 1x (hal_display_set_zoom). NULL: the platform cannot
+     * crop, no zoom offered. */
+    void (*zoom)(int slot, const ui_rect_t *z);
     /* Camera `ch`'s `stream` played in its own live tile `r` (screen
      * pixels) from `at_ms`, at 1x: that channel's decoder and window lent,
      * the other tiles live (the live view's quick playback). Then seek,

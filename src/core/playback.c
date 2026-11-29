@@ -34,15 +34,10 @@
 
 enum { M_NORMAL, M_KEY_FWD, M_KEY_REV };
 
-const int play_speeds[] = { -256, -128, -64, -32, -16, -8, -4, 1, 2, 4, 8, 16, 32, 64, 128, 256 };
+const int play_speeds[] = { -512, -256, -128, -64, -32, -16, -8, -4, 1, 2, 4, 8, 16, 32, 64, 128, 256, 512 };
 const int play_n_speeds = (int)(sizeof play_speeds / sizeof play_speeds[0]);
 
-int play_speed_keys(int speed) { return speed < 0 || speed > 4 * PLAY_Q; }
-
-static int mode_of(int speed)
-{
-    return speed < 0 ? M_KEY_REV : play_speed_keys(speed) ? M_KEY_FWD : M_NORMAL;
-}
+int play_speed_keys(int speed) { return speed < 0 || speed > PLAY_FULL_MAX; }
 
 int play_speed_step(int speed, int dir)
 {
@@ -140,7 +135,20 @@ struct play {
     int             at_end;
     unsigned        gap_seq;
     uint64_t        gap_from, gap_to;
+    /* Every picture at a speed past 4x: measured from the first picture
+     * sent (full_t0 0: not yet), against the clock the speed would give. */
+    uint64_t        full_t0, full_pos0, behind;
+    int             refused;            /* sends the decoders refused meanwhile */
+    int             full_fail;          /* the slowest speed every picture fell behind at; 0 none */
 };
+
+/* How an epoch at `speed` reads (locked). */
+static int mode_of(const play_t *p, int speed)
+{
+    if (speed < 0) return M_KEY_REV;
+    if (play_speed_keys(speed) || (speed > 4 * PLAY_Q && p->full_fail && speed >= p->full_fail)) return M_KEY_FWD;
+    return M_NORMAL;
+}
 
 /* ---- the clock ----------------------------------------------------------------------------- */
 
@@ -217,6 +225,8 @@ static void new_epoch(play_t *p, uint64_t at, int mode)
     p->pos = at;
     p->at_end = 0;
     p->last_now = now_us(p);
+    p->full_t0 = 0;
+    p->behind = 0;
     for (int i = 0; i < p->n; ++i) {
         track_t *t = &p->t[i];
         q_clear(t);
@@ -577,7 +587,7 @@ static void *reader(void *arg)
 
 /* ---- feeding --------------------------------------------------------------------------- */
 
-enum { FED_DROPPED, FED_SENT, FED_NODEC };
+enum { FED_DROPPED, FED_SENT, FED_NODEC, FED_REFUSED };
 
 /* One access unit to track i's decoder, unlocked (the feeder's fields
  * only); the decoder opened for its format at a keyframe. */
@@ -609,7 +619,7 @@ static int feed_one(play_t *p, int i, const pau_t *a)
     if (p->ops.send(p->ops.user, i, &au) < 0) {
         /* A picture lost breaks the references up to the next keyframe. */
         t->need_key = 1;
-        return FED_DROPPED;
+        return FED_REFUSED;
     }
     t->need_key = 0;
     return FED_SENT;
@@ -670,6 +680,35 @@ static uint64_t step_target(const play_t *p)
     return best;
 }
 
+/* Every picture at a fast speed, `newest` the latest sent: how far the
+ * pictures trail the clock the speed would give since the first one, in
+ * real time. Past PLAY_BEHIND_US (the decoders' sends block while they
+ * lag; a reader that cannot keep up holds the clock), or with
+ * PLAY_REFUSED_MAX pictures refused, this speed and the faster ones go
+ * to keyframes from the clock: 1 (a new epoch), else 0. Locked. */
+static int full_behind(play_t *p, uint64_t newest, int a)
+{
+    uint64_t now = now_us(p);
+    if (!p->full_t0) {
+        p->full_t0 = now;
+        p->full_pos0 = newest;
+        p->refused = 0;
+        p->behind = 0;
+        return 0;
+    }
+    uint64_t ideal = p->full_pos0 + (now - p->full_t0) * (uint64_t)a / PLAY_Q;
+    p->behind = ideal > newest ? (ideal - newest) * PLAY_Q / (uint64_t)a : 0;
+    if (p->behind <= PLAY_BEHIND_US && p->refused < PLAY_REFUSED_MAX) return 0;
+    char sp[16];
+    play_speed_text(p->speed, sp, sizeof sp);
+    double secs = (double)(now - p->full_t0) / 1e6;
+    vg_log("playback: %s: every picture fell %.1f s behind in %.1f s (%d refused by a decoder): keyframes at %s and "
+           "faster", sp, (double)p->behind / 1e6, secs, p->refused, sp);
+    if (!p->full_fail || p->speed < p->full_fail) p->full_fail = p->speed;
+    new_epoch(p, p->pos, M_KEY_FWD);
+    return 1;
+}
+
 static void *feeder(void *arg)
 {
     play_t *p = arg;
@@ -716,6 +755,7 @@ static void *feeder(void *arg)
          * reached the clock holds it there. */
         uint64_t bound = target;
         int gated = 0, again = 0;
+        int fast = moving && p->mode == M_NORMAL && a > 4 * PLAY_Q;
         for (int i = 0; i < p->n && !again; ++i) {
             track_t *t = &p->t[i];
             pau_t *au;
@@ -729,7 +769,8 @@ static void *feeder(void *arg)
                     again = 1;
                     break;
                 }
-                if (r != FED_DROPPED) t->nodec = r == FED_NODEC;
+                if (r == FED_SENT || r == FED_NODEC) t->nodec = r == FED_NODEC;
+                if (r == FED_REFUSED) ++p->refused;
                 if (r == FED_SENT) {
                     t->gop_idx = au->key ? 0 : t->gop_idx + 1;
                     if (t->step_pending && !t->step_sent++) t->step_first = au->dts;
@@ -740,6 +781,13 @@ static void *feeder(void *arg)
                     t->shown_codec = au->codec;
                     t->shown_w = au->si.width;
                     t->shown_h = au->si.height;
+                }
+                /* Measured with every picture: a slow decoder keeps this
+                 * loop going while the clock runs away. */
+                if (fast && r == FED_SENT && full_behind(p, au->dts, a)) {
+                    free(au);
+                    again = 1;
+                    break;
                 }
                 free(au);
                 pthread_cond_broadcast(&p->rd_cv);      /* room in the queue */
@@ -785,6 +833,7 @@ static void *feeder(void *arg)
                 p->gap_to = nd;
                 ++p->gap_seq;
                 p->pos = nd;
+                p->full_t0 = 0;             /* measured again from the video after it */
                 continue;
             }
         }
@@ -880,7 +929,8 @@ int play_start(play_t *p, const play_track_t *tr, int n, uint64_t at_us, int spe
     p->paused = paused;
     p->steps = 0;
     p->gap_seq = 0;
-    new_epoch(p, at_us, paused ? M_NORMAL : mode_of(p->speed));
+    p->full_fail = 0;                   /* other tracks: every picture tried again */
+    new_epoch(p, at_us, paused ? M_NORMAL : mode_of(p, p->speed));
     pthread_mutex_unlock(&p->mu);
     if (pthread_create(&p->rd_th, NULL, reader, p) != 0) return -1;
     if (pthread_create(&p->fd_th, NULL, feeder, p) != 0) {
@@ -906,7 +956,7 @@ void play_seek(play_t *p, uint64_t at_us)
 {
     pthread_mutex_lock(&p->mu);
     steps_forget(p);
-    if (p->n) new_epoch(p, at_us, p->paused ? M_NORMAL : mode_of(p->speed));
+    if (p->n) new_epoch(p, at_us, p->paused ? M_NORMAL : mode_of(p, p->speed));
     pthread_mutex_unlock(&p->mu);
 }
 
@@ -916,7 +966,8 @@ void play_set_speed(play_t *p, int speed)
     pthread_mutex_lock(&p->mu);
     p->speed = speed;
     p->last_now = now_us(p);
-    if (p->n && !p->paused && mode_of(speed) != p->mode) new_epoch(p, p->pos, mode_of(speed));
+    p->full_t0 = 0;
+    if (p->n && !p->paused && mode_of(p, speed) != p->mode) new_epoch(p, p->pos, mode_of(p, speed));
     pthread_cond_broadcast(&p->fd_cv);
     pthread_cond_broadcast(&p->rd_cv);
     pthread_mutex_unlock(&p->mu);
@@ -931,7 +982,8 @@ void play_pause(play_t *p, int on)
         p->paused = on;
         p->steps = 0;
         p->last_now = now_us(p);
-        if (p->n && !on && mode_of(p->speed) != p->mode) new_epoch(p, p->pos, mode_of(p->speed));
+        p->full_t0 = 0;
+        if (p->n && !on && mode_of(p, p->speed) != p->mode) new_epoch(p, p->pos, mode_of(p, p->speed));
         pthread_cond_broadcast(&p->fd_cv);
     }
     pthread_mutex_unlock(&p->mu);
@@ -991,6 +1043,8 @@ void play_status(play_t *p, play_status_t *st)
     st->paused = p->paused;
     st->speed = p->speed;
     st->keyframes = p->mode != M_NORMAL;
+    st->fell_back = p->mode == M_KEY_FWD && !play_speed_keys(p->speed) && p->speed > 4 * PLAY_Q;
+    st->behind_ms = p->mode == M_NORMAL && p->speed > 4 * PLAY_Q ? (unsigned)(p->behind / 1000) : 0;
     st->pos_us = p->pos;
     st->at_end = p->at_end;
     st->gap_seq = p->gap_seq;
@@ -1000,7 +1054,9 @@ void play_status(play_t *p, play_status_t *st)
     int dir = p->mode == M_KEY_REV ? -1 : 1;
     for (int i = 0; i < p->n; ++i) {
         const track_t *t = &p->t[i];
-        uint64_t hold = p->mode == M_NORMAL ? 1500000 + 2 * t->last_dur : 3 * key_step(p->speed) + 1000000;
+        /* At a fast speed every picture is that much video further on. */
+        uint64_t fast = p->speed > PLAY_Q ? (uint64_t)p->speed / PLAY_Q : 1;
+        uint64_t hold = p->mode == M_NORMAL ? (1500000 + 2 * t->last_dur) * fast : 3 * key_step(p->speed) + 1000000;
         st->t[i].tr = t->tr;
         st->t[i].codec = t->shown_codec;
         st->t[i].width = t->shown_w;

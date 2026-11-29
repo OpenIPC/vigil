@@ -22,10 +22,17 @@
  *            recorded video of any of them.
  *
  * Speeds are in quarters (PLAY_Q = 1x): 1/4x to 4x are paced decoding of
- * every picture; faster, and every reverse speed, only the keyframe each
- * fragment starts with is read and decoded, at most PLAY_KEYS_PER_S a
- * second per track (the keyframes in between are skipped), the clock
- * running at the speed. Paused, a step forward decodes the next picture;
+ * every picture. 8x to PLAY_FULL_MAX (64x) try every picture too, as fast
+ * as the clock wants them (a timelapse rather than jumps); the feeder
+ * measures how far the pictures trail the clock (in real time: the
+ * decoders' sends block while they lag, and a reader that cannot keep up
+ * holds the clock), and past PLAY_BEHIND_US, or after a few pictures the
+ * decoder refused, that speed and the faster ones fall back to keyframes
+ * (play_status_t.fell_back) until the tracks change. Faster than
+ * PLAY_FULL_MAX, and every reverse speed, only the keyframe each fragment
+ * starts with is read and decoded, at most PLAY_KEYS_PER_S a second per
+ * track (the keyframes in between are skipped), the clock running at the
+ * speed. Paused, a step forward decodes the next picture;
  * a step back decodes from the keyframe before the previous picture up
  * to it (the decoders show those pictures as they come, fast: the
  * platforms decode nothing without putting it on the screen).
@@ -54,6 +61,9 @@
 #define PLAY_Q           4              /* 1x */
 #define PLAY_KEYS_PER_S  8              /* keyframes a second per track at the fast speeds */
 #define PLAY_GAP_US      2000000        /* nothing for this long on any track: jump over it */
+#define PLAY_FULL_MAX    (64 * PLAY_Q)  /* the fastest tried with every picture */
+#define PLAY_BEHIND_US   1000000        /* every picture this far behind the clock (real time): keyframes */
+#define PLAY_REFUSED_MAX 3              /* ... or this many refused by a decoder at a fast speed */
 
 /* Where the pictures go: a decoder per track (`slot` 0..PLAY_TRACKS-1),
  * opened again when a track's format changes (the app's: the HAL's
@@ -92,6 +102,8 @@ typedef struct {
     int      running, paused;
     int      speed;                     /* quarters; < 0 reverse */
     int      keyframes;                 /* only keyframes now */
+    int      fell_back;                 /* ... because every picture could not keep up at this speed */
+    unsigned behind_ms;                 /* every picture at a fast speed: how far behind the clock, real time */
     uint64_t pos_us;                    /* the clock, UTC microseconds */
     int      at_end;                    /* nothing more that way (for now: recording goes on) */
     unsigned gap_seq;                   /* +1 at each jump over a gap */
@@ -140,7 +152,7 @@ extern const int play_speeds[];
 extern const int play_n_speeds;
 /* The speed after `speed` (dir > 0) or before it in play_speeds. */
 int  play_speed_step(int speed, int dir);
-/* Only keyframes at this speed. */
+/* Only keyframes at this speed, always (reverse, faster than PLAY_FULL_MAX). */
 int  play_speed_keys(int speed);
 /* "1x", "1/4x", "-8x". */
 void play_speed_text(int speed, char *out, size_t cap);
