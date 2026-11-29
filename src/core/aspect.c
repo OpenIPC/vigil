@@ -164,3 +164,68 @@ void aspect_scaled_size(unsigned src_w, unsigned src_h, unsigned want_w, unsigne
     *out_w = scaled1(src_w, want_w, align, max_shrink);
     *out_h = scaled1(src_h, want_h, align, max_shrink);
 }
+
+int aspect_zoomed(const vg_rect_t *z)
+{
+    return z && z->w > 0 && z->h > 0 && (z->x > 0 || z->y > 0 || z->w < VG_ZOOM_ONE || z->h < VG_ZOOM_ONE);
+}
+
+static long long round_to(long long v, long long a) { return (v >= 0 ? v + a / 2 : v - a / 2) / a * a; }
+static long long down_to(long long v, long long a) { return (v >= 0 ? v : v - a + 1) / a * a; }
+static long long up_to(long long v, long long a) { return down_to(v + a - 1, a); }
+
+/* [lo, hi) of at least `a`, multiples of `a`, inside [min, max) (made
+ * multiples of `a` inwards) where that has room. */
+static void span_fit(long long *lo, long long *hi, long long min, long long max, long long a)
+{
+    min = up_to(min, a);
+    max = down_to(max, a);
+    *lo = round_to(*lo, a);
+    *hi = round_to(*hi, a);
+    if (*lo < min) *lo = min;
+    if (*hi > max) *hi = max;
+    if (*hi - *lo < a) {
+        if (*lo + a <= max) *hi = *lo + a;
+        else *lo = (*hi = max) - a;
+    }
+    if (*lo < min) *lo = min;                       /* a span narrower than `a`: all of it */
+}
+
+/* One dimension of aspect_zoom: tile [t0, t0+tl), window [w0, w0+wl),
+ * source part [s0, s0+sl), zoom [z0, z0+zl) of VG_ZOOM_ONE. */
+static void zoom1(long long t0, long long tl, long long w0, long long wl, long long s0, long long sl, long long z0,
+                  long long zl, long long align, int *wo, int *wlo, int *so, int *slo)
+{
+    /* in 1/VG_ZOOM_ONE pixels of the tile */
+    long long a = t0 * VG_ZOOM_ONE + z0 * tl, b = a + zl * tl;
+    long long p = w0 * VG_ZOOM_ONE, q = (w0 + wl) * VG_ZOOM_ONE;
+    long long i0 = a > p ? a : p, i1 = b < q ? b : q;
+    if (i1 <= i0) i0 = i1 = b <= p ? p : q;         /* only bars: the picture's nearest edge */
+    long long x0 = t0 + (i0 - a) * tl / (b - a), x1 = t0 + (i1 - a) * tl / (b - a);
+    long long y0 = s0 + (i0 - p) * sl / (q - p), y1 = s0 + (i1 - p) * sl / (q - p);
+    span_fit(&x0, &x1, t0, t0 + tl, align);
+    span_fit(&y0, &y1, s0, s0 + sl, align);
+    *wo = (int)x0;
+    *wlo = (int)(x1 - x0);
+    *so = (int)y0;
+    *slo = (int)(y1 - y0);
+}
+
+int aspect_zoom(const vg_rect_t *t, const vg_rect_t *win, const vg_rect_t *src, const vg_rect_t *z, unsigned align,
+                vg_rect_t *win_out, vg_rect_t *src_out)
+{
+    *win_out = *win;
+    *src_out = *src;
+    if (!aspect_zoomed(z) || t->w <= 0 || t->h <= 0 || win->w <= 0 || win->h <= 0 || src->w <= 0 || src->h <= 0)
+        return 0;
+    if (!align) align = 1;
+    long long zx = z->x < 0 ? 0 : z->x, zy = z->y < 0 ? 0 : z->y;
+    long long zw = z->w > VG_ZOOM_ONE ? VG_ZOOM_ONE : z->w, zh = z->h > VG_ZOOM_ONE ? VG_ZOOM_ONE : z->h;
+    if (zx + zw > VG_ZOOM_ONE) zx = VG_ZOOM_ONE - zw;
+    if (zy + zh > VG_ZOOM_ONE) zy = VG_ZOOM_ONE - zh;
+    zoom1(t->x, t->w, win->x, win->w, src->x, src->w, zx, zw, align, &win_out->x, &win_out->w, &src_out->x,
+          &src_out->w);
+    zoom1(t->y, t->h, win->y, win->h, src->y, src->h, zy, zh, align, &win_out->y, &win_out->h, &src_out->y,
+          &src_out->h);
+    return 1;
+}
