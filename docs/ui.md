@@ -829,8 +829,9 @@ sub-pages.
 configured one), the stream (main or sub), **All recordings** or only
 **events** (any, or one type: the windows around them, 5 s before and
 10 s after), the days on a calendar (the days with video of the cameras
-chosen underlined in the accent colour, today outlined; a click picks a
-day, a second click the last day of a range), the hours (From, To,
+chosen filled with the accent colour, the days picked outlined in white,
+today in grey; a click picks a day, a second click the last day of a
+range), the hours (From, To,
 HH:MM), and **Search**. On the right, what was found: a row per
 recorded span (camera, date once per day, start and end, length, size
 from the chunk table), all ticked at first; a click on a row ticks or
@@ -921,7 +922,8 @@ recordings ([recording.md](recording.md)) on the screen. It needs the
   the recordings**; with no decoder to be had, **No decoder free** (asked
   for again); recorded on a disk that is offline now, **Disk offline**. A click on a tile makes it the one Snapshot takes.
 - **Calendar**: a month, the days with video of the chosen cameras
-  underlined in the accent, today outlined, the day shown lit; a click on
+  filled with the accent, the day shown outlined in white, today in grey;
+  a click on
   a day plays it from its first video. The arrows change the month.
   (`ui_calendar.c`, which BACKUP's search uses too.)
 - **Cameras**: a square per channel with its number, eight to a row up

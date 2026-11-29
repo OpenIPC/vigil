@@ -68,10 +68,13 @@ static void build(ui_cal_t *c)
         int in = c->from && ymd >= c->from && ymd <= (c->to ? c->to : c->from), rec = (c->marks >> (d - 1)) & 1;
         if (in) lv_obj_add_state(b, LV_STATE_CHECKED);
         else lv_obj_remove_state(b, LV_STATE_CHECKED);
-        /* A day with video: the accent underneath it. */
-        lv_obj_set_style_border_side(b, LV_BORDER_SIDE_BOTTOM, 0);
-        lv_obj_set_style_border_width(b, rec ? 3 : 0, 0);
-        lv_obj_set_style_border_color(b, in ? UI_C(TEXT) : UI_C(ACCENT), 0);
+        /* A day with video: filled with the accent. The day (or days)
+         * chosen: outlined, with video or without. */
+        if (rec) lv_obj_set_style_bg_color(b, UI_C(ACCENT), 0);
+        else lv_obj_remove_local_style_prop(b, LV_STYLE_BG_COLOR, 0);
+        lv_obj_set_style_border_side(b, LV_BORDER_SIDE_FULL, 0);
+        lv_obj_set_style_border_width(b, in ? 2 : 0, 0);
+        lv_obj_set_style_border_color(b, UI_C(TEXT), 0);
         lv_obj_set_style_text_color(ui_btn_label(b), rec || in ? UI_C(TEXT) : UI_C(TEXT2), 0);
         lv_obj_set_style_outline_width(b, ymd == c->today ? 1 : 0, 0);
         lv_obj_set_style_outline_color(b, UI_C(TEXT2), 0);
@@ -170,11 +173,10 @@ ui_cal_t *ui_cal_create(lv_obj_t *parent, lv_group_t *grp, int cell_w, int cell_
         lv_obj_set_size(b, cell_w, cell_h);
         lv_obj_set_style_min_height(b, 0, 0);
         lv_obj_set_style_pad_all(b, 0, 0);
-        /* lit while chosen, under the pointer too */
-        lv_obj_set_style_bg_color(b, UI_C(ACCENT), LV_STATE_CHECKED);
-        lv_obj_set_style_bg_opa(b, LV_OPA_COVER, LV_STATE_CHECKED);
-        lv_obj_set_style_bg_color(b, UI_C(ACCENT), LV_STATE_CHECKED | LV_STATE_HOVERED);
-        lv_obj_set_style_bg_opa(b, LV_OPA_COVER, LV_STATE_CHECKED | LV_STATE_HOVERED);
+        /* chosen: the outline refresh() gives it, not a fill (the fill
+         * says the day has video) */
+        lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+        lv_obj_remove_style(b, &ui_st_btn_checked, LV_STATE_CHECKED);
         lv_obj_add_event_cb(b, day_cb, LV_EVENT_CLICKED, c);
         c->day[i] = b;
     }
