@@ -1377,6 +1377,13 @@ static int slot_start(int i, const channels_config_t *cfg)
     if (g_have_tiles && hal_caps()->display && !c->self_displayed && g_tiles[i].w > 0 && !lent(i))
         hal_display_set_tile(i, &g_tiles[i]);
     view_set(c, i);
+    /* Active before its first session starts: that session's pictures
+     * reach the web's live view at once, and the status they are sent
+     * with (the camera's name) must be this channel's, not an empty
+     * slot's (a track named "" right after a restart). */
+    pthread_mutex_lock(c->lock);
+    c->active = 1;
+    pthread_mutex_unlock(c->lock);
     if (sess_start(c, S_MAIN, url) < 0) {
         vg_log("CAM%d: cannot start its thread", i + 1);
         slot_teardown(c);
@@ -1387,9 +1394,6 @@ static int slot_start(int i, const channels_config_t *cfg)
      * picture is there the moment a tile wants it. */
     if (c->sub_url[0] && sess_start(c, S_SUB, c->sub_url) < 0)
         vg_log("CAM%d: cannot start its sub-stream", i + 1);
-    pthread_mutex_lock(c->lock);
-    c->active = 1;
-    pthread_mutex_unlock(c->lock);
     return 0;
 }
 
