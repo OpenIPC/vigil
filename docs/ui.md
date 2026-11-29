@@ -430,7 +430,16 @@ searches), Cameras (vigild's connections to them), Alarms and events.
 Standard shows its values greyed; Custom makes them editable. Saved, it
 applies at once: new connections, the cameras' sessions and open
 WebSockets are marked again; an open web page or API connection keeps its
-mark until it reconnects. *P2P*: vigil has none, said so.
+mark until it reconnects. *P2P*: the Camex networks this recorder joins
+(`p2p`, [p2p.md](p2p.md)): a table of name, server and the state of each
+one's camex client (connected with the tunnel's interface and address,
+connecting, camex's error and the seconds to the next start, off, not
+available), refreshed every second; under it the selected one's client
+ID, mesh peers (direct or via the server) and restarts; Add, Edit and
+Remove, Remove asked first. Add and Edit open a window: Name, Server,
+Port, Network name (dots; left as it is, the stored one is kept), Server
+key, Client ID (both optional), Enabled. Without camex on the image the
+page says P2P is not available.
 
 **Storage** (also the context menu's Record). *Basic*: when the disk is
 full (Overwrite: the oldest recordings make room; Stop: recording stops

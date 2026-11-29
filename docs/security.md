@@ -7,7 +7,7 @@ encrypted with AES-256-GCM under one key that lives in a file of its own.
 | What | File | Kept as |
 |---|---|---|
 | The cameras' passwords (in `cameras[].url` and `sub_url`) | `/etc/vigil.yaml` | sealed, inside the URL: `rtsp://admin:enc:v1:…@10.0.0.2/stream` |
-| `smtp.password`, `ddns.password`, `nas[].password` | `/etc/vigil.yaml` | sealed: `password: "enc:v1:…"` |
+| `smtp.password`, `ddns.password`, `nas[].password`, `p2p[].network` (a Camex network's name is its key) | `/etc/vigil.yaml` | sealed: `password: "enc:v1:…"`, `network: "enc:v1:…"` |
 | vigil's users' passwords | `/etc/vigil.users.yaml` (`api.users`) | a `crypt(3)` hash (`password`) **and** sealed (`password_enc`) |
 | The system account's (`root`) password | `/etc/shadow` (`api.shadow`), and `/etc/vigil.users.yaml` | a `crypt(3)` hash in the shadow file; sealed in the users file's `system` section |
 | The key | `/etc/vigil.key` (beside the configuration file: `dirname(-f)/vigil.key`) | 64 hex digits, mode 0600 |
@@ -79,6 +79,11 @@ vigil's own export never contains the key (below).
 The HTTP API never returns a password, a hash or a sealed value
 (`"***"` for a set password, `"password_set": true` for users); passwords
 never appear in vigild's log.
+
+A Camex network's name reaches its camex client on the command line, the
+only way camex takes it; camex overwrites it there with `x` as it starts.
+In that moment `ps` could read it, but on the recorder every process is
+root's, who can read `vigil.key` anyway ([p2p.md](p2p.md#the-network-name)).
 
 **Not protected:** anyone with root on the board, or a dump of its flash.
 The SoCs vigil runs on have no secure key storage, so the key sits on the
