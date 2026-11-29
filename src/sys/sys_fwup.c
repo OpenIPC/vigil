@@ -125,6 +125,11 @@ void fw_manifest_url(const fw_build_t *cur, char *out, size_t cap)
     snprintf(out, cap, "https://openipc.github.io/%s/manifest.flat", repo);
 }
 
+int fw_url_ok(const char *url, int local)
+{
+    return !strncmp(url, "https://", 8) || (local && !strncmp(url, "file://", 7));
+}
+
 /* "<model>_<the platform past its SoC>", sysupgrade's manifest key. */
 static void key_for(const fw_build_t *cur, const char *model, char *out, size_t cap)
 {
