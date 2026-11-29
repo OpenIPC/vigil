@@ -586,11 +586,18 @@ built in; another family would cost the firmware's flash). Backgrounds are
 the video), **None** (hard-edged, no outline) and **Box** (the opaque chip
 of earlier versions). A save applies to the live view at once.
 
-**Operation.** A settings screen: Information, Upgrade, then the
+**Operation.** A settings screen: Information, Bitrate, Upgrade, then the
 configuration's Export, Import and Factory reset (above), and Logs
 (below). *Information*: what the box is and how it is doing, read
 only (platform, version, uptime, memory, storage, refreshed every second),
-and Channel info. *Upgrade*: the firmware (docs/management.md, "Firmware
+and Channel info. *Bitrate*: a row per channel: its main and sub-stream's
+resolution, its state (Connected, Connecting, Offline, the error), and
+what its streams bring in together (the core's 2 s average, refreshed
+every 2 s), with the sum under the table.
+
+![Operation, Bitrate](../tests/ui/operation_bitrate.png)
+
+*Upgrade*: the firmware (docs/management.md, "Firmware
 upgrade"). At the top what runs (its build, version, platform and SoC,
 the build's date). **Online**: Check online reads OpenIPC's build index
 for this board, then says whether a newer build is out and offers the
