@@ -702,7 +702,8 @@ static const schema_field_t alarm_rule_fields[] = {
       .live = 1, .label = "Alarm",
       .help = "A camera's event (motion, human, face, vehicle, line_crossing, intrusion, video_loss, tamper, "
               "alarm_input, other) or the recorder's own: camera_offline, disk_full, disk_error, no_disk, "
-              "rec_failed, net_down (the Ethernet cable out), ip_conflict, login_lockout." },
+              "rec_failed, net_down (the Ethernet cable out), ip_conflict, login_lockout; plate: a camera read a "
+              "licence plate of alarm_actions.plates." },
     { .key = "camera", INT(config_alarm_rule_t, camera), .def_int = 0, .min = 0, .max = CHANNEL_MAX, .live = 1,
       .label = "Camera",
       .help = "CAMn the rule is for; 0: every camera (a camera's own rule comes first). The recorder's own "

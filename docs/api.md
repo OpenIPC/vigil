@@ -74,7 +74,8 @@ defaults, commented.
 | `cameras[].name` | string, ≤ 31 | `""` | Shown in the status and on the tile instead of the host. |
 | `cameras[].enabled` | boolean | `true` | A disabled camera keeps its tile (and its CAMn number), empty. |
 | `cameras[].sub_url` | string | `""` | The sub-stream for small tiles; empty: derived for NETIP, else the main stream. |
-| `cameras[].events` | `auto`, `netip`, `onvif`, `off` | `auto` | Where the camera's events come from ([Camera events](#camera-events)): `auto` NETIP alarms for a `netip://` camera, else ONVIF events if it has them. Changes without reconnecting the streams. |
+| `cameras[].events` | `auto`, `netip`, `onvif`, `majestic`, `off` | `auto` | Where the camera's events come from ([Camera events](#camera-events)): `auto` NETIP alarms for a `netip://` camera, else ONVIF events if it has them; `majestic` as `auto`, and the licence plates of majestic's own feed ([Licence plates](#licence-plates)). Changes without reconnecting the streams (but see `metadata`). |
+| `cameras[].metadata` | `auto`, `on`, `off` | `auto` | The ONVIF analytics metadata track of an `rtsp://` camera's stream, for the licence plates in it ([Licence plates](#licence-plates)): `auto` when offered and `events` is `auto` or `onvif`. A change that turns it on or off reconnects the main stream. |
 | `cameras[].onvif_url` | `http://…`, no user or password | `""` | Its ONVIF device service, for the events (the URL's user and password log in). Empty: found from its address. Set when a camera is added over ONVIF. |
 | `cameras[].snapshot_url` | `http://…`, no user or password | `""` | Where the camera gives a JPEG over HTTP, for a camera with neither NETIP's nor ONVIF's snapshot (the URL's user and password log in, Digest or Basic). Empty: NETIP's or ONVIF's ([Snapshots](#snapshots)). |
 | `cameras[].snapshot_on_event` | `off`, `on` | `off` | Take `snapshot.event_count` pictures when the camera reports an event. |
@@ -137,6 +138,7 @@ defaults, commented.
 | `alarm_actions.buzzer_secs` | seconds 0..3600 | 30 | At most this long after the alarm started; 0 until acknowledged or over. |
 | `alarm_actions.record_post` | seconds 0..3600 | 30 | Recording goes on this long after an alarm ends (its record action; `record.post_s` is the camera's own detections', and the later end counts). |
 | `alarm_actions.mail_to`, `mail_interval` | addresses, seconds 10..86400 | `""` (`smtp.to`), 60 | Where alarm mails go, and at most one this often. |
+| `alarm_actions.plates` | plates, comma-separated | `""` | The licence plates that raise the alarm `plate` when a camera reads one (whole plates; case, spaces and the Latin and Cyrillic look-alikes do not count, `?` any one character, `*` alone every plate; [Licence plates](#licence-plates)). |
 | `time.ntp`, `time.ntp_interval` | boolean, minutes 10..1440 | `true`, 60 | NTP on (the firmware's ntpd, with the servers of `/etc/ntp.conf`), and how often vigild checks itself. |
 | `ui.language`, `date_format`, `time_format` | enums | `en`, `YYYY-MM-DD`, `24h` | The on-screen UI. |
 | `api.listen` | `"port"` or `"a.b.c.d:port"` | `"0.0.0.0:8080"` | Where the API listens (IPv4). Empty: no API. A change moves it at once ([Ports](#ports)). |
@@ -637,6 +639,7 @@ Each camera's events come from one place, `cameras[].events`:
 | `auto` (default) | its NETIP alarms | its ONVIF events, if it has them |
 | `netip` | its NETIP alarms | none |
 | `onvif` | its ONVIF events | its ONVIF events |
+| `majestic` | as `auto`, and the licence plates of OpenIPC majestic's own feed | as `auto`, and majestic's plates |
 | `off` | none | none |
 
 A change applies at once, without reconnecting the camera's streams. An
@@ -699,6 +702,111 @@ field rules hold `intrusion` until both are over. All of a device's
 notifications go to its channel; an ONVIF NVR's channels are not told
 apart.
 
+## Licence plates
+
+A camera that reads the plates of the vehicles it detects reports each
+plate it read; vigild takes them from two places:
+
+- **ONVIF analytics metadata** (`cameras[].metadata`, below): the
+  metadata track of the camera's RTSP stream (SDP `m=application`,
+  `a=rtpmap:<pt> vnd.onvif.metadata/90000`, or `x-onvif-metadata`), set up
+  on the main stream's own session (interleaved channels 4-5) beside the
+  video and the sound: no second connection to the camera. Each
+  `tt:MetadataStream` document (RTP packets up to the marker bit) is
+  looked into only when it holds `PlateNumber`; a plate is
+  `tt:Frame/tt:Object/tt:Appearance/tt:LicensePlateInfo/tt:PlateNumber`
+  (its `Likelihood` the confidence), with `tt:PlateType`, `tt:CountryCode`
+  and the vehicle's `ObjectId` when given ([onvif.md](onvif.md#analytics-metadata-from-cameras)).
+  A document that lost a packet is dropped; one over 128 KiB too.
+- **majestic's own feed** (`cameras[].events: majestic`): OpenIPC
+  majestic lists what it read at `http://<camera>/api/v1/analytics`, a
+  plate's record marked `"src": "plate"`. vigild asks every second, with
+  the user and password of the camera's URL (Basic or Digest), and takes
+  the records that were not in the answer before (the first answer is
+  where it starts). **Not confirmed**: only `"src": "plate"` is known; the
+  other field names are guesses kept in one table
+  (`src/core/plate_majestic.c`, `k_fields`): the text `plate` (or `text`,
+  `number`, `value`; `plate` may also be an object holding them), the time
+  `ts` (`time`, `timestamp`: Unix s or ms, or ISO 8601), the vehicle's
+  `id` (`track_id`, `object_id`), the confidence `conf` (`confidence`,
+  `score`: 0..1 or 0..100), `country`. A sample of the feed's answer (or
+  of a `/ws/analytics` message) settles them. Off unless asked for; the
+  WebSocket `/ws/analytics` is not used yet.
+
+| `cameras[].metadata` | |
+|---|---|
+| `auto` (default) | The metadata track is set up when the camera's SDP offers one and its `events` are `auto` or `onvif`. |
+| `on` | Set up whenever offered. |
+| `off` | Never. |
+
+Only `rtsp://` cameras have the track. A change that turns it on or off
+(of `metadata`, or of `events` with `metadata: auto`) reconnects the
+camera's main stream; the log says once whether the track was set up
+(`rtsp <host>: metadata: …`).
+
+**One event per plate.** A camera repeats a plate for every frame its
+vehicle is tracked in, or for every read that agrees. The same plate from
+the same camera is one event as long as it is seen again within 30 s of
+the last time; plates are the same when they differ only in case, spaces,
+dashes and dots, and Latin and Cyrillic look-alikes (below). The text is
+kept as the camera sent it: UTF-8, valid characters only, white space
+squeezed, at most 23 bytes (`А123ВС 77`, Cyrillic, stays Cyrillic).
+
+Each plate event:
+
+- goes into the recording store's event log as an event of type `plate`
+  (a moment, no length), its text in the plates' log beside it
+  ([recording.md](recording.md#the-index)); the playback timeline shows
+  it as a vehicle;
+- takes a picture of the camera (`snapshot_on_event: on`; one, named
+  `…_plate.jpg`; no mail);
+- is a WebSocket `event` (`"event": "plate"`, `"plate": "А123ВС 77"`, the
+  text `plate А123ВС 77`) and a toast on the screen (`CAM2: A123BC 77`)
+  and in the web page's live view;
+- raises the alarm `plate` (Listed plate) when it is one of
+  `alarm_actions.plates` ([Alarms](#alarms)).
+
+**Matching.** A search (`plate=`) matches part of a plate; a list entry
+(`alarm_actions.plates`) the whole plate. Both ignore case, spaces, `-`,
+`.`, `_`, and take the twelve Cyrillic letters a Russian plate may have,
+which have Latin look-alikes by design (А В Е К М Н О Р С Т У Х), for
+their Latin twins (A B E K M H O P C T Y X), lower case too: `a123bc`
+finds `А123ВС 77`, `К777ОО` finds `K777OO 99`. `?` stands for any one
+character. Other Cyrillic letters are compared as themselves.
+
+### `GET /api/v1/ai/plates`
+
+The plates read in a time (permission `playback`), from the store's
+plates' log:
+
+| Query | |
+|---|---|
+| `from`, `to` | Unix times (required). |
+| `camera` | 1..16; none: every camera. |
+| `plate` | Part of the plate (above); none: every plate. |
+| `limit`, `order` | 1..5000 (default 500); `desc` (default) or `asc`. |
+
+`{"total": 2, "plates": [{"time": 1795947214, "camera": 1, "plate": "А123ВС 77", "country": "RU",
+"kind": "Normal", "confidence": 93, "recorded": true, "snapshot": "ch01_20261129-101334-598_plate.jpg"}]}`:
+`country`, `kind` (ONVIF's `PlateType`) and `confidence` (0..100) when the
+camera gave them; `recorded`, the camera's stream was being recorded
+then; `snapshot`, its picture (`GET /api/v1/snapshots/<file>`).
+
+```sh
+# today's plates with "a123" in them, whichever alphabet the camera wrote
+curl -u root:pw "http://nvr:8080/api/v1/ai/plates?from=$(date -d 00:00 +%s)&to=$(date +%s)&plate=a123"
+```
+
+### `POST /api/v1/channels/<n>/plates`
+
+`{"plate": "А123ВС 77", "country": "RU", "kind": "Normal", "confidence": 90, "object": "12"}`
+(all but `plate` optional) reports a plate read by channel n's camera
+from outside (another reader, a script), as the camera's own would be:
+one event per plate, the store, the picture, the alarm. The answer:
+`{"plate": "А123ВС 77", "new": true}`, `new` false when it was the same
+event as one before. `400` without a plate, `404` past the channels.
+Needs `cameras`.
+
 ## Alarms
 
 An **alarm** is a camera's event (the types above) or one of the
@@ -710,7 +818,9 @@ a disk whose SMART says failing; vigild reads it every six hours),
 `net_down` (eth0's cable out: no carrier), `ip_conflict` (another device
 answers ARP for the recorder's address; busybox `arping -D` once a
 minute), `login_lockout` (an address locked out after five wrong
-passwords, on the API, the web page, ONVIF or NETIP). `video_loss` is a
+passwords, on the API, the web page, ONVIF or NETIP), `plate` (Listed
+plate: a camera read a plate of `alarm_actions.plates`, a moment, the
+plate its detail; [Licence plates](#licence-plates)). `video_loss` is a
 camera's report or its stream connected with no picture for 3 s.
 
 `alarm_rules` say what each does. For an alarm on CAMn the first rule of
@@ -932,6 +1042,8 @@ Errors are `{"error": "…"}`; validation errors add a list:
 | `PUT /api/v1/channels/<n>/detection` | Write detection settings to channel n's camera, then read them back. |
 | `GET /api/v1/ai/events` | Detections found again: the store's event log, the alarm log, their pictures ([Detection](#detection)). |
 | `GET /api/v1/ai/stats` | Detections counted per hour or day, camera and kind. |
+| `GET /api/v1/ai/plates` | Licence plates read, by part of the plate, camera and time ([Licence plates](#licence-plates)). |
+| `POST /api/v1/channels/<n>/plates` | A plate read by channel n's camera, reported from outside. |
 | `POST /api/v1/discovery/autoadd` | Add every new device to the empty channels. |
 | `POST /api/v1/devices/test` | Connect to a camera described by hand: codec and size, or why not. |
 | `GET /api/v1/record/…` | The recordings: status, days, spans, events, MSE pieces, export ([Recordings](#recordings)). |
@@ -1094,7 +1206,7 @@ answering.
 | `type` | When | `data` |
 |---|---|---|
 | `status` | On connect, every second, and at once when a camera goes live, offline or changes state | as `GET /api/v1/status` |
-| `event` | As they happen | `{"seq": 42, "time": 1795700819, "camera": 2, "text": "online"}` — `camera` 0 is the system; `missed` counts events lost by a slow reader. A camera's event also has `event` (its name, as in the status), `state` (`start` or `stop`) and, when the camera names it, `detail`: `{"seq": 43, "time": 1795700820, "camera": 1, "text": "motion start", "event": "motion", "state": "start", "detail": "VideoMotion"}` |
+| `event` | As they happen | `{"seq": 42, "time": 1795700819, "camera": 2, "text": "online"}` — `camera` 0 is the system; `missed` counts events lost by a slow reader. A camera's event also has `event` (its name, as in the status), `state` (`start` or `stop`) and, when the camera names it, `detail`: `{"seq": 43, "time": 1795700820, "camera": 1, "text": "motion start", "event": "motion", "state": "start", "detail": "VideoMotion"}`. A licence plate read is a moment, no `state`: `{"seq": 44, "time": 1795700821, "camera": 1, "text": "plate А123ВС 77", "event": "plate", "plate": "А123ВС 77"}` ([Licence plates](#licence-plates)) |
 | `alarm` | An alarm starts, stops or is acknowledged ([Alarms](#alarms)) | `{"seq": 7, "state": "start", "id": 3, "source": "motion", "label": "Motion", "camera": 2, "detail": "VideoMotion", "time": 1795700820, "armed": true, "cooldown": false, "actions": ["popup", "mail", "ptz"]}`; an acknowledgement has `"by": "root"` |
 | `config` | On connect, and when a configuration is saved or applied | `{"generation": 8, "applied": 7}` |
 | `upgrade` | When the firmware upgrade moves (state, percent, stage, message) | as `GET /api/v1/system/firmware/upgrade` without `log` ([Firmware upgrade](#firmware-upgrade)) |
@@ -1941,7 +2053,8 @@ has not (no disk then; one the store has, the same camera and kind within
 2 s, is not counted twice); a picture of the snapshot directory taken
 within 30 s of the start, of the same camera and kind
 (`cameras[].snapshot_on_event`), is the event's. Only the cameras' kinds
-(`motion` .. `other`), not the recorder's.
+(`motion` .. `other`, and `plate`: a licence plate read, its `plate` in
+the answer), not the recorder's.
 
 | Query | |
 |---|---|
@@ -1952,10 +2065,10 @@ within 30 s of the start, of the same camera and kind
 | `bucket` | `/ai/stats` only: `hour` or `day` (default; from local midnight). At most 96 buckets: a longer range is cut. |
 
 `/ai/events`: `{"total", "events": [{"time", "duration", "camera", "type",
-"recorded", "source": "store" | "alarm_log", "snapshot"}]}` (`snapshot`:
+"recorded", "source": "store" | "alarm_log", "snapshot", "plate"}]}` (`snapshot`:
 the file's name, `GET /api/v1/snapshots/<file>`). `/ai/stats`: `{"bucket",
 "from", "to", "events", "totals": {"motion": 12, ...}, "people" (human and
-face), "vehicles", "buckets": [{"start", "counts"}], "cameras": [{"camera",
+face), "vehicles", "plates", "buckets": [{"start", "counts"}], "cameras": [{"camera",
 "counts"}]}`.
 
 ## Recordings
@@ -1979,7 +2092,7 @@ goes on past it), and `export.mp4` leaves it out (`X-Vigil-Offline: 1`;
 | `GET /api/v1/record/status` | The pool: `state` (`ready`, `waiting` with `place`, `read-only`, `error`, `off`), `why`, `path`, `pool` (`id`, `chunk_mb`, `chunks`, `wanted`, `free`, `open`, `closed`, `bad`, `size_bytes`, `used_bytes`), `rebuild` (`running`, `done`, `total`), `media` (`disk`, `flash`, `share`), `flush_s`, `write_kbps`, `queue` (`bytes`, `max`), `dropped` (AUs dropped for a disk that did not keep up), `pre` (the pre-record buffers: `seconds` is `record.pre_s`, `bytes` held now, `peak`, `max` their cap, `trimmed` GOPs given up for it), `oldest`, `newest`, `days_kept` (the pool at the write rate now), `cameras[]` (`camera`, `oldest`, `newest`, `chunks`, `bytes`). |
 | `GET /api/v1/record/days?camera=&stream=&month=YYYY-MM` | `{"days": [1, 5, 28]}`: the days of the month (local time) with video. |
 | `GET /api/v1/record/spans?camera=&stream=&from=&to=` | `{"spans": [{"from", "to", "events": [{"time", "type", "duration"}]}]}`: the recorded spans in the range, in time order, each with the events in it. |
-| `GET /api/v1/record/events?camera=&type=&from=&to=&limit=&order=asc\|desc` | `{"events": [{"time", "duration", "camera", "type", "recorded"}]}`: events starting in the range (camera and type optional; types as in [Camera events](#camera-events)); `recorded`: the camera's stream was being recorded then; `duration` so far for one going on. `limit` 1..100000, default 1000. |
+| `GET /api/v1/record/events?camera=&type=&from=&to=&limit=&order=asc\|desc` | `{"events": [{"time", "duration", "camera", "type", "recorded"}]}`: events starting in the range (camera and type optional; types as in [Camera events](#camera-events), `disk`, and `plate`: a licence plate read, with its `plate` when the plates' log has it); `recorded`: the camera's stream was being recorded then; `duration` so far for one going on. `limit` 1..100000, default 1000. |
 | `GET /api/v1/record/init?camera=&stream=&at=` | The MSE init segment (`ftyp`+`moov`) of the video at or after `at`; `X-Vigil-Codecs` has the codecs string for `MediaSource.isTypeSupported` (`avc1.640028`, `hvc1.1.6.L120.90`), with the camera's sound when a browser plays it (`avc1.640028,mp4a.40.2`, `…,opus`). `X-Vigil-Audio`: `included`, `none`, or `left out` (G.711, which MSE does not take: the init has the picture alone, and the fragments' sound is hidden, a `free` box, so the picture plays). |
 | `GET /api/v1/record/fragments?camera=&stream=&from=&count=&cont=&base=` | `count` (1..64, default 4) fragments (`moof`+`mdat`), from the one holding `from` back to its keyframe, or with `cont=1` from the first starting at or after `from`. Their decode times are seconds since `base` (default: local midnight of `from`, in `X-Vigil-Base`), so requests one after another make one timeline; `X-Vigil-Next` is where the next request starts (`cont=1`). `X-Vigil-Format-Change: 1`: the video after these is of another format (or another sound: a chunk of its own): ask for a new init there. |
 | `GET /api/v1/record/export.mp4?camera=&stream=&from=&to=&gaps=&layout=frag` | The range as one fragmented MP4, made while it is sent (`Content-Length` known ahead, `Content-Disposition` `CAM1_YYYYmmdd_HHMMSS.mp4`, `CAM1_sub_…` for a sub-stream): the init segment with an edit list that starts the picture at `from` and the durations filled in, a segment index (`sidx`: each fragment's size and time, for a player to know the length and seek), then the fragments from the keyframe at or before `from` to the one holding `to`. `gaps=keep` (default) keeps the gaps on the clock; `remove` plays the spans one after the other; `split` answers `{"files": [{"from", "to", "url"}]}`, one export per span. A change of format inside the range ends the file there (`X-Vigil-Format-Change`). `layout=faststart` is not there yet (`501`). `404`: no video in the range. The camera's sound, when it was recorded, is the file's second track, whatever its codec (G.711 too: players other than browsers take it). |

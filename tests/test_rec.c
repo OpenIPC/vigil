@@ -2306,6 +2306,15 @@ static void test_plates_store(void)
         free(ce);
     }
     CHECK(in_vgix == 1, "the recorded plate is in its chunk's vgix: %d", in_vgix);
+    ai_sources_t src = { &p, NULL, NULL };
+    ai_query_t aq = { (time_t)(T0 / 1000000) - 60, (time_t)(T0 / 1000000) + 600, 0, 0, 0 };
+    ai_plate_t ap[4];
+    n = ai_plates_search(&src, &aq, "k777", ap, 4);
+    CHECK(n == 1 && ap[0].cam == 2 && !ap[0].recorded && ap[0].conf == -1, "ai: plates by part, unknown confidence");
+    ai_event_t ae[8];
+    aq.types = 1u << REC_EV_PLATE;
+    n = ai_events_search(&src, &aq, ae, 8);
+    CHECK(n == 2 && ae[0].type == REC_EV_PLATE && !strcmp(ae[0].plate, "K777OO 99"), "ai: the event search has them");
     rec_pool_unmount(&p);
     CHECK(evlog_version(dir) == REC_EVLOG_VERSION, "the event log saved as version %d", REC_EVLOG_VERSION);
 

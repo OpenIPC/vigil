@@ -16,7 +16,8 @@
  *                           (snapshot_on_event; snap_store.h: named after
  *                           the camera and the kind), within 30 s of it
  * Only the cameras' own kinds (motion .. other: REC_EV_MOTION ..
- * REC_EV_OTHER), not the recorder's (disk).
+ * REC_EV_OTHER, and the licence plates read, REC_EV_PLATE), not the
+ * recorder's (disk). A plate's text is the store's plates' log's.
  */
 #ifndef AI_EVENTS_H
 #define AI_EVENTS_H
@@ -43,6 +44,7 @@ typedef struct {
     int      recorded;                  /* inside a recording */
     int      from_log;                  /* only in the alarm log */
     char     snapshot[SNAP_NAME_MAX];   /* its picture in the snapshot directory; "" none */
+    char     plate[25];                 /* REC_EV_PLATE: the plate; "" not known */
 } ai_event_t;
 
 typedef struct {
@@ -67,6 +69,22 @@ void ai_sources_now(ai_sources_t *src, char *dir, size_t cap);
 /* The events `q` asks for, newest first (or oldest), the first `max` of
  * them into `out` (may be NULL to count). How many there are, or -1. */
 int ai_events_search(const ai_sources_t *src, const ai_query_t *q, ai_event_t *out, int max);
+
+/* A licence plate found again (the store's plates' log). */
+typedef struct {
+    time_t time;
+    int    cam;                         /* 1-based */
+    char   text[25], country[5], kind[13];
+    int    conf;                        /* 0..100; -1 not said */
+    int    recorded;
+    char   snapshot[SNAP_NAME_MAX];     /* the picture taken as it was read ("plate"); "" none */
+} ai_plate_t;
+
+/* The plates of q's cameras and time (its types not looked at) whose
+ * text holds `match` (plate_match; NULL or "": any), newest first (or
+ * oldest), the first `max` into `out` (may be NULL to count). How many
+ * there are, or -1. */
+int ai_plates_search(const ai_sources_t *src, const ai_query_t *q, const char *match, ai_plate_t *out, int max);
 
 /* Counts: per bucket (an hour, or a day from local midnight) and kind,
  * per camera and kind, and in all. */
