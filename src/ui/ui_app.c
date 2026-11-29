@@ -173,6 +173,8 @@ void ui_chan_title(int ch, char *buf, size_t cap)
         snprintf(buf, cap, "CAM %d", ch + 1);
 }
 
+void ui_chan_ref(int ch, char *buf, size_t cap) { snprintf(buf, cap, "CAM%d", ch + 1); }
+
 /* ---- snapshots ------------------------------------------------------------------ */
 
 /* ui.date_format, ui.time_format and ui.language, read again when the

@@ -32,6 +32,14 @@ extern const lv_image_dsc_t ui_icon_ev_other;    /* 20 px, alert-triangle.svg */
 extern const lv_image_dsc_t ui_icon_add;    /* 20 px, plus.svg */
 extern const lv_image_dsc_t ui_icon_audio;    /* 20 px, volume.svg */
 extern const lv_image_dsc_t ui_icon_talk;    /* 20 px, microphone.svg */
+extern const lv_image_dsc_t ui_icon_tb_quick;    /* 20 px, history.svg */
+extern const lv_image_dsc_t ui_icon_tb_snapshot;    /* 20 px, camera.svg */
+extern const lv_image_dsc_t ui_icon_tb_mute;    /* 20 px, volume-off.svg */
+extern const lv_image_dsc_t ui_icon_tb_back30;    /* 20 px, rewind-backward-30.svg */
+extern const lv_image_dsc_t ui_icon_tb_fwd30;    /* 20 px, rewind-forward-30.svg */
+extern const lv_image_dsc_t ui_icon_tb_pause;    /* 20 px, player-pause.svg */
+extern const lv_image_dsc_t ui_icon_tb_play;    /* 20 px, player-play.svg */
+extern const lv_image_dsc_t ui_icon_tb_close;    /* 20 px, x.svg */
 extern const lv_image_dsc_t ui_icon_search;    /* 24 px, search.svg */
 extern const lv_image_dsc_t ui_icon_channels;    /* 24 px, device-cctv.svg */
 extern const lv_image_dsc_t ui_icon_nav_ethernet;    /* 22 px, network.svg */

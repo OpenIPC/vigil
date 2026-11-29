@@ -73,7 +73,8 @@ _Static_assert(MAX_CH <= MI_DISP_INPUTPORT_MAX, "one input port per channel");
 /*
  * The bitstream buffer holds one access unit, which MI_VDEC takes whole.
  * Sized as the SDK's decoder samples do it, by the picture: 512 KiB up to
- * D1, 1 MiB up to 1080p, 2 MiB above. A keyframe that does not fit makes
+ * D1, 1 MiB up to 1080p, 2 MiB up to 5 MP, 4 MiB above (a 4K or 12 MP
+ * camera's keyframes pass 2 MiB). A keyframe that does not fit makes
  * the decoder again with a buffer that does, up to the 4 MiB the RTSP and
  * NETIP sources pass.
  */
@@ -105,8 +106,10 @@ _Static_assert(MAX_CH <= MI_DISP_INPUTPORT_MAX, "one input port per channel");
 
 static const hal_caps_t g_caps = {
     .name = "sigmastar", .display = 1, .decoder = 1,
-    /* the i2m VPU: up to 5 MP (2592x1944) H.264 and H.265 */
-    .dec_max_w = 2592, .dec_max_h = 2592,
+    /* H.264 and H.265 up to 4096 in either direction: XM's own firmware
+     * on these boards shows 4K and 12 MP (4000x3000) cameras. Past that
+     * MI_VDEC_CreateChn, and the heap's account (dec_footprint), say. */
+    .dec_max_w = 4096, .dec_max_h = 4096,
     .max_channels = MAX_CH,
     /* the heap holds 16 decoders of 720p, fewer of larger pictures, and
      * mi_vdec may take only 4 (above) */
@@ -725,7 +728,7 @@ static unsigned long long dec_footprint(const vg_stream_info_t *si, unsigned buf
 static unsigned buf_for(const vg_stream_info_t *si)
 {
     unsigned long long px = (unsigned long long)si->width * si->height;
-    return px > 1920 * 1088 ? 2u << 20 : px > 720 * 576 ? 1u << 20 : VDEC_BUF_MIN;
+    return px > 2592 * 1944 ? VDEC_BUF_MAX : px > 1920 * 1088 ? 2u << 20 : px > 720 * 576 ? 1u << 20 : VDEC_BUF_MIN;
 }
 
 /* A refusal, said once until the channel gets a decoder again: the core

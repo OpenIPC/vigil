@@ -138,7 +138,7 @@ behind the decoder there.
 |---|---|---|
 | tiles | 16 | `MI_DISP_INPUTPORT_MAX 16` (`mi_disp_datatype.h`); the SDK's display test binds layer 0's ports as DISP channels 0..15 |
 | `MI_VDEC` channels | **4 or 32** | the SDK's `mi_vdec.ko` (2020-03) sets its `MaxChnNum` in `_MI_VDEC_CreateDevice`: 32 when the chip's efuse UUID (bits 16..47, efuse regs 0x17/0x18) reads zero, **4 otherwise**; `/proc/mi_modules/mi_vdec/mi_vdec0` shows it. A `mi_vdec.ko` from a vendor's 16-channel i2m NVR firmware has a fixed limit of 32 instead |
-| picture | 2592 wide | `dec_max_w`, the VPU's 5 MP |
+| picture | 4096 x 4096 | `dec_max_w`/`dec_max_h`: XM's own firmware on these boards shows 4K and 12 MP (4000x3000) cameras; past that `MI_VDEC_CreateChn` refuses, and a picture that does not fit the heap's account gets no decoder |
 | media heap | 160 MiB | `mma_heap=...,sz=0xA000000` on 256 MiB boards; about 157 MiB free with the display up |
 
 The 4-channel case is what the emulated SSR621Q shows (its efuse holds a

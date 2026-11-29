@@ -46,6 +46,8 @@
 #define GAP_NOTE_MS    2500
 #define SEEK_S    10
 #define SEEK_BIG_S 60
+#define CAM_SQ    38                    /* a camera's square: eight to a row in the side panel */
+#define CAM_SQ_H  32
 
 enum { PREF_AUTO, PREF_MAIN, PREF_SUB };
 enum { Z_24H, Z_6H, Z_1H, Z_10M, Z_N };
@@ -98,7 +100,8 @@ typedef struct {
     lv_obj_t      *cams;
     int            n_cams;
     int            cam_ch[UI_MAX_CHANNELS];
-    lv_obj_t      *cam_btn[UI_MAX_CHANNELS], *cam_str[UI_MAX_CHANNELS];
+    lv_obj_t      *cam_btn[UI_MAX_CHANNELS];
+    lv_obj_t      *b_stream;            /* the chosen tile's stream: Auto, Main, Sub */
     lv_obj_t      *b_play, *b_slower, *b_faster, *b_back, *b_fwd;
     lv_obj_t      *speed_lbl, *time_lbl, *zoom_btn[Z_N], *b_in, *b_out, *b_snap, *b_backup, *b_audio;
     int            heard;               /* the tile whose sound plays, -1 none (as the source said) */
@@ -209,7 +212,7 @@ static void tile_names(pg_t *g)
 {
     for (int i = 0; i < g->n && i < UI_PLAY_MAX; ++i) {
         char name[40], label[56];
-        ui_chan_title(g->sel[i].ch, name, sizeof name);
+        ui_chan_ref(g->sel[i].ch, name, sizeof name);
         snprintf(label, sizeof label, "%s  %s%s", name, g->stream[i] ? "sub" : "main",
                  i == g->heard ? "  " LV_SYMBOL_VOLUME_MAX : "");
         ui_outlined_set_text(g->tile_name[i], label);
@@ -422,7 +425,7 @@ static void tl_draw_cb(lv_event_t *e)
     for (int i = 0; i < g->n; ++i) {
         int y = ry0 + i * rh;
         char name[40];
-        ui_chan_title(g->sel[i].ch, name, sizeof name);
+        ui_chan_ref(g->sel[i].ch, name, sizeof name);
         text(layer, a.x1 + VG_SPACE_XS, y + (rh - VG_FONT_SM) / 2 - 2, TL_NAMES - VG_SPACE_SM, name,
              i == g->cur ? UI_C(TEXT) : UI_C(TEXT2), LV_TEXT_ALIGN_LEFT);
         if (!g->have_day) continue;
@@ -657,7 +660,7 @@ static void do_audio(pg_t *g)
     }
     if (g->cur < g->st.n && !g->st.t[g->cur].acodec[0]) {
         char name[40];
-        ui_chan_title(g->sel[g->cur].ch, name, sizeof name);
+        ui_chan_ref(g->sel[g->cur].ch, name, sizeof name);
         ui_toast(UI_TOAST_WARN, "No sound recorded for %s here", name);
         return;
     }
@@ -705,8 +708,19 @@ static void cams_sync(pg_t *g)
         int i = sel_index(g, g->cam_ch[k]);
         if (i >= 0) lv_obj_add_state(g->cam_btn[k], LV_STATE_CHECKED);
         else lv_obj_remove_state(g->cam_btn[k], LV_STATE_CHECKED);
-        /* The stream playing is on its tile; here, what was chosen. */
-        lv_label_set_text(ui_btn_label(g->cam_str[k]), k_pref_name[i >= 0 ? g->sel[i].pref : PREF_AUTO]);
+    }
+    /* The stream playing is on its tile; here, what was chosen for the
+     * chosen tile's camera. */
+    if (g->b_stream) {
+        char t[40];
+        if (g->cur < g->n) {
+            char cam[16];
+            ui_chan_ref(g->sel[g->cur].ch, cam, sizeof cam);
+            snprintf(t, sizeof t, "%s: %s", cam, k_pref_name[g->sel[g->cur].pref]);
+        } else {
+            snprintf(t, sizeof t, "%s", k_pref_name[PREF_AUTO]);
+        }
+        lv_label_set_text(ui_btn_label(g->b_stream), t);
     }
 }
 
@@ -732,13 +746,15 @@ static void cam_cb(lv_event_t *e)
     day_ask(g);
 }
 
+/* Stream: the chosen tile's camera's, Auto -> Main -> Sub. */
 static void str_cb(lv_event_t *e)
 {
+    (void)e;
     pg_t *g = G;
     if (!g) return;
-    int k = (int)(intptr_t)lv_event_get_user_data(e), i = sel_index(g, g->cam_ch[k]);
-    if (i < 0) {
-        ui_toast(UI_TOAST_WARN, "Choose the camera first");
+    int i = g->cur;
+    if (i < 0 || i >= g->n) {
+        ui_toast(UI_TOAST_WARN, "Choose a camera first");
         return;
     }
     g->sel[i].pref = (g->sel[i].pref + 1) % 3;
@@ -950,6 +966,7 @@ static void tile_cb(lv_event_t *e)
     for (int i = 0; i < UI_PLAY_MAX; ++i)
         lv_obj_set_style_border_width(g->tile[i], i == g->cur && g->n > 1 ? 2 : 0, 0);
     lv_obj_invalidate(g->tl);
+    cams_sync(g);
 }
 
 static void page_closed(ui_page_t *p)
@@ -1015,6 +1032,8 @@ static void build(pg_t *g)
     ui_cal_cb_t cb = { cal_day_cb, cal_month_cb, g };
     g->cal = ui_cal_create(side, p->group, 44, 30, &cb);
     ui_label(side, "Cameras (up to 4)", VG_FONT_SM_LV, UI_C(TEXT2));
+    /* A square per channel, by its number, eight to a row; the channels
+     * without a camera greyed. */
     g->cams = lv_obj_create(side);
     ui_plain(g->cams);
     ui_ring_room(g->cams);
@@ -1029,15 +1048,18 @@ static void build(pg_t *g)
     ui_scrollbar(g->cams);
     int nch = ui_model()->channels < UI_MAX_CHANNELS ? ui_model()->channels : UI_MAX_CHANNELS;
     for (int ch = 0; ch < nch; ++ch) {
-        if (!ui_channel(ch)->configured) continue;
+        char num[8];
+        snprintf(num, sizeof num, "%d", ch + 1);
+        lv_obj_t *b = ui_btn(g->cams, NULL, num);
+        lv_obj_set_size(b, CAM_SQ, CAM_SQ_H);
+        lv_obj_set_style_pad_hor(b, 0, 0);
+        lv_obj_set_flex_align(b, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        if (!ui_channel(ch)->configured) {
+            lv_obj_add_state(b, LV_STATE_DISABLED);
+            continue;
+        }
         int k = g->n_cams++;
         g->cam_ch[k] = ch;
-        char name[40];
-        ui_chan_title(ch, name, sizeof name);
-        lv_obj_t *b = ui_btn(g->cams, NULL, name);
-        lv_obj_set_size(b, 248, 32);
-        lv_obj_set_flex_align(b, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        lv_label_set_long_mode(ui_btn_label(b), LV_LABEL_LONG_DOT);
         /* lit while chosen, under the pointer too */
         lv_obj_set_style_bg_color(b, UI_C(ACCENT), LV_STATE_CHECKED);
         lv_obj_set_style_bg_opa(b, LV_OPA_COVER, LV_STATE_CHECKED);
@@ -1045,14 +1067,24 @@ static void build(pg_t *g)
         lv_obj_set_style_bg_opa(b, LV_OPA_COVER, LV_STATE_CHECKED | LV_STATE_HOVERED);
         lv_obj_add_event_cb(b, cam_cb, LV_EVENT_CLICKED, (void *)(intptr_t)k);
         g->cam_btn[k] = b;
-        lv_obj_t *s = ui_btn(g->cams, NULL, "Auto");
-        lv_obj_set_size(s, 72, 32);
-        lv_obj_add_event_cb(s, str_cb, LV_EVENT_CLICKED, (void *)(intptr_t)k);
-        g->cam_str[k] = s;
     }
     if (!g->n_cams) ui_label(g->cams, "No cameras", VG_FONT_MD_LV, UI_C(TEXT2));
     ui_gridnav(g->cams, LV_GRIDNAV_CTRL_ROLLOVER);
     lv_group_add_obj(p->group, g->cams);
+    /* The stream of the chosen tile's camera. */
+    lv_obj_t *srow = lv_obj_create(side);
+    ui_plain(srow);
+    ui_ring_room(srow);
+    lv_obj_set_size(srow, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_layout(srow, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(srow, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(srow, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(srow, VG_SPACE_SM, 0);
+    ui_label(srow, "Stream", VG_FONT_SM_LV, UI_C(TEXT2));
+    g->b_stream = ui_btn(srow, NULL, "Auto");
+    lv_obj_set_size(g->b_stream, 140, 32);
+    lv_obj_add_event_cb(g->b_stream, str_cb, LV_EVENT_CLICKED, NULL);
+    lv_group_add_obj(p->group, g->b_stream);
 
     /* The transport. */
     lv_obj_t *tr = lv_obj_create(scr);

@@ -50,6 +50,13 @@ static play_t      *g_play;
 static play_track_t g_tr[PLAY_TRACKS];
 static int          g_n;
 static int          g_lent;
+/* The platform's channel (decoder and display window) each slot plays
+ * on: slot i on channel i for the page; a tile's quick playback
+ * (start_in_tile) plays slot 0 on that camera's own channel, the other
+ * tiles staying live. */
+static int          g_hw[PLAY_TRACKS] = { 0, 1, 2, 3 };
+_Static_assert(PLAY_TRACKS == 4, "g_hw's identity");
+static int          g_quick;            /* the slots are a tile's quick playback */
 static ui_rect_t    g_tiles[PLAY_TRACKS];
 static int          g_n_tiles;
 static volatile long long g_pos_hint;   /* the clock, for a sub-stream's shape */
@@ -112,7 +119,7 @@ static struct {
 
 static void dec_release(int slot)
 {
-    if (g_dec[slot].open) hal_dec_close(slot);
+    if (g_dec[slot].open) hal_dec_close(g_hw[slot]);
     memset(&g_dec[slot], 0, sizeof g_dec[slot]);
 }
 
@@ -124,14 +131,14 @@ static int dec_open(void *u, int slot, vg_codec_t codec, const vg_stream_info_t 
     int have_main = sub && slot < g_n && main_shape(g_tr[slot].cam, &m) == 0;
     vg_ratio_t a = { 0, 0 };
     if (how != VG_ASPECT_STRETCH) a = aspect_of_camera(si, sub, have_main ? &m : NULL);
-    hal_display_set_aspect(slot, a.w, a.h, how);
+    hal_display_set_aspect(g_hw[slot], a.w, a.h, how);
     if (g_dec[slot].open && g_dec[slot].codec == codec && g_dec[slot].si.width == si->width &&
         g_dec[slot].si.height == si->height && g_dec[slot].si.refs >= si->refs) {
         g_dec[slot].parked = 0;             /* the same shape: the next keyframe starts it */
         return 0;
     }
-    int rc = hal_dec_open(slot, codec, si);
-    if (rc < 0) hal_dec_close(slot);        /* whatever the platform left, as channel.c does */
+    int rc = hal_dec_open(g_hw[slot], codec, si);
+    if (rc < 0) hal_dec_close(g_hw[slot]);  /* whatever the platform left, as channel.c does */
     g_dec[slot].open = rc == 0;
     g_dec[slot].parked = 0;
     g_dec[slot].codec = codec;
@@ -141,7 +148,11 @@ static int dec_open(void *u, int slot, vg_codec_t codec, const vg_stream_info_t 
     return rc;
 }
 
-static int  dec_send(void *u, int slot, const vg_au_t *au) { (void)u; return hal_dec_send(slot, au); }
+static int dec_send(void *u, int slot, const vg_au_t *au)
+{
+    (void)u;
+    return hal_dec_send(g_hw[slot], au);
+}
 static void dec_close(void *u, int slot)
 {
     (void)u;
@@ -191,38 +202,58 @@ static unsigned lend_mask(void)
     return (1u << n) - 1;
 }
 
+static void hw_identity(void)
+{
+    for (int i = 0; i < PLAY_TRACKS; ++i) g_hw[i] = i;
+}
+
+/* The slots in use: every one for the page, the first for a tile. */
+static int slots_used(void) { return g_quick ? 1 : PLAY_TRACKS; }
+
 static void tiles_apply(void)
 {
     if (!hal_caps()->display) return;
-    for (int i = 0; i < PLAY_TRACKS; ++i) {
+    for (int i = 0; i < slots_used(); ++i) {
         if (i < g_n_tiles && g_tiles[i].w > 0 && g_tiles[i].h > 0) {
             vg_rect_t r = { g_tiles[i].x, g_tiles[i].y, g_tiles[i].w, g_tiles[i].h };
-            hal_display_set_tile(i, &r);
+            hal_display_set_tile(g_hw[i], &r);
         } else {
-            hal_display_clear_tile(i);
+            hal_display_clear_tile(g_hw[i]);
         }
     }
 }
 
-/* The live view off the screen, its first channels' decoders lent. */
+/* The page: the live view off the screen, its first channels' decoders
+ * lent. A tile: that channel's alone, the other tiles left as they are
+ * (where decoders are scarce the ones on screen keep theirs). */
 static void take(void)
 {
     if (g_lent) return;
-    vg_rect_t none[CHANNEL_MAX];
-    memset(none, 0, sizeof none);
-    channels_set_tiles(none);
-    channels_lend(lend_mask());
+    if (g_quick) {
+        channels_lend(1u << g_hw[0]);
+    } else {
+        vg_rect_t none[CHANNEL_MAX];
+        memset(none, 0, sizeof none);
+        channels_set_tiles(none);
+        channels_lend(lend_mask());
+    }
     g_lent = 1;
 }
 
+/* The decoders closed and lent back; the live view puts its pictures
+ * where it last placed them (channels_reclaim). */
 static void give_back(void)
 {
     for (int i = 0; i < PLAY_TRACKS; ++i) dec_release(i);
-    if (!g_lent) return;
-    if (hal_caps()->display)
-        for (int i = 0; i < PLAY_TRACKS; ++i) hal_display_clear_tile(i);
-    channels_reclaim();
-    g_lent = 0;
+    if (g_lent) {
+        if (hal_caps()->display)
+            for (int i = 0; i < slots_used(); ++i) hal_display_clear_tile(g_hw[i]);
+        channels_reclaim();
+        g_lent = 0;
+    }
+    g_quick = 0;
+    g_n_tiles = 0;
+    hw_identity();
 }
 
 /* ---- the source ------------------------------------------------------------------------ */
@@ -364,9 +395,12 @@ static void tiles(const ui_rect_t *r, int n)
     if (g_lent) tiles_apply();
 }
 
+static void stop(void);
+
 static int start(const ui_play_track_t *t, int n, long long at_ms, int speed, int paused)
 {
     if (n < 1 || n > PLAY_TRACKS) return -1;
+    if (g_quick) stop();                    /* a tile's playback ends before the page's */
     if (!g_play) {
         play_ops_t o = ops();
         g_play = play_new(g_pool, &o);
@@ -399,6 +433,35 @@ static void stop(void)
     g_snap_id = 0;
     audio_back();
     give_back();
+}
+
+static int in_tile(void) { return g_quick && g_lent ? g_hw[0] : -1; }
+
+/* Camera `ch`'s recordings in its own live tile `r`, from `at_ms`: its
+ * channel's decoder and window lent, the rest of the grid live. */
+static int start_in_tile(int ch, int stream, const ui_rect_t *r, long long at_ms)
+{
+    if (ch < 0 || ch >= CHANNEL_MAX || !r || r->w <= 0 || r->h <= 0) return -1;
+    if (!g_play) {
+        play_ops_t o = ops();
+        g_play = play_new(g_pool, &o);
+        if (!g_play) return -1;
+    }
+    /* Whatever played before (the page, another tile) stops and gives
+     * its decoders back first. */
+    stop();
+    g_quick = 1;
+    g_hw[0] = ch;
+    g_tiles[0] = *r;
+    g_n_tiles = 1;
+    take();
+    tiles_apply();
+    g_tr[0] = (play_track_t){ ch + 1, stream };
+    g_n = 1;
+    g_pos_hint = at_ms;
+    int rc = play_start(g_play, g_tr, 1, (uint64_t)at_ms * 1000, PLAY_Q, 0);
+    if (rc < 0) stop();
+    return rc;
 }
 
 static void seek(long long at_ms)
@@ -463,7 +526,7 @@ static void status(ui_play_status_t *st)
 static int snapshot(int slot)
 {
     if (!g_play || slot < 0 || slot >= g_n) return -1;
-    int id = snapshot_request_still(g_tr[slot].cam - 1, slot, g_pos_hint);
+    int id = snapshot_request_still(g_tr[slot].cam - 1, g_hw[slot], g_pos_hint);
     if (id > 0) {
         g_snap_id = id;
         g_snap_next = mono_ms() + 100;
@@ -494,12 +557,15 @@ static const ui_play_src_t k_src = {
     .status = status,
     .snapshot = snapshot,
     .audio = audio,
+    .start_in_tile = start_in_tile,
+    .in_tile = in_tile,
 };
 
 const ui_play_src_t *ui_play_bridge(void) { return &k_src; }
 
 void ui_play_bridge_test(rec_pool_t *(*pool)(void), uint64_t (*now_us)(void *))
 {
+    stop();
     if (g_play) {
         play_free(g_play);
         g_play = NULL;

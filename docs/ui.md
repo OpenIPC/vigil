@@ -9,15 +9,22 @@ configuration schema, and how to run and test it without a board.
 
 ![Live view](../tests/ui/live.png)
 
+Cameras are named by their channel everywhere ("CAM3": menus, lists,
+toasts, chips, PLAYBACK's squares and tiles), whatever their titles; the
+title is shown where it is the thing itself: on the tile (`display.name`)
+and on the Channels page, where it is set.
+
 ## Screens
 
 ```
 live view                  tiles over the whole screen, clock in a corner
  |  navigation bar         bottom edge; Main menu, layouts, < page >, Pin, totals, clock
  |  page arrows            < > at the left and right edges, half way down
- |  context menu           right button: Main menu, Snapshot (of that tile), Channels,
- |                         Playback (that camera, 5 min ago), Record, Back up CAM n >
- |                         (last 5, 15, 60 minutes), PTZ, Audio, Display, Split >
+ |  tile toolbar           pointer on a tile: Quick playback, Snapshot, Talk, sound
+ |  quick playback         that camera's last 5 min in its own tile: -30 s, pause,
+ |                         +30 s, the time, close; the other tiles live
+ |  context menu           right button: Main menu, Channels, Playback (that camera,
+ |                         5 min ago), Record, PTZ, Display, Split >
  |  PTZ panel              the camera full screen, a panel on the right: pad, zoom,
  |                         focus, iris, speed, presets, tours; the picture moves it
  +-> Main menu             cards: PLAYBACK, AI, ALARM, OPERATION, BACKUP, DISPLAY
@@ -172,26 +179,52 @@ every chip over the video. PgUp/PgDn and `[`/`]` do the same.
 ![Page arrow](../tests/ui/page_arrow.png)
 
 The **context menu** (right button, or the Menu key) is, in this order:
-**Main menu**; **Snapshot**, of the tile it was opened on (there only on a
-tile with a camera; full screen, of that camera); **Channels** (the Channels
-page); **Playback** (the camera the menu was opened on, from five minutes
-ago: [below](#playback)); **Record** (the recording settings); **Back up CAM n**,
-on a camera's tile, a submenu: the last 5 minutes, 15 minutes or hour of
-that camera to the first USB disk or share that is not the recording
-disk (a toast says where; BACKUP's Jobs follows it; it needs the `backup`
-permission); **PTZ** (the camera
-the menu was opened on, [below](#ptz)); **Audio from this camera** / **Audio
-off** (a camera with sound, on a board that plays it: [below](#sound));
-**Display** (the Display settings
-screen, below); **Split**, a
-submenu of the layouts; and **Exit**: Logout, Reboot, Shutdown, Cancel
-(below). Nothing else (full screen is a double click or Enter, pages the
-arrows, pinning the bar its own button).
+**Main menu**; **Channels** (the Channels page); **Playback** (the camera
+the menu was opened on, from five minutes ago: [below](#playback));
+**Record** (the recording settings); **PTZ** (the camera the menu was
+opened on, [below](#ptz)); **Display** (the Display settings screen,
+below); **Split**, a submenu of the layouts; and **Exit**: Logout, Reboot,
+Shutdown, Cancel (below). Nothing else: full screen is a double click or
+Enter, pages the arrows, pinning the bar its own button, and what is done
+to one camera its tile's toolbar. Backing recordings up is BACKUP's.
 
 ![Context menu with Split](../tests/ui/split_menu16.png)
 
-**Snapshot** (also `S` or F12 for the selected tile, or the one full
-screen) keeps a still picture of the camera in the snapshot directory on
+### A tile's toolbar
+
+While the pointer is on a camera's tile, a row of buttons comes up next to
+its icons (in their corner, on the tile's inner side; bottom right when
+the icons are off), for that camera, each where the recorder and the
+camera have it:
+
+- **Quick playback** (a clock turning back): [below](#quick-playback);
+- **Snapshot** (a camera);
+- **Talk** (a microphone; red while talking): [below](#talk);
+- **sound** (a speaker, crossed out while muted): [below](#sound).
+
+It goes when the pointer leaves the tile, and stays off while a menu or
+PTZ is open.
+
+![A tile's toolbar](../tests/ui/tile_toolbar.png)
+
+### Quick playback
+
+The toolbar's **Quick playback** plays the camera's last five minutes in
+its own tile while the other tiles stay live: the player
+(`ui_play_src_t.start_in_tile`) borrows that camera's decoder and window
+alone (`channels_lend` of its channel). In a grid it plays the sub-stream
+where one was recorded, full screen the main. A bar at the tile's top has
+30 s back, pause/play, 30 s on, "Playback 14:27:05" (the recorded time;
+"Paused" when paused; or no recording, no decoder, disk offline) and
+close. It ends at close or the same button again, when it catches up with
+now ("CAM1: live again"), at another layout or page, and when anything
+comes over the live view (the main menu, PTZ, PLAYBACK, which takes the
+player over). One tile at a time; it needs the `playback` permission.
+
+![Quick playback in a tile](../tests/ui/quick_playback.png)
+
+**Snapshot** (the toolbar's, or `S` or F12 for the selected tile, or the
+one full screen) keeps a still picture of the camera in the snapshot directory on
 the recording disk ([api.md](api.md#snapshots)): the camera's own JPEG at
 its full size when it gives one (NETIP, ONVIF, a snapshot URL), else the
 picture decoded for the screen, at the tile's size. It is taken off the
@@ -206,21 +239,21 @@ page to look through them yet: the API lists and serves them.
 On a board that plays sound (SigmaStar; `hal_caps()->audio_out`)
 one camera is heard at a time, never two mixed (`src/core/audio_out.c`):
 
-- full screen (a double click, Enter, Split's 1 window): the camera shown,
-  unless the user turned it off there (the context menu's **Audio off**);
-  the next camera shown full screen is heard again;
-- in a grid: the tile the user picked, none at first: the context menu of
-  a camera that sends sound has **Audio from this camera** (and **Audio
-  off** on the one heard), `A` does the same on the selected tile, and the
-  selected tile shows a dim speaker among its icons that does it when
-  clicked.
+- every camera is muted at first, full screen too;
+- a tile's toolbar speaker (crossed out while muted) turns its camera on,
+  and the one heard before off; the same again turns it off; `A` does the
+  same for the selected tile;
+- full screen and back keep the camera heard; a view without it (another
+  page, another camera full screen) turns it off;
+- a tile playing back ([quick playback](#quick-playback)) is not heard live.
 
-The tile heard shows the speaker in the accent colour. A camera without
-sound has neither the menu item nor a speaker. The volume and mute are
-Display → Output's (`display.hdmi_volume`, `hdmi_mute`).
+The tile heard shows the speaker in the accent colour among its icons
+(a click on it turns it off). A camera without sound has no speaker. The
+volume and mute are Display → Output's (`display.hdmi_volume`,
+`hdmi_mute`).
 
-![Audio from this camera](../tests/ui/audio_menu.png)
-![The tile heard and the selected one's speaker](../tests/ui/audio_tile.png)
+![CAM2 heard, from its toolbar](../tests/ui/audio_menu.png)
+![CAM1's toolbar, muted](../tests/ui/audio_tile.png)
 
 ### Talk
 
@@ -236,8 +269,10 @@ bottom, "Hold to talk, or click (T)":
 
 While it talks the chip says "Connecting to CAM1..." and then "Talking to
 CAM1 (G.711A): let go to stop" (or "click or T to stop"), with a red
-microphone and the input's level; leaving the camera (another layout or
-camera, PTZ, the main menu) stops it. When someone else talks to that camera
+microphone and the input's level; leaving the camera (a view without it,
+PTZ, the main menu) stops it. In a grid a tile's toolbar **Talk** talks
+to its camera until it is clicked again (`T` does it for the selected
+tile), the chip up meanwhile. When someone else talks to that camera
 (from a browser, the API) the chip says who, "admin (web 192.168.1.20) is
 talking to this camera", and holding it says the same in a toast. A
 camera without talk has no chip, and T says it has none; a talk that ends
@@ -699,9 +734,11 @@ recordings ([recording.md](recording.md)) on the screen. It needs the
   underlined in the accent, today outlined, the day shown lit; a click on
   a day plays it from its first video. The arrows change the month.
   (`ui_calendar.c`, which BACKUP's search uses too.)
-- **Cameras**: every configured channel; a click adds or removes it, at
-  most four at once (the decoders: more says so). Each plays **Auto**,
-  **Main** or **Sub** (the button beside it cycles): Auto is the main
+- **Cameras**: a square per channel with its number, eight to a row up
+  to the recorder's channels, those without a camera greyed; a click adds
+  or removes it, at most four at once (the decoders: more says so). Each
+  plays **Auto**, **Main** or **Sub**: **Stream** under the squares cycles
+  the chosen tile's camera ("CAM1: Auto"; a click on a tile chooses it). Auto is the main
   stream for one camera, and for two to four the sub-stream where that
   day has it recorded (`record_sub`), else the main one, as small live
   tiles show the sub-stream. The timeline draws the other stream's video
@@ -712,7 +749,7 @@ recordings ([recording.md](recording.md)) on the screen. It needs the
   **Snapshot** (of the picture shown, kept in the snapshot directory and
   named after the recorded moment); **Back up** (In..Out of the chosen
   tile's camera and stream to the first USB disk or share that is not the
-  recording disk, as the live view's Back up CAM n does: a job BACKUP's
+  recording disk: a job BACKUP's
   Jobs follows; the `backup` permission); **Sound** (the chosen tile's
   recorded sound on HDMI, [below](#sound)).
 - **Sound**: a camera recorded with its sound (G.711, AAC, Opus) is heard
@@ -802,7 +839,7 @@ On the picture, in three modes (only those the camera has):
   a click inside picks one for Delete.
 
 Nothing is sent while drawing. **Save** asks first ("Write these
-detection settings to Gate? The camera's own settings change"), writes
+detection settings to CAM1? The camera's own settings change"), writes
 them to the camera, reads it back and says how it went: written and read
 back, or the camera answered but reads back otherwise (what differs, also
 under the picture: XM's ONVIF answers OK and keeps its rules). Cancel

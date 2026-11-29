@@ -7,8 +7,10 @@
  *              back the moment it closes (recording never stops)
  *   calendar   a month (ui_calendar.h), the days with video of the chosen
  *              cameras marked; a click chooses the day
- *   cameras    up to UI_PLAY_MAX at once, each main, sub or automatic (one
- *              camera: main; more: the sub-stream where it was recorded)
+ *   cameras    a numbered square per channel, eight to a row; up to
+ *              UI_PLAY_MAX at once, each main, sub or automatic (one
+ *              camera: main; more: the sub-stream where it was recorded),
+ *              chosen for the chosen tile's camera by Stream
  *   transport  play/pause, slower and faster (1/4x .. 4x every picture;
  *              8x .. 64x and backwards keyframes only), a picture back and
  *              forward when paused, the clock, Snapshot, In/Out and Back up
@@ -110,6 +112,15 @@ typedef struct ui_play_src {
      * camera's (one at a time; the live one is back when the page closes);
      * on 0: none. 0, or -1 (no sound output on this board). NULL: none. */
     int  (*audio)(int slot, int on);
+    /* Camera `ch`'s `stream` played in its own live tile `r` (screen
+     * pixels) from `at_ms`, at 1x: that channel's decoder and window lent,
+     * the other tiles live (the live view's quick playback). Then seek,
+     * pause, status and stop as for the page; the page's start ends it.
+     * 0, or -1. NULL: none. */
+    int  (*start_in_tile)(int ch, int stream, const ui_rect_t *r, long long at_ms);
+    /* The channel playing in its tile now, -1 none (the page's, or
+     * nothing). NULL: none. */
+    int  (*in_tile)(void);
 } ui_play_src_t;
 
 /* The source (it must outlive the UI); NULL: PLAYBACK says not there. */

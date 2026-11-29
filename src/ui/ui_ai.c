@@ -938,7 +938,7 @@ static void det_poll_cb(lv_timer_t *t)
     if (got.state == UI_DET_BUSY || got.gen == d->gen) return;
     d->gen = got.gen;
     char cam[48];
-    ui_chan_title(d->ch, cam, sizeof cam);
+    ui_chan_ref(d->ch, cam, sizeof cam);
     if (d->writing) {
         d->writing = 0;
         if (got.state == UI_DET_READY) {
@@ -1058,7 +1058,7 @@ static void *det_open(ui_set_t *s, lv_obj_t *pane)
     char opts[16 * 48] = "";
     for (int i = 0; i < d->n_chans; ++i) {
         char t[48];
-        ui_chan_title(d->chans[i], t, sizeof t);
+        ui_chan_ref(d->chans[i], t, sizeof t);
         size_t l = strlen(opts);
         snprintf(opts + l, sizeof opts - l, "%s%s", i ? "\n" : "", t);
     }
@@ -1169,7 +1169,7 @@ static int det_save(void *st)
     if (d->adding && d->mode == M_FIELDS) close_new_field(d);
     static char q[200];
     char cam[48];
-    ui_chan_title(d->ch, cam, sizeof cam);
+    ui_chan_ref(d->ch, cam, sizeof cam);
     snprintf(q, sizeof q, "Write these detection settings to %s? The camera's own settings change: what it "
                           "detects, where, how sensitive.", cam);
     ui_confirm(q, "Write to the camera", det_write_yes, d);
@@ -1440,7 +1440,7 @@ static void results_build(srch_t *k)
         lv_obj_set_style_pad_row(col, 2, 0);
         char when[48], cam[48], line[160];
         when_text(ev->time, when, sizeof when);
-        ui_chan_title(ev->cam - 1, cam, sizeof cam);
+        ui_chan_ref(ev->cam - 1, cam, sizeof cam);
         snprintf(line, sizeof line, "%s   %s", when, cam);
         ui_label(col, line, VG_FONT_MD_LV, UI_C(TEXT));
         lv_obj_t *l2 = hbox(col);
@@ -1526,7 +1526,7 @@ static void *srch_open(ui_set_t *s, lv_obj_t *pane)
     k->cam_chip[0] = chip(k, r1, "All", cam_chip_cb);
     for (int i = 0; i < k->n_chans; ++i) {
         char t[48];
-        ui_chan_title(k->chans[i], t, sizeof t);
+        ui_chan_ref(k->chans[i], t, sizeof t);
         k->cam_chip[i + 1] = chip(k, r1, t, cam_chip_cb);
     }
     lv_obj_t *r2 = hbox(f);
@@ -1730,7 +1730,7 @@ static void stats_build(stats_t *k)
         if (!all) continue;
         lv_obj_t *r = hbox(k->table);
         char t[48];
-        ui_chan_title(cam - 1, t, sizeof t);
+        ui_chan_ref(cam - 1, t, sizeof t);
         lv_obj_t *l = ui_label(r, t, VG_FONT_MD_LV, UI_C(TEXT));
         lv_obj_set_width(l, W[0]);
         for (int i = 0; i < N_SERIES; ++i) {
@@ -1764,7 +1764,7 @@ static void *stats_open(ui_set_t *s, lv_obj_t *pane)
     char opts[17 * 48] = "Every camera";
     for (int i = 0; i < k->n_chans; ++i) {
         char t[48];
-        ui_chan_title(k->chans[i], t, sizeof t);
+        ui_chan_ref(k->chans[i], t, sizeof t);
         size_t l = strlen(opts);
         snprintf(opts + l, sizeof opts - l, "\n%s", t);
     }
