@@ -18,6 +18,7 @@
 #include <sys/stat.h>
 
 #include "ai_events.h"
+#include "plate.h"
 #include "detect.h"
 #include "jpeg_dec.h"
 #include "log.h"
@@ -279,8 +280,32 @@ static int search(unsigned cams, unsigned types, long long from, long long to, u
         o->recorded = ev[i].recorded;
         o->from_log = ev[i].from_log;
         snprintf(o->snapshot, sizeof o->snapshot, "%s", ev[i].snapshot);
+        plate_latin(ev[i].plate, o->plate, sizeof o->plate);
     }
     free(ev);
+    return n;
+}
+
+static int plates(unsigned cams, const char *match, long long from, long long to, ui_ai_plate_t *out, int max)
+{
+    ai_sources_t src;
+    sources(&src);
+    ai_query_t q = { (time_t)from, (time_t)to, cams, 0, 0 };
+    ai_plate_t *pl = max > 0 ? malloc((size_t)max * sizeof *pl) : NULL;
+    int n = ai_plates_search(&src, &q, match, pl, pl ? max : 0);
+    for (int i = 0; pl && i < n && i < max; ++i) {
+        ui_ai_plate_t *o = &out[i];
+        memset(o, 0, sizeof *o);
+        o->time = pl[i].time;
+        o->cam = pl[i].cam;
+        plate_latin(pl[i].text, o->plate, sizeof o->plate);
+        snprintf(o->country, sizeof o->country, "%s", pl[i].country);
+        snprintf(o->kind, sizeof o->kind, "%s", pl[i].kind);
+        o->conf = pl[i].conf;
+        o->recorded = pl[i].recorded;
+        snprintf(o->snapshot, sizeof o->snapshot, "%s", pl[i].snapshot);
+    }
+    free(pl);
     return n;
 }
 
@@ -317,7 +342,7 @@ static void play(int ch, long long t) { ui_play_open(ch, t * 1000); }
 static const ui_ai_t k_ai = {
     .det_read = det_read_ui, .det_write = det_write_ui, .det_get = det_get_ui,
     .picture = picture, .pictures_drop = pictures_drop,
-    .search = search, .stats = stats,
+    .search = search, .stats = stats, .plates = plates,
     .play = play,
 };
 

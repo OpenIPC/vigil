@@ -141,7 +141,20 @@ that cannot run (`no decoder`, `bad URL`), a configuration that could not
 be applied, and a camera going offline or coming back while its tile is not
 on the screen. The same trouble on several cameras at once is one toast
 (`2 cameras: REC waiting for disk`). `REC on`, `online` for a tile in
-view, `config applied` and the like would only be noise.
+view, `config applied` and the like would only be noise. A licence plate
+a camera read ([api.md](api.md#licence-plates)) is not on the tile, so it
+is a toast, `CAM2: A123BC 77`; the camera's next plate takes its place at
+once rather than queueing behind it (a busy road would fill the queue),
+another camera's waits its turn.
+
+![A plate read](../tests/ui/toast-plate.png)
+
+**Cyrillic on the screen.** The UI's fonts (LVGL's Montserrat, compiled
+in) have no Cyrillic. A Russian plate's letters are exactly the twelve
+that have Latin look-alikes (А В Е К М Н О Р С Т У Х), so the screen draws
+a plate with the Latin twins (`plate_latin`): `А123ВС 77` shows as
+`A123BC 77`. Only the drawing: the plate is kept, searched, sent to the
+API and the web page as the camera wrote it.
 
 ![Navigation bar](../tests/ui/navbar.png)
 
@@ -958,6 +971,24 @@ then): `ai_events.h`.
 
 ![AI, Event search](../tests/ui/ai_search.png)
 
+A licence plate read is an event of its own kind (Plate, under the
+Vehicles chip), its plate beside it.
+
+**Licence plates.** The plates the cameras read
+([api.md](api.md#licence-plates)): a **Plate** field (part of a plate;
+empty for all; `?` any one character), the cameras as chips, a time as
+above, Search (or Enter in the field). Case, spaces and the alphabet do
+not count: the twelve Cyrillic letters of Russian plates match their
+Latin look-alikes, so `a123` typed on the on-screen keyboard's Latin
+letters finds `А123ВС 77`. The plates, newest first, a page of them, each
+with the picture taken as it was read (`snapshot_on_event`) or the plate
+icon, the plate large, when, the camera, its country and confidence when
+the camera gave them, and whether it was recorded; Play and Back up as
+the event search's (from `record.pre_s` before it).
+
+![AI, Licence plates: today's](../tests/ui/ai_plates.png)
+![AI, Licence plates: a123 finds the Cyrillic and the Latin plate](../tests/ui/ai_plates_match.png)
+
 **Statistics.** Today or the last 24 hours by hour, the last 7 or 30 days
 by day, every camera or one: totals (events, people, vehicles, motion),
 stacked bars per hour or day (motion, people, vehicles, lines and fields,
@@ -977,7 +1008,8 @@ the same port; and in emulation there is nothing to measure its cost on.
 fake camera (`det_set_ops_for_tests`): the picture decoded (the camera's
 4:4:0 JPEG refused, the decoder's used), cells dragged, a line and a field
 drawn and saved, what the camera got checked, a camera that keeps its own,
-one without detection; the search and counts are faked.
+one without detection; the search, the plates (matched with the real
+`plate_match`) and the counts are faked.
 
 ## Alarm
 
@@ -995,7 +1027,7 @@ the engine as alarms come and go.
 ![Alarm, Live alarms](../tests/ui/alarm_live.png)
 
 **Camera events.** A camera (or All cameras) at the top and, for a camera,
-where its events come from (`cameras[].events`: Auto, NETIP, ONVIF, Off)
+where its events come from (`cameras[].events`: Auto, NETIP, ONVIF, majestic, Off)
 and whether its events take pictures (`cameras[].snapshot_on_event`,
 Pictures: Off, On).
 A row per event type: Armed (the rule's switch), which rule applies (this

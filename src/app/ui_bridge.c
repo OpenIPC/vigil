@@ -25,6 +25,7 @@
 #include "config.h"
 #include "discovery.h"
 #include "events.h"
+#include "plate.h"
 #include "hal.h"
 #include "hal_display.h"
 #include "hal_audio.h"
@@ -115,13 +116,14 @@ static int next_event(ui_event_t *ev)
 {
     event_t e;
     /* A camera's events are on its tile (icons, the alarm frame), not
-     * news for the live view's toasts and flashes. */
+     * news for the live view's toasts and flashes; a plate it read is. */
     do {
         if (!events_next(&g_ev_cursor, &e)) return 0;
     } while (e.cam_type);
     ev->ch = e.ch;
     ev->time = e.time;
     snprintf(ev->text, sizeof ev->text, "%s", e.text);
+    plate_latin(e.plate, ev->plate, sizeof ev->plate);
     return 1;
 }
 

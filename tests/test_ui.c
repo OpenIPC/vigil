@@ -34,6 +34,7 @@
 #include "channel.h"
 #include "config.h"
 #include "detect.h"
+#include "plate.h"
 #include "discovery.h"
 #include "hal.h"
 #include "hal_capture.h"
@@ -340,7 +341,7 @@ static int fake_snapshot_result(int id, char *msg, size_t cap)
     return 1;
 }
 
-static ui_event_t g_more[8];             /* pushed by the steps */
+static ui_event_t g_more[16];            /* pushed by the steps */
 static int        g_n_more, g_more_read;
 
 static int fake_event(ui_event_t *ev)
@@ -361,6 +362,15 @@ static void push_event(int ch, const char *text)
     if (g_n_more == (int)(sizeof g_more / sizeof g_more[0])) abort();
     g_more[g_n_more] = (ui_event_t){ .ch = ch };
     snprintf(g_more[g_n_more++].text, sizeof g_more[0].text, "%s", text);
+}
+
+/* A licence plate read, as the bridge hands it: drawn with Latin letters. */
+static void push_plate(int ch, const char *plate)
+{
+    if (g_n_more == (int)(sizeof g_more / sizeof g_more[0])) abort();
+    g_more[g_n_more] = (ui_event_t){ .ch = ch };
+    snprintf(g_more[g_n_more].text, sizeof g_more[0].text, "plate %s", plate);
+    plate_latin(plate, g_more[g_n_more++].plate, sizeof g_more[0].plate);
 }
 
 /* ---- PTZ: what the panel asks the camera, recorded --------------------------------------- */
@@ -2819,6 +2829,18 @@ static void test_context_and_full_screen(void)
     CHECK(find("CAM3: down", 1), "then the third");
     run(VG_DURATION_TOAST + 50);
     CHECK(!find("down", 1), "all shown");
+    /* A plate read: a toast of its own, the camera's next one in its place. */
+    push_plate(2, "\xd0\x90" "123" "\xd0\x92\xd0\xa1" " 77");        /* А123ВС 77, Cyrillic */
+    ui_app_refresh();
+    CHECK(find("CAM2: A123BC 77", 1), "a plate read: CAM2: A123BC 77");
+    shot("toast-plate");
+    push_plate(2, "B456EK 99");
+    push_plate(3, "O001OO 178");
+    ui_app_refresh();
+    CHECK(find("CAM2: B456EK 99", 1), "the camera's next plate replaces its last");
+    run(VG_DURATION_TOAST + 50);
+    CHECK(find("CAM3: O001OO 178", 1), "another camera's waits its turn");
+    run(VG_DURATION_TOAST + 50);
     /* The page arrows: near the right edge, half way down. */
     CHECK(!arrow_up(1), "no arrow while the pointer is elsewhere");
     move_to(W - 20, H / 2);
@@ -8158,6 +8180,37 @@ static void shots_ai(void)
         nanosleep(&ts, NULL);
     }
     shot("ai-search");
+    nav_to("Licence plates");
+    CHECK(find("Type a plate or part of it", 1), "Licence plates: says what to do");
+    shot("ai-plates");
+    click_btn(TR(S_SEARCH));
+    run(100);
+    CHECK(find("6 plates", 1) && find("A123BC 77", 1) && find("T321YX 777", 1),
+          "Licence plates: every plate of today, Cyrillic drawn in Latin letters");
+    for (int t = 0; t < 40; ++t) {
+        run(50);
+        struct timespec ts = { 0, 20 * 1000000L };
+        nanosleep(&ts, NULL);
+    }
+    shot("ai-plates-all");
+    /* Typed on a Latin keyboard, it finds the Cyrillic plate too. */
+    lv_textarea_set_text(textarea(0), "a123");
+    click_btn(TR(S_SEARCH));
+    run(100);
+    CHECK(find("2 plates", 1) && find("A123BC 77", 1) && find("A123BC 750", 1) && !find("K777OO 99", 1),
+          "Licence plates: a123 finds the Cyrillic and the Latin plate");
+    for (int t = 0; t < 40; ++t) {
+        run(50);
+        struct timespec ts = { 0, 20 * 1000000L };
+        nanosleep(&ts, NULL);
+    }
+    shot("ai-plates-match");
+    lv_textarea_set_text(textarea(0), "x999");
+    click_btn(TR(S_SEARCH));
+    run(100);
+    CHECK(find("0 plates", 1) && find("No such plate in that time.", 1), "Licence plates: none found, said");
+    shot("ai-plates-none");
+    lv_textarea_set_text(textarea(0), "");
     nav_to("Statistics");
     shot("ai-stats");
     button(BTN_RIGHT);
@@ -9490,6 +9543,39 @@ static int fake_ai_search(unsigned cams, unsigned types, long long from, long lo
     return n;
 }
 
+/* Licence plates of the fake day, as cameras wrote them (Cyrillic, one
+ * Latin), matched and drawn as the bridge does (plate_match, plate_latin). */
+static int fake_ai_plates(unsigned cams, const char *match, long long from, long long to, ui_ai_plate_t *out, int max)
+{
+    static const struct { int ago, cam; const char *text, *cc; int conf, rec; const char *snap; } P[] = {
+        { 120, 2, "\xd0\x90" "123" "\xd0\x92\xd0\xa1" " 77", "RU", 94, 1, "ch02_20261126-143005-000_plate.jpg" },
+        { 700, 1, "\xd0\x9a" "777" "\xd0\x9e\xd0\x9e" " 99", "RU", 88, 1, "" },
+        { 1300, 2, "A123BC 750", "", -1, 0, "" },
+        { 2000, 2, "\xd0\x95" "001" "\xd0\x9a\xd0\xa5" " 197", "RU", 90, 1, "ch02_20261126-135845-000_plate.jpg" },
+        { 3600, 1, "\xd0\x9c" "456" "\xd0\xa0\xd0\xa2" " 50", "RU", 79, 1, "" },
+        { 5400, 2, "\xd0\xa2" "321" "\xd0\xa3\xd0\xa5" " 777", "RU", 97, 1, "" },
+    };
+    int n = 0;
+    for (size_t i = 0; i < sizeof P / sizeof P[0]; ++i) {
+        long long t = (long long)g_now - P[i].ago;
+        if (t < from || t >= to || (cams && !(cams & (1u << (P[i].cam - 1)))) || !plate_match(P[i].text, match))
+            continue;
+        if (n < max) {
+            ui_ai_plate_t *o = &out[n];
+            memset(o, 0, sizeof *o);
+            o->time = t;
+            o->cam = P[i].cam;
+            plate_latin(P[i].text, o->plate, sizeof o->plate);
+            snprintf(o->country, sizeof o->country, "%s", P[i].cc);
+            o->conf = P[i].conf;
+            o->recorded = P[i].rec;
+            snprintf(o->snapshot, sizeof o->snapshot, "%s", P[i].snap);
+        }
+        ++n;
+    }
+    return n;
+}
+
 static int fake_ai_stats(unsigned cams, long long from, long long to, int bucket_s, ui_ai_stats_t *st)
 {
     memset(st, 0, sizeof *st);
@@ -9547,6 +9633,7 @@ static void fake_ai(ui_model_t *m)
     g_fai = *ui_ai_model();
     g_fai.picture = fake_ai_picture;
     g_fai.search = fake_ai_search;
+    g_fai.plates = fake_ai_plates;
     g_fai.stats = fake_ai_stats;
     m->ai = &g_fai;
 }
@@ -9755,6 +9842,46 @@ static void test_ai_pages(void)
     CHECK(find("2 events", 0), "Yard's vehicles: two");
     click_btn("All");
     click_btn("All");
+    /* Licence plates: every one of today, then by part of a plate typed in
+     * Latin letters, which finds the Cyrillic ones; Play and Back up. */
+    nav_to("Licence plates");
+    CHECK(find("Type a plate or part of it", 1), "plates: nothing searched yet");
+    click_btn(TR(S_SEARCH));
+    CHECK(find("6 plates", 0) && find("T321YX 777", 1), "plates: six, on one page");
+    for (int t = 0; t < 60; ++t) {
+        run(50);
+        struct timespec ts = { 0, 20 * 1000000L };
+        nanosleep(&ts, NULL);
+    }
+    thumb = NULL;
+    for (lv_obj_t *o = find("A123BC 77", 1); o && !thumb; o = lv_obj_get_parent(o))
+        thumb = lv_obj_get_child_count(o) && lv_obj_check_type(o, &lv_button_class) ? first_of(o, &lv_image_class) : NULL;
+    CHECK(thumb && lv_image_get_src(thumb), "plates: A123BC 77 has its picture");
+    shot("ai_plates");
+    lv_textarea_set_text(textarea(0), "a123 ");
+    click_btn(TR(S_SEARCH));
+    CHECK(find("2 plates", 0) && find("A123BC 77", 1) && find("A123BC 750", 1) && !find("K777OO 99", 0),
+          "plates: \"a123\" finds the Cyrillic and the Latin one");
+    for (int t = 0; t < 40; ++t) {
+        run(50);
+        struct timespec ts = { 0, 20 * 1000000L };
+        nanosleep(&ts, NULL);
+    }
+    shot("ai_plates_match");
+    g_fai.play = fake_play;
+    click_btn("Play");
+    CHECK(g_play_ch == 1 && g_play_t == (long long)g_now - 120 - 5, "plates: Play CAM2 from 5 s before (%lld)",
+          g_play_t - (long long)g_now);
+    g_fai.play = NULL;
+    click_btn("Back up");
+    run(100);
+    CHECK(g_fb_last.n >= 1 && g_fb_last.rows[0].cam == 2 && g_fb_last.rows[0].from_us >= FB_US(g_now - 120 - 5) &&
+              g_fb_last.rows[0].to_us <= FB_US(g_now - 120 + 1 + 10),
+          "plates: Back up CAM2 around the plate (%d)", g_fb_last.n);
+    lv_textarea_set_text(textarea(0), "\xd0\xa5" "999");                   /* Х999: none */
+    click_btn(TR(S_SEARCH));
+    CHECK(find("No such plate in that time.", 1), "plates: none, said");
+    lv_textarea_set_text(textarea(0), "");
     /* Statistics. */
     run(VG_DURATION_TOAST + 500);
     nav_to("Statistics");

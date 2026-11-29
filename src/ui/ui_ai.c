@@ -13,6 +13,11 @@
  *                taken when they began; a click plays from a few seconds
  *                before (the playback screen, once there is one), Back up
  *                copies them to a USB disk or a share.
+ *   Licence plates  the plates the cameras read, by (part of) their text,
+ *                camera and time: Latin and Cyrillic look-alikes are the
+ *                same letter, so a Latin keyboard finds a Russian plate;
+ *                each with the picture taken as it was read, Play and
+ *                Back up as the event search's.
  *   Statistics   counts per hour or day as stacked bars, people and
  *                vehicles in all, per camera.
  *
@@ -80,18 +85,20 @@ static const struct {
 /* The store's event types (1 motion .. 10 other). */
 static const char *const TYPE_NAME[UI_BAK_EV_TYPES] = { "",        "Motion",       "Person",     "Face",
                                                         "Vehicle", "Line crossed", "Intrusion",  "Video loss",
-                                                        "Tamper",  "Alarm input",  "Other",      "Disk" };
+                                                        "Tamper",  "Alarm input",  "Other",      "Disk",
+                                                        "Plate" };
 static const lv_image_dsc_t *type_icon(int t)
 {
     static const lv_image_dsc_t *const I[] = { NULL, &ui_icon_ev_motion, &ui_icon_ev_human, &ui_icon_ev_face,
                                                &ui_icon_ev_vehicle, &ui_icon_ev_line, &ui_icon_ev_intrusion,
                                                &ui_icon_ev_video_loss, &ui_icon_ev_tamper, &ui_icon_ev_alarm_in,
                                                &ui_icon_ev_other };
+    if (t == 12) return &ui_icon_ev_vehicle;            /* a plate read: its vehicle */
     return t > 0 && t <= 10 ? I[t] : &ui_icon_ev_other;
 }
 static uint32_t type_color(int t)
 {
-    return t == 1 ? VG_COLOR_EV_MOTION : t == 2 || t == 3 ? VG_COLOR_EV_HUMAN : t == 4 ? VG_COLOR_EV_VEHICLE
+    return t == 1 ? VG_COLOR_EV_MOTION : t == 2 || t == 3 ? VG_COLOR_EV_HUMAN : t == 4 || t == 12 ? VG_COLOR_EV_VEHICLE
          : t == 5 ? VG_COLOR_EV_LINE : t == 6 ? VG_COLOR_EV_FIELD : VG_COLOR_EV_OTHER;
 }
 
@@ -1268,7 +1275,7 @@ static const struct {
     const char *name;
     unsigned    types;
 } KIND_CHIPS[] = {
-    { "Motion", 1u << 1 }, { "People", 1u << 2 | 1u << 3 }, { "Vehicles", 1u << 4 }, { "Lines", 1u << 5 },
+    { "Motion", 1u << 1 }, { "People", 1u << 2 | 1u << 3 }, { "Vehicles", 1u << 4 | 1u << 12 }, { "Lines", 1u << 5 },
     { "Intrusion", 1u << 6 }, { "Other", 1u << 7 | 1u << 8 | 1u << 9 | 1u << 10 },
 };
 #define N_KIND_CHIPS (int)(sizeof KIND_CHIPS / sizeof KIND_CHIPS[0])
@@ -1486,6 +1493,7 @@ static void results_build(srch_t *k)
         const char *tn = ev->type > 0 && ev->type < UI_BAK_EV_TYPES ? TYPE_NAME[ev->type] : "Event";
         char dur[24] = "";
         if (ev->dur_ms) snprintf(dur, sizeof dur, "   %u s", (ev->dur_ms + 999) / 1000);
+        if (ev->plate[0]) snprintf(dur, sizeof dur, " %.20s", ev->plate);
         snprintf(line, sizeof line, "%s%s   %s", tn, dur,
                  ev->from_log ? "alarm log only" : ev->recorded ? "recorded" : "not recorded");
         ui_label(l2, line, VG_FONT_SM_LV, UI_C(TEXT2));
@@ -1610,6 +1618,300 @@ static void srch_close(void *st)
 {
     srch_t *k = st;
     if (g_srch == k) g_srch = NULL;
+    if (!k) return;
+    if (k->timer) lv_timer_delete(k->timer);
+    if (AI() && AI()->pictures_drop) AI()->pictures_drop();
+    free(k);
+}
+
+/* ======================================================================================= */
+/* ---- Licence plates -------------------------------------------------------------------- */
+
+/* What the plate search had, kept while vigild runs. */
+static struct {
+    int            init, range, searched, page, total, n;
+    unsigned       cams;
+    char           text[24];
+    ui_ai_plate_t  pl[FOUND_MAX];
+} g_p;
+
+typedef struct {
+    ui_set_t      *s;
+    int            chans[16], n_chans;
+    lv_obj_t      *ta, *cam_chip[17], *range_dd, *count, *list, *pager;
+    lv_obj_t      *thumb[ROWS_MAX], *thumb_box[ROWS_MAX];
+    lv_image_dsc_t thumb_dsc[ROWS_MAX];
+    int            row_pl[ROWS_MAX], thumb_done[ROWS_MAX];
+    lv_timer_t    *timer;
+} plates_t;
+
+static void pl_build(plates_t *k);
+
+static void pl_chips_sync(plates_t *k)
+{
+    unsigned all = 0;
+    for (int i = 0; i < k->n_chans; ++i) {
+        all |= 1u << k->chans[i];
+        if (g_p.cams & (1u << k->chans[i])) lv_obj_add_state(k->cam_chip[i + 1], LV_STATE_CHECKED);
+        else lv_obj_remove_state(k->cam_chip[i + 1], LV_STATE_CHECKED);
+    }
+    if (!g_p.cams || (g_p.cams & all) == all) lv_obj_add_state(k->cam_chip[0], LV_STATE_CHECKED);
+    else lv_obj_remove_state(k->cam_chip[0], LV_STATE_CHECKED);
+}
+
+static void pl_cam_cb(lv_event_t *e)
+{
+    plates_t *k = lv_event_get_user_data(e);
+    lv_obj_t *b = lv_event_get_target(e);
+    if (b == k->cam_chip[0]) {
+        g_p.cams = 0;
+    } else {
+        for (int i = 0; i < k->n_chans; ++i)
+            if (k->cam_chip[i + 1] == b) g_p.cams ^= 1u << k->chans[i];
+    }
+    pl_chips_sync(k);
+}
+
+static void pl_search(plates_t *k)
+{
+    long long from, to;
+    g_p.range = (int)lv_dropdown_get_selected(k->range_dd);
+    snprintf(g_p.text, sizeof g_p.text, "%s", lv_textarea_get_text(k->ta));
+    range_of(g_p.range, &from, &to);
+    int n = AI()->plates(g_p.cams, g_p.text, from, to, g_p.pl, FOUND_MAX);
+    g_p.searched = 1;
+    g_p.total = n;
+    g_p.n = n < 0 ? 0 : n < FOUND_MAX ? n : FOUND_MAX;
+    g_p.page = 0;
+    pl_build(k);
+}
+
+static void pl_search_cb(lv_event_t *e) { pl_search(lv_event_get_user_data(e)); }
+
+static void pl_play_cb(lv_event_t *e)
+{
+    int i = (int)(intptr_t)lv_obj_get_user_data(lv_event_get_target(e));
+    if (i < 0 || i >= g_p.n) return;
+    if (!AI()->play) {
+        ui_not_yet("Playback");
+        return;
+    }
+    AI()->play(g_p.pl[i].cam - 1, g_p.pl[i].time - pre_s());
+}
+
+static void pl_backup_cb(lv_event_t *e)
+{
+    int i = (int)(intptr_t)lv_obj_get_user_data(lv_event_get_target(e));
+    if (i < 0 || i >= g_p.n) return;
+    const ui_ai_plate_t *p = &g_p.pl[i];
+    unsigned long long from = (unsigned long long)(p->time - pre_s()) * 1000000ull;
+    unsigned long long to = (unsigned long long)(p->time + 1 + post_s()) * 1000000ull;
+    ui_vbackup_range(p->cam - 1, 0, from, to, "around the plate");
+}
+
+static void pl_page_cb(lv_event_t *e)
+{
+    plates_t *k = lv_event_get_user_data(e);
+    int d = lv_obj_get_user_data(lv_event_get_target(e)) ? 1 : -1;
+    int pages = (g_p.n + ROWS - 1) / ROWS;
+    g_p.page += d;
+    if (g_p.page < 0) g_p.page = 0;
+    if (g_p.page >= pages) g_p.page = pages ? pages - 1 : 0;
+    pl_build(k);
+}
+
+static void pl_build(plates_t *k)
+{
+    if (AI()->pictures_drop) AI()->pictures_drop();
+    lv_obj_clean(k->list);
+    memset(k->thumb, 0, sizeof k->thumb);
+    memset(k->thumb_done, 0, sizeof k->thumb_done);
+    for (int r = 0; r < ROWS_MAX; ++r) k->row_pl[r] = -1;
+    lv_obj_add_flag(k->pager, LV_OBJ_FLAG_HIDDEN);
+    if (!g_p.searched) {
+        lv_label_set_text(k->count, "Type a plate or part of it (or nothing for all), then Search.");
+        return;
+    }
+    if (g_p.total < 0) {
+        lv_label_set_text(k->count, "The plates cannot be read here.");
+        return;
+    }
+    if (g_p.total > g_p.n) lv_label_set_text_fmt(k->count, "%d plates, the newest %d shown", g_p.total, g_p.n);
+    else lv_label_set_text_fmt(k->count, "%d plate%s", g_p.total, g_p.total == 1 ? "" : "s");
+    int pages = (g_p.n + ROWS - 1) / ROWS;
+    if (g_p.page >= pages) g_p.page = pages ? pages - 1 : 0;
+    if (pages > 1) {
+        lv_obj_remove_flag(k->pager, LV_OBJ_FLAG_HIDDEN);
+        lv_label_set_text_fmt(lv_obj_get_child(k->pager, 1), "%d / %d", g_p.page + 1, pages);
+    }
+    if (!g_p.n) {
+        ui_label(k->list, g_p.text[0] ? "No such plate in that time." : "No plates in that time.", VG_FONT_MD_LV,
+                 UI_C(TEXT2));
+        return;
+    }
+    for (int r = 0; r < ROWS; ++r) {
+        int i = g_p.page * ROWS + r;
+        if (i >= g_p.n) break;
+        k->row_pl[r] = i;
+        const ui_ai_plate_t *p = &g_p.pl[i];
+        lv_obj_t *row = lv_button_create(k->list);
+        lv_obj_remove_style_all(row);
+        lv_obj_set_size(row, LV_PCT(100), THUMB_H + UI_PX(10));
+        lv_obj_set_style_bg_color(row, UI_C(PANEL2), 0);
+        lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
+        lv_obj_set_style_bg_color(row, UI_C(HOVER), LV_STATE_HOVERED);
+        lv_obj_set_style_radius(row, VG_RADIUS_SM, 0);
+        lv_obj_set_style_pad_all(row, UI_PX(5), 0);
+        lv_obj_set_style_pad_column(row, VG_SPACE_MD, 0);
+        lv_obj_add_style(row, &ui_st_focus, LV_STATE_FOCUSED);
+        lv_obj_set_layout(row, LV_LAYOUT_FLEX);
+        lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_user_data(row, (void *)(intptr_t)i);
+        lv_obj_add_event_cb(row, pl_play_cb, LV_EVENT_CLICKED, k);
+        lv_group_add_obj(ui_set_group(k->s), row);
+        lv_obj_t *tb = lv_obj_create(row);
+        ui_plain(tb);
+        ui_inert(tb);
+        lv_obj_set_size(tb, THUMB_W, THUMB_H);
+        lv_obj_set_style_bg_color(tb, UI_C(CHIP), 0);
+        lv_obj_set_style_bg_opa(tb, LV_OPA_COVER, 0);
+        k->thumb_box[r] = tb;
+        if (p->snapshot[0]) {
+            k->thumb[r] = lv_image_create(tb);
+            ui_inert(k->thumb[r]);
+            lv_obj_center(k->thumb[r]);
+        } else {
+            lv_obj_center(ui_icon(tb, &ui_icon_nav_plates, VG_COLOR_EV_VEHICLE));
+            k->thumb_done[r] = 1;
+        }
+        lv_obj_t *col = vbox(row);
+        ui_inert(col);
+        lv_obj_set_flex_grow(col, 1);
+        lv_obj_set_style_pad_row(col, 2, 0);
+        lv_obj_t *pl = ui_label(col, p->plate, VG_FONT_LG_LV, UI_C(TEXT));
+        lv_obj_set_style_text_letter_space(pl, UI_PX(2), 0);
+        char when[48], cam[48], line[200], extra[48] = "";
+        when_text(p->time, when, sizeof when);
+        ui_chan_ref(p->cam - 1, cam, sizeof cam);
+        if (p->country[0]) snprintf(extra, sizeof extra, "   %s", p->country);
+        if (p->conf >= 0)
+            snprintf(extra + strlen(extra), sizeof extra - strlen(extra), "   %d %%", p->conf);
+        snprintf(line, sizeof line, "%s   %s%s   %s", when, cam, extra, p->recorded ? "recorded" : "not recorded");
+        ui_label(col, line, VG_FONT_SM_LV, UI_C(TEXT2));
+        lv_obj_t *pb = ui_btn(row, LV_SYMBOL_PLAY, "Play");
+        lv_obj_set_user_data(pb, (void *)(intptr_t)i);
+        lv_obj_add_event_cb(pb, pl_play_cb, LV_EVENT_CLICKED, k);
+        lv_group_add_obj(ui_set_group(k->s), pb);
+        lv_obj_t *bb = ui_btn(row, LV_SYMBOL_DOWNLOAD, "Back up");
+        lv_obj_set_user_data(bb, (void *)(intptr_t)i);
+        lv_obj_add_event_cb(bb, pl_backup_cb, LV_EVENT_CLICKED, k);
+        lv_group_add_obj(ui_set_group(k->s), bb);
+        if (!p->recorded) lv_obj_add_state(bb, LV_STATE_DISABLED);
+    }
+}
+
+static void pl_thumbs_cb(lv_timer_t *t)
+{
+    plates_t *k = lv_timer_get_user_data(t);
+    for (int r = 0; r < ROWS && AI()->picture; ++r) {
+        if (!k->thumb[r] || k->thumb_done[r] || k->row_pl[r] < 0) continue;
+        ui_pic_t p;
+        int rc = AI()->picture(g_p.pl[k->row_pl[r]].snapshot, THUMB_W, THUMB_H, &p);
+        if (rc == 0) continue;
+        k->thumb_done[r] = 1;
+        if (rc < 0) {
+            lv_obj_center(ui_icon(k->thumb_box[r], &ui_icon_nav_plates, VG_COLOR_EV_VEHICLE));
+            continue;
+        }
+        lv_image_dsc_t *dsc = &k->thumb_dsc[r];
+        memset(dsc, 0, sizeof *dsc);
+        dsc->header.magic = LV_IMAGE_HEADER_MAGIC;
+        dsc->header.cf = LV_COLOR_FORMAT_XRGB8888;
+        dsc->header.w = (uint32_t)p.w;
+        dsc->header.h = (uint32_t)p.h;
+        dsc->header.stride = (uint32_t)p.w * 4;
+        dsc->data = (const uint8_t *)p.px;
+        dsc->data_size = (uint32_t)(p.w * p.h * 4);
+        lv_image_set_src(k->thumb[r], dsc);
+        lv_obj_center(k->thumb[r]);
+    }
+}
+
+static void *plates_open(ui_set_t *s, lv_obj_t *pane)
+{
+    ui_set_hide_actions(s);
+    if (!AI() || !AI()->plates) {
+        ui_set_note(pane, "This vigild cannot search licence plates.", UI_C(TEXT2));
+        return NULL;
+    }
+    plates_t *k = calloc(1, sizeof *k);
+    if (!k) return NULL;
+    k->s = s;
+    if (!g_p.init) {
+        g_p.init = 1;
+        g_p.range = 1;                  /* today */
+    }
+    k->n_chans = cameras(k->chans, 16);
+    lv_obj_t *f = ui_set_section(pane, NULL);
+    lv_obj_t *r0 = hbox(f);
+    lv_obj_set_width(r0, LV_PCT(100));
+    lv_obj_t *l = ui_label(r0, "Plate", VG_FONT_MD_LV, UI_C(TEXT));
+    lv_obj_set_width(l, UI_PX(90));
+    k->ta = ui_set_text(s, r0, g_p.text, 20, 220);
+    lv_textarea_set_placeholder_text(k->ta, "A123BC");
+    lv_obj_add_event_cb(k->ta, pl_search_cb, LV_EVENT_READY, k);
+    ui_label(r0, "any part; Latin or Cyrillic letters; ? any one character", VG_FONT_SM_LV, UI_C(TEXT2));
+    lv_obj_t *r1 = hbox(f);
+    lv_obj_set_width(r1, LV_PCT(100));
+    lv_obj_set_flex_flow(r1, LV_FLEX_FLOW_ROW_WRAP);
+    l = ui_label(r1, "Cameras", VG_FONT_MD_LV, UI_C(TEXT));
+    lv_obj_set_width(l, UI_PX(90));
+    k->cam_chip[0] = ui_set_button(s, r1, NULL, "All");
+    chip_style(k->cam_chip[0]);
+    lv_obj_add_event_cb(k->cam_chip[0], pl_cam_cb, LV_EVENT_CLICKED, k);
+    for (int i = 0; i < k->n_chans; ++i) {
+        char t[48];
+        ui_chan_ref(k->chans[i], t, sizeof t);
+        k->cam_chip[i + 1] = ui_set_button(s, r1, NULL, t);
+        chip_style(k->cam_chip[i + 1]);
+        lv_obj_add_event_cb(k->cam_chip[i + 1], pl_cam_cb, LV_EVENT_CLICKED, k);
+    }
+    lv_obj_t *r2 = hbox(f);
+    l = ui_label(r2, "When", VG_FONT_MD_LV, UI_C(TEXT));
+    lv_obj_set_width(l, UI_PX(90));
+    k->range_dd = ui_set_dropdown(s, r2, RANGES, g_p.range, 200);
+    lv_obj_t *go = ui_set_button(s, r2, LV_SYMBOL_EYE_OPEN, "Search");
+    ui_btn_accent(go);
+    lv_obj_add_event_cb(go, pl_search_cb, LV_EVENT_CLICKED, k);
+    pl_chips_sync(k);
+
+    lv_obj_t *head = hbox(pane);
+    lv_obj_set_width(head, LV_PCT(100));
+    k->count = ui_label(head, "", VG_FONT_MD_LV, UI_C(TEXT));
+    lv_obj_set_flex_grow(k->count, 1);
+    k->pager = hbox(head);
+    lv_obj_t *prev = ui_set_button(s, k->pager, LV_SYMBOL_LEFT, NULL);
+    lv_obj_add_event_cb(prev, pl_page_cb, LV_EVENT_CLICKED, k);
+    ui_label(k->pager, "", VG_FONT_MD_LV, UI_C(TEXT));
+    lv_obj_t *next = ui_set_button(s, k->pager, LV_SYMBOL_RIGHT, NULL);
+    lv_obj_set_user_data(next, (void *)1);
+    lv_obj_add_event_cb(next, pl_page_cb, LV_EVENT_CLICKED, k);
+    k->list = lv_obj_create(pane);
+    ui_plain(k->list);
+    ui_ring_room(k->list);
+    lv_obj_set_size(k->list, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_layout(k->list, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(k->list, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(k->list, VG_SPACE_XS, 0);
+    pl_build(k);
+    k->timer = lv_timer_create(pl_thumbs_cb, POLL_MS, k);
+    return k;
+}
+
+static void plates_close(void *st)
+{
+    plates_t *k = st;
     if (!k) return;
     if (k->timer) lv_timer_delete(k->timer);
     if (AI() && AI()->pictures_drop) AI()->pictures_drop();
@@ -1856,7 +2158,7 @@ static void stats_close(void *st)
 
 /* ======================================================================================= */
 
-static ui_set_item_t g_items[3];
+static ui_set_item_t g_items[4];
 
 void ui_ai_open(int first)
 {
@@ -1867,8 +2169,9 @@ void ui_ai_open(int first)
     const ui_set_item_t items[] = {
         { "Detection", &ui_icon_nav_cam_events, det_open, det_dirty, det_save, det_cancel, det_close },
         { "Event search", &ui_icon_nav_search, srch_open, NULL, NULL, NULL, srch_close },
+        { "Licence plates", &ui_icon_nav_plates, plates_open, NULL, NULL, NULL, plates_close },
         { "Statistics", &ui_icon_nav_quota, stats_open, NULL, NULL, NULL, stats_close },
     };
     memcpy(g_items, items, sizeof items);
-    ui_settings_open("AI", g_items, 3, first);
+    ui_settings_open("AI", g_items, 4, first);
 }

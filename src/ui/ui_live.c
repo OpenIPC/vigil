@@ -2039,6 +2039,16 @@ static void event_toast(const ui_event_t *ev)
     const char *t = ev->text;
     ui_toast_t kind;
     int off = ev->ch > 0 && !on_screen(ev->ch - 1);
+    /* A licence plate read: "CAM2: A123BC 77", the camera's next plate
+     * taking its place rather than waiting behind it. */
+    if (ev->plate[0] && ev->ch > 0) {
+        char who[40], text[sizeof ev->plate + 48], key[24];
+        ui_chan_ref(ev->ch - 1, who, sizeof who);
+        snprintf(text, sizeof text, "%s: %s", who, ev->plate);
+        snprintf(key, sizeof key, "plate:%d", ev->ch);
+        ui_toast_event(UI_TOAST_OK, key, text);
+        return;
+    }
     if (!strncmp(t, "REC ", 4) && strcmp(t, "REC on"))
         kind = UI_TOAST_WARN;
     else if (!strcmp(t, "no decoder") || !strcmp(t, "bad URL") || (!strncmp(t, "config:", 7) && strstr(t, "failed")))

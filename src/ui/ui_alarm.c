@@ -183,7 +183,7 @@ static int rules_save(const rule_t *r, int n, unsigned gen)
 /* The cameras' event sources (cameras[].events) and whether their events
  * take pictures (cameras[].snapshot_on_event), by channel: the mode's
  * index, plus EV_SNAP. */
-static const char *const k_ev_modes[] = { "auto", "netip", "onvif", "off" };
+static const char *const k_ev_modes[] = { "auto", "netip", "onvif", "off", "majestic" };
 #define EV_MODE 0x0f
 #define EV_SNAP 0x10
 
@@ -197,7 +197,7 @@ static int ev_modes_load(int *mode, int max)
     for (int k = 0; k < n && k < max; ++k) {
         ui_model()->get_value(sec, k, f, v, sizeof v);
         mode[k] = 0;
-        for (int m = 0; m < 4; ++m)
+        for (int m = 0; m < (int)(sizeof k_ev_modes / sizeof k_ev_modes[0]); ++m)
             if (!strcmp(v, k_ev_modes[m])) mode[k] = m;
         if (fs >= 0) {
             ui_model()->get_value(sec, k, fs, v, sizeof v);
@@ -939,7 +939,7 @@ static void *rules_open(ui_set_t *s, lv_obj_t *pane, int system)
         lv_obj_t *evbox = ui_set_hbox(p->ev_row);
         lv_obj_set_style_pad_left(evbox, VG_SPACE_XL, 0);
         ui_label(evbox, "Its events from", VG_FONT_MD_LV, UI_C(TEXT));
-        p->ev_dd = ui_set_dropdown(s, evbox, "Auto\nNETIP\nONVIF\nOff", 0, 130);
+        p->ev_dd = ui_set_dropdown(s, evbox, "Auto\nNETIP\nONVIF\nOff\nmajestic", 0, 130);
         lv_obj_add_event_cb(p->ev_dd, ev_cb, LV_EVENT_VALUE_CHANGED, p);
         if (field_of(section("cameras"), "snapshot_on_event") >= 0) {
             lv_obj_t *l = ui_label(evbox, "Pictures", VG_FONT_MD_LV, UI_C(TEXT));
