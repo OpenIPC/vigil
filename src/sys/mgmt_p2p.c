@@ -329,6 +329,12 @@ static void start(int i, slot_t *s, const char *bin, long long now)
     if (k > 0) n += k;
     argv[n] = NULL;
 
+    if (!c->server_pubkey[0]) {
+        /* camex keeps the key a server gave first in its known_servers,
+         * but does not make the directory. */
+        char kd[300];
+        mkdir(sys_path(kd, sizeof kd, "/etc/camex"), 0700);
+    }
     char lf[64];
     file_of(i, "log", lf, sizeof lf);
     s->off = 0;

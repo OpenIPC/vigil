@@ -175,6 +175,7 @@ static void test_fake(void)
     CHECK(wait_state("broken", P2P_ERROR, 3000, &st, NULL) &&
               !strcmp(st.message, "Server die.example.org:5800 does not know this network (or is not the real server)"),
           "error, camex's line: %s", st.message);
+    CHECK(fake_exists("/etc/camex"), "no server key given: /etc/camex made for the key camex keeps");
     usleep(3200 * 1000);
     int n = starts(dir, "die.example.org", t, 16, NULL, 0);
     CHECK(n >= 4 && n <= 7, "started again %d times in 3 s", n);
