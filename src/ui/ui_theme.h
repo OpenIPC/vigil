@@ -69,6 +69,9 @@ lv_obj_t *ui_icon(lv_obj_t *parent, const lv_image_dsc_t *img, uint32_t rgb);
  * edges (no blend with a key colour), accent while hovered. Add its
  * content as children, centred. */
 lv_obj_t *ui_disc_button(lv_obj_t *parent, int d);
+/* A disc `d` pixels across in `rgb` with the same hard edges, not
+ * clickable (a badge's red circle). */
+lv_obj_t *ui_disc(lv_obj_t *parent, int d, uint32_t rgb);
 
 /* `base` (a built-in Montserrat) with hard edges: every glyph pixel fully
  * opaque or not drawn, for text straight over the video, where a soft

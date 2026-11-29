@@ -736,7 +736,7 @@ static const schema_field_t alarm_rule_fields[] = {
       .help = "The camera full screen on the live view for alarm_actions.popup_secs, then the view before; "
               "not while a menu is open." },
     { .key = "toast", BOOL(config_alarm_rule_t, toast), .def_int = 1, .live = 1, .label = "Message on screen",
-      .help = "A line at the top of the screen." },
+      .help = "A line in the screen's notifications (the bell's list, Alarm > Live alarms)." },
     { .key = "buzzer", BOOL(config_alarm_rule_t, buzzer), .def_int = 0, .live = 1, .label = "Buzzer",
       .help = "The recorder's buzzer while the alarm lasts (alarm_actions.buzzer_*)." },
     { .key = "record", BOOL(config_alarm_rule_t, record), .def_int = 0, .live = 1, .label = "Record",

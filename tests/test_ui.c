@@ -2672,6 +2672,41 @@ static int icon_shown(lv_obj_t *o, const lv_image_dsc_t *img)
     return 0;
 }
 
+/* Notification i (0 the newest) is from `who`, says `text`, with `sev`. */
+static int note_is(int i, ui_note_sev_t sev, const char *who, const char *text)
+{
+    const ui_note_t *n = ui_note_at(i);
+    return n && n->sev == sev && !strcmp(n->who, who) && !strcmp(n->text, text);
+}
+
+/* A visible bell (ui_bell) under `o` whose middle is between y0 and y1. */
+static lv_obj_t *bell_find(lv_obj_t *o, int y0, int y1)
+{
+    if (lv_obj_has_flag(o, LV_OBJ_FLAG_CLICKABLE) && visible(o))
+        for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i) {
+            lv_obj_t *c = lv_obj_get_child(o, (int32_t)i);
+            if (!lv_obj_check_type(c, &lv_image_class) || !is_icon(lv_image_get_src(c), &ui_icon_bell)) continue;
+            lv_area_t a;
+            lv_obj_get_coords(o, &a);
+            if ((a.y1 + a.y2) / 2 >= y0 && (a.y1 + a.y2) / 2 < y1) return o;
+        }
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i) {
+        lv_obj_t *r = bell_find(lv_obj_get_child(o, (int32_t)i), y0, y1);
+        if (r) return r;
+    }
+    return NULL;
+}
+
+/* The number on a bell's red circle, "" when it has none. */
+static const char *bell_badge(lv_obj_t *bell)
+{
+    if (!bell) return "(no bell)";
+    lv_obj_t *badge = lv_obj_get_child(bell, -1);
+    if (!badge || !visible(badge)) return "";
+    lv_obj_t *l = lv_obj_get_child(badge, -1);
+    return l && lv_obj_check_type(l, &lv_label_class) ? lv_label_get_text(l) : "(no label)";
+}
+
 /* The live view's page arrow (0 previous, 1 next): a round button on the
  * screen holding a LV_SYMBOL_LEFT / RIGHT label. */
 static lv_obj_t *page_arrow(int next)
@@ -2903,45 +2938,41 @@ static void test_context_and_full_screen(void)
           "Split: only the layouts a 4-channel platform can show");
     click_text("1 window");
     CHECK(g_tiles[0].w == W && g_tiles[1].w == 0, "single view shows CAM1");
+    /* What happens unasked goes to the bell's list, not over the screen. */
     push_event(4, "offline");                   /* CAM4 is not on the screen */
     ui_app_refresh();
-    CHECK(find("CAM4: offline", 1), "toast for a camera off the screen");
+    CHECK(!find("offline", 1) && note_is(0, UI_NOTE_WARN, "CAM4", "offline") && ui_notes_count() == 1,
+          "a camera off the screen offline: listed, no toast");
     run(VG_DURATION_TOAST + 50);
     push_event(2, "REC waiting for disk");
     push_event(3, "REC waiting for disk");
     push_event(1, "REC on");
     ui_app_refresh();
-    CHECK(find("2 cameras: REC waiting for disk", 1), "one toast for the same trouble on two cameras");
-    shot("toast");
-    run(VG_DURATION_TOAST);                     /* gone before the next screens */
+    CHECK(!find("REC waiting", 1) && note_is(0, UI_NOTE_WARN, "2 cameras", "REC waiting for disk") &&
+          ui_notes_count() == 2, "one line for the same trouble on two cameras; REC on left to the tile");
+    run(VG_DURATION_TOAST + 50);
 
-    /* Different trouble at once: one after the other, none lost. The same
-     * camera twice is still one camera. A camera off the screen failing
-     * to connect ("down") is said too. */
+    /* Different trouble at once: a line each, none lost. The same camera
+     * twice is still one camera. A camera off the screen failing to
+     * connect ("down") is said too. */
     push_event(1, "REC failed");
     push_event(1, "REC failed");
     push_event(2, "no decoder");
     push_event(3, "down");
     ui_app_refresh();
-    CHECK(find("CAM1: REC failed", 1) && !find("no decoder", 1), "the first toast, one camera");
-    run(VG_DURATION_TOAST + 50);
-    CHECK(find("CAM2: no decoder", 1), "then the second");
-    run(VG_DURATION_TOAST + 50);
-    CHECK(find("CAM3: down", 1), "then the third");
-    run(VG_DURATION_TOAST + 50);
-    CHECK(!find("down", 1), "all shown");
-    /* A plate read: a toast of its own, the camera's next one in its place. */
+    CHECK(note_is(2, UI_NOTE_WARN, "CAM1", "REC failed") && note_is(1, UI_NOTE_BAD, "CAM2", "no decoder") &&
+          note_is(0, UI_NOTE_WARN, "CAM3", "down") && ui_notes_count() == 5 && !find("no decoder", 1),
+          "three troubles: three lines, newest first, no toast");
+    /* A plate read: a line of its own (information: not counted). */
     push_plate(2, "\xd0\x90" "123" "\xd0\x92\xd0\xa1" " 77");        /* А123ВС 77, Cyrillic */
     ui_app_refresh();
-    CHECK(find("CAM2: A123BC 77", 1), "a plate read: CAM2: A123BC 77");
-    shot("toast-plate");
+    CHECK(note_is(0, UI_NOTE_INFO, "CAM2", "A123BC 77") && !find("A123BC", 1), "a plate read: CAM2, A123BC 77");
     push_plate(2, "B456EK 99");
     push_plate(3, "O001OO 178");
     ui_app_refresh();
-    CHECK(find("CAM2: B456EK 99", 1), "the camera's next plate replaces its last");
-    run(VG_DURATION_TOAST + 50);
-    CHECK(find("CAM3: O001OO 178", 1), "another camera's waits its turn");
-    run(VG_DURATION_TOAST + 50);
+    CHECK(note_is(1, UI_NOTE_INFO, "CAM2", "B456EK 99") && note_is(0, UI_NOTE_INFO, "CAM3", "O001OO 178") &&
+          ui_notes_count() == 8, "each plate a line");
+    CHECK(ui_notes_unread() == 5 && lv_subject_get_int(&ui_subj_bell) == 5, "the bell: 5 (plates not counted)");
     /* The page arrows: near the right edge, half way down. */
     CHECK(!arrow_up(1), "no arrow while the pointer is elsewhere");
     move_to(W - 20, H / 2);
@@ -2989,6 +3020,121 @@ static void test_context_and_full_screen(void)
     shot("display");
     button(BTN_RIGHT);
     CHECK(!ui_page_top(), "back on the live view");
+}
+
+static int put_display(const char *json);
+
+/* The bell: test_context_and_full_screen left five troubles and three
+ * plates in its list. Where it is, what it counts, what a click opens. */
+static void test_bell(void)
+{
+    lv_obj_t *corner = bell_find(lv_screen_active(), 0, H);
+    int x, y;
+    CHECK(corner && !strcmp(bell_badge(corner), "5"), "the live view's corner: a bell, 5 (%s)", bell_badge(corner));
+    if (corner) {
+        center_of(corner, &x, &y);
+        CHECK(x < 60 && y < 60, "at the top left: the clock is at the top right (%d, %d)", x, y);
+    }
+    shot("live_bell");
+    /* The clock at the top left: the bell goes to the top right. */
+    CHECK(put_display("{\"clock_position\":\"top-left\"}") == CONFIG_OK, "clock top left");
+    if ((corner = bell_find(lv_screen_active(), 0, H))) center_of(corner, &x, &y);
+    CHECK(corner && x > W - 60 && y < 60, "the bell at the top right (%d, %d)", x, y);
+    CHECK(put_display("{\"clock_position\":\"top-right\"}") == CONFIG_OK, "clock top right again");
+
+    /* The navigation bar's, before the totals and the clock. */
+    move_to(W / 2, H - 1);
+    run(300);
+    lv_obj_t *nb = bell_find(lv_screen_active(), H - VG_SIZE_NAVBAR, H);
+    lv_obj_t *tot = find("LIVE 1/3", 1);
+    CHECK(nb && !strcmp(bell_badge(nb), "5"), "the bar's bell: 5");
+    if (nb && tot) {
+        int tx, ty;
+        center_of(nb, &x, &y);
+        center_of(tot, &tx, &ty);
+        CHECK(x < tx && x > W / 2, "at the right, before the totals (%d < %d)", x, tx);
+    }
+    shot("navbar_bell");
+
+    /* The main menu's: between LIVE and the account. */
+    click_text("Main menu");
+    lv_obj_t *mb = bell_find(lv_screen_active(), 0, VG_SIZE_PAGE_HEADER);
+    lv_obj_t *live = find(LV_SYMBOL_VIDEO "  LIVE", 0);
+    CHECK(mb && !strcmp(bell_badge(mb), "5"), "the main menu's bell: 5 (%s)", bell_badge(mb));
+    if (mb && live) {
+        int lx, ly;
+        center_of(mb, &x, &y);
+        center_of(live, &lx, &ly);
+        CHECK(x > lx && x < W - 120 && abs(y - ly) < 4, "right of LIVE, left of the account (%d > %d)", x, lx);
+    }
+    shot("menu_bell");
+
+    /* A click: Alarm -> Live alarms, the notifications newest first;
+     * opened, they are read and the bell has the alarms left (none). */
+    click_obj(mb);
+    run(100);
+    CHECK(ui_page_top() && find("Live alarms", 1) && find("Notifications", 0) && find("Mark all read", 1) &&
+              find("O001OO 178", 0) && find("2 cameras", 0) && find("REC waiting for disk", 0) &&
+              find("8, 8 new", 0), "the bell opens the alarm list with the notifications");
+    lv_obj_t *n0 = find("O001OO 178", 0), *n7 = find("offline", 0);
+    if (n0 && n7) {
+        lv_area_t a, b;
+        lv_obj_get_coords(n0, &a);
+        lv_obj_get_coords(n7, &b);
+        CHECK(a.y1 < b.y1 && lv_color_eq(lv_obj_get_style_text_color(n7, 0), UI_C(WARN)) &&
+                  lv_color_eq(lv_obj_get_style_text_color(find("no decoder", 0), 0), UI_C(BAD)),
+              "newest first, coloured by severity");
+    }
+    CHECK(ui_notes_unread() == 0 && lv_subject_get_int(&ui_subj_bell) == 0, "opened: read, the bell at 0");
+    shot("alarm_notifications");
+    /* One coming while the list is open: listed, counted till Mark all read. */
+    push_event(4, "no decoder");
+    ui_app_refresh();
+    run(1100);
+    CHECK(find("9, 1 new", 0) && lv_subject_get_int(&ui_subj_bell) == 1, "a new one while open: listed, counted");
+    click_text("Mark all read");
+    CHECK(find("9, 0 new", 0) && lv_subject_get_int(&ui_subj_bell) == 0, "Mark all read");
+    button(BTN_RIGHT);
+    mb = bell_find(lv_screen_active(), 0, VG_SIZE_PAGE_HEADER);
+    CHECK(mb && !bell_badge(mb)[0], "back in the menu: the bell without a number");
+
+    /* Past 99: "99+". */
+    for (int i = 0; i < 250; ++i) ui_note(UI_NOTE_BAD, "CAM1", NULL, "REC failed");
+    CHECK(!strcmp(bell_badge(mb), "99+") && ui_notes_count() == UI_NOTES_MAX, "99+; the newest %d kept",
+          UI_NOTES_MAX);
+    shot("menu_bell_99");
+    click_obj(mb);
+    run(100);
+    click_text("Clear");
+    CHECK(ui_notes_count() == 0 && find("Nothing new", 1), "Clear: none left");
+    while (ui_page_top()) button(BTN_RIGHT);
+
+    /* On the live view with nothing to see: no corner bell. One more
+     * trouble: there, and a click on it opens the list. */
+    run(300);
+    CHECK(!bell_find(lv_screen_active(), 0, H - VG_SIZE_NAVBAR), "nothing new: no bell in the corner");
+    push_event(3, "REC failed");
+    ui_app_refresh();
+    corner = bell_find(lv_screen_active(), 0, H - VG_SIZE_NAVBAR);
+    CHECK(corner && !strcmp(bell_badge(corner), "1"), "one: the corner's bell again, 1");
+    click_obj(corner);
+    run(100);
+    CHECK(ui_page_top() && find("Live alarms", 1) && find("REC failed", 0), "the corner's bell opens the list");
+    while (ui_page_top()) button(BTN_RIGHT);
+    run(300);
+    CHECK(!bell_find(lv_screen_active(), 0, H - VG_SIZE_NAVBAR) && lv_subject_get_int(&ui_subj_bell) == 0,
+          "read: the corner's bell gone");
+
+    /* The answer to the user's own action is still a toast: small, at the
+     * bottom right. */
+    ui_toast(UI_TOAST_OK, "Saved");
+    run(50);
+    lv_obj_t *t = find("Saved", 1);
+    if (t) center_of(t, &x, &y);
+    CHECK(t && x > W / 2 && y > H / 2 && y < H - VG_SIZE_NAVBAR, "a user's toast: at the bottom right (%d, %d)", x,
+          y);
+    run(VG_DURATION_TOAST + 50);
+    ui_notes_clear();
 }
 
 static int g_glide_sub;                 /* a submenu was open during a glide */
@@ -6577,14 +6723,16 @@ static void test_alarm_pages(void)
     alarm_report_at(ALARM_SRC_MOTION, 1, ALARM_ORIG_CAMERA, ALARM_START, "VideoMotion", t);
     alarm_turn(t);
     CHECK(g_tiles[1].w == W && g_tiles[0].w == 0, "the popup: Yard full screen (%d)", g_tiles[1].w);
-    CHECK(find("CAM2: Motion: VideoMotion", 1), "its message");
-    CHECK(find("1 alarm on", 0) && btn("Acknowledge (F9)"), "the chip: one alarm, Acknowledge");
+    CHECK(note_is(0, UI_NOTE_ALARM, "CAM2", "Motion: VideoMotion") && !find("VideoMotion", 1),
+          "its message: in the bell's list, not over the screen");
+    CHECK(!find("alarm on", 1) && !strcmp(bell_badge(bell_find(lv_screen_active(), 0, H - VG_SIZE_NAVBAR)), "1"),
+          "no chip: the corner's bell counts the alarm (its message not again)");
     shot("alarm_popup");
     run(c.alarm_actions.popup_secs * 1000 + 200);
     CHECK(g_tiles[0].w == W / 2 && g_tiles[1].w == W / 2, "after %d s: the grid it came from", c.alarm_actions.popup_secs);
     alarm_report_at(ALARM_SRC_MOTION, 1, ALARM_ORIG_CAMERA, ALARM_STOP, NULL, t + 12);
     alarm_turn(t + 12);
-    CHECK(!find("alarm on", 1), "over: the chip gone");
+    CHECK(lv_subject_get_int(&ui_subj_bell) == 0, "over: the bell at 0");
 
     /* Not while a menu is open. */
     move_to(W / 2, H - 1);
@@ -6603,15 +6751,16 @@ static void test_alarm_pages(void)
     CHECK(g_alarm_buzz == 1 && g_buzzer == 1, "disk full: the buzzer sounds");
     alarm_report_at(ALARM_SRC_DISK_FULL, -1, ALARM_ORIG_STATE, ALARM_STOP, NULL, t + 63);
     alarm_turn(t + 63);
-    CHECK(g_buzzer == 1 && find("1 alarm over, to acknowledge", 0), "over, latched: still sounding, the chip says so");
+    CHECK(g_buzzer == 1 && lv_subject_get_int(&ui_subj_bell) == 1, "over, latched: still sounding, still counted");
     move_to(W / 2, H / 2);
     run(3 * VG_DURATION_TOAST + VG_DURATION_NAVBAR_HIDE);
-    shot("alarm_chip");
+    shot("alarm_bell");
     g_now = t + 64;
     ui_app_key(UI_KEY_F(9), 0);
     run(100);
     alarm_turn(t + 64);
-    CHECK(g_buzzer == 0 && !find("to acknowledge", 1) && find("1 alarm acknowledged", 1), "F9: acknowledged, silent");
+    CHECK(g_buzzer == 0 && lv_subject_get_int(&ui_subj_bell) == 0 && find("1 alarm acknowledged", 1),
+          "F9: acknowledged, silent, the bell at 0");
 
     /* Live alarms: what is on now and the history. */
     alarm_report_at(ALARM_SRC_TAMPER, 0, ALARM_ORIG_CAMERA, ALARM_START, "VideoBlind", t + 70);
@@ -6641,6 +6790,7 @@ static void test_alarm_pages(void)
     CHECK(config_put_json("alarm_rules", "[]", 2, &e) == CONFIG_OK, "no rules again");
     ui_app_refresh();
     run(VG_DURATION_TOAST);
+    ui_notes_clear();                           /* the next screens without the bell's number */
 }
 
 static void test_account_pages(void)
@@ -8558,6 +8708,26 @@ static int shots_4(void)
     move_to(W / 2, H - 1);
     run(300);
     shot("live-navbar");
+    /* The bell: what came unasked, counted; its list. */
+    push_event(4, "offline");
+    push_event(2, "REC failed");
+    push_event(3, "no decoder");
+    push_plate(2, "A123BC 77");
+    ui_app_refresh();
+    run(300);
+    shot("live-navbar-bell");
+    move_to(W / 2, H / 2);
+    run(VG_DURATION_NAVBAR_HIDE + 300);
+    shot("live-bell");
+    move_to(W / 2, H - 1);
+    run(300);
+    click_text("Main menu");
+    shot("menu-bell");
+    click_obj(bell_find(lv_screen_active(), 0, VG_SIZE_PAGE_HEADER));
+    run(300);
+    shot("alarm-notifications");
+    while (ui_page_top()) button(BTN_RIGHT);
+    ui_notes_clear();
     move_to(300, 200);
     button(BTN_RIGHT);
     click_text("Split");
@@ -10497,6 +10667,7 @@ int main(int argc, char **argv)
     test_live();
     test_navbar();
     test_context_and_full_screen();
+    test_bell();
     test_snapshot_menu();
     test_submenu_hover();
     test_menu_and_settings();

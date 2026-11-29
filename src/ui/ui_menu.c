@@ -2,7 +2,8 @@
 /* ui_menu.c — the main menu.
  *
  *   top bar      vigil and the role; the clock, LIVE (back to the live
- *                view), the account (not there yet: shown muted)
+ *                view), the bell (the alarms and notifications: ui_notes.c),
+ *                the account (not there yet: shown muted)
  *   cards        the functions, 3 x 2 on 1280x720: a large icon, an
  *                upper-case title, a line or two of what it is for;
  *                at a smaller UI size (ui_scale.h), smaller, in the
@@ -14,7 +15,7 @@
  * lacks say so (ui_not_yet).
  * are there and say so (ui_not_yet), so the menu has its final shape. The
  * cards and the management row are gridnav containers for the keyboard;
- * Tab goes from one to the other and to LIVE.
+ * Tab goes from one to the other, to LIVE and the bell.
  */
 #include <ctype.h>
 #include <stdio.h>
@@ -242,6 +243,11 @@ static void top_bar(ui_page_t *p)
     lv_obj_t *live = ui_btn(bar, LV_SYMBOL_VIDEO, "LIVE");
     lv_obj_add_event_cb(live, live_cb, LV_EVENT_CLICKED, NULL);
     lv_group_add_obj(p->group, live);
+    /* The bell: the alarms to acknowledge and the unread notifications;
+     * a click lists them (Alarm -> Live alarms). */
+    lv_obj_t *bell = ui_bell(bar, 0);
+    lv_obj_set_style_margin_right(bell, UI_PX(10), 0);      /* the red circle's room */
+    lv_group_add_obj(p->group, bell);
     /* Accounts do not exist yet: the icon is there, muted, and does
      * nothing; there is no log-out until there is a log-in. */
     ui_icon(bar, &ui_icon_account, VG_COLOR_TEXT2);
@@ -287,7 +293,7 @@ void ui_menu_open(void)
     int x0 = (sw - block_w) / 2, extra = sh - BAR_H - block_h - BOTTOM;
     int y0 = BAR_H + GAP + (extra > 0 ? extra / 2 : 0);
 
-    /* The keyboard's order: the cards, the management row, LIVE. */
+    /* The keyboard's order: the cards, the management row, LIVE, the bell. */
     lv_obj_t *grid = lv_obj_create(p->body);
     ui_plain(grid);
     ui_ring_room(grid);

@@ -4,7 +4,8 @@
  *
  *   Live alarms      the alarms listed now (on, or over and waiting to be
  *                    acknowledged), Acknowledge one or all (the buzzer
- *                    stops), and the latest of the history
+ *                    stops), the notifications (ui_notes.c: what the
+ *                    bell counts besides), and the latest of the history
  *   Camera events    per camera, or for every camera: where its events
  *                    come from (cameras[].events) and, per event type,
  *                    whether it is armed and what it does
@@ -351,14 +352,15 @@ static int week_all(const rule_t *r, char c)
 
 typedef struct {
     ui_set_t   *s;
-    unsigned    gen;
-    lv_obj_t   *now, *recent, *summary, *ack_all;
+    unsigned    gen, notes_gen;
+    lv_obj_t   *now, *recent, *summary, *ack_all, *notes, *notes_sum;
     lv_timer_t *timer;
     ui_alarm_t  list[UI_ALARMS_MAX];
     int         n;
 } live_t;
 
 static void live_build(live_t *v);
+static void notes_build(live_t *v);
 
 static void ack_cb(lv_event_t *e)
 {
@@ -367,6 +369,7 @@ static void ack_cb(lv_event_t *e)
     const char *who = ui_session_user();
     int n = AL()->ack(id, who && who[0] ? who : "screen", (long long)ui_model()->now());
     if (!id) ui_toast(UI_TOAST_OK, n ? "%d alarm%s acknowledged" : "Nothing to acknowledge", n, n == 1 ? "" : "s");
+    ui_bell_sync();
     live_build(v);
 }
 
@@ -472,10 +475,73 @@ static void live_build(live_t *v)
     }
 }
 
+/* ---- the notifications (ui_notes.c): what came without being asked for ---------------- */
+
+static void when_text(long long t, char *out, size_t cap)
+{
+    time_t tt = (time_t)t, now = (time_t)ui_model()->now();
+    struct tm tm, tn;
+    localtime_r(&tt, &tm);
+    localtime_r(&now, &tn);
+    if (tm.tm_year == tn.tm_year && tm.tm_yday == tn.tm_yday) strftime(out, cap, "%H:%M:%S", &tm);
+    else ui_format_datetime(&tm, 0, out, cap);          /* another day: its date too */
+}
+
+static lv_color_t note_color(ui_note_sev_t sev)
+{
+    return sev == UI_NOTE_BAD || sev == UI_NOTE_ALARM ? UI_C(BAD) : sev == UI_NOTE_WARN ? UI_C(WARN) : UI_C(TEXT);
+}
+
+/* Newest first; a dot on those not read before (opening the page reads
+ * what was there; what comes while it is open waits for Mark all read). */
+static void notes_build(live_t *v)
+{
+    v->notes_gen = ui_notes_gen();
+    int n = ui_notes_count(), unread = 0;
+    for (int i = 0; i < n; ++i) unread += !ui_note_at(i)->read;
+    if (!n) lv_label_set_text(v->notes_sum, "");
+    else lv_label_set_text_fmt(v->notes_sum, "%d, %d new", n, unread);
+    lv_obj_clean(v->notes);
+    lv_obj_t *h = trow(v->notes, 1);
+    cell(h, "", 16, UI_C(TEXT2));
+    cell(h, "Time", 150, UI_C(TEXT2));
+    cell(h, "Camera", 124, UI_C(TEXT2));
+    cell(h, "What", 470, UI_C(TEXT2));
+    if (!n) ui_set_note(v->notes, "Nothing new. A camera off the screen going offline, recording trouble, an "
+                                  "alarm's message, a plate read come here.", UI_C(TEXT2));
+    for (int i = 0; i < n; ++i) {
+        const ui_note_t *x = ui_note_at(i);
+        lv_obj_t *r = trow(v->notes, 0);
+        char t[48];
+        when_text(x->time, t, sizeof t);
+        lv_obj_t *dot = lv_obj_create(r);              /* new: a dot */
+        ui_plain(dot);
+        ui_inert(dot);
+        lv_obj_set_size(dot, col_w(16), UI_PX(8));
+        if (!x->read) lv_obj_align(ui_disc(dot, UI_PX(8), VG_COLOR_ACCENT), LV_ALIGN_LEFT_MID, 0, 0);
+        cell(r, t, 150, UI_C(TEXT2));
+        cell(r, x->who, 124, UI_C(TEXT));
+        cell(r, x->text, 470, note_color(x->sev));
+    }
+}
+
+static void notes_read_cb(lv_event_t *e)
+{
+    ui_notes_read_all();
+    notes_build(lv_event_get_user_data(e));
+}
+
+static void notes_clear_cb(lv_event_t *e)
+{
+    ui_notes_clear();
+    notes_build(lv_event_get_user_data(e));
+}
+
 static void live_poll(lv_timer_t *t)
 {
     live_t *v = lv_timer_get_user_data(t);
     if (AL()->gen() != v->gen) live_build(v);
+    if (ui_notes_gen() != v->notes_gen) notes_build(v);
 }
 
 static void *live_open(ui_set_t *s, lv_obj_t *pane)
@@ -497,12 +563,24 @@ static void *live_open(ui_set_t *s, lv_obj_t *pane)
     lv_obj_t *sec = ui_set_section(pane, "Now");
     v->now = column(sec);
     lv_obj_set_style_pad_row(v->now, 0, 0);
+    sec = ui_set_section(pane, "Notifications");
+    lv_obj_t *bar = ui_set_hbox(sec);
+    lv_obj_t *b = ui_set_button(s, bar, LV_SYMBOL_EYE_OPEN, "Mark all read");
+    lv_obj_add_event_cb(b, notes_read_cb, LV_EVENT_CLICKED, v);
+    b = ui_set_button(s, bar, LV_SYMBOL_TRASH, "Clear");
+    lv_obj_add_event_cb(b, notes_clear_cb, LV_EVENT_CLICKED, v);
+    v->notes_sum = ui_label(bar, "", VG_FONT_MD_LV, UI_C(TEXT2));
+    v->notes = column(sec);
+    lv_obj_set_style_pad_row(v->notes, 0, 0);
     sec = ui_set_section(pane, "Recent");
     v->recent = column(sec);
     lv_obj_set_style_pad_row(v->recent, 0, 0);
     ui_set_note(pane, "Acknowledging stops the buzzer and clears alarms that are over (F9 does it from any "
                       "screen). What each alarm does is set on the next pages.", UI_C(TEXT2));
     live_build(v);
+    notes_build(v);
+    ui_notes_read_all();                /* seen: the bell keeps the alarms only */
+    v->notes_gen = ui_notes_gen();      /* ... and the dots on what was new till then */
     v->timer = lv_timer_create(live_poll, POLL_MS, v);
     return v;
 }

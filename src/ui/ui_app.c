@@ -255,7 +255,7 @@ void ui_app_refresh(void)
         unsigned g = g_model->alarms->gen();
         if (g != alarm_gen) {
             alarm_gen = g;
-            ui_live_alarms_changed();
+            ui_bell_sync();
         }
     }
     if (g_model->config_generation) {
@@ -540,41 +540,21 @@ int ui_popup_is_open(void) { return g_popup != NULL; }
 
 /* ---- toasts and questions ----------------------------------------------------------------- */
 
-/* Toasts from events wait their turn (a later one must not hide an
- * earlier failure); a toast for what the user just did shows at once. */
-#define TOASTS_WAITING 4
-
-typedef struct {
-    ui_toast_t kind;
-    char       key[48];
-    char       text[200];
-} toast_t;
-
-static toast_t g_waiting[TOASTS_WAITING];
-static int     g_n_waiting;
-static char    g_toast_key[48];          /* the shown toast's, "" for none or a user's */
-
-static void toast_show(ui_toast_t kind, const char *key, const char *text);
-
+/* A toast answers what the user just did, so it shows at once, in place
+ * of the one before. Small, at the bottom right above where the live
+ * view's bar comes up: the middle of the screen is the user's. */
 static void toast_done_cb(lv_timer_t *t)
 {
     (void)t;
     if (g_toast) lv_obj_delete(g_toast);
     g_toast = NULL;
     g_toast_timer = NULL;
-    g_toast_key[0] = 0;
-    if (g_n_waiting) {
-        toast_t next = g_waiting[0];
-        memmove(&g_waiting[0], &g_waiting[1], sizeof g_waiting[0] * (size_t)--g_n_waiting);
-        toast_show(next.kind, next.key, next.text);
-    }
 }
 
-static void toast_show(ui_toast_t kind, const char *key, const char *text)
+static void toast_show(ui_toast_t kind, const char *text)
 {
     if (g_toast) lv_obj_delete(g_toast);
     if (g_toast_timer) lv_timer_delete(g_toast_timer);
-    snprintf(g_toast_key, sizeof g_toast_key, "%s", key);
 
     lv_color_t c = kind == UI_TOAST_OK ? UI_C(OK) : kind == UI_TOAST_WARN ? UI_C(WARN) : UI_C(BAD);
     g_toast = lv_obj_create(lv_layer_top());
@@ -592,8 +572,6 @@ static void toast_show(ui_toast_t kind, const char *key, const char *text)
     lv_label_set_text_fmt(l, "%s  %s", sym, text);
     lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
     lv_obj_set_style_max_width(l, UI_PX(600), 0);
-    /* Small, at the bottom right above where the live view's bar comes
-     * up: the middle of the screen is the user's. */
     lv_obj_align(g_toast, LV_ALIGN_BOTTOM_RIGHT, -VG_SPACE_XL, -(VG_SIZE_NAVBAR + VG_SPACE_LG));
     over_video(g_toast);
     g_toast_timer = lv_timer_create(toast_done_cb, VG_DURATION_TOAST, NULL);
@@ -607,30 +585,7 @@ void ui_toast(ui_toast_t kind, const char *fmt, ...)
     va_start(ap, fmt);
     vsnprintf(text, sizeof text, fmt, ap);
     va_end(ap);
-    toast_show(kind, "", text);
-}
-
-void ui_toast_event(ui_toast_t kind, const char *key, const char *text)
-{
-    if (g_toast && !strcmp(g_toast_key, key)) {
-        toast_show(kind, key, text);                    /* the same trouble, more cameras */
-        return;
-    }
-    for (int i = 0; i < g_n_waiting; ++i)
-        if (!strcmp(g_waiting[i].key, key)) {
-            snprintf(g_waiting[i].text, sizeof g_waiting[i].text, "%s", text);
-            return;
-        }
-    if (!g_toast) {
-        toast_show(kind, key, text);
-        return;
-    }
-    if (g_n_waiting == TOASTS_WAITING)                  /* keep the newest */
-        memmove(&g_waiting[0], &g_waiting[1], sizeof g_waiting[0] * (size_t)--g_n_waiting);
-    toast_t *w = &g_waiting[g_n_waiting++];
-    w->kind = kind;
-    snprintf(w->key, sizeof w->key, "%s", key);
-    snprintf(w->text, sizeof w->text, "%s", text);
+    toast_show(kind, text);
 }
 
 typedef struct {
@@ -1087,7 +1042,6 @@ static void rebuild_now(void *u)
     if (g_toast) lv_obj_delete(g_toast);
     g_toast = NULL;
     g_toast_timer = NULL;
-    g_toast_key[0] = 0;
     if (ui_ptz_is_open()) ui_ptz_close();
     /* An empty screen meanwhile: LVGL needs an active one. */
     lv_obj_t *blank = lv_obj_create(NULL);
@@ -1103,7 +1057,6 @@ static void rebuild_now(void *u)
     lv_screen_load(g_live);
     lv_obj_delete(blank);
     focus_sync();
-    ui_live_alarms_changed();
     if (menu) ui_menu_open();
     if (then) then();
 }
@@ -1135,6 +1088,7 @@ void ui_app_create(const ui_model_t *m)
     clock_text(g_clock, sizeof g_clock);
     lv_subject_init_string(&ui_subj_clock, g_clock, g_clock_prev, sizeof g_clock, g_clock);
     lv_subject_init_int(&ui_subj_nav_pinned, 0);
+    ui_notes_init();
 
     scale_read();
     ui_scale_set(g_scale_want);

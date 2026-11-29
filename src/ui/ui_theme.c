@@ -453,7 +453,7 @@ void ui_outlined_set_color(lv_obj_t *o, lv_color_t c)
 }
 
 /* Discs with hard edges, made once per size. */
-#define DISCS_MAX 4
+#define DISCS_MAX 6
 static struct {
     int            d;
     uint8_t       *px;
@@ -506,6 +506,26 @@ lv_obj_t *ui_disc_button(lv_obj_t *parent, int d)
         lv_obj_add_event_cb(b, disc_hover_cb, LV_EVENT_HOVER_LEAVE, disc);
     }
     return b;
+}
+
+lv_obj_t *ui_disc(lv_obj_t *parent, int d, uint32_t rgb)
+{
+    const lv_image_dsc_t *img = disc_image(d);
+    lv_obj_t *o;
+    if (img) {
+        o = lv_image_create(parent);
+        lv_image_set_src(o, img);
+        lv_obj_set_style_image_recolor(o, lv_color_hex(rgb), 0);
+        lv_obj_set_style_image_recolor_opa(o, LV_OPA_COVER, 0);
+    } else {                            /* out of room for one more size: square */
+        o = lv_obj_create(parent);
+        ui_plain(o);
+        lv_obj_set_size(o, d, d);
+        lv_obj_set_style_bg_color(o, lv_color_hex(rgb), 0);
+        lv_obj_set_style_bg_opa(o, LV_OPA_COVER, 0);
+    }
+    lv_obj_remove_flag(o, LV_OBJ_FLAG_CLICKABLE);
+    return o;
 }
 
 void ui_theme_drop_images(void)

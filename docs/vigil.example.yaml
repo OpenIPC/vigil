@@ -384,7 +384,8 @@ alarm:
 #   popup: Show full screen. The camera full screen on the live view for
 #     alarm_actions.popup_secs, then the view before; not while a menu is
 #     open. Default false.
-#   toast: Message on screen. A line at the top of the screen. Default true.
+#   toast: Message on screen. A line in the screen's notifications (the bell's
+#     list, Alarm > Live alarms). Default true.
 #   buzzer: Buzzer. The recorder's buzzer while the alarm lasts
 #     (alarm_actions.buzzer_*). Default false.
 #   record: Record. The camera records in the schedule's motion hours (M)

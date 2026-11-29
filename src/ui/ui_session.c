@@ -74,8 +74,13 @@ void ui_logout(int idle)
     S.in = 0;
     S.perms = 0;
     close_all();
-    if (idle) ui_toast(UI_TOAST_OK, "%s (%d min without use)", TR(S_LOGGED_OUT), S.idle_min);
-    else ui_toast(UI_TOAST_OK, "%s", TR(S_LOGGED_OUT));
+    if (idle) {                         /* nobody asked: a line in the bell's list */
+        char t[96];
+        snprintf(t, sizeof t, "%s (%d min without use)", TR(S_LOGGED_OUT), S.idle_min);
+        ui_note(UI_NOTE_INFO, NULL, NULL, t);
+    } else {
+        ui_toast(UI_TOAST_OK, "%s", TR(S_LOGGED_OUT));
+    }
 }
 
 static void idle_cb(lv_timer_t *t)

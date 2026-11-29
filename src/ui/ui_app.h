@@ -126,12 +126,55 @@ void ui_page_ready(ui_page_t *p);
 void ui_page_close(ui_page_t *p);
 ui_page_t *ui_page_top(void);       /* NULL on the live view */
 
+/* A toast: the answer to what the user just did ("Saved", "CAM3 has no
+ * talk"), small, at the bottom right, for VG_DURATION_TOAST; the next one
+ * takes its place. What happens without being asked for is a
+ * notification (ui_note) instead. */
 typedef enum { UI_TOAST_OK, UI_TOAST_WARN, UI_TOAST_BAD } ui_toast_t;
 void ui_toast(ui_toast_t kind, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
-/* A toast about an event: after those already waiting (a few are kept,
- * the newest), or in place of the one shown or waiting with the same
- * `key` (the same trouble, now on more cameras). */
-void ui_toast_event(ui_toast_t kind, const char *key, const char *text);
+
+/* ---- notifications and the bell (ui_notes.c) --------------------------------------------- */
+
+/* What happened without the user asking (a camera offline, recording
+ * trouble, an alarm's message, a plate read): kept in a list, the newest
+ * UI_NOTES_MAX, which Alarm -> Live alarms shows; the bell counts the
+ * unread ones with the alarms waiting to be acknowledged. INFO (a plate,
+ * a camera back) and ALARM (an alarm's message: the alarm itself is
+ * counted until acknowledged) are listed without adding to the count. */
+#define UI_NOTES_MAX 200
+typedef enum { UI_NOTE_INFO, UI_NOTE_WARN, UI_NOTE_BAD, UI_NOTE_ALARM } ui_note_sev_t;
+typedef struct {
+    long long     time;             /* the model's clock (model->now) */
+    uint32_t      tick;             /* lv_tick_get(), for the grouping */
+    ui_note_sev_t sev;
+    int           read;
+    char          who[40];          /* "CAM3", "3 cameras", "Recorder" */
+    char          text[200];
+    char          key[48];
+} ui_note_t;
+/* A notification from `who` ("" or NULL: the recorder). One with the same
+ * non-empty `key` noted within VG_DURATION_TOAST is replaced (the same
+ * trouble, now on more cameras: "3 cameras") and becomes the newest. */
+void ui_note(ui_note_sev_t sev, const char *who, const char *key, const char *text);
+int  ui_notes_count(void);
+const ui_note_t *ui_note_at(int i);     /* 0: the newest */
+int  ui_notes_unread(void);             /* the unread that count (WARN, BAD) */
+void ui_notes_read_all(void);
+void ui_notes_clear(void);
+unsigned ui_notes_gen(void);            /* changes with every change of the list */
+/* The bell's number: the alarms waiting to be acknowledged (armed, not
+ * acknowledged) plus ui_notes_unread(). */
+extern lv_subject_t ui_subj_bell;
+void ui_notes_init(void);
+/* Count the alarms again (they changed: model->alarms->gen, an
+ * acknowledgement) and set ui_subj_bell. */
+void ui_bell_sync(void);
+/* The bell: a button with the bell and, at its bottom right, the number
+ * in a red circle ("99+" past 99; none at 0). A click opens Alarm ->
+ * Live alarms. `over_video`: a disc with hard edges (ui_disc_button), for
+ * the live view's corner; else a flat button for a bar. */
+lv_obj_t *ui_bell(lv_obj_t *parent, int over_video);
+void      ui_bell_open(void);           /* what a click does */
 
 /* A modal question on top of everything: `on_yes(user)` if confirmed. */
 void ui_confirm(const char *text, const char *yes, void (*on_yes)(void *), void *user);
@@ -225,10 +268,9 @@ lv_group_t *ui_live_group(void);
 int       ui_live_key(uint32_t key, unsigned mods);
 void      ui_live_context_menu(const lv_point_t *at);
 void      ui_live_event(const ui_event_t *ev);
-/* An alarm's popup or message (model->alarms->next_note); the alarms
- * listed changed (the chip); acknowledge every alarm (F9, the chip). */
+/* An alarm's popup or message (model->alarms->next_note: the message
+ * becomes a notification); acknowledge every alarm (F9). */
 void      ui_live_alarm(const ui_alarm_note_t *n);
-void      ui_live_alarms_changed(void);
 void      ui_live_alarm_ack(void);
 void      ui_live_flush(void);          /* ui_app_flush */
 void      ui_menu_open(void);
