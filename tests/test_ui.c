@@ -5688,8 +5688,9 @@ static void test_backup_page(void)
     CHECK(find("Choose cameras and days, then Search.", 0) && find("November 2026", 0) &&
           find("No backups yet.", 0) == NULL, "BACKUP: Search first, the calendar");
     lv_obj_t *d20 = find("20", 0);
-    CHECK(d20 && lv_obj_get_style_border_width(lv_obj_get_parent(d20), 0) == 3 &&
-          lv_obj_get_style_border_width(lv_obj_get_parent(find("19", 0)), 0) == 0, "the days with video marked");
+    CHECK(d20 && lv_color_eq(lv_obj_get_style_bg_color(lv_obj_get_parent(d20), 0), UI_C(ACCENT)) &&
+              !lv_color_eq(lv_obj_get_style_bg_color(lv_obj_get_parent(find("19", 0)), 0), UI_C(ACCENT)),
+          "the days with video filled with the accent");
     bshot("backup-search");
 
     /* A week of both cameras: too much for the stick. */
@@ -9398,7 +9399,7 @@ static lv_obj_t *cal_day(const char *d)
 static int cal_marked(const char *d)
 {
     lv_obj_t *b = cal_day(d);
-    return b && lv_obj_get_style_border_width(b, 0) == 3;
+    return b && lv_color_eq(lv_obj_get_style_bg_color(b, 0), UI_C(ACCENT));
 }
 
 /* "HH:MM:SS" of a Unix ms time (the tests run in UTC). */
