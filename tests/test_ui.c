@@ -19,6 +19,9 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <linux/input.h>
@@ -45,6 +48,8 @@
 #include "sys_log.h"
 #include "ui_app.h"
 #include "jpeg_dec.h"
+#include "link_ping.h"
+#include "link_stats.h"
 #include "ui_ai_bridge.h"
 #include "ui_bridge.h"
 #include "ui_cursor.h"
@@ -247,6 +252,9 @@ static int g_xm_chan4;
 static int      g_ev0_set;
 static unsigned g_ev0;
 
+/* CAM1's main stream's rate, when set (the bandwidth's average). */
+static unsigned g_kbps0;
+
 /* CAM1 and CAM2 send sound (test_audio_selection). */
 static int g_fake_audio;
 
@@ -294,6 +302,7 @@ static void fake_status_base(int idx, ui_chan_t *st)
         break;
     }
     if (idx == 0 && g_ev0_set) st->events = g_ev0;
+    if (idx == 0 && g_kbps0) st->main_kbps = g_kbps0;
 }
 
 static const ui_event_t k_events[] = {
@@ -702,8 +711,131 @@ static int fake_disc_assign_manual(const ui_manual_t *mm, int channel, const cha
     return id;
 }
 
+/* ---- Channels' Diag and Preview: the model's workers, faked ------------------------------ */
+
+static uint32_t g_ms;
+static uint32_t scene(double u, double v, int seed);
+
+/* Diag: a probe a fake second from the start, the round trips made up
+ * (every 23rd lost); `g_fd_tcp`: as a build without ICMP. */
+static int      g_fd_on = -1, g_fd_stops, g_fd_tcp;
+static uint32_t g_fd_t0;
+
+static int32_t fd_rtt(int i) { return i % 23 == 11 ? -1 : 1200 + (i * 37 % 9) * 150 + (i % 17 == 5 ? 6000 : 0); }
+
+static int fake_diag_start(int ch, char *err, size_t cap)
+{
+    (void)err;
+    (void)cap;
+    g_fd_on = ch;
+    g_fd_t0 = g_ms;
+    return 0;
+}
+
+static void fake_diag_get(ui_diag_t *o)
+{
+    memset(o, 0, sizeof *o);
+    o->min_us = o->avg_us = o->max_us = o->jitter_us = -1;
+    if (g_fd_on < 0) return;
+    o->running = 1;
+    snprintf(o->target, sizeof o->target, "192.168.1.%d", 10 + g_fd_on);
+    if (g_fd_tcp) {
+        snprintf(o->method, sizeof o->method, "TCP connect to port 554");
+        snprintf(o->note, sizeof o->note, "no ICMP socket here (Operation not permitted; raw: Operation not permitted)");
+    } else {
+        snprintf(o->method, sizeof o->method, "ICMP echo");
+    }
+    int n = (int)((g_ms - g_fd_t0) / 1000);
+    link_ring_t r;
+    link_ring_init(&r);
+    for (int i = 0; i < n; ++i) link_ring_add(&r, fd_rtt(i));
+    link_sum_t sum;
+    link_ring_sum(&r, &sum);
+    o->sent = sum.sent;
+    o->lost = sum.lost;
+    o->min_us = sum.min_us;
+    o->avg_us = sum.avg_us;
+    o->max_us = sum.max_us;
+    o->jitter_us = sum.jitter_us;
+    o->loss_permille = sum.loss_permille;
+    o->n = link_ring_get(&r, o->rtt_us, UI_DIAG_HIST);
+    if (n && fd_rtt(n - 1) < 0) snprintf(o->error, sizeof o->error, "no answer in 1000 ms");
+    o->gen = (unsigned)n + 1;
+}
+
+static void fake_diag_stop(void)
+{
+    if (g_fd_on >= 0) ++g_fd_stops;
+    g_fd_on = -1;
+}
+
+/* Preview: the first picture 300 ms after the start, a new one every
+ * 500 ms (the scene, moving); 192.168.1.22 refuses the password. */
+static int      g_fp_on, g_fp_stops, g_fp_w, g_fp_h;
+static char     g_fp_key[24], g_fp_user[64], g_fp_pass[64];
+static uint32_t g_fp_t0;
+
+static int fake_preview_start(const char *key, const char *user, const char *pass, int max_w, int max_h, char *err,
+                              size_t cap)
+{
+    (void)err;
+    (void)cap;
+    g_fp_on = 1;
+    g_fp_t0 = g_ms;
+    g_fp_w = max_w;
+    g_fp_h = max_h;
+    snprintf(g_fp_key, sizeof g_fp_key, "%s", key);
+    snprintf(g_fp_user, sizeof g_fp_user, "%s", user);
+    snprintf(g_fp_pass, sizeof g_fp_pass, "%s", pass);
+    return 0;
+}
+
+static int fake_preview_get(ui_preview_t *st, unsigned have, uint32_t *px, size_t cap)
+{
+    memset(st, 0, sizeof *st);
+    if (!g_fp_on) return 0;
+    uint32_t t = g_ms - g_fp_t0;
+    int refused = !strcmp(g_fp_key, "00:12:31:00:00:22");
+    if (t < 300) {
+        st->state = UI_PREVIEW_WAIT;
+        snprintf(st->msg, sizeof st->msg, "asking for its %s snapshot", refused ? "NETIP" : "ONVIF");
+        return 0;
+    }
+    if (refused) {
+        st->state = UI_PREVIEW_FAILED;
+        snprintf(st->how, sizeof st->how, "NETIP snapshot");
+        snprintf(st->msg, sizeof st->msg, "the user or password was refused");
+        return 0;
+    }
+    st->state = UI_PREVIEW_LIVE;
+    snprintf(st->how, sizeof st->how, "ONVIF snapshot");
+    st->frames = 1 + (t - 300) / 500;
+    st->gen = st->frames;
+    /* 16:9 in the box */
+    st->w = g_fp_w;
+    st->h = g_fp_w * 9 / 16;
+    if (st->h > g_fp_h) st->h = g_fp_h, st->w = g_fp_h * 16 / 9;
+    if (st->gen == have || (size_t)st->w * (size_t)st->h > cap) return 0;
+    for (int y = 0; y < st->h; ++y)
+        for (int x = 0; x < st->w; ++x)
+            px[y * st->w + x] = scene((x + st->frames * 4.0) / st->w, (double)y / st->h, 3);
+    return 1;
+}
+
+static void fake_preview_stop(void)
+{
+    if (g_fp_on) ++g_fp_stops;
+    g_fp_on = 0;
+}
+
 static void fake_discovery(ui_model_t *m)
 {
+    m->diag_start = fake_diag_start;
+    m->diag_get = fake_diag_get;
+    m->diag_stop = fake_diag_stop;
+    m->preview_start = fake_preview_start;
+    m->preview_get = fake_preview_get;
+    m->preview_stop = fake_preview_stop;
     m->disc_test = fake_disc_test;
     m->disc_assign_manual = fake_disc_assign_manual;
     m->disc_scan = fake_disc_scan;
@@ -717,7 +849,6 @@ static void fake_discovery(ui_model_t *m)
 }
 
 static uint32_t g_fb[W * H];
-static uint32_t g_ms;
 static int      g_mouse[2];             /* pipe: test -> evdev reader */
 static int      g_px = W / 2, g_py = H / 2;
 static const char *g_out;
@@ -2277,8 +2408,50 @@ static void click_chan(int ch, int cell)
     click_at(x, y);
     run(50);
 }
+#define DEV_PREVIEW 8                   /* a device row's Preview column */
 #define CH_NUM 0                        /* the number: a click checks the row */
-#define CH_ICON 3                       /* X or + */
+#define CH_TICK 1
+#define CH_OP 3                         /* edit; delete, or + on an empty channel */
+#define CH_DIAG 7
+
+static void click_obj(lv_obj_t *o);
+
+/* A click on channel `ch`'s icon button `k` in column `cell` (Op: 0
+ * edit, 1 delete or +; Diag: 0). */
+static void click_chan_icon(int ch, int cell, int k)
+{
+    lv_obj_t *r = chan_row(ch);
+    lv_obj_t *col = r ? lv_obj_get_child(r, cell) : NULL;
+    lv_obj_t *b = col ? lv_obj_get_child(col, k) : NULL;
+    CHECK(b && lv_obj_check_type(b, &lv_button_class), "channel %d's icon %d.%d", ch + 1, cell, k);
+    if (!b) return;
+    lv_obj_scroll_to_view(r, LV_ANIM_OFF);
+    run(50);
+    int x, y;
+    center_of(b, &x, &y);
+    click_at(x, y);
+    run(50);
+}
+#define OP_EDIT 0
+#define OP_DEL 1                        /* or + */
+
+/* A device's Preview button, its row scrolled into view; NULL if none. */
+static lv_obj_t *preview_btn(const char *ip)
+{
+    lv_obj_t *l = find(ip, 0);
+    if (!l) return NULL;
+    lv_obj_t *row = lv_obj_get_parent(l);
+    lv_obj_scroll_to_view(row, LV_ANIM_OFF);
+    run(50);
+    return lv_obj_get_child(lv_obj_get_child(row, DEV_PREVIEW), 0);
+}
+
+/* The channel table's header check box (every channel). */
+static lv_obj_t *chan_all(void)
+{
+    lv_obj_t *h = find("Channel name", 0);
+    return h ? lv_obj_get_child(lv_obj_get_parent(h), CH_TICK) : NULL;
+}
 
 static int disabled(const char *text)
 {
@@ -2765,18 +2938,34 @@ static void test_cameras(void)
           "the camera's address only: no URL, no password");
     CHECK(find("Search settings", 1) && find("No devices yet", 1) && find("Empty", 0),
           "CAMERA: the Channels page, its two panes, channel 4 empty");
-    CHECK(find("4.6 / 64 Mbps", 0), "the bandwidth: every stream now, against the chip's");
-    CHECK(disabled(LV_SYMBOL_EDIT "  Edit") && disabled(LV_SYMBOL_CLOSE "  Delete") &&
+    CHECK(find("4.6 / 64 Mbps", 0), "the bandwidth: every stream, against the chip's");
+    CHECK(!find(LV_SYMBOL_EDIT "  Edit", 0) && disabled(LV_SYMBOL_CLOSE "  Delete") &&
           disabled(LV_SYMBOL_KEYBOARD "  Title") && !disabled(LV_SYMBOL_TRASH "  Clear"),
-          "nothing checked: Clear only");
+          "nothing checked: Clear only; no Edit button (each row's Op has one)");
     shot("cameras");
+    /* The header's check box: every channel, then none. */
+    lv_obj_t *all = chan_all();
+    CHECK(all && !lv_obj_get_child(all, 0), "the header's check box, not checked");
+    click_obj(all);
+    CHECK(find("4 checked", 0) && all && lv_obj_get_child(all, 0) && !disabled(LV_SYMBOL_CLOSE "  Delete") &&
+          disabled(LV_SYMBOL_KEYBOARD "  Title"), "the header's check box: every channel checked");
+    shot("channels_check_all");
+    click_obj(all);
+    CHECK(!find("4 checked", 0) && all && !lv_obj_get_child(all, 0) && disabled(LV_SYMBOL_CLOSE "  Delete"),
+          "... and none again");
     click_chan(0, CH_NUM);
-    CHECK(find("1 checked", 0) && !disabled(LV_SYMBOL_EDIT "  Edit") && !disabled(LV_SYMBOL_CLOSE "  Delete") &&
-          !disabled(LV_SYMBOL_KEYBOARD "  Title"), "channel 1 checked: Edit, Delete, Title");
-    lv_obj_t *edit = find(LV_SYMBOL_EDIT "  Edit", 0);
+    click_chan(1, CH_NUM);
+    click_chan(2, CH_NUM);
+    click_chan(3, CH_NUM);
+    CHECK(find("4 checked", 0) && all && lv_obj_get_child(all, 0), "every row checked by hand: the header's too");
+    click_obj(all);
+    CHECK(!find("4 checked", 0) && all && !lv_obj_get_child(all, 0), "unchecked from the header");
+    click_chan(0, CH_NUM);
+    CHECK(find("1 checked", 0) && !disabled(LV_SYMBOL_CLOSE "  Delete") && !disabled(LV_SYMBOL_KEYBOARD "  Title"),
+          "channel 1 checked: Delete, Title");
+    /* Its row's edit icon: the camera form. */
+    click_chan_icon(0, CH_OP, OP_EDIT);
     int x, y;
-    center_of(edit, &x, &y);
-    click_at(x, y);
     lv_obj_t *url = textarea(0), *name = textarea(1);
     CHECK(url && !strcmp(lv_textarea_get_text(url), "rtsp://admin:***@192.168.1.10/stream1"), "form shows ***");
     lv_textarea_set_text(name, "Front gate");
@@ -2817,8 +3006,7 @@ static void test_cameras(void)
 
     /* Delete: the cameras of the channels checked, asked first. */
     click_chan(1, CH_NUM);
-    CHECK(find("2 checked", 0) && disabled(LV_SYMBOL_EDIT "  Edit") && disabled(LV_SYMBOL_KEYBOARD "  Title"),
-          "two checked: no Edit, no Title");
+    CHECK(find("2 checked", 0) && disabled(LV_SYMBOL_KEYBOARD "  Title"), "two checked: no Title");
     click_text(LV_SYMBOL_CLOSE "  Delete");
     CHECK(ui_popup_is_open() && find("Delete the cameras of channels 1, 2?", 1), "Delete asks");
     shot("channels_delete");
@@ -2833,9 +3021,9 @@ static void test_cameras(void)
     click_chan(0, CH_NUM);
     click_chan(1, CH_NUM);
 
-    /* The third channel's X, confirmed. */
-    click_chan(2, CH_ICON);
-    CHECK(ui_popup_is_open() && find("Delete the camera of channel 3?", 1), "X asks");
+    /* The third channel's delete icon, confirmed. */
+    click_chan_icon(2, CH_OP, OP_DEL);
+    CHECK(ui_popup_is_open() && find("Delete the camera of channel 3?", 1), "the row's delete asks");
     lv_obj_t *yes = find_in(lv_layer_top(), "Delete", 0);
     CHECK(yes, "Delete button in the question");
     if (yes) {
@@ -2845,6 +3033,142 @@ static void test_cameras(void)
     config_get(&c);
     CHECK(c.n_cameras == 2, "camera removed (%d left)", c.n_cameras);
     button(BTN_RIGHT);
+}
+
+/* "N.N / 64 Mbps" as kbit/s (the bandwidth label), or -1. */
+static int bw_kbps(void)
+{
+    for (int k = 10; k < 200; ++k) {
+        char t[32];
+        snprintf(t, sizeof t, "%d.%d / 64 Mbps", k / 10, k % 10);
+        if (find(t, 0)) return k * 100;
+    }
+    return -1;
+}
+
+/* The bandwidth: averaged (BW_TAU_MS 10 s) and shown every 5 s, not at
+ * every refresh: CAM1's main stream goes from 4096 to 8192 kbit/s, the
+ * figure stays until 5 s have passed since it was shown, then reads an
+ * average between the two, rising towards the new rate 5 s later. */
+static void test_channels_bandwidth(void)
+{
+    quiet();
+    click_text("CAMERA");
+    uint32_t t0 = g_ms;
+    CHECK(bw_kbps() == 4600, "the bandwidth at once (%d)", bw_kbps());
+    g_kbps0 = 8192;                             /* 4.6 -> 8.7 Mbps */
+    while (g_ms - t0 < 4700) run(100);
+    CHECK(bw_kbps() == 4600, "not changed before 5 s (%d at %u ms)", bw_kbps(), g_ms - t0);
+    int k1 = -1;
+    while (g_ms - t0 < 5600 && (k1 = bw_kbps()) == 4600) run(50);
+    uint32_t t1 = g_ms - t0;
+    CHECK(t1 >= 4950 && t1 <= 5500 && k1 >= 5800 && k1 <= 6600, "after 5 s: an average, %d at %u ms", k1, t1);
+    shot("channels_bandwidth");
+    while (g_ms - t0 < t1 + 4700) run(100);
+    CHECK(bw_kbps() == k1, "steady for the next 5 s (%d)", bw_kbps());
+    int k2 = -1;
+    while (g_ms - t0 < t1 + 5600 && (k2 = bw_kbps()) == k1) run(50);
+    CHECK(k2 > k1 && k2 >= 6800 && k2 <= 7600, "5 s later, nearer the new rate: %d", k2);
+    g_kbps0 = 0;
+    button(BTN_RIGHT);
+    run(100);
+}
+
+/* Microseconds as the Diag window writes them. */
+static void ms_text_of(char *out, size_t cap, int us)
+{
+    if (us < 10000) snprintf(out, cap, "%d.%02d ms", us / 1000, us % 1000 / 10);
+    else if (us < 100000) snprintf(out, cap, "%d.%d ms", us / 1000, us % 1000 / 100);
+    else snprintf(out, cap, "%d ms", (us + 500) / 1000);
+}
+
+/* A channel's Diag: the link to its camera, probed by the model (faked:
+ * a probe a second, some lost), its round trips and graph, its bitrate
+ * and streams; Close and back both stop the probing. */
+static void test_channels_diag(void)
+{
+    quiet();
+    click_text("CAMERA");
+    run(5200);                                  /* the bandwidth shown once more */
+    click_chan_icon(0, CH_DIAG, 0);
+    CHECK(ui_popup_is_open() && g_fd_on == 0 && find_in(lv_layer_top(), "CAM1: link diagnostics", 0),
+          "Diag: CAM1's window, probing channel 1");
+    run(30000);                                 /* 30 probes, one lost (the 12th) */
+    link_ring_t r;
+    link_ring_init(&r);
+    for (int i = 0; i < 30; ++i) link_ring_add(&r, fd_rtt(i));
+    link_sum_t sum;
+    link_ring_sum(&r, &sum);
+    char t[64];
+    ms_text_of(t, sizeof t, sum.avg_us);
+    CHECK(sum.lost == 1 && find_in(lv_layer_top(), "192.168.1.10  by ICMP echo", 0) &&
+          find_in(lv_layer_top(), t, 0) && find_in(lv_layer_top(), "3.3 %  (1 of 30)", 0),
+          "the method, the average (%s) and the loss", t);
+    ms_text_of(t, sizeof t, sum.max_us);
+    CHECK(find_in(lv_layer_top(), t, 0), "the max (%s)", t);
+    CHECK(find_in(lv_layer_top(), "4.6 Mbps  (main 4.1, sub 0.5)", 0) &&
+          find_in(lv_layer_top(), "Live, H.265 1920x1080 25 fps", 0) && find_in(lv_layer_top(), "not running", 0),
+          "its bitrate (the page's average) and its streams");
+    shot("channels_diag");
+    click_obj(find_in(lv_layer_top(), LV_SYMBOL_CLOSE "  Close", 0));
+    run(100);
+    CHECK(!ui_popup_is_open() && g_fd_on < 0 && g_fd_stops == 1, "Close: the probing stopped");
+    /* Without ICMP: TCP, and why. Back closes it, and stops it too. */
+    g_fd_tcp = 1;
+    click_chan_icon(1, CH_DIAG, 0);
+    run(3000);
+    CHECK(ui_popup_is_open() && g_fd_on == 1 && find_in(lv_layer_top(), "192.168.1.11  by TCP connect to port 554", 0) &&
+          find_in(lv_layer_top(), "no ICMP socket here", 1), "CAM2 by TCP, and why not ICMP");
+    shot("channels_diag_tcp");
+    button(BTN_RIGHT);
+    run(100);
+    CHECK(!ui_popup_is_open() && g_fd_on < 0 && g_fd_stops == 2 && find("Search settings", 1),
+          "back: the window closed, the probing stopped, the page stays");
+    g_fd_tcp = 0;
+    /* An empty channel has no Diag. */
+    lv_obj_t *r4 = chan_row(3);
+    CHECK(r4 && !lv_obj_get_child(lv_obj_get_child(r4, CH_DIAG), 0), "no Diag on an empty channel");
+    button(BTN_RIGHT);
+    run(100);
+}
+
+/* The model's prober itself, on this machine: TCP to a port of
+ * 127.0.0.1 that listens, and to one that refuses (as much an answer). */
+static void test_link_ping_local(void)
+{
+    int ls = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in a = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    socklen_t al = sizeof a;
+    CHECK(ls >= 0 && bind(ls, (struct sockaddr *)&a, sizeof a) == 0 && listen(ls, 8) == 0 &&
+          getsockname(ls, (struct sockaddr *)&a, &al) == 0, "a listening port on 127.0.0.1");
+    link_ping_allow_icmp(0);
+    char err[96] = "";
+    CHECK(link_ping_start("127.0.0.1", ntohs(a.sin_port), err, sizeof err) == 0, "start: %s", err);
+    ui_diag_t d;
+    for (int i = 0; i < 60; ++i) {
+        usleep(50000);
+        link_ping_get(&d);
+        if (d.sent >= 2) break;
+    }
+    char m[48];
+    snprintf(m, sizeof m, "TCP connect to port %d", ntohs(a.sin_port));
+    CHECK(d.running && d.sent >= 2 && d.lost == 0 && d.min_us >= 0 && d.n == d.sent && !strcmp(d.method, m) &&
+          !strcmp(d.target, "127.0.0.1"), "two probes answered by TCP (%d sent, %d lost, %s)", d.sent, d.lost,
+          d.method);
+    link_ping_stop();
+    link_ping_get(&d);
+    CHECK(!d.running, "stopped: nothing more");
+    close(ls);                                  /* the port refuses now */
+    CHECK(link_ping_start("127.0.0.1", ntohs(a.sin_port), err, sizeof err) == 0, "start again");
+    for (int i = 0; i < 40; ++i) {
+        usleep(50000);
+        link_ping_get(&d);
+        if (d.sent >= 1) break;
+    }
+    CHECK(d.sent >= 1 && d.lost == 0, "a refusal is an answer (%d sent, %d lost)", d.sent, d.lost);
+    link_ping_stop();
+    CHECK(link_ping_start("", 554, err, sizeof err) < 0 && err[0], "no address: refused (%s)", err);
+    link_ping_allow_icmp(1);
 }
 
 /* The Channels page's search pane with fake devices and jobs: a search
@@ -2911,6 +3235,52 @@ static void test_channels_discovery(void)
         run(100);
         CHECK(find("5 found", 0) && find("On channel 1", 0), "Show All");
     }
+
+    /* Preview: a device's picture in a popup, fetched by the model with
+     * the credentials Add would use; closing it stops that. */
+    lv_textarea_set_text(textarea(1), "pw9");
+    lv_obj_t *pv = preview_btn("192.168.1.108");
+    CHECK(pv && lv_obj_check_type(pv, &lv_button_class) && find("Preview", 0), "a Preview column, a button per device");
+    click_obj(pv);
+    CHECK(ui_popup_is_open() && g_fp_on && !strcmp(g_fp_key, "3c:ef:8c:12:34:56") && !strcmp(g_fp_user, "admin") &&
+          !strcmp(g_fp_pass, "pw9") && find_in(lv_layer_top(), "asking for its ONVIF snapshot...", 1),
+          "Preview: the device, with the page's credentials (%s %s)", g_fp_key, g_fp_user);
+    run(1200);
+    char ps[48];
+    snprintf(ps, sizeof ps, "ONVIF snapshot, %dx%d shown", g_fp_w, g_fp_w * 9 / 16);
+    CHECK(find_in(lv_layer_top(), ps, 1) && g_fp_w == UI_PX(640) && find_in(lv_layer_top(), "As user admin", 1),
+          "its pictures, %s", ps);
+    {
+        /* The picture shown: the popup's image of that size (its icon is the other). */
+        int shown = 0;
+        lv_obj_t *stack[64];
+        int sp = 0;
+        stack[sp++] = lv_layer_top();
+        while (sp) {
+            lv_obj_t *o = stack[--sp];
+            if (lv_obj_check_type(o, &lv_image_class) && !lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) {
+                const lv_image_dsc_t *d = lv_image_get_src(o);
+                if (d && (int)d->header.w == g_fp_w && d->header.cf == LV_COLOR_FORMAT_XRGB8888) shown = 1;
+            }
+            for (uint32_t i = 0; i < lv_obj_get_child_count(o) && sp < 64; ++i) stack[sp++] = lv_obj_get_child(o, (int32_t)i);
+        }
+        CHECK(shown, "the picture in the popup");
+    }
+    shot("channels_preview");
+    click_obj(find_in(lv_layer_top(), LV_SYMBOL_CLOSE "  Close", 0));
+    run(100);
+    CHECK(!ui_popup_is_open() && !g_fp_on && g_fp_stops == 1, "Close: the preview stopped");
+    /* A password refused: said, nothing more asked. A click outside closes it. */
+    pv = preview_btn("192.168.1.22");
+    click_obj(pv);
+    run(500);
+    CHECK(ui_popup_is_open() && find_in(lv_layer_top(), "No picture: the user or password was refused", 1),
+          "a password refused: said");
+    shot("channels_preview_refused");
+    click_at(W - 4, H - 4);
+    run(100);
+    CHECK(!ui_popup_is_open() && !g_fp_on && g_fp_stops == 2, "a click outside: closed, stopped");
+    lv_textarea_set_text(textarea(1), "");
     dh = find("192.168.1.108", 0);
     if (!dh) return;
     center_of(dh, &x, &y);
@@ -3442,11 +3812,7 @@ static void test_same_redacted_urls(void)
     run(300);
     click_text("Main menu");
     click_text("CAMERA");
-    click_chan(1, CH_NUM);
-    lv_obj_t *edit = find(LV_SYMBOL_EDIT "  Edit", 0);
-    int x, y;
-    center_of(edit, &x, &y);
-    click_at(x, y);
+    click_chan_icon(1, CH_OP, OP_EDIT);
     lv_textarea_set_text(textarea(1), "B2");
     click_text(SAVE);
     vigil_config_t c;
@@ -6493,16 +6859,15 @@ static void test_empty_slot(void)
     CHECK(find("Channel 4: check a device above", 1), "\"+\": Channels, for channel 4");
     shot("tile_add_channels");
     /* Its row's "+", nothing checked above: Manual add, for channel 4. */
-    click_chan(3, CH_ICON);
+    click_chan_icon(3, CH_OP, OP_DEL);
     lv_obj_t *dd = dd_near("Channel");
     char sel[32] = "";
     if (dd) lv_dropdown_get_selected_str(dd, sel, sizeof sel);
     CHECK(find("Manual add", 0) && !strcmp(sel, "4  empty"), "+: Manual add, channel 4 chosen (%s)", sel);
     button(BTN_RIGHT);
     run(100);
-    /* Checked, Edit: the camera form for it. */
-    click_chan(3, CH_NUM);
-    click_text(LV_SYMBOL_EDIT "  Edit");
+    /* Its edit icon: the camera form for it. */
+    click_chan_icon(3, CH_OP, OP_EDIT);
     run(100);
     CHECK(find("Cameras 4: new", 0), "the form for a camera on channel 4");
     lv_obj_t *url = textarea(0);
@@ -6536,8 +6901,7 @@ static void test_empty_slot(void)
           c.n_cameras);
     button(BTN_RIGHT);
     run(VG_DURATION_TOAST);
-    CHECK(find("Search settings", 1) && find("1 checked", 0) && find("10.1.1.4", 0),
-          "back on Channels, channel 4 still checked, its camera there");
+    CHECK(find("Search settings", 1) && find("10.1.1.4", 0), "back on Channels, its camera there");
     button(BTN_RIGHT);
     run(100);
 
@@ -7563,6 +7927,22 @@ static int shots_4(void)
     click_text("CAMERA");
     shot("cameras");
     int x, y;
+    /* The channel table: every channel checked from its header; a
+     * camera's link (Diag), by ICMP and by TCP. */
+    click_obj(chan_all());
+    shot("channels-check-all");
+    click_obj(chan_all());
+    click_chan_icon(0, CH_DIAG, 0);
+    run(45000);
+    shot("channels-diag");
+    button(BTN_RIGHT);
+    g_fd_tcp = 1;
+    click_chan_icon(1, CH_DIAG, 0);
+    run(8000);
+    shot("channels-diag-tcp");
+    button(BTN_RIGHT);
+    g_fd_tcp = 0;
+    run(100);
     /* The search pane: a search running, its results, the dialogs. */
     g_dj_hold = 1;
     click_text(LV_SYMBOL_REFRESH "  Search");
@@ -7572,7 +7952,21 @@ static int shots_4(void)
     g_dj_hold = 0;
     run(300);
     shot("channels-search-results");
-    lv_obj_t *o = find("192.168.1.108", 0);
+    /* A device's picture before it is added (Preview), and one that
+     * refuses the password. */
+    lv_obj_t *o = preview_btn("192.168.1.108");
+    if (o) click_obj(o);
+    run(1500);
+    shot("channels-preview");
+    if (ui_popup_is_open()) button(BTN_RIGHT);
+    o = preview_btn("192.168.1.22");
+    if (o) click_obj(o);
+    run(500);
+    shot("channels-preview-refused");
+    if (ui_popup_is_open()) button(BTN_RIGHT);
+    run(100);
+    lv_obj_scroll_to_y(lv_obj_get_parent(lv_obj_get_parent(find("192.168.1.108", 0))), 0, LV_ANIM_OFF);
+    o = find("192.168.1.108", 0);
     if (o) {
         center_of(o, &x, &y);
         click_at(x, y);
@@ -7622,12 +8016,7 @@ static int shots_4(void)
     shot("channels-search-settings");
     button(BTN_RIGHT);
     run(VG_DURATION_TOAST + 100);
-    click_chan(0, CH_NUM);
-    lv_obj_t *edit = find(LV_SYMBOL_EDIT "  Edit", 0);
-    if (edit) {
-        center_of(edit, &x, &y);
-        click_at(x, y);
-    }
+    click_chan_icon(0, CH_OP, OP_EDIT);
     shot("camera-form");
     lv_obj_t *url = textarea(0);
     if (url) {
@@ -9183,6 +9572,9 @@ int main(int argc, char **argv)
     test_submenu_hover();
     test_menu_and_settings();
     test_cameras();
+    test_channels_bandwidth();
+    test_channels_diag();
+    test_link_ping_local();
     test_channels_discovery();
     test_channels_scroll();
     test_channels_manual();

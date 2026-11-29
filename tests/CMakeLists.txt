@@ -81,6 +81,7 @@ if(TARGET vigil_ui)
                  ${CMAKE_SOURCE_DIR}/src/app/buzzer.c
                  ${CMAKE_SOURCE_DIR}/src/app/ui_mgmt.c ${CMAKE_SOURCE_DIR}/src/app/ui_bak.c ${CMAKE_SOURCE_DIR}/src/app/input_evdev.c
                  ${CMAKE_SOURCE_DIR}/src/app/ui_ai_bridge.c ${CMAKE_SOURCE_DIR}/src/app/jpeg_dec.c
+                 ${CMAKE_SOURCE_DIR}/src/app/link_ping.c ${CMAKE_SOURCE_DIR}/src/app/cam_preview.c
                  ${CMAKE_SOURCE_DIR}/src/app/ui_play_bridge.c ${CMAKE_SOURCE_DIR}/src/app/snapshot.c
                  ${CMAKE_SOURCE_DIR}/src/app/jpeg_enc.c)
   target_include_directories(test_ui PRIVATE ${CMAKE_SOURCE_DIR}/src/app)

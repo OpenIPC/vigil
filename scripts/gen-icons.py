@@ -91,6 +91,13 @@ ICONS = [
     # The Channels page: its two panes.
     ("search", "search.svg", 24, 2),
     ("channels", "device-cctv.svg", 24, 2),
+    # ... their tables' rows: a channel's Op (edit, delete, or add on an
+    # empty one) and Diag, a device's Preview
+    ("row_edit", "pencil.svg", 18, 2),
+    ("row_delete", "trash.svg", 18, 2),
+    ("row_add", "plus.svg", 18, 2.25),
+    ("row_diag", "activity-heartbeat.svg", 18, 2),
+    ("row_preview", "eye.svg", 18, 2),
     # the settings screens' left panes
     ("nav_ethernet", "network.svg", 22, 2),
     ("nav_wifi", "wifi.svg", 22, 2),

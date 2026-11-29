@@ -104,6 +104,7 @@ add_library(vigil_core STATIC
   src/core/discovery.c
   src/core/events.c
   src/core/gop_cache.c
+  src/core/link_stats.c
   src/core/logbook.c
   src/core/logs.c
   src/core/md5.c
@@ -241,7 +242,7 @@ set_source_files_properties(src/app/kvm.c src/app/kvm_enc.c src/app/jpeg_enc.c
                             ${CMAKE_SOURCE_DIR}/src/app/jpeg_enc.c PROPERTIES COMPILE_OPTIONS "-O2")
 if(VIGIL_HAS_UI)
   list(APPEND VIGILD_SOURCES src/app/frontend_ui.c src/app/ui_bridge.c src/app/ui_logs_bridge.c src/app/ui_mgmt.c src/app/ui_bak.c
-       src/app/ui_play_bridge.c src/app/ui_ai_bridge.c src/app/jpeg_dec.c
+       src/app/ui_play_bridge.c src/app/ui_ai_bridge.c src/app/jpeg_dec.c src/app/link_ping.c src/app/cam_preview.c
        src/app/input_evdev.c ${VIGIL_KVM_SOURCES})
   target_link_libraries(vigil_platform PRIVATE lvgl)
 else()
