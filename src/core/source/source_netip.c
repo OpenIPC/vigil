@@ -123,7 +123,7 @@ typedef struct {
     int      ai_wait;               /* k_ai entry waiting for its answer; -1 */
     time_t   ai_wait_until;
     time_t   ai_retry[AI_ENTRIES];  /* not asked again before (refused, unanswered); per source */
-    unsigned ai_told;               /* bit e: what the camera said of k_ai[e] was logged */
+    unsigned ai_told;               /* bit e: k_ai[e]'s refusal logged; bit e + 8 its acceptance */
     int      ai_msgid_told;
     char     ai_unknown[4][32];     /* detection types said once as unknown */
     uint8_t *push;                  /* a record split over messages, so far */
@@ -633,8 +633,10 @@ static void ai_answer(source_t *s, const uint8_t *body, size_t len)
     } else {
         n->ai_retry[e] = time(NULL) + AI_RETRY_S;
     }
-    if (n->ai_told & 1u << e && ret != 100) return;
-    n->ai_told |= 1u << e;
+    /* Each outcome once per source, not at every reconnection. */
+    unsigned bit = 1u << (e + (ret == 100 ? 8 : 0));
+    if (n->ai_told & bit) return;
+    n->ai_told |= bit;
     if (ret == 100)
         vg_log("CAM%d %s: the camera pushes its %s detections with pictures", s->index + 1, n->host, k_ai[e].intel);
     else
