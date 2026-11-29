@@ -31,6 +31,10 @@ static const char IP_OUT[] =
 void test_sys_alias(void)
 {
     fake_init();
+    CHECK(!sys_fake_files_only(), "the fake's commands: aliases may be applied");
+    sys_set_ops(NULL);
+    CHECK(sys_fake_files_only(), "a test root with the host's commands: the host's interfaces left alone");
+    fake_init();
     fake_answer("ip", 0, IP_OUT);
     net_addr_t a[NET_ADDRS_MAX];
     int n = net_addrs(NULL, a, NET_ADDRS_MAX);

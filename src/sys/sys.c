@@ -408,6 +408,8 @@ void sys_set_ops(const sys_ops_t *ops)
 
 const sys_ops_t *sys_ops(void) { return &g_ops; }
 
+int sys_fake_files_only(void) { return g_root[0] && g_ops.run == real_run; }
+
 int sys_run(char *out, size_t cap, int timeout_s, const char *prog, ...)
 {
     const char *argv[24];

@@ -329,6 +329,14 @@ int mgmt_alias_job(char *msg, size_t cap)
         snprintf(msg, cap, "out of memory");
         return -1;
     }
+    if (sys_fake_files_only()) {
+        /* tests/fwup_test.py's vigild: never the host's interfaces */
+        snprintf(msg, cap, "a test root with the host's commands: interfaces left alone");
+        free(c);
+        free(all);
+        mgmt_alias_done();
+        return 0;
+    }
     unsigned gen = config_get(c);
     int n = net_addrs(NULL, all, NET_ADDRS_MAX);
     if (n < 0) {
