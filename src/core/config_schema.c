@@ -14,6 +14,7 @@
 #include "disc_proto.h"
 #include "overscan.h"
 #include "picture.h"
+#include "plate.h"
 #include "seg_writer.h"
 #include "source.h"
 
@@ -338,7 +339,8 @@ static int check_snapshot_url(const char *v, char *msg, size_t cap) { return che
 
 static const char *const off_on[] = { "off", "on", NULL };
 static const char *const snapshot_sources[] = { "auto", "camera", "nvr", NULL };
-static const char *const events_modes[] = { "auto", "netip", "onvif", "off", NULL };
+static const char *const events_modes[] = { "auto", "netip", "onvif", "majestic", "off", NULL };
+static const char *const metadata_modes[] = { "auto", "on", "off", NULL };
 static const char *const audio_modes[] = { "auto", "off", NULL };
 static const char *const ptz_modes[] = { "auto", "netip", "onvif", "off", NULL };
 static const char *const talk_modes[] = { "auto", "netip", "onvif", "off", NULL };
@@ -410,7 +412,9 @@ static const schema_field_t camera_fields[] = {
       .label = "Camera events",
       .help = "Where its alarms (motion, people, vehicles, line crossing, video loss, tamper, "
               "alarm input) come from. auto: NETIP alarms for a netip:// camera, else ONVIF events "
-              "when it has them; netip; onvif (a NETIP camera's too); off." },
+              "when it has them; netip; onvif (a NETIP camera's too); majestic: as auto, and the licence "
+              "plates of OpenIPC majestic's own analytics feed (http://host/api/v1/analytics; its "
+              "format not confirmed yet); off." },
     { .key = "onvif_url", STR(config_camera_t, onvif_url), .def_str = "", .live = 1, .check = check_onvif_url,
       .label = "ONVIF address",
       .help = "Its ONVIF device service for the events and PTZ, http://host[:port]/onvif/device_service; "
@@ -420,6 +424,12 @@ static const schema_field_t camera_fields[] = {
       .help = "The camera's sound (G.711, AAC or Opus, from its main stream): auto takes it when the "
               "camera sends some, for the recordings, the HDMI output and vigild's RTSP and NETIP "
               "servers; off leaves it out. A change reconnects the camera's main stream." },
+    { .key = "metadata", ENUM(config_camera_t, metadata, metadata_modes), .def_str = "auto", .live = 1,
+      .label = "Analytics metadata",
+      .help = "The camera's ONVIF analytics metadata (its RTSP stream's metadata track), for the licence "
+              "plates it reads. auto: taken when the camera's stream offers it and its events are auto or "
+              "onvif; on: whenever offered; off: never. A change that turns it on or off reconnects the "
+              "camera's main stream." },
     { .key = "ptz", ENUM(config_camera_t, ptz, ptz_modes), .def_str = "auto", .live = 1, .label = "PTZ",
       .help = "How the camera is moved (pan, tilt, zoom, focus, presets). auto: NETIP's PTZ control for a "
               "netip:// camera, ONVIF's PTZ service for the others when the camera has one; netip, onvif: "
@@ -734,6 +744,27 @@ static const schema_field_t alarm_rule_fields[] = {
       .label = "PTZ preset", .help = "The preset's id (NETIP: 1..255; ONVIF: its token)." },
 };
 
+static int check_plates(const char *v, char *msg, size_t cap)
+{
+    for (const char *p = v; *p;) {
+        size_t n = strcspn(p, ",");
+        char one[64], norm[64];
+        if (n >= sizeof one) {
+            snprintf(msg, cap, "plates: one of them is too long");
+            return -1;
+        }
+        memcpy(one, p, n);
+        one[n] = 0;
+        if (!plate_norm(one, norm, sizeof norm) && strspn(one, " ") != n) {
+            snprintf(msg, cap, "plates: \"%.20s\" is not a plate", one);
+            return -1;
+        }
+        p += n;
+        if (*p == ',') ++p;
+    }
+    return 0;
+}
+
 static const schema_field_t alarm_actions_fields[] = {
     { .key = "popup_secs", INT(config_alarm_actions_t, popup_secs), .def_int = 10, .min = 3, .max = 600,
       .live = 1, .label = "Full screen for (s)",
@@ -754,6 +785,11 @@ static const schema_field_t alarm_actions_fields[] = {
     { .key = "mail_interval", INT(config_alarm_actions_t, mail_interval), .def_int = 60, .min = 10, .max = 86400,
       .live = 1, .label = "A mail at most every (s)",
       .help = "Alarms meanwhile wait and go in the next mail." },
+    { .key = "plates", STR(config_alarm_actions_t, plates), .def_str = "", .live = 1, .check = check_plates,
+      .label = "Listed plates",
+      .help = "Licence plates that raise the alarm \"plate\" (Listed plate) when a camera reads one, separated "
+              "by commas: \"A123BC77, K777OO\". Case, spaces and the Latin and Cyrillic look-alikes do not count; "
+              "? stands for any one character, * alone for every plate. Empty: none." },
 };
 
 static const schema_field_t time_fields[] = {

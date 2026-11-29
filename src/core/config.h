@@ -52,9 +52,10 @@ typedef struct {
     char sub_url[512];              /* "": derived, or none (channels_config_t) */
     char name[32];
     int  enabled;
-    char events[8];                 /* "auto" | "netip" | "onvif" | "off" (ch_events_mode) */
+    char events[12];                /* "auto" | "netip" | "onvif" | "majestic" | "off" (ch_events_mode) */
     char onvif_url[160];            /* "": found from the camera's address */
     char audio[8];                  /* "auto" | "off" (channels_config_t.audio_off) */
+    char metadata[8];               /* "auto" | "on" | "off" (channels_config_t.metadata) */
     char ptz[8];                    /* "auto" | "netip" | "onvif" | "off" (ptz.h) */
     char talk[8];                   /* "auto" | "netip" | "onvif" | "off" (talk.h) */
     char snapshot_url[256];         /* "": the camera's own (NETIP, ONVIF), else the decoder's */
@@ -199,6 +200,7 @@ typedef struct {
     int  record_post;               /* s recorded after an alarm ends */
     char mail_to[256];              /* "": smtp.to */
     int  mail_interval;             /* s between alarm mails, at least */
+    char plates[256];               /* the plates of alarm source "plate" (plate_listed) */
 } config_alarm_actions_t;
 
 /* The recorder's own network beyond the interfaces' stanzas (sys_net.h):

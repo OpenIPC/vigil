@@ -40,6 +40,9 @@
 #include "netip_proto.h"
 #include "overscan.h"
 #include "picture.h"
+#include "plate.h"
+#include "plate_majestic.h"
+#include "plate_onvif.h"
 #include "qos.h"
 #include "rec_place.h"
 #include "rec_sched.h"
@@ -1371,6 +1374,8 @@ static void test_config_file(void)
     snprintf(c.cameras[1].ptz, sizeof c.cameras[1].ptz, "netip");
     snprintf(c.cameras[0].talk, sizeof c.cameras[0].talk, "auto");
     snprintf(c.cameras[1].talk, sizeof c.cameras[1].talk, "off");
+    snprintf(c.cameras[0].metadata, sizeof c.cameras[0].metadata, "auto");
+    snprintf(c.cameras[1].metadata, sizeof c.cameras[1].metadata, "off");
     snprintf(c.record.path, sizeof c.record.path, "/mnt/sda1/rec");
     c.record.segment = 300;
     /* A world-readable file and a symlink where an older vigild put its
@@ -3274,6 +3279,331 @@ static int cev_is(int i, int ch, unsigned type, int active)
 
 /* cam_events.h: holding by start and stop, by pulses, several origins,
  * an origin cleared, the edges a subscriber and the events ring see. */
+/* ---- licence plates (plate.h, plate_onvif.h, plate_majestic.h) ------------------------------ */
+
+/* "А123ВС 77" in Cyrillic, as UTF-8. */
+#define CYR_A "\xd0\x90"
+#define CYR_V "\xd0\x92"
+#define CYR_S "\xd0\xa1"
+#define CYR_K "\xd0\x9a"
+#define CYR_O "\xd0\x9e"
+#define CYR_U "\xd0\xa3"
+#define CYR_X "\xd0\xa5"
+#define CYR_ZH "\xd0\x96"
+#define CYR_a "\xd0\xb0"
+#define CYR_v "\xd0\xb2"
+#define CYR_s "\xd1\x81"
+#define PLATE_RU CYR_A "123" CYR_V CYR_S " 77"
+
+static void test_plate_text(void)
+{
+    char o[64];
+    /* Kept as sent: Cyrillic stays Cyrillic; spaces squeezed, controls and broken bytes out. */
+    CHECK(plate_clean(" " PLATE_RU "\t", 64, o, sizeof o) && !strcmp(o, PLATE_RU), "clean: the Cyrillic kept");
+    CHECK(plate_clean("A1\x01" "23\xff\xc0\x80" "BC  \n 77", 64, o, sizeof o) && !strcmp(o, "A123BC 77"),
+          "clean: control bytes, invalid and overlong UTF-8 dropped: %s", o);
+    plate_clean(CYR_A CYR_A CYR_A CYR_A CYR_A CYR_A CYR_A CYR_A CYR_A CYR_A CYR_A CYR_A, 64, o, 24);
+    CHECK(strlen(o) == 22, "clean: cut on a character's boundary (%zu bytes)", strlen(o));
+    /* The form plates compare in. */
+    CHECK(plate_norm(PLATE_RU, o, sizeof o) && !strcmp(o, "A123BC77"), "norm: look-alikes Latin, no spaces: %s", o);
+    CHECK(plate_norm(CYR_a "123" CYR_v CYR_s "-77", o, sizeof o) && !strcmp(o, "A123BC77"), "norm: lower case Cyrillic");
+    CHECK(plate_norm("a 123 bc.77", o, sizeof o) && !strcmp(o, "A123BC77"), "norm: Latin lower case, separators");
+    CHECK(plate_norm(CYR_ZH "123", o, sizeof o) && !strcmp(o, CYR_ZH "123"), "norm: a Cyrillic letter without a twin stays");
+    /* Each of the twelve look-alikes, upper and lower case, against its Latin twin. */
+    static const struct { const char *cyr, *lat; } L[] = {
+        { "\xd0\x90", "A" }, { "\xd0\x92", "B" }, { "\xd0\x95", "E" }, { "\xd0\x9a", "K" },
+        { "\xd0\x9c", "M" }, { "\xd0\x9d", "H" }, { "\xd0\x9e", "O" }, { "\xd0\xa0", "P" },
+        { "\xd0\xa1", "C" }, { "\xd0\xa2", "T" }, { "\xd0\xa3", "Y" }, { "\xd0\xa5", "X" },
+        { "\xd0\xb0", "a" }, { "\xd0\xb2", "b" }, { "\xd0\xb5", "e" }, { "\xd0\xba", "k" },
+        { "\xd0\xbc", "m" }, { "\xd0\xbd", "h" }, { "\xd0\xbe", "o" }, { "\xd1\x80", "p" },
+        { "\xd1\x81", "c" }, { "\xd1\x82", "t" }, { "\xd1\x83", "y" }, { "\xd1\x85", "x" },
+    };
+    int all = 1;
+    for (size_t i = 0; i < sizeof L / sizeof L[0]; ++i) {
+        char plate[32], q[32], lat[32];
+        snprintf(plate, sizeof plate, "%s777", L[i].cyr);
+        snprintf(lat, sizeof lat, "%s777", L[i].lat);
+        snprintf(q, sizeof q, "%s77", L[i].lat);
+        if (!plate_match(plate, q) || !plate_match(lat, plate)) all = 0;
+        if (!plate_match(L[i].lat, L[i].cyr)) all = 0;
+    }
+    CHECK(all, "match: each Cyrillic look-alike is its Latin twin, both ways, any case");
+    CHECK(plate_match(PLATE_RU, "a123"), "match: part of it, typed in Latin");
+    CHECK(plate_match(PLATE_RU, "3bc 7"), "match: across the space");
+    CHECK(plate_match(PLATE_RU, ""), "match: an empty search matches every plate");
+    CHECK(plate_match(PLATE_RU, "a1?3"), "match: ? any one character");
+    CHECK(!plate_match(PLATE_RU, "a124"), "match: another plate does not");
+    CHECK(!plate_match(CYR_ZH "123", "X123"), "match: Ж is not X");
+    CHECK(plate_match("A123BC 750", CYR_A "123"), "match: a Cyrillic search finds a Latin plate");
+    CHECK(plate_latin(PLATE_RU, o, sizeof o) && !strcmp(o, "A123BC 77"), "latin: drawn with Latin letters: %s", o);
+    CHECK(plate_latin(CYR_ZH "1" CYR_a, o, sizeof o) && !strcmp(o, CYR_ZH "1a"), "latin: others as they are");
+    /* The alarm's list: whole plates. */
+    CHECK(plate_listed(PLATE_RU, "K777OO, a123bc77"), "listed: by its Latin spelling");
+    CHECK(!plate_listed(PLATE_RU, "a123bc"), "listed: a part is not the plate");
+    CHECK(plate_listed(PLATE_RU, "a123bc??"), "listed: ? any one character");
+    CHECK(plate_listed(PLATE_RU, " * ") && !plate_listed(PLATE_RU, "") && !plate_listed("", "*"),
+          "listed: * every plate, an empty list none");
+}
+
+static struct { int n; plate_t last; } g_pl;
+static void pl_cb(void *user, const plate_t *p)
+{
+    (void)user;
+    ++g_pl.n;
+    g_pl.last = *p;
+}
+
+static void test_plate_dedup(void)
+{
+    static plate_dedup_t d;
+    memset(&d, 0, sizeof d);
+    plate_t p = { .ch = 1, .time_us = 1800000000000000ull, .conf = -1 };
+    snprintf(p.text, sizeof p.text, "%s", PLATE_RU);
+    CHECK(plate_dedup(&d, &p) == 1, "dedup: the first read is an event");
+    p.time_us += 2000000;
+    snprintf(p.text, sizeof p.text, "a123bc77");
+    CHECK(plate_dedup(&d, &p) == 0, "dedup: the same plate (Latin, lower case) 2 s later: the same event");
+    p.time_us += 25000000;
+    CHECK(plate_dedup(&d, &p) == 0, "dedup: seen again 25 s later: still the same");
+    p.time_us += 25000000;
+    CHECK(plate_dedup(&d, &p) == 0, "dedup: 52 s after the first, 25 s after the last sighting: the same");
+    p.ch = 2;
+    CHECK(plate_dedup(&d, &p) == 1, "dedup: another camera: its own event");
+    p.ch = 1;
+    p.time_us += (PLATE_SAME_S + 1) * 1000000ull;
+    CHECK(plate_dedup(&d, &p) == 1, "dedup: after %d s unseen: a new event", PLATE_SAME_S + 1);
+    snprintf(p.text, sizeof p.text, "B456EK 99");
+    CHECK(plate_dedup(&d, &p) == 1, "dedup: another plate at once: its own event");
+    /* Full: the plate seen longest ago makes room. */
+    for (int i = 0; i < PLATE_SEEN_MAX + 4; ++i) {
+        snprintf(p.text, sizeof p.text, "X%03d", i);
+        p.time_us += 1000;
+        plate_dedup(&d, &p);
+    }
+    CHECK(d.n == PLATE_SEEN_MAX, "dedup: bounded at %d", d.n);
+
+    /* The hub: cleaned, told once, subscribers in order. */
+    plate_reset();
+    memset(&g_pl, 0, sizeof g_pl);
+    int id = plate_subscribe(pl_cb, NULL);
+    uint64_t cur = events_head();
+    plate_t q = { .ch = 3, .conf = 140, .src = PLATE_SRC_ONVIF };
+    snprintf(q.text, sizeof q.text, "  " PLATE_RU " ");
+    CHECK(plate_report(&q) == 1 && g_pl.n == 1 && !strcmp(g_pl.last.text, PLATE_RU) && g_pl.last.conf == 100 &&
+              g_pl.last.time_us > 0,
+          "hub: told, its text cleaned, conf capped, the time now");
+    snprintf(q.text, sizeof q.text, "A123BC77");
+    CHECK(plate_report(&q) == 0 && g_pl.n == 1, "hub: the same plate again: not told");
+    event_t ev;
+    int got = 0;
+    while (events_next(&cur, &ev))
+        if (ev.plate[0]) got += ev.ch == 4 && !strcmp(ev.plate, PLATE_RU) && !strcmp(ev.text, "plate " PLATE_RU);
+    CHECK(got == 1, "hub: one plate in the events ring");
+    q.text[0] = 0;
+    CHECK(plate_report(&q) == -1, "hub: no text, no plate");
+    q.ch = CHANNEL_MAX;
+    snprintf(q.text, sizeof q.text, "X1");
+    CHECK(plate_report(&q) == -1, "hub: no such channel");
+    plate_unsubscribe(id);
+    plate_reset();
+}
+
+/* ONVIF analytics metadata, as the schema (metadatastream.xsd) has it,
+ * with the prefixes and namespace declarations varying. */
+static const char k_meta_tt[] =
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+    "<tt:MetadataStream xmlns:tt=\"http://www.onvif.org/ver10/schema\">\n"
+    " <tt:VideoAnalytics>\n"
+    "  <tt:Frame UtcTime=\"2026-11-29T10:00:00.120Z\">\n"
+    "   <tt:Object ObjectId=\"7\">\n"
+    "    <tt:Appearance><tt:Shape><tt:BoundingBox left=\"-0.5\" top=\"0.4\" right=\"-0.2\" bottom=\"0.1\"/>"
+    "<tt:CenterOfGravity x=\"-0.35\" y=\"0.25\"/></tt:Shape>\n"
+    "     <tt:Class><tt:Type Likelihood=\"0.9\">Human</tt:Type></tt:Class></tt:Appearance>\n"
+    "   </tt:Object>\n"
+    "   <tt:Object ObjectId=\"12\">\n"
+    "    <tt:Appearance>\n"
+    "     <tt:Shape><tt:BoundingBox left=\"0.1\" top=\"0.5\" right=\"0.6\" bottom=\"-0.2\"/>"
+    "<tt:CenterOfGravity x=\"0.35\" y=\"0.15\"/></tt:Shape>\n"
+    "     <tt:Class><tt:Type Likelihood=\"0.95\">Vehicle</tt:Type></tt:Class>\n"
+    "     <tt:VehicleInfo><tt:Type Likelihood=\"0.8\">Car</tt:Type></tt:VehicleInfo>\n"
+    "     <tt:LicensePlateInfo>\n"
+    "      <tt:PlateNumber Likelihood=\"0.93\">" PLATE_RU "</tt:PlateNumber>\n"
+    "      <tt:PlateType Likelihood=\"0.7\">Normal</tt:PlateType>\n"
+    "      <tt:CountryCode Likelihood=\"0.99\">RU</tt:CountryCode>\n"
+    "      <tt:IssuingEntity>77</tt:IssuingEntity>\n"
+    "     </tt:LicensePlateInfo>\n"
+    "    </tt:Appearance>\n"
+    "   </tt:Object>\n"
+    "  </tt:Frame>\n"
+    " </tt:VideoAnalytics>\n"
+    "</tt:MetadataStream>\n";
+
+/* No prefix (the default namespace), the plate as character references. */
+static const char k_meta_default[] =
+    "<MetadataStream xmlns=\"http://www.onvif.org/ver10/schema\"><VideoAnalytics>"
+    "<Frame UtcTime=\"2026-11-29T10:00:01Z\"><Object ObjectId=\"3\"><Appearance>"
+    "<LicensePlateInfo><PlateNumber Likelihood=\"0.81\">&#x41A;777&#1054;&#1054; 99</PlateNumber>"
+    "</LicensePlateInfo></Appearance></Object></Frame></VideoAnalytics></MetadataStream>";
+
+/* Other prefixes, single quotes, a 0..100 likelihood, white space in the
+ * number, two plates in one frame and one of them again in the next. */
+static const char k_meta_ns2[] =
+    "<ns2:MetadataStream xmlns:ns2='http://www.onvif.org/ver10/schema' xmlns:x='urn:vendor'>"
+    "<ns2:VideoAnalytics><ns2:Frame UtcTime='2026-11-29T10:00:02Z'>"
+    "<ns2:Object ObjectId='21'><ns2:Appearance><ns2:LicensePlateInfo>"
+    "<ns2:PlateNumber Likelihood='87'>\n  B456EK\n 99 </ns2:PlateNumber><ns2:CountryCode>RU</ns2:CountryCode>"
+    "</ns2:LicensePlateInfo><x:Colour>white</x:Colour></ns2:Appearance></ns2:Object>"
+    "<ns2:Object ObjectId='22'><ns2:Appearance><ns2:LicensePlateInfo>"
+    "<ns2:PlateNumber>O001OO 178</ns2:PlateNumber></ns2:LicensePlateInfo></ns2:Appearance></ns2:Object>"
+    "</ns2:Frame><ns2:Frame UtcTime='2026-11-29T10:00:02.040Z'>"
+    "<ns2:Object ObjectId='21'><ns2:Appearance><ns2:LicensePlateInfo>"
+    "<ns2:PlateNumber Likelihood='87'>B456EK 99</ns2:PlateNumber>"
+    "</ns2:LicensePlateInfo></ns2:Appearance></ns2:Object></ns2:Frame>"
+    "</ns2:VideoAnalytics></ns2:MetadataStream>";
+
+/* A vendor's layout: the plate outside any Object. */
+static const char k_meta_vendor[] =
+    "<onvif:MetadataStream xmlns:onvif=\"http://www.onvif.org/ver10/schema\"><onvif:VideoAnalytics>"
+    "<onvif:Frame UtcTime=\"2026-11-29T10:00:03Z\"><onvif:Extension><onvif:LicensePlateInfo>"
+    "<onvif:PlateNumber Likelihood=\"0.5\">T321YX 777</onvif:PlateNumber></onvif:LicensePlateInfo>"
+    "</onvif:Extension></onvif:Frame></onvif:VideoAnalytics></onvif:MetadataStream>";
+
+/* Boxes only: no plate (and not parsed at all). */
+static const char k_meta_none[] =
+    "<tt:MetadataStream xmlns:tt=\"http://www.onvif.org/ver10/schema\"><tt:VideoAnalytics>"
+    "<tt:Frame UtcTime=\"2026-11-29T10:00:04Z\"><tt:Object ObjectId=\"1\"><tt:Appearance><tt:Shape>"
+    "<tt:BoundingBox left=\"0\" top=\"0\" right=\"1\" bottom=\"1\"/></tt:Shape></tt:Appearance></tt:Object>"
+    "</tt:Frame></tt:VideoAnalytics></tt:MetadataStream>";
+
+/* RTP packets of a document: `parts` pieces, the marker on the last. */
+static size_t meta_rtp(uint8_t *out, uint16_t seq, int marker, const char *p, size_t n)
+{
+    out[0] = 0x80;
+    out[1] = (uint8_t)((marker ? 0x80 : 0) | 107);
+    out[2] = (uint8_t)(seq >> 8);
+    out[3] = (uint8_t)seq;
+    memset(out + 4, 0, 8);
+    memcpy(out + 12, p, n);
+    return 12 + n;
+}
+
+static int meta_feed(plate_depay_t *d, uint16_t *seq, const char *doc, int parts, int skip, plate_t *pl, int max)
+{
+    size_t len = strlen(doc), step = (len + (size_t)parts - 1) / (size_t)parts;
+    int n = -1;
+    for (int i = 0; i < parts; ++i) {
+        size_t at = (size_t)i * step, k = at + step > len ? len - at : step;
+        uint8_t pkt[2048];
+        size_t pn = meta_rtp(pkt, (*seq)++, i == parts - 1, doc + at, k);
+        if (i == skip) continue;
+        const char *x;
+        size_t xl;
+        if (plate_depay_push(d, pkt, pn, &x, &xl) == 1) n = plate_onvif_parse(x, xl, pl, max);
+    }
+    return n;
+}
+
+static void test_plate_onvif(void)
+{
+    plate_t pl[PLATE_DOC_MAXP];
+    int n = plate_onvif_parse(k_meta_tt, strlen(k_meta_tt), pl, PLATE_DOC_MAXP);
+    CHECK(n == 1 && !strcmp(pl[0].text, PLATE_RU) && pl[0].conf == 93 && !strcmp(pl[0].kind, "Normal") &&
+              !strcmp(pl[0].country, "RU") && !strcmp(pl[0].object, "12") && pl[0].src == PLATE_SRC_ONVIF,
+          "tt: the vehicle's plate, its likelihood, type, country, object: %d %s %d", n, n ? pl[0].text : "",
+          n ? pl[0].conf : 0);
+    n = plate_onvif_parse(k_meta_default, strlen(k_meta_default), pl, PLATE_DOC_MAXP);
+    CHECK(n == 1 && !strcmp(pl[0].text, CYR_K "777" CYR_O CYR_O " 99") && pl[0].conf == 81 &&
+              !strcmp(pl[0].object, "3"),
+          "default namespace, character references: %s", n ? pl[0].text : "");
+    n = plate_onvif_parse(k_meta_ns2, strlen(k_meta_ns2), pl, PLATE_DOC_MAXP);
+    CHECK(n == 2 && !strcmp(pl[0].text, "B456EK 99") && pl[0].conf == 87 && !strcmp(pl[0].object, "21") &&
+              !strcmp(pl[1].text, "O001OO 178") && pl[1].conf == -1 && !strcmp(pl[1].object, "22"),
+          "ns2, single quotes, 0..100, white space; a plate twice in one document once: %d", n);
+    n = plate_onvif_parse(k_meta_vendor, strlen(k_meta_vendor), pl, PLATE_DOC_MAXP);
+    CHECK(n == 1 && !strcmp(pl[0].text, "T321YX 777") && !pl[0].object[0] && pl[0].conf == 50,
+          "a plate outside an Object, no id");
+    CHECK(plate_onvif_parse(k_meta_none, strlen(k_meta_none), pl, PLATE_DOC_MAXP) == 0, "boxes only: none");
+    CHECK(plate_onvif_parse(k_meta_ns2, strlen(k_meta_ns2), pl, 1) == 1, "at most `max`");
+    /* Cut at every length: never a crash, never a plate it did not have whole. */
+    int bad = 0;
+    for (size_t l = 0; l < sizeof k_meta_tt - 1; ++l) {
+        char *b = malloc(l + 1);
+        memcpy(b, k_meta_tt, l);
+        n = plate_onvif_parse(b, l, pl, PLATE_DOC_MAXP);
+        if (n < 0 || n > 1 || (n == 1 && strcmp(pl[0].text, PLATE_RU))) ++bad;
+        free(b);
+    }
+    CHECK(!bad, "cut at every length: %d bad", bad);
+    CHECK(plate_onvif_rtpmap("vnd.onvif.metadata/90000") && plate_onvif_rtpmap("VND.ONVIF.METADATA/90000") &&
+              plate_onvif_rtpmap("x-onvif-metadata/90000") && plate_onvif_rtpmap("application/vnd.onvif.metadata") &&
+              !plate_onvif_rtpmap("vnd.onvif.metadata.exi.onvif/90000") && !plate_onvif_rtpmap("H264/90000"),
+          "the metadata track's rtpmap names");
+
+    /* The RTP track: a document in packets, the marker on its last. */
+    plate_depay_t d;
+    plate_depay_init(&d);
+    uint16_t seq = 65530;
+    n = meta_feed(&d, &seq, k_meta_tt, 4, -1, pl, PLATE_DOC_MAXP);
+    CHECK(n == 1 && !strcmp(pl[0].text, PLATE_RU), "rtp: four packets, across the sequence's wrap: %d", n);
+    n = meta_feed(&d, &seq, k_meta_ns2, 3, 1, pl, PLATE_DOC_MAXP);
+    CHECK(n == -1 && d.dropped == 1, "rtp: a packet lost: the document dropped");
+    n = meta_feed(&d, &seq, k_meta_default, 1, -1, pl, PLATE_DOC_MAXP);
+    CHECK(n == 1 && !strcmp(pl[0].object, "3"), "rtp: the next one whole again");
+    uint8_t pkt[16] = { 0x40 };
+    const char *x;
+    size_t xl;
+    CHECK(plate_depay_push(&d, pkt, sizeof pkt, &x, &xl) == -1 && plate_depay_push(&d, pkt, 5, &x, &xl) == -1,
+          "rtp: not RTP");
+    /* Too long: dropped, bounded. */
+    char *big = malloc(PLATE_DOC_MAX + 2000);
+    memset(big, ' ', PLATE_DOC_MAX + 1999);
+    big[PLATE_DOC_MAX + 1999] = 0;
+    n = meta_feed(&d, &seq, big, 100, -1, pl, PLATE_DOC_MAXP);
+    CHECK(n == -1 && d.cap <= PLATE_DOC_MAX, "rtp: a document past %u bytes dropped, the buffer bounded",
+          PLATE_DOC_MAX);
+    free(big);
+    plate_depay_free(&d);
+
+    /* The SDP's metadata track. */
+    static rtsp_t r;
+    memset(&r, 0, sizeof r);
+    const char *sdp = "v=0\r\no=- 1 1 IN IP4 0.0.0.0\r\ns=cam\r\nt=0 0\r\n"
+                      "m=video 0 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\na=control:track1\r\n"
+                      "m=application 0 RTP/AVP 107\r\na=rtpmap:107 vnd.onvif.metadata/90000\r\na=control:track3\r\n";
+    CHECK(rtsp_parse_sdp(&r, sdp, "rtsp://cam/live/") == 0 && r.meta_found &&
+              !strcmp(r.mcontrol, "rtsp://cam/live/track3"),
+          "sdp: the metadata track (%s)", r.mcontrol);
+    sdp = "v=0\r\nm=video 0 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\n"
+          "m=application 0 RTP/AVP 98\r\na=rtpmap:98 something/1000\r\n";
+    CHECK(rtsp_parse_sdp(&r, sdp, "rtsp://cam/live") == 0 && !r.meta_found, "sdp: another application track is not it");
+}
+
+static void test_plate_majestic(void)
+{
+    plate_t pl[8];
+    /* Guessed shapes: an array; an object holding one; one record. */
+    const char *a = "[{\"src\":\"motion\",\"id\":1},"
+                    "{\"src\":\"plate\",\"plate\":\"" PLATE_RU "\",\"ts\":1795700820,\"id\":7,\"conf\":0.91},"
+                    "{\"src\":\"plate\",\"text\":\"K777OO 99\",\"time\":\"2026-11-29T10:00:00Z\",\"confidence\":77}]";
+    int n = plate_majestic_parse(a, strlen(a), pl, 8);
+    CHECK(n == 2 && !strcmp(pl[0].text, PLATE_RU) && pl[0].time_us == 1795700820000000ull &&
+              !strcmp(pl[0].object, "7") && pl[0].conf == 91 && pl[0].src == PLATE_SRC_MAJESTIC &&
+              !strcmp(pl[1].text, "K777OO 99") && pl[1].conf == 77 && pl[1].time_us > 0,
+          "majestic: an array, the plates only: %d", n);
+    const char *o = "{\"objects\":[{\"src\":\"plate\",\"plate\":{\"text\":\"B456EK 99\",\"country\":\"RU\"},"
+                    "\"track_id\":\"v3\",\"timestamp\":1795700820123}]}";
+    n = plate_majestic_parse(o, strlen(o), pl, 8);
+    CHECK(n == 1 && !strcmp(pl[0].text, "B456EK 99") && !strcmp(pl[0].country, "RU") && !strcmp(pl[0].object, "v3") &&
+              pl[0].time_us == 1795700820123000ull,
+          "majestic: under a key, the plate an object");
+    const char *one = "{\"src\":\"plate\",\"number\":\"O001OO 178\"}";
+    n = plate_majestic_parse(one, strlen(one), pl, 8);
+    CHECK(n == 1 && !strcmp(pl[0].text, "O001OO 178") && pl[0].conf == -1 && !pl[0].time_us, "majestic: one record");
+    const char *none = "{\"src\":\"plate\",\"plate\":\"\"}";
+    CHECK(plate_majestic_parse(none, strlen(none), pl, 8) == 0 && plate_majestic_parse("<html>", 6, pl, 8) == -1,
+          "majestic: no text, not JSON");
+}
+
 static void test_cam_events(void)
 {
     cam_events_reset();
@@ -5053,6 +5383,10 @@ int main(int argc, char **argv)
     test_netip_alarm_parse();
     test_channel_events();
     test_cam_events();
+    test_plate_text();
+    test_plate_dedup();
+    test_plate_onvif();
+    test_plate_majestic();
     test_alarms();
     test_rec_policies();
     test_secrets();

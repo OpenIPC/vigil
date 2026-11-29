@@ -50,6 +50,10 @@ void config_to_channels(const vigil_config_t *c, channels_config_t *cc)
         cc->onvif_urls[i] = c->cameras[i].onvif_url;
         cc->record_sub[i] = !strcmp(c->cameras[i].record_sub, "on");
         cc->audio_off[i] = !strcmp(c->cameras[i].audio, "off");
+        const char *md = c->cameras[i].metadata;
+        int rtsp = !strncmp(c->cameras[i].url, "rtsp://", 7);
+        cc->metadata[i] = rtsp && (!strcmp(md, "on") || (strcmp(md, "off") && (cc->events[i] == CH_EVENTS_AUTO ||
+                                                                                cc->events[i] == CH_EVENTS_ONVIF)));
     }
     /* The cameras record into the store: record.path, or record_targets
      * without it (local inputs record into record.path only). */

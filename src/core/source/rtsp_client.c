@@ -13,6 +13,7 @@
 
 #include "md5.h"
 #include "net.h"
+#include "plate_onvif.h"
 #include "rtsp_client.h"
 #include "source.h"
 #include "vg_random.h"
@@ -460,13 +461,32 @@ static void sdp_audio(rtsp_t *r, const char *sec, const char *end, const char *b
     }
 }
 
+/* One m=application section: ONVIF's metadata, by its first format's rtpmap. */
+static void sdp_meta(rtsp_t *r, const char *sec, const char *end, const char *base)
+{
+    const char *s = strstr(sec, "RTP/AVP");
+    if (!s || s >= end) return;
+    char control[256] = "";
+    int found = 0;
+    for (const char *l = sec; l && l < end; l = strchr(l, '\n'), l = l ? l + 1 : NULL) {
+        const char *v;
+        if (strncmp(l, "a=control:", 10) == 0) line_copy(l + 10, control, sizeof control);
+        else if (strncmp(l, "a=rtpmap:", 9) == 0 && (v = strchr(l, ' ')) != NULL && plate_onvif_rtpmap(v + 1))
+            found = 1;
+    }
+    if (!found) return;
+    r->meta_found = 1;
+    resolve_control(r->mcontrol, sizeof r->mcontrol, control, base);
+}
+
 int rtsp_parse_sdp(rtsp_t *r, const char *sdp, const char *base)
 {
     r->codec = VG_CODEC_NONE;
     r->sprop_n = 0;
     r->audio_found = 0;
     r->audio_other[0] = 0;
-    r->control[0] = r->acontrol[0] = 0;
+    r->meta_found = 0;
+    r->control[0] = r->acontrol[0] = r->mcontrol[0] = 0;
     int video_done = 0;
     for (const char *l = sdp; l && *l; l = strchr(l, '\n'), l = l ? l + 1 : NULL) {
         if (strncmp(l, "m=", 2) != 0) continue;
@@ -478,6 +498,8 @@ int rtsp_parse_sdp(rtsp_t *r, const char *sdp, const char *base)
             sdp_video(r, l, end, base);
         } else if (!r->audio_found && strncmp(l, "m=audio", 7) == 0) {
             sdp_audio(r, l, end, base);
+        } else if (!r->meta_found && strncmp(l, "m=application", 13) == 0) {
+            sdp_meta(r, l, end, base);
         }
     }
     if (r->codec == VG_CODEC_NONE) {
@@ -502,6 +524,8 @@ int rtsp_open(rtsp_t *r, int connect_ms)
     r->rtp_channel = 0;
     r->audio_channel = -1;
     r->audio_err[0] = 0;
+    r->meta_channel = -1;
+    r->meta_err[0] = 0;
     r->codec = VG_CODEC_NONE;
     r->sprop_n = 0;
     r->err[0] = 0;
@@ -562,6 +586,25 @@ int rtsp_open(rtsp_t *r, int connect_ms)
             /* No answer at all: the PLAY finds out whether the connection
              * is still good (a late reply is skipped by its CSeq). */
             snprintf(r->audio_err, sizeof r->audio_err, st > 0 ? "SETUP: %d" : "SETUP: no answer", st);
+        }
+    }
+
+    /* The metadata track, on channels 4-5, as the audio's: a camera that
+     * refuses it plays on without. */
+    if (r->want_meta && r->meta_found) {
+        st = request(r, "SETUP", r->mcontrol, "Transport: RTP/AVP/TCP;unicast;interleaved=4-5\r\n", h, HEAD, b,
+                     BODY);
+        if (st == 200 && header_get(h, "Transport", transport, sizeof transport)) {
+            int mc = rtsp_transport_channel(transport);
+            if (mc == r->rtp_channel || mc == r->rtp_channel + 1 ||
+                (r->audio_channel >= 0 && (mc == r->audio_channel || mc == r->audio_channel + 1)))
+                snprintf(r->meta_err, sizeof r->meta_err, "SETUP: on another track's channel");
+            else
+                r->meta_channel = mc;
+        } else if (r->stop && *r->stop) {
+            goto fail;
+        } else {
+            snprintf(r->meta_err, sizeof r->meta_err, st > 0 ? "SETUP: %d" : "SETUP: no answer", st);
         }
     }
 

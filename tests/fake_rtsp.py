@@ -7,6 +7,7 @@ vigil's audio tests.
                  [--rate 8000] [--aac FILE.aac] [--opus FILE.opus] [--tone 1000]
                  [--audio-first] [--audio-refuse] [--audio-garbage] [--no-sr]
                  [--backchannel pcmu|pcma|aac|none] [--bc-551] [--talk-wav FILE] [--talk-log FILE]
+                 [--metadata] [--meta-ctl UDPPORT]
 
 Serves the Annex-B H.264/H.265 file VIDEO in a loop as live video at
 rtsp://host:PORT/live (any path), RTP interleaved over the RTSP connection
@@ -29,6 +30,16 @@ interleaved channel is the talk, kept in --talk-wav (16-bit mono 8 kHz,
 each session after the other) and a JSON line a session in --talk-log.
 --backchannel none (the default) ignores the Require header, as cameras
 without one do; --bc-551 answers it 551 Option not supported instead.
+
+ONVIF analytics metadata (--metadata): the SDP has a third track,
+m=application, a=rtpmap:107 vnd.onvif.metadata/90000, trackID=3. Set up
+and played, it carries a tt:MetadataStream document a second (a tracked
+object's box, no plate), each cut into RTP packets of at most 300 bytes,
+the marker on the last. A datagram to --meta-ctl (UTF-8),
+"PLATE <object id>|<text>", is a licence plate the camera read: a
+document with that vehicle object and its tt:LicensePlateInfo goes at
+once to every client playing the track (the text as numeric character
+references when it starts with "&").
 """
 import argparse
 import os
@@ -44,6 +55,48 @@ from netip_server import access_units  # noqa: E402
 from fake_audio import load, Speaker  # noqa: E402
 
 SPEAKER = [None]
+CLIENTS = []
+CLIENTS_LOCK = threading.Lock()
+
+
+def meta_doc(plate=None, obj="12"):
+    """A tt:MetadataStream document as metadatastream.xsd has it."""
+    t = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()) + ".000Z"
+    box = ('<tt:Shape><tt:BoundingBox left="0.1" top="0.5" right="0.6" bottom="-0.2"/>'
+           '<tt:CenterOfGravity x="0.35" y="0.15"/></tt:Shape>')
+    if plate is None:
+        app = box + '<tt:Class><tt:Type Likelihood="0.9">Human</tt:Type></tt:Class>'
+    else:
+        app = (box + '<tt:Class><tt:Type Likelihood="0.95">Vehicle</tt:Type></tt:Class>'
+               '<tt:VehicleInfo><tt:Type Likelihood="0.8">Car</tt:Type></tt:VehicleInfo>'
+               '<tt:LicensePlateInfo><tt:PlateNumber Likelihood="0.93">%s</tt:PlateNumber>'
+               '<tt:PlateType>Normal</tt:PlateType><tt:CountryCode>RU</tt:CountryCode>'
+               '</tt:LicensePlateInfo>' % plate)
+    return ('<?xml version="1.0" encoding="UTF-8"?><tt:MetadataStream xmlns:tt="http://www.onvif.org/ver10/schema">'
+            '<tt:VideoAnalytics><tt:Frame UtcTime="%s"><tt:Object ObjectId="%s"><tt:Appearance>%s'
+            '</tt:Appearance></tt:Object></tt:Frame></tt:VideoAnalytics></tt:MetadataStream>'
+            % (t, obj, app)).encode()
+
+
+def meta_ctl(port):
+    u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    u.bind(("127.0.0.1", port))
+    while True:
+        d, _ = u.recvfrom(2048)
+        line = d.decode("utf-8", "replace").strip()
+        if not line.startswith("PLATE "):
+            continue
+        obj, _, text = line[6:].partition("|")
+        if text.startswith("&"):
+            text = text[1:]
+            text = "".join("&#%d;" % ord(ch) if ord(ch) > 127 else ch for ch in text)
+        doc = meta_doc(text, obj)
+        with CLIENTS_LOCK:
+            clients = list(CLIENTS)
+        for c in clients:
+            c.send_meta(doc)
+        print("fake_rtsp: plate %s sent to %d client(s)" % (text, sum(1 for c in clients if c.mch is not None)),
+              flush=True)
 
 
 class Media:
@@ -84,6 +137,8 @@ class Media:
                   "a=control:trackID=1\r\n" % (1 if self.ch == 2 else 0))
         body = ("v=0\r\no=- 1 1 IN IP4 %s\r\ns=fake\r\nt=0 0\r\na=control:*\r\n" % ip) + \
                (au + v if a.audio_first else v + au)
+        if a.metadata:
+            body += "m=application 0 RTP/AVP 107\r\na=rtpmap:107 vnd.onvif.metadata/90000\r\na=control:trackID=3\r\n"
         return body + (self.backchannel(a) if bc else "")
 
     def audio_pt(self):
@@ -100,7 +155,9 @@ class Client(threading.Thread):
         super().__init__(daemon=True)
         self.s, self.a, self.m = sock, a, media
         self.lock = threading.Lock()
-        self.vch, self.ach, self.bch = None, None, None
+        self.vch, self.ach, self.bch, self.mch = None, None, None, None
+        self.mseq = random.getrandbits(16)
+        self.mlock = threading.Lock()
         self.playing = False
         self.talking = False
 
@@ -111,6 +168,20 @@ class Client(threading.Thread):
     def rtp(self, ch, pt, marker, seq, ts, ssrc, payload):
         pkt = struct.pack(">BBHII", 0x80, pt | (0x80 if marker else 0), seq & 0xFFFF, ts & 0xFFFFFFFF, ssrc) + payload
         self.send(b"$" + bytes([ch]) + struct.pack(">H", len(pkt)) + pkt)
+
+    def send_meta(self, doc):
+        """A metadata document in packets of at most 300 bytes, the marker on the last."""
+        if self.mch is None or not self.playing:
+            return
+        ts = int(time.time() * 90000)
+        parts = [doc[i:i + 300] for i in range(0, len(doc), 300)]
+        try:
+            with self.mlock:                    # one document's packets together, in order
+                for k, part in enumerate(parts):
+                    self.rtp(self.mch, 107, k == len(parts) - 1, self.mseq, ts, 0x4D455441, part)
+                    self.mseq += 1
+        except OSError:
+            pass
 
     def sr(self, ch, ssrc, rtp_ts, pkts, octets):
         now = time.time() + 2208988800
@@ -128,11 +199,15 @@ class Client(threading.Thread):
         vi = ai = 0
         vsamples = asamples = 0
         next_sr = t0
+        next_meta = t0 + 1.0
         vp = ap = 0
         while self.playing:
             tv = t0 + vi / m.fps
             ta = t0 + asamples / m.rate if (self.ach is not None and m.frames) else 1e18
             now = time.time()
+            if self.mch is not None and now >= next_meta:
+                self.send_meta(meta_doc())
+                next_meta = now + 1.0
             if now >= next_sr and not a.no_sr:
                 self.sr(self.vch, vssrc, v0 + int((now - t0) * 90000), vp, 0)
                 if self.ach is not None and m.frames:
@@ -224,6 +299,9 @@ class Client(threading.Thread):
             pass
         finally:
             self.playing = False
+            with CLIENTS_LOCK:
+                if self in CLIENTS:
+                    CLIENTS.remove(self)
             if self.talking:
                 self.talking = False
                 SPEAKER[0].stop("hung up")
@@ -260,6 +338,11 @@ class Client(threading.Thread):
                     self.reply(cseq, "404 Not Found")
                     return
                 self.bch = ch
+            elif "trackID=3" in url:
+                if not self.a.metadata:
+                    self.reply(cseq, "404 Not Found")
+                    return
+                self.mch = ch
             elif "trackID=1" in url:
                 if self.a.audio_refuse or self.m.kind == "none":
                     self.reply(cseq, "461 Unsupported Transport")
@@ -306,7 +389,11 @@ def main():
     ap.add_argument("--bc-551", action="store_true")
     ap.add_argument("--talk-wav", default="")
     ap.add_argument("--talk-log", default="")
+    ap.add_argument("--metadata", action="store_true")
+    ap.add_argument("--meta-ctl", type=int, default=0)
     a = ap.parse_args()
+    if a.meta_ctl:
+        threading.Thread(target=meta_ctl, args=(a.meta_ctl,), daemon=True).start()
     SPEAKER[0] = Speaker(a.talk_wav, a.talk_log)
     m = Media(a)
     srv = socket.socket()
@@ -317,7 +404,10 @@ def main():
     while True:
         c, _ = srv.accept()
         c.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        Client(c, a, m).start()
+        cl = Client(c, a, m)
+        with CLIENTS_LOCK:
+            CLIENTS.append(cl)
+        cl.start()
 
 
 if __name__ == "__main__":

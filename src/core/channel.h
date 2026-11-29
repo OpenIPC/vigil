@@ -31,9 +31,11 @@
 
 /* Where a camera's events come from (cameras[].events): its NETIP
  * connection's alarms for a netip:// camera, else ONVIF events
- * (CH_EVENTS_AUTO); one of them; none. */
-typedef enum { CH_EVENTS_AUTO = 0, CH_EVENTS_NETIP, CH_EVENTS_ONVIF, CH_EVENTS_OFF } ch_events_mode_t;
-/* "auto", "netip", "onvif", "off" -> mode; -1 if unknown. */
+ * (CH_EVENTS_AUTO); one of them; none. CH_EVENTS_MAJESTIC: as auto, and
+ * the licence plates of OpenIPC majestic's own analytics feed
+ * (plate_majestic.h). */
+typedef enum { CH_EVENTS_AUTO = 0, CH_EVENTS_NETIP, CH_EVENTS_ONVIF, CH_EVENTS_OFF, CH_EVENTS_MAJESTIC } ch_events_mode_t;
+/* "auto", "netip", "onvif", "off", "majestic" -> mode; -1 if unknown. */
 int ch_events_mode(const char *s);
 
 typedef struct {
@@ -65,6 +67,11 @@ typedef struct {
      * audio track is not set up, NETIP audio frames are dropped. A change
      * restarts the camera's main stream. */
     char        audio_off[CHANNEL_MAX];
+    /* The camera's ONVIF analytics metadata is asked for (its RTSP
+     * metadata track, for the licence plates in it): cameras[].metadata
+     * on, or auto with events auto or onvif. A change restarts the
+     * camera's main stream. */
+    char        metadata[CHANNEL_MAX];
 } channels_config_t;
 
 /* What a channel is doing, for the tile and the API (ch_state_name). */

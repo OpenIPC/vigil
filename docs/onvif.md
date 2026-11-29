@@ -8,7 +8,8 @@ and media2 (ver20) with a profile per camera and stream, and
 WS-Discovery. Events, PTZ, imaging, recordings (Profile G) and changing
 settings over ONVIF are not there; settings are changed through
 [the API](api.md) and the on-screen UI. (As a *client*, vigild does take
-its cameras' ONVIF events: [Camera events](api.md#camera-events).)
+its cameras' ONVIF events, [Camera events](api.md#camera-events), and the
+licence plates in their analytics metadata, [below](#analytics-metadata-from-cameras).)
 
 ```yaml
 onvif_server:
@@ -195,6 +196,49 @@ The recorder's own camera search (`POST /api/v1/discovery/scan`) sends
 ONVIF probes too, and hears this answer: it leaves out the device with
 the recorder's own endpoint reference, so the recorder never offers itself
 as a camera.
+
+## Analytics metadata from cameras
+
+As a client, vigild reads the licence plates its cameras read from their
+ONVIF analytics metadata ([api.md](api.md#licence-plates);
+`src/core/plate_onvif.c`). Where it comes from and what is taken, by the
+ONVIF Streaming Specification (metadata streaming) and the Analytics
+Service Specification's schema (`metadatastream.xsd`, checked against the
+schema ONVIF publishes, version 25.12):
+
+- **The track.** The camera's RTSP stream describes it as
+  `m=application 0 RTP/AVP <pt>` with `a=rtpmap:<pt> vnd.onvif.metadata/90000`
+  (older cameras `x-onvif-metadata`; `application/…` written out is taken
+  too). It is set up on the main stream's own RTSP session (TCP
+  interleaved channels 4-5), when `cameras[].metadata` asks for it; a
+  camera that refuses its `SETUP` plays on without it. Each document is
+  the RTP payloads up to the packet with the marker bit; a sequence gap
+  drops the document it fell in, and one over 128 KiB is dropped
+  whole (a camera that never sets the marker costs nothing more).
+- **The document.** `tt:MetadataStream/tt:VideoAnalytics/tt:Frame`
+  (`UtcTime`) `/tt:Object` (`ObjectId`) `/tt:Appearance`, whose
+  `tt:LicensePlateInfo` (type `tt:LicensePlateInfo`) has
+  `tt:PlateNumber` (a `tt:StringLikelihood`: the plate, its `Likelihood`
+  0..1, or 0..100 as some cameras write it), and optionally
+  `tt:PlateType` (`Normal`, `Police`, `Diplomat`, `Temporary`),
+  `tt:CountryCode` and `tt:IssuingEntity`; `tt:VehicleInfo` (`tt:Type`
+  `Car`, `Bus`, ...) beside it is not needed. Elements are found by
+  their local name, whatever the prefix or the namespace declarations
+  (`tt:`, `ns2:`, a default namespace); character references
+  (`&#x410;`) in the plate are decoded. A `LicensePlateInfo` outside an
+  `Object` (a vendor's own place for it) is taken without an object id.
+  A document without `PlateNumber` in it is not parsed at all: cameras
+  send one with every frame they analyse. The frame's `UtcTime` is not
+  used: the plate's time is the recorder's when it came (a camera's
+  clock may be off; the store's log is in time order).
+- **Not used**: the stream's `tt:Event` part (the events come from the
+  events service), `tt:PTZ`, the objects' boxes and classes.
+
+Tested by `tests/test_core.c` (documents written from the schema with
+different prefixes and namespaces, cut at every length; the RTP track's
+packets, a lost one, one too long; the SDP) and `tests/plates_test.py`
+(`ctest -R plates_e2e`: `fake_rtsp.py --metadata`). Not yet against a
+real camera's metadata.
 
 ## Tested with
 

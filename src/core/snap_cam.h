@@ -92,6 +92,11 @@ snap_rc_t snap_netip(const char *url, int timeout_ms, const volatile int *stop, 
 snap_rc_t snap_http_get(const char *url, const char *user, const char *pass, int timeout_ms,
                         const volatile int *stop, snap_jpeg_t *out, char *err, size_t cap);
 
+/* The same for any answer (a camera's JSON): SNAP_OK with its body, as
+ * it came, in `out` (at most SNAP_JPEG_MAX; not NUL-terminated). */
+snap_rc_t snap_http_fetch(const char *url, const char *user, const char *pass, int timeout_ms,
+                          const volatile int *stop, snap_jpeg_t *out, char *err, size_t cap);
+
 /* The Digest Authorization header for `method` `uri` against the challenge
  * `www` ("Digest realm=..., nonce=..., qop=..."), with client nonce
  * `cnonce` and nonce count 1. 0, or -1 (not a challenge it can answer). */

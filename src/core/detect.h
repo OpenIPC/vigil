@@ -129,7 +129,7 @@ typedef struct {
 typedef struct {
     char url[512];                      /* "" no camera */
     char onvif_url[160];
-    char events[8];                     /* "auto", "netip", "onvif", "off" */
+    char events[12];                    /* "auto", "netip", "onvif", "majestic", "off" */
     int  enabled;
 } det_camera_t;
 

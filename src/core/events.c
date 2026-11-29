@@ -10,7 +10,7 @@ static event_t         g_ring[EVENTS_KEEP];
 static uint64_t        g_last;          /* seq of the newest event, 0 = none */
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 
-static void push(int ch, const char *text, unsigned cam_type, int active, const char *detail)
+static void push(int ch, const char *text, unsigned cam_type, int active, const char *detail, const char *plate)
 {
     pthread_mutex_lock(&g_lock);
     event_t *e = &g_ring[g_last % EVENTS_KEEP];
@@ -22,6 +22,7 @@ static void push(int ch, const char *text, unsigned cam_type, int active, const 
     e->cam_type = cam_type;
     e->cam_active = active;
     snprintf(e->cam_detail, sizeof e->cam_detail, "%s", detail ? detail : "");
+    snprintf(e->plate, sizeof e->plate, "%s", plate ? plate : "");
     pthread_mutex_unlock(&g_lock);
 }
 
@@ -32,14 +33,21 @@ void events_push(int ch, const char *fmt, ...)
     va_start(ap, fmt);
     vsnprintf(text, sizeof text, fmt, ap);
     va_end(ap);
-    push(ch, text, 0, 0, NULL);
+    push(ch, text, 0, 0, NULL, NULL);
 }
 
 void events_push_camera(int ch, unsigned cam_type, int active, const char *name, const char *detail)
 {
     char text[sizeof g_ring[0].text];
     snprintf(text, sizeof text, "%s %s", name, active ? "start" : "stop");
-    push(ch, text, cam_type, active, detail);
+    push(ch, text, cam_type, active, detail, NULL);
+}
+
+void events_push_plate(int ch, const char *plate)
+{
+    char text[sizeof g_ring[0].text];
+    snprintf(text, sizeof text, "plate %s", plate);
+    push(ch, text, 0, 0, NULL, plate);
 }
 
 int events_next(uint64_t *cursor, event_t *ev)

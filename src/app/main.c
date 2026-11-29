@@ -772,6 +772,7 @@ int main(int argc, char **argv)
             snprintf(cam->url, sizeof cam->url, "%s", urls[i]);
             snprintf(cam->events, sizeof cam->events, "auto");
             snprintf(cam->audio, sizeof cam->audio, "auto");
+            snprintf(cam->metadata, sizeof cam->metadata, "auto");
             snprintf(cam->snapshot_on_event, sizeof cam->snapshot_on_event, "off");
             snprintf(cam->record_sub, sizeof cam->record_sub, "off");
             cam->enabled = 1;

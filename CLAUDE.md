@@ -75,6 +75,10 @@ comments; options override the file.
   when asked, read back after. `ai_events.c`: their events found again
   (the store's event log, the alarm log, the pictures) and counted, for
   the AI page and `/api/v1/ai/*`.
+- `src/core/plate*.c` — the licence plates the cameras read: the hub
+  (one event per plate, look-alike matching, `plate.c`), the ONVIF
+  analytics metadata track's documents (`plate_onvif.c`) and OpenIPC
+  majestic's own feed (`plate_majestic.c`, field names not confirmed).
 - `src/core/alarm.c` — the alarm rules (`docs/api.md`, Alarms): camera
   events and the recorder's own alarms matched with `alarm_rules`, their
   actions run from a worker through callbacks the app sets.

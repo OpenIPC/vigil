@@ -56,8 +56,8 @@ int ch_event_bit(const char *name)
 
 int ch_events_mode(const char *s)
 {
-    static const char *const names[] = { "auto", "netip", "onvif", "off" };
-    for (int i = 0; s && i < 4; ++i)
+    static const char *const names[] = { "auto", "netip", "onvif", "off", "majestic" };
+    for (int i = 0; s && i < 5; ++i)
         if (!strcmp(s, names[i])) return i;
     return -1;
 }
