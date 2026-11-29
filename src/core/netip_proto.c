@@ -113,6 +113,7 @@ unsigned netip_alarm_type(const char *event)
         { "HumanDetection", CH_EV_HUMAN }, { "PersonDetect", CH_EV_HUMAN },
         { "FaceDetect", CH_EV_FACE }, { "FaceDetection", CH_EV_FACE }, { "FaceRecognition", CH_EV_FACE },
         { "CarShapeDetect", CH_EV_VEHICLE }, { "VehicleDetect", CH_EV_VEHICLE }, { "CarDetect", CH_EV_VEHICLE },
+        { "PlateDetect", CH_EV_VEHICLE }, { "CarPlateDetect", CH_EV_VEHICLE }, { "VehicleDetection", CH_EV_VEHICLE },
         { "VideoLoss", CH_EV_VIDEO_LOSS },
         { "VideoBlind", CH_EV_TAMPER },
         { "LocalAlarm", CH_EV_ALARM_IN }, { "AlarmIn", CH_EV_ALARM_IN },
@@ -126,7 +127,8 @@ unsigned netip_alarm_type(const char *event)
     static const struct { const char *part; unsigned type; } parts[] = {
         { "human", CH_EV_HUMAN }, { "person", CH_EV_HUMAN }, { "people", CH_EV_HUMAN },
         { "pedestrian", CH_EV_HUMAN }, { "face", CH_EV_FACE }, { "vehicle", CH_EV_VEHICLE },
-        { "carshape", CH_EV_VEHICLE }, { "motor", CH_EV_VEHICLE }, { "motion", CH_EV_MOTION },
+        { "carshape", CH_EV_VEHICLE }, { "motor", CH_EV_VEHICLE },
+        { "plate", CH_EV_VEHICLE }, { "motion", CH_EV_MOTION },
         { "videoloss", CH_EV_VIDEO_LOSS }, { "blind", CH_EV_TAMPER }, { "tamper", CH_EV_TAMPER },
         { "shelter", CH_EV_TAMPER }, { "cover", CH_EV_TAMPER }, { "tripwire", CH_EV_LINE },
         { "linecross", CH_EV_LINE }, { "crossline", CH_EV_LINE }, { "intrusion", CH_EV_INTRUSION },
