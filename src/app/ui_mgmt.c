@@ -287,17 +287,48 @@ static void svc(ui_svc_t *u, const mgmt_svc_status_t *s)
     CP(u->result, s->result);
 }
 
-static void services(ui_svc_t *ddns, ui_svc_t *smtp, ui_svc_t *alarm, ui_svc_t *nas)
+static void services(ui_svc_t *ddns, ui_svc_t *smtp, ui_svc_t *alarm)
 {
     mgmt_services_t s;
     mgmt_services(&s);
     svc(ddns, &s.ddns);
     svc(smtp, &s.smtp);
     svc(alarm, &s.alarm);
-    svc(nas, &s.nas);
 }
 
-static int nas_mounted(void) { return sys_nas_mounted(MGMT_NAS_MOUNT); }
+static int nas_test(const ui_nas_t *u, const char *stored)
+{
+    config_nas_t n = { .nfs_version = u->nfs_version, .guest = u->guest };
+    CP(n.name, u->name);
+    CP(n.type, u->type);
+    CP(n.server, u->server);
+    CP(n.share, u->share);
+    CP(n.user, u->user);
+    CP(n.password, u->password);
+    CP(n.options, u->options);
+    int id = mgmt_nas_test(&n, stored);
+    memset(n.password, 0, sizeof n.password);
+    return id;
+}
+
+static int nas_states(ui_nas_state_t *out, int max)
+{
+    mgmt_nas_status_t st[CONFIG_NAS_MAX];
+    int n = mgmt_nas_status(st, CONFIG_NAS_MAX);
+    if (n > max) n = max;
+    for (int i = 0; i < n; ++i) {
+        ui_nas_state_t *o = &out[i];
+        memset(o, 0, sizeof *o);
+        CP(o->name, st[i].name);
+        CP(o->mount, st[i].mount);
+        o->mounted = st[i].mounted;
+        CP(o->proto, st[i].proto);
+        o->last = (long long)st[i].st.last;
+        o->ok = st[i].st.ok;
+        CP(o->result, st[i].st.result);
+    }
+    return n;
+}
 
 static int job(int id, ui_mjob_t *u)
 {
@@ -1113,7 +1144,7 @@ static const ui_mgmt_t g_mgmt = {
     .net_revert = net_revert, .wifi_get = wifi_get, .wifi_scan_start = wifi_scan_start, .wifi_scan = wifi_scan_, .wifi_set = wifi_set_,
     .lte_get = lte_get, .lte_profile = mgmt_lte_profile,
     .services = services, .ddns_update = mgmt_ddns_update, .smtp_test = mgmt_smtp_test,
-    .nas_test = mgmt_nas_test, .nas_support = sys_nas_support, .nas_mounted = nas_mounted,
+    .nas_test = nas_test, .nas_support = sys_nas_support, .nas_states = nas_states,
     .curl = curl_available, .job = job,
     .rec_pool = rec_pool,
     .disks = disks, .disk_formats = sys_disk_formats, .disk_format = mgmt_disk_format,

@@ -984,8 +984,8 @@ typedef struct {
 static void svc_state(svc_t *v)
 {
     if (!v->state || !MG() || !MG()->services) return;
-    ui_svc_t d, m, a, n, *x = v->which == 0 ? &d : v->which == 1 ? &m : &a;
-    MG()->services(&d, &m, &a, &n);
+    ui_svc_t d, m, a, *x = v->which == 0 ? &d : v->which == 1 ? &m : &a;
+    MG()->services(&d, &m, &a);
     char when[48];
     ui_set_time_text(x->last, when, sizeof when);
     if (!x->last) lv_label_set_text(v->state, "Last: never");

@@ -204,6 +204,7 @@ typedef struct kept {
 typedef struct {
     int plain;                      /* passwords found in the clear (an older file, a hand edit) */
     int lost;                       /* sealed ones that did not open */
+    int upgraded;                   /* an older file's document, upgraded (upgrade_doc) */
     secret_rc_t why;                /* the first failure */
     kept_t *kept;                   /* opening: those that did not open; sealing: those to keep */
     config_secret_fn fn;            /* instead of sealing or opening: an export's (config_export_text) */
@@ -346,27 +347,110 @@ out:
     return rc;
 }
 
-/* Every secret field of the configuration document `doc`. */
+/* Every secret field of the configuration document `doc`. An array
+ * section that is one object is an older file's (nas, "Older files"):
+ * its password was sealed under the object's path. */
 static int seal_doc(cJSON *doc, int seal, seal_stats_t *st)
 {
     for (int i = 0; i < config_schema.n_sections; ++i) {
         const schema_section_t *sec = &config_schema.sections[i];
         cJSON *so = cJSON_GetObjectItemCaseSensitive(doc, sec->key);
-        int k = 0;
-        for (cJSON *o = sec->is_array ? (cJSON_IsArray(so) ? so->child : NULL) : so; o;
-             o = sec->is_array ? o->next : NULL, ++k) {
+        int list = sec->is_array && !cJSON_IsObject(so), k = 0;
+        for (cJSON *o = list ? (cJSON_IsArray(so) ? so->child : NULL) : so; o; o = list ? o->next : NULL, ++k) {
             if (!cJSON_IsObject(o)) continue;
             for (int j = 0; j < sec->n_fields; ++j) {
                 const schema_field_t *f = &sec->fields[j];
                 if (!f->secret) continue;
                 char aad[128];
-                if (sec->is_array) snprintf(aad, sizeof aad, "config:%s[%d].%s", sec->key, k, f->key);
+                if (list) snprintf(aad, sizeof aad, "config:%s[%d].%s", sec->key, k, f->key);
                 else snprintf(aad, sizeof aad, "config:%s.%s", sec->key, f->key);
                 if (seal_field(o, f, aad, seal, st) < 0) return -1;
             }
         }
     }
     return 0;
+}
+
+/* ---- older files ---------------------------------------------------------------------
+ * Until shares were a list, `nas:` was one object (type none, cifs or
+ * nfs) mounted at /mnt/nas itself. Read now, such an object becomes the
+ * list's one share, named "nas" (mounted at /mnt/nas/nas), NFS at version
+ * 3 as it was, SMB without a user as the guest; none, an empty list. The
+ * recording paths under /mnt/nas move with it to /mnt/nas/nas, so that
+ * recording goes on where it was. Done to the document as read, its
+ * password already opened (seal_doc), before it is typed. */
+
+static const char *doc_str(const cJSON *o, const char *k)
+{
+    const cJSON *v = cJSON_GetObjectItemCaseSensitive(o, k);
+    return cJSON_IsString(v) ? v->valuestring : "";
+}
+
+/* "cifs", the old name, is "smb". */
+static void nas_types(cJSON *list)
+{
+    cJSON *it;
+    cJSON_ArrayForEach(it, list) {
+        cJSON *t = cJSON_GetObjectItemCaseSensitive(it, "type");
+        if (cJSON_IsString(t) && !strcmp(t->valuestring, "cifs")) cJSON_SetValuestring(t, "smb");
+    }
+}
+
+/* `o`[k] under /mnt/nas moved under the share "nas". 1 when it was. */
+static int nas_path(cJSON *o, const char *k, char *note, size_t cap)
+{
+    cJSON *v = cJSON_GetObjectItemCaseSensitive(o, k);
+    if (!cJSON_IsString(v) || strncmp(v->valuestring, "/mnt/nas", 8) ||
+        (v->valuestring[8] && v->valuestring[8] != '/'))
+        return 0;
+    char p[256];
+    snprintf(p, sizeof p, "/mnt/nas/nas%s", v->valuestring + 8);
+    size_t l = strlen(note);
+    snprintf(note + l, cap - l, "; %s %s -> %s", k, v->valuestring, p);
+    return cJSON_SetValuestring(v, p) != NULL;
+}
+
+/* 1 when `doc` was an older file's (`note` says what changed), 0 when
+ * not, -1 when out of memory. */
+static int upgrade_doc(cJSON *doc, char *note, size_t cap)
+{
+    note[0] = 0;
+    cJSON *old = cJSON_GetObjectItemCaseSensitive(doc, "nas");
+    if (cJSON_IsArray(old)) nas_types(old);
+    if (!cJSON_IsObject(old)) return 0;
+    const char *type = doc_str(old, "type");
+    cJSON *list = cJSON_CreateArray();
+    if (!list) return -1;
+    if (*type && strcmp(type, "none")) {
+        int smb = strcmp(type, "nfs") != 0;
+        cJSON *n = cJSON_CreateObject();
+        if (!n || !cJSON_AddItemToArray(list, n)) {
+            cJSON_Delete(n);
+            cJSON_Delete(list);
+            return -1;
+        }
+        cJSON_AddStringToObject(n, "name", "nas");
+        /* An unknown type stays as it was, for the schema to refuse. */
+        cJSON_AddStringToObject(n, "type", !strcmp(type, "cifs") ? "smb" : type);
+        static const char *const keep[] = { "server", "share", "user", "password", "options" };
+        for (size_t i = 0; i < sizeof keep / sizeof keep[0]; ++i)
+            cJSON_AddStringToObject(n, keep[i], doc_str(old, keep[i]));
+        if (!smb) cJSON_AddNumberToObject(n, "nfs_version", 3);
+        cJSON_AddBoolToObject(n, "guest", smb && !doc_str(old, "user")[0]);
+        snprintf(note, cap, "nas: the %s share %s:%s is now nas[0], named nas, at /mnt/nas/nas", type,
+                 doc_str(old, "server"), doc_str(old, "share"));
+        nas_path(cJSON_GetObjectItemCaseSensitive(doc, "record"), "path", note, cap);
+        nas_path(cJSON_GetObjectItemCaseSensitive(doc, "snapshot"), "path", note, cap);
+        cJSON *t;
+        cJSON_ArrayForEach(t, cJSON_GetObjectItemCaseSensitive(doc, "record_targets")) nas_path(t, "path", note, cap);
+    } else {
+        snprintf(note, cap, "nas: none, now an empty list");
+    }
+    /* The old object held the password in the clear by now. */
+    cJSON *pw = cJSON_GetObjectItemCaseSensitive(old, "password");
+    if (cJSON_IsString(pw)) secret_wipe(pw->valuestring, strlen(pw->valuestring));
+    cJSON_ReplaceItemInObjectCaseSensitive(doc, "nas", list);
+    return 1;
 }
 
 static int load_file(const char *path, vigil_config_t *c, schema_errors_t *errs, seal_stats_t *st)
@@ -393,10 +477,16 @@ static int load_file(const char *path, vigil_config_t *c, schema_errors_t *errs,
                                                     : schema_yaml_parse(&config_schema, buf, n, errs);
     free(buf);
     if (!doc) return -1;
-    if (seal_doc(doc, 0, st) < 0) {
+    char note[400];
+    int up = seal_doc(doc, 0, st) < 0 ? -1 : upgrade_doc(doc, note, sizeof note);
+    if (up < 0) {
         schema_error(errs, "", "out of memory");
         cJSON_Delete(doc);
         return -1;
+    }
+    if (up) {
+        vg_log("%s: an older file: %s", path, note);
+        st->upgraded = 1;
     }
     /* Not strict: a key this vigild does not know (a newer one wrote the
      * file) is skipped instead of costing every other setting. */
@@ -587,11 +677,20 @@ int config_import_text(const char *text, size_t len, config_secret_fn fn, void *
         cJSON_Delete(doc);
         return -1;
     }
+    char note[400];
+    int up = upgrade_doc(doc, note, sizeof note);
+    if (up < 0) {
+        schema_error(errs, "", "out of memory");
+        cJSON_Delete(doc);
+        return -1;
+    }
+    if (up) vg_log("config import: an older export: %s", note);
     /* As a file is loaded: a key this vigild does not know is skipped. */
     int rc = schema_from_json(&config_schema, doc, c, 0, errs);
     cJSON_Delete(doc);
     if (rc == 0) rc = schema_validate(&config_schema, c, errs);
     if (rc == 0) rc = config_check_ports(c, errs);
+    if (rc == 0) rc = config_check_nas(c, errs);
     if (rc < 0) config_defaults(c);
     return rc;
 }
@@ -743,6 +842,13 @@ int config_init(const char *path)
     pthread_mutex_lock(&g_write);
     plain_drop();                       /* another file now */
     pthread_mutex_unlock(&g_write);
+    if (rc == 0 && st.upgraded && !st.plain && vg_random_ready()) {
+        /* In the list's form from now on (its password sealed under its
+         * new path). Without random numbers yet, the next save does it. */
+        char err[700];
+        if (config_save_file(g_path, &c, err, sizeof err) < 0) vg_log("%s: not rewritten: %s", g_path, err);
+        else vg_log("%s: rewritten in the current form", g_path);
+    }
     if (rc == 0 && st.plain) {
         /* Passwords in the clear (a file from before they were sealed, or
          * typed in by hand): sealed now, not at the next change. */
@@ -879,6 +985,21 @@ static int resolve_secrets(vigil_config_t *nc, const vigil_config_t *old, schema
             rc = -1;
         }
     }
+    /* A share's "***" is the stored share's of that name: the list may
+     * have been reordered or shortened. */
+    for (int i = 0; i < nc->n_nas; ++i) {
+        config_nas_t *n = &nc->nas[i];
+        if (strcmp(n->password, SCHEMA_REDACTED) != 0) continue;
+        const config_nas_t *o = config_nas_find(old, n->name);
+        if (o) {
+            snprintf(n->password, sizeof n->password, "%s", o->password);
+        } else {
+            char path[64];
+            snprintf(path, sizeof path, "nas[%d].password", i);
+            schema_error(errs, path, "password \"***\" does not match a stored share of that name; send the password");
+            rc = -1;
+        }
+    }
     return rc;
 }
 
@@ -957,6 +1078,9 @@ config_rc_t config_put_json_at(const char *section, const char *body, size_t len
         return CONFIG_ESTALE;
     }
     int rc;
+    char note[400];
+    if (sec && !strcmp(sec->key, "nas") && cJSON_IsArray(doc)) nas_types(doc);
+    else if (!sec && upgrade_doc(doc, note, sizeof note) > 0) vg_log("config: an older document: %s", note);
     if (sec) {
         nc = old;
         rc = schema_section_from_json(&config_schema, sec, doc, &nc, 1, errs);
@@ -977,6 +1101,7 @@ config_rc_t config_put_json_at(const char *section, const char *body, size_t len
     if (rc == 0) rc = config_check_ports(&nc, errs);
     if (rc == 0) rc = config_check_targets(&nc, errs);
     if (rc == 0) rc = config_check_aliases(&nc, &old, errs);
+    if (rc == 0) rc = config_check_nas(&nc, errs);
     if (rc == 0) rc = check_listens(&nc, &old, errs);
     if (rc < 0) {
         pthread_mutex_unlock(&g_write);
@@ -998,6 +1123,7 @@ config_rc_t config_replace(const vigil_config_t *c, schema_errors_t *errs)
     if (rc == 0) rc = config_check_ports(&nc, errs);
     if (rc == 0) rc = config_check_targets(&nc, errs);
     if (rc == 0) rc = config_check_aliases(&nc, &old, errs);
+    if (rc == 0) rc = config_check_nas(&nc, errs);
     if (rc == 0) rc = check_listens(&nc, &old, errs);
     if (rc < 0) {
         pthread_mutex_unlock(&g_write);

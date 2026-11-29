@@ -377,7 +377,49 @@ def main():
         check(st == 200 and sv["upnp"]["active"] is False and sv["p2p"]["available"] is False,
               "services: UPnP not active, no P2P")
         st, _, n = api.json("GET", "/api/v1/storage/nas")
-        check(st == 200 and n["mount"] == "/mnt/nas" and "cifs" in n["support"], "network storage (%s)" % st)
+        check(st == 200 and n["mount"] == "/mnt/nas" and set(n["support"]) == {"smb", "nfs3", "nfs4"} and
+              n["shares"] == [] and n["max"] == 8, "network storage: none yet (%s)" % st)
+        # ---- network storage: the shares, one at a time
+        st, _, o = api.json("POST", "/api/v1/storage/nas",
+                            {"name": "office", "type": "cifs", "server": "10.0.0.5", "share": "video", "guest": True})
+        check(st == 201 and o["name"] == "office" and o["type"] == "smb" and o["guest"] is True and
+              o["mount"] == "/mnt/nas/office" and o["mounted"] is False and o["password"] == "",
+              "nas: an SMB guest share added, cifs read as smb (%s)" % st)
+        st, _, _ = api.json("POST", "/api/v1/storage/nas", {"name": "office", "server": "x", "share": "y", "guest": True})
+        check(st == 409, "nas: the name is taken (%s)" % st)
+        st, _, err = api.json("POST", "/api/v1/storage/nas", {"name": "Bad Name", "server": "x", "share": "y"})
+        check(st == 400 and err["errors"][0]["path"] == "name", "nas: a bad name, at its field (%s)" % st)
+        st, _, err = api.json("POST", "/api/v1/storage/nas", {"name": "nouser", "server": "x", "share": "y"})
+        check(st == 400 and err["errors"][0]["path"] == "user", "nas: SMB needs a user or guest (%s)" % st)
+        st, _, o = api.json("POST", "/api/v1/storage/nas",
+                            {"name": "lab", "type": "nfs", "server": "10.0.0.6", "share": "/export/nvr"})
+        check(st == 201 and o["nfs_version"] == 4 and o["status"]["last"] is None, "nas: an NFS share, version 4 (%s)" % st)
+        st, _, o = api.json("PUT", "/api/v1/storage/nas/office", {"guest": False, "user": "nvr", "password": "NasPa55"})
+        check(st == 200 and o["user"] == "nvr" and o["password"] == "***" and o["share"] == "video",
+              "nas: office updated, its password shown as *** (%s)" % st)
+        st, _, o = api.json("PUT", "/api/v1/storage/nas/office", {"name": "office2", "password": "***"})
+        check(st == 200 and o["name"] == "office2" and o["mount"] == "/mnt/nas/office2", "nas: renamed (%s)" % st)
+        st, _, _ = api.json("GET", "/api/v1/storage/nas/office")
+        check(st == 404, "nas: the old name is gone (%s)" % st)
+        st, _, o = api.json("GET", "/api/v1/storage/nas/office2")
+        check(st == 200 and o["password"] == "***", "nas: one share (%s)" % st)
+        if vigil_secret.HAVE:
+            fc = file_config()
+            key = vigil_secret.read_key(os.path.join(tmp, "vigil.key"))
+            check([x["name"] for x in fc["nas"]] == ["office2", "lab"] and
+                  vigil_secret.open_value(key, "config:nas[0].password", fc["nas"][0]["password"]) == "NasPa55",
+                  "nas: the password kept through the rename, sealed")
+        st, _, _ = api.json("DELETE", "/api/v1/storage/nas/office2")
+        st2, _, n = api.json("GET", "/api/v1/storage/nas")
+        check(st == 200 and [x["name"] for x in n["shares"]] == ["lab"], "nas: office2 removed (%s)" % st)
+        st, _, _ = api.json("DELETE", "/api/v1/storage/nas/office2")
+        check(st == 404, "nas: no such share (%s)" % st)
+        st, _, _ = api.json("POST", "/api/v1/storage/nas/test", {"name": "x", "type": "nfs", "server": "10.0.0.7",
+                                                                  "share": "/e"})
+        check(st == 409, "nas: a test of a share not saved, not on a system vigild manages (%s)" % st)
+        st, _, err = api.json("POST", "/api/v1/storage/nas/test", {"name": "x", "type": "afp"})
+        check(st == 400 and err["errors"][0]["path"] == "type", "nas: a test of an invalid share (%s)" % st)
+        st, _, _ = api.json("DELETE", "/api/v1/storage/nas/lab")
         st, _, _ = api.json("GET", "/api/v1/jobs/999")
         check(st == 404, "unknown job: 404")
         st, _, _ = api.json("GET", "/api/v1/network/wifi/scan")

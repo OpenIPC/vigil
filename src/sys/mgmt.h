@@ -12,7 +12,7 @@
  *             end never blocks on one.
  *   timers    a thread for what happens by the clock: rolling back a
  *             network change nobody confirmed, NTP checks, DDNS updates,
- *             mounting the network storage, the alarm center's events
+ *             mounting the network shares, the alarm center's events
  *             and heartbeat, mails about trouble.
  *   vigild    recording is held off a disk before it is unmounted or
  *             formatted (channels_rec_hold); settings that live in
@@ -29,6 +29,7 @@
 #include <stddef.h>
 #include <time.h>
 
+#include "config.h"
 #include "sys_alias.h"
 #include "sys_disk.h"
 #include "sys_fwup.h"
@@ -190,7 +191,7 @@ typedef struct {
 } mgmt_svc_status_t;
 
 typedef struct {
-    mgmt_svc_status_t ddns, smtp, alarm, nas;
+    mgmt_svc_status_t ddns, smtp, alarm;
 } mgmt_services_t;
 
 void mgmt_services(mgmt_services_t *s);
@@ -214,8 +215,8 @@ int mgmt_smtp_test(void);           /* job id: a test mail with the settings in 
 
 /* ---- disks and network storage --------------------------------------------------------- */
 
-/* Where the network storage is mounted (record.path under it records
- * there). */
+/* Where the network shares are mounted: each at MGMT_NAS_MOUNT/<name>
+ * (a recording path under it records there). */
 #define MGMT_NAS_MOUNT "/mnt/nas"
 
 /* sys_disk_list with the recording path in force. */
@@ -230,9 +231,31 @@ int mgmt_disk_mount(const char *name, char *err, size_t cap);
 int mgmt_disk_busy(char *what, size_t cap);
 int mgmt_disk_unmount(const char *name, char *err, size_t cap);
 
-/* Mount the network storage settings in force at a test directory, write
- * and read a file, unmount: a job. */
-int mgmt_nas_test(void);
+/* ---- network storage (vigil.yaml: nas) -------------------------------------------------
+ * The timer mounts each share of the settings in force at
+ * MGMT_NAS_MOUNT/<name>, and again every 60 s while it is not mounted; a
+ * share whose settings change is unmounted (recording and the logs held
+ * off it, as off a disk) and mounted again; a removed one is unmounted;
+ * the others are left alone. */
+
+/* MGMT_NAS_MOUNT/<name>; "" MGMT_NAS_MOUNT. */
+void mgmt_nas_mount_path(const char *name, char *out, size_t cap);
+
+typedef struct {
+    char name[CONFIG_NAS_NAME_MAX + 1];
+    char mount[64];                 /* MGMT_NAS_MOUNT/<name> */
+    int  mounted;                   /* now (/proc/mounts) */
+    char proto[16];                 /* what the last mount mounted: "SMB 2.1", "NFS 4.1"; "" */
+    mgmt_svc_status_t st;           /* the last attempt: ok, or why not */
+} mgmt_nas_status_t;
+
+/* Each share of the settings in force, in their order. How many. */
+int mgmt_nas_status(mgmt_nas_status_t *out, int max);
+
+/* Mount `n` (not necessarily saved) at a test directory, write and read a
+ * file, unmount: a job. A password "***" is that of the saved share named
+ * `stored` (NULL: n->name). */
+int mgmt_nas_test(const config_nas_t *n, const char *stored);
 
 /* ---- disk maintenance: SMART and the surface scan ------------------------------------ */
 

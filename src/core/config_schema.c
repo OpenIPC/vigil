@@ -156,6 +156,17 @@ static int check_name(const char *v, char *msg, size_t cap)
     return 0;
 }
 
+/* A share's name, its mount point's: a-z, 0-9, "-", "_"; 1..16. */
+static int check_nas_name(const char *v, char *msg, size_t cap)
+{
+    size_t n = strspn(v, "abcdefghijklmnopqrstuvwxyz0123456789-_");
+    if (v[n] || !n || n > CONFIG_NAS_NAME_MAX) {
+        snprintf(msg, cap, "a-z, 0-9, - and _ only, 1 to %d", CONFIG_NAS_NAME_MAX);
+        return -1;
+    }
+    return 0;
+}
+
 /* A disk by what stays when the devices are named anew: uuid:, label:,
  * or dev: (the device's name, which does not stay). */
 static int check_disk_id(const char *v, char *msg, size_t cap)
@@ -333,7 +344,7 @@ static const char *const ptz_modes[] = { "auto", "netip", "onvif", "off", NULL }
 static const char *const talk_modes[] = { "auto", "netip", "onvif", "off", NULL };
 static const char *const on_full_values[] = { "overwrite", "stop", NULL };
 static const char *const rec_roles[] = { "record", "redundant", "read-only", NULL };
-static const char *const nas_types[] = { "none", "cifs", "nfs", NULL };
+static const char *const nas_types[] = { "smb", "nfs", NULL };
 static const char *const ddns_providers[] = { "dyndns", "noip", "custom", NULL };
 static const char *const smtp_security[] = { "none", "starttls", "tls", NULL };
 static const char *const alarm_protocols[] = { "http", NULL };
@@ -582,23 +593,28 @@ static const schema_field_t quota_fields[] = {
 };
 
 static const schema_field_t nas_fields[] = {
-    { .key = "type", ENUM(config_nas_t, type, nas_types), .def_str = "none", .live = 1,
-      .label = "Network storage",
-      .help = "A share mounted at /mnt/nas; record.path under /mnt/nas records onto it. "
-              "none: not used." },
+    { .key = "name", STR(config_nas_t, name), .required = 1, .live = 1, .check = check_nas_name, .label = "Name",
+      .help = "Mounted at /mnt/nas/<name>: a path under it records onto the share (/mnt/nas/<name>/rec)." },
+    { .key = "type", ENUM(config_nas_t, type, nas_types), .def_str = "smb", .live = 1, .label = "Type",
+      .help = "smb: SMB/CIFS (a Windows share, Samba); nfs: NFS. cifs is read as smb." },
     { .key = "server", STR(config_nas_t, server), .def_str = "", .live = 1, .check = check_host,
       .label = "Server", .help = "Host name or IPv4 address." },
     { .key = "share", STR(config_nas_t, share), .def_str = "", .live = 1, .check = check_word,
       .label = "Share", .help = "SMB: the share's name (and a folder in it: share/dir). "
                                 "NFS: the exported path (/export/nvr)." },
+    { .key = "nfs_version", INT(config_nas_t, nfs_version), .def_int = 4, .min = 3, .max = 4, .live = 1,
+      .label = "NFS version",
+      .help = "NFS: 3 (vers=3,nolock), or 4: 4.2, else 4.1, else 4.0, the first the server takes." },
     { .key = "user", STR(config_nas_t, user), .def_str = "", .live = 1, .check = check_word,
-      .label = "User", .help = "SMB only; empty: guest." },
+      .label = "User", .help = "SMB." },
     { .key = "password", STR(config_nas_t, password), .def_str = "", .secret = SCHEMA_SECRET,
       .live = 1, .label = "Password",
-      .help = "Shown as ***; sent back as *** it is kept. Sealed in this file (docs/security.md)." },
+      .help = "SMB. Shown as ***; sent back as *** it is kept. Sealed in this file (docs/security.md)." },
+    { .key = "guest", BOOL(config_nas_t, guest), .def_int = 0, .live = 1, .label = "Guest",
+      .help = "SMB: the guest login instead of the user and password." },
     { .key = "options", STR(config_nas_t, options), .def_str = "", .live = 1,
       .check = check_mount_opts, .label = "Mount options",
-      .help = "Added to the mount's own (vers=2.1, ...)." },
+      .help = "Added to the mount's own (SMB vers=2.1; NFS vers=, ...)." },
 };
 
 static const schema_field_t ddns_fields[] = {
@@ -1150,6 +1166,39 @@ int config_check_targets(const vigil_config_t *c, schema_errors_t *errs)
     return rc;
 }
 
+const config_nas_t *config_nas_find(const vigil_config_t *c, const char *name)
+{
+    for (int i = 0; i < c->n_nas; ++i)
+        if (!strcmp(c->nas[i].name, name)) return &c->nas[i];
+    return NULL;
+}
+
+int config_check_nas(const vigil_config_t *c, schema_errors_t *errs)
+{
+    int rc = 0;
+    for (int i = 0; i < c->n_nas; ++i) {
+        const config_nas_t *n = &c->nas[i];
+        char path[48];
+        const char *what = !n->server[0] ? "server" : !n->share[0] ? "share" : NULL;
+        if (what) {
+            snprintf(path, sizeof path, "nas[%d].%s", i, what);
+            schema_error(errs, path, "needed");
+            rc = -1;
+        } else if (!strcmp(n->type, "smb") && !n->guest && !n->user[0]) {
+            snprintf(path, sizeof path, "nas[%d].user", i);
+            schema_error(errs, path, "a user, or guest");
+            rc = -1;
+        }
+        for (int k = 0; k < i; ++k)
+            if (!strcmp(c->nas[k].name, n->name)) {
+                snprintf(path, sizeof path, "nas[%d].name", i);
+                schema_error(errs, path, "%s is nas[%d]'s already", n->name, k);
+                rc = -1;
+            }
+    }
+    return rc;
+}
+
 #define N(a) (int)(sizeof(a) / sizeof((a)[0]))
 
 static const schema_section_t sections[] = {
@@ -1186,7 +1235,10 @@ static const schema_section_t sections[] = {
           "motion, - not at all."),
     ARRAY("quota", quota, config_quota_t, quota_fields, "Disk quota",
           "Per camera; a camera without one is limited only by the disk."),
-    OBJECT("nas", nas, nas_fields, "Network storage"),
+    { .key = "nas", .is_array = 1, .off = offsetof(vigil_config_t, nas), .count_off = offsetof(vigil_config_t, n_nas),
+      .item_size = sizeof(config_nas_t), .max_items = CONFIG_NAS_MAX, .fields = nas_fields, .n_fields = N(nas_fields),
+      .label = "Network storage",
+      .help = "SMB and NFS shares, each mounted at /mnt/nas/<name> and mounted again when it drops." },
     OBJECT("ddns", ddns, ddns_fields, "Dynamic DNS"),
     OBJECT("upnp", upnp, upnp_fields, "UPnP"),
     OBJECT("smtp", smtp, smtp_fields, "Mail (SMTP)"),

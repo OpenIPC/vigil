@@ -386,7 +386,7 @@ Save; Ctrl+S saves.
 ![Network, Ethernet](../tests/ui/network_keep.png)
 
 A sub-page is either a schema form placed in the pane (`ui_form_embed`:
-DDNS, UPnP, SMTP, Alarm center, Network Storage, HTTP API are sections of
+DDNS, UPnP, SMTP, Alarm center, HTTP API are sections of
 `vigil.yaml` and need no code of their own beyond the action they offer)
 or widgets of its own built from `ui_settings.h`'s blocks (a titled panel,
 label/widget rows, read-only rows, text, numbers, switches, drop-downs).
@@ -453,8 +453,8 @@ full (Overwrite: the oldest recordings make room; Stop: recording stops
 until there is room), the segment length in minutes (the file keeps
 `record.segment` in seconds; a value that is not whole minutes is shown
 rounded with what is stored, and kept unless changed), the recording
-directory with a button for each mounted disk's `/mnt/<dev>/rec` and the
-network storage's, recording onto the root filesystem, and each camera's
+directory with a button for each mounted disk's `/mnt/<dev>/rec` and each
+mounted share's `/mnt/nas/<name>/rec`, recording onto the root filesystem, and each camera's
 recording state. *Schedule*: a camera, a brush (Continuous, Motion only,
 Off) and the week as one drawn grid of 7 days by 48 half hours; click or
 drag to paint, or with the keyboard move a cursor with the arrows and paint
@@ -511,9 +511,28 @@ own most gigabytes and days; a save writes only the sections that changed
 (`record`, `quota`, `cameras`, the cameras' passwords kept). *Basic*'s
 pool lines show, once a sub-stream is recorded, what the main streams and
 the sub-streams take and the share, and each camera's oldest video of
-both, with the days each covers. *Network Storage*: whether SMB and NFS
-can be mounted here and why not, the share's state, its form, Test, and
-"Record here" (`record.path` = `/mnt/nas/rec`).
+both, with the days each covers. *Network Storage*: the shares (`nas[]`, up to 8), a row each: name, type
+(SMB, NFSv3, NFSv4), server and share, and state (mounted, with what
+mounted: `SMB 2.1`, `NFS 4.1`; or why not, in red), refreshed every 2 s.
+Under the list **Add**, **Edit** and **Remove**; Edit and Remove act on
+the selected row (a click or Enter selects it), Remove asks first. Add and
+Edit open a window: **Type** (SMB / NFS) and **Name** at the top, and
+the type's fields below, swapped when the type changes: NFS has Server,
+Share, NFSv3 / NFSv4 (radio buttons) and Mount options; SMB has Server,
+Share, User, Password and **Guest**, which greys User and Password and
+logs in as the guest. A type (or NFS version) this kernel cannot mount is
+said in one line in the window and OK is refused. **Test** mounts what the
+window holds, not saved, at a test directory, writes and reads a file and
+unmounts (a password left as it was is the saved one's); **OK** saves,
+**Cancel** closes. A click outside the window does not close it. A mounted
+share is offered as a recording directory on *Basic* and as a target on
+*Disk Manager*.
+
+![Storage, Network Storage: two shares](../tests/ui/storage_nas.png)
+
+![Storage, Network Storage: adding an SMB share as the guest](../tests/ui/storage_nas_add_smb.png)
+
+![Storage, Network Storage: an NFS share, NFSv3 refused by this kernel](../tests/ui/storage_nas_nfs3.png)
 
 ![Storage, Schedule](../tests/ui/storage_schedule.png)
 
@@ -602,11 +621,18 @@ built in; another family would cost the firmware's flash). Backgrounds are
 the video), **None** (hard-edged, no outline) and **Box** (the opaque chip
 of earlier versions). A save applies to the live view at once.
 
-**Operation.** A settings screen: Information, Upgrade, then the
+**Operation.** A settings screen: Information, Bitrate, Upgrade, then the
 configuration's Export, Import and Factory reset (above), and Logs
 (below). *Information*: what the box is and how it is doing, read
 only (platform, version, uptime, memory, storage, refreshed every second),
-and Channel info. *Upgrade*: the firmware (docs/management.md, "Firmware
+and Channel info. *Bitrate*: a row per channel: its main and sub-stream's
+resolution, its state (Connected, Connecting, Offline, the error), and
+what its streams bring in together (the core's 2 s average, refreshed
+every 2 s), with the sum under the table.
+
+![Operation, Bitrate](../tests/ui/operation_bitrate.png)
+
+*Upgrade*: the firmware (docs/management.md, "Firmware
 upgrade"). At the top what runs (its build, version, platform and SoC,
 the build's date). **Online**: Check online reads OpenIPC's build index
 for this board, then says whether a newer build is out and offers the

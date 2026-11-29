@@ -105,8 +105,14 @@ defaults, commented.
 | `quota[].camera` | integer 1..16, required | | The camera's channel. |
 | `quota[].max_gb`, `max_days` | integer | 0 | The most gigabytes / days of its main stream's recordings; 0: no limit. |
 | `quota[].sub_max_gb`, `sub_max_days` | integer | 0 | The same for its recorded sub-stream (`cameras[].record_sub`). |
-| `nas.type` | `none`, `cifs`, `nfs` | `none` | Network storage mounted at `/mnt/nas`. |
-| `nas.server`, `share`, `user`, `password`, `options` | strings | `""` | The share; the password is shown as `***`. |
+| `nas[]` | array, up to 8 | `[]` | Network shares, each mounted at `/mnt/nas/<name>` ([management.md](management.md#network-storage)). An older file's single `nas:` object is read as one share named `nas`, and the recording paths under `/mnt/nas` move to `/mnt/nas/nas`. |
+| `nas[].name` | `[a-z0-9_-]`, 1..16, required, unique | | Its mount point's name. |
+| `nas[].type` | `smb`, `nfs` | `smb` | `cifs` is read as `smb`. |
+| `nas[].server`, `share` | strings, required | | Host name or IPv4 address; SMB: the share (`share/dir`), NFS: the exported path. |
+| `nas[].nfs_version` | `3`, `4` | `4` | NFS: 3 is `vers=3,nolock`; 4 tries 4.2, then 4.1, then 4.0. |
+| `nas[].user`, `password` | strings | `""` | SMB; the password is shown as `***` and kept when sent back so (matched by `name`). |
+| `nas[].guest` | boolean | `false` | SMB: the guest login instead of a user (one of the two is required). |
+| `nas[].options` | string | `""` | Added to the mount's own; a `vers=` here is taken as it is. |
 | `ddns.enabled`, `provider`, `host`, `user`, `password`, `url`, `interval` | | off, `dyndns`, 10 min | Dynamic DNS: `dyndns`, `noip` or `custom` (`url` with `{host}`, `{user}`, `{password}`). |
 | `upnp.enabled`, `http_port`, `rtsp_port` | | off | Kept; no UPnP client yet. |
 | `smtp.enabled`, `server`, `port`, `security`, `user`, `password`, `from`, `to` | | off, 587, `starttls` | Mail: trouble events, and a test mail. `to` is a comma-separated list. |
@@ -1146,8 +1152,12 @@ and `GET /api/v1/jobs/7` says how it goes:
 | `GET /api/v1/storage/scan` | The surface scan, running or the last one: `{"state": "idle" \| "running" \| "paused" \| "done" \| "stopped" \| "failed", "disk", "model", "serial", "mode", "read_instead", "start", "end", "block", "sector_size", "pass", "passes", "lba", "blocks_done", "blocks_total", "progress", "mbps", "elapsed", "eta", "started", "finished", "message", "counts": {"lt5", "lt20", "lt50", "lt150", "lt500", "ge500", "error"}, "bad": [{"lba", "count"}], "bad_more", "map"}`. `map` is a digit a cell (up to 2000 cells over the range): `0` not yet, `1`…`7` the classes in `counts`' order, the worst block of the cell. Only `state` while idle. |
 | `POST /api/v1/storage/scan` | `{"disk", "mode": "read" \| "verify" \| "write", "start", "end", "block", "confirm"}` → `{"ok": true}`. LBAs in the disk's logical sectors, `end` exclusive, 0 or absent: the end of the disk; `block` in sectors, default 256 (at most 2 MiB for Read and Write). `write` erases the disk: `confirm` must be the disk's name, no partition of it mounted, the recording directory not on it, not the system's disk (`400` naming the field). One scan at a time: `409` while one runs, and a format of its disk (or a mount, during Write) is `409` too. |
 | `POST /api/v1/storage/scan/pause`, `/resume`, `/stop` | `{"ok": true}`; `409` when no scan runs. A stop ends after the block under way. |
-| `GET /api/v1/storage/nas` | `{"support": {"cifs": {"ok", "why"}, "nfs": {…}}, "mount": "/mnt/nas", "mounted", "status"}` |
-| `POST /api/v1/storage/nas/test` | `202`: mount the share in force at a test directory, write and read a file, unmount. |
+| `GET /api/v1/storage/nas` | `{"support": {"smb": {"ok", "why"}, "nfs3": {…}, "nfs4": {…}}, "mount": "/mnt/nas", "max": 8, "shares": [share]}`: what this kernel can mount, and each share. A share is its `nas[]` settings (password `***` or `""`) with `"mount": "/mnt/nas/<name>"`, `"mounted"`, `"protocol"` (what was mounted: `"SMB 2.1"`, `"NFS 4.1"`; `""` when not mounted) and `"status": {"enabled", "last", "ok", "result"}` (the last attempt; `last` `null` before the first). |
+| `POST /api/v1/storage/nas` | A share (`nas[]`'s fields; left out: the defaults) → `201` and the share. `409` when the name is taken; `400` with the errors at the fields (`name`, `user`, …); at most 8. |
+| `GET /api/v1/storage/nas/<name>` | One share; `404` when there is none. |
+| `PUT /api/v1/storage/nas/<name>` | The fields sent change, the others stay; `"password": "***"` (or none) keeps the password, also when `name` renames it. → `200` and the share. A changed share is unmounted (recording and the logs held off it) and mounted again. |
+| `DELETE /api/v1/storage/nas/<name>` | `{"ok": true}`; it is unmounted and its mount point removed. |
+| `POST /api/v1/storage/nas/test` | A share's fields, not saved → `202`: mounted at a test directory, a file written and read back, unmounted; the job's message says what mounted (`"NFS 4.1: mounted, …"`) or why not. Fields left out, and a password `***`, are those of the saved share named `"stored"` (or `name`). `409` where vigild does not manage the system. |
 | `GET /api/v1/jobs/<id>` | A job, as above. |
 | `GET /api/v1/system/firmware` | The build that runs, the online check's result, release archives on the disks, the upgrade's state and the upgrades this board has been through ([below](#firmware-upgrade)). |
 | `POST /api/v1/system/firmware/check` | `202`: fetch the manifest and look this board's builds up, in the background. |
@@ -1954,7 +1964,7 @@ to the browser instead, `GET /api/v1/record/export.mp4` (above,
 
 | Method and path | |
 |---|---|
-| `GET /api/v1/backup/destinations` | `{"destinations": [{"id", "label", "mount", "fs", "total", "available", "removable", "recording", "usable", "split_4g", "why"}]}`: the mounted disks and partitions (not the system's), and `nas` when the network storage is mounted; usable ones first, the recording disk after them. `why`: not usable (read-only), or the warning for the recording disk. |
+| `GET /api/v1/backup/destinations` | `{"destinations": [{"id", "label", "mount", "fs", "total", "available", "removable", "recording", "usable", "split_4g", "why"}]}`: the mounted disks and partitions (not the system's), and `nas:<name>` for each mounted share (labelled by its name); usable ones first, the recording disk after them. `why`: not usable (read-only), or the warning for the recording disk. |
 | `POST /api/v1/backup/destinations/<id>/eject` | Unmount that destination's disk (all its partitions): `202 {"job"}`, a [management job](#management). `409` while a backup writes to it; `400` for the share. |
 | `GET /api/v1/backup/search?cameras=&stream=&from=&to=&events=` | What a backup would hold: `{"spans": [{"camera", "stream", "from", "to", "bytes", "events"}], "bytes"}`. `cameras` `1,2,5` or `all` (default); `events` `any` or a list of types (`motion,human`): only the windows around them (5 s before, 10 s after), with the types inside; `bytes` an estimate from the chunk table. |
 | `POST /api/v1/backup/jobs` | Queue a backup → `202` with the job. The body: `cameras` (a list, or `"all"`) with `from` and `to`, or `spans` (`[{"camera", "from", "to", "stream"}]`, a search's choice); `stream` (`main`, `sub`); `events` (`true` for any, or a list of types) with `pre` and `post` (seconds, default 5 and 10); `layout` (`frag`, the default; `faststart` fails until the store makes classic MP4); `gaps` (`keep`, the default: one file per run of spans with nothing else recorded between them, the gaps on its clock; `remove`; `split`: a file per span); `split_mb` (the largest file, MiB; 0 auto: under 4 GiB on vfat); `dest` (an `id` from `destinations`, or the absolute path of a directory, judged as `record.path` would be); `force` (onto the recording disk); `eject` (unmount the disk when done). `400` with the field; `409` when 8 backups are queued already; `503` without recordings. |

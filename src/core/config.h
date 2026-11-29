@@ -122,12 +122,20 @@ typedef struct {
     int sub_max_gb, sub_max_days;   /* the same for its sub-stream */
 } config_quota_t;
 
+/* Network storage: shares mounted at /mnt/nas/<name> (sys_nas.h). An
+ * older file's single `nas:` object is read as one share named "nas"
+ * (config.c, "Older files"). */
+#define CONFIG_NAS_MAX      8
+#define CONFIG_NAS_NAME_MAX 16
 typedef struct {
-    char type[8];                   /* "none" | "cifs" | "nfs" */
+    char name[CONFIG_NAS_NAME_MAX + 1];    /* [a-z0-9_-]; its mount point's name */
+    char type[8];                   /* "smb" | "nfs" */
     char server[64];
     char share[128];
-    char user[64];
+    int  nfs_version;               /* 3 | 4 (4: 4.2, else 4.1, else 4.0) */
+    char user[64];                  /* SMB */
     char password[64];
+    int  guest;                     /* SMB: the guest login, not user and password */
     char options[128];
 } config_nas_t;
 
@@ -315,7 +323,8 @@ typedef struct {
     config_sched_t  schedule[CHANNEL_MAX];
     int             n_quotas;
     config_quota_t  quota[CHANNEL_MAX];
-    config_nas_t    nas;
+    int             n_nas;
+    config_nas_t    nas[CONFIG_NAS_MAX];
     config_ddns_t   ddns;
     config_upnp_t   upnp;
     config_smtp_t   smtp;
@@ -363,6 +372,14 @@ void config_to_store(const vigil_config_t *c, struct rec_store_cfg *rc);
 /* record_targets: ids unique, each a disk or a path. 0, or -1 with the
  * error at the later one's path. config_put_json checks it. */
 int config_check_targets(const vigil_config_t *c, schema_errors_t *errs);
+
+/* nas: names unique; each with a server and a share; SMB with a user or
+ * guest. 0, or -1 with the error at the later one's path. config_put_json
+ * checks it. */
+int config_check_nas(const vigil_config_t *c, schema_errors_t *errs);
+
+/* The share named `name` in `c`, or NULL. */
+const config_nas_t *config_nas_find(const vigil_config_t *c, const char *name);
 
 /* The cameras' weeks (record schedule) for rec_sched_set; returns the
  * number of entries (CHANNEL_MAX). A camera listed twice: the last wins. */
