@@ -368,6 +368,7 @@ static void *logs_open(ui_set_t *s, lv_obj_t *pane) { return ui_logs_pane_open(s
  * configuration's three (ui_set_backup.c) check their own permissions:
  * system and users, the accounts being part of it. */
 static const ui_set_item_t g_items[] = {
+    { "Status", &ui_icon_nav_status, ui_status_open, NULL, NULL, NULL, ui_status_close },
     { "Information", &ui_icon_nav_info, info_open, NULL, NULL, NULL, info_close },
     { "Bitrate", &ui_icon_nav_bitrate, bitrate_open, NULL, NULL, NULL, bitrate_close },
     { "Upgrade", &ui_icon_nav_upgrade, ui_fwup_open, NULL, NULL, NULL, ui_fwup_close },

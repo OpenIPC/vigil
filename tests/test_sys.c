@@ -24,6 +24,7 @@ void test_sys_scan(void);
 void test_sys_fwup(void);
 void test_sys_log(void);
 void test_sys_backup(void);
+void test_sys_stat(void);
 
 void test_sys_seams(void)
 {
@@ -107,6 +108,7 @@ int main(void)
     test_sys_fwup();
     test_sys_log();
     test_sys_backup();
+    test_sys_stat();
     test_sys_vnic();
     printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;

@@ -946,6 +946,94 @@ typedef struct {
     void (*play)(int ch, long long t);
 } ui_ai_t;
 
+/* ---- Operation -> Status ------------------------------------------------------------ */
+
+/* What the box is doing now and over the last 10 minutes: vigild samples
+ * it every UI_STAT_MS from its start, off the UI thread, so the graphs are
+ * full when the page opens. A graph is up to UI_STAT_N samples, oldest
+ * first, the newest the figure beside it; UI_STAT_NONE where a sample was
+ * not known (no sensor yet, a disk not there then). */
+#define UI_STAT_N        300
+#define UI_STAT_MS       2000
+#define UI_STAT_NONE     INT32_MIN
+#define UI_STAT_DISKS    6
+#define UI_STAT_IFS      4
+#define UI_STAT_TARGETS  4
+#define UI_STAT_SHARES   8
+
+typedef struct {
+    int     n;
+    int32_t v[UI_STAT_N];
+} ui_hist_t;
+
+/* A disk. One that holds a recording pool
+ * (docs/recording.md) is full by design, its space taken up front: `pool`
+ * says so, and `size` and `used` are then the pool's (its chunks holding
+ * video), not the filesystem's. */
+typedef struct {
+    char name[32];                  /* "sda" */
+    char what[48];                  /* its model */
+    int  pool;
+    int  usb;
+    unsigned long long size, used;  /* bytes; size 0: not mounted (no filesystem to measure) */
+    int  health;                    /* UI_SMART_*: the last SMART read's verdict; -1 never read */
+    int  temp;                      /* C, from that read; -1 */
+    char state[24];                 /* "" fine; "read-only", "offline", "not mounted", "error" */
+    int  fault;                     /* that state is a failure */
+    ui_hist_t wr, rd;               /* KiB/s written, read */
+} ui_stat_disk_t;
+
+typedef struct {
+    char name[16];                  /* "eth0" */
+    unsigned long long rx, tx;      /* bytes/s now */
+    ui_hist_t rx_h, tx_h;           /* kbit/s */
+} ui_stat_if_t;
+
+/* A network share (Storage -> Network Storage's). Its room matters unless
+ * a recording pool is on it (`pool`: size and used are then the pool's). */
+typedef struct {
+    char name[24];
+    int  mounted, pool;
+    unsigned long long size, used;  /* bytes; size 0: not known (not mounted, or not looked at yet) */
+} ui_stat_share_t;
+
+/* A recording target (Storage -> Disk Manager's). */
+typedef struct {
+    char id[24];
+    char state[24];                 /* "recording", "ready", "read-only", "offline", "waiting for disk", "error" */
+    int  fault;
+    long long oldest;               /* its oldest video, Unix seconds; 0 none */
+    unsigned long long rate;        /* bytes/s written (10 s average) */
+    unsigned chunks, used;          /* the pool's chunks, those holding video */
+    ui_hist_t rate_h;               /* kbit/s */
+} ui_stat_target_t;
+
+typedef struct {
+    long long now;                  /* when sampled (Unix seconds) */
+    int  load;                      /* CPU, every core: tenths of a percent; -1 */
+    int  temp;                      /* the SoC's, C; UI_STAT_NONE: no sensor */
+    ui_hist_t load_h, temp_h;
+    unsigned long long mem_total, mem_used;     /* bytes */
+    long long heap_total, heap_free;            /* the decoders' media heap, bytes; -1 none */
+    ui_hist_t mem_h, heap_h;        /* RAM and heap used, permille */
+    int  n_disks;
+    ui_stat_disk_t disk[UI_STAT_DISKS];
+    int  n_ifs;
+    ui_stat_if_t ifs[UI_STAT_IFS];
+    ui_hist_t in_h;                 /* what the cameras bring in, kbit/s */
+    int  n_targets;
+    ui_stat_target_t target[UI_STAT_TARGETS];
+    unsigned long long rec_rate;    /* bytes/s written, every target */
+    ui_hist_t rec_h;                /* kbit/s */
+    int  dec_open, dec_max;         /* decoders; dec_max 0: not known */
+    ui_hist_t dec_h;
+    int  alarms;                    /* active now */
+    ui_hist_t alarm_h;
+    long long uptime, running;      /* s: the system's, vigild's */
+    int  n_shares;
+    ui_stat_share_t share[UI_STAT_SHARES];
+    ui_hist_t share_h;              /* shares mounted */
+} ui_status_t;
 /* ---- Channels: a camera's link and a device's picture ------------------------------ */
 
 /* Channels -> Diag: a camera's link probed once a second (the app's
@@ -1101,6 +1189,9 @@ typedef struct ui_model {
     void (*talk_get)(int ch, ui_talk_t *out);
     /* AI (NULL: none in this build). */
     const ui_ai_t *ai;
+    /* Operation -> Status: the samples so far into `out` (~40 KB): 0, or
+     * -1 (none yet). NULL: no status page. */
+    int (*status)(ui_status_t *out);
 
     /* Channels -> Diag (NULL: none in this build): probe channel `ch`'s
      * camera (0-based) until diag_stop, one at a time; 0, or -1 with
