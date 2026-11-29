@@ -497,6 +497,18 @@ static const uint8_t *audio_trak_of(const uint8_t *init, size_t len, size_t *tl)
     return NULL;
 }
 
+/* An mdhd's timescale: after 64-bit times in version 1 (at 28), 32-bit
+ * ones in version 0 (at 20). The box must hold it: a damaged chunk's
+ * short version-1 mdhd is not read past its end. 0, or -1. */
+static int mdhd_rate(const uint8_t *mdhd, size_t l, unsigned *rate)
+{
+    if (!mdhd || l < 12) return -1;
+    size_t at = mdhd[8] == 1 ? 28 : 20;
+    if (l < at + 4) return -1;
+    *rate = rd32(mdhd + at);
+    return 0;
+}
+
 int mp4_init_audio(const uint8_t *init, size_t len, mp4_acodec_t *codec, unsigned *rate, char *mse, size_t cap)
 {
     size_t tl, dl, l;
@@ -504,8 +516,7 @@ int mp4_init_audio(const uint8_t *init, size_t len, mp4_acodec_t *codec, unsigne
     const uint8_t *mdia = t ? child(t + 8, tl - 8, "mdia", &dl) : NULL;
     if (!mdia) return -1;
     const uint8_t *mdhd = child(mdia + 8, dl - 8, "mdhd", &l);
-    if (!mdhd || l < 24) return -1;
-    *rate = rd32(mdhd + (mdhd[8] == 1 ? 28 : 20));
+    if (mdhd_rate(mdhd, l, rate) < 0) return -1;
     const uint8_t *b = mdia;
     size_t bl = dl;
     static const char *const path[] = { "minf", "stbl", "stsd" };
@@ -547,8 +558,7 @@ int mp4_init_audio_info(const uint8_t *init, size_t len, vg_audio_info_t *ai)
     const uint8_t *mdia = t ? child(t + 8, tl - 8, "mdia", &dl) : NULL;
     if (!mdia) return -1;
     const uint8_t *mdhd = child(mdia + 8, dl - 8, "mdhd", &l);
-    if (!mdhd || l < 24) return -1;
-    ai->rate = rd32(mdhd + (mdhd[8] == 1 ? 28 : 20));
+    if (mdhd_rate(mdhd, l, &ai->rate) < 0) return -1;
     const uint8_t *b = mdia;
     size_t bl = dl;
     static const char *const path[] = { "minf", "stbl", "stsd" };
