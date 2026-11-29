@@ -179,6 +179,8 @@ def browser(web_port, tmp, api, wav, tlog, shots):
             return c.wait("location.pathname === '/' && window.VG && VG.me && VG.me.user === 'root'")
         check(login("http://127.0.0.1:%d" % web_port), "browser: logged in")
         check(c.js("window.isSecureContext") is True, "browser: http://127.0.0.1 is a secure context")
+        # What the page said, kept: a toast is gone after 6 s.
+        c.js("window.__toasts = []; { const t = VG.toast; VG.toast = (x, k) => { __toasts.push(x); t(x, k); }; }")
         c.js("VG.store('layout', 9); VG.go('#/live')")
         shown = c.wait("(() => { const b = [...document.querySelectorAll('.tile .btns button.mic')];"
                        " return b.length >= 8 && b.filter(x => !x.classList.contains('hidden'))"
@@ -202,7 +204,10 @@ def browser(web_port, tmp, api, wav, tlog, shots):
         t0 = time.time()
         talking = c.wait("(() => { const b = document.querySelector('.tile .talkbar'); return b && !b.classList.contains('hidden')"
                          " && /Talking to CAM1/.test(b.textContent) && b.textContent; })()", 5)
-        check(talking, "browser: held: %s" % talking)
+        if not check(talking, "browser: held: %s" % talking):
+            print("     toasts: %s; errors: %s" % (c.js("window.__toasts"), c.errors[:3]))
+            with open(os.path.join(tmp, "vigild.log")) as f:
+                print("".join("     | " + l for l in f.readlines()[-15:]), end="")
         lvl = c.wait("(() => { const i = document.querySelector('.tile .talkbar .meter i'); const w = parseFloat(i.style.width);"
                      " return w > 20 ? w : 0; })()", 3)
         check(lvl, "browser: the level meter moves (%s%%)" % lvl)
