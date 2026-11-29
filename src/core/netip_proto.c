@@ -40,6 +40,11 @@ int netip_hdr_get(const uint8_t in[NETIP_HDR_LEN], netip_hdr_t *h)
     return 0;
 }
 
+int netip_len_fits(size_t have, uint32_t len, size_t max)
+{
+    return have <= max && len <= max - have;
+}
+
 uint32_t netip_time_pack(const struct tm *t)
 {
     unsigned year = t->tm_year >= 100 ? (unsigned)t->tm_year - 100 : 0;    /* from 2000 */

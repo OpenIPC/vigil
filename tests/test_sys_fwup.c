@@ -348,10 +348,14 @@ static void test_job(const char *ap)
     if (sys_have("curl")) {
         char srv[512], man[2048];
         sys_path(srv, sizeof srv, ap);
+        /* and two the download refuses: a server sending more than the
+         * manifest says, an address without TLS */
         snprintf(man, sizeof man, "nightly-20261128-aaaaaaa ssr621q_lite nor_split %lld file://%s\n"
                                   "nightly-20261127-11d097c ssr621q_lite nor_split 99 file:///nowhere/x.tgz\n"
+                                  "nightly-20261126-2c494ee ssr621q_lite nor_split %lld file://%s\n"
+                                  "nightly-20261125-3d3d3d3 ssr621q_lite nor_split %lld http://127.0.0.1:9/x.tgz\n"
                                   "@channel nightly nightly-20261128-aaaaaaa\n@channel latest nightly-20261127-11d097c\n",
-                 (long long)sst.st_size, srv);
+                 (long long)sst.st_size, srv, (long long)sst.st_size / 2, srv, (long long)sst.st_size);
         fake_file("/srv/manifest.flat", man);
         char murl[600];
         snprintf(murl, sizeof murl, "file://%s/srv/manifest.flat", fake_root);
@@ -363,7 +367,7 @@ static void test_job(const char *ap)
             if (!on.running) break;
             usleep(50 * 1000);
         }
-        CHECK(on.ok && on.checked && on.index.n == 2 && !strcmp(on.index.nightly, "nightly-20261128-aaaaaaa") &&
+        CHECK(on.ok && on.checked && on.index.n == 4 && !strcmp(on.index.nightly, "nightly-20261128-aaaaaaa") &&
               !on.index.listed, "online: %d builds, nightly %s (%s)", on.index.n, on.index.nightly, on.error);
         CHECK(mgmt_fw_start(FWU_SRC_ONLINE, "nightly", 0, 0, err, sizeof err) == MGMT_OK, "online: %s", err);
         CHECK(wait_fw(FWU_READY, 20, &st) == FWU_READY && st.bytes == (unsigned long long)sst.st_size &&
@@ -374,6 +378,13 @@ static void test_job(const char *ap)
               "cancelled: the download gone");
         CHECK(mgmt_fw_start(FWU_SRC_ONLINE, "latest", 0, 0, err, sizeof err) == MGMT_OK, "online: %s", err);
         CHECK(wait_fw(FWU_FAILED, 20, &st) == FWU_FAILED && strstr(st.msg, "download"), "a dead URL: %s", st.msg);
+        CHECK(mgmt_fw_start(FWU_SRC_ONLINE, "nightly-20261126-2c494ee", 0, 0, err, sizeof err) == MGMT_OK, "online");
+        CHECK(wait_fw(FWU_FAILED, 20, &st) == FWU_FAILED && strstr(st.msg, "sends more than") &&
+              st.bytes <= (unsigned long long)sst.st_size / 2 && !fake_exists(FW_DIR "/download.tgz"),
+              "more than the manifest says: stopped at it (%llu bytes): %s", st.bytes, st.msg);
+        CHECK(mgmt_fw_start(FWU_SRC_ONLINE, "nightly-20261125-3d3d3d3", 0, 0, err, sizeof err) == MGMT_OK, "online");
+        CHECK(wait_fw(FWU_FAILED, 20, &st) == FWU_FAILED && strstr(st.msg, "https:// only") && st.bytes == 0,
+              "an http:// archive: refused: %s", st.msg);
         CHECK(mgmt_fw_start(FWU_SRC_ONLINE, "nightly-20250101-x", 0, 0, err, sizeof err) == MGMT_OK, "online");
         CHECK(wait_fw(FWU_FAILED, 20, &st) == FWU_FAILED && strstr(st.msg, "not one of ssr621q_lite's builds"),
               "not listed: %s", st.msg);
@@ -436,6 +447,10 @@ void test_sys_fwup(void)
     snprintf(dev.platform, sizeof dev.platform, "gk7205v210_lite_cam1");
     fw_manifest_url(&dev, url, sizeof url);
     CHECK(!strcmp(url, "https://openipc.github.io/builder/manifest.flat"), "a device profile: builder's");
+    CHECK(fw_url_ok("https://github.com/OpenIPC/firmware/releases/download/x/a.tgz", 0) &&
+          !fw_url_ok("http://github.com/x.tgz", 0) && !fw_url_ok("HTTP://x", 1) && !fw_url_ok("ftp://x", 1) &&
+          !fw_url_ok("file:///x.tgz", 0) && fw_url_ok("file:///x.tgz", 1) && !fw_url_ok("", 1),
+          "https:// only; file:// from a local index");
     setenv("MANIFEST_URL", "file:///x/m.flat", 1);
     fw_manifest_url(&b, url, sizeof url);
     CHECK(!strcmp(url, "file:///x/m.flat"), "MANIFEST_URL wins");

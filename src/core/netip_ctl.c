@@ -58,6 +58,8 @@ static void hangup(netip_ctl_t *c)
 {
     if (c->fd >= 0) close(c->fd);
     c->fd = -1;
+    c->part_n = 0;
+    c->skip = 0;
 }
 
 void netip_ctl_hangup(netip_ctl_t *c) { hangup(c); }
@@ -113,9 +115,27 @@ int netip_ctl_drain(netip_ctl_t *c, char *err, size_t cap)
         return -1;
     }
     uint8_t buf[4096];
-    for (int i = 0; i < 64; ++i) {
-        ssize_t r = recv(c->fd, buf, sizeof buf, MSG_DONTWAIT);
-        if (r > 0) continue;
+    for (int i = 0; i < 128; ++i) {
+        /* A header first, then exactly its body: what is dropped ends at
+         * a message's end, whatever TCP delivered. */
+        uint8_t *to = c->skip ? buf : c->part + c->part_n;
+        size_t want = c->skip ? (c->skip < sizeof buf ? c->skip : sizeof buf) : NETIP_HDR_LEN - c->part_n;
+        ssize_t r = recv(c->fd, to, want, MSG_DONTWAIT);
+        if (r > 0) {
+            if (c->skip) {
+                c->skip -= (uint32_t)r;
+            } else if ((c->part_n += (size_t)r) == NETIP_HDR_LEN) {
+                netip_hdr_t h;
+                if (netip_hdr_get(c->part, &h) < 0) {
+                    snprintf(err, cap, "the camera sent what is not NETIP");
+                    hangup(c);
+                    return -1;
+                }
+                c->part_n = 0;
+                c->skip = h.len;
+            }
+            continue;
+        }
         if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) return 0;
         snprintf(err, cap, "the camera closed the connection");
         hangup(c);
@@ -140,6 +160,27 @@ static int recv_all(netip_ctl_t *c, uint8_t *b, size_t len, time_t deadline)
     return 0;
 }
 
+/* The rest of the message a drain began to drop. 0, -1 or -2 as recv_all. */
+static int finish_part(netip_ctl_t *c, time_t deadline)
+{
+    if (c->part_n) {
+        int rc = recv_all(c, c->part + c->part_n, NETIP_HDR_LEN - c->part_n, deadline);
+        netip_hdr_t h;
+        if (rc == 0 && netip_hdr_get(c->part, &h) < 0) rc = -1;
+        if (rc < 0) return rc;
+        c->part_n = 0;
+        c->skip = h.len;
+    }
+    uint8_t buf[4096];
+    while (c->skip) {
+        size_t n = c->skip < sizeof buf ? c->skip : sizeof buf;
+        int rc = recv_all(c, buf, n, deadline);
+        if (rc < 0) return rc;
+        c->skip -= (uint32_t)n;
+    }
+    return 0;
+}
+
 cJSON *netip_ctl_call(netip_ctl_t *c, int msgid, const char *json, char *err, size_t cap)
 {
     if (c->fd < 0 || send_msg(c, msgid, json) < 0) {
@@ -150,12 +191,15 @@ cJSON *netip_ctl_call(netip_ctl_t *c, int msgid, const char *json, char *err, si
     time_t deadline = time(NULL) + CALL_SECS;
     char *acc = NULL;
     size_t alen = 0;
+    int first = finish_part(c, deadline);
     for (;;) {
         uint8_t hb[NETIP_HDR_LEN];
-        netip_hdr_t h;
-        int rc = recv_all(c, hb, sizeof hb, deadline);
+        netip_hdr_t h = { 0 };
+        int rc = first;
+        first = 0;
+        if (rc == 0) rc = recv_all(c, hb, sizeof hb, deadline);
         if (rc == 0 && netip_hdr_get(hb, &h) < 0) rc = -1;
-        if (rc == 0 && alen + h.len > ANSWER_MAX) rc = -1;
+        if (rc == 0 && !netip_len_fits(alen, h.len, ANSWER_MAX)) rc = -1;
         char *b = rc == 0 ? malloc(h.len + 1) : NULL;
         if (rc == 0 && !b) rc = -1;
         if (rc == 0) rc = recv_all(c, (uint8_t *)b, h.len, deadline);

@@ -81,6 +81,12 @@ typedef struct {
  * repository's for a stock build (<soc>_lite/_ultimate/_neo), builder's
  * for the rest, as sysupgrade chooses. */
 void fw_manifest_url(const fw_build_t *cur, char *out, size_t cap);
+/* Whether the manifest or an archive may be fetched from `url`: https://
+ * only (curl checks the server's certificate), and file:// as well when
+ * `local` (the index itself a file MANIFEST_URL names: a copy on this
+ * system, the tests). Nothing checks an archive's origin beyond TLS:
+ * OpenIPC's releases are not signed (docs/management.md). */
+int  fw_url_ok(const char *url, int local);
 /* The fetched manifest at `path` (under the root), for `cur`'s platform.
  * Per build the split NOR package is taken when listed, the plain one
  * otherwise (sysupgrade's own preference on a NOR board). 0, or -1 when

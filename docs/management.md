@@ -440,7 +440,14 @@ Upgrade page (Operation, [ui.md](ui.md)) and the API
   (`openipc.<soc>-nor-<variant>-split.tgz`) where one is listed. vigild
   downloads it with curl into `/tmp/vigil-fwup`, as sysupgrade would,
   showing the bytes as they come; a stalled transfer is given up after a
-  minute, a slow one finishes.
+  minute, a slow one finishes. The manifest and the archive are fetched
+  over `https://` only (curl `--proto =https --proto-redir =https`): a
+  manifest row with another address is refused, and so is a redirect to
+  one. The download stops at the size the manifest gives (curl
+  `--max-filesize`, and vigild watching the file), or with no size at
+  24 MB within the room in `/tmp` and RAM, so a server that sends more
+  cannot fill the RAM. (A manifest `MANIFEST_URL` names as a `file://`
+  path may list `file://` archives: a copy on the recorder, the tests.)
 - *A release archive on a mounted disk*: `*.tgz` in the directories under
   `/mnt` and one level below, named like a release archive
   (`openipc.<soc>-...`, `<soc>_<variant>_<device>-...`); one for another
@@ -468,6 +475,27 @@ ssr621q's kernel has none: its own look says "not readable" there, and
 its history records the new build as `unknown`. When vigild cannot read
 it either, the question says the build is not known before writing and
 gives the kernel's name and date. sysupgrade checks it all again.
+
+**What that proves, and what it does not.**
+
+- *The way here*: online, TLS to the release host (`openipc.github.io`
+  for the manifest, `github.com` and its download host for the
+  archives), whose certificate curl checks against the recorder's CA
+  certificates: an archive cannot be changed on the way.
+- *Damage*: the `.md5sum` files are members of the same archive, so the
+  checksums find an archive that is cut short or corrupted, not one that
+  was replaced: whoever can replace the archive can replace its
+  checksums too.
+- *The right firmware*: the images are for this SoC, the kernel's uImage
+  name ends in it, the package is NOR's, and the manifest's row is this
+  board's platform key.
+- *Not checked*: who made the archive. OpenIPC's releases are not signed,
+  so there is no signature to check, and sysupgrade itself checks no
+  more than the archive's own checksums. GitHub lists a SHA-256 for each
+  release file, but from the same host over the same TLS as the
+  archive, so it would add nothing to what TLS gives. An archive from a
+  disk or an upload is as good as whoever put it there (an upload needs
+  the API's `system` permission).
 
 **The question** names the build running (`/etc/os-release`) and the one
 to be written, where it comes from, and the settings: kept (sysupgrade
@@ -522,8 +550,9 @@ waiting for its confirmation. Getting and checking can be cancelled; from
 the confirmation on nothing can be stopped.
 
 **How long**: on the ssr621q's 16 MiB NOR the flash phase writes about
-7.5 MB, then the board boots. In emulation (qemu-bench's `ssr621q`, whose
-flash takes almost no time to write) vigild was stopped 3 to 4 s after the
+7.5 MB, then the board boots. In emulation (the `ssr621q` machine of
+[qemu-bench](https://github.com/OpenIPC/qemu-bench), OpenIPC's QEMU
+models, whose flash takes almost no time to write) vigild was stopped 3 to 4 s after the
 confirmation, the upgrade's picture stayed on the screen until about 21 s,
 U-Boot's logo followed, and the live view was back on the new firmware
 about 34 s after the confirmation. A real NOR chip erases and programs far

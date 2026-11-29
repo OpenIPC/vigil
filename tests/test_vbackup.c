@@ -467,6 +467,70 @@ static void test_limits(void)
     free(r);
 }
 
+/* What a job cannot finish whole: every name taken, more parts than a
+ * job may have. It fails saying so; nothing earlier is replaced and no
+ * file stands for more than it holds. */
+static void test_ends(void)
+{
+    bak_req_t *r = malloc(sizeof *r);
+    bak_file_t f[8];
+    bak_job_t j;
+    int nf;
+    char out[300], p[600];
+    snprintf(out, sizeof out, "%s/out", g_dir);
+
+    /* Its name and _2 ... _999 there already: the last is an earlier
+     * backup, not a name to rename over. */
+    fake_reset();
+    mkdir(out, 0755);
+    for (int k = 1; k < 1000; ++k) {
+        if (k == 1) snprintf(p, sizeof p, "%s/CAM2_Yard-East_20261128-140000-143000.mp4", out);
+        else snprintf(p, sizeof p, "%s/CAM2_Yard-East_20261128-140000-143000_%d.mp4", out, k);
+        FILE *o = fopen(p, "w");
+        if (o) {
+            fputs("an earlier backup", o);
+            fclose(o);
+        }
+    }
+    req_init(r);
+    add(r, 2, 0, AT(0), AT(30));
+    int st = run_req(r, &j, f, 8, &nf);
+    CHECK(st == BAK_FAILED && strstr(j.msg, "every name") && fsize(out, "CAM2_Yard-East_20261128-140000-143000_999.mp4") ==
+          (long long)strlen("an earlier backup") && count_files(out, ".part") == 0,
+          "every name taken: %s, %s", bak_state_name(st), j.msg);
+
+    /* 4 s fragments of 400 bytes and a 400-byte limit: a file per
+     * fragment. 4096 files, then the cut's remainder has no place: the
+     * job fails, it does not end done without the rest. */
+    fake_reset();
+    g_f.cam[3][0].n = 1;
+    g_f.cam[3][0].s[0] = (bak_span_t){ AT(0), AT(0) + S(4 * BAK_FILES_MAX + 8), 0 };
+    g_f.cam[3][0].rate = 100;
+    req_init(r);
+    r->split_bytes = 400;
+    add(r, 3, 0, AT(0), AT(0) + S(4 * BAK_FILES_MAX + 8));
+    char err[200];
+    int id = bak_submit(r, err, sizeof err);
+    st = wait_job((unsigned)id, 120000, &j);
+    CHECK(st == BAK_FAILED && strstr(j.msg, "more parts") && j.files_done == BAK_FILES_MAX - 1 &&
+          count_files(out, ".mp4") == BAK_FILES_MAX - 1, "parts past the limit: %s, %d done: %s", bak_state_name(st),
+          j.files_done, j.msg);
+
+    /* The same, the last file whole but with a format change in it: what
+     * was written is kept, the job fails naming what is missing. */
+    fake_reset();
+    g_f.cam[3][0].n = 1;
+    g_f.cam[3][0].s[0] = (bak_span_t){ AT(0), AT(0) + S(4 * BAK_FILES_MAX), 0 };
+    g_f.cam[3][0].rate = 100;
+    g_f.cam[3][0].format_at = AT(0) + S(4 * BAK_FILES_MAX - 2);
+    id = bak_submit(r, err, sizeof err);
+    st = wait_job((unsigned)id, 120000, &j);
+    CHECK(st == BAK_FAILED && strstr(j.msg, "format change") && j.files_done == BAK_FILES_MAX &&
+          count_files(out, ".mp4") == BAK_FILES_MAX, "a format change past the limit: %s, %d done: %s",
+          bak_state_name(st), j.files_done, j.msg);
+    free(r);
+}
+
 int main(void)
 {
     setenv("TZ", "UTC", 1);
@@ -486,6 +550,7 @@ int main(void)
     test_search();
     test_jobs();
     test_limits();
+    test_ends();
 
     bak_stop();
     char out[300];

@@ -29,7 +29,9 @@ camex --server-host=<server> --port=<port> --network=<name> \
   interface down first) and started again; a rename alone, or a change to
   another entry, leaves it running. A disabled or removed entry is stopped,
   and all of them stop with vigild. One that a vigild before left running
-  (its pid in `/tmp/vigil-p2p-N.pid`) is stopped when vigild starts.
+  (its pid and start time in `/tmp/vigil-p2p-N.pid`) is stopped when
+  vigild starts, if that pid is still a camex that started then; a pid
+  reused by another process is left alone.
 - **Watched**: its output goes to `/tmp/vigil-p2p-N.log` (emptied beyond
   64 KiB; camex also logs to syslog), read for its state: `connecting`,
   `connected` (`Tunnel up: tun0 10.151.232.12/16, …`: the interface and the

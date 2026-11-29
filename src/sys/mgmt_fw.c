@@ -196,9 +196,10 @@ static int busy(char *err, size_t cap)
 /* ---- watching a child --------------------------------------------------------------------- */
 
 /* Run argv to its end, its output into `log`, `tick` every 100 ms (may be
- * NULL). Its exit status; -2 when cancelled (killed); -1 when it could not
- * start. `*slot` holds its pid meanwhile, for a cancel to kill. */
-static int watch(const char *const *argv, const char *log, pid_t *slot, int use_cancel, void (*tick)(void))
+ * NULL; non-zero: stop it). Its exit status; -2 when cancelled (killed),
+ * -3 when stopped by `tick`; -1 when it could not start. `*slot` holds
+ * its pid meanwhile, for a cancel to kill. */
+static int watch(const char *const *argv, const char *log, pid_t *slot, int use_cancel, int (*tick)(void))
 {
     pid_t pid = sys_ops()->spawn(argv, log);
     if (pid < 0) return -1;
@@ -212,18 +213,18 @@ static int watch(const char *const *argv, const char *log, pid_t *slot, int use_
         pthread_mutex_lock(&L);
         int stop = g_stop || (use_cancel && g_cancel);
         pthread_mutex_unlock(&L);
-        if (stop && !killed) {
+        int enough = !killed && tick && tick();
+        if ((stop || enough) && !killed) {
             kill(-pid, SIGTERM);
             kill(pid, SIGTERM);
-            killed = 1;
+            killed = stop ? 1 : 2;
         }
-        if (tick) tick();
         usleep(100 * 1000);
     }
     pthread_mutex_lock(&L);
     *slot = 0;
     pthread_mutex_unlock(&L);
-    if (killed) return -2;
+    if (killed) return killed == 2 ? -3 : -2;
     return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + (WIFSIGNALED(status) ? WTERMSIG(status) : 0);
 }
 
@@ -242,6 +243,7 @@ static void curl_error(int rc, const char *log, char *err, size_t cap)
                   : rc == 35 ? "the secure connection failed"
                   : rc == 60 ? "the server's certificate could not be verified: is the clock right?"
                   : rc == 77 ? "cannot read the CA certificates (/etc/ssl/certs)"
+                  : rc == 1 ? "the server sent it to an address that is not https://"
                   : rc == 127 ? "this firmware has no curl"
                   : NULL;
     if (w && said[0]) snprintf(err, cap, "%s (%.150s)", w, said);
@@ -250,6 +252,16 @@ static void curl_error(int rc, const char *log, char *err, size_t cap)
     else snprintf(err, cap, "curl failed (status %d)", rc);
 }
 
+/* The index a file MANIFEST_URL names: its archives may be files too. */
+static int local_index(void)
+{
+    const char *m = getenv("MANIFEST_URL");
+    return m && !strncmp(m, "file://", 7);
+}
+
+/* curl's --proto: TLS only (fw_url_ok); a redirect always to https://. */
+static const char *protos(void) { return local_index() ? "=https,file" : "=https"; }
+
 /* The manifest into `dest`, read for this build. 0, or -1 with `err`. */
 static int fetch_index(const char *dest, const char *log, pid_t *slot, int use_cancel, char *url, size_t ucap,
                        fw_index_t *x, char *err, size_t cap)
@@ -257,14 +269,18 @@ static int fetch_index(const char *dest, const char *log, pid_t *slot, int use_c
     fw_build_t cur;
     fw_current(&cur);
     fw_manifest_url(&cur, url, ucap);
+    if (!fw_url_ok(url, local_index())) {
+        snprintf(err, cap, "%.100s: the manifest is fetched over https:// only", url);
+        return -1;
+    }
     if (!sys_have("curl")) {
         snprintf(err, cap, "this firmware has no curl to fetch the manifest with");
         return -1;
     }
     char abs[512];
     sys_path(abs, sizeof abs, dest);
-    const char *argv[] = { "curl", "-s", "-S", "-f", "-L", "--connect-timeout", "20", "-m", "120",
-                           "-o", abs, url, NULL };
+    const char *argv[] = { "curl", "-s", "-S", "-f", "-L", "--proto", protos(), "--proto-redir", "=https",
+                           "--connect-timeout", "20", "-m", "120", "-o", abs, url, NULL };
     int rc = watch(argv, log, slot, use_cancel, NULL);
     if (rc != 0) {
         if (rc == -2) snprintf(err, cap, "cancelled");
@@ -374,13 +390,19 @@ static unsigned long long file_size(const char *rel)
     return stat(sys_path(p, sizeof p, rel), &st) == 0 ? (unsigned long long)st.st_size : 0;
 }
 
-static void download_tick(void)
+static unsigned long long g_dl_max;          /* the download's limit (the fw thread's) */
+
+/* The bytes so far; non-zero once past the limit (a curl without
+ * --max-filesize's check during the transfer, or a server that does not
+ * say the length first). */
+static int download_tick(void)
 {
     unsigned long long n = file_size(FW_DOWNLOAD);
     pthread_mutex_lock(&L);
     g_st.bytes = n;
     if (g_st.total) g_st.percent = (int)(n * 40 / g_st.total > 40 ? 40 : n * 40 / g_st.total);
     pthread_mutex_unlock(&L);
+    return g_dl_max && n > g_dl_max;
 }
 
 /* Enough RAM for an archive of `size` bytes in /tmp (`in_tmp`) and
@@ -432,10 +454,35 @@ static int download(const char *what)
     }
     fw_offer_t off = *o;
     free(x);
+    if (!fw_url_ok(off.url, local_index())) {
+        end(FWU_FAILED, "the manifest gives %.100s for %.60s: refused, the firmware is fetched over https:// only",
+            off.url, off.id);
+        return -1;
+    }
     if (room_for(off.size, 1, err, sizeof err) < 0) {
         end(FWU_FAILED, "%s", err);
         return -1;
     }
+    /* The most it may be: the manifest's size (room_for found room for
+     * it), else FW_MAX_BYTES (an upload's limit too) within the room /tmp
+     * and RAM have. A server
+     * that sends more is stopped there, before /tmp (RAM) is full. */
+    unsigned long long max = off.size;
+    if (!max) {
+        long long mem = fw_mem_available(), tmp = fw_fs_free(FW_DIR);
+        unsigned long long in_tmp = tmp > (1ll << 20) ? (unsigned long long)tmp - (1ull << 20) : 0;
+        unsigned long long in_ram = mem > (long long)RAM_ROOM ? ((unsigned long long)mem - RAM_ROOM) / 2 : 0;
+        max = FW_MAX_BYTES;
+        if (tmp >= 0 && in_tmp < max) max = in_tmp;
+        if (mem >= 0 && in_ram < max) max = in_ram;
+        if (!max) {
+            end(FWU_FAILED, "no room in RAM (/tmp) for a download");
+            return -1;
+        }
+    }
+    g_dl_max = max;
+    char maxs[24];
+    snprintf(maxs, sizeof maxs, "%llu", max);
     pthread_mutex_lock(&L);
     g_st.total = off.size;
     g_st.size = off.size;
@@ -450,12 +497,19 @@ static int download(const char *what)
     sys_path(abs, sizeof abs, FW_DOWNLOAD);
     /* Given up only once the transfer stalls, as sysupgrade's own
      * download: a slow link still finishes. */
-    const char *argv[] = { "curl", "-s", "-S", "-f", "-L", "--connect-timeout", "30", "--speed-limit", "1024",
+    const char *argv[] = { "curl", "-s", "-S", "-f", "-L", "--proto", protos(), "--proto-redir", "=https",
+                           "--max-filesize", maxs, "--connect-timeout", "30", "--speed-limit", "1024",
                            "--speed-time", "60", "-m", "1800", "-o", abs, off.url, NULL };
     int rc = watch(argv, FW_CURL_LOG, &g_child, 1, download_tick);
     download_tick();
+    g_dl_max = 0;
     if (rc == -2) {
         end(FWU_CANCELLED, "cancelled");
+        return -1;
+    }
+    if (rc == -3 || rc == 63) {             /* 63: curl's --max-filesize */
+        end(FWU_FAILED, "the download: the server sends more than the %llu bytes %s: stopped", max,
+            off.size ? "the manifest says" : "an archive may be here");
         return -1;
     }
     if (rc != 0) {

@@ -890,17 +890,10 @@ void play_free(play_t *p)
     free(p);
 }
 
-void play_stop(play_t *p)
+/* What the threads left (they are joined, or never ran): decoders,
+ * queues, plans, init segments; no tracks after. */
+static void release_tracks(play_t *p)
 {
-    pthread_mutex_lock(&p->mu);
-    int was = p->running;
-    p->stop = 1;
-    pthread_cond_broadcast(&p->rd_cv);
-    pthread_cond_broadcast(&p->fd_cv);
-    pthread_mutex_unlock(&p->mu);
-    if (!was) return;
-    pthread_join(p->rd_th, NULL);
-    pthread_join(p->fd_th, NULL);
     for (int i = 0; i < p->n; ++i) {
         track_t *t = &p->t[i];
         if (t->dec_on) p->ops.close(p->ops.user, i);
@@ -913,6 +906,20 @@ void play_stop(play_t *p)
     p->n = 0;
     p->running = 0;
     pthread_mutex_unlock(&p->mu);
+}
+
+void play_stop(play_t *p)
+{
+    pthread_mutex_lock(&p->mu);
+    int was = p->running;
+    p->stop = 1;
+    pthread_cond_broadcast(&p->rd_cv);
+    pthread_cond_broadcast(&p->fd_cv);
+    pthread_mutex_unlock(&p->mu);
+    if (!was) return;
+    pthread_join(p->rd_th, NULL);
+    pthread_join(p->fd_th, NULL);
+    release_tracks(p);
 }
 
 int play_start(play_t *p, const play_track_t *tr, int n, uint64_t at_us, int speed, int paused)
@@ -932,13 +939,20 @@ int play_start(play_t *p, const play_track_t *tr, int n, uint64_t at_us, int spe
     p->full_fail = 0;                   /* other tracks: every picture tried again */
     new_epoch(p, at_us, paused ? M_NORMAL : mode_of(p, p->speed));
     pthread_mutex_unlock(&p->mu);
-    if (pthread_create(&p->rd_th, NULL, reader, p) != 0) return -1;
+    /* A thread that does not start leaves nothing behind: play_stop
+     * cleans up only after a start that ran, and a retry would take over
+     * what the reader had made. */
+    if (pthread_create(&p->rd_th, NULL, reader, p) != 0) {
+        release_tracks(p);
+        return -1;
+    }
     if (pthread_create(&p->fd_th, NULL, feeder, p) != 0) {
         pthread_mutex_lock(&p->mu);
         p->stop = 1;
         pthread_cond_broadcast(&p->rd_cv);
         pthread_mutex_unlock(&p->mu);
         pthread_join(p->rd_th, NULL);
+        release_tracks(p);
         return -1;
     }
     pthread_mutex_lock(&p->mu);

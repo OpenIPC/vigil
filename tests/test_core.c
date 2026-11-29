@@ -38,6 +38,7 @@
 #include "mp4.h"
 #include "link_stats.h"
 #include "net.h"
+#include "netip_ctl.h"
 #include "netip_proto.h"
 #include "overscan.h"
 #include "picture.h"
@@ -3232,6 +3233,60 @@ static void test_ai_push_pair(void)
     free(crop);
 }
 
+/* ---- a NETIP control connection's reading (netip_ctl.c) --------------------------------- */
+
+/* One NETIP message, header and body, into `out`; its length. */
+static size_t netip_msg(uint8_t *out, int msgid, uint8_t total, uint8_t cur, const char *body, uint32_t len)
+{
+    netip_hdr_t h = { .session = 0x77, .total = total, .cur = cur, .msgid = (uint16_t)msgid, .len = len };
+    netip_hdr_put(out, &h);
+    if (body) memcpy(out + NETIP_HDR_LEN, body, len);
+    return NETIP_HDR_LEN + (body ? len : 0);
+}
+
+static void test_netip_ctl(void)
+{
+    /* The length check without the sum that wraps: on a 32-bit board
+     * 1 + 0xFFFFFFFF is 0, and a 0-byte buffer took 4 GiB of the camera's
+     * bytes. The sizes as size_t's limits make the same wrap here. */
+    CHECK(netip_len_fits(0, 100, 256) && netip_len_fits(156, 100, 256) && !netip_len_fits(157, 100, 256),
+          "fits: up to the limit");
+    CHECK(!netip_len_fits(1, 0xFFFFFFFFu, 256u << 10), "a length near 4 GiB after a fragment");
+    CHECK(!netip_len_fits(SIZE_MAX, 1, 256u << 10) && !netip_len_fits(SIZE_MAX - 9, 10, SIZE_MAX - 5),
+          "a sum that wraps is not room");
+
+    int sv[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) < 0) return;
+    netip_ctl_t c;
+    char err[128];
+    CHECK(netip_ctl_init(&c, "netip://admin:@cam/", NULL, err, sizeof err) == 0, "init: %s", err);
+    c.fd = sv[0];
+    static uint8_t m[8192];
+    /* A keepalive's answer cut by TCP: its header and part of its body
+     * are dropped now, the rest when the next call reads. */
+    static const char ka[] = "{ \"Name\" : \"KeepAlive\", \"Ret\" : 100, \"SessionID\" : \"0x00000077\" }\n";
+    size_t n = netip_msg(m, NETIP_KEEPALIVE + 1, 0, 0, ka, (uint32_t)strlen(ka));
+    if (write(sv[1], m, NETIP_HDR_LEN + 7) != NETIP_HDR_LEN + 7) return;
+    CHECK(netip_ctl_drain(&c, err, sizeof err) == 0 && c.fd >= 0, "drained a part: %s", err);
+    if (write(sv[1], m + NETIP_HDR_LEN + 7, n - NETIP_HDR_LEN - 7) < 0) return;
+    static const char ans[] = "{ \"Name\" : \"x\", \"Ret\" : 100 }\n";
+    n = netip_msg(m, NETIP_CONFIG_GET + 1, 0, 0, ans, (uint32_t)strlen(ans));
+    if (write(sv[1], m, n) != (ssize_t)n) return;
+    cJSON *doc = netip_ctl_call(&c, NETIP_CONFIG_GET, "{}", err, sizeof err);
+    CHECK(doc && netip_ctl_ret(doc) == 100, "the answer after a keepalive's split reply: %s", doc ? "" : err);
+    cJSON_Delete(doc);
+    /* A split one whose second header says almost 4 GiB: refused, the
+     * connection dropped, nothing written past a buffer. */
+    n = netip_msg(m, NETIP_CONFIG_GET + 1, 2, 0, "{", 1);
+    n += netip_msg(m + n, NETIP_CONFIG_GET + 1, 2, 1, NULL, 0xFFFFFFFFu);
+    memset(m + n, 'x', 4096);
+    if (write(sv[1], m, n + 4096) != (ssize_t)(n + 4096)) return;
+    doc = netip_ctl_call(&c, NETIP_CONFIG_GET, "{}", err, sizeof err);
+    CHECK(!doc && c.fd < 0, "a length past the answer's limit: refused (%s)", err);
+    cJSON_Delete(doc);
+    close(sv[1]);
+}
+
 static void test_netip_server_proto(void)
 {
     /* The header. */
@@ -5763,6 +5818,7 @@ int main(int argc, char **argv)
     test_channel_aspect();
     test_netip_title_parse();
     test_netip_server_proto();
+    test_netip_ctl();
     test_channel_stream_states();
     test_camera_slots();
     test_fail_kinds();

@@ -61,6 +61,10 @@ typedef struct {
 void netip_hdr_put(uint8_t out[NETIP_HDR_LEN], const netip_hdr_t *h);
 /* 0, or -1 when it does not start with 0xFF. */
 int  netip_hdr_get(const uint8_t in[NETIP_HDR_LEN], netip_hdr_t *h);
+/* Whether a body of `len` bytes (the header's, the peer's word) still
+ * fits after the `have` bytes already taken, `max` in all. Not have +
+ * len <= max: with a 32-bit size_t a length near 4 GiB wraps that sum. */
+int  netip_len_fits(size_t have, uint32_t len, size_t max);
 
 /* The frame header for an access unit of `len` bytes: an I-frame (`key`)
  * says the codec, the picture's size and fps and the time `t` (local),

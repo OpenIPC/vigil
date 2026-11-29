@@ -430,6 +430,32 @@ static void test_mp4_audio(void)
     mp4_buf_free(&b);
     mp4_buf_free(&e);
 
+    /* A damaged chunk's header: the sound's mdhd cut to 24 bytes and said
+     * to be version 1, whose timescale is at 28 (an 8-byte free box after
+     * it keeps the boxes around whole). Refused, not read past its end. */
+    CHECK(mp4_init_av(&b, &t, &alaw, -1, 0) == 0, "an init with G.711");
+    mp4_acodec_t ac;
+    unsigned rate = 0;
+    vg_audio_info_t ai;
+    CHECK(mp4_init_audio(b.p, b.len, &ac, &rate, NULL, 0) == 0 && rate == 8000 &&
+              mp4_init_audio_info(b.p, b.len, &ai) == 0 && ai.rate == 8000, "its sound: 8 kHz (%u)", rate);
+    uint8_t *mdhd = NULL;
+    for (size_t i = 4; i + 28 <= b.len; ++i)
+        if (!memcmp(b.p + i, "mdhd", 4) && b.p[i - 4] == 0 && b.p[i - 1] == 32 && b.p[i + 4] == 0 &&
+            b.p[i + 16] == 0 && b.p[i + 17] == 0 && b.p[i + 18] == 0x1f && b.p[i + 19] == 0x40)
+            mdhd = b.p + i - 4;          /* version 0, 32 bytes, timescale 8000 */
+    CHECK(mdhd != NULL, "the sound's mdhd");
+    if (mdhd) {
+        static const uint8_t cut[8] = { 0, 0, 0, 24, 'm', 'd', 'h', 'd' }, fr[8] = { 0, 0, 0, 8, 'f', 'r', 'e', 'e' };
+        memcpy(mdhd, cut, 8);
+        mdhd[8] = 1;
+        memcpy(mdhd + 24, fr, 8);
+        rate = 0;
+        CHECK(mp4_init_audio(b.p, b.len, &ac, &rate, NULL, 0) < 0 && mp4_init_audio_info(b.p, b.len, &ai) < 0,
+              "a short version-1 mdhd: no sound (not a timescale from the next box: %u)", rate);
+    }
+    mp4_buf_free(&b);
+
     /* moof without sound is as before; with, both trafs */
     mp4_sample_t v[2] = { { 1000, 3600, MP4_SYNC, 0 }, { 200, 3600, MP4_NON_SYNC, 0 } };
     mp4_sample_t a[3] = { { 100, 1024, 0, 0 }, { 110, 1024, 0, 0 }, { 120, 1024, 0, 0 } };
