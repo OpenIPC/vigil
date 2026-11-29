@@ -26,6 +26,7 @@ import sys
 import tempfile
 import threading
 import time
+from test_ports import free_port                  # noqa: E402  one registry for parallel ctest
 
 try:
     from PIL import Image
@@ -239,14 +240,6 @@ class Viewer(threading.Thread):
 
 
 # ---- the test --------------------------------------------------------------------------------------
-
-def free_port():
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    p = s.getsockname()[1]
-    s.close()
-    return p
-
 
 def crypt_hash(pw):
     out = subprocess.run(["openssl", "passwd", "-6", pw], capture_output=True, text=True)

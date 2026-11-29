@@ -14,7 +14,9 @@
 set -u
 VIGILD=$1 CLIP=$2 MODE=${3:-ok}
 HERE=$(cd "$(dirname "$0")" && pwd)
-PORT=$((20000 + $$ % 20000))
+# A port no other test has (test_ports.py); one from the PID could be one
+# another test was just given under parallel ctest.
+PORT=$(python3 "$HERE/test_ports.py")
 # In the build tree, not /tmp: recordings need a disk (tmpfs is refused),
 # and allow_rootfs lets the build tree be on the root filesystem.
 TMP=$(mktemp -d "$PWD/vigil-test.XXXXXX")

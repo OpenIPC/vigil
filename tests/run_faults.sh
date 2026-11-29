@@ -10,7 +10,9 @@
 set -u
 VIGILD=$1 CLIP=$2 CASE=$3
 HERE=$(cd "$(dirname "$0")" && pwd)
-PORT=$((20000 + $$ % 20000))
+# A port no other test has (test_ports.py); one from the PID could be one
+# another test was just given under parallel ctest.
+PORT=$(python3 "$HERE/test_ports.py")
 TMP=$(mktemp -d)
 SRV=
 trap '[ -n "$SRV" ] && kill $SRV 2>/dev/null; rm -rf "$TMP"' EXIT

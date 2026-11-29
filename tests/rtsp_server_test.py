@@ -22,6 +22,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from test_ports import free_port                  # noqa: E402  one registry for parallel ctest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 # openssl passwd -6 -salt vigiltestsalt secret
@@ -41,14 +42,6 @@ def check(cond, what):
 
 def md5(s):
     return hashlib.md5(s.encode()).hexdigest()
-
-
-def free_port():
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
 
 
 class Rtsp:
