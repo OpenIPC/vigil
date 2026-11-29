@@ -18,4 +18,14 @@ int  hal_dec_send(int ch, const vg_au_t *au);
 void hal_dec_reset(int ch);
 void hal_dec_close(int ch);
 
+/* What the decoders take now (Operation -> Status): decoders open and the
+ * most the platform runs at once (0: not known), and the media memory they
+ * come from, where the platform has a heap of its own for them (bytes;
+ * -1: none, or not known). Any thread; cheap (a /proc read at most). */
+typedef struct {
+    int       open, max;
+    long long heap_free, heap_total;
+} hal_dec_stats_t;
+void hal_dec_stats(hal_dec_stats_t *out);
+
 #endif /* HAL_DECODER_H */

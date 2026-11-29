@@ -19,4 +19,10 @@ const ui_vbackup_t *ui_vbackup_model(void);
 struct ui_logs_src;
 const struct ui_logs_src *ui_logs_bridge(void);
 
+/* Operation -> Status (ui_status_bridge.c): the sampling thread, from
+ * vigild's start to its end, and ui_model_t.status. */
+void ui_status_start(void);
+void ui_status_stop(void);
+int  ui_status_get(ui_status_t *out);
+
 #endif /* UI_BRIDGE_H */

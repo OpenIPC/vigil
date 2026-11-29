@@ -89,6 +89,7 @@ _Static_assert(MAX_CH <= MI_DISP_INPUTPORT_MAX, "one input port per channel");
  * with the first decoder), and an estimate per decoder (dec_footprint).
  */
 #define MMA_PROC        "/proc/mi_modules/mi_sys_mma/mma_heap_name0"
+#define VDEC_PROC       "/proc/mi_modules/mi_vdec/mi_vdec0"
 #define MMA_RESERVE     (4ull << 20)
 #define SEND_TIMEOUT_MS 20
 #define SEND_TRIES      5           /* ~100 ms while the decoder catches up */
@@ -696,6 +697,73 @@ static long long mma_avail(void)
             r = (long long)avail;
     fclose(f);
     return r;
+}
+
+/* The heap's length, or -1 (the same line as mma_avail's). */
+static long long mma_total(void)
+{
+    FILE *f = fopen(MMA_PROC, "r");
+    if (!f) return -1;
+    char line[256], name[64];
+    unsigned long long base, len, avail;
+    long long r = -1;
+    while (r < 0 && fgets(line, sizeof line, f))
+        if (sscanf(line, " %63s %llx %llx %llx", name, &base, &len, &avail) == 4 &&
+            !strncmp(name, "mma_heap", 8))
+            r = (long long)len;
+    fclose(f);
+    return r;
+}
+
+/* mi_vdec's MaxChnNum as its /proc file shows it, or 0: "MaxChnNum 4" (or
+ * ":", "=") on a line, or a line of headings with MaxChnNum among them and
+ * the values on the next. Read until found: the module may load late. */
+static int vdec_max_proc(void)
+{
+    static int found;
+    if (found) return found;
+    FILE *f = fopen(VDEC_PROC, "r");
+    if (!f) return 0;
+    char line[512], prev[512] = "";
+    while (!found && fgets(line, sizeof line, f)) {
+        char *k = strstr(line, "MaxChnNum");
+        if (k) {
+            char *v = k + 9;
+            while (*v == ' ' || *v == ':' || *v == '=' || *v == '\t') ++v;
+            if (*v >= '0' && *v <= '9') {
+                found = atoi(v);
+                break;
+            }
+            snprintf(prev, sizeof prev, "%s", line);
+            continue;
+        }
+        if (prev[0]) {
+            /* The column of MaxChnNum in the headings, its value below. */
+            int col = 0, want = -1;
+            char *sp;
+            for (char *t = strtok_r(prev, " \t\r\n", &sp); t; t = strtok_r(NULL, " \t\r\n", &sp), ++col)
+                if (!strcmp(t, "MaxChnNum")) want = col;
+            col = 0;
+            for (char *t = strtok_r(line, " \t\r\n", &sp); t && want >= 0; t = strtok_r(NULL, " \t\r\n", &sp), ++col)
+                if (col == want && *t >= '0' && *t <= '9') found = atoi(t);
+            prev[0] = 0;
+        }
+    }
+    fclose(f);
+    return found;
+}
+
+void hal_dec_stats(hal_dec_stats_t *out)
+{
+    int learned = vdec_max_proc();
+    pthread_mutex_lock(&g_lock);
+    out->open = g_open;
+    /* What a refusal taught (vdec_make), else the module's word, else the
+     * most it ever takes. */
+    out->max = g_vdec_ids < VDEC_IDS ? g_vdec_ids : learned > 0 && learned < VDEC_IDS ? learned : g_vdec_ids;
+    pthread_mutex_unlock(&g_lock);
+    out->heap_free = mma_avail();
+    out->heap_total = mma_total();
 }
 
 /* With no decoder open: what the decoders may have between them. */

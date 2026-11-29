@@ -27,6 +27,7 @@ int  hal_dec_open(int ch, vg_codec_t codec, const vg_stream_info_t *si) { (void)
 int  hal_dec_send(int ch, const vg_au_t *au) { (void)ch; (void)au; return -1; }
 void hal_dec_reset(int ch) { (void)ch; }
 void hal_dec_close(int ch) { (void)ch; }
+void hal_dec_stats(hal_dec_stats_t *out) { *out = (hal_dec_stats_t){ 0, 0, -1, -1 }; }
 
 int  hal_cap_start(int in, int ch, hal_cap_cb cb, void *user) { (void)in; (void)ch; (void)cb; (void)user; return -1; }
 void hal_cap_stop(int in) { (void)in; }

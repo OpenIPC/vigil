@@ -228,6 +228,16 @@ void hal_dec_close(int ch)
     pthread_mutex_unlock(&g_lock);
 }
 
+/* A VDEC per channel, each with its private picture pool in the MMZ
+ * (sized by the SPS): no separate heap to count here. */
+void hal_dec_stats(hal_dec_stats_t *out)
+{
+    *out = (hal_dec_stats_t){ 0, MAX_CH, -1, -1 };
+    pthread_mutex_lock(&g_lock);
+    for (int i = 0; i < MAX_CH; ++i) out->open += g_ch[i].codec != VG_CODEC_NONE;
+    pthread_mutex_unlock(&g_lock);
+}
+
 int hal_dec_open(int ch, vg_codec_t codec, const vg_stream_info_t *si)
 {
     if (ch < 0 || ch >= MAX_CH || codec == VG_CODEC_NONE) return -1;
