@@ -136,18 +136,46 @@ static void unlink_at(const char *path)
     unlink(sys_path(p, sizeof p, path));
 }
 
-/* A client a vigild before this one left running: its pid file, and the
- * process is a camex. */
+/* When process `pid` started (/proc/<pid>/stat's 22nd field, clock ticks
+ * after boot): with the pid, which process it is. 0 when not known. */
+static unsigned long long started_at(long pid)
+{
+    char p[64], buf[1024];
+    snprintf(p, sizeof p, "/proc/%ld/stat", pid);
+    if (sys_read(p, buf, sizeof buf) <= 0) return 0;
+    const char *f = strrchr(buf, ')');      /* past the name, which may hold spaces and ')' */
+    if (!f) return 0;
+    ++f;
+    for (int k = 3; k <= 22; ++k) {         /* the state is the 3rd */
+        while (*f == ' ') ++f;
+        if (!*f) return 0;
+        if (k == 22) return strtoull(f, NULL, 10);
+        while (*f && *f != ' ') ++f;
+    }
+    return 0;
+}
+
+/* A client a vigild before this one left running: its pid file names it
+ * and when it started, and that process is still a camex. A pid alone is
+ * not enough: the client may have ended and its pid gone to another
+ * camex since (a pid file in /tmp outlives its process when vigild was
+ * killed). */
 static void stop_leftover(int i)
 {
-    char pf[64], buf[32], comm[64];
+    char pf[64], buf[64], comm[64];
     file_of(i, "pid", pf, sizeof pf);
-    long pid = sys_read(pf, buf, sizeof buf) > 0 ? strtol(buf, NULL, 10) : 0;
+    long pid = 0;
+    unsigned long long t0 = 0;
+    if (sys_read(pf, buf, sizeof buf) <= 0 || sscanf(buf, "%ld %llu", &pid, &t0) != 2) pid = 0;
     unlink_at(pf);
-    if (pid <= 1) return;
+    if (pid <= 1 || !t0) return;
     char cp[64];
     snprintf(cp, sizeof cp, "/proc/%ld/comm", pid);
     if (strcmp(sys_read_line(cp, comm, sizeof comm), "camex") != 0) return;
+    if (started_at(pid) != t0) {
+        vg_log("p2p: pid %ld is not the camex client the vigild before started: left running", pid);
+        return;
+    }
     vg_log("p2p: stopping the camex client (pid %ld) left by the vigild before", pid);
     kill((pid_t)pid, SIGTERM);
     for (int k = 0; k < STOP_MS / 100 && kill((pid_t)pid, 0) == 0; ++k) {
@@ -361,9 +389,9 @@ static void start(int i, slot_t *s, const char *bin, long long now)
     s->up_at = 0;
     s->message[0] = 0;
     set_state(s, P2P_CONNECTING);
-    char pf[64], txt[24], werr[200];
+    char pf[64], txt[48], werr[200];
     file_of(i, "pid", pf, sizeof pf);
-    snprintf(txt, sizeof txt, "%d\n", (int)pid);
+    snprintf(txt, sizeof txt, "%d %llu\n", (int)pid, started_at(pid));
     if (sys_write(pf, txt, strlen(txt), 0644, werr, sizeof werr) < 0) vg_log("p2p: %s", werr);
     vg_log("p2p: %s: camex started (pid %d), server %s:%d", c->name, (int)pid, c->server, c->port);
 }

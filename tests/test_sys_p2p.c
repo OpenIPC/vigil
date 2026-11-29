@@ -240,14 +240,37 @@ static void test_fake(void)
         execlp("sleep", "sleep", "30", (char *)NULL);
         _exit(127);
     }
-    char txt[32], comm[64];
-    snprintf(txt, sizeof txt, "%d\n", (int)old);
+    char txt[64], comm[64], stat[64], line[160];
+    snprintf(txt, sizeof txt, "%d 4242\n", (int)old);
     fake_file("/tmp/vigil-p2p-5.pid", txt);
     snprintf(comm, sizeof comm, "/proc/%d/comm", (int)old);
     fake_file(comm, "camex\n");
+    /* when it started: the 22nd field, after a name with a space and ')' */
+    snprintf(stat, sizeof stat, "/proc/%d/stat", (int)old);
+    snprintf(line, sizeof line, "%d (camex) x) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 4242 0 0\n", (int)old);
+    fake_file(stat, line);
+    /* Another camex where a stale pid file's process was: its pid, not
+     * its start. Left running. (Slot 4: the leftovers are looked at in
+     * order, so it is done once slot 5's is gone.) */
+    pid_t other = fork();
+    if (other == 0) {
+        execlp("sleep", "sleep", "30", (char *)NULL);
+        _exit(127);
+    }
+    snprintf(txt, sizeof txt, "%d 4141\n", (int)other);
+    fake_file("/tmp/vigil-p2p-4.pid", txt);
+    snprintf(comm, sizeof comm, "/proc/%d/comm", (int)other);
+    fake_file(comm, "camex\n");
+    snprintf(stat, sizeof stat, "/proc/%d/stat", (int)other);
+    snprintf(line, sizeof line, "%d (camex) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 5151 0 0\n", (int)other);
+    fake_file(stat, line);
     put("[]");
     CHECK(mgmt_p2p_init() == 0, "started again");
     CHECK(gone(old), "the client left behind stopped");
+    CHECK(kill(other, 0) == 0 && waitpid(other, NULL, WNOHANG) == 0 && !fake_exists("/tmp/vigil-p2p-4.pid"),
+          "another camex at a stale pid file's pid: left running, the file gone");
+    kill(other, SIGKILL);
+    waitpid(other, NULL, 0);
     mgmt_p2p_shutdown();
     unsetenv("FAKE_CAMEX_DIR");
     fake_done();
