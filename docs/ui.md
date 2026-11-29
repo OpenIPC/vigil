@@ -960,9 +960,11 @@ cameras permission; without it the page says so.
 **Event search.** Cameras and kinds as chips (All, or any of them; Other
 is video loss, tamper, alarm input and the rest), a time (the last hour,
 today, yesterday, the last 24 hours, 7 or 30 days), Search: the events,
-newest first, five a page, each with the picture taken when it began
-(`cameras[].snapshot_on_event`) or its kind's icon, when, the camera, the
-kind, how long, and whether it was recorded. A click (or Play) opens
+newest first, five a page, each with its picture, when, the camera, the
+kind, how long, and whether it was recorded. The picture is what the
+camera sent with the detection (`cameras[].ai_push`: the person, the face,
+the plate; else the frame), else the one taken when it began
+(`cameras[].snapshot_on_event`), else the kind's icon. A click (or Play) opens
 PLAYBACK ([above](#playback)) on its camera from `record.pre_s` (5 s)
 before it; **Back up** copies it, from
 those seconds before to `record.post_s` (10 s) after, to the first USB disk
@@ -971,6 +973,17 @@ store's event log, with the alarm log for what the store has not (no disk
 then): `ai_events.h`.
 
 ![AI, Event search](../tests/ui/ai_search.png)
+
+A click on a picture the camera sent opens it larger: the whole frame
+with the target's box drawn on it, the target beside it, and what the
+camera said (the plate, its colour and confidence, the time, the camera,
+its id of the object, its word for the detection, the frame's size);
+**Play** from before it, **Close** (or a click outside, Back). The
+pictures are decoded off the UI thread (`ui_ai_bridge.c`'s worker, as the
+thumbnails), the details read from the images share's day index
+(`ui_ai_t.image`).
+
+![AI, Event search: a person's pictures, larger](../tests/ui/ai_view_person.png)
 
 A licence plate read is an event of its own kind (Plate, under the
 Vehicles chip), its plate beside it.
@@ -982,13 +995,17 @@ above, Search (or Enter in the field). Case, spaces and the alphabet do
 not count: the twelve Cyrillic letters of Russian plates match their
 Latin look-alikes, so `a123` typed on the on-screen keyboard's Latin
 letters finds `А123ВС 77`. The plates, newest first, a page of them, each
-with the picture taken as it was read (`snapshot_on_event`) or the plate
-icon, the plate large, when, the camera, its country and confidence when
-the camera gave them, and whether it was recorded; Play and Back up as
-the event search's (from `record.pre_s` before it).
+with its pictures: the car and the plate side by side as the camera sent
+them (a NETIP camera's AI push), else the picture taken as it was read
+(`snapshot_on_event`), else the plate icon; the plate large, when, the
+camera, its country and confidence when the camera gave them, and whether
+it was recorded; Play and Back up as the event search's (from
+`record.pre_s` before it). A click on the car or the plate opens them
+larger, as above.
 
 ![AI, Licence plates: today's](../tests/ui/ai_plates.png)
 ![AI, Licence plates: a123 finds the Cyrillic and the Latin plate](../tests/ui/ai_plates_match.png)
+![AI, Licence plates: the car and its plate, larger, the plate's box drawn](../tests/ui/ai_view_plate.png)
 
 **Statistics.** Today or the last 24 hours by hour, the last 7 or 30 days
 by day, every camera or one: totals (events, people, vehicles, motion),

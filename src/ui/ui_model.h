@@ -936,6 +936,8 @@ typedef struct {
     int       recorded, from_log;
     char      snapshot[64];         /* its picture (a snapshot file's name); "" none */
     char      plate[32];            /* kind 12, a licence plate: as the screen draws it; "" */
+    unsigned long long img;         /* the pictures the camera sent with it (ui_ai_t.image); 0 none */
+    int       img_pics;             /* UI_AI_PIC_* among them */
 } ui_ai_event_t;
 
 /* A licence plate found again: cameras 1-based, times Unix seconds, the
@@ -949,7 +951,26 @@ typedef struct {
     int       conf;                 /* 0..100; -1 not said */
     int       recorded;
     char      snapshot[64];         /* the picture taken as it was read; "" none */
+    unsigned long long img;         /* the car and the plate the camera sent; 0 none */
+    int       img_pics;
 } ui_ai_plate_t;
+
+/* A detection's pictures the camera sent (the images share): picture
+ * keys "img:<id>:f" (the whole frame) and "img:<id>:t" (the target: the
+ * plate, the person, the face). */
+enum { UI_AI_PIC_FULL = 1, UI_AI_PIC_TARGET = 2 };
+typedef struct {
+    unsigned long long id;
+    long long time_ms;
+    int       cam, type;            /* 1-based; the event kind (12 a plate) */
+    int       pics;                 /* UI_AI_PIC_* */
+    int       full_w, full_h, target_w, target_h;
+    int       box_x, box_y, box_w, box_h;   /* the target in the frame, its pixels; box_w 0 none */
+    int       conf;                 /* 0..100; -1 not said */
+    char      color[8];             /* the plate's: "blue", ...; "" */
+    char      plate[32];            /* as the screen draws it; "" */
+    char      object[24], detect[32];
+} ui_ai_image_t;
 
 #define UI_AI_BUCKETS 96
 typedef struct {
@@ -969,8 +990,9 @@ typedef struct {
     int  (*det_write)(int ch, const ui_det_t *want);
     void (*det_get)(int ch, ui_det_t *out);
     /* A picture: key "live:<ch>" (the camera's picture now, else the
-     * decoder's) or a snapshot file's name, at most max_w x max_h. 1 with
-     * `out`, 0 still coming (ask again), -1 none to be had. */
+     * decoder's), a snapshot file's name, or "img:<id>:f" / "img:<id>:t"
+     * (a detection's frame or target, ui_ai_image_t), at most max_w x
+     * max_h. 1 with `out`, 0 still coming (ask again), -1 none to be had. */
     int  (*picture)(const char *key, int max_w, int max_h, ui_pic_t *out);
     /* Every picture given is forgotten (none of them is shown any more). */
     void (*pictures_drop)(void);
@@ -986,6 +1008,9 @@ typedef struct {
     /* Their counts in buckets of bucket_s (3600, or 86400 from local
      * midnights). 0, or -1. */
     int  (*stats)(unsigned cams, long long from, long long to, int bucket_s, ui_ai_stats_t *out);
+    /* What detection `id` (an event's img) says, its pictures' sizes and
+     * box. 0, or -1. NULL: no images share in this build. */
+    int  (*image)(unsigned long long id, ui_ai_image_t *out);
     /* Play channel `ch` from `t` (Unix s): PLAYBACK (ui_play_open); NULL:
      * no playback screen in this build (the page says so). */
     void (*play)(int ch, long long t);

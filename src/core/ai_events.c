@@ -244,7 +244,7 @@ static int img_find(imgs_t *m, int cam, ai_kind_t k, time_t t, int64_t win_ms, c
     return -1;
 }
 
-static void images(const char *root, ai_event_t *ev, int n)
+void ai_events_images(const char *root, ai_event_t *ev, int n)
 {
     if (!root || !n) return;
     imgs_t m;
@@ -269,7 +269,7 @@ int ai_events_search(const ai_sources_t *src, const ai_query_t *q, ai_event_t *o
     int take = out && max > 0 ? (a.n < max ? a.n : max) : 0;
     for (int i = 0; i < take; ++i) out[i] = a.ev[q->oldest_first ? i : a.n - 1 - i];
     pictures(src->snap_dir, out, take);
-    images(src->img_root, out, take);
+    ai_events_images(src->img_root, out, take);
     free(a.ev);
     return a.n;
 }
@@ -309,7 +309,7 @@ int ai_plates_search(const ai_sources_t *src, const ai_query_t *q, const char *m
     if (ev) {
         int k = total < max ? total : max;
         pictures(src->snap_dir, ev, k);
-        images(src->img_root, ev, k);
+        ai_events_images(src->img_root, ev, k);
         for (int i = 0; i < k; ++i) {
             snprintf(out[i].snapshot, sizeof out[i].snapshot, "%s", ev[i].snapshot);
             out[i].img = ev[i].img;

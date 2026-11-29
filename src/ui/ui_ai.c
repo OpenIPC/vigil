@@ -1284,9 +1284,7 @@ typedef struct {
     ui_set_t      *s;
     int            chans[16], n_chans;
     lv_obj_t      *cam_chip[17], *kind_chip[N_KIND_CHIPS + 1], *range_dd, *count, *list, *prev, *next, *pager;
-    lv_obj_t      *thumb[ROWS_MAX], *thumb_box[ROWS_MAX];
-    lv_image_dsc_t thumb_dsc[ROWS_MAX];
-    int            row_ev[ROWS_MAX], thumb_done[ROWS_MAX];
+    int            row_ev[ROWS_MAX];
     lv_timer_t    *timer;
 } srch_t;
 
@@ -1351,6 +1349,300 @@ static void when_text(long long t, char *out, size_t cap)
     ui_format_datetime(&tm, 1, out, cap);
 }
 
+/* ---- pictures in the results: thumbnails, and the viewer ---------------------------------- */
+
+/* A result's picture: decoded off this thread (AI()->picture), the kind's
+ * icon until then and where there is none. A detection's pictures the
+ * camera sent (img) are clickable: the viewer. */
+typedef struct {
+    lv_obj_t             *box, *img;
+    lv_image_dsc_t        dsc;
+    char                  key[72];
+    int                   w, h, done;
+    const lv_image_dsc_t *icon;
+    uint32_t              color;
+} thumb_t;
+
+static void pic_dsc(lv_image_dsc_t *dsc, const ui_pic_t *p)
+{
+    memset(dsc, 0, sizeof *dsc);
+    dsc->header.magic = LV_IMAGE_HEADER_MAGIC;
+    dsc->header.cf = LV_COLOR_FORMAT_XRGB8888;
+    dsc->header.w = (uint32_t)p->w;
+    dsc->header.h = (uint32_t)p->h;
+    dsc->header.stride = (uint32_t)p->w * 4;
+    dsc->data = (const uint8_t *)p->px;
+    dsc->data_size = (uint32_t)(p->w * p->h * 4);
+}
+
+/* The key of an event's picture: what the camera sent (its target, else
+ * its frame, or `pic` when given), else the snapshot taken; "" none. */
+static void img_key(unsigned long long img, int pics, int pic, char *out, size_t cap)
+{
+    if (!pic) pic = pics & UI_AI_PIC_TARGET ? UI_AI_PIC_TARGET : UI_AI_PIC_FULL;
+    if (img && (pics & pic)) snprintf(out, cap, "img:%llu:%c", img, pic == UI_AI_PIC_FULL ? 'f' : 't');
+    else if (cap) out[0] = 0;
+}
+
+static void thumb_icon(thumb_t *t)
+{
+    lv_obj_center(ui_icon(t->box, t->icon, t->color));
+    t->done = 1;
+}
+
+/* A thumbnail of `w` x `h` in `parent` for `key` ("" none: the icon). */
+static lv_obj_t *thumb_make(thumb_t *t, lv_obj_t *parent, int w, int h, const char *key, const lv_image_dsc_t *icon,
+                            uint32_t color)
+{
+    memset(t, 0, sizeof *t);
+    t->w = w;
+    t->h = h;
+    t->icon = icon;
+    t->color = color;
+    snprintf(t->key, sizeof t->key, "%s", key);
+    t->box = lv_obj_create(parent);
+    ui_plain(t->box);
+    ui_inert(t->box);
+    lv_obj_set_size(t->box, w, h);
+    lv_obj_set_style_bg_color(t->box, UI_C(CHIP), 0);
+    lv_obj_set_style_bg_opa(t->box, LV_OPA_COVER, 0);
+    if (key[0]) {
+        t->img = lv_image_create(t->box);
+        ui_inert(t->img);
+        lv_obj_center(t->img);
+    } else {
+        thumb_icon(t);
+    }
+    return t->box;
+}
+
+static void thumb_poll(thumb_t *t)
+{
+    if (!t->box || t->done || !AI()->picture) return;
+    ui_pic_t p;
+    int rc = AI()->picture(t->key, t->w, t->h, &p);
+    if (rc == 0) return;
+    t->done = 1;
+    if (rc < 0) {
+        thumb_icon(t);
+        return;
+    }
+    pic_dsc(&t->dsc, &p);
+    lv_image_set_src(t->img, &t->dsc);
+    lv_obj_center(t->img);
+}
+
+/* The viewer: a detection's frame with its target's box drawn on it, the
+ * target beside it, and what the camera said. One at a time, on the
+ * popup layer; closed by a click outside, Back or Close. */
+#define VIEW_W100  900                  /* the window at 100 % */
+#define VIEW_FW    UI_PX(560)           /* the frame's room, 16:9 */
+#define VIEW_FH    UI_PX(315)
+#define VIEW_TW    UI_PX(260)           /* the target's */
+#define VIEW_TH    UI_PX(150)
+
+static struct {
+    lv_obj_t      *panel, *full, *target, *fbox, *tbox;
+    lv_image_dsc_t fdsc, tdsc;
+    char           fkey[48], tkey[48];
+    int            fdone, tdone, fw, fh;        /* the frame as shown */
+    ui_ai_image_t  im;
+    lv_timer_t    *timer;
+    int            cam;
+    long long      t;
+} V;
+
+int ui_ai_viewer_open(void) { return V.panel != NULL; }
+
+static void view_poll(lv_timer_t *tm)
+{
+    (void)tm;
+    ui_pic_t p;
+    if (!V.fdone && V.fkey[0]) {
+        int rc = AI()->picture(V.fkey, VIEW_FW, VIEW_FH, &p);
+        if (rc) V.fdone = 1;
+        if (rc > 0) {
+            pic_dsc(&V.fdsc, &p);
+            V.fw = p.w;
+            V.fh = p.h;
+            lv_image_set_src(V.full, &V.fdsc);
+            lv_obj_center(V.full);
+        } else if (rc < 0) {
+            lv_obj_center(ui_label(V.fbox, "The frame cannot be shown", VG_FONT_SM_LV, UI_C(TEXT2)));
+        }
+    }
+    if (!V.tdone && V.tkey[0]) {
+        int rc = AI()->picture(V.tkey, VIEW_TW, VIEW_TH, &p);
+        if (rc) V.tdone = 1;
+        if (rc > 0) {
+            pic_dsc(&V.tdsc, &p);
+            lv_image_set_src(V.target, &V.tdsc);
+            lv_obj_center(V.target);
+        }
+    }
+}
+
+/* The target's box on the frame, in the frame's pixels scaled to what is shown. */
+static void view_box_cb(lv_event_t *e)
+{
+    if (!V.fw || V.im.box_w <= 0 || V.im.full_w <= 0 || V.im.full_h <= 0) return;
+    lv_obj_t *o = lv_event_get_target(e);
+    lv_area_t a;
+    lv_obj_get_coords(o, &a);
+    long fx = V.im.full_w, fy = V.im.full_h;
+    /* A camera whose box is not in the frame's pixels but in XM's 0..8191. */
+    if (V.im.box_x + V.im.box_w > fx || V.im.box_y + V.im.box_h > fy) fx = fy = 8192;
+    lv_draw_rect_dsc_t d;
+    lv_draw_rect_dsc_init(&d);
+    d.bg_opa = LV_OPA_TRANSP;
+    d.border_color = UI_C(ACCENT);
+    d.border_width = UI_PX(3) > 2 ? UI_PX(3) : 2;
+    d.border_opa = LV_OPA_COVER;
+    lv_area_t b = { a.x1 + (int32_t)(V.im.box_x * (long)V.fw / fx), a.y1 + (int32_t)(V.im.box_y * (long)V.fh / fy),
+                    a.x1 + (int32_t)((V.im.box_x + V.im.box_w) * (long)V.fw / fx),
+                    a.y1 + (int32_t)((V.im.box_y + V.im.box_h) * (long)V.fh / fy) };
+    lv_draw_rect(lv_event_get_layer(e), &d, &b);
+}
+
+static void view_deleted_cb(lv_event_t *e)
+{
+    (void)e;
+    if (V.timer) lv_timer_delete(V.timer);
+    memset(&V, 0, sizeof V);
+}
+
+static void view_close_cb(lv_event_t *e)
+{
+    (void)e;
+    ui_popup_close();
+}
+
+static void view_play_cb(lv_event_t *e)
+{
+    (void)e;
+    int cam = V.cam;
+    long long t = V.t;
+    ui_popup_close();
+    if (!AI()->play) {
+        ui_not_yet("Playback");
+        return;
+    }
+    AI()->play(cam - 1, t - pre_s());
+}
+
+static void view_line(lv_obj_t *col, const char *k, const char *v)
+{
+    if (!v || !v[0]) return;
+    lv_obj_t *r = hbox(col);
+    lv_obj_set_width(r, LV_PCT(100));
+    lv_obj_t *l = ui_label(r, k, VG_FONT_SM_LV, UI_C(TEXT2));
+    lv_obj_set_width(l, UI_PX(96));
+    l = ui_label(r, v, VG_FONT_MD_LV, UI_C(TEXT));
+    lv_obj_set_flex_grow(l, 1);
+    lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
+}
+
+/* Detection `id`'s pictures, larger: `cam` and `t` (s) for Play. */
+static void view_open(unsigned long long id, int cam, long long t)
+{
+    if (!AI()->image || !AI()->picture) return;
+    ui_ai_image_t im;
+    if (AI()->image(id, &im) < 0) {
+        ui_toast(UI_TOAST_WARN, "The pictures of that detection are gone");
+        return;
+    }
+    lv_obj_t *panel = ui_popup_open(NULL, VIEW_W100);
+    if (!panel) return;
+    memset(&V, 0, sizeof V);
+    V.panel = panel;
+    V.im = im;
+    V.cam = cam;
+    V.t = t;
+    img_key(id, im.pics, UI_AI_PIC_FULL, V.fkey, sizeof V.fkey);
+    img_key(id, im.pics, UI_AI_PIC_TARGET, V.tkey, sizeof V.tkey);
+    lv_obj_set_flex_flow(panel, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(panel, VG_SPACE_SM, 0);
+    char when[48], cam_s[48], title[160];
+    when_text(im.time_ms / 1000, when, sizeof when);
+    ui_chan_ref(im.cam - 1, cam_s, sizeof cam_s);
+    const char *tn = im.type > 0 && im.type < UI_BAK_EV_TYPES ? TYPE_NAME[im.type] : "Detection";
+    snprintf(title, sizeof title, "%s   %s   %s%s%s", cam_s, when, tn, im.plate[0] ? " " : "", im.plate);
+    lv_obj_t *head = hbox(panel);
+    lv_obj_set_width(head, LV_PCT(100));
+    ui_icon(head, type_icon(im.type), type_color(im.type));
+    ui_label(head, title, VG_FONT_MD_LV, UI_C(TEXT));
+    lv_obj_t *body = hbox(panel);
+    lv_obj_set_width(body, LV_PCT(100));
+    lv_obj_set_flex_align(body, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+    V.fbox = lv_obj_create(body);
+    ui_plain(V.fbox);
+    lv_obj_set_size(V.fbox, VIEW_FW, VIEW_FH);
+    lv_obj_set_style_bg_color(V.fbox, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(V.fbox, LV_OPA_COVER, 0);
+    if (V.fkey[0]) {
+        V.full = lv_image_create(V.fbox);
+        ui_inert(V.full);
+        lv_obj_add_event_cb(V.full, view_box_cb, LV_EVENT_DRAW_POST, NULL);
+    } else {
+        lv_obj_center(ui_label(V.fbox, "The camera sent no frame", VG_FONT_SM_LV, UI_C(TEXT2)));
+    }
+    lv_obj_t *col = vbox(body);
+    lv_obj_set_flex_grow(col, 1);
+    lv_obj_set_style_pad_row(col, VG_SPACE_XS, 0);
+    V.tbox = lv_obj_create(col);
+    ui_plain(V.tbox);
+    lv_obj_set_size(V.tbox, VIEW_TW, VIEW_TH);
+    lv_obj_set_style_bg_color(V.tbox, UI_C(CHIP), 0);
+    lv_obj_set_style_bg_opa(V.tbox, LV_OPA_COVER, 0);
+    if (V.tkey[0]) {
+        V.target = lv_image_create(V.tbox);
+        ui_inert(V.target);
+    } else {
+        lv_obj_center(ui_label(V.tbox, "No target picture", VG_FONT_SM_LV, UI_C(TEXT2)));
+    }
+    char conf[16] = "", size[48] = "";
+    if (im.conf >= 0) snprintf(conf, sizeof conf, "%d %%", im.conf);
+    view_line(col, "Plate", im.plate);
+    view_line(col, "Colour", im.color);
+    view_line(col, "Confidence", conf);
+    view_line(col, "Time", when);
+    view_line(col, "Camera", cam_s);
+    view_line(col, "Object", im.object);
+    view_line(col, "Detection", im.detect);
+    if (im.full_w) snprintf(size, sizeof size, "%d x %d", im.full_w, im.full_h);
+    view_line(col, "Frame", size);
+    lv_obj_t *btns = hbox(panel);
+    lv_obj_set_width(btns, LV_PCT(100));
+    lv_obj_set_flex_align(btns, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_t *pb = ui_btn(btns, LV_SYMBOL_PLAY, "Play");
+    lv_obj_add_event_cb(pb, view_play_cb, LV_EVENT_CLICKED, NULL);
+    ui_popup_focus_add(pb);
+    lv_obj_t *cb = ui_btn(btns, LV_SYMBOL_CLOSE, "Close");
+    lv_obj_add_event_cb(cb, view_close_cb, LV_EVENT_CLICKED, NULL);
+    ui_popup_focus_add(cb);
+    ui_popup_focus_obj(cb);
+    lv_obj_add_event_cb(panel, view_deleted_cb, LV_EVENT_DELETE, NULL);
+    ui_popup_place(NULL);
+    V.timer = lv_timer_create(view_poll, POLL_MS / 2, NULL);
+    view_poll(V.timer);
+}
+
+/* The thumbnail of a result with pictures: a click opens them. */
+static void thumb_clickable(thumb_t *t, ui_set_t *s, lv_event_cb_t cb, int i)
+{
+    lv_obj_remove_flag(t->box, LV_OBJ_FLAG_EVENT_BUBBLE);
+    lv_obj_add_flag(t->box, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(t->box, LV_OBJ_FLAG_SCROLL_ON_FOCUS);
+    lv_obj_set_style_border_color(t->box, UI_C(ACCENT), LV_STATE_HOVERED);
+    lv_obj_set_style_border_width(t->box, 2, LV_STATE_HOVERED);
+    lv_obj_add_style(t->box, &ui_st_focus, LV_STATE_FOCUSED);
+    lv_obj_set_user_data(t->box, (void *)(intptr_t)i);
+    lv_obj_add_event_cb(t->box, cb, LV_EVENT_CLICKED, NULL);
+    lv_group_add_obj(ui_set_group(s), t->box);
+}
+
+static thumb_t g_ev_thumb[ROWS_MAX];          /* the event search's rows' pictures */
+
 static void results_build(srch_t *k);
 
 static void play_ev(const ui_ai_event_t *ev)
@@ -1408,12 +1700,19 @@ static void do_search(srch_t *k)
 
 static void search_cb(lv_event_t *e) { do_search(lv_event_get_user_data(e)); }
 
+static void ev_view_cb(lv_event_t *e)
+{
+    int i = (int)(intptr_t)lv_obj_get_user_data(lv_event_get_target(e));
+    if (i >= 0 && i < g_q.n && g_q.ev[i].img) view_open(g_q.ev[i].img, g_q.ev[i].cam, g_q.ev[i].time);
+}
+
 static void results_build(srch_t *k)
 {
+    /* The pictures go: the viewer showing one of them first. */
+    if (V.panel) ui_popup_close();
     if (AI()->pictures_drop) AI()->pictures_drop();
     lv_obj_clean(k->list);
-    memset(k->thumb, 0, sizeof k->thumb);
-    memset(k->thumb_done, 0, sizeof k->thumb_done);
+    memset(g_ev_thumb, 0, sizeof g_ev_thumb);
     if (!g_q.searched) {
         lv_label_set_text(k->count, "Choose cameras, kinds and a time, then Search.");
         lv_obj_add_flag(k->pager, LV_OBJ_FLAG_HIDDEN);
@@ -1461,23 +1760,14 @@ static void results_build(srch_t *k)
         lv_obj_set_user_data(row, (void *)(intptr_t)i);
         lv_obj_add_event_cb(row, row_cb, LV_EVENT_CLICKED, k);
         lv_group_add_obj(ui_set_group(k->s), row);
-        /* The picture taken when it began, or the kind's icon. */
-        lv_obj_t *tb = lv_obj_create(row);
-        ui_plain(tb);
-        ui_inert(tb);
-        lv_obj_set_size(tb, THUMB_W, THUMB_H);
-        lv_obj_set_style_bg_color(tb, UI_C(CHIP), 0);
-        lv_obj_set_style_bg_opa(tb, LV_OPA_COVER, 0);
-        k->thumb_box[r] = tb;
-        if (ev->snapshot[0]) {
-            k->thumb[r] = lv_image_create(tb);
-            ui_inert(k->thumb[r]);
-            lv_obj_center(k->thumb[r]);
-        } else {
-            lv_obj_t *ic = ui_icon(tb, type_icon(ev->type), type_color(ev->type));
-            lv_obj_center(ic);
-            k->thumb_done[r] = 1;
-        }
+        /* What the camera sent with it (the plate, the person; else its
+         * frame), else the picture taken when it began, else the kind's
+         * icon. */
+        char key[72];
+        img_key(ev->img, ev->img_pics, 0, key, sizeof key);
+        if (!key[0]) snprintf(key, sizeof key, "%s", ev->snapshot);
+        thumb_make(&g_ev_thumb[r], row, THUMB_W, THUMB_H, key, type_icon(ev->type), type_color(ev->type));
+        if (ev->img && ev->img_pics) thumb_clickable(&g_ev_thumb[r], k->s, ev_view_cb, i);
         lv_obj_t *col = vbox(row);
         ui_inert(col);
         lv_obj_set_flex_grow(col, 1);
@@ -1511,31 +1801,8 @@ static void results_build(srch_t *k)
 
 static void thumbs_cb(lv_timer_t *t)
 {
-    srch_t *k = lv_timer_get_user_data(t);
-    for (int r = 0; r < ROWS && AI()->picture; ++r) {
-        if (!k->thumb[r] || k->thumb_done[r] || k->row_ev[r] < 0) continue;
-        ui_pic_t p;
-        int rc = AI()->picture(g_q.ev[k->row_ev[r]].snapshot, THUMB_W, THUMB_H, &p);
-        if (rc == 0) continue;
-        k->thumb_done[r] = 1;
-        if (rc < 0) {
-            lv_obj_t *ic = ui_icon(k->thumb_box[r], type_icon(g_q.ev[k->row_ev[r]].type),
-                                   type_color(g_q.ev[k->row_ev[r]].type));
-            lv_obj_center(ic);
-            continue;
-        }
-        lv_image_dsc_t *dsc = &k->thumb_dsc[r];
-        memset(dsc, 0, sizeof *dsc);
-        dsc->header.magic = LV_IMAGE_HEADER_MAGIC;
-        dsc->header.cf = LV_COLOR_FORMAT_XRGB8888;
-        dsc->header.w = (uint32_t)p.w;
-        dsc->header.h = (uint32_t)p.h;
-        dsc->header.stride = (uint32_t)p.w * 4;
-        dsc->data = (const uint8_t *)p.px;
-        dsc->data_size = (uint32_t)(p.w * p.h * 4);
-        lv_image_set_src(k->thumb[r], dsc);
-        lv_obj_center(k->thumb[r]);
-    }
+    (void)t;
+    for (int r = 0; r < ROWS; ++r) thumb_poll(&g_ev_thumb[r]);
 }
 
 static lv_obj_t *chip(srch_t *k, lv_obj_t *parent, const char *text, lv_event_cb_t cb)
@@ -1620,7 +1887,9 @@ static void srch_close(void *st)
     if (g_srch == k) g_srch = NULL;
     if (!k) return;
     if (k->timer) lv_timer_delete(k->timer);
+    if (V.panel) ui_popup_close();
     if (AI() && AI()->pictures_drop) AI()->pictures_drop();
+    memset(g_ev_thumb, 0, sizeof g_ev_thumb);
     free(k);
 }
 
@@ -1639,11 +1908,12 @@ typedef struct {
     ui_set_t      *s;
     int            chans[16], n_chans;
     lv_obj_t      *ta, *cam_chip[17], *range_dd, *count, *list, *pager;
-    lv_obj_t      *thumb[ROWS_MAX], *thumb_box[ROWS_MAX];
-    lv_image_dsc_t thumb_dsc[ROWS_MAX];
-    int            row_pl[ROWS_MAX], thumb_done[ROWS_MAX];
+    int            row_pl[ROWS_MAX];
     lv_timer_t    *timer;
 } plates_t;
+
+/* Each row's pictures: the car (or the one picture) and its plate. */
+static thumb_t g_pl_thumb[ROWS_MAX][2];
 
 static void pl_build(plates_t *k);
 
@@ -1720,12 +1990,18 @@ static void pl_page_cb(lv_event_t *e)
     pl_build(k);
 }
 
+static void pl_view_cb(lv_event_t *e)
+{
+    int i = (int)(intptr_t)lv_obj_get_user_data(lv_event_get_target(e));
+    if (i >= 0 && i < g_p.n && g_p.pl[i].img) view_open(g_p.pl[i].img, g_p.pl[i].cam, g_p.pl[i].time);
+}
+
 static void pl_build(plates_t *k)
 {
+    if (V.panel) ui_popup_close();
     if (AI()->pictures_drop) AI()->pictures_drop();
     lv_obj_clean(k->list);
-    memset(k->thumb, 0, sizeof k->thumb);
-    memset(k->thumb_done, 0, sizeof k->thumb_done);
+    memset(g_pl_thumb, 0, sizeof g_pl_thumb);
     for (int r = 0; r < ROWS_MAX; ++r) k->row_pl[r] = -1;
     lv_obj_add_flag(k->pager, LV_OBJ_FLAG_HIDDEN);
     if (!g_p.searched) {
@@ -1770,20 +2046,18 @@ static void pl_build(plates_t *k)
         lv_obj_set_user_data(row, (void *)(intptr_t)i);
         lv_obj_add_event_cb(row, pl_play_cb, LV_EVENT_CLICKED, k);
         lv_group_add_obj(ui_set_group(k->s), row);
-        lv_obj_t *tb = lv_obj_create(row);
-        ui_plain(tb);
-        ui_inert(tb);
-        lv_obj_set_size(tb, THUMB_W, THUMB_H);
-        lv_obj_set_style_bg_color(tb, UI_C(CHIP), 0);
-        lv_obj_set_style_bg_opa(tb, LV_OPA_COVER, 0);
-        k->thumb_box[r] = tb;
-        if (p->snapshot[0]) {
-            k->thumb[r] = lv_image_create(tb);
-            ui_inert(k->thumb[r]);
-            lv_obj_center(k->thumb[r]);
-        } else {
-            lv_obj_center(ui_icon(tb, &ui_icon_nav_plates, VG_COLOR_EV_VEHICLE));
-            k->thumb_done[r] = 1;
+        /* The car and its plate, as the camera sent them, side by side;
+         * else the picture taken as it was read; else the icon. */
+        char key[72];
+        int both = p->img && (p->img_pics & UI_AI_PIC_FULL) && (p->img_pics & UI_AI_PIC_TARGET);
+        img_key(p->img, p->img_pics, both ? UI_AI_PIC_FULL : 0, key, sizeof key);
+        if (!key[0]) snprintf(key, sizeof key, "%s", p->snapshot);
+        thumb_make(&g_pl_thumb[r][0], row, THUMB_W, THUMB_H, key, &ui_icon_nav_plates, VG_COLOR_EV_VEHICLE);
+        if (p->img && p->img_pics) thumb_clickable(&g_pl_thumb[r][0], k->s, pl_view_cb, i);
+        if (both) {
+            img_key(p->img, p->img_pics, UI_AI_PIC_TARGET, key, sizeof key);
+            thumb_make(&g_pl_thumb[r][1], row, THUMB_W, THUMB_H, key, &ui_icon_nav_plates, VG_COLOR_EV_VEHICLE);
+            thumb_clickable(&g_pl_thumb[r][1], k->s, pl_view_cb, i);
         }
         lv_obj_t *col = vbox(row);
         ui_inert(col);
@@ -1813,29 +2087,9 @@ static void pl_build(plates_t *k)
 
 static void pl_thumbs_cb(lv_timer_t *t)
 {
-    plates_t *k = lv_timer_get_user_data(t);
-    for (int r = 0; r < ROWS && AI()->picture; ++r) {
-        if (!k->thumb[r] || k->thumb_done[r] || k->row_pl[r] < 0) continue;
-        ui_pic_t p;
-        int rc = AI()->picture(g_p.pl[k->row_pl[r]].snapshot, THUMB_W, THUMB_H, &p);
-        if (rc == 0) continue;
-        k->thumb_done[r] = 1;
-        if (rc < 0) {
-            lv_obj_center(ui_icon(k->thumb_box[r], &ui_icon_nav_plates, VG_COLOR_EV_VEHICLE));
-            continue;
-        }
-        lv_image_dsc_t *dsc = &k->thumb_dsc[r];
-        memset(dsc, 0, sizeof *dsc);
-        dsc->header.magic = LV_IMAGE_HEADER_MAGIC;
-        dsc->header.cf = LV_COLOR_FORMAT_XRGB8888;
-        dsc->header.w = (uint32_t)p.w;
-        dsc->header.h = (uint32_t)p.h;
-        dsc->header.stride = (uint32_t)p.w * 4;
-        dsc->data = (const uint8_t *)p.px;
-        dsc->data_size = (uint32_t)(p.w * p.h * 4);
-        lv_image_set_src(k->thumb[r], dsc);
-        lv_obj_center(k->thumb[r]);
-    }
+    (void)t;
+    for (int r = 0; r < ROWS; ++r)
+        for (int j = 0; j < 2; ++j) thumb_poll(&g_pl_thumb[r][j]);
 }
 
 static void *plates_open(ui_set_t *s, lv_obj_t *pane)
@@ -1914,7 +2168,9 @@ static void plates_close(void *st)
     plates_t *k = st;
     if (!k) return;
     if (k->timer) lv_timer_delete(k->timer);
+    if (V.panel) ui_popup_close();
     if (AI() && AI()->pictures_drop) AI()->pictures_drop();
+    memset(g_pl_thumb, 0, sizeof g_pl_thumb);
     free(k);
 }
 

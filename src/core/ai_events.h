@@ -80,6 +80,11 @@ void ai_sources_img(ai_sources_t *src, char *img, size_t cap);
  * them into `out` (may be NULL to count). How many there are, or -1. */
 int ai_events_search(const ai_sources_t *src, const ai_query_t *q, ai_event_t *out, int max);
 
+/* Each of `ev` (time, cam, type, dur_ms and plate set) given the
+ * pictures its camera sent with it from the images share `root` (img,
+ * img_pics; NULL root: none). */
+void ai_events_images(const char *root, ai_event_t *ev, int n);
+
 /* A licence plate found again (the store's plates' log). */
 typedef struct {
     time_t time;
