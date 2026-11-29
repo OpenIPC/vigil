@@ -108,6 +108,11 @@ void hal_dec_close(int ch)
     __atomic_store_n(&g_fdec[ch].open, 0, __ATOMIC_SEQ_CST);
     __atomic_add_fetch(&g_fdec[ch].closes, 1, __ATOMIC_SEQ_CST);
 }
+void hal_dec_stats(hal_dec_stats_t *out)
+{
+    *out = (hal_dec_stats_t){ 0, 16, 96ll << 20, 160ll << 20 };
+    for (int i = 0; i < 16; ++i) out->open += __atomic_load_n(&g_fdec[i].open, __ATOMIC_SEQ_CST);
+}
 /* Where the platform was told to put each decoder's picture (playback's
  * tiles, for the screenshots' made-up video). */
 static vg_rect_t g_htile[16];
