@@ -787,7 +787,7 @@ void ui_ptz_open(lv_obj_t *scr, int ch, void (*on_close)(void))
     lv_obj_set_flex_align(h, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     ui_label(h, "PTZ", VG_FONT_LG_LV, UI_C(ACCENT));
     char name[64];
-    ui_chan_title(ch, name, sizeof name);
+    ui_chan_ref(ch, name, sizeof name);
     P.title = ui_label(h, name, VG_FONT_MD_LV, UI_C(TEXT));
     lv_obj_set_style_margin_left(P.title, VG_SPACE_SM, 0);
     lv_label_set_long_mode(P.title, LV_LABEL_LONG_DOT);

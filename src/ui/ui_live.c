@@ -1106,7 +1106,7 @@ static void snap_poll_cb(lv_timer_t *t)
             ++left;
             continue;
         }
-        ui_chan_title(g_snap[i].ch, who, sizeof who);
+        ui_chan_ref(g_snap[i].ch, who, sizeof who);
         if (rc > 0) ui_toast(UI_TOAST_OK, "%s: snapshot saved (%s)", who, msg);
         else ui_toast(UI_TOAST_BAD, "%s: no snapshot: %s", who, rc == 0 ? "no answer" : msg);
         g_snap[i].id = 0;
@@ -1121,7 +1121,7 @@ static void snapshot_now(void *arg)
 {
     int ch = (int)(intptr_t)arg;
     char who[40];
-    ui_chan_title(ch, who, sizeof who);
+    ui_chan_ref(ch, who, sizeof who);
     if (ch < 0 || ch >= n_channels() || !ui_channel(ch)->configured) {
         ui_toast(UI_TOAST_WARN, "No camera to take a snapshot of");
         return;
@@ -1936,7 +1936,7 @@ static void talk_refresh(void)
     uint32_t border = VG_COLOR_LINE, icon = VG_COLOR_TEXT;
     int meter = 0;
     char cam[48];
-    ui_chan_title(ch, cam, sizeof cam);
+    ui_chan_ref(ch, cam, sizeof cam);
     if (t.state == UI_TALK_TALKING) {
         lv_label_set_text_fmt(L.talk_text, "Talking to %s%s%s%s: %s", cam, t.codec[0] ? " (" : "", t.codec,
                               t.codec[0] ? ")" : "", L.talk_latched ? "click or T to stop" : "let go to stop");
@@ -2059,7 +2059,7 @@ static void event_toast(const ui_event_t *ev)
     } else if (count > 1) {
         snprintf(text, sizeof text, "%d cameras: %s", count, t);
     } else {
-        ui_chan_title(ev->ch - 1, who, sizeof who);
+        ui_chan_ref(ev->ch - 1, who, sizeof who);
         snprintf(text, sizeof text, "%s: %s", who, t);
     }
     ui_toast_event(kind, t, text);
@@ -2127,7 +2127,7 @@ void ui_live_alarm(const ui_alarm_note_t *n)
     }
     char text[160], who[40], key[24];
     if (n->ch >= 0) {
-        ui_chan_title(n->ch, who, sizeof who);
+        ui_chan_ref(n->ch, who, sizeof who);
         snprintf(text, sizeof text, "%s: %s", who, n->text);
     } else {
         snprintf(text, sizeof text, "%s", n->text);

@@ -2233,7 +2233,7 @@ static void test_context_and_full_screen(void)
     CHECK(g_tiles[0].w == W && g_tiles[1].w == 0, "single view shows CAM1");
     push_event(4, "offline");                   /* CAM4 is not on the screen */
     ui_app_refresh();
-    CHECK(find("CAM 4: offline", 1), "toast for a camera off the screen");
+    CHECK(find("CAM4: offline", 1), "toast for a camera off the screen");
     run(VG_DURATION_TOAST + 50);
     push_event(2, "REC waiting for disk");
     push_event(3, "REC waiting for disk");
@@ -2251,11 +2251,11 @@ static void test_context_and_full_screen(void)
     push_event(2, "no decoder");
     push_event(3, "down");
     ui_app_refresh();
-    CHECK(find("Gate: REC failed", 1) && !find("no decoder", 1), "the first toast, one camera");
+    CHECK(find("CAM1: REC failed", 1) && !find("no decoder", 1), "the first toast, one camera");
     run(VG_DURATION_TOAST + 50);
-    CHECK(find("Yard: no decoder", 1), "then the second");
+    CHECK(find("CAM2: no decoder", 1), "then the second");
     run(VG_DURATION_TOAST + 50);
-    CHECK(find("CAM 3: down", 1), "then the third");
+    CHECK(find("CAM3: down", 1), "then the third");
     run(VG_DURATION_TOAST + 50);
     CHECK(!find("down", 1), "all shown");
     /* The page arrows: near the right edge, half way down. */
@@ -4915,7 +4915,7 @@ static void test_alarm_pages(void)
     lv_obj_t *mrow = row_with("Motion");
     click_obj(btn_in(mrow, TR(S_EDIT)));
     run(100);
-    CHECK(find("Motion: Yard", 0) && find("Show full screen", 0) && find("PTZ camera", 0) && find("Armed", 0),
+    CHECK(find("Motion: CAM2", 0) && find("Show full screen", 0) && find("PTZ camera", 0) && find("Armed", 0),
           "the editor: Yard's motion");
     set_switch(switch_in_row("Show full screen"), 1);
     set_switch(switch_in_row("Mail"), 1);
@@ -5033,7 +5033,7 @@ static void test_alarm_pages(void)
     alarm_report_at(ALARM_SRC_MOTION, 1, ALARM_ORIG_CAMERA, ALARM_START, "VideoMotion", t);
     alarm_turn(t);
     CHECK(g_tiles[1].w == W && g_tiles[0].w == 0, "the popup: Yard full screen (%d)", g_tiles[1].w);
-    CHECK(find("Yard: Motion: VideoMotion", 1), "its message");
+    CHECK(find("CAM2: Motion: VideoMotion", 1), "its message");
     CHECK(find("1 alarm on", 0) && btn("Acknowledge (F9)"), "the chip: one alarm, Acknowledge");
     shot("alarm_popup");
     run(c.alarm_actions.popup_secs * 1000 + 200);
@@ -5078,7 +5078,7 @@ static void test_alarm_pages(void)
     run(300);
     click_text("Main menu");
     click_text("ALARM");
-    CHECK(find("Gate", 0) && find("Tamper: VideoBlind", 0) && find("Logins locked out: 192.1", 1) &&
+    CHECK(find("CAM1", 0) && find("Tamper: VideoBlind", 0) && find("Logins locked out: 192.1", 1) &&
               find("on, not armed", 0) && find("acknowledged by screen", 0),
           "Live alarms: tamper and the lockout on, the history");
     shot("alarm_live");
@@ -5561,7 +5561,7 @@ static void test_snapshot_menu(void)
     if (b) click_obj(b);
     CHECK(g_snap_n == n0 + 1 && g_snap_ch[n0] == 1, "toolbar Snapshot: of that tile's camera (CAM2)");
     run(500);
-    CHECK(find("Yard: snapshot saved (ch02_20261126-143205-000_manual.jpg)", 1), "a toast with the file");
+    CHECK(find("CAM2: snapshot saved (ch02_20261126-143205-000_manual.jpg)", 1), "a toast with the file");
     shot("snapshot_toast");
     quiet();
     move_to(300, 500);                          /* CAM3: its camera gives none */
@@ -5581,7 +5581,7 @@ static void test_snapshot_keys(void)
     run(VG_DURATION_DOUBLE_CLICK + 100);
     key(KEY_S);
     run(500);
-    CHECK(g_snap_n == n0 + 1 && g_snap_ch[n0] == 0 && find("Gate: snapshot saved", 1), "S: a snapshot of CAM1");
+    CHECK(g_snap_n == n0 + 1 && g_snap_ch[n0] == 0 && find("CAM1: snapshot saved", 1), "S: a snapshot of CAM1");
     quiet();
     key(KEY_F12);
     run(500);
@@ -7499,6 +7499,30 @@ static void seek_page(uint64_t t)
     click_at(x, TLY0 + 10);
 }
 
+/* PLAYBACK's square for channel `n` (1-based): a 38-pixel button with
+ * just its number (the calendar's days have the same text). */
+static lv_obj_t *play_cam_in(lv_obj_t *o, const char *t)
+{
+    if (lv_obj_check_type(o, &lv_button_class) && lv_obj_get_width(o) == 38 && visible(o)) {
+        lv_obj_t *l = lv_obj_get_child(o, 0);
+        if (l && lv_obj_check_type(l, &lv_label_class) && !strcmp(lv_label_get_text(l), t)) return o;
+    }
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i) {
+        lv_obj_t *r = play_cam_in(lv_obj_get_child(o, (int32_t)i), t);
+        if (r) return r;
+    }
+    return NULL;
+}
+
+static lv_obj_t *play_cam(int n)
+{
+    char t[8];
+    snprintf(t, sizeof t, "%d", n);
+    lv_obj_t *b = play_cam_in(lv_screen_active(), t);
+    CHECK(b != NULL, "PLAYBACK's square %d", n);
+    return b ? b : lv_screen_active();
+}
+
 static int g_psnap;
 static int fake_psnap(int slot) { g_psnap = slot + 1; return 77; }
 
@@ -7525,7 +7549,7 @@ static void test_playback_page(void)
               st.pos_ms < (long long)(AT(14, 27, 7) / 1000),
           "playing CAM1 from five minutes ago (%lld)", st.pos_ms);
     CHECK(g_fdec[0].opens >= 1 && g_fdec[0].sent > 0, "its decoder (slot 0) fed: %lu", g_fdec[0].sent);
-    CHECK(find("Gate  main", 0), "the tile says which camera and stream");
+    CHECK(find("CAM1  main", 0), "the tile says which camera and stream");
 
     /* The calendar: the days with video of CAM1 marked, the day chosen. */
     CHECK(find("November 2026", 0), "the calendar on November 2026");
@@ -7589,26 +7613,26 @@ static void test_playback_page(void)
     key(KEY_SPACE);
 
     /* Two cameras: 2x2, both rows on the timeline. */
-    click_text("Yard");
+    click_obj(play_cam(2));
     for (int i = 0; i < 100 && !__atomic_load_n(&g_fdec[1].opens, __ATOMIC_SEQ_CST); ++i) psettle(20);
     st = pstatus();
     /* Two cameras: Auto takes the sub-streams, recorded that day. */
-    CHECK(st.n == 2 && find("Yard  sub", 0) && find("Gate  sub", 0), "CAM2 added: two tracks, both on their sub-streams");
+    CHECK(st.n == 2 && find("CAM2  sub", 0) && find("CAM1  sub", 0), "CAM2 added: two tracks, both on their sub-streams");
     CHECK(wait_pixel(AT(13, 3, 0), 1, 12, VG_COLOR_REC_SUB), "CAM2's sub-stream span on the second row");
     CHECK(tl_pixel(AT(13, 3, 0), 1, 24) == VG_COLOR_REC, "its main stream's, a line under it");
     CHECK(tl_pixel(AT(13, 1, 0), 0, 12) == VG_COLOR_PANEL2 && tl_pixel(AT(13, 1, 0), 0, 24) == VG_COLOR_REC,
           "Gate at 13:01: no sub-stream, its main stream's line");
-    /* Main, chosen for Gate: its main stream again. */
-    lv_obj_t *gauto = find("Auto", 0);
+    /* Main, chosen for CAM1 (the chosen tile): its main stream again. */
+    lv_obj_t *gauto = find("CAM1: Auto", 0);
     if (gauto) click_obj(gauto);
     psettle(300);
-    CHECK(find("Gate  main", 0) && find("Yard  sub", 0) && find("Main", 0), "Gate on Main: its main stream, Yard still sub");
+    CHECK(find("CAM1  main", 0) && find("CAM2  sub", 0) && find("CAM1: Main", 0), "CAM1 on Main: its main stream, CAM2 still sub");
     for (int k = 0; k < 2; ++k) {               /* Sub, then Auto again */
-        lv_obj_t *b = find(k ? "Sub" : "Main", 0);
+        lv_obj_t *b = find(k ? "CAM1: Sub" : "CAM1: Main", 0);
         if (b) click_obj(b);
         psettle(200);
     }
-    CHECK(find("Gate  sub", 0), "back to Auto: sub");
+    CHECK(find("CAM1  sub", 0), "back to Auto: sub");
     CHECK(tl_pixel(AT(13, 3, 3), 1, 2) == VG_COLOR_EV_HUMAN, "CAM2's person at 13:03");
     CHECK(cal_marked("20") && cal_marked("25"), "the calendar marks CAM2's days too");
     seek_page(AT(14, 29, 0));
@@ -7646,7 +7670,7 @@ static void test_playback_page(void)
     /* Sound: these clips were recorded without it. */
     CHECK(find(LV_SYMBOL_MUTE, 0), "a sound button (the board has an output)");
     key(KEY_A);
-    CHECK(find("No sound recorded for Gate", 1), "A: no sound recorded, said so");
+    CHECK(find("No sound recorded for CAM1", 1), "A: no sound recorded, said so");
     run(VG_DURATION_TOAST + 600);
 
     /* Another day: PgUp, the calendar follows. */
@@ -7671,7 +7695,7 @@ static void test_playback_page(void)
     ui_ai_model()->play(1, (long long)(AT(14, 29, 0) / 1000000) - 5);
     psettle(300);
     st = pstatus();
-    CHECK(ui_play_is_open() && st.n == 1 && find("Yard  main", 0) && st.pos_ms == (long long)(AT(14, 28, 55) / 1000),
+    CHECK(ui_play_is_open() && st.n == 1 && find("CAM2  main", 0) && st.pos_ms == (long long)(AT(14, 28, 55) / 1000),
           "AI's Play: Yard at the event less pre_s (%lld)", st.pos_ms);
     key(KEY_ESC);
     run(200);
@@ -7683,7 +7707,7 @@ static void test_playback_page(void)
     click_text("Playback");
     psettle(300);
     st = pstatus();
-    CHECK(ui_play_is_open() && st.n == 1 && find("Yard  main", 0), "context menu Playback: CAM2");
+    CHECK(ui_play_is_open() && st.n == 1 && find("CAM2  main", 0), "context menu Playback: CAM2");
     key(KEY_ESC);
     run(200);
 
@@ -7749,9 +7773,9 @@ static void shots_playback(void)
     psettle(300);
     run(VG_DURATION_TOAST + 500);               /* "no recording" said, gone */
     shot("playback-1cam");
-    click_text("Yard");
-    click_text("Garage");
-    click_text("Back door");
+    click_obj(play_cam(2));
+    click_obj(play_cam(3));
+    click_obj(play_cam(4));
     psettle(400);
     seek_page(AT(14, 29, 0));
     psettle(400);
@@ -8351,7 +8375,7 @@ static void test_ai_pages(void)
     pic_click(2000, 2000);
     shot("ai_shapes");
     int writes = g_fd_writes;
-    CHECK(ai_save_wait("Written to Gate and read back"), "Save, yes: written and read back");
+    CHECK(ai_save_wait("Written to CAM1 and read back"), "Save, yes: written and read back");
     CHECK(g_fd_writes == writes + 1, "one write");
     CHECK(g_fd_last.grid[0] == 0x3F && g_fd_last.grid[6] == 0 && g_fd_last.sens[0] == 60,
           "the cells: the stroke only (%#x)", (unsigned)g_fd_last.grid[0]);
@@ -8432,7 +8456,7 @@ static void test_ai_pages(void)
     /* Statistics. */
     run(VG_DURATION_TOAST + 500);
     nav_to("Statistics");
-    CHECK(find("People", 0) && find("Vehicles", 0) && find("Lines and fields", 0) && find("Gate", 0) && find("Yard", 0),
+    CHECK(find("People", 0) && find("Vehicles", 0) && find("Lines and fields", 0) && find("CAM1", 0) && find("CAM2", 0),
           "counts: tiles, legend, a row per camera");
     shot("ai_stats");
     for (int i = 0; i < 6 && ui_page_top(); ++i) button(BTN_RIGHT);

@@ -298,7 +298,7 @@ static const char *src_label(int src) { return AL() && src >= 0 ? AL()->source_l
 static void who_text(int ch, char *out, size_t cap)
 {
     if (ch < 0) snprintf(out, cap, "Recorder");
-    else ui_chan_title(ch, out, cap);
+    else ui_chan_ref(ch, out, cap);
 }
 
 static void hm_text(long long t, char *out, size_t cap)
@@ -760,7 +760,7 @@ static void editor_open(rules_t *p, const char *src)
     lv_obj_remove_flag(p->editor, LV_OBJ_FLAG_HIDDEN);
 
     char title[96], who[48];
-    if (p->cam) ui_chan_title(p->cam - 1, who, sizeof who);
+    if (p->cam) ui_chan_ref(p->cam - 1, who, sizeof who);
     snprintf(title, sizeof title, "%s: %s", src_label(src_index(src)),
              p->cam ? who : p->system ? "the recorder" : "every camera");
     lv_obj_t *sec = ui_set_section(p->editor, title);
@@ -798,7 +798,7 @@ static void editor_open(rules_t *p, const char *src)
     int sel = 0;
     for (int c = 0; c < p->n_cams; ++c) {
         char t[40];
-        ui_chan_title(p->cams[c], t, sizeof t);
+        ui_chan_ref(p->cams[c], t, sizeof t);
         size_t l = strlen(opts);
         snprintf(opts + l, sizeof opts - l, "\n%s", t);
         if (r->ptz_camera == p->cams[c] + 1) sel = c + 1;
@@ -918,7 +918,7 @@ static void *rules_open(ui_set_t *s, lv_obj_t *pane, int system)
         char opts[CAMS * 40] = "All cameras";
         for (int c = 0; c < p->n_cams; ++c) {
             char t[40];
-            ui_chan_title(p->cams[c], t, sizeof t);
+            ui_chan_ref(p->cams[c], t, sizeof t);
             size_t l = strlen(opts);
             snprintf(opts + l, sizeof opts - l, "\n%s", t);
         }

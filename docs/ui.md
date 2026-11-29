@@ -9,6 +9,11 @@ configuration schema, and how to run and test it without a board.
 
 ![Live view](../tests/ui/live.png)
 
+Cameras are named by their channel everywhere ("CAM3": menus, lists,
+toasts, chips, PLAYBACK's squares and tiles), whatever their titles; the
+title is shown where it is the thing itself: on the tile (`display.name`)
+and on the Channels page, where it is set.
+
 ## Screens
 
 ```
@@ -729,9 +734,11 @@ recordings ([recording.md](recording.md)) on the screen. It needs the
   underlined in the accent, today outlined, the day shown lit; a click on
   a day plays it from its first video. The arrows change the month.
   (`ui_calendar.c`, which BACKUP's search uses too.)
-- **Cameras**: every configured channel; a click adds or removes it, at
-  most four at once (the decoders: more says so). Each plays **Auto**,
-  **Main** or **Sub** (the button beside it cycles): Auto is the main
+- **Cameras**: a square per channel with its number, eight to a row up
+  to the recorder's channels, those without a camera greyed; a click adds
+  or removes it, at most four at once (the decoders: more says so). Each
+  plays **Auto**, **Main** or **Sub**: **Stream** under the squares cycles
+  the chosen tile's camera ("CAM1: Auto"; a click on a tile chooses it). Auto is the main
   stream for one camera, and for two to four the sub-stream where that
   day has it recorded (`record_sub`), else the main one, as small live
   tiles show the sub-stream. The timeline draws the other stream's video
@@ -832,7 +839,7 @@ On the picture, in three modes (only those the camera has):
   a click inside picks one for Delete.
 
 Nothing is sent while drawing. **Save** asks first ("Write these
-detection settings to Gate? The camera's own settings change"), writes
+detection settings to CAM1? The camera's own settings change"), writes
 them to the camera, reads it back and says how it went: written and read
 back, or the camera answered but reads back otherwise (what differs, also
 under the picture: XM's ONVIF answers OK and keeps its rules). Cancel

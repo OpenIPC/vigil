@@ -289,8 +289,12 @@ void ui_osd_get(ui_osd_t *o);
 struct tm;
 void ui_format_datetime(const struct tm *tm, int seconds, char *buf, size_t cap);
 
-/* "CAM 3" or the camera's name. */
+/* "CAM 3" or the camera's name: its title, where the title is the thing
+ * shown (the tile's name, the Channels page). */
 void ui_chan_title(int ch, char *buf, size_t cap);
+/* "CAM3": how every other screen names a camera (menus, lists, toasts,
+ * chips), by its channel, whatever its title. */
+void ui_chan_ref(int ch, char *buf, size_t cap);
 /* What a channel is doing, in words ("Live", "Authentication error", ...). */
 const char *ui_chan_status_word(const ui_chan_t *st);
 

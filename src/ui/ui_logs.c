@@ -167,7 +167,7 @@ static void fill_row(logs_t *l, int i)
         snprintf(v[2], sizeof v[2], "%s", r->who[0] ? r->who : "-");
         snprintf(v[3], sizeof v[3], "%s", r->detail);
     } else if (l->kind == UI_LOG_ALARMS) {
-        if (r->ch > 0) ui_chan_title(r->ch - 1, v[1], sizeof v[1]);
+        if (r->ch > 0) ui_chan_ref(r->ch - 1, v[1], sizeof v[1]);
         else snprintf(v[1], sizeof v[1], "System");
         snprintf(v[2], sizeof v[2], "%s", r->type);
         snprintf(v[3], sizeof v[3], "%s", r->active == 1 ? "start" : r->active == 0 ? "stop" : "-");
@@ -348,7 +348,7 @@ static void row_cb(lv_event_t *e)
         info_line(panel, "From", r->who[0] ? r->who : "-");
         info_line(panel, "Message", r->detail);
     } else if (l->kind == UI_LOG_ALARMS) {
-        if (r->ch > 0) ui_chan_title(r->ch - 1, v, sizeof v);
+        if (r->ch > 0) ui_chan_ref(r->ch - 1, v, sizeof v);
         else snprintf(v, sizeof v, "System");
         info_line(panel, "Channel", v);
         snprintf(v, sizeof v, "%s%s", r->type, r->active == 1 ? ", start" : r->active == 0 ? ", stop" : "");
@@ -535,9 +535,9 @@ static void *logs_open(ui_set_t *s, lv_obj_t *pane, int kind)
         int nch = ui_model()->channels;
         for (int c = 0; c < nch && c < 64; ++c) {
             char t[40];
-            ui_chan_title(c, t, sizeof t);
+            ui_chan_ref(c, t, sizeof t);
             size_t n = strlen(opts);
-            snprintf(opts + n, sizeof opts - n, "\n%d  %s", c + 1, t);
+            snprintf(opts + n, sizeof opts - n, "\n%s", t);
         }
     } else if (kind == UI_LOG_OPS) {
         snprintf(opts, sizeof opts, "All");

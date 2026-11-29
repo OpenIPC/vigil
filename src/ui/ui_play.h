@@ -7,8 +7,10 @@
  *              back the moment it closes (recording never stops)
  *   calendar   a month (ui_calendar.h), the days with video of the chosen
  *              cameras marked; a click chooses the day
- *   cameras    up to UI_PLAY_MAX at once, each main, sub or automatic (one
- *              camera: main; more: the sub-stream where it was recorded)
+ *   cameras    a numbered square per channel, eight to a row; up to
+ *              UI_PLAY_MAX at once, each main, sub or automatic (one
+ *              camera: main; more: the sub-stream where it was recorded),
+ *              chosen for the chosen tile's camera by Stream
  *   transport  play/pause, slower and faster (1/4x .. 4x every picture;
  *              8x .. 64x and backwards keyframes only), a picture back and
  *              forward when paused, the clock, Snapshot, In/Out and Back up
