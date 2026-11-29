@@ -605,9 +605,46 @@ built in; another family would cost the firmware's flash). Backgrounds are
 the video), **None** (hard-edged, no outline) and **Box** (the opaque chip
 of earlier versions). A save applies to the live view at once.
 
-**Operation.** A settings screen: Information, Bitrate, Upgrade, then the
-configuration's Export, Import and Factory reset (above), and Logs
-(below). *Information*: what the box is and how it is doing, read
+**Operation.** A settings screen: Status, Information, Bitrate, Upgrade,
+then the configuration's Export, Import and Factory reset (above), and
+Logs (below), opening on Status.
+
+*Status* (`ui_status.c`): how the box is doing, a tile per part, each
+with its figures and a graph of the last 10 minutes (one sample each
+2 s, the newest at the right). vigild samples from its start on a thread
+of its own (`src/app/ui_status_bridge.c`, `ui_model_t.status`), so the
+graphs are full when the page opens and a slow read (a share's statvfs,
+the disk list) never holds the UI up; the page reads the samples every
+2 s and draws the graphs itself (a line over a faint area; no lv_chart).
+Four tiles by three fill the pane at any UI size, without scrolling:
+
+| Tile | Figures | Graph | From |
+|---|---|---|---|
+| CPU | the SoC's temperature, or "No sensor"; load | load (area), temperature | `/proc/stat` (I/O wait counted idle); a thermal zone named for the CPU or SoC, else the first; on SigmaStar infinity2m (SSR621Q), which has none, the cpufreq driver's `/sys/devices/system/cpu/cpufreq/temp_out` (whole degrees, uncalibrated: the driver's eFuse trim is fixed) |
+| Memory | RAM used, of the total; the media heap free | both, as shares | `/proc/meminfo` (MemAvailable); `hal_dec_stats` (SigmaStar: mi_sys_mma's heap line) |
+| Cameras | online of added, the offline ones (CAM3); incoming bitrate against the chip's rating | incoming bitrate, to the rating | the channels; `hal_caps()->max_in_kbps` |
+| Decoders | in use of the platform's most | in use | `hal_dec_stats` (SigmaStar: what mi_vdec takes, MaxChnNum) |
+| Network | per interface, in and out | in above the line, out below | `/proc/net/dev`, between two readings |
+| Disks | per disk: used of size, or a recording pool's own figures; SMART's verdict and temperature | written above, read below | the disk list and the recording targets every 30 s; SMART as last read (mgmt's cache: never a read or a scan); `/proc/diskstats` |
+| Network shares | mounted of set, those not mounted, the fullest one's room | mounted | mgmt's share states |
+| Recording | per target: record depth (how far back its recordings go), state, write rate | write rate | the store's targets, in RAM (their oldest video from the chunk table) |
+| Alarms | active, which | active | the alarm list |
+| System | uptime, vigild's | - | `/proc/uptime` |
+
+A figure past a limit turns amber, then red: the SoC at 80 and 95 C, the
+load at 85 and 95 %, RAM used at 85 and 95 %, the media heap's free
+under 10 and 3 %, a disk at 50 and 60 C or SMART's warning and failing,
+a filesystem 90 and 97 % full, the cameras' bitrate at 90 % of the rating
+and past it; a camera offline, a share not mounted, every decoder in use
+and a target waiting: amber; an active alarm, a target offline or in
+error: red. A disk or share holding a recording pool is full by design
+(its chunks are made up front): its pool's figures are shown and never
+coloured for room, only for health. P2P links are not counted yet (vigil
+has no P2P service).
+
+![Operation, Status](../tests/ui/operation_status.png)
+
+*Information*: what the box is and how it is doing, read
 only (platform, version, uptime, memory, storage, refreshed every second),
 and Channel info. *Bitrate*: a row per channel: its main and sub-stream's
 resolution, its state (Connected, Connecting, Offline, the error), and
