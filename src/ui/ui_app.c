@@ -582,17 +582,19 @@ static void toast_show(ui_toast_t kind, const char *key, const char *text)
     lv_obj_add_style(g_toast, &ui_st_panel, 0);
     lv_obj_set_style_border_color(g_toast, c, 0);
     lv_obj_set_style_border_width(g_toast, 2, 0);
-    lv_obj_set_style_pad_hor(g_toast, VG_SPACE_XL, 0);
-    lv_obj_set_style_pad_ver(g_toast, VG_SPACE_MD, 0);
+    lv_obj_set_style_pad_hor(g_toast, VG_SPACE_LG, 0);
+    lv_obj_set_style_pad_ver(g_toast, VG_SPACE_SM, 0);
     lv_obj_set_size(g_toast, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-    lv_obj_set_style_max_width(g_toast, UI_PX(900), 0);
+    lv_obj_set_style_max_width(g_toast, UI_PX(640), 0);
     lv_obj_remove_flag(g_toast, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_t *l = ui_label(g_toast, "", VG_FONT_MD_LV, UI_C(TEXT));
+    lv_obj_t *l = ui_label(g_toast, "", VG_FONT_SM_LV, UI_C(TEXT));
     const char *sym = kind == UI_TOAST_OK ? LV_SYMBOL_OK : LV_SYMBOL_WARNING;
     lv_label_set_text_fmt(l, "%s  %s", sym, text);
     lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
-    lv_obj_set_style_max_width(l, UI_PX(850), 0);
-    lv_obj_align(g_toast, LV_ALIGN_TOP_MID, 0, VG_SIZE_PAGE_HEADER + VG_SPACE_LG);
+    lv_obj_set_style_max_width(l, UI_PX(600), 0);
+    /* Small, at the bottom right above where the live view's bar comes
+     * up: the middle of the screen is the user's. */
+    lv_obj_align(g_toast, LV_ALIGN_BOTTOM_RIGHT, -VG_SPACE_XL, -(VG_SIZE_NAVBAR + VG_SPACE_LG));
     over_video(g_toast);
     g_toast_timer = lv_timer_create(toast_done_cb, VG_DURATION_TOAST, NULL);
     lv_timer_set_repeat_count(g_toast_timer, 1);
