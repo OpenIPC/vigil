@@ -5,11 +5,14 @@
  *
  * Pictures are decoded off the UI thread by a worker of this file's own:
  * a camera's picture now (the JPEG the app's hook gives: snapshot.h's,
- * the camera's own or the decoder's) or a kept snapshot (an event's
- * thumbnail), made small (jpeg_dec.h) and kept until the page drops them.
- * At most PICS of them; a request past that has none. Everything else is
- * called on the UI thread and returns at once or after a bounded read of
- * the store and the logs. */
+ * the camera's own or the decoder's), a kept snapshot (an event's
+ * thumbnail) or a picture the camera sent with a detection (ai_img.h:
+ * "img:<id>:f" the frame, "img:<id>:t" the target), made small
+ * (jpeg_dec.h) and kept until the page drops them. Two owners each keep
+ * at most PICS of them (a request past that has none): the AI page, and
+ * PLAYBACK, which opens on top of it and must not drop the AI page's.
+ * Everything else is called on the UI thread and returns at once or
+ * after a bounded read of the store and the logs. */
 #define _DEFAULT_SOURCE
 #include <pthread.h>
 #include <stdio.h>
@@ -18,6 +21,7 @@
 #include <sys/stat.h>
 
 #include "ai_events.h"
+#include "ai_img.h"
 #include "plate.h"
 #include "detect.h"
 #include "jpeg_dec.h"
@@ -27,6 +31,7 @@
 #include "ui_bridge.h"
 
 #define PICS       24
+#define OWNERS     2
 #define FILE_MAX   (8u << 20)
 
 /* ---- detection ----------------------------------------------------------------------------- */
@@ -116,9 +121,10 @@ typedef struct {
 
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t  g_cv = PTHREAD_COND_INITIALIZER;
-static pic_t           g_pic[PICS];
-static int             g_n, g_worker, g_quit;
-static unsigned        g_drops;             /* moves with every drop: a decode that finishes after it is thrown away */
+static pic_t           g_pics[OWNERS][PICS];
+static int             g_ns[OWNERS], g_worker, g_quit;
+/* Each owner's drops: a decode that finishes after its owner's drop is thrown away. */
+static unsigned        g_drops_of[OWNERS];
 static pthread_t       g_thread;
 static char            g_snap_dir[256];
 static ui_ai_jpeg_fn   g_jpeg;
@@ -149,16 +155,20 @@ static void *worker(void *arg)
     (void)arg;
     pthread_mutex_lock(&g_mu);
     for (;;) {
-        int k = -1;
-        for (int i = 0; i < g_n && k < 0; ++i)
-            if (g_pic[i].state == 0) k = i;
+        int k = -1, ow = 0;
+        for (int o = 0; o < OWNERS && k < 0; ++o)
+            for (int i = 0; i < g_ns[o] && k < 0; ++i)
+                if (g_pics[o][i].state == 0) {
+                    k = i;
+                    ow = o;
+                }
         if (k < 0) {
             if (g_quit) break;
             pthread_cond_wait(&g_cv, &g_mu);
             continue;
         }
-        pic_t job = g_pic[k];
-        unsigned drops = g_drops;
+        pic_t job = g_pics[ow][k];
+        unsigned drops = g_drops_of[ow];
         char dir[256];
         snprintf(dir, sizeof dir, "%s", g_snap_dir);
         ui_ai_jpeg_fn jpeg = g_jpeg;
@@ -169,7 +179,18 @@ static void *worker(void *arg)
         int ok = -1, ch;
         uint32_t *px = NULL;
         int w = 0, h = 0;
-        if (sscanf(job.key, "live:%d", &ch) == 1) {
+        unsigned long long id;
+        char which;
+        if (sscanf(job.key, "img:%llu:%c", &id, &which) == 2) {
+            /* A detection's picture: the images share's file. */
+            char root[256], path[400];
+            if (ai_img_root(root, sizeof root) == 0 &&
+                ai_img_path(root, id, which == 'f' ? AI_PIC_FULL : AI_PIC_TARGET, path, sizeof path) == 0) {
+                ok = read_file(path, &data, &len);
+                if (ok == 0) ok = jpeg_dec_xrgb(data, len, job.max_w, job.max_h, &px, &w, &h);
+                free(data);
+            }
+        } else if (sscanf(job.key, "live:%d", &ch) == 1) {
             /* The camera's own JPEG, else (none, or one TJpgDec cannot
              * take) the decoder's picture. */
             for (int nvr = 0; nvr < 2 && ok < 0 && jpeg; ++nvr) {
@@ -187,11 +208,12 @@ static void *worker(void *arg)
 
         pthread_mutex_lock(&g_mu);
         /* Still wanted (no drop meanwhile, the same slot)? */
-        if (drops == g_drops && !strcmp(g_pic[k].key, job.key) && g_pic[k].state == 0) {
-            g_pic[k].state = ok == 0 ? 1 : -1;
-            g_pic[k].px = px;
-            g_pic[k].w = w;
-            g_pic[k].h = h;
+        pic_t *slot = &g_pics[ow][k];
+        if (drops == g_drops_of[ow] && !strcmp(slot->key, job.key) && slot->state == 0) {
+            slot->state = ok == 0 ? 1 : -1;
+            slot->px = px;
+            slot->w = w;
+            slot->h = h;
             px = NULL;
         }
         free(px);
@@ -200,21 +222,23 @@ static void *worker(void *arg)
     return NULL;
 }
 
-static int picture(const char *key, int max_w, int max_h, ui_pic_t *out)
+int ui_ai_picture(int owner, const char *key, int max_w, int max_h, ui_pic_t *out)
 {
+    if (owner < 0 || owner >= OWNERS) return -1;
     pthread_mutex_lock(&g_mu);
+    pic_t *pic = g_pics[owner];
     int rc = -1;
-    for (int i = 0; i < g_n; ++i)
-        if (!strcmp(g_pic[i].key, key) && g_pic[i].max_w == max_w && g_pic[i].max_h == max_h) {
-            rc = g_pic[i].state;
-            if (rc == 1) *out = (ui_pic_t){ g_pic[i].w, g_pic[i].h, g_pic[i].px };
+    for (int i = 0; i < g_ns[owner]; ++i)
+        if (!strcmp(pic[i].key, key) && pic[i].max_w == max_w && pic[i].max_h == max_h) {
+            rc = pic[i].state;
+            if (rc == 1) *out = (ui_pic_t){ pic[i].w, pic[i].h, pic[i].px };
             pthread_mutex_unlock(&g_mu);
             return rc;
         }
-    if (g_n < PICS && strlen(key) < sizeof g_pic[0].key) {
+    if (g_ns[owner] < PICS && strlen(key) < sizeof pic[0].key) {
         if (!g_worker && pthread_create(&g_thread, NULL, worker, NULL) == 0) g_worker = 1;
         if (g_worker) {
-            pic_t *p = &g_pic[g_n++];
+            pic_t *p = &pic[g_ns[owner]++];
             memset(p, 0, sizeof *p);
             snprintf(p->key, sizeof p->key, "%s", key);
             p->max_w = max_w;
@@ -227,15 +251,23 @@ static int picture(const char *key, int max_w, int max_h, ui_pic_t *out)
     return rc;
 }
 
-static void pictures_drop(void)
+void ui_ai_pictures_drop(int owner)
 {
+    if (owner < 0 || owner >= OWNERS) return;
     pthread_mutex_lock(&g_mu);
-    for (int i = 0; i < g_n; ++i) free(g_pic[i].px);
-    memset(g_pic, 0, sizeof g_pic);
-    g_n = 0;
-    ++g_drops;
+    for (int i = 0; i < g_ns[owner]; ++i) free(g_pics[owner][i].px);
+    memset(g_pics[owner], 0, sizeof g_pics[owner]);
+    g_ns[owner] = 0;
+    ++g_drops_of[owner];
     pthread_mutex_unlock(&g_mu);
 }
+
+static int picture(const char *key, int max_w, int max_h, ui_pic_t *out)
+{
+    return ui_ai_picture(UI_AI_PICS_PAGE, key, max_w, max_h, out);
+}
+
+static void pictures_drop(void) { ui_ai_pictures_drop(UI_AI_PICS_PAGE); }
 
 void ui_ai_stop(void)
 {
@@ -245,7 +277,7 @@ void ui_ai_stop(void)
     pthread_cond_broadcast(&g_cv);
     pthread_mutex_unlock(&g_mu);
     if (had) pthread_join(g_thread, NULL);
-    pictures_drop();
+    for (int o = 0; o < OWNERS; ++o) ui_ai_pictures_drop(o);
     pthread_mutex_lock(&g_mu);
     g_worker = g_quit = 0;
     pthread_mutex_unlock(&g_mu);
@@ -253,10 +285,13 @@ void ui_ai_stop(void)
 
 /* ---- search and statistics ----------------------------------------------------------------- */
 
+static char g_img_root[256];
+
 static void sources(ai_sources_t *src)
 {
     char dir[256];
     ai_sources_now(src, dir, sizeof dir);
+    ai_sources_img(src, g_img_root, sizeof g_img_root);
     pthread_mutex_lock(&g_mu);
     snprintf(g_snap_dir, sizeof g_snap_dir, "%s", src->snap_dir ? dir : "");
     pthread_mutex_unlock(&g_mu);
@@ -281,6 +316,8 @@ static int search(unsigned cams, unsigned types, long long from, long long to, u
         o->from_log = ev[i].from_log;
         snprintf(o->snapshot, sizeof o->snapshot, "%s", ev[i].snapshot);
         plate_latin(ev[i].plate, o->plate, sizeof o->plate);
+        o->img = ev[i].img;
+        o->img_pics = ev[i].img_pics;
     }
     free(ev);
     return n;
@@ -304,6 +341,8 @@ static int plates(unsigned cams, const char *match, long long from, long long to
         o->conf = pl[i].conf;
         o->recorded = pl[i].recorded;
         snprintf(o->snapshot, sizeof o->snapshot, "%s", pl[i].snapshot);
+        o->img = pl[i].img;
+        o->img_pics = pl[i].img_pics;
     }
     free(pl);
     return n;
@@ -335,6 +374,36 @@ static int stats(unsigned cams, long long from, long long to, int bucket_s, ui_a
     return rc;
 }
 
+_Static_assert((int)UI_AI_PIC_FULL == (int)AI_PIC_FULL && (int)UI_AI_PIC_TARGET == (int)AI_PIC_TARGET, "the pictures' bits");
+
+/* What the camera said of detection `id` (ai_img.h), as the viewer shows it. */
+static int image(unsigned long long id, ui_ai_image_t *out)
+{
+    char root[256];
+    ai_img_rec_t r;
+    memset(out, 0, sizeof *out);
+    if (ai_img_root(root, sizeof root) < 0 || ai_img_get(root, id, &r) < 0) return -1;
+    out->id = r.id;
+    out->time_ms = r.time_ms;
+    out->cam = r.cam;
+    out->type = ai_img_rec_type(r.kind);
+    out->pics = r.pics;
+    out->full_w = r.full_w;
+    out->full_h = r.full_h;
+    out->target_w = r.target_w;
+    out->target_h = r.target_h;
+    out->box_x = r.box.x;
+    out->box_y = r.box.y;
+    out->box_w = r.box.w;
+    out->box_h = r.box.h;
+    out->conf = r.conf;
+    snprintf(out->color, sizeof out->color, "%s", ai_plate_color(r.color));
+    plate_latin(r.plate, out->plate, sizeof out->plate);
+    snprintf(out->object, sizeof out->object, "%s", r.object);
+    snprintf(out->detect, sizeof out->detect, "%s", r.detect);
+    return 0;
+}
+
 /* An event's Play: PLAYBACK on its camera from `t` (the page gives the
  * event's start less record.pre_s), with the playback permission. */
 static void play(int ch, long long t) { ui_play_open(ch, t * 1000); }
@@ -342,7 +411,7 @@ static void play(int ch, long long t) { ui_play_open(ch, t * 1000); }
 static const ui_ai_t k_ai = {
     .det_read = det_read_ui, .det_write = det_write_ui, .det_get = det_get_ui,
     .picture = picture, .pictures_drop = pictures_drop,
-    .search = search, .stats = stats, .plates = plates,
+    .search = search, .stats = stats, .plates = plates, .image = image,
     .play = play,
 };
 

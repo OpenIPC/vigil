@@ -79,6 +79,12 @@ comments; options override the file.
   (one event per plate, look-alike matching, `plate.c`), the ONVIF
   analytics metadata track's documents (`plate_onvif.c`) and OpenIPC
   majestic's own feed (`plate_majestic.c`, field names not confirmed).
+- `src/core/ai_push.c` — a NETIP camera's AI push (XM's
+  `OPIntelAnalysePushImg`): the subscription, the binary record (JPEG and
+  JSON), the pairing of a detection's frame and target, pure;
+  `ai_img.c` — those pictures kept in the images share of the recording
+  disk (`vigil-images`, a day's index, a ring by day,
+  `record.images_pct`; `docs/recording.md`, "Event images").
 - `src/core/alarm.c` — the alarm rules (`docs/api.md`, Alarms): camera
   events and the recorder's own alarms matched with `alarm_rules`, their
   actions run from a worker through callbacks the app sets.

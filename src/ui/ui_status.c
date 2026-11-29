@@ -190,6 +190,15 @@ static void kib_text(int32_t kib, char *out, size_t cap)
 
 static void mib_text(unsigned long long b, char *out, size_t cap) { snprintf(out, cap, "%llu MiB", b >> 20); }
 
+/* "820 KB", "37 MB", "4.2 GB". */
+static void bytes_text(unsigned long long b, char *out, size_t cap)
+{
+    if (b >= (10ull << 30)) snprintf(out, cap, "%llu GB", b >> 30);
+    else if (b >= (1ull << 30)) snprintf(out, cap, "%llu.%llu GB", b >> 30, (b & ((1ull << 30) - 1)) * 10 >> 30);
+    else if (b >= (1ull << 20)) snprintf(out, cap, "%llu MB", b >> 20);
+    else snprintf(out, cap, "%llu KB", (b + 1023) >> 10);
+}
+
 /* "12 d 04 h", "3 h 12 min", "12 min". */
 static void age_text(long long s, char *out, size_t cap)
 {
@@ -577,9 +586,16 @@ static void fill_rec(stat_t *s)
     for (int i = 0; i < n; ++i) keys[i] = st->target[i].id;
     n = rows_sync(t, s->rec, &s->n_rec, &s->none_rec, n, keys, s->ok ? "No recording target" : "Collecting...");
     if (!s->ok) return;
-    char a[64], v[24];
+    char a[96], v[24];
     kbit_text((int32_t)(st->rec_rate * 8 / 1000), v, sizeof v);
     snprintf(a, sizeof a, "Writing %s", v);
+    /* The cameras' AI pictures: what their share of the disk holds. */
+    if (st->img_ready) {
+        char u[16], l[16];
+        bytes_text(st->img_used, u, sizeof u);
+        bytes_text(st->img_limit, l, sizeof l);
+        snprintf(a + strlen(a), sizeof a - strlen(a), "   Images %s of %s", u, l);
+    }
     set_text(t->head, a);
     for (int i = 0; i < n; ++i) {
         row_t *r = &s->rec[i];

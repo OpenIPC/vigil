@@ -17,6 +17,12 @@ const ui_ai_t *ui_ai_model(void);
 typedef int (*ui_ai_jpeg_fn)(int ch, int nvr, unsigned char **jpeg, size_t *len);
 void ui_ai_set_jpeg(ui_ai_jpeg_fn fn);
 
+/* The pictures' owners (ui_ai_t.picture's cache): the AI page's, and
+ * PLAYBACK's (ui_play_src_t.picture), which opens on top of it. */
+enum { UI_AI_PICS_PAGE = 0, UI_AI_PICS_PLAY = 1 };
+int  ui_ai_picture(int owner, const char *key, int max_w, int max_h, ui_pic_t *out);
+void ui_ai_pictures_drop(int owner);
+
 /* End the pictures' worker and forget the pictures. */
 void ui_ai_stop(void);
 

@@ -28,6 +28,7 @@
 
 #include "lvgl.h"
 
+#include "ai_img.h"
 #include "alarm.h"
 #include "cJSON.h"
 #include "buzzer.h"
@@ -547,6 +548,10 @@ static int fake_stat(ui_status_t *st)
     st->target[1] = (ui_stat_target_t){ .id = "usb", .state = "waiting for disk" };
     fake_wave(&st->target[0].rate_h, UI_STAT_N, 1900, 500, 60, 0);
     st->rec_rate = 262000;
+    st->img_ready = 1;
+    st->img_used = 734ull << 20;
+    st->img_limit = 18ull << 30;
+    st->img_count = 4210;
     fake_wave(&st->rec_h, UI_STAT_N, 1900, 500, 60, 0);
     st->dec_open = 3;
     st->dec_max = 4;
@@ -2200,8 +2205,9 @@ static int fm_rec_pool(char *out, size_t cap)
     snprintf(out, cap, "Pool: 1.8 TiB in 7420 chunks of 256 MiB, 1.2 TiB used; 2310 free, 3 recording. On disk, "
                        "flushed every 2 s.\nMain streams 1.0 TiB, sub-streams 210.4 GiB (their share: 20 %%)."
                        "\nOldest video: CAM1 2026-11-02 08:14 (24 d), sub 2026-10-05 08:14 (52 d), CAM2 2026-11-02 "
-                       "08:14 (24 d)");
-    return 3;
+                       "08:14 (24 d)\nEvent images: 734.0 MiB of 18.6 GiB (1 %% of the disk: 18.6 GiB), 4210 "
+                       "detections over 27 days.");
+    return 4;
 }
 
 /* Operation -> Configuration: one stick, two exports on it; the
@@ -3794,8 +3800,8 @@ static void test_system(void)
           "a pool is full by design: never amber");
     CHECK(usb && lv_color_eq(lv_obj_get_style_text_color(usb, 0), UI_C(WARN)), "a stick 92 %% full: amber");
     CHECK(find("12 d 04 h back", 0) && find("recording, 2.0 Mbit/s", 0) && find("waiting for disk, 0 kbit/s", 0) &&
-              find("Writing 2.0 Mbit/s", 0),
-          "Status: record depth and state per target");
+              find("Writing 2.0 Mbit/s   Images 734 MB of 18 GB", 0),
+          "Status: record depth and state per target, the event images' share");
     CHECK(find("Not mounted: archive", 0) && find("backup: 76 % full", 0) &&
               find("3 d 04:05", 0) && find("vigild running 1 d 02:00", 0),
           "Status: the shares, uptime");
@@ -8468,6 +8474,19 @@ static void shots_ai(void)
         nanosleep(&ts, NULL);
     }
     shot("ai-search");
+    /* The person's pictures, larger (the first row's thumbnail). */
+    lv_obj_t *pthumb = NULL;
+    for (lv_obj_t *o = find("Person", 1); o && !pthumb; o = lv_obj_get_parent(o))
+        pthumb = lv_obj_get_child_count(o) && lv_obj_check_type(o, &lv_button_class) ? first_of(o, &lv_image_class) : NULL;
+    if (pthumb) click_obj(lv_obj_get_parent(pthumb));
+    for (int t = 0; t < 30; ++t) {
+        run(50);
+        struct timespec ts = { 0, 20 * 1000000L };
+        nanosleep(&ts, NULL);
+    }
+    CHECK(ui_ai_viewer_open(), "Event search: the person's pictures, larger");
+    shot("ai-view-person");
+    button(BTN_RIGHT);
     nav_to("Licence plates");
     CHECK(find("Type a plate or part of it", 1), "Licence plates: says what to do");
     shot("ai-plates");
@@ -8481,6 +8500,18 @@ static void shots_ai(void)
         nanosleep(&ts, NULL);
     }
     shot("ai-plates-all");
+    lv_obj_t *cthumb = NULL;
+    for (lv_obj_t *o = find("A123BC 77", 1); o && !cthumb; o = lv_obj_get_parent(o))
+        cthumb = lv_obj_get_child_count(o) && lv_obj_check_type(o, &lv_button_class) ? first_of(o, &lv_image_class) : NULL;
+    if (cthumb) click_obj(lv_obj_get_parent(cthumb));
+    for (int t = 0; t < 30; ++t) {
+        run(50);
+        struct timespec ts = { 0, 20 * 1000000L };
+        nanosleep(&ts, NULL);
+    }
+    CHECK(ui_ai_viewer_open(), "Licence plates: the car and its plate, larger");
+    shot("ai-view-plate");
+    button(BTN_RIGHT);
     /* Typed on a Latin keyboard, it finds the Cyrillic plate too. */
     lv_textarea_set_text(textarea(0), "a123");
     click_btn(TR(S_SEARCH));
@@ -9003,6 +9034,54 @@ static uint64_t pclock(void *u) { (void)u; return __atomic_load_n(&g_pclock, __A
 #define DAY0 1795651200ull                       /* 2026-11-26 00:00 UTC */
 #define AT(h, m, s) ((DAY0 + (uint64_t)(h) * 3600 + (uint64_t)(m) * 60 + (uint64_t)(s)) * 1000000ull)
 
+static void *slurp_data(const char *path, size_t *len)
+{
+    FILE *f = fopen(path, "rb");
+    void *b = f ? malloc(1 << 20) : NULL;
+    *len = b ? fread(b, 1, 1 << 20, f) : 0;
+    if (f) fclose(f);
+    return b;
+}
+
+static void play_images(void)
+{
+    char root[600], err[200];
+    snprintf(root, sizeof root, "%s/play-images", g_out);
+    rm_rf(root);
+    ai_img_store_t st;
+    if (ai_img_open(&st, root, err, sizeof err) < 0) {
+        CHECK(0, "an images share: %s", err);
+        return;
+    }
+    static const struct { int cam; ai_kind_t kind; int h, m, s; const char *full, *target, *plate; } k_img[] = {
+        { 1, AI_KIND_HUMAN, 14, 25, 2, "ai_person_640x360.jpg", "ai_person_90x200.jpg", "" },
+        { 2, AI_KIND_PLATE, 14, 28, 10, "ai_car_640x360.jpg", "ai_plate_200x60.jpg", "A123BC 77" },
+    };
+    for (size_t i = 0; i < sizeof k_img / sizeof k_img[0]; ++i) {
+        char pf[600], pt[600];
+        snprintf(pf, sizeof pf, VIGIL_TEST_DATA "/%s", k_img[i].full);
+        snprintf(pt, sizeof pt, VIGIL_TEST_DATA "/%s", k_img[i].target);
+        size_t fl, tl;
+        void *f = slurp_data(pf, &fl), *t = slurp_data(pt, &tl);
+        ai_img_rec_t r;
+        memset(&r, 0, sizeof r);
+        r.time_ms = (int64_t)(AT(k_img[i].h, k_img[i].m, k_img[i].s) / 1000) + 400;
+        r.cam = k_img[i].cam;
+        r.kind = k_img[i].kind;
+        r.conf = r.color = -1;
+        snprintf(r.plate, sizeof r.plate, "%s", k_img[i].plate);
+        CHECK(ai_img_put(&st, &r, f, fl, t, tl, 1u << 30, 0, err, sizeof err) == 0, "a detection's pictures: %s", err);
+        free(f);
+        free(t);
+    }
+    ai_img_close(&st);
+    ai_img_force(root, 64u << 20);
+    ai_img_start();
+    char got[300];
+    for (int i = 0; i < 200 && ai_img_root(got, sizeof got) < 0; ++i) usleep(10000);
+    CHECK(ai_img_root(got, sizeof got) == 0, "the images share open");
+}
+
 static void play_fill(void)
 {
     if (g_ppool_up) return;
@@ -9058,6 +9137,15 @@ static void play_fill(void)
         rec_pool_event(&g_ppool, k_ev[i].cam, k_ev[i].type, 1, t);
         rec_pool_event(&g_ppool, k_ev[i].cam, k_ev[i].type, 0, t + (uint64_t)k_ev[i].dur * 1000000);
     }
+    /* A plate CAM2's camera read at 14:28:10, and the pictures the
+     * cameras sent with it and with CAM1's person at 14:25 (ai_img.h), in
+     * an images share of the test's own. */
+    rec_plate_t pl;
+    memset(&pl, 0, sizeof pl);
+    snprintf(pl.text, sizeof pl.text, "A123BC 77");
+    pl.conf = 94;
+    rec_pool_plate(&g_ppool, 1, &pl, AT(14, 28, 10));
+    play_images();
     rec_pool_tick(&g_ppool, (time_t)(AT(14, 31, 5) / 1000000), AT(14, 31, 5));
     for (int c = 0; c < 4; ++c) rec_pool_close_stream(&g_ppool, c, 0);
     rec_pool_flush(&g_ppool);
@@ -9105,6 +9193,20 @@ static uint32_t tl_pixel(uint64_t t, int row, int y)
     lv_refr_now(NULL);
     int x = TLX0 + (int)((t / 1000 - DAY0 * 1000) * (uint64_t)TLW / 86400000ull);
     return g_fb[(TLY0 + row * UI_PX(26) + UI_PX(y)) * W + x] & 0xFFFFFF;
+}
+
+/* The pointer on camera row `row`'s events at time `t` (UTC us), 24 h shown. */
+static void hover_tl(uint64_t t, int row)
+{
+    int x = TLX0 + (int)((t / 1000 - DAY0 * 1000) * (uint64_t)TLW / 86400000ull);
+    move_to(x, TLY0 + row * UI_PX(26) + UI_PX(2));
+}
+
+static int wait_card(int ms)
+{
+    for (int i = 0; i < ms / 20 && !ui_play_card_shown(); ++i) psettle(20);
+    psettle(300);                               /* its pictures decoded */
+    return ui_play_card_shown();
 }
 
 static int wait_pixel(uint64_t t, int row, int y, uint32_t want)
@@ -9286,7 +9388,21 @@ static void test_playback_page(void)
     st = pstatus();
     CHECK(st.t[0].state == UI_PLAY_T_SHOWING && st.t[1].state == UI_PLAY_T_SHOWING, "both showing at about 14:29");
     CHECK(g_fdec[1].opens >= 1 && g_fdec[1].sent > 0, "slot 1's decoder fed");
+    move_to(300, 200);                          /* off the timeline: no event's pictures over it */
+    psettle(150);
     shot("playback_quad");
+    /* The pointer on CAM2's plate at 14:28:10: the car and the plate the
+     * camera sent, over the timeline; off it, gone. */
+    hover_tl(AT(14, 28, 10), 1);
+    CHECK(wait_card(2000) && find("14:28:10   Plate A123BC 77", 0), "the plate's pictures over the timeline");
+    shot("playback_card");
+    hover_tl(AT(13, 50, 0), 1);
+    psettle(200);
+    CHECK(!ui_play_card_shown(), "off the event: gone");
+    hover_tl(AT(14, 25, 2), 0);
+    CHECK(wait_card(2000) && find("14:25:00   Person", 0), "CAM1's person too");
+    move_to(300, 200);
+    psettle(200);
     click_text("1h");
     shot("playback_zoom");
     click_text("24h");
@@ -9427,6 +9543,11 @@ static void shots_playback(void)
     psettle(400);
     run(VG_DURATION_TOAST + 500);
     shot("playback-4cam");
+    hover_tl(AT(14, 28, 10), 1);
+    wait_card(2000);
+    shot("playback-card");
+    move_to(300, 200);
+    psettle(200);
     click_text("10m");
     psettle(200);
     run(VG_DURATION_TOAST + 500);
@@ -9791,11 +9912,17 @@ static const det_ops_t k_fdet = { fd_read, fd_write };
 /* The camera's own JPEG is 4:4:0 (the NETIP fake's test card), which
  * TJpgDec cannot take; the decoder's is 4:2:0, as jpeg_enc.c writes. */
 static int g_fake_jpeg_nvr;
+/* Channels 90..93 stand for the pictures a camera sent with its
+ * detections (fake_ai_picture): a car, its plate, a person, the crop. */
+static const char *const k_ai_jpegs[] = { VIGIL_TEST_DATA "/ai_car_640x360.jpg", VIGIL_TEST_DATA "/ai_plate_200x60.jpg",
+                                          VIGIL_TEST_DATA "/ai_person_640x360.jpg",
+                                          VIGIL_TEST_DATA "/ai_person_90x200.jpg" };
 static int fake_jpeg(int ch, int nvr, unsigned char **jpeg, size_t *len)
 {
-    (void)ch;
-    g_fake_jpeg_nvr += nvr;
-    FILE *f = fopen(nvr ? VIGIL_TEST_DATA "/snapshot_640x360_420.jpg" : VIGIL_TEST_DATA "/snapshot_640x360.jpg", "rb");
+    if (ch >= 90 && ch <= 93 && nvr) return -1;
+    if (!(ch >= 90 && ch <= 93)) g_fake_jpeg_nvr += nvr;
+    FILE *f = fopen(ch >= 90 && ch <= 93 ? k_ai_jpegs[ch - 90]
+                    : nvr ? VIGIL_TEST_DATA "/snapshot_640x360_420.jpg" : VIGIL_TEST_DATA "/snapshot_640x360.jpg", "rb");
     if (!f) return -1;
     *jpeg = malloc(65536);
     *len = *jpeg ? fread(*jpeg, 1, 65536, f) : 0;
@@ -9803,11 +9930,56 @@ static int fake_jpeg(int ch, int nvr, unsigned char **jpeg, size_t *len)
     return *len > 0 ? 0 : -1;
 }
 
-/* An event's picture: the same test card. */
+/* An event's picture: the same test card; a detection's (img:<id>:f|t),
+ * detection 1 a person's, 2 a car's (fake_jpeg's channels 90..93). */
 static int fake_ai_picture(const char *key, int w, int h, ui_pic_t *out)
 {
     const ui_ai_t *real = ui_ai_model();
+    unsigned long long id;
+    char which, k[24];
+    if (sscanf(key, "img:%llu:%c", &id, &which) == 2) {
+        snprintf(k, sizeof k, "live:%d", (id % 10 == 1 ? 92 : 90) + (which == 't'));
+        return real->picture(k, w, h, out);
+    }
     return real->picture(strncmp(key, "live:", 5) ? "live:9" : key, w, h, out);
+}
+
+/* What the camera said of those two detections. */
+static int fake_ai_image(unsigned long long id, ui_ai_image_t *o)
+{
+    memset(o, 0, sizeof *o);
+    o->id = id;
+    o->pics = UI_AI_PIC_FULL | UI_AI_PIC_TARGET;
+    o->full_w = 640;
+    o->full_h = 360;
+    o->conf = -1;
+    if (id % 10 == 1) {
+        o->time_ms = ((long long)g_now - 60) * 1000;
+        o->cam = 1;
+        o->type = 2;
+        o->target_w = 90;
+        o->target_h = 200;
+        o->box_x = 285, o->box_y = 110, o->box_w = 70, o->box_h = 190;
+        o->conf = 88;
+        snprintf(o->object, sizeof o->object, "person-7");
+        snprintf(o->detect, sizeof o->detect, "HumanDetection");
+        return 0;
+    }
+    if (id % 10 == 2) {
+        o->time_ms = ((long long)g_now - 120) * 1000;
+        o->cam = 2;
+        o->type = 12;
+        o->target_w = 200;
+        o->target_h = 60;
+        o->box_x = 270, o->box_y = 255, o->box_w = 100, o->box_h = 30;
+        o->conf = 94;
+        snprintf(o->color, sizeof o->color, "blue");
+        snprintf(o->plate, sizeof o->plate, "A123BC 77");
+        snprintf(o->object, sizeof o->object, "track-0001");
+        snprintf(o->detect, sizeof o->detect, "VehicleDetection");
+        return 0;
+    }
+    return -1;
 }
 
 /* Nine events of the fake day (2026-11-26, the clock 14:32:05 UTC). */
@@ -9834,6 +10006,10 @@ static int fake_ai_search(unsigned cams, unsigned types, long long from, long lo
             o->recorded = E[i].rec;
             o->from_log = E[i].log;
             snprintf(o->snapshot, sizeof o->snapshot, "%s", E[i].snap);
+            if (i == 0) {                       /* the person: the camera sent its pictures */
+                o->img = 20261126000001ull;
+                o->img_pics = UI_AI_PIC_FULL | UI_AI_PIC_TARGET;
+            }
         }
         ++n;
     }
@@ -9867,6 +10043,10 @@ static int fake_ai_plates(unsigned cams, const char *match, long long from, long
             o->conf = P[i].conf;
             o->recorded = P[i].rec;
             snprintf(o->snapshot, sizeof o->snapshot, "%s", P[i].snap);
+            if (i == 0) {                       /* the car and its plate, as the camera sent them */
+                o->img = 20261126000002ull;
+                o->img_pics = UI_AI_PIC_FULL | UI_AI_PIC_TARGET;
+            }
         }
         ++n;
     }
@@ -9932,6 +10112,7 @@ static void fake_ai(ui_model_t *m)
     g_fai.search = fake_ai_search;
     g_fai.plates = fake_ai_plates;
     g_fai.stats = fake_ai_stats;
+    g_fai.image = fake_ai_image;
     m->ai = &g_fai;
 }
 
@@ -10116,7 +10297,25 @@ static void test_ai_pages(void)
     for (lv_obj_t *o = find("Person", 1); o && !thumb; o = lv_obj_get_parent(o))
         thumb = lv_obj_get_child_count(o) && lv_obj_check_type(o, &lv_button_class) ? first_of(o, &lv_image_class) : NULL;
     CHECK(thumb && lv_image_get_src(thumb), "the person's event has its picture");
+    {
+        const lv_image_dsc_t *d = thumb ? lv_image_get_src(thumb) : NULL;
+        CHECK(d && d->header.h == 54 && d->header.w < 30, "it is the crop the camera sent (%ux%u), not the snapshot",
+              d ? d->header.w : 0, d ? d->header.h : 0);
+    }
     shot("ai_search");
+    /* Its picture, larger: the frame with the person's box, the crop, what
+     * the camera said; Close. */
+    if (thumb) click_obj(lv_obj_get_parent(thumb));
+    CHECK(ui_ai_viewer_open() && wait_text("HumanDetection", 1000) && find("person-7", 0) && find("88 %", 0),
+          "the viewer: the detection's fields");
+    for (int t = 0; t < 40; ++t) {
+        run(50);
+        struct timespec ts = { 0, 20 * 1000000L };
+        nanosleep(&ts, NULL);
+    }
+    shot("ai_view_person");
+    click_btn("Close");
+    CHECK(!ui_ai_viewer_open(), "Close closes it");
     g_fai.play = NULL;                          /* a build without the playback screen */
     click_btn("Play");
     CHECK(find("Playback is not available yet", 1), "Play: no playback screen yet, said so");
@@ -10154,7 +10353,27 @@ static void test_ai_pages(void)
     for (lv_obj_t *o = find("A123BC 77", 1); o && !thumb; o = lv_obj_get_parent(o))
         thumb = lv_obj_get_child_count(o) && lv_obj_check_type(o, &lv_button_class) ? first_of(o, &lv_image_class) : NULL;
     CHECK(thumb && lv_image_get_src(thumb), "plates: A123BC 77 has its picture");
+    {
+        lv_obj_t *row = thumb ? lv_obj_get_parent(lv_obj_get_parent(thumb)) : NULL;
+        lv_obj_t *second = row && lv_obj_get_child_count(row) > 1 ? first_of(lv_obj_get_child(row, 1), &lv_image_class) : NULL;
+        const lv_image_dsc_t *car = thumb ? lv_image_get_src(thumb) : NULL;
+        const lv_image_dsc_t *pl = second ? lv_image_get_src(second) : NULL;
+        CHECK(car && pl && car->header.w == 96 && pl->header.w == 96 && pl->header.h < 30,
+              "plates: the car and its plate side by side (%ux%u, %ux%u)", car ? car->header.w : 0,
+              car ? car->header.h : 0, pl ? pl->header.w : 0, pl ? pl->header.h : 0);
+    }
     shot("ai_plates");
+    if (thumb) click_obj(lv_obj_get_parent(thumb));
+    CHECK(ui_ai_viewer_open() && wait_text("track-0001", 1000) && find("blue", 0) && find("94 %", 0),
+          "plates: the viewer with the plate's colour and confidence");
+    for (int t = 0; t < 40; ++t) {
+        run(50);
+        struct timespec ts = { 0, 20 * 1000000L };
+        nanosleep(&ts, NULL);
+    }
+    shot("ai_view_plate");
+    button(BTN_RIGHT);
+    CHECK(!ui_ai_viewer_open(), "plates: the right button closes the viewer");
     lv_textarea_set_text(textarea(0), "a123 ");
     click_btn(TR(S_SEARCH));
     CHECK(find("2 plates", 0) && find("A123BC 77", 1) && find("A123BC 750", 1) && !find("K777OO 99", 0),

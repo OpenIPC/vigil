@@ -20,6 +20,7 @@
 
 #include <pthread.h>
 
+#include "ai_push.h"
 #include "alarm.h"
 #include "aspect.h"
 #include "au_norm.h"
@@ -1367,6 +1368,8 @@ static void test_config_file(void)
     snprintf(c.cameras[1].snapshot_on_event, sizeof c.cameras[1].snapshot_on_event, "on");
     snprintf(c.cameras[0].record_sub, sizeof c.cameras[0].record_sub, "off");
     snprintf(c.cameras[1].record_sub, sizeof c.cameras[1].record_sub, "on");
+    snprintf(c.cameras[0].ai_push, sizeof c.cameras[0].ai_push, "auto");
+    snprintf(c.cameras[1].ai_push, sizeof c.cameras[1].ai_push, "plates");
     snprintf(c.cameras[1].onvif_url, sizeof c.cameras[1].onvif_url, "http://10.0.0.3:8899/onvif/device_service");
     snprintf(c.cameras[0].audio, sizeof c.cameras[0].audio, "auto");
     snprintf(c.cameras[1].audio, sizeof c.cameras[1].audio, "off");
@@ -2843,6 +2846,278 @@ static void test_netip_alarm_parse(void)
               netip_alarm_type("PerimeterAlarm") == CH_EV_INTRUSION && netip_alarm_type("Offline") == 0 &&
               netip_alarm_type("") == 0 && netip_alarm_type(NULL) == 0,
           "names to types");
+}
+
+/* ---- AI pushes (ai_push.h) ------------------------------------------------------------------ */
+
+/* A JPEG as far as its size goes: SOI, a SOF0 of w x h, filler, EOI. */
+static uint8_t *fake_jpeg(int w, int h, size_t len)
+{
+    uint8_t *j = calloc(1, len);
+    static const uint8_t app0[] = { 0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x04, 0x00, 0x00, 0xFF, 0xC0, 0x00, 0x11, 0x08 };
+    memcpy(j, app0, sizeof app0);
+    j[13] = (uint8_t)(h >> 8);
+    j[14] = (uint8_t)h;
+    j[15] = (uint8_t)(w >> 8);
+    j[16] = (uint8_t)w;
+    j[len - 2] = 0xFF;
+    j[len - 1] = 0xD9;
+    return j;
+}
+
+static void put32le(uint8_t *p, uint32_t v) { p[0] = v; p[1] = v >> 8; p[2] = v >> 16; p[3] = v >> 24; }
+
+/* A push record as the spec draws it: header, JPEG, `pad` bytes, JSON + NUL. */
+static uint8_t *push_rec(const uint8_t *jpeg, size_t jl, const char *json, size_t pad, size_t *len)
+{
+    size_t sl = strlen(json) + 1;
+    *len = AI_PUSH_HDR + jl + pad + sl;
+    uint8_t *r = calloc(1, *len);
+    put32le(r, (uint32_t)jl);
+    put32le(r + 8, (uint32_t)sl);
+    if (jl) memcpy(r + AI_PUSH_HDR, jpeg, jl);
+    memcpy(r + AI_PUSH_HDR + jl + pad, json, sl);
+    return r;
+}
+
+static const char k_push_old[] =
+    "{\"Name\":\"OPIntelAnalysePushImg\",\"OPIntelAnalysePushImg\":{\"FaceDetectType\":\"VehicleDetection\","
+    "\"EnterOrLeave\":0,\"PictureType\":\"jpg\",\"VehicleID\":\"track-0001\",\"Time\":\"2026-11-29 12:00:00\","
+    "\"CarPlate\":\"ABC123\",\"CarPlateColor\":1,\"CarPlateAccuracy\":95.0,\"CarPlateX\":100,\"CarPlateY\":200,"
+    "\"CarPlateWidth\":120,\"CarPlateHeight\":40,\"TCPTime\":\"20261129120000\"}}";
+static const char k_push_new[] =
+    "{\"Name\":\"OPIntelAnalysePushImg\",\"OPIntelAnalysePushImg\":{\"FaceDetectType\":\"VehicleDetection\","
+    "\"VehicleID\":\"track-0002\",\"TCPTime\":\"20261129120001\",\"PlateCode\":\"XYZ789\",\"PlateType\":1,"
+    "\"PlateRect\":{\"TopY\":20,\"LeftX\":10,\"Width\":60,\"Height\":30}}}";
+static const char k_push_both[] =
+    "{\"Name\":\"OPIntelAnalysePushImg\",\"OPIntelAnalysePushImg\":{\"FaceDetectType\":\"VehicleDetection\","
+    "\"EnterOrLeave\":0,\"PictureType\":\"jpg\",\"VehicleID\":\"track-0001\",\"Time\":\"2026-11-29 12:00:00\","
+    "\"CarPlate\":\"ABC123\",\"CarPlateColor\":0,\"CarPlateAccuracy\":95.0,\"CarPlateX\":100,\"CarPlateY\":200,"
+    "\"CarPlateWidth\":120,\"CarPlateHeight\":40,\"TCPTime\":\"20261129120000\",\"PlateCode\":\"ABC123\","
+    "\"PlateType\":1,\"PlateRect\":{\"TopY\":200,\"LeftX\":100,\"Width\":120,\"Height\":40}}}";
+
+static void test_ai_push_parse(void)
+{
+    ai_push_t p;
+    size_t need = 0;
+    char sub[320];
+    size_t sl = ai_push_sub_json(sub, sizeof sub, 0xB, 0, "CarPlate", "Start", AI_PIC_BOTH);
+    CHECK(sl && !strcmp(sub, "{\"Name\":\"OPIntelAnalysePushImg\",\"SessionID\":\"0x0000000B\","
+                             "\"OPIntelAnalysePushImg\":{\"Channel\":0,\"IntelType\":\"CarPlate\",\"Opr\":\"Start\","
+                             "\"ImgTypeMsk\":3}}"),
+          "the subscription: %s", sub);
+    CHECK(ai_push_sub_json(sub, 20, 0xB, 0, "CarPlate", "Start", 3) == 0, "a subscription that does not fit");
+    static const char ok[] = "{\"Name\":\"OPIntelAnalysePushImg\",\"SessionID\":\"0x0000000B\",\"Ret\":100}\n";
+    CHECK(ai_push_ret(ok, sizeof ok) == 100 && ai_push_ret("{\"Ret\":607}", 11) == 607 && ai_push_ret("x", 1) < 0,
+          "the answer's Ret");
+
+    /* XM's old schema, the new one, both. */
+    memset(&p, 0, sizeof p);
+    CHECK(ai_push_json(k_push_old, strlen(k_push_old), &p) == 0 && p.kind == AI_KIND_PLATE &&
+              !strcmp(p.plate, "ABC123") && p.color == 1 && p.conf == 95 && p.box.x == 100 && p.box.y == 200 &&
+              p.box.w == 120 && p.box.h == 40 && !strcmp(p.object, "track-0001") &&
+              !strcmp(p.cam_time, "2026-11-29 12:00:00") && p.enter == 0 && p.pic == 0 &&
+              !strcmp(p.detect, "VehicleDetection"),
+          "the old schema (%d %s %d %d box %d,%d %dx%d)", p.kind, p.plate, p.color, p.conf, p.box.x, p.box.y, p.box.w,
+          p.box.h);
+    memset(&p, 0, sizeof p);
+    CHECK(ai_push_json(k_push_new, strlen(k_push_new), &p) == 0 && p.kind == AI_KIND_PLATE &&
+              !strcmp(p.plate, "XYZ789") && p.color == -1 && p.conf == -1 && p.plate_type == 1 && p.box.x == 10 &&
+              p.box.y == 20 && p.box.w == 60 && p.box.h == 30 && !strcmp(p.cam_time, "20261129120001"),
+          "the new schema");
+    memset(&p, 0, sizeof p);
+    CHECK(ai_push_json(k_push_both, sizeof k_push_both, &p) == 0 && !strcmp(p.plate, "ABC123") && p.color == 0 &&
+              p.box.w == 120,
+          "both schemas at once, with the NUL");
+    static const char human[] = "{\"Name\":\"OPIntelAnalysePushImg\",\"OPIntelAnalysePushImg\":{\"FaceDetectType\":"
+                                "\"HumanDetection\",\"ObjectID\":7,\"Rect\":{\"X\":5,\"Y\":6,\"W\":70,\"H\":180},"
+                                "\"ImgType\":\"Target\",\"Confidence\":0.875}}";
+    memset(&p, 0, sizeof p);
+    CHECK(ai_push_json(human, strlen(human), &p) == 0 && p.kind == AI_KIND_HUMAN && !strcmp(p.object, "7") &&
+              p.box.w == 70 && p.box.h == 180 && p.pic == AI_PIC_TARGET && p.conf == 88,
+          "a person: numeric id, X/Y/W/H, a fraction for the confidence, the picture's kind said");
+    static const char face[] = "{\"Name\":\"OPIntelAnalysePushImg\",\"OPIntelAnalysePushImg\":{\"FaceDetectType\":"
+                               "\"FaceDetection\",\"PicType\":1}}";
+    memset(&p, 0, sizeof p);
+    CHECK(ai_push_json(face, strlen(face), &p) == 0 && p.kind == AI_KIND_FACE && p.pic == AI_PIC_FULL, "a face");
+    static const char odd[] = "{\"Name\":\"OPIntelAnalysePushImg\",\"OPIntelAnalysePushImg\":{\"FaceDetectType\":"
+                              "\"SmokeDetection\"}}";
+    memset(&p, 0, sizeof p);
+    CHECK(ai_push_json(odd, strlen(odd), &p) == 0 && p.kind == AI_KIND_NONE && !strcmp(p.detect, "SmokeDetection"),
+          "an unknown type: no kind, its name kept to be said");
+    CHECK(ai_push_json("{\"Name\":\"AlarmInfo\",\"AlarmInfo\":{}}", 33, &p) < 0 && ai_push_json("{", 1, &p) < 0,
+          "not OPIntelAnalysePushImg's, not JSON");
+
+    /* Whole records. */
+    uint8_t *full = fake_jpeg(1920, 1080, 30000), *crop = fake_jpeg(120, 40, 2000);
+    size_t rl;
+    uint8_t *r = push_rec(full, 30000, k_push_old, AI_PUSH_PAD, &rl);
+    CHECK(ai_push_looks(r, rl) && ai_push_parse(r, rl, &p, &need) == 0 && p.jpeg == r + AI_PUSH_HDR &&
+              p.jpeg_len == 30000 && p.jpeg_w == 1920 && p.jpeg_h == 1080 && !strcmp(p.plate, "ABC123"),
+          "a record: header, JPEG (%dx%d), padding, JSON", p.jpeg_w, p.jpeg_h);
+    /* Every cut of it is a beginning, wanting more. */
+    int cuts_ok = 1;
+    for (size_t cut = AI_PUSH_HDR; cut < rl; cut += 997) {
+        need = 0;
+        if (ai_push_parse(r, cut, &p, &need) != 1 || need <= cut || need > rl) cuts_ok = 0;
+    }
+    CHECK(cuts_ok, "a truncated record asks for more, never more than it is");
+    CHECK(ai_push_parse(r, 10, &p, &need) < 0 && !ai_push_looks(r, 10), "shorter than its header: not one");
+    free(r);
+    r = push_rec(crop, 2000, k_push_new, 0, &rl);
+    CHECK(ai_push_parse(r, rl, &p, &need) == 0 && p.jpeg_w == 120 && p.jpeg_len == 2000 && !strcmp(p.plate, "XYZ789"),
+          "no padding: the JSON right after the JPEG");
+    free(r);
+    r = push_rec(NULL, 0, k_push_new, AI_PUSH_PAD, &rl);
+    CHECK(ai_push_parse(r, rl, &p, &need) == 0 && !p.jpeg, "no picture at all: the detection alone");
+    free(r);
+    uint8_t notjpeg[64] = { 1, 2, 3 };
+    r = push_rec(notjpeg, sizeof notjpeg, k_push_new, AI_PUSH_PAD, &rl);
+    CHECK(ai_push_parse(r, rl, &p, &need) == 0 && !p.jpeg && !strcmp(p.plate, "XYZ789"),
+          "a picture that is not a JPEG left out, the rest kept");
+    free(r);
+    r = push_rec(crop, 2000, k_push_new, AI_PUSH_PAD, &rl);
+    put32le(r, AI_PUSH_IMG_MAX + 1);
+    CHECK(!ai_push_looks(r, rl) && ai_push_parse(r, rl, &p, &need) < 0, "a picture over 2 MiB: refused");
+    put32le(r, 2000);
+    put32le(r + 8, AI_PUSH_JSON_MAX + 1);
+    CHECK(ai_push_parse(r, rl, &p, &need) < 0, "JSON over 64 KiB: refused");
+    put32le(r + 8, (uint32_t)strlen(k_push_new) + 1);
+    r[4] = 1;
+    CHECK(ai_push_parse(r, rl, &p, &need) < 0, "a reserved word not 0: not a push");
+    r[4] = 0;
+    memset(r + AI_PUSH_HDR + 2000, 'x', AI_PUSH_PAD + 4);
+    CHECK(ai_push_parse(r, rl, &p, &need) < 0, "no JSON where it should be");
+    free(r);
+    static const char other[] = "{\"Name\":\"OPMonitor\",\"Ret\":100}";
+    r = push_rec(crop, 2000, other, AI_PUSH_PAD, &rl);
+    CHECK(ai_push_parse(r, rl, &p, &need) < 0, "another message's JSON: not a push");
+    free(r);
+    /* A media frame's first bytes (00 00 01 FC) are never taken for one. */
+    uint8_t media[64] = { 0, 0, 1, 0xFC, 0x13, 25 };
+    CHECK(!ai_push_looks(media, sizeof media), "a media frame is not a push");
+    int w = 0, h = 0;
+    CHECK(ai_jpeg_size(full, 30000, &w, &h) == 0 && w == 1920 && h == 1080 && ai_jpeg_size(notjpeg, 64, &w, &h) < 0,
+          "JPEG sizes");
+    free(full);
+    free(crop);
+    CHECK(netip_alarm_type("PlateDetect") == CH_EV_VEHICLE && netip_alarm_type("HumanDetect") == CH_EV_HUMAN &&
+              netip_alarm_type("FaceDetect") == CH_EV_FACE,
+          "NETIP alarms: PlateDetect, HumanDetect, FaceDetect");
+}
+
+typedef struct {
+    int     n;
+    ai_shot_t s[8];
+    size_t  full_len[8], target_len[8];
+} shots_t;
+
+static void shot_keep(void *user, const ai_shot_t *s)
+{
+    shots_t *k = user;
+    if (k->n < 8) {
+        k->s[k->n] = *s;
+        k->s[k->n].full = k->s[k->n].target = NULL;     /* the pair's, gone after this */
+        k->full_len[k->n] = s->full ? s->full_len : 0;
+        k->target_len[k->n] = s->target ? s->target_len : 0;
+    }
+    ++k->n;
+}
+
+static void push_of(ai_push_t *p, const char *json, const uint8_t *jpeg, size_t jl)
+{
+    memset(p, 0, sizeof *p);
+    ai_push_json(json, strlen(json), p);
+    p->jpeg = jpeg;
+    p->jpeg_len = jl;
+    ai_jpeg_size(jpeg, jl, &p->jpeg_w, &p->jpeg_h);
+}
+
+static void test_ai_push_pair(void)
+{
+    uint8_t *full = fake_jpeg(1920, 1080, 30000), *crop = fake_jpeg(120, 40, 2000);
+    ai_pair_t pr;
+    shots_t k;
+    ai_push_t a, b;
+
+    /* Frame then crop, nothing said: the larger is the frame. */
+    ai_pair_init(&pr, AI_PIC_BOTH);
+    memset(&k, 0, sizeof k);
+    push_of(&a, k_push_old, full, 30000);
+    push_of(&b, k_push_old, crop, 2000);
+    ai_pair_add(&pr, &a, 1000, shot_keep, &k);
+    CHECK(k.n == 0, "the first picture waits for its twin");
+    ai_pair_add(&pr, &b, 1100, shot_keep, &k);
+    CHECK(k.n == 1 && k.full_len[0] == 30000 && k.target_len[0] == 2000 && k.s[0].full_w == 1920 &&
+              k.s[0].target_w == 120 && !strcmp(k.s[0].meta.plate, "ABC123"),
+          "frame then crop: one detection, both pictures (%d)", k.n);
+    /* Crop first. */
+    memset(&k, 0, sizeof k);
+    ai_pair_add(&pr, &b, 2000, shot_keep, &k);
+    ai_pair_add(&pr, &a, 2050, shot_keep, &k);
+    CHECK(k.n == 1 && k.full_len[0] == 30000 && k.target_len[0] == 2000, "crop then frame: the same");
+    /* Two vehicles interleaved, each by its id. */
+    memset(&k, 0, sizeof k);
+    ai_push_t c, d;
+    push_of(&c, k_push_new, full, 30000);
+    push_of(&d, k_push_new, crop, 2000);
+    ai_pair_add(&pr, &a, 3000, shot_keep, &k);
+    ai_pair_add(&pr, &c, 3010, shot_keep, &k);
+    ai_pair_add(&pr, &d, 3020, shot_keep, &k);
+    ai_pair_add(&pr, &b, 3030, shot_keep, &k);
+    CHECK(k.n == 2 && !strcmp(k.s[0].meta.plate, "XYZ789") && k.target_len[0] == 2000 &&
+              !strcmp(k.s[1].meta.plate, "ABC123") && k.full_len[1] == 30000 && k.target_len[1] == 2000,
+          "two vehicles' pictures interleaved: paired by their ids (%d)", k.n);
+    /* The twin never comes: the picture alone after AI_PAIR_MS, a frame by its box. */
+    memset(&k, 0, sizeof k);
+    ai_pair_add(&pr, &a, 5000, shot_keep, &k);
+    ai_pair_due(&pr, 5000 + AI_PAIR_MS - 1, shot_keep, &k);
+    CHECK(k.n == 0, "still waiting");
+    ai_pair_due(&pr, 5000 + AI_PAIR_MS, shot_keep, &k);
+    CHECK(k.n == 1 && k.full_len[0] == 30000 && k.target_len[0] == 0,
+          "alone after %d ms, the frame (much larger than the plate's box)", AI_PAIR_MS);
+    memset(&k, 0, sizeof k);
+    ai_pair_add(&pr, &b, 6000, shot_keep, &k);
+    ai_pair_flush(&pr, shot_keep, &k);
+    CHECK(k.n == 1 && k.target_len[0] == 2000 && k.full_len[0] == 0, "a crop alone (the box's size): the target");
+    /* The kind said by a field beats the sizes. */
+    static const char said_full[] = "{\"Name\":\"OPIntelAnalysePushImg\",\"OPIntelAnalysePushImg\":{\"FaceDetectType\":"
+                                    "\"HumanDetection\",\"ObjectID\":\"p1\",\"ImgType\":1}}";
+    static const char said_tgt[] = "{\"Name\":\"OPIntelAnalysePushImg\",\"OPIntelAnalysePushImg\":{\"FaceDetectType\":"
+                                   "\"HumanDetection\",\"ObjectID\":\"p1\",\"ImgType\":2}}";
+    memset(&k, 0, sizeof k);
+    push_of(&a, said_tgt, full, 30000);
+    push_of(&b, said_full, crop, 2000);
+    ai_pair_add(&pr, &a, 7000, shot_keep, &k);
+    ai_pair_add(&pr, &b, 7001, shot_keep, &k);
+    CHECK(k.n == 1 && k.full_len[0] == 2000 && k.target_len[0] == 30000 && k.s[0].meta.kind == AI_KIND_HUMAN,
+          "ImgType says which, whatever the sizes");
+    /* Two frames of one object in a row: the first is complete as it is. */
+    memset(&k, 0, sizeof k);
+    ai_pair_add(&pr, &b, 8000, shot_keep, &k);
+    ai_pair_add(&pr, &b, 8100, shot_keep, &k);
+    CHECK(k.n == 1 && k.full_len[0] == 2000 && k.target_len[0] == 0, "a second frame starts a new detection");
+    ai_pair_flush(&pr, NULL, NULL);
+    /* Only the frame asked for: nothing waits. */
+    ai_pair_init(&pr, AI_PIC_FULL);
+    memset(&k, 0, sizeof k);
+    push_of(&a, k_push_old, crop, 2000);
+    ai_pair_add(&pr, &a, 9000, shot_keep, &k);
+    CHECK(k.n == 1 && k.full_len[0] == 2000, "one picture asked: given at once, as what was asked");
+    /* More detections than slots: the oldest goes out first. */
+    ai_pair_init(&pr, AI_PIC_BOTH);
+    memset(&k, 0, sizeof k);
+    char js[256];
+    for (int i = 0; i < AI_PAIR_SLOTS + 1; ++i) {
+        snprintf(js, sizeof js, "{\"Name\":\"OPIntelAnalysePushImg\",\"OPIntelAnalysePushImg\":{\"FaceDetectType\":"
+                                "\"HumanDetection\",\"ObjectID\":\"o%d\"}}", i);
+        push_of(&a, js, full, 30000);
+        ai_pair_add(&pr, &a, 10000 + i, shot_keep, &k);
+    }
+    CHECK(k.n == 1 && !strcmp(k.s[0].meta.object, "o0"), "no room: the oldest held goes on alone");
+    ai_pair_flush(&pr, NULL, NULL);
+    free(full);
+    free(crop);
 }
 
 static void test_netip_server_proto(void)
@@ -5379,6 +5654,8 @@ int main(int argc, char **argv)
     test_camera_slots();
     test_fail_kinds();
     test_netip_alarm_parse();
+    test_ai_push_parse();
+    test_ai_push_pair();
     test_channel_events();
     test_cam_events();
     test_plate_text();

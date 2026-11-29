@@ -744,7 +744,7 @@ static int recover_chunk(rec_pool_t *p, rec_chunk_t *c, uint32_t vouched)
 
 /* ---- space ------------------------------------------------------------------ */
 
-static uint64_t reserve_of(uint64_t total)
+uint64_t rec_pool_reserve(uint64_t total)
 {
     uint64_t r = total / 50;
     if (r < (1ull << 30)) r = total / 10 < (1ull << 30) ? total / 10 : (1ull << 30);
@@ -770,12 +770,15 @@ static int dev_of(const char *path, dev_t *dev)
 
 /* The space the others keep on the pool's disk (`total` bytes), left
  * beside the reserve: the logs' files (logs.h: they go beside the
- * recording directory) and the snapshots' cap when their directory is on
- * the same filesystem (snapshot.max_mb; with no cap, 1 GiB), at most a
- * tenth of the disk (a small disk's snapshots go by their own cap). */
+ * recording directory), the event images' share (ai_img.h: beside it
+ * too; record.images_pct of the disk) and the snapshots' cap when their
+ * directory is on the same filesystem (snapshot.max_mb; with no cap,
+ * 1 GiB), at most a tenth of the disk (a small disk's snapshots go by
+ * their own cap). */
 static uint64_t others_of(const rec_pool_t *p, uint64_t total)
 {
     uint64_t b = (uint64_t)LOGS_ALARMS_FILE * 8 + (uint64_t)LOGS_OPS_FILE * 4;
+    b += total / 100 * p->cfg.images_pct;
     dev_t pd, sd;
     int same = !p->cfg.snap_path[0] || (dev_of(p->dir, &pd) == 0 && dev_of(p->cfg.snap_path, &sd) == 0 && pd == sd);
     if (same) {
@@ -790,7 +793,7 @@ uint64_t rec_pool_kept(rec_pool_t *p)
     struct statvfs fs;
     if (!p->mounted || statvfs(p->dir, &fs) < 0) return 0;
     uint64_t total = (uint64_t)fs.f_blocks * fs.f_frsize;
-    return reserve_of(total) + others_of(p, total);
+    return rec_pool_reserve(total) + others_of(p, total);
 }
 
 /* How many chunks the pool should have: what fits beside the reserve and
@@ -800,7 +803,7 @@ static uint32_t want_of(const rec_pool_t *p, uint32_t have)
     struct statvfs fs;
     if (statvfs(p->dir, &fs) < 0) return have;
     uint64_t total = (uint64_t)fs.f_blocks * fs.f_frsize, avail = (uint64_t)fs.f_bavail * fs.f_frsize;
-    uint64_t res = reserve_of(total) + others_of(p, total);
+    uint64_t res = rec_pool_reserve(total) + others_of(p, total);
     uint64_t more = avail > res ? (avail - res) / p->chunk_bytes : 0;
     uint64_t want = have + more;
     if (p->cfg.pool_mb) {
@@ -968,6 +971,18 @@ int rec_pool_mount(rec_pool_t *p, const rec_pool_cfg_t *cfg, time_t now)
         if (cfg->pool_mb && want > files) {
             uint64_t lim = ((uint64_t)cfg->pool_mb << 20) / p->chunk_bytes;
             if (want > lim) want = (uint32_t)(lim > files ? lim : files);
+        }
+        /* A pool from before the images' share (or a larger one) keeps
+         * its chunks: the share is what is left beside them. */
+        struct statvfs fs;
+        if (!fresh && cfg->images_pct && files >= id.want && statvfs(p->dir, &fs) == 0) {
+            uint64_t total = (uint64_t)fs.f_blocks * fs.f_frsize, avail = (uint64_t)fs.f_bavail * fs.f_frsize;
+            uint64_t res = rec_pool_reserve(total) + others_of(p, total);
+            if (avail < res)
+                rec_note("%s: the pool keeps its %u chunks; the event images' share (%u %%) has what is free "
+                         "beside them, %llu MiB", p->dir, files, cfg->images_pct,
+                         (unsigned long long)((avail + total / 100 * cfg->images_pct > res
+                                               ? avail + total / 100 * cfg->images_pct - res : 0) >> 20));
         }
         if (want < 2 && files < 2) {
             errno = ENOSPC;
@@ -2468,7 +2483,7 @@ void rec_pool_prealloc(rec_pool_t *p, volatile int *stop)
         }
         uint64_t need = st.st_size < (off_t)p->chunk_bytes ? p->chunk_bytes - (uint64_t)st.st_size : 0;
         if (need && (statvfs(p->dir, &fs) < 0 ||
-                     (uint64_t)fs.f_bavail * fs.f_frsize < need + reserve_of((uint64_t)fs.f_blocks * fs.f_frsize) +
+                     (uint64_t)fs.f_bavail * fs.f_frsize < need + rec_pool_reserve((uint64_t)fs.f_blocks * fs.f_frsize) +
                                                                 others_of(p, (uint64_t)fs.f_blocks * fs.f_frsize))) {
             close(fd);
             rec_note("%s: room for %u chunks, not %u", p->dir, i, want);

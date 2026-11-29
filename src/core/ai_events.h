@@ -15,6 +15,10 @@
  *   the snapshot directory  the picture taken when it began
  *                           (snapshot_on_event; snap_store.h: named after
  *                           the camera and the kind), within 30 s of it
+ *   the images share        the pictures the camera sent with it (ai_img.h:
+ *                           the frame and the target, a plate's by its
+ *                           text), from 2 s before it to its end (at
+ *                           least 10 s; a plate PLATE_SAME_S)
  * Only the cameras' own kinds (motion .. other: REC_EV_MOTION ..
  * REC_EV_OTHER, and the licence plates read, REC_EV_PLATE), not the
  * recorder's (disk). A plate's text is the store's plates' log's.
@@ -26,6 +30,7 @@
 #include <stdint.h>
 #include <time.h>
 
+#include "ai_img.h"
 #include "logbook.h"
 #include "rec_fmt.h"
 #include "rec_pool.h"
@@ -45,6 +50,8 @@ typedef struct {
     int      from_log;                  /* only in the alarm log */
     char     snapshot[SNAP_NAME_MAX];   /* its picture in the snapshot directory; "" none */
     char     plate[25];                 /* REC_EV_PLATE: the plate; "" not known */
+    uint64_t img;                       /* its pictures in the images share (ai_img.h); 0 none */
+    int      img_pics;                  /* AI_PIC_* there */
 } ai_event_t;
 
 typedef struct {
@@ -59,16 +66,24 @@ typedef struct {
     rec_pool_t *pool;
     logbook_t  *alarms;
     const char *snap_dir;
+    const char *img_root;               /* the images share (ai_img_root) */
 } ai_sources_t;
 
 /* The sources of the running vigild: the store's pool when mounted, the
- * alarm log, the snapshot directory the settings say. `dir` holds the
- * directory's name (its storage). */
+ * alarm log, the snapshot directory the settings say, the images share.
+ * `dir` holds the snapshot directory's name and `img` the share's (their
+ * storage; either may be NULL: not looked for). */
 void ai_sources_now(ai_sources_t *src, char *dir, size_t cap);
+void ai_sources_img(ai_sources_t *src, char *img, size_t cap);
 
 /* The events `q` asks for, newest first (or oldest), the first `max` of
  * them into `out` (may be NULL to count). How many there are, or -1. */
 int ai_events_search(const ai_sources_t *src, const ai_query_t *q, ai_event_t *out, int max);
+
+/* Each of `ev` (time, cam, type, dur_ms and plate set) given the
+ * pictures its camera sent with it from the images share `root` (img,
+ * img_pics; NULL root: none). */
+void ai_events_images(const char *root, ai_event_t *ev, int n);
 
 /* A licence plate found again (the store's plates' log). */
 typedef struct {
@@ -78,6 +93,8 @@ typedef struct {
     int    conf;                        /* 0..100; -1 not said */
     int    recorded;
     char   snapshot[SNAP_NAME_MAX];     /* the picture taken as it was read ("plate"); "" none */
+    uint64_t img;                       /* the camera's pictures of it (ai_img.h); 0 none */
+    int      img_pics;
 } ai_plate_t;
 
 /* The plates of q's cameras and time (its types not looked at) whose

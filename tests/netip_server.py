@@ -20,6 +20,7 @@ bits 8-9 in the codec byte's high nibble (0x13: H.265, 2048 or more wide).
                     [--detect KIND] [--detect-log FILE] [--detect-stubborn]
                     [--audio pcma|pcmu|aac|opus] [--audio-rate 8000] [--audio-code N]
                     [--talk-wav FILE] [--talk-log FILE] [--talk-codec alaw|ulaw] [--no-talk]
+                    [--ai KINDS] [--ai-ctl PORT] [--ai-msgid N] [--ai-split N]
 
 Audio: --audio interleaves 0x1FA frames with the video, as XM cameras do
 (u8 codec 14 G.711A / 10 G.711U / 26 AAC in ADTS / 0x30 Opus, vigil's own;
@@ -80,6 +81,24 @@ is shared by every connection. Other configuration names stay unanswered.
                       the value
   --detect-stubborn   answer ConfigSet Ret 100 and keep the old values (a
                       camera that says OK and changes nothing)
+
+AI pushes (XM's OPIntelAnalysePushImg, OpenIPC/majestic#375): a client's
+subscription (2060, {"OPIntelAnalysePushImg": {"Channel", "IntelType",
+"Opr", "ImgTypeMsk"}}) is answered 2061 Ret 100 for the IntelTypes of
+--ai ("CarPlate,HumanDetection", "all"; others Ret 607), and the client is
+then pushed a record per picture: a 32-byte header (u32 JPEG length, 0,
+u32 JSON length + 1, 0, 16 reserved bytes), the JPEG, 16 bytes of padding,
+the JSON with its NUL. The msgid is --ai-msgid (the real one is not known
+yet); --ai-split N splits a record over messages of N bytes.
+  --ai-ctl PORT     UDP on 127.0.0.1: each datagram a detection pushed to the
+                    clients that asked for its kind, "KIND [key=value ...]":
+                      plate text=A123BC [color=0] [conf=95] [obj=ID]
+                            [schema=old|new|both] [order=full,target] [said=1]
+                      human [obj=ID] [order=target,full]
+                      face, odd (a FaceDetectType nobody knows)
+                    order: which pictures and in what order (full, target);
+                    said=1 puts ImgType 1/2 in each push's JSON.
+                    tests/data/ai_*.jpg are the pictures.
 
 Fault modes for tests:
   --chatty          never answer the login; send unrelated messages instead
@@ -310,6 +329,51 @@ def alarm_body(session, event, status, channel):
     return {"AlarmInfo": info, "Name": "AlarmInfo", "SessionID": "0x%08X" % session}
 
 
+AI_KINDS = {"plate": "CarPlate", "human": "HumanDetection", "face": "Face", "odd": "HumanDetection"}
+AI_PICS = {}
+
+
+def ai_pics():
+    if not AI_PICS:
+        d = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
+        for k, f in (("car", "ai_car_640x360.jpg"), ("plate", "ai_plate_200x60.jpg"),
+                     ("person", "ai_person_640x360.jpg"), ("person_t", "ai_person_90x200.jpg")):
+            AI_PICS[k] = open(os.path.join(d, f), "rb").read()
+    return AI_PICS
+
+
+def ai_json(kind, opts, pic):
+    """The JSON of one push: XM's old or new schema for a plate, or both."""
+    now = time.strftime("%Y-%m-%d %H:%M:%S")
+    o = {"EnterOrLeave": 0, "PictureType": "jpg", "Time": now, "TCPTime": time.strftime("%Y%m%d%H%M%S")}
+    if kind == "plate":
+        text = opts.get("text", "A123BC")
+        o.update({"FaceDetectType": "VehicleDetection", "VehicleID": opts.get("obj", "track-0001")})
+        schema = opts.get("schema", "both")
+        if schema in ("old", "both"):
+            o.update({"CarPlate": text, "CarPlateColor": int(opts.get("color", 0)),
+                      "CarPlateAccuracy": float(opts.get("conf", 95)), "CarPlateX": 270, "CarPlateY": 255,
+                      "CarPlateWidth": 100, "CarPlateHeight": 30})
+        if schema in ("new", "both"):
+            o.update({"PlateCode": text, "PlateType": 1,
+                      "PlateRect": {"TopY": 255, "LeftX": 270, "Width": 100, "Height": 30}})
+    elif kind == "human":
+        o.update({"FaceDetectType": "HumanDetection", "ObjectID": opts.get("obj", "person-1"),
+                  "Rect": {"LeftX": 285, "TopY": 110, "Width": 70, "Height": 190}})
+    elif kind == "face":
+        o.update({"FaceDetectType": "FaceDetection", "ObjectID": opts.get("obj", "face-1")})
+    else:
+        o.update({"FaceDetectType": "SmokeDetection", "ObjectID": opts.get("obj", "odd-1")})
+    if opts.get("said") == "1":
+        o["ImgType"] = 1 if pic == "full" else 2
+    return {"Name": "OPIntelAnalysePushImg", "OPIntelAnalysePushImg": o}
+
+
+def ai_record(jpeg, doc):
+    js = json.dumps(doc).encode() + b"\x00"
+    return struct.pack("<IIII16x", len(jpeg), 0, len(js), 0) + jpeg + b"\x00" * 16 + js
+
+
 class Client(threading.Thread):
     def __init__(self, sock, args, aus, h265, head=None, sub=None):
         super().__init__(daemon=True)
@@ -318,6 +382,7 @@ class Client(threading.Thread):
         self.fps = args.fps
         self.session, self.streaming = 0x1234ABCD, False
         self.alarms = False
+        self.ai = set()                 # IntelTypes subscribed to
         self.lock = threading.Lock()
 
     def alarm(self, event, status, channel=0):
@@ -326,6 +391,25 @@ class Client(threading.Thread):
         try:
             self.send(1504, alarm_body(self.session, event, status, channel))
             print("netip_server: alarm %s %s ch%d sent" % (event, status, channel), flush=True)
+        except OSError:
+            pass
+
+    def ai_push(self, kind, opts):
+        """One detection's pictures, as --ai-ctl asked."""
+        if AI_KINDS.get(kind) not in self.ai:
+            return
+        pics = ai_pics()
+        full, target = (pics["car"], pics["plate"]) if kind == "plate" else (pics["person"], pics["person_t"])
+        msgid, split = self.args.ai_msgid, self.args.ai_split
+        try:
+            for pic in opts.get("order", "full,target").split(","):
+                rec = ai_record(full if pic == "full" else target, ai_json(kind, opts, pic))
+                parts = [rec[i:i + split] for i in range(0, len(rec), split)] if split else [rec]
+                with self.lock:
+                    for part in parts:
+                        self.s.sendall(HDR.pack(0xFF, 1, self.session, 0, msgid, len(part)) + part)
+                print("netip_server: AI push %s %s (%d bytes, %d messages)" % (kind, pic, len(rec), len(parts)),
+                      flush=True)
         except OSError:
             pass
 
@@ -528,6 +612,22 @@ class Client(threading.Thread):
                     name = req.get("Name")
                     ret = DETECT[0].set("%s:%d" % self.s.getpeername(), name, req.get(name))
                     self.send(1041, {"Name": name, "Ret": ret, "SessionID": "0x%08X" % self.session})
+                elif msgid == 2060:
+                    sub = req.get("OPIntelAnalysePushImg") or {}
+                    intel, opr = sub.get("IntelType", ""), sub.get("Opr", "")
+                    if not self.args.ai:
+                        continue                # a camera without it: no answer, as old firmwares
+                    ok = self.args.ai == "all" or intel in self.args.ai.split(",")
+                    print("netip_server: AI subscription %s %s mask %s -> %s" % (
+                        intel, opr, sub.get("ImgTypeMsk"), 100 if ok else 607), flush=True)
+                    self.send(2061, {"Name": "OPIntelAnalysePushImg", "Ret": 100 if ok else 607,
+                                     "SessionID": "0x%08X" % self.session})
+                    if ok and opr == "Start":
+                        self.ai.add(intel)
+                        with CLIENTS_LOCK:
+                            CLIENTS.add(self)
+                    elif opr == "Stop":
+                        self.ai.discard(intel)
                 elif msgid == 1500:
                     print("netip_server: alarm subscription", flush=True)
                     if self.args.alarm_refuse:
@@ -571,6 +671,21 @@ def alarm_ctl(port):
             c.alarm(words[0], words[1], channel)
 
 
+def ai_ctl(port):
+    """Each datagram "KIND key=value ..." pushed to the clients that asked for KIND."""
+    u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    u.bind(("127.0.0.1", port))
+    while True:
+        words = u.recv(512).decode(errors="replace").split()
+        if not words:
+            continue
+        opts = dict(w.split("=", 1) for w in words[1:] if "=" in w)
+        with CLIENTS_LOCK:
+            targets = list(CLIENTS)
+        for c in targets:
+            c.ai_push(words[0], opts)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("file")
@@ -606,6 +721,10 @@ def main():
     ap.add_argument("--detect", default="xm", choices=["xm", "motion", "none"])
     ap.add_argument("--detect-log", default="")
     ap.add_argument("--detect-stubborn", action="store_true")
+    ap.add_argument("--ai", default="", help="IntelTypes accepted (comma-separated, or all)")
+    ap.add_argument("--ai-ctl", type=int, default=0)
+    ap.add_argument("--ai-msgid", type=int, default=2062)
+    ap.add_argument("--ai-split", type=int, default=0)
     args = ap.parse_args()
     SPEAKER[0] = Speaker(args.talk_wav, args.talk_log)
     DETECT[0] = Detect(args.detect, args.detect_log, args.detect_stubborn)
@@ -625,6 +744,8 @@ def main():
     srv.listen(8)
     if args.alarm_ctl:
         threading.Thread(target=alarm_ctl, args=(args.alarm_ctl,), daemon=True).start()
+    if args.ai_ctl:
+        threading.Thread(target=ai_ctl, args=(args.ai_ctl,), daemon=True).start()
     print("netip_server: %d frames on :%d" % (len(aus), args.port), flush=True)
     head = Head(args.ptz_log)
     while True:

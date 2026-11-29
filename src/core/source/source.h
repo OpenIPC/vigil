@@ -86,6 +86,10 @@ struct source {
      * them and reports them to cam_events.h as they come, and clears what
      * it reported when the connection ends or this is unset. */
     volatile int events;
+    /* Set by the channel, at any time: the AI detections' pictures this
+     * source asks its camera for (ai_push.h's AI_SUB_* bits; the main
+     * session of a NETIP camera), handed to ai_img.h as they come. */
+    volatile unsigned ai;
     /* Set by the channel before open: hand the camera's sound to `audio`
      * (when the protocol has it and the codec is one vigil takes: G.711,
      * AAC, Opus). Audio never costs the video: a track that cannot be set

@@ -259,6 +259,21 @@ def main():
                               "discovery", "onvif_server",
                               "qos", "rtsp_server", "netip_server", "network", "ip_aliases", "p2p"} and seg and seg[0]["min"] == 10 and
               seg[0]["max"] == 3600 and seg[0]["live"], "schema: sections and limits")
+        imp = [f for f in secs.get("record", {}).get("fields", []) if f["key"] == "images_pct"]
+        aip = [f for f in secs.get("cameras", {}).get("fields", []) if f["key"] == "ai_push"]
+        check(imp and imp[0]["default"] == 1 and imp[0]["max"] == 20 and aip and aip[0]["default"] == "auto",
+              "schema: record.images_pct and cameras[].ai_push")
+        # The event images (no camera here sends any): the share is there,
+        # empty; a detection that is not there is 404.
+        ok = wait_for(lambda: api.json("GET", "/api/v1/record/status")[2].get("images", {}).get("ready"), 10)
+        st, _, rs = api.json("GET", "/api/v1/record/status")
+        im = rs.get("images", {}) if st == 200 else {}
+        check(ok and im.get("percent") == 1 and im.get("detections") == 0 and im.get("path", "").endswith("vigil-images"),
+              "record/status: the images share, empty: %s" % im)
+        st, _, doc = api.json("GET", "/api/v1/ai/images?from=%d&to=%d" % (time.time() - 60, time.time() + 5))
+        check(st == 200 and doc == {"images": [], "total": 0}, "ai/images: none (%s %s)" % (st, doc))
+        st, _, _ = api.json("GET", "/api/v1/ai/images/20261129000001/image")
+        check(st == 404, "ai/images/<id>/image: 404 for none (%s)" % st)
         st, _, _ = api.json("GET", "/api/v1/nothing")
         check(st == 404, "unknown endpoint: 404")
         st, hdr, _ = api.json("DELETE", "/api/v1/config")

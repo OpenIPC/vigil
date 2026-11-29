@@ -478,8 +478,11 @@ until there is room), the segment length in minutes (the file keeps
 `record.segment` in seconds; a value that is not whole minutes is shown
 rounded with what is stored, and kept unless changed), the recording
 directory with a button for each mounted disk's `/mnt/<dev>/rec` and each
-mounted share's `/mnt/nas/<name>/rec`, recording onto the root filesystem, and each camera's
-recording state. *Schedule*: a camera, a brush (Continuous, Motion only,
+mounted share's `/mnt/nas/<name>/rec`, recording onto the root filesystem, the
+event images' share (`record.images_pct`, % of the disk), and each camera's
+recording state; above them the pool in a few lines, the event images'
+last ("Event images: 734.0 MiB of 18.6 GiB (1 % of the disk), 4210
+detections over 27 days", or why none are kept). *Schedule*: a camera, a brush (Continuous, Motion only,
 Off) and the week as one drawn grid of 7 days by 48 half hours; click or
 drag to paint, or with the keyboard move a cursor with the arrows and paint
 with Space or Enter; copy a day to every day, a week to every camera,
@@ -667,7 +670,7 @@ Four tiles by three fill the pane at any UI size, without scrolling:
 | Network | per interface, in and out; the P2P networks connected of those set (when any is) | in above the line, out below | `/proc/net/dev`, between two readings; the camex clients' states (`mgmt_p2p.h`) |
 | Disks | per disk: used of size, or a recording pool's own figures; SMART's verdict and temperature | written above, read below | the disk list and the recording targets every 30 s; SMART as last read (mgmt's cache: never a read or a scan); `/proc/diskstats` |
 | Network shares | mounted of set, those not mounted, the fullest one's room | mounted | mgmt's share states |
-| Recording | per target: record depth (how far back its recordings go), state, write rate | write rate | the store's targets, in RAM (their oldest video from the chunk table) |
+| Recording | per target: record depth (how far back its recordings go), state, write rate; at the top, the write rate and the event images' share, what it holds of what it may ("Images 734 MB of 18 GB") | write rate | the store's targets, in RAM (their oldest video from the chunk table); `ai_img_status` |
 | Alarms | active, which | active | the alarm list |
 | System | uptime, vigild's | - | `/proc/uptime` |
 
@@ -880,12 +883,20 @@ recordings ([recording.md](recording.md)) on the screen. It needs the
   would go and seeks on release. The wheel over it zooms. While today is
   shown, its spans are read again every 10 s. Playing past midnight
   moves the page to the next day.
+- **An event's pictures**: with the pointer on an event the camera sent
+  pictures with (a NETIP camera's AI push: a plate, a person, a face;
+  [recording.md](recording.md#event-images)), a card over the video's
+  bottom shows them, the frame and the target side by side, with the
+  time and the kind ("14:28:10   Plate A123BC 77"); off the event it
+  goes. A click still seeks. The pictures are decoded off the UI thread
+  (the AI page's worker, a cache of PLAYBACK's own: `ui_play_src_t.picture`).
 - **Gaps** are jumped: when no camera has video for 2 s, the clock goes
   on to the next video of any of them, and "No recording: on to 14:37:12"
   shows for a moment. The cameras play on one clock: one whose video has
   not been read yet holds the others.
 
 ![Zoomed to one hour](../tests/ui/playback_zoom.png)
+![The pointer on CAM2's plate: the car and the plate the camera sent](../tests/ui/playback_card.png)
 
 Keys (the help, F1, lists them): **Left**/**Right** back or on 10 s
 (**Shift** a minute), **Space** pause and play, **+**/**-** faster,
@@ -960,9 +971,11 @@ cameras permission; without it the page says so.
 **Event search.** Cameras and kinds as chips (All, or any of them; Other
 is video loss, tamper, alarm input and the rest), a time (the last hour,
 today, yesterday, the last 24 hours, 7 or 30 days), Search: the events,
-newest first, five a page, each with the picture taken when it began
-(`cameras[].snapshot_on_event`) or its kind's icon, when, the camera, the
-kind, how long, and whether it was recorded. A click (or Play) opens
+newest first, five a page, each with its picture, when, the camera, the
+kind, how long, and whether it was recorded. The picture is what the
+camera sent with the detection (`cameras[].ai_push`: the person, the face,
+the plate; else the frame), else the one taken when it began
+(`cameras[].snapshot_on_event`), else the kind's icon. A click (or Play) opens
 PLAYBACK ([above](#playback)) on its camera from `record.pre_s` (5 s)
 before it; **Back up** copies it, from
 those seconds before to `record.post_s` (10 s) after, to the first USB disk
@@ -971,6 +984,17 @@ store's event log, with the alarm log for what the store has not (no disk
 then): `ai_events.h`.
 
 ![AI, Event search](../tests/ui/ai_search.png)
+
+A click on a picture the camera sent opens it larger: the whole frame
+with the target's box drawn on it, the target beside it, and what the
+camera said (the plate, its colour and confidence, the time, the camera,
+its id of the object, its word for the detection, the frame's size);
+**Play** from before it, **Close** (or a click outside, Back). The
+pictures are decoded off the UI thread (`ui_ai_bridge.c`'s worker, as the
+thumbnails), the details read from the images share's day index
+(`ui_ai_t.image`).
+
+![AI, Event search: a person's pictures, larger](../tests/ui/ai_view_person.png)
 
 A licence plate read is an event of its own kind (Plate, under the
 Vehicles chip), its plate beside it.
@@ -982,13 +1006,17 @@ above, Search (or Enter in the field). Case, spaces and the alphabet do
 not count: the twelve Cyrillic letters of Russian plates match their
 Latin look-alikes, so `a123` typed on the on-screen keyboard's Latin
 letters finds `А123ВС 77`. The plates, newest first, a page of them, each
-with the picture taken as it was read (`snapshot_on_event`) or the plate
-icon, the plate large, when, the camera, its country and confidence when
-the camera gave them, and whether it was recorded; Play and Back up as
-the event search's (from `record.pre_s` before it).
+with its pictures: the car and the plate side by side as the camera sent
+them (a NETIP camera's AI push), else the picture taken as it was read
+(`snapshot_on_event`), else the plate icon; the plate large, when, the
+camera, its country and confidence when the camera gave them, and whether
+it was recorded; Play and Back up as the event search's (from
+`record.pre_s` before it). A click on the car or the plate opens them
+larger, as above.
 
 ![AI, Licence plates: today's](../tests/ui/ai_plates.png)
 ![AI, Licence plates: a123 finds the Cyrillic and the Latin plate](../tests/ui/ai_plates_match.png)
+![AI, Licence plates: the car and its plate, larger, the plate's box drawn](../tests/ui/ai_view_plate.png)
 
 **Statistics.** Today or the last 24 hours by hour, the last 7 or 30 days
 by day, every camera or one: totals (events, people, vehicles, motion),

@@ -47,6 +47,7 @@ enum {
     NETIP_MONITOR = 1410, NETIP_MONITOR_DATA = 1412, NETIP_MONITOR_CLAIM = 1413,
     NETIP_TIME_QUERY = 1452,
     NETIP_ALARM_SET = 1500, NETIP_ALARM_INFO = 1504,
+    NETIP_AI_SUB = 2060,                /* OPIntelAnalysePushImg (ai_push.h); answered 2061 */
 };
 
 typedef struct {
@@ -89,7 +90,9 @@ int netip_stream_type(const char *s);
  *    "Status": "Start"}}
  * "Stop" when it ends. Events seen from XM firmwares and OpenIPC majestic:
  * VideoMotion, VideoLoss, VideoBlind, LocalAlarm, NetAlarm, VideoAnalyze,
- * HumanDetect, appEventHumanDetectAlarm, FaceDetect, CarShapeDetect, and
+ * HumanDetect, appEventHumanDetectAlarm, FaceDetect, CarShapeDetect,
+ * PlateDetect (a licence plate read: a vehicle; its text and pictures
+ * come with the AI push, ai_push.h), and
  * the device's own (StorageNotExist, StorageFailure, StorageLowSpace,
  * NetAbort, NetIPConflict). Some firmwares push only to an alarm server
  * set in their configuration; they answer AlarmSet and send nothing. */

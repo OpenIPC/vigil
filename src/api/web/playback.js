@@ -4,7 +4,9 @@
 // recorded spans and events on a 24-hour bar (/record/spans), and a
 // <video> fed with Media Source Extensions from /record/init and
 // /record/fragments, the recording store's own fMP4, a few fragments at a
-// time ahead of the playhead.
+// time ahead of the playhead. Under the bar, the pictures the camera sent
+// with its detections that day (/ai/images: a car and its plate, a
+// person), each playing from a few seconds before it.
 'use strict';
 (function () {
   const { h, icon } = VG;
@@ -34,9 +36,10 @@
     const hours = h('div', { style: { display: 'flex', justifyContent: 'space-between', fontSize: '11px', color: 'var(--vg-color-text2)' } },
       [0, 3, 6, 9, 12, 15, 18, 21, 24].map((x) => h('span', pad(x) + ':00')));
     const playBtn = h('button', { type: 'button', title: 'Play or pause' }, icon('play'));
+    const pics = h('div', { style: { display: 'flex', gap: '6px', overflowX: 'auto', padding: '8px 0 2px' } });
     el.appendChild(h('div.pane', { style: { padding: '12px 16px' } },
       h('div.acts', { style: { margin: '0 0 8px' } }, cam, stream, day, days, h('span.sp'), playBtn, speed, clock, dl),
-      video, msg, bar, hours));
+      video, msg, bar, hours, pics));
 
     let ms = null, sb = null, base = 0, next = null, busy = false, stop = false, dayStart = 0, spans = [], startT = 0;
 
@@ -60,6 +63,26 @@
       }
       bar.appendChild(cursor);
       msg.textContent = spans.length ? spans.length + ' recorded span(s); click the bar to play from there.' : 'No video on this day.';
+      loadPics();
+    }
+    // The day's detections the camera sent pictures with: the target (the
+    // plate, the person) else the frame; a click plays from 5 s before.
+    async function loadPics() {
+      pics.textContent = '';
+      const r = await VG.api('GET', '/ai/images?camera=' + cam.value + '&from=' + dayStart + '&to=' + (dayStart + 86400) + '&limit=60');
+      if (!r.ok || !r.data.images.length) return;
+      for (const im of r.data.images) {
+        const t = new Date(im.time * 1000);
+        const what = im.plate ? 'Plate ' + im.plate : im.kind === 'human' ? 'Person' : im.kind === 'face' ? 'Face' : 'Vehicle';
+        const pic = im.pictures.target ? 'target' : 'full';
+        const img = h('img', { src: '/api/v1/ai/images/' + im.id + '/image?kind=' + pic, alt: what, loading: 'lazy',
+          style: { height: '64px', maxWidth: '120px', objectFit: 'contain', background: '#000', display: 'block' } });
+        const card = h('a', { href: '#', title: hms(t) + '  ' + what + (im.confidence >= 0 ? '  ' + im.confidence + ' %' : ''),
+          style: { flex: '0 0 auto', textAlign: 'center', fontSize: '11px', color: 'var(--vg-color-text2)', textDecoration: 'none' } },
+          img, h('div', hms(t)));
+        card.onclick = (e) => { e.preventDefault(); play(Math.max(dayStart, Math.floor(im.time) - 5)); };
+        pics.appendChild(card);
+      }
     }
     const cursor = h('div', { style: { position: 'absolute', top: '0', bottom: '0', width: '2px', background: 'var(--vg-color-text)', display: 'none' } });
 

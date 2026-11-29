@@ -1291,8 +1291,10 @@ static int is_netip(const char *url) { return !strncmp(url, "netip://", 8); }
  * channels_apply: its NETIP connection's alarms (auto or netip, a NETIP
  * camera), or ONVIF events (onvif; auto, a camera that is not NETIP's),
  * or none. A change applies at once, the streams untouched. */
-static void events_apply(channel_t *c, ch_events_mode_t mode, const char *onvif_url)
+static void events_apply(channel_t *c, ch_events_mode_t mode, const char *onvif_url, unsigned ai)
 {
+    /* The AI pictures: the main session's NETIP connection asks for them. */
+    if (c->s[S_MAIN].src) c->s[S_MAIN].src->ai = c->self_displayed ? 0 : ai;
     if (!onvif_url) onvif_url = "";
     int changed = c->ev_mode != mode || strcmp(c->onvif_url, onvif_url) != 0;
     c->ev_mode = mode;
@@ -1380,7 +1382,7 @@ static int slot_start(int i, const channels_config_t *cfg)
         slot_teardown(c);
         return -1;
     }
-    events_apply(c, cfg->events[i], cfg->onvif_urls[i]);
+    events_apply(c, cfg->events[i], cfg->onvif_urls[i], cfg->ai_push[i]);
     /* Both streams for as long as the channel runs: the sub-stream's
      * picture is there the moment a tile wants it. */
     if (c->sub_url[0] && sess_start(c, S_SUB, c->sub_url) < 0)
@@ -1421,7 +1423,7 @@ int channels_apply(const channels_config_t *cfg)
                 pthread_mutex_lock(c->lock);
                 snprintf(c->st.name, sizeof c->st.name, "%s", name);
                 pthread_mutex_unlock(c->lock);
-                events_apply(c, cfg->events[i], cfg->onvif_urls[i]);
+                events_apply(c, cfg->events[i], cfg->onvif_urls[i], cfg->ai_push[i]);
                 /* Its sub-stream recorded or not: the sub's session sees it at its next AU. */
                 atomic_store(&c->rec_sub, c->store && cfg->record_sub[i]);
                 /* A new sub-stream: only that session starts again. */

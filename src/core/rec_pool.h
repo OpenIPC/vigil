@@ -58,6 +58,10 @@ typedef struct {
      * snap_mb, and the logs (logs.h). */
     char     snap_path[192];
     unsigned snap_mb;
+    /* The event images' share of the disk, percent (ai_img.h,
+     * record.images_pct): left free too when the pool is made or grows.
+     * A pool made before is not made smaller for it. */
+    unsigned images_pct;
     /* A target in the role read-only (rec_store.h): mounted as another
      * recorder's pool is, for playback only; nothing is created. */
     int      readonly;
@@ -353,5 +357,9 @@ unsigned rec_media_flush(const char *dir, char *kind, size_t cap);
  * backup written there): the reserve and the logs' and snapshots' share,
  * as want_of counts them. 0 when not mounted. */
 uint64_t rec_pool_kept(rec_pool_t *p);
+
+/* The reserve a pool leaves on a filesystem of `total` bytes: 2 %, at
+ * least 1 GiB, at most a tenth of a small one. */
+uint64_t rec_pool_reserve(uint64_t total);
 
 #endif /* REC_POOL_H */
