@@ -912,6 +912,7 @@ static void editor_open(rules_t *p, const char *src)
     }
 
     sec = ui_set_section(p->editor, "Armed");
+    lv_obj_set_style_pad_row(sec, VG_SPACE_SM, 0);        /* the brushes off the week's grid */
     lv_obj_t *top = ui_set_hbox(sec);
     p->brush_btn[0] = ui_set_button(s, top, NULL, "Armed");
     p->brush_btn[1] = ui_set_button(s, top, NULL, "Off");
