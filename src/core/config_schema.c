@@ -885,9 +885,9 @@ static const schema_field_t display_fields[] = {
       .max = OVERSCAN_MAX_PCT, .live = 1, .label = "Right margin (%)", .help = "As margin_top, at the right edge." },
     { .key = "picture", ENUM(config_display_t, picture, picture_presets), .def_str = "standard", .live = 1,
       .label = "Picture",
-      .help = "HDMI and VGA: standard (as the display starts), bright (luma up, mid-tones lifted: "
-              "gamma 0.8), soft (less contrast, colour and sharpening), vivid (more contrast and "
-              "colour, gamma 1.1). Where the board has no such controls it is ignored." },
+      .help = "HDMI and VGA: standard (as the display starts), bright (more contrast), soft (less "
+              "contrast, colour and sharpening), vivid (more contrast and colour). Where the board "
+              "has no such controls it is ignored." },
     { .key = "hdmi_volume", INT(config_display_t, hdmi_volume), .def_int = 80, .min = 0, .max = 100, .live = 1,
       .label = "HDMI volume",
       .help = "0..100, the sound the HDMI output carries. Where the board has no sound on HDMI "

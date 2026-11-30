@@ -163,7 +163,7 @@ flag (0: the call returns -1 and the Display page hides the control):
 pointer) inside the rectangle `overscan_inner()` leaves of the output,
 black around, the screen's coordinates and `hal_display_grab()`'s picture
 unchanged; `hal_display_set_picture()` (`picture`) applies a preset's
-colour controls and gamma (`picture.h`) to HDMI/VGA; and
+colour controls (`picture.h`) to HDMI/VGA; and
 `hal_audio_set_volume()` (`audio_out`, `hal_audio.h`) sets the HDMI sound's
 volume and mute, also before anything plays. With `audio_out` the core
 also plays one camera's sound: `hal_audio_open(48000, 2)`, then

@@ -97,7 +97,7 @@ int  hal_display_still(int ch, hal_pic_t *pic, int timeout_ms);
  * the UI). */
 int  hal_display_set_margins(const vg_margins_t *m);
 
-/* The colour controls and gamma of what goes out on HDMI and VGA
+/* The colour controls of what goes out on HDMI and VGA
  * (picture.h); kept across output modes. 0, or -1 where the platform has
  * none (hal_caps()->picture 0). */
 int  hal_display_set_picture(const vg_picture_t *p);

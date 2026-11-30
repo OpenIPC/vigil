@@ -238,6 +238,19 @@ The SDK has no `mi_hdmi`. The HDMI transmitter is
 by writing the display's timing to `/sys/kernel/open_hdmi/output`. Without
 that module only VGA has a picture.
 
+The display hands the transmitter RGB (its colour engine's output, the
+same as the VGA DAC's; "Picture" below), and open_hdmi must say so:
+`enInColor` RGB444, as SigmaStar's own U-Boot for this chip does
+(`boot_621_release`, `common/cmd_bootlogo.c`: RGB444 in and out) and as
+XM's firmware's `mi_hdmi.ko` does whatever its application asks
+(`_MI_HDMI_ChkColorFormatForSpecTiming` forces RGB444 in, and YCbCr 4:4:4
+out once the sink's EDID reads, the transmitter converting). An
+open_hdmi that declared YUV444 in and sent it out unchanged under a YCbCr
+AVI infoframe gave a green picture on boards (the UI too) while VGA was
+right; opensigmastar's `hdmi-color` change sends RGB444 by default
+(`color=yuv444` has the transmitter convert to YCbCr for a sink that wants
+it).
+
 ## What you need (none of it is in this repository)
 
 - **Headers**: opensigmastar's `include/infinity2m`, the MI headers that
@@ -367,24 +380,69 @@ percentage of the output, even). Each layer follows:
 and VGA parameters (`MI_DISP_SetHdmiParam`/`SetVgaParam`: luma, contrast,
 hue, saturation 0..100, 50 the non-linear curves' unity in open_mhal, which
 build the colour engine's matrix from them; sharpness to the peaking
-filter, which needs the PQ tables, "Peaking is not set" without them) and
-the gamma table (`MI_DISP_DeviceSetGammaParam`, 33 points a colour, off at
-1.0 as the display starts):
+filter, which needs the PQ tables, "Peaking is not set" without them; for
+VGA the gain, the DAC's trim):
 
-| preset | luma | contrast | hue | saturation | sharpness | gamma |
-|---|---|---|---|---|---|---|
-| standard | 50 | 50 | 50 | 50 | as started | 1.0 (off) |
-| bright | 54 | 52 | 50 | 50 | as started | 0.8 |
-| soft | 50 | 44 | 50 | 45 | -25 | 1.0 (off) |
-| vivid | 50 | 56 | 50 | 64 | +10 | 1.1 |
+| preset | luma | contrast | hue | saturation | sharpness |
+|---|---|---|---|---|---|
+| standard | 50 | 50 | 50 | 50 | as started |
+| bright | 50 | 60 | 50 | 50 | as started |
+| soft | 50 | 44 | 50 | 45 | -25 |
+| vivid | 50 | 58 | 50 | 64 | +10 |
 
-The display starts with the BT.709 matrix though `MI_DISP_GetHdmiParam`
-answers BT.601: set with BT.709 and 50s, the colour engine's registers are
-the ones it starts with, with BT.601 they differ, so vigild sets BT.709.
-HDMI and VGA share one colour engine (`HAL_DISP_COLOR_CSC_ID`) and get the
-same values. Until a preset other than standard is chosen vigild sets
-nothing. The values show in `/proc/mi_modules/mi_disp/mi_disp0` (the
-`Luma Contrast Hue Saturation Sharpness` columns per interface).
+Every preset keeps each output's matrix as `MI_DISP_GetHdmiParam`/
+`GetVgaParam` answer it and sends a VGA gain of 50. Until a preset
+other than standard is chosen vigild sets nothing. The values show in
+`/proc/mi_modules/mi_disp/mi_disp0` (the `Luma Contrast Hue Saturation
+Sharpness` columns per interface). What the display does with them, from
+open_mhal's source (opensigmastar `kernel/disp`), mi_disp's code and the
+boards:
+
+- *One colour engine, before both outputs, after the UI is mixed in.*
+  open_mhal drives one engine for HDMI and VGA (`HAL_DISP_COLOR_CSC_ID`
+  in `hal_disp_if.c`; matrix 1 in `hal_disp_color.c`): a YUV->RGB matrix,
+  the product of the YUV->RGB table, the hue/saturation matrix, the
+  contrast diagonal and a fixed colour correction. Its RGB goes to the VGA
+  DAC and to the HDMI transmitter. On the boards the presets changed the
+  colour of the UI as well as of the video, and the GOP is set to output
+  YUV (open_mhal's `hal_gop.c`, `E_HAL_GOP_OUT_FMT_YUV`; `fbdev.ini`'s
+  `FB_HWLAYER_OUTPUTCOLOR = 1`, in XM's firmware too), so the UI layer is
+  mixed in **before** the engine, not after it: every preset is a change
+  to the whole screen. (An emulator model had the UI mixed after the
+  engine and keeping its colours; that came from MStar's TV chips, not
+  from this one.)
+- *The matrix.* `_HalDispIfSetDeviceInit` sets the engine to the HDTV
+  (BT.709) table with the controls at 128, its unity: Standard, never
+  left, is that. `MI_DISP_GetHdmiParam`/`GetVgaParam` answer
+  BT601_TO_RGB_PC with 50s and gain and sharpness 0: mi_disp's own
+  defaults (`_MI_DISP_CreateDevice`), which reach the engine with a Set.
+  XM's own firmware for these boards (NBD80S16S-KL V4.03.R11) sets the
+  parameters at start (`XmCap_ViVo_Vo_configPubAttr`) with the matrix as
+  read back, so it runs BT.601; the presets keep the matrix read back too.
+  (An earlier vigild chose BT.709 from an emulator's registers.) Standard
+  at start and Standard after another preset can so differ a little in
+  saturated colours, not in greys.
+- *The VGA gain.* `_HalDispIfSetDeviceVgaParam` turns it into the DAC's
+  trim of each channel (`HalDispSetDacTrimming`, DAC bank 0x1127 regs
+  0x1a-0x1c) through a curve centred on the chip's own trim (read at
+  device init): 50 keeps the trim, 0 puts all three channels at the
+  curve's bottom (0 when the chip has a trim). vigild used to send the 0
+  read back, for every preset but standard: the likely cause of Soft's
+  blue on a board's VGA, which had no gamma to blame. It sends 50, the
+  look of Standard; HDMI ignores the gain. (XM's firmware sends 15.)
+- *No gamma.* The gamma table (`MI_DISP_DeviceSetGammaParam`, DISP_TOP
+  bank 0x112b, 33 points for each of three channels) does not act on RGB
+  on this display: with the same curve on all three, 0.8 (the old Bright)
+  turned the whole screen purple and 1.1 (the old Vivid) green on a
+  board, which is what a curve on Y, Cb and Cr does (Cb and Cr lifted
+  from 128, or lowered). Which table is Y is not known, so vigild leaves
+  the gamma off, as the display starts (`gamma_en 0`), and switches it off
+  once with the first preset in case an earlier vigild left it on. The
+  looks are in contrast and saturation alone (XM's firmware never sets
+  a gamma table either; its `pq.ini` has `gamma_en = 0`): both scale the engine's
+  matrix, which keeps a grey grey. Luma and hue stay at 50: the luma is
+  an offset (`OP2` regs 0x46/0x47, the same value three times) whose
+  place, before or after the matrix, is not established either.
 
 **HDMI sound** (`display.hdmi_volume`, `display.hdmi_mute`,
 `hal_audio_set_volume`, and the camera heard: `hal_audio_open`/`write`/

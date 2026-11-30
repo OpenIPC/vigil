@@ -417,23 +417,17 @@ static void test_picture(void)
 {
     vg_picture_t p;
     CHECK(picture_preset("standard", &p) == 0 && p.luma == 50 && p.contrast == 50 && p.hue == 50 &&
-          p.saturation == 50 && p.gamma == 100, "standard: unchanged");
-    CHECK(picture_preset("bright", &p) == 0 && p.luma > 50 && p.gamma < 100, "bright: luma up, gamma lifted");
+          p.saturation == 50 && p.sharpness == 50, "standard: unchanged");
+    CHECK(picture_preset("bright", &p) == 0 && p.contrast > 50, "bright: more contrast");
     CHECK(picture_preset("soft", &p) == 0 && p.contrast < 50 && p.sharpness < 50, "soft: less contrast, sharpness");
     CHECK(picture_preset("vivid", &p) == 0 && p.saturation > 50 && p.contrast > 50, "vivid: colour and contrast");
-    CHECK(picture_preset("cinema", &p) < 0 && p.gamma == 100 && p.luma == 50, "unknown: standard");
-    unsigned char g[33];
-    picture_gamma_curve(100, 33, g);
-    int line = 1;
-    for (int i = 0; i < 32; ++i) line &= g[i] == i * 8;
-    CHECK(line && g[32] == 255, "gamma 1.0: the display's straight line (0, 8, ... 248, 255)");
-    unsigned char lo[33], hi[33];
-    picture_gamma_curve(80, 33, lo);
-    picture_gamma_curve(110, 33, hi);
-    int ok = lo[0] == 0 && hi[0] == 0 && lo[32] == 255 && hi[32] == 255;
-    for (int i = 1; i < 32; ++i) ok &= lo[i] > g[i] && hi[i] < g[i] && lo[i] >= lo[i - 1] && hi[i] >= hi[i - 1];
-    CHECK(ok, "0.8 above the line, 1.1 below, both rising, black and white kept (mid %u %u %u)", lo[16], g[16],
-          hi[16]);
+    /* no preset moves luma (where the SigmaStar display adds its offset is
+     * not established, picture.h) or hue */
+    int neutral = 1;
+    for (int i = 0; picture_presets[i]; ++i)
+        neutral &= picture_preset(picture_presets[i], &p) == 0 && p.luma == 50 && p.hue == 50;
+    CHECK(neutral, "every preset keeps luma and hue at 50");
+    CHECK(picture_preset("cinema", &p) < 0 && p.contrast == 50 && p.luma == 50, "unknown: standard");
 }
 
 static void write_file(const char *path, const char *text);
