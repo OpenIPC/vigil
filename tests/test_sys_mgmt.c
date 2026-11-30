@@ -138,7 +138,10 @@ void test_sys_mgmt(void)
     mgmt_ntp_status(&ns);
     CHECK(ns.last_ok && ns.last_try == ns.last_ok, "last sync recorded");
     CHECK(mgmt_ntp_set(0, srv, 1, 5, err, sizeof err) == MGMT_EINVAL, "interval 5 min refused: %s", err);
-    CHECK(mgmt_ntp_set(0, srv, 1, 60, err, sizeof err) == MGMT_OK && wait_for("/etc/init.d/S49ntpd stop", 5),
+    /* Off is applied by the once-a-second tick through the slow queue,
+     * behind whatever job is still running there: a loaded CI machine
+     * needs more than a few seconds. */
+    CHECK(mgmt_ntp_set(0, srv, 1, 60, err, sizeof err) == MGMT_OK && wait_for("/etc/init.d/S49ntpd stop", 20),
           "NTP off stops ntpd");
 
     /* A test mail through curl; trouble events become a mail and alarm posts. */
