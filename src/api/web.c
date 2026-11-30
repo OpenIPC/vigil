@@ -45,6 +45,8 @@
 #include <sys/stat.h>
 #include <sys/syscall.h>
 
+#include <mbedtls/sha256.h>
+
 #include "civetweb.h"
 #include "cJSON.h"
 
@@ -53,6 +55,7 @@
 #include "config.h"
 #include "kvm.h"
 #include "log.h"
+#include "secret.h"
 #include "logs.h"
 #include "net.h"
 #include "users.h"
@@ -67,6 +70,11 @@
 #define THREADS      "24"
 #define SESS_MAX     16
 #define SESS_SECS    (12 * 3600)    /* a login lasts this long at most */
+/* "Stay signed in": a session that lasts this long, kept across a restart
+ * of vigild or the board in SESS_FILE (beside the key, root only) as a
+ * hash of its token, never the token, so the file cannot sign anyone in. */
+#define REMEMBER_SECS (30 * 24 * 3600)
+#define SESS_FILE    "vigil.sessions"
 #define COOKIE       "vigil_zc"
 #define INFLIGHT     2              /* pictures sent and not yet acked */
 #define ACK_WAIT_MS  3000           /* ... after which the next goes anyway */
@@ -106,16 +114,20 @@ config_web_t web_config(config_api_t *api)
 /* ---- sessions -------------------------------------------------------------------------- */
 
 typedef struct {
-    char        tok[65];            /* "": free */
+    int         used;
+    unsigned char hash[32];         /* SHA-256 of the token */
     char        user[USERS_NAME_MAX];
     unsigned    perms;
-    time_t      made;
+    time_t      made;               /* mono() */
+    int         remember;           /* stay signed in: kept in SESS_FILE */
+    time_t      until;              /* ... until this wall-clock time */
     struct stat shadow_st, users_st;    /* the files it was checked against */
     unsigned    users_gen;              /* and vigild's users then */
 } sess_t;
 
 static pthread_mutex_t g_sess_lock = PTHREAD_MUTEX_INITIALIZER;
 static sess_t          g_sess[SESS_MAX];
+static int             g_sess_loaded;
 
 static void stat_or_none(const char *path, struct stat *st)
 {
@@ -134,38 +146,203 @@ static int random_hex(char *out, size_t bytes)
     return 0;
 }
 
-static int sess_new(const char *user, unsigned perms, char tok[65])
+static void tok_hash(const char *tok, unsigned char h[32])
+{
+    mbedtls_sha256((const unsigned char *)tok, strlen(tok), h, 0);
+}
+
+static int hash_equal(const unsigned char *a, const unsigned char *b)
+{
+    unsigned char d = 0;
+    for (int i = 0; i < 32; ++i) d |= (unsigned char)(a[i] ^ b[i]);
+    return d == 0;
+}
+
+static time_t wall(void) { return time(NULL); }
+
+/* SESS_FILE's path: beside the key (secret.h), wherever that is. */
+static void sess_path(char *out, size_t cap)
+{
+    char key[256];
+    secret_key_path(key, sizeof key);
+    char *slash = strrchr(key, '/');
+    if (slash) *slash = 0;
+    snprintf(out, cap, "%s/%s", slash ? key : ".", SESS_FILE);
+}
+
+/* A file as it is kept across a boot: not its device number, which an
+ * overlay mount may get anew. */
+static int same_kept(const struct stat *a, const struct stat *b)
+{
+    return a->st_ino == b->st_ino && a->st_size == b->st_size &&
+           a->st_mtim.tv_sec == b->st_mtim.tv_sec && a->st_mtim.tv_nsec == b->st_mtim.tv_nsec &&
+           a->st_ctim.tv_sec == b->st_ctim.tv_sec && a->st_ctim.tv_nsec == b->st_ctim.tv_nsec;
+}
+
+static void put_stat(FILE *f, const struct stat *st)
+{
+    fprintf(f, " %llu %lld %lld %ld %lld %ld", (unsigned long long)st->st_ino, (long long)st->st_size,
+            (long long)st->st_mtim.tv_sec, (long)st->st_mtim.tv_nsec, (long long)st->st_ctim.tv_sec,
+            (long)st->st_ctim.tv_nsec);
+}
+
+/* The remembered sessions into SESS_FILE, whole, atomically, root only;
+ * none: no file. Locked. */
+static void sess_save(void)
+{
+    char path[300], tmp[310];
+    sess_path(path, sizeof path);
+    int n = 0;
+    for (int i = 0; i < SESS_MAX; ++i) n += g_sess[i].used && g_sess[i].remember;
+    if (!n) {
+        unlink(path);
+        return;
+    }
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    FILE *f = fd >= 0 ? fdopen(fd, "w") : NULL;
+    if (!f) {
+        if (fd >= 0) close(fd);
+        vg_log("web: %s: cannot keep the remembered logins (%s)", tmp, strerror(errno));
+        return;
+    }
+    fprintf(f, "# vigil: remembered web logins (SHA-256 of each token), root only\n");
+    for (int i = 0; i < SESS_MAX; ++i) {
+        const sess_t *s = &g_sess[i];
+        if (!s->used || !s->remember) continue;
+        fprintf(f, "1 ");
+        for (int b = 0; b < 32; ++b) fprintf(f, "%02x", s->hash[b]);
+        fprintf(f, " %lld %x", (long long)s->until, s->perms);
+        put_stat(f, &s->shadow_st);
+        put_stat(f, &s->users_st);
+        fprintf(f, " %s\n", s->user);
+    }
+    int ok = fflush(f) == 0 && fsync(fileno(f)) == 0;
+    ok &= fclose(f) == 0;
+    if (!ok || rename(tmp, path) < 0) {
+        vg_log("web: %s: cannot keep the remembered logins (%s)", path, strerror(errno));
+        unlink(tmp);
+    }
+}
+
+static int get_stat(char **p, struct stat *st)
+{
+    unsigned long long ino;
+    long long size, ms, cs;
+    long mn, cn;
+    int used = 0;
+    if (sscanf(*p, " %llu %lld %lld %ld %lld %ld%n", &ino, &size, &ms, &mn, &cs, &cn, &used) != 6) return -1;
+    memset(st, 0, sizeof *st);
+    st->st_ino = (ino_t)ino;
+    st->st_size = (off_t)size;
+    st->st_mtim.tv_sec = (time_t)ms;
+    st->st_mtim.tv_nsec = mn;
+    st->st_ctim.tv_sec = (time_t)cs;
+    st->st_ctim.tv_nsec = cn;
+    *p += used;
+    return 0;
+}
+
+/* The remembered sessions from SESS_FILE, once: each still in its time
+ * and with the users and shadow files as they were at its login; the
+ * others are left out (and the file rewritten without them). Locked. */
+static void sess_load(void)
+{
+    if (g_sess_loaded) return;
+    g_sess_loaded = 1;
+    char path[300], line[512];
+    sess_path(path, sizeof path);
+    FILE *f = fopen(path, "r");
+    if (!f) return;
+    config_api_t api;
+    web_config(&api);
+    struct stat sh, us;
+    stat_or_none(api.shadow, &sh);
+    stat_or_none(api.users, &us);
+    int n = 0, dropped = 0;
+    while (n < SESS_MAX && fgets(line, sizeof line, f)) {
+        if (line[0] != '1' || line[1] != ' ') continue;
+        char hex[65], *p = line + 2;
+        long long until;
+        unsigned perms;
+        int used = 0;
+        if (sscanf(p, "%64s %lld %x%n", hex, &until, &perms, &used) != 3 || strlen(hex) != 64) continue;
+        p += used;
+        struct stat ksh, kus;
+        char user[USERS_NAME_MAX];
+        if (get_stat(&p, &ksh) < 0 || get_stat(&p, &kus) < 0 || sscanf(p, " %31s", user) != 1) continue;
+        if ((time_t)until <= wall() || !same_kept(&ksh, &sh) || !same_kept(&kus, &us)) {
+            ++dropped;
+            continue;
+        }
+        sess_t *s = &g_sess[n++];
+        memset(s, 0, sizeof *s);
+        s->used = 1;
+        for (int b = 0; b < 32; ++b) {
+            unsigned v;
+            sscanf(hex + 2 * b, "%2x", &v);
+            s->hash[b] = (unsigned char)v;
+        }
+        snprintf(s->user, sizeof s->user, "%s", user);
+        s->perms = perms;
+        s->made = mono();
+        s->remember = 1;
+        s->until = (time_t)until;
+        s->shadow_st = sh;
+        s->users_st = us;
+        s->users_gen = users_generation();
+    }
+    fclose(f);
+    if (n || dropped) vg_log("web: %d remembered login%s kept, %d over", n, n == 1 ? "" : "s", dropped);
+    if (dropped) sess_save();
+}
+
+/* A session expired, or its users changed: gone, and from SESS_FILE too.
+ * Locked. */
+static void sess_clear(sess_t *s)
+{
+    int kept = s->remember;
+    memset(s, 0, sizeof *s);
+    if (kept) sess_save();
+}
+
+static int sess_new(const char *user, unsigned perms, int remember, char tok[65])
 {
     config_api_t api;
     web_config(&api);
     if (random_hex(tok, 32) < 0) return -1;
     unsigned gen = users_generation();
     pthread_mutex_lock(&g_sess_lock);
+    sess_load();
     sess_t *s = &g_sess[0];
     for (int i = 0; i < SESS_MAX; ++i) {
-        if (!g_sess[i].tok[0]) {
+        if (!g_sess[i].used) {
             s = &g_sess[i];
             break;
         }
         if (g_sess[i].made < s->made) s = &g_sess[i];       /* the oldest goes */
     }
+    int was_kept = s->used && s->remember;
     memset(s, 0, sizeof *s);
-    memcpy(s->tok, tok, 64);
-    s->tok[64] = 0;
+    s->used = 1;
+    tok_hash(tok, s->hash);
     snprintf(s->user, sizeof s->user, "%.*s", (int)sizeof s->user - 1, user);
     s->perms = perms;
     s->made = mono();
+    s->remember = remember;
+    s->until = remember ? wall() + REMEMBER_SECS : 0;
     stat_or_none(api.shadow, &s->shadow_st);
     stat_or_none(api.users, &s->users_st);
     s->users_gen = gen;
+    if (remember || was_kept) sess_save();
     pthread_mutex_unlock(&g_sess_lock);
     return 0;
 }
 
 /* The session of token `t`: 1 with its user and permissions. A session
- * ends after SESS_SECS, and when the shadow or users file changes (a
- * password changed, a user disabled or moved to another group: log in
- * again). */
+ * ends after SESS_SECS (a remembered one at its `until`), and when the
+ * shadow or users file changes (a password changed, a user disabled or
+ * moved to another group: log in again). */
 static int sess_find(const char *t, char *user, size_t ucap, unsigned *perms)
 {
     config_api_t api;
@@ -174,14 +351,18 @@ static int sess_find(const char *t, char *user, size_t ucap, unsigned *perms)
     stat_or_none(api.shadow, &sh);
     stat_or_none(api.users, &us);
     unsigned gen = users_generation();
+    unsigned char h[32];
+    tok_hash(t, h);
     int ok = 0;
     pthread_mutex_lock(&g_sess_lock);
+    sess_load();
     for (int i = 0; i < SESS_MAX && !ok; ++i) {
         sess_t *s = &g_sess[i];
-        if (!s->tok[0] || !auth_equal(s->tok, t)) continue;
-        if (mono() - s->made >= SESS_SECS || !users_same_file(&sh, &s->shadow_st) ||
-            !users_same_file(&us, &s->users_st) || s->users_gen != gen) {
-            memset(s, 0, sizeof *s);
+        if (!s->used || !hash_equal(s->hash, h)) continue;
+        int over = s->remember ? wall() >= s->until : mono() - s->made >= SESS_SECS;
+        if (over || !users_same_file(&sh, &s->shadow_st) || !users_same_file(&us, &s->users_st) ||
+            s->users_gen != gen) {
+            sess_clear(s);
             break;
         }
         if (user) snprintf(user, ucap, "%s", s->user);
@@ -207,9 +388,12 @@ int web_session(const struct mg_connection *conn, char *user, size_t ucap, unsig
 
 static void sess_drop(const char *tok)
 {
+    unsigned char h[32];
+    tok_hash(tok, h);
     pthread_mutex_lock(&g_sess_lock);
+    sess_load();
     for (int i = 0; i < SESS_MAX; ++i)
-        if (g_sess[i].tok[0] && auth_equal(g_sess[i].tok, tok)) memset(&g_sess[i], 0, sizeof g_sess[i]);
+        if (g_sess[i].used && hash_equal(g_sess[i].hash, h)) sess_clear(&g_sess[i]);
     pthread_mutex_unlock(&g_sess_lock);
 }
 
@@ -300,9 +484,11 @@ static int do_login(struct mg_connection *conn)
     int n = 0, r;
     while (n < (int)sizeof body - 1 && (r = mg_read(conn, body + n, sizeof body - 1 - (size_t)n)) > 0) n += r;
     body[n] = 0;
-    char user[64] = "", pass[256] = "";
+    char user[64] = "", pass[256] = "", keep[8] = "";
     mg_get_var(body, (size_t)n, "user", user, sizeof user);
     mg_get_var(body, (size_t)n, "password", pass, sizeof pass);
+    mg_get_var(body, (size_t)n, "remember", keep, sizeof keep);
+    int remember = keep[0] != 0;
     volatile char *w = body;
     for (size_t i = 0; i < sizeof body; ++i) w[i] = 0;
     unsigned perms = 0;
@@ -318,15 +504,20 @@ static int do_login(struct mg_connection *conn)
         return login_page(conn, 429, m, "Retry-After", ra);
     }
     if (rc != 1) return login_page(conn, 401, "Wrong user name or password.", NULL, NULL);
-    char tok[65], cookie[160];
-    if (sess_new(user, perms, tok) < 0) {
+    char tok[65], cookie[200];
+    if (sess_new(user, perms, remember, tok) < 0) {
         vg_log("web: %s from %s: no random numbers for a session yet (just started); asked to retry", user,
                ri->remote_addr);
         return login_page(conn, 503, "The recorder has just started: try again in a few seconds.", "Retry-After",
                           "5");
     }
-    snprintf(cookie, sizeof cookie, COOKIE "=%s; Path=/; HttpOnly; SameSite=Strict", tok);
-    vg_log("web: %s logged in from %s", user, ri->remote_addr);
+    /* Remembered: the browser keeps the cookie past its own restart too. */
+    if (remember)
+        snprintf(cookie, sizeof cookie, COOKIE "=%s; Path=/; HttpOnly; SameSite=Strict; Max-Age=%d", tok,
+                 REMEMBER_SECS);
+    else
+        snprintf(cookie, sizeof cookie, COOKIE "=%s; Path=/; HttpOnly; SameSite=Strict", tok);
+    vg_log("web: %s logged in from %s%s", user, ri->remote_addr, remember ? ", staying signed in" : "");
     return redirect(conn, 303, "/", cookie);
 }
 
