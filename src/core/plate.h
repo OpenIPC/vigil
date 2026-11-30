@@ -55,6 +55,11 @@ typedef struct plate {
     int         conf;               /* 0..100; -1 not said */
     char        object[PLATE_OBJECT]; /* the camera's id of the vehicle; "" */
     plate_src_t src;
+    /* The camera reported it without a confirmed read: the best guess for a
+     * vehicle none of whose reads was sure enough (OpenIPC majestic). Kept
+     * and shown, marked; it raises no plate alarm (alarm.c), since a guess
+     * can match a listed plate the vehicle does not have. */
+    int         unconfirmed;
 } plate_t;
 
 /* ---- the text (pure) -------------------------------------------------------- */

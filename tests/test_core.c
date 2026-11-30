@@ -1896,6 +1896,21 @@ static void test_config_store(void)
 
 /* ---- events: every reader sees every event ---------------------------------------- */
 
+static void test_events_plate(void)
+{
+    event_t ev;
+    uint64_t cur = 0;
+    while (events_next(&cur, &ev)) {}
+    events_push_plate(2, "P704XM125", 1);
+    CHECK(events_next(&cur, &ev) && ev.plate_unconfirmed && !strcmp(ev.plate, "P704XM125") &&
+              strstr(ev.text, "(unconfirmed)"),
+          "events: an unconfirmed plate is marked (%s)", ev.text);
+    events_push_plate(2, "A123BC77", 0);
+    CHECK(events_next(&cur, &ev) && !ev.plate_unconfirmed, "events: a confirmed one is not");
+    events_push(0, "something else");
+    CHECK(events_next(&cur, &ev) && !ev.plate_unconfirmed && !ev.plate[0], "events: nor another event");
+}
+
 static void test_events(void)
 {
     uint64_t ui = events_head(), api = events_head();
@@ -3034,8 +3049,17 @@ static void test_ai_push_parse(void)
           "the new schema");
     memset(&p, 0, sizeof p);
     CHECK(ai_push_json(k_push_both, sizeof k_push_both, &p) == 0 && !strcmp(p.plate, "ABC123") && p.color == 0 &&
-              p.box.w == 120,
+              p.box.w == 120 && !p.unconfirmed,
           "both schemas at once, with the NUL");
+    /* OpenIPC majestic's guess for a vehicle none of whose reads was sure */
+    static const char guess[] =
+        "{\"Name\":\"OPIntelAnalysePushImg\",\"OPIntelAnalysePushImg\":{\"FaceDetectType\":\"VehicleDetection\","
+        "\"VehicleID\":7,\"CarPlate\":\"P704XM125\",\"CarPlateAccuracy\":20.0,\"PlateCode\":\"P704XM125\","
+        "\"PlateType\":1,\"PlateRect\":{\"TopY\":400,\"LeftX\":500,\"Width\":100,\"Height\":30},"
+        "\"Unconfirmed\":true}}";
+    memset(&p, 0, sizeof p);
+    CHECK(ai_push_json(guess, strlen(guess), &p) == 0 && p.unconfirmed && p.conf == 20 && !strcmp(p.plate, "P704XM125"),
+          "an unconfirmed plate over NETIP is marked (%d, %d)", p.unconfirmed, p.conf);
     static const char human[] = "{\"Name\":\"OPIntelAnalysePushImg\",\"OPIntelAnalysePushImg\":{\"FaceDetectType\":"
                                 "\"HumanDetection\",\"ObjectID\":7,\"Rect\":{\"X\":5,\"Y\":6,\"W\":70,\"H\":180},"
                                 "\"ImgType\":\"Target\",\"Confidence\":0.875}}";
@@ -4036,6 +4060,27 @@ static void test_plate_majestic(void)
     const char *none = "{\"src\":\"plate\",\"text\":\"\"}";
     CHECK(plate_majestic_parse(none, strlen(none), pl, 8) == 0 && plate_majestic_parse("<html>", 6, pl, 8) == -1,
           "majestic: no text, not JSON");
+    /* An event's whole-plate figure is its box's score (as ONVIF's
+     * Likelihood and NETIP's CarPlateAccuracy), not its least sure
+     * character's; an unconfirmed plate is marked. */
+    const char *ev = "{\"src\":\"plate\",\"active\":true,\"text\":\"P704XM125\",\"chars\":[99,47,95,59,94,96,89,96,100],"
+                     "\"read\":9,\"unconfirmed\":true,\"r\":[[1936,1064,364,269,2,20]]}";
+    n = plate_majestic_parse(ev, strlen(ev), pl, 8);
+    CHECK(n == 1 && pl[0].conf == 20 && pl[0].unconfirmed, "majestic: the box's score, unconfirmed (%d %d)", pl[0].conf,
+          pl[0].unconfirmed);
+    /* /api/v1/plates: no "src", numbered; its "conf" a percentage (1 is 1 %) */
+    const char *ring = "{\"reads\":[{\"seq\":12,\"t\":1796025026548,\"text\":\"A123BC77\",\"conf\":1,"
+                       "\"chars\":[99,99,99,99,99,99,99,99],\"vehicle\":0},"
+                       "{\"seq\":11,\"t\":1796025020000,\"text\":\"P704XM125\",\"conf\":20,\"unconfirmed\":true,"
+                       "\"why\":\"unsure\"}],\"newest\":12,\"vehicles\":{\"read\":1}}";
+    n = plate_majestic_parse(ring, strlen(ring), pl, 8);
+    CHECK(n == 2 && !strcmp(pl[0].object, "12") && pl[0].conf == 1 && !pl[0].unconfirmed &&
+              pl[0].time_us == 1796025026548000ull && !strcmp(pl[1].object, "11") && pl[1].unconfirmed && pl[1].conf == 20,
+          "majestic: the plates ring (%d: %s %d %d)", n, n > 0 ? pl[0].object : "", n > 0 ? pl[0].conf : -1,
+          n > 1 ? pl[1].unconfirmed : -1);
+    CHECK(plate_majestic_newest(ring, strlen(ring)) == 12 && plate_majestic_newest("{\"reads\":[]}", 12) == -1 &&
+              plate_majestic_newest("<html>", 6) == -1,
+          "majestic: the ring's newest read");
 }
 
 static void test_cam_events(void)
@@ -5825,6 +5870,7 @@ int main(int argc, char **argv)
     test_plate_dedup();
     test_plate_onvif();
     test_plate_majestic();
+    test_events_plate();
     test_alarms();
     test_rec_policies();
     test_secrets();

@@ -576,8 +576,19 @@ int snap_url_creds(const char *url, char *user, size_t ul, char *pass, size_t pl
     return 0;
 }
 
+static int basic_authz(const char *u, const char *pw, char *authz, size_t cap)
+{
+    char cred[160], b64[224];
+    int n = snprintf(cred, sizeof cred, "%s:%s", u[0] ? u : "admin", pw);
+    int ok = n > 0 && (size_t)n < sizeof cred && base64_encode(cred, (size_t)n, b64, sizeof b64) >= 0 ? 0 : -1;
+    if (!ok) snprintf(authz, cap, "Basic %s", b64);
+    wipe(cred, sizeof cred);
+    wipe(b64, sizeof b64);
+    return ok;
+}
+
 static snap_rc_t http_fetch(const char *url, const char *user, const char *pass, int timeout_ms,
-                            const volatile int *stop, snap_jpeg_t *out, char *err, size_t cap, int jpeg)
+                            const volatile int *stop, snap_jpeg_t *out, char *err, size_t cap, int jpeg, int *basic)
 {
     memset(out, 0, sizeof *out);
     if (strncasecmp(url, "http://", 7) != 0) {
@@ -611,7 +622,14 @@ static snap_rc_t http_fetch(const char *url, const char *user, const char *pass,
     http_ans_t a;
     char authz[1024];
     snap_rc_t rc = SNAP_EFAIL;
-    if (http_get_once(host, port, path, NULL, deadline, stop, &a, err, cap) < 0) goto out;
+    /* A camera that took Basic last time is sent it at once: one request
+     * a poll, not a refused one and then the real one. A 401 to it goes
+     * the long way round below. */
+    int sent_basic = basic && *basic && basic_authz(u, pw, authz, sizeof authz) == 0;
+    int r0 = http_get_once(host, port, path, sent_basic ? authz : NULL, deadline, stop, &a, err, cap);
+    if (sent_basic) wipe(authz, sizeof authz);
+    if (r0 < 0) goto out;
+    if (sent_basic && a.status == 401 && basic) *basic = 0;
     if (a.status == 401 && a.www[0]) {
         int ok = -1;
         if (!strncasecmp(a.www, "Digest", 6)) {
@@ -619,12 +637,8 @@ static snap_rc_t http_fetch(const char *url, const char *user, const char *pass,
             random_hex(cn, 16);
             ok = snap_digest(a.www, u[0] ? u : "admin", pw, "GET", path, cn, authz, sizeof authz);
         } else if (!strncasecmp(a.www, "Basic", 5)) {
-            char cred[160], b64[224];
-            int n = snprintf(cred, sizeof cred, "%s:%s", u[0] ? u : "admin", pw);
-            ok = n > 0 && (size_t)n < sizeof cred && base64_encode(cred, (size_t)n, b64, sizeof b64) >= 0 ? 0 : -1;
-            if (!ok) snprintf(authz, sizeof authz, "Basic %s", b64);
-            wipe(cred, sizeof cred);
-            wipe(b64, sizeof b64);
+            ok = basic_authz(u, pw, authz, sizeof authz);
+            if (!ok && basic) *basic = 1;
         }
         snap_jpeg_free(&a.body);
         if (ok < 0) {
@@ -668,13 +682,19 @@ out:
 snap_rc_t snap_http_get(const char *url, const char *user, const char *pass, int timeout_ms,
                         const volatile int *stop, snap_jpeg_t *out, char *err, size_t cap)
 {
-    return http_fetch(url, user, pass, timeout_ms, stop, out, err, cap, 1);
+    return http_fetch(url, user, pass, timeout_ms, stop, out, err, cap, 1, NULL);
 }
 
 snap_rc_t snap_http_fetch(const char *url, const char *user, const char *pass, int timeout_ms,
                           const volatile int *stop, snap_jpeg_t *out, char *err, size_t cap)
 {
-    return http_fetch(url, user, pass, timeout_ms, stop, out, err, cap, 0);
+    return http_fetch(url, user, pass, timeout_ms, stop, out, err, cap, 0, NULL);
+}
+
+snap_rc_t snap_http_fetch_basic(const char *url, const char *user, const char *pass, int timeout_ms,
+                                const volatile int *stop, int *basic, snap_jpeg_t *out, char *err, size_t cap)
+{
+    return http_fetch(url, user, pass, timeout_ms, stop, out, err, cap, 0, basic);
 }
 
 /* ---- ONVIF ------------------------------------------------------------------------------ */

@@ -6,8 +6,8 @@
 
 Fakes only, on 127.0.0.1: fake_rtsp.py streams CLIP with an ONVIF
 analytics metadata track (--metadata) and sends a plate document when told
-(--meta-ctl); a small HTTP server here stands for majestic's analytics
-feed (/api/v1/analytics, Basic login) and for a camera's snapshot URL.
+(--meta-ctl); a small HTTP server here stands for majestic's plates
+(/api/v1/plates?after=N, Basic login) and for a camera's snapshot URL.
 
 vigild runs with three channels on the RTSP camera:
   CAM1  events auto, metadata auto: the metadata track is set up, its
@@ -39,7 +39,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 CAM_PASS = "campw"
 PLATE_RU = "А123ВС 77"            # А123ВС 77, Cyrillic
 PLATE_FEED = "В456ЕК 99"          # В456ЕК 99, Cyrillic
-FEED = {"records": [{"src": "plate", "active": True, "text": "OLD001 77", "t": 1700000000000000, "read": 1}], "asked": 0, "auth": 0}
+PLATE_RESTART = "Е001ЕЕ 50"      # read by the camera after it started again
+# majestic's ring of reads, newest first, numbered
+PLATE_LEGACY = "К321КК 33"       # from the feed of an older majestic, without the ring
+FEED = {"reads": [{"seq": 1, "t": 1700000000000, "text": "OLD001 77", "conf": 97}], "asked": 0, "auth": 0,
+        "refused": 0, "after": [], "no_ring": False, "records": [], "legacy_asked": 0}
 JPEG = open(os.path.join(HERE, "data", "snapshot_640x360.jpg"), "rb").read()
 
 
@@ -56,19 +60,37 @@ class Fake(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(JPEG)
             return
-        if path != "/api/v1/analytics":
+        if path == "/api/v1/analytics" or (path == "/api/v1/plates" and not FEED["no_ring"]):
+            pass
+        else:
             self.send_error(404)
             return
         want = "Basic " + base64.b64encode(("admin:%s" % CAM_PASS).encode()).decode()
         if self.headers.get("Authorization") != want:
+            FEED["refused"] += 1
             self.send_response(401)
             self.send_header("WWW-Authenticate", 'Basic realm="majestic"')
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
         FEED["auth"] += 1
+        if path == "/api/v1/analytics":
+            # an older majestic: the latest event of each detector
+            FEED["legacy_asked"] += 1
+            body = json.dumps({"sources": FEED["records"]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         FEED["asked"] += 1
-        body = json.dumps({"sources": FEED["records"]}).encode()
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        after = int(q.get("after", ["0"])[0])
+        FEED["after"].append(after)
+        reads = FEED["reads"]
+        body = json.dumps({"reads": [r for r in reads if r["seq"] > after],
+                           "newest": reads[0]["seq"] if reads else 0}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
@@ -154,8 +176,8 @@ def main():
         check(cam_said().count("trackID=3") == 1,
               "only CAM1 set the track up: CAM2 (events majestic) and CAM3 (metadata off) did not (%d)"
               % cam_said().count("trackID=3"))
-        check(wait_for(lambda: "CAM2: majestic plates from http://127.0.0.1:%d/api/v1/analytics" % http_port in vlog(),
-                       10) and FEED["auth"] > 0, "CAM2 reads majestic's feed, logged in")
+        check(wait_for(lambda: "CAM2: majestic plates from http://127.0.0.1:%d/api/v1/plates" % http_port in vlog(),
+                       10) and FEED["auth"] > 0, "CAM2 reads majestic's plates, logged in")
         ws = WebSocket(api_port, api.auth)
         check(ws.status == 101, "WebSocket up")
         t_from = int(time.time()) - 1
@@ -182,17 +204,42 @@ def main():
         check(len(ws_plates(1)) == 2, "two plates in all from CAM1 (%d)" % len(ws_plates(1)))
         check(not ws_plates(3), "CAM3 (metadata off): none")
 
-        # ---- majestic's feed: only records that were not there before
+        # ---- majestic's plates: only the reads after the last told of
         time.sleep(1.5)
-        check(not ws_plates(2), "the feed's old record is not news")
-        FEED["records"] = FEED["records"] + [{"src": "motion", "id": 4},
-                                             {"src": "plate", "active": True, "text": PLATE_FEED,
-                                              "t": int(time.time() * 1e6), "read": 5, "chars": [80, 95, 90]}]
-        check(wait_for(lambda: len(ws_plates(2)) == 1 and ws_plates(2)[0]["plate"] == PLATE_FEED, 5),
-              "CAM2: the feed's new plate")
+        check(not ws_plates(2), "the camera's earlier read is not news")
+        refused = FEED["refused"]
+        # a confirmed read, and the camera's unconfirmed guess at a listed plate
+        FEED["reads"] = [{"seq": 6, "t": int(time.time() * 1000), "text": "X999XX", "conf": 20, "unconfirmed": True,
+                          "why": "unsure"},
+                         {"seq": 5, "t": int(time.time() * 1000), "text": PLATE_FEED, "conf": 95,
+                          "chars": [99, 95, 97]}] + FEED["reads"]
+        check(wait_for(lambda: len(ws_plates(2)) == 2, 5), "CAM2: the camera's two new reads (%s)" % ws_plates(2))
+        got = ws_plates(2)
+        check(len(got) == 2 and got[0]["plate"] == PLATE_FEED and not got[0].get("unconfirmed") and
+              got[1]["plate"] == "X999XX" and got[1].get("unconfirmed") is True,
+              "oldest first; the guess marked unconfirmed: %s" % got)
         asked = FEED["asked"]
-        check(wait_for(lambda: FEED["asked"] >= asked + 3, 6), "the feed polled every second")
-        check(len(ws_plates(2)) == 1, "the same record again is not a new plate")
+        check(wait_for(lambda: FEED["asked"] >= asked + 3, 6), "the plates polled every second")
+        check(len(ws_plates(2)) == 2, "the same reads again are not new plates")
+        check(FEED["refused"] == refused and FEED["after"][-1] == 6,
+              "each poll logged in at once, asking after the last read (%d refused, after=%d)"
+              % (FEED["refused"] - refused, FEED["after"][-1]))
+        # the camera started again: it numbers from 1
+        FEED["reads"] = [{"seq": 1, "t": int(time.time() * 1000), "text": PLATE_RESTART, "conf": 96}]
+        check(wait_for(lambda: len(ws_plates(2)) == 3 and ws_plates(2)[2]["plate"] == PLATE_RESTART, 5),
+              "a camera that started again: its new read (%s)" % ws_plates(2))
+        # an older majestic, without the ring: its feed of each detector's
+        # latest event instead, a plate's whole figure its box's score
+        FEED["no_ring"] = True
+        check(wait_for(lambda: "no /api/v1/plates" in vlog() and FEED["legacy_asked"] > 0, 5),
+              "without the ring, the feed is followed")
+        time.sleep(1.5)
+        FEED["records"] = [{"src": "motion", "id": 4},
+                           {"src": "plate", "active": True, "text": PLATE_LEGACY, "read": 3,
+                            "chars": [99, 61, 98], "r": [[100, 200, 300, 200, 2, 88, 7]]}]
+        check(wait_for(lambda: len(ws_plates(2)) == 4 and ws_plates(2)[3]["plate"] == PLATE_LEGACY, 5),
+              "the feed's new plate (%s)" % ws_plates(2))
+        check("plate %s (majestic, 88 %%)" % PLATE_LEGACY in vlog(), "its figure, the box's score, not the least glyph's")
 
         # ---- the API
         st, _, r = api.json("POST", "/api/v1/channels/3/plates", {"plate": "Т321УХ 777", "confidence": 66})
@@ -206,7 +253,7 @@ def main():
             st, _, doc = api.json("GET", "/api/v1/ai/plates?from=%d&to=%d%s" % (t_from, int(time.time()) + 5, q))
             return doc if st == 200 else {"plates": [], "total": -1, "status": st}
 
-        check(wait_for(lambda: plates("")["total"] == 4, 8), "four plates in the store (%s)" % plates("")["total"])
+        check(wait_for(lambda: plates("")["total"] == 7, 8), "seven plates in the store (%s)" % plates("")["total"])
         doc = plates("&plate=" + urllib.parse.quote("a123bc"))
         check(doc["total"] == 1 and doc["plates"][0]["plate"] == PLATE_RU and doc["plates"][0]["camera"] == 1 and
               doc["plates"][0]["country"] == "RU" and doc["plates"][0]["confidence"] == 93 and
@@ -221,7 +268,7 @@ def main():
         doc = plates("&camera=1")
         check(doc["total"] == 2 and all(p["camera"] == 1 for p in doc["plates"]), "CAM1's two")
         doc = plates("&order=asc")
-        check(doc["total"] == 4 and doc["plates"][0]["plate"] == PLATE_RU, "oldest first")
+        check(doc["total"] == 7 and doc["plates"][0]["plate"] == PLATE_RU, "oldest first")
         st, _, _ = api.json("GET", "/api/v1/ai/plates?from=10&to=5")
         check(st == 400, "a bad range refused")
         st, _, doc = api.json("GET", "/api/v1/ai/plates?from=%d&to=%d" % (t_from - 7200, t_from - 3600))
@@ -240,17 +287,18 @@ def main():
         # the store's event log: plate events with their text; the AI search
         st, _, doc = api.json("GET", "/api/v1/record/events?type=plate&from=%d&to=%d" % (t_from, time.time() + 5))
         texts = sorted(e.get("plate", "") for e in doc.get("events", [])) if st == 200 else []
-        check(texts == sorted([PLATE_RU, "K777OO 99", PLATE_FEED, "Т321УХ 777"]),
-              "record/events: four plate events with their text: %s" % texts)
+        check(texts == sorted([PLATE_RU, "K777OO 99", PLATE_FEED, "X999XX", PLATE_RESTART, PLATE_LEGACY,
+                               "Т321УХ 777"]),
+              "record/events: seven plate events with their text: %s" % texts)
         st, _, doc = api.json("GET", "/api/v1/ai/events?type=plate&from=%d&to=%d" % (t_from, time.time() + 5))
-        check(st == 200 and doc["total"] == 4 and all(e["type"] == "plate" and e.get("plate") for e in doc["events"]),
+        check(st == 200 and doc["total"] == 7 and all(e["type"] == "plate" and e.get("plate") for e in doc["events"]),
               "ai/events: the plates as events of kind plate")
 
         # ---- the alarm for a listed plate: only A123BC77's
         st, _, doc = api.json("GET", "/api/v1/alarms?recent=50")
         rec_al = [a for a in doc.get("recent", []) if a["source"] == "plate"] if st == 200 else []
         check(rec_al and all(a["camera"] == 1 and a["detail"] == PLATE_RU for a in rec_al if a["state"] == "start"),
-              "alarm plate: CAM1's listed plate, none for the others: %s" % rec_al)
+              "alarm plate: CAM1's listed plate, none for the others -- nor CAM2's unconfirmed X999XX: %s" % rec_al)
         check(wait_for(lambda: ws.find(lambda m: m["type"] == "alarm" and m["data"]["source"] == "plate"), 3),
               "WebSocket: the plate alarm")
         st, _, doc = api.json("GET", "/api/v1/schema")

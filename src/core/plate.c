@@ -295,9 +295,9 @@ int plate_report(const plate_t *in)
     }
     char conf[16] = "";
     if (p.conf >= 0) snprintf(conf, sizeof conf, ", %d %%", p.conf);
-    vg_log("CAM%d: plate %s (%s%s%s%s)", p.ch + 1, p.text, plate_src_name(p.src), p.country[0] ? ", " : "",
-           p.country, conf);
-    events_push_plate(p.ch + 1, p.text);
+    vg_log("CAM%d: plate %s (%s%s%s%s%s)", p.ch + 1, p.text, plate_src_name(p.src), p.country[0] ? ", " : "",
+           p.country, conf, p.unconfirmed ? ", unconfirmed" : "");
+    events_push_plate(p.ch + 1, p.text, p.unconfirmed);
     sub_t subs[PLATE_SUBS];
     pthread_mutex_lock(&g_lock);
     memcpy(subs, g_sub, sizeof subs);

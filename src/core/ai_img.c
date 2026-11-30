@@ -885,6 +885,7 @@ void ai_img_report(int ch, const ai_shot_t *shot)
         p.time_us = (uint64_t)now * 1000;
         plate_clean(m->plate, strlen(m->plate), p.text, sizeof p.text);
         p.conf = m->conf;
+        p.unconfirmed = m->unconfirmed;
         snprintf(p.object, sizeof p.object, "%s", m->object);
         p.src = PLATE_SRC_NETIP;
         if (plate_report(&p) < 0) return;
