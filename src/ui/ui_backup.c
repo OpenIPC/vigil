@@ -684,9 +684,10 @@ static void *search_open(ui_set_t *s, lv_obj_t *pane)
 
     /* The calendar: the days with video marked (ui_calendar.c, PLAYBACK's too). */
     ui_cal_cb_t cb = { day_cb, month_cb, k };
-    /* Seven columns inside the 336-px (at 100 %) column, its panel's padding and
-     * border taken off (44-px days wrapped Sunday to the next row). */
-    k->cal = ui_cal_create(left, grp, 42, 30, &cb);
+    /* Seven columns inside the 336-px (at 100 %) column, its panel's padding,
+     * border and the gaps between days taken off, at every size (42-px days
+     * wrapped Sunday to the next row at 80 %, a pixel rounded up). */
+    k->cal = ui_cal_create(left, grp, 40, 30, &cb);
     lv_obj_set_width(ui_cal_obj(k->cal), LV_PCT(100));
 
     lv_obj_t *fr = box(left, LV_FLEX_FLOW_ROW);

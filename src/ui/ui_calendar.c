@@ -104,6 +104,11 @@ static void day_cb(lv_event_t *e)
 
 static void deleted_cb(lv_event_t *e) { free(lv_event_get_user_data(e)); }
 
+/* Between two days: a real gap, so two days never read as one button. */
+#define GAP VG_SPACE_XS
+
+int ui_cal_width(int cell_w) { return 7 * UI_PX(cell_w) + 6 * GAP + 2 * VG_SPACE_SM + 2; }
+
 static lv_obj_t *row(lv_obj_t *parent)
 {
     lv_obj_t *r = lv_obj_create(parent);
@@ -113,7 +118,7 @@ static lv_obj_t *row(lv_obj_t *parent)
     lv_obj_set_layout(r, LV_LAYOUT_FLEX);
     lv_obj_set_flex_flow(r, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(r, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(r, 2, 0);
+    lv_obj_set_style_pad_column(r, GAP, 0);
     return r;
 }
 
@@ -122,6 +127,7 @@ ui_cal_t *ui_cal_create(lv_obj_t *parent, lv_group_t *grp, int cell_w, int cell_
     ui_cal_t *c = calloc(1, sizeof *c);
     if (!c) return NULL;
     if (cb) c->cb = *cb;
+    int cell_w100 = cell_w;
     cell_w = UI_PX(cell_w);                 /* given at 100 % */
     cell_h = UI_PX(cell_h);
     time_t now = time(NULL);
@@ -133,7 +139,7 @@ ui_cal_t *ui_cal_create(lv_obj_t *parent, lv_group_t *grp, int cell_w, int cell_
     c->root = lv_obj_create(parent);
     ui_plain(c->root);
     lv_obj_add_style(c->root, &ui_st_panel, 0);
-    lv_obj_set_size(c->root, 7 * cell_w + 6 * 2 + 2 * VG_SPACE_SM + 2, LV_SIZE_CONTENT);
+    lv_obj_set_size(c->root, ui_cal_width(cell_w100), LV_SIZE_CONTENT);
     lv_obj_set_style_pad_all(c->root, VG_SPACE_SM, 0);
     lv_obj_set_style_pad_row(c->root, VG_SPACE_XS, 0);
     lv_obj_set_layout(c->root, LV_LAYOUT_FLEX);
@@ -167,7 +173,7 @@ ui_cal_t *ui_cal_create(lv_obj_t *parent, lv_group_t *grp, int cell_w, int cell_
     }
     c->grid = row(c->root);
     lv_obj_set_flex_flow(c->grid, LV_FLEX_FLOW_ROW_WRAP);
-    lv_obj_set_style_pad_row(c->grid, 2, 0);
+    lv_obj_set_style_pad_row(c->grid, GAP, 0);
     for (int i = 0; i < 42; ++i) {
         lv_obj_t *b = ui_btn(c->grid, NULL, "");
         lv_obj_set_size(b, cell_w, cell_h);

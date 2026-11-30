@@ -1653,7 +1653,7 @@ static void geo_set(void)
     GEO.vid_x = VG_SPACE_SM;
     GEO.vid_y = VG_SIZE_PAGE_HEADER + VG_SPACE_XS;
     /* The panel as wide as the calendar (ui_calendar.c's width). */
-    GEO.side_w = 7 * UI_PX(CAL_CELL_W) + 6 * 2 + 2 * VG_SPACE_SM + 2;
+    GEO.side_w = ui_cal_width(CAL_CELL_W);
     GEO.side_x = sw - VG_SPACE_SM - GEO.side_w;
     GEO.vid_w = GEO.side_x - VG_SPACE_SM - GEO.vid_x;
     GEO.tl_y = sh - VG_SPACE_SM - GEO.tl_h;

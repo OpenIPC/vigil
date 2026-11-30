@@ -50,6 +50,7 @@
 #include "sys.h"
 #include "sys_log.h"
 #include "ui_app.h"
+#include "ui_calendar.h"
 #include "jpeg_dec.h"
 #include "link_ping.h"
 #include "link_stats.h"
@@ -9871,7 +9872,7 @@ static void seek_page(uint64_t t) { click_at(tl_x(t), TLY0 + 2); }
  * with just its number (the calendar's days are lower). */
 static lv_obj_t *play_cam_in(lv_obj_t *o, const char *t)
 {
-    int side_w = 7 * UI_PX(36) + 6 * 2 + 2 * VG_SPACE_SM + 2;
+    int side_w = ui_cal_width(36);
     if (lv_obj_check_type(o, &lv_button_class) && lv_obj_get_width(o) == (side_w - 7 * VG_SPACE_XS) / 8 &&
         lv_obj_get_height(o) == VG_SIZE_BUTTON && visible(o)) {
         lv_obj_t *l = lv_obj_get_child(o, 0);
@@ -9966,7 +9967,7 @@ static void test_playback_page(void)
 
     /* The video: from the header to the controls, the panel at its right. */
     /* ... at the left of the calendar's panel (seven days of 36 px at 100 %) */
-    int side_w = 7 * UI_PX(36) + 6 * 2 + 2 * VG_SPACE_SM + 2;
+    int side_w = ui_cal_width(36);
     CHECK(g_htile[0].x == VG_SPACE_SM && g_htile[0].w == W - 3 * VG_SPACE_SM - side_w &&
               g_htile[0].y == VG_SIZE_PAGE_HEADER + VG_SPACE_XS &&
               g_htile[0].y + g_htile[0].h == H - VG_SPACE_SM - TLH - 2 * VG_SPACE_XS - VG_SIZE_BUTTON,
