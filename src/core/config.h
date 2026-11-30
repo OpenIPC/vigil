@@ -62,6 +62,7 @@ typedef struct {
     char snapshot_on_event[4];      /* "off" | "on" */
     char record_sub[4];             /* "off" | "on": its sub-stream recorded too */
     char ai_push[8];                /* "auto" | "plates" | "people" | "faces" | "all" | "off" (ai_push.h) */
+    char time_sync[4];              /* "off" | "on": the camera's clock set to the recorder's */
 } config_camera_t;
 
 typedef struct {

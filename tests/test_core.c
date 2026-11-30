@@ -1558,6 +1558,8 @@ static void test_config_file(void)
     snprintf(c.cameras[1].talk, sizeof c.cameras[1].talk, "off");
     snprintf(c.cameras[0].metadata, sizeof c.cameras[0].metadata, "auto");
     snprintf(c.cameras[1].metadata, sizeof c.cameras[1].metadata, "off");
+    snprintf(c.cameras[0].time_sync, sizeof c.cameras[0].time_sync, "off");
+    snprintf(c.cameras[1].time_sync, sizeof c.cameras[1].time_sync, "on");
     snprintf(c.record.path, sizeof c.record.path, "/mnt/sda1/rec");
     c.record.segment = 300;
     /* A world-readable file and a symlink where an older vigild put its

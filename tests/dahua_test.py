@@ -12,16 +12,17 @@ Two fake Dahua cameras on 127.0.0.x, each on a free TCP port:
   B  .32  the newer dialect (version 6: the text commands), H.264, RPC
           answers in 9-byte parts, media in 1000-byte packets, no PTZ, its
           events refused
-and vigild with CAM1 on A, CAM2 on A with a wrong password, CAM3 on B;
-the API and the RTSP server without logins. Then: the logins, both
-streams of A and B's main stream live and through vigild's RTSP server
-(ffprobe), the channels' names from the cameras; A's events as vigil's
-(motion, human, line crossing, another channel's left out, NewFile left
-out, the WebSocket's messages) and B's refusal; PTZ on A (capabilities,
-moves stopped by their timeout and by the client, presets) and none on
-B; A dropping every connection, CAM1 back live and its events asked for
-again, what it held cleared; CAM1's events switched off. Only the
-standard library and ffprobe (skipped without it).
+and vigild with CAM1 on A (its clock set: time_sync on), CAM2 on A with
+a wrong password, CAM3 on B; the API and the RTSP server without logins.
+Then: the logins, both streams of A and B's main stream live and through
+vigild's RTSP server (ffprobe), the channels' names from the cameras,
+the clock set; A's events as vigil's (motion, human, line crossing,
+another channel's left out, NewFile left out, the WebSocket's messages)
+and B's refusal; PTZ on A (capabilities, moves stopped by their timeout
+and by the client, presets) and none on B; A dropping every connection,
+CAM1 back live and its events asked for again, what it held cleared;
+CAM1's events switched off. Only the standard library and ffprobe
+(skipped without it).
 """
 import json
 import os
@@ -142,7 +143,7 @@ def run(vigild, data, tmp, procs):
     cfg = os.path.join(tmp, "vigil.yaml")
     with open(cfg, "w") as f:
         f.write("cameras:\n"
-                "  - url: \"dahua://admin:%s@127.0.0.31:%d/?ch=0&stream=main\"\n"
+                "  - url: \"dahua://admin:%s@127.0.0.31:%d/?ch=0&stream=main\"\n    time_sync: \"on\"\n"
                 "  - url: \"dahua://admin:wrong@127.0.0.31:%d/?ch=0\"\n"
                 "  - url: \"dahua://admin:%s@127.0.0.32:%d/\"\n"
                 "record:\n  path: \"\"\n"
@@ -203,6 +204,11 @@ def run(vigild, data, tmp, procs):
     check(any(x["what"] == "subconn" and x["ok"] for x in la) and
           {x["stream"] for x in la if x["what"] == "monitor" and x["state"] == "start"} == {"main", "sub"},
           "A: f1 and 11 for both streams")
+    t = [x for x in la if x["what"] == "time"]
+    if check(len(t) >= 1, "A: its clock set (global.setCurrentTime)"):
+        got = time.mktime(time.strptime(t[0]["time"], "%Y-%m-%d %H:%M:%S"))
+        check(abs(got - t[0]["t"]) < 3, "... to the recorder's local time (%s)" % t[0]["time"])
+    check(not [x for x in lb if x["what"] == "time"], "B (time_sync off): its clock left alone")
     check("audio: G.711A 8000 Hz mono" in said(), "CAM1: its G.711A sound")
 
     if shutil.which("ffprobe"):

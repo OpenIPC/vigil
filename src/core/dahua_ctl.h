@@ -6,12 +6,12 @@
  * and their sources are in dahua_proto.h.
  *
  * Users: the live source (source/source_dahua.c: the stream's control
- * connection, its events, the channel's title), PTZ (ptz_dahua.c). The
- * camera settings' module can take any configuration through
- * dahua_ctl_get_config / dahua_ctl_set_config (configManager getConfig /
- * setConfig of a name: "Encode", "VideoInOptions", "MotionDetect", ...;
- * the table is per channel), as the HTTP API's configManager.cgi names
- * them.
+ * connection, its events, the channel's title, the clock), PTZ
+ * (ptz_dahua.c). The camera settings' module can take any configuration
+ * through dahua_ctl_get_config / dahua_ctl_set_config (configManager
+ * getConfig / setConfig of a name: "Encode", "VideoInOptions",
+ * "MotionDetect", ...; the table is per channel), as the HTTP API's
+ * configManager.cgi names them.
  *
  * Calls block up to their `secs`, a second at a time, and give up early
  * once *quit is set. */

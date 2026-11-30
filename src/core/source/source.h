@@ -106,6 +106,10 @@ struct source {
      * sound, it never costs the video. */
     int         metadata;
     vg_audio_info_t audio_info;
+    /* Set by the channel, at any time: set the camera's clock to the
+     * recorder's (cameras[].time_sync), where the protocol can (Dahua):
+     * at each connection and twice a day while connected. */
+    volatile int time_sync;
     void       *priv;
 };
 

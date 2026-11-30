@@ -468,6 +468,11 @@ static const schema_field_t camera_fields[] = {
               "the images share (record.images_pct). auto: licence plates and people, where the camera "
               "pushes them; plates; people; faces; all (plates, people, faces); off. A kind the camera "
               "refuses is asked again an hour later." },
+    { .key = "time_sync", ENUM(config_camera_t, time_sync, off_on), .def_str = "off", .live = 1,
+      .label = "Set its clock",
+      .help = "on: the camera's clock is set to the recorder's (its local time) when it connects and twice "
+              "a day, for the time it draws on the picture and keeps in its own recordings; where its "
+              "protocol can (a dahua:// camera). off: its clock is left alone." },
 };
 
 static const schema_field_t snapshot_fields[] = {

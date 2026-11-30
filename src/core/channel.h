@@ -77,6 +77,10 @@ typedef struct {
      * connection (ai_push.h's AI_SUB_* bits; cameras[].ai_push). Changed
      * without a restart. */
     unsigned char ai_push[CHANNEL_MAX];
+    /* The camera's clock set to the recorder's, where its protocol can
+     * (cameras[].time_sync; source_t.time_sync). Changed without a
+     * restart. */
+    char        time_sync[CHANNEL_MAX];
 } channels_config_t;
 
 /* What a channel is doing, for the tile and the API (ch_state_name). */
