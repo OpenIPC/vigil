@@ -603,6 +603,8 @@ static void test_perm_table(void)
         { "POST", "/api/v1/channels/3/ptz", PERM_PTZ },
         { "GET", "/api/v1/channels/12/ptz", PERM_PTZ },
         { "POST", "/api/v1/channels/3/ptz/x", PERM_CAMERAS },
+        { "GET", "/api/v1/channels/3/camera", PERM_CAMERAS },
+        { "PUT", "/api/v1/channels/16/camera", PERM_CAMERAS },
         { "GET", "/api/v1/users", PERM_USERS },
         { "DELETE", "/api/v1/groups/viewer", PERM_USERS },
         { "GET", "/api/v1/record/days", PERM_PLAYBACK },
