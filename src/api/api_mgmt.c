@@ -97,6 +97,16 @@ static void add_time(cJSON *o, const char *k, time_t t)
     else cJSON_AddNullToObject(o, k);
 }
 
+/* The recorder's local time, as its schedules read it (a browser's
+ * toLocaleString would use the browser's zone). */
+static void add_local(cJSON *o, const char *k, time_t t)
+{
+    char s[32] = "";
+    struct tm tm;
+    if (t && localtime_r(&t, &tm)) strftime(s, sizeof s, "%a %Y-%m-%d %H:%M %Z", &tm);
+    cJSON_AddStringToObject(o, k, s);
+}
+
 static cJSON *svc_json(const mgmt_svc_status_t *s, int enabled)
 {
     cJSON *o = cJSON_CreateObject();
@@ -1087,6 +1097,30 @@ static int nas(struct mg_connection *conn, const char *m, const char *rest)
     return send_json(conn, 200, d);
 }
 
+/* The scheduled reboot: what it does now (its settings are the reboot
+ * section of /config). */
+static int maintenance(struct mg_connection *conn, const char *m)
+{
+    if (!get(m)) return method_not_allowed(conn, "GET, HEAD");
+    mgmt_reboot_status_t r;
+    mgmt_reboot_status(&r);
+    char busy[128] = "";
+    mgmt_reboot_busy(busy, sizeof busy);
+    cJSON *d = cJSON_CreateObject();
+    cJSON *o = cJSON_AddObjectToObject(d, "reboot");
+    cJSON_AddBoolToObject(o, "scheduled", r.on);
+    add_time(o, "next", r.next);
+    add_local(o, "next_local", r.next);
+    add_time(o, "held", r.held);
+    add_local(o, "held_local", r.held);
+    cJSON_AddStringToObject(o, "held_by", r.why);
+    cJSON_AddStringToObject(o, "busy", busy);
+    cJSON_AddStringToObject(o, "last", r.last);
+    add_time(o, "last_at", r.last_at);
+    cJSON_AddBoolToObject(d, "managed", sys_managed());
+    return send_json(conn, 200, d);
+}
+
 static int job(struct mg_connection *conn, const char *m, const char *id)
 {
     if (!get(m)) return method_not_allowed(conn, "GET, HEAD");
@@ -1131,6 +1165,7 @@ int api_mgmt_request(struct mg_connection *conn, const char *uri, const char *m)
     }
     if (!strcmp(uri, "/api/v1/system/zones")) return zones(conn, m);
     if (!strcmp(uri, "/api/v1/system/hostname")) return hostname(conn, m);
+    if (!strcmp(uri, "/api/v1/system/maintenance")) return maintenance(conn, m);
     if (!strcmp(uri, "/api/v1/system/reboot") || !strcmp(uri, "/api/v1/system/shutdown")) {
         if (!is(m, "POST")) return method_not_allowed(conn, "POST");
         /* Answered first; the main loop then stops vigild cleanly

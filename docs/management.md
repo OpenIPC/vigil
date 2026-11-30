@@ -33,6 +33,7 @@ The same actions are in the HTTP API ([api.md](api.md#management)).
 | Alarm | Live alarms, Camera events, System alarms, Actions | works | The alarm rules ([api.md](api.md#alarms), [ui.md](ui.md#alarm)): what each alarm does and when it is armed. The system's own alarms come from here ([below](#the-systems-alarms)). |
 | Operation | Export, Import, Factory reset | works | Export the configuration to a disk (or the browser, through the API), import one, reset vigil's settings or the whole firmware ([below](#configuration-export-import-factory-reset)). |
 | Account | Users, Groups | works | vigild's own users in groups with permissions, enforced by the API ([api.md](api.md#accounts-and-permissions)). The on-screen UI does not ask for a login yet. |
+| Operation | Maintenance | works | A reboot by the clock (daily, or weekly on a day, at a local time), held while the recorder is busy ([below](#maintenance-scheduled-reboot)). |
 | Operation | Upgrade | works | The firmware, by OpenIPC's `sysupgrade`: from OpenIPC's build index (a channel or a build), a release archive on a USB stick or disk, or an upload through the API; checked and named before anything is written, settings kept or reset ([below](#firmware-upgrade)). U-Boot is never written. |
 
 ## Where things are kept
@@ -557,6 +558,45 @@ confirmation, the upgrade's picture stayed on the screen until about 21 s,
 U-Boot's logo followed, and the live view was back on the new firmware
 about 34 s after the confirmation. A real NOR chip erases and programs far
 slower, so the upgrade's screen says "a few minutes".
+
+## Maintenance: scheduled reboot
+
+Operation → Maintenance, the web interface's System → Maintenance and the
+API ([api.md](api.md#management)): what it does now (the next reboot,
+what holds it, the last one), above its settings, `reboot` in `vigil.yaml`.
+
+### Scheduled reboot
+
+`reboot.schedule` is `off`, `daily` or `weekly` (`reboot.day`, `mon` ..
+`sun`), at `reboot.time` (`HH:MM`) in the recorder's local time: the time
+zone of System → General, which vigild applies to itself when it is set.
+The management timer looks every second (`mgmt_reboot.c`, the clock in
+`src/core/autoreboot.c`):
+
+- **When.** Each day the schedule falls on has one instant: the first
+  moment the wall clock reads `HH:MM` or later. On the night the clocks
+  go forward a time they skip (02:30 in Central Europe) is the first
+  minute after the jump (03:00 summer time); on the night they go back a
+  time that comes twice is taken the first time.
+- **How.** As the UI's Exit → Reboot: `mgmt_power_request`; vigild stops
+  as on SIGTERM (every channel closes its segment, the recording store
+  its chunks and index), the disks are synced, then busybox's `reboot`.
+  The operation log gets `scheduled_reboot` (by the system, with the
+  schedule), then `reboot`.
+- **Held**, not skipped, while a firmware upgrade (vigild's or a
+  `sysupgrade` from elsewhere: its lock), a format, mount or unmount, a
+  surface scan, a video backup or a network change waiting for its
+  confirmation is under way: it goes as soon as that ends, up to two
+  hours late; after that it is skipped until the next one. Held and
+  skipped are in the operation log and the event strip.
+- **Once.** Never twice for one instant: the instant acted on is kept in
+  `/tmp/vigil-reboot.done` (RAM: a vigild started again without a reboot
+  finds it), and an instant the board has booted since is done too, so a
+  board back within the same minute (or within the repeated hour in
+  autumn) does not go again. A board up for less than five minutes
+  is not rebooted by the clock (it just was, or its clock may still be a
+  guess); a clock before 2020 (not set yet) never. An instant vigild was
+  not running for is not caught up.
 
 ## Configuration: export, import, factory reset
 

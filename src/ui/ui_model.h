@@ -640,6 +640,15 @@ typedef struct {
     int       ours;                 /* named for this recorder's SoC */
 } ui_fw_file_t;
 
+/* Operation > Maintenance: the scheduled reboot now. */
+typedef struct {
+    int       reboot_on;            /* a schedule in force */
+    long long reboot_next;          /* its next time, 0 */
+    long long reboot_held;          /* the time held off now (busy), 0 */
+    char      reboot_why[128];      /* what holds it */
+    char      reboot_last[160];     /* the last thing it did, "" */
+} ui_maint_t;
+
 /* Permissions, users.h's PERM_* bits (the bridge asserts they agree). */
 enum {
     UI_PERM_LIVE = 1u << 0, UI_PERM_PLAYBACK = 1u << 1, UI_PERM_PTZ = 1u << 2, UI_PERM_CAMERAS = 1u << 3,
@@ -787,6 +796,9 @@ typedef struct {
     int  (*fw_confirm)(char *err, size_t cap);
     int  (*fw_cancel)(void);
     void (*fw_dismiss)(void);
+
+    /* the scheduled reboot now (NULL: not in this build) */
+    void (*maint)(ui_maint_t *m);
 
     /* P2P: camex on the image (1, with its path), each saved network's
      * client in their order (the count) */

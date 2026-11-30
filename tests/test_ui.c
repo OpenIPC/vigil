@@ -2226,6 +2226,10 @@ static int fa_login(const char *name, const char *pass, unsigned *perms, char *w
 }
 static void fa_system_user(char *buf, size_t cap) { snprintf(buf, cap, "root"); }
 static int g_power = -1;                /* what Exit asked for: 1 reboot, 0 off */
+/* Operation > Maintenance's state (the test sets it). */
+static ui_maint_t g_fmaint;
+static void fm_maint(ui_maint_t *m) { *m = g_fmaint; }
+
 static int fa_power(int reboot)
 {
     g_power = reboot;
@@ -2751,6 +2755,7 @@ static void fake_mgmt(ui_model_t *m)
     g_mg.fw_confirm = ffw_confirm;
     g_mg.fw_cancel = ffw_cancel;
     g_mg.fw_dismiss = ffw_dismiss;
+    g_mg.maint = fm_maint;
     fw_reset();
     m->mgmt = &g_mg;
     m->vbackup = &g_fbk;
@@ -9553,6 +9558,9 @@ static int shots_4(void)
     shot("channel-info");
     button(BTN_RIGHT);
     upgrade_walk("operation-upgrade");
+    click_text("Maintenance");
+    run(1100);
+    shot("operation-maintenance");
     click_text("Export");
     shot("config-export");
     click_text("Import");
@@ -11642,6 +11650,54 @@ static void test_ai_pages(void)
     run(200);
 }
 
+/* Operation > Maintenance: the scheduled reboot now, above its form; set
+ * weekly and saved; then held by an upgrade. */
+static void test_maintenance(void)
+{
+    memset(&g_fmaint, 0, sizeof g_fmaint);
+    ui_operation_open(UI_OPERATION_MAINT);
+    run(300);
+    CHECK(find("None: no reboot is scheduled.", 1) && find("Scheduled reboot", 0) && find("Schedule", 0),
+          "Maintenance: the state, then the settings");
+    lv_obj_t *sched = nth_of(&lv_dropdown_class, 0), *day = nth_of(&lv_dropdown_class, 1);
+    CHECK(sched && day, "the schedule and the day");
+    if (sched) dd_pick_text(sched, "weekly");
+    if (day) dd_pick_text(day, "sat");
+    lv_textarea_set_text(textarea(0), "04:30");
+    click_btn("Save");
+    run(300);
+    vigil_config_t *c = malloc(sizeof *c);
+    config_get(c);
+    CHECK(!strcmp(c->reboot.schedule, "weekly") && !strcmp(c->reboot.day, "sat") && !strcmp(c->reboot.time, "04:30"),
+          "saved: %s %s %s", c->reboot.schedule, c->reboot.day, c->reboot.time);
+    lv_textarea_set_text(textarea(0), "4:30");
+    click_btn("Save");
+    run(300);
+    CHECK(find("must be HH:MM", 1) && find("Not saved", 1), "a bad time: refused, said at the field");
+    click_btn("Cancel");
+    quiet();
+    g_fmaint.reboot_on = 1;
+    g_fmaint.reboot_next = 1795840200;          /* Sat 2026-11-28 04:30 UTC */
+    run(1100);
+    CHECK(find("2026-11-28", 1) && find("04:30", 1), "the next reboot");
+    shot("operation_maintenance");
+    /* Held by an upgrade. */
+    g_fmaint.reboot_held = 1795840200;
+    snprintf(g_fmaint.reboot_why, sizeof g_fmaint.reboot_why, "a firmware upgrade is under way");
+    snprintf(g_fmaint.reboot_last, sizeof g_fmaint.reboot_last, "2026-11-28 04:30: held, a firmware upgrade is under way");
+    run(1100);
+    CHECK(find("held: a firmware upgrade is under way", 1), "held");
+    shot("operation_maintenance_held");
+    const char *off = "{\"schedule\":\"off\",\"day\":\"sun\",\"time\":\"03:00\"}";
+    schema_errors_t e = { 0 };
+    config_put_json("reboot", off, strlen(off), &e);
+    free(c);
+    memset(&g_fmaint, 0, sizeof g_fmaint);
+    if (ui_popup_is_open()) click_text("Discard");
+    for (int i = 0; i < 4 && ui_page_top(); ++i) button(BTN_RIGHT);
+    run(200);
+}
+
 int main(int argc, char **argv)
 {
     if (argc > 2 && !strcmp(argv[1], "--shots")) {
@@ -11758,6 +11814,7 @@ int main(int argc, char **argv)
     test_keyboard_plug();
     test_empty_slot();
     test_session();
+    test_maintenance();
     test_network_pages();
     test_network_aliases();
     test_storage_pages();

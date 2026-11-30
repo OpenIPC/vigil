@@ -364,6 +364,91 @@ static void bitrate_close(void *st)
  * (ui_logs.c), the alarms first. */
 static void *logs_open(ui_set_t *s, lv_obj_t *pane) { return ui_logs_pane_open(s, pane, UI_LOG_ALARMS); }
 
+static const ui_mgmt_t *MG(void) { return ui_model()->mgmt; }
+
+/* Operation > Maintenance: the scheduled reboot, what it does now
+ * (refreshed every second) above its settings (the reboot section). */
+typedef struct {
+    ui_set_t  *s;
+    ui_form_t *reboot;
+    lv_obj_t  *next, *last;
+    lv_timer_t *timer;
+} maint_t;
+
+static void set_text(lv_obj_t *l, const char *t)
+{
+    if (l && strcmp(lv_label_get_text(l), t)) lv_label_set_text(l, t);
+}
+
+static void maint_fill(maint_t *m)
+{
+    ui_maint_t st;
+    if (!MG() || !MG()->maint) return;
+    MG()->maint(&st);
+    char t[64], line[320];
+    if (!st.reboot_on) {
+        snprintf(line, sizeof line, "None: no reboot is scheduled.");
+    } else if (st.reboot_held) {
+        ui_set_time_text(st.reboot_held, t, sizeof t);
+        snprintf(line, sizeof line, "%s, held: %s. It goes as soon as that ends (2 hours at most).", t,
+                 st.reboot_why[0] ? st.reboot_why : "busy");
+    } else {
+        ui_set_time_text(st.reboot_next, t, sizeof t);
+        snprintf(line, sizeof line, "%s", st.reboot_next ? t : "-");
+    }
+    set_text(m->next, line);
+    set_text(m->last, st.reboot_last[0] ? st.reboot_last : "-");
+}
+
+static void maint_tick_cb(lv_timer_t *t) { maint_fill(lv_timer_get_user_data(t)); }
+
+static void *maint_open(ui_set_t *s, lv_obj_t *pane)
+{
+    maint_t *m = calloc(1, sizeof *m);
+    if (!m) return NULL;
+    m->s = s;
+    lv_obj_t *now = ui_set_section(pane, "Now");
+    m->next = ui_set_info(now, "Next reboot", "");
+    m->last = ui_set_info(now, "Last", "");
+    ui_label(pane, "Scheduled reboot", VG_FONT_LG_LV, UI_C(TEXT));
+    m->reboot = ui_set_form(s, pane, "reboot");
+    maint_fill(m);
+    m->timer = lv_timer_create(maint_tick_cb, 1000, m);
+    return m;
+}
+
+static int maint_dirty(void *st)
+{
+    maint_t *m = st;
+    return m && ui_form_embed_dirty(m->reboot);
+}
+
+static int maint_save(void *st)
+{
+    maint_t *m = st;
+    if (!m) return 0;
+    int rc = 0;
+    if (ui_form_embed_dirty(m->reboot) && ui_form_embed_save(m->reboot) < 0) rc = -1;
+    maint_fill(m);
+    return rc;
+}
+
+static void maint_cancel(void *st)
+{
+    maint_t *m = st;
+    if (!m) return;
+    ui_form_embed_reset(m->reboot);
+}
+
+static void maint_close(void *st)
+{
+    maint_t *m = st;
+    if (!m) return;
+    if (m->timer) lv_timer_delete(m->timer);
+    ui_form_embed_free(m->reboot);
+    free(m);
+}
+
 /* Operation's entries, in UI_OPERATION_* order (ui_settings.h). The
  * configuration's three (ui_set_backup.c) check their own permissions:
  * system and users, the accounts being part of it. */
@@ -372,6 +457,7 @@ static const ui_set_item_t g_items[] = {
     { "Information", &ui_icon_nav_info, info_open, NULL, NULL, NULL, info_close },
     { "Bitrate", &ui_icon_nav_bitrate, bitrate_open, NULL, NULL, NULL, bitrate_close },
     { "Upgrade", &ui_icon_nav_upgrade, ui_fwup_open, NULL, NULL, NULL, ui_fwup_close },
+    { "Maintenance", &ui_icon_nav_schedule, maint_open, maint_dirty, maint_save, maint_cancel, maint_close },
     { "Export", &ui_icon_nav_basic, ui_cfg_export_open, NULL, NULL, NULL, ui_cfg_export_close },
     { "Import", &ui_icon_nav_disks, ui_cfg_import_open, NULL, NULL, NULL, ui_cfg_import_close },
     { "Factory reset", &ui_icon_nav_maint, ui_cfg_reset_open, NULL, NULL, NULL, ui_cfg_reset_close },
