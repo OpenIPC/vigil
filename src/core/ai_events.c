@@ -128,9 +128,10 @@ static int gather(const ai_sources_t *src, const ai_query_t *q, acc_t *a)
             e.type = ev[i].type;
             e.recorded = ev[i].chunk != REC_NONE;
             rec_plate_t pl;
-            if (e.type == REC_EV_PLATE && rec_q_plate_of(src->pool, &ev[i], &pl) == 0)
+            if (e.type == REC_EV_PLATE && rec_q_plate_of(src->pool, &ev[i], &pl) == 0) {
                 snprintf(e.plate, sizeof e.plate, "%s", pl.text);
                 e.plate_unconfirmed = pl.unconfirmed;
+            }
             if (push(a, &e) < 0) break;
         }
         free(ev);
