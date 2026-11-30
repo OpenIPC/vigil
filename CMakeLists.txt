@@ -88,6 +88,7 @@ add_library(vigil_core STATIC
   src/core/alarm_src.c
   src/core/alarm_feed.c
   src/core/aspect.c
+  src/core/autoreboot.c
   src/core/cam_events.c
   src/core/au_norm.c
   src/core/audio_dec.c
@@ -110,6 +111,7 @@ add_library(vigil_core STATIC
   src/core/discovery.c
   src/core/events.c
   src/core/gop_cache.c
+  src/core/health.c
   src/core/link_stats.c
   src/core/logbook.c
   src/core/logs.c
@@ -209,6 +211,8 @@ add_library(vigil_sys STATIC
   src/sys/mgmt_backup.c
   src/sys/mgmt_fw.c
   src/sys/mgmt_p2p.c
+  src/sys/mgmt_reboot.c
+  src/sys/wdog.c
   src/sys/sys.c
   src/sys/sys_ata.c
   src/sys/sys_gpio.c

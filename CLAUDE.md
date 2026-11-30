@@ -122,7 +122,9 @@ comments; options override the file.
   interfaces, time zone and NTP, host name, disks (with SMART and a surface
   scan), network storage, mail and DDNS through curl, and `mgmt.c`, the jobs and timers both front ends use;
   `mgmt_backup.c`, where backups may go; `mgmt_p2p.c`, the camex clients of
-  the P2P networks (`docs/p2p.md`).
+  the P2P networks (`docs/p2p.md`); `mgmt_reboot.c`, the scheduled reboot
+  (its clock, pure, in `src/core/autoreboot.c`); `wdog.c`, the hardware
+  watchdog, fed while the threads that beat in `src/core/health.h` turn.
   Linux, outside the POSIX-only core; every file and command goes through
   `sys.h` (a root prefix and replaceable actions), so `test_sys` runs it all
   on a fake system.

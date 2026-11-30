@@ -829,6 +829,49 @@
     }, () => VG.route()));
   }
 
+  // System -> Maintenance: the scheduled reboot and the hardware watchdog,
+  // what they do now (GET /system/maintenance) above their settings (the
+  // reboot and watchdog sections).
+  async function maintenancePage(pane) {
+    title(pane, 'Maintenance', 'A reboot by the clock, and the board\'s hardware watchdog: vigild feeds it while the screen, the cameras and the recording keep turning, so a board that hangs resets itself.');
+    const now = h('div');
+    pane.appendChild(h('h4', 'Now'));
+    pane.appendChild(now);
+    let gone = false;
+    async function fill() {
+      const r = await VG.api('GET', '/system/maintenance');
+      if (gone || !r.ok) return;
+      const b = r.data.reboot, w = r.data.watchdog;
+      const next = !b.scheduled ? 'None: no reboot is scheduled.' :
+        b.held ? b.held_local + ', held: ' + (b.held_by || 'busy') + '. It goes as soon as that ends (2 hours at most).' : b.next_local || '-';
+      now.textContent = '';
+      now.appendChild(kv([['Next reboot', next], ['Last', b.last || '-'], ['Watchdog', w.state || (w.enabled ? 'not started' : 'off')],
+        ['Driver', w.armed ? (w.driver || '/dev/watchdog') + ', ' + w.timeout + ' s' + (w.magic_close ? '' : '; cannot be disarmed') : '-']]));
+    }
+    await fill();
+    const timer = setInterval(fill, 2000);
+    const sec = await sections();
+    const parts = [];
+    for (const key of ['reboot', 'watchdog']) {
+      const doc = await VG.get('/config/' + key);
+      pane.appendChild(h('h4', sec[key].label));
+      const f = objForm(sec[key], doc);
+      pane.appendChild(f.el);
+      parts.push({ key, doc, f });
+    }
+    pane.appendChild(saveBar(async () => {
+      for (const p of parts) {
+        const r = await VG.api('PUT', '/config/' + p.key, Object.assign({}, p.doc, p.f.own()));
+        if (!r.ok) { showErrors(pane, r); return; }
+        Object.assign(p.doc, r.data);
+        p.f.clear();
+      }
+      VG.toast('Saved', 'ok');
+      fill();
+    }, () => VG.route()));
+    return () => { gone = true; clearInterval(timer); };
+  }
+
   function power(pane) {
     title(pane, 'Power', 'vigild closes the recordings, syncs the disks, then the board reboots or turns off. This page goes with it.');
     const b = (what, label) => h('button.danger', { type: 'button', on: { click: async () => {
@@ -1070,6 +1113,7 @@
   S('system', 'ui', 'On-screen UI', 'system', sectionPage('ui'), 20);
   S('system', 'api', 'HTTP API', 'users', sectionPage('api'), 30);
   S('system', 'web', 'Web interface', 'users', sectionPage('web'), 40);
+  S('system', 'maintenance', 'Maintenance', 'system', maintenancePage, 85);
   S('system', 'power', 'Power', 'system', power, 90);
   // What the firmware-upgrade and configuration-backup branches deliver.
   // What the firmware-upgrade branch delivers.

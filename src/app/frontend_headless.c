@@ -9,6 +9,7 @@
 #include "channel.h"
 #include "events.h"
 #include "frontend.h"
+#include "health.h"
 #include "log.h"
 
 #define STATUS_SECS 10
@@ -17,7 +18,9 @@ int frontend_run(int run_secs, volatile sig_atomic_t *stop, void (*tick)(void))
 {
     time_t t0 = time(NULL), last = t0;
     uint64_t cursor = events_head();
+    int hb = health_add("main loop", HEALTH_MAIN_MS);
     while (!*stop) {
+        health_beat(hb);
         usleep(200 * 1000);
         tick();
         event_t ev;
@@ -36,5 +39,6 @@ int frontend_run(int run_secs, volatile sig_atomic_t *stop, void (*tick)(void))
         }
         if (run_secs > 0 && now - t0 >= run_secs) break;
     }
+    health_del(hb);
     return 0;
 }

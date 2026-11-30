@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "alarm.h"
+#include "autoreboot.h"
 #include "config.h"
 #include "disc_proto.h"
 #include "overscan.h"
@@ -852,6 +853,44 @@ static const schema_field_t time_fields[] = {
               "clock if the firmware's ntpd is not running." },
 };
 
+static int check_hhmm(const char *v, char *msg, size_t cap)
+{
+    int h, m;
+    if (ar_parse_hhmm(v, &h, &m) < 0) {
+        snprintf(msg, cap, "must be HH:MM, 00:00 to 23:59");
+        return -1;
+    }
+    return 0;
+}
+
+static const char *const reboot_schedules[] = { "off", "daily", "weekly", NULL };
+static const char *const week_days[] = { "mon", "tue", "wed", "thu", "fri", "sat", "sun", NULL };
+
+static const schema_field_t reboot_fields[] = {
+    { .key = "schedule", ENUM(config_reboot_t, schedule, reboot_schedules), .def_str = "off", .live = 1,
+      .label = "Schedule",
+      .help = "off; daily at the time below; weekly on the day below at that time. The recordings are "
+              "closed and the disks synced first. Held while a firmware upgrade, a format, a surface scan, a "
+              "video backup or an unconfirmed network change is under way (up to 2 hours, then skipped)." },
+    { .key = "day", ENUM(config_reboot_t, day, week_days), .def_str = "sun", .live = 1, .label = "Day",
+      .help = "weekly: the day of the week." },
+    { .key = "time", STR(config_reboot_t, time), .def_str = "03:00", .live = 1, .check = check_hhmm,
+      .label = "Time",
+      .help = "HH:MM, local time (System, General: the time zone). On the night the clocks go forward, a "
+              "time they skip is the first minute after the jump; on the night they go back, the first of "
+              "the two." },
+};
+
+static const schema_field_t watchdog_fields[] = {
+    { .key = "enabled", BOOL(config_watchdog_t, enabled), .def_int = 1, .live = 1, .label = "Enabled",
+      .help = "vigild feeds the board's watchdog (/dev/watchdog) while the screen, the cameras' sessions "
+              "and the recording keep turning: a board, or vigild, that hangs resets itself. Off: disarmed." },
+    { .key = "timeout", INT(config_watchdog_t, timeout), .def_int = 60, .min = 10, .max = 300, .live = 1,
+      .label = "Timeout (s)",
+      .help = "How long after the last feed the board resets. The driver may round it to what the "
+              "hardware can count." },
+};
+
 static const schema_field_t ui_fields[] = {
     { .key = "language", ENUM(config_ui_t, language, languages), .def_str = "en", .live = 1,
       .label = "Language", .help = "Of the on-screen UI." },
@@ -1538,6 +1577,12 @@ static const schema_section_t sections[] = {
       .n_fields = N(alarm_actions_fields), .label = "Alarm actions",
       .help = "The settings the rules' actions share." },
     OBJECT("time", time, time_fields, "Time"),
+    { .key = "reboot", .off = offsetof(vigil_config_t, reboot), .fields = reboot_fields,
+      .n_fields = N(reboot_fields), .label = "Scheduled reboot",
+      .help = "A reboot by the clock, as a maintenance routine (docs/management.md, Maintenance)." },
+    { .key = "watchdog", .off = offsetof(vigil_config_t, watchdog), .fields = watchdog_fields,
+      .n_fields = N(watchdog_fields), .label = "Watchdog",
+      .help = "The board's hardware watchdog, fed while vigild is healthy (docs/management.md, Maintenance)." },
     OBJECT("ui", ui, ui_fields, "On-screen UI"),
     { .key = "display", .off = offsetof(vigil_config_t, display), .fields = display_fields,
       .n_fields = N(display_fields), .label = "Display",

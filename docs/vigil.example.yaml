@@ -523,6 +523,34 @@ time:
   # 10..1440, default 60.
   ntp_interval: 60
 
+# Scheduled reboot: A reboot by the clock, as a maintenance routine
+# (docs/management.md, Maintenance).
+reboot:
+  # Schedule: off; daily at the time below; weekly on the day below at that
+  # time. The recordings are closed and the disks synced first. Held while a
+  # firmware upgrade, a format, a surface scan, a video backup or an
+  # unconfirmed network change is under way (up to 2 hours, then skipped). One
+  # of: off, daily, weekly. Default off.
+  schedule: "off"
+  # Day: weekly: the day of the week. One of: mon, tue, wed, thu, fri, sat,
+  # sun. Default sun.
+  day: sun
+  # Time: HH:MM, local time (System, General: the time zone). On the night the
+  # clocks go forward, a time they skip is the first minute after the jump; on
+  # the night they go back, the first of the two. Default 03:00.
+  time: "03:00"
+
+# Watchdog: The board's hardware watchdog, fed while vigild is healthy
+# (docs/management.md, Maintenance).
+watchdog:
+  # Enabled: vigild feeds the board's watchdog (/dev/watchdog) while the
+  # screen, the cameras' sessions and the recording keep turning: a board, or
+  # vigild, that hangs resets itself. Off: disarmed. Default true.
+  enabled: true
+  # Timeout (s): How long after the last feed the board resets. The driver may
+  # round it to what the hardware can count. 10..300, default 60.
+  timeout: 60
+
 # On-screen UI
 ui:
   # Language: Of the on-screen UI. One of: en. Default en.

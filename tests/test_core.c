@@ -23,6 +23,8 @@
 #include "ai_push.h"
 #include "alarm.h"
 #include "aspect.h"
+#include "autoreboot.h"
+#include "health.h"
 #include "au_norm.h"
 #include "gop_cache.h"
 #include "cam_events.h"
@@ -5978,6 +5980,165 @@ static void test_link_stats(void)
     CHECK(n == 3 && v[0] == 20000 && v[2] == 20000, "the newest three");
 }
 
+/* ---- the scheduled reboot's clock (autoreboot.h) and the threads' heartbeats (health.h) ---- */
+
+static void tz(const char *posix)
+{
+    setenv("TZ", posix, 1);
+    tzset();
+}
+
+static time_t utc(int y, int mon, int d, int h, int mi)
+{
+    struct tm t = { .tm_year = y - 1900, .tm_mon = mon - 1, .tm_mday = d, .tm_hour = h, .tm_min = mi };
+    return timegm(&t);
+}
+
+static void test_autoreboot(void)
+{
+    char *saved = getenv("TZ") ? strdup(getenv("TZ")) : NULL;
+    int h, m;
+    ar_plan_t p;
+    CHECK(ar_parse_hhmm("03:00", &h, &m) == 0 && h == 3 && m == 0, "03:00");
+    CHECK(ar_parse_hhmm("23:59", &h, &m) == 0 && h == 23 && m == 59, "23:59");
+    CHECK(ar_parse_hhmm("24:00", &h, &m) < 0 && ar_parse_hhmm("3:00", &h, &m) < 0 &&
+          ar_parse_hhmm("03:60", &h, &m) < 0 && ar_parse_hhmm("03-00", &h, &m) < 0 && ar_parse_hhmm("", &h, &m) < 0,
+          "bad times refused");
+    CHECK(ar_plan_parse("off", "sun", "03:00", &p) == 0 && p.mode == AR_OFF, "off");
+    CHECK(ar_plan_parse("weekly", "sun", "04:30", &p) == 0 && p.mode == AR_WEEKLY && p.wday == 0 && p.hour == 4 &&
+          p.min == 30, "weekly sun 04:30");
+    CHECK(ar_plan_parse("weekly", "xyz", "04:30", &p) < 0 && p.mode == AR_OFF, "a bad day: off");
+    CHECK(ar_plan_parse("hourly", "sun", "04:30", &p) < 0, "a bad schedule");
+
+    /* UTC, daily 03:00: the instant, and what ar_check says around it. */
+    tz("UTC0");
+    ar_plan_parse("daily", "sun", "03:00", &p);
+    time_t T = utc(2026, 11, 30, 3, 0), boot = utc(2026, 1, 1, 0, 0);
+    CHECK(ar_instant(&p, 2026, 11, 30) == T, "UTC 03:00");
+    CHECK(ar_next(&p, T - 1) == T && ar_next(&p, T) == T + 86400, "the next one");
+    ar_state_t st = { 0 };
+    time_t at;
+    CHECK(ar_check(&p, &st, T - 30, boot, NULL, &at) == AR_WAIT && !st.done, "not yet (yesterday's is past)");
+    CHECK(ar_check(&p, &st, T + 5, boot, NULL, &at) == AR_GO && at == T, "due: go");
+    CHECK(ar_check(&p, &st, T + 6, boot, NULL, &at) == AR_WAIT, "not twice for one instant");
+    /* Back within the minute (the reboot took 20 s): the boot time says
+     * it was done, without any state. */
+    memset(&st, 0, sizeof st);
+    CHECK(ar_check(&p, &st, T + 50, T + 20, NULL, &at) == AR_WAIT && st.done == T,
+          "booted after it: done, not again in the same minute");
+    /* A board just up (its clock maybe still a guess): not on the schedule. */
+    memset(&st, 0, sizeof st);
+    CHECK(ar_check(&p, &st, T + 5, T - 60, NULL, &at) == AR_WAIT, "up for a minute only: not rebooted");
+    /* vigild was not running at T: skipped, not caught up. */
+    memset(&st, 0, sizeof st);
+    CHECK(ar_check(&p, &st, T + 120, boot, NULL, &at) == AR_MISSED && ar_check(&p, &st, T + 121, boot, NULL, &at) ==
+          AR_WAIT, "missed: skipped once");
+    memset(&st, 0, sizeof st);
+    CHECK(ar_check(&p, &st, T + 5 * 3600, boot, NULL, &at) == AR_WAIT && st.done == T,
+          "vigild started hours later: past, not said");
+    /* A clock not set yet. */
+    memset(&st, 0, sizeof st);
+    CHECK(ar_check(&p, &st, 3 * 3600 + 5, 0, NULL, &at) == AR_WAIT, "1970: never");
+
+    /* Busy: held, then gone as soon as it is not; or given up. */
+    memset(&st, 0, sizeof st);
+    CHECK(ar_check(&p, &st, T + 2, boot, "a firmware upgrade is under way", &at) == AR_HOLD && st.held == T, "held");
+    CHECK(ar_check(&p, &st, T + 600, boot, "a firmware upgrade is under way", &at) == AR_WAIT, "still held");
+    CHECK(ar_check(&p, &st, T + 601, boot, NULL, &at) == AR_GO && at == T && !st.held, "the upgrade over: go");
+    CHECK(ar_check(&p, &st, T + 700, boot, NULL, &at) == AR_WAIT, "once");
+    memset(&st, 0, sizeof st);
+    ar_check(&p, &st, T + 2, boot, "a surface scan is under way", &at);
+    CHECK(ar_check(&p, &st, T + AR_HOLD_MAX, boot, "a surface scan is under way", &at) == AR_GIVE_UP && !st.held &&
+          st.done == T, "busy for too long: given up");
+    CHECK(ar_check(&p, &st, T + AR_HOLD_MAX + 5, boot, NULL, &at) == AR_WAIT, "and not done later");
+    /* Held across midnight: yesterday's instant still goes. */
+    ar_plan_parse("daily", "sun", "23:50", &p);
+    time_t T2 = utc(2026, 11, 30, 23, 50);
+    memset(&st, 0, sizeof st);
+    CHECK(ar_check(&p, &st, T2 + 10, boot, "a disk change (format of sda1) is under way", &at) == AR_HOLD, "held at 23:50");
+    CHECK(ar_check(&p, &st, utc(2026, 12, 1, 0, 30), boot, NULL, &at) == AR_GO && at == T2, "goes at 00:30 the next day");
+    /* The plan changed while held: the held instant is forgotten. */
+    memset(&st, 0, sizeof st);
+    ar_check(&p, &st, T2 + 10, boot, "busy", &at);
+    ar_plan_parse("off", "", "", &p);
+    CHECK(ar_check(&p, &st, T2 + 20, boot, NULL, &at) == AR_WAIT && !st.held, "turned off while held");
+
+    /* Weekly, Sunday 04:00, New York: the next one from a Wednesday. */
+    tz("EST5EDT,M3.2.0,M11.1.0");
+    ar_plan_parse("weekly", "sun", "04:00", &p);
+    CHECK(ar_next(&p, utc(2026, 12, 2, 12, 0)) == utc(2026, 12, 6, 9, 0), "Sun 2026-12-06 04:00 EST is 09:00 UTC");
+    CHECK(ar_instant(&p, 2026, 12, 7) == 0, "not on a Monday");
+    CHECK(ar_instant(&p, 2026, 7, 5) == utc(2026, 7, 5, 8, 0), "in summer: 04:00 EDT is 08:00 UTC");
+    ar_plan_parse("weekly", "sat", "04:00", &p);
+    CHECK(ar_next(&p, utc(2026, 12, 2, 12, 0)) == utc(2026, 12, 5, 9, 0), "Saturday's");
+
+    /* Kathmandu, +05:45: local time is what counts. */
+    tz("<+0545>-5:45");
+    ar_plan_parse("daily", "sun", "03:00", &p);
+    CHECK(ar_instant(&p, 2026, 11, 30) == utc(2026, 11, 29, 21, 15), "03:00 in Kathmandu is 21:15 UTC the day before");
+
+    /* Central Europe: the night the clocks go forward (2026-03-29, 02:00
+     * -> 03:00) has no 02:30, the reboot is at 03:00 CEST; the night they
+     * go back (2026-10-25, 03:00 -> 02:00) has two, the first is taken
+     * and the second is not acted on. */
+    tz("CET-1CEST,M3.5.0,M10.5.0/3");
+    ar_plan_parse("daily", "sun", "02:30", &p);
+    CHECK(ar_instant(&p, 2026, 3, 28) == utc(2026, 3, 28, 1, 30), "an ordinary night: 02:30 CET");
+    CHECK(ar_instant(&p, 2026, 3, 29) == utc(2026, 3, 29, 1, 0), "spring forward: no 02:30, the end of the gap (03:00 CEST)");
+    CHECK(ar_instant(&p, 2026, 10, 25) == utc(2026, 10, 25, 0, 30), "fall back: the first 02:30 (CEST)");
+    T = utc(2026, 10, 25, 0, 30);
+    memset(&st, 0, sizeof st);
+    CHECK(ar_check(&p, &st, T + 3, boot, NULL, &at) == AR_GO, "the first 02:30: go");
+    CHECK(ar_check(&p, &st, T + 3600 + 3, boot, NULL, &at) == AR_WAIT, "the second 02:30 (CET): not again");
+    memset(&st, 0, sizeof st);
+    CHECK(ar_check(&p, &st, T + 3600 + 3, T + 40, NULL, &at) == AR_WAIT,
+          "the second 02:30 after the reboot (no state): the boot time says done");
+    ar_plan_parse("daily", "sun", "02:00", &p);
+    CHECK(ar_instant(&p, 2026, 3, 29) == utc(2026, 3, 29, 1, 0), "02:00 on the spring night: 03:00 CEST");
+    ar_plan_parse("daily", "sun", "03:00", &p);
+    CHECK(ar_instant(&p, 2026, 3, 29) == utc(2026, 3, 29, 1, 0), "03:00 on the spring night is the same instant");
+    /* Spring forward in ar_check: 02:30 is due at 03:00 CEST. */
+    ar_plan_parse("daily", "sun", "02:30", &p);
+    memset(&st, 0, sizeof st);
+    CHECK(ar_check(&p, &st, utc(2026, 3, 29, 0, 59), boot, NULL, &at) == AR_WAIT &&
+          ar_check(&p, &st, utc(2026, 3, 29, 1, 0) + 1, boot, NULL, &at) == AR_GO, "due at the jump");
+
+    /* Lord Howe: half-hour summer time (02:00 -> 02:30 on 2026-10-04). */
+    tz("<+1030>-10:30<+11>-11,M10.1.0,M4.1.0");
+    ar_plan_parse("daily", "sun", "02:15", &p);
+    CHECK(ar_instant(&p, 2026, 10, 4) == utc(2026, 10, 3, 15, 30), "02:15 skipped: 02:30 (+11)");
+    CHECK(ar_instant(&p, 2026, 10, 3) == utc(2026, 10, 2, 15, 45), "the day before: 02:15 (+10:30)");
+
+    if (saved) {
+        setenv("TZ", saved, 1);
+        free(saved);
+    } else {
+        unsetenv("TZ");
+    }
+    tzset();
+}
+
+static void test_health(void)
+{
+    int n0 = health_count();
+    int a = health_add("ui", 60), b = health_add("CAM1 main", 10000);
+    CHECK(a >= 0 && b >= 0 && health_count() == n0 + 2, "two slots");
+    char who[HEALTH_NAME];
+    unsigned long ms;
+    CHECK(health_check(who, sizeof who, &ms) == 0 && !who[0], "none stalled");
+    usleep(120 * 1000);
+    CHECK(health_check(who, sizeof who, &ms) == 1 && !strcmp(who, "ui") && ms >= 100, "ui stalled: %s %lu", who, ms);
+    health_beat(a);
+    CHECK(health_check(who, sizeof who, &ms) == 0, "it beat: none");
+    health_del(a);
+    usleep(120 * 1000);
+    CHECK(health_check(who, sizeof who, &ms) == 0 && health_count() == n0 + 1, "a slot gone is not checked");
+    health_beat(-1);
+    health_del(-1);
+    health_del(b);
+    CHECK(health_count() == n0, "all gone");
+}
+
 int main(int argc, char **argv)
 {
     g_data = argc > 1 ? argv[1] : "tests/data";
@@ -6052,6 +6213,8 @@ int main(int argc, char **argv)
     test_snap_cam();
     test_snap_store();
     test_link_stats();
+    test_autoreboot();
+    test_health();
     char cmd[100];
     snprintf(cmd, sizeof cmd, "rm -rf %s", keydir);
     if (system(cmd)) {}

@@ -872,6 +872,7 @@ static void *timer(void *arg)
                 ddns_at = now + (time_t)c->ddns.interval * 60;
             }
             nas_tick(c, nas_seen, &n_nas_seen, &nas_known, now);
+            mgmt_reboot_tick(c);
         }
 
         alarm_watch(now, started);
@@ -1169,6 +1170,12 @@ void mgmt_power_run(mgmt_power_t what)
     if (what == MGMT_POWER_NONE) return;
     /* The recordings were closed by the stop; the disks get them now. */
     sync();
+    /* A fake system (the tests' VIGIL_SYS_ROOT) with the real runner: the
+     * reboot would be the host's. */
+    if (sys_fake_files_only()) {
+        vg_log("%s: not on a fake system (%s)", what == MGMT_POWER_OFF ? "shutdown" : "reboot", sys_root());
+        return;
+    }
     char out[256];
     if (what == MGMT_POWER_FACTORY) {
         /* OpenIPC's own reset: firstboot is sysupgrade -n, which erases

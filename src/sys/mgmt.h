@@ -183,6 +183,33 @@ mgmt_power_t mgmt_power_pending(void);
  * failed (logged). */
 void         mgmt_power_run(mgmt_power_t what);
 
+/* ---- the scheduled reboot (vigil.yaml: reboot; mgmt_reboot.c) ---------------------------
+ *
+ * The timer looks every second (autoreboot.h: when it is due, held,
+ * given up). A reboot that is due is asked for with mgmt_power_request,
+ * logged as scheduled_reboot in the operation log. Held while
+ * mgmt_reboot_busy says so: a firmware upgrade (or sysupgrade from
+ * elsewhere), a format, mount or unmount, a surface scan, a network
+ * change waiting for its confirmation, a video backup. */
+
+typedef struct {
+    int    on;                      /* a schedule in force */
+    time_t next;                    /* its next instant, 0 none */
+    time_t held;                    /* the instant held off now, 0 none */
+    char   why[128];                /* what holds it */
+    char   last[160];               /* the last thing it did: "2026-12-06 03:00: held, ..." */
+    time_t last_at;
+} mgmt_reboot_status_t;
+
+void mgmt_reboot_status(mgmt_reboot_status_t *st);
+/* What keeps the recorder from a scheduled reboot now: 1 and why, else 0. */
+int  mgmt_reboot_busy(char *why, size_t cap);
+/* The timer's turn (mgmt.c). */
+void mgmt_reboot_tick(const vigil_config_t *c);
+/* For the tests: the clock and the boot time (NULL: the real ones); the
+ * state forgotten. */
+void mgmt_reboot_clock(time_t (*now)(void), time_t (*booted)(void));
+
 /* ---- services (vigil.yaml: ddns, smtp, alarm) --------------------------------------- */
 
 typedef struct {

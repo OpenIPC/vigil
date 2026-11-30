@@ -62,6 +62,7 @@
 #include "hal.h"
 #include "hal_display.h"
 #include "hal_audio.h"
+#include "health.h"
 #include "log.h"
 #include "logs.h"
 #include "mgmt.h"
@@ -83,6 +84,7 @@
 #include "sys_disk.h"
 #include "snapshot.h"
 #include "web.h"
+#include "wdog.h"
 
 static volatile sig_atomic_t g_stop;
 
@@ -678,6 +680,7 @@ static void apply_config_(void)
     apply_detect(&c);
     apply_camset(&c);
     alarm_apply(&c);
+    wdog_apply(c.watchdog.enabled, c.watchdog.timeout);
     apply_output(c.display.output);
     apply_output_adj(&c.display, 0);
     channels_set_aspect(video_aspect(c.display.video_aspect));
@@ -853,12 +856,18 @@ int main(int argc, char **argv)
     else snprintf(logdir, sizeof logdir, "%s", LOGS_DIR);
     if (logs_start(logdir, alarm_feed_poll) < 0) vg_log("logs: cannot start their thread; the alarm and operation logs stay in memory");
     oplog_push("", "system", "start", "vigild " VIGIL_VERSION);
+    /* The hardware watchdog (wdog.h), armed before the platform comes up,
+     * so a board that hangs in its init resets too: "start" stands for the
+     * main loop until that turns. */
+    int start_hb = health_add("start", HEALTH_START_MS);
+    wdog_apply(cfg.watchdog.enabled, cfg.watchdog.timeout);
 
     vg_mode_t out = { SCREEN_W, SCREEN_H, 60 };
     if (config_output_mode(cfg.display.output, &out.w, &out.h, &out.hz) < 0) vg_log("display.output: bad");
     snprintf(g_output, sizeof g_output, "%s", cfg.display.output);
     if (hal_init(SCREEN_W, SCREEN_H, &out) < 0) {
         vg_log("platform init failed");
+        wdog_stop(1);
         logs_stop();
         log_to_syslog_stop();
         return 1;
@@ -924,7 +933,16 @@ int main(int argc, char **argv)
          * (or into a WAV file, -a CH:WAV). */
         if ((caps->audio_out || audio_wav) && audio_out_start(audio_wav) < 0) vg_log("audio: cannot start its thread");
         if (audio_ch > 0) audio_out_select(audio_ch - 1);
+        health_del(start_hb);
+        start_hb = -1;
         rc = frontend_run(run_secs, &g_stop, apply_config) < 0 ? 1 : 0;
+        /* A reboot vigild asked for (the UI, the API, the schedule) keeps
+         * the watchdog fed through the stop, then counting (wdog_stop):
+         * a reboot that hangs is finished by it. Any other stop
+         * (S95vigil stop, sysupgrade, a shutdown) disarms it now, so that
+         * nothing that follows -- a flash, a halt -- is reset under it. */
+        if (mgmt_power_pending() == MGMT_POWER_REBOOT) wdog_stopping();
+        else wdog_disarm(mgmt_power_pending() == MGMT_POWER_NONE ? "vigild stopping" : "shutdown or reset");
         audio_out_stop();
         /* Stopped by sysupgrade (S95vigil stop) under an upgrade: the
          * screen's last picture says "do not power off" until the board
@@ -960,6 +978,8 @@ int main(int argc, char **argv)
     logs_stop();                        /* written out: the disk, the flash copies */
     vg_log("stopped");
     /* Reboot or shutdown asked for (UI, API): after the clean stop. */
+    health_del(start_hb);
+    wdog_stop(mgmt_power_pending() != MGMT_POWER_REBOOT);
     if (mgmt_power_pending() != MGMT_POWER_NONE) mgmt_power_run(mgmt_power_pending());
     log_to_syslog_stop();
     return rc;

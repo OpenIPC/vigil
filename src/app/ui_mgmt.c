@@ -23,6 +23,7 @@
 #include "sys_nas.h"
 #include "sys_smart.h"
 #include "ui_bridge.h"
+#include "wdog.h"
 #ifdef VIGIL_HAVE_USERS
 #include "api.h"
 #include "backup.h"
@@ -834,6 +835,27 @@ static void system_user(char *buf, size_t cap)
 
 static int power(int reboot) { return mgmt_power_request(reboot ? MGMT_POWER_REBOOT : MGMT_POWER_OFF); }
 
+static void maint(ui_maint_t *m)
+{
+    memset(m, 0, sizeof *m);
+    mgmt_reboot_status_t r;
+    mgmt_reboot_status(&r);
+    m->reboot_on = r.on;
+    m->reboot_next = r.next;
+    m->reboot_held = r.held;
+    snprintf(m->reboot_why, sizeof m->reboot_why, "%s", r.why);
+    snprintf(m->reboot_last, sizeof m->reboot_last, "%s", r.last);
+    wdog_status_t w;
+    wdog_status(&w);
+    m->wd_enabled = w.enabled;
+    m->wd_armed = w.armed;
+    m->wd_fed = w.fed;
+    m->wd_timeout = w.timeout;
+    m->wd_magic_close = w.magic_close;
+    snprintf(m->wd_driver, sizeof m->wd_driver, "%s", w.identity);
+    snprintf(m->wd_state, sizeof m->wd_state, "%s", w.state);
+}
+
 #ifdef VIGIL_HAVE_USERS
 static void listening(int server, ui_listen_t *out)
 {
@@ -1272,7 +1294,7 @@ static const ui_mgmt_t g_mgmt = {
     .cfg_places = cfg_places, .cfg_files = cfg_files, .cfg_export = cfg_export, .cfg_import = cfg_import,
     .cfg_reset = cfg_reset, .cfg_poll = cfg_poll,
 #endif
-    .system_user = system_user, .power = power,
+    .system_user = system_user, .power = power, .maint = maint,
     .fw_status = fw_status, .fw_online = fw_online, .fw_files = fw_files, .fw_check = fw_check,
     .fw_start = fw_start, .fw_confirm = mgmt_fw_confirm, .fw_cancel = mgmt_fw_cancel, .fw_dismiss = mgmt_fw_dismiss,
     .p2p_available = mgmt_p2p_available, .p2p_states = p2p_states,

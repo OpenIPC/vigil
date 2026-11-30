@@ -235,6 +235,19 @@ typedef struct {
     int ntp_interval;               /* minutes between vigild's own checks */
 } config_time_t;
 
+/* The scheduled reboot (autoreboot.h). */
+typedef struct {
+    char schedule[8];               /* "off" | "daily" | "weekly" */
+    char day[4];                    /* weekly: "mon" .. "sun" */
+    char time[6];                   /* "HH:MM", local time */
+} config_reboot_t;
+
+/* The hardware watchdog (src/sys/wdog.h). */
+typedef struct {
+    int enabled;
+    int timeout;                    /* s */
+} config_watchdog_t;
+
 typedef struct {
     char language[8];
     char date_format[12];           /* "YYYY-MM-DD" | "DD.MM.YYYY" | "MM/DD/YYYY" */
@@ -367,6 +380,8 @@ typedef struct {
     int             n_ip_aliases;
     config_ip_alias_t ip_alias[IP_ALIASES_MAX];
     config_time_t   time;
+    config_reboot_t reboot;
+    config_watchdog_t watchdog;
     config_ui_t     ui;
     config_display_t display;
     config_live_t   live;
