@@ -10,8 +10,8 @@
  *   - HI_MPI_HDMI_Init takes HI_HDMI_INIT_PARA_S on hi3520dv200 and no
  *     argument on hi3536dv100 (the force mode moved to
  *     HI_HDMI_ATTR_S.enDefaultMode).
- *   - hifb: hi3520dv200 powers up in RGB565 and is left alone; hi3536dv100
- *     is switched to ARGB8888, as the SDK's own sample_hifb does.
+ *   - hifb: both power the layer up in ARGB1555; vigil switches it to
+ *     ARGB8888 (hi_display.h, HI_DISPLAY_FB_BPP).
  */
 #define _POSIX_C_SOURCE 200809L
 #include <stdio.h>
@@ -235,7 +235,6 @@ int hi_display_fb_set_mode(int fd, unsigned w, unsigned h)
         perror("FBIOGET_VSCREENINFO");
         return -1;
     }
-#if HI_DISPLAY_FB_BPP == 32
     static const struct fb_bitfield a32 = { 24, 8, 0 }, r32 = { 16, 8, 0 },
                                     g32 = {  8, 8, 0 }, b32 = {  0, 8, 0 };
     v.transp = a32;
@@ -252,11 +251,4 @@ int hi_display_fb_set_mode(int fd, unsigned w, unsigned h)
         return -1;
     }
     return 0;
-#else
-    if (v.bits_per_pixel != HI_DISPLAY_FB_BPP || v.xres != w || v.yres != h) {
-        fprintf(stderr, "fb: %ux%u %ubpp, expected %ux%u %dbpp\n",
-                v.xres, v.yres, v.bits_per_pixel, w, h, HI_DISPLAY_FB_BPP);
-    }
-    return 0;
-#endif
 }

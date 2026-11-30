@@ -22,15 +22,12 @@ extern "C" {
 #define HI_DISPLAY_VO_DEV    0      /* DHD0 */
 #define HI_DISPLAY_VO_LAYER  0      /* VHD0, sits under the hifb layer */
 
-/* hifb bits per pixel this SoC is driven at:
- *   hi3520dv200 — 16 (RGB565, the layer's power-on format)
- *   hi3536dv100 — 32 (ARGB8888; its hifb has no RGB565 mode, only
- *                 ARGB1555 / ARGB8888) */
-#if defined(VG_HI3536DV100)
+/* hifb bits per pixel these SoCs are driven at: 32, ARGB8888. Both
+ * power the layer up in ARGB1555 (hi3520dv200's as read on the lab NVR:
+ * A 15/1 R 10/5 G 5/5 B 0/5, which the vendor's sample_hifb uses too), a
+ * format LVGL does not draw; RGB565 written into it reads as other
+ * colours, and the tiles' magenta as a purple no colour key matches. */
 #define HI_DISPLAY_FB_BPP  32
-#else
-#define HI_DISPLAY_FB_BPP  16
-#endif
 
 /* SYS/VB init, then VO device `intf`/`sync`, the w x h video layer, and
  * HDMI when intf is VO_INTF_HDMI. Returns 0 on success, -1 if SYS or the
@@ -70,8 +67,7 @@ int  hi_display_hdmi_sink(HI_HDMI_SINK_CAPABILITY_S *cap);
 int hi_ui_place(unsigned ow, unsigned oh, int x, int y, unsigned w, unsigned h);
 
 /* Put the framebuffer behind `fd` into this SoC's pixel format
- * (HI_DISPLAY_FB_BPP) at w x h. On hi3520dv200 this only checks the
- * current mode, which is RGB565 at power-on. Returns 0 on success. */
+ * (HI_DISPLAY_FB_BPP, ARGB8888) at w x h. Returns 0 on success. */
 int hi_display_fb_set_mode(int fd, unsigned w, unsigned h);
 
 #ifdef __cplusplus

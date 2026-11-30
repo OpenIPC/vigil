@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* hal_ui_hifb.c — the UI layer on HiSilicon: LVGL on hifb /dev/fb0 (RGB565
- * on hi3520dv200, ARGB8888 on hi3536dv100), above the VO video layer.
+/* hal_ui_hifb.c — the UI layer on HiSilicon: LVGL on hifb /dev/fb0 in
+ * ARGB8888 (hi_display.h), above the VO video layer.
  * Tiles are holes keyed out by hifb's colorkey.
  *
  * LVGL draws the screen (the UI's coordinates, w x h) a band at a time
@@ -20,6 +20,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -38,8 +39,7 @@
 #define FB_DEV        "/dev/fb0"
 /* hifb compares its colorkey against the pixel's RGB888 value. */
 #define COLORKEY_RGB  0xFF00FFu
-#define COLORKEY_565  0xF81Fu
-#define BAND_LINES    (HI_DISPLAY_FB_BPP == 32 ? 30 : 60)  /* 300 KiB of draw buffers either way */
+#define BAND_LINES    30                    /* 300 KiB of draw buffers */
 #define PX            (HI_DISPLAY_FB_BPP / 8)
 
 /* The fd stays open for the life of the process: hifb resets the layer to
@@ -67,13 +67,8 @@ static void fb_fill_key(void)
 {
     for (unsigned y = 0; y < g_oh; ++y) {
         uint8_t *row = g_fb + (size_t)y * g_pitch;
-#if HI_DISPLAY_FB_BPP == 32
         uint32_t *p = (uint32_t *)row;
         for (unsigned x = 0; x < g_ow; ++x) p[x] = 0xFF000000u | COLORKEY_RGB;
-#else
-        uint16_t *p = (uint16_t *)row;
-        for (unsigned x = 0; x < g_ow; ++x) p[x] = COLORKEY_565;
-#endif
     }
 }
 
@@ -90,15 +85,18 @@ static int fb_open(unsigned w, unsigned h)
         perror("FBIOGET_FSCREENINFO");
         return -1;
     }
-    /* What hifb really runs at: everything here writes w x h, so a
-     * framebuffer that is smaller (hi3520dv200's RGB565 layer is left at
-     * its own size) is not used. */
+    /* What hifb really runs at: everything here writes w x h in ARGB8888,
+     * so a framebuffer smaller or in another format (memory too small for
+     * the size asked) is not used. */
     if (vi.xres < w || vi.yres < h || vi.bits_per_pixel != HI_DISPLAY_FB_BPP || fi.line_length < w * PX ||
         (size_t)fi.line_length * h > fi.smem_len) {
         fprintf(stderr, "hifb: the framebuffer is %ux%u %ubpp (%u bytes a line, %u in all), not %ux%u %dbpp\n",
                 vi.xres, vi.yres, vi.bits_per_pixel, fi.line_length, fi.smem_len, w, h, HI_DISPLAY_FB_BPP);
         return -1;
     }
+    fprintf(stderr, "hifb: %ux%u %ubpp, A %u/%u R %u/%u G %u/%u B %u/%u\n", vi.xres, vi.yres, vi.bits_per_pixel,
+            vi.transp.offset, vi.transp.length, vi.red.offset, vi.red.length, vi.green.offset, vi.green.length,
+            vi.blue.offset, vi.blue.length);
     g_pitch = fi.line_length;
     g_fb_len = fi.smem_len;
     void *p = mmap(NULL, g_fb_len, PROT_READ | PROT_WRITE, MAP_SHARED, g_fd, 0);
@@ -154,7 +152,6 @@ static int maps_make(void)
     return 0;
 }
 
-#if HI_DISPLAY_FB_BPP == 32
 static uint32_t lerp(uint32_t a, uint32_t b, unsigned w)    /* XRGB, w/256 of b */
 {
     uint32_t rb = (a & 0xFF00FFu) * (256 - w) + (b & 0xFF00FFu) * w;
@@ -182,7 +179,6 @@ static void scale_rect(unsigned x0, unsigned x1, unsigned y0, unsigned y1)
         }
     }
 }
-#endif
 
 /* The first inner pixel whose screen pixel is at or past screen pixel s,
  * along an edge of `in` pixels showing `scr`. */
@@ -203,7 +199,6 @@ static void flush_cb(lv_display_t *disp, const lv_area_t *a, uint8_t *px)
         for (int y = a->y1; y <= a->y2; ++y)
             memcpy(g_fb + (size_t)(g_iy + y) * g_pitch + (size_t)(g_ix + a->x1) * PX,
                    px + (size_t)(y - a->y1) * stride, stride);
-#if HI_DISPLAY_FB_BPP == 32
     } else if (g_shadow) {
         for (int y = a->y1; y <= a->y2; ++y)
             memcpy(g_shadow + ((size_t)y * g_sw + (size_t)a->x1) * PX, px + (size_t)(y - a->y1) * stride, stride);
@@ -211,7 +206,6 @@ static void flush_cb(lv_display_t *disp, const lv_area_t *a, uint8_t *px)
          * left (upper) neighbour is just before it too */
         unsigned sx0 = a->x1 ? (unsigned)a->x1 - 1 : 0, sy0 = a->y1 ? (unsigned)a->y1 - 1 : 0;
         scale_rect(g_xfirst[sx0], g_xfirst[a->x2 + 1], g_yfirst[sy0], g_yfirst[a->y2 + 1]);
-#endif
     } else {                                        /* nearest */
         unsigned x0 = first_at((unsigned)a->x1, g_sw, g_iw), x1 = first_at((unsigned)a->x2 + 1, g_sw, g_iw);
         unsigned y0 = first_at((unsigned)a->y1, g_sh, g_ih), y1 = first_at((unsigned)a->y2 + 1, g_sh, g_ih);
@@ -221,17 +215,24 @@ static void flush_cb(lv_display_t *disp, const lv_area_t *a, uint8_t *px)
             unsigned sy = (unsigned)((unsigned long)y * g_sh / g_ih);
             const uint8_t *src = px + (size_t)(sy - (unsigned)a->y1) * stride;
             uint8_t *dst = g_fb + (size_t)(g_iy + (int)y) * g_pitch + (size_t)g_ix * PX;
-#if HI_DISPLAY_FB_BPP == 32
             const uint32_t *sp = (const uint32_t *)src;
             uint32_t *d = (uint32_t *)dst;
-#else
-            const uint16_t *sp = (const uint16_t *)src;
-            uint16_t *d = (uint16_t *)dst;
-#endif
             for (unsigned x = x0; x < x1; ++x) d[x] = sp[(unsigned long)x * g_sw / g_iw - (unsigned)a->x1];
         }
     }
     lv_display_flush_ready(disp);
+}
+
+/* The tile colour see-through onto the video layer, and the layer shown
+ * (some hifb builds default to hidden); again after each resize, which
+ * may reset the layer's state. */
+static void key_apply(void)
+{
+    HIFB_COLORKEY_S ck = { .bKeyEnable = HI_TRUE, .u32Key = COLORKEY_RGB };
+    if (ioctl(g_fd, FBIOPUT_COLORKEY_HIFB, &ck) < 0)
+        fprintf(stderr, "FBIOPUT_COLORKEY_HIFB: %s\n", strerror(errno));
+    HI_BOOL show = HI_TRUE;
+    ioctl(g_fd, FBIOPUT_SHOW_HIFB, &show);
 }
 
 static void redraw_all(void)
@@ -245,6 +246,8 @@ static void redraw_all(void)
 /* The output's size and the inner rectangle into force: the framebuffer
  * resized (keyed out) when the output's size changed, the maps made, the
  * whole screen drawn again. The main thread, the layer open. */
+static void cursor_relayout(void);
+
 static int place_apply(void)
 {
     if (g_fd < 0 || !g_place.set) return 0;
@@ -271,6 +274,7 @@ static int place_apply(void)
         g_ih = g_place.h;
     }
     if (g_fb) fb_fill_key();
+    key_apply();
     if (maps_make() < 0) {
         /* no memory for the scaling's maps: the screen unscaled, top
          * left, which needs none (flush_cb's plain copy) */
@@ -281,6 +285,7 @@ static int place_apply(void)
         rc = -1;
     }
     redraw_all();
+    cursor_relayout();
     return rc;
 }
 
@@ -311,9 +316,7 @@ lv_display_t *hal_ui_create(unsigned w, unsigned h)
     g_iw = w;
     g_ih = h;
     if (maps_make() < 0) return NULL;
-#if HI_DISPLAY_FB_BPP == 32
     g_shadow = calloc((size_t)w * h, PX);   /* NULL: scaled to the nearest pixel */
-#endif
 
     size_t band = (size_t)w * PX * BAND_LINES;
     void *b1 = malloc(band), *b2 = malloc(band);
@@ -323,18 +326,17 @@ lv_display_t *hal_ui_create(unsigned w, unsigned h)
         free(b2);
         return NULL;
     }
-    lv_display_set_color_format(disp, HI_DISPLAY_FB_BPP == 32 ? LV_COLOR_FORMAT_XRGB8888 : LV_COLOR_FORMAT_RGB565);
+    lv_display_set_color_format(disp, LV_COLOR_FORMAT_XRGB8888);
     lv_display_set_buffers(disp, b1, b2, (uint32_t)band, LV_DISPLAY_RENDER_MODE_PARTIAL);
     lv_display_set_flush_cb(disp, flush_cb);
     g_disp = disp;
 
-    /* Make the tile colour transparent onto the video layer, and make sure
-     * the layer is shown (some hifb builds default to hidden). */
-    HIFB_COLORKEY_S ck = { .bKeyEnable = HI_TRUE, .u32Key = COLORKEY_RGB };
-    if (ioctl(g_fd, FBIOPUT_COLORKEY_HIFB, &ck) < 0)
-        fprintf(stderr, "FBIOPUT_COLORKEY_HIFB: %s\n", strerror(errno));
-    HI_BOOL show = HI_TRUE;
-    ioctl(g_fd, FBIOPUT_SHOW_HIFB, &show);
+    HIFB_CAPABILITY_S cap;
+    memset(&cap, 0, sizeof cap);
+    if (ioctl(g_fd, FBIOGET_CAPABILITY_HIFB, &cap) == 0)
+        fprintf(stderr, "hifb: the UI layer scales %d (0: vigild scales it), max %ux%u, ARGB8888 %d\n", cap.bVoScale,
+                cap.u32MaxWidth, cap.u32MaxHeight, cap.bColFmt[HIFB_FMT_ARGB8888]);
+    key_apply();
     place_apply();                      /* the output's, set before the layer was open */
     return disp;
 }
@@ -345,21 +347,195 @@ void hal_ui_hole(lv_color_t *color, lv_opa_t *opa)
     *opa = LV_OPA_COVER;
 }
 
-/* No cursor plane used here: LVGL draws the pointer. */
+/*
+ * The pointer on hifb's cursor layer (/dev/fb3, where the chip has one:
+ * hi3520dv200, up to 128x128), so that moving it redraws nothing: drawn by
+ * LVGL it costs a redraw, and on a scaled output a scale, of both its old
+ * and new places at every move. The arrow is scaled to the output like the
+ * UI (nearest pixel) and placed at the pointer's point on it
+ * (FBIOPUT_SCREEN_ORIGIN_HIFB); its transparent pixels are the colour key,
+ * as the UI's holes are (this chip's per-pixel alpha is not used: alpha on
+ * an hifb layer blacked the layer out). Positions are applied by a thread,
+ * the newest one each time, so the input thread never waits on the driver.
+ */
+#define CUR_DEV  "/dev/fb3"
+#define CUR_MAX  128
+
+static struct {
+    int             fd;                 /* -1: no cursor layer */
+    uint32_t       *fb;
+    size_t          len;
+    uint32_t        arrow[CUR_MAX * CUR_MAX];
+    int             aw, ah;             /* the arrow, UI pixels */
+    int             cw, ch;             /* ... on the output */
+    int             x, y, show;         /* wanted: UI coordinates */
+    int             new_pos, new_show, relayout, stop, running;
+    pthread_t       thread;
+    pthread_mutex_t lock;
+    pthread_cond_t  cond;
+} C = { .fd = -1, .lock = PTHREAD_MUTEX_INITIALIZER, .cond = PTHREAD_COND_INITIALIZER };
+
+/* The arrow drawn at the output's scale into the layer. C.lock held. */
+static int cursor_draw(void)
+{
+    unsigned sw = g_sw ? g_sw : 1, sh = g_sh ? g_sh : 1;
+    unsigned iw = g_place.set ? g_place.w : sw, ih = g_place.set ? g_place.h : sh;
+    int cw = (int)((unsigned long)C.aw * iw / sw), ch = (int)((unsigned long)C.ah * ih / sh);
+    if (cw < 1) cw = 1;
+    if (ch < 1) ch = 1;
+    if (cw > CUR_MAX) cw = CUR_MAX;
+    if (ch > CUR_MAX) ch = CUR_MAX;
+    if (C.fb) munmap(C.fb, C.len);
+    C.fb = NULL;
+    struct fb_var_screeninfo v;
+    struct fb_fix_screeninfo f;
+    if (ioctl(C.fd, FBIOGET_VSCREENINFO, &v) < 0) return -1;
+    static const struct fb_bitfield a32 = { 24, 8, 0 }, r32 = { 16, 8, 0 }, g32 = { 8, 8, 0 }, b32 = { 0, 8, 0 };
+    v.transp = a32;
+    v.red = r32;
+    v.green = g32;
+    v.blue = b32;
+    v.bits_per_pixel = 32;
+    v.xres = v.xres_virtual = (unsigned)cw;
+    v.yres = v.yres_virtual = (unsigned)ch;
+    v.xoffset = v.yoffset = 0;
+    v.activate = FB_ACTIVATE_NOW;
+    if (ioctl(C.fd, FBIOPUT_VSCREENINFO, &v) < 0 || ioctl(C.fd, FBIOGET_FSCREENINFO, &f) < 0 ||
+        f.line_length < (unsigned)cw * 4) {
+        fprintf(stderr, "hifb: the cursor layer at %dx%d: %s\n", cw, ch, strerror(errno));
+        return -1;
+    }
+    void *p = mmap(NULL, f.smem_len, PROT_READ | PROT_WRITE, MAP_SHARED, C.fd, 0);
+    if (p == MAP_FAILED) return -1;
+    C.fb = p;
+    C.len = f.smem_len;
+    for (int y = 0; y < ch; ++y) {
+        uint32_t *row = (uint32_t *)((uint8_t *)C.fb + (size_t)y * f.line_length);
+        const uint32_t *src = C.arrow + (size_t)(y * C.ah / ch) * (size_t)C.aw;
+        for (int x = 0; x < cw; ++x) {
+            uint32_t px = src[x * C.aw / cw];
+            row[x] = px >> 24 ? 0xFF000000u | (px & 0xFFFFFFu) : 0xFF000000u | COLORKEY_RGB;
+        }
+    }
+    HIFB_COLORKEY_S ck = { .bKeyEnable = HI_TRUE, .u32Key = COLORKEY_RGB };
+    ioctl(C.fd, FBIOPUT_COLORKEY_HIFB, &ck);
+    C.cw = cw;
+    C.ch = ch;
+    return 0;
+}
+
+/* The pointer's point on the output; the layer's origin there, kept on
+ * the output (hifb refuses an origin that puts the layer past its edge). */
+static void cursor_place(void)
+{
+    int x = C.x, y = C.y;
+    if (g_place.set && g_sw && g_sh) {
+        x = g_place.x + (int)((long)C.x * (long)g_place.w / (long)g_sw);
+        y = g_place.y + (int)((long)C.y * (long)g_place.h / (long)g_sh);
+    }
+    int ow = g_place.set ? (int)g_place.ow : (int)g_sw, oh = g_place.set ? (int)g_place.oh : (int)g_sh;
+    if (x > ow - C.cw) x = ow - C.cw;
+    if (y > oh - C.ch) y = oh - C.ch;
+    HIFB_POINT_S pt = { x < 0 ? 0 : x, y < 0 ? 0 : y };
+    static int told;
+    if (ioctl(C.fd, FBIOPUT_SCREEN_ORIGIN_HIFB, &pt) < 0 && told++ < 3)
+        fprintf(stderr, "hifb: cursor origin %d,%d: %s\n", pt.s32XPos, pt.s32YPos, strerror(errno));
+
+}
+
+static void *cursor_thread(void *arg)
+{
+    (void)arg;
+    pthread_mutex_lock(&C.lock);
+    while (!C.stop) {
+        while (!C.stop && !C.new_pos && !C.new_show && !C.relayout) pthread_cond_wait(&C.cond, &C.lock);
+        if (C.stop) break;
+        if (C.relayout) {
+            C.relayout = 0;
+            if (cursor_draw() == 0) C.new_pos = 1;
+        }
+        if (C.new_pos) {
+            C.new_pos = 0;
+            cursor_place();
+        }
+        if (C.new_show) {
+            C.new_show = 0;
+            HI_BOOL on = C.show ? HI_TRUE : HI_FALSE;
+            ioctl(C.fd, FBIOPUT_SHOW_HIFB, &on);
+        }
+    }
+    pthread_mutex_unlock(&C.lock);
+    return NULL;
+}
+
+/* A new output size or margins: the arrow scaled and placed again. */
+static void cursor_relayout(void)
+{
+    if (!C.running) return;
+    pthread_mutex_lock(&C.lock);
+    C.relayout = 1;
+    pthread_cond_signal(&C.cond);
+    pthread_mutex_unlock(&C.lock);
+}
+
 int hal_ui_cursor_create(const uint32_t *argb, int w, int h)
 {
-    (void)argb;
-    (void)w;
-    (void)h;
-    return -1;
+    if (w <= 0 || h <= 0 || w > CUR_MAX || h > CUR_MAX || C.running) return -1;
+    if (C.fd < 0) C.fd = open(CUR_DEV, O_RDWR);     /* kept open: closing it resets the layer */
+    if (C.fd < 0) return -1;                        /* no cursor layer: LVGL draws the pointer */
+    pthread_mutex_lock(&C.lock);
+    memcpy(C.arrow, argb, (size_t)w * (size_t)h * sizeof *argb);
+    C.aw = w;
+    C.ah = h;
+    C.x = (int)g_sw / 2;
+    C.y = (int)g_sh / 2;
+    C.show = 0;
+    C.stop = 0;
+    int ok = cursor_draw() == 0;
+    if (ok) {
+        HI_BOOL off = HI_FALSE;
+        ioctl(C.fd, FBIOPUT_SHOW_HIFB, &off);
+        C.new_pos = 1;
+        C.running = pthread_create(&C.thread, NULL, cursor_thread, NULL) == 0;
+    }
+    pthread_mutex_unlock(&C.lock);
+    if (C.running) fprintf(stderr, "hifb: the pointer on the cursor layer, %dx%d\n", C.cw, C.ch);
+    return C.running ? 0 : -1;
 }
 
 void hal_ui_cursor_move(int x, int y)
 {
-    (void)x;
-    (void)y;
+    pthread_mutex_lock(&C.lock);
+    if (x != C.x || y != C.y) {
+        C.x = x;
+        C.y = y;
+        C.new_pos = 1;
+        pthread_cond_signal(&C.cond);
+    }
+    pthread_mutex_unlock(&C.lock);
 }
 
-void hal_ui_cursor_show(int on) { (void)on; }
+void hal_ui_cursor_show(int on)
+{
+    pthread_mutex_lock(&C.lock);
+    if (!on != !C.show) {
+        C.show = on != 0;
+        C.new_show = 1;
+        pthread_cond_signal(&C.cond);
+    }
+    pthread_mutex_unlock(&C.lock);
+}
 
-void hal_ui_cursor_delete(void) {}
+/* Hidden, the thread stopped: no pointer is left standing over the picture. */
+void hal_ui_cursor_delete(void)
+{
+    if (!C.running) return;
+    pthread_mutex_lock(&C.lock);
+    C.stop = 1;
+    pthread_cond_signal(&C.cond);
+    pthread_mutex_unlock(&C.lock);
+    pthread_join(C.thread, NULL);
+    C.running = 0;
+    HI_BOOL off = HI_FALSE;
+    ioctl(C.fd, FBIOPUT_SHOW_HIFB, &off);
+}
