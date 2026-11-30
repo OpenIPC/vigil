@@ -513,7 +513,7 @@ HTTP-FLV, …) means writing one new `source_<name>.c` and listing it in
 `source.c`. Nothing else changes.
 
 **Discovery** is not a source: `discovery.c` finds cameras (NETIP, ONVIF
-WS-Discovery, Dahua DHIP), changes their addresses and adds them to the
+WS-Discovery, Dahua DHIP: added over `dahua://`), changes their addresses and adds them to the
 cameras section through the configuration store, as the API and the
 settings pages do. Its network work runs as jobs on a thread of its own;
 the API (`api_disc.c`) and the UI (through `ui_model.h`) start them and
@@ -677,6 +677,15 @@ adding a platform is covered in [porting.md](porting.md).
   account's, logging in over RTSP, ONVIF and NETIP at once and after a
   restart (the camera's sealed password too); none in the clear in a file,
   the log or the API (`tests/secrets_test.py`).
+- `dahua`: Dahua's private protocol: the login's hashes against published
+  vectors, the packets against captured layouts, the DHAV demuxer on
+  frames cut at every byte with garbage and damaged frames between, the
+  events, the PTZ codes, the control connection reading answers in parts
+  and the device's own calls. `dahua_e2e`: `vigild` against
+  `tests/dahua_server.py`, fake Dahua cameras of both dialects: logins
+  (a wrong password too), both streams through the RTSP server (ffprobe),
+  the channels' names, the clock, events, PTZ, the LAN search and adding
+  over `dahua://`, a test by hand, a camera dropping every connection.
 - `netip_*`: `vigild` against `tests/netip_server.py`, a NETIP camera
   emulator, with H.264 and H.265 clips and a wrong password; its alarms
   pushed and refused, and asked for again after a dropped connection

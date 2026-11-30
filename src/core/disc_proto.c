@@ -735,9 +735,10 @@ int disc_url(const disc_device_t *d, unsigned proto, const char *user, const cha
         n = snprintf(url, ucap, "netip://%s:%s@%s:%d/?ch=0&stream=main", user, pass, d->ip,
                      d->netip_port ? d->netip_port : 34567);
     } else if (proto == DISC_DHIP) {
-        int rp = d->rtsp_port ? d->rtsp_port : 554;
-        n = snprintf(url, ucap, "rtsp://%s:%s@%s:%d/cam/realmonitor?channel=1&subtype=0", user, pass, d->ip, rp);
-        m = snprintf(sub, scap, "rtsp://%s:%s@%s:%d/cam/realmonitor?channel=1&subtype=1", user, pass, d->ip, rp);
+        /* Its own protocol, on the port its search answer gave: the
+         * sub-stream derived (stream=sub), its events and PTZ there too. */
+        n = snprintf(url, ucap, "dahua://%s:%s@%s:%d/?ch=0&stream=main", user, pass, d->ip,
+                     d->dh_port ? d->dh_port : 37777);
     } else {
         return -1;
     }

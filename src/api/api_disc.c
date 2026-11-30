@@ -394,7 +394,7 @@ static int do_test(struct mg_connection *conn)
     cJSON_Delete(b);
     if (bad) {
         manual_wipe(&m);
-        return send_error(conn, 400, "invalid device: protocol (netip, onvif, dahua, rtsp), address, port, "
+        return send_error(conn, 400, "invalid device: protocol (netip, onvif, dahua, dahua_tcp, rtsp), address, port, "
                                      "user, password, channel, main, sub", NULL);
     }
     if ((wait = cred_rate()) > 0) id = -2;

@@ -8,6 +8,9 @@
  *            sub-stream derived (sub_url "", or the same with stream=extra)
  *   Dahua    rtsp://user:pass@host:port/cam/realmonitor?channel=N&subtype=0,
  *            and subtype=1 the sub-stream
+ *   Dahua's own protocol
+ *            dahua://user:pass@host:port/?ch=N-1&stream=main, the
+ *            sub-stream derived (sub_url "", or the same with stream=sub)
  *   ONVIF    the stream URIs the device gives, with onvif_url
  *            http://host:port/onvif/device_service on the same host
  *   RTSP     rtsp://[user:pass@]host:port + a path, each stream
@@ -106,10 +109,11 @@ static int same_dev(const parts_t *a, const parts_t *b, int def_port)
            (a->port ? a->port : def_port) == (b->port ? b->port : def_port);
 }
 
-/* NETIP's "/?ch=N&stream=main|extra" (either, or neither); -1 for
- * anything more. */
-static int netip_query(const char *rest, int *ch, int *extra)
+/* NETIP's "/?ch=N&stream=main|extra" (either, or neither), Dahua's the
+ * same with "sub" (`sub_word`); -1 for anything more. */
+static int ch_query(const char *rest, const char *sub_word, int *ch, int *extra)
 {
+    size_t sw = strlen(sub_word);
     *ch = 0;
     *extra = 0;
     if (*rest == '/') ++rest;
@@ -124,7 +128,7 @@ static int netip_query(const char *rest, int *ch, int *extra)
             *ch = atoi(rest + 3);
         } else if (n == 11 && !strncmp(rest, "stream=main", 11)) {
             *extra = 0;
-        } else if (n == 12 && !strncmp(rest, "stream=extra", 12)) {
+        } else if (n == 7 + sw && !strncmp(rest, "stream=", 7) && !strncmp(rest + 7, sub_word, sw)) {
             *extra = 1;
         } else {
             return -1;
@@ -168,12 +172,22 @@ ui_url_fit_t ui_manual_from_url(const char *url, const char *sub_url, const char
 
     if (!strncasecmp(url, "netip://", 8)) {
         int ch, extra, sch, sextra;
-        if (split(url, "netip", 1, &p) < 0 || netip_query(p.rest, &ch, &extra) < 0 || extra) return UI_URL_NONE;
+        if (split(url, "netip", 1, &p) < 0 || ch_query(p.rest, "extra", &ch, &extra) < 0 || extra) return UI_URL_NONE;
         /* Its sub-stream is derived; one of its own the window cannot show. */
-        if (*sub_url && (split(sub_url, "netip", 1, &s) < 0 || netip_query(s.rest, &sch, &sextra) < 0 ||
+        if (*sub_url && (split(sub_url, "netip", 1, &s) < 0 || ch_query(s.rest, "extra", &sch, &sextra) < 0 ||
                          !sextra || sch != ch || !same_dev(&p, &s, 34567)))
             return UI_URL_NONE;
         fill(m, UI_MANUAL_NETIP, &p, 34567);
+        m->dev_channel = ch + 1;
+        return UI_URL_EXACT;
+    }
+    if (!strncasecmp(url, "dahua://", 8)) {
+        int ch, sub, sch, ssub;
+        if (split(url, "dahua", 1, &p) < 0 || ch_query(p.rest, "sub", &ch, &sub) < 0 || sub) return UI_URL_NONE;
+        if (*sub_url && (split(sub_url, "dahua", 1, &s) < 0 || ch_query(s.rest, "sub", &sch, &ssub) < 0 ||
+                         !ssub || sch != ch || !same_dev(&p, &s, 37777)))
+            return UI_URL_NONE;
+        fill(m, UI_MANUAL_DAHUA_TCP, &p, 37777);
         m->dev_channel = ch + 1;
         return UI_URL_EXACT;
     }

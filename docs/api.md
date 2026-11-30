@@ -1673,14 +1673,14 @@ to channels, over three protocols:
 |---|---|---|---|
 | Found by | search (msgid 1530) to UDP 34569, by broadcast; the answer comes by broadcast to 34569 | WS-Discovery Probe for `NetworkVideoTransmitter` to 239.255.255.250:3702; the answer comes back to the asker | `DHDiscover.search` to 239.255.255.251:37810 and by broadcast; the answer comes back to the asker |
 | Address changed by | the broadcast set (msgid 1532, the MAC and the sofia hash of the password; no connection, so a device on another subnet can be moved into this one); if it does not answer, a login on TCP 34567 and `ConfigSet` of `NetWork.NetCommon` | `SetNetworkDefaultGateway` and `SetNetworkInterfaces` (static address), `SystemReboot` when the device asks for it; WS-Security digest, HTTP Digest on a 401 | RPC2 over HTTP: `global.login` (Default encryption), `configManager.setConfig` of `Network` |
-| Camera URL | `netip://user:pass@ip:34567/?ch=0&stream=main`; the sub-stream is derived | `GetProfiles`, `GetStreamUri` of the first two profiles (main, sub) | `rtsp://user:pass@ip:554/cam/realmonitor?channel=1&subtype=0`, `sub_url` `subtype=1` |
+| Camera URL | `netip://user:pass@ip:34567/?ch=0&stream=main`; the sub-stream is derived | `GetProfiles`, `GetStreamUri` of the first two profiles (main, sub) | `dahua://user:pass@ip:37777/?ch=0&stream=main` (Dahua's own protocol, on the TCP port the search answer gives); the sub-stream is derived |
 
 ONVIF and DHIP changes need a TCP connection to the device, so the device
 has to be reachable (on this subnet, or routed); NETIP's broadcast set does
 not. A device that answers more than one protocol is one entry (merged by
 MAC, else by address). When it can be added more than one way, the URL
 comes from NETIP first (both streams without guessing a path), then ONVIF
-(the device names its own streams), then DHIP (Dahua's fixed RTSP path);
+(the device names its own streams), then DHIP (Dahua's own protocol);
 `discovery.prefer` changes the order.
 
 Everything that touches the network is a **job** on discovery's own
@@ -1801,15 +1801,16 @@ plain RTSP camera) is described by hand instead of `device`:
 
 | `manual.` | |
 |---|---|
-| `protocol` | `netip` (Xiongmai XMeye), `onvif`, `dahua` (or `dhip`), `rtsp` |
+| `protocol` | `netip` (Xiongmai XMeye), `onvif`, `dahua_tcp` (Dahua's own protocol), `dahua` (or `dhip`: a Dahua camera's RTSP paths), `rtsp` |
 | `address` | IPv4 address or host name |
-| `port` | default 34567, 80, 554 (Dahua: the RTSP port, not 37777), 554 |
+| `port` | default 34567, 80, 37777, 554 (`dahua`: the RTSP port), 554 |
 | `user`, `password` | default `admin` (plain RTSP: none) and empty |
 | `channel` | the device's video channel, 1-based: an NVR's or DVR's; default 1 |
 | `main`, `sub` | `rtsp` only: the main and the (optional) sub-stream, each a path (`/stream1`) or a whole `rtsp://` URL |
 
 NETIP gives `netip://user:pass@host:port/?ch=N-1&stream=main` (sub-stream
-derived), Dahua `rtsp://…/cam/realmonitor?channel=N&subtype=0` and
+derived), `dahua_tcp` `dahua://user:pass@host:port/?ch=N-1&stream=main`
+(sub-stream derived), `dahua` `rtsp://…/cam/realmonitor?channel=N&subtype=0` and
 `subtype=1`, ONVIF the URIs the device names for its channel's two
 profiles (GetProfiles, GetStreamUri, at the time of the request), RTSP the
 paths given. The results show the URLs, redacted (`url`, `sub_url`). A

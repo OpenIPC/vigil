@@ -5,24 +5,26 @@ src/core/source/source_dahua.c) against tests/dahua_server.py.
 
     dahua_test.py VIGILD DATA_DIR
 
-Two fake Dahua cameras on 127.0.0.x, each on a free TCP port:
+Three fake Dahua cameras on 127.0.0.x, each on a free TCP port:
   A  .31  the older dialect (version 5: f1 / 11 live view), an H.265
           1920x1080 main stream with G.711A sound and an H.264 sub-stream,
           events, a PTZ head
   B  .32  the newer dialect (version 6: the text commands), H.264, RPC
           answers in 9-byte parts, media in 1000-byte packets, no PTZ, its
           events refused
+  C  .33  H.264, answers Dahua's LAN search (DHDiscover) for discovery
 and vigild with CAM1 on A (its clock set: time_sync on), CAM2 on A with
-a wrong password, CAM3 on B; the API and the RTSP server without logins.
-Then: the logins, both streams of A and B's main stream live and through
-vigild's RTSP server (ffprobe), the channels' names from the cameras,
-the clock set; A's events as vigil's (motion, human, line crossing,
-another channel's left out, NewFile left out, the WebSocket's messages)
-and B's refusal; PTZ on A (capabilities, moves stopped by their timeout
-and by the client, presets) and none on B; A dropping every connection,
-CAM1 back live and its events asked for again, what it held cleared;
-CAM1's events switched off. Only the standard library and ffprobe
-(skipped without it).
+a wrong password, CAM3 on B, CAM4 empty; the API and the RTSP server
+without logins. Then: the logins, both streams of A and B's main stream
+live and through vigild's RTSP server (ffprobe), the channels' names from
+the cameras, the clock set; A's events as vigil's (motion, human, line
+crossing, another channel's left out, NewFile left out, the WebSocket's
+messages) and B's refusal; PTZ on A (capabilities, moves stopped by their
+timeout and by the client, presets) and none on B; the search finding C
+and C added to CAM4 over dahua://; a device entered by hand and tested
+over dahua_tcp; A dropping every connection, CAM1 back live and its events
+asked for again, what it held cleared; CAM1's events switched off.
+Only the standard library and ffprobe (skipped without it).
 """
 import json
 import os
@@ -127,9 +129,10 @@ def main():
 
 def run(vigild, data, tmp, procs):
     h264, h265 = os.path.join(data, "testsrc_640x360.h264"), os.path.join(data, "majestic_1080p.h265")
-    port = {k: free_port() for k in ("a", "b", "api", "rtsp")}
-    ctl = {k: free_port(socket.SOCK_DGRAM) for k in ("a", "b")}
-    log = {k: os.path.join(tmp, "cam_%s.log" % k) for k in ("a", "b")}
+    port = {k: free_port() for k in ("a", "b", "c", "api", "rtsp")}
+    ctl = {k: free_port(socket.SOCK_DGRAM) for k in ("a", "b", "c")}
+    dhip_udp = free_port(socket.SOCK_DGRAM)
+    log = {k: os.path.join(tmp, "cam_%s.log" % k) for k in ("a", "b", "c")}
 
     def cam(k, host, clip, *extra):
         out = open(os.path.join(tmp, "cam_%s.out" % k), "w")
@@ -140,12 +143,14 @@ def run(vigild, data, tmp, procs):
         "--title", "Gate", "--version", "5")
     cam("b", "127.0.0.32", h264, "--version", "6", "--rpc-split", "9", "--chunk", "1000", "--no-ptz",
         "--no-events", "--title", "Yard")
+    cam("c", "127.0.0.33", h264, "--dhip-udp", str(dhip_udp), "--title", "Porch", "--mac", "02:00:00:00:00:33")
     cfg = os.path.join(tmp, "vigil.yaml")
     with open(cfg, "w") as f:
         f.write("cameras:\n"
                 "  - url: \"dahua://admin:%s@127.0.0.31:%d/?ch=0&stream=main\"\n    time_sync: \"on\"\n"
                 "  - url: \"dahua://admin:wrong@127.0.0.31:%d/?ch=0\"\n"
                 "  - url: \"dahua://admin:%s@127.0.0.32:%d/\"\n"
+                "  - url: \"\"\n"
                 "record:\n  path: \"\"\n"
                 "api:\n  listen: \"127.0.0.1:%d\"\n  auth: false\n"
                 "rtsp_server:\n  port: %d\n  auth: false\n"
@@ -295,6 +300,40 @@ def run(vigild, data, tmp, procs):
     check(wait_for(lambda: [x for x in ptz() if x["code"] == "StartTour" and x["arg1"] == 2], 5), "tour 2 started")
     st, b = api.call("GET", "/api/v1/channels/3/ptz?wait=5000")
     check(st == 200 and b["state"] == "none" and b["backend"] == "dahua", "CAM3: no PTZ (%s)" % b)
+
+    # ---- discovery: C found by its search, added to CAM4 over dahua://
+    scan = {"targets": ["127.0.0.33"], "broadcast": False, "seconds": 2, "protocols": ["dhip"],
+            "ports": {"dhip": dhip_udp}}
+    st, doc = api.call("POST", "/api/v1/discovery/scan", scan)
+    check(st == 202, "scan started (%s %s)" % (st, doc))
+    wait_for(lambda: not api.call("GET", "/api/v1/discovery")[1]["running"], 20)
+    st, doc = api.call("GET", "/api/v1/discovery")
+    dev = {d["mac"]: d for d in doc["devices"]}.get("02:00:00:00:00:33", {})
+    check(dev.get("protocols") == ["dhip"] and dev.get("ports", {}).get("dahua") == port["c"],
+          "the search found C, its port %s" % dev.get("ports"))
+    check(dev.get("urls", {}).get("dhip") == "dahua://127.0.0.33:%d/?ch=0&stream=main" % port["c"],
+          "to be added over dahua:// (%s)" % dev.get("urls"))
+    st, doc = api.job("POST", "/api/v1/channels/4/assign", {"device": "02:00:00:00:00:33", "password": PW})
+    r = (doc or {}).get("results", [{}])[0]
+    check(r.get("ok") and r.get("url") == "dahua://admin:***@127.0.0.33:%d/?ch=0&stream=main" % port["c"],
+          "assigned to CAM4: %s" % r)
+    st, cams = api.call("GET", "/api/v1/config/cameras")
+    check(st == 200 and len(cams) >= 4 and cams[3]["name"] == "Porch" and not cams[3]["sub_url"],
+          "CAM4 named after the camera's ChannelTitle, its sub-stream derived (%s)" % (cams[3] if cams else None))
+    check(wait_for(lambda: chan(4).get("live") and (chan(4).get("sub") or {}).get("status") == "live", 20),
+          "CAM4 live, both streams")
+
+    # ---- a device entered by hand, tested
+    st, doc = api.job("POST", "/api/v1/devices/test",
+                      {"protocol": "dahua_tcp", "address": "127.0.0.32", "port": port["b"], "password": PW})
+    r = (doc or {}).get("results", [{}])[0]
+    check(r.get("ok") and r.get("codec") == "H.264" and r.get("width") == 640 and
+          r.get("url") == "dahua://admin:***@127.0.0.32:%d/?ch=0&stream=main" % port["b"],
+          "test by hand over dahua_tcp: %s %s" % (st, r or doc))
+    st, doc = api.job("POST", "/api/v1/devices/test",
+                      {"protocol": "dahua_tcp", "address": "127.0.0.32", "port": port["b"], "password": "nope"})
+    r = (doc or {}).get("results", [{}])[0]
+    check(not r.get("ok") and r.get("error") == "auth", "... with a wrong password: auth (%s)" % r)
 
     # ---- the camera drops everything: back live, its events asked again
     say("a", "event VideoMotion Start 0")

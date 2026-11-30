@@ -2351,9 +2351,23 @@ static void autoadd_open(chans_t *c)
  * opens the camera form for the rest. A URL the window cannot show
  * (capture:N, ...) opens the camera form at once. */
 
-static const char *const k_manual_opts = "NETIP (XMeye)\nONVIF\nDahua (DHIP/RTSP)\nGeneric RTSP";
+/* The protocols in the order the list offers them (ui_manual_kind_t's
+ * order is the API's). */
+static const char *const k_manual_opts = "NETIP (XMeye)\nONVIF\nDahua (TCP 37777)\nDahua (DHIP/RTSP)\nGeneric RTSP";
+static const int k_manual_kind[] = { UI_MANUAL_NETIP, UI_MANUAL_ONVIF, UI_MANUAL_DAHUA_TCP, UI_MANUAL_DAHUA,
+                                     UI_MANUAL_RTSP };
 
-static int manual_port(int kind) { return kind == UI_MANUAL_NETIP ? 34567 : kind == UI_MANUAL_ONVIF ? 80 : 554; }
+static uint32_t manual_index(int kind)
+{
+    for (uint32_t i = 0; i < sizeof k_manual_kind / sizeof k_manual_kind[0]; ++i)
+        if (k_manual_kind[i] == kind) return i;
+    return 0;
+}
+
+static int manual_port(int kind)
+{
+    return kind == UI_MANUAL_NETIP ? 34567 : kind == UI_MANUAL_ONVIF ? 80 : kind == UI_MANUAL_DAHUA_TCP ? 37777 : 554;
+}
 
 typedef struct {
     chans_t       *c;
@@ -2403,6 +2417,7 @@ static void man_rows(man_t *m)
         "The streams are asked from the camera (GetProfiles, GetStreamUri).",
         "RTSP port; main and sub-stream: /cam/realmonitor?channel=N&subtype=0 and 1.",
         "A path (/stream1) or a whole rtsp:// URL for each stream.",
+        "Dahua's own protocol: main and sub-stream, events and PTZ on its TCP port.",
     };
     lv_label_set_text(m->port_hint, hint[m->kind]);
 }
@@ -2422,7 +2437,8 @@ static void man_proto_cb(lv_event_t *e)
 {
     man_t *m = lv_event_get_user_data(e);
     int old = m->kind;
-    m->kind = (int)lv_dropdown_get_selected(m->proto);
+    uint32_t sel = lv_dropdown_get_selected(m->proto);
+    m->kind = sel < sizeof k_manual_kind / sizeof k_manual_kind[0] ? k_manual_kind[sel] : UI_MANUAL_NETIP;
     /* A port still at the old protocol's default follows the new one. */
     const char *t = lv_textarea_get_text(m->port);
     char buf[8];
@@ -2782,7 +2798,7 @@ static void man_open(chans_t *c, int at, const ui_manual_t *edit, ui_url_fit_t f
     if (edit) {
         char num[16];
         m->kind = (int)edit->kind;
-        lv_dropdown_set_selected(m->proto, (uint32_t)m->kind);
+        lv_dropdown_set_selected(m->proto, manual_index(m->kind));
         lv_textarea_set_text(m->host, edit->host);
         snprintf(num, sizeof num, "%d", edit->port > 0 ? edit->port : manual_port(m->kind));
         lv_textarea_set_text(m->port, num);

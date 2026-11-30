@@ -95,7 +95,9 @@ void disc_set_self_netip(const char *serial, int port);
 
 /* Preference order of protocols for a device's URL, "netip,onvif,dhip"
  * (the default: NETIP names both streams without guessing a path; ONVIF
- * asks the device; Dahua's RTSP path is fixed). -1 on an unknown name. */
+ * asks the device; a Dahua device that answered its own search is added
+ * over its own protocol, dahua://, on the port it gave). -1 on an unknown
+ * name. */
 int disc_set_prefer(const char *list);
 
 /* Snapshot of the table (live entries), sorted by address; returns the
@@ -158,7 +160,11 @@ int disc_autoadd_job(const char *user, const char *pass);
 
 /* ---- a device entered by hand ------------------------------------------------- */
 
-typedef enum { DISC_MANUAL_NETIP, DISC_MANUAL_ONVIF, DISC_MANUAL_DAHUA, DISC_MANUAL_RTSP } disc_manual_kind_t;
+/* DAHUA: a Dahua camera's RTSP paths; DAHUA_TCP: Dahua's own protocol
+ * (dahua://, its TCP port 37777: events and PTZ on it too). */
+typedef enum {
+    DISC_MANUAL_NETIP, DISC_MANUAL_ONVIF, DISC_MANUAL_DAHUA, DISC_MANUAL_RTSP, DISC_MANUAL_DAHUA_TCP
+} disc_manual_kind_t;
 
 typedef struct {
     disc_manual_kind_t kind;
@@ -172,16 +178,17 @@ typedef struct {
                                      * screen shows the stored one so) is its camera's; 0: none */
 } disc_manual_t;
 
-/* The protocol's default port: NETIP 34567, ONVIF 80, Dahua 554 (RTSP;
- * its 37777 is not used), RTSP 554. */
+/* The protocol's default port: NETIP 34567, ONVIF 80, Dahua 554 (RTSP),
+ * RTSP 554, Dahua's own protocol 37777. */
 int disc_manual_port(disc_manual_kind_t kind);
 
-/* "netip", "onvif", "dahua", "rtsp" <-> kind; -1 if unknown. */
+/* "netip", "onvif", "dahua", "rtsp", "dahua_tcp" <-> kind; -1 if unknown. */
 int         disc_manual_kind(const char *name);
 const char *disc_manual_name(disc_manual_kind_t kind);
 
-/* The camera URLs for `m`: fixed forms for NETIP (sub-stream derived:
- * `sub` "") and Dahua, the paths for RTSP; ONVIF asks the device
+/* The camera URLs for `m`: fixed forms for NETIP and Dahua's own protocol
+ * (sub-stream derived: `sub` "") and Dahua's RTSP, the paths for RTSP;
+ * ONVIF asks the device
  * (GetProfiles, GetStreamUri), a blocking call. */
 disc_rc_t disc_manual_urls(const disc_manual_t *m, char *url, size_t ucap, char *sub, size_t scap, char *err,
                            size_t errcap);

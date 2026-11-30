@@ -195,7 +195,7 @@ def main():
               d10.get("ports", {}).get("netip") == tcp[0] and d10.get("onvif", "").endswith(":%d/onvif/device_service" % tcp[1]),
               "NETIP and ONVIF merged by MAC: %s" % d10)
         check(devs.get("02:00:00:00:00:11", {}).get("urls", {}).get("dhip") ==
-              "rtsp://127.0.0.11:554/cam/realmonitor?channel=1&subtype=0", "Dahua URL suggested")
+              "dahua://127.0.0.11:37777/?ch=0&stream=main", "Dahua URL suggested: its own protocol")
         check(doc["job"]["message"] == "4 devices" and not doc["job"]["running"], "scan done: %s" % doc["job"]["message"])
 
         # The plan for all four, from .40: nothing changes.
@@ -247,7 +247,7 @@ def main():
                                {"device": "02:00:00:00:00:11", "password": PW, "name": "Gate"})
         raw_all += raw
         r = doc["results"][0]
-        check(r["ok"] and r["channel"] == 3 and r["url"] == "rtsp://admin:***@127.0.0.51:554/cam/realmonitor?channel=1&subtype=0",
+        check(r["ok"] and r["channel"] == 3 and r["url"] == "dahua://admin:***@127.0.0.51:37777/?ch=0&stream=main",
               "assign to channel 3: %s" % r)
         st, doc, raw = api.job("POST", "/api/v1/channels/1/assign", {"device": "02:00:00:00:00:12", "password": PW})
         check(not doc["results"][0]["ok"] and "has a camera" in doc["results"][0]["message"], "an occupied channel is refused")
@@ -266,7 +266,7 @@ def main():
         check(len(cams) == 5 and urls[0] == "rtsp://admin:***@127.0.0.99/x" and cams[2]["name"] == "Gate" and
               urls[3] == "rtsp://admin:***@127.0.0.52:554/main?a=1&b=2" and
               cams[3]["sub_url"] == "rtsp://admin:***@127.0.0.52:554/sub?a=1&b=2" and
-              cams[2]["sub_url"].endswith("subtype=1"), "the configuration: %s" % cams)
+              urls[2].startswith("dahua://") and not cams[2]["sub_url"], "the configuration: %s" % cams)
         check(cams[1]["name"] == "Porch0" and cams[3]["name"] == "fake2",
               "names: the NETIP camera's channel title, the ONVIF device's name: %s / %s" %
               (cams[1]["name"], cams[3]["name"]))

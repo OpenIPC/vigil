@@ -250,7 +250,8 @@ if(Python3_FOUND)
                      ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264)
     # Dahua cameras over Dahua's own protocol (dahua://) against fake ones
     # (dahua_server.py, both dialects): logins, both streams through the
-    # RTSP server (ffprobe), names, the clock, events, PTZ, a camera that drops.
+    # RTSP server (ffprobe), names, the clock, events, PTZ, the LAN search
+    # and adding over dahua://, a test by hand, a camera that drops.
     add_test(NAME dahua_e2e
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/dahua_test.py $<TARGET_FILE:vigild>
                      ${CMAKE_CURRENT_SOURCE_DIR}/data)
