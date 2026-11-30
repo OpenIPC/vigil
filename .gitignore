@@ -1,3 +1,10 @@
 /build*/
 compile_commands.json
 __pycache__/
+# What a vigild or a test run in the checkout leaves behind: screenshots,
+# the key it seals passwords with, its recordings, images and log exports.
+/*.ppm
+/vigil.key
+/logs-export/
+/play-images/
+/play-pool/
