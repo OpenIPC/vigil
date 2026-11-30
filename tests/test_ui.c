@@ -179,6 +179,13 @@ int  hal_display_set_mode(const vg_mode_t *m)
     g_mode = *m;
     return 0;
 }
+static vg_mode_t g_pref;                /* the monitor's own (w 0: not known) */
+int hal_display_preferred(vg_mode_t *m)
+{
+    if (!g_pref.w) return -1;
+    *m = g_pref;
+    return 0;
+}
 /* The output's adjustments: what the Display page put in force last. */
 static vg_margins_t g_margins;
 static vg_picture_t g_picture = { 50, 50, 50, 50, 50 };
@@ -1050,7 +1057,7 @@ static void run(int ms)
 
 static void ev(int type, int code, int value)
 {
-    struct input_event e = { .type = (unsigned short)type, .code = (unsigned short)code, .value = value };
+    vg_input_event_t e = { .type = (unsigned short)type, .code = (unsigned short)code, .value = value };
     if (write(g_mouse[1], &e, sizeof e) != (ssize_t)sizeof e) abort();
 }
 
@@ -4513,7 +4520,7 @@ static void test_two_mice(lv_indev_t *ptr)
     if (pipe(b) < 0) return;
     fcntl(b[0], F_SETFL, O_NONBLOCK);
     input_evdev_attach(b[0], "second mouse", 0, 0, 0, 0, 0);
-    struct input_event dn = { .type = EV_KEY, .code = BTN_LEFT, .value = 1 }, up = dn,
+    vg_input_event_t dn = { .type = EV_KEY, .code = BTN_LEFT, .value = 1 }, up = dn,
                        syn = { .type = EV_SYN, .code = SYN_REPORT };
     up.value = 0;
     ui_system_open();                           /* a page with room where nothing is to click */
@@ -6191,9 +6198,17 @@ static void test_display_pages(void)
     CHECK(find("Display", 1) && find("Output", 0) && find("OSD", 0) && !find("Clock", 0) && !find("Tiles", 0),
           "Display: its two parts, Output and OSD");
 
+    /* Auto first, in force on a fresh configuration: no monitor mode
+     * known, so the board's default, which is what runs. */
+    lv_obj_t *res = nth_of(&lv_dropdown_class, 0);
+    char opt[48] = "";
+    lv_dropdown_get_selected_str(res, opt, sizeof opt);
+    CHECK(lv_dropdown_get_selected(res) == 0 && !strcmp(opt, "Auto (1280 x 720, 60 Hz)"),
+          "Auto first and selected: %s", opt);
+
     /* A new resolution, kept: switched, then saved. */
     int sets = g_mode_sets;
-    dd_pick(nth_of(&lv_dropdown_class, 0), 1);
+    dd_pick(nth_of(&lv_dropdown_class, 0), 2);
     click_text(SAVE);
     run(100);
     CHECK(g_mode.w == 1920 && g_mode.h == 1080 && g_mode_sets == sets + 1, "Save: 1920x1080 at once");
@@ -6201,7 +6216,7 @@ static void test_display_pages(void)
           find("Going back to the old resolution in 15 s.", 0), "asked to keep it, 15 s");
     vigil_config_t c;
     config_get(&c);
-    CHECK(!strcmp(c.display.output, "1280x720@60"), "not saved before it is kept: %s", c.display.output);
+    CHECK(!strcmp(c.display.output, "auto"), "not saved before it is kept: %s", c.display.output);
     run(3000);
     CHECK(find("in 12 s", 1), "the countdown");
     click_text(LV_SYMBOL_OK "  Keep");
@@ -6212,7 +6227,7 @@ static void test_display_pages(void)
     CHECK(find("1920 x 1080, 60 Hz", 0), "in use: 1920 x 1080");
 
     /* No answer: the old one comes back by itself, nothing saved. */
-    dd_pick(nth_of(&lv_dropdown_class, 0), 2);
+    dd_pick(nth_of(&lv_dropdown_class, 0), 3);
     click_text(SAVE);
     run(100);
     CHECK(g_mode.w == 1024 && ui_popup_is_open(), "1024x768 tried");
@@ -6222,23 +6237,69 @@ static void test_display_pages(void)
     config_get(&c);
     CHECK(g_mode.w == 1920 && g_mode.h == 1080 && !ui_popup_is_open() && !strcmp(c.display.output, "1920x1080@60"),
           "15 s without an answer: back to 1920x1080 (%ux%u), %s", g_mode.w, g_mode.h, c.display.output);
-    CHECK(lv_dropdown_get_selected(nth_of(&lv_dropdown_class, 0)) == 1, "the list shows the one in use");
+    CHECK(lv_dropdown_get_selected(nth_of(&lv_dropdown_class, 0)) == 2, "the list shows the one in use");
 
     /* The right button (Esc) on the question: back at once. Undo: the same. */
-    dd_pick(nth_of(&lv_dropdown_class, 0), 0);
+    dd_pick(nth_of(&lv_dropdown_class, 0), 1);
     click_text(SAVE);
     run(100);
     CHECK(g_mode.w == 1280, "1280x720 tried");
     button(BTN_RIGHT);
     run(100);
     CHECK(g_mode.w == 1920 && !ui_popup_is_open() && ui_page_top(), "the right button: back to 1920x1080");
-    dd_pick(nth_of(&lv_dropdown_class, 0), 0);
+    dd_pick(nth_of(&lv_dropdown_class, 0), 1);
     click_text(SAVE);
     run(100);
     click_text(LV_SYMBOL_REFRESH "  Undo");
     run(100);
     CHECK(g_mode.w == 1920 && !ui_popup_is_open(), "Undo: back to 1920x1080");
+
+    /* Auto with a monitor that says 1920x1080 while 1280x720 runs: switched
+     * and asked, as any other, then saved as "auto". */
+    dd_pick(nth_of(&lv_dropdown_class, 0), 1);
+    click_text(SAVE);
+    run(100);
+    click_text(LV_SYMBOL_OK "  Keep");
+    run(100);
+    config_get(&c);
+    CHECK(g_mode.w == 1280 && !strcmp(c.display.output, "1280x720@60"), "back to 1280x720, kept");
+    g_pref = (vg_mode_t){ 1920, 1080, 60 };
+    click_text("OSD");                  /* the Output pane made again: Auto's mode asked again */
+    run(100);
+    click_text("Output");
+    run(100);
+    res = nth_of(&lv_dropdown_class, 0);
+    lv_dropdown_set_selected(res, 0);
+    lv_dropdown_get_selected_str(res, opt, sizeof opt);
+    CHECK(!strcmp(opt, "Auto (1920 x 1080, 60 Hz)"), "Auto: the monitor's, %s", opt);
+    dd_pick(res, 0);
+    click_text(SAVE);
+    run(100);
+    CHECK(g_mode.w == 1920 && ui_popup_is_open(), "Auto: 1920x1080 tried");
+    click_text(LV_SYMBOL_OK "  Keep");
+    run(100);
+    config_get(&c);
+    CHECK(g_mode.w == 1920 && !strcmp(c.display.output, "auto") &&
+              lv_dropdown_get_selected(nth_of(&lv_dropdown_class, 0)) == 0,
+          "Auto kept: saved as auto (%s), the list on Auto", c.display.output);
+
+    /* Auto that changes nothing on the output: saved at once, no question. */
+    dd_pick(nth_of(&lv_dropdown_class, 0), 2);
+    click_text(SAVE);
+    run(100);
+    click_text(LV_SYMBOL_OK "  Keep");
+    run(100);
+    sets = g_mode_sets;
     dd_pick(nth_of(&lv_dropdown_class, 0), 0);
+    click_text(SAVE);
+    run(100);
+    config_get(&c);
+    CHECK(!ui_popup_is_open() && g_mode_sets == sets && !strcmp(c.display.output, "auto"),
+          "Auto, already in force: saved at once (%s)", c.display.output);
+
+    /* Back as the rest of the tests expect it: 1280x720, no monitor mode. */
+    g_pref = (vg_mode_t){ 0, 0, 0 };
+    dd_pick(nth_of(&lv_dropdown_class, 0), 1);
     click_text(SAVE);
     run(100);
     click_text(LV_SYMBOL_OK "  Keep");
@@ -6524,7 +6585,7 @@ static void test_clock_digits(void)
     static const char *const k_bg[] = { "outline", "none", "box" };
     static const char *const k_size[] = { "small", "xlarge" };
     time_t now0 = g_now;
-    int moved = 0, n = 0;
+    int moved = 0, n = 0, blank = 0;
     for (size_t p = 0; p < sizeof k_pos / sizeof *k_pos; ++p)
         for (size_t b = 0; b < sizeof k_bg / sizeof *k_bg; ++b)
             for (size_t z = 0; z < sizeof k_size / sizeof *k_size; ++z) {
@@ -6541,6 +6602,18 @@ static void test_clock_digits(void)
                     lv_obj_t *clk = clock_now();
                     ok &= clk != NULL;
                     if (clk) lv_obj_get_coords(clk, &a[i]);
+                    /* every character a glyph of the clock's font (a failed lookup
+                     * draws an empty box where the digit should be) */
+                    const char *txt = clk ? lv_label_get_text(clk) : "";
+                    for (const char *c = txt; clk && *c; ++c) {
+                        lv_font_glyph_dsc_t g;
+                        if (*c != ' ' && !lv_font_get_glyph_dsc(lv_obj_get_style_text_font(clk, LV_PART_MAIN), &g,
+                                                               (uint32_t)(unsigned char)*c, 0)) {
+                            ++blank;
+                            fprintf(stderr, "%s %s %s: no glyph for '%c'\n", k_pos[p], k_bg[b], k_size[z], *c);
+                            break;
+                        }
+                    }
                 }
                 ++n;
                 if (!ok || memcmp(&a[0], &a[1], sizeof a[0])) {
@@ -6550,6 +6623,7 @@ static void test_clock_digits(void)
                 }
             }
     CHECK(!moved, "the clock stays put as its digits change (%d of %d moved)", moved, n);
+    CHECK(!blank, "the clock's characters have glyphs with every background (%d without)", blank);
     /* ... where Montserrat's own digits would not. */
     g_now = k_t[0];
     ui_app_refresh();
@@ -7235,7 +7309,7 @@ static int g_kbd[2] = { -1, -1 };      /* pipe: test -> evdev reader, as a keybo
 
 static void kev(int fd, int code, int value)
 {
-    struct input_event e[2] = { { .type = EV_KEY, .code = (unsigned short)code, .value = value },
+    vg_input_event_t e[2] = { { .type = EV_KEY, .code = (unsigned short)code, .value = value },
                                 { .type = EV_SYN, .code = SYN_REPORT } };
     if (write(fd, e, sizeof e) != (ssize_t)sizeof e) abort();
 }

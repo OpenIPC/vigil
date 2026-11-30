@@ -169,6 +169,16 @@ typedef struct {
     char to[256];                   /* addresses, separated by commas */
 } config_smtp_t;
 
+/* Samples to train the cameras' models on, sent to the OpenIPC Club
+ * (samples.h, docs/samples.md). */
+typedef struct {
+    int  enabled;
+    char code[32];                  /* data-xxxx-xxxx from openipc.org/club, spent once */
+    char token[80];                 /* what enrolling gave: sealed */
+    char server[128];               /* "" the Club; a lab's server */
+    int  budget_mb;                 /* the most to send a day */
+} config_samples_t;
+
 typedef struct {
     int  enabled;
     char protocol[8];               /* "http" (JSON POST) */
@@ -234,7 +244,7 @@ typedef struct {
 
 /* The HDMI/VGA output and what the live view draws over the video. */
 typedef struct {
-    char output[16];                /* "1920x1080@60" (config_output_mode) */
+    char output[16];                /* "1920x1080@60" or "auto" (config_output_mode) */
     int  ui_scale;                  /* the on-screen UI's size, %: 100, 90, 80, 70 (ui_scale.h) */
     char video_aspect[8];           /* "fit" | "stretch" | "fill" */
     char clock_position[16];        /* "off" | "top-left" | "top-center" | ... | "bottom-right" */
@@ -346,6 +356,7 @@ typedef struct {
     config_ddns_t   ddns;
     config_upnp_t   upnp;
     config_smtp_t   smtp;
+    config_samples_t samples;
     config_alarm_t  alarm;
     int             n_alarm_rules;
     config_alarm_rule_t alarm_rule[ALARM_RULES_MAX];
@@ -465,7 +476,8 @@ int config_check_aliases(const vigil_config_t *c, const vigil_config_t *old, sch
 typedef int (*config_alias_check_fn)(const char *ifname, uint32_t ip, char *err, size_t cap);
 void config_set_alias_check(config_alias_check_fn fn);
 
-/* display.output "1920x1080@60" as numbers; 0, or -1 when it is not one. */
+/* display.output "1920x1080@60" as numbers, "auto" as all zero (the monitor's
+ * own mode, hal_display_preferred); 0, or -1 when it is neither. */
 int config_output_mode(const char *s, unsigned *w, unsigned *h, unsigned *hz);
 
 /* ---- files ---------------------------------------------------------------------- */

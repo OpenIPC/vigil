@@ -50,6 +50,7 @@ typedef struct {
     int      from_log;                  /* only in the alarm log */
     char     snapshot[SNAP_NAME_MAX];   /* its picture in the snapshot directory; "" none */
     char     plate[25];                 /* REC_EV_PLATE: the plate; "" not known */
+    int      plate_unconfirmed;         /* the plate is the camera's unconfirmed guess */
     uint64_t img;                       /* its pictures in the images share (ai_img.h); 0 none */
     int      img_pics;                  /* AI_PIC_* there */
 } ai_event_t;
@@ -91,6 +92,7 @@ typedef struct {
     int    cam;                         /* 1-based */
     char   text[25], country[5], kind[13];
     int    conf;                        /* 0..100; -1 not said */
+    int    unconfirmed;                 /* the camera's unconfirmed guess */
     int    recorded;
     char   snapshot[SNAP_NAME_MAX];     /* the picture taken as it was read ("plate"); "" none */
     uint64_t img;                       /* the camera's pictures of it (ai_img.h); 0 none */

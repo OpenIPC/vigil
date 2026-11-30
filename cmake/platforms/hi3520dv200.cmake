@@ -15,7 +15,7 @@ if(NOT EXISTS "${HI3520DV200_TOOLCHAIN_SDK}/sdk/include/mpi_vi.h")
 endif()
 
 set(VIGIL_HAS_UI ON)
-set(VIGIL_UI_COLOR_DEPTH 16)
+set(VIGIL_UI_COLOR_DEPTH 32)
 set(_hi ${CMAKE_SOURCE_DIR}/src/platform/hisilicon)
 set(VIGIL_PLATFORM_SOURCES
   ${_hi}/common/hi_display.c
@@ -25,14 +25,28 @@ set(VIGIL_PLATFORM_SOURCES
   ${_hi}/hi3520dv200/venc_reader.c)
 set(VIGIL_PLATFORM_INCLUDES ${HI3520DV200_TOOLCHAIN_SDK}/sdk/include ${_hi}/common ${_hi}/hi3520dv200)
 set(VIGIL_PLATFORM_DEFS VG_HI3520DV200)
-# libmpi.so on this SoC is glibc-built: the static shim provides the mmap
-# entry points it needs from a musl process, exported so the dynamic linker
-# binds libmpi to them.
+# libmpi.so on this SoC is glibc-built. OpenIPC's glibc-compat supplies what
+# it needs from a musl process: the static shim its mmap entry points,
+# exported from vigild; libglibc-compat.so its __xstat with glibc's 88-byte
+# struct stat, which has to come before libc in load order (musl's own
+# __xstat writes a larger struct, overran libmpi's buffer and gave
+# HI_MPI_VDEC_CreateChn a garbage channel number).
 set(_sdk ${HI3520DV200_TOOLCHAIN_SDK}/sdk/lib)
+# libmpi.so needs the SDK's JPEG and audio libraries at run time (its
+# DT_NEEDED does not name them): named here so the dynamic linker loads them,
+# or every MPI call fails to relocate at start.
 set(VIGIL_PLATFORM_LIBS
-  -L${_sdk} -lmpi -lhdmi -Wl,--unresolved-symbols=ignore-in-shared-libs
+  -L${_sdk} -Wl,--no-as-needed -lglibc-compat -Wl,--as-needed
+  -lmpi -lhdmi -ljpeg -lVoiceEngine -lresampler -laec -lanr -lvqev2
+  -Wl,--unresolved-symbols=ignore-in-shared-libs
   -Wl,-u,mmap -Wl,-u,mmap64 -lglibc-compat-static
-  -Wl,--export-dynamic-symbol=mmap -Wl,--export-dynamic-symbol=mmap64 m)
+  -Wl,--export-dynamic-symbol=mmap -Wl,--export-dynamic-symbol=mmap64
+  # musl gives a thread 128 KiB of stack unless the executable asks for
+  # more (PT_GNU_STACK, read at start); glibc gives 8 MiB. The API's
+  # handlers copy the configuration (vigil_config_t, ~77 KB) onto theirs,
+  # and a PUT of display overflowed a civetweb worker's stack. 1 MiB each;
+  # only the pages a thread touches are used.
+  -Wl,-z,stack-size=1048576 m)
 # EXPERIMENTAL: see src/platform/hisilicon/hi3520dv200/hal_hi3520dv200.c.
 
 function(vigil_platform_extras)

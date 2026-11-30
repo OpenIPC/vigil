@@ -307,12 +307,16 @@ display sends to HDMI and VGA:
 
 | `display.output` | `MI_DISP` timing | open_hdmi |
 |---|---|---|
-| `1280x720@60` (default) | `E_MI_DISP_OUTPUT_720P60` | `720p60` |
+| `auto` (default), `1280x720@60` | `E_MI_DISP_OUTPUT_720P60` | `720p60` |
 | `1280x720@50` | `E_MI_DISP_OUTPUT_720P50` | `720p50` |
 | `1920x1080@60` | `E_MI_DISP_OUTPUT_1080P60` | `1080p60` |
 | `1920x1080@50` | `E_MI_DISP_OUTPUT_1080P50` | `1080p50` |
 | `1280x1024@60` | `E_MI_DISP_OUTPUT_1280x1024_60` | `1280x1024p60` |
 | `1440x900@60` | `E_MI_DISP_OUTPUT_1440x900_60` | `1440x900p60` |
+
+`auto` is the monitor's own mode elsewhere; here open_hdmi reads the EDID
+inside the kernel and passes nothing of it on, so `hal_display_preferred`
+cannot tell and `auto` is 1280x720@60.
 
 These are the modes both `MI_DISP` and open_hdmi have, at least as wide and
 as tall as the screen. The GOP scales the UI layer to the output in

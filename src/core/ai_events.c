@@ -128,8 +128,10 @@ static int gather(const ai_sources_t *src, const ai_query_t *q, acc_t *a)
             e.type = ev[i].type;
             e.recorded = ev[i].chunk != REC_NONE;
             rec_plate_t pl;
-            if (e.type == REC_EV_PLATE && rec_q_plate_of(src->pool, &ev[i], &pl) == 0)
+            if (e.type == REC_EV_PLATE && rec_q_plate_of(src->pool, &ev[i], &pl) == 0) {
                 snprintf(e.plate, sizeof e.plate, "%s", pl.text);
+                e.plate_unconfirmed = pl.unconfirmed;
+            }
             if (push(a, &e) < 0) break;
         }
         free(ev);
@@ -294,6 +296,7 @@ int ai_plates_search(const ai_sources_t *src, const ai_query_t *q, const char *m
             o->time = (time_t)(p->time_us / 1000000);
             o->cam = p->cam;
             o->conf = p->conf <= 100 ? p->conf : -1;
+            o->unconfirmed = p->unconfirmed;
             o->recorded = r[i].chunk != REC_NONE;
             snprintf(o->text, sizeof o->text, "%s", p->text);
             snprintf(o->country, sizeof o->country, "%s", p->country);
@@ -302,6 +305,7 @@ int ai_plates_search(const ai_sources_t *src, const ai_query_t *q, const char *m
             ev[total].cam = o->cam;
             ev[total].type = REC_EV_PLATE;
             snprintf(ev[total].plate, sizeof ev[total].plate, "%s", p->text);
+            ev[total].plate_unconfirmed = p->unconfirmed;
         }
         ++total;
     }

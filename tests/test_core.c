@@ -43,6 +43,7 @@
 #include "overscan.h"
 #include "picture.h"
 #include "plate.h"
+#include "samples.h"
 #include "plate_majestic.h"
 #include "plate_onvif.h"
 #include "qos.h"
@@ -1896,6 +1897,21 @@ static void test_config_store(void)
 
 /* ---- events: every reader sees every event ---------------------------------------- */
 
+static void test_events_plate(void)
+{
+    event_t ev;
+    uint64_t cur = 0;
+    while (events_next(&cur, &ev)) {}
+    events_push_plate(2, "P704XM125", 1);
+    CHECK(events_next(&cur, &ev) && ev.plate_unconfirmed && !strcmp(ev.plate, "P704XM125") &&
+              strstr(ev.text, "(unconfirmed)"),
+          "events: an unconfirmed plate is marked (%s)", ev.text);
+    events_push_plate(2, "A123BC77", 0);
+    CHECK(events_next(&cur, &ev) && !ev.plate_unconfirmed, "events: a confirmed one is not");
+    events_push(0, "something else");
+    CHECK(events_next(&cur, &ev) && !ev.plate_unconfirmed && !ev.plate[0], "events: nor another event");
+}
+
 static void test_events(void)
 {
     uint64_t ui = events_head(), api = events_head();
@@ -1958,6 +1974,73 @@ static char *fake_realpath(const char *path, char *out)
 {
     snprintf(out, 256, "%s", g_fake_link && !strcmp(path, g_fake_link) ? g_fake_target : path);
     return out;
+}
+
+/* Samples to train the models on (samples.h): which detections are worth
+ * sending, and sample.json in the Club's format. */
+static void test_samples(void)
+{
+    ai_img_rec_t r;
+    memset(&r, 0, sizeof r);
+    r.id = 20261130000003ull;
+    r.time_ms = 1796000000000LL;
+    r.cam = 2;
+    r.kind = AI_KIND_PLATE;
+    r.pics = AI_PIC_FULL | AI_PIC_TARGET;
+    r.full_w = 640, r.full_h = 360;
+    r.box = (ai_box_t){ 270, 255, 100, 30 };
+    r.conf = 95;
+    r.color = -1;
+    snprintf(r.plate, sizeof r.plate, "A123BC");
+    snprintf(r.detect, sizeof r.detect, "CarPlate");
+    CHECK(!strcmp(sample_why(&r, 0), ""), "samples: a sure plate is not worth sending");
+    CHECK(!strcmp(sample_why(&r, 1), "random"), "samples: unless it is the hour's random one");
+    r.unconfirmed = 1;
+    CHECK(!strcmp(sample_why(&r, 0), "uncertain"), "samples: a plate the camera only guessed is");
+    r.unconfirmed = 0;
+    r.conf = 40;
+    CHECK(!strcmp(sample_why(&r, 0), "uncertain"), "samples: and one it was unsure of");
+    r.pics = 0;
+    CHECK(!strcmp(sample_why(&r, 1), ""), "samples: nothing to show, nothing to send");
+    r.pics = AI_PIC_FULL | AI_PIC_TARGET;
+
+    char *js = sample_json(&r, "uncertain", 1, 1, "");
+    cJSON *d = js ? cJSON_Parse(js) : NULL;
+    free(js);
+    const cJSON *st = cJSON_GetObjectItem(d, "stages");
+    const cJSON *s0 = cJSON_GetArrayItem(st, 0), *s1 = cJSON_GetArrayItem(st, 1);
+    const cJSON *m0 = cJSON_GetObjectItem(s0, "model");
+    CHECK(d && cJSON_GetArraySize(st) == 2 && !strcmp(cJSON_GetObjectItem(s0, "output")->valuestring, "boxes") &&
+              !strcmp(cJSON_GetObjectItem(s1, "output")->valuestring, "text") &&
+              !strcmp(cJSON_GetObjectItem(m0, "name")->valuestring, "onboard-plate-box") &&
+              strlen(cJSON_GetObjectItem(cJSON_GetObjectItem(m0, "files"), "detector")->valuestring) == 64,
+          "samples: a plate is a box and the camera's text on its crop, the detector named");
+    const cJSON *t = cJSON_GetArrayItem(cJSON_GetObjectItem(s1, "result"), 0);
+    CHECK(!strcmp(cJSON_GetObjectItem(cJSON_GetObjectItem(s1, "input"), "file")->valuestring, "regions/1.jpg") &&
+              !strcmp(cJSON_GetObjectItem(cJSON_GetObjectItem(d, "frame"), "file")->valuestring, "frame.jpg") &&
+              cJSON_GetObjectItem(cJSON_GetObjectItem(s1, "parent"), "item")->valueint == 0 &&
+              !strcmp(cJSON_GetObjectItem(t, "text")->valuestring, "A123BC") &&
+              fabs(cJSON_GetObjectItem(t, "conf")->valuedouble - 0.4) < 1e-9,
+          "samples: the crop is the text stage's input, on the box, with the camera's text and confidence");
+    CHECK(!cJSON_GetObjectItem(d, "labels"), "samples: no labels: nobody labels them here");
+    const char *tm = cJSON_GetObjectItem(d, "time")->valuestring;
+    CHECK(strlen(tm) == 25 && tm[22] == ':', "samples: the time in RFC 3339 (%s)", tm);
+    cJSON_Delete(d);
+
+    r.kind = AI_KIND_HUMAN;
+    r.plate[0] = 0;
+    r.conf = 55;
+    js = sample_json(&r, "uncertain", 1, 0, "");
+    d = js ? cJSON_Parse(js) : NULL;
+    free(js);
+    st = cJSON_GetObjectItem(d, "stages");
+    s0 = cJSON_GetArrayItem(st, 0);
+    CHECK(cJSON_GetArraySize(st) == 1 &&
+              !strcmp(cJSON_GetArrayItem(cJSON_GetObjectItem(s0, "labels"), 0)->valuestring, "person") &&
+              fabs(cJSON_GetObjectItem(cJSON_GetArrayItem(cJSON_GetObjectItem(s0, "result"), 0), "score")->valuedouble -
+                   0.55) < 1e-9 && !cJSON_GetObjectItem(cJSON_GetObjectItem(d, "frame"), "nofile"),
+          "samples: a person is one box with its score");
+    cJSON_Delete(d);
 }
 
 static void test_rec_place(void)
@@ -3035,8 +3118,17 @@ static void test_ai_push_parse(void)
           "the new schema");
     memset(&p, 0, sizeof p);
     CHECK(ai_push_json(k_push_both, sizeof k_push_both, &p) == 0 && !strcmp(p.plate, "ABC123") && p.color == 0 &&
-              p.box.w == 120,
+              p.box.w == 120 && !p.unconfirmed,
           "both schemas at once, with the NUL");
+    /* OpenIPC majestic's guess for a vehicle none of whose reads was sure */
+    static const char guess[] =
+        "{\"Name\":\"OPIntelAnalysePushImg\",\"OPIntelAnalysePushImg\":{\"FaceDetectType\":\"VehicleDetection\","
+        "\"VehicleID\":7,\"CarPlate\":\"P704XM125\",\"CarPlateAccuracy\":20.0,\"PlateCode\":\"P704XM125\","
+        "\"PlateType\":1,\"PlateRect\":{\"TopY\":400,\"LeftX\":500,\"Width\":100,\"Height\":30},"
+        "\"Unconfirmed\":true}}";
+    memset(&p, 0, sizeof p);
+    CHECK(ai_push_json(guess, strlen(guess), &p) == 0 && p.unconfirmed && p.conf == 20 && !strcmp(p.plate, "P704XM125"),
+          "an unconfirmed plate over NETIP is marked (%d, %d)", p.unconfirmed, p.conf);
     static const char human[] = "{\"Name\":\"OPIntelAnalysePushImg\",\"OPIntelAnalysePushImg\":{\"FaceDetectType\":"
                                 "\"HumanDetection\",\"ObjectID\":7,\"Rect\":{\"X\":5,\"Y\":6,\"W\":70,\"H\":180},"
                                 "\"ImgType\":\"Target\",\"Confidence\":0.875}}";
@@ -3811,6 +3903,22 @@ static void test_plate_dedup(void)
     CHECK(plate_dedup(&d, &p) == 1, "dedup: after %d s unseen: a new event", PLATE_SAME_S + 1);
     snprintf(p.text, sizeof p.text, "B456EK 99");
     CHECK(plate_dedup(&d, &p) == 1, "dedup: another plate at once: its own event");
+    /* A guess, then its confirmation: the confirmation is news (the alarm
+     * waits for it); a guess after a confirmation is not. */
+    snprintf(p.text, sizeof p.text, "X999XX");
+    p.unconfirmed = 1;
+    CHECK(plate_dedup(&d, &p) == 1, "dedup: a guess is an event");
+    p.time_us += 1000000;
+    CHECK(plate_dedup(&d, &p) == 0, "dedup: the same guess again is not");
+    p.unconfirmed = 0;
+    p.time_us += 1000000;
+    CHECK(plate_dedup(&d, &p) == 1, "dedup: its confirmation is");
+    p.time_us += 1000000;
+    CHECK(plate_dedup(&d, &p) == 0, "dedup: and the confirmation again is not");
+    p.unconfirmed = 1;
+    p.time_us += 1000000;
+    CHECK(plate_dedup(&d, &p) == 0, "dedup: nor a guess after it");
+    p.unconfirmed = 0;
     /* Full: the plate seen longest ago makes room. */
     for (int i = 0; i < PLATE_SEEN_MAX + 4; ++i) {
         snprintf(p.text, sizeof p.text, "X%03d", i);
@@ -4037,6 +4145,27 @@ static void test_plate_majestic(void)
     const char *none = "{\"src\":\"plate\",\"text\":\"\"}";
     CHECK(plate_majestic_parse(none, strlen(none), pl, 8) == 0 && plate_majestic_parse("<html>", 6, pl, 8) == -1,
           "majestic: no text, not JSON");
+    /* An event's whole-plate figure is its box's score (as ONVIF's
+     * Likelihood and NETIP's CarPlateAccuracy), not its least sure
+     * character's; an unconfirmed plate is marked. */
+    const char *ev = "{\"src\":\"plate\",\"active\":true,\"text\":\"P704XM125\",\"chars\":[99,47,95,59,94,96,89,96,100],"
+                     "\"read\":9,\"unconfirmed\":true,\"r\":[[1936,1064,364,269,2,20]]}";
+    n = plate_majestic_parse(ev, strlen(ev), pl, 8);
+    CHECK(n == 1 && pl[0].conf == 20 && pl[0].unconfirmed, "majestic: the box's score, unconfirmed (%d %d)", pl[0].conf,
+          pl[0].unconfirmed);
+    /* /api/v1/plates: no "src", numbered; its "conf" a percentage (1 is 1 %) */
+    const char *ring = "{\"reads\":[{\"seq\":12,\"t\":1796025026548,\"text\":\"A123BC77\",\"conf\":1,"
+                       "\"chars\":[99,99,99,99,99,99,99,99],\"vehicle\":0},"
+                       "{\"seq\":11,\"t\":1796025020000,\"text\":\"P704XM125\",\"conf\":20,\"unconfirmed\":true,"
+                       "\"why\":\"unsure\"}],\"newest\":12,\"vehicles\":{\"read\":1}}";
+    n = plate_majestic_parse(ring, strlen(ring), pl, 8);
+    CHECK(n == 2 && !strcmp(pl[0].object, "12") && pl[0].conf == 1 && !pl[0].unconfirmed &&
+              pl[0].time_us == 1796025026548000ull && !strcmp(pl[1].object, "11") && pl[1].unconfirmed && pl[1].conf == 20,
+          "majestic: the plates ring (%d: %s %d %d)", n, n > 0 ? pl[0].object : "", n > 0 ? pl[0].conf : -1,
+          n > 1 ? pl[1].unconfirmed : -1);
+    CHECK(plate_majestic_newest(ring, strlen(ring)) == 12 && plate_majestic_newest("{\"reads\":[]}", 12) == -1 &&
+              plate_majestic_newest("<html>", 6) == -1,
+          "majestic: the ring's newest read");
 }
 
 static void test_cam_events(void)
@@ -5015,11 +5144,12 @@ static void test_display_config(void)
 {
     vigil_config_t c;
     config_defaults(&c);
-    CHECK(!strcmp(c.display.output, "1280x720@60") && !strcmp(c.display.clock_position, "top-right") &&
+    CHECK(!strcmp(c.display.output, "auto") && !strcmp(c.display.clock_position, "top-right") &&
           !strcmp(c.display.clock_size, "medium") && !strcmp(c.display.clock_background, "outline") &&
           !strcmp(c.display.name_position, "bottom-left") && !strcmp(c.display.name_background, "outline") &&
           !strcmp(c.display.icons_position, "bottom-right") && !strcmp(c.display.icons_background, "outline"),
-          "display defaults: 720p60, an outlined clock at the top right, names bottom left, icons bottom right");
+          "display defaults: the monitor's own mode, an outlined clock at the top right, names bottom left, "
+          "icons bottom right");
     CHECK(c.display.rec_icon == 1 && c.display.alarm_icons == 1 && c.display.tile_dividers == 1 &&
               c.display.alert_frame == 0,
           "display defaults: REC and alarm icons, lines between tiles, no alarm frame");
@@ -5030,6 +5160,9 @@ static void test_display_config(void)
     CHECK(config_output_mode("1920x1080", &w, &h, &hz) < 0 && config_output_mode("1920x1080@60Hz", &w, &h, &hz) < 0 &&
           config_output_mode("0x1080@60", &w, &h, &hz) < 0 && config_output_mode("", &w, &h, &hz) < 0,
           "not modes: no rate, a unit, a zero, nothing");
+    w = h = hz = 7;
+    CHECK(config_output_mode("auto", &w, &h, &hz) == 0 && !w && !h && !hz && config_output_mode("Auto", &w, &h, &hz) < 0,
+          "auto: all zero (the monitor's own), and only so spelt");
 
     char dir[] = "/tmp/vigil-disp-XXXXXX", path[128], err[160];
     if (!mkdtemp(dir)) return;
@@ -5097,9 +5230,9 @@ static void test_display_config(void)
     CHECK(config_put_json("display", body, strlen(body), &e) == CONFIG_OK, "PUT display");
     config_get(&c);
     CHECK(!strcmp(c.display.clock_position, "top-left") && !strcmp(c.display.clock_background, "box") &&
-          !strcmp(c.display.output, "1280x720@60"), "PUT display: what it says, the rest defaults");
+          !strcmp(c.display.output, "auto"), "PUT display: what it says, the rest defaults");
     char *j = config_get_json("display", 1);
-    CHECK(j && strstr(j, "\"output\":\t\"1280x720@60\"") && strstr(j, "\"clock_position\":\t\"top-left\""),
+    CHECK(j && strstr(j, "\"output\":\t\"auto\"") && strstr(j, "\"clock_position\":\t\"top-left\""),
           "GET display: %s", j ? j : "");
     free(j);
     body = "{\"output\":\"640x480@60\"}";
@@ -5824,8 +5957,10 @@ int main(int argc, char **argv)
     test_cam_events();
     test_plate_text();
     test_plate_dedup();
+    test_samples();
     test_plate_onvif();
     test_plate_majestic();
+    test_events_plate();
     test_alarms();
     test_rec_policies();
     test_secrets();

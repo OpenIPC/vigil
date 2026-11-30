@@ -41,6 +41,7 @@
 #include <unistd.h>
 
 #include "ai_img.h"
+#include "samples_relay.h"
 #include "alarm.h"
 #include "api.h"
 #include "audio_out.h"
@@ -312,10 +313,11 @@ static void apply_output(const char *output)
     snprintf(g_output, sizeof g_output, "%s", output);
     vg_mode_t m, cur;
     if (config_output_mode(output, &m.w, &m.h, &m.hz) < 0) return;
-    hal_display_mode(&cur);
-    if (!cur.w || (cur.w == m.w && cur.h == m.h && cur.hz == m.hz)) return;
+    if (!m.w && hal_display_preferred(&m) < 0) m = (vg_mode_t){ SCREEN_W, SCREEN_H, 60 };   /* auto */
+    hal_display_mode(&cur);                         /* 0x0: none, or down after a failed switch */
+    if (!hal_caps()->display || (cur.w == m.w && cur.h == m.h && cur.hz == m.hz)) return;
     if (hal_display_set_mode(&m) < 0) vg_log("display.output %s: not on this board, or it failed", output);
-    else vg_log("display: %s", output);
+    else vg_log("display: %s (%ux%u@%u)", output, m.w, m.h, m.hz);
 }
 
 /* display.margin_*, picture, hdmi_volume and hdmi_mute, each when it
@@ -862,6 +864,9 @@ int main(int argc, char **argv)
     if (cam_events_start() < 0) vg_log("camera events: cannot start the ticker; a pulse's stop comes late");
     if (alarm_feed_start() < 0) vg_log("logs: no room to subscribe to the camera events; not in the alarm log");
     if (ai_img_start() < 0) vg_log("event images: cannot start the writer; no AI pictures kept");
+    /* The detections worth learning from, sent to the OpenIPC Club when
+     * samples.enabled (docs/samples.md): read from that share. */
+    samples_relay_start();
     if (channels_start(&cc, caps->display ? tiles : NULL) == 0) {
         config_mark_applied(g_applied_gen);
         /* Backups read the recording store, and wait while its writer is busy. */
@@ -916,6 +921,7 @@ int main(int argc, char **argv)
         mgmt_stop();
         channels_stop();
     }
+    samples_relay_stop();
     ai_img_stop();                      /* the pictures queued written out */
     rec_store_shutdown();               /* the open chunks closed, the index saved */
     alarm_feed_stop();

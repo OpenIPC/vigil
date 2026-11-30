@@ -37,15 +37,19 @@ the video wherever it sees that colour.
   firmware build's staging directory with `-DCMAKE_FIND_ROOT_PATH=<firmware>/output/staging`,
   or give `-DLIBYAML_INCLUDE_DIR=… -DLIBYAML_LIBRARY=…`.
 - **libmbedcrypto for the target** (`mbedtls/gcm.h`, `libmbedcrypto.so`,
-  mbedTLS 2.28 or 3.x): it seals the passwords vigild keeps
-  ([security.md](../security.md)). OpenIPC images carry it
-  (`mbedtls-openipc`); found the same way as libyaml (the staging
-  directory, or `-DMBEDCRYPTO_INCLUDE_DIR=… -DMBEDCRYPTO_LIBRARY=…`). The
-  toolchain's sysroot may hold an mbedTLS of its own: put the firmware's
-  staging first so the headers match the library on the image.
-- **Kernel modules**: the OpenIPC lite image ships none. Build them with
-  [openhisilicon](https://github.com/OpenIPC/openhisilicon) for this SoC
-  (`open_*.ko`: OSAL from source, the MPP modules relinked from the SDK).
+  mbedTLS 2.28 or 3.x, built with `MBEDTLS_PKCS5_C`): it seals the
+  passwords vigild keeps ([security.md](../security.md)). OpenIPC images
+  with vigil carry it (`mbedtls-openipc`); found the same way as libyaml
+  (the staging directory, or `-DMBEDCRYPTO_INCLUDE_DIR=…
+  -DMBEDCRYPTO_LIBRARY=…`).
+- **Kernel modules**: the OpenIPC `hi3536dv100_lite` image with vigil
+  ships them (`hisilicon-osdrv-hi3536dv100`, loaded at boot). Without it,
+  build them with [openhisilicon](https://github.com/OpenIPC/openhisilicon)
+  for this SoC (`open_*.ko`: OSAL from source, the MPP modules relinked
+  from the SDK).
+- **The kernel's input layer** for a USB mouse and keyboard
+  (`CONFIG_INPUT`, `CONFIG_INPUT_EVDEV`, `CONFIG_HID`,
+  `CONFIG_HID_GENERIC`, `CONFIG_USB_HID`).
 - **A patched `hi3536dv100_vdec.ko`** if the chip is revision 2. Check
   with `devmem 0x12050EE0`: bits 31:24 are the revision. The stock SDK
   module reads `0x12060024` and silently refuses every frame when the value
@@ -128,6 +132,67 @@ To check health while it runs:
 - `cat /proc/umap/vpss`: `VdecLost` should stay at 0.
 - `cat /proc/media-mem`: how much MMZ is in use.
 
+### Output resolution, margins, picture and HDMI sound
+
+The UI is laid out on a 1280x720 screen, always; `display.output` picks
+the timing VO sends to HDMI:
+
+| `display.output` | VO | HDMI |
+|---|---|---|
+| `auto` (default) | the monitor's native mode, when it is one of these | |
+| `1280x720@60` | `VO_OUTPUT_720P60` | `HI_HDMI_VIDEO_FMT_720P_60` |
+| `1280x720@50` | `VO_OUTPUT_720P50` | `HI_HDMI_VIDEO_FMT_720P_50` |
+| `1920x1080@60` | `VO_OUTPUT_1080P60` | `HI_HDMI_VIDEO_FMT_1080P_60` |
+| `1920x1080@50` | `VO_OUTPUT_1080P50` | `HI_HDMI_VIDEO_FMT_1080P_50` |
+| `1280x1024@60` | `VO_OUTPUT_1280x1024_60` | `HI_HDMI_VIDEO_FMT_VESA_1280X1024_60` |
+| `1440x900@60` | `VO_OUTPUT_1440x900_60` | `HI_HDMI_VIDEO_FMT_VESA_1440X900_60` |
+
+`auto` opens the HDMI transmitter before VO starts and reads the sink's
+capability (`HI_MPI_HDMI_GetSinkCapability`: `bConnected`, `bIsRealEDID`,
+`enNativeVideoFormat`), waiting up to 1.5 s for a monitor that is there to
+answer; without one it is 1280x720@60. The video layer runs at the
+output's own size and each tile is mapped to it (`overscan_map`), so in
+2x2 at 1080p VPSS hands VO 960x540 pictures, not 640x360 enlarged. A
+switch (`hal_display_set_mode`) stops HDMI, disables the VO channels, the
+video layer and the device, starts them again at the new timing, places
+every tile and turns HDMI on; the VPSS bindings stay, and the decoders run
+on. If the new mode fails, the old one is set again the same way.
+
+VO refuses to enable or move a channel onto an enabled channel's
+rectangle (`ERR_VO_CHN_AREA_OVERLAP`, 0xa00f806b), and the core moves a
+new layout's tiles one at a time: a tile that would lie over one not moved
+yet switches that one off first, which comes back on as soon as its own
+place is free. Coming back from full screen, every tile is on again once
+the last has moved.
+
+The UI layer cannot be scaled by hifb here: `HIFB_CAPABILITY_S.bVoScale`
+is 0, and `FBIOPUT_SCREENSIZE` larger than the display only shows more of
+the buffer. So hifb runs at the output's size (its 8100 KiB hold one
+1920x1080 ARGB8888 buffer) and vigild draws the UI into it itself
+(`hal_ui_hifb.c`): LVGL renders the 1280x720 screen into its own band
+buffers, a copy of the screen is kept, and each band is scaled into the
+framebuffer, bilinear, except where one of the four pixels blended is the
+colour key: there the nearest pixel, so the key stays exact (a filtered
+edge would show pink round the tiles). At 720p without margins it is a
+plain copy. Text over the video is anti-aliased on its dark outline: the
+outline is hard-edged (it stands on the key) and covers every pixel the
+glyph touches, so the text's soft edges blend into it, not into the key.
+
+Margins (`display.margin_*`) shrink the rectangle the screen is mapped
+into: tiles and UI move into it, the rest of the framebuffer holds the key
+and shows the video layer's black. Picture presets are VO's CSC
+(`HI_MPI_VO_SetVideoLayerCSC` and `HI_MPI_VO_SetGraphicLayerCSC` on G0,
+luma, contrast, hue and saturation, 50 their unity), the matrix each layer
+reports kept; VO has no sharpness control, so that value is not used.
+VO forgets its CSC when the device stops: a new mode sets it again.
+
+HDMI sound: AO device 1 at 48 kHz, 16-bit stereo (I2S master, 1024
+samples a frame, 8 frames), which the transmitter takes over I2S
+(`enSoundIntf` I2S, 48 kHz, `bEnableAudio` set when HDMI starts); AO takes
+stereo as one buffer per channel, so the core's interleaved PCM is split.
+The volume is `HI_MPI_AO_SetVolume` (0 muted, 1..100 as (v - 100) / 2 dB),
+as on SigmaStar.
+
 ### Verified
 
 On a revision-2 Hi3536DV100 NVR running the OpenIPC lite image, with four
@@ -136,30 +201,73 @@ The decoder error counters stayed at 0, MMZ use was 113 MiB, and the
 recordings decoded cleanly. The HDMI output was captured with an HDMI
 capture input and showed live video in all four tiles with the UI on top.
 
-Not verified yet: the mouse-driven UI's layouts ([ui.md](../ui.md)). A
-channel shown full screen (1280x600) needs VPSS output pictures larger
-than the common pool's 640x320 blocks, which `hal_init` sizes for the 2x2
-tiles; full screen may stay black until that pool is sized for it. Nor
-`display.video_aspect: fill`: the VPSS group crops the decoded picture to
-the middle the tile shows (`HI_MPI_VPSS_SetGrpCrop`, offsets and sizes
-multiples of 4) and the VO channel stretches that over the tile; it has
-only been compiled. The hi3520dv200 does not place pictures by their shape
-at all.
+2026-11-30, on the lab's Hi3536DV100 DEMB NVR (W25Q128, `mem=128M`), an
+`hi3536dv100_lite` image from OpenIPC/firmware#3012 (the input layer in
+the kernel, vigil from main), then this platform's output work run from
+NFS, three RTSP cameras (H.264 1080p, H.265 2592x1944 and 2592x1920), a
+USB mouse and a 1080p monitor without speakers. Seen on the monitor by
+the person at it:
 
-## hi3520dv200 (DVR) — experimental
+- a fresh image: vigild writes its defaults, the USB mouse's pointer
+  moves (`input: /dev/input/event0 ( USB OPTICAL MOUSE): mouse`), live
+  video in the tiles, a camera full screen;
+- `auto` read the monitor's EDID (`NativeFormat 1080P_60` in
+  `/proc/umap/hdmi0_sink`) and started 1080p60: the UI over the whole
+  screen, lined up with the tiles, VPSS outputs 960x540 a tile; MMZ use
+  117 of 128 MiB with three decoders;
+- 1080p to 720p and back while running (through the API): picture, UI,
+  tiles and live video right at both; the decoders' error counters at 0
+  throughout;
+- 5% margins on every side: everything inside a black border, lined up;
+  Vivid: stronger colour; a camera full screen and back to 2x2 with all
+  three tiles' video;
+- the text over the video smooth, with no fringe round it.
 
-The DVR path captures four analog cameras through the NVP6114 video
-decoder chip (VI), shows them in the tiles (VI → VPSS → VO), and encodes
-them to H.264 (VPSS → VENC) for the core's recorder, through
-`hal_capture.h`. Use the inputs as `-c capture:0 … -c capture:3`.
+HDMI sound was not heard: the monitor has no speakers. AO device 1 took a
+6 s 1 kHz tone at 48 kHz stereo in real time (281 frames, none refused)
+with the transmitter set for I2S 48 kHz 16-bit 2 channels
+(`/proc/umap/hdmi0_ao`).
 
-This SoC also has a hardware decoder, but it is not connected to the HAL
-yet: network cameras are recorded but not shown.
+Not verified yet: `display.video_aspect: fill` (the VPSS group crops the
+decoded picture to the middle the tile shows, `HI_MPI_VPSS_SetGrpCrop`,
+offsets and sizes multiples of 4, and the VO channel stretches that over
+the tile; only compiled), and the 1280x1024, 1440x900 and 50 Hz modes. The
+hi3520dv200 does not place pictures by their shape at all.
 
-**Known problem:** creating the encoder channel fails with `0xa007800c`
-(out of memory) on the lab DVR. The inputs show video, but no encoded
-frames arrive, so local recording does not work yet. `hal_init` logs this.
-The code has not been run on hardware since it moved into vigil.
+## hi3520dv200 (NVR, and a DVR with analog inputs)
+
+**NVR:** network cameras decoded into the tiles (VDEC → VPSS → VO), with
+the output's modes, `auto`, margins and picture presets as on
+hi3536dv100, and the pointer on hifb's cursor layer (`/dev/fb3`). H.264
+only (no H.265 decoder on this SoC), up to 1920x2048, four channels. No
+HDMI sound yet.
+
+**DVR:** four analog cameras through an NVP6114 (`-c capture:0 …`),
+started only when a `capture:N` camera is configured. Not run on hardware
+since it moved into vigil; its encoder is known to fail (`VENC_CreateChn`
+`0xa007800c`).
+
+Platform notes:
+
+- `libmpi.so` is glibc-built and vigild is musl: `libglibc-compat-static.a`
+  and `libglibc-compat.so` (OpenIPC's glibc-compat, linked ahead of libc) provide the glibc ABI it expects, and
+  its JPEG and audio libraries are linked by name.
+- vigild is linked with 1 MiB thread stacks (`-z stack-size`): musl's
+  default of 128 KiB is too small for the API's handlers.
+- The decoders allocate their own picture pools; the common pools only
+  hold VPSS's histogram buffers and the analog path's 720p capture.
+- VO has no per-channel aspect control: fit is the VO channel's
+  rectangle, fill and zoom crop in VPSS.
+- Do not open `/dev/fb0` from another process while vigild runs: closing
+  it resets the layer.
+
+### Verified
+
+2026-11-30, lab Hi3520DV200 NVR (no NVP6114), three RTSP cameras (H.264
+1080p, two H.265 5 MP), 1080p monitor: `auto` to 1080p60, UI and CAM1's
+video (decoder errors 0), the H.265 cameras shown as "No decoder", the
+pointer, 720p and back while running, margins, Vivid. MMZ 60 of 128 MiB.
+Not verified: the analog path.
 
 ### Build
 

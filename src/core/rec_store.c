@@ -760,6 +760,7 @@ void rec_store_plate_at(int cam, const plate_t *pl, uint64_t us)
     snprintf(r.country, sizeof r.country, "%s", pl->country);
     snprintf(r.kind, sizeof r.kind, "%s", pl->kind);
     r.conf = pl->conf >= 0 && pl->conf <= 100 ? (uint8_t)pl->conf : 255;
+    r.unconfirmed = pl->unconfirmed ? 1 : 0;
     pthread_mutex_lock(&g.qmu);
     uint32_t slots = slots_of_cam(cam);
     pthread_mutex_unlock(&g.qmu);

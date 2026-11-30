@@ -631,9 +631,9 @@ int kvm_input(kvm_client_t *c, const char *msg, size_t len)
     int n = kvm_input_events(msg, len, w, h, ev, 8);
     if (n < 0) return -1;
     int np = 0, nk = 0;
-    struct input_event pe[8], ke[8];
+    vg_input_event_t pe[8], ke[8];
     for (int i = 0; i < n; ++i) {
-        struct input_event e;
+        vg_input_event_t e;
         memset(&e, 0, sizeof e);
         e.type = ev[i].type;
         e.code = ev[i].code;

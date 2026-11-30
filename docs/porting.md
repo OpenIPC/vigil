@@ -85,7 +85,10 @@ offers only the 2x2 view.
 `hal_init(w, h, out)` brings up the vendor media system and the display:
 a w×h screen (1280×720), the UI's and the tiles' coordinates, sent out at
 mode `out` (`display.output`) if the platform has it, else at its own
-mode. If it fails, it must undo what it already
+mode. An all-zero `out` is `display.output: auto`: the monitor's own mode,
+the one `hal_display_preferred()` gives (its EDID's native mode, when the
+board drives it), and w×h at 60 Hz without one. A platform that cannot
+read the monitor answers -1 there and starts at w×h. If it fails, it must undo what it already
 brought up itself: vigild then exits without calling `hal_shutdown()`.
 `hal_shutdown()` undoes a successful `hal_init` in reverse order.
 

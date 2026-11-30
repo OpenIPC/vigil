@@ -218,8 +218,8 @@ static int check_host(const char *v, char *msg, size_t cap)
  * its own way. */
 static int check_word(const char *v, char *msg, size_t cap)
 {
-    if (strpbrk(v, "\"'\\ \t`$")) {
-        snprintf(msg, cap, "must not contain spaces, quotes, backslashes, ` or $");
+    if (strpbrk(v, "\"'\\ \t\r\n`$")) {
+        snprintf(msg, cap, "must not contain spaces, line breaks, quotes, backslashes, ` or $");
         return -1;
     }
     return 0;
@@ -355,10 +355,11 @@ static const char *const languages[] = { "en", NULL };
 static const char *const date_formats[] = { "YYYY-MM-DD", "DD.MM.YYYY", "MM/DD/YYYY", NULL };
 static const char *const time_formats[] = { "24h", "12h", NULL };
 
-/* Every mode any platform drives; each platform offers its own subset
+/* "auto" (the monitor's own mode, hal_display_preferred), then every mode
+ * any platform drives; each platform offers its own subset
  * (hal_display_modes) and starts in its default when the one set here is
  * not among them. */
-static const char *const output_modes[] = { "1280x720@60", "1280x720@50", "1920x1080@60", "1920x1080@50",
+static const char *const output_modes[] = { "auto", "1280x720@60", "1280x720@50", "1920x1080@60", "1920x1080@50",
                                             "1920x1080@30", "1024x768@60", "1280x1024@60", "1440x900@60",
                                             "3840x2160@30", NULL };
 static const char *const clock_positions[] = { "off", "top-left", "top-center", "top-right", "bottom-left",
@@ -374,6 +375,10 @@ static const char *const live_layouts[] = { "1x1", "2x2", "1+7", "3x3", "4x4", "
 int config_output_mode(const char *s, unsigned *w, unsigned *h, unsigned *hz)
 {
     char tail;
+    if (s && !strcmp(s, "auto")) {
+        *w = *h = *hz = 0;
+        return 0;
+    }
     if (!s || sscanf(s, "%ux%u@%u%c", w, h, hz, &tail) != 3 || !*w || !*h || !*hz) return -1;
     return 0;
 }
@@ -693,6 +698,29 @@ static const schema_field_t smtp_fields[] = {
       .label = "To", .help = "Addresses, separated by commas." },
 };
 
+static const schema_field_t samples_fields[] = {
+    { .key = "enabled", BOOL(config_samples_t, enabled), .def_int = 0, .live = 1,
+      .label = "Help train the cameras' models",
+      .help = "Sends the cameras' detections worth learning from -- plates the camera only guessed, "
+              "detections it was unsure of, and one an hour at random -- to the OpenIPC Club as they are "
+              "kept. The pictures are not blurred: they show the plates, "
+              "cars and people the cameras saw; no one at OpenIPC reviews or labels them, its training machines "
+              "label them with larger models, and they are never published; revoke the recorder "
+              "and delete everything it sent from your club page at any time (docs/samples.md)." },
+    { .key = "code", STR(config_samples_t, code), .def_str = "", .live = 1, .check = check_word,
+      .label = "Enrolment code",
+      .help = "The data-xxxx-xxxx code from openipc.org/club. Used once: the recorder then sends with a key "
+              "of its own." },
+    { .key = "token", STR(config_samples_t, token), .def_str = "", .secret = SCHEMA_SECRET, .live = 1,
+      .check = check_word, .label = "Recorder key",
+      .help = "What enrolling gave; shown as ***. Empty: not enrolled." },
+    { .key = "server", STR(config_samples_t, server), .def_str = "", .live = 1, .check = check_http_url,
+      .label = "Server",
+      .help = "Empty: the OpenIPC Club (https://openipc.org). Another only for a test." },
+    { .key = "budget_mb", INT(config_samples_t, budget_mb), .def_int = 50, .min = 1, .max = 1000, .live = 1,
+      .label = "Most to send a day (MB)", .help = "" },
+};
+
 static const schema_field_t alarm_fields[] = {
     { .key = "enabled", BOOL(config_alarm_t, enabled), .def_int = 0, .live = 1, .label = "Enabled",
       .help = "Send every event to an alarm center as it happens." },
@@ -837,10 +865,12 @@ static const schema_field_t ui_fields[] = {
 #define OSD_BG_HELP "outline: hard-edged text with a thin dark edge, straight on the video; none: " \
                     "the text alone; box: on a dark box."
 static const schema_field_t display_fields[] = {
-    { .key = "output", ENUM(config_display_t, output, output_modes), .def_str = "1280x720@60", .live = 1,
+    { .key = "output", ENUM(config_display_t, output, output_modes), .def_str = "auto", .live = 1,
       .label = "Output resolution",
-      .help = "HDMI and VGA, as WIDTHxHEIGHT@HZ. The menus keep their layout, scaled to it; the video "
-              "is shown at the output's own resolution. A mode the board does not drive is ignored." },
+      .help = "HDMI and VGA, as WIDTHxHEIGHT@HZ, or auto: the monitor's own mode (its EDID) where the "
+              "board can read it and drives it, 1280x720@60 otherwise. The menus keep their layout, scaled "
+              "to it; the video is shown at the output's own resolution. A mode the board does not drive "
+              "is ignored." },
     { .key = "ui_scale", INT(config_display_t, ui_scale), .def_int = 80, .min = 70, .max = 100, .live = 1,
       .label = "UI size (%)",
       .help = "The on-screen menus, panels, buttons and text at this share of their full size: 100, "
@@ -1482,6 +1512,7 @@ static const schema_section_t sections[] = {
     OBJECT("ddns", ddns, ddns_fields, "Dynamic DNS"),
     OBJECT("upnp", upnp, upnp_fields, "UPnP"),
     OBJECT("smtp", smtp, smtp_fields, "Mail (SMTP)"),
+    OBJECT("samples", samples, samples_fields, "Training samples"),
     OBJECT("alarm", alarm, alarm_fields, "Alarm center"),
     { .key = "alarm_rules", .is_array = 1, .off = offsetof(vigil_config_t, alarm_rule),
       .count_off = offsetof(vigil_config_t, n_alarm_rules), .item_size = sizeof(config_alarm_rule_t),

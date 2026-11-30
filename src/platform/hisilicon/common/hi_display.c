@@ -10,8 +10,8 @@
  *   - HI_MPI_HDMI_Init takes HI_HDMI_INIT_PARA_S on hi3520dv200 and no
  *     argument on hi3536dv100 (the force mode moved to
  *     HI_HDMI_ATTR_S.enDefaultMode).
- *   - hifb: hi3520dv200 powers up in RGB565 and is left alone; hi3536dv100
- *     is switched to ARGB8888, as the SDK's own sample_hifb does.
+ *   - hifb: both power the layer up in ARGB1555; vigil switches it to
+ *     ARGB8888 (hi_display.h, HI_DISPLAY_FB_BPP).
  */
 #define _POSIX_C_SOURCE 200809L
 #include <stdio.h>
@@ -77,8 +77,11 @@ static int hdmi_fmt(VO_INTF_SYNC_E sync, HI_HDMI_VIDEO_FMT_E *fmt)
  * "do not Open" and the monitor sees no signal — VO drives the VOU plane
  * but the HDMI PHY clocks stay dark. Sequence mirrors the vendor
  * sample_comm_vo.c::SAMPLE_COMM_VO_HdmiStart. */
-static void hdmi_start(HI_HDMI_VIDEO_FMT_E fmt)
+static int g_hdmi_open;
+
+void hi_display_hdmi_open(void)
 {
+    if (g_hdmi_open) return;
 #if defined(VG_HI3536DV100)
     HI_MPI_HDMI_Init();
 #else
@@ -86,6 +89,27 @@ static void hdmi_start(HI_HDMI_VIDEO_FMT_E fmt)
     HI_MPI_HDMI_Init(&hp);
 #endif
     HI_MPI_HDMI_Open(HI_HDMI_ID_0);
+    g_hdmi_open = 1;
+}
+
+int hi_display_hdmi_sink(HI_HDMI_SINK_CAPABILITY_S *cap)
+{
+    memset(cap, 0, sizeof *cap);
+    if (!g_hdmi_open) return -1;
+    return HI_MPI_HDMI_GetSinkCapability(HI_HDMI_ID_0, cap) == HI_SUCCESS ? 0 : -1;
+}
+
+void hi_display_hdmi_stop(void)
+{
+    if (!g_hdmi_up) return;
+    HI_MPI_HDMI_Stop(HI_HDMI_ID_0);
+    g_hdmi_up = 0;
+}
+
+void hi_display_hdmi_start(HI_HDMI_VIDEO_FMT_E fmt, int audio)
+{
+    hi_display_hdmi_open();
+    hi_display_hdmi_stop();
     HI_HDMI_ATTR_S ha;
     HI_MPI_HDMI_GetAttr(HI_HDMI_ID_0, &ha);
     ha.bEnableHdmi          = HI_TRUE;
@@ -94,7 +118,7 @@ static void hdmi_start(HI_HDMI_VIDEO_FMT_E fmt)
     ha.enVidOutMode         = HI_HDMI_VIDEO_MODE_YCBCR444;
     ha.enDeepColorMode      = HI_HDMI_DEEP_COLOR_OFF;
     ha.bxvYCCMode           = HI_FALSE;
-    ha.bEnableAudio         = HI_FALSE;
+    ha.bEnableAudio         = audio ? HI_TRUE : HI_FALSE;
     ha.bIsMultiChannel      = HI_FALSE;
     ha.enBitDepth           = HI_HDMI_BIT_DEPTH_16;
     ha.bEnableAviInfoFrame  = HI_TRUE;
@@ -106,27 +130,33 @@ static void hdmi_start(HI_HDMI_VIDEO_FMT_E fmt)
     ha.b3DEnable            = HI_FALSE;
 #if defined(VG_HI3536DV100)
     ha.enSoundIntf          = HI_HDMI_SND_INTERFACE_I2S;
+    ha.enSampleRate         = HI_HDMI_SAMPLE_RATE_48K;
+    ha.u8DownSampleParm     = 0;
+    ha.u8I2SCtlVbit         = 0;
     ha.enDefaultMode        = HI_HDMI_FORCE_HDMI;
 #endif
-    HI_MPI_HDMI_SetAttr(HI_HDMI_ID_0, &ha);
+    HI_S32 rc = HI_MPI_HDMI_SetAttr(HI_HDMI_ID_0, &ha);
+    if (rc != HI_SUCCESS) fprintf(stderr, "HI_MPI_HDMI_SetAttr: 0x%x\n", rc);
     HI_MPI_HDMI_Start(HI_HDMI_ID_0);
     g_hdmi_up = 1;
 }
 
-int hi_display_start(VB_CONF_S *vb, VO_INTF_TYPE_E intf, VO_INTF_SYNC_E sync,
-                     unsigned w, unsigned h)
+int hi_display_sys_start(VB_CONF_S *vb)
 {
-    HI_S32 rc;
-
     /* The critical step inside is HI_MPI_SYS_SetConf(u32AlignWidth) before
      * HI_MPI_SYS_Init — skipping it returns 0xa0028010 (SYS_NOTREADY) and
      * /dev/fb0 then refuses open() with EPERM. */
-    rc = sys_init(vb);
+    HI_S32 rc = sys_init(vb);
     if (rc != HI_SUCCESS) {
         fprintf(stderr, "MPP SYS/VB init: 0x%x\n", rc);
         return -1;
     }
+    return 0;
+}
 
+int hi_display_vo_start(VO_INTF_TYPE_E intf, VO_INTF_SYNC_E sync, unsigned w, unsigned h)
+{
+    HI_S32 rc;
     VO_PUB_ATTR_S pub;
     memset(&pub, 0, sizeof pub);
     pub.u32BgColor = 0x000000;
@@ -161,11 +191,24 @@ int hi_display_start(VB_CONF_S *vb, VO_INTF_TYPE_E intf, VO_INTF_SYNC_E sync,
     if (rc != HI_SUCCESS) {
         fprintf(stderr, "HI_MPI_VO_EnableVideoLayer: 0x%x (non-fatal)\n", rc);
     }
+    return 0;
+}
 
+void hi_display_vo_stop(void)
+{
+    HI_MPI_VO_DisableVideoLayer(HI_DISPLAY_VO_LAYER);
+    HI_MPI_VO_Disable(HI_DISPLAY_VO_DEV);
+}
+
+int hi_display_start(VB_CONF_S *vb, VO_INTF_TYPE_E intf, VO_INTF_SYNC_E sync,
+                     unsigned w, unsigned h)
+{
+    if (hi_display_sys_start(vb) < 0) return -1;
+    if (hi_display_vo_start(intf, sync, w, h) < 0) return -1;
     if (intf == VO_INTF_HDMI) {
         HI_HDMI_VIDEO_FMT_E fmt;
         if (hdmi_fmt(sync, &fmt) == 0) {
-            hdmi_start(fmt);
+            hi_display_hdmi_start(fmt, 0);
         } else {
             fprintf(stderr, "HDMI: no format for VO sync %d, HDMI left off\n", (int)sync);
         }
@@ -175,14 +218,13 @@ int hi_display_start(VB_CONF_S *vb, VO_INTF_TYPE_E intf, VO_INTF_SYNC_E sync,
 
 void hi_display_stop(void)
 {
-    if (g_hdmi_up) {
-        HI_MPI_HDMI_Stop(HI_HDMI_ID_0);
+    hi_display_hdmi_stop();
+    if (g_hdmi_open) {
         HI_MPI_HDMI_Close(HI_HDMI_ID_0);
         HI_MPI_HDMI_DeInit();
-        g_hdmi_up = 0;
+        g_hdmi_open = 0;
     }
-    HI_MPI_VO_DisableVideoLayer(HI_DISPLAY_VO_LAYER);
-    HI_MPI_VO_Disable(HI_DISPLAY_VO_DEV);
+    hi_display_vo_stop();
     sys_exit();
 }
 
@@ -193,7 +235,6 @@ int hi_display_fb_set_mode(int fd, unsigned w, unsigned h)
         perror("FBIOGET_VSCREENINFO");
         return -1;
     }
-#if HI_DISPLAY_FB_BPP == 32
     static const struct fb_bitfield a32 = { 24, 8, 0 }, r32 = { 16, 8, 0 },
                                     g32 = {  8, 8, 0 }, b32 = {  0, 8, 0 };
     v.transp = a32;
@@ -210,11 +251,4 @@ int hi_display_fb_set_mode(int fd, unsigned w, unsigned h)
         return -1;
     }
     return 0;
-#else
-    if (v.bits_per_pixel != HI_DISPLAY_FB_BPP || v.xres != w || v.yres != h) {
-        fprintf(stderr, "fb: %ux%u %ubpp, expected %ux%u %dbpp\n",
-                v.xres, v.yres, v.bits_per_pixel, w, h, HI_DISPLAY_FB_BPP);
-    }
-    return 0;
-#endif
 }

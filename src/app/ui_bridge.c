@@ -26,6 +26,7 @@
 #include "config.h"
 #include "discovery.h"
 #include "events.h"
+#include "frontend.h"
 #include "plate.h"
 #include "hal.h"
 #include "hal_display.h"
@@ -646,6 +647,15 @@ static void out_mode(ui_mode_t *cur)
     *cur = (ui_mode_t){ (int)v.w, (int)v.h, (int)v.hz };
 }
 
+static int out_auto(ui_mode_t *m)
+{
+    vg_mode_t v;
+    int mon = hal_display_preferred(&v) == 0;
+    if (!mon) v = (vg_mode_t){ SCREEN_W, SCREEN_H, 60 };    /* main.c's apply_output */
+    *m = (ui_mode_t){ (int)v.w, (int)v.h, (int)v.hz };
+    return mon;
+}
+
 static int out_set(const ui_mode_t *m)
 {
     if (m->w <= 0 || m->h <= 0 || m->hz <= 0) return -1;
@@ -920,6 +930,7 @@ int ui_bridge_init(ui_model_t *m)
     m->out_modes = out_modes;
     m->out_mode = out_mode;
     m->out_set = out_set;
+    m->out_auto = out_auto;
     m->disc_scan = disc_scan_ui;
     m->disc_devices = disc_devices_ui;
     m->disc_gen = disc_gen_ui;

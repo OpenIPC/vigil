@@ -335,6 +335,28 @@ smtp:
   # To: Addresses, separated by commas.
   to: ""
 
+# Training samples
+samples:
+  # Help train the cameras' models: Sends the cameras' detections worth
+  # learning from -- plates the camera only guessed, detections it was unsure
+  # of, and one an hour at random -- to the OpenIPC Club as they are kept. The
+  # pictures are not blurred: they show the plates, cars and people the
+  # cameras saw; no one at OpenIPC reviews or labels them, its training
+  # machines label them with larger models, and they are never published;
+  # revoke the recorder and delete everything it sent from your club page at
+  # any time (docs/samples.md). Default false.
+  enabled: false
+  # Enrolment code: The data-xxxx-xxxx code from openipc.org/club. Used once:
+  # the recorder then sends with a key of its own.
+  code: ""
+  # Recorder key: What enrolling gave; shown as ***. Empty: not enrolled.
+  token: ""
+  # Server: Empty: the OpenIPC Club (https://openipc.org). Another only for a
+  # test.
+  server: ""
+  # Most to send a day (MB). 1..1000, default 50.
+  budget_mb: 50
+
 # Alarm center
 alarm:
   # Enabled: Send every event to an alarm center as it happens. Default false.
@@ -509,12 +531,14 @@ ui:
 # Display: The HDMI/VGA output, and the clock, names and icons over the live
 # view.
 display:
-  # Output resolution: HDMI and VGA, as WIDTHxHEIGHT@HZ. The menus keep their
-  # layout, scaled to it; the video is shown at the output's own resolution. A
-  # mode the board does not drive is ignored. One of: 1280x720@60,
-  # 1280x720@50, 1920x1080@60, 1920x1080@50, 1920x1080@30, 1024x768@60,
-  # 1280x1024@60, 1440x900@60, 3840x2160@30. Default 1280x720@60.
-  output: "1280x720@60"
+  # Output resolution: HDMI and VGA, as WIDTHxHEIGHT@HZ, or auto: the
+  # monitor's own mode (its EDID) where the board can read it and drives it,
+  # 1280x720@60 otherwise. The menus keep their layout, scaled to it; the
+  # video is shown at the output's own resolution. A mode the board does not
+  # drive is ignored. One of: auto, 1280x720@60, 1280x720@50, 1920x1080@60,
+  # 1920x1080@50, 1920x1080@30, 1024x768@60, 1280x1024@60, 1440x900@60,
+  # 3840x2160@30. Default auto.
+  output: auto
   # UI size (%): The on-screen menus, panels, buttons and text at this share
   # of their full size: 100, 90, 80 or 70 (another number is taken as the
   # nearest of them). Smaller leaves more of the screen to the video; the live

@@ -83,6 +83,7 @@ add_library(vigil_core STATIC
   src/core/ai_events.c
   src/core/ai_img.c
   src/core/ai_push.c
+  src/core/samples.c
   src/core/alarm.c
   src/core/alarm_src.c
   src/core/alarm_feed.c
@@ -206,6 +207,7 @@ add_library(vigil_sys STATIC
   src/sys/sys_net.c
   src/sys/sys_alias.c
   src/sys/sys_curl.c
+  src/sys/samples_relay.c
   src/sys/sys_disk.c
   src/sys/sys_fwup.c
   src/sys/sys_log.c

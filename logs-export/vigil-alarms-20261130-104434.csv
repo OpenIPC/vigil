@@ -1,0 +1,131 @@
+time,channel,state,source,user,type,detail,id
+2026-11-26 14:32:05,2,start,vigild,,video_loss,,2b9c55dc.130
+2026-11-26 14:30:28,,start,vigild,,disk_smart,sda: warning: 8 reallocated sectors,2b9c55dc.129
+2026-11-26 14:28:51,,start,vigild,,disk_full,sda1,2b9c55dc.128
+2026-11-26 14:27:14,4,,vigild,,rec_failed,,2b9c55dc.127
+2026-11-26 14:25:37,3,stop,vigild,,offline,online,2b9c55dc.126
+2026-11-26 14:24:00,3,start,vigild,,offline,192.168.1.12: connection refused,2b9c55dc.125
+2026-11-26 14:22:23,2,stop,vigild,,human,,2b9c55dc.124
+2026-11-26 14:20:46,2,start,vigild,,human,RuleEngine/People,2b9c55dc.123
+2026-11-26 14:19:09,1,stop,vigild,,motion,,2b9c55dc.122
+2026-11-26 14:17:32,1,start,vigild,,motion,,2b9c55dc.121
+2026-11-26 14:15:55,2,start,vigild,,video_loss,,2b9c55dc.120
+2026-11-26 14:14:18,,start,vigild,,disk_smart,sda: warning: 8 reallocated sectors,2b9c55dc.119
+2026-11-26 14:12:41,,start,vigild,,disk_full,sda1,2b9c55dc.118
+2026-11-26 14:11:04,4,,vigild,,rec_failed,,2b9c55dc.117
+2026-11-26 14:09:27,3,stop,vigild,,offline,online,2b9c55dc.116
+2026-11-26 14:07:50,3,start,vigild,,offline,192.168.1.12: connection refused,2b9c55dc.115
+2026-11-26 14:06:13,2,stop,vigild,,human,,2b9c55dc.114
+2026-11-26 14:04:36,2,start,vigild,,human,RuleEngine/People,2b9c55dc.113
+2026-11-26 14:02:59,1,stop,vigild,,motion,,2b9c55dc.112
+2026-11-26 14:01:22,1,start,vigild,,motion,,2b9c55dc.111
+2026-11-26 13:59:45,2,start,vigild,,video_loss,,2b9c55dc.110
+2026-11-26 13:58:08,,start,vigild,,disk_smart,sda: warning: 8 reallocated sectors,2b9c55dc.109
+2026-11-26 13:56:31,,start,vigild,,disk_full,sda1,2b9c55dc.108
+2026-11-26 13:54:54,4,,vigild,,rec_failed,,2b9c55dc.107
+2026-11-26 13:53:17,3,stop,vigild,,offline,online,2b9c55dc.106
+2026-11-26 13:51:40,3,start,vigild,,offline,192.168.1.12: connection refused,2b9c55dc.105
+2026-11-26 13:50:03,2,stop,vigild,,human,,2b9c55dc.104
+2026-11-26 13:48:26,2,start,vigild,,human,RuleEngine/People,2b9c55dc.103
+2026-11-26 13:46:49,1,stop,vigild,,motion,,2b9c55dc.102
+2026-11-26 13:45:12,1,start,vigild,,motion,,2b9c55dc.101
+2026-11-26 13:43:35,2,start,vigild,,video_loss,,2b9c55dc.100
+2026-11-26 13:41:58,,start,vigild,,disk_smart,sda: warning: 8 reallocated sectors,2b9c55dc.99
+2026-11-26 13:40:21,,start,vigild,,disk_full,sda1,2b9c55dc.98
+2026-11-26 13:38:44,4,,vigild,,rec_failed,,2b9c55dc.97
+2026-11-26 13:37:07,3,stop,vigild,,offline,online,2b9c55dc.96
+2026-11-26 13:35:30,3,start,vigild,,offline,192.168.1.12: connection refused,2b9c55dc.95
+2026-11-26 13:33:53,2,stop,vigild,,human,,2b9c55dc.94
+2026-11-26 13:32:16,2,start,vigild,,human,RuleEngine/People,2b9c55dc.93
+2026-11-26 13:30:39,1,stop,vigild,,motion,,2b9c55dc.92
+2026-11-26 13:29:02,1,start,vigild,,motion,,2b9c55dc.91
+2026-11-26 13:27:25,2,start,vigild,,video_loss,,2b9c55dc.90
+2026-11-26 13:25:48,,start,vigild,,disk_smart,sda: warning: 8 reallocated sectors,2b9c55dc.89
+2026-11-26 13:24:11,,start,vigild,,disk_full,sda1,2b9c55dc.88
+2026-11-26 13:22:34,4,,vigild,,rec_failed,,2b9c55dc.87
+2026-11-26 13:20:57,3,stop,vigild,,offline,online,2b9c55dc.86
+2026-11-26 13:19:20,3,start,vigild,,offline,192.168.1.12: connection refused,2b9c55dc.85
+2026-11-26 13:17:43,2,stop,vigild,,human,,2b9c55dc.84
+2026-11-26 13:16:06,2,start,vigild,,human,RuleEngine/People,2b9c55dc.83
+2026-11-26 13:14:29,1,stop,vigild,,motion,,2b9c55dc.82
+2026-11-26 13:12:52,1,start,vigild,,motion,,2b9c55dc.81
+2026-11-26 13:11:15,2,start,vigild,,video_loss,,2b9c55dc.80
+2026-11-26 13:09:38,,start,vigild,,disk_smart,sda: warning: 8 reallocated sectors,2b9c55dc.79
+2026-11-26 13:08:01,,start,vigild,,disk_full,sda1,2b9c55dc.78
+2026-11-26 13:06:24,4,,vigild,,rec_failed,,2b9c55dc.77
+2026-11-26 13:04:47,3,stop,vigild,,offline,online,2b9c55dc.76
+2026-11-26 13:03:10,3,start,vigild,,offline,192.168.1.12: connection refused,2b9c55dc.75
+2026-11-26 13:01:33,2,stop,vigild,,human,,2b9c55dc.74
+2026-11-26 12:59:56,2,start,vigild,,human,RuleEngine/People,2b9c55dc.73
+2026-11-26 12:58:19,1,stop,vigild,,motion,,2b9c55dc.72
+2026-11-26 12:56:42,1,start,vigild,,motion,,2b9c55dc.71
+2026-11-26 12:55:05,2,start,vigild,,video_loss,,2b9c55dc.70
+2026-11-26 12:53:28,,start,vigild,,disk_smart,sda: warning: 8 reallocated sectors,2b9c55dc.69
+2026-11-26 12:51:51,,start,vigild,,disk_full,sda1,2b9c55dc.68
+2026-11-26 12:50:14,4,,vigild,,rec_failed,,2b9c55dc.67
+2026-11-26 12:48:37,3,stop,vigild,,offline,online,2b9c55dc.66
+2026-11-26 12:47:00,3,start,vigild,,offline,192.168.1.12: connection refused,2b9c55dc.65
+2026-11-26 12:45:23,2,stop,vigild,,human,,2b9c55dc.64
+2026-11-26 12:43:46,2,start,vigild,,human,RuleEngine/People,2b9c55dc.63
+2026-11-26 12:42:09,1,stop,vigild,,motion,,2b9c55dc.62
+2026-11-26 12:40:32,1,start,vigild,,motion,,2b9c55dc.61
+2026-11-26 12:38:55,2,start,vigild,,video_loss,,2b9c55dc.60
+2026-11-26 12:37:18,,start,vigild,,disk_smart,sda: warning: 8 reallocated sectors,2b9c55dc.59
+2026-11-26 12:35:41,,start,vigild,,disk_full,sda1,2b9c55dc.58
+2026-11-26 12:34:04,4,,vigild,,rec_failed,,2b9c55dc.57
+2026-11-26 12:32:27,3,stop,vigild,,offline,online,2b9c55dc.56
+2026-11-26 12:30:50,3,start,vigild,,offline,192.168.1.12: connection refused,2b9c55dc.55
+2026-11-26 12:29:13,2,stop,vigild,,human,,2b9c55dc.54
+2026-11-26 12:27:36,2,start,vigild,,human,RuleEngine/People,2b9c55dc.53
+2026-11-26 12:25:59,1,stop,vigild,,motion,,2b9c55dc.52
+2026-11-26 12:24:22,1,start,vigild,,motion,,2b9c55dc.51
+2026-11-26 12:22:45,2,start,vigild,,video_loss,,2b9c55dc.50
+2026-11-26 12:21:08,,start,vigild,,disk_smart,sda: warning: 8 reallocated sectors,2b9c55dc.49
+2026-11-26 12:19:31,,start,vigild,,disk_full,sda1,2b9c55dc.48
+2026-11-26 12:17:54,4,,vigild,,rec_failed,,2b9c55dc.47
+2026-11-26 12:16:17,3,stop,vigild,,offline,online,2b9c55dc.46
+2026-11-26 12:14:40,3,start,vigild,,offline,192.168.1.12: connection refused,2b9c55dc.45
+2026-11-26 12:13:03,2,stop,vigild,,human,,2b9c55dc.44
+2026-11-26 12:11:26,2,start,vigild,,human,RuleEngine/People,2b9c55dc.43
+2026-11-26 12:09:49,1,stop,vigild,,motion,,2b9c55dc.42
+2026-11-26 12:08:12,1,start,vigild,,motion,,2b9c55dc.41
+2026-11-26 12:06:35,2,start,vigild,,video_loss,,2b9c55dc.40
+2026-11-26 12:04:58,,start,vigild,,disk_smart,sda: warning: 8 reallocated sectors,2b9c55dc.39
+2026-11-26 12:03:21,,start,vigild,,disk_full,sda1,2b9c55dc.38
+2026-11-26 12:01:44,4,,vigild,,rec_failed,,2b9c55dc.37
+2026-11-26 12:00:07,3,stop,vigild,,offline,online,2b9c55dc.36
+2026-11-26 11:58:30,3,start,vigild,,offline,192.168.1.12: connection refused,2b9c55dc.35
+2026-11-26 11:56:53,2,stop,vigild,,human,,2b9c55dc.34
+2026-11-26 11:55:16,2,start,vigild,,human,RuleEngine/People,2b9c55dc.33
+2026-11-26 11:53:39,1,stop,vigild,,motion,,2b9c55dc.32
+2026-11-26 11:52:02,1,start,vigild,,motion,,2b9c55dc.31
+2026-11-26 11:50:25,2,start,vigild,,video_loss,,2b9c55dc.30
+2026-11-26 11:48:48,,start,vigild,,disk_smart,sda: warning: 8 reallocated sectors,2b9c55dc.29
+2026-11-26 11:47:11,,start,vigild,,disk_full,sda1,2b9c55dc.28
+2026-11-26 11:45:34,4,,vigild,,rec_failed,,2b9c55dc.27
+2026-11-26 11:43:57,3,stop,vigild,,offline,online,2b9c55dc.26
+2026-11-26 11:42:20,3,start,vigild,,offline,192.168.1.12: connection refused,2b9c55dc.25
+2026-11-26 11:40:43,2,stop,vigild,,human,,2b9c55dc.24
+2026-11-26 11:39:06,2,start,vigild,,human,RuleEngine/People,2b9c55dc.23
+2026-11-26 11:37:29,1,stop,vigild,,motion,,2b9c55dc.22
+2026-11-26 11:35:52,1,start,vigild,,motion,,2b9c55dc.21
+2026-11-26 11:34:15,2,start,vigild,,video_loss,,2b9c55dc.20
+2026-11-26 11:32:38,,start,vigild,,disk_smart,sda: warning: 8 reallocated sectors,2b9c55dc.19
+2026-11-26 11:31:01,,start,vigild,,disk_full,sda1,2b9c55dc.18
+2026-11-26 11:29:24,4,,vigild,,rec_failed,,2b9c55dc.17
+2026-11-26 11:27:47,3,stop,vigild,,offline,online,2b9c55dc.16
+2026-11-26 11:26:10,3,start,vigild,,offline,192.168.1.12: connection refused,2b9c55dc.15
+2026-11-26 11:24:33,2,stop,vigild,,human,,2b9c55dc.14
+2026-11-26 11:22:56,2,start,vigild,,human,RuleEngine/People,2b9c55dc.13
+2026-11-26 11:21:19,1,stop,vigild,,motion,,2b9c55dc.12
+2026-11-26 11:19:42,1,start,vigild,,motion,,2b9c55dc.11
+2026-11-26 11:18:05,2,start,vigild,,video_loss,,2b9c55dc.10
+2026-11-26 11:16:28,,start,vigild,,disk_smart,sda: warning: 8 reallocated sectors,2b9c55dc.9
+2026-11-26 11:14:51,,start,vigild,,disk_full,sda1,2b9c55dc.8
+2026-11-26 11:13:14,4,,vigild,,rec_failed,,2b9c55dc.7
+2026-11-26 11:11:37,3,stop,vigild,,offline,online,2b9c55dc.6
+2026-11-26 11:10:00,3,start,vigild,,offline,192.168.1.12: connection refused,2b9c55dc.5
+2026-11-26 11:08:23,2,stop,vigild,,human,,2b9c55dc.4
+2026-11-26 11:06:46,2,start,vigild,,human,RuleEngine/People,2b9c55dc.3
+2026-11-26 11:05:09,1,stop,vigild,,motion,,2b9c55dc.2
+2026-11-26 11:03:32,1,start,vigild,,motion,,2b9c55dc.1

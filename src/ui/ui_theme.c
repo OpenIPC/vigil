@@ -238,41 +238,69 @@ lv_obj_t *ui_icon(lv_obj_t *parent, const lv_image_dsc_t *img, uint32_t rgb)
 
 /* ---- text over the video ------------------------------------------------------------- */
 
-/* Enough for the four sizes at two UI sizes (before and after a change). */
-#define HARD_FONTS 8
+/* Enough for the four sizes at two UI sizes (before and after a change),
+ * each plain and with equal digits (a clock), at both cuts. */
+#define HARD_FONTS 32
 static struct {
     const lv_font_t *base;
     lv_font_t        font;
+    uint8_t          cut;
 } g_hard[HARD_FONTS];
 
 /* Above this a glyph pixel is drawn, fully: 4-bpp anti-aliasing levels
  * cut at a little under half keep the strokes as thick as they look. */
 #define HARD_CUT 0x70
+/* Every pixel the glyph touches: an outline made of it covers all of the
+ * soft glyph's edge, which is then drawn on it. */
+#define OUTLINE_CUT 0x01
+
+static int hard_find(const lv_font_t *font)
+{
+    for (int i = 0; i < HARD_FONTS && g_hard[i].base; ++i)
+        if (&g_hard[i].font == font) return i;
+    return -1;
+}
+
+/* The base's description of the glyph (a font of equal digits finds its
+ * own tables by its address), then this font's bitmap for it. */
+static bool hard_glyph_dsc(const lv_font_t *font, lv_font_glyph_dsc_t *g, uint32_t letter, uint32_t next)
+{
+    int i = hard_find(font);
+    if (i < 0 || !g_hard[i].base->get_glyph_dsc(g_hard[i].base, g, letter, next)) return false;
+    g->resolved_font = font;
+    return true;
+}
 
 static const void *hard_bitmap(lv_font_glyph_dsc_t *g, lv_draw_buf_t *buf)
 {
+    int i = hard_find(g->resolved_font);
+    uint8_t cut = i >= 0 ? g_hard[i].cut : HARD_CUT;
     /* fmt_txt fills `buf` with A8 (whatever the font's bpp) and returns it. */
     lv_draw_buf_t *out = (lv_draw_buf_t *)lv_font_get_bitmap_fmt_txt(g, buf);
     if (!out) return NULL;
     uint32_t stride = out->header.stride;
     uint8_t *p = out->data;
     for (uint32_t y = 0; y < g->box_h; ++y)
-        for (uint32_t x = 0; x < g->box_w; ++x) p[y * stride + x] = p[y * stride + x] >= HARD_CUT ? 0xFF : 0;
+        for (uint32_t x = 0; x < g->box_w; ++x) p[y * stride + x] = p[y * stride + x] >= cut ? 0xFF : 0;
     return out;
 }
 
-const lv_font_t *ui_hard_font(const lv_font_t *base)
+static const lv_font_t *hard_font(const lv_font_t *base, uint8_t cut)
 {
     int i;
     for (i = 0; i < HARD_FONTS && g_hard[i].base; ++i)
-        if (g_hard[i].base == base) return &g_hard[i].font;
+        if (g_hard[i].base == base && g_hard[i].cut == cut) return &g_hard[i].font;
     if (i == HARD_FONTS) return base;
     g_hard[i].base = base;
+    g_hard[i].cut = cut;
     g_hard[i].font = *base;
+    g_hard[i].font.get_glyph_dsc = hard_glyph_dsc;
     g_hard[i].font.get_glyph_bitmap = hard_bitmap;
     g_hard[i].font.fallback = NULL;
     return &g_hard[i].font;
 }
+
+const lv_font_t *ui_hard_font(const lv_font_t *base) { return hard_font(base, HARD_CUT); }
 
 /* Digits of equal width (tabular figures), for a clock: Montserrat's are
  * proportional ("1" narrower than "8"), so a clock that changes every
@@ -293,8 +321,11 @@ static bool tnum_glyph_dsc(const lv_font_t *font, lv_font_glyph_dsc_t *g, uint32
     int i;
     for (i = 0; i < TNUM_FONTS && &g_tnum[i].font != font; ++i) {}
     if (i == TNUM_FONTS) return false;
-    /* The base's own description of the glyph, from the copy's tables. */
-    if (!g_tnum[i].base->get_glyph_dsc(font, g, letter, next)) return false;
+    /* The base's own description of the glyph, asked of the base itself (a
+     * hard font finds its own settings by its address), with no next
+     * letter: nothing here is kerned. */
+    (void)next;
+    if (!g_tnum[i].base->get_glyph_dsc(g_tnum[i].base, g, letter, 0)) return false;
     if (letter >= '0' && letter <= '9' && g->adv_w < g_tnum[i].adv) {
         g->ofs_x += (int16_t)((g_tnum[i].adv - g->adv_w) / 2);
         g->adv_w = g_tnum[i].adv;
@@ -329,7 +360,10 @@ void ui_tnum(lv_obj_t *label)
 
 /* Eight dark copies a pixel away in each direction, drawn before the
  * label draws its text: one object, not nine (64 tiles of them would not
- * fit LVGL's heap). */
+ * fit LVGL's heap). The copies are hard-edged (they stand on the colour
+ * key, which a soft edge would blend into a visible fringe) and take every
+ * pixel the glyph touches, so the label's own text, anti-aliased, blends
+ * its edges into them and never into the key. */
 static const signed char k_around[8][2] = { { -1, -1 }, { 0, -1 }, { 1, -1 }, { -1, 0 },
                                             { 1, 0 },   { -1, 1 }, { 0, 1 },  { 1, 1 } };
 
@@ -342,6 +376,7 @@ static void outline_draw_cb(lv_event_t *e)
     lv_draw_label_dsc_t d;
     lv_draw_label_dsc_init(&d);
     lv_obj_init_draw_label_dsc(l, LV_PART_MAIN, &d);
+    d.font = hard_font(d.font, OUTLINE_CUT);
     d.color = UI_C(OUTLINE);
     d.text = text;
     if (lv_label_get_long_mode(l) == LV_LABEL_LONG_WRAP) d.flag |= LV_TEXT_FLAG_NONE;
@@ -375,7 +410,8 @@ lv_obj_t *ui_osd_text(lv_obj_t *parent, const lv_font_t *font, uint32_t rgb, ui_
         lv_obj_set_style_text_font(l, font, 0);
         return l;
     }
-    lv_obj_set_style_text_font(l, ui_hard_font(font), 0);
+    /* Outlined: soft text on its outline (outline_draw_cb); alone: hard. */
+    lv_obj_set_style_text_font(l, bg == UI_OSD_OUTLINE ? font : ui_hard_font(font), 0);
     if (bg == UI_OSD_OUTLINE) {
         lv_obj_add_event_cb(l, outline_draw_cb, LV_EVENT_DRAW_MAIN_BEGIN, NULL);
         lv_obj_add_event_cb(l, outline_ext_cb, LV_EVENT_REFR_EXT_DRAW_SIZE, NULL);
