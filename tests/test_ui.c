@@ -6584,7 +6584,7 @@ static void test_clock_digits(void)
     static const char *const k_bg[] = { "outline", "none", "box" };
     static const char *const k_size[] = { "small", "xlarge" };
     time_t now0 = g_now;
-    int moved = 0, n = 0;
+    int moved = 0, n = 0, blank = 0;
     for (size_t p = 0; p < sizeof k_pos / sizeof *k_pos; ++p)
         for (size_t b = 0; b < sizeof k_bg / sizeof *k_bg; ++b)
             for (size_t z = 0; z < sizeof k_size / sizeof *k_size; ++z) {
@@ -6601,6 +6601,18 @@ static void test_clock_digits(void)
                     lv_obj_t *clk = clock_now();
                     ok &= clk != NULL;
                     if (clk) lv_obj_get_coords(clk, &a[i]);
+                    /* every character a glyph of the clock's font (a failed lookup
+                     * draws an empty box where the digit should be) */
+                    const char *txt = clk ? lv_label_get_text(clk) : "";
+                    for (const char *c = txt; clk && *c; ++c) {
+                        lv_font_glyph_dsc_t g;
+                        if (*c != ' ' && !lv_font_get_glyph_dsc(lv_obj_get_style_text_font(clk, LV_PART_MAIN), &g,
+                                                               (uint32_t)(unsigned char)*c, 0)) {
+                            ++blank;
+                            fprintf(stderr, "%s %s %s: no glyph for '%c'\n", k_pos[p], k_bg[b], k_size[z], *c);
+                            break;
+                        }
+                    }
                 }
                 ++n;
                 if (!ok || memcmp(&a[0], &a[1], sizeof a[0])) {
@@ -6610,6 +6622,7 @@ static void test_clock_digits(void)
                 }
             }
     CHECK(!moved, "the clock stays put as its digits change (%d of %d moved)", moved, n);
+    CHECK(!blank, "the clock's characters have glyphs with every background (%d without)", blank);
     /* ... where Montserrat's own digits would not. */
     g_now = k_t[0];
     ui_app_refresh();

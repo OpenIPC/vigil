@@ -85,8 +85,18 @@ static int fb_open(unsigned w, unsigned h)
     g_fb = NULL;
     if (hi_display_fb_set_mode(g_fd, w, h) < 0) return -1;
     struct fb_fix_screeninfo fi;
-    if (ioctl(g_fd, FBIOGET_FSCREENINFO, &fi) < 0) {
+    struct fb_var_screeninfo vi;
+    if (ioctl(g_fd, FBIOGET_FSCREENINFO, &fi) < 0 || ioctl(g_fd, FBIOGET_VSCREENINFO, &vi) < 0) {
         perror("FBIOGET_FSCREENINFO");
+        return -1;
+    }
+    /* What hifb really runs at: everything here writes w x h, so a
+     * framebuffer that is smaller (hi3520dv200's RGB565 layer is left at
+     * its own size) is not used. */
+    if (vi.xres < w || vi.yres < h || vi.bits_per_pixel != HI_DISPLAY_FB_BPP || fi.line_length < w * PX ||
+        (size_t)fi.line_length * h > fi.smem_len) {
+        fprintf(stderr, "hifb: the framebuffer is %ux%u %ubpp (%u bytes a line, %u in all), not %ux%u %dbpp\n",
+                vi.xres, vi.yres, vi.bits_per_pixel, fi.line_length, fi.smem_len, w, h, HI_DISPLAY_FB_BPP);
         return -1;
     }
     g_pitch = fi.line_length;

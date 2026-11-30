@@ -321,8 +321,11 @@ static bool tnum_glyph_dsc(const lv_font_t *font, lv_font_glyph_dsc_t *g, uint32
     int i;
     for (i = 0; i < TNUM_FONTS && &g_tnum[i].font != font; ++i) {}
     if (i == TNUM_FONTS) return false;
-    /* The base's own description of the glyph, from the copy's tables. */
-    if (!g_tnum[i].base->get_glyph_dsc(font, g, letter, next)) return false;
+    /* The base's own description of the glyph, asked of the base itself (a
+     * hard font finds its own settings by its address), with no next
+     * letter: nothing here is kerned. */
+    (void)next;
+    if (!g_tnum[i].base->get_glyph_dsc(g_tnum[i].base, g, letter, 0)) return false;
     if (letter >= '0' && letter <= '9' && g->adv_w < g_tnum[i].adv) {
         g->ofs_x += (int16_t)((g_tnum[i].adv - g->adv_w) / 2);
         g->adv_w = g_tnum[i].adv;
