@@ -1,6 +1,0 @@
-# vigil recording pool: the recorder that writes here (docs/recording.md)
-pool e7d1d3babcaadad7
-owner test
-host testhost
-chunk_mb 2
-chunks 32
