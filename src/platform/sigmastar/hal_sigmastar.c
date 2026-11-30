@@ -177,6 +177,7 @@ static struct {
     unsigned         port_w, port_h;
     struct timespec  port_checked, switched;
     int              veil;          /* settling: until its picture has its size */
+    unsigned         veil_gen;      /* counts veils started: a check settles only its own */
     struct timespec  veil_at, veil_checked;
     struct {                        /* a decoder taking over, not on screen yet */
         int              on;
@@ -507,6 +508,7 @@ static void veil(int ch)
     if (g_ch[ch].codec == VG_CODEC_NONE || !g_ch[ch].tile.w) return;
     if (!g_ch[ch].veil) {
         g_ch[ch].veil = 1;
+        ++g_ch[ch].veil_gen;
         clock_gettime(CLOCK_MONOTONIC, &g_ch[ch].veil_at);
     }
 }
@@ -1247,13 +1249,20 @@ static void dec_reopen_larger(int ch)
 static void veil_check(int ch)
 {
     clock_gettime(CLOCK_MONOTONIC, &g_ch[ch].veil_checked);
+    /* The veil this check is about: the display is read unlocked, and
+     * meanwhile that veil may end and another start (a new port, then a
+     * tile of another size), which this sample says nothing about. */
+    pthread_mutex_lock(&g_lock);
+    int on = g_ch[ch].veil;
+    unsigned gen = g_ch[ch].veil_gen;
     long t = ms_since(&g_ch[ch].veil_at);
-    if (t < VEIL_MIN_MS) return;
+    pthread_mutex_unlock(&g_lock);
+    if (!on || t < VEIL_MIN_MS) return;
     unsigned w = 0, h = 0;
     int got = disp_recv_size(ch, &w, &h) == 0;
     pthread_mutex_lock(&g_lock);
     int ready = !g_ch[ch].nx.on && !g_ch[ch].port_wait && got && w == g_ch[ch].src_w && h == g_ch[ch].src_h;
-    if (g_ch[ch].veil && (ready || t >= VEIL_MAX_MS)) {
+    if (g_ch[ch].veil && g_ch[ch].veil_gen == gen && (ready || t >= VEIL_MAX_MS)) {
         g_ch[ch].veil = 0;
         fprintf(stderr, "sigmastar: decoder %d: settled %ld ms after the change%s\n", ch, t,
                 ready ? "" : ", without a picture of its size");
