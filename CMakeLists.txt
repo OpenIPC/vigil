@@ -212,6 +212,7 @@ add_library(vigil_sys STATIC
   src/sys/sys_fwup.c
   src/sys/sys_log.c
   src/sys/sys_nas.c
+  src/sys/sys_raid.c
   src/sys/sys_scan.c
   src/sys/sys_smart.c
   src/sys/sys_stat.c
