@@ -62,6 +62,7 @@ set(_hi ${CMAKE_SOURCE_DIR}/src/platform/hisilicon)
 set(VIGIL_PLATFORM_SOURCES
   ${_hi}/common/hi_display.c
   ${_hi}/common/hal_ui_hifb.c
+  ${_hi}/common/hi_pic.c
   ${_hi}/hi3536dv100/hal_hi3536dv100.c)
 set(VIGIL_PLATFORM_INCLUDES ${_inc} ${_hi}/common)
 set(VIGIL_PLATFORM_DEFS VG_HI3536DV100)

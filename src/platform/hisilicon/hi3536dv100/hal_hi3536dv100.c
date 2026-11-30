@@ -40,6 +40,10 @@
  * which the HDMI transmitter takes over I2S; HI_MPI_AO_SetVolume is the
  * volume.
  *
+ * The zero channel and snapshots read each tile's picture from its VO
+ * channel (HI_MPI_VO_GetChnFrame: the picture VPSS scaled for it), only
+ * when asked: nothing is kept aside while no viewer is connected.
+ *
  * Revision-2 Hi3536DV100 chips (SC_SYSID0 0x12050EE0 bits 31:24 = 2) need a
  * vdec.ko whose chip-revision check is bypassed: the stock SDK module reads
  * 0x12060024 and silently refuses frames when the value is above 1.
@@ -75,6 +79,7 @@
 #include "hal_display.h"
 #include "hal_audio.h"
 #include "hi_display.h"
+#include "hi_pic.h"
 
 #define MAX_CH             4        /* quad view */
 /* Pictures per decoder beyond its reference frames: the one being decoded
@@ -238,6 +243,27 @@ static int zoom_geom(int ch, vg_rect_t *win, vg_rect_t *crop)
     return aspect_zoom(&g_ch[ch].tile, &w, &c, &g_ch[ch].zoom, 4, win, crop);
 }
 
+/* How VO channel ch places its picture, and where that puts it (relative
+ * to the channel's rectangle; under ASPECT_RATIO_AUTO VO's own fit at the
+ * picture's shape, which the zero channel follows). Locked. */
+static ASPECT_RATIO_E chn_video(int ch, vg_rect_t *r)
+{
+    vg_ratio_t a = g_ch[ch].asp.w ? g_ch[ch].asp : (vg_ratio_t){ g_ch[ch].pic_w, g_ch[ch].pic_h };
+    vg_rect_t zw, zc;
+    *r = g_ch[ch].tile;
+    if (zoom_geom(ch, &zw, &zc)) {
+        *r = zw;
+        return zw.w == g_ch[ch].tile.w && zw.h == g_ch[ch].tile.h ? ASPECT_RATIO_NONE : ASPECT_RATIO_MANUAL;
+    }
+    if (!g_ch[ch].asp_set || (g_ch[ch].how == VG_ASPECT_FIT && !a.w)) {
+        if (g_ch[ch].pic_w) *r = aspect_fit(&g_ch[ch].tile, (vg_ratio_t){ g_ch[ch].pic_w, g_ch[ch].pic_h }, 2);
+        return ASPECT_RATIO_AUTO;
+    }
+    if (g_ch[ch].how != VG_ASPECT_FIT) return ASPECT_RATIO_NONE;   /* stretched, or the crop over the tile */
+    *r = aspect_fit(&g_ch[ch].tile, a, 2);
+    return ASPECT_RATIO_MANUAL;
+}
+
 /* The picture's place in VO channel ch: stVideoRect is relative to the
  * channel's rectangle. */
 static void chn_aspect(int ch)
@@ -245,22 +271,9 @@ static void chn_aspect(int ch)
     VO_CHN_PARAM_S vp;
     if (HI_MPI_VO_GetChnParam(HI_DISPLAY_VO_LAYER, ch, &vp) != HI_SUCCESS) return;
     vp.stAspectRatio.u32BgColor = 0x000000;
-    vg_ratio_t a = g_ch[ch].asp.w ? g_ch[ch].asp : (vg_ratio_t){ g_ch[ch].pic_w, g_ch[ch].pic_h };
-    vg_rect_t zw, zc;
-    if (zoom_geom(ch, &zw, &zc)) {
-        int all = zw.w == g_ch[ch].tile.w && zw.h == g_ch[ch].tile.h;
-        vp.stAspectRatio.enMode = all ? ASPECT_RATIO_NONE : ASPECT_RATIO_MANUAL;
-        vp.stAspectRatio.stVideoRect.s32X = zw.x;
-        vp.stAspectRatio.stVideoRect.s32Y = zw.y;
-        vp.stAspectRatio.stVideoRect.u32Width = (HI_U32)zw.w;
-        vp.stAspectRatio.stVideoRect.u32Height = (HI_U32)zw.h;
-    } else if (!g_ch[ch].asp_set || (g_ch[ch].how == VG_ASPECT_FIT && !a.w)) {
-        vp.stAspectRatio.enMode = ASPECT_RATIO_AUTO;
-    } else if (g_ch[ch].how != VG_ASPECT_FIT) {
-        vp.stAspectRatio.enMode = ASPECT_RATIO_NONE;  /* stretched, or the crop over the tile */
-    } else {
-        vg_rect_t w = aspect_fit(&g_ch[ch].tile, a, 2);
-        vp.stAspectRatio.enMode = ASPECT_RATIO_MANUAL;
+    vg_rect_t w;
+    vp.stAspectRatio.enMode = chn_video(ch, &w);
+    if (vp.stAspectRatio.enMode == ASPECT_RATIO_MANUAL) {
         vp.stAspectRatio.stVideoRect.s32X = w.x;
         vp.stAspectRatio.stVideoRect.s32Y = w.y;
         vp.stAspectRatio.stVideoRect.u32Width = (HI_U32)w.w;
@@ -642,10 +655,157 @@ int hal_display_set_mode(const vg_mode_t *m)
     return rc;
 }
 
-/* No picture to read back: the zero channel shows the UI over black. */
-void hal_display_grab_keep(int on) { (void)on; }
-int  hal_display_grab(const hal_pic_t *pic) { (void)pic; return -1; }
-int  hal_display_still(int ch, hal_pic_t *pic, int timeout_ms) { (void)ch; (void)pic; (void)timeout_ms; return -1; }
+/*
+ * The zero channel's video and snapshots. VO composes its channels into
+ * the output as it scans it out (one region per channel, read straight
+ * from VPSS's pictures): there is no composed picture to read, and VO's
+ * write-back (WBC, behind HI_MPI_VO_GetScreenFrame) would cost a
+ * picture's worth of memory traffic every frame. What VO shows in a
+ * channel can be had at any time, though: HI_MPI_VO_GetChnFrame lends the
+ * picture on screen, which VPSS has already scaled (and cropped, in fill
+ * or under a zoom) for the channel's rectangle. So each tile's picture is
+ * borrowed, mapped, scaled into the screen where VO shows it (chn_video,
+ * mapped back through the margins) and handed back at once; nothing is
+ * kept and nothing changes in the video path, so with no viewer it costs
+ * nothing. The pictures are linear semi-planar 4:2:0 (VO takes nothing
+ * compressed unless its layer is told to, hi_display.c never does); any
+ * other is logged once and the tile left black.
+ */
+static int g_grab;                                  /* hal_display_grab_keep: on */
+static pthread_mutex_t g_grab_lock = PTHREAD_MUTEX_INITIALIZER;
+
+void hal_display_grab_keep(int on)
+{
+    pthread_mutex_lock(&g_grab_lock);
+    g_grab = on != 0;
+    pthread_mutex_unlock(&g_grab_lock);
+}
+
+/* VO channel ch's picture on screen, borrowed for at most timeout_ms
+ * (0: what is there now): 0 with *f set (hand it back: chn_unborrow), or
+ * -1 (no picture, or one this code cannot read: logged once). */
+static int chn_borrow(int ch, VIDEO_FRAME_INFO_S *f, int timeout_ms)
+{
+    memset(f, 0, sizeof *f);
+    if (HI_MPI_VO_GetChnFrame(HI_DISPLAY_VO_LAYER, ch, f, timeout_ms) != HI_SUCCESS) return -1;
+    const VIDEO_FRAME_S *v = &f->stVFrame;
+    static int told;
+    if (v->enPixelFormat != PIXEL_FORMAT_YUV_SEMIPLANAR_420 || v->enVideoFormat != VIDEO_FORMAT_LINEAR ||
+        v->enCompressMode != COMPRESS_MODE_NONE || !v->u32PhyAddr[0] || !v->u32PhyAddr[1] || v->u32Width < 2 ||
+        v->u32Height < 2 || v->u32Stride[0] < v->u32Width || v->u32Stride[1] < v->u32Width) {
+        if (!told++)
+            fprintf(stderr, "hi3536dv100: VO channel %d shows a picture of format %d, layout %d, compression %d "
+                    "(%ux%u): not linear semi-planar 4:2:0, its tile stays black in the zero channel\n", ch,
+                    v->enPixelFormat, v->enVideoFormat, v->enCompressMode, v->u32Width, v->u32Height);
+        HI_MPI_VO_ReleaseChnFrame(HI_DISPLAY_VO_LAYER, ch, f);
+        return -1;
+    }
+    return 0;
+}
+
+/* The borrowed picture's planes mapped (cached, then invalidated: VPSS
+ * wrote them behind the CPU): 0, or -1 with nothing mapped. */
+typedef struct {
+    hi_sp420_t p;
+    void      *my, *mc;
+    HI_U32     ly, lc;
+} chn_map_t;
+
+static int chn_map(const VIDEO_FRAME_INFO_S *f, chn_map_t *m)
+{
+    const VIDEO_FRAME_S *v = &f->stVFrame;
+    unsigned w = v->u32Width & ~1u, h = v->u32Height & ~1u;
+    memset(m, 0, sizeof *m);
+    m->ly = v->u32Stride[0] * h;
+    m->lc = v->u32Stride[1] * (h / 2);
+    m->my = HI_MPI_SYS_MmapCache(v->u32PhyAddr[0], m->ly);
+    m->mc = m->my ? HI_MPI_SYS_MmapCache(v->u32PhyAddr[1], m->lc) : NULL;
+    if (!m->my || !m->mc) {
+        if (m->my) HI_MPI_SYS_Munmap(m->my, m->ly);
+        static int told;
+        if (!told++) fprintf(stderr, "hi3536dv100: zero channel: HI_MPI_SYS_MmapCache failed\n");
+        return -1;
+    }
+    HI_MPI_SYS_MflushCache(v->u32PhyAddr[0], m->my, m->ly);
+    HI_MPI_SYS_MflushCache(v->u32PhyAddr[1], m->mc, m->lc);
+    m->p = (hi_sp420_t){ m->my, m->mc, w, h, v->u32Stride[0], v->u32Stride[1] };
+    return 0;
+}
+
+static void chn_unmap(chn_map_t *m)
+{
+    HI_MPI_SYS_Munmap(m->my, m->ly);
+    HI_MPI_SYS_Munmap(m->mc, m->lc);
+}
+
+int hal_display_grab(const hal_pic_t *pic)
+{
+    vg_rect_t t[MAX_CH];
+    pthread_mutex_lock(&g_lock);
+    for (int ch = 0; ch < MAX_CH; ++ch) {
+        t[ch] = (vg_rect_t){ 0, 0, 0, 0 };
+        if (!g_ch[ch].vo_up || g_ch[ch].codec == VG_CODEC_NONE || g_mode < 0) continue;
+        vg_rect_t v;
+        chn_video(ch, &v);
+        v.x += g_ch[ch].out.x;
+        v.y += g_ch[ch].out.y;
+        t[ch] = hi_pic_screen_rect(&v, &g_inner, pic->w, pic->h);
+    }
+    pthread_mutex_unlock(&g_lock);
+    pthread_mutex_lock(&g_grab_lock);
+    int on = g_grab;
+    unsigned char *row = NULL;
+    size_t row_len = 0;
+    for (int ch = 0; ch < MAX_CH && on; ++ch) {
+        VIDEO_FRAME_INFO_S f;
+        chn_map_t m;
+        if (!t[ch].w || chn_borrow(ch, &f, 0) < 0) continue;
+        if (chn_map(&f, &m) == 0) {
+            size_t need = m.p.ys > m.p.cs ? m.p.ys : m.p.cs;
+            if (need > row_len) {
+                free(row);
+                row = malloc(need);
+                row_len = row ? need : 0;
+            }
+            if (row) hi_pic_draw(pic, &t[ch], &m.p, row);
+            chn_unmap(&m);
+        }
+        HI_MPI_VO_ReleaseChnFrame(HI_DISPLAY_VO_LAYER, ch, &f);
+    }
+    pthread_mutex_unlock(&g_grab_lock);
+    free(row);
+    return on ? 0 : -1;
+}
+
+/* A snapshot's picture: VO's, as the zero channel borrows it, at the size
+ * VPSS scales it to for the tile. A channel off the screen has no VO
+ * channel to read (and with dec_shown_only 0 still a decoder, whose
+ * pictures VPSS only scales for VO). */
+int hal_display_still(int ch, hal_pic_t *pic, int timeout_ms)
+{
+    if (ch < 0 || ch >= MAX_CH) return -1;
+    pthread_mutex_lock(&g_lock);
+    int on = g_ch[ch].vo_up && g_ch[ch].codec != VG_CODEC_NONE;
+    pthread_mutex_unlock(&g_lock);
+    if (!on) return -1;
+    VIDEO_FRAME_INFO_S f;
+    chn_map_t m;
+    struct timespec t0, t;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    for (;;) {
+        if (chn_borrow(ch, &f, 0) == 0) break;
+        clock_gettime(CLOCK_MONOTONIC, &t);
+        if ((t.tv_sec - t0.tv_sec) * 1000 + (t.tv_nsec - t0.tv_nsec) / 1000000 >= timeout_ms) return -1;
+        nanosleep(&(struct timespec){ 0, 20 * 1000 * 1000 }, NULL);
+    }
+    int rc = -1;
+    if (chn_map(&f, &m) == 0) {
+        rc = hi_pic_copy(&m.p, pic);
+        chn_unmap(&m);
+    }
+    HI_MPI_VO_ReleaseChnFrame(HI_DISPLAY_VO_LAYER, ch, &f);
+    return rc;
+}
 
 /* ---- the output's adjustments: margins, picture, HDMI sound ---------------------------- */
 

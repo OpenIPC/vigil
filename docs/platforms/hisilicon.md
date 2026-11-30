@@ -193,6 +193,36 @@ stereo as one buffer per channel, so the core's interleaved PCM is split.
 The volume is `HI_MPI_AO_SetVolume` (0 muted, 1..100 as (v - 100) / 2 dB),
 as on SigmaStar.
 
+### Zero channel and snapshots
+
+The [zero channel](../api.md#zero-channel) draws the UI from LVGL's own
+pixels (`src/app/kvm.c`) and asks the platform for the video under its
+holes (`hal_display_grab`). VO has no composed picture to read: it mixes
+its channels into the output as it scans it out, one region per channel
+read from VPSS's pictures. Its write-back (`HI_MPI_VO_GetScreenFrame`,
+WBC) would write the whole output to memory every frame. What it does
+have is the picture each channel shows: `HI_MPI_VO_GetChnFrame` lends it,
+already scaled by VPSS to the channel's rectangle (and cropped, in fill
+or under a digital zoom). So for each tile on screen vigild borrows that
+picture, maps it (`HI_MPI_SYS_MmapCache`, then `HI_MPI_SYS_MflushCache`:
+VPSS wrote it behind the CPU's cache), scales it (nearest pixel,
+`hi_pic.c`) into the screen where VO shows it, and hands it back at once.
+Where VO shows it is the channel's rectangle on the output, the picture's
+place in it (`chn_video`: the fitted rectangle, the tile, or VO's own fit
+at the picture's shape while the core has not said), mapped back through
+the margins to the 1280x720 screen. Nothing is kept and the video path
+does not change, so with no viewer connected it costs nothing
+(`hal_display_grab_keep` only lets the reads through). The pictures are
+`PIXEL_FORMAT_YUV_SEMIPLANAR_420` (V before U), linear and uncompressed:
+VO's video layer takes compressed pictures only when told to
+(`HI_MPI_VO_SetVideoLayerCompressAttr`), which vigild never does; any
+other picture is logged once and its tile stays black.
+
+A snapshot taken by the recorder (`hal_display_still`, when the camera
+cannot give one) is the same borrowed picture copied whole, at the size
+VPSS scales it to for its tile; a channel without a tile on screen has
+none.
+
 ### Verified
 
 On a revision-2 Hi3536DV100 NVR running the OpenIPC lite image, with four
