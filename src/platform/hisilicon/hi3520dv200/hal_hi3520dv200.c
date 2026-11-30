@@ -18,6 +18,10 @@
  * picture presets are the device's CSC (HI_MPI_VO_SetDevCSC), which comes
  * after the video and UI layers are mixed. No HDMI sound here yet.
  *
+ * The zero channel and snapshots read the tiles back from VO
+ * (HI_MPI_VO_GetChnFrame), each at its place on the screen
+ * (hal_display_grab, below).
+ *
  * Analog capture (hi_video_pipe.c, venc_reader.c) starts only when a
  * capture:N camera does (hal_cap_start), with its own fixed 2x2 tiles: an
  * NVR without the NVP6114 never runs it. It is not verified on hardware,
@@ -26,6 +30,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include <pthread.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
@@ -51,6 +56,7 @@
 #include "hal_audio.h"
 #include "overscan.h"
 #include "hi_display.h"
+#include "hi_pic.h"
 #include "hi_video_pipe.h"
 #include "venc_reader.h"
 
@@ -588,12 +594,139 @@ int hal_display_set_mode(const vg_mode_t *m)
     return rc;
 }
 
-/* No picture to read back: the zero channel shows the UI over black. */
-void hal_display_grab_keep(int on) { (void)on; }
 /* Pictures change shape at once here. */
 int  hal_display_settling(int ch) { (void)ch; return 0; }
-int  hal_display_grab(const hal_pic_t *pic) { (void)pic; return -1; }
-int  hal_display_still(int ch, hal_pic_t *pic, int timeout_ms) { (void)ch; (void)pic; (void)timeout_ms; return -1; }
+
+/* ---- the zero channel: the video layer read back -------------------------------- */
+
+/*
+ * Each tile is read from its VO channel (HI_MPI_VO_GetChnFrame: the
+ * picture VO shows there, which VPSS has scaled to the channel's
+ * rectangle and cropped for fill or a zoom) and drawn where that
+ * rectangle is on the screen. It is asked for only while the zero
+ * channel has a viewer; otherwise nothing is read, and nothing is set up
+ * for it either (hal_display_grab_keep is a no-op).
+ *
+ * VO's writeback (WBC), the whole video layer in one frame, is not used:
+ * on MPP V2.0.5.1 HI_MPI_VO_SetWbcAttr refuses any size above 720x576
+ * (HI_ERR_VO_ILLEGAL_PARAM for 1280x720 and 1920x1080), which would show a
+ * 1280x720 screen's tiles at half their resolution or less.
+ *
+ * The frames are SP420 with V before U (NV21), drawn by hi_pic.c, as on
+ * hi3536dv100.
+ */
+#define STILL_NAP_MS 20
+
+/* Serialises the readers of VO's frames (the zero channel, snapshots). */
+static pthread_mutex_t g_grab_lock = PTHREAD_MUTEX_INITIALIZER;
+
+void hal_display_grab_keep(int on) { (void)on; }
+
+/* A frame VO lent, mapped for reading: SP420 only. HI_MPI_SYS_Mmap is the
+ * one mapping this SDK's libmpi exports (no cached one): uncached, so
+ * hi_pic reads each row once, whole. */
+typedef struct {
+    unsigned char *my, *mc;
+    HI_U32 ly, lc;
+    hi_sp420_t p;
+} vo_map_t;
+
+static int vo_map(const VIDEO_FRAME_S *v, vo_map_t *m)
+{
+    memset(m, 0, sizeof *m);
+    unsigned w = v->u32Width & ~1u, h = v->u32Height & ~1u;
+    if (v->enPixelFormat != PIXEL_FORMAT_YUV_SEMIPLANAR_420 || w < 2 || h < 2 || !v->u32PhyAddr[0] ||
+        !v->u32PhyAddr[1] || v->u32Stride[0] < w || v->u32Stride[1] < w) {
+        static int told;
+        if (!told++)
+            fprintf(stderr, "hi3520dv200: zero channel: VO gives format %d %ux%u, not SP420\n", v->enPixelFormat,
+                    v->u32Width, v->u32Height);
+        return -1;
+    }
+    m->ly = v->u32Stride[0] * h;
+    m->lc = v->u32Stride[1] * (h / 2);
+    m->my = HI_MPI_SYS_Mmap(v->u32PhyAddr[0], m->ly);
+    m->mc = m->my ? HI_MPI_SYS_Mmap(v->u32PhyAddr[1], m->lc) : NULL;
+    if (!m->mc) {
+        if (m->my) HI_MPI_SYS_Munmap(m->my, m->ly);
+        static int told;
+        if (!told++) fprintf(stderr, "hi3520dv200: zero channel: HI_MPI_SYS_Mmap failed\n");
+        return -1;
+    }
+    m->p = (hi_sp420_t){ m->my, m->mc, w, h, v->u32Stride[0], v->u32Stride[1] };
+    return 0;
+}
+
+static void vo_unmap(vo_map_t *m)
+{
+    HI_MPI_SYS_Munmap(m->my, m->ly);
+    HI_MPI_SYS_Munmap(m->mc, m->lc);
+}
+
+int hal_display_grab(const hal_pic_t *pic)
+{
+    /* The tiles' places: the VO channels' rectangles on the output (the
+     * picture's place in the tile), as the screen's pixels. */
+    vg_rect_t at[MAX_CH];
+    pthread_mutex_lock(&g_lock);
+    int up = g_mode >= 0;
+    for (int ch = 0; ch < MAX_CH; ++ch)
+        at[ch] = g_ch[ch].vo_up ? hi_pic_screen_rect(&g_ch[ch].out, &g_inner, pic->w, pic->h)
+                                : (vg_rect_t){ 0, 0, 0, 0 };
+    pthread_mutex_unlock(&g_lock);
+    if (!up) return -1;
+
+    pthread_mutex_lock(&g_grab_lock);
+    for (int ch = 0; ch < MAX_CH; ++ch) {
+        VIDEO_FRAME_INFO_S fi;
+        memset(&fi, 0, sizeof fi);
+        /* A channel with no picture yet (or none: no decoder) has no frame. */
+        if (!at[ch].w || HI_MPI_VO_GetChnFrame(HI_DISPLAY_VO_LAYER, ch, &fi) != HI_SUCCESS) continue;
+        vo_map_t m;
+        if (vo_map(&fi.stVFrame, &m) == 0) {
+            unsigned char *row = malloc(m.p.ys > m.p.cs ? m.p.ys : m.p.cs);
+                    if (row) hi_pic_draw(pic, &at[ch], &m.p, row);
+            free(row);
+            vo_unmap(&m);
+        }
+        HI_MPI_VO_ReleaseChnFrame(HI_DISPLAY_VO_LAYER, ch, &fi);
+    }
+    pthread_mutex_unlock(&g_grab_lock);
+    return 0;
+}
+
+/* A snapshot's picture: what VO shows in the channel's tile now, at the
+ * tile's size (VPSS scales to it), whole. */
+int hal_display_still(int ch, hal_pic_t *pic, int timeout_ms)
+{
+    if (ch < 0 || ch >= MAX_CH) return -1;
+    struct timespec t0, t;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    for (;;) {
+        pthread_mutex_lock(&g_lock);
+        int up = g_ch[ch].vo_up && g_ch[ch].codec != VG_CODEC_NONE;
+        pthread_mutex_unlock(&g_lock);
+        if (!up) return -1;
+        pthread_mutex_lock(&g_grab_lock);
+        VIDEO_FRAME_INFO_S fi;
+        memset(&fi, 0, sizeof fi);
+        if (HI_MPI_VO_GetChnFrame(HI_DISPLAY_VO_LAYER, ch, &fi) == HI_SUCCESS) {
+            vo_map_t m;
+            int rc = -1;
+            if (vo_map(&fi.stVFrame, &m) == 0) {
+                rc = hi_pic_copy(&m.p, pic);
+                vo_unmap(&m);
+            }
+            HI_MPI_VO_ReleaseChnFrame(HI_DISPLAY_VO_LAYER, ch, &fi);
+            pthread_mutex_unlock(&g_grab_lock);
+            return rc;
+        }
+        pthread_mutex_unlock(&g_grab_lock);
+        clock_gettime(CLOCK_MONOTONIC, &t);
+        if ((t.tv_sec - t0.tv_sec) * 1000 + (t.tv_nsec - t0.tv_nsec) / 1000000 >= timeout_ms) return -1;
+        nanosleep(&(struct timespec){ 0, STILL_NAP_MS * 1000000L }, NULL);
+    }
+}
 
 /* ---- the output's adjustments: margins, picture ---------------------------------------- */
 

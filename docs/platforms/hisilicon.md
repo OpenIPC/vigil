@@ -342,6 +342,20 @@ Platform notes:
 - Do not open `/dev/fb0` from another process while vigild runs: closing
   it resets the layer.
 
+**Zero channel and snapshots:** the [zero channel](../api.md#zero-channel)
+shows the tiles' video under the UI, and a snapshot of a camera that
+gives none itself is taken from its tile. Each is read back from its VO
+channel (`HI_MPI_VO_GetChnFrame`: the picture VO shows there, which VPSS
+has scaled to the tile and cropped for fill or a zoom, SP420 with V
+before U), mapped uncached (this SDK's libmpi has no cached mapping) and
+drawn at the tile's place on the screen (the margins taken off) by
+`hi_pic.c`, as on hi3536dv100. Nothing is read while
+no viewer is connected. VO's writeback (one frame of the whole video
+layer) is not used: `HI_MPI_VO_SetWbcAttr` refuses any size above
+720x576 (`0xa00f8003`, illegal parameter, for 1280x720 and 1920x1080),
+less than half the resolution of a 1280x720 screen. A snapshot's still
+is at the tile's size, not the camera's.
+
 ### Verified
 
 2026-11-30, lab Hi3520DV200 NVR (no NVP6114), three RTSP cameras (H.264
@@ -349,6 +363,18 @@ Platform notes:
 video (decoder errors 0), the H.265 cameras shown as "No decoder", the
 pointer, 720p and back while running, margins, Vivid. MMZ 60 of 128 MiB.
 Not verified: the analog path.
+
+In emulation (qemu-bench's `hi3520dv200` machine with its VOU model, the
+SDK's modules; the machine has no decoder, VPSS or audio blocks, so no
+camera's picture reaches VO there): the zero channel's reading of the
+tiles was checked by feeding four VO channels test frames of four sizes
+and colours with `HI_MPI_VO_SendFrame`, as VPSS would, and calling
+`hal_display_grab` in a 2x2 layout: each came out at its tile, scaled,
+with its colours (V before U), at 720p and at 1080p with 5 % margins
+(the screen's part only). The writeback's size limit above was read from
+the driver there. Not verified on a board: frames from VPSS (their
+format and strides), the cost of the uncached reads, and snapshots
+(`hal_display_still`, which needs a decoder's frame).
 
 ### Build
 
