@@ -57,7 +57,7 @@ live view                  tiles over the whole screen, clock in a corner
       +-> NETWORK          settings screen: Ethernet, Wi-Fi, LTE, Ports, DDNS,
       |                    UPnP, SMTP, Alarm center, QoS, P2P
       +-> STORAGE          settings screen: Basic, Schedule, Disk Manager,
-      |                    Disk Groups, Disk Maintenance, Disk Quota,
+      |                    RAID, Disk Groups, Disk Maintenance, Disk Quota,
       |                    Network Storage
       +-> SYSTEM           settings screen: General, HTTP API
       +-> ACCOUNT          settings screen: Users, Groups
@@ -599,7 +599,23 @@ disks and the mounted share that are not used, "not used". Record, Read
 only and Remove edit `record_targets` (a disk added by its filesystem's
 UUID, else its label, else its name); the first edit makes `record.path`
 the target `main` on its disk's UUID; Remove of the last target empties
-`record.path` too. *Disk Groups*: each target's group (a drop-down, with
+`record.path` too. A RAID array is one disk there ("RAID 1, 2 disks, ext4"),
+its members "raid member" with their array named, without Format or Mount.
+*RAID* ([management.md](management.md#raid)): the arrays, a row each:
+level, size, state (clean in green; degraded, resyncing or rebuilding with
+its percentage and time left in amber; failed or not running in red) and
+the members (`sda ok, sdb failed`, empty slots counted), with **Replace
+disk** (not for RAID 0, nor a failed array) and **Delete** (asked first,
+naming the disks it frees). Replace opens a panel: *In place of* (the
+failed and missing ones, or a good member, which is taken out first) and
+*New disk* (a free whole disk), then **Replace and rebuild**. Below, *New
+array*: the level (those the kernel has, mirror first), a checkbox per
+free whole disk, a line saying what the ticked disks give (room, how many
+may fail) or what is missing, and **Create array**, which asks first,
+naming the disks it erases; one job makes, formats and mounts it. A note
+says that an array is recorded onto from the Disk Manager, and that a
+second copy of chosen cameras on another disk or a share is Disk Groups'
+redundant group. *Disk Groups*: each target's group (a drop-down, with
 Add group) and, per group, a button per camera: a camera is in one group
 (ticking it in one unticks it in the others), except in a group of
 redundant targets, where the cameras ticked are copied; a camera in no
@@ -656,6 +672,12 @@ share is offered as a recording directory on *Basic* and as a target on
 ![Storage, Disk Manager: the recording targets, a USB stick offline](../tests/ui/storage_disks_offline.png)
 
 ![Storage, Disk Groups](../tests/ui/storage_groups.png)
+
+![Storage, RAID: a mirror, the free disks for a new array](../tests/ui/storage_raid.png)
+
+![Storage, RAID: the mirror degraded, a disk put in the failed one's place](../tests/ui/storage_raid_replace.png)
+
+![Storage, RAID: the rebuild under way](../tests/ui/storage_raid_rebuild.png)
 
 ![Storage, Disk Maintenance: SMART](../tests/ui/storage_maint.png)
 

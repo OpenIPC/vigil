@@ -122,6 +122,7 @@ ICONS = [
     ("nav_quota", "chart-pie.svg", 22, 2),
     ("nav_nas", "folder-share.svg", 22, 2),
     ("nav_disk_groups", "database.svg", 22, 2),
+    ("nav_raid", "stack-2.svg", 22, 2),
     ("nav_general", "settings.svg", 22, 2),
     ("nav_users", "users.svg", 22, 2),
     ("nav_groups", "users-group.svg", 22, 2),

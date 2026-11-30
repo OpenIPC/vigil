@@ -220,6 +220,7 @@ add_library(vigil_sys STATIC
   src/sys/sys_fwup.c
   src/sys/sys_log.c
   src/sys/sys_nas.c
+  src/sys/sys_raid.c
   src/sys/sys_scan.c
   src/sys/sys_smart.c
   src/sys/sys_stat.c
@@ -241,7 +242,7 @@ set(VIGILD_SOURCES src/app/main.c src/app/frontend_common.c src/app/buzzer.c src
     src/app/talk_local.c)
 # The UI (src/ui: LVGL and hal_ui.h only) as a library: vigild links it on
 # platforms with a display, the host build for its screenshot tests.
-set(VIGIL_UI_SOURCES src/ui/ui_app.c src/ui/ui_notes.c src/ui/ui_backup.c src/ui/ui_cam_url.c src/ui/ui_channels.c src/ui/icons.c src/ui/ui_cursor.c src/ui/ui_form.c src/ui/ui_i18n.c src/ui/ui_settings.c src/ui/ui_set_network.c src/ui/ui_set_p2p.c src/ui/ui_set_storage.c src/ui/ui_set_maint.c src/ui/ui_set_fwup.c
+set(VIGIL_UI_SOURCES src/ui/ui_app.c src/ui/ui_notes.c src/ui/ui_backup.c src/ui/ui_cam_url.c src/ui/ui_channels.c src/ui/icons.c src/ui/ui_cursor.c src/ui/ui_form.c src/ui/ui_i18n.c src/ui/ui_settings.c src/ui/ui_set_network.c src/ui/ui_set_p2p.c src/ui/ui_set_storage.c src/ui/ui_set_maint.c src/ui/ui_set_raid.c src/ui/ui_set_fwup.c
     src/ui/ui_set_system.c src/ui/ui_set_account.c src/ui/ui_set_display.c src/ui/ui_set_backup.c
     src/ui/ui_layout.c src/ui/ui_live.c src/ui/ui_zoom.c src/ui/ui_logs.c src/ui/ui_menu.c src/ui/ui_osk.c src/ui/ui_play.c src/ui/ui_scale.c src/ui/ui_calendar.c src/ui/ui_ptz.c src/ui/ui_session.c src/ui/ui_status.c src/ui/ui_system.c src/ui/ui_theme.c src/ui/ui_week.c src/ui/ui_alarm.c src/ui/ui_ai.c src/ui/ui_camset.c)
 if(VIGIL_HAS_UI OR (BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING))

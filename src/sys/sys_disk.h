@@ -44,16 +44,21 @@ typedef struct {
     char model[64];                 /* vendor and model (disks) */
     int  removable, ro;
     char fs[16];                    /* mounted as, else read from the superblock:
-                                       vfat, exfat, ext4, ntfs, xfs, f2fs; "" unknown */
+                                       vfat, exfat, ext4, ntfs, xfs, f2fs; "mdraid": a RAID
+                                       member's superblock (sys_raid.h); "" unknown */
     char mnt[128];                  /* mount point, "" when not mounted */
     unsigned long long total, avail;    /* of the mounted filesystem */
     int  system;                    /* holds the system: never formatted or unmounted */
     char state[24];                 /* "recording" (the recording directory is on it),
                                        "mounted", "read-only", "not mounted",
-                                       "unformatted", "no medium", "system", "error" */
+                                       "unformatted", "no medium", "system", "error",
+                                       "raid member" (in an array, or carrying a member's
+                                       superblock: never formatted or mounted as it is) */
     char uuid[40];                  /* the filesystem's UUID, as blkid shows it ("" none) */
     char label[32];                 /* its label */
     int  usb;                       /* on a USB bus (the disk's /sys/block/<disk> path) */
+    int  raid;                      /* an md array itself (md0): formatted whole, no partition table */
+    char array[16];                 /* the running array it (or, for a disk, a partition of it) is in */
 } sys_disk_t;
 
 /* Every disk, each followed by its partitions; `rec_path` (may be NULL or
@@ -99,6 +104,9 @@ int sys_disk_mount(const char *name, char *msg, size_t cap);
 /* Unmount `name` (a disk: all its partitions) and remove the mount
  * points. 0 or -1, with `msg` (a mount still in use is named). */
 int sys_disk_unmount(const char *name, char *msg, size_t cap);
+
+/* Zeros over the first `bytes` of /dev/<name>, synced. 0, or -1 with `msg`. */
+int sys_disk_wipe(const char *name, unsigned long long bytes, char *msg, size_t cap);
 
 /* How long a format waits after a new partition table for the system's
  * own reaction to it (mdev, automount.sh); 0 for the tests. */

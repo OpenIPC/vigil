@@ -69,6 +69,7 @@ extern const lv_image_dsc_t ui_icon_nav_maint;    /* 22 px, stethoscope.svg */
 extern const lv_image_dsc_t ui_icon_nav_quota;    /* 22 px, chart-pie.svg */
 extern const lv_image_dsc_t ui_icon_nav_nas;    /* 22 px, folder-share.svg */
 extern const lv_image_dsc_t ui_icon_nav_disk_groups;    /* 22 px, database.svg */
+extern const lv_image_dsc_t ui_icon_nav_raid;    /* 22 px, stack-2.svg */
 extern const lv_image_dsc_t ui_icon_nav_general;    /* 22 px, settings.svg */
 extern const lv_image_dsc_t ui_icon_nav_users;    /* 22 px, users.svg */
 extern const lv_image_dsc_t ui_icon_nav_groups;    /* 22 px, users-group.svg */

@@ -469,7 +469,34 @@ typedef struct {
     char state[24];
     char uuid[40], label[32];       /* the filesystem's (a recording target names the disk by them) */
     int  usb;
+    int  raid;                      /* an md array itself (md0) */
+    char array[16];                 /* the array it is a member of ("" none) */
 } ui_disk_t;
+
+/* A RAID array (sys_raid.h), as Storage > RAID shows it. The states worst
+ * first, as sys_raid's. */
+enum { UI_RAID_FAILED, UI_RAID_INACTIVE, UI_RAID_DEGRADED, UI_RAID_REBUILDING, UI_RAID_RESYNCING,
+       UI_RAID_CHECKING, UI_RAID_CLEAN };
+enum { UI_RAID_M_OK, UI_RAID_M_REBUILDING, UI_RAID_M_SPARE, UI_RAID_M_FAILED, UI_RAID_M_MISSING };
+#define UI_RAID_MAX     8
+#define UI_RAID_MEMBERS 8
+
+typedef struct {
+    char disk[32];                  /* "" a missing slot */
+    int  slot;                      /* -1 none */
+    int  state;                     /* UI_RAID_M_* */
+} ui_raid_member_t;
+
+typedef struct {
+    char name[16], level[12];       /* "md0", "raid1" */
+    int  raid_disks, degraded, state;
+    int  progress;                  /* of a resync or rebuild, per mille; -1 none */
+    long eta;                       /* s left of it; -1 not known */
+    unsigned long long size;
+    char fs[16], mnt[128];
+    int  n;
+    ui_raid_member_t m[UI_RAID_MEMBERS];
+} ui_raid_t;
 
 /* A recording target (rec_store.h: a disk or a share recorded onto), as
  * Disk Manager shows it. */
@@ -720,6 +747,18 @@ typedef struct {
     int  (*disk_unmount)(const char *name, char *err, size_t cap);
     /* the recording targets now (record_targets, or record.path's one) */
     int  (*rec_targets)(ui_rec_target_t *out, int max);
+
+    /* RAID (Storage > RAID): raid_supported 0, or -1 with why; the levels
+     * this system makes, mirror first; the arrays now. The changes are
+     * jobs (their id, or < 0 with err): create of whole disks, formatted
+     * and mounted; replace a member ("" the failed and missing ones) with
+     * a disk, rebuilt onto; delete. */
+    int  (*raid_supported)(char *why, size_t cap);
+    int  (*raid_levels)(char out[][8], int max);
+    int  (*raids)(ui_raid_t *out, int max);
+    int  (*raid_create)(const char *level, const char *const *disks, int n, char *err, size_t cap);
+    int  (*raid_replace)(const char *md, const char *member, const char *disk, char *err, size_t cap);
+    int  (*raid_delete)(const char *md, char *err, size_t cap);
 
     /* disk maintenance: SMART (smart_read is a job; smart_get the last
      * read, 0, or -1 before one), self-tests (1 short, 2 extended, 0

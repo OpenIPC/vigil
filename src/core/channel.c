@@ -129,6 +129,7 @@ struct channel {
     /* What it was started with, to tell whether a new configuration
      * changes it. */
     char            url[512], sub_url[512], rec_dir[192];
+    int             rec_wanted;     /* recording asked for (rec_dir, "" with record targets, or none) */
     int             seg_secs, keep, allow_rootfs, stop_when_full;
     int             audio_off;      /* cameras[].audio off */
     int             metadata;       /* channels_config_t.metadata */
@@ -1265,7 +1266,11 @@ static int slot_matches(const channel_t *c, const channels_config_t *cfg, int i)
 {
     const char *url = i < cfg->n ? cfg->urls[i] : NULL;
     if (!c->active) return url == NULL;
+    /* rec_dir "" is both "no recording" (NULL) and "the record targets'
+     * store": the first target added to a recorder with none must start
+     * the recording, so whether it is asked for counts too. */
     return url && !strcmp(c->url, url) && !strcmp(c->rec_dir, str_or_empty(cfg->rec_dir)) &&
+           c->rec_wanted == (cfg->rec_dir != NULL) &&
            c->seg_secs == cfg->seg_secs && c->keep == cfg->keep && c->allow_rootfs == cfg->allow_rootfs &&
            c->stop_when_full == cfg->stop_when_full && c->quota_bytes == cfg->quota_bytes[i] &&
            c->audio_off == !!cfg->audio_off[i] && c->metadata == !!cfg->metadata[i] &&
@@ -1383,6 +1388,7 @@ static int slot_start(int i, const channels_config_t *cfg)
     snprintf(c->url, sizeof c->url, "%s", url);
     if (!c->self_displayed) sub_url_of(cfg, i, c->sub_url, sizeof c->sub_url);
     snprintf(c->rec_dir, sizeof c->rec_dir, "%s", str_or_empty(cfg->rec_dir));
+    c->rec_wanted = cfg->rec_dir != NULL;
     c->seg_secs = cfg->seg_secs;
     c->keep = cfg->keep;
     c->allow_rootfs = cfg->allow_rootfs;

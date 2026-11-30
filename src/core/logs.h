@@ -127,6 +127,8 @@ void oplog_config_saved(const char *section, const void *old, const void *nc);
 #define ALARM_NO_DECODER  "no_decoder"
 #define ALARM_NET_DOWN    "net_down"        /* eth0's cable out (start), back (stop) */
 #define ALARM_IP_CONFLICT "ip_conflict"     /* another device answers for the recorder's address */
+#define ALARM_RAID_DEGRADED "raid_degraded" /* an array's member failed or went missing (start), whole again (stop) */
+#define ALARM_RAID_FAILED "raid_failed"     /* an array lost more members than it can do without */
 
 /* Every alarm type: the camera events' (ch_event_name), then vigild's
  * own above. Returns how many (at most `max`). */

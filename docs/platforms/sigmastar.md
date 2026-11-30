@@ -705,3 +705,11 @@ new MAC at each boot, so after a restart the pool counts as another
 recorder's (read-only) until taken over. On a board, a stick's speed, a
 USB disk's power and how the store's reads share a hard disk with its
 writes are unverified.
+
+RAID, also only in emulation ([management.md](../management.md#raid)): on
+the `ssr621q` machine with a disk on its AHCI port and a `usb-storage`
+disk, a mirror made, recorded onto, a member pulled, another disk rebuilt
+onto, and the array assembled after a reset, with the image's md modules
+and mdadm (the firmware's RAID option). The machine takes at most two
+disks at once (a third aborts QEMU). Nothing has run on a board with
+several disks.

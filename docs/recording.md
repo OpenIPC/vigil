@@ -33,7 +33,9 @@ export to USB and shares are not yet. The phases say what comes next.
   network share (NFS, SMB), and leave a disk readable on a PC.
 
 Not goals: re-encoding (the SoCs here have no encoder to spare, the
-SSR621Q has none), RAID, a filesystem of our own.
+SSR621Q has none), RAID of our own (the kernel's md does it: an array is
+one more disk to the store, [management.md](management.md#raid)), a
+filesystem of our own.
 
 ## Why not a vendor-style filesystem
 

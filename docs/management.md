@@ -25,6 +25,7 @@ The same actions are in the HTTP API ([api.md](api.md#management)).
 | Storage | Basic | works | The recording pool's state: size, chunks, free and recording, the medium, what the main streams and the recorded sub-streams take, the oldest video of each camera's streams, a rebuild's progress, the event images' share and what it holds ([recording.md](recording.md)); when the disk is full: overwrite the oldest recordings, or stop (event `REC disk full`); segment length in minutes (local inputs only); the recording directory; the event images' share (% of the disk). |
 | | Schedule | works | A week per camera in half hours: continuous, motion only, off. Motion only records while the camera reports a detection, or an alarm whose rule records ([api.md](api.md#alarms)), from `record.pre_s` before to `record.post_s` after ([recording.md](recording.md#pre-and-post)). |
 | | Disk Manager | works | Disks and partitions with their state; format (ext4 by default where `mkfs.ext4` exists, else exFAT; FAT32), mount, unmount. The recording targets (each disk or share recorded onto: role, group, state, SMART verdict, use, oldest video) and Record / Read only / Remove ([recording.md](recording.md#several-targets)). |
+| | RAID | works (emulation; no board yet) | Arrays of whole disks through Linux md and mdadm: RAID 1, 0, 10, 5 where the kernel has them; made, formatted and mounted in one go, their state (clean, resyncing, degraded, rebuilding with its progress, failed) and members, a failed disk replaced and rebuilt onto, deleted; the `raid_degraded` alarm. An array is one disk to everything else ([below](#raid)). |
 | | Disk Groups | works | Which cameras record onto which disks and shares; a group of redundant disks keeps a copy. |
 | | Disk Maintenance | works | SMART of a SATA disk or a USB enclosure that passes ATA commands (verdict, identity, attributes with the important ones highlighted, self-tests and their log); a surface scan (Read, Verify, Write) with a sector map. |
 | | Disk Quota | works | The sub-streams' share of a full pool; per camera: the most space (GB) and the most days its main stream's recordings may take, whether its sub-stream is recorded too, and the same limits for that one. |
@@ -185,6 +186,153 @@ Record adds one (or makes a read-only one recorded onto again), Read only
 makes it playback only, Remove takes it out of recording (its recordings
 stay on the disk). These edit the configuration (`record_targets`), so
 they work where vigild does not manage the system too.
+
+## RAID
+
+Storage > **RAID** and `/api/v1/storage/raid` ([api.md](api.md#management))
+make arrays of the recorder's disks the way recorders with several bays
+do, with the kernel's md driver doing the RAID and mdadm writing the
+superblocks (`src/sys/sys_raid.c`): vigild does no RAID of its own. An
+array is one block device, `/dev/md0`, which the Disk Manager lists,
+formats, mounts and records onto like any disk; a recording target names
+it by its filesystem's UUID like any disk.
+
+| Level | Disks | Room | Survives |
+|---|---|---|---|
+| RAID 1 (mirror) | 2 or more | one disk | all but one failing |
+| RAID 0 (stripe) | 2 or more | all of them | none: one failing loses everything |
+| RAID 10 | 4, 6, 8 | half | one disk of each mirrored pair |
+| RAID 5 | 3 or more | all but one | one |
+
+Only the levels whose module (or built-in personality) the kernel has are
+offered. RAID 6 is not: it gives two disks to parity, and these boards
+have one SATA port (more disks are USB disks, or a port multiplier's).
+
+**Making one.** Whole disks only (not a partition, not the system's
+disk, not a member of another array, at least 1 GiB); their names are
+given again to confirm, since everything on them is erased. As a job:
+recording held off their mounts and the mounts unmounted; each disk's
+old md superblock erased, its first 2 MiB zeroed and its partitions
+dropped (no old partition table or filesystem for automount.sh to mount);
+the md modules loaded (`modprobe md_mod raid1 ...`, where they are
+modules); `mdadm --create /dev/mdN --run --metadata=1.2 --level=L
+--raid-devices=N --bitmap=internal`, the bitmap but for RAID 0 (a power
+cut, common on a recorder, then costs a resync of what was being
+written, not of the whole disks); `/etc/mdadm.conf` rewritten from
+`mdadm --detail --scan` (`HOMEHOST <ignore>`: an array keeps its number
+when the host name changes); the array formatted whole (ext4 by default;
+no partition table: md0 has one minor) and mounted at `/mnt/mdN`. A new
+mirror resyncs at once ("resyncing", with its progress); it is usable
+meanwhile, and md gives recording's writes the disks first. Metadata 1.2
+puts the superblock 4 KiB in and the data after it, so a mirror's member
+holds no filesystem at its start and is never mounted on its own.
+
+**State.** Read from sysfs (`/sys/block/mdN/md`: `level`, `raid_disks`,
+`array_state`, `sync_action`, `sync_completed`, `sync_speed`, and each
+member's `dev-<name>/state` and `slot`), never from mdadm's text:
+
+| State | When |
+|---|---|
+| clean | every slot holds an in-sync member |
+| resyncing | the members made the same (after creation, after an unclean stop) |
+| rebuilding | a member being rebuilt (md's `recover`), with its progress and time left |
+| checking | a check or repair asked for |
+| degraded | a slot empty or its member failed, no rebuild under way |
+| failed | more members gone than the level can do without (RAID 10: both of a pair) |
+| inactive | assembled but not running |
+
+The members are listed by slot (an empty slot as "missing"), then spares
+and failed members. The Disk Manager shows an array as a disk ("RAID 1,
+2 disks") and each member as "raid member" with its array; a member is
+never formatted or mounted, and a disk carrying a member's superblock of
+no running array (another recorder's, an old one) may be formatted, which
+erases it.
+
+**A disk failing.** md marks the member faulty and the array runs on
+degraded; recording does not notice. The management timer looks at the
+arrays every 5 s: each change of state is an event ("RAID md0: degraded
+(sdc failed)", "RAID md0: rebuilding", "RAID md0: clean"), mailed with
+the other troubles when mail is set; a member failing or missing is an
+alarm log entry (`raid_degraded`, or `raid_failed` when the array is
+lost); and while any array is degraded, rebuilding, failed or not running
+the `raid_degraded` alarm is on, which the alarm rules turn into a
+buzzer, a popup, a mail, the alarm center (System alarms on the Alarm
+page). An array that failed takes its recording target offline as an
+unplugged disk does (`no_disk`, `disk_error`). The first sync of an array
+made here is no alarm: md makes a RAID 5 degraded and rebuilds its last
+disk ("first sync" in the events, `initial` in the API), and a mirror
+resyncs; only a member failing meanwhile is.
+
+**Replacing it.** Replace names the new disk (and, optionally, the member
+it replaces: a member that is still good but whose SMART says failing is
+taken out first, refused when the array cannot do without it). As a job:
+the new disk cleaned as for a new array, the failed and detached members
+taken out (`mdadm --remove failed`, `detached`), `mdadm --add`; md
+rebuilds onto it while recording goes on. A disk added to an array with
+nothing missing is a spare, which md uses as soon as a member fails.
+Remove takes a member out (failed first); Delete stops the array (its
+mount unmounted first, the array's name typed to confirm) and erases the
+members' superblocks.
+
+**Assembly.** vigild assembles the arrays itself rather than an init
+script: the SATA module and USB disks come up late at boot. Every 30 s
+the timer looks for disks carrying a member's superblock that are in no
+running array; when there are some (and not the same ones it tried in
+the last 5 minutes) it runs `mdadm --assemble --scan --run` as a job:
+`--run` starts an array missing a member degraded, so a disk that died
+while the recorder was off does not stop recording. An array that comes
+up running with a filesystem is mounted at `/mnt/mdN`, as automount.sh
+mounts a disk plugged in (it has no rule for md devices); its recording
+target, named by its UUID, finds it there.
+
+### RAID and disk groups
+
+Both keep video when a disk dies, at different levels, and the pages
+offer each for what it does best:
+
+| | RAID (md) | A redundant disk group |
+|---|---|---|
+| What is copied | every block of the array: all cameras, the index, the logs | the chosen cameras' video |
+| Where | disks of this recorder, the same size | any other target: another disk, of any size, or a network share |
+| A disk dies | nothing is lost, recording does not stop; a new disk is rebuilt onto | the other copy plays; the dead target's cameras record on in the copy's group |
+| Costs | the redundant levels give half (RAID 1, 10) or one disk (RAID 5) of the room; a rebuild loads the disks for hours | the room of the copy, and the writes twice for those cameras only |
+| Protects from | a disk failing | a disk failing, the recorder's disks stolen or burnt (a copy on a share), a filesystem lost |
+
+So: an array is the answer to "a disk must not stop recording or lose
+video", for every camera, inside the recorder; a redundant group is the
+answer to "these cameras' video must also be somewhere else". They
+combine: an array as the record target and a share as the redundant
+copy of the important cameras. So the pages keep one way each and never
+two mirrors of the same thing: the RAID page makes arrays and says, under
+them, that an array is recorded onto from the Disk Manager and that a
+copy of chosen cameras elsewhere is Disk Groups' redundant group; the
+Disk Manager and Disk Groups show an array as one disk, and its members
+not at all as places to record (a member is neither formatted nor
+mounted), so a redundant group cannot be put on an array's own disks.
+
+**Measured** only in emulation, never on a board. qemu-bench's `ssr621q`
+(OpenIPC `ssr621q_lite` image with the RAID option, the vigil of this
+change; a 4 GiB disk on the AHCI port and a 4 GiB `usb-storage` disk; one
+fake NETIP camera): a mirror of the two made through the API (made,
+formatted and mounted at `/mnt/md0` in 6 s, resynced at 12-48 MB/s),
+recorded onto as a target named by its UUID; the USB disk pulled (the
+monitor's `device_del`): md marked it faulty, the page's state "degraded"
+with "sda failed", the `raid_degraded` alarm and its log entry, recording
+went on without a dropped frame; a new USB disk plugged in (`device_add`)
+and put in its place: rebuilt (`recover`, about 1.5 min), the alarm
+ended; one recording span covered it all. QEMU reset (a power cut):
+vigild assembled md0 from its members (now named differently), mounted
+it, and recording resumed. On `hi3536dv100` (the same with three disks:
+the AHCI's and two USB): a RAID 5 made, recorded onto, a USB member
+pulled, a fourth disk put in its place, reset in the middle of the
+rebuild: assembled degraded, the rebuild went on from where it was,
+mounted, recording resumed. In emulation a third disk at once on
+`ssr621q` (its AHCI drive and two `usb-storage`) aborts QEMU, so RAID 5
+and 10 were not tried there; the `hi3536dv100` machine attaches no
+`if=ide` drive to its AHCI (`-device ide-hd,bus=ide.0` does). How md's
+resync shares a real disk with recording, a SATA port multiplier, a
+real disk dying (rather than vanishing), and the boards' RAM with
+raid456 loaded are unverified.
 
 ## Network storage
 
@@ -685,6 +833,7 @@ OpenIPC firmware (or a test root) only:
 | `disk_error` | Every disk's SMART read as a job five minutes after vigild starts and every six hours (not removable ones, not flash); a cached verdict of failing is an alarm, as are the recording directory's own troubles (read-only, not a disk, an error) that the channels report, and each recording target that fails (I/O errors, an error setting it up), named in the detail. |
 | `no_disk` | A recording target whose disk is not there (unplugged, not mounted, the share gone), named in the detail, even while its cameras record into the other targets of their group; and a camera whose group has no target left. |
 | `login_lockout` | The API's, the web page's and ONVIF's logins (`api.c`) and the NETIP server's: an address locked out after five wrong passwords. |
+| `raid_degraded` | md's sysfs read every 5 s ([RAID](#raid)): an array degraded, rebuilding, failed or not running, named in the detail (`md0 degraded`), for as long as one is. |
 
 The rules' mails go through the same queue as the test mail (one
 `smtp-test`-like job each, to `alarm_actions.mail_to` when set) and their
@@ -809,6 +958,7 @@ Found on the ssr621q image (`ssr621q_lite`, OpenIPC/firmware branch
 | Format exFAT | `mkfs.exfat` | there (exfatprogs) |
 | Format FAT32 | busybox `mkfs.vfat` | there |
 | SATA disks | the SATA host module | loaded at boot |
+| RAID | md (`md_mod`, `raid0`, `raid1`, `raid10`, `raid456` modules, loaded by vigild) and `mdadm` | the `vigil` package's RAID option (`BR2_PACKAGE_VIGIL_RAID`), on in `ssr621q_lite` and `hi3536dv100_lite` |
 | SMB storage | the `cifs` module with SMB2/3 | there, as a module |
 | NFS storage | NFS v3 (`nfsv3`, loaded by vigild; mounted with `addr=`, `nolock`, `vers=3`) | there, as a module |
 | RTC | `hwclock` and `/dev/rtc0` | `hwclock` there; `CONFIG_MS_RTC=y` |

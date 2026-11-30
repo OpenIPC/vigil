@@ -1844,8 +1844,102 @@ static int  fm_job(int id, ui_mjob_t *j)
     snprintf(j->msg, sizeof j->msg, "done");
     return 0;
 }
+/* Storage > RAID: a recorder with four SATA bays, md0 a mirror of sda
+ * and sdb, sdc and sdd free; the mirror clean, degraded (sdb failed) or
+ * rebuilding onto sdc (g_raid). What the page asked is kept. */
+enum { RAID_FX_OFF, RAID_FX_CLEAN, RAID_FX_DEGRADED, RAID_FX_REBUILD };
+static int  g_raid = RAID_FX_OFF;
+static char g_raid_asked[128];
+static int  fm_raid_disks(ui_disk_t *o, int max)
+{
+    static const ui_disk_t d[] = {
+        { .name = "sda", .size = 2000398934016ull, .model = "WDC WD20PURZ", .state = "raid member", .array = "md0" },
+        { .name = "sdb", .size = 2000398934016ull, .model = "WDC WD20PURZ", .state = "raid member", .array = "md0" },
+        { .name = "sdc", .size = 2000398934016ull, .model = "ST2000VX015", .state = "unformatted" },
+        { .name = "sdd", .size = 4000787030016ull, .model = "WDC WD40PURZ", .state = "unformatted" },
+        { .name = "md0", .size = 2000263577600ull, .model = "RAID 1, 2 disks", .raid = 1, .fs = "ext4",
+          .mnt = "/mnt/md0", .total = 1967000000000ull, .avail = 1211000000000ull, .state = "recording",
+          .uuid = "6f1c2a0e-8d4b-4c55-9a8e-1b2c3d4e5f60" },
+    };
+    int n = (int)(sizeof d / sizeof d[0]);
+    if (n > max) n = max;
+    memcpy(o, d, (size_t)n * sizeof *o);
+    if (g_raid == RAID_FX_REBUILD) {
+        snprintf(o[1].state, sizeof o[1].state, "unformatted");
+        o[1].array[0] = 0;
+        snprintf(o[2].state, sizeof o[2].state, "raid member");
+        snprintf(o[2].array, sizeof o[2].array, "md0");
+    }
+    return n;
+}
+static int  fm_raid_supported(char *why, size_t cap) { (void)why; (void)cap; return 0; }
+static int  fm_raid_levels(char out[][8], int max)
+{
+    static const char *const l[] = { "raid1", "raid0", "raid10", "raid5" };
+    int n = max < 4 ? max : 4;
+    for (int i = 0; i < n; ++i) snprintf(out[i], 8, "%s", l[i]);
+    return n;
+}
+static int  fm_raids(ui_raid_t *o, int max)
+{
+    if (g_raid == RAID_FX_OFF || max < 1) return 0;
+    memset(o, 0, sizeof *o);
+    snprintf(o->name, sizeof o->name, "md0");
+    snprintf(o->level, sizeof o->level, "raid1");
+    snprintf(o->fs, sizeof o->fs, "ext4");
+    snprintf(o->mnt, sizeof o->mnt, "/mnt/md0");
+    o->raid_disks = 2;
+    o->size = 2000263577600ull;
+    o->progress = -1;
+    o->eta = -1;
+    o->n = 2;
+    o->m[0] = (ui_raid_member_t){ .disk = "sda", .slot = 0, .state = UI_RAID_M_OK };
+    o->m[1] = (ui_raid_member_t){ .disk = "sdb", .slot = 1, .state = UI_RAID_M_OK };
+    o->state = UI_RAID_CLEAN;
+    if (g_raid == RAID_FX_DEGRADED) {
+        o->state = UI_RAID_DEGRADED;
+        o->degraded = 1;
+        o->n = 3;
+        o->m[1] = (ui_raid_member_t){ .slot = 1, .state = UI_RAID_M_MISSING };
+        o->m[2] = (ui_raid_member_t){ .disk = "sdb", .slot = -1, .state = UI_RAID_M_FAILED };
+    } else if (g_raid == RAID_FX_REBUILD) {
+        o->state = UI_RAID_REBUILDING;
+        o->degraded = 1;
+        o->progress = 425;
+        o->eta = 5460;
+        o->m[1] = (ui_raid_member_t){ .disk = "sdc", .slot = 1, .state = UI_RAID_M_REBUILDING };
+    }
+    return 1;
+}
+static int  fm_raid_create(const char *level, const char *const *disks, int n, char *err, size_t cap)
+{
+    (void)err;
+    (void)cap;
+    snprintf(g_raid_asked, sizeof g_raid_asked, "create %s:", level);
+    for (int i = 0; i < n; ++i) {
+        size_t l = strlen(g_raid_asked);
+        snprintf(g_raid_asked + l, sizeof g_raid_asked - l, "%s%s", i ? "," : "", disks[i]);
+    }
+    return ++g_mg_jobs;
+}
+static int  fm_raid_replace(const char *md, const char *member, const char *disk, char *err, size_t cap)
+{
+    (void)err;
+    (void)cap;
+    snprintf(g_raid_asked, sizeof g_raid_asked, "replace %s:%s:%s", md, member, disk);
+    return ++g_mg_jobs;
+}
+static int  fm_raid_delete(const char *md, char *err, size_t cap)
+{
+    (void)err;
+    (void)cap;
+    snprintf(g_raid_asked, sizeof g_raid_asked, "delete %s", md);
+    return ++g_mg_jobs;
+}
+
 static int  fm_disks(ui_disk_t *o, int max)
 {
+    if (g_raid != RAID_FX_OFF) return fm_raid_disks(o, max);
     static const ui_disk_t d[] = {
         { .name = "sda", .size = 1000204886016ull, .model = "WDC WD10PURZ" },
         { .name = "sda1", .parent = "sda", .is_part = 1, .size = 1000203837440ull, .fs = "exfat",
@@ -2707,6 +2801,12 @@ static void fake_mgmt(ui_model_t *m)
     g_mg.listening = fm_listening;
     g_mg.job = fm_job;
     g_mg.disks = fm_disks;
+    g_mg.raid_supported = fm_raid_supported;
+    g_mg.raid_levels = fm_raid_levels;
+    g_mg.raids = fm_raids;
+    g_mg.raid_create = fm_raid_create;
+    g_mg.raid_replace = fm_raid_replace;
+    g_mg.raid_delete = fm_raid_delete;
     g_mg.rec_pool = fm_rec_pool;
     g_mg.rec_targets = fm_rec_targets;
     g_mg.disk_formats = fm_formats;
@@ -5634,6 +5734,94 @@ static void test_p2p_page(void)
     run(1200);
 }
 
+/* A checkbox whose text starts with `prefix`. */
+static lv_obj_t *checkbox_of(const char *prefix)
+{
+    for (int i = 0;; ++i) {
+        lv_obj_t *o = nth_of(&lv_checkbox_class, i);
+        if (!o) return NULL;
+        if (!strncmp(lv_checkbox_get_text(o), prefix, strlen(prefix))) return o;
+    }
+}
+
+/* Storage > RAID on a four-bay recorder: the mirror and its members, a
+ * new array of the two free disks (what it gives, asked first), the
+ * mirror degraded, a disk put in the failed one's place, the rebuild's
+ * progress, Delete asked first; the Disk Manager's members and array. */
+static void test_raid_page(void)
+{
+    g_raid = RAID_FX_CLEAN;
+    run(VG_DURATION_TOAST);
+    move_to(W / 2, H - 1);
+    run(300);
+    click_text("Main menu");
+    click_text("STORAGE");
+    nav_to("RAID");
+    run(300);
+    lv_obj_t *create = btn("Create array");
+    CHECK(find("md0", 0) && find("RAID 1", 0) && find("clean", 0) && find("sda ok, sdb ok", 0) &&
+          find("2.0 TB", 0) && !find(SAVE, 0) && create && off(create),
+          "RAID: md0 clean, Create waiting for disks");
+    lv_obj_t *c3 = checkbox_of("sdc"), *c4 = checkbox_of("sdd");
+    CHECK(c3 && c4 && !checkbox_of("sda") && !checkbox_of("md0"), "only the free disks offered");
+    CHECK(find("RAID 1 (mirror) takes 2 disks or more: 0 ticked.", 0), "what is missing said");
+    shot("storage_raid");
+    if (c3) click_obj(c3);
+    if (c4) click_obj(c4);
+    run(100);
+    CHECK(find("2 disks: 2.0 TB; recording goes on while 1 of them fails.", 0) && create && !off(create),
+          "two ticked: the room (the smaller) and what it survives");
+    click_btn("Create array");
+    run(200);
+    CHECK(find("Make a RAID 1 (mirror) of sdc and sdd?", 1), "Create asks first");
+    shot("storage_raid_create");
+    click_btn("Create");
+    run(300);
+    CHECK(!strcmp(g_raid_asked, "create raid1:sdc,sdd"), "asked: %s", g_raid_asked);
+
+    g_raid = RAID_FX_DEGRADED;
+    run(2200);
+    CHECK(find("degraded", 0) && find("sda ok, sdb failed", 0), "md0 degraded, sdb failed");
+    shot("storage_raid_degraded");
+    click_btn("Replace disk");
+    run(200);
+    lv_obj_t *mem = NULL, *nd = NULL;
+    for (int i = 0; !nd; ++i) {
+        lv_obj_t *o = nth_of(&lv_dropdown_class, i);
+        if (!o) break;
+        if (strstr(lv_dropdown_get_options(o), "the failed and missing ones")) mem = o;
+        else if (!strncmp(lv_dropdown_get_options(o), "sdc  2.0 TB", 11)) nd = o;
+    }
+    CHECK(find(LV_SYMBOL_REFRESH "  Replace a disk of md0", 0) && mem && nd &&
+              !strcmp(lv_dropdown_get_options(mem), "the failed and missing ones\nsda (ok)"),
+          "Replace: in place of the failed one (or sda), onto a free disk");
+    shot("storage_raid_replace");
+    click_btn("Replace and rebuild");
+    run(300);
+    CHECK(!strcmp(g_raid_asked, "replace md0::sdc"), "asked: %s", g_raid_asked);
+
+    g_raid = RAID_FX_REBUILD;
+    run(2200);
+    CHECK(find("rebuilding 42.5 %, 1 h 31 min left", 0) && find("sda ok, sdc rebuilding", 0),
+          "the rebuild's progress");
+    shot("storage_raid_rebuild");
+    click_btn("Delete");
+    run(200);
+    CHECK(find("Delete md0? Everything on it is lost, its recordings too; sda, sdc become free disks.", 0),
+          "Delete asks first");
+    click_btn(TR(S_CANCEL));
+    run(200);
+    CHECK(!strcmp(g_raid_asked, "replace md0::sdc"), "cancelled: nothing asked");
+
+    nav_to("Disk Manager");
+    run(300);
+    CHECK(find("RAID 1, 2 disks, ext4", 0) && find("WDC WD20PURZ, in md0", 0) && find("raid member", 0),
+          "Disk Manager: the array as a disk, its members");
+    shot("storage_disks_raid");
+    g_raid = RAID_FX_OFF;
+    if (ui_popup_is_open()) click_text("Discard");
+}
+
 static void test_storage_pages(void)
 {
     run(VG_DURATION_TOAST);
@@ -5934,9 +6122,9 @@ static void shots_maint(void)
 
 static void shots_storage(void)
 {
-    static const char *const items[] = { "Basic", "Schedule", "Disk Manager", "Disk Groups", "Disk Maintenance",
-                                         "Disk Quota", "Network Storage" };
-    shots_settings("STORAGE", "storage", items, 7);
+    static const char *const items[] = { "Basic", "Schedule", "Disk Manager", "RAID", "Disk Groups",
+                                         "Disk Maintenance", "Disk Quota", "Network Storage" };
+    shots_settings("STORAGE", "storage", items, 8);
     click_text("STORAGE");
     nav_to("Schedule");
     lv_obj_t *grid = sched_grid();
@@ -12001,6 +12189,7 @@ int main(int argc, char **argv)
     test_network_pages();
     test_network_aliases();
     test_storage_pages();
+    test_raid_page();
     test_backup_page();
     test_system_pages();
     test_account_pages();

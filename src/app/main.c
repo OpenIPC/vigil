@@ -470,10 +470,16 @@ static void recorder_id(char *id, size_t cap, char *host, size_t hcap)
 }
 
 /* A recording target named by its disk ("uuid:..."): where that disk is
- * mounted now, whatever its device is called (rec_store_set_resolver). */
+ * mounted now, whatever its device is called (rec_store_set_resolver).
+ * Under a test's root (VIGIL_SYS_ROOT) the mount point is that root's
+ * directory, as every other path of the system is; on a device the same. */
 static int resolve_disk(const char *disk, char *mnt, size_t cap, char *why, size_t wcap)
 {
-    return sys_disk_find(disk, mnt, cap, NULL, 0, why, wcap);
+    char at[192];
+    if (cap) mnt[0] = 0;
+    if (sys_disk_find(disk, at, sizeof at, NULL, 0, why, wcap) < 0) return -1;
+    sys_path(mnt, cap, at);
+    return 0;
 }
 
 static void apply_store(const vigil_config_t *c)

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* ui_set_storage.c — Storage: Basic, Schedule, Disk Manager, Disk
- * Maintenance (ui_set_maint.c), Disk Quota, Network Storage
+/* ui_set_storage.c — Storage: Basic, Schedule, Disk Manager, RAID
+ * (ui_set_raid.c), Disk Maintenance (ui_set_maint.c), Disk Quota, Network Storage
  * (docs/management.md).
  *
  *   Basic            record.on_full, the segment length in minutes (the
@@ -15,6 +15,7 @@
  *                    what is recorded onto (record_targets: Record, Read
  *                    only, Remove), each with its role, group, state,
  *                    health, use and oldest video; refreshed every 2 s
+ *   RAID             arrays of the disks (ui_set_raid.c)
  *   Disk Groups      which cameras record onto which disks and shares
  *   Disk Quota       per camera: the most gigabytes and days of its main
  *                    stream, whether its sub-stream is recorded too
@@ -910,7 +911,7 @@ static lv_color_t state_color(const char *st)
 {
     if (!strcmp(st, "recording") || !strcmp(st, "mounted")) return UI_C(OK);
     if (!strcmp(st, "error") || !strcmp(st, "read-only")) return UI_C(BAD);
-    if (!strcmp(st, "system")) return UI_C(TEXT2);
+    if (!strcmp(st, "system") || !strcmp(st, "raid member")) return UI_C(TEXT2);
     return UI_C(WARN);
 }
 
@@ -942,6 +943,8 @@ static void disks_build(disks_t *dk)
         char name[48], what[96], size[24], avail[24];
         snprintf(name, sizeof name, "%s%.31s", d->is_part ? "    " : "", d->name);
         if (d->is_part || !d->model[0]) snprintf(what, sizeof what, "%s", d->fs[0] ? d->fs : "-");
+        else if (d->array[0]) snprintf(what, sizeof what, "%s, in %s", d->model, d->array);
+        else if (d->raid && d->fs[0]) snprintf(what, sizeof what, "%s, %s", d->model, d->fs);
         else snprintf(what, sizeof what, "%s%s", d->model, d->removable || d->usb ? " (USB)" : "");
         ui_set_size_text(d->size, size, sizeof size);
         if (d->mnt[0]) ui_set_size_text(d->avail, avail, sizeof avail);
@@ -955,8 +958,11 @@ static void disks_build(disks_t *dk)
         if (!d->is_part && dk->scan_disk[0] && !strcmp(d->name, dk->scan_disk)) st = "scanning";
         col(r, st, col_w(100, DISK_COLS), state_color(st));
         int whole_parts = !d->is_part && has_parts(dk, d->name);
-        int can_format = !d->system && !(!d->is_part && has_system_part(dk, d->name));
-        int can_mount = !d->system && !whole_parts && d->fs[0] && !d->mnt[0];
+        /* A RAID member is the array's (Storage > RAID): neither formatted
+         * nor mounted on its own while the array runs. */
+        int member = d->array[0] || !strcmp(d->state, "raid member");
+        int can_format = !d->system && !(!d->is_part && has_system_part(dk, d->name)) && !d->array[0];
+        int can_mount = !d->system && !whole_parts && d->fs[0] && !d->mnt[0] && !member;
         int can_umount = !d->system && d->mnt[0];
         struct { int on, act; const char *sym, *text; } b[] = {
             { can_format, DA_FORMAT, NULL, TR(S_FORMAT) },
@@ -2582,7 +2588,7 @@ static void nas_close(void *st)
 
 /* ---- the screen ------------------------------------------------------------------------ */
 
-static ui_set_item_t g_items[7];
+static ui_set_item_t g_items[8];
 
 void ui_storage_open(int first)
 {
@@ -2590,6 +2596,7 @@ void ui_storage_open(int first)
         { TR(S_BASIC), &ui_icon_nav_basic, basic_open, basic_dirty, basic_save, basic_cancel, basic_close },
         { TR(S_SCHEDULE), &ui_icon_nav_schedule, sched_open, sched_dirty, sched_save, sched_cancel, free_st },
         { TR(S_DISK_MANAGER), &ui_icon_nav_disks, disks_open, NULL, NULL, NULL, disks_close },
+        { TR(S_RAID), &ui_icon_nav_raid, ui_raid_open, NULL, NULL, NULL, ui_raid_close },
         { TR(S_DISK_GROUPS), &ui_icon_nav_disk_groups, groups_open, groups_dirty, groups_save, groups_cancel,
           groups_close },
         { TR(S_DISK_MAINT), &ui_icon_nav_maint, ui_maint_open, NULL, NULL, NULL, ui_maint_close },
@@ -2597,5 +2604,5 @@ void ui_storage_open(int first)
         { TR(S_NET_STORAGE), &ui_icon_nav_nas, nas_open, NULL, NULL, NULL, nas_close },
     };
     memcpy(g_items, items, sizeof items);
-    ui_settings_open(TR(S_STORAGE), g_items, 7, first);
+    ui_settings_open(TR(S_STORAGE), g_items, 8, first);
 }

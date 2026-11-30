@@ -34,6 +34,7 @@
 #include "sys_disk.h"
 #include "sys_fwup.h"
 #include "sys_net.h"
+#include "sys_raid.h"
 #include "sys_scan.h"
 #include "sys_smart.h"
 #include "sys_time.h"
@@ -230,6 +231,39 @@ int mgmt_disk_mount(const char *name, char *err, size_t cap);
 /* A format, mount or unmount under way: 1 and what ("format of sda1"). */
 int mgmt_disk_busy(char *what, size_t cap);
 int mgmt_disk_unmount(const char *name, char *err, size_t cap);
+
+/* ---- RAID (sys_raid.h; docs/management.md, "RAID") -----------------------------------
+ * Each change is a job on the slow queue, one RAID change at a time;
+ * validated now (MGMT_EINVAL with err), the job's id returned. The timer
+ * looks at the arrays every few seconds: a state change is an event
+ * ("RAID md0: degraded (sdb failed)"), a degraded, rebuilding, failed or
+ * stopped array the raid_degraded alarm (alarm.h) while it lasts, a
+ * member failing an alarm log entry; members of an array that is not
+ * running are assembled (mdadm --assemble --scan --run), and an array
+ * that comes up with a filesystem is mounted at /mnt/<md>. */
+
+int mgmt_raid_list(sys_raid_t *out, int max);
+/* A new array of `level` from whole disks `disks` (their mounts held off
+ * and unmounted first), formatted as `fs` ("" the first of
+ * sys_disk_formats) and mounted at /mnt/<md>. `confirm` must be the
+ * disks' names joined by commas, as given: all they hold is erased. */
+int mgmt_raid_create(const char *level, const char *const *disks, int n, const char *fs, const char *confirm,
+                     char *err, size_t cap);
+/* `disk` into array `md`, rebuilt onto: in place of `member` (taken out
+ * first: refused when the array could not do without it), or of the
+ * failed and missing ones ("" or NULL), or as a spare. */
+int mgmt_raid_replace(const char *md, const char *member, const char *disk, char *err, size_t cap);
+/* `member` out of `md` (failed first); "" the failed and missing ones. */
+int mgmt_raid_remove(const char *md, const char *member, char *err, size_t cap);
+/* Stop `md` (unmounted first) and free its disks; `confirm` its name. */
+int mgmt_raid_delete(const char *md, const char *confirm, char *err, size_t cap);
+/* Was `md` made here and is it in its first sync (a new RAID 5 rebuilds
+ * its last disk, a new mirror resyncs: no alarm for those)? */
+int mgmt_raid_initial(const char *md);
+/* Assemble what can be, now. */
+int mgmt_raid_assemble(char *err, size_t cap);
+/* For the tests: the timer looks at the arrays at its next tick. */
+void mgmt_raid_watch_now(void);
 
 /* ---- network storage (vigil.yaml: nas) -------------------------------------------------
  * The timer mounts each share of the settings in force at
