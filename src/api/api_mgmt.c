@@ -586,6 +586,8 @@ static int disks(struct mg_connection *conn, const char *m)
         cJSON_AddNumberToObject(o, "free", (double)d[i].avail);
         cJSON_AddBoolToObject(o, "system", d[i].system);
         cJSON_AddStringToObject(o, "state", d[i].state);
+        cJSON_AddStringToObject(o, "uuid", d[i].uuid);
+        cJSON_AddStringToObject(o, "label", d[i].label);
         cJSON_AddBoolToObject(o, "raid", d[i].raid);
         cJSON_AddStringToObject(o, "array", d[i].array);
         cJSON_AddItemToArray(a, o);
