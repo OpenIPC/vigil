@@ -334,10 +334,11 @@ def main():
 
         # ---- CAM5: none ----
         st, d = api(api_port, "GET", "/api/v1/channels/5/camera")
-        check(st == 200 and d["state"] in ("none", "error") and d.get("error"),
-              "CAM5: nothing to set (%s: %s)" % (d.get("state") if d else st, d.get("error") if d else ""))
+        err = d.get("error", "") if d else ""
+        check(st == 200 and d["state"] == "none" and err.startswith("netip: ") and "; onvif: " in err,
+              "CAM5: nothing to set, each protocol's reason (%s: %s)" % (d.get("state") if d else st, err))
         st, d = api(api_port, "PUT", "/api/v1/channels/5/camera", {"image": {"brightness": 1}})
-        check(st in (409, 502), "writing to it: %s" % st)
+        check(st == 409, "writing to it: 409 (%s)" % st)
         st, d = api(api_port, "GET", "/api/v1/channels/9/camera")
         check(st == 200 and d["state"] == "off", "an empty channel: off")
         check(api(api_port, "GET", "/api/v1/channels/99/camera")[0] == 404, "no such channel: 404")

@@ -541,8 +541,9 @@ static void do_read(const cs_camera_t *cam, cs_info_t *out)
     const cs_ops_t *b[BACKENDS_MAX];
     int n = backends(cam, b);
     unsigned have = 0;
-    int any_none = 0;
+    int answered = 0;
     char err[160] = "", why[160];
+    size_t eo = 0;
     cs_caps_t *c = malloc(sizeof *c);
     cs_set_t *s = malloc(sizeof *s);
     for (int k = 0; c && s && k < n && have != CS_PARTS && !g_quit; ++k) {
@@ -551,9 +552,10 @@ static void do_read(const cs_camera_t *cam, cs_info_t *out)
         why[0] = 0;
         int rc = b[k]->read(cam, &g_quit, c, s, why, sizeof why);
         if (rc != 0) {
-            /* The channel's own protocol's reason, unless it only had nothing. */
-            if (!err[0] || (any_none && rc < 0 && !have)) snprintf(err, sizeof err, "%s: %.150s", b[k]->name, why);
-            any_none |= rc > 0;
+            /* Every protocol's reason, the channel's own first. */
+            if (eo < sizeof err)
+                eo += (size_t)snprintf(err + eo, sizeof err - eo, "%s%s: %s", eo ? "; " : "", b[k]->name, why);
+            answered |= rc > 0;
             continue;
         }
         unsigned got = cs_parts_offered(c) & ~have;
@@ -566,7 +568,8 @@ static void do_read(const cs_camera_t *cam, cs_info_t *out)
     if (have) {
         out->state = CS_READY;
     } else {
-        out->state = any_none && !strstr(err, "connect") ? CS_NONE : CS_ERROR;
+        /* NONE: a protocol answered and has nothing vigil sets; ERROR: none could be asked. */
+        out->state = answered ? CS_NONE : CS_ERROR;
         snprintf(out->error, sizeof out->error, "%s", err[0] ? err : "no protocol vigil speaks reaches the camera");
     }
 }
