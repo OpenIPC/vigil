@@ -310,10 +310,29 @@ Disk Manager and Disk Groups show an array as one disk, and its members
 not at all as places to record (a member is neither formatted nor
 mounted), so a redundant group cannot be put on an array's own disks.
 
-**Measured** (host tests only: `tests/test_sys_raid.c` on a fake sysfs,
-`tests/raid_test.py` with `tests/fake_mdadm.py` playing md): see
-"Verified" in the platform pages for what ran in QEMU. Nothing has run
-on a board with several disks.
+**Measured** only in emulation, never on a board. qemu-bench's `ssr621q`
+(OpenIPC `ssr621q_lite` image with the RAID option, the vigil of this
+change; a 4 GiB disk on the AHCI port and a 4 GiB `usb-storage` disk; one
+fake NETIP camera): a mirror of the two made through the API (made,
+formatted and mounted at `/mnt/md0` in 6 s, resynced at 12-48 MB/s),
+recorded onto as a target named by its UUID; the USB disk pulled (the
+monitor's `device_del`): md marked it faulty, the page's state "degraded"
+with "sda failed", the `raid_degraded` alarm and its log entry, recording
+went on without a dropped frame; a new USB disk plugged in (`device_add`)
+and put in its place: rebuilt (`recover`, about 1.5 min), the alarm
+ended; one recording span covered it all. QEMU reset (a power cut):
+vigild assembled md0 from its members (now named differently), mounted
+it, and recording resumed. On `hi3536dv100` (the same with three disks:
+the AHCI's and two USB): a RAID 5 made, recorded onto, a USB member
+pulled, a fourth disk put in its place, reset in the middle of the
+rebuild: assembled degraded, the rebuild went on from where it was,
+mounted, recording resumed. In emulation a third disk at once on
+`ssr621q` (its AHCI drive and two `usb-storage`) aborts QEMU, so RAID 5
+and 10 were not tried there; the `hi3536dv100` machine attaches no
+`if=ide` drive to its AHCI (`-device ide-hd,bus=ide.0` does). How md's
+resync shares a real disk with recording, a SATA port multiplier, a
+real disk dying (rather than vanishing), and the boards' RAM with
+raid456 loaded are unverified.
 
 ## Network storage
 
