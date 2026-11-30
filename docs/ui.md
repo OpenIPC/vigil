@@ -33,7 +33,8 @@ live view                  tiles over the whole screen, clock in a corner
  +-> Main menu             cards: PLAYBACK, AI, ALARM, OPERATION, BACKUP, DISPLAY
       |                    MANAGEMENT: CAMERA, NETWORK, STORAGE, SYSTEM, ACCOUNT
       +-> PLAYBACK         the recordings: cameras in the header, video (1 or
-      |                    2x2) the whole width, one bar of controls, four tracks
+      |                    2x2), the calendar at its right, one bar of controls,
+      |                    four tracks
       +-> AI               settings screen: Detection (per camera, drawn on its
       |                    picture, written to the camera), Event search,
       |                    Statistics
@@ -910,9 +911,12 @@ one log per entry (`ui_logs_page_open` / `ui_logs_close`).
 for the camera under the pointer, from five minutes ago) plays the
 recordings ([recording.md](recording.md)) on the screen. It needs the
 `playback` permission. The video takes the most room the page can give
-it: the whole width, and the height the header, one bar of controls and
-four short tracks leave (1268x567 at 1280x720 and the default 80 %; the
-page with a side panel had 960x548).
+it: the width the calendar's panel leaves, and the height the header,
+one bar of controls and four short tracks leave (1033x567 at 1280x720
+and the default 80 %, 974x528 at 100 %; the first page, with a wider
+panel and taller rows, had 960x548).
+
+![Playback, one camera](../tests/ui/playback.png)
 
 ![Playback, two cameras](../tests/ui/playback_quad.png)
 
@@ -920,6 +924,13 @@ page with a side panel had 960x548).
   strip that scrolls when there are more than fit), those without a
   camera greyed; a click adds or removes it, at most four at once (the
   decoders: more says so).
+- **Calendar**, always there in a panel at the right of the video, as
+  narrow as its days stay legible (36 px a day at 100 %): a month, the
+  days with video of the chosen cameras filled with the accent, the day
+  shown outlined, today grey; a click on a day plays it from its first
+  video; the arrows change the month (`ui_calendar.c`, which BACKUP's
+  search uses too). Under it, the pictures of the event the pointer is on
+  (**An event's pictures**, below).
 - **Video**: one camera, or two to four in a 2x2 grid, nothing written
   over the picture but what a tile does instead of showing it: **No
   recording** with nothing recorded at the clock, **End of the
@@ -972,11 +983,7 @@ page with a side panel had 960x548).
   - **Snapshot** (of the picture shown, kept in the snapshot directory
     and named after the recorded moment), and the tracks' **zoom**: 24h,
     6h, 1h, 10m.
-  - At the end, the **day and the clock**: a click opens the calendar
-    (the days with video of the chosen cameras filled with the accent,
-    the day shown outlined, today marked; a click on a day plays it from
-    its first video; the arrows change the month: `ui_calendar.c`, which
-    BACKUP's search uses too).
+  - At the end, the **day and the clock** played.
 - **Speeds**: 1/4x, 1/2x, 1x, 2x, 4x decode every picture at that pace.
   8x, 16x, 32x and 64x decode every picture too, as fast as the clock
   wants them, a timelapse: the player measures how far the pictures fall
@@ -1010,8 +1017,8 @@ page with a side panel had 960x548).
   midnight moves the page to the next day.
 - **An event's pictures**: with the pointer on an event the camera sent
   pictures with (a NETIP camera's AI push: a plate, a person, a face;
-  [recording.md](recording.md#event-images)), a card over the video's
-  bottom shows them, the frame and the target side by side, with the
+  [recording.md](recording.md#event-images)), a card in the panel under
+  the calendar shows them, the frame and the target side by side, with the
   time and the kind ("14:28:10   Plate A123BC 77"); off the event it
   goes. A click still seeks. The pictures are decoded off the UI thread
   (the AI page's worker, a cache of PLAYBACK's own: `ui_play_src_t.picture`).
@@ -1042,7 +1049,7 @@ Keys (the help, F1, lists them):
 | **A** | the sound on, off |
 | **S** | snapshot |
 | **Z** | the next zoom; **Up**/**Down** zoom when the tracks have the focus |
-| **Esc** | close a list or the calendar; back |
+| **Esc** | close a list; a tile's zoom; back |
 
 The arrows keep moving among the camera squares and in the calendar when
 one of them has the focus; a scissors' field takes what is typed.

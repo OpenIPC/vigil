@@ -33,13 +33,15 @@
 #include "ui_theme.h"
 #include "ui_zoom.h"
 
-/* Geometry: the cameras in the header; the video the whole width, under
- * it one bar of controls and the four tracks. The controls and the
- * tracks take their size at the UI's size (ui_scale.h), the video the
- * rest of the screen: 1268x570 at 1280x720 and 80 %. Set by geo_set when
- * the page is built. */
+/* Geometry: the cameras in the header; the video at the left, the
+ * calendar's panel at the right of it, as high; under both one bar of
+ * controls and the four tracks, the whole width. The panel, the controls
+ * and the tracks take their size at the UI's size (ui_scale.h), the video
+ * the rest of the screen: 1033x567 at 1280x720 and 80 % (974x528 at
+ * 100 %). Set by geo_set when the page is built. */
 static struct {
     int vid_x, vid_y, vid_w, vid_h;
+    int side_x, side_w;
     int tr_y, tl_y, tl_h, sw;
 } GEO;
 #define VID_X     GEO.vid_x
@@ -49,6 +51,8 @@ static struct {
 #define TR_Y      GEO.tr_y
 #define TR_H      VG_SIZE_BUTTON
 #define TL_Y      GEO.tl_y
+#define CAL_CELL_W 36                   /* the calendar's days at 100 %: as narrow as stays legible */
+#define CAL_CELL_H 28
 #define TL_NAMES  UI_PX(28)             /* the tracks' numbers */
 #define TL_AXIS   UI_PX(18)
 #define TL_ROW    UI_PX(14)             /* a track's bar: about half the rows before (26) */
@@ -117,7 +121,7 @@ typedef struct {
     lv_obj_t      *video, *tile[UI_PLAY_MAX], *tile_state[UI_PLAY_MAX];
     ui_zoom_t      zoom_t[UI_PLAY_MAX];   /* each tile's digital zoom (obj NULL: none offered) */
     lv_obj_t      *note, *empty;
-    ui_cal_t      *cal;                 /* the calendar, while its popup is open */
+    ui_cal_t      *cal;                 /* the calendar, in the panel at the right */
     lv_obj_t      *cams;
     int            n_cams;
     int            cam_ch[UI_MAX_CHANNELS];
@@ -125,7 +129,7 @@ typedef struct {
     lv_obj_t      *b_play, *b_stop, *b_rev, *b_prev, *b_next, *b_slower, *b_faster, *speed_lbl;
     lv_obj_t      *b_mute, *vol;
     lv_obj_t      *b_scis, *scis, *ta_in, *ta_out, *b_save;
-    lv_obj_t      *b_stream, *b_filter, *filter_lbl, *b_snap, *b_zoom, *b_date, *date_lbl;
+    lv_obj_t      *b_stream, *b_filter, *filter_lbl, *b_snap, *b_zoom, *date_lbl;
     lv_obj_t      *filter_row[UI_PLAY_K_N + 1];
     lv_obj_t      *tl;
     /* the pictures of the event the pointer is on (card_sync) */
@@ -1122,19 +1126,11 @@ static void zoom_cb(lv_event_t *e)
     drop_place(b, panel, first);
 }
 
-static void popup_close_async(void *arg)
-{
-    (void)arg;
-    ui_popup_close();
-}
-
 static void cal_day_cb(void *user, int y, int m, int d)
 {
     pg_t *g = user;
     struct tm tm = { .tm_year = y - 1900, .tm_mon = m - 1, .tm_mday = d, .tm_isdst = -1 };
     long long day0 = (long long)mktime(&tm) * 1000;
-    /* Closed once the calendar's click is over: it is the calendar's. */
-    lv_async_call(popup_close_async, NULL);
     day_set(g, day0);
     /* From the day's start: the player goes on to its first video. */
     if (g->started) seek_to(g, day0);
@@ -1149,39 +1145,6 @@ static void cal_month_cb(void *user, int y, int m)
     cal_marks(user);
 }
 
-static void cal_gone_cb(lv_event_t *e)
-{
-    (void)e;
-    if (G) G->cal = NULL;
-}
-
-/* The day: a month in a popup, the days with video of the chosen
- * cameras marked. */
-static void date_cb(lv_event_t *e)
-{
-    pg_t *g = G;
-    if (!g) return;
-    lv_obj_t *b = lv_event_get_target(e);
-    lv_obj_t *panel = drop_open(b, 340);
-    lv_obj_set_style_pad_all(panel, 0, 0);
-    lv_obj_set_style_border_width(panel, 0, 0);
-    ui_cal_cb_t cb = { cal_day_cb, cal_month_cb, g };
-    g->cal = ui_cal_create(panel, ui_popup_group(), 44, 30, &cb);
-    lv_obj_set_width(panel, LV_SIZE_CONTENT);
-    lv_obj_add_event_cb(ui_cal_obj(g->cal), cal_gone_cb, LV_EVENT_DELETE, NULL);
-    cal_show(g);
-    lv_obj_update_layout(panel);
-    lv_area_t a;
-    lv_obj_get_coords(b, &a);
-    lv_point_t at = { a.x2 - lv_obj_get_width(panel), a.y1 - lv_obj_get_height(panel) - VG_SPACE_XS };
-    ui_popup_place(&at);
-    long ymd = ymd_of(g->day0);
-    lv_obj_t *day = ui_cal_day_obj(g->cal, (int)(ymd % 100));
-    if (day) {
-        ui_gridnav_focus(lv_obj_get_parent(day), day);
-        ui_popup_focus_obj(lv_obj_get_parent(day));
-    }
-}
 
 /* ---- the cameras ----------------------------------------------------------------------- */
 
@@ -1223,6 +1186,7 @@ static void cam_cb(lv_event_t *e)
     }
     restart(g, at);
     cams_sync(g);
+    cal_marks(g);                       /* the days with video of the cameras chosen now */
     day_ask(g);
     transport_sync(g);
 }
@@ -1360,13 +1324,16 @@ static void card_sync(pg_t *g)
                      ev->type >= 0 && ev->type < (int)(sizeof kind / sizeof kind[0]) ? kind[ev->type] : "Event");
         ui_label(g->card, cap, VG_FONT_SM_LV, UI_C(TEXT));
         lv_obj_update_layout(g->card);
+        /* In the panel under the calendar: nothing of the video, the tracks
+         * or the controls covered. */
         int w = lv_obj_get_width(g->card), h = lv_obj_get_height(g->card);
-        int cx = x - w / 2, sw = lv_display_get_horizontal_resolution(NULL);
-        if (cx + w > sw - VG_SPACE_SM) cx = sw - VG_SPACE_SM - w;
-        if (cx < VG_SPACE_SM) cx = VG_SPACE_SM;
-        /* Over the video's bottom, above the controls: the tracks and the
-         * controls stay to be used. */
-        lv_obj_set_pos(g->card, cx, TR_Y - h - VG_SPACE_XS);
+        lv_area_t ca;
+        lv_obj_get_coords(ui_cal_obj(g->cal), &ca);
+        int cx = GEO.side_x + (GEO.side_w - w) / 2, cy = ca.y2 + VG_SPACE_SM;
+        if (cx + w > GEO.sw - VG_SPACE_SM) cx = GEO.sw - VG_SPACE_SM - w;
+        if (cy + h > TR_Y - VG_SPACE_XS) cy = TR_Y - VG_SPACE_XS - h;
+        (void)x;
+        lv_obj_set_pos(g->card, cx, cy);
         lv_obj_move_foreground(g->card);
     }
     for (int k = 0; k < 2; ++k) {
@@ -1684,7 +1651,10 @@ static void geo_set(void)
     GEO.tl_h = TL_AXIS + 2 + UI_PLAY_MAX * (TL_ROW + TL_GAP) + UI_PX(4);
     GEO.vid_x = VG_SPACE_SM;
     GEO.vid_y = VG_SIZE_PAGE_HEADER + VG_SPACE_XS;
-    GEO.vid_w = sw - 2 * VG_SPACE_SM;
+    /* The panel as wide as the calendar (ui_calendar.c's width). */
+    GEO.side_w = 7 * UI_PX(CAL_CELL_W) + 6 * 2 + 2 * VG_SPACE_SM + 2;
+    GEO.side_x = sw - VG_SPACE_SM - GEO.side_w;
+    GEO.vid_w = GEO.side_x - VG_SPACE_SM - GEO.vid_x;
     GEO.tl_y = sh - VG_SPACE_SM - GEO.tl_h;
     GEO.tr_y = GEO.tl_y - VG_SPACE_XS - TR_H;
     GEO.vid_h = GEO.tr_y - VG_SPACE_XS - GEO.vid_y;
@@ -1783,7 +1753,7 @@ static void build(pg_t *g)
      * events | snapshot, zoom ... the day and the clock. */
     lv_obj_t *tr = box_row(scr);
     lv_obj_set_pos(tr, VID_X, TR_Y);
-    lv_obj_set_width(tr, VID_W);
+    lv_obj_set_width(tr, GEO.sw - 2 * VID_X);
     g->b_play = ibtn(tr, grp, &ui_icon_tb_pause, ACT_PLAY);
     ui_btn_accent(g->b_play);
     g->b_stop = ibtn(tr, grp, &ui_icon_pb_stop, ACT_STOP);
@@ -1834,19 +1804,17 @@ static void build(pg_t *g)
     ui_inert(grow);
     lv_obj_set_height(grow, 1);
     lv_obj_set_flex_grow(grow, 1);
-    g->b_date = dbtn(tr, grp, "", date_cb);
-    lv_obj_set_style_pad_column(g->b_date, VG_SPACE_SM, 0);
-    g->date_lbl = ui_btn_label(g->b_date);
-    lv_obj_set_style_text_font(g->date_lbl, VG_FONT_SM_LV, 0);
+    /* The clock: the day and the time played (the calendar chooses the day). */
+    g->date_lbl = ui_label(tr, "", VG_FONT_MD_LV, UI_C(TEXT));
     ui_tnum(g->date_lbl);
-    lv_obj_move_to_index(ui_icon(g->b_date, &ui_icon_pb_calendar, VG_COLOR_TEXT), 0);
+    lv_obj_set_style_margin_right(g->date_lbl, VG_SPACE_XS, 0);
 
     /* The tracks. */
     g->tl = lv_obj_create(scr);
     ui_plain(g->tl);
     lv_obj_add_style(g->tl, &ui_st_panel, 0);
     lv_obj_set_pos(g->tl, VID_X, TL_Y);
-    lv_obj_set_size(g->tl, VID_W, GEO.tl_h);
+    lv_obj_set_size(g->tl, GEO.sw - 2 * VID_X, GEO.tl_h);
     lv_obj_add_flag(g->tl, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_remove_flag(g->tl, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(g->tl, UI_FLAG_ARROWS);
@@ -1857,6 +1825,16 @@ static void build(pg_t *g)
     lv_obj_add_event_cb(g->tl, tl_press_cb, LV_EVENT_RELEASED, g);
     lv_obj_add_event_cb(g->tl, tl_press_cb, LV_EVENT_PRESS_LOST, g);
     lv_group_add_obj(grp, g->tl);
+
+    /* The panel: the calendar, always there; under it, the pictures of
+     * the event the pointer is on (card_sync). */
+    lv_obj_t *side = lv_obj_create(scr);
+    ui_plain(side);
+    ui_ring_room(side);
+    lv_obj_set_pos(side, GEO.side_x, VID_Y);
+    lv_obj_set_size(side, GEO.side_w, VID_H);
+    ui_cal_cb_t cb = { cal_day_cb, cal_month_cb, g };
+    g->cal = ui_cal_create(side, grp, CAL_CELL_W, CAL_CELL_H, &cb);
 }
 
 /* What ui_play_open asked for (a login may come between). */

@@ -112,7 +112,6 @@ extern const lv_image_dsc_t ui_icon_pb_faster;    /* 20 px, player-track-next.sv
 extern const lv_image_dsc_t ui_icon_pb_scissors;    /* 20 px, scissors.svg */
 extern const lv_image_dsc_t ui_icon_pb_save;    /* 20 px, device-floppy.svg */
 extern const lv_image_dsc_t ui_icon_pb_filter;    /* 20 px, filter.svg */
-extern const lv_image_dsc_t ui_icon_pb_calendar;    /* 20 px, calendar.svg */
 
 /* `icon` (one of the above) rendered for the UI's size `pct` (90 %, 80 %, 70 %:
  * ui_scale.h), the size above at 100 %; any other image as it is. */

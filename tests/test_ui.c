@@ -9757,12 +9757,13 @@ static int cal_marked(const char *d)
     return b && lv_color_eq(lv_obj_get_style_bg_color(b, 0), UI_C(ACCENT));
 }
 
-/* The day's calendar, a popup from the date button. */
+/* The day's calendar: always in the panel at the right of the video. */
 static void cal_open(void)
 {
-    click_obj(pbtn(&ui_icon_pb_calendar));
-    run(100);
-    CHECK(ui_popup_is_open() && find("November 2026", 0), "the calendar popup on November 2026");
+    lv_obj_t *m = find("November 2026", 0);
+    lv_area_t a = { 0, 0, 0, 0 };
+    if (m) lv_obj_get_coords(m, &a);
+    CHECK(m && !ui_popup_is_open() && a.x1 > g_htile[0].x + g_htile[0].w, "the calendar at the right, on November 2026");
 }
 
 /* "HH:MM:SS" of a Unix ms time (the tests run in UTC). */
@@ -9873,21 +9874,20 @@ static void test_playback_page(void)
           btn_text("Auto ("));
     CHECK(g_pvol == 80, "the sound's volume given at the opening (%d)", g_pvol);
 
-    /* The video: the whole width, from the header to the controls. */
-    CHECK(g_htile[0].x == VG_SPACE_SM && g_htile[0].w == W - 2 * VG_SPACE_SM &&
+    /* The video: from the header to the controls, the panel at its right. */
+    /* ... at the left of the calendar's panel (seven days of 36 px at 100 %) */
+    int side_w = 7 * UI_PX(36) + 6 * 2 + 2 * VG_SPACE_SM + 2;
+    CHECK(g_htile[0].x == VG_SPACE_SM && g_htile[0].w == W - 3 * VG_SPACE_SM - side_w &&
               g_htile[0].y == VG_SIZE_PAGE_HEADER + VG_SPACE_XS &&
               g_htile[0].y + g_htile[0].h == H - VG_SPACE_SM - TLH - 2 * VG_SPACE_XS - VG_SIZE_BUTTON,
           "the video: %dx%d at %d,%d", g_htile[0].w, g_htile[0].h, g_htile[0].x, g_htile[0].y);
 
-    /* The calendar: a popup from the date, the days with video of CAM1
-     * marked, the day chosen. */
+    /* The calendar, in the panel: the days with video of CAM1 marked, the
+     * day chosen. */
     cal_open();
     CHECK(cal_marked("26") && cal_marked("25") && !cal_marked("20") && !cal_marked("24"),
           "CAM1's days marked: the 25th and 26th");
     CHECK(cal_day("26") && lv_obj_has_state(cal_day("26"), LV_STATE_CHECKED), "the 26th chosen");
-    key(KEY_ESC);
-    run(100);
-    CHECK(!ui_popup_is_open() && ui_play_is_open(), "Esc: the calendar closed, the page there");
 
     /* The tracks: one bar each, the recording green, the events over it
      * in their kind's colour, in the owner's order. */
@@ -10123,8 +10123,6 @@ static void test_playback_page(void)
     run(100);
     cal_open();
     CHECK(cal_marked("20") && cal_marked("25"), "the calendar marks CAM2's days too");
-    key(KEY_ESC);
-    run(100);
     seek_page(AT(14, 29, 0));
     psettle(400);
     st = pstatus();
@@ -10248,11 +10246,8 @@ static void test_playback_page(void)
     CHECK(cal_day("25") && lv_obj_has_state(cal_day("25"), LV_STATE_CHECKED), "PgUp: the 25th");
     click_obj(cal_day("26"));
     psettle(100);
-    CHECK(!ui_popup_is_open(), "a day clicked: the calendar closed");
-    cal_open();
-    CHECK(lv_obj_has_state(cal_day("26"), LV_STATE_CHECKED), "the 26th clicked");
-    key(KEY_ESC);
-    run(100);
+    CHECK(lv_obj_has_state(cal_day("26"), LV_STATE_CHECKED) && pstatus().pos_ms >= (long long)DAY0 * 1000,
+          "the 26th clicked: played from it");
 
     /* Closed while zoomed: the decoder's channel back to the live view at 1x. */
     seek_page(AT(14, 29, 0));
@@ -10394,10 +10389,6 @@ static void shots_playback(void)
     shot("playback-zoom-10m");
     play_pick("10m", "24h");
     play_pick("5 of 6", "All");
-    key(KEY_ESC);
-    run(100);
-    cal_open();
-    shot("playback-calendar");
     key(KEY_ESC);
     run(100);
     key(KEY_I);

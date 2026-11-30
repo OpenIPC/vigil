@@ -169,7 +169,6 @@ ICONS = [
     ("pb_scissors", "scissors.svg", 20, 2.25),
     ("pb_save", "device-floppy.svg", 20, 2.25),
     ("pb_filter", "filter.svg", 20, 2.25),
-    ("pb_calendar", "calendar.svg", 20, 2.25),
 ]
 
 
