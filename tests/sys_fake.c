@@ -489,6 +489,7 @@ int  hal_dec_send(int ch, const vg_au_t *au) { (void)ch; (void)au; return -1; }
 void hal_dec_reset(int ch) { (void)ch; }
 void hal_dec_close(int ch) { (void)ch; }
 int  hal_display_set_tile(int ch, const vg_rect_t *r) { (void)ch; (void)r; return 0; }
+int  hal_display_settling(int ch) { (void)ch; return 0; }
 void hal_display_clear_tile(int ch) { (void)ch; }
 void hal_display_set_aspect(int ch, unsigned w, unsigned h, vg_aspect_t how) { (void)ch; (void)w; (void)h; (void)how; }
 int  hal_cap_start(int in, int ch, hal_cap_cb cb, void *user) { (void)in; (void)ch; (void)cb; (void)user; return -1; }

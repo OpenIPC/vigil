@@ -1158,6 +1158,10 @@ typedef struct ui_model {
      * alone (hal_display_set_zoom). NULL: the platform cannot crop, no
      * zoom offered. */
     void   (*zoom)(int ch, const ui_rect_t *z);
+    /* 1 while channel ch's tile shows no settled picture yet after
+     * show_tiles (another stream taking over, the picture changing shape):
+     * the live view covers the tile meanwhile. NULL: never. */
+    int    (*settling)(int ch);
     time_t (*now)(void);
     /* A snapshot of channel `ch` (0-based) kept in the snapshot directory,
      * taken off the UI thread: the request's id, or -1 (busy); then how it

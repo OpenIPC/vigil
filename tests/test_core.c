@@ -2152,6 +2152,7 @@ int hal_display_set_tile(int ch, const vg_rect_t *r)
     ++g_tile_sets[ch];
     return 0;
 }
+int  hal_display_settling(int ch) { (void)ch; return 0; }
 void hal_display_clear_tile(int ch)
 {
     memset(&g_tile_at[ch], 0, sizeof g_tile_at[ch]);
