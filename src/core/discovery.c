@@ -1357,13 +1357,14 @@ out:
 
 /* The configuration's discovery settings under the request's: its
  * interfaces when the request names none, its targets as well, its
- * protocol order. */
+ * protocol order, whether a Dahua device is added over dahua://. */
 static void with_config(job_args_t *a)
 {
     vigil_config_t *c = malloc(sizeof *c);
     if (!c) return;
     config_get(c);
     if (c->discovery.prefer[0]) disc_set_prefer(c->discovery.prefer);
+    disc_set_dahua_native(c->discovery.dahua_native);
     disc_scan_opts_t *o = &a->scan;
     if (!o->ifaces[0]) snprintf(o->ifaces, sizeof o->ifaces, "%s", c->discovery.interfaces);
     if (c->discovery.targets[0]) {

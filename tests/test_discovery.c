@@ -373,11 +373,20 @@ static void test_devices(void)
     char url[512], sub[512];
     CHECK(disc_url(&a, DISC_NETIP, "admin", "pw", url, sizeof url, sub, sizeof sub) == 0 &&
           !strcmp(url, "netip://admin:pw@10.0.0.50:34567/?ch=0&stream=main") && !sub[0], "netip url %s", url);
+    CHECK(!disc_dahua_native() && disc_url(&a, DISC_DHIP, "", NULL, url, sizeof url, sub, sizeof sub) == 0 &&
+          !strcmp(url, "rtsp://admin:@10.0.0.50:554/cam/realmonitor?channel=1&subtype=0") &&
+          !strcmp(sub, "rtsp://admin:@10.0.0.50:554/cam/realmonitor?channel=1&subtype=1"), "dhip url %s", url);
+    /* discovery.dahua_native: Dahua's own protocol, on the port its search gave. */
+    disc_set_dahua_native(1);
     CHECK(disc_url(&a, DISC_DHIP, "", NULL, url, sizeof url, sub, sizeof sub) == 0 &&
-          !strcmp(url, "dahua://admin:@10.0.0.50:37777/?ch=0&stream=main") && !sub[0], "dhip url %s", url);
+          !strcmp(url, "dahua://admin:@10.0.0.50:37777/?ch=0&stream=main") && !sub[0], "dhip url, native %s", url);
     a.dh_port = 3777;
     CHECK(disc_url(&a, DISC_DHIP, "op", "pw", url, sizeof url, sub, sizeof sub) == 0 &&
-          !strcmp(url, "dahua://op:pw@10.0.0.50:3777/?ch=0&stream=main"), "dhip url, its port %s", url);
+          !strcmp(url, "dahua://op:pw@10.0.0.50:3777/?ch=0&stream=main"), "dhip url, native, its port %s", url);
+    disc_set_dahua_native(0);
+    CHECK(disc_url_with(&a, DISC_DHIP, 1, "op", "pw", url, sizeof url, sub, sizeof sub) == 0 &&
+          !strncmp(url, "dahua://", 8) && disc_url(&a, DISC_DHIP, "op", "pw", url, sizeof url, sub, sizeof sub) == 0 &&
+          !strncmp(url, "rtsp://", 7), "native given, and back to RTSP");
     CHECK(disc_url(&a, DISC_ONVIF, "admin", "pw", url, sizeof url, sub, sizeof sub) < 0, "onvif needs the device");
     CHECK(disc_url(&a, DISC_NETIP, "admin", "p@ss", url, sizeof url, sub, sizeof sub) < 0 && !url[0], "@ in a password");
     CHECK(disc_url(&a, DISC_NETIP, "ad:min", "x", url, sizeof url, sub, sizeof sub) < 0, ": in a user");

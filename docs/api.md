@@ -159,6 +159,7 @@ defaults, commented.
 | `discovery.interfaces` | string | `""` | Interfaces to search for cameras on, comma separated; empty: every IPv4 interface ([Discovery](#discovery)). |
 | `discovery.targets` | IPv4 addresses, comma separated | `""` | Also searched by unicast: cameras on a routed subnet. |
 | `discovery.prefer` | `netip`, `onvif`, `dhip`, comma separated | `"netip,onvif,dhip"` | The protocol a camera that answers several is added with. |
+| `discovery.dahua_native` | boolean | `false` | A Dahua device found (DHIP) is added over Dahua's own protocol (`dahua://`, its TCP port, events and PTZ over it) rather than its RTSP path. Off by default: `dahua://` is not confirmed on a real camera yet, the RTSP path is. |
 | `qos.type` | `off`, `standard`, `custom` | `"off"` | DSCP marking of vigild's packets ([QoS](#qos-dscp-marking)). `off`: DSCP 0 everywhere; `standard`: the defaults below; `custom`: the four values below. |
 | `qos.video` | integer 0..63 | 34 (AF41) | The zero channel's picture (`web.listen`'s WebSocket); the RTSP server's video (its RTP over UDP, an interleaved connection from its `PLAY`); the NETIP server's live streams. |
 | `qos.management` | integer 0..63 | 16 (CS2) | The HTTP API and the web server's pages and logins, the ONVIF service and WS-Discovery, the RTSP and NETIP servers' requests (and NETIP's search answers), DDNS, camera searches. |
@@ -1673,14 +1674,15 @@ to channels, over three protocols:
 |---|---|---|---|
 | Found by | search (msgid 1530) to UDP 34569, by broadcast; the answer comes by broadcast to 34569 | WS-Discovery Probe for `NetworkVideoTransmitter` to 239.255.255.250:3702; the answer comes back to the asker | `DHDiscover.search` to 239.255.255.251:37810 and by broadcast; the answer comes back to the asker |
 | Address changed by | the broadcast set (msgid 1532, the MAC and the sofia hash of the password; no connection, so a device on another subnet can be moved into this one); if it does not answer, a login on TCP 34567 and `ConfigSet` of `NetWork.NetCommon` | `SetNetworkDefaultGateway` and `SetNetworkInterfaces` (static address), `SystemReboot` when the device asks for it; WS-Security digest, HTTP Digest on a 401 | RPC2 over HTTP: `global.login` (Default encryption), `configManager.setConfig` of `Network` |
-| Camera URL | `netip://user:pass@ip:34567/?ch=0&stream=main`; the sub-stream is derived | `GetProfiles`, `GetStreamUri` of the first two profiles (main, sub) | `dahua://user:pass@ip:37777/?ch=0&stream=main` (Dahua's own protocol, on the TCP port the search answer gives); the sub-stream is derived |
+| Camera URL | `netip://user:pass@ip:34567/?ch=0&stream=main`; the sub-stream is derived | `GetProfiles`, `GetStreamUri` of the first two profiles (main, sub) | `rtsp://user:pass@ip:554/cam/realmonitor?channel=1&subtype=0`, `sub_url` `subtype=1`; with `discovery.dahua_native` `dahua://user:pass@ip:37777/?ch=0&stream=main` (Dahua's own protocol, on the TCP port the search answer gives; the sub-stream derived) |
 
 ONVIF and DHIP changes need a TCP connection to the device, so the device
 has to be reachable (on this subnet, or routed); NETIP's broadcast set does
 not. A device that answers more than one protocol is one entry (merged by
 MAC, else by address). When it can be added more than one way, the URL
 comes from NETIP first (both streams without guessing a path), then ONVIF
-(the device names its own streams), then DHIP (Dahua's own protocol);
+(the device names its own streams), then DHIP (Dahua's fixed RTSP path, or
+its own protocol with `discovery.dahua_native`);
 `discovery.prefer` changes the order.
 
 Everything that touches the network is a **job** on discovery's own

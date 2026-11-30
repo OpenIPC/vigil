@@ -1258,6 +1258,11 @@ static const schema_field_t discovery_fields[] = {
       .check = check_prefer, .label = "Protocol order",
       .help = "Which protocol a camera found is added with when it answers more than one: "
               "NETIP names both streams, ONVIF asks the camera, Dahua's RTSP path is fixed." },
+    { .key = "dahua_native", BOOL(config_discovery_t, dahua_native), .def_int = 0, .live = 1,
+      .label = "Dahua's own protocol",
+      .help = "A Dahua camera found (DHIP) is added over Dahua's own protocol (dahua://, its TCP port "
+              "37777: its events and PTZ over it too) rather than its RTSP path. Off: the RTSP path, which "
+              "every Dahua camera has; dahua:// is not confirmed on a real camera yet." },
 };
 
 static const schema_field_t onvif_server_fields[] = {

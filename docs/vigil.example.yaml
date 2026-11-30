@@ -716,6 +716,11 @@ discovery:
   # answers more than one: NETIP names both streams, ONVIF asks the camera,
   # Dahua's RTSP path is fixed. Default netip,onvif,dhip.
   prefer: "netip,onvif,dhip"
+  # Dahua's own protocol: A Dahua camera found (DHIP) is added over Dahua's
+  # own protocol (dahua://, its TCP port 37777: its events and PTZ over it
+  # too) rather than its RTSP path. Off: the RTSP path, which every Dahua
+  # camera has; dahua:// is not confirmed on a real camera yet. Default false.
+  dahua_native: false
 
 # ONVIF server
 onvif_server:

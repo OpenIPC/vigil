@@ -325,6 +325,7 @@ typedef struct {
     char interfaces[128];           /* "eth0,eth1"; "" = every IPv4 interface */
     char targets[256];              /* unicast addresses also searched */
     char prefer[32];                /* "netip,onvif,dhip" */
+    int  dahua_native;              /* a Dahua device added over dahua:// (disc_set_dahua_native) */
 } config_discovery_t;
 
 /* vigild as an ONVIF device (src/api/onvif.c, docs/onvif.md). */

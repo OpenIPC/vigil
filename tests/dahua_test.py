@@ -20,8 +20,9 @@ live and through vigild's RTSP server (ffprobe), the channels' names from
 the cameras, the clock set; A's events as vigil's (motion, human, line
 crossing, another channel's left out, NewFile left out, the WebSocket's
 messages) and B's refusal; PTZ on A (capabilities, moves stopped by their
-timeout and by the client, presets) and none on B; the search finding C
-and C added to CAM4 over dahua://; a device entered by hand and tested
+timeout and by the client, presets) and none on B; the search finding C,
+to be added by its RTSP path by default and, with discovery.dahua_native,
+added to CAM4 over dahua://; a device entered by hand and tested
 over dahua_tcp; A dropping every connection, CAM1 back live and its events
 asked for again, what it held cleared; CAM1's events switched off.
 Only the standard library and ffprobe (skipped without it).
@@ -301,7 +302,8 @@ def run(vigild, data, tmp, procs):
     st, b = api.call("GET", "/api/v1/channels/3/ptz?wait=5000")
     check(st == 200 and b["state"] == "none" and b["backend"] == "dahua", "CAM3: no PTZ (%s)" % b)
 
-    # ---- discovery: C found by its search, added to CAM4 over dahua://
+    # ---- discovery: C found by its search; by default to be added by its
+    # RTSP path, with discovery.dahua_native over dahua:// (CAM4)
     scan = {"targets": ["127.0.0.33"], "broadcast": False, "seconds": 2, "protocols": ["dhip"],
             "ports": {"dhip": dhip_udp}}
     st, doc = api.call("POST", "/api/v1/discovery/scan", scan)
@@ -311,8 +313,15 @@ def run(vigild, data, tmp, procs):
     dev = {d["mac"]: d for d in doc["devices"]}.get("02:00:00:00:00:33", {})
     check(dev.get("protocols") == ["dhip"] and dev.get("ports", {}).get("dahua") == port["c"],
           "the search found C, its port %s" % dev.get("ports"))
+    check(dev.get("urls", {}).get("dhip") == "rtsp://127.0.0.33:554/cam/realmonitor?channel=1&subtype=0",
+          "by default to be added by its RTSP path (%s)" % dev.get("urls"))
+    st, disc = api.call("GET", "/api/v1/config/discovery")
+    st, _ = api.call("PUT", "/api/v1/config/discovery", dict(disc, dahua_native=True))
+    check(st == 200, "discovery.dahua_native on (%s)" % st)
+    st, doc = api.call("GET", "/api/v1/discovery")
+    dev = {d["mac"]: d for d in doc["devices"]}.get("02:00:00:00:00:33", {})
     check(dev.get("urls", {}).get("dhip") == "dahua://127.0.0.33:%d/?ch=0&stream=main" % port["c"],
-          "to be added over dahua:// (%s)" % dev.get("urls"))
+          "with dahua_native: to be added over dahua:// (%s)" % dev.get("urls"))
     st, doc = api.job("POST", "/api/v1/channels/4/assign", {"device": "02:00:00:00:00:33", "password": PW})
     r = (doc or {}).get("results", [{}])[0]
     check(r.get("ok") and r.get("url") == "dahua://admin:***@127.0.0.33:%d/?ch=0&stream=main" % port["c"],

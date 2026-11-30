@@ -95,8 +95,8 @@ void disc_set_self_netip(const char *serial, int port);
 
 /* Preference order of protocols for a device's URL, "netip,onvif,dhip"
  * (the default: NETIP names both streams without guessing a path; ONVIF
- * asks the device; a Dahua device that answered its own search is added
- * over its own protocol, dahua://, on the port it gave). -1 on an unknown
+ * asks the device; Dahua's RTSP path is fixed, or with
+ * discovery.dahua_native its own protocol, dahua://). -1 on an unknown
  * name. */
 int disc_set_prefer(const char *list);
 

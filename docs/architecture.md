@@ -513,7 +513,8 @@ HTTP-FLV, …) means writing one new `source_<name>.c` and listing it in
 `source.c`. Nothing else changes.
 
 **Discovery** is not a source: `discovery.c` finds cameras (NETIP, ONVIF
-WS-Discovery, Dahua DHIP: added over `dahua://`), changes their addresses and adds them to the
+WS-Discovery, Dahua DHIP: added by its RTSP path, or over `dahua://`
+with `discovery.dahua_native`), changes their addresses and adds them to the
 cameras section through the configuration store, as the API and the
 settings pages do. Its network work runs as jobs on a thread of its own;
 the API (`api_disc.c`) and the UI (through `ui_model.h`) start them and

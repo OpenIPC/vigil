@@ -722,8 +722,19 @@ int disc_cred_ok(const char *s, int is_user)
     return 1;
 }
 
+static volatile int g_dahua_native;
+
+void disc_set_dahua_native(int on) { g_dahua_native = on != 0; }
+int  disc_dahua_native(void) { return g_dahua_native; }
+
 int disc_url(const disc_device_t *d, unsigned proto, const char *user, const char *pass,
              char *url, size_t ucap, char *sub, size_t scap)
+{
+    return disc_url_with(d, proto, g_dahua_native, user, pass, url, ucap, sub, scap);
+}
+
+int disc_url_with(const disc_device_t *d, unsigned proto, int native, const char *user, const char *pass,
+                  char *url, size_t ucap, char *sub, size_t scap)
 {
     if (ucap) url[0] = 0;
     if (scap) sub[0] = 0;
@@ -734,11 +745,18 @@ int disc_url(const disc_device_t *d, unsigned proto, const char *user, const cha
     if (proto == DISC_NETIP) {
         n = snprintf(url, ucap, "netip://%s:%s@%s:%d/?ch=0&stream=main", user, pass, d->ip,
                      d->netip_port ? d->netip_port : 34567);
-    } else if (proto == DISC_DHIP) {
+    } else if (proto == DISC_DHIP && native) {
         /* Its own protocol, on the port its search answer gave: the
          * sub-stream derived (stream=sub), its events and PTZ there too. */
         n = snprintf(url, ucap, "dahua://%s:%s@%s:%d/?ch=0&stream=main", user, pass, d->ip,
                      d->dh_port ? d->dh_port : 37777);
+    } else if (proto == DISC_DHIP) {
+        /* The RTSP path every Dahua camera has: the default, as it is the
+         * one known to work (Dahua's own protocol is not confirmed on a
+         * real camera yet). */
+        int rp = d->rtsp_port ? d->rtsp_port : 554;
+        n = snprintf(url, ucap, "rtsp://%s:%s@%s:%d/cam/realmonitor?channel=1&subtype=0", user, pass, d->ip, rp);
+        m = snprintf(sub, scap, "rtsp://%s:%s@%s:%d/cam/realmonitor?channel=1&subtype=1", user, pass, d->ip, rp);
     } else {
         return -1;
     }
