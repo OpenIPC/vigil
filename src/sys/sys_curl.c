@@ -386,9 +386,12 @@ int http_post_parts(const char *url, const char *bearer, const char *const *fiel
     size_t ccap = 2048 + 600 * (size_t)(nfields + nfiles);
     char *cfg = malloc(ccap), q[600];
     if (!cfg) return -1;
-    size_t l = (size_t)snprintf(cfg, ccap, "url = \"%s\"\nwrite-out = \"\\n%%{http_code}\"\n", url);
-    if (bearer && *bearer)
-        l += (size_t)snprintf(cfg + l, ccap - l, "header = \"Authorization: Bearer %s\"\n", bearer);
+    if (cfg_quote(q, sizeof q, url) < 0) goto bad;
+    size_t l = (size_t)snprintf(cfg, ccap, "url = \"%s\"\nwrite-out = \"\\n%%{http_code}\"\n", q);
+    if (bearer && *bearer) {
+        if (cfg_quote(q, sizeof q, bearer) < 0) goto bad;
+        l += (size_t)snprintf(cfg + l, ccap - l, "header = \"Authorization: Bearer %s\"\n", q);
+    }
     for (int i = 0; i < nfields; ++i) {
         if (cfg_quote(q, sizeof q, fields[i]) < 0) goto bad;
         l += (size_t)snprintf(cfg + l, ccap - l, "data-urlencode = \"%s\"\n", q);

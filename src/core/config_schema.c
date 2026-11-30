@@ -218,8 +218,8 @@ static int check_host(const char *v, char *msg, size_t cap)
  * its own way. */
 static int check_word(const char *v, char *msg, size_t cap)
 {
-    if (strpbrk(v, "\"'\\ \t`$")) {
-        snprintf(msg, cap, "must not contain spaces, quotes, backslashes, ` or $");
+    if (strpbrk(v, "\"'\\ \t\r\n`$")) {
+        snprintf(msg, cap, "must not contain spaces, line breaks, quotes, backslashes, ` or $");
         return -1;
     }
     return 0;
@@ -714,7 +714,8 @@ static const schema_field_t samples_fields[] = {
     { .key = "token", STR(config_samples_t, token), .def_str = "", .secret = SCHEMA_SECRET, .live = 1,
       .check = check_word, .label = "Recorder key",
       .help = "What enrolling gave; shown as ***. Empty: not enrolled." },
-    { .key = "server", STR(config_samples_t, server), .def_str = "", .live = 1, .label = "Server",
+    { .key = "server", STR(config_samples_t, server), .def_str = "", .live = 1, .check = check_http_url,
+      .label = "Server",
       .help = "Empty: the OpenIPC Club (https://openipc.org). Another only for a test." },
     { .key = "budget_mb", INT(config_samples_t, budget_mb), .def_int = 50, .min = 1, .max = 1000, .live = 1,
       .label = "Most to send a day (MB)", .help = "" },

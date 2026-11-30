@@ -47,7 +47,7 @@ def free_udp_port():
 
 
 # ---- a stand-in for the OpenIPC Club's sample intake (docs/samples.md)
-CLUB = {"enrolled": [], "samples": [], "token": "cd" * 32}
+CLUB = {"enrolled": [], "samples": [], "token": "cd" * 32, "refuse": 0, "refused": 0}
 
 
 class Club(BaseHTTPRequestHandler):
@@ -70,6 +70,10 @@ class Club(BaseHTTPRequestHandler):
         if self.path == "/api/v1/samples":
             if self.headers.get("Authorization") != "Bearer " + CLUB["token"]:
                 return self.reply(401, {"error": "unknown token"})
+            if CLUB["refuse"] > 0:
+                CLUB["refuse"] -= 1
+                CLUB["refused"] += 1
+                return self.reply(400, {"error": "refused for the test"})
             fs = cgi.FieldStorage(fp=io.BytesIO(body), environ={"REQUEST_METHOD": "POST", "CONTENT_TYPE":
                                   self.headers["Content-Type"], "CONTENT_LENGTH": str(len(body))})
             s = {"files": {}}
@@ -293,9 +297,18 @@ def main():
         check(os.path.exists(idx) and len(open(idx).read().splitlines()) == 3, "the day's index on the disk: %s" % idx)
 
         # ---- the samples sent to train on: a plate the camera was unsure of
+        for bad in ("https://club\nform = \"x=@/etc/passwd\"", "https://club\" -F x", "ftp://club"):
+            s_, _, _ = api.json("PUT", "/api/v1/config/samples", {"enabled": False, "server": bad})
+            check(s_ == 400, "samples.server %r refused (%d)" % (bad, s_))
+        # the first upload the Club refuses for good: past it, not stuck on it
+        CLUB["refuse"] = 1
+        push(2, "plate text=R111RR conf=30 obj=car-8")
+        time.sleep(0.5)
         push(1, "plate text=Q777QQ conf=40 obj=car-9")
         check(wait_for(lambda: q("/api/v1/ai/images?kind=plate&camera=1&" + span()).get("total") == 2, 10),
               "an unsure plate kept")
+        check(wait_for(lambda: q("/api/v1/ai/images?kind=plate&camera=2&" + span()).get("total") == 2, 10),
+              "and another")
         s, _, _ = api.json("PUT", "/api/v1/config/samples", {"enabled": True, "code": "data-test-0001",
                            "server": "http://127.0.0.1:%d" % club.server_address[1], "budget_mb": 50})
         check(s == 200, "samples on, with a code (%d)" % s)
@@ -310,6 +323,7 @@ def main():
         def unsure():
             return [x for x in CLUB["samples"] if x["doc"]["trigger"]["why"] == "uncertain"]
 
+        check(wait_for(lambda: CLUB["refused"] == 1, 20), "the Club refused one upload")
         check(wait_for(lambda: unsure(), 20),
               "the unsure plate sent: %s" % [(x["doc"]["trigger"], sorted(x["files"])) for x in CLUB["samples"]])
         for x in unsure()[:1]:
@@ -328,7 +342,8 @@ def main():
         time.sleep(3)
         check(len(CLUB["samples"]) == n_sent, "each sent once (%d, then %d)" % (n_sent, len(CLUB["samples"])))
         st = q("/api/v1/samples")
-        check(st.get("enabled") is True and st.get("enrolled") is True and st.get("sent", 0) >= 1,
+        check(st.get("enabled") is True and st.get("enrolled") is True and st.get("sent", 0) >= 1 and
+              st.get("refused", 0) == 1,
               "GET /api/v1/samples: %s" % st)
 
         # ---- the web interface: Playback has the day's pictures
@@ -339,10 +354,10 @@ def main():
         vd.wait(15)
         vd = start()
         check(wait_for(lambda: vlog().count("api: listening") >= 2, 10), "vigild again")
-        check(wait_for(lambda: q("/api/v1/ai/images?" + span()).get("total") == 4, 10), "after a restart: four")
+        check(wait_for(lambda: q("/api/v1/ai/images?" + span()).get("total") == 5, 10), "after a restart: five")
         st, _, body = api.call("GET", "/api/v1/ai/images/%d/image?kind=full" % img)
         check(st == 200 and body == CAR, "the frame still there")
-        check(wait_for(lambda: q("/api/v1/record/status").get("images", {}).get("detections") == 4, 10),
+        check(wait_for(lambda: q("/api/v1/record/status").get("images", {}).get("detections") == 5, 10),
               "counted again from the days file")
     finally:
         vd.terminate()
