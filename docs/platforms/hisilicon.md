@@ -372,6 +372,22 @@ frames go out as silence and the device keeps running.
 full buffer is tried again every 10 ms for up to a second, after which the
 core reopens the output 10 s later.
 
+**Talk from the recorder** ([api.md](../api.md#talk), the screen's talk
+chip): the chip has one AI device, SIO 0's I2S receiver, and no audio
+codec of its own, so an input needs one on the board. The codec its SDK
+has a driver for is TI's TLV320AIC31 (`tlv_320aic31.ko`, which the
+firmware ships in `/lib/modules/3.0.8/hisilicon` but does not load); the
+driver registers `/dev/tlv320aic31` only when the chip answers on I2C,
+so that device decides `hal_caps()->audio_in` (0 without it: no talk chip
+on the screen; talking from a browser needs nothing of the platform).
+Opening the input sets the codec up as on hi3536dv100
+(`hi_tlv320aic31.c`, shared: reset, I2S, the codec an I2S slave at the
+asked rate) and starts AI 0 as I2S master, mono 16-bit, 20 ms frames,
+AI channel 0, the left slot, where the driver's reset routes IN1L and
+IN2L. `HI_MPI_AI_GetFrame` has no timeout on this SDK: the read waits in
+`select` on the channel's fd. A DVR board's NVP6114 puts its own inputs'
+sound on SIO 0 as well; that is not read.
+
 ### Verified
 
 2026-11-30, lab Hi3520DV200 NVR (no NVP6114), three RTSP cameras (H.264
@@ -395,7 +411,15 @@ opened at 48 kHz stereo at -10 dB (volume 80; -81 and +6 taken, -82 and
 the audio InfoFrame (`/proc/umap/hdmi`), and AO took its 8 frames and then
 none, as the machine has no audio block to play them: the core gave the
 output up after a second and opened it again every 10 s. Not verified on
-a board: the sound itself, its level, and lip sync. Not verified on a board: frames from VPSS (their
+a board: the sound itself, its level, and lip sync. Talk: the machine has
+no codec, so `audio_in` is 0 and the screen offers no talk chip. With
+`/dev/tlv320aic31` stood in by a link to `/dev/null`, the chip showed in
+CAM1's full screen and T asked the codec for 16 kHz, then 8 kHz, both
+refused ("Not a tty"), and the talk ended there. With the probe tool AI
+device 0 opened as above and gave no frames (no audio block); disabling
+it then failed busy (`0xa0158012`) in emulation, so an open retries after
+switching a device left on off. Not verified on a board: the codec, the
+input's level, AI's frames. Not verified on a board: frames from VPSS (their
 format and strides), the cost of the uncached reads, and snapshots
 (`hal_display_still`, which needs a decoder's frame).
 
