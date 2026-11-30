@@ -528,6 +528,17 @@ reboot:
   # the night they go back, the first of the two. Default 03:00.
   time: "03:00"
 
+# Watchdog: The board's hardware watchdog, fed while vigild is healthy
+# (docs/management.md, Maintenance).
+watchdog:
+  # Enabled: vigild feeds the board's watchdog (/dev/watchdog) while the
+  # screen, the cameras' sessions and the recording keep turning: a board, or
+  # vigild, that hangs resets itself. Off: disarmed. Default true.
+  enabled: true
+  # Timeout (s): How long after the last feed the board resets. The driver may
+  # round it to what the hardware can count. 10..300, default 60.
+  timeout: 60
+
 # On-screen UI
 ui:
   # Language: Of the on-screen UI. One of: en. Default en.

@@ -48,6 +48,7 @@
 #include "hal.h"
 #include "hal_decoder.h"
 #include "hal_display.h"
+#include "health.h"
 #include "log.h"
 #include "onvif_events.h"
 #include "plate_majestic.h"
@@ -1012,8 +1013,14 @@ static void *sess_thread(void *arg)
     channel_t *c = s->c;
     int ch = c->idx + 1, backoff = 1, told_fail = 0, main = s->id == S_MAIN;
     const char *tag = main ? "" : " sub";
+    /* The watchdog's (health.h): this loop also feeds the decoder, so a
+     * decoder call that never returns stops the beats too. */
+    char hname[HEALTH_NAME];
+    snprintf(hname, sizeof hname, "CAM%d %s", ch, main ? "main" : "sub");
+    int hb = health_add(hname, HEALTH_SESSION_MS);
 
     while (!s->stop) {
+        health_beat(hb);
         set_state(s, 0, CH_CONNECTING, "CONNECTING");
         if (s->src->ops->open(s->src) < 0) {
             set_state(s, 0, fail_state(s->src->fail), "%.40s", s->src->err);
@@ -1060,6 +1067,7 @@ static void *sess_thread(void *arg)
         s->frames_total = 0;
         s->bytes = 0;
         while (!s->stop) {
+            health_beat(hb);
             int rc = s->src->ops->poll(s->src, on_raw_au, s);
             time_t now = time(NULL);
             if (s->src->title[0] && !s->title_taken) take_title(s);
@@ -1118,6 +1126,7 @@ static void *sess_thread(void *arg)
     pthread_mutex_lock(c->dec_lock);
     if (atomic_load(&c->dec_holder) == s->id) decoder_close(c);
     pthread_mutex_unlock(c->dec_lock);
+    health_del(hb);
     atomic_store(&s->gop_ok, 0);
     gop_cache_free(&s->gop);
     pthread_mutex_lock(c->lock);

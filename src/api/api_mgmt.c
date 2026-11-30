@@ -19,6 +19,7 @@
 #include "sys.h"
 #include "sys_curl.h"
 #include "sys_nas.h"
+#include "wdog.h"
 
 #define ETH "eth0"
 
@@ -1097,8 +1098,8 @@ static int nas(struct mg_connection *conn, const char *m, const char *rest)
     return send_json(conn, 200, d);
 }
 
-/* The scheduled reboot: what it does now (its settings are the reboot
- * section of /config). */
+/* The scheduled reboot and the watchdog: what they do now (their settings
+ * are the reboot and watchdog sections of /config). */
 static int maintenance(struct mg_connection *conn, const char *m)
 {
     if (!get(m)) return method_not_allowed(conn, "GET, HEAD");
@@ -1117,6 +1118,17 @@ static int maintenance(struct mg_connection *conn, const char *m)
     cJSON_AddStringToObject(o, "busy", busy);
     cJSON_AddStringToObject(o, "last", r.last);
     add_time(o, "last_at", r.last_at);
+    wdog_status_t w;
+    wdog_status(&w);
+    o = cJSON_AddObjectToObject(d, "watchdog");
+    cJSON_AddBoolToObject(o, "enabled", w.enabled);
+    cJSON_AddBoolToObject(o, "armed", w.armed);
+    cJSON_AddBoolToObject(o, "fed", w.fed);
+    cJSON_AddNumberToObject(o, "timeout", w.timeout);
+    cJSON_AddBoolToObject(o, "magic_close", w.magic_close);
+    cJSON_AddStringToObject(o, "driver", w.identity);
+    cJSON_AddStringToObject(o, "state", w.state);
+    add_time(o, "since", w.since);
     cJSON_AddBoolToObject(d, "managed", sys_managed());
     return send_json(conn, 200, d);
 }

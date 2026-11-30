@@ -1,22 +1,32 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* test_sys_reboot.c — the scheduled reboot through the management timer
  * (mgmt_reboot.c), on a fake clock: due, held under a firmware upgrade and
- * gone when it ends. */
+ * gone when it ends; and the hardware watchdog (wdog.c) on a FIFO in place
+ * of /dev/watchdog: fed while every thread turns, not while one stalls,
+ * fed again when it recovers, fed through a reboot's stop and left
+ * counting, disarmed with the magic close. */
 #define _DEFAULT_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include <sys/stat.h>
 
 #include "autoreboot.h"
 #include "config.h"
+#include "health.h"
 #include "logs.h"
 #include "mgmt.h"
 #include "sys.h"
 #include "sys_fake.h"
+#include "wdog.h"
 
 void test_sys_reboot(void);
+void test_sys_wdog(void);
 
 static volatile time_t g_now, g_boot;
 static time_t fake_now(void) { return g_now; }
@@ -138,3 +148,141 @@ void test_sys_reboot(void)
     fake_done();
 }
 
+/* ---- the watchdog --------------------------------------------------------------------------- */
+
+static int g_fifo = -1;
+
+/* What the FIFO got within `ms`: the bytes into `buf` (NUL-ended), their
+ * number; *eof when the writer closed it. */
+static int drain(int ms, char *buf, size_t cap, int *eof)
+{
+    size_t n = 0;
+    if (eof) *eof = 0;
+    for (int t = 0; t < ms; t += 50) {
+        char b[64];
+        ssize_t r = read(g_fifo, b, sizeof b);
+        if (r > 0) {
+            for (ssize_t i = 0; i < r && n + 1 < cap; ++i) buf[n++] = b[i];
+            continue;
+        }
+        if (r == 0 && eof) *eof = 1;
+        usleep(50 * 1000);
+    }
+    buf[n] = 0;
+    return (int)n;
+}
+
+static volatile int g_beating;
+static void *beater(void *arg)
+{
+    int id = (int)(long)arg;
+    while (g_beating) {
+        health_beat(id);
+        usleep(100 * 1000);
+    }
+    return NULL;
+}
+
+void test_sys_wdog(void)
+{
+    fake_init();
+    fake_mkdir("/dev");
+    fake_mkdir("/var/run");
+    char path[512];
+    sys_path(path, sizeof path, WDOG_DEVICE);
+    CHECK(mkfifo(path, 0600) == 0, "the fake /dev/watchdog: %s", strerror(errno));
+    g_fifo = open(path, O_RDONLY | O_NONBLOCK);
+    CHECK(g_fifo >= 0, "its reader");
+    char buf[256];
+    int eof;
+
+    /* Armed and fed, once a second. */
+    int ui = health_add("ui", 1500);
+    g_beating = 1;
+    pthread_t th;
+    pthread_create(&th, NULL, beater, (void *)(long)ui);
+    wdog_apply(1, 30);
+    int n = drain(2600, buf, sizeof buf, &eof);
+    CHECK(n >= 2 && !strchr(buf, 'V'), "fed: \"%s\"", buf);
+    char *m = fake_read(WDOG_MARK);
+    CHECK(m && atoi(m) == 30, "the mark for S95vigil: %s", m ? m : "-");
+    free(m);
+    wdog_status_t ws;
+    wdog_status(&ws);
+    CHECK(ws.armed && ws.fed && ws.timeout == 30 && ws.magic_close && strstr(ws.state, "fed"), "status: %s",
+          ws.state);
+
+    /* The UI thread stops turning: no longer fed. */
+    g_beating = 0;
+    pthread_join(th, NULL);
+    usleep(2000 * 1000);                /* past its limit */
+    drain(1100, buf, sizeof buf, NULL); /* what was written meanwhile */
+    n = drain(2200, buf, sizeof buf, &eof);
+    wdog_status(&ws);
+    CHECK(n == 0 && !eof, "a stalled thread: not fed (%d bytes)", n);
+    CHECK(ws.armed && !ws.fed && strstr(ws.state, "ui"), "status names it: %s", ws.state);
+    CHECK(wait_op("watchdog", "ui stalled", 2, NULL, 0), "in the operation log");
+
+    /* It turns again: fed again. */
+    g_beating = 1;
+    pthread_create(&th, NULL, beater, (void *)(long)ui);
+    n = drain(2200, buf, sizeof buf, &eof);
+    CHECK(n >= 1 && !eof, "recovered: fed again (%d bytes)", n);
+
+    /* A reboot vigild asked for: fed through the stop whatever the
+     * threads do, then left counting (no 'V'), the mark left too. */
+    g_beating = 0;
+    pthread_join(th, NULL);
+    wdog_stopping();
+    usleep(2000 * 1000);
+    n = drain(1500, buf, sizeof buf, &eof);
+    CHECK(n >= 1, "stopping: fed even with a stalled thread (%d)", n);
+    wdog_stop(0);
+    n = drain(600, buf, sizeof buf, &eof);
+    CHECK(eof && !strchr(buf, 'V'), "for the reboot: closed without the magic close (\"%s\", eof %d)", buf, eof);
+    CHECK(fake_exists(WDOG_MARK), "the mark stays");
+
+    /* Started again; turned off in the settings: disarmed with 'V'. */
+    health_beat(ui);
+    g_beating = 1;
+    pthread_create(&th, NULL, beater, (void *)(long)ui);
+    wdog_apply(1, 20);
+    n = drain(1600, buf, sizeof buf, &eof);
+    CHECK(n >= 1, "armed again (%d)", n);
+    m = fake_read(WDOG_MARK);
+    CHECK(m && atoi(m) == 20, "the new timeout: %s", m ? m : "-");
+    free(m);
+    wdog_apply(1, 45);
+    usleep(1500 * 1000);
+    m = fake_read(WDOG_MARK);
+    wdog_status(&ws);
+    CHECK(m && atoi(m) == 45 && ws.timeout == 45, "changed while armed: %s, %d", m ? m : "-", ws.timeout);
+    free(m);
+    wdog_apply(0, 20);
+    n = drain(1600, buf, sizeof buf, &eof);
+    CHECK(eof && n >= 1 && buf[n - 1] == 'V', "off: the magic close (\"%s\")", buf);
+    CHECK(!fake_exists(WDOG_MARK), "the mark gone");
+    wdog_status(&ws);
+    CHECK(!ws.armed && !strcmp(ws.state, "off"), "status: %s", ws.state);
+
+    /* On again, then a clean stop: 'V', and not armed again in this run. */
+    wdog_apply(1, 20);
+    n = drain(1600, buf, sizeof buf, &eof);
+    CHECK(n >= 1, "on again (%d)", n);
+    wdog_disarm("vigild stopping");
+    n = drain(600, buf, sizeof buf, &eof);
+    CHECK(eof && n >= 1 && buf[n - 1] == 'V', "a clean stop: the magic close (\"%s\")", buf);
+    wdog_apply(1, 20);
+    n = drain(1600, buf, sizeof buf, &eof);
+    CHECK(n == 0, "not armed again after that (%d)", n);
+    wdog_stop(1);
+    g_beating = 0;
+    pthread_join(th, NULL);
+    health_del(ui);
+
+    /* The fake device gone. */
+    unlink(path);
+    close(g_fifo);
+    g_fifo = -1;
+    fake_done();
+}

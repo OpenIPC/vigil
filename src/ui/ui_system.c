@@ -366,12 +366,13 @@ static void *logs_open(ui_set_t *s, lv_obj_t *pane) { return ui_logs_pane_open(s
 
 static const ui_mgmt_t *MG(void) { return ui_model()->mgmt; }
 
-/* Operation > Maintenance: the scheduled reboot, what it does now
- * (refreshed every second) above its settings (the reboot section). */
+/* Operation > Maintenance: the scheduled reboot and the hardware
+ * watchdog, what they do now (refreshed every second) above their
+ * settings (the reboot and watchdog sections). */
 typedef struct {
     ui_set_t  *s;
-    ui_form_t *reboot;
-    lv_obj_t  *next, *last;
+    ui_form_t *reboot, *wd;
+    lv_obj_t  *next, *last, *wd_state, *wd_driver;
     lv_timer_t *timer;
 } maint_t;
 
@@ -398,6 +399,15 @@ static void maint_fill(maint_t *m)
     }
     set_text(m->next, line);
     set_text(m->last, st.reboot_last[0] ? st.reboot_last : "-");
+    set_text(m->wd_state, st.wd_state[0] ? st.wd_state : (st.wd_enabled ? "not started" : "off"));
+    lv_obj_set_style_text_color(m->wd_state,
+                                st.wd_armed && !st.wd_fed ? UI_C(BAD) : st.wd_armed ? UI_C(OK) : UI_C(TEXT2), 0);
+    if (st.wd_armed)
+        snprintf(line, sizeof line, "%s, %d s%s", st.wd_driver[0] ? st.wd_driver : "/dev/watchdog", st.wd_timeout,
+                 st.wd_magic_close ? "" : "; cannot be disarmed");
+    else
+        snprintf(line, sizeof line, "-");
+    set_text(m->wd_driver, line);
 }
 
 static void maint_tick_cb(lv_timer_t *t) { maint_fill(lv_timer_get_user_data(t)); }
@@ -410,8 +420,12 @@ static void *maint_open(ui_set_t *s, lv_obj_t *pane)
     lv_obj_t *now = ui_set_section(pane, "Now");
     m->next = ui_set_info(now, "Next reboot", "");
     m->last = ui_set_info(now, "Last", "");
+    m->wd_state = ui_set_info(now, "Watchdog", "");
+    m->wd_driver = ui_set_info(now, "Driver", "");
     ui_label(pane, "Scheduled reboot", VG_FONT_LG_LV, UI_C(TEXT));
     m->reboot = ui_set_form(s, pane, "reboot");
+    ui_label(pane, "Watchdog", VG_FONT_LG_LV, UI_C(TEXT));
+    m->wd = ui_set_form(s, pane, "watchdog");
     maint_fill(m);
     m->timer = lv_timer_create(maint_tick_cb, 1000, m);
     return m;
@@ -420,7 +434,7 @@ static void *maint_open(ui_set_t *s, lv_obj_t *pane)
 static int maint_dirty(void *st)
 {
     maint_t *m = st;
-    return m && ui_form_embed_dirty(m->reboot);
+    return m && (ui_form_embed_dirty(m->reboot) || ui_form_embed_dirty(m->wd));
 }
 
 static int maint_save(void *st)
@@ -429,6 +443,7 @@ static int maint_save(void *st)
     if (!m) return 0;
     int rc = 0;
     if (ui_form_embed_dirty(m->reboot) && ui_form_embed_save(m->reboot) < 0) rc = -1;
+    if (ui_form_embed_dirty(m->wd) && ui_form_embed_save(m->wd) < 0) rc = -1;
     maint_fill(m);
     return rc;
 }
@@ -438,6 +453,7 @@ static void maint_cancel(void *st)
     maint_t *m = st;
     if (!m) return;
     ui_form_embed_reset(m->reboot);
+    ui_form_embed_reset(m->wd);
 }
 
 static void maint_close(void *st)
@@ -446,6 +462,7 @@ static void maint_close(void *st)
     if (!m) return;
     if (m->timer) lv_timer_delete(m->timer);
     ui_form_embed_free(m->reboot);
+    ui_form_embed_free(m->wd);
     free(m);
 }
 

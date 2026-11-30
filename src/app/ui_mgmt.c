@@ -23,6 +23,7 @@
 #include "sys_nas.h"
 #include "sys_smart.h"
 #include "ui_bridge.h"
+#include "wdog.h"
 #ifdef VIGIL_HAVE_USERS
 #include "api.h"
 #include "backup.h"
@@ -787,6 +788,15 @@ static void maint(ui_maint_t *m)
     m->reboot_held = r.held;
     snprintf(m->reboot_why, sizeof m->reboot_why, "%s", r.why);
     snprintf(m->reboot_last, sizeof m->reboot_last, "%s", r.last);
+    wdog_status_t w;
+    wdog_status(&w);
+    m->wd_enabled = w.enabled;
+    m->wd_armed = w.armed;
+    m->wd_fed = w.fed;
+    m->wd_timeout = w.timeout;
+    m->wd_magic_close = w.magic_close;
+    snprintf(m->wd_driver, sizeof m->wd_driver, "%s", w.identity);
+    snprintf(m->wd_state, sizeof m->wd_state, "%s", w.state);
 }
 
 #ifdef VIGIL_HAVE_USERS

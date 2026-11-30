@@ -63,7 +63,7 @@ live view                  tiles over the whole screen, clock in a corner
       |                    they go, how) and Jobs (progress, Cancel, Unmount)
       +-> OPERATION        settings screen: Information (platform, version, uptime,
       |    |               memory, storage), Upgrade (the firmware), Maintenance
-      |    |               (scheduled reboot), Export,
+      |    |               (scheduled reboot, watchdog), Export,
       |    |               Import, Factory reset (the configuration), Logs
       |    |               (System, Alarm and Operation log: filters, 50 rows
       |    |               a page, an entry whole, Export to a disk)
@@ -745,13 +745,15 @@ of earlier versions). A save applies to the live view at once.
 Maintenance, then the configuration's Export, Import and Factory reset
 (above), and Logs (below), opening on Status.
 
-*Maintenance* (`ui_system.c`): the scheduled reboot
-([management.md](management.md#maintenance-scheduled-reboot)): Now (the
-next reboot, or the one held and by what; the last, refreshed every
-second), then the `reboot` form.
+*Maintenance* (`ui_system.c`): the scheduled reboot and the hardware
+watchdog ([management.md](management.md#maintenance-scheduled-reboot-and-watchdog)):
+Now (the next reboot, or the one held and by what; the last; the
+watchdog's state, red while it is not fed, and its driver and timeout,
+refreshed every second), then the `reboot` and `watchdog` forms, saved
+together.
 
 ![Operation, Maintenance](../tests/ui/operation_maintenance.png)
-![Operation, Maintenance: held by an upgrade](../tests/ui/operation_maintenance_held.png)
+![Operation, Maintenance: held by an upgrade, the watchdog not fed](../tests/ui/operation_maintenance_held.png)
 
 *Status* (`ui_status.c`): how the box is doing, a tile per part, each
 with its figures and a graph of the last 10 minutes (one sample each

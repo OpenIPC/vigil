@@ -11650,14 +11650,20 @@ static void test_ai_pages(void)
     run(200);
 }
 
-/* Operation > Maintenance: the scheduled reboot now, above its form; set
- * weekly and saved; then held by an upgrade. */
+/* Operation > Maintenance: the scheduled reboot and the watchdog now,
+ * above their two forms; set weekly and saved; then held by an upgrade
+ * while a camera's thread has stalled and the watchdog is not fed. */
 static void test_maintenance(void)
 {
     memset(&g_fmaint, 0, sizeof g_fmaint);
+    g_fmaint.wd_enabled = g_fmaint.wd_armed = g_fmaint.wd_fed = g_fmaint.wd_magic_close = 1;
+    g_fmaint.wd_timeout = 60;
+    snprintf(g_fmaint.wd_driver, sizeof g_fmaint.wd_driver, "Hisilicon Watchdog");
+    snprintf(g_fmaint.wd_state, sizeof g_fmaint.wd_state, "fed every second");
     ui_operation_open(UI_OPERATION_MAINT);
     run(300);
-    CHECK(find("None: no reboot is scheduled.", 1) && find("Scheduled reboot", 0) && find("Schedule", 0),
+    CHECK(find("None: no reboot is scheduled.", 1) && find("fed every second", 1) &&
+          find("Hisilicon Watchdog, 60 s", 1) && find("Scheduled reboot", 0) && find("Schedule", 0),
           "Maintenance: the state, then the settings");
     lv_obj_t *sched = nth_of(&lv_dropdown_class, 0), *day = nth_of(&lv_dropdown_class, 1);
     CHECK(sched && day, "the schedule and the day");
@@ -11668,7 +11674,8 @@ static void test_maintenance(void)
     run(300);
     vigil_config_t *c = malloc(sizeof *c);
     config_get(c);
-    CHECK(!strcmp(c->reboot.schedule, "weekly") && !strcmp(c->reboot.day, "sat") && !strcmp(c->reboot.time, "04:30"),
+    CHECK(!strcmp(c->reboot.schedule, "weekly") && !strcmp(c->reboot.day, "sat") && !strcmp(c->reboot.time, "04:30") &&
+          c->watchdog.enabled && c->watchdog.timeout == 60,
           "saved: %s %s %s", c->reboot.schedule, c->reboot.day, c->reboot.time);
     lv_textarea_set_text(textarea(0), "4:30");
     click_btn("Save");
@@ -11681,12 +11688,14 @@ static void test_maintenance(void)
     run(1100);
     CHECK(find("2026-11-28", 1) && find("04:30", 1), "the next reboot");
     shot("operation_maintenance");
-    /* Held by an upgrade. */
+    /* Held by an upgrade; CAM2's session stuck: the watchdog not fed. */
     g_fmaint.reboot_held = 1795840200;
     snprintf(g_fmaint.reboot_why, sizeof g_fmaint.reboot_why, "a firmware upgrade is under way");
     snprintf(g_fmaint.reboot_last, sizeof g_fmaint.reboot_last, "2026-11-28 04:30: held, a firmware upgrade is under way");
+    g_fmaint.wd_fed = 0;
+    snprintf(g_fmaint.wd_state, sizeof g_fmaint.wd_state, "not fed: CAM2 main has not turned for 125 s");
     run(1100);
-    CHECK(find("held: a firmware upgrade is under way", 1), "held");
+    CHECK(find("held: a firmware upgrade is under way", 1) && find("not fed: CAM2 main", 1), "held; not fed");
     shot("operation_maintenance_held");
     const char *off = "{\"schedule\":\"off\",\"day\":\"sun\",\"time\":\"03:00\"}";
     schema_errors_t e = { 0 };

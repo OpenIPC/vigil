@@ -873,6 +873,16 @@ static const schema_field_t reboot_fields[] = {
               "the two." },
 };
 
+static const schema_field_t watchdog_fields[] = {
+    { .key = "enabled", BOOL(config_watchdog_t, enabled), .def_int = 1, .live = 1, .label = "Enabled",
+      .help = "vigild feeds the board's watchdog (/dev/watchdog) while the screen, the cameras' sessions "
+              "and the recording keep turning: a board, or vigild, that hangs resets itself. Off: disarmed." },
+    { .key = "timeout", INT(config_watchdog_t, timeout), .def_int = 60, .min = 10, .max = 300, .live = 1,
+      .label = "Timeout (s)",
+      .help = "How long after the last feed the board resets. The driver may round it to what the "
+              "hardware can count." },
+};
+
 static const schema_field_t ui_fields[] = {
     { .key = "language", ENUM(config_ui_t, language, languages), .def_str = "en", .live = 1,
       .label = "Language", .help = "Of the on-screen UI." },
@@ -1556,6 +1566,9 @@ static const schema_section_t sections[] = {
     { .key = "reboot", .off = offsetof(vigil_config_t, reboot), .fields = reboot_fields,
       .n_fields = N(reboot_fields), .label = "Scheduled reboot",
       .help = "A reboot by the clock, as a maintenance routine (docs/management.md, Maintenance)." },
+    { .key = "watchdog", .off = offsetof(vigil_config_t, watchdog), .fields = watchdog_fields,
+      .n_fields = N(watchdog_fields), .label = "Watchdog",
+      .help = "The board's hardware watchdog, fed while vigild is healthy (docs/management.md, Maintenance)." },
     OBJECT("ui", ui, ui_fields, "On-screen UI"),
     { .key = "display", .off = offsetof(vigil_config_t, display), .fields = display_fields,
       .n_fields = N(display_fields), .label = "Display",

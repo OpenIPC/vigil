@@ -22,6 +22,7 @@
 #include "plate.h"
 #include "rec_place.h"
 #include "rec_pre.h"
+#include "health.h"
 #include "rec_store.h"
 
 #define RETRY_SECS  10                  /* a target not there yet is looked at again */
@@ -1107,7 +1108,13 @@ static void *writer_main(void *arg)
     unsigned applied = 0;
     time_t rate_at = 0;
     uint64_t rate_in = 0;
+    /* The watchdog's (health.h): a disk that stops answering stops this
+     * loop in the kernel, and the board is reset. */
+    char hname[HEALTH_NAME];
+    snprintf(hname, sizeof hname, "rec %.18s", t->cfg.id[0] ? t->cfg.id : "main");
+    int hb = health_add(hname, HEALTH_WRITER_MS);
     for (;;) {
+        health_beat(hb);
         pthread_mutex_lock(&g.qmu);
         if (!t->head && !g.stop && t->gen == applied && !(g.hold_on && t->hold_seen != g.hold_seq) &&
             !(t->cmd && !t->cmd_done)) {
@@ -1235,6 +1242,7 @@ static void *writer_main(void *arg)
         }
         pthread_mutex_unlock(&g.qmu);
     }
+    health_del(hb);
     return NULL;
 }
 

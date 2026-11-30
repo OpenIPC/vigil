@@ -24,6 +24,7 @@
 #include "alarm.h"
 #include "aspect.h"
 #include "autoreboot.h"
+#include "health.h"
 #include "au_norm.h"
 #include "gop_cache.h"
 #include "cam_events.h"
@@ -6114,6 +6115,27 @@ static void test_autoreboot(void)
     tzset();
 }
 
+static void test_health(void)
+{
+    int n0 = health_count();
+    int a = health_add("ui", 60), b = health_add("CAM1 main", 10000);
+    CHECK(a >= 0 && b >= 0 && health_count() == n0 + 2, "two slots");
+    char who[HEALTH_NAME];
+    unsigned long ms;
+    CHECK(health_check(who, sizeof who, &ms) == 0 && !who[0], "none stalled");
+    usleep(120 * 1000);
+    CHECK(health_check(who, sizeof who, &ms) == 1 && !strcmp(who, "ui") && ms >= 100, "ui stalled: %s %lu", who, ms);
+    health_beat(a);
+    CHECK(health_check(who, sizeof who, &ms) == 0, "it beat: none");
+    health_del(a);
+    usleep(120 * 1000);
+    CHECK(health_check(who, sizeof who, &ms) == 0 && health_count() == n0 + 1, "a slot gone is not checked");
+    health_beat(-1);
+    health_del(-1);
+    health_del(b);
+    CHECK(health_count() == n0, "all gone");
+}
+
 int main(int argc, char **argv)
 {
     g_data = argc > 1 ? argv[1] : "tests/data";
@@ -6189,6 +6211,7 @@ int main(int argc, char **argv)
     test_snap_store();
     test_link_stats();
     test_autoreboot();
+    test_health();
     char cmd[100];
     snprintf(cmd, sizeof cmd, "rm -rf %s", keydir);
     if (system(cmd)) {}

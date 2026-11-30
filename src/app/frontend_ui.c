@@ -12,6 +12,7 @@
 
 #include "frontend.h"
 #include "hal_ui.h"
+#include "health.h"
 #include "input_evdev.h"
 #include "kvm_app.h"
 #include "log.h"
@@ -61,7 +62,10 @@ int frontend_run(int run_secs, volatile sig_atomic_t *stop, void (*tick)(void))
     kvm_attach(disp);                   /* the zero channel's picture and input (web.c) */
 
     time_t t0 = time(NULL);
+    /* The watchdog's (health.h): the screen and everything run on it. */
+    int hb = health_add("main loop", HEALTH_MAIN_MS);
     while (!*stop) {
+        health_beat(hb);
         tick();
         /* Asleep until LVGL's next timer is due (its next frame at the
          * latest), not longer: a frame late is a pointer late. */
@@ -69,6 +73,7 @@ int frontend_run(int run_secs, volatile sig_atomic_t *stop, void (*tick)(void))
         usleep((ms > LV_DEF_REFR_PERIOD ? LV_DEF_REFR_PERIOD : ms) * 1000u);
         if (run_secs > 0 && time(NULL) - t0 >= run_secs) break;
     }
+    health_del(hb);
     /* The last picture is drawn now: under a firmware upgrade it stays on
      * the screen after vigild has gone (hal_keep_screen). */
     ui_app_refresh();

@@ -33,7 +33,7 @@ The same actions are in the HTTP API ([api.md](api.md#management)).
 | Alarm | Live alarms, Camera events, System alarms, Actions | works | The alarm rules ([api.md](api.md#alarms), [ui.md](ui.md#alarm)): what each alarm does and when it is armed. The system's own alarms come from here ([below](#the-systems-alarms)). |
 | Operation | Export, Import, Factory reset | works | Export the configuration to a disk (or the browser, through the API), import one, reset vigil's settings or the whole firmware ([below](#configuration-export-import-factory-reset)). |
 | Account | Users, Groups | works | vigild's own users in groups with permissions, enforced by the API ([api.md](api.md#accounts-and-permissions)). The on-screen UI does not ask for a login yet. |
-| Operation | Maintenance | works | A reboot by the clock (daily, or weekly on a day, at a local time), held while the recorder is busy ([below](#maintenance-scheduled-reboot)). |
+| Operation | Maintenance | works | A reboot by the clock (daily, or weekly on a day, at a local time), held while the recorder is busy; the board's hardware watchdog, fed while vigild's threads turn ([below](#maintenance-scheduled-reboot-and-watchdog)). |
 | Operation | Upgrade | works | The firmware, by OpenIPC's `sysupgrade`: from OpenIPC's build index (a channel or a build), a release archive on a USB stick or disk, or an upload through the API; checked and named before anything is written, settings kept or reset ([below](#firmware-upgrade)). U-Boot is never written. |
 
 ## Where things are kept
@@ -559,11 +559,12 @@ U-Boot's logo followed, and the live view was back on the new firmware
 about 34 s after the confirmation. A real NOR chip erases and programs far
 slower, so the upgrade's screen says "a few minutes".
 
-## Maintenance: scheduled reboot
+## Maintenance: scheduled reboot and watchdog
 
 Operation → Maintenance, the web interface's System → Maintenance and the
-API ([api.md](api.md#management)): what it does now (the next reboot,
-what holds it, the last one), above its settings, `reboot` in `vigil.yaml`.
+API ([api.md](api.md#management)): what each does now (the next reboot,
+what holds it, the last one; the watchdog's state and driver), above their
+settings, `reboot` and `watchdog` in `vigil.yaml`.
 
 ### Scheduled reboot
 
@@ -597,6 +598,54 @@ The management timer looks every second (`mgmt_reboot.c`, the clock in
   is not rebooted by the clock (it just was, or its clock may still be a
   guess); a clock before 2020 (not set yet) never. An instant vigild was
   not running for is not caught up.
+
+### Hardware watchdog
+
+With `watchdog.enabled` (the default) vigild opens `/dev/watchdog` as it
+starts, before the platform's init, sets `watchdog.timeout` (60 s; 10 to
+300) with `WDIOC_SETTIMEOUT`, and feeds it from a thread of its own every
+second (`src/sys/wdog.c`) -- but only while every thread it cannot do
+without keeps turning (`src/core/health.h`):
+
+| Thread | Silent for longer than this stops the feeding |
+|---|---|
+| the main loop (the screen; headless: the status loop) | 60 s |
+| each camera session (main, sub; it also feeds the decoder) | 120 s |
+| each recording target's writer | 180 s |
+| start-up, until the main loop turns (the platform's init) | 180 s |
+
+A decoder call that never returns, a disk that never answers, a deadlock,
+a kernel that no longer schedules vigild: the watchdog is no longer fed,
+and the board resets `timeout` seconds later. What stalled is said once
+in the log, the event strip and the operation log (`watchdog`), and on
+the page; a thread that turns again is fed again.
+
+Disarmed with the magic close (`V`, then close) when vigild stops for a
+reason it did not choose (SIGTERM: `S95vigil stop`, sysupgrade, the
+shell), as soon as its loops end, so that what follows -- a flash -- is
+not reset under it; before a shutdown or a factory reset; and when
+`watchdog.enabled` is turned off. A reboot vigild asks for (Exit, the
+API, the schedule) keeps it fed through the stop for up to 60 s and then
+leaves it counting: a reboot that hangs is finished by it.
+
+While armed vigild keeps `/var/run/vigild.watchdog` (the timeout). A
+vigild that crashed or was killed leaves it, with the dog still counting
+where the driver has the magic close, and S95vigil acts on it: it feeds
+the dog through its wait before the next start (5, 30, 120 s), so a
+crash restart does not reset the board; it disarms it when it gives up
+after a crash loop (a board that rebooted forever would be no easier to
+reach) and when it is stopped (a vigild it had to kill, under
+sysupgrade). A vigild started with the watchdog turned off disarms what
+the last one left. sysupgrade's own keeper (`watchdog_keep`) takes over a
+dog whose owner died in its flash phase, as for majestic.
+
+The drivers on vigil's boards:
+
+| Board | Driver | `/dev/watchdog` | Disarm |
+|---|---|---|---|
+| SSR621Q (infinity2m) | the kernel's `mdrv_wdt` (`CONFIG_MS_WATCHDOG=y`, watchdog core), 0x1F006000, 12 MHz | always (built in, nothing else opens it) | any close stops it: the driver has no `WDIOF_MAGICCLOSE`, so a crash disarms it too (a hang still resets the board); at most ~357 s (32-bit count at 12 MHz) |
+| hi3536dv100 | openhisilicon's `open_wdt` (an SP805 at 0x12070000) | kept loaded by `load_hisilicon` on vigil images (other images load it and take it out again); its kernel thread feeds it until vigild opens it | the magic close, with the fixed driver the vigil images build (the SDK's inverts it) |
+| hi3520dv200 | openhisilicon's `open_wdt` (SP805 at 0x20040000), installed as `wdt.ko` on vigil images, loaded by `load_hisilicon` | yes, on vigil images | the magic close |
 
 ## Configuration: export, import, factory reset
 

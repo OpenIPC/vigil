@@ -289,7 +289,9 @@ if(Python3_FOUND)
     add_test(NAME fwup_e2e
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/fwup_test.py $<TARGET_FILE:vigild>
                      ${CMAKE_CURRENT_SOURCE_DIR}/fake_sysupgrade.sh)
-    # The scheduled reboot held by a firmware upload.
+    # The scheduled reboot held by a firmware upload, and the hardware
+    # watchdog on a FIFO (a thread stopped alone, the whole process
+    # stopped, the magic close).
     add_test(NAME maint_e2e
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/maint_test.py $<TARGET_FILE:vigild>)
     # Licence plates from a fake RTSP camera's ONVIF metadata track and a fake

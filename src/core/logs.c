@@ -85,7 +85,7 @@ const char *const oplog_actions[] = {
     "config_import", "config_export", "config_reset", "factory_reset", "ptz_preset_set", "ptz_preset_remove",
     "ptz_preset_rename", "alarm_ack",
     /* the hooks others call */
-    "firmware_upgrade", "scheduled_reboot",
+    "firmware_upgrade", "scheduled_reboot", "watchdog",
     NULL,
 };
 
