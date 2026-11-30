@@ -1015,7 +1015,7 @@ Still pictures of the cameras, in JPEG. A picture comes from:
   (four on the SSR621Q) and vigild does not take one from another channel
   for a still. A channel off the screen gets `503` "not being decoded".
   Platforms without a way to read the decoder's picture back (all but
-  SigmaStar so far) have none. The board's CPU pays for the encode (in
+  SigmaStar and hi3536dv100 so far) have none. The board's CPU pays for the encode (in
   emulation of the SSR621Q's Cortex-A7: 50-80 ms for 480x360, 240-390 ms
   for 960x720).
 - `auto`: the camera, else the recorder.

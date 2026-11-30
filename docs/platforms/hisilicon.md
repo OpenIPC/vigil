@@ -193,6 +193,63 @@ stereo as one buffer per channel, so the core's interleaved PCM is split.
 The volume is `HI_MPI_AO_SetVolume` (0 muted, 1..100 as (v - 100) / 2 dB),
 as on SigmaStar.
 
+### Zero channel and snapshots
+
+The [zero channel](../api.md#zero-channel) draws the UI from LVGL's own
+pixels (`src/app/kvm.c`) and asks the platform for the video under its
+holes (`hal_display_grab`). VO has no composed picture to read: it mixes
+its channels into the output as it scans it out, one region per channel
+read from VPSS's pictures. Its write-back (`HI_MPI_VO_GetScreenFrame`,
+WBC) would write the whole output to memory every frame. What it does
+have is the picture each channel shows: `HI_MPI_VO_GetChnFrame` lends it,
+already scaled by VPSS to the channel's rectangle (and cropped, in fill
+or under a digital zoom). So for each tile on screen vigild borrows that
+picture, maps it (`HI_MPI_SYS_MmapCache`, then `HI_MPI_SYS_MflushCache`:
+VPSS wrote it behind the CPU's cache), scales it (nearest pixel,
+`hi_pic.c`) into the screen where VO shows it, and hands it back at once.
+Where VO shows it is the channel's rectangle on the output, the picture's
+place in it (`chn_video`: the fitted rectangle, the tile, or VO's own fit
+at the picture's shape while the core has not said), mapped back through
+the margins to the 1280x720 screen. Nothing is kept and the video path
+does not change, so with no viewer connected it costs nothing
+(`hal_display_grab_keep` only lets the reads through). The pictures are
+`PIXEL_FORMAT_YUV_SEMIPLANAR_420` (V before U), linear and uncompressed:
+VO's video layer takes compressed pictures only when told to
+(`HI_MPI_VO_SetVideoLayerCompressAttr`), which vigild never does; any
+other picture is logged once and its tile stays black.
+
+A snapshot taken by the recorder (`hal_display_still`, when the camera
+cannot give one) is the same borrowed picture copied whole, at the size
+VPSS scales it to for its tile; a channel without a tile on screen has
+none.
+
+### Talk
+
+Talking to a camera from the recorder (`src/app/talk_local.c`) needs the
+board's own audio input (`hal_audio_in_*`). The Hi3536DV100 has one AI
+device (`AI_DEV_MAX_NUM` 1), an I2S port with nothing on the chip behind
+it: the chip's codec (`hi_acodec`, `acodec.h`) is a DAC only, AO device
+0's line out. A microphone or line input therefore needs a codec on the
+board, and the one the SDK has a driver for on this chip is TI's
+TLV320AIC31 on I2C 0 at 0x30 (`extdrv/tlv320aic31`, openhisilicon's
+`open_tlv_320aic31.ko`). That module refuses to load when the chip does
+not answer, so its device, `/dev/tlv320aic31`, is what vigild looks for
+at start: with it `hal_caps()->audio_in` is 1 and the UI offers talk,
+without it 0. Opening the input resets the codec, makes it the I2S
+slave of AI at the asked rate (16 kHz, else 8 kHz; the driver's
+`SET_CTRL_MODE`, `SET_TRANSFER_MODE`, `SET_ADC_SAMPLE`/`SET_DAC_SAMPLE`,
+as the SDK's audio sample does) and starts AI device 0 as I2S master,
+16-bit, two mono slots, 20 ms frames; channel 0, the left, is read. The
+driver's reset routes IN1L and IN2L to the left ADC at 0 dB.
+
+The OpenIPC image does not carry `open_tlv_320aic31.ko` and
+`load_hisilicon` does not load it, so on that image vigild reports no
+audio input. A board with the codec needs the module built
+(openhisilicon has it) and loaded after the audio modules. Which NVR
+boards carry the codec and wire it to a connector is not known here;
+written from the SDK's headers and the driver's source, not run on a
+board.
+
 ### Verified
 
 On a revision-2 Hi3536DV100 NVR running the OpenIPC lite image, with four
@@ -233,6 +290,30 @@ decoded picture to the middle the tile shows, `HI_MPI_VPSS_SetGrpCrop`,
 offsets and sizes multiples of 4, and the VO channel stretches that over
 the tile; only compiled), and the 1280x1024, 1440x900 and 50 Hz modes. The
 hi3520dv200 does not place pictures by their shape at all.
+
+**Zero channel, snapshots and talk: in emulation only.** qemu-bench's
+`hi3536dv100` machine (with `hisi-vou` and `hisi-hdmitx`) runs the
+`hi3536dv100_lite` image with the SDK's modules loaded, but decodes
+nothing: VDEC, VPSS and the audio interface are register banks there, so
+no camera picture reaches VO and no sound moves. With two NETIP test
+cameras (`tests/netip_server.py`) vigild opened both decoders, and a
+zero-channel viewer got the UI with black tiles. A test program then
+sent VO channel 0 a 640x360 NV21 picture of four colour bars
+(`HI_MPI_VO_SendFrame`, its VPSS binding taken off for the while): the
+zero channel showed the bars in CAM1's tile, in their colours, at
+0,0 640x360, and `GET /api/v1/channels/1/snapshot.jpg?source=nvr` gave
+a 640x360 JPEG of them (`X-Vigil-Source: nvr`); channel 2, with no
+picture in its VO channel, got `503`. At 1920x1080 with 5% margins, a
+592x486 picture in channel 1 (CAM2, 11:9, fitted) came out centred in
+its tile, 440x360 at 738,0, as the screen has it. Talk: without
+`/dev/tlv320aic31` the UI offers none; with a stand-in device node (not
+the codec) the codec's set-up failed and was logged, and with that
+set-up skipped (a test build) AI device 0 started at 16 kHz mono and
+talk ran until it said the input gave no sound, as it must where nothing
+moves the samples. HDMI sound in the same run: AO device 1 opened and
+took frames until its buffer was full. What a board has to show: real
+pictures through VO's `GetChnFrame` (their format, and the cost of
+reading them while video plays), and the codec's input.
 
 ## hi3520dv200 (NVR, and a DVR with analog inputs)
 
