@@ -1,10 +1,11 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* ui_play.h — PLAYBACK: recordings on the recorder's screen.
  *
- *   cameras    in the header: a numbered square per channel; up to
- *              UI_PLAY_MAX at once
- *   video      the whole width and what the controls and the tracks
- *              leave: one camera, or two to four in a 2x2 grid (the
+ *   panel      at the right of the video: the calendar (the days with
+ *              video of the chosen cameras marked; a click chooses the
+ *              day), under it a numbered square per channel, eight to a
+ *              row (up to UI_PLAY_MAX at once), then an event's pictures
+ *   video      what the panel, the controls and the tracks leave: one camera, or two to four in a 2x2 grid (the
  *              decoders: four on the SSR621Q); nothing written over it but
  *              a tile's state. The live view is hidden and gives its
  *              decoders over while the page is open, and is back the
@@ -16,8 +17,7 @@
  *              the sound (mute, muted at each opening, and a volume); the
  *              scissors (a start and an end, Save: to BACKUP's jobs); the
  *              chosen tile's stream (Auto, Main, Sub); the events shown;
- *              snapshot; the timeline's zoom; the day (a calendar) and the
- *              clock
+ *              snapshot; the timeline's zoom; the day and the clock
  *   zoom       digital zoom of a tile (ui_zoom.h): the wheel over it, an
  *              area drawn in the 1-camera view, a chip for 1x, Esc
  *   tracks     four, one bar each: the recording green, its events over
