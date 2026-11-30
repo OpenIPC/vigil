@@ -36,8 +36,8 @@ recorder and answers 429 when it is reached.
 
 **The pictures are not blurred.** Plates and people are what the models must
 learn to read and find, so samples show the cars and people your cameras saw.
-Nobody looks through them: no person reviews or labels a sample. They are
-never published.
+No one at OpenIPC reviews or labels them: its training machines label them
+with larger models. They are never published.
 
 ## The format
 
