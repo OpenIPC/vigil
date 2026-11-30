@@ -41,7 +41,7 @@
  * CreateRules answer OK and change nothing; ModifyAnalyticsModules'
  * Sensitivity is kept. The read-back after a write shows that (detect.c).
  */
-#define _DEFAULT_SOURCE
+#define _GNU_SOURCE        /* strcasestr */
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>

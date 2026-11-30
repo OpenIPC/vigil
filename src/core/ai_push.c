@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* ai_push.c — the pictures a NETIP camera pushes with its AI detections
  * (ai_push.h). */
-#define _DEFAULT_SOURCE
+#define _GNU_SOURCE        /* strcasestr */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
