@@ -35,6 +35,7 @@ typedef struct {
     pthread_mutex_t lock;           /* start/stop of this reader */
     pthread_t       thr;
     int             running;
+    int             fd;             /* HI_MPI_VENC_GetFd's, taken at start */
     int             discont;        /* an AU was dropped: flag the next one */
     volatile int    stop;
     hal_cap_cb      cb;
@@ -108,11 +109,7 @@ static void *reader_main(void *arg)
 {
     int chn = (int)(intptr_t)arg;
     reader_t *r = &g_r[chn];
-    HI_S32 fd = HI_MPI_VENC_GetFd(chn);
-    if (fd < 0) {
-        fprintf(stderr, "hi3520dv200: VENC_GetFd(%d) 0x%x\n", chn, fd);
-        return NULL;
-    }
+    int fd = r->fd;
     while (!r->stop) {
         fd_set rfds;
         FD_ZERO(&rfds);
@@ -131,7 +128,12 @@ int venc_reader_start(int chn, hal_cap_cb cb, void *user)
     reader_t *r = &g_r[chn];
     pthread_mutex_lock(&r->lock);
     int rc = -1;
-    if (!r->running) {
+    /* The channel's fd before the thread: no VENC channel (its bring-up
+     * failed) fails the start, and the source tries again later. */
+    HI_S32 fd = r->running ? 0 : HI_MPI_VENC_GetFd(chn);
+    if (fd < 0) fprintf(stderr, "hi3520dv200: VENC_GetFd(%d) 0x%x\n", chn, fd);
+    else if (!r->running) {
+        r->fd = fd;
         r->cb = cb;
         r->user = user;
         r->stop = 0;

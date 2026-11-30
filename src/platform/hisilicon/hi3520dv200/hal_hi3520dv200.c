@@ -85,7 +85,11 @@ static struct {
     vg_rect_t  zoom;                            /* hal_display_set_zoom's; w == 0: none */
 } g_ch[MAX_CH];
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
-static int g_vi_up;                             /* the analog pipeline was started */
+/* The analog pipeline was started. It and the decoders use the same VPSS
+ * groups and VO channels 0-3, so a board runs one or the other: while it
+ * is up the decoders are refused and the tiles stay where it put them;
+ * while a decoder is open it is refused. Under g_lock. */
+static int g_vi_up;
 
 /* ---- output modes ------------------------------------------------------------ */
 
@@ -298,6 +302,7 @@ static void tile_geom(int ch)
 
 static void tiles_settle(void)
 {
+    if (g_vi_up) return;
     for (int k = 0; k < MAX_CH; ++k) {
         if (!g_ch[k].scr.w || g_ch[k].vo_up) continue;
         tile_geom(k);
@@ -311,6 +316,7 @@ static void tiles_settle(void)
 /* The tile placed again: its rectangles, the VO channel. g_lock held. */
 static void tile_place(int ch)
 {
+    if (g_vi_up) return;
     tile_geom(ch);
     chn_put(ch);
     tiles_settle();
@@ -332,7 +338,7 @@ void hal_display_clear_tile(int ch)
     if (ch < 0 || ch >= MAX_CH) return;
     pthread_mutex_lock(&g_lock);
     g_ch[ch].scr = (vg_rect_t){ 0, 0, 0, 0 };
-    if (g_ch[ch].vo_up) HI_MPI_VO_DisableChn(HI_DISPLAY_VO_LAYER, ch);
+    if (g_ch[ch].vo_up && !g_vi_up) HI_MPI_VO_DisableChn(HI_DISPLAY_VO_LAYER, ch);
     g_ch[ch].vo_up = 0;
     tiles_settle();
     pthread_mutex_unlock(&g_lock);
@@ -404,6 +410,10 @@ int hal_dec_open(int ch, vg_codec_t codec, const vg_stream_info_t *si)
     if (si->width > DEC_MAX_W || si->height > DEC_MAX_H) return -1;
     HI_S32 rc;
     pthread_mutex_lock(&g_lock);
+    if (g_vi_up) {
+        pthread_mutex_unlock(&g_lock);
+        return -1;
+    }
     dec_teardown(ch);
 
     VPSS_GRP_ATTR_S ga;
@@ -485,13 +495,36 @@ void hal_dec_reset(int ch)
 int hal_cap_start(int in, int ch, hal_cap_cb cb, void *user)
 {
     (void)ch;
+    pthread_mutex_lock(&g_lock);
     if (!g_vi_up) {
-        g_vi_up = 1;
-        if (hi_video_pipe_start((int)g_sw, (int)g_sh, UI_HEADER_H, UI_STRIP_H) < 0)
-            fprintf(stderr, "hi3520dv200: video pipeline failed; continuing without capture\n");
+        for (int i = 0; i < MAX_CH; ++i)
+            if (g_ch[i].codec != VG_CODEC_NONE) {
+                fprintf(stderr, "hi3520dv200: capture:%d refused: network cameras are decoded here\n", in);
+                pthread_mutex_unlock(&g_lock);
+                return -1;
+            }
+        for (int i = 0; i < MAX_CH; ++i) {       /* the analog pipeline lays out VO channels 0-3 itself */
+            if (g_ch[i].vo_up) HI_MPI_VO_DisableChn(HI_DISPLAY_VO_LAYER, i);
+            g_ch[i].vo_up = 0;
+        }
         fprintf(stderr, "hi3520dv200: analog capture is not verified on hardware, and local recording "
                         "is known to fail (VENC_CreateChn NOMEM on MPP V2.0.5.1)\n");
+        /* A private pool before any VENC call, as the vendor's sample_venc
+         * does; registering it with libmpi is what matters. Once: a pool
+         * stays registered after a failed start. */
+        static int pool;
+        if (!pool && HI_MPI_VB_CreatePool(768 * 1024, 10, NULL) == VB_INVALID_POOLID)
+            fprintf(stderr, "hi3520dv200: VB_CreatePool failed (VENC may fail)\n");
+        pool = 1;
+        if (hi_video_pipe_start((int)g_sw, (int)g_sh, UI_HEADER_H, UI_STRIP_H) < 0) {
+            fprintf(stderr, "hi3520dv200: video pipeline failed\n");
+            hi_video_pipe_stop();               /* what it got as far as */
+            pthread_mutex_unlock(&g_lock);
+            return -1;
+        }
+        g_vi_up = 1;
     }
+    pthread_mutex_unlock(&g_lock);
     return venc_reader_start(in, cb, user);
 }
 void hal_cap_stop(int in) { venc_reader_stop(in); }

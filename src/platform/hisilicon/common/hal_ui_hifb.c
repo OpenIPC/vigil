@@ -361,6 +361,18 @@ void hal_ui_hole(lv_color_t *color, lv_opa_t *opa)
 #define CUR_DEV  "/dev/fb3"
 #define CUR_MAX  128
 
+/* Where the UI is drawn on the output, as place_apply left it (not as
+ * asked: it falls back to the screen unscaled, top left). */
+typedef struct {
+    int      ix, iy;                    /* the UI's rectangle on the output */
+    unsigned iw, ih;
+    unsigned sw, sh;                    /* the screen it maps from */
+    unsigned ow, oh;                    /* the output */
+} cur_geo_t;
+
+/* The worker owns fb, len, cw, ch once it runs; arrow, aw, ah are set
+ * before it starts. The rest is shared under lock, never held across an
+ * ioctl, so a mouse move never waits for the driver. */
 static struct {
     int             fd;                 /* -1: no cursor layer */
     uint32_t       *fb;
@@ -369,17 +381,26 @@ static struct {
     int             aw, ah;             /* the arrow, UI pixels */
     int             cw, ch;             /* ... on the output */
     int             x, y, show;         /* wanted: UI coordinates */
+    cur_geo_t       geo;
     int             new_pos, new_show, relayout, stop, running;
     pthread_t       thread;
     pthread_mutex_t lock;
     pthread_cond_t  cond;
 } C = { .fd = -1, .lock = PTHREAD_MUTEX_INITIALIZER, .cond = PTHREAD_COND_INITIALIZER };
 
-/* The arrow drawn at the output's scale into the layer. C.lock held. */
-static int cursor_draw(void)
+/* The main thread's view of where the UI is now. */
+static cur_geo_t geo_now(void)
 {
-    unsigned sw = g_sw ? g_sw : 1, sh = g_sh ? g_sh : 1;
-    unsigned iw = g_place.set ? g_place.w : sw, ih = g_place.set ? g_place.h : sh;
+    cur_geo_t g = { g_ix, g_iy, g_iw ? g_iw : g_sw, g_ih ? g_ih : g_sh, g_sw, g_sh,
+                    g_place.set ? g_place.ow : g_sw, g_place.set ? g_place.oh : g_sh };
+    return g;
+}
+
+/* The arrow drawn at the output's scale into the layer. */
+static int cursor_draw(const cur_geo_t *g)
+{
+    unsigned sw = g->sw ? g->sw : 1, sh = g->sh ? g->sh : 1;
+    unsigned iw = g->iw, ih = g->ih;
     int cw = (int)((unsigned long)C.aw * iw / sw), ch = (int)((unsigned long)C.ah * ih / sh);
     if (cw < 1) cw = 1;
     if (ch < 1) ch = 1;
@@ -426,14 +447,13 @@ static int cursor_draw(void)
 
 /* The pointer's point on the output; the layer's origin there, kept on
  * the output (hifb refuses an origin that puts the layer past its edge). */
-static void cursor_place(void)
+static void cursor_place(const cur_geo_t *g, int x, int y)
 {
-    int x = C.x, y = C.y;
-    if (g_place.set && g_sw && g_sh) {
-        x = g_place.x + (int)((long)C.x * (long)g_place.w / (long)g_sw);
-        y = g_place.y + (int)((long)C.y * (long)g_place.h / (long)g_sh);
+    if (g->sw && g->sh) {
+        x = g->ix + (int)((long)x * (long)g->iw / (long)g->sw);
+        y = g->iy + (int)((long)y * (long)g->ih / (long)g->sh);
     }
-    int ow = g_place.set ? (int)g_place.ow : (int)g_sw, oh = g_place.set ? (int)g_place.oh : (int)g_sh;
+    int ow = (int)g->ow, oh = (int)g->oh;
     if (x > ow - C.cw) x = ow - C.cw;
     if (y > oh - C.ch) y = oh - C.ch;
     HIFB_POINT_S pt = { x < 0 ? 0 : x, y < 0 ? 0 : y };
@@ -450,19 +470,19 @@ static void *cursor_thread(void *arg)
     while (!C.stop) {
         while (!C.stop && !C.new_pos && !C.new_show && !C.relayout) pthread_cond_wait(&C.cond, &C.lock);
         if (C.stop) break;
-        if (C.relayout) {
-            C.relayout = 0;
-            if (cursor_draw() == 0) C.new_pos = 1;
+        int relayout = C.relayout, pos = C.new_pos || relayout, show = C.new_show, on = C.show;
+        int x = C.x, y = C.y;
+        cur_geo_t g = C.geo;
+        C.relayout = C.new_pos = C.new_show = 0;
+        pthread_mutex_unlock(&C.lock);
+        if (!relayout || cursor_draw(&g) == 0) {
+            if (pos) cursor_place(&g, x, y);
         }
-        if (C.new_pos) {
-            C.new_pos = 0;
-            cursor_place();
+        if (show) {
+            HI_BOOL b = on ? HI_TRUE : HI_FALSE;
+            ioctl(C.fd, FBIOPUT_SHOW_HIFB, &b);
         }
-        if (C.new_show) {
-            C.new_show = 0;
-            HI_BOOL on = C.show ? HI_TRUE : HI_FALSE;
-            ioctl(C.fd, FBIOPUT_SHOW_HIFB, &on);
-        }
+        pthread_mutex_lock(&C.lock);
     }
     pthread_mutex_unlock(&C.lock);
     return NULL;
@@ -473,6 +493,7 @@ static void cursor_relayout(void)
 {
     if (!C.running) return;
     pthread_mutex_lock(&C.lock);
+    C.geo = geo_now();
     C.relayout = 1;
     pthread_cond_signal(&C.cond);
     pthread_mutex_unlock(&C.lock);
@@ -491,7 +512,8 @@ int hal_ui_cursor_create(const uint32_t *argb, int w, int h)
     C.y = (int)g_sh / 2;
     C.show = 0;
     C.stop = 0;
-    int ok = cursor_draw() == 0;
+    C.geo = geo_now();
+    int ok = cursor_draw(&C.geo) == 0;
     if (ok) {
         HI_BOOL off = HI_FALSE;
         ioctl(C.fd, FBIOPUT_SHOW_HIFB, &off);
