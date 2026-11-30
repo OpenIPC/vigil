@@ -6123,8 +6123,8 @@ static void test_ui_scale(void)
 {
     run(VG_DURATION_TOAST);
     CHECK(ui_scale_pct == UI_SCALE_DEFAULT && UI_SCALE_DEFAULT == 80, "80 %% by default: %d", ui_scale_pct);
-    CHECK(VG_SIZE_PAGE_HEADER == 45 && VG_FONT_MD_LV == &lv_font_montserrat_12 && VG_SIZE_FOCUS_RING == 3,
-          "at 80 %%: a page's header 45 px (56 at 100), Montserrat 12, the focus ring as it is (%d)",
+    CHECK(VG_SIZE_PAGE_HEADER == 38 && VG_FONT_MD_LV == &lv_font_montserrat_12 && VG_SIZE_FOCUS_RING == 3,
+          "at 80 %%: a page's header 38 px (48 at 100), Montserrat 12, the focus ring as it is (%d)",
           (int)VG_SIZE_PAGE_HEADER);
     ui_menu_open();
     run(100);
@@ -6150,7 +6150,7 @@ static void test_ui_scale(void)
     CHECK(p && lv_screen_active() != old_scr && find("Display", 1) && find("UI size", 0) && dd &&
               lv_dropdown_get_selected(dd) == 3,
           "the UI made again, back on Display -> Output, 70 %% chosen");
-    CHECK(p && lv_obj_get_height(p->header) == 39 && lv_obj_get_height(p->header) < head80 && back &&
+    CHECK(p && lv_obj_get_height(p->header) == 34 && lv_obj_get_height(p->header) < head80 && back &&
               lv_obj_get_height(back) < btn80,
           "smaller: the header %d px (%d at 80 %%), Back %d px (%d)", p ? (int)lv_obj_get_height(p->header) : 0,
           (int)head80, back ? (int)lv_obj_get_height(back) : 0, (int)btn80);
