@@ -847,6 +847,8 @@ static cJSON *raid_json(const sys_raid_t *a, const sys_disk_t *d, int nd)
     cJSON_AddStringToObject(o, "name", a->name);
     cJSON_AddStringToObject(o, "level", a->level);
     cJSON_AddStringToObject(o, "state", sys_raid_state_name(a->state));
+    cJSON_AddBoolToObject(o, "initial", mgmt_raid_initial(a->name) &&
+                                        (a->state == RAID_REBUILDING || a->state == RAID_RESYNCING));
     cJSON_AddStringToObject(o, "array_state", a->array_state);
     cJSON_AddStringToObject(o, "sync_action", a->sync_action);
     cJSON_AddNumberToObject(o, "raid_disks", a->raid_disks);

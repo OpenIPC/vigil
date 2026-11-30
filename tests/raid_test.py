@@ -309,6 +309,18 @@ def main():
         r = raid()
         check(r["arrays"] == [] and [x["name"] for x in r["disks"]] == ["sdb", "sdd", "sde"],
               "no array, sdb, sdd and sde free: %s" % [x["name"] for x in r["disks"]])
+
+        # A RAID 5: md makes it degraded and rebuilds its last disk; that
+        # first sync is no alarm.
+        st, _, d = api.json("POST", "/api/v1/storage/raid", {"level": "raid5", "disks": ["sdb", "sdd", "sde"],
+                                                              "confirm": "sdb,sdd,sde"})
+        j = job(st, d, 90)
+        check("md0 made: raid5 of 3 disks" in j.get("message", ""), "a RAID 5 made: %s" % j.get("message"))
+        a = array()
+        check(a.get("state") == "rebuilding" and a.get("initial") and a.get("redundancy") == 1 and
+              a.get("size") == 2 * (2 * GIB // 512 - 2048) * 512, "its first sync: %s" % json.dumps(a)[:200])
+        time.sleep(6)
+        check(not alarm_on(), "no alarm for it: %s" % alarm_on())
         vd.send_signal(15)
         vd.wait(15)
     finally:

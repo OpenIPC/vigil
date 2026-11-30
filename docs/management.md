@@ -258,7 +258,10 @@ lost); and while any array is degraded, rebuilding, failed or not running
 the `raid_degraded` alarm is on, which the alarm rules turn into a
 buzzer, a popup, a mail, the alarm center (System alarms on the Alarm
 page). An array that failed takes its recording target offline as an
-unplugged disk does (`no_disk`, `disk_error`).
+unplugged disk does (`no_disk`, `disk_error`). The first sync of an array
+made here is no alarm: md makes a RAID 5 degraded and rebuilds its last
+disk ("first sync" in the events, `initial` in the API), and a mirror
+resyncs; only a member failing meanwhile is.
 
 **Replacing it.** Replace names the new disk (and, optionally, the member
 it replaces: a member that is still good but whose SMART says failing is

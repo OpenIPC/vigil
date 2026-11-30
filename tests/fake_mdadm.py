@@ -167,6 +167,11 @@ def create(args):
     for i, d in enumerate(devs):
         superblock(d, set_uuid, set_name, LEVELS[level], n, i)
     make(md, level, devs, set_uuid, set_name, list(range(n)), level != "raid0")
+    if level == "raid5":
+        # As mdadm makes a RAID 5: degraded, its last disk rebuilt.
+        set_member(md, devs[-1], "", n - 1)
+        write(md_dir(md) + "/sync_action", "recover\n")
+        degraded(md)
     print("mdadm: array /dev/%s started." % md)
     return 0
 

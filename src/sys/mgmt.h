@@ -257,6 +257,9 @@ int mgmt_raid_replace(const char *md, const char *member, const char *disk, char
 int mgmt_raid_remove(const char *md, const char *member, char *err, size_t cap);
 /* Stop `md` (unmounted first) and free its disks; `confirm` its name. */
 int mgmt_raid_delete(const char *md, const char *confirm, char *err, size_t cap);
+/* Was `md` made here and is it in its first sync (a new RAID 5 rebuilds
+ * its last disk, a new mirror resyncs: no alarm for those)? */
+int mgmt_raid_initial(const char *md);
 /* Assemble what can be, now. */
 int mgmt_raid_assemble(char *err, size_t cap);
 /* For the tests: the timer looks at the arrays at its next tick. */

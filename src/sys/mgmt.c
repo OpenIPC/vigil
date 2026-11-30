@@ -185,6 +185,7 @@ static void cfg_get(vigil_config_t **c)
 
 static int  smart_job(const char *name, char *msg, size_t cap);
 static int  raid_job(const slot_t *s, char *msg, size_t cap);
+static void raid_fresh_add(const char *md);
 static int  ip_check(const char *ifname, char *msg, size_t cap);
 static const char *disk_of(const char *name);
 
@@ -1406,6 +1407,7 @@ static int raid_job(const slot_t *s, char *msg, size_t cap)
             return -1;
         }
         events_push(0, "RAID %s: made (%s of %s)", md, s->a, s->b);
+        raid_fresh_add(md);
         char fmsg[256];
         rc = sys_disk_format(md, s->c, fmsg, sizeof fmsg);
         vg_log("mgmt: format %s as %s: %s", md, s->c, fmsg);
@@ -1683,8 +1685,44 @@ static struct {
 
 /* Is the array in trouble: data at risk (degraded, rebuilding, a member
  * failed) or lost (failed), or not running? */
+/* The arrays made here whose first sync has not ended (g_lock): md makes
+ * a RAID 5 degraded and rebuilds its last disk, a mirror resyncs; neither
+ * is a disk lost, so neither is an alarm. */
+static char g_raid_fresh[SYS_RAID_MAX][16];
+
+static void raid_fresh_add(const char *md)
+{
+    pthread_mutex_lock(&g_lock);
+    for (int i = 0; i < SYS_RAID_MAX; ++i)
+        if (!g_raid_fresh[i][0] || !strcmp(g_raid_fresh[i], md)) {
+            snprintf(g_raid_fresh[i], sizeof g_raid_fresh[i], "%s", md);
+            break;
+        }
+    pthread_mutex_unlock(&g_lock);
+}
+
+/* Is `md` in its first sync (keep: 0 forgets it, it has ended)? */
+static int raid_fresh(const char *md, int keep)
+{
+    int fresh = 0;
+    pthread_mutex_lock(&g_lock);
+    for (int i = 0; i < SYS_RAID_MAX; ++i)
+        if (g_raid_fresh[i][0] && !strcmp(g_raid_fresh[i], md)) {
+            fresh = 1;
+            if (!keep) g_raid_fresh[i][0] = 0;
+        }
+    pthread_mutex_unlock(&g_lock);
+    return fresh;
+}
+
+int mgmt_raid_initial(const char *md) { return raid_fresh(md, 1); }
+
 static int raid_bad(const sys_raid_t *a)
 {
+    /* Its first sync: whatever md does to get there (only a member failing
+     * meanwhile makes it degraded or failed). */
+    if (raid_fresh(a->name, a->state == RAID_REBUILDING || a->state == RAID_RESYNCING))
+        if (a->state == RAID_REBUILDING || a->state == RAID_RESYNCING) return 0;
     return a->state == RAID_FAILED || a->state == RAID_INACTIVE || a->state == RAID_DEGRADED ||
            a->state == RAID_REBUILDING || (a->degraded > 0 && strcmp(a->level, "raid0"));
 }
@@ -1760,7 +1798,8 @@ static void raid_watch(time_t now)
         }
         if (k < 0) continue;
         if (g_raid.known && g_raid.a[k].state != a[i].state) {
-            if (a[i].state == RAID_REBUILDING) events_push(0, "RAID %s: rebuilding", a[i].name);
+            if (a[i].state == RAID_REBUILDING && !bad) events_push(0, "RAID %s: first sync", a[i].name);
+            else if (a[i].state == RAID_REBUILDING) events_push(0, "RAID %s: rebuilding", a[i].name);
             else events_push(0, "RAID %s: %s%s%s%s", a[i].name, st, failed[0] ? " (" : "", failed, failed[0] ? ")" : "");
             if (a[i].state == RAID_FAILED) vg_log("mgmt: RAID %s failed: %s", a[i].name, failed);
         }
