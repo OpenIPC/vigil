@@ -56,11 +56,38 @@ comments; options override the file.
 ## Layout
 
 - `src/core/` — channel threads, the access-unit normalizer (`au_norm`), SPS
-  parsing, the segment writer, events, small net/md5 helpers, the
-  passwords' cipher (`secret.c`, AES-GCM through libmbedcrypto), and the
+  parsing, the recording store (`rec_store`, `rec_pool`, `rec_read`, `mp4`:
+  `docs/recording.md`), the video backup jobs that copy recordings to files
+  (`bak_jobs.c`, reading the store through `bak_rec.c`), the segment writer (local inputs), events, small net/md5 helpers, the
+  passwords' cipher (`secret.c`, AES-GCM through libmbedcrypto), random
+  numbers (`vg_random.c`: strong for keys, nonces and session tokens,
+  refused before the kernel's pool is ready; weak only where a value just
+  has to differ), and the
   configuration: `schema.c` (generic engine), `config_schema.c` (every
   setting as a table row), `schema_yaml.c` (the file's YAML, via libyaml,
   to and from the same cJSON document), `config.c` (the file and the store).
+- `src/core/ptz*.c` — moving the cameras (PTZ): a worker per channel,
+  NETIP and ONVIF backends, the moves' safety stops (`docs/api.md`, PTZ).
+- `src/core/detect*.c` — what the cameras detect and how they are set
+  (motion grid, sensitivities, lines, fields), read from and written to
+  the camera over NETIP's `Detect.*` configuration (`netip_ctl.c`, a
+  NETIP control connection) or ONVIF's Analytics service; written only
+  when asked, read back after. `ai_events.c`: their events found again
+  (the store's event log, the alarm log, the pictures) and counted, for
+  the AI page and `/api/v1/ai/*`.
+- `src/core/plate*.c` — the licence plates the cameras read: the hub
+  (one event per plate, look-alike matching, `plate.c`), the ONVIF
+  analytics metadata track's documents (`plate_onvif.c`) and OpenIPC
+  majestic's own feed (`plate_majestic.c`, field names not confirmed).
+- `src/core/ai_push.c` — a NETIP camera's AI push (XM's
+  `OPIntelAnalysePushImg`): the subscription, the binary record (JPEG and
+  JSON), the pairing of a detection's frame and target, pure;
+  `ai_img.c` — those pictures kept in the images share of the recording
+  disk (`vigil-images`, a day's index, a ring by day,
+  `record.images_pct`; `docs/recording.md`, "Event images").
+- `src/core/alarm.c` — the alarm rules (`docs/api.md`, Alarms): camera
+  events and the recorder's own alarms matched with `alarm_rules`, their
+  actions run from a worker through callbacks the app sets.
 - `src/core/source/` — camera protocols behind `source_ops_t`: RTSP
   (`rtsp_client`, `rtp_depay`), NETIP, `capture:N`. A new protocol is one
   `source_<name>.c` listed in `source.c`.
@@ -76,21 +103,26 @@ comments; options override the file.
   platform's `hal_display_grab`, changed blocks as JPEGs from its own
   encoder, `jpeg_enc.c`).
 - `src/api/` — the HTTP/WebSocket API (`docs/api.md`), its password check,
-  vigil's users and groups (`users.c`) and the permission table; the zero
-  channel's web server on port 80 (`web.c`, pages in `src/api/web/`, built
-  in), which reaches the screen only through `kvm.h`; the ONVIF server and
+  vigil's users and groups (`users.c`) and the permission table; the web
+  interface on port 80 (`web.c`, `docs/web.md`: the API's handlers as each
+  session's user, the live view's fMP4 in `web_live.c`, plain HTML/JS pages
+  in `src/api/web/`, built in), whose zero channel reaches the screen only
+  through `kvm.h`; the ONVIF server and
   WS-Discovery responder (`onvif.c`, `docs/onvif.md`; its wire formats in
   `src/core/onvif_proto.c`).
 - `src/sys/` — looking after the system vigild runs on (`docs/management.md`):
   interfaces, time zone and NTP, host name, disks (with SMART and a surface
-  scan), network storage, mail and DDNS through curl, and `mgmt.c`, the jobs and timers both front ends use.
+  scan), network storage, mail and DDNS through curl, and `mgmt.c`, the jobs and timers both front ends use;
+  `mgmt_backup.c`, where backups may go; `mgmt_p2p.c`, the camex clients of
+  the P2P networks (`docs/p2p.md`).
   Linux, outside the POSIX-only core; every file and command goes through
   `sys.h` (a root prefix and replaceable actions), so `test_sys` runs it all
   on a fake system.
 - `cmake/platforms/<name>.cmake` — sources, includes, libraries per platform.
 - `scripts/` — board bring-up (HiSilicon module staging, Rockchip library build).
 - `tests/` — `test_core.c` unit tests, `test_api.c` (password check),
-  `test_kvm.c` and `web_test.py` (the zero channel), a NETIP
+  `test_kvm.c` and `web_test.py` (the zero channel), `webui_test.py`
+  (the web interface, with Chrome when there is one), a NETIP
   camera emulator, a GStreamer RTSP server, the scripts that run `vigild`
   against them, `api_test.py` (the API end to end), and `test_ui.c` with
   `ui_compare.py` (the UI headless, screenshots against `tests/ui/*.png`;

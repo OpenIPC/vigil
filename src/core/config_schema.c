@@ -9,10 +9,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "alarm.h"
 #include "config.h"
 #include "disc_proto.h"
 #include "overscan.h"
 #include "picture.h"
+#include "plate.h"
 #include "seg_writer.h"
 #include "source.h"
 
@@ -115,6 +117,88 @@ static int check_slots(const char *v, char *msg, size_t cap)
         return -1;
     }
     return 0;
+}
+
+/* An alarm rule's arming week: one letter a half hour, A armed, - not. */
+static int check_arm(const char *v, char *msg, size_t cap)
+{
+    if (strlen(v) != CONFIG_DAY_SLOTS || strspn(v, "A-") != CONFIG_DAY_SLOTS) {
+        snprintf(msg, cap, "must be %d letters, one per half hour: A (armed), - (not)", CONFIG_DAY_SLOTS);
+        return -1;
+    }
+    return 0;
+}
+
+/* "1,3,5": channels, separated by commas. */
+static int check_channels(const char *v, char *msg, size_t cap)
+{
+    for (const char *p = v; *p;) {
+        while (*p == ',' || *p == ' ') ++p;
+        if (!*p) break;
+        char *end;
+        long n = strtol(p, &end, 10);
+        if (end == p || n < 1 || n > CHANNEL_MAX || (*end && *end != ',' && *end != ' ')) {
+            snprintf(msg, cap, "channels 1..%d, separated by commas", CHANNEL_MAX);
+            return -1;
+        }
+        p = end;
+    }
+    return 0;
+}
+
+/* A target's or a group's name: letters, digits, "-", "_"; 1..23. */
+static int check_name(const char *v, char *msg, size_t cap)
+{
+    size_t n = strspn(v, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_");
+    if (v[n] || n > 23) {
+        snprintf(msg, cap, "letters, digits, - and _ only, at most 23");
+        return -1;
+    }
+    return 0;
+}
+
+/* A share's name, its mount point's: a-z, 0-9, "-", "_"; 1..16. */
+static int check_nas_name(const char *v, char *msg, size_t cap)
+{
+    size_t n = strspn(v, "abcdefghijklmnopqrstuvwxyz0123456789-_");
+    if (v[n] || !n || n > CONFIG_NAS_NAME_MAX) {
+        snprintf(msg, cap, "a-z, 0-9, - and _ only, 1 to %d", CONFIG_NAS_NAME_MAX);
+        return -1;
+    }
+    return 0;
+}
+
+/* A disk by what stays when the devices are named anew: uuid:, label:,
+ * or dev: (the device's name, which does not stay). */
+static int check_disk_id(const char *v, char *msg, size_t cap)
+{
+    if (!*v) return 0;
+    const char *val = !strncmp(v, "uuid:", 5) || !strncmp(v, "dev:", 4) ? strchr(v, ':') + 1
+                    : !strncmp(v, "label:", 6) ? v + 6 : NULL;
+    size_t n = val ? strspn(val, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.") : 0;
+    if (!val || !*val || val[n]) {
+        snprintf(msg, cap, "uuid:<filesystem UUID>, label:<label> or dev:<device>");
+        return -1;
+    }
+    return 0;
+}
+
+/* A directory under a mount point: relative, no "." or "..". */
+static int check_rel_dir(const char *v, char *msg, size_t cap)
+{
+    if (v[0] == '/') {
+        snprintf(msg, cap, "relative to the disk (rec, nvr/rec)");
+        return -1;
+    }
+    char abs[80];
+    snprintf(abs, sizeof abs, "/%s", v);
+    return check_rec_path(abs, msg, cap);
+}
+
+/* "all", "" or channels. */
+static int check_group_cams(const char *v, char *msg, size_t cap)
+{
+    return strcmp(v, "all") ? check_channels(v, msg, cap) : 0;
 }
 
 /* A host name or an IPv4 address; "" = not set. */
@@ -234,8 +318,36 @@ static int check_url_path(const char *v, char *msg, size_t cap)
     return check_word(v, msg, cap);
 }
 
+/* ONVIF events need a device service the client can reach without TLS;
+ * the camera's user and password come from its URL, not this one. */
+static int check_onvif_url(const char *v, char *msg, size_t cap)
+{
+    if (!*v) return 0;
+    if (strncmp(v, "http://", 7)) {
+        snprintf(msg, cap, "must start with http://");
+        return -1;
+    }
+    if (strchr(v + 7, '@')) {
+        snprintf(msg, cap, "no user or password here: the camera URL's are used");
+        return -1;
+    }
+    return check_word(v, msg, cap);
+}
+
+/* As onvif_url: the camera URL's user and password log in. */
+static int check_snapshot_url(const char *v, char *msg, size_t cap) { return check_onvif_url(v, msg, cap); }
+
+static const char *const off_on[] = { "off", "on", NULL };
+static const char *const snapshot_sources[] = { "auto", "camera", "nvr", NULL };
+static const char *const events_modes[] = { "auto", "netip", "onvif", "majestic", "off", NULL };
+static const char *const metadata_modes[] = { "auto", "on", "off", NULL };
+static const char *const ai_push_modes[] = { "auto", "plates", "people", "faces", "all", "off", NULL };
+static const char *const audio_modes[] = { "auto", "off", NULL };
+static const char *const ptz_modes[] = { "auto", "netip", "onvif", "off", NULL };
+static const char *const talk_modes[] = { "auto", "netip", "onvif", "off", NULL };
 static const char *const on_full_values[] = { "overwrite", "stop", NULL };
-static const char *const nas_types[] = { "none", "cifs", "nfs", NULL };
+static const char *const rec_roles[] = { "record", "redundant", "read-only", NULL };
+static const char *const nas_types[] = { "smb", "nfs", NULL };
 static const char *const ddns_providers[] = { "dyndns", "noip", "custom", NULL };
 static const char *const smtp_security[] = { "none", "starttls", "tls", NULL };
 static const char *const alarm_protocols[] = { "http", NULL };
@@ -256,6 +368,8 @@ static const char *const corners[] = { "top-left", "top-right", "bottom-left", "
 static const char *const osd_sizes[] = { "small", "medium", "large", "xlarge", NULL };
 static const char *const osd_backgrounds[] = { "outline", "none", "box", NULL };
 static const char *const video_aspects[] = { "fit", "stretch", "fill", NULL };
+/* ui_layout_name's, smallest first */
+static const char *const live_layouts[] = { "1x1", "2x2", "1+7", "3x3", "4x4", "8x4", "8x8", NULL };
 
 int config_output_mode(const char *s, unsigned *w, unsigned *h, unsigned *hz)
 {
@@ -295,19 +409,94 @@ static const schema_field_t camera_fields[] = {
       .live = 1, .check = check_sub_url, .label = "Sub-stream URL",
       .help = "Used in multi-window views; the main URL is used full screen and for recording. "
               "Empty: derived for NETIP, otherwise the main stream everywhere." },
+    { .key = "events", ENUM(config_camera_t, events, events_modes), .def_str = "auto", .live = 1,
+      .label = "Camera events",
+      .help = "Where its alarms (motion, people, vehicles, line crossing, video loss, tamper, "
+              "alarm input) come from. auto: NETIP alarms for a netip:// camera, else ONVIF events "
+              "when it has them; netip; onvif (a NETIP camera's too); majestic: as auto, and the licence "
+              "plates of OpenIPC majestic's own analytics feed (http://host/api/v1/analytics; its "
+              "format not confirmed yet); off." },
+    { .key = "onvif_url", STR(config_camera_t, onvif_url), .def_str = "", .live = 1, .check = check_onvif_url,
+      .label = "ONVIF address",
+      .help = "Its ONVIF device service for the events and PTZ, http://host[:port]/onvif/device_service; "
+              "the URL's user and password log in. Empty: found from its address." },
+    { .key = "audio", ENUM(config_camera_t, audio, audio_modes), .def_str = "auto", .live = 1,
+      .label = "Audio",
+      .help = "The camera's sound (G.711, AAC or Opus, from its main stream): auto takes it when the "
+              "camera sends some, for the recordings, the HDMI output and vigild's RTSP and NETIP "
+              "servers; off leaves it out. A change reconnects the camera's main stream." },
+    { .key = "metadata", ENUM(config_camera_t, metadata, metadata_modes), .def_str = "auto", .live = 1,
+      .label = "Analytics metadata",
+      .help = "The camera's ONVIF analytics metadata (its RTSP stream's metadata track), for the licence "
+              "plates it reads. auto: taken when the camera's stream offers it and its events are auto or "
+              "onvif; on: whenever offered; off: never. A change that turns it on or off reconnects the "
+              "camera's main stream." },
+    { .key = "ptz", ENUM(config_camera_t, ptz, ptz_modes), .def_str = "auto", .live = 1, .label = "PTZ",
+      .help = "How the camera is moved (pan, tilt, zoom, focus, presets). auto: NETIP's PTZ control for a "
+              "netip:// camera, ONVIF's PTZ service for the others when the camera has one; netip, onvif: "
+              "that one (an RTSP camera's NETIP on port 34567 of its host); off: no PTZ for this camera." },
+    { .key = "talk", ENUM(config_camera_t, talk, talk_modes), .def_str = "auto", .live = 1, .label = "Talk",
+      .help = "Talking to the camera's speaker (two-way audio). auto: NETIP's talk for a netip:// camera, "
+              "the RTSP audio back channel (ONVIF) for an rtsp:// one; netip, onvif: that one (an RTSP "
+              "camera's NETIP on port 34567 of its host); off: nobody talks to this camera." },
+    { .key = "snapshot_url", STR(config_camera_t, snapshot_url), .def_str = "", .live = 1,
+      .check = check_snapshot_url, .label = "Snapshot URL",
+      .help = "Where the camera gives a JPEG over HTTP (http://host/cgi-bin/snapshot.cgi), for a camera "
+              "with neither NETIP nor ONVIF; the URL's user and password log in. Empty: the camera's "
+              "NETIP or ONVIF snapshot, else the recorder's own picture of it." },
+    { .key = "snapshot_on_event", ENUM(config_camera_t, snapshot_on_event, off_on), .def_str = "off", .live = 1,
+      .label = "Snapshots on events",
+      .help = "on: when the camera reports an event (motion, people, a line crossed, ...), "
+              "snapshot.event_count pictures are taken and kept, named after it." },
+    { .key = "record_sub", ENUM(config_camera_t, record_sub, off_on), .def_str = "off", .live = 1,
+      .label = "Record sub-stream",
+      .help = "on: its sub-stream is recorded too, beside the main stream, by the same schedule: for "
+              "playback over slow links, four cameras at once, an H.264 copy of an H.265 camera, and "
+              "a low-resolution copy kept longer (record.sub_share, quota[].sub_max_gb)." },
+    { .key = "ai_push", ENUM(config_camera_t, ai_push, ai_push_modes), .def_str = "auto", .live = 1,
+      .label = "AI pictures",
+      .help = "A netip:// camera's AI detections with their pictures (the whole frame and the plate, the "
+              "person or the face), asked for over its NETIP connection (OPIntelAnalysePushImg) and kept in "
+              "the images share (record.images_pct). auto: licence plates and people, where the camera "
+              "pushes them; plates; people; faces; all (plates, people, faces); off. A kind the camera "
+              "refuses is asked again an hour later." },
+};
+
+static const schema_field_t snapshot_fields[] = {
+    { .key = "path", STR(config_snapshot_t, path), .def_str = "", .live = 1, .check = check_rec_path,
+      .label = "Snapshot directory",
+      .help = "Where snapshots are kept; on a disk or a USB stick, never the flash. Empty: next to "
+              "record.path (/mnt/sda1/rec: /mnt/sda1/snapshots)." },
+    { .key = "source", ENUM(config_snapshot_t, source, snapshot_sources), .def_str = "auto", .live = 1,
+      .label = "Source",
+      .help = "auto: the camera's own JPEG (NETIP, ONVIF, snapshot_url: full size), else the picture the "
+              "recorder decodes for the screen; camera; nvr (only a channel on screen has one)." },
+    { .key = "max_mb", INT(config_snapshot_t, max_mb), .def_int = 1024, .min = 0, .max = 1000000, .live = 1,
+      .label = "Space (MB)", .help = "The oldest snapshots go when they take more. 0: no limit." },
+    { .key = "quality", INT(config_snapshot_t, quality), .def_int = 85, .min = 10, .max = 95, .live = 1,
+      .label = "JPEG quality", .help = "Of the recorder's own pictures (a camera's JPEG is kept as it comes)." },
+    { .key = "event_count", INT(config_snapshot_t, event_count), .def_int = 3, .min = 1, .max = 10, .live = 1,
+      .label = "Pictures per event", .help = "Taken when a camera with snapshot_on_event reports an event." },
+    { .key = "event_interval", INT(config_snapshot_t, event_interval), .def_int = 1, .min = 1, .max = 60,
+      .live = 1, .label = "Interval (s)", .help = "Between an event's pictures." },
+    { .key = "mail", BOOL(config_snapshot_t, mail), .def_int = 0, .live = 1, .label = "Mail them",
+      .help = "An event's pictures go to smtp.to as attachments (smtp.enabled)." },
 };
 
 static const schema_field_t record_fields[] = {
     { .key = "path", STR(config_record_t, path), .def_str = "", .live = 1, .check = check_rec_path,
       .label = "Recording directory",
-      .help = "Where the streams are recorded, as received. Empty: no recording." },
+      .help = "Where the streams are recorded, as received: the pool of chunks and its index "
+              "(docs/recording.md). Empty: no recording." },
     { .key = "segment", INT(config_record_t, segment), .def_int = 60, .min = 10, .max = 3600,
       .live = 1, .label = "Segment length (s)",
-      .help = "A new file starts at the first keyframe after this many seconds." },
+      .help = "Local inputs (a DVR board's own encoder) only, recorded as files of their own: a new "
+              "file starts at the first keyframe after this many seconds. Cameras go into the pool." },
     /* The writer remembers the files it made in a ring of SEG_KEEP_MAX. */
     { .key = "keep", INT(config_record_t, keep), .def_int = 3, .min = 0, .max = SEG_KEEP_MAX,
       .live = 1, .label = "Segments kept per camera",
-      .help = "0: all (the oldest recordings are deleted anyway when the disk runs low)." },
+      .help = "Local inputs only. 0: all (the oldest recordings are deleted anyway when the disk runs "
+              "low)." },
     { .key = "allow_rootfs", BOOL(config_record_t, allow_rootfs), .def_int = 0, .live = 1,
       .label = "Record onto the root filesystem",
       .help = "Off: recording waits until a disk is mounted where the path leads, and never "
@@ -318,6 +507,50 @@ static const schema_field_t record_fields[] = {
       .live = 1, .label = "When the disk is full",
       .help = "overwrite: the oldest recordings, whichever camera made them, make room; stop: "
               "recording stops (event \"REC disk full\") until there is room again." },
+    /* docs/recording.md: the pool, its chunks and its index. */
+    { .key = "chunk_mb", INT(config_record_t, chunk_mb), .def_int = 256, .min = 4, .max = 1024, .live = 1,
+      .label = "Chunk size (MiB)",
+      .help = "The pool's files, all this size, each one camera's stream for a while (256 MiB: about "
+              "8 minutes at 4 Mbit/s). Set when the pool is made; a pool keeps its own." },
+    { .key = "pool_mb", INT(config_record_t, pool_mb), .def_int = 0, .min = 0, .max = 100000000, .live = 1,
+      .label = "Pool size (MiB)",
+      .help = "The most the pool takes on the disk. 0: all of it but a reserve (2%, at least 1 GiB, "
+              "less on small media). A pool grows to a larger value, never shrinks." },
+    { .key = "fragment_s", INT(config_record_t, fragment_s), .def_int = 4, .min = 1, .max = 10, .live = 1,
+      .label = "Longest fragment (s)",
+      .help = "A fragment starts at every keyframe and at least this often." },
+    { .key = "flush_s", INT(config_record_t, flush_s), .def_int = 0, .min = 0, .max = 60, .live = 1,
+      .label = "Flush interval (s)",
+      .help = "How often what was written is forced to the disk: at most this much is lost in a "
+              "power cut. 0: 2 s on hard disks and shares, 5 s on flash (fewer small writes)." },
+    { .key = "index_save_s", INT(config_record_t, index_save_s), .def_int = 300, .min = 30, .max = 3600,
+      .live = 1, .label = "Index save interval (s)",
+      .help = "How often the chunk table is saved whole (and at every chunk closed); the journal "
+              "covers what came between." },
+    { .key = "sub_share", INT(config_record_t, sub_share), .def_int = 0, .min = 0, .max = 90, .live = 1,
+      .label = "Sub-streams' share (%)",
+      .help = "When the pool is full, the recorded sub-streams (cameras[].record_sub) keep up to this "
+              "part of it and the main streams the rest; each gives up its own oldest video inside its "
+              "part: a sub-stream at a fifth of the main stream's bitrate is kept as long as it given 17 %, "
+              "2.5 times as long given 33 %, five times given 50 %. 0: no split, the oldest video goes "
+              "first, whichever stream it is." },
+    /* docs/recording.md "Pre and post"; REC_PRE_MAX_S. */
+    { .key = "pre_s", INT(config_record_t, pre_s), .def_int = 5, .min = 0, .max = 30, .live = 1,
+      .label = "Pre-record (s)",
+      .help = "Motion-only hours: a recording starts this long before the event (from the last "
+              "seconds kept in memory, whole GOPs: up to one GOP more). With many busy cameras "
+              "the memory set aside for it (16 MiB) shortens it for the busiest. 0: from the event." },
+    { .key = "post_s", INT(config_record_t, post_s), .def_int = 10, .min = 0, .max = 3600, .live = 1,
+      .label = "Post-record (s)",
+      .help = "Motion-only hours: a recording goes on this long after the camera's last detection "
+              "ends; an alarm whose rule records keeps its own alarm_actions.record_post, and the "
+              "longer of the two counts. Events closer than pre_s plus post_s are one recording." },
+    { .key = "images_pct", INT(config_record_t, images_pct), .def_int = 1, .min = 0, .max = 20, .live = 1,
+      .label = "Event images (% of the disk)",
+      .help = "The share of the recording disk kept for the pictures the cameras send with their AI "
+              "detections (cameras[].ai_push), beside the recording directory (vigil-images); the oldest "
+              "day goes when they take more. A pool made or grown leaves it free; an older pool is not "
+              "made smaller, the share is then what is free beside it. 0: no pictures kept." },
 };
 
 
@@ -325,6 +558,37 @@ static const schema_field_t record_fields[] = {
 #define ALL_DAY "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"
 #define DAY(K, I, L) { .key = K, STR(config_sched_t, day[I]), .def_str = ALL_DAY, .live = 1, \
                        .check = check_slots, .label = L }
+
+static const schema_field_t rec_target_fields[] = {
+    { .key = "id", STR(config_rec_target_t, id), .required = 1, .live = 1, .check = check_name, .label = "Name",
+      .help = "The target's name in the status, the groups and the log (sata, usb1, nas)." },
+    { .key = "disk", STR(config_rec_target_t, disk), .def_str = "", .live = 1, .check = check_disk_id,
+      .label = "Disk",
+      .help = "The disk, as what stays when devices are named anew (a USB stick found before the SATA disk "
+              "makes the disk sdb): uuid:<its filesystem's UUID>, label:<its label>, or dev:sda1 (by the "
+              "name, which does not stay). The pool goes into `dir` wherever it is mounted. Empty: `path`." },
+    { .key = "dir", STR(config_rec_target_t, dir), .def_str = "rec", .live = 1, .check = check_rel_dir,
+      .label = "Directory on the disk", .help = "With a disk: the pool's directory under its mount point." },
+    { .key = "path", STR(config_rec_target_t, path), .def_str = "", .live = 1, .check = check_rec_path,
+      .label = "Directory",
+      .help = "Without a disk: the pool's directory (a share's, /mnt/nas/rec; a fixed mount's)." },
+    { .key = "role", ENUM(config_rec_target_t, role, rec_roles), .def_str = "record", .live = 1, .label = "Role",
+      .help = "record: its group's cameras record here; redundant: a second copy of its group's cameras "
+              "(the group's targets all redundant); read-only: playback only (a disk from another recorder, "
+              "an old pool)." },
+    { .key = "group", STR(config_rec_target_t, group), .def_str = "", .live = 1, .check = check_name,
+      .label = "Group", .help = "The disk group it belongs to (record_groups); empty: main." },
+};
+
+static const schema_field_t rec_group_fields[] = {
+    { .key = "name", STR(config_rec_group_t, name), .required = 1, .live = 1, .check = check_name,
+      .label = "Group", .help = "The group's name, as record_targets[].group names it." },
+    { .key = "cameras", STR(config_rec_group_t, cameras), .def_str = "", .live = 1, .check = check_group_cams,
+      .label = "Cameras",
+      .help = "The channels that record into this group (\"1,3\"), \"all\", or none. A camera in no group "
+              "records into the first record target's group; in a redundant group, a camera is copied there "
+              "as well." },
+};
 
 static const schema_field_t sched_fields[] = {
     { .key = "camera", INT(config_sched_t, camera), .min = 1, .max = CHANNEL_MAX, .required = 1,
@@ -339,30 +603,42 @@ static const schema_field_t quota_fields[] = {
       .live = 1, .label = "Camera", .help = "CAMn: the camera's channel." },
     { .key = "max_gb", INT(config_quota_t, max_gb), .def_int = 0, .min = 0, .max = 1000000, .live = 1,
       .label = "Largest size (GB)",
-      .help = "The camera's oldest recordings are deleted beyond this. 0: no limit." },
+      .help = "The camera's oldest main-stream recordings are deleted beyond this. 0: no limit." },
     { .key = "max_days", INT(config_quota_t, max_days), .def_int = 0, .min = 0, .max = 3650, .live = 1,
       .label = "Kept at most (days)",
       .help = "Recordings older than this are deleted. 0: no limit." },
+    { .key = "sub_max_gb", INT(config_quota_t, sub_max_gb), .def_int = 0, .min = 0, .max = 1000000, .live = 1,
+      .label = "Sub-stream: largest size (GB)",
+      .help = "The same for its recorded sub-stream (cameras[].record_sub); max_gb and max_days are the "
+              "main stream's. 0: no limit." },
+    { .key = "sub_max_days", INT(config_quota_t, sub_max_days), .def_int = 0, .min = 0, .max = 3650, .live = 1,
+      .label = "Sub-stream: kept at most (days)",
+      .help = "Its sub-stream's recordings older than this are deleted. 0: no limit." },
 };
 
 static const schema_field_t nas_fields[] = {
-    { .key = "type", ENUM(config_nas_t, type, nas_types), .def_str = "none", .live = 1,
-      .label = "Network storage",
-      .help = "A share mounted at /mnt/nas; record.path under /mnt/nas records onto it. "
-              "none: not used." },
+    { .key = "name", STR(config_nas_t, name), .required = 1, .live = 1, .check = check_nas_name, .label = "Name",
+      .help = "Mounted at /mnt/nas/<name>: a path under it records onto the share (/mnt/nas/<name>/rec)." },
+    { .key = "type", ENUM(config_nas_t, type, nas_types), .def_str = "smb", .live = 1, .label = "Type",
+      .help = "smb: SMB/CIFS (a Windows share, Samba); nfs: NFS. cifs is read as smb." },
     { .key = "server", STR(config_nas_t, server), .def_str = "", .live = 1, .check = check_host,
       .label = "Server", .help = "Host name or IPv4 address." },
     { .key = "share", STR(config_nas_t, share), .def_str = "", .live = 1, .check = check_word,
       .label = "Share", .help = "SMB: the share's name (and a folder in it: share/dir). "
                                 "NFS: the exported path (/export/nvr)." },
+    { .key = "nfs_version", INT(config_nas_t, nfs_version), .def_int = 4, .min = 3, .max = 4, .live = 1,
+      .label = "NFS version",
+      .help = "NFS: 3 (vers=3,nolock), or 4: 4.2, else 4.1, else 4.0, the first the server takes." },
     { .key = "user", STR(config_nas_t, user), .def_str = "", .live = 1, .check = check_word,
-      .label = "User", .help = "SMB only; empty: guest." },
+      .label = "User", .help = "SMB." },
     { .key = "password", STR(config_nas_t, password), .def_str = "", .secret = SCHEMA_SECRET,
       .live = 1, .label = "Password",
-      .help = "Shown as ***; sent back as *** it is kept. Sealed in this file (docs/security.md)." },
+      .help = "SMB. Shown as ***; sent back as *** it is kept. Sealed in this file (docs/security.md)." },
+    { .key = "guest", BOOL(config_nas_t, guest), .def_int = 0, .live = 1, .label = "Guest",
+      .help = "SMB: the guest login instead of the user and password." },
     { .key = "options", STR(config_nas_t, options), .def_str = "", .live = 1,
       .check = check_mount_opts, .label = "Mount options",
-      .help = "Added to the mount's own (vers=2.1, ...)." },
+      .help = "Added to the mount's own (SMB vers=2.1; NFS vers=, ...)." },
 };
 
 static const schema_field_t ddns_fields[] = {
@@ -432,6 +708,105 @@ static const schema_field_t alarm_fields[] = {
       .label = "Heartbeat (s)", .help = "A heartbeat this often while there are no events. 0: none." },
 };
 
+#define ARM_ALL "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+#define ARM(K, I, L) { .key = K, STR(config_alarm_rule_t, day[I]), .def_str = ARM_ALL, .live = 1, \
+                       .check = check_arm, .label = L }
+static const schema_field_t alarm_rule_fields[] = {
+    { .key = "source", ENUM(config_alarm_rule_t, source, alarm_src_keys), .def_str = "motion", .required = 1,
+      .live = 1, .label = "Alarm",
+      .help = "A camera's event (motion, human, face, vehicle, line_crossing, intrusion, video_loss, tamper, "
+              "alarm_input, other, animal) or the recorder's own: camera_offline, disk_full, disk_error, no_disk, "
+              "rec_failed, net_down (the Ethernet cable out), ip_conflict, login_lockout; plate: a camera read a "
+              "licence plate of alarm_actions.plates." },
+    { .key = "camera", INT(config_alarm_rule_t, camera), .def_int = 0, .min = 0, .max = CHANNEL_MAX, .live = 1,
+      .label = "Camera",
+      .help = "CAMn the rule is for; 0: every camera (a camera's own rule comes first). The recorder's own "
+              "alarms (all but the camera events and camera_offline) take 0." },
+    { .key = "enabled", BOOL(config_alarm_rule_t, enabled), .def_int = 1, .live = 1, .label = "Enabled",
+      .help = "Off: this alarm does nothing (for this camera, when the rule is a camera's own)." },
+    ARM("mon", 0, "Monday"), ARM("tue", 1, "Tuesday"), ARM("wed", 2, "Wednesday"), ARM("thu", 3, "Thursday"),
+    ARM("fri", 4, "Friday"), ARM("sat", 5, "Saturday"), ARM("sun", 6, "Sunday"),
+    { .key = "latch", BOOL(config_alarm_rule_t, latch), .def_int = 0, .live = 1, .label = "Until acknowledged",
+      .help = "The alarm stays listed (and the buzzer on) after it ends, until somebody acknowledges it." },
+    { .key = "cooldown", INT(config_alarm_rule_t, cooldown), .def_int = 30, .min = 0, .max = 86400, .live = 1,
+      .label = "Cooldown (s)",
+      .help = "After the actions ran, a new start within this runs none (a flapping event does not "
+              "spam); it is still listed." },
+    { .key = "popup", BOOL(config_alarm_rule_t, popup), .def_int = 0, .live = 1, .label = "Show full screen",
+      .help = "The camera full screen on the live view for alarm_actions.popup_secs, then the view before; "
+              "not while a menu is open." },
+    { .key = "toast", BOOL(config_alarm_rule_t, toast), .def_int = 1, .live = 1, .label = "Message on screen",
+      .help = "A line in the screen's notifications (the bell's list, Alarm > Live alarms)." },
+    { .key = "buzzer", BOOL(config_alarm_rule_t, buzzer), .def_int = 0, .live = 1, .label = "Buzzer",
+      .help = "The recorder's buzzer while the alarm lasts (alarm_actions.buzzer_*)." },
+    { .key = "record", BOOL(config_alarm_rule_t, record), .def_int = 0, .live = 1, .label = "Record",
+      .help = "The camera records in the schedule's motion hours (M) while the alarm lasts and "
+              "alarm_actions.record_post s after; hours that record anyway are not changed." },
+    { .key = "record_cameras", STR(config_alarm_rule_t, record_cameras), .def_str = "", .live = 1,
+      .check = check_channels, .label = "Also record cameras",
+      .help = "Other channels recorded the same way, separated by commas (\"1,3\")." },
+    { .key = "snapshot", BOOL(config_alarm_rule_t, snapshot), .def_int = 0, .live = 1, .label = "Snapshot",
+      .help = "A picture of the camera as the alarm starts (snapshot.*), named after it; the alarm's mail "
+              "attaches it when it is taken by then." },
+    { .key = "mail", BOOL(config_alarm_rule_t, mail), .def_int = 0, .live = 1, .label = "Mail",
+      .help = "A mail through smtp to alarm_actions.mail_to (else smtp.to): alarms that start together go in "
+              "one mail, at most one every alarm_actions.mail_interval s." },
+    { .key = "center", BOOL(config_alarm_rule_t, center), .def_int = 0, .live = 1, .label = "Alarm center",
+      .help = "The alarm's start and stop POSTed as JSON to the alarm center (alarm.host)." },
+    { .key = "ptz_camera", INT(config_alarm_rule_t, ptz_camera), .def_int = 0, .min = 0, .max = CHANNEL_MAX,
+      .live = 1, .label = "PTZ camera", .help = "CAMn that goes to ptz_preset when the alarm starts; 0: none." },
+    { .key = "ptz_preset", STR(config_alarm_rule_t, ptz_preset), .def_str = "", .live = 1, .check = check_word,
+      .label = "PTZ preset", .help = "The preset's id (NETIP: 1..255; ONVIF: its token)." },
+};
+
+static int check_plates(const char *v, char *msg, size_t cap)
+{
+    for (const char *p = v; *p;) {
+        size_t n = strcspn(p, ",");
+        char one[64], norm[64];
+        if (n >= sizeof one) {
+            snprintf(msg, cap, "plates: one of them is too long");
+            return -1;
+        }
+        memcpy(one, p, n);
+        one[n] = 0;
+        if (!plate_norm(one, norm, sizeof norm) && strspn(one, " ") != n) {
+            snprintf(msg, cap, "plates: \"%.20s\" is not a plate", one);
+            return -1;
+        }
+        p += n;
+        if (*p == ',') ++p;
+    }
+    return 0;
+}
+
+static const schema_field_t alarm_actions_fields[] = {
+    { .key = "popup_secs", INT(config_alarm_actions_t, popup_secs), .def_int = 10, .min = 3, .max = 600,
+      .live = 1, .label = "Full screen for (s)",
+      .help = "How long an alarm shows its camera full screen before the live view goes back." },
+    { .key = "buzzer_gpio", INT(config_alarm_actions_t, buzzer_gpio), .def_int = -1, .min = -1, .max = 1023,
+      .live = 1, .label = "Buzzer GPIO",
+      .help = "The GPIO the buzzer is on (/sys/class/gpio numbering). -1: the board's own, where vigil "
+              "knows it (the SSR621Q NVR's, GPIO 34), else none." },
+    { .key = "buzzer_active_low", BOOL(config_alarm_actions_t, buzzer_active_low), .def_int = 0, .live = 1,
+      .label = "Buzzer active low", .help = "With buzzer_gpio: the buzzer sounds when the GPIO is low." },
+    { .key = "buzzer_secs", INT(config_alarm_actions_t, buzzer_secs), .def_int = 30, .min = 0, .max = 3600,
+      .live = 1, .label = "Buzzer at most (s)",
+      .help = "After the alarm started; 0: until it is acknowledged (or ends, unless latched)." },
+    { .key = "record_post", INT(config_alarm_actions_t, record_post), .def_int = 30, .min = 0, .max = 3600,
+      .live = 1, .label = "Record after (s)", .help = "Recording goes on this long after an alarm ends." },
+    { .key = "mail_to", STR(config_alarm_actions_t, mail_to), .def_str = "", .live = 1, .check = check_mails,
+      .label = "Mail alarms to", .help = "Addresses, separated by commas. Empty: smtp.to." },
+    { .key = "mail_interval", INT(config_alarm_actions_t, mail_interval), .def_int = 60, .min = 10, .max = 86400,
+      .live = 1, .label = "A mail at most every (s)",
+      .help = "Alarms meanwhile wait and go in the next mail." },
+    { .key = "plates", STR(config_alarm_actions_t, plates), .def_str = "", .live = 1, .check = check_plates,
+      .label = "Listed plates",
+      .help = "Licence plates that raise the alarm \"plate\" (Listed plate) when a camera reads one, separated "
+              "by commas: \"A123BC77, K777OO\". Case, spaces and the Latin and Cyrillic look-alikes do not count; "
+              "? stands for any one character, * alone for every plate. Empty: none." },
+};
+
 static const schema_field_t time_fields[] = {
     { .key = "ntp", BOOL(config_time_t, ntp), .def_int = 1, .live = 1, .label = "Synchronise with NTP",
       .help = "Keep the clock from the servers in /etc/ntp.conf (the firmware's ntpd)." },
@@ -466,6 +841,12 @@ static const schema_field_t display_fields[] = {
       .label = "Output resolution",
       .help = "HDMI and VGA, as WIDTHxHEIGHT@HZ. The menus keep their layout, scaled to it; the video "
               "is shown at the output's own resolution. A mode the board does not drive is ignored." },
+    { .key = "ui_scale", INT(config_display_t, ui_scale), .def_int = 80, .min = 70, .max = 100, .live = 1,
+      .label = "UI size (%)",
+      .help = "The on-screen menus, panels, buttons and text at this share of their full size: 100, "
+              "90, 80 or 70 (another number is taken as the nearest of them). Smaller leaves more of "
+              "the screen to the video; the live view's tiles fill it at every size. The web "
+              "interface keeps its own." },
     { .key = "video_aspect", ENUM(config_display_t, video_aspect, video_aspects), .def_str = "fit", .live = 1,
       .label = "Video aspect",
       .help = "fit: each picture keeps its shape inside its tile or the full screen, with black bars "
@@ -504,9 +885,9 @@ static const schema_field_t display_fields[] = {
       .max = OVERSCAN_MAX_PCT, .live = 1, .label = "Right margin (%)", .help = "As margin_top, at the right edge." },
     { .key = "picture", ENUM(config_display_t, picture, picture_presets), .def_str = "standard", .live = 1,
       .label = "Picture",
-      .help = "HDMI and VGA: standard (as the display starts), bright (luma up, mid-tones lifted: "
-              "gamma 0.8), soft (less contrast, colour and sharpening), vivid (more contrast and "
-              "colour, gamma 1.1). Where the board has no such controls it is ignored." },
+      .help = "HDMI and VGA: standard (as the display starts), bright (more contrast), soft (less "
+              "contrast, colour and sharpening), vivid (more contrast and colour). Where the board "
+              "has no such controls it is ignored." },
     { .key = "hdmi_volume", INT(config_display_t, hdmi_volume), .def_int = 80, .min = 0, .max = 100, .live = 1,
       .label = "HDMI volume",
       .help = "0..100, the sound the HDMI output carries. Where the board has no sound on HDMI "
@@ -516,14 +897,25 @@ static const schema_field_t display_fields[] = {
     { .key = "rec_icon", BOOL(config_display_t, rec_icon), .def_int = 1, .live = 1, .label = "REC icon",
       .help = "REC in the status icons' corner of each tile while its channel records." },
     { .key = "alarm_icons", BOOL(config_display_t, alarm_icons), .def_int = 1, .live = 1, .label = "Alarm icons",
-      .help = "The events the camera reports (motion, human, face, vehicle) as icons in the status "
-              "icons' corner, while they last." },
+      .help = "The events the camera reports (motion, people, vehicles, line crossing, video loss, "
+              "tamper, alarm input, ...) as icons in the status icons' corner, while they last." },
     { .key = "tile_dividers", BOOL(config_display_t, tile_dividers), .def_int = 1, .live = 1,
       .label = "Lines between tiles",
       .help = "A thin line around each tile of the live view. Off: the pictures touch." },
     { .key = "alert_frame", BOOL(config_display_t, alert_frame), .def_int = 0, .live = 1, .label = "Alarm frame",
       .help = "A red frame, blinking, inside the edge of a tile while its camera reports an event "
               "(the alarm icons' events); none otherwise." },
+};
+
+static const schema_field_t live_fields[] = {
+    { .key = "layout", ENUM(config_live_t, layout, live_layouts), .def_str = "2x2", .live = 1, .label = "Layout",
+      .help = "The live view's windows (1+7: one large, seven small). One with more windows than the "
+              "board has channels shows the largest that fits. A camera full screen by a double click is "
+              "not kept, the grid it came from is." },
+    { .key = "page", INT(config_live_t, page), .def_int = 1, .min = 1, .max = LIVE_PAGE_MAX, .live = 1,
+      .label = "Page",
+      .help = "Which cameras the layout shows: 1 the first ones (CAM1.. for 2x2: CAM1-CAM4), 2 the next, "
+              "...; past the last page, the last." },
 };
 
 static const schema_field_t api_fields[] = {
@@ -550,17 +942,27 @@ static const schema_field_t api_fields[] = {
 
 static const schema_field_t web_fields[] = {
     { .key = "enabled", BOOL(config_web_t, enabled), .def_int = 1, .live = 1, .label = "On",
-      .help = "This screen, with its mouse and keyboard, in a browser at http://<this recorder>/ "
-              "(docs/api.md, Zero channel). Only users whose group has the remote permission "
-              "(admin) get in, and nobody until such an account has a password." },
+      .help = "The web interface at http://<this recorder>/ (docs/web.md): the live view and the "
+              "settings, each user with what the group's permissions allow, and the zero channel, "
+              "this screen with its mouse and keyboard in a browser (docs/api.md, Zero channel), for "
+              "groups with the remote permission (admin). Nobody gets in until an account has a "
+              "password." },
     { .key = "listen", STR(config_web_t, listen), .def_str = "0.0.0.0:80", .check = check_listen, .live = 1,
       .label = "Listen on", .help = "IPv4 address and port of its web server, or just the port. "
                                     "Empty: off. A change moves it at once (Network -> Ports); a port "
                                     "that is taken is refused." },
     { .key = "fps", INT(config_web_t, fps), .def_int = 15, .min = 1, .max = 30, .live = 1,
       .label = "Pictures a second, at most",
-      .help = "Fewer when nothing moves, the network or the browser is slower, or encoding would "
-              "take more than half a CPU core." },
+      .help = "The zero channel's. Fewer when nothing moves, the network or the browser is slower, or "
+              "encoding would take more than half a CPU core." },
+    { .key = "live_viewers", INT(config_web_t, live_viewers), .def_int = 4, .min = 0, .max = 8, .live = 1,
+      .label = "Browsers with live video, at most",
+      .help = "Browser windows showing the live view at once; one more is told the recorder is busy. "
+              "0: no video in browsers (the zero channel still shows the screen)." },
+    { .key = "live_streams", INT(config_web_t, live_streams), .def_int = 16, .min = 1, .max = 64, .live = 1,
+      .label = "Camera streams to browsers, at most",
+      .help = "Every browser's tiles together; each is the camera's stream as it comes (no "
+              "re-encoding), a copy of it in memory per browser. A tile past the limit says so." },
 };
 
 static const schema_field_t rtsp_server_fields[] = {
@@ -580,6 +982,159 @@ static const schema_field_t rtsp_server_fields[] = {
               "buffer (2 to 4 MiB for a main stream, less for a sub-stream)." },
 };
 
+/* ---- P2P: Camex networks (docs/p2p.md) ----------------------------------------------- */
+
+/* A label: letters, digits, space, '.', '_', '-'; the API names an entry
+ * by it (/api/v1/network/p2p/<name>). */
+static int check_p2p_name(const char *v, char *msg, size_t cap)
+{
+    size_t n = strspn(v, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 ._-");
+    if (v[n] || !n || n > CONFIG_P2P_NAME_MAX || v[0] == ' ' || v[n - 1] == ' ') {
+        snprintf(msg, cap, "letters, digits, space, '.', '_' and '-', 1 to %d", CONFIG_P2P_NAME_MAX);
+        return -1;
+    }
+    return 0;
+}
+
+/* camex --genkey's public_key=: base64 of 32 bytes. */
+static int check_pubkey(const char *v, char *msg, size_t cap)
+{
+    if (!*v) return 0;
+    size_t n = strspn(v, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/");
+    if (n != 43 || strcmp(v + n, "=") != 0) {
+        snprintf(msg, cap, "the server's public_key (44 characters of base64, from camex --genkey)");
+        return -1;
+    }
+    return 0;
+}
+
+/* A client ID is a name on the server (its logs, nginx's host names). */
+static int check_client_id(const char *v, char *msg, size_t cap)
+{
+    size_t n = strspn(v, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-");
+    if (v[n] || n > 31) {
+        snprintf(msg, cap, "letters, digits, '.', '_' and '-', at most 31");
+        return -1;
+    }
+    return 0;
+}
+
+/* The client options vigild passes on, each with what its value may be:
+ * nothing else reaches camex's command line (a --mode, a --pid-file). */
+static const struct {
+    const char *name;
+    char kind;                      /* 0 no value, 'n' a number, 'w' a word, 't' udp or tcp */
+    int  min, max;                  /* 'n': the range; 'w': the longest */
+} k_p2p_opts[] = {
+    { "mtu", 'n', 576, 9000 },      { "transport", 't', 0, 0 },        { "keepalive", 'n', 0, 3600 },
+    { "server-timeout", 'n', 5, 3600 }, { "network-selector", 'w', 0, 63 }, { "create-network", 0, 0, 0 },
+    { "web-port", 'n', 1, 65535 },  { "bind-dev", 'w', 0, 15 },        { "verbose", 0, 0, 0 },
+};
+
+int config_p2p_options(const char *opts, char *buf, size_t cap, const char **argv, int max, char *msg,
+                       size_t mcap)
+{
+    int n = 0;
+    size_t used = 0;
+    const char *p = opts;
+    for (;;) {
+        while (*p == ' ' || *p == '\t') ++p;
+        if (!*p) return n;
+        size_t len = strcspn(p, " \t");
+        char tok[160];
+        snprintf(tok, sizeof tok, "%.*s", (int)(len < sizeof tok ? len : sizeof tok - 1), p);
+        p += len;
+        if (strncmp(tok, "--", 2) != 0) {
+            snprintf(msg, mcap, "%s: options are --name or --name=value", tok);
+            return -1;
+        }
+        char *val = strchr(tok, '=');
+        if (val) *val++ = 0;
+        int k = -1;
+        for (size_t i = 0; i < sizeof k_p2p_opts / sizeof k_p2p_opts[0] && k < 0; ++i)
+            if (!strcmp(tok + 2, k_p2p_opts[i].name)) k = (int)i;
+        if (k < 0) {
+            snprintf(msg, mcap, "%s: not passed on (--mtu, --transport, --keepalive, --server-timeout, "
+                                "--network-selector, --create-network, --web-port, --bind-dev, --verbose)", tok);
+            return -1;
+        }
+        char kind = k_p2p_opts[k].kind;
+        char v[80] = "";
+        if (kind && !val) {                 /* "--mtu 1280": the value is the next word */
+            while (*p == ' ' || *p == '\t') ++p;
+            size_t vl = strcspn(p, " \t");
+            snprintf(v, sizeof v, "%.*s", (int)(vl < sizeof v ? vl : sizeof v - 1), p);
+            p += vl;
+        } else if (val) {
+            snprintf(v, sizeof v, "%s", val);
+        }
+        if (!kind && val) {
+            snprintf(msg, mcap, "%s takes no value", tok);
+            return -1;
+        }
+        if (kind == 'n') {
+            char *end;
+            long x = strtol(v, &end, 10);
+            if (!*v || *end || x < k_p2p_opts[k].min || x > k_p2p_opts[k].max) {
+                snprintf(msg, mcap, "%s: a number %d..%d", tok, k_p2p_opts[k].min, k_p2p_opts[k].max);
+                return -1;
+            }
+        } else if (kind == 't' && strcmp(v, "udp") && strcmp(v, "tcp")) {
+            snprintf(msg, mcap, "%s: udp or tcp", tok);
+            return -1;
+        } else if (kind == 'w') {
+            size_t wl = strspn(v, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-");
+            if (!*v || v[wl] || wl > (size_t)k_p2p_opts[k].max) {
+                snprintf(msg, mcap, "%s: letters, digits, '.', '_' and '-', at most %d", tok, k_p2p_opts[k].max);
+                return -1;
+            }
+        }
+        char one[160];
+        int ol = kind ? snprintf(one, sizeof one, "%s=%s", tok, v) : snprintf(one, sizeof one, "%s", tok);
+        if (n >= max || used + (size_t)ol + 1 > cap) {
+            snprintf(msg, mcap, "too many options");
+            return -1;
+        }
+        memcpy(buf + used, one, (size_t)ol + 1);
+        argv[n++] = buf + used;
+        used += (size_t)ol + 1;
+    }
+}
+
+static int check_p2p_opts(const char *v, char *msg, size_t cap)
+{
+    char buf[256];
+    const char *argv[16];
+    return config_p2p_options(v, buf, sizeof buf, argv, 16, msg, cap) < 0 ? -1 : 0;
+}
+
+static const schema_field_t p2p_fields[] = {
+    { .key = "name", STR(config_p2p_t, name), .required = 1, .live = 1, .check = check_p2p_name, .label = "Name",
+      .help = "A label of yours (office, site-2); the API names the entry by it." },
+    { .key = "enabled", BOOL(config_p2p_t, enabled), .def_int = 1, .live = 1, .label = "Enabled",
+      .help = "Join the network: vigild runs a camex client for it, and starts it again when it ends." },
+    { .key = "server", STR(config_p2p_t, server), .required = 1, .live = 1, .check = check_host,
+      .label = "Server", .help = "The camex server: host name or IPv4 address." },
+    { .key = "port", INT(config_p2p_t, port), .def_int = 5800, .min = 1, .max = 65535, .live = 1, .label = "Port",
+      .help = "The server's port, UDP (or TCP with --transport=tcp in options)." },
+    { .key = "network", STR(config_p2p_t, network), .required = 1, .secret = SCHEMA_SECRET, .live = 1,
+      .label = "Network name",
+      .help = "The network's name is its key: whoever knows it can join. Shown as ***; sent back as *** it is "
+              "kept. Sealed in this file (docs/security.md)." },
+    { .key = "server_pubkey", STR(config_p2p_t, server_pubkey), .def_str = "", .live = 1, .check = check_pubkey,
+      .label = "Server key",
+      .help = "The server's public_key (camex --genkey). Empty: the key the server gives first is kept and "
+              "checked from then on." },
+    { .key = "client_id", STR(config_p2p_t, client_id), .def_str = "", .live = 1, .check = check_client_id,
+      .label = "Client ID",
+      .help = "This recorder's ID on the server; its tunnel address follows from it. Empty: the MAC of the "
+              "default route's interface, as camex takes it." },
+    { .key = "options", STR(config_p2p_t, options), .def_str = "", .live = 1, .check = check_p2p_opts,
+      .label = "Options",
+      .help = "More of camex's client options: --mtu=N, --transport=tcp, --keepalive=S, --server-timeout=S, "
+              "--network-selector=WORD, --create-network, --web-port=N, --bind-dev=IFACE, --verbose." },
+};
+
 static const schema_field_t netip_server_fields[] = {
     { .key = "enabled", BOOL(config_netip_server_t, enabled), .def_int = 1, .live = 1, .label = "On",
       .help = "Xiongmai's own clients (CMS, VMS, XMEye on the LAN) see this recorder as an XM one: "
@@ -587,6 +1142,69 @@ static const schema_field_t netip_server_fields[] = {
               "with the live permission. Nothing can be changed through it." },
     { .key = "port", INT(config_netip_server_t, port), .def_int = 34567, .min = 1, .max = 65535,
       .live = 1, .label = "TCP port", .help = "NETIP's port, 34567 on XM devices." },
+};
+
+int config_cidr(const char *s, uint32_t *ip, int *prefix, char *err, size_t cap)
+{
+    char a[20];
+    const char *slash = strchr(s, '/');
+    size_t n = slash ? (size_t)(slash - s) : 0;
+    char *end = NULL;
+    long p = slash ? strtol(slash + 1, &end, 10) : 0;
+    if (!slash || n >= sizeof a || slash[1] < '0' || slash[1] > '9' || *end || p < 1 || p > 32) {
+        snprintf(err, cap, "an address and its prefix: 192.168.1.250/24");
+        return -1;
+    }
+    memcpy(a, s, n);
+    a[n] = 0;
+    uint32_t v;
+    if (disc_ip_parse(a, &v) < 0) {
+        snprintf(err, cap, "'%s' is not an IPv4 address", a);
+        return -1;
+    }
+    if ((v >> 24) == 0 || (v >> 24) == 127 || (v >> 24) >= 224) {
+        snprintf(err, cap, "%s is not an address a host can have", a);
+        return -1;
+    }
+    uint32_t host = p == 32 ? 0 : 0xffffffffu >> p;
+    if (p <= 30 && ((v & host) == 0 || (v & host) == host)) {
+        snprintf(err, cap, "%s is the subnet's own or broadcast address", a);
+        return -1;
+    }
+    if (ip) *ip = v;
+    if (prefix) *prefix = (int)p;
+    return 0;
+}
+
+static int check_cidr(const char *v, char *msg, size_t cap) { return config_cidr(v, NULL, NULL, msg, cap); }
+
+/* An interface an address can be given to: its name, short enough for
+ * the label vigild marks its aliases with ("eth0:vg", 15 at most). */
+static int check_alias_if(const char *v, char *msg, size_t cap)
+{
+    size_t n = strspn(v, "abcdefghijklmnopqrstuvwxyz0123456789_.-");
+    if (!*v || v[n] || v[0] == '.' || n > 12) {
+        snprintf(msg, cap, "an interface name (eth0, wlan0), 12 characters at most");
+        return -1;
+    }
+    return 0;
+}
+
+static const schema_field_t network_fields[] = {
+    { .key = "vnic", BOOL(config_network_t, vnic), .def_int = 0, .live = 1, .label = "VNIC",
+      .help = "A camera added at a private address (10/8, 172.16/12, 192.168/16) that none of the "
+              "recorder's addresses reaches gets an address in its /24 on eth0: an automatic alias, the "
+              "highest free one from .250 down (asked by ARP first). It goes again when no camera is left "
+              "in that subnet. XM cameras come at 192.168.1.10." },
+};
+
+static const schema_field_t ip_alias_fields[] = {
+    { .key = "interface", STR(config_ip_alias_t, interface), .def_str = "eth0", .live = 1,
+      .check = check_alias_if, .label = "Interface" },
+    { .key = "address", STR(config_ip_alias_t, address), .def_str = "", .required = 1, .live = 1,
+      .check = check_cidr, .label = "Address", .help = "With its prefix: 192.168.1.250/24." },
+    { .key = "auto", BOOL(config_ip_alias_t, is_auto), .def_int = 0, .live = 1, .label = "Automatic",
+      .help = "Added by VNIC for a camera's subnet; removed with the last camera there." },
 };
 
 static const schema_field_t discovery_fields[] = {
@@ -691,6 +1309,136 @@ int config_check_ports(const vigil_config_t *c, schema_errors_t *errs)
     return rc;
 }
 
+const config_p2p_t *config_p2p_find(const vigil_config_t *c, const char *name)
+{
+    for (int i = 0; i < c->n_p2ps; ++i)
+        if (!strcmp(c->p2p[i].name, name)) return &c->p2p[i];
+    return NULL;
+}
+
+int config_check_p2p(const vigil_config_t *c, schema_errors_t *errs)
+{
+    int rc = 0;
+    for (int i = 0; i < c->n_p2ps; ++i) {
+        const config_p2p_t *p = &c->p2p[i];
+        char path[48];
+        if (!strcmp(p->network, SCHEMA_REDACTED)) {
+            snprintf(path, sizeof path, "p2p[%d].network", i);
+            schema_error(errs, path, "send the network's name (*** keeps only a stored one)");
+            rc = -1;
+        }
+        for (int k = 0; k < i; ++k) {
+            const config_p2p_t *q = &c->p2p[k];
+            if (!strcmp(q->name, p->name)) {
+                snprintf(path, sizeof path, "p2p[%d].name", i);
+                schema_error(errs, path, "%s is p2p[%d]'s already", p->name, k);
+                rc = -1;
+            } else if (!strcmp(q->server, p->server) && q->port == p->port && !strcmp(q->network, p->network) &&
+                       !strcmp(q->client_id, p->client_id)) {
+                snprintf(path, sizeof path, "p2p[%d].network", i);
+                schema_error(errs, path, "p2p[%d] (%s) joins this network already with the same client ID", k,
+                             q->name);
+                rc = -1;
+            }
+        }
+    }
+    return rc;
+}
+
+static config_alias_check_fn g_alias_check;
+
+void config_set_alias_check(config_alias_check_fn fn) { g_alias_check = fn; }
+
+int config_check_aliases(const vigil_config_t *c, const vigil_config_t *old, schema_errors_t *errs)
+{
+    int rc = 0;
+    for (int i = 0; i < c->n_ip_aliases; ++i) {
+        const config_ip_alias_t *a = &c->ip_alias[i];
+        char path[48], err[128];
+        snprintf(path, sizeof path, "ip_aliases[%d].address", i);
+        uint32_t ip, ip2;
+        if (config_cidr(a->address, &ip, NULL, err, sizeof err) < 0) continue;     /* schema_validate's */
+        int dup = 0;
+        for (int k = 0; k < i && !dup; ++k)
+            if (config_cidr(c->ip_alias[k].address, &ip2, NULL, err, sizeof err) == 0 && ip2 == ip) {
+                schema_error(errs, path, "listed already (ip_aliases[%d])", k);
+                rc = dup = -1;
+            }
+        if (dup || !g_alias_check) continue;
+        int known = 0;
+        for (int k = 0; old && k < old->n_ip_aliases && !known; ++k)
+            known = !strcmp(old->ip_alias[k].address, a->address) &&
+                    !strcmp(old->ip_alias[k].interface, a->interface);
+        err[0] = 0;
+        if (!known && g_alias_check(a->interface, ip, err, sizeof err) < 0) {
+            schema_error(errs, path, "%s", err[0] ? err : "the system has this address already");
+            rc = -1;
+        }
+    }
+    return rc;
+}
+
+int config_check_targets(const vigil_config_t *c, schema_errors_t *errs)
+{
+    int rc = 0;
+    for (int i = 0; i < c->n_rec_targets; ++i) {
+        const config_rec_target_t *t = &c->rec_target[i];
+        char path[48];
+        snprintf(path, sizeof path, "record_targets[%d]", i);
+        if (!t->id[0] || (!t->disk[0] && !t->path[0])) {
+            schema_error(errs, path, !t->id[0] ? "an id" : "a disk or a path");
+            rc = -1;
+        }
+        for (int k = 0; k < i; ++k)
+            if (!strcmp(c->rec_target[k].id, t->id)) {
+                schema_error(errs, path, "id %s is record_targets[%d]'s already", t->id, k);
+                rc = -1;
+            }
+    }
+    for (int i = 0; i < c->n_rec_groups; ++i)
+        for (int k = 0; k < i; ++k)
+            if (!strcmp(c->rec_group[k].name, c->rec_group[i].name)) {
+                char path[48];
+                snprintf(path, sizeof path, "record_groups[%d]", i);
+                schema_error(errs, path, "group %s is listed already", c->rec_group[i].name);
+                rc = -1;
+            }
+    return rc;
+}
+
+const config_nas_t *config_nas_find(const vigil_config_t *c, const char *name)
+{
+    for (int i = 0; i < c->n_nas; ++i)
+        if (!strcmp(c->nas[i].name, name)) return &c->nas[i];
+    return NULL;
+}
+
+int config_check_nas(const vigil_config_t *c, schema_errors_t *errs)
+{
+    int rc = 0;
+    for (int i = 0; i < c->n_nas; ++i) {
+        const config_nas_t *n = &c->nas[i];
+        char path[48];
+        const char *what = !n->server[0] ? "server" : !n->share[0] ? "share" : NULL;
+        if (what) {
+            snprintf(path, sizeof path, "nas[%d].%s", i, what);
+            schema_error(errs, path, "needed");
+            rc = -1;
+        } else if (!strcmp(n->type, "smb") && !n->guest && !n->user[0]) {
+            snprintf(path, sizeof path, "nas[%d].user", i);
+            schema_error(errs, path, "a user, or guest");
+            rc = -1;
+        }
+        for (int k = 0; k < i; ++k)
+            if (!strcmp(c->nas[k].name, n->name)) {
+                snprintf(path, sizeof path, "nas[%d].name", i);
+                schema_error(errs, path, "%s is nas[%d]'s already", n->name, k);
+                rc = -1;
+            }
+    }
+    return rc;
+}
+
 #define N(a) (int)(sizeof(a) / sizeof((a)[0]))
 
 static const schema_section_t sections[] = {
@@ -700,6 +1448,21 @@ static const schema_section_t sections[] = {
       .label = "Cameras", .help = "In tile order: the first is CAM1." },
     { .key = "record", .off = offsetof(vigil_config_t, record), .fields = record_fields,
       .n_fields = N(record_fields), .label = "Recording" },
+    { .key = "record_targets", .is_array = 1, .off = offsetof(vigil_config_t, rec_target),
+      .count_off = offsetof(vigil_config_t, n_rec_targets), .item_size = sizeof(config_rec_target_t),
+      .max_items = CONFIG_REC_TARGETS, .fields = rec_target_fields, .n_fields = N(rec_target_fields),
+      .label = "Recording targets",
+      .help = "The disks and shares recorded onto, each with a pool of its own. None: record.path is the one "
+              "target (named main)." },
+    { .key = "record_groups", .is_array = 1, .off = offsetof(vigil_config_t, rec_group),
+      .count_off = offsetof(vigil_config_t, n_rec_groups), .item_size = sizeof(config_rec_group_t),
+      .max_items = CONFIG_REC_GROUPS, .fields = rec_group_fields, .n_fields = N(rec_group_fields),
+      .label = "Disk groups",
+      .help = "Which cameras record into which targets: a group is one ring over its targets. None: every "
+              "camera into every target." },
+    { .key = "snapshot", .off = offsetof(vigil_config_t, snapshot), .fields = snapshot_fields,
+      .n_fields = N(snapshot_fields), .label = "Snapshots",
+      .help = "Still pictures of the cameras: taken from the live view, the API, and on camera events." },
 #define ARRAY(K, M, T, F, L, H) \
     { .key = K, .is_array = 1, .off = offsetof(vigil_config_t, M), \
       .count_off = offsetof(vigil_config_t, n_##M##s), .item_size = sizeof(T), \
@@ -712,28 +1475,61 @@ static const schema_section_t sections[] = {
           "motion, - not at all."),
     ARRAY("quota", quota, config_quota_t, quota_fields, "Disk quota",
           "Per camera; a camera without one is limited only by the disk."),
-    OBJECT("nas", nas, nas_fields, "Network storage"),
+    { .key = "nas", .is_array = 1, .off = offsetof(vigil_config_t, nas), .count_off = offsetof(vigil_config_t, n_nas),
+      .item_size = sizeof(config_nas_t), .max_items = CONFIG_NAS_MAX, .fields = nas_fields, .n_fields = N(nas_fields),
+      .label = "Network storage",
+      .help = "SMB and NFS shares, each mounted at /mnt/nas/<name> and mounted again when it drops." },
     OBJECT("ddns", ddns, ddns_fields, "Dynamic DNS"),
     OBJECT("upnp", upnp, upnp_fields, "UPnP"),
     OBJECT("smtp", smtp, smtp_fields, "Mail (SMTP)"),
     OBJECT("alarm", alarm, alarm_fields, "Alarm center"),
+    { .key = "alarm_rules", .is_array = 1, .off = offsetof(vigil_config_t, alarm_rule),
+      .count_off = offsetof(vigil_config_t, n_alarm_rules), .item_size = sizeof(config_alarm_rule_t),
+      .max_items = ALARM_RULES_MAX, .fields = alarm_rule_fields, .n_fields = N(alarm_rule_fields),
+      .label = "Alarm rules",
+      .help = "What happens when an alarm goes off: when it is armed (a week of half hours, A armed) and its "
+              "actions. An alarm without a rule is shown on its tile and listed, nothing more." },
+    { .key = "alarm_actions", .off = offsetof(vigil_config_t, alarm_actions), .fields = alarm_actions_fields,
+      .n_fields = N(alarm_actions_fields), .label = "Alarm actions",
+      .help = "The settings the rules' actions share." },
     OBJECT("time", time, time_fields, "Time"),
     OBJECT("ui", ui, ui_fields, "On-screen UI"),
     { .key = "display", .off = offsetof(vigil_config_t, display), .fields = display_fields,
       .n_fields = N(display_fields), .label = "Display",
       .help = "The HDMI/VGA output, and the clock, names and icons over the live view." },
+    { .key = "live", .off = offsetof(vigil_config_t, live), .fields = live_fields, .n_fields = N(live_fields),
+      .label = "Live view",
+      .help = "What the live view shows, saved by the on-screen UI a few seconds after the user changes "
+              "it (and when vigild stops), so that a restart comes back to it. Through the API it applies "
+              "at once." },
     { .key = "api", .off = offsetof(vigil_config_t, api), .fields = api_fields,
       .n_fields = N(api_fields), .label = "HTTP API" },
-    OBJECT("web", web, web_fields, "Zero channel"),
+    OBJECT("web", web, web_fields, "Web interface"),
     { .key = "netip_server", .off = offsetof(vigil_config_t, netip_server), .fields = netip_server_fields,
       .n_fields = N(netip_server_fields), .label = "NETIP server",
       .help = "The cameras over Xiongmai's NETIP (DVRIP), for XM's clients (docs/api.md, NETIP server)." },
     { .key = "discovery", .off = offsetof(vigil_config_t, discovery), .fields = discovery_fields,
       .n_fields = N(discovery_fields), .label = "Camera search" },
     OBJECT("onvif_server", onvif_server, onvif_server_fields, "ONVIF server"),
+    { .key = "network", .off = offsetof(vigil_config_t, network), .fields = network_fields,
+      .n_fields = N(network_fields), .label = "Network",
+      .help = "The interfaces themselves are set in /etc/network/interfaces.d (Network -> Ethernet, "
+              "Wi-Fi); these are vigild's own additions." },
+    { .key = "ip_aliases", .is_array = 1, .off = offsetof(vigil_config_t, ip_alias),
+      .count_off = offsetof(vigil_config_t, n_ip_aliases), .item_size = sizeof(config_ip_alias_t),
+      .max_items = IP_ALIASES_MAX, .fields = ip_alias_fields, .n_fields = N(ip_alias_fields),
+      .label = "IP aliases",
+      .help = "More IPv4 addresses for an interface, beside its own (static or DHCP): vigild adds them "
+              "with ip addr, labelled <interface>:vg, and puts them back when the interface loses them "
+              "(a restart, a DHCP renewal)." },
     { .key = "qos", .off = offsetof(vigil_config_t, qos), .fields = qos_fields, .n_fields = N(qos_fields),
       .label = "QoS", .help = "DSCP marking of vigild's packets, so that the network can prioritise them." },
     OBJECT("rtsp_server", rtsp_server, rtsp_server_fields, "RTSP server"),
+    { .key = "p2p", .is_array = 1, .off = offsetof(vigil_config_t, p2p), .count_off = offsetof(vigil_config_t, n_p2ps),
+      .item_size = sizeof(config_p2p_t), .max_items = CONFIG_P2P_MAX, .fields = p2p_fields, .n_fields = N(p2p_fields),
+      .label = "P2P",
+      .help = "Camex networks this recorder joins (docs/p2p.md): a camex client each, started again when it ends. "
+              "Needs camex on the image." },
 };
 
 const schema_t config_schema = {

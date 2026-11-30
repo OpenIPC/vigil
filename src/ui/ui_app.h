@@ -49,12 +49,19 @@ uint32_t ui_app_key(uint32_t key, unsigned mods);
 
 /* The mouse wheel, `steps` notches (> 0: up): what is under the pointer
  * scrolls (the nearest list or page that can go that way), not what has
- * the focus. */
+ * the focus; over the PTZ panel's picture, it zooms. */
 void ui_app_wheel(int steps);
+
+/* A key let go (input_hooks_t.key_up): the PTZ panel stops what the key
+ * moved. */
+void ui_app_key_up(uint32_t key);
 
 /* `n` keyboards are plugged in; with none, the UI is for the mouse again
  * (no focus shown, the on-screen keyboard back). */
 void ui_app_keyboards(int n);
+
+/* The keypad's group changed (the PTZ panel opened or closed). */
+void ui_app_focus_changed(void);
 
 /* A keyboard has been used (and is still plugged in). */
 int ui_keyboard_in_use(void);
@@ -62,7 +69,20 @@ int ui_keyboard_in_use(void);
 /* Poll the model now instead of at the next refresh tick (tests). */
 void ui_app_refresh(void);
 
+/* Save now what waits to be saved (the live view's layout and page, which
+ * wait a few seconds for the user to stop changing them): before vigild
+ * stops, reboots or powers off. */
+void ui_app_flush(void);
+
 /* ---- between the screens ------------------------------------------------------------- */
+
+/* The UI made again at display.ui_scale as stored (ui_scale.h), after the
+ * current input processing: every page closes (without asking about
+ * changes), the live view and the main menu, if it was open, come back,
+ * then `then()` (NULL: nothing), which reopens the page the change came
+ * from. A change through the API waits for the live view with nothing
+ * over it. */
+void ui_app_rescale(void (*then)(void));
 
 const ui_model_t *ui_model(void);
 
@@ -106,21 +126,68 @@ void ui_page_ready(ui_page_t *p);
 void ui_page_close(ui_page_t *p);
 ui_page_t *ui_page_top(void);       /* NULL on the live view */
 
+/* A toast: the answer to what the user just did ("Saved", "CAM3 has no
+ * talk"), small, at the bottom right, for VG_DURATION_TOAST; the next one
+ * takes its place. What happens without being asked for is a
+ * notification (ui_note) instead. */
 typedef enum { UI_TOAST_OK, UI_TOAST_WARN, UI_TOAST_BAD } ui_toast_t;
 void ui_toast(ui_toast_t kind, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
-/* A toast about an event: after those already waiting (a few are kept,
- * the newest), or in place of the one shown or waiting with the same
- * `key` (the same trouble, now on more cameras). */
-void ui_toast_event(ui_toast_t kind, const char *key, const char *text);
+
+/* ---- notifications and the bell (ui_notes.c) --------------------------------------------- */
+
+/* What happened without the user asking (a camera offline, recording
+ * trouble, an alarm's message, a plate read): kept in a list, the newest
+ * UI_NOTES_MAX, which Alarm -> Live alarms shows; the bell counts the
+ * unread ones with the alarms waiting to be acknowledged. INFO (a plate,
+ * a camera back) and ALARM (an alarm's message: the alarm itself is
+ * counted until acknowledged) are listed without adding to the count. */
+#define UI_NOTES_MAX 200
+typedef enum { UI_NOTE_INFO, UI_NOTE_WARN, UI_NOTE_BAD, UI_NOTE_ALARM } ui_note_sev_t;
+typedef struct {
+    long long     time;             /* the model's clock (model->now) */
+    uint32_t      tick;             /* lv_tick_get(), for the grouping */
+    ui_note_sev_t sev;
+    int           read;
+    char          who[40];          /* "CAM3", "3 cameras", "Recorder" */
+    char          text[200];
+    char          key[48];
+} ui_note_t;
+/* A notification from `who` ("" or NULL: the recorder). One with the same
+ * non-empty `key` noted within VG_DURATION_TOAST is replaced (the same
+ * trouble, now on more cameras: "3 cameras") and becomes the newest. */
+void ui_note(ui_note_sev_t sev, const char *who, const char *key, const char *text);
+int  ui_notes_count(void);
+const ui_note_t *ui_note_at(int i);     /* 0: the newest */
+int  ui_notes_unread(void);             /* the unread that count (WARN, BAD) */
+void ui_notes_read_all(void);
+void ui_notes_clear(void);
+unsigned ui_notes_gen(void);            /* changes with every change of the list */
+/* The bell's number: the alarms waiting to be acknowledged (armed, not
+ * acknowledged) plus ui_notes_unread(). */
+extern lv_subject_t ui_subj_bell;
+void ui_notes_init(void);
+/* Count the alarms again (they changed: model->alarms->gen, an
+ * acknowledgement) and set ui_subj_bell. */
+void ui_bell_sync(void);
+/* The bell: a button with the bell and, at its bottom right, the number
+ * in a red circle ("99+" past 99; none at 0). A click opens Alarm ->
+ * Live alarms. `over_video`: a disc with hard edges (ui_disc_button), for
+ * the live view's corner; else a flat button for a bar. */
+lv_obj_t *ui_bell(lv_obj_t *parent, int over_video);
+void      ui_bell_open(void);           /* what a click does */
 
 /* A modal question on top of everything: `on_yes(user)` if confirmed. */
 void ui_confirm(const char *text, const char *yes, void (*on_yes)(void *), void *user);
 
 /* One popup at a time (context menu, question) on the top layer, closed by
- * a click outside it or by back. ui_popup_open returns the panel to fill;
+ * a click outside it or by back. ui_popup_open returns the panel to fill,
+ * `w` pixels wide at 100 % (scaled to the UI's size here, as ui_popup_sub's);
  * it is placed at `at` (kept on screen) or centred when `at` is NULL. */
 lv_obj_t *ui_popup_open(const lv_point_t *at, int w);
 void      ui_popup_place(const lv_point_t *at);    /* after it is filled */
+/* A window with a form: a click outside it does not close it (and lose
+ * what was typed); its Cancel or back does. */
+void      ui_popup_modal(void);
 void      ui_popup_close(void);
 int       ui_popup_is_open(void);
 /* The keyboard moves among `cont`'s clickable children with the arrows
@@ -134,6 +201,14 @@ lv_obj_t *ui_popup_sub(lv_obj_t *item, int w);
 void      ui_popup_sub_place(lv_obj_t *first);
 void      ui_popup_sub_close(void);
 int       ui_popup_sub_is_open(void);
+/* `item` (of the popup's panel) opens a submenu: `open(item)` fills it
+ * (ui_popup_sub, ui_popup_sub_place). A click, Enter or Right opens it at
+ * once; the pointer resting on it VG_DURATION_SUBMENU_OPEN opens it too.
+ * With a submenu open, the pointer on another item of the menu closes it
+ * (or opens that item's) after VG_DURATION_SUBMENU_CLOSE, so a diagonal
+ * path to the submenu across a neighbour keeps it: reaching the submenu
+ * cancels that. The pointer outside both menus changes nothing. */
+void      ui_popup_sub_item(lv_obj_t *item, void (*open)(lv_obj_t *item));
 /* "<what> is not available yet": what a menu item or a card of a feature
  * vigil does not have yet (playback, PTZ, ...) opens. */
 void      ui_not_yet(const char *what);
@@ -141,6 +216,9 @@ void      ui_not_yet(const char *what);
  * `o`. */
 void      ui_popup_focus_add(lv_obj_t *o);
 void      ui_popup_focus_obj(lv_obj_t *o);
+/* The popup's keyboard group (a widget that adds itself, a calendar);
+ * NULL: no popup. */
+lv_group_t *ui_popup_group(void);
 
 /* ---- the session (ui_session.c) ---------------------------------------------------- */
 
@@ -184,13 +262,24 @@ int ui_pointer(lv_point_t *p);
 
 /* Screens. */
 lv_obj_t *ui_live_create(void);
+/* The live view gone (its timers, quick playback, talk), for a new UI
+ * size: ui_live_create makes it again. */
+void      ui_live_destroy(void);
 lv_group_t *ui_live_group(void);
 /* A key on the live view with nothing over it: 1 when it was a shortcut
  * (started after the current input processing). */
 int       ui_live_key(uint32_t key, unsigned mods);
+/* The wheel over the live view: the tile under the pointer zoomed (ui_zoom.h); 1 when taken. */
+int       ui_live_wheel(int steps);
 void      ui_live_context_menu(const lv_point_t *at);
 void      ui_live_event(const ui_event_t *ev);
+/* An alarm's popup or message (model->alarms->next_note: the message
+ * becomes a notification); acknowledge every alarm (F9). */
+void      ui_live_alarm(const ui_alarm_note_t *n);
+void      ui_live_alarm_ack(void);
+void      ui_live_flush(void);          /* ui_app_flush */
 void      ui_menu_open(void);
+int       ui_menu_is(const ui_page_t *p);   /* `p` is the main menu */
 void      ui_form_open(int sec, int item);  /* item -1: object section; n: new item */
 /* A new item of array section `sec` at position `slot` (a camera on
  * channel slot + 1): the empty slots before it are kept empty. */
@@ -207,8 +296,30 @@ int        ui_form_embed_dirty(ui_form_t *f);
 int        ui_form_embed_save(ui_form_t *f);       /* 0 saved; errors shown under the fields */
 void       ui_form_embed_reset(ui_form_t *f);      /* the widgets show what is stored */
 void       ui_form_embed_free(ui_form_t *f);
-void      ui_system_open(void);
+void      ui_system_open(void);     /* Operation */
+/* The firmware upgrade's screen over everything while vigild hands over
+ * to sysupgrade (ui_set_fwup.c): kept up to date from the refresh, and
+ * while it shows the UI takes no input. */
+void      ui_fwup_tick(void);
+int       ui_fwup_blocking(void);
 void      ui_display_open(void);
+/* PTZ (ui_ptz.c): the panel over channel `ch`'s picture on the live
+ * screen `scr` (full screen: ui_live_ptz puts it so); `on_close` after it
+ * closed. Closing stops whatever the camera was doing. ui_ptz_key and
+ * ui_ptz_wheel return 1 for what they took. */
+void        ui_ptz_open(lv_obj_t *scr, int ch, void (*on_close)(void));
+void        ui_ptz_close(void);
+int         ui_ptz_is_open(void);
+int         ui_ptz_channel(void);           /* -1: closed */
+lv_group_t *ui_ptz_group(void);
+int         ui_ptz_key(uint32_t key, unsigned mods);
+void        ui_ptz_key_up(uint32_t key);
+int         ui_ptz_wheel(int steps);
+/* The live view's way in (context menu, P): channel `ch` full screen,
+ * the panel over it, the grid back when it closes; asks for a login with
+ * the ptz permission first when the on-screen login is on. */
+void        ui_live_ptz(int ch);
+
 /* Every channel: state, stream on screen, codec, size, fps, recording,
  * events (System -> Channel info). */
 void      ui_channel_info_open(void);
@@ -241,10 +352,26 @@ void ui_osd_get(ui_osd_t *o);
 struct tm;
 void ui_format_datetime(const struct tm *tm, int seconds, char *buf, size_t cap);
 
-/* "CAM 3" or the camera's name. */
+/* "CAM 3" or the camera's name: its title, where the title is the thing
+ * shown (the tile's name, the Channels page). */
 void ui_chan_title(int ch, char *buf, size_t cap);
+/* "CAM3": how every other screen names a camera (menus, lists, toasts,
+ * chips), by its channel, whatever its title. */
+void ui_chan_ref(int ch, char *buf, size_t cap);
 /* What a channel is doing, in words ("Live", "Authentication error", ...). */
 const char *ui_chan_status_word(const ui_chan_t *st);
+
+/* BACKUP (ui_backup.c): search the recordings, back them up to a USB disk
+ * or a share, follow the jobs. */
+void      ui_vbackup_open(void);
+/* Back up the last `minutes` of channel `ch` (0-based) to the first
+ * destination that is not the recording disk: the job's id, or -1 (a
+ * toast says why). */
+int       ui_vbackup_quick(int ch, int minutes);
+/* ... [from_us, to_us) (UTC microseconds) of its `stream` (0 main, 1 sub):
+ * PLAYBACK's In..Out, an event's from the AI page; `what` names the part
+ * in the toasts ("around the event"; NULL: the times). */
+int       ui_vbackup_range(int ch, int stream, unsigned long long from_us, unsigned long long to_us, const char *what);
 
 /* Channels: the cameras found on the network and the channels, in two
  * panes (ui_channels.c); what "Channels" and CAMERA open. */
@@ -252,5 +379,16 @@ void ui_channels_open(void);
 /* ... opened for channel `ch` (0-based; an empty tile's "+"): its row
  * marked and in view, Add and Manual add putting a camera there. */
 void ui_channels_open_at(int ch);
+/* The same, and over it the window a camera is added in by hand, for
+ * channel `ch` (0-based): the live view's "+". */
+void ui_channels_add_at(int ch);
+
+/* A camera's URLs, as the model shows them (the password "***"), read
+ * back into the add window's fields (ui_cam_url.c): EXACT, the fields
+ * build them again; WHOLE, Generic RTSP with the whole URL as the main
+ * stream's path (the fields cannot hold it); NONE, not a URL the window
+ * takes (capture:N, ...): the camera form edits it. */
+typedef enum { UI_URL_NONE, UI_URL_EXACT, UI_URL_WHOLE } ui_url_fit_t;
+ui_url_fit_t ui_manual_from_url(const char *url, const char *sub_url, const char *onvif_url, ui_manual_t *m);
 
 #endif /* UI_APP_H */

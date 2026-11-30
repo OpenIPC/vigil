@@ -1,0 +1,166 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* ai_img.h — the pictures the cameras send with their AI detections
+ * (ai_push.h: the whole frame and the target, a car and its plate), kept
+ * with what they say in the images share of the recording disk
+ * (docs/recording.md, "Event images").
+ *
+ * Where: vigil-images beside the recording directory, on its disk, as
+ * the logs are (/mnt/sda1/rec -> /mnt/sda1/vigil-images; inside it when
+ * its parent is another filesystem: a share's mount point); with several
+ * targets, beside the first one recording. Never on the flash or a RAM
+ * disk (rec_place.h).
+ *
+ *   vigil-images/
+ *     days                  "#vigil-images 1", then a line per day kept:
+ *                           "YYYYMMDD <bytes> <records>"; rewritten whole
+ *     2026/11/29/
+ *       index               a line per detection, appended (below)
+ *       000012-f.jpg        detection 12's whole frame
+ *       000012-t.jpg        ... its target
+ *
+ * An index line, tab-separated: seq, time (Unix ms), camera (1-based),
+ * kind (ai_kind_name), pictures (AI_PIC_* bits), the frame's and the
+ * target's bytes, width and height (each), the box (x y w h, in the
+ * frame's pixels), confidence, plate colour, object id, plate, the
+ * camera's word for it. A torn last line (a power cut) has no newline
+ * and is not read. A detection's id is its day and seq,
+ * YYYYMMDD * 1000000 + seq, so it leads to its file without listing a
+ * directory.
+ *
+ * Room: record.images_pct of the disk (1 % by default; 0: none kept),
+ * which a pool made or grown on that disk leaves free (rec_pool.h's
+ * images_pct). An older pool is not made smaller: the share is what is
+ * free beside it, and the status says so. When the pictures would take
+ * more, the oldest day goes, whole (a ring by day).
+ *
+ * The camera's connection hands a detection to ai_img_report (any
+ * thread): its plate to plate.h, its kind to cam_events.h, its pictures
+ * queued for the writer thread here, which owns the files. Readers (the
+ * API, the screen) read the index files themselves.
+ */
+#ifndef AI_IMG_H
+#define AI_IMG_H
+
+#include <stddef.h>
+#include <stdint.h>
+#include <time.h>
+
+#include "ai_push.h"
+
+#define AI_IMG_DIR      "vigil-images"
+#define AI_IMG_DAYS_MAX 4000
+#define AI_IMG_QUEUE    16
+#define AI_IMG_QUEUE_MB 24
+
+typedef struct {
+    uint64_t  id;                       /* YYYYMMDD * 1000000 + seq */
+    int64_t   time_ms;                  /* wall clock */
+    int       cam;                      /* 1-based */
+    ai_kind_t kind;
+    int       pics;                     /* AI_PIC_* kept */
+    uint32_t  full_len, target_len;
+    int       full_w, full_h, target_w, target_h;
+    ai_box_t  box;
+    int       conf, color;              /* -1 not said */
+    char      object[AI_TEXT], plate[AI_TEXT], detect[AI_DETECT];
+} ai_img_rec_t;
+
+/* The REC_EV_* type a detection of kind `k` is in the event log. */
+int ai_img_rec_type(ai_kind_t k);
+
+/* The day (YYYYMMDD, local) of `time_ms`, and an id's day and seq. */
+int ai_img_day_of(int64_t time_ms);
+int ai_img_id_day(uint64_t id);
+int ai_img_id_seq(uint64_t id);
+
+/* ---- the files (any thread) --------------------------------------------------------------- */
+
+/* Where the images go for recording directory `rec_path`: 0 with `out`
+ * when that is on a disk now, else -1. */
+int ai_img_dir(const char *rec_path, int allow_rootfs, char *out, size_t cap);
+
+/* Day `ymd`'s detections under `root`, in the order kept: how many (0
+ * none that day), *out malloc'd (the caller's), or -1. */
+int ai_img_day_read(const char *root, int ymd, ai_img_rec_t **out);
+/* Detection `id`. 0, or -1 (errno ENOENT). */
+int ai_img_get(const char *root, uint64_t id, ai_img_rec_t *r);
+/* Its picture's file (pic AI_PIC_FULL or AI_PIC_TARGET). 0, or -1. */
+int ai_img_path(const char *root, uint64_t id, int pic, char *out, size_t cap);
+
+/* Of a sorted-by-time list, the detection of camera `cam`, kind `k`
+ * nearest after `t_ms - 2 s` and within `window_ms` of it, whose plate
+ * (plate_norm's form) is `plate` when that is given. Its index, or -1. */
+int ai_img_match(const ai_img_rec_t *r, int n, int cam, ai_kind_t k, int64_t t_ms, int64_t window_ms,
+                 const char *plate);
+
+/* ---- the store (the writer's; the tests drive it directly) --------------------------------- */
+
+typedef struct {
+    int      ymd;
+    uint64_t bytes;
+    uint32_t n;
+} ai_img_day_t;
+
+typedef struct {
+    char          root[256];
+    ai_img_day_t *days;                 /* oldest first */
+    int           n_days, cap_days;
+    uint64_t      used;
+    int           dirty;                /* days not written since a change */
+    int64_t       saved_ms;
+    unsigned      days_gone;            /* days removed for room since open */
+} ai_img_store_t;
+
+/* Open (creating) `root`: its days from the days file (rebuilt from the
+ * directories when there is none), the newest day counted again from its
+ * index. 0, or -1 with `err`. */
+int  ai_img_open(ai_img_store_t *s, const char *root, char *err, size_t cap);
+/* Write the days file and forget. */
+void ai_img_close(ai_img_store_t *s);
+/* Keep a detection (r->time_ms, cam, kind, ... set; id, pics and the
+ * lengths filled here) with its pictures (NULL or 0 length: none), the
+ * oldest days removed first while the store would pass `limit` bytes.
+ * 0, or -1 with `err` (errno ENOSPC: it does not fit beside today's). */
+int  ai_img_put(ai_img_store_t *s, ai_img_rec_t *r, const void *full, size_t full_len, const void *target,
+                size_t target_len, uint64_t limit, int64_t now_ms, char *err, size_t cap);
+/* The days file now when it changed (and `force`, or a minute since). */
+void ai_img_save(ai_img_store_t *s, int force, int64_t now_ms);
+
+/* How much the share may take on `root`'s disk: `pct` of it, at most
+ * what is free there beside the reserve (rec_pool's) and what the
+ * pictures hold already. *share (may be NULL): the whole share. */
+uint64_t ai_img_limit(const char *root, int pct, uint64_t used, uint64_t *share);
+
+/* ---- the running vigild ------------------------------------------------------------------- */
+
+typedef struct {
+    int      pct;                       /* record.images_pct */
+    int      ready;                     /* a store open */
+    char     root[256];                 /* where; "" none */
+    char     why[160];                  /* not ready: why; ready: a note ("" none) */
+    uint64_t share, limit, used;        /* bytes: pct of the disk, what may be taken, what is */
+    unsigned days, records;
+    int      oldest_day, newest_day;    /* YYYYMMDD; 0 none */
+    unsigned kept, dropped;             /* detections kept, pictures not kept (no room, no disk, busy) */
+} ai_img_status_t;
+
+/* The writer thread (and its look for the disk every few seconds). 0, or -1. */
+int  ai_img_start(void);
+void ai_img_stop(void);
+
+/* A detection of channel `ch` (0-based) with its pictures: the plate
+ * reported (plate.h) or the kind (cam_events.h), the pictures queued for
+ * the writer unless the same detection's were kept moments ago. Any
+ * thread; it does not wait. */
+void ai_img_report(int ch, const ai_shot_t *shot);
+
+/* Where the pictures are now: 0 with `out`, or -1 (none kept: no disk,
+ * record.images_pct 0). */
+int  ai_img_root(char *out, size_t cap);
+void ai_img_status(ai_img_status_t *st);
+
+/* Tests: keep the pictures in `root` (NULL: back to the settings) at most
+ * `limit` bytes (0: by images_pct). */
+void ai_img_force(const char *root, uint64_t limit);
+
+#endif /* AI_IMG_H */

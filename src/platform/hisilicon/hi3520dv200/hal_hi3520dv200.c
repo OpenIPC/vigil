@@ -68,22 +68,30 @@ int hal_init(unsigned w, unsigned h, const vg_mode_t *out)
     return 0;
 }
 
+static int g_keep_screen;
+
+/* hifb keeps its picture while VO runs: VO is left running. */
+void hal_keep_screen(void) { g_keep_screen = 1; }
+
 void hal_shutdown(void)
 {
     for (int i = 0; i < VENC_READER_CHANNELS; ++i) venc_reader_stop(i);
     hi_video_pipe_stop();
-    hi_display_stop();
+    if (!g_keep_screen) hi_display_stop();
 }
 
 /* The VI pipeline places its own tiles. */
 int  hal_display_set_tile(int ch, const vg_rect_t *r) { (void)ch; (void)r; return 0; }
 void hal_display_clear_tile(int ch) { (void)ch; }
 void hal_display_set_aspect(int ch, unsigned w, unsigned h, vg_aspect_t how) { (void)ch; (void)w; (void)h; (void)how; }
+/* The VI tiles are laid out by hi_video_pipe.c: no digital zoom (caps.zoom 0). */
+void hal_display_set_zoom(int ch, const vg_rect_t *z) { (void)ch; (void)z; }
 
 int  hal_dec_open(int ch, vg_codec_t codec, const vg_stream_info_t *si) { (void)ch; (void)codec; (void)si; return -1; }
 int  hal_dec_send(int ch, const vg_au_t *au) { (void)ch; (void)au; return -1; }
 void hal_dec_reset(int ch) { (void)ch; }
 void hal_dec_close(int ch) { (void)ch; }
+void hal_dec_stats(hal_dec_stats_t *out) { *out = (hal_dec_stats_t){ 0, 0, -1, -1 }; }
 
 int  hal_cap_start(int in, int ch, hal_cap_cb cb, void *user) { (void)ch; return venc_reader_start(in, cb, user); }
 void hal_cap_stop(int in) { venc_reader_stop(in); }
@@ -108,8 +116,19 @@ int hal_display_set_mode(const vg_mode_t *m)
 /* No picture to read back: the zero channel shows the UI over black. */
 void hal_display_grab_keep(int on) { (void)on; }
 int  hal_display_grab(const hal_pic_t *pic) { (void)pic; return -1; }
+int  hal_display_still(int ch, hal_pic_t *pic, int timeout_ms) { (void)ch; (void)pic; (void)timeout_ms; return -1; }
 
 /* No margins, picture controls or HDMI sound here yet (hal_caps: 0). */
 int hal_display_set_margins(const vg_margins_t *m) { (void)m; return -1; }
 int hal_display_set_picture(const vg_picture_t *p) { (void)p; return -1; }
 int hal_audio_set_volume(unsigned volume, int mute) { (void)volume; (void)mute; return -1; }
+/* No sound output here (yet): the cameras' sound is received, recorded
+ * and served, not played. */
+int  hal_audio_open(unsigned rate, unsigned channels) { (void)rate; (void)channels; return -1; }
+int  hal_audio_write(const int16_t *pcm, unsigned frames) { (void)pcm; (void)frames; return -1; }
+void hal_audio_close(void) {}
+int  hal_audio_in_open(unsigned rate) { (void)rate; return -1; }
+int  hal_audio_in_read(int16_t *pcm, unsigned frames, int timeout_ms) { (void)pcm; (void)frames; (void)timeout_ms; return -1; }
+void hal_audio_in_close(void) {}
+/* No buzzer known on these boards (alarm_actions.buzzer_gpio names one). */
+int hal_buzzer(int on) { (void)on; return -1; }

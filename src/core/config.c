@@ -11,11 +11,15 @@
 #include <unistd.h>
 #include <sys/stat.h>
 
+#include "ai_push.h"
 #include "cJSON.h"
 #include "config.h"
+#include "rec_store.h"
 #include "log.h"
+#include "logs.h"
 #include "schema_yaml.h"
 #include "secret.h"
+#include "vg_random.h"
 
 #define FILE_MAX (256u << 10)       /* far above any real configuration */
 
@@ -30,6 +34,16 @@ void config_trim(vigil_config_t *c)
     while (c->n_cameras > 0 && !c->cameras[c->n_cameras - 1].url[0]) --c->n_cameras;
 }
 
+unsigned config_ai_push(const char *mode, const char *url)
+{
+    if (!url || strncmp(url, "netip://", 8) || !mode || !strcmp(mode, "off")) return 0;
+    if (!strcmp(mode, "plates")) return AI_SUB_PLATE;
+    if (!strcmp(mode, "people")) return AI_SUB_HUMAN;
+    if (!strcmp(mode, "faces")) return AI_SUB_FACE;
+    if (!strcmp(mode, "all")) return AI_SUB_PLATE | AI_SUB_HUMAN | AI_SUB_FACE;
+    return AI_SUB_PLATE | AI_SUB_HUMAN;
+}
+
 void config_to_channels(const vigil_config_t *c, channels_config_t *cc)
 {
     memset(cc, 0, sizeof *cc);
@@ -42,8 +56,20 @@ void config_to_channels(const vigil_config_t *c, channels_config_t *cc)
         cc->disabled[i] = has && !c->cameras[i].enabled;
         cc->names[i] = c->cameras[i].name;
         cc->sub_urls[i] = c->cameras[i].sub_url;
+        int m = ch_events_mode(c->cameras[i].events);
+        cc->events[i] = m < 0 ? CH_EVENTS_AUTO : (ch_events_mode_t)m;
+        cc->onvif_urls[i] = c->cameras[i].onvif_url;
+        cc->record_sub[i] = !strcmp(c->cameras[i].record_sub, "on");
+        cc->ai_push[i] = (unsigned char)config_ai_push(c->cameras[i].ai_push, c->cameras[i].url);
+        cc->audio_off[i] = !strcmp(c->cameras[i].audio, "off");
+        const char *md = c->cameras[i].metadata;
+        int rtsp = !strncmp(c->cameras[i].url, "rtsp://", 7);
+        cc->metadata[i] = rtsp && (!strcmp(md, "on") || (strcmp(md, "off") && (cc->events[i] == CH_EVENTS_AUTO ||
+                                                                                cc->events[i] == CH_EVENTS_ONVIF)));
     }
-    cc->rec_dir = c->record.path[0] ? c->record.path : NULL;
+    /* The cameras record into the store: record.path, or record_targets
+     * without it (local inputs record into record.path only). */
+    cc->rec_dir = c->record.path[0] ? c->record.path : c->n_rec_targets ? "" : NULL;
     cc->stop_when_full = !strcmp(c->record.on_full, "stop");
     for (int i = 0; i < c->n_quotas; ++i) {
         int k = c->quota[i].camera - 1;
@@ -54,6 +80,91 @@ void config_to_channels(const vigil_config_t *c, channels_config_t *cc)
     cc->seg_secs = c->record.segment;
     cc->keep = c->record.keep;
     cc->allow_rootfs = c->record.allow_rootfs;
+}
+
+/* record_targets and record_groups as the store takes them. The groups:
+ * the record targets' in the order they first appear (so the first
+ * record target's group is group 0, where a camera of no group records),
+ * then the others named. */
+static int group_index(rec_store_cfg_t *rc, const char *name)
+{
+    const char *n = name[0] ? name : "main";
+    for (int i = 0; i < rc->n_groups; ++i)
+        if (!strcmp(rc->groups[i].name, n)) return i;
+    if (rc->n_groups >= REC_GROUPS) return 0;
+    snprintf(rc->groups[rc->n_groups].name, sizeof rc->groups[0].name, "%s", n);
+    rc->groups[rc->n_groups].cams = 0;
+    return rc->n_groups++;
+}
+
+static uint32_t cams_of(const char *s)
+{
+    if (!strcmp(s, "all")) return (uint32_t)((1ull << REC_CAMS) - 1);
+    uint32_t m = 0;
+    for (const char *p = s; *p;) {
+        char *end;
+        long n = strtol(p, &end, 10);
+        if (end == p) {
+            ++p;
+            continue;
+        }
+        if (n >= 1 && n <= REC_CAMS) m |= 1u << (n - 1);
+        p = end;
+    }
+    return m;
+}
+
+static void config_rec_targets(const vigil_config_t *c, rec_store_cfg_t *rc)
+{
+    if (!c->n_rec_targets) return;              /* record.path: the store's one target */
+    for (int pass = 0; pass < 2; ++pass)
+        for (int i = 0; i < c->n_rec_targets; ++i) {
+            const config_rec_target_t *t = &c->rec_target[i];
+            int record = strcmp(t->role, "redundant") && strcmp(t->role, "read-only");
+            if (pass == !record) group_index(rc, t->group);
+        }
+    for (int i = 0; i < c->n_rec_groups; ++i) {
+        int g = group_index(rc, c->rec_group[i].name);
+        rc->groups[g].cams |= cams_of(c->rec_group[i].cameras);
+    }
+    for (int i = 0; i < c->n_rec_targets && rc->n_targets < REC_TARGETS; ++i) {
+        const config_rec_target_t *t = &c->rec_target[i];
+        rec_target_cfg_t *o = &rc->targets[rc->n_targets++];
+        snprintf(o->id, sizeof o->id, "%s", t->id);
+        snprintf(o->disk, sizeof o->disk, "%s", t->disk);
+        snprintf(o->dir, sizeof o->dir, "%s", t->dir);
+        snprintf(o->path, sizeof o->path, "%s", t->disk[0] ? "" : t->path);
+        o->role = !strcmp(t->role, "redundant") ? REC_ROLE_REDUNDANT
+                : !strcmp(t->role, "read-only") ? REC_ROLE_READONLY : REC_ROLE_RECORD;
+        o->group = group_index(rc, t->group);
+    }
+}
+
+void config_to_store(const vigil_config_t *c, rec_store_cfg_t *rc)
+{
+    memset(rc, 0, sizeof *rc);
+    snprintf(rc->pool.path, sizeof rc->pool.path, "%s", c->record.path);
+    rc->allow_rootfs = c->record.allow_rootfs;
+    rc->pool.chunk_mb = (unsigned)c->record.chunk_mb;
+    rc->pool.pool_mb = (unsigned)c->record.pool_mb;
+    rc->pool.fragment_s = (unsigned)c->record.fragment_s;
+    rc->pool.flush_s = (unsigned)c->record.flush_s;
+    rc->pool.index_save_s = (unsigned)c->record.index_save_s;
+    rc->pre_s = c->record.pre_s > 0 ? (unsigned)c->record.pre_s : 0;
+    rc->pool.stop_when_full = !strcmp(c->record.on_full, "stop");
+    snprintf(rc->pool.snap_path, sizeof rc->pool.snap_path, "%s", c->snapshot.path);
+    rc->pool.snap_mb = c->snapshot.max_mb > 0 ? (unsigned)c->snapshot.max_mb : 0;
+    rc->pool.images_pct = c->record.images_pct > 0 ? (unsigned)c->record.images_pct : 0;
+    for (int i = 0; i < c->n_quotas; ++i) {
+        int k = c->quota[i].camera - 1;
+        if (k < 0 || k >= REC_CAMS) continue;
+        rc->pool.quota_bytes[k][0] = (uint64_t)c->quota[i].max_gb * 1000000000ull;
+        rc->pool.quota_age[k][0] = (time_t)c->quota[i].max_days * 86400;
+        rc->pool.quota_bytes[k][1] = (uint64_t)c->quota[i].sub_max_gb * 1000000000ull;
+        rc->pool.quota_age[k][1] = (time_t)c->quota[i].sub_max_days * 86400;
+    }
+    rc->pool.sub_share = c->record.sub_share > 0 ? (unsigned)c->record.sub_share : 0;
+    config_rec_targets(c, rc);
 }
 
 int config_to_schedule(const vigil_config_t *c, rec_week_t weeks[CHANNEL_MAX])
@@ -110,8 +221,11 @@ typedef struct kept {
 typedef struct {
     int plain;                      /* passwords found in the clear (an older file, a hand edit) */
     int lost;                       /* sealed ones that did not open */
+    int upgraded;                   /* an older file's document, upgraded (upgrade_doc) */
     secret_rc_t why;                /* the first failure */
     kept_t *kept;                   /* opening: those that did not open; sealing: those to keep */
+    config_secret_fn fn;            /* instead of sealing or opening: an export's (config_export_text) */
+    void *ctx;
 } seal_stats_t;
 
 /* The sealed values of the store's file that did not open (config_init). */
@@ -165,7 +279,7 @@ static int keep_field(cJSON *v, const char *aad, seal_stats_t *st)
 static int seal_field(cJSON *o, const schema_field_t *f, const char *aad, int seal, seal_stats_t *st)
 {
     cJSON *v = cJSON_GetObjectItemCaseSensitive(o, f->key);
-    if (seal && st->kept) {
+    if (seal && st->kept && !st->fn) {
         int k = keep_field(v, aad, st);
         if (k) {
             if (k < 0) st->why = SECRET_ENOMEM;
@@ -189,7 +303,13 @@ static int seal_field(cJSON *o, const schema_field_t *f, const char *aad, int se
     memcpy(part, s + b, plen);
     part[plen] = 0;
     res[0] = 0;
-    if (seal) {
+    if (st->fn) {
+        if (st->fn(st->ctx, aad, part, res, cap) < 0) {
+            st->why = SECRET_EAUTH;
+            rc = -1;
+            goto out;
+        }
+    } else if (seal) {
         /* Even one that looks sealed: it is opened once, and is itself again. */
         secret_rc_t r = secret_seal(aad, part, res, cap);
         if (r != SECRET_OK) {
@@ -244,27 +364,110 @@ out:
     return rc;
 }
 
-/* Every secret field of the configuration document `doc`. */
+/* Every secret field of the configuration document `doc`. An array
+ * section that is one object is an older file's (nas, "Older files"):
+ * its password was sealed under the object's path. */
 static int seal_doc(cJSON *doc, int seal, seal_stats_t *st)
 {
     for (int i = 0; i < config_schema.n_sections; ++i) {
         const schema_section_t *sec = &config_schema.sections[i];
         cJSON *so = cJSON_GetObjectItemCaseSensitive(doc, sec->key);
-        int k = 0;
-        for (cJSON *o = sec->is_array ? (cJSON_IsArray(so) ? so->child : NULL) : so; o;
-             o = sec->is_array ? o->next : NULL, ++k) {
+        int list = sec->is_array && !cJSON_IsObject(so), k = 0;
+        for (cJSON *o = list ? (cJSON_IsArray(so) ? so->child : NULL) : so; o; o = list ? o->next : NULL, ++k) {
             if (!cJSON_IsObject(o)) continue;
             for (int j = 0; j < sec->n_fields; ++j) {
                 const schema_field_t *f = &sec->fields[j];
                 if (!f->secret) continue;
                 char aad[128];
-                if (sec->is_array) snprintf(aad, sizeof aad, "config:%s[%d].%s", sec->key, k, f->key);
+                if (list) snprintf(aad, sizeof aad, "config:%s[%d].%s", sec->key, k, f->key);
                 else snprintf(aad, sizeof aad, "config:%s.%s", sec->key, f->key);
                 if (seal_field(o, f, aad, seal, st) < 0) return -1;
             }
         }
     }
     return 0;
+}
+
+/* ---- older files ---------------------------------------------------------------------
+ * Until shares were a list, `nas:` was one object (type none, cifs or
+ * nfs) mounted at /mnt/nas itself. Read now, such an object becomes the
+ * list's one share, named "nas" (mounted at /mnt/nas/nas), NFS at version
+ * 3 as it was, SMB without a user as the guest; none, an empty list. The
+ * recording paths under /mnt/nas move with it to /mnt/nas/nas, so that
+ * recording goes on where it was. Done to the document as read, its
+ * password already opened (seal_doc), before it is typed. */
+
+static const char *doc_str(const cJSON *o, const char *k)
+{
+    const cJSON *v = cJSON_GetObjectItemCaseSensitive(o, k);
+    return cJSON_IsString(v) ? v->valuestring : "";
+}
+
+/* "cifs", the old name, is "smb". */
+static void nas_types(cJSON *list)
+{
+    cJSON *it;
+    cJSON_ArrayForEach(it, list) {
+        cJSON *t = cJSON_GetObjectItemCaseSensitive(it, "type");
+        if (cJSON_IsString(t) && !strcmp(t->valuestring, "cifs")) cJSON_SetValuestring(t, "smb");
+    }
+}
+
+/* `o`[k] under /mnt/nas moved under the share "nas". 1 when it was. */
+static int nas_path(cJSON *o, const char *k, char *note, size_t cap)
+{
+    cJSON *v = cJSON_GetObjectItemCaseSensitive(o, k);
+    if (!cJSON_IsString(v) || strncmp(v->valuestring, "/mnt/nas", 8) ||
+        (v->valuestring[8] && v->valuestring[8] != '/'))
+        return 0;
+    char p[256];
+    snprintf(p, sizeof p, "/mnt/nas/nas%s", v->valuestring + 8);
+    size_t l = strlen(note);
+    snprintf(note + l, cap - l, "; %s %s -> %s", k, v->valuestring, p);
+    return cJSON_SetValuestring(v, p) != NULL;
+}
+
+/* 1 when `doc` was an older file's (`note` says what changed), 0 when
+ * not, -1 when out of memory. */
+static int upgrade_doc(cJSON *doc, char *note, size_t cap)
+{
+    note[0] = 0;
+    cJSON *old = cJSON_GetObjectItemCaseSensitive(doc, "nas");
+    if (cJSON_IsArray(old)) nas_types(old);
+    if (!cJSON_IsObject(old)) return 0;
+    const char *type = doc_str(old, "type");
+    cJSON *list = cJSON_CreateArray();
+    if (!list) return -1;
+    if (*type && strcmp(type, "none")) {
+        int smb = strcmp(type, "nfs") != 0;
+        cJSON *n = cJSON_CreateObject();
+        if (!n || !cJSON_AddItemToArray(list, n)) {
+            cJSON_Delete(n);
+            cJSON_Delete(list);
+            return -1;
+        }
+        cJSON_AddStringToObject(n, "name", "nas");
+        /* An unknown type stays as it was, for the schema to refuse. */
+        cJSON_AddStringToObject(n, "type", !strcmp(type, "cifs") ? "smb" : type);
+        static const char *const keep[] = { "server", "share", "user", "password", "options" };
+        for (size_t i = 0; i < sizeof keep / sizeof keep[0]; ++i)
+            cJSON_AddStringToObject(n, keep[i], doc_str(old, keep[i]));
+        if (!smb) cJSON_AddNumberToObject(n, "nfs_version", 3);
+        cJSON_AddBoolToObject(n, "guest", smb && !doc_str(old, "user")[0]);
+        snprintf(note, cap, "nas: the %s share %s:%s is now nas[0], named nas, at /mnt/nas/nas", type,
+                 doc_str(old, "server"), doc_str(old, "share"));
+        nas_path(cJSON_GetObjectItemCaseSensitive(doc, "record"), "path", note, cap);
+        nas_path(cJSON_GetObjectItemCaseSensitive(doc, "snapshot"), "path", note, cap);
+        cJSON *t;
+        cJSON_ArrayForEach(t, cJSON_GetObjectItemCaseSensitive(doc, "record_targets")) nas_path(t, "path", note, cap);
+    } else {
+        snprintf(note, cap, "nas: none, now an empty list");
+    }
+    /* The old object held the password in the clear by now. */
+    cJSON *pw = cJSON_GetObjectItemCaseSensitive(old, "password");
+    if (cJSON_IsString(pw)) secret_wipe(pw->valuestring, strlen(pw->valuestring));
+    cJSON_ReplaceItemInObjectCaseSensitive(doc, "nas", list);
+    return 1;
 }
 
 static int load_file(const char *path, vigil_config_t *c, schema_errors_t *errs, seal_stats_t *st)
@@ -291,10 +494,16 @@ static int load_file(const char *path, vigil_config_t *c, schema_errors_t *errs,
                                                     : schema_yaml_parse(&config_schema, buf, n, errs);
     free(buf);
     if (!doc) return -1;
-    if (seal_doc(doc, 0, st) < 0) {
+    char note[400];
+    int up = seal_doc(doc, 0, st) < 0 ? -1 : upgrade_doc(doc, note, sizeof note);
+    if (up < 0) {
         schema_error(errs, "", "out of memory");
         cJSON_Delete(doc);
         return -1;
+    }
+    if (up) {
+        vg_log("%s: an older file: %s", path, note);
+        st->upgraded = 1;
     }
     /* Not strict: a key this vigild does not know (a newer one wrote the
      * file) is skipped instead of costing every other setting. */
@@ -449,6 +658,60 @@ char *config_file_text(const vigil_config_t *c, config_format_t fmt)
     return text;
 }
 
+static const char export_header[] =
+    "vigil configuration export: https://github.com/OpenIPC/vigil/blob/main/docs/management.md\n"
+    "The passwords are sealed with the export's password (enc:p1:...), or left out;\n"
+    "vigild seals them with the recorder's own key when the export is imported.";
+
+char *config_export_text(const vigil_config_t *c, config_secret_fn fn, void *ctx, char *err, size_t cap)
+{
+    if (config_check_text(c, CONFIG_YAML, err, cap) < 0) return NULL;
+    cJSON *doc = schema_to_json(&config_schema, c, 0);
+    seal_stats_t st = { .fn = fn, .ctx = ctx };
+    char *text = NULL;
+    if (!doc) snprintf(err, cap, "out of memory");
+    else if (seal_doc(doc, 1, &st) < 0) snprintf(err, cap, "cannot seal the passwords for the export");
+    else if (!(text = schema_yaml_emit(&config_schema, doc, export_header))) snprintf(err, cap, "out of memory");
+    /* The document held the passwords in the clear until sealed. */
+    if (doc && !text) {
+        char *p = cJSON_PrintUnformatted(doc);
+        if (p) secret_wipe(p, strlen(p));
+        free(p);
+    }
+    cJSON_Delete(doc);
+    return text;
+}
+
+int config_import_text(const char *text, size_t len, config_secret_fn fn, void *ctx, vigil_config_t *c,
+                       schema_errors_t *errs)
+{
+    config_defaults(c);
+    cJSON *doc = schema_yaml_parse(&config_schema, text, len, errs);
+    if (!doc) return -1;
+    seal_stats_t st = { .fn = fn, .ctx = ctx };
+    if (seal_doc(doc, 0, &st) < 0) {
+        schema_error(errs, "", "a password in the export does not open with its password: the file was changed");
+        cJSON_Delete(doc);
+        return -1;
+    }
+    char note[400];
+    int up = upgrade_doc(doc, note, sizeof note);
+    if (up < 0) {
+        schema_error(errs, "", "out of memory");
+        cJSON_Delete(doc);
+        return -1;
+    }
+    if (up) vg_log("config import: an older export: %s", note);
+    /* As a file is loaded: a key this vigild does not know is skipped. */
+    int rc = schema_from_json(&config_schema, doc, c, 0, errs);
+    cJSON_Delete(doc);
+    if (rc == 0) rc = schema_validate(&config_schema, c, errs);
+    if (rc == 0) rc = config_check_ports(c, errs);
+    if (rc == 0) rc = config_check_nas(c, errs);
+    if (rc < 0) config_defaults(c);
+    return rc;
+}
+
 int config_save_file(const char *path, const vigil_config_t *c, char *err, size_t cap)
 {
     if (config_check_text(c, config_format(path), err, cap) < 0) return -1;
@@ -502,6 +765,77 @@ static void log_errors(const char *what, const schema_errors_t *errs)
     if (errs->total > errs->n) vg_log("%s: %d more errors", what, errs->total - errs->n);
 }
 
+/* Passwords found in the clear by config_init while the kernel's random
+ * numbers were not ready yet (just after a first power-on): start-up does
+ * not wait for them. The file as loaded is sealed by seal_later once they
+ * are, unless a save (commit_locked) has sealed everything first. Under
+ * g_write. */
+static vigil_config_t *g_plain_cfg;
+static char            g_plain_path[256];
+static int             g_plain_waits;   /* seal_later runs */
+
+static void plain_drop(void)
+{
+    if (g_plain_cfg) {
+        secret_wipe(g_plain_cfg, sizeof *g_plain_cfg);
+        free(g_plain_cfg);
+        g_plain_cfg = NULL;
+    }
+}
+
+static void *seal_later(void *arg)
+{
+    (void)arg;
+    unsigned char x;
+    int ready = vg_random_wait(&x, 1, -1) == 0;
+    pthread_mutex_lock(&g_write);
+    vigil_config_t *c = g_plain_cfg;
+    g_plain_cfg = NULL;
+    g_plain_waits = 0;
+    if (c && ready) {
+        char err[700];
+        if (config_save_file(g_plain_path, c, err, sizeof err) < 0)
+            vg_log("%s: the password(s) in the clear still not sealed: %s", g_plain_path, err);
+        else
+            vg_log("%s: the password(s) found in the clear sealed, now that there are random numbers", g_plain_path);
+    }
+    pthread_mutex_unlock(&g_write);
+    if (c) {
+        secret_wipe(c, sizeof *c);
+        free(c);
+    }
+    return NULL;
+}
+
+static void seal_when_ready(const vigil_config_t *loaded, int n)
+{
+    vigil_config_t *c = malloc(sizeof *c);
+    if (!c) return;
+    *c = *loaded;
+    pthread_mutex_lock(&g_write);
+    plain_drop();
+    g_plain_cfg = c;
+    snprintf(g_plain_path, sizeof g_plain_path, "%s", g_path);
+    if (!g_plain_waits) {
+        pthread_t t;
+        pthread_attr_t a;
+        pthread_attr_init(&a);
+        pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
+        g_plain_waits = pthread_create(&t, &a, seal_later, NULL) == 0;
+        pthread_attr_destroy(&a);
+    }
+    if (!g_plain_waits) {
+        g_plain_cfg = NULL;
+        secret_wipe(c, sizeof *c);
+        free(c);
+        vg_log("%s: %d password(s) in the clear, not sealed: no thread to wait for random numbers", g_path, n);
+    } else {
+        vg_log("%s: %d password(s) found in the clear: sealed once the kernel's random numbers are ready", g_path,
+               n);
+    }
+    pthread_mutex_unlock(&g_write);
+}
+
 int config_init(const char *path)
 {
     vigil_config_t c;
@@ -522,11 +856,23 @@ int config_init(const char *path)
     if (rc != 0) kept_free(st.kept);
     if (rc == 0 && st.lost)
         vg_log("%s: %d password(s) cannot be read; kept sealed in the file until set again", g_path, st.lost);
+    pthread_mutex_lock(&g_write);
+    plain_drop();                       /* another file now */
+    pthread_mutex_unlock(&g_write);
+    if (rc == 0 && st.upgraded && !st.plain && vg_random_ready()) {
+        /* In the list's form from now on (its password sealed under its
+         * new path). Without random numbers yet, the next save does it. */
+        char err[700];
+        if (config_save_file(g_path, &c, err, sizeof err) < 0) vg_log("%s: not rewritten: %s", g_path, err);
+        else vg_log("%s: rewritten in the current form", g_path);
+    }
     if (rc == 0 && st.plain) {
         /* Passwords in the clear (a file from before they were sealed, or
          * typed in by hand): sealed now, not at the next change. */
         char err[700];
-        if (config_save_file(g_path, &c, err, sizeof err) < 0)
+        if (!vg_random_ready())
+            seal_when_ready(&c, st.plain);
+        else if (config_save_file(g_path, &c, err, sizeof err) < 0)
             vg_log("%s: %d password(s) in the clear, not sealed: %s", g_path, st.plain, err);
         else
             vg_log("%s: %d password(s) found in the clear, sealed", g_path, st.plain);
@@ -656,7 +1002,64 @@ static int resolve_secrets(vigil_config_t *nc, const vigil_config_t *old, schema
             rc = -1;
         }
     }
+    /* A share's "***" is the stored share's of that name: the list may
+     * have been reordered or shortened. */
+    for (int i = 0; i < nc->n_nas; ++i) {
+        config_nas_t *n = &nc->nas[i];
+        if (strcmp(n->password, SCHEMA_REDACTED) != 0) continue;
+        const config_nas_t *o = config_nas_find(old, n->name);
+        if (o) {
+            snprintf(n->password, sizeof n->password, "%s", o->password);
+        } else {
+            char path[64];
+            snprintf(path, sizeof path, "nas[%d].password", i);
+            schema_error(errs, path, "password \"***\" does not match a stored share of that name; send the password");
+            rc = -1;
+        }
+    }
     return rc;
+}
+
+/* Under g_write: save `nc` (checked) and make it the settings in force. */
+static config_rc_t commit_locked(vigil_config_t *nc, const char *what, schema_errors_t *errs)
+{
+    config_trim(nc);
+
+    char err[700];
+    if (g_file_bad) {
+        /* The file the user wrote failed to load; it is not replaced
+         * unless a copy of it is kept. */
+        char bad[300];
+        snprintf(bad, sizeof bad, "%s.bad", g_path);
+        if (keep_copy(g_path, bad, err, sizeof err) < 0) {
+            vg_log("config: %s; not saving over it", err);
+            schema_error(errs, "", "%s; not saving over it", err);
+            return CONFIG_EIO;
+        }
+        vg_log("the invalid %s is kept as %s", g_path, bad);
+    }
+    int saved = config_save_file(g_path, nc, err, sizeof err);
+    if (saved < 0) {
+        vg_log("config: %s", err);
+        schema_error(errs, "", "%s", err);
+        return CONFIG_EIO;
+    }
+    /* Saved, or at least renamed into place (saved == 1): the new file is
+     * what the next start reads, so it is also what runs now. Every
+     * password in it is sealed: seal_later has nothing left to do. */
+    plain_drop();
+    pthread_mutex_lock(&g_lock);
+    g_cfg = *nc;
+    g_file_bad = 0;
+    ++g_gen;
+    pthread_mutex_unlock(&g_lock);
+    if (saved > 0) {
+        vg_log("config: %s; it is in force, but may not survive a power cut", err);
+        schema_error(errs, "", "%s; the configuration is in force, but may not survive a power cut", err);
+        return CONFIG_EUNSYNCED;
+    }
+    vg_log("config: %s saved", what);
+    return CONFIG_OK;
 }
 
 config_rc_t config_put_json(const char *section, const char *body, size_t len,
@@ -692,6 +1095,9 @@ config_rc_t config_put_json_at(const char *section, const char *body, size_t len
         return CONFIG_ESTALE;
     }
     int rc;
+    char note[400];
+    if (sec && !strcmp(sec->key, "nas") && cJSON_IsArray(doc)) nas_types(doc);
+    else if (!sec && upgrade_doc(doc, note, sizeof note) > 0) vg_log("config: an older document: %s", note);
     if (sec) {
         nc = old;
         rc = schema_section_from_json(&config_schema, sec, doc, &nc, 1, errs);
@@ -709,50 +1115,53 @@ config_rc_t config_put_json_at(const char *section, const char *body, size_t len
             if (!sec || sec == &config_schema.sections[i])
                 schema_keep_secrets(&config_schema.sections[i], &nc, &old);
     if (rc == 0) rc = schema_validate(&config_schema, &nc, errs);
+    if (rc == 0) rc = config_check_p2p(&nc, errs);
     if (rc == 0) rc = config_check_ports(&nc, errs);
+    if (rc == 0) rc = config_check_targets(&nc, errs);
+    if (rc == 0) rc = config_check_aliases(&nc, &old, errs);
+    if (rc == 0) rc = config_check_nas(&nc, errs);
     if (rc == 0) rc = check_listens(&nc, &old, errs);
     if (rc < 0) {
         pthread_mutex_unlock(&g_write);
         return CONFIG_EINVAL;
     }
-    config_trim(&nc);
-
-    char err[700];
-    if (g_file_bad) {
-        /* The file the user wrote failed to load; it is not replaced
-         * unless a copy of it is kept. */
-        char bad[300];
-        snprintf(bad, sizeof bad, "%s.bad", g_path);
-        if (keep_copy(g_path, bad, err, sizeof err) < 0) {
-            pthread_mutex_unlock(&g_write);
-            vg_log("config: %s; not saving over it", err);
-            schema_error(errs, "", "%s; not saving over it", err);
-            return CONFIG_EIO;
-        }
-        vg_log("the invalid %s is kept as %s", g_path, bad);
-    }
-    int saved = config_save_file(g_path, &nc, err, sizeof err);
-    if (saved < 0) {
-        pthread_mutex_unlock(&g_write);
-        vg_log("config: %s", err);
-        schema_error(errs, "", "%s", err);
-        return CONFIG_EIO;
-    }
-    /* Saved, or at least renamed into place (saved == 1): the new file is
-     * what the next start reads, so it is also what runs now. */
-    pthread_mutex_lock(&g_lock);
-    g_cfg = nc;
-    g_file_bad = 0;
-    ++g_gen;
-    pthread_mutex_unlock(&g_lock);
+    config_rc_t r = commit_locked(&nc, section ? section : "configuration", errs);
     pthread_mutex_unlock(&g_write);
-    if (saved > 0) {
-        vg_log("config: %s; it is in force, but may not survive a power cut", err);
-        schema_error(errs, "", "%s; the configuration is in force, but may not survive a power cut", err);
-        return CONFIG_EUNSYNCED;
+    if (r == CONFIG_OK || r == CONFIG_EUNSYNCED) oplog_config_saved(section, &old, &nc);
+    return r;
+}
+
+config_rc_t config_replace(const vigil_config_t *c, schema_errors_t *errs)
+{
+    pthread_mutex_lock(&g_write);
+    vigil_config_t old, nc = *c;
+    config_get(&old);
+    int rc = schema_check_utf8(&config_schema, NULL, &nc, errs);
+    if (rc == 0) rc = schema_validate(&config_schema, &nc, errs);
+    if (rc == 0) rc = config_check_p2p(&nc, errs);
+    if (rc == 0) rc = config_check_ports(&nc, errs);
+    if (rc == 0) rc = config_check_targets(&nc, errs);
+    if (rc == 0) rc = config_check_aliases(&nc, &old, errs);
+    if (rc == 0) rc = config_check_nas(&nc, errs);
+    if (rc == 0) rc = check_listens(&nc, &old, errs);
+    if (rc < 0) {
+        pthread_mutex_unlock(&g_write);
+        return CONFIG_EINVAL;
     }
-    vg_log("config: %s saved", section ? section : "configuration");
-    return CONFIG_OK;
+    /* Everything is replaced: a sealed value kept from a lost key belongs
+     * to settings that are gone. */
+    pthread_mutex_lock(&g_kept_lock);
+    kept_t *kept = g_kept;
+    g_kept = NULL;
+    pthread_mutex_unlock(&g_kept_lock);
+    config_rc_t r = commit_locked(&nc, "configuration (replaced)", errs);
+    pthread_mutex_lock(&g_kept_lock);
+    if (r == CONFIG_EIO && !g_kept) g_kept = kept;      /* nothing changed: still the file's */
+    else kept_free(kept);
+    pthread_mutex_unlock(&g_kept_lock);
+    pthread_mutex_unlock(&g_write);
+    if (r == CONFIG_OK || r == CONFIG_EUNSYNCED) oplog_config_saved(NULL, &old, &nc);
+    return r;
 }
 
 char *config_get_json(const char *section, int redact)

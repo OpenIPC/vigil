@@ -13,8 +13,8 @@
 #include "ui_settings.h"
 #include "ui_theme.h"
 
-#define NAV_W     260
-#define LABEL_W   280
+#define NAV_W     UI_PX(260)
+#define LABEL_W   UI_PX(280)
 #define ITEMS_MAX 12
 #define JOB_MS    300
 
@@ -26,6 +26,7 @@ struct ui_set {
     lv_obj_t            *nav, *nav_btn[ITEMS_MAX], *pane;
     lv_obj_t            *save, *cancel, *kb;
     int                  want;          /* after "discard?": the item to show, -1 close */
+    int                  go;            /* ui_set_goto's, -1 none */
     int                  no_actions;    /* set by the sub-page's open() */
 };
 
@@ -123,6 +124,20 @@ static void leave(ui_set_t *s, int i)
     else show(s, i);
 }
 
+static void goto_cb(void *user)
+{
+    ui_set_t *s = user;
+    int i = s->go;
+    s->go = -1;
+    if (i >= 0 && i < s->n && ui_page_top() == s->page) leave(s, i);
+}
+
+void ui_set_goto(ui_set_t *s, int i)
+{
+    s->go = i;
+    lv_async_call(goto_cb, s);
+}
+
 static void nav_cb(lv_event_t *e)
 {
     ui_set_t *s = lv_event_get_user_data(e);
@@ -162,6 +177,7 @@ static int on_back(ui_page_t *p)
 static void on_close(ui_page_t *p)
 {
     ui_set_t *s = p->user;
+    lv_async_call_cancel(goto_cb, s);
     if (s->st && item(s)->close) item(s)->close(s->st);
     free(s);
 }
@@ -179,6 +195,7 @@ void ui_settings_open(const char *title, const ui_set_item_t *items, int n, int 
         return;
     }
     s->page = p;
+    s->go = -1;
     s->items = items;
     s->n = n;
     p->user = s;
@@ -367,7 +384,7 @@ static lv_obj_t *textarea(ui_set_t *s, lv_obj_t *box, const char *value, int max
     lv_textarea_set_one_line(ta, 1);
     if (max_len > 0) lv_textarea_set_max_length(ta, (uint32_t)max_len);
     lv_textarea_set_text(ta, value ? value : "");
-    lv_obj_set_width(ta, w > 0 ? w : LV_PCT(100));
+    lv_obj_set_width(ta, w > 0 ? UI_PX(w) : LV_PCT(100));
     lv_obj_add_event_cb(ta, ta_click_cb, LV_EVENT_CLICKED, s);
     lv_obj_add_event_cb(ta, ta_ready_cb, LV_EVENT_READY, s);
     lv_obj_set_style_border_color(ta, UI_C(BAD), LV_PART_MAIN | LV_STATE_USER_1);
@@ -477,7 +494,7 @@ lv_obj_t *ui_set_dropdown(ui_set_t *s, lv_obj_t *box, const char *options, int s
     lv_obj_t *d = lv_dropdown_create(box);
     lv_dropdown_set_options(d, options);
     if (sel >= 0) lv_dropdown_set_selected(d, (uint32_t)sel);
-    lv_obj_set_width(d, w > 0 ? w : 320);
+    lv_obj_set_width(d, UI_PX(w > 0 ? w : 320));
     ui_focus_style(d);
     lv_group_add_obj(s->page->group, d);
     return d;

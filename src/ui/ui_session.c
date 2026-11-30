@@ -18,6 +18,7 @@
 
 #include "ui_app.h"
 #include "ui_i18n.h"
+#include "ui_logs.h"
 #include "ui_osk.h"
 #include "ui_theme.h"
 
@@ -67,11 +68,19 @@ static void close_all(void)
 void ui_logout(int idle)
 {
     if (!S.in) return;
+    char why[48] = "";
+    if (idle) snprintf(why, sizeof why, "after %d min without use", S.idle_min);
+    ui_logs_audit("logout", why);
     S.in = 0;
     S.perms = 0;
     close_all();
-    if (idle) ui_toast(UI_TOAST_OK, "%s (%d min without use)", TR(S_LOGGED_OUT), S.idle_min);
-    else ui_toast(UI_TOAST_OK, "%s", TR(S_LOGGED_OUT));
+    if (idle) {                         /* nobody asked: a line in the bell's list */
+        char t[96];
+        snprintf(t, sizeof t, "%s (%d min without use)", TR(S_LOGGED_OUT), S.idle_min);
+        ui_note(UI_NOTE_INFO, NULL, NULL, t);
+    } else {
+        ui_toast(UI_TOAST_OK, "%s", TR(S_LOGGED_OUT));
+    }
 }
 
 static void idle_cb(lv_timer_t *t)
@@ -254,6 +263,7 @@ static int g_power_reboot;
 static void power_now(void *u)
 {
     (void)u;
+    ui_app_flush();                     /* the layout the user just picked, before the board goes */
     int rc = MG() && MG()->power ? MG()->power(g_power_reboot) : -1;
     if (rc < 0) ui_toast(UI_TOAST_BAD, "%s", TR(S_POWER_UNMANAGED));
     else ui_toast(UI_TOAST_WARN, "%s", g_power_reboot ? TR(S_REBOOTING) : TR(S_SHUTTING_DOWN));
@@ -311,11 +321,6 @@ void ui_exit_open(void)
     lv_obj_t *first = exit_item(items, LV_SYMBOL_REFRESH, TR(S_REBOOT), 1);
     exit_item(items, LV_SYMBOL_POWER, TR(S_SHUTDOWN), 2);
     exit_item(items, LV_SYMBOL_CLOSE, TR(S_CANCEL), 3);
-    if (!S.required) {
-        lv_obj_t *n = ui_label(panel, TR(S_LOGIN_OFF), VG_FONT_SM_LV, UI_C(TEXT2));
-        lv_obj_set_width(n, LV_PCT(100));
-        lv_label_set_long_mode(n, LV_LABEL_LONG_WRAP);
-    }
     ui_popup_focus(items, S.in && S.required ? out : first, LV_GRIDNAV_CTRL_ROLLOVER);
     ui_popup_place(NULL);
 }

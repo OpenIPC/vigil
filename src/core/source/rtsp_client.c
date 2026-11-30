@@ -13,8 +13,10 @@
 
 #include "md5.h"
 #include "net.h"
+#include "plate_onvif.h"
 #include "rtsp_client.h"
 #include "source.h"
+#include "vg_random.h"
 
 #define BUF_MAX  (1u << 20)         /* an interleaved frame is at most 64 KiB */
 
@@ -248,9 +250,9 @@ static void auth_header(rtsp_t *r, const char *method, const char *uri, char *ou
         char resp[33], nc[9] = "", cnonce[17] = "", extra[256] = "";
         if (r->qop_auth) {
             snprintf(nc, sizeof nc, "%08x", ++r->nc);
-            snprintf(cnonce, sizeof cnonce, "%08lx%08lx",
-                     (unsigned long)random() ^ (unsigned long)time(NULL),
-                     (unsigned long)random() ^ ((unsigned long)getpid() << 8));
+            unsigned char r[8];
+            vg_random(r, sizeof r, VG_RAND_WEAK);   /* a client's nonce to a camera: only has to differ */
+            for (int i = 0; i < 8; ++i) snprintf(cnonce + 2 * i, 3, "%02x", r[i]);
             snprintf(extra, sizeof extra, ", qop=auth, nc=%s, cnonce=\"%s\"", nc, cnonce);
         }
         rtsp_digest_response(r->user, r->realm, r->pass, method, uri, r->nonce,
@@ -367,29 +369,41 @@ static void add_sprop(rtsp_t *r, const char *b64, size_t n)
     if (l) r->sprop_len[r->sprop_n++] = l;
 }
 
-static int parse_sdp(rtsp_t *r, const char *sdp, const char *base)
+/* The absolute URL of a track's a=control, the way ffmpeg/live555 do it:
+ * appended to the base. */
+static void resolve_control(char *out, size_t cap, const char *control, const char *base)
 {
-    int in_video = 0;
+    if (strncmp(control, "rtsp://", 7) == 0)
+        snprintf(out, cap, "%s", control);
+    else if (!control[0] || strcmp(control, "*") == 0)
+        snprintf(out, cap, "%s", base);
+    else
+        snprintf(out, cap, "%s%s%s", base, base[0] && base[strlen(base) - 1] == '/' ? "" : "/", control);
+}
+
+/* The line at l up to its end, as a string (without the line break). */
+static void line_copy(const char *l, char *out, size_t cap)
+{
+    size_t n = strcspn(l, "\r\n");
+    if (n >= cap) n = cap - 1;
+    memcpy(out, l, n);
+    out[n] = 0;
+}
+
+/* One m=video section [sec, end): the first one's format, if H.264/H.265. */
+static void sdp_video(rtsp_t *r, const char *sec, const char *end, const char *base)
+{
+    const char *s = strstr(sec, "RTP/AVP");
+    r->pt = s && s < end ? atoi(s + 8) : -1;
     char control[256] = "";
-    for (const char *l = sdp; l && *l; l = strchr(l, '\n'), l = l ? l + 1 : NULL) {
-        if (strncmp(l, "m=", 2) == 0) {
-            if (in_video) break;                        /* only the first video stream */
-            in_video = strncmp(l, "m=video", 7) == 0;
-            if (in_video) {
-                const char *s = strstr(l, "RTP/AVP");
-                r->pt = s ? atoi(s + 8) : -1;
-            }
-            continue;
-        }
-        if (!in_video) continue;
+    for (const char *l = sec; l && l < end; l = strchr(l, '\n'), l = l ? l + 1 : NULL) {
         if (strncmp(l, "a=rtpmap:", 9) == 0 && atoi(l + 9) == r->pt) {
             const char *c = strchr(l, ' ');
             if (c && strncasecmp(c + 1, "H264/", 5) == 0) r->codec = VG_CODEC_H264;
             else if (c && (strncasecmp(c + 1, "H265/", 5) == 0 || strncasecmp(c + 1, "HEVC/", 5) == 0))
                 r->codec = VG_CODEC_H265;
         } else if (strncmp(l, "a=fmtp:", 7) == 0 && atoi(l + 7) == r->pt) {
-            const char *s;
-            if ((s = strstr(l, "sprop-parameter-sets=")) != NULL) {
+            if ((s = strstr(l, "sprop-parameter-sets=")) != NULL && s < end) {
                 s += 21;
                 while (*s && *s != ';' && *s != '\r' && *s != '\n') {
                     size_t n = strcspn(s, ",;\r\n");
@@ -400,15 +414,92 @@ static int parse_sdp(rtsp_t *r, const char *sdp, const char *base)
             }
             static const char *const keys[] = { "sprop-vps=", "sprop-sps=", "sprop-pps=" };
             for (int k = 0; k < 3; ++k)
-                if ((s = strstr(l, keys[k])) != NULL) {
+                if ((s = strstr(l, keys[k])) != NULL && s < end) {
                     s += strlen(keys[k]);
                     add_sprop(r, s, strcspn(s, ";\r\n "));
                 }
         } else if (strncmp(l, "a=control:", 10) == 0) {
-            size_t n = strcspn(l + 10, "\r\n");
-            if (n >= sizeof control) n = sizeof control - 1;
-            memcpy(control, l + 10, n);
-            control[n] = 0;
+            line_copy(l + 10, control, sizeof control);
+        }
+    }
+    if (r->codec != VG_CODEC_NONE) resolve_control(r->control, sizeof r->control, control, base);
+}
+
+/* One m=audio section: the first of its formats vigil takes. */
+static void sdp_audio(rtsp_t *r, const char *sec, const char *end, const char *base)
+{
+    const char *s = strstr(sec, "RTP/AVP");
+    if (!s || s >= end) return;
+    s += 7;
+    char control[256] = "";
+    for (const char *l = sec; l && l < end; l = strchr(l, '\n'), l = l ? l + 1 : NULL)
+        if (strncmp(l, "a=control:", 10) == 0) line_copy(l + 10, control, sizeof control);
+    /* The formats in the m= line's order: the camera's preference. */
+    while (*s == ' ' || (*s >= '0' && *s <= '9')) {
+        while (*s == ' ') ++s;
+        if (*s < '0' || *s > '9') break;
+        int pt = (int)strtol(s, (char **)&s, 10);
+        char rtpmap[96] = "", fmtp[512] = "";
+        int have_map = 0, have_fmtp = 0;
+        for (const char *l = sec; l && l < end; l = strchr(l, '\n'), l = l ? l + 1 : NULL) {
+            const char *v;
+            if (strncmp(l, "a=rtpmap:", 9) == 0 && atoi(l + 9) == pt && (v = strchr(l, ' ')) != NULL) {
+                line_copy(v + 1, rtpmap, sizeof rtpmap);
+                have_map = 1;
+            } else if (strncmp(l, "a=fmtp:", 7) == 0 && atoi(l + 7) == pt && (v = strchr(l, ' ')) != NULL) {
+                line_copy(v + 1, fmtp, sizeof fmtp);
+                have_fmtp = 1;
+            }
+        }
+        char other[48];
+        if (rtp_audio_fmt(&r->afmt, pt, have_map ? rtpmap : NULL, have_fmtp ? fmtp : NULL, other, sizeof other)) {
+            r->audio_found = 1;
+            resolve_control(r->acontrol, sizeof r->acontrol, control, base);
+            return;
+        }
+        if (!r->audio_other[0]) snprintf(r->audio_other, sizeof r->audio_other, "%s", other);
+    }
+}
+
+/* One m=application section: ONVIF's metadata, by its first format's rtpmap. */
+static void sdp_meta(rtsp_t *r, const char *sec, const char *end, const char *base)
+{
+    const char *s = strstr(sec, "RTP/AVP");
+    if (!s || s >= end) return;
+    char control[256] = "";
+    int found = 0;
+    for (const char *l = sec; l && l < end; l = strchr(l, '\n'), l = l ? l + 1 : NULL) {
+        const char *v;
+        if (strncmp(l, "a=control:", 10) == 0) line_copy(l + 10, control, sizeof control);
+        else if (strncmp(l, "a=rtpmap:", 9) == 0 && (v = strchr(l, ' ')) != NULL && plate_onvif_rtpmap(v + 1))
+            found = 1;
+    }
+    if (!found) return;
+    r->meta_found = 1;
+    resolve_control(r->mcontrol, sizeof r->mcontrol, control, base);
+}
+
+int rtsp_parse_sdp(rtsp_t *r, const char *sdp, const char *base)
+{
+    r->codec = VG_CODEC_NONE;
+    r->sprop_n = 0;
+    r->audio_found = 0;
+    r->audio_other[0] = 0;
+    r->meta_found = 0;
+    r->control[0] = r->acontrol[0] = r->mcontrol[0] = 0;
+    int video_done = 0;
+    for (const char *l = sdp; l && *l; l = strchr(l, '\n'), l = l ? l + 1 : NULL) {
+        if (strncmp(l, "m=", 2) != 0) continue;
+        const char *end = l + 2;
+        while ((end = strchr(end, '\n')) != NULL && strncmp(end + 1, "m=", 2) != 0) ++end;
+        end = end ? end + 1 : l + strlen(l);
+        if (!video_done && strncmp(l, "m=video", 7) == 0) {
+            video_done = 1;                     /* only the first video stream */
+            sdp_video(r, l, end, base);
+        } else if (!r->audio_found && strncmp(l, "m=audio", 7) == 0) {
+            sdp_audio(r, l, end, base);
+        } else if (!r->meta_found && strncmp(l, "m=application", 13) == 0) {
+            sdp_meta(r, l, end, base);
         }
     }
     if (r->codec == VG_CODEC_NONE) {
@@ -416,14 +507,6 @@ static int parse_sdp(rtsp_t *r, const char *sdp, const char *base)
         r->fail = SRC_FAIL_CODEC;
         return -1;
     }
-    /* Resolve the control URL the way ffmpeg/live555 do: append to the base. */
-    if (strncmp(control, "rtsp://", 7) == 0)
-        snprintf(r->control, sizeof r->control, "%s", control);
-    else if (!control[0] || strcmp(control, "*") == 0)
-        snprintf(r->control, sizeof r->control, "%s", base);
-    else
-        snprintf(r->control, sizeof r->control, "%s%s%s", base,
-                 base[strlen(base) - 1] == '/' ? "" : "/", control);
     return 0;
 }
 
@@ -439,6 +522,10 @@ int rtsp_open(rtsp_t *r, int connect_ms)
     r->session_timeout = 60;
     r->buf_off = r->buf_len = 0;
     r->rtp_channel = 0;
+    r->audio_channel = -1;
+    r->audio_err[0] = 0;
+    r->meta_channel = -1;
+    r->meta_err[0] = 0;
     r->codec = VG_CODEC_NONE;
     r->sprop_n = 0;
     r->err[0] = 0;
@@ -460,7 +547,7 @@ int rtsp_open(rtsp_t *r, int connect_ms)
     if (!header_get(h, "Content-Base", base, sizeof base) &&
         !header_get(h, "Content-Location", base, sizeof base))
         snprintf(base, sizeof base, "%s", r->url);
-    if (parse_sdp(r, b, base) < 0) goto fail;
+    if (rtsp_parse_sdp(r, b, base) < 0) goto fail;
 
     st = request(r, "SETUP", r->control,
                  "Transport: RTP/AVP/TCP;unicast;interleaved=0-1\r\n", h, HEAD, b, BODY);
@@ -482,6 +569,45 @@ int rtsp_open(rtsp_t *r, int connect_ms)
         snprintf(r->session, sizeof r->session, "%s", sess);
     }
 
+    /* The audio track, on channels 2-3. A camera that refuses it plays
+     * its video alone; a SETUP that broke the connection does not. */
+    if (r->want_audio && r->audio_found) {
+        st = request(r, "SETUP", r->acontrol, "Transport: RTP/AVP/TCP;unicast;interleaved=2-3\r\n", h, HEAD, b,
+                     BODY);
+        if (st == 200 && header_get(h, "Transport", transport, sizeof transport)) {
+            r->audio_channel = rtsp_transport_channel(transport);
+            if (r->audio_channel == r->rtp_channel || r->audio_channel == r->rtp_channel + 1) {
+                snprintf(r->audio_err, sizeof r->audio_err, "SETUP: on the video's channel");
+                r->audio_channel = -1;
+            }
+        } else if (r->stop && *r->stop) {
+            goto fail;
+        } else {
+            /* No answer at all: the PLAY finds out whether the connection
+             * is still good (a late reply is skipped by its CSeq). */
+            snprintf(r->audio_err, sizeof r->audio_err, st > 0 ? "SETUP: %d" : "SETUP: no answer", st);
+        }
+    }
+
+    /* The metadata track, on channels 4-5, as the audio's: a camera that
+     * refuses it plays on without. */
+    if (r->want_meta && r->meta_found) {
+        st = request(r, "SETUP", r->mcontrol, "Transport: RTP/AVP/TCP;unicast;interleaved=4-5\r\n", h, HEAD, b,
+                     BODY);
+        if (st == 200 && header_get(h, "Transport", transport, sizeof transport)) {
+            int mc = rtsp_transport_channel(transport);
+            if (mc == r->rtp_channel || mc == r->rtp_channel + 1 ||
+                (r->audio_channel >= 0 && (mc == r->audio_channel || mc == r->audio_channel + 1)))
+                snprintf(r->meta_err, sizeof r->meta_err, "SETUP: on another track's channel");
+            else
+                r->meta_channel = mc;
+        } else if (r->stop && *r->stop) {
+            goto fail;
+        } else {
+            snprintf(r->meta_err, sizeof r->meta_err, st > 0 ? "SETUP: %d" : "SETUP: no answer", st);
+        }
+    }
+
     st = request(r, "PLAY", r->url, "Range: npt=0.000-\r\n", h, HEAD, b, BODY);
     if (st != 200) {
         if (st > 0) snprintf(r->err, sizeof r->err, "PLAY: %d", st);
@@ -496,6 +622,212 @@ fail:
     free(b);
     rtsp_close(r);
     return -1;
+}
+
+/* ---- the ONVIF back channel ------------------------------------------------ */
+
+/* One m=audio section [sec, end) marked sendonly: its first G.711 at 8 kHz. */
+static int bc_section(const char *sec, const char *end, const char *base, rtsp_backchannel_t *bc)
+{
+    int sendonly = 0;
+    char control[256] = "";
+    for (const char *l = sec; l && l < end; l = strchr(l, '\n'), l = l ? l + 1 : NULL) {
+        if (!strncmp(l, "a=sendonly", 10)) sendonly = 1;
+        else if (!strncmp(l, "a=control:", 10)) line_copy(l + 10, control, sizeof control);
+    }
+    if (!sendonly) return -1;
+    const char *s = strstr(sec, "RTP/AVP");
+    if (!s || s >= end) return -1;
+    s += 7;
+    if (*s == '/') s += strcspn(s, " ");             /* RTP/AVP/TCP */
+    while (*s == ' ' || (*s >= '0' && *s <= '9')) {
+        while (*s == ' ') ++s;
+        if (*s < '0' || *s > '9') break;
+        int pt = (int)strtol(s, (char **)&s, 10);
+        char map[96] = "";
+        for (const char *l = sec; l && l < end; l = strchr(l, '\n'), l = l ? l + 1 : NULL) {
+            const char *v;
+            if (!strncmp(l, "a=rtpmap:", 9) && atoi(l + 9) == pt && (v = strchr(l, ' ')) != NULL)
+                line_copy(v + 1, map, sizeof map);
+        }
+        vg_acodec_t c = VG_AUDIO_NONE;
+        unsigned rate = 8000;
+        if (map[0]) {
+            const char *slash = strchr(map, '/');
+            rate = slash ? (unsigned)atoi(slash + 1) : 8000;
+            if (!strncasecmp(map, "PCMU/", 5)) c = VG_AUDIO_PCMU;
+            else if (!strncasecmp(map, "PCMA/", 5)) c = VG_AUDIO_PCMA;
+        } else if (pt == 0) {
+            c = VG_AUDIO_PCMU;
+        } else if (pt == 8) {
+            c = VG_AUDIO_PCMA;
+        }
+        if (c != VG_AUDIO_NONE && rate == 8000) {
+            bc->codec = c;
+            bc->pt = pt;
+            bc->rate = rate;
+            resolve_control(bc->control, sizeof bc->control, control, base);
+            return 0;
+        }
+        if (!bc->other[0]) {
+            if (map[0]) snprintf(bc->other, sizeof bc->other, "%.*s", (int)strcspn(map, " \r\n"), map);
+            else snprintf(bc->other, sizeof bc->other, "payload type %d", pt);
+        }
+    }
+    return 1;
+}
+
+int rtsp_parse_backchannel(const char *sdp, const char *base, rtsp_backchannel_t *bc)
+{
+    memset(bc, 0, sizeof *bc);
+    int found = -1;
+    for (const char *l = sdp; l && *l; l = strchr(l, '\n'), l = l ? l + 1 : NULL) {
+        if (strncmp(l, "m=", 2) != 0) continue;
+        const char *end = l + 2;
+        while ((end = strchr(end, '\n')) != NULL && strncmp(end + 1, "m=", 2) != 0) ++end;
+        end = end ? end + 1 : l + strlen(l);
+        if (strncmp(l, "m=audio", 7) != 0) continue;
+        int rc = bc_section(l, end, base, bc);
+        if (rc == 0) return 0;
+        if (rc == 1) found = 1;
+    }
+    return found;
+}
+
+#define REQUIRE_BC "Require: " RTSP_BACKCHANNEL "\r\n"
+
+int rtsp_open_backchannel(rtsp_t *r, int connect_ms, int setup, rtsp_backchannel_t *bc)
+{
+    enum { HEAD = 4096, BODY = 8192 };
+    char base[512];
+    memset(bc, 0, sizeof *bc);
+    r->cseq = 0;
+    r->session[0] = 0;
+    r->session_timeout = 60;
+    r->buf_off = r->buf_len = 0;
+    r->rtp_channel = 0;
+    r->err[0] = 0;
+    r->fail = SRC_FAIL_OTHER;
+    r->handed_out = 0;
+    if (tcp_connect(r, connect_ms) < 0) return -1;
+    char *h = malloc(HEAD), *b = malloc(BODY);
+    int rc = -1;
+    if (!h || !b) goto out;
+    int st = request(r, "DESCRIBE", r->url, "Accept: application/sdp\r\n" REQUIRE_BC, h, HEAD, b, BODY);
+    if (st == 551) {
+        set_err(r, "the camera has no audio back channel (551)%s", NULL);
+        rc = 1;
+        goto out;
+    }
+    if (st != 200) {
+        if (st > 0) snprintf(r->err, sizeof r->err, "DESCRIBE: %d", st);
+        if (st == 401 || st == 403) r->fail = SRC_FAIL_AUTH;
+        goto out;
+    }
+    if (!header_get(h, "Content-Base", base, sizeof base) &&
+        !header_get(h, "Content-Location", base, sizeof base))
+        snprintf(base, sizeof base, "%s", r->url);
+    int found = rtsp_parse_backchannel(b, base, bc);
+    if (found != 0) {
+        if (found == 1) snprintf(r->err, sizeof r->err, "the camera's back channel is %s, not G.711 at 8 kHz", bc->other);
+        else set_err(r, "the camera has no audio back channel%s", NULL);
+        rc = 1;
+        goto out;
+    }
+    if (!setup) {
+        rc = 0;
+        goto out;
+    }
+    st = request(r, "SETUP", bc->control, "Transport: RTP/AVP/TCP;unicast;interleaved=0-1\r\n" REQUIRE_BC, h, HEAD,
+                 b, BODY);
+    if (st != 200) {
+        if (st > 0) snprintf(r->err, sizeof r->err, "back channel SETUP: %d", st);
+        goto out;
+    }
+    char transport[256], sess[sizeof r->session];
+    r->rtp_channel = header_get(h, "Transport", transport, sizeof transport) ? rtsp_transport_channel(transport) : 0;
+    if (header_get(h, "Session", sess, sizeof sess)) {
+        char *semi = strchr(sess, ';');
+        if (semi) {
+            const char *t = strstr(semi, "timeout=");
+            if (t && atoi(t + 8) > 0) r->session_timeout = atoi(t + 8);
+            *semi = 0;
+        }
+        snprintf(r->session, sizeof r->session, "%s", sess);
+    }
+    st = request(r, "PLAY", r->url, "Range: npt=0.000-\r\n" REQUIRE_BC, h, HEAD, b, BODY);
+    if (st != 200) {
+        if (st > 0) snprintf(r->err, sizeof r->err, "back channel PLAY: %d", st);
+        goto out;
+    }
+    free(h);
+    free(b);
+    return 0;
+out:
+    free(h);
+    free(b);
+    rtsp_close(r);
+    return rc;
+}
+
+int rtsp_send_interleaved(rtsp_t *r, int channel, const uint8_t *pkt, size_t len)
+{
+    if (r->fd < 0 || len > 0xFFFF) return -1;
+    uint8_t buf[4 + 2048];
+    if (len > sizeof buf - 4) return -1;
+    buf[0] = '$';
+    buf[1] = (uint8_t)channel;
+    buf[2] = (uint8_t)(len >> 8);
+    buf[3] = (uint8_t)len;
+    memcpy(buf + 4, pkt, len);
+    if (send(r->fd, buf, len + 4, MSG_NOSIGNAL) != (ssize_t)(len + 4)) {
+        set_err(r, "send: %s", strerror(errno));
+        return -1;
+    }
+    return 0;
+}
+
+int rtsp_drain(rtsp_t *r)
+{
+    if (r->fd < 0) return -1;
+    if (r->handed_out) {
+        consume(r, r->handed_out);
+        r->handed_out = 0;
+    }
+    for (;;) {
+        /* What is complete goes: interleaved packets, replies, junk. */
+        while (AVAIL(r) > 0) {
+            if (DATA(r)[0] == '$') {
+                size_t n = AVAIL(r) >= 4 ? ((size_t)DATA(r)[2] << 8) | DATA(r)[3] : 0;
+                if (AVAIL(r) < 4 || AVAIL(r) < 4 + n) break;
+                consume(r, 4 + n);
+            } else if (isupper(DATA(r)[0])) {
+                size_t hl, total = message_len(r, &hl);
+                if (!total) break;
+                consume(r, total);
+            } else {
+                uint8_t *d = memchr(DATA(r) + 1, '$', AVAIL(r) - 1);
+                consume(r, d ? (size_t)(d - DATA(r)) : AVAIL(r));
+            }
+        }
+        if (r->buf_off) {
+            memmove(r->buf, DATA(r), AVAIL(r));
+            r->buf_len -= r->buf_off;
+            r->buf_off = 0;
+        }
+        if (r->buf_len == r->buf_cap) {
+            set_err(r, "receive buffer overflow%s", NULL);
+            return -1;
+        }
+        ssize_t n = recv(r->fd, r->buf + r->buf_len, r->buf_cap - r->buf_len, MSG_DONTWAIT);
+        if (n > 0) {
+            r->buf_len += (size_t)n;
+            continue;
+        }
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) return 0;
+        set_err(r, "connection closed%s", n < 0 ? strerror(errno) : NULL);
+        return -1;
+    }
 }
 
 int rtsp_read(rtsp_t *r, const uint8_t **pkt, size_t *len, int *channel)

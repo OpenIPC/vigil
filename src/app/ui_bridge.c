@@ -15,15 +15,30 @@
 #include <sys/statvfs.h>
 #include <sys/sysinfo.h>
 
+#include "audio_fmt.h"
+#include "audio_out.h"
+#include "alarm.h"
+#include "aspect.h"
+#include "buzzer.h"
+#include "cam_preview.h"
 #include "cJSON.h"
 #include "channel.h"
 #include "config.h"
 #include "discovery.h"
 #include "events.h"
+#include "plate.h"
 #include "hal.h"
 #include "hal_display.h"
 #include "hal_audio.h"
+#include "link_ping.h"
+#include "logs.h"
+#include "log.h"
+#include "ptz.h"
+#include "talk_local.h"
+#include "ui_ai_bridge.h"
 #include "ui_bridge.h"
+#include "ui_logs.h"
+#include "ui_play_bridge.h"
 
 #ifndef VIGIL_VERSION
 #define VIGIL_VERSION "dev"
@@ -53,7 +68,14 @@ _Static_assert((int)UI_CH_EMPTY == (int)CH_EMPTY && (int)UI_CH_DISABLED == (int)
                    (int)UI_CH_ERROR == (int)CH_ERROR,
                "ui_ch_status_t follows ch_state_t");
 _Static_assert((unsigned)UI_EV_MOTION == (unsigned)CH_EV_MOTION && (unsigned)UI_EV_HUMAN == (unsigned)CH_EV_HUMAN &&
-                   (unsigned)UI_EV_FACE == (unsigned)CH_EV_FACE && (unsigned)UI_EV_VEHICLE == (unsigned)CH_EV_VEHICLE,
+                   (unsigned)UI_EV_FACE == (unsigned)CH_EV_FACE && (unsigned)UI_EV_VEHICLE == (unsigned)CH_EV_VEHICLE &&
+                   (unsigned)UI_EV_LINE == (unsigned)CH_EV_LINE &&
+                   (unsigned)UI_EV_INTRUSION == (unsigned)CH_EV_INTRUSION &&
+                   (unsigned)UI_EV_VIDEO_LOSS == (unsigned)CH_EV_VIDEO_LOSS &&
+                   (unsigned)UI_EV_TAMPER == (unsigned)CH_EV_TAMPER &&
+                   (unsigned)UI_EV_ALARM_IN == (unsigned)CH_EV_ALARM_IN &&
+                   (unsigned)UI_EV_OTHER == (unsigned)CH_EV_OTHER &&
+                   (unsigned)UI_EV_ANIMAL == (unsigned)CH_EV_ANIMAL && (int)UI_EV_N == (int)CH_EV_TYPES,
                "UI_EV_* are CH_EV_*");
 
 static void chan_status(int idx, ui_chan_t *st)
@@ -81,16 +103,29 @@ static void chan_status(int idx, ui_chan_t *st)
     st->fps = cs.fps;
     st->main_kbps = cs.main_kbps;
     st->sub_kbps = cs.sub_kbps;
+    st->main_w = cs.streams[0].width;
+    st->main_h = cs.streams[0].height;
+    st->sub_w = cs.streams[1].width;
+    st->sub_h = cs.streams[1].height;
     st->no_decoder = cs.no_decoder;
+    st->audio[0] = 0;
+    if (cs.audio.codec != VG_AUDIO_NONE)
+        snprintf(st->audio, sizeof st->audio, "%s %u kHz", audio_codec_name(cs.audio.codec),
+                 (cs.audio.rate + 500) / 1000);
 }
 
 static int next_event(ui_event_t *ev)
 {
     event_t e;
-    if (!events_next(&g_ev_cursor, &e)) return 0;
+    /* A camera's events are on its tile (icons, the alarm frame), not
+     * news for the live view's toasts and flashes; a plate it read is. */
+    do {
+        if (!events_next(&g_ev_cursor, &e)) return 0;
+    } while (e.cam_type);
     ev->ch = e.ch;
     ev->time = e.time;
     snprintf(ev->text, sizeof ev->text, "%s", e.text);
+    plate_latin(e.plate, ev->plate, sizeof ev->plate);
     return 1;
 }
 
@@ -100,6 +135,14 @@ static void show_tiles(const ui_rect_t *r, int n)
     memset(tiles, 0, sizeof tiles);
     for (int i = 0; i < n && i < CHANNEL_MAX; ++i) tiles[i] = (vg_rect_t){ r[i].x, r[i].y, r[i].w, r[i].h };
     channels_set_tiles(tiles);
+}
+
+/* ui_zoom.h's UI_ZOOM_ONE: the HAL's unit, passed as it is. */
+_Static_assert(VG_ZOOM_ONE == 65536, "UI_ZOOM_ONE");
+static void zoom(int ch, const ui_rect_t *z)
+{
+    vg_rect_t r = z ? (vg_rect_t){ z->x, z->y, z->w, z->h } : (vg_rect_t){ 0, 0, 0, 0 };
+    hal_display_set_zoom(ch, z ? &r : NULL);
 }
 
 static time_t now(void) { return time(NULL); }
@@ -221,7 +264,8 @@ static ui_save_rc_t save(int sec, int n_items, const char *const *values, const 
                 row[i] = v[i];
                 /* An unchanged "***" stands for this item's own password:
                  * the store would take the first camera whose URL redacts
-                 * the same way, maybe another one's. */
+                 * the same way, maybe another one's, or the share of the
+                 * same name, which a renamed one is not. */
                 const schema_field_t *f = &s->fields[i];
                 int o = origin ? origin[k] : -1;
                 if (f->secret == SCHEMA_SECRET_URL && o >= 0 && o < stored) {
@@ -229,6 +273,8 @@ static ui_save_rc_t save(int sec, int n_items, const char *const *values, const 
                     const char *real = field_at(sec, o, f);
                     schema_redact_url(real, red, sizeof red);
                     if (!strcmp(red, v[i])) row[i] = real;
+                } else if (f->secret == SCHEMA_SECRET && o >= 0 && o < stored && !strcmp(v[i], SCHEMA_REDACTED)) {
+                    row[i] = field_at(sec, o, f);
                 }
             }
             cJSON *o = object_json(s, row);
@@ -544,6 +590,7 @@ static void manual_to_core(const ui_manual_t *u, disc_manual_t *m)
     m->dev_channel = u->dev_channel;
     snprintf(m->main_path, sizeof m->main_path, "%s", u->main_path);
     snprintf(m->sub_path, sizeof m->sub_path, "%s", u->sub_path);
+    m->stored = u->stored;
 }
 
 static int disc_test_ui(const ui_manual_t *u, char *err, size_t cap)
@@ -566,6 +613,17 @@ static int disc_assign_manual_ui(const ui_manual_t *u, int channel, const char *
     if (id < 0) job_err(err, cap);
     volatile char *w = (volatile char *)&m;
     for (size_t i = 0; i < sizeof m; ++i) w[i] = 0;
+    return id;
+}
+
+static int disc_edit_manual_ui(const ui_manual_t *u, int channel, const char *name, char *err, size_t cap)
+{
+    disc_manual_t m;
+    if (u) manual_to_core(u, &m);
+    int id = disc_edit_manual_job(u ? &m : NULL, channel, name);
+    if (id < 0) job_err(err, cap);
+    volatile char *w = (volatile char *)&m;
+    for (size_t i = 0; u && i < sizeof m; ++i) w[i] = 0;
     return id;
 }
 
@@ -622,6 +680,218 @@ static int out_volume(int volume, int mute)
     return hal_audio_set_volume(volume < 0 ? 0u : volume > 100 ? 100u : (unsigned)volume, mute);
 }
 
+/* ---- PTZ ---------------------------------------------------------------------------------- */
+
+_Static_assert((int)UI_PTZ_READY == (int)PTZ_READY && (int)UI_PTZ_ERROR == (int)PTZ_ERROR &&
+                   (unsigned)UI_PTZ_CAP_PAN_TILT == (unsigned)PTZ_CAP_PAN_TILT &&
+                   (unsigned)UI_PTZ_CAP_HOME == (unsigned)PTZ_CAP_HOME &&
+                   (unsigned)UI_PTZ_CAP_IRIS == (unsigned)PTZ_CAP_IRIS && UI_PTZ_PRESETS == PTZ_PRESETS_MAX,
+               "ui_ptz_t follows ptz_info_t");
+
+/* ---- talking to a camera from the recorder (talk_local.h) ---------------------------- */
+
+static int talk_start_ui(int ch, const char *user, char *why, size_t cap)
+{
+    char owner[TALK_OWNER_LEN];
+    snprintf(owner, sizeof owner, "%s (screen)", user && user[0] ? user : "the recorder");
+    char who[TALK_OWNER_LEN];
+    int rc = talk_local_start(ch, owner, who, sizeof who);
+    if (rc == TALK_OK) return 0;
+    if (rc == TALK_EBUSY) snprintf(why, cap, "%s is talking to this camera", who);
+    else if (rc == TALK_ENOTALK) snprintf(why, cap, "No talk: %s", who);
+    else snprintf(why, cap, "%s", who[0] ? who : talk_rc_text(rc));
+    return -1;
+}
+
+static void talk_get_ui(int ch, ui_talk_t *out)
+{
+    memset(out, 0, sizeof *out);
+    talk_info_t in;
+    if (talk_info(ch, &in, 1) < 0) return;
+    out->supported = in.state == TALK_READY ? 1 : in.state == TALK_NONE || in.state == TALK_OFF ? 0 : -1;
+    if (out->supported == 0) snprintf(out->error, sizeof out->error, "%s", in.error);
+    talk_local_t l;
+    talk_local_state(&l);
+    if (l.ch == ch) {
+        out->state = l.st.state == TALK_S_TALKING ? UI_TALK_TALKING : UI_TALK_CONNECTING;
+        snprintf(out->codec, sizeof out->codec, "%s", audio_codec_name(l.st.codec));
+        out->level = l.level;
+    } else {
+        if (l.error[0]) snprintf(out->error, sizeof out->error, "%s", l.error);
+        if (in.busy) {
+            out->busy = 1;
+            snprintf(out->who, sizeof out->who, "%s", in.owner);
+        }
+    }
+}
+
+static int ptz_info_ui(int ch, ui_ptz_t *out)
+{
+    static ptz_info_t i;                /* the UI's thread only */
+    memset(out, 0, sizeof *out);
+    if (ptz_info(ch, &i) < 0) return -1;
+    out->state = (ui_ptz_state_t)i.state;
+    snprintf(out->backend, sizeof out->backend, "%s", ptz_backend_name(i.backend));
+    out->caps = i.caps;
+    snprintf(out->error, sizeof out->error, "%s", i.error);
+    out->error_seq = i.error_seq;
+    out->n_presets = i.n_presets;
+    for (int k = 0; k < i.n_presets && k < UI_PTZ_PRESETS; ++k) {
+        snprintf(out->presets[k].token, sizeof out->presets[k].token, "%s", i.presets[k].token);
+        snprintf(out->presets[k].name, sizeof out->presets[k].name, "%s", i.presets[k].name);
+    }
+    out->tours = i.tours;
+    out->moving = i.moving;
+    out->gen = i.gen;
+    return 0;
+}
+
+static int ptz_lens_ui(int ch, int what, double dir, int hold_ms)
+{
+    return what == UI_PTZ_IRIS ? ptz_iris(ch, dir, hold_ms) : ptz_focus(ch, dir, hold_ms);
+}
+
+static int ptz_preset_ui(int ch, int op, const char *token, const char *name)
+{
+    switch (op) {
+    case UI_PTZ_PRESET_GOTO:   return ptz_preset_goto(ch, token);
+    case UI_PTZ_PRESET_SET:    return ptz_preset_set(ch, token, name);
+    case UI_PTZ_PRESET_REMOVE: return ptz_preset_remove(ch, token);
+    case UI_PTZ_PRESET_RENAME: return ptz_preset_rename(ch, token, name);
+    }
+    return PTZ_EINVAL;
+}
+
+/* ---- alarms (alarm.h) ----------------------------------------------------------------- */
+
+_Static_assert((unsigned)UI_ALARM_ACT_POPUP == (unsigned)ALARM_ACT_POPUP &&
+                   (unsigned)UI_ALARM_ACT_PTZ == (unsigned)ALARM_ACT_PTZ &&
+                   (int)UI_ALARM_N_ACTS == (int)ALARM_N_ACTS && (int)UI_ALARMS_MAX == (int)ALARM_ACTIVE_MAX &&
+                   (int)UI_ALARM_HIST == (int)ALARM_HISTORY && (int)UI_ALARM_START == (int)ALARM_REC_START &&
+                   (int)UI_ALARM_ACK == (int)ALARM_REC_ACK && (int)UI_ALARM_NOTE_TOAST == (int)ALARM_UI_TOAST,
+               "the UI's alarm bits and kinds are the core's");
+
+static int alarms_list_ui(ui_alarm_t *out, int max)
+{
+    alarm_entry_t l[ALARM_ACTIVE_MAX];
+    int n = alarm_list(l, max < ALARM_ACTIVE_MAX ? max : ALARM_ACTIVE_MAX);
+    for (int i = 0; i < n; ++i) {
+        ui_alarm_t *u = &out[i];
+        memset(u, 0, sizeof *u);
+        u->id = l[i].id;
+        u->src = l[i].src;
+        u->ch = l[i].ch;
+        u->active = l[i].active;
+        u->armed = l[i].armed;
+        u->latched = l[i].latched;
+        u->acked = l[i].acked;
+        u->cooled = l[i].cooled;
+        u->actions = l[i].actions;
+        u->start = l[i].start;
+        u->end = l[i].end;
+        snprintf(u->detail, sizeof u->detail, "%s", l[i].detail);
+    }
+    return n;
+}
+
+static int alarms_history_ui(ui_alarm_rec_t *out, int max)
+{
+    static alarm_rec_t h[ALARM_HISTORY];
+    int k = 0;
+    alarm_rec_t r;
+    for (uint64_t cur = 0; alarm_next(&cur, &r);) h[k++ % ALARM_HISTORY] = r;
+    int n = 0;
+    for (int i = 0; i < k && i < ALARM_HISTORY && n < max; ++i, ++n) {
+        const alarm_rec_t *x = &h[(k - 1 - i) % ALARM_HISTORY];
+        ui_alarm_rec_t *u = &out[n];
+        memset(u, 0, sizeof *u);
+        u->id = x->id;
+        u->what = (int)x->what;
+        u->src = x->src;
+        u->ch = x->ch;
+        u->time = x->time;
+        u->armed = x->armed;
+        u->cooled = x->cooled;
+        u->actions = x->actions;
+        snprintf(u->detail, sizeof u->detail, "%s", x->detail);
+    }
+    return n;
+}
+
+static int alarms_note_ui(ui_alarm_note_t *n)
+{
+    alarm_ui_t a;
+    if (!alarm_ui_next(&a)) return 0;
+    n->kind = (int)a.kind;
+    n->ch = a.ch;
+    n->secs = a.secs;
+    n->src = a.src;
+    snprintf(n->text, sizeof n->text, "%s", a.text);
+    return 1;
+}
+
+static int alarms_ack_ui(unsigned id, const char *who, long long now)
+{
+    int n = alarm_ack_at(id, who, (time_t)now);
+    if (n && id) oplog_pushf(who, "screen", "alarm_ack", "alarm %u", id);
+    else if (n) oplog_pushf(who, "screen", "alarm_ack", "all: %d", n);
+    return n;
+}
+
+static int buzzer_test_ui(int on)
+{
+    char err[160];
+    int rc = app_buzzer(on, err, sizeof err);
+    if (rc < 0) vg_log("alarm: buzzer: %s", err);
+    return rc;
+}
+
+static const ui_alarms_t k_alarms = {
+    .n_sources = ALARM_SRC_N, .source_keys = alarm_src_keys, .source_label = alarm_src_label,
+    .per_camera = alarm_src_per_camera, .gen = alarm_gen, .list = alarms_list_ui, .history = alarms_history_ui,
+    .ack = alarms_ack_ui, .next_note = alarms_note_ui, .buzzing = alarm_buzzing, .buzzer_test = buzzer_test_ui,
+    /* vigild's snapshots (snapshot.h) take the action's pictures. */
+    .snapshots = 1,
+};
+
+/* ---- Channels -> Diag ---------------------------------------------------------------- */
+
+/* The port of a camera URL: the one written, else the scheme's. */
+static int url_port(const char *url)
+{
+    const char *p = strstr(url, "://");
+    if (!p) return 0;
+    int def = !strncmp(url, "netip:", 6) ? 34567 : !strncmp(url, "rtsp:", 5) ? 554
+            : !strncmp(url, "https:", 6) ? 443 : !strncmp(url, "http:", 5) ? 80 : 0;
+    p += 3;
+    size_t auth = strcspn(p, "/?#");
+    const char *at = NULL;
+    for (const char *q = p; q < p + auth; ++q)
+        if (*q == '@') at = q;
+    if (at) p = at + 1;
+    size_t n = strcspn(p, ":/?#");
+    if (p[n] != ':') return def;
+    int port = atoi(p + n + 1);
+    return port > 0 && port < 65536 ? port : def;
+}
+
+/* Channel `ch`'s camera, at the address and port of its URL. */
+static int diag_start_ui(int ch, char *err, size_t cap)
+{
+    const vigil_config_t *c = cfg();
+    if (ch < 0 || ch >= c->n_cameras || !c->cameras[ch].url[0]) {
+        snprintf(err, cap, "no camera on this channel");
+        return -1;
+    }
+    char host[128];
+    disc_url_host(c->cameras[ch].url, host, sizeof host);
+    if (!host[0]) {
+        snprintf(err, cap, "not a network camera");
+        return -1;
+    }
+    return link_ping_start(host, url_port(c->cameras[ch].url), err, cap);
+}
+
 int ui_bridge_init(ui_model_t *m)
 {
     if (!g_sections && sections_build() < 0) return -1;
@@ -635,6 +905,7 @@ int ui_bridge_init(ui_model_t *m)
     m->chan_status = chan_status;
     m->next_event = next_event;
     m->show_tiles = show_tiles;
+    m->zoom = c->zoom && c->display && !c->fixed_tiles ? zoom : NULL;
     m->now = now;
     m->sections = g_sections;
     m->n_sections = config_schema.n_sections;
@@ -656,11 +927,38 @@ int ui_bridge_init(ui_model_t *m)
     m->disc_autoadd = disc_autoadd_ui;
     m->disc_test = disc_test_ui;
     m->disc_assign_manual = disc_assign_manual_ui;
+    m->disc_edit_manual = disc_edit_manual_ui;
+    m->alarms = &k_alarms;
+    m->ptz_info = ptz_info_ui;
+    m->ptz_move = ptz_move;
+    m->ptz_lens = ptz_lens_ui;
+    m->ptz_stop = ptz_stop;
+    m->ptz_preset = ptz_preset_ui;
+    m->ptz_home = ptz_home;
+    m->ptz_focus_auto = ptz_focus_auto;
+    m->ptz_tour = ptz_tour;
     g_ev_cursor = 0;                    /* every event still kept, the start-up ones too */
     m->mgmt = ui_mgmt_model();
+    m->vbackup = ui_vbackup_model();
+    m->ai = ui_ai_model();
     m->out_adj_caps = out_adj_caps;
     m->out_margins = out_margins;
     m->out_picture = out_picture;
     m->out_volume = out_volume;
+    /* The cameras' sound, where the board plays some (audio_out.h runs). */
+    m->audio_select = hal_caps()->audio_out ? audio_out_select : NULL;
+    m->audio_selected = hal_caps()->audio_out ? audio_out_selected : NULL;
+    /* Talking to the cameras, where the board has an input (or -A). */
+    m->talk_start = talk_local_available() ? talk_start_ui : NULL;
+    m->talk_stop = talk_local_available() ? talk_local_stop : NULL;
+    m->talk_get = talk_local_available() ? talk_get_ui : NULL;
+    m->diag_start = diag_start_ui;
+    m->diag_get = link_ping_get;
+    m->diag_stop = link_ping_stop;
+    m->preview_start = cam_preview_start;
+    m->preview_get = cam_preview_get;
+    m->preview_stop = cam_preview_stop;
+    ui_logs_set_source(ui_logs_bridge());
+    ui_play_set_source(ui_play_bridge());
     return 0;
 }

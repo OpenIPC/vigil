@@ -7,37 +7,68 @@
  * images in tests/ui/.
  *
  *   test_ui OUTDIR
+ *   test_ui --shots OUTDIR [--scale PCT] [--lint]
+ *                       every screen (display.ui_scale PCT; --lint: what
+ *                       each shows clipped or overlapping, on stderr)
  */
 #define _DEFAULT_SOURCE
 #include <fcntl.h>
+#include <math.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <linux/input.h>
 
 #include "lvgl.h"
 
+#include "ai_img.h"
+#include "alarm.h"
+#include "cJSON.h"
+#include "buzzer.h"
 #include "channel.h"
 #include "config.h"
+#include "detect.h"
+#include "plate.h"
 #include "discovery.h"
 #include "hal.h"
 #include "hal_capture.h"
 #include "hal_decoder.h"
 #include "hal_display.h"
+#include "audio_out.h"
 #include "hal_audio.h"
 #include "hal_ui.h"
 #include "input_evdev.h"
+#include "logs.h"
+#include "sys.h"
+#include "sys_log.h"
 #include "ui_app.h"
+#include "jpeg_dec.h"
+#include "link_ping.h"
+#include "link_stats.h"
+#include "ui_ai_bridge.h"
 #include "ui_bridge.h"
 #include "ui_cursor.h"
 #include "ui_layout.h"
+#include "ui_logs.h"
 #include "ui_osk.h"
+#include "ui_play.h"
+#include "ui_play_bridge.h"
+#include "rec_fill.h"
+#include "ui_theme.h"
 #include "theme_tokens.h"
 #include "icons.h"
+#include "ui_settings.h"
+#include "ui_i18n.h"
+#include "ui_scale.h"
+#include "ui_zoom.h"
 
 #define W 1280
 #define H 720
@@ -50,15 +81,83 @@ static int g_fail, g_checks;
 
 static const hal_caps_t g_caps = { .name = "test", .display = 1, .decoder = 1, .dec_max_w = 1920,
                                    .dec_max_h = 1080, .max_channels = 4, .max_in_kbps = 64000,
-                                   .margins = 1, .picture = 1, .audio_out = 1 };
+                                   .margins = 1, .picture = 1, .audio_out = 1, .zoom = 1 };
 const hal_caps_t *hal_caps(void) { return &g_caps; }
-int  hal_dec_open(int ch, vg_codec_t c, const vg_stream_info_t *si) { (void)ch; (void)c; (void)si; return -1; }
-int  hal_dec_send(int ch, const vg_au_t *au) { (void)ch; (void)au; return -1; }
+/* The board's buzzer: what the alarms (and the Alarm page's test) last asked. */
+static int g_buzzer = -1, g_buzzer_calls;
+int hal_buzzer(int on)
+{
+    g_buzzer = on;
+    ++g_buzzer_calls;
+    return 0;
+}
+/* Decoders: only playback opens them here (the channels are fakes); what
+ * each was given. */
+static struct { int open, opens, closes; unsigned long sent; uint64_t last_pts; } g_fdec[16];
+/* A slow decoder: at most this many pictures a second of playback's test
+ * clock (0: any), its send waiting as a full bitstream buffer makes a
+ * real one wait (at most 200 ms of real time). */
+static int      g_fdec_rate;
+static uint64_t g_fdec_next[16];
+static uint64_t pclock(void *u);
+int  hal_dec_open(int ch, vg_codec_t c, const vg_stream_info_t *si)
+{
+    (void)c;
+    (void)si;
+    if (ch < 0 || ch >= 16) return -1;
+    __atomic_store_n(&g_fdec[ch].open, 1, __ATOMIC_SEQ_CST);
+    __atomic_add_fetch(&g_fdec[ch].opens, 1, __ATOMIC_SEQ_CST);
+    return 0;
+}
+int  hal_dec_send(int ch, const vg_au_t *au)
+{
+    if (ch < 0 || ch >= 16 || !__atomic_load_n(&g_fdec[ch].open, __ATOMIC_SEQ_CST)) return -1;
+    int rate = __atomic_load_n(&g_fdec_rate, __ATOMIC_SEQ_CST);
+    if (rate) {
+        uint64_t now = pclock(NULL);
+        for (int i = 0; i < 200 && now < g_fdec_next[ch]; ++i, now = pclock(NULL)) usleep(1000);
+        /* The clock moves in steps: what a step brings is taken at once. */
+        g_fdec_next[ch] = (now > g_fdec_next[ch] + 40000 ? now : g_fdec_next[ch]) + 1000000u / (unsigned)rate;
+    }
+    __atomic_add_fetch(&g_fdec[ch].sent, 1, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&g_fdec[ch].last_pts, au->pts_us, __ATOMIC_SEQ_CST);
+    return 0;
+}
 void hal_dec_reset(int ch) { (void)ch; }
-void hal_dec_close(int ch) { (void)ch; }
-int  hal_display_set_tile(int ch, const vg_rect_t *r) { (void)ch; (void)r; return 0; }
-void hal_display_clear_tile(int ch) { (void)ch; }
+void hal_dec_close(int ch)
+{
+    if (ch < 0 || ch >= 16) return;
+    __atomic_store_n(&g_fdec[ch].open, 0, __ATOMIC_SEQ_CST);
+    __atomic_add_fetch(&g_fdec[ch].closes, 1, __ATOMIC_SEQ_CST);
+}
+void hal_dec_stats(hal_dec_stats_t *out)
+{
+    *out = (hal_dec_stats_t){ 0, 16, 96ll << 20, 160ll << 20 };
+    for (int i = 0; i < 16; ++i) out->open += __atomic_load_n(&g_fdec[i].open, __ATOMIC_SEQ_CST);
+}
+/* Where the platform was told to put each decoder's picture (playback's
+ * tiles, for the screenshots' made-up video). */
+static vg_rect_t g_htile[16];
+int  hal_display_set_tile(int ch, const vg_rect_t *r)
+{
+    if (ch >= 0 && ch < 16) g_htile[ch] = *r;
+    return 0;
+}
+void hal_display_clear_tile(int ch)
+{
+    if (ch >= 0 && ch < 16) g_htile[ch] = (vg_rect_t){ 0, 0, 0, 0 };
+}
 void hal_display_set_aspect(int ch, unsigned w, unsigned h, vg_aspect_t how) { (void)ch; (void)w; (void)h; (void)how; }
+/* Each decoder's digital zoom as the platform was given it last (w 0:
+ * none), and how many times it was given one. */
+static vg_rect_t g_hzoom[16];
+static int       g_hzoom_calls;
+void hal_display_set_zoom(int ch, const vg_rect_t *z)
+{
+    ++g_hzoom_calls;
+    if (ch >= 0 && ch < 16) g_hzoom[ch] = z ? *z : (vg_rect_t){ 0, 0, 0, 0 };
+}
+int  hal_display_still(int ch, hal_pic_t *pic, int timeout_ms) { (void)ch; (void)pic; (void)timeout_ms; return -1; }
 int  hal_cap_start(int in, int ch, hal_cap_cb cb, void *user) { (void)in; (void)ch; (void)cb; (void)user; return -1; }
 void hal_cap_stop(int in) { (void)in; }
 int  hal_cap_signal(int in) { (void)in; return 0; }
@@ -81,7 +180,7 @@ int  hal_display_set_mode(const vg_mode_t *m)
 }
 /* The output's adjustments: what the Display page put in force last. */
 static vg_margins_t g_margins;
-static vg_picture_t g_picture = { 50, 50, 50, 50, 50, 100 };
+static vg_picture_t g_picture = { 50, 50, 50, 50, 50 };
 static unsigned     g_volume = 80;
 static int          g_mute, g_margin_sets;
 int hal_display_set_margins(const vg_margins_t *m)
@@ -101,6 +200,12 @@ int hal_audio_set_volume(unsigned volume, int mute)
     g_mute = mute;
     return 0;
 }
+int  hal_audio_open(unsigned rate, unsigned channels) { (void)rate; (void)channels; return -1; }
+int  hal_audio_write(const int16_t *pcm, unsigned frames) { (void)pcm; (void)frames; return -1; }
+void hal_audio_close(void) {}
+int  hal_audio_in_open(unsigned rate) { (void)rate; return -1; }
+int  hal_audio_in_read(int16_t *pcm, unsigned frames, int timeout_ms) { (void)pcm; (void)frames; (void)timeout_ms; return -1; }
+void hal_audio_in_close(void) {}
 
 /* Black holes for the tests' references; for the screenshots, the boards'
  * magenta key, replaced by a picture when the screen is written (shot),
@@ -148,10 +253,24 @@ void hal_ui_cursor_delete(void)
 /* ---- the model: the real bridge, fake channels -------------------------------------- */
 
 static ui_model_t g_model;
+static void fake_ai(ui_model_t *m);
+static int  wait_text(const char *text, int ms);
 static int        g_channels = 4;       /* the platform's, as the model says */
 static void shots_status(int idx, ui_chan_t *st);
 static void quiet(void);
+static void key(int code);
+static void shots_logs(void);
+static void shots_playback(void);
+static lv_obj_t *focused(void);
+static int g_kbd[2];
 static lv_obj_t *nth_of(const lv_obj_class_t *cls, int nth);
+static lv_obj_t *nth_of_in(lv_obj_t *o, const lv_obj_class_t *cls, int nth, int *seen);
+static void dd_pick(lv_obj_t *dd, int sel);
+/* An image source is icon `icon` (icons.h) as drawn at the UI's size. */
+static int is_icon(const void *src, const void *icon)
+{
+    return src == icon || src == ui_icon_at(icon, ui_scale_pct);
+}
 static ui_rect_t  g_tiles[UI_MAX_CHANNELS];
 static int        g_tile_calls;
 
@@ -159,7 +278,26 @@ static int        g_tile_calls;
  * tile shows its sub-stream (Channel info only). */
 static int g_xm_chan4;
 
+/* The first tile's events, when set (test_camera_event_icons): as a
+ * camera's alarms would make them, start to stop. */
+static int      g_ev0_set;
+static unsigned g_ev0;
+
+/* CAM1's main stream's rate, when set (the bandwidth's average). */
+static unsigned g_kbps0;
+
+/* CAM1 and CAM2 send sound (test_audio_selection). */
+static int g_fake_audio;
+
+static void fake_status_base(int idx, ui_chan_t *st);
 static void fake_status(int idx, ui_chan_t *st)
+{
+    fake_status_base(idx, st);
+    if (g_fake_audio && idx == 0) snprintf(st->audio, sizeof st->audio, "G.711A 8 kHz");
+    if (g_fake_audio && idx == 1) snprintf(st->audio, sizeof st->audio, "AAC 16 kHz");
+}
+
+static void fake_status_base(int idx, ui_chan_t *st)
 {
     switch (idx) {
     case 0:
@@ -167,7 +305,7 @@ static void fake_status(int idx, ui_chan_t *st)
                            .events = UI_EV_MOTION | UI_EV_HUMAN, .rec_bytes = 734u << 20, .name = "Gate",
                            .codec = "H.265", .width = 1920, .height = 1080, .fps = 25, .view = "main",
                            .rec_state = "recording", .main_status = UI_CH_LIVE, .main_kbps = 4096,
-                           .sub_kbps = 512 };
+                           .sub_kbps = 512, .main_w = 1920, .main_h = 1080, .sub_w = 704, .sub_h = 576 };
         break;
     case 1:
         *st = (ui_chan_t){ .configured = 1, .status = UI_CH_CONNECTING, .name = "Yard", .state = "CONNECTING",
@@ -194,6 +332,8 @@ static void fake_status(int idx, ui_chan_t *st)
                                .codec = "H.264", .width = 640, .height = 360, .fps = 15, .view = "sub" };
         break;
     }
+    if (idx == 0 && g_ev0_set) st->events = g_ev0;
+    if (idx == 0 && g_kbps0) st->main_kbps = g_kbps0;
 }
 
 static const ui_event_t k_events[] = {
@@ -201,9 +341,32 @@ static const ui_event_t k_events[] = {
 };
 static int g_ev;
 
-static time_t fake_now(void) { return 1795703525; }     /* 2026-11-26 14:32:05 UTC */
+static time_t g_now = 1795703525;                       /* 2026-11-26 14:32:05 UTC */
+static time_t fake_now(void) { return g_now; }
 
-static ui_event_t g_more[8];             /* pushed by the steps */
+/* Snapshots: each request answers on its second look, the third
+ * channel's (an error on the tile) with a failure. */
+static int g_snap_ch[8], g_snap_n, g_snap_looks[8];
+static int fake_snapshot(int ch)
+{
+    if (g_snap_n >= 8) return -1;
+    g_snap_ch[g_snap_n] = ch;
+    g_snap_looks[g_snap_n] = 0;
+    return ++g_snap_n;
+}
+static int fake_snapshot_result(int id, char *msg, size_t cap)
+{
+    if (id < 1 || id > g_snap_n) return -1;
+    if (++g_snap_looks[id - 1] < 2) return 0;
+    if (g_snap_ch[id - 1] == 2) {
+        snprintf(msg, cap, "the camera: no answer in time; no picture");
+        return -1;
+    }
+    snprintf(msg, cap, "ch%02d_20261126-143205-000_manual.jpg", g_snap_ch[id - 1] + 1);
+    return 1;
+}
+
+static ui_event_t g_more[16];            /* pushed by the steps */
 static int        g_n_more, g_more_read;
 
 static int fake_event(ui_event_t *ev)
@@ -226,6 +389,120 @@ static void push_event(int ch, const char *text)
     snprintf(g_more[g_n_more++].text, sizeof g_more[0].text, "%s", text);
 }
 
+/* A licence plate read, as the bridge hands it: drawn with Latin letters. */
+static void push_plate(int ch, const char *plate)
+{
+    if (g_n_more == (int)(sizeof g_more / sizeof g_more[0])) abort();
+    g_more[g_n_more] = (ui_event_t){ .ch = ch };
+    snprintf(g_more[g_n_more].text, sizeof g_more[0].text, "plate %s", plate);
+    plate_latin(plate, g_more[g_n_more++].plate, sizeof g_more[0].plate);
+}
+
+/* ---- PTZ: what the panel asks the camera, recorded --------------------------------------- */
+
+static ui_ptz_t g_fptz;
+static char     g_pl[256][64];
+static int      g_pn;
+
+static void fplog(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void fplog(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    if (g_pn < 256) vsnprintf(g_pl[g_pn++], sizeof g_pl[0], fmt, ap);
+    va_end(ap);
+}
+
+static int fpcount(const char *prefix)
+{
+    int n = 0;
+    for (int i = 0; i < g_pn; ++i) n += !strncmp(g_pl[i], prefix, strlen(prefix));
+    return n;
+}
+
+static const char *fplast(void) { return g_pn ? g_pl[g_pn - 1] : ""; }
+
+static void fptz_reset(void)
+{
+    memset(&g_fptz, 0, sizeof g_fptz);
+    g_fptz.state = UI_PTZ_READY;
+    snprintf(g_fptz.backend, sizeof g_fptz.backend, "netip");
+    g_fptz.caps = UI_PTZ_CAP_PAN_TILT | UI_PTZ_CAP_ZOOM | UI_PTZ_CAP_FOCUS | UI_PTZ_CAP_IRIS | UI_PTZ_CAP_PRESETS |
+                  UI_PTZ_CAP_TOURS | UI_PTZ_CAP_HOME;
+    static const char *const names[] = { "Gate", "Driveway", "" };
+    for (int i = 0; i < 3; ++i) {
+        snprintf(g_fptz.presets[i].token, sizeof g_fptz.presets[i].token, "%d", i + 1);
+        snprintf(g_fptz.presets[i].name, sizeof g_fptz.presets[i].name, "%s", names[i]);
+    }
+    g_fptz.n_presets = 3;
+    g_fptz.tours = 4;
+    g_fptz.gen = 1;
+    g_pn = 0;
+}
+
+static int fp_info(int ch, ui_ptz_t *o)
+{
+    (void)ch;
+    *o = g_fptz;
+    return 0;
+}
+static int fp_move(int ch, double p, double t, double z, int hold)
+{
+    (void)hold;
+    fplog("move %d %.2f %.2f %.2f", ch, p, t, z);
+    return 0;
+}
+static int fp_lens(int ch, int what, double d, int hold)
+{
+    (void)hold;
+    fplog("%s %d %.2f", what == UI_PTZ_IRIS ? "iris" : "focus", ch, d);
+    return 0;
+}
+static int fp_stop(int ch)
+{
+    fplog("stop %d", ch);
+    return 0;
+}
+static int fp_preset(int ch, int op, const char *tok, const char *name)
+{
+    fplog("preset %d %d %s %s", ch, op, tok && *tok ? tok : "-", name ? name : "-");
+    if (op == UI_PTZ_PRESET_SET && !(tok && *tok) && g_fptz.n_presets < UI_PTZ_PRESETS) {
+        ui_ptz_preset_t *p = &g_fptz.presets[g_fptz.n_presets++];
+        snprintf(p->token, sizeof p->token, "%d", g_fptz.n_presets);
+        snprintf(p->name, sizeof p->name, "%s", name ? name : "");
+        ++g_fptz.gen;
+    }
+    return 0;
+}
+static int fp_home(int ch)
+{
+    fplog("home %d", ch);
+    return 0;
+}
+static int fp_af(int ch)
+{
+    fplog("af %d", ch);
+    return 0;
+}
+static int fp_tour(int ch, int n, int start)
+{
+    fplog("tour %d %d %d", ch, n, start);
+    return 0;
+}
+
+static void fake_ptz(ui_model_t *m)
+{
+    fptz_reset();
+    m->ptz_info = fp_info;
+    m->ptz_move = fp_move;
+    m->ptz_lens = fp_lens;
+    m->ptz_stop = fp_stop;
+    m->ptz_preset = fp_preset;
+    m->ptz_home = fp_home;
+    m->ptz_focus_auto = fp_af;
+    m->ptz_tour = fp_tour;
+}
+
 static void fake_tiles(const ui_rect_t *t, int n)
 {
     memset(g_tiles, 0, sizeof g_tiles);
@@ -245,6 +522,100 @@ static int fake_info(ui_info_t *info, int max)
     if (n > max) n = max;
     memcpy(info, k, sizeof *info * (size_t)n);
     return n;
+}
+
+/* Operation -> Status: a recorder days into its work, its graphs full;
+ * g_fstat_nosensor: a kernel with no temperature sensor. */
+static int g_fstat_nosensor;
+
+static void fake_wave(ui_hist_t *h, int n, int base, int amp, int period, int phase)
+{
+    /* A triangle wave with a step: cheap, and the same on every run. */
+    h->n = n;
+    for (int i = 0; i < n; ++i) {
+        int k = (i + phase) % period, tri = k < period / 2 ? k : period - k;
+        h->v[i] = base + amp * tri * 2 / period + ((i / 37) % 3) * amp / 8;
+    }
+}
+
+static int fake_stat(ui_status_t *st)
+{
+    memset(st, 0, sizeof *st);
+    st->now = 1795851600;
+    st->temp = g_fstat_nosensor ? UI_STAT_NONE : 58;
+    st->load = 234;
+    fake_wave(&st->temp_h, UI_STAT_N, 52, 8, 90, 0);
+    fake_wave(&st->load_h, UI_STAT_N, 120, 260, 40, 5);
+    st->mem_total = 84ull << 20;
+    st->mem_used = 61ull << 20;
+    st->heap_total = 160ll << 20;
+    st->heap_free = 42ll << 20;
+    fake_wave(&st->mem_h, UI_STAT_N, 690, 50, 120, 0);
+    fake_wave(&st->heap_h, UI_STAT_N, 680, 60, 150, 30);
+    st->n_disks = 2;
+    st->disk[0] = (ui_stat_disk_t){ .name = "sda", .what = "WDC WD10PURZ", .pool = 1, .size = 996000000000ull,
+                                    .used = 911000000000ull, .health = UI_SMART_GOOD, .temp = 38 };
+    st->disk[1] = (ui_stat_disk_t){ .name = "sdb", .what = "SanDisk Ultra", .usb = 1, .size = 15400000000ull,
+                                    .used = 14200000000ull, .health = -1, .temp = -1 };
+    fake_wave(&st->disk[0].wr, UI_STAT_N, 240, 80, 30, 0);
+    fake_wave(&st->disk[0].rd, UI_STAT_N, 0, 40, 100, 0);
+    fake_wave(&st->disk[1].wr, 120, 0, 900, 60, 0);
+    fake_wave(&st->disk[1].rd, 120, 0, 100, 60, 10);
+    st->n_ifs = 1;
+    st->ifs[0] = (ui_stat_if_t){ .name = "eth0", .rx = 2300000, .tx = 150000 };
+    fake_wave(&st->ifs[0].rx_h, UI_STAT_N, 15000, 6000, 50, 0);
+    fake_wave(&st->ifs[0].tx_h, UI_STAT_N, 600, 1600, 80, 20);
+    fake_wave(&st->in_h, UI_STAT_N, 4200, 900, 60, 0);
+    st->n_targets = 2;
+    st->target[0] = (ui_stat_target_t){ .id = "sata", .state = "recording", .oldest = st->now - (12 * 86400 + 4 * 3600),
+                                         .rate = 262000, .chunks = 1900, .used = 1834 };
+    st->target[1] = (ui_stat_target_t){ .id = "usb", .state = "waiting for disk" };
+    fake_wave(&st->target[0].rate_h, UI_STAT_N, 1900, 500, 60, 0);
+    st->rec_rate = 262000;
+    st->img_ready = 1;
+    st->img_used = 734ull << 20;
+    st->img_limit = 18ull << 30;
+    st->img_count = 4210;
+    fake_wave(&st->rec_h, UI_STAT_N, 1900, 500, 60, 0);
+    st->dec_open = 3;
+    st->dec_max = 4;
+    fake_wave(&st->dec_h, UI_STAT_N, 2, 2, 150, 0);
+    st->alarms = 0;
+    st->alarm_h.n = UI_STAT_N;
+    for (int i = 200; i < 230; ++i) st->alarm_h.v[i] = 1;
+    st->uptime = 3 * 86400 + 4 * 3600 + 5 * 60;
+    st->running = 86400 + 2 * 3600;
+    st->n_shares = 2;
+    st->share[0] = (ui_stat_share_t){ .name = "backup", .mounted = 1, .size = 500000000000ull, .used = 380000000000ull };
+    st->share[1] = (ui_stat_share_t){ .name = "archive" };
+    st->share_h.n = UI_STAT_N;
+    for (int i = 0; i < UI_STAT_N; ++i) st->share_h.v[i] = i < 250 ? 2 : 1;
+    st->p2p_set = 2;
+    st->p2p_up = 1;
+    return 0;
+}
+
+/* The real sampler (ui_status_bridge.c) on this host's /proc: a sample
+ * within a moment, the rings as long as there are samples, and a clean
+ * stop. Its figures are the host's; only their shape is checked here. */
+static void test_status_sampler(void)
+{
+    ui_status_t *st = malloc(sizeof *st);
+    if (!st) return;
+    CHECK(ui_status_get(st) == -1, "no sample before the sampler runs");
+    ui_status_start();
+    int ok = -1;
+    for (int i = 0; i < 50 && ok; ++i) {
+        usleep(100 * 1000);
+        ok = ui_status_get(st);
+    }
+    CHECK(ok == 0 && st->mem_total > st->mem_used && st->mem_used > 0 && st->load_h.n >= 1 &&
+              st->load_h.n <= UI_STAT_N && st->mem_h.n == st->load_h.n && st->dec_max == 16 &&
+              st->heap_total == 160ll << 20 && st->running >= 0,
+          "a sample: RAM %llu of %llu, %d samples, decoders of %d", st->mem_used, st->mem_total, st->load_h.n,
+          st->dec_max);
+    ui_status_stop();
+    free(st);
 }
 
 /* ---- display, clock and mouse ------------------------------------------------------------ */
@@ -474,10 +845,176 @@ static int fake_disc_assign_manual(const ui_manual_t *mm, int channel, const cha
     return id;
 }
 
+/* Editing a camera in the add window: the core's own edit, at once (as
+ * the job would, on its thread), the last call kept. */
+static ui_manual_t g_de_manual;
+static int         g_de_ch, g_de_keep, g_de_n;
+static char        g_de_name[32];
+
+static int fake_disc_edit_manual(const ui_manual_t *mm, int channel, const char *name, char *err, size_t cap)
+{
+    (void)err;
+    (void)cap;
+    disc_manual_t d;
+    memset(&d, 0, sizeof d);
+    memset(&g_de_manual, 0, sizeof g_de_manual);
+    if (mm) {
+        g_de_manual = *mm;
+        d.kind = (disc_manual_kind_t)mm->kind;
+        snprintf(d.host, sizeof d.host, "%s", mm->host);
+        d.port = mm->port;
+        snprintf(d.user, sizeof d.user, "%s", mm->user);
+        snprintf(d.pass, sizeof d.pass, "%s", mm->pass);
+        d.dev_channel = mm->dev_channel;
+        snprintf(d.main_path, sizeof d.main_path, "%s", mm->main_path);
+        snprintf(d.sub_path, sizeof d.sub_path, "%s", mm->sub_path);
+        d.stored = mm->stored;
+    }
+    g_de_ch = channel;
+    g_de_keep = !mm;
+    ++g_de_n;
+    snprintf(g_de_name, sizeof g_de_name, "%s", name);
+    char msg[96];
+    disc_rc_t rc = disc_edit_camera(mm ? &d : NULL, channel, name, msg, sizeof msg);
+    int id = fake_job_new(UI_JOB_ASSIGN, 0);
+    ui_disc_res_t *r = &g_dj.r[0];
+    r->done = 1;
+    r->ok = rc == DISC_OK;
+    r->channel = channel;
+    if (!r->ok) snprintf(r->error, sizeof r->error, "invalid");
+    snprintf(r->msg, sizeof r->msg, "%s", r->ok ? "saved" : msg);
+    g_dj.n = 1;
+    return id;
+}
+
+/* ---- Channels' Diag and Preview: the model's workers, faked ------------------------------ */
+
+static uint32_t g_ms;
+static uint32_t scene(double u, double v, int seed);
+
+/* Diag: a probe a fake second from the start, the round trips made up
+ * (every 23rd lost); `g_fd_tcp`: as a build without ICMP. */
+static int      g_fd_on = -1, g_fd_stops, g_fd_tcp;
+static uint32_t g_fd_t0;
+
+static int32_t fd_rtt(int i) { return i % 23 == 11 ? -1 : 1200 + (i * 37 % 9) * 150 + (i % 17 == 5 ? 6000 : 0); }
+
+static int fake_diag_start(int ch, char *err, size_t cap)
+{
+    (void)err;
+    (void)cap;
+    g_fd_on = ch;
+    g_fd_t0 = g_ms;
+    return 0;
+}
+
+static void fake_diag_get(ui_diag_t *o)
+{
+    memset(o, 0, sizeof *o);
+    o->min_us = o->avg_us = o->max_us = o->jitter_us = -1;
+    if (g_fd_on < 0) return;
+    o->running = 1;
+    snprintf(o->target, sizeof o->target, "192.168.1.%d", 10 + g_fd_on);
+    if (g_fd_tcp) {
+        snprintf(o->method, sizeof o->method, "TCP connect to port 554");
+        snprintf(o->note, sizeof o->note, "no ICMP socket here (Operation not permitted; raw: Operation not permitted)");
+    } else {
+        snprintf(o->method, sizeof o->method, "ICMP echo");
+    }
+    int n = (int)((g_ms - g_fd_t0) / 1000);
+    link_ring_t r;
+    link_ring_init(&r);
+    for (int i = 0; i < n; ++i) link_ring_add(&r, fd_rtt(i));
+    link_sum_t sum;
+    link_ring_sum(&r, &sum);
+    o->sent = sum.sent;
+    o->lost = sum.lost;
+    o->min_us = sum.min_us;
+    o->avg_us = sum.avg_us;
+    o->max_us = sum.max_us;
+    o->jitter_us = sum.jitter_us;
+    o->loss_permille = sum.loss_permille;
+    o->n = link_ring_get(&r, o->rtt_us, UI_DIAG_HIST);
+    if (n && fd_rtt(n - 1) < 0) snprintf(o->error, sizeof o->error, "no answer in 1000 ms");
+    o->gen = (unsigned)n + 1;
+}
+
+static void fake_diag_stop(void)
+{
+    if (g_fd_on >= 0) ++g_fd_stops;
+    g_fd_on = -1;
+}
+
+/* Preview: the first picture 300 ms after the start, a new one every
+ * 500 ms (the scene, moving); 192.168.1.22 refuses the password. */
+static int      g_fp_on, g_fp_stops, g_fp_w, g_fp_h;
+static char     g_fp_key[24], g_fp_user[64], g_fp_pass[64];
+static uint32_t g_fp_t0;
+
+static int fake_preview_start(const char *key, const char *user, const char *pass, int max_w, int max_h, char *err,
+                              size_t cap)
+{
+    (void)err;
+    (void)cap;
+    g_fp_on = 1;
+    g_fp_t0 = g_ms;
+    g_fp_w = max_w;
+    g_fp_h = max_h;
+    snprintf(g_fp_key, sizeof g_fp_key, "%s", key);
+    snprintf(g_fp_user, sizeof g_fp_user, "%s", user);
+    snprintf(g_fp_pass, sizeof g_fp_pass, "%s", pass);
+    return 0;
+}
+
+static int fake_preview_get(ui_preview_t *st, unsigned have, uint32_t *px, size_t cap)
+{
+    memset(st, 0, sizeof *st);
+    if (!g_fp_on) return 0;
+    uint32_t t = g_ms - g_fp_t0;
+    int refused = !strcmp(g_fp_key, "00:12:31:00:00:22");
+    if (t < 300) {
+        st->state = UI_PREVIEW_WAIT;
+        snprintf(st->msg, sizeof st->msg, "asking for its %s snapshot", refused ? "NETIP" : "ONVIF");
+        return 0;
+    }
+    if (refused) {
+        st->state = UI_PREVIEW_FAILED;
+        snprintf(st->how, sizeof st->how, "NETIP snapshot");
+        snprintf(st->msg, sizeof st->msg, "the user or password was refused");
+        return 0;
+    }
+    st->state = UI_PREVIEW_LIVE;
+    snprintf(st->how, sizeof st->how, "ONVIF snapshot");
+    st->frames = 1 + (t - 300) / 500;
+    st->gen = st->frames;
+    /* 16:9 in the box */
+    st->w = g_fp_w;
+    st->h = g_fp_w * 9 / 16;
+    if (st->h > g_fp_h) st->h = g_fp_h, st->w = g_fp_h * 16 / 9;
+    if (st->gen == have || (size_t)st->w * (size_t)st->h > cap) return 0;
+    for (int y = 0; y < st->h; ++y)
+        for (int x = 0; x < st->w; ++x)
+            px[y * st->w + x] = scene((x + st->frames * 4.0) / st->w, (double)y / st->h, 3);
+    return 1;
+}
+
+static void fake_preview_stop(void)
+{
+    if (g_fp_on) ++g_fp_stops;
+    g_fp_on = 0;
+}
+
 static void fake_discovery(ui_model_t *m)
 {
+    m->diag_start = fake_diag_start;
+    m->diag_get = fake_diag_get;
+    m->diag_stop = fake_diag_stop;
+    m->preview_start = fake_preview_start;
+    m->preview_get = fake_preview_get;
+    m->preview_stop = fake_preview_stop;
     m->disc_test = fake_disc_test;
     m->disc_assign_manual = fake_disc_assign_manual;
+    m->disc_edit_manual = fake_disc_edit_manual;
     m->disc_scan = fake_disc_scan;
     m->disc_stop = fake_disc_stop;
     m->disc_gen = NULL;                 /* the fakes change under it: read on every poll of a search */
@@ -489,7 +1026,6 @@ static void fake_discovery(ui_model_t *m)
 }
 
 static uint32_t g_fb[W * H];
-static uint32_t g_ms;
 static int      g_mouse[2];             /* pipe: test -> evdev reader */
 static int      g_px = W / 2, g_py = H / 2;
 static const char *g_out;
@@ -571,10 +1107,32 @@ static uint32_t scene(double u, double v, int seed)
     return (uint32_t)r << 16 | (uint32_t)g << 8 | (uint32_t)b;
 }
 
+/* Where tile t's point x, y shows, as u, v of its picture, under the
+ * platform's zoom for decoder `ch` (what the tile shows at 1x, a part of
+ * it enlarged over the tile, as hal_display_set_zoom does it). */
+static void zoomed_uv(int ch, int x, int y, int tx, int ty, int tw, int th, double *u, double *v)
+{
+    *u = (double)(x - tx) / tw;
+    *v = (double)(y - ty) / th;
+    const vg_rect_t *z = ch >= 0 && ch < 16 ? &g_hzoom[ch] : NULL;
+    if (!z || z->w <= 0) return;
+    *u = (z->x + *u * z->w) / 65536.0;
+    *v = (z->y + *v * z->h) / 65536.0;
+}
+
 /* The picture behind a hole pixel: the tile it is in (the rectangles
  * handed to show_tiles), else the whole screen's. */
 static uint32_t video_at(int x, int y)
 {
+    double u, v;
+    /* Playback: its decoders' tiles, a picture where one is fed. */
+    for (int i = 0; ui_play_is_open() && i < 4; ++i) {
+        const vg_rect_t *t = &g_htile[i];
+        if (t->w && x >= t->x && x < t->x + t->w && y >= t->y && y < t->y + t->h) {
+            zoomed_uv(i, x, y, t->x, t->y, t->w, t->h, &u, &v);
+            return __atomic_load_n(&g_fdec[i].open, __ATOMIC_SEQ_CST) ? scene(u, v, i + 3) : 0x000000;
+        }
+    }
     for (int i = 0; i < UI_MAX_CHANNELS; ++i) {
         const ui_rect_t *t = &g_tiles[i];
         if (t->w && x >= t->x && x < t->x + t->w && y >= t->y && y < t->y + t->h) {
@@ -583,16 +1141,151 @@ static uint32_t video_at(int x, int y)
             /* A picture only where the camera's video is decoded (or
              * everywhere, to judge the text over a picture). */
             if (!g_video_all && (st.status != UI_CH_LIVE || st.no_decoder)) return 0x000000;
-            return scene((double)(x - t->x) / t->w, (double)(y - t->y) / t->h, i);
+            zoomed_uv(i, x, y, t->x, t->y, t->w, t->h, &u, &v);
+            return scene(u, v, i);
         }
     }
     return scene((double)x / W, (double)y / H, 0);
+}
+
+/* --lint (with --shots): what each screenshot shows clipped or on top of
+ * other text, on stderr: a label whose text does not fit it, a widget
+ * cut off by a container that does not scroll that way, or two texts
+ * over each other. For looking at the UI's sizes (display.ui_scale), not
+ * a test: some are meant (a long name cut with dots). */
+static int g_lint;
+
+static int lint_kind(lv_obj_t *o)
+{
+    static const lv_obj_class_t *const k[] = { &lv_label_class, &lv_image_class, &lv_button_class,
+                                               &lv_textarea_class, &lv_dropdown_class, &lv_switch_class,
+                                               &lv_slider_class };
+    for (size_t i = 0; i < sizeof k / sizeof k[0]; ++i)
+        if (lv_obj_check_type(o, k[i])) return 1;
+    return 0;
+}
+
+static void lint_name(lv_obj_t *o, char *buf, size_t cap)
+{
+    lv_obj_t *l = lv_obj_check_type(o, &lv_label_class) ? o : NULL;
+    for (uint32_t i = 0; !l && i < lv_obj_get_child_count(o); ++i)
+        if (lv_obj_check_type(lv_obj_get_child(o, (int32_t)i), &lv_label_class)) l = lv_obj_get_child(o, (int32_t)i);
+    const char *t = l ? lv_label_get_text(l) : "";
+    snprintf(buf, cap, "%s '%.40s'", lv_obj_check_type(o, &lv_label_class) ? "label" : lv_obj_check_type(o, &lv_image_class) ? "image" : "widget", t ? t : "");
+    for (char *c = buf; *c; ++c)
+        if (*c == '\n') *c = ' ';
+}
+
+/* The text's own area in label `l` (left, centred or right in it). */
+static int lint_text_area(lv_obj_t *l, lv_area_t *a, int32_t *tw, int32_t *th)
+{
+    const char *t = lv_label_get_text(l);
+    if (!t || !*t) return 0;
+    const lv_font_t *f = lv_obj_get_style_text_font(l, LV_PART_MAIN);
+    lv_point_t sz;
+    int wrap = lv_label_get_long_mode(l) == LV_LABEL_LONG_WRAP;
+    lv_area_t c;
+    lv_obj_get_content_coords(l, &c);
+    lv_text_get_size(&sz, t, f, lv_obj_get_style_text_letter_space(l, 0), lv_obj_get_style_text_line_space(l, 0),
+                     wrap ? lv_area_get_width(&c) : LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    *tw = sz.x;
+    *th = sz.y;
+    *a = c;
+    int32_t w = LV_MIN(sz.x, lv_area_get_width(&c));
+    lv_text_align_t al = lv_obj_get_style_text_align(l, 0);
+    if (al == LV_TEXT_ALIGN_CENTER) a->x1 += (lv_area_get_width(&c) - w) / 2;
+    else if (al == LV_TEXT_ALIGN_RIGHT) a->x1 = c.x2 + 1 - w;
+    a->x2 = a->x1 + w - 1;
+    a->y2 = a->y1 + LV_MIN(sz.y, lv_area_get_height(&c)) - 1;
+    return 1;
+}
+
+#define LINT_LABELS 1024
+static lv_obj_t *g_lint_l[LINT_LABELS];
+static lv_area_t g_lint_a[LINT_LABELS];
+static int       g_lint_n;
+
+static void lint_obj(const char *shot_name, lv_obj_t *o)
+{
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i) lint_obj(shot_name, lv_obj_get_child(o, (int32_t)i));
+    if (!lint_kind(o) || !lv_obj_is_visible(o) || lv_obj_get_width(o) <= 0) return;
+    char nm[96];
+    lv_area_t a;
+    lv_obj_get_coords(o, &a);
+    if (lv_obj_check_type(o, &lv_label_class)) {
+        lv_area_t ta;
+        int32_t tw, th;
+        if (lint_text_area(o, &ta, &tw, &th)) {
+            int32_t cw = lv_obj_get_content_width(o), ch = lv_obj_get_content_height(o);
+            lv_label_long_mode_t m = lv_label_get_long_mode(o);
+            lint_name(o, nm, sizeof nm);
+            if (m != LV_LABEL_LONG_WRAP && tw > cw + 1)
+                fprintf(stderr, "LINT %s: %s cut: text %d px wide in %d\n", shot_name, nm, (int)tw, (int)cw);
+            else if (m == LV_LABEL_LONG_WRAP && th > ch + 1)
+                fprintf(stderr, "LINT %s: %s cut: text %d px high in %d\n", shot_name, nm, (int)th, (int)ch);
+            if (g_lint_n < LINT_LABELS) {
+                g_lint_l[g_lint_n] = o;
+                g_lint_a[g_lint_n++] = ta;
+            }
+        }
+    }
+    /* Cut off by an ancestor that does not scroll that way. */
+    for (lv_obj_t *p = lv_obj_get_parent(o); p && lv_obj_get_parent(p); p = lv_obj_get_parent(p)) {
+        if (lv_obj_has_flag(p, LV_OBJ_FLAG_OVERFLOW_VISIBLE)) continue;
+        lv_area_t pa;
+        lv_obj_get_coords(p, &pa);
+        int scroll = lv_obj_has_flag(p, LV_OBJ_FLAG_SCROLLABLE);
+        lv_dir_t dir = lv_obj_get_scroll_dir(p);
+        int hor = (a.x1 < pa.x1 - 1 || a.x2 > pa.x2 + 1) && !(scroll && (dir & LV_DIR_HOR));
+        int ver = (a.y1 < pa.y1 - 1 || a.y2 > pa.y2 + 1) && !(scroll && (dir & LV_DIR_VER));
+        if (hor || ver) {
+            lint_name(o, nm, sizeof nm);
+            fprintf(stderr, "LINT %s: %s at %d,%d %dx%d cut by its container (%d,%d %dx%d)%s%s\n", shot_name, nm,
+                    (int)a.x1, (int)a.y1, (int)lv_area_get_width(&a), (int)lv_area_get_height(&a), (int)pa.x1,
+                    (int)pa.y1, (int)lv_area_get_width(&pa), (int)lv_area_get_height(&pa), hor ? " sideways" : "",
+                    ver ? " vertically" : "");
+            break;
+        }
+    }
+    if (a.x1 < 0 || a.y1 < 0 || a.x2 >= W || a.y2 >= H) {
+        lint_name(o, nm, sizeof nm);
+        fprintf(stderr, "LINT %s: %s off the screen at %d,%d %dx%d\n", shot_name, nm, (int)a.x1, (int)a.y1,
+                (int)lv_area_get_width(&a), (int)lv_area_get_height(&a));
+    }
+}
+
+static int lint_related(lv_obj_t *a, lv_obj_t *b)
+{
+    for (lv_obj_t *p = a; p; p = lv_obj_get_parent(p))
+        if (p == b) return 1;
+    for (lv_obj_t *p = b; p; p = lv_obj_get_parent(p))
+        if (p == a) return 1;
+    return 0;
+}
+
+static void lint(const char *shot_name)
+{
+    g_lint_n = 0;
+    lint_obj(shot_name, lv_screen_active());
+    lint_obj(shot_name, lv_layer_top());
+    for (int i = 0; i < g_lint_n; ++i)
+        for (int j = i + 1; j < g_lint_n; ++j) {
+            const lv_area_t *p = &g_lint_a[i], *q = &g_lint_a[j];
+            int32_t w = LV_MIN(p->x2, q->x2) - LV_MAX(p->x1, q->x1) + 1;
+            int32_t h = LV_MIN(p->y2, q->y2) - LV_MAX(p->y1, q->y1) + 1;
+            if (w < 3 || h < 3 || lint_related(g_lint_l[i], g_lint_l[j])) continue;
+            char a[96], b[96];
+            lint_name(g_lint_l[i], a, sizeof a);
+            lint_name(g_lint_l[j], b, sizeof b);
+            fprintf(stderr, "LINT %s: %s over %s\n", shot_name, a, b);
+        }
 }
 
 static void shot(const char *name)
 {
     run(400);                           /* animations end, timers settle */
     lv_refr_now(NULL);
+    if (g_lint) lint(name);
     char path[512];
     snprintf(path, sizeof path, "%s/%s.ppm", g_out, name);
     FILE *f = fopen(path, "wb");
@@ -642,7 +1335,73 @@ static void fm_status(ui_net_status_t *st, int wifi)
     snprintf(st->dns1, sizeof st->dns1, "192.168.1.1");
     st->mtu = 1500;
 }
-static void fm_eth_get(ui_net_cfg_t *c, ui_net_status_t *st) { *c = g_mg_eth; fm_status(st, 0); }
+/* IP aliases: one of the user's and one of VNIC's (a camera at
+ * 192.168.0.10), both in force. */
+static ui_alias_t g_mg_al[16] = { { "eth0", "10.10.0.250/24", 0, 1 }, { "eth0", "192.168.0.250/24", 1, 1 } };
+static int        g_mg_al_n = 2, g_mg_vnic = 1, g_mg_al_saves;
+static int  fm_aliases_get(int *vnic, ui_alias_t *out, int max)
+{
+    if (vnic) *vnic = g_mg_vnic;
+    int n = g_mg_al_n < max ? g_mg_al_n : max;
+    memcpy(out, g_mg_al, (size_t)n * sizeof *out);
+    return n;
+}
+static int  fm_alias_check(const char *ifname, const char *cidr, const ui_alias_t *list, int n, char *err, size_t cap)
+{
+    (void)ifname;
+    if (!strchr(cidr, '/') || cidr[0] == '/') {
+        snprintf(err, cap, "an address and its prefix: 192.168.1.250/24");
+        return UI_MGMT_EINVAL;
+    }
+    size_t l = strcspn(cidr, "/");
+    for (int i = 0; i < n; ++i)
+        if (!strncmp(list[i].address, cidr, l) && list[i].address[l] == '/') {
+            snprintf(err, cap, "listed already%s", list[i].is_auto ? " (VNIC's)" : "");
+            return UI_MGMT_EINVAL;
+        }
+    if (!strncmp(cidr, "192.168.1.20/", 13)) {
+        snprintf(err, cap, "192.168.1.20 is eth0's own address");
+        return UI_MGMT_EINVAL;
+    }
+    return 0;
+}
+static int  fm_aliases_set(int vnic, const ui_alias_t *list, int n, char *err, size_t cap)
+{
+    (void)err;
+    (void)cap;
+    ui_alias_t keep[16];
+    int k = 0;
+    for (int i = 0; vnic && i < g_mg_al_n; ++i)
+        if (g_mg_al[i].is_auto) keep[k++] = g_mg_al[i];
+    for (int i = 0; i < n && k < 16; ++i)
+        if (!list[i].is_auto) {
+            keep[k] = list[i];
+            keep[k++].applied = 0;          /* applied at the next look */
+        }
+    memcpy(g_mg_al, keep, sizeof keep);
+    g_mg_al_n = k;
+    g_mg_vnic = vnic;
+    ++g_mg_al_saves;
+    return 0;
+}
+static void fm_addrs(ui_net_status_t *st, const char *ifname)
+{
+    st->n_addrs = 0;
+    snprintf(st->addrs[st->n_addrs++].address, sizeof st->addrs[0].address, "%s/24", st->address);
+    for (int i = 0; i < g_mg_al_n && st->n_addrs < 8; ++i)
+        if (g_mg_al[i].applied && !strcmp(g_mg_al[i].ifname, ifname)) {
+            ui_addr_t *a = &st->addrs[st->n_addrs++];
+            snprintf(a->address, sizeof a->address, "%s", g_mg_al[i].address);
+            a->alias = 1;
+            a->is_auto = g_mg_al[i].is_auto;
+        }
+}
+static void fm_eth_get(ui_net_cfg_t *c, ui_net_status_t *st)
+{
+    *c = g_mg_eth;
+    fm_status(st, 0);
+    fm_addrs(st, "eth0");
+}
 static int  fm_eth_apply(const ui_net_cfg_t *c, char *field, size_t fcap, char *err, size_t cap)
 {
     if (!c->dhcp && strcmp(c->netmask, "255.255.255.0") && strcmp(c->netmask, "255.255.0.0")) {
@@ -665,6 +1424,7 @@ static void fm_wifi_get(ui_wifi_t *w, ui_net_status_t *st)
 {
     memset(w, 0, sizeof *w);
     fm_status(st, 1);
+    fm_addrs(st, "wlan0");
     if (!g_mg_wifi) return;
     w->n_adapters = 1;
     ui_radio_t *a = &w->adapters[0];
@@ -727,23 +1487,99 @@ static int  fm_lte_profile(const char *profile, char *msg, size_t cap)
     snprintf(msg, cap, "wlandev is %s: the modem starts at the next boot", profile);
     return 0;
 }
-static void fm_services(ui_svc_t *d, ui_svc_t *m, ui_svc_t *a, ui_svc_t *n)
+static void fm_services(ui_svc_t *d, ui_svc_t *m, ui_svc_t *a)
 {
     *d = (ui_svc_t){ .last = 1795702800, .ok = 1, .result = "updated: good 203.0.113.7" };
     *m = (ui_svc_t){ 0 };
     *a = (ui_svc_t){ .last = 1795703400, .ok = 1, .result = "sent" };
-    *n = (ui_svc_t){ 0 };
 }
 static int  fm_job_start(void) { return ++g_mg_jobs; }
-static int  fm_nas_support(const char *type, char *why, size_t cap)
+/* The last share tested, and the saved name it was opened from. */
+static ui_nas_t g_mg_nas_tested;
+static char     g_mg_nas_stored[24];
+static int  fm_nas_test(const ui_nas_t *n, const char *stored)
 {
-    if (!strcmp(type, "nfs")) {
-        snprintf(why, cap, "the kernel has NFS without version 3: it needs CONFIG_NFS_V3");
+    g_mg_nas_tested = *n;
+    snprintf(g_mg_nas_stored, sizeof g_mg_nas_stored, "%s", stored ? stored : "");
+    return ++g_mg_jobs;
+}
+/* A kernel with SMB and NFS 4, without NFS 3. */
+static int  fm_nas_support(const char *type, int v, char *why, size_t cap)
+{
+    if (!strcmp(type, "nfs") && v == 3) {
+        snprintf(why, cap, "No NFSv3 in this kernel (CONFIG_NFS_V3)");
         return 0;
     }
     return 1;
 }
-static int  fm_nas_mounted(void) { return 0; }
+/* P2P: camex on the image unless g_mg_p2p_none; "office..." connected
+ * with two mesh peers, "lab" refused by its server, the others connecting. */
+static int g_mg_p2p_none;
+static int fm_p2p_available(char *path, size_t cap)
+{
+    snprintf(path, cap, "%s", g_mg_p2p_none ? "" : "/usr/bin/camex");
+    return !g_mg_p2p_none;
+}
+static int fm_p2p_states(ui_p2p_state_t *o, int max)
+{
+    static vigil_config_t c;
+    config_get(&c);
+    int n = 0;
+    for (int i = 0; i < c.n_p2ps && n < max; ++i, ++n) {
+        ui_p2p_state_t *x = &o[n];
+        memset(x, 0, sizeof *x);
+        snprintf(x->name, sizeof x->name, "%s", c.p2p[i].name);
+        if (!c.p2p[i].enabled) {
+            x->state = UI_P2P_OFF;
+        } else if (g_mg_p2p_none) {
+            x->state = UI_P2P_UNAVAILABLE;
+            snprintf(x->message, sizeof x->message, "camex is not on this image");
+        } else if (strstr(c.p2p[i].name, "office")) {
+            x->state = UI_P2P_CONNECTED;
+            snprintf(x->iface, sizeof x->iface, "tun0");
+            snprintf(x->address, sizeof x->address, "10.151.232.12/16");
+            snprintf(x->client_id, sizeof x->client_id, "%s", c.p2p[i].client_id[0] ? c.p2p[i].client_id
+                                                                                       : "9C6B004CE02D");
+            x->n_peers = 2;
+            x->n_direct = 1;
+            snprintf(x->peers[0], sizeof x->peers[0], "CAM-b");
+            x->direct[0] = 1;
+            snprintf(x->peers[1], sizeof x->peers[1], "CAM-c");
+        } else if (!strcmp(c.p2p[i].name, "lab")) {
+            x->state = UI_P2P_ERROR;
+            x->retry_in = 8;
+            x->restarts = 3;
+            snprintf(x->message, sizeof x->message, "Server %s:%d does not know this network (or is not the real "
+                     "server)", c.p2p[i].server, c.p2p[i].port);
+        } else {
+            x->state = UI_P2P_CONNECTING;
+        }
+    }
+    return n;
+}
+/* The office shares mounted; an NFS one's server does not answer; the
+ * others not tried yet. */
+static int  fm_nas_states(ui_nas_state_t *o, int max)
+{
+    static vigil_config_t c;
+    config_get(&c);
+    int n = 0;
+    for (int i = 0; i < c.n_nas && n < max; ++i, ++n) {
+        memset(&o[n], 0, sizeof o[n]);
+        snprintf(o[n].name, sizeof o[n].name, "%s", c.nas[i].name);
+        snprintf(o[n].mount, sizeof o[n].mount, "/mnt/nas/%s", c.nas[i].name);
+        if (!strncmp(c.nas[i].name, "office", 6)) {
+            o[n].mounted = o[n].ok = 1;
+            o[n].last = 1795702800;
+            snprintf(o[n].proto, sizeof o[n].proto, "SMB 2.1");
+        } else if (!strcmp(c.nas[i].type, "nfs")) {
+            o[n].last = 1795702800;
+            snprintf(o[n].result, sizeof o[n].result, "cannot mount %s:%s: the server did not answer",
+                     c.nas[i].server, c.nas[i].share);
+        }
+    }
+    return n;
+}
 static int  fm_curl(void) { return 1; }
 static int  g_mg_move_failed;           /* the API's last move failed */
 static void fm_listening(int server, ui_listen_t *out)
@@ -773,10 +1609,11 @@ static int  fm_disks(ui_disk_t *o, int max)
     static const ui_disk_t d[] = {
         { .name = "sda", .size = 1000204886016ull, .model = "WDC WD10PURZ" },
         { .name = "sda1", .parent = "sda", .is_part = 1, .size = 1000203837440ull, .fs = "exfat",
-          .mnt = "/mnt/sda1", .total = 1000170000000ull, .avail = 612400000000ull, .state = "recording" },
+          .mnt = "/mnt/sda1", .total = 1000170000000ull, .avail = 612400000000ull, .state = "recording",
+          .uuid = "4C2A-11F0" },
         { .name = "sdb", .size = 31914983424ull, .model = "SanDisk Ultra", .removable = 1 },
         { .name = "sdb1", .parent = "sdb", .is_part = 1, .size = 31913934848ull, .fs = "vfat",
-          .state = "not mounted" },
+          .state = "not mounted", .uuid = "7E1D-0A3B", .usb = 1 },
     };
     int n = (int)(sizeof d / sizeof d[0]);
     if (n > max) n = max;
@@ -1159,6 +1996,447 @@ static int fa_power(int reboot)
     return 0;
 }
 
+/* ---- Backup: recordings, destinations and jobs made up ------------------------------------ */
+
+#define FB_DAY  1795651200ull           /* 2026-11-26 00:00 UTC, the fake clock's day */
+#define FB_US(s) ((unsigned long long)(s) * 1000000ull)
+
+static int           g_fb_avail = 1;
+static ui_bak_job_t  g_fb_jobs[UI_BAK_JOBS];
+static int           g_fb_n;
+static unsigned      g_fb_next = 1;
+static ui_bak_file_t g_fb_files[8];
+static int           g_fb_nfiles;
+static ui_bak_req_t  g_fb_last;
+static ui_bak_row_t  g_fb_rows[64];
+static int           g_fb_ejects, g_fb_cancels;
+
+static int fb_available(void) { return g_fb_avail; }
+
+static int fb_days(unsigned cams, int stream, int y, int m, uint32_t *mask)
+{
+    (void)stream;
+    *mask = y == 2026 && m == 11 && (cams & 3) ? 0x3F80000u : 0;    /* the 20th to the 26th */
+    return 0;
+}
+
+static int fb_add(ui_bak_row_t *out, int n, int max, int cam, unsigned long long a, unsigned long long b,
+                  unsigned long long from, unsigned long long to, double bps, unsigned ev)
+{
+    if (a < from) a = from;
+    if (b > to) b = to;
+    if (b <= a || n >= max) return n;
+    out[n] = (ui_bak_row_t){ cam, 0, a, b, (unsigned long long)((double)(b - a) / 1e6 * bps), ev };
+    return n + 1;
+}
+
+static int fb_search(unsigned cams, int stream, unsigned long long from, unsigned long long to, unsigned events,
+                     ui_bak_row_t *out, int max)
+{
+    (void)stream;
+    int n = 0;
+    if (events) {
+        if (cams & 1) n = fb_add(out, n, max, 1, FB_US(FB_DAY + 14 * 3600 + 3 * 60 + 5), FB_US(FB_DAY + 14 * 3600 + 3 * 60 + 27),
+                                 from, to, 320000, 1u << 1);
+        if (cams & 2) n = fb_add(out, n, max, 2, FB_US(FB_DAY + 11 * 3600 + 47 * 60), FB_US(FB_DAY + 11 * 3600 + 47 * 60 + 41),
+                                 from, to, 250000, (1u << 2) | (1u << 4));
+        return n;
+    }
+    if (cams & 1) {
+        n = fb_add(out, n, max, 1, FB_US(FB_DAY + 14 * 3600 + 5), FB_US(FB_DAY + 14 * 3600 + 12 * 60 + 44), from, to,
+                   320000, 0);
+        n = fb_add(out, n, max, 1, FB_US(FB_DAY + 14 * 3600 + 20 * 60), FB_US(FB_DAY + 14 * 3600 + 32 * 60), from, to,
+                   320000, 0);
+    }
+    if (cams & 2) {
+        for (int d = 6; d >= 1; --d)
+            n = fb_add(out, n, max, 2, FB_US(FB_DAY - d * 86400ull), FB_US(FB_DAY - (d - 1) * 86400ull), from, to,
+                       250000, 0);
+        n = fb_add(out, n, max, 2, FB_US(FB_DAY + 9 * 3600), FB_US(FB_DAY + 14 * 3600 + 32 * 60 + 5), from, to,
+                   250000, 0);
+    }
+    return n;
+}
+
+static int fb_dests(ui_bak_dest_t *o, int max)
+{
+    static const ui_bak_dest_t d[] = {
+        { "sdb1", "SanDisk Ultra sdb1", "vfat", 31900000000ull, 14200000000ull, 1, 0, 1, "" },
+        { "nas:office", "office (10.0.0.5:bak)", "smb", 2000000000000ull, 1100000000000ull, 0, 0, 1, "" },
+        { "sda1", "WDC WD10PURZ sda1", "exfat", 1000170000000ull, 612400000000ull, 1, 1, 1,
+          "the recording disk: a backup takes room from video" },
+    };
+    int n = (int)(sizeof d / sizeof d[0]);
+    if (n > max) n = max;
+    memcpy(o, d, (size_t)n * sizeof *o);
+    return n;
+}
+
+static int fb_start(const ui_bak_req_t *r, char *err, size_t cap)
+{
+    if (r->n < 1) {
+        snprintf(err, cap, "nothing chosen");
+        return -1;
+    }
+    g_fb_last = *r;
+    int n = r->n < 64 ? r->n : 64;
+    memcpy(g_fb_rows, r->rows, (size_t)n * sizeof *g_fb_rows);
+    g_fb_last.rows = g_fb_rows;
+    if (g_fb_n == UI_BAK_JOBS) --g_fb_n;
+    memmove(&g_fb_jobs[1], &g_fb_jobs[0], (size_t)g_fb_n * sizeof g_fb_jobs[0]);
+    g_fb_n++;
+    ui_bak_job_t *j = &g_fb_jobs[0];
+    memset(j, 0, sizeof *j);
+    j->id = g_fb_next++;
+    j->state = UI_BAK_RUNNING;
+    j->planned = 1;
+    snprintf(j->dest, sizeof j->dest, "%s", r->dest);
+    snprintf(j->label, sizeof j->label, "%s", !strcmp(r->dest, "sdb1") ? "SanDisk Ultra sdb1" : r->dest);
+    j->eject = r->eject;
+    g_fb_nfiles = n < 8 ? n : 8;
+    j->n_files = g_fb_nfiles;
+    for (int i = 0; i < g_fb_nfiles; ++i) {
+        ui_bak_file_t *f = &g_fb_files[i];
+        time_t a = (time_t)(r->rows[i].from_us / 1000000), b = (time_t)(r->rows[i].to_us / 1000000);
+        struct tm ta, tb;
+        gmtime_r(&a, &ta);
+        gmtime_r(&b, &tb);
+        snprintf(f->name, sizeof f->name, "CAM%d%s_%04d%02d%02d-%02d%02d%02d-%02d%02d%02d.mp4", r->rows[i].cam,
+                 r->rows[i].cam == 1 ? "_Gate" : r->rows[i].cam == 2 ? "_Yard" : "", ta.tm_year + 1900,
+                 ta.tm_mon + 1, ta.tm_mday, ta.tm_hour, ta.tm_min, ta.tm_sec, tb.tm_hour, tb.tm_min, tb.tm_sec);
+        f->est = r->rows[i].bytes;
+        f->state = i == 0 ? UI_BAK_F_DONE : i == 1 ? UI_BAK_F_WRITING : UI_BAK_F_WAITING;
+        f->bytes = i == 0 ? f->est : 0;
+        j->total += f->est;
+    }
+    j->files_done = 1;
+    j->cur = g_fb_nfiles > 1 ? 1 : -1;
+    j->cur_est = g_fb_nfiles > 1 ? g_fb_files[1].est : 0;
+    j->cur_bytes = j->cur_est * 2 / 5;
+    j->done = g_fb_files[0].est + j->cur_bytes;
+    j->bps = 8500000;
+    j->eta = (long)((j->total - j->done) / j->bps);
+    j->created = j->started = g_now;
+    return (int)j->id;
+}
+
+/* The newest job ends well: its files done. */
+static void fb_finish(void)
+{
+    ui_bak_job_t *j = &g_fb_jobs[0];
+    j->state = UI_BAK_DONE;
+    j->cur = -1;
+    j->files_done = j->n_files;
+    j->done = j->total;
+    j->bps = 0;
+    j->eta = 0;
+    j->finished = g_now + 140;
+    for (int i = 0; i < g_fb_nfiles; ++i) {
+        g_fb_files[i].state = UI_BAK_F_DONE;
+        g_fb_files[i].bytes = g_fb_files[i].est;
+    }
+    snprintf(j->msg, sizeof j->msg, "%d files, %.1f GB", j->n_files, (double)j->total / 1e9);
+}
+
+static int fb_jobs(ui_bak_job_t *o, int max)
+{
+    int n = g_fb_n < max ? g_fb_n : max;
+    memcpy(o, g_fb_jobs, (size_t)n * sizeof *o);
+    return n;
+}
+
+static int fb_job(unsigned id, ui_bak_job_t *o, ui_bak_file_t *f, int first, int max, int *n)
+{
+    for (int i = 0; i < g_fb_n; ++i)
+        if (g_fb_jobs[i].id == id) {
+            *o = g_fb_jobs[i];
+            int k = 0;
+            for (int x = first; x < g_fb_nfiles && k < max; ++x) f[k++] = g_fb_files[x];
+            if (n) *n = k;
+            return 0;
+        }
+    return -1;
+}
+
+static int fb_cancel(unsigned id)
+{
+    for (int i = 0; i < g_fb_n; ++i)
+        if (g_fb_jobs[i].id == id && g_fb_jobs[i].state <= UI_BAK_RUNNING) {
+            g_fb_jobs[i].state = UI_BAK_CANCELLED;
+            snprintf(g_fb_jobs[i].msg, sizeof g_fb_jobs[i].msg, "cancelled");
+            ++g_fb_cancels;
+            return 0;
+        }
+    return -1;
+}
+
+static int fb_forget(unsigned id)
+{
+    for (int i = 0; i < g_fb_n; ++i)
+        if (g_fb_jobs[i].id == id) {
+            memmove(&g_fb_jobs[i], &g_fb_jobs[i + 1], (size_t)(g_fb_n - i - 1) * sizeof g_fb_jobs[0]);
+            --g_fb_n;
+            return 0;
+        }
+    return -1;
+}
+
+static int fb_eject(const char *dest, char *err, size_t cap)
+{
+    (void)err;
+    (void)cap;
+    for (int i = 0; i < g_fb_n; ++i)
+        if (!strcmp(g_fb_jobs[i].dest, dest)) g_fb_jobs[i].ejected = 1;
+    ++g_fb_ejects;
+    return ++g_mg_jobs;
+}
+
+static const ui_vbackup_t g_fbk = {
+    .available = fb_available, .days = fb_days, .search = fb_search, .dests = fb_dests, .start = fb_start,
+    .jobs = fb_jobs, .job = fb_job, .cancel = fb_cancel, .forget = fb_forget, .eject = fb_eject,
+};
+
+/* The recording targets, as the store would show the configuration's:
+ * record.path's "main" without record_targets; the stick (sdb1) away
+ * while g_fm_stick_gone. */
+static int g_fm_stick_gone;
+static int fm_rec_targets(ui_rec_target_t *o, int max)
+{
+    static vigil_config_t c;
+    config_get(&c);
+    int n = 0;
+    if (!c.n_rec_targets && c.record.path[0] && max > 0) {
+        o[0] = (ui_rec_target_t){ .id = "main", .role = "record", .group = "main", .state = "recording",
+                                  .health = UI_SMART_WARN, .size = 980000000000ull, .used = 612000000000ull,
+                                  .oldest = 1795290000, .writing = 0x3 };
+        snprintf(o[0].path, sizeof o[0].path, "%s", c.record.path);
+        snprintf(o[0].dev, sizeof o[0].dev, "sda1");
+        return 1;
+    }
+    for (int i = 0; i < c.n_rec_targets && n < max; ++i) {
+        const config_rec_target_t *t = &c.rec_target[i];
+        ui_rec_target_t *u = &o[n++];
+        memset(u, 0, sizeof *u);
+        snprintf(u->id, sizeof u->id, "%s", t->id);
+        snprintf(u->disk, sizeof u->disk, "%s", t->disk);
+        snprintf(u->role, sizeof u->role, "%s", t->role);
+        snprintf(u->group, sizeof u->group, "%s", t->group[0] ? t->group : "main");
+        int stick = !strcmp(t->disk, "uuid:7E1D-0A3B"), sata = !strcmp(t->disk, "uuid:4C2A-11F0");
+        snprintf(u->path, sizeof u->path, "%s", sata ? "/mnt/sda1/rec" : stick ? "/mnt/sdb1/rec" : t->path);
+        snprintf(u->dev, sizeof u->dev, "%s", sata ? "sda1" : stick && !g_fm_stick_gone ? "sdb1" : "");
+        u->health = sata ? UI_SMART_WARN : -1;
+        if (!strcmp(t->role, "read-only")) snprintf(u->state, sizeof u->state, "read-only");
+        else if (stick && g_fm_stick_gone) {
+            snprintf(u->state, sizeof u->state, "offline");
+            snprintf(u->why, sizeof u->why, "waiting for disk: not connected");
+            u->fault = 1;
+        } else snprintf(u->state, sizeof u->state, "recording");
+        u->size = sata ? 980000000000ull : 30000000000ull;
+        u->used = sata ? 612000000000ull : 4200000000ull;
+        u->oldest = sata ? 1795290000 : 1795800000;
+        u->writing = sata ? 0x1 : 0x2;
+    }
+    return n;
+}
+
+static int fm_rec_pool(char *out, size_t cap)
+{
+    snprintf(out, cap, "Pool: 1.8 TiB in 7420 chunks of 256 MiB, 1.2 TiB used; 2310 free, 3 recording. On disk, "
+                       "flushed every 2 s.\nMain streams 1.0 TiB, sub-streams 210.4 GiB (their share: 20 %%)."
+                       "\nOldest video: CAM1 2026-11-02 08:14 (24 d), sub 2026-10-05 08:14 (52 d), CAM2 2026-11-02 "
+                       "08:14 (24 d)\nEvent images: 734.0 MiB of 18.6 GiB (1 %% of the disk: 18.6 GiB), 4210 "
+                       "detections over 27 days.");
+    return 4;
+}
+
+/* Operation -> Configuration: one stick, two exports on it; the
+ * protected one opens with "export-pw". */
+static char g_fc_dir[128], g_fc_pw[64], g_fc_path[256];
+static int  g_fc_applied, g_fc_reset = -1, g_fc_reset_net, g_fc_pending;
+static ui_cfg_result_t g_fc_r;
+static int fc_places(ui_cfg_place_t *out, int max)
+{
+    if (max < 1) return 0;
+    snprintf(out[0].path, sizeof out[0].path, "/mnt/sda1");
+    snprintf(out[0].label, sizeof out[0].label, "sda1  exfat  14.2 GB free  SanDisk Ultra");
+    return 1;
+}
+static int fc_files(ui_cfg_file_t *out, int max)
+{
+    static const char *const n[] = { "vigil-config-nvr-hall-20261126-1432.tar", "vigil-config-nvr-yard-20261101-0910.tar" };
+    int k = max < 2 ? max : 2;
+    for (int i = 0; i < k; ++i) {
+        snprintf(out[i].name, sizeof out[i].name, "%s", n[i]);
+        snprintf(out[i].path, sizeof out[i].path, "/mnt/sda1/%s", n[i]);
+        out[i].size = 26624;
+    }
+    return k;
+}
+static void fc_line(int kind, const char *t)
+{
+    if (g_fc_r.n_lines >= UI_CFG_LINES) return;
+    g_fc_r.kind[g_fc_r.n_lines] = kind;
+    snprintf(g_fc_r.line[g_fc_r.n_lines++], sizeof g_fc_r.line[0], "%s", t);
+}
+static int fc_export(const char *dir, const char *pw, char *err, size_t cap)
+{
+    (void)err, (void)cap;
+    snprintf(g_fc_dir, sizeof g_fc_dir, "%s", dir);
+    snprintf(g_fc_pw, sizeof g_fc_pw, "%s", pw ? pw : "");
+    memset(&g_fc_r, 0, sizeof g_fc_r);
+    snprintf(g_fc_r.path, sizeof g_fc_r.path, "%s/vigil-config-nvr-hall-20261126-1432.tar", dir);
+    snprintf(g_fc_r.msg, sizeof g_fc_r.msg, "Saved as %s", g_fc_r.path);
+    g_fc_pending = 1;
+    return 0;
+}
+static int fc_import(const char *path, const char *pw, int hostname, int apply, char *err, size_t cap)
+{
+    (void)err, (void)cap, (void)hostname;
+    memset(&g_fc_r, 0, sizeof g_fc_r);
+    snprintf(g_fc_path, sizeof g_fc_path, "%s", path);
+    g_fc_pending = 1;
+    if (strcmp(pw, "export-pw")) {
+        g_fc_r.rc = UI_CFG_EPASSWORD;
+        snprintf(g_fc_r.msg, sizeof g_fc_r.msg, "%s", pw[0] ? "wrong password for this export"
+                                                           : "this export is protected by a password: type it");
+        return 0;
+    }
+    g_fc_r.secrets = 1;
+    fc_line(0, "From nvr-hall aa:bb:cc:00:00:01, made 2026-11-26T14:32:05Z by vigil 0.1.0 on ssr621q_lite");
+    fc_line(0, "From another recorder (MAC aa:bb:cc:00:00:01; this one is aa:bb:cc:00:00:02).");
+    fc_line(0, "Cameras: 4 (now 3)");
+    fc_line(0, "Users: 2 (now 1): anna, bob; groups: 3");
+    fc_line(1, "root's password (the console's, SSH's and the system account's) is set from the export.");
+    fc_line(0, "Host name: nvr-hall (now nvr-gate)");
+    fc_line(0, "Ethernet: static 192.168.1.50/255.255.255.0 via 192.168.1.1 (now DHCP), from the next boot");
+    fc_line(1, "After the reboot the recorder is at 192.168.1.50, not 192.168.1.10: it can only be reached there.");
+    fc_line(1, "The network settings apply after a reboot.");
+    g_fc_r.applied = apply;
+    g_fc_r.reboot = g_fc_r.net_cuts = 1;
+    g_fc_applied += apply;
+    snprintf(g_fc_r.msg, sizeof g_fc_r.msg, "%s", apply ? "Imported" : "Checked");
+    return 0;
+}
+static int fc_reset(int level, int network, char *err, size_t cap)
+{
+    (void)err, (void)cap;
+    g_fc_reset = level;
+    g_fc_reset_net = network;
+    memset(&g_fc_r, 0, sizeof g_fc_r);
+    snprintf(g_fc_r.msg, sizeof g_fc_r.msg, "%s", level ? "Factory reset: vigild stops, the firmware resets and reboots"
+                                                        : "vigil's settings are the image's again");
+    g_fc_pending = 1;
+    return 0;
+}
+static int fc_poll(ui_cfg_result_t *r)
+{
+    if (!g_fc_pending) return UI_MGMT_EINVAL;
+    g_fc_pending = 0;
+    *r = g_fc_r;
+    return 0;
+}
+
+/* ---- the firmware upgrade, faked: what runs, an archive on a disk, an
+ * online check, and the steps as the page and the overlay see them ---- */
+static ui_fw_t        g_fw;
+static ui_fw_online_t g_fw_on;
+static int            g_fw_src, g_fw_wipe, g_fw_confirmed;
+static char           g_fw_what[192];
+
+static void fw_reset(void)
+{
+    memset(&g_fw, 0, sizeof g_fw);
+    memset(&g_fw_on, 0, sizeof g_fw_on);
+    snprintf(g_fw.from.build, sizeof g_fw.from.build, "nightly-20261127-11d097c");
+    snprintf(g_fw.from.version, sizeof g_fw.from.version, "master+11d097c, 2026-11-27");
+    snprintf(g_fw.from.platform, sizeof g_fw.from.platform, "ssr621q_lite");
+    snprintf(g_fw.from.soc, sizeof g_fw.from.soc, "ssr621q");
+    g_fw.from.date = 1795737600;
+    g_fw_src = g_fw_wipe = g_fw_confirmed = 0;
+    g_fw_what[0] = 0;
+}
+
+static void ffw_status(ui_fw_t *o) { *o = g_fw; }
+static void ffw_online(ui_fw_online_t *o) { *o = g_fw_on; }
+
+static int ffw_files(ui_fw_file_t *out, int max, int *others)
+{
+    static const ui_fw_file_t F[2] = {
+        { "/mnt/sda1/openipc.ssr621q-nor-lite-split.tgz", 7578371, 1795800000, "ssr621q", 1 },
+        { "/mnt/sda1/old/openipc.ssc335-nor-lite-split.tgz", 7221071, 1795000000, "ssc335", 0 },
+    };
+    int n = max < 2 ? max : 2;
+    memcpy(out, F, (size_t)n * sizeof F[0]);
+    *others = 0;
+    return n;
+}
+
+static int ffw_check(char *err, size_t cap)
+{
+    (void)err;
+    (void)cap;
+    memset(&g_fw_on, 0, sizeof g_fw_on);
+    g_fw_on.checked = (long long)fake_now();
+    g_fw_on.ok = 1;
+    g_fw_on.listed = 1;
+    snprintf(g_fw_on.platform, sizeof g_fw_on.platform, "ssr621q_lite");
+    snprintf(g_fw_on.nightly, sizeof g_fw_on.nightly, "nightly-20261128-aaaaaaa");
+    snprintf(g_fw_on.latest, sizeof g_fw_on.latest, "nightly-20261126-2c494ee");
+    static const ui_fw_offer_t B[3] = { { "nightly-20261128-aaaaaaa", 1795824000, 5804947, 0 },
+                                        { "nightly-20261127-11d097c", 1795737600, 5805090, 1 },
+                                        { "nightly-20261126-2c494ee", 1795651200, 5804868, 0 } };
+    memcpy(g_fw_on.b, B, sizeof B);
+    g_fw_on.n = 3;
+    return 0;
+}
+
+static int ffw_start(int src, const char *what, int wipe, int confirm, char *err, size_t cap)
+{
+    (void)confirm;
+    (void)err;
+    (void)cap;
+    g_fw_src = src;
+    g_fw_wipe = wipe;
+    snprintf(g_fw_what, sizeof g_fw_what, "%s", what);
+    g_fw.state = UI_FW_READY;
+    g_fw.source = src;
+    g_fw.wipe = wipe;
+    g_fw.percent = 50;
+    snprintf(g_fw.what, sizeof g_fw.what, "%s", what);
+    snprintf(g_fw.stage, sizeof g_fw.stage, "ready");
+    snprintf(g_fw.to, sizeof g_fw.to, "nightly-20261128-aaaaaaa (master+aaaaaaa, 2026-11-28)");
+    snprintf(g_fw.to_id, sizeof g_fw.to_id, "nightly-20261128-aaaaaaa");
+    snprintf(g_fw.kernel, sizeof g_fw.kernel, "Linux-4.9.84-ssr621q");
+    g_fw.size = 7667712;
+    return 0;
+}
+
+static int ffw_confirm(char *err, size_t cap)
+{
+    (void)err;
+    (void)cap;
+    g_fw_confirmed = 1;
+    g_fw.state = UI_FW_FLASHING;
+    g_fw.percent = 58;
+    snprintf(g_fw.stage, sizeof g_fw.stage, "stopping services");
+    return 0;
+}
+
+static int ffw_cancel(void)
+{
+    if (g_fw.state < UI_FW_RECEIVING || g_fw.state > UI_FW_READY) return -1;
+    g_fw.state = UI_FW_CANCELLED;
+    return 0;
+}
+
+static void ffw_dismiss(void)
+{
+    if (g_fw.state < UI_FW_FAILED) return;
+    ui_fw_build_t from = g_fw.from;
+    memset(&g_fw, 0, sizeof g_fw);
+    g_fw.from = from;
+}
+
 static void fake_mgmt(ui_model_t *m)
 {
     g_mg = *m->mgmt;                    /* real: time zone parsing */
@@ -1174,16 +2452,23 @@ static void fake_mgmt(ui_model_t *m)
     g_mg.wifi_set = fm_wifi_set;
     g_mg.lte_get = fm_lte_get;
     g_mg.lte_profile = fm_lte_profile;
+    g_mg.aliases_get = fm_aliases_get;
+    g_mg.alias_check = fm_alias_check;
+    g_mg.aliases_set = fm_aliases_set;
     g_mg.services = fm_services;
     g_mg.ddns_update = fm_job_start;
     g_mg.smtp_test = fm_job_start;
-    g_mg.nas_test = fm_job_start;
+    g_mg.nas_test = fm_nas_test;
     g_mg.nas_support = fm_nas_support;
-    g_mg.nas_mounted = fm_nas_mounted;
+    g_mg.nas_states = fm_nas_states;
+    g_mg.p2p_available = fm_p2p_available;
+    g_mg.p2p_states = fm_p2p_states;
     g_mg.curl = fm_curl;
     g_mg.listening = fm_listening;
     g_mg.job = fm_job;
     g_mg.disks = fm_disks;
+    g_mg.rec_pool = fm_rec_pool;
+    g_mg.rec_targets = fm_rec_targets;
     g_mg.disk_formats = fm_formats;
     g_mg.disk_format = fm_disk_format;
     g_mg.disk_mount = fm_disk_act;
@@ -1216,7 +2501,23 @@ static void fake_mgmt(ui_model_t *m)
     g_mg.system_password = fa_system_password;
     g_mg.system_user = fa_system_user;
     g_mg.power = fa_power;
+    g_mg.cfg_places = fc_places;
+    g_mg.cfg_files = fc_files;
+    g_mg.cfg_export = fc_export;
+    g_mg.cfg_import = fc_import;
+    g_mg.cfg_reset = fc_reset;
+    g_mg.cfg_poll = fc_poll;
+    g_mg.fw_status = ffw_status;
+    g_mg.fw_online = ffw_online;
+    g_mg.fw_files = ffw_files;
+    g_mg.fw_check = ffw_check;
+    g_mg.fw_start = ffw_start;
+    g_mg.fw_confirm = ffw_confirm;
+    g_mg.fw_cancel = ffw_cancel;
+    g_mg.fw_dismiss = ffw_dismiss;
+    fw_reset();
     m->mgmt = &g_mg;
+    m->vbackup = &g_fbk;
 }
 
 /* ---- finding widgets ------------------------------------------------------------------------- */
@@ -1270,6 +2571,23 @@ static void center_of(lv_obj_t *o, int *x, int *y)
     *x = (a.x1 + a.x2) / 2;
     *y = (a.y1 + a.y2) / 2;
 }
+
+/* A visible clickable widget showing icon `img` (a tile's toolbar
+ * button, quick playback's bar). */
+static lv_obj_t *icon_btn_in(lv_obj_t *o, const void *img)
+{
+    if (lv_obj_has_flag(o, LV_OBJ_FLAG_CLICKABLE) && lv_obj_get_child_count(o) == 1 && visible(o)) {
+        lv_obj_t *i = lv_obj_get_child(o, 0);
+        if (lv_obj_check_type(i, &lv_image_class) && is_icon(lv_image_get_src(i), img)) return o;
+    }
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i) {
+        lv_obj_t *r = icon_btn_in(lv_obj_get_child(o, (int32_t)i), img);
+        if (r) return r;
+    }
+    return NULL;
+}
+
+static lv_obj_t *icon_btn(const void *img) { return icon_btn_in(lv_screen_active(), img); }
 
 /* Click the widget showing `text` (a button's label clicks the button). */
 static int click_text(const char *text)
@@ -1330,8 +2648,50 @@ static void click_chan(int ch, int cell)
     click_at(x, y);
     run(50);
 }
+#define DEV_PREVIEW 8                   /* a device row's Preview column */
 #define CH_NUM 0                        /* the number: a click checks the row */
-#define CH_ICON 3                       /* X or + */
+#define CH_TICK 1
+#define CH_OP 3                         /* edit; delete, or + on an empty channel */
+#define CH_DIAG 7
+
+static void click_obj(lv_obj_t *o);
+
+/* A click on channel `ch`'s icon button `k` in column `cell` (Op: 0
+ * edit, 1 delete or +; Diag: 0). */
+static void click_chan_icon(int ch, int cell, int k)
+{
+    lv_obj_t *r = chan_row(ch);
+    lv_obj_t *col = r ? lv_obj_get_child(r, cell) : NULL;
+    lv_obj_t *b = col ? lv_obj_get_child(col, k) : NULL;
+    CHECK(b && lv_obj_check_type(b, &lv_button_class), "channel %d's icon %d.%d", ch + 1, cell, k);
+    if (!b) return;
+    lv_obj_scroll_to_view(r, LV_ANIM_OFF);
+    run(50);
+    int x, y;
+    center_of(b, &x, &y);
+    click_at(x, y);
+    run(50);
+}
+#define OP_EDIT 0
+#define OP_DEL 1                        /* or + */
+
+/* A device's Preview button, its row scrolled into view; NULL if none. */
+static lv_obj_t *preview_btn(const char *ip)
+{
+    lv_obj_t *l = find(ip, 0);
+    if (!l) return NULL;
+    lv_obj_t *row = lv_obj_get_parent(l);
+    lv_obj_scroll_to_view(row, LV_ANIM_OFF);
+    run(50);
+    return lv_obj_get_child(lv_obj_get_child(row, DEV_PREVIEW), 0);
+}
+
+/* The channel table's header check box (every channel). */
+static lv_obj_t *chan_all(void)
+{
+    lv_obj_t *h = find("Channel name", 0);
+    return h ? lv_obj_get_child(lv_obj_get_parent(h), CH_TICK) : NULL;
+}
 
 static int disabled(const char *text)
 {
@@ -1344,11 +2704,46 @@ static int icon_shown(lv_obj_t *o, const lv_image_dsc_t *img)
 {
     if (!o) return 0;
     if (lv_obj_check_type(o, &lv_image_class) && visible(o) &&
-        (lv_image_get_src(o) == img || lv_obj_get_user_data(o) == img))     /* a hard-edged copy (ui_osd_icon) */
+        (is_icon(lv_image_get_src(o), img) || lv_obj_get_user_data(o) == img))     /* a hard-edged copy (ui_osd_icon) */
         return 1;
     for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i)
         if (icon_shown(lv_obj_get_child(o, (int32_t)i), img)) return 1;
     return 0;
+}
+
+/* Notification i (0 the newest) is from `who`, says `text`, with `sev`. */
+static int note_is(int i, ui_note_sev_t sev, const char *who, const char *text)
+{
+    const ui_note_t *n = ui_note_at(i);
+    return n && n->sev == sev && !strcmp(n->who, who) && !strcmp(n->text, text);
+}
+
+/* A visible bell (ui_bell) under `o` whose middle is between y0 and y1. */
+static lv_obj_t *bell_find(lv_obj_t *o, int y0, int y1)
+{
+    if (lv_obj_has_flag(o, LV_OBJ_FLAG_CLICKABLE) && visible(o))
+        for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i) {
+            lv_obj_t *c = lv_obj_get_child(o, (int32_t)i);
+            if (!lv_obj_check_type(c, &lv_image_class) || !is_icon(lv_image_get_src(c), &ui_icon_bell)) continue;
+            lv_area_t a;
+            lv_obj_get_coords(o, &a);
+            if ((a.y1 + a.y2) / 2 >= y0 && (a.y1 + a.y2) / 2 < y1) return o;
+        }
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i) {
+        lv_obj_t *r = bell_find(lv_obj_get_child(o, (int32_t)i), y0, y1);
+        if (r) return r;
+    }
+    return NULL;
+}
+
+/* The number on a bell's red circle, "" when it has none. */
+static const char *bell_badge(lv_obj_t *bell)
+{
+    if (!bell) return "(no bell)";
+    lv_obj_t *badge = lv_obj_get_child(bell, -1);
+    if (!badge || !visible(badge)) return "";
+    lv_obj_t *l = lv_obj_get_child(badge, -1);
+    return l && lv_obj_check_type(l, &lv_label_class) ? lv_label_get_text(l) : "(no label)";
 }
 
 /* The live view's page arrow (0 previous, 1 next): a round button on the
@@ -1394,6 +2789,58 @@ static void open_form(const char *key)
     for (int i = 0; i < g_model.n_sections; ++i)
         if (!strcmp(g_model.sections[i].key, key)) ui_form_open(i, -1);
     run(100);
+}
+
+/* A camera's URLs (as the model shows them) back into the add window's
+ * fields: every form the window builds, and what it cannot hold. */
+static void test_cam_url(void)
+{
+    ui_manual_t m;
+    CHECK(ui_manual_from_url("netip://admin:***@192.168.1.30:34567/?ch=1&stream=main", "", NULL, &m) ==
+                  UI_URL_EXACT &&
+              m.kind == UI_MANUAL_NETIP && !strcmp(m.host, "192.168.1.30") && m.port == 34567 &&
+              !strcmp(m.user, "admin") && !strcmp(m.pass, "***") && m.dev_channel == 2,
+          "netip: %s:%d %s ch %d", m.host, m.port, m.user, m.dev_channel);
+    CHECK(ui_manual_from_url("netip://cam.local/", "", NULL, &m) == UI_URL_EXACT && m.kind == UI_MANUAL_NETIP &&
+              m.port == 34567 && !m.user[0] && !m.pass[0] && m.dev_channel == 1,
+          "netip, nothing but the host");
+    CHECK(ui_manual_from_url("netip://u:***@h/?stream=main&ch=3", "netip://u:***@h:34567/?ch=3&stream=extra", NULL,
+                             &m) == UI_URL_EXACT && m.dev_channel == 4,
+          "netip: its derived sub-stream written out");
+    CHECK(ui_manual_from_url("netip://h/?ch=0&stream=extra", "", NULL, &m) == UI_URL_NONE, "netip: extra as main");
+    CHECK(ui_manual_from_url("netip://h/?ch=0&stream=main", "netip://other/?ch=0&stream=extra", NULL, &m) ==
+              UI_URL_NONE, "netip: a sub-stream of its own");
+    CHECK(ui_manual_from_url("netip://h/?ch=0&x=1", "", NULL, &m) == UI_URL_NONE, "netip: another parameter");
+    CHECK(ui_manual_from_url("rtsp://op:***@nvr:554/cam/realmonitor?channel=3&subtype=0",
+                             "rtsp://op:***@nvr/cam/realmonitor?channel=3&subtype=1", NULL, &m) == UI_URL_EXACT &&
+              m.kind == UI_MANUAL_DAHUA && m.dev_channel == 3 && m.port == 554 && !strcmp(m.user, "op"),
+          "dahua, channel %d", m.dev_channel);
+    CHECK(ui_manual_from_url("rtsp://op:***@nvr/cam/realmonitor?channel=3&subtype=0", "", NULL, &m) ==
+                  UI_URL_EXACT &&
+              m.kind == UI_MANUAL_RTSP && !strcmp(m.main_path, "/cam/realmonitor?channel=3&subtype=0"),
+          "dahua's path without its sub-stream: plain RTSP, as it is");
+    CHECK(ui_manual_from_url("rtsp://admin:***@10.0.0.5:554/Streaming/Channels/101",
+                             "rtsp://admin:***@10.0.0.5/Streaming/Channels/102",
+                             "http://10.0.0.5:8080/onvif/device_service", &m) == UI_URL_EXACT &&
+              m.kind == UI_MANUAL_ONVIF && m.port == 8080 && !strcmp(m.main_path, "/Streaming/Channels/101") &&
+              !strcmp(m.sub_path, "/Streaming/Channels/102"),
+          "onvif: its device service's port, the paths kept for RTSP");
+    CHECK(ui_manual_from_url("rtsp://10.0.0.5/x", "", "http://10.0.0.9/onvif/device_service", &m) == UI_URL_EXACT &&
+              m.kind == UI_MANUAL_RTSP, "an ONVIF address on another host: RTSP");
+    CHECK(ui_manual_from_url("rtsp://10.0.0.6:8554", "", NULL, &m) == UI_URL_EXACT && m.kind == UI_MANUAL_RTSP &&
+              m.port == 8554 && !m.user[0] && !strcmp(m.main_path, "/"), "rtsp, no path: /");
+    CHECK(ui_manual_from_url("rtsp://a:***@h/m", "rtsp://a:***@h2/s", NULL, &m) == UI_URL_WHOLE &&
+              !strcmp(m.main_path, "/m") && !strcmp(m.sub_path, "rtsp://a:***@h2/s"),
+          "a sub-stream elsewhere: whole");
+    CHECK(ui_manual_from_url("rtsp://a:***@h/x?k=v@w", "", NULL, &m) == UI_URL_WHOLE && m.kind == UI_MANUAL_RTSP &&
+              !strcmp(m.host, "h") && !strcmp(m.main_path, "rtsp://a:***@h/x?k=v@w") && !m.user[0],
+          "an '@' past the host: whole");
+    CHECK(ui_manual_from_url("rtsp://[fe80::1]/x", "", NULL, &m) == UI_URL_NONE, "IPv6");
+    CHECK(ui_manual_from_url("capture:0", "", NULL, &m) == UI_URL_NONE &&
+              ui_manual_from_url("", "", NULL, &m) == UI_URL_NONE &&
+              ui_manual_from_url("http://h/x", "", NULL, &m) == UI_URL_NONE &&
+              ui_manual_from_url("rtsp://h:99999/x", "", NULL, &m) == UI_URL_NONE,
+          "capture:N, empty, http, a bad port");
 }
 
 static void test_layout_math(void)
@@ -1478,9 +2925,11 @@ static void test_context_and_full_screen(void)
     button(BTN_RIGHT);
     run(50);
     CHECK(ui_popup_is_open() && !find("Full screen", 1) && !find("Pin navigation bar", 1) &&
-          !find("Next page", 1), "the context menu has nothing but its seven items");
+          !find("Next page", 1) && !find("Snapshot", 1) && !find("Back up", 1) && !find("Audio", 1),
+          "the context menu has nothing but its seven items");
     {
-        static const char *const order[] = { "Main menu", "Channels", "Playback", "Record", "PTZ", "Display", "Split" };
+        static const char *const order[] = { "Main menu", "Channels", "Playback", "Record", "PTZ", "Display",
+                                             "Split" };
         int prev = -1, ok = 1;
         for (size_t i = 0; i < sizeof order / sizeof order[0]; ++i) {
             lv_obj_t *l = find(order[i], 1);
@@ -1528,33 +2977,41 @@ static void test_context_and_full_screen(void)
           "Split: only the layouts a 4-channel platform can show");
     click_text("1 window");
     CHECK(g_tiles[0].w == W && g_tiles[1].w == 0, "single view shows CAM1");
+    /* What happens unasked goes to the bell's list, not over the screen. */
     push_event(4, "offline");                   /* CAM4 is not on the screen */
     ui_app_refresh();
-    CHECK(find("CAM 4: offline", 1), "toast for a camera off the screen");
+    CHECK(!find("offline", 1) && note_is(0, UI_NOTE_WARN, "CAM4", "offline") && ui_notes_count() == 1,
+          "a camera off the screen offline: listed, no toast");
     run(VG_DURATION_TOAST + 50);
     push_event(2, "REC waiting for disk");
     push_event(3, "REC waiting for disk");
     push_event(1, "REC on");
     ui_app_refresh();
-    CHECK(find("2 cameras: REC waiting for disk", 1), "one toast for the same trouble on two cameras");
-    shot("toast");
-    run(VG_DURATION_TOAST);                     /* gone before the next screens */
+    CHECK(!find("REC waiting", 1) && note_is(0, UI_NOTE_WARN, "2 cameras", "REC waiting for disk") &&
+          ui_notes_count() == 2, "one line for the same trouble on two cameras; REC on left to the tile");
+    run(VG_DURATION_TOAST + 50);
 
-    /* Different trouble at once: one after the other, none lost. The same
-     * camera twice is still one camera. A camera off the screen failing
-     * to connect ("down") is said too. */
+    /* Different trouble at once: a line each, none lost. The same camera
+     * twice is still one camera. A camera off the screen failing to
+     * connect ("down") is said too. */
     push_event(1, "REC failed");
     push_event(1, "REC failed");
     push_event(2, "no decoder");
     push_event(3, "down");
     ui_app_refresh();
-    CHECK(find("Gate: REC failed", 1) && !find("no decoder", 1), "the first toast, one camera");
-    run(VG_DURATION_TOAST + 50);
-    CHECK(find("Yard: no decoder", 1), "then the second");
-    run(VG_DURATION_TOAST + 50);
-    CHECK(find("CAM 3: down", 1), "then the third");
-    run(VG_DURATION_TOAST + 50);
-    CHECK(!find("down", 1), "all shown");
+    CHECK(note_is(2, UI_NOTE_WARN, "CAM1", "REC failed") && note_is(1, UI_NOTE_BAD, "CAM2", "no decoder") &&
+          note_is(0, UI_NOTE_WARN, "CAM3", "down") && ui_notes_count() == 5 && !find("no decoder", 1),
+          "three troubles: three lines, newest first, no toast");
+    /* A plate read: a line of its own (information: not counted). */
+    push_plate(2, "\xd0\x90" "123" "\xd0\x92\xd0\xa1" " 77");        /* А123ВС 77, Cyrillic */
+    ui_app_refresh();
+    CHECK(note_is(0, UI_NOTE_INFO, "CAM2", "A123BC 77") && !find("A123BC", 1), "a plate read: CAM2, A123BC 77");
+    push_plate(2, "B456EK 99");
+    push_plate(3, "O001OO 178");
+    ui_app_refresh();
+    CHECK(note_is(1, UI_NOTE_INFO, "CAM2", "B456EK 99") && note_is(0, UI_NOTE_INFO, "CAM3", "O001OO 178") &&
+          ui_notes_count() == 8, "each plate a line");
+    CHECK(ui_notes_unread() == 5 && lv_subject_get_int(&ui_subj_bell) == 5, "the bell: 5 (plates not counted)");
     /* The page arrows: near the right edge, half way down. */
     CHECK(!arrow_up(1), "no arrow while the pointer is elsewhere");
     move_to(W - 20, H / 2);
@@ -1585,9 +3042,9 @@ static void test_context_and_full_screen(void)
     /* The other items. */
     button(BTN_RIGHT);
     click_text("Playback");
-    CHECK(find("Playback is not available yet", 1), "Playback: not there yet, said so");
-    button(BTN_RIGHT);
-    CHECK(!ui_popup_is_open(), "closed");
+    CHECK(find("Playback: nothing is recorded", 1), "Playback: no recordings, said why");
+    CHECK(!ui_popup_is_open() && !ui_page_top(), "the menu closed, still on the live view");
+    run(VG_DURATION_TOAST + 600);                  /* the toast goes */
     button(BTN_RIGHT);
     click_text("Channels");
     CHECK(ui_page_top() && find("Add", 1), "Channels: the camera list");
@@ -1602,6 +3059,247 @@ static void test_context_and_full_screen(void)
     shot("display");
     button(BTN_RIGHT);
     CHECK(!ui_page_top(), "back on the live view");
+}
+
+static int put_display(const char *json);
+
+/* The bell: test_context_and_full_screen left five troubles and three
+ * plates in its list. Where it is, what it counts, what a click opens. */
+static void test_bell(void)
+{
+    lv_obj_t *corner = bell_find(lv_screen_active(), 0, H);
+    int x, y;
+    CHECK(corner && !strcmp(bell_badge(corner), "5"), "the live view's corner: a bell, 5 (%s)", bell_badge(corner));
+    if (corner) {
+        center_of(corner, &x, &y);
+        CHECK(x < 60 && y < 60, "at the top left: the clock is at the top right (%d, %d)", x, y);
+    }
+    shot("live_bell");
+    /* The clock at the top left: the bell goes to the top right. */
+    CHECK(put_display("{\"clock_position\":\"top-left\"}") == CONFIG_OK, "clock top left");
+    if ((corner = bell_find(lv_screen_active(), 0, H))) center_of(corner, &x, &y);
+    CHECK(corner && x > W - 60 && y < 60, "the bell at the top right (%d, %d)", x, y);
+    CHECK(put_display("{\"clock_position\":\"top-right\"}") == CONFIG_OK, "clock top right again");
+
+    /* The navigation bar's, before the totals and the clock. */
+    move_to(W / 2, H - 1);
+    run(300);
+    lv_obj_t *nb = bell_find(lv_screen_active(), H - VG_SIZE_NAVBAR, H);
+    lv_obj_t *tot = find("LIVE 1/3", 1);
+    CHECK(nb && !strcmp(bell_badge(nb), "5"), "the bar's bell: 5");
+    if (nb && tot) {
+        int tx, ty;
+        center_of(nb, &x, &y);
+        center_of(tot, &tx, &ty);
+        CHECK(x < tx && x > W / 2, "at the right, before the totals (%d < %d)", x, tx);
+    }
+    shot("navbar_bell");
+
+    /* The main menu's: between LIVE and the account. */
+    click_text("Main menu");
+    lv_obj_t *mb = bell_find(lv_screen_active(), 0, VG_SIZE_PAGE_HEADER);
+    lv_obj_t *live = find(LV_SYMBOL_VIDEO "  LIVE", 0);
+    CHECK(mb && !strcmp(bell_badge(mb), "5"), "the main menu's bell: 5 (%s)", bell_badge(mb));
+    if (mb && live) {
+        int lx, ly;
+        center_of(mb, &x, &y);
+        center_of(live, &lx, &ly);
+        CHECK(x > lx && x < W - 120 && abs(y - ly) < 4, "right of LIVE, left of the account (%d > %d)", x, lx);
+    }
+    shot("menu_bell");
+
+    /* A click: Alarm -> Live alarms, the notifications newest first;
+     * opened, they are read and the bell has the alarms left (none). */
+    click_obj(mb);
+    run(100);
+    CHECK(ui_page_top() && find("Live alarms", 1) && find("Notifications", 0) && find("Mark all read", 1) &&
+              find("O001OO 178", 0) && find("2 cameras", 0) && find("REC waiting for disk", 0) &&
+              find("8, 8 new", 0), "the bell opens the alarm list with the notifications");
+    lv_obj_t *n0 = find("O001OO 178", 0), *n7 = find("offline", 0);
+    if (n0 && n7) {
+        lv_area_t a, b;
+        lv_obj_get_coords(n0, &a);
+        lv_obj_get_coords(n7, &b);
+        CHECK(a.y1 < b.y1 && lv_color_eq(lv_obj_get_style_text_color(n7, 0), UI_C(WARN)) &&
+                  lv_color_eq(lv_obj_get_style_text_color(find("no decoder", 0), 0), UI_C(BAD)),
+              "newest first, coloured by severity");
+    }
+    CHECK(ui_notes_unread() == 0 && lv_subject_get_int(&ui_subj_bell) == 0, "opened: read, the bell at 0");
+    shot("alarm_notifications");
+    /* One coming while the list is open: listed, counted till Mark all read. */
+    push_event(4, "no decoder");
+    ui_app_refresh();
+    run(1100);
+    CHECK(find("9, 1 new", 0) && lv_subject_get_int(&ui_subj_bell) == 1, "a new one while open: listed, counted");
+    click_text("Mark all read");
+    CHECK(find("9, 0 new", 0) && lv_subject_get_int(&ui_subj_bell) == 0, "Mark all read");
+    button(BTN_RIGHT);
+    mb = bell_find(lv_screen_active(), 0, VG_SIZE_PAGE_HEADER);
+    CHECK(mb && !bell_badge(mb)[0], "back in the menu: the bell without a number");
+
+    /* Past 99: "99+". */
+    for (int i = 0; i < 250; ++i) ui_note(UI_NOTE_BAD, "CAM1", NULL, "REC failed");
+    CHECK(!strcmp(bell_badge(mb), "99+") && ui_notes_count() == UI_NOTES_MAX, "99+; the newest %d kept",
+          UI_NOTES_MAX);
+    shot("menu_bell_99");
+    click_obj(mb);
+    run(100);
+    click_text("Clear");
+    CHECK(ui_notes_count() == 0 && find("Nothing new", 1), "Clear: none left");
+    while (ui_page_top()) button(BTN_RIGHT);
+
+    /* On the live view with nothing to see: no corner bell. One more
+     * trouble: there, and a click on it opens the list. */
+    run(300);
+    CHECK(!bell_find(lv_screen_active(), 0, H - VG_SIZE_NAVBAR), "nothing new: no bell in the corner");
+    push_event(3, "REC failed");
+    ui_app_refresh();
+    corner = bell_find(lv_screen_active(), 0, H - VG_SIZE_NAVBAR);
+    CHECK(corner && !strcmp(bell_badge(corner), "1"), "one: the corner's bell again, 1");
+    click_obj(corner);
+    run(100);
+    CHECK(ui_page_top() && find("Live alarms", 1) && find("REC failed", 0), "the corner's bell opens the list");
+    while (ui_page_top()) button(BTN_RIGHT);
+    run(300);
+    CHECK(!bell_find(lv_screen_active(), 0, H - VG_SIZE_NAVBAR) && lv_subject_get_int(&ui_subj_bell) == 0,
+          "read: the corner's bell gone");
+
+    /* The answer to the user's own action is still a toast: small, at the
+     * bottom right. */
+    ui_toast(UI_TOAST_OK, "Saved");
+    run(50);
+    lv_obj_t *t = find("Saved", 1);
+    if (t) center_of(t, &x, &y);
+    CHECK(t && x > W / 2 && y > H / 2 && y < H - VG_SIZE_NAVBAR, "a user's toast: at the bottom right (%d, %d)", x,
+          y);
+    run(VG_DURATION_TOAST + 50);
+    ui_notes_clear();
+}
+
+static int g_glide_sub;                 /* a submenu was open during a glide */
+
+/* The pointer to (x, y) in steps of at most `step` pixels, 16 ms apart: a
+ * hand moving a mouse, not one jump. */
+static void glide(int x, int y, int step)
+{
+    int x0 = g_px, y0 = g_py, dx = x - x0, dy = y - y0;
+    int d = abs(dx) > abs(dy) ? abs(dx) : abs(dy), n = (d + step - 1) / step;
+    for (int i = 1; i <= n; ++i) {
+        int nx = x0 + dx * i / n, ny = y0 + dy * i / n;
+        ev(EV_REL, REL_X, nx - g_px);
+        ev(EV_REL, REL_Y, ny - g_py);
+        ev(EV_SYN, SYN_REPORT, 0);
+        g_px = nx;
+        g_py = ny;
+        run(16);
+        g_glide_sub |= ui_popup_sub_is_open();
+    }
+}
+
+static lv_obj_t *item_of(const char *text)
+{
+    lv_obj_t *l = find(text, 1);
+    return l ? lv_obj_get_parent(l) : NULL;
+}
+
+static void coords_of(const char *text, lv_area_t *a)
+{
+    lv_obj_t *o = item_of(text);
+    if (o) lv_obj_get_coords(o, a);
+    else *a = (lv_area_t){ 0, 0, 0, 0 };
+}
+
+/* Split opens under a pointer resting on it, as a desktop menu's
+ * submenu does; another item closes it, a diagonal way into it does not. */
+static void test_submenu_hover(void)
+{
+    lv_area_t sp, di, ex, sub, menu;
+    move_to(300, 200);
+    button(BTN_RIGHT);
+    run(50);
+    coords_of("Split", &sp);
+    coords_of("Display", &di);
+    coords_of("Exit", &ex);
+    lv_obj_get_coords(lv_obj_get_parent(item_of("Split")), &menu);
+    int sx = (sp.x1 + sp.x2) / 2, sy = (sp.y1 + sp.y2) / 2;
+    int dx = (di.x1 + di.x2) / 2, dy = (di.y1 + di.y2) / 2;
+
+    /* A sweep down the menu opens nothing on the way. */
+    glide(dx, dy, 8);
+    g_glide_sub = 0;
+    glide((ex.x1 + ex.x2) / 2, (ex.y1 + ex.y2) / 2, 8);
+    run(VG_DURATION_SUBMENU_OPEN + 100);
+    CHECK(ui_popup_is_open() && !g_glide_sub && !ui_popup_sub_is_open(), "hover: a sweep across Split opens nothing");
+
+    /* Resting on Split: open after the delay, not before. */
+    glide(sx, sy, 8);
+    run(VG_DURATION_SUBMENU_OPEN - 60);
+    CHECK(!ui_popup_sub_is_open(), "hover: Split not open %d ms after the pointer came",
+          VG_DURATION_SUBMENU_OPEN - 60);
+    run(80);
+    CHECK(ui_popup_sub_is_open() && find("1 window", 1) && find("4 windows", 1),
+          "hover: Split open %d ms after", VG_DURATION_SUBMENU_OPEN + 20);
+    lv_obj_get_coords(lv_obj_get_parent(item_of("4 windows")), &sub);
+    CHECK(sub.x1 > menu.x2 && sub.y1 <= sp.y1, "hover: the submenu to the right of the menu, level with Split");
+    shot("split_hover");
+
+    /* Another item: closed after the longer delay. */
+    glide(dx, dy, 8);
+    CHECK(ui_popup_sub_is_open(), "hover: Display does not close it at once");
+    run(VG_DURATION_SUBMENU_CLOSE + 20);
+    CHECK(ui_popup_is_open() && !ui_popup_sub_is_open(), "hover: Display closes it after %d ms",
+          VG_DURATION_SUBMENU_CLOSE);
+
+    /* Diagonally from Split into the submenu, across Exit: kept. */
+    glide(sx, sy, 8);
+    run(VG_DURATION_SUBMENU_OPEN + 20);
+    CHECK(ui_popup_sub_is_open(), "hover: open again");
+    lv_obj_get_coords(lv_obj_get_parent(item_of("4 windows")), &sub);
+    lv_area_t four;
+    coords_of("4 windows", &four);
+    glide(ex.x2 - 6, (ex.y1 + ex.y2) / 2, 8);           /* over Exit, near the submenu */
+    lv_point_t p = { (int32_t)g_px, (int32_t)g_py };
+    lv_obj_t *under = lv_indev_search_obj(lv_layer_top(), &p);
+    CHECK(under == item_of("Exit"), "hover: the way to the submenu crosses Exit");
+    run(60);
+    glide((four.x1 + four.x2) / 2, (four.y1 + four.y2) / 2, 8);
+    run(VG_DURATION_SUBMENU_CLOSE + 100);
+    CHECK(ui_popup_sub_is_open() && find("4 windows", 1), "hover: the diagonal way keeps the submenu");
+
+    /* Out of both menus (below them: the way there crosses no item):
+     * everything stays. */
+    glide((four.x1 + four.x2) / 2, H - 4, 16);
+    glide(150, H - 4, 16);
+    run(VG_DURATION_SUBMENU_CLOSE + 200);
+    CHECK(ui_popup_is_open() && ui_popup_sub_is_open(), "hover: leaving both menus closes nothing");
+
+    /* Clicking Split opens it at once, and a second click keeps it. */
+    button(BTN_RIGHT);                                  /* closes the submenu */
+    CHECK(ui_popup_is_open() && !ui_popup_sub_is_open(), "the right button closes the submenu first");
+    move_to(dx, dy);
+    run(VG_DURATION_SUBMENU_CLOSE + 50);
+    move_to(sx, sy);
+    button(BTN_LEFT);
+    CHECK(ui_popup_sub_is_open(), "a click on Split opens it before the hover delay");
+    button(BTN_LEFT);
+    run(VG_DURATION_SUBMENU_OPEN + 50);
+    CHECK(ui_popup_sub_is_open(), "a second click keeps it open");
+    click_text("1 window");
+    CHECK(!ui_popup_is_open() && g_tiles[0].w == W && g_tiles[1].w == 0, "hover-opened Split: 1 window");
+
+    /* Near the right edge the submenu opens to the left of the menu. */
+    move_to(W - 40, 200);
+    button(BTN_RIGHT);
+    run(50);
+    coords_of("Split", &sp);
+    lv_obj_get_coords(lv_obj_get_parent(item_of("Split")), &menu);
+    glide((sp.x1 + sp.x2) / 2, (sp.y1 + sp.y2) / 2, 8);
+    run(VG_DURATION_SUBMENU_OPEN + 20);
+    CHECK(ui_popup_sub_is_open(), "hover: Split open near the edge");
+    lv_obj_get_coords(lv_obj_get_parent(item_of("4 windows")), &sub);
+    CHECK(sub.x2 < menu.x1 && sub.x1 >= 0, "near the right edge: the submenu on the menu's left");
+    click_text("4 windows");
+    CHECK(!ui_popup_is_open() && g_tiles[0].w == 640 && g_tiles[3].w == 640, "back to 2x2");
 }
 
 static void test_menu_and_settings(void)
@@ -1673,10 +3371,10 @@ static void test_menu_and_settings(void)
     button(BTN_RIGHT);                          /* leaves the page (unchanged) */
     CHECK(find("SYSTEM", 0) && !ui_popup_is_open(), "back in the menu");
 
-    /* A function vigil does not have yet: said so. */
-    click_text("BACKUP");
-    CHECK(ui_popup_is_open() && find("Backup is not available yet", 1), "BACKUP: not there yet");
-    button(BTN_RIGHT);
+    /* PLAYBACK with no recordings (no pool here): says why, stays. */
+    click_text("PLAYBACK");
+    CHECK(!ui_play_is_open() && find("Playback: nothing is recorded", 1), "PLAYBACK: no recordings, said why");
+    run(VG_DURATION_TOAST + 600);
     click_text("DISPLAY");
     CHECK(find("Resolution", 0), "DISPLAY: the display page");
     button(BTN_RIGHT);
@@ -1690,35 +3388,65 @@ static void test_cameras(void)
           "the camera's address only: no URL, no password");
     CHECK(find("Search settings", 1) && find("No devices yet", 1) && find("Empty", 0),
           "CAMERA: the Channels page, its two panes, channel 4 empty");
-    CHECK(find("4.6 / 64 Mbps", 0), "the bandwidth: every stream now, against the chip's");
-    CHECK(disabled(LV_SYMBOL_EDIT "  Edit") && disabled(LV_SYMBOL_CLOSE "  Delete") &&
+    CHECK(find("4.6 / 64 Mbps", 0), "the bandwidth: every stream, against the chip's");
+    CHECK(!find(LV_SYMBOL_EDIT "  Edit", 0) && disabled(LV_SYMBOL_CLOSE "  Delete") &&
           disabled(LV_SYMBOL_KEYBOARD "  Title") && !disabled(LV_SYMBOL_TRASH "  Clear"),
-          "nothing checked: Clear only");
+          "nothing checked: Clear only; no Edit button (each row's Op has one)");
     shot("cameras");
+    /* The header's check box: every channel, then none. */
+    lv_obj_t *all = chan_all();
+    CHECK(all && !lv_obj_get_child(all, 0), "the header's check box, not checked");
+    click_obj(all);
+    CHECK(find("4 checked", 0) && all && lv_obj_get_child(all, 0) && !disabled(LV_SYMBOL_CLOSE "  Delete") &&
+          disabled(LV_SYMBOL_KEYBOARD "  Title"), "the header's check box: every channel checked");
+    shot("channels_check_all");
+    click_obj(all);
+    CHECK(!find("4 checked", 0) && all && !lv_obj_get_child(all, 0) && disabled(LV_SYMBOL_CLOSE "  Delete"),
+          "... and none again");
     click_chan(0, CH_NUM);
-    CHECK(find("1 checked", 0) && !disabled(LV_SYMBOL_EDIT "  Edit") && !disabled(LV_SYMBOL_CLOSE "  Delete") &&
-          !disabled(LV_SYMBOL_KEYBOARD "  Title"), "channel 1 checked: Edit, Delete, Title");
-    lv_obj_t *edit = find(LV_SYMBOL_EDIT "  Edit", 0);
+    click_chan(1, CH_NUM);
+    click_chan(2, CH_NUM);
+    click_chan(3, CH_NUM);
+    CHECK(find("4 checked", 0) && all && lv_obj_get_child(all, 0), "every row checked by hand: the header's too");
+    click_obj(all);
+    CHECK(!find("4 checked", 0) && all && !lv_obj_get_child(all, 0), "unchecked from the header");
+    click_chan(0, CH_NUM);
+    CHECK(find("1 checked", 0) && !disabled(LV_SYMBOL_CLOSE "  Delete") && !disabled(LV_SYMBOL_KEYBOARD "  Title"),
+          "channel 1 checked: Delete, Title");
+    /* Its row's edit icon: the add window, filled in ("Edit CAM1"). */
+    click_chan_icon(0, CH_OP, OP_EDIT);
     int x, y;
-    center_of(edit, &x, &y);
-    click_at(x, y);
-    lv_obj_t *url = textarea(0), *name = textarea(1);
-    CHECK(url && !strcmp(lv_textarea_get_text(url), "rtsp://admin:***@192.168.1.10/stream1"), "form shows ***");
+    char sel[32] = "";
+    if (dd_near("Protocol")) lv_dropdown_get_selected_str(dd_near("Protocol"), sel, sizeof sel);
+    CHECK(find("Edit CAM1", 0) && !strcmp(sel, "Generic RTSP") && !find("Source URL", 1) &&
+          !strcmp(lv_textarea_get_text(textarea(0)), "192.168.1.10") &&
+          !strcmp(lv_textarea_get_text(textarea(1)), "554") && !strcmp(lv_textarea_get_text(textarea(2)), "admin") &&
+          !strcmp(lv_textarea_get_text(textarea(3)), "***") && !strcmp(lv_textarea_get_text(textarea(5)), "/stream1") &&
+          find("the stored one", 1), "edit: the window, filled from the URL, the password as ***");
+    sel[0] = 0;
+    if (dd_near("Channel")) lv_dropdown_get_selected_str(dd_near("Channel"), sel, sizeof sel);
+    CHECK(!strcmp(sel, "1  this camera") && lv_obj_has_state(dd_near("Channel"), LV_STATE_DISABLED),
+          "its channel, locked (%s)", sel);
+    shot("channel_edit_rtsp");
+    lv_obj_t *name = textarea(7);
     lv_textarea_set_text(name, "Front gate");
+    g_de_n = 0;
     click_text(SAVE);
-    run(50);
+    run(400);
     vigil_config_t c;
     config_get(&c);
-    CHECK(!strcmp(c.cameras[0].name, "Front gate") &&
-          !strcmp(c.cameras[0].url, "rtsp://admin:secret@192.168.1.10/stream1"),
-          "name saved, password kept: %s", c.cameras[0].url);
+    CHECK(g_de_n == 1 && g_de_ch == 1 && g_de_keep && !strcmp(c.cameras[0].name, "Front gate") &&
+          !strcmp(c.cameras[0].url, "rtsp://admin:secret@192.168.1.10/stream1") && find("Search settings", 1),
+          "name saved, the URL and password kept (%s); the window closes", c.cameras[0].url);
 
-    /* A change, then back: asked first. */
-    lv_textarea_set_text(name, "Changed");
+    /* A change, then back: nothing saved. */
+    click_chan_icon(0, CH_OP, OP_EDIT);
+    lv_textarea_set_text(textarea(7), "Changed");
     button(BTN_RIGHT);
-    CHECK(ui_popup_is_open() && find("Discard the changes", 1), "discard question");
-    click_text("Discard");
-    CHECK(find("Search settings", 1) && find("Front gate", 0), "back on the Channels page, updated");
+    run(100);
+    config_get(&c);
+    CHECK(find("Search settings", 1) && find("Front gate", 0) && !strcmp(c.cameras[0].name, "Front gate"),
+          "back on the Channels page, nothing saved");
 
     /* Title: channel 1 (still checked) renamed in a dialog. */
     CHECK(find("1 checked", 0), "channel 1 still checked");
@@ -1742,8 +3470,7 @@ static void test_cameras(void)
 
     /* Delete: the cameras of the channels checked, asked first. */
     click_chan(1, CH_NUM);
-    CHECK(find("2 checked", 0) && disabled(LV_SYMBOL_EDIT "  Edit") && disabled(LV_SYMBOL_KEYBOARD "  Title"),
-          "two checked: no Edit, no Title");
+    CHECK(find("2 checked", 0) && disabled(LV_SYMBOL_KEYBOARD "  Title"), "two checked: no Title");
     click_text(LV_SYMBOL_CLOSE "  Delete");
     CHECK(ui_popup_is_open() && find("Delete the cameras of channels 1, 2?", 1), "Delete asks");
     shot("channels_delete");
@@ -1758,9 +3485,9 @@ static void test_cameras(void)
     click_chan(0, CH_NUM);
     click_chan(1, CH_NUM);
 
-    /* The third channel's X, confirmed. */
-    click_chan(2, CH_ICON);
-    CHECK(ui_popup_is_open() && find("Delete the camera of channel 3?", 1), "X asks");
+    /* The third channel's delete icon, confirmed. */
+    click_chan_icon(2, CH_OP, OP_DEL);
+    CHECK(ui_popup_is_open() && find("Delete the camera of channel 3?", 1), "the row's delete asks");
     lv_obj_t *yes = find_in(lv_layer_top(), "Delete", 0);
     CHECK(yes, "Delete button in the question");
     if (yes) {
@@ -1770,6 +3497,142 @@ static void test_cameras(void)
     config_get(&c);
     CHECK(c.n_cameras == 2, "camera removed (%d left)", c.n_cameras);
     button(BTN_RIGHT);
+}
+
+/* "N.N / 64 Mbps" as kbit/s (the bandwidth label), or -1. */
+static int bw_kbps(void)
+{
+    for (int k = 10; k < 200; ++k) {
+        char t[32];
+        snprintf(t, sizeof t, "%d.%d / 64 Mbps", k / 10, k % 10);
+        if (find(t, 0)) return k * 100;
+    }
+    return -1;
+}
+
+/* The bandwidth: averaged (BW_TAU_MS 10 s) and shown every 5 s, not at
+ * every refresh: CAM1's main stream goes from 4096 to 8192 kbit/s, the
+ * figure stays until 5 s have passed since it was shown, then reads an
+ * average between the two, rising towards the new rate 5 s later. */
+static void test_channels_bandwidth(void)
+{
+    quiet();
+    click_text("CAMERA");
+    uint32_t t0 = g_ms;
+    CHECK(bw_kbps() == 4600, "the bandwidth at once (%d)", bw_kbps());
+    g_kbps0 = 8192;                             /* 4.6 -> 8.7 Mbps */
+    while (g_ms - t0 < 4700) run(100);
+    CHECK(bw_kbps() == 4600, "not changed before 5 s (%d at %u ms)", bw_kbps(), g_ms - t0);
+    int k1 = -1;
+    while (g_ms - t0 < 5600 && (k1 = bw_kbps()) == 4600) run(50);
+    uint32_t t1 = g_ms - t0;
+    CHECK(t1 >= 4950 && t1 <= 5500 && k1 >= 5800 && k1 <= 6600, "after 5 s: an average, %d at %u ms", k1, t1);
+    shot("channels_bandwidth");
+    while (g_ms - t0 < t1 + 4700) run(100);
+    CHECK(bw_kbps() == k1, "steady for the next 5 s (%d)", bw_kbps());
+    int k2 = -1;
+    while (g_ms - t0 < t1 + 5600 && (k2 = bw_kbps()) == k1) run(50);
+    CHECK(k2 > k1 && k2 >= 6800 && k2 <= 7600, "5 s later, nearer the new rate: %d", k2);
+    g_kbps0 = 0;
+    button(BTN_RIGHT);
+    run(100);
+}
+
+/* Microseconds as the Diag window writes them. */
+static void ms_text_of(char *out, size_t cap, int us)
+{
+    if (us < 10000) snprintf(out, cap, "%d.%02d ms", us / 1000, us % 1000 / 10);
+    else if (us < 100000) snprintf(out, cap, "%d.%d ms", us / 1000, us % 1000 / 100);
+    else snprintf(out, cap, "%d ms", (us + 500) / 1000);
+}
+
+/* A channel's Diag: the link to its camera, probed by the model (faked:
+ * a probe a second, some lost), its round trips and graph, its bitrate
+ * and streams; Close and back both stop the probing. */
+static void test_channels_diag(void)
+{
+    quiet();
+    click_text("CAMERA");
+    run(5200);                                  /* the bandwidth shown once more */
+    click_chan_icon(0, CH_DIAG, 0);
+    CHECK(ui_popup_is_open() && g_fd_on == 0 && find_in(lv_layer_top(), "CAM1: link diagnostics", 0),
+          "Diag: CAM1's window, probing channel 1");
+    run(30000);                                 /* 30 probes, one lost (the 12th) */
+    link_ring_t r;
+    link_ring_init(&r);
+    for (int i = 0; i < 30; ++i) link_ring_add(&r, fd_rtt(i));
+    link_sum_t sum;
+    link_ring_sum(&r, &sum);
+    char t[64];
+    ms_text_of(t, sizeof t, sum.avg_us);
+    CHECK(sum.lost == 1 && find_in(lv_layer_top(), "192.168.1.10  by ICMP echo", 0) &&
+          find_in(lv_layer_top(), t, 0) && find_in(lv_layer_top(), "3.3 %  (1 of 30)", 0),
+          "the method, the average (%s) and the loss", t);
+    ms_text_of(t, sizeof t, sum.max_us);
+    CHECK(find_in(lv_layer_top(), t, 0), "the max (%s)", t);
+    CHECK(find_in(lv_layer_top(), "4.6 Mbps  (main 4.1, sub 0.5)", 0) &&
+          find_in(lv_layer_top(), "Live, H.265 1920x1080 25 fps", 0) && find_in(lv_layer_top(), "not running", 0),
+          "its bitrate (the page's average) and its streams");
+    shot("channels_diag");
+    click_obj(find_in(lv_layer_top(), LV_SYMBOL_CLOSE "  Close", 0));
+    run(100);
+    CHECK(!ui_popup_is_open() && g_fd_on < 0 && g_fd_stops == 1, "Close: the probing stopped");
+    /* Without ICMP: TCP, and why. Back closes it, and stops it too. */
+    g_fd_tcp = 1;
+    click_chan_icon(1, CH_DIAG, 0);
+    run(3000);
+    CHECK(ui_popup_is_open() && g_fd_on == 1 && find_in(lv_layer_top(), "192.168.1.11  by TCP connect to port 554", 0) &&
+          find_in(lv_layer_top(), "no ICMP socket here", 1), "CAM2 by TCP, and why not ICMP");
+    shot("channels_diag_tcp");
+    button(BTN_RIGHT);
+    run(100);
+    CHECK(!ui_popup_is_open() && g_fd_on < 0 && g_fd_stops == 2 && find("Search settings", 1),
+          "back: the window closed, the probing stopped, the page stays");
+    g_fd_tcp = 0;
+    /* An empty channel has no Diag. */
+    lv_obj_t *r4 = chan_row(3);
+    CHECK(r4 && !lv_obj_get_child(lv_obj_get_child(r4, CH_DIAG), 0), "no Diag on an empty channel");
+    button(BTN_RIGHT);
+    run(100);
+}
+
+/* The model's prober itself, on this machine: TCP to a port of
+ * 127.0.0.1 that listens, and to one that refuses (as much an answer). */
+static void test_link_ping_local(void)
+{
+    int ls = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in a = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    socklen_t al = sizeof a;
+    CHECK(ls >= 0 && bind(ls, (struct sockaddr *)&a, sizeof a) == 0 && listen(ls, 8) == 0 &&
+          getsockname(ls, (struct sockaddr *)&a, &al) == 0, "a listening port on 127.0.0.1");
+    link_ping_allow_icmp(0);
+    char err[96] = "";
+    CHECK(link_ping_start("127.0.0.1", ntohs(a.sin_port), err, sizeof err) == 0, "start: %s", err);
+    ui_diag_t d;
+    for (int i = 0; i < 60; ++i) {
+        usleep(50000);
+        link_ping_get(&d);
+        if (d.sent >= 2) break;
+    }
+    char m[48];
+    snprintf(m, sizeof m, "TCP connect to port %d", ntohs(a.sin_port));
+    CHECK(d.running && d.sent >= 2 && d.lost == 0 && d.min_us >= 0 && d.n == d.sent && !strcmp(d.method, m) &&
+          !strcmp(d.target, "127.0.0.1"), "two probes answered by TCP (%d sent, %d lost, %s)", d.sent, d.lost,
+          d.method);
+    link_ping_stop();
+    link_ping_get(&d);
+    CHECK(!d.running, "stopped: nothing more");
+    close(ls);                                  /* the port refuses now */
+    CHECK(link_ping_start("127.0.0.1", ntohs(a.sin_port), err, sizeof err) == 0, "start again");
+    for (int i = 0; i < 40; ++i) {
+        usleep(50000);
+        link_ping_get(&d);
+        if (d.sent >= 1) break;
+    }
+    CHECK(d.sent >= 1 && d.lost == 0, "a refusal is an answer (%d sent, %d lost)", d.sent, d.lost);
+    link_ping_stop();
+    CHECK(link_ping_start("", 554, err, sizeof err) < 0 && err[0], "no address: refused (%s)", err);
+    link_ping_allow_icmp(1);
 }
 
 /* The Channels page's search pane with fake devices and jobs: a search
@@ -1836,6 +3699,52 @@ static void test_channels_discovery(void)
         run(100);
         CHECK(find("5 found", 0) && find("On channel 1", 0), "Show All");
     }
+
+    /* Preview: a device's picture in a popup, fetched by the model with
+     * the credentials Add would use; closing it stops that. */
+    lv_textarea_set_text(textarea(1), "pw9");
+    lv_obj_t *pv = preview_btn("192.168.1.108");
+    CHECK(pv && lv_obj_check_type(pv, &lv_button_class) && find("Preview", 0), "a Preview column, a button per device");
+    click_obj(pv);
+    CHECK(ui_popup_is_open() && g_fp_on && !strcmp(g_fp_key, "3c:ef:8c:12:34:56") && !strcmp(g_fp_user, "admin") &&
+          !strcmp(g_fp_pass, "pw9") && find_in(lv_layer_top(), "asking for its ONVIF snapshot...", 1),
+          "Preview: the device, with the page's credentials (%s %s)", g_fp_key, g_fp_user);
+    run(1200);
+    char ps[48];
+    snprintf(ps, sizeof ps, "ONVIF snapshot, %dx%d shown", g_fp_w, g_fp_w * 9 / 16);
+    CHECK(find_in(lv_layer_top(), ps, 1) && g_fp_w == UI_PX(640) && find_in(lv_layer_top(), "As user admin", 1),
+          "its pictures, %s", ps);
+    {
+        /* The picture shown: the popup's image of that size (its icon is the other). */
+        int shown = 0;
+        lv_obj_t *stack[64];
+        int sp = 0;
+        stack[sp++] = lv_layer_top();
+        while (sp) {
+            lv_obj_t *o = stack[--sp];
+            if (lv_obj_check_type(o, &lv_image_class) && !lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) {
+                const lv_image_dsc_t *d = lv_image_get_src(o);
+                if (d && (int)d->header.w == g_fp_w && d->header.cf == LV_COLOR_FORMAT_XRGB8888) shown = 1;
+            }
+            for (uint32_t i = 0; i < lv_obj_get_child_count(o) && sp < 64; ++i) stack[sp++] = lv_obj_get_child(o, (int32_t)i);
+        }
+        CHECK(shown, "the picture in the popup");
+    }
+    shot("channels_preview");
+    click_obj(find_in(lv_layer_top(), LV_SYMBOL_CLOSE "  Close", 0));
+    run(100);
+    CHECK(!ui_popup_is_open() && !g_fp_on && g_fp_stops == 1, "Close: the preview stopped");
+    /* A password refused: said, nothing more asked. A click outside closes it. */
+    pv = preview_btn("192.168.1.22");
+    click_obj(pv);
+    run(500);
+    CHECK(ui_popup_is_open() && find_in(lv_layer_top(), "No picture: the user or password was refused", 1),
+          "a password refused: said");
+    shot("channels_preview_refused");
+    click_at(W - 4, H - 4);
+    run(100);
+    CHECK(!ui_popup_is_open() && !g_fp_on && g_fp_stops == 2, "a click outside: closed, stopped");
+    lv_textarea_set_text(textarea(1), "");
     dh = find("192.168.1.108", 0);
     if (!dh) return;
     center_of(dh, &x, &y);
@@ -1995,8 +3904,9 @@ static void test_channels_manual(void)
     quiet();                                    /* the toasts of the steps before */
     click_text("CAMERA");
     click_text("Manual add");
-    CHECK(find("Manual add", 0) && find("Device channel", 0) && !find("Main stream", 0) &&
-          textarea(1) && !strcmp(lv_textarea_get_text(textarea(1)), "34567"), "Manual add: NETIP, port 34567");
+    CHECK(find("Add channel 3", 0) && find("Device channel", 0) && !find("Main stream", 0) &&
+          textarea(1) && !strcmp(lv_textarea_get_text(textarea(1)), "34567") && find("More settings...", 1),
+          "Manual add: \"Add channel 3\", NETIP, port 34567");
     char sel[32] = "";
     if (dd_near("Channel")) lv_dropdown_get_selected_str(dd_near("Channel"), sel, sizeof sel);
     CHECK(!strcmp(sel, "3  empty"), "the first empty channel chosen: %s", sel);
@@ -2038,7 +3948,11 @@ static void test_channels_manual(void)
           !find("Device channel", 0) && find("Search settings", 1), "Save: channel 3, the paths; the page closes");
     click_text("Manual add");
     lv_obj_t *dd = dd_near("Channel");
-    if (dd) lv_dropdown_set_selected(dd, 0);
+    if (dd) {
+        lv_dropdown_set_selected(dd, 0);
+        lv_obj_send_event(dd, LV_EVENT_VALUE_CHANGED, NULL);
+    }
+    CHECK(find("Add channel 1", 0), "the title follows the channel chosen");
     lv_textarea_set_text(textarea(0), "192.168.1.31");
     click_text(LV_SYMBOL_SAVE "  Save");
     CHECK(ui_popup_is_open() && find("Channel 1 has a camera. Replace it?", 1), "an occupied channel: asked");
@@ -2058,11 +3972,326 @@ static void test_system(void)
 {
     run(VG_DURATION_TOAST);
     click_text("OPERATION");
+    run(100);
+    /* Status first: every tile's figures from the model's samples. */
+    CHECK(find("58 C", 0) && find("Load 23 %", 0) && find("73 %", 0) && find("61 / 84 MiB", 0) &&
+              find("Heap free 42 / 160 MiB", 0) && find("3 / 4", 0) && find("1 / 2", 0),
+          "Status: CPU, memory, decoders, shares");
+    CHECK(find("eth0", 0) && find(LV_SYMBOL_DOWN " 18.4 Mbit/s", 0) && find(LV_SYMBOL_UP " 1.2 Mbit/s", 0),
+          "Status: eth0 in and out");
+    lv_obj_t *pool = find("Pool 911.0 GB of 996.0 GB", 0), *usb = find("14.2 GB of 15.4 GB used", 0);
+    CHECK(pool && usb && find("SMART good, 38 C", 0), "Status: the pool's own figures, the stick's room, SMART");
+    CHECK(pool && lv_color_eq(lv_obj_get_style_text_color(pool, 0), UI_C(TEXT)),
+          "a pool is full by design: never amber");
+    CHECK(usb && lv_color_eq(lv_obj_get_style_text_color(usb, 0), UI_C(WARN)), "a stick 92 %% full: amber");
+    CHECK(find("12 d 04 h back", 0) && find("recording, 2.0 Mbit/s", 0) && find("waiting for disk, 0 kbit/s", 0) &&
+              find("Writing 2.0 Mbit/s   Images 734 MB of 18 GB", 0),
+          "Status: record depth and state per target, the event images' share");
+    CHECK(find("Not mounted: archive", 0) && find("backup: 76 % full", 0) &&
+              find("3 d 04:05", 0) && find("vigild running 1 d 02:00", 0),
+          "Status: the shares, uptime");
+    CHECK(find("P2P: 1 / 2 connected", 0), "Status: the P2P networks connected of those set");
+    shot("operation_status");
+    /* Refreshed every 2 s; a kernel without a sensor says so. */
+    g_fstat_nosensor = 1;
+    run(UI_STAT_MS + 200);
+    CHECK(find("No sensor", 0) && !find("58 C", 0) && find("Load 23 %", 0), "no temperature sensor");
+    g_fstat_nosensor = 0;
+    click_text("Information");
     CHECK(find("vigild 0.1.0", 0) && find("0 d 01:02:03", 0), "system page");
     shot("system");
     button(BTN_RIGHT);
     button(BTN_RIGHT);
     CHECK(!ui_page_top(), "back on the live view");
+}
+
+static void click_obj(lv_obj_t *o);
+
+/* The button whose label is `text` (after its symbol). */
+static lv_obj_t *btn_in(lv_obj_t *o, const char *text)
+{
+    if (lv_obj_check_type(o, &lv_button_class) && visible(o) && lv_obj_get_child_count(o)) {
+        lv_obj_t *l = lv_obj_get_child(o, 0);
+        if (lv_obj_check_type(l, &lv_label_class)) {
+            const char *t = lv_label_get_text(l);
+            size_t a = strlen(t), b = strlen(text);
+            if (a >= b && !strcmp(t + a - b, text) && (a == b || t[a - b - 1] == ' ')) return o;
+        }
+    }
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i) {
+        lv_obj_t *r = btn_in(lv_obj_get_child(o, (int32_t)i), text);
+        if (r) return r;
+    }
+    return NULL;
+}
+
+static lv_obj_t *btn(const char *text)
+{
+    lv_obj_t *b = btn_in(lv_layer_top(), text);
+    return b ? b : btn_in(lv_screen_active(), text);
+}
+
+static void click_btn(const char *text)
+{
+    lv_obj_t *b = btn(text);
+    CHECK(b, "no button '%s'", text);
+    if (b) click_obj(b);
+}
+
+/* Operation's Export, Import and Factory reset: export onto the stick
+ * with a password, an import checked (a wrong password first) and applied,
+ * the resets each behind its typed word. */
+static void test_backup_pages(void)
+{
+    run(VG_DURATION_TOAST);
+    move_to(W / 2, H - 1);
+    run(300);
+    click_text("Main menu");
+    click_text("OPERATION");
+    click_text("Export");
+    lv_obj_t *dd = nth_of(&lv_dropdown_class, 0);
+    CHECK(find("Export the configuration", 0) && dd &&
+              !strcmp(lv_dropdown_get_options(dd), "/mnt/sda1  (sda1  exfat  14.2 GB free  SanDisk Ultra)"),
+          "Configuration: Export, the stick offered");
+    shot("config_export");
+    lv_textarea_set_text(textarea(0), "export-pw");
+    lv_textarea_set_text(textarea(1), "export-pX");
+    click_btn("Export now");
+    run(100);
+    CHECK(!g_fc_dir[0] && find("The two passwords differ", 1), "two passwords that differ: refused");
+    run(VG_DURATION_TOAST);
+    lv_textarea_set_text(textarea(1), "export-pw");
+    click_btn("Export now");
+    run(600);
+    CHECK(!strcmp(g_fc_dir, "/mnt/sda1") && !strcmp(g_fc_pw, "export-pw") &&
+              find("Saved as /mnt/sda1/vigil-config-nvr-hall-20261126-1432.tar", 1),
+          "exported with its password");
+    CHECK(!strcmp(lv_textarea_get_text(textarea(0)), ""), "the password fields emptied");
+    run(VG_DURATION_TOAST);
+
+    click_text("Import");
+    dd = nth_of(&lv_dropdown_class, 0);
+    CHECK(find("Import a configuration", 0) && dd &&
+              !strncmp(lv_dropdown_get_options(dd), "/mnt/sda1/vigil-config-nvr-hall-20261126-1432.tar\n", 50),
+          "Import: the newest export offered");
+    lv_textarea_set_text(textarea(0), "wrong");
+    click_btn("Check");
+    run(600);
+    CHECK(find("wrong password for this export", 1) && btn("Import now") &&
+              lv_obj_has_state(btn("Import now"), LV_STATE_DISABLED),
+          "a wrong password: said, Import stays off");
+    lv_textarea_set_text(textarea(0), "export-pw");
+    click_btn("Check");
+    run(600);
+    CHECK(find("What changes", 0) && find("Cameras: 4 (now 3)", 1) && find("it can only be reached there", 1),
+          "checked: the summary, the address warning");
+    run(VG_DURATION_TOAST);
+    shot("config_import");
+    click_btn("Import now");
+    CHECK(find("Replace this recorder's settings", 1), "asked first");
+    click_text("Import");                       /* the question's button, on the top layer */
+    run(600);
+    CHECK(g_fc_applied == 1 && find("Reboot now?", 1), "imported; a reboot offered for the network");
+    click_text("Cancel");
+    run(VG_DURATION_TOAST);
+
+    click_text("Factory reset");
+    CHECK(find("never touched", 1) && find("vigil's settings", 0) && find("The whole firmware", 0),
+          "Factory reset: two levels, the recordings stay");
+    lv_obj_t *go_v = btn("Reset vigil's settings");
+    CHECK(lv_obj_has_state(go_v, LV_STATE_DISABLED), "off until RESET is typed");
+    lv_obj_t *net = nth_of(&lv_switch_class, 0);
+    lv_obj_add_state(net, LV_STATE_CHECKED);
+    lv_obj_send_event(net, LV_EVENT_VALUE_CHANGED, NULL);
+    lv_textarea_set_text(textarea(0), "RESET");
+    lv_obj_send_event(textarea(0), LV_EVENT_VALUE_CHANGED, NULL);
+    run(50);
+    CHECK(!lv_obj_has_state(go_v, LV_STATE_DISABLED) && find("may no longer be where it is now", 1),
+          "typed: on, the network's warning shown");
+    shot("config_reset");
+    click_btn("Reset vigil's settings");
+    run(600);
+    CHECK(g_fc_reset == 0 && g_fc_reset_net == 1 && find("the image's again", 1), "vigil's settings reset");
+    run(VG_DURATION_TOAST);
+    lv_textarea_set_text(textarea(1), "FACTORY");
+    lv_obj_send_event(textarea(1), LV_EVENT_VALUE_CHANGED, NULL);
+    run(50);
+    click_btn("Reset the firmware");
+    run(600);
+    CHECK(g_fc_reset == 1, "the firmware's reset asked for");
+    run(VG_DURATION_TOAST);
+    button(BTN_RIGHT);
+    button(BTN_RIGHT);
+    run(300);
+    CHECK(!ui_page_top(), "back on the live view");
+
+    /* Listed on another screen (Operation, with the firmware upgrade), a
+     * sub-page checks the permissions itself. */
+    schema_errors_t se = { 0 };
+    static const char on[] = "{\"login\":true}", off[] = "{\"login\":false}";
+    CHECK(config_put_json("ui", on, strlen(on), &se) == CONFIG_OK, "login on");
+    ui_app_refresh();
+    run(300);
+    static const ui_set_item_t rows[] = {
+        { "Import", &ui_icon_nav_disks, ui_cfg_import_open, NULL, NULL, NULL, ui_cfg_import_close },
+    };
+    ui_settings_open("Operation", rows, 1, 0);
+    run(100);
+    CHECK(find("Needs the system and users permissions", 0) && !find("Import a configuration", 0),
+          "nobody logged in: the sub-page says what it needs");
+    click_btn("Log in");
+    CHECK(ui_popup_is_open() && find("Wrong user or password", 1) == NULL, "and offers the login");
+    button(BTN_RIGHT);
+    button(BTN_RIGHT);
+    run(300);
+    CHECK(config_put_json("ui", off, strlen(off), &se) == CONFIG_OK, "login off");
+    ui_app_refresh();
+    run(300);
+    CHECK(!ui_page_top(), "back on the live view");
+}
+
+static lv_obj_t *dd_in(lv_obj_t *o, const char *option)
+{
+    if (lv_obj_check_type(o, &lv_dropdown_class) && strstr(lv_dropdown_get_options(o), option)) return o;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i) {
+        lv_obj_t *r = dd_in(lv_obj_get_child(o, (int32_t)i), option);
+        if (r) return r;
+    }
+    return NULL;
+}
+
+static void click_obj(lv_obj_t *o);
+
+static void click_found(lv_obj_t *o, const char *what)
+{
+    CHECK(o, "no %s on screen", what);
+    if (o) click_obj(o);
+}
+
+/* Operation > Upgrade through its states; `pre` names the shots
+ * ("upgrade" for the tests, "operation-upgrade" for people). */
+static void upgrade_walk(const char *pre)
+{
+    char name[64];
+#define SHOT(s) (snprintf(name, sizeof name, "%s%s", pre, s), shot(name))
+    fw_reset();
+    click_text("Upgrade");
+    run(300);
+    CHECK(find("nightly-20261127-11d097c", 0) && find("openipc.ssr621q-nor-lite-split.tgz", 0) &&
+          find("for ssc335", 0) && find("Check online", 1), "Upgrade: what runs, the archives, the check");
+    SHOT("");
+    click_text("Check online");
+    run(1300);
+    CHECK(find("a newer build is out", 1) && dd_in(lv_screen_active(), "Nightly: nightly-20261128-aaaaaaa"),
+          "online: the builds on offer");
+    SHOT("-online");
+    /* From the disk: asked, naming both builds. */
+    click_found(find_nth(lv_screen_active(), LV_SYMBOL_DOWNLOAD "  Upgrade...", 1), "the archive's Upgrade");
+    run(300);
+    CHECK(g_fw_src == UI_FW_SRC_FILE && !strcmp(g_fw_what, "/mnt/sda1/openipc.ssr621q-nor-lite-split.tgz") &&
+          !g_fw_wipe, "started from the disk, settings kept (%d %s)", g_fw_src, g_fw_what);
+    CHECK(ui_popup_is_open() && find("Upgrade the firmware?", 0) &&
+          find("nightly-20261127-11d097c (master+11d097c, 2026-11-27)", 0) &&
+          find("nightly-20261128-aaaaaaa (master+aaaaaaa, 2026-11-28)", 0), "the question names from and to");
+    SHOT("-confirm");
+    click_found(find_in(lv_layer_top(), "Cancel", 0), "the question's Cancel");
+    run(1300);
+    CHECK(!ui_popup_is_open() && g_fw.state == UI_FW_IDLE && !g_fw_confirmed, "Cancel: nothing done");
+    /* Online, the settings reset: asked in red, then the upgrade's screen. */
+    lv_obj_t *dd = dd_in(lv_screen_active(), "Reset to the factory defaults");
+    if (dd) {
+        lv_dropdown_set_selected(dd, 1);
+        lv_obj_send_event(dd, LV_EVENT_VALUE_CHANGED, NULL);
+    }
+    run(300);
+    CHECK(find("Every camera, user, password and setting is erased", 1), "the reset is spelt out");
+    click_found(find_nth(lv_screen_active(), LV_SYMBOL_DOWNLOAD "  Upgrade...", 0), "the online Upgrade");
+    run(300);
+    CHECK(g_fw_src == UI_FW_SRC_ONLINE && !strcmp(g_fw_what, "nightly") && g_fw_wipe && find("RESET", 1),
+          "online, nightly, reset (%d %s %d)", g_fw_src, g_fw_what, g_fw_wipe);
+    SHOT("-confirm-reset");
+    click_found(find_in(lv_layer_top(), LV_SYMBOL_DOWNLOAD "  Reset and upgrade", 0), "Reset and upgrade");
+    run(600);
+    CHECK(g_fw_confirmed && ui_fwup_blocking() && find("Do not power off", 1) && find("Write it to the flash", 1),
+          "confirmed: the upgrade's screen over everything");
+    SHOT("-flashing");
+    button(BTN_RIGHT);
+    ui_app_key(LV_KEY_ESC, 0);
+    run(300);
+    CHECK(ui_fwup_blocking() && ui_page_top(), "no way out of it");
+    /* sysupgrade refused: back on the page, saying why. */
+    g_fw.state = UI_FW_FAILED;
+    snprintf(g_fw.msg, sizeof g_fw.msg, "Wrong checksum! Nothing was written.");
+    run(1300);
+    CHECK(!ui_fwup_blocking() && find("The upgrade did not happen", 1) && find("Wrong checksum!", 1),
+          "a refusal, in sysupgrade's words");
+    SHOT("-failed");
+    click_text(LV_SYMBOL_OK "  OK");
+    run(300);
+    /* A download under way, cancelled. */
+    g_fw.state = UI_FW_DOWNLOADING;
+    g_fw.source = UI_FW_SRC_ONLINE;
+    snprintf(g_fw.what, sizeof g_fw.what, "nightly");
+    snprintf(g_fw.stage, sizeof g_fw.stage, "downloading nightly-20261128-aaaaaaa");
+    g_fw.bytes = 2202009;
+    g_fw.total = 5804947;
+    g_fw.percent = 15;
+    run(1300);
+    CHECK(find("downloading nightly-20261128-aaaaaaa:", 1) && !ui_fwup_blocking(), "a download: on the page");
+    SHOT("-download");
+    click_text(LV_SYMBOL_CLOSE "  Cancel");
+    run(1300);
+    CHECK(g_fw.state == UI_FW_IDLE, "cancelled and forgotten");
+    /* After the reboot. */
+    g_fw.state = UI_FW_DONE;
+    snprintf(g_fw.msg, sizeof g_fw.msg, "upgraded from nightly-20261126-2c494ee to nightly-20261127-11d097c");
+    run(1300);
+    CHECK(find("Upgraded", 1) && find("upgraded from nightly-20261126-2c494ee", 1), "done");
+    SHOT("-done");
+    click_text(LV_SYMBOL_OK "  OK");
+    /* A board the index does not list. */
+    memset(&g_fw_on, 0, sizeof g_fw_on);
+    g_fw_on.checked = (long long)fake_now() + 60;
+    g_fw_on.ok = 1;
+    snprintf(g_fw_on.platform, sizeof g_fw_on.platform, "ssr621q_lite");
+    run(1300);
+    CHECK(find("has no builds for ssr621q_lite yet", 1), "not in the index: said so");
+    SHOT("-not-listed");
+    fw_reset();
+#undef SHOT
+}
+
+static void test_upgrade(void)
+{
+    run(VG_DURATION_TOAST);
+    move_to(W / 2, H - 1);
+    run(300);
+    click_text("Main menu");
+    click_text("OPERATION");
+    upgrade_walk("upgrade");
+    button(BTN_RIGHT);
+    button(BTN_RIGHT);
+    CHECK(!ui_page_top(), "back on the live view");
+    /* Started from the API, refused while the user watches the live view:
+     * the upgrade's screen, then a word about how it ended. */
+    g_fw.state = UI_FW_FLASHING;
+    g_fw.percent = 58;
+    run(600);
+    CHECK(ui_fwup_blocking(), "the upgrade's screen over the live view");
+    g_fw.state = UI_FW_FAILED;
+    snprintf(g_fw.msg, sizeof g_fw.msg, "/tmp/firmware.bin.ssr621q runs past the end of its squashfs (0x7b0000): not "
+             "a firmware.bin as the build packs it. Nothing was written.");
+    run(600);
+    CHECK(!ui_fwup_blocking() && ui_popup_is_open() && find("The firmware upgrade did not happen", 1) &&
+          find("runs past the end of its squashfs", 1), "how it ended, said on the live view");
+    shot("upgrade-announce");
+    click_found(find_in(lv_layer_top(), "Details", 0), "Details");
+    run(600);
+    CHECK(ui_page_top() && find("From a USB stick or disk", 0), "Details: Operation, Upgrade");
+    button(BTN_RIGHT);
+    fw_reset();
+    run(300);
+    CHECK(!ui_page_top() && !ui_popup_is_open(), "back on the live view");
 }
 
 /* Two cameras whose URLs differ only in the password redact the same way;
@@ -2078,29 +4307,178 @@ static void test_same_redacted_urls(void)
     run(300);
     click_text("Main menu");
     click_text("CAMERA");
-    click_chan(1, CH_NUM);
-    lv_obj_t *edit = find(LV_SYMBOL_EDIT "  Edit", 0);
-    int x, y;
-    center_of(edit, &x, &y);
-    click_at(x, y);
-    lv_textarea_set_text(textarea(1), "B2");
+    click_chan_icon(1, CH_OP, OP_EDIT);
+    lv_textarea_set_text(textarea(7), "B2");
     click_text(SAVE);
+    run(400);
     vigil_config_t c;
     config_get(&c);
     CHECK(!strcmp(c.cameras[0].url, "rtsp://admin:one@192.168.1.20/s") &&
           !strcmp(c.cameras[1].url, "rtsp://admin:two@192.168.1.20/s") && !strcmp(c.cameras[1].name, "B2"),
           "each camera keeps its own password: %s, %s", c.cameras[0].url, c.cameras[1].url);
+    /* A field the URL comes from changed, the password left "***": its
+     * own stored password in the new URL, not the other camera's. */
+    click_chan_icon(1, CH_OP, OP_EDIT);
+    lv_textarea_set_text(textarea(5), "/s2");
+    click_text(SAVE);
+    run(400);
+    config_get(&c);
+    CHECK(!g_de_keep && g_de_manual.stored == 2 && !strcmp(g_de_manual.pass, "***") &&
+          !strcmp(c.cameras[1].url, "rtsp://admin:two@192.168.1.20:554/s2") &&
+          !strcmp(c.cameras[0].url, "rtsp://admin:one@192.168.1.20/s"), "a new path, its own password: %s",
+          c.cameras[1].url);
 
-    /* Changed through the API while the form is open: refused, nothing
+    /* Changed through the API while the window is open: refused, nothing
      * of the API's change lost, back to the (current) list. */
-    lv_textarea_set_text(textarea(1), "B3");
+    click_chan_icon(1, CH_OP, OP_EDIT);
+    lv_textarea_set_text(textarea(7), "B3");
     static const char cams2[] = "[{\"url\":\"rtsp://admin:two@192.168.1.20/s\",\"name\":\"B\"}]";
     CHECK(config_put_json("cameras", cams2, strlen(cams2), &se) == CONFIG_OK, "API change");
     click_text(SAVE);
+    run(100);
     config_get(&c);
-    CHECK(c.n_cameras == 1 && !strcmp(c.cameras[0].name, "B"), "stale camera form not saved");
-    CHECK(find("changed elsewhere", 1) && find("Add", 1), "toast, back in the list");
+    CHECK(c.n_cameras == 1 && !strcmp(c.cameras[0].name, "B"), "stale edit not saved");
+    CHECK(find("changed elsewhere", 1) && find("Search settings", 1), "toast, back on Channels");
     button(BTN_RIGHT);                          /* to the menu */
+}
+
+/* Editing a camera in the add window: a NETIP camera filled in, Test with
+ * the password untouched, a new name saved with the URL and every other
+ * setting kept, a new address refused until the password is typed again
+ * (then its ONVIF address follows); a Dahua one; one whose sub-stream is
+ * elsewhere (kept whole); one the window cannot show (the camera form);
+ * More settings... */
+static void cam_get(int ch, const char *key, char *buf, size_t cap)
+{
+    int sec = -1;
+    const ui_model_t *m = ui_model();
+    for (int s = 0; s < m->n_sections; ++s)
+        if (!strcmp(m->sections[s].key, "cameras")) sec = s;
+    buf[0] = 0;
+    for (int f = 0; sec >= 0 && f < m->sections[sec].n_fields; ++f)
+        if (!strcmp(m->sections[sec].fields[f].key, key)) m->get_value(sec, ch, f, buf, cap);
+}
+
+static void test_channel_edit(void)
+{
+    static const char cams[] =
+        "[{\"url\":\"netip://admin:nsecret@192.168.1.30:34567/?ch=1&stream=main\",\"name\":\"Gate\","
+        "\"enabled\":false,\"events\":\"onvif\",\"onvif_url\":\"http://192.168.1.30:8899/onvif/device_service\","
+        "\"audio\":\"off\",\"ptz\":\"off\",\"talk\":\"off\",\"metadata\":\"on\",\"record_sub\":\"on\"},"
+        "{\"url\":\"rtsp://op:dsecret@192.168.1.31:554/cam/realmonitor?channel=2&subtype=0\","
+        "\"sub_url\":\"rtsp://op:dsecret@192.168.1.31:554/cam/realmonitor?channel=2&subtype=1\",\"name\":\"Yard\"},"
+        "{\"url\":\"rtsp://admin:m1@192.168.1.40/main\",\"sub_url\":\"rtsp://admin:s1@192.168.1.41/sub\","
+        "\"name\":\"Odd\"},"
+        "{\"url\":\"netip://admin:x@192.168.1.50/?ch=0&stream=extra\",\"name\":\"Low\"}]";
+    quiet();                                    /* the toasts of the steps before */
+    schema_errors_t se = { 0 };
+    CHECK(config_put_json("cameras", cams, strlen(cams), &se) == CONFIG_OK, "four cameras: %s",
+          se.n ? se.e[0].msg : "");
+    run(300);
+    click_text("CAMERA");
+    run(100);
+
+    /* NETIP */
+    click_chan_icon(0, CH_OP, OP_EDIT);
+    char sel[48] = "";
+    if (dd_near("Protocol")) lv_dropdown_get_selected_str(dd_near("Protocol"), sel, sizeof sel);
+    CHECK(find("Edit CAM1", 0) && !strcmp(sel, "NETIP (XMeye)") &&
+          !strcmp(lv_textarea_get_text(textarea(0)), "192.168.1.30") &&
+          !strcmp(lv_textarea_get_text(textarea(1)), "34567") && !strcmp(lv_textarea_get_text(textarea(2)), "admin") &&
+          !strcmp(lv_textarea_get_text(textarea(3)), "***") && !strcmp(lv_textarea_get_text(textarea(4)), "2") &&
+          !strcmp(lv_textarea_get_text(textarea(7)), "Gate") && !find("Main stream", 0),
+          "NETIP: protocol, address, port, user, *** password, device channel 2, name");
+    shot("channel_edit_netip");
+    click_text(LV_SYMBOL_REFRESH "  Test");
+    run(400);
+    CHECK(find("OK: H.265", 1) && g_dj_manual.stored == 1 && !strcmp(g_dj_manual.pass, "***") &&
+          !strcmp(g_dj_manual.host, "192.168.1.30"), "Test, the password untouched: the stored one (channel %d)",
+          g_dj_manual.stored);
+    lv_textarea_set_text(textarea(7), "Gate 2");
+    click_text(SAVE);
+    run(400);
+    vigil_config_t c;
+    config_get(&c);
+    const config_camera_t *k = &c.cameras[0];
+    CHECK(g_de_keep && !strcmp(k->url, "netip://admin:nsecret@192.168.1.30:34567/?ch=1&stream=main") &&
+          !strcmp(k->name, "Gate 2") && !k->enabled && !strcmp(k->events, "onvif") &&
+          !strcmp(k->onvif_url, "http://192.168.1.30:8899/onvif/device_service") && !strcmp(k->audio, "off") &&
+          !strcmp(k->ptz, "off") && !strcmp(k->talk, "off") && !strcmp(k->metadata, "on") &&
+          !strcmp(k->record_sub, "on") && find("Search settings", 1),
+          "renamed; the URL, password and every other setting kept (%s)", k->url);
+    run(VG_DURATION_TOAST);
+
+    /* Another address, the password left "***": refused (the stored one
+     * goes nowhere else); typed again, saved, ONVIF following. */
+    click_chan_icon(0, CH_OP, OP_EDIT);
+    lv_textarea_set_text(textarea(0), "192.168.1.32");
+    click_text(SAVE);
+    run(400);
+    config_get(&c);
+    CHECK(find("Edit CAM1", 0) && find("type the password again", 1) &&
+          !strcmp(c.cameras[0].url, "netip://admin:nsecret@192.168.1.30:34567/?ch=1&stream=main"),
+          "a new address with ***: not saved, the password asked for");
+    shot("channel_edit_moved");
+    lv_textarea_set_text(textarea(3), "npw");
+    click_text(SAVE);
+    run(400);
+    config_get(&c);
+    CHECK(!strcmp(k->url, "netip://admin:npw@192.168.1.32:34567/?ch=1&stream=main") && !k->sub_url[0] &&
+          !strcmp(k->onvif_url, "http://192.168.1.32:8899/onvif/device_service") && !strcmp(k->name, "Gate 2") &&
+          !strcmp(k->events, "onvif") && !strcmp(k->record_sub, "on") && !k->enabled,
+          "the new address and password; ONVIF moved along, the rest kept (%s, %s)", k->url, k->onvif_url);
+    run(VG_DURATION_TOAST);
+
+    /* Dahua */
+    click_chan_icon(1, CH_OP, OP_EDIT);
+    sel[0] = 0;
+    if (dd_near("Protocol")) lv_dropdown_get_selected_str(dd_near("Protocol"), sel, sizeof sel);
+    CHECK(find("Edit CAM2", 0) && !strcmp(sel, "Dahua (DHIP/RTSP)") &&
+          !strcmp(lv_textarea_get_text(textarea(0)), "192.168.1.31") &&
+          !strcmp(lv_textarea_get_text(textarea(1)), "554") && !strcmp(lv_textarea_get_text(textarea(2)), "op") &&
+          !strcmp(lv_textarea_get_text(textarea(4)), "2"), "Dahua: channel 2 of 192.168.1.31");
+    shot("channel_edit_dahua");
+    /* More settings...: the camera form, in place of the window. */
+    click_text(LV_SYMBOL_SETTINGS "  More settings...");
+    run(100);
+    CHECK(find("Cameras: 2", 0) && find("Source URL", 1) && find("Camera events", 1),
+          "More settings...: the camera form for CAM2");
+    button(BTN_RIGHT);
+    run(100);
+    CHECK(find("Search settings", 1), "Back: Channels");
+
+    /* A sub-stream on another device: kept whole. */
+    click_chan_icon(2, CH_OP, OP_EDIT);
+    sel[0] = 0;
+    if (dd_near("Protocol")) lv_dropdown_get_selected_str(dd_near("Protocol"), sel, sizeof sel);
+    CHECK(find("Edit CAM3", 0) && !strcmp(sel, "Generic RTSP") && !strcmp(lv_textarea_get_text(textarea(5)), "/main") &&
+          !strcmp(lv_textarea_get_text(textarea(6)), "rtsp://admin:***@192.168.1.41/sub") &&
+          find("its whole URL", 1), "a sub-stream elsewhere: its whole URL, said so");
+    shot("channel_edit_whole");
+    lv_textarea_set_text(textarea(5), "/main2");
+    click_text(SAVE);
+    run(400);
+    config_get(&c);
+    CHECK(!strcmp(c.cameras[2].url, "rtsp://admin:m1@192.168.1.40:554/main2") &&
+          !strcmp(c.cameras[2].sub_url, "rtsp://admin:s1@192.168.1.41/sub") && !strcmp(c.cameras[2].name, "Odd"),
+          "a new path; each stream its own stored password (%s, %s)", c.cameras[2].url, c.cameras[2].sub_url);
+    run(VG_DURATION_TOAST);
+
+    /* NETIP's extra stream as the main one: the camera form. */
+    char url[256];
+    cam_get(3, "url", url, sizeof url);
+    click_chan_icon(3, CH_OP, OP_EDIT);
+    run(100);
+    CHECK(find("Cameras: 4", 0) && find("Source URL", 1) && !strcmp(lv_textarea_get_text(textarea(0)), url),
+          "a URL the window cannot show: the camera form (%s)", url);
+    button(BTN_RIGHT);
+    run(100);
+
+    static const char back[] = "[{\"url\":\"rtsp://admin:two@192.168.1.20/s\",\"name\":\"B\"}]";
+    CHECK(config_put_json("cameras", back, strlen(back), &se) == CONFIG_OK, "the camera before");
+    run(300);
+    button(BTN_RIGHT);                          /* to the menu */
+    run(100);
 }
 
 static void test_stale_and_cancel(void)
@@ -2169,6 +4547,126 @@ static void nav_to(const char *label)
 {
     click_text(label);
     run(200);
+}
+
+static void test_p2p_page(void);
+
+/* Network -> Ethernet's IP aliases and VNIC: the addresses in force with
+ * the aliases marked, Add refused with the reason (a duplicate, VNIC's,
+ * the interface's own, no prefix), added and removed, saved without the
+ * interface's countdown; VNIC's alias shown as auto, without Remove. */
+static lv_obj_t *button_near(const char *text, int nth)
+{
+    int seen = 0;
+    for (int i = 0; i < 64; ++i) {
+        lv_obj_t *b = nth_of(&lv_button_class, i);
+        if (!b) break;
+        lv_obj_t *l = lv_obj_get_child_count(b) ? lv_obj_get_child(b, -1) : NULL;
+        if (l && lv_obj_check_type(l, &lv_label_class) && strstr(lv_label_get_text(l), text) && seen++ == nth)
+            return b;
+    }
+    return NULL;
+}
+
+static void press_btn(lv_obj_t *b)
+{
+    if (!b) return;
+    lv_obj_scroll_to_view_recursive(b, LV_ANIM_OFF);
+    run(50);
+    int x, y;
+    center_of(b, &x, &y);
+    click_at(x, y);
+    run(100);
+}
+
+static int count_buttons(const char *text)
+{
+    int n = 0;
+    while (button_near(text, n)) ++n;
+    return n;
+}
+
+static void alias_type(const char *addr, int prefix)
+{
+    lv_obj_t *a = textarea(6), *p = textarea(7);
+    if (a) lv_textarea_set_text(a, addr);
+    char t[8];
+    snprintf(t, sizeof t, "%d", prefix);
+    if (p) lv_textarea_set_text(p, t);
+    press_btn(button_near("Add", 0));
+}
+
+/* The pane scrolled so that the IP aliases section starts at its top. */
+static void show_aliases(void)
+{
+    lv_obj_t *t = find("IP aliases", 0);
+    if (!t) return;
+    lv_obj_t *pane = lv_obj_get_parent(t);
+    lv_obj_scroll_to_y(pane, lv_obj_get_y(t) - VG_SPACE_SM, LV_ANIM_OFF);
+    run(50);
+}
+
+static void test_network_aliases(void)
+{
+    run(VG_DURATION_TOAST);
+    move_to(W / 2, H - 1);
+    run(300);
+    click_text("Main menu");
+    click_text("NETWORK");
+    run(200);
+    CHECK(find("Addresses in force", 0) && find("10.10.0.250/24   alias", 1) &&
+          find("192.168.0.250/24   alias, auto (VNIC)", 1), "Ethernet: the addresses in force, the aliases marked");
+    CHECK(find("IP aliases", 0) && find("auto (VNIC), in force", 1) && count_buttons("Remove") == 1,
+          "the list: VNIC's shown as auto, only the user's removable");
+    lv_obj_t *vsw = nth_of(&lv_switch_class, 1);
+    CHECK(vsw && lv_obj_has_state(vsw, LV_STATE_CHECKED), "VNIC: on, as set");
+    show_aliases();
+    shot("network_aliases");
+
+    alias_type("10.10.0.250", 16);
+    CHECK(find("Not added: listed already", 1) && lv_obj_has_state(textarea(6), LV_STATE_USER_1) &&
+          g_mg_al_n == 2, "a duplicate (another prefix): refused, marked");
+    alias_type("192.168.0.250", 24);
+    CHECK(find("listed already (VNIC's)", 1), "VNIC's address: refused");
+    alias_type("192.168.1.20", 24);
+    CHECK(find("192.168.1.20 is eth0's own address", 1), "the interface's own address: refused");
+    show_aliases();
+    shot("network_aliases_refused");
+    alias_type("172.16.0.250", 24);
+    CHECK(find("172.16.0.250/24", 0) && find("new: added when you save", 1) &&
+          !lv_obj_has_state(textarea(6), LV_STATE_USER_1) && g_mg_al_n == 2, "a free one: listed, not saved yet");
+    press_btn(button_near("Remove", 0));
+    CHECK(!find("10.10.0.250/24", 0) && g_mg_al_n == 2, "Remove: off the list, not saved yet");
+    show_aliases();
+    shot("network_aliases_edit");
+    click_text(SAVE);
+    run(300);
+    CHECK(g_mg_al_saves == 1 && g_mg_al_n == 2 && !strcmp(g_mg_al[1].address, "172.16.0.250/24") &&
+          g_mg_al[0].is_auto && !g_mg_pending && !ui_popup_is_open() && find("IP aliases saved", 1),
+          "Save: the user's list, VNIC's kept, no countdown (the interface's own unchanged)");
+    CHECK(find("not on the interface yet", 1), "the new one: not on the interface until vigild applies it");
+    g_mg_al[1].applied = 1;
+    run(2200);
+    CHECK(find("172.16.0.250/24   alias", 1) && find("in force", 1), "applied: in force, in the status");
+
+    /* VNIC off: a save says so; VNIC's alias goes */
+    lv_obj_t *sw = nth_of(&lv_switch_class, 1);
+    if (sw) {
+        lv_obj_remove_state(sw, LV_STATE_CHECKED);
+        lv_obj_send_event(sw, LV_EVENT_VALUE_CHANGED, NULL);
+    }
+    click_text(SAVE);
+    run(300);
+    CHECK(g_mg_al_saves == 2 && !g_mg_vnic && g_mg_al_n == 1, "VNIC off: saved, its alias dropped");
+    CHECK(!find("auto (VNIC)", 1), "no auto alias listed");
+    button(BTN_RIGHT);
+    CHECK(find("Main menu", 0), "back in the menu");
+    button(BTN_RIGHT);
+    /* as it was, for the screenshots after */
+    g_mg_al_n = 2;
+    g_mg_vnic = 1;
+    g_mg_al[0] = (ui_alias_t){ "eth0", "10.10.0.250/24", 0, 1 };
+    g_mg_al[1] = (ui_alias_t){ "eth0", "192.168.0.250/24", 1, 1 };
 }
 
 static void test_network_pages(void)
@@ -2308,8 +4806,7 @@ static void test_network_pages(void)
     config_get(&c);
     CHECK(!strcmp(c.qos.type, "custom") && c.qos.video == 46 && c.qos.management == 16,
           "QoS saved through the store: %s %d %d", c.qos.type, c.qos.video, c.qos.management);
-    nav_to("P2P");
-    CHECK(find("P2P is not available", 0), "P2P: said so");
+    test_p2p_page();
     button(BTN_RIGHT);
     CHECK(find("Main menu", 0), "back in the menu");
     button(BTN_RIGHT);
@@ -2339,6 +4836,11 @@ static void shots_network(void)
     shots_settings("NETWORK", "network", items, (int)(sizeof items / sizeof items[0]));
     g_mg_wifi = 1;
     click_text("NETWORK");
+    show_aliases();
+    shot("network-ethernet-aliases");
+    nav_to("Wi-Fi");
+    show_aliases();
+    shot("network-wifi-aliases");
     nav_to("QoS");
     for (int t = 1; t <= 2; ++t) {
         lv_obj_t *qdd = nth_of(&lv_dropdown_class, 0);
@@ -2405,8 +4907,11 @@ static void slot_at(lv_obj_t *grid, int day, int slot, int *x, int *y)
 {
     lv_area_t a;
     lv_obj_get_coords(grid, &a);
-    *x = a.x1 + 52 + slot * 18 + 9;
-    *y = a.y1 + 22 + day * 26 + 13;
+    /* ui_week.c's geometry at the UI's size: the days' column, the hours'
+     * row, 48 half hours across what is left but a margin. */
+    int cw = (lv_area_get_width(&a) - UI_PX(52) - UI_PX(14)) / 48, chh = UI_PX(26);
+    *x = a.x1 + UI_PX(52) + slot * cw + cw / 2;
+    *y = a.y1 + UI_PX(22) + day * chh + chh / 2;
 }
 
 /* Paint day `day` from slot `from` to `to` by dragging the mouse. */
@@ -2425,6 +4930,406 @@ static void drag_slots(lv_obj_t *grid, int day, int from, int to)
     ev(EV_KEY, BTN_LEFT, 0);
     ev(EV_SYN, SYN_REPORT, 0);
     run(60);
+}
+
+/* A section of the configuration as JSON, saved again with `edit` done to it. */
+static void config_edit(const char *section, void (*edit)(vigil_config_t *c))
+{
+    static vigil_config_t c;
+    config_get(&c);
+    edit(&c);
+    cJSON *j = schema_section_to_json(schema_section(&config_schema, section), &c, 0);
+    char *t = cJSON_PrintUnformatted(j);
+    schema_errors_t se = { 0 };
+    CHECK(t && config_put_json(section, t, strlen(t), &se) == CONFIG_OK, "%s saved: %s", section,
+          se.n ? se.e[0].msg : "");
+    free(t);
+    cJSON_Delete(j);
+}
+
+static char g_saved_rec_path[192];
+static void edit_rec_path(vigil_config_t *c)
+{
+    snprintf(g_saved_rec_path, sizeof g_saved_rec_path, "%s", c->record.path);
+    snprintf(c->record.path, sizeof c->record.path, "/mnt/sda1/rec");
+}
+static void edit_rec_path_back(vigil_config_t *c) { snprintf(c->record.path, sizeof c->record.path, "%s", g_saved_rec_path); }
+static void edit_no_targets(vigil_config_t *c) { c->n_rec_targets = 0; }
+static void edit_no_groups(vigil_config_t *c) { c->n_rec_groups = 0; }
+
+/* The row of the recording section whose first or second column is `what`: its `nth` button. */
+static lv_obj_t *rec_row_button(const char *where, int nth)
+{
+    lv_obj_t *l = NULL;
+    for (int k = 0; (l = find_nth(lv_screen_active(), where, k)); ++k) {
+        lv_obj_t *row = lv_obj_get_parent(l);
+        if (lv_obj_get_index(l) > 1) continue;
+        for (uint32_t i = 0; i < lv_obj_get_child_count(row); ++i) {
+            lv_obj_t *b = lv_obj_get_child(row, (int32_t)i);
+            if (lv_obj_check_type(b, &lv_button_class) && nth-- == 0) return b;
+        }
+    }
+    return NULL;
+}
+
+/* Disk Manager's recording section and Disk Groups: record.path made a
+ * target on its disk, the stick added, a group of its own for CAM2. */
+static void test_rec_targets(void)
+{
+    config_edit("record", edit_rec_path);
+    nav_to("Disk Groups");
+    CHECK(find("Every camera records into the recording directory", 1), "Disk Groups: record.path only");
+    nav_to("Disk Manager");
+    run(2200);
+    CHECK(find("main", 0) && find("record, main", 0) && find("not used", 0), "Disk Manager: main, sdb1 not used");
+    lv_obj_t *rec = rec_row_button("sdb1", 0);
+    CHECK(rec && find("Record", 0), "sdb1: Record");
+    int x, y;
+    if (rec) {
+        center_of(rec, &x, &y);
+        click_at(x, y);
+    }
+    run(300);
+    static vigil_config_t c;
+    config_get(&c);
+    CHECK(c.n_rec_targets == 2 && !strcmp(c.rec_target[0].id, "main") &&
+          !strcmp(c.rec_target[0].disk, "uuid:4C2A-11F0") && !strcmp(c.rec_target[0].dir, "rec") &&
+          !strcmp(c.rec_target[1].id, "sdb1") && !strcmp(c.rec_target[1].disk, "uuid:7E1D-0A3B") &&
+          !strcmp(c.rec_target[1].role, "record"),
+          "Record: record.path became main on its disk's UUID, the stick by its own (%d)", c.n_rec_targets);
+    run(2200);
+    shot("storage_disks_targets");
+
+    nav_to("Disk Groups");
+    CHECK(find("Add group", 1) && find("main", 0), "Disk Groups: the targets, the groups");
+    int chs[16];
+    char cnames[16][32];
+    int ncam = 0;
+    {
+        static vigil_config_t cc;
+        config_get(&cc);
+        for (int i = 0; i < cc.n_cameras && ncam < 16; ++i)
+            if (cc.cameras[i].url[0]) chs[ncam++] = i + 1;
+    }
+    (void)cnames;
+    click_text(LV_SYMBOL_PLUS "  Add group");
+    run(200);
+    /* sdb1 into group2 */
+    lv_obj_t *dd = nth_of(&lv_dropdown_class, 1);
+    CHECK(dd != NULL, "sdb1's group drop-down");
+    if (dd) {
+        lv_dropdown_set_selected(dd, 1);
+        lv_obj_send_event(dd, LV_EVENT_VALUE_CHANGED, NULL);
+    }
+    run(200);
+    /* The second camera into group2: its button in the second row */
+    char second[8];
+    snprintf(second, sizeof second, "%d", ncam > 1 ? chs[1] : 1);
+    lv_obj_t *two = find_nth(lv_screen_active(), second, 1);
+    if (two) {
+        center_of(two, &x, &y);
+        click_at(x, y);
+    }
+    run(200);
+    shot("storage_groups");
+    click_text(SAVE);
+    run(300);
+    config_get(&c);
+    char rest[96] = "";
+    for (int i = 0; i < ncam; ++i)
+        if (i != 1) snprintf(rest + strlen(rest), sizeof rest - strlen(rest), "%s%d", rest[0] ? "," : "", chs[i]);
+    CHECK(ncam >= 2 && c.n_rec_groups == 2 && !strcmp(c.rec_group[0].name, "main") &&
+          !strcmp(c.rec_group[0].cameras, rest) && !strcmp(c.rec_group[1].name, "group2") &&
+          !strcmp(c.rec_group[1].cameras, second) &&
+          !strcmp(c.rec_target[1].group, "group2"),
+          "groups saved: %d, %s [%s], %s [%s], sdb1 in %s", c.n_rec_groups, c.rec_group[0].name,
+          c.rec_group[0].cameras, c.rec_group[1].name, c.rec_group[1].cameras, c.rec_target[1].group);
+
+    /* The stick pulled out: offline, its alarm; Read only and Remove. */
+    g_fm_stick_gone = 1;
+    nav_to("Disk Manager");
+    run(2200);
+    CHECK(find("offline", 0) && find("record, group2", 0), "the stick offline");
+    shot("storage_disks_offline");
+    lv_obj_t *ro = rec_row_button("sdb1", 0);
+    if (ro) {
+        center_of(ro, &x, &y);
+        click_at(x, y);
+    }
+    run(300);
+    config_get(&c);
+    CHECK(c.n_rec_targets == 2 && !strcmp(c.rec_target[1].role, "read-only"), "Read only: %s", c.rec_target[1].role);
+    g_fm_stick_gone = 0;
+    run(2200);
+    lv_obj_t *rm = rec_row_button("sdb1", 1);
+    if (rm) {
+        center_of(rm, &x, &y);
+        click_at(x, y);
+    }
+    run(300);
+    config_get(&c);
+    CHECK(c.n_rec_targets == 1 && !strcmp(c.rec_target[0].id, "main"), "Remove: %d left", c.n_rec_targets);
+    config_edit("record_targets", edit_no_targets);
+    config_edit("record_groups", edit_no_groups);
+    config_edit("record", edit_rec_path_back);
+    nav_to("Disk Manager");
+    run(2200);
+}
+
+/* The window's widgets (on the top layer): its text fields in order
+ * (name, server, share, user, password, mount options), its check boxes
+ * (guest, NFSv3, NFSv4), its type. */
+static lv_obj_t *win_ta(int nth)
+{
+    int seen = 0;
+    return find_textarea(lv_layer_top(), nth, &seen);
+}
+static lv_obj_t *win_cb(int nth)
+{
+    int seen = 0;
+    return nth_of_in(lv_layer_top(), &lv_checkbox_class, nth, &seen);
+}
+static lv_obj_t *win_type(void)
+{
+    int seen = 0;
+    return nth_of_in(lv_layer_top(), &lv_dropdown_class, 0, &seen);
+}
+static void win_fill(int nth, const char *text)
+{
+    lv_obj_t *ta = win_ta(nth);
+    CHECK(ta, "the window's field %d", nth);
+    if (ta) lv_textarea_set_text(ta, text);
+}
+static int off(lv_obj_t *o) { return o && lv_obj_has_state(o, LV_STATE_DISABLED); }
+static void nas_shot(const char *name)
+{
+    if (!g_shots) shot(name);
+}
+
+/* Storage > Network Storage: an SMB share as the guest and an NFS 4 one
+ * added in the window (the type swaps the fields; Guest greys the user
+ * and password; NFS 3 is refused where the kernel has none), the list
+ * with their states, one edited (renamed, its password kept), one
+ * removed after a question. */
+static void test_nas_page(void)
+{
+    vigil_config_t c;
+    nav_to("Network Storage");
+    CHECK(find("No network storage yet", 1) && off(btn(TR(S_EDIT))) && off(btn(TR(S_REMOVE))),
+          "none yet; Edit and Remove need a row");
+    CHECK(!find("can be mounted", 1), "no more \"can be mounted\" lines");
+
+    /* SMB, the guest. */
+    click_btn(TR(S_ADD));
+    CHECK(find("Add network storage", 0) && win_type() && lv_dropdown_get_selected(win_type()) == 0,
+          "the window: SMB first");
+    CHECK(find("User", 0) && find("Password", 0) && visible(win_cb(0)) && !visible(win_cb(1)) &&
+              !find("Mount options", 0), "SMB: user, password, guest; no version, no options");
+    win_fill(0, "office");
+    win_fill(1, "10.0.0.5");
+    win_fill(2, "video");
+    win_fill(3, "nvr");
+    click_obj(win_cb(0));
+    CHECK(lv_obj_has_state(win_cb(0), LV_STATE_CHECKED) && off(win_ta(3)) && off(win_ta(4)),
+          "Guest greys the user and the password");
+    nas_shot("storage_nas_add_smb");
+    int jobs = g_mg_jobs;
+    click_btn(TR(S_TEST));
+    run(800);
+    CHECK(g_mg_jobs == jobs + 1 && g_mg_nas_tested.guest && !strcmp(g_mg_nas_tested.name, "office") &&
+              !strcmp(g_mg_nas_tested.type, "smb") && !g_mg_nas_stored[0] && find("done", 1),
+          "Test: the window's share, not saved, as a job (%s)", g_mg_nas_tested.name);
+    click_btn("OK");
+    run(100);
+    config_get(&c);
+    CHECK(!find("Add network storage", 0) && c.n_nas == 1 && !strcmp(c.nas[0].name, "office") &&
+              !strcmp(c.nas[0].type, "smb") && c.nas[0].guest && !strcmp(c.nas[0].share, "video") &&
+              !strcmp(c.nas[0].server, "10.0.0.5"), "saved: office, SMB guest (%d)", c.n_nas);
+
+    /* NFS: the type swaps the fields; version 4 by default; 3 refused. */
+    click_btn(TR(S_ADD));
+    dd_pick(win_type(), 1);
+    CHECK(visible(win_cb(1)) && visible(win_cb(2)) && find("Mount options", 0) && !find("User", 0) &&
+              !visible(win_cb(0)), "NFS: the version and the options, no user, no guest");
+    CHECK(win_cb(2) && lv_obj_has_state(win_cb(2), LV_STATE_CHECKED) && !lv_obj_has_state(win_cb(1), LV_STATE_CHECKED),
+          "NFSv4 chosen");
+    win_fill(0, "lab");
+    win_fill(1, "10.0.0.6");
+    win_fill(2, "/export/nvr");
+    nas_shot("storage_nas_add_nfs");
+    click_obj(win_cb(1));
+    CHECK(lv_obj_has_state(win_cb(1), LV_STATE_CHECKED) && !lv_obj_has_state(win_cb(2), LV_STATE_CHECKED) &&
+              find("CONFIG_NFS_V3", 1) && off(btn("OK")), "NFSv3: this kernel has none, said; OK refused");
+    nas_shot("storage_nas_nfs3");
+    click_obj(win_cb(2));
+    CHECK(!find("CONFIG_NFS_V3", 1) && !off(btn("OK")), "NFSv4 again: OK");
+    click_btn("OK");
+    run(100);
+    config_get(&c);
+    CHECK(c.n_nas == 2 && !strcmp(c.nas[1].name, "lab") && !strcmp(c.nas[1].type, "nfs") && c.nas[1].nfs_version == 4,
+          "saved: lab, NFS 4 (%d)", c.n_nas);
+
+    /* The list: each with its state. */
+    run(2200);
+    CHECK(find("office", 0) && find("lab", 0) && find("//10.0.0.5/video", 0) && find("10.0.0.6:/export/nvr", 0) &&
+              find("NFSv4", 0) && find("mounted, SMB 2.1", 0) && find("the server did not answer", 1),
+          "the list: name, type, server and share, state");
+    nas_shot("storage_nas");
+
+    /* Edit office: a user instead of the guest, then renamed with the
+     * password as it was ("***"): kept. */
+    click_text("office");
+    click_btn(TR(S_EDIT));
+    CHECK(find("Edit network storage", 0) && win_ta(0) && !strcmp(lv_textarea_get_text(win_ta(0)), "office") &&
+              lv_obj_has_state(win_cb(0), LV_STATE_CHECKED), "Edit: the window with office's settings");
+    click_obj(win_cb(0));
+    CHECK(!off(win_ta(3)) && !off(win_ta(4)), "no guest: the user and password again");
+    win_fill(3, "nvr");
+    win_fill(4, "Secret1");
+    nas_shot("storage_nas_edit");
+    click_btn("OK");
+    run(100);
+    config_get(&c);
+    CHECK(c.n_nas == 2 && !c.nas[0].guest && !strcmp(c.nas[0].user, "nvr") && !strcmp(c.nas[0].password, "Secret1"),
+          "office: the user nvr");
+    click_text("office");
+    click_btn(TR(S_EDIT));
+    CHECK(win_ta(4) && !strcmp(lv_textarea_get_text(win_ta(4)), "***"), "the password shown as set, not itself");
+    win_fill(0, "office2");
+    click_btn("OK");
+    run(100);
+    config_get(&c);
+    CHECK(c.n_nas == 2 && !strcmp(c.nas[0].name, "office2") && !strcmp(c.nas[0].password, "Secret1"),
+          "renamed, its password kept: %s", c.nas[0].name);
+    click_text("office2");
+    click_btn(TR(S_EDIT));
+    jobs = g_mg_jobs;
+    click_btn(TR(S_TEST));
+    run(200);
+    CHECK(g_mg_jobs == jobs + 1 && !strcmp(g_mg_nas_stored, "office2") && !strcmp(g_mg_nas_tested.password, "***"),
+          "Test of a saved share: its password by its saved name");
+    click_btn(TR(S_CANCEL));
+    run(100);
+
+    /* Remove lab, asked first; office2 moves up, its password with it. */
+    click_text("lab");
+    click_btn(TR(S_REMOVE));
+    CHECK(find("Remove lab?", 1), "Remove asks first");
+    nas_shot("storage_nas_remove");
+    click_btn(TR(S_REMOVE));
+    run(100);
+    config_get(&c);
+    CHECK(c.n_nas == 1 && !strcmp(c.nas[0].name, "office2") && !strcmp(c.nas[0].password, "Secret1") && !find("lab", 0),
+          "lab removed (%d)", c.n_nas);
+
+    /* A mounted share is a recording directory's shortcut. */
+    nav_to("Basic");
+    CHECK(find("/mnt/nas/office2/rec", 0), "Basic: the mounted share as a shortcut");
+    if (ui_popup_is_open()) click_text("Discard");
+}
+
+/* Network > P2P: a network added in the window, a second one with a
+ * server key, a client ID and off, the list with their clients' states
+ * and the selected one's peers, one edited (renamed: its network's name,
+ * shown as dots, kept), one removed after a question; without camex on
+ * the image the page says so. */
+static void test_p2p_page(void)
+{
+    vigil_config_t c;
+    nav_to("P2P");
+    CHECK(find("No networks yet", 1) && off(btn(TR(S_EDIT))) && off(btn(TR(S_REMOVE))) &&
+              !find("not available on this image", 1), "none yet; Edit and Remove need a row");
+    nas_shot("network_p2p_empty");
+
+    click_btn(TR(S_ADD));
+    CHECK(find("Add network", 0) && win_ta(2) && !strcmp(lv_textarea_get_text(win_ta(2)), "5800") && win_cb(0) &&
+              lv_obj_has_state(win_cb(0), LV_STATE_CHECKED), "the window: port 5800, enabled");
+    CHECK(win_ta(3) && lv_textarea_get_password_mode(win_ta(3)), "the network's name in dots");
+    win_fill(0, "office");
+    win_fill(1, "vpn.example.org");
+    win_fill(3, "north site cameras 42");
+    nas_shot("network_p2p_add");
+    click_btn("OK");
+    run(100);
+    config_get(&c);
+    CHECK(!find("Add network", 0) && c.n_p2ps == 1 && !strcmp(c.p2p[0].name, "office") &&
+              !strcmp(c.p2p[0].network, "north site cameras 42") && c.p2p[0].port == 5800 && c.p2p[0].enabled,
+          "saved: office (%d)", c.n_p2ps);
+
+    /* A field the store refuses: said in the window, which stays. */
+    click_btn(TR(S_ADD));
+    win_fill(0, "lab");
+    win_fill(1, "lab.example.org");
+    win_fill(3, "lab network");
+    win_fill(4, "not a key");
+    click_btn("OK");
+    run(100);
+    CHECK(find("Add network", 0) && find("Server key:", 1), "a bad server key: said, the window stays");
+    win_fill(4, "08/L44r+k5Xqrv8CCooDPTJXsbrnC/qynZNfjAYM8ws=");
+    win_fill(5, "nvr-lab");
+    click_btn("OK");
+    run(100);
+    config_get(&c);
+    CHECK(c.n_p2ps == 2 && !strcmp(c.p2p[1].client_id, "nvr-lab") && c.p2p[1].server_pubkey[0], "saved: lab");
+    click_btn(TR(S_ADD));
+    win_fill(0, "site 2");
+    win_fill(1, "10.20.0.1");
+    win_fill(2, "5801");
+    win_fill(3, "second site");
+    click_obj(win_cb(0));
+    click_btn("OK");
+    run(100);
+    config_get(&c);
+    CHECK(c.n_p2ps == 3 && !c.p2p[2].enabled && c.p2p[2].port == 5801, "saved: site 2, off");
+
+    run(2200);
+    click_text("office");
+    run(100);
+    CHECK(find("connected, tun0 10.151.232.12/16", 0) && find("again in 8 s: Server lab.example.org:5800", 1) &&
+              find("10.20.0.1:5801", 0) && find("off", 0), "the list: each client's state");
+    CHECK(find("CAM-b (direct)", 1) && find("CAM-c (via server)", 1) && find("9C6B004CE02D", 1),
+          "the selected one: client ID and peers");
+    nas_shot("network_p2p");
+    click_text("lab");
+    run(100);
+    CHECK(find("Restarts: 3", 1) && find("nvr-lab", 1), "lab's details");
+
+    /* Edit office: renamed, the network's name left as it is. */
+    click_text("office");
+    click_btn(TR(S_EDIT));
+    CHECK(find("Edit network", 0) && win_ta(0) && !strcmp(lv_textarea_get_text(win_ta(0)), "office") &&
+              !strcmp(lv_textarea_get_text(win_ta(3)), "***"), "Edit: office's settings, the network's name as set");
+    win_fill(0, "head office");
+    nas_shot("network_p2p_edit");
+    click_btn("OK");
+    run(100);
+    config_get(&c);
+    CHECK(!strcmp(c.p2p[0].name, "head office") && !strcmp(c.p2p[0].network, "north site cameras 42"),
+          "renamed, the network's name kept: %s", c.p2p[0].name);
+
+    /* Remove office, asked first: lab moves up, its own name with it. */
+    click_text("head office");
+    click_btn(TR(S_REMOVE));
+    CHECK(find("Remove head office?", 1), "Remove asks first");
+    nas_shot("network_p2p_remove");
+    click_btn(TR(S_REMOVE));
+    run(100);
+    config_get(&c);
+    CHECK(c.n_p2ps == 2 && !strcmp(c.p2p[0].name, "lab") && !strcmp(c.p2p[0].network, "lab network"),
+          "removed; lab's network name its own (%d)", c.n_p2ps);
+
+    /* No camex on the image. */
+    g_mg_p2p_none = 1;
+    nav_to("QoS");
+    if (ui_popup_is_open()) click_text("Discard");
+    nav_to("P2P");
+    run(2200);
+    CHECK(find("not available on this image", 1) && find("camex is not on this image", 0), "no camex: said so");
+    nas_shot("network_p2p_unavailable");
+    g_mg_p2p_none = 0;
+    schema_errors_t e = { 0 };
+    config_put_json("p2p", "[]", 2, &e);
+    run(1200);
 }
 
 static void test_storage_pages(void)
@@ -2485,6 +5390,29 @@ static void test_storage_pages(void)
     run(100);
     config_get(&c);
     CHECK(c.n_schedules == 0, "Always: no entry needed (%d)", c.n_schedules);
+    /* The motion hours' seconds before and after an event. */
+    lv_obj_t *pre = textarea(0), *post = textarea(1);
+    CHECK(find("Before an event (s)", 0) && find("After it ends (s)", 0) && pre && post &&
+              !strcmp(lv_textarea_get_text(pre), "5") && !strcmp(lv_textarea_get_text(post), "10"),
+          "Schedule: pre_s 5 and post_s 10 shown");
+    if (pre && post) {
+        lv_textarea_set_text(pre, "8");
+        lv_textarea_set_text(post, "30");
+    }
+    click_text(SAVE);
+    run(100);
+    config_get(&c);
+    CHECK(c.record.pre_s == 8 && c.record.post_s == 30 && c.n_schedules == 0, "saved: pre_s %d, post_s %d",
+          c.record.pre_s, c.record.post_s);
+    /* Back to the defaults: the event search's Play and Back up use them. */
+    if ((pre = textarea(0)) && (post = textarea(1))) {
+        lv_textarea_set_text(pre, "5");
+        lv_textarea_set_text(post, "10");
+    }
+    click_text(SAVE);
+    run(100);
+    config_get(&c);
+    CHECK(c.record.pre_s == 5 && c.record.post_s == 10, "back to pre_s 5, post_s 10");
 
     nav_to("Disk Manager");
     CHECK(find("sda1", 1) && find("recording", 0) && find("sdb1", 1) && find("WDC WD10PURZ", 0) && !find(SAVE, 0),
@@ -2521,6 +5449,7 @@ static void test_storage_pages(void)
     }
     run(1000);
     CHECK(g_mg_formatted && find("/mnt/sdb1", 0), "formatted: mounted at /mnt/sdb1");
+    test_rec_targets();
     g_mg_formatted = 0;
 
     /* Disk Maintenance: SMART of sda, the verdict and the highlighted rows. */
@@ -2615,25 +5544,37 @@ static void test_storage_pages(void)
     memset(&g_mg_scan, 0, sizeof g_mg_scan);
 
     nav_to("Disk Quota");
-    lv_obj_t *gb = textarea(0);
-    CHECK(gb && find("Max size (GB)", 0), "Disk Quota: a row per camera");
+    /* The sub-streams' share first, then per camera: main GB and days,
+     * the sub-stream's switch, its GB and days. */
+    lv_obj_t *share = textarea(0), *gb = textarea(1), *sgb = textarea(3), *sub_sw = nth_of(&lv_switch_class, 0);
+    CHECK(gb && find("Max size (GB)", 0) && find("Recorded", 0) && find("Sub-streams' share (%)", 0) &&
+          sub_sw && !lv_obj_has_state(sub_sw, LV_STATE_CHECKED), "Disk Quota: a row per camera, its sub-stream too");
     if (gb) lv_textarea_set_text(gb, "50");
     click_text(SAVE);
     run(100);
     config_get(&c);
-    CHECK(c.n_quotas == 1 && c.quota[0].camera == 1 && c.quota[0].max_gb == 50 && !c.quota[0].max_days,
-          "saved: CAM1 50 GB (%d entries)", c.n_quotas);
-
-    nav_to("Network Storage");
-    CHECK(find("CONFIG_NFS_V3", 1) && find("Not mounted", 1), "Network Storage: NFS needs a kernel option");
-    int jobs = g_mg_jobs;
-    click_text(LV_SYMBOL_UPLOAD "  Test");
-    run(800);
-    CHECK(g_mg_jobs == jobs + 1 && find("done", 1), "Test: a job, followed");
-    click_text("Record here");
+    CHECK(c.n_quotas == 1 && c.quota[0].camera == 1 && c.quota[0].max_gb == 50 && !c.quota[0].max_days &&
+          !c.quota[0].sub_max_gb, "saved: CAM1 50 GB (%d entries)", c.n_quotas);
+    share = textarea(0);
+    sgb = textarea(3);
+    sub_sw = nth_of(&lv_switch_class, 0);
+    char url0[sizeof c.cameras[0].url];
+    snprintf(url0, sizeof url0, "%s", c.cameras[0].url);
+    if (share) lv_textarea_set_text(share, "30");
+    if (sgb) lv_textarea_set_text(sgb, "5");
+    if (sub_sw) lv_obj_add_state(sub_sw, LV_STATE_CHECKED);
+    click_text(SAVE);
     run(100);
     config_get(&c);
-    CHECK(!strcmp(c.record.path, "/mnt/nas/rec"), "Record here: %s", c.record.path);
+    CHECK(c.n_quotas == 1 && c.quota[0].max_gb == 50 && c.quota[0].sub_max_gb == 5 && c.record.sub_share == 30 &&
+          !strcmp(c.cameras[0].record_sub, "on") && !strcmp(c.cameras[1].record_sub, "off"),
+          "saved: CAM1's sub-stream recorded, 5 GB of it, the sub-streams' share 30 %% (%d, %s)", c.record.sub_share,
+          c.cameras[0].record_sub);
+    sub_sw = nth_of(&lv_switch_class, 0);
+    CHECK(sub_sw && lv_obj_has_state(sub_sw, LV_STATE_CHECKED) && !strcmp(c.cameras[0].url, url0),
+          "shown as saved, the camera's URL (and password) kept: %s", c.cameras[0].url);
+
+    test_nas_page();
     button(BTN_RIGHT);
     CHECK(find("Main menu", 0), "back in the menu");
     button(BTN_RIGHT);
@@ -2691,9 +5632,9 @@ static void shots_maint(void)
 
 static void shots_storage(void)
 {
-    static const char *const items[] = { "Basic", "Schedule", "Disk Manager", "Disk Maintenance", "Disk Quota",
-                                         "Network Storage" };
-    shots_settings("STORAGE", "storage", items, 6);
+    static const char *const items[] = { "Basic", "Schedule", "Disk Manager", "Disk Groups", "Disk Maintenance",
+                                         "Disk Quota", "Network Storage" };
+    shots_settings("STORAGE", "storage", items, 7);
     click_text("STORAGE");
     nav_to("Schedule");
     lv_obj_t *grid = sched_grid();
@@ -2761,6 +5702,126 @@ static void click_obj(lv_obj_t *o)
     run(50);
     center_of(o, &x, &y);
     click_at(x, y);
+}
+
+/* BACKUP: search, the results, the options, a job under way and done,
+ * the page opening on a job under way. */
+static void bshot(const char *name)
+{
+    if (g_shots) shot(name);
+}
+
+static void test_backup_page(void)
+{
+    /* From wherever the run is: the live view, then the menu. */
+    for (int i = 0; i < 6 && (ui_page_top() || ui_popup_is_open()); ++i) {
+        button(BTN_RIGHT);
+        run(100);
+    }
+    quiet();
+    move_to(W / 2, H - 1);
+    run(300);
+    click_text("Main menu");
+    click_text("BACKUP");
+    run(300);
+    CHECK(find("Choose cameras and days, then Search.", 0) && find("November 2026", 0) &&
+          find("No backups yet.", 0) == NULL, "BACKUP: Search first, the calendar");
+    lv_obj_t *d20 = find("20", 0);
+    CHECK(d20 && lv_color_eq(lv_obj_get_style_bg_color(lv_obj_get_parent(d20), 0), UI_C(ACCENT)) &&
+              !lv_color_eq(lv_obj_get_style_bg_color(lv_obj_get_parent(find("19", 0)), 0), UI_C(ACCENT)),
+          "the days with video filled with the accent");
+    bshot("backup-search");
+
+    /* A week of both cameras: too much for the stick. */
+    click_text("20");
+    click_text("26");
+    click_text(LV_SYMBOL_REFRESH "  Search");
+    run(200);
+    CHECK(find("Results: 9 spans", 1) && find("9 of 9 chosen", 1) && find("CAM 1", 1) && find("CAM 2", 1),
+          "the week: 9 spans, all chosen");
+    CHECK(find("Does not fit", 1) && disabled(LV_SYMBOL_DOWNLOAD "  Back up"), "does not fit: Back up disabled");
+    bshot("backup-results");
+
+    /* Today only, one span left out. */
+    click_text("26");
+    click_text("26");
+    click_text(LV_SYMBOL_REFRESH "  Search");
+    run(200);
+    CHECK(find("Results: 3 spans", 1) && find("14.2 GB free", 1) && !disabled(LV_SYMBOL_DOWNLOAD "  Back up"),
+          "today: 3 spans, fits");
+    click_text("09:00:00 - 14:32:05");
+    run(100);
+    CHECK(find("2 of 3 chosen", 1), "one left out");
+
+    /* Options: a file per span, unmount when done; the recording disk warns. */
+    dd_pick(nth_of(&lv_dropdown_class, 4), UI_BAK_GAPS_SPLIT);
+    click_obj(nth_of(&lv_switch_class, 0));
+    dd_pick(nth_of(&lv_dropdown_class, 2), 2);
+    CHECK(find("the recording disk", 1) && lv_obj_has_state(nth_of(&lv_switch_class, 0), LV_STATE_DISABLED) == 0,
+          "the recording disk: a warning");
+    click_text(LV_SYMBOL_DOWNLOAD "  Back up");
+    run(100);
+    CHECK(find("Back up onto the disk that holds the recordings?", 1), "asked first");
+    bshot("backup-options");
+    click_text("Cancel");
+    run(100);
+    dd_pick(nth_of(&lv_dropdown_class, 2), 1);
+    CHECK(lv_obj_has_state(nth_of(&lv_switch_class, 0), LV_STATE_DISABLED), "a share: nothing to unmount");
+    dd_pick(nth_of(&lv_dropdown_class, 2), 0);
+    click_obj(nth_of(&lv_switch_class, 0));
+    CHECK(find("vfat: files over 4 GB are split", 1), "vfat said");
+    click_text(LV_SYMBOL_DOWNLOAD "  Back up");
+    run(400);
+    CHECK(g_fb_last.n == 2 && g_fb_last.gaps == UI_BAK_GAPS_SPLIT && g_fb_last.eject && !g_fb_last.force &&
+          !strcmp(g_fb_last.dest, "sdb1") && g_fb_last.rows[0].cam == 1, "the job asked for: %d spans to %s",
+          g_fb_last.n, g_fb_last.dest);
+    CHECK(find("Backup 1 to SanDisk Ultra sdb1: under way", 0) && find("file 2 of 2", 1) && find("8.5 MB/s", 1) &&
+          find(LV_SYMBOL_STOP "  Cancel", 0), "Jobs: under way");
+    quiet();
+    bshot("backup-progress");
+    fb_finish();
+    run(700);
+    CHECK(find("Backup 1 to SanDisk Ultra sdb1: done", 0) && find(LV_SYMBOL_EJECT "  Unmount sdb1", 0) &&
+          find("2 files", 1), "done: Unmount");
+    bshot("backup-done");
+    click_text(LV_SYMBOL_EJECT "  Unmount sdb1");
+    run(900);
+    CHECK(g_fb_ejects == 1 && !find(LV_SYMBOL_EJECT "  Unmount sdb1", 0) &&
+          find("sdb1 unmounted: safe to remove", 0), "unmounted: safe to remove");
+
+    /* Search again: as it was. Another backup, then away and back: Jobs. */
+    nav_to("Search");
+    CHECK(find("2 of 3 chosen", 1), "the search kept");
+    click_text(LV_SYMBOL_DOWNLOAD "  Back up");
+    run(300);
+    button(BTN_RIGHT);
+    run(200);
+    click_text("BACKUP");
+    run(300);
+    CHECK(find("Backup 2 to SanDisk Ultra sdb1: under way", 0), "reopened on the backup under way");
+    click_text(LV_SYMBOL_STOP "  Cancel");
+    run(700);
+    CHECK(g_fb_cancels == 1 && find("Backup 2 to SanDisk Ultra sdb1: cancelled", 0), "cancelled");
+    click_text(LV_SYMBOL_TRASH "  Remove");
+    run(700);
+    CHECK(g_fb_n == 1, "removed from the list: %d left", g_fb_n);
+    button(BTN_RIGHT);
+    run(200);
+    button(BTN_RIGHT);
+    run(200);
+    CHECK(!ui_page_top(), "back on the live view");
+
+    /* Backing up is BACKUP's, not the live view's context menu. */
+    quiet();
+    int x = 300, y = 200;
+    if (g_tiles[0].w) x = g_tiles[0].x + g_tiles[0].w / 2, y = g_tiles[0].y + g_tiles[0].h / 2;
+    move_to(x, y);
+    button(BTN_RIGHT);
+    run(100);
+    CHECK(ui_popup_is_open() && !find("Back up CAM", 1), "the context menu has no Back up");
+    button(BTN_RIGHT);
+    run(100);
+    CHECK(!ui_popup_is_open() && !ui_page_top(), "the menu closed, still the live view");
 }
 
 static int zone_index(const char *name)
@@ -2898,10 +5959,37 @@ static int alarm_frame_shown(lv_obj_t *t)
     return 0;
 }
 
+/* The OSD page's pane: what scrolls it. */
+static lv_obj_t *osd_pane(void)
+{
+    lv_obj_t *o = find("Clock", 0);
+    while (o && !(lv_obj_get_scroll_dir(o) & LV_DIR_VER && lv_obj_get_scroll_bottom(o) > 0)) o = lv_obj_get_parent(o);
+    return o;
+}
+
+static int below_screen(lv_obj_t *o)
+{
+    lv_area_t a;
+    if (!o) return 0;
+    lv_obj_get_coords(o, &a);
+    return a.y1 >= H;
+}
+
+static int g_scale_opt;                  /* --scale N: display.ui_scale for the screenshots */
+
+/* display.* as `json` has it, the rest default; display.ui_scale kept at
+ * --scale's. */
 static int put_display(const char *json)
 {
     schema_errors_t e;
     memset(&e, 0, sizeof e);
+    char buf[1024];
+    if (g_scale_opt && !strstr(json, "ui_scale")) {
+        const char *open = strchr(json, '{');
+        snprintf(buf, sizeof buf, "{\"ui_scale\":%d%s%s", g_scale_opt, open && open[1] != '}' ? "," : "",
+                 open ? open + 1 : "}");
+        json = buf;
+    }
     int rc = config_put_json("display", json, strlen(json), &e);
     run(300);                                   /* the generation is polled */
     return rc;
@@ -2912,7 +6000,7 @@ static int put_display(const char *json)
  * clicks still land where it is. Returns the new pointer. */
 static lv_indev_t *test_cursor_plane(lv_display_t *disp)
 {
-    static const input_hooks_t hooks = { ui_app_back, ui_app_key, ui_app_keyboards, ui_app_wheel };
+    static const input_hooks_t hooks = { ui_app_back, ui_app_key, ui_app_keyboards, ui_app_wheel, ui_app_key_up };
     uint32_t drawn = lv_obj_get_child_count(lv_layer_sys());
     input_evdev_delete();                       /* closes the test mouse's end */
     close(g_mouse[1]);
@@ -2957,14 +6045,150 @@ static lv_indev_t *test_cursor_plane(lv_display_t *disp)
     return ptr;
 }
 
+/* Every event type a camera reports has its icon on the tile, and the
+ * alarm frame follows them: on while any is, off at the last one's stop. */
+static void test_camera_event_icons(void)
+{
+    static const struct { unsigned bit; const lv_image_dsc_t *img; } k[] = {
+        { UI_EV_MOTION, &ui_icon_ev_motion }, { UI_EV_HUMAN, &ui_icon_ev_human },
+        { UI_EV_FACE, &ui_icon_ev_face }, { UI_EV_VEHICLE, &ui_icon_ev_vehicle },
+        { UI_EV_LINE, &ui_icon_ev_line }, { UI_EV_INTRUSION, &ui_icon_ev_intrusion },
+        { UI_EV_VIDEO_LOSS, &ui_icon_ev_video_loss }, { UI_EV_TAMPER, &ui_icon_ev_tamper },
+        { UI_EV_ALARM_IN, &ui_icon_ev_alarm_in }, { UI_EV_OTHER, &ui_icon_ev_other },
+        { UI_EV_ANIMAL, &ui_icon_ev_animal },
+    };
+    CHECK(sizeof k / sizeof k[0] == UI_EV_N, "an icon for each of the %d types", UI_EV_N);
+    CHECK(put_display("{\"alert_frame\":true}") == CONFIG_OK, "the alarm frame on");
+    g_ev0_set = 1;
+    for (size_t i = 0; i < sizeof k / sizeof k[0]; ++i) {
+        g_ev0 = k[i].bit;
+        run(300);
+        int others = 0;
+        for (size_t j = 0; j < sizeof k / sizeof k[0]; ++j)
+            if (j != i) others |= icon_shown(first_tile(), k[j].img);
+        CHECK(icon_shown(first_tile(), k[i].img) && !others, "type %zu alone: its icon, no other", i);
+    }
+    /* A camera tampered with, its alarm input on and a line crossed. */
+    g_ev0 = UI_EV_TAMPER | UI_EV_ALARM_IN | UI_EV_LINE | UI_EV_INTRUSION;
+    int seen = 0;
+    for (int i = 0; i < 8; ++i) {
+        run(250);
+        seen |= alarm_frame_shown(first_tile()) ? 1 : 2;
+    }
+    CHECK(seen == 3 && icon_shown(first_tile(), &ui_icon_ev_tamper) && icon_shown(first_tile(), &ui_icon_ev_alarm_in),
+          "several at once: their icons, the frame blinking (%d)", seen);
+    while (!alarm_frame_shown(first_tile())) run(50);
+    shot("live_events");
+    /* The camera's stop: icons and frame gone. */
+    g_ev0 = 0;
+    run(600);
+    seen = 0;
+    for (int i = 0; i < 6; ++i) {
+        run(250);
+        seen |= alarm_frame_shown(first_tile());
+        for (size_t j = 0; j < sizeof k / sizeof k[0]; ++j) seen |= icon_shown(first_tile(), k[j].img) << 1;
+    }
+    CHECK(!seen, "all stopped: no icon, no frame (%d)", seen);
+    g_ev0_set = 0;
+    CHECK(put_display("{}") == CONFIG_OK, "the defaults");
+    run(300);
+}
+
+/* The drop-down whose options start with `first` (NULL: none). */
+static lv_obj_t *dd_with(lv_obj_t *o, const char *first)
+{
+    if (lv_obj_check_type(o, &lv_dropdown_class) && !strncmp(lv_dropdown_get_options(o), first, strlen(first)))
+        return o;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i) {
+        lv_obj_t *d = dd_with(lv_obj_get_child(o, (int32_t)i), first);
+        if (d) return d;
+    }
+    return NULL;
+}
+
+/* The UI's size (display.ui_scale): 80 % by default; Display -> Output's
+ * "UI size" makes the UI again at once, back on the same page with every
+ * size smaller; a change through the API waits for the live view with
+ * nothing over it. */
+static void test_ui_scale(void)
+{
+    run(VG_DURATION_TOAST);
+    CHECK(ui_scale_pct == UI_SCALE_DEFAULT && UI_SCALE_DEFAULT == 80, "80 %% by default: %d", ui_scale_pct);
+    CHECK(VG_SIZE_PAGE_HEADER == 45 && VG_FONT_MD_LV == &lv_font_montserrat_12 && VG_SIZE_FOCUS_RING == 3,
+          "at 80 %%: a page's header 45 px (56 at 100), Montserrat 12, the focus ring as it is (%d)",
+          (int)VG_SIZE_PAGE_HEADER);
+    ui_menu_open();
+    run(100);
+    click_text("DISPLAY");
+    run(100);
+    ui_page_t *p = ui_page_top();
+    lv_obj_t *dd = dd_with(lv_screen_active(), "100 %");
+    CHECK(p && find("UI size", 0) && dd && lv_dropdown_get_selected(dd) == 2, "Display -> Output: UI size, 80 %%");
+    int32_t head80 = p ? lv_obj_get_height(p->header) : 0;
+    lv_obj_t *back = p ? lv_obj_get_child(p->header, 0) : NULL;
+    int32_t btn80 = back ? lv_obj_get_height(back) : 0;
+    lv_obj_t *old_scr = lv_screen_active();
+
+    dd_pick(dd, 3);                                    /* 70 % */
+    run(300);
+    vigil_config_t c;
+    config_get(&c);
+    p = ui_page_top();
+    back = p ? lv_obj_get_child(p->header, 0) : NULL;
+    dd = dd_with(lv_screen_active(), "100 %");
+    CHECK(c.display.ui_scale == 70 && ui_scale_pct == 70, "70 %%: saved and in force (%d, %d)", c.display.ui_scale,
+          ui_scale_pct);
+    CHECK(p && lv_screen_active() != old_scr && find("Display", 1) && find("UI size", 0) && dd &&
+              lv_dropdown_get_selected(dd) == 3,
+          "the UI made again, back on Display -> Output, 70 %% chosen");
+    CHECK(p && lv_obj_get_height(p->header) == 39 && lv_obj_get_height(p->header) < head80 && back &&
+              lv_obj_get_height(back) < btn80,
+          "smaller: the header %d px (%d at 80 %%), Back %d px (%d)", p ? (int)lv_obj_get_height(p->header) : 0,
+          (int)head80, back ? (int)lv_obj_get_height(back) : 0, (int)btn80);
+    CHECK(ui_icon_at(&ui_icon_nav_output, 70)->header.w == 15, "the icons drawn for 70 %%");
+    ui_app_back();                                     /* the main menu was under it: it still is */
+    run(100);
+    CHECK(ui_page_top() && find("MANAGEMENT", 0), "Back: the main menu, made again too");
+    ui_app_back();
+    run(100);
+    CHECK(!ui_page_top(), "Back: the live view");
+
+    /* Through the API: at once on the live view, after the page when one
+     * is open. */
+    move_to(W / 2, H - 1);
+    run(300);
+    lv_obj_t *menu = find("Main menu", 1);
+    lv_obj_t *nav = menu ? lv_obj_get_parent(menu) : NULL;
+    while (nav && lv_obj_get_parent(nav) != lv_screen_active()) nav = lv_obj_get_parent(nav);
+    int32_t nav70 = nav ? lv_obj_get_height(nav) : 0;
+    move_to(W / 2, H / 2);
+    ui_menu_open();
+    run(100);
+    CHECK(put_display("{\"ui_scale\":100}") == CONFIG_OK && ui_scale_pct == 70 && ui_page_top(),
+          "100 %% through the API: not over the open menu");
+    ui_app_back();
+    run(300);
+    CHECK(ui_scale_pct == 100 && !ui_page_top(), "the menu closed: 100 %% (%d)", ui_scale_pct);
+    move_to(W / 2, H - 1);
+    run(300);
+    menu = find("Main menu", 1);
+    nav = menu ? lv_obj_get_parent(menu) : NULL;
+    while (nav && lv_obj_get_parent(nav) != lv_screen_active()) nav = lv_obj_get_parent(nav);
+    CHECK(nav && lv_obj_get_height(nav) == 64 && nav70 == 45, "the navigation bar: 64 px at 100 %%, %d at 70 %%",
+          (int)nav70);
+    move_to(W / 2, H / 2);
+    CHECK(put_display("{}") == CONFIG_OK && ui_scale_pct == 80, "the default again: 80 %% (%d)", ui_scale_pct);
+    run(VG_DURATION_NAVBAR_HIDE + 300);
+}
+
 static void test_display_pages(void)
 {
     run(VG_DURATION_TOAST);
     move_to(300, 200);
     button(BTN_RIGHT);
     click_text("Display");
-    CHECK(find("Display", 1) && find("Output", 0) && find("Clock", 0) && find("Camera names", 0) &&
-          find("Status icons", 0) && find("Video", 0) && find("Tiles", 0), "Display: its six parts");
+    CHECK(find("Display", 1) && find("Output", 0) && find("OSD", 0) && !find("Clock", 0) && !find("Tiles", 0),
+          "Display: its two parts, Output and OSD");
 
     /* A new resolution, kept: switched, then saved. */
     int sets = g_mode_sets;
@@ -3021,15 +6245,15 @@ static void test_display_pages(void)
     config_get(&c);
     CHECK(g_mode.w == 1280 && !strcmp(c.display.output, "1280x720@60"), "back to 1280x720, kept");
 
-    /* The picture, the margins and the HDMI sound: in force and saved as
+    /* The picture, the margins and the volume: in force and saved as
      * they change, without Save. */
-    CHECK(find("Picture", 0) && find("Margins (overscan)", 0) && find("Sound (HDMI)", 0),
-          "Output: picture, margins, sound");
-    dd_pick(nth_of(&lv_dropdown_class, 1), 1);          /* Bright */
+    CHECK(find("Picture", 0) && find("Margins (overscan)", 0) && find("Volume", 0),
+          "Output: picture, margins, volume");
+    dd_pick(nth_of(&lv_dropdown_class, 2), 1);          /* Bright (after the resolution and UI size) */
     config_get(&c);
-    CHECK(!strcmp(c.display.picture, "bright") && g_picture.gamma == 80 && g_picture.luma == 54,
-          "Bright: in force and saved (%s, gamma %u)", c.display.picture, g_picture.gamma);
-    lv_obj_t *sl = nth_of(&lv_slider_class, 0);         /* top */
+    CHECK(!strcmp(c.display.picture, "bright") && g_picture.contrast == 60 && g_picture.luma == 50,
+          "Bright: in force and saved (%s, contrast %u)", c.display.picture, g_picture.contrast);
+    lv_obj_t *sl = nth_of(&lv_slider_class, 1);         /* top (0 is the Volume, in Output) */
     if (sl) {
         lv_obj_add_state(sl, LV_STATE_PRESSED);         /* dragged: in force, not saved */
         lv_slider_set_value(sl, 4, LV_ANIM_OFF);
@@ -3044,7 +6268,7 @@ static void test_display_pages(void)
     } else {
         CHECK(0, "the margins' sliders");
     }
-    sl = nth_of(&lv_slider_class, 3);                   /* right, from the keyboard: saved at once */
+    sl = nth_of(&lv_slider_class, 4);                   /* right, from the keyboard: saved at once */
     if (sl) {
         lv_slider_set_value(sl, 2, LV_ANIM_OFF);
         lv_obj_send_event(sl, LV_EVENT_VALUE_CHANGED, NULL);
@@ -3053,21 +6277,18 @@ static void test_display_pages(void)
         CHECK(g_margins.right == 2 && g_margins.top == 4 && c.display.margin_right == 2,
               "a key: in force and saved (%u, %d)", g_margins.right, c.display.margin_right);
     }
-    sl = nth_of(&lv_slider_class, 4);                   /* volume */
-    lv_obj_t *mute = nth_of(&lv_switch_class, 0);
-    if (sl && mute) {
+    sl = nth_of(&lv_slider_class, 0);                   /* Volume, in Output: no Mute, no note */
+    CHECK(sl && find("Volume", 0) && !find("Mute", 0) && !find("Sound (HDMI)", 0) && !nth_of(&lv_switch_class, 0),
+          "Output: a Volume slider, nothing else for sound");
+    if (sl) {
         lv_slider_set_value(sl, 55, LV_ANIM_OFF);
         lv_obj_send_event(sl, LV_EVENT_VALUE_CHANGED, NULL);
-        lv_obj_add_state(mute, LV_STATE_CHECKED);
-        lv_obj_send_event(mute, LV_EVENT_VALUE_CHANGED, NULL);
         run(50);
         config_get(&c);
-        CHECK(g_volume == 55 && g_mute && c.display.hdmi_volume == 55 && c.display.hdmi_mute,
-              "volume 55, muted: in force and saved (%u %d, %d %d)", g_volume, g_mute, c.display.hdmi_volume, c.display.hdmi_mute);
-    } else {
-        CHECK(0, "the volume slider and mute");
+        CHECK(g_volume == 55 && !g_mute && c.display.hdmi_volume == 55 && !c.display.hdmi_mute,
+              "volume 55: in force and saved (%u %d, %d %d)", g_volume, g_mute, c.display.hdmi_volume, c.display.hdmi_mute);
+        lv_obj_scroll_to_view_recursive(sl, LV_ANIM_OFF);
     }
-    if (mute) lv_obj_scroll_to_view_recursive(mute, LV_ANIM_OFF);
     shot("display_output");
     lv_obj_t *none = find(LV_SYMBOL_REFRESH "  No margins", 0);
     CHECK(none, "No margins");
@@ -3075,17 +6296,37 @@ static void test_display_pages(void)
     run(50);
     config_get(&c);
     CHECK(overscan_none(&g_margins) && !c.display.margin_top && !c.display.margin_right, "No margins: all 0");
-    dd_pick(nth_of(&lv_dropdown_class, 1), 0);          /* back to Standard */
+    dd_pick(nth_of(&lv_dropdown_class, 2), 0);          /* back to Standard */
     config_get(&c);
-    CHECK(!strcmp(c.display.picture, "standard") && g_picture.gamma == 100, "Standard again");
+    CHECK(!strcmp(c.display.picture, "standard") && g_picture.contrast == 50, "Standard again");
 
-    /* The clock: bottom centre, large, on a box; then the format. */
-    click_text("Clock");
-    CHECK(find("Position", 0) && find("Background", 0) && find("Date", 0), "Clock: its settings");
+    /* OSD: the clock, the names, the icons, the video and the tiles, one
+     * page with a section each, taller than the screen. */
+    click_text("OSD");
+    CHECK(find("Clock", 0) && find("Camera names", 0) && find("Status icons", 0) && find("Video", 0) &&
+              find("Tiles", 0) && find("Date", 0) && find("Video aspect", 0) && find("Lines between tiles", 0),
+          "OSD: its five sections");
+    lv_obj_t *last = nth_of(&lv_switch_class, 3), *pane = osd_pane();
+    CHECK(nth_of(&lv_dropdown_class, 10) && !nth_of(&lv_dropdown_class, 11) && last && !nth_of(&lv_switch_class, 4),
+          "OSD: 11 drop-downs, 4 switches");
+    CHECK(pane && lv_obj_get_scroll_y(pane) == 0 && lv_obj_get_scroll_bottom(pane) > 0 && below_screen(last),
+          "OSD: taller than the screen, at its top");
+    run(VG_DURATION_TOAST);                     /* the resolution's toast gone */
+    shot("display_osd");
+
+    /* Every section changed, one Save: the clock bottom centre, large, on
+     * a box, 12-hour (ui.*); the names top right without an outline; the
+     * icons top right on a box; the video stretched. */
     dd_pick(nth_of(&lv_dropdown_class, 0), 5);
     dd_pick(nth_of(&lv_dropdown_class, 1), 2);
     dd_pick(nth_of(&lv_dropdown_class, 2), 2);
     dd_pick(nth_of(&lv_dropdown_class, 4), 1);          /* 12-hour */
+    dd_pick(nth_of(&lv_dropdown_class, 5), 2);          /* names: top right */
+    dd_pick(nth_of(&lv_dropdown_class, 7), 1);          /* no outline */
+    dd_pick(nth_of(&lv_dropdown_class, 8), 1);          /* icons: top right, next to the name */
+    dd_pick(nth_of(&lv_dropdown_class, 9), 2);          /* box */
+    dd_pick(nth_of(&lv_dropdown_class, 10), 1);         /* stretch */
+    unsigned gen0 = config_generation();
     click_text(SAVE);
     run(300);
     config_get(&c);
@@ -3093,49 +6334,66 @@ static void test_display_pages(void)
           !strcmp(c.display.clock_background, "box") && !strcmp(c.ui.time_format, "12h"),
           "clock saved: %s %s %s %s", c.display.clock_position, c.display.clock_size, c.display.clock_background,
           c.ui.time_format);
+    CHECK(!strcmp(c.display.name_position, "top-right") && !strcmp(c.display.name_background, "none") &&
+          !strcmp(c.display.icons_position, "top-right") && !strcmp(c.display.icons_background, "box"),
+          "names and icons saved");
+    CHECK(!strcmp(c.display.video_aspect, "stretch"), "video aspect saved: %s", c.display.video_aspect);
+    CHECK(config_generation() == gen0 + 2, "one write for display, one for ui (%u)", config_generation() - gen0);
+    CHECK(find("Saved", 1), "Saved");
     lv_obj_t *clk = osd_clock();
     if (clk) {
         int x, y;
         center_of(clk, &x, &y);
         CHECK(x > W / 2 - 20 && x < W / 2 + 20 && y > H - 40, "the clock at the bottom centre (%d, %d)", x, y);
-        CHECK(lv_obj_get_style_text_font(clk, 0) == VG_FONT_LG_LV && lv_obj_get_style_bg_opa(clk, 0) == LV_OPA_COVER,
-              "large, on an opaque box");
+        CHECK(lv_obj_get_style_text_font(clk, 0) == ui_tnum_font(VG_FONT_LG_LV) &&
+                  lv_obj_get_style_bg_opa(clk, 0) == LV_OPA_COVER,
+              "large (equal digits), on an opaque box");
     } else {
         CHECK(0, "the clock in 12-hour time on the live view");
     }
-
-    click_text("Camera names");
-    dd_pick(nth_of(&lv_dropdown_class, 0), 2);          /* top right */
-    dd_pick(nth_of(&lv_dropdown_class, 2), 1);          /* no outline */
-    click_text(SAVE);
-    run(300);
-    click_text("Status icons");
-    dd_pick(nth_of(&lv_dropdown_class, 0), 1);          /* top right: next to the name */
-    dd_pick(nth_of(&lv_dropdown_class, 1), 2);          /* box */
-    click_text(SAVE);
-    run(300);
-    config_get(&c);
-    CHECK(!strcmp(c.display.name_position, "top-right") && !strcmp(c.display.name_background, "none") &&
-          !strcmp(c.display.icons_position, "top-right") && !strcmp(c.display.icons_background, "box"),
-          "names and icons saved");
-    click_text("Video");
-    CHECK(find("Video aspect", 0) && lv_dropdown_get_selected(nth_of(&lv_dropdown_class, 0)) == 0,
-          "Video: fit by default");
-    dd_pick(nth_of(&lv_dropdown_class, 0), 1);          /* stretch */
-    click_text(SAVE);
-    run(300);
-    config_get(&c);
-    CHECK(!strcmp(c.display.video_aspect, "stretch"), "video aspect saved: %s", c.display.video_aspect);
-    dd_pick(nth_of(&lv_dropdown_class, 0), 2);          /* fill */
+    dd_pick(nth_of(&lv_dropdown_class, 10), 2);         /* fill */
     click_text(SAVE);
     run(300);
     config_get(&c);
     CHECK(!strcmp(c.display.video_aspect, "fill"), "video aspect fill saved: %s", c.display.video_aspect);
-    dd_pick(nth_of(&lv_dropdown_class, 0), 0);
+    dd_pick(nth_of(&lv_dropdown_class, 10), 0);
     click_text(SAVE);
     run(300);
     config_get(&c);
     CHECK(!strcmp(c.display.video_aspect, "fit"), "and back to fit: %s", c.display.video_aspect);
+
+    /* The keyboard reaches every field, the page scrolling to it (one
+     * plugged in for this, unplugged after). */
+    if (pipe(g_kbd) == 0) {
+        fcntl(g_kbd[0], F_SETFL, O_NONBLOCK);
+        input_evdev_attach_keyboard(g_kbd[0], "test keyboard");
+    }
+    run(50);
+    lv_obj_scroll_to_y(pane, 0, LV_ANIM_OFF);
+    lv_obj_t *seen_w[24];
+    int n_seen = 0;
+    for (int i = 0; i < 40 && focused() != last; ++i) {
+        key(KEY_TAB);
+        lv_obj_t *f = focused();
+        if (f && (lv_obj_check_type(f, &lv_dropdown_class) || lv_obj_check_type(f, &lv_switch_class))) {
+            int dup = 0;
+            for (int k = 0; k < n_seen; ++k) dup |= seen_w[k] == f;
+            if (!dup && n_seen < 24) seen_w[n_seen++] = f;
+        }
+    }
+    run(500);                                   /* the scroll's animation */
+    lv_area_t la, pa;
+    lv_obj_get_coords(last, &la);
+    lv_obj_get_coords(pane, &pa);
+    CHECK(focused() == last && n_seen == 15, "Tab: every field in turn, to the last (%d)", n_seen);
+    CHECK(lv_obj_get_scroll_y(pane) > 0 && la.y1 >= pa.y1 && la.y2 <= pa.y2, "scrolled to it (%d, %d..%d in %d..%d)",
+          (int)lv_obj_get_scroll_y(pane), la.y1, la.y2, pa.y1, pa.y2);
+    lv_obj_scroll_to_y(pane, LV_COORD_MAX, LV_ANIM_OFF);   /* the end, help and all */
+    run(50);
+    shot("display_osd_end");
+    close(g_kbd[1]);
+    g_kbd[1] = -1;
+    run(200);
     button(BTN_RIGHT);
     CHECK(!ui_page_top(), "back on the live view");
     lv_obj_t *gate = find("Gate", 0);
@@ -3201,16 +6459,13 @@ static void test_display_pages(void)
           "by default: a line around the tile, no alarm frame");
     button(BTN_RIGHT);
     click_text("Display");
-    click_text("Status icons");
+    click_text("OSD");
     lv_obj_t *rec_sw = nth_of(&lv_switch_class, 0), *ev_sw = nth_of(&lv_switch_class, 1);
     CHECK(find("REC", 0) && find("Alarms", 0) && rec_sw && ev_sw && lv_obj_has_state(rec_sw, LV_STATE_CHECKED) &&
               lv_obj_has_state(ev_sw, LV_STATE_CHECKED),
           "Status icons: REC and Alarms, both on");
     if (rec_sw) click_obj(rec_sw);
-    click_text(SAVE);
-    run(300);
-    click_text("Tiles");
-    lv_obj_t *div_sw = nth_of(&lv_switch_class, 0), *frame_sw = nth_of(&lv_switch_class, 1);
+    lv_obj_t *div_sw = nth_of(&lv_switch_class, 2), *frame_sw = nth_of(&lv_switch_class, 3);
     CHECK(find("Lines between tiles", 0) && find("Alarm frame", 0) && div_sw && frame_sw &&
               lv_obj_has_state(div_sw, LV_STATE_CHECKED) && !lv_obj_has_state(frame_sw, LV_STATE_CHECKED),
           "Tiles: lines on, the alarm frame off");
@@ -3244,6 +6499,339 @@ static void test_display_pages(void)
     memset(&e, 0, sizeof e);
     config_put_json("ui", fmt, strlen(fmt), &e);
     run(300);
+}
+
+/* The live view's clock on the screen now (the clock subject's text). */
+static lv_obj_t *clock_now(void)
+{
+    const char *t = lv_subject_get_string(&ui_subj_clock);
+    lv_obj_t *scr = lv_screen_active();
+    for (uint32_t i = 0; i < lv_obj_get_child_count(scr); ++i) {
+        lv_obj_t *o = lv_obj_get_child(scr, (int32_t)i);
+        if (lv_obj_check_type(o, &lv_label_class) && !strcmp(lv_label_get_text(o), t)) return o;
+    }
+    return NULL;
+}
+
+/* The clock does not move as its digits change (narrow 1s, wide 8s): in
+ * every place, size and background, date and time alike. */
+static void test_clock_digits(void)
+{
+    static const time_t k_t[2] = { 1321009871, 3744565138 };   /* 2011-11-11 11:11:11, 2088-08-28 20:58:58 */
+    static const char *const k_pos[] = { "top-left", "top-center", "top-right", "bottom-left", "bottom-center",
+                                         "bottom-right" };
+    static const char *const k_bg[] = { "outline", "none", "box" };
+    static const char *const k_size[] = { "small", "xlarge" };
+    time_t now0 = g_now;
+    int moved = 0, n = 0;
+    for (size_t p = 0; p < sizeof k_pos / sizeof *k_pos; ++p)
+        for (size_t b = 0; b < sizeof k_bg / sizeof *k_bg; ++b)
+            for (size_t z = 0; z < sizeof k_size / sizeof *k_size; ++z) {
+                char json[160];
+                snprintf(json, sizeof json, "{\"clock_position\":\"%s\",\"clock_background\":\"%s\","
+                         "\"clock_size\":\"%s\"}", k_pos[p], k_bg[b], k_size[z]);
+                put_display(json);
+                lv_area_t a[2];
+                int ok = 1;
+                for (int i = 0; i < 2; ++i) {
+                    g_now = k_t[i];
+                    ui_app_refresh();
+                    run(50);
+                    lv_obj_t *clk = clock_now();
+                    ok &= clk != NULL;
+                    if (clk) lv_obj_get_coords(clk, &a[i]);
+                }
+                ++n;
+                if (!ok || memcmp(&a[0], &a[1], sizeof a[0])) {
+                    ++moved;
+                    fprintf(stderr, "%s %s %s: %d,%d-%d,%d then %d,%d-%d,%d\n", k_pos[p], k_bg[b], k_size[z],
+                            a[0].x1, a[0].y1, a[0].x2, a[0].y2, a[1].x1, a[1].y1, a[1].x2, a[1].y2);
+                }
+            }
+    CHECK(!moved, "the clock stays put as its digits change (%d of %d moved)", moved, n);
+    /* ... where Montserrat's own digits would not. */
+    g_now = k_t[0];
+    ui_app_refresh();
+    char t0[48];
+    snprintf(t0, sizeof t0, "%s", lv_subject_get_string(&ui_subj_clock));
+    g_now = k_t[1];
+    ui_app_refresh();
+    const char *t1 = lv_subject_get_string(&ui_subj_clock);
+    const lv_font_t *f = VG_FONT_XL_LV;
+    CHECK(lv_text_get_width(t0, (uint32_t)strlen(t0), f, 0) != lv_text_get_width(t1, (uint32_t)strlen(t1), f, 0) &&
+              lv_text_get_width(t0, (uint32_t)strlen(t0), ui_tnum_font(f), 0) ==
+                  lv_text_get_width(t1, (uint32_t)strlen(t1), ui_tnum_font(f), 0),
+          "\"%s\" and \"%s\": as wide only with equal digits", t0, t1);
+    g_now = now0;
+    ui_app_refresh();
+    put_display("{}");
+}
+
+/* ---- Alarm: the rules on the page, the popup, the chip, F9 ------------------------------------ */
+
+/* The first object of class `cls` under `o` (in tree order, visible). */
+static lv_obj_t *first_of(lv_obj_t *o, const lv_obj_class_t *cls)
+{
+    if (!o) return NULL;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i) {
+        lv_obj_t *c = lv_obj_get_child(o, (int32_t)i);
+        if (lv_obj_check_type(c, cls) && visible(c)) return c;
+        lv_obj_t *r = first_of(c, cls);
+        if (r) return r;
+    }
+    return NULL;
+}
+
+/* The settings row (or table row) whose label says `label`, and a widget in it. */
+static lv_obj_t *row_with(const char *label)
+{
+    lv_obj_t *l = find(label, 0);
+    return l ? lv_obj_get_parent(l) : NULL;
+}
+
+static lv_obj_t *switch_in_row(const char *label) { return first_of(row_with(label), &lv_switch_class); }
+
+static void set_switch(lv_obj_t *sw, int on)
+{
+    if (!sw || !!lv_obj_has_state(sw, LV_STATE_CHECKED) == !!on) return;
+    click_obj(sw);
+}
+
+static int g_alarm_buzz = -1;
+static void alarm_buzz(void *u, int on)
+{
+    (void)u;
+    char err[96];
+    g_alarm_buzz = on;
+    app_buzzer(on, err, sizeof err);
+}
+
+/* The engine's turn at `t`, the screen's clock there too. */
+static void alarm_turn(time_t t)
+{
+    g_now = t;
+    alarm_process(t);
+    ui_app_refresh();
+    run(100);
+}
+
+static void test_alarm_pages(void)
+{
+    while (ui_page_top()) button(BTN_RIGHT);
+    run(VG_DURATION_TOAST);
+    alarm_reset();
+    static const alarm_ops_t ops = { .buzzer = alarm_buzz };
+    alarm_set_ops(&ops);
+
+    move_to(W / 2, H - 1);
+    run(300);
+    click_text("Main menu");
+    click_text("ALARM");
+    CHECK(ui_page_top() && find("Live alarms", 0) && find("Nothing is going off.", 0) && !find(SAVE, 0),
+          "ALARM: Live alarms, nothing on, nothing to save");
+
+    /* Camera events: Yard's motion shown full screen, mailed, PTZ Gate to 3, not on Sundays. */
+    nav_to("Camera events");
+    CHECK(find("Every camera's rule applies", 1) && find("Motion", 0) && find("Line crossing", 0) &&
+              find("Alarm input", 0), "Camera events: a row per type");
+    lv_obj_t *cam = dd_near("Camera");
+    CHECK(cam && lv_dropdown_get_option_count(cam) == 4, "every camera, Gate, Yard, CAM 3 (%u)",
+          cam ? lv_dropdown_get_option_count(cam) : 0);
+    if (cam) {
+        lv_dropdown_set_selected(cam, 2);
+        lv_obj_send_event(cam, LV_EVENT_VALUE_CHANGED, NULL);
+        run(100);
+    }
+    CHECK(find("Its events from", 0), "a camera: where its events come from");
+    lv_obj_t *mrow = row_with("Motion");
+    click_obj(btn_in(mrow, TR(S_EDIT)));
+    run(100);
+    CHECK(find("Motion: CAM2", 0) && find("Show full screen", 0) && find("PTZ camera", 0) && find("Armed", 0),
+          "the editor: Yard's motion");
+    set_switch(switch_in_row("Show full screen"), 1);
+    set_switch(switch_in_row("Mail"), 1);
+    lv_obj_t *ptz = first_of(row_with("PTZ camera"), &lv_dropdown_class);
+    if (ptz) lv_dropdown_set_selected(ptz, 1);
+    lv_obj_t *pre = first_of(row_with("PTZ camera"), &lv_textarea_class);
+    if (pre) lv_textarea_set_text(pre, "3");
+    click_btn("Off");
+    /* The week: after the row of its buttons. */
+    lv_obj_t *grid = NULL, *copy = find(LV_SYMBOL_COPY "  Copy the day to all days", 0);
+    if (copy) {
+        lv_obj_t *hb = lv_obj_get_parent(lv_obj_get_parent(copy));
+        grid = lv_obj_get_child(lv_obj_get_parent(hb), (int32_t)lv_obj_get_index(hb) + 1);
+    }
+    CHECK(grid != NULL, "the arming week");
+    if (grid) {
+        lv_obj_scroll_to_view_recursive(grid, LV_ANIM_OFF);
+        run(100);
+        drag_slots(grid, 6, 0, 47);
+    }
+    shot("alarm_editor");
+    click_btn("Done");
+    run(100);
+    CHECK(find("this camera's", 0) && find("Full screen, Message, Mail, PTZ", 1),
+          "Yard's motion: a rule of its own, what it does");
+    lv_obj_t *ev = dd_near("Its events from"), *pics = find("Pictures", 0);
+    pics = pics ? lv_obj_get_child(lv_obj_get_parent(pics), (int32_t)lv_obj_get_index(pics) + 1) : NULL;
+    if (ev) {
+        lv_dropdown_set_selected(ev, 2);
+        lv_obj_send_event(ev, LV_EVENT_VALUE_CHANGED, NULL);
+    }
+    if (pics) {
+        lv_dropdown_set_selected(pics, 1);
+        lv_obj_send_event(pics, LV_EVENT_VALUE_CHANGED, NULL);
+    }
+    static vigil_config_t c, before;
+    config_get(&before);
+    click_text(SAVE);
+    run(100);
+    config_get(&c);
+    const config_alarm_rule_t *r = c.n_alarm_rules == 1 ? &c.alarm_rule[0] : NULL;
+    CHECK(r && !strcmp(r->source, "motion") && r->camera == 2 && r->enabled && r->popup && r->mail && r->toast &&
+              r->ptz_camera == 1 && !strcmp(r->ptz_preset, "3") && strspn(r->day[6], "-") == 48 &&
+              strspn(r->day[0], "A") == 48,
+          "saved: Yard's motion rule (%d rules: %s cam %d en %d popup %d mail %d toast %d ptz %d '%s' sun %s)",
+          c.n_alarm_rules, c.alarm_rule[0].source, c.alarm_rule[0].camera, c.alarm_rule[0].enabled,
+          c.alarm_rule[0].popup, c.alarm_rule[0].mail, c.alarm_rule[0].toast, c.alarm_rule[0].ptz_camera,
+          c.alarm_rule[0].ptz_preset, c.alarm_rule[0].day[6]);
+    int same = c.n_cameras == before.n_cameras;
+    for (int i = 0; same && i < c.n_cameras; ++i)
+        same = !strcmp(c.cameras[i].url, before.cameras[i].url) && !strcmp(c.cameras[i].name, before.cameras[i].name) &&
+               (i == 1 || !strcmp(c.cameras[i].events, before.cameras[i].events));
+    CHECK(!strcmp(c.cameras[1].events, "onvif") && !strcmp(c.cameras[1].snapshot_on_event, "on") && same,
+          "Yard's events from ONVIF, the cameras otherwise as they were, passwords too (%s)", c.cameras[1].events);
+    if (ev && pics) {
+        lv_dropdown_set_selected(ev, 0);
+        lv_obj_send_event(ev, LV_EVENT_VALUE_CHANGED, NULL);
+        lv_dropdown_set_selected(pics, 0);
+        lv_obj_send_event(pics, LV_EVENT_VALUE_CHANGED, NULL);
+        click_text(SAVE);
+        run(100);
+    }
+
+    /* Every camera: tamper armed by its switch; shown for Gate as every camera's. */
+    if (cam) {
+        lv_dropdown_set_selected(cam, 0);
+        lv_obj_send_event(cam, LV_EVENT_VALUE_CHANGED, NULL);
+        run(100);
+    }
+    set_switch(switch_in_row("Tamper"), 1);
+    run(VG_DURATION_TOAST);
+    shot("alarm_cameras");
+    click_text(SAVE);
+    run(100);
+    config_get(&c);
+    CHECK(c.n_alarm_rules == 2 && !strcmp(c.alarm_rule[1].source, "tamper") && c.alarm_rule[1].camera == 0 &&
+              c.alarm_rule[1].enabled, "tamper for every camera");
+
+    /* System alarms: disk full with the buzzer, latched. */
+    nav_to("System alarms");
+    CHECK(find("Disk full", 0) && find("Logins locked out", 0) && find("Network cable unplugged", 0) &&
+              !find("Motion", 0), "System alarms: the recorder's own");
+    click_obj(btn_in(row_with("Disk full"), TR(S_EDIT)));
+    run(100);
+    CHECK(!find("Show full screen", 0) && find("Buzzer", 0), "no full screen for the recorder's own");
+    set_switch(switch_in_row("Buzzer"), 1);
+    set_switch(switch_in_row("Until acknowledged"), 1);
+    click_btn("Done");
+    run(VG_DURATION_TOAST);
+    shot("alarm_system");
+    click_text(SAVE);
+    run(100);
+    config_get(&c);
+    CHECK(c.n_alarm_rules == 3 && !strcmp(c.alarm_rule[2].source, "disk_full") && c.alarm_rule[2].buzzer &&
+              c.alarm_rule[2].latch, "disk full: buzzer, latched");
+
+    /* Actions: the buzzer test (the board's own: hal_buzzer). */
+    nav_to("Actions");
+    CHECK(find("Full screen for (s)", 0) && find("Buzzer GPIO", 0) && find("Mail alarms to", 0) &&
+              find("Snapshots", 0) && find("Pictures per event", 0),
+          "Actions: alarm_actions' form, and the snapshots'");
+    g_buzzer = -1;
+    click_btn("Test the buzzer");
+    CHECK(g_buzzer == 1 && find("Sounding for a second", 0), "the buzzer on");
+    run(1100);
+    CHECK(g_buzzer == 0, "and off after a second");
+    run(VG_DURATION_TOAST);
+    shot("alarm_actions");
+    while (ui_page_top()) button(BTN_RIGHT);
+    run(VG_DURATION_TOAST);
+
+    /* Yard's motion: Yard full screen for popup_secs, then the grid back. */
+    alarm_apply(&c);
+    time_t t = g_now;
+    alarm_report_at(ALARM_SRC_MOTION, 1, ALARM_ORIG_CAMERA, ALARM_START, "VideoMotion", t);
+    alarm_turn(t);
+    CHECK(g_tiles[1].w == W && g_tiles[0].w == 0, "the popup: Yard full screen (%d)", g_tiles[1].w);
+    CHECK(note_is(0, UI_NOTE_ALARM, "CAM2", "Motion: VideoMotion") && !find("VideoMotion", 1),
+          "its message: in the bell's list, not over the screen");
+    CHECK(!find("alarm on", 1) && !strcmp(bell_badge(bell_find(lv_screen_active(), 0, H - VG_SIZE_NAVBAR)), "1"),
+          "no chip: the corner's bell counts the alarm (its message not again)");
+    shot("alarm_popup");
+    run(c.alarm_actions.popup_secs * 1000 + 200);
+    CHECK(g_tiles[0].w == W / 2 && g_tiles[1].w == W / 2, "after %d s: the grid it came from", c.alarm_actions.popup_secs);
+    alarm_report_at(ALARM_SRC_MOTION, 1, ALARM_ORIG_CAMERA, ALARM_STOP, NULL, t + 12);
+    alarm_turn(t + 12);
+    CHECK(lv_subject_get_int(&ui_subj_bell) == 0, "over: the bell at 0");
+
+    /* Not while a menu is open. */
+    move_to(W / 2, H - 1);
+    run(300);
+    click_text("Main menu");
+    alarm_report_at(ALARM_SRC_MOTION, 1, ALARM_ORIG_CAMERA, ALARM_START, NULL, t + 60);
+    alarm_turn(t + 60);
+    while (ui_page_top()) button(BTN_RIGHT);
+    run(200);
+    CHECK(g_tiles[0].w == W / 2, "a menu was open: no popup");
+    alarm_report_at(ALARM_SRC_MOTION, 1, ALARM_ORIG_CAMERA, ALARM_STOP, NULL, t + 61);
+
+    /* Disk full: the buzzer until acknowledged; F9. */
+    alarm_report_at(ALARM_SRC_DISK_FULL, -1, ALARM_ORIG_STATE, ALARM_START, "CAM1", t + 62);
+    alarm_turn(t + 62);
+    CHECK(g_alarm_buzz == 1 && g_buzzer == 1, "disk full: the buzzer sounds");
+    alarm_report_at(ALARM_SRC_DISK_FULL, -1, ALARM_ORIG_STATE, ALARM_STOP, NULL, t + 63);
+    alarm_turn(t + 63);
+    CHECK(g_buzzer == 1 && lv_subject_get_int(&ui_subj_bell) == 1, "over, latched: still sounding, still counted");
+    move_to(W / 2, H / 2);
+    run(3 * VG_DURATION_TOAST + VG_DURATION_NAVBAR_HIDE);
+    shot("alarm_bell");
+    g_now = t + 64;
+    ui_app_key(UI_KEY_F(9), 0);
+    run(100);
+    alarm_turn(t + 64);
+    CHECK(g_buzzer == 0 && lv_subject_get_int(&ui_subj_bell) == 0 && find("1 alarm acknowledged", 1),
+          "F9: acknowledged, silent, the bell at 0");
+
+    /* Live alarms: what is on now and the history. */
+    alarm_report_at(ALARM_SRC_TAMPER, 0, ALARM_ORIG_CAMERA, ALARM_START, "VideoBlind", t + 70);
+    alarm_report_at(ALARM_SRC_LOGIN_LOCKOUT, -1, ALARM_ORIG_AUTH, ALARM_PULSE, "192.168.1.66", t + 70);
+    alarm_turn(t + 70);
+    run(3 * VG_DURATION_TOAST);
+    move_to(W / 2, H - 1);
+    run(300);
+    click_text("Main menu");
+    click_text("ALARM");
+    CHECK(find("CAM1", 0) && find("Tamper: VideoBlind", 0) && find("Logins locked out: 192.1", 1) &&
+              find("on, not armed", 0) && find("acknowledged by screen", 0),
+          "Live alarms: tamper and the lockout on, the history");
+    shot("alarm_live");
+    click_obj(btn_in(row_with("Tamper: VideoBlind"), "OK"));
+    run(100);
+    CHECK(find("on, acknowledged", 0), "one acknowledged: still on");
+    while (ui_page_top()) button(BTN_RIGHT);
+    alarm_report_at(ALARM_SRC_TAMPER, 0, ALARM_ORIG_CAMERA, ALARM_STOP, NULL, t + 80);
+    alarm_turn(t + 90);
+    g_now = t;
+    ui_app_refresh();
+    alarm_set_ops(NULL);
+    alarm_reset();
+    schema_errors_t e;
+    memset(&e, 0, sizeof e);
+    CHECK(config_put_json("alarm_rules", "[]", 2, &e) == CONFIG_OK, "no rules again");
+    ui_app_refresh();
+    run(VG_DURATION_TOAST);
+    ui_notes_clear();                           /* the next screens without the bell's number */
 }
 
 static void test_account_pages(void)
@@ -3366,7 +6954,283 @@ static void shots_account(void)
 
 /* ---- the keyboard ------------------------------------------------------------------------------- */
 
-static int g_kbd[2] = { -1, -1 };       /* pipe: test -> evdev reader, as a keyboard */
+/* The speaker on tile `t`: shown, and in the accent colour (heard) or not. */
+static lv_obj_t *speaker(lv_obj_t *o)
+{
+    if (!o) return NULL;
+    if (lv_obj_check_type(o, &lv_image_class) && visible(o) &&
+        (is_icon(lv_image_get_src(o), &ui_icon_audio) || lv_obj_get_user_data(o) == &ui_icon_audio))
+        return o;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i) {
+        lv_obj_t *r = speaker(lv_obj_get_child(o, (int32_t)i));
+        if (r) return r;
+    }
+    return NULL;
+}
+
+static int heard_shown(lv_obj_t *t)
+{
+    lv_obj_t *s = speaker(t);
+    return s && lv_color_eq(lv_obj_get_style_image_recolor(s, 0), lv_color_hex(VG_COLOR_ACCENT));
+}
+
+static lv_obj_t *nth_tile(int i)
+{
+    lv_obj_t *grid = lv_obj_get_child(lv_screen_active(), 0);
+    return grid ? lv_obj_get_child(grid, i) : NULL;
+}
+
+/* The toolbar's speaker on the tile under the pointer (muted or heard). */
+static lv_obj_t *tb_speaker(int x, int y)
+{
+    move_to(x, y);
+    run(200);
+    lv_obj_t *b = icon_btn(&ui_icon_tb_mute);
+    return b ? b : icon_btn(&ui_icon_audio);
+}
+
+static void tb_speaker_click(int x, int y)
+{
+    lv_obj_t *b = tb_speaker(x, y);
+    if (b) click_obj(b);
+    run(VG_DURATION_DOUBLE_CLICK + 100);
+}
+
+/* One camera's sound at a time, none at first: a tile's toolbar speaker
+ * turns its camera on, and the one heard before off; again, off. Full
+ * screen and back keep it; A does the same for the selected tile. */
+static void test_audio_selection(void)
+{
+    g_fake_audio = 1;
+    run(300);
+    CHECK(audio_out_selected() == -1 && !heard_shown(nth_tile(0)) && !heard_shown(nth_tile(1)), "nothing heard at first");
+    move_to(300, 200);                          /* CAM1 */
+    button(BTN_RIGHT);
+    run(50);
+    CHECK(!find("Audio from this camera", 1), "the context menu has no sound item");
+    button(BTN_RIGHT);
+    run(50);
+    lv_obj_t *b = tb_speaker(300, 200);
+    CHECK(b && is_icon(lv_image_get_src(lv_obj_get_child(b, 0)), &ui_icon_tb_mute), "CAM1's toolbar: muted");
+    shot("audio_tile");
+    tb_speaker_click(300, 200);
+    CHECK(audio_out_selected() == 0 && heard_shown(nth_tile(0)) && g_tiles[0].w == 640,
+          "its speaker clicked: CAM1 heard, the layout kept (%d)", audio_out_selected());
+    move_to(900, 600);                          /* CAM4: no sound */
+    run(200);
+    CHECK(!icon_btn(&ui_icon_tb_mute) && !icon_btn(&ui_icon_audio), "no speaker on the toolbar of a camera without sound");
+    tb_speaker_click(900, 200);                 /* CAM2 */
+    CHECK(audio_out_selected() == 1 && heard_shown(nth_tile(1)) && !heard_shown(nth_tile(0)),
+          "CAM2 instead, never both (%d)", audio_out_selected());
+    shot("audio_menu");
+    tb_speaker_click(900, 200);
+    CHECK(audio_out_selected() == -1 && !heard_shown(nth_tile(1)), "CAM2's speaker again: nothing heard");
+
+    /* Full screen: muted too, until its speaker; back to the grid: kept. */
+    click_at(900, 200);
+    run(100);
+    click_at(900, 200);
+    run(100);
+    CHECK(g_tiles[1].w == W && audio_out_selected() == -1, "CAM2 full screen: still muted");
+    tb_speaker_click(640, 300);
+    CHECK(audio_out_selected() == 1 && heard_shown(nth_tile(0)), "CAM2 full screen, its speaker: heard");
+    shot("audio_fullscreen");
+    click_at(640, 300);
+    run(100);
+    click_at(640, 300);
+    run(VG_DURATION_DOUBLE_CLICK + 100);
+    CHECK(g_tiles[0].w == 640 && audio_out_selected() == 1 && heard_shown(nth_tile(1)), "back on the grid: CAM2 still heard");
+    /* Full screen on another camera: CAM2 is not on the screen, so off. */
+    click_at(300, 200);
+    run(100);
+    click_at(300, 200);
+    run(100);
+    CHECK(g_tiles[0].w == W && audio_out_selected() == -1, "CAM1 full screen: CAM2 off, CAM1 muted (%d)",
+          audio_out_selected());
+    click_at(640, 300);
+    run(100);
+    click_at(640, 300);
+    run(VG_DURATION_DOUBLE_CLICK + 100);
+
+    /* A on the selected tile, twice. */
+    if (pipe(g_kbd) < 0) abort();
+    fcntl(g_kbd[0], F_SETFL, O_NONBLOCK);
+    input_evdev_attach_keyboard(g_kbd[0], "test keyboard");
+    click_at(900, 200);                         /* CAM2 selected */
+    run(VG_DURATION_DOUBLE_CLICK + 100);
+    key(KEY_A);
+    run(100);
+    CHECK(audio_out_selected() == 1, "A: CAM2 heard (%d)", audio_out_selected());
+    key(KEY_A);
+    run(100);
+    CHECK(audio_out_selected() == -1, "A again: off");
+    close(g_kbd[1]);
+    g_kbd[1] = -1;
+    run(100);
+    g_fake_audio = 0;
+    run(300);
+}
+
+static void press(int down);
+
+/* Talking from the recorder (model->talk_*), faked: CAM1 and CAM2 take
+ * talk, CAM3 not; CAM2 is talked to by someone on the web; a start
+ * connects at once and talks the next look after. */
+static int  g_talk_ch = -1, g_talk_starts, g_talk_stops, g_talk_looks;
+static char g_talk_user[32];
+
+static int fake_talk_start(int ch, const char *user, char *why, size_t cap)
+{
+    ++g_talk_starts;
+    if (ch == 1) {
+        snprintf(why, cap, "admin (web 192.168.1.20) is talking to this camera");
+        return -1;
+    }
+    g_talk_ch = ch;
+    g_talk_looks = 0;
+    snprintf(g_talk_user, sizeof g_talk_user, "%s", user);
+    return 0;
+}
+static void fake_talk_stop(void)
+{
+    ++g_talk_stops;
+    g_talk_ch = -1;
+}
+static void fake_talk_get(int ch, ui_talk_t *out)
+{
+    memset(out, 0, sizeof *out);
+    out->supported = ch <= 1 ? 1 : 0;
+    if (!out->supported) snprintf(out->error, sizeof out->error, "the camera has no audio back channel (551)");
+    if (ch == 1) {
+        out->busy = 1;
+        snprintf(out->who, sizeof out->who, "admin (web 192.168.1.20)");
+    }
+    if (ch == g_talk_ch) {
+        out->state = g_talk_looks++ ? UI_TALK_TALKING : UI_TALK_CONNECTING;
+        snprintf(out->codec, sizeof out->codec, "G.711A");
+        out->level = 60;
+    }
+}
+
+static int talk_chip_shown(const char *text)
+{
+    lv_obj_t *o = find(text, 1);
+    return o && !lv_obj_has_flag(lv_obj_get_parent(o), LV_OBJ_FLAG_HIDDEN);
+}
+
+/* Talking to the camera full screen through the recorder's input: the
+ * chip, held, clicked, T, Esc, busy, a camera without talk, a grid. */
+static void test_talk_chip(void)
+{
+    ui_model_t *m = (ui_model_t *)ui_model();
+    m->talk_start = fake_talk_start;
+    m->talk_stop = fake_talk_stop;
+    m->talk_get = fake_talk_get;
+    run(300);
+    CHECK(!talk_chip_shown("Hold to talk"), "a grid: no talk chip");
+    click_at(300, 200);                         /* CAM1 full screen */
+    run(100);
+    click_at(300, 200);
+    run(400);
+    CHECK(g_tiles[0].w == W && talk_chip_shown("Hold to talk"), "CAM1 full screen: the talk chip");
+    shot("talk_chip");
+    lv_obj_t *chip = find("Hold to talk", 1);
+    int x = 0, y = 0;
+    if (chip) center_of(chip, &x, &y);
+    /* Held: talks while held. */
+    move_to(x, y);
+    press(1);
+    run(500);
+    CHECK(g_talk_ch == 0 && talk_chip_shown("Talking to "), "held: talking to CAM1 (%d)", g_talk_ch);
+    shot("talk_talking");
+    press(0);
+    run(300);
+    CHECK(g_talk_ch == -1 && g_talk_stops == 1 && talk_chip_shown("Hold to talk"), "let go: stopped");
+    /* A click: talks until the next click. */
+    press(1);
+    run(60);
+    press(0);
+    run(500);
+    CHECK(g_talk_ch == 0 && talk_chip_shown("click or T to stop"), "a click: talking, latched");
+    click_at(x, y);
+    run(300);
+    CHECK(g_talk_ch == -1 && g_talk_stops == 2, "a second click: stopped");
+    /* T, then T; T, then Esc. */
+    if (pipe(g_kbd) < 0) abort();
+    fcntl(g_kbd[0], F_SETFL, O_NONBLOCK);
+    input_evdev_attach_keyboard(g_kbd[0], "test keyboard");
+    key(KEY_T);
+    run(300);
+    CHECK(g_talk_ch == 0, "T: talking");
+    key(KEY_T);
+    run(300);
+    CHECK(g_talk_ch == -1 && g_talk_stops == 3, "T again: stopped");
+    key(KEY_T);
+    run(300);
+    key(KEY_ESC);
+    run(300);
+    CHECK(g_talk_ch == -1 && g_talk_stops == 4 && g_tiles[0].w == W, "Esc: stopped, still full screen");
+    /* Talking, and back to the grid, where CAM1 still is: still talking;
+     * its toolbar's Talk stops it, and starts it again. */
+    key(KEY_T);
+    run(300);
+    click_at(640, 300);
+    run(100);
+    click_at(640, 300);
+    run(400);
+    CHECK(g_tiles[0].w == 640 && g_talk_ch == 0 && talk_chip_shown("Talking to "), "the grid again: still talking");
+    move_to(300, 200);
+    run(200);
+    lv_obj_t *tb = icon_btn(&ui_icon_talk);
+    CHECK(tb != NULL, "CAM1's toolbar: Talk");
+    shot("talk_grid");
+    if (tb) click_obj(tb);
+    run(300);
+    CHECK(g_talk_ch == -1 && g_talk_stops == 5 && !talk_chip_shown("Hold to talk"), "its Talk: stopped, no chip in a grid");
+    if ((tb = icon_btn(&ui_icon_talk))) click_obj(tb);
+    run(500);
+    CHECK(g_talk_ch == 0 && talk_chip_shown("click or T to stop"), "its Talk again: talking to CAM1 from the grid");
+    if ((tb = icon_btn(&ui_icon_talk))) click_obj(tb);
+    run(300);
+    CHECK(g_talk_ch == -1 && g_talk_stops == 6, "and stopped");
+    run(VG_DURATION_DOUBLE_CLICK);
+    /* CAM2: someone else talks; CAM3: no talk. */
+    click_at(900, 200);
+    run(100);
+    click_at(900, 200);
+    run(400);
+    CHECK(talk_chip_shown("is talking to this camera"), "CAM2: who talks");
+    shot("talk_busy");
+    key(KEY_T);
+    run(300);
+    CHECK(g_talk_ch == -1 && find("admin (web 192.168.1.20) is talking", 1), "CAM2: T refused, said");
+    click_at(640, 300);
+    run(100);
+    click_at(640, 300);
+    run(400);
+    click_at(300, 600);                         /* CAM3 */
+    run(100);
+    click_at(300, 600);
+    run(400);
+    CHECK(!talk_chip_shown("Hold to talk") && !talk_chip_shown("Talking to"), "CAM3: no talk, no chip");
+    int starts = g_talk_starts;
+    key(KEY_T);
+    run(300);
+    CHECK(g_talk_starts == starts && find("has no talk", 1), "CAM3: T says it has no talk");
+    click_at(640, 300);
+    run(100);
+    click_at(640, 300);
+    run(VG_DURATION_DOUBLE_CLICK + 400);
+    close(g_kbd[1]);
+    g_kbd[1] = -1;
+    m->talk_start = NULL;
+    m->talk_stop = NULL;
+    m->talk_get = NULL;
+    move_to(900, 200);                          /* where the tests before left the pointer */
+    run(300);
+}
+
+static int g_kbd[2] = { -1, -1 };      /* pipe: test -> evdev reader, as a keyboard */
 
 static void kev(int fd, int code, int value)
 {
@@ -3386,6 +7250,235 @@ static void key_with(int mod, int code)
 }
 
 static void key(int code) { key_with(0, code); }
+
+/* ---- digital zoom ------------------------------------------------------------------------- */
+
+/* ui_zoom.c's rectangle: about a point, at the edges, an area, panning. */
+static void test_zoom_math(void)
+{
+    const int ONE = UI_ZOOM_ONE;
+    ui_rect_t z;
+    ui_zoom_none(&z);
+    CHECK(!ui_zoom_on(&z) && ui_zoom_factor(&z) == 1.0, "1x at first");
+    /* Three notches double, about the point under the pointer: what was
+     * under it (its place in the picture) still is. */
+    ui_zoom_wheel(&z, 3, 300, 200, 1280, 720);
+    double ax = 300.0 / 1280 * ONE, ay = 200.0 / 720 * ONE;
+    CHECK(z.w == ONE / 2 && z.h == ONE / 2 && fabs(z.x + 300.0 / 1280 * z.w - ax) < 2 &&
+              fabs(z.y + 200.0 / 720 * z.h - ay) < 2,
+          "3 notches: 2x about the pointer (%d,%d %d)", z.x, z.y, z.w);
+    ui_zoom_wheel(&z, 1, 900, 100, 1280, 720);
+    double bx = z.x + 900.0 / 1280 * z.w, by = z.y + 100.0 / 720 * z.h;
+    ui_zoom_wheel(&z, 2, 900, 100, 1280, 720);
+    CHECK(fabs(z.x + 900.0 / 1280 * z.w - bx) < 2 && fabs(z.y + 100.0 / 720 * z.h - by) < 2,
+          "two more about another point: it stays (%d,%d %d)", z.x, z.y, z.w);
+    CHECK(fabs(ui_zoom_factor(&z) - 4.0) < 0.01, "6 notches: 4x (%.3f)", ui_zoom_factor(&z));
+    /* At most 8x; back out to exactly 1x. */
+    ui_zoom_wheel(&z, 30, 640, 360, 1280, 720);
+    CHECK(z.w == ONE / 8 && z.h == ONE / 8, "at most 8x (%d)", z.w);
+    ui_zoom_wheel(&z, -30, 640, 360, 1280, 720);
+    CHECK(!ui_zoom_on(&z) && z.x == 0 && z.y == 0 && z.w == ONE, "back to 1x");
+    /* At a corner the picture's edge stays at the tile's: the point moves. */
+    ui_zoom_wheel(&z, 3, 2, 2, 1280, 720);
+    CHECK(z.x >= 0 && z.y >= 0 && z.x < 200 && z.y < 200, "top left corner (%d,%d)", z.x, z.y);
+    ui_zoom_none(&z);
+    ui_zoom_wheel(&z, 9, 1279, 719, 1280, 720);
+    CHECK(z.x + z.w <= ONE && z.y + z.h <= ONE && z.x + z.w > ONE - 64 && z.y + z.h > ONE - 128,
+          "bottom right corner: inside (%d,%d %d)", z.x, z.y, z.w);
+    /* Panning: the picture follows the pointer, no further than its edges. */
+    ui_zoom_none(&z);
+    ui_zoom_wheel(&z, 3, 640, 360, 1280, 720);
+    ui_rect_t c = z;
+    ui_zoom_pan(&z, 64, 36, 1280, 720);
+    CHECK(z.x == c.x - 64 * c.w / 1280 && z.y == c.y - 36 * c.h / 720 && z.w == c.w, "pan by 64,36 (%d,%d)", z.x,
+          z.y);
+    ui_zoom_pan(&z, 100000, 100000, 1280, 720);
+    CHECK(z.x == 0 && z.y == 0, "pan stops at the top left");
+    ui_zoom_pan(&z, -100000, -100000, 1280, 720);
+    CHECK(z.x == ONE - z.w && z.y == ONE - z.h, "... and at the bottom right");
+    ui_zoom_none(&z);
+    ui_zoom_pan(&z, 50, 50, 1280, 720);
+    CHECK(!ui_zoom_on(&z), "no pan at 1x");
+    /* An area: grown to the tile's shape about its middle. 200x100 of
+     * 1280x720 is the wider one way: 200/1280 of the tile, 6.4x. */
+    ui_zoom_area(&z, 400, 200, 200, 100, 1280, 720);
+    CHECK(z.w == z.h && z.w == 10240 && abs(z.x + z.w / 2 - 500 * ONE / 1280) <= 1 &&
+              abs(z.y + z.h / 2 - 250 * ONE / 720) <= 1,
+          "a 200x100 area: 6.4x about its middle (%d,%d %d)", z.x, z.y, z.w);
+    ui_zoom_none(&z);
+    ui_zoom_area(&z, 100, 100, 40, 300, 1280, 720);
+    CHECK(z.w == (int)lround(300.0 / 720 * ONE), "a tall area: its height (%d)", z.w);
+    ui_zoom_none(&z);
+    ui_zoom_area(&z, 10, 10, 20, 20, 1280, 720);
+    CHECK(z.w == ONE / 8 && z.x == 0 && z.y == 0, "a small area at the corner: 8x, inside (%d,%d %d)", z.x, z.y, z.w);
+    ui_zoom_area(&z, 0, 0, 1280, 720, 1280, 720);
+    CHECK(z.w == ONE / 8, "the whole of the zoomed view: as it is (%d)", z.w);
+    ui_zoom_none(&z);
+    ui_zoom_area(&z, 0, 0, 1280, 720, 1280, 720);
+    CHECK(!ui_zoom_on(&z), "the whole tile: 1x");
+}
+
+static void wheel(int n)
+{
+    ev(EV_REL, REL_WHEEL, n);
+    ev(EV_SYN, SYN_REPORT, 0);
+    run(60);
+}
+
+/* A left-button drag from x0, y0 to x1, y1 in a few moves. */
+static void drag(int x0, int y0, int x1, int y1)
+{
+    move_to(x0, y0);
+    ev(EV_KEY, BTN_LEFT, 1);
+    ev(EV_SYN, SYN_REPORT, 0);
+    run(40);
+    for (int i = 1; i <= 4; ++i) move_to(x0 + (x1 - x0) * i / 4, y0 + (y1 - y0) * i / 4);
+    ev(EV_KEY, BTN_LEFT, 0);
+    ev(EV_SYN, SYN_REPORT, 0);
+    run(60);
+}
+
+/* The selection's outline shown in tile `t`: an inert child with an
+ * accent border. */
+static int sel_box_shown(lv_obj_t *t)
+{
+    for (uint32_t i = 0; t && i < lv_obj_get_child_count(t); ++i) {
+        lv_obj_t *o = lv_obj_get_child(t, (int32_t)i);
+        if (!lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN) && !lv_obj_has_flag(o, LV_OBJ_FLAG_CLICKABLE) &&
+            lv_obj_get_style_border_width(o, 0) > 0 &&
+            lv_color_to_u32(lv_obj_get_style_border_color(o, 0)) == lv_color_to_u32(UI_C(ACCENT)) &&
+            lv_obj_get_width(o) < lv_obj_get_width(t) - 10)
+            return 1;
+    }
+    return 0;
+}
+
+static int zoom_is(int ch, int w) { return g_hzoom[ch].w == w && g_hzoom[ch].h == w; }
+
+/* The live view's zoom: the wheel over a tile, the chip, panning, an area
+ * in single view, Esc, + and -, and what puts it back to 1x. */
+static void test_zoom_live(void)
+{
+    const int ONE = UI_ZOOM_ONE;
+    if (pipe(g_kbd) < 0) abort();
+    fcntl(g_kbd[0], F_SETFL, O_NONBLOCK);
+    input_evdev_attach_keyboard(g_kbd[0], "test keyboard");
+    run(300);
+    key(KEY_4);
+    move_to(W / 2, H / 2);
+    run(VG_DURATION_NAVBAR_HIDE + 300);
+    CHECK(g_tiles[0].w == 640 && zoom_is(0, 0), "2x2, no zoom");
+
+    /* The wheel over CAM1 (live): 2x about the pointer. */
+    int calls = g_tile_calls;
+    move_to(300, 200);
+    wheel(3);
+    CHECK(zoom_is(0, ONE / 2) && fabs(g_hzoom[0].x + 300.0 / 640 * g_hzoom[0].w - 300.0 / 640 * ONE) < 2 &&
+              fabs(g_hzoom[0].y + 200.0 / 360 * g_hzoom[0].h - 200.0 / 360 * ONE) < 2,
+          "wheel over CAM1: 2x about the pointer (%d,%d %dx%d)", g_hzoom[0].x, g_hzoom[0].y, g_hzoom[0].w,
+          g_hzoom[0].h);
+    CHECK(find("2.0x", 0) && lv_obj_get_parent(lv_obj_get_parent(find("2.0x", 0))) == tile("Gate"),
+          "the chip on CAM1: 2.0x");
+    CHECK(g_tile_calls == calls, "the tiles stay where they are");
+    shot("zoom_grid");
+    /* CAM2 is connecting: nothing to zoom, the wheel passes. */
+    move_to(900, 200);
+    wheel(3);
+    CHECK(zoom_is(1, 0) && zoom_is(0, ONE / 2), "no zoom on a tile without a picture");
+
+    /* A drag pans the zoomed tile and is not a click. */
+    vg_rect_t before = g_hzoom[0];
+    drag(300, 200, 364, 236);
+    CHECK(g_hzoom[0].w == before.w && g_hzoom[0].x == before.x - 64 * before.w / 640 &&
+              g_hzoom[0].y == before.y - 36 * before.h / 360,
+          "drag: panned with the pointer (%d,%d from %d,%d)", g_hzoom[0].x, g_hzoom[0].y, before.x, before.y);
+    click_at(364, 236);                         /* a click after the drag: not a double click */
+    run(50);
+    CHECK(g_tile_calls == calls, "a drag and a click are no double click");
+    run(VG_DURATION_DOUBLE_CLICK + 100);
+
+    /* The chip: back to 1x. */
+    lv_obj_t *chip = find("2.0x", 0);
+    if (chip) click_obj(lv_obj_get_parent(chip));
+    CHECK(zoom_is(0, 0) && !find("2.0x", 0), "the chip clicked: 1x, the chip gone");
+
+    /* Zoomed, a double click still goes full screen, at 1x. */
+    move_to(300, 200);
+    wheel(2);
+    CHECK(g_hzoom[0].w > 0 && find("1.6x", 0), "2 notches: 1.6x");
+    click_at(300, 200);
+    run(100);
+    click_at(300, 200);
+    run(100);
+    CHECK(g_tiles[0].w == W && zoom_is(0, 0) && !find("1.6x", 0), "double click: full screen, back to 1x");
+
+    /* Single view: an area drawn, then clicked. */
+    int hz = g_hzoom_calls;
+    drag(400, 200, 600, 300);
+    CHECK(sel_box_shown(tile("Gate")) && zoom_is(0, 0) && g_hzoom_calls == hz && g_tiles[0].w == W,
+          "a drag at 1x: a rectangle, no zoom yet");
+    shot("zoom_select");
+    click_at(500, 250);
+    /* 201 x 101 pixels (both ends in): 201 / 1280 of the screen, 6.4x */
+    CHECK(g_hzoom[0].w == g_hzoom[0].h && abs(g_hzoom[0].w - 10291) <= 2 &&
+              abs(g_hzoom[0].x + g_hzoom[0].w / 2 - 500 * ONE / W) <= 64 &&
+              abs(g_hzoom[0].y + g_hzoom[0].h / 2 - 250 * ONE / H) <= 64 && !sel_box_shown(tile("Gate")) && find("6.4x", 0),
+          "clicked inside: zoomed to it at the screen's shape (%d,%d %d)", g_hzoom[0].x, g_hzoom[0].y, g_hzoom[0].w);
+    CHECK(g_tiles[0].w == W, "and still single view");
+    shot("zoom_area");
+    run(VG_DURATION_DOUBLE_CLICK + 100);
+    key(KEY_ESC);
+    CHECK(zoom_is(0, 0) && !find("6.4x", 0), "Esc: 1x");
+
+    /* A rectangle dropped by a click outside it, or by Esc. */
+    drag(400, 200, 600, 300);
+    click_at(900, 500);
+    CHECK(!sel_box_shown(tile("Gate")) && zoom_is(0, 0) && g_tiles[0].w == W, "a click outside: dropped");
+    drag(400, 200, 600, 300);
+    key(KEY_ESC);
+    CHECK(!sel_box_shown(tile("Gate")) && zoom_is(0, 0), "Esc: dropped");
+    /* Too small to be one. */
+    drag(400, 200, 405, 203);
+    CHECK(!sel_box_shown(tile("Gate")), "a few pixels: no rectangle");
+    run(VG_DURATION_DOUBLE_CLICK + 100);
+
+    /* + and - on the selected tile, about its middle. */
+    key_with(KEY_LEFTSHIFT, KEY_EQUAL);
+    CHECK(g_hzoom[0].w > 0 && abs(g_hzoom[0].x + g_hzoom[0].w / 2 - ONE / 2) <= 1, "+: zoomed about the middle");
+    key(KEY_EQUAL);
+    key(KEY_EQUAL);
+    CHECK(zoom_is(0, ONE / 2), "= twice more: 2x");
+    key(KEY_MINUS);
+    key(KEY_MINUS);
+    key(KEY_MINUS);
+    CHECK(zoom_is(0, 0), "- three times: 1x");
+
+    /* Another layout or page: 1x. */
+    move_to(640, 360);
+    wheel(4);
+    CHECK(g_hzoom[0].w > 0, "zoomed again");
+    key(KEY_PAGEDOWN);
+    CHECK(zoom_is(0, 0) && g_tiles[1].w == W, "the next page: CAM1 back to 1x");
+    key(KEY_PAGEUP);
+    wheel(3);
+    key(KEY_4);
+    CHECK(zoom_is(0, 0) && g_tiles[0].w == 640, "2x2 again: 1x");
+    /* Anything over the live view: 1x. */
+    move_to(300, 200);
+    wheel(3);
+    CHECK(g_hzoom[0].w > 0, "zoomed in the grid");
+    move_to(W / 2, H - 1);
+    run(300);
+    click_text("Main menu");
+    CHECK(zoom_is(0, 0), "the main menu over it: 1x");
+    while (ui_page_top()) button(BTN_RIGHT);
+    run(VG_DURATION_TOAST);
+
+    close(g_kbd[1]);
+    g_kbd[1] = -1;
+    move_to(900, 200);
+    run(VG_DURATION_NAVBAR_HIDE + 300);
+}
 
 /* Type ASCII text the way a US keyboard does. */
 static void type(const char *text)
@@ -3417,6 +7510,48 @@ static lv_obj_t *focused(void)
 }
 
 static int has_focus(lv_obj_t *o) { return o && lv_obj_has_state(o, LV_STATE_FOCUSED); }
+
+/* Snapshot from a tile's toolbar (its camera) and from S or F12 (the
+ * selected tile): a toast when the worker answers. */
+static void test_snapshot_menu(void)
+{
+    quiet();
+    int n0 = g_snap_n;
+    move_to(900, 200);                          /* over CAM2 (Yard) */
+    run(200);
+    lv_obj_t *b = icon_btn(&ui_icon_tb_snapshot);
+    CHECK(b != NULL, "the pointer on CAM2: its toolbar, with Snapshot");
+    shot("tile_toolbar");
+    if (b) click_obj(b);
+    CHECK(g_snap_n == n0 + 1 && g_snap_ch[n0] == 1, "toolbar Snapshot: of that tile's camera (CAM2)");
+    run(500);
+    CHECK(find("CAM2: snapshot saved (ch02_20261126-143205-000_manual.jpg)", 1), "a toast with the file");
+    shot("snapshot_toast");
+    quiet();
+    move_to(300, 500);                          /* CAM3: its camera gives none */
+    run(200);
+    if ((b = icon_btn(&ui_icon_tb_snapshot))) click_obj(b);
+    run(500);
+    CHECK(g_snap_ch[g_snap_n - 1] == 2 && find("no snapshot: the camera: no answer in time", 1),
+          "a failed snapshot says why");
+    quiet();
+}
+
+static void test_snapshot_keys(void)
+{
+    quiet();
+    int n0 = g_snap_n;
+    click_at(300, 200);                         /* CAM1 selected */
+    run(VG_DURATION_DOUBLE_CLICK + 100);
+    key(KEY_S);
+    run(500);
+    CHECK(g_snap_n == n0 + 1 && g_snap_ch[n0] == 0 && find("CAM1: snapshot saved", 1), "S: a snapshot of CAM1");
+    quiet();
+    key(KEY_F12);
+    run(500);
+    CHECK(g_snap_n == n0 + 2 && g_snap_ch[n0 + 1] == 0, "F12: the same");
+    quiet();
+}
 
 static void test_keyboard_live(void)
 {
@@ -3516,9 +7651,9 @@ static void test_keyboard_settings(void)
     CHECK(has_focus(backup), "Right, Down: BACKUP");
     shot("menu_focus");
     key(KEY_ENTER);
-    CHECK(ui_popup_is_open() && find("Backup is not available yet", 1), "Enter: not there yet");
-    key(KEY_ENTER);
-    CHECK(!ui_popup_is_open(), "Enter: closed");
+    CHECK(find("November 2026", 0) && find("Choose all", 0), "Enter: BACKUP opens");
+    key(KEY_ESC);
+    CHECK(find("DISPLAY", 0) && !ui_popup_is_open(), "Esc: back in the menu");
 
     /* The mouse on another card: the ring moves there, one ring only. */
     click_text("DISPLAY");
@@ -3613,7 +7748,16 @@ static void test_keyboard_settings(void)
     key(KEY_ENTER);
     CHECK(!find("1 checked", 0), "Enter unchecks it");
     key(KEY_E);
-    CHECK(find("Cameras: 1", 0), "E: the camera's form");
+    CHECK(find("Edit CAM1", 0) && focused() && focused() == dd_near("Protocol"),
+          "E: the camera in the add window, the focus on its first field");
+    key(KEY_TAB);
+    CHECK(focused() == textarea(0), "Tab: Address");
+    lv_obj_t *more = find("More settings...", 1);
+    more = more ? lv_obj_get_parent(more) : NULL;
+    for (int i = 0; i < 20 && more && focused() != more; ++i) key(KEY_TAB);
+    CHECK(more && focused() == more, "Tab: on to More settings...");
+    key(KEY_ENTER);
+    CHECK(find("Cameras: 1", 0), "Enter: the camera's form, for what the window does not show");
     lv_obj_t *sw = NULL;
     key(KEY_TAB);
     key(KEY_TAB);
@@ -3709,21 +7853,32 @@ static void test_empty_slot(void)
     center_of(plus, &x, &y);
     click_at(x, y);
     run(100);
-    CHECK(find("Channel 4: check a device above", 1), "\"+\": Channels, for channel 4");
-    shot("tile_add_channels");
-    /* Its row's "+", nothing checked above: Manual add, for channel 4. */
-    click_chan(3, CH_ICON);
-    lv_obj_t *dd = dd_near("Channel");
     char sel[32] = "";
+    lv_obj_t *dd = dd_near("Channel");
     if (dd) lv_dropdown_get_selected_str(dd, sel, sizeof sel);
-    CHECK(find("Manual add", 0) && !strcmp(sel, "4  empty"), "+: Manual add, channel 4 chosen (%s)", sel);
+    CHECK(find("Add channel 4", 0) && !strcmp(sel, "4  empty") && !strcmp(lv_textarea_get_text(textarea(1)), "34567"),
+          "\"+\": the add window, for channel 4 (%s)", sel);
+    shot("tile_add");
     button(BTN_RIGHT);
     run(100);
-    /* Checked, Edit: the camera form for it. */
-    click_chan(3, CH_NUM);
-    click_text(LV_SYMBOL_EDIT "  Edit");
+    CHECK(find("Channel 4: check a device above", 1), "Back: Channels, for channel 4");
+    shot("tile_add_channels");
+    /* Its row's "+", nothing checked above: the same window, channel 4. */
+    click_chan_icon(3, CH_OP, OP_DEL);
+    sel[0] = 0;
+    dd = dd_near("Channel");
+    if (dd) lv_dropdown_get_selected_str(dd, sel, sizeof sel);
+    CHECK(find("Add channel 4", 0) && !strcmp(sel, "4  empty"), "+: Add channel 4 (%s)", sel);
+    button(BTN_RIGHT);
     run(100);
-    CHECK(find("Cameras 4: new", 0), "the form for a camera on channel 4");
+    /* Its edit icon: the window as well; More settings... the camera
+     * form for a new camera there. */
+    click_chan_icon(3, CH_OP, OP_EDIT);
+    run(100);
+    CHECK(find("Add channel 4", 0), "edit on an empty channel: Add channel 4");
+    click_text(LV_SYMBOL_SETTINGS "  More settings...");
+    run(100);
+    CHECK(find("Cameras 4: new", 0), "More settings...: the form for a camera on channel 4");
     lv_obj_t *url = textarea(0);
     center_of(url, &x, &y);
     click_at(x, y);
@@ -3755,8 +7910,7 @@ static void test_empty_slot(void)
           c.n_cameras);
     button(BTN_RIGHT);
     run(VG_DURATION_TOAST);
-    CHECK(find("Search settings", 1) && find("1 checked", 0) && find("10.1.1.4", 0),
-          "back on Channels, channel 4 still checked, its camera there");
+    CHECK(find("Search settings", 1) && find("10.1.1.4", 0), "back on Channels, its camera there");
     button(BTN_RIGHT);
     run(100);
 
@@ -3783,6 +7937,7 @@ static void test_empty_slot(void)
     run(300);
     click_text("Main menu");
     click_text("OPERATION");
+    click_text("Information");
     g_xm_chan4 = 1;
     click_text("Channel info");
     run(1100);
@@ -3793,6 +7948,13 @@ static void test_empty_slot(void)
     shot("channel_info");
     g_xm_chan4 = 0;
     button(BTN_RIGHT);
+    /* Bitrate: each channel's streams, state and what it brings in, every 2 s. */
+    click_text("Bitrate");
+    run(100);
+    CHECK(find("1920x1080", 0) && find("704x576", 0) && find("Connected", 0) && find("4.60 Mbit/s", 0) &&
+              find("Connecting", 0) && find("In all: 4.60 Mbit/s", 0),
+          "Bitrate: CAM1's main and sub, connected, 4.60 Mbit/s; CAM2 connecting");
+    shot("operation_bitrate");
     button(BTN_RIGHT);
     button(BTN_RIGHT);
     CHECK(!ui_page_top(), "back on the live view");
@@ -3820,7 +7982,8 @@ static void test_session(void)
     move_to(300, 200);
     button(BTN_RIGHT);
     click_text("Exit");
-    CHECK(ui_popup_is_open() && find("Shutdown", 1) && find("the on-screen login is off", 1), "Exit: the chooser");
+    CHECK(ui_popup_is_open() && find("Shutdown", 1) && !find("the on-screen login is off", 1),
+          "Exit: the chooser, without a note under it");
     lv_obj_t *out = find("Logout", 1);
     CHECK(out && lv_obj_has_state(lv_obj_get_parent(out), LV_STATE_DISABLED), "Logout: off without a login");
     shot("exit");
@@ -3868,7 +8031,11 @@ static void test_session(void)
     CHECK(find("Wrong user or password", 1) && !ui_logged_in(), "a wrong password: refused");
     shot("login_wrong");
     if (pw) lv_textarea_set_text(pw, "rootpw");
-    if (btn) click_at(bx, by);
+    /* the refusal's line moved the button */
+    if ((btn = find_nth(lv_layer_top(), "Log in", 1))) {
+        center_of(btn, &bx, &by);
+        click_at(bx, by);
+    }
     CHECK(ui_logged_in() && !strcmp(ui_session_user(), "root") && ui_page_top(), "root: in, the menu opens");
     button(BTN_RIGHT);
     move_to(300, 200);
@@ -3921,6 +8088,324 @@ static void test_session(void)
     run(300);
     --g_nfu;
     --g_nfg;
+}
+
+
+/* ---- PTZ ----------------------------------------------------------------------------------- */
+
+/* The `nth` image showing `src` under `o` (depth first), or NULL. */
+static lv_obj_t *img_in(lv_obj_t *o, const void *src, int *nth)
+{
+    if (lv_obj_check_type(o, &lv_image_class) && is_icon(lv_image_get_src(o), src) && visible(o) && (*nth)-- == 0) return o;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i) {
+        lv_obj_t *r = img_in(lv_obj_get_child(o, (int32_t)i), src, nth);
+        if (r) return r;
+    }
+    return NULL;
+}
+
+/* The button showing icon `src` (the `nth`), its middle in x, y. */
+static lv_obj_t *icon_button(const void *src, int nth, int *x, int *y)
+{
+    lv_obj_t *i = img_in(lv_screen_active(), src, &nth);
+    lv_obj_t *b = i ? lv_obj_get_parent(i) : NULL;
+    if (b && x) center_of(b, x, y);
+    return b;
+}
+
+static void press(int down)
+{
+    ev(EV_KEY, BTN_LEFT, down);
+    ev(EV_SYN, SYN_REPORT, 0);
+}
+
+/* The last move's pan, tilt, zoom; -1 when the last call was not one. */
+static int last_move(double *p, double *t, double *z)
+{
+    int ch;
+    return sscanf(fplast(), "move %d %lf %lf %lf", &ch, p, t, z) == 4 ? ch : -1;
+}
+
+static int stopped(void) { return !strncmp(fplast(), "stop", 4); }
+
+static void test_ptz(void)
+{
+    run(VG_DURATION_TOAST);
+    fptz_reset();
+    double p, t, z;
+    int x, y;
+
+    /* The context menu on CAM2 (top right of the 2x2): its PTZ. */
+    move_to(900, 200);
+    button(BTN_RIGHT);
+    run(50);
+    lv_obj_t *item = find("PTZ", 1);
+    CHECK(item && lv_obj_get_style_text_color(lv_obj_get_parent(item), 0).red != UI_C(TEXT2).red,
+          "PTZ is in the context menu, no longer muted");
+    click_text("PTZ");
+    run(100);
+    CHECK(ui_ptz_is_open() && ui_ptz_channel() == 1, "PTZ opened on the camera the menu was opened on");
+    CHECK(g_tiles[1].w == W && g_tiles[1].h == H && g_tiles[0].w == 0, "that camera full screen under the panel");
+    CHECK(find("Gate", 1) && find("Driveway", 1) && find("NETIP", 1), "the presets and the protocol");
+    CHECK(icon_button(&ui_icon_ptz_up_left, 0, NULL, NULL) && icon_button(&ui_icon_ptz_home, 0, NULL, NULL),
+          "the pad, home in the middle");
+    CHECK(img_in(lv_screen_active(), &ui_icon_ptz_iris, &(int){ 0 }) && find("Tour", 1),
+          "zoom, focus, iris rows and the tours, all of which this camera has");
+
+    /* Held on the picture, up and left of the middle: a move that way,
+     * faster further out, kept going, stopped on release. */
+    g_pn = 0;
+    move_to(160, 90);
+    press(1);
+    run(100);
+    CHECK(last_move(&p, &t, &z) == 1 && p < -0.6 && t > 0.6 && z == 0, "pressed up left: '%s'", fplast());
+    int n = fpcount("move");
+    run(800);
+    CHECK(fpcount("move") >= n + 2, "held: repeated while it holds (%d)", fpcount("move") - n);
+    CHECK(find("Moving up left", 1), "the chip says what moves");
+    move_to(170, 95);                           /* a nudge is not a new command */
+    CHECK(last_move(&p, &t, &z) == 1, "still the move");
+    press(0);
+    run(60);
+    CHECK(stopped(), "released: stopped ('%s')", fplast());
+
+    /* Pressed, then the pointer onto the panel: stopped there. */
+    g_pn = 0;
+    move_to(800, 600);
+    press(1);
+    run(100);
+    CHECK(last_move(&p, &t, &z) == 1 && p > 0 && t < 0, "pressed down right: '%s'", fplast());
+    move_to(1100, 600);
+    run(60);
+    CHECK(stopped(), "the pointer left the picture: stopped ('%s')", fplast());
+    press(0);
+    run(60);
+
+    /* The wheel over the picture zooms for a moment. */
+    g_pn = 0;
+    move_to(400, 300);
+    ev(EV_REL, REL_WHEEL, 1);
+    ev(EV_SYN, SYN_REPORT, 0);
+    run(100);
+    CHECK(last_move(&p, &t, &z) == 1 && z > 0 && !p && !t, "wheel up: zoom in ('%s')", fplast());
+    run(700);
+    CHECK(stopped(), "and stopped after it");
+    g_pn = 0;
+    ev(EV_REL, REL_WHEEL, -1);
+    ev(EV_SYN, SYN_REPORT, 0);
+    run(100);
+    CHECK(last_move(&p, &t, &z) == 1 && z < 0, "wheel down: zoom out");
+    run(700);
+
+    /* The pad's buttons and the lens ones, held. */
+    g_pn = 0;
+    CHECK(icon_button(&ui_icon_ptz_up, 0, &x, &y), "the up button");
+    move_to(x, y);
+    press(1);
+    run(400);
+    CHECK(last_move(&p, &t, &z) == 1 && p == 0 && t > 0.6 && t < 0.7, "up at the speed (5 of 8): '%s'", fplast());
+    press(0);
+    run(60);
+    CHECK(stopped(), "released: stopped");
+    g_pn = 0;
+    icon_button(&ui_icon_ptz_plus, 0, &x, &y);  /* zoom + (the first +) */
+    move_to(x, y);
+    press(1);
+    run(300);
+    CHECK(last_move(&p, &t, &z) == 1 && z > 0, "zoom + held: '%s'", fplast());
+    move_to(x + 200, y + 300);                   /* slid off it */
+    run(60);
+    CHECK(stopped(), "slid off the button: stopped");
+    press(0);
+    run(60);
+    g_pn = 0;
+    icon_button(&ui_icon_ptz_minus, 1, &x, &y);  /* focus - */
+    move_to(x, y);
+    press(1);
+    run(100);
+    CHECK(!strcmp(fplast(), "focus 1 -1.00"), "focus near: '%s'", fplast());
+    press(0);
+    run(60);
+    CHECK(stopped(), "and stopped");
+    icon_button(&ui_icon_ptz_home, 0, &x, &y);
+    click_at(x, y);
+    CHECK(fpcount("home 1") == 1, "the middle: home");
+
+    /* Keys: arrows held and let go, two at once, one whose release is
+     * never told; + and -, PgUp, digits, Home. */
+    move_to(400, 300);
+    g_pn = 0;
+    kev(g_kbd[1], KEY_LEFT, 1);
+    run(100);
+    CHECK(last_move(&p, &t, &z) == 1 && p < 0 && t == 0, "Left: '%s'", fplast());
+    for (int i = 0; i < 6; ++i) {
+        kev(g_kbd[1], KEY_LEFT, 2);
+        run(100);
+    }
+    CHECK(!fpcount("stop"), "held (the kernel's repeats): still moving");
+    kev(g_kbd[1], KEY_UP, 1);
+    run(100);
+    CHECK(last_move(&p, &t, &z) == 1 && p < 0 && t > 0, "Left and Up: a diagonal");
+    kev(g_kbd[1], KEY_LEFT, 0);
+    run(100);
+    CHECK(last_move(&p, &t, &z) == 1 && p == 0 && t > 0, "Left let go: up only");
+    kev(g_kbd[1], KEY_UP, 0);
+    run(100);
+    CHECK(stopped(), "both let go: stopped");
+    g_pn = 0;
+    kev(g_kbd[1], KEY_DOWN, 1);
+    run(100);
+    CHECK(last_move(&p, &t, &z) == 1 && t < 0, "Down");
+    run(VG_DURATION_PTZ_HOLD + 300);
+    CHECK(stopped(), "no repeat and no release (a keyboard gone): stopped after the hold");
+    kev(g_kbd[1], KEY_DOWN, 0);
+    run(60);
+    g_pn = 0;
+    kev(g_kbd[1], KEY_KPPLUS, 1);
+    run(100);
+    CHECK(last_move(&p, &t, &z) == 1 && z > 0, "+: zoom in");
+    kev(g_kbd[1], KEY_KPPLUS, 0);
+    run(60);
+    CHECK(stopped(), "+ let go");
+    kev(g_kbd[1], KEY_MINUS, 1);
+    run(100);
+    CHECK(last_move(&p, &t, &z) == 1 && z < 0, "-: zoom out");
+    kev(g_kbd[1], KEY_MINUS, 0);
+    run(60);
+    kev(g_kbd[1], KEY_PAGEUP, 1);
+    run(100);
+    CHECK(!strcmp(fplast(), "focus 1 1.00"), "PgUp: focus far");
+    kev(g_kbd[1], KEY_PAGEUP, 0);
+    run(60);
+    CHECK(stopped(), "PgUp let go");
+    g_pn = 0;
+    key(KEY_2);
+    CHECK(!strcmp(fplast(), "preset 1 0 2 -"), "2: preset 2 ('%s')", fplast());
+    key(KEY_7);
+    CHECK(fpcount("preset") == 1 && find("no preset 7", 1), "7: no such preset, said");
+    key(KEY_HOME);
+    CHECK(fpcount("home 1") == 1, "Home: the home position");
+    CHECK(ui_ptz_is_open() && g_tiles[1].w == W, "the keys did not change the live view");
+
+    /* A click on a preset goes there; a new one named with the keyboard. */
+    g_pn = 0;
+    click_text("Driveway");
+    CHECK(!strcmp(fplast(), "preset 1 0 2 -"), "a click on a preset: goto");
+    icon_button(&ui_icon_ptz_plus, 3, &x, &y);  /* the presets' + (after zoom, focus, iris) */
+    click_at(x, y);
+    CHECK(ui_popup_is_open() && find("New preset", 1), "+: the name dialog");
+    type("Porch");
+    key(KEY_ENTER);
+    run(300);
+    CHECK(fpcount("preset 1 1 - Porch") == 1 && !ui_popup_is_open(), "stored as a new preset: '%s'", fplast());
+    CHECK(find("Porch", 1), "and listed");
+    icon_button(&ui_icon_ptz_delete, 2, &x, &y);    /* the third row's */
+    click_at(x, y);
+    CHECK(find("Delete preset 3?", 1), "delete asks first");
+    lv_obj_t *yes = find_in(lv_layer_top(), "Delete", 0);
+    if (yes) {
+        center_of(yes, &x, &y);
+        click_at(x, y);
+    }
+    CHECK(!strcmp(fplast(), "preset 1 2 3 -"), "deleted: '%s'", fplast());
+    icon_button(&ui_icon_ptz_edit, 1, &x, &y);
+    click_at(x, y);
+    CHECK(find("Rename preset 2", 1), "rename: the dialog");
+    int seen = 0;
+    lv_obj_t *ta = find_textarea(lv_layer_top(), 0, &seen);
+    CHECK(ta && !strcmp(lv_textarea_get_text(ta), "Driveway"), "with the name in it");
+    if (ta) lv_textarea_set_text(ta, "Lane");
+    key(KEY_ENTER);
+    run(100);
+    CHECK(!strcmp(fplast(), "preset 1 3 2 Lane"), "renamed: '%s'", fplast());
+    icon_button(&ui_icon_ptz_save, 0, &x, &y);
+    click_at(x, y);
+    CHECK(find("Store the camera's position now as preset 1 (Gate)?", 1), "store asks first");
+    yes = find_in(lv_layer_top(), "Store", 0);
+    if (yes) {
+        center_of(yes, &x, &y);
+        click_at(x, y);
+    }
+    CHECK(!strcmp(fplast(), "preset 1 1 1 -"), "stored again: '%s'", fplast());
+    icon_button(&ui_icon_ptz_play, 0, &x, &y);
+    click_at(x, y);
+    CHECK(!strcmp(fplast(), "tour 1 1 1"), "tour 1 started: '%s'", fplast());
+
+    /* Esc: closed, stopped, the grid back. */
+    move_to(400, 300);
+    press(1);
+    run(100);
+    g_pn = 0;
+    key(KEY_ESC);
+    press(0);
+    run(100);
+    CHECK(!ui_ptz_is_open() && fpcount("stop 1") >= 1, "Esc while moving: closed and stopped");
+    CHECK(g_tiles[0].w == 640 && g_tiles[1].x == 640 && g_tiles[1].w == 640, "the 2x2 back");
+
+    /* P on the selected camera; the right button closes it, stopping. */
+    click_at(300, 200);
+    run(VG_DURATION_DOUBLE_CLICK + 100);
+    key(KEY_P);
+    run(100);
+    CHECK(ui_ptz_is_open() && ui_ptz_channel() == 0, "P: PTZ on the selected camera");
+    move_to(200, 600);
+    press(1);
+    run(100);
+    g_pn = 0;
+    button(BTN_RIGHT);
+    run(60);
+    press(0);
+    run(60);
+    CHECK(!ui_ptz_is_open() && fpcount("stop 0") >= 1, "right button: closed and stopped");
+
+    /* A camera without PTZ says so; one being asked shows its controls
+     * when it has answered; a lens-only camera has no pad. */
+    g_fptz.state = UI_PTZ_NONE;
+    snprintf(g_fptz.error, sizeof g_fptz.error, "the camera has no PTZ (Ret 607)");
+    key(KEY_P);
+    run(100);
+    CHECK(find("This camera has no PTZ: the camera has no PTZ (Ret 607)", 1) &&
+              !icon_button(&ui_icon_ptz_up, 0, NULL, NULL),
+          "no PTZ: said, no controls");
+    g_fptz.state = UI_PTZ_PROBING;
+    g_fptz.error[0] = 0;
+    ++g_fptz.gen;
+    run(300);
+    CHECK(find("Asking the camera", 1), "probing");
+    g_fptz.state = UI_PTZ_READY;
+    g_fptz.caps = UI_PTZ_CAP_ZOOM | UI_PTZ_CAP_FOCUS | UI_PTZ_CAP_FOCUS_AUTO;
+    ++g_fptz.gen;
+    run(300);
+    CHECK(!icon_button(&ui_icon_ptz_up, 0, NULL, NULL) && icon_button(&ui_icon_ptz_plus, 0, NULL, NULL) &&
+              !find("Presets", 0) && find("AF", 0),
+          "a lens without pan/tilt or presets: zoom, focus, AF");
+    g_pn = 0;
+    move_to(400, 300);
+    press(1);
+    run(100);
+    press(0);
+    run(60);
+    CHECK(fpcount("move") == 0, "the picture does not pan a lens");
+    click_text("AF");
+    CHECK(!strcmp(fplast(), "af 0"), "AF: the camera's own focus");
+    key(KEY_ESC);
+    run(100);
+    fptz_reset();
+
+    /* With the on-screen login on, PTZ asks for a user with ptz. */
+    schema_errors_t se = { 0 };
+    static const char on[] = "{\"login\":true}", off[] = "{\"login\":false}";
+    CHECK(config_put_json("ui", on, strlen(on), &se) == CONFIG_OK, "login on");
+    ui_app_refresh();
+    run(300);
+    key(KEY_P);
+    run(100);
+    CHECK(!ui_ptz_is_open() && ui_popup_is_open() && find("Log in", 1), "PTZ: the login first");
+    key(KEY_ESC);
+    run(100);
+    CHECK(config_put_json("ui", off, strlen(off), &se) == CONFIG_OK, "login off");
+    ui_app_refresh();
+    run(VG_DURATION_TOAST);
 }
 
 /* Caps Lock, Num Lock, a second keyboard, and unplugging with Shift held. */
@@ -4039,6 +8524,97 @@ static void test_split16(void)
     run(100);
 }
 
+/* live.* as stored: "3x3 2". */
+static const char *live_cfg(void)
+{
+    static char t[24];
+    vigil_config_t c;
+    config_get(&c);
+    snprintf(t, sizeof t, "%s %d", c.live.layout, c.live.page);
+    return t;
+}
+
+/* 16 channels, the layout and page kept: saved SAVE_DELAY (3 s) after the
+ * last of a run of changes, in one write; at once when vigild stops; a
+ * full screen by double click is not kept; live.* through the API is
+ * shown at once. The file is left for test_layout_restart. */
+static void test_layout_kept(void)
+{
+    ui_app_flush();                             /* whatever test_split16 left */
+    unsigned gen = config_generation();
+    char before[24];
+    snprintf(before, sizeof before, "%s", live_cfg());
+    key(KEY_9);
+    if (g_tiles[0].w) key(KEY_PAGEDOWN);        /* to page 2, CAM10..CAM16 */
+    run(1000);
+    CHECK(rect_is(9, 0, 0, 416, 240) && g_tiles[0].w == 0, "3x3, page 2");
+    key(KEY_PAGEDOWN);                          /* a run of flips: page 1, page 2 */
+    run(1000);
+    key(KEY_PAGEDOWN);
+    run(2000);
+    CHECK(!strcmp(live_cfg(), before) && config_generation() == gen,
+          "2 s after the last flip: not saved yet (%s)", live_cfg());
+    run(1200);
+    CHECK(!strcmp(live_cfg(), "3x3 2") && config_generation() == gen + 1, "3 s after: 3x3 page 2, one write (%s, %u)",
+          live_cfg(), config_generation() - gen);
+
+    /* Full screen by double click: not kept, while it lasts or after. */
+    click_at(200, 100);                         /* CAM10 */
+    run(100);
+    click_at(200, 100);
+    run(50);
+    CHECK(g_tiles[9].w == W && g_tiles[10].w == 0, "CAM10 full screen");
+    run(4000);
+    ui_app_flush();
+    CHECK(!strcmp(live_cfg(), "3x3 2") && config_generation() == gen + 1, "full screen not saved (%s)", live_cfg());
+
+    /* Set through the API: shown at once (out of full screen). */
+    schema_errors_t e;
+    memset(&e, 0, sizeof e);
+    const char *j = "{\"layout\":\"4x4\",\"page\":1}";
+    CHECK(config_put_json("live", j, strlen(j), &e) == CONFIG_OK, "PUT live 4x4");
+    run(300);
+    CHECK(rect_is(0, 0, 0, 320, 180) && rect_is(15, 960, 540, 320, 180), "the API's 4x4 shown");
+    j = "{\"layout\":\"8x8\",\"page\":9}";
+    CHECK(config_put_json("live", j, strlen(j), &e) == CONFIG_OK, "PUT live 8x8 page 9");
+    run(300);
+    CHECK(rect_is(0, 0, 0, 320, 180) && !strcmp(live_cfg(), "8x8 9"), "8x8 on 16 channels: 4x4, its one page");
+    j = "{\"layout\":\"3x3\",\"page\":0}";
+    CHECK(config_put_json("live", j, strlen(j), &e) == CONFIG_EINVAL, "PUT live page 0 ...");
+    j = "{\"layout\":\"5x5\"}";
+    CHECK(config_put_json("live", j, strlen(j), &e) == CONFIG_EINVAL, "... and 5x5 are refused");
+    run(300);
+    CHECK(!strcmp(live_cfg(), "8x8 9") && rect_is(0, 0, 0, 320, 180), "nothing changed");
+
+    /* A change, then the stop before the delay: saved by the flush
+     * (frontend_run's, the Exit menu's). */
+    key(KEY_9);
+    run(100);
+    if (g_tiles[0].w) key(KEY_PAGEDOWN);
+    run(100);
+    CHECK(!strcmp(live_cfg(), "8x8 9"), "not saved yet");
+    ui_app_flush();
+    CHECK(!strcmp(live_cfg(), "3x3 2"), "flushed: %s", live_cfg());
+
+    /* Left full screen: the restart shows the grid. */
+    click_at(200, 100);
+    run(100);
+    click_at(200, 100);
+    run(50);
+    ui_app_flush();
+    CHECK(g_tiles[9].w == W && !strcmp(live_cfg(), "3x3 2"), "stopped in full screen: 3x3 page 2 kept");
+}
+
+/* A restart on that file: the same layout and page. */
+static void test_layout_restart(void)
+{
+    CHECK(rect_is(9, 0, 0, 416, 240) && rect_is(15, 0, 480, 416, 240) && g_tiles[0].w == 0 && g_tiles[8].w == 0,
+          "restarted: 3x3, page 2 (CAM10..CAM16)");
+    lv_obj_t *nav_page = find("2 / 2", 0);
+    CHECK(nav_page != NULL, "the navigation bar says page 2 / 2");
+    shot("layout_restart");
+}
+
 /* 64 channels: 32 (8x4) and 64 (8x8) too. */
 static void test_split64(void)
 {
@@ -4063,12 +8639,21 @@ static int setup(int channels, const char *json, char *path, size_t cap)
 {
     g_channels = channels;
     snprintf(path, cap, "%s/vigil-%d.json", g_out, channels);
-    unlink(path);
-    FILE *f = fopen(path, "w");
-    if (!f) return -1;
-    fputs(json, f);
-    fclose(f);
+    if (json) {                                 /* else the one a run before left */
+        unlink(path);
+        FILE *f = fopen(path, "w");
+        if (!f) return -1;
+        fputs(json, f);
+        fclose(f);
+    }
     CHECK(config_init(path) == 0, "config");
+    if (g_scale_opt) {
+        char js[48];
+        snprintf(js, sizeof js, "{\"ui_scale\":%d}", g_scale_opt);
+        schema_errors_t e;
+        memset(&e, 0, sizeof e);
+        CHECK(config_put_json("display", js, strlen(js), &e) == CONFIG_OK, "ui_scale %d", g_scale_opt);
+    }
     lv_init();
     lv_tick_set_cb(fake_ms);
     lv_display_t *disp = lv_display_create(W, H);
@@ -4081,13 +8666,16 @@ static int setup(int channels, const char *json, char *path, size_t cap)
     g_model.show_tiles = fake_tiles;
     g_model.now = fake_now;
     g_model.system_info = fake_info;
+    g_model.status = fake_stat;
     if (!g_live) fake_discovery(&g_model);
     fake_mgmt(&g_model);
+    fake_ptz(&g_model);
+    fake_ai(&g_model);
     ui_app_create(&g_model);
     if (pipe(g_mouse) < 0 || pipe(g_kbd) < 0) return -1;
     fcntl(g_mouse[0], F_SETFL, O_NONBLOCK);
     fcntl(g_kbd[0], F_SETFL, O_NONBLOCK);
-    static const input_hooks_t hooks = { ui_app_back, ui_app_key, ui_app_keyboards, ui_app_wheel };
+    static const input_hooks_t hooks = { ui_app_back, ui_app_key, ui_app_keyboards, ui_app_wheel, ui_app_key_up };
     ui_app_set_pointer(input_evdev_create(disp, &hooks, 0));
     ui_app_set_keypad(input_evdev_keypad());
     input_evdev_attach(g_mouse[0], "test mouse", 0, 0, 0, 0, 0);
@@ -4096,17 +8684,20 @@ static int setup(int channels, const char *json, char *path, size_t cap)
     return 0;
 }
 
-/* The UI on a platform with `channels` channels (a fresh process). */
-static int run_split(int channels)
+/* The UI on a platform with `channels` channels (a fresh process);
+ * `restart`: on the file the run before left (16 channels). */
+static int run_split(int channels, int restart)
 {
     char path[512];
-    if (setup(channels, "{\"version\":1,\"cameras\":[{\"url\":\"rtsp://192.168.1.10/s\",\"name\":\"Gate\"}]}",
+    if (setup(channels,
+              restart ? NULL : "{\"version\":1,\"cameras\":[{\"url\":\"rtsp://192.168.1.10/s\",\"name\":\"Gate\"}]}",
               path, sizeof path) < 0)
         return 1;
-    if (channels == 16) test_split16();
+    if (restart) test_layout_restart();
+    else if (channels == 16) test_split16(), test_layout_kept();
     else test_split64();
     input_evdev_delete();
-    unlink(path);
+    if (restart || channels != 16) unlink(path);
     printf("%d channels: %d checks, %d failed\n", channels, g_checks, g_fail);
     fflush(NULL);
     return g_fail ? 1 : 0;
@@ -4168,17 +8759,24 @@ static void shots_display(void)
     shot("display-keep");
     click_text(LV_SYMBOL_REFRESH "  Undo");
     quiet();
-    click_text("Clock");
-    shot("display-clock");
-    click_text("Camera names");
-    shot("display-names");
-    click_text("Status icons");
-    shot("display-icons");
-    click_text("Video");
-    shot("display-video");
-    lv_dropdown_open(nth_of(&lv_dropdown_class, 0));
-    shot("display-video-list");
-    lv_dropdown_close(nth_of(&lv_dropdown_class, 0));
+    click_text("OSD");
+    shot("display-osd");
+    lv_obj_t *names = find("Camera names", 0);
+    lv_obj_t *pane = names ? lv_obj_get_parent(names) : NULL;
+    if (pane) {
+        lv_obj_scroll_to_y(pane, lv_obj_get_y(names), LV_ANIM_OFF);
+        run(50);
+        shot("display-osd-names-icons");
+        lv_obj_scroll_to_y(pane, LV_COORD_MAX, LV_ANIM_OFF);
+        run(50);
+        shot("display-osd-video-tiles");
+    }
+    lv_obj_t *aspect = nth_of(&lv_dropdown_class, 10);
+    if (aspect) {
+        lv_dropdown_open(aspect);
+        shot("display-osd-video-list");
+        lv_dropdown_close(aspect);
+    }
     click_text("Output");
 }
 
@@ -4205,9 +8803,191 @@ static void shots_osd(void)
         lv_obj_invalidate(lv_screen_active());
         shot(k[i].name);
     }
+    /* The clock with narrow and wide digits: it stays where it is. */
+    static const char *const bgs[] = { "outline", "none", "box" };
+    static const struct { time_t t; const char *name; } times[] = { { 1321009871, "111111" },
+                                                                    { 3744565138, "205858" } };
+    for (size_t b = 0; b < sizeof bgs / sizeof bgs[0]; ++b)
+        for (size_t i = 0; i < sizeof times / sizeof times[0]; ++i) {
+            char json[128], name[64];
+            snprintf(json, sizeof json, "{\"clock_size\":\"xlarge\",\"clock_background\":\"%s\"}", bgs[b]);
+            put_display(json);
+            g_now = times[i].t;
+            ui_app_refresh();
+            run(50);
+            lv_obj_invalidate(lv_screen_active());
+            snprintf(name, sizeof name, "osd-clock-digits-%s-%s", bgs[b], times[i].name);
+            shot(name);
+        }
+    g_now = 1795703525;
+    ui_app_refresh();
     put_display("{}");
     lv_obj_invalidate(lv_screen_active());
     g_video_all = 0;
+}
+
+/* The PTZ panel (screens for people; test_ptz checks it). */
+static void shots_ptz(void)
+{
+    ui_popup_close();
+    fptz_reset();
+    move_to(300, 200);
+    button(BTN_RIGHT);
+    click_text("PTZ");
+    move_to(700, 500);
+    run(300);
+    shot("ptz-panel");
+    move_to(150, 100);
+    press(1);
+    run(400);
+    shot("ptz-moving");
+    press(0);
+    run(100);
+    int x, y;
+    icon_button(&ui_icon_ptz_plus, 3, &x, &y);
+    click_at(x, y);
+    int seen = 0;
+    lv_obj_t *ta = find_textarea(lv_layer_top(), 0, &seen);
+    if (ta) lv_textarea_set_text(ta, "Porch");
+    shot("ptz-new-preset");
+    button(BTN_RIGHT);                          /* the dialog closed */
+    icon_button(&ui_icon_ptz_delete, 1, &x, &y);
+    click_at(x, y);
+    shot("ptz-delete-preset");
+    button(BTN_RIGHT);
+    run(100);
+    g_fptz.caps = UI_PTZ_CAP_ZOOM | UI_PTZ_CAP_FOCUS | UI_PTZ_CAP_FOCUS_AUTO;
+    ++g_fptz.gen;
+    run(300);
+    shot("ptz-lens-only");
+    g_fptz.state = UI_PTZ_NONE;
+    snprintf(g_fptz.error, sizeof g_fptz.error, "the camera has no PTZ (Ret 607)");
+    ++g_fptz.gen;
+    run(300);
+    shot("ptz-none");
+    button(BTN_RIGHT);                          /* PTZ closed */
+    run(100);
+    fptz_reset();
+    move_to(300, 200);
+    button(BTN_RIGHT);
+    click_text("Split");
+}
+
+/* AI: a camera's detection drawn on its picture, the events, the counts. */
+static void shots_ai(void)
+{
+    click_text("AI");
+    wait_text("Read from the camera", 3000);
+    for (int t = 0; t < 30; ++t) {
+        run(50);
+        struct timespec ts = { 0, 20 * 1000000L };
+        nanosleep(&ts, NULL);
+    }
+    shot("ai-detection");
+    click_btn("Lines");
+    shot("ai-detection-lines");
+    nav_to("Event search");
+    click_btn(TR(S_SEARCH));
+    for (int t = 0; t < 40; ++t) {
+        run(50);
+        struct timespec ts = { 0, 20 * 1000000L };
+        nanosleep(&ts, NULL);
+    }
+    shot("ai-search");
+    /* The person's pictures, larger (the first row's thumbnail). */
+    lv_obj_t *pthumb = NULL;
+    for (lv_obj_t *o = find("Person", 1); o && !pthumb; o = lv_obj_get_parent(o))
+        pthumb = lv_obj_get_child_count(o) && lv_obj_check_type(o, &lv_button_class) ? first_of(o, &lv_image_class) : NULL;
+    if (pthumb) click_obj(lv_obj_get_parent(pthumb));
+    for (int t = 0; t < 30; ++t) {
+        run(50);
+        struct timespec ts = { 0, 20 * 1000000L };
+        nanosleep(&ts, NULL);
+    }
+    CHECK(ui_ai_viewer_open(), "Event search: the person's pictures, larger");
+    shot("ai-view-person");
+    button(BTN_RIGHT);
+    nav_to("Licence plates");
+    CHECK(find("Type a plate or part of it", 1), "Licence plates: says what to do");
+    shot("ai-plates");
+    click_btn(TR(S_SEARCH));
+    run(100);
+    CHECK(find("6 plates", 1) && find("A123BC 77", 1) && find("T321YX 777", 1),
+          "Licence plates: every plate of today, Cyrillic drawn in Latin letters");
+    for (int t = 0; t < 40; ++t) {
+        run(50);
+        struct timespec ts = { 0, 20 * 1000000L };
+        nanosleep(&ts, NULL);
+    }
+    shot("ai-plates-all");
+    lv_obj_t *cthumb = NULL;
+    for (lv_obj_t *o = find("A123BC 77", 1); o && !cthumb; o = lv_obj_get_parent(o))
+        cthumb = lv_obj_get_child_count(o) && lv_obj_check_type(o, &lv_button_class) ? first_of(o, &lv_image_class) : NULL;
+    if (cthumb) click_obj(lv_obj_get_parent(cthumb));
+    for (int t = 0; t < 30; ++t) {
+        run(50);
+        struct timespec ts = { 0, 20 * 1000000L };
+        nanosleep(&ts, NULL);
+    }
+    CHECK(ui_ai_viewer_open(), "Licence plates: the car and its plate, larger");
+    shot("ai-view-plate");
+    button(BTN_RIGHT);
+    /* Typed on a Latin keyboard, it finds the Cyrillic plate too. */
+    lv_textarea_set_text(textarea(0), "a123");
+    click_btn(TR(S_SEARCH));
+    run(100);
+    CHECK(find("2 plates", 1) && find("A123BC 77", 1) && find("A123BC 750", 1) && !find("K777OO 99", 1),
+          "Licence plates: a123 finds the Cyrillic and the Latin plate");
+    for (int t = 0; t < 40; ++t) {
+        run(50);
+        struct timespec ts = { 0, 20 * 1000000L };
+        nanosleep(&ts, NULL);
+    }
+    shot("ai-plates-match");
+    lv_textarea_set_text(textarea(0), "x999");
+    click_btn(TR(S_SEARCH));
+    run(100);
+    CHECK(find("0 plates", 1) && find("No such plate in that time.", 1), "Licence plates: none found, said");
+    shot("ai-plates-none");
+    lv_textarea_set_text(textarea(0), "");
+    nav_to("Statistics");
+    shot("ai-stats");
+    button(BTN_RIGHT);
+}
+
+/* Digital zoom over the made-up pictures: a grid tile, an area drawn and
+ * zoomed to in single view, panned; back to 2x2 at 1x. */
+static void shots_zoom(void)
+{
+    move_to(W / 2, H / 2);
+    run(VG_DURATION_NAVBAR_HIDE + 300);
+    move_to(200, 150);
+    wheel(3);
+    shot("zoom-grid-2x");
+    wheel(4);
+    shot("zoom-grid-5x");
+    click_obj(lv_obj_get_parent(find("5.0x", 0)));
+    run(VG_DURATION_DOUBLE_CLICK + 100);
+    click_at(300, 200);
+    run(100);
+    click_at(300, 200);                         /* CAM1 full screen */
+    run(VG_DURATION_DOUBLE_CLICK + 100);
+    move_to(W / 2, H / 2);
+    run(VG_DURATION_NAVBAR_HIDE + 300);
+    drag(560, 300, 820, 420);
+    shot("zoom-select");
+    click_at(690, 360);
+    shot("zoom-area");
+    drag(690, 360, 500, 300);
+    shot("zoom-area-panned");
+    move_to(1100, 600);
+    wheel(-30);
+    shot("zoom-back-1x");
+    run(VG_DURATION_DOUBLE_CLICK + 100);
+    click_at(640, 300);
+    run(100);
+    click_at(640, 300);
+    run(VG_DURATION_DOUBLE_CLICK + 100);
 }
 
 static int shots_4(void)
@@ -4221,6 +9001,7 @@ static int shots_4(void)
     shot("context-menu");
     click_text("Split");
     shot("context-split");
+    shots_ptz();
     click_text("1 window");
     shot("live-1x1");
     move_to(W - 20, H / 2);                     /* one camera a page: the page arrows */
@@ -4232,6 +9013,26 @@ static int shots_4(void)
     move_to(W / 2, H - 1);
     run(300);
     shot("live-navbar");
+    /* The bell: what came unasked, counted; its list (the model here is
+     * the real bridge's: noted as the live view would). */
+    ui_note(UI_NOTE_WARN, "CAM4", NULL, "offline");
+    ui_note(UI_NOTE_WARN, "CAM2", NULL, "REC failed");
+    ui_note(UI_NOTE_BAD, "CAM3", NULL, "no decoder");
+    ui_note(UI_NOTE_INFO, "CAM2", NULL, "A123BC 77");
+    run(300);
+    shot("live-navbar-bell");
+    move_to(W / 2, H / 2);
+    run(VG_DURATION_NAVBAR_HIDE + 300);
+    shot("live-bell");
+    move_to(W / 2, H - 1);
+    run(300);
+    click_text("Main menu");
+    shot("menu-bell");
+    click_obj(bell_find(lv_screen_active(), 0, VG_SIZE_PAGE_HEADER));
+    run(300);
+    shot("alarm-notifications");
+    while (ui_page_top()) button(BTN_RIGHT);
+    ui_notes_clear();
     move_to(300, 200);
     button(BTN_RIGHT);
     click_text("Split");
@@ -4245,16 +9046,30 @@ static int shots_4(void)
     click_at(640, 300);
     run(100);
     click_at(640, 300);
+    shots_zoom();
     move_to(W / 2, H - 1);
     run(300);
     click_text("Main menu");
     shot("menu-p1");
-    click_text("BACKUP");
-    shot("not-available");
-    button(BTN_RIGHT);
     click_text("CAMERA");
     shot("cameras");
     int x, y;
+    /* The channel table: every channel checked from its header; a
+     * camera's link (Diag), by ICMP and by TCP. */
+    click_obj(chan_all());
+    shot("channels-check-all");
+    click_obj(chan_all());
+    click_chan_icon(0, CH_DIAG, 0);
+    run(45000);
+    shot("channels-diag");
+    button(BTN_RIGHT);
+    g_fd_tcp = 1;
+    click_chan_icon(1, CH_DIAG, 0);
+    run(8000);
+    shot("channels-diag-tcp");
+    button(BTN_RIGHT);
+    g_fd_tcp = 0;
+    run(100);
     /* The search pane: a search running, its results, the dialogs. */
     g_dj_hold = 1;
     click_text(LV_SYMBOL_REFRESH "  Search");
@@ -4264,7 +9079,21 @@ static int shots_4(void)
     g_dj_hold = 0;
     run(300);
     shot("channels-search-results");
-    lv_obj_t *o = find("192.168.1.108", 0);
+    /* A device's picture before it is added (Preview), and one that
+     * refuses the password. */
+    lv_obj_t *o = preview_btn("192.168.1.108");
+    if (o) click_obj(o);
+    run(1500);
+    shot("channels-preview");
+    if (ui_popup_is_open()) button(BTN_RIGHT);
+    o = preview_btn("192.168.1.22");
+    if (o) click_obj(o);
+    run(500);
+    shot("channels-preview-refused");
+    if (ui_popup_is_open()) button(BTN_RIGHT);
+    run(100);
+    lv_obj_scroll_to_y(lv_obj_get_parent(lv_obj_get_parent(find("192.168.1.108", 0))), 0, LV_ANIM_OFF);
+    o = find("192.168.1.108", 0);
     if (o) {
         center_of(o, &x, &y);
         click_at(x, y);
@@ -4314,12 +9143,10 @@ static int shots_4(void)
     shot("channels-search-settings");
     button(BTN_RIGHT);
     run(VG_DURATION_TOAST + 100);
-    click_chan(0, CH_NUM);
-    lv_obj_t *edit = find(LV_SYMBOL_EDIT "  Edit", 0);
-    if (edit) {
-        center_of(edit, &x, &y);
-        click_at(x, y);
-    }
+    click_chan_icon(0, CH_OP, OP_EDIT);
+    shot("camera-edit");                        /* Manual add's window, filled in */
+    click_text(LV_SYMBOL_SETTINGS "  More settings...");
+    run(100);
     shot("camera-form");
     lv_obj_t *url = textarea(0);
     if (url) {
@@ -4373,12 +9200,27 @@ static int shots_4(void)
     quiet();
     shots_account();
     quiet();
+    shots_ai();
+    quiet();
     click_text("OPERATION");
+    run(100);
+    shot("operation-status");
+    click_text("Information");
     shot("system");
     click_text("Channel info");
     shot("channel-info");
     button(BTN_RIGHT);
-    button(BTN_RIGHT);
+    upgrade_walk("operation-upgrade");
+    click_text("Export");
+    shot("config-export");
+    click_text("Import");
+    lv_textarea_set_text(textarea(0), "export-pw");
+    click_btn("Check");
+    run(600);
+    shot("config-import");
+    click_text("Factory reset");
+    shot("config-reset");
+    shots_logs();                               /* its Back closes Operation */
     button(BTN_RIGHT);
 
     /* A text field low on the screen: the keyboard above it. */
@@ -4393,7 +9235,8 @@ static int shots_4(void)
     shot("osk-above");
     button(BTN_RIGHT);
 
-    /* An empty channel's "+": the form for that channel. */
+    /* An empty channel's "+": Manual add's window for that channel, over
+     * Channels. */
     lv_obj_t *t4 = tile("CAM 4");
     for (uint32_t i = 0; t4 && i < lv_obj_get_child_count(t4); ++i) {
         lv_obj_t *o = lv_obj_get_child(t4, (int32_t)i);
@@ -4404,6 +9247,8 @@ static int shots_4(void)
             click_at(x, y);
             run(100);
             shot("camera-add-channel-4");
+            button(BTN_RIGHT);
+            run(100);
             button(BTN_RIGHT);
             break;
         }
@@ -4427,6 +9272,8 @@ static int shots_4(void)
     key(KEY_ESC);
     key(KEY_ESC);
     key(KEY_ESC);
+
+    test_backup_page();
 
     /* Exit, a reboot asked, and the on-screen login (turned on here);
      * the keyboard unplugged: the on-screen keyboard is back. */
@@ -4521,8 +9368,10 @@ static int shots_16(void)
     run(300);
     click_text("Main menu");
     click_text("OPERATION");
+    click_text("Information");
     click_text("Channel info");
     shot("channel-info-16");
+    shots_playback();
     input_evdev_delete();
     unlink(path);
     return g_fail ? 1 : 0;
@@ -4644,11 +9493,1810 @@ static int shots(void)
     return rc;
 }
 
+/* ---- PLAYBACK ------------------------------------------------------------------------------- */
+
+/* A pool of the clips (rec_fill.h), on the fake clock's day (2026-11-26,
+ * UTC): CAM1 13:00-13:02, 13:30-13:32 and 14:26-14:31; CAM2 13:01-13:04
+ * and 14:27-14:31 (H.265); CAM1 on the 25th, CAM2 on the 20th; events
+ * of several types. Under 64 MB (the tests' cap on a pool, which would
+ * otherwise go round). The player runs on a clock of the test's own. */
+static rec_pool_t g_ppool;
+static int        g_ppool_up;
+static volatile uint64_t g_pclock = 5000000000ull;
+
+static rec_pool_t *ppool(void) { return g_ppool_up ? &g_ppool : NULL; }
+static uint64_t pclock(void *u) { (void)u; return __atomic_load_n(&g_pclock, __ATOMIC_SEQ_CST); }
+
+#define DAY0 1795651200ull                       /* 2026-11-26 00:00 UTC */
+#define AT(h, m, s) ((DAY0 + (uint64_t)(h) * 3600 + (uint64_t)(m) * 60 + (uint64_t)(s)) * 1000000ull)
+
+static void *slurp_data(const char *path, size_t *len)
+{
+    FILE *f = fopen(path, "rb");
+    void *b = f ? malloc(1 << 20) : NULL;
+    *len = b ? fread(b, 1, 1 << 20, f) : 0;
+    if (f) fclose(f);
+    return b;
+}
+
+static void play_images(void)
+{
+    char root[600], err[200];
+    snprintf(root, sizeof root, "%s/play-images", g_out);
+    rm_rf(root);
+    ai_img_store_t st;
+    if (ai_img_open(&st, root, err, sizeof err) < 0) {
+        CHECK(0, "an images share: %s", err);
+        return;
+    }
+    static const struct { int cam; ai_kind_t kind; int h, m, s; const char *full, *target, *plate; } k_img[] = {
+        { 1, AI_KIND_HUMAN, 14, 25, 2, "ai_person_640x360.jpg", "ai_person_90x200.jpg", "" },
+        { 2, AI_KIND_PLATE, 14, 28, 10, "ai_car_640x360.jpg", "ai_plate_200x60.jpg", "A123BC 77" },
+    };
+    for (size_t i = 0; i < sizeof k_img / sizeof k_img[0]; ++i) {
+        char pf[600], pt[600];
+        snprintf(pf, sizeof pf, VIGIL_TEST_DATA "/%s", k_img[i].full);
+        snprintf(pt, sizeof pt, VIGIL_TEST_DATA "/%s", k_img[i].target);
+        size_t fl, tl;
+        void *f = slurp_data(pf, &fl), *t = slurp_data(pt, &tl);
+        ai_img_rec_t r;
+        memset(&r, 0, sizeof r);
+        r.time_ms = (int64_t)(AT(k_img[i].h, k_img[i].m, k_img[i].s) / 1000) + 400;
+        r.cam = k_img[i].cam;
+        r.kind = k_img[i].kind;
+        r.conf = r.color = -1;
+        snprintf(r.plate, sizeof r.plate, "%s", k_img[i].plate);
+        CHECK(ai_img_put(&st, &r, f, fl, t, tl, 1u << 30, 0, err, sizeof err) == 0, "a detection's pictures: %s", err);
+        free(f);
+        free(t);
+    }
+    ai_img_close(&st);
+    ai_img_force(root, 64u << 20);
+    ai_img_start();
+    char got[300];
+    for (int i = 0; i < 200 && ai_img_root(got, sizeof got) < 0; ++i) usleep(10000);
+    CHECK(ai_img_root(got, sizeof got) == 0, "the images share open");
+}
+
+static void play_fill(void)
+{
+    if (g_ppool_up) return;
+    g_data = VIGIL_TEST_DATA;
+    clip_load(&g_h264, "testsrc_640x360.h264", VG_CODEC_H264);
+    clip_load(&g_h265, "testsrc_640x360.h265", VG_CODEC_H265);
+    char dir[600];
+    snprintf(dir, sizeof dir, "%s/play-pool", g_out);
+    rm_rf(dir);
+    rec_pool_init(&g_ppool);
+    rec_pool_cfg_t cfg = pool_cfg(dir, 2, 64);
+    if (mount_full(&g_ppool, &cfg) < 0) {
+        CHECK(0, "a pool for playback in %s", dir);
+        return;
+    }
+    /* Each piece, then a stop long enough for its chunk to close as the
+     * writer closes an idle one; the two cameras one after the other. */
+    static const struct { int cam, h, m, secs; } k_rec[] = {
+        { 0, -24 + 10, 0, 20 }, { 0, 13, 0, 120 }, { 0, 13, 30, 120 }, { 0, 14, 26, 300 },
+        { 1, -6 * 24 + 9, 0, 20 }, { 1, 13, 1, 180 }, { 1, 14, 27, 240 },
+    }, k_shots[] = {                            /* --shots: four cameras, a little each */
+        { 0, 13, 0, 120 }, { 0, 13, 30, 120 }, { 0, 14, 28, 150 }, { 1, 13, 1, 180 }, { 1, 14, 28, 150 },
+        { 2, 14, 28, 150 }, { 3, 13, 40, 60 }, { 3, 14, 28, 150 },
+    };
+    const __typeof__(k_rec[0]) *rec = g_shots ? k_shots : k_rec;
+    size_t nrec = g_shots ? sizeof k_shots / sizeof k_shots[0] : sizeof k_rec / sizeof k_rec[0];
+    for (size_t i = 0; i < nrec; ++i) {
+        int c = rec[i].cam;
+        record(&g_ppool, c % 2 ? &g_h265 : &g_h264, c, AT(rec[i].h, rec[i].m, 0), rec[i].secs);
+        rec_pool_break(&g_ppool, c, 0);
+        if (i + 1 < nrec && rec[i + 1].cam == c) rec_pool_close_stream(&g_ppool, c, 0);
+    }
+    /* Their sub-streams (record_sub) for part of it: a picture every
+     * 320 ms, so the pool stays under its cap. CAM1 14:26-14:31, CAM2
+     * 13:01-13:04 and 14:27-14:31. */
+    static const struct { int cam, h, m, secs; } k_sub[] = { { 0, 14, 26, 300 }, { 1, 13, 1, 180 }, { 1, 14, 27, 240 } };
+    for (size_t i = 0; !g_shots && i < sizeof k_sub / sizeof k_sub[0]; ++i) {
+        uint64_t t = AT(k_sub[i].h, k_sub[i].m, 0);
+        for (int f = 0; f < k_sub[i].secs * 25 / 8; ++f, t += 8 * FRAME) {
+            feed_s(&g_ppool, &g_h264, f, k_sub[i].cam, 1, t);
+            if (f % 4 == 3) rec_pool_tick(&g_ppool, (time_t)(t / 1000000), t);
+        }
+        rec_pool_break(&g_ppool, k_sub[i].cam, 1);
+        rec_pool_close_stream(&g_ppool, k_sub[i].cam, 1);
+    }
+    /* Events, their starts and ends in time order, as the log keeps them:
+     * CAM1's alarm input 13:28..13:31:30 has its line crossing inside. */
+    static const struct { int cam, type, h, m, s, dur; } k_ev[] = {
+        { 0, REC_EV_MOTION, 13, 1, 0, 20 }, { 1, REC_EV_HUMAN, 13, 3, 0, 10 }, { 0, REC_EV_ALARM_IN, 13, 28, 0, 210 },
+        { 0, REC_EV_LINE, 13, 31, 0, 5 },   { 0, REC_EV_HUMAN, 14, 25, 0, 15 }, { 1, REC_EV_VEHICLE, 14, 27, 0, 8 },
+        { 0, REC_EV_MOTION, 14, 29, 0, 40 },
+    };
+    enum { NEV = sizeof k_ev / sizeof k_ev[0] };
+    struct { uint64_t t; int cam, type, on; } evr[2 * NEV];
+    for (int i = 0; i < NEV; ++i) {
+        uint64_t t = AT(k_ev[i].h, k_ev[i].m, k_ev[i].s);
+        evr[2 * i] = (__typeof__(evr[0])){ t, k_ev[i].cam, k_ev[i].type, 1 };
+        evr[2 * i + 1] = (__typeof__(evr[0])){ t + (uint64_t)k_ev[i].dur * 1000000, k_ev[i].cam, k_ev[i].type, 0 };
+    }
+    for (int i = 1; i < 2 * NEV; ++i)           /* in time order */
+        for (int j = i; j > 0 && evr[j].t < evr[j - 1].t; --j) {
+            __typeof__(evr[0]) x = evr[j];
+            evr[j] = evr[j - 1];
+            evr[j - 1] = x;
+        }
+    for (int i = 0; i < 2 * NEV; ++i) rec_pool_event(&g_ppool, evr[i].cam, evr[i].type, evr[i].on, evr[i].t);
+    /* A plate CAM2's camera read at 14:28:10, and the pictures the
+     * cameras sent with it and with CAM1's person at 14:25 (ai_img.h), in
+     * an images share of the test's own. */
+    rec_plate_t pl;
+    memset(&pl, 0, sizeof pl);
+    snprintf(pl.text, sizeof pl.text, "A123BC 77");
+    pl.conf = 94;
+    rec_pool_plate(&g_ppool, 1, &pl, AT(14, 28, 10));
+    play_images();
+    rec_pool_tick(&g_ppool, (time_t)(AT(14, 31, 5) / 1000000), AT(14, 31, 5));
+    for (int c = 0; c < 4; ++c) rec_pool_close_stream(&g_ppool, c, 0);
+    rec_pool_flush(&g_ppool);
+    g_ppool_up = 1;
+    ui_play_bridge_test(ppool, pclock);
+}
+
+static ui_play_status_t pstatus(void)
+{
+    ui_play_status_t st;
+    ui_play_source()->status(&st);
+    return st;
+}
+
+/* The engine's threads a moment of real time, the UI's timers too. */
+static void psettle(int ms)
+{
+    for (int i = 0; i < ms / 10; ++i) {
+        usleep(10000);
+        run(10);
+    }
+}
+
+/* Its clock on `ms`, a little at a time. */
+static void pplay(int ms)
+{
+    for (int i = 0; i < ms / 20; ++i) {
+        __atomic_add_fetch(&g_pclock, 20000, __ATOMIC_SEQ_CST);
+        usleep(3000);
+        run(20);
+    }
+    psettle(150);
+}
+
+/* ui_play.c's geometry at the UI's size (geo_set): four tracks of 14 px
+ * at 100 % (1 apart) under an axis of 18, in a box at the bottom; the
+ * tracks' numbers a column of 28. */
+#define TLX0  (VG_SPACE_SM + UI_PX(28))
+#define TLW   (W - 2 * VG_SPACE_SM - UI_PX(28) - VG_SPACE_SM)
+#define TLH   (UI_PX(18) + 2 + 4 * (UI_PX(14) + 1) + UI_PX(4))
+#define TLY0  (H - VG_SPACE_SM - TLH + UI_PX(18) + 2)
+#define TLROW (UI_PX(14) + 1)
+
+static int tl_x(uint64_t t) { return TLX0 + (int)((t / 1000 - DAY0 * 1000) * (uint64_t)TLW / 86400000ull); }
+
+/* The middle of track `row`'s bar at time `t` (UTC us), 24 h shown. */
+static uint32_t tl_pixel(uint64_t t, int row)
+{
+    lv_refr_now(NULL);
+    return g_fb[(TLY0 + row * TLROW + UI_PX(14) / 2) * W + tl_x(t)] & 0xFFFFFF;
+}
+
+/* The pointer on track `row` at time `t` (UTC us), 24 h shown. */
+static void hover_tl(uint64_t t, int row) { move_to(tl_x(t), TLY0 + row * TLROW + UI_PX(14) / 2); }
+
+static int wait_card(int ms)
+{
+    for (int i = 0; i < ms / 20 && !ui_play_card_shown(); ++i) psettle(20);
+    psettle(300);                               /* its pictures decoded */
+    return ui_play_card_shown();
+}
+
+static int wait_pixel(uint64_t t, int row, uint32_t want)
+{
+    for (int i = 0; i < 100; ++i) {
+        if (tl_pixel(t, row) == want) return 1;
+        psettle(20);
+    }
+    return 0;
+}
+
+/* `c` at `opa` over `bg`, as LVGL blends (within 2 a channel). */
+static int blended(uint32_t got, uint32_t c, uint32_t bg, int opa)
+{
+    for (int sh = 0; sh < 24; sh += 8) {
+        int a = (int)(c >> sh & 0xFF), b = (int)(bg >> sh & 0xFF), g = (int)(got >> sh & 0xFF);
+        int want = (a * opa + b * (255 - opa)) / 255;
+        if (g < want - 2 || g > want + 2) return 0;
+    }
+    return 1;
+}
+
+/* A button showing icon `img` (with or without a text beside it). */
+static lv_obj_t *btn_icon_in(lv_obj_t *o, const void *img)
+{
+    if (lv_obj_check_type(o, &lv_button_class) && visible(o))
+        for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i) {
+            lv_obj_t *c = lv_obj_get_child(o, (int32_t)i);
+            if (lv_obj_check_type(c, &lv_image_class) && is_icon(lv_image_get_src(c), img)) return o;
+        }
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i) {
+        lv_obj_t *r = btn_icon_in(lv_obj_get_child(o, (int32_t)i), img);
+        if (r) return r;
+    }
+    return NULL;
+}
+
+static lv_obj_t *pbtn(const void *img)
+{
+    lv_obj_t *b = btn_icon_in(lv_screen_active(), img);
+    CHECK(b != NULL, "PLAYBACK: a button with that icon");
+    return b ? b : lv_screen_active();
+}
+
+/* The label of the button whose label starts with `prefix`. */
+static const char *btn_text(const char *prefix)
+{
+    lv_obj_t *l = find(prefix, 1);
+    return l ? lv_label_get_text(l) : "";
+}
+
+static lv_obj_t *cal_day(const char *d)
+{
+    /* the calendar's day buttons, past the weekday names */
+    lv_obj_t *l = find(d, 0);
+    return l ? lv_obj_get_parent(l) : NULL;
+}
+
+/* Day `d` has video: filled with the accent, as its style says and as it
+ * is drawn (a pixel inside it, clear of its number and its outline). */
+static int cal_marked(const char *d)
+{
+    lv_obj_t *b = cal_day(d);
+    if (!b || !lv_color_eq(lv_obj_get_style_bg_color(b, 0), UI_C(ACCENT))) return 0;
+    lv_refr_now(NULL);
+    lv_area_t a;
+    lv_obj_get_coords(b, &a);
+    return (g_fb[((a.y1 + a.y2) / 2) * W + a.x1 + 4] & 0xFFFFFF) == VG_COLOR_ACCENT;
+}
+
+/* ... and the day chosen: outlined too. */
+static int cal_chosen(const char *d)
+{
+    lv_obj_t *b = cal_day(d);
+    return b && lv_obj_has_state(b, LV_STATE_CHECKED) && lv_obj_get_style_border_width(b, 0) == 2;
+}
+
+/* The day's calendar: always in the panel at the right of the video. */
+static void cal_open(void)
+{
+    lv_obj_t *m = find("November 2026", 0);
+    lv_area_t a = { 0, 0, 0, 0 };
+    if (m) lv_obj_get_coords(m, &a);
+    CHECK(m && !ui_popup_is_open() && a.x1 > g_htile[0].x + g_htile[0].w, "the calendar at the right, on November 2026");
+}
+
+/* "HH:MM:SS" of a Unix ms time (the tests run in UTC). */
+static void hm_utc(long long ms, char *out, size_t cap)
+{
+    time_t t = (time_t)(ms / 1000);
+    struct tm tm;
+    gmtime_r(&t, &tm);
+    snprintf(out, cap, "%02d:%02d:%02d", tm.tm_hour, tm.tm_min, tm.tm_sec);
+}
+
+/* A click on the tracks at time `t` (24 h shown). */
+static void seek_page(uint64_t t) { click_at(tl_x(t), TLY0 + 2); }
+
+/* PLAYBACK's square for channel `n` (1-based), in the panel under the
+ * calendar: a button as high as a button, eight to the panel's width,
+ * with just its number (the calendar's days are lower). */
+static lv_obj_t *play_cam_in(lv_obj_t *o, const char *t)
+{
+    int side_w = 7 * UI_PX(36) + 6 * 2 + 2 * VG_SPACE_SM + 2;
+    if (lv_obj_check_type(o, &lv_button_class) && lv_obj_get_width(o) == (side_w - 7 * VG_SPACE_XS) / 8 &&
+        lv_obj_get_height(o) == VG_SIZE_BUTTON && visible(o)) {
+        lv_obj_t *l = lv_obj_get_child(o, 0);
+        if (l && lv_obj_check_type(l, &lv_label_class) && !strcmp(lv_label_get_text(l), t)) return o;
+    }
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i) {
+        lv_obj_t *r = play_cam_in(lv_obj_get_child(o, (int32_t)i), t);
+        if (r) return r;
+    }
+    return NULL;
+}
+
+static lv_obj_t *play_cam(int n)
+{
+    char t[8];
+    snprintf(t, sizeof t, "%d", n);
+    lv_obj_t *b = play_cam_in(lv_screen_active(), t);
+    CHECK(b != NULL, "PLAYBACK's square %d", n);
+    return b ? b : lv_screen_active();
+}
+
+/* A drop-down's item: its popup opened from the button labelled
+ * `button...`, then the item clicked. */
+static void play_pick(const char *button, const char *item)
+{
+    lv_obj_t *b = find(button, 1);
+    CHECK(b != NULL, "the '%s' drop-down", button);
+    if (b) click_obj(lv_obj_get_parent(b));
+    run(100);
+    click_text(item);
+    run(100);
+}
+
+static int g_psnap;
+static int fake_psnap(int slot) { g_psnap = slot + 1; return 77; }
+
+/* The sound, faked (the clips have none): the source's own otherwise. */
+static int g_psound, g_pslot = -1, g_pvol = -1;
+static const ui_play_src_t *g_preal;
+static int fake_paudio(int slot, int on)
+{
+    g_pslot = on ? slot : -1;
+    return 0;
+}
+static void fake_pvolume(int pct) { g_pvol = pct; }
+static void fake_pstatus(ui_play_status_t *st)
+{
+    g_preal->status(st);
+    if (!g_psound) return;
+    for (int i = 0; i < st->n; ++i) snprintf(st->t[i].acodec, sizeof st->t[i].acodec, "G.711A");
+    st->audio_slot = g_pslot;
+}
+static void fake_pstop(void)
+{
+    g_pslot = -1;
+    g_preal->stop();
+}
+
+static void test_playback_page(void)
+{
+    play_fill();
+    /* The still of a paused picture is the snapshots' worker's (not
+     * running here): the source's own otherwise. */
+    static ui_play_src_t src;
+    src = *ui_play_source();
+    g_preal = ui_play_source();
+    src.snapshot = fake_psnap;
+    src.volume = fake_pvolume;
+    src.status = fake_pstatus;
+    src.stop = fake_pstop;
+    ui_play_set_source(&src);
+    if (g_kbd[1] < 0 && pipe(g_kbd) == 0) {
+        fcntl(g_kbd[0], F_SETFL, O_NONBLOCK);
+        input_evdev_attach_keyboard(g_kbd[0], "test keyboard");
+    }
+    int tiles0 = g_tile_calls;
+    ui_menu_open();
+    click_text("PLAYBACK");
+    CHECK(ui_play_is_open() && find("Playback", 0), "PLAYBACK: the page");
+    psettle(300);
+    ui_play_status_t st = pstatus();
+    CHECK(st.running && !st.paused && st.n == 1 && st.pos_ms >= (long long)(AT(14, 27, 5) / 1000) &&
+              st.pos_ms < (long long)(AT(14, 27, 7) / 1000),
+          "playing CAM1 from five minutes ago (%lld)", st.pos_ms);
+    CHECK(g_fdec[0].opens >= 1 && g_fdec[0].sent > 0, "its decoder (slot 0) fed: %lu", g_fdec[0].sent);
+    CHECK(!find("CAM1  main", 0) && !find("CAM1", 1), "nothing written over the video");
+    CHECK(lv_obj_has_state(play_cam(1), LV_STATE_CHECKED) && !lv_obj_has_state(play_cam(2), LV_STATE_CHECKED),
+          "the header's square 1 lit");
+    CHECK(!strcmp(btn_text("Auto ("), "Auto (main) " LV_SYMBOL_DOWN), "Stream: Auto, the main stream (%s)",
+          btn_text("Auto ("));
+    CHECK(g_pvol == 80, "the sound's volume given at the opening (%d)", g_pvol);
+
+    /* The video: from the header to the controls, the panel at its right. */
+    /* ... at the left of the calendar's panel (seven days of 36 px at 100 %) */
+    int side_w = 7 * UI_PX(36) + 6 * 2 + 2 * VG_SPACE_SM + 2;
+    CHECK(g_htile[0].x == VG_SPACE_SM && g_htile[0].w == W - 3 * VG_SPACE_SM - side_w &&
+              g_htile[0].y == VG_SIZE_PAGE_HEADER + VG_SPACE_XS &&
+              g_htile[0].y + g_htile[0].h == H - VG_SPACE_SM - TLH - 2 * VG_SPACE_XS - VG_SIZE_BUTTON,
+          "the video: %dx%d at %d,%d", g_htile[0].w, g_htile[0].h, g_htile[0].x, g_htile[0].y);
+
+    /* The calendar, in the panel: the days with video of CAM1 marked, the
+     * day chosen. */
+    cal_open();
+    CHECK(cal_marked("26") && cal_marked("25") && !cal_marked("20") && !cal_marked("24"),
+          "CAM1's days marked: the 25th and 26th");
+    CHECK(cal_chosen("26") && cal_marked("26") && !cal_chosen("25"),
+          "the 26th chosen: outlined, and filled (it has video)");
+
+    /* The tracks: one bar each, the recording green, the events over it
+     * in their kind's colour, in the owner's order. */
+    CHECK(wait_pixel(AT(13, 0, 1), 0, VG_COLOR_REC), "CAM1's recording at 13:00 (%06x)",
+          tl_pixel(AT(13, 0, 1), 0));
+    CHECK(tl_pixel(AT(13, 15, 0), 0) == VG_COLOR_PANEL2, "nothing in its gap at 13:15");
+    CHECK(tl_pixel(AT(13, 1, 0), 0) == VG_COLOR_TRACK_MOTION, "the motion at 13:01 over the recording: yellow");
+    CHECK(tl_pixel(AT(13, 28, 30), 0) == VG_COLOR_TRACK_ALARM, "the alarm input at 13:28: red");
+    CHECK(tl_pixel(AT(13, 31, 0), 0) == VG_COLOR_TRACK_MOTION, "the line crossed at 13:31 (motion) over the alarm");
+    CHECK(tl_pixel(AT(14, 25, 0), 0) == VG_COLOR_TRACK_HUMAN, "the person at 14:25: purple");
+    CHECK(tl_pixel(AT(14, 29, 0), 0) == VG_COLOR_TRACK_MOTION, "the motion at 14:29 over the recording");
+    CHECK(tl_pixel(AT(13, 1, 0), 1) == VG_COLOR_PANEL2, "the other tracks empty");
+    /* The event filter: unchecked, the layer below shows. */
+    CHECK(find("All", 0), "events: all shown at first");
+    play_pick("All", "Motion");
+    CHECK(find("5 of 6", 0), "Motion unchecked: 5 of 6 shown");
+    CHECK(tl_pixel(AT(13, 31, 0), 0) == VG_COLOR_TRACK_ALARM, "the alarm under the line crossing shows");
+    CHECK(tl_pixel(AT(13, 1, 0), 0) == VG_COLOR_REC, "the recording under the motion at 13:01 shows");
+    shot("playback_filter");
+    click_text("Alarm");
+    run(100);
+    CHECK(tl_pixel(AT(13, 31, 0), 0) == VG_COLOR_REC && tl_pixel(AT(13, 28, 30), 0) == VG_COLOR_PANEL2,
+          "Alarm unchecked too: the recording at 13:31, nothing at 13:28");
+    click_text("Recording");
+    run(100);
+    CHECK(tl_pixel(AT(13, 31, 0), 0) == VG_COLOR_PANEL2 && tl_pixel(AT(14, 25, 0), 0) == VG_COLOR_TRACK_HUMAN,
+          "the recording unchecked: nothing at 13:31, the person still");
+    click_text("All");
+    run(100);
+    CHECK(!find("of 6", 1), "All: every kind checked again");
+    CHECK(tl_pixel(AT(13, 31, 0), 0) == VG_COLOR_TRACK_MOTION, "every kind shown again");
+    key(KEY_ESC);
+    run(100);
+
+    /* Digital zoom, as the live view's: the wheel over the tile, Esc; an
+     * area drawn in the 1-camera view; 1x when the cameras change and when
+     * the page closes. */
+    const int ONE = UI_ZOOM_ONE;
+    psettle(200);
+    CHECK(pstatus().t[0].state == UI_PLAY_T_SHOWING, "CAM1 showing");
+    move_to(640, 300);
+    wheel(3);
+    psettle(50);
+    CHECK(abs(g_hzoom[0].w - ONE / 2) <= 2 && g_hzoom[0].w == g_hzoom[0].h && find("2.0x", 0),
+          "the wheel over the tile: 2x about the pointer (%d)", g_hzoom[0].w);
+    shot("playback_zoomed");
+    key(KEY_ESC);
+    run(100);
+    CHECK(zoom_is(0, 0) && ui_play_is_open() && !find("2.0x", 0), "Esc: 1x, the page still open");
+    run(VG_DURATION_DOUBLE_CLICK + 100);
+    drag(400, 150, 600, 250);
+    CHECK(zoom_is(0, 0), "a drag at 1x: an area, no zoom yet");
+    click_at(500, 200);
+    psettle(50);
+    CHECK(g_hzoom[0].w > 0 && g_hzoom[0].w < ONE / 4 && g_hzoom[0].w == g_hzoom[0].h,
+          "a click in it: zoomed to the area (%d)", g_hzoom[0].w);
+    run(VG_DURATION_DOUBLE_CLICK + 100);
+    key(KEY_ESC);
+    run(100);
+    CHECK(zoom_is(0, 0) && ui_play_is_open(), "Esc: 1x");
+    move_to(640, 300);
+    wheel(3);
+    psettle(50);
+    CHECK(!zoom_is(0, 0), "zoomed again");
+    click_obj(play_cam(2));
+    psettle(100);
+    CHECK(zoom_is(0, 0) && !zoom_is(1, 1) && !find("2.0x", 0), "CAM2 added: every tile at 1x");
+    click_obj(play_cam(2));
+    psettle(300);
+    CHECK(pstatus().n == 1, "CAM2 off again");
+    CHECK(!cal_marked("20") && cal_marked("25") && cal_marked("26") && cal_chosen("26"),
+          "CAM2 off: its 20th no longer marked, CAM1's days still");
+
+    /* Transport: pause, keyboard seeks, a picture on. */
+    key(KEY_SPACE);
+    psettle(100);
+    st = pstatus();
+    CHECK(st.paused && btn_icon_in(lv_screen_active(), &ui_icon_tb_play), "Space: paused, the button says play");
+    long long p0 = st.pos_ms;
+    key(KEY_RIGHT);
+    psettle(100);
+    CHECK(pstatus().pos_ms == p0 + 10000, "Right: on 10 s (%lld)", pstatus().pos_ms - p0);
+    key_with(KEY_LEFTSHIFT, KEY_RIGHT);
+    psettle(100);
+    CHECK(pstatus().pos_ms == p0 + 70000, "Shift+Right: on a minute");
+    key(KEY_LEFT);
+    psettle(100);
+    CHECK(pstatus().pos_ms == p0 + 60000, "Left: back 10 s");
+    char tb[16];
+    hm_utc(p0 + 60000, tb, sizeof tb);
+    CHECK(find(tb, 1), "the clock shows %s", tb);
+    unsigned long sent = g_fdec[0].sent;
+    key(KEY_DOT);
+    psettle(200);
+    CHECK(pstatus().paused && g_fdec[0].sent > sent, "'.': a picture forward");
+
+    /* Speeds: up to 64x every picture (this decoder keeps up), 128x
+     * keyframes; at 8x Auto takes the sub-stream, recorded that day. */
+    click_obj(pbtn(&ui_icon_pb_faster));
+    CHECK(find("2x", 0) && !pstatus().paused, "Faster: 2x, playing");
+    key_with(KEY_LEFTSHIFT, KEY_EQUAL);
+    key_with(KEY_LEFTSHIFT, KEY_EQUAL);
+    psettle(200);
+    st = pstatus();
+    CHECK(find("8x", 0) && !st.keyframes && st.speed == 8 * UI_PLAY_Q, "8x: every picture, not said keyframes");
+    CHECK(!strcmp(btn_text("Auto ("), "Auto (sub) " LV_SYMBOL_DOWN), "8x: Auto on the sub-stream (%s)",
+          btn_text("Auto ("));
+    static const char *const k_up[] = { "16x", "32x", "64x" };
+    for (int i = 0; i < 3; ++i) {
+        key_with(KEY_LEFTSHIFT, KEY_EQUAL);
+        psettle(100);
+        CHECK(find(k_up[i], 0) && !pstatus().keyframes, "%s: every picture", k_up[i]);
+    }
+    key_with(KEY_LEFTSHIFT, KEY_EQUAL);
+    psettle(100);
+    CHECK(find("128x keyframes", 0) && pstatus().keyframes, "128x: keyframes, said");
+    key_with(KEY_LEFTSHIFT, KEY_EQUAL);
+    CHECK(find("128x keyframes", 0), "128x the fastest");
+    /* 64x on a decoder of 50 pictures a second (the sub-stream has three a second: 192): it falls behind and goes
+     * to keyframes, said. */
+    seek_page(AT(14, 26, 10));
+    key(KEY_MINUS);
+    __atomic_store_n(&g_fdec_rate, 50, __ATOMIC_SEQ_CST);
+    for (int i = 0; i < 40 && !pstatus().fell_back; ++i) pplay(100);
+    st = pstatus();
+    CHECK(st.fell_back && st.keyframes && st.speed == 64 * UI_PLAY_Q, "64x on a slow decoder: fell back (%d %d)",
+          st.fell_back, st.keyframes);
+    move_to(300, 200);
+    psettle(200);
+    CHECK(find("64x keyframes", 0), "said: 64x keyframes");
+    __atomic_store_n(&g_fdec_rate, 0, __ATOMIC_SEQ_CST);
+    for (int i = 0; i < 6; ++i) click_obj(pbtn(&ui_icon_pb_slower));
+    psettle(200);
+    CHECK(find("1x", 0) && !pstatus().keyframes && !strcmp(btn_text("Auto ("), "Auto (main) " LV_SYMBOL_DOWN),
+          "Slower: back to 1x, the main stream");
+    click_obj(pbtn(&ui_icon_pb_slower));
+    click_obj(pbtn(&ui_icon_pb_slower));
+    CHECK(find("1/4x", 0) && pstatus().speed == 1, "1/4x the slowest");
+    click_obj(pbtn(&ui_icon_pb_slower));
+    CHECK(pstatus().speed == 1, "... and no slower");
+    /* Backwards: from 1x, keyframes; again: forwards. */
+    click_obj(pbtn(&ui_icon_pb_reverse));
+    psettle(100);
+    st = pstatus();
+    CHECK(st.speed == -UI_PLAY_Q && find("-1x keyframes", 0) && lv_obj_has_state(pbtn(&ui_icon_pb_reverse), LV_STATE_CHECKED),
+          "Backwards: -1x, keyframes (%d)", st.speed);
+    key(KEY_R);
+    psettle(100);
+    CHECK(pstatus().speed == UI_PLAY_Q && find("1x", 0), "R: forwards at 1x");
+    key(KEY_SPACE);
+    psettle(100);
+    shot("playback");
+
+    /* Stop: paused at the day's first video. */
+    seek_page(AT(14, 28, 0));
+    key(KEY_SPACE);
+    psettle(100);
+    click_obj(pbtn(&ui_icon_pb_stop));
+    psettle(100);
+    st = pstatus();
+    CHECK(st.paused && st.pos_ms == (long long)(AT(13, 0, 0) / 1000), "Stop: paused at the day's first video (%lld)",
+          st.pos_ms - (long long)(AT(13, 0, 0) / 1000));
+    /* The previous and next fragment: the starts of the recording and of
+     * the events shown. */
+    click_obj(pbtn(&ui_icon_pb_next));
+    psettle(100);
+    CHECK(pstatus().pos_ms == (long long)(AT(13, 1, 0) / 1000), "Next: the motion at 13:01");
+    click_obj(pbtn(&ui_icon_pb_next));
+    psettle(100);
+    CHECK(pstatus().pos_ms == (long long)(AT(13, 28, 0) / 1000), "Next: the alarm at 13:28");
+    key(KEY_RIGHTBRACE);
+    psettle(100);
+    CHECK(pstatus().pos_ms == (long long)(AT(13, 30, 0) / 1000), "]: the recording again at 13:30");
+    click_obj(pbtn(&ui_icon_pb_prev));
+    psettle(100);
+    CHECK(pstatus().pos_ms == (long long)(AT(13, 28, 0) / 1000), "Previous: 13:28");
+    key(KEY_LEFTBRACE);
+    psettle(100);
+    CHECK(pstatus().pos_ms == (long long)(AT(13, 1, 0) / 1000), "[: 13:01");
+    key(KEY_LEFTBRACE);
+    key(KEY_LEFTBRACE);
+    psettle(100);
+    CHECK(pstatus().pos_ms == (long long)(AT(13, 0, 0) / 1000) && find("Nothing before this day", 1),
+          "[: the day's first video, then nothing before, said");
+    run(VG_DURATION_TOAST + 600);
+
+    /* A gap: "no recording", then on to the next video. */
+    key(KEY_HOME);
+    psettle(100);
+    CHECK(pstatus().pos_ms == (long long)DAY0 * 1000, "Home: the day's start");
+    seek_page(AT(13, 10, 0));
+    psettle(300);
+    st = pstatus();
+    CHECK(st.t[0].state == UI_PLAY_T_NONE && find("No recording", 0), "in the gap: no recording (%d)", st.t[0].state);
+    key(KEY_SPACE);
+    pplay(400);
+    st = pstatus();
+    CHECK(st.pos_ms >= (long long)(AT(13, 30, 0) / 1000) && find("No recording: on to 13:30:00", 0),
+          "played: on to 13:30, said (%lld)", st.pos_ms);
+    key(KEY_SPACE);
+
+    /* Two cameras: 2x2, two tracks. */
+    click_obj(play_cam(2));
+    for (int i = 0; i < 100 && !__atomic_load_n(&g_fdec[1].opens, __ATOMIC_SEQ_CST); ++i) psettle(20);
+    st = pstatus();
+    /* Two cameras: Auto takes the sub-streams, recorded that day. */
+    CHECK(st.n == 2 && !strcmp(btn_text("Auto ("), "Auto (sub) " LV_SYMBOL_DOWN), "CAM2 added: two tracks, sub");
+    CHECK(wait_pixel(AT(13, 2, 0), 1, VG_COLOR_REC), "CAM2's sub-stream recording on the second track");
+    CHECK(blended(tl_pixel(AT(13, 0, 1), 0), VG_COLOR_REC, VG_COLOR_PANEL2, LV_OPA_40),
+          "CAM1 at 13:00: no sub-stream, its main stream's dim (%06x)", tl_pixel(AT(13, 0, 1), 0));
+    CHECK(tl_pixel(AT(14, 27, 0), 1) == VG_COLOR_TRACK_VEHICLE, "CAM2's vehicle at 14:27: blue");
+    CHECK(tl_pixel(AT(14, 28, 10), 1) == VG_COLOR_TRACK_VEHICLE, "its plate at 14:28:10: a vehicle");
+    CHECK(tl_pixel(AT(13, 3, 0), 1) == VG_COLOR_TRACK_HUMAN, "CAM2's person at 13:03");
+    /* Main, chosen for CAM1 (the chosen tile): its main stream again. */
+    play_pick("Auto (", "Main");
+    psettle(300);
+    CHECK(!strcmp(btn_text("Main"), "Main " LV_SYMBOL_DOWN) && tl_pixel(AT(13, 0, 1), 0) == VG_COLOR_REC,
+          "CAM1 on Main: its main stream's recording full");
+    play_pick("Main", "Sub");
+    play_pick("Sub", "Auto");
+    CHECK(!strcmp(btn_text("Auto ("), "Auto (sub) " LV_SYMBOL_DOWN), "back to Auto: sub");
+    /* CAM2's track's number chooses its tile. */
+    click_at(VG_SPACE_SM + UI_PX(10), TLY0 + TLROW + UI_PX(14) / 2);
+    run(100);
+    play_pick("Auto (", "Main");
+    psettle(200);
+    CHECK(!strcmp(btn_text("Main"), "Main " LV_SYMBOL_DOWN), "CAM2 chosen from its track: Main for it");
+    click_at(VG_SPACE_SM + UI_PX(10), TLY0 + UI_PX(14) / 2);
+    run(100);
+    CHECK(!strcmp(btn_text("Auto ("), "Auto (sub) " LV_SYMBOL_DOWN), "CAM1's track: its Auto");
+    click_at(VG_SPACE_SM + UI_PX(10), TLY0 + TLROW + UI_PX(14) / 2);
+    run(100);
+    play_pick("Main", "Auto");
+    click_at(VG_SPACE_SM + UI_PX(10), TLY0 + UI_PX(14) / 2);
+    run(100);
+    cal_open();
+    CHECK(cal_marked("20") && cal_marked("25") && cal_marked("26") && cal_chosen("26"),
+          "the calendar marks CAM2's days too, the chosen 26th still filled");
+    /* A third camera (CAM3 recorded nothing; CAM4 has no camera here:
+     * shots_playback has four): the same days. */
+    click_obj(play_cam(3));
+    psettle(300);
+    CHECK(pstatus().n == 3 && cal_marked("20") && cal_marked("25") && cal_marked("26") && cal_chosen("26") &&
+              !cal_marked("24"),
+          "three cameras: the 20th, 25th and 26th marked, the 26th chosen and filled");
+    click_obj(play_cam(3));
+    psettle(300);
+    CHECK(pstatus().n == 2 && cal_marked("20") && cal_marked("26"), "back to two: the same");
+    seek_page(AT(14, 29, 0));
+    psettle(400);
+    st = pstatus();
+    CHECK(st.t[0].state == UI_PLAY_T_SHOWING && st.t[1].state == UI_PLAY_T_SHOWING, "both showing at about 14:29");
+    CHECK(g_fdec[1].opens >= 1 && g_fdec[1].sent > 0, "slot 1's decoder fed");
+    move_to(300, 200);                          /* off the tracks: no event's pictures over them */
+    psettle(150);
+    shot("playback_quad");
+    /* The pointer on CAM2's plate at 14:28:10: the car and the plate the
+     * camera sent, over the tracks; off it, gone. */
+    hover_tl(AT(14, 28, 10), 1);
+    CHECK(wait_card(2000) && find("14:28:10   Plate A123BC 77", 0), "the plate's pictures over the tracks");
+    shot("playback_card");
+    hover_tl(AT(13, 50, 0), 1);
+    psettle(200);
+    CHECK(!ui_play_card_shown(), "off the event: gone");
+    hover_tl(AT(14, 25, 2), 0);
+    CHECK(wait_card(2000) && find("14:25:00   Person", 0), "CAM1's person too");
+    move_to(300, 200);
+    psettle(200);
+    play_pick("24h", "1h");
+    CHECK(find("1h " LV_SYMBOL_DOWN, 0), "zoom: 1h");
+    shot("playback_zoom");
+    play_pick("1h", "24h");
+
+    /* The scissors: a start and an end, Save to the backup jobs. */
+    lv_obj_t *ta_in = nth_of(&lv_textarea_class, 0), *ta_out = nth_of(&lv_textarea_class, 1);
+    CHECK(ta_in && ta_out && !visible(ta_in) && !visible(ta_out), "the scissors' fields hidden at first");
+    click_obj(pbtn(&ui_icon_pb_scissors));
+    run(100);
+    CHECK(ta_in && visible(ta_in) && visible(ta_out), "Scissors: a start and an end");
+    click_obj(pbtn(&ui_icon_pb_save));
+    CHECK(find("set the start and the end first", 1), "Save without them: said what to do");
+    run(VG_DURATION_TOAST + 600);
+    long long in_ms = pstatus().pos_ms;
+    key(KEY_I);
+    key(KEY_RIGHT);
+    key(KEY_RIGHT);
+    psettle(100);
+    long long out_ms = pstatus().pos_ms;
+    key(KEY_O);
+    run(100);
+    char hin[16], hout[16];
+    hm_utc(in_ms, hin, sizeof hin);
+    hm_utc(out_ms, hout, sizeof hout);
+    CHECK(find(hin, 0) && find(hout, 0), "I, O: %s - %s in the fields", hin, hout);
+    click_obj(pbtn(&ui_icon_tb_snapshot));
+    CHECK(g_psnap == 1, "Snapshot: of the first tile");
+    memset(&g_fb_last, 0, sizeof g_fb_last);
+    click_obj(pbtn(&ui_icon_pb_save));
+    CHECK(g_fb_last.n == 1 && g_fb_last.rows[0].cam == 1 &&
+              g_fb_last.rows[0].from_us == (unsigned long long)in_ms * 1000 &&
+              g_fb_last.rows[0].to_us == (unsigned long long)out_ms * 1000 && !strcmp(g_fb_last.dest, "sdb1"),
+          "Save: start..end of CAM1 (%lld s) to the USB stick (%d rows, %s)", (out_ms - in_ms) / 1000,
+          g_fb_last.n, g_fb_last.dest);
+    CHECK(find("Backing up", 1) && find("to SanDisk Ultra sdb1", 1), "a toast says so");
+    run(VG_DURATION_TOAST + 600);
+    CHECK(!ui_popup_is_open() && ui_play_is_open(), "the page still there");
+    /* Typed: Tab to the start, a time, Enter. */
+    lv_obj_t *fta = NULL;
+    for (int i = 0; i < 40 && (fta = focused()) && !lv_obj_check_type(fta, &lv_textarea_class); ++i) key(KEY_TAB);
+    CHECK(fta && lv_obj_check_type(fta, &lv_textarea_class), "Tab reaches the start");
+    if (fta) {
+        lv_textarea_set_text(fta, "");
+        type("142700");
+        key(KEY_ENTER);
+        run(100);
+        key(KEY_TAB);                           /* off the end's field: the page's keys again */
+        run(100);
+    }
+    CHECK(find("14:27:00", 0), "typed: the start at 14:27:00");
+    /* Stop with a start: paused there. */
+    key(KEY_SPACE);
+    psettle(100);
+    key(KEY_X);
+    psettle(100);
+    CHECK(pstatus().paused && pstatus().pos_ms == (long long)(AT(14, 27, 0) / 1000), "X (Stop): at the start (%lld)",
+          pstatus().pos_ms);
+    shot("playback_scissors");
+
+    /* The sound: muted at the opening; the speaker turns the chosen
+     * tile's on, the slider sets its volume. These clips have none: */
+    CHECK(btn_icon_in(lv_screen_active(), &ui_icon_tb_mute) != NULL, "a muted speaker");
+    src.audio = g_preal->audio;
+    key(KEY_A);
+    CHECK(find("No sound recorded for CAM1", 1), "A: no sound recorded, said so");
+    run(VG_DURATION_TOAST + 600);
+    g_psound = 1;                               /* ... from here, as if they had */
+    src.audio = fake_paudio;
+    psettle(200);
+    click_obj(pbtn(&ui_icon_tb_mute));
+    psettle(150);
+    CHECK(g_pslot == 0 && btn_icon_in(lv_screen_active(), &ui_icon_audio), "the speaker: CAM1's sound on");
+    lv_obj_t *vol = nth_of(&lv_slider_class, 0);
+    CHECK(vol != NULL && lv_slider_get_value(vol) == 80, "the volume at 80 %%");
+    if (vol) {
+        lv_slider_set_value(vol, 30, LV_ANIM_OFF);
+        lv_obj_send_event(vol, LV_EVENT_VALUE_CHANGED, NULL);
+    }
+    CHECK(g_pvol == 30, "the slider: 30 %% (%d)", g_pvol);
+    click_at(VG_SPACE_SM + UI_PX(10), TLY0 + TLROW + UI_PX(14) / 2);
+    psettle(150);
+    CHECK(g_pslot == 1, "CAM2's tile chosen: its sound instead (%d)", g_pslot);
+    click_obj(pbtn(&ui_icon_audio));
+    psettle(150);
+    CHECK(g_pslot == -1 && btn_icon_in(lv_screen_active(), &ui_icon_tb_mute), "the speaker again: muted");
+    if (vol) {
+        lv_slider_set_value(vol, 60, LV_ANIM_OFF);
+        lv_obj_send_event(vol, LV_EVENT_VALUE_CHANGED, NULL);
+        lv_obj_send_event(vol, LV_EVENT_RELEASED, NULL);
+    }
+    psettle(150);
+    CHECK(g_pslot == 1 && g_pvol == 60, "a volume chosen while muted is heard (%d, %d)", g_pslot, g_pvol);
+    click_at(VG_SPACE_SM + UI_PX(10), TLY0 + UI_PX(14) / 2);
+    run(100);
+
+    /* Another day: PgUp, the calendar follows. */
+    key(KEY_PAGEUP);
+    psettle(100);
+    cal_open();
+    CHECK(cal_day("25") && lv_obj_has_state(cal_day("25"), LV_STATE_CHECKED), "PgUp: the 25th");
+    click_obj(cal_day("26"));
+    psettle(100);
+    CHECK(lv_obj_has_state(cal_day("26"), LV_STATE_CHECKED) && pstatus().pos_ms >= (long long)DAY0 * 1000,
+          "the 26th clicked: played from it");
+
+    /* Closed while zoomed: the decoder's channel back to the live view at 1x. */
+    seek_page(AT(14, 29, 0));
+    psettle(400);
+    move_to(320, 200);
+    wheel(3);
+    psettle(50);
+    CHECK(!zoom_is(0, 0), "a tile zoomed before closing");
+    ui_page_close(ui_page_top());
+    run(200);
+    CHECK(!ui_play_is_open() && zoom_is(0, 0) && zoom_is(1, 0), "closed: no zoom left on the channels");
+    click_text("PLAYBACK");
+    psettle(300);
+
+    /* Esc: back, the live view's decoders and tiles back. */
+    key(KEY_ESC);
+    run(200);
+    CHECK(!ui_play_is_open() && g_tile_calls > tiles0, "Esc: closed, the live tiles placed again");
+    CHECK(!g_fdec[0].open && !g_fdec[1].open, "playback's decoders closed");
+    CHECK(ui_page_top() && find("MANAGEMENT", 0), "back on the main menu it came from");
+    click_text("PLAYBACK");
+    psettle(300);
+    CHECK(ui_play_is_open() && g_pslot == -1 && btn_icon_in(lv_screen_active(), &ui_icon_tb_mute),
+          "opened again: muted again");
+    key(KEY_ESC);
+    run(200);
+    g_psound = 0;
+    button(BTN_RIGHT);
+    run(100);
+    CHECK(!ui_page_top(), "the live view");
+
+    /* The AI page's Play (the real bridge's hook): that camera from then. */
+    ui_ai_model()->play(1, (long long)(AT(14, 29, 0) / 1000000) - 5);
+    psettle(300);
+    st = pstatus();
+    CHECK(ui_play_is_open() && st.n == 1 && lv_obj_has_state(play_cam(2), LV_STATE_CHECKED) &&
+              st.pos_ms == (long long)(AT(14, 28, 55) / 1000),
+          "AI's Play: Yard at the event less pre_s (%lld)", st.pos_ms);
+    key(KEY_ESC);
+    run(200);
+    CHECK(!ui_page_top(), "back on the live view");
+
+    /* The live view's context menu: that camera, five minutes ago. */
+    move_to(960, 180);                          /* CAM2's tile in 2x2 */
+    button(BTN_RIGHT);
+    click_text("Playback");
+    psettle(300);
+    st = pstatus();
+    CHECK(ui_play_is_open() && st.n == 1 && lv_obj_has_state(play_cam(2), LV_STATE_CHECKED),
+          "context menu Playback: CAM2");
+    key(KEY_ESC);
+    run(200);
+
+    /* Quick playback in CAM1's tile, from its toolbar: its own decoder
+     * (channel 0), the rest of the grid left live. */
+    move_to(320, 180);
+    run(200);
+    lv_obj_t *q = icon_btn(&ui_icon_tb_quick);
+    CHECK(q != NULL, "CAM1's toolbar: Quick playback");
+    int opens0 = g_fdec[0].opens;
+    unsigned long sent1 = g_fdec[1].sent;
+    if (q) click_obj(q);
+    psettle(400);
+    st = pstatus();
+    CHECK(!ui_play_is_open() && st.running && st.n == 1 && ui_play_source()->in_tile() == 0 &&
+              st.pos_ms >= (long long)(AT(14, 27, 5) / 1000) && st.pos_ms < (long long)(AT(14, 27, 8) / 1000),
+          "quick playback: CAM1 from five minutes ago, in its tile (%lld)", st.pos_ms);
+    CHECK(g_fdec[0].opens > opens0 && g_fdec[0].sent > 0 && g_fdec[1].sent == sent1,
+          "on CAM1's own decoder (channel 0) alone");
+    CHECK(find("Playback 14:27:0", 1) != NULL, "its bar: the recorded time");
+    shot("quick_playback");
+    lv_obj_t *qb = icon_btn(&ui_icon_tb_back30);
+    if (qb) click_obj(qb);
+    psettle(300);
+    st = pstatus();
+    CHECK(st.pos_ms >= (long long)(AT(14, 26, 34) / 1000) && st.pos_ms < (long long)(AT(14, 26, 40) / 1000),
+          "30 s back (%lld)", st.pos_ms);
+    if ((qb = icon_btn(&ui_icon_tb_pause))) click_obj(qb);
+    psettle(200);
+    CHECK(pstatus().paused && icon_btn(&ui_icon_tb_play) && find("Paused 14:26:3", 1), "paused, said on its bar");
+    /* The full page takes the player over; back from it, the tile is live. */
+    move_to(960, 180);
+    button(BTN_RIGHT);
+    click_text("Playback");
+    psettle(300);
+    CHECK(ui_play_is_open() && ui_play_source()->in_tile() == -1, "the page instead");
+    key(KEY_ESC);
+    run(300);
+    CHECK(!find("Paused 14:", 1) && !find("Playback 14:", 1), "no quick playback bar left");
+    /* Again, and closed: the decoder lent back. */
+    move_to(320, 180);
+    run(200);
+    if ((q = icon_btn(&ui_icon_tb_quick))) click_obj(q);
+    psettle(400);
+    CHECK(ui_play_source()->in_tile() == 0, "quick playback again");
+    if ((qb = icon_btn(&ui_icon_tb_close))) click_obj(qb);
+    run(300);
+    st = pstatus();
+    CHECK(ui_play_source()->in_tile() == -1 && !st.running && !g_fdec[0].open && !find("Playback 14:", 1),
+          "closed: live again, its decoder given back");
+    ui_play_set_source(ui_play_bridge());
+}
+
+/* PLAYBACK for the screenshots: one camera, four, zoomed in, a gap, the
+ * drop-downs, the scissors. */
+static void shots_playback(void)
+{
+    play_fill();
+    ui_menu_open();
+    click_text("PLAYBACK");
+    psettle(400);
+    key(KEY_SPACE);
+    seek_page(AT(14, 29, 0));
+    psettle(300);
+    run(VG_DURATION_TOAST + 500);               /* "no recording" said, gone */
+    move_to(640, 300);
+    shot("playback-1cam");
+    click_obj(play_cam(2));
+    click_obj(play_cam(3));
+    click_obj(play_cam(4));
+    psettle(400);
+    seek_page(AT(14, 29, 0));
+    psettle(400);
+    run(VG_DURATION_TOAST + 500);
+    move_to(640, 300);
+    /* Here only the 26th has video, of every camera. */
+    CHECK(pstatus().n == 4 && cal_marked("26") && cal_chosen("26") && !cal_marked("25"),
+          "four cameras: the chosen 26th filled and outlined");
+    shot("playback-4cam");
+    hover_tl(AT(14, 28, 10), 1);
+    wait_card(2000);
+    shot("playback-card");
+    move_to(640, 300);
+    psettle(200);
+    play_pick("All", "Motion");
+    shot("playback-filter");
+    key(KEY_ESC);
+    run(100);
+    play_pick("24h", "10m");
+    psettle(200);
+    run(VG_DURATION_TOAST + 500);
+    shot("playback-zoom-10m");
+    play_pick("10m", "24h");
+    play_pick("5 of 6", "All");
+    key(KEY_ESC);
+    run(100);
+    key(KEY_I);
+    key_with(KEY_LEFTSHIFT, KEY_RIGHT);
+    psettle(100);
+    key(KEY_O);
+    move_to(640, 300);
+    psettle(100);
+    shot("playback-scissors");
+    seek_page(AT(13, 20, 0));
+    psettle(300);
+    run(VG_DURATION_TOAST + 500);
+    move_to(640, 300);
+    shot("playback-no-recording");
+    key(KEY_ESC);
+    run(200);
+    button(BTN_RIGHT);
+    run(200);
+}
+
+/* ---- Operation -> Logs ---------------------------------------------------------------------- */
+
+static char g_log_dir[256];
+
+static int fake_targets(char out[][96], int max)
+{
+    if (max < 1) return 0;
+    snprintf(out[0], 96, "%.95s", g_log_dir);
+    return 1;
+}
+
+static int logs_run(const char *const *argv, const char *input, int timeout_s, char *out, size_t cap)
+{
+    (void)input;
+    (void)timeout_s;
+    if (strcmp(argv[0], "logread")) {
+        snprintf(out, cap, "%s: not found", argv[0]);
+        return 127;
+    }
+    snprintf(out, cap,
+             "Nov 26 14:20:01 nvr daemon.info vigil[812]: platform generic: display yes, decoder yes; 2 camera(s)\n"
+             "Nov 26 14:20:02 nvr daemon.info vigil[812]: CAM1 192.168.1.10: online\n"
+             "Nov 26 14:21:40 nvr daemon.warn vigil[812]: CAM2 192.168.1.11: no video for 10 s, 0 frames\n"
+             "Nov 26 14:25:13 nvr daemon.err udhcpc[301]: sending discover failed\n"
+             "Nov 26 14:30:00 nvr user.notice kernel: usb 1-1: new high-speed USB device number 2\n"
+             "Nov 26 14:31:59 nvr daemon.info vigil[812]: auth: login failed from 192.168.1.66 (3 in a row)\n");
+    return 0;
+}
+
+static int logs_klog(char *buf, size_t cap)
+{
+    snprintf(buf, cap, "<6>[    0.000000] Booting Linux on physical CPU 0x0\n<4>[   12.500000] eth0: link down\n");
+    return (int)strlen(buf);
+}
+
+/* What the logs hold: alarms over the last hours of the fake clock, of
+ * every kind, more than two pages; operations by a few people. */
+static void logs_fill(void)
+{
+    logbook_clear(logs_alarms());
+    logbook_clear(logs_ops());
+    static const struct { int ch; const char *type; int active; const char *detail; } k_al[] = {
+        { 1, "motion", 1, "" }, { 1, "motion", 0, "" }, { 2, "human", 1, "RuleEngine/People" },
+        { 2, "human", 0, "" }, { 3, "offline", 1, "192.168.1.12: connection refused" },
+        { 3, "offline", 0, "online" }, { 4, "rec_failed", -1, "" }, { 0, "disk_full", 1, "sda1" },
+        { 0, "disk_smart", 1, "sda: warning: 8 reallocated sectors" }, { 2, "video_loss", 1, "" },
+    };
+    for (int i = 0; i < 130; ++i) {
+        logrec_t r = { 0 };
+        const int k = i % (int)(sizeof k_al / sizeof k_al[0]);
+        r.time = g_now - (129 - i) * 97;
+        r.ch = k_al[k].ch;
+        r.active = k_al[k].active;
+        snprintf(r.source, sizeof r.source, "vigild");
+        snprintf(r.type, sizeof r.type, "%s", k_al[k].type);
+        snprintf(r.detail, sizeof r.detail, "%s", k_al[k].detail);
+        logbook_push(logs_alarms(), &r);
+    }
+    static const struct { const char *who, *src, *act, *detail; } k_op[] = {
+        { "root", "screen", "login", "" }, { "root", "screen", "config_saved", "record: path, segment" },
+        { "", "api", "login_failed", "from 192.168.1.66, 3 in a row" },
+        { "", "api", "lockout", "from 192.168.1.66 refused for 2 s after 5 failed logins" },
+        { "anna", "web", "login", "from 192.168.1.30" }, { "root", "api", "user_added", "vera (group user)" },
+        { "root", "api", "disk_format", "sda1 as ext4" }, { "root", "screen", "logout", "" },
+        { "anna", "api", "config_saved", "cameras: [2] url, name" }, { "root", "screen", "reboot", "" },
+    };
+    for (int i = 0; i < 70; ++i) {
+        logrec_t r = { 0 };
+        const int k = i % (int)(sizeof k_op / sizeof k_op[0]);
+        r.time = g_now - (69 - i) * 311;
+        r.active = -1;
+        snprintf(r.who, sizeof r.who, "%s", k_op[k].who);
+        snprintf(r.source, sizeof r.source, "%s", k_op[k].src);
+        snprintf(r.type, sizeof r.type, "%s", k_op[k].act);
+        snprintf(r.detail, sizeof r.detail, "%s", k_op[k].detail);
+        logbook_push(logs_ops(), &r);
+    }
+}
+
+static int logs_rows_shown(void)
+{
+    int n = 0;
+    lv_obj_t *t = NULL;
+    /* The table: the gridnav container whose children are the rows. */
+    for (int i = 0; i < 400 && !t; ++i) {
+        lv_obj_t *o = nth_of(&lv_obj_class, i);
+        if (o && lv_obj_get_child_count(o) == 50 && lv_obj_check_type(lv_obj_get_child(o, 0), &lv_button_class)) t = o;
+    }
+    if (!t) return -1;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(t); ++i) n += !lv_obj_has_flag(lv_obj_get_child(t, i), LV_OBJ_FLAG_HIDDEN);
+    return n;
+}
+
+static long file_lines_in(const char *dir, const char *prefix)
+{
+    char cmd[600];
+    snprintf(cmd, sizeof cmd, "cat %s/%s* 2>/dev/null | wc -l", dir, prefix);
+    FILE *p = popen(cmd, "r");
+    long n = -1;
+    if (p && fscanf(p, "%ld", &n) != 1) n = -1;
+    if (p) pclose(p);
+    return n;
+}
+
+/* The logs' source with an export target of the test's, a system log of
+ * its own and the logs filled (logs_fill). */
+static void logs_setup(void)
+{
+    static ui_logs_src_t src;
+    static const sys_ops_t ops = { .run = logs_run, .klog = logs_klog };
+    if (ui_logs_source() != &src) src = *ui_logs_source();
+    src.export_targets = fake_targets;
+    ui_logs_set_source(&src);
+    snprintf(g_log_dir, sizeof g_log_dir, "%s/logs-export", g_out);
+    /* An export target is at most 95 characters (fake_targets): a build
+     * tree deep down exports to a short directory of its own instead. */
+    if (strlen(g_log_dir) > 95) {
+        const char *t = getenv("TMPDIR");
+        snprintf(g_log_dir, sizeof g_log_dir, "%s/vigil-ui-logs-%d", t && *t && strlen(t) < 60 ? t : "/tmp",
+                 (int)getuid());
+    }
+    mkdir(g_log_dir, 0755);
+    char cmd[400];
+    snprintf(cmd, sizeof cmd, "rm -f '%s'/vigil-*", g_log_dir);
+    if (system(cmd)) {}
+    sys_set_ops(&ops);
+    sys_log_set_clock(fake_now);
+    logs_fill();
+}
+
+static void logs_done(void)
+{
+    sys_set_ops(NULL);
+    sys_log_set_clock(NULL);
+}
+
+/* The Logs screen's three pages, for looking at (--shots). */
+static void shots_logs(void)
+{
+    logs_setup();
+    click_text("Logs");
+    shot("logs-alarms");
+    click_text("Older " LV_SYMBOL_RIGHT);
+    shot("logs-alarms-page2");
+    click_text("Operation log");
+    shot("logs-operations");
+    click_text("System log");
+    shot("logs-system");
+    button(BTN_RIGHT);
+    logs_done();
+}
+
+static void *logs_pane_open(ui_set_t *s, lv_obj_t *pane) { return ui_logs_pane_open(s, pane, UI_LOG_ALARMS); }
+
+static void test_logs_page(void)
+{
+    logs_setup();
+
+    lv_mem_monitor_t m0, m1;
+    ui_menu_open();
+    click_text("OPERATION");
+    CHECK(find("Logs", 1), "Operation has Logs");
+    click_text("Logs");
+    CHECK(find("Alarm log", 0) && find("Detail", 0), "the Logs screen, on the alarm log");
+    CHECK(logs_rows_shown() == 50 && find("1 - 50", 0), "a page of 50 (%d)", logs_rows_shown());
+    CHECK(find("disk_smart", 0) && find("sda: warning: 8 reallocated sectors", 0), "the newest first");
+    shot("logs_alarms");
+    lv_mem_monitor(&m0);
+    click_text("Older " LV_SYMBOL_RIGHT);
+    CHECK(find("51 - 100", 0) && logs_rows_shown() == 50, "page 2");
+    click_text("Older " LV_SYMBOL_RIGHT);
+    CHECK(find("101 - 130 (the oldest)", 0) && logs_rows_shown() == 30, "page 3: the last 30 (%d)", logs_rows_shown());
+    lv_mem_monitor(&m1);
+    CHECK(m1.total_size - m1.free_size <= m0.total_size - m0.free_size + 2048,
+          "paging makes no widgets: %u -> %u bytes", (unsigned)(m0.total_size - m0.free_size),
+          (unsigned)(m1.total_size - m1.free_size));
+    click_text("Newer");
+    CHECK(find("51 - 100", 0), "back a page");
+
+    /* Filters: a type, a channel, the text. */
+    lv_obj_t *type = nth_of(&lv_dropdown_class, 1), *chan = nth_of(&lv_dropdown_class, 2);
+    dd_pick_text(type, "offline");
+    lv_obj_send_event(type, LV_EVENT_VALUE_CHANGED, NULL);
+    run(50);
+    CHECK(find("1 - 26 (the oldest)", 0) && find("offline", 0), "offline only: 26 (from 1)");
+    dd_pick(chan, 4);
+    CHECK(find("No entries match.", 0), "offline on channel 4: none");
+    dd_pick(chan, 3);
+    CHECK(find("1 - 26 (the oldest)", 0), "channel 3: all of them");
+    dd_pick(type, 0);
+    dd_pick(chan, 0);
+    lv_obj_t *search = textarea(0);
+    if (search) {
+        lv_textarea_set_text(search, "REALLOCATED");
+        lv_obj_send_event(search, LV_EVENT_READY, NULL);
+        run(50);
+    }
+    CHECK(find("1 - 13 (the oldest)", 0), "text, any case: 13");
+    shot("logs_alarms_search");
+    if (search) {
+        lv_textarea_set_text(search, "");
+        run(700);                                   /* the search follows the typing */
+    }
+    CHECK(find("1 - 50", 0), "the search cleared");
+
+    /* An entry, whole: Enter on a row from the keyboard. */
+    lv_obj_t *t = NULL;
+    for (int i = 0; i < 400 && !t; ++i) {
+        lv_obj_t *o = nth_of(&lv_obj_class, i);
+        if (o && lv_obj_get_child_count(o) == 50 && lv_obj_check_type(lv_obj_get_child(o, 0), &lv_button_class)) t = o;
+    }
+    if (pipe(g_kbd) == 0) {                     /* a keyboard, for this */
+        fcntl(g_kbd[0], F_SETFL, O_NONBLOCK);
+        input_evdev_attach_keyboard(g_kbd[0], "test keyboard");
+    }
+    run(50);
+    if (t) {
+        lv_group_focus_obj(t);                  /* the newest row */
+        key(KEY_DOWN);                          /* the next one */
+        key(KEY_ENTER);
+    }
+    CHECK(ui_popup_is_open() && find("Alarm", 0) && find("sda: warning: 8 reallocated sectors", 0),
+          "Enter on a row: the entry");
+    shot("logs_entry");
+    key(KEY_ENTER);                             /* Close has the focus */
+    CHECK(!ui_popup_is_open(), "closed");
+    close(g_kbd[1]);
+    g_kbd[1] = -1;
+    run(200);
+
+    /* Export: every page, to the disk chosen (the button: Operation's list
+     * has an Export too). */
+    click_btn("Export");
+    CHECK(ui_popup_is_open() && find("Export", 0), "export: where to");
+    char csv[300];
+    snprintf(csv, sizeof csv, "CSV  %s", g_log_dir);
+    click_text(csv);
+    run(2500);
+    CHECK(file_lines_in(g_log_dir, "vigil-alarms-") == 131, "exported: a header and 130 entries (%ld)",
+          file_lines_in(g_log_dir, "vigil-alarms-"));
+    /* the export's toast comes when its job ends, maybe after quiet(): gone
+     * before the shots */
+    quiet();
+    for (int i = 0; i < 50 && find("exported to", 1); ++i) run(200);
+    logs_fill();                                /* without the export's own entry (the real clock's) */
+
+    click_text("Operation log");
+    CHECK(find("Action", 0) && find("1 - 50", 0), "the operation log");
+    CHECK(find("lockout", 0) || find("reboot", 0), "its entries");
+    shot("logs_operations");
+    dd_pick(nth_of(&lv_dropdown_class, 2), 3);      /* from: api */
+    CHECK(find("1 - 35 (the oldest)", 0), "from the API: 35");
+
+    click_text("System log");
+    CHECK(find("Message", 0) && find("sending discover failed", 0) && find("udhcpc", 0), "the system log");
+    shot("logs_system");
+    dd_pick(nth_of(&lv_dropdown_class, 2), 1);      /* errors */
+    CHECK(find("1 - 1 (the oldest)", 0) && find("sending discover failed", 0), "errors only");
+    dd_pick(nth_of(&lv_dropdown_class, 1), 1);      /* the kernel's */
+    dd_pick(nth_of(&lv_dropdown_class, 2), 0);
+    CHECK(find("eth0: link down", 0) && find("Booting Linux on physical CPU 0x0", 0), "dmesg");
+
+    button(BTN_RIGHT);
+    button(BTN_RIGHT);
+    CHECK(!ui_page_top() && !ui_popup_is_open(), "back on the live view");
+
+    /* The three logs as one entry of another settings screen (Operation's
+     * list): the buttons on top switch the log. */
+    logs_fill();
+    static const ui_set_item_t items[] = { { "Logs", NULL, logs_pane_open, NULL, NULL, NULL, ui_logs_pane_close } };
+    ui_settings_open("Operation", items, 1, 0);
+    run(100);
+    CHECK(find("Channel", 0) && find("1 - 50", 0), "one entry: the alarm log first");
+    click_text("Operation log");
+    CHECK(find("Action", 0) && find("1 - 50", 0) && !find("Channel", 0), "its button: the operation log");
+    click_text("System log");
+    CHECK(find("Message", 0) && find("sending discover failed", 0), "and the system log");
+    button(BTN_RIGHT);
+    CHECK(!ui_page_top(), "closed");
+    logs_done();
+}
+
+/* ---- AI: the detection core with a fake camera, the search and counts faked ---------------- */
+
+static det_set_t g_fd_set, g_fd_last;
+static int       g_fd_stubborn, g_fd_writes;
+static ui_ai_t   g_fai;
+static int       g_play_ch = -1;
+static long long g_play_t;
+
+static det_caps_t fd_caps(void)
+{
+    det_caps_t c;
+    memset(&c, 0, sizeof c);
+    c.supported = c.switchable = CH_EV_MOTION | CH_EV_HUMAN | CH_EV_VEHICLE | CH_EV_LINE | CH_EV_INTRUSION;
+    c.sensitive = CH_EV_MOTION | CH_EV_HUMAN;
+    for (int k = 0; k < DET_KINDS; ++k) c.sens_step[k] = 1;
+    c.sens_step[0] = 20;
+    c.sens_step[1] = 50;
+    c.cols = 22;
+    c.rows = 18;
+    c.max_lines = c.max_fields = 4;
+    c.max_shapes = 4;
+    c.line_dir = 1;
+    c.field_pts = 8;
+    return c;
+}
+
+static void fd_reset(void)
+{
+    memset(&g_fd_set, 0, sizeof g_fd_set);
+    for (int k = 0; k < DET_KINDS; ++k) g_fd_set.sens[k] = -1;
+    g_fd_set.enabled = CH_EV_MOTION | CH_EV_HUMAN | CH_EV_LINE;
+    g_fd_set.sens[0] = 60;
+    g_fd_set.sens[1] = 50;
+    for (int r = 6; r < 18; ++r) g_fd_set.grid[r] = 0x3FFFFF;
+    g_fd_set.n_lines = 1;
+    g_fd_set.lines[0] = (det_line_t){ { 1000, 6000 }, { 9000, 6600 }, DET_DIR_AB };
+    g_fd_stubborn = g_fd_writes = 0;
+}
+
+static int fd_read(const det_camera_t *cam, int ch, const volatile int *quit, det_caps_t *caps, det_set_t *set,
+                   char *err, size_t cap)
+{
+    (void)ch, (void)quit;
+    if (!strncmp(cam->url, "netip://", 8)) {
+        snprintf(err, cap, "the camera has no detection settings over NETIP (no Detect configuration)");
+        return 1;
+    }
+    *caps = fd_caps();
+    *set = g_fd_set;
+    return 0;
+}
+
+static int fd_write(const det_camera_t *cam, int ch, const volatile int *quit, const det_set_t *want, char *err,
+                    size_t cap)
+{
+    (void)cam, (void)ch, (void)quit, (void)err, (void)cap;
+    ++g_fd_writes;
+    g_fd_last = *want;
+    if (!g_fd_stubborn) g_fd_set = *want;
+    return 0;
+}
+
+static const det_ops_t k_fdet = { fd_read, fd_write };
+
+/* The camera's own JPEG is 4:4:0 (the NETIP fake's test card), which
+ * TJpgDec cannot take; the decoder's is 4:2:0, as jpeg_enc.c writes. */
+static int g_fake_jpeg_nvr;
+/* Channels 90..93 stand for the pictures a camera sent with its
+ * detections (fake_ai_picture): a car, its plate, a person, the crop. */
+static const char *const k_ai_jpegs[] = { VIGIL_TEST_DATA "/ai_car_640x360.jpg", VIGIL_TEST_DATA "/ai_plate_200x60.jpg",
+                                          VIGIL_TEST_DATA "/ai_person_640x360.jpg",
+                                          VIGIL_TEST_DATA "/ai_person_90x200.jpg" };
+static int fake_jpeg(int ch, int nvr, unsigned char **jpeg, size_t *len)
+{
+    if (ch >= 90 && ch <= 93 && nvr) return -1;
+    if (!(ch >= 90 && ch <= 93)) g_fake_jpeg_nvr += nvr;
+    FILE *f = fopen(ch >= 90 && ch <= 93 ? k_ai_jpegs[ch - 90]
+                    : nvr ? VIGIL_TEST_DATA "/snapshot_640x360_420.jpg" : VIGIL_TEST_DATA "/snapshot_640x360.jpg", "rb");
+    if (!f) return -1;
+    *jpeg = malloc(65536);
+    *len = *jpeg ? fread(*jpeg, 1, 65536, f) : 0;
+    fclose(f);
+    return *len > 0 ? 0 : -1;
+}
+
+/* An event's picture: the same test card; a detection's (img:<id>:f|t),
+ * detection 1 a person's, 2 a car's (fake_jpeg's channels 90..93). */
+static int fake_ai_picture(const char *key, int w, int h, ui_pic_t *out)
+{
+    const ui_ai_t *real = ui_ai_model();
+    unsigned long long id;
+    char which, k[24];
+    if (sscanf(key, "img:%llu:%c", &id, &which) == 2) {
+        snprintf(k, sizeof k, "live:%d", (id % 10 == 1 ? 92 : 90) + (which == 't'));
+        return real->picture(k, w, h, out);
+    }
+    return real->picture(strncmp(key, "live:", 5) ? "live:9" : key, w, h, out);
+}
+
+/* What the camera said of those two detections. */
+static int fake_ai_image(unsigned long long id, ui_ai_image_t *o)
+{
+    memset(o, 0, sizeof *o);
+    o->id = id;
+    o->pics = UI_AI_PIC_FULL | UI_AI_PIC_TARGET;
+    o->full_w = 640;
+    o->full_h = 360;
+    o->conf = -1;
+    if (id % 10 == 1) {
+        o->time_ms = ((long long)g_now - 60) * 1000;
+        o->cam = 1;
+        o->type = 2;
+        o->target_w = 90;
+        o->target_h = 200;
+        o->box_x = 285, o->box_y = 110, o->box_w = 70, o->box_h = 190;
+        o->conf = 88;
+        snprintf(o->object, sizeof o->object, "person-7");
+        snprintf(o->detect, sizeof o->detect, "HumanDetection");
+        return 0;
+    }
+    if (id % 10 == 2) {
+        o->time_ms = ((long long)g_now - 120) * 1000;
+        o->cam = 2;
+        o->type = 12;
+        o->target_w = 200;
+        o->target_h = 60;
+        o->box_x = 270, o->box_y = 255, o->box_w = 100, o->box_h = 30;
+        o->conf = 94;
+        snprintf(o->color, sizeof o->color, "blue");
+        snprintf(o->plate, sizeof o->plate, "A123BC 77");
+        snprintf(o->object, sizeof o->object, "track-0001");
+        snprintf(o->detect, sizeof o->detect, "VehicleDetection");
+        return 0;
+    }
+    return -1;
+}
+
+/* Nine events of the fake day (2026-11-26, the clock 14:32:05 UTC). */
+static int fake_ai_search(unsigned cams, unsigned types, long long from, long long to, ui_ai_event_t *out, int max)
+{
+    static const struct { int ago, cam, type, dur, rec, log; const char *snap; } E[] = {
+        { 60, 1, 2, 4000, 1, 0, "ch01_20261126-143105-000_human.jpg" }, { 300, 1, 1, 12000, 1, 0, "" },
+        { 900, 2, 4, 3000, 1, 0, "ch02_20261126-141705-000_vehicle.jpg" }, { 1500, 1, 5, 0, 1, 0, "" },
+        { 2400, 2, 1, 8000, 0, 0, "" }, { 3300, 1, 6, 6000, 1, 0, "" }, { 4000, 2, 2, 2000, 1, 0, "" },
+        { 5000, 1, 7, 0, 0, 1, "" }, { 7000, 2, 4, 5000, 1, 0, "" },
+    };
+    int n = 0;
+    for (size_t i = 0; i < sizeof E / sizeof E[0]; ++i) {
+        long long t = (long long)g_now - E[i].ago;
+        if (t < from || t >= to || (cams && !(cams & (1u << (E[i].cam - 1)))) || (types && !(types & (1u << E[i].type))))
+            continue;
+        if (n < max) {
+            ui_ai_event_t *o = &out[n];
+            memset(o, 0, sizeof *o);
+            o->time = t;
+            o->dur_ms = (unsigned)E[i].dur;
+            o->cam = E[i].cam;
+            o->type = E[i].type;
+            o->recorded = E[i].rec;
+            o->from_log = E[i].log;
+            snprintf(o->snapshot, sizeof o->snapshot, "%s", E[i].snap);
+            if (i == 0) {                       /* the person: the camera sent its pictures */
+                o->img = 20261126000001ull;
+                o->img_pics = UI_AI_PIC_FULL | UI_AI_PIC_TARGET;
+            }
+        }
+        ++n;
+    }
+    return n;
+}
+
+/* Licence plates of the fake day, as cameras wrote them (Cyrillic, one
+ * Latin), matched and drawn as the bridge does (plate_match, plate_latin). */
+static int fake_ai_plates(unsigned cams, const char *match, long long from, long long to, ui_ai_plate_t *out, int max)
+{
+    static const struct { int ago, cam; const char *text, *cc; int conf, rec; const char *snap; } P[] = {
+        { 120, 2, "\xd0\x90" "123" "\xd0\x92\xd0\xa1" " 77", "RU", 94, 1, "ch02_20261126-143005-000_plate.jpg" },
+        { 700, 1, "\xd0\x9a" "777" "\xd0\x9e\xd0\x9e" " 99", "RU", 88, 1, "" },
+        { 1300, 2, "A123BC 750", "", -1, 0, "" },
+        { 2000, 2, "\xd0\x95" "001" "\xd0\x9a\xd0\xa5" " 197", "RU", 90, 1, "ch02_20261126-135845-000_plate.jpg" },
+        { 3600, 1, "\xd0\x9c" "456" "\xd0\xa0\xd0\xa2" " 50", "RU", 79, 1, "" },
+        { 5400, 2, "\xd0\xa2" "321" "\xd0\xa3\xd0\xa5" " 777", "RU", 97, 1, "" },
+    };
+    int n = 0;
+    for (size_t i = 0; i < sizeof P / sizeof P[0]; ++i) {
+        long long t = (long long)g_now - P[i].ago;
+        if (t < from || t >= to || (cams && !(cams & (1u << (P[i].cam - 1)))) || !plate_match(P[i].text, match))
+            continue;
+        if (n < max) {
+            ui_ai_plate_t *o = &out[n];
+            memset(o, 0, sizeof *o);
+            o->time = t;
+            o->cam = P[i].cam;
+            plate_latin(P[i].text, o->plate, sizeof o->plate);
+            snprintf(o->country, sizeof o->country, "%s", P[i].cc);
+            o->conf = P[i].conf;
+            o->recorded = P[i].rec;
+            snprintf(o->snapshot, sizeof o->snapshot, "%s", P[i].snap);
+            if (i == 0) {                       /* the car and its plate, as the camera sent them */
+                o->img = 20261126000002ull;
+                o->img_pics = UI_AI_PIC_FULL | UI_AI_PIC_TARGET;
+            }
+        }
+        ++n;
+    }
+    return n;
+}
+
+static int fake_ai_stats(unsigned cams, long long from, long long to, int bucket_s, ui_ai_stats_t *st)
+{
+    memset(st, 0, sizeof *st);
+    st->bucket_s = bucket_s;
+    int n = (int)((to - from + bucket_s - 1) / bucket_s);
+    if (n > UI_AI_BUCKETS) n = UI_AI_BUCKETS;
+    st->n_buckets = n;
+    for (int b = 0; b <= n; ++b) st->start[b] = from + (long long)b * bucket_s;
+    for (int b = 0; b < n; ++b) {
+        for (int cam = 1; cam <= 2; ++cam) {
+            if (cams && !(cams & (1u << (cam - 1)))) continue;
+            unsigned m = (unsigned)((b * 7 + cam * 3) % 11), p = (unsigned)((b * 5 + cam) % 6), v = (unsigned)(b % 4),
+                     l = (unsigned)(b % 3 == 0);
+            st->by_bucket[b][1] += m;
+            st->by_bucket[b][2] += p;
+            st->by_bucket[b][4] += v;
+            st->by_bucket[b][5] += l;
+            st->by_cam[cam][1] += m;
+            st->by_cam[cam][2] += p;
+            st->by_cam[cam][4] += v;
+            st->by_cam[cam][5] += l;
+        }
+    }
+    for (int cam = 1; cam <= 16; ++cam)
+        for (int t = 0; t < UI_BAK_EV_TYPES; ++t) {
+            st->total[t] += st->by_cam[cam][t];
+            st->events += st->by_cam[cam][t];
+        }
+    return 0;
+}
+
+static void fake_play(int ch, long long t)
+{
+    g_play_ch = ch;
+    g_play_t = t;
+}
+
+/* The real AI bridge, its detection over a fake camera; search and counts faked. */
+static void fake_ai(ui_model_t *m)
+{
+    fd_reset();
+    det_set_ops_for_tests(&k_fdet);
+    static vigil_config_t c;
+    config_get(&c);
+    det_camera_t cams[DET_CH_MAX];
+    memset(cams, 0, sizeof cams);
+    int n = c.n_cameras < DET_CH_MAX ? c.n_cameras : DET_CH_MAX;
+    for (int i = 0; i < n; ++i) {
+        snprintf(cams[i].url, sizeof cams[i].url, "%s", c.cameras[i].url);
+        snprintf(cams[i].events, sizeof cams[i].events, "%s", c.cameras[i].events);
+        cams[i].enabled = c.cameras[i].enabled;
+    }
+    det_apply(cams, n);
+    ui_ai_set_jpeg(fake_jpeg);
+    g_fai = *ui_ai_model();
+    g_fai.picture = fake_ai_picture;
+    g_fai.search = fake_ai_search;
+    g_fai.plates = fake_ai_plates;
+    g_fai.stats = fake_ai_stats;
+    g_fai.image = fake_ai_image;
+    m->ai = &g_fai;
+}
+
+/* Wait (the fake clock and the workers' real time) for `text` on screen. */
+static int wait_text(const char *text, int ms)
+{
+    for (int t = 0; t < ms; t += 50) {
+        if (find(text, 1)) return 1;
+        run(25);
+        struct timespec ts = { 0, 25 * 1000000L };
+        nanosleep(&ts, NULL);
+    }
+    return find(text, 1) != NULL;
+}
+
+/* A point of the picture (0..10000) on the screen. */
+static void pic_xy(int px, int py, int *x, int *y)
+{
+    lv_area_t a;
+    if (ui_ai_picture_area(&a) < 0) {
+        *x = *y = 0;
+        return;
+    }
+    *x = a.x1 + (int)((long)px * (lv_area_get_width(&a) - 1) / 10000);
+    *y = a.y1 + (int)((long)py * (lv_area_get_height(&a) - 1) / 10000);
+}
+
+static void pic_drag(int x0, int y0, int x1, int y1)
+{
+    int x, y;
+    pic_xy(x0, y0, &x, &y);
+    move_to(x, y);
+    ev(EV_KEY, BTN_LEFT, 1);
+    ev(EV_SYN, SYN_REPORT, 0);
+    run(40);
+    for (int k = 1; k <= 6; ++k) {
+        pic_xy(x0 + (x1 - x0) * k / 6, y0 + (y1 - y0) * k / 6, &x, &y);
+        move_to(x, y);
+    }
+    ev(EV_KEY, BTN_LEFT, 0);
+    ev(EV_SYN, SYN_REPORT, 0);
+    run(60);
+}
+
+static void pic_click(int px, int py)
+{
+    int x, y;
+    pic_xy(px, py, &x, &y);
+    click_at(x, y);
+}
+
+/* Save, yes, and wait for the camera's answer. */
+static int ai_save_wait(const char *expect)
+{
+    click_btn(TR(S_SAVE));
+    run(100);
+    if (!find("Write these detection settings to", 1)) return 0;
+    click_btn("Write to the camera");
+    return wait_text(expect, 3000);
+}
+
+static void test_ai_pages(void)
+{
+    /* The decoder: a 4:2:0 JPEG made small, every pixel set; 4:4:0 refused. */
+    FILE *jf = fopen(VIGIL_TEST_DATA "/snapshot_640x360_420.jpg", "rb");
+    static unsigned char jb[65536];
+    size_t jn = jf ? fread(jb, 1, sizeof jb, jf) : 0;
+    if (jf) fclose(jf);
+    uint32_t *jp = NULL;
+    int jw = 0, jh = 0, holes = 0;
+    CHECK(jpeg_dec_xrgb(jb, jn, 96, 54, &jp, &jw, &jh) == 0 && jw == 96 && jh == 54, "a thumbnail 96x54");
+    for (int i = 0; jp && i < jw * jh; ++i) holes += !(jp[i] >> 24);
+    CHECK(jp && !holes && (jp[3 * jw + 75] & 0xFF0000) > 0xC00000 && (jp[3 * jw + 75] & 0xFF) < 0x40,
+          "every pixel set, the right red bar red (%06x)", jp ? (unsigned)(jp[3 * jw + 75] & 0xFFFFFF) : 0);
+    free(jp);
+    jf = fopen(VIGIL_TEST_DATA "/snapshot_640x360.jpg", "rb");
+    jn = jf ? fread(jb, 1, sizeof jb, jf) : 0;
+    if (jf) fclose(jf);
+    CHECK(jpeg_dec_xrgb(jb, jn, 96, 54, &jp, &jw, &jh) < 0, "4:4:0: not taken");
+
+    while (ui_page_top()) button(BTN_RIGHT);
+    run(VG_DURATION_TOAST);
+    fd_reset();
+    move_to(W / 2, H - 1);
+    run(300);
+    click_text("Main menu");
+    click_text("AI");
+    CHECK(ui_page_top() && find("Detection", 0) && find("Event search", 0) && find("Statistics", 0),
+          "AI: Detection, Event search, Statistics");
+    CHECK(wait_text("Read from the camera over ONVIF", 3000), "Gate's detection read (ONVIF: an RTSP camera)");
+    CHECK(wait_text("Drag across the cells", 500) && find("Motion area", 0) && find("Lines", 0) && find("Fields", 0),
+          "the motion area, lines and fields can be drawn");
+    CHECK(find("Not supported by this camera", 0) && find("Faces", 0), "faces: not supported by this camera");
+    lv_area_t pa;
+    /* The box is 576x324 at 100 %, larger at a smaller UI size (the room
+     * the kinds' column leaves); the 640x360 picture is never enlarged. */
+    int pw = 0, ph = 0;
+    CHECK(ui_ai_picture_area(&pa) == 0 && (pw = lv_area_get_width(&pa)) >= 576 &&
+              (ph = lv_area_get_height(&pa)) >= 324 && pw <= 640 && pw * 9 == ph * 16,
+          "the camera's 640x360 picture in a 16:9 box of at least 576x324 (%dx%d)", pw, ph);
+    /* The picture is the camera's: the test card's right red bar, at the top. */
+    run(100);
+    lv_refr_now(NULL);
+    uint32_t px = g_fb[(pa.y1 + 18 * ph / 324) * W + pa.x1 + 450 * pw / 576];
+    CHECK(((px >> 16) & 0xFF) > 160 && ((px >> 8) & 0xFF) < 120, "the picture's red bar is red (%06x)",
+          (unsigned)(px & 0xFFFFFF));
+    CHECK(g_fake_jpeg_nvr > 0, "the camera's 4:4:0 JPEG could not be decoded: the decoder's picture instead");
+    shot("ai_detection");
+
+    /* The motion area: none, then a stroke across the top row's first cells. */
+    click_btn("None");
+    pic_drag(100, 200, 2600, 200);              /* columns 0..5 of row 0 */
+    CHECK(btn(TR(S_SAVE)) != NULL, "edits: Save is there");
+    /* A line: new, dragged across the middle; its direction turned. */
+    click_btn("Lines");
+    click_btn("New line");
+    pic_drag(1000, 5000, 9000, 5000);
+    click_btn("Both ways");                     /* the new line is picked: A to B */
+    CHECK(find("A to B", 1), "the new line's direction: A to B");
+    /* A field: four corners, the first again closes it. */
+    click_btn("Fields");
+    click_btn("New field");
+    pic_click(2000, 2000);
+    pic_click(5000, 2000);
+    pic_click(5000, 4500);
+    pic_click(2000, 4500);
+    pic_click(2000, 2000);
+    shot("ai_shapes");
+    int writes = g_fd_writes;
+    CHECK(ai_save_wait("Written to CAM1 and read back"), "Save, yes: written and read back");
+    CHECK(g_fd_writes == writes + 1, "one write");
+    CHECK(g_fd_last.grid[0] == 0x3F && g_fd_last.grid[6] == 0 && g_fd_last.sens[0] == 60,
+          "the cells: the stroke only (%#x)", (unsigned)g_fd_last.grid[0]);
+    CHECK(g_fd_last.n_lines == 2 && g_fd_last.lines[1].dir == DET_DIR_AB && abs(g_fd_last.lines[1].a.y - 5000) < 80 &&
+              abs(g_fd_last.lines[1].a.x - 1000) < 80 && abs(g_fd_last.lines[1].b.x - 9000) < 80,
+          "the line: (%d,%d)-(%d,%d)", g_fd_last.lines[1].a.x, g_fd_last.lines[1].a.y, g_fd_last.lines[1].b.x,
+          g_fd_last.lines[1].b.y);
+    CHECK(g_fd_last.n_fields == 1 && g_fd_last.fields[0].n == 4 && abs(g_fd_last.fields[0].p[2].x - 5000) < 80 &&
+              (g_fd_last.enabled & CH_EV_INTRUSION), "the field: four corners, intrusion on");
+    CHECK(!btn(TR(S_SAVE)) || !lv_obj_has_flag(btn(TR(S_SAVE)), LV_OBJ_FLAG_HIDDEN), "the page stays");
+
+    /* A sensitivity and a kind switched; Cancel takes them back. */
+    lv_obj_t *sw = switch_in_row("Vehicles");
+    set_switch(sw, 1);
+    click_btn(TR(S_CANCEL));
+    run(100);
+    CHECK(sw = switch_in_row("Vehicles"), "Vehicles' switch");
+    CHECK(sw && !lv_obj_has_state(sw, LV_STATE_CHECKED), "Cancel: vehicles off again");
+
+    /* A camera that says OK and keeps its own: said so. */
+    g_fd_stubborn = 1;
+    click_btn("Motion area");
+    click_btn("All");
+    CHECK(ai_save_wait("reads back otherwise"), "a camera that keeps its own: the toast says so");
+    CHECK(find("The camera reads back otherwise: motion grid", 1), "and the page too");
+    shot("ai_mismatch");
+    g_fd_stubborn = 0;
+
+    /* Another camera: Yard (NETIP, no Detect configuration). */
+    lv_obj_t *cam = dd_near("Camera");
+    CHECK(cam && lv_dropdown_get_option_count(cam) == 3, "Gate, Yard and CAM 3 (%u)", cam ? lv_dropdown_get_option_count(cam) : 0);
+    if (cam) {
+        lv_dropdown_set_selected(cam, 1);
+        lv_obj_send_event(cam, LV_EVENT_VALUE_CHANGED, NULL);
+    }
+    CHECK(wait_text("no detection settings vigil can set", 3000), "Yard: none, why");
+    CHECK(!find("Motion area", 0), "nothing to draw");
+
+    /* Event search: today's nine, seven a page, the pictures. */
+    nav_to("Event search");
+    CHECK(find("Choose cameras, kinds and a time", 1), "nothing searched yet");
+    click_btn(TR(S_SEARCH));
+    CHECK(find("9 events", 0) && find("1 / 2", 0), "nine events, two pages");
+    CHECK(find("Person", 1) && find("Vehicle", 1) && find("Line crossed", 1), "their kinds");
+    /* The pictures come from the bridge's worker, in real time. */
+    for (int t = 0; t < 60; ++t) {
+        run(50);
+        struct timespec ts = { 0, 20 * 1000000L };
+        nanosleep(&ts, NULL);
+    }
+    lv_obj_t *thumb = NULL;
+    for (lv_obj_t *o = find("Person", 1); o && !thumb; o = lv_obj_get_parent(o))
+        thumb = lv_obj_get_child_count(o) && lv_obj_check_type(o, &lv_button_class) ? first_of(o, &lv_image_class) : NULL;
+    CHECK(thumb && lv_image_get_src(thumb), "the person's event has its picture");
+    {
+        const lv_image_dsc_t *d = thumb ? lv_image_get_src(thumb) : NULL;
+        CHECK(d && d->header.h == 54 && d->header.w < 30, "it is the crop the camera sent (%ux%u), not the snapshot",
+              d ? d->header.w : 0, d ? d->header.h : 0);
+    }
+    shot("ai_search");
+    /* Its picture, larger: the frame with the person's box, the crop, what
+     * the camera said; Close. */
+    if (thumb) click_obj(lv_obj_get_parent(thumb));
+    CHECK(ui_ai_viewer_open() && wait_text("HumanDetection", 1000) && find("person-7", 0) && find("88 %", 0),
+          "the viewer: the detection's fields");
+    for (int t = 0; t < 40; ++t) {
+        run(50);
+        struct timespec ts = { 0, 20 * 1000000L };
+        nanosleep(&ts, NULL);
+    }
+    shot("ai_view_person");
+    click_btn("Close");
+    CHECK(!ui_ai_viewer_open(), "Close closes it");
+    g_fai.play = NULL;                          /* a build without the playback screen */
+    click_btn("Play");
+    CHECK(find("Playback is not available yet", 1), "Play: no playback screen yet, said so");
+    button(BTN_RIGHT);
+    g_fai.play = fake_play;
+    click_btn("Play");
+    CHECK(g_play_ch == 0 && g_play_t == (long long)g_now - 60 - 5, "Play: CAM1 from 5 s before (%lld)",
+          g_play_t - (long long)g_now);
+    g_fai.play = NULL;
+    click_btn("Back up");
+    run(100);
+    CHECK(g_fb_last.n >= 1 && g_fb_last.rows[0].cam == 1 &&
+              g_fb_last.rows[0].from_us >= FB_US(g_now - 60 - 5) && g_fb_last.rows[0].to_us <= FB_US(g_now - 60 + 4 + 10),
+          "Back up: CAM1 around the event (%d)", g_fb_last.n);
+    /* Filters: Vehicles of Yard only. */
+    click_btn("Vehicles");
+    lv_obj_t *yard = btn("Yard");
+    if (yard) click_obj(yard);
+    click_btn(TR(S_SEARCH));
+    CHECK(find("2 events", 0), "Yard's vehicles: two");
+    click_btn("All");
+    click_btn("All");
+    /* Licence plates: every one of today, then by part of a plate typed in
+     * Latin letters, which finds the Cyrillic ones; Play and Back up. */
+    nav_to("Licence plates");
+    CHECK(find("Type a plate or part of it", 1), "plates: nothing searched yet");
+    click_btn(TR(S_SEARCH));
+    CHECK(find("6 plates", 0) && find("T321YX 777", 1), "plates: six, on one page");
+    for (int t = 0; t < 60; ++t) {
+        run(50);
+        struct timespec ts = { 0, 20 * 1000000L };
+        nanosleep(&ts, NULL);
+    }
+    thumb = NULL;
+    for (lv_obj_t *o = find("A123BC 77", 1); o && !thumb; o = lv_obj_get_parent(o))
+        thumb = lv_obj_get_child_count(o) && lv_obj_check_type(o, &lv_button_class) ? first_of(o, &lv_image_class) : NULL;
+    CHECK(thumb && lv_image_get_src(thumb), "plates: A123BC 77 has its picture");
+    {
+        lv_obj_t *row = thumb ? lv_obj_get_parent(lv_obj_get_parent(thumb)) : NULL;
+        lv_obj_t *second = row && lv_obj_get_child_count(row) > 1 ? first_of(lv_obj_get_child(row, 1), &lv_image_class) : NULL;
+        const lv_image_dsc_t *car = thumb ? lv_image_get_src(thumb) : NULL;
+        const lv_image_dsc_t *pl = second ? lv_image_get_src(second) : NULL;
+        CHECK(car && pl && car->header.w == 96 && pl->header.w == 96 && pl->header.h < 30,
+              "plates: the car and its plate side by side (%ux%u, %ux%u)", car ? car->header.w : 0,
+              car ? car->header.h : 0, pl ? pl->header.w : 0, pl ? pl->header.h : 0);
+    }
+    shot("ai_plates");
+    if (thumb) click_obj(lv_obj_get_parent(thumb));
+    CHECK(ui_ai_viewer_open() && wait_text("track-0001", 1000) && find("blue", 0) && find("94 %", 0),
+          "plates: the viewer with the plate's colour and confidence");
+    for (int t = 0; t < 40; ++t) {
+        run(50);
+        struct timespec ts = { 0, 20 * 1000000L };
+        nanosleep(&ts, NULL);
+    }
+    shot("ai_view_plate");
+    button(BTN_RIGHT);
+    CHECK(!ui_ai_viewer_open(), "plates: the right button closes the viewer");
+    lv_textarea_set_text(textarea(0), "a123 ");
+    click_btn(TR(S_SEARCH));
+    CHECK(find("2 plates", 0) && find("A123BC 77", 1) && find("A123BC 750", 1) && !find("K777OO 99", 0),
+          "plates: \"a123\" finds the Cyrillic and the Latin one");
+    for (int t = 0; t < 40; ++t) {
+        run(50);
+        struct timespec ts = { 0, 20 * 1000000L };
+        nanosleep(&ts, NULL);
+    }
+    shot("ai_plates_match");
+    g_fai.play = fake_play;
+    click_btn("Play");
+    CHECK(g_play_ch == 1 && g_play_t == (long long)g_now - 120 - 5, "plates: Play CAM2 from 5 s before (%lld)",
+          g_play_t - (long long)g_now);
+    g_fai.play = NULL;
+    click_btn("Back up");
+    run(100);
+    CHECK(g_fb_last.n >= 1 && g_fb_last.rows[0].cam == 2 && g_fb_last.rows[0].from_us >= FB_US(g_now - 120 - 5) &&
+              g_fb_last.rows[0].to_us <= FB_US(g_now - 120 + 1 + 10),
+          "plates: Back up CAM2 around the plate (%d)", g_fb_last.n);
+    lv_textarea_set_text(textarea(0), "\xd0\xa5" "999");                   /* Х999: none */
+    click_btn(TR(S_SEARCH));
+    CHECK(find("No such plate in that time.", 1), "plates: none, said");
+    lv_textarea_set_text(textarea(0), "");
+    /* Statistics. */
+    run(VG_DURATION_TOAST + 500);
+    nav_to("Statistics");
+    CHECK(find("People", 0) && find("Vehicles", 0) && find("Lines and fields", 0) && find("CAM1", 0) && find("CAM2", 0),
+          "counts: tiles, legend, a row per camera");
+    shot("ai_stats");
+    for (int i = 0; i < 6 && ui_page_top(); ++i) button(BTN_RIGHT);
+    if (ui_popup_is_open()) click_text("Discard");
+    for (int i = 0; i < 6 && ui_page_top(); ++i) button(BTN_RIGHT);
+    run(200);
+}
+
 int main(int argc, char **argv)
 {
     if (argc > 2 && !strcmp(argv[1], "--shots")) {
         g_out = argv[2];
         g_shots = 1;
+        for (int i = 3; i < argc; ++i) {
+            if (!strcmp(argv[i], "--scale") && i + 1 < argc) g_scale_opt = atoi(argv[++i]);
+            else if (!strcmp(argv[i], "--lint")) g_lint = 1;
+        }
         mkdir(g_out, 0755);                     /* may be there */
         setenv("TZ", "UTC", 1);
         tzset();
@@ -4663,17 +11311,19 @@ int main(int argc, char **argv)
     setenv("TZ", "UTC", 1);
     tzset();
     test_layout_math();
+    test_zoom_math();
+    test_cam_url();
 
     /* More channels than the test platform has: each in a process of its
      * own, since LVGL and the UI are set up once per process. */
-    static const int k_more[] = { 16, 64 };
+    static const struct { int ch, restart; } k_more[] = { { 16, 0 }, { 16, 1 }, { 64, 0 } };
     for (size_t i = 0; i < sizeof k_more / sizeof k_more[0]; ++i) {
         fflush(NULL);
         pid_t pid = fork();
-        if (pid == 0) _exit(run_split(k_more[i]));
+        if (pid == 0) _exit(run_split(k_more[i].ch, k_more[i].restart));
         int st = 0;
         CHECK(pid > 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0,
-              "the %d-channel run", k_more[i]);
+              "the %d-channel run%s", k_more[i].ch, k_more[i].restart ? ", restarted" : "");
     }
 
     char path[512];
@@ -4699,18 +11349,24 @@ int main(int argc, char **argv)
     lv_display_set_flush_cb(disp, flush_cb);
 
     if (ui_bridge_init(&g_model) < 0) return 1;
+    test_status_sampler();
     g_model.chan_status = fake_status;
     g_model.next_event = fake_event;
+    g_model.snapshot = fake_snapshot;
+    g_model.snapshot_result = fake_snapshot_result;
     g_model.show_tiles = fake_tiles;
     g_model.now = fake_now;
     g_model.system_info = fake_info;
+    g_model.status = fake_stat;
     fake_discovery(&g_model);
     fake_mgmt(&g_model);
+    fake_ptz(&g_model);
+    fake_ai(&g_model);
     ui_app_create(&g_model);
 
     if (pipe(g_mouse) < 0) return 1;
     fcntl(g_mouse[0], F_SETFL, O_NONBLOCK);
-    static const input_hooks_t hooks = { ui_app_back, ui_app_key, ui_app_keyboards, ui_app_wheel };
+    static const input_hooks_t hooks = { ui_app_back, ui_app_key, ui_app_keyboards, ui_app_wheel, ui_app_key_up };
     lv_indev_t *ptr = input_evdev_create(disp, &hooks, 0);
     ui_app_set_pointer(ptr);
     ui_app_set_keypad(input_evdev_keypad());
@@ -4720,27 +11376,50 @@ int main(int argc, char **argv)
     test_live();
     test_navbar();
     test_context_and_full_screen();
+    test_bell();
+    test_snapshot_menu();
+    test_submenu_hover();
     test_menu_and_settings();
     test_cameras();
+    test_channels_bandwidth();
+    test_channels_diag();
+    test_link_ping_local();
     test_channels_discovery();
     test_channels_scroll();
     test_channels_manual();
     test_system();
+    test_upgrade();
+    test_logs_page();
+    test_backup_pages();
     test_same_redacted_urls();
+    test_channel_edit();
     test_stale_and_cancel();
     test_two_mice(ptr);
     test_keyboard_live();
+    test_snapshot_keys();
     test_keyboard_settings();
     test_keyboard_dropdown();
+    test_ptz();
     test_keyboard_plug();
     test_empty_slot();
     test_session();
     test_network_pages();
+    test_network_aliases();
     test_storage_pages();
+    test_backup_page();
     test_system_pages();
     test_account_pages();
     test_display_pages();
+    test_camera_event_icons();
+    test_audio_selection();
+    test_talk_chip();
+    test_zoom_live();
+    test_clock_digits();
+    test_alarm_pages();
+    test_ai_pages();
     test_cursor_plane(disp);
+    test_playback_page();
+    test_ui_scale();
 
     lv_mem_monitor_t mon;
     lv_mem_monitor(&mon);

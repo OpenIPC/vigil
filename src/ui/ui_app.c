@@ -10,6 +10,7 @@
 
 #include "ui_app.h"
 #include "ui_i18n.h"
+#include "ui_play.h"
 #include "ui_theme.h"
 
 #define REFRESH_MS  250
@@ -33,13 +34,32 @@ static lv_obj_t   *g_popup;         /* the full-screen catcher; the panel is its
 static lv_group_t *g_popup_group;
 static lv_obj_t   *g_popup_panel, *g_sub, *g_sub_item;
 static int         g_help;          /* the popup is the help */
+#define SUB_OPENERS 4
+static struct {
+    lv_obj_t *item;
+    void    (*open)(lv_obj_t *item);
+} g_opener[SUB_OPENERS];            /* the popup's items with a submenu */
+static int         g_n_openers;
+static lv_timer_t *g_hover_timer;   /* paused, or acting for g_hover_item */
+static lv_obj_t   *g_hover_item;
 static lv_obj_t   *g_toast;
 static lv_timer_t *g_toast_timer;
 
 const ui_model_t *ui_model(void) { return g_model; }
 lv_subject_t *ui_subject_channel(int ch) { return &g_subj_ch[ch]; }
 const ui_chan_t *ui_channel(int ch) { return &g_status[ch]; }
-void ui_app_set_pointer(lv_indev_t *indev) { g_pointer = indev; }
+static void hover_cb(lv_event_t *e);
+static void scale_sync(void);
+static void scale_read(void);
+
+void ui_app_set_pointer(lv_indev_t *indev)
+{
+    if (indev == g_pointer) return;
+    g_pointer = indev;
+    /* On the indev, not on each item: every pointer (a USB mouse, the zero
+     * channel's) reaches LVGL through it. */
+    if (indev) lv_indev_add_event_cb(indev, hover_cb, LV_EVENT_HOVER_OVER, NULL);
+}
 int ui_keyboard_in_use(void) { return g_kbd_used; }
 
 /* Over the live view, a panel's rounded corners would blend with the
@@ -55,7 +75,7 @@ static lv_group_t *focus_group(void)
 {
     if (g_popup) return g_popup_group;
     ui_page_t *p = ui_page_top();
-    return p ? p->group : ui_live_group();
+    return p ? p->group : ui_ptz_is_open() ? ui_ptz_group() : ui_live_group();
 }
 
 /* The keypad works on the topmost thing: a popup, the page, the live view. */
@@ -120,12 +140,16 @@ void ui_inert(lv_obj_t *o)
     lv_obj_remove_flag(o, LV_OBJ_FLAG_CLICK_FOCUSABLE);
 }
 
-#define WHEEL_PX 72                 /* a notch: two table rows */
+#define WHEEL_PX UI_PX(72)          /* a notch: two table rows */
 
 void ui_app_wheel(int steps)
 {
+    if (ui_fwup_blocking()) return;
     lv_point_t p;
     if (!steps || !ui_pointer(&p)) return;
+    if (!g_popup && !ui_page_top() && ui_ptz_wheel(steps)) return;
+    if (!g_popup && ui_play_wheel(steps)) return;
+    if (!g_popup && !ui_page_top() && ui_live_wheel(steps)) return;
     /* A popup on the top layer covers the screen: only it scrolls. */
     lv_obj_t *o = lv_indev_search_obj(lv_layer_top(), &p);
     if (!o || o == lv_layer_top()) o = lv_indev_search_obj(lv_screen_active(), &p);
@@ -151,6 +175,8 @@ void ui_chan_title(int ch, char *buf, size_t cap)
     else
         snprintf(buf, cap, "CAM %d", ch + 1);
 }
+
+void ui_chan_ref(int ch, char *buf, size_t cap) { snprintf(buf, cap, "CAM%d", ch + 1); }
 
 /* ---- snapshots ------------------------------------------------------------------ */
 
@@ -223,6 +249,16 @@ void ui_app_refresh(void)
     }
     ui_event_t ev;
     while (g_model->next_event && g_model->next_event(&ev)) ui_live_event(&ev);
+    if (g_model->alarms) {
+        static unsigned alarm_gen;
+        ui_alarm_note_t an;
+        while (g_model->alarms->next_note(&an)) ui_live_alarm(&an);
+        unsigned g = g_model->alarms->gen();
+        if (g != alarm_gen) {
+            alarm_gen = g;
+            ui_bell_sync();
+        }
+    }
     if (g_model->config_generation) {
         int gen = (int)g_model->config_generation();
         if (gen != lv_subject_get_int(&ui_subj_config)) lv_subject_set_int(&ui_subj_config, gen);
@@ -230,7 +266,11 @@ void ui_app_refresh(void)
     char clk[48];
     clock_text(clk, sizeof clk);
     if (strcmp(clk, lv_subject_get_string(&ui_subj_clock))) lv_subject_copy_string(&ui_subj_clock, clk);
+    ui_fwup_tick();
+    scale_sync();
 }
+
+void ui_app_flush(void) { ui_live_flush(); }
 
 static void refresh_cb(lv_timer_t *t)
 {
@@ -239,6 +279,8 @@ static void refresh_cb(lv_timer_t *t)
 }
 
 /* ---- popups ------------------------------------------------------------------------ */
+
+static void hover_timer_cb(lv_timer_t *t);
 
 static void popup_outside_cb(lv_event_t *e)
 {
@@ -262,7 +304,7 @@ lv_obj_t *ui_popup_open(const lv_point_t *at, int w)
     lv_obj_add_style(panel, &ui_st_panel, 0);
     lv_obj_set_style_pad_all(panel, VG_SPACE_SM, 0);
     lv_obj_set_style_pad_row(panel, VG_SPACE_XS, 0);
-    lv_obj_set_width(panel, w);
+    lv_obj_set_width(panel, UI_PX(w));
     lv_obj_set_height(panel, LV_SIZE_CONTENT);
     lv_obj_set_layout(panel, LV_LAYOUT_FLEX);
     lv_obj_set_flex_flow(panel, LV_FLEX_FLOW_COLUMN);
@@ -272,9 +314,18 @@ lv_obj_t *ui_popup_open(const lv_point_t *at, int w)
     g_popup_panel = panel;
     over_video(panel);
     g_popup_group = lv_group_create();
+    g_hover_timer = lv_timer_create(hover_timer_cb, VG_DURATION_SUBMENU_OPEN, NULL);
+    lv_timer_pause(g_hover_timer);
     focus_sync();
     return panel;
 }
+
+void ui_popup_modal(void)
+{
+    if (g_popup) lv_obj_remove_event_cb(g_popup, popup_outside_cb);
+}
+
+lv_group_t *ui_popup_group(void) { return g_popup ? g_popup_group : NULL; }
 
 void ui_popup_focus_add(lv_obj_t *o)
 {
@@ -322,7 +373,7 @@ lv_obj_t *ui_popup_sub(lv_obj_t *item, int w)
     lv_obj_set_style_pad_all(g_sub, VG_SPACE_SM, 0);
     lv_obj_set_style_pad_row(g_sub, VG_SPACE_XS, 0);
     lv_obj_set_style_border_color(g_sub, UI_C(ACCENT), 0);
-    lv_obj_set_width(g_sub, w);
+    lv_obj_set_width(g_sub, UI_PX(w));
     lv_obj_set_height(g_sub, LV_SIZE_CONTENT);
     lv_obj_set_layout(g_sub, LV_LAYOUT_FLEX);
     lv_obj_set_flex_flow(g_sub, LV_FLEX_FLOW_COLUMN);
@@ -378,6 +429,100 @@ void ui_popup_sub_close(void)
 
 int ui_popup_sub_is_open(void) { return g_sub != NULL; }
 
+/* ---- submenus under the pointer ---------------------------------------------------------- */
+
+static void (*opener_of(lv_obj_t *item))(lv_obj_t *)
+{
+    for (int i = 0; i < g_n_openers; ++i)
+        if (g_opener[i].item == item) return g_opener[i].open;
+    return NULL;
+}
+
+static int sub_open_on(lv_obj_t *item) { return g_sub && g_sub_item == item; }
+
+static void hover_cancel(void)
+{
+    g_hover_item = NULL;
+    if (g_hover_timer) lv_timer_pause(g_hover_timer);
+}
+
+static void hover_start(lv_obj_t *item, uint32_t ms)
+{
+    g_hover_item = item;
+    lv_timer_set_period(g_hover_timer, ms);
+    lv_timer_reset(g_hover_timer);
+    lv_timer_resume(g_hover_timer);
+}
+
+static void sub_open_now(lv_obj_t *item)
+{
+    void (*open)(lv_obj_t *) = opener_of(item);
+    hover_cancel();
+    if (open && !sub_open_on(item)) open(item);
+}
+
+/* The pointer rested on g_hover_item: its submenu, or none. */
+static void hover_timer_cb(lv_timer_t *t)
+{
+    lv_obj_t *item = g_hover_item;
+    lv_timer_pause(t);
+    g_hover_item = NULL;
+    if (opener_of(item)) sub_open_now(item);
+    else ui_popup_sub_close();
+}
+
+static int inside(lv_obj_t *o, lv_obj_t *anc)
+{
+    for (; o; o = lv_obj_get_parent(o))
+        if (o == anc) return 1;
+    return 0;
+}
+
+/* LVGL's HOVER_OVER for the object now under the pointer (it comes only
+ * while no button is down, when the pointer moves to another object). */
+static void hover_cb(lv_event_t *e)
+{
+    lv_obj_t *o = lv_event_get_param(e);
+    if (!g_popup || !g_n_openers) return;
+    if (g_sub && inside(o, g_sub)) {        /* reached the submenu: it stays */
+        hover_cancel();
+        return;
+    }
+    lv_obj_t *item = o;
+    while (item && lv_obj_get_parent(item) != g_popup_panel) item = lv_obj_get_parent(item);
+    if (!item) {
+        /* Between two items (the panel's own padding): what is pending
+         * goes on. Outside both menus: nothing changes. */
+        if (o != g_popup_panel) hover_cancel();
+        return;
+    }
+    if (item == g_hover_item) return;
+    if (sub_open_on(item) || (!g_sub && !opener_of(item))) {
+        hover_cancel();
+        return;
+    }
+    /* With a submenu open, the longer delay: the pointer may only be
+     * crossing this item on its way to the submenu. */
+    hover_start(item, g_sub ? VG_DURATION_SUBMENU_CLOSE : VG_DURATION_SUBMENU_OPEN);
+}
+
+static void sub_item_click_cb(lv_event_t *e) { sub_open_now(lv_event_get_current_target(e)); }
+
+static void sub_item_key_cb(lv_event_t *e)
+{
+    lv_obj_t *item = lv_event_get_current_target(e);
+    if (lv_event_get_key(e) == LV_KEY_RIGHT && !g_sub) sub_open_now(item);
+}
+
+void ui_popup_sub_item(lv_obj_t *item, void (*open)(lv_obj_t *item))
+{
+    if (!g_popup || g_n_openers >= SUB_OPENERS) return;
+    g_opener[g_n_openers].item = item;
+    g_opener[g_n_openers++].open = open;
+    lv_obj_add_event_cb(item, sub_item_click_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(item, sub_item_key_cb, LV_EVENT_KEY, NULL);
+}
+
 void ui_popup_close(void)
 {
     if (!g_popup) return;
@@ -385,6 +530,10 @@ void ui_popup_close(void)
     g_popup = NULL;
     g_popup_panel = g_sub = g_sub_item = NULL;
     g_help = 0;
+    g_n_openers = 0;
+    g_hover_item = NULL;
+    lv_timer_delete(g_hover_timer);
+    g_hover_timer = NULL;
     lv_group_delete(g_popup_group);
     g_popup_group = NULL;
     focus_sync();
@@ -394,41 +543,21 @@ int ui_popup_is_open(void) { return g_popup != NULL; }
 
 /* ---- toasts and questions ----------------------------------------------------------------- */
 
-/* Toasts from events wait their turn (a later one must not hide an
- * earlier failure); a toast for what the user just did shows at once. */
-#define TOASTS_WAITING 4
-
-typedef struct {
-    ui_toast_t kind;
-    char       key[48];
-    char       text[200];
-} toast_t;
-
-static toast_t g_waiting[TOASTS_WAITING];
-static int     g_n_waiting;
-static char    g_toast_key[48];          /* the shown toast's, "" for none or a user's */
-
-static void toast_show(ui_toast_t kind, const char *key, const char *text);
-
+/* A toast answers what the user just did, so it shows at once, in place
+ * of the one before. Small, at the bottom right above where the live
+ * view's bar comes up: the middle of the screen is the user's. */
 static void toast_done_cb(lv_timer_t *t)
 {
     (void)t;
     if (g_toast) lv_obj_delete(g_toast);
     g_toast = NULL;
     g_toast_timer = NULL;
-    g_toast_key[0] = 0;
-    if (g_n_waiting) {
-        toast_t next = g_waiting[0];
-        memmove(&g_waiting[0], &g_waiting[1], sizeof g_waiting[0] * (size_t)--g_n_waiting);
-        toast_show(next.kind, next.key, next.text);
-    }
 }
 
-static void toast_show(ui_toast_t kind, const char *key, const char *text)
+static void toast_show(ui_toast_t kind, const char *text)
 {
     if (g_toast) lv_obj_delete(g_toast);
     if (g_toast_timer) lv_timer_delete(g_toast_timer);
-    snprintf(g_toast_key, sizeof g_toast_key, "%s", key);
 
     lv_color_t c = kind == UI_TOAST_OK ? UI_C(OK) : kind == UI_TOAST_WARN ? UI_C(WARN) : UI_C(BAD);
     g_toast = lv_obj_create(lv_layer_top());
@@ -436,17 +565,17 @@ static void toast_show(ui_toast_t kind, const char *key, const char *text)
     lv_obj_add_style(g_toast, &ui_st_panel, 0);
     lv_obj_set_style_border_color(g_toast, c, 0);
     lv_obj_set_style_border_width(g_toast, 2, 0);
-    lv_obj_set_style_pad_hor(g_toast, VG_SPACE_XL, 0);
-    lv_obj_set_style_pad_ver(g_toast, VG_SPACE_MD, 0);
+    lv_obj_set_style_pad_hor(g_toast, VG_SPACE_LG, 0);
+    lv_obj_set_style_pad_ver(g_toast, VG_SPACE_SM, 0);
     lv_obj_set_size(g_toast, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-    lv_obj_set_style_max_width(g_toast, 900, 0);
+    lv_obj_set_style_max_width(g_toast, UI_PX(640), 0);
     lv_obj_remove_flag(g_toast, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_t *l = ui_label(g_toast, "", VG_FONT_MD_LV, UI_C(TEXT));
+    lv_obj_t *l = ui_label(g_toast, "", VG_FONT_SM_LV, UI_C(TEXT));
     const char *sym = kind == UI_TOAST_OK ? LV_SYMBOL_OK : LV_SYMBOL_WARNING;
     lv_label_set_text_fmt(l, "%s  %s", sym, text);
     lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
-    lv_obj_set_style_max_width(l, 850, 0);
-    lv_obj_align(g_toast, LV_ALIGN_TOP_MID, 0, VG_SIZE_PAGE_HEADER + VG_SPACE_LG);
+    lv_obj_set_style_max_width(l, UI_PX(600), 0);
+    lv_obj_align(g_toast, LV_ALIGN_BOTTOM_RIGHT, -VG_SPACE_XL, -(VG_SIZE_NAVBAR + VG_SPACE_LG));
     over_video(g_toast);
     g_toast_timer = lv_timer_create(toast_done_cb, VG_DURATION_TOAST, NULL);
     lv_timer_set_repeat_count(g_toast_timer, 1);
@@ -459,30 +588,7 @@ void ui_toast(ui_toast_t kind, const char *fmt, ...)
     va_start(ap, fmt);
     vsnprintf(text, sizeof text, fmt, ap);
     va_end(ap);
-    toast_show(kind, "", text);
-}
-
-void ui_toast_event(ui_toast_t kind, const char *key, const char *text)
-{
-    if (g_toast && !strcmp(g_toast_key, key)) {
-        toast_show(kind, key, text);                    /* the same trouble, more cameras */
-        return;
-    }
-    for (int i = 0; i < g_n_waiting; ++i)
-        if (!strcmp(g_waiting[i].key, key)) {
-            snprintf(g_waiting[i].text, sizeof g_waiting[i].text, "%s", text);
-            return;
-        }
-    if (!g_toast) {
-        toast_show(kind, key, text);
-        return;
-    }
-    if (g_n_waiting == TOASTS_WAITING)                  /* keep the newest */
-        memmove(&g_waiting[0], &g_waiting[1], sizeof g_waiting[0] * (size_t)--g_n_waiting);
-    toast_t *w = &g_waiting[g_n_waiting++];
-    w->kind = kind;
-    snprintf(w->key, sizeof w->key, "%s", key);
-    snprintf(w->text, sizeof w->text, "%s", text);
+    toast_show(kind, text);
 }
 
 typedef struct {
@@ -573,13 +679,29 @@ static const char *const k_help[][2] = {
     { "1  4  8  9  0", "Split: 1, 4, 8, 9, 16 windows" },
     { "PgUp PgDn   [ ]", "Previous, next page" },
     { "M   F2", "Main menu" },
+    { "A", "Sound from the selected camera, and off" },
+    { "S   F12", "Snapshot of the selected camera" },
     { "Menu   Shift+F10", "Context menu (Right: Split)" },
+    { "P", "PTZ of the selected camera" },
+    { "+ -   Esc", "Zoom the selected camera in, out; 1x" },
+    { NULL, "Playback" },
+    { "Left Right   Shift", "Back, on 10 s; with Shift 1 min" },
+    { "Space   + -   , .", "Pause; slower, faster; a picture back, on" },
+    { "Home End   PgUp PgDn", "The day's start, end; the day before, after" },
+    { "R   X   [ ]", "Backwards; stop; previous, next fragment" },
+    { "I O   A   S   Z", "Scissors' start, end; sound; snapshot; zoom" },
+    { NULL, "PTZ" },
+    { "Arrows   + -", "Move, zoom (while held)" },
+    { "PgUp PgDn", "Focus far, near" },
+    { "1 .. 9   0   Home", "Preset 1 to 9, 10; home position" },
+    { "Esc", "Close (the camera stops)" },
     { NULL, "Everywhere" },
     { "Tab   Shift+Tab", "Next, previous item" },
     { "Arrows", "Move; change a list or a number" },
     { "Enter   Space", "Activate; turn a switch on or off" },
     { "Enter in a text field", "Next field" },
     { "Ctrl+S", "Save the page" },
+    { "F9", "Acknowledge the alarms" },
     { "Esc", "Back, close (asks before losing changes)" },
     { "F1   ?", "This help" },
 };
@@ -601,14 +723,15 @@ void ui_help_toggle(void)
             lv_obj_set_style_pad_top(h, VG_SPACE_SM, 0);
             continue;
         }
+        if (!strcmp(k_help[i][0], "A") && !ui_model()->audio_select) continue;     /* no sound here */
         lv_obj_t *r = lv_obj_create(panel);
         ui_plain(r);
         ui_inert(r);
         lv_obj_set_size(r, LV_PCT(100), LV_SIZE_CONTENT);
         lv_obj_t *k = ui_label(r, k_help[i][0], VG_FONT_MD_LV, UI_C(TEXT));
-        lv_obj_set_width(k, 220);
+        lv_obj_set_width(k, UI_PX(220));
         lv_obj_t *v = ui_label(r, k_help[i][1], VG_FONT_MD_LV, UI_C(TEXT2));
-        lv_obj_set_pos(v, 230, 0);
+        lv_obj_set_pos(v, UI_PX(230), 0);
     }
     lv_obj_t *row = lv_obj_create(panel);
     ui_plain(row);
@@ -643,6 +766,9 @@ static void page_deleted_cb(lv_event_t *e)
 ui_page_t *ui_page_push(const char *title)
 {
     if (g_depth == STACK_MAX) return NULL;
+    /* A layout waiting to be saved, saved before a page can take the
+     * configuration's generation: its own save would find it moved. */
+    ui_live_flush();
     ui_page_t *p = calloc(1, sizeof *p);
     if (!p) return NULL;
     ui_popup_close();
@@ -685,6 +811,7 @@ ui_page_t *ui_page_push(const char *title)
     lv_obj_set_flex_align(p->actions, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(p->actions, VG_SPACE_SM, 0);
     lv_obj_t *clk = ui_label(p->header, "", VG_FONT_SM_LV, UI_C(TEXT2));
+    ui_tnum(clk);
     lv_label_bind_text(clk, &ui_subj_clock, NULL);
 
     p->body = lv_obj_create(p->scr);
@@ -707,6 +834,7 @@ ui_page_t *ui_page_push(const char *title)
 ui_page_t *ui_page_push_plain(void)
 {
     if (g_depth == STACK_MAX) return NULL;
+    ui_live_flush();                    /* as ui_page_push */
     ui_page_t *p = calloc(1, sizeof *p);
     if (!p) return NULL;
     ui_popup_close();
@@ -744,6 +872,7 @@ void ui_page_close(ui_page_t *p)
 
 void ui_app_back(void)
 {
+    if (ui_fwup_blocking()) return;     /* nothing to go back to under an upgrade */
     if (g_sub) {
         ui_popup_sub_close();
         return;
@@ -756,6 +885,10 @@ void ui_app_back(void)
     if (p) {
         if (p->on_back && p->on_back(p)) return;
         ui_page_close(p);
+        return;
+    }
+    if (ui_ptz_is_open()) {
+        ui_ptz_close();
         return;
     }
     lv_point_t at;
@@ -791,8 +924,15 @@ static void esc_async(void *u)
 
 static int is_type(lv_obj_t *o, const lv_obj_class_t *c) { return o && lv_obj_check_type(o, c); }
 
+static void alarm_ack_async(void *u)
+{
+    (void)u;
+    ui_live_alarm_ack();
+}
+
 uint32_t ui_app_key(uint32_t key, unsigned mods)
 {
+    if (ui_fwup_blocking()) return 0;
     if (!g_kbd_used) {
         g_kbd_used = 1;
         ui_theme_focus_visible(1);
@@ -811,6 +951,11 @@ uint32_t ui_app_key(uint32_t key, unsigned mods)
         if (mods == UI_MOD_CTRL && key == 's') lv_async_call(save_async, NULL);
         return 0;
     }
+    /* Acknowledge every alarm (and silence the buzzer), from any screen. */
+    if (key == UI_KEY_F(9)) {
+        lv_async_call(alarm_ack_async, NULL);
+        return 0;
+    }
     if (key == UI_KEY_F(10) && (mods & UI_MOD_SHIFT)) key = UI_KEY_MENU;
     if (key == LV_KEY_ESC) {
         if (dd_open) return key;                /* the list closes */
@@ -821,6 +966,9 @@ uint32_t ui_app_key(uint32_t key, unsigned mods)
         if (ui_live_key(key, mods)) return 0;
         return key >= UI_KEY_BASE ? 0 : key;
     }
+    /* Playback's keys (seek, pause, speed) before Space and the arrows move
+     * the focus. */
+    if (!g_popup && ui_play_is_open() && !typing && !dd_open && ui_play_key(key, mods)) return 0;
     if (key >= UI_KEY_BASE) return 0;
     if (key == ' ' && !typing) return LV_KEY_ENTER;
     if (dd && !dd_open && (key == LV_KEY_UP || key == LV_KEY_DOWN || key == LV_KEY_LEFT || key == LV_KEY_RIGHT)) {
@@ -846,11 +994,96 @@ uint32_t ui_app_key(uint32_t key, unsigned mods)
     return key;
 }
 
+void ui_app_key_up(uint32_t key) { ui_ptz_key_up(key); }
+
+void ui_app_focus_changed(void) { focus_sync(); }
+
 void ui_app_keyboards(int n)
 {
     if (n) return;
     g_kbd_used = 0;
     ui_theme_focus_visible(0);
+}
+
+/* ---- the UI's size (display.ui_scale) ---------------------------------------------------- */
+
+static int      g_scale_want = UI_SCALE_DEFAULT;    /* as stored, the nearest of ui_scales */
+static unsigned g_scale_gen;
+static int      g_rebuilding;                       /* a rebuild waits for lv_async_call */
+static void   (*g_rebuild_then)(void);
+
+static void scale_read(void)
+{
+    unsigned gen = g_model->config_generation ? g_model->config_generation() : 0;
+    if (gen == g_scale_gen && gen) return;
+    g_scale_gen = gen;
+    for (int i = 0; i < g_model->n_sections; ++i) {
+        const ui_section_t *sec = &g_model->sections[i];
+        if (strcmp(sec->key, "display") != 0) continue;
+        for (int f = 0; f < sec->n_fields; ++f) {
+            if (strcmp(sec->fields[f].key, "ui_scale") != 0) continue;
+            char v[16];
+            g_model->get_value(i, -1, f, v, sizeof v);
+            g_scale_want = ui_scale_nearest(*v ? atoi(v) : UI_SCALE_DEFAULT);
+        }
+    }
+}
+
+/* Everything made again at the stored size: every page and popup closed
+ * (as Back would, without its questions), the live view too, the styles
+ * set again, the live view back; the main menu again when it was open,
+ * then g_rebuild_then. The objects hold sizes in pixels, so nothing short
+ * of this changes them all. */
+static void rebuild_now(void *u)
+{
+    (void)u;
+    void (*then)(void) = g_rebuild_then;
+    g_rebuild_then = NULL;
+    g_rebuilding = 0;
+    if (ui_fwup_blocking()) return;
+    scale_read();
+    int menu = g_depth && ui_menu_is(g_stack[0]);
+    ui_popup_close();
+    if (g_toast_timer) lv_timer_delete(g_toast_timer);
+    if (g_toast) lv_obj_delete(g_toast);
+    g_toast = NULL;
+    g_toast_timer = NULL;
+    if (ui_ptz_is_open()) ui_ptz_close();
+    /* An empty screen meanwhile: LVGL needs an active one. */
+    lv_obj_t *blank = lv_obj_create(NULL);
+    lv_screen_load(blank);
+    while (g_depth) lv_obj_delete(g_stack[--g_depth]->scr);
+    ui_live_destroy();
+    g_live = NULL;
+
+    ui_scale_set(g_scale_want);
+    ui_theme_drop_images();
+    ui_theme_init(lv_display_get_default());
+    g_live = ui_live_create();
+    lv_screen_load(g_live);
+    lv_obj_delete(blank);
+    focus_sync();
+    if (menu) ui_menu_open();
+    if (then) then();
+}
+
+void ui_app_rescale(void (*then)(void))
+{
+    g_rebuild_then = then;
+    if (g_rebuilding) return;
+    g_rebuilding = 1;
+    lv_async_call(rebuild_now, NULL);
+}
+
+/* display.ui_scale changed elsewhere (the API, the web interface): the
+ * live view is made again as soon as nothing else is open, so no page's
+ * unsaved changes are lost to it. */
+static void scale_sync(void)
+{
+    scale_read();
+    if (g_scale_want != ui_scale_pct && !g_rebuilding && !g_depth && !g_popup && !ui_ptz_is_open() &&
+        !ui_fwup_blocking())
+        ui_app_rescale(NULL);
 }
 
 void ui_app_create(const ui_model_t *m)
@@ -861,7 +1094,10 @@ void ui_app_create(const ui_model_t *m)
     clock_text(g_clock, sizeof g_clock);
     lv_subject_init_string(&ui_subj_clock, g_clock, g_clock_prev, sizeof g_clock, g_clock);
     lv_subject_init_int(&ui_subj_nav_pinned, 0);
+    ui_notes_init();
 
+    scale_read();
+    ui_scale_set(g_scale_want);
     ui_theme_init(lv_display_get_default());
     g_live = ui_live_create();
     lv_screen_load(g_live);

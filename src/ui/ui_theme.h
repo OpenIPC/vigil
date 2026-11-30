@@ -33,6 +33,11 @@ extern lv_style_t ui_st_focus_in;
  * same colours. */
 void ui_theme_init(lv_display_t *disp);
 
+/* The UI's size changed (ui_scale.h) and every object is gone: the hard
+ * icons and discs made for the old one are freed; ui_theme_init then
+ * sets the styles again at the new size. */
+void ui_theme_drop_images(void);
+
 /* Show (a keyboard is in use) or hide the focus styles. */
 void ui_theme_focus_visible(int on);
 /* Add ui_st_focus to a stock widget (text area, switch, drop-down). */
@@ -64,6 +69,9 @@ lv_obj_t *ui_icon(lv_obj_t *parent, const lv_image_dsc_t *img, uint32_t rgb);
  * edges (no blend with a key colour), accent while hovered. Add its
  * content as children, centred. */
 lv_obj_t *ui_disc_button(lv_obj_t *parent, int d);
+/* A disc `d` pixels across in `rgb` with the same hard edges, not
+ * clickable (a badge's red circle). */
+lv_obj_t *ui_disc(lv_obj_t *parent, int d, uint32_t rgb);
 
 /* `base` (a built-in Montserrat) with hard edges: every glyph pixel fully
  * opaque or not drawn, for text straight over the video, where a soft
@@ -78,6 +86,11 @@ void      ui_outlined_set_text(lv_obj_t *o, const char *text);
 void      ui_outlined_set_color(lv_obj_t *o, lv_color_t c);
 /* The text label (for its text, width or long mode). */
 lv_obj_t *ui_outlined_label(lv_obj_t *o);
+
+/* `base` with digits of equal width, none kerned (a clock that does not
+ * move sideways as its digits change), and the label's font made so. */
+const lv_font_t *ui_tnum_font(const lv_font_t *base);
+void             ui_tnum(lv_obj_t *label);
 
 /* What text and icons over the video stand on (display.*_background). */
 typedef enum {

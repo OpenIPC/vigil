@@ -18,34 +18,115 @@
  *
  * Changing the layout or the page, and double-clicking a tile (that channel
  * full screen, and back), moves the video through model->show_tiles. The
- * right button opens a context menu with the same actions. Events that
+ * right button opens a context menu: the main menu, Channels, Playback,
+ * Record, PTZ, Display, Split and Exit.
+ *
+ * A tile's toolbar: while the pointer is on a camera's tile, buttons next
+ * to its icons for that camera: Quick playback, Snapshot, Talk and its
+ * sound (each where the recorder and the camera have it). The layout and
+ * the page the user picks are kept in live.* (saved SAVE_DELAY after the
+ * last change, and by ui_live_flush when vigild stops), so a restart comes
+ * back to them; a full screen by double click is a moment's look and is
+ * not kept, the grid it came from is. live.* set through the API is shown
+ * at once. Events that
  * need attention become toasts (event_toast).
  *
  * Keyboard: the grid is an lv_gridnav container, so the arrows select a
  * tile (a ring inside its edge, ui_st_focus_in) and Enter shows it full
  * screen; Tab reaches the navigation bar, which comes up while it has the
- * focus. The shortcuts (1, 4, pages, menu) are in ui_live_key.
+ * focus. The shortcuts (1, 4, pages, menu, S or F12 a snapshot of the
+ * selected tile, A for sound) are in ui_live_key; a snapshot's result is a
+ * toast.
+ *
+ * PTZ (the context menu's, or P) shows the camera full screen with the
+ * PTZ panel over it (ui_ptz.c), which has the keys, the wheel and the
+ * right button while it is open; closing it brings the grid back.
+ *
+ * Sound (where the board plays some: model->audio_select): one camera at
+ * a time, never mixed, and none at first: every camera is muted until its
+ * toolbar's speaker (or A on the selected tile) turns it on, which turns
+ * off the one heard before; the same again turns it off. Full screen and
+ * back keep it; a view without that camera turns it off. The tile heard
+ * shows a speaker among its icons.
+ *
+ * Quick playback (where there are recordings: ui_play_src_t.start_in_tile):
+ * the toolbar's button plays the camera's last five minutes in its own
+ * tile, the other tiles live; a bar at the tile's top has 30 s back,
+ * pause, 30 s on, the recorded time and close. It ends at close, the same
+ * button, catching up with now, another view, or anything over the live
+ * view. One tile at a time; its live sound is not heard meanwhile.
+ *
+ * Talk (where the recorder has an audio input: model->talk_start): the
+ * camera shown in single view, when it takes talk, has a chip at the
+ * bottom: held, the recorder's microphone goes to its speaker while held;
+ * a short click talks until the next one; T does the same, Esc stops. In
+ * a grid, a tile's toolbar talks to its camera (a click, until the next;
+ * T for the selected tile), the chip up while it does. The chip says
+ * connecting, talking (with the input's level) or who else is talking to
+ * that camera; a talk that ends by itself says why in a toast. Leaving
+ * the camera (a view without it, PTZ, the main menu) stops it.
+ *
+ * Digital zoom (where the platform crops the picture: model->zoom;
+ * ui_zoom.c): the wheel over a tile with a picture zooms it in or out
+ * about the point under the pointer, 1x to 8x, each tile on its own; in
+ * single view a left drag at 1x draws a rectangle, and a click inside it
+ * zooms to it (a click outside, or Esc, drops it); zoomed, a left drag
+ * pans. A short press stays a click (select, double click for full
+ * screen); a drag or a click on a rectangle is not one. A chip ("2.0x")
+ * in a free corner of a zoomed tile goes back to 1x when clicked, as Esc
+ * does (the selected tile), and + / - zoom the selected tile about its
+ * middle. Anything that builds the tiles again (another layout or page,
+ * full screen and back, the OSD's settings), PTZ, quick playback in the
+ * tile and anything over the live view (PLAYBACK, a menu page) go back
+ * to 1x. Only the display's crop: recording and the servers see the
+ * whole picture.
+ *
+ * Alarms (alarm.h, through model->alarms): a rule's popup shows its camera
+ * full screen for a while and then the view before, as a double click
+ * would but by itself, unless the user changed the view meanwhile, and
+ * never while a menu, a popup or PTZ is open; a rule's message is a
+ * notification (ui_notes.c). The bell counts the alarms waiting to be
+ * acknowledged with the unread notifications: in the navigation bar, and
+ * in a corner of the screen while it counts something; F9 acknowledges.
  */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "hal_ui.h"
 #include "icons.h"
 #include "ui_app.h"
 #include "ui_i18n.h"
+#include "ui_play.h"
 #include "ui_settings.h"
 #include "ui_layout.h"
+#include "ui_settings.h"
 #include "ui_theme.h"
+#include "ui_zoom.h"
 
 #define NAV_EDGE   3            /* px from the bottom that bring the bar up */
 #define NAV_POLL   100          /* ms */
-#define ARROW_EDGE 80           /* px from the left or right edge that bring up a page arrow */
+#define ARROW_EDGE UI_PX(80)    /* px from the left or right edge that bring up a page arrow */
 #define ARROW_IDLE 2000         /* ms without the pointer moving that put it away */
+#define SAVE_DELAY 3000         /* ms after the last layout or page change that it is saved */
 
-#define N_EVENT_ICONS 4
-#define NAME_W        200       /* px a name takes at most, for keeping it off the clock */
-#define ICONS_W       140       /* ... the icons, all of them shown */
-#define ICON_PX       20        /* the icons' size (icons.h) */
+#define N_EVENT_ICONS UI_EV_N
+#define NAME_W        UI_PX(200)  /* px a name takes at most, for keeping it off the clock */
+#define ICONS_W       UI_PX(140)  /* ... the icons: REC and a few events at once */
+#define ICON_PX       UI_PX(20)   /* the icons' size (icons.h, at the UI's size) */
+#define TALK_POLL     150       /* ms between looks at the talk's state */
+#define TALK_HOLD     300       /* ms: a press longer talks while held, a shorter one until the next */
+#define TALK_METER_W  UI_PX(80)
+#define TB_BTN        UI_PX(28)   /* a toolbar button's side */
+#define QUICK_BACK_MS (5 * 60 * 1000)   /* quick playback starts this far back */
+#define QUICK_STEP_MS 30000
+#define QUICK_POLL    250       /* ms */
+#define QUICK_LIVE_MS 2000      /* this close to now is live again */
+
+enum { ACT_MENU = 1, ACT_PREV, ACT_NEXT, ACT_PIN, ACT_FULL, ACT_CONTEXT, ACT_ESC, ACT_CHANNELS, ACT_RECORD,
+       ACT_DISPLAY, ACT_EXIT, ACT_SNAPSHOT, ACT_PTZ, ACT_AUDIO, ACT_PLAYBACK, ACT_ZOOM_IN, ACT_ZOOM_OUT,
+       ACT_LAYOUT = 100 };
 
 typedef struct {
     int         ch;
@@ -58,7 +139,13 @@ typedef struct {
     lv_obj_t   *flash;
     lv_timer_t *flash_timer;
     lv_obj_t   *alert;                 /* display.alert_frame: on while the camera reports an event */
+    lv_obj_t   *spk;                   /* in the icons: the camera heard */
+    /* The toolbar while the pointer is on the tile, and its buttons. */
+    lv_obj_t   *bar, *b_quick, *b_snap, *b_talk, *b_spk;
+    /* Quick playback's bar (built when it starts here). */
+    lv_obj_t   *qbar, *q_pause, *q_time;
     int         tiny;                  /* small tile: one line of state, a smaller "+" */
+    ui_zoom_t   zoom;                  /* its digital zoom (obj NULL: none offered) */
 } cell_t;
 
 #define N_LAYOUTS 7                    /* ui_n_layouts */
@@ -66,6 +153,8 @@ typedef struct {
 static struct {
     lv_obj_t  *scr, *grid, *clock, *summary;
     lv_group_t *group;                  /* the grid, then the navigation bar */
+    ui_rect_t  tiles[UI_MAX_CHANNELS];  /* where the video was put last (show_tiles) */
+    int        n_tiles;
     int        sel_ch;                  /* the tile the keyboard selected (its channel) */
     lv_obj_t  *nav, *nav_page, *nav_prev, *nav_next, *nav_pin;
     lv_obj_t  *arrow[2];                /* previous / next page, at the screen's edges */
@@ -75,6 +164,9 @@ static struct {
     int        sw, sh;
     int        layout, page;
     int        fs, fs_layout, fs_page;  /* full screen by double click: where back goes */
+    int        want_layout, want_page;  /* the grid to keep in live.* (never the double click's) */
+    int        cfg_layout, cfg_page;    /* live.* as last read (0: none) */
+    lv_timer_t *save_timer;             /* want_* waits to be saved */
     cell_t     cells[UI_LAYOUT_MAX];
     int        n_cells;
     uint32_t   click_ms;
@@ -86,6 +178,28 @@ static struct {
     ui_osd_t   osd;                     /* display.*, as the screen shows it */
     lv_timer_t *alert_timer;            /* the alarm frames' blink */
     unsigned   alert_tick;
+    /* Sound: the camera turned on (-1 none), what was asked of the
+     * model last (-2: nothing yet). */
+    int        audio_ch, audio_sent;
+    int        hover_ch;                /* the tile whose toolbar is up (its channel; -1 none) */
+    /* Quick playback: the channel playing in its tile (-1 none). */
+    int        quick_ch;
+    lv_timer_t *quick_timer;
+    int        menu_ch;                 /* the channel the context menu was opened on */
+    int        ptz_ch, ptz_switched;    /* PTZ open on: full screen for it (back on close) */
+    /* An alarm's popup: the camera full screen until the timer, then
+     * the view it came from (pop_*); pop_ch -1: none. */
+    int        pop_ch, pop_layout, pop_page, pop_fs, pop_fs_layout, pop_fs_page;
+    lv_timer_t *pop_timer;
+    lv_obj_t  *bell;                    /* the corner's, while the bell's number is not 0 */
+    /* Talking to the camera shown: the chip, the channel this screen
+     * talks to (-1 none), pressed when (0: not held), latched (a click:
+     * until the next), the press that was a stop. */
+    lv_obj_t  *talk_chip, *talk_icon, *talk_text, *talk_meter, *talk_level;
+    lv_timer_t *talk_timer, *nav_timer;
+    int        talk_ch, talk_latched, talk_stop_press;
+    uint32_t   talk_down_ms;
+    unsigned   zoomed;                  /* channels given a zoom (model->zoom), by bit */
 } L;
 
 static int n_channels(void)
@@ -249,6 +363,170 @@ static void alert_tick_cb(lv_timer_t *t)
     for (int i = 0; i < L.n_cells; ++i) alert_show(&L.cells[i]);
 }
 
+/* ---- sound ------------------------------------------------------------------------- */
+
+static int audio_offered(void) { return ui_model()->audio_select != NULL; }
+
+static int on_screen(int ch);
+
+/* The channel heard now: the one turned on, while its tile is live on
+ * the screen (not playing back in it). */
+static int audio_heard(void)
+{
+    if (!audio_offered() || L.audio_ch < 0 || L.audio_ch == L.quick_ch || !on_screen(L.audio_ch)) return -1;
+    return L.audio_ch;
+}
+
+static void speaker_show(cell_t *c)
+{
+    if (!c->spk) return;
+    /* Only a camera that sends sound: a silent one shows none. */
+    show(c->spk, c->ch >= 0 && ui_channel(c->ch)->audio[0] && c->ch == audio_heard());
+}
+
+static void cell_update(cell_t *c);
+
+/* The model told what is heard; every tile's speaker follows. */
+static void audio_apply(void)
+{
+    int ch = audio_heard();
+    if (audio_offered() && ch != L.audio_sent) {
+        L.audio_sent = ch;
+        ui_model()->audio_select(ch);
+    }
+    for (int i = 0; i < L.n_cells; ++i) cell_update(&L.cells[i]);
+}
+
+/* Channel `ch` heard, in place of any other, or not (it was): the
+ * toolbar's speaker, A. */
+static void audio_toggle(int ch)
+{
+    if (ch < 0 || !audio_offered()) return;
+    L.audio_ch = L.audio_ch == ch ? -1 : ch;
+    audio_apply();
+}
+
+static void speaker_click_cb(lv_event_t *e)
+{
+    cell_t *c = lv_event_get_user_data(e);
+    audio_toggle(c->ch);
+}
+
+/* ---- a tile's toolbar ------------------------------------------------------------------------ */
+
+static int talk_allowed(int ch);
+static void quick_toggle(int ch);
+static void talk_tile(int ch);
+static void do_action(int act, int ch);
+
+/* A toolbar button: square and opaque, as everything over the video
+ * (a translucent edge over a colour-keyed hole shows the key). */
+static lv_obj_t *tb_btn(lv_obj_t *bar, const lv_image_dsc_t *img, lv_event_cb_t cb, void *u)
+{
+    lv_obj_t *b = lv_obj_create(bar);
+    ui_plain(b);
+    lv_obj_set_size(b, TB_BTN, TB_BTN);
+    lv_obj_set_style_bg_color(b, UI_C(PANEL), 0);
+    lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_color(b, UI_C(LINE), 0);
+    lv_obj_set_style_border_width(b, 1, 0);
+    lv_obj_set_style_bg_color(b, UI_C(HOVER), LV_STATE_HOVERED);
+    lv_obj_set_style_border_color(b, UI_C(ACCENT), LV_STATE_HOVERED);
+    lv_obj_set_style_bg_color(b, UI_C(PANEL2), LV_STATE_PRESSED);
+    lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(b, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, u);
+    lv_obj_center(ui_icon(b, img, VG_COLOR_TEXT));
+    return b;
+}
+
+static void tb_icon(lv_obj_t *b, const lv_image_dsc_t *img, uint32_t rgb)
+{
+    lv_obj_t *i = lv_obj_get_child(b, 0);
+    img = ui_icon_at(img, ui_scale_pct);
+    if (lv_image_get_src(i) != img) lv_image_set_src(i, img);
+    lv_obj_set_style_image_recolor(i, lv_color_hex(rgb), 0);
+}
+
+static int quick_offered(void)
+{
+    const ui_play_src_t *src = ui_play_source();
+    return src && src->start_in_tile && !ui_model()->fixed_tiles;
+}
+
+/* What the toolbar of tile `c` has, and whether it is up. */
+static void toolbar_update(cell_t *c)
+{
+    if (!c->bar) return;
+    const ui_chan_t *st = c->ch >= 0 ? ui_channel(c->ch) : NULL;
+    int up = st && c->ch == L.hover_ch && st->configured && st->status != UI_CH_EMPTY;
+    if (!up) {
+        show(c->bar, 0);
+        return;
+    }
+    int any = 0, on;
+    on = quick_offered();
+    if (on) tb_icon(c->b_quick, &ui_icon_tb_quick, L.quick_ch == c->ch ? VG_COLOR_ACCENT : VG_COLOR_TEXT);
+    show(c->b_quick, on);
+    any |= on;
+    on = ui_model()->snapshot != NULL;
+    show(c->b_snap, on);
+    any |= on;
+    on = 0;
+    if (talk_allowed(c->ch)) {
+        ui_talk_t t;
+        ui_model()->talk_get(c->ch, &t);
+        on = t.supported != 0 || t.state != UI_TALK_IDLE;
+        if (on) tb_icon(c->b_talk, &ui_icon_talk, L.talk_ch == c->ch ? VG_COLOR_BAD : VG_COLOR_TEXT);
+    }
+    show(c->b_talk, on);
+    any |= on;
+    on = audio_offered() && st->audio[0] && c->ch != L.quick_ch;
+    if (on) {
+        int heard = audio_heard() == c->ch;
+        tb_icon(c->b_spk, heard ? &ui_icon_audio : &ui_icon_tb_mute, heard ? VG_COLOR_ACCENT : VG_COLOR_TEXT2);
+    }
+    show(c->b_spk, on);
+    any |= on;
+    show(c->bar, any);
+    if (any) lv_obj_move_foreground(c->bar);
+}
+
+static cell_t *cell_of(int ch)
+{
+    for (int i = 0; ch >= 0 && i < L.n_cells; ++i)
+        if (L.cells[i].ch == ch) return &L.cells[i];
+    return NULL;
+}
+
+static void toolbar_refresh(int ch)
+{
+    cell_t *c = cell_of(ch);
+    if (c) toolbar_update(c);
+}
+
+/* The tile under the pointer gets its toolbar (polled with the bar's). */
+static void hover_poll(void)
+{
+    lv_point_t p;
+    int ch = -1;
+    if (ui_pointer(&p) && lv_screen_active() == L.scr && !ui_popup_is_open() && !ui_ptz_is_open())
+        for (int i = 0; i < L.n_cells; ++i) {
+            lv_area_t a;
+            lv_obj_get_coords(L.cells[i].obj, &a);
+            if (p.x >= a.x1 && p.x <= a.x2 && p.y >= a.y1 && p.y <= a.y2) ch = L.cells[i].ch;
+        }
+    if (ch == L.hover_ch) return;
+    int was = L.hover_ch;
+    L.hover_ch = ch;
+    toolbar_refresh(was);
+    toolbar_refresh(ch);
+}
+
+static void tb_quick_cb(lv_event_t *e) { quick_toggle(((cell_t *)lv_event_get_user_data(e))->ch); }
+static void tb_snap_cb(lv_event_t *e) { do_action(ACT_SNAPSHOT, ((cell_t *)lv_event_get_user_data(e))->ch); }
+static void tb_talk_cb(lv_event_t *e) { talk_tile(((cell_t *)lv_event_get_user_data(e))->ch); }
+
 static void cell_update(cell_t *c)
 {
     if (c->ch < 0) {                    /* past the platform's channels */
@@ -257,6 +535,7 @@ static void cell_update(cell_t *c)
         show(c->mid, 0);
         show(c->add, 0);
         show(c->alert, 0);
+        if (c->bar) show(c->bar, 0);
         return;
     }
     const ui_chan_t *st = ui_channel(c->ch);
@@ -270,6 +549,8 @@ static void cell_update(cell_t *c)
 
     int rec = L.osd.rec && st->recording, any = rec;
     show(c->rec, rec);
+    speaker_show(c);
+    any |= c->spk && !lv_obj_has_flag(c->spk, LV_OBJ_FLAG_HIDDEN);
     for (int i = 0; i < N_EVENT_ICONS; ++i) {
         int on = L.osd.alarms && ((st->events >> i) & 1);
         show(c->ev[i], on);
@@ -280,7 +561,9 @@ static void cell_update(cell_t *c)
 
     show(c->add, empty);
     if (!empty) show(c->add_caption, 0);
-    if (empty || (st->status == UI_CH_LIVE && !st->no_decoder)) {
+    toolbar_update(c);
+    /* Playing back in the tile: the recording's state is on its bar. */
+    if (empty || c->ch == L.quick_ch || (st->status == UI_CH_LIVE && !st->no_decoder)) {
         show(c->mid, 0);
         return;
     }
@@ -300,6 +583,7 @@ static void cell_observer_cb(lv_observer_t *o, lv_subject_t *s)
 }
 
 static void set_layout(int layout, int page);
+static void show_layout(int layout, int page);
 
 static void toggle_full_screen(int ch)
 {
@@ -313,7 +597,7 @@ static void toggle_full_screen(int ch)
     } else {
         L.fs_layout = L.layout;
         L.fs_page = L.page;
-        set_layout(1, ch);
+        show_layout(1, ch);
         L.fs = 1;
     }
 }
@@ -321,10 +605,11 @@ static void toggle_full_screen(int ch)
 /* After the click's event: the new layout deletes the tile clicked. */
 static void full_screen_async(void *ch) { toggle_full_screen((int)(intptr_t)ch); }
 
-/* An empty tile's "+": Channels, as the context menu opens it, with this
- * channel marked, so a camera found can go straight there (after the
- * click's event). */
-static void add_now(void *ch) { ui_channels_open_at((int)(intptr_t)ch); }
+/* An empty tile's "+": the window a camera is added in for this channel,
+ * over Channels (as the context menu opens it) with the channel marked,
+ * where Back goes for a camera the search finds (after the click's
+ * event). */
+static void add_now(void *ch) { ui_channels_add_at((int)(intptr_t)ch); }
 
 static void add_async(void *ch) { ui_with_perm(UI_PERM_CAMERAS, add_now, ch); }
 
@@ -366,6 +651,73 @@ static void add_hover_cb(lv_event_t *e)
                        (lv_obj_has_state(c->obj, LV_STATE_FOCUSED) && ui_keyboard_in_use()));
 }
 
+/* ---- digital zoom ------------------------------------------------------------------------ */
+
+static int clock_offset(const ui_cell_t *g, int p, int w, int h);
+
+static void zoom_apply(void *u, const ui_rect_t *z)
+{
+    cell_t *c = u;
+    if (c->ch < 0 || !ui_model()->zoom) return;
+    ui_model()->zoom(c->ch, z);
+    if (z) L.zoomed |= 1u << c->ch;
+    else L.zoomed &= ~(1u << c->ch);
+}
+
+/* A picture to zoom, nothing over it that has the pointer or the wheel. */
+static int zoom_allowed(void *u)
+{
+    cell_t *c = u;
+    if (c->ch < 0 || c->ch == L.quick_ch || lv_screen_active() != L.scr || ui_popup_is_open() || ui_ptz_is_open())
+        return 0;
+    const ui_chan_t *st = ui_channel(c->ch);
+    return st->status == UI_CH_LIVE && !st->no_decoder;
+}
+
+/* Every tile at 1x (their selections dropped), and any channel still
+ * given a zoom (its tile gone) too. */
+static void zoom_reset_all(void)
+{
+    for (int i = 0; i < L.n_cells; ++i) ui_zoom_reset(&L.cells[i].zoom);
+    for (int ch = 0; L.zoomed && ch < UI_MAX_CHANNELS; ++ch)
+        if (L.zoomed & 1u << ch) {
+            ui_model()->zoom(ch, NULL);
+            L.zoomed &= ~(1u << ch);
+        }
+}
+
+static void zoom_reset_ch(int ch)
+{
+    cell_t *c = cell_of(ch);
+    if (c) ui_zoom_reset(&c->zoom);
+}
+
+/* The zoom's chip in the first corner the name and the icons (with the
+ * toolbar) leave, clear of the clock. */
+static void zoom_chip_place(cell_t *c, const ui_cell_t *g)
+{
+    static const int corners[] = { UI_POS_TL, UI_POS_TR, UI_POS_BL, UI_POS_BR };
+    int p = UI_POS_TL;
+    for (size_t i = 0; i < sizeof corners / sizeof corners[0]; ++i)
+        if (corners[i] != L.osd.name && corners[i] != L.osd.icons) {
+            p = corners[i];
+            break;
+        }
+    lv_obj_t *chip = ui_zoom_chip(&c->zoom);
+    lv_obj_update_layout(chip);
+    osd_place(chip, p, clock_offset(g, p, lv_obj_get_width(chip), lv_obj_get_height(chip)));
+}
+
+/* The wheel over the live view: the tile under the pointer zooms. */
+int ui_live_wheel(int steps)
+{
+    lv_point_t p;
+    if (!L.scr || lv_screen_active() != L.scr || !ui_pointer(&p)) return 0;
+    for (int i = 0; i < L.n_cells; ++i)
+        if (ui_zoom_wheel_at(&L.cells[i].zoom, steps, &p)) return 1;
+    return 0;
+}
+
 static void cell_click_cb(lv_event_t *e)
 {
     cell_t *c = lv_event_get_user_data(e);
@@ -379,6 +731,8 @@ static void cell_click_cb(lv_event_t *e)
             lv_async_call(full_screen_async, (void *)(intptr_t)c->ch);
         return;
     }
+    /* The end of a zoom's drag, or a click on its rectangle: not the tile's. */
+    if (ui_zoom_click_taken(&c->zoom)) return;
     /* The keyboard's selection follows the mouse: Enter after a click
      * means the tile clicked. */
     ui_gridnav_focus(L.grid, c->obj);
@@ -404,7 +758,10 @@ static void flash_done_cb(lv_timer_t *t)
 static void cell_focused_cb(lv_event_t *e)
 {
     cell_t *c = lv_event_get_user_data(e);
-    if (lv_event_get_code(e) == LV_EVENT_FOCUSED) L.sel_ch = c->ch;
+    if (lv_event_get_code(e) == LV_EVENT_FOCUSED) {
+        L.sel_ch = c->ch;
+        for (int i = 0; i < L.n_cells; ++i) cell_update(&L.cells[i]);
+    }
     add_caption(c, lv_event_get_code(e) == LV_EVENT_FOCUSED && ui_keyboard_in_use());
 }
 
@@ -458,9 +815,13 @@ static void cell_build(cell_t *c, const ui_cell_t *g)
     lv_obj_add_event_cb(o, cell_focused_cb, LV_EVENT_DEFOCUSED, c);
     lv_obj_add_event_cb(o, cell_deleted_cb, LV_EVENT_DELETE, c);
     c->obj = o;
+    /* Digital zoom: the wheel anywhere; a rectangle in single view. */
+    if (c->ch >= 0 && ui_model()->zoom && !ui_model()->fixed_tiles)
+        ui_zoom_attach(&c->zoom, o, L.n_cells == 1, zoom_apply, zoom_allowed, c);
 
-    int small = g->w < 400;
-    c->tiny = g->w < 240;
+    /* Small for the UI's size: at a smaller one, more fits. */
+    int small = g->w < UI_PX(400);
+    c->tiny = g->w < UI_PX(240);
     const ui_osd_t *osd = &L.osd;
     /* The name in its corner, a size smaller in a small tile, clear of the
      * clock. */
@@ -477,15 +838,49 @@ static void cell_build(cell_t *c, const ui_cell_t *g)
 
     /* Icons only, small, in the design tokens' colours; past the name
      * when they share its corner. */
-    static const lv_image_dsc_t *const ev_img[N_EVENT_ICONS] = { &ui_icon_ev_motion, &ui_icon_ev_human,
-                                                                 &ui_icon_ev_face, &ui_icon_ev_vehicle };
+    static const lv_image_dsc_t *const ev_img[N_EVENT_ICONS] = {
+        &ui_icon_ev_motion, &ui_icon_ev_human,      &ui_icon_ev_face,   &ui_icon_ev_vehicle,  &ui_icon_ev_line,
+        &ui_icon_ev_intrusion, &ui_icon_ev_video_loss, &ui_icon_ev_tamper, &ui_icon_ev_alarm_in, &ui_icon_ev_other,
+        &ui_icon_ev_animal,
+    };
     c->icons = icon_row(o, osd->icons_bg);
     int icons_h = ICON_PX + (osd->icons_bg == UI_OSD_BOX ? 2 * VG_SPACE_XS : 2);
     int icons_dy = osd->icons == osd->name ? name_dy + name_h + VG_SPACE_XS
                                            : clock_offset(g, osd->icons, ICONS_W, icons_h);
     osd_place(c->icons, osd->icons, icons_dy);
     c->rec = ui_osd_icon(c->icons, &ui_icon_rec, VG_COLOR_BAD, osd->icons_bg);
+    if (audio_offered() && c->ch >= 0) {
+        /* The camera heard; a click turns it off (the row passes the
+         * rest on to the tile). */
+        c->spk = ui_osd_icon(c->icons, &ui_icon_audio, VG_COLOR_ACCENT, osd->icons_bg);
+        lv_obj_add_flag(c->spk, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_ext_click_area(c->spk, VG_SPACE_SM);
+        lv_obj_add_event_cb(c->spk, speaker_click_cb, LV_EVENT_CLICKED, c);
+        lv_obj_add_flag(c->spk, LV_OBJ_FLAG_HIDDEN);
+    }
     for (int i = 0; i < N_EVENT_ICONS; ++i) c->ev[i] = ui_osd_icon(c->icons, ev_img[i], VG_COLOR_WARN, osd->icons_bg);
+
+    /* The toolbar, in the icons' corner (bottom right when they are off),
+     * next to them on the tile's inner side: up while the pointer is on
+     * the tile (hover_poll). */
+    if (c->ch >= 0) {
+        int tp = osd->icons != UI_POS_OFF ? osd->icons : UI_POS_BR;
+        int tdy = osd->icons != UI_POS_OFF ? icons_dy + icons_h + VG_SPACE_XS : 0;
+        c->bar = lv_obj_create(o);
+        ui_plain(c->bar);
+        lv_obj_set_size(c->bar, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+        lv_obj_set_layout(c->bar, LV_LAYOUT_FLEX);
+        lv_obj_set_flex_flow(c->bar, LV_FLEX_FLOW_ROW);
+        lv_obj_set_style_pad_column(c->bar, VG_SPACE_XS, 0);
+        lv_obj_remove_flag(c->bar, LV_OBJ_FLAG_CLICKABLE);
+        c->b_quick = tb_btn(c->bar, &ui_icon_tb_quick, tb_quick_cb, c);
+        c->b_snap = tb_btn(c->bar, &ui_icon_tb_snapshot, tb_snap_cb, c);
+        c->b_talk = tb_btn(c->bar, &ui_icon_talk, tb_talk_cb, c);
+        c->b_spk = tb_btn(c->bar, &ui_icon_tb_mute, speaker_click_cb, c);
+        osd_place(c->bar, tp, tdy);
+        lv_obj_add_flag(c->bar, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (c->zoom.obj) zoom_chip_place(c, g);
 
     c->mid = lv_obj_create(o);
     ui_plain(c->mid);
@@ -562,6 +957,7 @@ static void nav_update(void)
  * into `tiles`. */
 static void cells_build(ui_rect_t *tiles)
 {
+    zoom_reset_all();                           /* the tiles go: 1x */
     lv_obj_clean(L.grid);
     ui_cell_t g[UI_LAYOUT_MAX];
     L.n_cells = ui_layout_cells(L.sw, L.sh, L.layout, L.page, n_channels(), g);
@@ -580,9 +976,14 @@ static void cells_build(ui_rect_t *tiles)
     }
 }
 
-static void set_layout(int layout, int page)
+/* The layout and page, shown (not kept: the double click's full screen,
+ * or what live.* already holds). */
+static void quick_stop(void);
+
+static void show_layout(int layout, int page)
 {
     if (!ui_layout_valid(layout)) return;
+    quick_stop();                               /* before its tile goes */
     int n = n_channels(), pages = ui_layout_pages(layout, n);
     page = (page % pages + pages) % pages;      /* paging wraps around */
     L.layout = layout;
@@ -590,10 +991,143 @@ static void set_layout(int layout, int page)
     L.fs = 0;
     L.click_ch = -1;
 
-    ui_rect_t tiles[UI_MAX_CHANNELS];
-    cells_build(tiles);
-    if (ui_model()->show_tiles && !ui_model()->fixed_tiles) ui_model()->show_tiles(tiles, n);
+    cells_build(L.tiles);
+    L.n_tiles = n;
+    if (ui_model()->show_tiles && !ui_model()->fixed_tiles) ui_model()->show_tiles(L.tiles, n);
     if (L.nav) nav_update();
+    L.hover_ch = -1;                            /* the tiles are new: hover_poll finds it again */
+    /* A view without the camera heard turns it off. */
+    if (L.audio_ch >= 0 && !on_screen(L.audio_ch)) L.audio_ch = -1;
+    audio_apply();
+}
+
+/* Back from playback, which had the decoders: the video where it was. */
+void ui_live_tiles_again(void)
+{
+    if (L.n_tiles && ui_model()->show_tiles && !ui_model()->fixed_tiles) ui_model()->show_tiles(L.tiles, L.n_tiles);
+}
+
+/* ---- live.*: the grid kept across restarts --------------------------------------------- */
+
+/* live.layout as windows (0: none stored) and live.page from 0. */
+static void live_stored(int *layout, int *page)
+{
+    *layout = *page = 0;
+    int s = section_of("live");
+    if (s < 0) return;
+    const ui_section_t *u = &ui_model()->sections[s];
+    for (int f = 0; f < u->n_fields; ++f) {
+        char v[16];
+        ui_model()->get_value(s, -1, f, v, sizeof v);
+        if (!strcmp(u->fields[f].key, "page")) *page = atoi(v) > 1 ? atoi(v) - 1 : 0;
+        else if (!strcmp(u->fields[f].key, "layout"))
+            for (int i = 0; i < ui_n_layouts; ++i)
+                if (!strcmp(ui_layout_name(ui_layouts[i]), v)) *layout = ui_layouts[i];
+    }
+}
+
+static int default_layout(void) { return n_channels() > 1 && layout_offered(4) ? 4 : 1; }
+
+/* What `layout` windows become on this board: the largest layout offered
+ * that is not larger (a file from a board with more channels). */
+static int layout_fit(int layout)
+{
+    int best = 0;
+    for (int i = 0; i < ui_n_layouts; ++i)
+        if (ui_layouts[i] <= layout && layout_offered(ui_layouts[i])) best = ui_layouts[i];
+    return best ? best : default_layout();
+}
+
+static int page_fit(int layout, int page)
+{
+    int pages = ui_layout_pages(layout, n_channels());
+    return page < 0 ? 0 : page >= pages ? pages - 1 : page;
+}
+
+/* want_* into live.*, now (when it differs). */
+static void live_save(void)
+{
+    if (L.save_timer) lv_timer_delete(L.save_timer);
+    L.save_timer = NULL;
+    int s = section_of("live"), layout, page;
+    if (s < 0 || !L.want_layout) return;
+    live_stored(&layout, &page);
+    if (layout == L.want_layout && page == L.want_page) return;
+    const ui_section_t *u = &ui_model()->sections[s];
+    char buf[4][16];
+    const char *v[4];
+    for (int f = 0; f < u->n_fields && f < 4; ++f) {
+        if (!strcmp(u->fields[f].key, "layout")) snprintf(buf[f], sizeof buf[f], "%s", ui_layout_name(L.want_layout));
+        else if (!strcmp(u->fields[f].key, "page")) snprintf(buf[f], sizeof buf[f], "%d", L.want_page + 1);
+        else ui_model()->get_value(s, -1, f, buf[f], sizeof buf[f]);
+        v[f] = buf[f];
+    }
+    ui_errors_t errs;
+    memset(&errs, 0, sizeof errs);
+    /* No generation: live.* is the live view's own, the last change wins. */
+    ui_save_rc_t rc = u->n_fields <= 4 ? ui_model()->save(s, 1, v, NULL, 0, &errs) : UI_SAVE_FAILED;
+    if (rc == UI_SAVE_OK || rc == UI_SAVE_UNSYNCED) {
+        L.cfg_layout = L.want_layout;
+        L.cfg_page = L.want_page;
+    } else {
+        ui_toast(UI_TOAST_WARN, "The live view's layout was not saved: %s", errs.n ? errs.e[0].msg : "failed");
+    }
+}
+
+static void save_timer_cb(lv_timer_t *t)
+{
+    (void)t;
+    L.save_timer = NULL;                /* deleted after this (one run) */
+    live_save();
+}
+
+/* The grid shown is the one to keep: saved SAVE_DELAY after the last
+ * change, so a run of page flips is one write to the flash. */
+static void live_remember(void)
+{
+    if (ui_model()->fixed_tiles || (L.layout == L.want_layout && L.page == L.want_page)) return;
+    L.want_layout = L.layout;
+    L.want_page = L.page;
+    if (L.save_timer) {
+        lv_timer_reset(L.save_timer);
+        return;
+    }
+    L.save_timer = lv_timer_create(save_timer_cb, SAVE_DELAY, NULL);
+    lv_timer_set_repeat_count(L.save_timer, 1);
+}
+
+void ui_live_flush(void)
+{
+    if (L.save_timer) live_save();
+}
+
+/* live.* changed (the API; or our own save coming back): shown at once,
+ * over a change of ours still waiting to be saved. */
+static void live_cfg_cb(lv_observer_t *o, lv_subject_t *s)
+{
+    (void)o;
+    (void)s;
+    int layout, page;
+    live_stored(&layout, &page);
+    if (!layout || (layout == L.cfg_layout && page == L.cfg_page)) return;
+    if (ui_ptz_is_open()) ui_ptz_close();       /* the picture it was over goes */
+    L.cfg_layout = layout;
+    L.cfg_page = page;
+    if (L.save_timer) lv_timer_delete(L.save_timer);
+    L.save_timer = NULL;
+    layout = layout_fit(layout);
+    page = page_fit(layout, page);
+    L.want_layout = layout;
+    L.want_page = page;
+    int shown = L.fs ? L.fs_layout : L.layout, shown_page = L.fs ? L.fs_page : L.page;
+    if (layout != shown || page != shown_page) show_layout(layout, page);
+}
+
+/* A layout or page the user chose: shown and kept. */
+static void set_layout(int layout, int page)
+{
+    show_layout(layout, page);
+    live_remember();
 }
 
 /* ---- clock and totals ------------------------------------------------------------------- */
@@ -623,11 +1157,14 @@ static void make_clock(void)
     if (L.osd.clock == UI_POS_OFF) return;
     L.clock = ui_osd_text(L.scr, osd_font(L.osd.clock_size), VG_COLOR_TEXT, L.osd.clock_bg);
     if (L.osd.clock_bg == UI_OSD_BOX) lv_obj_set_style_pad_hor(L.clock, VG_SPACE_MD, 0);
+    ui_tnum(L.clock);
     lv_label_bind_text(L.clock, &ui_subj_clock, NULL);
     osd_place(L.clock, L.osd.clock, 0);
     lv_obj_move_to_index(L.clock, 1);
     lv_obj_update_layout(L.clock);
 }
+
+static void corner_place(void);
 
 /* display.* changed: the clock and the tiles again, the video where it is. */
 static void osd_cb(lv_observer_t *o, lv_subject_t *s)
@@ -639,14 +1176,78 @@ static void osd_cb(lv_observer_t *o, lv_subject_t *s)
     if (!memcmp(&n, &L.osd, sizeof n)) return;
     L.osd = n;
     make_clock();
+    corner_place();
     ui_rect_t tiles[UI_MAX_CHANNELS];
     cells_build(tiles);
 }
 
 /* ---- navigation bar ------------------------------------------------------------------------ */
 
-enum { ACT_MENU = 1, ACT_PREV, ACT_NEXT, ACT_PIN, ACT_FULL, ACT_CONTEXT, ACT_ESC, ACT_CHANNELS, ACT_RECORD,
-       ACT_DISPLAY, ACT_EXIT, ACT_LAYOUT = 100 };
+
+/* ---- snapshots ----------------------------------------------------------------------------- */
+
+/* The requests under way: their result becomes a toast. */
+#define SNAP_PENDING 4
+#define SNAP_POLL    200            /* ms */
+#define SNAP_GIVE_UP 30000          /* ms: the worker answers long before */
+static struct {
+    int      id, ch;
+    uint32_t since;
+} g_snap[SNAP_PENDING];
+static lv_timer_t *g_snap_timer;
+
+static void snap_poll_cb(lv_timer_t *t)
+{
+    int left = 0;
+    for (int i = 0; i < SNAP_PENDING; ++i) {
+        if (!g_snap[i].id) continue;
+        char msg[200], who[40];
+        int rc = ui_model()->snapshot_result(g_snap[i].id, msg, sizeof msg);
+        if (rc == 0 && lv_tick_elaps(g_snap[i].since) < SNAP_GIVE_UP) {
+            ++left;
+            continue;
+        }
+        ui_chan_ref(g_snap[i].ch, who, sizeof who);
+        if (rc > 0) ui_toast(UI_TOAST_OK, "%s: snapshot saved (%s)", who, msg);
+        else ui_toast(UI_TOAST_BAD, "%s: no snapshot: %s", who, rc == 0 ? "no answer" : msg);
+        g_snap[i].id = 0;
+    }
+    if (!left) {
+        lv_timer_delete(t);
+        g_snap_timer = NULL;
+    }
+}
+
+static void snapshot_now(void *arg)
+{
+    int ch = (int)(intptr_t)arg;
+    char who[40];
+    ui_chan_ref(ch, who, sizeof who);
+    if (ch < 0 || ch >= n_channels() || !ui_channel(ch)->configured) {
+        ui_toast(UI_TOAST_WARN, "No camera to take a snapshot of");
+        return;
+    }
+    int slot = -1;
+    for (int i = 0; i < SNAP_PENDING && slot < 0; ++i)
+        if (!g_snap[i].id) slot = i;
+    int id = slot >= 0 ? ui_model()->snapshot(ch) : -1;
+    if (id < 0) {
+        ui_toast(UI_TOAST_WARN, "%s: snapshots are busy; try again", who);
+        return;
+    }
+    g_snap[slot].id = id;
+    g_snap[slot].ch = ch;
+    g_snap[slot].since = lv_tick_get();
+    if (!g_snap_timer) g_snap_timer = lv_timer_create(snap_poll_cb, SNAP_POLL, NULL);
+}
+
+/* The channel a snapshot is of: the one full screen, else the selected tile. */
+static int snapshot_channel(int ch)
+{
+    if (ch >= 0) return ch;
+    if (L.n_cells == 1) return L.cells[0].ch;
+    return L.sel_ch;
+}
 
 
 static void nav_show(int show)
@@ -682,6 +1283,17 @@ static void do_action(int act, int ch)
     case ACT_EXIT:
         ui_exit_open();
         break;
+    case ACT_SNAPSHOT:
+        if (ui_model()->snapshot) ui_with_perm(UI_PERM_LIVE, snapshot_now, (void *)(intptr_t)snapshot_channel(ch));
+        break;
+    case ACT_PTZ:
+        ui_live_ptz(ch);
+        break;
+    case ACT_PLAYBACK:
+        /* The camera under the pointer, from five minutes ago. */
+        quick_stop();
+        ui_play_open(ch >= 0 && ch < n_channels() && ui_channel(ch)->configured ? ch : -1, 0);
+        break;
     case ACT_PREV:
     case ACT_NEXT:
         if (pages > 1) set_layout(L.layout, L.page + (act == ACT_NEXT ? 1 : -1));
@@ -691,6 +1303,9 @@ static void do_action(int act, int ch)
         break;
     case ACT_FULL:
         toggle_full_screen(ch);
+        break;
+    case ACT_AUDIO:
+        audio_toggle(ch);
         break;
     default:
         if (act >= ACT_LAYOUT) {
@@ -733,7 +1348,7 @@ static void arrows_poll(void)
         L.arrow_pt = p;
         L.arrow_moved_ms = lv_tick_get();
     }
-    if (has && lv_screen_active() == L.scr && !ui_popup_is_open() &&
+    if (has && lv_screen_active() == L.scr && !ui_popup_is_open() && !ui_ptz_is_open() &&
         ui_layout_pages(L.layout, n_channels()) > 1 && !ui_model()->fixed_tiles &&
         lv_tick_elaps(L.arrow_moved_ms) < ARROW_IDLE && p.y >= L.sh / 3 && p.y < L.sh * 2 / 3)
         side = p.x < ARROW_EDGE ? 0 : p.x >= L.sw - ARROW_EDGE ? 1 : -1;
@@ -745,8 +1360,16 @@ static void nav_poll_cb(lv_timer_t *t)
     (void)t;
     lv_point_t p;
     arrows_poll();
+    hover_poll();
     if (lv_screen_active() != L.scr) return;
-    if (lv_subject_get_int(&ui_subj_nav_pinned)) return;
+    if (ui_ptz_is_open()) {                     /* the PTZ panel has the screen */
+        if (L.nav_shown) nav_show(0);
+        return;
+    }
+    if (lv_subject_get_int(&ui_subj_nav_pinned)) {
+        nav_show(1);
+        return;
+    }
     if (!ui_pointer(&p)) p.y = 0;                /* no mouse: up only while it has the focus */
     if (lv_obj_has_state(L.nav, LV_STATE_FOCUSED)) {
         nav_show(1);
@@ -835,7 +1458,7 @@ static void make_nav(void)
     if (any) nav_sep();
     L.nav_prev = nav_btn(LV_SYMBOL_LEFT, NULL, ACT_PREV);
     L.nav_page = ui_label(L.nav, "", VG_FONT_MD_LV, UI_C(TEXT));
-    lv_obj_set_style_min_width(L.nav_page, 64, 0);
+    lv_obj_set_style_min_width(L.nav_page, UI_PX(64), 0);
     lv_obj_set_style_text_align(L.nav_page, LV_TEXT_ALIGN_CENTER, 0);
     L.nav_next = nav_btn(LV_SYMBOL_RIGHT, NULL, ACT_NEXT);
     if (ui_model()->fixed_tiles) {
@@ -850,16 +1473,18 @@ static void make_nav(void)
     lv_obj_set_height(spring, 1);
     lv_obj_set_flex_grow(spring, 1);
     L.nav_pin = nav_btn(LV_SYMBOL_DOWNLOAD, "Pin", ACT_PIN);
+    lv_obj_set_style_margin_right(ui_bell(L.nav, 0), UI_PX(6), 0);       /* the red circle's room */
     L.summary = ui_label(L.nav, "", VG_FONT_SM_LV, UI_C(TEXT2));
     lv_obj_set_style_pad_left(L.summary, VG_SPACE_LG, 0);
     for (int i = 0; i < n_channels(); ++i)
         lv_subject_add_observer_obj(ui_subject_channel(i), summary_cb, L.summary, NULL);
     lv_obj_t *clk = ui_label(L.nav, "", VG_FONT_MD_LV, UI_C(TEXT));
+    ui_tnum(clk);
     lv_label_bind_text(clk, &ui_subj_clock, NULL);
     lv_obj_set_style_pad_left(clk, VG_SPACE_LG, 0);
 
     lv_subject_add_observer_obj(&ui_subj_nav_pinned, pinned_cb, L.nav, NULL);
-    lv_timer_create(nav_poll_cb, NAV_POLL, NULL);
+    L.nav_timer = lv_timer_create(nav_poll_cb, NAV_POLL, NULL);
     ui_gridnav(L.nav, LV_GRIDNAV_CTRL_ROLLOVER);
     lv_obj_add_event_cb(L.nav, nav_focused_cb, LV_EVENT_FOCUSED, NULL);
     lv_group_add_obj(L.group, L.nav);
@@ -914,10 +1539,6 @@ static void split_pick_cb(lv_event_t *e)
 
 static void split_open(lv_obj_t *item)
 {
-    if (ui_popup_sub_is_open()) {
-        ui_popup_sub_close();
-        return;
-    }
     lv_obj_t *sub = ui_popup_sub(item, 220), *cur = NULL;
     for (int i = 0; i < ui_n_layouts; ++i) {
         int n = ui_layouts[i];
@@ -930,42 +1551,287 @@ static void split_open(lv_obj_t *item)
             lv_obj_set_style_text_color(b, UI_C(ACCENT), 0);
             cur = b;
         } else {
-            lv_obj_set_style_pad_left(b, VG_SPACE_MD + 22, 0);     /* aligned with the checked one */
+            lv_obj_set_style_pad_left(b, VG_SPACE_MD + UI_PX(22), 0);  /* aligned with the checked one */
         }
     }
     ui_popup_sub_place(cur);
 }
 
-static void split_click_cb(lv_event_t *e) { split_open(lv_event_get_target(e)); }
-
-static void split_key_cb(lv_event_t *e)
+/* The channel whose tile is at `at` (the keyboard's when NULL or none). */
+static int channel_at(const lv_point_t *at)
 {
-    if (lv_event_get_key(e) == LV_KEY_RIGHT && !ui_popup_sub_is_open()) split_open(lv_event_get_target(e));
+    for (int i = 0; at && i < L.n_cells; ++i) {
+        lv_area_t a;
+        lv_obj_get_coords(L.cells[i].obj, &a);
+        if (at->x >= a.x1 && at->x <= a.x2 && at->y >= a.y1 && at->y <= a.y2) return L.cells[i].ch;
+    }
+    return L.sel_ch;
 }
 
-/* Main menu, Channels, Playback, Record, PTZ, Display, Split, Exit:
- * nothing else (full screen is a double click or Enter, pages the edge arrows or
- * PgUp/PgDn, pinning the bar its own button). */
+/* Main menu, Channels, Playback, Record, PTZ, Display, Split, Exit: nothing
+ * else (full screen is a double click or Enter, pages the edge arrows or
+ * PgUp/PgDn, pinning the bar its own button; a camera's snapshot, quick
+ * playback, talk and sound its tile's toolbar). Playback and PTZ are for
+ * the camera whose tile the menu was opened on. */
 void ui_live_context_menu(const lv_point_t *at)
 {
+    L.menu_ch = channel_at(at);
     lv_obj_t *panel = ui_popup_open(at, 260);
     menu_item(panel, LV_SYMBOL_LIST, "Main menu", ACT_MENU, -1);
     if (section_of("cameras") >= 0) menu_item(panel, LV_SYMBOL_VIDEO, "Channels", ACT_CHANNELS, -1);
-    menu_item_later(panel, LV_SYMBOL_PLAY, "Playback");
+    if (ui_play_source()) menu_item(panel, LV_SYMBOL_PLAY, "Playback", ACT_PLAYBACK, L.menu_ch);
+    else menu_item_later(panel, LV_SYMBOL_PLAY, "Playback");
     if (section_of("record") >= 0) menu_item(panel, LV_SYMBOL_SAVE, "Record", ACT_RECORD, -1);
-    menu_item_later(panel, LV_SYMBOL_GPS, "PTZ");
+    if (ui_model()->ptz_info) menu_item(panel, LV_SYMBOL_GPS, "PTZ", ACT_PTZ, L.menu_ch);
+    else menu_item_later(panel, LV_SYMBOL_GPS, "PTZ");
     menu_item(panel, LV_SYMBOL_SETTINGS, "Display", ACT_DISPLAY, -1);
     if (!ui_model()->fixed_tiles) {
         lv_obj_t *split = menu_item(panel, LV_SYMBOL_BARS, "Split", 0, -1);
         lv_obj_set_flex_grow(ui_btn_label(split), 1);
         ui_label(split, LV_SYMBOL_RIGHT, VG_FONT_SM_LV, UI_C(TEXT2));
-        lv_obj_add_event_cb(split, split_click_cb, LV_EVENT_CLICKED, NULL);
-        lv_obj_add_event_cb(split, split_key_cb, LV_EVENT_KEY, NULL);
+        ui_popup_sub_item(split, split_open);
     }
     menu_item(panel, LV_SYMBOL_POWER, TR(S_EXIT), ACT_EXIT, -1);
     /* Left and Right go to the item (Right opens Split). */
     ui_popup_focus(panel, NULL, LV_GRIDNAV_CTRL_ROLLOVER | LV_GRIDNAV_CTRL_VERTICAL_MOVE_ONLY);
     ui_popup_place(at);
+}
+
+/* ---- quick playback in a tile ------------------------------------------------------------- */
+
+static void quick_ui_off(void)
+{
+    cell_t *c = cell_of(L.quick_ch);
+    if (c && c->qbar) show(c->qbar, 0);
+    if (L.quick_timer) lv_timer_delete(L.quick_timer);
+    L.quick_timer = NULL;
+    int ch = L.quick_ch;
+    L.quick_ch = -1;
+    L.audio_sent = -2;                          /* the live sound asked for again */
+    audio_apply();
+    toolbar_refresh(ch);
+}
+
+/* Back to live: the player stopped (unless something else has it now:
+ * the page, another start), the tile's live picture back. */
+static void quick_stop(void)
+{
+    if (L.quick_ch < 0) return;
+    const ui_play_src_t *src = ui_play_source();
+    if (src && src->in_tile && src->in_tile() == L.quick_ch) {
+        src->stop();
+        ui_live_tiles_again();
+    }
+    quick_ui_off();
+}
+
+/* The model's clock, as PLAYBACK's (whole seconds). */
+static long long now_ms(void) { return (long long)ui_model()->now() * 1000; }
+
+static void q_back_cb(lv_event_t *e);
+static void q_pause_cb(lv_event_t *e);
+static void q_fwd_cb(lv_event_t *e);
+static void q_close_cb(lv_event_t *e);
+
+static void quick_bar(cell_t *c)
+{
+    if (c->qbar) {
+        show(c->qbar, 1);
+        lv_obj_move_foreground(c->qbar);
+        return;
+    }
+    c->qbar = lv_obj_create(c->obj);
+    ui_plain(c->qbar);
+    lv_obj_add_style(c->qbar, &ui_st_chip, 0);
+    lv_obj_set_style_pad_all(c->qbar, VG_SPACE_XS, 0);
+    lv_obj_set_style_pad_column(c->qbar, VG_SPACE_XS, 0);
+    lv_obj_set_size(c->qbar, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_layout(c->qbar, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(c->qbar, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(c->qbar, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_remove_flag(c->qbar, LV_OBJ_FLAG_CLICKABLE);
+    tb_btn(c->qbar, &ui_icon_tb_back30, q_back_cb, c);
+    c->q_pause = tb_btn(c->qbar, &ui_icon_tb_pause, q_pause_cb, c);
+    tb_btn(c->qbar, &ui_icon_tb_fwd30, q_fwd_cb, c);
+    c->q_time = ui_label(c->qbar, "", VG_FONT_SM_LV, UI_C(TEXT));
+    lv_obj_set_style_pad_hor(c->q_time, VG_SPACE_XS, 0);
+    tb_btn(c->qbar, &ui_icon_tb_close, q_close_cb, c);
+    lv_obj_align(c->qbar, LV_ALIGN_TOP_MID, 0, VG_SPACE_SM);
+}
+
+static void quick_timer_cb(lv_timer_t *t)
+{
+    (void)t;
+    const ui_play_src_t *src = ui_play_source();
+    cell_t *c = cell_of(L.quick_ch);
+    if (!src || !c || !src->in_tile || src->in_tile() != L.quick_ch) {
+        quick_ui_off();                         /* the page (or anything else) took the player */
+        return;
+    }
+    if (lv_screen_active() != L.scr || ui_ptz_is_open()) {
+        quick_stop();
+        return;
+    }
+    ui_play_status_t st;
+    src->status(&st);
+    char hm[16] = "";
+    if (st.pos_ms > 0) {
+        time_t tt = (time_t)(st.pos_ms / 1000);
+        struct tm tm;
+        localtime_r(&tt, &tm);
+        strftime(hm, sizeof hm, "%H:%M:%S", &tm);
+    }
+    const char *what = c->tiny ? "" : st.paused ? "Paused " : "Playback ";
+    int ts = st.n ? st.t[0].state : UI_PLAY_T_READING;
+    if (ts == UI_PLAY_T_NONE) lv_label_set_text_fmt(c->q_time, "%s%sno recording", c->tiny ? "" : hm, c->tiny ? "" : " ");
+    else if (ts == UI_PLAY_T_NODEC) lv_label_set_text(c->q_time, "no decoder");
+    else if (ts == UI_PLAY_T_OFFLINE) lv_label_set_text(c->q_time, "disk offline");
+    else lv_label_set_text_fmt(c->q_time, "%s%s", what, hm);
+    tb_icon(c->q_pause, st.paused ? &ui_icon_tb_play : &ui_icon_tb_pause, VG_COLOR_TEXT);
+    /* Caught up with now: live again. */
+    if (st.at_end || (!st.paused && st.pos_ms > 0 && st.pos_ms >= now_ms() - QUICK_LIVE_MS)) {
+        ui_toast(UI_TOAST_OK, "CAM%d: live again", L.quick_ch + 1);
+        quick_stop();
+    }
+}
+
+static void quick_seek(int dir)
+{
+    const ui_play_src_t *src = ui_play_source();
+    if (!src || L.quick_ch < 0) return;
+    ui_play_status_t st;
+    src->status(&st);
+    long long at = st.pos_ms + dir * QUICK_STEP_MS, now = now_ms();
+    if (dir > 0 && at >= now - QUICK_LIVE_MS) {
+        quick_stop();                           /* past now: live */
+        return;
+    }
+    src->seek(at);
+}
+
+static void q_back_cb(lv_event_t *e)
+{
+    (void)e;
+    quick_seek(-1);
+}
+
+static void q_fwd_cb(lv_event_t *e)
+{
+    (void)e;
+    quick_seek(1);
+}
+
+static void q_pause_cb(lv_event_t *e)
+{
+    (void)e;
+    const ui_play_src_t *src = ui_play_source();
+    if (!src || L.quick_ch < 0) return;
+    ui_play_status_t st;
+    src->status(&st);
+    src->pause(!st.paused);
+    quick_timer_cb(NULL);
+}
+
+static void quick_close_async(void *u)
+{
+    (void)u;
+    quick_stop();
+}
+
+/* After the click: the bar it came from goes. */
+static void q_close_cb(lv_event_t *e)
+{
+    (void)e;
+    lv_async_call(quick_close_async, NULL);
+}
+
+/* Whether channel `ch` has video in `stream` on the day of `at_ms`. */
+static int recorded_on(const ui_play_src_t *src, int ch, int stream, long long at_ms)
+{
+    if (!src->days) return stream == 0;
+    time_t t = (time_t)(at_ms / 1000);
+    struct tm tm;
+    localtime_r(&t, &tm);
+    uint32_t m = 0;
+    if (src->days(1u << ch, stream, tm.tm_year + 1900, tm.tm_mon + 1, &m) < 0) return 0;
+    return (m >> (tm.tm_mday - 1)) & 1;
+}
+
+static void quick_now(void *arg)
+{
+    int ch = (int)(intptr_t)arg;
+    const ui_play_src_t *src = ui_play_source();
+    cell_t *c = cell_of(ch);
+    if (!quick_offered() || !c || lv_screen_active() != L.scr) return;     /* the view changed under a login */
+    char why[96] = "";
+    if (src->available && !src->available(why, sizeof why)) {
+        ui_toast(UI_TOAST_WARN, "Quick playback: %s", why[0] ? why : "no recordings");
+        return;
+    }
+    long long at = now_ms() - QUICK_BACK_MS;
+    /* A grid's tile: the sub-stream where it was recorded, as the live
+     * view shows it; full screen, or none recorded: the main. */
+    int stream = L.layout > 1 && recorded_on(src, ch, 1, at) ? 1 : 0;
+    if (!recorded_on(src, ch, stream, at) && !recorded_on(src, ch, stream ^ 1, at)) {
+        ui_toast(UI_TOAST_WARN, "CAM%d: nothing recorded today", ch + 1);
+        return;
+    }
+    quick_stop();
+    zoom_reset_ch(ch);                          /* the player has the window now */
+    if (src->start_in_tile(ch, stream, &L.tiles[ch], at) < 0) {
+        ui_toast(UI_TOAST_BAD, "CAM%d: quick playback did not start", ch + 1);
+        return;
+    }
+    L.quick_ch = ch;
+    quick_bar(c);
+    L.quick_timer = lv_timer_create(quick_timer_cb, QUICK_POLL, NULL);
+    audio_apply();                              /* its live sound off */
+    quick_timer_cb(NULL);
+}
+
+/* The toolbar's button: playing in this tile, or back to live. */
+static void quick_toggle(int ch)
+{
+    if (ch < 0) return;
+    if (ch == L.quick_ch) {
+        lv_async_call(quick_close_async, NULL);
+        return;
+    }
+    ui_with_perm(UI_PERM_PLAYBACK, quick_now, (void *)(intptr_t)ch);
+}
+
+/* ---- PTZ ------------------------------------------------------------------------------------ */
+
+/* The panel closed: the grid it came from back, if PTZ made it full screen. */
+static void ptz_closed(void)
+{
+    int ch = L.ptz_ch;
+    if (L.ptz_switched && L.fs && L.layout == 1 && L.page == ch) toggle_full_screen(ch);
+    L.ptz_switched = 0;
+}
+
+static void ptz_now(void *arg)
+{
+    int ch = (int)(intptr_t)arg;
+    if (ch < 0 || ch >= n_channels() || !ui_channel(ch)->configured) {
+        ui_toast(UI_TOAST_WARN, "PTZ: no camera on this channel");
+        return;
+    }
+    quick_stop();
+    zoom_reset_ch(ch);                          /* the camera's own zoom, not the display's */
+    L.ptz_ch = ch;
+    L.ptz_switched = 0;
+    if (!ui_model()->fixed_tiles && !(L.layout == 1 && L.page == ch)) {
+        toggle_full_screen(ch);                 /* the grid is kept to come back to */
+        L.ptz_switched = 1;
+    }
+    ui_ptz_open(L.scr, ch, ptz_closed);
+}
+
+void ui_live_ptz(int ch)
+{
+    if (ch < 0) ch = L.sel_ch;
+    ui_with_perm(UI_PERM_PTZ, ptz_now, (void *)(intptr_t)ch);
 }
 
 /* ---- keyboard ----------------------------------------------------------------------------- */
@@ -990,15 +1856,31 @@ static void key_async(void *arg)
             }
         ui_live_context_menu(&at);
     } else if (act == ACT_ESC) {
+        cell_t *c = cell_of(L.sel_ch);
         if (lv_obj_has_state(L.nav, LV_STATE_FOCUSED)) lv_group_focus_obj(L.grid);
+        else if (c) ui_zoom_escape(&c->zoom);  /* its rectangle, else its zoom */
+    } else if (act == ACT_ZOOM_IN || act == ACT_ZOOM_OUT) {
+        cell_t *c = cell_of(L.sel_ch);
+        if (c) ui_zoom_step(&c->zoom, act == ACT_ZOOM_IN ? 1 : -1);
     } else {
         do_action(act, L.sel_ch);
     }
 }
 
+static void talk_key_async(void *u);
+static void talk_end(void);
+
 int ui_live_key(uint32_t key, unsigned mods)
 {
-    (void)mods;
+    if (ui_ptz_is_open()) return ui_ptz_key(key, mods);
+    if (key == 't' || key == 'T') {
+        lv_async_call(talk_key_async, NULL);
+        return 1;
+    }
+    if (key == LV_KEY_ESC && L.talk_ch >= 0) {
+        talk_end();
+        return 1;
+    }
     int act;
     switch (key) {
     case '1': act = ACT_LAYOUT + 1; break;
@@ -1009,8 +1891,13 @@ int ui_live_key(uint32_t key, unsigned mods)
     case UI_KEY_PGUP: case '[': act = ACT_PREV; break;
     case UI_KEY_PGDN: case ']': act = ACT_NEXT; break;
     case 'm': case 'M': case UI_KEY_F(2): act = ACT_MENU; break;
+    case 'a': case 'A': act = ACT_AUDIO; break;
+    case 's': case 'S': case UI_KEY_F(12): act = ACT_SNAPSHOT; break;
     case UI_KEY_MENU: act = ACT_CONTEXT; break;
+    case 'p': case 'P': act = ACT_PTZ; break;
     case LV_KEY_ESC: act = ACT_ESC; break;
+    case '+': case '=': act = ACT_ZOOM_IN; break;
+    case '-': act = ACT_ZOOM_OUT; break;
     default: return 0;
     }
     if (act >= ACT_LAYOUT && (ui_model()->fixed_tiles || !layout_offered(act - ACT_LAYOUT))) return 1;
@@ -1022,6 +1909,219 @@ int ui_live_key(uint32_t key, unsigned mods)
     return 1;
 }
 
+/* ---- talking to the camera shown (the recorder's audio input) ----------------------------- */
+
+/* Channel `ch` may be talked to now: the recorder can talk, its tile is
+ * on the screen with a camera on it, nothing covers the view. */
+static int talk_allowed(int ch)
+{
+    if (!ui_model()->talk_start || !ui_model()->talk_get || ch < 0 || !on_screen(ch) || ui_ptz_is_open() ||
+        lv_screen_active() != L.scr)
+        return 0;
+    ui_ch_status_t s = ui_channel(ch)->status;
+    return s != UI_CH_EMPTY && s != UI_CH_DISABLED;
+}
+
+/* The channel the chip is for: the one talked to, else single view's
+ * camera; -1 none. */
+static int talk_cam(void)
+{
+    if (L.talk_ch >= 0) return talk_allowed(L.talk_ch) ? L.talk_ch : -1;
+    if (L.layout != 1 || !L.n_cells) return -1;
+    return talk_allowed(L.cells[0].ch) ? L.cells[0].ch : -1;
+}
+
+static void talk_refresh(void);
+
+static void talk_now(void *arg)
+{
+    int ch = (int)(intptr_t)arg;
+    if (!talk_allowed(ch)) return;              /* the view changed under a login */
+    char why[160];
+    if (ui_model()->talk_start(ch, ui_session_user(), why, sizeof why) < 0) {
+        ui_toast(UI_TOAST_BAD, "CAM%d: %s", ch + 1, why);
+        L.talk_ch = -1;
+    } else {
+        L.talk_ch = ch;
+    }
+    talk_refresh();
+}
+
+static void talk_begin(int ch, int latched)
+{
+    L.talk_latched = latched;
+    ui_with_perm(UI_PERM_TALK, talk_now, (void *)(intptr_t)ch);
+}
+
+static void talk_end(void)
+{
+    if (L.talk_ch >= 0 && ui_model()->talk_stop) ui_model()->talk_stop();
+    L.talk_ch = -1;
+    L.talk_latched = 0;
+    L.talk_down_ms = 0;
+    talk_refresh();
+}
+
+static void talk_press_cb(lv_event_t *e)
+{
+    lv_event_code_t code = lv_event_get_code(e);
+    int ch = talk_cam();
+    if (code == LV_EVENT_PRESSED) {
+        L.talk_stop_press = 0;
+        if (L.talk_ch >= 0) {                   /* talking (a click's latch): this press stops it */
+            L.talk_stop_press = 1;
+            talk_end();
+            return;
+        }
+        if (ch < 0) return;
+        L.talk_down_ms = lv_tick_get();
+        talk_begin(ch, 0);
+    } else if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
+        if (L.talk_stop_press || !L.talk_down_ms) {
+            L.talk_stop_press = 0;
+            return;
+        }
+        uint32_t held = lv_tick_elaps(L.talk_down_ms);
+        L.talk_down_ms = 0;
+        if (code == LV_EVENT_RELEASED && held < TALK_HOLD && L.talk_ch >= 0) L.talk_latched = 1;
+        else if (!L.talk_latched) talk_end();
+    }
+}
+
+static void talk_make_chip(void)
+{
+    L.talk_chip = lv_obj_create(L.scr);
+    ui_plain(L.talk_chip);
+    lv_obj_add_style(L.talk_chip, &ui_st_chip, 0);
+    lv_obj_set_style_border_width(L.talk_chip, 2, 0);
+    lv_obj_set_style_pad_hor(L.talk_chip, VG_SPACE_MD, 0);
+    lv_obj_set_style_pad_ver(L.talk_chip, VG_SPACE_SM, 0);
+    lv_obj_set_style_pad_column(L.talk_chip, VG_SPACE_SM, 0);
+    lv_obj_set_size(L.talk_chip, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_layout(L.talk_chip, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(L.talk_chip, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(L.talk_chip, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_add_flag(L.talk_chip, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(L.talk_chip, talk_press_cb, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(L.talk_chip, talk_press_cb, LV_EVENT_RELEASED, NULL);
+    lv_obj_add_event_cb(L.talk_chip, talk_press_cb, LV_EVENT_PRESS_LOST, NULL);
+    L.talk_icon = ui_icon(L.talk_chip, &ui_icon_talk, VG_COLOR_TEXT);
+    L.talk_text = ui_label(L.talk_chip, "", VG_FONT_MD_LV, UI_C(TEXT));
+    /* The level: square and opaque, as everything over the video. */
+    L.talk_meter = lv_obj_create(L.talk_chip);
+    ui_plain(L.talk_meter);
+    ui_inert(L.talk_meter);
+    lv_obj_set_size(L.talk_meter, TALK_METER_W, UI_PX(8));
+    lv_obj_set_style_bg_opa(L.talk_meter, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(L.talk_meter, UI_C(LINE), 0);
+    L.talk_level = lv_obj_create(L.talk_meter);
+    ui_plain(L.talk_level);
+    ui_inert(L.talk_level);
+    lv_obj_set_size(L.talk_level, 0, UI_PX(8));
+    lv_obj_set_style_bg_opa(L.talk_level, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(L.talk_level, UI_C(OK), 0);
+}
+
+static void talk_refresh(void)
+{
+    int ch = talk_cam();
+    if (L.talk_ch >= 0 && ch != L.talk_ch) {    /* the camera left the view */
+        if (ui_model()->talk_stop) ui_model()->talk_stop();
+        L.talk_ch = -1;
+        L.talk_latched = 0;
+        L.talk_down_ms = 0;
+    }
+    ui_talk_t t;
+    if (ch >= 0) ui_model()->talk_get(ch, &t);
+    if (ch >= 0 && L.talk_ch == ch && t.state == UI_TALK_IDLE) {    /* ended by itself */
+        if (t.error[0]) ui_toast(UI_TOAST_BAD, "CAM%d: talk ended: %s", ch + 1, t.error);
+        L.talk_ch = -1;
+        L.talk_latched = 0;
+    }
+    toolbar_refresh(L.hover_ch);
+    if (ch < 0 || (t.supported == 0 && t.state == UI_TALK_IDLE)) {
+        if (L.talk_chip) lv_obj_add_flag(L.talk_chip, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+    if (!L.talk_chip) talk_make_chip();
+    uint32_t border = VG_COLOR_LINE, icon = VG_COLOR_TEXT;
+    int meter = 0;
+    char cam[48];
+    ui_chan_ref(ch, cam, sizeof cam);
+    if (t.state == UI_TALK_TALKING) {
+        lv_label_set_text_fmt(L.talk_text, "Talking to %s%s%s%s: %s", cam, t.codec[0] ? " (" : "", t.codec,
+                              t.codec[0] ? ")" : "", L.talk_latched ? "click or T to stop" : "let go to stop");
+        border = icon = VG_COLOR_BAD;
+        meter = 1;
+    } else if (t.state == UI_TALK_CONNECTING || L.talk_ch == ch) {
+        lv_label_set_text_fmt(L.talk_text, "Connecting to %s...", cam);
+        border = icon = VG_COLOR_ACCENT;
+    } else if (t.busy) {
+        lv_label_set_text_fmt(L.talk_text, "%s is talking to this camera", t.who);
+        icon = VG_COLOR_TEXT2;
+    } else {
+        lv_label_set_text(L.talk_text, t.supported < 0 ? "Talk (asking the camera...)" : "Hold to talk, or click (T)");
+    }
+    lv_obj_set_style_border_color(L.talk_chip, lv_color_hex(border), 0);
+    lv_obj_set_style_image_recolor(L.talk_icon, lv_color_hex(icon), 0);
+    show(L.talk_meter, meter);
+    lv_obj_set_width(L.talk_level, (int32_t)(TALK_METER_W * (t.level > 100 ? 100 : t.level) / 100));
+    lv_obj_align(L.talk_chip, LV_ALIGN_BOTTOM_MID, 0, -(VG_SPACE_LG + UI_PX(56)));
+    lv_obj_remove_flag(L.talk_chip, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(L.talk_chip);
+}
+
+static void talk_timer_cb(lv_timer_t *t)
+{
+    (void)t;
+    if (L.talk_ch >= 0 || talk_cam() >= 0 || (L.talk_chip && !lv_obj_has_flag(L.talk_chip, LV_OBJ_FLAG_HIDDEN)))
+        talk_refresh();
+}
+
+/* T: talk to the camera shown, until T again (or Esc). */
+static void talk_key(void)
+{
+    if (L.talk_ch >= 0) {
+        talk_end();
+        return;
+    }
+    int ch = talk_cam();
+    if (ch < 0 && talk_allowed(L.sel_ch)) ch = L.sel_ch;   /* a grid: the selected tile */
+    if (ch < 0) return;
+    ui_talk_t t;
+    ui_model()->talk_get(ch, &t);
+    if (t.supported == 0) {
+        ui_toast(UI_TOAST_WARN, "CAM%d has no talk%s%s", ch + 1, t.error[0] ? ": " : "", t.error);
+        return;
+    }
+    talk_begin(ch, 1);
+}
+
+/* A tile's toolbar: talking to its camera until the next click (another
+ * camera talked to stops first). */
+static void talk_tile(int ch)
+{
+    if (ch == L.talk_ch) {
+        talk_end();
+        return;
+    }
+    if (!talk_allowed(ch)) return;
+    if (L.talk_ch >= 0) talk_end();
+    ui_talk_t t;
+    ui_model()->talk_get(ch, &t);
+    if (t.supported == 0) {
+        ui_toast(UI_TOAST_WARN, "CAM%d has no talk%s%s", ch + 1, t.error[0] ? ": " : "", t.error);
+        return;
+    }
+    talk_begin(ch, 1);
+}
+
+static void talk_key_async(void *u)
+{
+    (void)u;
+    talk_key();
+}
+
 /* ---- events --------------------------------------------------------------------------------- */
 
 static int on_screen(int ch)
@@ -1031,31 +2131,38 @@ static int on_screen(int ch)
     return 0;
 }
 
-/* The live view has no event list (the HTTP API's WebSocket has every
- * event): a tile shows its channel's state all the time, so only what a
- * tile does not show becomes a toast. That is recording trouble (failed,
- * waiting for a disk), a channel that cannot run (no decoder, bad URL), a
+/* What the tiles do not show becomes a notification (ui_note: the
+ * bell's list, not over the screen): recording trouble (failed, waiting
+ * for a disk), a channel that cannot run (no decoder, bad URL), a
  * configuration that could not be applied, and a camera failing to
  * connect, going offline or coming back while its tile is not on the
- * screen. "REC on", "added", "config applied" and the rest are left to the
- * tiles. The same text from several cameras within a toast's time is one
- * toast ("3 cameras: ..."); different ones wait their turn. */
-static void event_toast(const ui_event_t *ev)
+ * screen; and every licence plate read. "REC on", "added", "config
+ * applied" and the rest are left to the tiles (the HTTP API's WebSocket
+ * has every event). The same text from several cameras within
+ * VG_DURATION_TOAST is one line ("3 cameras", "REC failed"). */
+static void event_note(const ui_event_t *ev)
 {
     static char     last[sizeof ev->text];
     static uint32_t last_ms;
-    static uint64_t chans;              /* the cameras it came from, within a toast's time */
+    static uint64_t chans;              /* the cameras it came from, within that time */
     const char *t = ev->text;
-    ui_toast_t kind;
+    ui_note_sev_t sev;
     int off = ev->ch > 0 && !on_screen(ev->ch - 1);
+    char who[40] = "";
+    /* A licence plate read: "CAM2", "A123BC 77", each one a line. */
+    if (ev->plate[0] && ev->ch > 0) {
+        ui_chan_ref(ev->ch - 1, who, sizeof who);
+        ui_note(UI_NOTE_INFO, who, NULL, ev->plate);
+        return;
+    }
     if (!strncmp(t, "REC ", 4) && strcmp(t, "REC on"))
-        kind = UI_TOAST_WARN;
+        sev = UI_NOTE_WARN;
     else if (!strcmp(t, "no decoder") || !strcmp(t, "bad URL") || (!strncmp(t, "config:", 7) && strstr(t, "failed")))
-        kind = UI_TOAST_BAD;
+        sev = UI_NOTE_BAD;
     else if (off && (!strcmp(t, "offline") || !strcmp(t, "down")))
-        kind = UI_TOAST_WARN;
+        sev = UI_NOTE_WARN;
     else if (off && !strcmp(t, "online"))
-        kind = UI_TOAST_OK;
+        sev = UI_NOTE_INFO;
     else
         return;
     if (strcmp(last, t) || lv_tick_elaps(last_ms) >= VG_DURATION_TOAST) chans = 0;
@@ -1064,21 +2171,16 @@ static void event_toast(const ui_event_t *ev)
     last_ms = lv_tick_get();
     int count = 0;
     for (uint64_t m = chans; m; m &= m - 1) ++count;
-    char text[sizeof ev->text + 48], who[40];
-    if (ev->ch <= 0) {
-        snprintf(text, sizeof text, "%s", t);
-    } else if (count > 1) {
-        snprintf(text, sizeof text, "%d cameras: %s", count, t);
-    } else {
-        ui_chan_title(ev->ch - 1, who, sizeof who);
-        snprintf(text, sizeof text, "%s: %s", who, t);
-    }
-    ui_toast_event(kind, t, text);
+    if (count > 1) snprintf(who, sizeof who, "%d cameras", count);
+    else if (ev->ch > 0) ui_chan_ref(ev->ch - 1, who, sizeof who);
+    char key[sizeof ev->text + 8];
+    snprintf(key, sizeof key, "ev:%s", t);
+    ui_note(sev, who, key, t);
 }
 
 void ui_live_event(const ui_event_t *ev)
 {
-    event_toast(ev);
+    event_note(ev);
     for (int i = 0; ev->ch > 0 && i < L.n_cells; ++i) {
         cell_t *c = &L.cells[i];
         if (c->ch != ev->ch - 1) continue;
@@ -1090,10 +2192,149 @@ void ui_live_event(const ui_event_t *ev)
     }
 }
 
+/* ---- alarms --------------------------------------------------------------------------------- */
+
+static void popup_end_cb(lv_timer_t *t)
+{
+    (void)t;
+    L.pop_timer = NULL;
+    int ch = L.pop_ch;
+    L.pop_ch = -1;
+    /* The user took over (another layout, a double click, PTZ): leave it. */
+    if (ch < 0 || !L.fs || L.layout != 1 || L.page != ch || ui_ptz_is_open()) return;
+    show_layout(L.pop_layout, L.pop_page);
+    L.fs = L.pop_fs;
+    L.fs_layout = L.pop_fs_layout;
+    L.fs_page = L.pop_fs_page;
+}
+
+static void alarm_popup(int ch, int secs)
+{
+    if (ui_model()->fixed_tiles || ch < 0 || ch >= n_channels()) return;
+    if (lv_screen_active() != L.scr || ui_popup_is_open() || ui_ptz_is_open()) return;
+    if (L.pop_ch < 0) {
+        if (L.layout == 1 && L.page == ch) return;     /* already on it, the user's own view */
+        L.pop_layout = L.layout;
+        L.pop_page = L.page;
+        L.pop_fs = L.fs;
+        L.pop_fs_layout = L.fs_layout;
+        L.pop_fs_page = L.fs_page;
+        if (!L.fs) {
+            L.fs_layout = L.layout;
+            L.fs_page = L.page;
+        }
+    }
+    show_layout(1, ch);
+    L.fs = 1;
+    L.pop_ch = ch;
+    if (L.pop_timer) lv_timer_delete(L.pop_timer);
+    L.pop_timer = lv_timer_create(popup_end_cb, (uint32_t)(secs > 0 ? secs : 10) * 1000, NULL);
+    lv_timer_set_repeat_count(L.pop_timer, 1);
+}
+
+void ui_live_alarm(const ui_alarm_note_t *n)
+{
+    if (n->kind == UI_ALARM_NOTE_POPUP) {
+        alarm_popup(n->ch, n->secs);
+        return;
+    }
+    char who[40] = "", key[24];
+    if (n->ch >= 0) ui_chan_ref(n->ch, who, sizeof who);
+    /* The same alarm again at once is one line. */
+    snprintf(key, sizeof key, "alarm:%d:%d", n->src, n->ch);
+    ui_note(UI_NOTE_ALARM, who, key, n->text);
+}
+
+static void ack_now(void *u)
+{
+    (void)u;
+    const ui_alarms_t *al = ui_model()->alarms;
+    if (!al) return;
+    const char *who = ui_session_user();
+    int n = al->ack(0, who && who[0] ? who : "screen", (long long)ui_model()->now());
+    if (n) ui_toast(UI_TOAST_OK, "%d alarm%s acknowledged", n, n == 1 ? "" : "s");
+    ui_bell_sync();
+}
+
+void ui_live_alarm_ack(void) { ui_with_perm(UI_PERM_LIVE, ack_now, NULL); }
+
+/* ---- the bell in the corner ------------------------------------------------------------------ */
+
+/* The navigation bar is down most of the time: while there is something
+ * to see (the bell's number is not 0), a bell in a corner of the screen
+ * the clock, the tiles' names and their icons leave free, top left first. */
+static void corner_place(void)
+{
+    if (!L.bell) return;
+    static const int order[] = { UI_POS_TL, UI_POS_TR, UI_POS_BL, UI_POS_BR };
+    int p = UI_POS_TL;
+    for (size_t i = 0; i < sizeof order / sizeof order[0]; ++i)
+        if (order[i] != L.osd.clock && order[i] != L.osd.name && order[i] != L.osd.icons) {
+            p = order[i];
+            break;
+        }
+    /* Room on the right and below for the red circle past the bell. */
+    lv_align_t a = p == UI_POS_TL ? LV_ALIGN_TOP_LEFT : p == UI_POS_TR ? LV_ALIGN_TOP_RIGHT
+                 : p == UI_POS_BL ? LV_ALIGN_BOTTOM_LEFT : LV_ALIGN_BOTTOM_RIGHT;
+    int x = pos_left(p) ? VG_SPACE_SM : -(VG_SPACE_SM + UI_PX(6));
+    int y = pos_top(p) ? VG_SPACE_SM : -(VG_SPACE_SM + UI_PX(6));
+    lv_obj_align(L.bell, a, x, y);
+}
+
+static void corner_cb(lv_observer_t *o, lv_subject_t *s)
+{
+    (void)o;
+    if (lv_subject_get_int(s) > 0) {
+        lv_obj_remove_flag(L.bell, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_move_foreground(L.bell);
+        if (L.nav) lv_obj_move_foreground(L.nav);
+    } else {
+        lv_obj_add_flag(L.bell, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+static void make_corner_bell(void)
+{
+    L.bell = ui_bell(L.scr, 1);
+    lv_obj_add_flag(L.bell, LV_OBJ_FLAG_HIDDEN);
+    corner_place();
+    lv_subject_add_observer_obj(&ui_subj_bell, corner_cb, L.bell, NULL);
+}
+
+void ui_live_destroy(void)
+{
+    if (!L.scr) return;
+    ui_live_flush();
+    quick_stop();
+    talk_end();
+    lv_timer_t **timers[] = { &L.alert_timer, &L.talk_timer, &L.nav_timer, &L.pop_timer };
+    for (size_t i = 0; i < sizeof timers / sizeof timers[0]; ++i) {
+        if (*timers[i]) lv_timer_delete(*timers[i]);
+        *timers[i] = NULL;
+    }
+    lv_obj_delete(L.scr);               /* the cells' own timers go with them */
+    lv_group_delete(L.group);
+    L.scr = NULL;
+}
+
+/* Something over the live view (PLAYBACK, which may take the decoders
+ * and their windows, a menu page): back to 1x. */
+static void unload_cb(lv_event_t *e)
+{
+    (void)e;
+    zoom_reset_all();
+}
+
 lv_obj_t *ui_live_create(void)
 {
     memset(&L, 0, sizeof L);
     L.click_ch = -1;
+    L.audio_ch = -1;
+    L.audio_sent = -2;
+    L.hover_ch = L.quick_ch = L.talk_ch = -1;
+    /* A camera heard before the UI came up (vigild -a CH) stays heard. */
+    if (ui_model()->audio_selected) L.audio_ch = L.audio_sent = ui_model()->audio_selected();
+    L.pop_ch = -1;
     L.sel_ch = 0;
     L.sw = lv_display_get_horizontal_resolution(NULL);
     L.sh = lv_display_get_vertical_resolution(NULL);
@@ -1102,6 +2343,7 @@ lv_obj_t *ui_live_create(void)
     L.scr = lv_obj_create(NULL);
     ui_plain(L.scr);
     lv_obj_add_style(L.scr, &ui_st_screen, 0);
+    lv_obj_add_event_cb(L.scr, unload_cb, LV_EVENT_SCREEN_UNLOAD_START, NULL);
 
     L.grid = lv_obj_create(L.scr);
     ui_plain(L.grid);
@@ -1117,8 +2359,16 @@ lv_obj_t *ui_live_create(void)
     make_clock();
     make_arrows();
     make_nav();
-    set_layout(n_channels() > 1 && layout_offered(4) ? 4 : 1, 0);
+    make_corner_bell();
+    /* As it was left (live.*), on this board's layouts. */
+    live_stored(&L.cfg_layout, &L.cfg_page);
+    L.want_layout = L.cfg_layout ? layout_fit(L.cfg_layout) : default_layout();
+    L.want_page = page_fit(L.want_layout, L.cfg_page);
+    show_layout(L.want_layout, L.want_page);
     lv_subject_add_observer_obj(&ui_subj_config, osd_cb, L.scr, NULL);
+    lv_subject_add_observer_obj(&ui_subj_config, live_cfg_cb, L.scr, NULL);
     L.alert_timer = lv_timer_create(alert_tick_cb, 250, NULL);
+    L.talk_ch = -1;
+    L.talk_timer = lv_timer_create(talk_timer_cb, TALK_POLL, NULL);
     return L.scr;
 }

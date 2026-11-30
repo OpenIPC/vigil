@@ -42,17 +42,19 @@ static const char *perm_label(const char *name)
     static const struct { const char *k, *v; } m[] = {
         { "live", "Live" }, { "playback", "Playback" }, { "ptz", "PTZ" }, { "cameras", "Cameras" },
         { "storage", "Storage" }, { "network", "Network" }, { "system", "System" }, { "users", "Users" },
-        { "remote", "Remote" },
+        { "remote", "Remote" }, { "backup", "Backup" },
+        { "talk", "Talk" },
     };
     for (size_t i = 0; i < sizeof m / sizeof m[0]; ++i)
         if (!strcmp(m[i].k, name)) return m[i].v;
     return name;
 }
 
+/* `w`: px at 100 %. */
 static lv_obj_t *cell(lv_obj_t *row, const char *text, int w, lv_color_t c)
 {
     lv_obj_t *l = ui_label(row, text, VG_FONT_MD_LV, c);
-    lv_obj_set_width(l, w);
+    lv_obj_set_width(l, UI_PX(w));
     lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
     return l;
 }
@@ -63,7 +65,7 @@ static lv_obj_t *trow(lv_obj_t *parent, int header)
     ui_plain(r);
     ui_ring_room(r);
     lv_obj_set_size(r, LV_PCT(100), LV_SIZE_CONTENT);
-    lv_obj_set_style_min_height(r, 40, 0);
+    lv_obj_set_style_min_height(r, UI_PX(40), 0);
     lv_obj_set_style_pad_ver(r, header ? VG_SPACE_XS : 2, 0);
     lv_obj_set_style_border_color(r, UI_C(LINE), 0);
     lv_obj_set_style_border_side(r, LV_BORDER_SIDE_BOTTOM, 0);
@@ -446,7 +448,7 @@ static void groups_list(groups_t *g)
         cell(r, m, 56, UI_C(TEXT2));
         for (int b = 0; b < np && b < 32; ++b) {
             lv_obj_t *t = ui_btn(r, NULL, " ");
-            lv_obj_set_size(t, 70, 32);
+            lv_obj_set_size(t, UI_PX(70), UI_PX(32));
             lv_obj_add_flag(t, LV_OBJ_FLAG_CHECKABLE);
             if (x->perms & (1u << b)) lv_obj_add_state(t, LV_STATE_CHECKED);
             if (!x->editable) lv_obj_add_state(t, LV_STATE_DISABLED);

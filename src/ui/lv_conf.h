@@ -26,8 +26,11 @@
  * (LV_LINUX_FBDEV_BUFFER_SIZE each, 2 of them, 300 KiB); 96 KiB was too
  * tight and triggered a buf1==NULL assert. The menus, forms and on-screen
  * keyboard add about 70 KiB at their peak (test_ui prints it); the rest
- * is headroom (a pool page costs RAM only once it is touched). */
-#define LV_MEM_SIZE                     (1024U * 1024U)
+ * is headroom (a pool page costs RAM only once it is touched). The live
+ * view's 8x8 grid takes about 890 KiB by itself (64 tiles, each with its
+ * event icons and zoom chip): with the draw buffers that is past 1 MiB,
+ * and test_ui's 64-channel run hit the allocator's limit at 1 MiB. */
+#define LV_MEM_SIZE                     (1536U * 1024U)
 #define LV_MEM_POOL_EXPAND_SIZE         0
 #define LV_USE_STDLIB_STRING            LV_STDLIB_BUILTIN
 #define LV_USE_STDLIB_SPRINTF           LV_STDLIB_BUILTIN
@@ -72,7 +75,7 @@
 #define LV_USE_GIF                      0
 #define LV_USE_BIN_DECODER              1
 #define LV_USE_BMP                      0
-#define LV_USE_TJPGD                    0
+#define LV_USE_TJPGD                    1   /* src/app/jpeg_dec.c: the AI page's pictures */
 #define LV_USE_LIBJPEG_TURBO            0
 #define LV_USE_LIBPNG                   0
 #define LV_USE_LODEPNG                  0
@@ -123,7 +126,7 @@
 #define LV_USE_CALENDAR                 0
 #define LV_USE_CANVAS                   0
 #define LV_USE_CHART                    0
-#define LV_USE_CHECKBOX                 0
+#define LV_USE_CHECKBOX                 1
 #define LV_USE_DROPDOWN                 1
 #define LV_USE_KEYBOARD                 1
 #define LV_USE_MENU                     0
@@ -155,13 +158,15 @@
 #define LV_USE_THEME_MONO               0
 
 /* ----- Fonts ----------------------------------------------------------- */
+/* 10 to 24: the theme's four sizes at each UI size (theme.json, font_scaled). */
 #define LV_FONT_DEFAULT                 &lv_font_montserrat_14
-#define LV_FONT_MONTSERRAT_12           0
+#define LV_FONT_MONTSERRAT_10           1
+#define LV_FONT_MONTSERRAT_12           1
 #define LV_FONT_MONTSERRAT_14           1
 #define LV_FONT_MONTSERRAT_16           1
-#define LV_FONT_MONTSERRAT_18           0
+#define LV_FONT_MONTSERRAT_18           1
 #define LV_FONT_MONTSERRAT_20           1
-#define LV_FONT_MONTSERRAT_22           0
+#define LV_FONT_MONTSERRAT_22           1
 #define LV_FONT_MONTSERRAT_24           1
 #define LV_FONT_MONTSERRAT_26           0
 #define LV_FONT_MONTSERRAT_28           0

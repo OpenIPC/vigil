@@ -45,12 +45,40 @@ void ui_settings_open(const char *title, const ui_set_item_t *items, int n, int 
 
 /* The management row's screens (ui_set_*.c). `first`: the sub-page. */
 void ui_network_open(int first);
+/* Network > P2P (ui_set_p2p.c): the Camex networks joined. */
+void *ui_p2p_open(ui_set_t *s, lv_obj_t *pane);
+void  ui_p2p_close(void *st);
 void ui_storage_open(int first);
 void ui_sysset_open(int first);
 void ui_account_open(int first);
+/* The configuration (ui_set_backup.c): export, import, factory reset,
+ * entries of Operation (ui_system.c), each checking the system and users
+ * permissions itself. ui_backup_open: Operation on one of them. */
+enum { UI_BACKUP_EXPORT, UI_BACKUP_IMPORT, UI_BACKUP_RESET };
+void  ui_backup_open(int first);
+void *ui_cfg_export_open(ui_set_t *s, lv_obj_t *pane);
+void  ui_cfg_export_close(void *st);
+void *ui_cfg_import_open(ui_set_t *s, lv_obj_t *pane);
+void  ui_cfg_import_close(void *st);
+void *ui_cfg_reset_open(ui_set_t *s, lv_obj_t *pane);
+void  ui_cfg_reset_close(void *st);
+/* Alarm (ui_alarm.c): Live alarms, Camera events, System alarms,
+ * Actions. Needs the live permission; saving the rules, system. */
+enum { UI_ALARM_LIVE, UI_ALARM_CAMERAS, UI_ALARM_SYSTEM, UI_ALARM_ACTIONS };
+void ui_alarm_open(int first);
+
+/* AI (ui_ai.c): Detection (the cameras' own, set in them), Event search,
+ * Statistics. Needs playback; changing a camera's detection, cameras.
+ * ui_ai_picture_area: where Detection's picture is on the screen (the
+ * tests'), 0, or -1 when it is not shown. ui_ai_viewer_open: a
+ * detection's pictures are shown larger now (the tests'). */
+enum { UI_AI_DETECTION, UI_AI_SEARCH, UI_AI_PLATES, UI_AI_STATS };
+void ui_ai_open(int first);
+int  ui_ai_picture_area(lv_area_t *out);
+int  ui_ai_viewer_open(void);
+
 /* Display (ui_set_display.c; ui_display_open in ui_app.h: Output first). */
-enum { UI_DISPLAY_OUTPUT, UI_DISPLAY_CLOCK, UI_DISPLAY_NAMES, UI_DISPLAY_ICONS, UI_DISPLAY_VIDEO,
-       UI_DISPLAY_TILES };
+enum { UI_DISPLAY_OUTPUT, UI_DISPLAY_OSD };
 void ui_display_open_at(int first);
 
 /* Storage's sub-pages, for the context menu's Record. */
@@ -63,6 +91,21 @@ void *ui_maint_open(ui_set_t *s, lv_obj_t *pane);
 void  ui_maint_close(void *st);
 int   ui_maint_scan_line(char *out, size_t cap, char *disk, size_t dcap);
 
+/* Operation > Status (ui_status.c): a tile per part of the box, each
+ * with its figures and a graph of the last 10 minutes. */
+void *ui_status_open(ui_set_t *s, lv_obj_t *pane);
+void  ui_status_close(void *st);
+
+/* Operation > Upgrade (ui_set_fwup.c): the firmware upgrade. */
+void *ui_fwup_open(ui_set_t *s, lv_obj_t *pane);
+void  ui_fwup_close(void *st);
+/* Operation, on entry `first`. */
+enum {
+    UI_OPERATION_STATUS, UI_OPERATION_INFO, UI_OPERATION_BITRATE, UI_OPERATION_UPGRADE, UI_OPERATION_EXPORT, UI_OPERATION_IMPORT, UI_OPERATION_RESET,
+    UI_OPERATION_LOGS,
+};
+void  ui_operation_open(int first);
+
 lv_group_t *ui_set_group(ui_set_t *s);
 lv_obj_t   *ui_set_save_btn(ui_set_t *s);
 lv_obj_t   *ui_set_kb(ui_set_t *s);
@@ -71,6 +114,9 @@ lv_obj_t   *ui_set_kb(ui_set_t *s);
 void        ui_set_hide_actions(ui_set_t *s);
 /* Rebuild the sub-page shown (after a change it cannot show in place). */
 void        ui_set_reopen(ui_set_t *s);
+/* Show sub-page `i` once the current event is handled (from a widget of
+ * the sub-page shown, which goes with it). */
+void        ui_set_goto(ui_set_t *s, int i);
 
 /* Section `key` of the model's settings, or -1. */
 int ui_set_section_index(const char *key);
@@ -91,7 +137,8 @@ lv_obj_t *ui_set_info(lv_obj_t *sect, const char *label, const char *value);
 
 /* Widgets that join the screen's group. A text field opens the
  * on-screen keyboard when clicked by a mouse user; Enter goes to the
- * next one. `w` 0: the row's width. */
+ * next one. `w`: pixels at 100 %, scaled to the UI's size here
+ * (ui_scale.h); 0: the row's width. */
 lv_obj_t *ui_set_text(ui_set_t *s, lv_obj_t *box, const char *value, int max_len, int w);
 lv_obj_t *ui_set_password(ui_set_t *s, lv_obj_t *box, int max_len, int w);
 /* A number: - [ n ] + within min..max (Up/Down step it). */

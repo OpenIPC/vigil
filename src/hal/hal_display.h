@@ -31,6 +31,20 @@ void hal_display_clear_tile(int ch);
  * From any thread (a channel's, before hal_dec_open; the main thread). */
 void hal_display_set_aspect(int ch, unsigned w, unsigned h, vg_aspect_t how);
 
+/* Digital zoom: tile `ch` shows part `z` of what it shows at 1x, enlarged
+ * over the tile; `z` in VG_ZOOM_ONE (aspect.h: 65536) units of the tile's
+ * width and height from its top left corner, w == h for the picture's
+ * own shape (the UI's ui_zoom.c keeps it so). NULL or the whole tile: no
+ * zoom. The platform combines it with the aspect's own crop (fill) and
+ * the window (in fit, where the part reaches into the bars the window
+ * shrinks: aspect_zoom), and keeps it, in these units, across
+ * hal_display_set_tile, hal_display_set_aspect and decoders that change
+ * (another stream, another picture size), working out the pixels again
+ * each time; only another call changes it. The display alone: what is
+ * decoded, recorded or served is not touched. A no-op where
+ * hal_caps()->zoom is 0. The main thread. */
+void hal_display_set_zoom(int ch, const vg_rect_t *z);
+
 /* The modes the output can run at, at most `max` (none: no display);
  * a platform that cannot change its output lists the one it runs. */
 int  hal_display_modes(vg_mode_t *out, int max);
@@ -60,6 +74,18 @@ void hal_display_grab_keep(int on);
  * 0, or -1 where the platform cannot (nothing drawn). Any thread. */
 int  hal_display_grab(const hal_pic_t *pic);
 
+/* ---- a still of one channel (snapshots, when the camera cannot give one) ---- */
+
+/* Channel `ch`'s next decoded picture, at the size its decoder puts it out
+ * (where the decoder scales to the tile, the tile's), as the decoders put
+ * it out (BT.601 video range): pic->w, h, ys, cs set and y, u, v in one
+ * malloc'd block at pic->y (free(pic->y)). Waits up to `timeout_ms` for a
+ * picture. 0, or -1: the channel has no decoder running (off screen, or no
+ * decoder to be had), none came in time, or the platform cannot (nothing
+ * allocated). Any thread; costs the video nothing it does not cost the
+ * zero channel. */
+int  hal_display_still(int ch, hal_pic_t *pic, int timeout_ms);
+
 /* ---- the output's adjustments (Display -> Output) ------------------------------------ */
 
 /* Margins around everything the output shows (overscan.h): the tiles, the
@@ -71,7 +97,7 @@ int  hal_display_grab(const hal_pic_t *pic);
  * the UI). */
 int  hal_display_set_margins(const vg_margins_t *m);
 
-/* The colour controls and gamma of what goes out on HDMI and VGA
+/* The colour controls of what goes out on HDMI and VGA
  * (picture.h); kept across output modes. 0, or -1 where the platform has
  * none (hal_caps()->picture 0). */
 int  hal_display_set_picture(const vg_picture_t *p);

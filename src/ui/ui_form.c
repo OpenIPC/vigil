@@ -33,7 +33,7 @@
 #include "ui_theme.h"
 
 #define FIELDS_MAX 24
-#define LABEL_W    320
+#define LABEL_W    UI_PX(320)
 
 typedef struct {
     int        sec, item;           /* item: -1 for an object section */
@@ -314,7 +314,7 @@ static void field_row(lv_obj_t *list, form_t *f, int i)
         f->w[i] = text_area(box, f, i, value);
         lv_textarea_set_accepted_chars(f->w[i], fd->min < 0 ? "-0123456789" : "0123456789");
         lv_textarea_set_max_length(f->w[i], 11);
-        lv_obj_set_width(f->w[i], 140);
+        lv_obj_set_width(f->w[i], UI_PX(140));
         lv_obj_set_style_text_align(f->w[i], LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_add_flag(f->w[i], UI_FLAG_ARROWS);
         lv_obj_add_event_cb(f->w[i], int_key_cb, LV_EVENT_KEY | LV_EVENT_PREPROCESS, f);
@@ -338,7 +338,7 @@ static void field_row(lv_obj_t *list, form_t *f, int i)
         }
         lv_dropdown_set_options(f->w[i], opts);
         lv_dropdown_set_selected(f->w[i], (uint32_t)sel);
-        lv_obj_set_width(f->w[i], 320);
+        lv_obj_set_width(f->w[i], UI_PX(320));
         break;
     }
     }
@@ -758,7 +758,7 @@ static lv_obj_t *cell(lv_obj_t *row, const ui_field_t *fd, const char *text, lv_
         lv_obj_set_width(l, 1);
         lv_obj_set_flex_grow(l, grow);
     } else {
-        lv_obj_set_width(l, fd ? 90 : 60);
+        lv_obj_set_width(l, UI_PX(fd ? 90 : 60));
     }
     lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
     return l;
@@ -852,7 +852,7 @@ static void list_build(list_t *l)
     for (int f = 0; f < s->n_fields; ++f) cell(r, &s->fields[f], s->fields[f].label, UI_C(TEXT2));
     lv_obj_t *pad = lv_obj_create(r);
     ui_plain(pad);
-    lv_obj_set_size(pad, 230, 1);
+    lv_obj_set_size(pad, UI_PX(230), 1);
 
     if (!n) {
         lv_obj_t *e = ui_label(l->table, "Nothing here yet: add one with \"Add\".", VG_FONT_MD_LV,

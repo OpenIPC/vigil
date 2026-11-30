@@ -27,12 +27,15 @@ import urllib.error
 import urllib.request
 
 import vigil_secret
+from test_ports import free_port                  # noqa: E402  one registry for parallel ctest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 # openssl passwd -6 -salt vigiltestsalt secret
 HASH = ("$6$vigiltestsalt$YNf0cVVTPqcmB27N7LaoJSiqJTsS7DvT6GejoILXrgfuBwdj8rCp9"
         "lnFrtSM5TO4kEOwYmcBLCsL4TzvT5U4b1")
 CAM_PASS = "camsecret"
+# A recording pool of a few small chunks: a test fills no disk.
+SMALL_POOL = {"chunk_mb": 4, "pool_mb": 16}
 
 failures = []
 
@@ -42,14 +45,6 @@ def check(cond, what):
     if not cond:
         failures.append(what)
     return cond
-
-
-def free_port():
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
 
 
 def wait_for(pred, secs, step=0.2):
@@ -196,6 +191,8 @@ def main():
                 "  segment: 60\n"
                 "  keep: 3\n"
                 "  allow_rootfs: yes\n"
+                "  chunk_mb: 4\n"
+                "  pool_mb: 16\n"
                 "api:\n"
                 "  listen: 127.0.0.1:%d\n"
                 "  auth: on\n"
@@ -234,7 +231,7 @@ def main():
         st, _, _ = Api(api_port, user="nobody").call("GET", "/api/v1/status")
         check(st == 401, "other account: 401 (%s)" % st)
         st, _, me = Api(api_port, user="admin").json("GET", "/api/v1/me")
-        check(st == 200 and me["user"] == "admin" and len(me["permissions"]) == 9,
+        check(st == 200 and me["user"] == "admin" and len(me["permissions"]) == 11,
               "admin is root's other name while no user admin exists (%s)" % st)
 
         # ---- the three documents
@@ -249,10 +246,27 @@ def main():
         st, _, schema = api.json("GET", "/api/v1/schema")
         secs = {s["key"]: s for s in schema["sections"]} if st == 200 else {}
         seg = [f for f in secs.get("record", {}).get("fields", []) if f["key"] == "segment"]
-        check(set(secs) == {"cameras", "record", "schedule", "quota", "nas", "ddns", "upnp", "smtp",
-                              "alarm", "time", "ui", "display", "api", "web", "discovery", "onvif_server",
-                              "qos", "rtsp_server", "netip_server"} and seg and seg[0]["min"] == 10 and
+        check(set(secs) == {"cameras", "record", "record_targets", "record_groups", "snapshot", "schedule", "quota",
+                              "nas", "ddns", "upnp", "smtp",
+                              "alarm", "alarm_rules", "alarm_actions", "time", "ui", "display", "live", "api", "web",
+                              "discovery", "onvif_server",
+                              "qos", "rtsp_server", "netip_server", "network", "ip_aliases", "p2p"} and seg and seg[0]["min"] == 10 and
               seg[0]["max"] == 3600 and seg[0]["live"], "schema: sections and limits")
+        imp = [f for f in secs.get("record", {}).get("fields", []) if f["key"] == "images_pct"]
+        aip = [f for f in secs.get("cameras", {}).get("fields", []) if f["key"] == "ai_push"]
+        check(imp and imp[0]["default"] == 1 and imp[0]["max"] == 20 and aip and aip[0]["default"] == "auto",
+              "schema: record.images_pct and cameras[].ai_push")
+        # The event images (no camera here sends any): the share is there,
+        # empty; a detection that is not there is 404.
+        ok = wait_for(lambda: api.json("GET", "/api/v1/record/status")[2].get("images", {}).get("ready"), 10)
+        st, _, rs = api.json("GET", "/api/v1/record/status")
+        im = rs.get("images", {}) if st == 200 else {}
+        check(ok and im.get("percent") == 1 and im.get("detections") == 0 and im.get("path", "").endswith("vigil-images"),
+              "record/status: the images share, empty: %s" % im)
+        st, _, doc = api.json("GET", "/api/v1/ai/images?from=%d&to=%d" % (time.time() - 60, time.time() + 5))
+        check(st == 200 and doc == {"images": [], "total": 0}, "ai/images: none (%s %s)" % (st, doc))
+        st, _, _ = api.json("GET", "/api/v1/ai/images/20261129000001/image")
+        check(st == 404, "ai/images/<id>/image: 404 for none (%s)" % st)
         st, _, _ = api.json("GET", "/api/v1/nothing")
         check(st == 404, "unknown endpoint: 404")
         st, hdr, _ = api.json("DELETE", "/api/v1/config")
@@ -282,6 +296,29 @@ def main():
         check(st == 409 and "does not manage" in err["error"], "ethernet: PUT refused here (%s)" % st)
         st, _, _ = api.json("POST", "/api/v1/network/ethernet/confirm")
         check(st == 409, "confirm without a change: 409 (%s)" % st)
+        check(eth["status"].get("addresses", "missing") is None, "ethernet: no addresses read here")
+        # aliases and VNIC: settings of vigil.yaml, applied only where vigild manages the network
+        st, _, al = api.json("GET", "/api/v1/network/aliases")
+        check(st == 200 and al["managed"] is False and al["vnic"] is False and al["aliases"] == [] and
+              al["addresses"] is None, "aliases: none, VNIC off, nothing read here (%s %s)" % (st, al))
+        st, _, err = api.json("PUT", "/api/v1/network/aliases", {"vnic": True,
+                                                                 "aliases": [{"address": "192.168.1.250/24"}]})
+        check(st == 409 and "does not manage" in err["error"], "aliases: PUT refused here (%s)" % st)
+        st, _, err = api.json("PUT", "/api/v1/network/aliases", {"aliases": {"address": "192.168.1.250/24"}})
+        check(st == 400 and err["errors"][0]["path"] == "aliases", "aliases: not a list, 400 (%s)" % st)
+        st, _, err = api.json("PUT", "/api/v1/config/ip_aliases", [{"address": "192.168.1.250/24"},
+                                                                    {"interface": "wlan0",
+                                                                     "address": "192.168.1.250/16"}])
+        check(st == 400 and err["errors"][0]["path"] == "ip_aliases[1].address" and
+              "listed already" in err["errors"][0]["message"], "ip_aliases: a duplicate refused (%s)" % err)
+        st, _, err = api.json("PUT", "/api/v1/config/ip_aliases", [{"address": "192.168.1.0/24"}])
+        check(st == 400 and "subnet's own" in err["errors"][0]["message"], "ip_aliases: the subnet's own address")
+        st, _, _ = api.json("PUT", "/api/v1/config/ip_aliases", [{"address": "192.168.1.250/24"}])
+        st2, _, al = api.json("GET", "/api/v1/network/aliases")
+        check(st == 200 and al["aliases"] == [{"interface": "eth0", "address": "192.168.1.250/24", "auto": False,
+                                               "applied": False}], "ip_aliases saved, not applied here (%s)" % al)
+        st, _, _ = api.json("PUT", "/api/v1/config/ip_aliases", [])
+        check(st == 200 and file_config()["ip_aliases"] == [], "ip_aliases: emptied again")
         st, _, z = api.json("GET", "/api/v1/system/zones")
         check(st == 200 and {"name": "Europe/Berlin", "tz": "CET-1CEST,M3.5.0,M10.5.0/3"} in z, "zones")
         st, _, t = api.json("GET", "/api/v1/system/time")
@@ -316,11 +353,81 @@ def main():
         check(st == 400 and err["errors"][0]["path"] == "mode", "scan: an unknown mode (%s)" % st)
         st, _, _ = api.json("POST", "/api/v1/storage/scan/stop", {})
         check(st == 409, "scan: nothing to stop (%s)" % st)
+        # ---- backup: the requests checked; the jobs themselves need recordings
+        st, _, d = api.json("GET", "/api/v1/backup/destinations")
+        check(st == 200 and isinstance(d["destinations"], list), "backup: destinations (%s)" % st)
+        st, _, d = api.json("GET", "/api/v1/backup/jobs")
+        check(st == 200 and d == {"jobs": []}, "backup: no jobs (%s %s)" % (st, d))
+        usb = os.path.join(tmp, "usb")
+        os.mkdir(usb)
+        st, _, err = api.json("POST", "/api/v1/backup/jobs", {"cameras": [1], "from": 1795874400, "to": 1795874700})
+        check(st == 400 and err["errors"][0]["path"] == "dest", "backup: a destination needed (%s)" % st)
+        st, _, err = api.json("POST", "/api/v1/backup/jobs", {"cameras": [17], "from": 1, "to": 2, "dest": usb})
+        check(st == 400 and err["errors"][0]["path"] == "cameras", "backup: camera 17 (%s)" % st)
+        st, _, err = api.json("POST", "/api/v1/backup/jobs",
+                              {"cameras": "all", "from": 2, "to": 2, "dest": usb, "gaps": "keep"})
+        check(st == 400 and err["errors"][0]["path"] == "to", "backup: an empty range (%s)" % st)
+        st, _, err = api.json("POST", "/api/v1/backup/jobs",
+                              {"spans": [{"camera": 1, "from": 1, "to": 2}], "dest": usb, "gaps": "glue"})
+        check(st == 400 and err["errors"][0]["path"] == "gaps", "backup: gaps keep/remove/split (%s)" % st)
+        st, _, err = api.json("POST", "/api/v1/backup/jobs",
+                              {"cameras": [1], "from": 1, "to": 2, "dest": usb, "events": ["meteor"]})
+        check(st == 400 and err["errors"][0]["path"] == "events", "backup: an unknown event type (%s)" % st)
+        st, _, err = api.json("POST", "/api/v1/backup/jobs", {"cameras": [1], "from": 1, "to": 2, "dest": "/nope"})
+        check(st == 400 and "no such directory" in err["error"], "backup: no such directory (%s)" % st)
+        st, _, _ = api.json("GET", "/api/v1/backup/jobs/99")
+        check(st == 404, "backup: no such job (%s)" % st)
+        st, _, _ = api.json("PUT", "/api/v1/backup/jobs")
+        check(st == 405, "backup: PUT jobs 405 (%s)" % st)
+        st, _, _ = api.json("POST", "/api/v1/backup/destinations/nas/eject", {})
+        check(st == 400, "backup: a share is not ejected (%s)" % st)
         st, _, sv = api.json("GET", "/api/v1/network/services")
         check(st == 200 and sv["upnp"]["active"] is False and sv["p2p"]["available"] is False,
               "services: UPnP not active, no P2P")
         st, _, n = api.json("GET", "/api/v1/storage/nas")
-        check(st == 200 and n["mount"] == "/mnt/nas" and "cifs" in n["support"], "network storage (%s)" % st)
+        check(st == 200 and n["mount"] == "/mnt/nas" and set(n["support"]) == {"smb", "nfs3", "nfs4"} and
+              n["shares"] == [] and n["max"] == 8, "network storage: none yet (%s)" % st)
+        # ---- network storage: the shares, one at a time
+        st, _, o = api.json("POST", "/api/v1/storage/nas",
+                            {"name": "office", "type": "cifs", "server": "10.0.0.5", "share": "video", "guest": True})
+        check(st == 201 and o["name"] == "office" and o["type"] == "smb" and o["guest"] is True and
+              o["mount"] == "/mnt/nas/office" and o["mounted"] is False and o["password"] == "",
+              "nas: an SMB guest share added, cifs read as smb (%s)" % st)
+        st, _, _ = api.json("POST", "/api/v1/storage/nas", {"name": "office", "server": "x", "share": "y", "guest": True})
+        check(st == 409, "nas: the name is taken (%s)" % st)
+        st, _, err = api.json("POST", "/api/v1/storage/nas", {"name": "Bad Name", "server": "x", "share": "y"})
+        check(st == 400 and err["errors"][0]["path"] == "name", "nas: a bad name, at its field (%s)" % st)
+        st, _, err = api.json("POST", "/api/v1/storage/nas", {"name": "nouser", "server": "x", "share": "y"})
+        check(st == 400 and err["errors"][0]["path"] == "user", "nas: SMB needs a user or guest (%s)" % st)
+        st, _, o = api.json("POST", "/api/v1/storage/nas",
+                            {"name": "lab", "type": "nfs", "server": "10.0.0.6", "share": "/export/nvr"})
+        check(st == 201 and o["nfs_version"] == 4 and o["status"]["last"] is None, "nas: an NFS share, version 4 (%s)" % st)
+        st, _, o = api.json("PUT", "/api/v1/storage/nas/office", {"guest": False, "user": "nvr", "password": "NasPa55"})
+        check(st == 200 and o["user"] == "nvr" and o["password"] == "***" and o["share"] == "video",
+              "nas: office updated, its password shown as *** (%s)" % st)
+        st, _, o = api.json("PUT", "/api/v1/storage/nas/office", {"name": "office2", "password": "***"})
+        check(st == 200 and o["name"] == "office2" and o["mount"] == "/mnt/nas/office2", "nas: renamed (%s)" % st)
+        st, _, _ = api.json("GET", "/api/v1/storage/nas/office")
+        check(st == 404, "nas: the old name is gone (%s)" % st)
+        st, _, o = api.json("GET", "/api/v1/storage/nas/office2")
+        check(st == 200 and o["password"] == "***", "nas: one share (%s)" % st)
+        if vigil_secret.HAVE:
+            fc = file_config()
+            key = vigil_secret.read_key(os.path.join(tmp, "vigil.key"))
+            check([x["name"] for x in fc["nas"]] == ["office2", "lab"] and
+                  vigil_secret.open_value(key, "config:nas[0].password", fc["nas"][0]["password"]) == "NasPa55",
+                  "nas: the password kept through the rename, sealed")
+        st, _, _ = api.json("DELETE", "/api/v1/storage/nas/office2")
+        st2, _, n = api.json("GET", "/api/v1/storage/nas")
+        check(st == 200 and [x["name"] for x in n["shares"]] == ["lab"], "nas: office2 removed (%s)" % st)
+        st, _, _ = api.json("DELETE", "/api/v1/storage/nas/office2")
+        check(st == 404, "nas: no such share (%s)" % st)
+        st, _, _ = api.json("POST", "/api/v1/storage/nas/test", {"name": "x", "type": "nfs", "server": "10.0.0.7",
+                                                                  "share": "/e"})
+        check(st == 409, "nas: a test of a share not saved, not on a system vigild manages (%s)" % st)
+        st, _, err = api.json("POST", "/api/v1/storage/nas/test", {"name": "x", "type": "afp"})
+        check(st == 400 and err["errors"][0]["path"] == "type", "nas: a test of an invalid share (%s)" % st)
+        st, _, _ = api.json("DELETE", "/api/v1/storage/nas/lab")
         st, _, _ = api.json("GET", "/api/v1/jobs/999")
         check(st == 404, "unknown job: 404")
         st, _, _ = api.json("GET", "/api/v1/network/wifi/scan")
@@ -330,6 +437,50 @@ def main():
         st, _, job = api.json("GET", "/api/v1/jobs/%d" % j["job"])
         check(st == 200 and job["kind"] == "smtp-test" and job["state"] in ("queued", "running", "failed", "done"),
               "the job (%s)" % job)
+
+        # ---- P2P: the Camex networks, one at a time
+        st, _, pp = api.json("GET", "/api/v1/network/p2p")
+        check(st == 200 and pp["networks"] == [] and pp["max"] == 8 and isinstance(pp["available"], bool) and
+              pp["managed"] is False, "p2p: none yet (%s)" % st)
+        st, _, o = api.json("POST", "/api/v1/network/p2p",
+                            {"name": "office", "server": "vpn.example.org", "network": "north site cameras 42"})
+        check(st == 201 and o["name"] == "office" and o["network"] == "***" and o["port"] == 5800 and
+              o["enabled"] is True and o["status"]["state"] in ("unavailable", "connecting") and
+              o["status"]["peers"] == [], "p2p: added, the network shown as *** (%s %s)" % (st, o))
+        st, _, _ = api.json("POST", "/api/v1/network/p2p", {"name": "office", "server": "x", "network": "y"})
+        check(st == 409, "p2p: the name is taken (%s)" % st)
+        st, _, err = api.json("POST", "/api/v1/network/p2p", {"name": "lab", "server": "vpn.example.org"})
+        check(st == 400 and err["errors"][0]["path"] == "network", "p2p: a network is needed, at its field (%s)" % st)
+        st, _, err = api.json("POST", "/api/v1/network/p2p",
+                              {"name": "lab", "server": "h", "network": "n", "options": "--mode=server"})
+        check(st == 400 and err["errors"][0]["path"] == "options", "p2p: an option not passed on (%s)" % st)
+        st, _, err = api.json("POST", "/api/v1/network/p2p", {"name": "lab", "server": "h", "network": "***"})
+        check(st == 400 and err["errors"][0]["path"] == "network", "p2p: *** for a new one (%s)" % st)
+        st, _, o = api.json("PUT", "/api/v1/network/p2p/office",
+                            {"name": "head office", "network": "***", "port": 5801, "client_id": "nvr-hall",
+                             "options": "--mtu 1280", "status": {"state": "ignored"}})
+        check(st == 200 and o["name"] == "head office" and o["port"] == 5801 and o["client_id"] == "nvr-hall" and
+              o["network"] == "***" and o["options"] == "--mtu 1280", "p2p: renamed and changed (%s %s)" % (st, o))
+        st, _, _ = api.json("GET", "/api/v1/network/p2p/office")
+        check(st == 404, "p2p: the old name is gone (%s)" % st)
+        st, _, o = api.json("GET", "/api/v1/network/p2p/head%20office")
+        check(st == 200 and o["status"]["state"] in ("unavailable", "connecting"), "p2p: one, by its name (%s)" % st)
+        st, _, o = api.json("POST", "/api/v1/network/p2p",
+                            {"name": "lab", "server": "10.0.0.9", "network": "lab network", "enabled": False})
+        check(st == 201 and o["status"]["state"] == "off", "p2p: a disabled one is off (%s)" % st)
+        if vigil_secret.HAVE:
+            fc = file_config()
+            key = vigil_secret.read_key(os.path.join(tmp, "vigil.key"))
+            check([x["name"] for x in fc["p2p"]] == ["head office", "lab"] and
+                  vigil_secret.open_value(key, "config:p2p[0].network", fc["p2p"][0]["network"]) ==
+                  "north site cameras 42" and "north site" not in open(cfg_path).read(),
+                  "p2p: the network's name kept through the rename, sealed in the file")
+        st, _, _ = api.json("DELETE", "/api/v1/network/p2p/head%20office")
+        st2, _, pp = api.json("GET", "/api/v1/network/p2p")
+        check(st == 200 and [x["name"] for x in pp["networks"]] == ["lab"], "p2p: removed (%s)" % st)
+        st, _, _ = api.json("DELETE", "/api/v1/network/p2p/head%20office")
+        check(st == 404, "p2p: no such network (%s)" % st)
+        st, _, _ = api.json("DELETE", "/api/v1/network/p2p/lab")
 
         # ---- WebSocket
         bad = WebSocket(api_port, "Basic " + base64.b64encode(b"root:nope").decode())
@@ -427,7 +578,8 @@ def main():
               "gone a few seconds later")
 
         # ---- a recording setting restarts the camera, which comes back
-        st, _, _ = api.json("PUT", "/api/v1/config/record", {"path": rec, "segment": 120, "allow_rootfs": True})
+        st, _, _ = api.json("PUT", "/api/v1/config/record", {**SMALL_POOL,
+                                                             "path": rec, "segment": 120, "allow_rootfs": True})
         check(st == 200 and wait_for(lambda: ws.find(lambda m: m["type"] == "event" and
                                                      m["data"]["text"] == "restarted"), 5),
               "record changed: CAM1 restarted")
@@ -436,7 +588,7 @@ def main():
         # ---- a recording directory that cannot be made yet is tried again
         blocker = os.path.join(tmp, "blocker")
         open(blocker, "w").close()                  # a file where a directory must go
-        st, _, _ = api.json("PUT", "/api/v1/config/record", {"path": os.path.join(blocker, "rec"),
+        st, _, _ = api.json("PUT", "/api/v1/config/record", {**SMALL_POOL, "path": os.path.join(blocker, "rec"),
                                                              "allow_rootfs": True})
 
         def recording(want):
@@ -458,7 +610,7 @@ def main():
                 return ch and ch[0]["live"] and not ch[0]["recording"] and ch[0]["rec_state"] == want
             return f
         onroot = "/vigil-test-%d-%d" % (os.getpid(), api_port)   # its parent is "/": the root filesystem
-        st, _, body = api.json("PUT", "/api/v1/config/record", {"path": onroot + "/rec"})
+        st, _, body = api.json("PUT", "/api/v1/config/record", {**SMALL_POOL, "path": onroot + "/rec"})
         check(st == 200 and body["path"] == onroot + "/rec" and not body["allow_rootfs"],
               "record.path on the root filesystem: accepted, allow_rootfs off by default")
         check(wait_for(rec_state("waiting for disk"), 10), "status: live, not recording, rec_state waiting for disk")
@@ -471,12 +623,13 @@ def main():
               "the configured path is kept, in force and in the file")
         if os.path.isdir("/dev/shm") and os.path.exists("/proc/self/mountinfo"):
             shm = "/dev/shm/vigil-test-%d-%d" % (os.getpid(), api_port)
-            st, _, _ = api.json("PUT", "/api/v1/config/record", {"path": shm + "/rec", "allow_rootfs": True})
+            st, _, _ = api.json("PUT", "/api/v1/config/record", {**SMALL_POOL,
+                                                                 "path": shm + "/rec", "allow_rootfs": True})
             check(st == 200 and wait_for(rec_state("not a disk"), 10) and not os.path.exists(shm),
                   "record.path in RAM (/dev/shm): not a disk, nothing created")
-        st, _, err = api.json("PUT", "/api/v1/config/record", {"path": rec + "/../../escape"})
+        st, _, err = api.json("PUT", "/api/v1/config/record", {**SMALL_POOL, "path": rec + "/../../escape"})
         check(st == 400 and err["errors"][0]["path"] == "record.path", "record.path with \"..\": 400")
-        api.json("PUT", "/api/v1/config/record", {"path": rec, "segment": 120, "allow_rootfs": True})
+        api.json("PUT", "/api/v1/config/record", {**SMALL_POOL, "path": rec, "segment": 120, "allow_rootfs": True})
         check(wait_for(recording(True), 20, 0.5) and
               api.json("GET", "/api/v1/status")[2]["channels"][0]["rec_state"] == "recording",
               "back on the build tree: recording, rec_state recording")
@@ -570,7 +723,7 @@ def main():
         check(st == 200, "viewer: status 200 (%s)" % st)
         st, _, err = vera.json("GET", "/api/v1/config")
         check(st == 403 and err["needs"] == "system", "viewer: config 403 (%s)" % st)
-        st, _, err = vera.json("PUT", "/api/v1/config/record", {"path": rec, "allow_rootfs": True})
+        st, _, err = vera.json("PUT", "/api/v1/config/record", {**SMALL_POOL, "path": rec, "allow_rootfs": True})
         check(st == 403 and err["needs"] == "storage", "viewer: PUT record 403 (%s)" % st)
         st, _, err = vera.json("POST", "/api/v1/channels/1/events", {"events": ["motion"]})
         check(st == 403 and err["needs"] == "cameras", "viewer: POST events 403 (%s)" % st)
@@ -582,7 +735,8 @@ def main():
         check(wait_for(lambda: vws.find(lambda m: m["type"] == "status"), 5), "viewer: WebSocket status")
         vws.close()
         kim = Api(api_port, user="kim", password="kimpw1")
-        st, _, _ = kim.json("PUT", "/api/v1/config/record", {"path": rec, "segment": 90, "allow_rootfs": True})
+        st, _, _ = kim.json("PUT", "/api/v1/config/record", {**SMALL_POOL,
+                                                             "path": rec, "segment": 90, "allow_rootfs": True})
         check(st == 200, "storage user: PUT record 200 (%s)" % st)
         st, _, _ = kim.json("PUT", "/api/v1/config/api", {"listen": "127.0.0.1:%d" % api_port})
         check(st == 403, "storage user: PUT api 403 (%s)" % st)
@@ -592,6 +746,10 @@ def main():
         check(st == 200, "storage user: disks 200 (%s)" % st)
         st, _, _ = kim.json("GET", "/api/v1/storage/scan")
         check(st == 200, "storage user: scan status 200 (%s)" % st)
+        st, _, err = vera.json("GET", "/api/v1/backup/jobs")
+        check(st == 403 and err["needs"] == "backup", "viewer: backup 403 (%s)" % st)
+        st, _, err = kim.json("POST", "/api/v1/backup/jobs", {})
+        check(st == 403 and err["needs"] == "backup", "storage user: backup 403 (%s)" % st)
         st, _, err = vera.json("GET", "/api/v1/storage/scan")
         check(st == 403 and err["needs"] == "storage", "viewer: scan status 403 (%s)" % st)
         st, _, err = vera.json("GET", "/api/v1/disks/sda/smart")

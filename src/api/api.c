@@ -15,7 +15,9 @@
 #include "civetweb.h"
 #include "cJSON.h"
 
+#include "alarm.h"
 #include "api.h"
+#include "audio_fmt.h"
 #include "api_int.h"
 #include "netip_srv.h"
 #include "auth.h"
@@ -24,14 +26,17 @@
 #include "events.h"
 #include "hal.h"
 #include "log.h"
+#include "logs.h"
 #include "md5.h"
 #include "net.h"
+#include "onvif_proto.h"
 #include "sys_time.h"
 #include "users.h"
+#include "vg_random.h"
 
 #define BODY_MAX        (64u << 10)  /* a full configuration is ~10 KiB */
-#define WS_MAX          4            /* each WebSocket holds a CivetWeb worker and a writer */
-#define THREADS         "8"          /* WS_MAX + room for plain requests */
+#define WS_MAX          6            /* each holds a CivetWeb worker (of its server) and a writer */
+#define THREADS         "12"         /* WebSockets here, talk's (api_talk.c) + room for plain requests */
 #define PUSH_MS         200
 #define STATUS_SECS     1
 #define FAIL_FREE       5            /* failed logins in a row (per address) that start a lockout */
@@ -39,6 +44,7 @@
 #define FAIL_DELAY_S    1            /* every failed login answers this late */
 #define LOCKOUT_MAX_S   60
 #define CACHE_SECS      300          /* a good password skips crypt() this long */
+#define NONCE_SECS      300          /* an HTTP Digest nonce is good this long */
 
 static struct mg_context *g_ctx;
 static time_t             g_t0;      /* monotonic, for "uptime" */
@@ -145,9 +151,18 @@ static char            g_why_told[200];     /* last "cannot check" reason logged
  * the same CivetWeb worker thread: the hook leaves who it let in here. */
 static _Thread_local unsigned t_perms;
 static _Thread_local char     t_user[USERS_NAME_MAX + 96];
+static _Thread_local char     t_sess[72];  /* the web server's session, when it let the request in */
 
 const char *api_request_user(void) { return t_user; }
 unsigned    api_request_perms(void) { return t_perms; }
+const char *api_request_session(void) { return t_sess; }
+
+void api_request_as(const char *user, unsigned perms, const char *session)
+{
+    snprintf(t_user, sizeof t_user, "%s", user ? user : "");
+    t_perms = perms;
+    snprintf(t_sess, sizeof t_sess, "%s", session ? session : "");
+}
 
 static void cache_digest(const char *user, const char *pass, const char *files, unsigned char d[16])
 {
@@ -179,10 +194,93 @@ static fail_entry_t *fail_entry(const char *addr, int make)
     return oldest;
 }
 
-static int send_401(struct mg_connection *conn)
+/* HTTP Digest, besides Basic: what ONVIF clients, players and NVRs send
+ * for a snapshot URI (GetSnapshotUri), and a password that does not go
+ * over the wire. Nonces are ours (onvif_digest_nonce under a key of this
+ * run), good NONCE_SECS; each nonce count is taken once. */
+static unsigned char g_dkey[16];
+static onvif_nc_t    g_dnc;
+static unsigned      g_dserial;
+
+/* Basic first (what the API's own clients look for), Digest besides. */
+static int send_401(struct mg_connection *conn, int stale)
 {
-    return send_text(conn, 401, "{\"error\":\"authentication required\"}\n", "WWW-Authenticate",
-                     "Basic realm=\"vigil\", charset=\"UTF-8\"");
+    char nonce[41], dig[200];
+    pthread_mutex_lock(&g_auth_lock);
+    unsigned serial = ++g_dserial;
+    pthread_mutex_unlock(&g_auth_lock);
+    onvif_digest_nonce(g_dkey, (long)mono(), serial, nonce);
+    snprintf(dig, sizeof dig, "Digest realm=\"" USERS_REALM "\", qop=\"auth\", nonce=\"%s\", algorithm=MD5%s", nonce,
+             stale ? ", stale=true" : "");
+    static const char body[] = "{\"error\":\"authentication required\"}\n";
+    const char *basic = "Basic realm=\"" USERS_REALM "\", charset=\"UTF-8\"";
+    if (mg_response_header_start(conn, 401) == -2) {
+        mg_printf(conn, "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nCache-Control: no-store\r\n"
+                        "Content-Length: %zu\r\nConnection: close\r\nWWW-Authenticate: %s\r\nWWW-Authenticate: %s\r\n\r\n",
+                  sizeof body - 1, basic, dig);
+        mg_write(conn, body, sizeof body - 1);
+        return 401;
+    }
+    char cl[24];
+    snprintf(cl, sizeof cl, "%zu", sizeof body - 1);
+    mg_response_header_add(conn, "Content-Type", "application/json", -1);
+    mg_response_header_add(conn, "Cache-Control", "no-store", -1);
+    mg_response_header_add(conn, "Content-Length", cl, -1);
+    mg_response_header_add(conn, "WWW-Authenticate", basic, -1);
+    mg_response_header_add(conn, "WWW-Authenticate", dig, -1);
+    mg_response_header_send(conn);
+    if (strcmp(mg_get_request_info(conn)->request_method, "HEAD") != 0) mg_write(conn, body, sizeof body - 1);
+    return 401;
+}
+
+typedef struct {
+    const onvif_digest_t *d;
+    const char           *method;
+} digest_ctx_t;
+
+static int digest_check(const char *pass, void *ctx)
+{
+    const digest_ctx_t *c = ctx;
+    char want[33];
+    onvif_digest_expect(c->d, c->method, pass, want);
+    return onvif_equal(want, c->d->response);
+}
+
+/* A Digest login: 1 with *perms, 0 refused, -2 locked out, -3 stale (a
+ * new nonce is due). */
+static int digest_login(struct mg_connection *conn, const char *hdr, char *user, size_t ucap, unsigned *perms,
+                        long *retry)
+{
+    const struct mg_request_info *ri = mg_get_request_info(conn);
+    onvif_digest_t d;
+    *perms = 0;
+    if (onvif_digest_parse(hdr, &d) < 0 || strcmp(d.realm, USERS_REALM) != 0)
+        return api_login(ri->remote_addr, "", "", perms, retry);
+    long now = (long)mono(), age = onvif_digest_nonce_age(g_dkey, d.nonce, now);
+    if (age < 0) return api_login(ri->remote_addr, "", "", perms, retry);
+    if (age > NONCE_SECS) return -3;
+    /* The uri it signed is the one it asked for, with or without its query. */
+    char full[512];
+    const char *path = ri->local_uri_raw ? ri->local_uri_raw : ri->request_uri ? ri->request_uri : "";
+    snprintf(full, sizeof full, "%s%s%s", path, ri->query_string ? "?" : "", ri->query_string ? ri->query_string : "");
+    if (strcmp(d.uri, full) != 0 && strcmp(d.uri, path) != 0) return api_login(ri->remote_addr, "", "", perms, retry);
+    snprintf(user, ucap, "%s", d.username);
+    digest_ctx_t c = { &d, ri->request_method };
+    int rc = api_login_with(ri->remote_addr, d.username, digest_check, &c, perms, retry);
+    if (rc != 1) return rc;
+    /* A request word for word as one before (its nonce count used) is a
+     * replay; stale rather than refused, for a client that sent its
+     * counts out of order. */
+    pthread_mutex_lock(&g_auth_lock);
+    int fresh = onvif_nc_use(&g_dnc, &d, now - age, now, NONCE_SECS);
+    pthread_mutex_unlock(&g_auth_lock);
+    if (fresh <= 0) {
+        if (fresh == 0) vg_log("api: %s from %s: a Digest nonce count used before (a replay?)", d.username,
+                               ri->remote_addr);
+        *perms = 0;
+        return -3;
+    }
+    return 1;
 }
 
 /* One login from `addr`: 1 with *perms, 0 refused (after FAIL_DELAY_S),
@@ -202,11 +300,14 @@ static long locked_out(const char *addr)
 }
 
 /* After a login was checked: a success clears the address's failures, a
- * failure counts (and is answered FAIL_DELAY_S late). Returns 1 or 0. */
-static int login_counted(const char *addr, int ok, const char *why)
+ * failure counts (and is answered FAIL_DELAY_S late). Returns 1 or 0.
+ * The operation log gets it as the thread's actor's (logs.h): the API's,
+ * the zero channel's or ONVIF's. */
+static int login_counted(const char *addr, const char *user, int ok, const char *why)
 {
     pthread_mutex_lock(&g_auth_lock);
     int fails = 0;
+    long lock_s = 0;
     fail_entry_t *fe = fail_entry(addr, !ok);
     if (ok) {
         if (fe) memset(fe, 0, sizeof *fe);
@@ -216,15 +317,25 @@ static int login_counted(const char *addr, int ok, const char *why)
         if (fails >= FAIL_FREE) {
             int s = fails - FAIL_FREE + 1;
             fe->locked_until = fe->last + (s >= 6 ? LOCKOUT_MAX_S : 1 << s);
+            lock_s = (long)(fe->locked_until - fe->last);
         }
     }
+    /* The lockout begins: an alarm (alarm.h), once per run of failures. */
+    int lockout = !ok && fails == FAIL_FREE;
     int tell = why[0] && strcmp(why, g_why_told) != 0;
     if (tell) snprintf(g_why_told, sizeof g_why_told, "%s", why);
     pthread_mutex_unlock(&g_auth_lock);
+    char source[16];
+    oplog_actor_get(NULL, 0, source, sizeof source, NULL, 0);
+    /* The API checks every request: a login is logged again only after
+     * a quiet half hour. A web page's login is one at a time. */
+    oplog_login(user, ok, fails, !strcmp(source, "web") ? 0 : 1800);
     if (ok) return 1;
+    if (lock_s) oplog_lockout(fails, lock_s);
     /* "auth": the API's logins, the zero channel's (web.c) and ONVIF's alike */
     if (tell) vg_log("auth: cannot check passwords: %s", why);
     vg_log("auth: login failed from %s (%d in a row)", addr, fails);
+    if (lockout) alarm_report(ALARM_SRC_LOGIN_LOCKOUT, -1, ALARM_ORIG_AUTH, ALARM_PULSE, addr);
     sleep(FAIL_DELAY_S);
     return 0;
 }
@@ -238,7 +349,7 @@ int api_login_with(const char *addr, const char *user, int (*check)(const char *
     char why[200] = "";
     int ok = users_login_with(user, check, ctx, perms, why, sizeof why) == 1;
     if (!ok) *perms = 0;
-    return login_counted(addr, ok, why);
+    return login_counted(addr, user, ok, why);
 }
 
 int api_login(const char *addr, const char *user, const char *pass, unsigned *perms, long *retry_after)
@@ -296,7 +407,7 @@ int api_login(const char *addr, const char *user, const char *pass, unsigned *pe
     }
 
     if (!ok) *perms = 0;
-    return login_counted(addr, ok, why);
+    return login_counted(addr, user, ok, why);
 }
 
 /* CivetWeb's authorization hook for everything under /api: 1 = go on. */
@@ -313,6 +424,9 @@ static int auth_handler(struct mg_connection *conn, void *cbdata)
     free(c);
     t_perms = 0;
     t_user[0] = 0;
+    t_sess[0] = 0;
+    /* Who asks, for the operation log: the user once the login is checked. */
+    oplog_actor("", "api", mg_get_request_info(conn)->remote_addr);
     if (!auth) {
         t_perms = PERM_ALL;
         return 1;
@@ -320,14 +434,17 @@ static int auth_handler(struct mg_connection *conn, void *cbdata)
 
     const char *hdr = mg_get_header(conn, "Authorization");
     if (!hdr) {
-        send_401(conn);
+        send_401(conn, 0);
         return 0;
     }
     char user[128], pass[256];
     unsigned perms = 0;
     long retry = 0;
     int rc = 0;
-    if (auth_parse_basic(hdr, user, sizeof user, pass, sizeof pass) == 0) {
+    user[0] = 0;
+    if (!strncasecmp(hdr, "Digest ", 7)) {
+        rc = digest_login(conn, hdr, user, sizeof user, &perms, &retry);
+    } else if (auth_parse_basic(hdr, user, sizeof user, pass, sizeof pass) == 0) {
         rc = api_login(mg_get_request_info(conn)->remote_addr, user, pass, &perms, &retry);
     } else {
         /* Not Basic, or not decodable: a failure like a wrong password. */
@@ -346,7 +463,7 @@ static int auth_handler(struct mg_connection *conn, void *cbdata)
         snprintf(t_user, sizeof t_user, "%s", user);
         return 1;
     }
-    send_401(conn);
+    send_401(conn, rc == -3);
     return 0;
 }
 
@@ -434,6 +551,9 @@ static cJSON *status_json(void)
         cJSON_AddBoolToObject(o, "recording", st.recording);
         cJSON_AddStringToObject(o, "rec_state", st.rec_state[0] ? st.rec_state : "off");
         cJSON_AddNumberToObject(o, "rec_bytes", (double)st.rec_bytes);
+        cJSON_AddBoolToObject(o, "sub_recording", st.sub_recording);
+        cJSON_AddStringToObject(o, "sub_rec_state", st.sub_rec_state[0] ? st.sub_rec_state : "off");
+        cJSON_AddNumberToObject(o, "sub_rec_bytes", (double)st.sub_rec_bytes);
         if (st.codec != VG_CODEC_NONE) cJSON_AddStringToObject(o, "codec", vg_codec_name(st.codec));
         else cJSON_AddNullToObject(o, "codec");
         cJSON_AddNumberToObject(o, "width", st.width);
@@ -441,6 +561,17 @@ static cJSON *status_json(void)
         cJSON_AddNumberToObject(o, "fps", st.fps);
         cJSON_AddNumberToObject(o, "main_kbps", st.main_kbps);
         cJSON_AddNumberToObject(o, "sub_kbps", st.sub_kbps);
+        /* The camera's sound while it arrives: {codec, rate, channels}, or null. */
+        if (st.audio.codec != VG_AUDIO_NONE) {
+            cJSON *a = cJSON_AddObjectToObject(o, "audio");
+            if (a) {
+                cJSON_AddStringToObject(a, "codec", audio_codec_name(st.audio.codec));
+                cJSON_AddNumberToObject(a, "rate", st.audio.rate);
+                cJSON_AddNumberToObject(a, "channels", st.audio.channels);
+            }
+        } else {
+            cJSON_AddNullToObject(o, "audio");
+        }
         cJSON_AddItemToArray(chans, o);
     }
     free(c);
@@ -466,24 +597,24 @@ static void status_signature(char *out, size_t cap)
 /* ---- requests ---------------------------------------------------------------------- */
 
 /* The body, NUL-terminated; NULL with *status set on failure. */
-char *read_body(struct mg_connection *conn, size_t *len, int *status)
+char *read_body_max(struct mg_connection *conn, size_t max, size_t *len, int *status)
 {
     const struct mg_request_info *ri = mg_get_request_info(conn);
-    if (ri->content_length > (long long)BODY_MAX) {
+    if (ri->content_length > (long long)max) {
         *status = 413;
         return NULL;
     }
-    char *buf = malloc(BODY_MAX + 1);
+    char *buf = malloc(max + 1);
     if (!buf) {
         *status = 500;
         return NULL;
     }
     size_t n = 0;
     for (;;) {
-        int r = mg_read(conn, buf + n, BODY_MAX + 1 - n);
+        int r = mg_read(conn, buf + n, max + 1 - n);
         if (r <= 0) break;
         n += (size_t)r;
-        if (n > BODY_MAX) {
+        if (n > max) {
             free(buf);
             *status = 413;
             return NULL;
@@ -492,6 +623,11 @@ char *read_body(struct mg_connection *conn, size_t *len, int *status)
     buf[n] = 0;
     *len = n;
     return buf;
+}
+
+char *read_body(struct mg_connection *conn, size_t *len, int *status)
+{
+    return read_body_max(conn, BODY_MAX, len, status);
 }
 
 int method_not_allowed(struct mg_connection *conn, const char *allow)
@@ -572,10 +708,20 @@ static int request_handler(struct mg_connection *conn, void *cbdata)
     if (!strcmp(uri, "/api/v1/config")) return handle_config(conn, NULL);
     if (!strncmp(uri, "/api/v1/config/", 15)) return handle_config(conn, uri + 15);
     if (!strcmp(uri, "/api/v1/ws")) return send_error(conn, 400, "WebSocket upgrade required", NULL);
+    if (!strncmp(uri, "/api/v1/logs", 12)) return api_logs_request(conn, uri, m);
     if (!strcmp(uri, "/api/v1/me") || !strncmp(uri, "/api/v1/users", 13) || !strncmp(uri, "/api/v1/groups", 14))
         return api_users_request(conn, uri, m);
-    int rc = api_mgmt_request(conn, uri, m);
+    int rc = api_backup_request(conn, uri, m);
+    if (!rc) rc = api_mgmt_request(conn, uri, m);
     if (rc) return rc;
+    if ((rc = api_vbackup_request(conn, uri, m))) return rc;
+    if ((rc = api_rec_request(conn, uri, m))) return rc;
+    if ((rc = api_snap_request(conn, uri, m)) != 0) return rc;
+    if ((rc = api_ptz_request(conn, uri, m)) != 0) return rc;
+    if ((rc = api_talk_request(conn, uri, m)) != 0) return rc;
+    if ((rc = api_ai_request(conn, uri, m)) != 0) return rc;
+    if ((rc = api_alarm_request(conn, uri, m)) != 0) return rc;
+    if ((rc = api_p2p_request(conn, uri, m)) != 0) return rc;
     if (!strncmp(uri, "/api/v1/discovery", 17) || !strncmp(uri, "/api/v1/channels/", 17) ||
         !strncmp(uri, "/api/v1/devices/", 16))
         return api_disc_request(conn, uri, m);
@@ -595,7 +741,8 @@ static int request_handler(struct mg_connection *conn, void *cbdata)
 typedef struct {
     const struct mg_connection *reserved;   /* connect accepted, handshake not done */
     struct mg_connection       *conn;       /* ready: messages go here */
-    int             closing, busy, dead;
+    char            sess[72];               /* from the web server: its session ("": the API's own) */
+    int             closing, busy, dead, end;   /* end: the session is over, close it */
     char           *q[WS_QUEUE];
     int             q_head, q_n;
     char           *status;
@@ -611,6 +758,8 @@ static int             g_ws_stop;
 static pthread_t       g_pusher;
 static volatile int    g_pusher_stop;
 static int             g_pusher_up;
+static int             g_ws_users;          /* servers with the WebSocket: the API, the web server */
+static int           (*g_sess_alive)(const char *sess);
 
 static char *message(const char *type, cJSON *data)
 {
@@ -692,6 +841,18 @@ static void *writer(void *arg)
     pthread_mutex_lock(&g_ws_lock);
     while (!g_ws_stop) {
         char *msg = NULL;
+        if (c->conn && !c->closing && !c->dead && c->end) {
+            struct mg_connection *conn = c->conn;
+            c->busy = 1;
+            pthread_mutex_unlock(&g_ws_lock);
+            mg_websocket_write(conn, MG_WEBSOCKET_OPCODE_CONNECTION_CLOSE, "", 0);
+            pthread_mutex_lock(&g_ws_lock);
+            c->busy = 0;
+            c->dead = 1;
+            client_clear(c);
+            pthread_cond_broadcast(&g_ws_idle);
+            continue;
+        }
         if (c->conn && !c->closing && !c->dead) {
             if (c->q_n) {
                 msg = c->q[c->q_head];
@@ -729,7 +890,7 @@ static void *writer(void *arg)
  * cached Basic credentials with it: a page from elsewhere must not get to
  * read the NVR's status through the user's login. Clients that are not
  * browsers send no Origin. */
-static int origin_ok(const struct mg_connection *conn)
+int api_origin_ok(const struct mg_connection *conn)
 {
     const char *origin = mg_get_header(conn, "Origin");
     const char *host = mg_get_header(conn, "Host");
@@ -746,7 +907,7 @@ static int ws_connect(const struct mg_connection *conn, void *cbdata)
         send_denied((struct mg_connection *)conn, PERM_LIVE);
         return 1;
     }
-    if (!origin_ok(conn)) {
+    if (!api_origin_ok(conn)) {
         vg_log("api: WebSocket from %s refused: Origin %s is not this host",
                mg_get_request_info(conn)->remote_addr, mg_get_header(conn, "Origin"));
         return 1;
@@ -757,6 +918,7 @@ static int ws_connect(const struct mg_connection *conn, void *cbdata)
         ws_client_t *c = &g_wsc[i];
         if (c->thread_up && !c->conn && !c->reserved) {
             c->reserved = conn;
+            snprintf(c->sess, sizeof c->sess, "%s", t_sess);
             got = 1;
         }
     }
@@ -817,7 +979,8 @@ static void ws_close(const struct mg_connection *conn, void *cbdata)
         while (c->busy) pthread_cond_wait(&g_ws_idle, &g_ws_lock);
         client_clear(c);
         c->conn = NULL;
-        c->closing = c->dead = 0;
+        c->closing = c->dead = c->end = 0;
+        c->sess[0] = 0;
         break;
     }
     pthread_mutex_unlock(&g_ws_lock);
@@ -830,10 +993,12 @@ static void ws_close(const struct mg_connection *conn, void *cbdata)
 static void *pusher(void *arg)
 {
     (void)arg;
-    uint64_t cursor = events_head();
+    uint64_t cursor = events_head(), alarm_cursor = alarm_head();
     unsigned gen = config_generation(), applied = config_applied();
-    time_t last_status = 0;
+    time_t last_status = 0, last_sess_check = 0;
     char sig[CHANNEL_MAX * 160], last_sig[sizeof sig] = "";
+    char fw[320], last_fw[sizeof fw] = "";
+    api_fw_signature(last_fw, sizeof last_fw);
 
     while (!g_pusher_stop) {
         usleep(PUSH_MS * 1000);
@@ -849,9 +1014,23 @@ static void *pusher(void *arg)
                 cJSON_AddNumberToObject(d, "camera", ev.ch);
                 cJSON_AddStringToObject(d, "text", ev.text);
                 if (ev.missed) cJSON_AddNumberToObject(d, "missed", ev.missed);
+                /* A camera's event: which, began or ended, its own name for it. */
+                if (ev.cam_type) {
+                    cJSON_AddStringToObject(d, "event", ch_event_name(__builtin_ctz(ev.cam_type)));
+                    cJSON_AddStringToObject(d, "state", ev.cam_active ? "start" : "stop");
+                    if (ev.cam_detail[0]) cJSON_AddStringToObject(d, "detail", ev.cam_detail);
+                }
+                /* A licence plate the camera read. */
+                if (ev.plate[0]) {
+                    cJSON_AddStringToObject(d, "event", "plate");
+                    cJSON_AddStringToObject(d, "plate", ev.plate);
+                }
             }
             broadcast(message("event", d), 0);
         }
+        alarm_rec_t ar;
+        while (alarm_next(&alarm_cursor, &ar))
+            if (n) broadcast(message("alarm", api_alarm_rec_json(&ar)), 0);
 
         unsigned g = config_generation(), a = config_applied();
         if (g != gen || a != applied) {
@@ -860,8 +1039,31 @@ static void *pusher(void *arg)
             if (n) broadcast(config_message(g), 0);
         }
 
-        status_signature(sig, sizeof sig);
+        /* The firmware upgrade, as it moves: a page shows its progress
+         * without polling, until vigild is stopped for the flash. */
+        api_fw_signature(fw, sizeof fw);
+        if (strcmp(fw, last_fw)) {
+            if (n) broadcast(message("upgrade", api_fw_status_json()), 0);
+            memcpy(last_fw, fw, sizeof fw);
+        }
+
         time_t now = mono();
+        if (n && g_sess_alive && now != last_sess_check) {
+            /* A browser's WebSocket lasts as long as its login: logged
+             * out, or the password or the group changed, it is closed. */
+            last_sess_check = now;
+            pthread_mutex_lock(&g_ws_lock);
+            for (int i = 0; i < WS_MAX; ++i) {
+                ws_client_t *c = &g_wsc[i];
+                if (c->conn && c->sess[0] && !c->closing && !c->dead && !c->end && !g_sess_alive(c->sess)) {
+                    c->end = 1;
+                    pthread_cond_signal(&c->wake);
+                }
+            }
+            pthread_mutex_unlock(&g_ws_lock);
+        }
+
+        status_signature(sig, sizeof sig);
         if (n && (now - last_status >= STATUS_SECS || strcmp(sig, last_sig) != 0)) {
             broadcast(message("status", status_json()), 1);
             last_status = now;
@@ -882,19 +1084,70 @@ static int log_message(const struct mg_connection *conn, const char *msg)
 
 static void random_key_once(void)
 {
-    int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
-    ssize_t n = fd >= 0 ? read(fd, g_cache_key, sizeof g_cache_key) : -1;
-    if (fd >= 0) close(fd);
-    if (n != (ssize_t)sizeof g_cache_key) {
-        /* No urandom: the cache key only has to differ from run to run. */
-        struct timespec ts;
-        clock_gettime(CLOCK_REALTIME, &ts);
-        unsigned v = (unsigned)ts.tv_nsec ^ (unsigned)getpid() << 16;
-        for (size_t i = 0; i < sizeof g_cache_key; ++i) g_cache_key[i] = (unsigned char)(v >> (i % 4 * 8)) ^ (unsigned char)i;
-    }
+    /* Weak is enough (vg_random.h): the cache key only has to differ from
+     * run to run, and it is drawn at start-up, which does not wait for the
+     * kernel's random numbers. */
+    vg_random(g_cache_key, sizeof g_cache_key, VG_RAND_WEAK);
+    /* The Digest nonces' key, from the same bytes before they are folded
+     * into printable characters. */
+    md5_raw(g_cache_key, sizeof g_cache_key, g_dkey);
     for (size_t i = 0; i < sizeof g_cache_key; ++i)       /* printable for %.16s */
         g_cache_key[i] = (unsigned char)('!' + g_cache_key[i] % 90);
 }
+
+/* The writers and the pusher run while either server has the WebSocket:
+ * the API, the web server (port 80, its pages' status and events), or
+ * both. The first mount starts them, the last unmount stops them. */
+static pthread_mutex_t g_mount_lock = PTHREAD_MUTEX_INITIALIZER;
+
+void api_mount(struct mg_context *ctx)
+{
+    mg_set_request_handler(ctx, "/api/v1", request_handler, NULL);
+    mg_set_websocket_handler(ctx, "/api/v1/ws", ws_connect, ws_ready, ws_data, ws_close, NULL);
+    api_talk_mount(ctx);
+    pthread_mutex_lock(&g_mount_lock);
+    if (g_ws_users++ == 0) {
+        if (!g_t0) g_t0 = mono();
+        g_ws_stop = 0;
+        for (int i = 0; i < WS_MAX; ++i) {
+            ws_client_t *c = &g_wsc[i];
+            pthread_cond_init(&c->wake, NULL);
+            c->thread_up = pthread_create(&c->thread, NULL, writer, c) == 0;
+        }
+        g_pusher_stop = 0;
+        g_pusher_up = pthread_create(&g_pusher, NULL, pusher, NULL) == 0;
+        if (!g_pusher_up) vg_log("api: cannot start the WebSocket thread; no pushed updates");
+    }
+    pthread_mutex_unlock(&g_mount_lock);
+}
+
+/* After the server's mg_stop: its WebSockets are closed. */
+void api_unmount(void)
+{
+    pthread_mutex_lock(&g_mount_lock);
+    if (g_ws_users > 0 && --g_ws_users == 0) {
+        if (g_pusher_up) {
+            g_pusher_stop = 1;
+            pthread_join(g_pusher, NULL);
+            g_pusher_up = 0;
+        }
+        pthread_mutex_lock(&g_ws_lock);
+        g_ws_stop = 1;
+        for (int i = 0; i < WS_MAX; ++i) pthread_cond_signal(&g_wsc[i].wake);
+        pthread_mutex_unlock(&g_ws_lock);
+        for (int i = 0; i < WS_MAX; ++i) {
+            ws_client_t *c = &g_wsc[i];
+            if (c->thread_up) pthread_join(c->thread, NULL);
+            c->thread_up = 0;
+            client_clear(c);
+            pthread_cond_destroy(&c->wake);
+        }
+    }
+    pthread_mutex_unlock(&g_mount_lock);
+}
+
+void api_session_check(int (*alive)(const char *sess)) { g_sess_alive = alive; }
+int  api_session_alive(const char *sess) { return !g_sess_alive || g_sess_alive(sess); }
 
 void api_qos_listeners(const struct mg_context *ctx, qos_class_t c)
 {
@@ -1022,18 +1275,7 @@ static int start_at(const char *listen, int auth)
     set_listening(api.listen, "");
     api_qos_listeners(g_ctx, QOS_MANAGEMENT);
     mg_set_auth_handler(g_ctx, "/api", auth_handler, NULL);
-    mg_set_request_handler(g_ctx, "/api/v1", request_handler, NULL);
-    mg_set_websocket_handler(g_ctx, "/api/v1/ws", ws_connect, ws_ready, ws_data, ws_close, NULL);
-
-    g_ws_stop = 0;
-    for (int i = 0; i < WS_MAX; ++i) {
-        ws_client_t *c = &g_wsc[i];
-        pthread_cond_init(&c->wake, NULL);
-        c->thread_up = pthread_create(&c->thread, NULL, writer, c) == 0;
-    }
-    g_pusher_stop = 0;
-    g_pusher_up = pthread_create(&g_pusher, NULL, pusher, NULL) == 0;
-    if (!g_pusher_up) vg_log("api: cannot start the WebSocket thread; no pushed updates");
+    api_mount(g_ctx);
     vg_log("api: listening on %s%s", api.listen,
            api.auth ? "" : " WITHOUT authentication (api.auth is off)");
     return 0;
@@ -1065,26 +1307,11 @@ int api_restart(const char *listen, char *err, size_t cap)
 void api_stop(void)
 {
     if (!g_ctx) return;
-    if (g_pusher_up) {
-        g_pusher_stop = 1;
-        pthread_join(g_pusher, NULL);
-        g_pusher_up = 0;
-    }
     /* mg_stop cuts short any write in progress, and each connection's
      * close (ws_close) waits for its writer to let go of it. */
     mg_stop(g_ctx);
     g_ctx = NULL;
-    pthread_mutex_lock(&g_ws_lock);
-    g_ws_stop = 1;
-    for (int i = 0; i < WS_MAX; ++i) pthread_cond_signal(&g_wsc[i].wake);
-    pthread_mutex_unlock(&g_ws_lock);
-    for (int i = 0; i < WS_MAX; ++i) {
-        ws_client_t *c = &g_wsc[i];
-        if (c->thread_up) pthread_join(c->thread, NULL);
-        c->thread_up = 0;
-        client_clear(c);
-        pthread_cond_destroy(&c->wake);
-    }
+    api_unmount();
     mg_exit_library();
     set_listening("", "stopped");
 }

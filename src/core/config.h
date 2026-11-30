@@ -37,6 +37,7 @@
 #define CONFIG_H
 
 #include <stddef.h>
+#include <stdint.h>
 
 #include "channel.h"
 #include "qos.h"
@@ -51,15 +52,64 @@ typedef struct {
     char sub_url[512];              /* "": derived, or none (channels_config_t) */
     char name[32];
     int  enabled;
+    char events[12];                /* "auto" | "netip" | "onvif" | "majestic" | "off" (ch_events_mode) */
+    char onvif_url[160];            /* "": found from the camera's address */
+    char audio[8];                  /* "auto" | "off" (channels_config_t.audio_off) */
+    char metadata[8];               /* "auto" | "on" | "off" (channels_config_t.metadata) */
+    char ptz[8];                    /* "auto" | "netip" | "onvif" | "off" (ptz.h) */
+    char talk[8];                   /* "auto" | "netip" | "onvif" | "off" (talk.h) */
+    char snapshot_url[256];         /* "": the camera's own (NETIP, ONVIF), else the decoder's */
+    char snapshot_on_event[4];      /* "off" | "on" */
+    char record_sub[4];             /* "off" | "on": its sub-stream recorded too */
+    char ai_push[8];                /* "auto" | "plates" | "people" | "faces" | "all" | "off" (ai_push.h) */
 } config_camera_t;
 
 typedef struct {
-    char path[192];                 /* seg_writer_t.dir; "" = not recording */
-    int  segment;                   /* seconds */
-    int  keep;                      /* segments per camera, 0 = all */
+    char path[192];                 /* the pool's directory (rec_store.h); "" = not recording */
+    int  segment;                   /* seconds; local inputs' segments only (seg_writer.h) */
+    int  keep;                      /* segments per camera, 0 = all; local inputs only */
     int  allow_rootfs;              /* the root filesystem counts as a disk (rec_place.h) */
-    char on_full[12];               /* "overwrite" | "stop" (seg_writer.h) */
+    char on_full[12];               /* "overwrite" | "stop" */
+    int  chunk_mb;                  /* chunk size of a new pool */
+    int  pool_mb;                   /* the most the pool takes; 0: the target less its reserve */
+    int  fragment_s;                /* longest fragment */
+    int  flush_s;                   /* 0: by the medium */
+    int  index_save_s;              /* chunk table save interval */
+    int  sub_share;                 /* the sub-streams' share of a full pool, percent; 0: no split */
+    int  pre_s;                     /* event recording: kept before an event (rec_store_pre) */
+    int  post_s;                    /* ... and recorded after it ends (rec_sched_set_post) */
+    int  images_pct;                /* the event images' share of the disk, percent (ai_img.h); 0: none */
 } config_record_t;
+
+/* Recording targets and groups (rec_store.h, docs/recording.md
+ * "Several targets"). */
+#define CONFIG_REC_TARGETS 8
+#define CONFIG_REC_GROUPS  8
+
+typedef struct {
+    char id[24];                    /* a name: "sata", "usb1", "nas" */
+    char disk[64];                  /* "uuid:<filesystem UUID>", "label:<name>", "dev:sda1"; "": `path` */
+    char dir[64];                   /* with `disk`: the directory under its mount point ("": rec) */
+    char path[192];                 /* without `disk`: the directory (a share's, a fixed mount's) */
+    char role[12];                  /* "record" | "redundant" | "read-only" */
+    char group[24];                 /* "": main */
+} config_rec_target_t;
+
+typedef struct {
+    char name[24];
+    char cameras[96];               /* "1,3,5", "all", "": none */
+} config_rec_group_t;
+
+/* Still pictures (snapshot.h, snap_store.h). */
+typedef struct {
+    char path[192];                 /* "": next to record.path (snap_store.h) */
+    char source[8];                 /* "auto" | "camera" | "nvr" */
+    int  max_mb;                    /* the directory's cap; 0: no limit */
+    int  quality;                   /* the NVR's own JPEGs, 10..95 */
+    int  event_count;               /* pictures per camera event */
+    int  event_interval;            /* seconds between them */
+    int  mail;                      /* send them with smtp */
+} config_snapshot_t;
 
 /* A camera's week: one letter per half hour, 48 a day (rec_sched.h). */
 #define CONFIG_DAY_SLOTS 48
@@ -72,14 +122,23 @@ typedef struct {
     int camera;                     /* 1-based */
     int max_gb;                     /* 0: no limit */
     int max_days;                   /* 0: no limit */
+    int sub_max_gb, sub_max_days;   /* the same for its sub-stream */
 } config_quota_t;
 
+/* Network storage: shares mounted at /mnt/nas/<name> (sys_nas.h). An
+ * older file's single `nas:` object is read as one share named "nas"
+ * (config.c, "Older files"). */
+#define CONFIG_NAS_MAX      8
+#define CONFIG_NAS_NAME_MAX 16
 typedef struct {
-    char type[8];                   /* "none" | "cifs" | "nfs" */
+    char name[CONFIG_NAS_NAME_MAX + 1];    /* [a-z0-9_-]; its mount point's name */
+    char type[8];                   /* "smb" | "nfs" */
     char server[64];
     char share[128];
-    char user[64];
+    int  nfs_version;               /* 3 | 4 (4: 4.2, else 4.1, else 4.0) */
+    char user[64];                  /* SMB */
     char password[64];
+    int  guest;                     /* SMB: the guest login, not user and password */
     char options[128];
 } config_nas_t;
 
@@ -119,6 +178,47 @@ typedef struct {
     int  interval;                  /* heartbeat, seconds; 0: none */
 } config_alarm_t;
 
+/* The alarm rules (alarm.h): what happens when a source goes off. */
+#define ALARM_RULES_MAX 64
+typedef struct {
+    char source[16];                /* alarm_src_keys */
+    int  camera;                    /* 1-based; 0 every camera (and the system's sources) */
+    int  enabled;
+    char day[7][CONFIG_DAY_SLOTS + 1];  /* mon .. sun: 'A' armed, '-' not */
+    int  latch;                     /* listed until acknowledged */
+    int  cooldown;                  /* s after the actions ran in which a new start runs none */
+    int  popup, toast, buzzer, record;
+    char record_cameras[48];        /* also these, "1,3" */
+    int  snapshot, mail, center;
+    int  ptz_camera;                /* 1-based; 0 none */
+    char ptz_preset[32];
+} config_alarm_rule_t;
+
+typedef struct {
+    int  popup_secs;                /* a popup's time full screen */
+    int  buzzer_gpio;               /* -1: the board's own (hal_buzzer) */
+    int  buzzer_active_low;
+    int  buzzer_secs;               /* at most this long; 0: until acknowledged or over */
+    int  record_post;               /* s recorded after an alarm ends */
+    char mail_to[256];              /* "": smtp.to */
+    int  mail_interval;             /* s between alarm mails, at least */
+    char plates[256];               /* the plates of alarm source "plate" (plate_listed) */
+} config_alarm_actions_t;
+
+/* The recorder's own network beyond the interfaces' stanzas (sys_net.h):
+ * extra IPv4 addresses (aliases) and VNIC, which adds one by itself for a
+ * camera on a private subnet the recorder has no address in (mgmt.c). */
+typedef struct {
+    int vnic;
+} config_network_t;
+
+#define IP_ALIASES_MAX 16
+typedef struct {
+    char interface[16];             /* "eth0" */
+    char address[20];               /* "192.168.1.250/24" (config_cidr) */
+    int  is_auto;                   /* VNIC's: removed with the last camera of its subnet */
+} config_ip_alias_t;
+
 typedef struct {
     int ntp;                        /* sync the clock from the servers in /etc/ntp.conf */
     int ntp_interval;               /* minutes between vigild's own checks */
@@ -135,6 +235,7 @@ typedef struct {
 /* The HDMI/VGA output and what the live view draws over the video. */
 typedef struct {
     char output[16];                /* "1920x1080@60" (config_output_mode) */
+    int  ui_scale;                  /* the on-screen UI's size, %: 100, 90, 80, 70 (ui_scale.h) */
     char video_aspect[8];           /* "fit" | "stretch" | "fill" */
     char clock_position[16];        /* "off" | "top-left" | "top-center" | ... | "bottom-right" */
     char clock_size[8];             /* "small" | "medium" | "large" | "xlarge" */
@@ -153,10 +254,18 @@ typedef struct {
     int  hdmi_mute;
     /* What the tiles show besides the video (booleans). */
     int  rec_icon;                  /* REC while the channel records */
-    int  alarm_icons;               /* the camera's events (motion, human, face, vehicle) */
+    int  alarm_icons;               /* the camera's events (CH_EV_*: motion, human, ...) */
     int  tile_dividers;             /* a line between the tiles */
     int  alert_frame;               /* a frame around a tile while its camera reports an event */
 } config_display_t;
+
+/* What the live view shows, as the user left it: kept so that a restart
+ * comes back to it (ui_live.c saves it a few seconds after a change). */
+#define LIVE_PAGE_MAX 64            /* one channel a page, the UI's most channels */
+typedef struct {
+    char layout[8];                 /* "1x1" | "2x2" | "1+7" | "3x3" | "4x4" | "8x4" | "8x8" */
+    int  page;                      /* 1..: which `layout` channels (1: the first ones) */
+} config_live_t;
 
 typedef struct {
     char listen[64];                /* "addr:port", "port"; "" = no API */
@@ -170,6 +279,8 @@ typedef struct {
     int  enabled;
     char listen[64];                /* "addr:port", "port"; "" = off */
     int  fps;                       /* at most this many pictures a second */
+    int  live_viewers;              /* browsers with the live view at once */
+    int  live_streams;              /* camera streams to those browsers, all together */
 } config_web_t;
 
 /* vigild's RTSP server: the cameras' streams to other clients (docs/rtsp.md). */
@@ -179,6 +290,20 @@ typedef struct {
     int auth;                       /* Digest against vigil's users (live permission) */
     int max_clients;                /* streams being sent at once */
 } config_rtsp_server_t;
+
+/* P2P: the Camex networks joined (docs/p2p.md), a camex client each. */
+#define CONFIG_P2P_MAX      8
+#define CONFIG_P2P_NAME_MAX 23
+typedef struct {
+    char name[24];                  /* a label, unique */
+    int  enabled;
+    char server[128];               /* the camex server's host */
+    int  port;
+    char network[64];               /* the network's name: its key (sealed in the file) */
+    char server_pubkey[48];         /* base64; "": the key the server gives, kept */
+    char client_id[32];             /* "": camex's own, the default route's MAC */
+    char options[128];              /* more of camex's client options */
+} config_p2p_t;
 
 typedef struct {
     int  enabled;
@@ -207,18 +332,31 @@ typedef struct {
     int             n_cameras;
     config_camera_t cameras[CHANNEL_MAX];
     config_record_t record;
+    int             n_rec_targets;
+    config_rec_target_t rec_target[CONFIG_REC_TARGETS];
+    int             n_rec_groups;
+    config_rec_group_t rec_group[CONFIG_REC_GROUPS];
+    config_snapshot_t snapshot;
     int             n_schedules;
     config_sched_t  schedule[CHANNEL_MAX];
     int             n_quotas;
     config_quota_t  quota[CHANNEL_MAX];
-    config_nas_t    nas;
+    int             n_nas;
+    config_nas_t    nas[CONFIG_NAS_MAX];
     config_ddns_t   ddns;
     config_upnp_t   upnp;
     config_smtp_t   smtp;
     config_alarm_t  alarm;
+    int             n_alarm_rules;
+    config_alarm_rule_t alarm_rule[ALARM_RULES_MAX];
+    config_alarm_actions_t alarm_actions;
+    config_network_t network;
+    int             n_ip_aliases;
+    config_ip_alias_t ip_alias[IP_ALIASES_MAX];
     config_time_t   time;
     config_ui_t     ui;
     config_display_t display;
+    config_live_t   live;
     config_api_t    api;
     config_web_t    web;
     config_netip_server_t netip_server;
@@ -226,6 +364,8 @@ typedef struct {
     config_onvif_server_t onvif_server;
     config_qos_t    qos;
     config_rtsp_server_t rtsp_server;
+    int             n_p2ps;
+    config_p2p_t    p2p[CONFIG_P2P_MAX];
 } vigil_config_t;
 
 /* "mon".."sun" */
@@ -243,6 +383,40 @@ void config_defaults(vigil_config_t *c);
 void config_trim(vigil_config_t *c);
 
 void config_to_channels(const vigil_config_t *c, channels_config_t *cc);
+
+/* A camera's ai_push setting as AI_SUB_* bits (ai_push.h): 0 for "off"
+ * and for a camera that is not netip://. */
+unsigned config_ai_push(const char *mode, const char *url);
+
+/* The recording store's settings (rec_store.h); owner and host are the
+ * caller's to fill. */
+struct rec_store_cfg;
+void config_to_store(const vigil_config_t *c, struct rec_store_cfg *rc);
+
+/* record_targets: ids unique, each a disk or a path. 0, or -1 with the
+ * error at the later one's path. config_put_json checks it. */
+int config_check_targets(const vigil_config_t *c, schema_errors_t *errs);
+
+/* p2p: names unique, no network joined twice with one client ID (the
+ * server would take them for one client), no network name left "***"
+ * (a redacted one sent for a new entry). 0, or -1 with the error at the
+ * later one's path. config_put_json checks it. */
+int config_check_p2p(const vigil_config_t *c, schema_errors_t *errs);
+/* The entry named `name`, or NULL. */
+const config_p2p_t *config_p2p_find(const vigil_config_t *c, const char *name);
+/* An entry's options as camex arguments: each "--name=value" (or
+ * "--name") into `buf`, pointed to by argv[0..]. Only the client options
+ * vigild passes on, their values checked. The count, or -1 with `msg`. */
+int config_p2p_options(const char *opts, char *buf, size_t cap, const char **argv, int max, char *msg,
+                       size_t mcap);
+
+/* nas: names unique; each with a server and a share; SMB with a user or
+ * guest. 0, or -1 with the error at the later one's path. config_put_json
+ * checks it. */
+int config_check_nas(const vigil_config_t *c, schema_errors_t *errs);
+
+/* The share named `name` in `c`, or NULL. */
+const config_nas_t *config_nas_find(const vigil_config_t *c, const char *name);
 
 /* The cameras' weeks (record schedule) for rec_sched_set; returns the
  * number of entries (CHANNEL_MAX). A camera listed twice: the last wins. */
@@ -272,6 +446,24 @@ int config_check_ports(const vigil_config_t *c, schema_errors_t *errs);
  * (the default): not asked. */
 typedef int (*config_listen_check_fn)(const char *what, const char *listen, char *err, size_t cap);
 void config_set_listen_check(config_listen_check_fn fn);
+
+/* An alias's "a.b.c.d/prefix": the address (host order) and the prefix
+ * (1..32). The address must be one a host can have (not 0/8, 127/8,
+ * multicast or above) and, below /31, neither the subnet's own nor its
+ * broadcast address. 0, or -1 with `err`. */
+int config_cidr(const char *s, uint32_t *ip, int *prefix, char *err, size_t cap);
+
+/* ip_aliases: no address listed twice (on any interface), and a new one
+ * (not in `old`, which may be NULL) not an address the system has
+ * already, as config_set_alias_check's function says. 0, or -1 with the
+ * error at the later one's path. config_put_json checks it. */
+int config_check_aliases(const vigil_config_t *c, const vigil_config_t *old, schema_errors_t *errs);
+
+/* Whether `ip` (host order) may be added to `ifname` as an alias: -1
+ * with `err` when it is an interface's own address. Set by vigild (src/sys
+ * knows the interfaces); NULL (the default): not asked. */
+typedef int (*config_alias_check_fn)(const char *ifname, uint32_t ip, char *err, size_t cap);
+void config_set_alias_check(config_alias_check_fn fn);
 
 /* display.output "1920x1080@60" as numbers; 0, or -1 when it is not one. */
 int config_output_mode(const char *s, unsigned *w, unsigned *h, unsigned *hz);
@@ -358,6 +550,27 @@ config_rc_t config_put_json(const char *section, const char *body, size_t len,
  * from generation `gen` cannot overwrite a newer change it has not seen. */
 config_rc_t config_put_json_at(const char *section, const char *body, size_t len, unsigned gen,
                                schema_errors_t *errs);
+
+/* ---- configuration exports (src/api/backup.c) ---------------------------------------
+ * A password of the settings on its way into or out of an export: `in`
+ * (as it is in memory, or as the export has it) into `out` (cap bytes,
+ * enough for a sealed value), "" to leave it out. 0, or -1 to stop. */
+typedef int (*config_secret_fn)(void *ctx, const char *aad, const char *in, char *out, size_t cap);
+
+/* `c` as the YAML of an export, every password through `fn`. malloc'd, or
+ * NULL with `err`. */
+char *config_export_text(const vigil_config_t *c, config_secret_fn fn, void *ctx, char *err, size_t cap);
+
+/* The settings of an export's YAML into `c`, every password through `fn`
+ * (opened). As when the file is loaded, a key this vigild does not know is
+ * skipped and a missing one gets its default. 0, or -1 with `errs`. */
+int config_import_text(const char *text, size_t len, config_secret_fn fn, void *ctx, vigil_config_t *c,
+                       schema_errors_t *errs);
+
+/* Replace the whole configuration with `c` (an import, a reset), checked
+ * as config_put_json checks a document, saved (the passwords sealed with
+ * the key in force), then in force. */
+config_rc_t config_replace(const vigil_config_t *c, schema_errors_t *errs);
 
 /* The settings in force as JSON text (malloc'd; NULL for an unknown
  * section). `redact` hides camera passwords. */

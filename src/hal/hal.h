@@ -30,7 +30,11 @@ typedef struct {
      * no-op returning -1, and the UI hides the control. */
     int      margins;           /* hal_display_set_margins */
     int      picture;           /* hal_display_set_picture */
+    int      zoom;              /* hal_display_set_zoom crops the picture; 0: a no-op,
+                                 * and the UI offers no digital zoom */
     int      audio_out;         /* hal_audio_set_volume reaches the HDMI sound */
+    int      audio_in;          /* the board has an audio input (hal_audio_in_open)
+                                 * someone may talk to a camera through */
     unsigned max_in_kbps;       /* the chip's rated incoming bandwidth for
                                  * network cameras (every stream, main and
                                  * sub), kbit/s, as its datasheet or product
@@ -44,5 +48,17 @@ typedef struct {
 int  hal_init(unsigned w, unsigned h, const vg_mode_t *out);
 const hal_caps_t *hal_caps(void);
 void hal_shutdown(void);
+/* The next hal_shutdown leaves the output on, showing the UI layer's last
+ * picture (vigild is ending for a firmware upgrade, and the screen says
+ * "do not power off" until the board reboots); the decoders still close.
+ * Where the output goes with the process (a DRM master's planes), the
+ * screen goes dark all the same. */
+void hal_keep_screen(void);
+
+/* The board's own buzzer (the alarm rules' buzzer action), on (1) or off
+ * (0): 0, or -1 where the platform knows of none (the default
+ * alarm_actions.buzzer_gpio -1 then sounds nothing; a GPIO set there is
+ * driven through sysfs instead of this). Any thread; quick. */
+int hal_buzzer(int on);
 
 #endif /* HAL_H */

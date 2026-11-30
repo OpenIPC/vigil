@@ -3,16 +3,15 @@
  * why). */
 #include "picture.h"
 
-#include <math.h>
 #include <string.h>
 
 const char *const picture_presets[] = { "standard", "bright", "soft", "vivid", NULL };
 
 static const vg_picture_t k_values[] = {
-    { 50, 50, 50, 50, 50, 100 },        /* standard */
-    { 54, 52, 50, 50, 50, 80 },         /* bright */
-    { 50, 44, 50, 45, 25, 100 },        /* soft */
-    { 50, 56, 50, 64, 60, 110 },        /* vivid */
+    { 50, 50, 50, 50, 50 },             /* standard */
+    { 50, 60, 50, 50, 50 },             /* bright */
+    { 50, 44, 50, 45, 25 },             /* soft */
+    { 50, 58, 50, 64, 60 },             /* vivid */
 };
 
 int picture_preset(const char *name, vg_picture_t *out)
@@ -24,18 +23,4 @@ int picture_preset(const char *name, vg_picture_t *out)
         }
     *out = k_values[0];
     return -1;
-}
-
-void picture_gamma_curve(unsigned gamma, unsigned n, unsigned char *out)
-{
-    if (n < 2) {
-        if (n) out[0] = 0;
-        return;
-    }
-    double g = gamma ? gamma / 100.0 : 1.0;
-    for (unsigned i = 0; i < n; ++i) {
-        double v = gamma == 100 ? 256.0 * i / (n - 1) : 256.0 * pow((double)i / (n - 1), g);
-        long r = lround(v);
-        out[i] = (unsigned char)(r > 255 ? 255 : r < 0 ? 0 : r);
-    }
 }

@@ -4,6 +4,8 @@
 #ifndef THEME_TOKENS_H
 #define THEME_TOKENS_H
 
+#include "ui_scale.h"
+
 #define VG_COLOR_BG                  0x0E1116
 #define VG_COLOR_PANEL               0x171B22
 #define VG_COLOR_PANEL2              0x1F242D
@@ -35,41 +37,71 @@
 #define VG_COLOR_SCAN_500            0xFF9900
 #define VG_COLOR_SCAN_SLOW           0xED4014
 #define VG_COLOR_SCAN_ERR            0x4C6FFF
+#define VG_COLOR_EV_MOTION           0xF5A623
+#define VG_COLOR_EV_HUMAN            0x4FA3F7
+#define VG_COLOR_EV_VEHICLE          0x2FC98A
+#define VG_COLOR_EV_LINE             0xF25C3B
+#define VG_COLOR_EV_FIELD            0xE8487F
+#define VG_COLOR_EV_OTHER            0x8E98A6
+#define VG_COLOR_REC                 0x2FA36B
+#define VG_COLOR_REC_SUB             0x2A7FA8
+#define VG_COLOR_PLAYHEAD            0xFFFFFF
+#define VG_COLOR_EV_FACE             0xE05FD0
+#define VG_COLOR_EV_INTRUSION        0xED4014
+#define VG_COLOR_EV_VIDEO_LOSS       0x9AA3AF
+#define VG_COLOR_EV_TAMPER           0xFF7A45
+#define VG_COLOR_EV_ALARM_IN         0xFFE14D
+#define VG_COLOR_EV_DISK             0xC9CED6
+#define VG_COLOR_TRACK_ALARM         0xE5383B
+#define VG_COLOR_TRACK_MOTION        0xFFD43B
+#define VG_COLOR_TRACK_VEHICLE       0x3B82F6
+#define VG_COLOR_TRACK_HUMAN         0xA855F7
+#define VG_COLOR_TRACK_ANIMAL        0x22D3EE
 
-#define VG_SPACE_XS                  4
-#define VG_SPACE_SM                  8
-#define VG_SPACE_MD                  12
-#define VG_SPACE_LG                  16
-#define VG_SPACE_XL                  24
+/* space: pixels at 100 %, scaled to the UI's size (UI_PX) */
+#define VG_SPACE_XS                  UI_PX(4)
+#define VG_SPACE_SM                  UI_PX(8)
+#define VG_SPACE_MD                  UI_PX(12)
+#define VG_SPACE_LG                  UI_PX(16)
+#define VG_SPACE_XL                  UI_PX(24)
 
-#define VG_RADIUS_SM                 4
-#define VG_RADIUS_MD                 8
-#define VG_RADIUS_LG                 12
+/* radius: pixels at 100 %, scaled to the UI's size (UI_PX) */
+#define VG_RADIUS_SM                 UI_PX(4)
+#define VG_RADIUS_MD                 UI_PX(8)
+#define VG_RADIUS_LG                 UI_PX(12)
 
-#define VG_FONT_SM                   14
-#define VG_FONT_SM_LV                (&lv_font_montserrat_14)
-#define VG_FONT_MD                   16
-#define VG_FONT_MD_LV                (&lv_font_montserrat_16)
-#define VG_FONT_LG                   20
-#define VG_FONT_LG_LV                (&lv_font_montserrat_20)
-#define VG_FONT_XL                   24
-#define VG_FONT_XL_LV                (&lv_font_montserrat_24)
+/* font: the size and the Montserrat of the UI's size (ui_scale.h) */
+enum { VG_FONT_I_SM, VG_FONT_I_MD, VG_FONT_I_LG, VG_FONT_I_XL, VG_FONT_N };
+#define VG_FONT_SM                   ui_font_px(VG_FONT_I_SM)
+#define VG_FONT_SM_LV                ui_font(VG_FONT_I_SM)
+#define VG_FONT_MD                   ui_font_px(VG_FONT_I_MD)
+#define VG_FONT_MD_LV                ui_font(VG_FONT_I_MD)
+#define VG_FONT_LG                   ui_font_px(VG_FONT_I_LG)
+#define VG_FONT_LG_LV                ui_font(VG_FONT_I_LG)
+#define VG_FONT_XL                   ui_font_px(VG_FONT_I_XL)
+#define VG_FONT_XL_LV                ui_font(VG_FONT_I_XL)
+/* The fonts at each size, largest first: { percent, { sm, md, lg, xl } } */
+#define VG_FONT_SCALES  4
+#define VG_FONT_TABLE   { { 100, { 14, 16, 20, 24 } }, { 90, { 12, 14, 18, 22 } }, { 80, { 12, 12, 16, 20 } }, { 70, { 10, 12, 14, 16 } } }
 
-#define VG_SIZE_NAVBAR               64
-#define VG_SIZE_ICON_DOT             10
+/* size: pixels at 100 %, scaled to the UI's size (UI_PX) */
+#define VG_SIZE_NAVBAR               UI_PX(64)
+#define VG_SIZE_ICON_DOT             UI_PX(10)
 #define VG_SIZE_FOCUS_RING           3
 #define VG_SIZE_FOCUS_GAP            2
-#define VG_SIZE_CARD_W               376
-#define VG_SIZE_CARD_H               208
-#define VG_SIZE_ICON_CARD            96
-#define VG_SIZE_ICON_ROW             28
-#define VG_SIZE_PAGE_ARROW           48
-#define VG_SIZE_OSK_W                560
-#define VG_SIZE_ADD_DISC             36
-#define VG_SIZE_OSK_H                190
-#define VG_SIZE_PAGE_HEADER          56
-#define VG_SIZE_BUTTON               40
+#define VG_SIZE_CARD_W               UI_PX(376)
+#define VG_SIZE_CARD_H               UI_PX(208)
+#define VG_SIZE_ICON_CARD            UI_PX(96)
+#define VG_SIZE_ICON_ROW             UI_PX(28)
+#define VG_SIZE_PAGE_ARROW           UI_PX(48)
+#define VG_SIZE_OSK_W                UI_PX(560)
+#define VG_SIZE_ADD_DISC             UI_PX(36)
+#define VG_SIZE_OSK_H                UI_PX(190)
+#define VG_SIZE_PAGE_HEADER          UI_PX(56)
+#define VG_SIZE_BUTTON               UI_PX(32)
 #define VG_SIZE_CURSOR               19
+#define VG_SIZE_PTZ_PANEL            UI_PX(320)
+#define VG_SIZE_PTZ_PAD              UI_PX(52)
 
 #define VG_DURATION_FAST             150
 #define VG_DURATION_NORMAL           250
@@ -77,5 +109,9 @@
 #define VG_DURATION_TOAST            2500
 #define VG_DURATION_DOUBLE_CLICK     400
 #define VG_DURATION_FLASH            3000
+#define VG_DURATION_SUBMENU_OPEN     200
+#define VG_DURATION_SUBMENU_CLOSE    300
+#define VG_DURATION_PTZ_REPEAT       250
+#define VG_DURATION_PTZ_HOLD         1000
 
 #endif /* THEME_TOKENS_H */

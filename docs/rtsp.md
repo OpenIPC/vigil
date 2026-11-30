@@ -27,8 +27,20 @@ answers `503` with `Retry-After`.
 
 ## What it serves
 
-- **Video only.** The cameras' audio is not taken from them, so there is
-  none to pass on; the SDP has one video track.
+- **The camera's sound** as a second track (`trackID=1`) when the camera
+  sends some ([architecture](architecture.md#sound), `cameras[].audio`),
+  as it came: G.711 A-law and µ-law (payload types 8 and 0 at 8 kHz mono,
+  97 `PCMA/16000` and the like otherwise), AAC (`MPEG4-GENERIC`, RFC 3640
+  AAC-hbr: one 13-bit-size AU header a packet, an AU larger than a packet
+  in parts with the same header; `config=` the camera's
+  AudioSpecificConfig) and Opus (RFC 7587, `opus/48000/2`, `sprop-stereo`).
+  Its frames are packetized once into the stream's buffer between the
+  pictures, in the order they came, so a client starting at a keyframe has
+  the sound from there; a client that does not set the track up never
+  gets its packets. Its own SSRC, sequence and sender reports, from the
+  same wall clock as the video's, so players line the two up. A camera
+  that changes its sound (codec, rate) gets a new stream for the next
+  client; the clients already playing go on with the picture.
 - **H.264** (RFC 6184, packetization mode 1: single NAL units and FU-A)
   and **H.265** (RFC 7798: single NAL units and FUs), payload type 96,
   payloads of at most 1400 bytes. The SDP carries the parameter sets of the
@@ -44,10 +56,19 @@ answers `503` with `Retry-After`.
   (`server_port` in the reply); RTCP from clients is read there and keeps a
   session alive. No multicast, no RTSP over HTTP.
 - **Methods**: `OPTIONS`, `DESCRIBE`, `SETUP`, `PLAY`, `PAUSE`, `TEARDOWN`,
-  and `GET_PARAMETER` / `SET_PARAMETER` as keepalives. One session, one
-  track, per connection: closing the connection ends it. A UDP session
+  and `GET_PARAMETER` / `SET_PARAMETER` as keepalives. One session per
+  connection, with the video track, the audio track or both (both over
+  TCP, or both over UDP); closing the connection ends it. A UDP session
   without a request or RTCP for 60 s ends (`Session: …;timeout=60`); a TCP
   client that takes no data for 20 s is dropped.
+- **No audio back channel.** This server offers none: a client's
+  `Require: www.onvif.org/ver20/backchannel` gets the stream without one
+  (no `a=sendonly` track), so a VMS cannot talk to a camera through
+  vigild's RTSP server. The back channel vigil does use is the *client*
+  side: talking to a camera (`talk_rtsp.c`, [api.md](api.md#talk)) sends a
+  `DESCRIBE` with that `Require` header to the camera itself, on an RTSP
+  session of its own beside the channel's stream (`rtsp_client.c`,
+  `rtsp_open_backchannel`).
 
 ## The picture at once
 

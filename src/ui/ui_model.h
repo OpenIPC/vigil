@@ -22,7 +22,7 @@
 
 #define UI_MAX_CHANNELS 64          /* the largest layout; platforms have fewer */
 #define UI_ERRORS_MAX   16
-#define UI_MAX_ITEMS    16          /* items of an array section */
+#define UI_MAX_ITEMS    64          /* items of an array section (alarm_rules: ALARM_RULES_MAX) */
 
 /* ---- live view ------------------------------------------------------------------ */
 
@@ -39,8 +39,14 @@ typedef enum {
     UI_CH_ERROR,                /* `state` has the text */
 } ui_ch_status_t;
 
-/* Events a camera reports now (each held a few seconds), as bits. */
-enum { UI_EV_MOTION = 1u << 0, UI_EV_HUMAN = 1u << 1, UI_EV_FACE = 1u << 2, UI_EV_VEHICLE = 1u << 3 };
+/* Events a camera reports now (while they last, or a few seconds after a
+ * moment's report), as bits; UI_EV_N of them. */
+enum {
+    UI_EV_MOTION = 1u << 0, UI_EV_HUMAN = 1u << 1, UI_EV_FACE = 1u << 2, UI_EV_VEHICLE = 1u << 3,
+    UI_EV_LINE = 1u << 4, UI_EV_INTRUSION = 1u << 5, UI_EV_VIDEO_LOSS = 1u << 6, UI_EV_TAMPER = 1u << 7,
+    UI_EV_ALARM_IN = 1u << 8, UI_EV_OTHER = 1u << 9, UI_EV_ANIMAL = 1u << 10,
+    UI_EV_N = 11,
+};
 
 typedef struct {
     int      configured;        /* a camera is set for this channel */
@@ -63,17 +69,131 @@ typedef struct {
     int      no_decoder;        /* live, but the platform has no decoder for it now */
     unsigned width, height, fps;
     unsigned main_kbps, sub_kbps;   /* what each stream brings in (2 s average), 0: not running */
+    unsigned main_w, main_h, sub_w, sub_h;  /* each stream's picture, shown or not; 0: not known */
+    char     audio[24];         /* the camera's sound while it comes: "G.711A 8 kHz"; "": none */
 } ui_chan_t;
 
 typedef struct {
     int    ch;                  /* 1-based; 0 = system */
     time_t time;
     char   text[40];
+    /* A licence plate the camera read, as the screen's font draws it (its
+     * Cyrillic look-alikes as Latin letters); "" for any other event. */
+    char   plate[32];
 } ui_event_t;
 
 typedef struct {
     int x, y, w, h;
 } ui_rect_t;
+
+/* ---- talking to a camera ----------------------------------------------------------- */
+
+/* A channel's talk as the screen shows it: whether the camera takes it
+ * (the core's talk_info), whether this screen talks to it now (the app's
+ * talk_local), or someone else does. */
+enum { UI_TALK_IDLE = 0, UI_TALK_CONNECTING, UI_TALK_TALKING };
+typedef struct {
+    int      supported;             /* 1 the camera takes talk, 0 not, -1 not known yet */
+    int      state;                 /* UI_TALK_*: this screen's talk to the channel */
+    int      busy;                  /* someone else talks to it: `who` */
+    char     who[112];
+    char     codec[12];             /* "G.711A" while talking */
+    unsigned level;                 /* the input's level, 0..100, while talking */
+    char     error[112];            /* why not (supported 0), or why the last talk ended */
+} ui_talk_t;
+
+/* ---- PTZ ------------------------------------------------------------------------ */
+
+/* A channel's PTZ (the core's ptz_info_t): its state, what it can do
+ * (UI_PTZ_CAP_*), its presets. */
+typedef enum { UI_PTZ_OFF, UI_PTZ_PROBING, UI_PTZ_READY, UI_PTZ_NONE, UI_PTZ_ERROR } ui_ptz_state_t;
+enum {
+    UI_PTZ_CAP_PAN_TILT = 1u << 0, UI_PTZ_CAP_ZOOM = 1u << 1, UI_PTZ_CAP_FOCUS = 1u << 2,
+    UI_PTZ_CAP_FOCUS_AUTO = 1u << 3, UI_PTZ_CAP_IRIS = 1u << 4, UI_PTZ_CAP_PRESETS = 1u << 5,
+    UI_PTZ_CAP_TOURS = 1u << 6, UI_PTZ_CAP_HOME = 1u << 7,
+};
+#define UI_PTZ_PRESETS 32
+
+typedef struct {
+    char token[32];                 /* NETIP: "1".."255"; ONVIF: the camera's */
+    char name[32];                  /* "": none */
+} ui_ptz_preset_t;
+
+typedef struct {
+    ui_ptz_state_t  state;
+    char            backend[8];     /* "netip", "onvif", "" */
+    unsigned        caps;
+    char            error[96];      /* why not, or the last command's failure */
+    unsigned        error_seq;      /* moves with every new failure */
+    int             n_presets;
+    ui_ptz_preset_t presets[UI_PTZ_PRESETS];
+    int             tours;          /* 1..tours can be started; 0 none */
+    int             moving;
+    unsigned        gen;            /* moves when anything above does */
+} ui_ptz_t;
+
+enum { UI_PTZ_PRESET_GOTO, UI_PTZ_PRESET_SET, UI_PTZ_PRESET_REMOVE, UI_PTZ_PRESET_RENAME };
+enum { UI_PTZ_FOCUS, UI_PTZ_IRIS };
+
+/* ---- alarms (the core's alarm.h) ------------------------------------------------ */
+
+/* The actions a rule ran (ALARM_ACT_*, the same bits). */
+enum {
+    UI_ALARM_ACT_POPUP = 1u << 0, UI_ALARM_ACT_TOAST = 1u << 1, UI_ALARM_ACT_BUZZER = 1u << 2,
+    UI_ALARM_ACT_RECORD = 1u << 3, UI_ALARM_ACT_SNAPSHOT = 1u << 4, UI_ALARM_ACT_MAIL = 1u << 5,
+    UI_ALARM_ACT_CENTER = 1u << 6, UI_ALARM_ACT_PTZ = 1u << 7, UI_ALARM_N_ACTS = 8,
+};
+#define UI_ALARMS_MAX  64
+#define UI_ALARM_HIST  128
+
+/* An alarm listed now: on, or over and waiting to be acknowledged. */
+typedef struct {
+    unsigned  id;
+    int       src;                  /* index in ui_alarms_t.source_keys */
+    int       ch;                   /* 0-based; -1 the recorder's own */
+    int       active, armed, latched, acked, cooled;
+    unsigned  actions;              /* UI_ALARM_ACT_* that ran */
+    long long start, end;           /* end 0 while on */
+    char      detail[48];
+} ui_alarm_t;
+
+enum { UI_ALARM_START, UI_ALARM_STOP, UI_ALARM_ACK };
+typedef struct {
+    unsigned  id;
+    int       what;                 /* UI_ALARM_START / STOP / ACK */
+    int       src, ch;
+    long long time;
+    int       armed, cooled;
+    unsigned  actions;
+    char      detail[48];           /* ACK: who */
+} ui_alarm_rec_t;
+
+/* For the live view: show a camera full screen, or a line. */
+enum { UI_ALARM_NOTE_POPUP, UI_ALARM_NOTE_TOAST };
+typedef struct {
+    int  kind;
+    int  ch;                        /* -1: the recorder's own (a toast) */
+    int  secs;                      /* POPUP: how long */
+    int  src;
+    char text[96];                  /* TOAST */
+} ui_alarm_note_t;
+
+typedef struct {
+    int                n_sources;
+    const char *const *source_keys;         /* alarm_rules[].source */
+    const char *(*source_label)(int src);   /* "Motion", "Disk full" */
+    int  (*per_camera)(int src);            /* a camera's (its rules can be per camera) */
+    unsigned (*gen)(void);                  /* moves when list or history would change */
+    int  (*list)(ui_alarm_t *out, int max); /* oldest first */
+    int  (*history)(ui_alarm_rec_t *out, int max);  /* newest first */
+    int  (*ack)(unsigned id, const char *who, long long now);  /* id 0: every one; how many */
+    int  (*next_note)(ui_alarm_note_t *n);  /* 1 and `n`, 0 when none */
+    int  (*buzzing)(void);
+    /* The buzzer now (alarm_actions.buzzer_gpio, else the board's): 0, or
+     * -1 when there is none to sound. */
+    int  (*buzzer_test)(int on);
+    int  snapshots;                         /* the snapshot action works in this build */
+} ui_alarms_t;
 
 /* ---- settings -------------------------------------------------------------------- */
 
@@ -189,6 +309,8 @@ typedef struct {
     char user[64], pass[64];
     int  dev_channel;               /* 1-based, of an NVR/DVR */
     char main_path[256], sub_path[256];     /* RTSP: paths or whole URLs */
+    int  stored;                    /* editing channel `stored` (1-based): a password "***" is
+                                     * its camera's stored one; 0: adding */
 } ui_manual_t;
 
 
@@ -206,12 +328,29 @@ typedef struct {
     int  mtu;
 } ui_net_cfg_t;
 
+/* An address of an interface as ip lists it: "a.b.c.d/p", vigild's alias
+ * or not, VNIC's or not. */
+typedef struct {
+    char address[20];
+    int  alias, is_auto;
+} ui_addr_t;
+
 typedef struct {
     int  present, up, link, speed;
     char duplex[8], mac[18];
     int  mtu;
     char address[16], netmask[16], gateway[16], dns1[46], dns2[46];
+    ui_addr_t addrs[8];             /* every IPv4 address in force, at vigild's last look */
+    int  n_addrs;                   /* -1: not looked (a system vigild does not manage) */
 } ui_net_status_t;
+
+/* An extra address of an interface (ip_aliases). */
+typedef struct {
+    char ifname[16];
+    char address[20];               /* "a.b.c.d/p" */
+    int  is_auto;                   /* VNIC's */
+    int  applied;                   /* the interface has it */
+} ui_alias_t;
 
 /* A USB Wi-Fi adapter or modem plugged in, and the firmware's profile
  * (U-Boot wlandev) that loads its driver. */
@@ -246,11 +385,74 @@ typedef struct {
     char msg[256];
 } ui_mjob_t;
 
+/* Operation -> Configuration (src/api/backup.h): where an export goes and
+ * the exports found on the disks. */
+typedef struct {
+    char path[128];
+    char label[128];
+} ui_cfg_place_t;
+
+typedef struct {
+    char      path[256];
+    char      name[100];
+    long long size, mtime;
+} ui_cfg_file_t;
+
+/* The outcome of an export, an import (checked or applied) or a reset. */
+enum { UI_CFG_OK = 0, UI_CFG_EINVAL = -1, UI_CFG_EPASSWORD = -2, UI_CFG_ECHANGED = -3, UI_CFG_EVERSION = -4,
+       UI_CFG_EIO = -5, UI_CFG_EUNMANAGED = -6, UI_CFG_EBUSY = -7 };
+#define UI_CFG_LINES 24
+typedef struct {
+    int  rc;                        /* UI_CFG_* */
+    char msg[300];                  /* why not; or what was done */
+    char path[256];                 /* an export: the file written */
+    int  secrets;                   /* an import: the export has its passwords, sealed */
+    int  applied, reboot;           /* applied; the network settings wait for a reboot */
+    int  net_cuts;                  /* the recorder's address may change at that reboot */
+    int  n_lines;
+    int  kind[UI_CFG_LINES];        /* 0 information, 1 warning */
+    char line[UI_CFG_LINES][200];
+} ui_cfg_result_t;
+
 typedef struct {
     long long last;                 /* 0: never */
     int       ok;
     char      result[160];
 } ui_svc_t;
+
+/* A P2P network's client (vigil.yaml's p2p list, mgmt_p2p.h): its state. */
+#define UI_P2P_MAX   8
+#define UI_P2P_PEERS 16
+enum { UI_P2P_OFF, UI_P2P_UNAVAILABLE, UI_P2P_CONNECTING, UI_P2P_CONNECTED, UI_P2P_ERROR };
+typedef struct {
+    char      name[24];
+    int       state;                /* UI_P2P_* */
+    long long since;
+    char      iface[16], address[24], client_id[32];
+    char      message[160];         /* the error's line; a warning while connecting */
+    int       restarts, retry_in;
+    int       n_peers, n_direct;
+    char      peers[UI_P2P_PEERS][32];  /* "CAM-b" */
+    int       direct[UI_P2P_PEERS];
+} ui_p2p_state_t;
+
+/* A network share as Storage > Network Storage edits it (vigil.yaml's
+ * nas list), and its state. */
+#define UI_NAS_MAX 8
+typedef struct {
+    char name[24], type[8], server[64], share[128], user[64], password[64], options[128];
+    int  nfs_version, guest;
+} ui_nas_t;
+
+typedef struct {
+    char      name[24];
+    char      mount[64];            /* /mnt/nas/<name> */
+    int       mounted;
+    char      proto[16];            /* what was mounted: "SMB 2.1", "NFS 4.1" */
+    long long last;                 /* the last attempt; 0: none yet */
+    int       ok;
+    char      result[160];          /* its outcome: why it did not mount */
+} ui_nas_state_t;
 
 typedef struct {
     char name[32], parent[32];
@@ -262,7 +464,27 @@ typedef struct {
     unsigned long long total, avail;
     int  system;
     char state[24];
+    char uuid[40], label[32];       /* the filesystem's (a recording target names the disk by them) */
+    int  usb;
 } ui_disk_t;
+
+/* A recording target (rec_store.h: a disk or a share recorded onto), as
+ * Disk Manager shows it. */
+typedef struct {
+    char id[24];
+    char disk[64];                  /* "uuid:...": the disk it is; "" a directory (a share) */
+    char path[192];                 /* where its pool is (or was) */
+    char dev[32];                   /* the device its disk is now ("" not connected, a share) */
+    char role[12];                  /* "record", "redundant", "read-only" */
+    char group[24];
+    char state[24];                 /* "recording", "ready", "offline", "waiting for disk", "read-only", "error" */
+    char why[96];
+    int  fault;                     /* 0, 1 its disk missing, 2 failing (an alarm) */
+    int  health;                    /* its disk's SMART verdict: UI_SMART_*; -1 none (a share, not read) */
+    unsigned long long size, used;
+    long long oldest;               /* its oldest video, Unix seconds; 0 none */
+    unsigned writing;               /* bit c: CAMc+1 writing there */
+} ui_rec_target_t;
 
 /* Disk Maintenance: a disk's SMART (sys_smart.h), as the page shows it. */
 enum { UI_SMART_GOOD, UI_SMART_WARN, UI_SMART_FAIL, UI_SMART_UNKNOWN };
@@ -366,11 +588,64 @@ typedef struct {
     char why[200];
 } ui_listen_t;
 
+/* The firmware upgrade (Operation -> Upgrade; mgmt.h's, the bridge
+ * asserts the enums agree). */
+enum {
+    UI_FW_IDLE, UI_FW_RECEIVING, UI_FW_DOWNLOADING, UI_FW_VERIFYING, UI_FW_READY, UI_FW_STOPPING, UI_FW_FLASHING,
+    UI_FW_FAILED, UI_FW_CANCELLED, UI_FW_DONE,
+};
+enum { UI_FW_SRC_NONE, UI_FW_SRC_UPLOAD, UI_FW_SRC_ONLINE, UI_FW_SRC_FILE };
+#define UI_FW_OFFERS 12
+#define UI_FW_FILES  8
+
+typedef struct {
+    char      build[64], version[64], platform[48], soc[24];
+    long long date;                 /* of the build id, 0 */
+} ui_fw_build_t;
+
+typedef struct {
+    int       state, source, wipe, percent;
+    char      what[192];            /* the file, the build or channel, the upload's name */
+    char      stage[96], msg[256];
+    unsigned long long bytes, total, size;
+    ui_fw_build_t from;
+    char      to[96], to_id[64], note[96], kernel[33];
+    long long kernel_time;
+    int       written;
+} ui_fw_t;
+
+typedef struct {
+    char      build[64];
+    long long date;
+    unsigned long long size;
+    int       current;              /* the build running */
+} ui_fw_offer_t;
+
+typedef struct {
+    int       running;
+    long long checked;              /* 0: never */
+    int       ok;
+    char      error[200], platform[48];
+    int       listed;               /* the running build is among the published ones */
+    char      nightly[64], latest[64];
+    int       n;                    /* newest first */
+    ui_fw_offer_t b[UI_FW_OFFERS];
+} ui_fw_online_t;
+
+typedef struct {
+    char      path[192];
+    unsigned long long size;
+    long long mtime;
+    char      soc[24];
+    int       ours;                 /* named for this recorder's SoC */
+} ui_fw_file_t;
+
 /* Permissions, users.h's PERM_* bits (the bridge asserts they agree). */
 enum {
     UI_PERM_LIVE = 1u << 0, UI_PERM_PLAYBACK = 1u << 1, UI_PERM_PTZ = 1u << 2, UI_PERM_CAMERAS = 1u << 3,
     UI_PERM_STORAGE = 1u << 4, UI_PERM_NETWORK = 1u << 5, UI_PERM_SYSTEM = 1u << 6, UI_PERM_USERS = 1u << 7,
-    UI_PERM_REMOTE = 1u << 8,
+    UI_PERM_REMOTE = 1u << 8, UI_PERM_BACKUP = 1u << 9,
+    UI_PERM_TALK = 1u << 10,
 };
 
 typedef struct {
@@ -392,18 +667,47 @@ typedef struct {
     /* `profile` ("" or NULL: as it is) becomes wlandev; a job id */
     int  (*wifi_set)(const char *ssid, const char *password, const char *profile, char *err, size_t cap);
     void (*lte_get)(ui_lte_t *l, ui_net_status_t *st);
+    /* IP aliases and VNIC: what is set (every interface's), the check of
+     * one being added (not `list`'s, not an interface's own address: 0,
+     * or < 0 with a short reason), and saving them with VNIC (VNIC's own
+     * aliases in `list` are skipped: they stay VNIC's). */
+    int  (*aliases_get)(int *vnic, ui_alias_t *out, int max);
+    int  (*alias_check)(const char *ifname, const char *cidr, const ui_alias_t *list, int n, char *err, size_t cap);
+    int  (*aliases_set)(int vnic, const ui_alias_t *list, int n, char *err, size_t cap);
     int  (*lte_profile)(const char *profile, char *msg, size_t cap);   /* 0, or < 0 with msg */
 
-    /* services: the last DDNS update, mail, alarm post, network storage mount */
-    void (*services)(ui_svc_t *ddns, ui_svc_t *smtp, ui_svc_t *alarm, ui_svc_t *nas);
+    /* services: the last DDNS update, mail, alarm post */
+    void (*services)(ui_svc_t *ddns, ui_svc_t *smtp, ui_svc_t *alarm);
     int  (*ddns_update)(void);
     int  (*smtp_test)(void);
-    int  (*nas_test)(void);
-    int  (*nas_support)(const char *type, char *why, size_t cap);  /* 1, or 0 with why */
-    int  (*nas_mounted)(void);
+    /* network storage: a test of `n` (not saved; a password "***" is the
+     * saved share's named `stored`) as a job; whether the kernel can
+     * mount `type` ("smb", "nfs") at `nfs_version` (1, or 0 with why);
+     * each saved share's state, in their order */
+    int  (*nas_test)(const ui_nas_t *n, const char *stored);
+    int  (*nas_support)(const char *type, int nfs_version, char *why, size_t cap);
+    int  (*nas_states)(ui_nas_state_t *out, int max);
     int  (*curl)(void);             /* mail and DDNS can work */
 
     int  (*job)(int id, ui_mjob_t *j);              /* 0, or -1 when forgotten */
+
+    /* The recording pool in a few lines (docs/recording.md): its state,
+     * size and chunks, the oldest video of each camera, a rebuild under
+     * way. Returns the lines (0: no pool set up). */
+    int  (*rec_pool)(char *out, size_t cap);
+    /* configuration export and import, the resets (NULL: not in this
+     * build). Each of cfg_export, cfg_import and cfg_reset starts the
+     * work on a thread of its own (the key derivation alone takes a
+     * second): 0, or < 0 with err; cfg_poll says UI_MGMT_EBUSY while it
+     * runs, then gives the outcome once (0). cfg_import with apply 0 only
+     * checks and summarises. cfg_reset: level 0 vigil's settings (network
+     * 1: the interfaces too, and a reboot), 1 the whole firmware. */
+    int (*cfg_places)(ui_cfg_place_t *out, int max);
+    int (*cfg_files)(ui_cfg_file_t *out, int max);
+    int (*cfg_export)(const char *dir, const char *password, char *err, size_t cap);
+    int (*cfg_import)(const char *path, const char *password, int hostname, int apply, char *err, size_t cap);
+    int (*cfg_reset)(int level, int network, char *err, size_t cap);
+    int (*cfg_poll)(ui_cfg_result_t *r);
 
     /* disks */
     int  (*disks)(ui_disk_t *out, int max);
@@ -411,6 +715,8 @@ typedef struct {
     int  (*disk_format)(const char *name, const char *fs, const char *confirm, char *err, size_t cap);
     int  (*disk_mount)(const char *name, char *err, size_t cap);
     int  (*disk_unmount)(const char *name, char *err, size_t cap);
+    /* the recording targets now (record_targets, or record.path's one) */
+    int  (*rec_targets)(ui_rec_target_t *out, int max);
 
     /* disk maintenance: SMART (smart_read is a job; smart_get the last
      * read, 0, or -1 before one), self-tests (1 short, 2 extended, 0
@@ -468,7 +774,372 @@ typedef struct {
     int  (*power)(int reboot);
     /* UI_SERVER_*; NULL: not known in this build */
     void (*listening)(int server, ui_listen_t *out);
+
+    /* firmware upgrade: the state, the online check's result (fw_check
+     * starts one), the archives on the disks; fw_start (UI_FW_SRC_ONLINE:
+     * "nightly", "latest" or a build id; UI_FW_SRC_FILE: a path) with
+     * confirm 0 stops at UI_FW_READY for fw_confirm. 0, or < 0 with err. */
+    void (*fw_status)(ui_fw_t *st);
+    void (*fw_online)(ui_fw_online_t *o);
+    int  (*fw_files)(ui_fw_file_t *out, int max, int *others);
+    int  (*fw_check)(char *err, size_t cap);
+    int  (*fw_start)(int source, const char *what, int wipe, int confirm, char *err, size_t cap);
+    int  (*fw_confirm)(char *err, size_t cap);
+    int  (*fw_cancel)(void);
+    void (*fw_dismiss)(void);
+
+    /* P2P: camex on the image (1, with its path), each saved network's
+     * client in their order (the count) */
+    int  (*p2p_available)(char *path, size_t cap);
+    int  (*p2p_states)(ui_p2p_state_t *out, int max);
 } ui_mgmt_t;
+
+/* ---- backup (backup.h, mgmt_backup.h) ------------------------------------------------ */
+
+/* Times are UTC microseconds, cameras 1-based, streams 0 main, 1 sub.
+ * Event types are the recording store's (1 motion .. 11 disk), as bits
+ * 1u << type. */
+#define UI_BAK_EV_TYPES 14
+enum { UI_BAK_LAYOUT_FRAG, UI_BAK_LAYOUT_FASTSTART };
+enum { UI_BAK_GAPS_KEEP, UI_BAK_GAPS_REMOVE, UI_BAK_GAPS_SPLIT };
+enum { UI_BAK_QUEUED, UI_BAK_RUNNING, UI_BAK_DONE, UI_BAK_FAILED, UI_BAK_CANCELLED };
+enum { UI_BAK_F_WAITING, UI_BAK_F_WRITING, UI_BAK_F_DONE, UI_BAK_F_FAILED, UI_BAK_F_EMPTY };
+
+typedef struct {
+    int                cam, stream;
+    unsigned long long from_us, to_us, bytes;   /* bytes: an estimate */
+    unsigned           events;
+} ui_bak_row_t;
+
+typedef struct {
+    char               id[32], label[64], fs[16];
+    unsigned long long total, avail;
+    int                removable, recording, usable;
+    char               why[96];
+} ui_bak_dest_t;
+
+typedef struct {
+    const ui_bak_row_t *rows;           /* the spans chosen */
+    int                 n;
+    unsigned            events;         /* 0: as they are; else only around these */
+    int                 layout, gaps, eject, force;
+    unsigned            split_mb;       /* files at most this large, MiB; 0 auto (under 4 GiB on vfat) */
+    char                dest[32];
+    char                user[32];       /* who asked ("" with the login off) */
+} ui_bak_req_t;
+
+typedef struct {
+    unsigned           id;
+    int                state;           /* UI_BAK_QUEUED .. */
+    char               dest[32], label[64], msg[200];
+    int                planned, n_files, files_done, files_failed, cur;     /* cur -1: none */
+    unsigned long long total, done, cur_bytes, cur_est;
+    unsigned           bps;
+    long               eta;             /* s, -1 unknown */
+    int                held, eject, ejected;
+    long long          created, started, finished;
+} ui_bak_job_t;
+
+typedef struct {
+    char               name[96];
+    int                state;           /* UI_BAK_F_* */
+    unsigned long long est, bytes;
+} ui_bak_file_t;
+
+#define UI_BAK_JOBS 16
+
+typedef struct {
+    int (*available)(void);             /* there are recordings to back up (a store) */
+    int (*faststart)(void);             /* classic MP4 (index first) can be made */
+    /* Days of a month with video on any of `cams` (bit cam-1). 0, or -1. */
+    int (*days)(unsigned cams, int stream, int year, int month, uint32_t *mask);
+    /* The spans of `cams` in [from, to), at most `max`; how many there
+     * are (may be more than max), or -1 (no recordings here). */
+    int (*search)(unsigned cams, int stream, unsigned long long from_us, unsigned long long to_us, unsigned events,
+                  ui_bak_row_t *out, int max);
+    int (*dests)(ui_bak_dest_t *out, int max);              /* usable first */
+    int (*start)(const ui_bak_req_t *r, char *err, size_t cap);    /* the job's id, or < 0 with err */
+    int (*jobs)(ui_bak_job_t *out, int max);                /* newest first */
+    /* A job and up to `max` of its files from `first` (*n: copied); -1 when gone. */
+    int (*job)(unsigned id, ui_bak_job_t *out, ui_bak_file_t *files, int first, int max, int *n);
+    int (*cancel)(unsigned id);
+    int (*forget)(unsigned id);
+    /* Unmount the disk of a destination: a management job (ui_mgmt_t.job). */
+    int (*eject)(const char *dest, char *err, size_t cap);
+} ui_vbackup_t;
+
+/* ---- AI (detection set in the cameras, their events found again) ------------------- */
+
+/* What a camera detects and how it is set (the core's detect.h): kinds
+ * as UI_EV_* bits 0..5 (motion .. intrusion), sensitivities 0..100 on
+ * the camera's steps, the motion grid (row r: bit c, column c from the
+ * left), lines and fields in 0..UI_DET_COORD from the picture's top left. */
+#define UI_DET_KINDS   6
+#define UI_DET_GRID    32
+#define UI_DET_LINES   4
+#define UI_DET_FIELDS  4
+#define UI_DET_PTS     8
+#define UI_DET_COORD   10000
+enum { UI_DET_OFF, UI_DET_IDLE, UI_DET_BUSY, UI_DET_READY, UI_DET_NONE, UI_DET_ERROR };
+enum { UI_DIR_BOTH, UI_DIR_AB, UI_DIR_BA };
+
+typedef struct {
+    int x, y;
+} ui_pt_t;
+
+typedef struct {
+    ui_pt_t a, b;
+    int     dir;                    /* UI_DIR_* */
+} ui_det_line_t;
+
+typedef struct {
+    int     n;
+    ui_pt_t p[UI_DET_PTS];
+} ui_det_field_t;
+
+typedef struct {
+    int            state;           /* UI_DET_* */
+    char           backend[8];      /* "netip", "onvif" */
+    char           error[160];      /* why NONE or ERROR */
+    /* what can be set here */
+    unsigned       supported, switchable, sensitive;
+    int            sens_step[UI_DET_KINDS];
+    int            cols, rows;      /* 0: no grid here */
+    int            max_lines, max_fields, line_dir, field_pts, max_shapes;
+    /* how it is set */
+    unsigned       enabled;
+    int            sens[UI_DET_KINDS];      /* -1 not known */
+    uint32_t       grid[UI_DET_GRID];
+    int            n_lines;
+    ui_det_line_t  lines[UI_DET_LINES];
+    int            n_fields;
+    ui_det_field_t fields[UI_DET_FIELDS];
+    /* the last write: 1 read back as written, 0 not (`mismatch`), -1 none */
+    int            verified;
+    char           mismatch[160];
+    unsigned       gen;             /* moves with every result */
+} ui_det_t;
+
+/* A picture for the page, XRGB8888, owned by the model until
+ * pictures_drop. */
+typedef struct {
+    int             w, h;
+    const uint32_t *px;
+} ui_pic_t;
+
+/* An event found again: kinds are the store's (1 motion .. 10 other, as
+ * UI_BAK_EV_TYPES), cameras 1-based, times Unix seconds. */
+typedef struct {
+    long long time;
+    unsigned  dur_ms;               /* 0: not known */
+    int       cam, type;
+    int       recorded, from_log;
+    char      snapshot[64];         /* its picture (a snapshot file's name); "" none */
+    char      plate[32];            /* kind 12, a licence plate: as the screen draws it; "" */
+    unsigned long long img;         /* the pictures the camera sent with it (ui_ai_t.image); 0 none */
+    int       img_pics;             /* UI_AI_PIC_* among them */
+} ui_ai_event_t;
+
+/* A licence plate found again: cameras 1-based, times Unix seconds, the
+ * plate as the screen's font draws it (its Cyrillic look-alikes as Latin
+ * letters: the font has no Cyrillic). */
+typedef struct {
+    long long time;
+    int       cam;
+    char      plate[32];
+    char      country[8], kind[16];
+    int       conf;                 /* 0..100; -1 not said */
+    int       recorded;
+    char      snapshot[64];         /* the picture taken as it was read; "" none */
+    unsigned long long img;         /* the car and the plate the camera sent; 0 none */
+    int       img_pics;
+} ui_ai_plate_t;
+
+/* A detection's pictures the camera sent (the images share): picture
+ * keys "img:<id>:f" (the whole frame) and "img:<id>:t" (the target: the
+ * plate, the person, the face). */
+enum { UI_AI_PIC_FULL = 1, UI_AI_PIC_TARGET = 2 };
+typedef struct {
+    unsigned long long id;
+    long long time_ms;
+    int       cam, type;            /* 1-based; the event kind (12 a plate) */
+    int       pics;                 /* UI_AI_PIC_* */
+    int       full_w, full_h, target_w, target_h;
+    int       box_x, box_y, box_w, box_h;   /* the target in the frame, its pixels; box_w 0 none */
+    int       conf;                 /* 0..100; -1 not said */
+    char      color[8];             /* the plate's: "blue", ...; "" */
+    char      plate[32];            /* as the screen draws it; "" */
+    char      object[24], detect[32];
+} ui_ai_image_t;
+
+#define UI_AI_BUCKETS 96
+typedef struct {
+    int       n_buckets, bucket_s;
+    long long start[UI_AI_BUCKETS + 1];
+    unsigned  by_bucket[UI_AI_BUCKETS][UI_BAK_EV_TYPES];
+    unsigned  by_cam[17][UI_BAK_EV_TYPES];  /* [cam 1..16][type] */
+    unsigned  total[UI_BAK_EV_TYPES];
+    unsigned  events;
+} ui_ai_stats_t;
+
+typedef struct {
+    /* The camera of channel `ch` (0-based) read again, or `want` written
+     * to it (only from Save, after the user said yes): queued, the
+     * outcome in det_get (state UI_DET_BUSY meanwhile). 0, or -1. */
+    int  (*det_read)(int ch);
+    int  (*det_write)(int ch, const ui_det_t *want);
+    void (*det_get)(int ch, ui_det_t *out);
+    /* A picture: key "live:<ch>" (the camera's picture now, else the
+     * decoder's), a snapshot file's name, or "img:<id>:f" / "img:<id>:t"
+     * (a detection's frame or target, ui_ai_image_t), at most max_w x
+     * max_h. 1 with `out`, 0 still coming (ask again), -1 none to be had. */
+    int  (*picture)(const char *key, int max_w, int max_h, ui_pic_t *out);
+    /* Every picture given is forgotten (none of them is shown any more). */
+    void (*pictures_drop)(void);
+    /* Events of `cams` (bit cam-1; 0 every one) and `types` (bit type; 0
+     * every kind) that began in [from, to), newest first, the first `max`;
+     * how many there are, or -1. */
+    int  (*search)(unsigned cams, unsigned types, long long from, long long to, ui_ai_event_t *out, int max);
+    /* Licence plates of `cams` read in [from, to) whose text holds `match`
+     * (case, spaces and the Latin and Cyrillic look-alikes do not count;
+     * '?' any one character; "" every plate), newest first, the first
+     * `max`; how many there are, or -1. NULL: none in this build. */
+    int  (*plates)(unsigned cams, const char *match, long long from, long long to, ui_ai_plate_t *out, int max);
+    /* Their counts in buckets of bucket_s (3600, or 86400 from local
+     * midnights). 0, or -1. */
+    int  (*stats)(unsigned cams, long long from, long long to, int bucket_s, ui_ai_stats_t *out);
+    /* What detection `id` (an event's img) says, its pictures' sizes and
+     * box. 0, or -1. NULL: no images share in this build. */
+    int  (*image)(unsigned long long id, ui_ai_image_t *out);
+    /* Play channel `ch` from `t` (Unix s): PLAYBACK (ui_play_open); NULL:
+     * no playback screen in this build (the page says so). */
+    void (*play)(int ch, long long t);
+} ui_ai_t;
+
+/* ---- Operation -> Status ------------------------------------------------------------ */
+
+/* What the box is doing now and over the last 10 minutes: vigild samples
+ * it every UI_STAT_MS from its start, off the UI thread, so the graphs are
+ * full when the page opens. A graph is up to UI_STAT_N samples, oldest
+ * first, the newest the figure beside it; UI_STAT_NONE where a sample was
+ * not known (no sensor yet, a disk not there then). */
+#define UI_STAT_N        300
+#define UI_STAT_MS       2000
+#define UI_STAT_NONE     INT32_MIN
+#define UI_STAT_DISKS    6
+#define UI_STAT_IFS      4
+#define UI_STAT_TARGETS  4
+#define UI_STAT_SHARES   8
+
+typedef struct {
+    int     n;
+    int32_t v[UI_STAT_N];
+} ui_hist_t;
+
+/* A disk. One that holds a recording pool
+ * (docs/recording.md) is full by design, its space taken up front: `pool`
+ * says so, and `size` and `used` are then the pool's (its chunks holding
+ * video), not the filesystem's. */
+typedef struct {
+    char name[32];                  /* "sda" */
+    char what[48];                  /* its model */
+    int  pool;
+    int  usb;
+    unsigned long long size, used;  /* bytes; size 0: not mounted (no filesystem to measure) */
+    int  health;                    /* UI_SMART_*: the last SMART read's verdict; -1 never read */
+    int  temp;                      /* C, from that read; -1 */
+    char state[24];                 /* "" fine; "read-only", "offline", "not mounted", "error" */
+    int  fault;                     /* that state is a failure */
+    ui_hist_t wr, rd;               /* KiB/s written, read */
+} ui_stat_disk_t;
+
+typedef struct {
+    char name[16];                  /* "eth0" */
+    unsigned long long rx, tx;      /* bytes/s now */
+    ui_hist_t rx_h, tx_h;           /* kbit/s */
+} ui_stat_if_t;
+
+/* A network share (Storage -> Network Storage's). Its room matters unless
+ * a recording pool is on it (`pool`: size and used are then the pool's). */
+typedef struct {
+    char name[24];
+    int  mounted, pool;
+    unsigned long long size, used;  /* bytes; size 0: not known (not mounted, or not looked at yet) */
+} ui_stat_share_t;
+
+/* A recording target (Storage -> Disk Manager's). */
+typedef struct {
+    char id[24];
+    char state[24];                 /* "recording", "ready", "read-only", "offline", "waiting for disk", "error" */
+    int  fault;
+    long long oldest;               /* its oldest video, Unix seconds; 0 none */
+    unsigned long long rate;        /* bytes/s written (10 s average) */
+    unsigned chunks, used;          /* the pool's chunks, those holding video */
+    ui_hist_t rate_h;               /* kbit/s */
+} ui_stat_target_t;
+
+typedef struct {
+    long long now;                  /* when sampled (Unix seconds) */
+    int  load;                      /* CPU, every core: tenths of a percent; -1 */
+    int  temp;                      /* the SoC's, C; UI_STAT_NONE: no sensor */
+    ui_hist_t load_h, temp_h;
+    unsigned long long mem_total, mem_used;     /* bytes */
+    long long heap_total, heap_free;            /* the decoders' media heap, bytes; -1 none */
+    ui_hist_t mem_h, heap_h;        /* RAM and heap used, permille */
+    int  n_disks;
+    ui_stat_disk_t disk[UI_STAT_DISKS];
+    int  n_ifs;
+    ui_stat_if_t ifs[UI_STAT_IFS];
+    ui_hist_t in_h;                 /* what the cameras bring in, kbit/s */
+    int  n_targets;
+    ui_stat_target_t target[UI_STAT_TARGETS];
+    unsigned long long rec_rate;    /* bytes/s written, every target */
+    /* The event images' share (the cameras' AI pictures): ready, what it
+     * holds and may hold (bytes), its detections. */
+    int  img_ready;
+    unsigned long long img_used, img_limit;
+    unsigned img_count;
+    ui_hist_t rec_h;                /* kbit/s */
+    int  dec_open, dec_max;         /* decoders; dec_max 0: not known */
+    ui_hist_t dec_h;
+    int  alarms;                    /* active now */
+    ui_hist_t alarm_h;
+    long long uptime, running;      /* s: the system's, vigild's */
+    int  n_shares;
+    ui_stat_share_t share[UI_STAT_SHARES];
+    ui_hist_t share_h;              /* shares mounted */
+    int  p2p_set, p2p_up;           /* P2P networks enabled, and connected */
+} ui_status_t;
+/* ---- Channels: a camera's link and a device's picture ------------------------------ */
+
+/* Channels -> Diag: a camera's link probed once a second (the app's
+ * worker), the last UI_DIAG_HIST probes and what they come to. */
+#define UI_DIAG_HIST 120
+typedef struct {
+    int      running;
+    char     method[40];            /* "ICMP echo", "TCP connect to port 554" */
+    char     note[96];              /* why that way ("no ICMP socket here: ..."); "" */
+    char     target[64];            /* the address probed */
+    char     error[96];             /* the last probe's failure; "" */
+    int      sent, lost;            /* over the window */
+    int      min_us, avg_us, max_us, jitter_us;     /* -1: none yet */
+    int      loss_permille;
+    int      n;                     /* rtt_us[0..n): oldest first, -1 lost */
+    int32_t  rtt_us[UI_DIAG_HIST];
+    unsigned gen;                   /* moves with every probe */
+} ui_diag_t;
+
+/* Channels -> Preview: a device found by a search, its picture now and
+ * again (the app's worker), with the credentials Add would use. */
+enum { UI_PREVIEW_OFF = 0, UI_PREVIEW_WAIT, UI_PREVIEW_LIVE, UI_PREVIEW_FAILED };
+typedef struct {
+    int      state;                 /* UI_PREVIEW_* */
+    char     how[40];               /* "NETIP snapshot", "ONVIF snapshot", ... */
+    char     msg[96];               /* WAIT: what it does; FAILED: why */
+    unsigned frames;                /* pictures so far */
+    unsigned gen;                   /* moves with every picture */
+    int      w, h;                  /* the newest picture's */
+} ui_preview_t;
 
 typedef struct ui_model {
     /* platform */
@@ -482,7 +1153,18 @@ typedef struct ui_model {
     int    (*next_event)(ui_event_t *ev);           /* 1 and `ev`, 0 when none */
     /* Show channel i in tiles[i] (screen pixels; w == 0: hidden), n == channels. */
     void   (*show_tiles)(const ui_rect_t *tiles, int n);
+    /* Digital zoom: channel i's tile shows part `z` of what it shows at
+     * 1x (ui_zoom.h: UI_ZOOM_ONE units of the tile), NULL 1x; the display
+     * alone (hal_display_set_zoom). NULL: the platform cannot crop, no
+     * zoom offered. */
+    void   (*zoom)(int ch, const ui_rect_t *z);
     time_t (*now)(void);
+    /* A snapshot of channel `ch` (0-based) kept in the snapshot directory,
+     * taken off the UI thread: the request's id, or -1 (busy); then how it
+     * went: 0 still to come, 1 kept (`msg`: the file), -1 failed (`msg`:
+     * why). NULL: no snapshots. */
+    int    (*snapshot)(int ch);
+    int    (*snapshot_result)(int id, char *msg, size_t cap);
 
     /* settings */
     const ui_section_t *sections;
@@ -536,9 +1218,32 @@ typedef struct ui_model {
     int  (*disc_test)(const ui_manual_t *m, char *err, size_t cap);
     int  (*disc_assign_manual)(const ui_manual_t *m, int channel, const char *name, int replace, char *err,
                                size_t cap);
+    /* Channel `channel`'s camera edited in the same window: its URLs
+     * built from `m` (NULL: kept), its name, every other setting kept. A
+     * job as above. NULL: cameras are edited in the camera form. */
+    int  (*disc_edit_manual)(const ui_manual_t *m, int channel, const char *name, char *err, size_t cap);
+
+    /* PTZ (NULL: none in this build). Every call returns at once (the
+     * core's worker talks to the camera); what came of it shows in
+     * ptz_info, which also starts finding out what the camera can do.
+     * A move (-1..1 each: pan + right, tilt + up, zoom + in; lens: focus
+     * + far, iris + open) lasts hold_ms unless repeated; all zero stops.
+     * 0, or < 0 (refused: no PTZ, not supported, bad value). Presets:
+     * UI_PTZ_PRESET_*; SET with token "" or NULL makes a new one. */
+    int  (*ptz_info)(int ch, ui_ptz_t *out);
+    int  (*ptz_move)(int ch, double pan, double tilt, double zoom, int hold_ms);
+    int  (*ptz_lens)(int ch, int what, double dir, int hold_ms);
+    int  (*ptz_stop)(int ch);
+    int  (*ptz_preset)(int ch, int op, const char *token, const char *name);
+    int  (*ptz_home)(int ch);
+    int  (*ptz_focus_auto)(int ch);
+    int  (*ptz_tour)(int ch, int n, int start);
 
     /* The management pages (NULL: none in this build). */
     const ui_mgmt_t *mgmt;
+
+    /* The alarm rules' state (NULL: none in this build). */
+    const ui_alarms_t *alarms;
 
     /* The output's adjustments (Display -> Output): what the board has
      * (UI_OUT_* bits; 0 or NULL: none), and each put in force now, not
@@ -548,6 +1253,46 @@ typedef struct ui_model {
     int  (*out_margins)(int top, int bottom, int left, int right);     /* % of the output */
     int  (*out_picture)(const char *preset);
     int  (*out_volume)(int volume, int mute);
+
+    /* The cameras' sound on the HDMI output: play channel `ch` (0-based),
+     * -1 none; one at a time, never mixed. NULL: the board plays none. */
+    void (*audio_select)(int ch);
+    /* What is heard now (vigild -a CH chose it before the UI came up), -1
+     * none; NULL as audio_select. */
+    int  (*audio_selected)(void);
+    /* Backup (NULL: none in this build). */
+    const ui_vbackup_t *vbackup;
+
+    /* Talking to a camera from the recorder's own audio input (NULL: the
+     * board has none). talk_start, as `user` ("": nobody logged in on the
+     * screen): 0, or -1 with `why` (busy: who talks; no talk; the input
+     * would not start); talk_stop lets go; talk_get
+     * says how it goes (asking starts finding out whether the camera
+     * takes talk). Each returns at once. */
+    int  (*talk_start)(int ch, const char *user, char *why, size_t cap);
+    void (*talk_stop)(void);
+    void (*talk_get)(int ch, ui_talk_t *out);
+    /* AI (NULL: none in this build). */
+    const ui_ai_t *ai;
+    /* Operation -> Status: the samples so far into `out` (~40 KB): 0, or
+     * -1 (none yet). NULL: no status page. */
+    int (*status)(ui_status_t *out);
+
+    /* Channels -> Diag (NULL: none in this build): probe channel `ch`'s
+     * camera (0-based) until diag_stop, one at a time; 0, or -1 with
+     * `err`. diag_get: how it goes. Each returns at once. */
+    int  (*diag_start)(int ch, char *err, size_t cap);
+    void (*diag_get)(ui_diag_t *out);
+    void (*diag_stop)(void);
+    /* Channels -> Preview (NULL: none): device `key` (ui_disc_dev_t)
+     * with `user`/`pass`, pictures at most max_w x max_h, until
+     * preview_stop; 0, or -1 with `err`. preview_get: how it goes, and
+     * the newest picture (XRGB8888) copied into `px` (`cap` pixels) when
+     * it is newer than `have` (a gen): 1 then, else 0. At once. */
+    int  (*preview_start)(const char *key, const char *user, const char *pass, int max_w, int max_h, char *err,
+                          size_t cap);
+    int  (*preview_get)(ui_preview_t *st, unsigned have, uint32_t *px, size_t cap);
+    void (*preview_stop)(void);
 } ui_model_t;
 
 enum { UI_OUT_MARGINS = 1u, UI_OUT_PICTURE = 2u, UI_OUT_AUDIO = 4u };

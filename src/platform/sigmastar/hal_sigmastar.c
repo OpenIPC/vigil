@@ -33,6 +33,13 @@
  * about the size that covers the tile, and the display's zoom-in window
  * shows the middle of it (port_zoom).
  *
+ * Digital zoom (hal_display_set_zoom) is the same zoom-in window: the
+ * part of what the tile shows at 1x that is zoomed (aspect_zoom, combined
+ * with fill's own crop), the window shrinking only where that part
+ * reaches into fit's bars. The decoder outputs the picture up to as many
+ * times larger as the zoom (1, 2, 4 or 8: sstar_out_size), so the part
+ * shown is the decoder's own pixels and not the window's enlarged.
+ *
  * mi_disp needs the panel timings, PQ tables and memory map from /config,
  * and mi_vdec its firmware from /config/vdec_fw (paths built into the
  * modules); OpenIPC's sigmastar-osdrv-infinity2m installs them.
@@ -56,6 +63,7 @@
 #include "hal_decoder.h"
 #include "hal_display.h"
 #include "sstar_fb.h"
+#include "sstar_geom.h"
 
 /*
  * Channels: video layer 0 has 16 input ports (MI_DISP_INPUTPORT_MAX; the
@@ -73,7 +81,8 @@ _Static_assert(MAX_CH <= MI_DISP_INPUTPORT_MAX, "one input port per channel");
 /*
  * The bitstream buffer holds one access unit, which MI_VDEC takes whole.
  * Sized as the SDK's decoder samples do it, by the picture: 512 KiB up to
- * D1, 1 MiB up to 1080p, 2 MiB above. A keyframe that does not fit makes
+ * D1, 1 MiB up to 1080p, 2 MiB up to 5 MP, 4 MiB above (a 4K or 12 MP
+ * camera's keyframes pass 2 MiB). A keyframe that does not fit makes
  * the decoder again with a buffer that does, up to the 4 MiB the RTSP and
  * NETIP sources pass.
  */
@@ -88,6 +97,7 @@ _Static_assert(MAX_CH <= MI_DISP_INPUTPORT_MAX, "one input port per channel");
  * with the first decoder), and an estimate per decoder (dec_footprint).
  */
 #define MMA_PROC        "/proc/mi_modules/mi_sys_mma/mma_heap_name0"
+#define VDEC_PROC       "/proc/mi_modules/mi_vdec/mi_vdec0"
 #define MMA_RESERVE     (4ull << 20)
 #define SEND_TIMEOUT_MS 20
 #define SEND_TRIES      5           /* ~100 ms while the decoder catches up */
@@ -105,15 +115,21 @@ _Static_assert(MAX_CH <= MI_DISP_INPUTPORT_MAX, "one input port per channel");
 
 static const hal_caps_t g_caps = {
     .name = "sigmastar", .display = 1, .decoder = 1,
-    /* the i2m VPU: up to 5 MP (2592x1944) H.264 and H.265 */
-    .dec_max_w = 2592, .dec_max_h = 2592,
+    /* H.264 and H.265 up to 4096 in either direction: XM's own firmware
+     * on these boards shows 4K and 12 MP (4000x3000) cameras. Past that
+     * MI_VDEC_CreateChn, and the heap's account (dec_footprint), say. */
+    .dec_max_w = 4096, .dec_max_h = 4096,
     .max_channels = MAX_CH,
     /* the heap holds 16 decoders of 720p, fewer of larger pictures, and
      * mi_vdec may take only 4 (above) */
     .dec_shown_only = 1,
     .margins = 1, .picture = 1,
-    /* HDMI sound: kept for when something plays (hal_audio_set_volume) */
+    .zoom = 1,                      /* the zoom-in window (port_zoom) */
+    /* HDMI sound: MI_AO device 3 (HDMI and line out) or 2 (hal_audio_open) */
     .audio_out = 1,
+    /* the codec's microphone or line input (MI_AI, hal_audio_in_open):
+     * offered, the open says whether it starts */
+    .audio_in = 1,
     /* 64 Mbit/s of camera streams coming in. SigmaStar publishes no
      * SSR621Q datasheet or product brief; this is the figure every
      * SSR621Q recorder's spec sheet gives (and so, most likely, the
@@ -136,6 +152,7 @@ static struct {
     int              asp_set;       /* hal_display_set_aspect was called: */
     vg_ratio_t       asp;           /* the picture's shape (0:0 the decoded size's) */
     vg_aspect_t      how;           /* ... and how it fills the tile */
+    vg_rect_t        zoom;          /* hal_display_set_zoom's (VG_ZOOM_ONE units); w == 0: none */
     /* The part of the port's picture shown (port_zoom), in the pixels of a
      * crop_bw x crop_bh picture; w == 0: all of it. */
     vg_rect_t        crop;
@@ -284,7 +301,16 @@ int hal_init(unsigned w, unsigned h, const vg_mode_t *out)
         fprintf(stderr, "sigmastar: MI_DISP_Enable 0x%x\n", rc);
         goto fail_sys;
     }
-    if ((rc = MI_DISP_BindVideoLayer(DISP_LAYER, DISP_DEV)) != MI_SUCCESS ||
+    /* A vigild that ended without its hal_shutdown (killed, or keeping the
+     * screen for an upgrade) leaves the layer bound, and mi_disp refuses
+     * to bind it again ("VideoLayer:0 is binded"): unbound first. */
+    if ((rc = MI_DISP_BindVideoLayer(DISP_LAYER, DISP_DEV)) != MI_SUCCESS) {
+        MI_DISP_DisableVideoLayer(DISP_LAYER);
+        MI_DISP_UnBindVideoLayer(DISP_LAYER, DISP_DEV);
+        if ((rc = MI_DISP_BindVideoLayer(DISP_LAYER, DISP_DEV)) == MI_SUCCESS)
+            fprintf(stderr, "sigmastar: the video layer was left bound; bound again\n");
+    }
+    if (rc != MI_SUCCESS ||
         (rc = layer_size(mode)) != MI_SUCCESS ||
         (rc = MI_DISP_EnableVideoLayer(DISP_LAYER)) != MI_SUCCESS) {
         fprintf(stderr, "sigmastar: video layer 0x%x\n", rc);
@@ -318,6 +344,10 @@ fail_sys:
     return -1;
 }
 
+static int g_keep_screen;
+
+void hal_keep_screen(void) { g_keep_screen = 1; }
+
 void hal_shutdown(void)
 {
     for (int i = 0; i < MAX_CH; ++i) {
@@ -326,6 +356,10 @@ void hal_shutdown(void)
     }
     MI_DISP_DisableVideoLayer(DISP_LAYER);
     MI_DISP_UnBindVideoLayer(DISP_LAYER, DISP_DEV);
+    /* The UI's GOP layer is fbdev.ko's and stays on with its picture as
+     * long as the display device does: the device is left enabled (the
+     * video layer under the opaque UI is not needed for that). */
+    if (g_keep_screen) return;
     MI_DISP_Disable(DISP_DEV);
     MI_SYS_Exit();
 }
@@ -350,17 +384,11 @@ static vg_ratio_t shape_of(int ch, const vg_stream_info_t *si)
 
 static vg_aspect_t how_of(int ch) { return g_ch[ch].asp_set ? g_ch[ch].how : VG_ASPECT_FIT; }
 
-/* The window for a picture on the output: fitted inside the tile at its
- * shape, centred (aspect_fit), or the whole tile (stretch, fill). Sizes
- * and offsets even, as the SDK's display sample has them. */
-static vg_rect_t win_of(int ch, const vg_stream_info_t *si)
-{
-    vg_rect_t t = tile_or_default(ch);
-    vg_ratio_t a = how_of(ch) == VG_ASPECT_FIT ? shape_of(ch, si) : (vg_ratio_t){ 0, 0 };
-    return aspect_fit(&t, a, 2);
-}
-
 /*
+ * The window for a picture on the output: fitted inside the tile at its
+ * shape, centred (aspect_fit), or the whole tile (stretch, fill). Sizes
+ * and offsets even, as the SDK's display sample has them (sstar_win).
+ *
  * The size the decoder outputs: about the window's. mi_disp does not shrink
  * a picture: where the window is smaller than the picture, it shows the
  * picture's top left part (open_mhal's _HalDispIfSetInputPortAttr sets the
@@ -374,22 +402,19 @@ static vg_rect_t win_of(int ch, const vg_stream_info_t *si)
  * the few pixels left. mi_vdec itself only checks that the size is even,
  * 8..8192 and no larger than the picture (_MI_VDEC_ChkOutputPortAttr).
  * In fill the size wanted is the whole picture's covering the window
- * (aspect_cover), of which the display shows the window's part.
+ * (aspect_cover), of which the display shows the window's part; zoomed,
+ * that times the zoom, rounded down to 2, 4 or 8 (sstar_out_size).
  */
-#define VDEC_SCALE_ALIGN  8
-#define VDEC_SCALE_MAX    8
 static void out_size(int ch, const vg_stream_info_t *si, unsigned *ow, unsigned *oh)
 {
-    vg_rect_t w = win_of(ch, si);
-    if (how_of(ch) == VG_ASPECT_FILL) w = aspect_cover(&w, shape_of(ch, si));
-    aspect_scaled_size(si->width, si->height, (unsigned)w.w, (unsigned)w.h, VDEC_SCALE_ALIGN, VDEC_SCALE_MAX,
-                       ow, oh);
+    vg_rect_t t = tile_or_default(ch);
+    sstar_out_size(&t, shape_of(ch, si), how_of(ch), &g_ch[ch].zoom, si->width, si->height, ow, oh);
 }
 
 /*
- * In fill, the part of the port's sw x sh picture that shows in window
- * `win`: the middle of it at the window's shape (aspect_crop), given to the
- * display as the port's zoom-in window, in the port's source pixels (the
+ * The part of the port's sw x sh picture that shows in its window
+ * (sstar_port), `c`; in fill the middle of it at the window's shape
+ * (aspect_crop). It goes to the display as the port's zoom-in window, in the port's source pixels (the
  * SDK's NVR demo zooms that way, against MI_DISP_GetInputPortAttr's
  * u16SrcWidth). mi_disp keeps it and crops every picture to it on its way
  * to the MOP (MHAL_DISP_InputPortSetCropAttr: the plane's address moved to
@@ -404,22 +429,17 @@ static void out_size(int ch, const vg_stream_info_t *si, unsigned *ow, unsigned 
  * picture showed, enlarged, after fill went back to fit and the tile went
  * full screen (emulation). No call takes it away, so every placement of
  * the port sets it, outside fill to all of the picture (as the SDK's NVR
- * demo ends a zoom). Locked.
+ * demo ends a zoom).
+ *
+ * Under a digital zoom the part is the zoomed one's (sstar_port: the
+ * normalised rectangle kept, the pixels worked out again for every
+ * placement, so it follows a new decoder, a new picture size and fill),
+ * x even as for fill: the MOP takes x's low four bits from the ADDR16
+ * field (an emulator that ignores it shows the part shifted by up to 15
+ * source pixels, docs/platforms/sigmastar.md). Locked.
  */
-static void port_zoom(int ch, unsigned sw, unsigned sh, const vg_rect_t *win)
+static void port_zoom(int ch, unsigned sw, unsigned sh, vg_rect_t c)
 {
-    vg_rect_t c = { 0, 0, (int)sw, (int)sh };
-    if (how_of(ch) == VG_ASPECT_FILL) {
-        c = aspect_crop(sw, sh, shape_of(ch, &g_ch[ch].si), (unsigned)win->w, (unsigned)win->h, 2);
-        if (c.w > win->w) {
-            c.x += (c.w - win->w) / 2 & ~1;
-            c.w = win->w;
-        }
-        if (c.h > win->h) {
-            c.y += (c.h - win->h) / 2 & ~1;
-            c.h = win->h;
-        }
-    }
     int all = c.x == 0 && c.y == 0 && c.w == (int)sw && c.h == (int)sh;
     g_ch[ch].crop = all ? (vg_rect_t){ 0, 0, 0, 0 } : c;
     g_ch[ch].crop_bw = sw;
@@ -433,15 +453,16 @@ static void port_zoom(int ch, unsigned sw, unsigned sh, const vg_rect_t *win)
     }
 }
 
-/* Channel ch's input port: the decoder's output in the window win_of,
- * which the display enlarges it (in fill, its middle: port_zoom) to.
- * Locked. */
+/* Channel ch's input port: the decoder's output in its window
+ * (sstar_port), which the display enlarges it (in fill or zoomed, a part
+ * of it: port_zoom) to. Locked. */
 static int port_place(int ch)
 {
-    vg_rect_t w = win_of(ch, &g_ch[ch].si);
     /* the picture on the port: the old decoder's, until the new one's */
     unsigned sw = g_ch[ch].port_wait ? g_ch[ch].port_w : g_ch[ch].src_w;
     unsigned sh = g_ch[ch].port_wait ? g_ch[ch].port_h : g_ch[ch].src_h;
+    vg_rect_t t = tile_or_default(ch), w, c;
+    sstar_port(&t, shape_of(ch, &g_ch[ch].si), how_of(ch), &g_ch[ch].zoom, sw, sh, &w, &c);
 
     MI_DISP_InputPortAttr_t pa;
     memset(&pa, 0, sizeof pa);
@@ -458,7 +479,7 @@ static int port_place(int ch)
     }
     g_ch[ch].win = (vg_rect_t){ pa.stDispWin.u16X, pa.stDispWin.u16Y, pa.stDispWin.u16Width,
                                 pa.stDispWin.u16Height };
-    port_zoom(ch, sw, sh, &w);
+    port_zoom(ch, sw, sh, c);
     return 0;
 }
 
@@ -498,7 +519,7 @@ static void out_follow(int ch)
 /* A tile on the screen (the UI's coordinates) as a tile on the output,
  * the video layer: each edge scaled, even. On a 5:4 or 16:10 output the
  * UI is stretched, the tile with it; the picture is fitted inside the
- * stretched tile at its own shape (win_of), so it is not. */
+ * stretched tile at its own shape (sstar_win), so it is not. */
 static vg_rect_t to_output(const vg_rect_t *r)
 {
     return overscan_map(r, g_sw, g_sh, &g_inner, 2);       /* the margins' inner rectangle */
@@ -539,6 +560,24 @@ void hal_display_set_aspect(int ch, unsigned w, unsigned h, vg_aspect_t how)
         g_ch[ch].how = how;
         /* a decoder feeding the port: its output and window follow (a
          * larger output from its next keyframe, as for a larger tile) */
+        if (g_ch[ch].codec != VG_CODEC_NONE && g_ch[ch].tile.w) {
+            out_follow(ch);
+            port_place(ch);
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+void hal_display_set_zoom(int ch, const vg_rect_t *z)
+{
+    if (ch < 0 || ch >= MAX_CH) return;
+    vg_rect_t n = aspect_zoomed(z) ? *z : (vg_rect_t){ 0, 0, 0, 0 };
+    pthread_mutex_lock(&g_lock);
+    vg_rect_t *o = &g_ch[ch].zoom;
+    if (n.x != o->x || n.y != o->y || n.w != o->w || n.h != o->h) {
+        *o = n;
+        /* as for a new tile: a smaller output at once, a larger one from
+         * the next keyframe (the display enlarging the old one until then) */
         if (g_ch[ch].codec != VG_CODEC_NONE && g_ch[ch].tile.w) {
             out_follow(ch);
             port_place(ch);
@@ -675,6 +714,73 @@ static long long mma_avail(void)
     return r;
 }
 
+/* The heap's length, or -1 (the same line as mma_avail's). */
+static long long mma_total(void)
+{
+    FILE *f = fopen(MMA_PROC, "r");
+    if (!f) return -1;
+    char line[256], name[64];
+    unsigned long long base, len, avail;
+    long long r = -1;
+    while (r < 0 && fgets(line, sizeof line, f))
+        if (sscanf(line, " %63s %llx %llx %llx", name, &base, &len, &avail) == 4 &&
+            !strncmp(name, "mma_heap", 8))
+            r = (long long)len;
+    fclose(f);
+    return r;
+}
+
+/* mi_vdec's MaxChnNum as its /proc file shows it, or 0: "MaxChnNum 4" (or
+ * ":", "=") on a line, or a line of headings with MaxChnNum among them and
+ * the values on the next. Read until found: the module may load late. */
+static int vdec_max_proc(void)
+{
+    static int found;
+    if (found) return found;
+    FILE *f = fopen(VDEC_PROC, "r");
+    if (!f) return 0;
+    char line[512], prev[512] = "";
+    while (!found && fgets(line, sizeof line, f)) {
+        char *k = strstr(line, "MaxChnNum");
+        if (k) {
+            char *v = k + 9;
+            while (*v == ' ' || *v == ':' || *v == '=' || *v == '\t') ++v;
+            if (*v >= '0' && *v <= '9') {
+                found = atoi(v);
+                break;
+            }
+            snprintf(prev, sizeof prev, "%s", line);
+            continue;
+        }
+        if (prev[0]) {
+            /* The column of MaxChnNum in the headings, its value below. */
+            int col = 0, want = -1;
+            char *sp;
+            for (char *t = strtok_r(prev, " \t\r\n", &sp); t; t = strtok_r(NULL, " \t\r\n", &sp), ++col)
+                if (!strcmp(t, "MaxChnNum")) want = col;
+            col = 0;
+            for (char *t = strtok_r(line, " \t\r\n", &sp); t && want >= 0; t = strtok_r(NULL, " \t\r\n", &sp), ++col)
+                if (col == want && *t >= '0' && *t <= '9') found = atoi(t);
+            prev[0] = 0;
+        }
+    }
+    fclose(f);
+    return found;
+}
+
+void hal_dec_stats(hal_dec_stats_t *out)
+{
+    int learned = vdec_max_proc();
+    pthread_mutex_lock(&g_lock);
+    out->open = g_open;
+    /* What a refusal taught (vdec_make), else the module's word, else the
+     * most it ever takes. */
+    out->max = g_vdec_ids < VDEC_IDS ? g_vdec_ids : learned > 0 && learned < VDEC_IDS ? learned : g_vdec_ids;
+    pthread_mutex_unlock(&g_lock);
+    out->heap_free = mma_avail();
+    out->heap_total = mma_total();
+}
+
 /* With no decoder open: what the decoders may have between them. */
 static void mem_baseline(void)
 {
@@ -705,7 +811,7 @@ static unsigned long long dec_footprint(const vg_stream_info_t *si, unsigned buf
 static unsigned buf_for(const vg_stream_info_t *si)
 {
     unsigned long long px = (unsigned long long)si->width * si->height;
-    return px > 1920 * 1088 ? 2u << 20 : px > 720 * 576 ? 1u << 20 : VDEC_BUF_MIN;
+    return px > 2592 * 1944 ? VDEC_BUF_MAX : px > 1920 * 1088 ? 2u << 20 : px > 720 * 576 ? 1u << 20 : VDEC_BUF_MIN;
 }
 
 /* A refusal, said once until the channel gets a decoder again: the core
@@ -1362,6 +1468,85 @@ int hal_display_grab(const hal_pic_t *pic)
     return 0;
 }
 
+/* A snapshot's picture: the decoder's output port, held a moment with a
+ * user queue of one as the zero channel holds it (left as the zero
+ * channel wants it afterwards), copied whole at the size the decoder
+ * scales to (the tile's on the output: decoders are scarce here, four on
+ * the SSR621Q, and a channel off the screen has none to read). */
+int hal_display_still(int ch, hal_pic_t *pic, int timeout_ms)
+{
+    if (ch < 0 || ch >= MAX_CH) return -1;
+    pthread_mutex_lock(&g_grab_lock);
+    pthread_mutex_lock(&g_lock);
+    int vdec = g_ch[ch].vdec, on = g_ch[ch].codec != VG_CODEC_NONE;
+    MI_SYS_ChnPort_t port = vdec_port(vdec);
+    if (on && !g_grab) MI_SYS_SetChnOutputPortDepth(&port, 1, 4);
+    pthread_mutex_unlock(&g_lock);
+    if (!on) {
+        pthread_mutex_unlock(&g_grab_lock);
+        return -1;
+    }
+    MI_SYS_BufInfo_t bi;
+    MI_SYS_BUF_HANDLE hb;
+    int have = 0, rc = -1;
+    struct timespec t0, t;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    /* A picture already queued is older than the asking (the zero channel
+     * leaves one there): the next one. */
+    if (g_grab) {
+        memset(&bi, 0, sizeof bi);
+        if (MI_SYS_ChnOutputPortGetBuf(&port, &bi, &hb) == MI_SUCCESS) MI_SYS_ChnOutputPortPutBuf(hb);
+    }
+    for (;;) {
+        memset(&bi, 0, sizeof bi);
+        if (MI_SYS_ChnOutputPortGetBuf(&port, &bi, &hb) == MI_SUCCESS) {
+            have = 1;
+            break;
+        }
+        clock_gettime(CLOCK_MONOTONIC, &t);
+        if ((t.tv_sec - t0.tv_sec) * 1000 + (t.tv_nsec - t0.tv_nsec) / 1000000 >= timeout_ms) break;
+        struct timespec nap = { 0, 10 * 1000000 };
+        nanosleep(&nap, NULL);
+    }
+    if (have) {
+        const MI_SYS_FrameData_t *f = &bi.stFrameData;
+        unsigned w = f->u16Width & ~1u, h = f->u16Height & ~1u;
+        if (bi.eBufType == E_MI_SYS_BUFDATA_FRAME && f->ePixelFormat == E_MI_SYS_PIXEL_FRAME_YUV_SEMIPLANAR_420 &&
+            f->eTileMode == E_MI_SYS_FRAME_TILE_MODE_NONE && f->eCompressMode == E_MI_SYS_COMPRESS_MODE_NONE &&
+            f->pVirAddr[0] && f->pVirAddr[1] && w >= 2 && h >= 2) {
+            unsigned char *y = malloc((size_t)w * h * 3 / 2);
+            if (y) {
+                unsigned char *u = y + (size_t)w * h, *v = u + (size_t)(w / 2) * (h / 2);
+                MI_SYS_FlushInvCache(f->pVirAddr[0], f->u32Stride[0] * h);
+                MI_SYS_FlushInvCache(f->pVirAddr[1], f->u32Stride[1] * (h / 2));
+                for (unsigned r = 0; r < h; ++r)
+                    memcpy(y + (size_t)r * w, (unsigned char *)f->pVirAddr[0] + (size_t)r * f->u32Stride[0], w);
+                for (unsigned r = 0; r < h / 2; ++r) {
+                    const unsigned char *s = (unsigned char *)f->pVirAddr[1] + (size_t)r * f->u32Stride[1];
+                    unsigned char *du = u + (size_t)r * (w / 2), *dv = v + (size_t)r * (w / 2);
+                    for (unsigned x = 0; x < w / 2; ++x) {
+                        du[x] = s[2 * x];
+                        dv[x] = s[2 * x + 1];
+                    }
+                }
+                *pic = (hal_pic_t){ y, u, v, w, h, w, w / 2 };
+                rc = 0;
+            }
+        } else {
+            fprintf(stderr, "sigmastar: snapshot: decoder %d gives format %d tile %d compress %d, not linear NV12\n",
+                    ch, f->ePixelFormat, f->eTileMode, f->eCompressMode);
+        }
+        MI_SYS_ChnOutputPortPutBuf(hb);
+    }
+    pthread_mutex_lock(&g_lock);
+    /* Back as it was, unless the decoder went meanwhile (a new one starts
+     * with the zero channel's depth: grab_depth). */
+    if (!g_grab && g_ch[ch].codec != VG_CODEC_NONE && g_ch[ch].vdec == vdec) MI_SYS_SetChnOutputPortDepth(&port, 0, 4);
+    pthread_mutex_unlock(&g_lock);
+    pthread_mutex_unlock(&g_grab_lock);
+    return rc;
+}
+
 /* ---- the output's adjustments: margins, picture, HDMI sound ---------------------------- */
 
 int hal_display_set_margins(const vg_margins_t *m)
@@ -1397,19 +1582,34 @@ int hal_display_set_margins(const vg_margins_t *m)
 
 /*
  * The picture: MI_DISP's HDMI and VGA parameters (open_mhal's
- * HalDispIfSetDeviceHdmiParam: luma, contrast, hue and saturation through
- * its non-linear curves to the colour engine, 50 the curves' unity;
- * sharpness to the peaking filter, which needs the PQ tables: "Peaking is
- * not set" without them) and the gamma table (33 points per colour,
- * DISP_TOP's gamma, MI_DISP_DeviceSetGammaParam). The colour controls are
- * the preset's own (the display starts at 50 each); the sharpness is an
- * offset from the display's own, read back once (0 here), and the VGA
- * gain stays as read. The display starts with the BT.709 matrix (HD), though
- * MI_DISP_GetHdmiParam answers BT.601 (seen in qemu: the colour engine's
- * registers after a set with BT.709 and the values read back are the ones
- * it starts with; with BT.601 they differ), so that is the matrix set.
- * HDMI and VGA share the one colour engine (open_mhal's
- * HAL_DISP_COLOR_CSC_ID), both get the same.
+ * _HalDispIfSetDeviceHdmiParam/VgaParam: luma, contrast, hue and
+ * saturation through its non-linear curves, 50 their unity, into the
+ * colour engine's matrix; sharpness to the peaking filter, which needs the
+ * PQ tables: "Peaking is not set" without them; for VGA also the gain, the
+ * DAC's per-channel trim). The colour controls are the preset's own; the
+ * sharpness is an offset from the display's own, read back once (0 here).
+ *
+ * What the display does, from open_mhal's source and the boards:
+ * - One colour engine for HDMI and VGA (HAL_DISP_COLOR_CSC_ID): a YUV->RGB
+ *   matrix that takes the video and the UI layer already mixed (the GOP
+ *   outputs YUV, hal_gop.c; the UI's colours changed with the presets on
+ *   the boards), and both outputs get its RGB.
+ * - The matrix: each output keeps the one MI_DISP_GetHdmiParam/GetVgaParam
+ *   answers, BT601_TO_RGB_PC (mi_disp's default, _MI_DISP_CreateDevice),
+ *   which is also what XM's own firmware sends: its application sets the
+ *   parameters at start and passes the matrix read back through. Until a
+ *   Set the engine runs open_mhal's device init, BT.709 (HDTV): Standard,
+ *   never left, is that; any other read back than the two RGB_PC ones
+ *   gives BT.709.
+ * - The VGA gain: 50 keeps the chip's own DAC trim (the curve is centred
+ *   on it); the 0 read back put all three channels at the curve's bottom,
+ *   a colour cast on VGA in every preset but Standard.
+ * - The gamma table (MI_DISP_DeviceSetGammaParam) is not in RGB: the same
+ *   curve on its three channels turned the whole screen purple at 0.8 and
+ *   green at 1.1, as a curve on Y, Cb and Cr does. Which table is Y is not
+ *   known, so vigild leaves it off, as the display starts (pq.ini's
+ *   gamma_en 0), and switches it off once in case an earlier vigild left
+ *   it on.
  * Locked, or before any other thread runs.
  */
 static struct {
@@ -1417,6 +1617,7 @@ static struct {
     MI_DISP_HdmiParam_t hdmi0;
     MI_DISP_VgaParam_t  vga0;
     int                 set, changed;   /* hal_display_set_picture was called; not standard once */
+    int                 gamma_off;      /* the gamma table was switched off */
     vg_picture_t        p;
 } g_pic;
 
@@ -1428,7 +1629,9 @@ static MI_U32 pic_adj(MI_U32 base, unsigned v)
 
 static void csc_adj(MI_DISP_Csc_t *c, const vg_picture_t *p)
 {
-    c->eCscMatrix = E_MI_DISP_CSC_MATRIX_BT709_TO_RGB_PC;   /* as the display starts (above) */
+    /* the matrix read back (above), unless it is not YUV to RGB */
+    if (c->eCscMatrix != E_MI_DISP_CSC_MATRIX_BT601_TO_RGB_PC && c->eCscMatrix != E_MI_DISP_CSC_MATRIX_BT709_TO_RGB_PC)
+        c->eCscMatrix = E_MI_DISP_CSC_MATRIX_BT709_TO_RGB_PC;
     c->u32Luma = p->luma;
     c->u32Contrast = p->contrast;
     c->u32Hue = p->hue;
@@ -1442,11 +1645,13 @@ static void picture_apply(void)
         MI_S32 rh = MI_DISP_GetHdmiParam(DISP_DEV, &g_pic.hdmi0), rv = MI_DISP_GetVgaParam(DISP_DEV, &g_pic.vga0);
         const MI_DISP_Csc_t *c = &g_pic.hdmi0.stCsc;
         g_pic.read = rh == MI_SUCCESS && rv == MI_SUCCESS ? 1 : -1;
-        fprintf(stderr, "sigmastar: picture as started: HDMI matrix %d luma %u contrast %u hue %u saturation %u "
-                "sharpness %u gain %u, VGA luma %u contrast %u saturation %u sharpness %u gain %u (0x%x 0x%x)\n",
+        fprintf(stderr, "sigmastar: picture as read: HDMI matrix %d luma %u contrast %u hue %u saturation %u "
+                "sharpness %u gain %u, VGA matrix %d luma %u contrast %u saturation %u sharpness %u gain %u "
+                "(0x%x 0x%x)\n",
                 c->eCscMatrix, c->u32Luma, c->u32Contrast, c->u32Hue, c->u32Saturation, g_pic.hdmi0.u32Sharpness,
-                g_pic.hdmi0.u32Gain, g_pic.vga0.stCsc.u32Luma, g_pic.vga0.stCsc.u32Contrast,
-                g_pic.vga0.stCsc.u32Saturation, g_pic.vga0.u32Sharpness, g_pic.vga0.u32Gain, rh, rv);
+                g_pic.hdmi0.u32Gain, g_pic.vga0.stCsc.eCscMatrix, g_pic.vga0.stCsc.u32Luma,
+                g_pic.vga0.stCsc.u32Contrast, g_pic.vga0.stCsc.u32Saturation, g_pic.vga0.u32Sharpness,
+                g_pic.vga0.u32Gain, rh, rv);
     }
     if (g_pic.read < 0) return;
     if (!g_pic.changed) return;         /* standard, never left: the display as it is */
@@ -1456,25 +1661,29 @@ static void picture_apply(void)
     csc_adj(&v.stCsc, &g_pic.p);
     h.u32Sharpness = pic_adj(h.u32Sharpness, g_pic.p.sharpness);
     v.u32Sharpness = pic_adj(v.u32Sharpness, g_pic.p.sharpness);
-    MI_S32 rh = MI_DISP_SetHdmiParam(DISP_DEV, &h), rv = MI_DISP_SetVgaParam(DISP_DEV, &v);
-    /* the gamma: off at 1.0 (as the display starts: pq.ini's gamma_en 0),
-     * a table otherwise */
-    MI_U8 r[33], g[33], b[33];
-    picture_gamma_curve(g_pic.p.gamma, 33, r);
-    memcpy(g, r, sizeof g);
-    memcpy(b, r, sizeof b);
-    MI_DISP_GammaParam_t gp = { .bEn = g_pic.p.gamma != 100, .u16EntryNum = 33,
-                                .pu8ColorR = r, .pu8ColorG = g, .pu8ColorB = b };
-    MI_S32 rg = MI_DISP_DeviceSetGammaParam(DISP_DEV, &gp);
-    if (rh != MI_SUCCESS || rv != MI_SUCCESS || rg != MI_SUCCESS)
-        fprintf(stderr, "sigmastar: picture: HDMI 0x%x VGA 0x%x gamma 0x%x\n", rh, rv, rg);
+    h.u32Gain = 50;                     /* unused for HDMI */
+    v.u32Gain = 50;                     /* the chip's DAC trim (above) */
+    MI_S32 rh = MI_DISP_SetHdmiParam(DISP_DEV, &h), rv = MI_DISP_SetVgaParam(DISP_DEV, &v), rg = MI_SUCCESS;
+    if (!g_pic.gamma_off) {
+        /* the table goes in even when off (open_mhal copies 33 points) */
+        MI_U8 lin[33];
+        for (int i = 0; i < 33; ++i) lin[i] = (MI_U8)(i < 32 ? i * 8 : 255);
+        MI_DISP_GammaParam_t gp = { .bEn = 0, .u16EntryNum = 33, .pu8ColorR = lin, .pu8ColorG = lin,
+                                    .pu8ColorB = lin };
+        rg = MI_DISP_DeviceSetGammaParam(DISP_DEV, &gp);
+        g_pic.gamma_off = rg == MI_SUCCESS;
+    }
+    fprintf(stderr, "sigmastar: picture: matrix %d/%d, luma %u contrast %u hue %u saturation %u sharpness %u/%u, "
+            "VGA gain 50 (HDMI 0x%x VGA 0x%x gamma off 0x%x)\n", h.stCsc.eCscMatrix, v.stCsc.eCscMatrix,
+            g_pic.p.luma, g_pic.p.contrast, g_pic.p.hue, g_pic.p.saturation, h.u32Sharpness, v.u32Sharpness, rh, rv,
+            rg);
 }
 
 int hal_display_set_picture(const vg_picture_t *p)
 {
     pthread_mutex_lock(&g_lock);
     int standard = p->luma == 50 && p->contrast == 50 && p->hue == 50 && p->saturation == 50 &&
-                   p->sharpness == 50 && p->gamma == 100;
+                   p->sharpness == 50;
     g_pic.p = *p;
     g_pic.set = 1;
     g_pic.changed |= !standard;
@@ -1486,25 +1695,318 @@ int hal_display_set_picture(const vg_picture_t *p)
 
 /*
  * HDMI sound. The i2m's audio block feeds the HDMI transmitter itself
- * (open_mhal's HalAud2Hdmi): MI_AO device 2 is HDMI, 3 HDMI and the line
- * out, and MI_AO_SetVolume (whole dB, -60..+30, the shared digital gain)
- * is the volume. It answers only once the device is enabled
- * (MI_AO_Enable, "has not been enabled" before), and vigild plays nothing
- * yet: the volume is kept here for the audio output to set as it starts,
- * 0 muted, 1..100 as (v - 100) / 2 dB (100: 0 dB, never above: camera
- * sound would clip). docs/platforms/sigmastar.md has the path.
+ * (open_mhal's HalAud2Hdmi routes its DMA there when an output device with
+ * the HDMI flag opens): MI_AO device 3 is HDMI and the line out, 2 HDMI
+ * alone (device 3 tried first, 2 when it is refused). HDMI takes 32, 44.1
+ * or 48 kHz; the core resamples to 48 kHz stereo. MI_AO_SetVolume (whole
+ * dB, -60..+30, the shared digital gain) is the volume, 0 muted, 1..100 as
+ * (v - 100) / 2 dB (100: 0 dB, never above: camera sound would clip); it
+ * answers only once the device is enabled, so it is kept and set at open.
+ * The transmitter sends no audio packets unless open_hdmi says so
+ * (/sys/kernel/open_hdmi/audio: the rate, or off); open_hdmi keeps it
+ * through a mode switch (hal_display_set_mode writes `output` again) and
+ * the transmitter's own hot-plug handling sets the audio up again with
+ * the rest. Written from the SDK's headers and demo; not run on a board
+ * (docs/platforms/sigmastar.md, "HDMI sound").
  */
+#include "mi_ao.h"
+
+#define HDMI_AUDIO_SYSFS "/sys/kernel/open_hdmi/audio"
+#define AO_PT_PER_FRM    1024       /* samples a frame of the device's buffer: 21 ms */
+#define AO_FRM_NUM       8          /* ... and frames: 170 ms */
+#define AO_SEND_MS       100
+
 static struct {
+    pthread_mutex_t lock;
     unsigned volume;
     int      mute;
-} g_audio = { 80, 0 };
+    int      dev;                   /* the device opened, -1 none */
+    unsigned rate, channels;
+    int      told;                  /* a failure was said */
+} g_audio = { PTHREAD_MUTEX_INITIALIZER, 80, 0, -1, 0, 0, 0 };
+
+static int ao_db(void)
+{
+    return g_audio.volume ? ((int)g_audio.volume - 100) / 2 : -60;
+}
+
+/* Under g_audio.lock, with a device open. */
+static void ao_volume(void)
+{
+    MI_S32 r = MI_AO_SetVolume(g_audio.dev, ao_db());
+    MI_S32 m = MI_AO_SetMute(g_audio.dev, g_audio.mute || !g_audio.volume);
+    if (r != MI_SUCCESS || m != MI_SUCCESS)
+        fprintf(stderr, "sigmastar: MI_AO_SetVolume %d dB: 0x%x, SetMute: 0x%x\n", ao_db(), (unsigned)r, (unsigned)m);
+}
 
 int hal_audio_set_volume(unsigned volume, int mute)
 {
+    pthread_mutex_lock(&g_audio.lock);
     g_audio.volume = volume > 100 ? 100 : volume;
     g_audio.mute = mute;
-    int db = g_audio.volume ? ((int)g_audio.volume - 100) / 2 : -60;
-    fprintf(stderr, "sigmastar: HDMI volume %u (%d dB)%s, kept: nothing plays yet\n", g_audio.volume, db,
-            mute || !g_audio.volume ? ", muted" : "");
+    if (g_audio.dev >= 0) ao_volume();
+    else
+        fprintf(stderr, "sigmastar: HDMI volume %u (%d dB)%s, set when sound plays\n", g_audio.volume, ao_db(),
+                mute || !g_audio.volume ? ", muted" : "");
+    pthread_mutex_unlock(&g_audio.lock);
     return 0;
+}
+
+/* open_hdmi's audio attribute: the rate, or "off". */
+static void hdmi_audio(const char *what)
+{
+    FILE *f = fopen(HDMI_AUDIO_SYSFS, "w");
+    if (!f) {
+        fprintf(stderr, "sigmastar: %s missing: an open_hdmi without audio, the TV gets none\n", HDMI_AUDIO_SYSFS);
+        return;
+    }
+    if (fprintf(f, "%s\n", what) < 0 || fclose(f) != 0)
+        fprintf(stderr, "sigmastar: %s %s refused\n", HDMI_AUDIO_SYSFS, what);
+    else
+        fprintf(stderr, "sigmastar: HDMI audio %s\n", what);
+}
+
+static int ao_open_dev(int dev, unsigned rate)
+{
+    MI_AUDIO_Attr_t a;
+    memset(&a, 0, sizeof a);
+    a.eSamplerate = (MI_AUDIO_SampleRate_e)rate;
+    a.eBitwidth = E_MI_AUDIO_BIT_WIDTH_16;
+    a.eWorkmode = E_MI_AUDIO_MODE_I2S_MASTER;
+    a.eSoundmode = E_MI_AUDIO_SOUND_MODE_STEREO;
+    a.u32FrmNum = AO_FRM_NUM;
+    a.u32PtNumPerFrm = AO_PT_PER_FRM;
+    a.u32ChnCnt = 1;
+    MI_S32 r = MI_AO_SetPubAttr(dev, &a);
+    if (r == MI_SUCCESS) r = MI_AO_Enable(dev);
+    if (r == MI_SUCCESS) {
+        r = MI_AO_EnableChn(dev, 0);
+        if (r != MI_SUCCESS) MI_AO_Disable(dev);
+    }
+    if (r != MI_SUCCESS && !g_audio.told)
+        fprintf(stderr, "sigmastar: MI_AO device %d at %u Hz: 0x%x\n", dev, rate, (unsigned)r);
+    return r == MI_SUCCESS ? 0 : -1;
+}
+
+int hal_audio_open(unsigned rate, unsigned channels)
+{
+    if ((rate != 32000 && rate != 44100 && rate != 48000) || channels != 2) return -1;
+    pthread_mutex_lock(&g_audio.lock);
+    if (g_audio.dev >= 0) {
+        pthread_mutex_unlock(&g_audio.lock);
+        return 0;
+    }
+    char r[16];
+    snprintf(r, sizeof r, "%u", rate);
+    hdmi_audio(r);
+    int dev = ao_open_dev(3, rate) == 0 ? 3 : ao_open_dev(2, rate) == 0 ? 2 : -1;
+    if (dev < 0) {
+        if (!g_audio.told) fprintf(stderr, "sigmastar: no sound output (MI_AO would not start)\n");
+        g_audio.told = 1;
+        hdmi_audio("off");
+        pthread_mutex_unlock(&g_audio.lock);
+        return -1;
+    }
+    g_audio.told = 0;
+    g_audio.dev = dev;
+    g_audio.rate = rate;
+    g_audio.channels = channels;
+    ao_volume();
+    fprintf(stderr, "sigmastar: sound on MI_AO device %d (%s), %u Hz stereo, %d dB%s\n", dev,
+            dev == 3 ? "HDMI and line out" : "HDMI", rate, ao_db(), g_audio.mute ? ", muted" : "");
+    pthread_mutex_unlock(&g_audio.lock);
+    return 0;
+}
+
+int hal_audio_write(const int16_t *pcm, unsigned frames)
+{
+    pthread_mutex_lock(&g_audio.lock);
+    int dev = g_audio.dev;
+    pthread_mutex_unlock(&g_audio.lock);
+    if (dev < 0) return -1;
+    /* Called from the audio thread only, which also closes: dev stays. */
+    MI_AUDIO_Frame_t f;
+    memset(&f, 0, sizeof f);
+    f.eBitwidth = E_MI_AUDIO_BIT_WIDTH_16;
+    f.eSoundmode = E_MI_AUDIO_SOUND_MODE_STEREO;
+    f.apVirAddr[0] = (void *)pcm;
+    f.u32Len = frames * 4;              /* interleaved, as the SDK's demo sends it */
+    for (int tries = 0; tries < 10; ++tries) {
+        MI_S32 r = MI_AO_SendFrame(dev, 0, &f, AO_SEND_MS);
+        if (r == MI_SUCCESS) return (int)frames;
+        /* Full: the output plays on, try again (the call waited already). */
+        if (r != MI_AO_ERR_NOBUF && r != MI_AO_ERR_BUSY) {
+            fprintf(stderr, "sigmastar: MI_AO_SendFrame: 0x%x\n", (unsigned)r);
+            return -1;
+        }
+    }
+    return 0;
+}
+
+void hal_audio_close(void)
+{
+    pthread_mutex_lock(&g_audio.lock);
+    if (g_audio.dev >= 0) {
+        MI_AO_DisableChn(g_audio.dev, 0);
+        MI_AO_Disable(g_audio.dev);
+        g_audio.dev = -1;
+        hdmi_audio("off");
+    }
+    pthread_mutex_unlock(&g_audio.lock);
+}
+
+/*
+ * The board's audio input, for talking to a camera from the recorder. The
+ * i2m's codec has an analog microphone input and a line input (the
+ * stock XM firmware's device tree sets micin-gain-level and
+ * linein-gain-level for it, and its App opens MI_AI for its own talk:
+ * "MIC Open"); whether a board wires either to a connector is the
+ * board's. MI_AI device 0 is the analog microphone and 3 the line input
+ * (libmi_ai's gain checks: "Amic Front Gain only support 0~21", "Linein
+ * Front Gain only support 0~7"); 0 is tried first, 3 when it is refused.
+ * Mono, 16-bit, 20 ms frames (the rate / 50 samples). Written from the
+ * SDK's headers; not run on a board, and in emulation the device gives no
+ * sound (docs/platforms/sigmastar.md, "Talk").
+ */
+#include "mi_ai.h"
+
+#define AI_FRM_NUM 8
+
+static struct {
+    pthread_mutex_t lock;
+    int      dev;                   /* opened, -1 none */
+    unsigned rate;
+    int16_t  left[2048];            /* a frame's samples not yet read */
+    unsigned left_n, left_off;
+    int      told;
+} g_ai = { PTHREAD_MUTEX_INITIALIZER, -1, 0, { 0 }, 0, 0, 0 };
+
+static int ai_open_dev(int dev, unsigned rate)
+{
+    MI_AUDIO_Attr_t a;
+    memset(&a, 0, sizeof a);
+    a.eSamplerate = (MI_AUDIO_SampleRate_e)rate;
+    a.eBitwidth = E_MI_AUDIO_BIT_WIDTH_16;
+    a.eWorkmode = E_MI_AUDIO_MODE_I2S_MASTER;
+    a.eSoundmode = E_MI_AUDIO_SOUND_MODE_MONO;
+    a.u32FrmNum = AI_FRM_NUM;
+    a.u32PtNumPerFrm = rate / 50;
+    a.u32ChnCnt = 1;
+    MI_S32 r = MI_AI_SetPubAttr(dev, &a);
+    if (r == MI_SUCCESS) r = MI_AI_Enable(dev);
+    if (r == MI_SUCCESS) {
+        r = MI_AI_EnableChn(dev, 0);
+        if (r != MI_SUCCESS) MI_AI_Disable(dev);
+    }
+    if (r != MI_SUCCESS && !g_ai.told)
+        fprintf(stderr, "sigmastar: MI_AI device %d at %u Hz: 0x%x\n", dev, rate, (unsigned)r);
+    return r == MI_SUCCESS ? 0 : -1;
+}
+
+int hal_audio_in_open(unsigned rate)
+{
+    if (rate != 8000 && rate != 16000 && rate != 48000) return -1;
+    pthread_mutex_lock(&g_ai.lock);
+    if (g_ai.dev < 0) {
+        int dev = ai_open_dev(0, rate) == 0 ? 0 : ai_open_dev(3, rate) == 0 ? 3 : -1;
+        if (dev < 0) {
+            if (!g_ai.told) fprintf(stderr, "sigmastar: no audio input (MI_AI would not start)\n");
+            g_ai.told = 1;
+            pthread_mutex_unlock(&g_ai.lock);
+            return -1;
+        }
+        g_ai.told = 0;
+        g_ai.dev = dev;
+        g_ai.rate = rate;
+        g_ai.left_n = g_ai.left_off = 0;
+        fprintf(stderr, "sigmastar: audio input on MI_AI device %d (%s), %u Hz mono\n", dev,
+                dev == 0 ? "microphone" : "line in", rate);
+    }
+    int ok = g_ai.rate == rate;
+    pthread_mutex_unlock(&g_ai.lock);
+    return ok ? 0 : -1;
+}
+
+int hal_audio_in_read(int16_t *pcm, unsigned frames, int timeout_ms)
+{
+    /* One reader, which also closes: dev stays while it reads. */
+    pthread_mutex_lock(&g_ai.lock);
+    int dev = g_ai.dev;
+    pthread_mutex_unlock(&g_ai.lock);
+    if (dev < 0) return -1;
+    if (!g_ai.left_n) {
+        MI_AUDIO_Frame_t f;
+        MI_AUDIO_AecFrame_t aec;
+        memset(&f, 0, sizeof f);
+        memset(&aec, 0, sizeof aec);
+        MI_S32 r = MI_AI_GetFrame(dev, 0, &f, &aec, timeout_ms);
+        if (r != MI_SUCCESS) return 0;          /* nothing in time (or a hiccup: the reader tries again) */
+        unsigned n = f.u32Len / 2;
+        if (n > sizeof g_ai.left / sizeof g_ai.left[0]) n = sizeof g_ai.left / sizeof g_ai.left[0];
+        if (f.apVirAddr[0]) memcpy(g_ai.left, f.apVirAddr[0], n * 2);
+        else n = 0;
+        MI_AI_ReleaseFrame(dev, 0, &f, &aec);
+        g_ai.left_n = n;
+        g_ai.left_off = 0;
+        if (!n) return 0;
+    }
+    unsigned k = frames < g_ai.left_n ? frames : g_ai.left_n;
+    memcpy(pcm, g_ai.left + g_ai.left_off, k * 2);
+    g_ai.left_off += k;
+    g_ai.left_n -= k;
+    return (int)k;
+}
+
+void hal_audio_in_close(void)
+{
+    pthread_mutex_lock(&g_ai.lock);
+    if (g_ai.dev >= 0) {
+        MI_AI_DisableChn(g_ai.dev, 0);
+        MI_AI_Disable(g_ai.dev);
+        fprintf(stderr, "sigmastar: audio input closed\n");
+        g_ai.dev = -1;
+    }
+    pthread_mutex_unlock(&g_ai.lock);
+}
+
+/* ---- the buzzer ------------------------------------------------------------------------
+ *
+ * Xiongmai's SSR621Q NVR (NBD80S16S-KL) has its buzzer on GPIO 34
+ * (PAD_TTL15), active high: the stock firmware's board file
+ * (usr/jsons/LIBXMDVR.json, "BuzzerParams": {"BuzzerGpio": [0, 34]})
+ * names group 0 pin 34, XmGpio.ko numbers group 0 from 0, and its
+ * SystemBeep drives the pin high, waits, drives it low. The stock device
+ * tree muxes that pad to EJTAG; a sysfs export asks the kernel's GPIO
+ * driver for the pad, which puts it into GPIO mode. Other boards of this
+ * chip set alarm_actions.buzzer_gpio instead.
+ */
+#define BUZZER_GPIO 34
+
+static int gpio_put(const char *path, const char *text)
+{
+    FILE *f = fopen(path, "w");
+    if (!f) return -1;
+    int ok = fputs(text, f) >= 0;
+    return fclose(f) == 0 && ok ? 0 : -1;
+}
+
+int hal_buzzer(int on)
+{
+    static int ready;
+    char p[64];
+    if (!ready) {
+        snprintf(p, sizeof p, "/sys/class/gpio/gpio%d/direction", BUZZER_GPIO);
+        FILE *f = fopen(p, "r");
+        char n[8];
+        snprintf(n, sizeof n, "%d", BUZZER_GPIO);
+        if (f) fclose(f);
+        else gpio_put("/sys/class/gpio/export", n);
+        if (gpio_put(p, "out") < 0) {
+            fprintf(stderr, "sigmastar: buzzer: GPIO %d cannot be an output\n", BUZZER_GPIO);
+            return -1;
+        }
+        ready = 1;
+    }
+    snprintf(p, sizeof p, "/sys/class/gpio/gpio%d/value", BUZZER_GPIO);
+    return gpio_put(p, on ? "1" : "0");
 }

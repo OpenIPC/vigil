@@ -3,8 +3,12 @@
  *
  * RTP over the RTSP TCP connection (interleaved, RFC 2326 §10.12), so no
  * UDP ports, no loss on I-frame bursts and no NAT trouble. Basic and Digest
- * (RFC 2617, no qop) authentication. Only the first video stream of the
- * SDP is set up, and only H.264 / H.265.
+ * (RFC 2617, no qop) authentication. The first video stream of the SDP is
+ * set up, H.264 or H.265, and when asked for (want_audio) its first audio
+ * stream vigil takes (rtp_audio.h) on interleaved channels 2-3; a camera
+ * that refuses that SETUP plays its video alone. When asked for
+ * (want_meta), its ONVIF analytics metadata track too (plate_onvif.h) on
+ * channels 4-5, on the same terms.
  */
 #ifndef RTSP_CLIENT_H
 #define RTSP_CLIENT_H
@@ -12,6 +16,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "rtp_audio.h"
 #include "vg_types.h"
 
 #define RTSP_SPROP_MAX    3
@@ -43,6 +48,28 @@ typedef struct {
     uint8_t sprop[RTSP_SPROP_MAX][RTSP_SPROP_BYTES];
     size_t  sprop_len[RTSP_SPROP_MAX];
     int     sprop_n;
+
+    /* The audio track: asked for (set before rtsp_open); what the SDP has
+     * (audio_found: one vigil takes, in afmt; else audio_other names the
+     * first it does not, "" for none); set up on interleaved channel
+     * audio_channel (-1: not), or why not in audio_err. */
+    int     want_audio;
+    int     audio_found;
+    rtp_audio_fmt_t afmt;
+    char    acontrol[800];
+    char    audio_other[48];
+    char    audio_err[64];
+    int     audio_channel;
+
+    /* The ONVIF metadata track (m=application, vnd.onvif.metadata): asked
+     * for (set before rtsp_open); whether the SDP has one (meta_found,
+     * meta_control); set up on interleaved channel meta_channel (-1: not),
+     * or why not in meta_err. */
+    int     want_meta;
+    int     meta_found;
+    char    mcontrol[800];
+    char    meta_err[64];
+    int     meta_channel;
 
     /* Receive buffer. */
     uint8_t *buf;
@@ -79,6 +106,52 @@ void rtsp_digest_response(const char *user, const char *realm, const char *pass,
                           const char *method, const char *uri, const char *nonce,
                           const char *nc, const char *cnonce, const char *qop,
                           char out[33]);
+
+/* The SDP of a DESCRIBE reply, against base URL `base`: the video track
+ * (r->codec, pt, control, sprop), the audio track (audio_found, afmt,
+ * acontrol, audio_other) and the metadata track (meta_found, mcontrol). 0, or -1 with r->err set when there is no
+ * H.264/H.265 video. Exposed for tests. */
+int rtsp_parse_sdp(rtsp_t *r, const char *sdp, const char *base);
+
+/* ---- the ONVIF audio back channel (talking to the camera) ------------------
+ *
+ * ONVIF Streaming Specification 5.3: a DESCRIBE with "Require:
+ * www.onvif.org/ver20/backchannel" is answered with an SDP that has the
+ * back channel as an audio track marked a=sendonly (the client sends), or
+ * 551 Option not supported. The track is set up and played like any
+ * other, with the Require header on each request, and the client sends
+ * RTP on its interleaved channel. vigil sends G.711 at 8 kHz, so it takes
+ * the first PCMU or PCMA format of that track. */
+
+#define RTSP_BACKCHANNEL "www.onvif.org/ver20/backchannel"
+
+typedef struct {
+    vg_acodec_t codec;              /* PCMA or PCMU */
+    int         pt;
+    unsigned    rate;               /* its RTP clock: 8000 */
+    char        control[800];       /* absolute URL to SETUP */
+    char        other[48];          /* no G.711 at 8 kHz: the first format it has */
+} rtsp_backchannel_t;
+
+/* The back channel of an SDP (against `base`): 0 with `bc`; 1 when it
+ * has one but not in G.711 at 8 kHz (bc->other says what); -1 none.
+ * Exposed for tests. */
+int rtsp_parse_backchannel(const char *sdp, const char *base, rtsp_backchannel_t *bc);
+
+/* Connect, DESCRIBE asking for the back channel, and (`setup`) SETUP it
+ * on interleaved channels 0-1 and PLAY. 0 with `bc` (and, set up, its
+ * channel in r->rtp_channel); 1 when the camera has none (r->err why);
+ * -1 with r->err, the connection closed. Without `setup` the connection
+ * is closed after the DESCRIBE either way. */
+int rtsp_open_backchannel(rtsp_t *r, int connect_ms, int setup, rtsp_backchannel_t *bc);
+
+/* One interleaved packet on `channel`. 0, or -1 with r->err. */
+int rtsp_send_interleaved(rtsp_t *r, int channel, const uint8_t *pkt, size_t len);
+
+/* Whether anything has come from the camera (an RTCP report, a reply):
+ * read and drop it without waiting. 0, or -1 when the connection has
+ * gone. */
+int rtsp_drain(rtsp_t *r);
 
 /* RTP channel from a Transport header's "interleaved=a-b" (a), or 0. */
 int rtsp_transport_channel(const char *transport);

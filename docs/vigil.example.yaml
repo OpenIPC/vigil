@@ -17,30 +17,112 @@ version: 1
 #   sub_url: Sub-stream URL. Used in multi-window views; the main URL is used
 #     full screen and for recording. Empty: derived for NETIP, otherwise the
 #     main stream everywhere.
+#   events: Camera events. Where its alarms (motion, people, vehicles, line
+#     crossing, video loss, tamper, alarm input) come from. auto: NETIP alarms
+#     for a netip:// camera, else ONVIF events when it has them; netip; onvif
+#     (a NETIP camera's too); majestic: as auto, and the licence plates of
+#     OpenIPC majestic's own analytics feed (http://host/api/v1/analytics; its
+#     format not confirmed yet); off. One of: auto, netip, onvif, majestic,
+#     off. Default auto.
+#   onvif_url: ONVIF address. Its ONVIF device service for the events and PTZ,
+#     http://host[:port]/onvif/device_service; the URL's user and password log
+#     in. Empty: found from its address.
+#   audio: Audio. The camera's sound (G.711, AAC or Opus, from its main
+#     stream): auto takes it when the camera sends some, for the recordings,
+#     the HDMI output and vigild's RTSP and NETIP servers; off leaves it out.
+#     A change reconnects the camera's main stream. One of: auto, off. Default
+#     auto.
+#   metadata: Analytics metadata. The camera's ONVIF analytics metadata (its
+#     RTSP stream's metadata track), for the licence plates it reads. auto:
+#     taken when the camera's stream offers it and its events are auto or
+#     onvif; on: whenever offered; off: never. A change that turns it on or
+#     off reconnects the camera's main stream. One of: auto, on, off. Default
+#     auto.
+#   ptz: PTZ. How the camera is moved (pan, tilt, zoom, focus, presets). auto:
+#     NETIP's PTZ control for a netip:// camera, ONVIF's PTZ service for the
+#     others when the camera has one; netip, onvif: that one (an RTSP camera's
+#     NETIP on port 34567 of its host); off: no PTZ for this camera. One of:
+#     auto, netip, onvif, off. Default auto.
+#   talk: Talk. Talking to the camera's speaker (two-way audio). auto: NETIP's
+#     talk for a netip:// camera, the RTSP audio back channel (ONVIF) for an
+#     rtsp:// one; netip, onvif: that one (an RTSP camera's NETIP on port
+#     34567 of its host); off: nobody talks to this camera. One of: auto,
+#     netip, onvif, off. Default auto.
+#   snapshot_url: Snapshot URL. Where the camera gives a JPEG over HTTP
+#     (http://host/cgi-bin/snapshot.cgi), for a camera with neither NETIP nor
+#     ONVIF; the URL's user and password log in. Empty: the camera's NETIP or
+#     ONVIF snapshot, else the recorder's own picture of it.
+#   snapshot_on_event: Snapshots on events. on: when the camera reports an
+#     event (motion, people, a line crossed, ...), snapshot.event_count
+#     pictures are taken and kept, named after it. One of: off, on. Default
+#     off.
+#   record_sub: Record sub-stream. on: its sub-stream is recorded too, beside
+#     the main stream, by the same schedule: for playback over slow links,
+#     four cameras at once, an H.264 copy of an H.265 camera, and a
+#     low-resolution copy kept longer (record.sub_share, quota[].sub_max_gb).
+#     One of: off, on. Default off.
+#   ai_push: AI pictures. A netip:// camera's AI detections with their
+#     pictures (the whole frame and the plate, the person or the face), asked
+#     for over its NETIP connection (OPIntelAnalysePushImg) and kept in the
+#     images share (record.images_pct). auto: licence plates and people, where
+#     the camera pushes them; plates; people; faces; all (plates, people,
+#     faces); off. A kind the camera refuses is asked again an hour later. One
+#     of: auto, plates, people, faces, all, off. Default auto.
 cameras:
   - url: "rtsp://admin@192.168.1.10/stream=0"
     name: Gate
     enabled: true
     sub_url: ""
+    events: auto
+    onvif_url: ""
+    audio: auto
+    metadata: auto
+    ptz: auto
+    talk: auto
+    snapshot_url: ""
+    snapshot_on_event: "off"
+    record_sub: "off"
+    ai_push: auto
   - url: "netip://admin:@192.168.1.11:34567/?ch=0&stream=main"
     name: Yard
     enabled: true
     sub_url: ""
+    events: auto
+    onvif_url: ""
+    audio: auto
+    metadata: auto
+    ptz: auto
+    talk: auto
+    snapshot_url: ""
+    snapshot_on_event: "off"
+    record_sub: "off"
+    ai_push: auto
   - url: "rtsp://192.168.1.12:554/live"
     name: Garage
     enabled: false
     sub_url: ""
+    events: auto
+    onvif_url: ""
+    audio: auto
+    metadata: auto
+    ptz: auto
+    talk: auto
+    snapshot_url: ""
+    snapshot_on_event: "off"
+    record_sub: "off"
+    ai_push: auto
 
 # Recording
 record:
-  # Recording directory: Where the streams are recorded, as received. Empty:
-  # no recording.
+  # Recording directory: Where the streams are recorded, as received: the pool
+  # of chunks and its index (docs/recording.md). Empty: no recording.
   path: /mnt/sda1/rec
-  # Segment length (s): A new file starts at the first keyframe after this
-  # many seconds. 10..3600, default 60.
+  # Segment length (s): Local inputs (a DVR board's own encoder) only,
+  # recorded as files of their own: a new file starts at the first keyframe
+  # after this many seconds. Cameras go into the pool. 10..3600, default 60.
   segment: 60
-  # Segments kept per camera: 0: all (the oldest recordings are deleted anyway
-  # when the disk runs low). 0..64, default 3.
+  # Segments kept per camera: Local inputs only. 0: all (the oldest recordings
+  # are deleted anyway when the disk runs low). 0..64, default 3.
   keep: 0
   # Record onto the root filesystem: Off: recording waits until a disk is
   # mounted where the path leads, and never writes to the root filesystem (on
@@ -52,6 +134,106 @@ record:
   # made them, make room; stop: recording stops (event "REC disk full") until
   # there is room again. One of: overwrite, stop. Default overwrite.
   on_full: overwrite
+  # Chunk size (MiB): The pool's files, all this size, each one camera's
+  # stream for a while (256 MiB: about 8 minutes at 4 Mbit/s). Set when the
+  # pool is made; a pool keeps its own. 4..1024, default 256.
+  chunk_mb: 256
+  # Pool size (MiB): The most the pool takes on the disk. 0: all of it but a
+  # reserve (2%, at least 1 GiB, less on small media). A pool grows to a
+  # larger value, never shrinks. 0..100000000, default 0.
+  pool_mb: 0
+  # Longest fragment (s): A fragment starts at every keyframe and at least
+  # this often. 1..10, default 4.
+  fragment_s: 4
+  # Flush interval (s): How often what was written is forced to the disk: at
+  # most this much is lost in a power cut. 0: 2 s on hard disks and shares, 5
+  # s on flash (fewer small writes). 0..60, default 0.
+  flush_s: 0
+  # Index save interval (s): How often the chunk table is saved whole (and at
+  # every chunk closed); the journal covers what came between. 30..3600,
+  # default 300.
+  index_save_s: 300
+  # Sub-streams' share (%): When the pool is full, the recorded sub-streams
+  # (cameras[].record_sub) keep up to this part of it and the main streams the
+  # rest; each gives up its own oldest video inside its part: a sub-stream at
+  # a fifth of the main stream's bitrate is kept as long as it given 17 %, 2.5
+  # times as long given 33 %, five times given 50 %. 0: no split, the oldest
+  # video goes first, whichever stream it is. 0..90, default 0.
+  sub_share: 0
+  # Pre-record (s): Motion-only hours: a recording starts this long before the
+  # event (from the last seconds kept in memory, whole GOPs: up to one GOP
+  # more). With many busy cameras the memory set aside for it (16 MiB)
+  # shortens it for the busiest. 0: from the event. 0..30, default 5.
+  pre_s: 5
+  # Post-record (s): Motion-only hours: a recording goes on this long after
+  # the camera's last detection ends; an alarm whose rule records keeps its
+  # own alarm_actions.record_post, and the longer of the two counts. Events
+  # closer than pre_s plus post_s are one recording. 0..3600, default 10.
+  post_s: 10
+  # Event images (% of the disk): The share of the recording disk kept for the
+  # pictures the cameras send with their AI detections (cameras[].ai_push),
+  # beside the recording directory (vigil-images); the oldest day goes when
+  # they take more. A pool made or grown leaves it free; an older pool is not
+  # made smaller, the share is then what is free beside it. 0: no pictures
+  # kept. 0..20, default 1.
+  images_pct: 1
+
+# Recording targets: The disks and shares recorded onto, each with a pool of
+# its own. None: record.path is the one target (named main). At most 8. Each
+# one:
+#   id: Name. The target's name in the status, the groups and the log (sata,
+#     usb1, nas). Required.
+#   disk: Disk. The disk, as what stays when devices are named anew (a USB
+#     stick found before the SATA disk makes the disk sdb): uuid:<its
+#     filesystem's UUID>, label:<its label>, or dev:sda1 (by the name, which
+#     does not stay). The pool goes into `dir` wherever it is mounted. Empty:
+#     `path`.
+#   dir: Directory on the disk. With a disk: the pool's directory under its
+#     mount point. Default rec.
+#   path: Directory. Without a disk: the pool's directory (a share's,
+#     /mnt/nas/rec; a fixed mount's).
+#   role: Role. record: its group's cameras record here; redundant: a second
+#     copy of its group's cameras (the group's targets all redundant);
+#     read-only: playback only (a disk from another recorder, an old pool).
+#     One of: record, redundant, read-only. Default record.
+#   group: Group. The disk group it belongs to (record_groups); empty: main.
+record_targets: []
+
+# Disk groups: Which cameras record into which targets: a group is one ring
+# over its targets. None: every camera into every target. At most 8. Each one:
+#   name: Group. The group's name, as record_targets[].group names it.
+#     Required.
+#   cameras: Cameras. The channels that record into this group ("1,3"), "all",
+#     or none. A camera in no group records into the first record target's
+#     group; in a redundant group, a camera is copied there as well.
+record_groups: []
+
+# Snapshots: Still pictures of the cameras: taken from the live view, the API,
+# and on camera events.
+snapshot:
+  # Snapshot directory: Where snapshots are kept; on a disk or a USB stick,
+  # never the flash. Empty: next to record.path (/mnt/sda1/rec:
+  # /mnt/sda1/snapshots).
+  path: ""
+  # Source: auto: the camera's own JPEG (NETIP, ONVIF, snapshot_url: full
+  # size), else the picture the recorder decodes for the screen; camera; nvr
+  # (only a channel on screen has one). One of: auto, camera, nvr. Default
+  # auto.
+  source: auto
+  # Space (MB): The oldest snapshots go when they take more. 0: no limit.
+  # 0..1000000, default 1024.
+  max_mb: 1024
+  # JPEG quality: Of the recorder's own pictures (a camera's JPEG is kept as
+  # it comes). 10..95, default 85.
+  quality: 85
+  # Pictures per event: Taken when a camera with snapshot_on_event reports an
+  # event. 1..10, default 3.
+  event_count: 3
+  # Interval (s): Between an event's pictures. 1..60, default 1.
+  event_interval: 1
+  # Mail them: An event's pictures go to smtp.to as attachments
+  # (smtp.enabled). Default false.
+  mail: false
 
 # Recording schedule: A week per camera; a camera without one records all the
 # time. Each day is 48 letters, one per half hour from 00:00: C continuous, M
@@ -69,29 +251,36 @@ schedule: []
 # Disk quota: Per camera; a camera without one is limited only by the disk. At
 # most 16. Each one:
 #   camera: Camera. CAMn: the camera's channel. 1..16, default 0.
-#   max_gb: Largest size (GB). The camera's oldest recordings are deleted
-#     beyond this. 0: no limit. 0..1000000, default 0.
+#   max_gb: Largest size (GB). The camera's oldest main-stream recordings are
+#     deleted beyond this. 0: no limit. 0..1000000, default 0.
 #   max_days: Kept at most (days). Recordings older than this are deleted. 0:
 #     no limit. 0..3650, default 0.
+#   sub_max_gb: Sub-stream: largest size (GB). The same for its recorded
+#     sub-stream (cameras[].record_sub); max_gb and max_days are the main
+#     stream's. 0: no limit. 0..1000000, default 0.
+#   sub_max_days: Sub-stream: kept at most (days). Its sub-stream's recordings
+#     older than this are deleted. 0: no limit. 0..3650, default 0.
 quota: []
 
-# Network storage
-nas:
-  # Network storage: A share mounted at /mnt/nas; record.path under /mnt/nas
-  # records onto it. none: not used. One of: none, cifs, nfs. Default none.
-  type: none
-  # Server: Host name or IPv4 address.
-  server: ""
-  # Share: SMB: the share's name (and a folder in it: share/dir). NFS: the
-  # exported path (/export/nvr).
-  share: ""
-  # User: SMB only; empty: guest.
-  user: ""
-  # Password: Shown as ***; sent back as *** it is kept. Sealed in this file
-  # (docs/security.md).
-  password: ""
-  # Mount options: Added to the mount's own (vers=2.1, ...).
-  options: ""
+# Network storage: SMB and NFS shares, each mounted at /mnt/nas/<name> and
+# mounted again when it drops. At most 8. Each one:
+#   name: Name. Mounted at /mnt/nas/<name>: a path under it records onto the
+#     share (/mnt/nas/<name>/rec). Required.
+#   type: Type. smb: SMB/CIFS (a Windows share, Samba); nfs: NFS. cifs is read
+#     as smb. One of: smb, nfs. Default smb.
+#   server: Server. Host name or IPv4 address.
+#   share: Share. SMB: the share's name (and a folder in it: share/dir). NFS:
+#     the exported path (/export/nvr).
+#   nfs_version: NFS version. NFS: 3 (vers=3,nolock), or 4: 4.2, else 4.1,
+#     else 4.0, the first the server takes. 3..4, default 4.
+#   user: User. SMB.
+#   password: Password. SMB. Shown as ***; sent back as *** it is kept. Sealed
+#     in this file (docs/security.md).
+#   guest: Guest. SMB: the guest login instead of the user and password.
+#     Default false.
+#   options: Mount options. Added to the mount's own (SMB vers=2.1; NFS vers=,
+#     ...).
+nas: []
 
 # Dynamic DNS
 ddns:
@@ -163,6 +352,133 @@ alarm:
   # 0..86400, default 60.
   interval: 60
 
+# Alarm rules: What happens when an alarm goes off: when it is armed (a week
+# of half hours, A armed) and its actions. An alarm without a rule is shown on
+# its tile and listed, nothing more. At most 64. Each one:
+#   source: Alarm. A camera's event (motion, human, face, vehicle,
+#     line_crossing, intrusion, video_loss, tamper, alarm_input, other,
+#     animal) or the recorder's own: camera_offline, disk_full, disk_error,
+#     no_disk, rec_failed, net_down (the Ethernet cable out), ip_conflict,
+#     login_lockout; plate: a camera read a licence plate of
+#     alarm_actions.plates. One of: motion, human, face, vehicle,
+#     line_crossing, intrusion, video_loss, tamper, alarm_input, other,
+#     animal, camera_offline, disk_full, disk_error, no_disk, rec_failed,
+#     net_down, ip_conflict, login_lockout, plate. Default motion.
+#   camera: Camera. CAMn the rule is for; 0: every camera (a camera's own rule
+#     comes first). The recorder's own alarms (all but the camera events and
+#     camera_offline) take 0. 0..16, default 0.
+#   enabled: Enabled. Off: this alarm does nothing (for this camera, when the
+#     rule is a camera's own). Default true.
+#   mon: Monday. Default AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.
+#   tue: Tuesday. Default AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.
+#   wed: Wednesday. Default AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.
+#   thu: Thursday. Default AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.
+#   fri: Friday. Default AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.
+#   sat: Saturday. Default AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.
+#   sun: Sunday. Default AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.
+#   latch: Until acknowledged. The alarm stays listed (and the buzzer on)
+#     after it ends, until somebody acknowledges it. Default false.
+#   cooldown: Cooldown (s). After the actions ran, a new start within this
+#     runs none (a flapping event does not spam); it is still listed.
+#     0..86400, default 30.
+#   popup: Show full screen. The camera full screen on the live view for
+#     alarm_actions.popup_secs, then the view before; not while a menu is
+#     open. Default false.
+#   toast: Message on screen. A line in the screen's notifications (the bell's
+#     list, Alarm > Live alarms). Default true.
+#   buzzer: Buzzer. The recorder's buzzer while the alarm lasts
+#     (alarm_actions.buzzer_*). Default false.
+#   record: Record. The camera records in the schedule's motion hours (M)
+#     while the alarm lasts and alarm_actions.record_post s after; hours that
+#     record anyway are not changed. Default false.
+#   record_cameras: Also record cameras. Other channels recorded the same way,
+#     separated by commas ("1,3").
+#   snapshot: Snapshot. A picture of the camera as the alarm starts
+#     (snapshot.*), named after it; the alarm's mail attaches it when it is
+#     taken by then. Default false.
+#   mail: Mail. A mail through smtp to alarm_actions.mail_to (else smtp.to):
+#     alarms that start together go in one mail, at most one every
+#     alarm_actions.mail_interval s. Default false.
+#   center: Alarm center. The alarm's start and stop POSTed as JSON to the
+#     alarm center (alarm.host). Default false.
+#   ptz_camera: PTZ camera. CAMn that goes to ptz_preset when the alarm
+#     starts; 0: none. 0..16, default 0.
+#   ptz_preset: PTZ preset. The preset's id (NETIP: 1..255; ONVIF: its token).
+alarm_rules:
+  - source: motion
+    camera: 0
+    enabled: true
+    mon: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    tue: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    wed: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    thu: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    fri: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    sat: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    sun: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    latch: false
+    cooldown: 30
+    popup: false
+    toast: true
+    buzzer: false
+    record: true
+    record_cameras: ""
+    snapshot: false
+    mail: false
+    center: false
+    ptz_camera: 0
+    ptz_preset: ""
+  - source: disk_error
+    camera: 0
+    enabled: true
+    mon: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    tue: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    wed: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    thu: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    fri: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    sat: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    sun: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    latch: true
+    cooldown: 30
+    popup: false
+    toast: true
+    buzzer: true
+    record: false
+    record_cameras: ""
+    snapshot: false
+    mail: true
+    center: false
+    ptz_camera: 0
+    ptz_preset: ""
+
+# Alarm actions: The settings the rules' actions share.
+alarm_actions:
+  # Full screen for (s): How long an alarm shows its camera full screen before
+  # the live view goes back. 3..600, default 10.
+  popup_secs: 10
+  # Buzzer GPIO: The GPIO the buzzer is on (/sys/class/gpio numbering). -1:
+  # the board's own, where vigil knows it (the SSR621Q NVR's, GPIO 34), else
+  # none. -1..1023, default -1.
+  buzzer_gpio: -1
+  # Buzzer active low: With buzzer_gpio: the buzzer sounds when the GPIO is
+  # low. Default false.
+  buzzer_active_low: false
+  # Buzzer at most (s): After the alarm started; 0: until it is acknowledged
+  # (or ends, unless latched). 0..3600, default 30.
+  buzzer_secs: 30
+  # Record after (s): Recording goes on this long after an alarm ends.
+  # 0..3600, default 30.
+  record_post: 30
+  # Mail alarms to: Addresses, separated by commas. Empty: smtp.to.
+  mail_to: ""
+  # A mail at most every (s): Alarms meanwhile wait and go in the next mail.
+  # 10..86400, default 60.
+  mail_interval: 60
+  # Listed plates: Licence plates that raise the alarm "plate" (Listed plate)
+  # when a camera reads one, separated by commas: "A123BC77, K777OO". Case,
+  # spaces and the Latin and Cyrillic look-alikes do not count; ? stands for
+  # any one character, * alone for every plate. Empty: none.
+  plates: ""
+
 # Time
 time:
   # Synchronise with NTP: Keep the clock from the servers in /etc/ntp.conf
@@ -199,6 +515,12 @@ display:
   # 1280x720@50, 1920x1080@60, 1920x1080@50, 1920x1080@30, 1024x768@60,
   # 1280x1024@60, 1440x900@60, 3840x2160@30. Default 1280x720@60.
   output: "1280x720@60"
+  # UI size (%): The on-screen menus, panels, buttons and text at this share
+  # of their full size: 100, 90, 80 or 70 (another number is taken as the
+  # nearest of them). Smaller leaves more of the screen to the video; the live
+  # view's tiles fill it at every size. The web interface keeps its own.
+  # 70..100, default 80.
+  ui_scale: 80
   # Video aspect: fit: each picture keeps its shape inside its tile or the
   # full screen, with black bars where the shapes differ; a sub-stream
   # (704x576, 352x288, ...) is shown at its main stream's shape. stretch: the
@@ -248,11 +570,10 @@ display:
   margin_left: 0
   # Right margin (%): As margin_top, at the right edge. 0..10, default 0.
   margin_right: 0
-  # Picture: HDMI and VGA: standard (as the display starts), bright (luma up,
-  # mid-tones lifted: gamma 0.8), soft (less contrast, colour and sharpening),
-  # vivid (more contrast and colour, gamma 1.1). Where the board has no such
-  # controls it is ignored. One of: standard, bright, soft, vivid. Default
-  # standard.
+  # Picture: HDMI and VGA: standard (as the display starts), bright (more
+  # contrast), soft (less contrast, colour and sharpening), vivid (more
+  # contrast and colour). Where the board has no such controls it is ignored.
+  # One of: standard, bright, soft, vivid. Default standard.
   picture: standard
   # HDMI volume: 0..100, the sound the HDMI output carries. Where the board
   # has no sound on HDMI (or nothing plays yet) it is kept for when there is.
@@ -263,8 +584,9 @@ display:
   # REC icon: REC in the status icons' corner of each tile while its channel
   # records. Default true.
   rec_icon: true
-  # Alarm icons: The events the camera reports (motion, human, face, vehicle)
-  # as icons in the status icons' corner, while they last. Default true.
+  # Alarm icons: The events the camera reports (motion, people, vehicles, line
+  # crossing, video loss, tamper, alarm input, ...) as icons in the status
+  # icons' corner, while they last. Default true.
   alarm_icons: true
   # Lines between tiles: A thin line around each tile of the live view. Off:
   # the pictures touch. Default true.
@@ -273,6 +595,20 @@ display:
   # camera reports an event (the alarm icons' events); none otherwise. Default
   # false.
   alert_frame: false
+
+# Live view: What the live view shows, saved by the on-screen UI a few seconds
+# after the user changes it (and when vigild stops), so that a restart comes
+# back to it. Through the API it applies at once.
+live:
+  # Layout: The live view's windows (1+7: one large, seven small). One with
+  # more windows than the board has channels shows the largest that fits. A
+  # camera full screen by a double click is not kept, the grid it came from
+  # is. One of: 1x1, 2x2, 1+7, 3x3, 4x4, 8x4, 8x8. Default 2x2.
+  layout: "2x2"
+  # Page: Which cameras the layout shows: 1 the first ones (CAM1.. for 2x2:
+  # CAM1-CAM4), 2 the next, ...; past the last page, the last. 1..64, default
+  # 1.
+  page: 1
 
 # HTTP API
 api:
@@ -296,21 +632,30 @@ api:
   # /etc/vigil.users.yaml.
   users: /etc/vigil.users.yaml
 
-# Zero channel
+# Web interface
 web:
-  # On: This screen, with its mouse and keyboard, in a browser at http://<this
-  # recorder>/ (docs/api.md, Zero channel). Only users whose group has the
-  # remote permission (admin) get in, and nobody until such an account has a
-  # password. Default true.
+  # On: The web interface at http://<this recorder>/ (docs/web.md): the live
+  # view and the settings, each user with what the group's permissions allow,
+  # and the zero channel, this screen with its mouse and keyboard in a browser
+  # (docs/api.md, Zero channel), for groups with the remote permission
+  # (admin). Nobody gets in until an account has a password. Default true.
   enabled: true
   # Listen on: IPv4 address and port of its web server, or just the port.
   # Empty: off. A change moves it at once (Network -> Ports); a port that is
   # taken is refused. Default 0.0.0.0:80.
   listen: "0.0.0.0:80"
-  # Pictures a second, at most: Fewer when nothing moves, the network or the
-  # browser is slower, or encoding would take more than half a CPU core.
-  # 1..30, default 15.
+  # Pictures a second, at most: The zero channel's. Fewer when nothing moves,
+  # the network or the browser is slower, or encoding would take more than
+  # half a CPU core. 1..30, default 15.
   fps: 15
+  # Browsers with live video, at most: Browser windows showing the live view
+  # at once; one more is told the recorder is busy. 0: no video in browsers
+  # (the zero channel still shows the screen). 0..8, default 4.
+  live_viewers: 4
+  # Camera streams to browsers, at most: Every browser's tiles together; each
+  # is the camera's stream as it comes (no re-encoding), a copy of it in
+  # memory per browser. A tile past the limit says so. 1..64, default 16.
+  live_streams: 16
 
 # NETIP server: The cameras over Xiongmai's NETIP (DVRIP), for XM's clients
 # (docs/api.md, NETIP server).
@@ -348,6 +693,26 @@ onvif_server:
   # /onvif/device_service (port 80 is the zero channel's). Discovery tells
   # clients which port it is. 1..65535, default 8899.
   port: 8899
+
+# Network: The interfaces themselves are set in /etc/network/interfaces.d
+# (Network -> Ethernet, Wi-Fi); these are vigild's own additions.
+network:
+  # VNIC: A camera added at a private address (10/8, 172.16/12, 192.168/16)
+  # that none of the recorder's addresses reaches gets an address in its /24
+  # on eth0: an automatic alias, the highest free one from .250 down (asked by
+  # ARP first). It goes again when no camera is left in that subnet. XM
+  # cameras come at 192.168.1.10. Default false.
+  vnic: false
+
+# IP aliases: More IPv4 addresses for an interface, beside its own (static or
+# DHCP): vigild adds them with ip addr, labelled <interface>:vg, and puts them
+# back when the interface loses them (a restart, a DHCP renewal). At most 16.
+# Each one:
+#   interface: Interface. Default eth0.
+#   address: Address. With its prefix: 192.168.1.250/24. Required.
+#   auto: Automatic. Added by VNIC for a camera's subnet; removed with the
+#     last camera there. Default false.
+ip_aliases: []
 
 # QoS: DSCP marking of vigild's packets, so that the network can prioritise
 # them.
@@ -391,3 +756,26 @@ rtsp_server:
   # Clients of one stream share its buffer (2 to 4 MiB for a main stream, less
   # for a sub-stream). 1..32, default 8.
   max_clients: 8
+
+# P2P: Camex networks this recorder joins (docs/p2p.md): a camex client each,
+# started again when it ends. Needs camex on the image. At most 8. Each one:
+#   name: Name. A label of yours (office, site-2); the API names the entry by
+#     it. Required.
+#   enabled: Enabled. Join the network: vigild runs a camex client for it, and
+#     starts it again when it ends. Default true.
+#   server: Server. The camex server: host name or IPv4 address. Required.
+#   port: Port. The server's port, UDP (or TCP with --transport=tcp in
+#     options). 1..65535, default 5800.
+#   network: Network name. The network's name is its key: whoever knows it can
+#     join. Shown as ***; sent back as *** it is kept. Sealed in this file
+#     (docs/security.md). Required.
+#   server_pubkey: Server key. The server's public_key (camex --genkey).
+#     Empty: the key the server gives first is kept and checked from then on.
+#   client_id: Client ID. This recorder's ID on the server; its tunnel address
+#     follows from it. Empty: the MAC of the default route's interface, as
+#     camex takes it.
+#   options: Options. More of camex's client options: --mtu=N,
+#     --transport=tcp, --keepalive=S, --server-timeout=S,
+#     --network-selector=WORD, --create-network, --web-port=N,
+#     --bind-dev=IFACE, --verbose.
+p2p: []

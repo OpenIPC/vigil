@@ -9,17 +9,21 @@
  * comes back, so a monitor that cannot show the new one gets its picture
  * back by itself. Only a kept mode is saved (display.output).
  *
- * Below it, where the board has them (ui_model_t.out_adj_caps): the
- * picture preset, the margins (overscan) and the HDMI volume, each put in
+ * Below it the UI's size (display.ui_scale: 100, 90, 80, 70 %), saved
+ * at once, the UI then made again at that size (ui_app_rescale) and this
+ * page opened again. Then, where the board has them (ui_model_t.out_adj_caps):
+ * the picture preset, the margins (overscan) and the volume (in the Output
+ * section: HDMI and the line out at once), each put in
  * force as it changes (a slider while it is dragged) and saved at once (a
  * slider when it is let go), without the page's Save.
  *
- * Clock, Camera names, Status icons, Video: drop-downs of display.* (and
- * the clock's format, ui.date_format and ui.time_format, which System ->
- * General also sets); the live view follows a save at once.
- *
- * Status icons and Tiles also have switches (display.rec_icon,
- * alarm_icons, tile_dividers, alert_frame): a row of a page may be either. */
+ * OSD: what the live view draws over the video, on one page that scrolls,
+ * a section each: Clock, Camera names, Status icons, Video, Tiles.
+ * Drop-downs of display.* (and the clock's format, ui.date_format and
+ * ui.time_format, which System -> General also sets) and switches
+ * (display.rec_icon, alarm_icons, tile_dividers, alert_frame); one Save
+ * for the page, one write per section changed (display, ui). The live
+ * view follows a save at once. */
 #define _DEFAULT_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
@@ -76,7 +80,7 @@ static void stored(const char *sec_key, const char *key, char *out, size_t cap)
 
 static int dd_sel(lv_obj_t *d) { return (int)lv_dropdown_get_selected(d); }
 
-static void adj_open(ui_set_t *s, lv_obj_t *pane);
+static void adj_open(ui_set_t *s, lv_obj_t *pane, lv_obj_t *out_sect);
 
 /* ---- Output --------------------------------------------------------------------------- */
 
@@ -192,6 +196,57 @@ static void keep_ask(void)
     keep_tick(NULL);
 }
 
+/* ---- Output: the UI's size (display.ui_scale: saved and in force at once) ------------ */
+
+static lv_obj_t *g_size_dd;             /* while the Output sub-page is open */
+
+static void size_deleted_cb(lv_event_t *e)
+{
+    if (g_size_dd == lv_event_get_target(e)) g_size_dd = NULL;
+}
+
+/* Back on this page after the UI was made again at the new size, on the
+ * same drop-down. */
+static void size_reopen(void)
+{
+    ui_display_open_at(UI_DISPLAY_OUTPUT);
+    if (g_size_dd && ui_keyboard_in_use()) lv_group_focus_obj(g_size_dd);
+}
+
+static void size_cb(lv_event_t *e)
+{
+    lv_obj_t *dd = lv_event_get_target(e);
+    int sel = dd_sel(dd);
+    if (sel < 0 || sel >= UI_SCALES || ui_scales[sel] == ui_scale_pct) return;
+    char v[8];
+    snprintf(v, sizeof v, "%d", ui_scales[sel]);
+    const char *k = "ui_scale", *vp = v;
+    if (save_fields("display", &k, &vp, 1) < 0) {
+        for (int i = 0; i < UI_SCALES; ++i)
+            if (ui_scales[i] == ui_scale_pct) lv_dropdown_set_selected(dd, (uint32_t)i);
+        return;
+    }
+    ui_app_rescale(size_reopen);
+}
+
+static void size_open(ui_set_t *s, lv_obj_t *pane)
+{
+    lv_obj_t *sect = ui_set_section(pane, "Menus");
+    lv_obj_t *box = ui_set_row(sect, "UI size",
+                               "The menus, panels, buttons and text on this screen; smaller leaves more of it "
+                               "to the video. In force at once. The web interface keeps its own size.");
+    char opts[UI_SCALES * 8] = "";
+    int sel = 0;
+    for (int i = 0; i < UI_SCALES; ++i) {
+        size_t l = strlen(opts);
+        snprintf(opts + l, sizeof opts - l, "%s%d %%", i ? "\n" : "", ui_scales[i]);
+        if (ui_scales[i] == ui_scale_pct) sel = i;
+    }
+    g_size_dd = ui_set_dropdown(s, box, opts, sel, 320);
+    lv_obj_add_event_cb(g_size_dd, size_cb, LV_EVENT_VALUE_CHANGED, NULL);
+    lv_obj_add_event_cb(g_size_dd, size_deleted_cb, LV_EVENT_DELETE, NULL);
+}
+
 static void *out_open(ui_set_t *s, lv_obj_t *pane)
 {
     const ui_model_t *m = ui_model();
@@ -225,7 +280,8 @@ static void *out_open(ui_set_t *s, lv_obj_t *pane)
         ui_set_note(pane, o->n ? "This board's output has one resolution." : "This board has no display output.",
                     UI_C(TEXT2));
     }
-    adj_open(s, pane);
+    size_open(s, pane);
+    adj_open(s, pane, sect);
     g_out = o;
     out_load(o);
     return o;
@@ -283,8 +339,8 @@ typedef struct {
     int       margin0[4];               /* as stored */
     lv_obj_t *picture;
     int       picture0;
-    lv_obj_t *volume, *volume_val, *mute;
-    int       volume0, mute0;
+    lv_obj_t *volume, *volume_val;      /* HDMI and the line out at once; 0 is silent */
+    int       volume0, mute0;           /* as stored (display.hdmi_mute: cleared by a change) */
 } adj_t;
 
 static adj_t *g_adj;                    /* while the Output sub-page is open */
@@ -321,10 +377,9 @@ static void adj_load(adj_t *a)
         char v[16];
         stored("display", "hdmi_mute", v, sizeof v);
         a->mute0 = !strcmp(v, "1");
-        lv_slider_set_value(a->volume, a->volume0, LV_ANIM_OFF);
-        adj_label(a->volume_val, a->volume0, "");
-        if (a->mute0) lv_obj_add_state(a->mute, LV_STATE_CHECKED);
-        else lv_obj_remove_state(a->mute, LV_STATE_CHECKED);
+        /* An old mute shows as 0, what is heard. */
+        lv_slider_set_value(a->volume, a->mute0 ? 0 : a->volume0, LV_ANIM_OFF);
+        adj_label(a->volume_val, a->mute0 ? 0 : a->volume0, "");
     }
 }
 
@@ -339,7 +394,7 @@ static void adj_preview_margins(const adj_t *a)
 static void adj_preview_volume(const adj_t *a)
 {
     if (ui_model()->out_volume)
-        ui_model()->out_volume(lv_slider_get_value(a->volume), lv_obj_has_state(a->mute, LV_STATE_CHECKED));
+        ui_model()->out_volume(lv_slider_get_value(a->volume), 0);
 }
 
 /* The stored values back in force and on the page (a save that failed). */
@@ -369,7 +424,7 @@ static void margins_save(adj_t *a)
 
 static void volume_save(adj_t *a)
 {
-    int v = lv_slider_get_value(a->volume), m = lv_obj_has_state(a->mute, LV_STATE_CHECKED);
+    int v = lv_slider_get_value(a->volume), m = 0;
     if (v == a->volume0 && m == a->mute0) return;
     char vb[8];
     snprintf(vb, sizeof vb, "%d", v);
@@ -450,19 +505,19 @@ static lv_obj_t *adj_slider(ui_set_t *s, lv_obj_t *box, int max, lv_obj_t **val,
     lv_obj_set_height(h, VG_SIZE_BUTTON);            /* centred on the row's label, as a drop-down is */
     lv_obj_t *sl = lv_slider_create(h);
     lv_slider_set_range(sl, 0, max);
-    lv_obj_set_width(sl, 300);
+    lv_obj_set_width(sl, UI_PX(300));
     lv_obj_set_style_margin_hor(sl, VG_SPACE_MD, 0);
     ui_focus_style(sl);
     lv_group_add_obj(ui_set_group(s), sl);
     *val = ui_label(h, "", VG_FONT_MD_LV, UI_C(TEXT));
-    lv_obj_set_width(*val, 64);
+    lv_obj_set_width(*val, UI_PX(64));
     lv_obj_add_event_cb(sl, cb, LV_EVENT_VALUE_CHANGED, NULL);
     lv_obj_add_event_cb(sl, cb, LV_EVENT_RELEASED, NULL);
     lv_obj_add_event_cb(sl, cb, LV_EVENT_PRESS_LOST, NULL);
     return sl;
 }
 
-static void adj_open(ui_set_t *s, lv_obj_t *pane)
+static void adj_open(ui_set_t *s, lv_obj_t *pane, lv_obj_t *out_sect)
 {
     const ui_model_t *m = ui_model();
     unsigned caps = m->out_adj_caps ? m->out_adj_caps() : 0;
@@ -474,7 +529,7 @@ static void adj_open(ui_set_t *s, lv_obj_t *pane)
         lv_obj_t *sect = first = ui_set_section(pane, "Picture");
         lv_obj_t *box = ui_set_row(sect, "Preset",
                                    "HDMI and VGA, at once. Standard: as the display starts. Bright: brighter, "
-                                   "the mid-tones lifted. Soft: less contrast, colour and sharpening. Vivid: "
+                                   "more contrast. Soft: less contrast, colour and sharpening. Vivid: "
                                    "stronger colour and contrast.");
         a->picture = ui_set_dropdown(s, box, "Standard\nBright\nSoft\nVivid", 0, 320);
         lv_obj_add_event_cb(a->picture, picture_cb, LV_EVENT_VALUE_CHANGED, NULL);
@@ -495,22 +550,17 @@ static void adj_open(ui_set_t *s, lv_obj_t *pane)
         lv_obj_add_event_cb(reset, margins_reset_cb, LV_EVENT_CLICKED, NULL);
     }
     if (caps & UI_OUT_AUDIO) {
-        lv_obj_t *sect = ui_set_section(pane, "Sound (HDMI)");
-        if (!first) first = sect;
-        lv_obj_t *box = ui_set_row(sect, "Volume", NULL);
+        /* In the Output section: HDMI and the line out play together. */
+        if (!first) first = out_sect;
+        lv_obj_t *box = ui_set_row(out_sect, "Volume", NULL);
         a->volume = adj_slider(s, box, 100, &a->volume_val, volume_cb);
-        box = ui_set_row(sect, "Mute", NULL);
-        a->mute = ui_set_switch(s, box, 0);
-        lv_obj_add_event_cb(a->mute, volume_cb, LV_EVENT_VALUE_CHANGED, NULL);
-        ui_set_note(sect, "Nothing plays on HDMI yet: the cameras' sound is not decoded. The volume is "
-                          "set on the output and kept for when it does.", UI_C(TEXT2));
     }
     g_adj = a;
     lv_obj_add_event_cb(first, adj_deleted_cb, LV_EVENT_DELETE, a);
     adj_load(a);
 }
 
-/* ---- Clock, Camera names, Status icons: drop-downs of display.* and ui.* ------------- */
+/* ---- OSD: drop-downs and switches of display.* (and ui.*'s clock format) ---------- */
 
 typedef struct {
     const char        *sec, *key;
@@ -521,10 +571,10 @@ typedef struct {
     int                sw;              /* a switch of a boolean: values k_bool, no names */
 } drow_t;
 
-#define DROWS_MAX 6
+#define DROWS_MAX 16
 
 typedef struct {
-    const drow_t *rows;
+    const drow_t *rows[DROWS_MAX];      /* k_osd's, in the page's order */
     int           n;
     lv_obj_t     *dd[DROWS_MAX];        /* a drop-down, or a switch (drow_t.sw) */
     int           sel0[DROWS_MAX];      /* what is stored */
@@ -535,13 +585,13 @@ static const char *const k_bool[] = { "0", "1" };
 
 static int row_sel(const dpage_t *d, int i)
 {
-    if (d->rows[i].sw) return lv_obj_has_state(d->dd[i], LV_STATE_CHECKED);
+    if (d->rows[i]->sw) return lv_obj_has_state(d->dd[i], LV_STATE_CHECKED);
     return dd_sel(d->dd[i]);
 }
 
 static void row_set(dpage_t *d, int i, int sel)
 {
-    if (!d->rows[i].sw) lv_dropdown_set_selected(d->dd[i], (uint32_t)sel);
+    if (!d->rows[i]->sw) lv_dropdown_set_selected(d->dd[i], (uint32_t)sel);
     else if (sel) lv_obj_add_state(d->dd[i], LV_STATE_CHECKED);
     else lv_obj_remove_state(d->dd[i], LV_STATE_CHECKED);
 }
@@ -579,7 +629,8 @@ static const drow_t k_name_rows[] = {
 static const drow_t k_icon_rows[] = {
     { "display", "rec_icon", "REC", "While the channel records.", k_bool, NULL, 2, 1 },
     { "display", "alarm_icons", "Alarms",
-      "The events the camera reports (motion, human, face, vehicle), while they last.", k_bool, NULL, 2, 1 },
+      "The events the camera reports (motion, people, vehicles, line crossing, video loss, tamper, alarm "
+      "input, ...), while they last.", k_bool, NULL, 2, 1 },
     { "display", "icons_position", "Position",
       "The corner of each tile with REC and the camera's events; in the names' corner they go just above "
       "the name (below it at the top).",
@@ -606,38 +657,60 @@ static const drow_t k_tile_rows[] = {
       "otherwise.", k_bool, NULL, 2, 1 },
 };
 
+#define N(a) (int)(sizeof(a) / sizeof((a)[0]))
+
+/* OSD: every setting of what is drawn over the video on one page, a
+ * section each, saved together. */
+typedef struct {
+    const char   *title;
+    const drow_t *rows;
+    int           n;
+} dgroup_t;
+
+static const dgroup_t k_osd[] = {
+    { "Clock", k_clock_rows, N(k_clock_rows) },
+    { "Camera names", k_name_rows, N(k_name_rows) },
+    { "Status icons", k_icon_rows, N(k_icon_rows) },
+    { "Video", k_video_rows, N(k_video_rows) },
+    { "Tiles", k_tile_rows, N(k_tile_rows) },
+};
+_Static_assert(N(k_clock_rows) + N(k_name_rows) + N(k_icon_rows) + N(k_video_rows) + N(k_tile_rows) <= DROWS_MAX,
+               "the OSD page's rows fit dpage_t");
+
 static void dpage_load(dpage_t *d)
 {
     for (int i = 0; i < d->n; ++i) {
         char v[32];
-        stored(d->rows[i].sec, d->rows[i].key, v, sizeof v);
+        stored(d->rows[i]->sec, d->rows[i]->key, v, sizeof v);
         d->sel0[i] = 0;
-        for (int k = 0; k < d->rows[i].n; ++k)
-            if (!strcmp(d->rows[i].values[k], v)) d->sel0[i] = k;
+        for (int k = 0; k < d->rows[i]->n; ++k)
+            if (!strcmp(d->rows[i]->values[k], v)) d->sel0[i] = k;
         row_set(d, i, d->sel0[i]);
     }
 }
 
-static void *dpage_open(ui_set_t *s, lv_obj_t *pane, const char *title, const drow_t *rows, int n)
+static void *osd_open(ui_set_t *s, lv_obj_t *pane)
 {
     dpage_t *d = calloc(1, sizeof *d);
     if (!d) return NULL;
-    d->rows = rows;
-    d->n = n < DROWS_MAX ? n : DROWS_MAX;
-    lv_obj_t *sect = ui_set_section(pane, title);
-    for (int i = 0; i < d->n; ++i) {
-        if (i && strcmp(rows[i].sec, rows[i - 1].sec)) sect = ui_set_section(pane, "Format");
-        lv_obj_t *box = ui_set_row(sect, rows[i].label, rows[i].help);
-        if (rows[i].sw) {
-            d->dd[i] = ui_set_switch(s, box, 0);
-            continue;
+    for (int g = 0; g < N(k_osd); ++g) {
+        lv_obj_t *sect = ui_set_section(pane, k_osd[g].title);
+        for (int r = 0; r < k_osd[g].n && d->n < DROWS_MAX; ++r) {
+            const drow_t *row = &k_osd[g].rows[r];
+            int i = d->n++;
+            d->rows[i] = row;
+            lv_obj_t *box = ui_set_row(sect, row->label, row->help);
+            if (row->sw) {
+                d->dd[i] = ui_set_switch(s, box, 0);
+                continue;
+            }
+            char opts[256] = "";
+            for (int k = 0; k < row->n; ++k) {
+                size_t l = strlen(opts);
+                snprintf(opts + l, sizeof opts - l, "%s%s", k ? "\n" : "", row->names[k]);
+            }
+            d->dd[i] = ui_set_dropdown(s, box, opts, 0, 320);
         }
-        char opts[256] = "";
-        for (int k = 0; k < rows[i].n; ++k) {
-            size_t l = strlen(opts);
-            snprintf(opts + l, sizeof opts - l, "%s%s", k ? "\n" : "", rows[i].names[k]);
-        }
-        d->dd[i] = ui_set_dropdown(s, box, opts, 0, 320);
     }
     dpage_load(d);
     return d;
@@ -651,23 +724,33 @@ static int dpage_dirty(void *st)
     return 0;
 }
 
-/* Each section the page shows, on its own: the display's rows, then the
- * formats. */
+/* One write per settings section the page shows (display, then ui for
+ * the clock's format), each only when one of its rows changed. */
 static int dpage_save(void *st)
 {
     dpage_t *d = st;
     if (!d) return 0;
     int failed = 0;
     for (int i = 0; i < d->n; ++i) {
-        if (i && !strcmp(d->rows[i].sec, d->rows[i - 1].sec)) continue;
+        int first = 1;
+        for (int j = 0; j < i; ++j)
+            if (!strcmp(d->rows[j]->sec, d->rows[i]->sec)) first = 0;
+        if (!first) continue;
         const char *keys[DROWS_MAX], *vals[DROWS_MAX];
         int k = 0, changed = 0;
-        for (int j = i; j < d->n && !strcmp(d->rows[j].sec, d->rows[i].sec); ++j) {
-            keys[k] = d->rows[j].key;
-            vals[k++] = d->rows[j].values[row_sel(d, j)];
+        for (int j = i; j < d->n; ++j) {
+            if (strcmp(d->rows[j]->sec, d->rows[i]->sec)) continue;
+            keys[k] = d->rows[j]->key;
+            vals[k++] = d->rows[j]->values[row_sel(d, j)];
             changed |= row_sel(d, j) != d->sel0[j];
         }
-        if (changed && save_fields(d->rows[i].sec, keys, vals, k) < 0) failed = 1;
+        if (!changed) continue;
+        if (save_fields(d->rows[i]->sec, keys, vals, k) < 0) {
+            failed = 1;
+            continue;
+        }
+        for (int j = i; j < d->n; ++j)         /* saved: no longer a change, whatever the others do */
+            if (!strcmp(d->rows[j]->sec, d->rows[i]->sec)) d->sel0[j] = row_sel(d, j);
     }
     if (failed) return -1;
     ui_toast(UI_TOAST_OK, "%s", TR(S_SAVED));
@@ -682,35 +765,9 @@ static void dpage_cancel(void *st)
 
 static void dpage_close(void *st) { free(st); }
 
-#define N(a) (int)(sizeof(a) / sizeof((a)[0]))
-static void *clock_open(ui_set_t *s, lv_obj_t *pane)
-{
-    return dpage_open(s, pane, "Clock on the live view", k_clock_rows, N(k_clock_rows));
-}
-static void *names_open(ui_set_t *s, lv_obj_t *pane)
-{
-    return dpage_open(s, pane, "Camera names on the tiles", k_name_rows, N(k_name_rows));
-}
-static void *icons_open(ui_set_t *s, lv_obj_t *pane)
-{
-    return dpage_open(s, pane, "Status icons on the tiles", k_icon_rows, N(k_icon_rows));
-}
-static void *video_open(ui_set_t *s, lv_obj_t *pane)
-{
-    return dpage_open(s, pane, "Camera pictures", k_video_rows, N(k_video_rows));
-}
-static void *tiles_open(ui_set_t *s, lv_obj_t *pane)
-{
-    return dpage_open(s, pane, "The live view's tiles", k_tile_rows, N(k_tile_rows));
-}
-
 static const ui_set_item_t g_items[] = {
     { "Output", &ui_icon_nav_output, out_open, out_dirty, out_save, out_cancel, out_close },
-    { "Clock", &ui_icon_nav_clock, clock_open, dpage_dirty, dpage_save, dpage_cancel, dpage_close },
-    { "Camera names", &ui_icon_nav_names, names_open, dpage_dirty, dpage_save, dpage_cancel, dpage_close },
-    { "Status icons", &ui_icon_nav_icons, icons_open, dpage_dirty, dpage_save, dpage_cancel, dpage_close },
-    { "Video", &ui_icon_nav_aspect, video_open, dpage_dirty, dpage_save, dpage_cancel, dpage_close },
-    { "Tiles", &ui_icon_nav_tiles, tiles_open, dpage_dirty, dpage_save, dpage_cancel, dpage_close },
+    { "OSD", &ui_icon_nav_osd, osd_open, dpage_dirty, dpage_save, dpage_cancel, dpage_close },
 };
 
 void ui_display_open(void) { ui_display_open_at(UI_DISPLAY_OUTPUT); }

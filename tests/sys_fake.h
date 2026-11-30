@@ -32,7 +32,8 @@ extern char   fake_mounted[512];
 extern char   fake_umounted[256];
 extern int    fake_mount_errno;     /* nonzero: mount() fails with it */
 extern int    fake_umount_errno;
-extern int    fake_mount_errno_once; /* the next mount() only fails with it */
+extern int    fake_mount_errno_once; /* the next mount() only fails with it ... */
+extern int    fake_mount_fail_n;     /* ... or the next n, when set */
 extern char   fake_klog[4096];        /* what the kernel log holds (ops->klog) */
 /* What the last run of each program got on stdin (one buffer, the last). */
 extern char   fake_stdin[8192];
@@ -55,6 +56,19 @@ void  fake_clear_log(void);
  * fake_snap: what the program found there. */
 void  fake_snapshot(const char *prog, const char *path);
 extern char fake_snap[4096];
+/* `prog` answered by `fn` (its argv, an output buffer): the status it
+ * returns, until replaced or cleared with NULL. Before fake_answer's. */
+typedef int (*fake_fn)(const char *const *argv, char *out, size_t cap);
+void  fake_handler(const char *prog, fake_fn fn);
+/* A fake ip and arping (fake_handler): the interfaces' addresses, which
+ * ip -4 addr show lists and ip addr add / del change, and the addresses
+ * arping -D finds in use. fake_net_on installs it (fake_init clears it). */
+void  fake_net_on(void);
+void  fake_net_addr(const char *ifname, const char *cidr, const char *label);    /* NULL: the interface's */
+void  fake_net_flush(const char *ifname);       /* every address gone (ifdown, a DHCP deconfig) */
+int   fake_net_has(const char *ifname, const char *cidr);   /* 1, with that label: 2 */
+void  fake_net_taken(const char *addr);         /* another device answers ARP for it */
+int   fake_net_count(const char *ifname);
 /* An IPv4 address for fake interface `ifname` (ops->ifaddr). */
 void  fake_ifaddr(const char *ifname, const char *addr, const char *mask);
 

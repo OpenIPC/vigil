@@ -46,6 +46,8 @@ enum {
     NETIP_ABILITY_GET = 1360,
     NETIP_MONITOR = 1410, NETIP_MONITOR_DATA = 1412, NETIP_MONITOR_CLAIM = 1413,
     NETIP_TIME_QUERY = 1452,
+    NETIP_ALARM_SET = 1500, NETIP_ALARM_INFO = 1504,
+    NETIP_AI_SUB = 2060,                /* OPIntelAnalysePushImg (ai_push.h); answered 2061 */
 };
 
 typedef struct {
@@ -59,6 +61,10 @@ typedef struct {
 void netip_hdr_put(uint8_t out[NETIP_HDR_LEN], const netip_hdr_t *h);
 /* 0, or -1 when it does not start with 0xFF. */
 int  netip_hdr_get(const uint8_t in[NETIP_HDR_LEN], netip_hdr_t *h);
+/* Whether a body of `len` bytes (the header's, the peer's word) still
+ * fits after the `have` bytes already taken, `max` in all. Not have +
+ * len <= max: with a 32-bit size_t a length near 4 GiB wraps that sum. */
+int  netip_len_fits(size_t have, uint32_t len, size_t max);
 
 /* The frame header for an access unit of `len` bytes: an I-frame (`key`)
  * says the codec, the picture's size and fps and the time `t` (local),
@@ -76,5 +82,39 @@ int netip_session_parse(const char *s, uint32_t *v);
 
 /* OPMonitor's StreamType: "Main" 0, "Extra1"/"Extra"/"Sub" 1, -1 other. */
 int netip_stream_type(const char *s);
+
+/* ---- alarms -------------------------------------------------------------
+ *
+ * A client that sends AlarmSet (msgid 1500, {"Name": "", "SessionID": ...};
+ * python-dvr's alarmStart) on a logged-in connection is answered 1501
+ * {"Ret": 100} and from then on pushed AlarmInfo messages (msgid 1504) on
+ * that connection, one per change:
+ *   {"Name": "AlarmInfo", "SessionID": "0x...", "AlarmInfo": {"Channel": 0,
+ *    "Event": "VideoMotion", "StartTime": "2026-11-28 10:00:00",
+ *    "Status": "Start"}}
+ * "Stop" when it ends. Events seen from XM firmwares and OpenIPC majestic:
+ * VideoMotion, VideoLoss, VideoBlind, LocalAlarm, NetAlarm, VideoAnalyze,
+ * HumanDetect, appEventHumanDetectAlarm, FaceDetect, CarShapeDetect,
+ * PlateDetect (a licence plate read: a vehicle; its text and pictures
+ * come with the AI push, ai_push.h), and
+ * the device's own (StorageNotExist, StorageFailure, StorageLowSpace,
+ * NetAbort, NetIPConflict). Some firmwares push only to an alarm server
+ * set in their configuration; they answer AlarmSet and send nothing. */
+
+typedef struct {
+    int      channel;               /* the device's channel, 0-based; -1 not said */
+    char     event[32];             /* its name, cut to fit */
+    unsigned type;                  /* CH_EV_* (CH_EV_OTHER for one vigil does not know) */
+    int      what;                  /* CAM_EV_START, CAM_EV_STOP, CAM_EV_PULSE (no Status) */
+    int      known;                 /* the name was recognised */
+} netip_alarm_t;
+
+/* An AlarmInfo message's body (JSON, with or without the trailing
+ * "\n\0"). 0, or -1 when it holds no AlarmInfo with an Event. */
+int netip_alarm_parse(const char *body, size_t len, netip_alarm_t *a);
+
+/* The CH_EV_* type of an AlarmInfo Event; 0 if the name says nothing vigil
+ * knows (it is then CH_EV_OTHER). */
+unsigned netip_alarm_type(const char *event);
 
 #endif /* NETIP_PROTO_H */

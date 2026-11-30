@@ -53,6 +53,13 @@ typedef struct {
      * it; length or -1. Some refusals (a mount's EINVAL) say why only
      * there. */
     int (*klog)(char *buf, size_t cap);
+    /* Start argv[0] (looked up as for run) in a session of its own, with
+     * stdin from /dev/null and stdout and stderr appended to `log` (made
+     * 0600, emptied first; under the root), and return at once: its pid,
+     * or -1 (errno). For what must outlive vigild (sysupgrade stops it)
+     * or be watched while it runs (a download); the caller reaps it
+     * (waitpid) or leaves that to init. */
+    pid_t (*spawn)(const char *const *argv, const char *log);
 } sys_ops_t;
 
 /* Replace the actions; NULL members (or a NULL ops) are the real ones. */
@@ -71,6 +78,11 @@ char *sys_path(char *buf, size_t cap, const char *path);
  * sys_set_managed(1) said so. */
 int  sys_managed(void);
 void sys_set_managed(int on);
+
+/* A test root with the real commands (VIGIL_SYS_ROOT: the files are
+ * fake, the programs run are the host's): what would change the host's
+ * own interfaces is left alone then. */
+int sys_fake_files_only(void);
 
 /* Shorthands for sys_ops()->run with a NULL-terminated argument list. */
 int sys_run(char *out, size_t cap, int timeout_s, const char *prog, ...);

@@ -7,7 +7,7 @@ encrypted with AES-256-GCM under one key that lives in a file of its own.
 | What | File | Kept as |
 |---|---|---|
 | The cameras' passwords (in `cameras[].url` and `sub_url`) | `/etc/vigil.yaml` | sealed, inside the URL: `rtsp://admin:enc:v1:…@10.0.0.2/stream` |
-| `smtp.password`, `ddns.password`, `nas.password` | `/etc/vigil.yaml` | sealed: `password: "enc:v1:…"` |
+| `smtp.password`, `ddns.password`, `nas[].password`, `p2p[].network` (a Camex network's name is its key) | `/etc/vigil.yaml` | sealed: `password: "enc:v1:…"`, `network: "enc:v1:…"` |
 | vigil's users' passwords | `/etc/vigil.users.yaml` (`api.users`) | a `crypt(3)` hash (`password`) **and** sealed (`password_enc`) |
 | The system account's (`root`) password | `/etc/shadow` (`api.shadow`), and `/etc/vigil.users.yaml` | a `crypt(3)` hash in the shadow file; sealed in the users file's `system` section |
 | The key | `/etc/vigil.key` (beside the configuration file: `dirname(-f)/vigil.key`) | 64 hex digits, mode 0600 |
@@ -19,9 +19,9 @@ in vigil's files: they are written where the firmware keeps them
 
 ## The key
 
-`vigil.key` is 32 random bytes from `/dev/urandom`, written the first time
-vigild starts (or seals a password before that: `vigild -w`),
-mode 0600, never replaced. One found readable by others (copied back
+`vigil.key` is 32 random bytes from the kernel (`getrandom`), written the
+first time a password is sealed (a password set, a login whose password is
+kept for RTSP, ONVIF and NETIP, `vigild -w`), mode 0600, never replaced. One found readable by others (copied back
 with `cp`, restored from an archive) is made 0600 again when vigild owns
 it, and logged otherwise. A key file that is there but unusable (not 64
 hex digits) is left alone and logged; nothing new can be sealed until it is
@@ -35,17 +35,55 @@ into another field, another user or another camera's place does not open
 there. The cipher is mbedTLS's (`libmbedcrypto`, already on OpenIPC
 images); `src/core/secret.c`.
 
+### Random numbers just after power-on
+
+Until the kernel's random pool is initialised (on a board without a
+hardware generator, the first seconds to minutes after power-on) the
+bytes `/dev/urandom` gives may be predictable, and Linux logs
+`random: vigild: uninitialized urandom read`. vigild never takes those
+for anything that has to stay secret (`src/core/vg_random.c`):
+
+- **The key, the nonces and salts of sealing and of exports** wait for the
+  pool. vigild's start does not: the key is made at the first sealing, not
+  at start-up. A save that seals (a password set on the screen, through the
+  API or the web page) waits up to 5 s for the pool and is otherwise
+  refused with "no random numbers yet (the system has just started): try
+  again in a moment"; nothing is sealed with weaker bytes. Passwords found
+  in the clear in `vigil.yaml` at start-up are sealed as soon as the pool
+  is ready, by a thread that waits for it; a login's password kept for
+  RTSP, ONVIF and NETIP, and an older users file's, at a later login or
+  start.
+- **Session tokens and ids, and the nonces a server checks** (the web
+  page's session, NETIP session ids, the RTSP server's and ONVIF's Digest
+  nonces) never wait: until the pool is ready a login is refused and asked
+  to come back (`503` with `Retry-After: 5` from the web page, RTSP and
+  ONVIF; NETIP's login answer `101`, after which XM clients log in again).
+- **Values that only have to differ** (message ids, RTP SSRCs, the RTSP
+  server's session ids, which only that connection's requests name, the
+  nonces vigild sends cameras as a client, the API's login cache key) take
+  the kernel's bytes when it has them and a mix of the clocks before that.
+
+On a kernel or C library without `getrandom` (before Linux 3.17), the
+pool counts as ready once `/dev/random` is readable, and the bytes come
+from `/dev/urandom`.
+
 ## What it protects, and what it does not
 
 **Protected:** a copy of the configuration or the users file on its own.
-Backups, configuration exports, files attached to a support request or
+Backups, files attached to a support request or
 pasted into a forum, a file left on a USB stick, the `.bad` copy of an
 invalid file: without `vigil.key` none of them gives a password away.
 **Keep the key out of backups** — copy `vigil.yaml` and
 `vigil.users.yaml`, not `vigil.key` — or the backup carries everything.
+vigil's own export never contains the key (below).
 The HTTP API never returns a password, a hash or a sealed value
 (`"***"` for a set password, `"password_set": true` for users); passwords
 never appear in vigild's log.
+
+A Camex network's name reaches its camex client on the command line, the
+only way camex takes it; camex overwrites it there with `x` as it starts.
+In that moment `ps` could read it, but on the recorder every process is
+root's, who can read `vigil.key` anyway ([p2p.md](p2p.md#the-network-name)).
 
 **Not protected:** anyone with root on the board, or a dump of its flash.
 The SoCs vigil runs on have no secure key storage, so the key sits on the
@@ -58,7 +96,7 @@ board's owner.
 Two weaker spots remain by design: an XM client logs in with an
 8-character hash of the password that is as good as the password on this
 board's NETIP server, and HTTP Basic (the API, ONVIF's `PasswordText`) and
-the zero channel's login form send the password itself; all of them cross
+the web interface's login form send the password itself; all of them cross
 the network unencrypted (vigild's web servers have no TLS yet). Use them on
 a trusted network.
 
@@ -123,5 +161,46 @@ through any number of saves of other settings, so putting the old key back
 its old value. Set the cameras' and services' passwords again; users and `root`
 need only log in once to the API, the web page or the screen (their
 `crypt(3)` hashes are not sealed), or have their passwords set again.
-Moving a recorder's whole configuration to a new board means moving
-`vigil.key` with it.
+Moving a recorder's whole configuration to a new board is what the
+configuration export is for (below); copying the files by hand means
+moving `vigil.key` with them.
+
+## Configuration export
+
+Operation → Configuration and `POST /api/v1/system/config/export`
+([management.md](management.md#configuration-export-import-factory-reset))
+make one file of the configuration. It never holds `vigil.key`, a
+password in the clear or a `crypt(3)` hash:
+
+- **With a password** (the default): the user types one (at least 4
+  characters). vigild derives a key from it with **PBKDF2-HMAC-SHA256**
+  (mbedTLS; Argon2 is not in mbedTLS), a random 16-byte salt and as many
+  iterations as take about one second on the recorder (measured at
+  export, at least 100 000; the manifest records them, and an import
+  accepts 1 000 to 10 000 000). Every password is opened with `vigil.key`
+  and sealed with that key: `enc:p1:` and the base64 of a 12-byte nonce,
+  the ciphertext and the 16-byte tag, AES-256-GCM, the field's path as
+  additional data (the same paths as above, `system:wifi.password` for the
+  Wi-Fi passphrase). The manifest has `check`, the text `vigil-config`
+  sealed for `export:check`, which tells a wrong password at once, and
+  `files_sealed`, the files' SHA-256 sealed for `export:files`, so a file
+  changed since (and its checksum with it) is refused as changed, not
+  read. `enc:p1:` values are never opened with `vigil.key`: an export's
+  `vigil.yaml` copied to `/etc` by hand does not pass for the board's own.
+- **Without a password**: the passwords are left out; the import says
+  which must be entered again. The files' SHA-256 still catch a damaged
+  file, but nothing stops an edited one: keep it as you would the
+  settings themselves.
+
+On import every password is opened with the export's key and sealed with
+**this board's** `vigil.key`; users get new `crypt(3)` hashes from their
+passwords, root's goes to `/etc/shadow` through the same path as setting
+it on the Account page. A recorder with another key takes an export as
+well as the one that made it.
+
+The export's protection is the password's: PBKDF2 slows guessing to about
+a guess a second on the recorder, much faster on a PC's or a GPU's. Use
+one that is not guessable, and keep it apart from the file.
+
+A reset of vigil's settings makes a new `vigil.key`: whatever was sealed
+with the old one is gone with the settings.

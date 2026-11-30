@@ -1,0 +1,376 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* detect_netip.c — a camera's detection over Xiongmai NETIP (detect.h):
+ * its configuration, read with ConfigGet (1042) and written back whole
+ * with ConfigSet (1040) on a connection of its own (netip_ctl.h).
+ *
+ *   SystemFunction (1360)       AlarmFunction: MotionDetect,
+ *                               HumanDection / HumanPedDetection,
+ *                               PEAInHumanPed (lines and areas for people)
+ *   Detect.MotionDetect         [{"Enable": true, "Level": 1..6,
+ *                                 "Region": ["0x003FFFFF", ... a row each],
+ *                                 "EventHandler": {...}}, ... a channel each]
+ *   Detect.HumanDetection       [{"Enable", "Sensitivity": 1..3,
+ *                                 "PedRule": [{"Enable", "RuleType": 0 line,
+ *                                   1 area, "RuleLine": {"AlarmDirect",
+ *                                   "Pts": {"StartX", "StartY", "StopX",
+ *                                   "StopY"}}, "RuleRegion": {"AlarmDirect",
+ *                                   "PtsNum", "Pts": [{"X", "Y"}, ...]}}, ...]}]
+ *   Detect.FaceDetection        [{"Enable", ...}]
+ *   Detect.CarShapeDetection    [{"Enable", ...}]
+ *
+ * Sources: Xiongmai's "configuration exchange format" V2.0 (1.15
+ * MotionDetect: Level 1..6, Region a 32-bit integer per row, a bit per
+ * block; 8.1 SystemFunction), OpenIPC python-dvr (get_info/set_info,
+ * the Detect path, SystemFunction's AlarmFunction as cameras answer it),
+ * and an XM IPC as measured: Region has 18 rows of which 22 columns are
+ * honoured (0xFFFFFFFF reads back 0x003FFFFF), the 22 x 18 cells its
+ * ONVIF CellLayout has. Which bit is the leftmost block, HumanDetection's
+ * Sensitivity range, PedRule's coordinate range (0..8191, as OSD
+ * positions are) and AlarmDirect's values (0 both ways, 1 start to stop,
+ * 2 back) are what XM configuration dumps show; not measured on a camera.
+ *
+ * Every object is written back as it was read with only vigil's fields
+ * changed (EventHandler, TimeSection and the rest untouched): a sparse
+ * write is merged by some firmwares and taken as the whole by others.
+ */
+#define _DEFAULT_SOURCE
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "cJSON.h"
+#include "detect.h"
+#include "netip_ctl.h"
+#include "netip_proto.h"
+
+#define XM_COLS    22
+#define XM_COORD   8192
+#define XM_LEVELS  6                    /* motion Level 1..6 */
+#define XM_HLEVELS 3                    /* HumanDetection Sensitivity 1..3 */
+
+static const char *const CFG[4] = { "Detect.MotionDetect", "Detect.HumanDetection", "Detect.FaceDetection",
+                                    "Detect.CarShapeDetection" };
+
+/* ---- the wire --------------------------------------------------------------------------- */
+
+static const cJSON *item(const cJSON *o, const char *k) { return o ? cJSON_GetObjectItemCaseSensitive(o, k) : NULL; }
+
+static int num(const cJSON *v, int def)
+{
+    if (cJSON_IsNumber(v)) return v->valueint;
+    if (cJSON_IsString(v)) return (int)strtol(v->valuestring, NULL, 0);
+    return def;
+}
+
+static int on(const cJSON *v) { return cJSON_IsTrue(v) || (cJSON_IsNumber(v) && v->valueint); }
+
+/* An AlarmFunction flag: 1 yes, 0 no, -1 not said. */
+static int flag(const cJSON *fn, const char *k)
+{
+    const cJSON *v = item(fn, k);
+    return v ? on(v) : -1;
+}
+
+static int to_coord(int v) { return v <= 0 ? 0 : v >= XM_COORD ? DET_COORD : (int)((long)v * DET_COORD / XM_COORD); }
+static int to_xm(int v) { return v <= 0 ? 0 : v >= DET_COORD ? XM_COORD - 1 : (int)((long)v * XM_COORD / DET_COORD); }
+
+static int level_to_sens(int v, int levels) { return v < 1 ? 0 : v > levels ? 100 : (v - 1) * 100 / (levels - 1); }
+static int sens_to_level(int s, int levels) { return 1 + (s * (levels - 1) + 50) / 100; }
+
+static int line_dir(int alarm_direct) { return alarm_direct == 1 ? DET_DIR_AB : alarm_direct == 2 ? DET_DIR_BA : DET_DIR_BOTH; }
+static int xm_dir(int dir) { return dir == DET_DIR_AB ? 1 : dir == DET_DIR_BA ? 2 : 0; }
+
+/* A PedRule's line, or its area: 1 when it has one (not all zero). */
+static int rule_line(const cJSON *r, det_line_t *l)
+{
+    const cJSON *rl = item(r, "RuleLine"), *p = item(rl, "Pts");
+    if (!p) return 0;
+    l->a.x = to_coord(num(item(p, "StartX"), 0));
+    l->a.y = to_coord(num(item(p, "StartY"), 0));
+    l->b.x = to_coord(num(item(p, "StopX"), 0));
+    l->b.y = to_coord(num(item(p, "StopY"), 0));
+    l->dir = line_dir(num(item(rl, "AlarmDirect"), 0));
+    return l->a.x != l->b.x || l->a.y != l->b.y;
+}
+
+static int rule_area(const cJSON *r, det_field_t *f)
+{
+    const cJSON *rr = item(r, "RuleRegion"), *p = item(rr, "Pts");
+    if (!cJSON_IsArray(p)) return 0;
+    int n = num(item(rr, "PtsNum"), cJSON_GetArraySize(p)), nz = 0;
+    if (n > cJSON_GetArraySize(p)) n = cJSON_GetArraySize(p);
+    if (n > DET_PTS_MAX) n = DET_PTS_MAX;
+    f->n = 0;
+    for (int k = 0; k < n; ++k) {
+        const cJSON *q = cJSON_GetArrayItem(p, k);
+        f->p[k].x = to_coord(num(item(q, "X"), 0));
+        f->p[k].y = to_coord(num(item(q, "Y"), 0));
+        nz |= f->p[k].x | f->p[k].y;
+        ++f->n;
+    }
+    return f->n >= 3 && nz;
+}
+
+void det_netip_parse(const cJSON *motion, const cJSON *human, const cJSON *face, const cJSON *car,
+                     const cJSON *alarm_fn, det_caps_t *caps, det_set_t *s)
+{
+    memset(caps, 0, sizeof *caps);
+    memset(s, 0, sizeof *s);
+    for (int k = 0; k < DET_KINDS; ++k) {
+        s->sens[k] = -1;
+        caps->sens_step[k] = 1;
+    }
+    if (flag(alarm_fn, "MotionDetect") == 0) motion = NULL;
+    if (flag(alarm_fn, "HumanDection") == 0 && flag(alarm_fn, "HumanPedDetection") == 0) human = NULL;
+    if (cJSON_IsObject(motion)) {
+        caps->supported |= CH_EV_MOTION;
+        if (item(motion, "Enable")) caps->switchable |= CH_EV_MOTION;
+        if (on(item(motion, "Enable"))) s->enabled |= CH_EV_MOTION;
+        if (item(motion, "Level")) {
+            caps->sensitive |= CH_EV_MOTION;
+            caps->sens_step[0] = 100 / (XM_LEVELS - 1);
+            s->sens[0] = level_to_sens(num(item(motion, "Level"), 3), XM_LEVELS);
+        }
+        const cJSON *reg = item(motion, "Region");
+        if (cJSON_IsArray(reg) && cJSON_GetArraySize(reg) > 0) {
+            caps->rows = cJSON_GetArraySize(reg) > DET_GRID_MAX ? DET_GRID_MAX : cJSON_GetArraySize(reg);
+            caps->cols = XM_COLS;
+            for (int r = 0; r < caps->rows; ++r)
+                s->grid[r] = (uint32_t)strtoul(cJSON_IsString(cJSON_GetArrayItem(reg, r))
+                                                   ? cJSON_GetArrayItem(reg, r)->valuestring : "0", NULL, 0) &
+                             ((1u << XM_COLS) - 1);
+        }
+    }
+    if (cJSON_IsObject(human)) {
+        caps->supported |= CH_EV_HUMAN;
+        if (item(human, "Enable")) caps->switchable |= CH_EV_HUMAN;
+        if (on(item(human, "Enable"))) s->enabled |= CH_EV_HUMAN;
+        if (item(human, "Sensitivity")) {
+            caps->sensitive |= CH_EV_HUMAN;
+            caps->sens_step[1] = 100 / (XM_HLEVELS - 1);
+            s->sens[1] = level_to_sens(num(item(human, "Sensitivity"), 2), XM_HLEVELS);
+        }
+        const cJSON *rules = item(human, "PedRule");
+        if (cJSON_IsArray(rules) && cJSON_GetArraySize(rules) > 0 && flag(alarm_fn, "PEAInHumanPed") != 0) {
+            int slots = cJSON_GetArraySize(rules);
+            caps->supported |= CH_EV_LINE | CH_EV_INTRUSION;
+            caps->switchable |= CH_EV_LINE | CH_EV_INTRUSION;
+            caps->max_lines = slots < DET_LINES_MAX ? slots : DET_LINES_MAX;
+            caps->max_fields = slots < DET_FIELDS_MAX ? slots : DET_FIELDS_MAX;
+            caps->line_dir = 1;
+            caps->field_pts = DET_PTS_MAX;
+            caps->max_shapes = slots;
+            const cJSON *r;
+            cJSON_ArrayForEach(r, rules) {
+                int type = num(item(r, "RuleType"), 0), en = on(item(r, "Enable"));
+                if (type == 0 && s->n_lines < DET_LINES_MAX && rule_line(r, &s->lines[s->n_lines])) {
+                    ++s->n_lines;
+                    if (en) s->enabled |= CH_EV_LINE;
+                } else if (type == 1 && s->n_fields < DET_FIELDS_MAX && rule_area(r, &s->fields[s->n_fields])) {
+                    ++s->n_fields;
+                    if (en) s->enabled |= CH_EV_INTRUSION;
+                }
+            }
+        }
+    }
+    if (cJSON_IsObject(face)) {
+        caps->supported |= CH_EV_FACE;
+        if (item(face, "Enable")) caps->switchable |= CH_EV_FACE;
+        if (on(item(face, "Enable"))) s->enabled |= CH_EV_FACE;
+    }
+    if (cJSON_IsObject(car)) {
+        caps->supported |= CH_EV_VEHICLE;
+        if (item(car, "Enable")) caps->switchable |= CH_EV_VEHICLE;
+        if (on(item(car, "Enable"))) s->enabled |= CH_EV_VEHICLE;
+    }
+}
+
+static void put_bool(cJSON *o, const char *k, int v)
+{
+    if (!o) return;
+    cJSON_DeleteItemFromObjectCaseSensitive(o, k);
+    cJSON_AddBoolToObject(o, k, v);
+}
+
+static void put_num(cJSON *o, const char *k, int v)
+{
+    if (!o) return;
+    cJSON_DeleteItemFromObjectCaseSensitive(o, k);
+    cJSON_AddNumberToObject(o, k, v);
+}
+
+static cJSON *child(cJSON *o, const char *k)
+{
+    cJSON *c = cJSON_GetObjectItemCaseSensitive(o, k);
+    if (!cJSON_IsObject(c)) {
+        cJSON_DeleteItemFromObjectCaseSensitive(o, k);
+        c = cJSON_AddObjectToObject(o, k);
+    }
+    return c;
+}
+
+/* PedRule slot `r` as line `l`, area `f`, or neither (both NULL: off, no geometry). */
+static void put_rule(cJSON *r, const det_line_t *l, const det_field_t *f, int en)
+{
+    put_bool(r, "Enable", en && (l || f));
+    if (l || f) put_num(r, "RuleType", l ? 0 : 1);
+    cJSON *rl = child(r, "RuleLine"), *pts = child(rl, "Pts");
+    put_num(pts, "StartX", l ? to_xm(l->a.x) : 0);
+    put_num(pts, "StartY", l ? to_xm(l->a.y) : 0);
+    put_num(pts, "StopX", l ? to_xm(l->b.x) : 0);
+    put_num(pts, "StopY", l ? to_xm(l->b.y) : 0);
+    if (l) put_num(rl, "AlarmDirect", xm_dir(l->dir));
+    cJSON *rr = child(r, "RuleRegion");
+    cJSON *old = cJSON_GetObjectItemCaseSensitive(rr, "Pts");
+    int slots = cJSON_IsArray(old) ? cJSON_GetArraySize(old) : 0;
+    int n = f ? f->n : 0;
+    if (slots < n) slots = n;
+    cJSON *a = cJSON_CreateArray();
+    for (int k = 0; k < slots; ++k) {
+        cJSON *q = cJSON_CreateObject();
+        cJSON_AddNumberToObject(q, "X", k < n ? to_xm(f->p[k].x) : 0);
+        cJSON_AddNumberToObject(q, "Y", k < n ? to_xm(f->p[k].y) : 0);
+        cJSON_AddItemToArray(a, q);
+    }
+    cJSON_DeleteItemFromObjectCaseSensitive(rr, "Pts");
+    cJSON_AddItemToObject(rr, "Pts", a);
+    put_num(rr, "PtsNum", n);
+}
+
+void det_netip_apply(cJSON *motion, cJSON *human, cJSON *face, cJSON *car, const det_caps_t *caps,
+                     const det_set_t *s)
+{
+    if (motion && (caps->switchable & CH_EV_MOTION)) put_bool(motion, "Enable", !!(s->enabled & CH_EV_MOTION));
+    if (motion && (caps->sensitive & CH_EV_MOTION) && s->sens[0] >= 0)
+        put_num(motion, "Level", sens_to_level(s->sens[0], XM_LEVELS));
+    if (motion && caps->cols > 0 && caps->rows > 0) {
+        cJSON *reg = cJSON_GetObjectItemCaseSensitive(motion, "Region");
+        int n = cJSON_IsArray(reg) ? cJSON_GetArraySize(reg) : 0;
+        for (int r = 0; r < n && r < caps->rows; ++r) {
+            char v[16];
+            snprintf(v, sizeof v, "0x%08X", (unsigned)s->grid[r]);
+            cJSON_ReplaceItemInArray(reg, r, cJSON_CreateString(v));
+        }
+    }
+    if (human && (caps->switchable & CH_EV_HUMAN)) put_bool(human, "Enable", !!(s->enabled & CH_EV_HUMAN));
+    if (human && (caps->sensitive & CH_EV_HUMAN) && s->sens[1] >= 0)
+        put_num(human, "Sensitivity", sens_to_level(s->sens[1], XM_HLEVELS));
+    cJSON *rules = human ? cJSON_GetObjectItemCaseSensitive(human, "PedRule") : NULL;
+    if (cJSON_IsArray(rules) && (caps->max_lines > 0 || caps->max_fields > 0)) {
+        int slots = cJSON_GetArraySize(rules), k = 0;
+        for (int i = 0; i < s->n_lines && k < slots; ++i, ++k)
+            put_rule(cJSON_GetArrayItem(rules, k), &s->lines[i], NULL, !!(s->enabled & CH_EV_LINE));
+        for (int i = 0; i < s->n_fields && k < slots; ++i, ++k)
+            put_rule(cJSON_GetArrayItem(rules, k), NULL, &s->fields[i], !!(s->enabled & CH_EV_INTRUSION));
+        for (; k < slots; ++k) put_rule(cJSON_GetArrayItem(rules, k), NULL, NULL, 0);
+    }
+    if (face && (caps->switchable & CH_EV_FACE)) put_bool(face, "Enable", !!(s->enabled & CH_EV_FACE));
+    if (car && (caps->switchable & CH_EV_VEHICLE)) put_bool(car, "Enable", !!(s->enabled & CH_EV_VEHICLE));
+}
+
+/* ---- the backend ---------------------------------------------------------------------- */
+
+typedef struct {
+    netip_ctl_t c;
+    cJSON      *cfg[4];                 /* as read, the whole arrays */
+    cJSON      *alarm_fn;               /* SystemFunction */
+} raw_t;
+
+static void raw_free(raw_t *r)
+{
+    for (int i = 0; i < 4; ++i) cJSON_Delete(r->cfg[i]);
+    cJSON_Delete(r->alarm_fn);
+    netip_ctl_close(&r->c);
+}
+
+/* This channel's object in a configuration (an array, a channel each, or
+ * the object itself). */
+static cJSON *of_channel(cJSON *v, int ch)
+{
+    if (cJSON_IsArray(v)) return cJSON_GetArrayItem(v, ch);
+    return cJSON_IsObject(v) ? v : NULL;
+}
+
+static int raw_read(raw_t *r, const det_camera_t *cam, const volatile int *quit, char *err, size_t cap)
+{
+    memset(r, 0, sizeof *r);
+    if (netip_ctl_init(&r->c, cam->url, quit, err, cap) < 0) return -1;
+    if (netip_ctl_login(&r->c, err, cap) < 0) return -1;
+    int ret, any = 0;
+    char e[160];
+    r->alarm_fn = netip_ctl_get(&r->c, NETIP_ABILITY_GET, "SystemFunction", &ret, e, sizeof e);
+    if (ret < 0 && r->c.fd < 0) {
+        snprintf(err, cap, "%s", e);
+        return -1;
+    }
+    for (int i = 0; i < 4; ++i) {
+        r->cfg[i] = netip_ctl_get(&r->c, NETIP_CONFIG_GET, CFG[i], &ret, e, sizeof e);
+        if (ret < 0 && r->c.fd < 0) {
+            snprintf(err, cap, "%s", e);
+            return -1;
+        }
+        any |= of_channel(r->cfg[i], r->c.channel) != NULL;
+    }
+    if (!any) {
+        snprintf(err, cap, "the camera has no detection settings over NETIP (no Detect configuration)");
+        return 1;
+    }
+    return 0;
+}
+
+static int nread(const det_camera_t *cam, int ch, const volatile int *quit, det_caps_t *caps, det_set_t *set,
+                 char *err, size_t cap)
+{
+    (void)ch;
+    raw_t r;
+    int rc = raw_read(&r, cam, quit, err, cap);
+    if (rc == 0) {
+        int c = r.c.channel;
+        det_netip_parse(of_channel(r.cfg[0], c), of_channel(r.cfg[1], c), of_channel(r.cfg[2], c),
+                        of_channel(r.cfg[3], c), cJSON_GetObjectItemCaseSensitive(r.alarm_fn, "AlarmFunction"), caps,
+                        set);
+    }
+    raw_free(&r);
+    return rc;
+}
+
+static int nwrite(const det_camera_t *cam, int ch, const volatile int *quit, const det_set_t *want, char *err,
+                  size_t cap)
+{
+    (void)ch;
+    raw_t r;
+    int rc = raw_read(&r, cam, quit, err, cap);
+    if (rc != 0) {
+        raw_free(&r);
+        return rc;
+    }
+    int c = r.c.channel;
+    cJSON *o[4];
+    for (int i = 0; i < 4; ++i) o[i] = of_channel(r.cfg[i], c);
+    det_caps_t caps;
+    det_set_t cur;
+    det_netip_parse(o[0], o[1], o[2], o[3], cJSON_GetObjectItemCaseSensitive(r.alarm_fn, "AlarmFunction"), &caps,
+                    &cur);
+    const cJSON *rules = o[1] ? cJSON_GetObjectItemCaseSensitive(o[1], "PedRule") : NULL;
+    int slots = cJSON_IsArray(rules) ? cJSON_GetArraySize(rules) : 0;
+    if ((caps.max_lines || caps.max_fields) && want->n_lines + want->n_fields > slots) {
+        snprintf(err, cap, "the camera has %d rules for lines and fields together", slots);
+        raw_free(&r);
+        return -1;
+    }
+    /* Copies, so that only what changed is sent. */
+    cJSON *before[4];
+    for (int i = 0; i < 4; ++i) before[i] = o[i] ? cJSON_Duplicate(o[i], 1) : NULL;
+    det_netip_apply(o[0], o[1], o[2], o[3], &caps, want);
+    rc = 0;
+    for (int i = 0; i < 4 && rc == 0; ++i) {
+        if (!o[i] || cJSON_Compare(before[i], o[i], 1)) continue;
+        int ret = netip_ctl_set(&r.c, CFG[i], r.cfg[i], err, cap);
+        if (ret != 100 && ret != 603) rc = -1;
+    }
+    for (int i = 0; i < 4; ++i) cJSON_Delete(before[i]);
+    raw_free(&r);
+    return rc;
+}
+
+const det_ops_t det_netip_ops = { nread, nwrite };

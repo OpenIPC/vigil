@@ -3,7 +3,9 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "icons.h"
 #include "ui_theme.h"
+#include "src/themes/lv_theme_private.h"   /* lv_theme_t itself, for a theme over LVGL's */
 
 lv_style_t ui_st_screen, ui_st_panel, ui_st_btn, ui_st_btn_hover, ui_st_btn_pressed,
     ui_st_btn_checked, ui_st_btn_disabled, ui_st_chip, ui_st_focus, ui_st_focus_in;
@@ -44,23 +46,57 @@ void ui_focus_style(lv_obj_t *o)
     lv_obj_add_style(o, &ui_st_focus, LV_STATE_FOCUS_KEY);
 }
 
+/* lv_style_init the first time; after that (a new UI size) the style is
+ * emptied and set again, its objects told by ui_theme_init. */
+static void st_init(lv_style_t *st)
+{
+    if (g_init) lv_style_reset(st);
+    else lv_style_init(st);
+}
+
+/* Text fields and drop-downs as tall as a button, with its padding:
+ * LVGL's own theme pads them more, which made a field beside its - and +
+ * taller than they are. Applied to every one made, through a theme on top
+ * of LVGL's. */
+static lv_style_t st_input;
+static lv_theme_t g_th;
+
+static void input_apply_cb(lv_theme_t *th, lv_obj_t *o)
+{
+    (void)th;
+    if (lv_obj_check_type(o, &lv_textarea_class) || lv_obj_check_type(o, &lv_dropdown_class))
+        lv_obj_add_style(o, &st_input, 0);
+    /* a long line scrolls under the cursor: no bar over the text */
+    if (lv_obj_check_type(o, &lv_textarea_class)) lv_obj_set_scrollbar_mode(o, LV_SCROLLBAR_MODE_OFF);
+}
+
 void ui_theme_init(lv_display_t *disp)
 {
+    /* LVGL's own theme sizes its widgets (a switch, a drop-down's list, a
+     * slider's knob) in LV_DPX, by the display's DPI: at the UI's size. */
+    lv_display_set_dpi(disp, (LV_DPI_DEF * ui_scale_pct + 50) / 100);
     lv_theme_t *th = lv_theme_default_init(disp, UI_C(ACCENT), UI_C(OK), 1, VG_FONT_MD_LV);
-    lv_display_set_theme(disp, th);
-    if (g_init) return;
-    lv_style_init(&ui_st_focus);
-    lv_style_init(&ui_st_focus_in);
-    ui_theme_focus_visible(0);
-    g_init = 1;
+    st_init(&st_input);
+    lv_style_set_pad_ver(&st_input, VG_SPACE_XS);
+    lv_style_set_pad_hor(&st_input, VG_SPACE_SM);
+    lv_style_set_min_height(&st_input, VG_SIZE_BUTTON);
+    g_th = *th;
+    lv_theme_set_parent(&g_th, th);
+    lv_theme_set_apply_cb(&g_th, input_apply_cb);
+    lv_display_set_theme(disp, &g_th);
+    if (!g_init) {
+        lv_style_init(&ui_st_focus);
+        lv_style_init(&ui_st_focus_in);
+        ui_theme_focus_visible(0);
+    }
 
-    lv_style_init(&ui_st_screen);
+    st_init(&ui_st_screen);
     lv_style_set_bg_color(&ui_st_screen, UI_C(BG));
     lv_style_set_bg_opa(&ui_st_screen, LV_OPA_COVER);
     lv_style_set_text_color(&ui_st_screen, UI_C(TEXT));
     lv_style_set_text_font(&ui_st_screen, VG_FONT_MD_LV);
 
-    lv_style_init(&ui_st_panel);
+    st_init(&ui_st_panel);
     lv_style_set_bg_color(&ui_st_panel, UI_C(PANEL));
     lv_style_set_bg_opa(&ui_st_panel, LV_OPA_COVER);
     lv_style_set_border_color(&ui_st_panel, UI_C(LINE));
@@ -69,46 +105,46 @@ void ui_theme_init(lv_display_t *disp)
     lv_style_set_pad_all(&ui_st_panel, VG_SPACE_LG);
     lv_style_set_text_color(&ui_st_panel, UI_C(TEXT));
 
-    lv_style_init(&ui_st_btn);
+    st_init(&ui_st_btn);
     lv_style_set_bg_color(&ui_st_btn, UI_C(PANEL2));
     lv_style_set_bg_opa(&ui_st_btn, LV_OPA_COVER);
     lv_style_set_radius(&ui_st_btn, VG_RADIUS_SM);
     lv_style_set_border_color(&ui_st_btn, UI_C(LINE));
     lv_style_set_border_width(&ui_st_btn, 1);
     lv_style_set_pad_hor(&ui_st_btn, VG_SPACE_MD);
-    lv_style_set_pad_ver(&ui_st_btn, VG_SPACE_SM);
+    lv_style_set_pad_ver(&ui_st_btn, VG_SPACE_XS);
     lv_style_set_pad_column(&ui_st_btn, VG_SPACE_SM);
     lv_style_set_min_height(&ui_st_btn, VG_SIZE_BUTTON);
     lv_style_set_text_color(&ui_st_btn, UI_C(TEXT));
     lv_style_set_text_font(&ui_st_btn, VG_FONT_MD_LV);
 
-    lv_style_init(&ui_st_btn_hover);
+    st_init(&ui_st_btn_hover);
     lv_style_set_bg_color(&ui_st_btn_hover, UI_C(HOVER));
     lv_style_set_border_color(&ui_st_btn_hover, UI_C(ACCENT));
 
-    lv_style_init(&ui_st_btn_pressed);
+    st_init(&ui_st_btn_pressed);
     lv_style_set_bg_color(&ui_st_btn_pressed, lv_color_darken(UI_C(ACCENT), LV_OPA_30));
     lv_style_set_border_color(&ui_st_btn_pressed, UI_C(ACCENT));
 
-    lv_style_init(&ui_st_btn_checked);
+    st_init(&ui_st_btn_checked);
     lv_style_set_bg_color(&ui_st_btn_checked, UI_C(ACCENT));
     lv_style_set_border_color(&ui_st_btn_checked, UI_C(ACCENT));
     lv_style_set_text_color(&ui_st_btn_checked, lv_color_white());
 
-    lv_style_init(&st_accent);
+    st_init(&st_accent);
     lv_style_set_bg_color(&st_accent, UI_C(ACCENT));
     lv_style_set_border_color(&st_accent, UI_C(ACCENT));
     lv_style_set_text_color(&st_accent, lv_color_white());
-    lv_style_init(&st_accent_hover);
+    st_init(&st_accent_hover);
     lv_style_set_bg_color(&st_accent_hover, lv_color_lighten(UI_C(ACCENT), LV_OPA_20));
     lv_style_set_border_color(&st_accent_hover, lv_color_white());
 
-    lv_style_init(&ui_st_btn_disabled);
+    st_init(&ui_st_btn_disabled);
     lv_style_set_bg_color(&ui_st_btn_disabled, UI_C(PANEL));
     lv_style_set_border_color(&ui_st_btn_disabled, UI_C(LINE));
     lv_style_set_text_color(&ui_st_btn_disabled, UI_C(TEXT2));
 
-    lv_style_init(&ui_st_chip);
+    st_init(&ui_st_chip);
     lv_style_set_bg_color(&ui_st_chip, UI_C(CHIP));
     lv_style_set_bg_opa(&ui_st_chip, LV_OPA_COVER);
     /* Square: a rounded corner's soft edge over a tile would blend with
@@ -119,6 +155,9 @@ void ui_theme_init(lv_display_t *disp)
     lv_style_set_pad_column(&ui_st_chip, VG_SPACE_SM);
     lv_style_set_text_color(&ui_st_chip, UI_C(TEXT));
     lv_style_set_text_font(&ui_st_chip, VG_FONT_SM_LV);
+
+    if (g_init) lv_obj_report_style_change(NULL);
+    g_init = 1;
 }
 
 static void ring_room_cb(lv_event_t *e)
@@ -142,8 +181,8 @@ void ui_plain(lv_obj_t *o)
 void ui_scrollbar(lv_obj_t *o)
 {
     lv_obj_set_scrollbar_mode(o, LV_SCROLLBAR_MODE_AUTO);
-    lv_obj_set_style_width(o, 6, LV_PART_SCROLLBAR);
-    lv_obj_set_style_radius(o, 3, LV_PART_SCROLLBAR);
+    lv_obj_set_style_width(o, UI_PX(6), LV_PART_SCROLLBAR);
+    lv_obj_set_style_radius(o, UI_PX(3), LV_PART_SCROLLBAR);
     lv_obj_set_style_pad_right(o, 2, LV_PART_SCROLLBAR);
     lv_obj_set_style_pad_ver(o, 2, LV_PART_SCROLLBAR);
     lv_obj_set_style_bg_color(o, UI_C(TEXT2), LV_PART_SCROLLBAR);
@@ -188,7 +227,7 @@ lv_obj_t *ui_btn_label(lv_obj_t *btn) { return lv_obj_get_child(btn, 0); }
 lv_obj_t *ui_icon(lv_obj_t *parent, const lv_image_dsc_t *img, uint32_t rgb)
 {
     lv_obj_t *i = lv_image_create(parent);
-    lv_image_set_src(i, img);
+    lv_image_set_src(i, ui_icon_at(img, ui_scale_pct));     /* drawn for the UI's size */
     /* A8: the colour is the recolour */
     lv_obj_set_style_image_recolor(i, lv_color_hex(rgb), 0);
     lv_obj_set_style_image_recolor_opa(i, LV_OPA_COVER, 0);
@@ -199,7 +238,8 @@ lv_obj_t *ui_icon(lv_obj_t *parent, const lv_image_dsc_t *img, uint32_t rgb)
 
 /* ---- text over the video ------------------------------------------------------------- */
 
-#define HARD_FONTS 6
+/* Enough for the four sizes at two UI sizes (before and after a change). */
+#define HARD_FONTS 8
 static struct {
     const lv_font_t *base;
     lv_font_t        font;
@@ -232,6 +272,59 @@ const lv_font_t *ui_hard_font(const lv_font_t *base)
     g_hard[i].font.get_glyph_bitmap = hard_bitmap;
     g_hard[i].font.fallback = NULL;
     return &g_hard[i].font;
+}
+
+/* Digits of equal width (tabular figures), for a clock: Montserrat's are
+ * proportional ("1" narrower than "8"), so a clock that changes every
+ * second also changes its width, and one placed by its right edge or its
+ * centre moves sideways. Every digit here takes the widest one's advance,
+ * its glyph centred in it, and nothing is kerned (a digit next to ':'
+ * would be by a different amount). A copy of `base` (a hard font too)
+ * with its own glyph description, so it serves every style. */
+#define TNUM_FONTS 24
+static struct {
+    const lv_font_t *base;
+    lv_font_t        font;
+    uint16_t         adv;               /* the widest digit's */
+} g_tnum[TNUM_FONTS];
+
+static bool tnum_glyph_dsc(const lv_font_t *font, lv_font_glyph_dsc_t *g, uint32_t letter, uint32_t next)
+{
+    int i;
+    for (i = 0; i < TNUM_FONTS && &g_tnum[i].font != font; ++i) {}
+    if (i == TNUM_FONTS) return false;
+    /* The base's own description of the glyph, from the copy's tables. */
+    if (!g_tnum[i].base->get_glyph_dsc(font, g, letter, next)) return false;
+    if (letter >= '0' && letter <= '9' && g->adv_w < g_tnum[i].adv) {
+        g->ofs_x += (int16_t)((g_tnum[i].adv - g->adv_w) / 2);
+        g->adv_w = g_tnum[i].adv;
+    }
+    return true;
+}
+
+const lv_font_t *ui_tnum_font(const lv_font_t *base)
+{
+    int i;
+    for (i = 0; i < TNUM_FONTS && g_tnum[i].base; ++i)
+        if (g_tnum[i].base == base || &g_tnum[i].font == base) return &g_tnum[i].font;
+    if (i == TNUM_FONTS || !base->get_glyph_dsc) return base;
+    uint16_t adv = 0;
+    for (uint32_t d = '0'; d <= '9'; ++d) {
+        lv_font_glyph_dsc_t g;
+        memset(&g, 0, sizeof g);
+        if (base->get_glyph_dsc(base, &g, d, 0) && g.adv_w > adv) adv = g.adv_w;
+    }
+    g_tnum[i].base = base;
+    g_tnum[i].adv = adv;
+    g_tnum[i].font = *base;
+    g_tnum[i].font.get_glyph_dsc = tnum_glyph_dsc;
+    g_tnum[i].font.kerning = LV_FONT_KERNING_NONE;
+    return &g_tnum[i].font;
+}
+
+void ui_tnum(lv_obj_t *label)
+{
+    lv_obj_set_style_text_font(label, ui_tnum_font(lv_obj_get_style_text_font(label, LV_PART_MAIN)), 0);
 }
 
 /* Eight dark copies a pixel away in each direction, drawn before the
@@ -337,7 +430,7 @@ static void icon_outline_draw_cb(lv_event_t *e)
 lv_obj_t *ui_osd_icon(lv_obj_t *parent, const lv_image_dsc_t *img, uint32_t rgb, ui_osd_bg_t bg)
 {
     if (bg == UI_OSD_BOX) return ui_icon(parent, img, rgb);
-    lv_obj_t *i = ui_icon(parent, hard_icon(img), rgb);
+    lv_obj_t *i = ui_icon(parent, hard_icon(ui_icon_at(img, ui_scale_pct)), rgb);
     lv_obj_set_user_data(i, (void *)img);
     if (bg == UI_OSD_OUTLINE) {
         lv_obj_add_event_cb(i, icon_outline_draw_cb, LV_EVENT_DRAW_MAIN_BEGIN, NULL);
@@ -360,7 +453,7 @@ void ui_outlined_set_color(lv_obj_t *o, lv_color_t c)
 }
 
 /* Discs with hard edges, made once per size. */
-#define DISCS_MAX 4
+#define DISCS_MAX 6
 static struct {
     int            d;
     uint8_t       *px;
@@ -413,6 +506,34 @@ lv_obj_t *ui_disc_button(lv_obj_t *parent, int d)
         lv_obj_add_event_cb(b, disc_hover_cb, LV_EVENT_HOVER_LEAVE, disc);
     }
     return b;
+}
+
+lv_obj_t *ui_disc(lv_obj_t *parent, int d, uint32_t rgb)
+{
+    const lv_image_dsc_t *img = disc_image(d);
+    lv_obj_t *o;
+    if (img) {
+        o = lv_image_create(parent);
+        lv_image_set_src(o, img);
+        lv_obj_set_style_image_recolor(o, lv_color_hex(rgb), 0);
+        lv_obj_set_style_image_recolor_opa(o, LV_OPA_COVER, 0);
+    } else {                            /* out of room for one more size: square */
+        o = lv_obj_create(parent);
+        ui_plain(o);
+        lv_obj_set_size(o, d, d);
+        lv_obj_set_style_bg_color(o, lv_color_hex(rgb), 0);
+        lv_obj_set_style_bg_opa(o, LV_OPA_COVER, 0);
+    }
+    lv_obj_remove_flag(o, LV_OBJ_FLAG_CLICKABLE);
+    return o;
+}
+
+void ui_theme_drop_images(void)
+{
+    for (int i = 0; i < HARD_ICONS; ++i) lv_free(g_hard_icon[i].px);
+    memset(g_hard_icon, 0, sizeof g_hard_icon);
+    for (int i = 0; i < DISCS_MAX; ++i) lv_free(g_discs[i].px);
+    memset(g_discs, 0, sizeof g_discs);
 }
 
 lv_obj_t *ui_label(lv_obj_t *parent, const char *text, const lv_font_t *font, lv_color_t color)

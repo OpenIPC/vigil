@@ -12,7 +12,7 @@
  *             end never blocks on one.
  *   timers    a thread for what happens by the clock: rolling back a
  *             network change nobody confirmed, NTP checks, DDNS updates,
- *             mounting the network storage, the alarm center's events
+ *             mounting the network shares, the alarm center's events
  *             and heartbeat, mails about trouble.
  *   vigild    recording is held off a disk before it is unmounted or
  *             formatted (channels_rec_hold); settings that live in
@@ -29,7 +29,10 @@
 #include <stddef.h>
 #include <time.h>
 
+#include "config.h"
+#include "sys_alias.h"
 #include "sys_disk.h"
+#include "sys_fwup.h"
 #include "sys_net.h"
 #include "sys_scan.h"
 #include "sys_smart.h"
@@ -94,6 +97,49 @@ int mgmt_wifi_set(const char *ifname, const char *ssid, const char *password, co
  * `err` gets the message either way. */
 int mgmt_lte_profile(const char *profile, char *err, size_t cap);
 
+/* ---- aliases and VNIC (mgmt_alias.c) ------------------------------------------------
+ *
+ * ip_aliases and network.vnic in vigil.yaml, applied by a job of the
+ * timer's: when the settings change (a camera added anywhere, an alias
+ * on a page), after a network change, and every few seconds, which puts
+ * back what an interface lost (ifdown, a DHCP deconfig). VNIC's aliases
+ * are written to ip_aliases (auto: true) by that job. */
+
+typedef struct {
+    char ifname[16];
+    char address[20];               /* "a.b.c.d/p" */
+    int  is_auto;                   /* VNIC's */
+    int  applied;                   /* the interface has it (as of the last look) */
+} mgmt_alias_t;
+
+/* The aliases set (ip_aliases) and network.vnic: their number. */
+int mgmt_aliases(int *vnic, mgmt_alias_t *out, int max);
+/* An alias the user is adding, before it is saved: the address form, not
+ * one of `list` (n), not an address an interface has. MGMT_OK, or
+ * MGMT_EINVAL with a short reason. */
+int mgmt_alias_check(const char *ifname, const char *cidr, const mgmt_alias_t *list, int n, char *err, size_t cap);
+/* Save network.vnic and the user's aliases (`list`'s entries with
+ * is_auto are skipped: VNIC's are kept as they are, all dropped when
+ * `vnic` is 0), then apply them. MGMT_OK, or an error with `field`
+ * ("aliases[1]") and `err`. */
+int mgmt_aliases_set(int vnic, const mgmt_alias_t *list, int n, char *field, size_t fcap, char *err, size_t cap);
+/* The addresses of `ifname` (NULL: every interface) as ip listed them at
+ * the last look, VNIC's marked (is_auto): their number, -1 when not
+ * looked yet (a system vigild does not manage). */
+int mgmt_net_addrs(const char *ifname, net_addr_t *out, int max);
+/* For the tests: how often the interfaces are looked at, and how long
+ * after the start VNIC waits before adding one (the DHCP lease). */
+void mgmt_alias_timing(int every_s, int settle_s);
+
+/* mgmt.c's: the job, whether it is due (and taken), its end, and a look
+ * now (after a network change); init and shutdown with mgmt_start/stop. */
+int  mgmt_alias_job(char *msg, size_t cap);
+int  mgmt_alias_due(time_t now, unsigned gen);
+void mgmt_alias_done(void);
+void mgmt_alias_kick(void);
+void mgmt_alias_init(void);
+void mgmt_alias_shutdown(void);
+
 /* ---- time and name ----------------------------------------------------------------- */
 
 typedef struct {
@@ -118,7 +164,12 @@ int mgmt_hostname_set(const char *name, char *err, size_t cap);
 
 /* ---- reboot and shutdown ----------------------------------------------------------- */
 
-typedef enum { MGMT_POWER_NONE = 0, MGMT_POWER_REBOOT, MGMT_POWER_OFF } mgmt_power_t;
+/* MGMT_POWER_FACTORY: OpenIPC's factory reset (firstboot: the overlay
+ * erased, every setting of the system gone) and a reboot; recordings on
+ * the disks are not touched. */
+typedef enum { MGMT_POWER_NONE = 0, MGMT_POWER_REBOOT, MGMT_POWER_OFF, MGMT_POWER_FACTORY } mgmt_power_t;
+/* firstboot's output, for a reset that did not happen. */
+#define MGMT_FACTORY_LOG "/tmp/vigil-firstboot.log"
 
 /* Ask for a reboot or a shutdown (the UI's Exit, the API's
  * /system/reboot and /system/shutdown): vigild's main loop sees it
@@ -140,18 +191,32 @@ typedef struct {
 } mgmt_svc_status_t;
 
 typedef struct {
-    mgmt_svc_status_t ddns, smtp, alarm, nas;
+    mgmt_svc_status_t ddns, smtp, alarm;
 } mgmt_services_t;
 
 void mgmt_services(mgmt_services_t *s);
 
 int mgmt_ddns_update(void);         /* job id */
+
+/* The alarm rules' actions (alarm.h): a mail to `to` ("" for smtp.to)
+ * through the settings in force, with up to MGMT_MAIL_FILES pictures
+ * attached (`files`, `n`; the snapshots taken for it), and an alarm's JSON to the alarm center
+ * (alarm.host, port, path, with "device" added): a job id, or -1 (no
+ * alarm center set, the queue full). The timer also watches what only
+ * the system knows for the rules: the Ethernet cable (carrier), another
+ * device on this recorder's address (arping -D), a disk whose SMART says
+ * failing (read every few hours). */
+#define MGMT_MAIL_FILES 4
+int mgmt_alarm_mail(const char *to, const char *subject, const char *body, const char *const *files, int n);
+int mgmt_alarm_post(const char *json);
+/* For the tests: the next timer tick looks at everything again now. */
+void mgmt_alarm_watch_now(void);
 int mgmt_smtp_test(void);           /* job id: a test mail with the settings in force */
 
 /* ---- disks and network storage --------------------------------------------------------- */
 
-/* Where the network storage is mounted (record.path under it records
- * there). */
+/* Where the network shares are mounted: each at MGMT_NAS_MOUNT/<name>
+ * (a recording path under it records there). */
 #define MGMT_NAS_MOUNT "/mnt/nas"
 
 /* sys_disk_list with the recording path in force. */
@@ -162,11 +227,35 @@ int mgmt_disks(sys_disk_t *out, int max);
  * Validated now (MGMT_EINVAL with err), done as a job (its id). */
 int mgmt_disk_format(const char *name, const char *fs, const char *confirm, char *err, size_t cap);
 int mgmt_disk_mount(const char *name, char *err, size_t cap);
+/* A format, mount or unmount under way: 1 and what ("format of sda1"). */
+int mgmt_disk_busy(char *what, size_t cap);
 int mgmt_disk_unmount(const char *name, char *err, size_t cap);
 
-/* Mount the network storage settings in force at a test directory, write
- * and read a file, unmount: a job. */
-int mgmt_nas_test(void);
+/* ---- network storage (vigil.yaml: nas) -------------------------------------------------
+ * The timer mounts each share of the settings in force at
+ * MGMT_NAS_MOUNT/<name>, and again every 60 s while it is not mounted; a
+ * share whose settings change is unmounted (recording and the logs held
+ * off it, as off a disk) and mounted again; a removed one is unmounted;
+ * the others are left alone. */
+
+/* MGMT_NAS_MOUNT/<name>; "" MGMT_NAS_MOUNT. */
+void mgmt_nas_mount_path(const char *name, char *out, size_t cap);
+
+typedef struct {
+    char name[CONFIG_NAS_NAME_MAX + 1];
+    char mount[64];                 /* MGMT_NAS_MOUNT/<name> */
+    int  mounted;                   /* now (/proc/mounts) */
+    char proto[16];                 /* what the last mount mounted: "SMB 2.1", "NFS 4.1"; "" */
+    mgmt_svc_status_t st;           /* the last attempt: ok, or why not */
+} mgmt_nas_status_t;
+
+/* Each share of the settings in force, in their order. How many. */
+int mgmt_nas_status(mgmt_nas_status_t *out, int max);
+
+/* Mount `n` (not necessarily saved) at a test directory, write and read a
+ * file, unmount: a job. A password "***" is that of the saved share named
+ * `stored` (NULL: n->name). */
+int mgmt_nas_test(const config_nas_t *n, const char *stored);
 
 /* ---- disk maintenance: SMART and the surface scan ------------------------------------ */
 
@@ -193,5 +282,119 @@ int  mgmt_scan_start(const char *name, int mode, unsigned long long start, unsig
 void mgmt_scan_status(scan_status_t *st);
 int  mgmt_scan_pause(int on);       /* MGMT_OK, MGMT_EINVAL when no scan runs */
 int  mgmt_scan_stop(void);
+
+/* ---- firmware upgrade (mgmt_fw.c) ---------------------------------------------------
+ *
+ * One upgrade at a time, in steps the screen and the API both follow:
+ *
+ *   get       an upload into FW_DIR (the API streams it there), a
+ *             download of a build the manifest offers, or an archive on
+ *             a mounted disk (read where it is); refused up front when
+ *             RAM (/tmp is RAM) cannot hold it and sysupgrade's unpack;
+ *   verify    the archive's images and checksums, for this SoC, the
+ *             kernel's header and the build in the rootfs (sys_fwup.h);
+ *   ready     the from -> to is known: an upgrade started with confirm 0
+ *             waits for mgmt_fw_confirm (the screen asks first);
+ *   stopping  the servers are stopped (mgmt_fw_quiet), recording into
+ *             record.path is held (its segments closed) and the disks
+ *             synced;
+ *   flashing  sysupgrade --archive=... [-n] runs in a session of its
+ *             own, its output in FW_DIR/sysupgrade.log, which is read for
+ *             the stages. sysupgrade stops vigild (S95vigil stop) as it
+ *             frees its resources, before it unpacks: from there the
+ *             screen keeps the last picture vigild drew
+ *             (mgmt_fw_keep_screen), and the board reboots when the flash
+ *             is written.
+ *
+ * Nothing destructive happens before flashing. A refusal before
+ * sysupgrade's first write leaves the board as it was: sysupgrade starts
+ * vigild again, which finds FW_DIR's state and log and reports the
+ * failure in sysupgrade's own words (mgmt_fw_status). After the reboot
+ * the marker on the overlay (/etc/vigil.upgrade) says what was expected,
+ * and the status is "done" (or "failed", on the old build).
+ *
+ * Refused (MGMT_EBUSY) while another upgrade, a sysupgrade from
+ * elsewhere, a format, mount or unmount, a surface scan, or a network
+ * change waiting for its confirmation is under way. */
+
+typedef enum {
+    FWU_IDLE, FWU_RECEIVING, FWU_DOWNLOADING, FWU_VERIFYING, FWU_READY, FWU_STOPPING, FWU_FLASHING,
+    FWU_FAILED, FWU_CANCELLED, FWU_DONE,
+} mgmt_fw_state_t;
+
+enum { FWU_SRC_NONE, FWU_SRC_UPLOAD, FWU_SRC_ONLINE, FWU_SRC_FILE };
+
+typedef struct {
+    mgmt_fw_state_t state;
+    int        source;              /* FWU_SRC_* */
+    char       what[192];           /* the file, the build or channel asked for, the upload's name */
+    int        wipe;                /* -n: the settings back to the firmware's */
+    int        percent;             /* of the whole upgrade */
+    char       stage[96];           /* in words */
+    char       msg[256];            /* the outcome, or why not */
+    unsigned long long bytes, total;    /* receiving, downloading */
+    fw_build_t from;                /* the build running */
+    char       to[96];              /* the one being written: "id (version)", "" not known */
+    char       to_id[64];
+    char       note[96];            /* why `to` is not known */
+    char       kernel[33];
+    long long  kernel_time;
+    unsigned long long size;        /* of the image written */
+    int        su_stage;            /* FW_SU_* sysupgrade reached */
+    int        written;             /* sysupgrade has touched the flash */
+    time_t     started, finished;
+} mgmt_fw_status_t;
+
+const char *mgmt_fw_state_name(mgmt_fw_state_t s);  /* "idle", "receiving", ... */
+void mgmt_fw_status(mgmt_fw_status_t *st);
+/* The last lines of sysupgrade's log (colour codes out), "" when none. */
+void mgmt_fw_log(char *out, size_t cap);
+
+/* FWU_SRC_ONLINE: `what` is "nightly", "latest" or a build id;
+ * FWU_SRC_FILE: an archive's path under /mnt. With `confirm` 0 the
+ * upgrade stops at ready. MGMT_OK, or an error with `err`. */
+int  mgmt_fw_start(int source, const char *what, int wipe, int confirm, char *err, size_t cap);
+/* An upload of `size` bytes (0: not known): MGMT_OK and the file to
+ * write it into (`path`, absolute, the root included), or an error (too
+ * large, not enough RAM, busy). Then its progress, and its end: ok, or
+ * why not (the client went away). */
+int  mgmt_fw_upload_begin(unsigned long long size, const char *name, int wipe, int confirm, char *path,
+                          size_t pcap, char *err, size_t cap);
+int  mgmt_fw_upload_progress(unsigned long long bytes);    /* 0, or -1: stop (cancelled) */
+void mgmt_fw_upload_end(int ok, const char *why);
+int  mgmt_fw_confirm(char *err, size_t cap);        /* at ready: go on */
+int  mgmt_fw_cancel(void);          /* before stopping: MGMT_OK; MGMT_EINVAL past it, or nothing to cancel */
+void mgmt_fw_dismiss(void);         /* a failure, a cancel or a done one forgotten: idle */
+
+/* The online check: the manifest fetched and read for this board, in the
+ * background. MGMT_OK (one already running is joined), or an error. */
+typedef struct {
+    int        running;
+    time_t     checked;             /* 0: never */
+    int        ok;
+    char       error[200];
+    char       url[160];
+    fw_index_t index;
+} mgmt_fw_online_t;
+
+int  mgmt_fw_check(char *err, size_t cap);
+void mgmt_fw_online(mgmt_fw_online_t *o);
+
+/* vigild's part (main.c): while mgmt_fw_quiet() the RTSP, ONVIF and NETIP
+ * servers are to be stopped (and started again when it goes back to 0),
+ * on the main thread, which says so with mgmt_fw_quiet_ack once done;
+ * mgmt_fw_quiet_hook(1) says such a main loop runs (without one the
+ * upgrade does not wait for it). mgmt_fw_keep_screen: vigild is ending
+ * for an upgrade under way, so its screen stays as it is
+ * (hal_keep_screen). */
+int  mgmt_fw_quiet(void);
+void mgmt_fw_quiet_ack(int quiet);
+void mgmt_fw_quiet_hook(int on);
+int  mgmt_fw_keep_screen(void);
+
+/* mgmt_start and mgmt_stop's: the state an earlier vigild left; and a
+ * stop that leaves sysupgrade alone. */
+void mgmt_fw_init(void);
+void mgmt_fw_shutdown(void);
 
 #endif /* MGMT_H */

@@ -43,7 +43,7 @@ decoder and capture inputs can mix the two.
    |                        |                |
 src/core                 src/ui           src/api      HTTP/WebSocket API
  channel  source/*  au_norm  sps          (CivetWeb, crypt)
- seg_writer  events  net  md5
+ rec_store/pool  mp4  playback  events  net
  config  schema                LVGL app: live view, menus, schema-driven
                                settings; sees only ui_model.h and hal_ui.h
    |                        |                |
@@ -65,13 +65,21 @@ Rules that keep the layers apart:
   through `ui_model.h`, which `src/app/ui_bridge.c` fills from the core.
 - `src/api` knows CivetWeb, `crypt(3)` and the core's public headers. It
   reads snapshots and writes the configuration store; it never drives the
-  channels or the UI itself. The zero channel's web server (`web.c`) gets
-  the screen's pictures and hands the browser's input on through `kvm.h`,
+  channels or the UI itself. What it asks of a camera (discovery's jobs,
+  a PTZ command) is queued for a thread of the core's that does it. The
+  web interface's server (`web.c`, [web.md](web.md)) serves the API's own
+  handlers as each session's user, and its live view (`web_live.c`)
+  remuxes stream taps into fMP4 for the browsers' Media Source Extensions.
+  Its zero channel gets the screen's pictures and hands the browser's input on through `kvm.h`,
   which the app implements (`src/app/kvm.c`): the pictures are composed
   from LVGL's flushes and the platform's `hal_display_grab`, the input
   goes into the evdev reader as one more mouse and keyboard. The NETIP
   server (`netip_srv.c`) takes the cameras' access units from stream taps
-  (`stream_tap.h`) and passes them on unchanged.
+  (`stream_tap.h`) and passes them on unchanged. Snapshots are the app's
+  too (`src/app/snapshot.c`, set with `api_set_snapshots`): a camera's own
+  JPEG comes through the core (`snap_cam.c`, compressed bytes like an
+  access unit), the recorder's own picture stays in the platform until it
+  is a JPEG (`hal_display_still`, then `jpeg_enc.c` in the app).
 - A platform provides every HAL function. Functions it cannot support
   return an error, and `hal_caps()` reports what it can do. The core reads
   those capabilities at run time and does not assume them.
@@ -91,7 +99,9 @@ Rules that keep the layers apart:
     +--> hal_dec_* (if the platform decodes and the source is not shown
     |               by the platform itself) --> tile on screen
     |
-    +--> seg_writer (if recording) --> <dir>/CAMn_<date>_<time>.h264|h265
+    +--> rec_store (if recording) --> writer thread --> <dir>/pool/c<n>.mp4
+    |                                                   <dir>/index/...
+    +--> seg_writer (local inputs only) --> <dir>/CAMn_<date>_<time>.h264
 ```
 
 Each channel runs on its own thread (`src/core/channel.c`). The thread:
@@ -159,7 +169,7 @@ stream), and all of them 24 MiB (`GOP_CACHE_BUDGET`): one that outgrows
 either is dropped until the next keyframe, and a switch to it waits for
 that keyframe. A camera has at most two connections; full screen, the
 display and the recording share the main one. A view change never touches
-the main session, so recording goes on in the same segment.
+the main session, so recording goes on unbroken in the same chunk.
 
 The same access units go to vigild's own servers, which pass the cameras
 on to other clients (`stream_tap.c`): a server opens a tap on a channel's
@@ -177,6 +187,82 @@ its own thread sends to every client of the stream.
 A decoder the platform cannot give (out of media memory or decoder
 channels) is retried after 10 s, or as soon as another channel closes its
 decoder.
+
+### Sound
+
+A camera's sound comes with its main stream (`source_t.audio`, set by the
+channel unless `cameras[].audio` is `off`): the RTSP source sets up the
+SDP's first audio track vigil takes on interleaved channels 2-3, the NETIP
+source takes the `0x1FA` frames between the pictures. Codecs: G.711 A-law
+and µ-law, AAC (RFC 3640 AAC-hbr over RTSP, ADTS frames over NETIP) and
+Opus (RFC 7587); anything else (G.726, L16, MP4A-LATM) is named once in
+the log and the video goes on alone, as it does when the camera refuses
+the audio SETUP or sends malformed packets. Only video holds off the
+no-data reconnect.
+
+Frames (`vg_audio_t`: a G.711 block, an AAC access unit or an Opus packet,
+with its `vg_audio_info_t`) are stamped on the **video's clock**
+(`av_sync.c`): over RTSP from both tracks' RTCP sender reports (which RTP
+time is which wall-clock time), checked against when the frame arrives;
+before the reports, or when they are more than 500 ms off what arrives,
+from the arrival anchored to the newest picture's and then counted on by
+the samples. NETIP has no times: its pictures are stamped as they arrive
+and its sound counted by samples from its first frame's arrival.
+
+The channel hands the frames to the audio taps (`stream_tap_open_av`) on
+the session thread, as it does the pictures, and says what the camera
+sends in its status (`channel_status_t.audio`, the API's
+`channels[].audio`):
+
+```
+ source --(audio frames, on the video's clock)--> channel on_audio
+     +--> RTSP server: a second track in the stream's ring
+     +--> NETIP server: 0x1FA frames between the pictures
+     +--> audio_out: the one camera heard on HDMI (below)
+     +--> rec_store: track 2 of the recording's chunks
+```
+
+**Playing** (`audio_out.c`) is one camera at a time, never mixed: the one
+the UI selects (full screen, or the tile picked; [ui.md](ui.md)). Its
+frames go from an audio tap into a short queue (the camera's thread copies
+and returns); a thread of its own decodes them (`audio_dec.c`: G.711
+tables; AAC with faad2 and Opus with libopus, each optional when vigild
+is built), resamples to 48 kHz stereo (`resample.c`: polyphase
+windowed-sinc, 24 taps a phase) and writes them to the platform
+(`hal_audio.h`), which plays them on HDMI and its line out. Lost frames
+become silence so the sound keeps its time; a queue more than 400 ms
+ahead of the output (a camera's clock faster than the output's) drops
+frames; an output that fails is opened again 10 s later. The volume is
+the platform's (`hal_audio_set_volume`). `vigild -a CH:WAV` writes the
+sound into a WAV file instead, for tests and boards without sound.
+
+Decoders and licences: vigil is GPL-3.0-or-later; faad2 is
+GPL-2.0-or-later and libopus BSD, both compatible. fdk-aac is not used:
+its licence is not GPL-compatible. A build without faad2 or libopus still
+receives, serves and (with the recording store) records AAC and Opus; only
+the HDMI output cannot play them.
+
+Recorded: the main stream's sound is track 2 of its chunks
+([recording.md](recording.md#the-sound)), in every export, and in the MSE
+fragments when a browser plays it (AAC, Opus; G.711 is left out there).
+Not done: sound in the browser's live view (AAC and Opus play in MSE,
+G.711 needs transcoding, e.g. to Opus).
+
+**Talking to a camera** (two-way audio, `talk.c`) goes the other way: a
+voice, from a browser's microphone (the talk WebSocket, `api_talk.c`) or
+the recorder's own audio input (`hal_audio_in_*`, `src/app/talk_local.c`,
+the screen's talk chip), to the camera's speaker:
+
+```
+ voice (PCM, 8..48 kHz) --talk_write--> resample to 8 kHz --> queue (600 ms at most)
+     worker: a frame every 20 ms --> G.711 (audio_enc.c) --> backend:
+         netip: OPTalk Claim + Start, 0x1FA frames in 1432 messages (talk_netip.c)
+         onvif: RTSP back channel, RTP on its interleaved channel (talk_rtsp.c)
+```
+
+One talker per channel (the next is told who), on a connection of its
+own, so the channel's stream and its sound go on; the backend is chosen
+like PTZ's (`cameras[].talk`). [api.md](api.md#talk) has the wire formats.
 
 ### The picture's shape
 
@@ -201,30 +287,53 @@ loses a strip at the top and at the bottom).
 
 ### Recording
 
-`seg_writer.c` writes the compressed elementary stream (no re-encoding,
-no container) into segments of `-S` seconds. What it writes is the
-normalizer's output, so it is not a byte-for-byte copy of the network
-data: cached parameter sets are added to keyframes that lack them,
-picture-less units are merged into the next picture, and anything before
-the first keyframe is dropped. The pictures themselves are untouched.
-Every segment starts at a keyframe, carrying all the parameter sets the
-camera has sent by then. So once a camera has supplied them, which is
-normally with its first keyframe or in the SDP, each file plays on its own
-(`ffplay CAM1_….h265`). `-K` limits how many segments each camera keeps.
+The design is [recording.md](recording.md): a pool of pre-allocated chunk
+files on the recording target, each a fragmented MP4 of one camera's
+stream, used as a ring, with an index of its own. `rec_store.c` runs it.
+The main session hands each access unit to `rec_store_put` after the
+schedule and the hold say it may: a copy, its NAL units given 4-byte
+lengths and its parameter sets put beside it, into a bounded queue (~10 s
+of what comes in, 4..24 MiB). The session thread never waits on the disk;
+a stream whose AU does not fit drops to its next keyframe, the gap marked.
+One writer thread empties the queue into the pool (`rec_pool.c`): it maps
+the camera's timestamps onto the wall clock, cuts a fragment at each
+keyframe, writes the samples as they come and the fragment's `moof` into
+room kept before them, closes a chunk when the next GOP would not fit or
+the format changes, and every `record.flush_s` syncs the chunks and then
+the journal. A background thread creates the chunk files still wanted
+and rebuilds a lost index. Readers (`rec_read.c`, the API's `record/`
+endpoints) take the chunk table and open chunks' fragment tables under
+the pool's lock and read the chunk files themselves.
 
-Independently, the writer tries to keep 10% of the filesystem (at least
-8 MiB) free. Below that it deletes the oldest finished recording in the
-directory, so a disk filled by recordings rolls over instead of stopping
-them. If nothing can be deleted (there are no finished recordings, or the
-space is used by other files), writing fails: the channel reports the
-failure and retries at the next keyframe.
+Playback on the screen (`playback.c`, docs/recording.md "On the screen")
+is a player of up to four tracks on one clock: a reader thread reads each
+track's fragments (`rec_q_plan`, `rec_q_read`) a few seconds ahead,
+turns the samples back into Annex-B access units with the init segment's
+parameter sets before each keyframe, and queues them; a feeder thread
+moves the clock at the speed and hands each picture to its decoder when
+the clock reaches it, holding the clock for a track whose reader is behind
+and jumping over gaps in every track. The core's player knows no HAL: the
+app's bridge (`src/app/ui_play_bridge.c`) gives it the HAL's decoders on
+channels the live view lends (`channels_lend`: the live sessions close
+those decoders and leave them, their tiles and their aspect alone until
+`channels_reclaim`; connections, GOP caches and recording go on).
 
-Before a segment writer is set up, `rec_place.c` decides whether the
-directory may be recorded to at all: only on a disk, never on the root
-filesystem (a board's flash) unless `record.allow_rootfs` says it is a disk,
-never on RAM or flash filesystems ([api.md](api.md#where-recordings-may-go)).
-A channel whose directory is refused, or whose disk goes away, keeps its
-video and tries again every 10 s.
+What is recorded is the normalizer's output, so it is not a byte-for-byte
+copy of the network data: picture-less units are merged into the next
+picture, and anything before the first keyframe is dropped. The pictures
+themselves are untouched; the parameter sets are in each chunk's init
+segment. Every closed chunk plays as it is in VLC or ffmpeg.
+
+`seg_writer.c` remains for a DVR board's own inputs (hi3520dv200's local
+encoder): elementary stream segments of `-S` seconds, `-K` kept per
+camera, the oldest deleted below a free-space reserve.
+
+Before anything is written, `rec_place.c` decides whether the directory
+may be recorded to at all: only on a disk, never on the root filesystem (a
+board's flash) unless `record.allow_rootfs` says it is a disk, never on RAM
+or flash filesystems ([api.md](api.md#where-recordings-may-go)). A target
+refused, or whose disk goes away, is looked at again every 10 s; the
+channels keep their video meanwhile.
 
 ### Status and events
 
@@ -233,9 +342,68 @@ Channel threads never touch the UI. They publish a status snapshot
 stream's state, the camera's own name for the channel) and
 short events ("CAM2 offline") through a thread-safe ring (`events.c`).
 The ring has many readers, each with its own cursor: the UI thread (tile
-flashes, toasts) and the API's WebSocket feed both see every event, and a reader that
+flashes, the notifications' list) and the API's WebSocket feed both see every event, and a reader that
 falls behind skips ahead and is told how many it missed. Without a display,
 `frontend_headless.c` prints the status to the log.
+
+### Camera events
+
+What the cameras report (motion, people, vehicles, faces, a line crossed,
+something inside a field, video loss, tamper, an alarm input, anything
+else: `CH_EV_*` in `channel.h`) goes through `cam_events.c`, whatever its
+origin: the main session's NETIP connection (`source_netip.c` asks for
+AlarmInfo with AlarmSet and reports each Start and Stop), the channel's
+ONVIF watcher (`onvif_events.c`: a pull-point subscription on a thread of
+its own) or the API (`POST /api/v1/channels/<n>/events`). Each channel's
+type is held while any origin has a start without its stop, or 5 s after
+a momentary report; an origin that loses its camera (a connection
+dropped, a subscription lost, the camera removed) clears what it held.
+`cameras[].events` picks the origin per camera and changes without
+touching the streams. The held state's edges go to the log, to the events
+ring as camera events (`event_t.cam_type`: the WebSocket's `event`
+messages carry `event`, `state`, `detail`; the live view leaves them to
+the tiles' icons and alarm frame), and to subscribers:
+
+```c
+#include "cam_events.h"
+
+static void on_event(void *user, const cam_event_t *ev)
+{
+    /* ev->channel (0-based), ev->type (one CH_EV_* bit), ev->active
+     * (1 began, 0 ended), ev->time, ev->source (CAM_EV_SRC_NETIP, ...),
+     * ev->detail ("VideoMotion", "RuleEngine/LineDetector/Crossed") */
+}
+
+int id = cam_events_subscribe(on_event, ctx);   /* -1: CAM_EV_SUBS taken */
+...
+cam_events_unsubscribe(id);                     /* after it, on_event is not running */
+```
+
+A subscriber is called on the reporting thread, one edge at a time and in
+order; it must be quick (queue the work) and must not report events
+itself. `cam_events_held(ch, now)` is the current state, for one that
+starts late. The alarm log is one (`alarm_feed.c`, [management.md](management.md#logs)),
+and so are the alarm rules; the recorder's event log and motion recording
+are meant to be others.
+
+### Alarm rules
+
+`alarm.c` subscribes to the camera events and adds the recorder's own
+alarms (from the channels' state, which its worker reads once a second:
+a camera offline, no video, the recording's trouble; from `mgmt.c`'s timer:
+the cable, an address conflict, SMART; from the logins: a lockout).
+`alarm_report` only queues, from any thread. The worker matches each
+start with `alarm_rules` (the camera's own rule, else every camera's),
+its arming week and cooldown, and runs the actions, the app's
+(`alarm_ops_t`, set in `main.c`: mail and the alarm center as `mgmt`
+jobs, `ptz_preset_goto`, `rec_sched_alarm` for recording in the motion
+hours, the buzzer through `hal_buzzer` or a sysfs GPIO) or the screen's
+(a popup and a message queued for the UI thread, `alarm_ui_next`). What it
+lists, the history and the acknowledgements are read by the API
+(`/api/v1/alarms`, the WebSocket's `alarm` messages) and the Alarm page
+through `ui_model_t.alarms`. The core stays POSIX: the engine knows the
+actions only as callbacks, and `test_core` runs it with fakes and a
+clock of its own (`alarm_process(now)`).
 
 ## Management
 
@@ -250,7 +418,8 @@ slow changes run as jobs on worker threads (the API answers 202 and a job
 id, the UI polls), and a timer thread undoes a network change nobody
 confirmed, keeps NTP, DDNS and the network storage going and passes events
 to the alarm center and the mail. It holds recording off a disk before it
-is unmounted or formatted (`channels_rec_hold`).
+is unmounted or formatted (`channels_rec_hold`: the store closes its pool
+there and opens it again after).
 
 ## Configuration
 
@@ -300,22 +469,35 @@ page having put them in force already as the user moved them.
 | main | `hal_init`, the frontend loop (LVGL or headless), applying configurations, `hal_shutdown` |
 | one per channel | main stream: source → `au_norm` → recorder, and the decoder for large tiles (`channel.c`) |
 | one per channel in a small tile | sub-stream: source → `au_norm` → decoder (`channel.c`) |
+| recording writer | the queue of AUs into the pool's chunks, flushes, the index (`rec_store.c`, `rec_pool.c`) |
+| recording background | creates the chunk files, rebuilds a lost index (`rec_store.c`) |
+| playback reader | while the playback page plays: each track's fragments read ahead of the clock, at the lowest best-effort I/O priority (`playback.c`) |
+| playback feeder | moves the clock, hands each picture to its decoder on time (`playback.c`) |
+| playback day queries | a day's spans and events for the timeline, off the UI thread, low I/O priority (`src/app/ui_play_bridge.c`) |
 | platform threads | e.g. capture readers (hi3520dv200), as each platform needs |
 | CivetWeb master + up to 8 workers (started on demand) | HTTP requests and WebSocket sessions (`src/api`) |
 | API pusher | gathers status, events and configuration changes for the WebSocket clients |
-| API writers (4) | one per WebSocket client: writes its messages, so a stalled client stalls only itself |
-| zero channel: CivetWeb master + up to 6 workers | its page, logins and WebSockets (`src/api/web.c`) |
+| API writers (6) | one per WebSocket client (of either port): writes its messages, so a stalled client stalls only itself |
+| web interface: CivetWeb master + up to 20 workers | its pages, logins, the API on port 80 and the WebSockets (`src/api/web.c`) |
+| live view writers (up to 8) | one per browser with the live view, at nice 10: sends its tiles' fMP4 from a bounded queue (`src/api/web_live.c`) |
 | zero channel viewers (2) | one per viewer, at nice 10: composes, encodes and sends its pictures (`kvm_next`) |
 | NETIP server: listener | accepts NETIP connections, answers XM's LAN search (`src/api/netip_srv.c`) |
 | NETIP server: one per connection (24 at most) | its requests, and its stream's queue onto the socket; the camera's session thread only copies into that queue |
+| audio out (where the board plays sound, or `-a CH:WAV`) | the camera heard: decodes, resamples and writes its sound (`audio_out.c`) |
+| ONVIF events: one per camera that has them | its pull-point subscription: PullMessages, Renew, subscribing again (`onvif_events.c`) |
+| camera events ticker | ends momentary events when their 5 s are over (`cam_events.c`) |
+| talk: one per session, while someone talks to a camera (and one a probe, asking whether a camera takes talk) | connects, paces the voice out as G.711 every 20 ms, tells the camera to stop (`talk.c`) |
+| talk from the recorder's input, while the screen's talk chip is on | reads the board's audio input 20 ms at a time into the session (`talk_local.c`) |
+| PTZ: one per channel, once its PTZ is used | probes the camera, sends the moves, presets and their stops (`ptz.c`); its connection closes after a minute idle |
+| snapshot worker | the screen's snapshot requests and the pictures on camera events, mailing them (`src/app/snapshot.c`); the API's snapshots run on its own workers |
 | log reader (`-s`) | turns stdout/stderr lines into syslog messages |
 
 ## Sources (camera protocols)
 
 | URL | Protocol | Driver |
 |---|---|---|
-| `rtsp://[user:pass@]host[:554]/path` | RTSP, RTP interleaved over TCP; Basic and Digest auth; H.264 and H.265 | `source_rtsp.c`, `rtsp_client.c`, `rtp_depay.c` |
-| `netip://[user:pass@]host[:34567]/[?ch=N&stream=main\|extra]` | Xiongmai NETIP / DVRIP: XM cameras and DVRs, and OpenIPC majestic with `netip` enabled | `source_netip.c` |
+| `rtsp://[user:pass@]host[:554]/path` | RTSP, RTP interleaved over TCP; Basic and Digest auth; H.264 and H.265; sound: G.711, AAC, Opus | `source_rtsp.c`, `rtsp_client.c`, `rtp_depay.c`, `rtp_audio.c` |
+| `netip://[user:pass@]host[:34567]/[?ch=N&stream=main\|extra]` | Xiongmai NETIP / DVRIP: XM cameras and DVRs, and OpenIPC majestic with `netip` enabled; sound: G.711, AAC, Opus | `source_netip.c` |
 | `capture:N` | Local video input N of the board (DVR) | `source_capture.c` → `hal_capture.h` |
 
 A driver implements `source_ops_t` (`source.h`): `create` parses the URL,
@@ -333,6 +515,17 @@ the API (`api_disc.c`) and the UI (through `ui_model.h`) start them and
 read their state. Formats, sources and the protocol matrix are in
 `disc_proto.h`, `disc_ops.h` and [api.md](api.md#discovery).
 
+**PTZ** is not a source either: `ptz.c` gives each channel a backend
+(`ptz_netip.c`: NETIP's `OPPTZControl` on a control connection of its
+own; `ptz_onvif.c`: ONVIF's PTZ and Imaging services), chosen by
+`cameras[].ptz` and the URL's scheme, and a worker thread of the
+channel's own, started the first time the channel's PTZ is used, which
+does every network call; the UI (through `ui_model.h`) and the API
+(`api_ptz.c`) only queue commands and read its state. A continuous move
+lasts a hold (1 s) unless asked again, and a stop is retried, then the
+connection dropped; so a lost stop, or a client gone, never leaves a
+camera moving ([api.md](api.md#ptz), [ui.md](ui.md#ptz)).
+
 The other way round, the **ONVIF server** (`src/api/onvif.c`,
 [onvif.md](onvif.md)) makes the recorder an ONVIF device for VMS: like
 the API it only reads snapshots (`channels_status` gives each stream's
@@ -349,6 +542,7 @@ answers by their endpoint reference (`disc_set_self`).
 | `hal_display.h` | Where each channel's tile is on the screen, and the display aspect ratio its picture is fitted inside it at (`aspect_fit`), stretched over it, or covering it with the overflow cut off (`aspect_crop`). The output modes it can switch to, the one in force, and a switch while running (the screen keeps its size, scaled to the mode). |
 | `hal_capture.h` | Local inputs: start input N in tile `ch` (the platform shows it itself) and deliver its *encoded* AUs to a callback for recording. |
 | `hal_ui.h` | Create the LVGL display on the graphics layer above the video, and say how the UI makes a tile transparent (a colour key, or alpha). |
+| `hal_audio.h` | The HDMI output's volume and mute, and its sound: open for 16-bit PCM at 48 kHz stereo, write (blocking while the output's buffer is full), close. The board's audio input (`hal_audio_in_open`, `read`, `close`: mono 16-bit at 16 or 8 kHz) for talking to a camera from the recorder. Platforms without either return -1. |
 
 Video never passes through the core as raw pixels. Decoded and captured
 pictures stay inside the platform (VDEC→VPSS→VO on HiSilicon, MPP→RGA→DRM
@@ -397,6 +591,33 @@ adding a platform is covered in [porting.md](porting.md).
 
 `ctest` in a generic build runs:
 
+- `audio`: the cameras' sound: AudioSpecificConfig and ADTS, Opus
+  packets' lengths, XM's codec and rate codes, SDP audio formats, RTP
+  depacketizing (G.711, AAC-hbr with several AUs and with fragments, loss,
+  Opus), timestamps by sender reports, across the RTP clocks' wrap and by
+  arrival, NETIP audio frames, the G.711 tables, resampling, and AAC and
+  Opus decoded from `tests/data` when the build has the decoders.
+  `audio_e2e`: RTSP cameras (`tests/fake_rtsp.py`, plain Python, with
+  sender reports) and NETIP cameras (`netip_server.py --audio`) with
+  G.711, AAC and Opus behind vigild: the status, vigild's RTSP server
+  through ffprobe and ffmpeg (both tracks over TCP and UDP, the 1 kHz tone,
+  picture and sound together), a second vigild hearing each codec through
+  the NETIP server, `-a` decoding each into a WAV, and cameras that refuse
+  the audio track, send garbage or have it off.
+- `talk`: talking to the cameras: G.711 encoding (every code back to
+  itself), XM's OPTalk messages and audio frames, `TalkAudioFormat` and
+  `SystemFunction`, the back channel's SDP, RTP packets, and the sessions
+  with fake backends: one talker per channel, the pacing of bursts, the
+  idle end, a failing camera, a camera without talk, one changed under a
+  talker, the next talker waiting for the last one's stop, a tap released
+  while connecting. `talk_e2e`: a 1 kHz tone through the talk WebSocket
+  at 8, 16 and 48 kHz into a fake NETIP camera (`netip_server.py
+  --talk-wav`) and a fake ONVIF one with a back channel (`fake_rtsp.py
+  --backchannel`) arrives as a 1 kHz tone as long as it was sent; cameras
+  without talk (551, Ret 607, an AAC back channel, talk off), the busy
+  channel, the quiet talker, the permission, the web session; and, with
+  Chrome, the live view's microphone button with a fake microphone, and a
+  page that is no secure context.
 - `core`: unit tests for SPS parsing, the normalizer, RTP depacketizing,
   RTSP framing and helpers, the capture source (with a fake HAL), the
   segment writer, the settings schema (types, limits, enums, unknown keys),
@@ -427,6 +648,14 @@ adding a platform is covered in [porting.md](porting.md).
   vectors), WS-Discovery probes and their matching, our ProbeMatches as
   the camera search reads them; each request cut at every length.
   `onvif_e2e`: `vigild`'s ONVIF server as a client sees it.
+- `ptz`: NETIP's PTZ commands and bodies, the backend chosen per camera,
+  the safety stops (a hold that runs out, a stop retried then hung up, a
+  camera replaced or vigild stopping while it moves), presets and their
+  names across a restart, and the NETIP backend against a camera in a
+  thread over a socket. `ptz_e2e`: the API against the NETIP emulator's
+  simulated head (`netip_server.py --ptz-log`): moves stopped by their
+  timeout and by the client, presets, refusals, the `ptz` permission, a
+  move stopped when vigild stops.
 - `theme_tokens`: the generated `theme_tokens.h` and `web/theme.css` match
   `src/ui/theme.json`.
 - `ui_screens`: the UI on an in-memory display, driven through the evdev
@@ -443,7 +672,18 @@ adding a platform is covered in [porting.md](porting.md).
   restart (the camera's sealed password too); none in the clear in a file,
   the log or the API (`tests/secrets_test.py`).
 - `netip_*`: `vigild` against `tests/netip_server.py`, a NETIP camera
-  emulator, with H.264 and H.265 clips and a wrong password.
+  emulator, with H.264 and H.265 clips and a wrong password; its alarms
+  pushed and refused, and asked for again after a dropped connection
+  (`netip_alarms`, `netip_noalarms`).
+- `events_e2e`: the cameras' events through the API's status and
+  WebSocket, from the NETIP emulator's alarms and from
+  `tests/fake_onvif_events.py`, an ONVIF event service (pull point,
+  reference parameters, renewal, a camera that forgets its subscriptions),
+  and switched off without a reconnect (`tests/events_test.py`).
+- `alarm_e2e`: the alarm rules against two fake cameras, a fake SMTP
+  server and a fake alarm center: a rule's actions (the PTZ preset on the
+  emulator's head, one mail, the posts, recording kept on), the latch
+  and acknowledgement, the cooldown, a lockout (`tests/alarm_test.py`).
 - `fault_*`: misbehaving servers. A NETIP login that is never answered
   while other messages keep coming, a message body that stops halfway
   (vigild must not spin the CPU), a camera sending only audio (the channel

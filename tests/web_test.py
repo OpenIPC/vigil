@@ -13,6 +13,7 @@ is installed) and the input reaching the UI. The WebSocket client is also
 what tools/ use against a recorder (kvm_client below).
 """
 import base64
+import gzip
 import hashlib
 import http.client as httpc
 import io
@@ -25,6 +26,7 @@ import sys
 import tempfile
 import threading
 import time
+from test_ports import free_port                  # noqa: E402  one registry for parallel ctest
 
 try:
     from PIL import Image
@@ -74,7 +76,7 @@ class Ws:
     checked), masked frames out, frames in (fragments joined, pings
     answered)."""
 
-    def __init__(self, host, port, path="/ws", cookie=None, origin=None, timeout=20):
+    def __init__(self, host, port, path="/ws", cookie=None, origin=None, timeout=20, headers=()):
         self.s = socket.create_connection((host, port), timeout=timeout)
         key = base64.b64encode(os.urandom(16)).decode()
         req = ["GET %s HTTP/1.1" % path, "Host: %s:%d" % (host, port), "Upgrade: websocket",
@@ -83,6 +85,7 @@ class Ws:
             req.append("Cookie: " + cookie)
         if origin:
             req.append("Origin: " + origin)
+        req.extend(headers)
         self.s.sendall(("\r\n".join(req) + "\r\n\r\n").encode())
         head = b""
         while b"\r\n\r\n" not in head:
@@ -238,14 +241,6 @@ class Viewer(threading.Thread):
 
 # ---- the test --------------------------------------------------------------------------------------
 
-def free_port():
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    p = s.getsockname()[1]
-    s.close()
-    return p
-
-
 def crypt_hash(pw):
     out = subprocess.run(["openssl", "passwd", "-6", pw], capture_output=True, text=True)
     return out.stdout.strip() if out.returncode == 0 else None
@@ -302,9 +297,9 @@ def main():
         check(st == 200 and b'action="/login"' in body and hdr.get("X-Frame-Options") == "DENY" and
               "frame-ancestors 'none'" in hdr.get("Content-Security-Policy", ""),
               "login page, not to be framed")
-        st, hdr, body = http(port, "GET", "/kvm.js")
-        check(st == 200 and hdr.get("Content-Type", "").startswith("text/javascript") and b"WebSocket" in body,
-              "the page's script")
+        st, hdr, body = http(port, "GET", "/kvm.js", headers={"Accept-Encoding": "gzip"})
+        check(st == 200 and hdr.get("Content-Type", "").startswith("text/javascript") and
+              hdr.get("Content-Encoding") == "gzip" and b"WebSocket" in gzip.decompress(body), "the page's script")
         st, _, _ = http(port, "GET", "/session")
         check(st == 401, "no session: /session is 401")
         ws = Ws("127.0.0.1", port)
@@ -314,8 +309,15 @@ def main():
         st, _, body = login(port, "root", "wrong")
         check(st == 401 and time.time() - t0 >= 0.9 and b"Wrong user name or password" in body,
               "wrong password: 401, answered late, said on the page")
-        st, _, body = login(port, "viewer", "userpw")
-        check(st == 403 and b"remote permission" in body, "a user without the remote permission: 403 (%s)" % st)
+        st, hdr, body = login(port, "viewer", "userpw")
+        vcookie = hdr.get("Set-Cookie", "").split(";")[0]
+        check(st == 303 and vcookie.startswith("vigil_zc="),
+              "a user without the remote permission logs in to the web interface (%s)" % st)
+        st, _, _ = http(port, "GET", "/console", headers={"Cookie": vcookie})
+        check(st == 403, "... but gets no console page (%s)" % st)
+        ws = Ws("127.0.0.1", port, cookie=vcookie)
+        check(ws.status == 403, "... and no zero channel WebSocket (%s)" % ws.status)
+        ws.s.close()
         st, _, _ = login(port, "root", "testpw", origin="http://evil.example")
         check(st == 403, "a login posted from another site: 403 (%s)" % st)
         st, hdr, _ = login(port, "op", "userpw")
@@ -325,8 +327,8 @@ def main():
         cookie = sc.split(";")[0]
         check(st == 303 and hdr.get("Location") == "/" and "HttpOnly" in sc and "SameSite=Strict" in sc and
               len(cookie) == len("vigil_zc=") + 64, "root logs in: 303 to /, an HttpOnly SameSite cookie")
-        st, _, body = http(port, "GET", "/", headers={"Cookie": cookie})
-        check(st == 200 and b"/kvm.js" in body, "with the cookie: the viewer page")
+        st, _, body = http(port, "GET", "/console", headers={"Cookie": cookie, "Accept-Encoding": "gzip"})
+        check(st == 200 and b"/kvm.js" in gzip.decompress(body), "with the cookie: the console page")
         st, _, body = http(port, "GET", "/session", headers={"Cookie": cookie})
         check(st == 200 and b'"root"' in body, "with the cookie: /session names the user")
         st, _, _ = http(port, "GET", "/", headers={"Cookie": "vigil_zc=" + "0" * 64})

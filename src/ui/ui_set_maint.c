@@ -30,8 +30,10 @@
 #define DISKS      24
 #define TICK_MS    1000
 #define REREAD_S   30               /* SMART again while a self-test runs */
+/* The scan map's height: kept at every UI size (ui_scale.h), the room a
+ * smaller UI leaves goes to it. */
 #define MAP_H      250
-#define NOTE_W     260
+#define NOTE_W     UI_PX(260)
 
 static const ui_mgmt_t *MG(void) { return ui_model()->mgmt; }
 static int managed(void) { return MG() && MG()->managed && MG()->managed(); }
@@ -148,7 +150,7 @@ static lv_obj_t *cell(lv_obj_t *row, const char *text, int w, lv_color_t c)
 {
     lv_obj_t *l = ui_label(row, text, VG_FONT_SM_LV, c);
     if (w > 0) {
-        lv_obj_set_width(l, w);
+        lv_obj_set_width(l, UI_PX(w));          /* w at 100 % */
         lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
     } else {
         lv_obj_set_width(l, 0);
@@ -163,7 +165,7 @@ static lv_obj_t *trow(lv_obj_t *table, int header)
     lv_obj_t *r = lv_obj_create(table);
     ui_plain(r);
     lv_obj_set_size(r, LV_PCT(100), LV_SIZE_CONTENT);
-    lv_obj_set_style_min_height(r, header ? 26 : 30, 0);
+    lv_obj_set_style_min_height(r, UI_PX(header ? 26 : 30), 0);
     lv_obj_set_style_pad_hor(r, VG_SPACE_SM, 0);
     lv_obj_set_style_pad_ver(r, VG_SPACE_XS, 0);
     lv_obj_set_style_pad_column(r, VG_SPACE_SM, 0);
@@ -186,7 +188,7 @@ static lv_obj_t *kv(lv_obj_t *grid, const char *key, const char *value, lv_color
     lv_obj_set_flex_flow(r, LV_FLEX_FLOW_ROW);
     lv_obj_set_style_pad_column(r, VG_SPACE_SM, 0);
     lv_obj_t *k = ui_label(r, key, VG_FONT_SM_LV, UI_C(TEXT2));
-    lv_obj_set_width(k, 130);
+    lv_obj_set_width(k, UI_PX(130));
     lv_obj_t *v = ui_label(r, value, VG_FONT_SM_LV, c);
     lv_obj_set_width(v, 0);
     lv_obj_set_flex_grow(v, 1);
@@ -200,7 +202,7 @@ static void table_key_cb(lv_event_t *e)
     maint_t *m = lv_event_get_user_data(e);
     uint32_t k = lv_event_get_key(e);
     if (k != LV_KEY_UP && k != LV_KEY_DOWN) return;
-    lv_obj_scroll_by_bounded(m->pane, 0, k == LV_KEY_UP ? 90 : -90, LV_ANIM_OFF);
+    lv_obj_scroll_by_bounded(m->pane, 0, UI_PX(k == LV_KEY_UP ? 90 : -90), LV_ANIM_OFF);
     lv_event_stop_processing(e);
 }
 
@@ -460,7 +462,7 @@ static void map_draw_cb(lv_event_t *e)
     int cells = sc->cells > 0 ? sc->cells : UI_SCAN_MAP;
     int w = lv_area_get_width(&a), h = lv_area_get_height(&a);
     /* The largest square cells that fit them all. */
-    int px = 24, cols = 1;
+    int px = UI_PX(24), cols = 1;
     for (; px > 3; --px) {
         cols = w / px;
         if (cols > 0 && ((cells + cols - 1) / cols) * px <= h) break;
@@ -749,7 +751,7 @@ static void scan_build(maint_t *m)
     m->title = ui_label(st, "", VG_FONT_MD_LV, UI_C(TEXT));
     lv_obj_t *track = lv_obj_create(st);
     ui_plain(track);
-    lv_obj_set_size(track, LV_PCT(100), 8);
+    lv_obj_set_size(track, LV_PCT(100), UI_PX(8));
     lv_obj_set_style_bg_color(track, UI_C(PANEL2), 0);
     lv_obj_set_style_bg_opa(track, LV_OPA_COVER, 0);
     lv_obj_set_style_radius(track, VG_RADIUS_SM, 0);
@@ -779,12 +781,12 @@ static void scan_build(maint_t *m)
         lv_obj_set_style_pad_column(it, VG_SPACE_XS, 0);
         lv_obj_t *sw = lv_obj_create(it);
         ui_plain(sw);
-        lv_obj_set_size(sw, 14, 14);
+        lv_obj_set_size(sw, UI_PX(14), UI_PX(14));
         lv_obj_set_style_bg_color(sw, class_color(i), 0);
         lv_obj_set_style_bg_opa(sw, LV_OPA_COVER, 0);
         ui_label(it, CLASS_NAMES[i], VG_FONT_SM_LV, UI_C(TEXT2));
         m->count[i] = ui_label(it, "0", VG_FONT_SM_LV, i >= 4 ? class_color(i) : UI_C(TEXT));
-        lv_obj_set_width(m->count[i], 92);
+        lv_obj_set_width(m->count[i], UI_PX(92));
     }
     m->bad = ui_set_note(st, "", UI_C(TEXT2));
     scan_text(m);

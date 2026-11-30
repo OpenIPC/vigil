@@ -6,6 +6,7 @@
 #include <stddef.h>
 #include <stdatomic.h>
 #include <stdint.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -19,9 +20,12 @@
 
 #include <pthread.h>
 
+#include "ai_push.h"
+#include "alarm.h"
 #include "aspect.h"
 #include "au_norm.h"
 #include "gop_cache.h"
+#include "cam_events.h"
 #include "channel.h"
 #include "cJSON.h"
 #include "config.h"
@@ -31,20 +35,32 @@
 #include "hal_decoder.h"
 #include "hal_display.h"
 #include "disc_proto.h"
+#include "mp4.h"
+#include "link_stats.h"
 #include "net.h"
+#include "netip_ctl.h"
 #include "netip_proto.h"
 #include "overscan.h"
 #include "picture.h"
+#include "plate.h"
+#include "plate_majestic.h"
+#include "plate_onvif.h"
 #include "qos.h"
 #include "rec_place.h"
 #include "rec_sched.h"
+#include "rec_store.h"
 #include "secret.h"
+#include "tar.h"
+#include "vg_random.h"
 #include "rtp_depay.h"
 #include "source.h"
+#include "sstar_geom.h"
 #include "rtsp_client.h"
 #include "schema.h"
 #include "schema_yaml.h"
 #include "seg_writer.h"
+#include "snap_cam.h"
+#include "snap_store.h"
 #include "sps.h"
 #include "stream_tap.h"
 
@@ -117,6 +133,100 @@ static void test_sps(void)
               (cut.width == T[i].w && cut.height == T[i].h), "%s: cut short", T[i].file);
         free(b);
     }
+}
+
+/* ---- fragmented MP4 for the browser (mp4.c) ---------------------------------------- */
+
+static uint32_t rd32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
+
+/* The box of `type` among the boxes in [p, p+len), descending through
+ * `path` ("moov/trak/mdia"); `skip` bytes of a box's own fields before
+ * its children (stsd: 8, a sample entry: 78). */
+static const uint8_t *mp4_find(const uint8_t *p, size_t len, const char *path, size_t *blen)
+{
+    char name[5] = { 0 };
+    memcpy(name, path, 4);
+    for (size_t off = 0; off + 8 <= len;) {
+        uint32_t sz = rd32(p + off);
+        if (sz < 8 || off + sz > len) return NULL;
+        if (!memcmp(p + off + 4, name, 4)) {
+            if (!path[4]) {
+                *blen = sz;
+                return p + off;
+            }
+            size_t skip = !strcmp(name, "stsd") ? 16 : !strcmp(name, "avc1") || !strcmp(name, "hvc1") ? 86 : 8;
+            return sz < skip ? NULL : mp4_find(p + off + skip, sz - skip, path + 5, blen);
+        }
+        off += sz;
+    }
+    return NULL;
+}
+
+static void test_mp4(void)
+{
+    static const struct { const char *file; vg_codec_t c; const char *codec; const char *entry; } T[] = {
+        { "testsrc_640x360.h264", VG_CODEC_H264, "avc1.", "moov/trak/mdia/minf/stbl/stsd/avc1/avcC" },
+        { "testsrc_640x360.h265", VG_CODEC_H265, "hvc1.1.6.L", "moov/trak/mdia/minf/stbl/stsd/hvc1/hvcC" },
+        { "majestic_1080p.h265", VG_CODEC_H265, "hvc1.1.6.H120", "moov/trak/mdia/minf/stbl/stsd/hvc1/hvcC" },
+    };
+    for (size_t i = 0; i < sizeof T / sizeof T[0]; ++i) {
+        size_t len, nl, pos = 0;
+        uint8_t *b = load(T[i].file, &len);
+        mp4_track_t t = { .codec = T[i].c, .width = 640, .height = 360 };
+        const uint8_t *n;
+        while ((n = au_next_nal(b, len, &pos, &nl)) != NULL && t.n_ps < 3) {
+            int ty = nal_type(T[i].c, n);
+            int ps = T[i].c == VG_CODEC_H264 ? ty == 7 || ty == 8 : ty >= 32 && ty <= 34;
+            int dup = 0;
+            for (int k = 0; k < t.n_ps; ++k) dup |= nal_type(T[i].c, t.ps[k]) == ty;
+            if (ps && !dup) {
+                t.ps[t.n_ps] = n;
+                t.ps_len[t.n_ps++] = nl;
+            }
+        }
+        char codec[64] = "";
+        CHECK(mp4_codec_string(&t, codec, sizeof codec) == 0 && !strncmp(codec, T[i].codec, strlen(T[i].codec)),
+              "%s: codecs %s", T[i].file, codec);
+        if (T[i].c == VG_CODEC_H264) {
+            char want[16];
+            snprintf(want, sizeof want, "avc1.%02X%02X%02X", t.ps[0][1], t.ps[0][2], t.ps[0][3]);
+            CHECK(!strcmp(codec, want), "%s: %s, not %s", T[i].file, codec, want);
+        }
+        mp4_buf_t m = { 0 };
+        CHECK(mp4_init(&m, &t, -1, 0) == 0 && !m.err, "%s: init", T[i].file);
+        size_t bl = 0;
+        const uint8_t *ftyp = mp4_find(m.p, m.len, "ftyp", &bl);
+        CHECK(ftyp == m.p, "%s: ftyp first", T[i].file);
+        const uint8_t *moov = mp4_find(m.p, m.len, "moov", &bl);
+        CHECK(moov && moov + bl == m.p + m.len, "%s: moov last, to the end", T[i].file);
+        CHECK(mp4_find(m.p, m.len, "moov/mvex/trex", &bl) != NULL, "%s: mvex", T[i].file);
+        const uint8_t *cfg = mp4_find(m.p, m.len, T[i].entry, &bl);
+        CHECK(cfg && cfg[8] == 1, "%s: %s", T[i].file, T[i].entry);
+        if (cfg && T[i].c == VG_CODEC_H265)
+            CHECK(cfg[8 + 22] == 3 && (cfg[8 + 21] & 3) == 3, "%s: hvcC: three arrays, 4-byte lengths", T[i].file);
+        const uint8_t *mdhd = mp4_find(m.p, m.len, "moov/trak/mdia/mdhd", &bl);
+        CHECK(mdhd && rd32(mdhd + 20) == MP4_TIMESCALE, "%s: 90 kHz", T[i].file);
+        mp4_buf_free(&m);
+        t.n_ps = 1;             /* the SPS alone: no PPS, no avcC/hvcC */
+        CHECK(mp4_init(&m, &t, -1, 0) < 0, "%s: an init without every parameter set is refused", T[i].file);
+        mp4_buf_free(&m);
+        free(b);
+    }
+    /* a fragment of one sample: its trun points past the moof and the mdat header */
+    mp4_sample_t s = { .size = 1234, .dur = 3600, .flags = MP4_SYNC };
+    uint8_t moof[256];
+    size_t ms = mp4_moof_size(1, 0);
+    CHECK(ms == 100 && mp4_moof_size(2, 1) == 88 + 32, "moof sizes %zu", ms);
+    mp4_moof_build(moof, 7, 0x123456789ull, &s, 1, 0);
+    size_t bl = 0;
+    CHECK(rd32(moof) == ms && !memcmp(moof + 4, "moof", 4), "moof box");
+    const uint8_t *mfhd = mp4_find(moof, ms, "moof/mfhd", &bl);
+    CHECK(mfhd && rd32(mfhd + 12) == 7, "mfhd: the sequence number");
+    const uint8_t *tfdt = mp4_find(moof, ms, "moof/traf/tfdt", &bl);
+    CHECK(tfdt && tfdt[8] == 1 && rd32(tfdt + 12) == 1 && rd32(tfdt + 16) == 0x23456789, "tfdt: version 1, 64 bits");
+    const uint8_t *trun = mp4_find(moof, ms, "moof/traf/trun", &bl);
+    CHECK(trun && rd32(trun + 12) == 1 && rd32(trun + 16) == ms + 8 && rd32(trun + 20) == 3600 &&
+          rd32(trun + 24) == 1234 && rd32(trun + 28) == MP4_SYNC, "trun: one sample, data after the mdat header");
 }
 
 /* ---- the picture's shape and place (aspect.c) ------------------------------------ */
@@ -307,23 +417,17 @@ static void test_picture(void)
 {
     vg_picture_t p;
     CHECK(picture_preset("standard", &p) == 0 && p.luma == 50 && p.contrast == 50 && p.hue == 50 &&
-          p.saturation == 50 && p.gamma == 100, "standard: unchanged");
-    CHECK(picture_preset("bright", &p) == 0 && p.luma > 50 && p.gamma < 100, "bright: luma up, gamma lifted");
+          p.saturation == 50 && p.sharpness == 50, "standard: unchanged");
+    CHECK(picture_preset("bright", &p) == 0 && p.contrast > 50, "bright: more contrast");
     CHECK(picture_preset("soft", &p) == 0 && p.contrast < 50 && p.sharpness < 50, "soft: less contrast, sharpness");
     CHECK(picture_preset("vivid", &p) == 0 && p.saturation > 50 && p.contrast > 50, "vivid: colour and contrast");
-    CHECK(picture_preset("cinema", &p) < 0 && p.gamma == 100 && p.luma == 50, "unknown: standard");
-    unsigned char g[33];
-    picture_gamma_curve(100, 33, g);
-    int line = 1;
-    for (int i = 0; i < 32; ++i) line &= g[i] == i * 8;
-    CHECK(line && g[32] == 255, "gamma 1.0: the display's straight line (0, 8, ... 248, 255)");
-    unsigned char lo[33], hi[33];
-    picture_gamma_curve(80, 33, lo);
-    picture_gamma_curve(110, 33, hi);
-    int ok = lo[0] == 0 && hi[0] == 0 && lo[32] == 255 && hi[32] == 255;
-    for (int i = 1; i < 32; ++i) ok &= lo[i] > g[i] && hi[i] < g[i] && lo[i] >= lo[i - 1] && hi[i] >= hi[i - 1];
-    CHECK(ok, "0.8 above the line, 1.1 below, both rising, black and white kept (mid %u %u %u)", lo[16], g[16],
-          hi[16]);
+    /* no preset moves luma (where the SigmaStar display adds its offset is
+     * not established, picture.h) or hue */
+    int neutral = 1;
+    for (int i = 0; picture_presets[i]; ++i)
+        neutral &= picture_preset(picture_presets[i], &p) == 0 && p.luma == 50 && p.hue == 50;
+    CHECK(neutral, "every preset keeps luma and hue at 50");
+    CHECK(picture_preset("cinema", &p) < 0 && p.contrast == 50 && p.luma == 50, "unknown: standard");
 }
 
 static void write_file(const char *path, const char *text);
@@ -450,6 +554,114 @@ static void test_aspect_fill(void)
                     }
             }
     CHECK(bad == 0, "%d of %d crops wrong", bad, cases);
+}
+
+/* Digital zoom: the window and the part of the picture under a zoom
+ * (aspect_zoom), and SigmaStar's port with fill and its decoder's size. */
+static int z_rect(int x, int y, int w, int h, vg_rect_t r) { return r.x == x && r.y == y && r.w == w && r.h == h; }
+
+static void test_aspect_zoom(void)
+{
+    const int ONE = VG_ZOOM_ONE, H2 = VG_ZOOM_ONE / 2, Q = VG_ZOOM_ONE / 4;
+    vg_rect_t t = { 0, 0, 1280, 720 }, src = { 0, 0, 1920, 1080 }, w, c;
+    vg_rect_t none = { 0, 0, ONE, ONE }, centre2 = { Q, Q, H2, H2 };
+    CHECK(!aspect_zoom(&t, &t, &src, NULL, 2, &w, &c) && !aspect_zoom(&t, &t, &src, &none, 2, &w, &c) &&
+          z_rect(0, 0, 1280, 720, w) && z_rect(0, 0, 1920, 1080, c), "no zoom: as at 1x");
+    CHECK(!aspect_zoomed(NULL) && !aspect_zoomed(&none) && aspect_zoomed(&centre2), "aspect_zoomed");
+    /* 2x in the middle of a stretched 16:9 picture: the middle quarter. */
+    CHECK(aspect_zoom(&t, &t, &src, &centre2, 2, &w, &c) && z_rect(0, 0, 1280, 720, w) &&
+          z_rect(480, 270, 960, 540, c), "2x in the middle: %d,%d %dx%d", c.x, c.y, c.w, c.h);
+    /* 4:3 fitted (bars at the sides, 160 px each), 2x at the left edge:
+     * the left bar's part stays a bar, the window starts at 320. */
+    vg_rect_t fit = { 160, 0, 960, 720 }, s43 = { 0, 0, 1440, 1080 }, left = { 0, Q, H2, H2 };
+    CHECK(aspect_zoom(&t, &fit, &s43, &left, 2, &w, &c) && z_rect(320, 0, 960, 720, w) &&
+          z_rect(0, 270, 720, 540, c), "2x at the left of a fitted 4:3: %d,%d %dx%d of %d,%d %dx%d", w.x, w.y,
+          w.w, w.h, c.x, c.y, c.w, c.h);
+    /* All bar: the picture's nearest edge, a sliver. */
+    vg_rect_t bar = { 0, 0, ONE / 8, ONE / 8 };
+    CHECK(aspect_zoom(&t, &fit, &s43, &bar, 2, &w, &c) && w.w == 2 && w.x == 1278 && c.x == 0 && c.w == 2,
+          "8x in the bar: %d,%d %dx%d", w.x, w.y, w.w, w.h);
+    /* A tile elsewhere on the screen; the source part a crop of its own. */
+    vg_rect_t t2 = { 640, 360, 640, 360 }, s2 = { 100, 50, 640, 360 };
+    CHECK(aspect_zoom(&t2, &t2, &s2, &centre2, 2, &w, &c) && z_rect(640, 360, 640, 360, w) &&
+          z_rect(260, 140, 320, 180, c), "a tile at 640,360: %d,%d %dx%d", c.x, c.y, c.w, c.h);
+    /* Out of range is clamped into the tile. */
+    vg_rect_t past = { ONE, -5, H2, H2 };
+    CHECK(aspect_zoom(&t, &t, &src, &past, 2, &w, &c) && z_rect(960, 0, 960, 540, c), "clamped: %d,%d %dx%d",
+          c.x, c.y, c.w, c.h);
+
+    /* Any zoom: a point of the tile shows what was at its place in the
+     * zoomed part at 1x (to within the rounding), edges aligned, inside. */
+    int bad = 0, cases = 0;
+    static const vg_rect_t tiles[] = { { 0, 0, 1280, 720 }, { 640, 0, 640, 360 }, { 426, 240, 426, 240 } };
+    for (size_t ti = 0; ti < 3; ++ti)
+        for (int f = 0; f < 2; ++f)
+            for (int zi = 0; zi < 200; ++zi) {
+                const vg_rect_t *tt = &tiles[ti];
+                vg_rect_t win = f ? aspect_fit(tt, (vg_ratio_t){ 4, 3 }, 2) : *tt, s = { 0, 0, 2560, 1920 };
+                if (!f) s = (vg_rect_t){ 0, 240, 2560, 1440 };
+                int zw = ONE / 8 + (int)((unsigned)zi * 2654435761u % (unsigned)(ONE - ONE / 8));
+                vg_rect_t z = { (int)((unsigned)zi * 40503u % (unsigned)(ONE - zw + 1)),
+                                (int)((unsigned)zi * 9973u % (unsigned)(ONE - zw + 1)), zw, zw };
+                aspect_zoom(tt, &win, &s, &z, 2, &w, &c);
+                ++cases;
+                int ok = w.x >= tt->x && w.x + w.w <= tt->x + tt->w && w.y >= tt->y && w.y + w.h <= tt->y + tt->h &&
+                         c.x >= s.x && c.x + c.w <= s.x + s.w && c.y >= s.y && c.y + c.h <= s.y + s.h &&
+                         !(w.x & 1) && !(w.w & 1) && !(c.x & 1) && !(c.w & 1) && w.w >= 2 && c.w >= 2;
+                /* the window's middle */
+                double mx = w.x + w.w / 2.0, my = w.y + w.h / 2.0;
+                double cx = c.x + c.w / 2.0, cy = c.y + c.h / 2.0;
+                /* where the middle was at 1x, and what showed there */
+                double ux = tt->x + (z.x + (mx - tt->x) / tt->w * z.w) / ONE * tt->w;
+                double uy = tt->y + (z.y + (my - tt->y) / tt->h * z.h) / ONE * tt->h;
+                double sx = s.x + (ux - win.x) / win.w * s.w, sy = s.y + (uy - win.y) / win.h * s.h;
+                double px = (double)s.w / win.w * ((double)z.w / ONE) * 3 + 3;    /* a few window pixels */
+                ok &= fabs(sx - cx) <= px && fabs(sy - cy) <= px * 2;
+                if (!ok) {
+                    if (bad < 5)
+                        fprintf(stderr, "  tile %d,%d %dx%d zoom %d,%d %d: win %d,%d %dx%d src %d,%d %dx%d (%f,%f)\n",
+                                tt->x, tt->y, tt->w, tt->h, z.x, z.y, z.w, w.x, w.y, w.w, w.h, c.x, c.y, c.w, c.h,
+                                sx, sy);
+                    ++bad;
+                }
+            }
+    CHECK(bad == 0, "%d of %d zooms wrong", bad, cases);
+
+    /* SigmaStar: the port's window and zoom-in window. A 2560x1440 picture
+     * decoded to 1280x720 full screen: 2x in the middle is its middle
+     * 640x360, even. */
+    vg_rect_t full = { 0, 0, 1280, 720 };
+    sstar_port(&full, (vg_ratio_t){ 16, 9 }, VG_ASPECT_FIT, &centre2, 1280, 720, &w, &c);
+    CHECK(z_rect(0, 0, 1280, 720, w) && z_rect(320, 180, 640, 360, c), "sigmastar 2x: %d,%d %dx%d", c.x, c.y,
+          c.w, c.h);
+    /* Fill: a 4:3 704x576 picture over a 16:9 tile, cut top and bottom
+     * (0,72 704x432 at 1x), then 2x in the middle of that: even edges,
+     * never larger than the window (the display only enlarges). */
+    vg_rect_t q = { 640, 360, 640, 360 };
+    sstar_port(&q, (vg_ratio_t){ 4, 3 }, VG_ASPECT_FILL, NULL, 640, 524, &w, &c);
+    vg_rect_t c1 = c;
+    sstar_port(&q, (vg_ratio_t){ 4, 3 }, VG_ASPECT_FILL, &centre2, 640, 524, &w, &c);
+    CHECK(z_rect(640, 360, 640, 360, w) && c1.w == 640 && c1.y > 0 && c.w == 320 && c.h == c1.h / 2 &&
+          abs(c.x - 160) <= 2 && abs(c.y - (c1.y + c1.h / 4)) <= 2 && !(c.x & 1) && !(c.y & 1) && !(c.h & 1),
+          "sigmastar fill 2x: %d,%d %dx%d of %d,%d %dx%d", c.x, c.y, c.w, c.h, c1.x, c1.y, c1.w, c1.h);
+    /* Fit with odd numbers everywhere: still even. */
+    vg_rect_t odd = { 0, 0, 1280, 720 }, zo = { 12345, 23457, 21845, 21845 };
+    sstar_port(&odd, (vg_ratio_t){ 4, 3 }, VG_ASPECT_FIT, &zo, 954, 718, &w, &c);
+    CHECK(!(w.x & 1) && !(w.y & 1) && !(w.w & 1) && !(w.h & 1) && !(c.x & 1) && !(c.y & 1) && !(c.w & 1) &&
+          !(c.h & 1) && c.w <= w.w && c.h <= w.h && c.x + c.w <= 954 && c.y + c.h <= 718,
+          "sigmastar 3x fitted: %d,%d %dx%d in %d,%d %dx%d", c.x, c.y, c.w, c.h, w.x, w.y, w.w, w.h);
+    /* The decoder: 1x the window's size, zoomed up to 2, 4, 8 times it,
+     * rounded down (1.5x: 1x; 3x: 2x), never past the picture. */
+    unsigned ow, oh;
+    vg_rect_t z15 = { 0, 0, ONE * 2 / 3, ONE * 2 / 3 }, z3 = { 0, 0, ONE / 3, ONE / 3 }, z8 = { 0, 0, ONE / 8, ONE / 8 };
+    sstar_out_size(&full, (vg_ratio_t){ 16, 9 }, VG_ASPECT_FIT, NULL, 3840, 2160, &ow, &oh);
+    CHECK(ow == 1280 && oh == 720, "decoder 1x: %ux%u", ow, oh);
+    sstar_out_size(&full, (vg_ratio_t){ 16, 9 }, VG_ASPECT_FIT, &z15, 3840, 2160, &ow, &oh);
+    CHECK(ow == 1280 && oh == 720, "decoder 1.5x: %ux%u", ow, oh);
+    sstar_out_size(&full, (vg_ratio_t){ 16, 9 }, VG_ASPECT_FIT, &z3, 3840, 2160, &ow, &oh);
+    CHECK(ow == 2560 && oh == 1440, "decoder 3x: %ux%u", ow, oh);
+    sstar_out_size(&full, (vg_ratio_t){ 16, 9 }, VG_ASPECT_FIT, &z8, 3840, 2160, &ow, &oh);
+    CHECK(ow == 3840 && oh == 2160, "decoder 8x: the picture's own %ux%u", ow, oh);
 }
 
 /* ---- au_norm --------------------------------------------------------------- */
@@ -1253,6 +1465,24 @@ static void test_config_file(void)
     c.cameras[0].enabled = 1;
     snprintf(c.cameras[1].url, sizeof c.cameras[1].url, "netip://admin:@10.0.0.3/?ch=1&stream=extra");
     c.cameras[1].enabled = 0;
+    /* Items built in C carry their defaults themselves (an array's are zeroed). */
+    snprintf(c.cameras[0].events, sizeof c.cameras[0].events, "auto");
+    snprintf(c.cameras[1].events, sizeof c.cameras[1].events, "onvif");
+    snprintf(c.cameras[0].snapshot_on_event, sizeof c.cameras[0].snapshot_on_event, "off");
+    snprintf(c.cameras[1].snapshot_on_event, sizeof c.cameras[1].snapshot_on_event, "on");
+    snprintf(c.cameras[0].record_sub, sizeof c.cameras[0].record_sub, "off");
+    snprintf(c.cameras[1].record_sub, sizeof c.cameras[1].record_sub, "on");
+    snprintf(c.cameras[0].ai_push, sizeof c.cameras[0].ai_push, "auto");
+    snprintf(c.cameras[1].ai_push, sizeof c.cameras[1].ai_push, "plates");
+    snprintf(c.cameras[1].onvif_url, sizeof c.cameras[1].onvif_url, "http://10.0.0.3:8899/onvif/device_service");
+    snprintf(c.cameras[0].audio, sizeof c.cameras[0].audio, "auto");
+    snprintf(c.cameras[1].audio, sizeof c.cameras[1].audio, "off");
+    snprintf(c.cameras[0].ptz, sizeof c.cameras[0].ptz, "auto");
+    snprintf(c.cameras[1].ptz, sizeof c.cameras[1].ptz, "netip");
+    snprintf(c.cameras[0].talk, sizeof c.cameras[0].talk, "auto");
+    snprintf(c.cameras[1].talk, sizeof c.cameras[1].talk, "off");
+    snprintf(c.cameras[0].metadata, sizeof c.cameras[0].metadata, "auto");
+    snprintf(c.cameras[1].metadata, sizeof c.cameras[1].metadata, "off");
     snprintf(c.record.path, sizeof c.record.path, "/mnt/sda1/rec");
     c.record.segment = 300;
     /* A world-readable file and a symlink where an older vigild put its
@@ -1286,8 +1516,9 @@ static void test_config_file(void)
           strstr(raw, "@10.0.0.2/stream\"\n    name: Gate\n    enabled: true\n") &&
           strstr(raw, "\nrecord:\n  # Recording directory: Where the streams are recorded") &&
           strstr(raw, "\n  path: /mnt/sda1/rec\n") &&
-          strstr(raw, "  # Segment length (s): A new file starts at the first keyframe after this\n"
-                      "  # many seconds. 10..3600, default 60.\n  segment: 300\n") &&
+          strstr(raw, "  # after this many seconds. Cameras go into the pool. 10..3600, default 60.\n"
+                      "  segment: 300\n") &&
+          strstr(raw, "  # pool is made; a pool keeps its own. 4..1024, default 256.\n  chunk_mb: 256\n") &&
           strstr(raw, "# Cameras: In tile order: the first is CAM1. At most 16. Each one:\n#   url: Source URL.") &&
           strstr(raw, "\n  listen: \"0.0.0.0:8080\"\n") && strstr(raw, "not kept"),
           "YAML with the help as comments:\n%s", raw ? raw : "");
@@ -1683,7 +1914,7 @@ static void test_events(void)
     CHECK(events_next(&slow, &ev) && ev.missed == 5 && !strcmp(ev.text, "e5"), "missed %u, %s", ev.missed, ev.text);
     int n = 1;
     while (events_next(&slow, &ev)) ++n;
-    CHECK(n == EVENTS_KEEP && !strcmp(ev.text, "e68"), "kept %d, last %s", n, ev.text);
+    CHECK(n == EVENTS_KEEP && !strcmp(ev.text, "e132"), "kept %d, last %s", n, ev.text);
 }
 
 /* ---- rec_place: where a recording may go ------------------------------------ */
@@ -2268,6 +2499,14 @@ static void test_channel_substream(void)
     vg_rect_t none[CHANNEL_MAX] = { { 0 } };
     channels_config_t cc = { .urls = { url, rtsp }, .n = 2, .seg_secs = 60, .rec_dir = dir,
                              .allow_rootfs = 1 };
+    /* The cameras are recorded into the pool (rec_store.h). */
+    rec_store_cfg_t rc = { .allow_rootfs = 1 };
+    snprintf(rc.pool.path, sizeof rc.pool.path, "%.191s", dir);
+    rc.pool.chunk_mb = 4;
+    rc.pool.pool_mb = 16;
+    rc.pool.fragment_s = 4;
+    rc.pool.index_save_s = 300;
+    rec_store_configure(&rc);
     CHECK(channels_start(&cc, quad) == 0, "start");
 
     /* 2x2: the sub-stream, derived from the NETIP URL; the main stream
@@ -2320,12 +2559,23 @@ static void test_channel_substream(void)
     WAIT_FOR(atomic_load(&g_cam.last_channel) == 7 && view_is(0, "sub", 640), 5000);
     CHECK(atomic_load(&g_cam.last_channel) == 7 && view_is(0, "sub", 640), "the sub_url given is used");
 
-    /* All along: one recording, never broken by the view changes. */
+    /* All along: one recording, never broken by the view changes: one
+     * chunk, no gap in it. */
     channels_status(0, &st);
-    CHECK(st.recording && dir_files(dir) == 1, "one segment through every switch (%d files)", dir_files(dir));
+    rec_store_status_t rs;
+    rec_store_status(&rs);
+    rec_pool_t *pool = rec_store_pool();
+    int gaps = 0;
+    pthread_mutex_lock(&pool->mu);
+    for (uint32_t i = 0; i < pool->n; ++i)
+        gaps += pool->tab[i].cam == 1 && (pool->tab[i].flags & RCF_GAPS);
+    pthread_mutex_unlock(&pool->mu);
+    CHECK(st.recording && rs.cam[0].chunks == 1 && !gaps, "one recording through every switch (%u chunks, %d gaps)",
+          rs.cam[0].chunks, gaps);
     CHECK(atomic_load(&g_cam.streaming[0]) == 1, "the main connection never restarted");
 
     channels_stop();
+    rec_store_shutdown();
     cam_stop();
     channels_set_screen(0, 0);
     g_fake_caps.dec_shown_only = 0;
@@ -2661,6 +2911,374 @@ static void send_frame(source_t *src, const uint8_t *head, size_t hl, const uint
     for (size_t off = 0; off < total; off += 8192)
         netip_media_feed(src, f + off, total - off > 8192 ? 8192 : total - off, collect, e);
     free(f);
+}
+
+/* NETIP AlarmInfo (msgid 1504) as XM cameras and OpenIPC majestic push them. */
+static void test_netip_alarm_parse(void)
+{
+    netip_alarm_t a;
+    /* An XM camera's, spaced as Sofia prints, with the "\n\0" tail. */
+    static const char xm[] = "{ \"AlarmInfo\" : { \"Channel\" : 0, \"Event\" : \"VideoMotion\", "
+                             "\"StartTime\" : \"2026-11-28 10:00:00\", \"Status\" : \"Start\" }, "
+                             "\"Name\" : \"AlarmInfo\", \"SessionID\" : \"0x00000003\" }\n";
+    CHECK(netip_alarm_parse(xm, sizeof xm, &a) == 0 && a.channel == 0 && a.type == CH_EV_MOTION &&
+              a.what == CAM_EV_START && a.known && !strcmp(a.event, "VideoMotion"),
+          "XM VideoMotion Start (%d %u %d %s)", a.channel, a.type, a.what, a.event);
+    static const char maj[] = "{\"AlarmInfo\":{\"Channel\":0,\"Event\":\"appEventHumanDetectAlarm\","
+                              "\"StartTime\":\"2026-11-27 04:44:10\",\"Status\":\"Stop\"},\"Name\":\"AlarmInfo\","
+                              "\"SessionID\":\"0x0000000b\"}";
+    CHECK(netip_alarm_parse(maj, strlen(maj), &a) == 0 && a.type == CH_EV_HUMAN && a.what == CAM_EV_STOP,
+          "majestic's human detection, Stop");
+    static const char dvr[] = "{\"AlarmInfo\":{\"Channel\":\"3\",\"Event\":\"VideoLoss\",\"Status\":\"START\"},"
+                              "\"Name\":\"AlarmInfo\"}";
+    CHECK(netip_alarm_parse(dvr, strlen(dvr), &a) == 0 && a.channel == 3 && a.type == CH_EV_VIDEO_LOSS &&
+              a.what == CAM_EV_START,
+          "a DVR's channel 4 lost its video (channel as text, status in capitals)");
+    static const char bare[] = "{\"Event\":\"LocalAlarm\",\"Channel\":0}";
+    CHECK(netip_alarm_parse(bare, strlen(bare), &a) == 0 && a.type == CH_EV_ALARM_IN && a.what == CAM_EV_PULSE,
+          "no Status: a moment; the bare object taken");
+    static const char odd[] = "{\"Name\":\"AlarmInfo\",\"AlarmInfo\":{\"Event\":\"SmartLightFlash\"}}";
+    CHECK(netip_alarm_parse(odd, strlen(odd), &a) == 0 && a.type == CH_EV_OTHER && !a.known && a.channel == -1,
+          "an unknown event: other, no channel");
+    static const char noev[] = "{\"AlarmInfo\":{\"Status\":\"Start\"}}";
+    CHECK(netip_alarm_parse(noev, strlen(noev), &a) < 0 &&
+              netip_alarm_parse("not json", 8, &a) < 0 && netip_alarm_parse("", 0, &a) < 0,
+          "no Event, not JSON: refused");
+    CHECK(netip_alarm_type("VideoBlind") == CH_EV_TAMPER && netip_alarm_type("CarShapeDetect") == CH_EV_VEHICLE &&
+              netip_alarm_type("FaceDetect") == CH_EV_FACE && netip_alarm_type("VideoAnalyze") == CH_EV_OTHER &&
+              netip_alarm_type("PedestrianDetect") == CH_EV_HUMAN && netip_alarm_type("TripwireAlarm") == CH_EV_LINE &&
+              netip_alarm_type("PerimeterAlarm") == CH_EV_INTRUSION && netip_alarm_type("Offline") == 0 &&
+              netip_alarm_type("") == 0 && netip_alarm_type(NULL) == 0 &&
+              netip_alarm_type("AnimalDetect") == CH_EV_ANIMAL && rec_event_of_bit(10) == REC_EV_ANIMAL &&
+              rec_event_of_bit(9) == REC_EV_OTHER && !strcmp(rec_event_name(REC_EV_ANIMAL), "animal") &&
+              !strcmp(ch_event_name(10), "animal"),
+          "names to types");
+}
+
+/* ---- AI pushes (ai_push.h) ------------------------------------------------------------------ */
+
+/* A JPEG as far as its size goes: SOI, a SOF0 of w x h, filler, EOI. */
+static uint8_t *fake_jpeg(int w, int h, size_t len)
+{
+    uint8_t *j = calloc(1, len);
+    static const uint8_t app0[] = { 0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x04, 0x00, 0x00, 0xFF, 0xC0, 0x00, 0x11, 0x08 };
+    memcpy(j, app0, sizeof app0);
+    j[13] = (uint8_t)(h >> 8);
+    j[14] = (uint8_t)h;
+    j[15] = (uint8_t)(w >> 8);
+    j[16] = (uint8_t)w;
+    j[len - 2] = 0xFF;
+    j[len - 1] = 0xD9;
+    return j;
+}
+
+static void put32le(uint8_t *p, uint32_t v) { p[0] = v; p[1] = v >> 8; p[2] = v >> 16; p[3] = v >> 24; }
+
+/* A push record as the spec draws it: header, JPEG, `pad` bytes, JSON + NUL. */
+static uint8_t *push_rec(const uint8_t *jpeg, size_t jl, const char *json, size_t pad, size_t *len)
+{
+    size_t sl = strlen(json) + 1;
+    *len = AI_PUSH_HDR + jl + pad + sl;
+    uint8_t *r = calloc(1, *len);
+    put32le(r, (uint32_t)jl);
+    put32le(r + 8, (uint32_t)sl);
+    if (jl) memcpy(r + AI_PUSH_HDR, jpeg, jl);
+    memcpy(r + AI_PUSH_HDR + jl + pad, json, sl);
+    return r;
+}
+
+static const char k_push_old[] =
+    "{\"Name\":\"OPIntelAnalysePushImg\",\"OPIntelAnalysePushImg\":{\"FaceDetectType\":\"VehicleDetection\","
+    "\"EnterOrLeave\":0,\"PictureType\":\"jpg\",\"VehicleID\":\"track-0001\",\"Time\":\"2026-11-29 12:00:00\","
+    "\"CarPlate\":\"ABC123\",\"CarPlateColor\":1,\"CarPlateAccuracy\":95.0,\"CarPlateX\":100,\"CarPlateY\":200,"
+    "\"CarPlateWidth\":120,\"CarPlateHeight\":40,\"TCPTime\":\"20261129120000\"}}";
+static const char k_push_new[] =
+    "{\"Name\":\"OPIntelAnalysePushImg\",\"OPIntelAnalysePushImg\":{\"FaceDetectType\":\"VehicleDetection\","
+    "\"VehicleID\":\"track-0002\",\"TCPTime\":\"20261129120001\",\"PlateCode\":\"XYZ789\",\"PlateType\":1,"
+    "\"PlateRect\":{\"TopY\":20,\"LeftX\":10,\"Width\":60,\"Height\":30}}}";
+static const char k_push_both[] =
+    "{\"Name\":\"OPIntelAnalysePushImg\",\"OPIntelAnalysePushImg\":{\"FaceDetectType\":\"VehicleDetection\","
+    "\"EnterOrLeave\":0,\"PictureType\":\"jpg\",\"VehicleID\":\"track-0001\",\"Time\":\"2026-11-29 12:00:00\","
+    "\"CarPlate\":\"ABC123\",\"CarPlateColor\":0,\"CarPlateAccuracy\":95.0,\"CarPlateX\":100,\"CarPlateY\":200,"
+    "\"CarPlateWidth\":120,\"CarPlateHeight\":40,\"TCPTime\":\"20261129120000\",\"PlateCode\":\"ABC123\","
+    "\"PlateType\":1,\"PlateRect\":{\"TopY\":200,\"LeftX\":100,\"Width\":120,\"Height\":40}}}";
+
+static void test_ai_push_parse(void)
+{
+    ai_push_t p;
+    size_t need = 0;
+    char sub[320];
+    size_t sl = ai_push_sub_json(sub, sizeof sub, 0xB, 0, "CarPlate", "Start", AI_PIC_BOTH);
+    CHECK(sl && !strcmp(sub, "{\"Name\":\"OPIntelAnalysePushImg\",\"SessionID\":\"0x0000000B\","
+                             "\"OPIntelAnalysePushImg\":{\"Channel\":0,\"IntelType\":\"CarPlate\",\"Opr\":\"Start\","
+                             "\"ImgTypeMsk\":3}}"),
+          "the subscription: %s", sub);
+    CHECK(ai_push_sub_json(sub, 20, 0xB, 0, "CarPlate", "Start", 3) == 0, "a subscription that does not fit");
+    static const char ok[] = "{\"Name\":\"OPIntelAnalysePushImg\",\"SessionID\":\"0x0000000B\",\"Ret\":100}\n";
+    CHECK(ai_push_ret(ok, sizeof ok) == 100 && ai_push_ret("{\"Ret\":607}", 11) == 607 && ai_push_ret("x", 1) < 0,
+          "the answer's Ret");
+
+    /* XM's old schema, the new one, both. */
+    memset(&p, 0, sizeof p);
+    CHECK(ai_push_json(k_push_old, strlen(k_push_old), &p) == 0 && p.kind == AI_KIND_PLATE &&
+              !strcmp(p.plate, "ABC123") && p.color == 1 && p.conf == 95 && p.box.x == 100 && p.box.y == 200 &&
+              p.box.w == 120 && p.box.h == 40 && !strcmp(p.object, "track-0001") &&
+              !strcmp(p.cam_time, "2026-11-29 12:00:00") && p.enter == 0 && p.pic == 0 &&
+              !strcmp(p.detect, "VehicleDetection"),
+          "the old schema (%d %s %d %d box %d,%d %dx%d)", p.kind, p.plate, p.color, p.conf, p.box.x, p.box.y, p.box.w,
+          p.box.h);
+    memset(&p, 0, sizeof p);
+    CHECK(ai_push_json(k_push_new, strlen(k_push_new), &p) == 0 && p.kind == AI_KIND_PLATE &&
+              !strcmp(p.plate, "XYZ789") && p.color == -1 && p.conf == -1 && p.plate_type == 1 && p.box.x == 10 &&
+              p.box.y == 20 && p.box.w == 60 && p.box.h == 30 && !strcmp(p.cam_time, "20261129120001"),
+          "the new schema");
+    memset(&p, 0, sizeof p);
+    CHECK(ai_push_json(k_push_both, sizeof k_push_both, &p) == 0 && !strcmp(p.plate, "ABC123") && p.color == 0 &&
+              p.box.w == 120,
+          "both schemas at once, with the NUL");
+    static const char human[] = "{\"Name\":\"OPIntelAnalysePushImg\",\"OPIntelAnalysePushImg\":{\"FaceDetectType\":"
+                                "\"HumanDetection\",\"ObjectID\":7,\"Rect\":{\"X\":5,\"Y\":6,\"W\":70,\"H\":180},"
+                                "\"ImgType\":\"Target\",\"Confidence\":0.875}}";
+    memset(&p, 0, sizeof p);
+    CHECK(ai_push_json(human, strlen(human), &p) == 0 && p.kind == AI_KIND_HUMAN && !strcmp(p.object, "7") &&
+              p.box.w == 70 && p.box.h == 180 && p.pic == AI_PIC_TARGET && p.conf == 88,
+          "a person: numeric id, X/Y/W/H, a fraction for the confidence, the picture's kind said");
+    static const char face[] = "{\"Name\":\"OPIntelAnalysePushImg\",\"OPIntelAnalysePushImg\":{\"FaceDetectType\":"
+                               "\"FaceDetection\",\"PicType\":1}}";
+    memset(&p, 0, sizeof p);
+    CHECK(ai_push_json(face, strlen(face), &p) == 0 && p.kind == AI_KIND_FACE && p.pic == AI_PIC_FULL, "a face");
+    static const char odd[] = "{\"Name\":\"OPIntelAnalysePushImg\",\"OPIntelAnalysePushImg\":{\"FaceDetectType\":"
+                              "\"SmokeDetection\"}}";
+    memset(&p, 0, sizeof p);
+    CHECK(ai_push_json(odd, strlen(odd), &p) == 0 && p.kind == AI_KIND_NONE && !strcmp(p.detect, "SmokeDetection"),
+          "an unknown type: no kind, its name kept to be said");
+    CHECK(ai_push_json("{\"Name\":\"AlarmInfo\",\"AlarmInfo\":{}}", 33, &p) < 0 && ai_push_json("{", 1, &p) < 0,
+          "not OPIntelAnalysePushImg's, not JSON");
+
+    /* Whole records. */
+    uint8_t *full = fake_jpeg(1920, 1080, 30000), *crop = fake_jpeg(120, 40, 2000);
+    size_t rl;
+    uint8_t *r = push_rec(full, 30000, k_push_old, AI_PUSH_PAD, &rl);
+    CHECK(ai_push_looks(r, rl) && ai_push_parse(r, rl, &p, &need) == 0 && p.jpeg == r + AI_PUSH_HDR &&
+              p.jpeg_len == 30000 && p.jpeg_w == 1920 && p.jpeg_h == 1080 && !strcmp(p.plate, "ABC123"),
+          "a record: header, JPEG (%dx%d), padding, JSON", p.jpeg_w, p.jpeg_h);
+    /* Every cut of it is a beginning, wanting more. */
+    int cuts_ok = 1;
+    for (size_t cut = AI_PUSH_HDR; cut < rl; cut += 997) {
+        need = 0;
+        if (ai_push_parse(r, cut, &p, &need) != 1 || need <= cut || need > rl) cuts_ok = 0;
+    }
+    CHECK(cuts_ok, "a truncated record asks for more, never more than it is");
+    CHECK(ai_push_parse(r, 10, &p, &need) < 0 && !ai_push_looks(r, 10), "shorter than its header: not one");
+    free(r);
+    r = push_rec(crop, 2000, k_push_new, 0, &rl);
+    CHECK(ai_push_parse(r, rl, &p, &need) == 0 && p.jpeg_w == 120 && p.jpeg_len == 2000 && !strcmp(p.plate, "XYZ789"),
+          "no padding: the JSON right after the JPEG");
+    free(r);
+    r = push_rec(NULL, 0, k_push_new, AI_PUSH_PAD, &rl);
+    CHECK(ai_push_parse(r, rl, &p, &need) == 0 && !p.jpeg, "no picture at all: the detection alone");
+    free(r);
+    uint8_t notjpeg[64] = { 1, 2, 3 };
+    r = push_rec(notjpeg, sizeof notjpeg, k_push_new, AI_PUSH_PAD, &rl);
+    CHECK(ai_push_parse(r, rl, &p, &need) == 0 && !p.jpeg && !strcmp(p.plate, "XYZ789"),
+          "a picture that is not a JPEG left out, the rest kept");
+    free(r);
+    r = push_rec(crop, 2000, k_push_new, AI_PUSH_PAD, &rl);
+    put32le(r, AI_PUSH_IMG_MAX + 1);
+    CHECK(!ai_push_looks(r, rl) && ai_push_parse(r, rl, &p, &need) < 0, "a picture over 2 MiB: refused");
+    put32le(r, 2000);
+    put32le(r + 8, AI_PUSH_JSON_MAX + 1);
+    CHECK(ai_push_parse(r, rl, &p, &need) < 0, "JSON over 64 KiB: refused");
+    put32le(r + 8, (uint32_t)strlen(k_push_new) + 1);
+    r[4] = 1;
+    CHECK(ai_push_parse(r, rl, &p, &need) < 0, "a reserved word not 0: not a push");
+    r[4] = 0;
+    memset(r + AI_PUSH_HDR + 2000, 'x', AI_PUSH_PAD + 4);
+    CHECK(ai_push_parse(r, rl, &p, &need) < 0, "no JSON where it should be");
+    free(r);
+    static const char other[] = "{\"Name\":\"OPMonitor\",\"Ret\":100}";
+    r = push_rec(crop, 2000, other, AI_PUSH_PAD, &rl);
+    CHECK(ai_push_parse(r, rl, &p, &need) < 0, "another message's JSON: not a push");
+    free(r);
+    /* A media frame's first bytes (00 00 01 FC) are never taken for one. */
+    uint8_t media[64] = { 0, 0, 1, 0xFC, 0x13, 25 };
+    CHECK(!ai_push_looks(media, sizeof media), "a media frame is not a push");
+    int w = 0, h = 0;
+    CHECK(ai_jpeg_size(full, 30000, &w, &h) == 0 && w == 1920 && h == 1080 && ai_jpeg_size(notjpeg, 64, &w, &h) < 0,
+          "JPEG sizes");
+    free(full);
+    free(crop);
+    CHECK(netip_alarm_type("PlateDetect") == CH_EV_VEHICLE && netip_alarm_type("HumanDetect") == CH_EV_HUMAN &&
+              netip_alarm_type("FaceDetect") == CH_EV_FACE,
+          "NETIP alarms: PlateDetect, HumanDetect, FaceDetect");
+}
+
+typedef struct {
+    int     n;
+    ai_shot_t s[8];
+    size_t  full_len[8], target_len[8];
+} shots_t;
+
+static void shot_keep(void *user, const ai_shot_t *s)
+{
+    shots_t *k = user;
+    if (k->n < 8) {
+        k->s[k->n] = *s;
+        k->s[k->n].full = k->s[k->n].target = NULL;     /* the pair's, gone after this */
+        k->full_len[k->n] = s->full ? s->full_len : 0;
+        k->target_len[k->n] = s->target ? s->target_len : 0;
+    }
+    ++k->n;
+}
+
+static void push_of(ai_push_t *p, const char *json, const uint8_t *jpeg, size_t jl)
+{
+    memset(p, 0, sizeof *p);
+    ai_push_json(json, strlen(json), p);
+    p->jpeg = jpeg;
+    p->jpeg_len = jl;
+    ai_jpeg_size(jpeg, jl, &p->jpeg_w, &p->jpeg_h);
+}
+
+static void test_ai_push_pair(void)
+{
+    uint8_t *full = fake_jpeg(1920, 1080, 30000), *crop = fake_jpeg(120, 40, 2000);
+    ai_pair_t pr;
+    shots_t k;
+    ai_push_t a, b;
+
+    /* Frame then crop, nothing said: the larger is the frame. */
+    ai_pair_init(&pr, AI_PIC_BOTH);
+    memset(&k, 0, sizeof k);
+    push_of(&a, k_push_old, full, 30000);
+    push_of(&b, k_push_old, crop, 2000);
+    ai_pair_add(&pr, &a, 1000, shot_keep, &k);
+    CHECK(k.n == 0, "the first picture waits for its twin");
+    ai_pair_add(&pr, &b, 1100, shot_keep, &k);
+    CHECK(k.n == 1 && k.full_len[0] == 30000 && k.target_len[0] == 2000 && k.s[0].full_w == 1920 &&
+              k.s[0].target_w == 120 && !strcmp(k.s[0].meta.plate, "ABC123"),
+          "frame then crop: one detection, both pictures (%d)", k.n);
+    /* Crop first. */
+    memset(&k, 0, sizeof k);
+    ai_pair_add(&pr, &b, 2000, shot_keep, &k);
+    ai_pair_add(&pr, &a, 2050, shot_keep, &k);
+    CHECK(k.n == 1 && k.full_len[0] == 30000 && k.target_len[0] == 2000, "crop then frame: the same");
+    /* Two vehicles interleaved, each by its id. */
+    memset(&k, 0, sizeof k);
+    ai_push_t c, d;
+    push_of(&c, k_push_new, full, 30000);
+    push_of(&d, k_push_new, crop, 2000);
+    ai_pair_add(&pr, &a, 3000, shot_keep, &k);
+    ai_pair_add(&pr, &c, 3010, shot_keep, &k);
+    ai_pair_add(&pr, &d, 3020, shot_keep, &k);
+    ai_pair_add(&pr, &b, 3030, shot_keep, &k);
+    CHECK(k.n == 2 && !strcmp(k.s[0].meta.plate, "XYZ789") && k.target_len[0] == 2000 &&
+              !strcmp(k.s[1].meta.plate, "ABC123") && k.full_len[1] == 30000 && k.target_len[1] == 2000,
+          "two vehicles' pictures interleaved: paired by their ids (%d)", k.n);
+    /* The twin never comes: the picture alone after AI_PAIR_MS, a frame by its box. */
+    memset(&k, 0, sizeof k);
+    ai_pair_add(&pr, &a, 5000, shot_keep, &k);
+    ai_pair_due(&pr, 5000 + AI_PAIR_MS - 1, shot_keep, &k);
+    CHECK(k.n == 0, "still waiting");
+    ai_pair_due(&pr, 5000 + AI_PAIR_MS, shot_keep, &k);
+    CHECK(k.n == 1 && k.full_len[0] == 30000 && k.target_len[0] == 0,
+          "alone after %d ms, the frame (much larger than the plate's box)", AI_PAIR_MS);
+    memset(&k, 0, sizeof k);
+    ai_pair_add(&pr, &b, 6000, shot_keep, &k);
+    ai_pair_flush(&pr, shot_keep, &k);
+    CHECK(k.n == 1 && k.target_len[0] == 2000 && k.full_len[0] == 0, "a crop alone (the box's size): the target");
+    /* The kind said by a field beats the sizes. */
+    static const char said_full[] = "{\"Name\":\"OPIntelAnalysePushImg\",\"OPIntelAnalysePushImg\":{\"FaceDetectType\":"
+                                    "\"HumanDetection\",\"ObjectID\":\"p1\",\"ImgType\":1}}";
+    static const char said_tgt[] = "{\"Name\":\"OPIntelAnalysePushImg\",\"OPIntelAnalysePushImg\":{\"FaceDetectType\":"
+                                   "\"HumanDetection\",\"ObjectID\":\"p1\",\"ImgType\":2}}";
+    memset(&k, 0, sizeof k);
+    push_of(&a, said_tgt, full, 30000);
+    push_of(&b, said_full, crop, 2000);
+    ai_pair_add(&pr, &a, 7000, shot_keep, &k);
+    ai_pair_add(&pr, &b, 7001, shot_keep, &k);
+    CHECK(k.n == 1 && k.full_len[0] == 2000 && k.target_len[0] == 30000 && k.s[0].meta.kind == AI_KIND_HUMAN,
+          "ImgType says which, whatever the sizes");
+    /* Two frames of one object in a row: the first is complete as it is. */
+    memset(&k, 0, sizeof k);
+    ai_pair_add(&pr, &b, 8000, shot_keep, &k);
+    ai_pair_add(&pr, &b, 8100, shot_keep, &k);
+    CHECK(k.n == 1 && k.full_len[0] == 2000 && k.target_len[0] == 0, "a second frame starts a new detection");
+    ai_pair_flush(&pr, NULL, NULL);
+    /* Only the frame asked for: nothing waits. */
+    ai_pair_init(&pr, AI_PIC_FULL);
+    memset(&k, 0, sizeof k);
+    push_of(&a, k_push_old, crop, 2000);
+    ai_pair_add(&pr, &a, 9000, shot_keep, &k);
+    CHECK(k.n == 1 && k.full_len[0] == 2000, "one picture asked: given at once, as what was asked");
+    /* More detections than slots: the oldest goes out first. */
+    ai_pair_init(&pr, AI_PIC_BOTH);
+    memset(&k, 0, sizeof k);
+    char js[256];
+    for (int i = 0; i < AI_PAIR_SLOTS + 1; ++i) {
+        snprintf(js, sizeof js, "{\"Name\":\"OPIntelAnalysePushImg\",\"OPIntelAnalysePushImg\":{\"FaceDetectType\":"
+                                "\"HumanDetection\",\"ObjectID\":\"o%d\"}}", i);
+        push_of(&a, js, full, 30000);
+        ai_pair_add(&pr, &a, 10000 + i, shot_keep, &k);
+    }
+    CHECK(k.n == 1 && !strcmp(k.s[0].meta.object, "o0"), "no room: the oldest held goes on alone");
+    ai_pair_flush(&pr, NULL, NULL);
+    free(full);
+    free(crop);
+}
+
+/* ---- a NETIP control connection's reading (netip_ctl.c) --------------------------------- */
+
+/* One NETIP message, header and body, into `out`; its length. */
+static size_t netip_msg(uint8_t *out, int msgid, uint8_t total, uint8_t cur, const char *body, uint32_t len)
+{
+    netip_hdr_t h = { .session = 0x77, .total = total, .cur = cur, .msgid = (uint16_t)msgid, .len = len };
+    netip_hdr_put(out, &h);
+    if (body) memcpy(out + NETIP_HDR_LEN, body, len);
+    return NETIP_HDR_LEN + (body ? len : 0);
+}
+
+static void test_netip_ctl(void)
+{
+    /* The length check without the sum that wraps: on a 32-bit board
+     * 1 + 0xFFFFFFFF is 0, and a 0-byte buffer took 4 GiB of the camera's
+     * bytes. The sizes as size_t's limits make the same wrap here. */
+    CHECK(netip_len_fits(0, 100, 256) && netip_len_fits(156, 100, 256) && !netip_len_fits(157, 100, 256),
+          "fits: up to the limit");
+    CHECK(!netip_len_fits(1, 0xFFFFFFFFu, 256u << 10), "a length near 4 GiB after a fragment");
+    CHECK(!netip_len_fits(SIZE_MAX, 1, 256u << 10) && !netip_len_fits(SIZE_MAX - 9, 10, SIZE_MAX - 5),
+          "a sum that wraps is not room");
+
+    int sv[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) < 0) return;
+    netip_ctl_t c;
+    char err[128];
+    CHECK(netip_ctl_init(&c, "netip://admin:@cam/", NULL, err, sizeof err) == 0, "init: %s", err);
+    c.fd = sv[0];
+    static uint8_t m[8192];
+    /* A keepalive's answer cut by TCP: its header and part of its body
+     * are dropped now, the rest when the next call reads. */
+    static const char ka[] = "{ \"Name\" : \"KeepAlive\", \"Ret\" : 100, \"SessionID\" : \"0x00000077\" }\n";
+    size_t n = netip_msg(m, NETIP_KEEPALIVE + 1, 0, 0, ka, (uint32_t)strlen(ka));
+    if (write(sv[1], m, NETIP_HDR_LEN + 7) != NETIP_HDR_LEN + 7) return;
+    CHECK(netip_ctl_drain(&c, err, sizeof err) == 0 && c.fd >= 0, "drained a part: %s", err);
+    if (write(sv[1], m + NETIP_HDR_LEN + 7, n - NETIP_HDR_LEN - 7) < 0) return;
+    static const char ans[] = "{ \"Name\" : \"x\", \"Ret\" : 100 }\n";
+    n = netip_msg(m, NETIP_CONFIG_GET + 1, 0, 0, ans, (uint32_t)strlen(ans));
+    if (write(sv[1], m, n) != (ssize_t)n) return;
+    cJSON *doc = netip_ctl_call(&c, NETIP_CONFIG_GET, "{}", err, sizeof err);
+    CHECK(doc && netip_ctl_ret(doc) == 100, "the answer after a keepalive's split reply: %s", doc ? "" : err);
+    cJSON_Delete(doc);
+    /* A split one whose second header says almost 4 GiB: refused, the
+     * connection dropped, nothing written past a buffer. */
+    n = netip_msg(m, NETIP_CONFIG_GET + 1, 2, 0, "{", 1);
+    n += netip_msg(m + n, NETIP_CONFIG_GET + 1, 2, 1, NULL, 0xFFFFFFFFu);
+    memset(m + n, 'x', 4096);
+    if (write(sv[1], m, n + 4096) != (ssize_t)(n + 4096)) return;
+    doc = netip_ctl_call(&c, NETIP_CONFIG_GET, "{}", err, sizeof err);
+    CHECK(!doc && c.fd < 0, "a length past the answer's limit: refused (%s)", err);
+    cJSON_Delete(doc);
+    close(sv[1]);
 }
 
 static void test_netip_server_proto(void)
@@ -3066,6 +3684,436 @@ static void test_channel_events(void)
     channel_status_t st;
     channels_status(5, &st);
     CHECK(st.events == 0 && st.status == CH_EMPTY, "an empty slot shows no events");
+    CHECK(!strcmp(ch_event_name(4), "line_crossing") && !strcmp(ch_event_name(9), "other") &&
+              ch_event_bit("tamper") == 7 && ch_event_bit("video_loss") == 6 && ch_event_bit("nope") < 0 &&
+              ch_event_bit(NULL) < 0,
+          "the new types' names");
+    CHECK(ch_events_mode("auto") == CH_EVENTS_AUTO && ch_events_mode("onvif") == CH_EVENTS_ONVIF &&
+              ch_events_mode("off") == CH_EVENTS_OFF && ch_events_mode("") < 0,
+          "events modes");
+    cam_events_reset();
+}
+
+/* What the hub's subscriber heard. */
+static struct {
+    int         n;
+    cam_event_t ev[32];
+    unsigned    held_seen;          /* cam_events_held from inside the callback */
+} g_cev;
+
+static void cev_cb(void *user, const cam_event_t *ev)
+{
+    (void)user;
+    if (g_cev.n < 32) g_cev.ev[g_cev.n++] = *ev;
+    g_cev.held_seen = cam_events_held(ev->channel, ev->time);
+}
+
+static int cev_is(int i, int ch, unsigned type, int active)
+{
+    return i < g_cev.n && g_cev.ev[i].channel == ch && g_cev.ev[i].type == type && g_cev.ev[i].active == active;
+}
+
+/* cam_events.h: holding by start and stop, by pulses, several origins,
+ * an origin cleared, the edges a subscriber and the events ring see. */
+/* ---- licence plates (plate.h, plate_onvif.h, plate_majestic.h) ------------------------------ */
+
+/* "А123ВС 77" in Cyrillic, as UTF-8. */
+#define CYR_A "\xd0\x90"
+#define CYR_V "\xd0\x92"
+#define CYR_S "\xd0\xa1"
+#define CYR_K "\xd0\x9a"
+#define CYR_O "\xd0\x9e"
+#define CYR_U "\xd0\xa3"
+#define CYR_X "\xd0\xa5"
+#define CYR_ZH "\xd0\x96"
+#define CYR_a "\xd0\xb0"
+#define CYR_v "\xd0\xb2"
+#define CYR_s "\xd1\x81"
+#define PLATE_RU CYR_A "123" CYR_V CYR_S " 77"
+
+static void test_plate_text(void)
+{
+    char o[64];
+    /* Kept as sent: Cyrillic stays Cyrillic; spaces squeezed, controls and broken bytes out. */
+    CHECK(plate_clean(" " PLATE_RU "\t", 64, o, sizeof o) && !strcmp(o, PLATE_RU), "clean: the Cyrillic kept");
+    CHECK(plate_clean("A1\x01" "23\xff\xc0\x80" "BC  \n 77", 64, o, sizeof o) && !strcmp(o, "A123BC 77"),
+          "clean: control bytes, invalid and overlong UTF-8 dropped: %s", o);
+    plate_clean(CYR_A CYR_A CYR_A CYR_A CYR_A CYR_A CYR_A CYR_A CYR_A CYR_A CYR_A CYR_A, 64, o, 24);
+    CHECK(strlen(o) == 22, "clean: cut on a character's boundary (%zu bytes)", strlen(o));
+    /* The form plates compare in. */
+    CHECK(plate_norm(PLATE_RU, o, sizeof o) && !strcmp(o, "A123BC77"), "norm: look-alikes Latin, no spaces: %s", o);
+    CHECK(plate_norm(CYR_a "123" CYR_v CYR_s "-77", o, sizeof o) && !strcmp(o, "A123BC77"), "norm: lower case Cyrillic");
+    CHECK(plate_norm("a 123 bc.77", o, sizeof o) && !strcmp(o, "A123BC77"), "norm: Latin lower case, separators");
+    CHECK(plate_norm(CYR_ZH "123", o, sizeof o) && !strcmp(o, CYR_ZH "123"), "norm: a Cyrillic letter without a twin stays");
+    /* Each of the twelve look-alikes, upper and lower case, against its Latin twin. */
+    static const struct { const char *cyr, *lat; } L[] = {
+        { "\xd0\x90", "A" }, { "\xd0\x92", "B" }, { "\xd0\x95", "E" }, { "\xd0\x9a", "K" },
+        { "\xd0\x9c", "M" }, { "\xd0\x9d", "H" }, { "\xd0\x9e", "O" }, { "\xd0\xa0", "P" },
+        { "\xd0\xa1", "C" }, { "\xd0\xa2", "T" }, { "\xd0\xa3", "Y" }, { "\xd0\xa5", "X" },
+        { "\xd0\xb0", "a" }, { "\xd0\xb2", "b" }, { "\xd0\xb5", "e" }, { "\xd0\xba", "k" },
+        { "\xd0\xbc", "m" }, { "\xd0\xbd", "h" }, { "\xd0\xbe", "o" }, { "\xd1\x80", "p" },
+        { "\xd1\x81", "c" }, { "\xd1\x82", "t" }, { "\xd1\x83", "y" }, { "\xd1\x85", "x" },
+    };
+    int all = 1;
+    for (size_t i = 0; i < sizeof L / sizeof L[0]; ++i) {
+        char plate[32], q[32], lat[32];
+        snprintf(plate, sizeof plate, "%s777", L[i].cyr);
+        snprintf(lat, sizeof lat, "%s777", L[i].lat);
+        snprintf(q, sizeof q, "%s77", L[i].lat);
+        if (!plate_match(plate, q) || !plate_match(lat, plate)) all = 0;
+        if (!plate_match(L[i].lat, L[i].cyr)) all = 0;
+    }
+    CHECK(all, "match: each Cyrillic look-alike is its Latin twin, both ways, any case");
+    CHECK(plate_match(PLATE_RU, "a123"), "match: part of it, typed in Latin");
+    CHECK(plate_match(PLATE_RU, "3bc 7"), "match: across the space");
+    CHECK(plate_match(PLATE_RU, ""), "match: an empty search matches every plate");
+    CHECK(plate_match(PLATE_RU, "a1?3"), "match: ? any one character");
+    CHECK(!plate_match(PLATE_RU, "a124"), "match: another plate does not");
+    CHECK(!plate_match(CYR_ZH "123", "X123"), "match: Ж is not X");
+    CHECK(plate_match("A123BC 750", CYR_A "123"), "match: a Cyrillic search finds a Latin plate");
+    CHECK(plate_latin(PLATE_RU, o, sizeof o) && !strcmp(o, "A123BC 77"), "latin: drawn with Latin letters: %s", o);
+    CHECK(plate_latin(CYR_ZH "1" CYR_a, o, sizeof o) && !strcmp(o, CYR_ZH "1a"), "latin: others as they are");
+    /* The alarm's list: whole plates. */
+    CHECK(plate_listed(PLATE_RU, "K777OO, a123bc77"), "listed: by its Latin spelling");
+    CHECK(!plate_listed(PLATE_RU, "a123bc"), "listed: a part is not the plate");
+    CHECK(plate_listed(PLATE_RU, "a123bc??"), "listed: ? any one character");
+    CHECK(plate_listed(PLATE_RU, " * ") && !plate_listed(PLATE_RU, "") && !plate_listed("", "*"),
+          "listed: * every plate, an empty list none");
+}
+
+static struct { int n; plate_t last; } g_pl;
+static void pl_cb(void *user, const plate_t *p)
+{
+    (void)user;
+    ++g_pl.n;
+    g_pl.last = *p;
+}
+
+static void test_plate_dedup(void)
+{
+    static plate_dedup_t d;
+    memset(&d, 0, sizeof d);
+    plate_t p = { .ch = 1, .time_us = 1800000000000000ull, .conf = -1 };
+    snprintf(p.text, sizeof p.text, "%s", PLATE_RU);
+    CHECK(plate_dedup(&d, &p) == 1, "dedup: the first read is an event");
+    p.time_us += 2000000;
+    snprintf(p.text, sizeof p.text, "a123bc77");
+    CHECK(plate_dedup(&d, &p) == 0, "dedup: the same plate (Latin, lower case) 2 s later: the same event");
+    p.time_us += 25000000;
+    CHECK(plate_dedup(&d, &p) == 0, "dedup: seen again 25 s later: still the same");
+    p.time_us += 25000000;
+    CHECK(plate_dedup(&d, &p) == 0, "dedup: 52 s after the first, 25 s after the last sighting: the same");
+    p.ch = 2;
+    CHECK(plate_dedup(&d, &p) == 1, "dedup: another camera: its own event");
+    p.ch = 1;
+    p.time_us += (PLATE_SAME_S + 1) * 1000000ull;
+    CHECK(plate_dedup(&d, &p) == 1, "dedup: after %d s unseen: a new event", PLATE_SAME_S + 1);
+    snprintf(p.text, sizeof p.text, "B456EK 99");
+    CHECK(plate_dedup(&d, &p) == 1, "dedup: another plate at once: its own event");
+    /* Full: the plate seen longest ago makes room. */
+    for (int i = 0; i < PLATE_SEEN_MAX + 4; ++i) {
+        snprintf(p.text, sizeof p.text, "X%03d", i);
+        p.time_us += 1000;
+        plate_dedup(&d, &p);
+    }
+    CHECK(d.n == PLATE_SEEN_MAX, "dedup: bounded at %d", d.n);
+
+    /* The hub: cleaned, told once, subscribers in order. */
+    plate_reset();
+    memset(&g_pl, 0, sizeof g_pl);
+    int id = plate_subscribe(pl_cb, NULL);
+    uint64_t cur = events_head();
+    plate_t q = { .ch = 3, .conf = 140, .src = PLATE_SRC_ONVIF };
+    snprintf(q.text, sizeof q.text, "  " PLATE_RU " ");
+    CHECK(plate_report(&q) == 1 && g_pl.n == 1 && !strcmp(g_pl.last.text, PLATE_RU) && g_pl.last.conf == 100 &&
+              g_pl.last.time_us > 0,
+          "hub: told, its text cleaned, conf capped, the time now");
+    snprintf(q.text, sizeof q.text, "A123BC77");
+    CHECK(plate_report(&q) == 0 && g_pl.n == 1, "hub: the same plate again: not told");
+    event_t ev;
+    int got = 0;
+    while (events_next(&cur, &ev))
+        if (ev.plate[0]) got += ev.ch == 4 && !strcmp(ev.plate, PLATE_RU) && !strcmp(ev.text, "plate " PLATE_RU);
+    CHECK(got == 1, "hub: one plate in the events ring");
+    q.text[0] = 0;
+    CHECK(plate_report(&q) == -1, "hub: no text, no plate");
+    q.ch = CHANNEL_MAX;
+    snprintf(q.text, sizeof q.text, "X1");
+    CHECK(plate_report(&q) == -1, "hub: no such channel");
+    plate_unsubscribe(id);
+    plate_reset();
+}
+
+/* ONVIF analytics metadata, as the schema (metadatastream.xsd) has it,
+ * with the prefixes and namespace declarations varying. */
+static const char k_meta_tt[] =
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+    "<tt:MetadataStream xmlns:tt=\"http://www.onvif.org/ver10/schema\">\n"
+    " <tt:VideoAnalytics>\n"
+    "  <tt:Frame UtcTime=\"2026-11-29T10:00:00.120Z\">\n"
+    "   <tt:Object ObjectId=\"7\">\n"
+    "    <tt:Appearance><tt:Shape><tt:BoundingBox left=\"-0.5\" top=\"0.4\" right=\"-0.2\" bottom=\"0.1\"/>"
+    "<tt:CenterOfGravity x=\"-0.35\" y=\"0.25\"/></tt:Shape>\n"
+    "     <tt:Class><tt:Type Likelihood=\"0.9\">Human</tt:Type></tt:Class></tt:Appearance>\n"
+    "   </tt:Object>\n"
+    "   <tt:Object ObjectId=\"12\">\n"
+    "    <tt:Appearance>\n"
+    "     <tt:Shape><tt:BoundingBox left=\"0.1\" top=\"0.5\" right=\"0.6\" bottom=\"-0.2\"/>"
+    "<tt:CenterOfGravity x=\"0.35\" y=\"0.15\"/></tt:Shape>\n"
+    "     <tt:Class><tt:Type Likelihood=\"0.95\">Vehicle</tt:Type></tt:Class>\n"
+    "     <tt:VehicleInfo><tt:Type Likelihood=\"0.8\">Car</tt:Type></tt:VehicleInfo>\n"
+    "     <tt:LicensePlateInfo>\n"
+    "      <tt:PlateNumber Likelihood=\"0.93\">" PLATE_RU "</tt:PlateNumber>\n"
+    "      <tt:PlateType Likelihood=\"0.7\">Normal</tt:PlateType>\n"
+    "      <tt:CountryCode Likelihood=\"0.99\">RU</tt:CountryCode>\n"
+    "      <tt:IssuingEntity>77</tt:IssuingEntity>\n"
+    "     </tt:LicensePlateInfo>\n"
+    "    </tt:Appearance>\n"
+    "   </tt:Object>\n"
+    "  </tt:Frame>\n"
+    " </tt:VideoAnalytics>\n"
+    "</tt:MetadataStream>\n";
+
+/* No prefix (the default namespace), the plate as character references. */
+static const char k_meta_default[] =
+    "<MetadataStream xmlns=\"http://www.onvif.org/ver10/schema\"><VideoAnalytics>"
+    "<Frame UtcTime=\"2026-11-29T10:00:01Z\"><Object ObjectId=\"3\"><Appearance>"
+    "<LicensePlateInfo><PlateNumber Likelihood=\"0.81\">&#x41A;777&#1054;&#1054; 99</PlateNumber>"
+    "</LicensePlateInfo></Appearance></Object></Frame></VideoAnalytics></MetadataStream>";
+
+/* Other prefixes, single quotes, a 0..100 likelihood, white space in the
+ * number, two plates in one frame and one of them again in the next. */
+static const char k_meta_ns2[] =
+    "<ns2:MetadataStream xmlns:ns2='http://www.onvif.org/ver10/schema' xmlns:x='urn:vendor'>"
+    "<ns2:VideoAnalytics><ns2:Frame UtcTime='2026-11-29T10:00:02Z'>"
+    "<ns2:Object ObjectId='21'><ns2:Appearance><ns2:LicensePlateInfo>"
+    "<ns2:PlateNumber Likelihood='87'>\n  B456EK\n 99 </ns2:PlateNumber><ns2:CountryCode>RU</ns2:CountryCode>"
+    "</ns2:LicensePlateInfo><x:Colour>white</x:Colour></ns2:Appearance></ns2:Object>"
+    "<ns2:Object ObjectId='22'><ns2:Appearance><ns2:LicensePlateInfo>"
+    "<ns2:PlateNumber>O001OO 178</ns2:PlateNumber></ns2:LicensePlateInfo></ns2:Appearance></ns2:Object>"
+    "</ns2:Frame><ns2:Frame UtcTime='2026-11-29T10:00:02.040Z'>"
+    "<ns2:Object ObjectId='21'><ns2:Appearance><ns2:LicensePlateInfo>"
+    "<ns2:PlateNumber Likelihood='87'>B456EK 99</ns2:PlateNumber>"
+    "</ns2:LicensePlateInfo></ns2:Appearance></ns2:Object></ns2:Frame>"
+    "</ns2:VideoAnalytics></ns2:MetadataStream>";
+
+/* A vendor's layout: the plate outside any Object. */
+static const char k_meta_vendor[] =
+    "<onvif:MetadataStream xmlns:onvif=\"http://www.onvif.org/ver10/schema\"><onvif:VideoAnalytics>"
+    "<onvif:Frame UtcTime=\"2026-11-29T10:00:03Z\"><onvif:Extension><onvif:LicensePlateInfo>"
+    "<onvif:PlateNumber Likelihood=\"0.5\">T321YX 777</onvif:PlateNumber></onvif:LicensePlateInfo>"
+    "</onvif:Extension></onvif:Frame></onvif:VideoAnalytics></onvif:MetadataStream>";
+
+/* Boxes only: no plate (and not parsed at all). */
+static const char k_meta_none[] =
+    "<tt:MetadataStream xmlns:tt=\"http://www.onvif.org/ver10/schema\"><tt:VideoAnalytics>"
+    "<tt:Frame UtcTime=\"2026-11-29T10:00:04Z\"><tt:Object ObjectId=\"1\"><tt:Appearance><tt:Shape>"
+    "<tt:BoundingBox left=\"0\" top=\"0\" right=\"1\" bottom=\"1\"/></tt:Shape></tt:Appearance></tt:Object>"
+    "</tt:Frame></tt:VideoAnalytics></tt:MetadataStream>";
+
+/* RTP packets of a document: `parts` pieces, the marker on the last. */
+static size_t meta_rtp(uint8_t *out, uint16_t seq, int marker, const char *p, size_t n)
+{
+    out[0] = 0x80;
+    out[1] = (uint8_t)((marker ? 0x80 : 0) | 107);
+    out[2] = (uint8_t)(seq >> 8);
+    out[3] = (uint8_t)seq;
+    memset(out + 4, 0, 8);
+    memcpy(out + 12, p, n);
+    return 12 + n;
+}
+
+static int meta_feed(plate_depay_t *d, uint16_t *seq, const char *doc, int parts, int skip, plate_t *pl, int max)
+{
+    size_t len = strlen(doc), step = (len + (size_t)parts - 1) / (size_t)parts;
+    int n = -1;
+    for (int i = 0; i < parts; ++i) {
+        size_t at = (size_t)i * step, k = at + step > len ? len - at : step;
+        uint8_t pkt[2048];
+        size_t pn = meta_rtp(pkt, (*seq)++, i == parts - 1, doc + at, k);
+        if (i == skip) continue;
+        const char *x;
+        size_t xl;
+        if (plate_depay_push(d, pkt, pn, &x, &xl) == 1) n = plate_onvif_parse(x, xl, pl, max);
+    }
+    return n;
+}
+
+static void test_plate_onvif(void)
+{
+    plate_t pl[PLATE_DOC_MAXP];
+    int n = plate_onvif_parse(k_meta_tt, strlen(k_meta_tt), pl, PLATE_DOC_MAXP);
+    CHECK(n == 1 && !strcmp(pl[0].text, PLATE_RU) && pl[0].conf == 93 && !strcmp(pl[0].kind, "Normal") &&
+              !strcmp(pl[0].country, "RU") && !strcmp(pl[0].object, "12") && pl[0].src == PLATE_SRC_ONVIF,
+          "tt: the vehicle's plate, its likelihood, type, country, object: %d %s %d", n, n ? pl[0].text : "",
+          n ? pl[0].conf : 0);
+    n = plate_onvif_parse(k_meta_default, strlen(k_meta_default), pl, PLATE_DOC_MAXP);
+    CHECK(n == 1 && !strcmp(pl[0].text, CYR_K "777" CYR_O CYR_O " 99") && pl[0].conf == 81 &&
+              !strcmp(pl[0].object, "3"),
+          "default namespace, character references: %s", n ? pl[0].text : "");
+    n = plate_onvif_parse(k_meta_ns2, strlen(k_meta_ns2), pl, PLATE_DOC_MAXP);
+    CHECK(n == 2 && !strcmp(pl[0].text, "B456EK 99") && pl[0].conf == 87 && !strcmp(pl[0].object, "21") &&
+              !strcmp(pl[1].text, "O001OO 178") && pl[1].conf == -1 && !strcmp(pl[1].object, "22"),
+          "ns2, single quotes, 0..100, white space; a plate twice in one document once: %d", n);
+    n = plate_onvif_parse(k_meta_vendor, strlen(k_meta_vendor), pl, PLATE_DOC_MAXP);
+    CHECK(n == 1 && !strcmp(pl[0].text, "T321YX 777") && !pl[0].object[0] && pl[0].conf == 50,
+          "a plate outside an Object, no id");
+    CHECK(plate_onvif_parse(k_meta_none, strlen(k_meta_none), pl, PLATE_DOC_MAXP) == 0, "boxes only: none");
+    CHECK(plate_onvif_parse(k_meta_ns2, strlen(k_meta_ns2), pl, 1) == 1, "at most `max`");
+    /* Cut at every length: never a crash, never a plate it did not have whole. */
+    int bad = 0;
+    for (size_t l = 0; l < sizeof k_meta_tt - 1; ++l) {
+        char *b = malloc(l + 1);
+        memcpy(b, k_meta_tt, l);
+        n = plate_onvif_parse(b, l, pl, PLATE_DOC_MAXP);
+        if (n < 0 || n > 1 || (n == 1 && strcmp(pl[0].text, PLATE_RU))) ++bad;
+        free(b);
+    }
+    CHECK(!bad, "cut at every length: %d bad", bad);
+    CHECK(plate_onvif_rtpmap("vnd.onvif.metadata/90000") && plate_onvif_rtpmap("VND.ONVIF.METADATA/90000") &&
+              plate_onvif_rtpmap("x-onvif-metadata/90000") && plate_onvif_rtpmap("application/vnd.onvif.metadata") &&
+              !plate_onvif_rtpmap("vnd.onvif.metadata.exi.onvif/90000") && !plate_onvif_rtpmap("H264/90000"),
+          "the metadata track's rtpmap names");
+
+    /* The RTP track: a document in packets, the marker on its last. */
+    plate_depay_t d;
+    plate_depay_init(&d);
+    uint16_t seq = 65530;
+    n = meta_feed(&d, &seq, k_meta_tt, 4, -1, pl, PLATE_DOC_MAXP);
+    CHECK(n == 1 && !strcmp(pl[0].text, PLATE_RU), "rtp: four packets, across the sequence's wrap: %d", n);
+    n = meta_feed(&d, &seq, k_meta_ns2, 3, 1, pl, PLATE_DOC_MAXP);
+    CHECK(n == -1 && d.dropped == 1, "rtp: a packet lost: the document dropped");
+    n = meta_feed(&d, &seq, k_meta_default, 1, -1, pl, PLATE_DOC_MAXP);
+    CHECK(n == 1 && !strcmp(pl[0].object, "3"), "rtp: the next one whole again");
+    uint8_t pkt[16] = { 0x40 };
+    const char *x;
+    size_t xl;
+    CHECK(plate_depay_push(&d, pkt, sizeof pkt, &x, &xl) == -1 && plate_depay_push(&d, pkt, 5, &x, &xl) == -1,
+          "rtp: not RTP");
+    /* Too long: dropped, bounded. */
+    char *big = malloc(PLATE_DOC_MAX + 2000);
+    memset(big, ' ', PLATE_DOC_MAX + 1999);
+    big[PLATE_DOC_MAX + 1999] = 0;
+    n = meta_feed(&d, &seq, big, 100, -1, pl, PLATE_DOC_MAXP);
+    CHECK(n == -1 && d.cap <= PLATE_DOC_MAX, "rtp: a document past %u bytes dropped, the buffer bounded",
+          PLATE_DOC_MAX);
+    free(big);
+    plate_depay_free(&d);
+
+    /* The SDP's metadata track. */
+    static rtsp_t r;
+    memset(&r, 0, sizeof r);
+    const char *sdp = "v=0\r\no=- 1 1 IN IP4 0.0.0.0\r\ns=cam\r\nt=0 0\r\n"
+                      "m=video 0 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\na=control:track1\r\n"
+                      "m=application 0 RTP/AVP 107\r\na=rtpmap:107 vnd.onvif.metadata/90000\r\na=control:track3\r\n";
+    CHECK(rtsp_parse_sdp(&r, sdp, "rtsp://cam/live/") == 0 && r.meta_found &&
+              !strcmp(r.mcontrol, "rtsp://cam/live/track3"),
+          "sdp: the metadata track (%s)", r.mcontrol);
+    sdp = "v=0\r\nm=video 0 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\n"
+          "m=application 0 RTP/AVP 98\r\na=rtpmap:98 something/1000\r\n";
+    CHECK(rtsp_parse_sdp(&r, sdp, "rtsp://cam/live") == 0 && !r.meta_found, "sdp: another application track is not it");
+}
+
+static void test_plate_majestic(void)
+{
+    plate_t pl[8];
+    /* /api/v1/analytics as OpenIPC's wiki shows it: the latest event of
+     * each detector under "sources"; a plate's text, chars, read, t. */
+    const char *a = "{\"sources\":[{\"src\":\"motion\",\"active\":true,\"w\":3840,\"h\":2160,\"n\":1,\"r\":[[1,2,3,4,0,0]]},"
+                    "{\"src\":\"plate\",\"active\":true,\"text\":\"" PLATE_RU "\",\"chars\":[99,97,91,98,99,96,95,99],"
+                    "\"read\":7,\"t\":1795700820123456}]}";
+    int n = plate_majestic_parse(a, strlen(a), pl, 8);
+    CHECK(n == 1 && !strcmp(pl[0].text, PLATE_RU) && pl[0].time_us == 1795700820123456ull &&
+              !strcmp(pl[0].object, "7") && pl[0].conf == 91 && pl[0].src == PLATE_SRC_MAJESTIC,
+          "majestic: the plate among the sources, its least sure character's confidence: %d", n);
+    /* one /ws/analytics frame: a single entry */
+    const char *one = "{\"src\":\"plate\",\"active\":true,\"text\":\"O001OO 178\",\"read\":2}";
+    n = plate_majestic_parse(one, strlen(one), pl, 8);
+    CHECK(n == 1 && !strcmp(pl[0].text, "O001OO 178") && pl[0].conf == -1 && !pl[0].time_us && !strcmp(pl[0].object, "2"),
+          "majestic: one record");
+    const char *gone = "{\"src\":\"plate\",\"active\":false,\"text\":\"O001OO 178\",\"read\":2}";
+    CHECK(plate_majestic_parse(gone, strlen(gone), pl, 8) == 0, "majestic: a withdrawn plate is nothing new");
+    const char *none = "{\"src\":\"plate\",\"text\":\"\"}";
+    CHECK(plate_majestic_parse(none, strlen(none), pl, 8) == 0 && plate_majestic_parse("<html>", 6, pl, 8) == -1,
+          "majestic: no text, not JSON");
+}
+
+static void test_cam_events(void)
+{
+    cam_events_reset();
+    memset(&g_cev, 0, sizeof g_cev);
+    int id = cam_events_subscribe(cev_cb, NULL);
+    CHECK(id >= 0, "subscribed");
+    uint64_t cur = events_head();
+    time_t t = 1800000000;
+
+    /* A start holds until its stop, however long. */
+    cam_event_report_at(2, CH_EV_MOTION, CAM_EV_START, CAM_EV_SRC_NETIP, "VideoMotion", t);
+    CHECK(cam_events_held(2, t) == CH_EV_MOTION && cev_is(0, 2, CH_EV_MOTION, 1) && g_cev.n == 1,
+          "start: held, one edge");
+    CHECK(!strcmp(g_cev.ev[0].detail, "VideoMotion") && g_cev.ev[0].source == CAM_EV_SRC_NETIP &&
+              g_cev.ev[0].time == t && g_cev.held_seen == CH_EV_MOTION,
+          "the edge: detail, origin, time; the state readable from the callback");
+    cam_event_report_at(2, CH_EV_MOTION, CAM_EV_START, CAM_EV_SRC_NETIP, "VideoMotion", t + 1);
+    cam_events_tick(t + 600);
+    CHECK(cam_events_held(2, t + 600) == CH_EV_MOTION && g_cev.n == 1, "a repeated start, ten minutes: no news");
+    cam_event_report_at(2, CH_EV_MOTION, CAM_EV_STOP, CAM_EV_SRC_NETIP, NULL, t + 601);
+    CHECK(cam_events_held(2, t + 601) == 0 && cev_is(1, 2, CH_EV_MOTION, 0) && g_cev.n == 2,
+          "stop: off at once, an edge");
+    CHECK(!strcmp(g_cev.ev[1].detail, "VideoMotion"), "the stop keeps what began it");
+
+    /* A pulse: held CHANNEL_EVENT_HOLD s, its stop from the tick. */
+    cam_event_report_at(0, CH_EV_LINE | CH_EV_HUMAN, CAM_EV_PULSE, CAM_EV_SRC_ONVIF, "Crossed", t);
+    CHECK(cam_events_held(0, t) == (CH_EV_LINE | CH_EV_HUMAN) && g_cev.n == 4, "a pulse of two types: two starts");
+    cam_events_tick(t + CHANNEL_EVENT_HOLD - 1);
+    CHECK(g_cev.n == 4, "still held before the hold runs out");
+    cam_event_report_at(0, CH_EV_LINE, CAM_EV_PULSE, CAM_EV_SRC_ONVIF, "Crossed", t + 3);
+    cam_events_tick(t + CHANNEL_EVENT_HOLD);
+    CHECK(g_cev.n == 5 && cev_is(4, 0, CH_EV_HUMAN, 0) && cam_events_held(0, t + CHANNEL_EVENT_HOLD) == CH_EV_LINE,
+          "the other pulse renewed the line's hold; human ended");
+    cam_events_tick(t + 3 + CHANNEL_EVENT_HOLD);
+    CHECK(g_cev.n == 6 && cev_is(5, 0, CH_EV_LINE, 0), "then the line's");
+
+    /* Two origins: held until both are done. */
+    cam_event_report_at(1, CH_EV_TAMPER, CAM_EV_START, CAM_EV_SRC_NETIP, "VideoBlind", t);
+    cam_event_report_at(1, CH_EV_TAMPER, CAM_EV_START, CAM_EV_SRC_ONVIF, "GlobalSceneChange", t);
+    cam_event_report_at(1, CH_EV_TAMPER, CAM_EV_STOP, CAM_EV_SRC_ONVIF, NULL, t + 1);
+    CHECK(cam_events_held(1, t + 1) == CH_EV_TAMPER && g_cev.n == 7, "one origin's stop leaves the other's start");
+    /* An origin that lost its camera ends what it held. */
+    cam_event_report_at(1, CH_EV_VIDEO_LOSS, CAM_EV_START, CAM_EV_SRC_NETIP, "VideoLoss", t + 1);
+    cam_events_clear_at(1, CAM_EV_SRC_NETIP, t + 2);
+    CHECK(cam_events_held(1, t + 2) == 0 && g_cev.n == 10, "cleared: both of its events end");
+    /* A stop from someone else does not end an API pulse. */
+    cam_event_report_at(3, CH_EV_MOTION, CAM_EV_PULSE, CAM_EV_SRC_API, NULL, t);
+    cam_event_report_at(3, CH_EV_MOTION, CAM_EV_STOP, CAM_EV_SRC_ONVIF, NULL, t + 1);
+    CHECK(cam_events_held(3, t + 1) == CH_EV_MOTION, "another origin's stop leaves the pulse");
+    cam_event_report_at(3, CH_EV_MOTION, CAM_EV_STOP, CAM_EV_SRC_API, NULL, t + 1);
+    CHECK(cam_events_held(3, t + 1) == 0, "its own ends it");
+    cam_event_report_at(-1, CH_EV_MOTION, CAM_EV_START, CAM_EV_SRC_API, NULL, t);
+    cam_event_report_at(CHANNEL_MAX, CH_EV_MOTION, CAM_EV_START, CAM_EV_SRC_API, NULL, t);
+    CHECK(g_cev.n == 12, "out-of-range channels ignored (%d)", g_cev.n);
+
+    /* The events ring: each edge, with its type and state. */
+    event_t e;
+    int n = 0, ok = 1;
+    while (events_next(&cur, &e)) {
+        if (!e.cam_type) continue;
+        const cam_event_t *c = &g_cev.ev[n];
+        ok &= n < g_cev.n && e.ch == c->channel + 1 && e.cam_type == c->type && e.cam_active == c->active &&
+              !strcmp(e.cam_detail, c->detail);
+        ++n;
+    }
+    CHECK(ok && n == g_cev.n, "the ring has every edge (%d of %d)", n, g_cev.n);
+    CHECK(g_cev.n > 0 && !strcmp(g_cev.ev[0].detail, "VideoMotion"), "first detail");
+
+    cam_events_unsubscribe(id);
+    cam_event_report_at(4, CH_EV_OTHER, CAM_EV_PULSE, CAM_EV_SRC_API, NULL, t);
+    CHECK(g_cev.n == 12, "unsubscribed: not called");
+    int ids[CAM_EV_SUBS + 1];
+    for (int i = 0; i <= CAM_EV_SUBS; ++i) ids[i] = cam_events_subscribe(cev_cb, NULL);
+    CHECK(ids[CAM_EV_SUBS] < 0, "at most CAM_EV_SUBS subscribers");
+    for (int i = 0; i < CAM_EV_SUBS; ++i) cam_events_unsubscribe(ids[i]);
+    cam_events_reset();
 }
 
 
@@ -3089,6 +4137,317 @@ static int exists_in(const char *dir, const char *name)
     struct stat st;
     snprintf(path, sizeof path, "%s/%s", dir, name);
     return stat(path, &st) == 0;
+}
+
+/* ---- alarm rules (alarm.h) ------------------------------------------------------------ */
+
+static struct {
+    char log[64][160];
+    int  n;
+    int  buzzer;
+} g_alm;
+
+static void alm_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void alm_log(const char *fmt, ...)
+{
+    if (g_alm.n == 64) return;
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(g_alm.log[g_alm.n++], sizeof g_alm.log[0], fmt, ap);
+    va_end(ap);
+}
+
+static int alm_count(const char *prefix)
+{
+    int c = 0;
+    for (int i = 0; i < g_alm.n; ++i) c += !strncmp(g_alm.log[i], prefix, strlen(prefix));
+    return c;
+}
+
+static const char *alm_find(const char *prefix)
+{
+    for (int i = g_alm.n - 1; i >= 0; --i)
+        if (!strncmp(g_alm.log[i], prefix, strlen(prefix))) return g_alm.log[i];
+    return "";
+}
+
+static void alm_buzzer(void *u, int on) { (void)u; g_alm.buzzer = on; alm_log("buzzer %d", on); }
+static void alm_record(void *u, int ch, time_t until) { (void)u; alm_log("record %d %lld", ch, (long long)until); }
+static void alm_snapshot(void *u, int ch, const char *kind) { (void)u; alm_log("snapshot %d %s", ch, kind); }
+static void alm_mail(void *u, const char *to, const char *subj, const char *body)
+{
+    (void)u;
+    int lines = 0;
+    for (const char *p = strstr(body, "\n\n"); p && *p; ++p) lines += *p == '\n';
+    alm_log("mail to=%s subject=%s lines=%d", to, subj, lines - 2);
+}
+static void alm_post(void *u, const char *json) { (void)u; alm_log("post %s", json); }
+static void alm_ptz(void *u, int ch, const char *preset) { (void)u; alm_log("ptz %d %s", ch, preset); }
+
+static config_alarm_rule_t *alm_rule(vigil_config_t *c, const char *src, int camera)
+{
+    config_alarm_rule_t *r = &c->alarm_rule[c->n_alarm_rules++];
+    memset(r, 0, sizeof *r);
+    snprintf(r->source, sizeof r->source, "%s", src);
+    r->camera = camera;
+    r->enabled = 1;
+    for (int d = 0; d < 7; ++d) {
+        memset(r->day[d], 'A', CONFIG_DAY_SLOTS);
+        r->day[d][CONFIG_DAY_SLOTS] = 0;
+    }
+    r->cooldown = 30;
+    return r;
+}
+
+static int alm_listed(alarm_entry_t *out, int max) { return alarm_list(out, max); }
+
+static void test_alarms(void)
+{
+    static vigil_config_t c;
+    config_defaults(&c);
+    alarm_reset();
+    memset(&g_alm, 0, sizeof g_alm);
+    alarm_ops_t ops = { alm_buzzer, alm_record, alm_snapshot, alm_mail, alm_post, alm_ptz, NULL };
+    alarm_set_ops(&ops);
+    CHECK(c.alarm_actions.popup_secs == 10 && c.alarm_actions.buzzer_gpio == -1 && c.alarm_actions.record_post == 30 &&
+              c.alarm_actions.mail_interval == 60 && c.n_alarm_rules == 0,
+          "alarm_actions' defaults, no rules");
+    CHECK(alarm_src_bit("motion") == 0 && alarm_src_bit("login_lockout") == ALARM_SRC_LOGIN_LOCKOUT &&
+              !strcmp(alarm_src_name(ALARM_SRC_VIDEO_LOSS), "video_loss") && alarm_src_bit("nope") < 0 &&
+              alarm_src_per_camera(ALARM_SRC_CAMERA_OFFLINE) && !alarm_src_per_camera(ALARM_SRC_DISK_FULL),
+          "source names");
+    alarm_apply(&c);
+    time_t t = 1800000000;
+    struct tm tm;
+    localtime_r(&t, &tm);
+    int day = (tm.tm_wday + 6) % 7, slot = tm.tm_hour * 2 + (tm.tm_min >= 30);
+    alarm_entry_t l[16];
+    alarm_rec_t rec;
+    uint64_t cur = 0;
+
+    /* No rule: listed while it lasts, nothing done. */
+    alarm_report_at(0, 1, ALARM_ORIG_CAMERA, ALARM_START, "VideoMotion", t);
+    alarm_process(t);
+    int n = alm_listed(l, 16);
+    CHECK(n == 1 && l[0].ch == 1 && l[0].src == 0 && l[0].active && !l[0].armed && l[0].rule == -1 && !l[0].actions &&
+              !strcmp(l[0].detail, "VideoMotion") && g_alm.n == 0,
+          "no rule: listed, not armed, no actions (%d, %d)", n, g_alm.n);
+    alarm_report_at(0, 1, ALARM_ORIG_CAMERA, ALARM_STOP, NULL, t + 2);
+    alarm_process(t + 2);
+    CHECK(alm_listed(l, 16) == 0, "its stop: gone");
+    CHECK(alarm_next(&cur, &rec) && rec.what == ALARM_REC_START && rec.ch == 1 && rec.time == t &&
+              alarm_next(&cur, &rec) && rec.what == ALARM_REC_STOP && rec.time == t + 2 && !alarm_next(&cur, &rec),
+          "the history: start and stop");
+
+    /* Every camera's motion: everything; CAM2 (ch 1) has its own rule, off. */
+    config_alarm_rule_t *r = alm_rule(&c, "motion", 0);
+    r->popup = r->toast = r->record = r->mail = r->center = r->snapshot = r->buzzer = 1;
+    snprintf(r->record_cameras, sizeof r->record_cameras, "4");
+    r->ptz_camera = 3;
+    snprintf(r->ptz_preset, sizeof r->ptz_preset, "2");
+    config_alarm_rule_t *off = alm_rule(&c, "motion", 2);
+    off->enabled = 0;
+    alm_rule(&c, "disk_full", 0)->toast = 1;
+    c.alarm_actions.buzzer_secs = 0;
+    alarm_apply(&c);
+
+    t += 100;
+    alarm_report_at(0, 1, ALARM_ORIG_CAMERA, ALARM_START, NULL, t);
+    alarm_process(t);
+    CHECK(alm_listed(l, 16) == 1 && !l[0].armed && l[0].rule == 1 && g_alm.n == 0,
+          "CAM2's own rule (off) comes before every camera's");
+    alarm_report_at(0, 1, ALARM_ORIG_CAMERA, ALARM_STOP, NULL, t);
+    alarm_report_at(0, 0, ALARM_ORIG_CAMERA, ALARM_START, "VideoMotion", t);
+    alarm_process(t);
+    n = alm_listed(l, 16);
+    CHECK(n == 1 && l[0].ch == 0 && l[0].armed && l[0].rule == 0 &&
+              l[0].actions == (ALARM_ACT_POPUP | ALARM_ACT_TOAST | ALARM_ACT_BUZZER | ALARM_ACT_RECORD |
+                               ALARM_ACT_SNAPSHOT | ALARM_ACT_MAIL | ALARM_ACT_CENTER | ALARM_ACT_PTZ),
+          "CAM1: every camera's rule, every action (%d, %x)", n, n ? l[0].actions : 0);
+    char want[96];
+    snprintf(want, sizeof want, "record 0 %lld", (long long)t + 30);
+    CHECK(alm_count(want) == 1 && alm_count("record 3 ") == 1 && alm_count("ptz 2 2") == 1 &&
+              alm_count("snapshot 0 motion") == 1 && alm_count("buzzer 1") == 1,
+          "record CAM1 and CAM4 until +record_post, PTZ CAM3 to preset 2, a snapshot, the buzzer");
+    CHECK(strstr(alm_find("post "), "\"state\":\"start\"") && strstr(alm_find("post "), "\"source\":\"motion\"") &&
+              strstr(alm_find("post "), "\"camera\":1"),
+          "the alarm center gets the start: %s", alm_find("post "));
+    CHECK(alm_count("mail") == 0, "the mail waits for others to join it");
+    alarm_ui_t ui;
+    CHECK(alarm_ui_next(&ui) && ui.kind == ALARM_UI_TOAST && ui.ch == 0 && !strcmp(ui.text, "Motion: VideoMotion") &&
+              alarm_ui_next(&ui) && ui.kind == ALARM_UI_POPUP && ui.ch == 0 && ui.secs == 10 && !alarm_ui_next(&ui),
+          "the screen: a toast and the popup for 10 s");
+
+    /* Another camera within the gathering: one mail for both. */
+    alarm_report_at(0, 2, ALARM_ORIG_CAMERA, ALARM_START, NULL, t + 2);
+    alarm_process(t + 2);
+    alarm_process(t + ALARM_MAIL_GATHER);
+    CHECK(alm_count("mail") == 1 && strstr(alm_find("mail"), "subject=2 alarms lines=2") &&
+              strstr(alm_find("mail"), "to= "),
+          "one mail, two alarms: %s", alm_find("mail"));
+    /* Recording is kept on while the alarm lasts. */
+    alarm_process(t + 20);
+    snprintf(want, sizeof want, "record 0 %lld", (long long)t + 50);
+    CHECK(alm_count(want) == 1, "still on at +20: recorded until +50");
+
+    /* A third after the mail: it waits for mail_interval. */
+    alarm_report_at(0, 3, ALARM_ORIG_CAMERA, ALARM_START, NULL, t + 21);
+    alarm_process(t + 30);
+    CHECK(alm_count("mail") == 1, "the next mail waits for the interval");
+    alarm_process(t + ALARM_MAIL_GATHER + 60);
+    CHECK(alm_count("mail") == 2 && strstr(alm_find("mail"), "lines=1"), "then goes: %s", alm_find("mail"));
+
+    /* Ends: the stop to the center, recording until +record_post, buzzer off. */
+    g_alm.n = 0;
+    for (int ch = 0; ch < 4; ++ch) alarm_report_at(0, ch, ALARM_ORIG_CAMERA, ALARM_STOP, NULL, t + 70);
+    alarm_process(t + 70);
+    snprintf(want, sizeof want, "record 0 %lld", (long long)t + 100);
+    CHECK(alm_count(want) == 1 && alm_count("post ") == 3 && strstr(alm_find("post "), "\"state\":\"stop\"") &&
+              g_alm.buzzer == 0 && alm_listed(l, 16) == 0,
+          "stopped: the center told, recording winds down, the buzzer off, nothing listed");
+
+    /* The cooldown: a start within it runs nothing. */
+    g_alm.n = 0;
+    alarm_report_at(0, 0, ALARM_ORIG_CAMERA, ALARM_START, NULL, t + 80);
+    alarm_process(t + 80);
+    CHECK(alm_count("ptz") == 1, "past the cooldown: the actions");
+    while (alarm_ui_next(&ui)) {}
+    alarm_report_at(0, 0, ALARM_ORIG_CAMERA, ALARM_STOP, NULL, t + 81);
+    alarm_report_at(0, 0, ALARM_ORIG_CAMERA, ALARM_START, NULL, t + 85);
+    alarm_process(t + 85);
+    CHECK(alm_listed(l, 16) == 1 && l[0].armed && l[0].cooled && !l[0].actions && alm_count("ptz") == 1 &&
+              !alarm_ui_next(&ui),
+          "a start within the cooldown: listed, no actions");
+    alarm_report_at(0, 0, ALARM_ORIG_CAMERA, ALARM_STOP, NULL, t + 86);
+    alarm_report_at(0, 0, ALARM_ORIG_CAMERA, ALARM_START, NULL, t + 110);
+    alarm_process(t + 110);
+    CHECK(alm_count("ptz") == 2, "after it: the actions again");
+    alarm_report_at(0, 0, ALARM_ORIG_CAMERA, ALARM_STOP, NULL, t + 200);
+    alarm_process(t + 200);
+    while (alarm_ui_next(&ui)) {}
+
+    /* Not armed in this half hour. */
+    r = &c.alarm_rule[0];
+    r->day[day][slot] = '-';
+    alarm_apply(&c);
+    g_alm.n = 0;
+    alarm_report_at(0, 5, ALARM_ORIG_CAMERA, ALARM_START, NULL, t);
+    alarm_process(t + 1);
+    CHECK(alm_listed(l, 16) == 1 && !l[0].armed && g_alm.n == 0, "a half hour not armed: nothing done");
+    alarm_report_at(0, 5, ALARM_ORIG_CAMERA, ALARM_STOP, NULL, t + 2);
+    alarm_process(t + 2);
+    r->day[day][slot] = 'A';
+
+    /* Latched, with the buzzer: kept after its stop until acknowledged. */
+    r->latch = 1;
+    r->cooldown = 0;
+    c.alarm_actions.buzzer_secs = 0;
+    alarm_apply(&c);
+    t += 1000;
+    alarm_report_at(0, 6, ALARM_ORIG_CAMERA, ALARM_START, NULL, t);
+    alarm_process(t);
+    alarm_report_at(0, 6, ALARM_ORIG_CAMERA, ALARM_STOP, NULL, t + 1);
+    alarm_process(t + 1);
+    n = alm_listed(l, 16);
+    CHECK(n == 1 && !l[0].active && l[0].latched && !l[0].acked && l[0].end == t + 1 && g_alm.buzzer == 1 &&
+              alarm_buzzing(),
+          "latched: listed after its stop, the buzzer on");
+    unsigned id = l[0].id;
+    CHECK(alarm_ack(id + 100) == 0 && alarm_ack_by(id, "admin") == 1 && alm_listed(l, 16) == 0, "acknowledged: gone");
+    alarm_process(t + 2);
+    CHECK(g_alm.buzzer == 0 && !alarm_buzzing(), "and the buzzer stops");
+    uint64_t c2 = alarm_head() - 1;
+    CHECK(alarm_next(&c2, &rec) && rec.what == ALARM_REC_ACK && rec.id == id && !strcmp(rec.detail, "admin"),
+          "the history says who acknowledged it");
+
+    /* An acknowledged one that goes on: the buzzer stops, it stays listed while on. */
+    alarm_report_at(0, 6, ALARM_ORIG_CAMERA, ALARM_START, NULL, t + 10);
+    alarm_process(t + 10);
+    CHECK(g_alm.buzzer == 1, "buzzer again");
+    CHECK(alarm_ack(0) == 1 && alm_listed(l, 16) == 1 && l[0].acked && l[0].active, "ack all: still on, listed");
+    alarm_process(t + 11);
+    CHECK(g_alm.buzzer == 0, "silenced");
+    alarm_report_at(0, 6, ALARM_ORIG_CAMERA, ALARM_STOP, NULL, t + 12);
+    alarm_process(t + 12);
+    CHECK(alm_listed(l, 16) == 0, "acknowledged and over: gone");
+
+    /* buzzer_secs: the buzzer stops by itself. */
+    c.alarm_actions.buzzer_secs = 5;
+    alarm_apply(&c);
+    alarm_report_at(0, 7, ALARM_ORIG_CAMERA, ALARM_START, NULL, t + 20);
+    alarm_process(t + 20);
+    CHECK(g_alm.buzzer == 1, "on");
+    alarm_process(t + 25);
+    CHECK(g_alm.buzzer == 0 && alm_listed(l, 16) == 1, "off after buzzer_secs, the alarm still listed");
+    alarm_ack(0);
+    alarm_report_at(0, 7, ALARM_ORIG_CAMERA, ALARM_STOP, NULL, t + 26);
+    alarm_process(t + 26);
+
+    /* Two origins hold one alarm; a pulse is held ALARM_PULSE_SECS. */
+    alarm_report_at(ALARM_SRC_VIDEO_LOSS, 2, ALARM_ORIG_CAMERA, ALARM_START, "VideoLoss", t + 30);
+    alarm_report_at(ALARM_SRC_VIDEO_LOSS, 2, ALARM_ORIG_STATE, ALARM_START, "no video", t + 30);
+    alarm_report_at(ALARM_SRC_VIDEO_LOSS, 2, ALARM_ORIG_CAMERA, ALARM_STOP, NULL, t + 31);
+    alarm_process(t + 31);
+    CHECK(alm_listed(l, 16) == 1 && l[0].active && !strcmp(l[0].detail, "VideoLoss"), "one origin left: still on");
+    alarm_report_at(ALARM_SRC_VIDEO_LOSS, 2, ALARM_ORIG_STATE, ALARM_STOP, NULL, t + 32);
+    alarm_report_at(ALARM_SRC_LOGIN_LOCKOUT, 4, ALARM_ORIG_AUTH, ALARM_PULSE, "10.0.0.9", t + 32);
+    alarm_process(t + 32);
+    n = alm_listed(l, 16);
+    CHECK(n == 1 && l[0].src == ALARM_SRC_LOGIN_LOCKOUT && l[0].ch == -1 && !strcmp(l[0].detail, "10.0.0.9"),
+          "video loss over; a lockout (the system's: channel -1)");
+    alarm_process(t + 32 + ALARM_PULSE_SECS - 1);
+    CHECK(alm_listed(l, 16) == 1, "held");
+    alarm_process(t + 32 + ALARM_PULSE_SECS);
+    CHECK(alm_listed(l, 16) == 0, "its hold ran out");
+
+    /* A system alarm with its rule (camera 0). */
+    while (alarm_ui_next(&ui)) {}
+    alarm_report_at(ALARM_SRC_DISK_FULL, -1, ALARM_ORIG_STATE, ALARM_START, "CAM1, CAM2", t + 50);
+    alarm_process(t + 50);
+    CHECK(alm_listed(l, 16) == 1 && l[0].armed && l[0].actions == ALARM_ACT_TOAST && alarm_ui_next(&ui) &&
+              ui.kind == ALARM_UI_TOAST && ui.ch == -1 && !strcmp(ui.text, "Disk full: CAM1, CAM2"),
+          "disk full: its rule's toast");
+    alarm_report_at(ALARM_SRC_DISK_FULL, -1, ALARM_ORIG_STATE, ALARM_STOP, NULL, t + 51);
+    alarm_process(t + 51);
+
+    /* Out of range and a full queue. */
+    alarm_report_at(ALARM_SRC_N, 0, ALARM_ORIG_CAMERA, ALARM_START, NULL, t);
+    alarm_report_at(0, CHANNEL_MAX, ALARM_ORIG_CAMERA, ALARM_START, NULL, t);
+    alarm_report_at(0, -1, ALARM_ORIG_CAMERA, ALARM_START, NULL, t);
+    alarm_process(t + 60);
+    CHECK(alm_listed(l, 16) == 0, "out of range: ignored");
+    for (int i = 0; i < 300; ++i) alarm_report_at(0, 0, ALARM_ORIG_CAMERA, i % 2 ? ALARM_STOP : ALARM_START, NULL, t + 61);
+    CHECK(alarm_dropped() == 44, "a full queue drops (%u)", alarm_dropped());
+    alarm_process(t + 61);
+
+    /* The schema: a rule's checks. */
+    schema_errors_t errs = { 0 };
+    const char *bad = "[{\"source\":\"motion\",\"mon\":\"AX\"},{\"source\":\"flood\"},"
+                      "{\"source\":\"motion\",\"record_cameras\":\"1,17\"}]";
+    cJSON *j = cJSON_Parse(bad);
+    static vigil_config_t c3;
+    config_defaults(&c3);
+    CHECK(schema_section_from_json(&config_schema, schema_section(&config_schema, "alarm_rules"), j, &c3, 1, &errs) < 0 &&
+              errs.n == 3 && !strcmp(errs.e[0].path, "alarm_rules[0].mon") && !strcmp(errs.e[1].path, "alarm_rules[1].source") &&
+              !strcmp(errs.e[2].path, "alarm_rules[2].record_cameras"),
+          "bad arming, source, channels refused (%d: %s)", errs.n, errs.n ? errs.e[0].path : "");
+    cJSON_Delete(j);
+    j = cJSON_Parse("[{\"source\":\"camera_offline\",\"camera\":3,\"record_cameras\":\"1, 2,16\"}]");
+    memset(&errs, 0, sizeof errs);
+    CHECK(schema_section_from_json(&config_schema, schema_section(&config_schema, "alarm_rules"), j, &c3, 1, &errs) == 0 &&
+              c3.n_alarm_rules == 1 && c3.alarm_rule[0].enabled && c3.alarm_rule[0].toast && c3.alarm_rule[0].cooldown == 30 &&
+              strspn(c3.alarm_rule[0].day[6], "A") == CONFIG_DAY_SLOTS,
+          "a rule's defaults: enabled, a message, armed all week");
+    cJSON_Delete(j);
+
+    /* Recording kept on in the motion hours. */
+    rec_sched_alarm(5, t + 10);
+    rec_sched_alarm(5, t + 5);
+    CHECK(rec_sched_alarm_on(5, t + 9) && !rec_sched_alarm_on(5, t + 10) && !rec_sched_alarm_on(6, t),
+          "rec_sched_alarm: until the latest");
+
+    alarm_set_ops(NULL);
+    alarm_reset();
 }
 
 static void test_rec_policies(void)
@@ -3192,8 +4551,10 @@ static void test_rec_policies(void)
     config_defaults(&c);
     schema_errors_t e = { 0 };
     cJSON *doc = cJSON_Parse("{\"schedule\":[{\"camera\":3,\"sat\":\"------------------------------------------------\"}],"
-                             "\"quota\":[{\"camera\":2,\"max_gb\":5,\"max_days\":7}],"
-                             "\"record\":{\"path\":\"/x\",\"on_full\":\"stop\"}}");
+                             "\"quota\":[{\"camera\":2,\"max_gb\":5,\"max_days\":7,\"sub_max_gb\":2,"
+                             "\"sub_max_days\":30}],"
+                             "\"cameras\":[{\"url\":\"rtsp://a/1\"},{\"url\":\"rtsp://b/1\",\"record_sub\":\"on\"}],"
+                             "\"record\":{\"path\":\"/x\",\"on_full\":\"stop\",\"sub_share\":30}}");
     CHECK(schema_from_json(&config_schema, doc, &c, 1, &e) == 0, "schedule and quota load: %s",
           e.n ? e.e[0].msg : "");
     cJSON_Delete(doc);
@@ -3206,6 +4567,13 @@ static void test_rec_policies(void)
     config_to_channels(&c, &cc);
     CHECK(cc.stop_when_full && cc.quota_bytes[1] == 5000000000ull && cc.quota_age[1] == 7 * 86400 &&
           !cc.quota_bytes[0], "on_full and quotas reach the channels");
+    CHECK(!cc.record_sub[0] && cc.record_sub[1], "record_sub reaches the channels");
+    rec_store_cfg_t rsc;
+    config_to_store(&c, &rsc);
+    CHECK(rsc.pool.quota_bytes[1][0] == 5000000000ull && rsc.pool.quota_age[1][0] == 7 * 86400 &&
+          rsc.pool.quota_bytes[1][1] == 2000000000ull && rsc.pool.quota_age[1][1] == 30 * 86400 &&
+          !rsc.pool.quota_bytes[0][0] && !rsc.pool.quota_bytes[0][1] && rsc.pool.sub_share == 30,
+          "per-stream quotas and the sub-streams' share reach the store");
     e = (schema_errors_t){ 0 };
     doc = cJSON_Parse("{\"schedule\":[{\"camera\":1,\"mon\":\"CCX\"}]}");
     CHECK(schema_from_json(&config_schema, doc, &c, 1, &e) < 0 && e.n && !strcmp(e.e[0].path, "schedule[0].mon"),
@@ -3218,7 +4586,7 @@ static void test_secrets(void)
     char dir[] = "/tmp/vigil-sec-XXXXXX", path[128];
     if (!mkdtemp(dir)) return;
     snprintf(path, sizeof path, "%s/vigil.yaml", dir);
-    write_file(path, "smtp:\n  server: mail.example.org\n  password: \"s3cret\"\nnas:\n  type: cifs\n");
+    write_file(path, "smtp:\n  server: mail.example.org\n  password: \"s3cret\"\nnas:\n  type: cifs\n  server: s\n  share: x\n");
     CHECK(config_init(path) == 0, "loaded");
     char *j = config_get_json("smtp", 1);
     CHECK(j && strstr(j, "\"password\":\t\"***\"") && !strstr(j, "s3cret"), "smtp password redacted: %s", j);
@@ -3245,6 +4613,95 @@ static void test_secrets(void)
     e = (schema_errors_t){ 0 };
     CHECK(config_put_json("smtp", body, strlen(body), &e) == CONFIG_EINVAL && !strcmp(e.e[0].path, "smtp.to"),
           "a bad address is refused");
+    char cmd[80];
+    snprintf(cmd, sizeof cmd, "rm -rf %s", dir);
+    if (system(cmd)) {}
+}
+
+/* p2p: the network's name sealed in the file like a password, *** in the
+ * API and kept when sent back so, the entries' checks, the options. */
+static void test_config_p2p(void)
+{
+    char dir[] = "/tmp/vigil-p2p-XXXXXX", path[128];
+    if (!mkdtemp(dir)) return;
+    snprintf(path, sizeof path, "%s/vigil.yaml", dir);
+    write_file(path, "p2p:\n  - name: office\n    server: vpn.example.org\n    network: \"north site cameras\"\n");
+    CHECK(config_init(path) == 0, "loaded");
+    vigil_config_t c;
+    config_get(&c);
+    CHECK(c.n_p2ps == 1 && !strcmp(c.p2p[0].network, "north site cameras") && c.p2p[0].port == 5800 &&
+              c.p2p[0].enabled == 1 && !c.p2p[0].client_id[0] && !c.p2p[0].server_pubkey[0],
+          "an entry, its defaults: port 5800, enabled");
+    char *t = read_file(path);
+    CHECK(t && !strstr(t, "north site") && strstr(t, "network: \"enc:v1:"),
+          "a name found in the clear: sealed at once:\n%s", t ? t : "");
+    free(t);
+    char *j = config_get_json("p2p", 1);
+    CHECK(j && strstr(j, "\"network\":\t\"***\"") && !strstr(j, "north") && !strstr(j, "enc:v1"),
+          "the API shows ***: %s", j ? j : "");
+    free(j);
+
+    schema_errors_t e = { 0 };
+    const char *body = "[{\"name\":\"head office\",\"server\":\"vpn.example.org\",\"network\":\"***\"},"
+                       "{\"name\":\"lab\",\"server\":\"10.0.0.9\",\"port\":5801,\"network\":\"lab network\","
+                       "\"client_id\":\"nvr-1\",\"enabled\":false,"
+                       "\"server_pubkey\":\"08/L44r+k5Xqrv8CCooDPTJXsbrnC/qynZNfjAYM8ws=\","
+                       "\"options\":\"--mtu 1280 --transport=tcp --create-network\"}]";
+    CHECK(config_put_json("p2p", body, strlen(body), &e) == CONFIG_OK, "PUT: %s", e.n ? e.e[0].msg : "");
+    config_get(&c);
+    CHECK(c.n_p2ps == 2 && !strcmp(c.p2p[0].network, "north site cameras") && !strcmp(c.p2p[0].name, "head office") &&
+              !strcmp(c.p2p[1].network, "lab network") && !c.p2p[1].enabled,
+          "*** kept the stored name; a new one taken");
+    t = read_file(path);
+    CHECK(t && !strstr(t, "north site") && !strstr(t, "lab network") && strstr(t, "network: \"enc:v1:"),
+          "both sealed in the file:\n%s", t ? t : "");
+    free(t);
+    vigil_config_t d;
+    memset(&e, 0, sizeof e);
+    CHECK(config_load_file(path, &d, &e) == 0 && !strcmp(d.p2p[1].network, "lab network") &&
+              !strcmp(d.p2p[1].options, "--mtu 1280 --transport=tcp --create-network"),
+          "read back");
+
+    char buf[256];
+    const char *argv[16];
+    char msg[160];
+    int n = config_p2p_options(c.p2p[1].options, buf, sizeof buf, argv, 16, msg, sizeof msg);
+    CHECK(n == 3 && !strcmp(argv[0], "--mtu=1280") && !strcmp(argv[1], "--transport=tcp") &&
+              !strcmp(argv[2], "--create-network"),
+          "options as camex's arguments: %d", n);
+    static const char *const bad[] = { "--mode server", "--pid-file=/etc/passwd", "--mtu 100", "--mtu",
+                                       "--transport=quic", "--create-network=yes", "mtu=1280",
+                                       "--bind-dev=eth0;reboot", NULL };
+    for (int i = 0; bad[i]; ++i)
+        CHECK(config_p2p_options(bad[i], buf, sizeof buf, argv, 16, msg, sizeof msg) < 0, "refused: %s", bad[i]);
+    CHECK(config_p2p_options("", buf, sizeof buf, argv, 16, msg, sizeof msg) == 0, "none");
+
+    /* The checks: a field each, and the list's own. */
+    static const struct { const char *body, *path; } refuse[] = {
+        { "[{\"name\":\"a/b\",\"server\":\"h\",\"network\":\"n\"}]", "p2p[0].name" },
+        { "[{\"name\":\"a\",\"server\":\"h\"}]", "p2p[0].network" },
+        { "[{\"name\":\"a\",\"server\":\"h h\",\"network\":\"n\"}]", "p2p[0].server" },
+        { "[{\"name\":\"a\",\"server\":\"h\",\"network\":\"n\",\"server_pubkey\":\"short\"}]", "p2p[0].server_pubkey" },
+        { "[{\"name\":\"a\",\"server\":\"h\",\"network\":\"n\",\"client_id\":\"a b\"}]", "p2p[0].client_id" },
+        { "[{\"name\":\"a\",\"server\":\"h\",\"network\":\"n\",\"options\":\"--mode=server\"}]", "p2p[0].options" },
+        { "[{\"name\":\"a\",\"server\":\"h\",\"network\":\"n\"},{\"name\":\"a\",\"server\":\"g\",\"network\":\"m\"}]",
+          "p2p[1].name" },
+        { "[{\"name\":\"a\",\"server\":\"h\",\"network\":\"n\"},{\"name\":\"b\",\"server\":\"h\",\"network\":\"n\"}]",
+          "p2p[1].network" },
+        { "[{\"name\":\"a\",\"server\":\"h\",\"network\":\"***\"},{\"name\":\"b\",\"server\":\"vpn.example.org\","
+          "\"network\":\"***\"},{\"name\":\"c\",\"server\":\"x\",\"network\":\"***\"}]", "p2p[2].network" },
+    };
+    for (size_t i = 0; i < sizeof refuse / sizeof refuse[0]; ++i) {
+        memset(&e, 0, sizeof e);
+        CHECK(config_put_json("p2p", refuse[i].body, strlen(refuse[i].body), &e) == CONFIG_EINVAL && e.n &&
+                  !strcmp(e.e[0].path, refuse[i].path),
+              "refused at %s: %s %s", refuse[i].path, e.n ? e.e[0].path : "-", e.n ? e.e[0].msg : "");
+    }
+    body = "[{\"name\":\"a\",\"server\":\"h\",\"network\":\"n\"},{\"name\":\"b\",\"server\":\"h\",\"network\":\"n\","
+           "\"client_id\":\"second\"}]";
+    memset(&e, 0, sizeof e);
+    CHECK(config_put_json("p2p", body, strlen(body), &e) == CONFIG_OK, "one network twice, another client ID: %s",
+          e.n ? e.e[0].msg : "");
     char cmd[80];
     snprintf(cmd, sizeof cmd, "rm -rf %s", dir);
     if (system(cmd)) {}
@@ -3460,6 +4917,99 @@ static void test_ports(void)
     rmdir(dir);
 }
 
+/* ip_aliases: the address form, a duplicate, and an address the system
+ * has (the check vigild sets) refused with the entry's path; one already
+ * saved is not asked again. */
+static uint32_t g_own_ip;
+static int      g_alias_asked;
+static int fake_alias_check(const char *ifname, uint32_t ip, char *err, size_t cap)
+{
+    ++g_alias_asked;
+    if (ip != g_own_ip) return 0;
+    snprintf(err, cap, "%s's own address", ifname);
+    return -1;
+}
+
+static void test_alias_config(void)
+{
+    uint32_t ip;
+    int p;
+    char err[128];
+    CHECK(config_cidr("192.168.1.250/24", &ip, &p, err, sizeof err) == 0 && ip == 0xc0a801fau && p == 24,
+          "a.b.c.d/24");
+    CHECK(config_cidr("10.1.2.3/32", &ip, &p, err, sizeof err) == 0 && p == 32, "/32: a host address");
+    CHECK(config_cidr("192.168.1.250", NULL, NULL, err, sizeof err) < 0 && strstr(err, "prefix"), "no prefix: %s", err);
+    CHECK(config_cidr("192.168.1.0/24", NULL, NULL, err, sizeof err) < 0 && strstr(err, "subnet's own"),
+          "the subnet's own: %s", err);
+    CHECK(config_cidr("192.168.1.255/24", NULL, NULL, err, sizeof err) < 0, "broadcast refused");
+    CHECK(config_cidr("127.0.0.2/8", NULL, NULL, err, sizeof err) < 0 && config_cidr("224.0.0.1/4", NULL, NULL, err,
+          sizeof err) < 0 && config_cidr("1.2.3.4/33", NULL, NULL, err, sizeof err) < 0 &&
+          config_cidr("1.2.3.4/x", NULL, NULL, err, sizeof err) < 0 && config_cidr("1.2.3/24", NULL, NULL, err,
+          sizeof err) < 0, "loopback, multicast, /33, /x, three octets: refused");
+
+    vigil_config_t c;
+    config_defaults(&c);
+    CHECK(!c.network.vnic && c.n_ip_aliases == 0, "defaults: no VNIC, no aliases");
+    schema_errors_t e = { 0 };
+    const schema_section_t *sec = schema_section(&config_schema, "ip_aliases");
+    cJSON *j = cJSON_Parse("[{\"address\":\"192.168.1.250/24\"},{\"interface\":\"wlan0\",\"address\":\"10.0.0.9/8\","
+                           "\"auto\":true}]");
+    CHECK(sec && schema_section_from_json(&config_schema, sec, j, &c, 1, &e) == 0 && c.n_ip_aliases == 2 &&
+          !strcmp(c.ip_alias[0].interface, "eth0") && c.ip_alias[1].is_auto && !c.ip_alias[0].is_auto,
+          "two aliases: eth0 by default, the second automatic");
+    cJSON_Delete(j);
+    memset(&e, 0, sizeof e);
+    j = cJSON_Parse("[{\"interface\":\"eth0 up\",\"address\":\"192.168.1.250/24\"}]");
+    CHECK(sec && schema_section_from_json(&config_schema, sec, j, &c, 1, &e) < 0, "an interface with a space: refused");
+    cJSON_Delete(j);
+    memset(&e, 0, sizeof e);
+    j = cJSON_Parse("[{\"address\":\"192.168.1.250\"}]");
+    CHECK(sec && schema_section_from_json(&config_schema, sec, j, &c, 1, &e) < 0 &&
+          !strcmp(e.e[0].path, "ip_aliases[0].address"), "no prefix: refused at its path (%s)", e.n ? e.e[0].path : "");
+    cJSON_Delete(j);
+
+    /* through the store: a duplicate, the system's own address, then good */
+    char dir[] = "/tmp/vigil-alias-XXXXXX", path[128];
+    if (!mkdtemp(dir)) return;
+    snprintf(path, sizeof path, "%s/vigil.yaml", dir);
+    write_file(path, "");
+    config_init(path);
+    const char *dup = "[{\"address\":\"192.168.1.250/24\"},{\"interface\":\"wlan0\",\"address\":\"192.168.1.250/16\"}]";
+    memset(&e, 0, sizeof e);
+    CHECK(config_put_json("ip_aliases", dup, strlen(dup), &e) == CONFIG_EINVAL && e.n &&
+          !strcmp(e.e[0].path, "ip_aliases[1].address") && strstr(e.e[0].msg, "listed already"),
+          "the same address twice (another interface, another prefix): refused (%s)", e.n ? e.e[0].msg : "");
+    g_own_ip = 0xc0a80114u;             /* 192.168.1.20 */
+    config_set_alias_check(fake_alias_check);
+    const char *own = "[{\"address\":\"192.168.1.20/24\"}]";
+    memset(&e, 0, sizeof e);
+    CHECK(config_put_json("ip_aliases", own, strlen(own), &e) == CONFIG_EINVAL && e.n &&
+          strstr(e.e[0].msg, "eth0's own address"), "the interface's own address: refused (%s)", e.n ? e.e[0].msg : "");
+    const char *good = "[{\"address\":\"192.168.1.250/24\"}]";
+    memset(&e, 0, sizeof e);
+    g_alias_asked = 0;
+    CHECK(config_put_json("ip_aliases", good, strlen(good), &e) == CONFIG_OK && g_alias_asked == 1, "a free one: saved");
+    g_own_ip = 0xc0a801fau;             /* the system has it now (it is applied) */
+    g_alias_asked = 0;
+    const char *more = "[{\"address\":\"192.168.1.250/24\"},{\"address\":\"10.0.0.250/24\"}]";
+    memset(&e, 0, sizeof e);
+    CHECK(config_put_json("ip_aliases", more, strlen(more), &e) == CONFIG_OK && g_alias_asked == 1,
+          "the saved one is not asked again, the new one is");
+    vigil_config_t now;
+    config_get(&now);
+    CHECK(now.n_ip_aliases == 2 && !strcmp(now.ip_alias[1].address, "10.0.0.250/24"), "in force");
+    config_set_alias_check(NULL);
+    const char *vn = "{\"vnic\":true}";
+    CHECK(config_put_json("network", vn, strlen(vn), &e) == CONFIG_OK && (config_get(&now), now.network.vnic),
+          "network.vnic saved");
+    char *txt = read_file(path);
+    CHECK(txt && strstr(txt, "vnic: true") && strstr(txt, "address: \"10.0.0.250/24\""), "in the file:\n%s",
+          txt ? txt : "");
+    free(txt);
+    unlink(path);
+    rmdir(dir);
+}
+
 static void test_display_config(void)
 {
     vigil_config_t c;
@@ -3627,6 +5177,84 @@ static void test_secret_cipher(const char *keydir)
     CHECK(secret_open("t:a", buf, out, sizeof out) == SECRET_OK && !strcmp(out, "pass word"), "the key again");
 }
 
+/* An older file's one network share (nas: type cifs|nfs|none, mounted
+ * at /mnt/nas) read as the list's share "nas" at /mnt/nas/nas, its
+ * password (sealed under config:nas.password) opened, the recording paths
+ * under /mnt/nas following it; rewritten in the list's form. */
+static void test_config_nas_upgrade(const char *path)
+{
+    char sealed[256], text[1024];
+    vigil_config_t d;
+    schema_errors_t e = { 0 };
+    CHECK(secret_seal("config:nas.password", "Old-Nas", sealed, sizeof sealed) == SECRET_OK, "sealed the old way");
+    snprintf(text, sizeof text,
+             "record:\n  path: /mnt/nas/rec\n"
+             "record_targets:\n  - id: share\n    path: /mnt/nas/rec2\n  - id: other\n    path: /mnt/nasty/rec\n"
+             "snapshot:\n  path: /mnt/nas\n"
+             "nas:\n  type: cifs\n  server: 10.0.0.5\n  share: rec\n  user: \"\"\n  password: \"%s\"\n"
+             "  options: vers=3.0\n", sealed);
+    CHECK(load_text(path, text, &d, &e) == 0, "an older file loads: %s", e.n ? e.e[0].msg : "");
+    CHECK(d.n_nas == 1 && !strcmp(d.nas[0].name, "nas") && !strcmp(d.nas[0].type, "smb") && d.nas[0].guest &&
+              !strcmp(d.nas[0].server, "10.0.0.5") && !strcmp(d.nas[0].share, "rec") &&
+              !strcmp(d.nas[0].options, "vers=3.0") && !strcmp(d.nas[0].password, "Old-Nas"),
+          "cifs without a user: the SMB guest share nas, its password opened (%d, %s, %s, %d, %s)", d.n_nas,
+          d.nas[0].name, d.nas[0].type, d.nas[0].guest, d.nas[0].password);
+    CHECK(!strcmp(d.record.path, "/mnt/nas/nas/rec") && !strcmp(d.rec_target[0].path, "/mnt/nas/nas/rec2") &&
+              !strcmp(d.rec_target[1].path, "/mnt/nasty/rec") && !strcmp(d.snapshot.path, "/mnt/nas/nas"),
+          "the paths under /mnt/nas follow it: %s %s %s %s", d.record.path, d.rec_target[0].path,
+          d.rec_target[1].path, d.snapshot.path);
+
+    CHECK(load_text(path, "nas:\n  type: nfs\n  server: nas.lan\n  share: /export/nvr\n", &d, &e) == 0 &&
+              d.n_nas == 1 && !strcmp(d.nas[0].type, "nfs") && d.nas[0].nfs_version == 3 && !d.nas[0].guest,
+          "NFS stays at version 3: %s %d", d.nas[0].type, d.nas[0].nfs_version);
+    CHECK(load_text(path, "nas:\n  type: cifs\n  server: nas.lan\n  share: rec\n  user: nvr\n", &d, &e) == 0 &&
+              d.n_nas == 1 && !d.nas[0].guest && !strcmp(d.nas[0].user, "nvr"), "SMB with a user");
+    CHECK(load_text(path, "record:\n  path: /mnt/nas/rec\nnas:\n  type: none\n  server: x\n", &d, &e) == 0 &&
+              d.n_nas == 0 && !strcmp(d.record.path, "/mnt/nas/rec"),
+          "none: no share, nothing moved (%d, %s)", d.n_nas, d.record.path);
+    CHECK(load_text(path, "nas:\n  - name: a\n    type: cifs\n    server: s\n    share: x\n    guest: true\n",
+                    &d, &e) == 0 && d.n_nas == 1 && !strcmp(d.nas[0].type, "smb") && d.nas[0].nfs_version == 4,
+          "a list's cifs is smb; NFS 4 by default: %s", e.n ? e.e[0].msg : d.nas[0].type);
+    CHECK(load_text(path, "nas:\n  - name: Bad.Name\n    server: s\n    share: x\n", &d, &e) < 0 &&
+              e.n && strstr(e.e[0].path, "nas[0].name"), "a name: a-z, 0-9, - and _");
+
+    /* config_init writes it back as a list, the password sealed anew. */
+    write_file(path, text);
+    CHECK(config_init(path) == 0, "the older file in force");
+    char *t = read_file(path);
+    CHECK(t && strstr(t, "  - name: nas") && strstr(t, "path: /mnt/nas/nas/rec") && !strstr(t, sealed) &&
+              !strstr(t, "Old-Nas") && strstr(t, "password: \"enc:v1:"),
+          "rewritten as a list:\n%s", t ? t : "");
+    free(t);
+    memset(&e, 0, sizeof e);
+    CHECK(config_load_file(path, &d, &e) == 0 && d.n_nas == 1 && !strcmp(d.nas[0].password, "Old-Nas"),
+          "and its password opens where it is now: %s", e.n ? e.e[0].msg : d.nas[0].password);
+
+    /* "***" is the stored share's of that name, wherever it is in the list. */
+    const char *two = "[{\"name\": \"b\", \"server\": \"s\", \"share\": \"x\", \"user\": \"u\", "
+                      "\"password\": \"B-Pass\"}, {\"name\": \"nas\", \"type\": \"cifs\", \"server\": \"10.0.0.5\", "
+                      "\"share\": \"rec\", \"guest\": true, \"password\": \"***\"}]";
+    memset(&e, 0, sizeof e);
+    CHECK(config_put_json("nas", two, strlen(two), &e) == CONFIG_OK, "two shares: %s", e.n ? e.e[0].msg : "");
+    config_get(&d);
+    CHECK(d.n_nas == 2 && !strcmp(d.nas[1].password, "Old-Nas") && !strcmp(d.nas[0].password, "B-Pass") &&
+              !strcmp(d.nas[1].type, "smb"), "*** kept by name, not by place");
+    const char *dup = "[{\"name\": \"b\", \"server\": \"s\", \"share\": \"x\", \"guest\": true}, "
+                      "{\"name\": \"b\", \"server\": \"s\", \"share\": \"y\", \"guest\": true}]";
+    memset(&e, 0, sizeof e);
+    CHECK(config_put_json("nas", dup, strlen(dup), &e) == CONFIG_EINVAL && e.n && !strcmp(e.e[0].path, "nas[1].name"),
+          "names unique: %s", e.n ? e.e[0].path : "");
+    const char *nouser = "[{\"name\": \"c\", \"server\": \"s\", \"share\": \"x\"}]";
+    memset(&e, 0, sizeof e);
+    CHECK(config_put_json("nas", nouser, strlen(nouser), &e) == CONFIG_EINVAL && e.n &&
+              !strcmp(e.e[0].path, "nas[0].user"), "SMB: a user or guest: %s", e.n ? e.e[0].path : "");
+    const char *renamed = "[{\"name\": \"z\", \"server\": \"s\", \"share\": \"x\", \"user\": \"u\", "
+                          "\"password\": \"***\"}]";
+    memset(&e, 0, sizeof e);
+    CHECK(config_put_json("nas", renamed, strlen(renamed), &e) == CONFIG_EINVAL && e.n &&
+              !strcmp(e.e[0].path, "nas[0].password"), "*** of a name not stored: send it");
+}
+
 /* The configuration's passwords: sealed in the file, themselves in memory. */
 static void test_config_seal(void)
 {
@@ -3644,7 +5272,9 @@ static void test_config_seal(void)
     for (int i = 0; i < 3; ++i) c.cameras[i].enabled = 1;
     snprintf(c.smtp.password, sizeof c.smtp.password, "Mail-Pa55");
     snprintf(c.ddns.password, sizeof c.ddns.password, "Ddns-Pa55");
-    snprintf(c.nas.password, sizeof c.nas.password, "Nass-Pa55");
+    c.n_nas = 1;
+    c.nas[0] = (config_nas_t){ .name = "nas", .type = "smb", .server = "10.0.0.5", .share = "rec", .user = "nvr",
+                               .password = "Nass-Pa55", .nfs_version = 4 };
     CHECK(config_save_file(path, &c, err, sizeof err) == 0, "save: %s", err);
     char *t = read_file(path);
     CHECK(t && !strstr(t, "Pa55") && strstr(t, "\"rtsp://admin:enc:v1:") && strstr(t, "password: \"enc:v1:") &&
@@ -3653,7 +5283,7 @@ static void test_config_seal(void)
     memset(&e, 0, sizeof e);
     CHECK(config_load_file(path, &d, &e) == 0 && !strcmp(d.cameras[0].url, c.cameras[0].url) &&
               !strcmp(d.cameras[0].sub_url, c.cameras[0].sub_url) && !strcmp(d.smtp.password, "Mail-Pa55") &&
-              !strcmp(d.ddns.password, "Ddns-Pa55") && !strcmp(d.nas.password, "Nass-Pa55") &&
+              !strcmp(d.ddns.password, "Ddns-Pa55") && !strcmp(d.nas[0].password, "Nass-Pa55") &&
               !strcmp(d.cameras[1].url, c.cameras[1].url),
           "read back as they were: %s", e.n ? e.e[0].msg : d.cameras[0].url);
 
@@ -3669,7 +5299,7 @@ static void test_config_seal(void)
             memcpy(q + 11, tmpv, lp);
             write_file(path, t);
             memset(&e, 0, sizeof e);
-            CHECK(config_load_file(path, &d, &e) == 0 && !d.nas.password[0] && !d.ddns.password[0] &&
+            CHECK(config_load_file(path, &d, &e) == 0 && !d.nas[0].password[0] && !d.ddns.password[0] &&
                       !strcmp(d.smtp.password, "Mail-Pa55"), "swapped between fields: neither opens");
         } else {
             CHECK(0, "nas and ddns sealed to different lengths (%zu, %zu)", lp, lq);
@@ -3692,6 +5322,10 @@ static void test_config_seal(void)
     CHECK(j && !strstr(j, "Old-") && !strstr(j, "enc:v1") && strstr(j, "admin:***@10.0.0.2"),
           "the API shows neither the password nor its sealed form");
     free(j);
+
+    char npath[160];
+    snprintf(npath, sizeof npath, "%s/nas.yaml", dir);
+    test_config_nas_upgrade(npath);
 
     /* Without the key (another board's file, the key deleted): the
      * passwords are unknown, the rest loads; nothing crashes. */
@@ -3746,6 +5380,393 @@ static void test_config_seal(void)
     if (system(cmd)) {}
 }
 
+/* ---- snapshots: the camera's JPEG (snap_cam.h) and the kept files (snap_store.h) ---- */
+
+static void test_snap_cam(void)
+{
+    size_t len;
+    uint8_t *jpg = load("snapshot_640x360.jpg", &len);
+    unsigned w = 0, h = 0;
+    size_t n = len;
+    CHECK(snap_jpeg_check(jpg, &n, &w, &h) == 0 && n == len && w == 640 && h == 360, "a JPEG: 640x360 (%ux%u)", w, h);
+    /* NETIP's "\n\0" after it is cut off; a cut JPEG is not one */
+    uint8_t *pad = malloc(len + 2);
+    memcpy(pad, jpg, len);
+    pad[len] = '\n';
+    pad[len + 1] = 0;
+    n = len + 2;
+    CHECK(snap_jpeg_check(pad, &n, NULL, NULL) == 0 && n == len, "trailing \"\\n\\0\" cut off");
+    n = len / 2;
+    CHECK(snap_jpeg_check(jpg, &n, NULL, NULL) < 0, "half a JPEG is refused");
+    n = 4;
+    CHECK(snap_jpeg_check((const uint8_t *)"{\"Re", &n, NULL, NULL) < 0, "JSON is not a JPEG");
+
+    char body[128];
+    CHECK(snap_netip_body(body, sizeof body, 0x1234ABCD, 2) == 0 &&
+          !strcmp(body, "{\"Name\":\"OPSNAP\",\"OPSNAP\":{\"Channel\":2},\"SessionID\":\"0x1234ABCD\"}"),
+          "OPSNAP request: %s", body);
+
+    char err[160];
+    /* one message */
+    snap_netip_rx_t rx = { 0 };
+    netip_hdr_t hd = { .msgid = SNAP_NETIP_RSP, .len = (uint32_t)len };
+    CHECK(snap_netip_take(&rx, &hd, jpg, len, err, sizeof err) == 1 && rx.jpeg.len == len &&
+          !memcmp(rx.jpeg.p, jpg, len), "NETIP: the JPEG in one message");
+    snap_jpeg_free(&rx.jpeg);
+    /* split, the header counting the messages */
+    memset(&rx, 0, sizeof rx);
+    int parts = (int)((len + 4095) / 4096), r = 0;
+    for (int i = 0; i < parts; ++i) {
+        size_t off = (size_t)i * 4096, l = len - off < 4096 ? len - off : 4096;
+        netip_hdr_t hs = { .msgid = SNAP_NETIP_RSP, .total = (uint8_t)parts, .cur = (uint8_t)i, .len = (uint32_t)l };
+        r = snap_netip_take(&rx, &hs, jpg + off, l, err, sizeof err);
+        if (i < parts - 1 && r != 0) break;
+    }
+    CHECK(r == 1 && rx.jpeg.len == len && !memcmp(rx.jpeg.p, jpg, len), "NETIP: split over %d counted messages", parts);
+    snap_jpeg_free(&rx.jpeg);
+    /* split without a count: complete at its EOI */
+    memset(&rx, 0, sizeof rx);
+    netip_hdr_t h0 = { .msgid = SNAP_NETIP_RSP };
+    int r1 = snap_netip_take(&rx, &h0, jpg, 5000, err, sizeof err);
+    int r2 = snap_netip_take(&rx, &h0, jpg + 5000, len - 5000, err, sizeof err);
+    CHECK(r1 == 0 && r2 == 1 && rx.jpeg.len == len, "NETIP: no count, complete at the end of the JPEG (%d %d)", r1, r2);
+    snap_jpeg_free(&rx.jpeg);
+    /* framed as a 0x1FE media frame */
+    memset(&rx, 0, sizeof rx);
+    uint8_t *fr = malloc(len + 16);
+    memset(fr, 0, 16);
+    fr[2] = 1;
+    fr[3] = 0xFE;
+    fr[12] = (uint8_t)len;
+    fr[13] = (uint8_t)(len >> 8);
+    fr[14] = (uint8_t)(len >> 16);
+    memcpy(fr + 16, jpg, len);
+    r1 = snap_netip_take(&rx, &h0, fr, 8000, err, sizeof err);
+    r2 = snap_netip_take(&rx, &h0, fr + 8000, len + 16 - 8000, err, sizeof err);
+    CHECK(r1 == 0 && r2 == 1 && rx.jpeg.len == len && !memcmp(rx.jpeg.p, jpg, len), "NETIP: a 0x1FE frame");
+    snap_jpeg_free(&rx.jpeg);
+    free(fr);
+    /* refused, and garbage */
+    memset(&rx, 0, sizeof rx);
+    const char *no = "{\"Name\":\"OPSNAP\",\"Ret\":103}\n";
+    CHECK(snap_netip_take(&rx, &h0, (const uint8_t *)no, strlen(no) + 1, err, sizeof err) < 0 && strstr(err, "Ret 103"),
+          "NETIP: a refusal says its Ret: %s", err);
+    snap_jpeg_free(&rx.jpeg);
+    memset(&rx, 0, sizeof rx);
+    const char *ok = "{\"Name\":\"OPSNAP\",\"Ret\":100}\n";
+    CHECK(snap_netip_take(&rx, &h0, (const uint8_t *)ok, strlen(ok) + 1, err, sizeof err) == 0 &&
+          snap_netip_take(&rx, &hd, jpg, len, err, sizeof err) == 1, "NETIP: Ret 100, then the JPEG");
+    snap_jpeg_free(&rx.jpeg);
+    memset(&rx, 0, sizeof rx);
+    CHECK(snap_netip_take(&rx, &h0, (const uint8_t *)"\x00\x00\x01\xFDxxxxxxxxxxxx", 16, err, sizeof err) < 0,
+          "NETIP: a P-frame is not a snapshot");
+    snap_jpeg_free(&rx.jpeg);
+    free(pad);
+    free(jpg);
+
+    /* RFC 2617's example, 3.5 */
+    char a[512];
+    CHECK(snap_digest("Digest realm=\"testrealm@host.com\", qop=\"auth,auth-int\", "
+                      "nonce=\"dcd98b7102dd2f0e8b11d0f600bfb0c093\", opaque=\"5ccc069c403ebaf9f0171e9517f40e41\"",
+                      "Mufasa", "Circle Of Life", "GET", "/dir/index.html", "0a4f113b", a, sizeof a) == 0 &&
+          strstr(a, "response=\"6629fae49393a05397450978507c4ef1\"") && strstr(a, "qop=auth, nc=00000001") &&
+          strstr(a, "opaque=\"5ccc069c403ebaf9f0171e9517f40e41\""), "Digest: RFC 2617's example: %s", a);
+    CHECK(snap_digest("Digest realm=\"r\", nonce=\"n\"", "u", "p", "GET", "/x", "c", a, sizeof a) == 0 &&
+          !strstr(a, "qop") && !strstr(a, "cnonce"), "Digest without qop (RFC 2069): %s", a);
+    CHECK(snap_digest("Digest realm=\"r\", nonce=\"n\", qop=\"auth-int\"", "u", "p", "GET", "/x", "c", a, sizeof a) < 0,
+          "Digest: auth-int alone is not answered");
+    CHECK(snap_digest("Basic realm=\"r\"", "u", "p", "GET", "/x", "c", a, sizeof a) < 0, "Basic is not Digest");
+
+    char u[64], pw[64], host[64];
+    CHECK(snap_url_creds("rtsp://admin:pa:ss@10.0.0.2:554/x", u, sizeof u, pw, sizeof pw, host, sizeof host) == 0 &&
+          !strcmp(u, "admin") && !strcmp(pw, "pa:ss") && !strcmp(host, "10.0.0.2"), "URL credentials: %s %s %s", u, pw,
+          host);
+    CHECK(snap_url_creds("capture:1", u, sizeof u, pw, sizeof pw, host, sizeof host) < 0, "capture: no host");
+}
+
+static void test_snap_store(void)
+{
+    char name[SNAP_NAME_MAX];
+    struct tm tm = { .tm_year = 126, .tm_mon = 10, .tm_mday = 28, .tm_hour = 10, .tm_min = 15, .tm_sec = 0,
+                     .tm_isdst = -1 };
+    time_t t = mktime(&tm);
+    CHECK(snap_name(name, sizeof name, 3, t, 42, "motion") == 0 && !strcmp(name, "ch03_20261128-101500-042_motion.jpg"),
+          "name: %s", name);
+    CHECK(snap_name(name, sizeof name, 3, t, 0, "a/b..c") == 0 && !strcmp(name, "ch03_20261128-101500-000_a_b__c.jpg"),
+          "a kind's other characters become _: %s", name);
+    snap_file_t f;
+    CHECK(snap_name_parse("ch03_20261128-101500-042_motion.jpg", &f) == 0 && f.ch == 3 && f.time == t && f.ms == 42 &&
+          !strcmp(f.kind, "motion"), "parsed back");
+    static const char *const bad[] = { "../ch03_20261128-101500-042_motion.jpg", "ch03_20261128-101500-042_.jpg",
+                                       "ch03_20261128-101500-042_mo/tion.jpg", "ch3_20261128-101500-042_motion.jpg",
+                                       "ch03_20261128-101500-042_motion.png", "x", ".ch03_20261128-101500-042_m.jpg.tmp" };
+    int all = 1;
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; ++i) all &= snap_name_parse(bad[i], &f) < 0;
+    CHECK(all, "names that are not ours are refused");
+
+    char why[200], dir[256];
+    CHECK(snap_dir("", "", 1, dir, sizeof dir, why, sizeof why) < 0, "no record.path, no snapshot.path: nowhere (%s)",
+          why);
+    CHECK(snap_dir("/proc/vigil-snap", "", 1, dir, sizeof dir, why, sizeof why) < 0, "not onto /proc: %s", why);
+    /* On the disk the build is on (if it is one): next to the recordings */
+    char cwd[200], rec[240];
+    if (!getcwd(cwd, sizeof cwd)) return;
+    snprintf(rec, sizeof rec, "%s/snapt/rec", cwd);
+    char w2[160];
+    if (rec_place_check(cwd, 1, NULL, w2, sizeof w2) != REC_PLACE_OK) {
+        printf("skip   snap_store on disk: %s is not on one (%s)\n", cwd, w2);
+        return;
+    }
+    char want[260];
+    snprintf(want, sizeof want, "%s/snapt/snapshots", cwd);
+    CHECK(snap_dir("", rec, 1, dir, sizeof dir, why, sizeof why) == 0 && !strcmp(dir, want),
+          "next to record.path: %s", dir);
+    if (system("rm -rf snapt")) {}
+    char err[160];
+    CHECK(snap_save(dir, "ch01_20200101-000000-000_manual.jpg", "0123456789", 10, err, sizeof err) == 0 &&
+          snap_save(dir, "ch02_20200101-000001-000_motion.jpg", "0123456789", 10, err, sizeof err) == 0 &&
+          snap_save(dir, "ch01_20200101-000002-000_manual.jpg", "0123456789", 10, err, sizeof err) == 0,
+          "three saved: %s", err);
+    CHECK(snap_save(dir, "../x.jpg", "x", 1, err, sizeof err) < 0, "not under another name");
+    snap_file_t l[4];
+    uint64_t total;
+    int n = snap_list(dir, l, 4, &total);
+    CHECK(n == 3 && total == 30 && l[0].ch == 1 && l[0].time > l[1].time && l[1].ch == 2, "listed newest first");
+    CHECK(snap_trim(dir, 25) == 1 && snap_list(dir, l, 4, &total) == 2 && total == 20 &&
+          !strcmp(l[1].name, "ch02_20200101-000001-000_motion.jpg"), "trimmed: the oldest went");
+    CHECK(snap_delete(dir, "ch02_20200101-000001-000_motion.jpg") == 0 && snap_list(dir, NULL, 0, NULL) == 1,
+          "deleted");
+    CHECK(snap_delete(dir, "../../vigil.yaml") < 0, "delete refuses other names");
+    if (system("rm -rf snapt")) {}
+}
+
+/* A configuration export's pieces: a key of one's own (PBKDF2, RFC 6070's
+ * style vector for SHA-256), values sealed with it that the board's key
+ * does not open, and the ustar archive they travel in. */
+static void test_export_pieces(void)
+{
+    unsigned char key[SECRET_KEY_LEN], other[SECRET_KEY_LEN];
+    /* PBKDF2-HMAC-SHA256("password", "salt", 1, 32) */
+    static const unsigned char want[8] = { 0x12, 0x0f, 0xb6, 0xcf, 0xfc, 0xf8, 0xb3, 0x2c };
+    CHECK(secret_derive("password", (const unsigned char *)"salt", 4, 1, key) == 0 && !memcmp(key, want, 8),
+          "PBKDF2-HMAC-SHA256 as RFC 7914 has it");
+    secret_derive("password", (const unsigned char *)"salt", 4, 2, other);
+    char sealed[256], out[128];
+    CHECK(secret_seal_with(key, "config:smtp.password", "m@il pw", sealed, sizeof sealed) == SECRET_OK &&
+              !strncmp(sealed, SECRET_EXPORT_PREFIX, 7) && secret_is_export_sealed(sealed) && !secret_is_sealed(sealed),
+          "sealed for an export: enc:p1:");
+    CHECK(secret_open_with(key, "config:smtp.password", sealed, out, sizeof out) == SECRET_OK &&
+              !strcmp(out, "m@il pw"), "opens with its key");
+    CHECK(secret_open_with(other, "config:smtp.password", sealed, out, sizeof out) == SECRET_EAUTH && !out[0],
+          "not with another");
+    CHECK(secret_open_with(key, "config:ddns.password", sealed, out, sizeof out) == SECRET_EAUTH,
+          "nor for another field");
+    CHECK(secret_open("config:smtp.password", sealed, out, sizeof out) == SECRET_EFORMAT,
+          "the board's own cipher does not take it");
+    sealed[12] ^= 1;
+    CHECK(secret_open_with(key, "config:smtp.password", sealed, out, sizeof out) != SECRET_OK, "changed: refused");
+
+    tar_out_t t = { 0 };
+    CHECK(tar_add(&t, "manifest.json", "{}", 2, 1700000000) == 0 && tar_add(&t, "a.yaml", "x: 1\n", 5, 0) == 0 &&
+              tar_add(&t, "empty", "", 0, 0) == 0 && tar_add(&t, "../evil", "", 0, 0) < 0 &&
+              tar_add(&t, "dir/file", "", 0, 0) < 0 && tar_finish(&t) == 0 && t.len == 512 * 7,
+          "a tar of three files (%zu bytes)", t.len);
+    tar_file_t f[TAR_FILES_MAX];
+    char err[160];
+    int n = tar_read(t.data, t.len, f, TAR_FILES_MAX, err, sizeof err);
+    const tar_file_t *a = tar_find(f, n, "a.yaml");
+    CHECK(n == 3 && a && a->len == 5 && !memcmp(a->data, "x: 1\n", 5) && tar_find(f, n, "empty")->len == 0,
+          "read back: %d (%s)", n, n < 0 ? err : "");
+    CHECK(tar_read(t.data, 1000, f, TAR_FILES_MAX, err, sizeof err) < 0, "cut short: %s", err);
+    t.data[1024 + 5] ^= 1;              /* a.yaml's name: its header's checksum fails */
+    CHECK(tar_read(t.data, t.len, f, TAR_FILES_MAX, err, sizeof err) < 0 && strstr(err, "checksum"),
+          "a bad header: %s", err);
+    t.data[1024 + 5] ^= 1;
+    t.data[512 * 2 + 156] = '2';        /* a.yaml as a symlink, checksum made right */
+    memset(t.data + 512 * 2 + 148, ' ', 8);
+    unsigned sum = 0;
+    for (int i = 0; i < 512; ++i) sum += (unsigned char)t.data[512 * 2 + i];
+    snprintf(t.data + 512 * 2 + 148, 8, "%06o", sum);
+    CHECK(tar_read(t.data, t.len, f, TAR_FILES_MAX, err, sizeof err) < 0 && strstr(err, "plain files"),
+          "only plain files: %s", err);
+    CHECK(tar_read("hello", 5, f, TAR_FILES_MAX, err, sizeof err) < 0, "not a tar");
+    tar_out_free(&t);
+}
+
+/* ---- random numbers before the kernel's pool is ready (vg_random.c) ---------------- */
+
+static atomic_int g_pool_ready, g_pool_calls, g_pool_short;
+
+/* getrandom(2) of a kernel just after power-on: EAGAIN until
+ * g_pool_ready; a blocking call waits for it. g_pool_short: a byte at a
+ * time, as getrandom may on a signal. */
+static long pool_stub(void *buf, size_t n, int nonblock)
+{
+    atomic_fetch_add(&g_pool_calls, 1);
+    while (!atomic_load(&g_pool_ready)) {
+        if (nonblock) {
+            errno = EAGAIN;
+            return -1;
+        }
+        usleep(5000);
+    }
+    if (atomic_load(&g_pool_short) && n > 1) n = 1;
+    static unsigned char v = 1;
+    for (size_t i = 0; i < n; ++i) ((unsigned char *)buf)[i] = v++;
+    return (long)n;
+}
+
+static void *pool_ready_later(void *arg)
+{
+    usleep((useconds_t)(intptr_t)arg * 1000);
+    atomic_store(&g_pool_ready, 1);
+    return NULL;
+}
+
+static long ms_since(const struct timeval *t0)
+{
+    struct timeval t;
+    gettimeofday(&t, NULL);
+    return (t.tv_sec - t0->tv_sec) * 1000 + (t.tv_usec - t0->tv_usec) / 1000;
+}
+
+static void test_random_pool(const char *keydir)
+{
+    unsigned char a[32], b[32], z[32] = { 0 };
+    /* The kernel's own, here long initialised. */
+    CHECK(vg_random(a, sizeof a, VG_RAND_STRONG) == 0 && vg_random(b, sizeof b, VG_RAND_STRONG) == 0 &&
+              memcmp(a, b, sizeof a) && memcmp(a, z, sizeof a) && vg_random_ready(),
+          "strong bytes from the kernel");
+
+    atomic_store(&g_pool_ready, 0);
+    atomic_store(&g_pool_calls, 0);
+    vg_random_set_source(pool_stub);
+    errno = 0;
+    CHECK(vg_random(a, sizeof a, VG_RAND_STRONG) < 0 && errno == EAGAIN && !vg_random_ready(),
+          "not ready: strong refuses (EAGAIN), never blocks");
+    int calls = atomic_load(&g_pool_calls);
+    CHECK(vg_random(a, sizeof a, VG_RAND_WEAK) == 0 && vg_random(b, sizeof b, VG_RAND_WEAK) == 0 &&
+              memcmp(a, b, sizeof a) && atomic_load(&g_pool_calls) == calls + 2,
+          "not ready: weak still gives bytes, different each time, the kernel asked first");
+    struct timeval t0;
+    gettimeofday(&t0, NULL);
+    errno = 0;
+    CHECK(vg_random_wait(a, sizeof a, 150) < 0 && errno == EAGAIN && ms_since(&t0) >= 140,
+          "a wait that runs out: EAGAIN after it (%ld ms)", ms_since(&t0));
+    pthread_t th;
+    pthread_create(&th, NULL, pool_ready_later, (void *)(intptr_t)100);
+    gettimeofday(&t0, NULL);
+    CHECK(vg_random_wait(a, sizeof a, 3000) == 0 && ms_since(&t0) < 2000 && vg_random_ready(),
+          "a wait that sees the pool ready: the bytes (%ld ms)", ms_since(&t0));
+    pthread_join(th, NULL);
+    atomic_store(&g_pool_short, 1);
+    memset(a, 0, sizeof a);
+    CHECK(vg_random(a, sizeof a, VG_RAND_STRONG) == 0 && a[0] && a[31], "short reads: all of it filled");
+    atomic_store(&g_pool_short, 0);
+
+    /* The passwords' key: made at the first sealing, and not from a pool
+     * that is not ready. */
+    char key[160], old[160], sealed[200], out[64];
+    secret_key_path(old, sizeof old);
+    snprintf(key, sizeof key, "%s/lazy.key", keydir);
+    secret_set_key_path(key);
+    atomic_store(&g_pool_ready, 0);
+    vg_random_set_source(pool_stub);
+    gettimeofday(&t0, NULL);
+    secret_rc_t rc = secret_seal("t:a", "pw", sealed, sizeof sealed);
+    CHECK(rc == SECRET_ENORAND && access(key, F_OK) != 0 && !sealed[0] && ms_since(&t0) >= SECRET_RAND_WAIT_MS - 100,
+          "not ready: no key made, nothing sealed, after waiting a moment (%d, %ld ms)", rc, ms_since(&t0));
+    CHECK(strstr(secret_strerror(SECRET_ENORAND), "try again"), "and the reason says to try again");
+    pthread_create(&th, NULL, pool_ready_later, (void *)(intptr_t)200);
+    rc = secret_seal("t:a", "pw", sealed, sizeof sealed);
+    CHECK(rc == SECRET_OK && access(key, F_OK) == 0 && secret_open("t:a", sealed, out, sizeof out) == SECRET_OK &&
+              !strcmp(out, "pw"),
+          "ready in that moment: the key made, the password sealed (%d)", rc);
+    pthread_join(th, NULL);
+    /* With the key there, a seal still needs a nonce. */
+    atomic_store(&g_pool_ready, 0);
+    vg_random_set_source(pool_stub);
+    pthread_create(&th, NULL, pool_ready_later, (void *)(intptr_t)100);
+    CHECK(secret_seal("t:a", "pw", sealed, sizeof sealed) == SECRET_OK, "a nonce waited for as well");
+    pthread_join(th, NULL);
+
+    /* Passwords in the clear at start-up, the pool not ready: the start
+     * does not wait; they are sealed once it is. */
+    char cfg[160];
+    snprintf(cfg, sizeof cfg, "%s/early.yaml", keydir);
+    write_file(cfg, "cameras:\n  - url: \"rtsp://admin:Early-Pa55@10.0.0.2/stream\"\n");
+    atomic_store(&g_pool_ready, 0);
+    vg_random_set_source(pool_stub);
+    gettimeofday(&t0, NULL);
+    CHECK(config_init(cfg) == 0 && ms_since(&t0) < 1000, "start-up does not wait (%ld ms)", ms_since(&t0));
+    char *t = read_file(cfg);
+    CHECK(t && strstr(t, "Early-Pa55"), "still in the clear while the pool is not ready");
+    free(t);
+    atomic_store(&g_pool_ready, 1);
+    int sealed_now = 0;
+    for (int i = 0; i < 200 && !sealed_now; ++i) {
+        usleep(10000);
+        t = read_file(cfg);
+        sealed_now = t && !strstr(t, "Early-Pa55") && strstr(t, "rtsp://admin:enc:v1:");
+        free(t);
+    }
+    CHECK(sealed_now, "sealed once it is ready");
+    vigil_config_t d;
+    config_get(&d);
+    CHECK(!strcmp(d.cameras[0].url, "rtsp://admin:Early-Pa55@10.0.0.2/stream"), "in force all along");
+
+    vg_random_set_source(NULL);
+    secret_set_key_path(old);
+}
+
+/* Channels -> Diag: the round trips' window and what it comes to. */
+static void test_link_stats(void)
+{
+    link_ring_t r;
+    link_sum_t s;
+    link_ring_init(&r);
+    link_ring_sum(&r, &s);
+    CHECK(s.sent == 0 && s.min_us == -1 && s.avg_us == -1 && s.max_us == -1 && s.jitter_us == -1 &&
+          s.loss_permille == 0, "nothing sent: nothing to say");
+    link_ring_add(&r, -1);
+    link_ring_sum(&r, &s);
+    CHECK(s.sent == 1 && s.lost == 1 && s.min_us == -1 && s.loss_permille == 1000, "one lost: 100 %%");
+    /* 1000, lost, 3000, 2000: min 1000, avg 2000, max 3000; jitter over
+     * the answers in order, the lost one skipped: (2000 + 1000) / 2. */
+    link_ring_init(&r);
+    link_ring_add(&r, 1000);
+    link_ring_add(&r, -1);
+    link_ring_add(&r, 3000);
+    link_ring_add(&r, 2000);
+    link_ring_sum(&r, &s);
+    CHECK(s.sent == 4 && s.lost == 1 && s.min_us == 1000 && s.avg_us == 2000 && s.max_us == 3000 &&
+          s.jitter_us == 1500 && s.loss_permille == 250,
+          "min/avg/max/jitter/loss: %d %d %d %d %d", s.min_us, s.avg_us, s.max_us, s.jitter_us, s.loss_permille);
+    /* One answer: no jitter yet. Rounding: 1/3 lost is 333 per mille. */
+    link_ring_init(&r);
+    link_ring_add(&r, 500);
+    link_ring_add(&r, -1);
+    link_ring_add(&r, -1);
+    link_ring_sum(&r, &s);
+    CHECK(s.jitter_us == -1 && s.avg_us == 500 && s.loss_permille == 667, "one answer of three (%d)",
+          s.loss_permille);
+    /* The window: the last LINK_HIST probes; the oldest goes. */
+    link_ring_init(&r);
+    for (int i = 0; i < LINK_HIST; ++i) link_ring_add(&r, i < 10 ? -1 : 10000);
+    link_ring_sum(&r, &s);
+    CHECK(s.sent == LINK_HIST && s.lost == 10 && s.jitter_us == 0, "a full window, 10 lost");
+    for (int i = 0; i < 10; ++i) link_ring_add(&r, 20000);
+    link_ring_sum(&r, &s);
+    CHECK(s.sent == LINK_HIST && s.lost == 0 && s.min_us == 10000 && s.max_us == 20000 &&
+          s.avg_us == (110 * 10000 + 10 * 20000) / LINK_HIST && s.jitter_us == (10000 + LINK_HIST / 2) / (LINK_HIST - 1),
+          "the losses slid out of it: avg %d jitter %d", s.avg_us, s.jitter_us);
+    int32_t v[LINK_HIST];
+    int n = link_ring_get(&r, v, LINK_HIST);
+    CHECK(n == LINK_HIST && v[0] == 10000 && v[LINK_HIST - 1] == 20000, "oldest first");
+    n = link_ring_get(&r, v, 3);
+    CHECK(n == 3 && v[0] == 20000 && v[2] == 20000, "the newest three");
+}
+
 int main(int argc, char **argv)
 {
     g_data = argc > 1 ? argv[1] : "tests/data";
@@ -3755,7 +5776,10 @@ int main(int argc, char **argv)
     snprintf(key, sizeof key, "%s/vigil.key", keydir);
     secret_set_key_path(key);
     test_secret_cipher(keydir);
+    test_random_pool(keydir);
+    test_export_pieces();
     test_sps();
+    test_mp4();
     test_au_norm();
     test_gop_cache();
     test_depay();
@@ -3778,6 +5802,7 @@ int main(int argc, char **argv)
     test_picture();
     test_output_adj_config();
     test_aspect_fill();
+    test_aspect_zoom();
     test_channel_tiles();
     test_channel_decode();
     test_sub_url();
@@ -3787,17 +5812,32 @@ int main(int argc, char **argv)
     test_channel_aspect();
     test_netip_title_parse();
     test_netip_server_proto();
+    test_netip_ctl();
     test_channel_stream_states();
     test_camera_slots();
     test_fail_kinds();
+    test_netip_alarm_parse();
+    test_ai_push_parse();
+    test_ai_push_pair();
     test_channel_events();
+    test_cam_events();
+    test_plate_text();
+    test_plate_dedup();
+    test_plate_onvif();
+    test_plate_majestic();
+    test_alarms();
     test_rec_policies();
     test_secrets();
     test_config_seal();
+    test_config_p2p();
     test_display_config();
     test_qos_config();
     test_qos_sockets();
     test_ports();
+    test_alias_config();
+    test_snap_cam();
+    test_snap_store();
+    test_link_stats();
     char cmd[100];
     snprintf(cmd, sizeof cmd, "rm -rf %s", keydir);
     if (system(cmd)) {}

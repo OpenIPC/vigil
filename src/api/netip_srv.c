@@ -15,7 +15,12 @@
  *     once, so there the start gets no answer (a JSON reply among the
  *     media would be taken for a frame);
  *   - media as 1412 messages of at most 8 KiB, each frame its XM header
- *     and payload, the channel in the header's byte 12, sequence from 1.
+ *     and payload, the channel in the header's byte 12, sequence from 1;
+ *     the camera's sound among the pictures as 0x1FA frames, its codec in
+ *     XM's numbering (audio_fmt.h: 14 G.711A, 10 G.711U, 26 AAC in ADTS
+ *     frames, 0x30 Opus, vigil's own). XM's clients play G.711; what they
+ *     make of AAC and Opus is theirs to say, vigil's NETIP source plays
+ *     all of them.
  * Everything else is read-only: the few configurations clients read at
  * login are answered from the channels' status, writes are refused
  * (107, no permission), unknown configurations get 607 (no such
@@ -41,7 +46,9 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "alarm.h"
 #include "api_int.h"
+#include "audio_fmt.h"
 #include "auth.h"
 #include "cJSON.h"
 #include "channel.h"
@@ -49,6 +56,7 @@
 #include "events.h"
 #include "discovery.h"
 #include "log.h"
+#include "logs.h"
 #include "md5.h"
 #include "netip_proto.h"
 #include "netip_srv.h"
@@ -56,6 +64,7 @@
 #include "stream_tap.h"
 #include "sys_net.h"
 #include "users.h"
+#include "vg_random.h"
 
 #ifndef VIGIL_VERSION
 #define VIGIL_VERSION "0"
@@ -105,6 +114,7 @@ typedef struct {
     int             need_key;
     int             started;            /* its first keyframe is in */
     int             too_big;            /* a picture larger than the queue was logged */
+    int             audio_told;         /* a sound XM's frames cannot carry was logged */
     unsigned        dropped;            /* frames a full queue lost */
     stream_tap_t   *tap;
     /* The tap's thread only. */
@@ -359,6 +369,49 @@ static void on_au(void *user, const vg_au_t *au, const vg_stream_info_t *si, vg_
                (unsigned)((c->mon_sub ? RING_SUB : RING_MAIN) >> 10));
 }
 
+/* The camera's sound: an XM audio frame between the pictures, once the
+ * pictures have started; dropped while the queue is behind. */
+static void on_audio(void *user, const vg_audio_t *a)
+{
+    conn_t *c = user;
+    uint8_t head[8 + 7];
+    uint8_t code = netip_audio_code(a->info->codec);
+    uint8_t rate = a->info->codec == VG_AUDIO_OPUS ? netip_audio_rate_code(48000) : netip_audio_rate_code(a->info->rate);
+    size_t hl = 8, pl = a->len;
+    if (a->info->codec == VG_AUDIO_AAC) {
+        if (adts_make(a->info, a->len, head + 8) < 0) code = 0;
+        hl += 7;
+        pl += 7;
+    }
+    if (!code || !rate || pl > 0xFFFF) {
+        if (!c->audio_told) {
+            c->audio_told = 1;
+            char t[48];
+            audio_info_text(a->info, t, sizeof t);
+            vg_log("netip server: CAM%d: %s does not fit XM's audio frames; pictures only", c->mon_ch + 1, t);
+        }
+        return;
+    }
+    head[0] = head[1] = 0;
+    head[2] = 1;
+    head[3] = 0xFA;
+    head[4] = code;
+    head[5] = rate;
+    head[6] = (uint8_t)pl;
+    head[7] = (uint8_t)(pl >> 8);
+    uint32_t total = (uint32_t)(hl + a->len);
+    int wake = 0;
+    pthread_mutex_lock(&c->qlock);
+    if (c->ring && c->started && !c->need_key && c->cap - (c->head - c->tail) >= 4 + (size_t)total) {
+        wake = c->head == c->tail;
+        ring_put(c, &total, 4);
+        ring_put(c, head, hl);
+        ring_put(c, a->data, a->len);
+    }
+    pthread_mutex_unlock(&c->qlock);
+    if (wake && write(c->wake[1], "m", 1) < 0) { /* full: it is awake anyway */ }
+}
+
 /* A claim takes its stream's queue out of the budget (under g_lock): 0,
  * or -1 when STREAMS_MAX streams or RING_BUDGET are taken. */
 static int reserve(conn_t *c, int sub)
@@ -393,9 +446,10 @@ static int mon_start(conn_t *c)
     c->need_key = 1;                        /* a tap may open mid-GOP */
     c->started = 0;
     c->too_big = 0;
+    c->audio_told = 0;
     c->dropped = 0;
     pthread_mutex_unlock(&c->qlock);
-    c->tap = stream_tap_open(ch, sub, on_au, c);
+    c->tap = stream_tap_open_av(ch, sub, on_au, on_audio, c);
     if (!c->tap) {
         pthread_mutex_lock(&c->qlock);
         c->ring = NULL;
@@ -503,8 +557,10 @@ static int locked_out(uint32_t ip)
     return out;
 }
 
-static void login_result(uint32_t ip, int ok)
+/* Returns 1 when this failure starts a lockout. */
+static int login_result(uint32_t ip, int ok)
 {
+    int locked = 0;
     time_t now = mono();
     pthread_mutex_lock(&g_lock);
     size_t n = sizeof g_fail / sizeof g_fail[0], k = n, old = 0;
@@ -525,21 +581,28 @@ static void login_result(uint32_t ip, int ok)
         if (++g_fail[k].fails >= FAILS_MAX) {
             g_fail[k].fails = 0;
             g_fail[k].until = now + LOCK_SECS;
+            locked = 1;
         }
     }
     pthread_mutex_unlock(&g_lock);
+    if (locked) {
+        char a[24];
+        snprintf(a, sizeof a, "NETIP %u.%u.%u.%u", (unsigned)(ip >> 24), (unsigned)(ip >> 16 & 255),
+                 (unsigned)(ip >> 8 & 255), (unsigned)(ip & 255));
+        alarm_report(ALARM_SRC_LOGIN_LOCKOUT, -1, ALARM_ORIG_AUTH, ALARM_PULSE, a);
+    }
+    return locked;
 }
 
 /* A session id nobody can guess: a second connection that names it gets
  * its login's media (do_monitor). 31 bits, never 0: some clients read
- * "0x%08X" into a signed int. 0, or -1 without randomness. */
+ * "0x%08X" into a signed int. 0, or -1 without strong randomness (just
+ * after power-on, before the kernel's pool is ready: vg_random.h). */
 static int session_id(uint32_t *s)
 {
-    int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
-    ssize_t n = fd < 0 ? -1 : read(fd, s, sizeof *s);
-    if (fd >= 0) close(fd);
+    int rc = vg_random(s, sizeof *s, VG_RAND_STRONG);
     *s &= 0x7fffffffu;
-    return n == (ssize_t)sizeof *s ? 0 : -1;
+    return rc;
 }
 
 static int do_login(conn_t *c, const netip_hdr_t *h, const cJSON *req)
@@ -552,20 +615,26 @@ static int do_login(conn_t *c, const netip_hdr_t *h, const cJSON *req)
     }
     unsigned perms = 0;
     char why[200] = "";
+    oplog_actor("", "netip", c->peer_s);
     int ok = users_login_netip(user, pass, &perms, why, sizeof why);
     if (ok != 1) {
-        login_result(c->peer, 0);
+        oplog_login(user, 0, 0, 0);
+        if (login_result(c->peer, 0)) oplog_lockout(FAILS_MAX, LOCK_SECS);
         vg_log("netip server: %s: login as '%.31s' refused%s%s", c->peer_s, user, why[0] ? ": " : "", why);
         reply_ret(c, h, "", 203);
         return -1;                          /* as XM devices: the connection ends */
     }
     login_result(c->peer, 1);
+    oplog_login(user, 1, 0, 1800);
     pthread_mutex_lock(&g_lock);
     uint32_t s = 0;
     for (int clash = 1; clash;) {
         if (session_id(&s) < 0) {
             pthread_mutex_unlock(&g_lock);
-            vg_log("netip server: %s: no random numbers (/dev/urandom) for a session", c->peer_s);
+            /* Refused rather than given a guessable id; XM clients log in
+             * again on their own. */
+            vg_log("netip server: %s: no random numbers for a session yet (just started): login refused, to be "
+                   "tried again", c->peer_s);
             reply_ret(c, h, "", 101);
             return -1;
         }
@@ -657,21 +726,23 @@ static cJSON *work_state(void)
         cJSON_Delete(chs);
         return NULL;
     }
-    unsigned loss = 0, motion = 0;
+    unsigned loss = 0, motion = 0, blind = 0, alarm_in = 0;
     for (int i = 0; i < channels_count() && i < 32; ++i) {
         channel_status_t st;
         channels_status(i, &st);
-        if (st.configured && !st.live) loss |= 1u << i;
-        if (st.events & CH_EV_MOTION) motion |= 1u << i;
+        if ((st.configured && !st.live) || (st.events & CH_EV_VIDEO_LOSS)) loss |= 1u << i;
+        if (st.events & CH_EV_DETECTIONS) motion |= 1u << i;
+        if (st.events & CH_EV_TAMPER) blind |= 1u << i;
+        if (st.events & CH_EV_ALARM_IN) alarm_in |= 1u << i;
         cJSON *c = cJSON_CreateObject();
         if (!c) continue;
         cJSON_AddNumberToObject(c, "Bitrate", 0);
         cJSON_AddBoolToObject(c, "Record", st.recording);
         cJSON_AddItemToArray(chs, c);
     }
-    cJSON_AddNumberToObject(al, "AlarmIn", 0);
+    cJSON_AddNumberToObject(al, "AlarmIn", alarm_in);
     cJSON_AddNumberToObject(al, "AlarmOut", 0);
-    cJSON_AddNumberToObject(al, "VideoBlind", 0);
+    cJSON_AddNumberToObject(al, "VideoBlind", blind);
     cJSON_AddNumberToObject(al, "VideoLoss", loss);
     cJSON_AddNumberToObject(al, "VideoMotion", motion);
     cJSON_AddItemToObject(o, "AlarmState", al);

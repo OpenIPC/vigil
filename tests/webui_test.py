@@ -1,0 +1,765 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The web interface end to end (src/api/web.c, web_live.c, src/api/web/,
+docs/web.md).
+
+    webui_test.py VIGILD DATA_DIR [--shots DIR]
+
+Runs vigild (generic platform: no screen, so no zero channel, which
+web_test.py covers) with the web server alone (api.listen empty) and two
+fake NETIP cameras, an H.264 one and an H.265 one, and checks:
+
+  - the built-in files: gzip-compressed, an ETag and 304, 406 for a client
+    that takes no gzip, 404s, the pages behind the login;
+  - the API on port 80 as the session's user: 401 without one, a user's
+    permissions enforced by the API (a viewer cannot save settings), a
+    change refused without X-Vigil-Request or from another site's page,
+    validation errors with their fields, the status WebSocket, closed
+    when the session ends;
+  - the live video (/live): the track message, an init segment and one
+    fragment per frame, put together into a file that ffprobe and ffmpeg
+    read as H.264 (and H.265); H.265 refused to a browser that cannot play
+    it; the browsers limit; a client that stops reading gets keyframes
+    only and is told so;
+  - with Chrome or Chromium installed, the pages themselves over the
+    DevTools protocol: the login form, the live view playing the H.264
+    camera through Media Source Extensions (pixels checked) and saying why
+    the H.265 one does not play where the browser cannot, a setting saved
+    through its form into vigil.yaml and a validation error shown at its
+    field; PTZ from the enlarged tile's panel (the fake camera told to pan),
+    a snapshot from a tile, the operation log, and playback of what was
+    recorded meanwhile through MSE. Through port 80 also: snapshots, PTZ
+    and the logs with their permissions, a configuration export checked as
+    an import. With --shots, screenshots at desktop and phone widths.
+"""
+import base64
+import gzip
+import http.client as httpc
+import json
+import os
+import shutil
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import web_test as W                     # noqa: E402  the WebSocket client
+from test_ports import free_port                  # noqa: E402  one registry for parallel ctest
+
+FAILS = []
+
+
+def check(cond, what):
+    print(("ok   " if cond else "FAIL ") + what, flush=True)
+    if not cond:
+        FAILS.append(what)
+    return cond
+
+
+def wait_for(pred, secs, step=0.2):
+    end = time.time() + secs
+    while time.time() < end:
+        v = pred()
+        if v:
+            return v
+        time.sleep(step)
+    return None
+
+
+class Web:
+    def __init__(self, port):
+        self.port, self.cookie = port, None
+        self.origin = "http://127.0.0.1:%d" % port
+
+    def req(self, method, path, body=None, headers=None, raw=False):
+        c = httpc.HTTPConnection("127.0.0.1", self.port, timeout=20)
+        h = {"Host": "127.0.0.1:%d" % self.port}
+        if self.cookie:
+            h["Cookie"] = self.cookie
+        h.update(headers or {})
+        if body is not None and not isinstance(body, (bytes, str)):
+            body = json.dumps(body)
+            h.setdefault("Content-Type", "application/json")
+        c.request(method, path, body=body, headers=h)
+        r = c.getresponse()
+        data = r.read()
+        c.close()
+        return r.status, {k.lower(): v for k, v in r.getheaders()}, data
+
+    def login(self, user, password):
+        from urllib.parse import urlencode
+        st, hdr, _ = self.req("POST", "/login", urlencode({"user": user, "password": password}),
+                              {"Content-Type": "application/x-www-form-urlencoded", "Origin": self.origin})
+        if st == 303:
+            self.cookie = hdr.get("set-cookie", "").split(";")[0]
+        return st
+
+    def api(self, method, path, body=None, csrf=True, origin=True):
+        h = {}
+        if csrf:
+            h["X-Vigil-Request"] = "1"
+        if origin:
+            h["Origin"] = self.origin if origin is True else origin
+        st, hdr, data = self.req(method, "/api/v1" + path, body, h)
+        try:
+            doc = json.loads(data) if data else None
+        except ValueError:
+            doc = None
+        return st, doc
+
+    def ws(self, path, origin=True, rcvbuf=0):
+        if rcvbuf:
+            # A client that stops reading, with a small window: the server's
+            # writes to it block once a little is in flight.
+            real = socket.create_connection
+            def small(addr, timeout=None):
+                s = socket.socket()
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, rcvbuf)
+                s.settimeout(timeout)
+                s.connect(addr)
+                return s
+            socket.create_connection = small
+            try:
+                return W.Ws("127.0.0.1", self.port, path=path, cookie=self.cookie,
+                            origin=self.origin if origin is True else origin)
+            finally:
+                socket.create_connection = real
+        return W.Ws("127.0.0.1", self.port, path=path, cookie=self.cookie,
+                    origin=self.origin if origin is True else origin)
+
+
+class Live:
+    """A /live client: collects each tile's track, init and fragments."""
+
+    def __init__(self, ws):
+        self.ws = ws
+        self.texts, self.tiles = [], {}
+
+    def play(self, tiles, codecs=("h264",)):
+        self.ws.send(json.dumps({"t": "play", "codecs": list(codecs), "tiles": tiles}))
+
+    def run(self, secs, until=None):
+        end = time.time() + secs
+        self.ws.s.settimeout(0.5)
+        while time.time() < end:
+            try:
+                op, data = self.ws.recv()
+            except socket.timeout:
+                continue
+            except (W.WsError, OSError):
+                break
+            if op == 8:
+                break
+            if op == 1:
+                m = json.loads(data)
+                self.texts.append(m)
+                if m.get("id") is not None:
+                    t = self.tiles.setdefault(m["id"], {"init": None, "frags": [], "msgs": []})
+                    t["msgs"].append(m)
+            else:
+                kind, tid, flags = data[0], data[1], data[2]
+                t = self.tiles.setdefault(tid, {"init": None, "frags": [], "msgs": []})
+                if kind == ord("I"):
+                    t["init"], t["frags"] = data[8:], []
+                else:
+                    t["frags"].append((flags & 1, data[8:]))
+            if until and until(self):
+                return True
+        return False
+
+    def last(self, type_):
+        for m in reversed(self.texts):
+            if m.get("type") == type_:
+                return m
+        return None
+
+
+class Throttled:
+    """A socket read at most `rate` bytes a second."""
+
+    def __init__(self, s, rate):
+        self.s, self.rate = s, rate
+
+    def recv(self, n):
+        d = self.s.recv(min(n, 2048))
+        time.sleep(len(d) / self.rate)
+        return d
+
+    def __getattr__(self, name):
+        return getattr(self.s, name)
+
+
+def boxes(b):
+    out, off = [], 0
+    while off + 8 <= len(b):
+        n = struct.unpack(">I", b[off:off + 4])[0]
+        out.append(b[off + 4:off + 8].decode("latin1"))
+        if n < 8:
+            break
+        off += n
+    return out
+
+
+def probe(path):
+    out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-count_frames", "-show_entries",
+                          "stream=codec_name,width,height,nb_read_frames", "-of", "json", path],
+                         capture_output=True, text=True)
+    try:
+        return json.loads(out.stdout)["streams"][0], out.stderr
+    except (ValueError, KeyError, IndexError):
+        return {}, out.stderr
+
+
+def decode_errors(path):
+    out = subprocess.run(["ffmpeg", "-v", "error", "-i", path, "-f", "null", "-"], capture_output=True, text=True)
+    return out.stderr.strip()
+
+
+# ---- Chrome over the DevTools protocol ------------------------------------------------------
+
+def find_chrome():
+    for n in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser"):
+        p = shutil.which(n)
+        if p:
+            return p
+    return None
+
+
+class Chrome:
+    def __init__(self, exe, tmp, w, h, extra=()):
+        self.prof = tempfile.mkdtemp(prefix="chrome-", dir=tmp)
+        port = free_port()
+        self.p = subprocess.Popen([exe, "--headless=new", "--no-sandbox", "--disable-gpu", "--no-first-run",
+                                   "--autoplay-policy=no-user-gesture-required", "--remote-debugging-port=%d" % port,
+                                   "--user-data-dir=" + self.prof, "--window-size=%d,%d" % (w, h),
+                                   "--hide-scrollbars"] + list(extra) + ["about:blank"],
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        pages = []
+        for _ in range(150):
+            try:
+                tabs = json.load(urllib.request.urlopen("http://127.0.0.1:%d/json" % port, timeout=1))
+                pages = [t for t in tabs if t["type"] == "page"]
+                if pages:
+                    break
+            except OSError:
+                pass
+            time.sleep(0.2)
+        hostport, path = pages[0]["webSocketDebuggerUrl"][len("ws://"):].split("/", 1)
+        self.ws = W.Ws(hostport.split(":")[0], int(hostport.split(":")[1]), path="/" + path)
+        self.id, self.errors = 0, []
+        self.call("Page.enable")
+        self.call("Runtime.enable")
+        self.size(w, h)
+
+    def size(self, w, h):
+        self.call("Emulation.setDeviceMetricsOverride", width=w, height=h, deviceScaleFactor=1, mobile=w < 700)
+
+    def call(self, method, **params):
+        self.id += 1
+        self.ws.send(json.dumps({"id": self.id, "method": method, "params": params}))
+        while True:
+            _, data = self.ws.recv()
+            m = json.loads(data)
+            if m.get("id") == self.id:
+                if "error" in m:
+                    raise RuntimeError(m["error"])
+                return m.get("result", {})
+            if m.get("method") == "Runtime.exceptionThrown":
+                d = m["params"]["exceptionDetails"]
+                self.errors.append((d.get("exception") or {}).get("description") or d.get("text"))
+
+    def js(self, expr):
+        r = self.call("Runtime.evaluate", expression=expr, returnByValue=True, awaitPromise=True)
+        if "exceptionDetails" in r:
+            raise RuntimeError(str(r["exceptionDetails"])[:300])
+        return r.get("result", {}).get("value")
+
+    def wait(self, expr, secs=10):
+        def f():
+            try:
+                return self.js(expr)
+            except RuntimeError:
+                return None
+        return wait_for(f, secs)
+
+    def go(self, url):
+        self.call("Page.navigate", url=url)
+
+    def shot(self, path):
+        with open(path, "wb") as f:
+            f.write(base64.b64decode(self.call("Page.captureScreenshot", format="png")["data"]))
+
+    def close(self):
+        try:
+            self.ws.close()
+        except OSError:
+            pass
+        self.p.terminate()
+        try:
+            self.p.wait(5)
+        except subprocess.TimeoutExpired:
+            self.p.kill()
+        shutil.rmtree(self.prof, ignore_errors=True)
+
+
+# A tile's video, drawn into a canvas: how much of it is not black.
+VIDEO_LIT = """(() => { const v = document.querySelector('.tile[data-cam="%d"] video');
+  if (!v || v.readyState < 2 || !v.videoWidth) return -1;
+  const c = document.createElement('canvas'); c.width = 64; c.height = 36;
+  const x = c.getContext('2d'); x.drawImage(v, 0, 0, 64, 36);
+  const d = x.getImageData(0, 0, 64, 36).data; let lit = 0;
+  for (let i = 0; i < d.length; i += 4) if (d[i] + d[i + 1] + d[i + 2] > 60) ++lit;
+  return lit / (64 * 36); })()"""
+
+
+def browser(port, tmp, cfg_path, file_config, shots):
+    exe = find_chrome()
+    if not exe:
+        print("skip: no Chrome or Chromium for the pages themselves")
+        return
+    base = "http://127.0.0.1:%d" % port
+    c = Chrome(exe, tmp, 1280, 800)
+    try:
+        c.go(base + "/")
+        check(c.wait("location.pathname === '/login' && !!document.querySelector('#password')"), "browser: / goes to the login form")
+        c.js("document.querySelector('#user').value='root'; document.querySelector('#password').value='testpw';"
+             "document.querySelector('form').submit()")
+        check(c.wait("location.pathname === '/' && window.VG && VG.me && VG.me.user === 'root'"), "browser: logged in")
+        codecs = c.js("VG.playable()")
+        check("h264" in codecs, "browser: Media Source Extensions play H.264 (%s)" % codecs)
+        c.js("VG.store('layout', 4); location.hash = '#/live'")
+        lit = c.wait("(() => { const v = %s; return v > 0.3 ? v : 0; })()" % (VIDEO_LIT % 1), 20)
+        check(lit, "browser: CAM1 (H.264) plays through MSE, its picture not black (%s lit)" % lit)
+        t0 = c.js("document.querySelector('.tile[data-cam=\"1\"] video').currentTime")
+        time.sleep(2)
+        t1 = c.js("document.querySelector('.tile[data-cam=\"1\"] video').currentTime")
+        check(t1 - t0 > 1.0, "browser: ... and keeps playing (%.2f s in 2 s)" % (t1 - t0))
+        lag = c.js("(() => { const v = document.querySelector('.tile[data-cam=\"1\"] video'); const b = v.buffered;"
+                   " return b.end(b.length - 1) - v.currentTime; })()")
+        check(lag is not None and lag < 1.5, "browser: close to live (%.2f s behind the newest picture)" % (lag or -1))
+        if "h265" in codecs:
+            lit2 = c.wait("(() => { const v = %s; return v > 0.3 ? v : 0; })()" % (VIDEO_LIT % 2), 20)
+            check(lit2, "browser: CAM2 (H.265) plays where the browser decodes H.265 (%s)" % lit2)
+        else:
+            msg = c.wait("(() => { const m = document.querySelector('.tile[data-cam=\"2\"] .msg');"
+                         " return m && /H\\.265/.test(m.textContent) ? m.textContent : ''; })()", 15)
+            check(msg and "Console" in msg, "browser: CAM2 (H.265) says why it does not play here (%s)" % msg)
+        names = c.js("[...document.querySelectorAll('.tile .name')].map(e => e.textContent).join(',')")
+        check(names.startswith("Front,Back"), "browser: the tiles' names (%s)" % names)
+        if shots:
+            c.shot(os.path.join(shots, "webui-live-1280x800.png"))
+        # enlarged: one tile, the main stream
+        c.js("document.querySelector('.tile[data-cam=\"1\"]').dispatchEvent(new MouseEvent('dblclick', {bubbles: true}))")
+        info = c.wait("(() => { const t = document.querySelectorAll('.tile'); return t.length === 1 && "
+                      "/640/.test(t[0].querySelector('.info').textContent) && !/sub/.test(t[0].querySelector('.info').textContent)"
+                      " && t[0].querySelector('.info').textContent; })()", 15)
+        check(info, "browser: enlarged, one tile with the main stream (%s)" % info)
+        lit = c.wait("(() => { const v = %s; return v > 0.3 ? v : 0; })()" % (VIDEO_LIT % 1), 20)
+        check(lit, "browser: ... playing")
+        if shots:
+            c.shot(os.path.join(shots, "webui-enlarged-1280x800.png"))
+
+        # PTZ on the enlarged tile: a button held moves the camera
+        c.js("VG.go('#/live')")              # the same hash: the page again, the grid
+        c.wait("document.querySelectorAll('.tile').length === 4", 10)
+        c.js("document.querySelector('.tile[data-cam=\"1\"]').dispatchEvent(new MouseEvent('dblclick', {bubbles: true}))")
+        ok = c.wait("!!document.querySelector('.ptz button[title=\"Pan and tilt\"]')", 15)
+        check(ok, "browser: the PTZ panel on the enlarged PTZ camera (%s)" % (
+            "" if ok else json.dumps(c.js("VG.api('GET', '/channels/1/ptz').then(r => r.data)"))))
+        if ok:
+            c.js("(() => { const b = [...document.querySelectorAll('.ptz button')].find(x => x.textContent === '\u2192');"
+                 " b.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true}));"
+                 " setTimeout(() => b.dispatchEvent(new PointerEvent('pointerup', {bubbles: true})), 900); })()")
+            moved = wait_for(lambda: os.path.exists(tmp + "/ptz.log") and "Right" in open(tmp + "/ptz.log").read(), 8)
+            check(moved, "browser: held right: the camera was told to pan right")
+            if shots:
+                c.shot(os.path.join(shots, "webui-ptz-1280x800.png"))
+        # a snapshot from a tile's button
+        c.js("document.querySelector('.tile .btns button[title^=\"Snapshot\"]').click()")
+        check(c.wait("[...document.querySelectorAll('#toast div')].some(d => /snapshot \\(camera/.test(d.textContent))", 10),
+              "browser: the snapshot button gets the camera's JPEG")
+        # the logs
+        c.js("location.hash = '#/logs/operations'")
+        n = c.wait("(() => { const r = document.querySelectorAll('table.t tbody tr'); return r.length; })()", 10)
+        check(n and n > 0, "browser: the operation log (%s rows)" % n)
+        if shots:
+            c.shot(os.path.join(shots, "webui-logs-1280x800.png"))
+        # playback: what was recorded since vigild started
+        c.js("location.hash = '#/playback'")
+        c.wait("(() => { const b = document.querySelector('.pane div[style*=\"cursor: pointer\"]'); return b && b.children.length > 1; })()", 15)
+        c.js("(() => { const b = document.querySelector('.pane div[style*=\"cursor: pointer\"]');"
+             " const s = [...b.children].filter(x => x.style.background.includes('ok')).pop();"
+             " const r = s.getBoundingClientRect(); b.dispatchEvent(new MouseEvent('click', {bubbles: true, clientX: r.left + r.width / 2, clientY: r.top + 2})); })()")
+        pt = c.wait("(() => { const v = document.querySelector('.pane video'); return v && v.readyState >= 2 && v.currentTime > 0 && v.currentTime; })()", 20)
+        check(pt, "browser: playback plays a recorded span through MSE (at %s s; %s)" % (
+            pt, "" if pt else c.js("[...document.querySelectorAll('.pane .muted')].map(x => x.textContent).join(' | ')")))
+        lit = c.js("(() => { const v = document.querySelector('.pane video'); const x = document.createElement('canvas'); x.width = 32; x.height = 18;"
+                   " const g = x.getContext('2d'); g.drawImage(v, 0, 0, 32, 18); const d = g.getImageData(0, 0, 32, 18).data; let n = 0;"
+                   " for (let i = 0; i < d.length; i += 4) if (d[i] + d[i+1] + d[i+2] > 60) ++n; return n / 576; })()")
+        check(lit and lit > 0.3, "browser: ... its picture not black (%s)" % lit)
+        if shots:
+            c.shot(os.path.join(shots, "webui-playback-playing-1280x800.png"))
+
+        # a setting through its form
+        c.js("location.hash = '#/settings/recording/record'")
+        check(c.wait("!!document.querySelector('.row[data-path=\"record.segment\"] input')"), "browser: Recording's form")
+        c.js("(() => { const i = document.querySelector('.row[data-path=\"record.segment\"] input'); i.value = '5';"
+             " [...document.querySelectorAll('button')].find(b => b.textContent === 'Save').click(); })()")
+        err = c.wait("(() => { const e = document.querySelector('.row[data-path=\"record.segment\"] .err');"
+                     " return e && e.textContent; })()", 10)
+        check(err and "out of range" in err, "browser: a bad value: the API's error at its field (%s)" % err)
+        c.js("(() => { const i = document.querySelector('.row[data-path=\"record.segment\"] input'); i.value = '240';"
+             " [...document.querySelectorAll('button')].find(b => b.textContent === 'Save').click(); })()")
+        ok = c.wait("[...document.querySelectorAll('#toast div')].some(d => d.textContent === 'Saved')", 10)
+        check(ok and wait_for(lambda: file_config().get("record", {}).get("segment") == 240, 5),
+              "browser: saved through the form: vigil.yaml has record.segment 240")
+        # a page of several parts of one section (OSD: four parts of display)
+        c.js("location.hash = '#/settings/display/osd'")
+        c.wait("!!document.querySelector('.row[data-path=\"display.clock_position\"] select')")
+        c.js("(() => { const s = document.querySelector('.row[data-path=\"display.clock_position\"] select'); s.value = 'top-left';"
+             " [...document.querySelectorAll('button')].find(b => b.textContent === 'Save').click(); })()")
+        check(wait_for(lambda: file_config().get("display", {}).get("clock_position") == "top-left", 8),
+              "browser: OSD's first part saved with the others (display.clock_position top-left)")
+        # P2P: a network added through its form, listed with its client's state
+        c.js("location.hash = '#/settings/network/p2p'")
+        check(c.wait("[...document.querySelectorAll('.pane p')].some(p => p.textContent === 'No networks yet.')", 10),
+              "browser: P2P, no networks yet")
+        c.js("[...document.querySelectorAll('.pane button')].find(b => b.textContent.trim() === 'Add').click()")
+        c.wait("!!document.querySelector('.row[data-path=\"network\"] input')")
+        c.js("(() => { const set = (k, v) => { document.querySelector('.row[data-path=\"' + k + '\"] input').value = v; };"
+             " set('name', 'office'); set('server', 'vpn.example.org'); set('network', 'north site cameras 42');"
+             " [...document.querySelectorAll('.pane button')].find(b => b.textContent === 'Save').click(); })()")
+        listed = c.wait("[...document.querySelectorAll('.pane td')].some(t => t.textContent === 'office')", 10)
+        fc = file_config() if listed else {}
+        check(listed and [x.get("name") for x in fc.get("p2p", [])] == ["office"] and
+              "north site" not in open(cfg_path).read(), "browser: P2P network added, listed, its name sealed")
+        if shots:
+            c.shot(os.path.join(shots, "webui-p2p-1280x800.png"))
+        c.js("(() => { window.confirm = () => true;"
+             " [...document.querySelectorAll('.pane button')].find(b => b.textContent === 'Remove').click(); })()")
+        check(wait_for(lambda: file_config().get("p2p") == [], 8), "browser: P2P network removed")
+        # Ethernet's IP aliases: the addresses in force, Add checked, the save refused on a host vigild does not manage
+        c.js("location.hash = '#/settings/network/ethernet'")
+        check(c.wait("[...document.querySelectorAll('h4')].some(x => x.textContent === 'IP aliases') &&"
+                     " !!document.querySelector('.row[data-path=\"vnic\"] input')"), "browser: Ethernet's IP aliases and VNIC")
+        c.js("(() => { const r = document.querySelector('.row[data-path=\"add\"]'); r.querySelector('input').value = '10.9.9.9';"
+             " [...r.querySelectorAll('button')].find(b => b.textContent === 'Add').click(); })()")
+        err = c.js("document.querySelector('.row[data-path=\"add\"] .err').textContent")
+        check(err and "prefix" in err, "browser: an alias without its prefix: refused at Add (%s)" % err)
+        c.js("(() => { const r = document.querySelector('.row[data-path=\"add\"]'); r.querySelector('input').value = '10.9.9.9/24';"
+             " [...r.querySelectorAll('button')].find(b => b.textContent === 'Add').click(); })()")
+        check(c.wait("[...document.querySelectorAll('.row label')].some(x => x.textContent === '10.9.9.9/24')"),
+              "browser: the alias listed, to be saved")
+        c.js("[...document.querySelectorAll('button')].find(b => b.textContent === 'Save IP aliases').click()")
+        msg = c.wait("(() => { const d = [...document.querySelectorAll('#toast div')].find(d => /manage/.test(d.textContent));"
+                     " return d && d.textContent; })()", 10)
+        check(msg and not file_config().get("ip_aliases"), "browser: saving aliases refused here, nothing saved (%s)" % msg)
+        if shots:
+            c.shot(os.path.join(shots, "webui-ethernet-aliases-1280x800.png"))
+        if shots:
+            c.shot(os.path.join(shots, "webui-settings-1280x800.png"))
+            for hsh, name in (("#/settings/channels/cameras", "cameras"), ("#/settings/accounts/groups", "groups"),
+                              ("#/settings/display/osd", "osd"), ("#/playback", "playback")):
+                c.js("location.hash = %s" % json.dumps(hsh))
+                time.sleep(1.5)
+                c.shot(os.path.join(shots, "webui-%s-1280x800.png" % name))
+            c.size(390, 844)
+            for hsh, name in (("#/live", "live"), ("#/settings/recording/record", "settings")):
+                c.js("location.hash = %s" % json.dumps(hsh))
+                time.sleep(4 if name == "live" else 1.5)
+                c.shot(os.path.join(shots, "webui-%s-phone-390x844.png" % name))
+        check(not c.errors, "browser: no script errors (%s)" % c.errors[:3])
+    finally:
+        c.close()
+
+
+def main():
+    vigild, data = sys.argv[1], sys.argv[2]
+    shots = sys.argv[4] if len(sys.argv) > 4 and sys.argv[3] == "--shots" else None
+    pw = subprocess.run(["openssl", "passwd", "-6", "testpw"], capture_output=True, text=True).stdout.strip()
+    upw = subprocess.run(["openssl", "passwd", "-6", "userpw"], capture_output=True, text=True).stdout.strip()
+    if not pw:
+        print("skip: no openssl to make password hashes")
+        return 77
+    tmp = tempfile.mkdtemp(prefix="vigil-webui-", dir=os.getcwd())
+    port, cam1, cam2 = free_port(), free_port(), free_port()
+    with open(tmp + "/shadow", "w") as f:
+        f.write("root:%s:19000:0:99999:7:::\n" % pw)
+    with open(tmp + "/users.yaml", "w") as f:
+        f.write("groups:\n  - name: viewer\n    live: true\nusers:\n"
+                "  - name: viewer\n    group: viewer\n    password: \"%s\"\n" % upw)
+    os.chmod(tmp + "/users.yaml", 0o600)
+    cfg_path = tmp + "/vigil.yaml"
+    with open(cfg_path, "w") as f:
+        f.write("cameras:\n"
+                "  - url: \"netip://admin:@127.0.0.1:%d/?stream=main\"\n    name: Front\n"
+                "  - url: \"netip://admin:@127.0.0.1:%d/?stream=main\"\n    name: Back\n"
+                "record:\n  path: %s/rec\n  allow_rootfs: true\n  chunk_mb: 4\n  pool_mb: 32\n  flush_s: 1\n"
+                "api:\n  listen: \"\"\n  shadow: %s/shadow\n  users: %s/users.yaml\n"
+                "web:\n  listen: \"127.0.0.1:%d\"\n"
+                "rtsp_server:\n  enabled: false\nonvif_server:\n  enabled: false\nnetip_server:\n  enabled: false\n"
+                % (cam1, cam2, tmp, tmp, tmp, port))
+    os.makedirs(tmp + "/rec")
+    # a JPEG for CAM1's snapshot (NETIP OPSNAP)
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=320x240", "-frames:v", "1",
+                    tmp + "/snap.jpg"], check=True)
+
+    def file_config():
+        out = tmp + "/check.json"
+        subprocess.run([vigild, "-f", cfg_path, "-w", out], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        with open(out) as f:
+            return json.load(f)
+
+    cams = [subprocess.Popen([sys.executable, HERE + "/netip_server.py", data + "/testsrc_640x360.h264",
+                              "--port", str(cam1), "--snapshot", tmp + "/snap.jpg", "--ptz-log", tmp + "/ptz.log"],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL),
+            subprocess.Popen([sys.executable, HERE + "/netip_server.py", data + "/testsrc_640x360.h265",
+                              "--port", str(cam2)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)]
+    log_path = tmp + "/vigild.log"
+    log = open(log_path, "w")
+    vd = subprocess.Popen([vigild, "-f", cfg_path], stdout=log, stderr=subprocess.STDOUT)
+    try:
+        run(vigild, data, tmp, port, cfg_path, file_config, log_path, shots)
+    except Exception as e:                  # noqa: BLE001 - a failure, with the log below
+        import traceback
+        traceback.print_exc()
+        check(False, "the test ran to its end (%r)" % e)
+    finally:
+        vd.terminate()
+        try:
+            rc = vd.wait(15)
+        except subprocess.TimeoutExpired:
+            vd.kill()
+            rc = -9
+        for c in cams:
+            c.terminate()
+            c.wait()
+        check(rc == 0, "vigild stops cleanly (%s)" % rc)
+    if FAILS:
+        print("---- vigild log\n" + open(log_path).read()[-6000:])
+    print("%d failed" % len(FAILS))
+    if not FAILS:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return 1 if FAILS else 0
+
+
+def run(vigild, data, tmp, port, cfg_path, file_config, log_path, shots):
+    if True:
+        if not check(wait_for(lambda: "web: web interface on" in open(log_path).read(), 10),
+                     "vigild serves the web interface with no API port and no screen"):
+            return
+        wait_for(lambda: open(log_path).read().count(": live H.26") >= 2, 15)
+        web = Web(port)
+
+        # ---- the files
+        st, hdr, body = web.req("GET", "/app.js", headers={"Accept-Encoding": "gzip, deflate"})
+        etag = hdr.get("etag", "")
+        check(st == 200 and hdr.get("content-encoding") == "gzip" and b"VG.page" in gzip.decompress(body) and
+              hdr.get("content-type", "").startswith("text/javascript") and etag.startswith('"') and
+              "no-cache" in hdr.get("cache-control", ""), "app.js: gzip, an ETag, revalidated (%s %s)" % (st, etag))
+        check(len(body) < len(gzip.decompress(body)) / 2, "app.js: compressed to %d of %d bytes" %
+              (len(body), len(gzip.decompress(body))))
+        st, hdr, body = web.req("GET", "/app.js", headers={"Accept-Encoding": "gzip", "If-None-Match": etag})
+        check(st == 304 and not body and hdr.get("etag") == etag, "app.js again with its ETag: 304, no body (%s)" % st)
+        st, _, _ = web.req("GET", "/app.js")
+        check(st == 406, "a client that takes no gzip: 406 (%s)" % st)
+        st, hdr, body = web.req("HEAD", "/theme.css", headers={"Accept-Encoding": "gzip"})
+        check(st == 200 and not body and int(hdr.get("content-length", 0)) > 0, "HEAD: the length, no body")
+        for p in ("/nothing.js", "/index.html", "/kvm.html", "/../vigil.yaml", "/api"):
+            st, _, _ = web.req("GET", p, headers={"Accept-Encoding": "gzip"})
+            check(st in (401, 404), "%s: not served (%s)" % (p, st))
+        st, hdr, _ = web.req("GET", "/")
+        check(st == 302 and hdr.get("location") == "/login", "no session: / goes to /login")
+        total = 0
+        for n in ("index.html", "app.css", "app.js", "live.js", "settings.js", "kvm.js", "theme.css"):
+            pth = "/" + n if n != "index.html" else None
+            if pth:
+                st, hdr, body = web.req("GET", pth, headers={"Accept-Encoding": "gzip"})
+                total += len(body)
+        print("     the pages' scripts and styles: %d bytes gzip-compressed" % total)
+
+        # ---- the API through port 80
+        st, doc = web.api("GET", "/status")
+        check(st == 401 and doc and "error" in doc, "no session: /api/v1/status is 401 (%s)" % st)
+        st, hdr, _ = web.req("GET", "/api/v1/status")
+        check("www-authenticate" not in hdr, "... without a Basic challenge (no browser login dialog)")
+        check(web.login("root", "wrong") == 401, "a wrong password: 401")
+        # Each account's first login seals its password into the users file
+        # (users.h), which ends the sessions made before: both log in first.
+        check(web.login("root", "testpw") == 303, "root logs in")
+        viewer = Web(port)
+        check(viewer.login("viewer", "userpw") == 303, "a user with live only logs in")
+        check(web.login("root", "testpw") == 303, "root logs in again (the viewer's first login ended its session)")
+        st, me = viewer.api("GET", "/me")
+        check(st == 200 and me["user"] == "viewer" and me["permissions"] == ["live"], "/me through port 80: %s" % me)
+        st, doc = viewer.api("GET", "/status")
+        check(st == 200 and len(doc["channels"]) >= 2, "the viewer reads the status (%s)" % st)
+        st, doc = viewer.api("GET", "/config/record")
+        check(st == 403 and doc.get("needs") == "storage", "the viewer cannot read Recording's settings (%s %s)" % (st, doc))
+        before = file_config()["record"]
+        st, doc = viewer.api("PUT", "/config/record", dict(before, segment=300))
+        check(st == 403 and doc.get("error") == "permission denied" and file_config()["record"] == before,
+              "the viewer cannot save settings: 403, the file unchanged (%s)" % st)
+        st, doc = viewer.api("POST", "/system/reboot", {})
+        check(st == 403, "the viewer cannot reboot (%s)" % st)
+        st, sess = viewer.req("GET", "/session")[0], json.loads(viewer.req("GET", "/session")[2])
+        check(sess.get("permissions") == ["live"] and sess.get("console") is False, "/session: %s" % sess)
+
+        st, doc = web.api("PUT", "/config/record", dict(before, segment=300), csrf=False)
+        check(st == 403, "a change without X-Vigil-Request: 403 (%s)" % st)
+        st, doc = web.api("PUT", "/config/record", dict(before, segment=300), origin="http://evil.example")
+        check(st == 403, "a change from another site's page: 403 (%s)" % st)
+        st, doc = web.api("PUT", "/config/record", dict(before, segment=5))
+        check(st == 400 and doc["errors"][0]["path"] == "record.segment", "a bad value: 400 at record.segment (%s)" % doc)
+        st, doc = web.api("PUT", "/config/record", dict(before, segment=300))
+        check(st == 200 and doc["segment"] == 300 and file_config()["record"]["segment"] == 300,
+              "root saves through port 80: vigil.yaml has it")
+
+        # the status WebSocket, as the session's user
+        ws = web.ws("/api/v1/ws", origin="http://evil.example")
+        check(ws.status != 101, "the status WebSocket from another site's page: refused (%s)" % ws.status)
+        ws.s.close()
+        ws = Web(port).ws("/api/v1/ws")
+        check(ws.status == 401, "the status WebSocket without a session: 401 (%s)" % ws.status)
+        ws.s.close()
+        sws = viewer.ws("/api/v1/ws")
+        first = [json.loads(sws.recv()[1])["type"] for _ in range(2)] if sws.status == 101 else []
+        check("status" in first and "config" in first, "the status WebSocket on port 80: the status and the "
+              "configuration's generation at once (%s)" % first)
+
+        # ---- the live video
+        lws = viewer.ws("/live")
+        check(lws.status == 101, "/live: the viewer's browser connects (%s)" % lws.status)
+        lv = Live(lws)
+        lv.run(2, lambda l: l.last("hello"))
+        check(lv.last("hello") is not None, "/live: hello")
+        lv.play([{"id": 0, "camera": 1, "stream": "sub"}, {"id": 1, "camera": 2, "stream": "sub"}])
+        lv.run(6, lambda l: len(l.tiles.get(0, {}).get("frags", [])) > 60 and l.tiles.get(1, {}).get("msgs"))
+        t0 = lv.tiles.get(0, {})
+        tr = next((m for m in t0.get("msgs", []) if m["type"] == "track"), None)
+        check(tr and tr["codecs"].startswith("avc1.") and tr["width"] == 640 and tr["name"] == "Front",
+              "/live: CAM1's track: %s" % tr)
+        check(t0.get("init") and boxes(t0["init"]) == ["ftyp", "moov"], "/live: an init segment (ftyp, moov)")
+        frags = t0.get("frags", [])
+        check(len(frags) > 40 and frags[0][0] == 1 and all(boxes(f) == ["moof", "mdat"] for _, f in frags),
+              "/live: a moof+mdat per frame, the first a keyframe (%d)" % len(frags))
+        path = tmp + "/cam1.mp4"
+        with open(path, "wb") as f:
+            f.write(t0["init"] + b"".join(f2 for _, f2 in frags))
+        info, err = probe(path)
+        check(info.get("codec_name") == "h264" and info.get("width") == 640 and
+              int(info.get("nb_read_frames", 0)) == len(frags), "ffprobe reads it: %s %s" % (info, err[:200]))
+        de = decode_errors(path)
+        check(not de, "ffmpeg decodes it without errors (%s)" % de[:200])
+        t1 = lv.tiles.get(1, {})
+        err1 = next((m for m in t1.get("msgs", []) if m["type"] == "error"), None)
+        check(err1 and err1["code"] == "codec" and "H.265" in err1["message"],
+              "/live: H.265 to a browser that plays only H.264: refused, said why (%s)" % err1)
+        # the same browser saying it plays H.265
+        lv.play([{"id": 0, "camera": 1, "stream": "sub"}, {"id": 1, "camera": 2, "stream": "main"}],
+                codecs=("h264", "h265"))
+        n0 = len(lv.tiles[0]["frags"])
+        lv.tiles[1] = {"init": None, "frags": [], "msgs": []}
+        lv.run(6, lambda l: len(l.tiles[1]["frags"]) > 50)
+        t1 = lv.tiles[1]
+        tr = next((m for m in t1["msgs"] if m["type"] == "track"), None)
+        check(tr and tr["codecs"].startswith("hvc1.") and tr["stream"] == "main", "/live: CAM2's H.265 track: %s" % tr)
+        path = tmp + "/cam2.mp4"
+        with open(path, "wb") as f:
+            f.write((t1["init"] or b"") + b"".join(f2 for _, f2 in t1["frags"]))
+        info, err = probe(path)
+        check(info.get("codec_name") == "hevc" and not decode_errors(path), "ffprobe and ffmpeg read the H.265: %s" % info)
+        check(len(lv.tiles[0]["frags"]) > n0 and not any(m["type"] == "track" for m in lv.tiles[0]["msgs"][1:]),
+              "/live: a tile that stays the same goes on without a new track")
+        lv.run(3, lambda l: l.last("stats"))
+        stt = lv.last("stats")
+        check(stt and len(stt["tiles"]) == 2 and stt["tiles"][0]["fps"] > 10, "/live: stats (%s)" % stt)
+
+        # the limit of browsers
+        st, doc = web.api("PUT", "/config/web", dict(file_config()["web"], live_viewers=1))
+        check(st == 200, "web.live_viewers 1 saved (%s)" % st)
+        l2 = web.ws("/live")
+        check(l2.status == 503, "a second browser with the live view: 503 (%s)" % l2.status)
+        l2.s.close()
+        lws.close()
+        time.sleep(0.5)
+        web.api("PUT", "/config/web", dict(file_config()["web"], live_viewers=4))
+
+        # a browser on a slow link (or a slow one): keyframes only, a bounded queue
+        slow = web.ws("/live", rcvbuf=4096)
+        slow.s = Throttled(slow.s, 30000)   # 30 KB/s, a fifth of what the four streams bring
+        sl = Live(slow)
+        sl.run(2, lambda l: l.last("hello"))
+        sl.play([{"id": 0, "camera": 1, "stream": "main"}, {"id": 1, "camera": 2, "stream": "main"},
+                 {"id": 2, "camera": 1, "stream": "sub"}, {"id": 3, "camera": 2, "stream": "sub"}],
+                codecs=("h264", "h265"))
+        sl.run(40, lambda l: any(s.get("keys_only") for m in l.texts if m["type"] == "stats" for s in m["tiles"]))
+        st2 = [m for m in sl.texts if m["type"] == "stats"]
+        slowest = max((s["dropped"] for m in st2 for s in m["tiles"]), default=0)
+        qmax = max((m["queued_max"] for m in st2), default=-1)
+        check(any(s["keys_only"] for m in st2 for s in m["tiles"]) and slowest > 0,
+              "a browser on a slow link: frames dropped (%d), keyframes only" % slowest)
+        check(0 <= qmax <= 1536 * 1024, "... what waits for it stays bounded (%d bytes at most)" % qmax)
+        frames = sum(len(t["frags"]) for t in sl.tiles.values())
+        keys = sum(k for t in sl.tiles.values() for k, _ in t["frags"])
+        check(frames > 0 and keys > 0, "... and still gets pictures (%d, %d of them keyframes)" % (frames, keys))
+        slow.close()
+
+        # ---- what other features brought, through port 80
+        st, hdr, body = web.req("GET", "/api/v1/channels/1/snapshot.jpg")
+        check(st == 200 and body[:2] == b"\xff\xd8" and hdr.get("x-vigil-source", "").startswith("camera"),
+              "a snapshot through port 80: CAM1's JPEG (%s %s)" % (st, hdr.get("x-vigil-source")))
+        st, doc = web.api("GET", "/channels/1/ptz?wait=5000")
+        check(st == 200 and doc["state"] == "ready" and "pan_tilt" in doc["capabilities"], "CAM1's PTZ: %s" % doc)
+        st, doc = viewer.api("POST", "/channels/1/ptz", {"stop": True})
+        check(st == 403, "the viewer cannot move a camera (%s)" % st)
+        st, doc = viewer.api("GET", "/logs/alarms?limit=5")
+        check(st == 200 and "entries" in doc, "the viewer reads the alarm log (%s)" % st)
+        st, doc = viewer.api("GET", "/logs/operations")
+        check(st == 403, "... not the operation log (%s)" % st)
+        st, doc = web.api("GET", "/logs/operations?source=web&limit=50")
+        check(st == 200 and any(e["user"] == "root" and e["source"] == "web" for e in doc["entries"]),
+              "the operation log names root and the web interface for what it did")
+        st, hdr, tar = web.req("POST", "/api/v1/system/config/export", {"secrets": "password", "password": "exportpw"},
+                               {"X-Vigil-Request": "1", "Origin": web.origin})
+        check(st == 200 and hdr.get("content-type") == "application/x-tar" and len(tar) > 1024,
+              "configuration export through port 80: a tar (%s, %d bytes)" % (st, len(tar)))
+        st, hdr, body = web.req("POST", "/api/v1/system/config/import?dry_run=1", tar,
+                                {"X-Vigil-Request": "1", "Origin": web.origin, "Content-Type": "application/x-tar",
+                                 "X-Config-Password": "exportpw"})
+        summ = json.loads(body) if body else {}
+        check(st == 200 and summ.get("cameras", {}).get("import") == 2 and summ.get("applied") is False,
+              "... and checked as an import (%s %s)" % (st, summ.get("cameras")))
+        st, doc = viewer.api("POST", "/system/config/export", {"secrets": "none"})
+        check(st == 403, "the viewer cannot export the configuration (%s)" % st)
+
+        # ---- the session's end closes what it opened
+        lv2 = Live(viewer.ws("/live"))
+        st, _, _ = viewer.req("POST", "/logout", "", {"Origin": viewer.origin})
+        check(st == 303, "the viewer logs out")
+        closed = lv2.run(5, lambda l: l.last("error"))
+        e = lv2.last("error")
+        check(e and "session ended" in e["message"], "... the live view is told and closed (%s)" % e)
+        sws.s.settimeout(5)
+        gone, end = False, time.time() + 8
+        try:
+            while time.time() < end and not gone:
+                gone = sws.recv()[0] == 8
+        except (W.WsError, OSError):
+            gone = True
+        check(gone, "... and the status WebSocket closed")
+        st, _ = viewer.api("GET", "/status")
+        check(st == 401, "... the old cookie opens no API (%s)" % st)
+
+        browser(port, tmp, cfg_path, file_config, shots)
+        text = open(log_path).read()
+        check("AddressSanitizer" not in text, "nothing alarming in vigild's log")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

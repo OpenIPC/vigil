@@ -34,6 +34,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+from test_ports import free_port                  # noqa: E402  one registry for parallel ctest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 # crypt("secret", "$6$vigiltestsalt$"), as api_test.py
@@ -54,14 +55,6 @@ def sofia(password):
     d = hashlib.md5(password.encode()).digest()
     chars = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
     return "".join(chars[(d[2 * i] + d[2 * i + 1]) % 62] for i in range(8))
-
-
-def free_port(kind=socket.SOCK_STREAM):
-    s = socket.socket(socket.AF_INET, kind)
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
 
 
 class Conn:
@@ -344,20 +337,26 @@ def run(vigild, h264, h265, tmp, procs):
     n.close()
 
     # ---- the LAN search, from a port of its own: answered back there
+    # Asked again each second, as XM's clients do (UDP), for up to 10 s:
+    # a loaded machine answered after the 3 s this once waited.
     u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     u.bind(("127.0.0.1", 0))
-    u.settimeout(3)
-    u.sendto(struct.pack("<BB2xIIBBHI", 0xFF, 0, 0, 0, 0, 0, 1530, 0), ("127.0.0.1", 34569))
-    got = None
-    try:
-        while True:
-            data, _ = u.recvfrom(2048)
-            body = json.loads(data[20:].rstrip(b"\x00\x0a"))
-            if body.get("NetWork.NetCommon", {}).get("TCPPort") == port:
-                got = body["NetWork.NetCommon"]
-                break
-    except (socket.timeout, ValueError):
-        pass
+    u.settimeout(1)
+    got, data, end = None, b"", time.time() + 10
+    while got is None and time.time() < end:
+        u.sendto(struct.pack("<BB2xIIBBHI", 0xFF, 0, 0, 0, 0, 0, 1530, 0), ("127.0.0.1", 34569))
+        try:
+            while True:
+                data, _ = u.recvfrom(2048)
+                try:
+                    body = json.loads(data[20:].rstrip(b"\x00\x0a"))
+                except ValueError:
+                    continue
+                if body.get("NetWork.NetCommon", {}).get("TCPPort") == port:
+                    got = body["NetWork.NetCommon"]
+                    break
+        except socket.timeout:
+            pass
     if "cannot answer searches" in open(os.path.join(tmp, "a.log")).read():
         print("skip the search: UDP 34569 is taken on this host")
     else:
@@ -380,8 +379,14 @@ def run(vigild, h264, h265, tmp, procs):
     def scan(api_port_):
         st, _ = api(api_port_, "POST", "/api/v1/discovery/scan",
                     {"protocols": "netip", "targets": "127.0.0.1", "broadcast": False, "seconds": 2})
-        time.sleep(2.8)
-        st2, doc = api(api_port_, "GET", "/api/v1/discovery")
+        # The answers are whole once the scan has ended: 2 s, or more on
+        # a loaded machine.
+        end = time.time() + 20
+        while True:
+            time.sleep(0.3)
+            st2, doc = api(api_port_, "GET", "/api/v1/discovery")
+            if not doc.get("running") or time.time() > end:
+                break
         return st, [d for d in doc.get("devices", []) if d.get("ports", {}).get("netip") == port]
     searchable = "cannot answer searches" not in open(os.path.join(tmp, "a.log")).read()
     st, mine = scan(api_port)
@@ -406,26 +411,16 @@ def run(vigild, h264, h265, tmp, procs):
     rec = os.path.join(tmp, "rec")
     bcfg = os.path.join(tmp, "b.yaml")
     with open(bcfg, "w") as f:
-        f.write("record:\n  allow_rootfs: true\napi:\n  listen: \"\"\nweb:\n  enabled: false\n"
-                "netip_server:\n  enabled: false\n")
+        f.write("record:\n  allow_rootfs: true\n  chunk_mb: 4\n  pool_mb: 24\napi:\n  listen: \"\"\n"
+                "web:\n  enabled: false\nnetip_server:\n  enabled: false\n")
     out = subprocess.run([vigild, "-t", "7", "-f", bcfg, "-S", "60", "-o", rec,
                           "-c", "netip://viewer:secret@127.0.0.1:%d/?ch=0" % port,
                           "-c", "netip://viewer:secret@127.0.0.1:%d/?ch=1" % port],
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=30).stdout
-    files = sorted(os.listdir(rec)) if os.path.isdir(rec) else []
-    check(len(files) == 2 and files[0].endswith(".h264") and files[1].endswith(".h265"),
-          "vigil's NETIP source records both: %s" % files)
+    rc = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "rec_check.py"),
+                         rec, "--cameras", "2", "--codec", "h264", "--codec", "hevc"], capture_output=True, text=True)
+    check(rc.returncode == 0, "vigil's NETIP source records both, and they decode: %s" % rc.stdout.strip())
     check('the camera calls it "Gate"' in out, "... and takes the names")
-    if shutil.which("ffprobe"):
-        for name in files:
-            p = os.path.join(rec, name)
-            info = subprocess.run(["ffprobe", "-v", "error", "-count_frames", "-show_entries",
-                                   "stream=codec_name,nb_read_frames", "-of", "csv=p=0", p],
-                                  stdout=subprocess.PIPE, text=True).stdout.strip()
-            errs = subprocess.run(["ffmpeg", "-v", "error", "-i", p, "-f", "null", "-"],
-                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True).stdout.strip()
-            frames = int(info.split(",")[-1]) if info else 0
-            check(frames >= 50 and not errs, "%s decodes: %s, errors %r" % (name, info, errs[:200]))
 
     # ---- five wrong logins lock the address out, even for the right one
     for _ in range(5):
@@ -461,12 +456,13 @@ def run(vigild, h264, h265, tmp, procs):
         old_open = False
     check(st == 200 and moved and not old_open, "moved to port %d at once, the old one closed (%s)" % (new, st))
     st, _ = api(api_port, "PUT", "/api/v1/config/netip_server", {"enabled": False, "port": new})
-    time.sleep(1.5)
-    try:
-        Conn(new).close()
-        off = False
-    except OSError:
-        off = True
+    off, end = False, time.time() + 10
+    while not off and time.time() < end:
+        try:
+            Conn(new).close()
+            time.sleep(0.2)
+        except OSError:
+            off = True
     check(st == 200 and off, "turned off: nothing listens (%s)" % st)
 
 

@@ -9,31 +9,61 @@ configuration schema, and how to run and test it without a board.
 
 ![Live view](../tests/ui/live.png)
 
+Cameras are named by their channel everywhere ("CAM3": menus, lists,
+toasts, notifications, chips, PLAYBACK's squares and tiles), whatever their titles; the
+title is shown where it is the thing itself: on the tile (`display.name`)
+and on the Channels page, where it is set.
+
 ## Screens
 
 ```
 live view                  tiles over the whole screen, clock in a corner
- |  navigation bar         bottom edge; Main menu, layouts, < page >, Pin, totals, clock
+ |  navigation bar         bottom edge; Main menu, layouts, < page >, Pin, the bell,
+ |                         totals, clock
+ |  the bell               a corner the clock leaves free, while it counts something:
+ |                         the alarms to acknowledge and the unread notifications
  |  page arrows            < > at the left and right edges, half way down
- |  context menu           right button: Main menu, Channels, Playback, Record, PTZ,
- |                         Display, Split > (layouts)
+ |  tile toolbar           pointer on a tile: Quick playback, Snapshot, Talk, sound
+ |  quick playback         that camera's last 5 min in its own tile: -30 s, pause,
+ |                         +30 s, the time, close; the other tiles live
+ |  context menu           right button: Main menu, Channels, Playback (that camera,
+ |                         5 min ago), Record, PTZ, Display, Split >
+ |  PTZ panel              the camera full screen, a panel on the right: pad, zoom,
+ |                         focus, iris, speed, presets, tours; the picture moves it
  +-> Main menu             cards: PLAYBACK, AI, ALARM, OPERATION, BACKUP, DISPLAY
       |                    MANAGEMENT: CAMERA, NETWORK, STORAGE, SYSTEM, ACCOUNT
+      +-> PLAYBACK         the recordings: video (1 or 2x2), the calendar and
+      |                    the cameras at its right, one bar of controls,
+      |                    four tracks
+      +-> AI               settings screen: Detection (per camera, drawn on its
+      |                    picture, written to the camera), Event search,
+      |                    Statistics
+      +-> ALARM            settings screen: Live alarms, Camera events, System
+      |                    alarms, Actions
       +-> CAMERA           Channels: cameras found on the network (Search, Add,
-      |    |               Change IP, Mass change, Auto add, Manual add; Show) and every
-      |    |               channel (bandwidth; X / +; Clear, Delete, Edit, Title)
-      |    +-> a camera    form: URL, name, enabled
+      |    |               Change IP, Mass change, Auto add, Manual add; Show; Preview)
+      |    |               and every channel (bandwidth; Op: edit, delete / +; Diag;
+      |    |               Clear, Delete, Title)
+      |    +-> a camera    Manual add's window, filled in ("Edit CAM3"); More
+      |                    settings...: the camera form (URL, name, enabled, ...)
       +-> NETWORK          settings screen: Ethernet, Wi-Fi, LTE, Ports, DDNS,
       |                    UPnP, SMTP, Alarm center, QoS, P2P
       +-> STORAGE          settings screen: Basic, Schedule, Disk Manager,
-      |                    Disk Maintenance, Disk Quota, Network Storage
+      |                    Disk Groups, Disk Maintenance, Disk Quota,
+      |                    Network Storage
       +-> SYSTEM           settings screen: General, HTTP API
       +-> ACCOUNT          settings screen: Users, Groups
-      +-> OPERATION        platform, version, uptime, memory, storage (read-only)
-      |               +-> Channel info: every channel's state, stream, codec,
+      +-> BACKUP           Search (cameras, days, events; the spans to tick, where
+      |                    they go, how) and Jobs (progress, Cancel, Unmount)
+      +-> OPERATION        settings screen: Information (platform, version, uptime,
+      |    |               memory, storage), Upgrade (the firmware), Export,
+      |    |               Import, Factory reset (the configuration), Logs
+      |    |               (System, Alarm and Operation log: filters, 50 rows
+      |    |               a page, an entry whole, Export to a disk)
+      |    +-> Channel info: every channel's state, stream, codec,
       |                   size, fps, main stream, recording, events
-      +-> DISPLAY          settings screen: Output, Clock, Camera names,
-                           Status icons, Video, Tiles
+      +-> DISPLAY          settings screen: Output, OSD (Clock, Camera names,
+                           Status icons, Video, Tiles on one page)
 ```
 
 **Live view.** The tiles take the whole screen (2x2 on a 1280x720 output:
@@ -45,17 +75,24 @@ camera's name from the configuration (else the name a NETIP camera gives
 the channel, its ChannelTitle; else `CAM n`) as outlined text straight
 on the picture (see below); in another (bottom right), icons only, a red
 dot while the channel records and an amber icon for each event the camera
-reports now (motion, human, face, vehicle; each held 5 s after the camera's
-last report). Where they go, their size and what they stand on are
+reports now (motion, human, face, vehicle, line crossing, intrusion, video
+loss, tamper, alarm input, other; each while it goes on, or 5 s after a
+momentary report). Where they go, their size and what they stand on are
 `display.*` (Display, below), and so are whether REC and the event icons
 are shown at all, the 1-pixel line around each tile (2 px between two;
 without it the pictures touch), and an alarm frame: a red 3-pixel frame
 inside the edge of a tile while its camera reports any event, blinking
 (750 ms on, 250 ms off; on and off, never faded, as a translucent edge over
 a colour-keyed hole would show the key colour), off by default. The events
-come from `channels_report_events` (NETIP alarms and ONVIF events are to
-come) or from outside, `POST /api/v1/channels/<n>/events`
-([API](api.md)). The stream's codec, size
+are the camera's own (its NETIP alarms or ONVIF events, `cameras[].events`,
+[API](api.md#camera-events)) or reported from outside,
+`POST /api/v1/channels/<n>/events`; an icon is on while its event goes on
+and goes off at its stop (5 s after a momentary one, a line crossed). One
+icon per type, Tabler's: motion (activity), human (walk), face (face-id),
+vehicle (car), line crossing (arrow-bar-both), intrusion (fence), video
+loss (video-off), tamper (eye-off), alarm input (bell-bolt), other
+(alert-triangle). Camera events are not notifications and do not flash the tile:
+the icons and the frame say them. The stream's codec, size
 and frame rate are not on the tiles but on the Channel info page
 (System). The middle of a tile says something only when there is no
 picture, outlined like the name. It is about the stream on screen: a small
@@ -78,11 +115,11 @@ recorded):
 
 The **"+"** of an empty slot, a 36-pixel disc with "Add camera" under it
 while it is hovered or its tile has the keyboard (a click, or Enter on its
-tile) opens the Channels page, as the context menu's Channels does (and
-with the same `cameras` permission), with that channel marked and scrolled
-into view: a device found goes straight there (Add, or "Add checked" on
-its row), Manual add offers it first, and its row's Add opens the camera
-form for it ("Cameras 7: new"); saving puts the camera at that position,
+tile) opens Manual add's window for that channel ("Add channel 7"), over
+the Channels page as the context menu's Channels opens it (and with the
+same `cameras` permission), that channel marked and scrolled into view:
+Back goes there, where a device found goes straight to the channel (Add,
+or "Add checked" on its row). Saving puts the camera at that position,
 the slots before it staying empty. There is a tile for
 every channel the platform shows (`hal_caps()->max_channels`), paged by
 the layout. A tile flashes when its camera has an event.
@@ -96,20 +133,59 @@ would meet the clock move inward (down from the top, up from the bottom)
 past it, in whichever tile and corner that happens; icons in the names'
 corner go just past the name.
 
-Camera events are wired through (`channels_report_events`, `events` in the
-channel status, the API and `ui_chan_t`) but nothing reports them yet:
-the icons appear once a source does (camera alarms over NETIP and ONVIF
-events are the next step).
+Camera events come through `cam_events.h` into `events` of the channel
+status, the API and `ui_chan_t` (the same bits, `UI_EV_*` = `CH_EV_*`);
+`test_ui` injects each type and checks its icon and the frame
+(`live_events.png`).
 
-**Events.** The live view has no event list; the HTTP API's WebSocket
-carries every event. A tile shows its channel's state all the time, so
-only what the tiles do not show becomes a toast at the top of the screen:
-recording trouble (`REC failed`, `REC waiting for disk`, ...), a channel
-that cannot run (`no decoder`, `bad URL`), a configuration that could not
-be applied, and a camera going offline or coming back while its tile is not
-on the screen. The same trouble on several cameras at once is one toast
-(`2 cameras: REC waiting for disk`). `REC on`, `online` for a tile in
-view, `config applied` and the like would only be noise.
+**Events: notifications and the bell.** Nothing the user did not ask for
+comes up over the screen. A tile shows its channel's state all the time;
+what the tiles do not show becomes a **notification**, a line in a list
+(`ui_notes.c`; the HTTP API's WebSocket carries every event): recording
+trouble (`REC failed`, `REC waiting for disk`, ...), a channel that cannot
+run (`no decoder`, `bad URL`), a configuration that could not be applied, a
+camera going offline or failing to connect (`down`) or coming back while
+its tile is not on the screen, an alarm's message (a rule's *Message on
+screen*), a licence plate a camera read ([api.md](api.md#licence-plates):
+`CAM2`, `A123BC 77`, each read a line), and the on-screen session ending for
+want of use. Each line has its time, the camera (`CAM3`, `Recorder` for the
+recorder's own) and the text, coloured by severity: red for what is broken
+(`no decoder`, an alarm), amber for trouble (`REC failed`, `offline`), white
+for information (a plate, a camera back). The same trouble on several
+cameras at once is one line (`2 cameras`, `REC waiting for disk`). `REC
+on`, `online` for a tile in view, `config applied` and the like would only
+be noise. The newest 200 are kept, in memory only (the logs keep what
+lasts: Operation > Logs).
+
+The **bell** counts what wants a look: the alarms waiting to be
+acknowledged plus the unread red and amber notifications (a plate, a camera
+back and an alarm's message, whose alarm is counted already, are listed
+without adding to it). The number is in a red circle at the bell's bottom
+right, `99+` past 99, none at 0. There are three bells, all opening
+**Alarm > Live alarms** (the live permission): in the main menu's top bar
+between LIVE and the account; in the navigation bar, before the totals and
+the clock; and, as that bar is down most of the time, a small one in a
+corner of the live view while the number is not 0: the top left, or the
+first corner (top right, bottom left, bottom right) that the clock
+(`display.clock_position`), the tiles' names and their icons leave free.
+Opening the list reads the notifications, and the bell keeps only the
+alarms still to acknowledge.
+
+![The bell in the live view's corner](../tests/ui/live_bell.png)
+![The bell in the navigation bar](../tests/ui/navbar_bell.png)
+
+**Toasts** are only the answer to what the user just did: "Saved",
+"CAM2: snapshot saved (...)", "CAM3 has no talk", why a save failed, "1
+alarm acknowledged". One at a time (the next takes its place), small, at
+the bottom right just above where the navigation bar comes up, for 2.5 s:
+the middle of the screen stays the user's.
+
+**Cyrillic on the screen.** The UI's fonts (LVGL's Montserrat, compiled
+in) have no Cyrillic. A Russian plate's letters are exactly the twelve
+that have Latin look-alikes (А В Е К М Н О Р С Т У Х), so the screen draws
+a plate with the Latin twins (`plate_latin`): `А123ВС 77` shows as
+`A123BC 77`. Only the drawing: the plate is kept, searched, sent to the
+API and the web page as the camera wrote it.
 
 ![Navigation bar](../tests/ui/navbar.png)
 
@@ -118,6 +194,26 @@ the bottom edge of the screen and hides 3 s after the pointer leaves it,
 unless pinned. Besides the actions it shows the LIVE and REC totals and the
 clock. **Double-clicking** a tile shows that channel full screen;
 double-clicking again returns to the layout before.
+
+**Kept across restarts.** The layout and the page the user picks (Split,
+the navigation bar, the page arrows, the keys) are saved in `live.layout`
+and `live.page` 3 s after the last change, so a run of page flips is one
+write to the flash, and at once when vigild stops (the Exit menu's Reboot
+and Shutdown, a SIGTERM): the next start shows the same windows and the
+same cameras. A double click's full screen is not kept: it is a look at one
+camera, and the grid it came from is what comes back (a grid still waiting
+to be saved is saved meanwhile, a stop in full screen saves the grid). The
+tiles always show the channels in order (page *p*
+of *n* windows: channels *(p-1)n+1* to *pn*), so there is no window order to
+keep. Set through the API (`PUT /api/v1/config/live`), the layout and page
+are shown at once, over a change of the user's still waiting to be saved.
+A layout larger than the board's channels (a file from another board)
+shows the largest one that fits; a page past the last, the last.
+
+The clock, here and on every page's header, has digits of equal width
+(`ui_tnum_font`: the widest digit's advance for each, the glyph centred in
+it, no kerning), so it does not move sideways as the seconds change; the
+zero channel shows the same pixels.
 
 **Page arrows.** With more channels than windows, a round arrow comes up
 while the pointer moves within 80 pixels of the left or right edge in the
@@ -128,17 +224,173 @@ every chip over the video. PgUp/PgDn and `[`/`]` do the same.
 ![Page arrow](../tests/ui/page_arrow.png)
 
 The **context menu** (right button, or the Menu key) is, in this order:
-**Main menu**; **Channels** (the Channels page); **Playback**; **Record**
-(the recording settings); **PTZ**; **Display** (the Display settings
-screen, below); **Split**, a
-submenu of the layouts; and **Exit**: Logout, Reboot, Shutdown, Cancel
-(below). Nothing else (full screen is a double click or Enter, pages the
-arrows, pinning the bar its own button). Playback and
-PTZ are not in vigil yet: they
-are in the menu, muted, and say "not available yet" when chosen; they are
-placeholders for what comes next.
+**Main menu**; **Channels** (the Channels page); **Playback** (the camera
+the menu was opened on, from five minutes ago: [below](#playback));
+**Record** (the recording settings); **PTZ** (the camera the menu was
+opened on, [below](#ptz)); **Display** (the Display settings screen,
+below); **Split**, a submenu of the layouts; and **Exit**: Logout, Reboot,
+Shutdown, Cancel (below). Nothing else: full screen is a double click or
+Enter, pages the arrows, pinning the bar its own button, and what is done
+to one camera its tile's toolbar. Backing recordings up is BACKUP's.
 
 ![Context menu with Split](../tests/ui/split_menu16.png)
+
+### A tile's toolbar
+
+While the pointer is on a camera's tile, a row of buttons comes up next to
+its icons (in their corner, on the tile's inner side; bottom right when
+the icons are off), for that camera, each where the recorder and the
+camera have it:
+
+- **Quick playback** (a clock turning back): [below](#quick-playback);
+- **Snapshot** (a camera);
+- **Talk** (a microphone; red while talking): [below](#talk);
+- **sound** (a speaker, crossed out while muted): [below](#sound).
+
+It goes when the pointer leaves the tile, and stays off while a menu or
+PTZ is open.
+
+![A tile's toolbar](../tests/ui/tile_toolbar.png)
+
+### Digital zoom
+
+Where the platform can crop a tile's picture (`hal_caps()->zoom`:
+SigmaStar, hi3536dv100, Rockchip; `model->zoom`), a camera's picture can
+be enlarged on the screen. It is the display's crop alone: what is
+decoded, recorded and served stays the whole picture.
+
+- **Wheel** over a tile with a picture: in or out about the point under
+  the pointer, which stays under it (unless an edge of the picture would
+  come inside the tile: the picture stops at its edges). Three notches
+  double, from 1x to 8x; each tile on its own, in a grid too (a grid's
+  tile stays on its sub-stream).
+- **Drawing an area** (single view, at 1x): a left drag draws a thin
+  rectangle over the video; a click inside it zooms to it, the rectangle
+  grown to the screen's shape about its middle (at most 8x); a click
+  outside it, or Esc, drops it. A rectangle of a few pixels is none.
+- **Panning** (zoomed, any view): a left drag moves the picture with the
+  pointer, as far as its edges. The middle button is not used: not every
+  mouse has one, and evdev's reader passes on the left button only.
+- **Back to 1x**: the chip in the tile's first free corner ("2.0x", with
+  a magnifier and a cross; not where the name or the icons and toolbar
+  are, and clear of the clock), Esc (the selected tile), `-`, or the wheel
+  out. Every rebuild of the tiles (another layout or page, full screen and
+  back, the OSD's settings), PTZ (the camera's own zoom), quick playback in
+  the tile and anything over the live view (the main menu's pages,
+  PLAYBACK, which takes the windows) go back to 1x too.
+
+How it stays out of the other gestures: a press that moves less than
+8 pixels (at 100 %) is still a click, so a click selects the tile and two
+make a double click as before; the release of a drag, or of a click on a
+rectangle, is the zoom's and is not counted as a click
+(`ui_zoom_click_taken`). In a grid a drag at 1x means nothing and stays
+a click. The toolbar's buttons and the chip take their own presses; the
+right button is the context menu as always; with PTZ open the wheel and
+the picture are PTZ's, and nothing is zoomed.
+
+The gestures and the rectangle are `src/ui/ui_zoom.c`, for PLAYBACK too:
+a tile's rectangle is in `UI_ZOOM_ONE` (65536) units of the tile's width
+and height, always as wide as high in those units, so the picture keeps
+its shape; the platform turns it into pixels for the picture it has
+(`hal_display_set_zoom`, `aspect_zoom`: in fit, a part that reaches into
+the bars leaves bars, smaller).
+
+![The wheel over CAM1: 2x](../tests/ui/zoom_grid.png)
+![An area drawn in single view](../tests/ui/zoom_select.png)
+![... and clicked: zoomed to it](../tests/ui/zoom_area.png)
+
+### Quick playback
+
+The toolbar's **Quick playback** plays the camera's last five minutes in
+its own tile while the other tiles stay live: the player
+(`ui_play_src_t.start_in_tile`) borrows that camera's decoder and window
+alone (`channels_lend` of its channel). In a grid it plays the sub-stream
+where one was recorded, full screen the main. A bar at the tile's top has
+30 s back, pause/play, 30 s on, "Playback 14:27:05" (the recorded time;
+"Paused" when paused; or no recording, no decoder, disk offline) and
+close. It ends at close or the same button again, when it catches up with
+now ("CAM1: live again"), at another layout or page, and when anything
+comes over the live view (the main menu, PTZ, PLAYBACK, which takes the
+player over). One tile at a time; it needs the `playback` permission.
+
+![Quick playback in a tile](../tests/ui/quick_playback.png)
+
+**Snapshot** (the toolbar's, or `S` or F12 for the selected tile, or the
+one full screen) keeps a still picture of the camera in the snapshot directory on
+the recording disk ([api.md](api.md#snapshots)): the camera's own JPEG at
+its full size when it gives one (NETIP, ONVIF, a snapshot URL), else the
+picture decoded for the screen, at the tile's size. It is taken off the
+UI thread; a toast says the file's name, or why there is none (no disk
+for it, the camera has none and the channel is not decoded). There is no
+page to look through them yet: the API lists and serves them.
+
+![A snapshot kept](../tests/ui/snapshot_toast.png)
+
+### Sound
+
+On a board that plays sound (SigmaStar; `hal_caps()->audio_out`)
+one camera is heard at a time, never two mixed (`src/core/audio_out.c`):
+
+- every camera is muted at first, full screen too;
+- a tile's toolbar speaker (crossed out while muted) turns its camera on,
+  and the one heard before off; the same again turns it off; `A` does the
+  same for the selected tile;
+- full screen and back keep the camera heard; a view without it (another
+  page, another camera full screen) turns it off;
+- a tile playing back ([quick playback](#quick-playback)) is not heard live.
+
+The tile heard shows the speaker in the accent colour among its icons
+(a click on it turns it off). A camera without sound has no speaker. The
+volume is Display → Output's **Volume** (`display.hdmi_volume`).
+
+![CAM2 heard, from its toolbar](../tests/ui/audio_menu.png)
+![CAM1's toolbar, muted](../tests/ui/audio_tile.png)
+
+### Talk
+
+Where the recorder has an audio input (a microphone or line input on the
+board, `hal_caps()->audio_in`; or `vigild -A WAV`), the camera shown full
+screen, when it takes talk ([api.md](api.md#talk)), has a chip at the
+bottom, "Hold to talk, or click (T)":
+
+- **held** (the mouse button down on it), the recorder's input goes to the
+  camera's speaker while it is held; letting go stops it;
+- **a click** talks until the next click on the chip;
+- **T** talks until T again, **Esc** stops (the view stays).
+
+While it talks the chip says "Connecting to CAM1..." and then "Talking to
+CAM1 (G.711A): let go to stop" (or "click or T to stop"), with a red
+microphone and the input's level; leaving the camera (a view without it,
+PTZ, the main menu) stops it. In a grid a tile's toolbar **Talk** talks
+to its camera until it is clicked again (`T` does it for the selected
+tile), the chip up meanwhile. When someone else talks to that camera
+(from a browser, the API) the chip says who, "admin (web 192.168.1.20) is
+talking to this camera", and holding it says the same in a toast. A
+camera without talk has no chip, and T says it has none; a talk that ends
+by itself (the camera hung up, the input gives no sound) says why in a
+toast. With the on-screen login on, talking asks for a user with the
+`talk` permission. The camera's own sound goes on meanwhile (above), so a
+half-duplex camera speaker may cut in and out as it does.
+
+![The talk chip on the camera full screen](../tests/ui/talk_chip.png)
+![Talking: the level](../tests/ui/talk_talking.png)
+![Someone else talks to the camera](../tests/ui/talk_busy.png)
+
+**A submenu opens under the pointer**, as on a desktop: resting on Split
+for 200 ms (`duration.submenu_open` in `src/ui/theme.json`) opens it, so
+sweeping across the menu opens nothing; a click (or Enter, or Right)
+opens it at once, and a second click leaves it open. With it open, the
+pointer on another item closes it after 300 ms (`duration.submenu_close`)
+unless the pointer reaches the submenu first, so the diagonal way from
+Split to a layout may cross Exit. Leaving both menus changes nothing;
+a click outside, the right button or Esc close them as before. The
+submenu sits to the right of the menu, level with its item, or to the
+left when there is no room, and is kept on the screen. The hover comes
+from LVGL's pointer, so a USB mouse and the zero channel's browser do
+the same (`ui_popup_sub_item` in `src/ui/ui_app.c`, for any popup item
+with a submenu).
+
+![Split opened by the pointer resting on it](../tests/ui/split_hover.png)
 
 **Split** offers 1, 4, 8, 9, 16, 32 and 64 windows, those up to the
 number of channels the platform can show (`hal_caps()->max_channels`;
@@ -162,17 +414,17 @@ The 16- and 64-channel pictures here come from the headless test, which
 fakes those capabilities.
 
 **Main menu.** A bar at the top (vigil and the role, "Main menu", the
-clock, **LIVE** back to the live view, and the account icon, muted: the
+clock, **LIVE** back to the live view, the bell (the alarms and
+notifications, [above](#screens)), and the account icon, muted: the
 on-screen UI does not log in yet, so there is no log-out either), six function cards
 (3 x 2, a large icon, an upper-case title and what it is for), and the
 **MANAGEMENT** row of the settings. The cards: PLAYBACK, AI, ALARM,
-OPERATION (the System page), BACKUP and DISPLAY (the Display page).
-PLAYBACK, AI, ALARM and BACKUP are not in vigil yet: their cards are
-there and say "not available yet", the same as Playback and PTZ in the
-context menu. Six cards fill one page at 1280x720, so there are no page
+OPERATION (Information and the firmware Upgrade), BACKUP (the video backup,
+below), DISPLAY (the Display page) and AI ([below](#ai)). Six cards fill one page at 1280x720, so there are no page
 dots. The management row: CAMERA (the Channels page), NETWORK, STORAGE,
 SYSTEM and ACCOUNT, each a settings screen (below). The arrows move over
-the cards and along the row, Tab goes from the cards to the row to LIVE,
+the cards and along the row, Tab goes from the cards to the row to LIVE
+and the bell,
 Esc and the right button go back to the live view. The background is a
 dark navy vertical gradient (`menu_top`, `menu_bottom`), the cards a
 little lighter (`card`, `card_hover`).
@@ -185,6 +437,36 @@ actions (Save, Cancel, Add) and the clock. Back is the header button, the
 on-screen keyboard or a question first). The **mouse wheel** scrolls the
 list or page under the pointer (`ui_app_wheel`; LVGL's pointer has no
 wheel), two table rows a notch; lists that can scroll show a scroll bar.
+Over the live view it goes, in this order, to PTZ while its panel is open,
+to PLAYBACK's timeline, and to the tile under the pointer ([digital
+zoom](#digital-zoom)).
+
+**Operation → Export, Import, Factory reset** (`ui_set_backup.c`): the
+configuration, three entries of the Operation screen with nothing to
+save, each needing the `system` and `users` permissions (it holds the
+accounts) and saying so, with Log in, when the user lacks them:
+
+- **Export**: where to (the mounted disks, by path, filesystem, free
+  space and model; none: plug a stick in), the passwords included and
+  protected by one typed twice, or left out; *Export now* writes
+  `vigil-config-<host>-<date>.tar` and says where. What is in the file and
+  what is not is on the page.
+- **Import**: the exports found at the top of the disks, the newest
+  first; the export's password; *Take its host name*. *Check* reads it
+  and lists what changes under *What changes* (warnings in amber: the
+  address after the reboot, root's password, passwords left out); a wrong
+  password, a changed file or a newer vigil is said in words and Import
+  stays off. *Import now* asks once more, applies it, and offers the
+  reboot the network settings need.
+- **Factory reset**: vigil's settings (with *Also the network* and its
+  warning) behind typing `RESET`, the whole firmware behind `FACTORY`;
+  "Recordings on the disks are never touched" above both.
+
+The work runs on a thread of the bridge's (the export's key takes a
+second to derive); the page shows "Exporting...", "Checking...", then the
+outcome.
+
+![Configuration, Import checked](../tests/ui/config_import.png)
 
 ### Settings screens
 
@@ -201,7 +483,7 @@ Save; Ctrl+S saves.
 ![Network, Ethernet](../tests/ui/network_keep.png)
 
 A sub-page is either a schema form placed in the pane (`ui_form_embed`:
-DDNS, UPnP, SMTP, Alarm center, Network Storage, HTTP API are sections of
+DDNS, UPnP, SMTP, Alarm center, HTTP API are sections of
 `vigil.yaml` and need no code of their own beyond the action they offer)
 or widgets of its own built from `ui_settings.h`'s blocks (a titled panel,
 label/widget rows, read-only rows, text, numbers, switches, drop-downs).
@@ -215,7 +497,23 @@ in use, refreshed every 2 s; DHCP, address, netmask, gateway, two DNS
 servers, MTU. A bad value is marked and named in a toast; an applied change
 asks "Keep these network settings?" with the seconds left before it is
 undone (Keep, Undo) — on whatever screen is open by then, since the
-recorder may have been cut off by the change. *Wi-Fi*: a USB adapter (its name and USB id,
+recorder may have been cut off by the change. *Addresses in force* lists
+every IPv4 address `ip` showed at vigild's last look (every 10 s), each of
+vigild's aliases marked "alias", VNIC's "alias, auto (VNIC)". Under it,
+*IP aliases* (`ip_aliases`, [management.md](management.md#ip-aliases-and-vnic)):
+the VNIC switch, the interface's aliases (each "in force", "not on the
+interface yet" or "new: added when you save", VNIC's marked "auto (VNIC)"
+and without Remove: VNIC removes them), and *Add an address*: the address
+and its prefix, checked at once, the reason in red under the field when
+refused (no prefix, listed already, VNIC's, the interface's own address).
+Save applies the aliases at once, without the countdown, which only an
+interface's own settings need; a change to both does both. *Wi-Fi* has
+the same list for its interface once it is up, without VNIC (which is
+eth0's).
+
+![Network, Ethernet: IP aliases](../tests/ui/network_aliases_refused.png)
+
+*Wi-Fi*: a USB adapter (its name and USB id,
 its driver and the firmware profile that loads it, `wlandev`), the
 interface's state once it is up, the network to join (Scan once the
 interface is up and `iw` is there) and the password; with an adapter whose
@@ -245,22 +543,37 @@ searches), Cameras (vigild's connections to them), Alarms and events.
 Standard shows its values greyed; Custom makes them editable. Saved, it
 applies at once: new connections, the cameras' sessions and open
 WebSockets are marked again; an open web page or API connection keeps its
-mark until it reconnects. *P2P*: vigil has none, said so.
+mark until it reconnects. *P2P*: the Camex networks this recorder joins
+(`p2p`, [p2p.md](p2p.md)): a table of name, server and the state of each
+one's camex client (connected with the tunnel's interface and address,
+connecting, camex's error and the seconds to the next start, off, not
+available), refreshed every second; under it the selected one's client
+ID, mesh peers (direct or via the server) and restarts; Add, Edit and
+Remove, Remove asked first. Add and Edit open a window: Name, Server,
+Port, Network name (dots; left as it is, the stored one is kept), Server
+key, Client ID (both optional), Enabled. Without camex on the image the
+page says P2P is not available.
 
 **Storage** (also the context menu's Record). *Basic*: when the disk is
 full (Overwrite: the oldest recordings make room; Stop: recording stops
 until there is room), the segment length in minutes (the file keeps
 `record.segment` in seconds; a value that is not whole minutes is shown
 rounded with what is stored, and kept unless changed), the recording
-directory with a button for each mounted disk's `/mnt/<dev>/rec` and the
-network storage's, recording onto the root filesystem, and each camera's
-recording state. *Schedule*: a camera, a brush (Continuous, Motion only,
+directory with a button for each mounted disk's `/mnt/<dev>/rec` and each
+mounted share's `/mnt/nas/<name>/rec`, recording onto the root filesystem, the
+event images' share (`record.images_pct`, % of the disk), and each camera's
+recording state; above them the pool in a few lines, the event images'
+last ("Event images: 734.0 MiB of 18.6 GiB (1 % of the disk), 4210
+detections over 27 days", or why none are kept). *Schedule*: a camera, a brush (Continuous, Motion only,
 Off) and the week as one drawn grid of 7 days by 48 half hours; click or
 drag to paint, or with the keyboard move a cursor with the arrows and paint
 with Space or Enter; copy a day to every day, a week to every camera,
 Always, Never. Edits to several cameras are kept until Save; a week that is
-all Continuous writes no entry. Motion only is explained: no camera source
-reports motion yet. *Disk Manager*: disks and their partitions (model or
+all Continuous writes no entry. Motion only records while the camera
+reports a detection, or an alarm whose rule records (Alarm, below), from
+"Before an event (s)" (`record.pre_s`) before to "After it ends (s)"
+(`record.post_s`) after, the two numbers under the grid, saved with it. The
+grid is `ui_week.c`, which the Alarm page's arming week draws too. *Disk Manager*: disks and their partitions (model or
 filesystem, size, free, mount point, state), refreshed every 2 s so a disk
 plugged in shows up; Format, Mount and Unmount per row (never on a device
 that holds the system); Format (ext4 by default where the firmware has
@@ -268,6 +581,22 @@ that holds the system); Format (ext4 by default where the firmware has
 filesystem, a field to type the device's name and a Format button that
 works only when the name matches; it runs as a job. A surface scan under
 way shows as a line above the table and its disk's state, `scanning`.
+Under the disks, what is recorded onto: each recording target (record.path's
+`main` until there are `record_targets`) with its disk or share (the
+device it is now, or its UUID while it is away), role and group, state
+(recording, ready, offline, waiting for disk, read-only, error), its
+disk's SMART verdict (good, warning, failing, `-` before one is read or
+for a share), how full its pool is, and its oldest video; then the mounted
+disks and the mounted share that are not used, "not used". Record, Read
+only and Remove edit `record_targets` (a disk added by its filesystem's
+UUID, else its label, else its name); the first edit makes `record.path`
+the target `main` on its disk's UUID; Remove of the last target empties
+`record.path` too. *Disk Groups*: each target's group (a drop-down, with
+Add group) and, per group, a button per camera: a camera is in one group
+(ticking it in one unticks it in the others), except in a group of
+redundant targets, where the cameras ticked are copied; a camera in no
+group shows in the first, where it records. Save writes `record_groups`
+and the targets' groups.
 *Disk Maintenance*: a disk (whole disks only) and two tabs. *SMART*: the
 verdict (Good, Warning, Failing, or Unknown where the drive gives none, as
 a USB stick) with its reason, the identity (model, serial, firmware,
@@ -283,12 +612,42 @@ the current position outlined; the counts per class, speed, elapsed and
 left, the bad LBA ranges. Write first opens a panel naming the disk's
 model, serial and size and wants its name typed. The scan runs in vigild:
 the page can be left and shows it again when opened (on the scan's tab).
-*Disk Quota*: per
-camera, the most gigabytes and days. *Network Storage*: whether SMB and NFS
-can be mounted here and why not, the share's state, its form, Test, and
-"Record here" (`record.path` = `/mnt/nas/rec`).
+*Disk Quota*: the
+sub-streams' share of a full pool (`record.sub_share`), then per camera
+the most gigabytes and days of its main stream, and a row for its
+sub-stream: whether it is recorded too (`cameras[].record_sub`) and its
+own most gigabytes and days; a save writes only the sections that changed
+(`record`, `quota`, `cameras`, the cameras' passwords kept). *Basic*'s
+pool lines show, once a sub-stream is recorded, what the main streams and
+the sub-streams take and the share, and each camera's oldest video of
+both, with the days each covers. *Network Storage*: the shares (`nas[]`, up to 8), a row each: name, type
+(SMB, NFSv3, NFSv4), server and share, and state (mounted, with what
+mounted: `SMB 2.1`, `NFS 4.1`; or why not, in red), refreshed every 2 s.
+Under the list **Add**, **Edit** and **Remove**; Edit and Remove act on
+the selected row (a click or Enter selects it), Remove asks first. Add and
+Edit open a window: **Type** (SMB / NFS) and **Name** at the top, and
+the type's fields below, swapped when the type changes: NFS has Server,
+Share, NFSv3 / NFSv4 (radio buttons) and Mount options; SMB has Server,
+Share, User, Password and **Guest**, which greys User and Password and
+logs in as the guest. A type (or NFS version) this kernel cannot mount is
+said in one line in the window and OK is refused. **Test** mounts what the
+window holds, not saved, at a test directory, writes and reads a file and
+unmounts (a password left as it was is the saved one's); **OK** saves,
+**Cancel** closes. A click outside the window does not close it. A mounted
+share is offered as a recording directory on *Basic* and as a target on
+*Disk Manager*.
+
+![Storage, Network Storage: two shares](../tests/ui/storage_nas.png)
+
+![Storage, Network Storage: adding an SMB share as the guest](../tests/ui/storage_nas_add_smb.png)
+
+![Storage, Network Storage: an NFS share, NFSv3 refused by this kernel](../tests/ui/storage_nas_nfs3.png)
 
 ![Storage, Schedule](../tests/ui/storage_schedule.png)
+
+![Storage, Disk Manager: the recording targets, a USB stick offline](../tests/ui/storage_disks_offline.png)
+
+![Storage, Disk Groups](../tests/ui/storage_groups.png)
 
 ![Storage, Disk Maintenance: SMART](../tests/ui/storage_maint.png)
 
@@ -327,7 +686,11 @@ and asks "Keep this resolution?" with a 15 s countdown; Keep saves
 old mode back and save nothing, so a monitor that cannot show the new mode
 gets its picture back by itself. The menus keep their 1280x720 layout and
 are scaled to the output (stretched on a 5:4 or 16:10 monitor); a board
-with one mode says so. Below the resolution, where the board has them
+with one mode says so. **UI size** under it (`display.ui_scale`: 100, 90,
+80 or 70 %, default 80) makes the menus, panels, buttons and text smaller
+in that canvas, leaving more of the screen to the video ([UI size](#ui-size));
+it is saved and in force at once, the page coming back at the new size.
+Below them, where the board has them
 (`ui_model_t.out_adj_caps`, from `hal_caps()`; hidden otherwise), three
 controls that act at once, without Save, and are saved as they change:
 **Picture**, a preset for HDMI and VGA (`display.picture`: Standard as the
@@ -340,24 +703,26 @@ pointer) is drawn inside what the margins leave, black around it, while
 the screen keeps its 1280x720 coordinates (mouse, layout, the zero
 channel's picture, which stays the whole screen). A slider is put in force
 while it is dragged and saved when it is let go (from the keyboard, at each
-step); **Sound (HDMI)**, a volume slider 0..100 and Mute
-(`display.hdmi_volume`, `display.hdmi_mute`), with a note that nothing
-plays yet (vigild does not decode the cameras' sound), kept for when it
-does. *Clock*: position (off, a corner, the middle of the
-top or bottom edge), size, background, and the date and time formats (the
-same settings as System, General). *Camera names*: position (off or a
-tile corner), size (a step smaller in tiles under 400 pixels wide),
-background. *Status icons*: REC and Alarms (`display.rec_icon`,
-`display.alarm_icons`, switches, on by default), the corner, background.
-*Tiles*: Lines between tiles (`display.tile_dividers`, on) and Alarm frame
-(`display.alert_frame`, off). *Video*:
+step). **Volume**, in the Output section, a slider 0..100 for HDMI and
+the line out at once (`display.hdmi_volume`; 0 is silent; a
+`display.hdmi_mute` set before shows as 0 and is cleared by a change).
+*OSD*: everything drawn over the video, on one page that scrolls,
+in sections, with one Save (one write per settings section changed:
+`display`, and `ui` for the clock's format). **Clock**: position (off, a
+corner, the middle of the top or bottom edge), size, background, and the
+date and time formats (the same settings as System, General). **Camera
+names**: position (off or a tile corner), size (a step smaller in tiles
+under 400 pixels wide), background. **Status icons**: REC and Alarms
+(`display.rec_icon`, `display.alarm_icons`, switches, on by default), the
+corner, background. **Video**:
 `display.video_aspect`, Fit (the default: each picture at its camera's
 shape inside its tile or the full screen, black bars where the shapes
 differ, a sub-stream at its main stream's shape; see
 [architecture](architecture.md)), Stretch (the picture fills the tile,
 whatever its shape) or Fill (the picture keeps its shape and covers the
 whole tile, what overflows cut off: the top and bottom of a 4:3 camera in a
-16:9 tile).
+16:9 tile). **Tiles**: Lines between tiles (`display.tile_dividers`, on) and
+Alarm frame (`display.alert_frame`, off).
 Sizes are Small,
 Medium, Large and Extra large (Montserrat 14, 16, 20, 24: the only font
 built in; another family would cost the firmware's flash). Backgrounds are
@@ -365,8 +730,598 @@ built in; another family would cost the firmware's flash). Backgrounds are
 the video), **None** (hard-edged, no outline) and **Box** (the opaque chip
 of earlier versions). A save applies to the live view at once.
 
+**Operation.** A settings screen: Status, Information, Bitrate, Upgrade,
+then the configuration's Export, Import and Factory reset (above), and
+Logs (below), opening on Status.
+
+*Status* (`ui_status.c`): how the box is doing, a tile per part, each
+with its figures and a graph of the last 10 minutes (one sample each
+2 s, the newest at the right). vigild samples from its start on a thread
+of its own (`src/app/ui_status_bridge.c`, `ui_model_t.status`), so the
+graphs are full when the page opens and a slow read (a share's statvfs,
+the disk list) never holds the UI up; the page reads the samples every
+2 s and draws the graphs itself (a line over a faint area; no lv_chart).
+Four tiles by three fill the pane at any UI size, without scrolling:
+
+| Tile | Figures | Graph | From |
+|---|---|---|---|
+| CPU | the SoC's temperature, or "No sensor"; load | load (area), temperature | `/proc/stat` (I/O wait counted idle); a thermal zone named for the CPU or SoC, else the first; on SigmaStar infinity2m (SSR621Q), which has none, the cpufreq driver's `/sys/devices/system/cpu/cpufreq/temp_out` (whole degrees, uncalibrated: the driver's eFuse trim is fixed) |
+| Memory | RAM used, of the total; the media heap free | both, as shares | `/proc/meminfo` (MemAvailable); `hal_dec_stats` (SigmaStar: mi_sys_mma's heap line) |
+| Cameras | online of added, the offline ones (CAM3); incoming bitrate against the chip's rating | incoming bitrate, to the rating | the channels; `hal_caps()->max_in_kbps` |
+| Decoders | in use of the platform's most | in use | `hal_dec_stats` (SigmaStar: what mi_vdec takes, MaxChnNum) |
+| Network | per interface, in and out; the P2P networks connected of those set (when any is) | in above the line, out below | `/proc/net/dev`, between two readings; the camex clients' states (`mgmt_p2p.h`) |
+| Disks | per disk: used of size, or a recording pool's own figures; SMART's verdict and temperature | written above, read below | the disk list and the recording targets every 30 s; SMART as last read (mgmt's cache: never a read or a scan); `/proc/diskstats` |
+| Network shares | mounted of set, those not mounted, the fullest one's room | mounted | mgmt's share states |
+| Recording | per target: record depth (how far back its recordings go), state, write rate; at the top, the write rate and the event images' share, what it holds of what it may ("Images 734 MB of 18 GB") | write rate | the store's targets, in RAM (their oldest video from the chunk table); `ai_img_status` |
+| Alarms | active, which | active | the alarm list |
+| System | uptime, vigild's | - | `/proc/uptime` |
+
+A figure past a limit turns amber, then red: the SoC at 80 and 95 C, the
+load at 85 and 95 %, RAM used at 85 and 95 %, the media heap's free
+under 10 and 3 %, a disk at 50 and 60 C or SMART's warning and failing,
+a filesystem 90 and 97 % full, the cameras' bitrate at 90 % of the rating
+and past it; a camera offline, a share not mounted, every decoder in use
+and a target waiting: amber; an active alarm, a target offline or in
+error: red. A disk or share holding a recording pool is full by design
+(its chunks are made up front): its pool's figures are shown and never
+coloured for room, only for health. P2P links are not counted yet (vigil
+has no P2P service).
+
+![Operation, Status](../tests/ui/operation_status.png)
+
+*Information*: what the box is and how it is doing, read
+only (platform, version, uptime, memory, storage, refreshed every second),
+and Channel info. *Bitrate*: a row per channel: its main and sub-stream's
+resolution, its state (Connected, Connecting, Offline, the error), and
+what its streams bring in together (the core's 2 s average, refreshed
+every 2 s), with the sum under the table.
+
+![Operation, Bitrate](../tests/ui/operation_bitrate.png)
+
+*Upgrade*: the firmware (docs/management.md, "Firmware
+upgrade"). At the top what runs (its build, version, platform and SoC,
+the build's date). **Online**: Check online reads OpenIPC's build index
+for this board, then says whether a newer build is out and offers the
+nightly and latest channels and each build (date, size, "running now")
+with Upgrade...; a board the index does not list yet, or a check that
+failed (no network, a wrong clock for the certificate), is said in a line.
+**From a USB stick or disk**: the release archives found on the mounted
+disks (`openipc.<soc>-....tgz` in a disk's top folder or one below), with
+Upgrade... for this board's and "for <soc>" for another's; the list
+follows a stick plugged in. **After the upgrade**: Settings, Keep them
+(default) or Reset to the factory defaults, spelt out in red. Upgrade...
+gets the archive (a download shows its progress, with Cancel), checks it,
+then asks, naming the build running and the one in the archive (read from
+its rootfs before anything is written), where it comes from and what
+happens to the settings; Enter on the question cancels, writing takes a
+move to its button (red, "Reset and upgrade", with the reset). From then
+on, **the upgrade's screen** covers everything, whatever is open and
+whether the upgrade came from here or the API: the steps (got, checked,
+recording stopped, writing the flash, restart), the bar and sysupgrade's
+stage, **Do not power off or unplug the recorder**, and that this picture
+stays while the flash is written. It takes no click or key. sysupgrade
+stops vigild a second or two into it and the screen keeps that last
+picture (`hal_keep_screen`) until the board restarts on the new firmware;
+the page then says Upgraded, from which build. A refusal before anything
+was written brings vigild back at once, and the page says why, in
+sysupgrade's words, with OK. Needs the `system` permission, as Operation.
+
+![Operation, Upgrade](../tests/ui/upgrade.png)
+![Operation, Upgrade: after Check online](../tests/ui/upgrade-online.png)
+![Operation, Upgrade: the question](../tests/ui/upgrade-confirm.png)
+![Operation, Upgrade: the question, settings reset](../tests/ui/upgrade-confirm-reset.png)
+![Operation, Upgrade: a download](../tests/ui/upgrade-download.png)
+![The upgrade's screen](../tests/ui/upgrade-flashing.png)
+![Operation, Upgrade: refused](../tests/ui/upgrade-failed.png)
+![Operation, Upgrade: done](../tests/ui/upgrade-done.png)
+
 ![Display, Output](../tests/ui/display.png)
 ![Display, Output: picture, margins, sound](../tests/ui/display_output.png)
+![Display, OSD](../tests/ui/display_osd.png)
+![Display, OSD, scrolled to the end](../tests/ui/display_osd_end.png)
+
+### Video backup
+
+BACKUP (`ui_backup.c`, permission `backup`) finds recordings and copies
+them to a USB disk or a share, in the settings layout with two
+sub-pages.
+
+**Search.** On the left, what to look for: the cameras (All, or each
+configured one), the stream (main or sub), **All recordings** or only
+**events** (any, or one type: the windows around them, 5 s before and
+10 s after), the days on a calendar (the days with video of the cameras
+chosen filled with the accent colour, the days picked outlined in white,
+today in grey; a click picks a day, a second click the last day of a
+range), the hours (From, To,
+HH:MM), and **Search**. On the right, what was found: a row per
+recorded span (camera, date once per day, start and end, length, size
+from the chunk table), all ticked at first; a click on a row ticks or
+unticks it, Choose all / Choose none. Under the list the total chosen,
+the destination (the mounted disks and the network storage, with their
+filesystem and free room; the recording disk last, and only after a
+question, since a backup there takes the room the oldest video would
+have), a line about it (free room against what is chosen; **Does not fit**
+in red, and Back up stays off; vfat splits files over 4 GB), the files'
+layout (fragmented MP4; classic MP4 once the store makes it), gaps kept
+on the clock, removed, or a file per span, the largest file (auto: under
+4 GB on vfat; 512 MB, 1 GB, 2 GB), and **Unmount when done** for a disk.
+The search stays while vigild runs: Jobs and back, or the page closed
+and opened again, find it as it was.
+
+**Jobs.** The backups vigild runs ([management.md](management.md#video-backup)),
+newest first: the destination and the state, a bar for the whole, the
+bytes, the file being written of how many, the speed and the time left
+(and "waiting: recording is busy" while the recording writer holds it
+back); the newest one's files around the one being written, each with
+its size. **Cancel** stops one queued or under way (the file being
+written is removed, the ones done stay); once done, **Unmount sdb1**
+unmounts the stick ("safe to remove"), and **Remove** takes the job off
+the list. The jobs run in vigild, not in the page: leaving it leaves them
+running, and BACKUP opens on Jobs while one is under way.
+
+The files are named `CAM<n>_<name>_<YYYYmmdd-HHMMSS>-<HHMMSS>.mp4`
+(local time; the end with its date when it is another day; `_sub` for the
+sub-stream, `_2` when the name is taken) in `vigil-backup` on the
+destination, and each plays on its own (VLC, a browser).
+### Logs
+
+Operation's last entry, **Logs**, is one pane with three pages behind
+the buttons on its top: **System log**, **Alarm log** (first) and
+**Operation log** (what each holds and where it is kept:
+[management.md](management.md#logs)).
+
+![The alarm log](../tests/ui/logs_alarms.png)
+
+- **Filters** at the top: Time (Today, Last 24 hours, Last 7 days, All,
+  or From ... to ..., which shows two date fields, `YYYY-MM-DD` with a
+  time if wanted), Type (the alarm types) or Action (the operations),
+  Channel (alarms), From (operations: screen, web, api, onvif, netip,
+  rtsp, system) or Level (system: errors, warnings and worse, ...), and
+  Search: text anywhere in the entry, any case, applied half a second
+  after the last key or at once with Enter; a mouse user gets the
+  on-screen keyboard. The system log's second drop-down picks syslog or
+  the kernel's (dmesg).
+- **The table**, newest first, 50 rows a page: **Newer** and **Older**
+  move by a page, the line between them says which entries are shown
+  ("51 - 100", "(the oldest)" on the last page). The 50 rows are made
+  once and refilled, so a long log costs no more of LVGL's memory than a
+  short one; past the newest 1000 alarms or 500 operations the pages come
+  from the files on the disk. The first page follows what comes in
+  (checked every 2 s); the system log does with **Follow** on.
+- **An entry**: the arrows move over the rows, Enter (or a click) shows
+  it whole, wrapped.
+- **Export** writes what the filters show, every page, into a new file
+  on a mounted disk or USB stick (`/mnt/...`, `/media/...`), as CSV or
+  text: `vigil-alarms-20261126-143205.csv`. It runs on a thread of its
+  own; a toast says how many entries went where. The operation log notes
+  the export. For the system log this is the way to keep it: the
+  firmware's ring is in RAM.
+
+The page needs the `system` permission, the Operation card's. The
+source behind it is `ui_logs_src_t` (`src/ui/ui_logs.h`), filled by
+`src/app/ui_logs_bridge.c`; it is not in `ui_model.h`, so the page stays
+one file and one line in the Operation page. Another settings screen can
+list the logs as one of its entries (`ui_logs_pane_open` /
+`ui_logs_pane_close`: the three logs with buttons to switch on top) or
+one log per entry (`ui_logs_page_open` / `ui_logs_close`).
+
+## Playback
+
+**PLAYBACK** (the main menu's card, or the context menu's **Playback**
+for the camera under the pointer, from five minutes ago) plays the
+recordings ([recording.md](recording.md)) on the screen. It needs the
+`playback` permission. The video takes the most room the page can give
+it: the width the calendar's panel leaves, and the height the header,
+one bar of controls and four short tracks leave (1033x567 at 1280x720
+and the default 80 %, 974x528 at 100 %; the first page, with a wider
+panel and taller rows, had 960x548).
+
+![Playback, one camera](../tests/ui/playback.png)
+
+![Playback, two cameras](../tests/ui/playback_quad.png)
+
+- **Calendar**, always there in a panel at the right of the video, as
+  narrow as its days stay legible (36 px a day at 100 %): a month, the
+  days with video of the chosen cameras filled with the accent, the day
+  shown outlined, today grey; a click on a day plays it from its first
+  video; the arrows change the month (`ui_calendar.c`, which BACKUP's
+  search uses too).
+- **Cameras**, under the calendar: a square per channel with its number,
+  eight to a row up to the recorder's channels (scrolling when there are
+  more rows than fit), those without a camera greyed; a click adds or
+  removes it, at most four at once (the decoders: more says so). Under
+  them, the pictures of the event the pointer is on (**An event's
+  pictures**, below).
+- **Video**: one camera, or two to four in a 2x2 grid, nothing written
+  over the picture but what a tile does instead of showing it: **No
+  recording** with nothing recorded at the clock, **End of the
+  recordings** at the end of what is recorded, **No decoder free** (asked
+  for again), **Disk offline** (recorded on a disk that is offline now),
+  **Loading...**. Which tile is which camera: the tracks' numbers, in the
+  tiles' order (left to right, top to bottom). A click on a tile, or on
+  a track's number, chooses it (an accent frame and a mark by its track):
+  Snapshot, Stream, the sound and Save take the chosen tile. The live view
+  is hidden while the page is open and has given its decoders over (the
+  SSR621Q has four); closing the page brings it back at once, from the GOP
+  each stream keeps. Recording never stops.
+- **Digital zoom**, as the live view's ([Digital zoom](#digital-zoom): `ui_zoom.c`, where
+  the platform crops, `hal_caps()->zoom`): the wheel over a tile showing a
+  picture zooms it about the pointer; with one camera, a drag draws an
+  area and a click inside it zooms to it; zoomed, a drag pans; the chip
+  at the top right ("2.0x") or **Esc** goes back to 1x (Esc drops an area
+  first, and only then closes the page). Every tile is back at 1x when
+  the cameras, their streams or the layout change and when the page
+  closes, so no zoom is left on a channel the live view takes back
+  (`ui_play_src_t.zoom`, the bridge's `hal_display_set_zoom` on the
+  slot's channel).
+- **The controls**, one bar, in groups:
+  - **Play/Pause**, **Stop** (paused at the scissors' start, else at the
+    day's first video), **Backwards** (lit while playing backwards; again:
+    forwards at the same speed), **Previous** and **Next fragment** (the
+    start of the previous or next recorded span or event, of the kinds
+    shown, of the cameras played, that day; Previous within 2 s of a start
+    goes to the one before), **Slower**, **Faster** and the speed.
+  - **Sound**: the speaker mutes and unmutes the chosen tile's recorded
+    sound on HDMI (choosing another tile moves the sound to it); the slider
+    is its volume, 0..100 % of the output's (`display.hdmi_volume`), kept
+    while vigild runs; a volume set while muted unmutes. Muted at each
+    opening of the page. A recording without sound says so.
+  - **Scissors**: shows a start and an end; a click on either takes the
+    clock, **I** and **O** too, and a keyboard (Tab to the field) types
+    one (`14:27:00`, `142700`); **Save** (the floppy) sends start..end of
+    the chosen tile's camera and stream to the first USB disk or share
+    that is not the recording disk: a job BACKUP's Jobs follows (the
+    `backup` permission). The range is shaded on the tracks.
+  - **Stream**: the chosen tile's camera plays **Auto**, **Main** or
+    **Sub** (the button says what Auto plays: "Auto (sub)"). Auto is the
+    sub-stream where that day has it recorded (`record_sub`) when two to
+    four cameras play (as small live tiles show it) or at 8x and faster
+    (every picture of a sub-stream is what a decoder can keep up with, and
+    a quarter of the reading), else the main one.
+  - **Events**: a list with a box per kind in its colour, and **All**
+    (the default): what the tracks draw, and what Previous and Next stop
+    at.
+  - **Snapshot** (of the picture shown, kept in the snapshot directory
+    and named after the recorded moment), and the tracks' **zoom**: 24h,
+    6h, 1h, 10m.
+  - At the end, the **day and the clock** played.
+- **Speeds**: 1/4x, 1/2x, 1x, 2x, 4x decode every picture at that pace.
+  8x, 16x, 32x and 64x decode every picture too, as fast as the clock
+  wants them, a timelapse: the player measures how far the pictures fall
+  behind the clock; past a second (or with pictures the decoder refused)
+  that speed and the faster ones go on with keyframes, and the speed says
+  so in warning colour ("64x keyframes") until the cameras or their
+  streams change ([recording.md](recording.md#phase-2-the-screens-playback-as-built)).
+  128x and backwards (-1x to -128x) are keyframes only, said. A picture
+  forward (**.**) decodes the next one; a picture back (**,**) decodes
+  from the keyframe before the previous picture up to it (the pictures
+  between flash by: the decoders show whatever they decode).
+- **Tracks**: four, one bar each, about half as high as the rows before,
+  the camera's number at the left, the playhead across the four. On the
+  bar, each over the one before (the owner's order):
+
+  | Colour | Kind | The store's events |
+  |---|---|---|
+  | green (`rec`) | recording | the stream played's recorded spans; the other stream's dim under them |
+  | red (`track_alarm`) | alarm | alarm input, video loss, tamper, other, and the recorder's own (disk) on every track |
+  | yellow (`track_motion`) | motion | motion, line crossed, intrusion |
+  | blue (`track_vehicle`) | vehicle | vehicle, a licence plate read |
+  | purple (`track_human`) | human | person, face |
+  | cyan (`track_animal`) | animal | animal ([recording.md](recording.md)) |
+
+  So a vehicle during continuous recording is a blue mark over the green
+  for its time; a kind unchecked in **Events** shows what is under it. A
+  moment (a plate) is at least 2 px wide. 24 h shows the whole day, the
+  others a window that follows the playhead. A click seeks; a drag shows
+  where it would go and seeks on release. The wheel over them zooms.
+  While today is shown, its spans are read again every 10 s. Playing past
+  midnight moves the page to the next day.
+- **An event's pictures**: with the pointer on an event the camera sent
+  pictures with (a NETIP camera's AI push: a plate, a person, a face;
+  [recording.md](recording.md#event-images)), a card in the panel under
+  the cameras shows them, the frame and the target side by side, with the
+  time and the kind ("14:28:10   Plate A123BC 77"); off the event it
+  goes. A click still seeks. The pictures are decoded off the UI thread
+  (the AI page's worker, a cache of PLAYBACK's own: `ui_play_src_t.picture`).
+- **Gaps** are jumped: when no camera has video for 2 s, the clock goes
+  on to the next video of any of them, and "No recording: on to 14:37:12"
+  shows for a moment. The cameras play on one clock: one whose video has
+  not been read yet holds the others.
+
+![The events: Motion unchecked](../tests/ui/playback_filter.png)
+![The scissors, a start and an end](../tests/ui/playback_scissors.png)
+![Zoomed to one hour](../tests/ui/playback_zoom.png)
+![The pointer on CAM2's plate: the car and the plate the camera sent](../tests/ui/playback_card.png)
+
+Keys (the help, F1, lists them):
+
+| Key | |
+|---|---|
+| **Space** | play, pause |
+| **Left** / **Right** | back, on 10 s (**Shift**: a minute) |
+| **+** / **-** | faster, slower |
+| **R** | backwards, and forwards again |
+| **X** | stop |
+| **[** / **]** | the previous, next fragment |
+| **,** / **.** | a picture back, on |
+| **Home** / **End** | the day's start, its last video |
+| **PgUp** / **PgDn** | the day before, after |
+| **I** / **O** | the scissors' start, end from the clock |
+| **A** | the sound on, off |
+| **S** | snapshot |
+| **Z** | the next zoom; **Up**/**Down** zoom when the tracks have the focus |
+| **Esc** | close a list; a tile's zoom; back |
+
+The arrows keep moving among the camera squares and in the calendar when
+one of them has the focus; a scissors' field takes what is typed.
+
+What the page shows comes from `ui_play_src_t` (`src/ui/ui_play.h`),
+filled by `src/app/ui_play_bridge.c`, never from the disk on the UI
+thread: the calendar's days from the chunk table in RAM, a day's spans and
+events from a thread of the bridge (asked for, picked up when ready), the
+video from the player's reader thread (`src/core/playback.c`). The bridge
+hides the live tiles (`channels_set_tiles`), borrows HAL channels 0..3
+(`channels_lend`) for the player's four tracks, places their tiles and
+gives everything back when the page closes (`channels_reclaim`; the live
+view places its tiles again, `ui_live_tiles_again`). Back up goes through
+the model's video backup (`ui_vbackup_range`, `ui_backup.c`); the sound
+through the source's `audio` (the bridge hands the player's frames to
+`audio_out_feed` / `audio_out_push`). Each frame step logs, per camera,
+the pictures sent, the last one's time and its place after its keyframe,
+and the one shown before (`playback: step back: CAM2 main: 15 pictures
+sent, ...`), to hold against what the screen shows on a board.
+
+## AI
+
+The recorder detects nothing itself: an SSR621Q has no NPU and two
+Cortex-A7s, and the cameras detect motion, people, faces, vehicles, a line
+crossed and a field entered on their own chips. The main menu's **AI**
+(the playback permission) is where they are set up and where what they
+reported is found again (`ui_ai.c`, the model's `ui_ai_t`, filled by
+`ui_ai_bridge.c` from `detect.h` and `ai_events.h`; the API's side is
+[api.md](api.md#detection)).
+
+**Detection.** A camera at the top; it is read from the camera
+(`detect.h`: NETIP's `Detect.*` configuration for a `netip://` camera,
+ONVIF's Analytics service for the others, as `cameras[].events` says)
+with its picture: the camera's own JPEG (its snapshot, `snapshot.h`), or
+the decoder's when there is none or it is one TJpgDec cannot read (4:4:0),
+made small off the UI thread (`jpeg_dec.c`). On the right a row per kind:
+a switch where the camera can turn it on and off here, its sensitivity
+(0..100 on the camera's steps: XM's motion in 20s), "not supported by this
+camera" where it has none, or "On (set in the camera)" where it cannot be
+switched from here (ONVIF: a line crossed is on while a line is drawn).
+On the picture, in three modes (only those the camera has):
+
+- **Motion area**: the camera's cell grid (22 x 18 on XM), the watched
+  cells tinted. A drag from a cell not watched watches the cells it
+  passes; from a watched one, unwatches them. All, None, Invert.
+- **Lines**: New line, then a drag from A to B. A drag on an end moves
+  it, on the line moves it whole; a click picks one, for **Direction**
+  (both ways, A to B: crossing from its left to its right walking from A
+  to B, B to A; the arrows show the side that counts) and Delete.
+- **Fields**: New field, then a click per corner; a click on the first
+  corner (or Finish) closes it. Corners and whole fields are dragged;
+  a click inside picks one for Delete.
+
+Nothing is sent while drawing. **Save** asks first ("Write these
+detection settings to CAM1? The camera's own settings change"), writes
+them to the camera, reads it back and says how it went: written and read
+back, or the camera answered but reads back otherwise (what differs, also
+under the picture: XM's ONVIF answers OK and keeps its rules). Cancel
+returns to what the camera has; another camera, or Read again, with
+changes asks to discard them. Changing a camera's detection needs the
+cameras permission; without it the page says so.
+
+![AI, Detection: the camera's picture, its motion cells, a line](../tests/ui/ai_detection.png)
+![AI, Detection: a line and a field drawn](../tests/ui/ai_shapes.png)
+![AI, Detection: a camera that kept its own](../tests/ui/ai_mismatch.png)
+
+**Event search.** Cameras and kinds as chips (All, or any of them; Other
+is video loss, tamper, alarm input and the rest), a time (the last hour,
+today, yesterday, the last 24 hours, 7 or 30 days), Search: the events,
+newest first, five a page, each with its picture, when, the camera, the
+kind, how long, and whether it was recorded. The picture is what the
+camera sent with the detection (`cameras[].ai_push`: the person, the face,
+the plate; else the frame), else the one taken when it began
+(`cameras[].snapshot_on_event`), else the kind's icon. A click (or Play) opens
+PLAYBACK ([above](#playback)) on its camera from `record.pre_s` (5 s)
+before it; **Back up** copies it, from
+those seconds before to `record.post_s` (10 s) after, to the first USB disk
+or share, as the live view's quick backup does. The events are the
+store's event log, with the alarm log for what the store has not (no disk
+then): `ai_events.h`.
+
+![AI, Event search](../tests/ui/ai_search.png)
+
+A click on a picture the camera sent opens it larger: the whole frame
+with the target's box drawn on it, the target beside it, and what the
+camera said (the plate, its colour and confidence, the time, the camera,
+its id of the object, its word for the detection, the frame's size);
+**Play** from before it, **Close** (or a click outside, Back). The
+pictures are decoded off the UI thread (`ui_ai_bridge.c`'s worker, as the
+thumbnails), the details read from the images share's day index
+(`ui_ai_t.image`).
+
+![AI, Event search: a person's pictures, larger](../tests/ui/ai_view_person.png)
+
+A licence plate read is an event of its own kind (Plate, under the
+Vehicles chip), its plate beside it.
+
+**Licence plates.** The plates the cameras read
+([api.md](api.md#licence-plates)): a **Plate** field (part of a plate;
+empty for all; `?` any one character), the cameras as chips, a time as
+above, Search (or Enter in the field). Case, spaces and the alphabet do
+not count: the twelve Cyrillic letters of Russian plates match their
+Latin look-alikes, so `a123` typed on the on-screen keyboard's Latin
+letters finds `А123ВС 77`. The plates, newest first, a page of them, each
+with its pictures: the car and the plate side by side as the camera sent
+them (a NETIP camera's AI push), else the picture taken as it was read
+(`snapshot_on_event`), else the plate icon; the plate large, when, the
+camera, its country and confidence when the camera gave them, and whether
+it was recorded; Play and Back up as the event search's (from
+`record.pre_s` before it). A click on the car or the plate opens them
+larger, as above.
+
+![AI, Licence plates: today's](../tests/ui/ai_plates.png)
+![AI, Licence plates: a123 finds the Cyrillic and the Latin plate](../tests/ui/ai_plates_match.png)
+![AI, Licence plates: the car and its plate, larger, the plate's box drawn](../tests/ui/ai_view_plate.png)
+
+**Statistics.** Today or the last 24 hours by hour, the last 7 or 30 days
+by day, every camera or one: totals (events, people, vehicles, motion),
+stacked bars per hour or day (motion, people, vehicles, lines and fields,
+other) and a row per camera.
+
+![AI, Statistics](../tests/ui/ai_stats.png)
+
+**No detector on the recorder.** A light motion detector on the decoded
+pictures (luma differences, a few times a second) was considered for
+cameras that report nothing, and left out: a picture is decoded only for a
+camera on the screen (the live view's tiles; playback borrows the
+decoders), so it would stop whenever the layout changed; taking the
+decoder's output buffers competes with the zero channel and snapshots for
+the same port; and in emulation there is nothing to measure its cost on.
+
+`test_ui` runs the page with the real bridge and detection core over a
+fake camera (`det_set_ops_for_tests`): the picture decoded (the camera's
+4:4:0 JPEG refused, the decoder's used), cells dragged, a line and a field
+drawn and saved, what the camera got checked, a camera that keeps its own,
+one without detection; the search, the plates (matched with the real
+`plate_match`) and the counts are faked.
+
+## Alarm
+
+The main menu's **ALARM** (the live permission) opens a settings screen
+(`ui_alarm.c`) for the alarm rules ([api.md](api.md#alarms)):
+
+**Live alarms.** What is going off now and what waits to be acknowledged:
+since when, the camera (or Recorder for its own), the alarm and the
+camera's name for it, its state (on; on, not armed; on, acknowledged;
+over, waiting) and what its rule did, with **OK** per alarm and
+**Acknowledge all**, which also stops the buzzer; below, the latest of the
+history (began, with what it did; ended; acknowledged by whom). It follows
+the engine as alarms come and go.
+
+![Alarm, Live alarms](../tests/ui/alarm_live.png)
+
+Between them, **Notifications**: the list the bells count, newest first
+(the time, with the date for another day; the camera; the text in its
+severity's colour), a blue dot on the lines not read when the page
+opened, how many there are and how many new, **Mark all read** and
+**Clear**. Opening the page reads them (what was new keeps its dot while
+the page is open); what comes while it is open is listed and counted
+until **Mark all read** or the next opening.
+
+![Alarm, Live alarms: the notifications](../tests/ui/alarm_notifications.png)
+
+**Camera events.** A camera (or All cameras) at the top and, for a camera,
+where its events come from (`cameras[].events`: Auto, NETIP, ONVIF, majestic, Off)
+and whether its events take pictures (`cameras[].snapshot_on_event`,
+Pictures: Off, On).
+A row per event type: Armed (the rule's switch), which rule applies (this
+camera's own, every camera's, none), what it does (and whether it is armed
+all week), Edit. Turning a camera's switch, or changing anything in its
+editor, makes it a rule of its own from every camera's; left unchanged,
+it keeps every camera's. **System alarms** is the same for the
+recorder's own alarms (camera offline, disk full, disk error, no disk,
+recording failed, network cable unplugged, IP address conflict, logins
+locked out), without Show full screen.
+
+![Alarm, Camera events](../tests/ui/alarm_cameras.png)
+![Alarm, System alarms](../tests/ui/alarm_system.png)
+
+The **editor** opens in the pane in place of the list: Enabled, Until
+acknowledged, Cooldown; what it does (Show full screen, Message on screen,
+Buzzer, Record, Also record cameras, Snapshot, Mail, Alarm center, a PTZ camera and its preset, with
+the camera's presets listed when it has some); and the arming week, the
+Storage schedule's grid with the brushes Armed (red) and Off, Always,
+Never and Copy the day. Done keeps the edit on the page; Save writes
+`alarm_rules` (and `cameras` for an event source or pictures). Saving the rules needs
+the system permission, an event source the cameras permission; without
+them the page says so.
+
+![Alarm, a rule's editor](../tests/ui/alarm_editor.png)
+
+**Actions.** `alarm_actions` as a form (the popup's time, the buzzer's GPIO
+and polarity and its longest time, the time recorded after an alarm, where
+alarm mails go and how often) and **Test the buzzer** (a second, with the
+saved settings); under it **Snapshots**, the `snapshot` section's form
+(where pictures go, from the camera or the decoder, how many per event,
+mailed or not), which had no page of its own (saving it needs the
+storage permission).
+
+![Alarm, Actions](../tests/ui/alarm_actions.png)
+
+**On the live view.** A rule's popup shows its camera full screen for
+`popup_secs` and then the view it came from, as a double click would
+both ways; if the user changes the view meanwhile (another layout, a
+double click, PTZ) it stays as the user left it, and with a menu, a popup
+or the PTZ panel open there is no popup at all. A rule's message is a
+notification (the same alarm again at once is one line). While alarms
+wait to be acknowledged the bell counts them (in the live view's corner
+too); its list, Live alarms, acknowledges them, and so does F9 from any
+screen.
+
+![An alarm's popup](../tests/ui/alarm_popup.png)
+![An alarm over, waiting: the bell](../tests/ui/alarm_bell.png)
+
+`test_ui` drives the engine (`alarm_process`) with the real configuration
+store: rules made on the pages and saved, the popup and its return, none
+over a menu, the buzzer (`hal_buzzer`, faked) on a latched disk full until
+F9, acknowledging one alarm.
+
+## PTZ
+
+The context menu's **PTZ** (or **P** on the selected camera) shows the
+camera the menu was opened on full screen, with the PTZ panel on the right
+edge of the screen, top to bottom; closing it (the X, Esc, the right
+button) brings back the grid it came from. Everything on it is opaque and
+square, like every chip over the video.
+
+- The top: PTZ, the camera's name, and what the panel knows: the
+  protocol (NETIP or ONVIF) and "moving", "Asking the camera what it can
+  do..." while the camera is being asked, or why there is no PTZ ("This
+  camera has no PTZ", "Cannot reach its PTZ: ...").
+- A **direction pad**: eight directions held down to move, and in the
+  middle the home position (a camera without one: stop). Beside it
+  **zoom**, **focus** and **iris**, each - and +, held. The **speed**
+  (1 to 8) for the pad, the keys and the wheel; **AF** for a camera with
+  its own automatic focus.
+- The **presets**: a click on one goes there; beside each, store the
+  position now as that preset (asks first), rename, delete (asks first);
+  **+** stores the position now as a new preset, with a name typed on
+  the keyboard or the on-screen keyboard. Below, the **tours** the camera
+  has: start or stop one.
+- **On the picture**: press and hold moves the camera towards the
+  pointer, faster further from the middle (nothing close to it), and the
+  chip at the top says where; letting go stops it, and so does the pointer
+  leaving the picture for the panel. The **wheel** zooms in or out a
+  moment per notch.
+
+Only what the camera can do is shown (the capabilities its protocol
+reports: a lens with zoom and focus has no pad and no presets).
+
+**Nothing is left moving.** A move lasts while something holds it, and the
+panel repeats it every 250 ms (`duration.ptz_repeat`) for a 1 s hold in
+the core (`duration.ptz_hold`), so the camera stops within a second of the
+panel no longer asking: on the release of the button, the key or the
+picture, when the pointer slides off what it pressed, on Esc, the right
+button or closing the panel, and after two minutes held without a change.
+A key is kept going by its own repeats (the kernel's, or the browser's),
+not by the panel, so a keyboard unplugged with an arrow down, which never
+says it was let go, stops the camera after the hold. The core stops it
+again if anything was lost on the way ([api.md](api.md#ptz)).
+
+**Keys**: the arrows move (two at once: a diagonal), + and - zoom, PgUp
+and PgDn focus far and near, all while held; 1 to 9 go to preset 1 to 9
+(0: 10; a camera whose presets are not numbered: the one at that place
+in the list), Home to the home position, Esc closes. Tab moves over the
+panel; with the speed slider or the tour list focused the arrows change
+it instead. The zero channel's browser does all of this too, as a USB
+mouse and keyboard.
+
+With the on-screen login on, PTZ asks for a user with the `ptz`
+permission.
 
 ## Login and Exit
 
@@ -401,19 +1356,26 @@ mouse, end the session and go back to the live view.
 src/app/frontend_ui.c   main loop: lv_timer_handler, applying configurations (tick)
 src/app/ui_bridge.c     ui_model_t from the core: channels_status, events cursor,
                         channels_set_tiles, config store + schema, system info
+src/app/link_ping.c     Channels -> Diag: a camera's link probed (ICMP, else TCP), a thread
+src/app/cam_preview.c   Channels -> Preview: a found device's snapshots, a thread
 src/app/input_evdev.c   mice / touch screens -> LVGL pointer, right button -> back
         |
         v  ui_model.h (no core types)
 src/ui/ui_app.c         screen stack, subjects, popups, toasts, questions
-src/ui/ui_live.c        live view, clock, navigation bar, context menu, event toasts
+src/ui/ui_notes.c       notifications (what came unasked) and the bell that counts them
+src/ui/ui_live.c        live view, clock, navigation bar, context menu, events as notifications
 src/ui/ui_menu.c        main menu
 src/ui/ui_form.c        settings forms and lists, from the schema
-src/ui/ui_channels.c    Channels: camera search (discovery jobs) and the channel table
-src/ui/ui_system.c      System page
-src/ui/ui_set_display.c Display: the output resolution (with its keep-or-undo question), picture, margins, HDMI volume, clock, names, icons
+src/ui/ui_channels.c    Channels: camera search (discovery jobs, Preview) and the channel table (Op, Diag)
+src/ui/ui_system.c      Operation: Information, Channel info
+src/ui/ui_set_fwup.c    Operation > Upgrade, and the upgrade's screen over everything
+src/ui/ui_backup.c      BACKUP: Search and Jobs (the jobs are vigild's: src/app/ui_bak.c, bak_jobs.h)
+src/ui/ui_set_display.c Display: Output (the resolution with its keep-or-undo question, the UI size, picture, margins, volume) and OSD (clock, names, icons, video, tiles)
 src/ui/ui_layout.c      tile geometry (plain C, shared with frontend_tiles)
 src/ui/ui_theme.c       LVGL styles from the design tokens
+src/ui/ui_scale.c       the UI's size (display.ui_scale): UI_PX, the fonts at each size
 src/ui/ui_cursor.c      the mouse pointer's arrow
+src/ui/ui_ptz.c         the PTZ panel over a camera full screen (model->ptz_*, src/core/ptz.c)
 ```
 
 The layering rule holds: `src/ui` includes LVGL and `hal_ui.h` only. All
@@ -429,7 +1391,7 @@ Everything runs on the main thread. Channel threads never touch LVGL:
   subjects, so they redraw only when something changed.
 - **Events**: the UI has its own cursor on the events ring (as the API's
   WebSocket has), so it sees every event; each flashes its tile, and the
-  ones that need attention become toasts (above).
+  ones that need attention become notifications (above).
 - **Configuration**: the store's generation is a subject too. The camera
   list observes it and rebuilds when the configuration changed, whether
   the change came from this UI or from the HTTP API.
@@ -446,7 +1408,8 @@ the page) and remembers the tiles for channels that start later; the
 platform fits the picture inside its tile at the shape the core gives it
 (`hal_display_set_aspect`, below). The same
 `ui_layout_cells` gives `frontend_tiles()` the start-up 2x2 tiles, so the
-holes and the video cannot disagree.
+holes and the video cannot disagree; the live view then puts the kept
+layout (`live.*`) in place as it is built, before the first picture.
 
 **Sub-streams in small tiles.** The tile size also picks the stream: a
 tile of a quarter of the screen or less (2x2 and smaller, the small
@@ -523,9 +1486,10 @@ The page CAMERA and the context menu's **Channels** open
 
 **Search** (top): the protocol (all, NETIP, ONVIF, DHIP), **Search**
 (its progress and how many have answered beside it), and a table of the
-devices found: a check box, address, port, MAC, vendor and model, the
-protocols that answered, and "New" or "On channel N" (the channel whose
-camera URL points at that address). **Show** (after Select all) narrows
+devices found: the row's number, a check box, address, port, MAC, vendor
+and model, the protocols that answered, "New" or "On channel N" (the
+channel whose camera URL points at that address), **Preview** and **Add
+to...**. **Show** (after Select all) narrows
 the table to the devices **Not added** to a channel or those **Added**
 (as "On channel N" says), or shows **All**; the count beside it says "N
 found, M shown", **Select all** checks the rows shown, and a device the
@@ -541,7 +1505,7 @@ found are dimmed, "No answer", until they answer this one. While it runs,
 Search is **Stop** (the search ends, keeping what it found), and the list
 stays usable: Add, Add to..., a channel's +, and the Change IP, Mass change,
 Auto add and Manual add pages stop it first (discovery runs one job at a
-time). The two panes share the page 3:2, each table scrolling inside
+time). The two panes share the page equally, each table scrolling inside
 (wheel, drag, or the keyboard's focus). A device row's **Add to...** opens a small menu of the empty
 channels. The buttons act on the checked devices: **Add** puts each on
 the next empty channel, **Change IP...** (one device) and **Mass
@@ -558,7 +1522,30 @@ follows them on a timer, so the screen never waits for the network.
 **Search settings** in the header opens the `discovery` section
 (interfaces, addresses also asked, protocol order).
 
-**Manual add** opens a page for a camera that the search does not find:
+A device row's **Preview** (the eye; V on the keyboard) shows the device
+before it is added, in a popup: its own JPEG snapshot, fetched with the
+credentials Add would use (**Add with user / password**) and fetched
+again as soon as the last one is shown, at most twice a second, so it
+reads as a slow live picture. The way is the first that gives a picture:
+NETIP's snapshot (OPSNAP) for a device that answered NETIP, else ONVIF's
+GetSnapshotUri (a Dahua answers it too), else Dahua's
+`/cgi-bin/snapshot.cgi`; the line under the picture says which, its size
+and how many have come, or why there is none ("the user or password was
+refused": then nothing more is asked; discovery's count of refused
+passwords applies, as for Add). The model's worker (`preview_*` in
+`ui_model.h`, `src/app/cam_preview.c`) fetches and decodes the pictures
+(`jpeg_dec.h`) off the UI thread; closing the popup (Close, back, a click
+outside) stops it and frees the picture. A snapshot rather than the
+sub-stream: decoders and their windows belong to the live view
+(`channels_lend` would take one from a camera on screen), a picture there
+would need a hole through the page and the popup, and a stream's first
+picture waits for a keyframe and a new decoder; a snapshot needs none of
+it and shows on every platform, the generic one included. A device that
+has no snapshot at all says so.
+
+![Preview of a device found](../tests/ui/channels_preview.png)
+
+**Manual add** opens a window for a camera that the search does not find:
 the protocol (NETIP (XMeye), ONVIF, Dahua (DHIP/RTSP), Generic RTSP), the
 address or host name, the port (34567, 80, 554, 554 by protocol; it follows
 a change of protocol until edited), user and password, the device's channel
@@ -571,29 +1558,89 @@ and says "OK: H.264 1920x1080", or why not in the tiles' words
 (Authentication error, Offline, Unsupported codec, No video, Not an ONVIF
 device) with the device's message under it. **Save** puts the camera there
 (for ONVIF with the stream URIs the camera gives then) and closes the page.
+**More settings...** opens the camera form for the channel chosen instead,
+for what the window does not show. The title says what Save does: "Add
+channel 3", following the channel chosen.
 
 ![Manual add, tested](../tests/ui/manual_test_ok.png)
 
+The same window **edits a camera** ("Edit CAM3": a channel's edit icon, E
+on its row), filled in from its URLs as the model shows them:
+
+| URL | Fields |
+|---|---|
+| `netip://user:pass@host:port/?ch=N&stream=main`, sub-stream none or the same with `stream=extra` | NETIP (XMeye), device channel N+1 |
+| `rtsp://.../cam/realmonitor?channel=N&subtype=0`, sub-stream the same with `subtype=1` | Dahua, device channel N |
+| `rtsp://...` with an `onvif_url` on the same host | ONVIF, the port its device service's; the paths kept for Generic RTSP |
+| any other `rtsp://user:pass@host:port/path` | Generic RTSP, the paths; a sub-stream on another device or with other credentials as its whole URL |
+| an `rtsp://` URL the fields cannot hold (an `@` past the host) | Generic RTSP with the whole URL as the main stream, said above the buttons |
+| `capture:N`, a NETIP URL with other parameters (`stream=extra` as the main stream) or a sub-stream of its own, an IPv6 host, another scheme | not the window: the camera form, as before |
+
+The channel is the camera's own (greyed: a camera is not moved here). The
+password shows as dots for the stored "***" ("the stored one; clear it to
+type another"): left so, Test and Save use the stored password, but only
+for the camera's own address. With another address the stored password is
+not sent there; Save says "the address changed: type the password again".
+Save rewrites the URLs only when a field they are built from changed (an
+ONVIF camera is then asked for its streams again, a NETIP camera's
+sub-stream is derived again), else only the name; every other setting of
+the camera (enabled, events, ONVIF address, audio, PTZ, talk, metadata,
+snapshot, recording the sub-stream) is kept, and an ONVIF address on its
+old host follows it to a new one. Saved after the settings changed
+elsewhere (the API), it is refused: "Not saved: the settings were changed
+elsewhere meanwhile". **More settings...** opens the camera form for it.
+
+![Editing a NETIP camera](../tests/ui/channel_edit_netip.png)
+
 **Channels** (bottom): after the title, **Bandwidth**: what the cameras
-bring in now, every stream (main and sub-stream) of every channel,
-averaged over 2 s (the channels' `main_kbps` and `sub_kbps`), against what
-the chip is rated for (`hal_caps()->max_in_kbps`: 64 Mbit/s on the
-SSR621Q, from its recorders' spec sheets; only the current figure where the
-platform does not know it). It turns amber from 80 % of the rating and red
-over it. One row per channel: a check box, the camera's address (no URL,
-no password), **X** on a channel with a camera (deletes it from the
-channel, asked first) or **+** on an empty one (the one device checked
-above goes there; otherwise Manual add opens with that channel chosen),
-protocol, state (as the tiles say it; "Disabled" for a camera switched
-off), and the channel's name (the configured one, else the camera's). A
-click on a row checks it. The buttons beside the title act on the
-channels checked: **Clear** deletes every channel's camera (asked first),
-**Delete** the checked channels' cameras (asked first), **Edit** (one
-checked) opens the camera form (a new camera on an empty channel), and
-**Title** (one checked, with a camera) asks for the name the screen shows
-for it, with the on-screen keyboard for the mouse; an empty name shows the
-camera's own. A button that does not apply is greyed. Deleting empties
-the slot: the cameras after it keep their channels.
+bring in, every stream (main and sub-stream) of every channel, against
+what the chip is rated for (`hal_caps()->max_in_kbps`: 64 Mbit/s on the
+SSR621Q, from its recorders' spec sheets; only the figure where the
+platform does not know it). The channels' rates (`main_kbps` and
+`sub_kbps`, the core's 2 s averages) are averaged again on the page,
+exponentially with a 10 s time constant (the last 30 s carry 95 % of the
+figure), and the figure shown changes only every 5 s, so it reads as a
+level rather than jumping at every refresh. It turns amber from 80 % of
+the rating and red over it. One row per channel: its number, a check box
+(the one in the header checks every channel, or none when every one is),
+the camera's address (no URL, no password), **Op**: edit (the camera in
+Manual add's window, filled in; on an empty channel, the window adding
+one there) and delete (the camera off the channel, asked first), or on
+an empty channel **+** in place of delete (the one device checked above
+goes there; otherwise Manual add opens with that channel chosen), protocol, state (as the tiles say it;
+"Disabled" for a camera switched off), the channel's name (the configured
+one, else the camera's), and **Diag**. A click on a row checks it. The
+buttons beside the title act on the channels checked: **Clear** deletes
+every channel's camera (asked first), **Delete** the checked channels'
+cameras (asked first), and **Title** (one checked, with a camera) asks
+for the name the screen shows for it, with the on-screen keyboard for the
+mouse; an empty name shows the camera's own. A button that does not
+apply is greyed. Deleting empties the slot: the cameras after it keep
+their channels.
+
+**Diag** (D on the keyboard) opens a window on the link to that camera,
+"CAM*n*: link diagnostics". The model's worker (`diag_*` in `ui_model.h`,
+`src/app/link_ping.c`) probes the camera's address once a second for as
+long as the window is open, off the UI thread: by **ICMP echo** where
+vigild may send it (an unprivileged ping socket where
+`net.ipv4.ping_group_range` allows one, else a raw socket: root, as
+vigild is on the board), otherwise by the time a **TCP connection** to the
+camera's port (the URL's, else 554 for RTSP and 34567 for NETIP) takes to
+be answered, accepted or refused, then reset at once. The window says
+which, and why not ICMP. A TCP round trip includes the camera's stack
+accepting the connection, so it reads a little higher than ICMP's, and a
+camera that drops connections to a busy port shows loss ICMP would not.
+It shows the round trips' **min**, **avg** and **max**, the **jitter**
+(the mean change between consecutive answers, as mtr's) and the **loss**
+over the last two minutes (`src/core/link_stats.c`), a graph of every
+probe of those two minutes (newest at the right, a red mark for each lost
+one), the last probe's failure, the camera's **bitrate** (the
+bandwidth's figure for that channel, main and sub), and each stream's
+state. Closing it (Close, back, a click outside) stops the probing. A
+local input has no Diag.
+
+![Diag: a camera's link](../tests/ui/channels_diag.png)
+![Every channel checked from the header](../tests/ui/channels_check_all.png)
 
 ![A search running: the first two devices](../tests/ui/channels_searching.png)
 ![Search results, one device checked](../tests/ui/channels_results.png)
@@ -660,12 +1707,55 @@ Both outputs are committed, so building needs no Python; the
 the look: edit `theme.json`, run `scripts/gen-theme.py`, regenerate the
 reference screenshots (below), commit all of it.
 
+### UI size
+
+The canvas is 1280x720 on every platform, scaled by the display hardware
+to the output; on SigmaStar it cannot be larger (the fbdev buffer is set
+when the module loads). So the UI does not grow its canvas: it shrinks
+itself in it. `display.ui_scale` (100, 90, 80 or 70 %; another number is
+taken as the nearest; default 80, the owners having found 100 % 15 to 25 %
+too large over the video) is the share of their full size that the UI's
+pixel sizes take:
+
+- `src/ui/ui_scale.h`: `ui_scale_pct` and `UI_PX(v)`, `v` pixels at 100 %
+  at the UI's size (rounded; `LV_PCT` and `LV_SIZE_CONTENT` pass through).
+  Every size in the pages goes through it, and `theme_tokens.h` writes the
+  spaces, radii and sizes as `UI_PX(value)`.
+- Fonts: the four theme sizes are the Montserrat sizes `theme.json` gives
+  for each scale (`font_scaled`): 14/16/20/24 at 100 %, 12/14/18/22 at 90,
+  12/12/16/20 at 80, 10/12/14/16 at 70 (Montserrat 10 to 24 compiled in).
+- Icons: rendered again at each size from the same SVGs (`gen-icons.py`),
+  picked by `ui_icon_at` (in `ui_icon`), so they stay sharp.
+- LVGL's own widgets (switch, drop-down list, slider) follow through the
+  display's DPI, which `ui_theme_init` sets to the scale.
+- Not scaled: the canvas, the live view's tiles and their colour-key holes
+  (the video always fills the screen; only what is drawn over it shrinks:
+  names, clock, icons, toolbar, chips, the navigation bar, menus and
+  popups), one-pixel lines and borders, the keyboard focus ring
+  (`theme.json`'s `unscaled`) and the pointer.
+- The pages that were laid out from 1280x720 give the freed space to their
+  content: PLAYBACK's picture grows, tables widen their flexible column,
+  lists grow; the main menu's cards keep their size and sit in the middle.
+
+Every object holds its sizes in pixels, so a new size rebuilds the UI
+(`ui_app_rescale`): the pages close, the live view is made again with the
+styles at the new size, and the Display page that asked comes back. A
+change through the API or the web interface waits until nothing is open
+over the live view, so no unsaved page is lost. The web interface does
+not scale (`web/theme.css` keeps the 100 % values).
+
+To look at the four sizes: `scripts/screenshots.sh build OUT PCT`, or
+`test_ui --shots OUT --scale PCT --lint`, which also lists per screenshot
+what is cut off or drawn over other text (the 100 % list is the baseline:
+some are meant). `ui_screens`' references are at the default, 80 %.
+
 ### Icons
 
 The main menu's icons are [Tabler Icons](https://tabler.io/icons) (MIT,
 `src/ui/icons/LICENSE`; the SVGs are in `src/ui/icons/`, from release
 3.50.0). `scripts/gen-icons.py` renders each at the size it is shown at
-(96 px on the cards, 28 px in the management row and the top bar) into
+(96 px on the cards, 28 px in the management row and the top bar; and at
+90, 80 and 70 % of that for the [UI size](#ui-size)) into
 `src/ui/icons.c` and `icons.h` as LVGL **A8** images: alpha only, one byte
 a pixel, coloured when drawn with `image_recolor` from the tokens
 (`icon_playback`, `icon_ai`, ... for the cards). That is a quarter of
@@ -717,7 +1807,10 @@ button clicks; the **right button** calls `ui_app_back`.
 LVGL's own evdev driver (`LV_USE_EVDEV`) is not used: it opens one device
 and reports only `BTN_MOUSE`/`BTN_TOUCH`, so the right button and the keys
 would be lost. Button changes are queued, so a click shorter than LVGL's
-input poll (16 ms) still counts. The reader is in `src/app` rather than
+input poll (16 ms) still counts. A key's release is not LVGL's to see (each
+press reaches it as a press and a release), but it goes to a hook
+(`key_up`, `ui_app_key_up`), so the PTZ panel stops what a key held
+moving. The reader is in `src/app` rather than
 `src/core` (it needs Linux headers, which the core must not depend on) or
 `src/ui` (LVGL only); it is plain Linux, so every platform with a display
 uses it.
@@ -789,14 +1882,25 @@ longer opens the on-screen keyboard: type into it.
 | | `1`, `4`, `8`, `9`, `0` | 1, 4, 8, 9 or 16 windows, with the selected camera in view (up to what the platform shows) |
 | | PgUp / PgDn, `[` / `]` | previous / next page |
 | | `M`, F2 | main menu |
+| | `S`, F12 | a snapshot of the selected camera (or the one full screen), kept; a toast says where |
+| | `A` | the selected camera's sound, and off again (where the board plays sound) |
+| | `T` | the camera full screen: talk to it until `T` again (where the recorder has an audio input); `Esc` stops |
 | | Menu key, Shift+F10 | context menu of the selected camera; Right (or Enter) on Split opens it, Left or Esc closes it |
 | | Tab | to the navigation bar (it comes up while it has the focus) |
-| | Esc | close a menu or popup; from the navigation bar back to the tiles |
+| | `P` | PTZ of the selected camera |
+| | `+` (or `=`) / `-` | zoom the selected camera's picture in / out about its middle ([digital zoom](#digital-zoom)) |
+| | Esc | close a menu or popup; from the navigation bar back to the tiles; drop a zoom's rectangle, else the selected camera back to 1x |
+| PTZ | arrows, `+` / `-` | move, zoom, while held (two arrows: a diagonal) |
+| | PgUp / PgDn | focus far / near, while held |
+| | `1` .. `9`, `0` | preset 1 to 9, 10 |
+| | Home | the home position |
+| | Esc | close (the camera stops) |
 | everywhere | Tab / Shift+Tab | next / previous item |
 | | arrows | move between items (in a text field Left/Right move the cursor) |
 | | Enter, Space | activate a button, turn a switch on or off |
 | | Esc | back, as the right button; closes a popup first |
 | | F1, `?` | help |
+| | F9 | acknowledge every alarm (the buzzer stops) |
 | forms | typing | goes into the focused text field |
 | | Enter in a text field | next field (after the last: Save) |
 | | Up / Down on a number | +1 / -1 |
@@ -804,10 +1908,12 @@ longer opens the on-screen keyboard: type into it.
 | | Ctrl+S | Save |
 | | Esc with unsaved changes | asks first (Cancel is focused: Enter keeps the page) |
 | Channels: devices | arrows, Enter or Space | move, check the device |
+| | V | preview the device |
 | Channels: channels | arrows, Enter or Space | move, check the channel |
-| | E | edit the camera (an empty channel: add one) |
+| | E | edit the camera in Manual add's window (an empty channel: add one) |
 | | Delete | delete the channel's camera (asks first) |
 | | A, + | an empty channel: the device checked above, else Manual add for it |
+| | D | the camera's link (Diag) |
 
 ![Keyboard shortcuts](../tests/ui/help.png)
 
@@ -819,7 +1925,9 @@ keyboards and go through the real evdev reader, settings go through the real con
 store (a file in the build directory), and only the channels, events and
 clock are fakes. It walks through the screens with the mouse, checks the
 widget states (tile texts, the navigation bar showing and hiding, the
-context menu, full screen and back with the rectangles handed to the
+context menu, its Split submenu opening under a resting pointer (and not
+for a pointer sweeping past, kept on a diagonal way into it), full screen
+and back with the rectangles handed to the
 platform, a validation error with nothing saved, a change saved and in
 force, the camera password kept) and writes a screenshot of each step.
 Then it does it again with the keyboard: moving the selection over the
@@ -828,7 +1936,16 @@ the context menu, the help, the main menu by the arrows, typing into a
 field (with a held key's repeats, Shift and Caps Lock), Enter to the next
 field, a number stepped by the arrows, Ctrl+S saved and in force, Esc
 asking before it discards, the camera list's rows, a switch, a drop-down,
-and a keyboard unplugged with Shift held.
+and a keyboard unplugged with Shift held. The PTZ panel, over a fake that
+records each command: opened from the context menu on the camera
+clicked (full screen, the grid back on close), a move held on the
+picture (its direction and speed, repeated, stopped on release and when
+the pointer reaches the panel), the wheel, the pad and lens buttons held
+and slid off, arrows held, together and with the release never told, +,
+-, PgUp, digits and Home, presets stored, named, renamed, deleted and
+gone to, a tour, Esc and the right button stopping what moves, a camera
+without PTZ, one still being asked, a lens without pan and tilt, and the
+login it asks for.
 
 `tests/ui_compare.py` compares those with the references in `tests/ui/*.png`
 (a pixel differs when a channel is off by more than 24; at most 0.3 % may
@@ -859,11 +1976,18 @@ zone, the user editor),
 arrows (`live-page-arrow-next.png`, `-prev`), every tile state and the
 empty slots' "+" (`live-16.png`), `live-empty-plus-hover.png`,
 `camera-add-channel-4.png`, the Channel info page (`channel-info.png`,
-`channel-info-16.png`) and the on-screen keyboard (`osk-letters.png`,
+`channel-info-16.png`), the Logs screen (`logs-alarms.png`,
+`logs-alarms-page2.png`, `logs-operations.png`, `logs-system.png`) and the on-screen keyboard (`osk-letters.png`,
 `osk-shifted.png`, `osk-symbols.png`, `osk-above.png`), the text over a
 picture (`live-16-text-over-video.png`), Exit (`context-menu-exit.png`,
-`exit-chooser.png`, `reboot-confirm.png`, `shutdown-confirm.png`) and the
-login (`login.png`, `login-keyboard.png`). They are for people reviewing
+`exit-chooser.png`, `reboot-confirm.png`, `shutdown-confirm.png`), the
+login (`login.png`, `login-keyboard.png`), the firmware upgrade
+(`operation-upgrade*.png`: the page, online, the questions, a download,
+the upgrade's screen, refused, done, a board not in the index), the
+configuration (`config-export.png`, `config-import.png`,
+`config-reset.png`) and the PTZ panel (`ptz-panel.png`, `ptz-moving.png`,
+`ptz-new-preset.png`, `ptz-delete-preset.png`, `ptz-lens-only.png`,
+`ptz-none.png`, over a fake camera that records what it is asked). They are for people reviewing
 a change to the UI, not committed: run it after changing a screen or a
 menu and look at the set. The `ui_screenshots` test only checks that the
 walk still gets through every screen; the references above guard the

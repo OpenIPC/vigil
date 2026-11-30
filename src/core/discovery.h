@@ -101,9 +101,16 @@ int disc_set_prefer(const char *list);
 /* Snapshot of the table (live entries), sorted by address; returns the
  * count. */
 int disc_devices(disc_device_t *out, int max);
+/* The same, with the job (disc_job_get) taken under the same lock: its
+ * "found" counts exactly the devices in this snapshot. */
+int disc_devices_job(disc_device_t *out, int max, disc_job_t *job);
 
 /* The 1-based channel whose camera URL points at `d`'s address; 0 none. */
 int disc_device_channel(const disc_device_t *d);
+
+/* The ONVIF device service a device at `ip` gave in its discovery answer
+ * (while the table keeps it, DISC_TTL). 0 with `out` set, or -1. */
+int disc_xaddr_of(const char *ip, char *out, size_t cap);
 
 /* Forget every device. */
 void disc_clear(void);
@@ -161,6 +168,8 @@ typedef struct {
     int  dev_channel;               /* 1-based channel of an NVR/DVR; 0 = 1 */
     char main_path[256];            /* RTSP: path ("/stream1") or a whole rtsp:// URL */
     char sub_path[256];             /* RTSP: the same for the sub-stream; "" none */
+    int  stored;                    /* editing channel `stored` (1-based): a password "***" (the
+                                     * screen shows the stored one so) is its camera's; 0: none */
 } disc_manual_t;
 
 /* The protocol's default port: NETIP 34567, ONVIF 80, Dahua 554 (RTSP;
@@ -191,6 +200,23 @@ disc_rc_t disc_test_url(const char *url, int secs, char codec[8], int *width, in
 int disc_test_job(const disc_manual_t *m);
 int disc_assign_manual_job(const disc_manual_t *m, int channel, const char *name, int replace);
 
+/* Editing a camera in the window it was added with: `m`'s password "***"
+ * becomes the camera's stored one (from its `url`, else `sub_url`), and
+ * so does a "***" in a whole rtsp:// URL given as a path (the password in
+ * effect: the one typed, else the stored one). Only for the camera's own
+ * host: the stored password never goes to an address the camera was not
+ * at, so a "***" left for another host is an error (-1, `err`). 0. */
+int disc_manual_unredact(disc_manual_t *m, const char *url, const char *sub_url, char *err, size_t errcap);
+
+/* Channel `channel`'s (1-based) camera edited: its URLs from `m` (NULL:
+ * kept as they are), its name `name`, and every other setting of it kept
+ * (enabled, events, onvif_url, audio, PTZ, talk, metadata, record_sub,
+ * ...). An ONVIF `m` sets onvif_url as adding does; for the others a
+ * stored onvif_url on the camera's old host follows it to the new one.
+ * Blocking (ONVIF asks the device); the job runs it on the thread. */
+disc_rc_t disc_edit_camera(const disc_manual_t *m, int channel, const char *name, char *err, size_t errcap);
+int       disc_edit_manual_job(const disc_manual_t *m, int channel, const char *name);
+
 /* Credentials refused by devices are counted: after DISC_AUTH_FAILS in
  * DISC_AUTH_WINDOW seconds, jobs with credentials are refused (errno
  * EAGAIN) until the oldest of them is that old, so neither the API nor the
@@ -216,6 +242,13 @@ int disc_plan(const char *start, const char *mask, int n, int (*used)(const char
  * (1-based), empty slots padding up to it: JSON text (malloc'd) for
  * config_put_json("cameras", ...). `cameras` is the current section as
  * JSON text (unredacted). */
-char *disc_cameras_with(const char *cameras, int ch, const char *url, const char *sub_url, const char *name);
+char *disc_cameras_with(const char *cameras, int ch, const char *url, const char *sub_url, const char *name,
+                        const char *onvif_url);
+
+/* The same with channel `ch`'s camera changed in place: `url` and
+ * `sub_url` (url NULL: both kept), `name`, `onvif_url` (NULL: kept), its
+ * other settings as they are. NULL when there is no camera at `ch`. */
+char *disc_cameras_edit(const char *cameras, int ch, const char *url, const char *sub_url, const char *name,
+                        const char *onvif_url);
 
 #endif /* DISCOVERY_H */

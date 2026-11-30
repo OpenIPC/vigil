@@ -1,0 +1,857 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* rec_read.c — queries and video out of a recording pool (rec_read.h). */
+#define _DEFAULT_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "plate.h"
+#include "rec_read.h"
+
+#define SPAN_JOIN_US 500000             /* fragments this close are one span */
+#define MOOF_MAX     (64u << 10)
+#define COPY_BLOCK   (256u << 10)
+
+static int pread_all(int fd, void *buf, size_t n, off_t off)
+{
+    uint8_t *b = buf;
+    while (n) {
+        ssize_t r = pread(fd, b, n, off);
+        if (r < 0 && errno == EINTR) continue;
+        if (r <= 0) return -1;
+        b += r;
+        n -= (size_t)r;
+        off += r;
+    }
+    return 0;
+}
+
+static int has_video(const rec_chunk_t *c) { return (c->state == RC_OPEN || c->state == RC_CLOSED) && c->nfrag; }
+
+#define MEMBERS_MAX 16
+
+int rec_pool_members(rec_pool_t *p, rec_pool_t **out, int max)
+{
+    if (!p->members) {
+        out[0] = p;
+        return 1;
+    }
+    int n = 0;
+    for (int i = 0; i < p->n_members && n < max; ++i) out[n++] = p->members[i];
+    return n;
+}
+
+rec_pool_t *rec_piece_pool(rec_pool_t *p, const rec_piece_t *x)
+{
+    return p->members && x->src < p->n_members ? p->members[x->src] : p;
+}
+
+/* ---- days ------------------------------------------------------------------- */
+
+int rec_q_days(rec_pool_t *p, int cam, int stream, int year, int month, uint32_t *mask)
+{
+    *mask = 0;
+    if (month < 1 || month > 12) return -1;
+    /* Local midnights of the month's days and the next month's first. */
+    uint64_t mid[33];
+    int days = 0;
+    for (int d = 1; d <= 32; ++d) {
+        struct tm tm = { .tm_year = year - 1900, .tm_mon = month - 1, .tm_mday = d, .tm_isdst = -1 };
+        time_t t = mktime(&tm);
+        if (t == (time_t)-1) return -1;
+        mid[d - 1] = (uint64_t)t * 1000000;
+        if (tm.tm_mon != month - 1) {
+            days = d - 1;
+            break;
+        }
+    }
+    if (!days) return -1;
+    rec_pool_t *ms[MEMBERS_MAX];
+    int nm = rec_pool_members(p, ms, MEMBERS_MAX);
+    for (int k = 0; k < nm; ++k) {
+    p = ms[k];
+    pthread_mutex_lock(&p->mu);
+    for (uint32_t i = 0; i < p->n; ++i) {
+        const rec_chunk_t *c = &p->tab[i];
+        if (!p->known[i] || !has_video(c) || c->cam != cam || c->stream != stream) continue;
+        if (c->end_us <= mid[0] || c->start_us >= mid[days]) continue;
+        /* the first day whose end is after the start, the last whose start is before the end */
+        int lo = 0, hi = days - 1;
+        while (lo < hi) {
+            int m = (lo + hi) / 2;
+            if (mid[m + 1] > c->start_us) hi = m; else lo = m + 1;
+        }
+        int a = lo;
+        lo = a;
+        hi = days - 1;
+        while (lo < hi) {
+            int m = (lo + hi + 1) / 2;
+            if (mid[m] < c->end_us) lo = m; else hi = m - 1;
+        }
+        for (int d = a; d <= lo; ++d) *mask |= 1u << d;
+    }
+    pthread_mutex_unlock(&p->mu);
+    }
+    return 0;
+}
+
+/* ---- the chunks of a stream ---------------------------------------------------- */
+
+typedef struct {
+    uint32_t    idx;
+    uint8_t     src;
+    rec_pool_t *p;
+    uint64_t    start;
+} cref_t;
+
+static int cmp_cref(const void *a, const void *b)
+{
+    const cref_t *x = a, *y = b;
+    return x->start < y->start ? -1 : x->start > y->start ? 1 : x->src < y->src ? -1 : x->src > y->src;
+}
+
+/* The chunks of (cam, stream) with video overlapping [from, to), by time,
+ * from every member of a view. */
+static int chunks_of(rec_pool_t *p, int cam, int stream, uint64_t from, uint64_t to, cref_t **out)
+{
+    *out = NULL;
+    int n = 0, cap = 0;
+    rec_pool_t *ms[MEMBERS_MAX];
+    int nm = rec_pool_members(p, ms, MEMBERS_MAX);
+    for (int k = 0; k < nm; ++k) {
+        rec_pool_t *m = ms[k];
+        pthread_mutex_lock(&m->mu);
+        for (uint32_t i = 0; i < m->n; ++i) {
+            const rec_chunk_t *c = &m->tab[i];
+            if (!m->known[i] || !has_video(c) || c->cam != cam || c->stream != stream) continue;
+            if (c->start_us >= to || c->end_us <= from) continue;
+            if (n == cap) {
+                cap = cap ? cap * 2 : 32;
+                cref_t *r = realloc(*out, (size_t)cap * sizeof *r);
+                if (!r) break;
+                *out = r;
+            }
+            (*out)[n++] = (cref_t){ i, (uint8_t)k, m, c->start_us };
+        }
+        pthread_mutex_unlock(&m->mu);
+    }
+    if (n > 1) qsort(*out, (size_t)n, sizeof **out, cmp_cref);
+    return n;
+}
+
+static int cmp_span(const void *a, const void *b)
+{
+    const rec_span_t *x = a, *y = b;
+    return x->from_us < y->from_us ? -1 : x->from_us > y->from_us;
+}
+
+static void span_add(rec_span_t **sp, int *n, int *cap, uint64_t a, uint64_t b)
+{
+    if (b <= a) return;
+    if (*n && a <= (*sp)[*n - 1].to_us + SPAN_JOIN_US) {
+        if (b > (*sp)[*n - 1].to_us) (*sp)[*n - 1].to_us = b;
+        return;
+    }
+    if (*n == *cap) {
+        *cap = *cap ? *cap * 2 : 16;
+        rec_span_t *r = realloc(*sp, (size_t)*cap * sizeof *r);
+        if (!r) return;
+        *sp = r;
+    }
+    (*sp)[(*n)++] = (rec_span_t){ a, b };
+}
+
+int rec_q_spans(rec_pool_t *p, int cam, int stream, uint64_t from, uint64_t to, rec_span_t **out)
+{
+    *out = NULL;
+    cref_t *cs;
+    int nc = chunks_of(p, cam, stream, from, to, &cs);
+    int n = 0, cap = 0;
+    for (int k = 0; k < nc; ++k) {
+        rec_pool_t *m = cs[k].p;
+        pthread_mutex_lock(&m->mu);
+        rec_chunk_t c = m->tab[cs[k].idx];
+        int mounted = m->mounted;
+        pthread_mutex_unlock(&m->mu);
+        rec_frag_t *fr = NULL;
+        int nf = (c.flags & RCF_GAPS) && mounted ? rec_pool_frags(m, cs[k].idx, &c, &fr) : -1;
+        if (nf < 0) {
+            free(fr);
+            if ((c.flags & RCF_GAPS) && mounted) continue;          /* unreadable */
+            /* No gaps, or its target is offline: the chunk as a whole. */
+            uint64_t a = c.start_us < from ? from : c.start_us, b = c.end_us > to ? to : c.end_us;
+            span_add(out, &n, &cap, a, b);
+            continue;
+        }
+        uint64_t a = 0, b = 0;
+        for (int i = 0; i < nf; ++i) {
+            uint64_t fs = c.start_us + (uint64_t)fr[i].t_ms * 1000, fe = fs + (uint64_t)fr[i].dur_ms * 1000;
+            if (i && (fr[i].size & REC_FRAG_GAP)) {
+                span_add(out, &n, &cap, a < from ? from : a, b > to ? to : b);
+                a = fs;
+            } else if (!i) {
+                a = fs;
+            }
+            b = fe;
+        }
+        if (nf > 0) span_add(out, &n, &cap, a < from ? from : a, b > to ? to : b);
+        free(fr);
+    }
+    free(cs);
+    if (p->members && n > 1) {
+        /* Chunks of several targets overlap (a copy, a hand-over): the
+         * spans in order, joined. */
+        qsort(*out, (size_t)n, sizeof **out, cmp_span);
+        int k = 0;
+        for (int i = 1; i < n; ++i) {
+            if ((*out)[i].from_us <= (*out)[k].to_us + SPAN_JOIN_US) {
+                if ((*out)[i].to_us > (*out)[k].to_us) (*out)[k].to_us = (*out)[i].to_us;
+            } else {
+                (*out)[++k] = (*out)[i];
+            }
+        }
+        n = k + 1;
+    }
+    return n;
+}
+
+/* ---- events -------------------------------------------------------------------------- */
+
+typedef struct {
+    rec_pool_t  *p;
+    rec_event_t *pend;
+    uint32_t     npend;
+} evsrc_t;
+
+static int ev_get(evsrc_t *s, uint32_t seq, rec_event_t *e)
+{
+    for (uint32_t i = s->npend; i-- > 0;)
+        if (s->pend[i].seq == seq) {
+            *e = s->pend[i];
+            return 0;
+        }
+    uint8_t b[REC_EVREC];
+    off_t off = REC_EVLOG_HDR + (off_t)(seq % s->p->ev_cap) * REC_EVREC;
+    if (s->p->events_fd < 0 || pread_all(s->p->events_fd, b, sizeof b, off) < 0 ||
+        rec_event_decode(e, s->p->pool_id, b) < 0 || e->seq != seq)
+        return -1;
+    return 0;
+}
+
+static int events_one(rec_pool_t *p, int cam, int type, uint64_t from, uint64_t to, int newest_first, int limit,
+                      rec_event_t **out)
+{
+    *out = NULL;
+    evsrc_t s = { .p = p };
+    pthread_mutex_lock(&p->mu);
+    if (!p->mounted || !p->ev_cap) {
+        pthread_mutex_unlock(&p->mu);
+        return 0;
+    }
+    uint32_t head = p->ev_head, lo = head > p->ev_cap ? head - p->ev_cap : 0;
+    s.npend = p->n_ev_pend;
+    s.pend = s.npend ? malloc(s.npend * sizeof *s.pend) : NULL;
+    if (s.pend) memcpy(s.pend, p->ev_pend, s.npend * sizeof *s.pend);
+    else s.npend = 0;
+    /* Events going on have their duration so far. */
+    rec_active_t act[REC_CAMS][REC_EV_TYPES];
+    memcpy(act, p->active, sizeof act);
+    pthread_mutex_unlock(&p->mu);
+    if (limit <= 0 || limit > 100000) limit = 100000;
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    uint64_t now = (uint64_t)ts.tv_sec * 1000000 + (uint64_t)ts.tv_nsec / 1000;
+    /* The log is in time order: the first at or after `from`, the first at or after `to`. */
+    uint32_t a = lo, b = head;
+    while (a < b) {
+        uint32_t m = a + (b - a) / 2;
+        rec_event_t e;
+        if (ev_get(&s, m, &e) < 0 || e.time_us < from) a = m + 1; else b = m;
+    }
+    uint32_t first = a;
+    a = first;
+    b = head;
+    while (a < b) {
+        uint32_t m = a + (b - a) / 2;
+        rec_event_t e;
+        if (ev_get(&s, m, &e) == 0 && e.time_us >= to) b = m; else a = m + 1;
+    }
+    uint32_t end = a;
+    int n = 0, cap = 0;
+    for (uint32_t k = 0; k < end - first && n < limit; ++k) {
+        uint32_t seq = newest_first ? end - 1 - k : first + k;
+        rec_event_t e;
+        if (ev_get(&s, seq, &e) < 0) continue;
+        if ((cam && e.cam != cam) || (type && e.type != type)) continue;
+        if (e.cam >= 1 && e.cam <= REC_CAMS && e.type < REC_EV_TYPES) {
+            const rec_active_t *ac = &act[e.cam - 1][e.type];
+            if (ac->on && ac->seq == e.seq && now > ac->start) e.dur_ms = (uint32_t)((now - ac->start) / 1000);
+        }
+        if (n == cap) {
+            cap = cap ? cap * 2 : 64;
+            rec_event_t *r = realloc(*out, (size_t)cap * sizeof *r);
+            if (!r) break;
+            *out = r;
+        }
+        (*out)[n++] = e;
+    }
+    free(s.pend);
+    return n;
+}
+
+static int cmp_ev_asc(const void *a, const void *b)
+{
+    const rec_event_t *x = a, *y = b;
+    if (x->time_us != y->time_us) return x->time_us < y->time_us ? -1 : 1;
+    if (x->cam != y->cam) return x->cam < y->cam ? -1 : 1;
+    return x->type < y->type ? -1 : x->type > y->type;
+}
+
+static int cmp_ev_desc(const void *a, const void *b) { return cmp_ev_asc(b, a); }
+
+int rec_q_events(rec_pool_t *p, int cam, int type, uint64_t from, uint64_t to, int newest_first, int limit,
+                 rec_event_t **out)
+{
+    if (!p->members) return events_one(p, cam, type, from, to, newest_first, limit, out);
+    /* Each target logs the events of the cameras it records for: the
+     * same event may be in several logs (its time, camera and type). */
+    *out = NULL;
+    rec_pool_t *ms[MEMBERS_MAX];
+    int nm = rec_pool_members(p, ms, MEMBERS_MAX), n = 0;
+    if (limit <= 0 || limit > 100000) limit = 100000;
+    for (int k = 0; k < nm; ++k) {
+        rec_event_t *e = NULL;
+        int ne = events_one(ms[k], cam, type, from, to, newest_first, limit, &e);
+        if (ne > 0) {
+            rec_event_t *r = realloc(*out, (size_t)(n + ne) * sizeof *r);
+            if (r) {
+                memcpy(r + n, e, (size_t)ne * sizeof *e);
+                *out = r;
+                n += ne;
+            }
+        }
+        free(e);
+    }
+    if (n < 2) return n;
+    qsort(*out, (size_t)n, sizeof **out, newest_first ? cmp_ev_desc : cmp_ev_asc);
+    int k = 0;
+    for (int i = 1; i < n; ++i) {
+        rec_event_t *a = &(*out)[k], *b = &(*out)[i];
+        if (a->time_us == b->time_us && a->cam == b->cam && a->type == b->type) {
+            if (b->dur_ms > a->dur_ms) a->dur_ms = b->dur_ms;
+            /* Recorded when any target recorded it (the one the stream
+             * went to; a pre-record flush goes to one of the group's). */
+            if (a->chunk == REC_NONE && b->chunk != REC_NONE) {
+                a->chunk = b->chunk;
+                a->frag = b->frag;
+            }
+        } else {
+            (*out)[++k] = *b;
+        }
+    }
+    n = k + 1;
+    return n < limit ? n : limit;
+}
+
+/* ---- plates --------------------------------------------------------------------------- */
+
+typedef struct {
+    rec_pool_t  *p;
+    rec_plate_t *pend;
+    uint32_t     npend;
+} plsrc_t;
+
+static int pl_get(plsrc_t *s, uint32_t seq, rec_plate_t *e)
+{
+    for (uint32_t i = s->npend; i-- > 0;)
+        if (s->pend[i].seq == seq) {
+            *e = s->pend[i];
+            return 0;
+        }
+    uint8_t b[REC_PLREC];
+    off_t off = REC_PLLOG_HDR + (off_t)(seq % s->p->pl_cap) * REC_PLREC;
+    if (s->p->plates_fd < 0 || pread_all(s->p->plates_fd, b, sizeof b, off) < 0 ||
+        rec_plate_decode(e, s->p->pool_id, b) < 0 || e->seq != seq)
+        return -1;
+    return 0;
+}
+
+/* The plate's REC_EV_PLATE event: by its number, else (a refilled event
+ * log numbers them again) by its time and camera. 0 with `e`, or -1. */
+static int plate_event(evsrc_t *s, uint32_t head, const rec_plate_t *pl, rec_event_t *e)
+{
+    if (ev_get(s, pl->ev_seq, e) == 0 && e->type == REC_EV_PLATE && e->cam == pl->cam && e->time_us == pl->time_us)
+        return 0;
+    uint32_t lo = head > s->p->ev_cap ? head - s->p->ev_cap : 0, a = lo, b = head;
+    while (a < b) {
+        uint32_t m = a + (b - a) / 2;
+        rec_event_t x;
+        if (ev_get(s, m, &x) < 0 || x.time_us < pl->time_us) a = m + 1; else b = m;
+    }
+    for (uint32_t k = a; k < head; ++k) {
+        if (ev_get(s, k, e) < 0 || e->time_us > pl->time_us) break;
+        if (e->type == REC_EV_PLATE && e->cam == pl->cam) return 0;
+    }
+    return -1;
+}
+
+static int plates_one(rec_pool_t *p, int cam, uint64_t from, uint64_t to, const char *match, int newest_first,
+                      int limit, rec_plate_q_t **out)
+{
+    *out = NULL;
+    plsrc_t s = { .p = p };
+    evsrc_t es = { .p = p };
+    pthread_mutex_lock(&p->mu);
+    if (!p->mounted || !p->pl_cap || !p->ev_cap) {
+        pthread_mutex_unlock(&p->mu);
+        return 0;
+    }
+    uint32_t head = p->pl_head, lo = head > p->pl_cap ? head - p->pl_cap : 0, ev_head = p->ev_head;
+    s.npend = p->n_pl_pend;
+    s.pend = s.npend ? malloc(s.npend * sizeof *s.pend) : NULL;
+    if (s.pend) memcpy(s.pend, p->pl_pend, s.npend * sizeof *s.pend);
+    else s.npend = 0;
+    es.npend = p->n_ev_pend;
+    es.pend = es.npend ? malloc(es.npend * sizeof *es.pend) : NULL;
+    if (es.pend) memcpy(es.pend, p->ev_pend, es.npend * sizeof *es.pend);
+    else es.npend = 0;
+    pthread_mutex_unlock(&p->mu);
+    if (limit <= 0 || limit > 100000) limit = 100000;
+    /* In time order, as the event log. */
+    uint32_t a = lo, b = head;
+    while (a < b) {
+        uint32_t m = a + (b - a) / 2;
+        rec_plate_t e;
+        if (pl_get(&s, m, &e) < 0 || e.time_us < from) a = m + 1; else b = m;
+    }
+    uint32_t first = a;
+    b = head;
+    while (a < b) {
+        uint32_t m = a + (b - a) / 2;
+        rec_plate_t e;
+        if (pl_get(&s, m, &e) == 0 && e.time_us >= to) b = m; else a = m + 1;
+    }
+    uint32_t end = a;
+    int n = 0, cap = 0;
+    for (uint32_t k = 0; k < end - first && n < limit; ++k) {
+        uint32_t seq = newest_first ? end - 1 - k : first + k;
+        rec_plate_q_t q;
+        memset(&q, 0, sizeof q);
+        if (pl_get(&s, seq, &q.pl) < 0) continue;
+        if ((cam && q.pl.cam != cam) || q.pl.time_us < from || q.pl.time_us >= to) continue;
+        if (match && *match && !plate_match(q.pl.text, match)) continue;
+        rec_event_t e;
+        q.chunk = plate_event(&es, ev_head, &q.pl, &e) == 0 ? e.chunk : REC_NONE;
+        if (n == cap) {
+            cap = cap ? cap * 2 : 64;
+            rec_plate_q_t *r = realloc(*out, (size_t)cap * sizeof *r);
+            if (!r) break;
+            *out = r;
+        }
+        (*out)[n++] = q;
+    }
+    free(s.pend);
+    free(es.pend);
+    return n;
+}
+
+static int cmp_pl_asc(const void *a, const void *b)
+{
+    const rec_plate_q_t *x = a, *y = b;
+    if (x->pl.time_us != y->pl.time_us) return x->pl.time_us < y->pl.time_us ? -1 : 1;
+    if (x->pl.cam != y->pl.cam) return x->pl.cam < y->pl.cam ? -1 : 1;
+    return strcmp(x->pl.text, y->pl.text);
+}
+
+static int cmp_pl_desc(const void *a, const void *b) { return cmp_pl_asc(b, a); }
+
+int rec_q_plates(rec_pool_t *p, int cam, uint64_t from, uint64_t to, const char *match, int newest_first, int limit,
+                 rec_plate_q_t **out)
+{
+    if (!p->members) return plates_one(p, cam, from, to, match, newest_first, limit, out);
+    *out = NULL;
+    rec_pool_t *ms[MEMBERS_MAX];
+    int nm = rec_pool_members(p, ms, MEMBERS_MAX), n = 0;
+    if (limit <= 0 || limit > 100000) limit = 100000;
+    for (int k = 0; k < nm; ++k) {
+        rec_plate_q_t *e = NULL;
+        int ne = plates_one(ms[k], cam, from, to, match, newest_first, limit, &e);
+        if (ne > 0) {
+            rec_plate_q_t *r = realloc(*out, (size_t)(n + ne) * sizeof *r);
+            if (r) {
+                memcpy(r + n, e, (size_t)ne * sizeof *e);
+                *out = r;
+                n += ne;
+            }
+        }
+        free(e);
+    }
+    if (n < 2) return n;
+    qsort(*out, (size_t)n, sizeof **out, newest_first ? cmp_pl_desc : cmp_pl_asc);
+    /* A plate logged on several targets: once, recorded when any recorded it. */
+    int k = 0;
+    for (int i = 1; i < n; ++i) {
+        rec_plate_q_t *a = &(*out)[k], *b = &(*out)[i];
+        if (a->pl.time_us == b->pl.time_us && a->pl.cam == b->pl.cam && !strcmp(a->pl.text, b->pl.text)) {
+            if (a->chunk == REC_NONE) a->chunk = b->chunk;
+        } else {
+            (*out)[++k] = *b;
+        }
+    }
+    n = k + 1;
+    return n < limit ? n : limit;
+}
+
+int rec_q_plate_of(rec_pool_t *p, const rec_event_t *e, rec_plate_t *out)
+{
+    if (e->type != REC_EV_PLATE) return -1;
+    rec_plate_q_t *q = NULL;
+    int n = rec_q_plates(p, e->cam, e->time_us, e->time_us + 1, NULL, 0, 4, &q);
+    int rc = n > 0 ? 0 : -1;
+    if (n > 0) *out = q[0].pl;
+    free(q);
+    return rc;
+}
+
+/* ---- plans ------------------------------------------------------------------------------ */
+
+void rec_plan_free(rec_plan_t *pl)
+{
+    free(pl->p);
+    free(pl->init);
+    memset(pl, 0, sizeof *pl);
+}
+
+static int piece_add(rec_plan_t *pl, int *cap, const rec_chunk_t *c, const rec_frag_t *f, uint8_t src)
+{
+    if (pl->n == *cap) {
+        *cap = *cap ? *cap * 2 : 256;
+        rec_piece_t *r = realloc(pl->p, (size_t)*cap * sizeof *r);
+        if (!r) return -1;
+        pl->p = r;
+    }
+    rec_piece_t *x = &pl->p[pl->n++];
+    x->chunk = c->no;
+    x->use = c->use;
+    x->off = f->off;
+    x->size = f->size & REC_FRAG_SIZE_MASK;
+    x->chunk_start_us = c->start_us;
+    x->t_ms = f->t_ms;
+    x->dur_ms = f->dur_ms;
+    x->key = !!(f->size & REC_FRAG_KEY);
+    x->gap = !!(f->size & REC_FRAG_GAP);
+    x->src = src;
+    pl->bytes += x->size;
+    return 0;
+}
+
+static uint8_t *read_init(rec_pool_t *p, const rec_chunk_t *c)
+{
+    if (!c->init_len || c->init_len > (1u << 16)) return NULL;
+    char path[300];
+    rec_pool_chunk_path(p, c->no, path, sizeof path);
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return NULL;
+    uint8_t *b = malloc(c->init_len);
+    if (b && pread_all(fd, b, c->init_len, REC_VGCH_SIZE) < 0) {
+        free(b);
+        b = NULL;
+    }
+    close(fd);
+    return b;
+}
+
+/* A fragment's moof (malloc'ed, *len its size), parsed. */
+static uint8_t *read_moof(int fd, uint32_t off, mp4_moof_t *m, uint32_t *len)
+{
+    uint8_t h[8];
+    if (pread_all(fd, h, 8, off) < 0 || memcmp(h + 4, "moof", 4)) return NULL;
+    uint32_t sz = rec_be32(h);
+    if (sz < 8 || sz > MOOF_MAX) return NULL;
+    uint8_t *b = malloc(sz);
+    if (!b) return NULL;
+    if (pread_all(fd, b, sz, off) < 0 || mp4_moof_parse(b, sz, m) < 0) {
+        free(b);
+        return NULL;
+    }
+    *len = sz;
+    return b;
+}
+
+int rec_q_plan(rec_pool_t *p, int cam, int stream, uint64_t from, uint64_t to, int max, int cont, rec_plan_t *pl)
+{
+    memset(pl, 0, sizeof *pl);
+    cref_t *cs;
+    int nc = chunks_of(p, cam, stream, from, to, &cs), cap = 0, done = 0;
+    uint64_t taken_end = 0;             /* where the pieces so far end */
+    for (int k = 0; k < nc && !done; ++k) {
+        rec_chunk_t c;
+        rec_frag_t *fr;
+        rec_pool_t *m = cs[k].p;
+        uint8_t src = cs[k].src;
+        pthread_mutex_lock(&m->mu);
+        int there = m->mounted;
+        pthread_mutex_unlock(&m->mu);
+        if (!there) {
+            /* its target is gone: what it holds is not read */
+            pl->offline |= REC_PLAN_OFFLINE | (pl->n ? 0 : REC_PLAN_OFFLINE_FIRST);
+            continue;
+        }
+        int nf = rec_pool_frags(m, cs[k].idx, &c, &fr);
+        if (nf <= 0) {
+            free(fr);
+            continue;
+        }
+        uint8_t *init = read_init(m, &c);
+        if (!init) {
+            free(fr);
+            continue;
+        }
+        if (pl->init && !pl->n) {
+            /* Nothing taken from the chunks before: this one's format counts. */
+            free(pl->init);
+            pl->init = NULL;
+        }
+        if (!pl->init) {
+            pl->init = init;
+            pl->init_len = c.init_len;
+            pl->width = c.width;
+            pl->height = c.height;
+            if (mp4_init_codecs(init, c.init_len, pl->codecs, sizeof pl->codecs) < 0) pl->codecs[0] = 0;
+            mp4_acodec_t ac;
+            char mse[24];
+            if (mp4_init_audio(init, c.init_len, &ac, &pl->arate, mse, sizeof mse) < 0) pl->arate = 0;
+            pl->amse = pl->arate && mse[0];
+        } else {
+            int same = c.init_len == pl->init_len && !memcmp(init, pl->init, c.init_len);
+            free(init);
+            if (!same) {
+                pl->format_change = 1;
+                pl->next_us = c.start_us + (uint64_t)fr[0].t_ms * 1000;
+                free(fr);
+                break;
+            }
+        }
+        for (int i = 0; i < nf; ++i) {
+            uint64_t fs = c.start_us + (uint64_t)fr[i].t_ms * 1000, fe = fs + (uint64_t)fr[i].dur_ms * 1000;
+            if (cont ? fs < from : fe <= from) continue;
+            if (fs >= to) {
+                done = 1;
+                break;
+            }
+            if (pl->n) {
+                /* Held on another target too (a redundant copy, the
+                 * stream handed over): what the pieces already cover is
+                 * not taken twice. */
+                uint64_t tol = (uint64_t)fr[i].dur_ms * 500 < 250000 ? (uint64_t)fr[i].dur_ms * 500 : 250000;
+                if (fe <= taken_end + tol) continue;
+            }
+            if (max && pl->n >= max) {
+                pl->next_us = fs;
+                done = 1;
+                break;
+            }
+            if (!pl->n && !cont && !(fr[i].size & REC_FRAG_KEY)) {
+                /* Start at the keyframe before it. */
+                int j = i;
+                while (j > 0 && !(fr[j].size & REC_FRAG_KEY)) --j;
+                for (; j < i; ++j) piece_add(pl, &cap, &c, &fr[j], src);
+            }
+            if (piece_add(pl, &cap, &c, &fr[i], src) < 0) {
+                done = 1;
+                break;
+            }
+            if (fe > taken_end) taken_end = fe;
+        }
+        free(fr);
+    }
+    free(cs);
+    if (pl->n) {
+        char path[300];
+        rec_pool_chunk_path(rec_piece_pool(p, &pl->p[0]), pl->p[0].chunk, path, sizeof path);
+        int fd = open(path, O_RDONLY);
+        mp4_moof_t m;
+        uint32_t len;
+        uint8_t *mf = fd >= 0 ? read_moof(fd, pl->p[0].off, &m, &len) : NULL;
+        pl->first_tick = (int64_t)(pl->p[0].chunk_start_us * 9 / 100) +
+                         (mf ? (int64_t)m.tfdt : (int64_t)pl->p[0].t_ms * 90);
+        free(mf);
+        if (fd >= 0) close(fd);
+    }
+    return 0;
+}
+
+static int still_there(rec_pool_t *p, const rec_piece_t *x)
+{
+    pthread_mutex_lock(&p->mu);
+    int ok = p->mounted && x->chunk < p->n && p->tab[x->chunk].use == x->use && p->tab[x->chunk].state != RC_FREE;
+    pthread_mutex_unlock(&p->mu);
+    return ok;
+}
+
+int rec_q_send(rec_pool_t *p, const rec_plan_t *pl, int64_t base_tick, int gaps, uint32_t seq0, rec_sink_fn fn,
+               void *user)
+{
+    int fd = -1, rc = 0, fd_src = -1;
+    uint32_t fd_chunk = REC_NONE;
+    uint64_t run = 0;
+    uint8_t *buf = malloc(COPY_BLOCK);
+    if (!buf) return -1;
+    rec_pool_t *view = p;
+    for (int i = 0; i < pl->n && !rc; ++i) {
+        const rec_piece_t *x = &pl->p[i];
+        p = rec_piece_pool(view, x);
+        if (!still_there(p, x)) {
+            rc = -1;
+            break;
+        }
+        if (fd_chunk != x->chunk || fd_src != x->src) {
+            if (fd >= 0) close(fd);
+            char path[300];
+            rec_pool_chunk_path(p, x->chunk, path, sizeof path);
+            fd = open(path, O_RDONLY);
+            fd_chunk = x->chunk;
+            fd_src = x->src;
+            if (fd < 0) {
+                rc = -1;
+                break;
+            }
+        }
+        mp4_moof_t m;
+        uint32_t msz;
+        uint8_t *mf = read_moof(fd, x->off, &m, &msz);
+        if (!mf || msz >= x->size) {
+            free(mf);
+            rc = -1;
+            break;
+        }
+        int64_t abs = (int64_t)(x->chunk_start_us * 9 / 100) + (int64_t)m.tfdt;
+        uint64_t t;
+        if ((gaps & 0xF) == REC_GAPS_REMOVE) {
+            t = run;
+            run += m.dur;
+        } else {
+            t = abs > base_tick ? (uint64_t)(abs - base_tick) : 0;
+        }
+        /* The sound moves with the pictures: as far from them as in the
+         * chunk, in its own timescale. */
+        uint64_t ta = 0;
+        if (m.a_n && pl->arate) {
+            int64_t r = pl->arate, v = (int64_t)t * r / 90000 + ((int64_t)m.a_tfdt - (int64_t)m.tfdt * r / 90000);
+            ta = v > 0 ? (uint64_t)v : 0;
+        }
+        mp4_moof_patch_av(mf, &m, seq0 + (uint32_t)i, t, ta);
+        if (gaps & REC_SEND_NO_AUDIO) mp4_moof_hide_audio(mf, &m);
+        rc = fn(user, mf, msz);
+        free(mf);
+        for (uint32_t done = msz; !rc && done < x->size;) {
+            uint32_t k = x->size - done < COPY_BLOCK ? x->size - done : COPY_BLOCK;
+            if (pread_all(fd, buf, k, (off_t)x->off + done) < 0) {
+                rc = -1;
+                break;
+            }
+            rc = fn(user, buf, k);
+            done += k;
+        }
+        /* The chunk may have been reused while it was read. */
+        if (!rc && !still_there(p, x)) rc = -1;
+    }
+    if (fd >= 0) close(fd);
+    free(buf);
+    return rc;
+}
+
+void rec_frag_data_free(rec_frag_data_t *d)
+{
+    free(d->buf);
+    memset(d, 0, sizeof *d);
+}
+
+int rec_q_read(rec_pool_t *v, const rec_piece_t *x, int first_only, rec_frag_data_t *out)
+{
+    memset(out, 0, sizeof *out);
+    /* A view's piece is read from the target that holds it. */
+    rec_pool_t *p = rec_piece_pool(v, x);
+    if (!p || !still_there(p, x)) return -1;
+    char path[300];
+    rec_pool_chunk_path(p, x->chunk, path, sizeof path);
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return -1;
+    uint32_t msz;
+    uint8_t *mf = read_moof(fd, x->off, &out->m, &msz);
+    int rc = -1;
+    if (mf && msz < x->size && out->m.n && out->m.data_offset >= msz &&
+        (uint64_t)out->m.data_offset + out->m.data_size <= x->size) {
+        uint32_t want = x->size;
+        if (first_only) {
+            mp4_sample_t s0;
+            mp4_moof_sample(mf, &out->m, 0, &s0);
+            want = out->m.data_offset + s0.size;
+        }
+        uint8_t *b = want <= x->size ? realloc(mf, want) : NULL;
+        if (b) {
+            mf = b;
+            if (pread_all(fd, b + msz, want - msz, (off_t)x->off + msz) == 0 && still_there(p, x)) {
+                out->buf = b;
+                out->len = want;
+                out->data_at = out->m.data_offset;
+                out->n = first_only ? 1 : out->m.n;
+                out->tick = (int64_t)(x->chunk_start_us * 9 / 100) + (int64_t)out->m.tfdt;
+                mf = NULL;
+                rc = 0;
+            }
+        }
+    }
+    free(mf);
+    close(fd);
+    if (rc < 0) memset(out, 0, sizeof *out);
+    return rc;
+}
+
+int rec_q_export_init(const rec_plan_t *pl, uint64_t from, uint64_t to, int gaps, mp4_buf_t *out)
+{
+    if (!pl->n || !pl->init) return -1;
+    uint64_t first_us = (uint64_t)pl->first_tick * 100 / 9;
+    int64_t media = (int64_t)(from * 9 / 100) - pl->first_tick;
+    if (media < 0) media = 0;
+    const rec_piece_t *l = &pl->p[pl->n - 1];
+    uint64_t last_end = l->chunk_start_us + ((uint64_t)l->t_ms + l->dur_ms) * 1000;
+    uint64_t start = from > first_us ? from : first_us, end = to < last_end ? to : last_end, dur_us = 0;
+    if ((gaps & 0xF) == REC_GAPS_REMOVE) {
+        uint64_t all = 0;
+        for (int i = 0; i < pl->n; ++i) all += (uint64_t)pl->p[i].dur_ms * 1000;
+        uint64_t cut = (start - first_us) + (last_end > end ? last_end - end : 0);
+        dur_us = all > cut ? all - cut : 0;
+    } else if (end > start) {
+        dur_us = end - start;
+    }
+    return mp4_init_edit(pl->init, pl->init_len, media, dur_us / 1000, out);
+}
+
+int rec_q_export_sidx(const rec_plan_t *pl, int gaps, mp4_buf_t *out)
+{
+    if (!pl->n || pl->n > 0xFFFF) return pl->n ? 0 : -1;    /* more than one sidx holds: none */
+    size_t box = mp4_full_box_open(out, "sidx", 1, 0);
+    mp4_u32(out, 1);                                    /* reference_ID: the track */
+    mp4_u32(out, MP4_TIMESCALE);                        /* the track's: players expect it */
+    mp4_u64(out, 0);                                    /* earliest_presentation_time */
+    mp4_u64(out, 0);                                    /* first_offset: the first moof follows */
+    mp4_u16(out, 0);
+    mp4_u16(out, (uint16_t)pl->n);
+    for (int i = 0; i < pl->n; ++i) {
+        const rec_piece_t *x = &pl->p[i];
+        uint64_t d = x->dur_ms;
+        if ((gaps & 0xF) != REC_GAPS_REMOVE && i + 1 < pl->n) {
+            uint64_t a = x->chunk_start_us / 1000 + x->t_ms, b = pl->p[i + 1].chunk_start_us / 1000 + pl->p[i + 1].t_ms;
+            d = b > a ? b - a : 0;
+        }
+        mp4_u32(out, x->size & 0x7FFFFFFF);             /* reference_type 0: media */
+        mp4_u32(out, (uint32_t)(d * 90));
+        mp4_u32(out, x->key ? 0x90000000u : 0);         /* starts_with_SAP, SAP_type 1 */
+    }
+    mp4_box_close(out, box);
+    return out->err ? -1 : 0;
+}

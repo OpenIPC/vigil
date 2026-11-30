@@ -8,8 +8,9 @@
  *                    its tile of the back NV12 mosaic (at the display
  *                    aspect ratio hal_display_set_aspect gave, black
  *                    bars, aspect_fit; stretched; or the middle of the
- *                    frame over the whole tile, aspect_crop), then flips
- *                    the mosaic onto the video plane
+ *                    frame over the whole tile, aspect_crop; under a
+ *                    digital zoom a part of that, aspect_zoom), then
+ *                    flips the mosaic onto the video plane
  *
  * Libraries: rockchip-linux/mpp and librga, built from source by
  * scripts/rockchip/build-deps.sh.
@@ -46,6 +47,7 @@ static const hal_caps_t g_caps = {
     .name = "rockchip", .display = 1, .decoder = 1,
     .dec_max_w = 8192, .dec_max_h = 4320,
     .max_channels = MAX_CH,
+    .zoom = 1,                          /* RGA's source rectangle (compose_one) */
 };
 
 typedef struct {
@@ -65,6 +67,7 @@ typedef struct {
     int              asp_set;           /* hal_display_set_aspect said: */
     vg_ratio_t       asp;               /* the picture's shape; 0:0 the frame's own */
     vg_aspect_t      how;               /* ... and how it fills the tile */
+    vg_rect_t        zoom;              /* hal_display_set_zoom's; w == 0: none */
 } chan_t;
 
 static chan_t          g_ch[MAX_CH];
@@ -116,6 +119,11 @@ static void compose_one(chan_t *c, rk_buf_t *dst)
     vg_rect_t d = aspect_fit(&c->tile, how == VG_ASPECT_FIT ? a : (vg_ratio_t){ 0, 0 }, 2);
     vg_rect_t s = { 0, 0, (int)w, (int)h };
     if (how == VG_ASPECT_FILL) s = aspect_crop(w, h, a, (unsigned)d.w, (unsigned)d.h, 2);
+    vg_rect_t zd, zs;
+    if (aspect_zoom(&c->tile, &d, &s, &c->zoom, 2, &zd, &zs)) {
+        d = zd;
+        s = zs;
+    }
     rga_buffer_t src = wrapbuffer_fd_t(fd, (int)w, (int)h, (int)hs, (int)vs, RK_FORMAT_YCbCr_420_SP);
     rga_buffer_t out = wrapbuffer_fd_t(dst->fd, (int)dst->width, (int)dst->height,
                                        (int)dst->pitch, (int)dst->height, RK_FORMAT_YCbCr_420_SP);
@@ -195,6 +203,13 @@ int hal_init(unsigned w, unsigned h, const vg_mode_t *out)
     return 0;
 }
 
+/* The planes are this process's DRM framebuffers: the kernel takes them
+ * down when vigild exits whatever is done here, so only the explicit
+ * blanking is skipped. */
+static int g_keep_screen;
+
+void hal_keep_screen(void) { g_keep_screen = 1; }
+
 void hal_shutdown(void)
 {
     for (int i = 0; i < MAX_CH; ++i) hal_dec_close(i);
@@ -203,7 +218,7 @@ void hal_shutdown(void)
         pthread_join(g_comp, NULL);
         g_comp_up = 0;
     }
-    rk_display_close();
+    if (!g_keep_screen) rk_display_close();
 }
 
 int hal_display_set_tile(int ch, const vg_rect_t *r)
@@ -230,6 +245,16 @@ void hal_display_set_aspect(int ch, unsigned w, unsigned h, vg_aspect_t how)
     g_ch[ch].asp = w && h ? (vg_ratio_t){ w, h } : (vg_ratio_t){ 0, 0 };
     g_ch[ch].how = how;
     g_ch[ch].clear = 2;                 /* other bars: both mosaic buffers */
+    pthread_mutex_unlock(&g_ch[ch].lock);
+    __atomic_store_n(&g_repaint, 2, __ATOMIC_RELEASE);
+}
+
+void hal_display_set_zoom(int ch, const vg_rect_t *z)
+{
+    if (ch < 0 || ch >= MAX_CH) return;
+    pthread_mutex_lock(&g_ch[ch].lock);
+    g_ch[ch].zoom = aspect_zoomed(z) ? *z : (vg_rect_t){ 0, 0, 0, 0 };
+    g_ch[ch].clear = 2;                 /* the window may leave bars: both mosaic buffers */
     pthread_mutex_unlock(&g_ch[ch].lock);
     __atomic_store_n(&g_repaint, 2, __ATOMIC_RELEASE);
 }
@@ -274,6 +299,15 @@ void hal_dec_close(int ch)
         c->grp = NULL;
     }
     c->codec = VG_CODEC_NONE;
+}
+
+/* An MPP context per channel; their buffers come from the system's
+ * memory (DMA heaps), not a heap of their own. A context is made and
+ * dropped on its channel's thread: the count may be a moment behind. */
+void hal_dec_stats(hal_dec_stats_t *out)
+{
+    *out = (hal_dec_stats_t){ 0, MAX_CH, -1, -1 };
+    for (int i = 0; i < MAX_CH; ++i) out->open += g_ch[i].codec != VG_CODEC_NONE;
 }
 
 int hal_dec_open(int ch, vg_codec_t codec, const vg_stream_info_t *si)
@@ -383,8 +417,19 @@ int hal_display_set_mode(const vg_mode_t *m)
 /* No picture to read back: the zero channel shows the UI over black. */
 void hal_display_grab_keep(int on) { (void)on; }
 int  hal_display_grab(const hal_pic_t *pic) { (void)pic; return -1; }
+int  hal_display_still(int ch, hal_pic_t *pic, int timeout_ms) { (void)ch; (void)pic; (void)timeout_ms; return -1; }
 
 /* No margins, picture controls or HDMI sound here yet (hal_caps: 0). */
 int hal_display_set_margins(const vg_margins_t *m) { (void)m; return -1; }
 int hal_display_set_picture(const vg_picture_t *p) { (void)p; return -1; }
 int hal_audio_set_volume(unsigned volume, int mute) { (void)volume; (void)mute; return -1; }
+/* No sound output here (yet): the cameras' sound is received, recorded
+ * and served, not played. */
+int  hal_audio_open(unsigned rate, unsigned channels) { (void)rate; (void)channels; return -1; }
+int  hal_audio_write(const int16_t *pcm, unsigned frames) { (void)pcm; (void)frames; return -1; }
+void hal_audio_close(void) {}
+int  hal_audio_in_open(unsigned rate) { (void)rate; return -1; }
+int  hal_audio_in_read(int16_t *pcm, unsigned frames, int timeout_ms) { (void)pcm; (void)frames; (void)timeout_ms; return -1; }
+void hal_audio_in_close(void) {}
+/* No buzzer known on these boards (alarm_actions.buzzer_gpio names one). */
+int hal_buzzer(int on) { (void)on; return -1; }

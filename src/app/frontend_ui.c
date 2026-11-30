@@ -15,8 +15,21 @@
 #include "input_evdev.h"
 #include "kvm_app.h"
 #include "log.h"
+#include "snapshot.h"
 #include "ui_app.h"
+#include "ui_ai_bridge.h"
 #include "ui_bridge.h"
+
+/* The AI page's picture of a camera: the camera's own JPEG (else the
+ * decoder's), or the decoder's (on the page's picture worker; seconds at
+ * most). */
+static int ai_jpeg(int ch, int nvr, unsigned char **jpeg, size_t *len)
+{
+    char used[32], err[160];
+    int status;
+    return snapshot_take(ch, nvr ? SNAPSHOT_NVR : SNAPSHOT_AUTO, jpeg, len, used, sizeof used, &status, err,
+                         sizeof err);
+}
 
 static uint32_t tick_ms(void)
 {
@@ -36,8 +49,13 @@ int frontend_run(int run_secs, volatile sig_atomic_t *stop, void (*tick)(void))
         lv_deinit();
         return -1;
     }
+    model.snapshot = snapshot_request;
+    model.snapshot_result = snapshot_result;
+    model.status = ui_status_get;
+    ui_status_start();
+    ui_ai_set_jpeg(ai_jpeg);
     ui_app_create(&model);
-    static const input_hooks_t hooks = { ui_app_back, ui_app_key, ui_app_keyboards, ui_app_wheel };
+    static const input_hooks_t hooks = { ui_app_back, ui_app_key, ui_app_keyboards, ui_app_wheel, ui_app_key_up };
     ui_app_set_pointer(input_evdev_create(disp, &hooks, 1));
     ui_app_set_keypad(input_evdev_keypad());
     kvm_attach(disp);                   /* the zero channel's picture and input (web.c) */
@@ -51,7 +69,14 @@ int frontend_run(int run_secs, volatile sig_atomic_t *stop, void (*tick)(void))
         usleep((ms > LV_DEF_REFR_PERIOD ? LV_DEF_REFR_PERIOD : ms) * 1000u);
         if (run_secs > 0 && time(NULL) - t0 >= run_secs) break;
     }
+    /* The last picture is drawn now: under a firmware upgrade it stays on
+     * the screen after vigild has gone (hal_keep_screen). */
+    ui_app_refresh();
+    lv_refr_now(NULL);
+    ui_app_flush();                     /* a layout chosen just before the stop */
     kvm_detach();
+    ui_status_stop();
+    ui_ai_stop();                       /* its pictures' worker, before LVGL goes */
     input_evdev_delete();
     lv_deinit();
     return 0;

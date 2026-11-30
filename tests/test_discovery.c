@@ -407,7 +407,7 @@ static void test_devices(void)
     CHECK(disc_plan("192.168.1.0", "255.255.255.0", 1, NULL, NULL, plan) == 0, "network address is no start");
     CHECK(disc_plan("192.168.1.5", "255.0.255.0", 1, NULL, NULL, plan) == 0, "bad mask");
 
-    char *t = disc_cameras_with("[{\"url\":\"rtsp://a/x\",\"name\":\"A\"}]", 3, "netip://u:p@h/", "", "C");
+    char *t = disc_cameras_with("[{\"url\":\"rtsp://a/x\",\"name\":\"A\"}]", 3, "netip://u:p@h/", "", "C", NULL);
     cJSON *arr = t ? cJSON_Parse(t) : NULL;
     CHECK(cJSON_GetArraySize(arr) == 3 &&
           !strcmp(cJSON_GetObjectItem(cJSON_GetArrayItem(arr, 0), "url")->valuestring, "rtsp://a/x") &&
@@ -415,11 +415,14 @@ static void test_devices(void)
           !strcmp(cJSON_GetObjectItem(cJSON_GetArrayItem(arr, 2), "name")->valuestring, "C"), "cameras_with %s", t);
     cJSON_Delete(arr);
     free(t);
-    t = disc_cameras_with("[{\"url\":\"rtsp://a/x\"},{\"url\":\"rtsp://b/x\"}]", 1, "netip://h/", "", "N");
-    CHECK(t && strstr(t, "netip://h/") && !strstr(t, "rtsp://a/x") && strstr(t, "rtsp://b/x"), "replace %s", t);
+    t = disc_cameras_with("[{\"url\":\"rtsp://a/x\"},{\"url\":\"rtsp://b/x\"}]", 1, "netip://h/", "", "N",
+                          "http://h:8899/onvif/device_service");
+    CHECK(t && strstr(t, "netip://h/") && !strstr(t, "rtsp://a/x") && strstr(t, "rtsp://b/x") &&
+              strstr(t, "\"onvif_url\":\"http://h:8899/onvif/device_service\""),
+          "replace, with the ONVIF address %s", t);
     free(t);
-    CHECK(!disc_cameras_with("{}", 1, "x", "", "") && !disc_cameras_with("[]", 0, "x", "", "") &&
-          !disc_cameras_with("[]", 999, "x", "", ""), "cameras_with refuses");
+    CHECK(!disc_cameras_with("{}", 1, "x", "", "", NULL) && !disc_cameras_with("[]", 0, "x", "", "", NULL) &&
+          !disc_cameras_with("[]", 999, "x", "", "", NULL), "cameras_with refuses");
 
     CHECK(disc_proto_bits("all") == DISC_ALL && disc_proto_bits("netip, dhip") == (DISC_NETIP | DISC_DHIP) &&
           disc_proto_bits("netip,ftp") == 0, "proto bits");
@@ -579,6 +582,66 @@ static void test_manual(void)
     CHECK(disc_test_url("capture:0", 1, codec, &w, &h, err, sizeof err) == DISC_EINVAL, "a local input is no camera");
 }
 
+/* ---- editing a camera in the add window ------------------------------------------------- */
+
+static void test_edit(void)
+{
+    char err[96] = "";
+    /* "***" is the camera's stored password, on its own host only. */
+    disc_manual_t m = { .kind = DISC_MANUAL_NETIP, .host = "192.168.1.30", .user = "admin", .pass = "***",
+                        .stored = 1 };
+    CHECK(disc_manual_unredact(&m, "netip://admin:se:cret@192.168.1.30:34567/?ch=0", "", err, sizeof err) == 0 &&
+          !strcmp(m.pass, "se:cret"), "*** -> the stored password: %s", m.pass);
+    m = (disc_manual_t){ .kind = DISC_MANUAL_NETIP, .host = "192.168.1.31", .pass = "***", .stored = 1 };
+    CHECK(disc_manual_unredact(&m, "netip://admin:secret@192.168.1.30/", "", err, sizeof err) < 0 &&
+          !strcmp(m.pass, "***") && strstr(err, "type the password again"), "another host: refused (%s)", err);
+    m = (disc_manual_t){ .kind = DISC_MANUAL_NETIP, .host = "192.168.1.31", .pass = "new", .stored = 1 };
+    CHECK(disc_manual_unredact(&m, "netip://admin:secret@192.168.1.30/", "", err, sizeof err) == 0 &&
+          !strcmp(m.pass, "new"), "a typed password stays");
+    m = (disc_manual_t){ .kind = DISC_MANUAL_RTSP, .host = "cam", .pass = "***", .stored = 1 };
+    CHECK(disc_manual_unredact(&m, "rtsp://cam/x", "rtsp://u:subpw@CAM/y", err, sizeof err) == 0 &&
+          !strcmp(m.pass, "subpw"), "none in the main URL: the sub-stream's");
+    m = (disc_manual_t){ .kind = DISC_MANUAL_RTSP, .host = "cam", .pass = "", .stored = 1 };
+    CHECK(disc_manual_unredact(&m, "rtsp://cam/x", "", err, sizeof err) == 0 && !m.pass[0], "none stored: nothing");
+    /* Whole URLs as paths: each the stored URL it is the redacted form of. */
+    m = (disc_manual_t){ .kind = DISC_MANUAL_RTSP, .host = "10.0.0.40", .main_path = "rtsp://a:***@10.0.0.40/m",
+                         .sub_path = "rtsp://a:***@10.0.0.41/s", .stored = 3 };
+    CHECK(disc_manual_unredact(&m, "rtsp://a:one@10.0.0.40/m", "rtsp://a:two@10.0.0.41/s", err, sizeof err) == 0 &&
+          !strcmp(m.main_path, "rtsp://a:one@10.0.0.40/m") && !strcmp(m.sub_path, "rtsp://a:two@10.0.0.41/s"),
+          "whole URLs restored: %s %s", m.main_path, m.sub_path);
+    m = (disc_manual_t){ .kind = DISC_MANUAL_RTSP, .host = "10.0.0.40", .main_path = "rtsp://a:***@10.0.0.40/m2",
+                         .stored = 3 };
+    CHECK(disc_manual_unredact(&m, "rtsp://a:one@10.0.0.40/m", "", err, sizeof err) == 0 &&
+          !strcmp(m.main_path, "rtsp://a:one@10.0.0.40/m2"), "a whole URL edited, same host: %s", m.main_path);
+    m = (disc_manual_t){ .kind = DISC_MANUAL_RTSP, .host = "10.0.0.40", .main_path = "rtsp://a:***@evil/m",
+                         .stored = 3 };
+    CHECK(disc_manual_unredact(&m, "rtsp://a:one@10.0.0.40/m", "", err, sizeof err) < 0 &&
+          !strstr(m.main_path, "one"), "a whole URL to another host: refused");
+
+    /* In place: the URLs, the name, the rest kept. */
+    static const char cams[] = "[{\"url\":\"rtsp://a/x\",\"name\":\"A\",\"enabled\":false,\"events\":\"off\","
+                               "\"record_sub\":\"on\",\"onvif_url\":\"http://a/onvif/device_service\"},"
+                               "{\"url\":\"\"}]";
+    char *t = disc_cameras_edit(cams, 1, "netip://u:p@h/", "", "B", NULL);
+    cJSON *arr = t ? cJSON_Parse(t) : NULL, *c = cJSON_GetArrayItem(arr, 0);
+    CHECK(c && !strcmp(cJSON_GetObjectItem(c, "url")->valuestring, "netip://u:p@h/") &&
+          !strcmp(cJSON_GetObjectItem(c, "sub_url")->valuestring, "") &&
+          !strcmp(cJSON_GetObjectItem(c, "name")->valuestring, "B") &&
+          cJSON_IsFalse(cJSON_GetObjectItem(c, "enabled")) &&
+          !strcmp(cJSON_GetObjectItem(c, "events")->valuestring, "off") &&
+          !strcmp(cJSON_GetObjectItem(c, "record_sub")->valuestring, "on") &&
+          !strcmp(cJSON_GetObjectItem(c, "onvif_url")->valuestring, "http://a/onvif/device_service") &&
+          cJSON_GetArraySize(arr) == 2, "cameras_edit: %s", t);
+    cJSON_Delete(arr);
+    free(t);
+    t = disc_cameras_edit(cams, 1, NULL, NULL, "C", "http://b/onvif/device_service");
+    CHECK(t && strstr(t, "\"url\":\"rtsp://a/x\"") && strstr(t, "\"name\":\"C\"") &&
+          strstr(t, "http://b/onvif/device_service") && !strstr(t, "sub_url"), "URLs kept: %s", t);
+    free(t);
+    CHECK(!disc_cameras_edit(cams, 2, "rtsp://b/", "", "", NULL) && !disc_cameras_edit(cams, 3, NULL, NULL, "", NULL) &&
+          !disc_cameras_edit("{}", 1, NULL, NULL, "", NULL), "cameras_edit: no camera there");
+}
+
 int main(int argc, char **argv)
 {
     g_data = argc > 1 ? argv[1] : "tests/data";
@@ -589,6 +652,7 @@ int main(int argc, char **argv)
     test_table();
     test_creds();
     test_manual();
+    test_edit();
     printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

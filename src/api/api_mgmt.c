@@ -15,6 +15,7 @@
 #include "api_int.h"
 #include "config.h"
 #include "mgmt.h"
+#include "mgmt_p2p.h"
 #include "sys.h"
 #include "sys_curl.h"
 #include "sys_nas.h"
@@ -108,6 +109,29 @@ static cJSON *svc_json(const mgmt_svc_status_t *s, int enabled)
 
 /* ---- network ------------------------------------------------------------------------- */
 
+/* Every IPv4 address of `ifname` (NULL: of every interface) as ip listed
+ * them at vigild's last look; null when it has not looked (a system it
+ * does not manage). */
+static cJSON *addrs_json(const char *ifname)
+{
+    net_addr_t a[NET_ADDRS_MAX];
+    int n = mgmt_net_addrs(ifname, a, NET_ADDRS_MAX);
+    if (n < 0) return cJSON_CreateNull();
+    cJSON *arr = cJSON_CreateArray();
+    for (int i = 0; i < n; ++i) {
+        cJSON *o = cJSON_CreateObject();
+        char cidr[24];
+        snprintf(cidr, sizeof cidr, "%s/%d", a[i].addr, a[i].prefix);
+        cJSON_AddStringToObject(o, "interface", a[i].ifname);
+        cJSON_AddStringToObject(o, "address", cidr);
+        cJSON_AddStringToObject(o, "label", a[i].label);
+        cJSON_AddBoolToObject(o, "alias", a[i].ours);
+        cJSON_AddBoolToObject(o, "auto", a[i].is_auto);
+        cJSON_AddItemToArray(arr, o);
+    }
+    return arr;
+}
+
 static cJSON *net_status_json(const char *ifname)
 {
     net_status_t st;
@@ -127,6 +151,7 @@ static cJSON *net_status_json(const char *ifname)
     cJSON *dns = cJSON_AddArrayToObject(o, "dns");
     if (st.dns1[0]) cJSON_AddItemToArray(dns, cJSON_CreateString(st.dns1));
     if (st.dns2[0]) cJSON_AddItemToArray(dns, cJSON_CreateString(st.dns2));
+    cJSON_AddItemToObject(o, "addresses", addrs_json(ifname));
     return o;
 }
 
@@ -192,6 +217,65 @@ static int ethernet(struct mg_connection *conn, const char *m)
     char path[48];
     snprintf(path, sizeof path, "%s", field);
     return answer(conn, rc, path, err);
+}
+
+/* GET: the aliases set, VNIC, and the addresses in force; PUT: VNIC and
+ * the user's aliases (VNIC's own stay as they are). */
+static int aliases(struct mg_connection *conn, const char *m)
+{
+    mgmt_alias_t a[IP_ALIASES_MAX];
+    int vnic = 0, n = mgmt_aliases(&vnic, a, IP_ALIASES_MAX);
+    if (get(m)) {
+        cJSON *d = cJSON_CreateObject();
+        cJSON_AddBoolToObject(d, "managed", sys_managed());
+        cJSON_AddBoolToObject(d, "vnic", vnic);
+        cJSON *arr = cJSON_AddArrayToObject(d, "aliases");
+        for (int i = 0; i < n; ++i) {
+            cJSON *o = cJSON_CreateObject();
+            cJSON_AddStringToObject(o, "interface", a[i].ifname);
+            cJSON_AddStringToObject(o, "address", a[i].address);
+            cJSON_AddBoolToObject(o, "auto", a[i].is_auto);
+            cJSON_AddBoolToObject(o, "applied", a[i].applied);
+            cJSON_AddItemToArray(arr, o);
+        }
+        cJSON_AddItemToObject(d, "addresses", addrs_json(NULL));
+        return send_json(conn, 200, d);
+    }
+    if (!is(m, "PUT")) return method_not_allowed(conn, "GET, HEAD, PUT");
+    cJSON *b = body_json(conn);
+    if (!b) return 400;
+    /* What the body leaves out stays as it is. */
+    vnic = jint(b, "vnic", vnic);
+    const cJSON *list = cJSON_GetObjectItemCaseSensitive(b, "aliases");
+    if (list && !cJSON_IsArray(list)) {
+        cJSON_Delete(b);
+        return bad_request(conn, "aliases", "a list of {\"interface\", \"address\"}");
+    }
+    if (list) {
+        n = 0;
+        const cJSON *it;
+        cJSON_ArrayForEach(it, list) {
+            const char *addr = jstr(it, "address", NULL);
+            char path[24];
+            snprintf(path, sizeof path, "aliases[%d]", n);
+            if (!cJSON_IsObject(it) || !addr || strlen(addr) >= sizeof a[0].address ||
+                strlen(jstr(it, "interface", ETH)) >= sizeof a[0].ifname) {
+                cJSON_Delete(b);
+                return bad_request(conn, path, "an object with \"address\" (192.168.1.250/24) and \"interface\"");
+            }
+            if (n >= IP_ALIASES_MAX) {
+                cJSON_Delete(b);
+                return bad_request(conn, path, "too many aliases");
+            }
+            memset(&a[n], 0, sizeof a[n]);
+            snprintf(a[n].ifname, sizeof a[n].ifname, "%s", jstr(it, "interface", ETH));
+            snprintf(a[n].address, sizeof a[n].address, "%s", addr);
+            ++n;
+        }
+    }
+    cJSON_Delete(b);
+    char field[32], err[160];
+    return answer(conn, mgmt_aliases_set(vnic, a, n, field, sizeof field, err, sizeof err), field, err);
 }
 
 static cJSON *radios_json(const usb_radio_t *r, int n)
@@ -308,8 +392,12 @@ static int services(struct mg_connection *conn, const char *m)
     cJSON_AddBoolToObject(u, "active", 0);
     cJSON_AddStringToObject(u, "note", "vigild has no UPnP client yet; the settings are kept");
     cJSON *p = cJSON_AddObjectToObject(d, "p2p");
-    cJSON_AddBoolToObject(p, "available", 0);
-    cJSON_AddStringToObject(p, "note", "vigil has no P2P service");
+    mgmt_p2p_status_t ps[CONFIG_P2P_MAX];
+    int np = mgmt_p2p_status(ps, CONFIG_P2P_MAX), up = 0;
+    for (int i = 0; i < np; ++i) up += ps[i].state == P2P_CONNECTED;
+    cJSON_AddBoolToObject(p, "available", mgmt_p2p_available(NULL, 0));
+    cJSON_AddNumberToObject(p, "networks", c->n_p2ps);
+    cJSON_AddNumberToObject(p, "connected", up);
     free(c);
     return send_json(conn, 200, d);
 }
@@ -747,27 +835,255 @@ static int disk_action(struct mg_connection *conn, const char *m, const char *re
     return answer(conn, rc, "name", err);
 }
 
-static int nas(struct mg_connection *conn, const char *m, int test)
+/* ---- network storage: the shares (vigil.yaml's nas list) and their state ------------- */
+
+static const schema_section_t *nas_sec(void) { return schema_section(&config_schema, "nas"); }
+
+/* A JSON text that holds passwords, wiped before it is freed. */
+static void wipe_free(char *t)
 {
-    if (test) {
-        if (!is(m, "POST")) return method_not_allowed(conn, "POST");
-        return answer(conn, mgmt_nas_test(), NULL, NULL);
+    if (t) memset(t, 0, strlen(t));
+    free(t);
+}
+
+/* A share (or a list of them) whose passwords are wiped before it is freed. */
+static void wipe_pw(cJSON *o)
+{
+    cJSON *pw = cJSON_GetObjectItemCaseSensitive(o, "password");
+    if (cJSON_IsString(pw)) memset(pw->valuestring, 0, strlen(pw->valuestring));
+}
+
+static void wipe_delete(cJSON *o)
+{
+    cJSON *it;
+    if (cJSON_IsArray(o)) cJSON_ArrayForEach(it, o) wipe_pw(it);
+    else if (cJSON_IsObject(o)) wipe_pw(o);
+    cJSON_Delete(o);
+}
+
+/* The share at `i` of `c`, redacted, with its state. */
+static cJSON *nas_entry_json(const vigil_config_t *c, int i, const mgmt_nas_status_t *st, int nst)
+{
+    cJSON *all = schema_section_to_json(nas_sec(), c, 1);
+    cJSON *o = cJSON_DetachItemFromArray(all, i);
+    cJSON_Delete(all);
+    if (!o) return NULL;
+    char mnt[64];
+    mgmt_nas_mount_path(c->nas[i].name, mnt, sizeof mnt);
+    const mgmt_nas_status_t *s = NULL;
+    for (int k = 0; k < nst && !s; ++k)
+        if (!strcmp(st[k].name, c->nas[i].name)) s = &st[k];
+    cJSON_AddStringToObject(o, "mount", mnt);
+    cJSON_AddBoolToObject(o, "mounted", s && s->mounted);
+    cJSON_AddStringToObject(o, "protocol", s && s->mounted ? s->proto : "");
+    mgmt_svc_status_t none = { 0 };
+    cJSON_AddItemToObject(o, "status", svc_json(s ? &s->st : &none, 1));
+    return o;
+}
+
+static int nas_index(const vigil_config_t *c, const char *name)
+{
+    for (int i = 0; i < c->n_nas; ++i)
+        if (!strcmp(c->nas[i].name, name)) return i;
+    return -1;
+}
+
+/* `base` (a share as stored, unredacted; NULL: none) with the body's
+ * fields over it. A password sent as "***" keeps base's; "cifs" is smb. */
+static cJSON *nas_merge(const cJSON *base, const cJSON *body)
+{
+    cJSON *o = base ? cJSON_Duplicate(base, 1) : cJSON_CreateObject();
+    for (const cJSON *b = body ? body->child : NULL; o && b; b = b->next) {
+        if (!strcmp(b->string, "stored")) continue;
+        if (!strcmp(b->string, "password") && cJSON_IsString(b) && !strcmp(b->valuestring, SCHEMA_REDACTED) && base)
+            continue;
+        cJSON *v = !strcmp(b->string, "type") && cJSON_IsString(b) && !strcmp(b->valuestring, "cifs")
+                       ? cJSON_CreateString("smb") : cJSON_Duplicate(b, 1);
+        if (cJSON_GetObjectItemCaseSensitive(o, b->string)) cJSON_ReplaceItemInObjectCaseSensitive(o, b->string, v);
+        else cJSON_AddItemToObject(o, b->string, v);
     }
-    if (!get(m)) return method_not_allowed(conn, "GET, HEAD");
-    mgmt_services_t s;
-    mgmt_services(&s);
+    return o;
+}
+
+/* An error at "nas[k].field" of the share being changed, as "field". */
+static void nas_errors_local(schema_errors_t *e, int k)
+{
+    char pre[24];
+    snprintf(pre, sizeof pre, "nas[%d].", k);
+    size_t l = strlen(pre);
+    for (int i = 0; i < e->n; ++i) {
+        char *p = e->e[i].path;
+        if (!strncmp(p, pre, l)) memmove(p, p + l, strlen(p + l) + 1);
+    }
+}
+
+/* Change the list: `op` 'a' add `body`, 'u' update share `name` with
+ * `body`, 'd' delete `name`. Answers. */
+static int nas_change(struct mg_connection *conn, char op, const char *name, const cJSON *body)
+{
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        vigil_config_t *c = malloc(sizeof *c);
+        if (!c) return send_error(conn, 500, "out of memory", NULL);
+        unsigned gen = config_get(c);
+        int i = op == 'a' ? -1 : nas_index(c, name);
+        if (op != 'a' && i < 0) {
+            free(c);
+            return send_error(conn, 404, "no such share", NULL);
+        }
+        const cJSON *nm = cJSON_GetObjectItemCaseSensitive(body, "name");
+        const char *new_name = cJSON_IsString(nm) ? nm->valuestring : op == 'u' ? name : "";
+        int other = op == 'd' ? -1 : nas_index(c, new_name);
+        if (other >= 0 && other != i) {
+            free(c);
+            return send_error(conn, 409, "a share of that name exists", NULL);
+        }
+        if (op == 'a' && c->n_nas >= CONFIG_NAS_MAX) {
+            free(c);
+            return bad_request(conn, "", "at most 8 shares");
+        }
+        cJSON *list = schema_section_to_json(nas_sec(), c, 0);
+        int at = i;
+        if (op == 'd') {
+            cJSON_DeleteItemFromArray(list, i);
+        } else {
+            cJSON *it = nas_merge(op == 'u' ? cJSON_GetArrayItem(list, i) : NULL, body);
+            if (op == 'u') {
+                cJSON_ReplaceItemInArray(list, i, it);
+            } else {
+                cJSON_AddItemToArray(list, it);
+                at = cJSON_GetArraySize(list) - 1;
+            }
+        }
+        char *text = cJSON_PrintUnformatted(list);
+        wipe_delete(list);
+        schema_errors_t errs = { 0 };
+        config_rc_t rc = text ? config_put_json_at("nas", text, strlen(text), gen, &errs) : CONFIG_EIO;
+        wipe_free(text);
+        if (rc == CONFIG_ESTALE) {
+            free(c);
+            continue;
+        }
+        if (rc == CONFIG_EINVAL) {
+            free(c);
+            nas_errors_local(&errs, at);
+            return send_error(conn, 400, "invalid share", &errs);
+        }
+        if (rc == CONFIG_EIO) {
+            free(c);
+            return send_error(conn, 500, "cannot save the configuration", &errs);
+        }
+        if (op == 'd') {
+            free(c);
+            return answer(conn, MGMT_OK, NULL, NULL);
+        }
+        config_get(c);
+        mgmt_nas_status_t st[CONFIG_NAS_MAX];
+        int nst = mgmt_nas_status(st, CONFIG_NAS_MAX);
+        cJSON *d = nas_entry_json(c, nas_index(c, new_name), st, nst);
+        free(c);
+        return d ? send_json(conn, op == 'a' ? 201 : 200, d) : send_error(conn, 500, "out of memory", NULL);
+    }
+    return send_error(conn, 409, "the configuration keeps changing; try again", NULL);
+}
+
+/* Test the share in the body, not saved: over the saved one named
+ * "stored" (or its own name) when there is one, so that "***" and the
+ * fields left out are that one's. */
+static int nas_test(struct mg_connection *conn)
+{
+    cJSON *b = body_json(conn);
+    if (!b) return 400;
+    vigil_config_t *c = malloc(sizeof *c);
+    if (!c) {
+        wipe_delete(b);
+        return send_error(conn, 500, "out of memory", NULL);
+    }
+    config_get(c);
+    int i = nas_index(c, jstr(b, "stored", jstr(b, "name", "")));
+    cJSON *list = schema_section_to_json(nas_sec(), c, 0);
+    cJSON *it = nas_merge(i >= 0 ? cJSON_GetArrayItem(list, i) : NULL, b);
+    wipe_delete(list);
+    wipe_delete(b);
+    if (!cJSON_GetObjectItemCaseSensitive(it, "name")) cJSON_AddStringToObject(it, "name", "test");
+    cJSON *one = cJSON_CreateArray();
+    cJSON_AddItemToArray(one, it);
+    schema_errors_t errs = { 0 };
+    int rc = schema_section_from_json(&config_schema, nas_sec(), one, c, 1, &errs);
+    wipe_delete(one);
+    config_nas_t n = c->nas[0];
+    memset(c, 0, sizeof *c);
+    free(c);
+    if (rc < 0) {
+        memset(&n, 0, sizeof n);
+        nas_errors_local(&errs, 0);
+        return send_error(conn, 400, "invalid share", &errs);
+    }
+    int id = mgmt_nas_test(&n, NULL);
+    memset(&n, 0, sizeof n);
+    return answer(conn, id, NULL, NULL);
+}
+
+static void support_json(cJSON *sup, const char *key, const char *type, int v)
+{
+    char why[256] = "";
+    int ok = sys_nas_support(type, v, why, sizeof why);
+    cJSON *o = cJSON_AddObjectToObject(sup, key);
+    cJSON_AddBoolToObject(o, "ok", ok == 1);
+    cJSON_AddStringToObject(o, "why", ok == 1 ? "" : why);
+}
+
+/* /api/v1/storage/nas[/<name>|/test] */
+static int nas(struct mg_connection *conn, const char *m, const char *rest)
+{
+    if (!strcmp(rest, "/test") && is(m, "POST")) return nas_test(conn);
+    if (*rest) {
+        const char *name = rest + 1;
+        if (is(m, "DELETE")) return nas_change(conn, 'd', name, NULL);
+        if (is(m, "PUT")) {
+            cJSON *b = body_json(conn);
+            if (!b) return 400;
+            int rc = nas_change(conn, 'u', name, b);
+            wipe_delete(b);
+            return rc;
+        }
+        if (!get(m)) return method_not_allowed(conn, !strcmp(rest, "/test") ? "GET, HEAD, PUT, DELETE, POST"
+                                                                            : "GET, HEAD, PUT, DELETE");
+        vigil_config_t *c = malloc(sizeof *c);
+        if (!c) return send_error(conn, 500, "out of memory", NULL);
+        config_get(c);
+        int i = nas_index(c, name);
+        mgmt_nas_status_t st[CONFIG_NAS_MAX];
+        int nst = i >= 0 ? mgmt_nas_status(st, CONFIG_NAS_MAX) : 0;
+        cJSON *d = i >= 0 ? nas_entry_json(c, i, st, nst) : NULL;
+        free(c);
+        return d ? send_json(conn, 200, d) : send_error(conn, 404, "no such share", NULL);
+    }
+    if (is(m, "POST")) {
+        cJSON *b = body_json(conn);
+        if (!b) return 400;
+        int rc = nas_change(conn, 'a', NULL, b);
+        wipe_delete(b);
+        return rc;
+    }
+    if (!get(m)) return method_not_allowed(conn, "GET, HEAD, POST");
     cJSON *d = cJSON_CreateObject(), *sup = cJSON_AddObjectToObject(d, "support");
-    static const char *const types[] = { "cifs", "nfs" };
-    for (int i = 0; i < 2; ++i) {
-        char why[256] = "";
-        int ok = sys_nas_support(types[i], why, sizeof why);
-        cJSON *o = cJSON_AddObjectToObject(sup, types[i]);
-        cJSON_AddBoolToObject(o, "ok", ok == 1);
-        cJSON_AddStringToObject(o, "why", ok == 1 ? "" : why);
-    }
+    support_json(sup, "smb", "smb", 0);
+    support_json(sup, "nfs3", "nfs", 3);
+    support_json(sup, "nfs4", "nfs", 4);
     cJSON_AddStringToObject(d, "mount", MGMT_NAS_MOUNT);
-    cJSON_AddBoolToObject(d, "mounted", sys_nas_mounted(MGMT_NAS_MOUNT));
-    cJSON_AddItemToObject(d, "status", svc_json(&s.nas, 1));
+    cJSON_AddNumberToObject(d, "max", CONFIG_NAS_MAX);
+    vigil_config_t *c = malloc(sizeof *c);
+    cJSON *arr = cJSON_AddArrayToObject(d, "shares");
+    if (c) {
+        config_get(c);
+        mgmt_nas_status_t st[CONFIG_NAS_MAX];
+        int nst = mgmt_nas_status(st, CONFIG_NAS_MAX);
+        for (int i = 0; i < c->n_nas; ++i) {
+            cJSON *o = nas_entry_json(c, i, st, nst);
+            if (o) cJSON_AddItemToArray(arr, o);
+        }
+        free(c);
+    }
     return send_json(conn, 200, d);
 }
 
@@ -791,6 +1107,7 @@ static int job(struct mg_connection *conn, const char *m, const char *id)
 
 int api_mgmt_request(struct mg_connection *conn, const char *uri, const char *m)
 {
+    if (!strncmp(uri, "/api/v1/system/firmware", 23) && (!uri[23] || uri[23] == '/')) return api_fw_request(conn, uri, m);
     if (!strcmp(uri, "/api/v1/network/ethernet")) return ethernet(conn, m);
     if (!strcmp(uri, "/api/v1/network/ethernet/confirm") || !strcmp(uri, "/api/v1/network/ethernet/revert")) {
         if (!is(m, "POST")) return method_not_allowed(conn, "POST");
@@ -798,6 +1115,7 @@ int api_mgmt_request(struct mg_connection *conn, const char *uri, const char *m)
         if (rc < 0) return send_error(conn, 409, "no network change is waiting for a confirmation", NULL);
         return answer(conn, MGMT_OK, NULL, NULL);
     }
+    if (!strcmp(uri, "/api/v1/network/aliases")) return aliases(conn, m);
     if (!strcmp(uri, "/api/v1/network/wifi")) return wifi(conn, m);
     if (!strcmp(uri, "/api/v1/network/wifi/scan")) return wifi_scan_req(conn, m);
     if (!strcmp(uri, "/api/v1/network/lte")) return lte(conn, m);
@@ -822,8 +1140,8 @@ int api_mgmt_request(struct mg_connection *conn, const char *uri, const char *m)
     }
     if (!strcmp(uri, "/api/v1/disks")) return disks(conn, m);
     if (!strncmp(uri, "/api/v1/disks/", 14)) return disk_action(conn, m, uri + 14);
-    if (!strcmp(uri, "/api/v1/storage/nas")) return nas(conn, m, 0);
-    if (!strcmp(uri, "/api/v1/storage/nas/test")) return nas(conn, m, 1);
+    if (!strncmp(uri, "/api/v1/storage/nas", 19) && (!uri[19] || (uri[19] == '/' && uri[20])))
+        return nas(conn, m, uri + 19);
     if (!strncmp(uri, "/api/v1/storage/scan", 20) && (!uri[20] || uri[20] == '/')) return scan_req(conn, m, uri + 20);
     if (!strncmp(uri, "/api/v1/jobs/", 13)) return job(conn, m, uri + 13);
     return 0;

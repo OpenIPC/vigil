@@ -7,16 +7,25 @@
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
 #include <string.h>
+#include <strings.h>
 
+#include "ai_img.h"
+#include "logs.h"
 #include "mgmt.h"
+#include "mgmt_p2p.h"
+#include "rec_store.h"
+#include "secret.h"
 #include "sys.h"
 #include "sys_curl.h"
 #include "sys_disk.h"
 #include "sys_nas.h"
+#include "sys_smart.h"
 #include "ui_bridge.h"
 #ifdef VIGIL_HAVE_USERS
 #include "api.h"
+#include "backup.h"
 #include "netip_srv.h"
 #include "onvif.h"
 #include "rtsp_server.h"
@@ -26,11 +35,15 @@
 
 #define ETH "eth0"
 
-/* Copy, cut to fit: the model's fields are smaller than the backends'. */
+/* Copy, cut to fit. A loop, not strnlen(s, n - 1): the source is often
+ * the smaller buffer, and a bound past its end is what _FORTIFY_SOURCE's
+ * strnlen check aborts on (gcc -O2 warns of it, -Wstringop-overread). */
 static void cp(char *d, size_t n, const char *s)
 {
-    size_t l = strnlen(s, n - 1);
-    memcpy(d, s, l);
+    size_t l = 0;
+    if (s)
+        while (l + 1 < n && s[l]) ++l;
+    if (l) memcpy(d, s, l);
     d[l] = 0;
 }
 #define CP(dst, src) cp((dst), sizeof(dst), (src))
@@ -55,6 +68,56 @@ static void status_copy(const char *ifname, ui_net_status_t *u)
     CP(u->gateway, st.gateway);
     CP(u->dns1, st.dns1);
     CP(u->dns2, st.dns2);
+    net_addr_t a[8];
+    int n = mgmt_net_addrs(ifname, a, 8);
+    u->n_addrs = n;
+    for (int i = 0; i < n; ++i) {
+        snprintf(u->addrs[i].address, sizeof u->addrs[i].address, "%.15s/%d", a[i].addr, a[i].prefix);
+        u->addrs[i].alias = a[i].ours;
+        u->addrs[i].is_auto = a[i].is_auto;
+    }
+}
+
+static void alias_to(mgmt_alias_t *m, const ui_alias_t *u)
+{
+    memset(m, 0, sizeof *m);
+    CP(m->ifname, u->ifname);
+    CP(m->address, u->address);
+    m->is_auto = u->is_auto;
+}
+
+static int aliases_get(int *vnic, ui_alias_t *out, int max)
+{
+    mgmt_alias_t a[IP_ALIASES_MAX];
+    int n = mgmt_aliases(vnic, a, IP_ALIASES_MAX);
+    if (n > max) n = max;
+    for (int i = 0; i < n; ++i) {
+        memset(&out[i], 0, sizeof out[i]);
+        CP(out[i].ifname, a[i].ifname);
+        CP(out[i].address, a[i].address);
+        out[i].is_auto = a[i].is_auto;
+        out[i].applied = a[i].applied;
+    }
+    return n;
+}
+
+static int alias_check(const char *ifname, const char *cidr, const ui_alias_t *list, int n, char *err, size_t cap)
+{
+    mgmt_alias_t a[IP_ALIASES_MAX];
+    if (n > IP_ALIASES_MAX) n = IP_ALIASES_MAX;
+    for (int i = 0; i < n; ++i) alias_to(&a[i], &list[i]);
+    return mgmt_alias_check(ifname, cidr, a, n, err, cap) == MGMT_OK ? 0 : UI_MGMT_EINVAL;
+}
+
+static int aliases_set(int vnic, const ui_alias_t *list, int n, char *err, size_t cap)
+{
+    mgmt_alias_t a[IP_ALIASES_MAX];
+    if (n > IP_ALIASES_MAX) n = IP_ALIASES_MAX;
+    for (int i = 0; i < n; ++i) alias_to(&a[i], &list[i]);
+    char field[32];
+    int rc = mgmt_aliases_set(vnic, a, n, field, sizeof field, err, cap);
+    return rc == MGMT_OK ? 0 : rc == MGMT_EUNMANAGED ? UI_MGMT_EUNMANAGED : rc == MGMT_EINVAL ? UI_MGMT_EINVAL
+                                                                                          : UI_MGMT_EFAIL;
 }
 
 static void eth_get(ui_net_cfg_t *c, ui_net_status_t *st)
@@ -226,17 +289,48 @@ static void svc(ui_svc_t *u, const mgmt_svc_status_t *s)
     CP(u->result, s->result);
 }
 
-static void services(ui_svc_t *ddns, ui_svc_t *smtp, ui_svc_t *alarm, ui_svc_t *nas)
+static void services(ui_svc_t *ddns, ui_svc_t *smtp, ui_svc_t *alarm)
 {
     mgmt_services_t s;
     mgmt_services(&s);
     svc(ddns, &s.ddns);
     svc(smtp, &s.smtp);
     svc(alarm, &s.alarm);
-    svc(nas, &s.nas);
 }
 
-static int nas_mounted(void) { return sys_nas_mounted(MGMT_NAS_MOUNT); }
+static int nas_test(const ui_nas_t *u, const char *stored)
+{
+    config_nas_t n = { .nfs_version = u->nfs_version, .guest = u->guest };
+    CP(n.name, u->name);
+    CP(n.type, u->type);
+    CP(n.server, u->server);
+    CP(n.share, u->share);
+    CP(n.user, u->user);
+    CP(n.password, u->password);
+    CP(n.options, u->options);
+    int id = mgmt_nas_test(&n, stored);
+    memset(n.password, 0, sizeof n.password);
+    return id;
+}
+
+static int nas_states(ui_nas_state_t *out, int max)
+{
+    mgmt_nas_status_t st[CONFIG_NAS_MAX];
+    int n = mgmt_nas_status(st, CONFIG_NAS_MAX);
+    if (n > max) n = max;
+    for (int i = 0; i < n; ++i) {
+        ui_nas_state_t *o = &out[i];
+        memset(o, 0, sizeof *o);
+        CP(o->name, st[i].name);
+        CP(o->mount, st[i].mount);
+        o->mounted = st[i].mounted;
+        CP(o->proto, st[i].proto);
+        o->last = (long long)st[i].st.last;
+        o->ok = st[i].st.ok;
+        CP(o->result, st[i].st.result);
+    }
+    return n;
+}
 
 static int job(int id, ui_mjob_t *u)
 {
@@ -271,8 +365,75 @@ static int disks(ui_disk_t *out, int max)
         u->avail = d[i].avail;
         u->system = d[i].system;
         CP(u->state, d[i].state);
+        CP(u->uuid, d[i].uuid);
+        CP(u->label, d[i].label);
+        u->usb = d[i].usb;
     }
     free(d);
+    return n;
+}
+
+/* The recording targets: the store's status, the device each disk is
+ * now, its disk's last SMART verdict. */
+static int rec_targets(ui_rec_target_t *out, int max)
+{
+    rec_target_status_t *ts = calloc(REC_TARGETS, sizeof *ts);
+    sys_disk_t *d = calloc(SYS_DISK_MAX, sizeof *d);
+    smart_info_t *si = malloc(sizeof *si);
+    int n = 0;
+    if (ts && d && si) {
+        int nt = rec_store_targets(ts, REC_TARGETS), nd = sys_disk_list(d, SYS_DISK_MAX, NULL);
+        for (int i = 0; i < nt && n < max; ++i) {
+            const rec_target_status_t *t = &ts[i];
+            ui_rec_target_t *u = &out[n++];
+            memset(u, 0, sizeof *u);
+            CP(u->id, t->id);
+            CP(u->disk, t->disk);
+            CP(u->path, t->path);
+            CP(u->role, t->role == REC_ROLE_REDUNDANT ? "redundant" : t->role == REC_ROLE_READONLY ? "read-only"
+                                                                                               : "record");
+            CP(u->group, t->group);
+            const char *st = "off";
+            switch (t->state) {
+            case RP_READY: st = t->writing ? "recording" : "ready"; break;
+            case RP_READONLY: st = "read-only"; break;
+            case RP_OFFLINE: st = "offline"; break;
+            case RP_WAITING: st = t->place[0] ? t->place : "waiting for disk"; break;
+            case RP_ERROR: st = "error"; break;
+            default: break;
+            }
+            CP(u->state, st);
+            CP(u->why, t->why);
+            u->fault = t->fault;
+            u->size = t->size_bytes;
+            u->used = t->used_bytes;
+            u->oldest = (long long)(t->oldest_us / 1000000);
+            u->writing = t->writing;
+            u->health = -1;
+            /* The device: the disk it names, or the mount holding its path. */
+            const sys_disk_t *dev = NULL;
+            size_t best = 0;
+            for (int k = 0; k < nd; ++k) {
+                char id[80];
+                sys_disk_ident(&d[k], id, sizeof id);
+                if (t->disk[0] ? !strcasecmp(id, t->disk) : d[k].mnt[0] && strlen(d[k].mnt) > best &&
+                                     !strncmp(t->path, d[k].mnt, strlen(d[k].mnt)) &&
+                                     (t->path[strlen(d[k].mnt)] == '/' || !t->path[strlen(d[k].mnt)])) {
+                    dev = &d[k];
+                    best = strlen(d[k].mnt);
+                    if (t->disk[0]) break;
+                }
+            }
+            if (!dev) continue;
+            CP(u->dev, dev->name);
+            const char *disk = dev->is_part ? dev->parent : dev->name;
+            time_t when;
+            if (mgmt_smart_cached(disk, si, &when) == 0 && si->available) u->health = si->verdict;
+        }
+    }
+    free(ts);
+    free(d);
+    free(si);
     return n;
 }
 
@@ -566,7 +727,9 @@ _Static_assert((unsigned)UI_PERM_LIVE == (unsigned)PERM_LIVE && (unsigned)UI_PER
                    (unsigned)UI_PERM_STORAGE == (unsigned)PERM_STORAGE &&
                    (unsigned)UI_PERM_NETWORK == (unsigned)PERM_NETWORK &&
                    (unsigned)UI_PERM_SYSTEM == (unsigned)PERM_SYSTEM && (unsigned)UI_PERM_USERS == (unsigned)PERM_USERS &&
-                   (unsigned)UI_PERM_REMOTE == (unsigned)PERM_REMOTE,
+                   (unsigned)UI_PERM_REMOTE == (unsigned)PERM_REMOTE &&
+                   (unsigned)UI_PERM_BACKUP == (unsigned)PERM_BACKUP &&
+                   (unsigned)UI_PERM_TALK == (unsigned)PERM_TALK,
                "UI_PERM_* are users.h's PERM_*");
 
 static void system_user(char *buf, size_t cap);
@@ -593,7 +756,10 @@ static int system_password(const char *current, const char *pass, char *field, s
 static int login_(const char *name, const char *pass, unsigned *perms, char *why, size_t cap)
 {
     users_reload();
-    return users_login(name, pass, perms, why, cap);
+    int rc = users_login(name, pass, perms, why, cap);
+    oplog_actor("", "screen", "");
+    oplog_login(name, rc == 1, 0, 0);
+    return rc;
 }
 #endif
 
@@ -624,16 +790,416 @@ static void listening(int server, ui_listen_t *out)
 }
 #endif
 
+/* ---- firmware upgrade ---------------------------------------------------------------- */
+
+_Static_assert((int)UI_FW_IDLE == (int)FWU_IDLE && (int)UI_FW_READY == (int)FWU_READY &&
+               (int)UI_FW_FLASHING == (int)FWU_FLASHING && (int)UI_FW_DONE == (int)FWU_DONE &&
+               (int)UI_FW_SRC_ONLINE == (int)FWU_SRC_ONLINE && (int)UI_FW_SRC_FILE == (int)FWU_SRC_FILE,
+               "firmware upgrade states");
+
+static void fw_build(ui_fw_build_t *u, const fw_build_t *b)
+{
+    CP(u->build, b->id);
+    CP(u->version, b->version);
+    CP(u->platform, b->platform);
+    CP(u->soc, b->soc);
+    u->date = (long long)fw_id_date(b->id);
+}
+
+static void fw_status(ui_fw_t *u)
+{
+    mgmt_fw_status_t s;
+    mgmt_fw_status(&s);
+    memset(u, 0, sizeof *u);
+    u->state = (int)s.state;
+    u->source = s.source;
+    u->wipe = s.wipe;
+    u->percent = s.percent;
+    CP(u->what, s.what);
+    CP(u->stage, s.stage);
+    CP(u->msg, s.msg);
+    u->bytes = s.bytes;
+    u->total = s.total;
+    u->size = s.size;
+    fw_build(&u->from, &s.from);
+    CP(u->to, s.to);
+    CP(u->to_id, s.to_id);
+    CP(u->note, s.note);
+    CP(u->kernel, s.kernel);
+    u->kernel_time = s.kernel_time;
+    u->written = s.written;
+}
+
+static void fw_online(ui_fw_online_t *u)
+{
+    mgmt_fw_online_t *o = malloc(sizeof *o);
+    memset(u, 0, sizeof *u);
+    if (!o) return;
+    mgmt_fw_online(o);
+    fw_build_t cur;
+    fw_current(&cur);
+    u->running = o->running;
+    u->checked = (long long)o->checked;
+    u->ok = o->ok;
+    CP(u->error, o->error);
+    CP(u->platform, o->index.key);
+    u->listed = o->index.listed;
+    CP(u->nightly, o->index.nightly);
+    CP(u->latest, o->index.latest);
+    for (int i = 0; i < o->index.n && u->n < UI_FW_OFFERS; ++i) {
+        ui_fw_offer_t *b = &u->b[u->n++];
+        CP(b->build, o->index.b[i].id);
+        b->date = (long long)fw_id_date(o->index.b[i].id);
+        b->size = o->index.b[i].size;
+        b->current = cur.id[0] && !strcmp(cur.id, o->index.b[i].id);
+    }
+    free(o);
+}
+
+static int fw_files(ui_fw_file_t *out, int max, int *others)
+{
+    fw_build_t cur;
+    fw_current(&cur);
+    fw_file_t *f = calloc(FW_FILES, sizeof *f);
+    int n = f && sys_managed() ? fw_find_archives(cur.soc, f, FW_FILES, others) : 0;
+    if (!f && others) *others = 0;
+    int k = 0;
+    for (int i = 0; i < n && k < max; ++i, ++k) {
+        CP(out[k].path, f[i].path);
+        out[k].size = f[i].size;
+        out[k].mtime = f[i].mtime;
+        CP(out[k].soc, f[i].soc);
+        out[k].ours = f[i].ours;
+    }
+    free(f);
+    return k;
+}
+
+static int fw_start(int source, const char *what, int wipe, int confirm, char *err, size_t cap)
+{
+    int rc = mgmt_fw_start(source, what, wipe, confirm, err, cap);
+    if (rc == MGMT_EUNMANAGED) snprintf(err, cap, "vigild does not manage this system (it is not OpenIPC firmware)");
+    return rc;
+}
+
+static int fw_check(char *err, size_t cap)
+{
+    int rc = mgmt_fw_check(err, cap);
+    if (rc == MGMT_EUNMANAGED) snprintf(err, cap, "vigild does not manage this system (it is not OpenIPC firmware)");
+    return rc;
+}
+
+static void human(char *out, size_t cap, uint64_t bytes)
+{
+    if (bytes >= (1ull << 40)) snprintf(out, cap, "%.1f TiB", bytes / 1099511627776.0);
+    else if (bytes >= (1ull << 30)) snprintf(out, cap, "%.1f GiB", bytes / 1073741824.0);
+    else snprintf(out, cap, "%llu MiB", (unsigned long long)(bytes >> 20));
+}
+
+static int rec_pool(char *out, size_t cap)
+{
+    rec_store_status_t st;
+    rec_store_status(&st);
+    out[0] = 0;
+    if (st.state == RP_OFF) return 0;
+    size_t n = 0;
+#define ADDF(...) do { if (n < cap) n += (size_t)snprintf(out + n, cap - n, __VA_ARGS__); } while (0)
+    if (st.state == RP_WAITING || st.state == RP_ERROR) {
+        ADDF("Pool: %s", st.state == RP_WAITING && st.place[0] ? st.place : "error");
+        if (st.why[0]) ADDF(" (%.100s)", st.why);
+        return 1;
+    }
+    char size[24], used[24];
+    human(size, sizeof size, st.size_bytes);
+    human(used, sizeof used, st.used_bytes);
+    ADDF("Pool: %s in %u chunks of %u MiB, %s used; %u free, %u recording", size, st.chunks, st.chunk_mb, used,
+         st.free, st.open);
+    if (st.chunks < st.want) ADDF("; %u more being made", st.want - st.chunks);
+    ADDF(". On %s, flushed every %u s.", st.media, st.flush_s);
+    int lines = 1;
+    if (st.state == RP_READONLY) {
+        ADDF("\nAnother recorder's pool, %s: playback only.", st.why);
+        ++lines;
+    }
+    if (st.rebuilding) {
+        ADDF("\nRebuilding the index: %u of %u chunks read.", st.rebuild_done, st.chunks);
+        ++lines;
+    }
+    if (st.kind[1].chunks) {
+        /* Sub-streams recorded too: what each kind holds and keeps. */
+        char mb[24], sb[24];
+        human(mb, sizeof mb, st.kind[0].bytes);
+        human(sb, sizeof sb, st.kind[1].bytes);
+        ADDF("\nMain streams %s, sub-streams %s", mb, sb);
+        if (st.sub_share) ADDF(" (their share: %u %%)", st.sub_share);
+        ADDF(".");
+        ++lines;
+    }
+    int first = 1;
+    for (int i = 0; i < REC_CAMS; ++i) {
+        if (!st.cam[i].chunks && !st.sub[i].chunks) continue;
+        ADDF("%sCAM%d ", first ? "\nOldest video: " : ", ", i + 1);
+        for (int s = 0; s < REC_STREAMS; ++s) {
+            const rec_store_cam_t *k = s ? &st.sub[i] : &st.cam[i];
+            if (!k->chunks) continue;
+            time_t t = (time_t)(k->oldest_us / 1000000);
+            struct tm tm;
+            localtime_r(&t, &tm);
+            double days = (double)(k->newest_us - k->oldest_us) / 86400e6;
+            if (s && st.cam[i].chunks) ADDF(", sub ");
+            else if (s) ADDF("sub ");
+            ADDF("%04d-%02d-%02d %02d:%02d", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min);
+            if (days >= 1) ADDF(" (%.0f d)", days);
+        }
+        first = 0;
+    }
+    if (!first) ++lines;
+    /* The cameras' AI pictures, in their share of the disk (ai_img.h). */
+    ai_img_status_t im;
+    ai_img_status(&im);
+    if (im.ready) {
+        char u[24], l[24], sh[24];
+        human(u, sizeof u, im.used);
+        human(l, sizeof l, im.limit);
+        human(sh, sizeof sh, im.share);
+        ADDF("\nEvent images: %s of %s (%d %% of the disk: %s), %u detection%s over %u day%s.", u, l, im.pct, sh,
+             im.records, im.records == 1 ? "" : "s", im.days, im.days == 1 ? "" : "s");
+        if (im.why[0]) ADDF(" %s.", im.why);
+        ++lines;
+    } else if (im.pct > 0 && im.why[0]) {
+        ADDF("\nEvent images: none kept: %s.", im.why);
+        ++lines;
+    }
+#undef ADDF
+    return lines;
+}
+
+#ifdef VIGIL_HAVE_USERS
+/* ---- configuration export and import, the resets (backup.h) -------------------------
+ * The work runs on a thread of its own: an export or import derives its
+ * key for a second or more, and the screen must not stop meanwhile. One
+ * at a time; the page polls for the outcome. */
+
+_Static_assert((int)UI_CFG_EPASSWORD == (int)BACKUP_EPASSWORD && (int)UI_CFG_ECHANGED == (int)BACKUP_ECHANGED &&
+                   (int)UI_CFG_EVERSION == (int)BACKUP_EVERSION && (int)UI_CFG_EBUSY == (int)BACKUP_EBUSY &&
+                   (int)UI_CFG_EUNMANAGED == (int)BACKUP_EUNMANAGED,
+               "the model's codes are backup.h's");
+
+static struct {
+    pthread_mutex_t lock;
+    int             busy, done;
+    int             op;             /* 0 export, 1 import, 2 reset */
+    char            dir[128], path[256], pw[160];
+    int             hostname, apply, level, network;
+    ui_cfg_result_t r;
+} g_cj = { .lock = PTHREAD_MUTEX_INITIALIZER };
+
+static int cfg_places(ui_cfg_place_t *out, int max)
+{
+    backup_place_t p[16];
+    int n = backup_places(p, max < 16 ? max : 16);
+    for (int i = 0; i < n; ++i) {
+        CP(out[i].path, p[i].path);
+        CP(out[i].label, p[i].label);
+    }
+    return n;
+}
+
+static int cfg_files(ui_cfg_file_t *out, int max)
+{
+    backup_file_t *f = calloc(32, sizeof *f);
+    int n = f ? backup_files(f, max < 32 ? max : 32) : 0;
+    for (int i = 0; i < n; ++i) {
+        CP(out[i].path, f[i].path);
+        CP(out[i].name, f[i].name);
+        out[i].size = f[i].size;
+        out[i].mtime = f[i].mtime;
+    }
+    free(f);
+    return n;
+}
+
+static void *cfg_worker(void *arg)
+{
+    (void)arg;
+    ui_cfg_result_t *r = calloc(1, sizeof *r);
+    backup_summary_t *s = calloc(1, sizeof *s);
+    char err[300] = "";
+    if (!r || !s) {
+        free(r);
+        free(s);
+        pthread_mutex_lock(&g_cj.lock);
+        g_cj.r.rc = UI_CFG_EIO;
+        snprintf(g_cj.r.msg, sizeof g_cj.r.msg, "out of memory");
+        g_cj.busy = 0;
+        g_cj.done = 1;
+        pthread_mutex_unlock(&g_cj.lock);
+        return NULL;
+    }
+    if (g_cj.op == 0) {
+        r->rc = backup_export_to(g_cj.dir, g_cj.pw[0] ? g_cj.pw : NULL, r->path, sizeof r->path, err, sizeof err);
+        if (r->rc == BACKUP_OK) snprintf(err, sizeof err, "Saved as %s", r->path);
+    } else if (g_cj.op == 1) {
+        backup_import_opts_t o = { .password = g_cj.pw, .apply = g_cj.apply, .hostname = g_cj.hostname };
+        r->rc = backup_import_file(g_cj.path, &o, s, err, sizeof err);
+        r->secrets = s->secrets;
+        r->applied = s->applied;
+        r->reboot = s->reboot;
+        r->net_cuts = s->net_cuts;
+        for (int i = 0; i < s->n_lines && i < UI_CFG_LINES; ++i) {
+            r->kind[i] = s->kind[i];
+            CP(r->line[i], s->line[i]);
+        }
+        r->n_lines = s->n_lines < UI_CFG_LINES ? s->n_lines : UI_CFG_LINES;
+        if (r->rc == BACKUP_OK) snprintf(err, sizeof err, "%s", s->applied ? "Imported" : "Checked");
+    } else if (g_cj.level == 0) {
+        r->rc = backup_reset_vigil(g_cj.network, &r->reboot, err, sizeof err);
+        if (r->rc == BACKUP_OK)
+            snprintf(err, sizeof err, "vigil's settings are the image's again%s",
+                     r->reboot ? "; rebooting for the network" : "");
+    } else {
+        r->rc = backup_reset_factory(err, sizeof err);
+        r->reboot = r->rc == BACKUP_OK;
+        if (r->rc == BACKUP_OK) snprintf(err, sizeof err, "Factory reset: vigild stops, the firmware resets and reboots");
+    }
+    CP(r->msg, err);
+    pthread_mutex_lock(&g_cj.lock);
+    g_cj.r = *r;
+    secret_wipe(g_cj.pw, sizeof g_cj.pw);
+    g_cj.busy = 0;
+    g_cj.done = 1;
+    pthread_mutex_unlock(&g_cj.lock);
+    free(r);
+    free(s);
+    return NULL;
+}
+
+/* Start `op` with the arguments already in g_cj (under its lock). */
+static int cfg_start_locked(char *err, size_t cap)
+{
+    g_cj.busy = 1;
+    g_cj.done = 0;
+    memset(&g_cj.r, 0, sizeof g_cj.r);
+    pthread_t t;
+    pthread_attr_t at;
+    pthread_attr_init(&at);
+    pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+    int rc = pthread_create(&t, &at, cfg_worker, NULL);
+    pthread_attr_destroy(&at);
+    if (rc != 0) {
+        g_cj.busy = 0;
+        secret_wipe(g_cj.pw, sizeof g_cj.pw);
+        snprintf(err, cap, "cannot start it (no thread)");
+        return UI_MGMT_EFAIL;
+    }
+    return 0;
+}
+
+static int cfg_begin(char *err, size_t cap)
+{
+    pthread_mutex_lock(&g_cj.lock);
+    if (g_cj.busy) {
+        pthread_mutex_unlock(&g_cj.lock);
+        snprintf(err, cap, "another export, import or reset is under way");
+        return UI_MGMT_EBUSY;
+    }
+    return 0;
+}
+
+static int cfg_export(const char *dir, const char *password, char *err, size_t cap)
+{
+    if (cfg_begin(err, cap) < 0) return UI_MGMT_EBUSY;
+    g_cj.op = 0;
+    CP(g_cj.dir, dir);
+    CP(g_cj.pw, password ? password : "");
+    int rc = cfg_start_locked(err, cap);
+    pthread_mutex_unlock(&g_cj.lock);
+    return rc;
+}
+
+static int cfg_import(const char *path, const char *password, int hostname, int apply, char *err, size_t cap)
+{
+    if (cfg_begin(err, cap) < 0) return UI_MGMT_EBUSY;
+    g_cj.op = 1;
+    CP(g_cj.path, path);
+    CP(g_cj.pw, password ? password : "");
+    g_cj.hostname = hostname;
+    g_cj.apply = apply;
+    int rc = cfg_start_locked(err, cap);
+    pthread_mutex_unlock(&g_cj.lock);
+    return rc;
+}
+
+static int cfg_reset(int level, int network, char *err, size_t cap)
+{
+    if (cfg_begin(err, cap) < 0) return UI_MGMT_EBUSY;
+    g_cj.op = 2;
+    g_cj.level = level;
+    g_cj.network = network;
+    g_cj.pw[0] = 0;
+    int rc = cfg_start_locked(err, cap);
+    pthread_mutex_unlock(&g_cj.lock);
+    return rc;
+}
+
+static int cfg_poll(ui_cfg_result_t *r)
+{
+    pthread_mutex_lock(&g_cj.lock);
+    int rc = g_cj.busy ? UI_MGMT_EBUSY : g_cj.done ? 0 : UI_MGMT_EINVAL;
+    if (rc == 0) {
+        *r = g_cj.r;
+        g_cj.done = 0;
+    }
+    pthread_mutex_unlock(&g_cj.lock);
+    return rc;
+}
+#endif
+
+/* ---- P2P ------------------------------------------------------------------------------- */
+
+static int p2p_states(ui_p2p_state_t *out, int max)
+{
+    mgmt_p2p_status_t st[CONFIG_P2P_MAX];
+    int n = mgmt_p2p_status(st, CONFIG_P2P_MAX);
+    if (n > max) n = max;
+    for (int i = 0; i < n; ++i) {
+        ui_p2p_state_t *o = &out[i];
+        memset(o, 0, sizeof *o);
+        CP(o->name, st[i].name);
+        o->state = st[i].state == P2P_OFF           ? UI_P2P_OFF
+                   : st[i].state == P2P_UNAVAILABLE ? UI_P2P_UNAVAILABLE
+                   : st[i].state == P2P_CONNECTED   ? UI_P2P_CONNECTED
+                   : st[i].state == P2P_ERROR       ? UI_P2P_ERROR
+                                                    : UI_P2P_CONNECTING;
+        o->since = st[i].since;
+        CP(o->iface, st[i].iface);
+        CP(o->address, st[i].address);
+        CP(o->client_id, st[i].client_id);
+        CP(o->message, st[i].message);
+        o->restarts = st[i].restarts;
+        o->retry_in = st[i].retry_in;
+        for (int k = 0; k < st[i].n_peers && k < UI_P2P_PEERS; ++k) {
+            CP(o->peers[k], st[i].peer[k].id);
+            o->direct[k] = st[i].peer[k].direct;
+            o->n_direct += st[i].peer[k].direct;
+            ++o->n_peers;
+        }
+    }
+    return n;
+}
+
 static const ui_mgmt_t g_mgmt = {
     .managed = managed,
+    .aliases_get = aliases_get, .alias_check = alias_check, .aliases_set = aliases_set,
     .eth_get = eth_get, .eth_apply = eth_apply, .net_pending = net_pending, .net_confirm = net_confirm,
     .net_revert = net_revert, .wifi_get = wifi_get, .wifi_scan_start = wifi_scan_start, .wifi_scan = wifi_scan_, .wifi_set = wifi_set_,
     .lte_get = lte_get, .lte_profile = mgmt_lte_profile,
     .services = services, .ddns_update = mgmt_ddns_update, .smtp_test = mgmt_smtp_test,
-    .nas_test = mgmt_nas_test, .nas_support = sys_nas_support, .nas_mounted = nas_mounted,
+    .nas_test = nas_test, .nas_support = sys_nas_support, .nas_states = nas_states,
     .curl = curl_available, .job = job,
+    .rec_pool = rec_pool,
     .disks = disks, .disk_formats = sys_disk_formats, .disk_format = mgmt_disk_format,
-    .disk_mount = mgmt_disk_mount, .disk_unmount = mgmt_disk_unmount,
+    .disk_mount = mgmt_disk_mount, .disk_unmount = mgmt_disk_unmount, .rec_targets = rec_targets,
     .smart_read = smart_read_, .smart_get = smart_get, .selftest = mgmt_selftest, .scan_start = scan_start_,
     .scan_get = scan_get, .scan_pause = mgmt_scan_pause, .scan_stop = mgmt_scan_stop,
     .time_get = time_get, .zones = zones, .zone_name = zone_name, .zone_tz = zone_tz, .tz_parse = tz_parse_,
@@ -644,8 +1210,13 @@ static const ui_mgmt_t g_mgmt = {
     .n_perms = PERM_N, .user_add = user_add, .user_update = user_update, .user_delete = user_delete,
     .group_set = group_set, .group_delete = group_delete, .login = login_, .listening = listening,
     .system_password = system_password,
+    .cfg_places = cfg_places, .cfg_files = cfg_files, .cfg_export = cfg_export, .cfg_import = cfg_import,
+    .cfg_reset = cfg_reset, .cfg_poll = cfg_poll,
 #endif
     .system_user = system_user, .power = power,
+    .fw_status = fw_status, .fw_online = fw_online, .fw_files = fw_files, .fw_check = fw_check,
+    .fw_start = fw_start, .fw_confirm = mgmt_fw_confirm, .fw_cancel = mgmt_fw_cancel, .fw_dismiss = mgmt_fw_dismiss,
+    .p2p_available = mgmt_p2p_available, .p2p_states = p2p_states,
 };
 
 const ui_mgmt_t *ui_mgmt_model(void) { return &g_mgmt; }

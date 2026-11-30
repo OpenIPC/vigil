@@ -14,6 +14,91 @@ bits 8-9 in the codec byte's high nibble (0x13: H.265, 2048 or more wide).
     netip_server.py FILE [--port 34567] [--user admin] [--password ''] [--fps 25]
                     [--width 640 --height 360] [--title NAME] [--title-objects]
                     [--chatty] [--stall] [--video-frames N] [--no-title]
+                    [--alarm-script S] [--alarm-ctl PORT] [--alarm-refuse] [--drop-after SECS]
+                    [--ptz-log FILE] [--no-ptz] [--snapshot FILE] [--snap-mode M]
+                    [--sub-file FILE [--sub-fps N]]
+                    [--detect KIND] [--detect-log FILE] [--detect-stubborn]
+                    [--audio pcma|pcmu|aac|opus] [--audio-rate 8000] [--audio-code N]
+                    [--talk-wav FILE] [--talk-log FILE] [--talk-codec alaw|ulaw] [--no-talk]
+                    [--ai KINDS] [--ai-ctl PORT] [--ai-msgid N] [--ai-split N]
+
+Audio: --audio interleaves 0x1FA frames with the video, as XM cameras do
+(u8 codec 14 G.711A / 10 G.711U / 26 AAC in ADTS / 0x30 Opus, vigil's own;
+u8 rate code 2 = 8000, 4 = 16000, 9 = 48000; u16 length): a 1 kHz tone
+for G.711, tests/data/tone_16k.aac and tone_48k.opus otherwise.
+--audio-code sends another codec byte (a codec vigil does not take).
+
+Talk (the camera's speaker, XM's OPTalk): SystemFunction (1360) says
+PreviewFunction.Talk and TalkAudioFormat (1360) the --talk-codec;
+OPTalk Claim (1434 -> 1435) and Start (1430 -> 1431) take the speaker,
+which one client has at a time (Ret 503 for another); 1432 messages
+carry 0x1FA frames of G.711 at 8 kHz; Stop (1430) or the connection
+closing gives it back. What it heard goes into --talk-wav (16-bit mono
+8 kHz, every session after the other, written at each end) and a JSON
+line a session into --talk-log (peer, bytes, frames, codec bytes seen).
+--no-talk: SystemFunction says Talk false and OPTalk is answered Ret 607
+(majestic without talk).
+A claim for the sub-stream (StreamType "Extra") gets --sub-file when it is
+given (at --sub-fps, 25 by default), else FILE as the main stream does.
+
+Alarms: a client that sends AlarmSet (1500) is answered 1501 and pushed
+AlarmInfo (1504) messages, {"AlarmInfo": {"Channel", "Event", "StartTime",
+"Status"}, "Name": "AlarmInfo", "SessionID"}, as XM devices do:
+  --alarm-script S  after each AlarmSet, the script "SECS:Event:Status[:Channel],..."
+                    (Status Start, Stop or "-" for none), timed from the AlarmSet
+  --alarm-ctl PORT  UDP on 127.0.0.1: each datagram "Event Status [Channel]" goes
+                    to every client that asked for alarms
+  --alarm-refuse    answer AlarmSet with Ret 103 and push nothing
+  --drop-after SECS the first connection that asks for alarms is closed SECS
+                    after it does (a camera rebooting: the client reconnects and
+                    must ask for them again)
+
+Snapshots: OPSNAP (1560, {"OPSNAP": {"Channel": N}}) is answered 1561 with
+a JPEG as the body (python-dvr's snapshot(), XM's NET_SNAP_RSP):
+  --snapshot FILE   the JPEG to answer with (default: tests/data/snapshot_640x360.jpg)
+  --snap-mode M     one (the JPEG in one message), split (8 KiB messages, the
+                    header's total/current packet bytes counting them), framed
+                    (a 0x1FE media frame header with the length, then the payload
+                    over messages), refuse (1561 {"Ret": 103}), silent (no answer)
+
+PTZ (OPPTZControl, 1400 -> 1401 Ret 100): a simulated head. A Direction*
+or Zoom* command with Preset 65535 (or 0) starts moving at its Step (pan
+and tilt 4 degrees a second per Step, zoom 0.5x a second), the same
+command with Preset -1 stops it; Set/Goto/ClearPreset keep a table of
+positions; Start/StopTour are recorded. --ptz-log appends one JSON line
+per command: time, peer, Command, Channel, Preset, Step, Tour and the
+position after it. --no-ptz answers Ret 607 (majestic without PTZ).
+
+Detection settings (XM's configuration, ConfigGet 1042 / ConfigSet 1040,
+and SystemFunction over 1360): Detect.MotionDetect (Enable, Level 1..6, an
+18-row Region of hex masks, an EventHandler), Detect.HumanDetection
+(Enable, Sensitivity 1..3, four PedRule slots of lines or areas, 0..8191),
+Detect.FaceDetection, Detect.CarShapeDetection, a channel each; the state
+is shared by every connection. Other configuration names stay unanswered.
+  --detect KIND       xm (all of them, the default), motion (MotionDetect
+                      only; the others answer Ret 607), none (607 for each)
+  --detect-log FILE   append each ConfigSet as a JSON line: time, peer, name,
+                      the value
+  --detect-stubborn   answer ConfigSet Ret 100 and keep the old values (a
+                      camera that says OK and changes nothing)
+
+AI pushes (XM's OPIntelAnalysePushImg, OpenIPC/majestic#375): a client's
+subscription (2060, {"OPIntelAnalysePushImg": {"Channel", "IntelType",
+"Opr", "ImgTypeMsk"}}) is answered 2061 Ret 100 for the IntelTypes of
+--ai ("CarPlate,HumanDetection", "all"; others Ret 607), and the client is
+then pushed a record per picture: a 32-byte header (u32 JPEG length, 0,
+u32 JSON length + 1, 0, 16 reserved bytes), the JPEG, 16 bytes of padding,
+the JSON with its NUL. The msgid is --ai-msgid (the real one is not known
+yet); --ai-split N splits a record over messages of N bytes.
+  --ai-ctl PORT     UDP on 127.0.0.1: each datagram a detection pushed to the
+                    clients that asked for its kind, "KIND [key=value ...]":
+                      plate text=A123BC [color=0] [conf=95] [obj=ID]
+                            [schema=old|new|both] [order=full,target] [said=1]
+                      human [obj=ID] [order=target,full]
+                      face, odd (a FaceDetectType nobody knows)
+                    order: which pictures and in what order (full, target);
+                    said=1 puts ImgType 1/2 in each push's JSON.
+                    tests/data/ai_*.jpg are the pictures.
 
 Fault modes for tests:
   --chatty          never answer the login; send unrelated messages instead
@@ -24,7 +109,9 @@ Fault modes for tests:
 """
 import argparse
 import hashlib
+import os
 import json
+import os
 import socket
 import struct
 import sys
@@ -32,6 +119,7 @@ import threading
 import time
 
 HDR = struct.Struct("<BB2xII2xHI")
+SNAPSHOT = [b""]
 CHUNK = 8192
 
 
@@ -73,12 +161,278 @@ def access_units(data, h265):
     return aus
 
 
-class Client(threading.Thread):
-    def __init__(self, sock, args, aus, h265):
-        super().__init__(daemon=True)
-        self.s, self.args, self.aus, self.h265 = sock, args, aus, h265
-        self.session, self.streaming = 0x1234ABCD, False
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from fake_audio import load as load_audio  # noqa: E402
+from fake_audio import Speaker  # noqa: E402
+
+SPEAKER = [None]                # the one Speaker
+TALKER = [None]                 # the Client that has it
+TALK_LOCK = threading.Lock()
+
+AUDIO_CODES = {"pcma": 14, "pcmu": 10, "aac": 26, "opus": 0x30}
+RATE_CODES = {8000: 2, 11025: 3, 16000: 4, 22050: 6, 32000: 7, 44100: 8, 48000: 9}
+
+
+def adts(asc, au):
+    """A raw AAC access unit back into an ADTS frame."""
+    aot, fi, ch = asc[0] >> 3, (asc[0] & 7) << 1 | asc[1] >> 7, (asc[1] >> 3) & 15
+    n = len(au) + 7
+    return bytes([0xFF, 0xF1, (aot - 1) << 6 | fi << 2 | ch >> 2, (ch & 3) << 6 | n >> 11,
+                  (n >> 3) & 0xFF, (n & 7) << 5 | 0x1F, 0xFC]) + au
+
+
+class Audio:
+    """The audio frames due by now, one 0x1FA frame each."""
+    def __init__(self, args):
+        here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
+        self.frames, self.samples, self.rate, _, self.asc = load_audio(
+            args.audio, args.audio_rate, os.path.join(here, "tone_16k.aac"), os.path.join(here, "tone_48k.opus"))
+        self.code = args.audio_code if args.audio_code >= 0 else AUDIO_CODES[args.audio]
+        self.rate_code = RATE_CODES.get(self.rate, 2)
+        self.aac = args.audio == "aac"
+        self.t0, self.done, self.i = None, 0, 0
+
+    def due(self):
+        now = time.monotonic()
+        if self.t0 is None:
+            self.t0 = now
+        out = []
+        while self.t0 + self.done / self.rate <= now:
+            k = self.i % len(self.frames)
+            body = adts(self.asc, self.frames[k]) if self.aac else self.frames[k]
+            out.append(struct.pack(">I", 0x1FA) + struct.pack("<BBH", self.code, self.rate_code, len(body)) + body)
+            self.done += self.samples[k]
+            self.i += 1
+        return out
+
+
+class Head:
+    """A PTZ head: where it points, what moves it, its presets."""
+    DIRS = {"DirectionUp": (0, 1), "DirectionDown": (0, -1), "DirectionLeft": (-1, 0),
+            "DirectionRight": (1, 0), "DirectionLeftUp": (-1, 1), "DirectionLeftDown": (-1, -1),
+            "DirectionRightUp": (1, 1), "DirectionRightDown": (1, -1)}
+
+    def __init__(self, log):
         self.lock = threading.Lock()
+        self.pan, self.tilt, self.zoom = 0.0, 0.0, 1.0
+        self.moving, self.step, self.since = None, 0, 0.0
+        self.presets = {}
+        self.log = log
+
+    def _settle(self, now):
+        if self.moving:
+            dt = now - self.since
+            if self.moving in self.DIRS:
+                dx, dy = self.DIRS[self.moving]
+                self.pan = max(-180.0, min(180.0, self.pan + dx * 4.0 * self.step * dt))
+                self.tilt = max(-90.0, min(90.0, self.tilt + dy * 4.0 * self.step * dt))
+            elif self.moving in ("ZoomTile", "ZoomWide"):
+                self.zoom = max(1.0, min(30.0, self.zoom + (0.5 if self.moving == "ZoomTile" else -0.5) * dt))
+        self.since = now
+
+    def command(self, peer, req):
+        op = req.get("OPPTZControl", {})
+        cmd, par = op.get("Command"), op.get("Parameter", {})
+        preset, step, tour = par.get("Preset"), par.get("Step"), par.get("Tour")
+        now = time.time()
+        with self.lock:
+            self._settle(now)
+            if cmd in self.DIRS or cmd in ("ZoomTile", "ZoomWide", "FocusNear", "FocusFar", "IrisLarge",
+                                           "IrisSmall"):
+                if preset == -1:
+                    if self.moving == cmd:
+                        self.moving = None
+                else:
+                    self.moving, self.step = cmd, step if isinstance(step, int) and 1 <= step <= 8 else 1
+            elif cmd == "SetPreset":
+                self.presets[preset] = (self.pan, self.tilt, self.zoom)
+            elif cmd == "GotoPreset" and preset in self.presets:
+                self.moving = None
+                self.pan, self.tilt, self.zoom = self.presets[preset]
+            elif cmd == "ClearPreset":
+                self.presets.pop(preset, None)
+            line = {"t": round(now, 3), "peer": peer, "cmd": cmd, "channel": par.get("Channel"), "preset": preset,
+                    "step": step, "tour": tour, "pan": round(self.pan, 1), "tilt": round(self.tilt, 1),
+                    "zoom": round(self.zoom, 2), "moving": self.moving}
+        if self.log:
+            with open(self.log, "a") as f:
+                f.write(json.dumps(line) + "\n")
+        print("netip_server: ptz %s" % json.dumps(line), flush=True)
+def xm_rule(enable=False, rtype=0):
+    return {"Enable": enable, "RuleType": rtype,
+            "RuleLine": {"AlarmDirect": 0, "Pts": {"StartX": 0, "StartY": 0, "StopX": 0, "StopY": 0}},
+            "RuleRegion": {"AlarmDirect": 0, "PtsNum": 0, "Pts": [{"X": 0, "Y": 0} for _ in range(4)]}}
+
+
+class Detect:
+    """XM's Detect configuration of a one-channel camera."""
+
+    def __init__(self, kind, log, stubborn):
+        self.lock = threading.Lock()
+        self.kind, self.log, self.stubborn = kind, log, stubborn
+        handler = {"AlarmOutEnable": False, "RecordEnable": True, "RecordLatch": 30, "SnapEnable": False,
+                   "MessageEnable": True, "TimeSection": [["1 00:00:00-24:00:00"] + ["0 00:00:00-24:00:00"] * 5] * 7}
+        line = xm_rule(True, 0)
+        line["RuleLine"] = {"AlarmDirect": 0, "Pts": {"StartX": 1024, "StartY": 6144, "StopX": 7168, "StopY": 6144}}
+        self.cfg = {
+            "Detect.MotionDetect": [{"Enable": True, "Level": 3, "Region": ["0x003FFFFF"] * 18,
+                                     "EventHandler": handler}],
+            "Detect.HumanDetection": [{"Enable": True, "Sensitivity": 2, "ShowRule": 1, "ShowTrack": 1,
+                                       "ObjectType": 0, "PedRule": [line, xm_rule(), xm_rule(), xm_rule()]}],
+            "Detect.FaceDetection": [{"Enable": False, "Sensitivity": 2}],
+            "Detect.CarShapeDetection": [{"Enable": False}],
+        }
+        self.sysfn = {"AlarmFunction": {"MotionDetect": True, "BlindDetect": True, "LossDetect": True,
+                                        "HumanDection": True, "PEAInHumanPed": True, "NetAlarm": True}}
+
+    def has(self, name):
+        if self.kind == "none":
+            return False
+        return name == "Detect.MotionDetect" or self.kind == "xm"
+
+    def get(self, name):
+        with self.lock:
+            if name == "SystemFunction":
+                fn = json.loads(json.dumps(self.sysfn))
+                if self.kind != "xm":
+                    fn["AlarmFunction"].pop("HumanDection")
+                    fn["AlarmFunction"].pop("PEAInHumanPed")
+                return 100, fn
+            if name in self.cfg and self.has(name):
+                return 100, json.loads(json.dumps(self.cfg[name]))
+            return 607, None
+
+    def set(self, peer, name, value):
+        with self.lock:
+            if name not in self.cfg or not self.has(name) or not isinstance(value, list):
+                return 607
+            if self.log:
+                with open(self.log, "a") as f:
+                    f.write(json.dumps({"t": round(time.time(), 3), "peer": peer, "name": name, "value": value}) + "\n")
+            print("netip_server: ConfigSet %s" % name, flush=True)
+            if not self.stubborn:
+                self.cfg[name] = value
+            return 100
+
+
+DETECT = [None]
+CLIENTS = set()
+CLIENTS_LOCK = threading.Lock()
+DROPPED = [False]
+
+
+def alarm_body(session, event, status, channel):
+    info = {"Channel": channel, "Event": event,
+            "StartTime": time.strftime("%Y-%m-%d %H:%M:%S")}
+    if status != "-":
+        info["Status"] = status
+    return {"AlarmInfo": info, "Name": "AlarmInfo", "SessionID": "0x%08X" % session}
+
+
+AI_KINDS = {"plate": "CarPlate", "human": "HumanDetection", "face": "Face", "odd": "HumanDetection"}
+AI_PICS = {}
+
+
+def ai_pics():
+    if not AI_PICS:
+        d = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
+        for k, f in (("car", "ai_car_640x360.jpg"), ("plate", "ai_plate_200x60.jpg"),
+                     ("person", "ai_person_640x360.jpg"), ("person_t", "ai_person_90x200.jpg")):
+            AI_PICS[k] = open(os.path.join(d, f), "rb").read()
+    return AI_PICS
+
+
+def ai_json(kind, opts, pic):
+    """The JSON of one push: XM's old or new schema for a plate, or both."""
+    now = time.strftime("%Y-%m-%d %H:%M:%S")
+    o = {"EnterOrLeave": 0, "PictureType": "jpg", "Time": now, "TCPTime": time.strftime("%Y%m%d%H%M%S")}
+    if kind == "plate":
+        text = opts.get("text", "A123BC")
+        o.update({"FaceDetectType": "VehicleDetection", "VehicleID": opts.get("obj", "track-0001")})
+        schema = opts.get("schema", "both")
+        if schema in ("old", "both"):
+            o.update({"CarPlate": text, "CarPlateColor": int(opts.get("color", 0)),
+                      "CarPlateAccuracy": float(opts.get("conf", 95)), "CarPlateX": 270, "CarPlateY": 255,
+                      "CarPlateWidth": 100, "CarPlateHeight": 30})
+        if schema in ("new", "both"):
+            o.update({"PlateCode": text, "PlateType": 1,
+                      "PlateRect": {"TopY": 255, "LeftX": 270, "Width": 100, "Height": 30}})
+    elif kind == "human":
+        o.update({"FaceDetectType": "HumanDetection", "ObjectID": opts.get("obj", "person-1"),
+                  "Rect": {"LeftX": 285, "TopY": 110, "Width": 70, "Height": 190}})
+    elif kind == "face":
+        o.update({"FaceDetectType": "FaceDetection", "ObjectID": opts.get("obj", "face-1")})
+    else:
+        o.update({"FaceDetectType": "SmokeDetection", "ObjectID": opts.get("obj", "odd-1")})
+    if opts.get("said") == "1":
+        o["ImgType"] = 1 if pic == "full" else 2
+    return {"Name": "OPIntelAnalysePushImg", "OPIntelAnalysePushImg": o}
+
+
+def ai_record(jpeg, doc):
+    js = json.dumps(doc).encode() + b"\x00"
+    return struct.pack("<IIII16x", len(jpeg), 0, len(js), 0) + jpeg + b"\x00" * 16 + js
+
+
+class Client(threading.Thread):
+    def __init__(self, sock, args, aus, h265, head=None, sub=None):
+        super().__init__(daemon=True)
+        self.s, self.args, self.aus, self.h265, self.head = sock, args, aus, h265, head
+        self.sub = sub                  # (aus, h265) of --sub-file
+        self.fps = args.fps
+        self.session, self.streaming = 0x1234ABCD, False
+        self.alarms = False
+        self.ai = set()                 # IntelTypes subscribed to
+        self.lock = threading.Lock()
+
+    def alarm(self, event, status, channel=0):
+        if not self.alarms:
+            return
+        try:
+            self.send(1504, alarm_body(self.session, event, status, channel))
+            print("netip_server: alarm %s %s ch%d sent" % (event, status, channel), flush=True)
+        except OSError:
+            pass
+
+    def ai_push(self, kind, opts):
+        """One detection's pictures, as --ai-ctl asked."""
+        if AI_KINDS.get(kind) not in self.ai:
+            return
+        pics = ai_pics()
+        full, target = (pics["car"], pics["plate"]) if kind == "plate" else (pics["person"], pics["person_t"])
+        msgid, split = self.args.ai_msgid, self.args.ai_split
+        try:
+            for pic in opts.get("order", "full,target").split(","):
+                rec = ai_record(full if pic == "full" else target, ai_json(kind, opts, pic))
+                parts = [rec[i:i + split] for i in range(0, len(rec), split)] if split else [rec]
+                with self.lock:
+                    for part in parts:
+                        self.s.sendall(HDR.pack(0xFF, 1, self.session, 0, msgid, len(part)) + part)
+                print("netip_server: AI push %s %s (%d bytes, %d messages)" % (kind, pic, len(rec), len(parts)),
+                      flush=True)
+        except OSError:
+            pass
+
+    def alarm_script(self):
+        t0 = time.monotonic()
+        for step in self.args.alarm_script.split(","):
+            parts = step.strip().split(":")
+            if len(parts) < 3:
+                continue
+            at, event, status = float(parts[0]), parts[1], parts[2]
+            channel = int(parts[3]) if len(parts) > 3 else 0
+            time.sleep(max(0.0, t0 + at - time.monotonic()))
+            if not self.alarms:
+                return
+            self.alarm(event, status, channel)
+
+    def drop_later(self):
+        time.sleep(self.args.drop_after)
+        print("netip_server: dropping the connection", flush=True)
+        try:
+            self.s.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
 
     def send(self, msgid, body, raw=False):
         if not raw:
@@ -95,8 +449,31 @@ class Client(threading.Thread):
             buf += part
         return buf
 
+    def snapshot(self, req):
+        ch = (req.get("OPSNAP") or {}).get("Channel", 0)
+        mode = self.args.snap_mode
+        print("netip_server: snapshot of channel %s (%s)" % (ch, mode), flush=True)
+        if mode == "silent":
+            return
+        if mode == "refuse":
+            self.send(1561, {"Name": "OPSNAP", "Ret": 103, "SessionID": "0x%08X" % self.session})
+            return
+        jpeg = SNAPSHOT[0]
+        if mode == "one":
+            self.send(1561, jpeg, raw=True)
+            return
+        if mode == "framed":
+            w, h = self.args.width // 8, self.args.height // 8
+            jpeg = struct.pack(">I", 0x1FE) + struct.pack("<BBBBII", 0, 1, w & 255, h & 255, 0, len(jpeg)) + jpeg
+        parts = [jpeg[i:i + CHUNK] for i in range(0, len(jpeg), CHUNK)]
+        with self.lock:
+            for i, part in enumerate(parts):
+                total = len(parts) if mode == "split" else 0
+                hdr = struct.pack("<BB2xIIBBHI", 0xFF, 1, self.session, 0, total, i if total else 0, 1561, len(part))
+                self.s.sendall(hdr + part)
+
     def stream(self):
-        fps = self.args.fps
+        fps = self.fps
         w, h = self.args.width // 8, self.args.height // 8
         codec = (3 if self.h265 else 2) | (w >> 8 & 3) << 4 | (h >> 8 & 3) << 6
         if self.args.stall:
@@ -107,10 +484,13 @@ class Client(threading.Thread):
             return
         t_next = time.monotonic()
         sent = 0
+        audio = Audio(self.args) if self.args.audio else None
         while self.streaming:
             for key, au in self.aus:
                 if not self.streaming:
                     return
+                for frame in audio.due() if audio else ():
+                    self.send(1412, frame, raw=True)
                 if self.args.video_frames and sent >= self.args.video_frames:
                     audio = struct.pack(">I", 0x1FA) + struct.pack("<BBH", 0xE, 2, 320) + b"\xd5" * 320
                     self.send(1412, audio, raw=True)
@@ -127,12 +507,64 @@ class Client(threading.Thread):
                 t_next += 1.0 / fps
                 time.sleep(max(0.0, t_next - time.monotonic()))
 
+    def talk(self, msgid, req, body):
+        """OPTalk (1434, 1430) and its audio (1432); 1 when handled."""
+        sid = "0x%08X" % self.session
+        if msgid == 1432:
+            if TALKER[0] is self and len(body) >= 8 and body[:4] == b"\x00\x00\x01\xfa":
+                n = struct.unpack("<H", body[6:8])[0]
+                SPEAKER[0].audio(body[4], body[8:8 + n])
+            return 1
+        if msgid not in (1430, 1434):
+            return 0
+        action = (req.get("OPTalk") or {}).get("Action", "")
+        if self.args.no_talk:
+            self.send(msgid + 1, {"Name": "OPTalk", "Ret": 607, "SessionID": sid})
+            return 1
+        with TALK_LOCK:
+            if action in ("Claim", "Start"):
+                if TALKER[0] not in (None, self):
+                    ret = 503
+                else:
+                    ret = 100
+                    if TALKER[0] is None:
+                        TALKER[0] = self
+                        SPEAKER[0].start("%s:%d" % self.s.getpeername(), action)
+            elif action == "Stop":
+                ret = 100 if TALKER[0] is self else 504
+                if TALKER[0] is self:
+                    TALKER[0] = None
+                    SPEAKER[0].stop()
+            else:
+                ret = 103
+        print("netip_server: OPTalk %s -> %d" % (action, ret), flush=True)
+        self.send(msgid + 1, {"Name": "OPTalk", "Ret": ret, "SessionID": sid})
+        return 1
+
+    def ability(self, req):
+        name = req.get("Name", "")
+        sid = "0x%08X" % self.session
+        if name == "SystemFunction":
+            _, fn = DETECT[0].get(name)                 # the detection's abilities, and talk's
+            fn.setdefault("PreviewFunction", {}).update({"Talk": not self.args.no_talk, "Tour": True})
+            self.send(1361, {"Name": name, "Ret": 100, "SessionID": sid, "SystemFunction": fn})
+        elif name == "TalkAudioFormat":
+            enc = "G711_ULAW" if self.args.talk_codec == "ulaw" else "G711_ALAW"
+            self.send(1361, {"Name": name, "Ret": 100, "SessionID": sid, "TalkAudioFormat": {"TalkAudio": [
+                {"BitRate": 64, "EncodeType": enc, "SampleBit": 8, "SampleRate": 8000}]}})
+        else:
+            self.send(1361, {"Name": name, "Ret": 607, "SessionID": sid})
+
     def run(self):
         try:
             while True:
                 head, ver, sess, seq, msgid, length = HDR.unpack(self.recv_exact(20))
                 body = self.recv_exact(length)
+                if msgid == 1432 and self.talk(msgid, {}, body):
+                    continue
                 req = json.loads(body.rstrip(b"\x00\x0a") or b"{}")
+                if self.talk(msgid, req, body):
+                    continue
                 if msgid == 1000 and self.args.chatty:
                     while True:
                         self.send(1007, {"Ret": 100, "Name": "KeepAlive"})
@@ -151,15 +583,107 @@ class Client(threading.Thread):
                     self.send(1049, {"Name": "ChannelTitle", "ChannelTitle": titles, "Ret": 100,
                                      "SessionID": "0x%08X" % self.session})
                 elif msgid == 1413:
+                    claim = (req.get("OPMonitor") or {}).get("Parameter") or {}
+                    if self.sub and str(claim.get("StreamType", "")).lower().startswith("extra"):
+                        self.aus, self.h265 = self.sub
+                        self.fps = self.args.sub_fps
                     self.send(1414, {"Ret": 100, "SessionID": "0x%08X" % self.session})
+                elif msgid == 1400:
+                    if self.args.no_ptz:
+                        self.send(1401, {"Ret": 607, "SessionID": "0x%08X" % self.session})
+                    else:
+                        self.head.command("%s:%d" % self.s.getpeername(), req)
+                        self.send(1401, {"Ret": 100, "SessionID": "0x%08X" % self.session})
                 elif msgid == 1410 and not self.streaming:
                     self.streaming = True
                     threading.Thread(target=self.stream, daemon=True).start()
+                elif msgid == 1560:
+                    self.snapshot(req)
+                elif msgid == 1360 and req.get("Name") in ("SystemFunction", "TalkAudioFormat"):
+                    self.ability(req)
+                elif msgid == 1042 and req.get("Name", "").startswith("Detect."):
+                    name = req.get("Name")
+                    ret, value = DETECT[0].get(name)
+                    ans = {"Name": name, "Ret": ret, "SessionID": "0x%08X" % self.session}
+                    if value is not None:
+                        ans[name] = value
+                    self.send(msgid + 1, ans)
+                elif msgid == 1040 and req.get("Name", "").startswith("Detect."):
+                    name = req.get("Name")
+                    ret = DETECT[0].set("%s:%d" % self.s.getpeername(), name, req.get(name))
+                    self.send(1041, {"Name": name, "Ret": ret, "SessionID": "0x%08X" % self.session})
+                elif msgid == 2060:
+                    sub = req.get("OPIntelAnalysePushImg") or {}
+                    intel, opr = sub.get("IntelType", ""), sub.get("Opr", "")
+                    if not self.args.ai:
+                        continue                # a camera without it: no answer, as old firmwares
+                    ok = self.args.ai == "all" or intel in self.args.ai.split(",")
+                    print("netip_server: AI subscription %s %s mask %s -> %s" % (
+                        intel, opr, sub.get("ImgTypeMsk"), 100 if ok else 607), flush=True)
+                    self.send(2061, {"Name": "OPIntelAnalysePushImg", "Ret": 100 if ok else 607,
+                                     "SessionID": "0x%08X" % self.session})
+                    if ok and opr == "Start":
+                        self.ai.add(intel)
+                        with CLIENTS_LOCK:
+                            CLIENTS.add(self)
+                    elif opr == "Stop":
+                        self.ai.discard(intel)
+                elif msgid == 1500:
+                    print("netip_server: alarm subscription", flush=True)
+                    if self.args.alarm_refuse:
+                        self.send(1501, {"Name": "", "Ret": 103, "SessionID": "0x%08X" % self.session})
+                        continue
+                    self.send(1501, {"Name": "", "Ret": 100, "SessionID": "0x%08X" % self.session})
+                    self.alarms = True
+                    with CLIENTS_LOCK:
+                        CLIENTS.add(self)
+                    if self.args.alarm_script:
+                        threading.Thread(target=self.alarm_script, daemon=True).start()
+                    if self.args.drop_after and not DROPPED[0]:
+                        DROPPED[0] = True
+                        threading.Thread(target=self.drop_later, daemon=True).start()
         except (ConnectionError, OSError, ValueError):
             pass
         finally:
+            with TALK_LOCK:
+                if TALKER[0] is self:
+                    TALKER[0] = None
+                    SPEAKER[0].stop("hung up")
             self.streaming = False
+            self.alarms = False
+            with CLIENTS_LOCK:
+                CLIENTS.discard(self)
             self.s.close()
+
+
+def alarm_ctl(port):
+    """Each datagram "Event Status [Channel]" to every subscribed client."""
+    u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    u.bind(("127.0.0.1", port))
+    while True:
+        words = u.recv(256).decode(errors="replace").split()
+        if len(words) < 2:
+            continue
+        channel = int(words[2]) if len(words) > 2 else 0
+        with CLIENTS_LOCK:
+            targets = list(CLIENTS)
+        for c in targets:
+            c.alarm(words[0], words[1], channel)
+
+
+def ai_ctl(port):
+    """Each datagram "KIND key=value ..." pushed to the clients that asked for KIND."""
+    u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    u.bind(("127.0.0.1", port))
+    while True:
+        words = u.recv(512).decode(errors="replace").split()
+        if not words:
+            continue
+        opts = dict(w.split("=", 1) for w in words[1:] if "=" in w)
+        with CLIENTS_LOCK:
+            targets = list(CLIENTS)
+        for c in targets:
+            c.ai_push(words[0], opts)
 
 
 def main():
@@ -177,19 +701,56 @@ def main():
     ap.add_argument("--title", default="")
     ap.add_argument("--title-objects", action="store_true")
     ap.add_argument("--no-title", action="store_true")
+    ap.add_argument("--ptz-log", help="append each PTZ command (JSON lines)")
+    ap.add_argument("--no-ptz", action="store_true", help="answer PTZ with Ret 607")
+    ap.add_argument("--alarm-script", default="")
+    ap.add_argument("--alarm-ctl", type=int, default=0)
+    ap.add_argument("--alarm-refuse", action="store_true")
+    ap.add_argument("--drop-after", type=float, default=0)
+    ap.add_argument("--audio", default="", choices=["", "pcma", "pcmu", "aac", "opus"])
+    ap.add_argument("--audio-rate", type=int, default=8000)
+    ap.add_argument("--audio-code", type=int, default=-1)
+    ap.add_argument("--talk-wav", default="")
+    ap.add_argument("--talk-log", default="")
+    ap.add_argument("--talk-codec", default="alaw", choices=["alaw", "ulaw"])
+    ap.add_argument("--no-talk", action="store_true")
+    ap.add_argument("--snapshot", default="")
+    ap.add_argument("--snap-mode", default="one", choices=["one", "split", "framed", "refuse", "silent"])
+    ap.add_argument("--sub-file", default="")
+    ap.add_argument("--sub-fps", type=int, default=25)
+    ap.add_argument("--detect", default="xm", choices=["xm", "motion", "none"])
+    ap.add_argument("--detect-log", default="")
+    ap.add_argument("--detect-stubborn", action="store_true")
+    ap.add_argument("--ai", default="", help="IntelTypes accepted (comma-separated, or all)")
+    ap.add_argument("--ai-ctl", type=int, default=0)
+    ap.add_argument("--ai-msgid", type=int, default=2062)
+    ap.add_argument("--ai-split", type=int, default=0)
     args = ap.parse_args()
+    SPEAKER[0] = Speaker(args.talk_wav, args.talk_log)
+    DETECT[0] = Detect(args.detect, args.detect_log, args.detect_stubborn)
+    snap = args.snapshot or os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "snapshot_640x360.jpg")
+    SNAPSHOT[0] = open(snap, "rb").read()
     h265 = args.file.endswith((".h265", ".hevc", ".265"))
     aus = access_units(open(args.file, "rb").read(), h265)
     if not aus:
         sys.exit("no frames in " + args.file)
+    sub = None
+    if args.sub_file:
+        sub_h265 = args.sub_file.endswith((".h265", ".hevc", ".265"))
+        sub = (access_units(open(args.sub_file, "rb").read(), sub_h265), sub_h265)
     srv = socket.socket()
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     srv.bind(("0.0.0.0", args.port))
     srv.listen(8)
+    if args.alarm_ctl:
+        threading.Thread(target=alarm_ctl, args=(args.alarm_ctl,), daemon=True).start()
+    if args.ai_ctl:
+        threading.Thread(target=ai_ctl, args=(args.ai_ctl,), daemon=True).start()
     print("netip_server: %d frames on :%d" % (len(aus), args.port), flush=True)
+    head = Head(args.ptz_log)
     while True:
         c, _ = srv.accept()
-        Client(c, args, aus, h265).start()
+        Client(c, args, aus, h265, head, sub).start()
 
 
 if __name__ == "__main__":

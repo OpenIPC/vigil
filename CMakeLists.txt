@@ -80,32 +80,76 @@ endif()
 
 # ---- core: hardware-agnostic, builds and tests on any host ------------------
 add_library(vigil_core STATIC
+  src/core/ai_events.c
+  src/core/ai_img.c
+  src/core/ai_push.c
+  src/core/alarm.c
+  src/core/alarm_src.c
+  src/core/alarm_feed.c
   src/core/aspect.c
+  src/core/cam_events.c
   src/core/au_norm.c
+  src/core/audio_dec.c
+  src/core/audio_enc.c
+  src/core/audio_fmt.c
+  src/core/audio_out.c
+  src/core/bak_jobs.c
+  src/core/bak_rec.c
   src/core/channel.c
   src/core/config.c
   src/core/config_schema.c
+  src/core/detect.c
+  src/core/detect_netip.c
+  src/core/detect_onvif.c
   src/core/disc_ops.c
   src/core/disc_proto.c
   src/core/discovery.c
   src/core/events.c
   src/core/gop_cache.c
+  src/core/link_stats.c
+  src/core/logbook.c
+  src/core/logs.c
   src/core/md5.c
+  src/core/mp4.c
   src/core/net.c
+  src/core/netip_ctl.c
   src/core/netip_proto.c
   src/core/overscan.c
   src/core/picture.c
+  src/core/plate.c
+  src/core/plate_majestic.c
+  src/core/plate_onvif.c
+  src/core/onvif_events.c
+  src/core/ptz.c
+  src/core/ptz_netip.c
+  src/core/ptz_onvif.c
   src/core/onvif_proto.c
   src/core/qos.c
   src/core/schema.c
   src/core/schema_yaml.c
   src/core/secret.c
   src/core/sha1.c
+  src/core/rec_fmt.c
   src/core/rec_place.c
+  src/core/rec_pool.c
+  src/core/rec_read.c
+  src/core/playback.c
+  src/core/rec_pre.c
   src/core/rec_sched.c
+  src/core/resample.c
+  src/core/rec_store.c
   src/core/seg_writer.c
+  src/core/snap_cam.c
+  src/core/snap_store.c
   src/core/stream_tap.c
+  src/core/talk.c
+  src/core/talk_netip.c
+  src/core/talk_rtsp.c
+  src/core/tar.c
+  src/core/vg_random.c
   src/core/sps.c
+  src/core/source/av_sync.c
+  src/core/source/rtp_audio.c
   src/core/source/rtp_depay.c
   src/core/source/rtsp_client.c
   src/core/source/source.c
@@ -115,20 +159,60 @@ add_library(vigil_core STATIC
 target_include_directories(vigil_core PUBLIC src/core src/core/source src/hal)
 target_link_libraries(vigil_core PUBLIC cjson vigil_yaml vigil_mbedcrypto Threads::Threads m)
 
+# The cameras' sound on the HDMI output: G.711 always; AAC with faad2
+# (GPL-2.0-or-later, as vigil's GPL-3.0-or-later allows) and Opus with
+# libopus (BSD) when they are found, each optional (src/core/audio_dec.h).
+# fdk-aac is not used: its licence is not GPL-compatible.
+option(VIGIL_AAC "Decode AAC (faad2) for the HDMI output, when found" ON)
+option(VIGIL_OPUS "Decode Opus (libopus) for the HDMI output, when found" ON)
+if(VIGIL_AAC)
+  find_path(FAAD2_INCLUDE_DIR neaacdec.h)
+  find_library(FAAD2_LIBRARY NAMES faad)
+  if(FAAD2_INCLUDE_DIR AND FAAD2_LIBRARY)
+    target_include_directories(vigil_core PRIVATE ${FAAD2_INCLUDE_DIR})
+    target_link_libraries(vigil_core PUBLIC ${FAAD2_LIBRARY})
+    target_compile_definitions(vigil_core PRIVATE VIGIL_HAVE_FAAD2)
+    message(STATUS "AAC decoding: faad2 ${FAAD2_LIBRARY}")
+  else()
+    message(STATUS "AAC decoding: off (no faad2: neaacdec.h, libfaad)")
+  endif()
+endif()
+if(VIGIL_OPUS)
+  find_path(OPUS_INCLUDE_DIR opus/opus.h)
+  find_library(OPUS_LIBRARY NAMES opus)
+  if(OPUS_INCLUDE_DIR AND OPUS_LIBRARY)
+    target_include_directories(vigil_core PRIVATE ${OPUS_INCLUDE_DIR})
+    target_link_libraries(vigil_core PUBLIC ${OPUS_LIBRARY})
+    target_compile_definitions(vigil_core PRIVATE VIGIL_HAVE_OPUS)
+    message(STATUS "Opus decoding: libopus ${OPUS_LIBRARY}")
+  else()
+    message(STATUS "Opus decoding: off (no libopus: opus/opus.h, libopus)")
+  endif()
+endif()
+
 # ---- sys: looking after the system vigild runs on (src/sys, Linux) ------------
 # Network, time, host name, disks, network storage, mail: OS work the
 # management pages do, kept out of the POSIX-only core. Every file and
 # command goes through src/sys/sys.h, so the tests run it on a fake root.
 add_library(vigil_sys STATIC
   src/sys/mgmt.c
+  src/sys/mgmt_alias.c
+  src/sys/mgmt_backup.c
+  src/sys/mgmt_fw.c
+  src/sys/mgmt_p2p.c
   src/sys/sys.c
   src/sys/sys_ata.c
+  src/sys/sys_gpio.c
   src/sys/sys_net.c
+  src/sys/sys_alias.c
   src/sys/sys_curl.c
   src/sys/sys_disk.c
+  src/sys/sys_fwup.c
+  src/sys/sys_log.c
   src/sys/sys_nas.c
   src/sys/sys_scan.c
   src/sys/sys_smart.c
+  src/sys/sys_stat.c
   src/sys/sys_time.c)
 target_include_directories(vigil_sys PUBLIC src/sys)
 target_link_libraries(vigil_sys PUBLIC vigil_core)
@@ -143,12 +227,13 @@ add_library(vigil_platform OBJECT ${VIGIL_PLATFORM_SOURCES})
 target_include_directories(vigil_platform PRIVATE src/core src/core/source src/hal ${VIGIL_PLATFORM_INCLUDES})
 target_compile_definitions(vigil_platform PRIVATE ${VIGIL_PLATFORM_DEFS})
 
-set(VIGILD_SOURCES src/app/main.c src/app/frontend_common.c)
+set(VIGILD_SOURCES src/app/main.c src/app/frontend_common.c src/app/buzzer.c src/app/snapshot.c src/app/jpeg_enc.c
+    src/app/talk_local.c)
 # The UI (src/ui: LVGL and hal_ui.h only) as a library: vigild links it on
 # platforms with a display, the host build for its screenshot tests.
-set(VIGIL_UI_SOURCES src/ui/ui_app.c src/ui/ui_channels.c src/ui/icons.c src/ui/ui_cursor.c src/ui/ui_form.c src/ui/ui_i18n.c src/ui/ui_settings.c src/ui/ui_set_network.c src/ui/ui_set_storage.c src/ui/ui_set_maint.c
-    src/ui/ui_set_system.c src/ui/ui_set_account.c src/ui/ui_set_display.c
-    src/ui/ui_layout.c src/ui/ui_live.c src/ui/ui_menu.c src/ui/ui_osk.c src/ui/ui_session.c src/ui/ui_system.c src/ui/ui_theme.c)
+set(VIGIL_UI_SOURCES src/ui/ui_app.c src/ui/ui_notes.c src/ui/ui_backup.c src/ui/ui_cam_url.c src/ui/ui_channels.c src/ui/icons.c src/ui/ui_cursor.c src/ui/ui_form.c src/ui/ui_i18n.c src/ui/ui_settings.c src/ui/ui_set_network.c src/ui/ui_set_p2p.c src/ui/ui_set_storage.c src/ui/ui_set_maint.c src/ui/ui_set_fwup.c
+    src/ui/ui_set_system.c src/ui/ui_set_account.c src/ui/ui_set_display.c src/ui/ui_set_backup.c
+    src/ui/ui_layout.c src/ui/ui_live.c src/ui/ui_zoom.c src/ui/ui_logs.c src/ui/ui_menu.c src/ui/ui_osk.c src/ui/ui_play.c src/ui/ui_scale.c src/ui/ui_calendar.c src/ui/ui_ptz.c src/ui/ui_session.c src/ui/ui_status.c src/ui/ui_system.c src/ui/ui_theme.c src/ui/ui_week.c src/ui/ui_alarm.c src/ui/ui_ai.c)
 if(VIGIL_HAS_UI OR (BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING))
   include(cmake/lvgl.cmake)
   add_library(vigil_ui STATIC ${VIGIL_UI_SOURCES})
@@ -157,12 +242,14 @@ if(VIGIL_HAS_UI OR (BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING))
 endif()
 # The zero channel (src/app/kvm.c): its pixel loops and JPEG encoder are
 # the only hot code vigild runs on the CPU, so they are built for speed.
-set(VIGIL_KVM_SOURCES src/app/kvm.c src/app/kvm_enc.c src/app/kvm_input.c src/app/jpeg_enc.c)
+# jpeg_enc.c is in every vigild (snapshots), with the UI or without.
+set(VIGIL_KVM_SOURCES src/app/kvm.c src/app/kvm_enc.c src/app/kvm_input.c)
 set_source_files_properties(src/app/kvm.c src/app/kvm_enc.c src/app/jpeg_enc.c
                             ${CMAKE_SOURCE_DIR}/src/app/kvm.c ${CMAKE_SOURCE_DIR}/src/app/kvm_enc.c
                             ${CMAKE_SOURCE_DIR}/src/app/jpeg_enc.c PROPERTIES COMPILE_OPTIONS "-O2")
 if(VIGIL_HAS_UI)
-  list(APPEND VIGILD_SOURCES src/app/frontend_ui.c src/app/ui_bridge.c src/app/ui_mgmt.c
+  list(APPEND VIGILD_SOURCES src/app/frontend_ui.c src/app/ui_bridge.c src/app/ui_logs_bridge.c src/app/ui_mgmt.c src/app/ui_bak.c
+       src/app/ui_play_bridge.c src/app/ui_ai_bridge.c src/app/ui_status_bridge.c src/app/jpeg_dec.c src/app/link_ping.c src/app/cam_preview.c
        src/app/input_evdev.c ${VIGIL_KVM_SOURCES})
   target_link_libraries(vigil_platform PRIVATE lvgl)
 else()

@@ -132,13 +132,49 @@ for 2592x1944: the decoder gives 328x248 at least) the picture is cut, not
 squeezed: give such cameras a sub-stream. The SDK's decoder sample uses DIVP
 behind the decoder there.
 
+### Digital zoom
+
+The UI's digital zoom ([ui.md](../ui.md#digital-zoom)) reaches the
+display as `hal_display_set_zoom`: a rectangle of the tile in 1/65536ths
+of its width and height, kept per channel as it is and turned into
+pixels at every placement of the port (`port_place`, through
+`sstar_port` in `sstar_geom.c`), so it follows a new tile, fill, a new
+output mode or margins, and a new decoder (the sub-stream for the main
+one full screen, a new picture size) without the UI saying it again:
+
+- The window and the part of the picture at 1x are worked out as before
+  (fit's window, fill's crop of the decoder's output, never larger than
+  the window); `aspect_zoom` then takes the zoomed part of the tile: the
+  part of the picture it covers becomes the zoom-in window, and the
+  window is the tile, or less of it where the zoomed part reaches into
+  fit's bars. Every edge even, inside the decoder's picture, and the part
+  cut again to no larger than the window (mi_disp only enlarges).
+- x even is enough for mi_disp (open_mhal's crop check), as in fill; the
+  low four bits of x go to the MOP's ADDR16 field. The stock qemu-bench
+  MOP model ignored that field, and a crop whose x was not a multiple of
+  16 showed shifted by up to 15 source pixels: a zoom needs the changed
+  model, as fill did.
+- The decoder outputs the picture up to as many times larger than the
+  window as the zoom, rounded down to 2, 4 or 8 (`sstar_out_size`, still
+  no larger than the picture): the part shown at 2x is then the decoder's
+  own pixels at about 1:1, not the window's picture enlarged twice. The
+  rounding keeps the part no larger than the window (which the display
+  could not shrink), and keeps the decoders made again few: a larger
+  output is a new decoder from the next keyframe, as for a larger tile
+  (the old picture enlarged meanwhile), a smaller one is set at once. In
+  a grid a sub-stream's own size is the most it gets, so only single view
+  with a main stream asks the heap for much more (its decoder's frames at
+  up to the picture's size, counted in `dec_footprint` as any other).
+- The zero channel's picture follows: it reads the port's window and
+  zoom-in window as they are (`hal_display_grab`).
+
 ## Channels, decoders and memory
 
 | | limit | evidence |
 |---|---|---|
 | tiles | 16 | `MI_DISP_INPUTPORT_MAX 16` (`mi_disp_datatype.h`); the SDK's display test binds layer 0's ports as DISP channels 0..15 |
 | `MI_VDEC` channels | **4 or 32** | the SDK's `mi_vdec.ko` (2020-03) sets its `MaxChnNum` in `_MI_VDEC_CreateDevice`: 32 when the chip's efuse UUID (bits 16..47, efuse regs 0x17/0x18) reads zero, **4 otherwise**; `/proc/mi_modules/mi_vdec/mi_vdec0` shows it. A `mi_vdec.ko` from a vendor's 16-channel i2m NVR firmware has a fixed limit of 32 instead |
-| picture | 2592 wide | `dec_max_w`, the VPU's 5 MP |
+| picture | 4096 x 4096 | `dec_max_w`/`dec_max_h`: XM's own firmware on these boards shows 4K and 12 MP (4000x3000) cameras; past that `MI_VDEC_CreateChn` refuses, and a picture that does not fit the heap's account gets no decoder |
 | media heap | 160 MiB | `mma_heap=...,sz=0xA000000` on 256 MiB boards; about 157 MiB free with the display up |
 
 The 4-channel case is what the emulated SSR621Q shows (its efuse holds a
@@ -202,12 +238,25 @@ The SDK has no `mi_hdmi`. The HDMI transmitter is
 by writing the display's timing to `/sys/kernel/open_hdmi/output`. Without
 that module only VGA has a picture.
 
+The display hands the transmitter RGB (its colour engine's output, the
+same as the VGA DAC's; "Picture" below), and open_hdmi must say so:
+`enInColor` RGB444, as SigmaStar's own U-Boot for this chip does
+(`boot_621_release`, `common/cmd_bootlogo.c`: RGB444 in and out) and as
+XM's firmware's `mi_hdmi.ko` does whatever its application asks
+(`_MI_HDMI_ChkColorFormatForSpecTiming` forces RGB444 in, and YCbCr 4:4:4
+out once the sink's EDID reads, the transmitter converting). An
+open_hdmi that declared YUV444 in and sent it out unchanged under a YCbCr
+AVI infoframe gave a green picture on boards (the UI too) while VGA was
+right; opensigmastar's `hdmi-color` change sends RGB444 by default
+(`color=yuv444` has the transmitter convert to YCbCr for a sink that wants
+it).
+
 ## What you need (none of it is in this repository)
 
 - **Headers**: opensigmastar's `include/infinity2m`, the MI headers that
   match the SDK's libraries.
-- **Libraries**: `libmi_sys.so`, `libmi_vdec.so`, `libmi_disp.so` from the
-  i2m NVR SDK. OpenIPC firmware ships them in `/usr/lib`
+- **Libraries**: `libmi_sys.so`, `libmi_vdec.so`, `libmi_disp.so`,
+  `libmi_ao.so` and `libmi_common.so` from the i2m NVR SDK. OpenIPC firmware ships them in `/usr/lib`
   (`sigmastar-osdrv-infinity2m`).
 - **A cross toolchain** for `arm-openipc-linux-gnueabihf` (glibc).
 - **libyaml for the target** (`yaml.h`, `libyaml.so`): the configuration
@@ -222,10 +271,15 @@ that module only VGA has a picture.
   directory, or `-DMBEDCRYPTO_INCLUDE_DIR=… -DMBEDCRYPTO_LIBRARY=…`). The
   toolchain's sysroot may hold an mbedTLS of its own: put the firmware's
   staging first so the headers match the library on the image.
+- **Optional, for the cameras' sound on HDMI**: faad2 (AAC) and libopus
+  (Opus) for the target, found like libyaml (`-DVIGIL_AAC=OFF`,
+  `-DVIGIL_OPUS=OFF` leave them out; G.711 needs nothing). OpenIPC
+  firmware: buildroot's `faad2` and `opus` packages.
 - **On the board**: the media modules and `/config` (panel timings, PQ
   tables, memory map, decoder firmware), loaded by the firmware's
   `load_sigmastar`, and opensigmastar's `open_hdmitx.ko` and `open_hdmi.ko`
-  (`sigmastar-opensdk`).
+  (`sigmastar-opensdk`; an `open_hdmi.ko` with `/sys/kernel/open_hdmi/audio`
+  for HDMI sound, below).
 
 ## Build
 
@@ -326,30 +380,74 @@ percentage of the output, even). Each layer follows:
 and VGA parameters (`MI_DISP_SetHdmiParam`/`SetVgaParam`: luma, contrast,
 hue, saturation 0..100, 50 the non-linear curves' unity in open_mhal, which
 build the colour engine's matrix from them; sharpness to the peaking
-filter, which needs the PQ tables, "Peaking is not set" without them) and
-the gamma table (`MI_DISP_DeviceSetGammaParam`, 33 points a colour, off at
-1.0 as the display starts):
+filter, which needs the PQ tables, "Peaking is not set" without them; for
+VGA the gain, the DAC's trim):
 
-| preset | luma | contrast | hue | saturation | sharpness | gamma |
-|---|---|---|---|---|---|---|
-| standard | 50 | 50 | 50 | 50 | as started | 1.0 (off) |
-| bright | 54 | 52 | 50 | 50 | as started | 0.8 |
-| soft | 50 | 44 | 50 | 45 | -25 | 1.0 (off) |
-| vivid | 50 | 56 | 50 | 64 | +10 | 1.1 |
+| preset | luma | contrast | hue | saturation | sharpness |
+|---|---|---|---|---|---|
+| standard | 50 | 50 | 50 | 50 | as started |
+| bright | 50 | 60 | 50 | 50 | as started |
+| soft | 50 | 44 | 50 | 45 | -25 |
+| vivid | 50 | 58 | 50 | 64 | +10 |
 
-The display starts with the BT.709 matrix though `MI_DISP_GetHdmiParam`
-answers BT.601: set with BT.709 and 50s, the colour engine's registers are
-the ones it starts with, with BT.601 they differ, so vigild sets BT.709.
-HDMI and VGA share one colour engine (`HAL_DISP_COLOR_CSC_ID`) and get the
-same values. Until a preset other than standard is chosen vigild sets
-nothing. The values show in `/proc/mi_modules/mi_disp/mi_disp0` (the
-`Luma Contrast Hue Saturation Sharpness` columns per interface).
+Every preset keeps each output's matrix as `MI_DISP_GetHdmiParam`/
+`GetVgaParam` answer it and sends a VGA gain of 50. Until a preset
+other than standard is chosen vigild sets nothing. The values show in
+`/proc/mi_modules/mi_disp/mi_disp0` (the `Luma Contrast Hue Saturation
+Sharpness` columns per interface). What the display does with them, from
+open_mhal's source (opensigmastar `kernel/disp`), mi_disp's code and the
+boards:
+
+- *One colour engine, before both outputs, after the UI is mixed in.*
+  open_mhal drives one engine for HDMI and VGA (`HAL_DISP_COLOR_CSC_ID`
+  in `hal_disp_if.c`; matrix 1 in `hal_disp_color.c`): a YUV->RGB matrix,
+  the product of the YUV->RGB table, the hue/saturation matrix, the
+  contrast diagonal and a fixed colour correction. Its RGB goes to the VGA
+  DAC and to the HDMI transmitter. On the boards the presets changed the
+  colour of the UI as well as of the video, and the GOP is set to output
+  YUV (open_mhal's `hal_gop.c`, `E_HAL_GOP_OUT_FMT_YUV`; `fbdev.ini`'s
+  `FB_HWLAYER_OUTPUTCOLOR = 1`, in XM's firmware too), so the UI layer is
+  mixed in **before** the engine, not after it: every preset is a change
+  to the whole screen. (An emulator model had the UI mixed after the
+  engine and keeping its colours; that came from MStar's TV chips, not
+  from this one.)
+- *The matrix.* `_HalDispIfSetDeviceInit` sets the engine to the HDTV
+  (BT.709) table with the controls at 128, its unity: Standard, never
+  left, is that. `MI_DISP_GetHdmiParam`/`GetVgaParam` answer
+  BT601_TO_RGB_PC with 50s and gain and sharpness 0: mi_disp's own
+  defaults (`_MI_DISP_CreateDevice`), which reach the engine with a Set.
+  XM's own firmware for these boards (NBD80S16S-KL V4.03.R11) sets the
+  parameters at start (`XmCap_ViVo_Vo_configPubAttr`) with the matrix as
+  read back, so it runs BT.601; the presets keep the matrix read back too.
+  (An earlier vigild chose BT.709 from an emulator's registers.) Standard
+  at start and Standard after another preset can so differ a little in
+  saturated colours, not in greys.
+- *The VGA gain.* `_HalDispIfSetDeviceVgaParam` turns it into the DAC's
+  trim of each channel (`HalDispSetDacTrimming`, DAC bank 0x1127 regs
+  0x1a-0x1c) through a curve centred on the chip's own trim (read at
+  device init): 50 keeps the trim, 0 puts all three channels at the
+  curve's bottom (0 when the chip has a trim). vigild used to send the 0
+  read back, for every preset but standard: the likely cause of Soft's
+  blue on a board's VGA, which had no gamma to blame. It sends 50, the
+  look of Standard; HDMI ignores the gain. (XM's firmware sends 15.)
+- *No gamma.* The gamma table (`MI_DISP_DeviceSetGammaParam`, DISP_TOP
+  bank 0x112b, 33 points for each of three channels) does not act on RGB
+  on this display: with the same curve on all three, 0.8 (the old Bright)
+  turned the whole screen purple and 1.1 (the old Vivid) green on a
+  board, which is what a curve on Y, Cb and Cr does (Cb and Cr lifted
+  from 128, or lowered). Which table is Y is not known, so vigild leaves
+  the gamma off, as the display starts (`gamma_en 0`), and switches it off
+  once with the first preset in case an earlier vigild left it on. The
+  looks are in contrast and saturation alone (XM's firmware never sets
+  a gamma table either; its `pq.ini` has `gamma_en = 0`): both scale the engine's
+  matrix, which keeps a grey grey. Luma and hue stay at 50: the luma is
+  an offset (`OP2` regs 0x46/0x47, the same value three times) whose
+  place, before or after the matrix, is not established either.
 
 **HDMI sound** (`display.hdmi_volume`, `display.hdmi_mute`,
-`hal_audio_set_volume`): vigild plays no sound yet, the setting is kept
-(and logged with its level, 0 muted, 1..100 as (v - 100) / 2 dB, 100 being
-0 dB) for the audio output to set as it starts. The path, read off the
-sources and binaries (none of it run on a board):
+`hal_audio_set_volume`, and the camera heard: `hal_audio_open`/`write`/
+`close`, [architecture](../architecture.md#sound)). The path, read off the
+sources and binaries, implemented from the SDK's headers and audio demo:
 
 - The i2m's audio block feeds the HDMI transmitter itself; there is no
   I2S/SPDIF input to choose in open_hdmitx (its audio source and FIFO
@@ -358,26 +456,99 @@ sources and binaries (none of it run on a board):
 - MI_AO devices (the SDK's audio demo, `open_mi_ao.ko`'s strings,
   `open_mhal.ko`'s device table): 0 line out (DAC), 1 I2S out, 2 HDMI,
   3 HDMI and line out, all on one DMA channel and one digital gain stage.
-  `MI_AO_Enable` takes 32, 44.1 or 48 kHz on HDMI.
+  vigild opens device 3 (HDMI and the line out, on boards that have one),
+  device 2 when 3 is refused: `MI_AO_SetPubAttr` (48 kHz, 16-bit, stereo,
+  I2S master, 8 frames of 1024 samples), `MI_AO_Enable`,
+  `MI_AO_EnableChn(dev, 0)`, then `MI_AO_SendFrame` with the interleaved
+  frames (the demo's layout: `apVirAddr[0]`, `u32Len` the bytes), retried
+  while the buffer is full. `libmi_ao.so` takes `CamOs*` from
+  `libmi_common.so` without naming it (no `NEEDED`): vigild links both.
+  The core resamples to 48 kHz; `MI_AO_EnableReSmp` is not used.
 - The volume is `MI_AO_SetVolume` on that device, whole dB -60..+30 (the
-  shared gain, 0.5 dB steps); `MI_AO_SetMute` zeroes the samples in
-  `SendFrame`. Both answer "has not been enabled" until `MI_AO_Enable`.
-  The HDMI transmitter itself has only a mute, which also stops the audio
-  packets (TVs resynchronise): not for the user's mute.
-- open_hdmi sets `bAudioEn = false` (48 kHz, 2 channels, PCM attributes
-  otherwise). With it on, open_hdmitx writes N/CTS from a fixed table
+  shared gain, 0.5 dB steps), 0 muted and 1..100 as (v - 100) / 2 dB (100
+  is 0 dB: camera sound would clip above); `MI_AO_SetMute` zeroes the
+  samples in `SendFrame`. Both answer "has not been enabled" until
+  `MI_AO_Enable`, so the setting is kept and applied when the device
+  opens. The HDMI transmitter itself has only a mute, which also stops
+  the audio packets (TVs resynchronise): not for the user's mute.
+- open_hdmi set `bAudioEn = false`: the transmitter sent no audio packets.
+  opensigmastar's `hdmi-audio` change adds `/sys/kernel/open_hdmi/audio`
+  (and `audio=` at load): `48000`, `44100`, `32000` or `off` (default, as
+  before). With it on, open_hdmitx writes N/CTS from its fixed table
   (48 kHz: N 6144, CTS 27000), the channel status and the audio infoframe.
+  open_hdmi keeps the setting across `output` writes (vigild's mode
+  switch turns HDMI off and on again: the audio comes back with it) and
+  sets the attributes again at once when it changes while HDMI is on.
+  vigild writes `48000` when its output opens and `off` when it closes.
+  On a hot plug the transmitter's own state machine sets the audio up
+  again from what it was given (`hdmitx_audio_flag` and the rest,
+  `drvHDMITx.c`); nothing is needed from vigild for that, as read from the
+  source.
 
-Camera sound to HDMI would take: the audio from RTSP/NETIP (G.711 A/µ-law is
-a table to 16-bit PCM; AAC needs a decoder, none in the rootfs),
-resampling to 48 kHz (`MI_AO_EnableReSmp` or in software), MI_AO device 2
-(or 3) set up, enabled and fed (`SetPubAttr`, `Enable`, `EnableChn`,
-`SetVolume`, `SendFrame`), and open_hdmi switched on with audio at the same
-rate, its attributes set again after an off/on (it clears its audio flag on
-off). Unknown until a board: whether the HDMI tap is after the gain stage,
-whether CTS is measured by the transmitter at 1080p (bank 0x1125 reg 0x30
-bit 0, never written), the audio block's clocks, and whether keeping the
-device open with silence avoids the TV's resync clicks.
+Unknown until a board: whether the HDMI tap is after the gain stage (the
+volume heard at all), whether device 3 needs the line out's codec set up
+(`u32CodecChnCnt`) or picks HDMI alone, whether `u32ChnCnt` 1 with stereo
+frames is right for this SDK, whether CTS is measured by the transmitter
+at 1080p (bank 0x1125 reg 0x30 bit 0, never written), the audio block's
+clocks, whether keeping the device open with silence avoids the TV's
+resync clicks, and lip sync: the sound goes out as it is decoded, about
+60-100 ms behind the camera, the picture as the decoder shows it.
+
+Measured in QEMU (`ssr621q`, which models neither the audio block nor
+HDMI audio: `MI_AO_*` calls are answered by the kernel modules without
+any sound): with four cameras with sound (G.711A 8 kHz and AAC 16 kHz
+over NETIP, AAC 16 kHz and Opus 48 kHz over RTSP), `vigild -a 2` opened
+device 3, `/sys/kernel/open_hdmi/audio` took `48000`, and 40 s of AAC went
+out through `MI_AO_SendFrame` at the camera's pace (40.3 s in 40.4 s);
+`-a N:WAV` gave a 48 kHz WAV of the camera's 1 kHz tone as long as the
+run. The audio thread took, of the emulated Cortex-A7 (TCG, much slower
+than the chip's: an upper bound, not a measurement of the board), 4.0 %
+of a core for G.711 (8 to 48 kHz), 4.7-5.1 % for AAC with faad2 (16 to
+48 kHz) and 5.0 % for Opus with libopus (1.3.1, fixed point; the same
+rate, before the resampler learned to copy rather than filter then). The
+video stayed live and vigild's RTSP server gave ffprobe each camera's
+picture and sound.
+
+## Talk
+
+Talking to a camera ([api.md](../api.md#talk)) needs nothing of the
+platform when the voice comes from a browser: the core sends it to the
+camera over the network. Talking from the recorder itself (the screen's
+talk chip, [ui.md](../ui.md#talk)) reads the board's audio input
+(`hal_audio_in_*`): the i2m's codec has an analog microphone input and a
+line input, and `libmi_ai.so` (the i2m NVR SDK's, shipped with
+`sigmastar-osdrv-infinity2m`) reads them. vigild opens MI_AI device 0 (the
+microphone input) at 16 kHz mono, 20 ms frames, or device 3 (line in) when
+0 is refused; the numbering is read off libmi_ai's own gain checks ("Amic
+Front Gain only support 0~21", "Linein Front Gain only support 0~7"),
+not from a document.
+
+Whether a board has either input on a connector is the board's. On the
+XM NBD80S16S-KL (an SSR621Q NVR) the stock firmware's device tree enables
+the codec with `micin-gain-level`, `linein-gain-level` and an amplifier
+GPIO (`sound`, `sstar,audio`), and its `App` opens MI_AI for its own talk
+("MIC Open", "MI_AI_EnableAenc"), so its codec input is used by the
+vendor; which pins reach a jack on that board was not looked at (no board
+here).
+
+Measured in QEMU (`ssr621q`), which models no audio block: MI_AI device 0
+opens (`sigmastar: audio input on MI_AI device 0 (microphone), 16000 Hz
+mono`; libmi_ai logs that it cannot load `libBF_LINUX.so`, its optional
+noise filter) and never fills a frame, so the screen's talk connects to
+the camera and ends 3 s later saying "the audio input gives no sound",
+the input closed again. With `vigild -A WAV` standing in for it, T on the
+camera shown sent the file's 1 kHz tone to a fake NETIP camera on the
+host (5.1 s of 1 kHz for T pressed twice 5 s apart), and talking from
+headless Chrome on the host (the web interface forwarded to
+`http://localhost:2380`, a secure context; a fake microphone playing a
+1 kHz tone) and through the API reached a fake NETIP camera and a fake
+ONVIF camera's back channel as 3.0 s of 1 kHz each; vigild's share of
+the emulated A7 moved within its noise while talking (3.7-6.4 % with
+CAM1's sound on HDMI, 3.7-4.5 % without talk). Unverified on a board:
+MI_AI's frames on the real codec (the attributes, `u32ChnCnt` 1 for mono,
+the gain), the input's level, and any echo when the recorder plays the
+camera's sound on its line out while its microphone listens (MI_AI's AEC
+is not enabled).
 
 ## Verified
 
@@ -457,6 +628,11 @@ and stretch, the whole picture came back, full screen included. What a
 board's MOP does with the crop, and the zero channel's on a board, are
 unverified.
 
+Digital zoom: built for the platform and its geometry checked by
+`test_core` (`sstar_port`, `sstar_out_size`: the part under a zoom,
+combined with fill, even, no larger than the window), but not run in
+emulation or on a board yet.
+
 The zero channel, also only in emulation (OpenIPC firmware image, the four
 NETIP cameras above at 10 pictures a second, a 2x2 live view at 720p, on
 the emulated machine with the cursor plane model): headless Chrome logged
@@ -505,6 +681,23 @@ went and saved when let go, the zero channel's picture the whole screen;
 each preset's values in `/proc/mi_modules/mi_disp/mi_disp0` and in the
 colour engine's and gamma's registers. Whether the GOP is mixed before or
 after the colour engine and gamma on the chip (the model leaves the UI
-alone), how the picture looks on a TV, and anything of the HDMI sound are
-unverified.
+alone), how the picture looks on a TV, and anything of the HDMI sound
+heard are unverified.
 
+
+Backup, also only in emulation (OpenIPC firmware image, four NETIP
+cameras at 720p and 10 fps, H.264 and one H.265, recorded into the pool on
+an ext4 SATA disk, and a 1 GiB vfat USB stick on the machine's third EHCI
+port, `usb-storage`): from the BACKUP page, the four cameras' five
+minutes 16:12-16:17 searched (four spans, about 247 MB, the stick's free
+room shown), backed up with Unmount when done: four files, 248.9 MB, in
+19 s at the 12 MiB/s the jobs are paced to, the stick then unmounted
+("safe to remove"), the recording dropping nothing meanwhile. Read on the
+host from the stick's image, each file decoded without an error, 3030
+frames over 303 s (the 300 s asked for, from the keyframe 1.45 s before
+16:12:00, where the edit list starts the picture). In emulation the USB
+stick is `sda`, probed before the SATA disk (`sdb`); and the board takes a
+new MAC at each boot, so after a restart the pool counts as another
+recorder's (read-only) until taken over. On a board, a stick's speed, a
+USB disk's power and how the store's reads share a hard disk with its
+writes are unverified.

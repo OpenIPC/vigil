@@ -12,4 +12,17 @@ int ui_bridge_init(ui_model_t *m);
 /* The management pages' part of the model (ui_mgmt.c). */
 const ui_mgmt_t *ui_mgmt_model(void);
 
+/* The Backup page's part (ui_bak.c). */
+const ui_vbackup_t *ui_vbackup_model(void);
+
+/* The Logs page's source (ui_logs_bridge.c, ui_logs.h). */
+struct ui_logs_src;
+const struct ui_logs_src *ui_logs_bridge(void);
+
+/* Operation -> Status (ui_status_bridge.c): the sampling thread, from
+ * vigild's start to its end, and ui_model_t.status. */
+void ui_status_start(void);
+void ui_status_stop(void);
+int  ui_status_get(ui_status_t *out);
+
 #endif /* UI_BRIDGE_H */

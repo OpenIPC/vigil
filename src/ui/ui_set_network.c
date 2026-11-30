@@ -33,7 +33,7 @@ static const char *or_dash(const char *s) { return s && *s ? s : "-"; }
 /* ---- interface status --------------------------------------------------------------- */
 
 typedef struct {
-    lv_obj_t *link, *mac, *addr, *gw, *dns;
+    lv_obj_t *link, *mac, *addr, *all, *gw, *dns;
 } status_w_t;
 
 static void status_build(lv_obj_t *pane, status_w_t *w)
@@ -42,6 +42,7 @@ static void status_build(lv_obj_t *pane, status_w_t *w)
     w->link = ui_set_info(sec, "Link", "");
     w->mac = ui_set_info(sec, "MAC address", "");
     w->addr = ui_set_info(sec, "Address", "");
+    w->all = ui_set_info(sec, "Addresses in force", "");
     w->gw = ui_set_info(sec, "Gateway", "");
     w->dns = ui_set_info(sec, "DNS", "");
 }
@@ -57,9 +58,202 @@ static void status_fill(status_w_t *w, const ui_net_status_t *st)
     lv_label_set_text(w->mac, or_dash(st->mac));
     if (st->address[0]) lv_label_set_text_fmt(w->addr, "%s / %s", st->address, st->netmask);
     else lv_label_set_text(w->addr, "-");
+    /* What ip lists, the aliases marked: the address alone does not say
+     * what the interface answers on. */
+    char all[8 * 40] = "";
+    for (int i = 0; i < st->n_addrs && i < 8; ++i) {
+        size_t l = strlen(all);
+        snprintf(all + l, sizeof all - l, "%s%s%s", l ? "\n" : "", st->addrs[i].address,
+                 st->addrs[i].is_auto ? "   alias, auto (VNIC)" : st->addrs[i].alias ? "   alias" : "");
+    }
+    lv_label_set_text(w->all, all[0] ? all : "-");
     lv_label_set_text(w->gw, or_dash(st->gateway));
     if (st->dns2[0]) lv_label_set_text_fmt(w->dns, "%s, %s", st->dns1, st->dns2);
     else lv_label_set_text(w->dns, or_dash(st->dns1));
+}
+
+/* ---- IP aliases and VNIC ------------------------------------------------------------- */
+
+/* The extra addresses of one interface (and VNIC, on Ethernet): a list
+ * with Remove, an Add row checked at once, saved with the sub-page. The
+ * list holds every interface's aliases: a save from one page keeps the
+ * other's. VNIC's aliases are shown, not removable: VNIC removes them. */
+#define ALIASES_MAX 16
+
+typedef struct {
+    ui_set_t   *s;
+    char        ifname[16];
+    int         with_vnic, vnic;
+    ui_alias_t  stored[ALIASES_MAX], cur[ALIASES_MAX];
+    int         n_stored, n_cur;
+    lv_obj_t   *vnic_sw, *list, *addr, *prefix, *why;
+} aliases_t;
+
+static void aliases_rows(aliases_t *a);
+
+/* The line under the Add row: why not, or what happens; hidden when none. */
+static void why_set(aliases_t *a, const char *text, lv_color_t c)
+{
+    if (!a->why) return;
+    lv_label_set_text(a->why, text);
+    lv_obj_set_style_text_color(a->why, c, 0);
+    if (text[0]) lv_obj_remove_flag(a->why, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(a->why, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void alias_remove_cb(lv_event_t *ev)
+{
+    aliases_t *a = lv_event_get_user_data(ev);
+    int i = (int)(intptr_t)lv_obj_get_user_data(lv_event_get_target(ev));
+    if (i < 0 || i >= a->n_cur) return;
+    memmove(&a->cur[i], &a->cur[i + 1], (size_t)(a->n_cur - i - 1) * sizeof a->cur[0]);
+    --a->n_cur;
+    aliases_rows(a);
+}
+
+static void alias_add_cb(lv_event_t *ev)
+{
+    aliases_t *a = lv_event_get_user_data(ev);
+    ui_alias_t n;
+    memset(&n, 0, sizeof n);
+    snprintf(n.ifname, sizeof n.ifname, "%s", a->ifname);
+    snprintf(n.address, sizeof n.address, "%.15s/%d", lv_textarea_get_text(a->addr), ui_set_number_get(a->prefix));
+    char err[160] = "";
+    lv_obj_remove_state(a->addr, LV_STATE_USER_1);
+    if (a->n_cur >= ALIASES_MAX) snprintf(err, sizeof err, "%d aliases at most", ALIASES_MAX);
+    else if (!MG()->alias_check) snprintf(err, sizeof err, "not in this build");
+    else MG()->alias_check(a->ifname, n.address, a->cur, a->n_cur, err, sizeof err);
+    char t[220];
+    if (err[0]) {
+        lv_obj_add_state(a->addr, LV_STATE_USER_1);
+        snprintf(t, sizeof t, LV_SYMBOL_WARNING "  Not added: %s", err);
+        why_set(a, t, UI_C(BAD));
+        return;
+    }
+    a->cur[a->n_cur++] = n;
+    lv_textarea_set_text(a->addr, "");
+    snprintf(t, sizeof t, "%s is added when you save.", n.address);
+    why_set(a, t, UI_C(TEXT2));
+    aliases_rows(a);
+}
+
+static int alias_stored(const aliases_t *a, const ui_alias_t *x)
+{
+    for (int i = 0; i < a->n_stored; ++i)
+        if (!strcmp(a->stored[i].address, x->address) && !strcmp(a->stored[i].ifname, x->ifname)) return 1;
+    return 0;
+}
+
+static void aliases_rows(aliases_t *a)
+{
+    lv_obj_clean(a->list);
+    int shown = 0;
+    for (int i = 0; i < a->n_cur; ++i) {
+        const ui_alias_t *x = &a->cur[i];
+        if (strcmp(x->ifname, a->ifname)) continue;
+        ++shown;
+        lv_obj_t *box = ui_set_row(a->list, x->address, NULL);
+        /* A line above it too when the VNIC row is (the list is a box of
+         * its own: ui_set_row counts only its rows). */
+        if (a->vnic_sw && shown == 1) lv_obj_set_style_border_width(lv_obj_get_parent(lv_obj_get_parent(box)), 1, 0);
+        const char *state = !alias_stored(a, x) ? "new: added when you save"
+                            : x->applied        ? "in force"
+                                                : "not on the interface yet";
+        lv_obj_t *l = ui_label(box, "", VG_FONT_MD_LV, x->applied ? UI_C(OK) : UI_C(TEXT2));
+        lv_label_set_text_fmt(l, "%s%s", x->is_auto ? "auto (VNIC), " : "", state);
+        lv_obj_set_style_pad_top(l, VG_SPACE_SM, 0);
+        if (x->is_auto) continue;
+        lv_obj_t *rm = ui_set_button(a->s, box, LV_SYMBOL_TRASH, "Remove");
+        lv_obj_set_user_data(rm, (void *)(intptr_t)i);
+        lv_obj_add_event_cb(rm, alias_remove_cb, LV_EVENT_CLICKED, a);
+    }
+    if (!shown) {
+        lv_obj_t *n = ui_set_note(a->list, "No aliases: the interface has its own address only.", UI_C(TEXT2));
+        lv_obj_set_style_pad_ver(n, VG_SPACE_SM, 0);
+    }
+}
+
+static void aliases_load(aliases_t *a)
+{
+    a->n_stored = MG()->aliases_get ? MG()->aliases_get(&a->vnic, a->stored, ALIASES_MAX) : 0;
+    memcpy(a->cur, a->stored, sizeof a->cur);
+    a->n_cur = a->n_stored;
+    if (a->vnic_sw) {
+        if (a->vnic) lv_obj_add_state(a->vnic_sw, LV_STATE_CHECKED);
+        else lv_obj_remove_state(a->vnic_sw, LV_STATE_CHECKED);
+    }
+    aliases_rows(a);
+}
+
+static void aliases_build(ui_set_t *s, lv_obj_t *pane, aliases_t *a, const char *ifname, int with_vnic)
+{
+    memset(a, 0, sizeof *a);
+    a->s = s;
+    snprintf(a->ifname, sizeof a->ifname, "%s", ifname);
+    a->with_vnic = with_vnic;
+    if (!MG()->aliases_get) return;
+    lv_obj_t *sec = ui_set_section(pane, "IP aliases");
+    if (with_vnic)
+        a->vnic_sw = ui_set_switch(s, ui_set_row(sec, "VNIC",
+                                                 "A camera added at a private address that none of the "
+                                                 "recorder's addresses reaches (XM's 192.168.1.10) gets an "
+                                                 "address in its /24 on this interface: the first free one from "
+                                                 ".250 down, shown as auto. It goes when no camera is left in "
+                                                 "that subnet."), 0);
+    a->list = lv_obj_create(sec);
+    ui_plain(a->list);
+    ui_ring_room(a->list);
+    lv_obj_set_size(a->list, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_layout(a->list, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(a->list, LV_FLEX_FLOW_COLUMN);
+    lv_obj_t *box = ui_set_row(sec, "Add an address", "With its prefix (24: 255.255.255.0). Kept beside the "
+                                                      "interface's own address, static or DHCP.");
+    a->addr = ui_set_text(s, box, "", 15, 200);
+    ui_label(box, "/", VG_FONT_MD_LV, UI_C(TEXT));
+    a->prefix = ui_set_number(s, box, 24, 1, 32);
+    lv_obj_t *add = ui_set_button(s, box, LV_SYMBOL_PLUS, "Add");
+    lv_obj_add_event_cb(add, alias_add_cb, LV_EVENT_CLICKED, a);
+    a->why = ui_set_note(lv_obj_get_parent(box), "", UI_C(TEXT2));   /* under the field, in the row */
+    why_set(a, "", UI_C(TEXT2));
+    aliases_load(a);
+}
+
+static int aliases_dirty(const aliases_t *a)
+{
+    if (!a->list) return 0;
+    if (a->vnic_sw && lv_obj_has_state(a->vnic_sw, LV_STATE_CHECKED) != !!a->vnic) return 1;
+    int ns = 0, nc = 0;
+    for (int i = 0; i < a->n_stored; ++i) ns += !a->stored[i].is_auto;
+    for (int i = 0; i < a->n_cur; ++i) {
+        if (a->cur[i].is_auto) continue;
+        ++nc;
+        if (!alias_stored(a, &a->cur[i])) return 1;
+    }
+    return ns != nc;
+}
+
+/* 0 saved (or nothing to save), -1 refused (said so). */
+static int aliases_save(aliases_t *a)
+{
+    if (!aliases_dirty(a)) return 0;
+    int vnic = a->vnic_sw ? lv_obj_has_state(a->vnic_sw, LV_STATE_CHECKED) : a->vnic;
+    char err[200] = "";
+    int rc = MG()->aliases_set ? MG()->aliases_set(vnic, a->cur, a->n_cur, err, sizeof err) : UI_MGMT_EFAIL;
+    if (rc < 0) {
+        ui_toast(UI_TOAST_BAD, "IP aliases not saved: %s",
+                 rc == UI_MGMT_EUNMANAGED ? "vigild does not manage this system" : err);
+        return -1;
+    }
+    why_set(a, "", UI_C(TEXT2));
+    aliases_load(a);
+    return 0;
+}
+
+/* The list again (applied, VNIC's coming and going) unless it is being
+ * edited. */
+static void aliases_tick(aliases_t *a)
+{
+    if (a->list && !aliases_dirty(a)) aliases_load(a);
 }
 
 /* ---- "Keep these settings?" ------------------------------------------------------------ */
@@ -134,6 +328,7 @@ struct eth {
     status_w_t    st;
     lv_obj_t     *dhcp, *addr, *mask, *gw, *dns1, *dns2, *mtu, *job;
     lv_timer_t   *timer;
+    aliases_t     al;
 };
 
 static void eth_fields_enable(eth_t *e)
@@ -186,6 +381,7 @@ static void eth_tick(lv_timer_t *t)
     ui_net_status_t st;
     MG()->eth_get(&c, &st);
     status_fill(&e->st, &st);
+    aliases_tick(&e->al);
 }
 
 static void *eth_open(ui_set_t *s, lv_obj_t *pane)
@@ -208,21 +404,27 @@ static void *eth_open(ui_set_t *s, lv_obj_t *pane)
     e->job = ui_set_note(pane, "", UI_C(TEXT2));
     ui_set_note(pane, "A change is undone after 60 s unless you keep it: if the new settings cut the "
                       "recorder off, it comes back by itself.", UI_C(TEXT2));
+    aliases_build(s, pane, &e->al, "eth0", 1);
     eth_load(e);
     e->timer = lv_timer_create(eth_tick, STATUS_MS, e);
     g_eth = e;
     return e;
 }
 
-static int eth_dirty(void *st)
+static int eth_if_dirty(eth_t *e)
 {
-    eth_t *e = st;
     ui_net_cfg_t c;
     eth_values(e, &c);
     if (c.dhcp != e->cfg.dhcp || c.mtu != e->cfg.mtu) return 1;
     if (c.dhcp) return 0;
     return strcmp(c.address, e->cfg.address) || strcmp(c.netmask, e->cfg.netmask) ||
            strcmp(c.gateway, e->cfg.gateway) || strcmp(c.dns1, e->cfg.dns1) || strcmp(c.dns2, e->cfg.dns2);
+}
+
+static int eth_dirty(void *st)
+{
+    eth_t *e = st;
+    return eth_if_dirty(e) || aliases_dirty(&e->al);
 }
 
 static void eth_done(void *user, int ok, const char *msg)
@@ -250,6 +452,14 @@ static lv_obj_t *eth_field(eth_t *e, const char *f)
 static int eth_save(void *st)
 {
     eth_t *e = st;
+    /* The aliases need no confirmation: they add addresses beside the
+     * interface's own, which stays as it is unless it changed too. */
+    int al = aliases_dirty(&e->al);
+    if (al && aliases_save(&e->al) < 0) return -1;
+    if (al && !eth_if_dirty(e)) {
+        ui_toast(UI_TOAST_OK, "IP aliases saved");
+        return 0;
+    }
     ui_net_cfg_t c;
     eth_values(e, &c);
     if (c.dhcp) c.address[0] = c.netmask[0] = c.gateway[0] = c.dns1[0] = c.dns2[0] = 0;
@@ -275,7 +485,15 @@ static int eth_save(void *st)
     return 0;
 }
 
-static void eth_cancel(void *st) { eth_load(st); }
+static void eth_cancel(void *st)
+{
+    eth_t *e = st;
+    eth_load(e);
+    if (e->al.list) {
+        why_set(&e->al, "", UI_C(TEXT2));
+        aliases_load(&e->al);
+    }
+}
 
 static void eth_close(void *st)
 {
@@ -294,6 +512,7 @@ typedef struct {
     lv_obj_t  *ssid, *pass, *list, *job, *scan_note;
     lv_timer_t *scan_timer;         /* while a scan runs */
     char       profile[48];         /* wlandev to set: the adapter's when none is */
+    aliases_t  al;
 } wifi_t;
 
 static void net_pick_cb(lv_event_t *ev)
@@ -424,15 +643,21 @@ static void *wifi_open(ui_set_t *s, lv_obj_t *pane)
                                                                     "open network."
                                                                   : "Empty: an open network."),
                               64, 320);
+    if (w->w.ifname[0]) aliases_build(s, pane, &w->al, w->w.ifname, 0);
     w->job = ui_set_note(pane, "", UI_C(TEXT2));
     return w;
+}
+
+static int wifi_join_dirty(wifi_t *w)
+{
+    return strcmp(lv_textarea_get_text(w->ssid), w->w.ssid) || lv_textarea_get_text(w->pass)[0];
 }
 
 static int wifi_dirty(void *st)
 {
     wifi_t *w = st;
     if (!w->ssid) return 0;
-    return strcmp(lv_textarea_get_text(w->ssid), w->w.ssid) || lv_textarea_get_text(w->pass)[0];
+    return wifi_join_dirty(w) || aliases_dirty(&w->al);
 }
 
 static void wifi_done(void *user, int ok, const char *msg)
@@ -445,6 +670,12 @@ static int wifi_save(void *st)
 {
     wifi_t *w = st;
     if (!w->ssid) return 0;
+    int al = aliases_dirty(&w->al);
+    if (al && aliases_save(&w->al) < 0) return -1;
+    if (al && !wifi_join_dirty(w)) {
+        ui_toast(UI_TOAST_OK, "IP aliases saved");
+        return 0;
+    }
     char err[200] = "";
     int rc = MG()->wifi_set(lv_textarea_get_text(w->ssid), lv_textarea_get_text(w->pass), w->profile, err,
                             sizeof err);
@@ -465,6 +696,10 @@ static void wifi_cancel(void *st)
     if (!w->ssid) return;
     lv_textarea_set_text(w->ssid, w->w.ssid);
     lv_textarea_set_text(w->pass, "");
+    if (w->al.list) {
+        why_set(&w->al, "", UI_C(TEXT2));
+        aliases_load(&w->al);
+    }
 }
 
 /* ---- LTE --------------------------------------------------------------------------- */
@@ -749,8 +984,8 @@ typedef struct {
 static void svc_state(svc_t *v)
 {
     if (!v->state || !MG() || !MG()->services) return;
-    ui_svc_t d, m, a, n, *x = v->which == 0 ? &d : v->which == 1 ? &m : &a;
-    MG()->services(&d, &m, &a, &n);
+    ui_svc_t d, m, a, *x = v->which == 0 ? &d : v->which == 1 ? &m : &a;
+    MG()->services(&d, &m, &a);
     char when[48];
     ui_set_time_text(x->last, when, sizeof when);
     if (!x->last) lv_label_set_text(v->state, "Last: never");
@@ -1039,18 +1274,6 @@ static void qos_cancel(void *st)
     if (st) qos_load(st);
 }
 
-/* ---- P2P --------------------------------------------------------------------------- */
-
-static void *p2p_open(ui_set_t *s, lv_obj_t *pane)
-{
-    ui_set_hide_actions(s);
-    lv_obj_t *sec = ui_set_section(pane, NULL);
-    ui_label(sec, "P2P is not available", VG_FONT_LG_LV, UI_C(TEXT));
-    ui_set_note(sec, "vigil has no P2P (cloud relay) service. Reach the recorder over the network: its "
-                     "HTTP API, a VPN, or DDNS with a forwarded port.", UI_C(TEXT2));
-    return NULL;
-}
-
 /* ---- the screen ------------------------------------------------------------------------ */
 
 static void free_st(void *st) { free(st); }
@@ -1069,7 +1292,7 @@ void ui_network_open(int first)
         { TR(S_SMTP), &ui_icon_nav_smtp, smtp_open, svc_dirty, svc_save, svc_cancel, svc_close },
         { TR(S_ALARM_CENTER), &ui_icon_nav_alarm, alarm_open, svc_dirty, svc_save, svc_cancel, svc_close },
         { TR(S_QOS), &ui_icon_nav_qos, qos_open, qos_dirty, qos_save, qos_cancel, free_st },
-        { TR(S_P2P), &ui_icon_nav_p2p, p2p_open, NULL, NULL, NULL, NULL },
+        { TR(S_P2P), &ui_icon_nav_p2p, ui_p2p_open, NULL, NULL, NULL, ui_p2p_close },
     };
     memcpy(g_items, items, sizeof items);
     ui_settings_open(TR(S_NETWORK), g_items, (int)(sizeof items / sizeof items[0]), first);

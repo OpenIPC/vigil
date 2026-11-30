@@ -139,6 +139,16 @@ grow. `hal_display_clear_tile(ch)` hides the channel until it is placed
 again; nothing of its picture may stay on screen, including in parts of
 the screen no other tile covers now.
 
+`hal_display_set_zoom(ch, z)` (optional, `hal_caps()->zoom`; 0: a no-op
+and the UI offers no zoom) is the UI's digital zoom: tile `ch` shows part
+`z` of what it shows at 1x, enlarged over the tile, `z` in `VG_ZOOM_ONE`
+units of the tile (NULL: 1x). Keep it as given and turn it into pixels
+whenever the tile, the aspect or the decoder changes: `aspect_zoom` takes
+the window and the part of the picture at 1x and gives them under the
+zoom (a crop in the scaler's or the display's path, and in fit a smaller
+window where the zoomed part reaches into the bars). Only what is shown
+changes.
+
 `hal_display_modes()` lists the output modes the board can run at,
 `hal_display_mode()` the one in force, and `hal_display_set_mode()` switches
 while running (the Display page tries a mode before saving it, and puts
@@ -153,9 +163,14 @@ flag (0: the call returns -1 and the Display page hides the control):
 pointer) inside the rectangle `overscan_inner()` leaves of the output,
 black around, the screen's coordinates and `hal_display_grab()`'s picture
 unchanged; `hal_display_set_picture()` (`picture`) applies a preset's
-colour controls and gamma (`picture.h`) to HDMI/VGA; and
+colour controls (`picture.h`) to HDMI/VGA; and
 `hal_audio_set_volume()` (`audio_out`, `hal_audio.h`) sets the HDMI sound's
-volume and mute, also before anything plays.
+volume and mute, also before anything plays. With `audio_out` the core
+also plays one camera's sound: `hal_audio_open(48000, 2)`, then
+`hal_audio_write()` of 16-bit interleaved frames from its audio thread
+(block while the output's buffer is full, a frame's time or so),
+`hal_audio_close()`; a platform without sound returns -1 from open and
+the core says so once.
 
 ## 5. UI: `hal_ui.h`
 

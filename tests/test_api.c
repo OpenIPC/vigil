@@ -503,7 +503,7 @@ static void test_rtsp_server_sdp(void)
     memcpy(ps.ps[1], pps, sizeof pps);
     ps.len[1] = sizeof pps;
     char sdp[2048];
-    int n = rtsp_server_sdp(sdp, sizeof sdp, VG_CODEC_H264, &ps, "10.0.0.5", "CAM1 main", 42);
+    int n = rtsp_server_sdp(sdp, sizeof sdp, VG_CODEC_H264, &ps, NULL, "10.0.0.5", "CAM1 main", 42);
     CHECK(n > 0 && strstr(sdp, "o=- 42 1 IN IP4 10.0.0.5\r\n") && strstr(sdp, "m=video 0 RTP/AVP 96\r\n") &&
               strstr(sdp, "a=rtpmap:96 H264/90000\r\n") &&
               strstr(sdp, "a=fmtp:96 packetization-mode=1;profile-level-id=64001F;sprop-parameter-sets=Z2QAH6w=,aOvM\r\n") &&
@@ -514,14 +514,31 @@ static void test_rtsp_server_sdp(void)
     memcpy(h.ps[1], hsps, 3);
     memcpy(h.ps[2], hpps, 3);
     h.len[0] = h.len[1] = h.len[2] = 3;
-    n = rtsp_server_sdp(sdp, sizeof sdp, VG_CODEC_H265, &h, "10.0.0.5", "CAM2 sub", 1);
+    n = rtsp_server_sdp(sdp, sizeof sdp, VG_CODEC_H265, &h, NULL, "10.0.0.5", "CAM2 sub", 1);
     CHECK(n > 0 && strstr(sdp, "a=rtpmap:96 H265/90000\r\n") &&
               strstr(sdp, "a=fmtp:96 sprop-vps=QAEM;sprop-sps=QgEB;sprop-pps=RAHB\r\n"), "H.265 SDP:\n%s", sdp);
     stream_tap_ps_t none = { 0 };
-    n = rtsp_server_sdp(sdp, sizeof sdp, VG_CODEC_H264, &none, "10.0.0.5", "CAM1 main", 1);
+    n = rtsp_server_sdp(sdp, sizeof sdp, VG_CODEC_H264, &none, NULL, "10.0.0.5", "CAM1 main", 1);
     CHECK(n > 0 && strstr(sdp, "a=fmtp:96 packetization-mode=1\r\n") && !strstr(sdp, "sprop"),
           "no parameter sets yet: in-band only");
-    CHECK(rtsp_server_sdp(sdp, 64, VG_CODEC_H264, &ps, "10.0.0.5", "CAM1 main", 1) < 0, "too small");
+    CHECK(rtsp_server_sdp(sdp, 64, VG_CODEC_H264, &ps, NULL, "10.0.0.5", "CAM1 main", 1) < 0, "too small");
+
+    /* The camera's sound: a second track */
+    vg_audio_info_t a = { .codec = VG_AUDIO_PCMA, .rate = 8000, .channels = 1 };
+    n = rtsp_server_sdp(sdp, sizeof sdp, VG_CODEC_H264, &ps, &a, "10.0.0.5", "CAM1 main", 1);
+    CHECK(n > 0 && strstr(sdp, "m=audio 0 RTP/AVP 8\r\na=rtpmap:8 PCMA/8000\r\na=control:trackID=1\r\n") &&
+              strstr(sdp, "trackID=0\r\nm=audio"), "G.711A track:\n%s", sdp);
+    a = (vg_audio_info_t){ .codec = VG_AUDIO_PCMU, .rate = 16000, .channels = 1 };
+    n = rtsp_server_sdp(sdp, sizeof sdp, VG_CODEC_H264, &ps, &a, "10.0.0.5", "CAM1 main", 1);
+    CHECK(n > 0 && strstr(sdp, "m=audio 0 RTP/AVP 97\r\na=rtpmap:97 PCMU/16000\r\n"), "G.711U 16 kHz:\n%s", sdp);
+    a = (vg_audio_info_t){ .codec = VG_AUDIO_AAC, .rate = 16000, .channels = 1, .config = { 0x14, 0x08 }, .config_len = 2 };
+    n = rtsp_server_sdp(sdp, sizeof sdp, VG_CODEC_H264, &ps, &a, "10.0.0.5", "CAM1 main", 1);
+    CHECK(n > 0 && strstr(sdp, "a=rtpmap:97 MPEG4-GENERIC/16000/1\r\n") &&
+              strstr(sdp, "mode=AAC-hbr;sizelength=13;indexlength=3;indexdeltalength=3;config=1408\r\n"),
+          "AAC track:\n%s", sdp);
+    a = (vg_audio_info_t){ .codec = VG_AUDIO_OPUS, .rate = 48000, .channels = 2 };
+    n = rtsp_server_sdp(sdp, sizeof sdp, VG_CODEC_H264, &ps, &a, "10.0.0.5", "CAM1 main", 1);
+    CHECK(n > 0 && strstr(sdp, "a=rtpmap:97 opus/48000/2\r\na=fmtp:97 sprop-stereo=1\r\n"), "Opus track:\n%s", sdp);
 }
 
 static void test_rtsp_server_digest(void)
@@ -549,7 +566,7 @@ static void test_perm_table(void)
         { "GET", "/api/v1/me", 0 },
         { "GET", "/api/v1/jobs/3", 0 },
         { "GET", "/api/v1/config", PERM_SYSTEM },
-        { "PUT", "/api/v1/config", PERM_ALL & ~PERM_REMOTE },
+        { "PUT", "/api/v1/config", PERM_ALL & ~(PERM_REMOTE | PERM_TALK) },
         { "PUT", "/api/v1/config/web", PERM_USERS },
         { "PUT", "/api/v1/config/rtsp_server", PERM_USERS },
         { "GET", "/api/v1/config/cameras", PERM_CAMERAS },
@@ -561,17 +578,39 @@ static void test_perm_table(void)
         { "PUT", "/api/v1/config/ddns", PERM_NETWORK },
         { "PUT", "/api/v1/config/time", PERM_SYSTEM },
         { "PUT", "/api/v1/config/ui", PERM_SYSTEM },
+        { "PUT", "/api/v1/config/live", PERM_LIVE },
         { "PUT", "/api/v1/config/api", PERM_USERS },
+        { "PUT", "/api/v1/config/alarm_rules", PERM_SYSTEM },
+        { "GET", "/api/v1/config/alarm_actions", PERM_SYSTEM },
+        { "PUT", "/api/v1/config/alarm", PERM_NETWORK },
+        { "GET", "/api/v1/alarms", PERM_LIVE },
+        { "POST", "/api/v1/alarms/ack", PERM_LIVE },
+        { "GET", "/api/v1/alarmsx", PERM_SYSTEM },
         { "GET", "/api/v1/config/unknown", PERM_SYSTEM },
         { "PUT", "/api/v1/network/ethernet", PERM_NETWORK },
         { "POST", "/api/v1/system/time", PERM_SYSTEM },
         { "GET", "/api/v1/disks", PERM_STORAGE },
         { "POST", "/api/v1/disks/sda/format", PERM_STORAGE },
         { "POST", "/api/v1/storage/nas/test", PERM_STORAGE },
+        { "POST", "/api/v1/backup/jobs", PERM_BACKUP },
+        { "GET", "/api/v1/backup/jobs/4", PERM_BACKUP },
+        { "GET", "/api/v1/backup/destinations", PERM_BACKUP },
+        { "GET", "/api/v1/backups", PERM_SYSTEM },
         { "GET", "/api/v1/discovery", PERM_CAMERAS },
         { "POST", "/api/v1/channels/3/assign", PERM_CAMERAS },
+        { "GET", "/api/v1/channels/3/talk", PERM_TALK },
+        { "GET", "/api/v1/channels/3/talkx", PERM_CAMERAS },
+        { "POST", "/api/v1/channels/3/ptz", PERM_PTZ },
+        { "GET", "/api/v1/channels/12/ptz", PERM_PTZ },
+        { "POST", "/api/v1/channels/3/ptz/x", PERM_CAMERAS },
         { "GET", "/api/v1/users", PERM_USERS },
         { "DELETE", "/api/v1/groups/viewer", PERM_USERS },
+        { "GET", "/api/v1/record/days", PERM_PLAYBACK },
+        { "GET", "/api/v1/record/export.mp4", PERM_PLAYBACK },
+        { "HEAD", "/api/v1/record/fragments", PERM_PLAYBACK },
+        { "DELETE", "/api/v1/record/recordings", PERM_STORAGE },
+        { "POST", "/api/v1/record/takeover", PERM_STORAGE },
+        { "GET", "/api/v1/recordings", PERM_SYSTEM },
         { "GET", "/api/v1/networking", PERM_SYSTEM },
         { "GET", "/api/v1/whatever", PERM_SYSTEM },
     };

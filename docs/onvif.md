@@ -7,7 +7,9 @@ of Profile S a client needs for that: the device service, media (ver10)
 and media2 (ver20) with a profile per camera and stream, and
 WS-Discovery. Events, PTZ, imaging, recordings (Profile G) and changing
 settings over ONVIF are not there; settings are changed through
-[the API](api.md) and the on-screen UI.
+[the API](api.md) and the on-screen UI. (As a *client*, vigild does take
+its cameras' ONVIF events, [Camera events](api.md#camera-events), and the
+licence plates in their analytics metadata, [below](#analytics-metadata-from-cameras).)
 
 ```yaml
 onvif_server:
@@ -36,6 +38,18 @@ and `/ch<N>/sub` (port 554 by default), N from 1, with the host the client
 used to reach the ONVIF service. With the RTSP server off
 (`rtsp_server.enabled`), `GetStreamUri` answers a fault
 (`ter:ActionNotSupported`) rather than an address nothing answers at.
+
+Snapshots come from the [API](api.md#snapshots): `GetSnapshotUri` answers
+`http://<recorder>:<api.listen's port>/api/v1/channels/<N>/snapshot.jpg`
+(the camera's own JPEG when it gives one, else the recorder's picture of
+a channel on the screen), for either stream's profile, with the host the
+client used. The client fetches it with the same user, by HTTP Digest
+(what ONVIF clients send) or Basic: the API takes both. While the API is
+off (`api.listen` empty) the capabilities say `SnapshotUri="false"` and
+`GetSnapshotUri` answers `ter:ActionNotSupported`. With `api.listen` on
+one address only (`127.0.0.1:8080`), the URI names the host the ONVIF
+client reached, where the API does not listen: keep the API on all
+addresses for ONVIF clients.
 
 ## Logging in
 
@@ -122,12 +136,12 @@ Device (`http://www.onvif.org/ver10/device/wsdl`, `/onvif/device_service`):
   closed). Refused on a system `vigild` does not manage (a desktop).
 
 Media (`ver10`, `/onvif/media_service`): `GetProfiles`, `GetProfile`,
-`GetStreamUri`, `GetVideoSources`, `GetVideoSourceConfigurations`,
+`GetStreamUri`, `GetSnapshotUri`, `GetVideoSources`, `GetVideoSourceConfigurations`,
 `GetVideoSourceConfiguration`, `GetVideoEncoderConfigurations`,
 `GetVideoEncoderConfiguration`, `GetServiceCapabilities`.
 
 Media2 (`ver20`, `/onvif/media2_service`): `GetProfiles` (with the
-configurations asked for by `Type`), `GetStreamUri`,
+configurations asked for by `Type`), `GetStreamUri`, `GetSnapshotUri`,
 `GetVideoSourceConfigurations`, `GetVideoEncoderConfigurations`,
 `GetServiceCapabilities`.
 
@@ -155,8 +169,7 @@ client that checks the schema fails on any other value. An H.265 stream
 is therefore listed as `H264` in media ver10, as other devices do, and as
 `H265` in media2, which clients that play H.265 use.
 
-Not there: snapshots (`GetSnapshotUri`; `SnapshotUri="false"` in the
-capabilities), multicast streaming, audio, OSD, changing a configuration.
+Not there: multicast streaming, audio, OSD, changing a configuration.
 
 ## WS-Discovery
 
@@ -184,6 +197,49 @@ ONVIF probes too, and hears this answer: it leaves out the device with
 the recorder's own endpoint reference, so the recorder never offers itself
 as a camera.
 
+## Analytics metadata from cameras
+
+As a client, vigild reads the licence plates its cameras read from their
+ONVIF analytics metadata ([api.md](api.md#licence-plates);
+`src/core/plate_onvif.c`). Where it comes from and what is taken, by the
+ONVIF Streaming Specification (metadata streaming) and the Analytics
+Service Specification's schema (`metadatastream.xsd`, checked against the
+schema ONVIF publishes, version 25.12):
+
+- **The track.** The camera's RTSP stream describes it as
+  `m=application 0 RTP/AVP <pt>` with `a=rtpmap:<pt> vnd.onvif.metadata/90000`
+  (older cameras `x-onvif-metadata`; `application/…` written out is taken
+  too). It is set up on the main stream's own RTSP session (TCP
+  interleaved channels 4-5), when `cameras[].metadata` asks for it; a
+  camera that refuses its `SETUP` plays on without it. Each document is
+  the RTP payloads up to the packet with the marker bit; a sequence gap
+  drops the document it fell in, and one over 128 KiB is dropped
+  whole (a camera that never sets the marker costs nothing more).
+- **The document.** `tt:MetadataStream/tt:VideoAnalytics/tt:Frame`
+  (`UtcTime`) `/tt:Object` (`ObjectId`) `/tt:Appearance`, whose
+  `tt:LicensePlateInfo` (type `tt:LicensePlateInfo`) has
+  `tt:PlateNumber` (a `tt:StringLikelihood`: the plate, its `Likelihood`
+  0..1, or 0..100 as some cameras write it), and optionally
+  `tt:PlateType` (`Normal`, `Police`, `Diplomat`, `Temporary`),
+  `tt:CountryCode` and `tt:IssuingEntity`; `tt:VehicleInfo` (`tt:Type`
+  `Car`, `Bus`, ...) beside it is not needed. Elements are found by
+  their local name, whatever the prefix or the namespace declarations
+  (`tt:`, `ns2:`, a default namespace); character references
+  (`&#x410;`) in the plate are decoded. A `LicensePlateInfo` outside an
+  `Object` (a vendor's own place for it) is taken without an object id.
+  A document without `PlateNumber` in it is not parsed at all: cameras
+  send one with every frame they analyse. The frame's `UtcTime` is not
+  used: the plate's time is the recorder's when it came (a camera's
+  clock may be off; the store's log is in time order).
+- **Not used**: the stream's `tt:Event` part (the events come from the
+  events service), `tt:PTZ`, the objects' boxes and classes.
+
+Tested by `tests/test_core.c` (documents written from the schema with
+different prefixes and namespaces, cut at every length; the RTP track's
+packets, a lost one, one too long; the SDP) and `tests/plates_test.py`
+(`ctest -R plates_e2e`: `fake_rtsp.py --metadata`). Not yet against a
+real camera's metadata.
+
 ## Tested with
 
 - `onvif-zeep-async` (Home Assistant's ONVIF library): `update_xaddrs`,
@@ -196,6 +252,11 @@ as a camera.
 - `tests/onvif_test.py` (`ctest -R onvif`): discovery, the operations
   allowed before a login, both media services, HTTP Digest, replays and
   wrong passwords, permissions, the system account.
+- `onvif-zeep` (`ONVIFCamera`, media `GetServiceCapabilities`,
+  `GetProfiles`, `GetSnapshotUri`) and `requests`' `HTTPDigestAuth` on the
+  URIs, against the SSR621Q in emulation; `tests/snapshot_test.py`
+  (`ctest -R snapshot_e2e`): `GetSnapshotUri` on both media services and
+  the URI fetched with Digest.
 
 Not yet tried with ONVIF Device Manager, Milestone XProtect, Blue Iris,
 Hikvision iVMS or Synology Surveillance Station.
