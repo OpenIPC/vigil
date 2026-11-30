@@ -529,7 +529,7 @@ static void adj_open(ui_set_t *s, lv_obj_t *pane, lv_obj_t *out_sect)
         lv_obj_t *sect = first = ui_set_section(pane, "Picture");
         lv_obj_t *box = ui_set_row(sect, "Preset",
                                    "HDMI and VGA, at once. Standard: as the display starts. Bright: brighter, "
-                                   "the mid-tones lifted. Soft: less contrast, colour and sharpening. Vivid: "
+                                   "more contrast. Soft: less contrast, colour and sharpening. Vivid: "
                                    "stronger colour and contrast.");
         a->picture = ui_set_dropdown(s, box, "Standard\nBright\nSoft\nVivid", 0, 320);
         lv_obj_add_event_cb(a->picture, picture_cb, LV_EVENT_VALUE_CHANGED, NULL);

@@ -180,7 +180,7 @@ int  hal_display_set_mode(const vg_mode_t *m)
 }
 /* The output's adjustments: what the Display page put in force last. */
 static vg_margins_t g_margins;
-static vg_picture_t g_picture = { 50, 50, 50, 50, 50, 100 };
+static vg_picture_t g_picture = { 50, 50, 50, 50, 50 };
 static unsigned     g_volume = 80;
 static int          g_mute, g_margin_sets;
 int hal_display_set_margins(const vg_margins_t *m)
@@ -6251,8 +6251,8 @@ static void test_display_pages(void)
           "Output: picture, margins, volume");
     dd_pick(nth_of(&lv_dropdown_class, 2), 1);          /* Bright (after the resolution and UI size) */
     config_get(&c);
-    CHECK(!strcmp(c.display.picture, "bright") && g_picture.gamma == 80 && g_picture.luma == 54,
-          "Bright: in force and saved (%s, gamma %u)", c.display.picture, g_picture.gamma);
+    CHECK(!strcmp(c.display.picture, "bright") && g_picture.contrast == 60 && g_picture.luma == 50,
+          "Bright: in force and saved (%s, contrast %u)", c.display.picture, g_picture.contrast);
     lv_obj_t *sl = nth_of(&lv_slider_class, 1);         /* top (0 is the Volume, in Output) */
     if (sl) {
         lv_obj_add_state(sl, LV_STATE_PRESSED);         /* dragged: in force, not saved */
@@ -6298,7 +6298,7 @@ static void test_display_pages(void)
     CHECK(overscan_none(&g_margins) && !c.display.margin_top && !c.display.margin_right, "No margins: all 0");
     dd_pick(nth_of(&lv_dropdown_class, 2), 0);          /* back to Standard */
     config_get(&c);
-    CHECK(!strcmp(c.display.picture, "standard") && g_picture.gamma == 100, "Standard again");
+    CHECK(!strcmp(c.display.picture, "standard") && g_picture.contrast == 50, "Standard again");
 
     /* OSD: the clock, the names, the icons, the video and the tiles, one
      * page with a section each, taller than the screen. */

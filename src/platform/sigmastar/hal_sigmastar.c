@@ -1582,19 +1582,34 @@ int hal_display_set_margins(const vg_margins_t *m)
 
 /*
  * The picture: MI_DISP's HDMI and VGA parameters (open_mhal's
- * HalDispIfSetDeviceHdmiParam: luma, contrast, hue and saturation through
- * its non-linear curves to the colour engine, 50 the curves' unity;
- * sharpness to the peaking filter, which needs the PQ tables: "Peaking is
- * not set" without them) and the gamma table (33 points per colour,
- * DISP_TOP's gamma, MI_DISP_DeviceSetGammaParam). The colour controls are
- * the preset's own (the display starts at 50 each); the sharpness is an
- * offset from the display's own, read back once (0 here), and the VGA
- * gain stays as read. The display starts with the BT.709 matrix (HD), though
- * MI_DISP_GetHdmiParam answers BT.601 (seen in qemu: the colour engine's
- * registers after a set with BT.709 and the values read back are the ones
- * it starts with; with BT.601 they differ), so that is the matrix set.
- * HDMI and VGA share the one colour engine (open_mhal's
- * HAL_DISP_COLOR_CSC_ID), both get the same.
+ * _HalDispIfSetDeviceHdmiParam/VgaParam: luma, contrast, hue and
+ * saturation through its non-linear curves, 50 their unity, into the
+ * colour engine's matrix; sharpness to the peaking filter, which needs the
+ * PQ tables: "Peaking is not set" without them; for VGA also the gain, the
+ * DAC's per-channel trim). The colour controls are the preset's own; the
+ * sharpness is an offset from the display's own, read back once (0 here).
+ *
+ * What the display does, from open_mhal's source and the boards:
+ * - One colour engine for HDMI and VGA (HAL_DISP_COLOR_CSC_ID): a YUV->RGB
+ *   matrix that takes the video and the UI layer already mixed (the GOP
+ *   outputs YUV, hal_gop.c; the UI's colours changed with the presets on
+ *   the boards), and both outputs get its RGB.
+ * - The matrix: each output keeps the one MI_DISP_GetHdmiParam/GetVgaParam
+ *   answers, BT601_TO_RGB_PC (mi_disp's default, _MI_DISP_CreateDevice),
+ *   which is also what XM's own firmware sends: its application sets the
+ *   parameters at start and passes the matrix read back through. Until a
+ *   Set the engine runs open_mhal's device init, BT.709 (HDTV): Standard,
+ *   never left, is that; any other read back than the two RGB_PC ones
+ *   gives BT.709.
+ * - The VGA gain: 50 keeps the chip's own DAC trim (the curve is centred
+ *   on it); the 0 read back put all three channels at the curve's bottom,
+ *   a colour cast on VGA in every preset but Standard.
+ * - The gamma table (MI_DISP_DeviceSetGammaParam) is not in RGB: the same
+ *   curve on its three channels turned the whole screen purple at 0.8 and
+ *   green at 1.1, as a curve on Y, Cb and Cr does. Which table is Y is not
+ *   known, so vigild leaves it off, as the display starts (pq.ini's
+ *   gamma_en 0), and switches it off once in case an earlier vigild left
+ *   it on.
  * Locked, or before any other thread runs.
  */
 static struct {
@@ -1602,6 +1617,7 @@ static struct {
     MI_DISP_HdmiParam_t hdmi0;
     MI_DISP_VgaParam_t  vga0;
     int                 set, changed;   /* hal_display_set_picture was called; not standard once */
+    int                 gamma_off;      /* the gamma table was switched off */
     vg_picture_t        p;
 } g_pic;
 
@@ -1613,7 +1629,9 @@ static MI_U32 pic_adj(MI_U32 base, unsigned v)
 
 static void csc_adj(MI_DISP_Csc_t *c, const vg_picture_t *p)
 {
-    c->eCscMatrix = E_MI_DISP_CSC_MATRIX_BT709_TO_RGB_PC;   /* as the display starts (above) */
+    /* the matrix read back (above), unless it is not YUV to RGB */
+    if (c->eCscMatrix != E_MI_DISP_CSC_MATRIX_BT601_TO_RGB_PC && c->eCscMatrix != E_MI_DISP_CSC_MATRIX_BT709_TO_RGB_PC)
+        c->eCscMatrix = E_MI_DISP_CSC_MATRIX_BT709_TO_RGB_PC;
     c->u32Luma = p->luma;
     c->u32Contrast = p->contrast;
     c->u32Hue = p->hue;
@@ -1627,11 +1645,13 @@ static void picture_apply(void)
         MI_S32 rh = MI_DISP_GetHdmiParam(DISP_DEV, &g_pic.hdmi0), rv = MI_DISP_GetVgaParam(DISP_DEV, &g_pic.vga0);
         const MI_DISP_Csc_t *c = &g_pic.hdmi0.stCsc;
         g_pic.read = rh == MI_SUCCESS && rv == MI_SUCCESS ? 1 : -1;
-        fprintf(stderr, "sigmastar: picture as started: HDMI matrix %d luma %u contrast %u hue %u saturation %u "
-                "sharpness %u gain %u, VGA luma %u contrast %u saturation %u sharpness %u gain %u (0x%x 0x%x)\n",
+        fprintf(stderr, "sigmastar: picture as read: HDMI matrix %d luma %u contrast %u hue %u saturation %u "
+                "sharpness %u gain %u, VGA matrix %d luma %u contrast %u saturation %u sharpness %u gain %u "
+                "(0x%x 0x%x)\n",
                 c->eCscMatrix, c->u32Luma, c->u32Contrast, c->u32Hue, c->u32Saturation, g_pic.hdmi0.u32Sharpness,
-                g_pic.hdmi0.u32Gain, g_pic.vga0.stCsc.u32Luma, g_pic.vga0.stCsc.u32Contrast,
-                g_pic.vga0.stCsc.u32Saturation, g_pic.vga0.u32Sharpness, g_pic.vga0.u32Gain, rh, rv);
+                g_pic.hdmi0.u32Gain, g_pic.vga0.stCsc.eCscMatrix, g_pic.vga0.stCsc.u32Luma,
+                g_pic.vga0.stCsc.u32Contrast, g_pic.vga0.stCsc.u32Saturation, g_pic.vga0.u32Sharpness,
+                g_pic.vga0.u32Gain, rh, rv);
     }
     if (g_pic.read < 0) return;
     if (!g_pic.changed) return;         /* standard, never left: the display as it is */
@@ -1641,25 +1661,29 @@ static void picture_apply(void)
     csc_adj(&v.stCsc, &g_pic.p);
     h.u32Sharpness = pic_adj(h.u32Sharpness, g_pic.p.sharpness);
     v.u32Sharpness = pic_adj(v.u32Sharpness, g_pic.p.sharpness);
-    MI_S32 rh = MI_DISP_SetHdmiParam(DISP_DEV, &h), rv = MI_DISP_SetVgaParam(DISP_DEV, &v);
-    /* the gamma: off at 1.0 (as the display starts: pq.ini's gamma_en 0),
-     * a table otherwise */
-    MI_U8 r[33], g[33], b[33];
-    picture_gamma_curve(g_pic.p.gamma, 33, r);
-    memcpy(g, r, sizeof g);
-    memcpy(b, r, sizeof b);
-    MI_DISP_GammaParam_t gp = { .bEn = g_pic.p.gamma != 100, .u16EntryNum = 33,
-                                .pu8ColorR = r, .pu8ColorG = g, .pu8ColorB = b };
-    MI_S32 rg = MI_DISP_DeviceSetGammaParam(DISP_DEV, &gp);
-    if (rh != MI_SUCCESS || rv != MI_SUCCESS || rg != MI_SUCCESS)
-        fprintf(stderr, "sigmastar: picture: HDMI 0x%x VGA 0x%x gamma 0x%x\n", rh, rv, rg);
+    h.u32Gain = 50;                     /* unused for HDMI */
+    v.u32Gain = 50;                     /* the chip's DAC trim (above) */
+    MI_S32 rh = MI_DISP_SetHdmiParam(DISP_DEV, &h), rv = MI_DISP_SetVgaParam(DISP_DEV, &v), rg = MI_SUCCESS;
+    if (!g_pic.gamma_off) {
+        /* the table goes in even when off (open_mhal copies 33 points) */
+        MI_U8 lin[33];
+        for (int i = 0; i < 33; ++i) lin[i] = (MI_U8)(i < 32 ? i * 8 : 255);
+        MI_DISP_GammaParam_t gp = { .bEn = 0, .u16EntryNum = 33, .pu8ColorR = lin, .pu8ColorG = lin,
+                                    .pu8ColorB = lin };
+        rg = MI_DISP_DeviceSetGammaParam(DISP_DEV, &gp);
+        g_pic.gamma_off = rg == MI_SUCCESS;
+    }
+    fprintf(stderr, "sigmastar: picture: matrix %d/%d, luma %u contrast %u hue %u saturation %u sharpness %u/%u, "
+            "VGA gain 50 (HDMI 0x%x VGA 0x%x gamma off 0x%x)\n", h.stCsc.eCscMatrix, v.stCsc.eCscMatrix,
+            g_pic.p.luma, g_pic.p.contrast, g_pic.p.hue, g_pic.p.saturation, h.u32Sharpness, v.u32Sharpness, rh, rv,
+            rg);
 }
 
 int hal_display_set_picture(const vg_picture_t *p)
 {
     pthread_mutex_lock(&g_lock);
     int standard = p->luma == 50 && p->contrast == 50 && p->hue == 50 && p->saturation == 50 &&
-                   p->sharpness == 50 && p->gamma == 100;
+                   p->sharpness == 50;
     g_pic.p = *p;
     g_pic.set = 1;
     g_pic.changed |= !standard;
