@@ -787,7 +787,9 @@ plate it read; vigild takes them from three places:
   `en/analytics-metadata.md`; a plate's is `"src": "plate"`, its `read`,
   `text`, `chars`, the whole plate's confidence the score of its box
   `r[0][5]`), each read taken once by its text and `read`; two plates read
-  within a second there can lose one. Off unless asked for; the WebSocket
+  within a second there can lose one. The list is asked for again every
+  ten minutes. A camera that does not answer for a while loses nothing:
+  the next answer has the reads made meanwhile. Off unless asked for; the WebSocket
   `/ws/analytics` is not used.
 - **a NETIP camera's AI push** (`cameras[].ai_push`, a `netip://`
   camera; XM's `OPIntelAnalysePushImg`, which majestic implements): the
@@ -835,8 +837,11 @@ plate surely enough reports its best guess, marked unconfirmed
 (`"unconfirmed": true` on its plates, `"Unconfirmed": true` in its NETIP
 AI push; the confidence is the guess's). vigild keeps it like any plate,
 marked: the WebSocket event has `"unconfirmed": true` and the text
-`plate А123ВС 77 (unconfirmed)`, the log says so. It raises no alarm: a
-guess can match a listed plate the vehicle does not have. ONVIF has no
+`plate А123ВС 77 (unconfirmed)`, the log says so, and the store keeps the
+mark (`"unconfirmed": true` in `/api/v1/ai/plates`, the events and the
+event images). It raises no alarm: a guess can match a listed plate the
+vehicle does not have. The same plate confirmed afterwards is an event of
+its own, within the 30 s too, and raises the alarm a listed plate does. ONVIF has no
 such mark; its `Likelihood` is the guess's.
 
 **Matching.** A search (`plate=`) matches part of a plate; a list entry

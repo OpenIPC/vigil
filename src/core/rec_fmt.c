@@ -365,6 +365,7 @@ void rec_plate_encode(const rec_plate_t *e, uint64_t pool_id, uint8_t o[REC_PLRE
     rec_put32(o + 8, e->ev_seq);
     o[12] = e->cam;
     o[13] = e->conf;
+    o[14] = e->unconfirmed ? 1 : 0;
     put_str(o + 16, e->text, 24);
     put_str(o + 40, e->country, 4);
     put_str(o + 44, e->kind, 12);
@@ -379,6 +380,7 @@ int rec_plate_decode(rec_plate_t *e, uint64_t pool_id, const uint8_t in[REC_PLRE
     e->ev_seq = rec_get32(in + 8);
     e->cam = in[12];
     e->conf = in[13];
+    e->unconfirmed = in[14] & 1;
     get_str(e->text, in + 16, 24);
     get_str(e->country, in + 40, 4);
     get_str(e->kind, in + 44, 12);

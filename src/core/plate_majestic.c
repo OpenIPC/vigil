@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <time.h>
 
 #include "cJSON.h"
 #include "log.h"
@@ -168,7 +169,9 @@ long long plate_majestic_newest(const char *json, size_t len)
 /* ---- the watcher -------------------------------------------------------------------- */
 
 #define KEYS_MAX  64
-#define PLATES_MAX 32
+/* An answer's reads at most: majestic keeps 32; a list longer than this is
+ * said, its oldest beyond it lost. */
+#define PLATES_MAX 256
 
 struct plate_mj {
     int          ch;
@@ -179,11 +182,21 @@ struct plate_mj {
     pthread_t    thread;
     int          basic;             /* the camera took Basic: sent up front */
     int          legacy;            /* no /api/v1/plates: /api/v1/analytics */
+    time_t       legacy_at;         /* since when: the ring is tried again after PLATE_MJ_RETRY s */
     unsigned long last_seq;         /* the ring: the newest read told of */
+    int          ring_primed;       /* the ring answered once: last_seq is where it is */
     char         keys[KEYS_MAX][PLATE_TEXT + PLATE_OBJECT + 24];   /* the feed: the last answer's records */
     int          n_keys, primed;
     char         last_err[160];
 };
+
+/* PLATE_MJ_RETRY, or VIGIL_MAJESTIC_RETRY seconds (tests). */
+static int retry_s(void)
+{
+    const char *e = getenv("VIGIL_MAJESTIC_RETRY");
+    int s = e ? atoi(e) : 0;
+    return s > 0 ? s : PLATE_MJ_RETRY;
+}
 
 static void sleep_stop(plate_mj_t *w, int ms)
 {
@@ -240,11 +253,16 @@ static int take_ring(plate_mj_t *w, const char *json, size_t len, const plate_t 
     /* A camera that does not filter (?after= unknown) or say "newest": its
      * newest read is the highest number it sent. */
     if (newest < 0 && n) newest = (long long)top;
-    if (!w->primed) {
+    /* Where it starts: only the first answer, not one after a failed ask --
+     * the reads made while the camera did not answer are news. */
+    if (!w->ring_primed) {
         w->last_seq = newest > 0 ? (unsigned long)newest : 0;
-        w->primed = 1;
+        w->ring_primed = 1;
         return 0;
     }
+    if (n >= PLATES_MAX)
+        vg_log("CAM%d: majestic plates: more than %d reads at once; the oldest of them are lost", w->ch + 1,
+               PLATES_MAX);
     if (newest >= 0 && (unsigned long)newest < w->last_seq) {
         vg_log("CAM%d: majestic started again; its plates from the first", w->ch + 1);
         w->last_seq = 0;
@@ -268,10 +286,16 @@ static void *watch(void *arg)
     int backoff = 2000, told_up = 0;
     plate_t *pl = malloc(PLATES_MAX * sizeof *pl);
     while (pl && !w->stop) {
+        /* A camera followed on the feed is asked for the ring again now and
+         * then: it may have been starting, or been upgraded since. */
+        if (w->legacy && time(NULL) - w->legacy_at >= retry_s()) {
+            w->legacy = 0;
+            w->primed = 0;
+        }
         if (w->legacy)
             snprintf(w->url, sizeof w->url, "%s%s", w->base, PLATE_MJ_PATH);
         else
-            snprintf(w->url, sizeof w->url, "%s%s?after=%lu", w->base, PLATE_MJ_RING, w->primed ? w->last_seq : 0);
+            snprintf(w->url, sizeof w->url, "%s%s?after=%lu", w->base, PLATE_MJ_RING, w->ring_primed ? w->last_seq : 0);
         snap_jpeg_t body;
         char err[160];
         snap_rc_t rc = snap_http_fetch_basic(w->url, w->user, w->pass, 3000, &w->stop, &w->basic, &body, err, sizeof err);
@@ -283,8 +307,10 @@ static void *watch(void *arg)
          * that may not read it (only the camera's owner may: 403), still
          * has the feed of each detector's latest event. */
         if (!w->legacy && (rc == SNAP_EUNSUPPORTED || (rc == SNAP_EAUTH && strstr(err, "HTTP 403")))) {
-            vg_log("CAM%d: majestic plates: no %s (%s); following %s", w->ch + 1, PLATE_MJ_RING, err, PLATE_MJ_PATH);
+            if (!w->legacy_at)
+                vg_log("CAM%d: majestic plates: no %s (%s); following %s", w->ch + 1, PLATE_MJ_RING, err, PLATE_MJ_PATH);
             w->legacy = 1;
+            w->legacy_at = time(NULL);
             w->primed = 0;
             continue;
         }
@@ -312,10 +338,15 @@ static void *watch(void *arg)
                 vg_log("CAM%d: majestic plates from %s%s", w->ch + 1, w->base, w->legacy ? PLATE_MJ_PATH : PLATE_MJ_RING);
             told_up = 1;
             w->last_err[0] = 0;
-            if (w->legacy)
+            if (w->legacy) {
                 take(w, pl, n);
-            else
+            } else {
+                if (w->legacy_at) {
+                    vg_log("CAM%d: majestic plates: %s answers again", w->ch + 1, PLATE_MJ_RING);
+                    w->legacy_at = 0;
+                }
                 again = take_ring(w, (const char *)body.p, body.len, pl, n);
+            }
         }
         snap_jpeg_free(&body);
         if (!again) sleep_stop(w, PLATE_MJ_POLL_MS);

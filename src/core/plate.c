@@ -242,7 +242,11 @@ int plate_dedup(plate_dedup_t *d, const plate_t *p)
             uint64_t last = d->seen[i].last_us;
             int same = p->time_us >= last ? p->time_us - last <= win : last - p->time_us <= win;
             if (p->time_us > last || !same) d->seen[i].last_us = p->time_us;
-            return !same;
+            /* the confirmation of a plate seen only as a guess is news */
+            int upgrade = same && d->seen[i].unconfirmed && !p->unconfirmed;
+            if (!same) d->seen[i].unconfirmed = p->unconfirmed;
+            else if (!p->unconfirmed) d->seen[i].unconfirmed = 0;
+            return !same || upgrade;
         }
         if (d->seen[i].last_us < d->seen[oldest].last_us) oldest = i;
     }
@@ -251,6 +255,7 @@ int plate_dedup(plate_dedup_t *d, const plate_t *p)
     d->seen[at].ch = p->ch;
     snprintf(d->seen[at].norm, sizeof d->seen[at].norm, "%s", norm);
     d->seen[at].last_us = p->time_us;
+    d->seen[at].unconfirmed = p->unconfirmed;
     return 1;
 }
 

@@ -93,13 +93,16 @@ typedef struct {
         int      ch;
         char     norm[PLATE_TEXT * 2];
         uint64_t last_us;
+        int      unconfirmed;   /* seen only as the camera's guess so far */
     } seen[PLATE_SEEN_MAX];
     int n;
 } plate_dedup_t;
 
 /* 1 when plate `p` (its ch, text, time_us) is a new event; 0 when it is
  * the one seen last within PLATE_SAME_S (its time remembered as the
- * latest sighting either way). */
+ * latest sighting either way). A confirmed read of a plate seen so far only
+ * as an unconfirmed guess is a new event: it is the one the alarm rules
+ * wait for. */
 int plate_dedup(plate_dedup_t *d, const plate_t *p);
 
 /* ---- the hub ----------------------------------------------------------------- */

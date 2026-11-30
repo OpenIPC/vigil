@@ -62,6 +62,7 @@ typedef struct {
     int       full_w, full_h, target_w, target_h;
     ai_box_t  box;
     int       conf, color;              /* -1 not said */
+    int       unconfirmed;              /* a plate: the camera's unconfirmed guess */
     char      object[AI_TEXT], plate[AI_TEXT], detect[AI_DETECT];
 } ai_img_rec_t;
 

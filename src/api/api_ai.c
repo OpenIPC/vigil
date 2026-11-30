@@ -199,6 +199,7 @@ static int h_events(struct mg_connection *conn)
         cJSON_AddStringToObject(e, "source", ev[i].from_log ? "alarm_log" : "store");
         if (ev[i].snapshot[0]) cJSON_AddStringToObject(e, "snapshot", ev[i].snapshot);
         if (ev[i].plate[0]) cJSON_AddStringToObject(e, "plate", ev[i].plate);
+        if (ev[i].plate[0] && ev[i].plate_unconfirmed) cJSON_AddTrueToObject(e, "unconfirmed");
         add_image(e, ev[i].img, ev[i].img_pics);
         cJSON_AddItemToArray(a, e);
     }
@@ -286,6 +287,7 @@ static int h_plates(struct mg_connection *conn)
         if (pl[i].country[0]) cJSON_AddStringToObject(e, "country", pl[i].country);
         if (pl[i].kind[0]) cJSON_AddStringToObject(e, "kind", pl[i].kind);
         if (pl[i].conf >= 0) cJSON_AddNumberToObject(e, "confidence", pl[i].conf);
+        if (pl[i].unconfirmed) cJSON_AddTrueToObject(e, "unconfirmed");
         cJSON_AddBoolToObject(e, "recorded", pl[i].recorded);
         if (pl[i].snapshot[0]) cJSON_AddStringToObject(e, "snapshot", pl[i].snapshot);
         add_image(e, pl[i].img, pl[i].img_pics);
@@ -306,6 +308,7 @@ static cJSON *img_json(const ai_img_rec_t *r)
     cJSON_AddStringToObject(e, "kind", ai_kind_name(r->kind));
     cJSON_AddStringToObject(e, "type", rec_event_name(ai_img_rec_type(r->kind)));
     if (r->plate[0]) cJSON_AddStringToObject(e, "plate", r->plate);
+    if (r->plate[0] && r->unconfirmed) cJSON_AddTrueToObject(e, "unconfirmed");
     if (r->color >= 0) cJSON_AddStringToObject(e, "plate_color", ai_plate_color(r->color));
     if (r->conf >= 0) cJSON_AddNumberToObject(e, "confidence", r->conf);
     if (r->object[0]) cJSON_AddStringToObject(e, "object", r->object);

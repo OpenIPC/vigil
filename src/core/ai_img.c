@@ -101,19 +101,21 @@ static int line_put(char *out, size_t cap, int seq, const ai_img_rec_t *r)
     clean_field(r->object, obj, sizeof obj);
     clean_field(r->plate, pl, sizeof pl);
     clean_field(r->detect, det, sizeof det);
-    int n = snprintf(out, cap, "%d\t%lld\t%d\t%s\t%d\t%u\t%u\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%s\t%s\t%s\n",
+    /* A 21st field, the unconfirmed mark: a reader from before it stops at
+     * the 20th, and a line from before it has none (confirmed). */
+    int n = snprintf(out, cap, "%d\t%lld\t%d\t%s\t%d\t%u\t%u\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%s\t%s\t%s\t%d\n",
                      seq, (long long)r->time_ms, r->cam, ai_kind_name(r->kind), r->pics, r->full_len, r->target_len,
                      r->full_w, r->full_h, r->target_w, r->target_h, r->box.x, r->box.y, r->box.w, r->box.h, r->conf,
-                     r->color, obj, pl, det);
+                     r->color, obj, pl, det, r->unconfirmed ? 1 : 0);
     return n > 0 && (size_t)n < cap ? n : -1;
 }
 
 /* One line (without its newline) of day `ymd`. 0, or -1. */
 static int line_get(char *line, int ymd, ai_img_rec_t *r)
 {
-    char *f[20];
+    char *f[21];
     int n = 0;
-    for (char *p = line; n < 20;) {
+    for (char *p = line; n < 21;) {
         f[n++] = p;
         char *t = strchr(p, '\t');
         if (!t) break;
@@ -142,6 +144,7 @@ static int line_get(char *line, int ymd, ai_img_rec_t *r)
     snprintf(r->object, sizeof r->object, "%s", f[17]);
     snprintf(r->plate, sizeof r->plate, "%s", f[18]);
     snprintf(r->detect, sizeof r->detect, "%s", f[19]);
+    r->unconfirmed = n > 20 && atoi(f[20]) == 1;
     return r->cam > 0 && r->kind != AI_KIND_NONE ? 0 : -1;
 }
 
@@ -891,6 +894,7 @@ void ai_img_report(int ch, const ai_shot_t *shot)
         if (plate_report(&p) < 0) return;
         plate_norm(p.text, key, sizeof key);
         snprintf(r.plate, sizeof r.plate, "%s", p.text);
+        r.unconfirmed = p.unconfirmed;
     } else if (m->kind == AI_KIND_HUMAN || m->kind == AI_KIND_FACE || m->kind == AI_KIND_VEHICLE) {
         unsigned bit = m->kind == AI_KIND_HUMAN ? CH_EV_HUMAN : m->kind == AI_KIND_FACE ? CH_EV_FACE : CH_EV_VEHICLE;
         cam_event_report(ch, bit, CAM_EV_PULSE, CAM_EV_SRC_NETIP, m->detect[0] ? m->detect : ai_kind_name(m->kind));

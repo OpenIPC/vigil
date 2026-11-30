@@ -3834,6 +3834,22 @@ static void test_plate_dedup(void)
     CHECK(plate_dedup(&d, &p) == 1, "dedup: after %d s unseen: a new event", PLATE_SAME_S + 1);
     snprintf(p.text, sizeof p.text, "B456EK 99");
     CHECK(plate_dedup(&d, &p) == 1, "dedup: another plate at once: its own event");
+    /* A guess, then its confirmation: the confirmation is news (the alarm
+     * waits for it); a guess after a confirmation is not. */
+    snprintf(p.text, sizeof p.text, "X999XX");
+    p.unconfirmed = 1;
+    CHECK(plate_dedup(&d, &p) == 1, "dedup: a guess is an event");
+    p.time_us += 1000000;
+    CHECK(plate_dedup(&d, &p) == 0, "dedup: the same guess again is not");
+    p.unconfirmed = 0;
+    p.time_us += 1000000;
+    CHECK(plate_dedup(&d, &p) == 1, "dedup: its confirmation is");
+    p.time_us += 1000000;
+    CHECK(plate_dedup(&d, &p) == 0, "dedup: and the confirmation again is not");
+    p.unconfirmed = 1;
+    p.time_us += 1000000;
+    CHECK(plate_dedup(&d, &p) == 0, "dedup: nor a guess after it");
+    p.unconfirmed = 0;
     /* Full: the plate seen longest ago makes room. */
     for (int i = 0; i < PLATE_SEEN_MAX + 4; ++i) {
         snprintf(p.text, sizeof p.text, "X%03d", i);
