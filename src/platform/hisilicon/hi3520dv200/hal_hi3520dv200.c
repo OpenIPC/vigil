@@ -1,70 +1,186 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* hal_hi3520dv200.c — Hi3520DV200 DVR: four analog cameras through the
- * NVP6114 (VI), shown in the HDMI tiles (VI -> VPSS -> VO, hi_video_pipe.c)
- * and encoded (VPSS -> VENC H.264, venc_reader.c) for recording by the
- * core. The decoder is not wired up yet, so network cameras are recorded
- * but not displayed on this SoC.
+/* hal_hi3520dv200.c — Hi3520DV200 (MPP V2.0.5.1): an NVR, network cameras
+ * decoded into the HDMI tiles, and a DVR, analog cameras through an
+ * NVP6114 (VI) shown and encoded for recording.
  *
- * Builds against the OpenIPC hi3520dv200 toolchain (musl) and its MPP
- * V2.0.5.1 headers/libraries.
+ * Per channel i, network camera:   VDEC chn i -> VPSS grp i -> VO chn i
  *
- * EXPERIMENTAL — not run on hardware since the move into vigil, and local
- * recording is known not to work yet: VENC channel creation fails with
- * 0xa007800c (NOMEM) on the lab DVR (hi_video_pipe.c, venc_bringup), so the
- * capture inputs show video but deliver no encoded frames. hal_init says so
- * in the log.
+ * The decoder takes H.264 only (this SoC has no H.265 decoder) up to
+ * 1920x2048; VDEC makes its own picture pool per channel. VPSS runs its channel in auto mode, scaling to the
+ * VO channel it is bound to. VO here has no per-channel aspect control, so
+ * the VO channel's rectangle is the picture's own place in the tile
+ * (aspect_fit), the video layer's black around it; fill and the digital
+ * zoom crop the decoded picture in VPSS (HI_MPI_VPSS_SetCropCfg).
+ *
+ * The output modes, "auto" from the monitor's EDID, the margins, the
+ * channels VO refuses to overlap and the UI scaled into the output are as
+ * on hi3536dv100 (hal_hi3536dv100.c, docs/platforms/hisilicon.md). The
+ * picture presets are the device's CSC (HI_MPI_VO_SetDevCSC), which comes
+ * after the video and UI layers are mixed. No HDMI sound here yet.
+ *
+ * Analog capture (hi_video_pipe.c, venc_reader.c) starts only when a
+ * capture:N camera does (hal_cap_start), with its own fixed 2x2 tiles: an
+ * NVR without the NVP6114 never runs it. It is not verified on hardware,
+ * and on the lab board (no NVP6114) its VENC bring-up crashed in libmpi.
  */
+#define _POSIX_C_SOURCE 200809L
+#include <pthread.h>
 #include <stdio.h>
+#include <string.h>
+#include <time.h>
 
 #include "hi_type.h"
+#include "hi_common.h"
+#include "hi_comm_sys.h"
 #include "hi_comm_vb.h"
+#include "hi_comm_vdec.h"
+#include "hi_comm_vpss.h"
 #include "hi_comm_vo.h"
+#include "hi_comm_hdmi.h"
+#include "mpi_sys.h"
 #include "mpi_vb.h"
+#include "mpi_vdec.h"
+#include "mpi_vpss.h"
+#include "mpi_vo.h"
 
+#include "aspect.h"
 #include "hal.h"
 #include "hal_capture.h"
 #include "hal_decoder.h"
 #include "hal_display.h"
 #include "hal_audio.h"
+#include "overscan.h"
 #include "hi_display.h"
 #include "hi_video_pipe.h"
 #include "venc_reader.h"
 
-/* Header and footer heights of the quad view; the VI tiles sit between. */
-#define UI_HEADER_H 40
-#define UI_STRIP_H  80
+#define MAX_CH          4                   /* quad view, as the decoder's throughput allows */
+#define DEC_MAX_W       1920                /* VEDU_H264D_MAX_WIDTH/HEIGHT */
+#define DEC_MAX_H       2048
+#define SEND_TIMEOUT_MS 20
+/* Header and footer heights of the analog quad view (hi_video_pipe.c). */
+#define UI_HEADER_H     40
+#define UI_STRIP_H      80
 
 static const hal_caps_t g_caps = {
-    .name = "hi3520dv200", .display = 1, .decoder = 0,
-    .max_channels = VENC_READER_CHANNELS, .capture = VENC_READER_CHANNELS,
-    .fixed_tiles = 1,               /* hi_video_pipe.c lays out the VI tiles */
+    .name = "hi3520dv200", .display = 1, .decoder = 1,
+    .dec_max_w = DEC_MAX_W, .dec_max_h = DEC_MAX_H,
+    .max_channels = MAX_CH, .capture = VENC_READER_CHANNELS,
+    .zoom = 1,                                  /* the VPSS crop and the VO rectangle */
+    .margins = 1, .picture = 1,                 /* the output's inner rectangle, VO's device CSC */
 };
 
 const hal_caps_t *hal_caps(void) { return &g_caps; }
-static vg_mode_t g_mode;                            /* what hal_init started */
+
+static struct {
+    int        vo_up, vpss_up;
+    vg_codec_t codec;                           /* VG_CODEC_NONE: no VDEC */
+    vg_rect_t  scr;                             /* the tile on the screen (w 0: none) */
+    vg_rect_t  tile;                            /* ... on the output */
+    vg_rect_t  out;                             /* the VO channel's rectangle: the picture's place in it */
+    int        asp_set;                         /* hal_display_set_aspect said: */
+    vg_ratio_t asp;                             /* 0:0 the picture's own size */
+    vg_aspect_t how;
+    unsigned   pic_w, pic_h;                    /* the decoder's picture (0: none yet) */
+    vg_rect_t  zoom;                            /* hal_display_set_zoom's; w == 0: none */
+} g_ch[MAX_CH];
+static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
+static int g_vi_up;                             /* the analog pipeline was started */
+
+/* ---- output modes ------------------------------------------------------------ */
+
+static const struct {
+    vg_mode_t           m;
+    VO_INTF_SYNC_E      sync;
+    HI_HDMI_VIDEO_FMT_E fmt;
+} k_modes[] = {
+    { { 1280, 720, 60 }, VO_OUTPUT_720P60, HI_HDMI_VIDEO_FMT_720P_60 },
+    { { 1280, 720, 50 }, VO_OUTPUT_720P50, HI_HDMI_VIDEO_FMT_720P_50 },
+    { { 1920, 1080, 60 }, VO_OUTPUT_1080P60, HI_HDMI_VIDEO_FMT_1080P_60 },
+    { { 1920, 1080, 50 }, VO_OUTPUT_1080P50, HI_HDMI_VIDEO_FMT_1080P_50 },
+    { { 1280, 1024, 60 }, VO_OUTPUT_1280x1024_60, HI_HDMI_VIDEO_FMT_VESA_1280X1024_60 },
+    { { 1440, 900, 60 }, VO_OUTPUT_1440x900_60, HI_HDMI_VIDEO_FMT_VESA_1440X900_60 },
+};
+#define N_MODES (int)(sizeof k_modes / sizeof k_modes[0])
+
+static unsigned g_sw, g_sh;                     /* the screen: the UI's and the tiles' coordinates */
+static int g_mode = -1;                         /* k_modes[] in force */
+static vg_margins_t g_margins;
+static vg_rect_t g_inner;                       /* what they leave of the output: the screen goes there */
+static void picture_apply(void);
+static void tile_place(int ch);
+
+static int mode_index(const vg_mode_t *m)
+{
+    for (int i = 0; i < N_MODES; ++i)
+        if (k_modes[i].m.w == m->w && k_modes[i].m.h == m->h && k_modes[i].m.hz == m->hz) return i;
+    return -1;
+}
+
+static int sink_mode(int log)
+{
+    HI_HDMI_SINK_CAPABILITY_S cap;
+    if (hi_display_hdmi_sink(&cap) < 0 || !cap.bConnected || !cap.bIsRealEDID) return -1;
+    for (int i = 0; i < N_MODES; ++i)
+        if (k_modes[i].fmt == cap.enNativeVideoFormat) return i;
+    if (log) fprintf(stderr, "hi3520dv200: the monitor's own mode (HDMI format %d) is not one this board drives\n",
+                     (int)cap.enNativeVideoFormat);
+    return -1;
+}
+
+static int output_up(int mode)
+{
+    const vg_mode_t *m = &k_modes[mode].m;
+    if (hi_display_vo_start(VO_INTF_HDMI, k_modes[mode].sync, m->w, m->h) < 0) return -1;
+    g_mode = mode;
+    g_inner = overscan_inner(m->w, m->h, &g_margins, 2);
+    for (int ch = 0; ch < MAX_CH; ++ch)
+        if (g_ch[ch].scr.w) tile_place(ch);
+    picture_apply();
+    hi_display_hdmi_start(k_modes[mode].fmt, 0);
+    hi_ui_place(m->w, m->h, g_inner.x, g_inner.y, (unsigned)g_inner.w, (unsigned)g_inner.h);
+    return 0;
+}
 
 int hal_init(unsigned w, unsigned h, const vg_mode_t *out)
 {
-    (void)out;                                      /* 720P60 */
     /* u32MaxPoolCnt MUST be the vendor's 128: libmpi indexes pool storage
-     * past the configured astCommPool[] entries. VI captures 1280x720
-     * sp420 (1280 * 720 * 3/2 bytes, already 64-aligned) into this pool. */
+     * past the configured astCommPool[] entries. The decoders make their
+     * own picture pools (VDEC creates and destroys them with the channel,
+     * hi_common.h), so the common ones are what the vendor's sample_vdec
+     * gives VPSS, its histogram buffers (196 * 4 bytes, 6 per group), and
+     * the analog path's 720p capture (hi_video_pipe.c). */
     VB_CONF_S vb = {
         .u32MaxPoolCnt = 128,
-        .astCommPool   = { { .u32BlkSize = 1280 * 720 * 3 / 2, .u32BlkCnt = 16, .acMmzName = "" } },
+        .astCommPool   = {
+            { .u32BlkSize = 196 * 4, .u32BlkCnt = 6 * MAX_CH, .acMmzName = "" },
+            { .u32BlkSize = 1280 * 720 * 3 / 2, .u32BlkCnt = 12, .acMmzName = "" },
+        },
     };
-    if (hi_display_start(&vb, VO_INTF_HDMI, VO_OUTPUT_720P60, w, h) < 0) return -1;
-    g_mode = (vg_mode_t){ w, h, 60 };
-
-    /* A private pool before any VENC call, as the vendor's sample_venc does;
-     * registering it with libmpi is what matters. */
-    if (HI_MPI_VB_CreatePool(768 * 1024, 10, NULL) == VB_INVALID_POOLID)
-        fprintf(stderr, "hi3520dv200: VB_CreatePool failed (VENC may fail)\n");
-
-    if (hi_video_pipe_start((int)w, (int)h, UI_HEADER_H, UI_STRIP_H) < 0)
-        fprintf(stderr, "hi3520dv200: video pipeline failed; continuing without capture\n");
-    fprintf(stderr, "hi3520dv200: EXPERIMENTAL platform — capture inputs are shown, but local "
-                    "recording is known to fail (VENC_CreateChn NOMEM on MPP V2.0.5.1)\n");
+    if (hi_display_sys_start(&vb) < 0) return -1;
+    g_sw = w;
+    g_sh = h;
+    vg_mode_t screen = { w, h, 60 }, want = out ? *out : screen;
+    int mode = -1;
+    hi_display_hdmi_open();
+    if (!want.w) {
+        for (int i = 0; i < 15 && (mode = sink_mode(i == 14)) < 0; ++i)
+            nanosleep(&(struct timespec){ 0, 100 * 1000 * 1000 }, NULL);
+        if (mode < 0) fprintf(stderr, "hi3520dv200: no mode from the monitor, %ux%u@60\n", w, h);
+    } else if ((mode = mode_index(&want)) < 0) {
+        fprintf(stderr, "hi3520dv200: no output mode %ux%u@%u, %ux%u@60\n", want.w, want.h, want.hz, w, h);
+    }
+    if (mode < 0 && (mode = mode_index(&screen)) < 0) {
+        fprintf(stderr, "hi3520dv200: no output mode for a %ux%u screen\n", w, h);
+        hi_display_stop();
+        return -1;
+    }
+    if (output_up(mode) < 0) {
+        hi_display_stop();
+        return -1;
+    }
+    fprintf(stderr, "hi3520dv200: display %ux%u@%u on HDMI, screen %ux%u\n", k_modes[mode].m.w,
+            k_modes[mode].m.h, k_modes[mode].m.hz, w, h);
     return 0;
 }
 
@@ -75,58 +191,454 @@ void hal_keep_screen(void) { g_keep_screen = 1; }
 
 void hal_shutdown(void)
 {
-    for (int i = 0; i < VENC_READER_CHANNELS; ++i) venc_reader_stop(i);
-    hi_video_pipe_stop();
+    for (int i = 0; i < MAX_CH; ++i) {
+        hal_dec_close(i);
+        hal_display_clear_tile(i);
+    }
+    if (g_vi_up) {
+        for (int i = 0; i < VENC_READER_CHANNELS; ++i) venc_reader_stop(i);
+        hi_video_pipe_stop();
+    }
     if (!g_keep_screen) hi_display_stop();
 }
 
-/* The VI pipeline places its own tiles. */
-int  hal_display_set_tile(int ch, const vg_rect_t *r) { (void)ch; (void)r; return 0; }
-void hal_display_clear_tile(int ch) { (void)ch; }
-void hal_display_set_aspect(int ch, unsigned w, unsigned h, vg_aspect_t how) { (void)ch; (void)w; (void)h; (void)how; }
-/* The VI tiles are laid out by hi_video_pipe.c: no digital zoom (caps.zoom 0). */
-void hal_display_set_zoom(int ch, const vg_rect_t *z) { (void)ch; (void)z; }
+/* ---- display ------------------------------------------------------------- */
 
-int  hal_dec_open(int ch, vg_codec_t codec, const vg_stream_info_t *si) { (void)ch; (void)codec; (void)si; return -1; }
-int  hal_dec_send(int ch, const vg_au_t *au) { (void)ch; (void)au; return -1; }
-void hal_dec_reset(int ch) { (void)ch; }
-void hal_dec_close(int ch) { (void)ch; }
-void hal_dec_stats(hal_dec_stats_t *out) { *out = (hal_dec_stats_t){ 0, 0, -1, -1 }; }
+static int overlap(const vg_rect_t *a, const vg_rect_t *b)
+{
+    return a->x < b->x + b->w && b->x < a->x + a->w && a->y < b->y + b->h && b->y < a->y + a->h;
+}
 
-int  hal_cap_start(int in, int ch, hal_cap_cb cb, void *user) { (void)ch; return venc_reader_start(in, cb, user); }
+/* The picture's ratio (the core's, else the decoder's), 0:0 not known. */
+static vg_ratio_t pic_ratio(int ch)
+{
+    return g_ch[ch].asp.w ? g_ch[ch].asp : (vg_ratio_t){ g_ch[ch].pic_w, g_ch[ch].pic_h };
+}
+
+/* Where the picture goes on the output and which part of the decoded
+ * picture it shows (crop.w 0: all of it): fit's rectangle inside the tile,
+ * or the whole tile for stretch and fill (fill's crop the middle at the
+ * tile's shape), each narrowed by a digital zoom. VO's rectangles are
+ * multiples of 2, VPSS's crop of 4. */
+static void geom(int ch, vg_rect_t *out, vg_rect_t *crop)
+{
+    const vg_rect_t *t = &g_ch[ch].tile;
+    vg_aspect_t how = g_ch[ch].asp_set ? g_ch[ch].how : VG_ASPECT_FIT;
+    vg_ratio_t a = pic_ratio(ch);
+    vg_rect_t rel = { 0, 0, t->w, t->h }, w = rel, c = { 0, 0, 0, 0 };
+    if (how == VG_ASPECT_FIT && a.w) w = aspect_fit(&rel, a, 2);
+    if (g_ch[ch].pic_w && how == VG_ASPECT_FILL)
+        c = aspect_crop(g_ch[ch].pic_w, g_ch[ch].pic_h, g_ch[ch].asp, (unsigned)t->w, (unsigned)t->h, 4);
+    if (g_ch[ch].pic_w && aspect_zoomed(&g_ch[ch].zoom)) {
+        vg_rect_t full = c.w ? c : (vg_rect_t){ 0, 0, (int)g_ch[ch].pic_w, (int)g_ch[ch].pic_h };
+        vg_rect_t zw, zc;
+        if (aspect_zoom(&rel, &w, &full, &g_ch[ch].zoom, 4, &zw, &zc)) {
+            w = zw;
+            c = zc;
+        }
+    }
+    *out = (vg_rect_t){ t->x + w.x, t->y + w.y, w.w & ~1, w.h & ~1 };
+    *crop = c;
+}
+
+/* VPSS's crop for the picture (the middle in fill, a zoom's part). g_lock held. */
+static void grp_crop(int ch, const vg_rect_t *c)
+{
+    if (!g_ch[ch].vpss_up) return;
+    VPSS_CROP_INFO_S ci;
+    memset(&ci, 0, sizeof ci);
+    ci.enCropCoordinate = VPSS_CROP_ABS_COOR;
+    ci.enCapSel = VPSS_CAPSEL_BOTH;
+    if (c->w && (c->w != (int)g_ch[ch].pic_w || c->h != (int)g_ch[ch].pic_h)) {
+        ci.bEnable = HI_TRUE;
+        ci.stCropRect = (RECT_S){ c->x, c->y, (HI_U32)c->w, (HI_U32)c->h };
+    }
+    HI_S32 rc = HI_MPI_VPSS_SetCropCfg(ch, &ci);
+    if (rc != HI_SUCCESS) fprintf(stderr, "hi3520dv200: VPSS_SetCropCfg(%d) 0x%x\n", ch, rc);
+}
+
+/* VO channel ch at g_ch[ch].out, enabled. VO refuses a channel whose
+ * rectangle overlaps an enabled one, and the core moves a layout's tiles
+ * one by one: one in the way is switched off, still wanted (scr set), and
+ * on again once its place is free (tiles_settle). g_lock held. */
+static int chn_put(int ch)
+{
+    for (int j = 0; j < MAX_CH; ++j) {
+        if (j == ch || !g_ch[j].vo_up || !overlap(&g_ch[ch].out, &g_ch[j].out)) continue;
+        HI_MPI_VO_DisableChn(HI_DISPLAY_VO_LAYER, j);
+        g_ch[j].vo_up = 0;
+    }
+    VO_CHN_ATTR_S va;
+    memset(&va, 0, sizeof va);
+    va.stRect = (RECT_S){ g_ch[ch].out.x, g_ch[ch].out.y, (HI_U32)g_ch[ch].out.w, (HI_U32)g_ch[ch].out.h };
+    HI_S32 rc = HI_MPI_VO_SetChnAttr(HI_DISPLAY_VO_LAYER, ch, &va);
+    if (rc != HI_SUCCESS) {
+        fprintf(stderr, "hi3520dv200: VO_SetChnAttr(%d) 0x%x\n", ch, rc);
+        return -1;
+    }
+    if (!g_ch[ch].vo_up && (rc = HI_MPI_VO_EnableChn(HI_DISPLAY_VO_LAYER, ch)) != HI_SUCCESS) {
+        fprintf(stderr, "hi3520dv200: VO_EnableChn(%d) 0x%x\n", ch, rc);
+        return -1;
+    }
+    g_ch[ch].vo_up = 1;
+    return 0;
+}
+
+/* The tile's rectangles from its place on the screen and the output. */
+static void tile_geom(int ch)
+{
+    vg_rect_t t = overscan_map(&g_ch[ch].scr, g_sw, g_sh, &g_inner, 2);
+    t.w &= ~1;
+    t.h &= ~1;
+    g_ch[ch].tile = t;
+    vg_rect_t c;
+    geom(ch, &g_ch[ch].out, &c);
+    grp_crop(ch, &c);
+}
+
+static void tiles_settle(void)
+{
+    for (int k = 0; k < MAX_CH; ++k) {
+        if (!g_ch[k].scr.w || g_ch[k].vo_up) continue;
+        tile_geom(k);
+        int free_ = 1;
+        for (int j = 0; j < MAX_CH && free_; ++j)
+            if (j != k && g_ch[j].vo_up && overlap(&g_ch[k].out, &g_ch[j].out)) free_ = 0;
+        if (free_) chn_put(k);
+    }
+}
+
+/* The tile placed again: its rectangles, the VO channel. g_lock held. */
+static void tile_place(int ch)
+{
+    tile_geom(ch);
+    chn_put(ch);
+    tiles_settle();
+}
+
+int hal_display_set_tile(int ch, const vg_rect_t *r)
+{
+    if (ch < 0 || ch >= MAX_CH || r->w <= 0 || r->h <= 0) return -1;
+    pthread_mutex_lock(&g_lock);
+    g_ch[ch].scr = *r;
+    tile_place(ch);
+    int rc = g_ch[ch].vo_up ? 0 : -1;
+    pthread_mutex_unlock(&g_lock);
+    return rc;
+}
+
+void hal_display_clear_tile(int ch)
+{
+    if (ch < 0 || ch >= MAX_CH) return;
+    pthread_mutex_lock(&g_lock);
+    g_ch[ch].scr = (vg_rect_t){ 0, 0, 0, 0 };
+    if (g_ch[ch].vo_up) HI_MPI_VO_DisableChn(HI_DISPLAY_VO_LAYER, ch);
+    g_ch[ch].vo_up = 0;
+    tiles_settle();
+    pthread_mutex_unlock(&g_lock);
+}
+
+void hal_display_set_aspect(int ch, unsigned w, unsigned h, vg_aspect_t how)
+{
+    if (ch < 0 || ch >= MAX_CH) return;
+    pthread_mutex_lock(&g_lock);
+    g_ch[ch].asp_set = 1;
+    g_ch[ch].asp = w && h ? (vg_ratio_t){ w, h } : (vg_ratio_t){ 0, 0 };
+    g_ch[ch].how = how;
+    if (g_ch[ch].scr.w) tile_place(ch);
+    pthread_mutex_unlock(&g_lock);
+}
+
+void hal_display_set_zoom(int ch, const vg_rect_t *z)
+{
+    if (ch < 0 || ch >= MAX_CH) return;
+    pthread_mutex_lock(&g_lock);
+    g_ch[ch].zoom = aspect_zoomed(z) ? *z : (vg_rect_t){ 0, 0, 0, 0 };
+    if (g_ch[ch].scr.w) tile_place(ch);
+    pthread_mutex_unlock(&g_lock);
+}
+
+/* ---- decoder --------------------------------------------------------------- */
+
+static void dec_teardown(int ch)
+{
+    if (g_ch[ch].codec != VG_CODEC_NONE) {
+        MPP_CHN_S vdec = { .enModId = HI_ID_VDEC, .s32DevId = 0, .s32ChnId = ch };
+        MPP_CHN_S vpss = { .enModId = HI_ID_VPSS, .s32DevId = ch, .s32ChnId = 0 };
+        HI_MPI_SYS_UnBind(&vdec, &vpss);
+        HI_MPI_VDEC_StopRecvStream(ch);
+        HI_MPI_VDEC_DestroyChn(ch);
+        g_ch[ch].codec = VG_CODEC_NONE;
+    }
+    if (g_ch[ch].vpss_up) {
+        MPP_CHN_S vpss = { .enModId = HI_ID_VPSS, .s32DevId = ch, .s32ChnId = 0 };
+        MPP_CHN_S vo   = { .enModId = HI_ID_VOU, .s32DevId = HI_DISPLAY_VO_LAYER, .s32ChnId = ch };
+        HI_MPI_SYS_UnBind(&vpss, &vo);
+        HI_MPI_VPSS_StopGrp(ch);
+        HI_MPI_VPSS_DisableChn(ch, 0);
+        HI_MPI_VPSS_DestroyGrp(ch);
+        g_ch[ch].vpss_up = 0;
+    }
+}
+
+void hal_dec_close(int ch)
+{
+    if (ch < 0 || ch >= MAX_CH) return;
+    pthread_mutex_lock(&g_lock);
+    dec_teardown(ch);
+    pthread_mutex_unlock(&g_lock);
+}
+
+/* The decoders draw from the common pools: no heap of their own to count. */
+void hal_dec_stats(hal_dec_stats_t *out)
+{
+    *out = (hal_dec_stats_t){ 0, MAX_CH, -1, -1 };
+    pthread_mutex_lock(&g_lock);
+    for (int i = 0; i < MAX_CH; ++i) out->open += g_ch[i].codec != VG_CODEC_NONE;
+    pthread_mutex_unlock(&g_lock);
+}
+
+int hal_dec_open(int ch, vg_codec_t codec, const vg_stream_info_t *si)
+{
+    if (ch < 0 || ch >= MAX_CH || codec != VG_CODEC_H264) return -1;     /* no H.265 decoder on this SoC */
+    if (si->width > DEC_MAX_W || si->height > DEC_MAX_H) return -1;
+    HI_S32 rc;
+    pthread_mutex_lock(&g_lock);
+    dec_teardown(ch);
+
+    VPSS_GRP_ATTR_S ga;
+    memset(&ga, 0, sizeof ga);
+    ga.u32MaxW = (si->width + 15) & ~15u;
+    ga.u32MaxH = (si->height + 15) & ~15u;
+    ga.enPixFmt = PIXEL_FORMAT_YUV_SEMIPLANAR_420;
+    ga.enDieMode = VPSS_DIE_MODE_NODIE;
+    if ((rc = HI_MPI_VPSS_CreateGrp(ch, &ga)) != HI_SUCCESS) {
+        fprintf(stderr, "hi3520dv200: VPSS_CreateGrp(%d) 0x%x\n", ch, rc);
+        goto fail;
+    }
+    g_ch[ch].vpss_up = 1;
+    g_ch[ch].pic_w = si->width;
+    g_ch[ch].pic_h = si->height;
+    VPSS_CHN_ATTR_S ca;
+    memset(&ca, 0, sizeof ca);
+    MPP_CHN_S vpss = { .enModId = HI_ID_VPSS, .s32DevId = ch, .s32ChnId = 0 };
+    MPP_CHN_S vo   = { .enModId = HI_ID_VOU, .s32DevId = HI_DISPLAY_VO_LAYER, .s32ChnId = ch };
+    if ((rc = HI_MPI_VPSS_SetChnAttr(ch, 0, &ca)) != HI_SUCCESS ||
+        (rc = HI_MPI_VPSS_EnableChn(ch, 0)) != HI_SUCCESS ||
+        (rc = HI_MPI_VPSS_StartGrp(ch)) != HI_SUCCESS ||
+        (rc = HI_MPI_SYS_Bind(&vpss, &vo)) != HI_SUCCESS) {
+        fprintf(stderr, "hi3520dv200: VPSS %d start 0x%x\n", ch, rc);
+        goto fail;
+    }
+    if (g_ch[ch].scr.w) tile_place(ch);         /* the new picture's shape */
+
+    VDEC_CHN_ATTR_S a;
+    memset(&a, 0, sizeof a);
+    a.enType = PT_H264;
+    /* Half a raw picture: the stream buffer the decoder takes at least. */
+    a.u32BufSize = si->width * si->height * 3 / 4;
+    a.u32Priority = 5;
+    a.u32PicWidth = si->width;
+    a.u32PicHeight = si->height;
+    a.stVdecVideoAttr.enMode = VIDEO_MODE_FRAME;
+    a.stVdecVideoAttr.u32RefFrameNum = si->refs ? si->refs : 1;
+    a.stVdecVideoAttr.s32SupportBFrame = 0;
+    if ((rc = HI_MPI_VDEC_CreateChn(ch, &a)) != HI_SUCCESS) {
+        fprintf(stderr, "hi3520dv200: VDEC_CreateChn(%d) %ux%u: 0x%x\n", ch, si->width, si->height, rc);
+        goto fail;
+    }
+    g_ch[ch].codec = codec;
+    /* Live view: the newest picture, late ones dropped. */
+    HI_MPI_VDEC_SetChnPrevMode(ch, HI_TRUE);
+    MPP_CHN_S vdec = { .enModId = HI_ID_VDEC, .s32DevId = 0, .s32ChnId = ch };
+    if ((rc = HI_MPI_SYS_Bind(&vdec, &vpss)) != HI_SUCCESS ||
+        (rc = HI_MPI_VDEC_StartRecvStream(ch)) != HI_SUCCESS) {
+        fprintf(stderr, "hi3520dv200: VDEC %d start 0x%x\n", ch, rc);
+        goto fail;
+    }
+    pthread_mutex_unlock(&g_lock);
+    fprintf(stderr, "hi3520dv200: decoder %d: H.264 %ux%u, %u refs\n", ch, si->width, si->height, a.stVdecVideoAttr.u32RefFrameNum);
+    return 0;
+fail:
+    dec_teardown(ch);
+    pthread_mutex_unlock(&g_lock);
+    return -1;
+}
+
+int hal_dec_send(int ch, const vg_au_t *au)
+{
+    if (ch < 0 || ch >= MAX_CH || g_ch[ch].codec == VG_CODEC_NONE) return -1;
+    VDEC_STREAM_S s = { .pu8Addr = (HI_U8 *)au->data, .u32Len = (HI_U32)au->len, .u64PTS = au->pts_us };
+    return HI_MPI_VDEC_SendStream_TimeOut(ch, &s, SEND_TIMEOUT_MS) == HI_SUCCESS ? 0 : -1;
+}
+
+void hal_dec_reset(int ch)
+{
+    if (ch < 0 || ch >= MAX_CH || g_ch[ch].codec == VG_CODEC_NONE) return;
+    HI_MPI_VDEC_StopRecvStream(ch);
+    HI_MPI_VDEC_ResetChn(ch);
+    HI_MPI_VDEC_StartRecvStream(ch);
+}
+
+/* ---- analog capture: started by the first capture:N camera ------------------- */
+
+int hal_cap_start(int in, int ch, hal_cap_cb cb, void *user)
+{
+    (void)ch;
+    if (!g_vi_up) {
+        g_vi_up = 1;
+        if (hi_video_pipe_start((int)g_sw, (int)g_sh, UI_HEADER_H, UI_STRIP_H) < 0)
+            fprintf(stderr, "hi3520dv200: video pipeline failed; continuing without capture\n");
+        fprintf(stderr, "hi3520dv200: analog capture is not verified on hardware, and local recording "
+                        "is known to fail (VENC_CreateChn NOMEM on MPP V2.0.5.1)\n");
+    }
+    return venc_reader_start(in, cb, user);
+}
 void hal_cap_stop(int in) { venc_reader_stop(in); }
-int  hal_cap_signal(int in) { return venc_reader_active(in); }
+int  hal_cap_signal(int in) { return g_vi_up ? venc_reader_active(in) : 0; }
 
-/* ---- output mode: the one hal_init started; it does not change ---------------- */
+/* ---- output mode ------------------------------------------------------------------- */
 
 int hal_display_modes(vg_mode_t *out, int max)
 {
-    if (max < 1 || !g_mode.w) return 0;
-    *out = g_mode;
-    return 1;
+    int n = 0;
+    for (int i = 0; i < N_MODES && n < max; ++i) out[n++] = k_modes[i].m;
+    return n;
 }
 
-void hal_display_mode(vg_mode_t *cur) { *cur = g_mode; }
+void hal_display_mode(vg_mode_t *cur) { *cur = g_mode >= 0 ? k_modes[g_mode].m : (vg_mode_t){ 0, 0, 0 }; }
+
+int hal_display_preferred(vg_mode_t *m)
+{
+    int i = sink_mode(0);
+    if (i < 0) return -1;
+    *m = k_modes[i].m;
+    return 0;
+}
+
+static int switch_to(int mode)
+{
+    hi_display_hdmi_stop();
+    for (int ch = 0; ch < MAX_CH; ++ch) {
+        if (!g_ch[ch].vo_up) continue;
+        HI_MPI_VO_DisableChn(HI_DISPLAY_VO_LAYER, ch);
+        g_ch[ch].vo_up = 0;
+    }
+    hi_display_vo_stop();
+    return output_up(mode);
+}
 
 int hal_display_set_mode(const vg_mode_t *m)
 {
-    return m->w == g_mode.w && m->h == g_mode.h && m->hz == g_mode.hz ? 0 : -1;
+    int mode = mode_index(m);
+    if (mode < 0 || !g_sw || g_vi_up) return -1;    /* the analog tiles are laid out for 720p */
+    pthread_mutex_lock(&g_lock);
+    if (mode == g_mode) {
+        pthread_mutex_unlock(&g_lock);
+        return 0;
+    }
+    int old = g_mode, rc;
+    if (old < 0) {
+        rc = output_up(mode);
+    } else if ((rc = switch_to(mode)) < 0 && switch_to(old) < 0) {
+        fprintf(stderr, "hi3520dv200: could not go back to %ux%u@%u either: no output until a mode starts\n",
+                k_modes[old].m.w, k_modes[old].m.h, k_modes[old].m.hz);
+        hi_display_hdmi_stop();
+        hi_display_vo_stop();
+        g_mode = -1;
+    }
+    int now = g_mode;
+    pthread_mutex_unlock(&g_lock);
+    if (now >= 0)
+        fprintf(stderr, "hi3520dv200: display %ux%u@%u%s\n", k_modes[now].m.w, k_modes[now].m.h,
+                k_modes[now].m.hz, rc < 0 ? " (the new mode failed)" : "");
+    return rc;
 }
-
-/* One mode only (720p60): the monitor's own is not asked. */
-int hal_display_preferred(vg_mode_t *m) { (void)m; return -1; }
 
 /* No picture to read back: the zero channel shows the UI over black. */
 void hal_display_grab_keep(int on) { (void)on; }
 int  hal_display_grab(const hal_pic_t *pic) { (void)pic; return -1; }
 int  hal_display_still(int ch, hal_pic_t *pic, int timeout_ms) { (void)ch; (void)pic; (void)timeout_ms; return -1; }
 
-/* No margins, picture controls or HDMI sound here yet (hal_caps: 0). */
-int hal_display_set_margins(const vg_margins_t *m) { (void)m; return -1; }
-int hal_display_set_picture(const vg_picture_t *p) { (void)p; return -1; }
-int hal_audio_set_volume(unsigned volume, int mute) { (void)volume; (void)mute; return -1; }
-/* No sound output here (yet): the cameras' sound is received, recorded
- * and served, not played. */
+/* ---- the output's adjustments: margins, picture ---------------------------------------- */
+
+int hal_display_set_margins(const vg_margins_t *m)
+{
+    pthread_mutex_lock(&g_lock);
+    if (m->top == g_margins.top && m->bottom == g_margins.bottom && m->left == g_margins.left &&
+        m->right == g_margins.right) {
+        pthread_mutex_unlock(&g_lock);
+        return 0;
+    }
+    g_margins = *m;
+    if (g_mode < 0) {
+        pthread_mutex_unlock(&g_lock);
+        return 0;
+    }
+    g_inner = overscan_inner(k_modes[g_mode].m.w, k_modes[g_mode].m.h, &g_margins, 2);
+    for (int ch = 0; ch < MAX_CH; ++ch)
+        if (g_ch[ch].scr.w) tile_place(ch);
+    vg_rect_t in = g_inner;
+    const vg_mode_t *om = &k_modes[g_mode].m;
+    pthread_mutex_unlock(&g_lock);
+    int rc = hi_ui_place(om->w, om->h, in.x, in.y, (unsigned)in.w, (unsigned)in.h);
+    fprintf(stderr, "hi3520dv200: margins %u/%u/%u/%u %%: the screen at %d,%d %dx%d%s\n", m->top, m->bottom,
+            m->left, m->right, in.x, in.y, in.w, in.h, rc < 0 ? " (the UI layer did not follow)" : "");
+    return rc;
+}
+
+/*
+ * The picture: the VO device's CSC, after the video and UI layers are
+ * mixed (luma, contrast, hue, saturation, 50 their unity), the matrix the
+ * device reports kept. No sharpness control. The device forgets it when it
+ * stops: a new mode sets it again (output_up).
+ */
+static struct {
+    int          read;
+    VO_CSC_S     dev0;
+    int          set, changed;
+    vg_picture_t p;
+} g_pic;
+
+static HI_U32 pct(unsigned v) { return v > 100 ? 100 : v; }
+
+static void picture_apply(void)
+{
+    if (!g_pic.set || g_mode < 0) return;
+    if (!g_pic.read) {
+        HI_S32 r = HI_MPI_VO_GetDevCSC(HI_DISPLAY_VO_DEV, &g_pic.dev0);
+        g_pic.read = r == HI_SUCCESS ? 1 : -1;
+        fprintf(stderr, "hi3520dv200: picture as read: matrix %d luma %u contrast %u hue %u saturation %u (0x%x)\n",
+                g_pic.dev0.enCscMatrix, g_pic.dev0.u32Luma, g_pic.dev0.u32Contrast, g_pic.dev0.u32Hue,
+                g_pic.dev0.u32Satuature, r);
+    }
+    if (g_pic.read < 0 || !g_pic.changed) return;
+    VO_CSC_S c = g_pic.dev0;
+    c.u32Luma = pct(g_pic.p.luma);
+    c.u32Contrast = pct(g_pic.p.contrast);
+    c.u32Hue = pct(g_pic.p.hue);
+    c.u32Satuature = pct(g_pic.p.saturation);
+    HI_S32 r = HI_MPI_VO_SetDevCSC(HI_DISPLAY_VO_DEV, &c);
+    fprintf(stderr, "hi3520dv200: picture: luma %u contrast %u hue %u saturation %u (0x%x)\n", c.u32Luma,
+            c.u32Contrast, c.u32Hue, c.u32Satuature, r);
+}
+
+int hal_display_set_picture(const vg_picture_t *p)
+{
+    pthread_mutex_lock(&g_lock);
+    int standard = p->luma == 50 && p->contrast == 50 && p->hue == 50 && p->saturation == 50;
+    g_pic.p = *p;
+    g_pic.set = 1;
+    g_pic.changed |= !standard;
+    picture_apply();
+    int rc = g_pic.read < 0 ? -1 : 0;
+    pthread_mutex_unlock(&g_lock);
+    return rc;
+}
+
+/* No HDMI sound here yet (hal_caps: 0): the cameras' sound is received,
+ * recorded and served, not played. */
+int  hal_audio_set_volume(unsigned volume, int mute) { (void)volume; (void)mute; return -1; }
 int  hal_audio_open(unsigned rate, unsigned channels) { (void)rate; (void)channels; return -1; }
 int  hal_audio_write(const int16_t *pcm, unsigned frames) { (void)pcm; (void)frames; return -1; }
 void hal_audio_close(void) {}
