@@ -130,6 +130,25 @@ static lv_obj_t *hbox(lv_obj_t *parent)
     return b;
 }
 
+/* The search pages' filters: a panel of rows (cameras, kinds, when) a
+ * VG_SPACE_SM apart, as a row's chips are when they wrap; a section's rows
+ * (ui_set_row) bring their own padding, these do not. */
+static lv_obj_t *filters(lv_obj_t *pane)
+{
+    lv_obj_t *f = ui_set_section(pane, NULL);
+    lv_obj_set_style_pad_row(f, VG_SPACE_SM, 0);
+    return f;
+}
+
+static lv_obj_t *wrap_row(lv_obj_t *parent)
+{
+    lv_obj_t *r = hbox(parent);
+    lv_obj_set_width(r, LV_PCT(100));
+    lv_obj_set_flex_flow(r, LV_FLEX_FLOW_ROW_WRAP);
+    lv_obj_set_style_pad_row(r, VG_SPACE_SM, 0);
+    return r;
+}
+
 static lv_obj_t *vbox(lv_obj_t *parent)
 {
     lv_obj_t *b = lv_obj_create(parent);
@@ -1830,10 +1849,8 @@ static void *srch_open(ui_set_t *s, lv_obj_t *pane)
         g_q.range = 1;                  /* today */
     }
     k->n_chans = cameras(k->chans, 16);
-    lv_obj_t *f = ui_set_section(pane, NULL);
-    lv_obj_t *r1 = hbox(f);
-    lv_obj_set_width(r1, LV_PCT(100));
-    lv_obj_set_flex_flow(r1, LV_FLEX_FLOW_ROW_WRAP);
+    lv_obj_t *f = filters(pane);
+    lv_obj_t *r1 = wrap_row(f);
     lv_obj_t *l = ui_label(r1, "Cameras", VG_FONT_MD_LV, UI_C(TEXT));
     lv_obj_set_width(l, UI_PX(90));
     k->cam_chip[0] = chip(k, r1, "All", cam_chip_cb);
@@ -1842,9 +1859,7 @@ static void *srch_open(ui_set_t *s, lv_obj_t *pane)
         ui_chan_ref(k->chans[i], t, sizeof t);
         k->cam_chip[i + 1] = chip(k, r1, t, cam_chip_cb);
     }
-    lv_obj_t *r2 = hbox(f);
-    lv_obj_set_width(r2, LV_PCT(100));
-    lv_obj_set_flex_flow(r2, LV_FLEX_FLOW_ROW_WRAP);
+    lv_obj_t *r2 = wrap_row(f);
     l = ui_label(r2, "Kinds", VG_FONT_MD_LV, UI_C(TEXT));
     lv_obj_set_width(l, UI_PX(90));
     k->kind_chip[0] = chip(k, r2, "All", kind_chip_cb);
@@ -2108,7 +2123,7 @@ static void *plates_open(ui_set_t *s, lv_obj_t *pane)
         g_p.range = 1;                  /* today */
     }
     k->n_chans = cameras(k->chans, 16);
-    lv_obj_t *f = ui_set_section(pane, NULL);
+    lv_obj_t *f = filters(pane);
     lv_obj_t *r0 = hbox(f);
     lv_obj_set_width(r0, LV_PCT(100));
     lv_obj_t *l = ui_label(r0, "Plate", VG_FONT_MD_LV, UI_C(TEXT));
@@ -2117,9 +2132,7 @@ static void *plates_open(ui_set_t *s, lv_obj_t *pane)
     lv_textarea_set_placeholder_text(k->ta, "A123BC");
     lv_obj_add_event_cb(k->ta, pl_search_cb, LV_EVENT_READY, k);
     ui_label(r0, "any part; Latin or Cyrillic letters; ? any one character", VG_FONT_SM_LV, UI_C(TEXT2));
-    lv_obj_t *r1 = hbox(f);
-    lv_obj_set_width(r1, LV_PCT(100));
-    lv_obj_set_flex_flow(r1, LV_FLEX_FLOW_ROW_WRAP);
+    lv_obj_t *r1 = wrap_row(f);
     l = ui_label(r1, "Cameras", VG_FONT_MD_LV, UI_C(TEXT));
     lv_obj_set_width(l, UI_PX(90));
     k->cam_chip[0] = ui_set_button(s, r1, NULL, "All");

@@ -679,6 +679,7 @@ static void scan_build(maint_t *m)
     m->pause = m->stop = NULL;
 
     lv_obj_t *p = ui_set_section(m->body, NULL);
+    lv_obj_set_style_pad_row(p, VG_SPACE_SM, 0);        /* its rows are hboxes, without a row's padding */
     lv_obj_t *row = ui_set_hbox(p);
     ui_label(row, "Mode", VG_FONT_MD_LV, UI_C(TEXT));
     m->mode_dd = ui_set_dropdown(m->s, row, "Read\nVerify (no data transfer)\nWrite (erases the disk)",
