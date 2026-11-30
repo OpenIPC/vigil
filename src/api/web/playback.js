@@ -81,33 +81,7 @@
           style: { flex: '0 0 auto', textAlign: 'center', fontSize: '11px', color: 'var(--vg-color-text2)', textDecoration: 'none' } },
           img, h('div', hms(t)));
         card.onclick = (e) => { e.preventDefault(); play(Math.max(dayStart, Math.floor(im.time) - 5)); };
-        // What the owner says of it: right, wrong, and a plate's right text.
-        // Labelled detections are the ones worth most to train the models on
-        // (Settings > Training samples).
-        const mark = h('div', { style: { fontSize: '11px', minHeight: '14px' } });
-        const show = (l) => {
-          mark.textContent = !l ? '' : l.plate ? '= ' + l.plate : l.verdict === 'right' ? '\u2713 right' : l.verdict === 'wrong' ? '\u2717 wrong' : '';
-          mark.style.color = l && l.verdict === 'wrong' ? 'var(--vg-color-warn)' : 'var(--vg-color-ok)';
-        };
-        show(im.label);
-        const say = async (body) => {
-          const r = await VG.api('PUT', '/ai/images/' + im.id + '/label', body);
-          if (r.ok) show(r.data.label); else msg.textContent = VG.why(r);
-        };
-        const btn = (text, title, fn) => {
-          const b = h('button', { type: 'button', title, style: { fontSize: '11px', padding: '0 4px', margin: '0 1px' } }, text);
-          b.onclick = (e) => { e.preventDefault(); e.stopPropagation(); fn(); };
-          return b;
-        };
-        const tools = h('div', {}, btn('\u2713', 'Right', () => say({ verdict: 'right' })),
-          btn('\u2717', 'Wrong: not a ' + (im.plate ? 'plate' : what.toLowerCase()), () => say({ verdict: 'wrong' })));
-        if (im.plate) {
-          tools.appendChild(btn('\u270e', 'The plate really reads...', () => {
-            const t = prompt('The plate really reads:', (im.label && im.label.plate) || im.plate);
-            if (t && t.trim()) say({ plate: t.trim().toUpperCase() });
-          }));
-        }
-        pics.appendChild(h('div', { style: { flex: '0 0 auto', textAlign: 'center' } }, card, tools, mark));
+        pics.appendChild(card);
       }
     }
     const cursor = h('div', { style: { position: 'absolute', top: '0', bottom: '0', width: '2px', background: 'var(--vg-color-text)', display: 'none' } });

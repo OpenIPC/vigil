@@ -102,11 +102,7 @@ def browser(port, tmp):
         c.js("VG.store('pb-cam', 1); location.hash = '#/playback'")
         n = c.wait("(() => { const i = [...document.querySelectorAll('img[src*=\"/ai/images/\"]')];"
                    " return i.length && i.every(x => x.complete && x.naturalWidth > 0) ? i.length : 0; })()", 15)
-        check(c.wait("[...document.querySelectorAll('button[title=Right]')].length >= 2", 10),
-              "browser: each detection can be marked right or wrong")
-        check(c.wait("document.body.textContent.includes('= A123BD')", 10),
-              "browser: the plate's corrected text shown under it")
-        check(n == 2, "browser: Playback shows CAM1's two detections' pictures under the day's bar (%s)" % n)
+        check(n == 3, "browser: Playback shows CAM1's three detections' pictures under the day's bar (%s)" % n)
         shots = os.environ.get("AIIMG_SHOTS")
         if shots:
             os.makedirs(shots, exist_ok=True)
@@ -162,7 +158,7 @@ def main():
 
     club = ThreadingHTTPServer(("127.0.0.1", 0), Club)
     threading.Thread(target=club.serve_forever, daemon=True).start()
-    env = dict(os.environ, VIGIL_SAMPLES_HOLD="0", VIGIL_SAMPLES_TICK="1")
+    env = dict(os.environ, VIGIL_SAMPLES_TICK="1")
 
     def start():
         return subprocess.Popen([vigild, "-f", cfg_path, "-t", "120"], stdout=open(log_path, "a"),
@@ -296,21 +292,10 @@ def main():
         idx = os.path.join(tmp, "disk", "vigil-images", day, "index")
         check(os.path.exists(idx) and len(open(idx).read().splitlines()) == 3, "the day's index on the disk: %s" % idx)
 
-        # ---- the owner's word on them, and the samples sent to train on
-        person = [i for i in q("/api/v1/ai/images?kind=human&" + span()).get("images", [])]
-        check(len(person) == 1, "the person to label")
-        s, _, lab = api.json("PUT", "/api/v1/ai/images/%d/label" % img, {"plate": "A123BD"})
-        check(s == 200 and lab.get("label") == {"plate": "A123BD"}, "a plate's right text kept (%s %s)" % (s, lab))
-        if person:
-            s, _, lab = api.json("PUT", "/api/v1/ai/images/%d/label" % person[0]["id"], {"verdict": "wrong"})
-            check(s == 200 and lab.get("label") == {"verdict": "wrong"}, "a person marked wrong (%s %s)" % (s, lab))
-            s, _, _ = api.json("PUT", "/api/v1/ai/images/%d/label" % person[0]["id"], {"plate": "X1"})
-            check(s == 400, "a plate's text on a person refused (%d)" % s)
-        s, _, _ = api.json("PUT", "/api/v1/ai/images/%d/label" % img, {"verdict": "maybe"})
-        check(s == 400, "a verdict that is none refused (%d)" % s)
-        s, _, _ = api.json("PUT", "/api/v1/ai/images/%d/label" % (img + 50), {"verdict": "right"})
-        check(s == 404, "a label on no detection refused (%d)" % s)
-        check(q("/api/v1/ai/images/%d" % img).get("label") == {"plate": "A123BD"}, "the label read back")
+        # ---- the samples sent to train on: a plate the camera was unsure of
+        push(1, "plate text=Q777QQ conf=40 obj=car-9")
+        check(wait_for(lambda: q("/api/v1/ai/images?kind=plate&camera=1&" + span()).get("total") == 2, 10),
+              "an unsure plate kept")
         s, _, _ = api.json("PUT", "/api/v1/config/samples", {"enabled": True, "code": "data-test-0001",
                            "server": "http://127.0.0.1:%d" % club.server_address[1], "budget_mb": 50})
         check(s == 200, "samples on, with a code (%d)" % s)
@@ -322,35 +307,31 @@ def main():
         raw = open(cfg_path).read()
         check(CLUB["token"] not in raw, "the key is not in the file in the clear")
 
-        def sent(kind):
-            return [x for x in CLUB["samples"] if x["doc"]["stages"][0]["labels"] == [kind]]
+        def unsure():
+            return [x for x in CLUB["samples"] if x["doc"]["trigger"]["why"] == "uncertain"]
 
-        check(wait_for(lambda: sent("plate") and sent("person"), 20),
-              "the labelled plate and person sent: %s" % [(x["doc"]["stages"][0]["labels"], x["doc"]["trigger"],
-                                                            sorted(x["files"])) for x in CLUB["samples"]])
-        for x in sent("plate")[:1]:
+        check(wait_for(lambda: unsure(), 20),
+              "the unsure plate sent: %s" % [(x["doc"]["trigger"], sorted(x["files"])) for x in CLUB["samples"]])
+        for x in unsure()[:1]:
             d = x["doc"]
             check([s["output"] for s in d["stages"]] == ["boxes", "text"] and d["stages"][1]["parent"] ==
-                  {"stage": "s0", "item": 0} and d["stages"][1]["result"][0]["text"] == "A123BC",
-                  "the plate: a box, and the camera's text on its crop: %s" % d["stages"])
-            check({"stage": "s1", "item": 0, "value": {"text": "A123BD", "source": "owner"}} in d["labels"],
-                  "with the owner's text as the Club's label: %s" % d["labels"])
+                  {"stage": "s0", "item": 0} and d["stages"][1]["result"][0]["text"] == "Q777QQ" and
+                  d["stages"][1]["result"][0]["conf"] == 0.4,
+                  "a box, and the camera's text and confidence on its crop: %s" % d["stages"])
             check(x["files"].get("frame.jpg") == CAR and x["files"].get("regions/1.jpg") == PLATE and
                   d["frame"]["file"] == "frame.jpg" and d["stages"][1]["input"] == {"file": "regions/1.jpg"},
                   "its frame and crop as the camera sent them: %s" % sorted(x["files"]))
-            check(d["trigger"]["why"] == "labelled" and d["stages"][0]["model"]["name"] == "onboard-plate-box" and
-                  len(d["stages"][0]["model"]["files"]["detector"]) == 64, "why, and the camera's detector named")
-        for x in sent("person")[:1]:
-            check({"stage": "s0", "item": 0, "value": {"verdict": "wrong", "source": "owner"}} in x["doc"]["labels"]
-                  and x["files"].get("frame.jpg") == PERSON, "the person, marked wrong, with its frame")
+            check(d["stages"][0]["model"]["name"] == "onboard-plate-box" and
+                  len(d["stages"][0]["model"]["files"]["detector"]) == 64 and "labels" not in d,
+                  "the camera's detector named, and no labels")
         n_sent = len(CLUB["samples"])
         time.sleep(3)
         check(len(CLUB["samples"]) == n_sent, "each sent once (%d, then %d)" % (n_sent, len(CLUB["samples"])))
         st = q("/api/v1/samples")
-        check(st.get("enabled") is True and st.get("enrolled") is True and st.get("sent", 0) >= 2,
+        check(st.get("enabled") is True and st.get("enrolled") is True and st.get("sent", 0) >= 1,
               "GET /api/v1/samples: %s" % st)
 
-        # ---- the web interface: Playback has the day's pictures, and their labels
+        # ---- the web interface: Playback has the day's pictures
         browser(web_port, tmp)
 
         # ---- a restart: all there
@@ -358,10 +339,10 @@ def main():
         vd.wait(15)
         vd = start()
         check(wait_for(lambda: vlog().count("api: listening") >= 2, 10), "vigild again")
-        check(wait_for(lambda: q("/api/v1/ai/images?" + span()).get("total") == 3, 10), "after a restart: three")
+        check(wait_for(lambda: q("/api/v1/ai/images?" + span()).get("total") == 4, 10), "after a restart: four")
         st, _, body = api.call("GET", "/api/v1/ai/images/%d/image?kind=full" % img)
         check(st == 200 and body == CAR, "the frame still there")
-        check(wait_for(lambda: q("/api/v1/record/status").get("images", {}).get("detections") == 3, 10),
+        check(wait_for(lambda: q("/api/v1/record/status").get("images", {}).get("detections") == 4, 10),
               "counted again from the days file")
     finally:
         vd.terminate()

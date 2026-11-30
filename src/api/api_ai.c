@@ -32,7 +32,6 @@
 #include "ai_events.h"
 #include "ai_img.h"
 #include "samples_relay.h"
-#include "samples.h"
 #include "api_int.h"
 #include "cJSON.h"
 #include "civetweb.h"
@@ -301,15 +300,9 @@ static int h_plates(struct mg_connection *conn)
 
 /* ---- event images --------------------------------------------------------------------------- */
 
-static cJSON *img_json_l(const ai_img_rec_t *r, const sample_label_t *l)
+static cJSON *img_json(const ai_img_rec_t *r)
 {
     cJSON *e = cJSON_CreateObject();
-    if (l) {
-        /* What its owner said of it (samples.h). */
-        cJSON *lo = cJSON_AddObjectToObject(e, "label");
-        if (l->verdict != SAMPLE_LABEL_NONE) cJSON_AddStringToObject(lo, "verdict", sample_verdict_name(l->verdict));
-        if (l->plate[0]) cJSON_AddStringToObject(lo, "plate", l->plate);
-    }
     cJSON_AddNumberToObject(e, "id", (double)r->id);
     cJSON_AddNumberToObject(e, "time", r->time_ms / 1000.0);
     cJSON_AddNumberToObject(e, "camera", r->cam);
@@ -378,18 +371,14 @@ static int h_images(struct mg_connection *conn)
         last = ymd;
         ai_img_rec_t *r;
         int n = ai_img_day_read(root, ymd, &r);
-        sample_label_t *ls = NULL;
-        int nl = n > 0 ? sample_labels_read(root, ymd, &ls) : 0;
         for (int i = 0; i < n; ++i) {
             time_t rt = (time_t)(r[i].time_ms / 1000);
             if (rt < q.from || rt >= q.to) continue;
             if (q.cams && !(q.cams & 1u << (r[i].cam - 1))) continue;
             if (q.types && !(q.types & 1u << ai_img_rec_type(r[i].kind))) continue;
             if (kind != AI_KIND_NONE && r[i].kind != kind) continue;
-            if (total++ < limit)
-                cJSON_AddItemToArray(a, img_json_l(&r[i], sample_label_of(ls, nl < 0 ? 0 : nl, r[i].id)));
+            if (total++ < limit) cJSON_AddItemToArray(a, img_json(&r[i]));
         }
-        free(ls);
         free(r);
     }
     cJSON_AddNumberToObject(d, "total", total);
@@ -403,13 +392,7 @@ static int h_image(struct mg_connection *conn, uint64_t id, int pic_only)
     if (img_root(conn, root, sizeof root, &status) < 0) return status;
     ai_img_rec_t r;
     if (ai_img_get(root, id, &r) < 0) return send_error(conn, 404, "no such detection", NULL);
-    if (!pic_only) {
-        sample_label_t *ls = NULL;
-        int nl = sample_labels_read(root, ai_img_id_day(id), &ls);
-        cJSON *o = img_json_l(&r, sample_label_of(ls, nl < 0 ? 0 : nl, id));
-        free(ls);
-        return send_json(conn, 200, o);
-    }
+    if (!pic_only) return send_json(conn, 200, img_json(&r));
     char k[16];
     qvar(conn, "kind", k, sizeof k);
     int pic = !k[0] ? (r.pics & AI_PIC_TARGET ? AI_PIC_TARGET : AI_PIC_FULL)
@@ -449,40 +432,6 @@ static void json_str(const cJSON *d, const char *key, char *out, size_t cap)
     const cJSON *v = cJSON_GetObjectItemCaseSensitive(d, key);
     out[0] = 0;
     if (cJSON_IsString(v) && v->valuestring) plate_clean(v->valuestring, strlen(v->valuestring), out, cap);
-}
-
-/* PUT /api/v1/ai/images/ID/label {"verdict": "right"|"wrong"|"", "plate":
- * "the right text"}: what the owner says of a detection, for the samples
- * sent to train the models on (samples.h). The last one says. */
-static int label_put(struct mg_connection *conn, uint64_t id)
-{
-    char root[256];
-    int status;
-    if (img_root(conn, root, sizeof root, &status) < 0) return status;
-    ai_img_rec_t r;
-    if (ai_img_get(root, id, &r) < 0) return send_error(conn, 404, "no such detection", NULL);
-    size_t len;
-    char *body = read_body(conn, &len, &status);
-    if (!body) return status;
-    cJSON *d = cJSON_ParseWithLength(body, len);
-    free(body);
-    if (!cJSON_IsObject(d)) {
-        cJSON_Delete(d);
-        return send_error(conn, 400, "the body is not a JSON object", NULL);
-    }
-    sample_label_t l;
-    memset(&l, 0, sizeof l);
-    l.id = id;
-    char verdict[16] = "";
-    json_str(d, "verdict", verdict, sizeof verdict);
-    json_str(d, "plate", l.plate, sizeof l.plate);
-    cJSON_Delete(d);
-    l.verdict = sample_verdict_of(verdict);
-    if (verdict[0] && l.verdict == SAMPLE_LABEL_NONE) return send_error(conn, 400, "verdict: right or wrong", NULL);
-    if (l.plate[0] && r.kind != AI_KIND_PLATE) return send_error(conn, 400, "plate: only a plate's", NULL);
-    if (l.verdict == SAMPLE_LABEL_NONE && !l.plate[0]) return send_error(conn, 400, "verdict or plate", NULL);
-    if (sample_label_put(root, &l) < 0) return send_error(conn, 500, "cannot keep the label", NULL);
-    return send_json(conn, 200, img_json_l(&r, &l));
 }
 
 static int plate_post(struct mg_connection *conn, int ch)
@@ -529,9 +478,9 @@ int api_ai_request(struct mg_connection *conn, const char *uri, const char *meth
     }
     if (!strcmp(uri, "/api/v1/samples")) {
         if (!get) return method_not_allowed(conn, "GET, HEAD");
-        char *s = samples_relay_status_json();
-        cJSON *o = s ? cJSON_Parse(s) : NULL;
-        free(s);
+        char *t = samples_relay_status_json();
+        cJSON *o = t ? cJSON_Parse(t) : NULL;
+        free(t);
         return o ? send_json(conn, 200, o) : send_error(conn, 500, "out of memory", NULL);
     }
     if (!strcmp(uri, "/api/v1/ai/events")) return get ? h_events(conn) : method_not_allowed(conn, "GET, HEAD");
@@ -541,11 +490,6 @@ int api_ai_request(struct mg_connection *conn, const char *uri, const char *meth
     unsigned long long id;
     if (sscanf(uri, "/api/v1/ai/images/%llu%n", &id, &used) == 1 && used) {
         const char *rest = uri + used;
-        if (!strcmp(rest, "/label")) {
-            if (strcmp(method, "PUT")) return method_not_allowed(conn, "PUT");
-            if (ai_img_id_day(id) < 19700101 || ai_img_id_day(id) > 99991231) return send_error(conn, 404, "no such detection", NULL);
-            return label_put(conn, (uint64_t)id);
-        }
         if (*rest && strcmp(rest, "/image")) return 0;
         if (!get) return method_not_allowed(conn, "GET, HEAD");
         if (ai_img_id_day(id) < 19700101 || ai_img_id_day(id) > 99991231) return send_error(conn, 404, "no such detection", NULL);

@@ -701,9 +701,9 @@ static const schema_field_t smtp_fields[] = {
 static const schema_field_t samples_fields[] = {
     { .key = "enabled", BOOL(config_samples_t, enabled), .def_int = 0, .live = 1,
       .label = "Help train the cameras' models",
-      .help = "Sends the cameras' detections worth learning from -- those you marked right or wrong, plates "
-              "the camera only guessed, detections it was unsure of, and one an hour at random -- to the "
-              "OpenIPC Club, an hour after they were seen. The pictures are not blurred: they show the plates, "
+      .help = "Sends the cameras' detections worth learning from -- plates the camera only guessed, "
+              "detections it was unsure of, and one an hour at random -- to the OpenIPC Club as they are "
+              "kept. The pictures are not blurred: they show the plates, "
               "cars and people the cameras saw, and only OpenIPC's maintainers see them; revoke the recorder "
               "and delete everything it sent from your club page at any time (docs/samples.md)." },
     { .key = "code", STR(config_samples_t, code), .def_str = "", .live = 1, .check = check_word,

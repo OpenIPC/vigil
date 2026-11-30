@@ -1976,40 +1976,10 @@ static char *fake_realpath(const char *path, char *out)
     return out;
 }
 
-/* Samples to train the models on (samples.h): the owners' labels, which
- * detections are worth sending, and sample.json in the Club's format. */
+/* Samples to train the models on (samples.h): which detections are worth
+ * sending, and sample.json in the Club's format. */
 static void test_samples(void)
 {
-    char dir[] = "/tmp/vigil-smpXXXXXX", day[400], path[500];
-    if (!mkdtemp(dir)) return;
-    snprintf(day, sizeof day, "%s/2026/11/30", dir);
-    char mk[600];
-    snprintf(mk, sizeof mk, "mkdir -p %s", day);
-    CHECK(system(mk) == 0, "samples: a day's directory");
-    sample_label_t l = { .id = 20261130000003ull, .verdict = SAMPLE_LABEL_RIGHT };
-    CHECK(sample_label_put(dir, &l) == 0, "samples: a label kept");
-    l.verdict = SAMPLE_LABEL_NONE;
-    snprintf(l.plate, sizeof l.plate, "A123BD");
-    CHECK(sample_label_put(dir, &l) == 0, "samples: a newer one for the same");
-    sample_label_t other = { .id = 20261130000007ull, .verdict = SAMPLE_LABEL_WRONG };
-    sample_label_put(dir, &other);
-    sample_label_t bad = { .id = 20261130000008ull };
-    CHECK(sample_label_put(dir, &bad) < 0, "samples: a label that says nothing refused");
-    snprintf(bad.plate, sizeof bad.plate, "A\tB");
-    CHECK(sample_label_put(dir, &bad) < 0, "samples: a tab in a plate refused");
-    snprintf(path, sizeof path, "%s/labels", day);
-    FILE *f = fopen(path, "a");
-    fputs("9\tright", f);                   /* torn by a power cut */
-    fclose(f);
-    sample_label_t *ls;
-    int n = sample_labels_read(dir, 20261130, &ls);
-    const sample_label_t *a = sample_label_of(ls, n, 20261130000003ull);
-    CHECK(n == 2 && a && a->verdict == SAMPLE_LABEL_NONE && !strcmp(a->plate, "A123BD") &&
-              sample_label_of(ls, n, 20261130000007ull)->verdict == SAMPLE_LABEL_WRONG &&
-              !sample_label_of(ls, n, 20261130000009ull),
-          "samples: the last label in force, a torn line left out (%d)", n);
-    CHECK(sample_labels_read(dir, 20261129, &ls) == 0, "samples: a day with none");
-
     ai_img_rec_t r;
     memset(&r, 0, sizeof r);
     r.id = 20261130000003ull;
@@ -2023,20 +1993,18 @@ static void test_samples(void)
     r.color = -1;
     snprintf(r.plate, sizeof r.plate, "A123BC");
     snprintf(r.detect, sizeof r.detect, "CarPlate");
-    CHECK(!strcmp(sample_why(&r, a, 0), "labelled"), "samples: a labelled one is worth sending");
-    CHECK(!strcmp(sample_why(&r, NULL, 0), ""), "samples: a sure plate is not");
-    CHECK(!strcmp(sample_why(&r, NULL, 1), "random"), "samples: unless it is the hour's random one");
+    CHECK(!strcmp(sample_why(&r, 0), ""), "samples: a sure plate is not worth sending");
+    CHECK(!strcmp(sample_why(&r, 1), "random"), "samples: unless it is the hour's random one");
     r.unconfirmed = 1;
-    CHECK(!strcmp(sample_why(&r, NULL, 0), "uncertain"), "samples: a plate the camera only guessed is");
+    CHECK(!strcmp(sample_why(&r, 0), "uncertain"), "samples: a plate the camera only guessed is");
     r.unconfirmed = 0;
     r.conf = 40;
-    CHECK(!strcmp(sample_why(&r, NULL, 0), "uncertain"), "samples: and one it was unsure of");
-    r.conf = 95;
+    CHECK(!strcmp(sample_why(&r, 0), "uncertain"), "samples: and one it was unsure of");
     r.pics = 0;
-    CHECK(!strcmp(sample_why(&r, a, 0), ""), "samples: nothing to show, nothing to send");
+    CHECK(!strcmp(sample_why(&r, 1), ""), "samples: nothing to show, nothing to send");
     r.pics = AI_PIC_FULL | AI_PIC_TARGET;
 
-    char *js = sample_json(&r, a, "labelled", 1, 1, "");
+    char *js = sample_json(&r, "uncertain", 1, 1, "");
     cJSON *d = js ? cJSON_Parse(js) : NULL;
     free(js);
     const cJSON *st = cJSON_GetObjectItem(d, "stages");
@@ -2047,37 +2015,32 @@ static void test_samples(void)
               !strcmp(cJSON_GetObjectItem(m0, "name")->valuestring, "onboard-plate-box") &&
               strlen(cJSON_GetObjectItem(cJSON_GetObjectItem(m0, "files"), "detector")->valuestring) == 64,
           "samples: a plate is a box and the camera's text on its crop, the detector named");
+    const cJSON *t = cJSON_GetArrayItem(cJSON_GetObjectItem(s1, "result"), 0);
     CHECK(!strcmp(cJSON_GetObjectItem(cJSON_GetObjectItem(s1, "input"), "file")->valuestring, "regions/1.jpg") &&
               !strcmp(cJSON_GetObjectItem(cJSON_GetObjectItem(d, "frame"), "file")->valuestring, "frame.jpg") &&
-              cJSON_GetObjectItem(cJSON_GetObjectItem(s1, "parent"), "item")->valueint == 0,
-          "samples: the crop is the text stage's input, on the box");
-    const cJSON *lab = cJSON_GetArrayItem(cJSON_GetObjectItem(d, "labels"), 0);
-    CHECK(cJSON_GetArraySize(cJSON_GetObjectItem(d, "labels")) == 1 &&
-              !strcmp(cJSON_GetObjectItem(lab, "stage")->valuestring, "s1") &&
-              !strcmp(cJSON_GetObjectItem(cJSON_GetObjectItem(lab, "value"), "text")->valuestring, "A123BD"),
-          "samples: the owner's text the Club's label");
+              cJSON_GetObjectItem(cJSON_GetObjectItem(s1, "parent"), "item")->valueint == 0 &&
+              !strcmp(cJSON_GetObjectItem(t, "text")->valuestring, "A123BC") &&
+              fabs(cJSON_GetObjectItem(t, "conf")->valuedouble - 0.4) < 1e-9,
+          "samples: the crop is the text stage's input, on the box, with the camera's text and confidence");
+    CHECK(!cJSON_GetObjectItem(d, "labels"), "samples: no labels: nobody labels them here");
     const char *tm = cJSON_GetObjectItem(d, "time")->valuestring;
     CHECK(strlen(tm) == 25 && tm[22] == ':', "samples: the time in RFC 3339 (%s)", tm);
     cJSON_Delete(d);
 
     r.kind = AI_KIND_HUMAN;
     r.plate[0] = 0;
-    js = sample_json(&r, &other, "labelled", 1, 0, "");
+    r.conf = 55;
+    js = sample_json(&r, "uncertain", 1, 0, "");
     d = js ? cJSON_Parse(js) : NULL;
     free(js);
     st = cJSON_GetObjectItem(d, "stages");
     s0 = cJSON_GetArrayItem(st, 0);
-    lab = cJSON_GetArrayItem(cJSON_GetObjectItem(d, "labels"), 0);
     CHECK(cJSON_GetArraySize(st) == 1 &&
               !strcmp(cJSON_GetArrayItem(cJSON_GetObjectItem(s0, "labels"), 0)->valuestring, "person") &&
               fabs(cJSON_GetObjectItem(cJSON_GetArrayItem(cJSON_GetObjectItem(s0, "result"), 0), "score")->valuedouble -
-                   0.95) < 1e-9 &&
-              !strcmp(cJSON_GetObjectItem(cJSON_GetObjectItem(lab, "value"), "verdict")->valuestring, "wrong"),
-          "samples: a person is one box, its score, and the owner's \"wrong\"");
+                   0.55) < 1e-9 && !cJSON_GetObjectItem(cJSON_GetObjectItem(d, "frame"), "nofile"),
+          "samples: a person is one box with its score");
     cJSON_Delete(d);
-    free(ls);
-    snprintf(mk, sizeof mk, "rm -rf %s", dir);
-    CHECK(system(mk) == 0, "samples: cleaned up");
 }
 
 static void test_rec_place(void)

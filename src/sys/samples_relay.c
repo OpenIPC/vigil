@@ -17,10 +17,8 @@
 #include "sys_curl.h"
 
 #define TICK_S         15
-#define HOLD_S         3600         /* an hour for the owner to label it first */
 
-/* TICK_S and HOLD_S, or VIGIL_SAMPLES_TICK and VIGIL_SAMPLES_HOLD seconds
- * (tests). */
+/* TICK_S, or VIGIL_SAMPLES_TICK seconds (tests). */
 static int knob(const char *env, int def)
 {
     const char *e = getenv(env);
@@ -149,7 +147,7 @@ static long long file_size(const char *path)
 /* One detection sent. 1 sent (or refused for good: it is not tried again),
  * 0 try later, -1 the token is no longer taken. */
 static int send_one(const char *base, const char *token, const char *root, const ai_img_rec_t *r,
-                    const sample_label_t *l, const char *why)
+                    const char *why)
 {
     char frame[700] = "", target[700] = "";
     int frame_ok = (r->pics & AI_PIC_FULL) && ai_img_path(root, r->id, AI_PIC_FULL, frame, sizeof frame) == 0;
@@ -161,7 +159,7 @@ static int send_one(const char *base, const char *token, const char *root, const
     long long ts = target_ok ? file_size(target) : -1;
     target_ok = ts > 0 && ts <= MAX_REGION;
     if (!frame_ok && !target_ok) return 1;      /* nothing to show */
-    char *json = sample_json(r, l, why, frame_ok, target_ok, "");
+    char *json = sample_json(r, why, frame_ok, target_ok, "");
     if (!json) return 0;
     char doc[64];
     snprintf(doc, sizeof doc, "/tmp/vigil-sample.XXXXXX");
@@ -222,7 +220,7 @@ static int send_one(const char *base, const char *token, const char *root, const
     return rc;
 }
 
-/* The detections after the cursor, oldest first, old enough to be sent. */
+/* The detections after the cursor, oldest first. */
 static void relay(const vigil_config_t *c, const char *base)
 {
     char root[600];
@@ -256,29 +254,21 @@ static void relay(const vigil_config_t *c, const char *base)
     int day = ai_img_id_day(cursor + 1), sent = 0;
     for (int guard = 0; day <= today && guard < 400 && sent < PER_TICK; ++guard) {
         ai_img_rec_t *recs = NULL;
-        sample_label_t *labels = NULL;
         int n = ai_img_day_read(root, day, &recs);
-        int nl = n > 0 ? sample_labels_read(root, day, &labels) : 0;
         int stop = 0;
         for (int i = 0; i < n && !stop && sent < PER_TICK; ++i) {
             const ai_img_rec_t *r = &recs[i];
             if (r->id <= cursor) continue;
-            if (r->time_ms / 1000 > (int64_t)now - knob("VIGIL_SAMPLES_HOLD", HOLD_S)) {
-                stop = 1;           /* not yet: the owner may still label it */
-                break;
-            }
-            const sample_label_t *l = sample_label_of(labels, nl < 0 ? 0 : nl, r->id);
             const int hour = (int)(r->time_ms / 1000 / 3600);
             const int cam = r->cam > 0 && r->cam <= CAMS ? r->cam : 0;
-            const char *why = sample_why(r, l, R.random_hour[cam] != hour && rand() % 20 == 0);
+            const char *why = sample_why(r, R.random_hour[cam] != hour && rand() % 20 == 0);
             if (why[0]) {
-                int rc = send_one(base, c->samples.token, root, r, l, why);
+                int rc = send_one(base, c->samples.token, root, r, why);
                 if (rc < 0) {
                     save_samples("");
                     vg_log("samples: the Club no longer takes this recorder's samples; enrol it again");
                     say("revoked: enrol the recorder again with a new code", NULL);
                     free(recs);
-                    free(labels);
                     return;
                 }
                 if (rc == 0) {
@@ -292,7 +282,6 @@ static void relay(const vigil_config_t *c, const char *base)
             write_cursor(root, cursor);
         }
         free(recs);
-        free(labels);
         if (stop || sent >= PER_TICK || day == today) break;
         /* The next day that has a directory. */
         struct tm d = { .tm_year = day / 10000 - 1900, .tm_mon = day / 100 % 100 - 1, .tm_mday = day % 100 + 1,

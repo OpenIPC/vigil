@@ -20,15 +20,14 @@ people and vehicles, especially at night. Off unless `samples.enabled`.
 ## What is sent, and when
 
 A detection the recorder keeps (the images share, `record.images_pct`) is
-sent an hour after it was seen, so its owner has time to label it, when:
+sent as it is kept, when:
 
-- **you labelled it**: on **Playback**, under a detection's picture, ✓ (right),
-  ✗ (wrong: not a plate, not a person), and for a plate ✎, the text it
-  really reads (`PUT /api/v1/ai/images/<id>/label`);
 - the camera only **guessed** a plate (`unconfirmed`), or was **unsure**
   (its confidence under 60 %);
 - it is one camera's **random** one of the hour, so the samples are not only
   the hard cases.
+
+Nobody labels them here: the Club labels them with larger models.
 
 Each is sent once, with its frame (up to 512 KB) and, for a plate, its crop
 (up to 256 KB). `samples.budget_mb` caps a day; the Club also caps a day per
@@ -49,8 +48,6 @@ The Club's generic sample: `sample.json`, `frame.jpg`, `regions/1.jpg`.
   `onboard-human`), and its one "file" is a hash of what the camera calls
   its detector (`CarPlate`, `HumanDetection`). That groups one kind of
   camera's detections, and nothing more.
-- **Labels:** the owner's verdict and plate text go as the sample's
-  `labels`, with `"source": "owner"`.
 
 Samples are sent over HTTPS only. `samples.server`, a test's own server, is
 the one place plain HTTP is allowed.
