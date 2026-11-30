@@ -42,8 +42,10 @@ typedef struct {
 } hal_caps_t;
 
 /* Bring up the media system and the display: a w x h screen (the UI's
- * and the tiles' coordinates), sent out at `out` (NULL: w x h at 60 Hz)
- * where the platform can (hal_display_modes); otherwise at its own mode.
+ * and the tiles' coordinates), sent out at `out` (NULL: w x h at 60 Hz;
+ * all zero: the monitor's own mode, hal_display_preferred, and w x h at
+ * 60 Hz without one) where the platform can (hal_display_modes);
+ * otherwise at its own mode.
  * Returns 0 or -1. */
 int  hal_init(unsigned w, unsigned h, const vg_mode_t *out);
 const hal_caps_t *hal_caps(void);

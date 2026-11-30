@@ -679,10 +679,14 @@ channel, this screen from a browser), saved with Save;
 ask for a login yet: the accounts are enforced on the HTTP API, where the
 system account (root) always logs in as an administrator.
 
-**Display.** *Output*: the resolution in use and the board's modes
-(`ui_model_t.out_modes`, from `hal_display_modes`). Save switches at once
+**Display.** *Output*: the resolution in use, "Auto (W x H, Hz)" first
+(`ui_model_t.out_auto`: the monitor's own mode from its EDID, or 1280x720
+at 60 Hz where the board cannot read it; `display.output: auto`, the
+default), then the board's modes (`ui_model_t.out_modes`, from
+`hal_display_modes`). Save switches at once
 and asks "Keep this resolution?" with a 15 s countdown; Keep saves
-`display.output`, while Undo, Esc, the right button or no answer put the
+`display.output` (the mode, or `auto`; Auto that changes nothing on the
+output is saved at once), while Undo, Esc, the right button or no answer put the
 old mode back and save nothing, so a monitor that cannot show the new mode
 gets its picture back by itself. The menus keep their 1280x720 layout and
 are scaled to the output (stretched on a 5:4 or 16:10 monitor); a board

@@ -94,7 +94,7 @@ void             ui_tnum(lv_obj_t *label);
 
 /* What text and icons over the video stand on (display.*_background). */
 typedef enum {
-    UI_OSD_OUTLINE,             /* hard edges, the dark outline (ui_outlined) */
+    UI_OSD_OUTLINE,             /* soft text on a hard-edged dark outline (ui_outlined) */
     UI_OSD_NONE,                /* hard edges alone */
     UI_OSD_BOX,                 /* an opaque chip (ui_st_chip), soft text on it */
 } ui_osd_bg_t;

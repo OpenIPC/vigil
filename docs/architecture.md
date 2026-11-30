@@ -456,7 +456,9 @@ changed recording setting stops and restarts just those channels (all the
 stops first, so their timeouts overlap). Each channel has its own stop
 flag, and its status lock outlives restarts, so `channels_status()` is
 safe from any thread at any time. The outcome goes out as events. A
-changed `display.output` switches the output (`hal_display_set_mode`)
+changed `display.output` switches the output (`hal_display_set_mode`;
+`auto`, the default, being the monitor's own mode from
+`hal_display_preferred`, or 1280x720@60 where the platform cannot tell)
 unless it already runs at that mode: the Display page switches first and
 saves only a mode the user keeps. Changed margins, picture preset or HDMI
 volume go to the platform the same way (`apply_output_adj`), the Display

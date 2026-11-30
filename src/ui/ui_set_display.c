@@ -3,11 +3,14 @@
  * view draws over the video (the clock, the camera names, the status
  * icons), from vigil.yaml's `display` section (docs/ui.md).
  *
- * Output: the board's modes (ui_model_t.out_modes). Save switches to the
- * one chosen at once and asks "Keep this resolution?"; without an answer
- * within KEEP_SECS, or with Undo, Esc or a click outside, the old mode
- * comes back, so a monitor that cannot show the new one gets its picture
- * back by itself. Only a kept mode is saved (display.output).
+ * Output: "Auto" (the monitor's own mode, or the board's default without
+ * one: ui_model_t.out_auto) and the board's modes (out_modes). Save
+ * switches to the one chosen at once and asks "Keep this resolution?";
+ * without an answer within KEEP_SECS, or with Undo, Esc or a click
+ * outside, the old mode comes back, so a monitor that cannot show the new
+ * one gets its picture back by itself. Only a kept mode is saved
+ * (display.output: the mode, or "auto"); Auto that changes nothing on the
+ * output is saved at once.
  *
  * Below it the UI's size (display.ui_scale: 100, 90, 80, 70 %), saved
  * at once, the UI then made again at that size (ui_app_rescale) and this
@@ -87,7 +90,9 @@ static void adj_open(ui_set_t *s, lv_obj_t *pane, lv_obj_t *out_sect);
 typedef struct {
     ui_set_t *s;
     ui_mode_t modes[UI_MODES_MAX];
-    int       n, cur;                   /* modes[cur] is in force (-1: none of them) */
+    int       n;
+    int       autos;                    /* 1: the list starts with "Auto" (out_auto) */
+    int       cur;                      /* the list's entry in force (-1: none of them) */
     lv_obj_t *dd, *now;
 } out_t;
 
@@ -96,6 +101,7 @@ static out_t *g_out;                    /* the sub-page while it is open */
 /* The question outlives the sub-page: the user may not get to see either. */
 static struct {
     ui_mode_t   old, now;
+    int         autom;                  /* Keep saves "auto", not `now` */
     uint32_t    since;
     lv_timer_t *timer;
     lv_obj_t   *label;
@@ -115,9 +121,12 @@ static void out_load(out_t *o)
 {
     ui_mode_t cur;
     ui_model()->out_mode(&cur);
+    char v[24];
+    stored("display", "output", v, sizeof v);
     o->cur = -1;
-    for (int i = 0; i < o->n; ++i)
-        if (same_mode(&o->modes[i], &cur)) o->cur = i;
+    if (o->autos && !strcmp(v, "auto")) o->cur = 0;
+    for (int i = 0; i < o->n && o->cur < 0; ++i)
+        if (same_mode(&o->modes[i], &cur)) o->cur = o->autos + i;
     if (o->dd && o->cur >= 0) lv_dropdown_set_selected(o->dd, (uint32_t)o->cur);
     if (o->now) {
         char t[48];
@@ -137,6 +146,7 @@ static void keep_end(int keep)
     if (keep) {
         char key[24];
         snprintf(key, sizeof key, "%dx%d@%d", g_keep.now.w, g_keep.now.h, g_keep.now.hz);
+        if (g_keep.autom) snprintf(key, sizeof key, "auto");
         const char *k = "output", *v = key;
         mode_text(&g_keep.now, t, sizeof t);
         if (save_fields("display", &k, &v, 1) == 0) ui_toast(UI_TOAST_OK, "Resolution %s kept", t);
@@ -254,6 +264,10 @@ static void *out_open(ui_set_t *s, lv_obj_t *pane)
     if (!o) return NULL;
     o->s = s;
     o->n = m->out_modes && m->out_mode && m->out_set ? m->out_modes(o->modes, UI_MODES_MAX) : 0;
+    ui_mode_t am;
+    int mon = 0;
+    o->autos = o->n > 1 && m->out_auto;
+    if (o->autos) mon = m->out_auto(&am);
     lv_obj_t *sect = ui_set_section(pane, "Output");
     ui_mode_t cur = { 0, 0, 0 };
     if (m->out_mode) m->out_mode(&cur);
@@ -261,15 +275,24 @@ static void *out_open(ui_set_t *s, lv_obj_t *pane)
     mode_text(&cur, t, sizeof t);
     o->now = ui_set_info(sect, "In use", cur.w ? t : "-");
     if (o->n > 1) {
-        char opts[UI_MODES_MAX * 24] = "";
+        char opts[(UI_MODES_MAX + 1) * 24] = "";
+        if (o->autos) {
+            mode_text(&am, t, sizeof t);
+            snprintf(opts, sizeof opts, "Auto (%s)", t);
+        }
         for (int i = 0; i < o->n; ++i) {
             mode_text(&o->modes[i], t, sizeof t);
             size_t l = strlen(opts);
-            snprintf(opts + l, sizeof opts - l, "%s%s", i ? "\n" : "", t);
+            snprintf(opts + l, sizeof opts - l, "%s%s", l ? "\n" : "", t);
         }
         lv_obj_t *box = ui_set_row(sect, "Resolution",
-                                   "HDMI and VGA. After Save the new one has to be kept within 15 s, or the "
-                                   "old one comes back by itself.");
+                                   !o->autos ? "HDMI and VGA. After Save the new one has to be kept within 15 s, "
+                                               "or the old one comes back by itself."
+                                   : mon ? "HDMI and VGA. Auto: the monitor's own. After Save the new one has "
+                                           "to be kept within 15 s, or the old one comes back by itself."
+                                         : "HDMI and VGA. Auto: the monitor did not say its own, so the board's "
+                                           "default. After Save the new one has to be kept within 15 s, or "
+                                           "the old one comes back by itself.");
         o->dd = ui_set_dropdown(s, box, opts, 0, 320);
         ui_set_note(pane,
                     "The menus keep their layout and are scaled to the output, stretched on a 4:3 or "
@@ -298,10 +321,22 @@ static int out_save(void *st)
     out_t *o = st;
     if (!o || !o->dd || g_keep.timer) return -1;
     int sel = dd_sel(o->dd);
-    if (sel == o->cur || sel < 0 || sel >= o->n) return 0;
+    if (sel == o->cur || sel < 0 || sel >= o->autos + o->n) return 0;
     ui_model()->out_mode(&g_keep.old);
-    g_keep.now = o->modes[sel];
+    g_keep.autom = o->autos && sel == 0;
     char t[48];
+    if (g_keep.autom) {
+        ui_model()->out_auto(&g_keep.now);
+        if (same_mode(&g_keep.now, &g_keep.old)) {     /* nothing to see: saved at once */
+            const char *k = "output", *v = "auto";
+            mode_text(&g_keep.now, t, sizeof t);
+            if (save_fields("display", &k, &v, 1) == 0) ui_toast(UI_TOAST_OK, "Resolution: auto (%s)", t);
+            out_load(o);
+            return 0;
+        }
+    } else {
+        g_keep.now = o->modes[sel - o->autos];
+    }
     mode_text(&g_keep.now, t, sizeof t);
     if (ui_model()->out_set(&g_keep.now) < 0) {
         ui_toast(UI_TOAST_BAD, "The output did not take %s", t);

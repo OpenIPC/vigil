@@ -13,6 +13,7 @@
 #include "hi_type.h"
 #include "hi_comm_vb.h"
 #include "hi_comm_vo.h"
+#include "hi_comm_hdmi.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -39,6 +40,34 @@ int hi_display_start(VB_CONF_S *vb, VO_INTF_TYPE_E intf, VO_INTF_SYNC_E sync,
 
 /* Reverse of hi_display_start. */
 void hi_display_stop(void);
+
+/* hi_display_start in its steps, for a platform that picks the output
+ * mode from the monitor (hi_display_hdmi_sink) and changes it while
+ * running:
+ *   hi_display_sys_start   SYS/VB (0, or -1)
+ *   hi_display_hdmi_open   the HDMI transmitter opened, its sink readable
+ *   hi_display_vo_start    VO device at `sync`, the w x h video layer
+ *                          (0, or -1 when the device will not start)
+ *   hi_display_hdmi_start  HDMI out at `fmt`, with I2S sound at 48 kHz
+ *                          when `audio` (started again if it runs)
+ *   hi_display_vo_stop     the video layer and the device off; the
+ *                          channels' attributes go with the layer */
+int  hi_display_sys_start(VB_CONF_S *vb);
+void hi_display_hdmi_open(void);
+int  hi_display_vo_start(VO_INTF_TYPE_E intf, VO_INTF_SYNC_E sync, unsigned w, unsigned h);
+void hi_display_vo_stop(void);
+void hi_display_hdmi_start(HI_HDMI_VIDEO_FMT_E fmt, int audio);
+void hi_display_hdmi_stop(void);
+/* The sink as the transmitter read it: 0, or -1 (no transmitter open, or
+ * the call failed). bConnected and bIsRealEDID say what the rest is worth. */
+int  hi_display_hdmi_sink(HI_HDMI_SINK_CAPABILITY_S *cap);
+
+/* The UI layer (hifb /dev/fb0) on an ow x oh output, the screen drawn
+ * into its x,y w x h (the margins' inner rectangle), scaled: kept, and in
+ * force once the UI's layer is open (hal_ui_create). 0, or -1 when hifb
+ * refuses the output's size (the screen then shows at its own size, top
+ * left). The main thread. */
+int hi_ui_place(unsigned ow, unsigned oh, int x, int y, unsigned w, unsigned h);
 
 /* Put the framebuffer behind `fd` into this SoC's pixel format
  * (HI_DISPLAY_FB_BPP) at w x h. On hi3520dv200 this only checks the

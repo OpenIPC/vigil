@@ -1194,6 +1194,9 @@ typedef struct ui_model {
     int  (*out_modes)(ui_mode_t *out, int max);
     void (*out_mode)(ui_mode_t *cur);
     int  (*out_set)(const ui_mode_t *m);
+    /* What display.output "auto" means now: the monitor's own mode
+     * (1), or the board's default without one (0). NULL: no "auto". */
+    int  (*out_auto)(ui_mode_t *m);
 
     /* Camera discovery (NULL when vigild has none). Each starting call
      * returns the job's id, or -1 with `err` (another job runs, too many
