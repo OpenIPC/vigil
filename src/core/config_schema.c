@@ -704,7 +704,8 @@ static const schema_field_t samples_fields[] = {
       .help = "Sends the cameras' detections worth learning from -- plates the camera only guessed, "
               "detections it was unsure of, and one an hour at random -- to the OpenIPC Club as they are "
               "kept. The pictures are not blurred: they show the plates, "
-              "cars and people the cameras saw, and only OpenIPC's maintainers see them; revoke the recorder "
+              "cars and people the cameras saw; nobody looks through them, OpenIPC's training machines label them "
+              "with larger models; revoke the recorder "
               "and delete everything it sent from your club page at any time (docs/samples.md)." },
     { .key = "code", STR(config_samples_t, code), .def_str = "", .live = 1, .check = check_word,
       .label = "Enrolment code",

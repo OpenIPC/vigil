@@ -341,9 +341,9 @@ samples:
   # learning from -- plates the camera only guessed, detections it was unsure
   # of, and one an hour at random -- to the OpenIPC Club as they are kept. The
   # pictures are not blurred: they show the plates, cars and people the
-  # cameras saw, and only OpenIPC's maintainers see them; revoke the recorder
-  # and delete everything it sent from your club page at any time
-  # (docs/samples.md). Default false.
+  # cameras saw; nobody looks through them, OpenIPC's training machines label
+  # them with larger models; revoke the recorder and delete everything it sent
+  # from your club page at any time (docs/samples.md). Default false.
   enabled: false
   # Enrolment code: The data-xxxx-xxxx code from openipc.org/club. Used once:
   # the recorder then sends with a key of its own.

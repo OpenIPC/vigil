@@ -1,7 +1,8 @@
 # Training samples
 
 The cameras' detections worth learning from, sent to the OpenIPC Club, where
-OpenIPC's maintainers label them and train better models: plate reading,
+OpenIPC's training machines label them with larger models and train better
+models from them: plate reading,
 people and vehicles, especially at night. Off unless `samples.enabled`.
 
 ## Turning it on
@@ -35,7 +36,8 @@ recorder and answers 429 when it is reached.
 
 **The pictures are not blurred.** Plates and people are what the models must
 learn to read and find, so samples show the cars and people your cameras saw.
-Only OpenIPC's maintainers see them; they are never published.
+Nobody looks through them: no person reviews or labels a sample. They are
+never published.
 
 ## The format
 
