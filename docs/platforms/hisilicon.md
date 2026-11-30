@@ -291,6 +291,30 @@ offsets and sizes multiples of 4, and the VO channel stretches that over
 the tile; only compiled), and the 1280x1024, 1440x900 and 50 Hz modes. The
 hi3520dv200 does not place pictures by their shape at all.
 
+**Zero channel, snapshots and talk: in emulation only.** qemu-bench's
+`hi3536dv100` machine (with `hisi-vou` and `hisi-hdmitx`) runs the
+`hi3536dv100_lite` image with the SDK's modules loaded, but decodes
+nothing: VDEC, VPSS and the audio interface are register banks there, so
+no camera picture reaches VO and no sound moves. With two NETIP test
+cameras (`tests/netip_server.py`) vigild opened both decoders, and a
+zero-channel viewer got the UI with black tiles. A test program then
+sent VO channel 0 a 640x360 NV21 picture of four colour bars
+(`HI_MPI_VO_SendFrame`, its VPSS binding taken off for the while): the
+zero channel showed the bars in CAM1's tile, in their colours, at
+0,0 640x360, and `GET /api/v1/channels/1/snapshot.jpg?source=nvr` gave
+a 640x360 JPEG of them (`X-Vigil-Source: nvr`); channel 2, with no
+picture in its VO channel, got `503`. At 1920x1080 with 5% margins, a
+592x486 picture in channel 1 (CAM2, 11:9, fitted) came out centred in
+its tile, 440x360 at 738,0, as the screen has it. Talk: without
+`/dev/tlv320aic31` the UI offers none; with a stand-in device node (not
+the codec) the codec's set-up failed and was logged, and with that
+set-up skipped (a test build) AI device 0 started at 16 kHz mono and
+talk ran until it said the input gave no sound, as it must where nothing
+moves the samples. HDMI sound in the same run: AO device 1 opened and
+took frames until its buffer was full. What a board has to show: real
+pictures through VO's `GetChnFrame` (their format, and the cost of
+reading them while video plays), and the codec's input.
+
 ## hi3520dv200 (NVR, and a DVR with analog inputs)
 
 **NVR:** network cameras decoded into the tiles (VDEC → VPSS → VO), with
