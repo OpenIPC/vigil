@@ -249,6 +249,13 @@ void hal_display_set_aspect(int ch, unsigned w, unsigned h, vg_aspect_t how)
     __atomic_store_n(&g_repaint, 2, __ATOMIC_RELEASE);
 }
 
+/* Pictures change shape at once here. */
+int hal_display_settling(int ch)
+{
+    (void)ch;
+    return 0;
+}
+
 void hal_display_set_zoom(int ch, const vg_rect_t *z)
 {
     if (ch < 0 || ch >= MAX_CH) return;

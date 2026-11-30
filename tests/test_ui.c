@@ -143,6 +143,7 @@ int  hal_display_set_tile(int ch, const vg_rect_t *r)
     if (ch >= 0 && ch < 16) g_htile[ch] = *r;
     return 0;
 }
+int  hal_display_settling(int ch) { (void)ch; return 0; }
 void hal_display_clear_tile(int ch)
 {
     if (ch >= 0 && ch < 16) g_htile[ch] = (vg_rect_t){ 0, 0, 0, 0 };

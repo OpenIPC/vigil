@@ -45,6 +45,13 @@ void hal_display_set_aspect(int ch, unsigned w, unsigned h, vg_aspect_t how);
  * hal_caps()->zoom is 0. The main thread. */
 void hal_display_set_zoom(int ch, const vg_rect_t *z);
 
+/* 1 while channel ch's picture is between two shapes -- its tile has
+ * changed size, or a decoder of another size is taking over -- and what
+ * shows in the tile is not yet the picture at its new size (the old one
+ * enlarged, a picture read at the wrong size): the UI covers the tile
+ * until then. 0 where pictures change shape at once. Any thread. */
+int  hal_display_settling(int ch);
+
 /* The modes the output can run at, at most `max` (none: no display);
  * a platform that cannot change its output lists the one it runs. */
 int  hal_display_modes(vg_mode_t *out, int max);

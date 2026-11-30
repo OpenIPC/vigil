@@ -1526,6 +1526,18 @@ void channels_set_tiles(const vg_rect_t *tiles)
     views_update();
 }
 
+int channels_settling(int i)
+{
+    if (i < 0 || i >= CHANNEL_MAX || lent(i)) return 0;
+    channel_t *c = &g_ch[i];
+    /* active and self_displayed change only on channels_apply's thread;
+     * a stale read is a short cover, or none. */
+    if (!c->active || c->self_displayed) return 0;
+    int view = atomic_load(&c->view);
+    if (view == VIEW_NONE) return 0;
+    return atomic_load(&c->dec_holder) != view || hal_display_settling(i);
+}
+
 void channels_lend(unsigned mask)
 {
     pthread_once(&g_once, locks_init);

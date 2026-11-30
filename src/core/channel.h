@@ -223,6 +223,14 @@ void channels_set_tiles(const vg_rect_t *tiles);
  * now too: hide the live tiles first (channels_set_tiles). From the
  * thread that calls channels_apply. */
 void channels_lend(unsigned mask);
+
+/* 1 while channel i's tile does not show its picture as it will be: the
+ * stream the tile wants has not taken the decoder over yet (a switch
+ * between the main and the sub-stream), or the platform's picture is
+ * between two shapes (hal_display_settling). The UI covers the tile
+ * meanwhile, for a short while at most. 0 for a channel off screen, lent
+ * to playback, or showing itself. Any thread. */
+int  channels_settling(int i);
 void channels_reclaim(void);
 
 /* The screen's size, which tile sizes are judged by: a tile of a quarter
