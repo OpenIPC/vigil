@@ -1,16 +1,16 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* ui_play.c — PLAYBACK (ui_play.h): the video of up to four cameras, the
- * cameras to play, one bar of controls and four tracks.
+ * calendar and the cameras to play, one bar of controls and four tracks.
  *
  *   +--------------------------------------------------------------------+
- *   | < Back  Playback  [1][2][3][4][5]...                         clock |
- *   +--------------------------------------------------------------------+
- *   |                                                                    |
- *   |   video: 1 camera, or 2..4 in 2x2, the whole width                 |
- *   |                                                                    |
- *   +--------------------------------------------------------------------+
+ *   | < Back  Playback                                             clock |
+ *   +----------------------------------------------------+---------------+
+ *   |                                                    | calendar      |
+ *   |   video: 1 camera, or 2..4 in 2x2                  | cameras       |
+ *   |                                                    | event card    |
+ *   +----------------------------------------------------+---------------+
  *   | > [] <| |< >| << >> 1x | spk --o-- | scissors | Auto | filter |    |
- *   |   snapshot 24h                                 [cal 2026-11-26 14:37]|
+ *   |   snapshot 24h                                   2026-11-26 14:37 |
  *   | 1 ====green====[blue]=====[yellow]=====     |                       |
  *   | 2 ...  four tracks, one bar each, the playhead across them         |
  *   +--------------------------------------------------------------------+
@@ -33,8 +33,8 @@
 #include "ui_theme.h"
 #include "ui_zoom.h"
 
-/* Geometry: the cameras in the header; the video at the left, the
- * calendar's panel at the right of it, as high; under both one bar of
+/* Geometry: the video at the left, the panel (the calendar, the
+ * cameras) at the right of it, as high; under both one bar of
  * controls and the four tracks, the whole width. The panel, the controls
  * and the tracks take their size at the UI's size (ui_scale.h), the video
  * the rest of the screen: 1033x567 at 1280x720 and 80 % (974x528 at
@@ -62,7 +62,7 @@ static struct {
 #define GAP_NOTE_MS    2500
 #define SEEK_S    10
 #define SEEK_BIG_S 60
-#define CAM_SQ    VG_SIZE_BUTTON        /* a camera's square in the header */
+#define CAM_SQ    VG_SIZE_BUTTON        /* a camera's square's height (eight to a row in the panel) */
 #define FRAG_BACK_MS 2000               /* Previous this soon after a start: the one before */
 
 enum { PREF_AUTO, PREF_MAIN, PREF_SUB };
@@ -1324,11 +1324,12 @@ static void card_sync(pg_t *g)
                      ev->type >= 0 && ev->type < (int)(sizeof kind / sizeof kind[0]) ? kind[ev->type] : "Event");
         ui_label(g->card, cap, VG_FONT_SM_LV, UI_C(TEXT));
         lv_obj_update_layout(g->card);
-        /* In the panel under the calendar: nothing of the video, the tracks
-         * or the controls covered. */
+        /* In the panel under the cameras (over the last of them when they
+         * fill it): nothing of the video, the tracks or the controls
+         * covered. */
         int w = lv_obj_get_width(g->card), h = lv_obj_get_height(g->card);
         lv_area_t ca;
-        lv_obj_get_coords(ui_cal_obj(g->cal), &ca);
+        lv_obj_get_coords(g->cams, &ca);
         int cx = GEO.side_x + (GEO.side_w - w) / 2, cy = ca.y2 + VG_SPACE_SM;
         if (cx + w > GEO.sw - VG_SPACE_SM) cx = GEO.sw - VG_SPACE_SM - w;
         if (cy + h > TR_Y - VG_SPACE_XS) cy = TR_Y - VG_SPACE_XS - h;
@@ -1581,10 +1582,10 @@ static lv_obj_t *time_field(lv_obj_t *row, lv_group_t *grp, const char *hint)
     lv_textarea_set_accepted_chars(ta, "0123456789:");
     lv_textarea_set_max_length(ta, 8);
     lv_textarea_set_placeholder_text(ta, hint);
-    lv_obj_set_size(ta, UI_PX(70), TR_H);
+    lv_obj_set_size(ta, UI_PX(78), TR_H);
     lv_obj_set_style_pad_top(ta, (TR_H - lv_font_get_line_height(VG_FONT_SM_LV)) / 2 - 1, 0);
     lv_obj_set_style_pad_bottom(ta, 0, 0);
-    lv_obj_set_style_pad_hor(ta, UI_PX(6), 0);
+    lv_obj_set_style_pad_hor(ta, UI_PX(5), 0);
     lv_obj_set_style_text_font(ta, ui_tnum_font(VG_FONT_SM_LV), 0);
     lv_obj_remove_flag(ta, LV_OBJ_FLAG_CLICK_FOCUSABLE);     /* a click takes the clock; Tab types */
     lv_obj_remove_flag(ta, LV_OBJ_FLAG_SCROLLABLE);
@@ -1660,41 +1661,30 @@ static void geo_set(void)
     GEO.vid_h = GEO.tr_y - VG_SPACE_XS - GEO.vid_y;
 }
 
-static void build(pg_t *g)
+/* The cameras, in the panel under the calendar: a square per channel by
+ * its number, eight to a row up to the recorder's channels, those without
+ * a camera greyed; the squares scroll when there are more rows than fit. */
+static void cams_build(pg_t *g, lv_obj_t *side, lv_group_t *grp, int max_h)
 {
-    geo_set();
-    ui_page_t *p = g->page;
-    lv_group_t *grp = p->group;
-    /* The page lays itself out: no flex body, no scrolling. */
-    lv_obj_set_layout(p->body, LV_LAYOUT_NONE);
-    lv_obj_remove_flag(p->body, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_style_pad_all(p->body, 0, 0);
-    hal_ui_hole(&g->hole, &g->hole_opa);
-
-    /* The cameras, in the header after the title: a square per channel
-     * by its number, those without a camera greyed; a strip that scrolls
-     * when there are more than fit. */
-    lv_obj_set_flex_grow(p->title, 0);
-    g->cams = lv_obj_create(p->header);
+    int sq = (GEO.side_w - 7 * VG_SPACE_XS) / 8;
+    g->cams = lv_obj_create(side);
     ui_plain(g->cams);
     ui_ring_room(g->cams);
-    lv_obj_move_to_index(g->cams, 2);
-    lv_obj_set_height(g->cams, CAM_SQ + 2 * VG_SIZE_FOCUS_RING);
-    lv_obj_set_flex_grow(g->cams, 1);
+    lv_obj_set_size(g->cams, GEO.side_w, LV_SIZE_CONTENT);
+    lv_obj_set_style_max_height(g->cams, max_h, 0);
     lv_obj_set_layout(g->cams, LV_LAYOUT_FLEX);
-    lv_obj_set_flex_flow(g->cams, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(g->cams, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_flex_flow(g->cams, LV_FLEX_FLOW_ROW_WRAP);
+    lv_obj_set_style_pad_row(g->cams, VG_SPACE_XS, 0);
     lv_obj_set_style_pad_column(g->cams, VG_SPACE_XS, 0);
-    lv_obj_set_style_pad_hor(g->cams, VG_SIZE_FOCUS_RING, 0);
     lv_obj_add_flag(g->cams, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_scroll_dir(g->cams, LV_DIR_HOR);
-    lv_obj_set_scrollbar_mode(g->cams, LV_SCROLLBAR_MODE_OFF);
+    lv_obj_set_scroll_dir(g->cams, LV_DIR_VER);
+    ui_scrollbar(g->cams);
     int nch = ui_model()->channels < UI_MAX_CHANNELS ? ui_model()->channels : UI_MAX_CHANNELS;
     for (int ch = 0; ch < nch; ++ch) {
         char num[16];
         snprintf(num, sizeof num, "%d", ch + 1);
         lv_obj_t *b = ui_btn(g->cams, NULL, num);
-        lv_obj_set_size(b, CAM_SQ, CAM_SQ);
+        lv_obj_set_size(b, sq, CAM_SQ);
         lv_obj_set_style_min_height(b, 0, 0);
         lv_obj_set_style_pad_all(b, 0, 0);
         if (!ui_channel(ch)->configured) {
@@ -1714,6 +1704,18 @@ static void build(pg_t *g)
     if (!g->n_cams) ui_label(g->cams, "No cameras", VG_FONT_MD_LV, UI_C(TEXT2));
     ui_gridnav(g->cams, LV_GRIDNAV_CTRL_ROLLOVER);
     lv_group_add_obj(grp, g->cams);
+}
+
+static void build(pg_t *g)
+{
+    geo_set();
+    ui_page_t *p = g->page;
+    lv_group_t *grp = p->group;
+    /* The page lays itself out: no flex body, no scrolling. */
+    lv_obj_set_layout(p->body, LV_LAYOUT_NONE);
+    lv_obj_remove_flag(p->body, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_pad_all(p->body, 0, 0);
+    hal_ui_hole(&g->hole, &g->hole_opa);
 
     lv_obj_t *scr = p->scr;
     g->video = lv_obj_create(scr);
@@ -1826,15 +1828,20 @@ static void build(pg_t *g)
     lv_obj_add_event_cb(g->tl, tl_press_cb, LV_EVENT_PRESS_LOST, g);
     lv_group_add_obj(grp, g->tl);
 
-    /* The panel: the calendar, always there; under it, the pictures of
-     * the event the pointer is on (card_sync). */
+    /* The panel: the calendar, always there, the cameras under it, then
+     * the pictures of the event the pointer is on (card_sync). */
     lv_obj_t *side = lv_obj_create(scr);
     ui_plain(side);
     ui_ring_room(side);
     lv_obj_set_pos(side, GEO.side_x, VID_Y);
     lv_obj_set_size(side, GEO.side_w, VID_H);
+    lv_obj_set_layout(side, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(side, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(side, VG_SPACE_SM, 0);
     ui_cal_cb_t cb = { cal_day_cb, cal_month_cb, g };
     g->cal = ui_cal_create(side, grp, CAL_CELL_W, CAL_CELL_H, &cb);
+    lv_obj_update_layout(side);
+    cams_build(g, side, grp, VID_H - lv_obj_get_height(ui_cal_obj(g->cal)) - VG_SPACE_SM);
 }
 
 /* What ui_play_open asked for (a login may come between). */

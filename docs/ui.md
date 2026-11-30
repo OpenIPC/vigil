@@ -32,8 +32,8 @@ live view                  tiles over the whole screen, clock in a corner
  |                         focus, iris, speed, presets, tours; the picture moves it
  +-> Main menu             cards: PLAYBACK, AI, ALARM, OPERATION, BACKUP, DISPLAY
       |                    MANAGEMENT: CAMERA, NETWORK, STORAGE, SYSTEM, ACCOUNT
-      +-> PLAYBACK         the recordings: cameras in the header, video (1 or
-      |                    2x2), the calendar at its right, one bar of controls,
+      +-> PLAYBACK         the recordings: video (1 or 2x2), the calendar and
+      |                    the cameras at its right, one bar of controls,
       |                    four tracks
       +-> AI               settings screen: Detection (per camera, drawn on its
       |                    picture, written to the camera), Event search,
@@ -920,17 +920,18 @@ panel and taller rows, had 960x548).
 
 ![Playback, two cameras](../tests/ui/playback_quad.png)
 
-- **Cameras**: in the header, a square per channel with its number (a
-  strip that scrolls when there are more than fit), those without a
-  camera greyed; a click adds or removes it, at most four at once (the
-  decoders: more says so).
 - **Calendar**, always there in a panel at the right of the video, as
   narrow as its days stay legible (36 px a day at 100 %): a month, the
   days with video of the chosen cameras filled with the accent, the day
   shown outlined, today grey; a click on a day plays it from its first
   video; the arrows change the month (`ui_calendar.c`, which BACKUP's
-  search uses too). Under it, the pictures of the event the pointer is on
-  (**An event's pictures**, below).
+  search uses too).
+- **Cameras**, under the calendar: a square per channel with its number,
+  eight to a row up to the recorder's channels (scrolling when there are
+  more rows than fit), those without a camera greyed; a click adds or
+  removes it, at most four at once (the decoders: more says so). Under
+  them, the pictures of the event the pointer is on (**An event's
+  pictures**, below).
 - **Video**: one camera, or two to four in a 2x2 grid, nothing written
   over the picture but what a tile does instead of showing it: **No
   recording** with nothing recorded at the clock, **End of the
@@ -1018,7 +1019,7 @@ panel and taller rows, had 960x548).
 - **An event's pictures**: with the pointer on an event the camera sent
   pictures with (a NETIP camera's AI push: a plate, a person, a face;
   [recording.md](recording.md#event-images)), a card in the panel under
-  the calendar shows them, the frame and the target side by side, with the
+  the cameras shows them, the frame and the target side by side, with the
   time and the kind ("14:28:10   Plate A123BC 77"); off the event it
   goes. A click still seeks. The pictures are decoded off the UI thread
   (the AI page's worker, a cache of PLAYBACK's own: `ui_play_src_t.picture`).

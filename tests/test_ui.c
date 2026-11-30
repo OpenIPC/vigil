@@ -9778,11 +9778,13 @@ static void hm_utc(long long ms, char *out, size_t cap)
 /* A click on the tracks at time `t` (24 h shown). */
 static void seek_page(uint64_t t) { click_at(tl_x(t), TLY0 + 2); }
 
-/* PLAYBACK's square for channel `n` (1-based), in the header: a button
- * as high as wide with just its number. */
+/* PLAYBACK's square for channel `n` (1-based), in the panel under the
+ * calendar: a button as high as a button, eight to the panel's width,
+ * with just its number (the calendar's days are lower). */
 static lv_obj_t *play_cam_in(lv_obj_t *o, const char *t)
 {
-    if (lv_obj_check_type(o, &lv_button_class) && lv_obj_get_width(o) == VG_SIZE_BUTTON &&
+    int side_w = 7 * UI_PX(36) + 6 * 2 + 2 * VG_SPACE_SM + 2;
+    if (lv_obj_check_type(o, &lv_button_class) && lv_obj_get_width(o) == (side_w - 7 * VG_SPACE_XS) / 8 &&
         lv_obj_get_height(o) == VG_SIZE_BUTTON && visible(o)) {
         lv_obj_t *l = lv_obj_get_child(o, 0);
         if (l && lv_obj_check_type(l, &lv_label_class) && !strcmp(lv_label_get_text(l), t)) return o;
