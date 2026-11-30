@@ -1056,7 +1056,7 @@ static void run(int ms)
 
 static void ev(int type, int code, int value)
 {
-    struct input_event e = { .type = (unsigned short)type, .code = (unsigned short)code, .value = value };
+    vg_input_event_t e = { .type = (unsigned short)type, .code = (unsigned short)code, .value = value };
     if (write(g_mouse[1], &e, sizeof e) != (ssize_t)sizeof e) abort();
 }
 
@@ -4519,7 +4519,7 @@ static void test_two_mice(lv_indev_t *ptr)
     if (pipe(b) < 0) return;
     fcntl(b[0], F_SETFL, O_NONBLOCK);
     input_evdev_attach(b[0], "second mouse", 0, 0, 0, 0, 0);
-    struct input_event dn = { .type = EV_KEY, .code = BTN_LEFT, .value = 1 }, up = dn,
+    vg_input_event_t dn = { .type = EV_KEY, .code = BTN_LEFT, .value = 1 }, up = dn,
                        syn = { .type = EV_SYN, .code = SYN_REPORT };
     up.value = 0;
     ui_system_open();                           /* a page with room where nothing is to click */
@@ -7308,7 +7308,7 @@ static int g_kbd[2] = { -1, -1 };      /* pipe: test -> evdev reader, as a keybo
 
 static void kev(int fd, int code, int value)
 {
-    struct input_event e[2] = { { .type = EV_KEY, .code = (unsigned short)code, .value = value },
+    vg_input_event_t e[2] = { { .type = EV_KEY, .code = (unsigned short)code, .value = value },
                                 { .type = EV_SYN, .code = SYN_REPORT } };
     if (write(fd, e, sizeof e) != (ssize_t)sizeof e) abort();
 }

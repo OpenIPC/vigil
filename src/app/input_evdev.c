@@ -253,7 +253,7 @@ static unsigned held_bit(unsigned code)
  * keyboard opened read-only, or a test pipe, has none). */
 static void leds_write(int fd)
 {
-    struct input_event ev[3] = {
+    vg_input_event_t ev[3] = {
         { .type = EV_LED, .code = LED_CAPSL, .value = g.caps },
         { .type = EV_LED, .code = LED_NUML, .value = g.numlock },
         { .type = EV_SYN, .code = SYN_REPORT },
@@ -355,7 +355,7 @@ static int scale(int v, int lo, int hi, int size)
 /* Locked: everything the device has queued. Returns -1 when it is gone. */
 static int dev_drain(dev_t_ *d)
 {
-    struct input_event ev[32];
+    vg_input_event_t ev[32];
     for (;;) {
         /* A keyboard: no more events than keys the queue can take. */
         size_t room = d->kbd ? (size_t)(KEYS_MAX - g.k_len) : 32;
@@ -366,7 +366,7 @@ static int dev_drain(dev_t_ *d)
         if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return 0;
         if (n <= 0) return -1;                  /* ENODEV: unplugged; 0: end of a test pipe */
         for (size_t i = 0; i < (size_t)n / sizeof ev[0]; ++i) {
-            const struct input_event *e = &ev[i];
+            const vg_input_event_t *e = &ev[i];
             if (e->type == EV_REL && d->ptr) {
                 if (e->code == REL_X) g.x = clamp(g.x + e->value, 0, g.w - 1);
                 else if (e->code == REL_Y) g.y = clamp(g.y + e->value, 0, g.h - 1);

@@ -37,15 +37,11 @@ the video wherever it sees that colour.
   firmware build's staging directory with `-DCMAKE_FIND_ROOT_PATH=<firmware>/output/staging`,
   or give `-DLIBYAML_INCLUDE_DIR=… -DLIBYAML_LIBRARY=…`.
 - **libmbedcrypto for the target** (`mbedtls/gcm.h`, `libmbedcrypto.so`,
-  mbedTLS 2.28 or 3.x, with PKCS#5, `MBEDTLS_PKCS5_C`): it seals the
-  passwords vigild keeps and derives a configuration export's key with
-  PBKDF2 ([security.md](../security.md)). OpenIPC images carry it
-  (`mbedtls-openipc`, which keeps PKCS#5 when vigil is in the image; the
-  toolchains' own copy and images without vigil leave it out, and the link
-  then fails on `mbedtls_pkcs5_pbkdf2_hmac_ext`); found the same way as
-  libyaml (the staging directory, or `-DMBEDCRYPTO_INCLUDE_DIR=…
-  -DMBEDCRYPTO_LIBRARY=…`). Put the firmware's staging first so the
-  headers match the library on the image.
+  mbedTLS 2.28 or 3.x, built with `MBEDTLS_PKCS5_C`): it seals the
+  passwords vigild keeps ([security.md](../security.md)). OpenIPC images
+  with vigil carry it (`mbedtls-openipc`); found the same way as libyaml
+  (the staging directory, or `-DMBEDCRYPTO_INCLUDE_DIR=…
+  -DMBEDCRYPTO_LIBRARY=…`).
 - **Kernel modules**: the OpenIPC `hi3536dv100_lite` image with vigil
   ships them (`hisilicon-osdrv-hi3536dv100`, loaded at boot). Without it,
   build them with [openhisilicon](https://github.com/OpenIPC/openhisilicon)
@@ -53,10 +49,7 @@ the video wherever it sees that colour.
   from the SDK).
 - **The kernel's input layer** for a USB mouse and keyboard
   (`CONFIG_INPUT`, `CONFIG_INPUT_EVDEV`, `CONFIG_HID`,
-  `CONFIG_HID_GENERIC`, `CONFIG_USB_HID`): vigild reads them from
-  `/dev/input/event*`. OpenIPC's hi3536dv100 kernel had none until
-  OpenIPC/firmware#3012; without it the mouse enumerates with no driver
-  and the UI shows no pointer.
+  `CONFIG_HID_GENERIC`, `CONFIG_USB_HID`).
 - **A patched `hi3536dv100_vdec.ko`** if the chip is revision 2. Check
   with `devmem 0x12050EE0`: bits 31:24 are the revision. The stock SDK
   module reads `0x12060024` and silently refuses every frame when the value
@@ -241,20 +234,40 @@ offsets and sizes multiples of 4, and the VO channel stretches that over
 the tile; only compiled), and the 1280x1024, 1440x900 and 50 Hz modes. The
 hi3520dv200 does not place pictures by their shape at all.
 
-## hi3520dv200 (DVR) — experimental
+## hi3520dv200 (NVR, and a DVR with analog inputs)
 
-The DVR path captures four analog cameras through the NVP6114 video
-decoder chip (VI), shows them in the tiles (VI → VPSS → VO), and encodes
-them to H.264 (VPSS → VENC) for the core's recorder, through
-`hal_capture.h`. Use the inputs as `-c capture:0 … -c capture:3`.
+**NVR:** network cameras decoded into the tiles (VDEC → VPSS → VO), with
+the output's modes, `auto`, margins and picture presets as on
+hi3536dv100, and the pointer on hifb's cursor layer (`/dev/fb3`). H.264
+only (no H.265 decoder on this SoC), up to 1920x2048, four channels. No
+HDMI sound yet.
 
-This SoC also has a hardware decoder, but it is not connected to the HAL
-yet: network cameras are recorded but not shown.
+**DVR:** four analog cameras through an NVP6114 (`-c capture:0 …`),
+started only when a `capture:N` camera is configured. Not run on hardware
+since it moved into vigil; its encoder is known to fail (`VENC_CreateChn`
+`0xa007800c`).
 
-**Known problem:** creating the encoder channel fails with `0xa007800c`
-(out of memory) on the lab DVR. The inputs show video, but no encoded
-frames arrive, so local recording does not work yet. `hal_init` logs this.
-The code has not been run on hardware since it moved into vigil.
+Platform notes:
+
+- `libmpi.so` is glibc-built and vigild is musl: `libglibc-compat-static.a`
+  and `libglibc-compat.so` (OpenIPC's glibc-compat, linked ahead of libc) provide the glibc ABI it expects, and
+  its JPEG and audio libraries are linked by name.
+- vigild is linked with 1 MiB thread stacks (`-z stack-size`): musl's
+  default of 128 KiB is too small for the API's handlers.
+- The decoders allocate their own picture pools; the common pools only
+  hold VPSS's histogram buffers and the analog path's 720p capture.
+- VO has no per-channel aspect control: fit is the VO channel's
+  rectangle, fill and zoom crop in VPSS.
+- Do not open `/dev/fb0` from another process while vigild runs: closing
+  it resets the layer.
+
+### Verified
+
+2026-11-30, lab Hi3520DV200 NVR (no NVP6114), three RTSP cameras (H.264
+1080p, two H.265 5 MP), 1080p monitor: `auto` to 1080p60, UI and CAM1's
+video (decoder errors 0), the H.265 cameras shown as "No decoder", the
+pointer, 720p and back while running, margins, Vivid. MMZ 60 of 128 MiB.
+Not verified: the analog path.
 
 ### Build
 
