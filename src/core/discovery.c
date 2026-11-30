@@ -1181,15 +1181,15 @@ static void device_name(const disc_device_t *d, const char *given, char *out, si
     out[k] = 0;
 }
 
-/* The name a new camera's channel gets when none is given. A NETIP camera
- * names its channels itself (ChannelTitle, the name it draws on the
- * picture): that, rather than the device's host name from the search,
- * which is the same on every camera of a make ("XM"). One that does not
- * answer gets "": the channel shows the camera's title once it connects.
- * Other protocols: the device's name (device_name). */
+/* The name a new camera's channel gets when none is given. A NETIP or
+ * Dahua camera names its channels itself (ChannelTitle, the name it draws
+ * on the picture): that, rather than the device's host name from the
+ * search, which is the same on every camera of a make ("XM"). One that
+ * does not answer gets "": the channel shows the camera's title once it
+ * connects. Other protocols: the device's name (device_name). */
 static void channel_name(const disc_device_t *d, const char *given, const char *url, char *out, size_t cap)
 {
-    if ((given && *given) || strncmp(url, "netip://", 8) != 0) {
+    if ((given && *given) || (strncmp(url, "netip://", 8) != 0 && strncmp(url, "dahua://", 8) != 0)) {
         if (d) device_name(d, given, out, cap);
         else snprintf(out, cap, "%s", given ? given : "");
         return;
@@ -1357,13 +1357,14 @@ out:
 
 /* The configuration's discovery settings under the request's: its
  * interfaces when the request names none, its targets as well, its
- * protocol order. */
+ * protocol order, whether a Dahua device is added over dahua://. */
 static void with_config(job_args_t *a)
 {
     vigil_config_t *c = malloc(sizeof *c);
     if (!c) return;
     config_get(c);
     if (c->discovery.prefer[0]) disc_set_prefer(c->discovery.prefer);
+    disc_set_dahua_native(c->discovery.dahua_native);
     disc_scan_opts_t *o = &a->scan;
     if (!o->ifaces[0]) snprintf(o->ifaces, sizeof o->ifaces, "%s", c->discovery.interfaces);
     if (c->discovery.targets[0]) {
@@ -1379,16 +1380,18 @@ static void with_config(job_args_t *a)
 
 /* ---- a device entered by hand ----------------------------------------------------------- */
 
-static const char *const k_manual_names[] = { "netip", "onvif", "dahua", "rtsp" };
+static const char *const k_manual_names[] = { "netip", "onvif", "dahua", "rtsp", "dahua_tcp" };
+#define MANUAL_KINDS (int)(sizeof k_manual_names / sizeof k_manual_names[0])
 
 int disc_manual_port(disc_manual_kind_t kind)
 {
-    return kind == DISC_MANUAL_NETIP ? 34567 : kind == DISC_MANUAL_ONVIF ? 80 : 554;
+    return kind == DISC_MANUAL_NETIP ? 34567 : kind == DISC_MANUAL_ONVIF ? 80
+         : kind == DISC_MANUAL_DAHUA_TCP ? 37777 : 554;
 }
 
 int disc_manual_kind(const char *name)
 {
-    for (int i = 0; i < 4; ++i)
+    for (int i = 0; i < MANUAL_KINDS; ++i)
         if (name && !strcasecmp(name, k_manual_names[i])) return i;
     if (name && !strcasecmp(name, "dhip")) return DISC_MANUAL_DAHUA;
     return -1;
@@ -1396,7 +1399,7 @@ int disc_manual_kind(const char *name)
 
 const char *disc_manual_name(disc_manual_kind_t kind)
 {
-    return (unsigned)kind < 4 ? k_manual_names[kind] : "";
+    return (unsigned)kind < (unsigned)MANUAL_KINDS ? k_manual_names[kind] : "";
 }
 
 /* A host name or an IPv4 address, nothing a URL would read as more. */
@@ -1451,6 +1454,9 @@ disc_rc_t disc_manual_urls(const disc_manual_t *m, char *url, size_t ucap, char 
     switch (m->kind) {
     case DISC_MANUAL_NETIP:
         n = snprintf(url, ucap, "netip://%s:%s@%s:%d/?ch=%d&stream=main", user, m->pass, m->host, port, ch - 1);
+        break;
+    case DISC_MANUAL_DAHUA_TCP:
+        n = snprintf(url, ucap, "dahua://%s:%s@%s:%d/?ch=%d&stream=main", user, m->pass, m->host, port, ch - 1);
         break;
     case DISC_MANUAL_DAHUA:
         n = snprintf(url, ucap, "rtsp://%s:%s@%s:%d/cam/realmonitor?channel=%d&subtype=0", user, m->pass, m->host,
@@ -1625,7 +1631,7 @@ static void run_test(job_args_t *a)
     snprintf(r.key, sizeof r.key, "%.23s", a->manual.host);
     snprintf(r.ip, sizeof r.ip, "%.15s", a->manual.host);
     r.proto = a->manual.kind == DISC_MANUAL_NETIP ? DISC_NETIP : a->manual.kind == DISC_MANUAL_ONVIF ? DISC_ONVIF
-            : a->manual.kind == DISC_MANUAL_DAHUA ? DISC_DHIP : 0;
+            : a->manual.kind == DISC_MANUAL_DAHUA || a->manual.kind == DISC_MANUAL_DAHUA_TCP ? DISC_DHIP : 0;
     char url[512], sub[512];
     url[0] = sub[0] = 0;
     job_msg("%s", a->manual.kind == DISC_MANUAL_ONVIF ? "asking for the streams" : "connecting");
@@ -2018,7 +2024,7 @@ int disc_assign_job(const char *key, int channel, unsigned proto, const char *us
 
 static int manual_ok(const disc_manual_t *m)
 {
-    return (unsigned)m->kind < 4 && m->host[0] && memchr(m->host, 0, sizeof m->host) &&
+    return (unsigned)m->kind < (unsigned)MANUAL_KINDS && m->host[0] && memchr(m->host, 0, sizeof m->host) &&
            memchr(m->user, 0, sizeof m->user) && memchr(m->pass, 0, sizeof m->pass) &&
            memchr(m->main_path, 0, sizeof m->main_path) && memchr(m->sub_path, 0, sizeof m->sub_path);
 }

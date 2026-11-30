@@ -30,7 +30,8 @@
 #define CHANNEL_MAX  16
 
 /* Where a camera's events come from (cameras[].events): its NETIP
- * connection's alarms for a netip:// camera, else ONVIF events
+ * connection's alarms for a netip:// camera, its own connection's events
+ * for a dahua:// one, else ONVIF events
  * (CH_EVENTS_AUTO); one of them; none. CH_EVENTS_MAJESTIC: as auto, and
  * the licence plates of OpenIPC majestic's own analytics feed
  * (plate_majestic.h). */
@@ -76,6 +77,10 @@ typedef struct {
      * connection (ai_push.h's AI_SUB_* bits; cameras[].ai_push). Changed
      * without a restart. */
     unsigned char ai_push[CHANNEL_MAX];
+    /* The camera's clock set to the recorder's, where its protocol can
+     * (cameras[].time_sync; source_t.time_sync). Changed without a
+     * restart. */
+    char        time_sync[CHANNEL_MAX];
 } channels_config_t;
 
 /* What a channel is doing, for the tile and the API (ch_state_name). */

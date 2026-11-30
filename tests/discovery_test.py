@@ -195,7 +195,17 @@ def main():
               d10.get("ports", {}).get("netip") == tcp[0] and d10.get("onvif", "").endswith(":%d/onvif/device_service" % tcp[1]),
               "NETIP and ONVIF merged by MAC: %s" % d10)
         check(devs.get("02:00:00:00:00:11", {}).get("urls", {}).get("dhip") ==
-              "rtsp://127.0.0.11:554/cam/realmonitor?channel=1&subtype=0", "Dahua URL suggested")
+              "rtsp://127.0.0.11:554/cam/realmonitor?channel=1&subtype=0", "Dahua URL suggested: its RTSP path")
+        # discovery.dahua_native: the same device over Dahua's own protocol, then back.
+        st, disc, raw = api.call("GET", "/api/v1/config/discovery")
+        check(st == 200 and disc.get("dahua_native") is False, "discovery.dahua_native off by default (%s)" % disc)
+        st, _, _ = api.call("PUT", "/api/v1/config/discovery", dict(disc, dahua_native=True))
+        st2, doc2, _ = api.call("GET", "/api/v1/discovery")
+        dh = by_mac(doc2["devices"]).get("02:00:00:00:00:11", {})
+        check(st == 200 and dh.get("urls", {}).get("dhip") == "dahua://127.0.0.11:37777/?ch=0&stream=main",
+              "dahua_native on: Dahua's own protocol suggested (%s)" % dh.get("urls"))
+        st, _, _ = api.call("PUT", "/api/v1/config/discovery", dict(disc, dahua_native=False))
+        check(st == 200, "dahua_native off again")
         check(doc["job"]["message"] == "4 devices" and not doc["job"]["running"], "scan done: %s" % doc["job"]["message"])
 
         # The plan for all four, from .40: nothing changes.

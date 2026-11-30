@@ -800,6 +800,7 @@ int main(int argc, char **argv)
             snprintf(cam->snapshot_on_event, sizeof cam->snapshot_on_event, "off");
             snprintf(cam->record_sub, sizeof cam->record_sub, "off");
             snprintf(cam->ai_push, sizeof cam->ai_push, "auto");
+            snprintf(cam->time_sync, sizeof cam->time_sync, "off");
             cam->enabled = 1;
             snprintf(cam->ptz, sizeof cam->ptz, "auto");
             snprintf(cam->talk, sizeof cam->talk, "auto");

@@ -299,8 +299,11 @@ typedef struct {
     char ip[16];                    /* "": the next free one from the start address */
 } ui_disc_ip_t;
 
-/* A camera entered by hand (Channels -> Manual add). */
-typedef enum { UI_MANUAL_NETIP, UI_MANUAL_ONVIF, UI_MANUAL_DAHUA, UI_MANUAL_RTSP } ui_manual_kind_t;
+/* A camera entered by hand (Channels -> Manual add). DAHUA: its RTSP
+ * paths; DAHUA_TCP: Dahua's own protocol (dahua://, port 37777). */
+typedef enum {
+    UI_MANUAL_NETIP, UI_MANUAL_ONVIF, UI_MANUAL_DAHUA, UI_MANUAL_RTSP, UI_MANUAL_DAHUA_TCP
+} ui_manual_kind_t;
 
 typedef struct {
     ui_manual_kind_t kind;

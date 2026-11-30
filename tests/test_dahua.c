@@ -1,0 +1,402 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* test_dahua.c — Dahua's private protocol (dahua_proto.h, dahua_ctl.h,
+ * source_dahua.c's URL handling): the login's hashes against published
+ * vectors, the packets against captured layouts, the DHAV demuxer on
+ * frames cut at every byte, with garbage and damaged frames between, the
+ * events, the PTZ codes, and the control connection's reading of answers
+ * in parts and of the device's own calls over a socket pair. */
+#define _DEFAULT_SOURCE
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <sys/socket.h>
+
+#include "cJSON.h"
+#include "cam_events.h"
+#include "channel.h"
+#include "dahua_ctl.h"
+#include "dahua_proto.h"
+#include "hal_capture.h"
+#include "source.h"
+
+static int g_fail, g_checks;
+#define CHECK(cond, ...) do { ++g_checks; if (!(cond)) { ++g_fail; \
+    fprintf(stderr, "FAIL %s:%d: ", __FILE__, __LINE__); fprintf(stderr, __VA_ARGS__); fputc('\n', stderr); } } while (0)
+
+/* source.c lists the capture source; no HAL here. */
+int hal_cap_start(int in, int ch, hal_cap_cb cb, void *user) { (void)in; (void)ch; (void)cb; (void)user; return -1; }
+void hal_cap_stop(int in) { (void)in; }
+
+static void hex(const uint8_t *p, size_t n, char *out)
+{
+    for (size_t i = 0; i < n; ++i) sprintf(out + 2 * i, "%02x", p[i]);
+}
+
+static void test_login(void)
+{
+    char g[9], body[200], h1[33];
+    /* "admin" -> "6QNMIQGe": the widely published gen1 hash ([C]'s tests). */
+    dh_gen1_hash("admin", g);
+    CHECK(!strcmp(g, "6QNMIQGe"), "gen1(admin) %s", g);
+    dh_gen1_hash("password", g);
+    CHECK(!strcmp(g, "mF95aD4o"), "gen1(password) %s", g);
+    dh_md5_upper("6QNMIQGe", h1);
+    CHECK(!strcmp(h1, "40AF6DF1F4BF5F030A00B203ADFBB041"), "MD5(gen1) %s", h1);
+    /* [C]'s known answer for the realm/random half (gen2). */
+    int n = dh_login_body(body, sizeof body, "admin", "admin", "Login to ABCD", "1234567890");
+    CHECK(n == 7 + 64 && !strcmp(body, "admin&&3DF03DBC9409480CF69E6EC80E7A231B40AF6DF1F4BF5F030A00B203ADFBB041"),
+          "login body %s", body);
+    CHECK(dh_login_body(body, 20, "admin", "admin", "r", "1") < 0, "a body that does not fit");
+
+    uint8_t h[DH_HDR_LEN];
+    char x[2 * DH_HDR_LEN + 1];
+    dh_realm_request(h);
+    hex(h, sizeof h, x);
+    /* byte for byte [B]'s captured layout */
+    CHECK(!strcmp(x, "a0010000" "0000000000000000000000000000000000000000" "050201010000a1aa"), "realm request %s", x);
+    dh_login_header(h, 67);
+    hex(h, sizeof h, x);
+    CHECK(!strcmp(x, "a0050000" "43000000" "00000000000000000000000000000000" "050200080000a1aa"), "login header %s", x);
+    dh_rpc_header(h, 7, 0x1234, 99);
+    CHECK(h[0] == 0xf6 && dh_get32(h + 4) == 99 && dh_get32(h + 8) == 7 && dh_get32(h + 16) == 99 &&
+          dh_get32(h + 24) == 0x1234, "rpc header");
+    dh_subconn_header(h, 0xA1B2C3D4, 0);
+    CHECK(h[0] == 0xf1 && h[2] == 0 && dh_get32(h + 8) == 0xA1B2C3D4 && h[12] == 1 && h[13] == 1, "subconn ch 0");
+    dh_subconn_header(h, 1, 299);
+    CHECK(h[2] == 1 && h[13] == 44, "subconn ch 299: (300 >> 8, 300 & 255)");
+
+    uint8_t m[DH_HDR_LEN + 256];
+    size_t ml = dh_monitor(m, sizeof m, 2, 1, 4);
+    CHECK(ml == DH_HDR_LEN + 16 && m[0] == 0x11 && m[3] == 1 && dh_get32(m + 4) == 16 && m[10] == 1 && m[8] == 0 &&
+          m[DH_HDR_LEN + 2] == 1, "monitor ch 2 sub of 4");
+    ml = dh_monitor(m, sizeof m, 0, 0, 32);
+    CHECK(ml == DH_HDR_LEN + 32 && m[8] == 1 && m[DH_HDR_LEN] == 0, "monitor of 32 channels");
+    ml = dh_monitor(m, sizeof m, -1, 0, 1);
+    int any = 0;
+    for (size_t i = 8; i < ml; ++i) any |= m[i] && i != 3;
+    CHECK(ml == DH_HDR_LEN + 16 && !any, "monitor of nothing (stop)");
+    CHECK(dh_monitor(m, 40, 0, 0, 1) == 0, "monitor that does not fit");
+
+    /* The answers. */
+    const char *rr = "Realm:Login to 4K0123\r\nRandom:184467\r\n\r\n";
+    char v[64];
+    CHECK(dh_kv(rr, strlen(rr), "Realm", v, sizeof v) && !strcmp(v, "Login to 4K0123"), "realm %s", v);
+    CHECK(dh_kv(rr, strlen(rr), "random", v, sizeof v) && !strcmp(v, "184467"), "random %s", v);
+    CHECK(!dh_kv(rr, strlen(rr), "Rand", v, sizeof v) && !v[0], "no such key");
+    CHECK(dh_kv("ConnectionID: 77 ", 17, "ConnectionID", v, sizeof v) && !strcmp(v, "77"), "trimmed %s", v);
+    CHECK(dh_kv("A:12345", 7, "A", v, 3) && !strcmp(v, "12"), "cut to fit");
+
+    memset(h, 0, sizeof h);
+    h[0] = 0xb0;
+    h[8] = 0x00, h[9] = 0x08, h[10] = 4, h[2] = 1, h[3] = 0x60;
+    dh_put32(h + 16, 0xCAFE);
+    dh_login_t l;
+    dh_login_parse(h, &l);
+    CHECK(l.result == 8 && l.session == 0xCAFE && l.channels == 260 && l.version == 6, "login answer");
+    int auth;
+    dh_login_error(0x0100, &auth);
+    CHECK(auth == 1, "0x0100 is the password");
+    dh_login_error(0x0101, &auth);
+    CHECK(auth == 1, "0x0101 is the user");
+    dh_login_error(0x0303, &auth);
+    CHECK(auth == 0, "0x0303 is not");
+}
+
+/* ---- DHAV ---------------------------------------------------------------------------- */
+
+static size_t frame(uint8_t *out, int type, const uint8_t *ext, size_t el, const uint8_t *pay, size_t pl, uint32_t seq)
+{
+    size_t total = 24 + el + pl + 8;
+    memset(out, 0, 24);
+    memcpy(out, "DHAV", 4);
+    out[4] = (uint8_t)type;
+    dh_put32(out + 8, seq);
+    dh_put32(out + 12, (uint32_t)total);
+    out[20] = (uint8_t)seq;
+    out[22] = (uint8_t)el;
+    if (el) memcpy(out + 24, ext, el);
+    memcpy(out + 24 + el, pay, pl);
+    memcpy(out + 24 + el + pl, "dhav", 4);
+    dh_put32(out + total - 4, (uint32_t)total);
+    return total;
+}
+
+typedef struct {
+    int n, video, key, audio;
+    vg_codec_t codec;
+    int w, h, fps;
+    vg_acodec_t acodec;
+    unsigned arate;
+    size_t bytes;
+    uint32_t seqs;
+} seen_t;
+
+static void on_frame(void *user, const dhav_frame_t *f)
+{
+    seen_t *s = user;
+    ++s->n;
+    s->bytes += f->len;
+    s->seqs += f->seq;
+    if (f->type == DHAV_AUDIO) {
+        ++s->audio;
+        s->acodec = f->acodec;
+        s->arate = f->arate;
+        return;
+    }
+    ++s->video;
+    s->key += f->type == DHAV_I;
+    s->codec = f->codec;
+    s->w = f->width, s->h = f->height, s->fps = f->fps;
+}
+
+static void test_dhav(void)
+{
+    static uint8_t stream[8192];
+    size_t len = 0;
+    static const uint8_t idr[] = { 0, 0, 0, 1, 0x40, 1, 0x0c, 0, 0, 0, 1, 0x26, 1, 0xaf, 0x11, 0x22 };
+    static const uint8_t p[] = { 0, 0, 0, 1, 0x02, 1, 0xd0, 0x33 };
+    static const uint8_t pcm[160] = { 0xd5 };
+    static const uint8_t vext[] = { 0x80, 0, 1920 / 8, 1080 / 8, 0x81, 0, 0x0c, 25 };
+    static const uint8_t aext[] = { 0x83, 1, 0x0e, 2 };
+    static const uint8_t odd[] = { 0x88, 0, 0, 0, 0, 0, 0, 0, 0x96, 0, 0, 0, 0x82, 0, 0, 0, 0x00, 0x0a, 0x40, 0x06 };
+    len += frame(stream + len, DHAV_I, vext, sizeof vext, idr, sizeof idr, 1);
+    len += frame(stream + len, DHAV_P, NULL, 0, p, sizeof p, 2);
+    len += frame(stream + len, DHAV_AUDIO, aext, sizeof aext, pcm, sizeof pcm, 3);
+    len += frame(stream + len, DHAV_AUX, NULL, 0, p, sizeof p, 100);       /* not handed out */
+    len += frame(stream + len, DHAV_P, odd, sizeof odd, p, sizeof p, 4);   /* extensions skipped by size */
+    size_t whole = len;
+
+    /* Whole, and cut at every byte into two feeds. */
+    for (size_t cut = 0; cut <= whole; ++cut) {
+        dhav_t d = { 0 };
+        seen_t s = { 0 };
+        dhav_feed(&d, stream, cut, on_frame, &s);
+        dhav_feed(&d, stream + cut, whole - cut, on_frame, &s);
+        if (s.n != 4 || s.video != 3 || s.key != 1 || s.audio != 1 || s.codec != VG_CODEC_H265 || s.w != 2560 ||
+            s.h != 1600 || s.fps != 25 || s.acodec != VG_AUDIO_PCMA || s.arate != 8000 || d.bad ||
+            s.bytes != sizeof idr + 2 * sizeof p + sizeof pcm || s.seqs != 1 + 2 + 3 + 4) {
+            CHECK(0, "cut at %zu: %d frames %d video %d key %d audio %dx%d bad %u", cut, s.n, s.video, s.key,
+                  s.audio, s.w, s.h, d.bad);
+            dhav_free(&d);
+            break;
+        }
+        dhav_free(&d);
+    }
+    ++g_checks;
+
+    /* A byte at a time, garbage first and a damaged frame in the middle. */
+    {
+        uint8_t buf[16384];
+        size_t n = 0;
+        memcpy(buf, "junk DHA", 8);
+        n = 8;
+        n += frame(buf + n, DHAV_I, vext, sizeof vext, idr, sizeof idr, 1);
+        size_t bad_at = n;
+        n += frame(buf + n, DHAV_P, NULL, 0, p, sizeof p, 2);
+        buf[n - 6] ^= 0xff;                                     /* its trailer's length broken */
+        n += frame(buf + n, DHAV_P, NULL, 0, p, sizeof p, 3);
+        dhav_t d = { 0 };
+        seen_t s = { 0 };
+        for (size_t i = 0; i < n; ++i) dhav_feed(&d, buf + i, 1, on_frame, &s);
+        CHECK(s.video == 2 && s.key == 1 && d.bad >= 1 && s.seqs == 4, "garbage and a damaged frame: %d video, bad %u",
+              s.video, d.bad);
+        (void)bad_at;
+        dhav_free(&d);
+    }
+
+    /* No codec extension anywhere: the first NAL unit says it. */
+    {
+        uint8_t buf[256];
+        static const uint8_t h264[] = { 0, 0, 0, 1, 0x67, 0x42, 0, 0, 0, 1, 0x65, 0x88 };
+        size_t n = frame(buf, DHAV_I, NULL, 0, h264, sizeof h264, 1);
+        dhav_t d = { 0 };
+        seen_t s = { 0 };
+        dhav_feed(&d, buf, n, on_frame, &s);
+        CHECK(s.codec == VG_CODEC_H264 && s.key == 1, "sniffed H.264");
+        dhav_free(&d);
+    }
+
+    /* A length beyond any frame: skipped, the next frame still found. */
+    {
+        uint8_t buf[512];
+        memcpy(buf, "DHAV", 4);
+        memset(buf + 4, 0, 20);
+        dh_put32(buf + 12, 0xFFFFFFF0u);
+        size_t n = 24 + frame(buf + 24, DHAV_P, vext, sizeof vext, p, sizeof p, 9);
+        dhav_t d = { 0 };
+        seen_t s = { 0 };
+        dhav_feed(&d, buf, n, on_frame, &s);
+        CHECK(s.video == 1 && d.bad == 1 && s.codec == VG_CODEC_H265, "a huge length skipped");
+        dhav_free(&d);
+    }
+}
+
+/* ---- events -------------------------------------------------------------------------- */
+
+static void test_events(void)
+{
+    dh_event_t e[8];
+    const char *j = "{\"method\":\"client.notifyEventStream\",\"params\":{\"SID\":5,\"eventList\":["
+                    "{\"Action\":\"Start\",\"Code\":\"VideoMotion\",\"Data\":{},\"Index\":0},"
+                    "{\"Action\":\"Pulse\",\"Code\":\"CrossLineDetection\",\"Index\":1},"
+                    "{\"Action\":\"Stop\",\"Code\":\"NewFile\",\"Index\":0},"
+                    "{\"Action\":\"Start\",\"Code\":\"SmartMotionHuman\",\"Index\":0},"
+                    "{\"Action\":\"Start\",\"Code\":\"VideoBlind\"},"
+                    "{\"Code\":\"\"}]},\"session\":1,\"id\":0}";
+    int n = dh_events_parse(j, strlen(j), e, 8);
+    CHECK(n == 5, "5 events (%d)", n);
+    CHECK(n > 4 && e[0].type == CH_EV_MOTION && e[0].action == CAM_EV_START && e[0].index == 0 &&
+          !strcmp(e[0].code, "VideoMotion"), "VideoMotion Start");
+    CHECK(n > 4 && e[1].type == CH_EV_LINE && e[1].action == CAM_EV_PULSE && e[1].index == 1, "CrossLine Pulse");
+    CHECK(n > 4 && e[2].type == 0 && e[2].action == CAM_EV_STOP, "NewFile: not an alarm");
+    CHECK(n > 4 && e[3].type == CH_EV_HUMAN, "SmartMotionHuman");
+    CHECK(n > 4 && e[4].type == CH_EV_TAMPER && e[4].index == -1, "VideoBlind without an index");
+    CHECK(dh_events_parse(j, strlen(j), e, 2) == 2, "at most max");
+    const char *bare = "{\"method\":\"client.notifyEventStream\",\"params\":{\"Code\":\"AlarmLocal\",\"Action\":\"start\","
+                       "\"Index\":3}}";
+    n = dh_events_parse(bare, strlen(bare), e, 8);
+    CHECK(n == 1 && e[0].type == CH_EV_ALARM_IN && e[0].action == CAM_EV_START && e[0].index == 3, "a bare event");
+    const char *other = "{\"method\":\"client.notifyConsoleResult\",\"params\":{}}";
+    CHECK(dh_events_parse(other, strlen(other), e, 8) == -1, "another call");
+    CHECK(dh_events_parse("{\"method\":", 10, e, 8) == -1, "broken JSON");
+    static const char *const kinds[][2] = { { "CrossRegionDetection", "intrusion" }, { "FaceDetection", "face" },
+                                            { "VideoLoss", "video_loss" }, { "SmartMotionVehicle", "vehicle" } };
+    for (size_t i = 0; i < sizeof kinds / sizeof kinds[0]; ++i) {
+        unsigned t = dh_event_type(kinds[i][0]);
+        CHECK(t && t == 1u << ch_event_bit(kinds[i][1]), "%s -> %s", kinds[i][0], kinds[i][1]);
+    }
+}
+
+/* ---- PTZ ----------------------------------------------------------------------------- */
+
+static void test_ptz(void)
+{
+    int a1, a2;
+    double v[5] = { 0 };
+    CHECK(!dh_ptz_code(v, &a1, &a2), "no move");
+    v[0] = 1;
+    CHECK(!strcmp(dh_ptz_code(v, &a1, &a2), "Right") && a1 == 0 && a2 == 8, "right at full speed");
+    v[0] = -0.5, v[1] = 0.5;
+    CHECK(!strcmp(dh_ptz_code(v, &a1, &a2), "LeftUp") && a1 == 4 && a2 == 4, "left-up: both speeds (%d %d)", a1, a2);
+    v[0] = 0, v[1] = -0.2;
+    CHECK(!strcmp(dh_ptz_code(v, &a1, &a2), "Down") && a2 == 2, "down slowly");
+    v[1] = 0.1, v[2] = 0.6;
+    CHECK(!strcmp(dh_ptz_code(v, &a1, &a2), "ZoomTele") && a2 == 5, "zoom in (pan/tilt in the dead zone)");
+    v[2] = 0, v[3] = -1;
+    CHECK(!strcmp(dh_ptz_code(v, &a1, &a2), "FocusNear"), "focus near");
+    v[3] = 0, v[4] = 1;
+    CHECK(!strcmp(dh_ptz_code(v, &a1, &a2), "IrisLarge"), "iris open");
+}
+
+/* ---- URLs, titles ---------------------------------------------------------------------- */
+
+static void test_urls(void)
+{
+    char out[256];
+    CHECK(source_sub_url("dahua://admin:pw@10.0.0.5:37777/?ch=2&stream=main", out, sizeof out) == 0 &&
+          !strcmp(out, "dahua://admin:pw@10.0.0.5:37777/?ch=2&stream=sub"), "sub of main: %s", out);
+    CHECK(source_sub_url("dahua://10.0.0.5", out, sizeof out) == 0 && !strcmp(out, "dahua://10.0.0.5/?stream=sub"),
+          "sub of a bare host: %s", out);
+    CHECK(source_sub_url("dahua://10.0.0.5?ch=1", out, sizeof out) == 0 &&
+          !strcmp(out, "dahua://10.0.0.5/?ch=1&stream=sub"), "sub without a slash: %s", out);
+    CHECK(source_sub_url("dahua://10.0.0.5/?stream=sub", out, sizeof out) < 0, "the sub-stream has none");
+    CHECK(source_sub_url("dahua://10.0.0.5/?ch=0", out, 20) < 0, "does not fit");
+    source_t *s = source_create("dahua://u:p@cam.lan/?ch=3", 0);
+    CHECK(s && !strcmp(s->host, "cam.lan"), "dahua:// is a source");
+    source_destroy(s);
+    CHECK(!source_create("dahua://", 0), "no host");
+
+    dahua_ctl_t c;
+    char err[64];
+    CHECK(dahua_ctl_init(&c, "dahua://op:se:cret@10.1.2.3:3777/?ch=5&stream=sub", NULL, err, sizeof err) == 0 &&
+          !strcmp(c.user, "op") && !strcmp(c.pass, "se:cret") && c.port == 3777 && c.channel == 5 && c.stream == 1,
+          "the URL's parts");
+    dahua_ctl_close(&c);
+    CHECK(dahua_ctl_init(&c, "rtsp://10.1.2.3:554/cam/realmonitor?channel=1", NULL, err, sizeof err) == 0 &&
+          c.port == 37777 && c.channel == 0 && !strcmp(c.user, "admin"), "an RTSP camera's host on 37777");
+    dahua_ctl_close(&c);
+
+    char name[32];
+    cJSON *t = cJSON_Parse("[{\"Name\":\"Gate\"},{\"Name\":\"Yard\\u0001 \"}]");
+    CHECK(dahua_title_parse(t, 1, name, sizeof name) == 0 && !strcmp(name, "Yard"), "title of channel 1: %s", name);
+    CHECK(dahua_title_parse(t, 2, name, sizeof name) < 0, "no channel 2");
+    cJSON_Delete(t);
+    t = cJSON_Parse("{\"Name\":\"Door\"}");
+    CHECK(dahua_title_parse(t, 0, name, sizeof name) == 0 && !strcmp(name, "Door"), "one object");
+    cJSON_Delete(t);
+}
+
+/* ---- the control connection over a socket pair ---------------------------------------- */
+
+typedef struct {
+    int n;
+    char last[256];
+} notes_t;
+
+static void on_note(void *user, const char *json, size_t len)
+{
+    notes_t *n = user;
+    ++n->n;
+    snprintf(n->last, sizeof n->last, "%.*s", (int)len, json);
+}
+
+static void put_rpc(int fd, uint32_t id, const char *json, size_t part)
+{
+    size_t len = strlen(json);
+    for (size_t off = 0; off < len; off += part) {
+        size_t k = len - off < part ? len - off : part;
+        uint8_t h[DH_HDR_LEN];
+        dh_header(h, DH_CMD_RPC, k);
+        dh_put32(h + 8, id);
+        dh_put32(h + 16, (uint32_t)len);
+        if (write(fd, h, sizeof h) != (ssize_t)sizeof h || write(fd, json + off, k) != (ssize_t)k) return;
+    }
+}
+
+static void test_ctl(void)
+{
+    int sv[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) < 0) {
+        CHECK(0, "socketpair");
+        return;
+    }
+    dahua_ctl_t c;
+    char err[96];
+    notes_t notes = { 0 };
+    dahua_ctl_init(&c, "dahua://admin:x@127.0.0.1/", NULL, err, sizeof err);
+    c.fd = sv[0];
+    c.notify = on_note;
+    c.notify_user = &notes;
+    /* Two of the device's calls in one message, then one in 7-byte parts. */
+    put_rpc(sv[1], 0, "{\"method\":\"client.notifyEventStream\",\"params\":{\"eventList\":[]}}\n"
+                      "{\"method\":\"client.notifyEventStream\",\"params\":{\"eventList\":[{\"Code\":\"A\"}]}}", 4096);
+    put_rpc(sv[1], 9, "{\"method\":\"client.notifyEventStream\",\"params\":{\"Code\":\"B\"}}", 7);
+    /* A heartbeat answer and a text answer nobody waits for: dropped. */
+    uint8_t h[DH_HDR_LEN];
+    dh_header(h, 0xb1, 0);
+    if (write(sv[1], h, sizeof h) != (ssize_t)sizeof h) CHECK(0, "write");
+    dh_header(h, DH_CMD_TEXT, 4);
+    if (write(sv[1], h, sizeof h) != (ssize_t)sizeof h || write(sv[1], "A:1\n", 4) != 4) CHECK(0, "write");
+    for (int i = 0; i < 20 && notes.n < 3; ++i) dahua_ctl_pump(&c, 50, err, sizeof err);
+    CHECK(notes.n == 3 && strstr(notes.last, "\"B\""), "three calls of the device's (%d): %s", notes.n, notes.last);
+    CHECK(c.hdr_got == 0 && c.frag_len == 0, "nothing half read");
+
+    /* The other end gone: the pump says so. */
+    close(sv[1]);
+    CHECK(dahua_ctl_pump(&c, 50, err, sizeof err) < 0 && c.fd < 0, "closed: %s", err);
+    dahua_ctl_close(&c);
+}
+
+int main(void)
+{
+    test_login();
+    test_dhav();
+    test_events();
+    test_ptz();
+    test_urls();
+    test_ctl();
+    printf("%d checks, %d failed\n", g_checks, g_fail);
+    return g_fail ? 1 : 0;
+}

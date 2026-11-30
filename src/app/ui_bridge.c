@@ -458,7 +458,8 @@ _Static_assert(UI_DISC_NETIP == DISC_NETIP && UI_DISC_ONVIF == DISC_ONVIF && UI_
 _Static_assert(UI_DISC_MAX >= DISC_JOB_MAX && UI_DISC_MAX >= DISC_MAX, "the UI holds every result");
 _Static_assert((int)UI_JOB_SCAN == (int)DISC_JOB_SCAN && (int)UI_JOB_AUTOADD == (int)DISC_JOB_AUTOADD &&
                    (int)UI_JOB_TEST == (int)DISC_JOB_TEST && (int)UI_MANUAL_RTSP == (int)DISC_MANUAL_RTSP &&
-                   (int)UI_MANUAL_DAHUA == (int)DISC_MANUAL_DAHUA,
+                   (int)UI_MANUAL_DAHUA == (int)DISC_MANUAL_DAHUA &&
+                   (int)UI_MANUAL_DAHUA_TCP == (int)DISC_MANUAL_DAHUA_TCP,
                "ui_job_kind_t follows disc_job_kind_t");
 
 static void job_err(char *err, size_t cap)

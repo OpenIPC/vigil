@@ -1289,6 +1289,7 @@ static void slot_teardown(channel_t *c)
     /* The camera is gone: nothing it said goes on. */
     cam_events_clear(c->idx, CAM_EV_SRC_NETIP);
     cam_events_clear(c->idx, CAM_EV_SRC_ONVIF);
+    cam_events_clear(c->idx, CAM_EV_SRC_DAHUA);
     pthread_mutex_lock(c->lock);
     c->active = 0;
     pthread_mutex_unlock(c->lock);
@@ -1308,13 +1309,17 @@ static void slot_teardown(channel_t *c)
 /* ---- events ------------------------------------------------------------------ */
 
 static int is_netip(const char *url) { return !strncmp(url, "netip://", 8); }
+static int is_dahua(const char *url) { return !strncmp(url, "dahua://", 8); }
 
 /* Where channel c's camera events come from, from the thread that calls
  * channels_apply: its NETIP connection's alarms (auto or netip, a NETIP
- * camera), or ONVIF events (onvif; auto, a camera that is not NETIP's),
- * or none. A change applies at once, the streams untouched. */
-static void events_apply(channel_t *c, ch_events_mode_t mode, const char *onvif_url, unsigned ai)
+ * camera), its Dahua connection's events (auto, a Dahua camera), or ONVIF
+ * events (onvif; auto, a camera that is neither), or none. A change
+ * applies at once, the streams untouched; so does the camera's clock
+ * (`time_sync`), which the main session's source sets. */
+static void events_apply(channel_t *c, ch_events_mode_t mode, const char *onvif_url, unsigned ai, int time_sync)
 {
+    if (c->s[S_MAIN].src) c->s[S_MAIN].src->time_sync = time_sync;
     /* The AI pictures: the main session's NETIP connection asks for them. */
     if (c->s[S_MAIN].src) c->s[S_MAIN].src->ai = c->self_displayed ? 0 : ai;
     if (!onvif_url) onvif_url = "";
@@ -1332,9 +1337,10 @@ static void events_apply(channel_t *c, ch_events_mode_t mode, const char *onvif_
     }
     if (mode == CH_EVENTS_MAJESTIC) mode = CH_EVENTS_AUTO;
     snprintf(c->onvif_url, sizeof c->onvif_url, "%s", onvif_url);
-    int netip = is_netip(c->url) && (mode == CH_EVENTS_AUTO || mode == CH_EVENTS_NETIP);
+    int netip = (is_netip(c->url) && (mode == CH_EVENTS_AUTO || mode == CH_EVENTS_NETIP)) ||
+                (is_dahua(c->url) && mode == CH_EVENTS_AUTO);
     int onvif = !c->self_displayed && strstr(c->url, "://") &&
-                (mode == CH_EVENTS_ONVIF || (mode == CH_EVENTS_AUTO && !is_netip(c->url)));
+                (mode == CH_EVENTS_ONVIF || (mode == CH_EVENTS_AUTO && !is_netip(c->url) && !is_dahua(c->url)));
     if (c->s[S_MAIN].src) c->s[S_MAIN].src->events = netip;
     if (c->onvif && (changed || !onvif)) {
         onvif_ev_join(c->onvif);
@@ -1411,7 +1417,7 @@ static int slot_start(int i, const channels_config_t *cfg)
         slot_teardown(c);
         return -1;
     }
-    events_apply(c, cfg->events[i], cfg->onvif_urls[i], cfg->ai_push[i]);
+    events_apply(c, cfg->events[i], cfg->onvif_urls[i], cfg->ai_push[i], cfg->time_sync[i]);
     /* Both streams for as long as the channel runs: the sub-stream's
      * picture is there the moment a tile wants it. */
     if (c->sub_url[0] && sess_start(c, S_SUB, c->sub_url) < 0)
@@ -1449,7 +1455,7 @@ int channels_apply(const channels_config_t *cfg)
                 pthread_mutex_lock(c->lock);
                 snprintf(c->st.name, sizeof c->st.name, "%s", name);
                 pthread_mutex_unlock(c->lock);
-                events_apply(c, cfg->events[i], cfg->onvif_urls[i], cfg->ai_push[i]);
+                events_apply(c, cfg->events[i], cfg->onvif_urls[i], cfg->ai_push[i], cfg->time_sync[i]);
                 /* Its sub-stream recorded or not: the sub's session sees it at its next AU. */
                 atomic_store(&c->rec_sub, c->store && cfg->record_sub[i]);
                 /* A new sub-stream: only that session starts again. */

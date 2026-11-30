@@ -33,6 +33,10 @@ add_executable(test_rec_multi test_rec_multi.c)
 target_link_libraries(test_rec_multi PRIVATE vigil_core)
 add_test(NAME rec_multi COMMAND test_rec_multi ${CMAKE_CURRENT_SOURCE_DIR}/data ${CMAKE_CURRENT_BINARY_DIR}/rec-multi)
 set_tests_properties(rec_multi PROPERTIES TIMEOUT 300)
+# Dahua's private protocol: hashes, packets, DHAV, events, the control connection.
+add_executable(test_dahua test_dahua.c)
+target_link_libraries(test_dahua PRIVATE vigil_core)
+add_test(NAME dahua COMMAND test_dahua)
 add_executable(test_discovery test_discovery.c)
 target_link_libraries(test_discovery PRIVATE vigil_core)
 add_test(NAME discovery COMMAND test_discovery ${CMAKE_CURRENT_SOURCE_DIR}/data)
@@ -260,6 +264,14 @@ if(Python3_FOUND)
     add_test(NAME events_e2e
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/events_test.py $<TARGET_FILE:vigild>
                      ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264)
+    # Dahua cameras over Dahua's own protocol (dahua://) against fake ones
+    # (dahua_server.py, both dialects): logins, both streams through the
+    # RTSP server (ffprobe), names, the clock, events, PTZ, the LAN search
+    # and adding over dahua://, a test by hand, a camera that drops.
+    add_test(NAME dahua_e2e
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/dahua_test.py $<TARGET_FILE:vigild>
+                     ${CMAKE_CURRENT_SOURCE_DIR}/data)
+    set_tests_properties(dahua_e2e PROPERTIES TIMEOUT 240)
     # The cameras' sound: RTSP and NETIP cameras with G.711, AAC and Opus,
     # through vigild's RTSP server (ffprobe, ffmpeg) and NETIP server.
     add_test(NAME audio_e2e

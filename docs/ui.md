@@ -1559,8 +1559,9 @@ has no snapshot at all says so.
 ![Preview of a device found](../tests/ui/channels_preview.png)
 
 **Manual add** opens a window for a camera that the search does not find:
-the protocol (NETIP (XMeye), ONVIF, Dahua (DHIP/RTSP), Generic RTSP), the
-address or host name, the port (34567, 80, 554, 554 by protocol; it follows
+the protocol (NETIP (XMeye), ONVIF, Dahua (TCP 37777): Dahua's own
+protocol, Dahua (DHIP/RTSP): its RTSP paths, Generic RTSP), the
+address or host name, the port (34567, 80, 37777, 554, 554 by protocol; it follows
 a change of protocol until edited), user and password, the device's channel
 (an NVR's or DVR's; not for plain RTSP), and for Generic RTSP the main and
 optional sub-stream, each a path or a whole URL. The target channel is a
@@ -1583,7 +1584,8 @@ on its row), filled in from its URLs as the model shows them:
 | URL | Fields |
 |---|---|
 | `netip://user:pass@host:port/?ch=N&stream=main`, sub-stream none or the same with `stream=extra` | NETIP (XMeye), device channel N+1 |
-| `rtsp://.../cam/realmonitor?channel=N&subtype=0`, sub-stream the same with `subtype=1` | Dahua, device channel N |
+| `dahua://user:pass@host:port/?ch=N&stream=main`, sub-stream none or the same with `stream=sub` | Dahua (TCP 37777), device channel N+1 |
+| `rtsp://.../cam/realmonitor?channel=N&subtype=0`, sub-stream the same with `subtype=1` | Dahua (DHIP/RTSP), device channel N |
 | `rtsp://...` with an `onvif_url` on the same host | ONVIF, the port its device service's; the paths kept for Generic RTSP |
 | any other `rtsp://user:pass@host:port/path` | Generic RTSP, the paths; a sub-stream on another device or with other credentials as its whole URL |
 | an `rtsp://` URL the fields cannot hold (an `@` past the host) | Generic RTSP with the whole URL as the main stream, said above the buttons |

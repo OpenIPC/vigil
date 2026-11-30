@@ -91,7 +91,7 @@ Rules that keep the layers apart:
 ## Data path of one channel
 
 ```
- source (rtsp:// | netip:// | capture:N)
+ source (rtsp:// | netip:// | dahua:// | capture:N)
     |  Annex-B access units, as the protocol delivers them
     v
  au_norm  -- parameter-set cache, waits for a keyframe, SPS -> size/refs
@@ -352,7 +352,9 @@ What the cameras report (motion, people, vehicles, faces, a line crossed,
 something inside a field, video loss, tamper, an alarm input, anything
 else: `CH_EV_*` in `channel.h`) goes through `cam_events.c`, whatever its
 origin: the main session's NETIP connection (`source_netip.c` asks for
-AlarmInfo with AlarmSet and reports each Start and Stop), the channel's
+AlarmInfo with AlarmSet and reports each Start and Stop), a Dahua
+camera's control connection (`source_dahua.c` attaches to its
+eventManager and reports the codes it is called with), the channel's
 ONVIF watcher (`onvif_events.c`: a pull-point subscription on a thread of
 its own) or the API (`POST /api/v1/channels/<n>/events`). Each channel's
 type is held while any origin has a start without its stop, or 5 s after
@@ -500,6 +502,7 @@ page having put them in force already as the user moved them.
 |---|---|---|
 | `rtsp://[user:pass@]host[:554]/path` | RTSP, RTP interleaved over TCP; Basic and Digest auth; H.264 and H.265; sound: G.711, AAC, Opus | `source_rtsp.c`, `rtsp_client.c`, `rtp_depay.c`, `rtp_audio.c` |
 | `netip://[user:pass@]host[:34567]/[?ch=N&stream=main\|extra]` | Xiongmai NETIP / DVRIP: XM cameras and DVRs, and OpenIPC majestic with `netip` enabled; sound: G.711, AAC, Opus | `source_netip.c` |
+| `dahua://[user:pass@]host[:37777]/[?ch=N&stream=main\|sub]` | Dahua's private protocol ("DVRIP", TCP 37777): Dahua cameras and recorders and their OEMs, both of the dialects their live view comes in; DHAV frames; sound: G.711, AAC; the camera's events, title and clock on the same login | `source_dahua.c`, `dahua_ctl.c`, `dahua_proto.c` |
 | `capture:N` | Local video input N of the board (DVR) | `source_capture.c` → `hal_capture.h` |
 
 A driver implements `source_ops_t` (`source.h`): `create` parses the URL,
@@ -510,7 +513,8 @@ HTTP-FLV, …) means writing one new `source_<name>.c` and listing it in
 `source.c`. Nothing else changes.
 
 **Discovery** is not a source: `discovery.c` finds cameras (NETIP, ONVIF
-WS-Discovery, Dahua DHIP), changes their addresses and adds them to the
+WS-Discovery, Dahua DHIP: added by its RTSP path, or over `dahua://`
+with `discovery.dahua_native`), changes their addresses and adds them to the
 cameras section through the configuration store, as the API and the
 settings pages do. Its network work runs as jobs on a thread of its own;
 the API (`api_disc.c`) and the UI (through `ui_model.h`) start them and
@@ -519,7 +523,8 @@ read their state. Formats, sources and the protocol matrix are in
 
 **PTZ** is not a source either: `ptz.c` gives each channel a backend
 (`ptz_netip.c`: NETIP's `OPPTZControl` on a control connection of its
-own; `ptz_onvif.c`: ONVIF's PTZ and Imaging services), chosen by
+own; `ptz_dahua.c`: Dahua's `ptz.start` / `ptz.stop` the same way;
+`ptz_onvif.c`: ONVIF's PTZ and Imaging services), chosen by
 `cameras[].ptz` and the URL's scheme, and a worker thread of the
 channel's own, started the first time the channel's PTZ is used, which
 does every network call; the UI (through `ui_model.h`) and the API
@@ -673,6 +678,15 @@ adding a platform is covered in [porting.md](porting.md).
   account's, logging in over RTSP, ONVIF and NETIP at once and after a
   restart (the camera's sealed password too); none in the clear in a file,
   the log or the API (`tests/secrets_test.py`).
+- `dahua`: Dahua's private protocol: the login's hashes against published
+  vectors, the packets against captured layouts, the DHAV demuxer on
+  frames cut at every byte with garbage and damaged frames between, the
+  events, the PTZ codes, the control connection reading answers in parts
+  and the device's own calls. `dahua_e2e`: `vigild` against
+  `tests/dahua_server.py`, fake Dahua cameras of both dialects: logins
+  (a wrong password too), both streams through the RTSP server (ffprobe),
+  the channels' names, the clock, events, PTZ, the LAN search and adding
+  over `dahua://`, a test by hand, a camera dropping every connection.
 - `netip_*`: `vigild` against `tests/netip_server.py`, a NETIP camera
   emulator, with H.264 and H.265 clips and a wrong password; its alarms
   pushed and refused, and asked for again after a dropped connection

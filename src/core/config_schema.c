@@ -343,7 +343,7 @@ static const char *const events_modes[] = { "auto", "netip", "onvif", "majestic"
 static const char *const metadata_modes[] = { "auto", "on", "off", NULL };
 static const char *const ai_push_modes[] = { "auto", "plates", "people", "faces", "all", "off", NULL };
 static const char *const audio_modes[] = { "auto", "off", NULL };
-static const char *const ptz_modes[] = { "auto", "netip", "onvif", "off", NULL };
+static const char *const ptz_modes[] = { "auto", "netip", "onvif", "dahua", "off", NULL };
 static const char *const talk_modes[] = { "auto", "netip", "onvif", "off", NULL };
 static const char *const on_full_values[] = { "overwrite", "stop", NULL };
 static const char *const rec_roles[] = { "record", "redundant", "read-only", NULL };
@@ -402,7 +402,8 @@ static const schema_field_t camera_fields[] = {
     { .key = "url", STR(config_camera_t, url), .def_str = "", .secret = SCHEMA_SECRET_URL,
       .live = 1, .check = check_url, .label = "Source URL",
       .help = "rtsp://[user:pass@]host[:554]/path, "
-              "netip://[user:pass@]host[:34567]/[?ch=N&stream=main|extra] or capture:N. "
+              "netip://[user:pass@]host[:34567]/[?ch=N&stream=main|extra], "
+              "dahua://[user:pass@]host[:37777]/[?ch=N&stream=main|sub] or capture:N. "
               "The password is shown as *** and kept when sent back unchanged; in this file it is "
               "sealed (enc:v1:..., docs/security.md). "
               "Empty: no camera in this channel (the list is in channel order)." },
@@ -413,11 +414,12 @@ static const schema_field_t camera_fields[] = {
     { .key = "sub_url", STR(config_camera_t, sub_url), .def_str = "", .secret = SCHEMA_SECRET_URL,
       .live = 1, .check = check_sub_url, .label = "Sub-stream URL",
       .help = "Used in multi-window views; the main URL is used full screen and for recording. "
-              "Empty: derived for NETIP, otherwise the main stream everywhere." },
+              "Empty: derived for NETIP and Dahua, otherwise the main stream everywhere." },
     { .key = "events", ENUM(config_camera_t, events, events_modes), .def_str = "auto", .live = 1,
       .label = "Camera events",
       .help = "Where its alarms (motion, people, vehicles, line crossing, video loss, tamper, "
-              "alarm input) come from. auto: NETIP alarms for a netip:// camera, else ONVIF events "
+              "alarm input) come from. auto: NETIP alarms for a netip:// camera, the events of a dahua:// "
+              "camera's own connection (Dahua's eventManager), else ONVIF events "
               "when it has them; netip; onvif (a NETIP camera's too); majestic: as auto, and the licence "
               "plates of OpenIPC majestic's own analytics feed (http://host/api/v1/analytics; its "
               "format not confirmed yet); off." },
@@ -438,8 +440,9 @@ static const schema_field_t camera_fields[] = {
               "camera's main stream." },
     { .key = "ptz", ENUM(config_camera_t, ptz, ptz_modes), .def_str = "auto", .live = 1, .label = "PTZ",
       .help = "How the camera is moved (pan, tilt, zoom, focus, presets). auto: NETIP's PTZ control for a "
-              "netip:// camera, ONVIF's PTZ service for the others when the camera has one; netip, onvif: "
-              "that one (an RTSP camera's NETIP on port 34567 of its host); off: no PTZ for this camera." },
+              "netip:// camera, Dahua's (port 37777) for a dahua:// one, ONVIF's PTZ service for the others "
+              "when the camera has one; netip, onvif, dahua: that one (an RTSP camera's NETIP on port 34567 "
+              "of its host, its Dahua protocol on 37777); off: no PTZ for this camera." },
     { .key = "talk", ENUM(config_camera_t, talk, talk_modes), .def_str = "auto", .live = 1, .label = "Talk",
       .help = "Talking to the camera's speaker (two-way audio). auto: NETIP's talk for a netip:// camera, "
               "the RTSP audio back channel (ONVIF) for an rtsp:// one; netip, onvif: that one (an RTSP "
@@ -465,6 +468,11 @@ static const schema_field_t camera_fields[] = {
               "the images share (record.images_pct). auto: licence plates and people, where the camera "
               "pushes them; plates; people; faces; all (plates, people, faces); off. A kind the camera "
               "refuses is asked again an hour later." },
+    { .key = "time_sync", ENUM(config_camera_t, time_sync, off_on), .def_str = "off", .live = 1,
+      .label = "Set its clock",
+      .help = "on: the camera's clock is set to the recorder's (its local time) when it connects and twice "
+              "a day, for the time it draws on the picture and keeps in its own recordings; where its "
+              "protocol can (a dahua:// camera). off: its clock is left alone." },
 };
 
 static const schema_field_t snapshot_fields[] = {
@@ -1251,6 +1259,11 @@ static const schema_field_t discovery_fields[] = {
       .check = check_prefer, .label = "Protocol order",
       .help = "Which protocol a camera found is added with when it answers more than one: "
               "NETIP names both streams, ONVIF asks the camera, Dahua's RTSP path is fixed." },
+    { .key = "dahua_native", BOOL(config_discovery_t, dahua_native), .def_int = 0, .live = 1,
+      .label = "Dahua's own protocol",
+      .help = "A Dahua camera found (DHIP) is added over Dahua's own protocol (dahua://, its TCP port "
+              "37777: its events and PTZ over it too) rather than its RTSP path. Off: the RTSP path, which "
+              "every Dahua camera has; dahua:// is not confirmed on a real camera yet." },
 };
 
 static const schema_field_t onvif_server_fields[] = {

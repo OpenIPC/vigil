@@ -70,16 +70,17 @@ defaults, commented.
 | Setting | Type | Default | Meaning |
 |---|---|---|---|
 | `cameras[]` | array, up to 16 | `[]` | In tile order: the first is CAM1. |
-| `cameras[].url` | string, required | | `rtsp://…`, `netip://…` or `capture:N` (formats in [architecture.md](architecture.md#sources-camera-protocols)). Checked with the source drivers' own URL parsers. |
+| `cameras[].url` | string, required | | `rtsp://…`, `netip://…`, `dahua://…` or `capture:N` (formats in [architecture.md](architecture.md#sources-camera-protocols)). Checked with the source drivers' own URL parsers. |
 | `cameras[].name` | string, ≤ 31 | `""` | Shown in the status and on the tile instead of the host. |
 | `cameras[].enabled` | boolean | `true` | A disabled camera keeps its tile (and its CAMn number), empty. |
-| `cameras[].sub_url` | string | `""` | The sub-stream for small tiles; empty: derived for NETIP, else the main stream. |
-| `cameras[].events` | `auto`, `netip`, `onvif`, `majestic`, `off` | `auto` | Where the camera's events come from ([Camera events](#camera-events)): `auto` NETIP alarms for a `netip://` camera, else ONVIF events if it has them; `majestic` as `auto`, and the licence plates of majestic's own feed ([Licence plates](#licence-plates)). Changes without reconnecting the streams (but see `metadata`). |
+| `cameras[].sub_url` | string | `""` | The sub-stream for small tiles; empty: derived for NETIP and Dahua (`stream=sub`), else the main stream. |
+| `cameras[].events` | `auto`, `netip`, `onvif`, `majestic`, `off` | `auto` | Where the camera's events come from ([Camera events](#camera-events)): `auto` NETIP alarms for a `netip://` camera, a `dahua://` camera's own events, else ONVIF events if it has them; `majestic` as `auto`, and the licence plates of majestic's own feed ([Licence plates](#licence-plates)). Changes without reconnecting the streams (but see `metadata`). |
 | `cameras[].metadata` | `auto`, `on`, `off` | `auto` | The ONVIF analytics metadata track of an `rtsp://` camera's stream, for the licence plates in it ([Licence plates](#licence-plates)): `auto` when offered and `events` is `auto` or `onvif`. A change that turns it on or off reconnects the main stream. |
 | `cameras[].onvif_url` | `http://…`, no user or password | `""` | Its ONVIF device service, for the events (the URL's user and password log in). Empty: found from its address. Set when a camera is added over ONVIF. |
 | `cameras[].snapshot_url` | `http://…`, no user or password | `""` | Where the camera gives a JPEG over HTTP, for a camera with neither NETIP's nor ONVIF's snapshot (the URL's user and password log in, Digest or Basic). Empty: NETIP's or ONVIF's ([Snapshots](#snapshots)). |
 | `cameras[].snapshot_on_event` | `off`, `on` | `off` | Take `snapshot.event_count` pictures when the camera reports an event. |
 | `cameras[].ai_push` | `auto`, `plates`, `people`, `faces`, `all`, `off` | `auto` | A `netip://` camera's AI detections with their pictures, asked for over its NETIP connection ([Camera events](#camera-events), AI push) and kept in the images share ([Event images](#event-images)): `auto` licence plates and people, `all` plates, people and faces. A kind the camera refuses is asked again an hour later. Changes without reconnecting the streams. |
+| `cameras[].time_sync` | `off`, `on` | `off` | Set the camera's clock to the recorder's local time when it connects and twice a day, where its protocol can: a `dahua://` camera (`global.setCurrentTime`). Changes without reconnecting the streams. |
 | `cameras[].record_sub` | `off`, `on` | `off` | Record its sub-stream too, beside the main stream and by the same schedule ([recording.md](recording.md#sub-streams)): for playback over slow links, four cameras at once, an H.264 copy of an H.265 camera, a low-resolution copy kept longer. Changes without reconnecting the streams. |
 | `record.path` | absolute path, no `.` or `..` | `""` | Where streams are recorded: the pool of chunks and its index ([recording.md](recording.md)). Empty: no recording. Used only on a disk: see [Where recordings may go](#where-recordings-may-go). |
 | `record.segment` | integer 10..3600 | 60 | Local inputs only (a DVR board's own encoder, recorded as files of their own): segment length in seconds. |
@@ -158,6 +159,7 @@ defaults, commented.
 | `discovery.interfaces` | string | `""` | Interfaces to search for cameras on, comma separated; empty: every IPv4 interface ([Discovery](#discovery)). |
 | `discovery.targets` | IPv4 addresses, comma separated | `""` | Also searched by unicast: cameras on a routed subnet. |
 | `discovery.prefer` | `netip`, `onvif`, `dhip`, comma separated | `"netip,onvif,dhip"` | The protocol a camera that answers several is added with. |
+| `discovery.dahua_native` | boolean | `false` | A Dahua device found (DHIP) is added over Dahua's own protocol (`dahua://`, its TCP port, events and PTZ over it) rather than its RTSP path. Off by default: `dahua://` is not confirmed on a real camera yet, the RTSP path is. |
 | `qos.type` | `off`, `standard`, `custom` | `"off"` | DSCP marking of vigild's packets ([QoS](#qos-dscp-marking)). `off`: DSCP 0 everywhere; `standard`: the defaults below; `custom`: the four values below. |
 | `qos.video` | integer 0..63 | 34 (AF41) | The zero channel's picture (`web.listen`'s WebSocket); the RTSP server's video (its RTP over UDP, an interleaved connection from its `PLAY`); the NETIP server's live streams. |
 | `qos.management` | integer 0..63 | 16 (CS2) | The HTTP API and the web server's pages and logins, the ONVIF service and WS-Discovery, the RTSP and NETIP servers' requests (and NETIP's search answers), DDNS, camera searches. |
@@ -638,13 +640,13 @@ netip_server_e2e`).
 
 Each camera's events come from one place, `cameras[].events`:
 
-| `events` | `netip://` camera | other camera (`rtsp://`) |
-|---|---|---|
-| `auto` (default) | its NETIP alarms | its ONVIF events, if it has them |
-| `netip` | its NETIP alarms | none |
-| `onvif` | its ONVIF events | its ONVIF events |
-| `majestic` | as `auto`, and the licence plates of OpenIPC majestic's own feed | as `auto`, and majestic's plates |
-| `off` | none | none |
+| `events` | `netip://` camera | `dahua://` camera | other camera (`rtsp://`) |
+|---|---|---|---|
+| `auto` (default) | its NETIP alarms | its own events (eventManager) | its ONVIF events, if it has them |
+| `netip` | its NETIP alarms | none | none |
+| `onvif` | its ONVIF events | its ONVIF events | its ONVIF events |
+| `majestic` | as `auto`, and the licence plates of OpenIPC majestic's own feed | as `auto`, and majestic's plates | as `auto`, and majestic's plates |
+| `off` | none | none | none |
 
 A change applies at once, without reconnecting the camera's streams. An
 event is held while the camera says it goes on and ends at its stop; one
@@ -657,6 +659,33 @@ streaming, sends AlarmSet (msgid 1500) and is then pushed AlarmInfo
 "StartTime": "...", "Status": "Start"}}` and later `"Stop"`; asked again on
 every connection. An NVR's or DVR's other channels' alarms are left out
 (`Channel` against the URL's `ch`).
+
+**Dahua events.** The main stream's control connection (TCP 37777), once
+logged in and streaming, makes an `eventManager` instance and attaches to
+every code (`eventManager.factory.instance`, then `eventManager.attach`
+`{"codes": ["All"]}`; a device without the factory takes the attach
+alone), and is then called `client.notifyEventStream` with
+`{"eventList": [{"Code": "VideoMotion", "Action": "Start", "Index": 0,
+"Data": {...}}]}`; `Action` `Start`, `Stop` or `Pulse` (a moment). The
+codes vigil takes, as Dahua's HTTP API and its IVS rules name them:
+
+| Code | event |
+|---|---|
+| `VideoMotion` | `motion` |
+| `SmartMotionHuman`, `HumanTrait` | `human` |
+| `SmartMotionVehicle`, `VehicleDetection`, `TrafficJunction` | `vehicle` |
+| `CrossLineDetection` | `line_crossing` |
+| `CrossRegionDetection` | `intrusion` |
+| `FaceDetection`, `FaceRecognition` | `face` |
+| `VideoLoss` | `video_loss` |
+| `VideoBlind`, `VideoAbnormalDetection`, `VideoUnFocus`, `SceneChange` | `tamper` |
+| `AlarmLocal` | `alarm_input` |
+| `LeftDetection`, `TakenAwayDetection`, `WanderDetection`, `RioterDetection`, `ParkingDetection`, `MoveDetection`, `AudioMutation`, `AudioAnomaly` | `other` |
+
+The device's other news (`NewFile`, `TimeChange`, ...) is left out, each
+code named once in the log. A recorder's other channels' events are left
+out by `Index` against the URL's `ch` (a camera's alarm inputs are its
+own whatever their number). The detail is the code; the origin `dahua`.
 
 | NETIP `Event` | Event |
 |---|---|
@@ -1647,14 +1676,15 @@ to channels, over three protocols:
 |---|---|---|---|
 | Found by | search (msgid 1530) to UDP 34569, by broadcast; the answer comes by broadcast to 34569 | WS-Discovery Probe for `NetworkVideoTransmitter` to 239.255.255.250:3702; the answer comes back to the asker | `DHDiscover.search` to 239.255.255.251:37810 and by broadcast; the answer comes back to the asker |
 | Address changed by | the broadcast set (msgid 1532, the MAC and the sofia hash of the password; no connection, so a device on another subnet can be moved into this one); if it does not answer, a login on TCP 34567 and `ConfigSet` of `NetWork.NetCommon` | `SetNetworkDefaultGateway` and `SetNetworkInterfaces` (static address), `SystemReboot` when the device asks for it; WS-Security digest, HTTP Digest on a 401 | RPC2 over HTTP: `global.login` (Default encryption), `configManager.setConfig` of `Network` |
-| Camera URL | `netip://user:pass@ip:34567/?ch=0&stream=main`; the sub-stream is derived | `GetProfiles`, `GetStreamUri` of the first two profiles (main, sub) | `rtsp://user:pass@ip:554/cam/realmonitor?channel=1&subtype=0`, `sub_url` `subtype=1` |
+| Camera URL | `netip://user:pass@ip:34567/?ch=0&stream=main`; the sub-stream is derived | `GetProfiles`, `GetStreamUri` of the first two profiles (main, sub) | `rtsp://user:pass@ip:554/cam/realmonitor?channel=1&subtype=0`, `sub_url` `subtype=1`; with `discovery.dahua_native` `dahua://user:pass@ip:37777/?ch=0&stream=main` (Dahua's own protocol, on the TCP port the search answer gives; the sub-stream derived) |
 
 ONVIF and DHIP changes need a TCP connection to the device, so the device
 has to be reachable (on this subnet, or routed); NETIP's broadcast set does
 not. A device that answers more than one protocol is one entry (merged by
 MAC, else by address). When it can be added more than one way, the URL
 comes from NETIP first (both streams without guessing a path), then ONVIF
-(the device names its own streams), then DHIP (Dahua's fixed RTSP path);
+(the device names its own streams), then DHIP (Dahua's fixed RTSP path, or
+its own protocol with `discovery.dahua_native`);
 `discovery.prefer` changes the order.
 
 Everything that touches the network is a **job** on discovery's own
@@ -1775,15 +1805,16 @@ plain RTSP camera) is described by hand instead of `device`:
 
 | `manual.` | |
 |---|---|
-| `protocol` | `netip` (Xiongmai XMeye), `onvif`, `dahua` (or `dhip`), `rtsp` |
+| `protocol` | `netip` (Xiongmai XMeye), `onvif`, `dahua_tcp` (Dahua's own protocol), `dahua` (or `dhip`: a Dahua camera's RTSP paths), `rtsp` |
 | `address` | IPv4 address or host name |
-| `port` | default 34567, 80, 554 (Dahua: the RTSP port, not 37777), 554 |
+| `port` | default 34567, 80, 37777, 554 (`dahua`: the RTSP port), 554 |
 | `user`, `password` | default `admin` (plain RTSP: none) and empty |
 | `channel` | the device's video channel, 1-based: an NVR's or DVR's; default 1 |
 | `main`, `sub` | `rtsp` only: the main and the (optional) sub-stream, each a path (`/stream1`) or a whole `rtsp://` URL |
 
 NETIP gives `netip://user:pass@host:port/?ch=N-1&stream=main` (sub-stream
-derived), Dahua `rtsp://…/cam/realmonitor?channel=N&subtype=0` and
+derived), `dahua_tcp` `dahua://user:pass@host:port/?ch=N-1&stream=main`
+(sub-stream derived), `dahua` `rtsp://…/cam/realmonitor?channel=N&subtype=0` and
 `subtype=1`, ONVIF the URIs the device names for its channel's two
 profiles (GetProfiles, GetStreamUri, at the time of the request), RTSP the
 paths given. The results show the URLs, redacted (`url`, `sub_url`). A
@@ -1816,10 +1847,11 @@ done
 A camera that moves (pan, tilt, zoom; its lens's focus and iris;
 presets, tours, a home position) is driven over its own protocol, per
 camera by `cameras[].ptz`: `auto` (the default) uses NETIP's
-`OPPTZControl` for a `netip://` camera and ONVIF's PTZ service (with
-Imaging for focus and iris) for the others when the camera has one;
-`netip` or `onvif` forces one (`netip` on an RTSP camera: NETIP on port
-34567 of its host); `off`, none. The camera is asked what it can do the
+`OPPTZControl` for a `netip://` camera, Dahua's `ptz.start` / `ptz.stop`
+for a `dahua://` one and ONVIF's PTZ service (with Imaging for focus and
+iris) for the others when the camera has one; `netip`, `onvif` or `dahua`
+forces one (`netip` on an RTSP camera: NETIP on port 34567 of its host;
+`dahua`: Dahua's protocol on 37777); `off`, none. The camera is asked what it can do the
 first time anyone looks (the screen's PTZ panel, a `GET` here). Commands
 go out from a thread of the channel's own, so a request only queues them
 and is answered at once. Both need the `ptz` permission. The camera's
@@ -1882,8 +1914,8 @@ curl -s -u root:PASSWORD -d '{"move": {"pan": -0.5}, "timeout": 2000}' $NVR/api/
 curl -s -u root:PASSWORD -d '{"preset": {"goto": 1}}' $NVR/api/v1/channels/1/ptz
 ```
 
-**Presets** are ids: a NETIP camera's are numbers (`"1"` .. `"255"`), an
-ONVIF camera's its own tokens (often `"1"`, `"Preset_1"`). XM cameras keep
+**Presets** are ids: a NETIP or Dahua camera's are numbers (`"1"` ..
+`"255"`), an ONVIF camera's its own tokens (often `"1"`, `"Preset_1"`). XM cameras keep
 no names and list nothing, so vigild keeps the list of what was stored
 through it, with the names, in `vigil.ptz.json` beside the configuration
 file (`/etc/vigil.ptz.json`), per camera (address, port and channel of an
@@ -1897,6 +1929,20 @@ connection of its own, logged in with the URL's user and password,
 -1` to stop; `ZoomTile`/`ZoomWide`, `FocusNear`/`FocusFar`,
 `IrisLarge`/`IrisSmall`, `SetPreset`/`GotoPreset`/`ClearPreset`,
 `StartTour`/`StopTour`. There is no home position or automatic focus.
+
+**Dahua** (`src/core/ptz_dahua.c`): JSON-RPC over Dahua's protocol on a
+connection of its own (TCP 37777), logged in with the URL's user and
+password: `ptz.factory.instance {"channel": N}` (on the devices that have
+it; the calls then carry the instance), `ptz.getCurrentProtocolCaps`
+(`Pan`, `Tile`, `Zoom`, `Focus`, `Iris`, `Preset`, `Tour`), the camera's
+presets with their names (`ptz.getPresets`), and `ptz.start` /
+`ptz.stop` `{"channel": N, "code": "Left", "arg1": 0, "arg2": 5, "arg3":
+0}`: `Up`, `Down`, `Left`, `Right`, `LeftUp`, `RightUp`, `LeftDown`,
+`RightDown` (speed 1..8 in `arg2`, a diagonal's in `arg1` too),
+`ZoomTele`/`ZoomWide`, `FocusNear`/`FocusFar`, `IrisLarge`/`IrisSmall`;
+`GotoPreset`/`SetPreset`/`ClearPreset` (`arg2` the number, 1..255),
+`StartTour`/`StopTour` (`arg1` the number; not confirmed on a camera). A
+preset renamed here is kept in `vigil.ptz.json` over the camera's name.
 
 **ONVIF**: the device service at `cameras[].onvif_url`, else the address
 discovery heard, else `http://<host>/onvif/device_service` on port 80 and

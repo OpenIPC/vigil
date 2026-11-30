@@ -187,9 +187,19 @@ int disc_cred_ok(const char *s, int is_user);
 /* The source URLs for `d` over `proto` (DISC_NETIP or DISC_DHIP: fixed
  * forms; ONVIF needs GetStreamUri, discovery.c) with credentials:
  *   NETIP  netip://user:pass@ip:port/?ch=0&stream=main   (sub: derived)
- *   DHIP   rtsp://user:pass@ip:554/cam/realmonitor?channel=1&subtype=0
- *          sub_url ...subtype=1
+ *   DHIP   rtsp://user:pass@ip:554/cam/realmonitor?channel=1&subtype=0,
+ *          sub_url ...subtype=1; with disc_set_dahua_native(1) Dahua's own
+ *          protocol instead: dahua://user:pass@ip:port/?ch=0&stream=main
+ *          (port: the search answer's, 37777; sub: derived)
  * 0, or -1 (unsupported, credentials that a URL cannot carry, too long). */
+/* discovery.dahua_native: whether disc_url gives a DHIP device's dahua://
+ * URL rather than its RTSP path (off by default; set from the
+ * configuration by each discovery job). Any thread. */
+void disc_set_dahua_native(int on);
+int  disc_dahua_native(void);
+/* disc_url with `native` given rather than the setting's. */
+int disc_url_with(const disc_device_t *d, unsigned proto, int native, const char *user, const char *pass,
+                  char *url, size_t ucap, char *sub, size_t scap);
 int disc_url(const disc_device_t *d, unsigned proto, const char *user, const char *pass,
              char *url, size_t ucap, char *sub, size_t scap);
 

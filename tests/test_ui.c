@@ -3055,6 +3055,15 @@ static void test_cam_url(void)
     CHECK(ui_manual_from_url("netip://h/?ch=0&stream=main", "netip://other/?ch=0&stream=extra", NULL, &m) ==
               UI_URL_NONE, "netip: a sub-stream of its own");
     CHECK(ui_manual_from_url("netip://h/?ch=0&x=1", "", NULL, &m) == UI_URL_NONE, "netip: another parameter");
+    CHECK(ui_manual_from_url("dahua://op:***@192.168.1.60:37777/?ch=2&stream=main", "", NULL, &m) == UI_URL_EXACT &&
+              m.kind == UI_MANUAL_DAHUA_TCP && !strcmp(m.host, "192.168.1.60") && m.port == 37777 &&
+              !strcmp(m.user, "op") && m.dev_channel == 3,
+          "dahua://: %s:%d ch %d", m.host, m.port, m.dev_channel);
+    CHECK(ui_manual_from_url("dahua://h/?ch=0&stream=main", "dahua://h:37777/?ch=0&stream=sub", NULL, &m) ==
+                  UI_URL_EXACT && m.kind == UI_MANUAL_DAHUA_TCP && m.port == 37777,
+          "dahua://: its derived sub-stream written out");
+    CHECK(ui_manual_from_url("dahua://h/?ch=0&stream=sub", "", NULL, &m) == UI_URL_NONE, "dahua://: sub as main");
+    CHECK(ui_manual_from_url("dahua://h/?ch=0&stream=extra", "", NULL, &m) == UI_URL_NONE, "dahua://: NETIP's word");
     CHECK(ui_manual_from_url("rtsp://op:***@nvr:554/cam/realmonitor?channel=3&subtype=0",
                              "rtsp://op:***@nvr/cam/realmonitor?channel=3&subtype=1", NULL, &m) == UI_URL_EXACT &&
               m.kind == UI_MANUAL_DAHUA && m.dev_channel == 3 && m.port == 554 && !strcmp(m.user, "op"),
@@ -4178,9 +4187,12 @@ static void pick(lv_obj_t *pk, int sel)
 
 static void man_proto(int kind)
 {
+    /* The list's order: NETIP, ONVIF, Dahua (TCP 37777), Dahua (RTSP), RTSP. */
+    static const int index[] = { [UI_MANUAL_NETIP] = 0, [UI_MANUAL_ONVIF] = 1, [UI_MANUAL_DAHUA_TCP] = 2,
+                                 [UI_MANUAL_DAHUA] = 3, [UI_MANUAL_RTSP] = 4 };
     lv_obj_t *dd = dd_near("Protocol");
     if (!dd) return;
-    lv_dropdown_set_selected(dd, (uint32_t)kind);
+    lv_dropdown_set_selected(dd, (uint32_t)index[kind]);
     lv_obj_send_event(dd, LV_EVENT_VALUE_CHANGED, NULL);
     run(50);
 }
@@ -4218,6 +4230,10 @@ static void test_channels_manual(void)
     CHECK(!strcmp(lv_textarea_get_text(textarea(1)), "80"), "ONVIF: port 80");
     CHECK(!find("Authentication error", 1) && !find("login refused", 1), "another protocol: the old result goes");
     shot("manual_onvif");
+    man_proto(UI_MANUAL_DAHUA_TCP);
+    CHECK(!strcmp(lv_textarea_get_text(textarea(1)), "37777") && find("Device channel", 0) && !find("Main stream", 0) &&
+          find("events and PTZ on its TCP port", 1), "Dahua's own protocol: port 37777, a device channel");
+    shot("manual_dahua_tcp");
     man_proto(UI_MANUAL_DAHUA);
     CHECK(!strcmp(lv_textarea_get_text(textarea(1)), "554"), "Dahua: RTSP port 554");
     shot("manual_dahua");

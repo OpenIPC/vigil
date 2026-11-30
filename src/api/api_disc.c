@@ -34,6 +34,8 @@
 #include "api_int.h"
 #include "cam_events.h"
 #include "channel.h"
+#include "config.h"
+#include "disc_proto.h"
 #include "discovery.h"
 #include "log.h"
 
@@ -96,7 +98,7 @@ static cJSON *protos_json(unsigned bits)
     return a;
 }
 
-static cJSON *device_json(const disc_device_t *d, time_t now, unsigned last_scan)
+static cJSON *device_json(const disc_device_t *d, time_t now, unsigned last_scan, int native)
 {
     cJSON *o = cJSON_CreateObject();
     if (!o) return NULL;
@@ -130,7 +132,7 @@ static cJSON *device_json(const disc_device_t *d, time_t now, unsigned last_scan
     char url[512], sub[512];
     for (unsigned b = DISC_NETIP; b <= DISC_DHIP; b <<= 1) {
         if (!(d->protos & b) || b == DISC_ONVIF) continue;
-        if (disc_url(d, b, "admin", "", url, sizeof url, sub, sizeof sub) == 0) {
+        if (disc_url_with(d, b, native, "admin", "", url, sizeof url, sub, sizeof sub) == 0) {
             /* "admin:@" -> no credentials at all */
             char *at = strstr(url, "admin:@");
             if (at) memmove(at, at + 7, strlen(at + 7) + 1);
@@ -394,7 +396,7 @@ static int do_test(struct mg_connection *conn)
     cJSON_Delete(b);
     if (bad) {
         manual_wipe(&m);
-        return send_error(conn, 400, "invalid device: protocol (netip, onvif, dahua, rtsp), address, port, "
+        return send_error(conn, 400, "invalid device: protocol (netip, onvif, dahua, dahua_tcp, rtsp), address, port, "
                                      "user, password, channel, main, sub", NULL);
     }
     if ((wait = cred_rate()) > 0) id = -2;
@@ -530,8 +532,18 @@ static int list_devices(struct mg_connection *conn)
      * (seen under load). */
     int n = disc_devices_job(list, DISC_MAX, j);
     time_t now = mono();
+    /* What adding them would use now: discovery.dahua_native as the
+     * configuration has it, whether or not a job has run since. */
+    int native = 0;
+    vigil_config_t *c = malloc(sizeof *c);
+    if (c) {
+        config_get(c);
+        native = c->discovery.dahua_native;
+        memset(c, 0, sizeof *c);
+        free(c);
+    }
     cJSON *arr = cJSON_AddArrayToObject(doc, "devices");
-    for (int i = 0; i < n && arr; ++i) cJSON_AddItemToArray(arr, device_json(&list[i], now, last));
+    for (int i = 0; i < n && arr; ++i) cJSON_AddItemToArray(arr, device_json(&list[i], now, last, native));
     cJSON_AddNumberToObject(doc, "count", n);
     cJSON_AddNumberToObject(doc, "generation", gen);
     cJSON_AddBoolToObject(doc, "running", j->running);

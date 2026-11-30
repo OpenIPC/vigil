@@ -62,6 +62,7 @@ void config_to_channels(const vigil_config_t *c, channels_config_t *cc)
         cc->record_sub[i] = !strcmp(c->cameras[i].record_sub, "on");
         cc->ai_push[i] = (unsigned char)config_ai_push(c->cameras[i].ai_push, c->cameras[i].url);
         cc->audio_off[i] = !strcmp(c->cameras[i].audio, "off");
+        cc->time_sync[i] = !strcmp(c->cameras[i].time_sync, "on");
         const char *md = c->cameras[i].metadata;
         int rtsp = !strncmp(c->cameras[i].url, "rtsp://", 7);
         cc->metadata[i] = rtsp && (!strcmp(md, "on") || (strcmp(md, "off") && (cc->events[i] == CH_EVENTS_AUTO ||

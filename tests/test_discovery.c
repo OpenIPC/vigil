@@ -373,9 +373,20 @@ static void test_devices(void)
     char url[512], sub[512];
     CHECK(disc_url(&a, DISC_NETIP, "admin", "pw", url, sizeof url, sub, sizeof sub) == 0 &&
           !strcmp(url, "netip://admin:pw@10.0.0.50:34567/?ch=0&stream=main") && !sub[0], "netip url %s", url);
-    CHECK(disc_url(&a, DISC_DHIP, "", NULL, url, sizeof url, sub, sizeof sub) == 0 &&
+    CHECK(!disc_dahua_native() && disc_url(&a, DISC_DHIP, "", NULL, url, sizeof url, sub, sizeof sub) == 0 &&
           !strcmp(url, "rtsp://admin:@10.0.0.50:554/cam/realmonitor?channel=1&subtype=0") &&
           !strcmp(sub, "rtsp://admin:@10.0.0.50:554/cam/realmonitor?channel=1&subtype=1"), "dhip url %s", url);
+    /* discovery.dahua_native: Dahua's own protocol, on the port its search gave. */
+    disc_set_dahua_native(1);
+    CHECK(disc_url(&a, DISC_DHIP, "", NULL, url, sizeof url, sub, sizeof sub) == 0 &&
+          !strcmp(url, "dahua://admin:@10.0.0.50:37777/?ch=0&stream=main") && !sub[0], "dhip url, native %s", url);
+    a.dh_port = 3777;
+    CHECK(disc_url(&a, DISC_DHIP, "op", "pw", url, sizeof url, sub, sizeof sub) == 0 &&
+          !strcmp(url, "dahua://op:pw@10.0.0.50:3777/?ch=0&stream=main"), "dhip url, native, its port %s", url);
+    disc_set_dahua_native(0);
+    CHECK(disc_url_with(&a, DISC_DHIP, 1, "op", "pw", url, sizeof url, sub, sizeof sub) == 0 &&
+          !strncmp(url, "dahua://", 8) && disc_url(&a, DISC_DHIP, "op", "pw", url, sizeof url, sub, sizeof sub) == 0 &&
+          !strncmp(url, "rtsp://", 7), "native given, and back to RTSP");
     CHECK(disc_url(&a, DISC_ONVIF, "admin", "pw", url, sizeof url, sub, sizeof sub) < 0, "onvif needs the device");
     CHECK(disc_url(&a, DISC_NETIP, "admin", "p@ss", url, sizeof url, sub, sizeof sub) < 0 && !url[0], "@ in a password");
     CHECK(disc_url(&a, DISC_NETIP, "ad:min", "x", url, sizeof url, sub, sizeof sub) < 0, ": in a user");
@@ -552,6 +563,9 @@ static void test_manual(void)
     CHECK(disc_manual_urls(&m, u, sizeof u, sub, sizeof sub, err, sizeof err) == DISC_OK &&
           !strcmp(u, "rtsp://op:x@nvr.local:554/cam/realmonitor?channel=1&subtype=0") &&
           !strcmp(sub, "rtsp://op:x@nvr.local:554/cam/realmonitor?channel=1&subtype=1"), "dahua %s %s", u, sub);
+    m = (disc_manual_t){ .kind = DISC_MANUAL_DAHUA_TCP, .host = "cam.local", .pass = "x", .dev_channel = 3 };
+    CHECK(disc_manual_urls(&m, u, sizeof u, sub, sizeof sub, err, sizeof err) == DISC_OK &&
+          !strcmp(u, "dahua://admin:x@cam.local:37777/?ch=2&stream=main") && !sub[0], "dahua_tcp %s", u);
     m = (disc_manual_t){ .kind = DISC_MANUAL_RTSP, .host = "10.0.0.5", .port = 8554, .main_path = "live" };
     CHECK(disc_manual_urls(&m, u, sizeof u, sub, sizeof sub, err, sizeof err) == DISC_OK &&
           !strcmp(u, "rtsp://10.0.0.5:8554/live") && !sub[0], "rtsp without user %s", u);
@@ -574,8 +588,11 @@ static void test_manual(void)
         CHECK(disc_manual_urls(&bad[i], u, sizeof u, sub, sizeof sub, err, sizeof err) == DISC_EINVAL && !u[0],
               "bad manual %zu: %s", i, u);
     CHECK(disc_manual_port(DISC_MANUAL_NETIP) == 34567 && disc_manual_port(DISC_MANUAL_ONVIF) == 80 &&
-          disc_manual_port(DISC_MANUAL_DAHUA) == 554 && disc_manual_port(DISC_MANUAL_RTSP) == 554, "ports");
+          disc_manual_port(DISC_MANUAL_DAHUA) == 554 && disc_manual_port(DISC_MANUAL_RTSP) == 554 &&
+          disc_manual_port(DISC_MANUAL_DAHUA_TCP) == 37777, "ports");
     CHECK(disc_manual_kind("DHIP") == DISC_MANUAL_DAHUA && disc_manual_kind("rtsp") == DISC_MANUAL_RTSP &&
+          disc_manual_kind("dahua_tcp") == DISC_MANUAL_DAHUA_TCP &&
+          !strcmp(disc_manual_name(DISC_MANUAL_DAHUA_TCP), "dahua_tcp") &&
           disc_manual_kind("x") < 0, "kinds");
     char codec[8];
     int w, h;

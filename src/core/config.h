@@ -56,12 +56,13 @@ typedef struct {
     char onvif_url[160];            /* "": found from the camera's address */
     char audio[8];                  /* "auto" | "off" (channels_config_t.audio_off) */
     char metadata[8];               /* "auto" | "on" | "off" (channels_config_t.metadata) */
-    char ptz[8];                    /* "auto" | "netip" | "onvif" | "off" (ptz.h) */
+    char ptz[8];                    /* "auto" | "netip" | "onvif" | "dahua" | "off" (ptz.h) */
     char talk[8];                   /* "auto" | "netip" | "onvif" | "off" (talk.h) */
     char snapshot_url[256];         /* "": the camera's own (NETIP, ONVIF), else the decoder's */
     char snapshot_on_event[4];      /* "off" | "on" */
     char record_sub[4];             /* "off" | "on": its sub-stream recorded too */
     char ai_push[8];                /* "auto" | "plates" | "people" | "faces" | "all" | "off" (ai_push.h) */
+    char time_sync[4];              /* "off" | "on": the camera's clock set to the recorder's */
 } config_camera_t;
 
 typedef struct {
@@ -324,6 +325,7 @@ typedef struct {
     char interfaces[128];           /* "eth0,eth1"; "" = every IPv4 interface */
     char targets[256];              /* unicast addresses also searched */
     char prefer[32];                /* "netip,onvif,dhip" */
+    int  dahua_native;              /* a Dahua device added over dahua:// (disc_set_dahua_native) */
 } config_discovery_t;
 
 /* vigild as an ONVIF device (src/api/onvif.c, docs/onvif.md). */

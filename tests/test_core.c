@@ -1558,6 +1558,8 @@ static void test_config_file(void)
     snprintf(c.cameras[1].talk, sizeof c.cameras[1].talk, "off");
     snprintf(c.cameras[0].metadata, sizeof c.cameras[0].metadata, "auto");
     snprintf(c.cameras[1].metadata, sizeof c.cameras[1].metadata, "off");
+    snprintf(c.cameras[0].time_sync, sizeof c.cameras[0].time_sync, "off");
+    snprintf(c.cameras[1].time_sync, sizeof c.cameras[1].time_sync, "on");
     snprintf(c.record.path, sizeof c.record.path, "/mnt/sda1/rec");
     c.record.segment = 300;
     /* A world-readable file and a symlink where an older vigild put its
@@ -1639,6 +1641,7 @@ static void test_config_file(void)
         "rtsp://admin:\"q\" \\ @10.0.0.2/x",
         "rtsp://u:pw@h/x?token=a@b#frag",
         "netip://admin:@10.0.0.3:34567/?ch=0&stream=main",
+        "dahua://admin:@10.0.0.4:37777/?ch=0&stream=main",
         "capture:1",
     };
     snprintf(c.cameras[0].name, sizeof c.cameras[0].name, "Gate");
