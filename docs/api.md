@@ -507,10 +507,12 @@ to the room the recorder is in.
 **The pictures** are composed in software: none of the SoCs reads its
 output back (on SigmaStar's i2m, `MI_DISP_GetScreenFrame` is in the SDK's
 API but its `mi_disp.ko` answers it with an error without looking, and the
-display has no writeback). The UI is LVGL's own pixels, copied as LVGL
-flushes what it drew; the video under the UI's holes is each decoder's
-newest picture, read from the decoder's output (a user queue of one, kept
-only while a viewer is connected) and drawn where the display shows it.
+display has no writeback; HiSilicon's VO writeback is not used, and
+hi3520dv200's stops at 720x576). The UI is LVGL's own pixels, copied as
+LVGL flushes what it drew; the video under the UI's holes is each tile's
+newest picture (SigmaStar: the decoder's output, a user queue of one kept
+only while a viewer is connected; HiSilicon: the picture its VO channel
+shows, lent by `HI_MPI_VO_GetChnFrame`) drawn where the display shows it.
 Each viewer gets only the 16x16 blocks that changed since its last
 picture, gathered into a few rectangles, each a baseline JPEG
 (`src/app/kvm_enc.h`): a moving pointer or a menu opening sends that
@@ -1015,7 +1017,9 @@ Still pictures of the cameras, in JPEG. A picture comes from:
   (four on the SSR621Q) and vigild does not take one from another channel
   for a still. A channel off the screen gets `503` "not being decoded".
   Platforms without a way to read the decoder's picture back (all but
-  SigmaStar so far) have none. The board's CPU pays for the encode (in
+  SigmaStar, hi3536dv100 and hi3520dv200 so far) have none; on the two
+  HiSilicon SoCs the picture is the one VO shows in the tile, at the
+  tile's size. The board's CPU pays for the encode (in
   emulation of the SSR621Q's Cortex-A7: 50-80 ms for 480x360, 240-390 ms
   for 960x720).
 - `auto`: the camera, else the recorder.

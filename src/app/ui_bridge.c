@@ -148,6 +148,8 @@ static void zoom(int ch, const ui_rect_t *z)
 
 static time_t now(void) { return time(NULL); }
 
+static int settling(int ch) { return channels_settling(ch); }
+
 /* ---- settings ---------------------------------------------------------------------- */
 
 static const schema_section_t *ssec(int sec) { return &config_schema.sections[sec]; }
@@ -915,6 +917,7 @@ int ui_bridge_init(ui_model_t *m)
     m->chan_status = chan_status;
     m->next_event = next_event;
     m->show_tiles = show_tiles;
+    m->settling = settling;
     m->zoom = c->zoom && c->display && !c->fixed_tiles ? zoom : NULL;
     m->now = now;
     m->sections = g_sections;

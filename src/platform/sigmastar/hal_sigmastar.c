@@ -111,6 +111,17 @@ _Static_assert(MAX_CH <= MI_DISP_INPUTPORT_MAX, "one input port per channel");
 #define TAKEOVER_MS     500
 #define PORT_WAIT_MS    10000       /* the old picture at most this long */
 #define PORT_CHECK_MS   20
+/* A tile that changes size, and a decoder that replaces the one on screen
+ * at another size, are settling (hal_display_settling) until the port
+ * shows a picture at its new size: on the board the steps between showed
+ * (the old picture enlarged, first across, then down; the new decoder's
+ * first pictures read at the old size, a broken half-size frame), and the
+ * UI covers the tile meanwhile. Not the port hidden: mi_disp takes no
+ * pictures for a hidden port, and its decoder stalls. At least
+ * VEIL_MIN_MS, so the display has a picture of the new size to show;
+ * never more than VEIL_MAX_MS. */
+#define VEIL_MIN_MS     60
+#define VEIL_MAX_MS     1000
 #define DISP_PROC       "/proc/mi_modules/mi_disp/mi_disp0"
 
 static const hal_caps_t g_caps = {
@@ -165,6 +176,9 @@ static struct {
     int              port_wait;
     unsigned         port_w, port_h;
     struct timespec  port_checked, switched;
+    int              veil;          /* settling: until its picture has its size */
+    unsigned         veil_gen;      /* counts veils started: a check settles only its own */
+    struct timespec  veil_at, veil_checked;
     struct {                        /* a decoder taking over, not on screen yet */
         int              on;
         int              vdec;
@@ -487,6 +501,18 @@ static int port_place(int ch)
 static unsigned long long dec_footprint(const vg_stream_info_t *si, unsigned buf, unsigned ow, unsigned oh);
 static void grab_depth(int vdec);
 
+/* Channel ch's picture settling until it has its new size (VEIL_*);
+ * settled by veil_check. One already settling keeps its start. Locked. */
+static void veil(int ch)
+{
+    if (g_ch[ch].codec == VG_CODEC_NONE || !g_ch[ch].tile.w) return;
+    if (!g_ch[ch].veil) {
+        g_ch[ch].veil = 1;
+        ++g_ch[ch].veil_gen;
+        clock_gettime(CLOCK_MONOTONIC, &g_ch[ch].veil_at);
+    }
+}
+
 /*
  * A running decoder's output to the size its tile now wants. Smaller, at
  * once. Larger, the pictures came out scrambled (in emulation: mi_vdec
@@ -535,6 +561,9 @@ int hal_display_set_tile(int ch, const vg_rect_t *r)
     g_ch[ch].tile = to_output(r);
     int rc = 0;
     if (g_ch[ch].codec != VG_CODEC_NONE) {      /* a decoder feeds the port */
+        /* A new size: settling through the steps (VEIL_*). A tile only
+         * moved, or one coming back, is not. */
+        if (old.w && (old.w != g_ch[ch].tile.w || old.h != g_ch[ch].tile.h)) veil(ch);
         out_follow(ch);
         rc = port_place(ch);
         if (rc == 0) {
@@ -595,6 +624,7 @@ void hal_display_clear_tile(int ch)
         MI_DISP_HideInputPort(DISP_LAYER, ch);
     g_ch[ch].tile.w = 0;
     g_ch[ch].scr.w = 0;
+    g_ch[ch].veil = 0;
     pthread_mutex_unlock(&g_lock);
 }
 
@@ -1008,6 +1038,7 @@ static void nx_swap(int ch)
      * picture at the wrong size (garbled for seconds in emulation, where
      * the first picture comes late). hal_dec_send sets it then. */
     g_ch[ch].port_wait = g_ch[ch].port_w != g_ch[ch].src_w || g_ch[ch].port_h != g_ch[ch].src_h;
+    if (g_ch[ch].port_wait) veil(ch);           /* not the old picture at the new size, nor this */
     MI_SYS_ChnPort_t src = vdec_port(g_ch[ch].vdec);
     MI_S32 rc = MI_SYS_BindChnPort(&src, &dst, 30, 30);
     if (rc != MI_SUCCESS) {
@@ -1114,6 +1145,9 @@ static int dec_open(int ch, vg_codec_t codec, const vg_stream_info_t *si, unsign
         g_ch[ch].port_wait = pw != ow || ph != oh;
         clock_gettime(CLOCK_MONOTONIC, &g_ch[ch].switched);
         g_ch[ch].port_checked = g_ch[ch].switched;
+        if (g_ch[ch].port_wait) veil(ch);
+    } else {
+        g_ch[ch].veil = 0;                      /* a new port: empty until a picture anyway */
     }
 
     MI_SYS_ChnPort_t src = vdec_port(id), dst = disp_port(ch);
@@ -1209,6 +1243,42 @@ static void dec_reopen_larger(int ch)
     pthread_mutex_unlock(&g_lock);
 }
 
+/* A settling picture (veil) settled once the port has a picture at its
+ * size: no decoder taking over, none waiting for its first picture, the
+ * display's last one at the decoder's size. */
+static void veil_check(int ch)
+{
+    clock_gettime(CLOCK_MONOTONIC, &g_ch[ch].veil_checked);
+    /* The veil this check is about: the display is read unlocked, and
+     * meanwhile that veil may end and another start (a new port, then a
+     * tile of another size), which this sample says nothing about. */
+    pthread_mutex_lock(&g_lock);
+    int on = g_ch[ch].veil;
+    unsigned gen = g_ch[ch].veil_gen;
+    long t = ms_since(&g_ch[ch].veil_at);
+    pthread_mutex_unlock(&g_lock);
+    if (!on || t < VEIL_MIN_MS) return;
+    unsigned w = 0, h = 0;
+    int got = disp_recv_size(ch, &w, &h) == 0;
+    pthread_mutex_lock(&g_lock);
+    int ready = !g_ch[ch].nx.on && !g_ch[ch].port_wait && got && w == g_ch[ch].src_w && h == g_ch[ch].src_h;
+    if (g_ch[ch].veil && g_ch[ch].veil_gen == gen && (ready || t >= VEIL_MAX_MS)) {
+        g_ch[ch].veil = 0;
+        fprintf(stderr, "sigmastar: decoder %d: settled %ld ms after the change%s\n", ch, t,
+                ready ? "" : ", without a picture of its size");
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+int hal_display_settling(int ch)
+{
+    if (ch < 0 || ch >= MAX_CH) return 0;
+    pthread_mutex_lock(&g_lock);
+    int r = g_ch[ch].veil && ms_since(&g_ch[ch].veil_at) < VEIL_MAX_MS;
+    pthread_mutex_unlock(&g_lock);
+    return r;
+}
+
 int hal_dec_send(int ch, const vg_au_t *au)
 {
     if (ch < 0 || ch >= MAX_CH) return -1;
@@ -1256,6 +1326,8 @@ int hal_dec_send(int ch, const vg_au_t *au)
             pthread_mutex_unlock(&g_lock);
         }
     }
+    /* not while a decoder takes over: it is not settled before the swap */
+    if (g_ch[ch].veil && !nx && ms_since(&g_ch[ch].veil_checked) >= PORT_CHECK_MS) veil_check(ch);
     if (nx) {
         MI_VDEC_ChnStat_t st;
         memset(&st, 0, sizeof st);

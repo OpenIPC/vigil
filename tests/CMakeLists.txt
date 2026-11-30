@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# With the SigmaStar display's geometry (plain C; the platform's own code
-# needs the SDK).
-add_executable(test_core test_core.c ${CMAKE_SOURCE_DIR}/src/platform/sigmastar/sstar_geom.c)
-target_include_directories(test_core PRIVATE ${CMAKE_SOURCE_DIR}/src/platform/sigmastar)
+# With the SigmaStar display's geometry and hi3536dv100's picture reading
+# (plain C; the platforms' own code needs the SDK).
+add_executable(test_core test_core.c ${CMAKE_SOURCE_DIR}/src/platform/sigmastar/sstar_geom.c
+               ${CMAKE_SOURCE_DIR}/src/platform/hisilicon/common/hi_pic.c)
+target_include_directories(test_core PRIVATE ${CMAKE_SOURCE_DIR}/src/platform/sigmastar
+                           ${CMAKE_SOURCE_DIR}/src/platform/hisilicon/common)
 target_link_libraries(test_core PRIVATE vigil_core)
 add_test(NAME core COMMAND test_core ${CMAKE_CURRENT_SOURCE_DIR}/data)
 # The cameras' sound: formats, RTP and NETIP audio, A/V timestamps.

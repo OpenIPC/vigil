@@ -56,6 +56,7 @@
 #include "rtp_depay.h"
 #include "source.h"
 #include "sstar_geom.h"
+#include "hi_pic.h"
 #include "rtsp_client.h"
 #include "schema.h"
 #include "schema_yaml.h"
@@ -560,6 +561,79 @@ static void test_aspect_fill(void)
 /* Digital zoom: the window and the part of the picture under a zoom
  * (aspect_zoom), and SigmaStar's port with fill and its decoder's size. */
 static int z_rect(int x, int y, int w, int h, vg_rect_t r) { return r.x == x && r.y == y && r.w == w && r.h == h; }
+
+/* hi3536dv100's zero channel and snapshots (hi_pic.c): VO's NV21 pictures
+ * into the planar screen, where the output shows them. */
+static void test_hi_pic(void)
+{
+    /* A 1080p output with 5% margins: the inner rectangle 96,54 1728x972.
+     * A 2x2 tile's picture at its top left (96,54 864x486 on the output)
+     * is the screen's 0,0 640x360. */
+    vg_rect_t inner = { 96, 54, 1728, 972 }, v = { 96, 54, 864, 486 };
+    vg_rect_t r = hi_pic_screen_rect(&v, &inner, 1280, 720);
+    CHECK(r.x == 0 && r.y == 0 && r.w == 640 && r.h == 360, "hi_pic tile: %d,%d %dx%d", r.x, r.y, r.w, r.h);
+    /* a fitted 4:3 picture in the right half, odd edges: even, on the screen */
+    v = (vg_rect_t){ 96 + 864 + 107, 54 + 486, 649, 487 };
+    r = hi_pic_screen_rect(&v, &inner, 1280, 720);
+    CHECK(!(r.x & 1) && !(r.y & 1) && !(r.w & 1) && !(r.h & 1) && r.x >= 640 && r.y == 360 && r.x + r.w <= 1280 &&
+          r.y + r.h <= 720 && r.w > 470 && r.w < 484, "hi_pic fitted: %d,%d %dx%d", r.x, r.y, r.w, r.h);
+    /* outside the inner rectangle (in the margins): nothing */
+    v = (vg_rect_t){ 0, 0, 90, 50 };
+    r = hi_pic_screen_rect(&v, &inner, 1280, 720);
+    CHECK(r.w == 0 || r.h == 0, "hi_pic in the margins: %d,%d %dx%d", r.x, r.y, r.w, r.h);
+
+    /* An 8x4 NV21 picture with padded rows: Y = 10 * column + row, each
+     * chroma pair V = 100 + its column, U = 200 + its row. */
+    enum { SW = 8, SH = 4, YS = 16, CS = 12 };
+    unsigned char sy[YS * SH], sc[CS * SH / 2];
+    memset(sy, 0xee, sizeof sy);
+    memset(sc, 0xee, sizeof sc);
+    for (int y = 0; y < SH; ++y)
+        for (int x = 0; x < SW; ++x) sy[y * YS + x] = (unsigned char)(10 * x + y);
+    for (int y = 0; y < SH / 2; ++y)
+        for (int x = 0; x < SW / 2; ++x) {
+            sc[y * CS + 2 * x] = (unsigned char)(100 + x);
+            sc[y * CS + 2 * x + 1] = (unsigned char)(200 + y);
+        }
+    hi_sp420_t src = { sy, sc, SW, SH, YS, CS };
+    /* Drawn twice its size at 2,2 of a 24x12 screen: each pixel doubled,
+     * U and V in their own planes, nothing outside the rectangle touched. */
+    enum { DW = 24, DH = 12 };
+    unsigned char dy[DW * DH], du[DW / 2 * DH / 2], dv[DW / 2 * DH / 2], row[YS];
+    memset(dy, 1, sizeof dy);
+    memset(du, 2, sizeof du);
+    memset(dv, 3, sizeof dv);
+    hal_pic_t dst = { dy, du, dv, DW, DH, DW, DW / 2 };
+    r = (vg_rect_t){ 2, 2, 16, 8 };
+    hi_pic_draw(&dst, &r, &src, row);
+    int bad = 0;
+    for (int y = 0; y < DH; ++y)
+        for (int x = 0; x < DW; ++x) {
+            int in = x >= 2 && x < 18 && y >= 2 && y < 10;
+            int want = in ? 10 * ((x - 2) / 2) + (y - 2) / 2 : 1;
+            bad += dy[y * DW + x] != want;
+        }
+    for (int y = 0; y < DH / 2; ++y)
+        for (int x = 0; x < DW / 2; ++x) {
+            int in = x >= 1 && x < 9 && y >= 1 && y < 5;
+            bad += du[y * (DW / 2) + x] != (in ? 200 + (y - 1) / 2 : 2);
+            bad += dv[y * (DW / 2) + x] != (in ? 100 + (x - 1) / 2 : 3);
+        }
+    CHECK(bad == 0, "hi_pic_draw: %d pixels wrong", bad);
+    /* Halved: every other pixel. */
+    memset(dy, 1, sizeof dy);
+    r = (vg_rect_t){ 0, 0, 4, 2 };
+    hi_pic_draw(&dst, &r, &src, row);
+    CHECK(dy[0] == 0 && dy[1] == 20 && dy[2] == 40 && dy[3] == 60 && dy[4] == 1 && dy[DW] == 2 && dy[DW + 1] == 22 &&
+          du[0] == 200 && dv[0] == 100 && dv[1] == 102, "hi_pic_draw halved: %u %u %u %u / %u %u, U %u V %u %u",
+          dy[0], dy[1], dy[2], dy[3], dy[DW], dy[DW + 1], du[0], dv[0], dv[1]);
+    /* The still: whole, planar, packed rows. */
+    hal_pic_t st;
+    CHECK(hi_pic_copy(&src, &st) == 0 && st.w == SW && st.h == SH && st.ys == SW && st.cs == SW / 2 &&
+          st.y[1 * SW + 3] == 31 && st.u[1 * (SW / 2) + 2] == 201 && st.v[2] == 102 && st.u == st.y + SW * SH &&
+          st.v == st.u + SW * SH / 4, "hi_pic_copy");
+    free(st.y);
+}
 
 static void test_aspect_zoom(void)
 {
@@ -2235,6 +2309,7 @@ int hal_display_set_tile(int ch, const vg_rect_t *r)
     ++g_tile_sets[ch];
     return 0;
 }
+int  hal_display_settling(int ch) { (void)ch; return 0; }
 void hal_display_clear_tile(int ch)
 {
     memset(&g_tile_at[ch], 0, sizeof g_tile_at[ch]);
@@ -5936,6 +6011,7 @@ int main(int argc, char **argv)
     test_output_adj_config();
     test_aspect_fill();
     test_aspect_zoom();
+    test_hi_pic();
     test_channel_tiles();
     test_channel_decode();
     test_sub_url();

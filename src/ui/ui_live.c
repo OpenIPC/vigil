@@ -110,6 +110,13 @@
 #define ARROW_EDGE UI_PX(80)    /* px from the left or right edge that bring up a page arrow */
 #define ARROW_IDLE 2000         /* ms without the pointer moving that put it away */
 #define SAVE_DELAY 3000         /* ms after the last layout or page change that it is saved */
+/* After a layout change a tile is covered while its picture settles
+ * (model->settling: another stream taking over, the picture changing
+ * shape), so the steps between do not show: at least VEIL_MIN ms, at most
+ * VEIL_MAX, looked at every VEIL_POLL. */
+#define VEIL_MIN   60
+#define VEIL_MAX   1000
+#define VEIL_POLL  20
 
 #define N_EVENT_ICONS UI_EV_N
 #define NAME_W        UI_PX(200)  /* px a name takes at most, for keeping it off the clock */
@@ -145,6 +152,7 @@ typedef struct {
     /* Quick playback's bar (built when it starts here). */
     lv_obj_t   *qbar, *q_pause, *q_time;
     int         tiny;                  /* small tile: one line of state, a smaller "+" */
+    int         veiled;                /* covered while its picture settles */
     ui_zoom_t   zoom;                  /* its digital zoom (obj NULL: none offered) */
 } cell_t;
 
@@ -167,6 +175,8 @@ static struct {
     int        want_layout, want_page;  /* the grid to keep in live.* (never the double click's) */
     int        cfg_layout, cfg_page;    /* live.* as last read (0: none) */
     lv_timer_t *save_timer;             /* want_* waits to be saved */
+    lv_timer_t *veil_timer;             /* tiles covered while their pictures settle */
+    uint32_t    veil_t0;
     cell_t     cells[UI_LAYOUT_MAX];
     int        n_cells;
     uint32_t   click_ms;
@@ -976,6 +986,51 @@ static void cells_build(ui_rect_t *tiles)
     }
 }
 
+/* The tile's hole covered (black, opaque: the video under it does not
+ * show), or open again. */
+static void veil_set(cell_t *c, int on)
+{
+    if (c->veiled == on || !c->obj) return;
+    c->veiled = on;
+    lv_obj_set_style_bg_color(c->obj, on ? lv_color_black() : L.hole, 0);
+    lv_obj_set_style_bg_opa(c->obj, on ? LV_OPA_COVER : L.hole_opa, 0);
+}
+
+static void veil_cb(lv_timer_t *t)
+{
+    (void)t;
+    uint32_t ms = lv_tick_elaps(L.veil_t0);
+    int any = 0;
+    for (int i = 0; i < L.n_cells; ++i) {
+        cell_t *c = &L.cells[i];
+        if (!c->veiled) continue;
+        if (ms >= VEIL_MAX || (ms >= VEIL_MIN && !ui_model()->settling(c->ch))) veil_set(c, 0);
+        else any = 1;
+    }
+    if (!any) {
+        lv_timer_delete(L.veil_timer);
+        L.veil_timer = NULL;
+    }
+}
+
+/* Every camera's tile covered until its picture settles (veil_cb), and
+ * the screen drawn so now: the video moves only after this (show_tiles),
+ * under the cover, not under the last frame's holes. */
+static void veil_start(void)
+{
+    if (!ui_model()->settling) return;
+    L.veil_t0 = lv_tick_get();
+    int any = 0;
+    for (int i = 0; i < L.n_cells; ++i)
+        if (L.cells[i].ch >= 0) {
+            veil_set(&L.cells[i], 1);
+            any = 1;
+        }
+    if (!any) return;
+    if (lv_screen_active() == L.scr) lv_refr_now(NULL);
+    if (!L.veil_timer) L.veil_timer = lv_timer_create(veil_cb, VEIL_POLL, NULL);
+}
+
 /* The layout and page, shown (not kept: the double click's full screen,
  * or what live.* already holds). */
 static void quick_stop(void);
@@ -993,7 +1048,10 @@ static void show_layout(int layout, int page)
 
     cells_build(L.tiles);
     L.n_tiles = n;
-    if (ui_model()->show_tiles && !ui_model()->fixed_tiles) ui_model()->show_tiles(L.tiles, n);
+    if (ui_model()->show_tiles && !ui_model()->fixed_tiles) {
+        veil_start();
+        ui_model()->show_tiles(L.tiles, n);
+    }
     if (L.nav) nav_update();
     L.hover_ch = -1;                            /* the tiles are new: hover_poll finds it again */
     /* A view without the camera heard turns it off. */
@@ -1004,7 +1062,10 @@ static void show_layout(int layout, int page)
 /* Back from playback, which had the decoders: the video where it was. */
 void ui_live_tiles_again(void)
 {
-    if (L.n_tiles && ui_model()->show_tiles && !ui_model()->fixed_tiles) ui_model()->show_tiles(L.tiles, L.n_tiles);
+    if (L.n_tiles && ui_model()->show_tiles && !ui_model()->fixed_tiles) {
+        veil_start();
+        ui_model()->show_tiles(L.tiles, L.n_tiles);
+    }
 }
 
 /* ---- live.*: the grid kept across restarts --------------------------------------------- */
@@ -2307,7 +2368,7 @@ void ui_live_destroy(void)
     ui_live_flush();
     quick_stop();
     talk_end();
-    lv_timer_t **timers[] = { &L.alert_timer, &L.talk_timer, &L.nav_timer, &L.pop_timer };
+    lv_timer_t **timers[] = { &L.alert_timer, &L.talk_timer, &L.nav_timer, &L.pop_timer, &L.veil_timer };
     for (size_t i = 0; i < sizeof timers / sizeof timers[0]; ++i) {
         if (*timers[i]) lv_timer_delete(*timers[i]);
         *timers[i] = NULL;

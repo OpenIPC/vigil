@@ -59,10 +59,13 @@ def http(port, method, path, body=None, headers=None):
     return r.status, {k: v for k, v in r.getheaders()}, data
 
 
-def login(port, user, password, origin=None):
+def login(port, user, password, origin=None, remember=False):
     from urllib.parse import urlencode
     h = {"Origin": origin} if origin else {}
-    return http(port, "POST", "/login", urlencode({"user": user, "password": password}), h)
+    form = {"user": user, "password": password}
+    if remember:
+        form["remember"] = "1"
+    return http(port, "POST", "/login", urlencode(form), h)
 
 
 # ---- WebSocket (RFC 6455, the client side) --------------------------------------------------------
@@ -268,14 +271,26 @@ def main():
     with open(tmp + "/vigil.yaml", "w") as f:
         f.write("version: 1\napi:\n  listen: \"\"\n  shadow: %s/shadow\n  users: %s/users.yaml\n"
                 "web:\n  listen: \"127.0.0.1:%d\"\n  fps: 20\n" % (tmp, tmp, port))
-    p = subprocess.Popen([exe, "--serve", tmp + "/vigil.yaml"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                         stderr=subprocess.STDOUT, text=True, bufsize=1)
     said = queue.Queue()
 
-    def reader():
-        for line in p.stdout:
-            said.put(line.rstrip("\n"))
-    threading.Thread(target=reader, daemon=True).start()
+    def spawn():
+        proc = subprocess.Popen([exe, "--serve", tmp + "/vigil.yaml"], stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+
+        def reader():
+            for line in proc.stdout:
+                said.put(line.rstrip("\n"))
+        threading.Thread(target=reader, daemon=True).start()
+        return proc
+
+    def stop(proc):
+        try:
+            proc.stdin.close()
+            proc.wait(timeout=10)
+        except (subprocess.TimeoutExpired, OSError):
+            proc.kill()
+
+    p = spawn()
 
     def expect(line, secs=5):
         end = time.time() + secs
@@ -424,17 +439,45 @@ def main():
         check(ws.status == 401, "after logout the old cookie opens nothing (%s)" % ws.status)
         ws.s.close()
 
+        # ---- stay signed in: kept across a restart, as a hash, root only
+        st, hdr, _ = login(port, "op", "userpw", remember=True)
+        sc = hdr.get("Set-Cookie", "")
+        kept = sc.split(";")[0]
+        check(st == 303 and "Max-Age=2592000" in sc, "stay signed in: the cookie lasts 30 days (%s)" % sc)
+        sf = tmp + "/vigil.sessions"
+        text = open(sf).read() if os.path.exists(sf) else ""
+        check(os.path.exists(sf) and (os.stat(sf).st_mode & 0o777) == 0o600 and " op\n" in text and
+              kept.split("=", 1)[1] not in text, "... kept in vigil.sessions, root only, as a hash, not the token")
+        st, hdr, _ = login(port, "viewer", "userpw")
+        plain = hdr.get("Set-Cookie", "").split(";")[0]
+        check(st == 303 and "Max-Age" not in hdr.get("Set-Cookie", ""), "a plain login: a cookie for the session")
+        stop(p)
+        p = spawn()
+        check(expect("ready", 15), "restarted")
+        st, _, _ = http(port, "GET", "/session", headers={"Cookie": kept})
+        check(st == 200, "after a restart the remembered login still holds (%s)" % st)
+        st, _, _ = http(port, "GET", "/session", headers={"Cookie": plain})
+        check(st == 401, "... the plain one does not (%s)" % st)
+        st, _, _ = http(port, "POST", "/logout", "", {"Cookie": kept})
+        check(st == 303 and not os.path.exists(sf), "logging out forgets it: vigil.sessions is gone")
+        st, hdr, _ = login(port, "op", "userpw", remember=True)
+        kept = hdr.get("Set-Cookie", "").split(";")[0]
+        time.sleep(1.1)
+        with open(tmp + "/users.yaml", "a") as f:
+            f.write("\n")
+        stop(p)
+        p = spawn()
+        check(expect("ready", 15), "restarted with the users file changed")
+        st, _, _ = http(port, "GET", "/session", headers={"Cookie": kept})
+        check(st == 401 and not os.path.exists(sf), "a changed users file ends a remembered login, kept or not (%s)" % st)
+
         # ---- the rate limit (last: it locks 127.0.0.1 out)
         codes = [login(port, "root", "wrong%d" % i)[0] for i in range(6)]
         st, hdr, body = login(port, "root", "testpw")
         check(codes[:5] == [401] * 5 and st == 429 and int(hdr.get("Retry-After", "0")) > 0 and b"try again" in body,
               "after 5 failures from one address even the right password gets 429 (%s, %s)" % (codes, st))
     finally:
-        try:
-            p.stdin.close()
-            p.wait(timeout=10)
-        except (subprocess.TimeoutExpired, OSError):
-            p.kill()
+        stop(p)
     print("%d failed" % FAILS)
     return 1 if FAILS else 0
 

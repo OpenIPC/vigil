@@ -828,11 +828,14 @@ static void *timer(void *arg)
                 /* At start only stop a daemon the settings turn off; the
                  * firmware starts it, and restarting it for nothing would
                  * drop its synchronisation. */
+                /* A full queue refuses the job: kept unapplied, so the
+                 * next tick asks again rather than leaving ntpd as it was. */
+                int queued = 1;
                 if (ntp_applied >= 0 || !c->time.ntp) {
                     slot_t j = { .kind = J_NTP_DAEMON, .internal = 1, .flag = c->time.ntp };
-                    submit(&j);
+                    queued = submit(&j) >= 0;
                 }
-                ntp_applied = c->time.ntp;
+                if (queued) ntp_applied = c->time.ntp;
             }
             if (c->time.ntp && now >= ntp_at) {
                 slot_t j = { .kind = J_NTP_CHECK, .internal = 1 };

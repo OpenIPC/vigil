@@ -16,7 +16,13 @@
  * channels VO refuses to overlap and the UI scaled into the output are as
  * on hi3536dv100 (hal_hi3536dv100.c, docs/platforms/hisilicon.md). The
  * picture presets are the device's CSC (HI_MPI_VO_SetDevCSC), which comes
- * after the video and UI layers are mixed. No HDMI sound here yet.
+ * after the video and UI layers are mixed. HDMI sound: AO device 1, which
+ * feeds the transmitter (hal_audio_open, below). Talk from the recorder:
+ * AI device 0 through a TLV320AIC31 codec, on boards that have one.
+ *
+ * The zero channel and snapshots read the tiles back from VO
+ * (HI_MPI_VO_GetChnFrame), each at its place on the screen
+ * (hal_display_grab, below).
  *
  * Analog capture (hi_video_pipe.c, venc_reader.c) starts only when a
  * capture:N camera does (hal_cap_start), with its own fixed 2x2 tiles: an
@@ -24,10 +30,13 @@
  * and on the lab board (no NVP6114) its VENC bring-up crashed in libmpi.
  */
 #define _POSIX_C_SOURCE 200809L
+#include <errno.h>
 #include <pthread.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <sys/select.h>
 
 #include "hi_type.h"
 #include "hi_common.h"
@@ -37,11 +46,14 @@
 #include "hi_comm_vpss.h"
 #include "hi_comm_vo.h"
 #include "hi_comm_hdmi.h"
+#include "hi_comm_aio.h"
 #include "mpi_sys.h"
 #include "mpi_vb.h"
 #include "mpi_vdec.h"
 #include "mpi_vpss.h"
 #include "mpi_vo.h"
+#include "mpi_ai.h"
+#include "mpi_ao.h"
 
 #include "aspect.h"
 #include "hal.h"
@@ -51,6 +63,8 @@
 #include "hal_audio.h"
 #include "overscan.h"
 #include "hi_display.h"
+#include "hi_pic.h"
+#include "hi_tlv320aic31.h"
 #include "hi_video_pipe.h"
 #include "venc_reader.h"
 
@@ -62,12 +76,16 @@
 #define UI_HEADER_H     40
 #define UI_STRIP_H      80
 
-static const hal_caps_t g_caps = {
+/* Not const: audio_in is set by hal_init, when the board has the codec
+ * (hi_tlv_present). */
+static hal_caps_t g_caps = {
     .name = "hi3520dv200", .display = 1, .decoder = 1,
     .dec_max_w = DEC_MAX_W, .dec_max_h = DEC_MAX_H,
     .max_channels = MAX_CH, .capture = VENC_READER_CHANNELS,
     .zoom = 1,                                  /* the VPSS crop and the VO rectangle */
     .margins = 1, .picture = 1,                 /* the output's inner rectangle, VO's device CSC */
+    .audio_out = 1,                             /* AO HDMI_AO_DEV into the HDMI transmitter */
+    .audio_in = 0,                              /* AI device 0 through a TLV320AIC31, where there is one */
 };
 
 const hal_caps_t *hal_caps(void) { return &g_caps; }
@@ -85,6 +103,27 @@ static struct {
     vg_rect_t  zoom;                            /* hal_display_set_zoom's; w == 0: none */
 } g_ch[MAX_CH];
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
+/* The VO channels' lifetime against the borrowers of their pictures (the
+ * zero channel, snapshots: HI_MPI_VO_GetChnFrame to ReleaseChnFrame):
+ * whatever disables, moves or unbinds a VO channel, or stops the device,
+ * takes g_grab_lock before g_lock (vo_lock), so it waits for a borrow in
+ * flight, and a borrower holds g_grab_lock until the picture is back,
+ * taking g_lock only for a moment inside it. Borrows do not wait for a
+ * picture (no timeout), so the wait is one grab's copy at most; g_lock is
+ * never held across one. */
+static pthread_mutex_t g_grab_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void vo_lock(void)
+{
+    pthread_mutex_lock(&g_grab_lock);
+    pthread_mutex_lock(&g_lock);
+}
+
+static void vo_unlock(void)
+{
+    pthread_mutex_unlock(&g_lock);
+    pthread_mutex_unlock(&g_grab_lock);
+}
 /* The analog pipeline was started. It and the decoders use the same VPSS
  * groups and VO channels 0-3, so a board runs one or the other: while it
  * is up the decoders are refused and the tiles stay where it put them;
@@ -141,7 +180,7 @@ static int output_up(int mode)
     for (int ch = 0; ch < MAX_CH; ++ch)
         if (g_ch[ch].scr.w) tile_place(ch);
     picture_apply();
-    hi_display_hdmi_start(k_modes[mode].fmt, 0);
+    hi_display_hdmi_start(k_modes[mode].fmt, 1);
     hi_ui_place(m->w, m->h, g_inner.x, g_inner.y, (unsigned)g_inner.w, (unsigned)g_inner.h);
     return 0;
 }
@@ -162,6 +201,7 @@ int hal_init(unsigned w, unsigned h, const vg_mode_t *out)
         },
     };
     if (hi_display_sys_start(&vb) < 0) return -1;
+    g_caps.audio_in = hi_tlv_present();
     g_sw = w;
     g_sh = h;
     vg_mode_t screen = { w, h, 60 }, want = out ? *out : screen;
@@ -325,43 +365,43 @@ static void tile_place(int ch)
 int hal_display_set_tile(int ch, const vg_rect_t *r)
 {
     if (ch < 0 || ch >= MAX_CH || r->w <= 0 || r->h <= 0) return -1;
-    pthread_mutex_lock(&g_lock);
+    vo_lock();
     g_ch[ch].scr = *r;
     tile_place(ch);
     int rc = g_ch[ch].vo_up ? 0 : -1;
-    pthread_mutex_unlock(&g_lock);
+    vo_unlock();
     return rc;
 }
 
 void hal_display_clear_tile(int ch)
 {
     if (ch < 0 || ch >= MAX_CH) return;
-    pthread_mutex_lock(&g_lock);
+    vo_lock();
     g_ch[ch].scr = (vg_rect_t){ 0, 0, 0, 0 };
     if (g_ch[ch].vo_up && !g_vi_up) HI_MPI_VO_DisableChn(HI_DISPLAY_VO_LAYER, ch);
     g_ch[ch].vo_up = 0;
     tiles_settle();
-    pthread_mutex_unlock(&g_lock);
+    vo_unlock();
 }
 
 void hal_display_set_aspect(int ch, unsigned w, unsigned h, vg_aspect_t how)
 {
     if (ch < 0 || ch >= MAX_CH) return;
-    pthread_mutex_lock(&g_lock);
+    vo_lock();
     g_ch[ch].asp_set = 1;
     g_ch[ch].asp = w && h ? (vg_ratio_t){ w, h } : (vg_ratio_t){ 0, 0 };
     g_ch[ch].how = how;
     if (g_ch[ch].scr.w) tile_place(ch);
-    pthread_mutex_unlock(&g_lock);
+    vo_unlock();
 }
 
 void hal_display_set_zoom(int ch, const vg_rect_t *z)
 {
     if (ch < 0 || ch >= MAX_CH) return;
-    pthread_mutex_lock(&g_lock);
+    vo_lock();
     g_ch[ch].zoom = aspect_zoomed(z) ? *z : (vg_rect_t){ 0, 0, 0, 0 };
     if (g_ch[ch].scr.w) tile_place(ch);
-    pthread_mutex_unlock(&g_lock);
+    vo_unlock();
 }
 
 /* ---- decoder --------------------------------------------------------------- */
@@ -390,9 +430,9 @@ static void dec_teardown(int ch)
 void hal_dec_close(int ch)
 {
     if (ch < 0 || ch >= MAX_CH) return;
-    pthread_mutex_lock(&g_lock);
+    vo_lock();
     dec_teardown(ch);
-    pthread_mutex_unlock(&g_lock);
+    vo_unlock();
 }
 
 /* The decoders draw from the common pools: no heap of their own to count. */
@@ -409,9 +449,9 @@ int hal_dec_open(int ch, vg_codec_t codec, const vg_stream_info_t *si)
     if (ch < 0 || ch >= MAX_CH || codec != VG_CODEC_H264) return -1;     /* no H.265 decoder on this SoC */
     if (si->width > DEC_MAX_W || si->height > DEC_MAX_H) return -1;
     HI_S32 rc;
-    pthread_mutex_lock(&g_lock);
+    vo_lock();
     if (g_vi_up) {
-        pthread_mutex_unlock(&g_lock);
+        vo_unlock();
         return -1;
     }
     dec_teardown(ch);
@@ -466,12 +506,12 @@ int hal_dec_open(int ch, vg_codec_t codec, const vg_stream_info_t *si)
         fprintf(stderr, "hi3520dv200: VDEC %d start 0x%x\n", ch, rc);
         goto fail;
     }
-    pthread_mutex_unlock(&g_lock);
+    vo_unlock();
     fprintf(stderr, "hi3520dv200: decoder %d: H.264 %ux%u, %u refs\n", ch, si->width, si->height, a.stVdecVideoAttr.u32RefFrameNum);
     return 0;
 fail:
     dec_teardown(ch);
-    pthread_mutex_unlock(&g_lock);
+    vo_unlock();
     return -1;
 }
 
@@ -495,12 +535,12 @@ void hal_dec_reset(int ch)
 int hal_cap_start(int in, int ch, hal_cap_cb cb, void *user)
 {
     (void)ch;
-    pthread_mutex_lock(&g_lock);
+    vo_lock();
     if (!g_vi_up) {
         for (int i = 0; i < MAX_CH; ++i)
             if (g_ch[i].codec != VG_CODEC_NONE) {
                 fprintf(stderr, "hi3520dv200: capture:%d refused: network cameras are decoded here\n", in);
-                pthread_mutex_unlock(&g_lock);
+                vo_unlock();
                 return -1;
             }
         for (int i = 0; i < MAX_CH; ++i) {       /* the analog pipeline lays out VO channels 0-3 itself */
@@ -519,12 +559,12 @@ int hal_cap_start(int in, int ch, hal_cap_cb cb, void *user)
         if (hi_video_pipe_start((int)g_sw, (int)g_sh, UI_HEADER_H, UI_STRIP_H) < 0) {
             fprintf(stderr, "hi3520dv200: video pipeline failed\n");
             hi_video_pipe_stop();               /* what it got as far as */
-            pthread_mutex_unlock(&g_lock);
+            vo_unlock();
             return -1;
         }
         g_vi_up = 1;
     }
-    pthread_mutex_unlock(&g_lock);
+    vo_unlock();
     return venc_reader_start(in, cb, user);
 }
 void hal_cap_stop(int in) { venc_reader_stop(in); }
@@ -565,9 +605,9 @@ int hal_display_set_mode(const vg_mode_t *m)
 {
     int mode = mode_index(m);
     if (mode < 0 || !g_sw || g_vi_up) return -1;    /* the analog tiles are laid out for 720p */
-    pthread_mutex_lock(&g_lock);
+    vo_lock();
     if (mode == g_mode) {
-        pthread_mutex_unlock(&g_lock);
+        vo_unlock();
         return 0;
     }
     int old = g_mode, rc;
@@ -581,31 +621,163 @@ int hal_display_set_mode(const vg_mode_t *m)
         g_mode = -1;
     }
     int now = g_mode;
-    pthread_mutex_unlock(&g_lock);
+    vo_unlock();
     if (now >= 0)
         fprintf(stderr, "hi3520dv200: display %ux%u@%u%s\n", k_modes[now].m.w, k_modes[now].m.h,
                 k_modes[now].m.hz, rc < 0 ? " (the new mode failed)" : "");
     return rc;
 }
 
-/* No picture to read back: the zero channel shows the UI over black. */
+/* Pictures change shape at once here. */
+int  hal_display_settling(int ch) { (void)ch; return 0; }
+
+/* ---- the zero channel: the video layer read back -------------------------------- */
+
+/*
+ * Each tile is read from its VO channel (HI_MPI_VO_GetChnFrame: the
+ * picture VO shows there, which VPSS has scaled to the channel's
+ * rectangle and cropped for fill or a zoom) and drawn where that
+ * rectangle is on the screen. It is asked for only while the zero
+ * channel has a viewer; otherwise nothing is read, and nothing is set up
+ * for it either (hal_display_grab_keep is a no-op).
+ *
+ * VO's writeback (WBC), the whole video layer in one frame, is not used:
+ * on MPP V2.0.5.1 HI_MPI_VO_SetWbcAttr refuses any size above 720x576
+ * (HI_ERR_VO_ILLEGAL_PARAM for 1280x720 and 1920x1080), which would show a
+ * 1280x720 screen's tiles at half their resolution or less.
+ *
+ * The frames are SP420 with V before U (NV21), drawn by hi_pic.c, as on
+ * hi3536dv100.
+ */
+#define STILL_NAP_MS 20
+
+
 void hal_display_grab_keep(int on) { (void)on; }
-int  hal_display_grab(const hal_pic_t *pic) { (void)pic; return -1; }
-int  hal_display_still(int ch, hal_pic_t *pic, int timeout_ms) { (void)ch; (void)pic; (void)timeout_ms; return -1; }
+
+/* A frame VO lent, mapped for reading: SP420 only. HI_MPI_SYS_Mmap is the
+ * one mapping this SDK's libmpi exports (no cached one): uncached, so
+ * hi_pic reads each row once, whole. */
+typedef struct {
+    unsigned char *my, *mc;
+    HI_U32 ly, lc;
+    hi_sp420_t p;
+} vo_map_t;
+
+static int vo_map(const VIDEO_FRAME_S *v, vo_map_t *m)
+{
+    memset(m, 0, sizeof *m);
+    unsigned w = v->u32Width & ~1u, h = v->u32Height & ~1u;
+    if (v->enPixelFormat != PIXEL_FORMAT_YUV_SEMIPLANAR_420 || w < 2 || h < 2 || !v->u32PhyAddr[0] ||
+        !v->u32PhyAddr[1] || v->u32Stride[0] < w || v->u32Stride[1] < w) {
+        static int told;
+        if (!told++)
+            fprintf(stderr, "hi3520dv200: zero channel: VO gives format %d %ux%u, not SP420\n", v->enPixelFormat,
+                    v->u32Width, v->u32Height);
+        return -1;
+    }
+    m->ly = v->u32Stride[0] * h;
+    m->lc = v->u32Stride[1] * (h / 2);
+    m->my = HI_MPI_SYS_Mmap(v->u32PhyAddr[0], m->ly);
+    m->mc = m->my ? HI_MPI_SYS_Mmap(v->u32PhyAddr[1], m->lc) : NULL;
+    if (!m->mc) {
+        if (m->my) HI_MPI_SYS_Munmap(m->my, m->ly);
+        static int told;
+        if (!told++) fprintf(stderr, "hi3520dv200: zero channel: HI_MPI_SYS_Mmap failed\n");
+        return -1;
+    }
+    m->p = (hi_sp420_t){ m->my, m->mc, w, h, v->u32Stride[0], v->u32Stride[1] };
+    return 0;
+}
+
+static void vo_unmap(vo_map_t *m)
+{
+    HI_MPI_SYS_Munmap(m->my, m->ly);
+    HI_MPI_SYS_Munmap(m->mc, m->lc);
+}
+
+int hal_display_grab(const hal_pic_t *pic)
+{
+    /* The tiles' places: the VO channels' rectangles on the output (the
+     * picture's place in the tile), as the screen's pixels. */
+    vg_rect_t at[MAX_CH];
+    pthread_mutex_lock(&g_grab_lock);           /* first: the channels stay as read (vo_lock) */
+    pthread_mutex_lock(&g_lock);
+    int up = g_mode >= 0;
+    for (int ch = 0; ch < MAX_CH; ++ch)
+        at[ch] = g_ch[ch].vo_up ? hi_pic_screen_rect(&g_ch[ch].out, &g_inner, pic->w, pic->h)
+                                : (vg_rect_t){ 0, 0, 0, 0 };
+    pthread_mutex_unlock(&g_lock);
+    if (!up) {
+        pthread_mutex_unlock(&g_grab_lock);
+        return -1;
+    }
+    for (int ch = 0; ch < MAX_CH; ++ch) {
+        VIDEO_FRAME_INFO_S fi;
+        memset(&fi, 0, sizeof fi);
+        /* A channel with no picture yet (or none: no decoder) has no frame. */
+        if (!at[ch].w || HI_MPI_VO_GetChnFrame(HI_DISPLAY_VO_LAYER, ch, &fi) != HI_SUCCESS) continue;
+        vo_map_t m;
+        if (vo_map(&fi.stVFrame, &m) == 0) {
+            unsigned char *row = malloc(m.p.ys > m.p.cs ? m.p.ys : m.p.cs);
+                    if (row) hi_pic_draw(pic, &at[ch], &m.p, row);
+            free(row);
+            vo_unmap(&m);
+        }
+        HI_MPI_VO_ReleaseChnFrame(HI_DISPLAY_VO_LAYER, ch, &fi);
+    }
+    pthread_mutex_unlock(&g_grab_lock);
+    return 0;
+}
+
+/* A snapshot's picture: what VO shows in the channel's tile now, at the
+ * tile's size (VPSS scales to it), whole. */
+int hal_display_still(int ch, hal_pic_t *pic, int timeout_ms)
+{
+    if (ch < 0 || ch >= MAX_CH) return -1;
+    struct timespec t0, t;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    for (;;) {
+        pthread_mutex_lock(&g_grab_lock);       /* first: the channel stays as read (vo_lock) */
+        pthread_mutex_lock(&g_lock);
+        int up = g_ch[ch].vo_up && g_ch[ch].codec != VG_CODEC_NONE;
+        pthread_mutex_unlock(&g_lock);
+        if (!up) {
+            pthread_mutex_unlock(&g_grab_lock);
+            return -1;
+        }
+        VIDEO_FRAME_INFO_S fi;
+        memset(&fi, 0, sizeof fi);
+        if (HI_MPI_VO_GetChnFrame(HI_DISPLAY_VO_LAYER, ch, &fi) == HI_SUCCESS) {
+            vo_map_t m;
+            int rc = -1;
+            if (vo_map(&fi.stVFrame, &m) == 0) {
+                rc = hi_pic_copy(&m.p, pic);
+                vo_unmap(&m);
+            }
+            HI_MPI_VO_ReleaseChnFrame(HI_DISPLAY_VO_LAYER, ch, &fi);
+            pthread_mutex_unlock(&g_grab_lock);
+            return rc;
+        }
+        pthread_mutex_unlock(&g_grab_lock);
+        clock_gettime(CLOCK_MONOTONIC, &t);
+        if ((t.tv_sec - t0.tv_sec) * 1000 + (t.tv_nsec - t0.tv_nsec) / 1000000 >= timeout_ms) return -1;
+        nanosleep(&(struct timespec){ 0, STILL_NAP_MS * 1000000L }, NULL);
+    }
+}
 
 /* ---- the output's adjustments: margins, picture ---------------------------------------- */
 
 int hal_display_set_margins(const vg_margins_t *m)
 {
-    pthread_mutex_lock(&g_lock);
+    vo_lock();
     if (m->top == g_margins.top && m->bottom == g_margins.bottom && m->left == g_margins.left &&
         m->right == g_margins.right) {
-        pthread_mutex_unlock(&g_lock);
+        vo_unlock();
         return 0;
     }
     g_margins = *m;
     if (g_mode < 0) {
-        pthread_mutex_unlock(&g_lock);
+        vo_unlock();
         return 0;
     }
     g_inner = overscan_inner(k_modes[g_mode].m.w, k_modes[g_mode].m.h, &g_margins, 2);
@@ -613,7 +785,7 @@ int hal_display_set_margins(const vg_margins_t *m)
         if (g_ch[ch].scr.w) tile_place(ch);
     vg_rect_t in = g_inner;
     const vg_mode_t *om = &k_modes[g_mode].m;
-    pthread_mutex_unlock(&g_lock);
+    vo_unlock();
     int rc = hi_ui_place(om->w, om->h, in.x, in.y, (unsigned)in.w, (unsigned)in.h);
     fprintf(stderr, "hi3520dv200: margins %u/%u/%u/%u %%: the screen at %d,%d %dx%d%s\n", m->top, m->bottom,
             m->left, m->right, in.x, in.y, in.w, in.h, rc < 0 ? " (the UI layer did not follow)" : "");
@@ -669,14 +841,294 @@ int hal_display_set_picture(const vg_picture_t *p)
     return rc;
 }
 
-/* No HDMI sound here yet (hal_caps: 0): the cameras' sound is received,
- * recorded and served, not played. */
-int  hal_audio_set_volume(unsigned volume, int mute) { (void)volume; (void)mute; return -1; }
-int  hal_audio_open(unsigned rate, unsigned channels) { (void)rate; (void)channels; return -1; }
-int  hal_audio_write(const int16_t *pcm, unsigned frames) { (void)pcm; (void)frames; return -1; }
-void hal_audio_close(void) {}
-int  hal_audio_in_open(unsigned rate) { (void)rate; return -1; }
-int  hal_audio_in_read(int16_t *pcm, unsigned frames, int timeout_ms) { (void)pcm; (void)frames; (void)timeout_ms; return -1; }
-void hal_audio_in_close(void) {}
+/*
+ * HDMI sound: AO device HDMI_AO_DEV, the one the chip wires to the HDMI
+ * transmitter's I2S input (AO device 0 is SIO 0, the board's codec; the
+ * firmware's load script clocks AOP1 for this one), at 48 kHz, 16-bit
+ * stereo, the transmitter's attributes saying the same
+ * (hi_display_hdmi_start with audio). AO takes stereo as two buffers, one
+ * per channel, a frame of AO_PT_PER_FRM samples at a time: the core's
+ * interleaved PCM is split and gathered here.
+ *
+ * The volume is HI_MPI_AO_SetVolume, which this SDK's AO takes in whole dB
+ * from -81 to +6 (AO_DRV_SetVolume's check; -82 and +7 are refused):
+ * 1..100 as (v - 100) / 2 dB, as on hi3536dv100 and SigmaStar (100: 0 dB,
+ * never above, camera sound would clip). This AO has no mute call: muted,
+ * or at 0, the frames go out as silence, the device kept running so that
+ * the TV does not resynchronise.
+ *
+ * HI_MPI_AO_SendFrame has no timeout here, only blocking or not: a full
+ * buffer is tried again every AO_NAP_MS for up to a second, so that an AO
+ * that stopped taking frames cannot hold the audio thread for ever.
+ */
+#define HDMI_AO_DEV     1
+#define AO_PT_PER_FRM   1024                        /* samples a frame: 21 ms */
+#define AO_FRM_NUM      8                           /* frames in AO's buffer: 170 ms */
+#define AO_NAP_MS       10
+#define AO_TRIES        100
+#define AO_DB_MIN       (-81)
+
+static struct {
+    pthread_mutex_t lock;
+    unsigned volume;
+    int      mute, up, told;
+    int16_t  l[AO_PT_PER_FRM], r[AO_PT_PER_FRM];    /* the frame being gathered */
+    unsigned fill;
+} g_audio = { PTHREAD_MUTEX_INITIALIZER, 80, 0, 0, 0, { 0 }, { 0 }, 0 };
+
+/* Under g_audio.lock. */
+static int ao_silent(void) { return g_audio.mute || !g_audio.volume; }
+static int ao_db(void) { return ao_silent() ? AO_DB_MIN : ((int)g_audio.volume - 100) / 2; }
+
+/* Under g_audio.lock, with the device up. */
+static void ao_volume(void)
+{
+    HI_S32 r = HI_MPI_AO_SetVolume(HDMI_AO_DEV, 0, ao_db());
+    if (r != HI_SUCCESS) fprintf(stderr, "hi3520dv200: AO_SetVolume %d dB: 0x%x\n", ao_db(), r);
+}
+
+int hal_audio_set_volume(unsigned volume, int mute)
+{
+    pthread_mutex_lock(&g_audio.lock);
+    g_audio.volume = volume > 100 ? 100 : volume;
+    g_audio.mute = mute;
+    if (g_audio.up) ao_volume();
+    pthread_mutex_unlock(&g_audio.lock);
+    return 0;
+}
+
+int hal_audio_open(unsigned rate, unsigned channels)
+{
+    if (rate != 48000 || channels != 2) return -1;
+    pthread_mutex_lock(&g_audio.lock);
+    if (g_audio.up) {
+        pthread_mutex_unlock(&g_audio.lock);
+        return 0;
+    }
+    AIO_ATTR_S a;
+    memset(&a, 0, sizeof a);
+    a.enSamplerate = AUDIO_SAMPLE_RATE_48000;
+    a.enBitwidth = AUDIO_BIT_WIDTH_16;
+    a.enWorkmode = AIO_MODE_I2S_MASTER;
+    a.enSoundmode = AUDIO_SOUND_MODE_STEREO;
+    a.u32FrmNum = AO_FRM_NUM;
+    a.u32PtNumPerFrm = AO_PT_PER_FRM;
+    a.u32ChnCnt = 2;
+    a.u32ClkSel = 0;
+    HI_S32 r = HI_MPI_AO_SetPubAttr(HDMI_AO_DEV, &a);
+    if (r == HI_SUCCESS) r = HI_MPI_AO_Enable(HDMI_AO_DEV);
+    if (r == HI_SUCCESS && (r = HI_MPI_AO_EnableChn(HDMI_AO_DEV, 0)) != HI_SUCCESS) HI_MPI_AO_Disable(HDMI_AO_DEV);
+    if (r != HI_SUCCESS) {
+        if (!g_audio.told) fprintf(stderr, "hi3520dv200: no HDMI sound: AO device %d: 0x%x\n", HDMI_AO_DEV, r);
+        g_audio.told = 1;
+        pthread_mutex_unlock(&g_audio.lock);
+        return -1;
+    }
+    g_audio.told = 0;
+    g_audio.up = 1;
+    g_audio.fill = 0;
+    ao_volume();
+    fprintf(stderr, "hi3520dv200: HDMI sound on AO device %d, 48000 Hz stereo, %d dB%s\n", HDMI_AO_DEV, ao_db(),
+            g_audio.mute ? ", muted" : "");
+    pthread_mutex_unlock(&g_audio.lock);
+    return 0;
+}
+
+/* The gathered frame to AO: 0, or -1 when AO took none for a second. From
+ * the audio thread, which also closes: no lock needed for the buffers. */
+static int ao_send(void)
+{
+    /* the setting as hal_audio_set_volume left it (any thread), read once
+     * a frame; not held through the sends */
+    pthread_mutex_lock(&g_audio.lock);
+    int silent = ao_silent();
+    pthread_mutex_unlock(&g_audio.lock);
+    if (silent) {
+        memset(g_audio.l, 0, sizeof g_audio.l);
+        memset(g_audio.r, 0, sizeof g_audio.r);
+    }
+    AUDIO_FRAME_S f;
+    memset(&f, 0, sizeof f);
+    f.enBitwidth = AUDIO_BIT_WIDTH_16;
+    f.enSoundmode = AUDIO_SOUND_MODE_STEREO;
+    f.pVirAddr[0] = g_audio.l;
+    f.pVirAddr[1] = g_audio.r;
+    f.u32Len = AO_PT_PER_FRM * 2;                   /* bytes, each channel */
+    int rc = -1;
+    for (int tries = 0; tries < AO_TRIES && rc < 0; ++tries) {
+        if (HI_MPI_AO_SendFrame(HDMI_AO_DEV, 0, &f, HI_FALSE) == HI_SUCCESS) rc = 0;
+        else nanosleep(&(struct timespec){ 0, AO_NAP_MS * 1000000L }, NULL);   /* full: it plays on */
+    }
+    if (rc < 0) fprintf(stderr, "hi3520dv200: AO_SendFrame: no room for a second, the output given up\n");
+    g_audio.fill = 0;                               /* sent or dropped: the next frame starts empty */
+    return rc;
+}
+
+int hal_audio_write(const int16_t *pcm, unsigned frames)
+{
+    if (!g_audio.up) return -1;
+    for (unsigned i = 0; i < frames; ++i) {
+        g_audio.l[g_audio.fill] = pcm[2 * i];
+        g_audio.r[g_audio.fill] = pcm[2 * i + 1];
+        if (++g_audio.fill == AO_PT_PER_FRM && ao_send() < 0) return -1;
+    }
+    return (int)frames;
+}
+
+void hal_audio_close(void)
+{
+    pthread_mutex_lock(&g_audio.lock);
+    if (g_audio.up) {
+        HI_MPI_AO_DisableChn(HDMI_AO_DEV, 0);
+        HI_MPI_AO_Disable(HDMI_AO_DEV);
+        g_audio.up = 0;
+    }
+    g_audio.fill = 0;
+    pthread_mutex_unlock(&g_audio.lock);
+}
+
+/*
+ * The board's audio input, for talking to a camera from the recorder.
+ * The Hi3520DV200 has one AI device (AI_DEV_MAX_NUM 1), SIO 0's I2S
+ * receiver, and no audio codec of its own: an input needs one on the
+ * board. The one its SDK has a driver for is TI's TLV320AIC31
+ * (tlv_320aic31.ko, hi_tlv320aic31.c), whose device is there only where
+ * the chip answers, so it decides hal_caps()->audio_in, as on
+ * hi3536dv100. AI is the I2S master (the codec its slave, as the SDK's
+ * driver sets it up), mono 16-bit, 20 ms frames, AI channel 0: the left
+ * slot, where the driver's reset routes IN1L and IN2L.
+ *
+ * A DVR board's NVP6114 also puts its inputs' sound on SIO 0 (as the I2S
+ * master, a channel a slot); that is the analog path's, not read here.
+ *
+ * HI_MPI_AI_GetFrame blocks or not, with no timeout, on this SDK: the
+ * wait is a select on the channel's fd (HI_MPI_AI_GetFd).
+ */
+#define AI_DEV          0
+#define AI_FRM_NUM      8
+
+static struct {
+    pthread_mutex_t lock;
+    int      up, fd;
+    unsigned rate;
+    int16_t  left[2048];                            /* a frame's samples not yet read */
+    unsigned left_n, left_off;
+    int      told;
+} g_ai = { PTHREAD_MUTEX_INITIALIZER, 0, -1, 0, { 0 }, 0, 0, 0 };
+
+/* AI device 0 and its channel 0 off. Locked. */
+static void ai_stop(void)
+{
+    HI_MPI_AI_DisableChn(AI_DEV, 0);
+    HI_MPI_AI_Disable(AI_DEV);
+}
+
+int hal_audio_in_open(unsigned rate)
+{
+    if (!g_caps.audio_in || (rate != 8000 && rate != 16000 && rate != 48000)) return -1;
+    pthread_mutex_lock(&g_ai.lock);
+    if (g_ai.up) {
+        int ok = g_ai.rate == rate;
+        pthread_mutex_unlock(&g_ai.lock);
+        return ok ? 0 : -1;
+    }
+    HI_S32 r = HI_FAILURE;
+    int fd = -1;
+    if (hi_tlv_setup(rate, "hi3520dv200") == 0) {
+        AIO_ATTR_S a;
+        memset(&a, 0, sizeof a);
+        a.enSamplerate = (AUDIO_SAMPLE_RATE_E)rate;
+        a.enBitwidth = AUDIO_BIT_WIDTH_16;
+        a.enWorkmode = AIO_MODE_I2S_MASTER;
+        a.enSoundmode = AUDIO_SOUND_MODE_MONO;
+        a.u32FrmNum = AI_FRM_NUM;
+        a.u32PtNumPerFrm = rate / 50;
+        a.u32ChnCnt = 2;                            /* I2S's two slots, each a mono channel: 0 the left */
+        a.u32ClkSel = 0;
+        r = HI_MPI_AI_SetPubAttr(AI_DEV, &a);
+        /* Left enabled (a vigild that did not close it): off, and again. */
+        if (r != HI_SUCCESS) {
+            ai_stop();
+            r = HI_MPI_AI_SetPubAttr(AI_DEV, &a);
+        }
+        if (r == HI_SUCCESS) r = HI_MPI_AI_Enable(AI_DEV);
+        if (r == HI_SUCCESS && (r = HI_MPI_AI_EnableChn(AI_DEV, 0)) != HI_SUCCESS) HI_MPI_AI_Disable(AI_DEV);
+        /* AI keeps no frames for a reader until it is told how many:
+         * without a user frame depth every HI_MPI_AI_GetFrame fails ("the
+         * user frame depth is 0, please set it first", /dev/logmpp) and
+         * the input gives no sound. */
+        if (r == HI_SUCCESS) {
+            AI_CHN_PARAM_S cp;
+            memset(&cp, 0, sizeof cp);
+            HI_MPI_AI_GetChnParam(AI_DEV, 0, &cp);
+            cp.u32UsrFrmDepth = AI_FRM_NUM;
+            if ((r = HI_MPI_AI_SetChnParam(AI_DEV, 0, &cp)) != HI_SUCCESS) ai_stop();
+        }
+        if (r == HI_SUCCESS && (fd = HI_MPI_AI_GetFd(AI_DEV, 0)) < 0) {
+            r = fd;
+            ai_stop();
+        }
+        if (r != HI_SUCCESS && !g_ai.told) fprintf(stderr, "hi3520dv200: AI device %d at %u Hz: 0x%x\n", AI_DEV, rate, r);
+    }
+    if (r != HI_SUCCESS) {
+        if (!g_ai.told) fprintf(stderr, "hi3520dv200: no audio input (the codec or AI would not start)\n");
+        g_ai.told = 1;
+        pthread_mutex_unlock(&g_ai.lock);
+        return -1;
+    }
+    g_ai.told = 0;
+    g_ai.up = 1;
+    g_ai.fd = fd;
+    g_ai.rate = rate;
+    g_ai.left_n = g_ai.left_off = 0;
+    fprintf(stderr, "hi3520dv200: audio input on AI device %d (TLV320AIC31), %u Hz mono\n", AI_DEV, rate);
+    pthread_mutex_unlock(&g_ai.lock);
+    return 0;
+}
+
+int hal_audio_in_read(int16_t *pcm, unsigned frames, int timeout_ms)
+{
+    /* One reader, which also closes: up stays while it reads. */
+    if (!g_ai.up) return -1;
+    if (!g_ai.left_n) {
+        fd_set rd;
+        FD_ZERO(&rd);
+        FD_SET(g_ai.fd, &rd);
+        struct timeval tv = { timeout_ms / 1000, (timeout_ms % 1000) * 1000 };
+        int n = select(g_ai.fd + 1, &rd, NULL, NULL, &tv);
+        if (n < 0 && errno != EINTR) return -1;
+        if (n <= 0) return 0;                       /* nothing in time */
+        AUDIO_FRAME_S f;
+        AEC_FRAME_S aec;
+        memset(&f, 0, sizeof f);
+        memset(&aec, 0, sizeof aec);
+        if (HI_MPI_AI_GetFrame(AI_DEV, 0, &f, &aec, HI_FALSE) != HI_SUCCESS) return 0;
+        unsigned k = f.u32Len / 2;
+        if (k > sizeof g_ai.left / sizeof g_ai.left[0]) k = sizeof g_ai.left / sizeof g_ai.left[0];
+        if (f.pVirAddr[0]) memcpy(g_ai.left, f.pVirAddr[0], k * 2);
+        else k = 0;
+        HI_MPI_AI_ReleaseFrame(AI_DEV, 0, &f, &aec);
+        g_ai.left_n = k;
+        g_ai.left_off = 0;
+        if (!k) return 0;
+    }
+    unsigned k = frames < g_ai.left_n ? frames : g_ai.left_n;
+    memcpy(pcm, g_ai.left + g_ai.left_off, k * 2);
+    g_ai.left_off += k;
+    g_ai.left_n -= k;
+    return (int)k;
+}
+
+void hal_audio_in_close(void)
+{
+    pthread_mutex_lock(&g_ai.lock);
+    if (g_ai.up) {
+        ai_stop();
+        fprintf(stderr, "hi3520dv200: audio input closed\n");
+        g_ai.up = 0;
+        g_ai.fd = -1;
+    }
+    pthread_mutex_unlock(&g_ai.lock);
+}
 /* No buzzer known on these boards (alarm_actions.buzzer_gpio names one). */
 int hal_buzzer(int on) { (void)on; return -1; }
