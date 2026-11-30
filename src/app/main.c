@@ -41,6 +41,7 @@
 #include <unistd.h>
 
 #include "ai_img.h"
+#include "samples_relay.h"
 #include "alarm.h"
 #include "api.h"
 #include "audio_out.h"
@@ -863,6 +864,9 @@ int main(int argc, char **argv)
     if (cam_events_start() < 0) vg_log("camera events: cannot start the ticker; a pulse's stop comes late");
     if (alarm_feed_start() < 0) vg_log("logs: no room to subscribe to the camera events; not in the alarm log");
     if (ai_img_start() < 0) vg_log("event images: cannot start the writer; no AI pictures kept");
+    /* The detections worth learning from, sent to the OpenIPC Club when
+     * samples.enabled (docs/samples.md): read from that share. */
+    samples_relay_start();
     if (channels_start(&cc, caps->display ? tiles : NULL) == 0) {
         config_mark_applied(g_applied_gen);
         /* Backups read the recording store, and wait while its writer is busy. */
@@ -917,6 +921,7 @@ int main(int argc, char **argv)
         mgmt_stop();
         channels_stop();
     }
+    samples_relay_stop();
     ai_img_stop();                      /* the pictures queued written out */
     rec_store_shutdown();               /* the open chunks closed, the index saved */
     alarm_feed_stop();

@@ -31,6 +31,7 @@
 
 #include "ai_events.h"
 #include "ai_img.h"
+#include "samples_relay.h"
 #include "api_int.h"
 #include "cJSON.h"
 #include "civetweb.h"
@@ -474,6 +475,13 @@ int api_ai_request(struct mg_connection *conn, const char *uri, const char *meth
         if (get) return det_get(conn, ch);
         if (!strcmp(method, "PUT")) return det_put(conn, ch);
         return method_not_allowed(conn, "GET, HEAD, PUT");
+    }
+    if (!strcmp(uri, "/api/v1/samples")) {
+        if (!get) return method_not_allowed(conn, "GET, HEAD");
+        char *t = samples_relay_status_json();
+        cJSON *o = t ? cJSON_Parse(t) : NULL;
+        free(t);
+        return o ? send_json(conn, 200, o) : send_error(conn, 500, "out of memory", NULL);
     }
     if (!strcmp(uri, "/api/v1/ai/events")) return get ? h_events(conn) : method_not_allowed(conn, "GET, HEAD");
     if (!strcmp(uri, "/api/v1/ai/stats")) return get ? h_stats(conn) : method_not_allowed(conn, "GET, HEAD");

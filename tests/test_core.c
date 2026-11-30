@@ -43,6 +43,7 @@
 #include "overscan.h"
 #include "picture.h"
 #include "plate.h"
+#include "samples.h"
 #include "plate_majestic.h"
 #include "plate_onvif.h"
 #include "qos.h"
@@ -1973,6 +1974,73 @@ static char *fake_realpath(const char *path, char *out)
 {
     snprintf(out, 256, "%s", g_fake_link && !strcmp(path, g_fake_link) ? g_fake_target : path);
     return out;
+}
+
+/* Samples to train the models on (samples.h): which detections are worth
+ * sending, and sample.json in the Club's format. */
+static void test_samples(void)
+{
+    ai_img_rec_t r;
+    memset(&r, 0, sizeof r);
+    r.id = 20261130000003ull;
+    r.time_ms = 1796000000000LL;
+    r.cam = 2;
+    r.kind = AI_KIND_PLATE;
+    r.pics = AI_PIC_FULL | AI_PIC_TARGET;
+    r.full_w = 640, r.full_h = 360;
+    r.box = (ai_box_t){ 270, 255, 100, 30 };
+    r.conf = 95;
+    r.color = -1;
+    snprintf(r.plate, sizeof r.plate, "A123BC");
+    snprintf(r.detect, sizeof r.detect, "CarPlate");
+    CHECK(!strcmp(sample_why(&r, 0), ""), "samples: a sure plate is not worth sending");
+    CHECK(!strcmp(sample_why(&r, 1), "random"), "samples: unless it is the hour's random one");
+    r.unconfirmed = 1;
+    CHECK(!strcmp(sample_why(&r, 0), "uncertain"), "samples: a plate the camera only guessed is");
+    r.unconfirmed = 0;
+    r.conf = 40;
+    CHECK(!strcmp(sample_why(&r, 0), "uncertain"), "samples: and one it was unsure of");
+    r.pics = 0;
+    CHECK(!strcmp(sample_why(&r, 1), ""), "samples: nothing to show, nothing to send");
+    r.pics = AI_PIC_FULL | AI_PIC_TARGET;
+
+    char *js = sample_json(&r, "uncertain", 1, 1, "");
+    cJSON *d = js ? cJSON_Parse(js) : NULL;
+    free(js);
+    const cJSON *st = cJSON_GetObjectItem(d, "stages");
+    const cJSON *s0 = cJSON_GetArrayItem(st, 0), *s1 = cJSON_GetArrayItem(st, 1);
+    const cJSON *m0 = cJSON_GetObjectItem(s0, "model");
+    CHECK(d && cJSON_GetArraySize(st) == 2 && !strcmp(cJSON_GetObjectItem(s0, "output")->valuestring, "boxes") &&
+              !strcmp(cJSON_GetObjectItem(s1, "output")->valuestring, "text") &&
+              !strcmp(cJSON_GetObjectItem(m0, "name")->valuestring, "onboard-plate-box") &&
+              strlen(cJSON_GetObjectItem(cJSON_GetObjectItem(m0, "files"), "detector")->valuestring) == 64,
+          "samples: a plate is a box and the camera's text on its crop, the detector named");
+    const cJSON *t = cJSON_GetArrayItem(cJSON_GetObjectItem(s1, "result"), 0);
+    CHECK(!strcmp(cJSON_GetObjectItem(cJSON_GetObjectItem(s1, "input"), "file")->valuestring, "regions/1.jpg") &&
+              !strcmp(cJSON_GetObjectItem(cJSON_GetObjectItem(d, "frame"), "file")->valuestring, "frame.jpg") &&
+              cJSON_GetObjectItem(cJSON_GetObjectItem(s1, "parent"), "item")->valueint == 0 &&
+              !strcmp(cJSON_GetObjectItem(t, "text")->valuestring, "A123BC") &&
+              fabs(cJSON_GetObjectItem(t, "conf")->valuedouble - 0.4) < 1e-9,
+          "samples: the crop is the text stage's input, on the box, with the camera's text and confidence");
+    CHECK(!cJSON_GetObjectItem(d, "labels"), "samples: no labels: nobody labels them here");
+    const char *tm = cJSON_GetObjectItem(d, "time")->valuestring;
+    CHECK(strlen(tm) == 25 && tm[22] == ':', "samples: the time in RFC 3339 (%s)", tm);
+    cJSON_Delete(d);
+
+    r.kind = AI_KIND_HUMAN;
+    r.plate[0] = 0;
+    r.conf = 55;
+    js = sample_json(&r, "uncertain", 1, 0, "");
+    d = js ? cJSON_Parse(js) : NULL;
+    free(js);
+    st = cJSON_GetObjectItem(d, "stages");
+    s0 = cJSON_GetArrayItem(st, 0);
+    CHECK(cJSON_GetArraySize(st) == 1 &&
+              !strcmp(cJSON_GetArrayItem(cJSON_GetObjectItem(s0, "labels"), 0)->valuestring, "person") &&
+              fabs(cJSON_GetObjectItem(cJSON_GetArrayItem(cJSON_GetObjectItem(s0, "result"), 0), "score")->valuedouble -
+                   0.55) < 1e-9 && !cJSON_GetObjectItem(cJSON_GetObjectItem(d, "frame"), "nofile"),
+          "samples: a person is one box with its score");
+    cJSON_Delete(d);
 }
 
 static void test_rec_place(void)
@@ -5888,6 +5956,7 @@ int main(int argc, char **argv)
     test_cam_events();
     test_plate_text();
     test_plate_dedup();
+    test_samples();
     test_plate_onvif();
     test_plate_majestic();
     test_events_plate();

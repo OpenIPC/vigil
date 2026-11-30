@@ -2171,6 +2171,7 @@ Permission `playback`. `503` with the reason while there is no share
 | `GET /api/v1/ai/images?from=&to=&camera=&type=&kind=&limit=` | `{"total", "images": [...]}`: the detections kept in the range (at most 400 days), oldest first; `camera` 1..16, `type` event kinds (`plate,human`), `kind` `plate`, `human`, `face` or `vehicle`; `limit` 1..5000 (500). |
 | `GET /api/v1/ai/images/<id>` | One: `{"id", "time" (Unix s, ms in the decimals), "camera", "kind", "type" (its event kind), "plate", "plate_color" (`blue`, `yellow`, `white`, `black`, `other`), "confidence" (0..100), "object" (the camera's id of it), "detect" (the camera's word for it: `VehicleDetection`), "box" ({"x", "y", "w", "h"}: the target in the frame, the frame's pixels), "pictures": {"full": {"bytes", "width", "height"}, "target": {...}}}`, each when known. `404` for none. |
 | `GET /api/v1/ai/images/<id>/image?kind=full\|target` | The picture, `image/jpeg`, as the camera sent it; no `kind`: the target, else the frame. `404` when that one was not kept. |
+| `GET /api/v1/samples` | `{"enabled", "enrolled", "state", "sent", "refused", "failed", "bytes"}`: the samples sent today to the OpenIPC Club ([samples.md](samples.md)). Needs the network permission, as `samples` does. |
 
 ```sh
 # today's plates with their pictures; one of them, the car and its plate

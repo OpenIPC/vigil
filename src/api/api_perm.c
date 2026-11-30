@@ -21,6 +21,8 @@ static const struct { const char *key; unsigned perm; } SECTIONS[] = {
     { "nas", PERM_STORAGE },
     { "ddns", PERM_NETWORK }, { "upnp", PERM_NETWORK }, { "smtp", PERM_NETWORK },
     { "alarm", PERM_NETWORK }, { "qos", PERM_NETWORK }, { "onvif_server", PERM_NETWORK },
+    /* What leaves the recorder for the OpenIPC Club, and its key. */
+    { "samples", PERM_NETWORK },
     { "netip_server", PERM_NETWORK }, { "network", PERM_NETWORK }, { "ip_aliases", PERM_NETWORK },
     { "time", PERM_SYSTEM }, { "ui", PERM_SYSTEM }, { "display", PERM_SYSTEM },
     /* What the alarms do: the buzzer's GPIO, mails, the alarm center. */
@@ -85,6 +87,8 @@ unsigned api_perm_needed(const char *method, const char *uri)
     used = 0;
     if (sscanf(uri, "/api/v1/channels/%d/detection%n", &ch, &used) == 1 && used && !uri[used]) return PERM_CAMERAS;
     if (at(uri, "/api/v1/ai")) return PERM_PLAYBACK;
+    /* What the recorder sends the OpenIPC Club: its samples settings'. */
+    if (at(uri, "/api/v1/samples")) return PERM_NETWORK;
     if (!strncmp(uri, "/api/v1/discovery", 17) || at(uri, "/api/v1/channels")) return PERM_CAMERAS;
     if (!strncmp(uri, "/api/v1/users", 13) || !strncmp(uri, "/api/v1/groups", 14)) return PERM_USERS;
     return PERM_SYSTEM;

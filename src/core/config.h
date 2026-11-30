@@ -169,6 +169,16 @@ typedef struct {
     char to[256];                   /* addresses, separated by commas */
 } config_smtp_t;
 
+/* Samples to train the cameras' models on, sent to the OpenIPC Club
+ * (samples.h, docs/samples.md). */
+typedef struct {
+    int  enabled;
+    char code[32];                  /* data-xxxx-xxxx from openipc.org/club, spent once */
+    char token[80];                 /* what enrolling gave: sealed */
+    char server[128];               /* "" the Club; a lab's server */
+    int  budget_mb;                 /* the most to send a day */
+} config_samples_t;
+
 typedef struct {
     int  enabled;
     char protocol[8];               /* "http" (JSON POST) */
@@ -346,6 +356,7 @@ typedef struct {
     config_ddns_t   ddns;
     config_upnp_t   upnp;
     config_smtp_t   smtp;
+    config_samples_t samples;
     config_alarm_t  alarm;
     int             n_alarm_rules;
     config_alarm_rule_t alarm_rule[ALARM_RULES_MAX];

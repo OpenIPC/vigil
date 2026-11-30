@@ -335,6 +335,28 @@ smtp:
   # To: Addresses, separated by commas.
   to: ""
 
+# Training samples
+samples:
+  # Help train the cameras' models: Sends the cameras' detections worth
+  # learning from -- plates the camera only guessed, detections it was unsure
+  # of, and one an hour at random -- to the OpenIPC Club as they are kept. The
+  # pictures are not blurred: they show the plates, cars and people the
+  # cameras saw; no one at OpenIPC reviews or labels them, its training
+  # machines label them with larger models, and they are never published;
+  # revoke the recorder and delete everything it sent from your club page at
+  # any time (docs/samples.md). Default false.
+  enabled: false
+  # Enrolment code: The data-xxxx-xxxx code from openipc.org/club. Used once:
+  # the recorder then sends with a key of its own.
+  code: ""
+  # Recorder key: What enrolling gave; shown as ***. Empty: not enrolled.
+  token: ""
+  # Server: Empty: the OpenIPC Club (https://openipc.org). Another only for a
+  # test.
+  server: ""
+  # Most to send a day (MB). 1..1000, default 50.
+  budget_mb: 50
+
 # Alarm center
 alarm:
   # Enabled: Send every event to an alarm center as it happens. Default false.

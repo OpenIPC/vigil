@@ -36,4 +36,12 @@ int ddns_update(const config_ddns_t *d, char *msg, size_t cap);
 /* POST `json` to `url` (http://host:port/path). 0 on a 2xx. */
 int http_post_json(const char *url, const char *json, char *msg, size_t cap);
 
+/* A POST to `url` -- form fields `fields` ("name=value", URL-encoded by
+ * curl) or, with `files`, multipart: each file "name=@path;filename=...;type=..."
+ * -- with "Authorization: Bearer <bearer>" when one is given (passed on
+ * curl's stdin, never its command line). The HTTP status into *code (0: no
+ * answer), the answer's body into `body`. 0 when an answer came, -1. */
+int http_post_parts(const char *url, const char *bearer, const char *const *fields, int nfields,
+                    const char *const *files, int nfiles, int *code, char *body, size_t cap);
+
 #endif /* SYS_CURL_H */
