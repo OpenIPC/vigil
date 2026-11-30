@@ -1841,10 +1841,11 @@ done
 A camera that moves (pan, tilt, zoom; its lens's focus and iris;
 presets, tours, a home position) is driven over its own protocol, per
 camera by `cameras[].ptz`: `auto` (the default) uses NETIP's
-`OPPTZControl` for a `netip://` camera and ONVIF's PTZ service (with
-Imaging for focus and iris) for the others when the camera has one;
-`netip` or `onvif` forces one (`netip` on an RTSP camera: NETIP on port
-34567 of its host); `off`, none. The camera is asked what it can do the
+`OPPTZControl` for a `netip://` camera, Dahua's `ptz.start` / `ptz.stop`
+for a `dahua://` one and ONVIF's PTZ service (with Imaging for focus and
+iris) for the others when the camera has one; `netip`, `onvif` or `dahua`
+forces one (`netip` on an RTSP camera: NETIP on port 34567 of its host;
+`dahua`: Dahua's protocol on 37777); `off`, none. The camera is asked what it can do the
 first time anyone looks (the screen's PTZ panel, a `GET` here). Commands
 go out from a thread of the channel's own, so a request only queues them
 and is answered at once. Both need the `ptz` permission. The camera's
@@ -1907,8 +1908,8 @@ curl -s -u root:PASSWORD -d '{"move": {"pan": -0.5}, "timeout": 2000}' $NVR/api/
 curl -s -u root:PASSWORD -d '{"preset": {"goto": 1}}' $NVR/api/v1/channels/1/ptz
 ```
 
-**Presets** are ids: a NETIP camera's are numbers (`"1"` .. `"255"`), an
-ONVIF camera's its own tokens (often `"1"`, `"Preset_1"`). XM cameras keep
+**Presets** are ids: a NETIP or Dahua camera's are numbers (`"1"` ..
+`"255"`), an ONVIF camera's its own tokens (often `"1"`, `"Preset_1"`). XM cameras keep
 no names and list nothing, so vigild keeps the list of what was stored
 through it, with the names, in `vigil.ptz.json` beside the configuration
 file (`/etc/vigil.ptz.json`), per camera (address, port and channel of an
@@ -1922,6 +1923,20 @@ connection of its own, logged in with the URL's user and password,
 -1` to stop; `ZoomTile`/`ZoomWide`, `FocusNear`/`FocusFar`,
 `IrisLarge`/`IrisSmall`, `SetPreset`/`GotoPreset`/`ClearPreset`,
 `StartTour`/`StopTour`. There is no home position or automatic focus.
+
+**Dahua** (`src/core/ptz_dahua.c`): JSON-RPC over Dahua's protocol on a
+connection of its own (TCP 37777), logged in with the URL's user and
+password: `ptz.factory.instance {"channel": N}` (on the devices that have
+it; the calls then carry the instance), `ptz.getCurrentProtocolCaps`
+(`Pan`, `Tile`, `Zoom`, `Focus`, `Iris`, `Preset`, `Tour`), the camera's
+presets with their names (`ptz.getPresets`), and `ptz.start` /
+`ptz.stop` `{"channel": N, "code": "Left", "arg1": 0, "arg2": 5, "arg3":
+0}`: `Up`, `Down`, `Left`, `Right`, `LeftUp`, `RightUp`, `LeftDown`,
+`RightDown` (speed 1..8 in `arg2`, a diagonal's in `arg1` too),
+`ZoomTele`/`ZoomWide`, `FocusNear`/`FocusFar`, `IrisLarge`/`IrisSmall`;
+`GotoPreset`/`SetPreset`/`ClearPreset` (`arg2` the number, 1..255),
+`StartTour`/`StopTour` (`arg1` the number; not confirmed on a camera). A
+preset renamed here is kept in `vigil.ptz.json` over the camera's name.
 
 **ONVIF**: the device service at `cameras[].onvif_url`, else the address
 discovery heard, else `http://<host>/onvif/device_service` on port 80 and

@@ -41,10 +41,11 @@ version: 1
 #     off reconnects the camera's main stream. One of: auto, on, off. Default
 #     auto.
 #   ptz: PTZ. How the camera is moved (pan, tilt, zoom, focus, presets). auto:
-#     NETIP's PTZ control for a netip:// camera, ONVIF's PTZ service for the
-#     others when the camera has one; netip, onvif: that one (an RTSP camera's
-#     NETIP on port 34567 of its host); off: no PTZ for this camera. One of:
-#     auto, netip, onvif, off. Default auto.
+#     NETIP's PTZ control for a netip:// camera, Dahua's (port 37777) for a
+#     dahua:// one, ONVIF's PTZ service for the others when the camera has
+#     one; netip, onvif, dahua: that one (an RTSP camera's NETIP on port 34567
+#     of its host, its Dahua protocol on 37777); off: no PTZ for this camera.
+#     One of: auto, netip, onvif, dahua, off. Default auto.
 #   talk: Talk. Talking to the camera's speaker (two-way audio). auto: NETIP's
 #     talk for a netip:// camera, the RTSP audio back channel (ONVIF) for an
 #     rtsp:// one; netip, onvif: that one (an RTSP camera's NETIP on port

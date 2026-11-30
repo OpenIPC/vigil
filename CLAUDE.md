@@ -68,7 +68,7 @@ comments; options override the file.
   setting as a table row), `schema_yaml.c` (the file's YAML, via libyaml,
   to and from the same cJSON document), `config.c` (the file and the store).
 - `src/core/ptz*.c` — moving the cameras (PTZ): a worker per channel,
-  NETIP and ONVIF backends, the moves' safety stops (`docs/api.md`, PTZ).
+  NETIP, Dahua and ONVIF backends, the moves' safety stops (`docs/api.md`, PTZ).
 - `src/core/detect*.c` — what the cameras detect and how they are set
   (motion grid, sensitivities, lines, fields), read from and written to
   the camera over NETIP's `Detect.*` configuration (`netip_ctl.c`, a

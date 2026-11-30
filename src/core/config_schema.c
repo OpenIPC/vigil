@@ -343,7 +343,7 @@ static const char *const events_modes[] = { "auto", "netip", "onvif", "majestic"
 static const char *const metadata_modes[] = { "auto", "on", "off", NULL };
 static const char *const ai_push_modes[] = { "auto", "plates", "people", "faces", "all", "off", NULL };
 static const char *const audio_modes[] = { "auto", "off", NULL };
-static const char *const ptz_modes[] = { "auto", "netip", "onvif", "off", NULL };
+static const char *const ptz_modes[] = { "auto", "netip", "onvif", "dahua", "off", NULL };
 static const char *const talk_modes[] = { "auto", "netip", "onvif", "off", NULL };
 static const char *const on_full_values[] = { "overwrite", "stop", NULL };
 static const char *const rec_roles[] = { "record", "redundant", "read-only", NULL };
@@ -440,8 +440,9 @@ static const schema_field_t camera_fields[] = {
               "camera's main stream." },
     { .key = "ptz", ENUM(config_camera_t, ptz, ptz_modes), .def_str = "auto", .live = 1, .label = "PTZ",
       .help = "How the camera is moved (pan, tilt, zoom, focus, presets). auto: NETIP's PTZ control for a "
-              "netip:// camera, ONVIF's PTZ service for the others when the camera has one; netip, onvif: "
-              "that one (an RTSP camera's NETIP on port 34567 of its host); off: no PTZ for this camera." },
+              "netip:// camera, Dahua's (port 37777) for a dahua:// one, ONVIF's PTZ service for the others "
+              "when the camera has one; netip, onvif, dahua: that one (an RTSP camera's NETIP on port 34567 "
+              "of its host, its Dahua protocol on 37777); off: no PTZ for this camera." },
     { .key = "talk", ENUM(config_camera_t, talk, talk_modes), .def_str = "auto", .live = 1, .label = "Talk",
       .help = "Talking to the camera's speaker (two-way audio). auto: NETIP's talk for a netip:// camera, "
               "the RTSP audio back channel (ONVIF) for an rtsp:// one; netip, onvif: that one (an RTSP "

@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* dahua_proto.h — Dahua's private protocol ("DVRIP", TCP 37777) as a
  * client speaks it, as pure functions: the packets, the login, the DHAV
- * media container and the events. The connection is dahua_ctl.c, the
- * live source source/source_dahua.c.
+ * media container, the events and the PTZ codes. The connection is
+ * dahua_ctl.c, the live source source/source_dahua.c, PTZ ptz_dahua.c.
  *
  * Dahua publishes no description of it. What is here comes from open
  * clients and published documents only:
@@ -19,8 +19,8 @@
  *       eventManager) as a live camera answers them over DHIP;
  *   [F] FFmpeg's DHAV demuxer (libavformat/dhav.c, LGPL-2.1+): the frame
  *       header, its extensions and the codec numbers;
- *   [H] Dahua's "HTTP API for IP cameras" (eventManager.cgi event
- *       codes), which the JSON-RPC names follow.
+ *   [H] Dahua's "HTTP API for IP cameras" (ptz.cgi codes and arguments,
+ *       eventManager.cgi event codes), which the JSON-RPC names follow.
  * No code is taken from any of them.
  *
  * Packets: a 32-byte header, then u32 LE at offset 4 bytes of payload.
@@ -188,5 +188,14 @@ unsigned dh_event_type(const char *code);
  * or one bare event): how many went into `out` (at most `max`); -1 when
  * it is not one. */
 int dh_events_parse(const char *json, size_t len, dh_event_t *out, int max);
+
+/* ---- PTZ ----------------------------------------------------------------------------- */
+
+/* The ptz.start code for a move (the PTZ_AXES values of ptz.h: pan +
+ * right, tilt + up, zoom + in, focus + far, iris + open; NULL: none) and
+ * its arguments: speeds 1..8, a diagonal's in arg1 (vertical) and arg2
+ * (horizontal), the others' in arg2 [H]. Pan/tilt first, then zoom,
+ * focus, iris: one at a time. */
+const char *dh_ptz_code(const double v[5], int *arg1, int *arg2);
 
 #endif /* DAHUA_PROTO_H */

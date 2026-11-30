@@ -125,6 +125,7 @@ add_library(vigil_core STATIC
   src/core/onvif_events.c
   src/core/ptz.c
   src/core/ptz_netip.c
+  src/core/ptz_dahua.c
   src/core/ptz_onvif.c
   src/core/onvif_proto.c
   src/core/qos.c

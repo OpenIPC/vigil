@@ -2,6 +2,7 @@
 /* dahua_proto.c — Dahua's private protocol, the pure parts (dahua_proto.h
  * has the formats and the sources). */
 #include <ctype.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -415,4 +416,40 @@ int dh_events_parse(const char *json, size_t len, dh_event_t *out, int max)
     }
     cJSON_Delete(doc);
     return n;
+}
+
+/* ---- PTZ ----------------------------------------------------------------------------- */
+
+#define DEAD_ZONE 0.15
+
+static int speed_of(double mag)
+{
+    int s = (int)lround(fabs(mag) * 8.0);
+    return s < 1 ? 1 : s > 8 ? 8 : s;
+}
+
+const char *dh_ptz_code(const double v[5], int *arg1, int *arg2)
+{
+    double p = v[0], t = v[1];
+    *arg1 = 0;
+    *arg2 = 1;
+    if (fabs(p) >= DEAD_ZONE || fabs(t) >= DEAD_ZONE) {
+        static const char *const dir[8] = { "Right", "RightUp", "Up", "LeftUp", "Left", "LeftDown", "Down",
+                                            "RightDown" };
+        int k = (int)lround(atan2(t, p) * 180.0 / M_PI / 45.0);
+        k = (k % 8 + 8) % 8;
+        int s = speed_of(fmax(fabs(p), fabs(t)));
+        *arg2 = s;
+        /* A diagonal takes a speed per axis; the same for both. */
+        if (k & 1) *arg1 = s;
+        return dir[k];
+    }
+    static const char *const other[3][2] = { { "ZoomWide", "ZoomTele" }, { "FocusNear", "FocusFar" },
+                                             { "IrisSmall", "IrisLarge" } };
+    for (int a = 0; a < 3; ++a)
+        if (fabs(v[2 + a]) >= DEAD_ZONE) {
+            *arg2 = speed_of(v[2 + a]);
+            return other[a][v[2 + a] > 0];
+        }
+    return NULL;
 }

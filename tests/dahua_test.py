@@ -8,19 +8,20 @@ src/core/source/source_dahua.c) against tests/dahua_server.py.
 Two fake Dahua cameras on 127.0.0.x, each on a free TCP port:
   A  .31  the older dialect (version 5: f1 / 11 live view), an H.265
           1920x1080 main stream with G.711A sound and an H.264 sub-stream,
-          events
+          events, a PTZ head
   B  .32  the newer dialect (version 6: the text commands), H.264, RPC
-          answers in 9-byte parts, media in 1000-byte packets, its events
-          refused
+          answers in 9-byte parts, media in 1000-byte packets, no PTZ, its
+          events refused
 and vigild with CAM1 on A, CAM2 on A with a wrong password, CAM3 on B;
 the API and the RTSP server without logins. Then: the logins, both
 streams of A and B's main stream live and through vigild's RTSP server
 (ffprobe), the channels' names from the cameras; A's events as vigil's
 (motion, human, line crossing, another channel's left out, NewFile left
-out, the WebSocket's messages) and B's refusal; A dropping every
-connection, CAM1 back live and its events asked for again, what it held
-cleared; CAM1's events switched off. Only the standard library and
-ffprobe (skipped without it).
+out, the WebSocket's messages) and B's refusal; PTZ on A (capabilities,
+moves stopped by their timeout and by the client, presets) and none on
+B; A dropping every connection, CAM1 back live and its events asked for
+again, what it held cleared; CAM1's events switched off. Only the
+standard library and ffprobe (skipped without it).
 """
 import json
 import os
@@ -136,8 +137,8 @@ def run(vigild, data, tmp, procs):
                                        "--log", log[k]] + list(extra), stdout=out, stderr=subprocess.STDOUT))
     cam("a", "127.0.0.31", h265, "--width", "1920", "--height", "1080", "--sub-file", h264, "--audio", "pcma",
         "--title", "Gate", "--version", "5")
-    cam("b", "127.0.0.32", h264, "--version", "6", "--rpc-split", "9", "--chunk", "1000", "--no-events",
-        "--title", "Yard")
+    cam("b", "127.0.0.32", h264, "--version", "6", "--rpc-split", "9", "--chunk", "1000", "--no-ptz",
+        "--no-events", "--title", "Yard")
     cfg = os.path.join(tmp, "vigil.yaml")
     with open(cfg, "w") as f:
         f.write("cameras:\n"
@@ -239,6 +240,55 @@ def run(vigild, data, tmp, procs):
     say("a", "events VideoMotion:Stop:0,SmartMotionHuman:Stop:0")
     check(wait_for(lambda: events(1) == [], 10), "their stops, the line's moment over")
     ws.close()
+
+    # ---- PTZ
+    st, b = api.call("GET", "/api/v1/channels/1/ptz?wait=5000")
+    check(st == 200 and b["state"] == "ready" and b["backend"] == "dahua" and
+          {"pan_tilt", "zoom", "focus", "iris", "presets", "tours"} <= set(b["capabilities"]) and b["presets"] == [],
+          "CAM1 PTZ: ready over Dahua's protocol (%s)" % b)
+    n = len([x for x in lines(log["a"]) if x["what"] == "ptz"])
+    st, b = api.call("POST", "/api/v1/channels/1/ptz", {"move": {"pan": -1}, "timeout": 400})
+    check(st == 202, "a move left (%s)" % st)
+
+    def ptz(k="a"):
+        return [x for x in lines(log[k]) if x["what"] == "ptz"]
+    got = wait_for(lambda: [x for x in ptz()[n:] if x["code"] == "Left" and x["method"] == "ptz.stop"], 5)
+    new = ptz()[n:]
+    start = [x for x in new if x["code"] == "Left" and x["method"] == "ptz.start"]
+    check(start and start[0]["arg2"] == 8 and start[0]["channel"] == 0 and start[0]["object"] == 55,
+          "ptz.start Left, speed 8, channel 0, the instance")
+    if check(bool(got), "... stopped when its timeout ran out"):
+        held = got[0]["t"] - start[0]["t"]
+        check(0.25 <= held <= 1.5 and got[0]["pan"] < 0, "after %.2f s, the head turned left (%s)" %
+              (held, got[0]["pan"]))
+    n = len(ptz())
+    api.call("POST", "/api/v1/channels/1/ptz", {"move": {"pan": 0.5, "tilt": 0.5}, "timeout": 5000})
+    time.sleep(0.5)
+    api.call("POST", "/api/v1/channels/1/ptz", {"stop": True})
+    wait_for(lambda: [x for x in ptz()[n:] if x["method"] == "ptz.stop"], 5)
+    new = [(x["method"], x["code"], x["arg1"], x["arg2"]) for x in ptz()[n:]]
+    check(new == [("ptz.start", "RightUp", 4, 4), ("ptz.stop", "RightUp", 4, 4)],
+          "right-up at half speed, stopped by the client (%s)" % new)
+    n = len(ptz())
+    api.call("POST", "/api/v1/channels/1/ptz", {"move": {"zoom": 1}, "timeout": 300})
+    wait_for(lambda: [x for x in ptz()[n:] if x["method"] == "ptz.stop"], 5)
+    check([x["code"] for x in ptz()[n:]] == ["ZoomTele", "ZoomTele"], "zoom in, stopped")
+    st, b = api.call("POST", "/api/v1/channels/1/ptz", {"preset": {"set": None, "name": "Door"}})
+    check(st == 202, "a new preset (%s)" % st)
+    check(wait_for(lambda: [x for x in ptz() if x["code"] == "SetPreset" and x["arg2"] == 1], 5),
+          "SetPreset 1 sent")
+    check(wait_for(lambda: api.call("GET", "/api/v1/channels/1/ptz")[1]["presets"] == [{"id": "1", "name": "Door"}],
+                   5), "listed: 1 Door (the name kept here over the camera's)")
+    api.call("POST", "/api/v1/channels/1/ptz", {"preset": {"goto": 1}})
+    check(wait_for(lambda: [x for x in ptz() if x["code"] == "GotoPreset" and x["arg2"] == 1], 5), "GotoPreset 1")
+    api.call("POST", "/api/v1/channels/1/ptz", {"preset": {"remove": "1"}})
+    check(wait_for(lambda: [x for x in ptz() if x["code"] == "ClearPreset"], 5) and
+          wait_for(lambda: api.call("GET", "/api/v1/channels/1/ptz")[1]["presets"] == [], 5),
+          "ClearPreset 1, gone from the list")
+    api.call("POST", "/api/v1/channels/1/ptz", {"tour": {"start": 2}})
+    check(wait_for(lambda: [x for x in ptz() if x["code"] == "StartTour" and x["arg1"] == 2], 5), "tour 2 started")
+    st, b = api.call("GET", "/api/v1/channels/3/ptz?wait=5000")
+    check(st == 200 and b["state"] == "none" and b["backend"] == "dahua", "CAM3: no PTZ (%s)" % b)
 
     # ---- the camera drops everything: back live, its events asked again
     say("a", "event VideoMotion Start 0")

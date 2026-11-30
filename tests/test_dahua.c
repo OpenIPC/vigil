@@ -3,7 +3,7 @@
  * source_dahua.c's URL handling): the login's hashes against published
  * vectors, the packets against captured layouts, the DHAV demuxer on
  * frames cut at every byte, with garbage and damaged frames between, the
- * events, and the control connection's reading of answers
+ * events, the PTZ codes, and the control connection's reading of answers
  * in parts and of the device's own calls over a socket pair. */
 #define _DEFAULT_SOURCE
 #include <stdint.h>
@@ -269,6 +269,27 @@ static void test_events(void)
     }
 }
 
+/* ---- PTZ ----------------------------------------------------------------------------- */
+
+static void test_ptz(void)
+{
+    int a1, a2;
+    double v[5] = { 0 };
+    CHECK(!dh_ptz_code(v, &a1, &a2), "no move");
+    v[0] = 1;
+    CHECK(!strcmp(dh_ptz_code(v, &a1, &a2), "Right") && a1 == 0 && a2 == 8, "right at full speed");
+    v[0] = -0.5, v[1] = 0.5;
+    CHECK(!strcmp(dh_ptz_code(v, &a1, &a2), "LeftUp") && a1 == 4 && a2 == 4, "left-up: both speeds (%d %d)", a1, a2);
+    v[0] = 0, v[1] = -0.2;
+    CHECK(!strcmp(dh_ptz_code(v, &a1, &a2), "Down") && a2 == 2, "down slowly");
+    v[1] = 0.1, v[2] = 0.6;
+    CHECK(!strcmp(dh_ptz_code(v, &a1, &a2), "ZoomTele") && a2 == 5, "zoom in (pan/tilt in the dead zone)");
+    v[2] = 0, v[3] = -1;
+    CHECK(!strcmp(dh_ptz_code(v, &a1, &a2), "FocusNear"), "focus near");
+    v[3] = 0, v[4] = 1;
+    CHECK(!strcmp(dh_ptz_code(v, &a1, &a2), "IrisLarge"), "iris open");
+}
+
 /* ---- URLs, titles ---------------------------------------------------------------------- */
 
 static void test_urls(void)
@@ -373,6 +394,7 @@ int main(void)
     test_login();
     test_dhav();
     test_events();
+    test_ptz();
     test_urls();
     test_ctl();
     printf("%d checks, %d failed\n", g_checks, g_fail);

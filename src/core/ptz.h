@@ -4,8 +4,10 @@
  * NETIP's OPPTZControl, ONVIF's PTZ and Imaging services).
  *
  * Each channel has a backend, chosen like its events are: `ptz: auto`
- * takes NETIP for a netip:// camera and ONVIF for the others when the
- * camera has a PTZ service; netip / onvif force one; off, none. The
+ * takes NETIP for a netip:// camera, Dahua's protocol (ptz.start /
+ * ptz.stop, ptz_dahua.c) for a dahua:// one and ONVIF for the others
+ * when the camera has a PTZ service; netip / onvif / dahua force one;
+ * off, none. The
  * capabilities (what the panel offers) come from the backend's probe,
  * which runs the first time anyone asks (ptz_info).
  *
@@ -21,7 +23,7 @@
  * so a lost stop or a client that went away never leaves a camera
  * spinning.
  *
- * Presets are tokens: NETIP's are numbers ("1".."255"), ONVIF's the
+ * Presets are tokens: NETIP's and Dahua's are numbers ("1".."255"), ONVIF's the
  * camera's own strings. Their names are kept by vigild (PTZ names file,
  * ptz_start) for NETIP, whose cameras keep none, and for a rename, which
  * ONVIF can only do by storing the position again; ONVIF's own names
@@ -68,8 +70,8 @@ enum {
 /* "pan_tilt", "zoom", "focus", "focus_auto", "iris", "presets", "tours", "home". */
 const char *ptz_cap_name(int bit);
 
-typedef enum { PTZ_BACKEND_NONE = 0, PTZ_BACKEND_NETIP, PTZ_BACKEND_ONVIF } ptz_backend_t;
-const char *ptz_backend_name(ptz_backend_t b);     /* "", "netip", "onvif" */
+typedef enum { PTZ_BACKEND_NONE = 0, PTZ_BACKEND_NETIP, PTZ_BACKEND_ONVIF, PTZ_BACKEND_DAHUA } ptz_backend_t;
+const char *ptz_backend_name(ptz_backend_t b);     /* "", "netip", "onvif", "dahua" */
 
 typedef struct {
     char token[PTZ_TOKEN_LEN];
@@ -93,7 +95,7 @@ typedef struct {
 typedef struct {
     char url[512];                  /* "" no camera */
     char onvif_url[160];            /* the ONVIF device service; "" found from the URL's host */
-    char mode[8];                   /* "auto", "netip", "onvif", "off" */
+    char mode[8];                   /* "auto", "netip", "onvif", "dahua", "off" */
     int  enabled;
 } ptz_camera_t;
 
@@ -184,13 +186,17 @@ typedef struct ptz_drv {
 
 extern const ptz_drv_t ptz_drv_netip;
 extern const ptz_drv_t ptz_drv_onvif;
+extern const ptz_drv_t ptz_drv_dahua;
 
 /* Replace the backends (tests: a fake that records what it is asked);
  * NULL: the real one. */
 void ptz_set_drivers(const ptz_drv_t *netip, const ptz_drv_t *onvif);
+/* The same for the Dahua backend. */
+void ptz_set_driver_dahua(const ptz_drv_t *dahua);
 
-/* The backend a camera gets: auto picks NETIP for netip:// and ONVIF for
- * rtsp:// (capture: and the rest, none). */
+/* The backend a camera gets: auto picks NETIP for netip://, Dahua's
+ * protocol for dahua:// and ONVIF for rtsp:// (capture: and the rest,
+ * none). */
 ptz_backend_t ptz_backend_for(const ptz_camera_t *cam);
 
 /* NETIP: the command a move is (NULL: none) and its Step (1..8), the

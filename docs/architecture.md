@@ -522,7 +522,8 @@ read their state. Formats, sources and the protocol matrix are in
 
 **PTZ** is not a source either: `ptz.c` gives each channel a backend
 (`ptz_netip.c`: NETIP's `OPPTZControl` on a control connection of its
-own; `ptz_onvif.c`: ONVIF's PTZ and Imaging services), chosen by
+own; `ptz_dahua.c`: Dahua's `ptz.start` / `ptz.stop` the same way;
+`ptz_onvif.c`: ONVIF's PTZ and Imaging services), chosen by
 `cameras[].ptz` and the URL's scheme, and a worker thread of the
 channel's own, started the first time the channel's PTZ is used, which
 does every network call; the UI (through `ui_model.h`) and the API
