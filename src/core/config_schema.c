@@ -418,7 +418,8 @@ static const schema_field_t camera_fields[] = {
     { .key = "events", ENUM(config_camera_t, events, events_modes), .def_str = "auto", .live = 1,
       .label = "Camera events",
       .help = "Where its alarms (motion, people, vehicles, line crossing, video loss, tamper, "
-              "alarm input) come from. auto: NETIP alarms for a netip:// camera, else ONVIF events "
+              "alarm input) come from. auto: NETIP alarms for a netip:// camera, the events of a dahua:// "
+              "camera's own connection (Dahua's eventManager), else ONVIF events "
               "when it has them; netip; onvif (a NETIP camera's too); majestic: as auto, and the licence "
               "plates of OpenIPC majestic's own analytics feed (http://host/api/v1/analytics; its "
               "format not confirmed yet); off." },

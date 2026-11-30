@@ -1267,6 +1267,7 @@ static void slot_teardown(channel_t *c)
     /* The camera is gone: nothing it said goes on. */
     cam_events_clear(c->idx, CAM_EV_SRC_NETIP);
     cam_events_clear(c->idx, CAM_EV_SRC_ONVIF);
+    cam_events_clear(c->idx, CAM_EV_SRC_DAHUA);
     pthread_mutex_lock(c->lock);
     c->active = 0;
     pthread_mutex_unlock(c->lock);
@@ -1286,11 +1287,13 @@ static void slot_teardown(channel_t *c)
 /* ---- events ------------------------------------------------------------------ */
 
 static int is_netip(const char *url) { return !strncmp(url, "netip://", 8); }
+static int is_dahua(const char *url) { return !strncmp(url, "dahua://", 8); }
 
 /* Where channel c's camera events come from, from the thread that calls
  * channels_apply: its NETIP connection's alarms (auto or netip, a NETIP
- * camera), or ONVIF events (onvif; auto, a camera that is not NETIP's),
- * or none. A change applies at once, the streams untouched. */
+ * camera), its Dahua connection's events (auto, a Dahua camera), or ONVIF
+ * events (onvif; auto, a camera that is neither), or none. A change
+ * applies at once, the streams untouched. */
 static void events_apply(channel_t *c, ch_events_mode_t mode, const char *onvif_url, unsigned ai)
 {
     /* The AI pictures: the main session's NETIP connection asks for them. */
@@ -1310,9 +1313,10 @@ static void events_apply(channel_t *c, ch_events_mode_t mode, const char *onvif_
     }
     if (mode == CH_EVENTS_MAJESTIC) mode = CH_EVENTS_AUTO;
     snprintf(c->onvif_url, sizeof c->onvif_url, "%s", onvif_url);
-    int netip = is_netip(c->url) && (mode == CH_EVENTS_AUTO || mode == CH_EVENTS_NETIP);
+    int netip = (is_netip(c->url) && (mode == CH_EVENTS_AUTO || mode == CH_EVENTS_NETIP)) ||
+                (is_dahua(c->url) && mode == CH_EVENTS_AUTO);
     int onvif = !c->self_displayed && strstr(c->url, "://") &&
-                (mode == CH_EVENTS_ONVIF || (mode == CH_EVENTS_AUTO && !is_netip(c->url)));
+                (mode == CH_EVENTS_ONVIF || (mode == CH_EVENTS_AUTO && !is_netip(c->url) && !is_dahua(c->url)));
     if (c->s[S_MAIN].src) c->s[S_MAIN].src->events = netip;
     if (c->onvif && (changed || !onvif)) {
         onvif_ev_join(c->onvif);

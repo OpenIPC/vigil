@@ -2,8 +2,8 @@
 /* test_dahua.c — Dahua's private protocol (dahua_proto.h, dahua_ctl.h,
  * source_dahua.c's URL handling): the login's hashes against published
  * vectors, the packets against captured layouts, the DHAV demuxer on
- * frames cut at every byte, with garbage and damaged frames between, and
- * the control connection's reading of answers
+ * frames cut at every byte, with garbage and damaged frames between, the
+ * events, and the control connection's reading of answers
  * in parts and of the device's own calls over a socket pair. */
 #define _DEFAULT_SOURCE
 #include <stdint.h>
@@ -14,6 +14,8 @@
 #include <sys/socket.h>
 
 #include "cJSON.h"
+#include "cam_events.h"
+#include "channel.h"
 #include "dahua_ctl.h"
 #include "dahua_proto.h"
 #include "hal_capture.h"
@@ -231,6 +233,42 @@ static void test_dhav(void)
     }
 }
 
+/* ---- events -------------------------------------------------------------------------- */
+
+static void test_events(void)
+{
+    dh_event_t e[8];
+    const char *j = "{\"method\":\"client.notifyEventStream\",\"params\":{\"SID\":5,\"eventList\":["
+                    "{\"Action\":\"Start\",\"Code\":\"VideoMotion\",\"Data\":{},\"Index\":0},"
+                    "{\"Action\":\"Pulse\",\"Code\":\"CrossLineDetection\",\"Index\":1},"
+                    "{\"Action\":\"Stop\",\"Code\":\"NewFile\",\"Index\":0},"
+                    "{\"Action\":\"Start\",\"Code\":\"SmartMotionHuman\",\"Index\":0},"
+                    "{\"Action\":\"Start\",\"Code\":\"VideoBlind\"},"
+                    "{\"Code\":\"\"}]},\"session\":1,\"id\":0}";
+    int n = dh_events_parse(j, strlen(j), e, 8);
+    CHECK(n == 5, "5 events (%d)", n);
+    CHECK(n > 4 && e[0].type == CH_EV_MOTION && e[0].action == CAM_EV_START && e[0].index == 0 &&
+          !strcmp(e[0].code, "VideoMotion"), "VideoMotion Start");
+    CHECK(n > 4 && e[1].type == CH_EV_LINE && e[1].action == CAM_EV_PULSE && e[1].index == 1, "CrossLine Pulse");
+    CHECK(n > 4 && e[2].type == 0 && e[2].action == CAM_EV_STOP, "NewFile: not an alarm");
+    CHECK(n > 4 && e[3].type == CH_EV_HUMAN, "SmartMotionHuman");
+    CHECK(n > 4 && e[4].type == CH_EV_TAMPER && e[4].index == -1, "VideoBlind without an index");
+    CHECK(dh_events_parse(j, strlen(j), e, 2) == 2, "at most max");
+    const char *bare = "{\"method\":\"client.notifyEventStream\",\"params\":{\"Code\":\"AlarmLocal\",\"Action\":\"start\","
+                       "\"Index\":3}}";
+    n = dh_events_parse(bare, strlen(bare), e, 8);
+    CHECK(n == 1 && e[0].type == CH_EV_ALARM_IN && e[0].action == CAM_EV_START && e[0].index == 3, "a bare event");
+    const char *other = "{\"method\":\"client.notifyConsoleResult\",\"params\":{}}";
+    CHECK(dh_events_parse(other, strlen(other), e, 8) == -1, "another call");
+    CHECK(dh_events_parse("{\"method\":", 10, e, 8) == -1, "broken JSON");
+    static const char *const kinds[][2] = { { "CrossRegionDetection", "intrusion" }, { "FaceDetection", "face" },
+                                            { "VideoLoss", "video_loss" }, { "SmartMotionVehicle", "vehicle" } };
+    for (size_t i = 0; i < sizeof kinds / sizeof kinds[0]; ++i) {
+        unsigned t = dh_event_type(kinds[i][0]);
+        CHECK(t && t == 1u << ch_event_bit(kinds[i][1]), "%s -> %s", kinds[i][0], kinds[i][1]);
+    }
+}
+
 /* ---- URLs, titles ---------------------------------------------------------------------- */
 
 static void test_urls(void)
@@ -334,6 +372,7 @@ int main(void)
 {
     test_login();
     test_dhav();
+    test_events();
     test_urls();
     test_ctl();
     printf("%d checks, %d failed\n", g_checks, g_fail);

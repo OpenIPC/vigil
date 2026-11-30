@@ -352,7 +352,9 @@ What the cameras report (motion, people, vehicles, faces, a line crossed,
 something inside a field, video loss, tamper, an alarm input, anything
 else: `CH_EV_*` in `channel.h`) goes through `cam_events.c`, whatever its
 origin: the main session's NETIP connection (`source_netip.c` asks for
-AlarmInfo with AlarmSet and reports each Start and Stop), the channel's
+AlarmInfo with AlarmSet and reports each Start and Stop), a Dahua
+camera's control connection (`source_dahua.c` attaches to its
+eventManager and reports the codes it is called with), the channel's
 ONVIF watcher (`onvif_events.c`: a pull-point subscription on a thread of
 its own) or the API (`POST /api/v1/channels/<n>/events`). Each channel's
 type is held while any origin has a start without its stop, or 5 s after

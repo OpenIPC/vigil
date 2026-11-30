@@ -7,6 +7,9 @@
 #include <string.h>
 #include <strings.h>
 
+#include "cJSON.h"
+#include "cam_events.h"
+#include "channel.h"
 #include "audio_fmt.h"
 #include "dahua_proto.h"
 #include "md5.h"
@@ -335,4 +338,81 @@ int dhav_feed(dhav_t *d, const uint8_t *p, size_t len, dhav_fn fn, void *user)
         d->len -= s;
     }
     return rc;
+}
+
+/* ---- events -------------------------------------------------------------------------- */
+
+static const struct {
+    const char *code;
+    unsigned    type;
+} k_events[] = {
+    { "VideoMotion", CH_EV_MOTION },
+    { "SmartMotionHuman", CH_EV_HUMAN },
+    { "SmartMotionVehicle", CH_EV_VEHICLE },
+    { "HumanTrait", CH_EV_HUMAN },
+    { "CrossLineDetection", CH_EV_LINE },
+    { "CrossRegionDetection", CH_EV_INTRUSION },
+    { "FaceDetection", CH_EV_FACE },
+    { "FaceRecognition", CH_EV_FACE },
+    { "TrafficJunction", CH_EV_VEHICLE },
+    { "VehicleDetection", CH_EV_VEHICLE },
+    { "VideoLoss", CH_EV_VIDEO_LOSS },
+    { "VideoBlind", CH_EV_TAMPER },
+    { "VideoAbnormalDetection", CH_EV_TAMPER },
+    { "VideoUnFocus", CH_EV_TAMPER },
+    { "SceneChange", CH_EV_TAMPER },
+    { "AlarmLocal", CH_EV_ALARM_IN },
+    { "LeftDetection", CH_EV_OTHER },
+    { "TakenAwayDetection", CH_EV_OTHER },
+    { "WanderDetection", CH_EV_OTHER },
+    { "RioterDetection", CH_EV_OTHER },
+    { "ParkingDetection", CH_EV_OTHER },
+    { "MoveDetection", CH_EV_OTHER },
+    { "AudioMutation", CH_EV_OTHER },
+    { "AudioAnomaly", CH_EV_OTHER },
+};
+
+unsigned dh_event_type(const char *code)
+{
+    for (size_t i = 0; i < sizeof k_events / sizeof k_events[0]; ++i)
+        if (!strcmp(code, k_events[i].code)) return k_events[i].type;
+    return 0;
+}
+
+static int one_event(const cJSON *e, dh_event_t *out)
+{
+    const cJSON *code = cJSON_GetObjectItem(e, "Code");
+    const cJSON *action = cJSON_GetObjectItem(e, "Action");
+    const cJSON *index = cJSON_GetObjectItem(e, "Index");
+    if (!cJSON_IsString(code) || !code->valuestring[0]) return -1;
+    memset(out, 0, sizeof *out);
+    snprintf(out->code, sizeof out->code, "%s", code->valuestring);
+    const char *a = cJSON_IsString(action) ? action->valuestring : "";
+    out->action = !strcasecmp(a, "Start") ? CAM_EV_START : !strcasecmp(a, "Stop") ? CAM_EV_STOP
+                : !strcasecmp(a, "Pulse") ? CAM_EV_PULSE : -1;
+    out->index = cJSON_IsNumber(index) ? index->valueint : -1;
+    out->type = dh_event_type(out->code);
+    return 0;
+}
+
+int dh_events_parse(const char *json, size_t len, dh_event_t *out, int max)
+{
+    cJSON *doc = cJSON_ParseWithLength(json, len);
+    if (!doc) return -1;
+    int n = -1;
+    const cJSON *method = cJSON_GetObjectItemCaseSensitive(doc, "method");
+    const cJSON *params = cJSON_GetObjectItemCaseSensitive(doc, "params");
+    if (cJSON_IsString(method) && !strcmp(method->valuestring, "client.notifyEventStream") && cJSON_IsObject(params)) {
+        n = 0;
+        const cJSON *list = cJSON_GetObjectItemCaseSensitive(params, "eventList");
+        if (cJSON_IsArray(list)) {
+            const cJSON *e;
+            cJSON_ArrayForEach(e, list)
+                if (n < max && one_event(e, &out[n]) == 0) ++n;
+        } else if (max > 0 && one_event(params, &out[0]) == 0) {
+            n = 1;
+        }
+    }
+    cJSON_Delete(doc);
+    return n;
 }

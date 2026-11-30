@@ -10,8 +10,10 @@
  *
  *   control  the login (realm, random, the hashed login), the heartbeat
  *            every 20 s; on it, JSON-RPC: the channel's name
- *            (configManager.getConfig ChannelTitle); and the start of the
- *            stream: the
+ *            (configManager.getConfig ChannelTitle), the events
+ *            (eventManager.factory.instance + attach {"codes":["All"]},
+ *            then client.notifyEventStream calls) when the channel wants
+ *            them (source_t.events); and the start of the stream: the
  *            monitor packet (11) on a device whose dialect is 5 or lower,
  *            the text commands (f4: AddObject Passive, Monitor.General)
  *            above it
@@ -21,6 +23,11 @@
  *            pictures (Annex-B), and the camera's sound (G.711, AAC) for
  *            the channel (source_t.audio), stamped on arrival like the
  *            pictures and counted on by their samples (av_sync.h).
+ *
+ * The events map onto vigil's kinds by their code (dahua_proto.c,
+ * dh_event_type: VideoMotion, SmartMotionHuman/Vehicle, CrossLine- and
+ * CrossRegionDetection, FaceDetection, VideoLoss, VideoBlind, AlarmLocal,
+ * ...); those of another channel of a recorder are not this camera's.
  */
 #define _DEFAULT_SOURCE
 #include <errno.h>
@@ -35,6 +42,8 @@
 #include "audio_fmt.h"
 #include "av_sync.h"
 #include "cJSON.h"
+#include "cam_events.h"
+#include "channel.h"
 #include "dahua_ctl.h"
 #include "dahua_proto.h"
 #include "log.h"
@@ -42,6 +51,7 @@
 
 #define OPEN_SECS     10                    /* each step of starting the stream */
 #define TITLE_SECS    3
+#define UNKNOWN_SLOTS 6
 
 typedef struct {
     dahua_ctl_t ctl;                        /* the login, RPC, events */
@@ -50,6 +60,12 @@ typedef struct {
     int         text_mode;
     unsigned    conn_id;                    /* text mode: the stream connection's ConnectionID */
     int         title_asked;                /* once per source, not at every reconnect */
+    /* events */
+    int         ev_attached, ev_tried;
+    long        ev_object;
+    int         ev_reported;
+    int         ev_refused_told;
+    char        ev_unknown[UNKNOWN_SLOTS][DH_EV_CODE];
     /* media */
     dhav_t      dhav;
     int         key_told;
@@ -86,6 +102,93 @@ static int dahua_create(source_t *s)
 }
 
 static const char *stream_name(const dahua_src_t *d) { return d->ctl.stream ? "sub" : "main"; }
+
+/* ---- events -------------------------------------------------------------------------------- */
+
+static void events_clear(source_t *s)
+{
+    dahua_src_t *d = s->priv;
+    if (d->ev_reported) cam_events_clear(s->index, CAM_EV_SRC_DAHUA);
+    d->ev_reported = 0;
+}
+
+static void unknown_tell(source_t *s, const char *code)
+{
+    dahua_src_t *d = s->priv;
+    int free_slot = -1;
+    for (int i = 0; i < UNKNOWN_SLOTS; ++i) {
+        if (!strcmp(d->ev_unknown[i], code)) return;
+        if (!d->ev_unknown[i][0] && free_slot < 0) free_slot = i;
+    }
+    vg_log("CAM%d %s: Dahua event \"%s\" is not an alarm vigil shows; left out", s->index + 1, d->ctl.host, code);
+    if (free_slot >= 0) snprintf(d->ev_unknown[free_slot], sizeof d->ev_unknown[0], "%s", code);
+}
+
+/* The device's own calls on the control connection. */
+static void on_notify(void *user, const char *json, size_t len)
+{
+    source_t *s = user;
+    dahua_src_t *d = s->priv;
+    dh_event_t ev[16];
+    int n = dh_events_parse(json, len, ev, 16);
+    if (n <= 0 || !s->events) return;
+    for (int i = 0; i < n; ++i) {
+        if (!ev[i].type) {
+            unknown_tell(s, ev[i].code);
+            continue;
+        }
+        if (ev[i].action < 0) continue;
+        /* A recorder says every channel's events on each connection; its
+         * alarm inputs are numbered on their own, so a camera's (one
+         * channel) are its own whatever their number. */
+        int alarm_in = ev[i].type == CH_EV_ALARM_IN && d->ctl.channels <= 1;
+        if (ev[i].index >= 0 && ev[i].index != d->ctl.channel && !alarm_in) continue;
+        d->ev_reported = 1;
+        cam_event_report(s->index, ev[i].type, ev[i].action, CAM_EV_SRC_DAHUA, ev[i].code);
+    }
+}
+
+/* eventManager: an instance, then attach to every code [C]; a device
+ * without the factory takes the attach alone [D]. 0, or -1 when the
+ * connection failed. */
+static int events_attach(source_t *s)
+{
+    dahua_src_t *d = s->priv;
+    char err[128], p[80];
+    int code = 0;
+    d->ev_tried = 1;
+    d->ev_object = 0;
+    cJSON *r = dahua_ctl_rpc(&d->ctl, "eventManager.factory.instance", NULL, 0, 5, &code, err, sizeof err);
+    if (!r && d->ctl.fd < 0) return -1;
+    const cJSON *res = cJSON_GetObjectItemCaseSensitive(r, "result");
+    if (cJSON_IsNumber(res)) d->ev_object = (long)res->valuedouble;
+    cJSON_Delete(r);
+    if (d->ev_object) snprintf(p, sizeof p, "{\"codes\":[\"All\"],\"proc\":%ld}", d->ev_object);
+    else snprintf(p, sizeof p, "{\"codes\":[\"All\"]}");
+    r = dahua_ctl_rpc(&d->ctl, "eventManager.attach", p, d->ev_object, 5, &code, err, sizeof err);
+    if (!r) {
+        if (d->ctl.fd < 0) return -1;
+        if (!d->ev_refused_told) {
+            d->ev_refused_told = 1;
+            vg_log("CAM%d %s: the camera does not send its events over Dahua's protocol (%s)", s->index + 1,
+                   d->ctl.host, err);
+        }
+        return 0;
+    }
+    cJSON_Delete(r);
+    d->ev_attached = 1;
+    return 0;
+}
+
+static void events_detach(source_t *s)
+{
+    dahua_src_t *d = s->priv;
+    char err[96], p[48];
+    snprintf(p, sizeof p, "{\"codes\":[\"All\"]}");
+    cJSON_Delete(dahua_ctl_rpc(&d->ctl, "eventManager.detach", p, d->ev_object, 3, NULL, err, sizeof err));
+    d->ev_attached = d->ev_tried = 0;
+    events_clear(s);
+}
 
 /* ---- the title -------------------------------------------------------------------------- */
 
@@ -246,6 +349,8 @@ static void dahua_close(source_t *s)
     dahua_src_t *d = s->priv;
     if (!d) return;
     stream_stop(d);
+    events_clear(s);
+    d->ev_attached = d->ev_tried = 0;
     dahua_ctl_hangup(&d->data);
     dahua_ctl_hangup(&d->ctl);
     dhav_reset(&d->dhav);
@@ -257,6 +362,8 @@ static int login(source_t *s)
     int auth = 0, unreach = 0;
     s->fail = SRC_FAIL_OTHER;
     d->ctl.quit = s->stop;
+    d->ctl.notify = on_notify;
+    d->ctl.notify_user = s;
     if (dahua_ctl_login(&d->ctl, &auth, &unreach, s->err, sizeof s->err) < 0) {
         s->fail = auth ? SRC_FAIL_AUTH : unreach ? SRC_FAIL_UNREACHABLE : SRC_FAIL_OTHER;
         return -1;
@@ -279,6 +386,10 @@ static int dahua_open(source_t *s)
     memset(&s->audio_info, 0, sizeof s->audio_info);
     dhav_reset(&d->dhav);
     if (stream_start(s) < 0) goto fail;
+    if (s->events && events_attach(s) < 0) {
+        snprintf(s->err, sizeof s->err, "connection lost");
+        goto fail;
+    }
     s->codec = VG_CODEC_NONE;               /* the first picture says */
     return 0;
 fail:
@@ -392,6 +503,16 @@ static int dahua_poll(source_t *s, au_emit_fn emit, void *user)
 {
     dahua_src_t *d = s->priv;
     dahua_ctl_heartbeat(&d->ctl);
+    if (d->ctl.fd < 0) {
+        snprintf(s->err, sizeof s->err, "control connection lost");
+        return -1;
+    }
+    /* The channel's events switched on or off since the connection began. */
+    if (s->events && !d->ev_tried && events_attach(s) < 0) {
+        snprintf(s->err, sizeof s->err, "control connection lost");
+        return -1;
+    }
+    if (!s->events && d->ev_tried) events_detach(s);
     if (d->ctl.fd < 0) {
         snprintf(s->err, sizeof s->err, "control connection lost");
         return -1;

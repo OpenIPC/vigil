@@ -74,7 +74,7 @@ defaults, commented.
 | `cameras[].name` | string, ≤ 31 | `""` | Shown in the status and on the tile instead of the host. |
 | `cameras[].enabled` | boolean | `true` | A disabled camera keeps its tile (and its CAMn number), empty. |
 | `cameras[].sub_url` | string | `""` | The sub-stream for small tiles; empty: derived for NETIP and Dahua (`stream=sub`), else the main stream. |
-| `cameras[].events` | `auto`, `netip`, `onvif`, `majestic`, `off` | `auto` | Where the camera's events come from ([Camera events](#camera-events)): `auto` NETIP alarms for a `netip://` camera, else ONVIF events if it has them; `majestic` as `auto`, and the licence plates of majestic's own feed ([Licence plates](#licence-plates)). Changes without reconnecting the streams (but see `metadata`). |
+| `cameras[].events` | `auto`, `netip`, `onvif`, `majestic`, `off` | `auto` | Where the camera's events come from ([Camera events](#camera-events)): `auto` NETIP alarms for a `netip://` camera, a `dahua://` camera's own events, else ONVIF events if it has them; `majestic` as `auto`, and the licence plates of majestic's own feed ([Licence plates](#licence-plates)). Changes without reconnecting the streams (but see `metadata`). |
 | `cameras[].metadata` | `auto`, `on`, `off` | `auto` | The ONVIF analytics metadata track of an `rtsp://` camera's stream, for the licence plates in it ([Licence plates](#licence-plates)): `auto` when offered and `events` is `auto` or `onvif`. A change that turns it on or off reconnects the main stream. |
 | `cameras[].onvif_url` | `http://…`, no user or password | `""` | Its ONVIF device service, for the events (the URL's user and password log in). Empty: found from its address. Set when a camera is added over ONVIF. |
 | `cameras[].snapshot_url` | `http://…`, no user or password | `""` | Where the camera gives a JPEG over HTTP, for a camera with neither NETIP's nor ONVIF's snapshot (the URL's user and password log in, Digest or Basic). Empty: NETIP's or ONVIF's ([Snapshots](#snapshots)). |
@@ -638,13 +638,13 @@ netip_server_e2e`).
 
 Each camera's events come from one place, `cameras[].events`:
 
-| `events` | `netip://` camera | other camera (`rtsp://`) |
-|---|---|---|
-| `auto` (default) | its NETIP alarms | its ONVIF events, if it has them |
-| `netip` | its NETIP alarms | none |
-| `onvif` | its ONVIF events | its ONVIF events |
-| `majestic` | as `auto`, and the licence plates of OpenIPC majestic's own feed | as `auto`, and majestic's plates |
-| `off` | none | none |
+| `events` | `netip://` camera | `dahua://` camera | other camera (`rtsp://`) |
+|---|---|---|---|
+| `auto` (default) | its NETIP alarms | its own events (eventManager) | its ONVIF events, if it has them |
+| `netip` | its NETIP alarms | none | none |
+| `onvif` | its ONVIF events | its ONVIF events | its ONVIF events |
+| `majestic` | as `auto`, and the licence plates of OpenIPC majestic's own feed | as `auto`, and majestic's plates | as `auto`, and majestic's plates |
+| `off` | none | none | none |
 
 A change applies at once, without reconnecting the camera's streams. An
 event is held while the camera says it goes on and ends at its stop; one
@@ -657,6 +657,33 @@ streaming, sends AlarmSet (msgid 1500) and is then pushed AlarmInfo
 "StartTime": "...", "Status": "Start"}}` and later `"Stop"`; asked again on
 every connection. An NVR's or DVR's other channels' alarms are left out
 (`Channel` against the URL's `ch`).
+
+**Dahua events.** The main stream's control connection (TCP 37777), once
+logged in and streaming, makes an `eventManager` instance and attaches to
+every code (`eventManager.factory.instance`, then `eventManager.attach`
+`{"codes": ["All"]}`; a device without the factory takes the attach
+alone), and is then called `client.notifyEventStream` with
+`{"eventList": [{"Code": "VideoMotion", "Action": "Start", "Index": 0,
+"Data": {...}}]}`; `Action` `Start`, `Stop` or `Pulse` (a moment). The
+codes vigil takes, as Dahua's HTTP API and its IVS rules name them:
+
+| Code | event |
+|---|---|
+| `VideoMotion` | `motion` |
+| `SmartMotionHuman`, `HumanTrait` | `human` |
+| `SmartMotionVehicle`, `VehicleDetection`, `TrafficJunction` | `vehicle` |
+| `CrossLineDetection` | `line_crossing` |
+| `CrossRegionDetection` | `intrusion` |
+| `FaceDetection`, `FaceRecognition` | `face` |
+| `VideoLoss` | `video_loss` |
+| `VideoBlind`, `VideoAbnormalDetection`, `VideoUnFocus`, `SceneChange` | `tamper` |
+| `AlarmLocal` | `alarm_input` |
+| `LeftDetection`, `TakenAwayDetection`, `WanderDetection`, `RioterDetection`, `ParkingDetection`, `MoveDetection`, `AudioMutation`, `AudioAnomaly` | `other` |
+
+The device's other news (`NewFile`, `TimeChange`, ...) is left out, each
+code named once in the log. A recorder's other channels' events are left
+out by `Index` against the URL's `ch` (a camera's alarm inputs are its
+own whatever their number). The detail is the code; the origin `dahua`.
 
 | NETIP `Event` | Event |
 |---|---|

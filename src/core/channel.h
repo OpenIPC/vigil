@@ -30,7 +30,8 @@
 #define CHANNEL_MAX  16
 
 /* Where a camera's events come from (cameras[].events): its NETIP
- * connection's alarms for a netip:// camera, else ONVIF events
+ * connection's alarms for a netip:// camera, its own connection's events
+ * for a dahua:// one, else ONVIF events
  * (CH_EVENTS_AUTO); one of them; none. CH_EVENTS_MAJESTIC: as auto, and
  * the licence plates of OpenIPC majestic's own analytics feed
  * (plate_majestic.h). */

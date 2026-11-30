@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* dahua_proto.h — Dahua's private protocol ("DVRIP", TCP 37777) as a
  * client speaks it, as pure functions: the packets, the login, the DHAV
- * media container. The connection is dahua_ctl.c, the live source
- * source/source_dahua.c.
+ * media container and the events. The connection is dahua_ctl.c, the
+ * live source source/source_dahua.c.
  *
  * Dahua publishes no description of it. What is here comes from open
  * clients and published documents only:
@@ -13,12 +13,12 @@
  *       NVR4216-EI / NVR5216-EI recorders and a DH-C4K-P camera;
  *   [C] mcw0/DahuaConsole (MIT; net.py, dahua_logon_modes.py): the
  *       realm/random login, JSON over DVRIP (0xf6), the login's error
- *       codes;
+ *       codes, eventManager and client.notifyEventStream;
  *   [D] OpenIPC python-dhip (MIT; dahua/const.py, client.py, events.py):
  *       the JSON-RPC methods (global.*, configManager, ptz.*,
  *       eventManager) as a live camera answers them over DHIP;
  *   [F] FFmpeg's DHAV demuxer (libavformat/dhav.c, LGPL-2.1+): the frame
- *       header, its extensions and the codec numbers.
+ *       header, its extensions and the codec numbers;
  *   [H] Dahua's "HTTP API for IP cameras" (eventManager.cgi event
  *       codes), which the JSON-RPC names follow.
  * No code is taken from any of them.
@@ -42,7 +42,7 @@
  *             at 16 (a longer answer comes in parts of the same id), u32
  *             session at 24; {"method","params","id","session"[,"object"]}
  *             answered {"result","params"|"error","id"}; the device's own
- *             calls come the same way [B][C]
+ *             calls (client.notifyEventStream) come the same way [B][C]
  *   f4        text commands, "Key:Value\r\n" lines ending "\r\n\r\n",
  *             answered f4 with the same TransactionID and FaultCode:OK [B]
  *   live      a dialect version 5 or lower: a second connection says f1
@@ -168,5 +168,25 @@ typedef struct {
 int  dhav_feed(dhav_t *d, const uint8_t *p, size_t len, dhav_fn fn, void *user);
 void dhav_reset(dhav_t *d);
 void dhav_free(dhav_t *d);
+
+/* ---- events -------------------------------------------------------------------------- */
+
+#define DH_EV_CODE 40
+
+typedef struct {
+    char     code[DH_EV_CODE];      /* "VideoMotion", "CrossLineDetection", ... */
+    int      action;                /* cam_events.h's CAM_EV_START, _STOP, _PULSE; -1 other */
+    int      index;                 /* the channel (an alarm input's number for AlarmLocal); -1 none */
+    unsigned type;                  /* CH_EV_* bit; 0: not an alarm vigil shows */
+} dh_event_t;
+
+/* The CH_EV_* bit of an event code; 0 for the device's other news
+ * (NewFile, TimeChange, ...). [H]: the event codes; the smart ones as
+ * the IVS rules name them. */
+unsigned dh_event_type(const char *code);
+/* The events of a client.notifyEventStream call (its params.eventList,
+ * or one bare event): how many went into `out` (at most `max`); -1 when
+ * it is not one. */
+int dh_events_parse(const char *json, size_t len, dh_event_t *out, int max);
 
 #endif /* DAHUA_PROTO_H */

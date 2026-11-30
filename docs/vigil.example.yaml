@@ -20,7 +20,8 @@ version: 1
 #     otherwise the main stream everywhere.
 #   events: Camera events. Where its alarms (motion, people, vehicles, line
 #     crossing, video loss, tamper, alarm input) come from. auto: NETIP alarms
-#     for a netip:// camera, else ONVIF events when it has them; netip; onvif
+#     for a netip:// camera, the events of a dahua:// camera's own connection
+#     (Dahua's eventManager), else ONVIF events when it has them; netip; onvif
 #     (a NETIP camera's too); majestic: as auto, and the licence plates of
 #     OpenIPC majestic's own analytics feed (http://host/api/v1/analytics; its
 #     format not confirmed yet); off. One of: auto, netip, onvif, majestic,

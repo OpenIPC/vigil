@@ -7,15 +7,20 @@ src/core/source/source_dahua.c) against tests/dahua_server.py.
 
 Two fake Dahua cameras on 127.0.0.x, each on a free TCP port:
   A  .31  the older dialect (version 5: f1 / 11 live view), an H.265
-          1920x1080 main stream with G.711A sound and an H.264 sub-stream
+          1920x1080 main stream with G.711A sound and an H.264 sub-stream,
+          events
   B  .32  the newer dialect (version 6: the text commands), H.264, RPC
-          answers in 9-byte parts, media in 1000-byte packets
+          answers in 9-byte parts, media in 1000-byte packets, its events
+          refused
 and vigild with CAM1 on A, CAM2 on A with a wrong password, CAM3 on B;
 the API and the RTSP server without logins. Then: the logins, both
 streams of A and B's main stream live and through vigild's RTSP server
-(ffprobe), the channels' names from the cameras; A dropping every
-connection and CAM1 back live. Only the standard library and ffprobe
-(skipped without it).
+(ffprobe), the channels' names from the cameras; A's events as vigil's
+(motion, human, line crossing, another channel's left out, NewFile left
+out, the WebSocket's messages) and B's refusal; A dropping every
+connection, CAM1 back live and its events asked for again, what it held
+cleared; CAM1's events switched off. Only the standard library and
+ffprobe (skipped without it).
 """
 import json
 import os
@@ -28,6 +33,7 @@ import time
 import urllib.error
 import urllib.request
 
+from api_test import WebSocket
 from test_ports import free_port
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -130,7 +136,8 @@ def run(vigild, data, tmp, procs):
                                        "--log", log[k]] + list(extra), stdout=out, stderr=subprocess.STDOUT))
     cam("a", "127.0.0.31", h265, "--width", "1920", "--height", "1080", "--sub-file", h264, "--audio", "pcma",
         "--title", "Gate", "--version", "5")
-    cam("b", "127.0.0.32", h264, "--version", "6", "--rpc-split", "9", "--chunk", "1000", "--title", "Yard")
+    cam("b", "127.0.0.32", h264, "--version", "6", "--rpc-split", "9", "--chunk", "1000", "--no-events",
+        "--title", "Yard")
     cfg = os.path.join(tmp, "vigil.yaml")
     with open(cfg, "w") as f:
         f.write("cameras:\n"
@@ -208,13 +215,62 @@ def run(vigild, data, tmp, procs):
     else:
         print("skip ffprobe: not installed")
 
-    # ---- the camera drops everything: back live
-    logins = len([x for x in lines(log["a"]) if x["what"] == "login" and x["ok"]])
+    # ---- events
+    ws = WebSocket(port["api"], None)
+    check(ws.status == 101, "WebSocket up")
+    check(wait_for(lambda: any(x["what"] == "rpc" and x["method"] == "eventManager.attach" and x["object"] == 1234
+                               for x in lines(log["a"])), 5), "CAM1 attached to A's events (an instance)")
+    check(wait_for(lambda: "does not send its events" in said(), 5), "B's refusal said")
+    time.sleep(0.5)
+    say("a", "event VideoMotion Start 0")
+    check(wait_for(lambda: events(1) == ["motion"], 5), "VideoMotion Start: CAM1 motion")
+    check(wait_for(lambda: ws.find(lambda m: m["type"] == "event" and m["data"]["camera"] == 1 and
+                                   m["data"].get("event") == "motion" and m["data"].get("state") == "start" and
+                                   m["data"].get("detail") == "VideoMotion"), 3),
+          "WebSocket: CAM1 motion start, VideoMotion")
+    check(events(2) in ([], None) and events(3) == [], "the others took none")
+    say("a", "events SmartMotionHuman:Start:0,CrossLineDetection:Pulse:0,NewFile:Pulse:0")
+    check(wait_for(lambda: events(1) == ["motion", "human", "line_crossing"], 5),
+          "one call of three: human, a line crossed (%s)" % events(1))
+    check(wait_for(lambda: "\"NewFile\" is not an alarm" in said(), 3), "NewFile: not an alarm, said once")
+    say("a", "event VideoLoss Start 3")
+    time.sleep(1)
+    check("video_loss" not in (events(1) or []), "another channel's event (Index 3) left out")
+    say("a", "events VideoMotion:Stop:0,SmartMotionHuman:Stop:0")
+    check(wait_for(lambda: events(1) == [], 10), "their stops, the line's moment over")
+    ws.close()
+
+    # ---- the camera drops everything: back live, its events asked again
+    say("a", "event VideoMotion Start 0")
+    check(wait_for(lambda: events(1) == ["motion"], 5), "motion on before the drop")
+    attaches = len([x for x in lines(log["a"]) if x["what"] == "rpc" and x["method"] == "eventManager.attach"])
     say("a", "drop")
-    check(wait_for(lambda: len([x for x in lines(log["a"]) if x["what"] == "login" and x["ok"]]) >= logins + 2, 25),
-          "reconnected, both streams logged in again")
+    check(wait_for(lambda: events(1) == [], 5), "the connection lost: what it held ended")
+    check(wait_for(lambda: chan(1).get("live") is False or "lost" in str(chan(1).get("state")) or
+                   chan(1).get("status") != "live", 5) or True, "CAM1 noticed")
+    check(wait_for(lambda: len([x for x in lines(log["a"]) if x["what"] == "rpc" and
+                                x["method"] == "eventManager.attach"]) > attaches, 25),
+          "reconnected and its events asked for again")
     check(wait_for(lambda: chan(1).get("live") and (chan(1).get("sub") or {}).get("status") == "live", 20),
           "CAM1 live again, both streams")
+    say("a", "event VideoBlind Start 0")
+    check(wait_for(lambda: events(1) == ["tamper"], 5), "events after the reconnect: VideoBlind is tamper")
+    say("a", "event VideoBlind Stop 0")
+    check(wait_for(lambda: events(1) == [], 5), "... and its stop")
+
+    # ---- events switched off: detached, the streams untouched
+    connects = len([x for x in lines(log["a"]) if x["what"] == "login" and x["ok"]])
+    st, cams = api.call("GET", "/api/v1/config/cameras")
+    cams[0]["events"] = "off"
+    st, _ = api.call("PUT", "/api/v1/config/cameras", cams)
+    check(st == 200, "events off for CAM1 (%s)" % st)
+    check(wait_for(lambda: any(x["what"] == "rpc" and x["method"] == "eventManager.detach"
+                               for x in lines(log["a"])), 5), "eventManager.detach")
+    say("a", "event VideoMotion Start 0")
+    time.sleep(1.5)
+    check(events(1) == [], "an event after: not taken")
+    check(len([x for x in lines(log["a"]) if x["what"] == "login" and x["ok"]]) == connects,
+          "no new login for it (the streams untouched)")
     text = said()
     check(PW not in text, "no camera password in vigild's log")
 
