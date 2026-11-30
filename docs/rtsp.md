@@ -1,7 +1,8 @@
 # RTSP server
 
 `vigild` passes its cameras on to other clients over RTSP: a VMS, VLC or
-ffmpeg, another recorder, a phone app. What a client gets is what the camera
+ffmpeg, another recorder, a phone app. It plays its recordings to them
+too ([below](#recordings)), as ONVIF's replay has it. What a client gets is what the camera
 sent, H.264 or H.265 as recorded, without re-encoding and without a second
 connection to the camera: the session that records and shows a stream hands
 each access unit to the server too (`src/core/stream_tap.c`).
@@ -70,6 +71,100 @@ answers `503` with `Retry-After`.
   session of its own beside the channel's stream (`rtsp_client.c`,
   `rtsp_open_backchannel`).
 
+## Recordings
+
+The recordings play over the same server, from a time, as they were
+recorded (no re-encoding), with the sound when the camera's was recorded:
+
+| Path | Plays |
+|------|-------|
+| `/ch1/main?start=20261130T101500Z` (any stream's path above, with `start=`) | CAM1's main stream from 10:15:00 UTC |
+| `/ch1/sub?start=…&end=…` | the sub-stream's recording (`cameras[].record_sub`), up to `end` |
+| `/playback/ch1/main`, `/playback/ch1` | the oldest recording on, or `start=` (ONVIF's `GetReplayUri` gives this one) |
+| `/Streaming/tracks/101?starttime=…&endtime=…`, also under `/ISAPI` | Hikvision style |
+| `/cam/playback?channel=1&subtype=0&starttime=2026_11_30_10_15_00&endtime=…` | Dahua style |
+
+Times are `20261130T101500Z` (ONVIF and Hikvision; `.250` for a fraction
+of a second), `2026-11-30T10:15:00Z` or with an offset (`+03:00`,
+URL-encoded or not), Unix seconds, or Dahua's `2026_11_30_10_15_00`;
+without `Z` or an offset they are the recorder's local time, as its screen
+shows it. A start inside recorded video starts at the keyframe at or
+before it; inside a gap, at the next recorded video. A channel without
+recordings answers `404`; recordings that cannot be read (no disk mounted
+yet) `503`.
+
+```sh
+ffmpeg -rtsp_transport tcp -i 'rtsp://user:pass@nvr/ch1/main?start=20261130T101500Z&end=20261130T101600Z' -c copy cut.mkv
+```
+
+What a client can do with it, by RFC 2326 and the ONVIF Streaming
+Specification's section 6 (*Playback*):
+
+- **Seek**: a `PLAY` with `Range: clock=20261130T101700Z-` (absolute) or
+  `Range: npt=90-` (seconds from the URL's start, or from the oldest
+  recording; VLC's and ffmpeg's seek bar). It acts at once, whether or
+  not the client says `Immediate: yes`; the packets of the new place come
+  after its answer, whose `Range` and `RTP-Info` say where it starts. A
+  closed range (`clock=a-b`, or the URL's `end=`) stops there.
+- **Pause and resume**: `PAUSE`, then a `PLAY` without `Range` goes on
+  where it stopped.
+- **Speed**: `Scale:` from 0.25 to 64 forward, back with a minus. Up to
+  4x every picture, paced; faster, keyframes only (at most 8 a second,
+  as the screen's fast playback does); backwards, keyframes, from later
+  to earlier. The sound is sent at 1x only. The answer repeats the
+  `Scale`.
+- **As fast as the client takes it**: `Rate-Control: no` (ONVIF): no
+  pacing, the transport's flow control alone, for export and for
+  clients that pace themselves; `Scale: -1` with it sends whole GOPs from
+  later to earlier, each GOP's pictures in their own order.
+- **Fewer pictures**: `Frames: intra` (keyframes only) or `intra/<ms>`
+  (at least that far apart in the recording); `predicted` and `all` send
+  every picture.
+- **Gaps** are skipped: with Rate-Control (the default) the next recorded
+  video follows the last before the gap at once, the RTP times going on
+  smoothly.
+- **The end**: at the end of what is recorded, a stream still being
+  recorded goes on with what is written next (a few seconds behind live:
+  the fragments as they are flushed); one that is not ends there. At the
+  end of a closed range, the end of a stream not being recorded, or the
+  start of the recordings going back, a client that did not send
+  `Require: onvif-replay` gets an RTCP `BYE` on each track once it has
+  every packet, so ffmpeg finishes; an ONVIF client is told by the T bit
+  below and the session stays (a later recording is sent as it comes,
+  6.9).
+
+**The replay header extension** (ONVIF Streaming 6.3, id `0xABAC`): the
+first packet of every picture and every packet of the sound carries the
+recording's own time (NTP, the camera's time as recorded) and the bits
+C (a keyframe; every sound frame), E (the last picture before a gap, or
+before the end), D (it does not follow the one sent before: the first
+after a `PLAY`, each GOP going back, the first after a stretch that had
+ended), T (the last there is: the end of the range or of the recording)
+and the low byte of the `PLAY`'s CSeq, so a client tells the packets of
+a new `PLAY` from the old ones. Every client gets it; RTSP clients that
+do not know it skip it, as RFC 3550 has them.
+
+**RTP times**: with Rate-Control, when the client is to show each
+picture (RFC 2326 Appendix B): the recording's time divided by the
+speed, going on over gaps and seeks; sender reports map them to the wall
+clock from before the first packet. With `Rate-Control: no`, the
+recording's own times (6.6.3: going back, a GOP's times rise and each
+GOP's start falls), and the sender reports' times are zero (6.11).
+
+ONVIF clients send `Require: onvif-replay` with their requests: it is
+taken (another option there is answered `551 Option not supported`), the
+SDP then gives the range as `a=range:clock=…` and each track its
+`a=x-onvif-track:VIDEO001` / `AUDIO001`, the track tokens of
+[ONVIF's recordings](onvif.md#recordings-profile-g).
+
+Each playback session counts as one of `rtsp_server.max_clients`, over TCP
+or UDP alike, and needs the **`playback`** permission (below). Its
+reading is a thread of its own, at the pace the client takes the
+packets: a ring of 1 MiB (main stream; 512 KiB sub-stream, larger for a
+picture that does not fit) that the reader waits on when it is full,
+rather than overwriting packets the client has not had, so a slow client
+only slows its own reading. The server thread never reads the disk.
+
 ## The picture at once
 
 A decoder can only start at a keyframe, which cameras send every 1 to 4 s.
@@ -91,10 +186,12 @@ screen may wait for its keyframe; the next ones do not.
 
 `rtsp_server.auth` (on by default): **Digest** (RFC 2617, MD5, realm
 `vigil`) against [vigil's users](api.md#accounts-and-permissions); the user's
-group needs the **`live`** permission (live view: the same right as watching
-a camera on the screen or through the API), so `admin` and the built-in
-`user` group can watch, a group without `live` gets `403`. Basic is not
-offered: the password would cross the network in clear.
+group needs the **`live`** permission for the cameras live (the same right
+as watching a camera on the screen or through the API) and the
+**`playback`** permission for their recordings (as the API's
+`/api/v1/record/`), so `admin` and the built-in `user` group can do both,
+a group without the one asked for gets `403`. Basic is not offered: the
+password would cross the network in clear.
 
 Digest needs the password, or `md5(user:vigil:password)` (HA1), and
 vigil's users file holds `crypt(3)` hashes, from which it cannot be had. So
@@ -119,7 +216,7 @@ watch every camera (logged as `WITHOUT authentication`).
 |-----|------|---------|---------|
 | `rtsp_server.enabled` | boolean | `true` | Serve the cameras over RTSP. |
 | `rtsp_server.port` | 1..65535 | `554` | The RTSP port (TCP). |
-| `rtsp_server.auth` | boolean | `true` | Require a Digest login with the `live` permission. |
+| `rtsp_server.auth` | boolean | `true` | Require a Digest login, with the `live` permission (cameras) or `playback` (recordings). |
 | `rtsp_server.max_clients` | 1..32 | `8` | Sessions being sent a stream at once; one more gets `453 Not Enough Bandwidth`. |
 
 All of them apply while `vigild` runs: a new port or `enabled` restarts the
@@ -137,7 +234,9 @@ interleaved connection from its `PLAY` (back to `management` at its
 
 ## Inside
 
-`src/api/rtsp_server.c`, one thread with `poll()` for every client.
+`src/api/rtsp_server.c`, one thread with `poll()` for every client;
+`src/api/rtsp_play.c`, a thread per recording being played, reading the
+store through `src/core/rec_replay.c`.
 
 - A stream being served has a **tap** (`stream_tap.h`) and a **ring** of
   RTP packets. The camera's session thread packetizes each access unit

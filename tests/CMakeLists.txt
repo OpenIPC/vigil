@@ -21,6 +21,10 @@ add_executable(test_rec test_rec.c)
 target_link_libraries(test_rec PRIVATE vigil_core)
 add_test(NAME rec COMMAND test_rec ${CMAKE_CURRENT_SOURCE_DIR}/data ${CMAKE_CURRENT_BINARY_DIR}/rec-work)
 # Playing recordings into decoders: seeks, pace, keyframes only, four cameras on one clock.
+add_executable(test_replay test_replay.c)
+target_link_libraries(test_replay PRIVATE vigil_core)
+add_test(NAME replay COMMAND test_replay ${CMAKE_CURRENT_SOURCE_DIR}/data ${CMAKE_CURRENT_BINARY_DIR}/replay-work)
+
 add_executable(test_play test_play.c)
 target_link_libraries(test_play PRIVATE vigil_core)
 add_test(NAME play COMMAND test_play ${CMAKE_CURRENT_SOURCE_DIR}/data ${CMAKE_CURRENT_BINARY_DIR}/play-work)
@@ -199,6 +203,14 @@ if(Python3_FOUND)
     add_test(NAME onvif_e2e
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/onvif_test.py $<TARGET_FILE:vigild>
                      ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264)
+    # Recordings over the RTSP server: logins and the playback permission,
+    # ffprobe and ffmpeg from a time, seeks, Scale, Rate-Control no,
+    # reverse, the gap and the end in ONVIF's replay header extension;
+    # and ONVIF Profile G: recording search, recordings, replay.
+    add_test(NAME replay_e2e
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/replay_test.py $<TARGET_FILE:vigild>
+                     ${CMAKE_CURRENT_SOURCE_DIR}/data)
+    set_tests_properties(replay_e2e PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
     # The NETIP server: XM's clients' logins, information, live view on one
     # connection or two, the LAN search, and vigil's own NETIP source
     # recording from it. Alone: it answers searches on UDP 34569.

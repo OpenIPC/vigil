@@ -396,9 +396,15 @@ WebSocket. No conversion on the recorder.
 
 ### To other clients
 
-The RTSP server plays recordings too: `rtsp://NVR/ch1/main?start=...`
-(with `Range: clock=` and `Scale:` for speed), and ONVIF Profile G
-(recording search and replay) builds on the same queries. Later phases.
+The RTSP server plays recordings too ([rtsp.md](rtsp.md#recordings)):
+`rtsp://NVR/ch1/main?start=20261130T101500Z`, seeks with `Range: clock=`,
+`Scale:` for speed, ONVIF's replay extensions. It reads the store through
+`src/core/rec_replay.c`: the same plans and fragments as the screen's
+playback, pulled one access unit at a time by the session's own thread
+(every picture with the sound merged in by time; keyframes only forward
+or back at a distance; back a GOP at a time, each GOP forward), saying
+where the recording has a gap. ONVIF Profile G's search and replay
+([onvif.md](onvif.md#recordings-profile-g)) answer from the same queries.
 
 ### Export
 
@@ -634,8 +640,8 @@ video; Disk Groups puts targets and cameras in groups ([ui.md](ui.md)).
    the alarm's end plus `alarm_actions.record_post`) starts and ends such
    a recording like a camera's own detection.
 4. **More**: sub-stream recording (built: "Sub-streams"), RTSP playback
-   and ONVIF Profile G, audio, several targets (built: "Several
-   targets"), flash wear estimates.
+   and ONVIF Profile G (built: "To other clients"), audio, several
+   targets (built: "Several targets"), flash wear estimates.
 
 ## Sub-streams
 

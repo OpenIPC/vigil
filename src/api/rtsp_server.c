@@ -27,6 +27,12 @@
  * PLAY, PAUSE, TEARDOWN, GET_PARAMETER/SET_PARAMETER as keepalives; one
  * session (the video track, and the audio track if asked for) per
  * connection, ended with it.
+ *
+ * A recording (a URL with start=, /playback/...) is a session of its own
+ * stream: a ring filled by a player thread (rtsp_play.c) that waits for
+ * room instead of being overtaken. Its DESCRIBE waits for the player to
+ * find the format and its PLAY for the player to start, the request kept
+ * meanwhile (conn_pending): this thread never reads the disk.
  */
 #define _DEFAULT_SOURCE
 #include <arpa/inet.h>
@@ -55,6 +61,7 @@
 #include "logs.h"
 #include "md5.h"
 #include "qos.h"
+#include "rtsp_int.h"
 #include "rtsp_server.h"
 #include "sha1.h"
 #include "stream_tap.h"
@@ -65,7 +72,7 @@
 #define IN_CAP          4096        /* a request with its headers */
 #define OUT_CAP         (64u << 10) /* a client's output, replies and packets */
 #define OUT_REPLY       4096        /* of it kept for replies */
-#define RTP_PAYLOAD     1400        /* fits a 1500-byte Ethernet MTU with IP/UDP/RTP */
+#define RTP_PAYLOAD     RS_RTP_PAYLOAD
 /* A ring holds a GOP for the next client to start from, and is how far
  * a client may fall behind before it skips: it doubles at a keyframe
  * when the GOP before did not fit, up to its cap (an 8 Mbit/s main
@@ -99,37 +106,6 @@ enum { R_AU = 1, R_KEY = 2, R_AUDIO = 4 };
 #define UDP_AUDIO       0x8000u
 #define REC_SIZE(len)   ((4 + (size_t)(len) + 3) & ~(size_t)3)
 
-typedef struct {
-    int             used;
-    int             ch, sub;
-    stream_tap_t   *tap;
-    pthread_mutex_t lock;           /* the ring, with the session thread */
-    uint8_t        *ring;
-    size_t          size;
-    uint64_t        head, tail;     /* virtual offsets: [tail, head) is valid */
-    uint64_t        key;            /* where the newest keyframe starts */
-    uint64_t        moved_from, moved_to;   /* the ring's last growth: its old head, new start */
-    int             have_key;
-    uint16_t        seq;
-    uint32_t        ssrc;
-    vg_codec_t      codec;          /* what its SDP said */
-    int             codec_changed;
-    int             have_ts;
-    uint64_t        pts_ref, last_pts;
-    uint32_t        ts_ref, last_ts;
-    uint64_t        last_at;        /* monotonic us of the last AU */
-    /* The audio track (its SDP's): VG_AUDIO_NONE when there is none. */
-    vg_audio_info_t ai;
-    uint16_t        aseq;
-    uint32_t        assrc;
-    int             a_have_ts;
-    uint64_t        a_pts_ref, a_last_pts;
-    uint32_t        a_ts_ref, a_last_ts;
-    uint64_t        a_last_at;
-    /* The server thread's own. */
-    int             clients;
-    time_t          idle_since;
-} rs_stream_t;
 
 typedef struct {
     int             fd;
@@ -165,6 +141,22 @@ typedef struct {
     time_t          sr_at, play_at;
     unsigned        drops;
     uint64_t        bytes;
+    unsigned        perms;          /* the logged-in user's (users.h) */
+    /* Playing a recording (rtsp_play.c): its player, and the URL it was
+     * made for. A request that waits for the player (the format for a
+     * DESCRIBE, the start of a PLAY) is kept in `pend` and handled again
+     * when the player has its answer; the requests after it wait. */
+    rs_play_t      *play;
+    uint64_t        play_origin;    /* npt 0: the URL's start (or the oldest recording) */
+    uint64_t        play_end;       /* the URL's end (0: none) */
+    int             onvif;          /* Require: onvif-replay */
+    int             pending;        /* a request waits: 1 its format, 2 its PLAY's start */
+    int             range_clock;    /* the PLAY's answer in clock= (else npt=) */
+    uint64_t        play_start;     /* the URL's start (0: none) */
+    char           *pend;
+    char            pend_url[512], pend_cseq[16];
+    rs_play_req_t   preq;
+    int             bye_sent;
 } rs_conn_t;
 
 typedef struct {
@@ -278,32 +270,38 @@ static void ring_fit(rs_stream_t *st)
     st->have_key = 0;
 }
 
-/* One RTP packet: `pre` (a FU's headers) then `data`. */
-static void rtp_put(rs_stream_t *st, uint32_t ts, int marker, unsigned flags, const uint8_t *pre,
+/* One RTP packet: the header extension `ext` (RS_EXT_LEN bytes, or NULL),
+ * `pre` (a FU's headers), then `data`. */
+static void rtp_put(rs_stream_t *st, uint32_t ts, int marker, unsigned flags, const uint8_t *ext, const uint8_t *pre,
                     size_t pre_len, const uint8_t *data, size_t len)
 {
     uint64_t at;
-    uint8_t *p = ring_put(st, 12 + pre_len + len, flags, &at);
+    size_t xl = ext ? RS_EXT_LEN : 0;
+    uint8_t *p = ring_put(st, 12 + xl + pre_len + len, flags, &at);
     int audio = (flags & R_AUDIO) != 0;
-    p[0] = 0x80;
+    p[0] = ext ? 0x90 : 0x80;
     p[1] = (uint8_t)((marker ? 0x80 : 0) | (audio ? audio_pt(&st->ai) : PT));
     put16(p + 2, audio ? st->aseq++ : st->seq++);
     put32(p + 4, ts);
     put32(p + 8, audio ? st->assrc : st->ssrc);
-    memcpy(p + 12, pre, pre_len);
-    memcpy(p + 12 + pre_len, data, len);
+    if (ext) memcpy(p + 12, ext, xl);
+    memcpy(p + 12 + xl, pre, pre_len);
+    memcpy(p + 12 + xl + pre_len, data, len);
     if (flags & R_KEY) {
         st->key = at;
         st->have_key = 1;
     }
 }
 
-/* One NAL unit (no start code): as it is, or in fragments. */
-static void nal_put(rs_stream_t *st, uint32_t ts, int marker, unsigned *flags, const uint8_t *nal, size_t len)
+/* One NAL unit (no start code): as it is, or in fragments. *ext goes in
+ * the first packet (and is used up). */
+static void nal_put(rs_stream_t *st, uint32_t ts, int marker, unsigned *flags, const uint8_t **ext,
+                    const uint8_t *nal, size_t len)
 {
     if (len <= RTP_PAYLOAD) {
-        rtp_put(st, ts, marker, *flags, NULL, 0, nal, len);
+        rtp_put(st, ts, marker, *flags, *ext, NULL, 0, nal, len);
         *flags = 0;
+        *ext = NULL;
         return;
     }
     uint8_t pre[3];
@@ -328,8 +326,9 @@ static void nal_put(rs_stream_t *st, uint32_t ts, int marker, unsigned *flags, c
         size_t n = left < chunk ? left : chunk;
         int last = n == left;
         pre[hl - 1] = (uint8_t)(type | (first ? 0x80 : 0) | (last ? 0x40 : 0));
-        rtp_put(st, ts, marker && last, *flags, pre, hl, p, n);
+        rtp_put(st, ts, marker && last, *flags, *ext, pre, hl, p, n);
         *flags = 0;
+        *ext = NULL;
         p += n;
         left -= n;
         first = 0;
@@ -366,6 +365,40 @@ static uint32_t rtp_ts(rs_stream_t *st, const vg_au_t *au)
     return st->last_ts;
 }
 
+void rs_put_video(rs_stream_t *st, uint32_t ts, int key, const uint8_t *b, size_t len, const uint8_t *ext)
+{
+    unsigned flags = R_AU | (key ? R_KEY : 0);
+    const uint8_t *pend = NULL;
+    size_t i = after_sc(b, len, 0), pend_len = 0;
+    while (i < len) {
+        size_t next = after_sc(b, len, i), end = next < len ? next - 3 : len;
+        while (end > i && b[end - 1] == 0) --end;   /* a 4-byte start code's zero */
+        if (end - i >= 2) {
+            if (pend) nal_put(st, ts, 0, &flags, &ext, pend, pend_len);
+            pend = b + i;
+            pend_len = end - i;
+        }
+        i = next;
+    }
+    if (pend) nal_put(st, ts, 1, &flags, &ext, pend, pend_len);
+}
+
+size_t rs_room(size_t len)
+{
+    /* per packet a record header, RTP, the extension, a FU header and
+     * padding; per NAL unit a packet more at most; a wrap of the ring */
+    return len + (len / (RTP_PAYLOAD - 3) + 64) * (4 + 12 + RS_EXT_LEN + 3 + 3) + REC_SIZE(12 + RS_EXT_LEN + RTP_PAYLOAD);
+}
+
+void rs_wake(void) { wake(); }
+
+uint32_t rs_ssrc(void)
+{
+    uint8_t r[4];
+    vg_random(r, sizeof r, VG_RAND_WEAK);   /* an SSRC only has to differ */
+    return (uint32_t)r[0] << 24 ^ (uint32_t)r[1] << 16 ^ (uint32_t)r[2] << 8 ^ r[3];
+}
+
 static void on_au(void *user, const vg_au_t *au, const vg_stream_info_t *si, vg_codec_t codec)
 {
     (void)si;
@@ -375,21 +408,7 @@ static void on_au(void *user, const vg_au_t *au, const vg_stream_info_t *si, vg_
         st->codec_changed = 1;
     } else {
         if (au->key) ring_fit(st);
-        uint32_t ts = rtp_ts(st, au);
-        unsigned flags = R_AU | (au->key ? R_KEY : 0);
-        const uint8_t *b = au->data, *pend = NULL;
-        size_t len = au->len, i = after_sc(b, len, 0), pend_len = 0;
-        while (i < len) {
-            size_t next = after_sc(b, len, i), end = next < len ? next - 3 : len;
-            while (end > i && b[end - 1] == 0) --end;   /* a 4-byte start code's zero */
-            if (end - i >= 2) {
-                if (pend) nal_put(st, ts, 0, &flags, pend, pend_len);
-                pend = b + i;
-                pend_len = end - i;
-            }
-            i = next;
-        }
-        if (pend) nal_put(st, ts, 1, &flags, pend, pend_len);
+        rs_put_video(st, rtp_ts(st, au), au->key, au->data, au->len, NULL);
     }
     pthread_mutex_unlock(&st->lock);
     wake();
@@ -414,37 +433,38 @@ static uint32_t rtp_ts_audio(rs_stream_t *st, const vg_audio_t *a)
     return st->a_last_ts;
 }
 
+void rs_put_audio(rs_stream_t *st, uint32_t ts, const uint8_t *d, size_t len, const uint8_t *ext)
+{
+    if (st->ai.codec == VG_AUDIO_AAC) {
+        /* RFC 3640 AAC-hbr: one 16-bit AU header (13-bit size, 3-bit
+         * index), the AU after it; one larger than a packet goes in
+         * parts, each with the same header (3.2.3). */
+        uint8_t hdr[4] = { 0, 16, (uint8_t)(len >> 5), (uint8_t)(len << 3) };
+        for (size_t off = 0; len < 8192 && off < len;) {
+            size_t n = len - off < RTP_PAYLOAD - 4 ? len - off : RTP_PAYLOAD - 4;
+            rtp_put(st, ts, off + n == len, R_AUDIO, ext, hdr, 4, d + off, n);
+            off += n;
+        }
+    } else if (st->ai.codec == VG_AUDIO_OPUS) {
+        if (len <= RTP_PAYLOAD) rtp_put(st, ts, 0, R_AUDIO, ext, NULL, 0, d, len);
+    } else if (st->ai.channels) {
+        /* G.711: whole sample frames to a packet, the timestamp on. */
+        size_t step = RTP_PAYLOAD / st->ai.channels * st->ai.channels;
+        for (size_t off = 0; off < len; off += step) {
+            size_t n = len - off < step ? len - off : step;
+            rtp_put(st, ts + (uint32_t)(off / st->ai.channels), 0, R_AUDIO, ext, NULL, 0, d + off, n);
+        }
+    }
+}
+
 static void on_audio(void *user, const vg_audio_t *a)
 {
     rs_stream_t *st = user;
     pthread_mutex_lock(&st->lock);
     /* What the SDP said, or nothing: a camera that changed its sound gets
      * a new stream for the next client (stream_get). */
-    if (st->ai.codec != VG_AUDIO_NONE && audio_info_same(&st->ai, a->info)) {
-        uint32_t ts = rtp_ts_audio(st, a);
-        const uint8_t *d = a->data;
-        size_t len = a->len;
-        if (st->ai.codec == VG_AUDIO_AAC) {
-            /* RFC 3640 AAC-hbr: one 16-bit AU header (13-bit size, 3-bit
-             * index), the AU after it; one larger than a packet goes in
-             * parts, each with the same header (3.2.3). */
-            uint8_t hdr[4] = { 0, 16, (uint8_t)(len >> 5), (uint8_t)(len << 3) };
-            for (size_t off = 0; len < 8192 && off < len;) {
-                size_t n = len - off < RTP_PAYLOAD - 4 ? len - off : RTP_PAYLOAD - 4;
-                rtp_put(st, ts, off + n == len, R_AUDIO, hdr, 4, d + off, n);
-                off += n;
-            }
-        } else if (st->ai.codec == VG_AUDIO_OPUS) {
-            if (len <= RTP_PAYLOAD) rtp_put(st, ts, 0, R_AUDIO, NULL, 0, d, len);
-        } else {
-            /* G.711: whole sample frames to a packet, the timestamp on. */
-            size_t step = RTP_PAYLOAD / st->ai.channels * st->ai.channels;
-            for (size_t off = 0; off < len; off += step) {
-                size_t n = len - off < step ? len - off : step;
-                rtp_put(st, ts + (uint32_t)(off / st->ai.channels), 0, R_AUDIO, NULL, 0, d + off, n);
-            }
-        }
-    }
+    if (st->ai.codec != VG_AUDIO_NONE && audio_info_same(&st->ai, a->info))
+        rs_put_audio(st, rtp_ts_audio(st, a), a->data, a->len, NULL);
     pthread_mutex_unlock(&st->lock);
     wake();
 }
@@ -525,14 +545,45 @@ static int sessions(void)
 
 static const char *stream_name(int sub) { return sub ? "sub" : "main"; }
 
+/* The player and its URL gone (its thread ends on its own). */
+static void play_drop(rs_conn_t *c)
+{
+    rsp_free(c->play);
+    c->play = NULL;
+    c->pending = 0;
+    free(c->pend);
+    c->pend = NULL;
+}
+
 static void session_end(rs_conn_t *c, const char *why)
 {
-    if (!c->st) return;
-    if (c->play_at)
+    if (!c->st) {
+        if (c->play) play_drop(c);
+        return;
+    }
+    if (c->play_at && c->play)
+        vg_log("rtsp: %s%s%s CH%d %s playback: %s after %ld s, %llu KiB, %llu frames", c->addr,
+               c->user[0] ? " " : "", c->user, c->ch + 1, stream_name(c->sub), why, (long)(mono() - c->play_at),
+               (unsigned long long)(c->bytes >> 10), (unsigned long long)rsp_units(c->play));
+    else if (c->play_at)
         vg_log("rtsp: %s%s%s CH%d %s: %s after %ld s, %llu KiB, skipped to a keyframe %u times", c->addr,
                c->user[0] ? " " : "", c->user, c->ch + 1, stream_name(c->sub), why, (long)(mono() - c->play_at),
                (unsigned long long)(c->bytes >> 10), c->drops);
     rs_stream_t *st = c->st;
+    if (c->play) {
+        /* its own stream: freed with the player */
+        if (c->tcp && c->play_at) qos_mark(c->fd, QOS_MANAGEMENT, 1);
+        c->st = NULL;
+        c->playing = 0;
+        c->video = c->audio = 0;
+        c->apkts = c->aoctets = 0;
+        c->session[0] = 0;
+        c->play_at = 0;
+        c->bytes = 0;
+        c->bye_sent = 0;
+        play_drop(c);
+        return;
+    }
     if (c->tcp && c->play_at) qos_mark(c->fd, QOS_MANAGEMENT, 1);
     c->st = NULL;
     c->playing = 0;
@@ -645,8 +696,15 @@ static size_t media_fill(rs_conn_t *c, uint8_t *buf, size_t cap)
     rs_stream_t *st = c->st;
     size_t used = 0, hl = c->tcp ? 4 : 2;
     pthread_mutex_lock(&st->lock);
-    if (c->pos == st->moved_from) c->pos = st->moved_to;     /* up to date when it grew */
-    if (!c->wait_key && c->pos < st->tail) {
+    if (st->play) {
+        /* A recording: nothing it has not taken is overwritten, except
+         * what a new PLAY threw away (or a ring made larger, empty). */
+        if (c->pos < st->tail) c->pos = st->tail;
+        c->wait_key = 0;
+    } else if (c->pos == st->moved_from) {
+        c->pos = st->moved_to;     /* up to date when it grew */
+    }
+    if (!st->play && !c->wait_key && c->pos < st->tail) {
         /* Overtaken: what it missed is gone; on at the next keyframe
          * still in the ring, or the next to come. */
         ++c->drops;
@@ -696,6 +754,10 @@ static size_t media_fill(rs_conn_t *c, uint8_t *buf, size_t cap)
             c->octets += (uint32_t)(len - 12);
         }
     }
+    if (st->play && st->rpos != c->pos) {
+        st->rpos = c->pos;
+        pthread_cond_signal(&st->room);
+    }
     pthread_mutex_unlock(&st->lock);
     c->bytes += used;
     return used;
@@ -708,9 +770,27 @@ static void udp_send(rs_conn_t *c, const uint8_t *buf, size_t len, int rtcp, int
     sendto(g_udp[rtcp], buf, len, MSG_DONTWAIT, (struct sockaddr *)&to, sizeof to);
 }
 
+static void send_sr(rs_conn_t *c, int audio, int bye);
+
+/* A recording played to its end: once the client has every packet, an
+ * RTCP BYE on each track, so that a plain client (ffmpeg) knows it is
+ * over. */
+static void play_bye(rs_conn_t *c)
+{
+    rs_stream_t *st = c->st;
+    pthread_mutex_lock(&st->lock);
+    int done = st->bye && c->pos >= st->head;
+    pthread_mutex_unlock(&st->lock);
+    if (!done) return;
+    c->bye_sent = 1;
+    if (c->video) send_sr(c, 0, 1);
+    if (c->audio) send_sr(c, 1, 1);
+}
+
 /* Send the client what it can take now. -1: the connection is gone. */
 static int media_pump(rs_conn_t *c)
 {
+    if (c->playing && c->st && c->play && !c->bye_sent) play_bye(c);
     if (!c->playing || !c->st) return conn_flush(c);
     if (c->tcp) {
         size_t cap = OUT_CAP - OUT_REPLY;
@@ -738,13 +818,17 @@ static int media_pump(rs_conn_t *c)
 
 /* An RTCP sender report with the CNAME (RFC 3550 6.4.1, 6.5.1), for the
  * video track or the audio track. Both from the same wall clock and the
- * same pts, so a client lines the tracks up by them. */
-static void send_sr(rs_conn_t *c, int audio)
+ * same pts, so a client lines the tracks up by them. With `bye`, a BYE
+ * after them (6.6): a recording played to its end. A recording sent as
+ * fast as the client takes it (Rate-Control: no) has no timing to
+ * report: both times zero (ONVIF Streaming Specification 6.11). */
+static void send_sr(rs_conn_t *c, int audio, int bye)
 {
     rs_stream_t *st = c->st;
     struct timespec now;
     clock_gettime(CLOCK_REALTIME, &now);
     pthread_mutex_lock(&st->lock);
+    int zero = st->play && !st->ratectl;
     uint32_t ts, ssrc;
     if (audio) {
         ts = st->a_last_ts + (uint32_t)((mono_us() - st->a_last_at) * st->ai.rate / 1000000u);
@@ -754,13 +838,18 @@ static void send_sr(rs_conn_t *c, int audio)
         ssrc = st->ssrc;
     }
     pthread_mutex_unlock(&st->lock);
-    uint8_t p[4 + 28 + 20];
+    if (zero) {
+        ts = 0;
+        now.tv_sec = 0;
+        now.tv_nsec = 0;
+    }
+    uint8_t p[4 + 28 + 20 + 8];
     uint8_t *sr = p + 4;
     sr[0] = 0x80;
     sr[1] = 200;
     put16(sr + 2, 6);
     put32(sr + 4, ssrc);
-    put32(sr + 8, (uint32_t)now.tv_sec + 2208988800u);
+    put32(sr + 8, zero ? 0 : (uint32_t)now.tv_sec + 2208988800u);
     put32(sr + 12, (uint32_t)(((uint64_t)now.tv_nsec << 32) / 1000000000u));
     put32(sr + 16, ts);
     put32(sr + 20, audio ? c->apkts : c->pkts);
@@ -775,6 +864,14 @@ static void send_sr(rs_conn_t *c, int audio)
     memcpy(sd + 10, "vigil", 5);
     memset(sd + 15, 0, 5);
     size_t len = 28 + 20;
+    if (bye) {
+        uint8_t *b = sd + 20;
+        b[0] = 0x81;
+        b[1] = 203;
+        put16(b + 2, 1);
+        put32(b + 4, ssrc);
+        len += 8;
+    }
     if (c->tcp) {
         if (c->out_len + 4 + len > OUT_CAP - OUT_REPLY) return;     /* behind anyway */
         p[0] = '$';
@@ -978,8 +1075,212 @@ int rtsp_server_path(const char *url, int *ch, int *sub)
     return 0;
 }
 
+static int hexval(char c)
+{
+    return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+}
+
+/* "%3A" and the like decoded, in place. */
+static void url_decode(char *s)
+{
+    char *o = s;
+    for (const char *i = s; *i; ++i) {
+        int h1, h2;
+        if (*i == '%' && (h1 = hexval(i[1])) >= 0 && (h2 = hexval(i[2])) >= 0) {
+            *o++ = (char)(h1 << 4 | h2);
+            i += 2;
+        } else {
+            *o++ = *i == '+' ? ' ' : *i;
+        }
+    }
+    *o = 0;
+}
+
+int rtsp_server_time(const char *s, uint64_t *us)
+{
+    struct tm tm;
+    memset(&tm, 0, sizeof tm);
+    int n = 0, utc = 0;
+    long frac_us = 0;
+    size_t len = strlen(s);
+    if (len && strspn(s, "0123456789") == len) {
+        /* Unix seconds, or milliseconds */
+        unsigned long long v = strtoull(s, NULL, 10);
+        if (len >= 12) v /= 1000;
+        if (v < 946684800ull || v > 4102444800ull) return -1;
+        *us = (uint64_t)v * 1000000u;
+        return 0;
+    }
+    if (sscanf(s, "%4d%2d%2dT%2d%2d%2d%n", &tm.tm_year, &tm.tm_mon, &tm.tm_mday, &tm.tm_hour, &tm.tm_min,
+               &tm.tm_sec, &n) == 6 && n == 15) {
+    } else if (sscanf(s, "%4d-%2d-%2d%*1[T ]%2d:%2d:%2d%n", &tm.tm_year, &tm.tm_mon, &tm.tm_mday, &tm.tm_hour,
+                      &tm.tm_min, &tm.tm_sec, &n) == 6 && n == 19) {
+    } else if (sscanf(s, "%4d_%2d_%2d_%2d_%2d_%2d%n", &tm.tm_year, &tm.tm_mon, &tm.tm_mday, &tm.tm_hour, &tm.tm_min,
+                      &tm.tm_sec, &n) == 6 && n == 19) {
+    } else {
+        return -1;
+    }
+    const char *r = s + n;
+    if (*r == '.') {
+        long scale = 100000;
+        for (++r; *r >= '0' && *r <= '9'; ++r) {
+            frac_us += (*r - '0') * scale;
+            scale /= 10;
+        }
+    }
+    long off = 0;
+    if (*r == 'Z' || *r == 'z') {
+        utc = 1;
+        ++r;
+    } else if (*r == '+' || *r == '-') {
+        int hh = 0, mm = 0, k = 0;
+        if (sscanf(r + 1, "%2d:%2d%n", &hh, &mm, &k) == 2 && k == 5) {
+        } else if (sscanf(r + 1, "%2d%2d%n", &hh, &mm, &k) == 2 && k == 4) {
+        } else {
+            return -1;
+        }
+        off = (hh * 3600L + mm * 60L) * (*r == '-' ? -1 : 1);
+        utc = 1;
+        r += 1 + k;
+    }
+    if (*r) return -1;
+    if (tm.tm_year < 2000 || tm.tm_year > 2099 || tm.tm_mon < 1 || tm.tm_mon > 12 || tm.tm_mday < 1 ||
+        tm.tm_mday > 31 || tm.tm_hour > 23 || tm.tm_min > 59 || tm.tm_sec > 60)
+        return -1;
+    tm.tm_year -= 1900;
+    tm.tm_mon -= 1;
+    time_t t;
+    if (utc) {
+        t = timegm(&tm) - off;
+    } else {
+        /* no zone: the recorder's local time, as its screen shows it */
+        tm.tm_isdst = -1;
+        t = mktime(&tm);
+    }
+    if (t == (time_t)-1) return -1;
+    *us = (uint64_t)t * 1000000u + (uint64_t)frac_us;
+    return 0;
+}
+
+int rtsp_server_url(const char *url, int *ch, int *sub, uint64_t *start_us, uint64_t *end_us)
+{
+    const char *p = url;
+    if (!strncasecmp(p, "rtsp://", 7)) {
+        p = strchr(p + 7, '/');
+        if (!p) return -1;
+    }
+    char path[512];
+    if (snprintf(path, sizeof path, "%s", p) >= (int)sizeof path) return -1;
+    char *t = strstr(path, "/trackID=");
+    if (t) *t = 0;
+    *start_us = *end_us = 0;
+    int play = 0, have_start = 0;
+    /* the query's times */
+    char *q = strchr(path, '?');
+    if (q) {
+        char query[400];
+        snprintf(query, sizeof query, "%s", q + 1);
+        for (char *a = query, *next; a && *a; a = next) {
+            next = strchr(a, '&');
+            if (next) *next++ = 0;
+            char *eq = strchr(a, '=');
+            if (!eq) continue;
+            *eq = 0;
+            char v[64];
+            snprintf(v, sizeof v, "%s", eq + 1);
+            size_t vl = strlen(v);
+            while (vl && v[vl - 1] == '/') v[--vl] = 0;
+            url_decode(v);
+            int is_start = !strcasecmp(a, "start") || !strcasecmp(a, "starttime");
+            int is_end = !strcasecmp(a, "end") || !strcasecmp(a, "endtime");
+            if (!is_start && !is_end) continue;
+            uint64_t us;
+            if (rtsp_server_time(v, &us) < 0) return -1;
+            if (is_start) {
+                *start_us = us;
+                have_start = 1;
+            } else {
+                *end_us = us;
+            }
+        }
+    }
+    /* the playback paths, as the live ones they name */
+    char live[sizeof path + 32];
+    if (!strncmp(path, "/playback/", 10) || !strcmp(path, "/playback")) {
+        play = 1;
+        snprintf(live, sizeof live, "%s", path + 9);
+    } else if (!strncasecmp(path, "/Streaming/tracks/", 18) || !strncasecmp(path, "/ISAPI/Streaming/tracks/", 24)) {
+        play = 1;
+        const char *d = strrchr(path, '/');
+        snprintf(live, sizeof live, "/Streaming/Channels%s", d);
+    } else if (!strncmp(path, "/cam/playback", 13) && (path[13] == '?' || !path[13])) {
+        play = 1;
+        snprintf(live, sizeof live, "/cam/realmonitor%s", path + 13);
+    } else {
+        snprintf(live, sizeof live, "%s", path);
+    }
+    if (rtsp_server_path(live, ch, sub) < 0) return -1;
+    if (have_start) play = 1;
+    if (!play && *end_us) return -1;
+    if (*start_us && *end_us && *end_us <= *start_us) return -1;
+    return play;
+}
+
+int rtsp_server_range(const char *h, uint64_t origin_us, uint64_t *from_us, uint64_t *to_us, int *clock)
+{
+    char a[64] = "", b[64] = "";
+    *from_us = *to_us = 0;
+    *clock = 0;
+    while (*h == ' ') ++h;
+    if (!strncasecmp(h, "clock=", 6)) {
+        *clock = 1;
+        h += 6;
+    } else if (!strncasecmp(h, "npt=", 4)) {
+        h += 4;
+    } else {
+        return -1;
+    }
+    const char *dash = strchr(h, '-');
+    if (!dash || (size_t)(dash - h) >= sizeof a) return -1;
+    memcpy(a, h, (size_t)(dash - h));
+    a[dash - h] = 0;
+    snprintf(b, sizeof b, "%s", dash + 1);
+    b[strcspn(b, ";, \r\n")] = 0;
+    uint64_t v[2] = { 0, 0 };
+    const char *s[2] = { a, b };
+    for (int i = 0; i < 2; ++i) {
+        if (!s[i][0] || (!*clock && !strcmp(s[i], "now"))) continue;
+        if (*clock) {
+            if (rtsp_server_time(s[i], &v[i]) < 0) return -1;
+            continue;
+        }
+        /* npt: seconds, or h:m:s, from the session's start */
+        double secs = 0;
+        int hh, mm, k = 0;
+        double ss;
+        if (sscanf(s[i], "%d:%d:%lf%n", &hh, &mm, &ss, &k) == 3 && !s[i][k]) secs = hh * 3600.0 + mm * 60.0 + ss;
+        else if (sscanf(s[i], "%lf%n", &ss, &k) == 1 && !s[i][k]) secs = ss;
+        else return -1;
+        if (secs < 0 || secs > 1e9) return -1;
+        v[i] = origin_us + (uint64_t)(secs * 1e6);
+    }
+    *from_us = v[0];
+    *to_us = v[1];
+    return a[0] && strcmp(a, "now") ? 1 : 0;
+}
+
+/* "20261130T101500.040Z" */
+static void clock_text(uint64_t us, char *out, size_t cap)
+{
+    time_t t = (time_t)(us / 1000000);
+    struct tm tm;
+    gmtime_r(&t, &tm);
+    size_t n = strftime(out, cap, "%Y%m%dT%H%M%S", &tm);
+    snprintf(out + n, cap - n, ".%03uZ", (unsigned)(us % 1000000 / 1000));
+}
+
 /* The audio track's lines of the SDP (trackID=1); "" for none. */
-static int sdp_audio(char *out, size_t cap, const vg_audio_info_t *ai)
+static int sdp_audio(char *out, size_t cap, const vg_audio_info_t *ai, int onvif)
 {
     out[0] = 0;
     if (!ai || ai->codec == VG_AUDIO_NONE) return 0;
@@ -1010,14 +1311,18 @@ static int sdp_audio(char *out, size_t cap, const vg_audio_info_t *ai)
                      "a=control:trackID=1\r\n",
                      pt, pt, ai->codec == VG_AUDIO_PCMA ? "PCMA" : "PCMU", ai->rate, ch);
     }
+    /* a recording's track, as ONVIF's replay names it (Streaming 6.2) */
+    if (onvif && n > 0 && (size_t)n < cap) n += snprintf(out + n, cap - (size_t)n, "a=x-onvif-track:AUDIO001\r\n");
     return n < 0 || (size_t)n >= cap ? -1 : n;
 }
 
-int rtsp_server_sdp(char *out, size_t cap, vg_codec_t codec, const stream_tap_ps_t *ps,
-                    const vg_audio_info_t *ai, const char *local_ip, const char *title, unsigned long id)
+/* The SDP, with `range` its a=range ("npt=0-") and, for a recording to an
+ * ONVIF client, each track's x-onvif-track. */
+static int sdp_build(char *out, size_t cap, vg_codec_t codec, const stream_tap_ps_t *ps, const vg_audio_info_t *ai,
+                     const char *local_ip, const char *title, unsigned long id, const char *range, int onvif)
 {
     char audio[512];
-    if (sdp_audio(audio, sizeof audio, ai) < 0) return -1;
+    if (sdp_audio(audio, sizeof audio, ai, onvif) < 0) return -1;
     char fmtp[1400] = "", b64[3][AU_NORM_PS_BYTES * 4 / 3 + 8];
     for (int i = 0; i < ps->n && i < AU_NORM_PS_MAX; ++i)
         if (base64_encode(ps->ps[i], ps->len[i], b64[i], sizeof b64[i]) < 0) return -1;
@@ -1036,16 +1341,23 @@ int rtsp_server_sdp(char *out, size_t cap, vg_codec_t codec, const stream_tap_ps
                      "c=IN IP4 0.0.0.0\r\n"
                      "t=0 0\r\n"
                      "a=tool:vigil\r\n"
-                     "a=range:npt=0-\r\n"
+                     "a=range:%s\r\n"
                      "a=control:*\r\n"
                      "m=video 0 RTP/AVP %d\r\n"
                      "a=rtpmap:%d %s/90000\r\n"
                      "%s%s"
                      "a=control:trackID=0\r\n"
+                     "%s"
                      "%s",
-                     id, local_ip, title, PT, PT, codec == VG_CODEC_H265 ? "H265" : "H264", fmtp,
-                     fmtp[0] ? "\r\n" : "", audio);
+                     id, local_ip, title, range, PT, PT, codec == VG_CODEC_H265 ? "H265" : "H264", fmtp,
+                     fmtp[0] ? "\r\n" : "", onvif ? "a=x-onvif-track:VIDEO001\r\n" : "", audio);
     return n < 0 || (size_t)n >= cap ? -1 : n;
+}
+
+int rtsp_server_sdp(char *out, size_t cap, vg_codec_t codec, const stream_tap_ps_t *ps,
+                    const vg_audio_info_t *ai, const char *local_ip, const char *title, unsigned long id)
+{
+    return sdp_build(out, cap, codec, ps, ai, local_ip, title, id, "npt=0-", 0);
 }
 
 /* Does channel ch have that stream? 1 yes, 0 not now (connecting), -1 no. */
@@ -1091,14 +1403,15 @@ static void do_describe(rs_conn_t *c, const char *url, const char *cseq, int ch,
     reply(c, 200, "OK", cseq, extra, sdp, (size_t)n);
 }
 
-static void do_setup(rs_conn_t *c, const char *req, const char *cseq, int ch, int sub, int track)
+static void do_setup(rs_conn_t *c, const char *req, const char *cseq, int ch, int sub, int track, int play)
 {
     char tr[256], v[64];
     if (!header(req, "Transport", tr, sizeof tr)) {
         reply(c, 461, "Unsupported Transport", cseq, NULL, NULL, 0);
         return;
     }
-    if (c->st && (c->ch != ch || c->sub != sub)) {     /* one track per session */
+    /* one stream per session, live or a recording */
+    if (c->st && (c->ch != ch || c->sub != sub || !c->play != !play)) {
         reply(c, 459, "Aggregate Operation Not Allowed", cseq, NULL, NULL, 0);
         return;
     }
@@ -1128,15 +1441,35 @@ static void do_setup(rs_conn_t *c, const char *req, const char *cseq, int ch, in
         reply(c, 461, "Unsupported Transport", cseq, NULL, NULL, 0);
         return;
     }
-    int ex = stream_exists(ch, sub);
-    vg_codec_t codec;
+    int ex = play ? 1 : stream_exists(ch, sub);
+    vg_codec_t codec = VG_CODEC_NONE;
     if (ex < 0) {
         reply(c, 404, "Not Found", cseq, NULL, NULL, 0);
         return;
     }
-    if (!ex || stream_tap_info(ch, sub, NULL, &codec) < 0) {
+    if (!play && (!ex || stream_tap_info(ch, sub, NULL, &codec) < 0)) {
         reply(c, 503, "Service Unavailable", cseq, "Retry-After: 2\r\n", NULL, 0);
         return;
+    }
+    if (!c->st && play) {
+        if (sessions() >= g_max) {
+            vg_log("rtsp: %s: %d clients already (rtsp_server.max_clients)", c->addr, g_max);
+            reply(c, 453, "Not Enough Bandwidth", cseq, NULL, NULL, 0);
+            return;
+        }
+        rs_stream_t *st = rsp_stream(c->play);
+        if (!st) {
+            reply(c, 503, "Service Unavailable", cseq, NULL, NULL, 0);
+            return;
+        }
+        c->st = st;
+        c->ch = ch;
+        c->sub = sub;
+        c->pos = 0;                         /* a ring of its own, from its start */
+        c->wait_key = 0;
+        uint8_t r[8];
+        vg_random(r, sizeof r, VG_RAND_WEAK);
+        for (int i = 0; i < 8; ++i) snprintf(c->session + i * 2, 3, "%02X", r[i]);
     }
     if (!c->st) {
         if (sessions() >= g_max) {
@@ -1254,6 +1587,224 @@ static void do_play(rs_conn_t *c, const char *url, const char *cseq)
     }
 }
 
+/* ---- recordings (rtsp_play.c) ----------------------------------------------------------- */
+
+/* The connection's player for a recording URL, made when it is another
+ * one. 0, or -1 answered. */
+static int player_for(rs_conn_t *c, const char *cseq, int ch, int sub, uint64_t start, uint64_t end)
+{
+    if (c->play && c->ch == ch && c->sub == sub && c->play_start == start && c->play_end == end) return 0;
+    if (c->st) {
+        reply(c, 459, "Aggregate Operation Not Allowed", cseq, NULL, NULL, 0);
+        return -1;
+    }
+    if (c->play) play_drop(c);
+    c->play = rsp_new(ch, sub, start, end);
+    if (!c->play) {
+        reply(c, 503, "Service Unavailable", cseq, NULL, NULL, 0);
+        return -1;
+    }
+    c->ch = ch;
+    c->sub = sub;
+    c->play_start = start;
+    c->play_end = end;
+    c->play_origin = 0;
+    return 0;
+}
+
+/* The recording's format: 1 known (*f), 0 the request waits for it
+ * (kept, handled again when the player has it), -1 answered. */
+static int play_format(rs_conn_t *c, const char *req, const char *cseq, rr_format_t *f)
+{
+    uint64_t first = 0;
+    int rc = rsp_probe(c->play, f, &first);
+    if (rc == RSP_PENDING) {
+        free(c->pend);
+        c->pend = strdup(req);
+        if (!c->pend) {
+            reply(c, 500, "Internal Server Error", cseq, NULL, NULL, 0);
+            return -1;
+        }
+        c->pending = 1;
+        return 0;
+    }
+    if (rc == RSP_NONE) {
+        reply(c, 404, "Not Found", cseq, NULL, NULL, 0);
+        return -1;
+    }
+    if (rc != RSP_OK) {
+        reply(c, 503, "Service Unavailable", cseq, "Retry-After: 5\r\n", NULL, 0);
+        return -1;
+    }
+    if (!c->play_origin) c->play_origin = first;
+    return 1;
+}
+
+static void do_describe_play(rs_conn_t *c, const char *req, const char *url, const char *cseq)
+{
+    rr_format_t f;
+    if (play_format(c, req, cseq, &f) <= 0) return;
+    stream_tap_ps_t ps;
+    memset(&ps, 0, sizeof ps);
+    ps.codec = f.codec;
+    ps.n = f.n_ps;
+    for (int i = 0; i < f.n_ps && i < AU_NORM_PS_MAX; ++i) {
+        memcpy(ps.ps[i], f.ps[i], f.ps_len[i]);
+        ps.len[i] = f.ps_len[i];
+    }
+    struct sockaddr_in me;
+    socklen_t ml = sizeof me;
+    char ip[48] = "0.0.0.0";
+    if (getsockname(c->fd, (struct sockaddr *)&me, &ml) == 0) inet_ntop(AF_INET, &me.sin_addr, ip, sizeof ip);
+    char title[48], range[96], a[32], b[32];
+    snprintf(title, sizeof title, "CAM%d %s playback", c->ch + 1, stream_name(c->sub));
+    clock_text(c->play_origin, a, sizeof a);
+    if (c->play_end) clock_text(c->play_end, b, sizeof b);
+    if (c->onvif) snprintf(range, sizeof range, "clock=%s-%s", a, c->play_end ? b : "");
+    else if (c->play_end) snprintf(range, sizeof range, "npt=0-%.3f", (double)(c->play_end - c->play_origin) / 1e6);
+    else snprintf(range, sizeof range, "npt=0-");
+    char sdp[2560], extra[600];
+    int n = sdp_build(sdp, sizeof sdp, f.codec, &ps, &f.ai, ip, title, (unsigned long)mono_us(), range, c->onvif);
+    if (n < 0) {
+        reply(c, 500, "Internal Server Error", cseq, NULL, NULL, 0);
+        return;
+    }
+    size_t ul = strlen(url);
+    snprintf(extra, sizeof extra, "Content-Base: %s%s\r\nContent-Type: application/sdp\r\n", url,
+             ul && url[ul - 1] == '/' ? "" : "/");
+    reply(c, 200, "OK", cseq, extra, sdp, (size_t)n);
+}
+
+/* A PLAY of a recording: what it asks for to the player; answered when
+ * the player has started (play_answer). */
+static void do_play_rec(rs_conn_t *c, const char *req, const char *url, const char *cseq)
+{
+    rs_play_req_t r;
+    memset(&r, 0, sizeof r);
+    r.scale_q = 4;
+    r.ratectl = 1;
+    char h[128];
+    int clock = 0;
+    if (header(req, "Range", h, sizeof h)) {
+        int rc = rtsp_server_range(h, c->play_origin, &r.from_us, &r.to_us, &clock);
+        if (rc < 0) {
+            reply(c, 457, "Invalid Range", cseq, NULL, NULL, 0);
+            return;
+        }
+        r.has_range = rc == 1;
+    }
+    if (header(req, "Scale", h, sizeof h)) {
+        char *end;
+        double v = strtod(h, &end);
+        if (end == h || v == 0 || v > 64 || v < -64) {
+            reply(c, 400, "Bad Request", cseq, NULL, NULL, 0);
+            return;
+        }
+        r.scale_q = (int)(v * 4 + (v < 0 ? -0.5 : 0.5));
+        if (!r.scale_q) r.scale_q = v < 0 ? -1 : 1;
+        snprintf(r.scale, sizeof r.scale, "%.15s", h);
+        r.scale[strcspn(r.scale, " ;\r\n")] = 0;
+    }
+    if (header(req, "Rate-Control", h, sizeof h) && !strncasecmp(h, "no", 2)) {
+        /* as fast as the client takes it: forward or back, 1x either way */
+        r.ratectl = 0;
+        r.scale_q = r.scale_q < 0 ? -4 : 4;
+    }
+    if (header(req, "Frames", h, sizeof h) && !strncasecmp(h, "intra", 5)) {
+        unsigned ms = h[5] == '/' ? (unsigned)strtoul(h + 6, NULL, 10) : 0;
+        r.intra_ms = ms ? ms : 1;
+    }
+    if (!r.has_range && !c->play_at) r.to_us = c->play_end;
+    if (r.has_range && !r.to_us && c->play_end && r.scale_q > 0) r.to_us = c->play_end;
+    if (r.has_range && r.to_us && (r.scale_q < 0 ? r.to_us >= r.from_us : r.to_us <= r.from_us)) {
+        reply(c, 457, "Invalid Range", cseq, NULL, NULL, 0);
+        return;
+    }
+    r.cseq = (uint8_t)strtoul(cseq, NULL, 10);
+    r.video = c->video;
+    r.audio = c->audio;
+    r.onvif = c->onvif;
+    c->preq = r;
+    c->range_clock = clock || c->onvif;
+    snprintf(c->pend_url, sizeof c->pend_url, "%s", url);
+    snprintf(c->pend_cseq, sizeof c->pend_cseq, "%s", cseq);
+    /* Nothing sent until the answer: the packets of the new place after it. */
+    c->playing = 0;
+    c->pending = 2;
+    rsp_play(c->play, &r);
+}
+
+static void range_text(const rs_conn_t *c, uint64_t us, char *out, size_t cap)
+{
+    if (c->range_clock) clock_text(us, out, cap);
+    else snprintf(out, cap, "%.3f", us > c->play_origin ? (double)(us - c->play_origin) / 1e6 : 0.0);
+}
+
+static void play_answer(rs_conn_t *c)
+{
+    rs_play_ack_t a;
+    rsp_played(c->play, &a);
+    const rs_play_req_t *r = &c->preq;
+    const char *url = c->pend_url, *cseq = c->pend_cseq;
+    size_t ul = strlen(url);
+    const char *slash = ul && url[ul - 1] == '/' ? "" : "/";
+    char from[32], to[32] = "", extra[1200];
+    range_text(c, a.from_us, from, sizeof from);
+    if (a.to_us) range_text(c, a.to_us, to, sizeof to);
+    int n = snprintf(extra, sizeof extra, "Range: %s=%s-%s\r\n", c->range_clock ? "clock" : "npt", from, to);
+    if (r->scale[0]) n += snprintf(extra + n, sizeof extra - (size_t)n, "Scale: %s\r\n", r->scale);
+    if (!r->ratectl) n += snprintf(extra + n, sizeof extra - (size_t)n, "Rate-Control: no\r\n");
+    if (c->video && c->audio)
+        n += snprintf(extra + n, sizeof extra - (size_t)n,
+                      "RTP-Info: url=%s%strackID=0;seq=%u;rtptime=%u,url=%s%strackID=1;seq=%u;rtptime=%u\r\n", url,
+                      slash, a.seq, (unsigned)a.ts, url, slash, a.aseq, (unsigned)a.ats);
+    else if (c->audio)
+        n += snprintf(extra + n, sizeof extra - (size_t)n, "RTP-Info: url=%s%strackID=1;seq=%u;rtptime=%u\r\n", url,
+                      slash, a.aseq, (unsigned)a.ats);
+    else
+        n += snprintf(extra + n, sizeof extra - (size_t)n, "RTP-Info: url=%s%strackID=0;seq=%u;rtptime=%u\r\n", url,
+                      slash, a.seq, (unsigned)a.ts);
+    reply(c, 200, "OK", cseq, extra, NULL, 0);
+    c->playing = 1;
+    c->bye_sent = 0;
+    /* A sender report before the first packet: players line the tracks
+     * up by them, and one that comes later moves their clock. */
+    if (r->ratectl) {
+        if (c->video) send_sr(c, 0, 0);
+        if (c->audio) send_sr(c, 1, 0);
+    }
+    c->sr_at = mono();
+    if (!c->play_at) {
+        c->play_at = mono();
+        if (c->tcp) qos_mark(c->fd, QOS_VIDEO, 1);
+    }
+    char when[32];
+    clock_text(a.from_us, when, sizeof when);
+    vg_log("rtsp: %s%s%s plays CH%d %s recorded from %s%s at %s%s over %s%s", c->addr, c->user[0] ? " " : "",
+           c->user, c->ch + 1, stream_name(c->sub), when, a.nothing ? " (nothing recorded there yet)" : "",
+           r->scale[0] ? r->scale : "1", r->ratectl ? "x" : "x, as fast as it takes", c->tcp ? "TCP" : "UDP",
+           c->audio && c->video ? ", with sound" : c->audio ? ", sound only" : "");
+}
+
+/* "Require: onvif-replay" is what a recording's session takes; any other
+ * option there is answered 551 (RFC 2326 12.32). 0, or -1 answered. */
+static int require_ok(rs_conn_t *c, const char *req, const char *cseq, int play)
+{
+    char h[256];
+    if (!header(req, "Require", h, sizeof h)) return 0;
+    char bad[256] = "";
+    for (char *t = strtok(h, ", "); t; t = strtok(NULL, ", ")) {
+        if (!strcasecmp(t, "onvif-replay")) c->onvif = 1;
+        else if (strlen(bad) + strlen(t) + 3 < sizeof bad) snprintf(bad + strlen(bad), sizeof bad - strlen(bad), "%s%s", bad[0] ? ", " : "", t);
+    }
+    /* Live streams take a back channel's tag without one, as before. */
+    if (!play || !bad[0]) return 0;
+    char extra[300];
+    snprintf(extra, sizeof extra, "Unsupported: %s\r\n", bad);
+    reply(c, 551, "Option not supported", cseq, extra, NULL, 0);
+    return -1;
+}
+
 /* One request: `req` is its header block, NUL-terminated. */
 static void handle(rs_conn_t *c, char *req)
 {
@@ -1271,17 +1822,26 @@ static void handle(rs_conn_t *c, char *req)
               "Public: OPTIONS, DESCRIBE, SETUP, PLAY, PAUSE, TEARDOWN, GET_PARAMETER, SET_PARAMETER\r\n", NULL, 0);
         return;
     }
+    int ds = !strcmp(method, "DESCRIBE") || !strcmp(method, "SETUP");
+    int ch = 0, sub = 0, play = 0;
+    uint64_t pstart = 0, pend = 0;
+    if (ds) play = rtsp_server_url(url, &ch, &sub, &pstart, &pend);
+    else play = c->play != NULL;
+    /* Live view needs the live permission, recordings the playback one. */
+    unsigned need = play > 0 ? PERM_PLAYBACK : PERM_LIVE;
     if (g_auth) {
         unsigned perms = 0;
         int given = header(req, "Authorization", auth, sizeof auth) != NULL;
         int rc = given ? login(c, method, auth, &perms) : c->authed ? 1 : -1;
-        if (rc == 1 && given && !(perms & PERM_LIVE)) {
-            vg_log("rtsp: %s %s: its group has no live permission", c->addr, c->user);
-            reply(c, 403, "Forbidden", cseq, NULL, NULL, 0);
-            return;
-        }
         if (rc == 1) {
+            if (given) c->perms = perms;
             c->authed = 1;
+            if (!(c->perms & need)) {
+                vg_log("rtsp: %s %s: its group has no %s permission", c->addr, c->user,
+                       need == PERM_PLAYBACK ? "playback" : "live");
+                reply(c, 403, "Forbidden", cseq, NULL, NULL, 0);
+                return;
+            }
         } else {
             char ch[160];
             if (rc != -2) make_nonce(c->nonce);
@@ -1302,9 +1862,9 @@ static void handle(rs_conn_t *c, char *req)
             return;
         }
     }
-    int ch = 0, sub = 0;
-    if (!strcmp(method, "DESCRIBE") || !strcmp(method, "SETUP")) {
-        if (rtsp_server_path(url, &ch, &sub) < 0) {
+    if (require_ok(c, req, cseq, play > 0) < 0) return;
+    if (ds) {
+        if (play < 0) {
             reply(c, 404, "Not Found", cseq, NULL, NULL, 0);
             return;
         }
@@ -1314,8 +1874,19 @@ static void handle(rs_conn_t *c, char *req)
             reply(c, 404, "Not Found", cseq, NULL, NULL, 0);
             return;
         }
+        if (play) {
+            if (player_for(c, cseq, ch, sub, pstart, pend) < 0) return;
+            if (!strcmp(method, "DESCRIBE")) {
+                do_describe_play(c, req, url, cseq);
+            } else {
+                rr_format_t f;
+                if (play_format(c, req, cseq, &f) > 0) do_setup(c, req, cseq, ch, sub, track, 1);
+            }
+            return;
+        }
+        if (c->play && !c->st) play_drop(c);   /* a recording described, then the camera live */
         if (!strcmp(method, "DESCRIBE")) do_describe(c, url, cseq, ch, sub);
-        else do_setup(c, req, cseq, ch, sub, track);
+        else do_setup(c, req, cseq, ch, sub, track, 0);
     } else if (!strcmp(method, "PLAY")) {
         if (!c->st) reply(c, 455, "Method Not Valid in This State", cseq, NULL, NULL, 0);
         else {
@@ -1323,12 +1894,14 @@ static void handle(rs_conn_t *c, char *req)
             snprintf(base, sizeof base, "%s", url);
             char *t = strstr(base, "/trackID=");
             if (t) *t = 0;
-            do_play(c, base, cseq);
+            if (c->play) do_play_rec(c, req, base, cseq);
+            else do_play(c, base, cseq);
         }
     } else if (!strcmp(method, "PAUSE")) {
         if (!c->st) reply(c, 455, "Method Not Valid in This State", cseq, NULL, NULL, 0);
         else {
             c->playing = 0;
+            if (c->play) rsp_pause(c->play);
             reply(c, 200, "OK", cseq, NULL, NULL, 0);
         }
     } else if (!strcmp(method, "TEARDOWN")) {
@@ -1341,14 +1914,11 @@ static void handle(rs_conn_t *c, char *req)
     }
 }
 
-/* Read what the client sent; handle each whole request. -1: gone. */
-static int conn_read(rs_conn_t *c)
+/* Handle each whole request in the input; RTCP from the client is passed
+ * over. A request waiting for a player holds the ones after it. -1: a
+ * request too big to be one. */
+static int conn_parse(rs_conn_t *c)
 {
-    ssize_t n = recv(c->fd, c->in + c->in_len, IN_CAP - c->in_len, MSG_DONTWAIT);
-    if (n == 0) return -1;
-    if (n < 0) return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR ? 0 : -1;
-    c->in_len += (size_t)n;
-    c->last_rx = mono();
     for (;;) {
         if (!c->in_len) break;
         if (c->in[0] == '$') {                  /* interleaved RTCP from the client */
@@ -1362,6 +1932,7 @@ static int conn_read(rs_conn_t *c)
             c->in_len -= len;
             continue;
         }
+        if (c->pending || c->close_after) break;
         uint8_t *end = NULL;
         for (size_t i = 0; i + 4 <= c->in_len; ++i)
             if (!memcmp(c->in + i, "\r\n\r\n", 4)) {
@@ -1382,9 +1953,39 @@ static int conn_read(rs_conn_t *c)
         handle(c, req);
         memmove(c->in, c->in + hl + body, c->in_len - hl - body);
         c->in_len -= hl + body;
-        if (c->close_after) break;
     }
     return 0;
+}
+
+/* Read what the client sent; handle each whole request. -1: gone. */
+static int conn_read(rs_conn_t *c)
+{
+    if (c->in_len == IN_CAP) return c->pending ? 0 : -1;
+    ssize_t n = recv(c->fd, c->in + c->in_len, IN_CAP - c->in_len, MSG_DONTWAIT);
+    if (n == 0) return -1;
+    if (n < 0) return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR ? 0 : -1;
+    c->in_len += (size_t)n;
+    c->last_rx = mono();
+    return conn_parse(c);
+}
+
+/* A request that waited for its player, now that it has the answer. */
+static int conn_pending(rs_conn_t *c)
+{
+    if (!c->pending || !c->play) return 0;
+    if (c->pending == 1) {
+        if (rsp_probe(c->play, NULL, NULL) == RSP_PENDING) return 0;
+        char *r = c->pend;
+        c->pend = NULL;
+        c->pending = 0;
+        if (r) handle(c, r);
+        free(r);
+    } else {
+        if (rsp_played(c->play, NULL) != RSP_OK) return 0;
+        c->pending = 0;
+        play_answer(c);
+    }
+    return conn_parse(c);
 }
 
 /* RTCP (receiver reports) from a UDP client: it is still there. */
@@ -1446,8 +2047,8 @@ static void tick(void)
         }
         if (c->playing && c->pkts && now - c->sr_at >= SR_SECS) {
             c->sr_at = now;
-            send_sr(c, 0);
-            if (c->audio && c->apkts) send_sr(c, 1);
+            send_sr(c, 0, 0);
+            if (c->audio && c->apkts) send_sr(c, 1, 0);
         }
     }
     for (int i = 0; i < CHANNEL_MAX * 2; ++i) {
@@ -1508,9 +2109,13 @@ static void *server_thread(void *arg)
             }
         }
         /* Every client, whatever woke the thread: new packets are what
-         * usually does. */
+         * usually does, or a player with the answer a request waits for. */
         for (int i = 0; i < CONN_MAX; ++i) {
             rs_conn_t *c = g_conns[i];
+            if (c && c->pending && conn_pending(c) < 0) {
+                conn_close(i, "closed");
+                continue;
+            }
             if (c && media_pump(c) < 0) conn_close(i, c->close_after ? "done" : "closed");
         }
         time_t now = mono();
@@ -1522,6 +2127,8 @@ static void *server_thread(void *arg)
     for (int i = 0; i < CONN_MAX; ++i) conn_close(i, "stopping");
     for (int i = 0; i < CHANNEL_MAX * 2; ++i)
         if (g_streams[i].used) stream_drop(&g_streams[i]);
+    /* the players end on their own, out of their reads */
+    rsp_wait_all(5000);
     return NULL;
 }
 

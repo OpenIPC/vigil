@@ -480,6 +480,35 @@ static void test_events_parse(void)
     free(x);
 }
 
+/* Recording Search's arguments: KeepAliveTime, the event filter's topics. */
+static void test_search_args(void)
+{
+    CHECK(onvif_duration("PT10S", 0) == 10 && onvif_duration("PT1M30S", 0) == 90 &&
+              onvif_duration("P0DT0H0M10.5S", 0) == 11 && onvif_duration("PT2H", 0) == 7200 &&
+              onvif_duration("P1D", 0) == 86400,
+          "durations");
+    CHECK(onvif_duration("10", 7) == 7 && onvif_duration("PTxS", 7) == 7 && onvif_duration("", 7) == 7 &&
+              onvif_duration("PT10Q", 7) == 7,
+          "not durations: the default");
+    static const struct { const char *expr, *topic; int match; } T[] = {
+        { "", "RecordingHistory/Track/State", 1 },
+        { "tns1:RecordingHistory/Track/State", "RecordingHistory/Track/State", 1 },
+        { "tns1:RecordingHistory/Track/State", "RecordingHistory/Recording/State", 0 },
+        { "tns1:RecordingHistory//.", "RecordingHistory/Recording/State", 1 },
+        { "tns1:RecordingHistory", "RecordingHistory/Track/State", 1 },
+        { "tns1:RecordingHistory", "RecordingHistoryX/Track", 0 },
+        { "tns1:VideoSource/MotionAlarm|tns1:RecordingHistory/Track/State", "VideoSource/MotionAlarm", 1 },
+        { "tns1:VideoSource/MotionAlarm|tns1:RecordingHistory/Track/State", "RecordingHistory/Track/State", 1 },
+        { "tns1:VideoSource/MotionAlarm|tns1:RecordingHistory/Track/State", "RuleEngine/LineDetector/Crossed", 0 },
+        { " tns1:RuleEngine/tns1:LineDetector/Crossed\n", "RuleEngine/LineDetector/Crossed", 1 },
+        { "ns2:recordinghistory/track/state", "RecordingHistory/Track/State", 1 },
+        { "tns1:RuleEngine//*", "RuleEngine/FieldDetector/ObjectsInside", 1 },
+    };
+    for (size_t i = 0; i < sizeof T / sizeof T[0]; ++i)
+        CHECK(onvif_topic_match(T[i].expr, T[i].topic) == T[i].match, "'%s' %s '%s'", T[i].expr,
+              T[i].match ? "matches" : "does not match", T[i].topic);
+}
+
 int main(int argc, char **argv)
 {
     if (argc > 1) g_data = argv[1];
@@ -488,6 +517,7 @@ int main(int argc, char **argv)
     test_digest();
     test_probe();
     test_events_parse();
+    test_search_args();
     printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }
