@@ -21,6 +21,8 @@ bits 8-9 in the codec byte's high nibble (0x13: H.265, 2048 or more wide).
                     [--audio pcma|pcmu|aac|opus] [--audio-rate 8000] [--audio-code N]
                     [--talk-wav FILE] [--talk-log FILE] [--talk-codec alaw|ulaw] [--no-talk]
                     [--ai KINDS] [--ai-ctl PORT] [--ai-msgid N] [--ai-split N]
+                    [--camset KIND] [--camset-log FILE] [--camset-stubborn]
+                    [--camset-refuse NAME] [--clip-h265 FILE] [--clip-d1 FILE]
 
 Audio: --audio interleaves 0x1FA frames with the video, as XM cameras do
 (u8 codec 14 G.711A / 10 G.711U / 26 AAC in ADTS / 0x30 Opus, vigil's own;
@@ -81,6 +83,30 @@ is shared by every connection. Other configuration names stay unanswered.
                       the value
   --detect-stubborn   answer ConfigSet Ret 100 and keep the old values (a
                       camera that says OK and changes nothing)
+
+The camera's own settings (vigil's camset_netip.c), over ConfigGet 1042 /
+ConfigSet 1040 and Ability 1360, a channel each, shared by every
+connection: AVEnc.VideoColor (two time sections, Brightness, Contrast,
+Saturation, Hue 0..100, Acutance), Camera.Param (DayNightColor,
+PictureMirror, PictureFlip as hex strings), Camera.ParamEx (BroadTrends:
+AutoGain, Gain), Simplify.Encode (main 1080P H.264 25 fps 4096 kbit/s VBR
+GOP 2 Quality 4, sub D1 H.264 15 fps 512 CBR), AVEnc.VideoWidget
+(ChannelTitle Name, the title's and the time's EncodeBlend, PreviewBlend,
+RelativePos) and EncodeCapability (main D1, 720P, 1080P; sub D1, CIF;
+H.264 and H.265). A ConfigSet of an encoding the capability does not list
+(a resolution, a codec, FPS above 25) is answered Ret 606 and not kept.
+  --camset KIND        xm (all of them, the default), encode (Simplify.Encode
+                       and EncodeCapability only, as a camera with few
+                       configurations; the others Ret 607), none (607 each)
+  --camset-log FILE    append each of their ConfigSets as a JSON line: time,
+                       peer, name, the value
+  --camset-stubborn    answer their ConfigSets Ret 100 and keep the old values
+  --camset-refuse NAME answer ConfigSet of NAME Ret 605 (feature not supported)
+  --clip-h265 FILE     the main stream's video while Simplify.Encode says H.265
+                       (a 640x360 clip)
+  --clip-d1 FILE       ... while it says D1 in H.264 (a 704x576 clip)
+The video follows a change at its next loop through the clip, as a
+camera's encoder restarts: its I-frame headers say the new codec and size.
 
 AI pushes (XM's OPIntelAnalysePushImg, OpenIPC/majestic#375): a client's
 subscription (2060, {"OPIntelAnalysePushImg": {"Channel", "IntelType",
@@ -315,6 +341,95 @@ class Detect:
             return 100
 
 
+class CamSet:
+    """A one-channel XM camera's image, encoding and OSD configuration."""
+    NAMES = ("AVEnc.VideoColor", "Camera.Param", "Camera.ParamEx", "Simplify.Encode", "AVEnc.VideoWidget")
+    MAIN_RES, SUB_RES = ("D1", "720P", "1080P"), ("D1", "CIF")
+
+    def __init__(self, args):
+        self.lock = threading.Lock()
+        self.kind, self.log, self.stubborn = args.camset, args.camset_log, args.camset_stubborn
+        self.refuse = args.camset_refuse
+        color = {"Acutance": 3848, "Brightness": 50, "Contrast": 50, "Gain": 0, "Hue": 50, "Saturation": 50,
+                 "Whitebalance": 128}
+        title = args.title or "CAM1"
+        self.cfg = {
+            "AVEnc.VideoColor": [[{"Enable": True, "TimeSection": "0 00:00:00-24:00:00", "VideoColorParam": color},
+                                  {"Enable": False, "TimeSection": "0 00:00:00-24:00:00",
+                                   "VideoColorParam": dict(color)}]],
+            "Camera.Param": [{"AeSensitivity": 5, "BLCMode": "0x00000000", "DayNightColor": "0x00000000",
+                              "DncThr": 30, "ElecLevel": 50, "IRCUTMode": 0, "IrcutSwap": 0,
+                              "PictureFlip": "0x00000000", "PictureMirror": "0x00000000"}],
+            "Camera.ParamEx": [{"AutomaticAdjustment": 3, "BroadTrends": {"AutoGain": 0, "Gain": 50},
+                                "CorridorMode": 0, "Style": "type1"}],
+            "Simplify.Encode": [{"MainFormat": {"AudioEnable": False, "VideoEnable": True, "Video": {
+                                     "BitRate": 4096, "BitRateControl": "VBR", "Compression": "H.264", "FPS": 25,
+                                     "GOP": 2, "Quality": 4, "Resolution": "1080P"}},
+                                 "ExtraFormat": {"AudioEnable": False, "VideoEnable": True, "Video": {
+                                     "BitRate": 512, "BitRateControl": "CBR", "Compression": "H.264", "FPS": 15,
+                                     "GOP": 2, "Quality": 3, "Resolution": "D1"}}}],
+            "AVEnc.VideoWidget": [{"ChannelTitle": {"Name": title, "SerialNo": "H264DVR00001"},
+                                   "ChannelTitleAttribute": {"BackColor": "0x80000000", "EncodeBlend": True,
+                                                             "FrontColor": "0x00FFFFFF", "PreviewBlend": True,
+                                                             "RelativePos": [6144, 7680, 0, 0]},
+                                   "Covers": [], "CoversNum": 0,
+                                   "TimeTitleAttribute": {"BackColor": "0x80000000", "EncodeBlend": True,
+                                                          "FrontColor": "0x00FFFFFF", "PreviewBlend": True,
+                                                          "RelativePos": [128, 128, 0, 0]}}],
+        }
+        self.cap = {"EncodeInfo": [{"CompressionMask": "0x00000180", "Enable": True, "HaveAudio": True,
+                                    "ResolutionMask": "0x00004801", "StreamType": "MainStream"},
+                                   {"CompressionMask": "0x00000180", "Enable": True, "HaveAudio": True,
+                                    "ResolutionMask": "0x00000009", "StreamType": "ExtraStream"}],
+                    "ImageSizePerChannel": ["0x00004801"], "ExImageSizePerChannel": ["0x00000009"],
+                    "MaxEncodePower": 0, "ChannelMaxSetSync": 0}
+
+    def has(self, name):
+        if self.kind == "none":
+            return False
+        return self.kind == "xm" or name in ("Simplify.Encode", "EncodeCapability")
+
+    def get(self, name):
+        with self.lock:
+            if name == "EncodeCapability" and self.has(name):
+                return 100, json.loads(json.dumps(self.cap))
+            if name in self.cfg and self.has(name):
+                return 100, json.loads(json.dumps(self.cfg[name]))
+            return 607, None
+
+    def bad_encode(self, value):
+        """Why an encoding cannot be taken, or None."""
+        for fmt, names in (("MainFormat", self.MAIN_RES), ("ExtraFormat", self.SUB_RES)):
+            v = ((value[0] if value else {}).get(fmt) or {}).get("Video") or {}
+            if v.get("Resolution") not in names or v.get("Compression") not in ("H.264", "H.265") or \
+                    not 1 <= int(v.get("FPS", 0)) <= 25:
+                return fmt
+        return None
+
+    def set(self, peer, name, value):
+        with self.lock:
+            if name not in self.cfg or not self.has(name) or not isinstance(value, list):
+                return 607
+            if self.log:
+                with open(self.log, "a") as f:
+                    f.write(json.dumps({"t": round(time.time(), 3), "peer": peer, "name": name, "value": value}) + "\n")
+            print("netip_server: ConfigSet %s" % name, flush=True)
+            if name == self.refuse:
+                return 605
+            if name == "Simplify.Encode" and self.bad_encode(value):
+                return 606
+            if not self.stubborn:
+                self.cfg[name] = value
+            return 100
+
+    def main_video(self):
+        with self.lock:
+            v = self.cfg["Simplify.Encode"][0]["MainFormat"]["Video"]
+            return v.get("Compression"), v.get("Resolution")
+
+
+CAMSET = [None]
+CLIPS = {}                      # "h265", "d1": (aus, h265, width, height)
 DETECT = [None]
 CLIENTS = set()
 CLIENTS_LOCK = threading.Lock()
@@ -379,6 +494,8 @@ class Client(threading.Thread):
         super().__init__(daemon=True)
         self.s, self.args, self.aus, self.h265, self.head = sock, args, aus, h265, head
         self.sub = sub                  # (aus, h265) of --sub-file
+        self.base = (aus, h265, args.width, args.height)
+        self.sub_claimed = False
         self.fps = args.fps
         self.session, self.streaming = 0x1234ABCD, False
         self.alarms = False
@@ -472,10 +589,22 @@ class Client(threading.Thread):
                 hdr = struct.pack("<BB2xIIBBHI", 0xFF, 1, self.session, 0, total, i if total else 0, 1561, len(part))
                 self.s.sendall(hdr + part)
 
+    def clip(self):
+        """What the main stream shows as the camera is set: (aus, h265, width, height)."""
+        if self.sub_claimed or not CAMSET[0] or not CLIPS:
+            return self.aus, self.h265, self.args.width, self.args.height
+        comp, res = CAMSET[0].main_video()
+        if comp == "H.265" and "h265" in CLIPS:
+            return CLIPS["h265"]
+        if comp == "H.264" and res == "D1" and "d1" in CLIPS:
+            return CLIPS["d1"]
+        return self.base
+
     def stream(self):
         fps = self.fps
-        w, h = self.args.width // 8, self.args.height // 8
-        codec = (3 if self.h265 else 2) | (w >> 8 & 3) << 4 | (h >> 8 & 3) << 6
+        aus, h265, width, height = self.clip()
+        w, h = width // 8, height // 8
+        codec = (3 if h265 else 2) | (w >> 8 & 3) << 4 | (h >> 8 & 3) << 6
         if self.args.stall:
             with self.lock:
                 self.s.sendall(HDR.pack(0xFF, 1, self.session, 0, 1412, 1000) + b"\0" * 10)
@@ -486,7 +615,14 @@ class Client(threading.Thread):
         sent = 0
         audio = Audio(self.args) if self.args.audio else None
         while self.streaming:
-            for key, au in self.aus:
+            now = self.clip()
+            if now[0] is not aus:
+                aus, h265, width, height = now
+                w, h = width // 8, height // 8
+                codec = (3 if h265 else 2) | (w >> 8 & 3) << 4 | (h >> 8 & 3) << 6
+                print("netip_server: the encoder restarts: %s %dx%d" % ("H.265" if h265 else "H.264", width,
+                                                                        height), flush=True)
+            for key, au in aus:
                 if not self.streaming:
                     return
                 for frame in audio.due() if audio else ():
@@ -548,6 +684,12 @@ class Client(threading.Thread):
             _, fn = DETECT[0].get(name)                 # the detection's abilities, and talk's
             fn.setdefault("PreviewFunction", {}).update({"Talk": not self.args.no_talk, "Tour": True})
             self.send(1361, {"Name": name, "Ret": 100, "SessionID": sid, "SystemFunction": fn})
+        elif name == "EncodeCapability":
+            ret, cap = CAMSET[0].get(name)
+            ans = {"Name": name, "Ret": ret, "SessionID": sid}
+            if cap is not None:
+                ans[name] = cap
+            self.send(1361, ans)
         elif name == "TalkAudioFormat":
             enc = "G711_ULAW" if self.args.talk_codec == "ulaw" else "G711_ALAW"
             self.send(1361, {"Name": name, "Ret": 100, "SessionID": sid, "TalkAudioFormat": {"TalkAudio": [
@@ -584,6 +726,8 @@ class Client(threading.Thread):
                                      "SessionID": "0x%08X" % self.session})
                 elif msgid == 1413:
                     claim = (req.get("OPMonitor") or {}).get("Parameter") or {}
+                    if str(claim.get("StreamType", "")).lower().startswith("extra"):
+                        self.sub_claimed = True
                     if self.sub and str(claim.get("StreamType", "")).lower().startswith("extra"):
                         self.aus, self.h265 = self.sub
                         self.fps = self.args.sub_fps
@@ -599,7 +743,7 @@ class Client(threading.Thread):
                     threading.Thread(target=self.stream, daemon=True).start()
                 elif msgid == 1560:
                     self.snapshot(req)
-                elif msgid == 1360 and req.get("Name") in ("SystemFunction", "TalkAudioFormat"):
+                elif msgid == 1360 and req.get("Name") in ("SystemFunction", "TalkAudioFormat", "EncodeCapability"):
                     self.ability(req)
                 elif msgid == 1042 and req.get("Name", "").startswith("Detect."):
                     name = req.get("Name")
@@ -608,6 +752,17 @@ class Client(threading.Thread):
                     if value is not None:
                         ans[name] = value
                     self.send(msgid + 1, ans)
+                elif msgid == 1042 and req.get("Name") in CamSet.NAMES:
+                    name = req.get("Name")
+                    ret, value = CAMSET[0].get(name)
+                    ans = {"Name": name, "Ret": ret, "SessionID": "0x%08X" % self.session}
+                    if value is not None:
+                        ans[name] = value
+                    self.send(msgid + 1, ans)
+                elif msgid == 1040 and req.get("Name") in CamSet.NAMES:
+                    name = req.get("Name")
+                    ret = CAMSET[0].set("%s:%d" % self.s.getpeername(), name, req.get(name))
+                    self.send(1041, {"Name": name, "Ret": ret, "SessionID": "0x%08X" % self.session})
                 elif msgid == 1040 and req.get("Name", "").startswith("Detect."):
                     name = req.get("Name")
                     ret = DETECT[0].set("%s:%d" % self.s.getpeername(), name, req.get(name))
@@ -721,6 +876,12 @@ def main():
     ap.add_argument("--detect", default="xm", choices=["xm", "motion", "none"])
     ap.add_argument("--detect-log", default="")
     ap.add_argument("--detect-stubborn", action="store_true")
+    ap.add_argument("--camset", default="xm", choices=["xm", "encode", "none"])
+    ap.add_argument("--camset-log", default="")
+    ap.add_argument("--camset-stubborn", action="store_true")
+    ap.add_argument("--camset-refuse", default="")
+    ap.add_argument("--clip-h265", default="")
+    ap.add_argument("--clip-d1", default="")
     ap.add_argument("--ai", default="", help="IntelTypes accepted (comma-separated, or all)")
     ap.add_argument("--ai-ctl", type=int, default=0)
     ap.add_argument("--ai-msgid", type=int, default=2062)
@@ -728,6 +889,11 @@ def main():
     args = ap.parse_args()
     SPEAKER[0] = Speaker(args.talk_wav, args.talk_log)
     DETECT[0] = Detect(args.detect, args.detect_log, args.detect_stubborn)
+    CAMSET[0] = CamSet(args)
+    if args.clip_h265:
+        CLIPS["h265"] = (access_units(open(args.clip_h265, "rb").read(), True), True, 640, 360)
+    if args.clip_d1:
+        CLIPS["d1"] = (access_units(open(args.clip_d1, "rb").read(), False), False, 704, 576)
     snap = args.snapshot or os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "snapshot_640x360.jpg")
     SNAPSHOT[0] = open(snap, "rb").read()
     h265 = args.file.endswith((".h265", ".hevc", ".265"))

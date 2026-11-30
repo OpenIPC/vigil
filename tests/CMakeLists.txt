@@ -288,6 +288,14 @@ if(Python3_FOUND)
     add_test(NAME detect_e2e
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/detect_test.py $<TARGET_FILE:vigild>
                      ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264)
+    # The cameras' own image, encoding and OSD through the API against fake
+    # XM and ONVIF cameras: read, written, read back, refused, the session
+    # taking a new encoding.
+    add_test(NAME camset_e2e
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/camset_test.py $<TARGET_FILE:vigild>
+                     ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264
+                     ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h265
+                     ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_704x576.h264)
     # The firmware upgrade through the API on a fake system, with a fake
     # sysupgrade that stops vigild as the real one does.
     add_test(NAME fwup_e2e
