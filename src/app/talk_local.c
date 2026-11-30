@@ -174,6 +174,18 @@ static void reap(void)
     }
 }
 
+/* What talk_local_start opened for the voice, given back when the talk
+ * does not start after all: the WAV's samples, or the board's input. */
+static void source_close(void)
+{
+    if (g.pcm) {
+        free(g.pcm);
+        g.pcm = NULL;
+    } else {
+        hal_audio_in_close();
+    }
+}
+
 int talk_local_start(int ch, const char *owner, char *why, size_t cap)
 {
     reap();
@@ -191,12 +203,7 @@ int talk_local_start(int ch, const char *owner, char *why, size_t cap)
     talk_sess_t *s = NULL;
     int rc = talk_open(ch, owner, &s, why, cap);
     if (rc != TALK_OK) {
-        if (g.pcm) {
-            free(g.pcm);
-            g.pcm = NULL;
-        } else {
-            hal_audio_in_close();
-        }
+        source_close();
         return rc;
     }
     pthread_mutex_lock(&g.lock);
@@ -215,6 +222,7 @@ int talk_local_start(int ch, const char *owner, char *why, size_t cap)
         g.ch = -1;
         g.running = 0;
         pthread_mutex_unlock(&g.lock);
+        source_close();
         snprintf(why, cap, "cannot start a thread");
         return TALK_EINVAL;
     }
