@@ -1016,6 +1016,111 @@ typedef struct {
     void (*play)(int ch, long long t);
 } ui_ai_t;
 
+/* ---- a camera's own settings (Channels -> Camera settings) --------------------------- */
+
+/* As the core has them (camset.h, the same layout: ui_cam_bridge.c checks
+ * it): what the camera offers, in its own units, and how it is set. */
+#define UI_CS_STREAMS 2
+#define UI_CS_RES_MAX 24
+#define UI_CS_NAME    64
+#define UI_CS_REFUSED 4
+enum { UI_CS_PART_IMAGE = 1u, UI_CS_PART_ENC = 2u, UI_CS_PART_OSD = 4u };
+enum { UI_CS_OFF, UI_CS_IDLE, UI_CS_BUSY, UI_CS_READY, UI_CS_NONE, UI_CS_ERROR };
+enum { UI_DN_AUTO, UI_DN_DAY, UI_DN_NIGHT, UI_DN_N };
+enum { UI_CODEC_H264, UI_CODEC_H265, UI_CODEC_N };
+enum { UI_RC_CBR, UI_RC_VBR, UI_RC_N };
+enum { UI_PROF_BASELINE, UI_PROF_MAIN, UI_PROF_HIGH, UI_PROF_N };
+enum { UI_CSPOS_UL, UI_CSPOS_UR, UI_CSPOS_LL, UI_CSPOS_LR, UI_CSPOS_CUSTOM, UI_CSPOS_N };
+
+typedef struct {
+    int min, max;                   /* min > max: not offered */
+} ui_range_t;
+
+typedef struct {
+    ui_range_t brightness, contrast, saturation, sharpness, hue, wdr_level;
+    unsigned   daynight;            /* UI_DN_* bits */
+    int        mirror, flip, rotate_only, wdr;
+} ui_cs_image_caps_t;
+
+typedef struct {
+    int brightness, contrast, saturation, sharpness, hue;
+    int daynight, mirror, flip, wdr, wdr_level;
+} ui_cs_image_t;
+
+typedef struct {
+    int  w, h;                      /* 0x0: the camera names it only */
+    char name[16];
+} ui_cs_res_t;
+
+typedef struct {
+    int         present;
+    unsigned    codecs;             /* UI_CODEC_* bits */
+    int         n_res;
+    ui_cs_res_t res[UI_CS_RES_MAX];
+    ui_range_t  fps, bitrate, gop, quality;
+    int         gop_secs;           /* GOP in seconds, else frames */
+    unsigned    rcs;                /* UI_RC_* bits */
+    unsigned    profiles[UI_CODEC_N];
+} ui_cs_stream_caps_t;
+
+typedef struct {
+    int         codec;
+    ui_cs_res_t res;
+    int         fps, bitrate, rc, gop, profile, quality;
+} ui_cs_stream_t;
+
+typedef struct {
+    int      name_len, name_switch, time_switch;
+    unsigned positions;             /* UI_CSPOS_* bits */
+} ui_cs_osd_caps_t;
+
+typedef struct {
+    int on, pos, x, y;
+} ui_cs_osd_item_t;
+
+typedef struct {
+    char             name[UI_CS_NAME];
+    ui_cs_osd_item_t title, time;
+} ui_cs_osd_t;
+
+typedef struct {
+    ui_cs_image_caps_t  image;
+    ui_cs_stream_caps_t stream[UI_CS_STREAMS];
+    ui_cs_osd_caps_t    osd;
+} ui_cs_caps_t;
+
+typedef struct {
+    ui_cs_image_t  image;
+    ui_cs_stream_t stream[UI_CS_STREAMS];
+    ui_cs_osd_t    osd;
+} ui_cs_set_t;
+
+typedef struct {
+    int          state;             /* UI_CS_* */
+    char         backend[3][8];     /* per part: "netip", "onvif", "" */
+    ui_cs_caps_t caps;
+    ui_cs_set_t  set;
+    char         error[160];
+    /* the last write: the parts written, what the camera refused, whether
+     * it reads back as written (1, 0 `mismatch`, -1 no write) */
+    unsigned     written;
+    int          n_refused;
+    char         refused[UI_CS_REFUSED][160];
+    int          verified;
+    char         mismatch[256];
+    unsigned     gen;               /* moves with every result */
+} ui_cs_t;
+
+typedef struct {
+    /* Read channel `ch`'s (0-based) camera again, or write the parts
+     * `parts` (UI_CS_PART_*) of `want` to it (only from Save, after the
+     * user said yes): queued, the outcome in get (state UI_CS_BUSY
+     * meanwhile). 0, or -1. */
+    int  (*read)(int ch);
+    int  (*write)(int ch, unsigned parts, const ui_cs_set_t *want);
+    void (*get)(int ch, ui_cs_t *out);
+} ui_camset_t;
+
 /* ---- Operation -> Status ------------------------------------------------------------ */
 
 /* What the box is doing now and over the last 10 minutes: vigild samples
@@ -1281,6 +1386,9 @@ typedef struct ui_model {
     void (*talk_get)(int ch, ui_talk_t *out);
     /* AI (NULL: none in this build). */
     const ui_ai_t *ai;
+    /* A camera's own image, encoding and OSD settings (NULL: none in this
+     * build). */
+    const ui_camset_t *camset;
     /* Operation -> Status: the samples so far into `out` (~40 KB): 0, or
      * -1 (none yet). NULL: no status page. */
     int (*status)(ui_status_t *out);

@@ -37,6 +37,7 @@
 #include "ptz.h"
 #include "talk_local.h"
 #include "ui_ai_bridge.h"
+#include "ui_cam_bridge.h"
 #include "ui_bridge.h"
 #include "ui_logs.h"
 #include "ui_play_bridge.h"
@@ -955,6 +956,7 @@ int ui_bridge_init(ui_model_t *m)
     m->mgmt = ui_mgmt_model();
     m->vbackup = ui_vbackup_model();
     m->ai = ui_ai_model();
+    m->camset = ui_camset_model();
     m->out_adj_caps = out_adj_caps;
     m->out_margins = out_margins;
     m->out_picture = out_picture;

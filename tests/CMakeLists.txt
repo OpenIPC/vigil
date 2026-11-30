@@ -50,6 +50,10 @@ add_test(NAME ptz COMMAND test_ptz ${CMAKE_CURRENT_BINARY_DIR})
 add_executable(test_detect test_detect.c)
 target_link_libraries(test_detect PRIVATE vigil_core)
 add_test(NAME detect COMMAND test_detect)
+# The cameras' own settings: XM's and ONVIF's wire, checks, JSON, the calls.
+add_executable(test_camset test_camset.c)
+target_link_libraries(test_camset PRIVATE vigil_core)
+add_test(NAME camset COMMAND test_camset)
 
 # src/sys on a fake root: fake /etc, /sys, /proc and /dev files, and a
 # recorder in place of ifup, mkfs, mount, date, ntpd, hostname, curl.
@@ -87,7 +91,7 @@ if(TARGET vigil_ui)
   add_executable(test_ui test_ui.c ${CMAKE_SOURCE_DIR}/src/app/ui_bridge.c ${CMAKE_SOURCE_DIR}/src/app/talk_local.c ${CMAKE_SOURCE_DIR}/src/app/ui_logs_bridge.c
                  ${CMAKE_SOURCE_DIR}/src/app/buzzer.c
                  ${CMAKE_SOURCE_DIR}/src/app/ui_mgmt.c ${CMAKE_SOURCE_DIR}/src/app/ui_bak.c ${CMAKE_SOURCE_DIR}/src/app/input_evdev.c
-                 ${CMAKE_SOURCE_DIR}/src/app/ui_ai_bridge.c ${CMAKE_SOURCE_DIR}/src/app/jpeg_dec.c
+                 ${CMAKE_SOURCE_DIR}/src/app/ui_ai_bridge.c ${CMAKE_SOURCE_DIR}/src/app/ui_cam_bridge.c ${CMAKE_SOURCE_DIR}/src/app/jpeg_dec.c
                  ${CMAKE_SOURCE_DIR}/src/app/link_ping.c ${CMAKE_SOURCE_DIR}/src/app/cam_preview.c
                  ${CMAKE_SOURCE_DIR}/src/app/ui_play_bridge.c ${CMAKE_SOURCE_DIR}/src/app/snapshot.c
                  ${CMAKE_SOURCE_DIR}/src/app/ui_status_bridge.c
@@ -284,6 +288,14 @@ if(Python3_FOUND)
     add_test(NAME detect_e2e
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/detect_test.py $<TARGET_FILE:vigild>
                      ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264)
+    # The cameras' own image, encoding and OSD through the API against fake
+    # XM and ONVIF cameras: read, written, read back, refused, the session
+    # taking a new encoding.
+    add_test(NAME camset_e2e
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/camset_test.py $<TARGET_FILE:vigild>
+                     ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264
+                     ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h265
+                     ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_704x576.h264)
     # The firmware upgrade through the API on a fake system, with a fake
     # sysupgrade that stops vigild as the real one does.
     add_test(NAME fwup_e2e

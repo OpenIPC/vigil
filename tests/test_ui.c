@@ -39,6 +39,7 @@
 #include "buzzer.h"
 #include "channel.h"
 #include "config.h"
+#include "camset.h"
 #include "detect.h"
 #include "plate.h"
 #include "discovery.h"
@@ -59,6 +60,7 @@
 #include "link_ping.h"
 #include "link_stats.h"
 #include "ui_ai_bridge.h"
+#include "ui_cam_bridge.h"
 #include "ui_bridge.h"
 #include "ui_cursor.h"
 #include "ui_layout.h"
@@ -267,6 +269,8 @@ void hal_ui_cursor_delete(void)
 
 static ui_model_t g_model;
 static void fake_ai(ui_model_t *m);
+static void fake_camset(ui_model_t *m);
+static void shots_camset(void);
 static int  wait_text(const char *text, int ms);
 static int        g_channels = 4;       /* the platform's, as the model says */
 static void shots_status(int idx, ui_chan_t *st);
@@ -2892,6 +2896,7 @@ static void click_chan(int ch, int cell)
 #define CH_TICK 1
 #define CH_OP 3                         /* edit; delete, or + on an empty channel */
 #define CH_DIAG 7
+#define CH_CAMSET 8                     /* the camera's own settings */
 
 static void click_obj(lv_obj_t *o);
 
@@ -9013,6 +9018,7 @@ static int setup(int channels, const char *json, char *path, size_t cap)
     fake_mgmt(&g_model);
     fake_ptz(&g_model);
     fake_ai(&g_model);
+    fake_camset(&g_model);
     ui_app_create(&g_model);
     if (pipe(g_mouse) < 0 || pipe(g_kbd) < 0) return -1;
     fcntl(g_mouse[0], F_SETFL, O_NONBLOCK);
@@ -9412,6 +9418,7 @@ static int shots_4(void)
     button(BTN_RIGHT);
     g_fd_tcp = 0;
     run(100);
+    shots_camset();
     /* The search pane: a search running, its results, the dialogs. */
     g_dj_hold = 1;
     click_text(LV_SYMBOL_REFRESH "  Search");
@@ -11642,6 +11649,222 @@ static void test_ai_pages(void)
     run(200);
 }
 
+/* ---- a camera's own settings (ui_camset.c) over the real core and bridge, fake protocols ---- */
+
+/* "onvif" for the RTSP cameras: Media2-like (H.264 and H.265, CBR/VBR,
+ * profiles, GOP in frames), Imaging, Rotate, OSDs; "netip" for the NETIP
+ * one: XM-like (named resolutions, GOP in seconds, no profile). */
+static cs_caps_t g_fcs_oc, g_fcs_nc;
+static cs_set_t  g_fcs_os, g_fcs_ns, g_fcs_last;
+static int       g_fcs_writes, g_fcs_refuse_osd;
+static unsigned  g_fcs_parts;
+
+static void fcs_reset(void)
+{
+    cs_caps_t *c = &g_fcs_oc;
+    cs_set_t *s = &g_fcs_os;
+    cs_caps_none(c);
+    cs_set_none(s);
+    c->image.brightness = c->image.contrast = c->image.saturation = (cs_range_t){ 0, 100 };
+    c->image.sharpness = (cs_range_t){ 0, 10 };
+    c->image.wdr_level = (cs_range_t){ 0, 100 };
+    c->image.daynight = 7;
+    c->image.mirror = c->image.flip = c->image.rotate_only = 1;
+    c->image.wdr = 1;
+    s->image = (cs_image_t){ 50, 50, 50, 5, 0, CS_DN_AUTO, 0, 0, 0, 50 };
+    for (int i = 0; i < 2; ++i) {
+        cs_stream_caps_t *m = &c->stream[i];
+        m->present = 1;
+        m->codecs = 3;
+        m->n_res = 2;
+        m->res[0] = (cs_res_t){ i ? 640 : 1920, i ? 360 : 1080, "" };
+        m->res[1] = (cs_res_t){ i ? 352 : 1280, i ? 288 : 720, "" };
+        m->fps = (cs_range_t){ 1, 25 };
+        m->bitrate = (cs_range_t){ 64, 8192 };
+        m->gop = (cs_range_t){ 1, 150 };
+        m->quality = (cs_range_t){ 1, 6 };
+        m->rcs = 3;
+        m->profiles[CS_CODEC_H264] = 7;
+        m->profiles[CS_CODEC_H265] = 1u << CS_PROF_MAIN;
+        s->stream[i] = (cs_stream_t){ CS_CODEC_H264, m->res[0], i ? 15 : 25, i ? 512 : 4096, CS_RC_VBR, 50,
+                                      CS_PROF_HIGH, 4 };
+    }
+    c->osd.name_len = 31;
+    c->osd.name_switch = c->osd.time_switch = 1;
+    c->osd.positions = 15;
+    snprintf(s->osd.name, sizeof s->osd.name, "Gate");
+    s->osd.title = (cs_osd_item_t){ 1, CS_POS_UL, 0, 0 };
+    s->osd.time = (cs_osd_item_t){ 1, CS_POS_UR, 0, 0 };
+    /* The NETIP one: encoding only, as XM names it. */
+    c = &g_fcs_nc;
+    s = &g_fcs_ns;
+    cs_caps_none(c);
+    cs_set_none(s);
+    cs_stream_caps_t *m = &c->stream[0];
+    m->present = 1;
+    m->codecs = 3;
+    m->n_res = 3;
+    m->res[0] = (cs_res_t){ 704, 576, "D1" };
+    m->res[1] = (cs_res_t){ 1280, 720, "720P" };
+    m->res[2] = (cs_res_t){ 1920, 1080, "1080P" };
+    m->fps = (cs_range_t){ 1, 30 };
+    m->bitrate = (cs_range_t){ 32, 16384 };
+    m->gop = (cs_range_t){ 1, 12 };
+    m->gop_secs = 1;
+    m->quality = (cs_range_t){ 1, 6 };
+    m->rcs = 3;
+    s->stream[0] = (cs_stream_t){ CS_CODEC_H265, m->res[2], 25, 2662, CS_RC_VBR, 2, -1, 4 };
+    g_fcs_writes = g_fcs_refuse_osd = 0;
+}
+
+static int fcs_fits(const cs_camera_t *cam) { return !strncmp(cam->url, "netip://", 8) ? 2 : 1; }
+
+static int fcs_read(const cs_camera_t *cam, const volatile int *quit, cs_caps_t *caps, cs_set_t *set, char *err,
+                   size_t cap)
+{
+    (void)quit, (void)err, (void)cap;
+    int netip = !strncmp(cam->url, "netip://", 8);
+    *caps = netip ? g_fcs_nc : g_fcs_oc;
+    *set = netip ? g_fcs_ns : g_fcs_os;
+    return 0;
+}
+
+static int fcs_write(const cs_camera_t *cam, const volatile int *quit, unsigned parts, const cs_set_t *cur,
+                    const cs_set_t *want, char refused[][160], int max, int *n)
+{
+    (void)quit, (void)cur;
+    ++g_fcs_writes;
+    g_fcs_parts = parts;
+    g_fcs_last = *want;
+    cs_set_t *s = !strncmp(cam->url, "netip://", 8) ? &g_fcs_ns : &g_fcs_os;
+    if (parts & CS_PART_IMAGE) s->image = want->image;
+    if (parts & CS_PART_ENC) memcpy(s->stream, want->stream, sizeof s->stream);
+    if ((parts & CS_PART_OSD) && g_fcs_refuse_osd) {
+        cs_refuse(refused, max, n, "DeleteOSD: the OSD cannot be changed");
+        return 1;
+    }
+    if (parts & CS_PART_OSD) s->osd = want->osd;
+    return 0;
+}
+
+static const cs_ops_t k_fcs = { "onvif", fcs_fits, fcs_read, fcs_write };
+
+static void fake_camset(ui_model_t *m)
+{
+    fcs_reset();
+    static const cs_ops_t *const ops[] = { &k_fcs };
+    cs_set_ops_for_tests(ops, 1);
+    static vigil_config_t c;
+    config_get(&c);
+    cs_camera_t cams[CS_CH_MAX];
+    memset(cams, 0, sizeof cams);
+    int n = c.n_cameras < CS_CH_MAX ? c.n_cameras : CS_CH_MAX;
+    for (int i = 0; i < n; ++i) {
+        snprintf(cams[i].url, sizeof cams[i].url, "%s", c.cameras[i].url);
+        cams[i].enabled = c.cameras[i].enabled;
+    }
+    cs_apply(cams, n);
+    m->camset = ui_camset_model();
+}
+
+static lv_obj_t *in_row(const char *label, const lv_obj_class_t *cls) { return first_of(row_with(label), cls); }
+
+/* Save, yes, and wait for `expect`. */
+static int camset_save_wait(const char *expect)
+{
+    run(VG_DURATION_TOAST + 500);               /* the last write's toast gone */
+    click_btn(TR(S_SAVE));
+    run(100);
+    if (!find("Write these", 1)) return 0;
+    click_btn("Write to the camera");
+    return wait_text(expect, 3000);
+}
+
+static void test_camset_page(void)
+{
+    while (ui_page_top()) button(BTN_RIGHT);
+    run(VG_DURATION_TOAST);
+    fcs_reset();
+    move_to(W / 2, H - 1);
+    run(300);
+    click_text("Main menu");
+    click_text("CAMERA");
+    run(300);
+    click_chan_icon(0, CH_CAMSET, 0);
+    CHECK(wait_text("Read from the camera over ONVIF", 3000), "Gate's settings read (an RTSP camera: ONVIF)");
+    CHECK(find("CAM1 camera settings", 1) && find("Image", 0) && find("Encoding", 0) && find("OSD", 0),
+          "the screen: Image, Encoding, OSD");
+    CHECK(row_with("Brightness") && row_with("Sharpness") && !row_with("Hue") && row_with("Turned 180 degrees") &&
+              !row_with("Mirror") && row_with("WDR"),
+          "the image as the camera offers it: no hue, mirror and flip as one turn");
+    shot("camset_image");
+    lv_obj_t *ta = in_row("Brightness", &lv_textarea_class);
+    if (ta) lv_textarea_set_text(ta, "70");
+    dd_pick(in_row("Day and night", &lv_dropdown_class), 2);
+    set_switch(in_row("Turned 180 degrees", &lv_switch_class), 1);
+    int w = g_fcs_writes;
+    CHECK(camset_save_wait("Written to CAM1 and read back"), "Save, yes: written and read back");
+    CHECK(g_fcs_writes == w + 1 && g_fcs_parts == CS_PART_IMAGE && g_fcs_last.image.brightness == 70 &&
+              g_fcs_last.image.daynight == CS_DN_NIGHT && g_fcs_last.image.mirror && g_fcs_last.image.flip,
+          "the image only: 70, night, turned (%u %d)", g_fcs_parts, g_fcs_last.image.brightness);
+
+    nav_to("Encoding");
+    CHECK(find("Main stream", 0) && find("Sub-stream", 0) && row_with("Bitrate mode") && row_with("Profile") &&
+              find("Frames between keyframes.", 0), "both streams, the bitrate mode, the profile, GOP in frames");
+    shot("camset_encoding");
+    /* H.265: its profiles are Main alone. */
+    lv_obj_t *codec = in_row("Codec", &lv_dropdown_class);
+    dd_pick(codec, 1);
+    lv_obj_t *prof = in_row("Profile", &lv_dropdown_class);
+    CHECK(prof && !strcmp(lv_dropdown_get_options(prof), "Main"), "H.265: Main alone (%s)",
+          prof ? lv_dropdown_get_options(prof) : "-");
+    dd_pick(in_row("Resolution", &lv_dropdown_class), 1);
+    CHECK(camset_save_wait("Written to CAM1 and read back"), "the encoding written");
+    CHECK(g_fcs_parts == CS_PART_ENC && g_fcs_last.stream[0].codec == CS_CODEC_H265 &&
+              g_fcs_last.stream[0].profile == CS_PROF_MAIN && g_fcs_last.stream[0].res.w == 1280 &&
+              g_fcs_last.stream[1].res.w == 640,
+          "main: H.265 Main 1280x720; the sub-stream as it was");
+
+    nav_to("OSD");
+    CHECK(row_with("Name") && find("Channel name", 0) && find("Date and time", 0), "the name and the time");
+    shot("camset_osd");
+    g_fcs_refuse_osd = 1;
+    set_switch(nth_of(&lv_switch_class, 1), 0);
+    CHECK(camset_save_wait("refused part of it"), "a refusal: the toast says so");
+    CHECK(find("The camera refused: DeleteOSD: the OSD cannot be changed", 1), "and the page too");
+    shot("camset_refused");
+    g_fcs_refuse_osd = 0;
+    while (ui_page_top()) button(BTN_RIGHT);
+    run(100);
+
+    /* The NETIP camera: XM's names, GOP in seconds, no profile. */
+    ui_camset_open(1, UI_CAMSET_ENCODING);
+    lv_obj_t *res = wait_text("Seconds between keyframes.", 3000) ? in_row("Resolution", &lv_dropdown_class) : NULL;
+    char sel[48] = "";
+    if (res) lv_dropdown_get_selected_str(res, sel, sizeof sel);
+    CHECK(res && !row_with("Profile") && !find("Sub-stream", 0) && !strcmp(sel, "1920x1080 (1080P)") &&
+              strstr(lv_dropdown_get_options(res), "704x576 (D1)"),
+          "Yard over NETIP: 1080P of XM's names, GOP in seconds, no profile, no sub-stream (%s)", sel);
+    shot("camset_netip");
+    nav_to("Image");
+    CHECK(find("The camera offers no picture settings over NETIP or ONVIF.", 0), "no image settings: said");
+    while (ui_page_top()) button(BTN_RIGHT);
+    run(100);
+}
+
+static void shots_camset(void)
+{
+    click_chan_icon(0, CH_CAMSET, 0);
+    wait_text("Read from the camera", 3000);
+    shot("camset-image");
+    nav_to("Encoding");
+    shot("camset-encoding");
+    nav_to("OSD");
+    shot("camset-osd");
+    button(BTN_RIGHT);
+    run(100);
+}
+
 int main(int argc, char **argv)
 {
     if (argc > 2 && !strcmp(argv[1], "--shots")) {
@@ -11716,6 +11939,7 @@ int main(int argc, char **argv)
     fake_mgmt(&g_model);
     fake_ptz(&g_model);
     fake_ai(&g_model);
+    fake_camset(&g_model);
     ui_app_create(&g_model);
 
     if (pipe(g_mouse) < 0) return 1;
@@ -11772,6 +11996,7 @@ int main(int argc, char **argv)
     test_clock_digits();
     test_alarm_pages();
     test_ai_pages();
+    test_camset_page();
     test_cursor_plane(disp);
     test_playback_page();
     test_ui_scale();

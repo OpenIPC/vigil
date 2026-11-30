@@ -259,6 +259,11 @@ int  channels_rec_held(const char *dir);
 
 /* Snapshot of channel `idx` (0-based). Any thread, at any time. */
 void channels_status(int idx, channel_status_t *st);
+/* Channel `idx`'s sessions of the streams `streams` (bit 0 main, 1 sub)
+ * connect again, as soon as they can: the camera's encoding was changed
+ * (camset.h), and a new connection describes the stream afresh. The
+ * recording goes on in a new piece. Any thread. */
+void channels_reconnect(int idx, unsigned streams);
 /* Tiles in use: the last configured channel + 1. */
 int  channels_count(void);
 

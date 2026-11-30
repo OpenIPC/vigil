@@ -371,7 +371,7 @@ through the API or the screen works on every server at once.
 
 Permissions: `live` (live view, status, events), `playback` (also the
 detections found again and their statistics), `ptz`,
-`cameras` (the camera list, discovery, the cameras' detection settings), `storage` (recording, schedule,
+`cameras` (the camera list, discovery, the cameras' detection settings and their own image, encoding and OSD settings), `storage` (recording, schedule,
 quota, disks, network storage), `network` (network, DDNS, UPnP, mail,
 alarm center, QoS), `system` (time, host name, the UI's settings, the whole
 configuration), `users` (accounts, and the `api`, `web` and
@@ -1124,6 +1124,8 @@ Errors are `{"error": "…"}`; validation errors add a list:
 | WebSocket `/api/v1/channels/<n>/talk` | Talk to channel n's camera: PCM in, its state out ([Talk](#talk)). |
 | `GET /api/v1/channels/<n>/detection` | What channel n's camera detects and how it is set, read from the camera ([Detection](#detection)). |
 | `PUT /api/v1/channels/<n>/detection` | Write detection settings to channel n's camera, then read them back. |
+| `GET /api/v1/channels/<n>/camera` | Channel n's camera's own image, encoding and OSD settings and what it offers, read from it ([Camera settings](#camera-settings)). |
+| `PUT /api/v1/channels/<n>/camera` | Write some of them to the camera, then read them back. |
 | `GET /api/v1/ai/events` | Detections found again: the store's event log, the alarm log, their pictures ([Detection](#detection)). |
 | `GET /api/v1/ai/stats` | Detections counted per hour or day, camera and kind. |
 | `GET /api/v1/ai/plates` | Licence plates read, by part of the plate, camera and time ([Licence plates](#licence-plates)). |
@@ -2155,6 +2157,115 @@ the answer), not the recorder's.
 "from", "to", "events", "totals": {"motion": 12, ...}, "people" (human and
 face), "vehicles", "plates", "buckets": [{"start", "counts"}], "cameras": [{"camera",
 "counts"}]}`.
+
+## Camera settings
+
+What a camera does with its picture before it sends it, set in the camera
+itself, as a recorder's "camera parameters" pages do: the **image**
+(brightness, contrast, saturation, sharpness, hue, day/night: the IR-cut
+filter, mirror, flip, WDR and its level), the **encoding** of each stream
+(codec, resolution, frame rate, bitrate and its mode, GOP, profile,
+quality) and the **OSD** (the name the camera draws on its picture, and
+whether it and the time are drawn, in which corner). Each camera offers
+some of these, with its own ranges and choices: what it does not offer is
+not in the answer and cannot be written.
+
+vigild speaks the channel's own protocol first (NETIP for a `netip://`
+camera, ONVIF for the others), and asks the other one for a part (image,
+encoding, OSD) the first does not offer — a NETIP camera with few
+configurations whose ONVIF has its picture settings — with the same user
+and password; `backend` says which answered for each part, and a write
+goes back through it.
+
+- **NETIP** (Xiongmai's configuration, ConfigGet 1042 / ConfigSet 1040, the
+  URL's `?ch=` its index): `AVEnc.VideoColor` (the enabled time section's
+  `Brightness`, `Contrast`, `Saturation`, `Hue` 0..100 and `Acutance`,
+  two 0..15 sharpnesses set alike), `Camera.Param` (`DayNightColor` 0 auto,
+  1 colour, 2 black and white; `PictureMirror`, `PictureFlip`),
+  `Camera.ParamEx` (`BroadTrends`: `AutoGain` WDR on, `Gain` its level),
+  `Simplify.Encode` (`MainFormat`, `ExtraFormat`: `Compression`,
+  `Resolution` by XM's names, `FPS`, `BitRate`, `BitRateControl`, `GOP` in
+  seconds, `Quality` 1..6), `AVEnc.VideoWidget` (`ChannelTitle.Name`, the
+  title's and the time's `EncodeBlend` and `RelativePos`), and the
+  `EncodeCapability` ability (1360) for the resolutions and codecs each
+  stream offers. Each object is written back whole as it was read, with
+  only what changed. XM's encoding has no profile; its GOP is in seconds.
+- **ONVIF**: Imaging (`GetImagingSettings`, `GetOptions`,
+  `SetImagingSettings` with only what changed; the IR-cut filter `ON` is
+  day, `OFF` night), the video source's `Rotate` for mirror and flip
+  (180 degrees: both at once, `mirror_and_flip_together`), Media2's video
+  encoder configurations and their options when the camera has Media2
+  (H.264 and H.265, CBR or VBR, profiles per codec), else Media's (H.264
+  only, no bitrate mode), and the OSDs (`GetOSDs`, `GetOSDOptions`,
+  `SetOSD`, `CreateOSD`, `DeleteOSD`: hiding the name or the time deletes
+  its OSD, showing it creates one). The main stream is the first
+  profile's encoder, the sub-stream the next profile's other one.
+
+A camera is changed only by a `PUT` (or the screen's Save, after its
+question), never by vigild on its own. A write sends only what differs
+from what the camera has now, and reads it back: `refused` lists what the
+camera answered with an error (`"Camera.ParamEx: Ret 605 (feature not
+supported)"`, an ONVIF fault's text), `verified` false with `mismatch`
+what it answered OK to and kept. After an encoding change the channel's
+session of that stream connects again, so the recorder (and the screen)
+take the new codec and size at once. Reading or writing takes a few
+seconds; the request waits for it. Permission `cameras`.
+
+### `GET /api/v1/channels/<n>/camera`
+
+```json
+{"channel": 1, "state": "ready", "error": "",
+ "backend": {"image": "netip", "encoding": "netip", "osd": "netip"},
+ "image": {"brightness": {"value": 50, "min": 0, "max": 100},
+           "sharpness": {"value": 12, "min": 0, "max": 15},
+           "day_night": {"value": "auto", "options": ["auto", "day", "night"]},
+           "mirror": {"value": false}, "flip": {"value": false},
+           "wdr": {"value": false}, "wdr_level": {"value": 50, "min": 0, "max": 100}},
+ "encoding": {
+   "main": {"codec": {"value": "h264", "options": ["h264", "h265"]},
+            "resolution": {"value": "1920x1080", "options": ["704x576", "1280x720", "1920x1080"]},
+            "fps": {"value": 25, "min": 1, "max": 30},
+            "bitrate": {"value": 4096, "min": 32, "max": 16384, "unit": "kbit/s"},
+            "bitrate_mode": {"value": "vbr", "options": ["cbr", "vbr"]},
+            "gop": {"value": 2, "min": 1, "max": 12, "unit": "s"},
+            "quality": {"value": 4, "min": 1, "max": 6}},
+   "sub": {"...": "the same"}},
+ "osd": {"name": {"value": "Gate", "max_length": 31}, "name_shown": {"value": true},
+         "name_position": {"value": "bottom_right",
+                           "options": ["top_left", "top_right", "bottom_left", "bottom_right"]},
+         "time_shown": {"value": true}, "time_position": {"value": "top_left", "options": ["..."]}}}
+```
+
+`state`: `ready`; `none` (the camera has no settings vigil can set:
+`error` says why); `error` (unreachable, refused); `off` (no camera, or it
+is disabled). Each setting is `{"value"}` with its `min` and `max` (in the
+camera's own units), or its `options`; `gop`'s `unit` is `frames`
+(ONVIF) or `s` (XM). A resolution is `"WIDTHxHEIGHT"`, or the camera's own
+name for one whose size vigil does not know. `profile` (`baseline`,
+`main`, `high`) lists what the stream's codec offers. A position the
+camera has that is not a corner reads `custom`: kept, not chosen.
+`?cached=1`: what was read last, without asking the camera.
+
+### `PUT /api/v1/channels/<n>/camera`
+
+The parts to write, each with the settings to change (plain values, the
+keys of `GET`'s); what it leaves out stays as the camera has it:
+
+```sh
+# night mode, the main stream in H.265 at 2 Mbit/s CBR, the time off
+curl -u root:pw -X PUT http://nvr:8080/api/v1/channels/1/camera -d '{
+  "image": {"day_night": "night"},
+  "encoding": {"main": {"codec": "h265", "bitrate": 2048, "bitrate_mode": "cbr"}},
+  "osd": {"time_shown": false}}'
+```
+
+The camera is read first and the values checked against what it offers
+now: `400` with the reason, nothing sent, for a resolution, codec or
+choice it does not offer, a name longer than it takes, an unknown key;
+a number outside its range is brought into it. `200`: the camera's state
+after it, with `written` (the parts sent), `refused`, `verified` and
+`mismatch`. `409` for a part the camera has none of, `502` when it cannot
+be read or refuses everything, `404` for an empty channel.
 
 ## Event images
 

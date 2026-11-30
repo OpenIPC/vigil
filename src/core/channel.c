@@ -98,6 +98,7 @@ typedef struct {
     unsigned        frames;
     unsigned        frames_total;   /* video AUs on this connection, for the log */
     int             title_taken;    /* the source's title went to the channel */
+    atomic_int      kick;           /* connect again: the camera's encoding changed (channels_reconnect) */
     time_t          last_video;     /* last access unit from the source */
     time_t          info_at;        /* sub: its first SPS came then */
     /* Its recording into the pool (rec_feed; the session thread's own):
@@ -354,6 +355,17 @@ void channels_status(int idx, channel_status_t *st)
                      c->rec_why[0] ? c->rec_why
                      : c->rec_fail_told ? "failed" : st->recording ? "recording" : "ready");
     }
+    pthread_mutex_unlock(&g_locks[idx]);
+}
+
+void channels_reconnect(int idx, unsigned streams)
+{
+    if (idx < 0 || idx >= CHANNEL_MAX) return;
+    pthread_once(&g_once, locks_init);
+    channel_t *c = &g_ch[idx];
+    pthread_mutex_lock(&g_locks[idx]);
+    for (int i = 0; c->active && i < S_N; ++i)
+        if ((streams & 1u << i) && c->s[i].thread_up && !c->s[i].done) atomic_store(&c->s[i].kick, 1);
     pthread_mutex_unlock(&g_locks[idx]);
 }
 
@@ -1028,6 +1040,8 @@ static void *sess_thread(void *arg)
         }
         backoff = 1;
         told_fail = 0;
+        /* This connection already has the stream as it is now. */
+        atomic_store(&s->kick, 0);
 
         /* A new stream: same codec keeps the cache but waits for a keyframe. */
         if (s->src->codec != VG_CODEC_NONE && s->src->codec != s->norm.codec) {
@@ -1063,6 +1077,14 @@ static void *sess_thread(void *arg)
             int rc = s->src->ops->poll(s->src, on_raw_au, s);
             time_t now = time(NULL);
             if (s->src->title[0] && !s->title_taken) take_title(s);
+            if (atomic_exchange(&s->kick, 0)) {
+                /* A stream whose codec or size changed may not say so in
+                 * band (an RTSP session keeps its SDP): a new connection
+                 * describes it afresh. */
+                vg_log("CAM%d%s %s: the camera's encoding changed: connecting again", ch, tag, s->src->host);
+                set_state(s, 0, CH_CONNECTING, "CONNECTING");
+                break;
+            }
             if (rc < 0) {
                 vg_log("CAM%d%s %s: %s", ch, tag, s->src->host, s->src->err);
                 if (main) events_push(ch, "offline");
