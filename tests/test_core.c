@@ -5075,11 +5075,12 @@ static void test_display_config(void)
 {
     vigil_config_t c;
     config_defaults(&c);
-    CHECK(!strcmp(c.display.output, "1280x720@60") && !strcmp(c.display.clock_position, "top-right") &&
+    CHECK(!strcmp(c.display.output, "auto") && !strcmp(c.display.clock_position, "top-right") &&
           !strcmp(c.display.clock_size, "medium") && !strcmp(c.display.clock_background, "outline") &&
           !strcmp(c.display.name_position, "bottom-left") && !strcmp(c.display.name_background, "outline") &&
           !strcmp(c.display.icons_position, "bottom-right") && !strcmp(c.display.icons_background, "outline"),
-          "display defaults: 720p60, an outlined clock at the top right, names bottom left, icons bottom right");
+          "display defaults: the monitor's own mode, an outlined clock at the top right, names bottom left, "
+          "icons bottom right");
     CHECK(c.display.rec_icon == 1 && c.display.alarm_icons == 1 && c.display.tile_dividers == 1 &&
               c.display.alert_frame == 0,
           "display defaults: REC and alarm icons, lines between tiles, no alarm frame");
@@ -5090,6 +5091,9 @@ static void test_display_config(void)
     CHECK(config_output_mode("1920x1080", &w, &h, &hz) < 0 && config_output_mode("1920x1080@60Hz", &w, &h, &hz) < 0 &&
           config_output_mode("0x1080@60", &w, &h, &hz) < 0 && config_output_mode("", &w, &h, &hz) < 0,
           "not modes: no rate, a unit, a zero, nothing");
+    w = h = hz = 7;
+    CHECK(config_output_mode("auto", &w, &h, &hz) == 0 && !w && !h && !hz && config_output_mode("Auto", &w, &h, &hz) < 0,
+          "auto: all zero (the monitor's own), and only so spelt");
 
     char dir[] = "/tmp/vigil-disp-XXXXXX", path[128], err[160];
     if (!mkdtemp(dir)) return;
@@ -5157,9 +5161,9 @@ static void test_display_config(void)
     CHECK(config_put_json("display", body, strlen(body), &e) == CONFIG_OK, "PUT display");
     config_get(&c);
     CHECK(!strcmp(c.display.clock_position, "top-left") && !strcmp(c.display.clock_background, "box") &&
-          !strcmp(c.display.output, "1280x720@60"), "PUT display: what it says, the rest defaults");
+          !strcmp(c.display.output, "auto"), "PUT display: what it says, the rest defaults");
     char *j = config_get_json("display", 1);
-    CHECK(j && strstr(j, "\"output\":\t\"1280x720@60\"") && strstr(j, "\"clock_position\":\t\"top-left\""),
+    CHECK(j && strstr(j, "\"output\":\t\"auto\"") && strstr(j, "\"clock_position\":\t\"top-left\""),
           "GET display: %s", j ? j : "");
     free(j);
     body = "{\"output\":\"640x480@60\"}";

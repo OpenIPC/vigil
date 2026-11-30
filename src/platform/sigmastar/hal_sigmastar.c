@@ -287,8 +287,9 @@ int hal_init(unsigned w, unsigned h, const vg_mode_t *out)
             fprintf(stderr, "sigmastar: no output mode for a %ux%u screen\n", w, h);
             return -1;
         }
-        fprintf(stderr, "sigmastar: no output mode %ux%u@%u, using %s\n", want.w, want.h, want.hz,
-                k_modes[mode].hdmi);
+        if (want.w)                     /* all zero: "auto", which is the screen's here */
+            fprintf(stderr, "sigmastar: no output mode %ux%u@%u, using %s\n", want.w, want.h, want.hz,
+                    k_modes[mode].hdmi);
     }
     MI_S32 rc;
     if ((rc = MI_SYS_Init()) != MI_SUCCESS) {
@@ -673,6 +674,10 @@ int hal_display_set_mode(const vg_mode_t *m)
             rc < 0 ? " (the new mode failed)" : "");
     return rc;
 }
+
+/* open_hdmi reads the sink's EDID inside the kernel and does not pass it
+ * on: the monitor's own mode is not known here ("auto" is 720p60). */
+int hal_display_preferred(vg_mode_t *m) { (void)m; return -1; }
 
 /* ---- decoder --------------------------------------------------------------- */
 

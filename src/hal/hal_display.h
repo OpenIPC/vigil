@@ -54,6 +54,11 @@ void hal_display_mode(vg_mode_t *cur);
  * again changes nothing. 0, or -1 with the output as it was (as far as
  * the platform can tell). */
 int  hal_display_set_mode(const vg_mode_t *m);
+/* The mode the monitor asks for (its EDID's native mode), when that is
+ * one of hal_display_modes: 0, or -1 when it is not known (no monitor, no
+ * EDID read, a mode the board does not drive, or a platform that cannot
+ * tell). display.output "auto" follows it. The main thread. */
+int  hal_display_preferred(vg_mode_t *m);
 
 /* ---- the picture, for the zero channel (the web server's view of the screen) ---- */
 

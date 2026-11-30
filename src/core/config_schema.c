@@ -355,10 +355,11 @@ static const char *const languages[] = { "en", NULL };
 static const char *const date_formats[] = { "YYYY-MM-DD", "DD.MM.YYYY", "MM/DD/YYYY", NULL };
 static const char *const time_formats[] = { "24h", "12h", NULL };
 
-/* Every mode any platform drives; each platform offers its own subset
+/* "auto" (the monitor's own mode, hal_display_preferred), then every mode
+ * any platform drives; each platform offers its own subset
  * (hal_display_modes) and starts in its default when the one set here is
  * not among them. */
-static const char *const output_modes[] = { "1280x720@60", "1280x720@50", "1920x1080@60", "1920x1080@50",
+static const char *const output_modes[] = { "auto", "1280x720@60", "1280x720@50", "1920x1080@60", "1920x1080@50",
                                             "1920x1080@30", "1024x768@60", "1280x1024@60", "1440x900@60",
                                             "3840x2160@30", NULL };
 static const char *const clock_positions[] = { "off", "top-left", "top-center", "top-right", "bottom-left",
@@ -374,6 +375,10 @@ static const char *const live_layouts[] = { "1x1", "2x2", "1+7", "3x3", "4x4", "
 int config_output_mode(const char *s, unsigned *w, unsigned *h, unsigned *hz)
 {
     char tail;
+    if (s && !strcmp(s, "auto")) {
+        *w = *h = *hz = 0;
+        return 0;
+    }
     if (!s || sscanf(s, "%ux%u@%u%c", w, h, hz, &tail) != 3 || !*w || !*h || !*hz) return -1;
     return 0;
 }
@@ -837,10 +842,12 @@ static const schema_field_t ui_fields[] = {
 #define OSD_BG_HELP "outline: hard-edged text with a thin dark edge, straight on the video; none: " \
                     "the text alone; box: on a dark box."
 static const schema_field_t display_fields[] = {
-    { .key = "output", ENUM(config_display_t, output, output_modes), .def_str = "1280x720@60", .live = 1,
+    { .key = "output", ENUM(config_display_t, output, output_modes), .def_str = "auto", .live = 1,
       .label = "Output resolution",
-      .help = "HDMI and VGA, as WIDTHxHEIGHT@HZ. The menus keep their layout, scaled to it; the video "
-              "is shown at the output's own resolution. A mode the board does not drive is ignored." },
+      .help = "HDMI and VGA, as WIDTHxHEIGHT@HZ, or auto: the monitor's own mode (its EDID) where the "
+              "board can read it and drives it, 1280x720@60 otherwise. The menus keep their layout, scaled "
+              "to it; the video is shown at the output's own resolution. A mode the board does not drive "
+              "is ignored." },
     { .key = "ui_scale", INT(config_display_t, ui_scale), .def_int = 80, .min = 70, .max = 100, .live = 1,
       .label = "UI size (%)",
       .help = "The on-screen menus, panels, buttons and text at this share of their full size: 100, "
