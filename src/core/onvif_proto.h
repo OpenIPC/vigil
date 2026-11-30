@@ -27,6 +27,9 @@
 #define ONVIF_NS_MEDIA   "http://www.onvif.org/ver10/media/wsdl"
 #define ONVIF_NS_MEDIA2  "http://www.onvif.org/ver20/media/wsdl"
 #define ONVIF_NS_NETWORK "http://www.onvif.org/ver10/network/wsdl"
+#define ONVIF_NS_SEARCH  "http://www.onvif.org/ver10/search/wsdl"
+#define ONVIF_NS_RECORDING "http://www.onvif.org/ver10/recording/wsdl"
+#define ONVIF_NS_REPLAY  "http://www.onvif.org/ver10/replay/wsdl"
 
 /* ---- SOAP --------------------------------------------------------------- */
 
@@ -154,5 +157,17 @@ size_t onvif_wsd_bye(char *buf, size_t cap, const onvif_wsd_t *w, const char *ms
 /* A scope value with what may not go into a scope URI as %XX ("Front
  * door" -> "Front%20door"). */
 void onvif_scope_encode(const char *s, char *out, size_t cap);
+
+/* An xs:duration ("PT10S", "PT1M30S", "P0DT0H0M10.5S") in whole seconds,
+ * `def` when it does not parse. */
+long onvif_duration(const char *s, long def);
+
+/* Does `topic` ("RecordingHistory/Track/State", no prefix) match a
+ * wsnt:TopicExpression of the ConcreteSet dialect: alternatives split by
+ * '|', each a path whose segments may carry a namespace prefix, matching
+ * its own topic and every topic under it ("tns1:RecordingHistory",
+ * "tns1:RecordingHistory//.")? An empty expression matches every topic.
+ * 1 or 0. */
+int onvif_topic_match(const char *expr, const char *topic);
 
 #endif /* ONVIF_PROTO_H */

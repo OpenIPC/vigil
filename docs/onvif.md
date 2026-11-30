@@ -5,9 +5,11 @@ recorder or a phone app finds the recorder on the network and plays each
 of its cameras through it, as it would an ONVIF camera. It covers the part
 of Profile S a client needs for that: the device service, media (ver10)
 and media2 (ver20) with a profile per camera and stream, and
-WS-Discovery. Events, PTZ, imaging, recordings (Profile G) and changing
-settings over ONVIF are not there; settings are changed through
-[the API](api.md) and the on-screen UI. (As a *client*, vigild does take
+WS-Discovery; and the part of Profile G a client needs to find the
+recordings and play them ([below](#recordings-profile-g)): recording
+search, the recordings read-only, replay. Events, PTZ, imaging and
+changing settings or recordings over ONVIF are not there; settings are
+changed through [the API](api.md) and the on-screen UI. (As a *client*, vigild does take
 its cameras' ONVIF events, [Camera events](api.md#camera-events), and the
 licence plates in their analytics metadata, [below](#analytics-metadata-from-cameras).)
 
@@ -104,6 +106,7 @@ out for a doubling time ([Authentication](api.md#authentication)).
 |---|---|
 | `GetSystemDateAndTime`, `GetCapabilities`, `GetServices`, `GetServiceCapabilities` (each service), `GetWsdlUrl`, `GetHostname` | nothing: ONVIF's default access policy lets these be asked before logging in (Core Specification, *Default Access Policy*, `PRE_AUTH`), so a client can find the services and correct its clock first |
 | `GetDeviceInformation`, `GetScopes`, `GetDiscoveryMode`, `GetNetworkInterfaces`, `GetNetworkProtocols`; every media and media2 operation | `live` |
+| Every recording search, recording control and replay operation but their `GetServiceCapabilities` (which is `PRE_AUTH`) | `playback`, as the recordings over RTSP |
 | `GetUsers` | `users` |
 | `SystemReboot` | `system`, as `POST /api/v1/system/reboot` (the `admin` group has every permission) |
 
@@ -122,8 +125,10 @@ Device (`http://www.onvif.org/ver10/device/wsdl`, `/onvif/device_service`):
   serial number the MAC (eth0, else the first interface); hardware id the
   chip.
 - `GetSystemDateAndTime` (NTP or manual from `time.ntp`, the POSIX TZ
-  from `/etc/TZ`), `GetCapabilities` (device and media), `GetServices`
-  (device, media, media2, with their capabilities when asked),
+  from `/etc/TZ`), `GetCapabilities` (device and media; with `All` or no
+  category, recording, search and replay in its `Extension`), `GetServices`
+  (device, media, media2, search, recording, replay, with their
+  capabilities when asked),
   `GetServiceCapabilities`, `GetWsdlUrl`, `GetHostname`, `GetScopes`,
   `GetDiscoveryMode` (always discoverable), `GetNetworkInterfaces` (each
   IPv4 interface, DHCP or manual from the network settings),
@@ -171,6 +176,100 @@ is therefore listed as `H264` in media ver10, as other devices do, and as
 
 Not there: multicast streaming, audio, OSD, changing a configuration.
 
+## Recordings (Profile G)
+
+A VMS (Milestone, Blue Iris, ONVIF Device Manager, another recorder)
+finds what the recorder holds and plays it, by the ONVIF Recording
+Search, Recording Control and Replay Control specifications; the video
+comes from the [RTSP server's playback](rtsp.md#recordings).
+
+**The recordings.** One per camera, token `rec<N>` (N the channel from
+1): every camera set up, and every camera that has video in the store
+(one removed since). Its tracks: `VIDEO001` the main stream, `AUDIO001`
+the camera's sound when it was recorded, `VIDEO002` the sub-stream when
+it is recorded (`cameras[].record_sub`). Its source: the camera's name,
+`CAM<N>` and its live stream's address on the recorder (the camera's own
+URL carries its password). Its status: `Recording` while the store writes
+it, `Stopped` after, `Initiated` before it has any video. Recordings are
+vigil's own: no recording, track or recording job is created, changed or
+deleted over ONVIF (`CreateRecording` and the like answer
+`ter:ActionNotSupported`); what is recorded is `record.schedule`'s
+business.
+
+Search (`http://www.onvif.org/ver10/search/wsdl`, `/onvif/search_service`):
+
+- `GetRecordingSummary`: the oldest and newest video of all, and how many
+  recordings.
+- `GetRecordingInformation`: one recording, its earliest and latest
+  video, its tracks with theirs.
+- `GetMediaAttributes` at a time: for each recording with video at that
+  moment, its tracks' codec, size and frame rate (`H264` / `H265`) and
+  the sound's (`G711`, `AAC`, `OPUS`, with its rate); `From` and `Until`
+  are that moment (the specification's non-blocking answer).
+- `FindRecordings` + `GetRecordingSearchResults`: the recordings in the
+  scope (`IncludedRecordings`, `IncludedSources` by video source `vs<N>`;
+  none: all; `RecordingInformationFilter` is not applied).
+- `FindEvents` + `GetEventSearchResults`, forward or backward (an
+  `EndPoint` before the `StartPoint`), ordered by time:
+  - `tns1:RecordingHistory/Track/State` (`IsDataPresent`) and
+    `tns1:RecordingHistory/Recording/State` (`IsRecording`) at each start
+    and end of recorded video (a gap is an end and a start; a stretch
+    still being recorded has not ended), the mandatory recording events,
+    from the store's recorded spans; with `IncludeStartState`, the state
+    at the `StartPoint` (`StartStateEvent` true, `PropertyOperation`
+    `Initialized`);
+  - the camera's events from the store's event log
+    ([recording.md](recording.md#reading)) as the topics an ONVIF camera
+    would send: motion `tns1:VideoSource/MotionAlarm` (`State`, true at
+    its start, false at its end), line crossing
+    `tns1:RuleEngine/LineDetector/Crossed`, intrusion
+    `tns1:RuleEngine/FieldDetector/ObjectsInside` (`IsInside`), video loss
+    `tns1:VideoSource/SignalLoss`, tamper
+    `tns1:VideoSource/GlobalSceneChange/ImagingService`, alarm input
+    `tns1:Device/Trigger/DigitalInput` (`LogicalState`), people, faces,
+    vehicles, animals and others `tns1:RuleEngine/ObjectDetection/Object`
+    (`ClassTypes`), licence plates
+    `tns1:RuleEngine/LicensePlateRecognition/Plate` (`PlateNumber`).
+  - `SearchFilter`'s `TopicExpression` (ConcreteSet: alternatives with
+    `|`, a topic and what is under it, `//.`) chooses among them; a
+    `MessageContent` filter is not applied.
+- `GetSearchState` (deprecated, still asked), `EndSearch`,
+  `GetServiceCapabilities` (`MetadataSearch` false).
+
+A search's results are all found at its `Find…` (the store answers from
+RAM and one read per chunk) and handed out by the `Get…Results` as asked
+(`MaxResults`; without it 1000 at a time, `SearchState` `Searching` while
+more are left). The answer with the last says `Completed` and ends the
+session, so its token is then unknown (`ter:InvalidToken`), as is one
+whose `KeepAliveTime` (10 s to 10 min) ran out. At most 8 searches at
+once (`ter:ResourceProblem`), 20000 results each.
+
+Recording control, read-only (`http://www.onvif.org/ver10/recording/wsdl`,
+`/onvif/recording_service`): `GetRecordings`,
+`GetRecordingConfiguration`, `GetTrackConfiguration`, `GetRecordingJobs`
+(none), `GetServiceCapabilities` (`DynamicRecordings` and `DynamicTracks`
+false, no recording jobs).
+
+Replay (`http://www.onvif.org/ver10/replay/wsdl`, `/onvif/replay_service`):
+`GetReplayUri` answers `rtsp://<recorder>:<rtsp_server.port>/playback/ch<N>/main`
+with the host the client reached (unicast only: `RTP-Multicast` is
+`ter:InvalidStreamSetup`; the RTSP server off, `ter:ActionNotSupported`),
+`GetReplayConfiguration` (`SessionTimeout` 60 s, the RTSP server's),
+`SetReplayConfiguration` (taken, nothing to set), `GetServiceCapabilities`
+(`ReversePlayback` true, `RTP_RTSP_TCP` true). The URI plays as the
+Streaming Specification's section 6 has it: `Require: onvif-replay`,
+`Range: clock=`, `Rate-Control: no`, `Scale: -1`, `Frames: intra`,
+`Immediate: yes`, the replay header extension in each picture's first
+packet and the `x-onvif-track` lines in the SDP
+([rtsp.md](rtsp.md#recordings)).
+
+WS-Discovery's scopes say `onvif://www.onvif.org/Profile/G` too.
+
+Not there: the event service (so no live `RecordingHistory`
+notifications, only their search), metadata tracks and their search,
+`FindPTZPosition`, exporting files (`ExportRecordedData`), changing
+recordings or recording jobs, replay over WebSocket.
+
 ## WS-Discovery
 
 `vigild` answers WS-Discovery probes on UDP 3702 (multicast group
@@ -184,7 +283,7 @@ The answer, sent back to the asker, gives the device service at the
 address the probe came in on. At most 20 probes a second are answered.
 
 Its scopes: `onvif://www.onvif.org/type/NetworkVideoTransmitter`,
-`.../type/video_encoder`, `.../Profile/Streaming`, `.../name/<host
+`.../type/video_encoder`, `.../Profile/Streaming`, `.../Profile/G`, `.../name/<host
 name>`, `.../hardware/<model>`, `.../manufacturer/OpenIPC`,
 `.../MAC/<mac>`. The endpoint reference is a UUID made from the MAC, the
 same across restarts.
@@ -258,6 +357,16 @@ real camera's metadata.
   (`ctest -R snapshot_e2e`): `GetSnapshotUri` on both media services and
   the URI fetched with Digest.
 
+- `tests/replay_test.py` (`ctest -R replay_e2e`): two recorded cameras,
+  one with a gap and its sound; every search, recording and replay
+  operation in raw SOAP with WS-UsernameToken digests, the permission,
+  the replay URI played with `Require: onvif-replay`.
+- `zeep` with onvif-zeep's copy of ONVIF's search, recording, replay and
+  device WSDLs, strict: every operation above parsed, `FindEvents` with
+  a `TopicExpression` and backwards, the faults. (zeep takes
+  `GetCapabilities`' `Recording`, `Search` and `Replay` as the extension's
+  leading `xs:any`; their values are there.)
+
 Not yet tried with ONVIF Device Manager, Milestone XProtect, Blue Iris,
 Hikvision iVMS or Synology Surveillance Station.
 
@@ -272,6 +381,10 @@ Hikvision iVMS or Synology Surveillance Station.
   The XML is `disc_proto.h`'s tolerant scanner, the one camera discovery
   uses: elements by local name, five entities, no DTD. Tested in
   `tests/test_onvif.c`, each request also cut at every length.
+- `src/api/onvif_rec.c`: the recordings' services (Profile G), on the
+  store's queries (`rec_read.h`, `rec_replay.h`'s `rr_probe` for a
+  format at a time); the search sessions in a small table of its own.
+  Their parsers (durations, topic expressions) are in `onvif_proto.c`.
 - `src/api/onvif.c`: a supervisor thread that follows `onvif_server`,
   starts and stops a CivetWeb server (4 workers) for `/onvif/…`, and owns
   the WS-Discovery socket; the operations as templates written into one

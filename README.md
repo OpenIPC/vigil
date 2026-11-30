@@ -38,11 +38,13 @@ are part of the design.
 - **RTSP server**: every camera's main and sub-stream to a VMS, VLC or
   another recorder at `rtsp://<recorder>/ch1/main`, as the camera sends it
   (no re-encoding), over TCP or UDP, starting at once at a keyframe, with
-  Digest logins of vigil's users ([docs/rtsp.md](docs/rtsp.md)).
+  Digest logins of vigil's users; and the recordings from a time
+  (`?start=`), with seeks, speeds and ONVIF's replay extensions
+  ([docs/rtsp.md](docs/rtsp.md)).
 - **ONVIF server**: VMS and other recorders find the recorder by
   WS-Discovery and get a profile per camera and stream (media and media2,
-  H.265 too) with its RTSP address, logging in as vigil's users
-  ([docs/onvif.md](docs/onvif.md)).
+  H.265 too) with its RTSP address, logging in as vigil's users; Profile G
+  recording search and replay ([docs/onvif.md](docs/onvif.md)).
 - **NETIP server**: Xiongmai's own clients (CMS, VMS, XMEye on the LAN)
   find the recorder by XM's search and show its cameras live, both
   streams, as vigil's users ([docs/api.md](docs/api.md#netip-server)).
@@ -78,12 +80,12 @@ For a board, see its page under [docs/platforms](docs/platforms/).
   protocol sources, HAL and platforms, and how a stream flows through it.
 - [Configuration and HTTP API](docs/api.md): the configuration file, the
   endpoints, the WebSocket, authentication and password redaction.
-- [RTSP server](docs/rtsp.md): the cameras' streams to other clients.
+- [RTSP server](docs/rtsp.md): the cameras' streams and their recordings to other clients.
 - [P2P](docs/p2p.md): joining Camex networks, OpenIPC's own tunnel, to reach the
   recorder from elsewhere.
 - [Recording](docs/recording.md): the design of how video is stored, indexed, played and exported.
 - [ONVIF server](docs/onvif.md): what VMS see, logins and permissions,
-  WS-Discovery.
+  the recordings (Profile G), WS-Discovery.
 - [Credentials](docs/security.md): where passwords are kept, the key that
   seals them, what it protects and what it does not.
 - [On-screen UI](docs/ui.md): screens, data binding, schema-driven

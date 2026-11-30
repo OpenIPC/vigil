@@ -640,8 +640,8 @@ video; Disk Groups puts targets and cameras in groups ([ui.md](ui.md)).
    the alarm's end plus `alarm_actions.record_post`) starts and ends such
    a recording like a camera's own detection.
 4. **More**: sub-stream recording (built: "Sub-streams"), RTSP playback
-   and ONVIF Profile G, audio, several targets (built: "Several
-   targets"), flash wear estimates.
+   and ONVIF Profile G (built: "To other clients"), audio, several
+   targets (built: "Several targets"), flash wear estimates.
 
 ## Sub-streams
 

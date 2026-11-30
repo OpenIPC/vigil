@@ -201,7 +201,8 @@ if(Python3_FOUND)
                      ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264)
     # Recordings over the RTSP server: logins and the playback permission,
     # ffprobe and ffmpeg from a time, seeks, Scale, Rate-Control no,
-    # reverse, the gap and the end in ONVIF's replay header extension.
+    # reverse, the gap and the end in ONVIF's replay header extension;
+    # and ONVIF Profile G: recording search, recordings, replay.
     add_test(NAME replay_e2e
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/replay_test.py $<TARGET_FILE:vigild>
                      ${CMAKE_CURRENT_SOURCE_DIR}/data)

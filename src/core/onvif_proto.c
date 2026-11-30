@@ -556,3 +556,71 @@ void onvif_scope_encode(const char *s, char *out, size_t cap)
     }
     out[o] = 0;
 }
+
+/* ---- Recording Search's arguments ------------------------------------------------------- */
+
+/* xs:duration ("PT10S", "PT1M30S", "P0DT0H0M10.5S") in seconds; `def` when it does not parse. */
+long onvif_duration(const char *s, long def)
+{
+    if (*s != 'P') return def;
+    double total = 0, v;
+    int in_time = 0, n;
+    for (++s; *s;) {
+        if (*s == 'T') {
+            in_time = 1;
+            ++s;
+            continue;
+        }
+        if (sscanf(s, "%lf%n", &v, &n) != 1) return def;
+        s += n;
+        switch (*s) {
+        case 'D': total += v * 86400; break;
+        case 'H': total += v * 3600; break;
+        case 'M': total += in_time ? v * 60 : v * 30 * 86400; break;
+        case 'S': total += v; break;
+        default: return def;
+        }
+        ++s;
+    }
+    return (long)(total + 0.5);
+}
+
+/* Does a topic match the filter's TopicExpression (its alternatives
+ * split by '|', each a path whose segments may carry a prefix; a path
+ * matches its own topic and every topic under it; "//." as in the
+ * ConcreteSet dialect)? An empty filter takes everything. */
+int onvif_topic_match(const char *expr, const char *topic)
+{
+    if (!expr[0]) return 1;
+    char e[512];
+    snprintf(e, sizeof e, "%s", expr);
+    for (char *alt = e, *next; alt; alt = next) {
+        next = strchr(alt, '|');
+        if (next) *next++ = 0;
+        char norm[256];
+        size_t o = 0;
+        for (const char *p = alt; *p && o + 1 < sizeof norm;) {
+            while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') ++p;
+            size_t seg = strcspn(p, "/");
+            const char *colon = memchr(p, ':', seg);
+            const char *a = colon ? colon + 1 : p;
+            size_t al = (size_t)(p + seg - a);
+            while (al && (a[al - 1] == ' ' || a[al - 1] == '\n' || a[al - 1] == '\r' || a[al - 1] == '\t')) --al;
+            if (al == 1 && (a[0] == '.' || a[0] == '*')) break;
+            if (al) {
+                if (o) norm[o++] = '/';
+                if (o + al >= sizeof norm) break;
+                memcpy(norm + o, a, al);
+                o += al;
+            }
+            p += seg;
+            while (*p == '/') ++p;
+        }
+        norm[o] = 0;
+        size_t nl = strlen(norm);
+        if (!nl) return 1;
+        if (!strncasecmp(topic, norm, nl) && (!topic[nl] || topic[nl] == '/')) return 1;
+    }
+    return 0;
+}
+

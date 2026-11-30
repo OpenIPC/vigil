@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """End to end: recordings played over vigild's RTSP server (docs/rtsp.md,
-"Recordings").
+"Recordings") and found and replayed over ONVIF Profile G (docs/onvif.md).
 
     replay_test.py VIGILD DATA_DIR
 
@@ -20,7 +20,12 @@ server and Digest logins on. Then, as clients see it:
     set and the PLAY's CSeq, Scale 4 runs four times the clock, Scale 16
     keyframes only, Rate-Control no as fast as the socket takes it, the
     gap marked E, reverse (Scale -1) GOP by GOP with D, the end of a
-    closed range marked T, PAUSE and a PLAY without a range going on.
+    closed range marked T, PAUSE and a PLAY without a range going on;
+  - ONVIF: the services advertised, GetRecordingSummary, GetRecordings,
+    FindRecordings / GetRecordingSearchResults, GetRecordingInformation,
+    GetMediaAttributes, FindEvents / GetEventSearchResults (the recorded
+    stretches as RecordingHistory/Track/State, the motion event),
+    GetReplayUri, and that URI played with Require: onvif-replay.
 
 Skipped (77) without ffprobe.
 """
@@ -293,15 +298,6 @@ def run(vigild, data, tmp, procs):
 
     with open(os.path.join(tmp, "shadow"), "w") as f:
         f.write("root:%s:19000:0:99999:7:::\n" % HASH)
-    with open(os.path.join(tmp, "users.yaml"), "w") as f:
-        f.write("groups:\n  - name: playonly\n    playback: true\n  - name: liveonly\n    live: true\n"
-                "users:\n"
-                "  - name: anna\n    password: \"%s\"\n    digest: \"%s\"\n"
-                "  - name: bob\n    group: playonly\n    password: \"%s\"\n    digest: \"%s\"\n"
-                "  - name: carl\n    group: liveonly\n    password: \"%s\"\n    digest: \"%s\"\n"
-                % (HASH, md5("anna:%s:secret" % REALM), HASH, md5("bob:%s:secret" % REALM),
-                   HASH, md5("carl:%s:secret" % REALM)))
-    os.chmod(os.path.join(tmp, "users.yaml"), 0o600)
     rec = os.path.join(tmp, "rec")
     cfg = os.path.join(tmp, "vigil.yaml")
     with open(cfg, "w") as f:
@@ -309,7 +305,7 @@ def run(vigild, data, tmp, procs):
                 "  - url: \"netip://admin:@127.0.0.1:%d/\"\n    name: Gate\n"
                 "  - url: \"netip://admin:@127.0.0.1:%d/\"\n    name: Yard\n"
                 "record:\n  path: %s\n  allow_rootfs: true\n  chunk_mb: 4\n  pool_mb: 64\n  flush_s: 1\n"
-                "  fragment_s: 1\n"
+                "  fragment_s: 1\n  images_pct: 0\n"
                 "api:\n  listen: \"127.0.0.1:%d\"\n  auth: false\n  shadow: %s\n  users: %s\n"
                 "web:\n  enabled: false\nnetip_server:\n  enabled: false\n"
                 "rtsp_server:\n  port: %d\n  max_clients: 6\n"
@@ -322,6 +318,14 @@ def run(vigild, data, tmp, procs):
     camera(c2, "majestic_1080p.h265")
     procs.append(subprocess.Popen([vigild, "-f", cfg], stdout=log, stderr=subprocess.STDOUT, env=env))
     api = Api(api_port)
+    # The users through the API: their passwords sealed, so that RTSP and
+    # ONVIF digests can be checked (docs/security.md).
+    wait_for(lambda: api.json("GET", "/api/v1/status")[0] == 200, 15)
+    ok = all(api.json("POST", "/api/v1/groups", g)[0] in (200, 201) for g in (
+        {"name": "playonly", "permissions": {"playback": True}}, {"name": "liveonly", "permissions": {"live": True}}))
+    ok &= all(api.json("POST", "/api/v1/users", {"name": u, "group": g, "password": "secret"})[0] in (200, 201)
+              for u, g in (("anna", "user"), ("bob", "playonly"), ("carl", "liveonly")))
+    check(ok, "users anna (live and playback), bob (playback only), carl (live only)")
 
     def recording(n):
         def f():
@@ -356,6 +360,7 @@ def run(vigild, data, tmp, procs):
     auth = "rtsp://anna:secret@127.0.0.1:%d" % port
 
     rtsp_tests(base, auth, port, tmp, a0, a1, b0, b1, spans(2))
+    onvif_tests(onvif_port, port, a0, a1, b0, b1)
     log.flush()
     text = open(os.path.join(tmp, "vigild.log")).read()
     check("plays CH1 main recorded from" in text, "the log says who played which recording")
@@ -552,6 +557,159 @@ def rtsp_tests(base, auth, port, tmp, a0, a1, b0, b1, sp2):
           "last sound frame")
     check(any(len(r[2]) > 48 and r[2][49] == 203 for r in rtcp), "a plain client: an RTCP BYE after the last packet")
     c.close()
+
+
+# ---- ONVIF -----------------------------------------------------------------------------------
+
+ENV = ('<?xml version="1.0" encoding="UTF-8"?><s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" '
+       'xmlns:tt="http://www.onvif.org/ver10/schema" xmlns:tds="http://www.onvif.org/ver10/device/wsdl" '
+       'xmlns:tse="http://www.onvif.org/ver10/search/wsdl" xmlns:trc="http://www.onvif.org/ver10/recording/wsdl" '
+       'xmlns:trp="http://www.onvif.org/ver10/replay/wsdl" '
+       'xmlns:wsnt="http://docs.oasis-open.org/wsn/b-2"><s:Header>%s</s:Header><s:Body>%s</s:Body></s:Envelope>')
+
+
+def wsse(user, password):
+    import base64
+    import secrets
+    nonce = secrets.token_bytes(16)
+    created = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    digest = base64.b64encode(hashlib.sha1(nonce + created.encode() + password.encode()).digest()).decode()
+    return ('<wsse:Security xmlns:wsse="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd" '
+            'xmlns:wsu="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-utility-1.0.xsd">'
+            '<wsse:UsernameToken><wsse:Username>%s</wsse:Username>'
+            '<wsse:Password Type="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-username-token-profile-1.0#PasswordDigest">%s</wsse:Password>'
+            '<wsse:Nonce EncodingType="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-soap-message-security-1.0#Base64Binary">%s</wsse:Nonce>'
+            '<wsu:Created>%s</wsu:Created></wsse:UsernameToken></wsse:Security>'
+            % (user, digest, base64.b64encode(nonce).decode(), created))
+
+
+def soap(port, svc, body, user="anna", password="secret"):
+    data = (ENV % (wsse(user, password) if user else "", body)).encode()
+    req = urllib.request.Request("http://127.0.0.1:%d/onvif/%s" % (port, svc), data=data, method="POST")
+    req.add_header("Content-Type", "application/soap+xml; charset=utf-8")
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return r.status, r.read().decode()
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode(errors="replace")
+
+
+def xml_time(t):
+    return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(t)) + ".%03dZ" % int((t % 1) * 1000)
+
+
+def parse_xml_time(s):
+    import calendar
+    m = re.match(r"(\d+)-(\d+)-(\d+)T(\d+):(\d+):(\d+)(\.\d+)?Z", s)
+    if not m:
+        return 0
+    t = calendar.timegm(tuple(int(x) for x in m.groups()[:6]) + (0, 0, 0))
+    return t + (float(m.group(7)) if m.group(7) else 0)
+
+
+def tags(xml, local):
+    return re.findall(r"<(?:\w+:)?%s(?:\s[^>]*)?>(.*?)</(?:\w+:)?%s>" % (local, local), xml, re.S)
+
+
+def onvif_tests(oport, rport, a0, a1, b0, b1):
+    st, x = soap(oport, "device_service", "<tds:GetServices><tds:IncludeCapability>true</tds:IncludeCapability>"
+                 "</tds:GetServices>", user=None)
+    ns = tags(x, "Namespace")
+    check(st == 200 and all(n in ns for n in ("http://www.onvif.org/ver10/search/wsdl",
+                                              "http://www.onvif.org/ver10/recording/wsdl",
+                                              "http://www.onvif.org/ver10/replay/wsdl")) and
+          'ReversePlayback="true"' in x,
+          "GetServices: recording search, recording control and replay, with their capabilities")
+    st, x = soap(oport, "device_service", "<tds:GetCapabilities><tds:Category>All</tds:Category></tds:GetCapabilities>",
+                 user=None)
+    check(st == 200 and all(re.search(r"<tt:%s><tt:XAddr>http://[^<]*/onvif/\w+</tt:XAddr>" % k, x)
+                            for k in ("Recording", "Search", "Replay")),
+          "GetCapabilities: Recording, Search and Replay in the extension")
+
+    st, x = soap(oport, "search_service", "<tse:GetRecordingSummary/>", user="carl")
+    check(st == 400 and "NotAuthorized" in x, "GetRecordingSummary as a user without playback: refused")
+    st, x = soap(oport, "search_service", "<tse:GetRecordingSummary/>")
+    frm, until, n = (tags(x, "DataFrom") or [""])[0], (tags(x, "DataUntil") or [""])[0], (tags(x, "NumberRecordings")
+                                                                                         or ["0"])[0]
+    check(st == 200 and int(n) == 2 and abs(parse_xml_time(frm) - min(a0, a0)) < 30 and
+          parse_xml_time(until) >= b1 - 2,
+          "GetRecordingSummary: 2 recordings, from %s until %s" % (frm, until))
+
+    st, x = soap(oport, "recording_service", "<trc:GetRecordings/>")
+    toks = tags(x, "RecordingToken")
+    check(st == 200 and len(toks) == 2 and "<tt:TrackType>Video</tt:TrackType>" in x and
+          "<tt:TrackType>Audio</tt:TrackType>" in x,
+          "GetRecordings: one recording per camera (%s), video tracks and CAM1's sound" % toks)
+    rec1 = toks[0] if toks else "x"
+
+    st, x = soap(oport, "search_service", "<tse:FindRecordings><tse:Scope/><tse:KeepAliveTime>PT10S"
+                 "</tse:KeepAliveTime></tse:FindRecordings>")
+    tok = (tags(x, "SearchToken") or [""])[0]
+    st2, y = soap(oport, "search_service", "<tse:GetRecordingSearchResults><tse:SearchToken>%s</tse:SearchToken>"
+                  "<tse:WaitTime>PT5S</tse:WaitTime></tse:GetRecordingSearchResults>" % tok)
+    infos = tags(y, "RecordingInformation")
+    check(st == 200 and tok and st2 == 200 and "<tt:SearchState>Completed</tt:SearchState>" in y and len(infos) == 2,
+          "FindRecordings, GetRecordingSearchResults: both recordings, the search Completed")
+    st, y = soap(oport, "search_service", "<tse:GetRecordingSearchResults><tse:SearchToken>%s</tse:SearchToken>"
+                 "</tse:GetRecordingSearchResults>" % tok)
+    check(st == 400 and "InvalidToken" in y, "... and its token gone once Completed was said")
+
+    st, x = soap(oport, "search_service", "<tse:GetRecordingInformation><tse:RecordingToken>%s</tse:RecordingToken>"
+                 "</tse:GetRecordingInformation>" % rec1)
+    e, l = parse_xml_time((tags(x, "EarliestRecording") or [""])[0]), parse_xml_time((tags(x, "LatestRecording")
+                                                                                       or [""])[0])
+    check(st == 200 and abs(e - a0) < 2 and l >= b1 - 2 and "<tt:RecordingStatus>Recording</tt:RecordingStatus>" in x,
+          "GetRecordingInformation: earliest %.1f s, latest %.1f s against the spans, Recording" % (e - a0, l - b1))
+    st, x = soap(oport, "search_service", "<tse:GetRecordingInformation><tse:RecordingToken>nope</tse:RecordingToken>"
+                 "</tse:GetRecordingInformation>")
+    check(st == 400 and "InvalidToken" in x, "GetRecordingInformation of no such recording: ter:InvalidToken")
+
+    st, x = soap(oport, "search_service", "<tse:GetMediaAttributes><tse:RecordingTokens>%s</tse:RecordingTokens>"
+                 "<tse:Time>%s</tse:Time></tse:GetMediaAttributes>" % (rec1, xml_time(a0 + 5)))
+    check(st == 200 and "<tt:Width>640</tt:Width>" in x and "<tt:Encoding>H264</tt:Encoding>" in x and
+          "<tt:Encoding>G711</tt:Encoding>" in x,
+          "GetMediaAttributes at a recorded time: 640 wide H.264 and G.711")
+
+    st, x = soap(oport, "search_service",
+                 "<tse:FindEvents><tse:StartPoint>%s</tse:StartPoint><tse:EndPoint>%s</tse:EndPoint>"
+                 "<tse:Scope><tt:IncludedRecordings>%s</tt:IncludedRecordings></tse:Scope><tse:SearchFilter/>"
+                 "<tse:IncludeStartState>false</tse:IncludeStartState><tse:KeepAliveTime>PT10S</tse:KeepAliveTime>"
+                 "</tse:FindEvents>" % (xml_time(a0 - 30), xml_time(b1 + 30), rec1))
+    tok = (tags(x, "SearchToken") or [""])[0]
+    results = []
+    for _ in range(10):
+        st2, y = soap(oport, "search_service", "<tse:GetEventSearchResults><tse:SearchToken>%s</tse:SearchToken>"
+                      "<tse:MaxResults>3</tse:MaxResults><tse:WaitTime>PT2S</tse:WaitTime>"
+                      "</tse:GetEventSearchResults>" % tok)
+        results += tags(y, "Result")
+        if "Completed" in y or st2 != 200:
+            break
+    present = [r for r in results if "RecordingHistory/Track/State" in r]
+    times = [parse_xml_time((tags(r, "Time") or [""])[0]) for r in results]
+    motion = [r for r in results if "Motion" in r]
+    # two stretches: present, gone, present again (the second goes on: CAM1
+    # is still being recorded, so it has not ended, Streaming 6.8)
+    values = [re.search(r'Name="IsDataPresent" Value="(\w+)"', r).group(1) for r in present]
+    check(st == 200 and tok and values == ["true", "false", "true"] and times == sorted(times) and motion,
+          "FindEvents, GetEventSearchResults in threes: the recorded stretches as Track/State %s, the motion event, "
+          "in time order" % values)
+
+    st, x = soap(oport, "replay_service", "<trp:GetReplayUri><trp:StreamSetup><tt:Stream>RTP-Unicast</tt:Stream>"
+                 "<tt:Transport><tt:Protocol>RTSP</tt:Protocol></tt:Transport></trp:StreamSetup>"
+                 "<trp:RecordingToken>%s</trp:RecordingToken></trp:GetReplayUri>" % rec1)
+    uri = (tags(x, "Uri") or [""])[0]
+    check(st == 200 and uri.startswith("rtsp://127.0.0.1:%d/" % rport), "GetReplayUri: %s" % uri)
+    if uri:
+        c = Rtsp(rport, "anna", "secret")
+        code, sdp = c.setup(uri, extra="Require: onvif-replay\r\n")
+        code2, hdr, _ = c.request("PLAY", uri, "Require: onvif-replay\r\nRange: clock=%s-\r\nRate-Control: no\r\n"
+                                  % clock(b0 + 4))
+        pk, _ = c.frames(1.0)
+        fr = firsts(pk)
+        check(code == 200 and code2 == 200 and fr and b0 <= fr[0].ext["t"] <= b0 + 4,
+              "the replay URI played with Require: onvif-replay from a clock= time (+%.1f s)"
+              % ((fr[0].ext["t"] - b0) if fr else -1))
+        c.close()
 
 
 if __name__ == "__main__":

@@ -445,7 +445,9 @@ int rr_probe(rec_pool_t *p, int cam, int stream, uint64_t at_us, int dir, rr_for
         free(sp);
         if (end <= at) at = end > 1000 ? end - 1000 : 0;
     }
-    if (rec_q_plan(p, cam, stream, at, at + PLAN_SPAN_US, 1, 0, &pl) < 0 || !pl.n || !pl.init) {
+    /* from 0: the oldest there is, however old */
+    uint64_t to = at ? at + PLAN_SPAN_US : UINT64_MAX;
+    if (rec_q_plan(p, cam, stream, at, to, 1, 0, &pl) < 0 || !pl.n || !pl.init) {
         rec_plan_free(&pl);
         return -1;
     }

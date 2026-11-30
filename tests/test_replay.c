@@ -261,6 +261,8 @@ static void test_probe(void)
           "probe H.265");
     CHECK(rr_probe(&g_pool, 2, 0, T0 + 5 * S, 1, &f, &at) == 0 && f.ai.codec == VG_AUDIO_PCMA, "probe: the sound");
     CHECK(rr_probe(&g_pool, 9, 0, T0, 1, &f, &at) < 0, "a camera without recordings: none");
+    CHECK(rr_probe(&g_pool, 1, 0, 0, 1, &f, &at) == 0 && at == T0, "probe from 0: the oldest video (+%.2f s)",
+          rel(at));
 }
 
 static void test_live_edge(void)
