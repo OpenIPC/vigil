@@ -8,15 +8,16 @@ version: 1
 
 # Cameras: In tile order: the first is CAM1. At most 16. Each one:
 #   url: Source URL. rtsp://[user:pass@]host[:554]/path,
-#     netip://[user:pass@]host[:34567]/[?ch=N&stream=main|extra] or capture:N.
+#     netip://[user:pass@]host[:34567]/[?ch=N&stream=main|extra],
+#     dahua://[user:pass@]host[:37777]/[?ch=N&stream=main|sub] or capture:N.
 #     The password is shown as *** and kept when sent back unchanged; in this
 #     file it is sealed (enc:v1:..., docs/security.md). Empty: no camera in
 #     this channel (the list is in channel order).
 #   name: Name. Shown in the status and the API; empty: the camera's host.
 #   enabled: Enabled. A disabled camera keeps its tile, empty. Default true.
 #   sub_url: Sub-stream URL. Used in multi-window views; the main URL is used
-#     full screen and for recording. Empty: derived for NETIP, otherwise the
-#     main stream everywhere.
+#     full screen and for recording. Empty: derived for NETIP and Dahua,
+#     otherwise the main stream everywhere.
 #   events: Camera events. Where its alarms (motion, people, vehicles, line
 #     crossing, video loss, tamper, alarm input) come from. auto: NETIP alarms
 #     for a netip:// camera, else ONVIF events when it has them; netip; onvif

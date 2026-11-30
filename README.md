@@ -6,11 +6,12 @@ mouse and keyboard UI and records their streams to disk. One code base
 runs on HiSilicon, Rockchip and SigmaStar boards; plain Linux / cloud hosts
 are part of the design.
 
-- **Network cameras** over RTSP or Xiongmai NETIP (DVRIP), H.264 and
+- **Network cameras** over RTSP, Xiongmai NETIP (DVRIP) or Dahua's own
+  protocol (TCP 37777), H.264 and
   H.265. They are recorded without re-encoding on every platform, and
   decoded in hardware for display where the board has a decoder and a
   display (see the table below). Multi-window views show the cameras'
-  sub-streams (`sub_url`, derived for NETIP), full screen the main stream;
+  sub-streams (`sub_url`, derived for NETIP and Dahua), full screen the main stream;
   recording always takes the main stream.
 - **Local analog inputs** on DVR boards: shown, then encoded in hardware
   for recording.

@@ -6,6 +6,8 @@
  *   rtsp://[user:pass@]host[:554]/path         RTSP, RTP over TCP (source_rtsp.c)
  *   netip://[user:pass@]host[:34567]/[?ch=N&stream=main|extra]
  *                                              Xiongmai NETIP / DVRIP (source_netip.c)
+ *   dahua://[user:pass@]host[:37777]/[?ch=N&stream=main|sub]
+ *                                              Dahua's private protocol (source_dahua.c)
  *   capture:N                                  local video input N (source_capture.c,
  *                                              through hal_capture.h)
  *
@@ -130,7 +132,12 @@ int netip_title_parse(const char *reply, int ch, char *out, size_t cap);
  * For tests: what vigild's NETIP server sends must play here. */
 void netip_media_feed(source_t *s, const uint8_t *body, size_t len, au_emit_fn emit, void *user);
 
-/* "rtsp, netip, capture" — for usage text. */
+/* A camera's name for a channel as vigil keeps it: printable text that
+ * fits `cap`, control characters dropped, bytes that are not UTF-8
+ * (GB2312 from old firmwares) as '?', cut on a character. */
+void source_clean_name(const char *in, char *out, size_t cap);
+
+/* "rtsp, netip, dahua, capture" — for usage text. */
 const char *source_schemes(void);
 
 /* Small URL helpers shared by the drivers. */

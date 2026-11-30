@@ -402,7 +402,8 @@ static const schema_field_t camera_fields[] = {
     { .key = "url", STR(config_camera_t, url), .def_str = "", .secret = SCHEMA_SECRET_URL,
       .live = 1, .check = check_url, .label = "Source URL",
       .help = "rtsp://[user:pass@]host[:554]/path, "
-              "netip://[user:pass@]host[:34567]/[?ch=N&stream=main|extra] or capture:N. "
+              "netip://[user:pass@]host[:34567]/[?ch=N&stream=main|extra], "
+              "dahua://[user:pass@]host[:37777]/[?ch=N&stream=main|sub] or capture:N. "
               "The password is shown as *** and kept when sent back unchanged; in this file it is "
               "sealed (enc:v1:..., docs/security.md). "
               "Empty: no camera in this channel (the list is in channel order)." },
@@ -413,7 +414,7 @@ static const schema_field_t camera_fields[] = {
     { .key = "sub_url", STR(config_camera_t, sub_url), .def_str = "", .secret = SCHEMA_SECRET_URL,
       .live = 1, .check = check_sub_url, .label = "Sub-stream URL",
       .help = "Used in multi-window views; the main URL is used full screen and for recording. "
-              "Empty: derived for NETIP, otherwise the main stream everywhere." },
+              "Empty: derived for NETIP and Dahua, otherwise the main stream everywhere." },
     { .key = "events", ENUM(config_camera_t, events, events_modes), .def_str = "auto", .live = 1,
       .label = "Camera events",
       .help = "Where its alarms (motion, people, vehicles, line crossing, video loss, tamper, "

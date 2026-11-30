@@ -10,7 +10,8 @@ before changing anything structural.
 ## What this is
 
 `vigil` is the DVR/NVR application for cheap recorder boards running OpenIPC:
-one daemon, `vigild`, that takes cameras over RTSP or NETIP (or local analog
+one daemon, `vigild`, that takes cameras over RTSP, NETIP or Dahua's own
+protocol (or local analog
 inputs on DVR boards), shows them on HDMI with an LVGL UI for mouse and keyboard, and
 records the compressed streams without re-encoding. One source tree builds for
 HiSilicon (hi3536dv100, hi3520dv200), Rockchip (RK3588) and a hardware-free
@@ -89,7 +90,9 @@ comments; options override the file.
   events and the recorder's own alarms matched with `alarm_rules`, their
   actions run from a worker through callbacks the app sets.
 - `src/core/source/` — camera protocols behind `source_ops_t`: RTSP
-  (`rtsp_client`, `rtp_depay`), NETIP, `capture:N`. A new protocol is one
+  (`rtsp_client`, `rtp_depay`), NETIP, Dahua's private protocol
+  (`source_dahua.c`; the packets and DHAV in `src/core/dahua_proto.c`, a
+  connection in `dahua_ctl.c`), `capture:N`. A new protocol is one
   `source_<name>.c` listed in `source.c`.
 - `src/hal/` — the platform contract, declarations only.
 - `src/platform/<name>/` — one HAL implementation per SoC family;
@@ -123,7 +126,7 @@ comments; options override the file.
 - `tests/` — `test_core.c` unit tests, `test_api.c` (password check),
   `test_kvm.c` and `web_test.py` (the zero channel), `webui_test.py`
   (the web interface, with Chrome when there is one), a NETIP
-  camera emulator, a GStreamer RTSP server, the scripts that run `vigild`
+  camera emulator, a Dahua one (`dahua_server.py`, `dahua_test.py`), a GStreamer RTSP server, the scripts that run `vigild`
   against them, `api_test.py` (the API end to end), and `test_ui.c` with
   `ui_compare.py` (the UI headless, screenshots against `tests/ui/*.png`;
   `live_search_shots.sh`: a search on the Channels page filling as fake

@@ -70,10 +70,10 @@ defaults, commented.
 | Setting | Type | Default | Meaning |
 |---|---|---|---|
 | `cameras[]` | array, up to 16 | `[]` | In tile order: the first is CAM1. |
-| `cameras[].url` | string, required | | `rtsp://…`, `netip://…` or `capture:N` (formats in [architecture.md](architecture.md#sources-camera-protocols)). Checked with the source drivers' own URL parsers. |
+| `cameras[].url` | string, required | | `rtsp://…`, `netip://…`, `dahua://…` or `capture:N` (formats in [architecture.md](architecture.md#sources-camera-protocols)). Checked with the source drivers' own URL parsers. |
 | `cameras[].name` | string, ≤ 31 | `""` | Shown in the status and on the tile instead of the host. |
 | `cameras[].enabled` | boolean | `true` | A disabled camera keeps its tile (and its CAMn number), empty. |
-| `cameras[].sub_url` | string | `""` | The sub-stream for small tiles; empty: derived for NETIP, else the main stream. |
+| `cameras[].sub_url` | string | `""` | The sub-stream for small tiles; empty: derived for NETIP and Dahua (`stream=sub`), else the main stream. |
 | `cameras[].events` | `auto`, `netip`, `onvif`, `majestic`, `off` | `auto` | Where the camera's events come from ([Camera events](#camera-events)): `auto` NETIP alarms for a `netip://` camera, else ONVIF events if it has them; `majestic` as `auto`, and the licence plates of majestic's own feed ([Licence plates](#licence-plates)). Changes without reconnecting the streams (but see `metadata`). |
 | `cameras[].metadata` | `auto`, `on`, `off` | `auto` | The ONVIF analytics metadata track of an `rtsp://` camera's stream, for the licence plates in it ([Licence plates](#licence-plates)): `auto` when offered and `events` is `auto` or `onvif`. A change that turns it on or off reconnects the main stream. |
 | `cameras[].onvif_url` | `http://…`, no user or password | `""` | Its ONVIF device service, for the events (the URL's user and password log in). Empty: found from its address. Set when a camera is added over ONVIF. |

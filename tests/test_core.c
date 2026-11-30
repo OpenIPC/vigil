@@ -1639,6 +1639,7 @@ static void test_config_file(void)
         "rtsp://admin:\"q\" \\ @10.0.0.2/x",
         "rtsp://u:pw@h/x?token=a@b#frag",
         "netip://admin:@10.0.0.3:34567/?ch=0&stream=main",
+        "dahua://admin:@10.0.0.4:37777/?ch=0&stream=main",
         "capture:1",
     };
     snprintf(c.cameras[0].name, sizeof c.cameras[0].name, "Gate");

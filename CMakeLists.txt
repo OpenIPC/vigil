@@ -114,6 +114,8 @@ add_library(vigil_core STATIC
   src/core/mp4.c
   src/core/net.c
   src/core/netip_ctl.c
+  src/core/dahua_ctl.c
+  src/core/dahua_proto.c
   src/core/netip_proto.c
   src/core/overscan.c
   src/core/picture.c
@@ -156,6 +158,7 @@ add_library(vigil_core STATIC
   src/core/source/source.c
   src/core/source/source_capture.c
   src/core/source/source_netip.c
+  src/core/source/source_dahua.c
   src/core/source/source_rtsp.c)
 target_include_directories(vigil_core PUBLIC src/core src/core/source src/hal)
 target_link_libraries(vigil_core PUBLIC cjson vigil_yaml vigil_mbedcrypto Threads::Threads m)

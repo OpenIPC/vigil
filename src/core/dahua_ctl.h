@@ -1,0 +1,118 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* dahua_ctl.h — a connection to a Dahua device's private protocol (TCP
+ * 37777) as a client: the login, JSON-RPC calls (f6), text commands (f4)
+ * and the heartbeat, with what the device sends of its own (its events,
+ * client.notifyEventStream) handed to a callback as it comes. The formats
+ * and their sources are in dahua_proto.h.
+ *
+ * Users: the live source (source/source_dahua.c: the stream's control
+ * connection, the channel's title). The camera settings' module can take
+ * any configuration through dahua_ctl_get_config / dahua_ctl_set_config
+ * (configManager getConfig / setConfig of a name: "Encode",
+ * "VideoInOptions", "MotionDetect", ...; the table is per channel), as the
+ * HTTP API's configManager.cgi names them.
+ *
+ * Calls block up to their `secs`, a second at a time, and give up early
+ * once *quit is set. */
+#ifndef DAHUA_CTL_H
+#define DAHUA_CTL_H
+
+#include <stddef.h>
+#include <stdint.h>
+#include <time.h>
+
+#include "dahua_proto.h"
+
+struct cJSON;
+
+/* A call the device made (its JSON text): on the caller's thread, during
+ * any call or dahua_ctl_pump. */
+typedef void (*dahua_notify_fn)(void *user, const char *json, size_t len);
+
+typedef struct {
+    char     user[64], pass[64], host[128];
+    int      port;
+    int      channel;                   /* ?ch=N, 0-based */
+    int      stream;                    /* ?stream=: 0 main, 1 sub */
+    const volatile int *quit;
+    int      fd;
+    uint32_t session, id, tid;
+    int      channels, version;         /* from the login */
+    time_t   last_sent;
+    dahua_notify_fn notify;
+    void    *notify_user;
+    /* the packet being read */
+    uint8_t  hdr[DH_HDR_LEN];
+    size_t   hdr_got;
+    uint8_t *body;
+    size_t   body_len, body_got, body_cap;
+    /* an RPC message that comes in parts */
+    uint8_t *frag;
+    size_t   frag_len, frag_want;
+    uint32_t frag_id;
+    /* what a call waits for, and what came */
+    uint32_t want_id, want_tid;
+    struct cJSON *got_rpc;
+    char    *got_text;
+} dahua_ctl_t;
+
+#define DAHUA_HEARTBEAT_S 20
+
+/* For the camera at `url` (dahua://user:pass@host[:37777]/?ch=N&stream=
+ * main|sub; another scheme: its host on port 37777, channel 0). No
+ * connection yet. 0, or -1 with `err`. */
+int  dahua_ctl_init(dahua_ctl_t *c, const char *url, const volatile int *quit, char *err, size_t cap);
+/* Connect and log in (nothing when connected). 0, or -1 with `err`;
+ * *auth (may be NULL) 1 when the device refused the user or password,
+ * *unreach 1 when it could not be reached. */
+int  dahua_ctl_login(dahua_ctl_t *c, int *auth, int *unreach, char *err, size_t cap);
+/* Close the connection (logged in again on the next call). */
+void dahua_ctl_hangup(dahua_ctl_t *c);
+/* ... and forget the password and the buffers. */
+void dahua_ctl_close(dahua_ctl_t *c);
+
+/* Connect only, no login: the second connection of a login (live view).
+ * 0, or -1 with `err`. */
+int  dahua_ctl_connect(dahua_ctl_t *c, char *err, size_t cap);
+/* One step of reading the next packet: 1 when a whole one is in c->hdr
+ * and c->body (c->body_len bytes), 0 when nothing more is there yet (with
+ * `dontwait` 0: after the socket's 1 s timeout), -1 with `err` when the
+ * connection is gone. Not with dahua_ctl_rpc / _text / _pump on the
+ * same connection. */
+int  dahua_ctl_recv(dahua_ctl_t *c, int dontwait, char *err, size_t cap);
+
+/* A raw packet. 0, or -1 (the connection is closed then). */
+int  dahua_ctl_send(dahua_ctl_t *c, const uint8_t h[DH_HDR_LEN], const void *body, size_t len);
+/* The heartbeat, when one is due. */
+void dahua_ctl_heartbeat(dahua_ctl_t *c);
+
+/* A JSON-RPC call: `params` is JSON text (NULL: null), `object` the
+ * instance it is for (0: none). The answer when its result is true (or
+ * an instance number), the caller's to free; NULL with `err` and *code
+ * (may be NULL) the device's error code, 0 when it did not answer. */
+struct cJSON *dahua_ctl_rpc(dahua_ctl_t *c, const char *method, const char *params, long object, int secs,
+                            int *code, char *err, size_t cap);
+/* A text command (its "Key:Value\r\n" lines; the TransactionID is
+ * added): 0 when the answer says FaultCode:OK, its text into `reply`;
+ * -1 with `err`. */
+int  dahua_ctl_text(dahua_ctl_t *c, const char *body, char *reply, size_t rcap, int secs, char *err, size_t cap);
+/* Read what the device has sent without waiting (up to `wait_ms` for the
+ * first byte), the calls of its own to the callback. 0, or -1 with `err`
+ * when the connection is gone. */
+int  dahua_ctl_pump(dahua_ctl_t *c, int wait_ms, char *err, size_t cap);
+
+/* configManager.getConfig of `name`: its params.table (detached, the
+ * caller's), NULL with `err`. */
+struct cJSON *dahua_ctl_get_config(dahua_ctl_t *c, const char *name, char *err, size_t cap);
+/* configManager.setConfig of `name` to `table` (JSON text). 0, or -1. */
+int  dahua_ctl_set_config(dahua_ctl_t *c, const char *name, const char *table, char *err, size_t cap);
+
+/* global.setCurrentTime to `t` as local time ("YYYY-MM-DD HH:MM:SS",
+ * as the device keeps its clock). 0, or -1 with `err`. */
+int  dahua_ctl_set_time(dahua_ctl_t *c, time_t t, char *err, size_t cap);
+
+/* The channel's name from a ChannelTitle table (an array of {"Name"}, one
+ * per channel, or one object). 0 with `out` set, or -1. */
+int  dahua_title_parse(const struct cJSON *table, int ch, char *out, size_t cap);
+
+#endif /* DAHUA_CTL_H */

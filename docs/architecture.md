@@ -91,7 +91,7 @@ Rules that keep the layers apart:
 ## Data path of one channel
 
 ```
- source (rtsp:// | netip:// | capture:N)
+ source (rtsp:// | netip:// | dahua:// | capture:N)
     |  Annex-B access units, as the protocol delivers them
     v
  au_norm  -- parameter-set cache, waits for a keyframe, SPS -> size/refs
@@ -500,6 +500,7 @@ page having put them in force already as the user moved them.
 |---|---|---|
 | `rtsp://[user:pass@]host[:554]/path` | RTSP, RTP interleaved over TCP; Basic and Digest auth; H.264 and H.265; sound: G.711, AAC, Opus | `source_rtsp.c`, `rtsp_client.c`, `rtp_depay.c`, `rtp_audio.c` |
 | `netip://[user:pass@]host[:34567]/[?ch=N&stream=main\|extra]` | Xiongmai NETIP / DVRIP: XM cameras and DVRs, and OpenIPC majestic with `netip` enabled; sound: G.711, AAC, Opus | `source_netip.c` |
+| `dahua://[user:pass@]host[:37777]/[?ch=N&stream=main\|sub]` | Dahua's private protocol ("DVRIP", TCP 37777): Dahua cameras and recorders and their OEMs, both of the dialects their live view comes in; DHAV frames; sound: G.711, AAC; the camera's events, title and clock on the same login | `source_dahua.c`, `dahua_ctl.c`, `dahua_proto.c` |
 | `capture:N` | Local video input N of the board (DVR) | `source_capture.c` → `hal_capture.h` |
 
 A driver implements `source_ops_t` (`source.h`): `create` parses the URL,

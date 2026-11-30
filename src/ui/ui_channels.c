@@ -713,6 +713,7 @@ static void url_host(const char *url, char *out, size_t cap)
 static const char *scheme_word(const char *url)
 {
     if (!strncmp(url, "netip://", 8)) return "NETIP";
+    if (!strncmp(url, "dahua://", 8)) return "Dahua";
     if (!strncmp(url, "rtsp://", 7)) return "RTSP";
     if (!strncmp(url, "capture:", 8)) return "Local";
     return url[0] ? "?" : "-";
