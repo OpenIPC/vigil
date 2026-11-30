@@ -178,6 +178,73 @@ void ui_chan_title(int ch, char *buf, size_t cap)
 
 void ui_chan_ref(int ch, char *buf, size_t cap) { snprintf(buf, cap, "CAM%d", ch + 1); }
 
+lv_obj_t *ui_chan_btn(lv_obj_t *parent, int ch)
+{
+    char num[12];
+    snprintf(num, sizeof num, "%d", ch + 1);
+    lv_obj_t *b = ui_btn(parent, NULL, num);
+    /* One size for "1" and "64": a square as high as a button. */
+    lv_obj_set_size(b, VG_SIZE_BUTTON, VG_SIZE_BUTTON);
+    lv_obj_set_style_min_height(b, 0, 0);
+    lv_obj_set_style_pad_all(b, 0, 0);
+    /* lit while chosen, under the pointer too (the hover's colour would win) */
+    lv_obj_set_style_bg_color(b, UI_C(ACCENT), LV_STATE_CHECKED | LV_STATE_HOVERED);
+    lv_obj_set_style_bg_opa(b, LV_OPA_COVER, LV_STATE_CHECKED | LV_STATE_HOVERED);
+    return b;
+}
+
+/* ui_chan_pick's row: the chosen one's index in its user data. */
+static void pick_show(lv_obj_t *row, int sel)
+{
+    lv_obj_set_user_data(row, (void *)(intptr_t)sel);
+    for (uint32_t i = 0; i < lv_obj_get_child_count(row); ++i) {
+        lv_obj_t *b = lv_obj_get_child(row, (int32_t)i);
+        if ((int)i == sel) lv_obj_add_state(b, LV_STATE_CHECKED);
+        else lv_obj_remove_state(b, LV_STATE_CHECKED);
+    }
+}
+
+static void pick_cb(lv_event_t *e)
+{
+    lv_obj_t *b = lv_event_get_current_target(e), *row = lv_obj_get_parent(b);
+    int sel = (int)lv_obj_get_index(b);
+    if (sel == ui_chan_pick_get(row)) {
+        pick_show(row, sel);                    /* a click on the chosen one leaves it chosen */
+        return;
+    }
+    pick_show(row, sel);
+    lv_obj_send_event(row, LV_EVENT_VALUE_CHANGED, NULL);
+}
+
+lv_obj_t *ui_chan_pick(lv_obj_t *parent, lv_group_t *grp, const char *first, const int *chans, int n, int sel)
+{
+    lv_obj_t *row = lv_obj_create(parent);
+    ui_plain(row);
+    ui_ring_room(row);
+    lv_obj_set_size(row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_layout(row, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW_WRAP);
+    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(row, VG_SPACE_XS, 0);
+    lv_obj_set_style_pad_row(row, VG_SPACE_XS, 0);
+    if (first) {
+        lv_obj_t *b = ui_btn(row, NULL, first);
+        lv_obj_add_event_cb(b, pick_cb, LV_EVENT_CLICKED, NULL);
+    }
+    for (int i = 0; i < n; ++i) lv_obj_add_event_cb(ui_chan_btn(row, chans[i]), pick_cb, LV_EVENT_CLICKED, NULL);
+    pick_show(row, sel >= 0 && sel < (int)lv_obj_get_child_count(row) ? sel : 0);
+    ui_gridnav(row, LV_GRIDNAV_CTRL_ROLLOVER);
+    if (grp) lv_group_add_obj(grp, row);
+    return row;
+}
+
+int ui_chan_pick_get(lv_obj_t *row) { return (int)(intptr_t)lv_obj_get_user_data(row); }
+
+void ui_chan_pick_set(lv_obj_t *row, int sel)
+{
+    if (sel >= 0 && sel < (int)lv_obj_get_child_count(row)) pick_show(row, sel);
+}
+
 /* ---- snapshots ------------------------------------------------------------------ */
 
 /* ui.date_format, ui.time_format and ui.language, read again when the

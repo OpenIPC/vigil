@@ -754,7 +754,7 @@ static void editor_read(rules_t *p)
     if (p->sw_snap) r->snapshot = sw_on(p->sw_snap);
     r->mail = sw_on(p->sw_mail);
     r->center = sw_on(p->sw_center);
-    int sel = (int)lv_dropdown_get_selected(p->dd_ptz);
+    int sel = ui_chan_pick_get(p->dd_ptz);
     r->ptz_camera = sel > 0 && sel <= p->n_cams ? p->cams[sel - 1] + 1 : 0;
     snprintf(r->ptz_preset, sizeof r->ptz_preset, "%s", lv_textarea_get_text(p->ta_preset));
 }
@@ -884,18 +884,12 @@ static void editor_open(rules_t *p, const char *src)
     p->sw_mail = switch_row(p, sec, "Mail", "Through Network > SMTP, to the addresses in Actions; alarms "
                                             "together go in one mail.", r->mail);
     p->sw_center = switch_row(p, sec, "Alarm center", "Its start and stop, to Network > Alarm center.", r->center);
-    char opts[CAMS * 40] = "None";
     int sel = 0;
-    for (int c = 0; c < p->n_cams; ++c) {
-        char t[40];
-        ui_chan_ref(p->cams[c], t, sizeof t);
-        size_t l = strlen(opts);
-        snprintf(opts + l, sizeof opts - l, "\n%s", t);
+    for (int c = 0; c < p->n_cams; ++c)
         if (r->ptz_camera == p->cams[c] + 1) sel = c + 1;
-    }
     box = ui_set_row(sec, "PTZ camera", "Goes to the preset when the alarm starts.");
+    p->dd_ptz = ui_chan_pick(box, ui_set_group(s), "None", p->cams, p->n_cams, sel);
     lv_obj_t *hb = ui_set_hbox(box);
-    p->dd_ptz = ui_set_dropdown(s, hb, opts, sel, 240);
     ui_label(hb, "preset", VG_FONT_MD_LV, UI_C(TEXT2));
     p->ta_preset = ui_set_text(s, hb, r->ptz_preset, 31, 120);
     if (r->ptz_camera > 0 && ui_model()->ptz_info) {
@@ -971,7 +965,7 @@ static void cam_cb(lv_event_t *e)
 {
     rules_t *p = lv_event_get_user_data(e);
     if (p->edit >= 0) editor_close(p);
-    int sel = (int)lv_dropdown_get_selected(p->cam_dd);
+    int sel = ui_chan_pick_get(p->cam_dd);
     p->cam = sel > 0 && sel <= p->n_cams ? p->cams[sel - 1] + 1 : 0;
     ev_show(p);
     rules_list(p);
@@ -1006,14 +1000,7 @@ static void *rules_open(ui_set_t *s, lv_obj_t *pane, int system)
     if (!system) {
         p->ev_row = ui_set_hbox(pane);
         ui_label(p->ev_row, "Camera", VG_FONT_MD_LV, UI_C(TEXT));
-        char opts[CAMS * 40] = "All cameras";
-        for (int c = 0; c < p->n_cams; ++c) {
-            char t[40];
-            ui_chan_ref(p->cams[c], t, sizeof t);
-            size_t l = strlen(opts);
-            snprintf(opts + l, sizeof opts - l, "\n%s", t);
-        }
-        p->cam_dd = ui_set_dropdown(s, p->ev_row, opts, 0, 260);
+        p->cam_dd = ui_chan_pick(p->ev_row, ui_set_group(s), "All", p->cams, p->n_cams, 0);
         lv_obj_add_event_cb(p->cam_dd, cam_cb, LV_EVENT_VALUE_CHANGED, p);
         lv_obj_t *evbox = ui_set_hbox(p->ev_row);
         lv_obj_set_style_pad_left(evbox, VG_SPACE_XL, 0);

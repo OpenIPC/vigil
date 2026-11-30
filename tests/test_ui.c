@@ -2628,6 +2628,9 @@ static lv_obj_t *textarea(int nth)
 }
 
 static lv_obj_t *dd_near(const char *label);
+static lv_obj_t *pick_near(const char *label);
+static int       pick_count(lv_obj_t *pick);
+static void      pick(lv_obj_t *pick, int sel);
 
 /* The Channels page's channel table (the rows under the "Channel name"
  * header), channel `ch`'s row, and a click on its number (checks it). */
@@ -3897,6 +3900,48 @@ static lv_obj_t *dd_near(const char *label)
         for (uint32_t i = 0; i < lv_obj_get_child_count(l) && !dd; ++i)
             if (lv_obj_check_type(lv_obj_get_child(l, (int32_t)i), &lv_dropdown_class)) dd = lv_obj_get_child(l, (int32_t)i);
     return dd;
+}
+
+/* A channel picker (ui_chan_pick) by its label: the row of squares, the
+ * nearest after the label (the last square says a number). */
+static int is_pick(lv_obj_t *o)
+{
+    uint32_t n = lv_obj_get_child_count(o);
+    if (!lv_obj_has_flag(o, UI_FLAG_ARROWS) || !n) return 0;
+    lv_obj_t *b = lv_obj_get_child(o, (int32_t)n - 1);
+    lv_obj_t *l = lv_obj_check_type(b, &lv_button_class) ? lv_obj_get_child(b, 0) : NULL;
+    const char *t = l && lv_obj_check_type(l, &lv_label_class) ? lv_label_get_text(l) : "";
+    return *t && strspn(t, "0123456789") == strlen(t);
+}
+
+static lv_obj_t *pick_in(lv_obj_t *o)
+{
+    if (is_pick(o)) return o;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i) {
+        lv_obj_t *r = pick_in(lv_obj_get_child(o, (int32_t)i));
+        if (r) return r;
+    }
+    return NULL;
+}
+
+static lv_obj_t *pick_near(const char *label)
+{
+    lv_obj_t *pk = NULL;
+    for (lv_obj_t *l = find(label, 0); l && !pk; l = lv_obj_get_parent(l)) pk = pick_in(l);
+    return pk;
+}
+
+static int pick_count(lv_obj_t *pk) { return pk ? (int)lv_obj_get_child_count(pk) : 0; }
+
+/* A click on its `sel`th choice (the words first, as a drop-down's). */
+static void pick(lv_obj_t *pk, int sel)
+{
+    if (!pk || sel >= pick_count(pk)) return;
+    lv_obj_t *b = lv_obj_get_child(pk, sel);
+    lv_obj_scroll_to_view_recursive(b, LV_ANIM_OFF);
+    run(50);
+    click_obj(b);
+    run(100);
 }
 
 static void man_proto(int kind)
@@ -6710,14 +6755,10 @@ static void test_alarm_pages(void)
     nav_to("Camera events");
     CHECK(find("Every camera's rule applies", 1) && find("Motion", 0) && find("Line crossing", 0) &&
               find("Alarm input", 0), "Camera events: a row per type");
-    lv_obj_t *cam = dd_near("Camera");
-    CHECK(cam && lv_dropdown_get_option_count(cam) == 4, "every camera, Gate, Yard, CAM 3 (%u)",
-          cam ? lv_dropdown_get_option_count(cam) : 0);
-    if (cam) {
-        lv_dropdown_set_selected(cam, 2);
-        lv_obj_send_event(cam, LV_EVENT_VALUE_CHANGED, NULL);
-        run(100);
-    }
+    lv_obj_t *cam = pick_near("Camera");
+    CHECK(pick_count(cam) == 4 && find_in(cam, "All", 0) && find_in(cam, "3", 0),
+          "All, then 1, 2 and 3 (%d)", pick_count(cam));
+    pick(cam, 2);
     CHECK(find("Its events from", 0), "a camera: where its events come from");
     lv_obj_t *mrow = row_with("Motion");
     click_obj(btn_in(mrow, TR(S_EDIT)));
@@ -6726,8 +6767,10 @@ static void test_alarm_pages(void)
           "the editor: Yard's motion");
     set_switch(switch_in_row("Show full screen"), 1);
     set_switch(switch_in_row("Mail"), 1);
-    lv_obj_t *ptz = first_of(row_with("PTZ camera"), &lv_dropdown_class);
-    if (ptz) lv_dropdown_set_selected(ptz, 1);
+    lv_obj_t *ptz = pick_near("PTZ camera");
+    pick(ptz, 1);
+    CHECK(pick_count(ptz) == 4 && find_in(ptz, "None", 0) && ui_chan_pick_get(ptz) == 1,
+          "PTZ camera: None, 1, 2, 3 (%d), 1 chosen", pick_count(ptz));
     lv_obj_t *pre = first_of(row_with("PTZ camera"), &lv_textarea_class);
     if (pre) lv_textarea_set_text(pre, "3");
     click_btn("Off");
@@ -6787,11 +6830,7 @@ static void test_alarm_pages(void)
     }
 
     /* Every camera: tamper armed by its switch; shown for Gate as every camera's. */
-    if (cam) {
-        lv_dropdown_set_selected(cam, 0);
-        lv_obj_send_event(cam, LV_EVENT_VALUE_CHANGED, NULL);
-        run(100);
-    }
+    pick(cam, 0);
     set_switch(switch_in_row("Tamper"), 1);
     run(VG_DURATION_TOAST);
     shot("alarm_cameras");
@@ -9868,12 +9907,11 @@ static void hm_utc(long long ms, char *out, size_t cap)
 static void seek_page(uint64_t t) { click_at(tl_x(t), TLY0 + 2); }
 
 /* PLAYBACK's square for channel `n` (1-based), in the panel under the
- * calendar: a button as high as a button, eight to the panel's width,
- * with just its number (the calendar's days are lower). */
+ * calendar: a square as high as a button (ui_chan_btn), with just its
+ * number (the calendar's days are lower). */
 static lv_obj_t *play_cam_in(lv_obj_t *o, const char *t)
 {
-    int side_w = ui_cal_width(36);
-    if (lv_obj_check_type(o, &lv_button_class) && lv_obj_get_width(o) == (side_w - 7 * VG_SPACE_XS) / 8 &&
+    if (lv_obj_check_type(o, &lv_button_class) && lv_obj_get_width(o) == VG_SIZE_BUTTON &&
         lv_obj_get_height(o) == VG_SIZE_BUTTON && visible(o)) {
         lv_obj_t *l = lv_obj_get_child(o, 0);
         if (l && lv_obj_check_type(l, &lv_label_class) && !strcmp(lv_label_get_text(l), t)) return o;
@@ -10697,17 +10735,19 @@ static void test_logs_page(void)
     CHECK(find("51 - 100", 0), "back a page");
 
     /* Filters: a type, a channel, the text. */
-    lv_obj_t *type = nth_of(&lv_dropdown_class, 1), *chan = nth_of(&lv_dropdown_class, 2);
+    lv_obj_t *type = nth_of(&lv_dropdown_class, 1), *chan = pick_near("Channel");
+    CHECK(chan && find_in(chan, "All", 0) && find_in(chan, "4", 0) && !find_in(chan, "CAM", 1),
+          "the channels as their numbers, after All");
     dd_pick_text(type, "offline");
     lv_obj_send_event(type, LV_EVENT_VALUE_CHANGED, NULL);
     run(50);
     CHECK(find("1 - 26 (the oldest)", 0) && find("offline", 0), "offline only: 26 (from 1)");
-    dd_pick(chan, 4);
+    pick(chan, 4);
     CHECK(find("No entries match.", 0), "offline on channel 4: none");
-    dd_pick(chan, 3);
+    pick(chan, 3);
     CHECK(find("1 - 26 (the oldest)", 0), "channel 3: all of them");
     dd_pick(type, 0);
-    dd_pick(chan, 0);
+    pick(chan, 0);
     lv_obj_t *search = textarea(0);
     if (search) {
         lv_textarea_set_text(search, "REALLOCATED");
@@ -11226,18 +11266,25 @@ static void test_ai_pages(void)
     g_fd_stubborn = 0;
 
     /* Another camera: Yard (NETIP, no Detect configuration). */
-    lv_obj_t *cam = dd_near("Camera");
-    CHECK(cam && lv_dropdown_get_option_count(cam) == 3, "Gate, Yard and CAM 3 (%u)", cam ? lv_dropdown_get_option_count(cam) : 0);
-    if (cam) {
-        lv_dropdown_set_selected(cam, 1);
-        lv_obj_send_event(cam, LV_EVENT_VALUE_CHANGED, NULL);
-    }
+    lv_obj_t *cam = pick_near("Camera");
+    CHECK(pick_count(cam) == 3 && find_in(cam, "1", 0) && find_in(cam, "3", 0) && !find_in(cam, "CAM", 1),
+          "1, 2 and 3, the numbers alone (%d)", pick_count(cam));
+    pick(cam, 1);
     CHECK(wait_text("no detection settings vigil can set", 3000), "Yard: none, why");
     CHECK(!find("Motion area", 0), "nothing to draw");
 
     /* Event search: today's nine, seven a page, the pictures. */
     nav_to("Event search");
     CHECK(find("Choose cameras, kinds and a time", 1), "nothing searched yet");
+    {
+        /* The cameras' chips: All, then each number in a square of one size. */
+        lv_obj_t *all = find("All", 0), *row = all ? lv_obj_get_parent(lv_obj_get_parent(all)) : NULL;
+        lv_obj_t *c1 = row ? find_in(row, "1", 0) : NULL, *c3 = row ? find_in(row, "3", 0) : NULL;
+        CHECK(c1 && c3 && !find_in(row, "CAM", 1) &&
+                  lv_obj_get_width(lv_obj_get_parent(c1)) == lv_obj_get_width(lv_obj_get_parent(c3)) &&
+                  lv_obj_get_width(lv_obj_get_parent(c1)) == VG_SIZE_BUTTON,
+              "Cameras: All, 1, 2, 3, the numbers in squares");
+    }
     click_btn(TR(S_SEARCH));
     CHECK(find("9 events", 0) && find("1 / 2", 0), "nine events, two pages");
     CHECK(find("Person", 1) && find("Vehicle", 1) && find("Line crossed", 1), "their kinds");
@@ -11357,6 +11404,10 @@ static void test_ai_pages(void)
     nav_to("Statistics");
     CHECK(find("People", 0) && find("Vehicles", 0) && find("Lines and fields", 0) && find("CAM1", 0) && find("CAM2", 0),
           "counts: tiles, legend, a row per camera");
+    lv_obj_t *cams = pick_near("  Camera");
+    CHECK(pick_count(cams) == 4 && find_in(cams, "All", 0) && find_in(cams, "3", 0) && !find_in(cams, "CAM", 1) &&
+              ui_chan_pick_get(cams) == 0,
+          "the cameras to count: All (chosen), 1, 2, 3 (%d)", pick_count(cams));
     shot("ai_stats");
     for (int i = 0; i < 6 && ui_page_top(); ++i) button(BTN_RIGHT);
     if (ui_popup_is_open()) click_text("Discard");

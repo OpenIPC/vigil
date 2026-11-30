@@ -199,7 +199,7 @@ typedef struct {
     int           drag, drag_i, drag_k, paint, moved;
     ui_pt_t       grab;                 /* where a move started (picture units) */
     ui_det_t      grab_shape;
-    lv_obj_t     *cam_dd, *state, *pic, *img, *nopic, *verify, *perm_note;
+    lv_obj_t     *cam_dd /* a ui_chan_pick */, *state, *pic, *img, *nopic, *verify, *perm_note;
     lv_obj_t     *kind_sw[UI_DET_KINDS], *sens[UI_DET_KINDS], *sens_val[UI_DET_KINDS];
     lv_obj_t     *kinds_box, *mode_row, *mode_btn[3], *tools[3], *hint, *dir_btn, *new_line, *new_field, *finish;
     lv_image_dsc_t dsc;
@@ -1050,12 +1050,12 @@ static void det_switch_yes(void *u)
 static void cam_dd_cb(lv_event_t *e)
 {
     det_t *d = lv_event_get_user_data(e);
-    int sel = (int)lv_dropdown_get_selected(d->cam_dd);
+    int sel = ui_chan_pick_get(d->cam_dd);
     if (sel < 0 || sel >= d->n_chans || d->chans[sel] == d->ch) return;
     if (det_dirty_(d)) {
         /* Back to the camera shown until the question is answered. */
         for (int i = 0; i < d->n_chans; ++i)
-            if (d->chans[i] == d->ch) lv_dropdown_set_selected(d->cam_dd, (uint32_t)i);
+            if (d->chans[i] == d->ch) ui_chan_pick_set(d->cam_dd, i);
         g_ask = (det_ask_t){ d, d->chans[sel] };
         ui_confirm("Discard the changes to this camera's detection?", "Discard", det_switch_yes, &g_ask);
         return;
@@ -1118,17 +1118,10 @@ static void *det_open(ui_set_t *s, lv_obj_t *pane)
     int sel = 0;
     for (int i = 0; i < d->n_chans; ++i)
         if (d->chans[i] == g_det_ch) sel = i;
-    char opts[16 * 48] = "";
-    for (int i = 0; i < d->n_chans; ++i) {
-        char t[48];
-        ui_chan_ref(d->chans[i], t, sizeof t);
-        size_t l = strlen(opts);
-        snprintf(opts + l, sizeof opts - l, "%s%s", i ? "\n" : "", t);
-    }
     lv_obj_t *top = hbox(pane);
     lv_obj_set_width(top, LV_PCT(100));
     ui_label(top, "Camera", VG_FONT_MD_LV, UI_C(TEXT));
-    d->cam_dd = ui_set_dropdown(s, top, opts, sel, 240);
+    d->cam_dd = ui_chan_pick(top, ui_set_group(s), NULL, d->chans, d->n_chans, sel);
     lv_obj_add_event_cb(d->cam_dd, cam_dd_cb, LV_EVENT_VALUE_CHANGED, d);
     d->state = ui_label(top, "", VG_FONT_SM_LV, UI_C(TEXT2));
     lv_obj_set_flex_grow(d->state, 1);
@@ -1313,6 +1306,15 @@ static srch_t *g_srch;
 static void chip_style(lv_obj_t *b)
 {
     lv_obj_add_style(b, &ui_st_btn_checked, LV_STATE_CHECKED);
+}
+
+/* A camera among the searches' chips: its number in a square. */
+static lv_obj_t *cam_chip(ui_set_t *s, lv_obj_t *parent, int ch, lv_event_cb_t cb, void *user)
+{
+    lv_obj_t *b = ui_chan_btn(parent, ch);
+    lv_group_add_obj(ui_set_group(s), b);
+    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, user);
+    return b;
 }
 
 static void chips_sync(srch_t *k)
@@ -1854,11 +1856,7 @@ static void *srch_open(ui_set_t *s, lv_obj_t *pane)
     lv_obj_t *l = ui_label(r1, "Cameras", VG_FONT_MD_LV, UI_C(TEXT));
     lv_obj_set_width(l, UI_PX(90));
     k->cam_chip[0] = chip(k, r1, "All", cam_chip_cb);
-    for (int i = 0; i < k->n_chans; ++i) {
-        char t[48];
-        ui_chan_ref(k->chans[i], t, sizeof t);
-        k->cam_chip[i + 1] = chip(k, r1, t, cam_chip_cb);
-    }
+    for (int i = 0; i < k->n_chans; ++i) k->cam_chip[i + 1] = cam_chip(s, r1, k->chans[i], cam_chip_cb, k);
     lv_obj_t *r2 = wrap_row(f);
     l = ui_label(r2, "Kinds", VG_FONT_MD_LV, UI_C(TEXT));
     lv_obj_set_width(l, UI_PX(90));
@@ -2138,13 +2136,7 @@ static void *plates_open(ui_set_t *s, lv_obj_t *pane)
     k->cam_chip[0] = ui_set_button(s, r1, NULL, "All");
     chip_style(k->cam_chip[0]);
     lv_obj_add_event_cb(k->cam_chip[0], pl_cam_cb, LV_EVENT_CLICKED, k);
-    for (int i = 0; i < k->n_chans; ++i) {
-        char t[48];
-        ui_chan_ref(k->chans[i], t, sizeof t);
-        k->cam_chip[i + 1] = ui_set_button(s, r1, NULL, t);
-        chip_style(k->cam_chip[i + 1]);
-        lv_obj_add_event_cb(k->cam_chip[i + 1], pl_cam_cb, LV_EVENT_CLICKED, k);
-    }
+    for (int i = 0; i < k->n_chans; ++i) k->cam_chip[i + 1] = cam_chip(s, r1, k->chans[i], pl_cam_cb, k);
     lv_obj_t *r2 = hbox(f);
     l = ui_label(r2, "When", VG_FONT_MD_LV, UI_C(TEXT));
     lv_obj_set_width(l, UI_PX(90));
@@ -2285,7 +2277,7 @@ static lv_obj_t *tile(lv_obj_t *parent, const char *label, unsigned v, uint32_t 
 static void stats_build(stats_t *k)
 {
     g_stat_range = (int)lv_dropdown_get_selected(k->range_dd);
-    g_stat_cam = (int)lv_dropdown_get_selected(k->cam_dd);
+    g_stat_cam = ui_chan_pick_get(k->cam_dd);
     time_t now = now_s();
     long long day = midnight(now), from, to = (long long)now + 1;
     int bucket = 3600;
@@ -2374,16 +2366,11 @@ static void *stats_open(ui_set_t *s, lv_obj_t *pane)
     }
     k->s = s;
     k->n_chans = cameras(k->chans, 16);
-    char opts[17 * 48] = "Every camera";
-    for (int i = 0; i < k->n_chans; ++i) {
-        char t[48];
-        ui_chan_ref(k->chans[i], t, sizeof t);
-        size_t l = strlen(opts);
-        snprintf(opts + l, sizeof opts - l, "\n%s", t);
-    }
     lv_obj_t *top = hbox(pane);
     k->range_dd = ui_set_dropdown(s, top, STAT_RANGES, g_stat_range, 240);
-    k->cam_dd = ui_set_dropdown(s, top, opts, g_stat_cam <= k->n_chans ? g_stat_cam : 0, 240);
+    ui_label(top, "  Camera", VG_FONT_MD_LV, UI_C(TEXT));
+    k->cam_dd = ui_chan_pick(top, ui_set_group(s), "All", k->chans, k->n_chans,
+                             g_stat_cam <= k->n_chans ? g_stat_cam : 0);
     lv_obj_add_event_cb(k->range_dd, stats_cb, LV_EVENT_VALUE_CHANGED, k);
     lv_obj_add_event_cb(k->cam_dd, stats_cb, LV_EVENT_VALUE_CHANGED, k);
     lv_obj_t *rf = ui_set_button(s, top, LV_SYMBOL_REFRESH, "Refresh");

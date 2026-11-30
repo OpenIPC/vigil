@@ -10,9 +10,15 @@ configuration schema, and how to run and test it without a board.
 ![Live view](../tests/ui/live.png)
 
 Cameras are named by their channel everywhere ("CAM3": menus, lists,
-toasts, notifications, chips, PLAYBACK's squares and tiles), whatever their titles; the
+toasts, notifications, a row's camera), whatever their titles; the
 title is shown where it is the thing itself: on the tile (`display.name`)
-and on the Channels page, where it is set.
+and on the Channels page, where it is set. Where a channel is picked
+(the AI searches' and statistics' cameras, PLAYBACK's squares, Backup,
+the alarm rules' camera and PTZ camera, the alarm log's channel, a
+recording schedule, the disk groups) it is its number alone, "3", in a
+square as high as a button, the same for "1" and "16" (`ui_chan_btn`,
+`ui_chan_pick` in `ui_app.h`), after a choice in words where there is one
+("All", "None").
 
 ## Screens
 
