@@ -119,6 +119,27 @@ static struct {
     vg_rect_t  zoom;                                /* hal_display_set_zoom's; w == 0: none */
 } g_ch[MAX_CH];
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
+/* The VO channels' lifetime against the borrowers of their pictures (the
+ * zero channel, snapshots: HI_MPI_VO_GetChnFrame to ReleaseChnFrame):
+ * whatever disables, moves or unbinds a VO channel, or stops the device,
+ * takes g_grab_lock before g_lock (vo_lock), so it waits for a borrow in
+ * flight, and a borrower holds g_grab_lock until the picture is back,
+ * taking g_lock only for a moment inside it. Borrows do not wait for a
+ * picture (no timeout), so the wait is one grab's copy at most; g_lock is
+ * never held across one. */
+static pthread_mutex_t g_grab_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void vo_lock(void)
+{
+    pthread_mutex_lock(&g_grab_lock);
+    pthread_mutex_lock(&g_lock);
+}
+
+static void vo_unlock(void)
+{
+    pthread_mutex_unlock(&g_lock);
+    pthread_mutex_unlock(&g_grab_lock);
+}
 
 const hal_caps_t *hal_caps(void) { return &g_caps; }
 
@@ -320,13 +341,13 @@ static void grp_crop(int ch)
 void hal_display_set_aspect(int ch, unsigned w, unsigned h, vg_aspect_t how)
 {
     if (ch < 0 || ch >= MAX_CH) return;
-    pthread_mutex_lock(&g_lock);                    /* a channel's thread, while tiles move */
+    vo_lock();                    /* a channel's thread, while tiles move */
     g_ch[ch].asp_set = 1;
     g_ch[ch].asp = w && h ? (vg_ratio_t){ w, h } : (vg_ratio_t){ 0, 0 };
     g_ch[ch].how = how;
     if (g_ch[ch].tile.w) chn_aspect(ch);
     grp_crop(ch);
-    pthread_mutex_unlock(&g_lock);
+    vo_unlock();
 }
 
 /* Pictures change shape at once here. */
@@ -339,11 +360,11 @@ int hal_display_settling(int ch)
 void hal_display_set_zoom(int ch, const vg_rect_t *z)
 {
     if (ch < 0 || ch >= MAX_CH) return;
-    pthread_mutex_lock(&g_lock);
+    vo_lock();
     g_ch[ch].zoom = aspect_zoomed(z) ? *z : (vg_rect_t){ 0, 0, 0, 0 };
     if (g_ch[ch].tile.w) chn_aspect(ch);
     grp_crop(ch);
-    pthread_mutex_unlock(&g_lock);
+    vo_unlock();
 }
 
 static int overlap(const vg_rect_t *a, const vg_rect_t *b)
@@ -419,23 +440,23 @@ static void tile_place(int ch)
 int hal_display_set_tile(int ch, const vg_rect_t *r)
 {
     if (ch < 0 || ch >= MAX_CH || r->w <= 0 || r->h <= 0) return -1;
-    pthread_mutex_lock(&g_lock);
+    vo_lock();
     g_ch[ch].scr = *r;
     tile_place(ch);
     int rc = g_ch[ch].vo_up ? 0 : -1;
-    pthread_mutex_unlock(&g_lock);
+    vo_unlock();
     return rc;
 }
 
 void hal_display_clear_tile(int ch)
 {
     if (ch < 0 || ch >= MAX_CH) return;
-    pthread_mutex_lock(&g_lock);
+    vo_lock();
     g_ch[ch].scr = (vg_rect_t){ 0, 0, 0, 0 };
     if (g_ch[ch].vo_up) HI_MPI_VO_DisableChn(HI_DISPLAY_VO_LAYER, ch);
     g_ch[ch].vo_up = 0;
     tiles_settle();                                 /* what it lay over */
-    pthread_mutex_unlock(&g_lock);
+    vo_unlock();
 }
 
 /* ---- decoder --------------------------------------------------------------- */
@@ -464,9 +485,9 @@ static void dec_teardown(int ch)
 void hal_dec_close(int ch)
 {
     if (ch < 0 || ch >= MAX_CH) return;
-    pthread_mutex_lock(&g_lock);
+    vo_lock();
     dec_teardown(ch);
-    pthread_mutex_unlock(&g_lock);
+    vo_unlock();
 }
 
 /* A VDEC per channel, each with its private picture pool in the MMZ
@@ -485,7 +506,7 @@ int hal_dec_open(int ch, vg_codec_t codec, const vg_stream_info_t *si)
     if (si->width > g_caps.dec_max_w || si->height > g_caps.dec_max_h) return -1;
     HI_S32 rc;
     /* Create/destroy of MPP objects is serialized across channel threads. */
-    pthread_mutex_lock(&g_lock);
+    vo_lock();
     dec_teardown(ch);
 
     VPSS_GRP_ATTR_S ga;
@@ -565,13 +586,13 @@ int hal_dec_open(int ch, vg_codec_t codec, const vg_stream_info_t *si)
         fprintf(stderr, "hi3536dv100: VDEC %d start 0x%x\n", ch, rc);
         goto fail;
     }
-    pthread_mutex_unlock(&g_lock);
+    vo_unlock();
     fprintf(stderr, "hi3536dv100: decoder %d: %ux%u, %u pictures, ~%u MiB\n",
             ch, si->width, si->height, n_blk, (blk * n_blk + a.u32BufSize) >> 20);
     return 0;
 fail:
     dec_teardown(ch);
-    pthread_mutex_unlock(&g_lock);
+    vo_unlock();
     return -1;
 }
 
@@ -642,9 +663,9 @@ int hal_display_set_mode(const vg_mode_t *m)
 {
     int mode = mode_index(m);
     if (mode < 0 || !g_sw) return -1;               /* no such mode, or before hal_init */
-    pthread_mutex_lock(&g_lock);
+    vo_lock();
     if (mode == g_mode) {
-        pthread_mutex_unlock(&g_lock);
+        vo_unlock();
         return 0;
     }
     int old = g_mode, rc;
@@ -659,7 +680,7 @@ int hal_display_set_mode(const vg_mode_t *m)
         g_mode = -1;                                /* the next set_mode starts it, whatever the mode */
     }
     int now = g_mode;
-    pthread_mutex_unlock(&g_lock);
+    vo_unlock();
     if (now >= 0)
         fprintf(stderr, "hi3536dv100: display %ux%u@%u%s\n", k_modes[now].m.w, k_modes[now].m.h,
                 k_modes[now].m.hz, rc < 0 ? " (the new mode failed)" : "");
@@ -683,7 +704,6 @@ int hal_display_set_mode(const vg_mode_t *m)
  * other is logged once and the tile left black.
  */
 static int g_grab;                                  /* hal_display_grab_keep: on */
-static pthread_mutex_t g_grab_lock = PTHREAD_MUTEX_INITIALIZER;
 
 void hal_display_grab_keep(int on)
 {
@@ -752,6 +772,7 @@ static void chn_unmap(chn_map_t *m)
 int hal_display_grab(const hal_pic_t *pic)
 {
     vg_rect_t t[MAX_CH];
+    pthread_mutex_lock(&g_grab_lock);           /* first: the channels stay as read (vo_lock) */
     pthread_mutex_lock(&g_lock);
     for (int ch = 0; ch < MAX_CH; ++ch) {
         t[ch] = (vg_rect_t){ 0, 0, 0, 0 };
@@ -763,7 +784,6 @@ int hal_display_grab(const hal_pic_t *pic)
         t[ch] = hi_pic_screen_rect(&v, &g_inner, pic->w, pic->h);
     }
     pthread_mutex_unlock(&g_lock);
-    pthread_mutex_lock(&g_grab_lock);
     int on = g_grab;
     unsigned char *row = NULL;
     size_t row_len = 0;
@@ -822,15 +842,15 @@ int hal_display_still(int ch, hal_pic_t *pic, int timeout_ms)
 
 int hal_display_set_margins(const vg_margins_t *m)
 {
-    pthread_mutex_lock(&g_lock);
+    vo_lock();
     if (m->top == g_margins.top && m->bottom == g_margins.bottom && m->left == g_margins.left &&
         m->right == g_margins.right) {
-        pthread_mutex_unlock(&g_lock);
+        vo_unlock();
         return 0;
     }
     g_margins = *m;
     if (g_mode < 0) {                               /* before hal_init: kept for it */
-        pthread_mutex_unlock(&g_lock);
+        vo_unlock();
         return 0;
     }
     g_inner = overscan_inner(k_modes[g_mode].m.w, k_modes[g_mode].m.h, &g_margins, 2);
@@ -838,7 +858,7 @@ int hal_display_set_margins(const vg_margins_t *m)
         if (g_ch[ch].scr.w) tile_place(ch);
     vg_rect_t in = g_inner;
     const vg_mode_t *om = &k_modes[g_mode].m;
-    pthread_mutex_unlock(&g_lock);
+    vo_unlock();
     int rc = hi_ui_place(om->w, om->h, in.x, in.y, (unsigned)in.w, (unsigned)in.h);
     fprintf(stderr, "hi3536dv100: margins %u/%u/%u/%u %%: the screen at %d,%d %dx%d%s\n", m->top, m->bottom,
             m->left, m->right, in.x, in.y, in.w, in.h, rc < 0 ? " (the UI layer did not follow)" : "");
