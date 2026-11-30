@@ -249,7 +249,8 @@ from the chunks; it exists to answer queries without reading them.
   event log's: a 4 KiB header (`VGPL`, version 1, record size 64; two
   copies at 0 and 512, the newer valid one used), then 64-byte records in
   time order: time (µs), the number of its `plate` record in the event log,
-  camera, confidence (0..100, 255 not said), the plate (24 bytes, UTF-8,
+  camera, confidence (0..100, 255 not said), flags (bit 0: the camera's
+  unconfirmed guess; 0 in a record from before), the plate (24 bytes, UTF-8,
   NUL-padded: `А123ВС 77` is 13), country (4), plate type (12), its own
   number, CRC (from the pool id). A quarter of the event log's records
   (1024 at least, 1 M at most: 64 MiB). A plate's event is found from its

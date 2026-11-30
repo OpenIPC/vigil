@@ -189,6 +189,7 @@ int ai_push_json(const char *json, size_t len, ai_push_t *p)
     p->kind = AI_KIND_NONE;
     p->detect[0] = p->object[0] = p->cam_time[0] = p->plate[0] = 0;
     p->color = p->plate_type = p->conf = p->enter = -1;
+    p->unconfirmed = 0;
     memset(&p->box, 0, sizeof p->box);
 
     static const char *const k_detect[] = { "FaceDetectType", "DetectType", "IntelType", "EventType", "Type",
@@ -224,6 +225,7 @@ int ai_push_json(const char *json, size_t len, ai_push_t *p)
     }
     if ((v = cJSON_GetObjectItemCaseSensitive(o, "PlateType"))) p->plate_type = int_of(v, -1);
     if ((v = cJSON_GetObjectItemCaseSensitive(o, "EnterOrLeave"))) p->enter = int_of(v, -1);
+    p->unconfirmed = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(o, "Unconfirmed"));
     /* The box: the old schema's CarPlateX..., a ...Rect object, plain X..
      * at the top. */
     static const char *const kpx[] = { "CarPlateX", NULL }, *const kpy[] = { "CarPlateY", NULL };

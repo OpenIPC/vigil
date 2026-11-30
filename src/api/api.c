@@ -1024,6 +1024,7 @@ static void *pusher(void *arg)
                 if (ev.plate[0]) {
                     cJSON_AddStringToObject(d, "event", "plate");
                     cJSON_AddStringToObject(d, "plate", ev.plate);
+                    if (ev.plate_unconfirmed) cJSON_AddTrueToObject(d, "unconfirmed");
                 }
             }
             broadcast(message("event", d), 0);

@@ -33,6 +33,7 @@ typedef struct {
     /* A licence plate the camera read (plate.h): its text, "" for any
      * other event. */
     char     plate[24];
+    int      plate_unconfirmed;  /* the plate is the camera's unconfirmed guess */
 } event_t;
 
 /* Queue an event for channel `ch` (1-based; 0 = system). Thread-safe. */
@@ -45,7 +46,7 @@ void events_push_camera(int ch, unsigned cam_type, int active, const char *name,
 
 /* A licence plate read by channel `ch`'s camera (1-based), as the camera
  * wrote it (UTF-8). Its text is "plate <text>". */
-void events_push_plate(int ch, const char *plate);
+void events_push_plate(int ch, const char *plate, int unconfirmed);
 
 /* The next event after *cursor (start at 0 for every kept event, or at
  * events_head() for new ones only): 1 with `ev` and the cursor advanced,

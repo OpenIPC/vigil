@@ -91,6 +91,7 @@ typedef struct {
     int            plate_type;              /* PlateType; -1 */
     int            conf;                    /* 0..100; -1 not said */
     int            enter;                   /* EnterOrLeave; -1 */
+    int            unconfirmed;             /* "Unconfirmed": true (OpenIPC majestic's plate guess) */
     ai_box_t       box;                     /* the target in the frame, the camera's pixels */
     int            pic;                     /* AI_PIC_FULL / _TARGET as a field says; 0 not said */
     const uint8_t *jpeg;                    /* into the record; NULL none */

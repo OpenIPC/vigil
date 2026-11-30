@@ -96,6 +96,13 @@ snap_rc_t snap_http_get(const char *url, const char *user, const char *pass, int
  * it came, in `out` (at most SNAP_JPEG_MAX; not NUL-terminated). */
 snap_rc_t snap_http_fetch(const char *url, const char *user, const char *pass, int timeout_ms,
                           const volatile int *stop, snap_jpeg_t *out, char *err, size_t cap);
+/* The same for a caller that asks again and again (a poller): `*basic`
+ * (start it at 0) is set once the camera has taken a Basic login, and from
+ * then on it is sent with the first request -- one request a poll instead
+ * of a refused one and the real one. A camera that refuses it after all
+ * clears it. */
+snap_rc_t snap_http_fetch_basic(const char *url, const char *user, const char *pass, int timeout_ms,
+                                const volatile int *stop, int *basic, snap_jpeg_t *out, char *err, size_t cap);
 
 /* The Digest Authorization header for `method` `uri` against the challenge
  * `www` ("Digest realm=..., nonce=..., qop=..."), with client nonce

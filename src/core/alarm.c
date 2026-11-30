@@ -676,6 +676,9 @@ static void on_cam_event(void *user, const cam_event_t *ev)
 static void on_plate(void *user, const plate_t *p)
 {
     (void)user;
+    /* An unconfirmed plate is the camera's best guess: it can match a
+     * listed plate the vehicle does not have. */
+    if (p->unconfirmed) return;
     pthread_mutex_lock(&g_lock);
     int listed = plate_listed(p->text, g_set.plates);
     pthread_mutex_unlock(&g_lock);

@@ -769,17 +769,28 @@ plate it read; vigild takes them from three places:
   (its `Likelihood` the confidence), with `tt:PlateType`, `tt:CountryCode`
   and the vehicle's `ObjectId` when given ([onvif.md](onvif.md#analytics-metadata-from-cameras)).
   A document that lost a packet is dropped; one over 128 KiB too.
-- **majestic's own feed** (`cameras[].events: majestic`): OpenIPC
-  majestic gives the latest event of each of its detectors at
-  `http://<camera>/api/v1/analytics` (`{"sources":[...]}`, OpenIPC wiki
-  `en/analytics-metadata.md`); a plate's is `"src": "plate"`, the plate in
-  `text`, each character's confidence in `chars` (%), the read's number in
-  `read`, the time in `t` (µs), `active` while the plate is current (2 s;
-  `ru/majestic-lpr.md`). vigild asks every second, with the user and
-  password of the camera's URL (Basic or Digest), and takes each read
-  once (by its text and `read`); the confidence is its least sure
-  character's. The first answer is where it starts. Off unless asked for;
-  the WebSocket `/ws/analytics` is not used yet.
+- **majestic's own plates** (`cameras[].events: majestic`): OpenIPC
+  majestic keeps its last reads, numbered, at
+  `http://<camera>/api/v1/plates` (OpenIPC wiki `ru/majestic-lpr.md`): the
+  plate in `text`, the whole plate's confidence in `conf` (%), each
+  character's in `chars`, the read's number in `seq`, `newest` the newest
+  read's number. vigild asks every second for the reads after the last it
+  took (`?after=<seq>`: nothing new is a few bytes, and no plate is missed
+  between two asks), with the user and password of the camera's URL; once
+  the camera has taken a Basic login it is sent with the first request,
+  one request an ask. The first answer is where it starts; a `newest`
+  below the last read taken is a camera that started again, asked from
+  its first read. A camera without the list (`404`: an older majestic) or
+  a login that may not read it (`403`: it is the camera's owner's) is
+  asked instead for the latest event of each detector at
+  `/api/v1/analytics` (`{"sources":[...]}`, OpenIPC wiki
+  `en/analytics-metadata.md`; a plate's is `"src": "plate"`, its `read`,
+  `text`, `chars`, the whole plate's confidence the score of its box
+  `r[0][5]`), each read taken once by its text and `read`; two plates read
+  within a second there can lose one. The list is asked for again every
+  ten minutes. A camera that does not answer for a while loses nothing:
+  the next answer has the reads made meanwhile. Off unless asked for; the WebSocket
+  `/ws/analytics` is not used.
 - **a NETIP camera's AI push** (`cameras[].ai_push`, a `netip://`
   camera; XM's `OPIntelAnalysePushImg`, which majestic implements): the
   plate with the car's picture and the plate's, kept in the images share
@@ -818,7 +829,20 @@ Each plate event:
   `CAM2`, `A123BC 77`)
   and in the web page's live view;
 - raises the alarm `plate` (Listed plate) when it is one of
-  `alarm_actions.plates` ([Alarms](#alarms)).
+  `alarm_actions.plates` ([Alarms](#alarms)) -- unless it is
+  unconfirmed.
+
+**Unconfirmed plates.** A majestic camera that never reads a vehicle's
+plate surely enough reports its best guess, marked unconfirmed
+(`"unconfirmed": true` on its plates, `"Unconfirmed": true` in its NETIP
+AI push; the confidence is the guess's). vigild keeps it like any plate,
+marked: the WebSocket event has `"unconfirmed": true` and the text
+`plate А123ВС 77 (unconfirmed)`, the log says so, and the store keeps the
+mark (`"unconfirmed": true` in `/api/v1/ai/plates`, the events and the
+event images). It raises no alarm: a guess can match a listed plate the
+vehicle does not have. The same plate confirmed afterwards is an event of
+its own, within the 30 s too, and raises the alarm a listed plate does. ONVIF has no
+such mark; its `Likelihood` is the guess's.
 
 **Matching.** A search (`plate=`) matches part of a plate; a list entry
 (`alarm_actions.plates`) the whole plate. Both ignore case, spaces, `-`,
@@ -1262,7 +1286,7 @@ answering.
 | `type` | When | `data` |
 |---|---|---|
 | `status` | On connect, every second, and at once when a camera goes live, offline or changes state | as `GET /api/v1/status` |
-| `event` | As they happen | `{"seq": 42, "time": 1795700819, "camera": 2, "text": "online"}` — `camera` 0 is the system; `missed` counts events lost by a slow reader. A camera's event also has `event` (its name, as in the status), `state` (`start` or `stop`) and, when the camera names it, `detail`: `{"seq": 43, "time": 1795700820, "camera": 1, "text": "motion start", "event": "motion", "state": "start", "detail": "VideoMotion"}`. A licence plate read is a moment, no `state`: `{"seq": 44, "time": 1795700821, "camera": 1, "text": "plate А123ВС 77", "event": "plate", "plate": "А123ВС 77"}` ([Licence plates](#licence-plates)) |
+| `event` | As they happen | `{"seq": 42, "time": 1795700819, "camera": 2, "text": "online"}` — `camera` 0 is the system; `missed` counts events lost by a slow reader. A camera's event also has `event` (its name, as in the status), `state` (`start` or `stop`) and, when the camera names it, `detail`: `{"seq": 43, "time": 1795700820, "camera": 1, "text": "motion start", "event": "motion", "state": "start", "detail": "VideoMotion"}`. A licence plate read is a moment, no `state`: `{"seq": 44, "time": 1795700821, "camera": 1, "text": "plate А123ВС 77", "event": "plate", "plate": "А123ВС 77"}`, with `"unconfirmed": true` for a camera's unconfirmed guess ([Licence plates](#licence-plates)) |
 | `alarm` | An alarm starts, stops or is acknowledged ([Alarms](#alarms)) | `{"seq": 7, "state": "start", "id": 3, "source": "motion", "label": "Motion", "camera": 2, "detail": "VideoMotion", "time": 1795700820, "armed": true, "cooldown": false, "actions": ["popup", "mail", "ptz"]}`; an acknowledgement has `"by": "root"` |
 | `config` | On connect, and when a configuration is saved or applied | `{"generation": 8, "applied": 7}` |
 | `upgrade` | When the firmware upgrade moves (state, percent, stage, message) | as `GET /api/v1/system/firmware/upgrade` without `log` ([Firmware upgrade](#firmware-upgrade)) |

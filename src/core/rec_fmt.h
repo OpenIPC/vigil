@@ -166,14 +166,16 @@ void rec_event_encode(const rec_event_t *e, uint64_t pool_id, uint8_t out[REC_EV
 int  rec_event_decode(rec_event_t *e, uint64_t pool_id, const uint8_t in[REC_EVREC]);
 
 /* ---- plate record ----
- * [u64 time_us][u32 event seq][u8 cam][u8 conf][u16 0][text 24][country 4]
- * [kind 12][u32 seq][u32 CRC]: the strings UTF-8, NUL-padded (a full
- * field has no NUL). */
+ * [u64 time_us][u32 event seq][u8 cam][u8 conf][u8 flags][u8 0][text 24]
+ * [country 4][kind 12][u32 seq][u32 CRC]: the strings UTF-8, NUL-padded (a
+ * full field has no NUL). flags bit 0: the camera's unconfirmed guess; a
+ * record from before the flags has 0 there, a confirmed plate. */
 typedef struct {
     uint64_t time_us;
     uint32_t ev_seq;                    /* its REC_EV_PLATE record in the event log */
     uint8_t  cam;                       /* 1-based */
     uint8_t  conf;                      /* 0..100; 255 not said */
+    uint8_t  unconfirmed;               /* the camera's guess (plate.h) */
     char     text[25], country[5], kind[13];
     uint32_t seq;                       /* its number in the plates' log, from 0 */
 } rec_plate_t;

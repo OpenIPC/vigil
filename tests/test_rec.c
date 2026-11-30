@@ -2278,6 +2278,12 @@ static void test_plates_store(void)
               b.time_us == T0 + 5,
           "plate record: round trip, the Cyrillic as it was");
     CHECK(rec_plate_decode(&b, 43, raw) < 0, "plate record: another pool's does not check");
+    CHECK(rec_plate_decode(&b, 42, raw) == 0 && !b.unconfirmed, "plate record: confirmed unless marked");
+    a.unconfirmed = 1;
+    rec_plate_encode(&a, 42, raw);
+    CHECK(raw[14] == 1 && rec_plate_decode(&b, 42, raw) == 0 && b.unconfirmed && b.conf == 93,
+          "plate record: an unconfirmed guess keeps its mark (the spare byte)");
+    a.unconfirmed = 0;
     rec_plate_t full = plate_of("ABCDEFGHIJKLMNOPQRSTUVWX", "RUSX", 0);     /* every byte of the field */
     rec_plate_encode(&full, 42, raw);
     CHECK(rec_plate_decode(&b, 42, raw) == 0 && strlen(b.text) == 24 && !strcmp(b.country, "RUSX"),
@@ -2455,6 +2461,7 @@ static void test_images_store(void)
     uint64_t limit = 80000;                 /* room for three detections of 23 KB */
     int64_t d1 = day_ms(2026, 11, 26, 10), d2 = day_ms(2026, 11, 27, 10), d3 = day_ms(2026, 11, 28, 10);
     ai_img_rec_t r = img_rec(d1, 1, AI_KIND_PLATE, "ABC123");
+    r.unconfirmed = 1;
     CHECK(ai_img_put(&s, &r, full, sizeof full, crop, sizeof crop, limit, d1, err, sizeof err) == 0 &&
               r.id == 20261126000000ull && r.pics == AI_PIC_BOTH && r.full_len == sizeof full,
           "kept: id %llu (%s)", (unsigned long long)r.id, err);
@@ -2470,8 +2477,8 @@ static void test_images_store(void)
     CHECK(n == 2 && all[0].cam == 1 && all[0].kind == AI_KIND_PLATE && !strcmp(all[0].plate, "ABC123") &&
               all[0].box.w == 120 && all[0].conf == 95 && all[0].color == 1 && all[0].target_w == 120 &&
               !strcmp(all[0].object, "track 1") && all[1].kind == AI_KIND_HUMAN && all[1].pics == AI_PIC_FULL &&
-              all[1].time_ms == d1 + 1000,
-          "the day's index read back: %d", n);
+              all[1].time_ms == d1 + 1000 && all[0].unconfirmed && !all[1].unconfirmed,
+          "the day's index read back, the plate's unconfirmed mark with it: %d", n);
     free(all);
     ai_img_rec_t g;
     CHECK(ai_img_get(root, 20261126000001ull, &g) == 0 && g.cam == 2 && ai_img_get(root, 20261126000009ull, &g) < 0,
@@ -2495,6 +2502,18 @@ static void test_images_store(void)
     n = ai_img_day_read(root, 20261126, &all);
     CHECK(n == 3 && all[2].kind == AI_KIND_FACE, "after the torn line: %d", n);
     free(all);
+    /* A line from before the mark (20 fields): a confirmed plate. */
+    snprintf(path, sizeof path, "%s/2026/11/26/index", root);
+    FILE *old = fopen(path, "a");
+    fprintf(old, "7\t%lld\t4\tplate\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t90\t-1\t\tOLD777\tVehicleDetection\n",
+            (long long)(d1 + 1500));
+    fclose(old);
+    n = ai_img_day_read(root, 20261126, &all);
+    int seen_old = 0;
+    for (int i = 0; i < n; ++i)
+        if (!strcmp(all[i].plate, "OLD777")) seen_old = !all[i].unconfirmed && all[i].cam == 4;
+    free(all);
+    CHECK(seen_old, "an index line from before the mark is read, confirmed");
     CHECK(s.n_days == 2 && s.used > 60000 && s.used < limit, "two days, %llu bytes", (unsigned long long)s.used);
     uint64_t used = s.used;
     ai_img_close(&s);
