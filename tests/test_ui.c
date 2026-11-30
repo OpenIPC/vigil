@@ -9751,10 +9751,23 @@ static lv_obj_t *cal_day(const char *d)
     return l ? lv_obj_get_parent(l) : NULL;
 }
 
+/* Day `d` has video: filled with the accent, as its style says and as it
+ * is drawn (a pixel inside it, clear of its number and its outline). */
 static int cal_marked(const char *d)
 {
     lv_obj_t *b = cal_day(d);
-    return b && lv_color_eq(lv_obj_get_style_bg_color(b, 0), UI_C(ACCENT));
+    if (!b || !lv_color_eq(lv_obj_get_style_bg_color(b, 0), UI_C(ACCENT))) return 0;
+    lv_refr_now(NULL);
+    lv_area_t a;
+    lv_obj_get_coords(b, &a);
+    return (g_fb[((a.y1 + a.y2) / 2) * W + a.x1 + 4] & 0xFFFFFF) == VG_COLOR_ACCENT;
+}
+
+/* ... and the day chosen: outlined too. */
+static int cal_chosen(const char *d)
+{
+    lv_obj_t *b = cal_day(d);
+    return b && lv_obj_has_state(b, LV_STATE_CHECKED) && lv_obj_get_style_border_width(b, 0) == 2;
 }
 
 /* The day's calendar: always in the panel at the right of the video. */
@@ -9889,7 +9902,8 @@ static void test_playback_page(void)
     cal_open();
     CHECK(cal_marked("26") && cal_marked("25") && !cal_marked("20") && !cal_marked("24"),
           "CAM1's days marked: the 25th and 26th");
-    CHECK(cal_day("26") && lv_obj_has_state(cal_day("26"), LV_STATE_CHECKED), "the 26th chosen");
+    CHECK(cal_chosen("26") && cal_marked("26") && !cal_chosen("25"),
+          "the 26th chosen: outlined, and filled (it has video)");
 
     /* The tracks: one bar each, the recording green, the events over it
      * in their kind's colour, in the owner's order. */
@@ -9960,6 +9974,8 @@ static void test_playback_page(void)
     click_obj(play_cam(2));
     psettle(300);
     CHECK(pstatus().n == 1, "CAM2 off again");
+    CHECK(!cal_marked("20") && cal_marked("25") && cal_marked("26") && cal_chosen("26"),
+          "CAM2 off: its 20th no longer marked, CAM1's days still");
 
     /* Transport: pause, keyboard seeks, a picture on. */
     key(KEY_SPACE);
@@ -10124,7 +10140,18 @@ static void test_playback_page(void)
     click_at(VG_SPACE_SM + UI_PX(10), TLY0 + UI_PX(14) / 2);
     run(100);
     cal_open();
-    CHECK(cal_marked("20") && cal_marked("25"), "the calendar marks CAM2's days too");
+    CHECK(cal_marked("20") && cal_marked("25") && cal_marked("26") && cal_chosen("26"),
+          "the calendar marks CAM2's days too, the chosen 26th still filled");
+    /* A third camera (CAM3 recorded nothing; CAM4 has no camera here:
+     * shots_playback has four): the same days. */
+    click_obj(play_cam(3));
+    psettle(300);
+    CHECK(pstatus().n == 3 && cal_marked("20") && cal_marked("25") && cal_marked("26") && cal_chosen("26") &&
+              !cal_marked("24"),
+          "three cameras: the 20th, 25th and 26th marked, the 26th chosen and filled");
+    click_obj(play_cam(3));
+    psettle(300);
+    CHECK(pstatus().n == 2 && cal_marked("20") && cal_marked("26"), "back to two: the same");
     seek_page(AT(14, 29, 0));
     psettle(400);
     st = pstatus();
@@ -10375,6 +10402,9 @@ static void shots_playback(void)
     psettle(400);
     run(VG_DURATION_TOAST + 500);
     move_to(640, 300);
+    /* Here only the 26th has video, of every camera. */
+    CHECK(pstatus().n == 4 && cal_marked("26") && cal_chosen("26") && !cal_marked("25"),
+          "four cameras: the chosen 26th filled and outlined");
     shot("playback-4cam");
     hover_tl(AT(14, 28, 10), 1);
     wait_card(2000);
