@@ -24,6 +24,8 @@ typedef struct {
  * size here, ui_scale.h); its grid joins `grp` (the
  * arrows move among the days). Freed with its objects. */
 ui_cal_t *ui_cal_create(lv_obj_t *parent, lv_group_t *grp, int cell_w, int cell_h, const ui_cal_cb_t *cb);
+/* The calendar's width at the UI's size, its days `cell_w` px at 100 %. */
+int ui_cal_width(int cell_w);
 lv_obj_t *ui_cal_obj(ui_cal_t *c);
 /* Show `year`-`month` (on_month is not called for it). */
 void ui_cal_show(ui_cal_t *c, int year, int month);

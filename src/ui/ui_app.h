@@ -355,9 +355,25 @@ void ui_format_datetime(const struct tm *tm, int seconds, char *buf, size_t cap)
 /* "CAM 3" or the camera's name: its title, where the title is the thing
  * shown (the tile's name, the Channels page). */
 void ui_chan_title(int ch, char *buf, size_t cap);
-/* "CAM3": how every other screen names a camera (menus, lists, toasts,
- * chips), by its channel, whatever its title. */
+/* "CAM3": how every other screen names a camera in words (menus, lists,
+ * toasts, a row's camera), by its channel, whatever its title. */
 void ui_chan_ref(int ch, char *buf, size_t cap);
+
+/* Where a channel is picked (cameras to search, back up, play, put in a
+ * group), it is its number alone, "3": a ui_btn square as high as a
+ * button, the same for "1" and "16", lit while chosen. Every channel
+ * picker is made of these; a choice in words before them ("All") is a
+ * plain ui_btn. */
+lv_obj_t *ui_chan_btn(lv_obj_t *parent, int ch);
+/* A row of them to choose one from (`n` channels, 0-based, in `chans`),
+ * after a choice in words, `first` ("All", "None"), when not NULL. The
+ * choice counts as a drop-down's options would, `first` being 0:
+ * `sel`, ui_chan_pick_get(), ui_chan_pick_set(). The row sends
+ * LV_EVENT_VALUE_CHANGED when it changes, wraps when it is given a width,
+ * and joins `grp` as one stop the arrows move along. */
+lv_obj_t *ui_chan_pick(lv_obj_t *parent, lv_group_t *grp, const char *first, const int *chans, int n, int sel);
+int       ui_chan_pick_get(lv_obj_t *row);
+void      ui_chan_pick_set(lv_obj_t *row, int sel);
 /* What a channel is doing, in words ("Live", "Authentication error", ...). */
 const char *ui_chan_status_word(const ui_chan_t *st);
 

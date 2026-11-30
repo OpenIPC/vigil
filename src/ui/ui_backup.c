@@ -663,13 +663,10 @@ static void *search_open(ui_set_t *s, lv_obj_t *pane)
     for (int i = 0; i < n_ch; ++i) any |= ui_channel(i) && ui_channel(i)->configured;
     for (int i = 0; i < n_ch; ++i) {
         if (any && !(ui_channel(i) && ui_channel(i)->configured)) continue;
-        char t[12];
-        snprintf(t, sizeof t, "%d", i + 1);
-        k->chip[k->n_chips] = ui_btn(k->chips, NULL, t);
+        k->chip[k->n_chips] = ui_chan_btn(k->chips, i);
         k->chip_cam[k->n_chips++] = i + 1;
     }
     for (int i = 0; i < k->n_chips; ++i) {
-        lv_obj_set_size(k->chip[i], UI_PX(i ? 52 : 64), UI_PX(34));
         lit_when_checked(k->chip[i]);
         lv_obj_add_event_cb(k->chip[i], chip_cb, LV_EVENT_CLICKED, k);
     }
@@ -684,9 +681,10 @@ static void *search_open(ui_set_t *s, lv_obj_t *pane)
 
     /* The calendar: the days with video marked (ui_calendar.c, PLAYBACK's too). */
     ui_cal_cb_t cb = { day_cb, month_cb, k };
-    /* Seven columns inside the 336-px (at 100 %) column, its panel's padding and
-     * border taken off (44-px days wrapped Sunday to the next row). */
-    k->cal = ui_cal_create(left, grp, 42, 30, &cb);
+    /* Seven columns inside the 336-px (at 100 %) column, its panel's padding,
+     * border and the gaps between days taken off, at every size (42-px days
+     * wrapped Sunday to the next row at 80 %, a pixel rounded up). */
+    k->cal = ui_cal_create(left, grp, 40, 30, &cb);
     lv_obj_set_width(ui_cal_obj(k->cal), LV_PCT(100));
 
     lv_obj_t *fr = box(left, LV_FLEX_FLOW_ROW);

@@ -110,7 +110,8 @@ static int filter_of(logs_t *l, ui_log_filter_t *f)
         f->to = parse_when(lv_textarea_get_text(l->to), 1);
         if (f->from < 0 || f->to < 0) return -1;
     }
-    int t = (int)lv_dropdown_get_selected(l->type), third = (int)lv_dropdown_get_selected(l->third);
+    int t = (int)lv_dropdown_get_selected(l->type);
+    int third = l->kind == UI_LOG_ALARMS ? ui_chan_pick_get(l->third) : (int)lv_dropdown_get_selected(l->third);
     if (l->kind == UI_LOG_SYSTEM) {
         f->kernel = t == 1;
         f->level = third >= 0 && third < (int)(sizeof k_levels / sizeof k_levels[0]) ? k_levels[third] : -1;
@@ -531,25 +532,25 @@ static void *logs_open(ui_set_t *s, lv_obj_t *pane, int kind)
     l->type = ui_set_dropdown(s, labelled(bar, kind == UI_LOG_SYSTEM ? "Log" : kind == UI_LOG_ALARMS ? "Type" : "Action"),
                               opts, 0, kind == UI_LOG_SYSTEM ? 170 : 190);
     if (kind == UI_LOG_ALARMS) {
-        snprintf(opts, sizeof opts, "All");
-        int nch = ui_model()->channels;
-        for (int c = 0; c < nch && c < 64; ++c) {
-            char t[40];
-            ui_chan_ref(c, t, sizeof t);
-            size_t n = strlen(opts);
-            snprintf(opts + n, sizeof opts - n, "\n%s", t);
-        }
-    } else if (kind == UI_LOG_OPS) {
-        snprintf(opts, sizeof opts, "All");
-        for (size_t i = 0; i < sizeof k_sources / sizeof k_sources[0]; ++i) {
-            size_t n = strlen(opts);
-            snprintf(opts + n, sizeof opts - n, "\n%s", k_sources[i]);
-        }
+        /* Every channel, a camera there now or not: the log keeps those gone. */
+        int nch = ui_model()->channels < 64 ? ui_model()->channels : 64, chans[64];
+        for (int c = 0; c < nch; ++c) chans[c] = c;
+        l->third = ui_chan_pick(labelled(bar, "Channel"), ui_set_group(s), "All", chans, nch, 0);
+        /* More than 16: rows of 17, not one row wider than the page. */
+        if (nch > 16) lv_obj_set_width(l->third, 17 * (VG_SIZE_BUTTON + VG_SPACE_XS));
     } else {
-        snprintf(opts, sizeof opts, "All\nErrors\nWarnings and worse\nNotices and worse\nInfo and worse");
+        if (kind == UI_LOG_OPS) {
+            snprintf(opts, sizeof opts, "All");
+            for (size_t i = 0; i < sizeof k_sources / sizeof k_sources[0]; ++i) {
+                size_t n = strlen(opts);
+                snprintf(opts + n, sizeof opts - n, "\n%s", k_sources[i]);
+            }
+        } else {
+            snprintf(opts, sizeof opts, "All\nErrors\nWarnings and worse\nNotices and worse\nInfo and worse");
+        }
+        l->third = ui_set_dropdown(s, labelled(bar, kind == UI_LOG_OPS ? "From" : "Level"), opts, 0,
+                                   kind == UI_LOG_SYSTEM ? 190 : 150);
     }
-    l->third = ui_set_dropdown(s, labelled(bar, kind == UI_LOG_ALARMS ? "Channel" : kind == UI_LOG_OPS ? "From" : "Level"),
-                               opts, 0, kind == UI_LOG_SYSTEM ? 190 : 150);
     l->search = ui_set_text(s, labelled(bar, "Search"), "", 60, 180);
     lv_textarea_set_placeholder_text(l->search, kind == UI_LOG_SYSTEM ? "text or from" : "text, user, address");
     lv_obj_add_event_cb(l->range, filter_cb, LV_EVENT_VALUE_CHANGED, l);

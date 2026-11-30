@@ -104,8 +104,13 @@ if(TARGET vigil_ui)
   add_custom_target(screenshots
                     COMMAND ${CMAKE_SOURCE_DIR}/scripts/screenshots.sh ${CMAKE_BINARY_DIR}
                     DEPENDS test_ui USES_TERMINAL)
-  # ... and that it still walks through every screen.
+  # ... and that it still walks through every screen, with no control over
+  # or against another (test_ui.c's gap check), at every UI size.
   add_test(NAME ui_screenshots COMMAND test_ui --shots ${CMAKE_CURRENT_BINARY_DIR}/shots)
+  foreach(scale 70 90 100)
+    add_test(NAME ui_screenshots_${scale}
+             COMMAND test_ui --shots ${CMAKE_CURRENT_BINARY_DIR}/shots_${scale} --scale ${scale})
+  endforeach()
 
   # The zero channel: its encoders and input mapping, and src/app/kvm.c on
   # an in-memory display with the evdev reader; with --serve, the web

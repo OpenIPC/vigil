@@ -396,7 +396,7 @@ typedef struct {
     char       week[CAMS][7][SLOTS + 1];
     char       stored[CAMS][7][SLOTS + 1];
     ui_week_t *grid;
-    lv_obj_t  *cam, *brush_btn[3];
+    lv_obj_t  *cam, *cam_name, *brush_btn[3];
     lv_obj_t  *pre, *post;          /* record.pre_s, post_s; NULL without them */
     int        pre0, post0;
 } sched_t;
@@ -425,10 +425,20 @@ static void brush_cb(lv_event_t *e)
         if (sc->brush_btn[i] == b) brush_set(sc, i);
 }
 
+/* The chosen camera's name beside its square; nothing for one without
+ * a name (its "CAM 3" would only repeat the square). */
+static void sched_name(sched_t *sc)
+{
+    char none[32];
+    snprintf(none, sizeof none, "CAM %d", sc->ch[sc->cur]);
+    lv_label_set_text(sc->cam_name, strcmp(sc->names[sc->cur], none) ? sc->names[sc->cur] : "");
+}
+
 static void cam_cb(lv_event_t *e)
 {
     sched_t *sc = lv_event_get_user_data(e);
-    sc->cur = (int)lv_dropdown_get_selected(sc->cam);
+    sc->cur = ui_chan_pick_get(sc->cam);
+    sched_name(sc);
     ui_week_show(sc->grid, sc->week[sc->cur]);
 }
 
@@ -543,17 +553,17 @@ static void *sched_open(ui_set_t *s, lv_obj_t *pane)
     }
     sched_load(sc);
 
+    /* The camera on a row of its own (sixteen squares and the brushes do
+     * not fit one), its name after the squares. */
     lv_obj_t *top = ui_set_hbox(pane);
     ui_label(top, "Camera", VG_FONT_MD_LV, UI_C(TEXT));
-    char opts[CAMS * 40] = "";
-    for (int c = 0; c < sc->n; ++c) {
-        size_t l = strlen(opts);
-        snprintf(opts + l, sizeof opts - l, "%s%s", c ? "\n" : "", sc->names[c]);
-    }
-    sc->cam = ui_set_dropdown(s, top, opts, 0, 260);
+    int chans[CAMS];
+    for (int c = 0; c < sc->n; ++c) chans[c] = sc->ch[c] - 1;
+    sc->cam = ui_chan_pick(top, ui_set_group(s), NULL, chans, sc->n, 0);
     lv_obj_add_event_cb(sc->cam, cam_cb, LV_EVENT_VALUE_CHANGED, sc);
-    lv_obj_t *sp = ui_label(top, "", VG_FONT_SM_LV, UI_C(TEXT2));
-    lv_obj_set_width(sp, VG_SPACE_XL);
+    sc->cam_name = ui_label(top, "", VG_FONT_MD_LV, UI_C(TEXT2));
+    sched_name(sc);
+    top = ui_set_hbox(pane);
     static const char *const brush_names[3] = { "Continuous", "Motion only", "Off" };
     for (int i = 0; i < 3; ++i) {
         sc->brush_btn[i] = ui_set_button(s, top, NULL, brush_names[i]);
@@ -1577,13 +1587,13 @@ static void groups_build(groups_t *g)
         snprintf(label, sizeof label, "%s%s", g->gname[gi], grp_redundant(g, gi) ? " (copy)" : "");
         lv_obj_t *box = ui_set_row(sec, label, tl[0] ? tl : "no disk: its cameras are not recorded");
         lv_obj_t *row = ui_set_hbox(box);
-        lv_obj_set_style_pad_column(row, UI_PX(4), 0);
+        lv_obj_set_style_pad_column(row, VG_SPACE_XS, 0);
+        lv_obj_set_style_pad_row(row, VG_SPACE_XS, 0);
+        lv_obj_set_width(row, LV_PCT(100));
         lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW_WRAP);
         for (int c = 0; c < g->ncam; ++c) {
-            char n[8];
-            snprintf(n, sizeof n, "%d", g->ch[c]);
-            lv_obj_t *b = ui_set_button(g->s, row, NULL, n);
-            lv_obj_set_size(b, UI_PX(44), UI_PX(32));
+            lv_obj_t *b = ui_chan_btn(row, g->ch[c] - 1);
+            lv_group_add_obj(ui_set_group(g->s), b);
             lv_obj_set_user_data(b, (void *)(intptr_t)(gi * CAMS + c));
             lv_obj_add_event_cb(b, grp_cam_cb, LV_EVENT_CLICKED, g);
             g->cb[gi][c] = b;

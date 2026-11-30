@@ -62,7 +62,6 @@ static struct {
 #define GAP_NOTE_MS    2500
 #define SEEK_S    10
 #define SEEK_BIG_S 60
-#define CAM_SQ    VG_SIZE_BUTTON        /* a camera's square's height (eight to a row in the panel) */
 #define FRAG_BACK_MS 2000               /* Previous this soon after a start: the one before */
 
 enum { PREF_AUTO, PREF_MAIN, PREF_SUB };
@@ -1653,7 +1652,7 @@ static void geo_set(void)
     GEO.vid_x = VG_SPACE_SM;
     GEO.vid_y = VG_SIZE_PAGE_HEADER + VG_SPACE_XS;
     /* The panel as wide as the calendar (ui_calendar.c's width). */
-    GEO.side_w = 7 * UI_PX(CAL_CELL_W) + 6 * 2 + 2 * VG_SPACE_SM + 2;
+    GEO.side_w = ui_cal_width(CAL_CELL_W);
     GEO.side_x = sw - VG_SPACE_SM - GEO.side_w;
     GEO.vid_w = GEO.side_x - VG_SPACE_SM - GEO.vid_x;
     GEO.tl_y = sh - VG_SPACE_SM - GEO.tl_h;
@@ -1662,11 +1661,12 @@ static void geo_set(void)
 }
 
 /* The cameras, in the panel under the calendar: a square per channel by
- * its number, eight to a row up to the recorder's channels, those without
- * a camera greyed; the squares scroll when there are more rows than fit. */
+ * its number (ui_chan_btn, as every channel picker), eight to a row (the
+ * calendar is at least eight squares wide at every size) up to the
+ * recorder's channels, those without a camera greyed; the squares scroll
+ * when there are more rows than fit. */
 static void cams_build(pg_t *g, lv_obj_t *side, lv_group_t *grp, int max_h)
 {
-    int sq = (GEO.side_w - 7 * VG_SPACE_XS) / 8;
     g->cams = lv_obj_create(side);
     ui_plain(g->cams);
     ui_ring_room(g->cams);
@@ -1681,23 +1681,13 @@ static void cams_build(pg_t *g, lv_obj_t *side, lv_group_t *grp, int max_h)
     ui_scrollbar(g->cams);
     int nch = ui_model()->channels < UI_MAX_CHANNELS ? ui_model()->channels : UI_MAX_CHANNELS;
     for (int ch = 0; ch < nch; ++ch) {
-        char num[16];
-        snprintf(num, sizeof num, "%d", ch + 1);
-        lv_obj_t *b = ui_btn(g->cams, NULL, num);
-        lv_obj_set_size(b, sq, CAM_SQ);
-        lv_obj_set_style_min_height(b, 0, 0);
-        lv_obj_set_style_pad_all(b, 0, 0);
+        lv_obj_t *b = ui_chan_btn(g->cams, ch);
         if (!ui_channel(ch)->configured) {
             lv_obj_add_state(b, LV_STATE_DISABLED);
             continue;
         }
         int k = g->n_cams++;
         g->cam_ch[k] = ch;
-        /* lit while chosen, under the pointer too */
-        lv_obj_set_style_bg_color(b, UI_C(ACCENT), LV_STATE_CHECKED);
-        lv_obj_set_style_bg_opa(b, LV_OPA_COVER, LV_STATE_CHECKED);
-        lv_obj_set_style_bg_color(b, UI_C(ACCENT), LV_STATE_CHECKED | LV_STATE_HOVERED);
-        lv_obj_set_style_bg_opa(b, LV_OPA_COVER, LV_STATE_CHECKED | LV_STATE_HOVERED);
         lv_obj_add_event_cb(b, cam_cb, LV_EVENT_CLICKED, (void *)(intptr_t)k);
         g->cam_btn[k] = b;
     }
