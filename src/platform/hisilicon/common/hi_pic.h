@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* hi_pic.h — the pictures VPSS and VO hand out, read for the zero channel
- * and for snapshots (hal_display_grab, hal_display_still on hi3536dv100).
- * Plain C, no SDK header: test_core checks it. */
+ * and for snapshots (hal_display_grab, hal_display_still on hi3536dv100
+ * and hi3520dv200). Plain C, no SDK header: test_core checks it. */
 #ifndef HI_PIC_H
 #define HI_PIC_H
 
