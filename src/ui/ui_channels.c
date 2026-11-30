@@ -62,6 +62,7 @@
 #include "icons.h"
 #include "ui_app.h"
 #include "ui_osk.h"
+#include "ui_settings.h"
 #include "ui_theme.h"
 
 #define POLL_MS     200
@@ -600,7 +601,7 @@ static const col_t k_dev_cols[] = {
 #define OP_COL 68
 static const col_t k_ch_cols[] = {
     { "#", 28 }, { "", 20 }, { "IP address", 150 }, { "", OP_COL }, { "Protocol", 70 }, { "State", 150 },
-    { "Channel name", 0 }, { "Diag", 48 },
+    { "Channel name", 0 }, { "Diag", 48 }, { "Camera", 64 },
 };
 
 /* The channel table's State column: 150 px at 100 %, and at a smaller UI
@@ -630,7 +631,7 @@ static lv_obj_t *header(lv_obj_t *parent, const col_t *cols, size_t n)
     lv_obj_set_style_pad_right(h, VG_SPACE_SM + SCROLLBAR_W, 0);
     for (size_t i = 0; i < n; ++i) {
         lv_obj_t *l = tcell(h, cols[i].t, cols[i].w, UI_C(TEXT2));
-        if (!strcmp(cols[i].t, "Diag") || !strcmp(cols[i].t, "Preview"))
+        if (!strcmp(cols[i].t, "Diag") || !strcmp(cols[i].t, "Preview") || !strcmp(cols[i].t, "Camera"))
             lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
     }
     return h;
@@ -867,6 +868,13 @@ static void diag_open(chans_t *c, int ch);
 
 static void diag_cb(lv_event_t *e) { diag_open(lv_event_get_user_data(e), btn_ch(e)); }
 
+/* The camera's own image, encoding and OSD (ui_camset.c). */
+static void camset_cb(lv_event_t *e)
+{
+    (void)lv_event_get_user_data(e);
+    ui_camset_open(btn_ch(e), UI_CAMSET_IMAGE);
+}
+
 /* A channel row's children. */
 enum { CH_NUM, CH_TICK, CH_IP, CH_OP, CH_PROTO, CH_STATE, CH_NAME, CH_DIAG };
 
@@ -921,6 +929,7 @@ static void chan_key_cb(lv_event_t *e)
     else if (k == LV_KEY_DEL) rm_one(c, ch);
     else if (k == 'a' || k == 'A' || k == '+') plus_on(c, ch);
     else if ((k == 'd' || k == 'D') && !slot_empty(c, ch)) diag_open(c, ch);
+    else if ((k == 's' || k == 'S') && !slot_empty(c, ch) && M()->camset) ui_camset_open(ch, UI_CAMSET_IMAGE);
 }
 
 static void chans_build(chans_t *c)
@@ -970,6 +979,7 @@ static void chans_build(chans_t *c)
         if (empty) {
             tcell(r, "-", 0, UI_C(TEXT2));
             icon_col(r, 48);
+            icon_col(r, 64);
             continue;
         }
         slot_value(c, ch, "name", name, sizeof name);
@@ -980,6 +990,9 @@ static void chans_build(chans_t *c)
         /* A local input has no link to look at. */
         lv_obj_t *b = ibtn(icon_col(r, 48), &ui_icon_row_diag, VG_COLOR_TEXT, diag_cb, c, ch);
         if (!M()->diag_start || !strncmp(url, "capture:", 8)) lv_obj_add_state(b, LV_STATE_DISABLED);
+        /* A local input has no settings of its own to set. */
+        b = ibtn(icon_col(r, 64), &ui_icon_row_camset, VG_COLOR_TEXT, camset_cb, c, ch);
+        if (!M()->camset || !strncmp(url, "capture:", 8)) lv_obj_add_state(b, LV_STATE_DISABLED);
     }
     if (first) ui_gridnav_focus(t, first);
     lv_obj_scroll_to_y(t, sy, LV_ANIM_OFF);

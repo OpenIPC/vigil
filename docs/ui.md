@@ -49,7 +49,9 @@ live view                  tiles over the whole screen, clock in a corner
       +-> CAMERA           Channels: cameras found on the network (Search, Add,
       |    |               Change IP, Mass change, Auto add, Manual add; Show; Preview)
       |    |               and every channel (bandwidth; Op: edit, delete / +; Diag;
-      |    |               Clear, Delete, Title)
+      |    |               Camera; Clear, Delete, Title)
+      |    +-> Camera      settings screen: the camera's own Image, Encoding,
+      |    |               OSD (read from it, written to it)
       |    +-> a camera    Manual add's window, filled in ("Edit CAM3"); More
       |                    settings...: the camera form (URL, name, enabled, ...)
       +-> NETWORK          settings screen: Ethernet, Wi-Fi, LTE, Ports, DDNS,
@@ -1376,7 +1378,8 @@ src/ui/ui_notes.c       notifications (what came unasked) and the bell that coun
 src/ui/ui_live.c        live view, clock, navigation bar, context menu, events as notifications
 src/ui/ui_menu.c        main menu
 src/ui/ui_form.c        settings forms and lists, from the schema
-src/ui/ui_channels.c    Channels: camera search (discovery jobs, Preview) and the channel table (Op, Diag)
+src/ui/ui_channels.c    Channels: camera search (discovery jobs, Preview) and the channel table (Op, Diag, Camera)
+src/ui/ui_camset.c      Channels -> Camera: a camera's own image, encoding and OSD (src/app/ui_cam_bridge.c, camset.h)
 src/ui/ui_system.c      Operation: Information, Channel info
 src/ui/ui_set_fwup.c    Operation > Upgrade, and the upgrade's screen over everything
 src/ui/ui_backup.c      BACKUP: Search and Jobs (the jobs are vigild's: src/app/ui_bak.c, bak_jobs.h)
@@ -1619,7 +1622,7 @@ one there) and delete (the camera off the channel, asked first), or on
 an empty channel **+** in place of delete (the one device checked above
 goes there; otherwise Manual add opens with that channel chosen), protocol, state (as the tiles say it;
 "Disabled" for a camera switched off), the channel's name (the configured
-one, else the camera's), and **Diag**. A click on a row checks it. The
+one, else the camera's), **Diag** and **Camera**. A click on a row checks it. The
 buttons beside the title act on the channels checked: **Clear** deletes
 every channel's camera (asked first), **Delete** the checked channels'
 cameras (asked first), and **Title** (one checked, with a camera) asks
@@ -1650,6 +1653,35 @@ state. Closing it (Close, back, a click outside) stops the probing. A
 local input has no Diag.
 
 ![Diag: a camera's link](../tests/ui/channels_diag.png)
+
+**Camera** (S on the keyboard) opens the camera's own settings, "CAM*n*
+camera settings", a settings screen with **Image** (brightness,
+contrast, saturation, sharpness, hue; day and night: the IR-cut filter
+auto, day or night; mirror and flip, or "Turned 180 degrees" on a camera
+that only turns its picture; WDR and its level), **Encoding** (the main
+and the sub-stream: codec, resolution, frame rate, bitrate mode, bitrate,
+GOP in the camera's unit, profile for the codec chosen, quality) and
+**OSD** (the name the camera draws, whether it and the date and time are
+drawn, in which corner). Each is built from what the camera offers, in
+its own ranges and choices; what it lacks is not shown, and a sub-page it
+offers nothing of says so. The camera is read when the screen opens and
+with **Read again** (the line beside the camera says from which protocol,
+NETIP or ONVIF: `camset.h` asks the channel's own first, and the other
+for a part the first lacks), through the core's worker (`cs_request_*`,
+`ui_camset_t` in `ui_model.h`): nothing is editable while it is out.
+**Save** writes the sub-page shown, after asking ("Write these encoding
+settings to CAM1? The camera's own settings change"), only what differs,
+and reads it back: the toast says it was taken, or what the camera
+refused, or what reads back otherwise, and the line under the camera
+keeps saying it. An encoding change makes the channel connect again, so
+the recording and the tiles take the new stream at once. Saving needs
+the cameras permission. A local input has none.
+
+![Camera settings: Image, from an ONVIF camera](../tests/ui/camset_image.png)
+![Encoding: H.264 or H.265, the profiles of the codec chosen](../tests/ui/camset_encoding.png)
+![OSD: the name and the time](../tests/ui/camset_osd.png)
+![A refusal, said on the page](../tests/ui/camset_refused.png)
+![A NETIP camera's encoding: XM's resolutions, GOP in seconds](../tests/ui/camset_netip.png)
 ![Every channel checked from the header](../tests/ui/channels_check_all.png)
 
 ![A search running: the first two devices](../tests/ui/channels_searching.png)
@@ -1935,6 +1967,7 @@ longer opens the on-screen keyboard: type into it.
 | | Delete | delete the channel's camera (asks first) |
 | | A, + | an empty channel: the device checked above, else Manual add for it |
 | | D | the camera's link (Diag) |
+| | S | the camera's own settings (Camera) |
 
 ![Keyboard shortcuts](../tests/ui/help.png)
 

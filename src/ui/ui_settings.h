@@ -77,6 +77,12 @@ void ui_ai_open(int first);
 int  ui_ai_picture_area(lv_area_t *out);
 int  ui_ai_viewer_open(void);
 
+/* A camera's own settings (ui_camset.c): channel `ch`'s (0-based) image,
+ * encoding and OSD, read from the camera and written to it; `first` the
+ * sub-page. Saving needs the cameras permission. */
+enum { UI_CAMSET_IMAGE, UI_CAMSET_ENCODING, UI_CAMSET_OSD };
+void ui_camset_open(int ch, int first);
+
 /* Display (ui_set_display.c; ui_display_open in ui_app.h: Output first). */
 enum { UI_DISPLAY_OUTPUT, UI_DISPLAY_OSD };
 void ui_display_open_at(int first);
