@@ -313,8 +313,8 @@ static void apply_output(const char *output)
     vg_mode_t m, cur;
     if (config_output_mode(output, &m.w, &m.h, &m.hz) < 0) return;
     if (!m.w && hal_display_preferred(&m) < 0) m = (vg_mode_t){ SCREEN_W, SCREEN_H, 60 };   /* auto */
-    hal_display_mode(&cur);
-    if (!cur.w || (cur.w == m.w && cur.h == m.h && cur.hz == m.hz)) return;
+    hal_display_mode(&cur);                         /* 0x0: none, or down after a failed switch */
+    if (!hal_caps()->display || (cur.w == m.w && cur.h == m.h && cur.hz == m.hz)) return;
     if (hal_display_set_mode(&m) < 0) vg_log("display.output %s: not on this board, or it failed", output);
     else vg_log("display: %s (%ux%u@%u)", output, m.w, m.h, m.hz);
 }

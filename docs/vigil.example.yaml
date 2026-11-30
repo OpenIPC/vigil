@@ -516,7 +516,7 @@ display:
   # drive is ignored. One of: auto, 1280x720@60, 1280x720@50, 1920x1080@60,
   # 1920x1080@50, 1920x1080@30, 1024x768@60, 1280x1024@60, 1440x900@60,
   # 3840x2160@30. Default auto.
-  output: "1280x720@60"
+  output: auto
   # UI size (%): The on-screen menus, panels, buttons and text at this share
   # of their full size: 100, 90, 80 or 70 (another number is taken as the
   # nearest of them). Smaller leaves more of the screen to the video; the live

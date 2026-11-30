@@ -123,7 +123,9 @@ static void axis_map(unsigned in, unsigned scr, uint16_t *map, uint8_t *w, uint1
         if (first[s] > first[s + 1]) first[s] = first[s + 1];
 }
 
-/* The maps for the inner rectangle in force. */
+/* The maps for the inner rectangle in force: 0, or -1 without the memory
+ * for them (some may then be grown, none is filled: they are used only
+ * with an inner rectangle they were made for). */
 static int maps_make(void)
 {
     void *p;
@@ -259,7 +261,15 @@ static int place_apply(void)
         g_ih = g_place.h;
     }
     if (g_fb) fb_fill_key();
-    if (maps_make() < 0) rc = -1;
+    if (maps_make() < 0) {
+        /* no memory for the scaling's maps: the screen unscaled, top
+         * left, which needs none (flush_cb's plain copy) */
+        fprintf(stderr, "hifb: no memory to scale the UI, drawn at %ux%u\n", g_sw, g_sh);
+        g_ix = g_iy = 0;
+        g_iw = g_sw;
+        g_ih = g_sh;
+        rc = -1;
+    }
     redraw_all();
     return rc;
 }

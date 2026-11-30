@@ -194,9 +194,13 @@ int hal_init(unsigned w, unsigned h, const vg_mode_t *out)
     }
     if (mode < 0 && (mode = mode_index(&screen)) < 0) {
         fprintf(stderr, "hi3536dv100: no output mode for a %ux%u screen\n", w, h);
+        hi_display_stop();                          /* vigild exits without hal_shutdown */
         return -1;
     }
-    if (output_up(mode) < 0) return -1;
+    if (output_up(mode) < 0) {
+        hi_display_stop();
+        return -1;
+    }
     fprintf(stderr, "hi3536dv100: display %ux%u@%u on HDMI, screen %ux%u\n", k_modes[mode].m.w,
             k_modes[mode].m.h, k_modes[mode].m.hz, w, h);
     return 0;
@@ -606,17 +610,28 @@ static int switch_to(int mode)
 int hal_display_set_mode(const vg_mode_t *m)
 {
     int mode = mode_index(m);
-    if (mode < 0 || g_mode < 0) return -1;
-    if (mode == g_mode) return 0;
+    if (mode < 0 || !g_sw) return -1;               /* no such mode, or before hal_init */
     pthread_mutex_lock(&g_lock);
-    int old = g_mode, rc = switch_to(mode);
-    if (rc < 0 && switch_to(old) < 0)
-        fprintf(stderr, "hi3536dv100: could not go back to %ux%u@%u either\n", k_modes[old].m.w,
-                k_modes[old].m.h, k_modes[old].m.hz);
+    if (mode == g_mode) {
+        pthread_mutex_unlock(&g_lock);
+        return 0;
+    }
+    int old = g_mode, rc;
+    if (old < 0) {
+        /* down since a switch failed both ways: start it, VO being off */
+        rc = output_up(mode);
+    } else if ((rc = switch_to(mode)) < 0 && switch_to(old) < 0) {
+        fprintf(stderr, "hi3536dv100: could not go back to %ux%u@%u either: no output until a mode starts\n",
+                k_modes[old].m.w, k_modes[old].m.h, k_modes[old].m.hz);
+        hi_display_hdmi_stop();
+        hi_display_vo_stop();
+        g_mode = -1;                                /* the next set_mode starts it, whatever the mode */
+    }
+    int now = g_mode;
     pthread_mutex_unlock(&g_lock);
-    int now = rc < 0 ? old : mode;
-    fprintf(stderr, "hi3536dv100: display %ux%u@%u%s\n", k_modes[now].m.w, k_modes[now].m.h, k_modes[now].m.hz,
-            rc < 0 ? " (the new mode failed)" : "");
+    if (now >= 0)
+        fprintf(stderr, "hi3536dv100: display %ux%u@%u%s\n", k_modes[now].m.w, k_modes[now].m.h,
+                k_modes[now].m.hz, rc < 0 ? " (the new mode failed)" : "");
     return rc;
 }
 
@@ -805,15 +820,13 @@ static int ao_send(void)
     f.pVirAddr[0] = g_audio.l;
     f.pVirAddr[1] = g_audio.r;
     f.u32Len = AO_PT_PER_FRM * 2;                   /* bytes, each channel */
-    for (int tries = 0; tries < 10; ++tries) {
+    int rc = -1;
+    for (int tries = 0; tries < 10 && rc < 0; ++tries)
         /* Full: the output plays on, try again (the call waited already). */
-        if (HI_MPI_AO_SendFrame(HDMI_AO_DEV, 0, &f, AO_SEND_MS) == HI_SUCCESS) {
-            g_audio.fill = 0;
-            return 0;
-        }
-    }
-    fprintf(stderr, "hi3536dv100: AO_SendFrame: no room for a second\n");
-    return -1;
+        if (HI_MPI_AO_SendFrame(HDMI_AO_DEV, 0, &f, AO_SEND_MS) == HI_SUCCESS) rc = 0;
+    if (rc < 0) fprintf(stderr, "hi3536dv100: AO_SendFrame: no room for a second, the frame dropped\n");
+    g_audio.fill = 0;                               /* sent or dropped: the next frame starts empty */
+    return rc;
 }
 
 int hal_audio_write(const int16_t *pcm, unsigned frames)
@@ -835,6 +848,7 @@ void hal_audio_close(void)
         HI_MPI_AO_Disable(HDMI_AO_DEV);
         g_audio.up = 0;
     }
+    g_audio.fill = 0;
     pthread_mutex_unlock(&g_audio.lock);
 }
 
