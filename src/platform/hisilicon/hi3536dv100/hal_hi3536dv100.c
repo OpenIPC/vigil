@@ -1107,6 +1107,20 @@ int hal_audio_in_open(unsigned rate)
         r = HI_MPI_AI_SetPubAttr(AI_DEV, &a);
         if (r == HI_SUCCESS) r = HI_MPI_AI_Enable(AI_DEV);
         if (r == HI_SUCCESS && (r = HI_MPI_AI_EnableChn(AI_DEV, 0)) != HI_SUCCESS) HI_MPI_AI_Disable(AI_DEV);
+        /* AI keeps no frames for a reader until it is told how many:
+         * without a user frame depth every HI_MPI_AI_GetFrame fails ("the
+         * user frame depth is 0, please set it first", /dev/logmpp) and
+         * the input gives no sound. */
+        if (r == HI_SUCCESS) {
+            AI_CHN_PARAM_S cp;
+            memset(&cp, 0, sizeof cp);
+            HI_MPI_AI_GetChnParam(AI_DEV, 0, &cp);
+            cp.u32UsrFrmDepth = AI_FRM_NUM;
+            if ((r = HI_MPI_AI_SetChnParam(AI_DEV, 0, &cp)) != HI_SUCCESS) {
+                HI_MPI_AI_DisableChn(AI_DEV, 0);
+                HI_MPI_AI_Disable(AI_DEV);
+            }
+        }
         if (r != HI_SUCCESS && !g_ai.told) fprintf(stderr, "hi3536dv100: AI device %d at %u Hz: 0x%x\n", AI_DEV, rate, r);
     }
     if (r != HI_SUCCESS) {
