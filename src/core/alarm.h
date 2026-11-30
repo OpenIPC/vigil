@@ -58,6 +58,7 @@ typedef enum {
     ALARM_SRC_IP_CONFLICT,              /* another device answers for this recorder's address */
     ALARM_SRC_LOGIN_LOCKOUT,            /* logins from an address locked out after wrong passwords */
     ALARM_SRC_PLATE,                    /* a camera read a licence plate of alarm_actions.plates (a moment) */
+    ALARM_SRC_RAID,                     /* a RAID array degraded, rebuilding, failed or not running */
     ALARM_SRC_N
 } alarm_src_t;
 

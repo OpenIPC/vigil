@@ -289,6 +289,13 @@ if(Python3_FOUND)
     add_test(NAME fwup_e2e
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/fwup_test.py $<TARGET_FILE:vigild>
                      ${CMAKE_CURRENT_SOURCE_DIR}/fake_sysupgrade.sh)
+    # RAID through the API on a fake system, with a fake mdadm that does to
+    # sysfs what md does: a mirror made and recorded onto, a member failing
+    # (the alarm), replaced and rebuilt, assembled after a restart, deleted.
+    add_test(NAME raid_e2e
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/raid_test.py $<TARGET_FILE:vigild>
+                     ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264)
+    set_tests_properties(raid_e2e PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300 RUN_SERIAL TRUE)
     # Licence plates from a fake RTSP camera's ONVIF metadata track and a fake
     # majestic feed: one event per plate, the store, the search, pictures,
     # the WebSocket, the alarm for a listed plate.

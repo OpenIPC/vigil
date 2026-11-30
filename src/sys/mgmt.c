@@ -26,6 +26,7 @@
 #include "sys_curl.h"
 #include "sys_disk.h"
 #include "sys_nas.h"
+#include "sys_raid.h"
 #include "rec_store.h"
 
 #define JOBS          16
@@ -37,7 +38,15 @@
 typedef enum {
     J_NET, J_WIFI, J_NTP_SYNC, J_NTP_CHECK, J_NTP_DAEMON, J_DDNS, J_SMTP_TEST, J_MAIL, J_ALARM,
     J_FORMAT, J_MOUNT, J_UNMOUNT, J_NAS_TEST, J_NAS_MOUNT, J_SMART, J_IPCHECK, J_NAS_UMOUNT, J_ALIAS,
+    J_RAID_CREATE, J_RAID_REPLACE, J_RAID_REMOVE, J_RAID_DELETE, J_RAID_ASSEMBLE,
 } jkind_t;
+
+/* The jobs that change disks: one at a time for a disk, none during a
+ * firmware upgrade. */
+static int disk_kind(jkind_t k)
+{
+    return k == J_FORMAT || k == J_MOUNT || k == J_UNMOUNT || (k >= J_RAID_CREATE && k <= J_RAID_ASSEMBLE);
+}
 
 /* Two queues, so a format that takes minutes does not hold up an NTP
  * check or an alarm. */
@@ -109,7 +118,9 @@ static const char *kind_name(jkind_t k)
 {
     static const char *const n[] = { "network", "wifi", "ntp-sync", "ntp-check", "ntp-daemon", "ddns",
                                      "smtp-test", "mail", "alarm", "format", "mount", "unmount",
-                                     "nas-test", "nas-mount", "smart", "ip-check", "nas-unmount", "aliases" };
+                                     "nas-test", "nas-mount", "smart", "ip-check", "nas-unmount", "aliases",
+                                     "raid-create", "raid-replace", "raid-remove", "raid-delete",
+                                     "raid-assemble" };
     return n[k];
 }
 
@@ -173,6 +184,7 @@ static void cfg_get(vigil_config_t **c)
 }
 
 static int  smart_job(const char *name, char *msg, size_t cap);
+static int  raid_job(const slot_t *s, char *msg, size_t cap);
 static int  ip_check(const char *ifname, char *msg, size_t cap);
 static const char *disk_of(const char *name);
 
@@ -552,6 +564,12 @@ static int run_job(slot_t *s, char *msg, size_t cap)
         return ip_check(s->a, msg, cap);
     case J_ALIAS:
         return mgmt_alias_job(msg, cap);
+    case J_RAID_CREATE:
+    case J_RAID_REPLACE:
+    case J_RAID_REMOVE:
+    case J_RAID_DELETE:
+    case J_RAID_ASSEMBLE:
+        return raid_job(s, msg, cap);
     case J_NAS_TEST:
         rc = sys_nas_test(&s->nas, err, sizeof err);
         memset(s->nas.password, 0, sizeof s->nas.password);
@@ -610,7 +628,8 @@ static void *worker(void *arg)
 static int mail_worthy(const char *text)
 {
     static const char *const pre[] = { "REC failed", "REC disk full", "REC waiting for disk", "REC not a disk",
-                                       "REC read-only", "REC error", "offline", "down", "no decoder", NULL };
+                                       "REC read-only", "REC error", "offline", "down", "no decoder", "RAID",
+                                       NULL };
     for (int i = 0; pre[i]; ++i)
         if (!strncmp(text, pre[i], strlen(pre[i]))) return 1;
     return 0;
@@ -641,6 +660,8 @@ static struct {
     int    net_down, conflict, smart_fail;
     time_t net_at, ip_at, smart_at, smart_read_at;
 } g_watch;
+
+static void raid_watch(time_t now);
 
 /* Another device answers for this recorder's address (ARP duplicate
  * address detection, busybox arping -D: 1 when something replied). */
@@ -696,12 +717,14 @@ static void alarm_watch(time_t now, time_t started)
         snprintf(j.a, sizeof j.a, "%s", WATCH_IF);
         submit(&j);
     }
+    raid_watch(now);
     if (now - started >= SMART_FIRST && (!g_watch.smart_read_at || now - g_watch.smart_read_at >= SMART_EVERY)) {
         g_watch.smart_read_at = now;
         sys_disk_t d[16];
         int n = sys_disk_list(d, 16, NULL);
         for (int i = 0; i < n; ++i)
-            if (!d[i].is_part && !d[i].removable && strncmp(d[i].name, "mmcblk", 6) && strncmp(d[i].name, "mtd", 3)) {
+            if (!d[i].is_part && !d[i].removable && !d[i].raid && strncmp(d[i].name, "mmcblk", 6) &&
+                strncmp(d[i].name, "mtd", 3)) {
                 slot_t j = { .kind = J_SMART, .internal = 1 };
                 snprintf(j.a, sizeof j.a, "%.31s", d[i].name);
                 submit(&j);
@@ -1240,7 +1263,7 @@ static int disk_job(jkind_t kind, const char *name, const char *fs, char *err, s
     int busy = 0;
     for (int i = 0; i < JOBS; ++i)
         busy |= g_jobs[i].pub.id && g_jobs[i].pub.state < JOB_DONE && !strcmp(g_jobs[i].pub.target, name) &&
-                (g_jobs[i].kind == J_FORMAT || g_jobs[i].kind == J_MOUNT || g_jobs[i].kind == J_UNMOUNT);
+                disk_kind(g_jobs[i].kind);
     pthread_mutex_unlock(&g_lock);
     if (busy) {
         snprintf(err, cap, "%s is busy with another change", name);
@@ -1281,8 +1304,7 @@ int mgmt_disk_busy(char *what, size_t cap)
     int busy = 0;
     pthread_mutex_lock(&g_lock);
     for (int i = 0; i < JOBS && !busy; ++i)
-        if (g_jobs[i].pub.id && g_jobs[i].pub.state < JOB_DONE &&
-            (g_jobs[i].kind == J_FORMAT || g_jobs[i].kind == J_MOUNT || g_jobs[i].kind == J_UNMOUNT)) {
+        if (g_jobs[i].pub.id && g_jobs[i].pub.state < JOB_DONE && disk_kind(g_jobs[i].kind)) {
             busy = 1;
             if (what) snprintf(what, cap, "%s of %s", g_jobs[i].pub.kind, g_jobs[i].pub.target);
         }
@@ -1330,6 +1352,475 @@ int mgmt_disk_unmount(const char *name, char *err, size_t cap)
         return MGMT_EINVAL;
     }
     return disk_job(J_UNMOUNT, name, NULL, err, cap);
+}
+
+/* ---- RAID (sys_raid.h) ------------------------------------------------------------------
+ * An array is made, repaired and deleted by jobs on the slow queue, like a
+ * format; the timer watches the arrays (raid_watch): their state changes
+ * as events, a degraded or failed one as the raid_degraded alarm, and the
+ * arrays whose members are there but which are not running assembled and
+ * mounted. */
+
+#define RAID_EVERY      5           /* s between looks at the arrays */
+#define RAID_LOOSE      30          /* s between looks for members to assemble */
+#define RAID_RETRY      300         /* s before the same members are tried again */
+
+/* Recording and the logs off `name`'s mounts, and those unmounted. 0, or
+ * -1 with err. */
+static int disk_off(const char *name, char *err, size_t cap)
+{
+    char mnts[8][128];
+    if (!sys_disk_mounts(name, mnts, 8)) return 0;
+    int held = hold_for(name);
+    int rc = sys_disk_unmount(name, err, cap);
+    if (held) {
+        channels_rec_release();
+        logs_release();
+    }
+    return rc;
+}
+
+static int raid_job(const slot_t *s, char *msg, size_t cap)
+{
+    char err[256] = "";
+    int rc = -1;
+    switch (s->kind) {
+    case J_RAID_CREATE: {
+        /* b: the disks, "sdb,sdc"; a: the level; c: the filesystem. */
+        char list[sizeof s->b], md[16] = "";
+        const char *disks[SYS_RAID_MEMBERS];
+        int n = 0;
+        snprintf(list, sizeof list, "%s", s->b);
+        for (char *save = NULL, *t = strtok_r(list, ",", &save); t && n < SYS_RAID_MEMBERS; t = strtok_r(NULL, ",", &save))
+            disks[n++] = t;
+        for (int i = 0; i < n; ++i)
+            if (disk_off(disks[i], err, sizeof err) < 0) {
+                snprintf(msg, cap, "%s", err);
+                return -1;
+            }
+        rc = sys_raid_create(s->a, disks, n, md, sizeof md, err, sizeof err);
+        vg_log("mgmt: RAID: %s", err);
+        if (rc < 0) {
+            snprintf(msg, cap, "%s", err);
+            events_push(0, "RAID: %s of %s not made", s->a, s->b);
+            return -1;
+        }
+        events_push(0, "RAID %s: made (%s of %s)", md, s->a, s->b);
+        char fmsg[256];
+        rc = sys_disk_format(md, s->c, fmsg, sizeof fmsg);
+        vg_log("mgmt: format %s as %s: %s", md, s->c, fmsg);
+        snprintf(msg, cap, "%.120s; %.120s", err, fmsg);
+        return rc;
+    }
+    case J_RAID_REPLACE: {
+        /* a: the array; b: the disk to add; c: the member it replaces ("": a missing or failed one). */
+        if (disk_off(s->b, err, sizeof err) < 0) {
+            snprintf(msg, cap, "%s", err);
+            return -1;
+        }
+        if (s->c[0]) {
+            sys_raid_t a;
+            int gone = 1;
+            if (sys_raid_get(s->a, &a) == 0)
+                for (int i = 0; i < a.n_members; ++i)
+                    if (!strcmp(a.m[i].name, s->c)) gone = 0;
+            if (!gone && sys_raid_remove(s->a, s->c, err, sizeof err) < 0) {
+                snprintf(msg, cap, "%s", err);
+                return -1;
+            }
+        }
+        rc = sys_raid_add(s->a, s->b, err, sizeof err);
+        snprintf(msg, cap, "%s", err);
+        vg_log("mgmt: RAID: %s", err);
+        if (rc == 0) events_push(0, "RAID %s: %s added", s->a, s->b);
+        return rc;
+    }
+    case J_RAID_REMOVE:
+        rc = sys_raid_remove(s->a, s->b, err, sizeof err);
+        snprintf(msg, cap, "%s", err);
+        vg_log("mgmt: RAID: %s", err);
+        if (rc == 0) events_push(0, "RAID %s: %s taken out", s->a, s->b[0] ? s->b : "failed members");
+        return rc;
+    case J_RAID_DELETE:
+        if (disk_off(s->a, err, sizeof err) < 0) {
+            snprintf(msg, cap, "%s", err);
+            return -1;
+        }
+        rc = sys_raid_delete(s->a, err, sizeof err);
+        snprintf(msg, cap, "%s", err);
+        vg_log("mgmt: RAID: %s", err);
+        if (rc == 0) events_push(0, "RAID %s: deleted", s->a);
+        return rc;
+    case J_RAID_ASSEMBLE:
+        rc = sys_raid_assemble(err, sizeof err);
+        snprintf(msg, cap, "%s", err);
+        vg_log("mgmt: RAID: assembly: %s", err);
+        return rc;
+    default:
+        break;
+    }
+    snprintf(msg, cap, "unknown job");
+    return -1;
+}
+
+/* A RAID job, unless one already runs (one at a time: each reads the
+ * disks and arrays as they are when it starts). */
+static int raid_submit(slot_t *j, const char *what, const char *detail, char *err, size_t cap)
+{
+    pthread_mutex_lock(&g_lock);
+    int busy = 0;
+    for (int i = 0; i < JOBS; ++i)
+        busy |= g_jobs[i].pub.id && g_jobs[i].pub.state < JOB_DONE && g_jobs[i].kind >= J_RAID_CREATE &&
+                g_jobs[i].kind <= J_RAID_ASSEMBLE && !g_jobs[i].internal;
+    pthread_mutex_unlock(&g_lock);
+    if (busy) {
+        snprintf(err, cap, "another RAID change is under way");
+        return MGMT_EBUSY;
+    }
+    int id = submit(j);
+    if (id < 0) {
+        snprintf(err, cap, "too many changes under way");
+        return MGMT_EBUSY;
+    }
+    oplog_push(NULL, NULL, what, detail);
+    return id;
+}
+
+/* A disk the scan holds, or a backup writes to: not one to take. */
+static int disk_free_of_work(const char *name, char *err, size_t cap)
+{
+    if (scan_active(disk_of(name)) >= 0) {
+        snprintf(err, cap, "a surface scan of %s is under way: stop it first", disk_of(name));
+        return -1;
+    }
+    char mnts[8][128];
+    int nm = sys_disk_mounts(name, mnts, 8);
+    for (int i = 0; i < nm; ++i) {
+        char p[256];
+        if (bak_busy(sys_path(p, sizeof p, mnts[i]))) {
+            snprintf(err, cap, "a backup is writing to %.100s: wait for it or cancel it", mnts[i]);
+            return -1;
+        }
+    }
+    return 0;
+}
+
+int mgmt_raid_list(sys_raid_t *out, int max) { return sys_raid_list(out, max); }
+
+int mgmt_raid_create(const char *level, const char *const *disks, int n, const char *fs, const char *confirm,
+                     char *err, size_t cap)
+{
+    err[0] = 0;
+    if (!sys_managed()) return MGMT_EUNMANAGED;
+    if (sys_raid_supported(err, cap) < 0) return MGMT_EINVAL;
+    int min = sys_raid_min_disks(level);
+    char lv[8][8];
+    int nl = sys_raid_levels(lv, 8), known = 0;
+    for (int i = 0; i < nl; ++i) known |= !strcmp(lv[i], level ? level : "");
+    if (!min || !known) {
+        snprintf(err, cap, "%.16s: not a level this system makes", level ? level : "");
+        return MGMT_EINVAL;
+    }
+    if (n < min || n > SYS_RAID_MEMBERS) {
+        snprintf(err, cap, "%s takes %d to %d disks", level, min, SYS_RAID_MEMBERS);
+        return MGMT_EINVAL;
+    }
+    if (!strcmp(level, "raid10") && n % 2) {
+        snprintf(err, cap, "raid10 takes an even number of disks (mirrored pairs)");
+        return MGMT_EINVAL;
+    }
+    char fss[4][8];
+    int nf = sys_disk_formats(fss, 4), fs_ok = 0;
+    if (!fs || !*fs) fs = nf ? fss[0] : "";
+    for (int i = 0; i < nf; ++i) fs_ok |= !strcmp(fss[i], fs);
+    if (!fs_ok) {
+        snprintf(err, cap, "this firmware cannot make %.16s", fs);
+        return MGMT_EINVAL;
+    }
+    slot_t j = { .kind = J_RAID_CREATE };
+    size_t l = 0;
+    for (int i = 0; i < n; ++i) {
+        for (int k = 0; k < i; ++k)
+            if (!strcmp(disks[i], disks[k])) {
+                snprintf(err, cap, "%.31s is named twice", disks[i]);
+                return MGMT_EINVAL;
+            }
+        if (sys_raid_can_use(disks[i], err, cap) < 0 || disk_free_of_work(disks[i], err, cap) < 0)
+            return MGMT_EINVAL;
+        l += (size_t)snprintf(j.b + l, sizeof j.b - l, "%s%.31s", i ? "," : "", disks[i]);
+        if (l >= sizeof j.b) {
+            snprintf(err, cap, "too many disks");
+            return MGMT_EINVAL;
+        }
+    }
+    /* What will be erased, named again by whoever asked. */
+    if (!confirm || strcmp(confirm, j.b)) {
+        snprintf(err, cap, "confirm with the disks' names (%.60s): everything on them is erased", j.b);
+        return MGMT_EINVAL;
+    }
+    snprintf(j.a, sizeof j.a, "%s", level);
+    snprintf(j.c, sizeof j.c, "%s", fs);
+    snprintf(j.pub.target, sizeof j.pub.target, "%.31s", j.b);
+    char d[160];
+    snprintf(d, sizeof d, "%s of %s, %s", level, j.b, fs);
+    return raid_submit(&j, "raid_create", d, err, cap);
+}
+
+int mgmt_raid_replace(const char *md, const char *member, const char *disk, char *err, size_t cap)
+{
+    err[0] = 0;
+    if (!sys_managed()) return MGMT_EUNMANAGED;
+    sys_raid_t a;
+    if (sys_raid_get(md, &a) < 0) {
+        snprintf(err, cap, "there is no array %.15s", md ? md : "");
+        return MGMT_EINVAL;
+    }
+    if (!strcmp(a.level, "raid0") || !strcmp(a.level, "linear")) {
+        snprintf(err, cap, "%s (%s) keeps no copy: nothing can be rebuilt onto a disk", md, a.level);
+        return MGMT_EINVAL;
+    }
+    if (a.state == RAID_FAILED || a.state == RAID_INACTIVE) {
+        snprintf(err, cap, "%s is %s: nothing to rebuild from", md, sys_raid_state_name(a.state));
+        return MGMT_EINVAL;
+    }
+    if (member && *member) {
+        const sys_raid_member_t *m = NULL;
+        for (int i = 0; i < a.n_members; ++i)
+            if (!strcmp(a.m[i].name, member)) m = &a.m[i];
+        if (!m) {
+            snprintf(err, cap, "%.31s is not in %s", member, md);
+            return MGMT_EINVAL;
+        }
+        if (m->state == RAID_M_OK && !sys_raid_survives_without(&a, member)) {
+            snprintf(err, cap, "%s cannot do without %.31s while it is rebuilt: replace a failed one first", md,
+                     member);
+            return MGMT_EINVAL;
+        }
+    }
+    if (sys_raid_can_use(disk, err, cap) < 0 || disk_free_of_work(disk, err, cap) < 0) return MGMT_EINVAL;
+    slot_t j = { .kind = J_RAID_REPLACE };
+    snprintf(j.a, sizeof j.a, "%s", md);
+    snprintf(j.b, sizeof j.b, "%s", disk);
+    snprintf(j.c, sizeof j.c, "%s", member ? member : "");
+    snprintf(j.pub.target, sizeof j.pub.target, "%s", md);
+    char d[96];
+    snprintf(d, sizeof d, "%s: %.31s%s%.31s", md, disk, j.c[0] ? " for " : "", j.c);
+    return raid_submit(&j, "raid_replace", d, err, cap);
+}
+
+int mgmt_raid_remove(const char *md, const char *member, char *err, size_t cap)
+{
+    err[0] = 0;
+    if (!sys_managed()) return MGMT_EUNMANAGED;
+    sys_raid_t a;
+    if (sys_raid_get(md, &a) < 0) {
+        snprintf(err, cap, "there is no array %.15s", md ? md : "");
+        return MGMT_EINVAL;
+    }
+    const sys_raid_member_t *m = NULL;
+    for (int i = 0; member && *member && i < a.n_members; ++i)
+        if (!strcmp(a.m[i].name, member)) m = &a.m[i];
+    if (member && *member && !m) {
+        snprintf(err, cap, "%.31s is not in %s", member, md);
+        return MGMT_EINVAL;
+    }
+    if (m && m->state != RAID_M_FAILED && m->state != RAID_M_SPARE && !sys_raid_survives_without(&a, member)) {
+        snprintf(err, cap, "%s cannot do without %.31s: its data would be lost", md, member);
+        return MGMT_EINVAL;
+    }
+    slot_t j = { .kind = J_RAID_REMOVE };
+    snprintf(j.a, sizeof j.a, "%s", md);
+    snprintf(j.b, sizeof j.b, "%s", member ? member : "");
+    snprintf(j.pub.target, sizeof j.pub.target, "%s", md);
+    char d[64];
+    snprintf(d, sizeof d, "%s: %.31s", md, member && *member ? member : "failed members");
+    return raid_submit(&j, "raid_remove", d, err, cap);
+}
+
+int mgmt_raid_delete(const char *md, const char *confirm, char *err, size_t cap)
+{
+    err[0] = 0;
+    if (!sys_managed()) return MGMT_EUNMANAGED;
+    sys_raid_t a;
+    if (sys_raid_get(md, &a) < 0) {
+        snprintf(err, cap, "there is no array %.15s", md ? md : "");
+        return MGMT_EINVAL;
+    }
+    if (!confirm || strcmp(confirm, md)) {
+        snprintf(err, cap, "type the array's name (%s) to confirm: everything on it is lost", md);
+        return MGMT_EINVAL;
+    }
+    if (disk_free_of_work(md, err, cap) < 0) return MGMT_EINVAL;
+    slot_t j = { .kind = J_RAID_DELETE };
+    snprintf(j.a, sizeof j.a, "%s", md);
+    snprintf(j.pub.target, sizeof j.pub.target, "%s", md);
+    return raid_submit(&j, "raid_delete", md, err, cap);
+}
+
+int mgmt_raid_assemble(char *err, size_t cap)
+{
+    err[0] = 0;
+    if (!sys_managed()) return MGMT_EUNMANAGED;
+    if (sys_raid_supported(err, cap) < 0) return MGMT_EINVAL;
+    slot_t j = { .kind = J_RAID_ASSEMBLE };
+    return raid_submit(&j, "raid_assemble", "", err, cap);
+}
+
+/* What the timer knew of each array at its last look. */
+static struct {
+    int  known;                     /* looked once: arrays seen then are not "new" */
+    int  n;
+    struct {
+        char name[16];
+        raid_state_t state;
+        int  bad;                   /* its alarm on */
+        char failed[96];            /* its failed and missing members, as said */
+    } a[SYS_RAID_MAX];
+    int    alarm;
+    time_t at, loose_at, tried_at;
+    char   tried[256];              /* the loose members the last assembly was for */
+} g_raid;
+
+/* Is the array in trouble: data at risk (degraded, rebuilding, a member
+ * failed) or lost (failed), or not running? */
+static int raid_bad(const sys_raid_t *a)
+{
+    return a->state == RAID_FAILED || a->state == RAID_INACTIVE || a->state == RAID_DEGRADED ||
+           a->state == RAID_REBUILDING || (a->degraded > 0 && strcmp(a->level, "raid0"));
+}
+
+static void raid_failed_text(const sys_raid_t *a, char *out, size_t cap)
+{
+    /* The failed members by name; slots empty beyond those (a disk
+     * unplugged and taken out) by number. */
+    int failed = 0, missing = 0;
+    out[0] = 0;
+    for (int i = 0; i < a->n_members; ++i) {
+        const sys_raid_member_t *m = &a->m[i];
+        if (m->state == RAID_M_MISSING) ++missing;
+        if (m->state != RAID_M_FAILED) continue;
+        size_t l = strlen(out);
+        snprintf(out + l, cap - l, "%s%s failed", l ? ", " : "", m->name);
+        ++failed;
+    }
+    if (missing > failed) {
+        size_t l = strlen(out);
+        snprintf(out + l, cap - l, "%s%d missing", l ? ", " : "", missing - failed);
+    }
+}
+
+static void raid_watch(time_t now)
+{
+    if (!sys_managed() || now - g_raid.at < RAID_EVERY) return;
+    g_raid.at = now;
+    sys_raid_t *a = calloc(SYS_RAID_MAX, sizeof *a);
+    if (!a) return;
+    int n = sys_raid_list(a, SYS_RAID_MAX), any_bad = 0;
+    char detail[160] = "";
+    for (int i = 0; i < n; ++i) {
+        int k = -1;
+        for (int j = 0; j < g_raid.n && k < 0; ++j)
+            if (!strcmp(g_raid.a[j].name, a[i].name)) k = j;
+        int bad = raid_bad(&a[i]);
+        char failed[96];
+        raid_failed_text(&a[i], failed, sizeof failed);
+        const char *st = sys_raid_state_name(a[i].state);
+        if (bad) {
+            any_bad = 1;
+            size_t l = strlen(detail);
+            snprintf(detail + l, sizeof detail - l, "%s%s %s", l ? ", " : "", a[i].name, st);
+        }
+        if (k < 0) {
+            /* New: at vigild's start, assembled, or made here. One that
+             * runs and holds a filesystem is mounted as automount.sh
+             * mounts a disk plugged in (it has no rule for md devices). */
+            if (g_raid.known)
+                events_push(0, "RAID %s: %s (%s)", a[i].name,
+                            a[i].state == RAID_INACTIVE ? "found, not running" : "running", st);
+            if (a[i].state != RAID_INACTIVE && a[i].state != RAID_FAILED) {
+                sys_disk_t *all = calloc(SYS_DISK_MAX, sizeof *all);
+                int nd = all ? sys_disk_list(all, SYS_DISK_MAX, NULL) : 0;
+                for (int x = 0; x < nd; ++x)
+                    if (!strcmp(all[x].name, a[i].name) && all[x].fs[0] && !all[x].mnt[0] &&
+                        strcmp(all[x].fs, "mdraid")) {
+                        slot_t j = { .kind = J_MOUNT, .internal = 1 };
+                        snprintf(j.a, sizeof j.a, "%s", a[i].name);
+                        snprintf(j.pub.target, sizeof j.pub.target, "%s", a[i].name);
+                        submit(&j);
+                    }
+                free(all);
+            }
+            if (g_raid.n < SYS_RAID_MAX) {
+                k = g_raid.n++;
+                snprintf(g_raid.a[k].name, sizeof g_raid.a[k].name, "%s", a[i].name);
+                g_raid.a[k].state = a[i].state;
+                g_raid.a[k].bad = 0;
+                g_raid.a[k].failed[0] = 0;
+            }
+        }
+        if (k < 0) continue;
+        if (g_raid.known && g_raid.a[k].state != a[i].state) {
+            if (a[i].state == RAID_REBUILDING) events_push(0, "RAID %s: rebuilding", a[i].name);
+            else events_push(0, "RAID %s: %s%s%s%s", a[i].name, st, failed[0] ? " (" : "", failed, failed[0] ? ")" : "");
+            if (a[i].state == RAID_FAILED) vg_log("mgmt: RAID %s failed: %s", a[i].name, failed);
+        }
+        /* A member failing (or vanishing) is an alarm log entry of its own. */
+        if (strcmp(failed, g_raid.a[k].failed) && failed[0])
+            alarmlog_pushf(0, a[i].state == RAID_FAILED ? ALARM_RAID_FAILED : ALARM_RAID_DEGRADED, 1, "%s: %s",
+                           a[i].name, failed);
+        if (bad != g_raid.a[k].bad && !bad)
+            alarmlog_pushf(0, ALARM_RAID_DEGRADED, 0, "%s: %s", a[i].name, st);
+        g_raid.a[k].bad = bad;
+        g_raid.a[k].state = a[i].state;
+        snprintf(g_raid.a[k].failed, sizeof g_raid.a[k].failed, "%s", failed);
+    }
+    /* Arrays gone (deleted, stopped) are forgotten. */
+    for (int j = 0; j < g_raid.n;) {
+        int there = 0;
+        for (int i = 0; i < n; ++i) there |= !strcmp(a[i].name, g_raid.a[j].name);
+        if (there) {
+            ++j;
+            continue;
+        }
+        if (g_raid.a[j].bad) alarmlog_pushf(0, ALARM_RAID_DEGRADED, 0, "%s: gone", g_raid.a[j].name);
+        g_raid.a[j] = g_raid.a[--g_raid.n];
+    }
+    g_raid.known = 1;
+    if (any_bad != g_raid.alarm) {
+        g_raid.alarm = any_bad;
+        alarm_report(ALARM_SRC_RAID, -1, ALARM_ORIG_SYSTEM, any_bad ? ALARM_START : ALARM_STOP, detail);
+    }
+    free(a);
+
+    /* Members of an array that is not running: assembled (the arrays come
+     * up here, at vigild's start and when their disks are plugged in, not
+     * in an init script that would run before the SATA module is loaded). */
+    if (now - g_raid.loose_at >= RAID_LOOSE) {
+        g_raid.loose_at = now;
+        char loose[8][32], list[256] = "";
+        int nl = sys_raid_loose(loose, 8);
+        for (int i = 0; i < nl; ++i) {
+            size_t l = strlen(list);
+            snprintf(list + l, sizeof list - l, "%s%s", i ? "," : "", loose[i]);
+        }
+        char why[160];
+        if (nl && (strcmp(list, g_raid.tried) || now - g_raid.tried_at >= RAID_RETRY) &&
+            sys_raid_supported(why, sizeof why) == 0) {
+            snprintf(g_raid.tried, sizeof g_raid.tried, "%s", list);
+            g_raid.tried_at = now;
+            slot_t j = { .kind = J_RAID_ASSEMBLE, .internal = 1 };
+            snprintf(j.pub.target, sizeof j.pub.target, "%.31s", list);
+            submit(&j);
+        }
+    }
+}
+
+/* For the tests: the next tick looks at the arrays again now. */
+void mgmt_raid_watch_now(void)
+{
+    pthread_mutex_lock(&g_lock);
+    g_raid.at = g_raid.loose_at = 0;
+    pthread_mutex_unlock(&g_lock);
 }
 
 int mgmt_nas_test(const config_nas_t *n, const char *stored)
