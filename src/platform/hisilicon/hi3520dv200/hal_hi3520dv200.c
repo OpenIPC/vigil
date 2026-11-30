@@ -876,6 +876,7 @@ static struct {
     unsigned fill;
 } g_audio = { PTHREAD_MUTEX_INITIALIZER, 80, 0, 0, 0, { 0 }, { 0 }, 0 };
 
+/* Under g_audio.lock. */
 static int ao_silent(void) { return g_audio.mute || !g_audio.volume; }
 static int ao_db(void) { return ao_silent() ? AO_DB_MIN : ((int)g_audio.volume - 100) / 2; }
 
@@ -937,7 +938,12 @@ int hal_audio_open(unsigned rate, unsigned channels)
  * the audio thread, which also closes: no lock needed for the buffers. */
 static int ao_send(void)
 {
-    if (ao_silent()) {
+    /* the setting as hal_audio_set_volume left it (any thread), read once
+     * a frame; not held through the sends */
+    pthread_mutex_lock(&g_audio.lock);
+    int silent = ao_silent();
+    pthread_mutex_unlock(&g_audio.lock);
+    if (silent) {
         memset(g_audio.l, 0, sizeof g_audio.l);
         memset(g_audio.r, 0, sizeof g_audio.r);
     }
