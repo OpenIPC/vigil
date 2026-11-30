@@ -223,6 +223,33 @@ cannot give one) is the same borrowed picture copied whole, at the size
 VPSS scales it to for its tile; a channel without a tile on screen has
 none.
 
+### Talk
+
+Talking to a camera from the recorder (`src/app/talk_local.c`) needs the
+board's own audio input (`hal_audio_in_*`). The Hi3536DV100 has one AI
+device (`AI_DEV_MAX_NUM` 1), an I2S port with nothing on the chip behind
+it: the chip's codec (`hi_acodec`, `acodec.h`) is a DAC only, AO device
+0's line out. A microphone or line input therefore needs a codec on the
+board, and the one the SDK has a driver for on this chip is TI's
+TLV320AIC31 on I2C 0 at 0x30 (`extdrv/tlv320aic31`, openhisilicon's
+`open_tlv_320aic31.ko`). That module refuses to load when the chip does
+not answer, so its device, `/dev/tlv320aic31`, is what vigild looks for
+at start: with it `hal_caps()->audio_in` is 1 and the UI offers talk,
+without it 0. Opening the input resets the codec, makes it the I2S
+slave of AI at the asked rate (16 kHz, else 8 kHz; the driver's
+`SET_CTRL_MODE`, `SET_TRANSFER_MODE`, `SET_ADC_SAMPLE`/`SET_DAC_SAMPLE`,
+as the SDK's audio sample does) and starts AI device 0 as I2S master,
+16-bit, two mono slots, 20 ms frames; channel 0, the left, is read. The
+driver's reset routes IN1L and IN2L to the left ADC at 0 dB.
+
+The OpenIPC image does not carry `open_tlv_320aic31.ko` and
+`load_hisilicon` does not load it, so on that image vigild reports no
+audio input. A board with the codec needs the module built
+(openhisilicon has it) and loaded after the audio modules. Which NVR
+boards carry the codec and wire it to a connector is not known here;
+written from the SDK's headers and the driver's source, not run on a
+board.
+
 ### Verified
 
 On a revision-2 Hi3536DV100 NVR running the OpenIPC lite image, with four

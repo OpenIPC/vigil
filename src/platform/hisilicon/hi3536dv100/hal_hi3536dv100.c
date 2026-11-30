@@ -38,7 +38,8 @@
  * unity) on the video layer and on the UI's graphics layer, the matrix
  * each reports kept. HDMI sound: AO device HDMI_AO_DEV at 48 kHz stereo,
  * which the HDMI transmitter takes over I2S; HI_MPI_AO_SetVolume is the
- * volume.
+ * volume. Talk from the recorder: AI device 0 through a TLV320AIC31 codec,
+ * on boards that have one.
  *
  * The zero channel and snapshots read each tile's picture from its VO
  * channel (HI_MPI_VO_GetChnFrame: the picture VPSS scaled for it), only
@@ -49,11 +50,15 @@
  * 0x12060024 and silently refuses frames when the value is above 1.
  */
 #define _POSIX_C_SOURCE 200809L
+#include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
+#include <sys/ioctl.h>
 
 #include "hi_type.h"
 #include "hi_common.h"
@@ -64,6 +69,7 @@
 #include "hi_comm_vo.h"
 #include "hi_comm_aio.h"
 #include "hi_comm_hdmi.h"
+#include "mpi_ai.h"
 #include "mpi_ao.h"
 #include "mpi_sys.h"
 #include "mpi_vb.h"
@@ -87,14 +93,18 @@
 #define PIC_BLKS_EXTRA     2
 #define SEND_TIMEOUT_MS    20
 
-static const hal_caps_t g_caps = {
+/* Not const: audio_in is set by hal_init, when the board has the codec
+ * (ai_codec_present). */
+static hal_caps_t g_caps = {
     .name = "hi3536dv100", .display = 1, .decoder = 1,
     .dec_max_w = 3072, .dec_max_h = 3072,           /* VDH_H26xD_MAX_* */
     .max_channels = MAX_CH,
     .zoom = 1,                                      /* the VPSS crop and the VO rectangle */
     .margins = 1, .picture = 1,                     /* the output's inner rectangle, VO's CSC */
     .audio_out = 1,                                 /* AO HDMI_AO_DEV into the HDMI transmitter */
+    .audio_in = 0,                                  /* AI device 0 through a TLV320AIC31, where there is one */
 };
+static int ai_codec_present(void);
 
 static struct {
     int        vo_up, vpss_up;
@@ -183,6 +193,7 @@ int hal_init(unsigned w, unsigned h, const vg_mode_t *out)
         .astCommPool   = { { .u32BlkSize = 640 * 320 * 3 / 2, .u32BlkCnt = 24, .acMmzName = "" } },
     };
     if (hi_display_sys_start(&vb) < 0) return -1;
+    g_caps.audio_in = ai_codec_present();
     g_sw = w;
     g_sh = h;
     vg_mode_t screen = { w, h, 60 }, want = out ? *out : screen;
@@ -1019,8 +1030,165 @@ void hal_audio_close(void)
     pthread_mutex_unlock(&g_audio.lock);
 }
 
-int  hal_audio_in_open(unsigned rate) { (void)rate; return -1; }
-int  hal_audio_in_read(int16_t *pcm, unsigned frames, int timeout_ms) { (void)pcm; (void)frames; (void)timeout_ms; return -1; }
-void hal_audio_in_close(void) {}
+/*
+ * The board's audio input, for talking to a camera from the recorder.
+ * The Hi3536DV100 has one AI device (AI_DEV_MAX_NUM 1), an I2S port with
+ * no converter behind it on the chip: its own codec (hi_acodec, acodec.h)
+ * is a DAC only, for AO device 0's line out. A microphone or line input
+ * needs a codec on the board, and the one the SDK has a driver for on this
+ * chip is TI's TLV320AIC31 on I2C 0 (extdrv/tlv320aic31, openhisilicon's
+ * open_tlv_320aic31.ko). That module refuses to load where the chip does
+ * not answer, so its device, /dev/tlv320aic31, is the sign the board has
+ * an input: hal_caps()->audio_in is set from it. The codec is told the rate
+ * and taken as the I2S slave of AI, which drives the clocks
+ * (AIO_MODE_I2S_MASTER, as the SDK's sample pairs them); its driver's
+ * reset already routes IN1L and IN2L to the left ADC at 0 dB, which is the
+ * channel read here (mono, AI channel 0). 20 ms frames.
+ */
+#define AI_DEV          0
+#define AI_FRM_NUM      8
+#define TLV_DEV         "/dev/tlv320aic31"
+
+static int ai_codec_present(void) { return access(TLV_DEV, R_OK | W_OK) == 0; }
+
+/* The driver's Audio_Ctrl (tlv320aic31.h) and the commands used here: its
+ * ioctl takes the bare numbers. */
+typedef struct {
+    unsigned int chip_num : 3;
+    unsigned int audio_in_out : 2;
+    unsigned int if_mute_route : 1;
+    unsigned int if_powerup : 1;
+    unsigned int input_level : 7;
+    unsigned int sample : 4;
+    unsigned int if_44100hz_series : 1;
+    unsigned int data_length : 2;
+    unsigned int ctrl_mode : 1;
+    unsigned int dac_path : 2;
+    unsigned int trans_mode : 2;
+    unsigned int reserved : 6;
+    unsigned int data_offset : 8;
+    unsigned int sampleRate;
+} tlv_ctrl_t;
+#define TLV_SET_ADC_SAMPLE    0x21
+#define TLV_SET_DAC_SAMPLE    0x22
+#define TLV_SET_CTRL_MODE     0x24
+#define TLV_SOFT_RESET        0x33
+#define TLV_SET_TRANSFER_MODE 0x34
+
+/* The codec at `rate`, I2S slave: 0, or -1 (logged). */
+static int tlv_setup(unsigned rate)
+{
+    /* the ADC's divider of its 48 kHz reference (AC31_SET_*K_SAMPLERATE) */
+    unsigned div = rate == 8000 ? 0xa : rate == 16000 ? 0x4 : rate == 48000 ? 0x0 : 0xf;
+    if (div == 0xf) return -1;
+    int fd = open(TLV_DEV, O_RDWR);
+    if (fd < 0) {
+        fprintf(stderr, "hi3536dv100: audio input: %s: %s\n", TLV_DEV, strerror(errno));
+        return -1;
+    }
+    tlv_ctrl_t c;
+    memset(&c, 0, sizeof c);
+    const char *step = "reset";
+    int r = ioctl(fd, TLV_SOFT_RESET, &c);
+    c.ctrl_mode = 0;                                /* slave: AI gives the clocks */
+    c.sample = div;
+    c.sampleRate = rate;
+    if (r == 0) step = "clocks", r = ioctl(fd, TLV_SET_CTRL_MODE, &c);
+    c.trans_mode = 0;                               /* I2S, not PCM */
+    if (r == 0) step = "I2S", r = ioctl(fd, TLV_SET_TRANSFER_MODE, &c);
+    if (r == 0) step = "DAC rate", r = ioctl(fd, TLV_SET_DAC_SAMPLE, &c);
+    if (r == 0) step = "ADC rate", r = ioctl(fd, TLV_SET_ADC_SAMPLE, &c);
+    if (r != 0) fprintf(stderr, "hi3536dv100: audio input: the codec's %s at %u Hz: %s\n", step, rate, strerror(errno));
+    close(fd);
+    return r == 0 ? 0 : -1;
+}
+
+static struct {
+    pthread_mutex_t lock;
+    int      up;
+    unsigned rate;
+    int16_t  left[2048];                            /* a frame's samples not yet read */
+    unsigned left_n, left_off;
+    int      told;
+} g_ai = { PTHREAD_MUTEX_INITIALIZER, 0, 0, { 0 }, 0, 0, 0 };
+
+int hal_audio_in_open(unsigned rate)
+{
+    if (!g_caps.audio_in || (rate != 8000 && rate != 16000 && rate != 48000)) return -1;
+    pthread_mutex_lock(&g_ai.lock);
+    if (g_ai.up) {
+        int ok = g_ai.rate == rate;
+        pthread_mutex_unlock(&g_ai.lock);
+        return ok ? 0 : -1;
+    }
+    HI_S32 r = HI_FAILURE;
+    if (tlv_setup(rate) == 0) {
+        AIO_ATTR_S a;
+        memset(&a, 0, sizeof a);
+        a.enSamplerate = (AUDIO_SAMPLE_RATE_E)rate;
+        a.enBitwidth = AUDIO_BIT_WIDTH_16;
+        a.enWorkmode = AIO_MODE_I2S_MASTER;
+        a.enSoundmode = AUDIO_SOUND_MODE_MONO;
+        a.u32FrmNum = AI_FRM_NUM;
+        a.u32PtNumPerFrm = rate / 50;
+        a.u32ChnCnt = 2;                            /* I2S's two slots, each a mono channel: 0 the left */
+        a.u32ClkChnCnt = 2;
+        r = HI_MPI_AI_SetPubAttr(AI_DEV, &a);
+        if (r == HI_SUCCESS) r = HI_MPI_AI_Enable(AI_DEV);
+        if (r == HI_SUCCESS && (r = HI_MPI_AI_EnableChn(AI_DEV, 0)) != HI_SUCCESS) HI_MPI_AI_Disable(AI_DEV);
+        if (r != HI_SUCCESS && !g_ai.told) fprintf(stderr, "hi3536dv100: AI device %d at %u Hz: 0x%x\n", AI_DEV, rate, r);
+    }
+    if (r != HI_SUCCESS) {
+        if (!g_ai.told) fprintf(stderr, "hi3536dv100: no audio input (the codec or AI would not start)\n");
+        g_ai.told = 1;
+        pthread_mutex_unlock(&g_ai.lock);
+        return -1;
+    }
+    g_ai.told = 0;
+    g_ai.up = 1;
+    g_ai.rate = rate;
+    g_ai.left_n = g_ai.left_off = 0;
+    fprintf(stderr, "hi3536dv100: audio input on AI device %d (TLV320AIC31), %u Hz mono\n", AI_DEV, rate);
+    pthread_mutex_unlock(&g_ai.lock);
+    return 0;
+}
+
+int hal_audio_in_read(int16_t *pcm, unsigned frames, int timeout_ms)
+{
+    /* One reader, which also closes: up stays while it reads. */
+    if (!g_ai.up) return -1;
+    if (!g_ai.left_n) {
+        AUDIO_FRAME_S f;
+        AEC_FRAME_S aec;
+        memset(&f, 0, sizeof f);
+        memset(&aec, 0, sizeof aec);
+        if (HI_MPI_AI_GetFrame(AI_DEV, 0, &f, &aec, timeout_ms) != HI_SUCCESS) return 0;  /* nothing in time */
+        unsigned n = f.u32Len / 2;
+        if (n > sizeof g_ai.left / sizeof g_ai.left[0]) n = sizeof g_ai.left / sizeof g_ai.left[0];
+        if (f.pVirAddr[0]) memcpy(g_ai.left, f.pVirAddr[0], n * 2);
+        else n = 0;
+        HI_MPI_AI_ReleaseFrame(AI_DEV, 0, &f, &aec);
+        g_ai.left_n = n;
+        g_ai.left_off = 0;
+        if (!n) return 0;
+    }
+    unsigned k = frames < g_ai.left_n ? frames : g_ai.left_n;
+    memcpy(pcm, g_ai.left + g_ai.left_off, k * 2);
+    g_ai.left_off += k;
+    g_ai.left_n -= k;
+    return (int)k;
+}
+
+void hal_audio_in_close(void)
+{
+    pthread_mutex_lock(&g_ai.lock);
+    if (g_ai.up) {
+        HI_MPI_AI_DisableChn(AI_DEV, 0);
+        HI_MPI_AI_Disable(AI_DEV);
+        fprintf(stderr, "hi3536dv100: audio input closed\n");
+        g_ai.up = 0;
+    }
+    pthread_mutex_unlock(&g_ai.lock);
+}
 /* No buzzer known on these boards (alarm_actions.buzzer_gpio names one). */
 int hal_buzzer(int on) { (void)on; return -1; }
