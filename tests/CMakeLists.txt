@@ -21,6 +21,10 @@ add_executable(test_rec test_rec.c)
 target_link_libraries(test_rec PRIVATE vigil_core)
 add_test(NAME rec COMMAND test_rec ${CMAKE_CURRENT_SOURCE_DIR}/data ${CMAKE_CURRENT_BINARY_DIR}/rec-work)
 # Playing recordings into decoders: seeks, pace, keyframes only, four cameras on one clock.
+add_executable(test_replay test_replay.c)
+target_link_libraries(test_replay PRIVATE vigil_core)
+add_test(NAME replay COMMAND test_replay ${CMAKE_CURRENT_SOURCE_DIR}/data ${CMAKE_CURRENT_BINARY_DIR}/replay-work)
+
 add_executable(test_play test_play.c)
 target_link_libraries(test_play PRIVATE vigil_core)
 add_test(NAME play COMMAND test_play ${CMAKE_CURRENT_SOURCE_DIR}/data ${CMAKE_CURRENT_BINARY_DIR}/play-work)
