@@ -811,27 +811,37 @@ int hal_display_grab(const hal_pic_t *pic)
 int hal_display_still(int ch, hal_pic_t *pic, int timeout_ms)
 {
     if (ch < 0 || ch >= MAX_CH) return -1;
-    pthread_mutex_lock(&g_lock);
-    int on = g_ch[ch].vo_up && g_ch[ch].codec != VG_CODEC_NONE;
-    pthread_mutex_unlock(&g_lock);
-    if (!on) return -1;
     VIDEO_FRAME_INFO_S f;
     chn_map_t m;
     struct timespec t0, t;
     clock_gettime(CLOCK_MONOTONIC, &t0);
     for (;;) {
-        if (chn_borrow(ch, &f, 0) == 0) break;
+        /* As the zero channel borrows: g_grab_lock from the look at the
+         * channel to the picture's return (vo_lock), let go of while it
+         * waits for one. */
+        pthread_mutex_lock(&g_grab_lock);
+        pthread_mutex_lock(&g_lock);
+        int on = g_ch[ch].vo_up && g_ch[ch].codec != VG_CODEC_NONE;
+        pthread_mutex_unlock(&g_lock);
+        if (!on) {
+            pthread_mutex_unlock(&g_grab_lock);
+            return -1;
+        }
+        if (chn_borrow(ch, &f, 0) == 0) {
+            int rc = -1;
+            if (chn_map(&f, &m) == 0) {
+                rc = hi_pic_copy(&m.p, pic);
+                chn_unmap(&m);
+            }
+            HI_MPI_VO_ReleaseChnFrame(HI_DISPLAY_VO_LAYER, ch, &f);
+            pthread_mutex_unlock(&g_grab_lock);
+            return rc;
+        }
+        pthread_mutex_unlock(&g_grab_lock);
         clock_gettime(CLOCK_MONOTONIC, &t);
         if ((t.tv_sec - t0.tv_sec) * 1000 + (t.tv_nsec - t0.tv_nsec) / 1000000 >= timeout_ms) return -1;
         nanosleep(&(struct timespec){ 0, 20 * 1000 * 1000 }, NULL);
     }
-    int rc = -1;
-    if (chn_map(&f, &m) == 0) {
-        rc = hi_pic_copy(&m.p, pic);
-        chn_unmap(&m);
-    }
-    HI_MPI_VO_ReleaseChnFrame(HI_DISPLAY_VO_LAYER, ch, &f);
-    return rc;
 }
 
 /* ---- the output's adjustments: margins, picture, HDMI sound ---------------------------- */
