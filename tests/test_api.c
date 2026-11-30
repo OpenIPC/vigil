@@ -494,6 +494,80 @@ static void test_rtsp_server_paths(void)
     }
 }
 
+/* Recordings' URLs, their times and the PLAY's Range. */
+static void test_rtsp_server_play(void)
+{
+    /* 2026-11-30 10:15:00 UTC */
+    const uint64_t T = 1796033700ull * 1000000;
+    static const struct {
+        const char *url;
+        int play, ch, sub;
+        uint64_t start_off_ms, end_off_ms;   /* from T; ~0: not given */
+    } U[] = {
+        { "rtsp://nvr/ch1/main", 0, 0, 0, ~0ull, ~0ull },
+        { "rtsp://nvr/ch1/main?start=20261130T101500Z", 1, 0, 0, 0, ~0ull },
+        { "rtsp://nvr/ch2/sub?start=20261130T101500.250Z&end=20261130T101600Z/trackID=1", 1, 1, 1, 250, 60000 },
+        { "rtsp://nvr/ch1/main?start=2026-11-30T10:15:00Z", 1, 0, 0, 0, ~0ull },
+        { "rtsp://nvr/ch1/main?start=2026-11-30T13%3A15%3A00%2B03%3A00", 1, 0, 0, 0, ~0ull },
+        { "rtsp://nvr/ch1?start=1796033700", 1, 0, 0, 0, ~0ull },
+        { "rtsp://nvr/ch1?start=1796033700500", 1, 0, 0, 0, ~0ull },
+        { "rtsp://nvr/playback/ch3/sub", 1, 2, 1, ~0ull, ~0ull },
+        { "rtsp://nvr/playback/ch3", 1, 2, 0, ~0ull, ~0ull },
+        { "rtsp://nvr/Streaming/tracks/101?starttime=20261130T101500Z&endtime=20261130T101530Z", 1, 0, 0, 0, 30000 },
+        { "rtsp://nvr/ISAPI/Streaming/tracks/402", 1, 3, 1, ~0ull, ~0ull },
+        { "rtsp://nvr/cam/playback?channel=2&subtype=0&starttime=2026_11_30_10_15_00&endtime=2026_11_30_10_16_00",
+          1, 1, 0, 0, 60000 },
+        { "rtsp://nvr/Streaming/Channels/102?starttime=20261130T101500Z", 1, 0, 1, 0, ~0ull },
+    };
+    for (size_t i = 0; i < sizeof U / sizeof U[0]; ++i) {
+        int ch = -1, sub = -1;
+        uint64_t a = 1, b = 1;
+        int rc = rtsp_server_url(U[i].url, &ch, &sub, &a, &b);
+        uint64_t wa = U[i].start_off_ms == ~0ull ? 0 : T + U[i].start_off_ms * 1000;
+        uint64_t wb = U[i].end_off_ms == ~0ull ? 0 : T + U[i].end_off_ms * 1000;
+        CHECK(rc == U[i].play && ch == U[i].ch && sub == U[i].sub && a == wa && b == wb,
+              "%s -> %d ch %d sub %d start %llu end %llu (%d, %d, %d, %llu, %llu)", U[i].url, U[i].play, U[i].ch,
+              U[i].sub, (unsigned long long)wa, (unsigned long long)wb, rc, ch, sub, (unsigned long long)a,
+              (unsigned long long)b);
+    }
+    static const char *const BAD[] = {
+        "rtsp://nvr/ch1/main?start=yesterday", "rtsp://nvr/ch1/main?start=20261130T251500Z",
+        "rtsp://nvr/ch1/main?end=20261130T101500Z", "rtsp://nvr/playback/ch99",
+        "rtsp://nvr/ch1/main?start=20261130T101500Z&end=20261130T101400Z", "rtsp://nvr/ch1/main?start=20261130T101500Q",
+        "rtsp://nvr/ch1/main?start=12",
+    };
+    for (size_t i = 0; i < sizeof BAD / sizeof BAD[0]; ++i) {
+        int ch, sub;
+        uint64_t a, b;
+        CHECK(rtsp_server_url(BAD[i], &ch, &sub, &a, &b) < 0, "%s refused", BAD[i]);
+    }
+    /* local time (no zone): the recorder's */
+    setenv("TZ", "EST5", 1);
+    tzset();
+    uint64_t t = 0;
+    CHECK(rtsp_server_time("2026-11-30T05:15:00", &t) == 0 && t == T, "no zone: local time (%llu)",
+          (unsigned long long)t);
+    CHECK(rtsp_server_time("2026_11_30_05_15_00", &t) == 0 && t == T, "Dahua's: local time");
+    setenv("TZ", "UTC", 1);
+    tzset();
+
+    uint64_t f, to;
+    int clk;
+    CHECK(rtsp_server_range("clock=20261130T101500.440Z-", 0, &f, &to, &clk) == 1 && f == T + 440000 && !to && clk,
+          "Range: clock=, open");
+    CHECK(rtsp_server_range("clock=20261130T101600Z-20261130T101500Z", 0, &f, &to, &clk) == 1 &&
+              f == T + 60000000 && to == T, "Range: clock=, closed, backwards");
+    CHECK(rtsp_server_range("npt=12.5-", T, &f, &to, &clk) == 1 && f == T + 12500000 && !to && !clk,
+          "Range: npt= from the origin");
+    CHECK(rtsp_server_range("npt=0:01:00-0:01:30", T, &f, &to, &clk) == 1 && f == T + 60000000 &&
+              to == T + 90000000, "Range: npt= h:m:s");
+    CHECK(rtsp_server_range("npt=now-", T, &f, &to, &clk) == 0, "Range: npt=now-: no start");
+    CHECK(rtsp_server_range("clock=-20261130T101500Z", 0, &f, &to, &clk) == 0 && to == T, "Range: clock=-t");
+    CHECK(rtsp_server_range("smpte=0:10:00-", 0, &f, &to, &clk) < 0 && rtsp_server_range("npt=x-", 0, &f, &to, &clk) < 0 &&
+              rtsp_server_range("clock=2026-", 0, &f, &to, &clk) < 0,
+          "Range: smpte, garbage refused");
+}
+
 static void test_rtsp_server_sdp(void)
 {
     stream_tap_ps_t ps = { .codec = VG_CODEC_H264, .n = 2 };
@@ -630,6 +704,7 @@ int main(void)
     test_users();
     test_perm_table();
     test_rtsp_server_paths();
+    test_rtsp_server_play();
     test_rtsp_server_sdp();
     test_rtsp_server_digest();
     printf("%d checks, %d failed\n", g_checks, g_fail);

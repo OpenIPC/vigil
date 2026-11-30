@@ -151,9 +151,9 @@ defaults, commented.
 | `web.enabled` | boolean | `true` | The [zero channel](#zero-channel): the screen, mouse and keyboard in a browser. Off: its pages answer `503` and its viewers are disconnected. |
 | `web.listen` | `"port"` or `"a.b.c.d:port"` | `"0.0.0.0:80"` | Where its web server listens (IPv4). Empty: none. A change moves it at once ([Ports](#ports)). |
 | `web.fps` | integer 1..30 | 15 | Its pictures a second, at most. |
-| `rtsp_server.enabled` | boolean | `true` | The cameras' streams to other clients over RTSP ([docs/rtsp.md](rtsp.md)). |
+| `rtsp_server.enabled` | boolean | `true` | The cameras' streams and their recordings to other clients over RTSP ([docs/rtsp.md](rtsp.md)). |
 | `rtsp_server.port` | integer 1..65535 | 554 | Its TCP port; it counts in [Ports](#ports). |
-| `rtsp_server.auth` | boolean | `true` | Require a Digest login of a user with the `live` permission. |
+| `rtsp_server.auth` | boolean | `true` | Require a Digest login of a user with the `live` permission (the cameras), `playback` (their recordings). |
 | `rtsp_server.max_clients` | integer 1..32 | 8 | Clients being sent a stream at once. |
 | `discovery.interfaces` | string | `""` | Interfaces to search for cameras on, comma separated; empty: every IPv4 interface ([Discovery](#discovery)). |
 | `discovery.targets` | IPv4 addresses, comma separated | `""` | Also searched by unicast: cameras on a routed subnet. |
@@ -370,7 +370,7 @@ leaves `vigild`: the API shows `"password_set": true`. A password set
 through the API or the screen works on every server at once.
 
 Permissions: `live` (live view, status, events), `playback` (also the
-detections found again and their statistics), `ptz`,
+detections found again and their statistics, the recordings over RTSP and ONVIF), `ptz`,
 `cameras` (the camera list, discovery, the cameras' detection settings), `storage` (recording, schedule,
 quota, disks, network storage), `network` (network, DDNS, UPnP, mail,
 alarm center, QoS), `system` (time, host name, the UI's settings, the whole

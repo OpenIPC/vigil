@@ -199,6 +199,13 @@ if(Python3_FOUND)
     add_test(NAME onvif_e2e
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/onvif_test.py $<TARGET_FILE:vigild>
                      ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264)
+    # Recordings over the RTSP server: logins and the playback permission,
+    # ffprobe and ffmpeg from a time, seeks, Scale, Rate-Control no,
+    # reverse, the gap and the end in ONVIF's replay header extension.
+    add_test(NAME replay_e2e
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/replay_test.py $<TARGET_FILE:vigild>
+                     ${CMAKE_CURRENT_SOURCE_DIR}/data)
+    set_tests_properties(replay_e2e PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
     # The NETIP server: XM's clients' logins, information, live view on one
     # connection or two, the LAN search, and vigil's own NETIP source
     # recording from it. Alone: it answers searches on UDP 34569.
