@@ -1,0 +1,641 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* test_camset.c — the cameras' own settings (camset.h): XM's configuration
+ * read and written back (only what changed, the rest as it was), ONVIF's
+ * Imaging, Media and Media2 answers read and the requests built from
+ * them, the checks and comparisons, the API's JSON, and the channels'
+ * calls through fake backends: a part one protocol lacks read from the
+ * other and written back through it, a refusal said, a camera that keeps
+ * its own values found by reading back, an encoding change telling the
+ * channel, the UI's worker. */
+#define _DEFAULT_SOURCE
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#include "camset.h"
+#include "cJSON.h"
+#include "hal_capture.h"
+
+static int g_fail, g_checks;
+#define CHECK(cond, ...) do { ++g_checks; if (!(cond)) { ++g_fail; \
+    fprintf(stderr, "FAIL %s:%d: ", __FILE__, __LINE__); fprintf(stderr, __VA_ARGS__); fputc('\n', stderr); } } while (0)
+
+int hal_cap_start(int in, int ch, hal_cap_cb cb, void *user) { (void)in; (void)ch; (void)cb; (void)user; return -1; }
+void hal_cap_stop(int in) { (void)in; }
+
+static void sleep_ms(int ms)
+{
+    struct timespec ts = { ms / 1000, (long)(ms % 1000) * 1000000L };
+    nanosleep(&ts, NULL);
+}
+
+/* ---- NETIP ----------------------------------------------------------------------------------- */
+
+/* As python-dvr's README shows a camera answering (one channel). */
+static const char k_color[] =
+    "[[{\"Enable\": true, \"TimeSection\": \"0 00:00:00-24:00:00\", \"VideoColorParam\": {\"Acutance\": 3848,"
+    " \"Brightness\": 50, \"Contrast\": 50, \"Gain\": 0, \"Hue\": 50, \"Saturation\": 50, \"Whitebalance\": 128}},"
+    " {\"Enable\": false, \"TimeSection\": \"0 00:00:00-24:00:00\", \"VideoColorParam\": {\"Acutance\": 3848,"
+    " \"Brightness\": 50, \"Contrast\": 50, \"Gain\": 0, \"Hue\": 50, \"Saturation\": 50, \"Whitebalance\": 128}}]]";
+static const char k_param[] =
+    "[{\"AeSensitivity\": 5, \"ApertureMode\": \"0x00000000\", \"BLCMode\": \"0x00000000\", \"DayNightColor\":"
+    " \"0x00000000\", \"Day_nfLevel\": 3, \"DncThr\": 30, \"ElecLevel\": 50, \"EsShutter\": \"0x00000002\","
+    " \"IRCUTMode\": 0, \"IrcutSwap\": 0, \"PictureFlip\": \"0x00000000\", \"PictureMirror\": \"0x00000001\"}]";
+static const char k_paramex[] =
+    "[{\"AutomaticAdjustment\": 3, \"BroadTrends\": {\"AutoGain\": 0, \"Gain\": 50}, \"CorridorMode\": 0}]";
+static const char k_encode[] =
+    "[{\"ExtraFormat\": {\"AudioEnable\": false, \"Video\": {\"BitRate\": 552, \"BitRateControl\": \"VBR\","
+    " \"Compression\": \"H.265\", \"FPS\": 20, \"GOP\": 2, \"Quality\": 3, \"Resolution\": \"D1\"}, \"VideoEnable\": true},"
+    " \"MainFormat\": {\"AudioEnable\": false, \"Video\": {\"BitRate\": 2662, \"BitRateControl\": \"VBR\","
+    " \"Compression\": \"H.265\", \"FPS\": 25, \"GOP\": 2, \"Quality\": 4, \"Resolution\": \"1080P\"}, \"VideoEnable\": true}}]";
+static const char k_widget[] =
+    "[{\"ChannelTitle\": {\"Name\": \"CAM1\", \"SerialNo\": \"H264DVR00001\"}, \"ChannelTitleAttribute\":"
+    " {\"BackColor\": \"0x80000000\", \"EncodeBlend\": true, \"FrontColor\": \"0x00FFFFFF\", \"PreviewBlend\": true,"
+    " \"RelativePos\": [6144, 7168, 0, 0]}, \"Covers\": [], \"CoversNum\": 0, \"TimeTitleAttribute\": {\"BackColor\":"
+    " \"0x80000000\", \"EncodeBlend\": true, \"FrontColor\": \"0x00FFFFFF\", \"PreviewBlend\": true,"
+    " \"RelativePos\": [128, 128, 0, 0]}}]";
+/* Main: D1, 720P, 1080P (bits 0, 11, 14); sub D1 and CIF; H.264 and H.265. */
+static const char k_enccap[] =
+    "{\"EncodeInfo\": [{\"CompressionMask\": \"0x00000180\", \"Enable\": true, \"ResolutionMask\": \"0x00004801\","
+    " \"StreamType\": \"MainStream\"}, {\"CompressionMask\": \"0x00000180\", \"Enable\": true, \"ResolutionMask\":"
+    " \"0x00000009\", \"StreamType\": \"ExtraStream\"}], \"ImageSizePerChannel\": [\"0x00004801\"],"
+    " \"ExImageSizePerChannel\": [\"0x00000009\"]}";
+
+static void test_netip(void)
+{
+    cJSON *color = cJSON_Parse(k_color), *param = cJSON_Parse(k_param), *pex = cJSON_Parse(k_paramex),
+          *enc = cJSON_Parse(k_encode), *wid = cJSON_Parse(k_widget), *cap = cJSON_Parse(k_enccap);
+    CHECK(color && param && pex && enc && wid && cap, "the XM samples parse");
+    cJSON *c0 = cJSON_GetArrayItem(color, 0), *p0 = cJSON_GetArrayItem(param, 0), *x0 = cJSON_GetArrayItem(pex, 0),
+          *e0 = cJSON_GetArrayItem(enc, 0), *w0 = cJSON_GetArrayItem(wid, 0);
+    cs_caps_t c;
+    cs_set_t s;
+    cs_netip_parse(c0, p0, x0, e0, w0, cap, 0, &c, &s);
+    CHECK(cs_parts_offered(&c) == CS_PARTS, "image, encoding and OSD offered (%u)", cs_parts_offered(&c));
+    CHECK(s.image.brightness == 50 && c.image.brightness.min == 0 && c.image.brightness.max == 100, "brightness 50 of 0..100");
+    CHECK(s.image.sharpness == 12 && c.image.sharpness.max == 15, "Acutance 0x0F08: sharpness (15 + 8) / 2 = %d", s.image.sharpness);
+    CHECK(s.image.daynight == CS_DN_AUTO && c.image.daynight == 7, "day/night auto of three");
+    CHECK(c.image.mirror && c.image.flip && !c.image.rotate_only && s.image.mirror == 1 && s.image.flip == 0,
+          "mirror on, flip off, each its own");
+    CHECK(c.image.wdr && s.image.wdr == 0 && s.image.wdr_level == 50, "WDR off, level 50");
+    const cs_stream_caps_t *m = &c.stream[0];
+    CHECK(m->present && s.stream[0].codec == CS_CODEC_H265 && m->codecs == 3, "main: H.265 of H.264 and H.265");
+    CHECK(m->n_res == 3 && !strcmp(m->res[0].name, "D1") && !strcmp(m->res[1].name, "720P") &&
+              !strcmp(m->res[2].name, "1080P"), "main: D1, 720P, 1080P (%d)", m->n_res);
+    CHECK(s.stream[0].res.w == 1920 && s.stream[0].res.h == 1080 && !strcmp(s.stream[0].res.name, "1080P"), "1080P is 1920x1080");
+    CHECK(s.stream[0].fps == 25 && s.stream[0].bitrate == 2662 && s.stream[0].rc == CS_RC_VBR && s.stream[0].gop == 2 &&
+              m->gop_secs && s.stream[0].quality == 4 && m->rcs == 3 && s.stream[0].profile == -1 &&
+              !m->profiles[0] && !m->profiles[1],
+          "main: 25 fps, 2662 kbit/s VBR, GOP 2 s, quality 4, no profile");
+    CHECK(c.stream[1].present && c.stream[1].n_res == 2 && s.stream[1].res.w == 704, "sub: D1 of D1 and CIF");
+    CHECK(c.osd.name_len > 0 && !strcmp(s.osd.name, "CAM1") && c.osd.name_switch && c.osd.time_switch &&
+              c.osd.positions == 15,
+          "OSD: name CAM1, both switchable, four corners");
+    CHECK(s.osd.title.on && s.osd.title.pos == CS_POS_LR && s.osd.time.pos == CS_POS_UL,
+          "the name bottom right, the time top left (%d %d)", s.osd.title.pos, s.osd.time.pos);
+
+    /* Written back: only what changed, in the type it had. */
+    cs_set_t w = s;
+    w.image.brightness = 60;
+    w.image.sharpness = 5;
+    w.image.daynight = CS_DN_NIGHT;
+    w.image.flip = 1;
+    w.image.wdr = 1;
+    w.stream[0].codec = CS_CODEC_H264;
+    w.stream[0].res = c.stream[0].res[1];
+    w.stream[0].bitrate = 4096;
+    w.stream[0].rc = CS_RC_CBR;
+    snprintf(w.osd.name, sizeof w.osd.name, "Gate");
+    w.osd.time.on = 0;
+    w.osd.title.pos = CS_POS_UL;
+    char why[160];
+    CHECK(cs_check(&c, &s, CS_PARTS, &w, why, sizeof why) == 0, "the changes check (%s)", why);
+    cJSON *enc_before = cJSON_Duplicate(e0, 1);
+    unsigned ch = cs_netip_apply(c0, p0, x0, e0, w0, &c, &s, &w);
+    CHECK(ch == 0x1F, "every object changed (%#x)", ch);
+    const cJSON *cp = cJSON_GetObjectItem(cJSON_GetArrayItem(c0, 0), "VideoColorParam");
+    CHECK(cJSON_GetObjectItem(cp, "Brightness")->valueint == 60 && cJSON_GetObjectItem(cp, "Acutance")->valueint == 0x0505 &&
+              cJSON_GetObjectItem(cp, "Whitebalance")->valueint == 128,
+          "the first section: brightness 60, Acutance 0x0505, the rest as it was");
+    CHECK(!strcmp(cJSON_GetObjectItem(p0, "DayNightColor")->valuestring, "0x00000002") &&
+              !strcmp(cJSON_GetObjectItem(p0, "PictureFlip")->valuestring, "0x00000001") &&
+              !strcmp(cJSON_GetObjectItem(p0, "PictureMirror")->valuestring, "0x00000001") &&
+              cJSON_GetObjectItem(p0, "DncThr")->valueint == 30,
+          "Camera.Param: night, flipped, still mirrored, hex strings kept");
+    CHECK(cJSON_GetObjectItem(cJSON_GetObjectItem(x0, "BroadTrends"), "AutoGain")->valueint == 1, "WDR on");
+    const cJSON *mv = cJSON_GetObjectItem(cJSON_GetObjectItem(e0, "MainFormat"), "Video");
+    CHECK(!strcmp(cJSON_GetObjectItem(mv, "Compression")->valuestring, "H.264") &&
+              !strcmp(cJSON_GetObjectItem(mv, "Resolution")->valuestring, "720P") &&
+              cJSON_GetObjectItem(mv, "BitRate")->valueint == 4096 &&
+              !strcmp(cJSON_GetObjectItem(mv, "BitRateControl")->valuestring, "CBR") &&
+              cJSON_GetObjectItem(mv, "FPS")->valueint == 25,
+          "main: H.264 720P 4096 CBR, its FPS untouched");
+    CHECK(cJSON_Compare(cJSON_GetObjectItem(enc_before, "ExtraFormat"), cJSON_GetObjectItem(e0, "ExtraFormat"), 1),
+          "the sub-stream untouched");
+    const cJSON *ta = cJSON_GetObjectItem(w0, "TimeTitleAttribute"), *ca = cJSON_GetObjectItem(w0, "ChannelTitleAttribute");
+    CHECK(!strcmp(cJSON_GetObjectItem(cJSON_GetObjectItem(w0, "ChannelTitle"), "Name")->valuestring, "Gate") &&
+              cJSON_IsFalse(cJSON_GetObjectItem(ta, "EncodeBlend")) && cJSON_IsFalse(cJSON_GetObjectItem(ta, "PreviewBlend")) &&
+              cJSON_GetArrayItem(cJSON_GetObjectItem(ca, "RelativePos"), 0)->valueint == 128,
+          "VideoWidget: Gate, the time hidden, the name top left");
+    /* Read again: as written. */
+    cs_caps_t c2;
+    cs_set_t s2;
+    cs_netip_parse(c0, p0, x0, e0, w0, cap, 0, &c2, &s2);
+    char d[256];
+    CHECK(cs_diff(&c2, CS_PARTS, NULL, &w, &s2, d, sizeof d) == 0, "reads back as written (%s)", d);
+    /* Nothing changed: nothing to send. */
+    CHECK(cs_netip_apply(c0, p0, x0, e0, w0, &c2, &s2, &s2) == 0, "the same again: no object changed");
+    cJSON_Delete(enc_before);
+
+    /* A camera with only some of them (majestic): the rest not offered. */
+    cs_netip_parse(NULL, NULL, NULL, e0, NULL, NULL, 0, &c, &s);
+    CHECK(cs_parts_offered(&c) == CS_PART_ENC && c.stream[0].codecs == 3 && c.stream[0].n_res == 1,
+          "Simplify.Encode alone: encoding only, H.264/H.265, its resolution");
+    int wd, ht;
+    CHECK(cs_xm_res_size("1080P", &wd, &ht) && wd == 1920 && !cs_xm_res_size("2_5M", &wd, &ht) &&
+              !strcmp(cs_xm_res_bit(14), "1080P") && !strcmp(cs_xm_res_bit(0), "D1") && !cs_xm_res_bit(99)[0],
+          "XM's resolution names");
+    cJSON_Delete(color);
+    cJSON_Delete(param);
+    cJSON_Delete(pex);
+    cJSON_Delete(enc);
+    cJSON_Delete(wid);
+    cJSON_Delete(cap);
+}
+
+/* ---- ONVIF --------------------------------------------------------------------------------------- */
+
+static const char k_img[] =
+    "<timg:GetImagingSettingsResponse><timg:ImagingSettings><tt:BacklightCompensation><tt:Mode>OFF</tt:Mode>"
+    "</tt:BacklightCompensation><tt:Brightness>50</tt:Brightness><tt:ColorSaturation>60.000000</tt:ColorSaturation>"
+    "<tt:Contrast>45</tt:Contrast><tt:Exposure><tt:Mode>AUTO</tt:Mode><tt:MinGain>0</tt:MinGain></tt:Exposure>"
+    "<tt:IrCutFilter>AUTO</tt:IrCutFilter><tt:Sharpness>3</tt:Sharpness><tt:WideDynamicRange><tt:Mode>ON</tt:Mode>"
+    "<tt:Level>70</tt:Level></tt:WideDynamicRange></timg:ImagingSettings></timg:GetImagingSettingsResponse>";
+static const char k_imgopt[] =
+    "<timg:GetOptionsResponse><timg:ImagingOptions><tt:BacklightCompensation><tt:Mode>OFF</tt:Mode>"
+    "<tt:Level><tt:Min>0</tt:Min><tt:Max>15</tt:Max></tt:Level></tt:BacklightCompensation>"
+    "<tt:Brightness><tt:Min>0</tt:Min><tt:Max>100</tt:Max></tt:Brightness><tt:ColorSaturation><tt:Min>0</tt:Min>"
+    "<tt:Max>100</tt:Max></tt:ColorSaturation><tt:Contrast><tt:Min>0</tt:Min><tt:Max>100</tt:Max></tt:Contrast>"
+    "<tt:IrCutFilterModes>ON</tt:IrCutFilterModes><tt:IrCutFilterModes>OFF</tt:IrCutFilterModes>"
+    "<tt:IrCutFilterModes>AUTO</tt:IrCutFilterModes><tt:Sharpness><tt:Min>0</tt:Min><tt:Max>10</tt:Max></tt:Sharpness>"
+    "<tt:WideDynamicRange><tt:Mode>OFF</tt:Mode><tt:Mode>ON</tt:Mode><tt:Level><tt:Min>0</tt:Min><tt:Max>100</tt:Max>"
+    "</tt:Level></tt:WideDynamicRange></timg:ImagingOptions></timg:GetOptionsResponse>";
+static const char k_venc[] =
+    "<trt:GetVideoEncoderConfigurationResponse><trt:Configuration token=\"VEC_1\"><tt:Name>main</tt:Name>"
+    "<tt:UseCount>1</tt:UseCount><tt:Encoding>H264</tt:Encoding><tt:Resolution><tt:Width>1920</tt:Width>"
+    "<tt:Height>1080</tt:Height></tt:Resolution><tt:Quality>4</tt:Quality><tt:RateControl><tt:FrameRateLimit>25"
+    "</tt:FrameRateLimit><tt:EncodingInterval>1</tt:EncodingInterval><tt:BitrateLimit>4096</tt:BitrateLimit>"
+    "</tt:RateControl><tt:H264><tt:GovLength>50</tt:GovLength><tt:H264Profile>Main</tt:H264Profile></tt:H264>"
+    "<tt:Multicast><tt:Address><tt:Type>IPv4</tt:Type><tt:IPv4Address>0.0.0.0</tt:IPv4Address></tt:Address>"
+    "<tt:Port>0</tt:Port><tt:TTL>1</tt:TTL><tt:AutoStart>false</tt:AutoStart></tt:Multicast>"
+    "<tt:SessionTimeout>PT60S</tt:SessionTimeout></trt:Configuration></trt:GetVideoEncoderConfigurationResponse>";
+static const char k_vencopt[] =
+    "<trt:GetVideoEncoderConfigurationOptionsResponse><trt:Options><tt:QualityRange><tt:Min>1</tt:Min><tt:Max>6</tt:Max>"
+    "</tt:QualityRange><tt:JPEG><tt:ResolutionsAvailable><tt:Width>352</tt:Width><tt:Height>288</tt:Height>"
+    "</tt:ResolutionsAvailable></tt:JPEG><tt:H264><tt:ResolutionsAvailable><tt:Width>1920</tt:Width><tt:Height>1080"
+    "</tt:Height></tt:ResolutionsAvailable><tt:ResolutionsAvailable><tt:Width>1280</tt:Width><tt:Height>720</tt:Height>"
+    "</tt:ResolutionsAvailable><tt:GovLengthRange><tt:Min>1</tt:Min><tt:Max>150</tt:Max></tt:GovLengthRange>"
+    "<tt:FrameRateRange><tt:Min>1</tt:Min><tt:Max>25</tt:Max></tt:FrameRateRange><tt:EncodingIntervalRange><tt:Min>1"
+    "</tt:Min><tt:Max>1</tt:Max></tt:EncodingIntervalRange><tt:H264ProfilesSupported>Baseline</tt:H264ProfilesSupported>"
+    "<tt:H264ProfilesSupported>Main</tt:H264ProfilesSupported><tt:H264ProfilesSupported>High</tt:H264ProfilesSupported>"
+    "</tt:H264><tt:Extension><tt:H264><tt:BitrateRange><tt:Min>64</tt:Min><tt:Max>8192</tt:Max></tt:BitrateRange>"
+    "</tt:H264></tt:Extension></trt:Options></trt:GetVideoEncoderConfigurationOptionsResponse>";
+static const char k_venc2[] =
+    "<tr2:GetVideoEncoderConfigurationsResponse><tr2:Configurations token=\"VEC_1\" GovLength=\"50\" Profile=\"Main\">"
+    "<tt:Name>main</tt:Name><tt:UseCount>1</tt:UseCount><tt:Encoding>H265</tt:Encoding><tt:Resolution><tt:Width>2560"
+    "</tt:Width><tt:Height>1440</tt:Height></tt:Resolution><tt:RateControl ConstantBitRate=\"true\"><tt:FrameRateLimit>"
+    "20</tt:FrameRateLimit><tt:BitrateLimit>3072</tt:BitrateLimit></tt:RateControl><tt:Quality>5</tt:Quality>"
+    "</tr2:Configurations></tr2:GetVideoEncoderConfigurationsResponse>";
+static const char k_venc2opt[] =
+    "<tr2:GetVideoEncoderConfigurationOptionsResponse>"
+    "<tr2:Options GovLengthRange=\"1 100\" FrameRatesSupported=\"25 20 15 10 5\" ProfilesSupported=\"Baseline Main High\""
+    " ConstantBitRateSupported=\"true\"><tt:Encoding>H264</tt:Encoding><tt:QualityRange><tt:Min>0</tt:Min><tt:Max>10"
+    "</tt:Max></tt:QualityRange><tt:ResolutionsAvailable><tt:Width>1920</tt:Width><tt:Height>1080</tt:Height>"
+    "</tt:ResolutionsAvailable><tt:BitrateRange><tt:Min>128</tt:Min><tt:Max>8192</tt:Max></tt:BitrateRange></tr2:Options>"
+    "<tr2:Options GovLengthRange=\"1 200\" FrameRatesSupported=\"25 20 15 10 5\" ProfilesSupported=\"Main\""
+    " ConstantBitRateSupported=\"true\"><tt:Encoding>H265</tt:Encoding><tt:QualityRange><tt:Min>0</tt:Min><tt:Max>10"
+    "</tt:Max></tt:QualityRange><tt:ResolutionsAvailable><tt:Width>2560</tt:Width><tt:Height>1440</tt:Height>"
+    "</tt:ResolutionsAvailable><tt:ResolutionsAvailable><tt:Width>1920</tt:Width><tt:Height>1080</tt:Height>"
+    "</tt:ResolutionsAvailable><tt:BitrateRange><tt:Min>128</tt:Min><tt:Max>16384</tt:Max></tt:BitrateRange></tr2:Options>"
+    "</tr2:GetVideoEncoderConfigurationOptionsResponse>";
+static const char k_osds[] =
+    "<trt:GetOSDsResponse><trt:OSDs token=\"OSD_T\"><tt:VideoSourceConfigurationToken>VSC_1"
+    "</tt:VideoSourceConfigurationToken><tt:Type>Text</tt:Type><tt:Position><tt:Type>UpperRight</tt:Type></tt:Position>"
+    "<tt:TextString><tt:Type>DateAndTime</tt:Type><tt:DateFormat>yyyy-MM-dd</tt:DateFormat></tt:TextString></trt:OSDs>"
+    "<trt:OSDs token=\"OSD_N\"><tt:VideoSourceConfigurationToken>VSC_1</tt:VideoSourceConfigurationToken>"
+    "<tt:Type>Text</tt:Type><tt:Position><tt:Type>Custom</tt:Type><tt:Pos x=\"-0.5\" y=\"0.5\"/></tt:Position>"
+    "<tt:TextString><tt:Type>Plain</tt:Type><tt:PlainText>Yard &amp; gate</tt:PlainText></tt:TextString></trt:OSDs>"
+    "</trt:GetOSDsResponse>";
+static const char k_osdopt[] =
+    "<trt:GetOSDOptionsResponse><trt:OSDOptions><tt:MaximumNumberOfOSDs Total=\"4\" PlainText=\"2\" DateAndTime=\"1\"/>"
+    "<tt:Type>Text</tt:Type><tt:PositionOption>UpperLeft</tt:PositionOption><tt:PositionOption>UpperRight"
+    "</tt:PositionOption><tt:PositionOption>LowerLeft</tt:PositionOption><tt:PositionOption>LowerRight"
+    "</tt:PositionOption><tt:PositionOption>Custom</tt:PositionOption><tt:TextOption><tt:Type>Plain</tt:Type>"
+    "<tt:Type>DateAndTime</tt:Type></tt:TextOption></trt:OSDOptions></trt:GetOSDOptionsResponse>";
+
+static void test_onvif(void)
+{
+    cs_caps_t c;
+    cs_set_t s;
+    cs_caps_none(&c);
+    cs_set_none(&s);
+    cs_onvif_imaging(k_img, strlen(k_img), k_imgopt, strlen(k_imgopt), &c.image, &s.image);
+    CHECK(s.image.brightness == 50 && s.image.saturation == 60 && s.image.contrast == 45 && s.image.sharpness == 3 &&
+              c.image.sharpness.max == 10 && !CS_OFFERED(c.image.hue),
+          "Imaging: brightness, saturation, contrast, sharpness 0..10; no hue");
+    CHECK(c.image.daynight == 7 && s.image.daynight == CS_DN_AUTO, "IrCutFilter AUTO of ON, OFF, AUTO");
+    CHECK(c.image.wdr && s.image.wdr == 1 && s.image.wdr_level == 70 && c.image.wdr_level.max == 100, "WDR on, level 70");
+    cs_image_t w = s.image;
+    w.brightness = 70;
+    w.daynight = CS_DN_NIGHT;
+    w.wdr = 0;
+    char b[2048];
+    CHECK(cs_onvif_imaging_body(&c.image, &s.image, &w, b, sizeof b) == 0 &&
+              !strcmp(b, "<tt:Brightness>70</tt:Brightness><tt:IrCutFilter>OFF</tt:IrCutFilter><tt:WideDynamicRange>"
+                         "<tt:Mode>OFF</tt:Mode><tt:Level>70</tt:Level></tt:WideDynamicRange>"),
+          "SetImagingSettings: only what changed (%s)", b);
+    CHECK(cs_onvif_imaging_body(&c.image, &s.image, &s.image, b, sizeof b) == 0 && !b[0], "nothing changed: empty");
+
+    cs_onvif_venc(k_venc, strlen(k_venc), k_vencopt, strlen(k_vencopt), &c.stream[0], &s.stream[0]);
+    const cs_stream_caps_t *m = &c.stream[0];
+    CHECK(m->present && m->codecs == 1 && s.stream[0].codec == CS_CODEC_H264, "Media: H.264 only");
+    CHECK(m->n_res == 2 && m->res[0].w == 1920 && m->res[1].h == 720, "Media: H.264's resolutions, not JPEG's (%d)", m->n_res);
+    CHECK(s.stream[0].fps == 25 && s.stream[0].bitrate == 4096 && s.stream[0].gop == 50 && !m->gop_secs &&
+              s.stream[0].quality == 4 && s.stream[0].profile == CS_PROF_MAIN && m->profiles[0] == 7 && !m->rcs,
+          "Media: 25 fps, 4096, GOP 50 frames, Main of three, no bitrate mode");
+    CHECK(m->bitrate.min == 64 && m->bitrate.max == 8192 && m->gop.max == 150 && m->fps.max == 25 && m->quality.max == 6,
+          "Media: the ranges");
+
+    cs_onvif_venc2(k_venc2, strlen(k_venc2), k_venc2opt, strlen(k_venc2opt), &c.stream[1], &s.stream[1]);
+    m = &c.stream[1];
+    CHECK(m->codecs == 3 && s.stream[1].codec == CS_CODEC_H265 && s.stream[1].rc == CS_RC_CBR && m->rcs == 3,
+          "Media2: H.265 CBR, both codecs and modes");
+    CHECK(m->n_res == 2 && s.stream[1].res.w == 2560 && m->profiles[CS_CODEC_H264] == 7 &&
+              m->profiles[CS_CODEC_H265] == 1u << CS_PROF_MAIN && s.stream[1].profile == CS_PROF_MAIN,
+          "Media2: resolutions of both, profiles per codec");
+    CHECK(m->gop.min == 1 && m->gop.max == 200 && m->fps.min == 5 && m->fps.max == 25 && m->bitrate.max == 16384 &&
+              s.stream[1].gop == 50 && s.stream[1].fps == 20,
+          "Media2: GOP 1..200, 5..25 fps, bitrate to 16384");
+    /* H.265 -> H.264 keeps its profile Main: H.264 has it. A profile H.265 lacks is refused. */
+    cs_set_t cur = s, nw = s;
+    nw.stream[1].codec = CS_CODEC_H264;
+    nw.stream[1].res = (cs_res_t){ 1920, 1080, "" };
+    char why[160];
+    CHECK(cs_check(&c, &cur, CS_PART_ENC, &nw, why, sizeof why) == 0 && nw.stream[1].profile == CS_PROF_MAIN, "to H.264");
+    nw = s;
+    nw.stream[1].profile = CS_PROF_HIGH;
+    CHECK(cs_check(&c, &cur, CS_PART_ENC, &nw, why, sizeof why) < 0 && strstr(why, "H.265"), "High for H.265: %s", why);
+
+    cs_onvif_osd(k_osds, strlen(k_osds), k_osdopt, strlen(k_osdopt), &c.osd, &s.osd);
+    CHECK(c.osd.name_len > 0 && c.osd.name_switch && c.osd.time_switch && c.osd.positions == 15,
+          "OSD: name and time, four corners (custom not chosen)");
+    CHECK(!strcmp(s.osd.name, "Yard & gate") && s.osd.title.on && s.osd.title.pos == CS_POS_CUSTOM &&
+              s.osd.title.x == 2500 && s.osd.title.y == 2500 && s.osd.time.on && s.osd.time.pos == CS_POS_UR,
+          "the name custom at (0.25, 0.25), the time top right (%d,%d)", s.osd.title.x, s.osd.title.y);
+    cs_onvif_osd("<trt:GetOSDsResponse/>", 22, k_osdopt, strlen(k_osdopt), &c.osd, &s.osd);
+    CHECK(!s.osd.title.on && !s.osd.time.on && !s.osd.name[0], "no OSD: neither shown");
+}
+
+/* ---- checks and JSON ------------------------------------------------------------------------------ */
+
+static void fake_caps(cs_caps_t *c, cs_set_t *s)
+{
+    cs_caps_none(c);
+    cs_set_none(s);
+    c->image.brightness = (cs_range_t){ 0, 100 };
+    c->image.contrast = (cs_range_t){ 0, 100 };
+    c->image.daynight = 7;
+    c->image.mirror = c->image.flip = 1;
+    s->image.brightness = 50;
+    s->image.contrast = 50;
+    s->image.daynight = CS_DN_AUTO;
+    for (int i = 0; i < 2; ++i) {
+        cs_stream_caps_t *m = &c->stream[i];
+        m->present = 1;
+        m->codecs = 3;
+        m->n_res = 2;
+        m->res[0] = (cs_res_t){ i ? 704 : 1920, i ? 576 : 1080, "" };
+        m->res[1] = (cs_res_t){ i ? 352 : 1280, i ? 288 : 720, "" };
+        m->fps = (cs_range_t){ 1, 25 };
+        m->bitrate = (cs_range_t){ 64, 8192 };
+        m->gop = (cs_range_t){ 1, 100 };
+        m->rcs = 3;
+        m->profiles[0] = 7;
+        m->profiles[1] = 2;
+        s->stream[i] = (cs_stream_t){ CS_CODEC_H264, m->res[0], 25, i ? 512 : 4096, CS_RC_VBR, 50, CS_PROF_HIGH, 0 };
+    }
+    c->osd.name_len = 31;
+    c->osd.name_switch = c->osd.time_switch = 1;
+    c->osd.positions = 15;
+    snprintf(s->osd.name, sizeof s->osd.name, "Gate");
+    s->osd.title = (cs_osd_item_t){ 1, CS_POS_UL, 0, 0 };
+    s->osd.time = (cs_osd_item_t){ 1, CS_POS_UR, 0, 0 };
+}
+
+static void test_check_json(void)
+{
+    cs_caps_t c;
+    cs_set_t s, w;
+    fake_caps(&c, &s);
+    char why[160];
+    w = s;
+    w.image.brightness = 150;
+    CHECK(cs_check(&c, &s, CS_PART_IMAGE, &w, why, sizeof why) == 1 && w.image.brightness == 100 &&
+              strstr(why, "brightness"), "brightness 150 -> 100 (%s)", why);
+    w = s;
+    w.image.saturation = 77;            /* not offered: kept */
+    w.stream[0].bitrate = 1;            /* not in the parts asked: kept */
+    CHECK(cs_check(&c, &s, CS_PART_IMAGE, &w, why, sizeof why) == 0 && w.image.saturation == s.image.saturation &&
+              w.stream[0].bitrate == 4096, "what is not offered or not asked keeps its value");
+    w = s;
+    w.stream[0].res = (cs_res_t){ 640, 480, "" };
+    CHECK(cs_check(&c, &s, CS_PART_ENC, &w, why, sizeof why) < 0 && strstr(why, "640x480"), "640x480 refused: %s", why);
+    w = s;
+    w.stream[0].codec = CS_CODEC_H265;  /* High is H.264's: H.265's Main instead */
+    CHECK(cs_check(&c, &s, CS_PART_ENC, &w, why, sizeof why) == 1 && w.stream[0].profile == CS_PROF_MAIN,
+          "H.265: its Main profile (%s)", why);
+    w = s;
+    snprintf(w.osd.name, sizeof w.osd.name, "a name much longer than thirty-one bytes");
+    CHECK(cs_check(&c, &s, CS_PART_OSD, &w, why, sizeof why) < 0, "a name too long: %s", why);
+    w = s;
+    w.osd.time.pos = CS_POS_CUSTOM;
+    CHECK(cs_check(&c, &s, CS_PART_OSD, &w, why, sizeof why) < 0, "custom cannot be chosen: %s", why);
+    c.image.rotate_only = 1;
+    w = s;
+    w.image.mirror = 1;
+    CHECK(cs_check(&c, &s, CS_PART_IMAGE, &w, why, sizeof why) < 0, "mirror alone on a camera that turns 180: %s", why);
+    c.image.rotate_only = 0;
+
+    /* What differs, and what was asked and not taken. */
+    w = s;
+    w.image.brightness = 60;
+    w.stream[1].bitrate = 1024;
+    CHECK(cs_differ(&c, CS_PARTS, &s, &w) == (CS_PART_IMAGE | CS_PART_ENC), "image and encoding differ");
+    cs_set_t got = w;
+    got.stream[1].bitrate = 768;
+    got.stream[0].bitrate = 2048;       /* moved on its own: not asked */
+    char d[256];
+    CHECK(cs_diff(&c, CS_PARTS, &s, &w, &got, d, sizeof d) == 1 && !strcmp(d, "sub bitrate 1024 -> 768"),
+          "the mismatch: the sub bitrate only (%s)", d);
+
+    /* JSON: what is offered, with its options; a PUT over it. */
+    cs_info_t i;
+    memset(&i, 0, sizeof i);
+    i.state = CS_READY;
+    i.caps = c;
+    i.set = s;
+    i.verified = -1;
+    snprintf(i.backend[0], 8, "onvif");
+    snprintf(i.backend[1], 8, "netip");
+    snprintf(i.backend[2], 8, "netip");
+    cJSON *o = cs_info_json(3, &i);
+    char *t = cJSON_PrintUnformatted(o);
+    CHECK(t && strstr(t, "\"backend\":{\"image\":\"onvif\",\"encoding\":\"netip\",\"osd\":\"netip\"}") &&
+              strstr(t, "\"brightness\":{\"value\":50,\"min\":0,\"max\":100}") && !strstr(t, "saturation") &&
+              strstr(t, "\"day_night\":{\"value\":\"auto\",\"options\":[\"auto\",\"day\",\"night\"]}") &&
+              strstr(t, "\"resolution\":{\"value\":\"1920x1080\",\"options\":[\"1920x1080\",\"1280x720\"]}") &&
+              strstr(t, "\"gop\":{\"value\":50,\"min\":1,\"max\":100,\"unit\":\"frames\"}") &&
+              strstr(t, "\"profile\":{\"value\":\"high\",\"options\":[\"baseline\",\"main\",\"high\"]}") &&
+              strstr(t, "\"name\":{\"value\":\"Gate\",\"max_length\":31}") && !strstr(t, "verified"),
+          "GET's JSON: %s", t ? t : "(null)");
+    free(t);
+    cJSON_Delete(o);
+    cJSON *put = cJSON_Parse("{\"image\": {\"brightness\": 61, \"day_night\": \"night\", \"mirror\": true},"
+                             " \"encoding\": {\"sub\": {\"resolution\": \"352x288\", \"bitrate_mode\": \"cbr\"}},"
+                             " \"osd\": {\"time_shown\": false, \"name_position\": \"bottom_left\"}}");
+    cs_set_t p = s;
+    unsigned parts;
+    CHECK(cs_set_from_json(put, &c, &p, &parts, why, sizeof why) == 0 && parts == CS_PARTS && p.image.brightness == 61 &&
+              p.image.daynight == CS_DN_NIGHT && p.image.mirror == 1 && p.stream[1].res.w == 352 &&
+              p.stream[1].rc == CS_RC_CBR && p.stream[0].bitrate == 4096 && !p.osd.time.on &&
+              p.osd.title.pos == CS_POS_LL,
+          "a PUT over the settings (%s)", why);
+    cJSON_Delete(put);
+    static const char *const bad[] = { "{\"image\": {\"brightnes\": 1}}", "{\"encoding\": {\"third\": {}}}",
+                                       "{\"image\": {\"day_night\": \"dusk\"}}", "{\"audio\": {}}", "{}",
+                                       "{\"encoding\": {\"main\": {\"resolution\": 5}}}" };
+    for (size_t k = 0; k < sizeof bad / sizeof bad[0]; ++k) {
+        put = cJSON_Parse(bad[k]);
+        p = s;
+        CHECK(cs_set_from_json(put, &c, &p, &parts, why, sizeof why) < 0, "%s refused: %s", bad[k], why);
+        cJSON_Delete(put);
+    }
+    p = s;
+    put = cJSON_Parse("{\"encoding\": {\"main\": {\"resolution\": \"1080P\"}}}");
+    CHECK(cs_set_from_json(put, &c, &p, &parts, why, sizeof why) == 0 && !strcmp(p.stream[0].res.name, "1080P") &&
+              p.stream[0].res.w == 0, "a resolution by its name");
+    cJSON_Delete(put);
+}
+
+/* ---- the channels with fake backends ------------------------------------------------------------- */
+
+/* "netip": encoding and OSD, no image; "onvif": image (and encoding,
+ * which netip's wins). */
+static cs_caps_t g_nc, g_oc;
+static cs_set_t  g_ns, g_os;
+static int       g_n_reads, g_o_reads, g_n_writes, g_o_writes, g_refuse_osd, g_stubborn, g_down;
+static unsigned  g_n_parts, g_o_parts;
+static int       g_reconnect_ch = -1;
+static unsigned  g_reconnect_streams;
+
+static int fits_n(const cs_camera_t *cam) { return !strncmp(cam->url, "netip://", 8) ? 2 : 1; }
+static int fits_o(const cs_camera_t *cam) { return !strncmp(cam->url, "netip://", 8) ? 1 : 2; }
+
+static int read_n(const cs_camera_t *cam, const volatile int *quit, cs_caps_t *caps, cs_set_t *set, char *err, size_t cap)
+{
+    (void)cam, (void)quit;
+    ++g_n_reads;
+    if (g_down) {
+        snprintf(err, cap, "connect: Connection refused");
+        return -1;
+    }
+    *caps = g_nc;
+    *set = g_ns;
+    return 0;
+}
+
+static int read_o(const cs_camera_t *cam, const volatile int *quit, cs_caps_t *caps, cs_set_t *set, char *err, size_t cap)
+{
+    (void)cam, (void)quit;
+    ++g_o_reads;
+    if (g_down) {
+        snprintf(err, cap, "connect: Connection refused");
+        return -1;
+    }
+    *caps = g_oc;
+    *set = g_os;
+    return 0;
+}
+
+static int write_n(const cs_camera_t *cam, const volatile int *quit, unsigned parts, const cs_set_t *cur,
+                   const cs_set_t *want, char refused[][160], int max, int *n)
+{
+    (void)cam, (void)quit, (void)cur;
+    ++g_n_writes;
+    g_n_parts = parts;
+    int bad = 0;
+    if (parts & CS_PART_ENC) {
+        if (!g_stubborn) memcpy(g_ns.stream, want->stream, sizeof g_ns.stream);
+    }
+    if (parts & CS_PART_OSD) {
+        if (g_refuse_osd) {
+            cs_refuse(refused, max, n, "AVEnc.VideoWidget: Ret 607 (configuration does not exist)");
+            ++bad;
+        } else {
+            g_ns.osd = want->osd;
+        }
+    }
+    return bad;
+}
+
+static int write_o(const cs_camera_t *cam, const volatile int *quit, unsigned parts, const cs_set_t *cur,
+                   const cs_set_t *want, char refused[][160], int max, int *n)
+{
+    (void)cam, (void)quit, (void)cur, (void)refused, (void)max, (void)n;
+    ++g_o_writes;
+    g_o_parts = parts;
+    if (parts & CS_PART_IMAGE) g_os.image = want->image;
+    return 0;
+}
+
+static const cs_ops_t k_n = { "netip", fits_n, read_n, write_n };
+static const cs_ops_t k_o = { "onvif", fits_o, read_o, write_o };
+
+static void reconnect(int ch, unsigned streams)
+{
+    g_reconnect_ch = ch;
+    g_reconnect_streams = streams;
+}
+
+static void test_channels(void)
+{
+    cs_caps_t c;
+    cs_set_t s;
+    fake_caps(&c, &s);
+    g_nc = c;
+    g_ns = s;
+    cs_caps_none(&g_nc);
+    g_nc.stream[0] = c.stream[0];
+    g_nc.stream[1] = c.stream[1];
+    g_nc.osd = c.osd;
+    g_oc = c;
+    g_os = s;
+    g_os.stream[0].bitrate = 1111;      /* onvif's encoding: never taken, netip's comes first */
+    const cs_ops_t *ops[] = { &k_o, &k_n };
+    cs_set_ops_for_tests(ops, 2);
+    cs_set_reconnect(reconnect);
+    cs_camera_t cams[3];
+    memset(cams, 0, sizeof cams);
+    snprintf(cams[0].url, sizeof cams[0].url, "netip://admin:x@10.0.0.2:34567/?ch=0");
+    cams[0].enabled = 1;
+    snprintf(cams[1].url, sizeof cams[1].url, "rtsp://admin:x@10.0.0.3/a");
+    cams[1].enabled = 0;
+    cs_apply(cams, 3);
+
+    cs_info_t i;
+    CHECK(cs_read(2, &i) == 0 && i.state == CS_OFF, "an empty channel: off");
+    CHECK(cs_read(1, &i) == 0 && i.state == CS_OFF, "a disabled camera: off");
+    CHECK(cs_read(99, &i) < 0, "no such channel");
+    CHECK(cs_read(0, &i) == 0 && i.state == CS_READY, "CAM1 read");
+    CHECK(!strcmp(i.backend[CS_IMAGE], "onvif") && !strcmp(i.backend[CS_ENC], "netip") &&
+              !strcmp(i.backend[CS_OSD], "netip") && g_n_reads == 1 && g_o_reads == 1,
+          "netip first (its URL's), the image from onvif (%s %s %s)", i.backend[0], i.backend[1], i.backend[2]);
+    CHECK(i.set.stream[0].bitrate == 4096, "the encoding is netip's (%d)", i.set.stream[0].bitrate);
+
+    /* A write: the image through onvif, the encoding through netip, the
+     * channel told; the OSD refused. */
+    cs_set_t w = i.set;
+    w.image.brightness = 70;
+    w.stream[0].res = c.stream[0].res[1];
+    snprintf(w.osd.name, sizeof w.osd.name, "Door");
+    g_refuse_osd = 1;
+    cs_info_t o;
+    int rc = cs_write(0, CS_PARTS, &w, &o);
+    CHECK(rc == 0 && o.state == CS_READY && g_o_writes == 1 && g_o_parts == CS_PART_IMAGE && g_n_writes == 1 &&
+              g_n_parts == (CS_PART_ENC | CS_PART_OSD),
+          "each backend once with its parts (onvif %u, netip %u)", g_o_parts, g_n_parts);
+    CHECK(o.n_refused == 1 && strstr(o.refused[0], "VideoWidget") && o.written == CS_PARTS,
+          "the OSD's refusal said (%d: %s)", o.n_refused, o.refused[0]);
+    CHECK(o.verified == 0 && strstr(o.mismatch, "name \"Door\" -> \"Gate\"") && !strstr(o.mismatch, "brightness"),
+          "and reads back otherwise there only (%s)", o.mismatch);
+    CHECK(o.set.image.brightness == 70 && o.set.stream[0].res.w == 1280, "the rest read back as written");
+    CHECK(g_reconnect_ch == 0 && g_reconnect_streams == 1, "the channel's main stream told to connect again (%d %u)",
+          g_reconnect_ch, g_reconnect_streams);
+    cJSON *j = cs_info_json(1, &o);
+    char *t = cJSON_PrintUnformatted(j);
+    CHECK(t && strstr(t, "\"written\":[\"image\",\"encoding\",\"osd\"]") && strstr(t, "\"verified\":false") &&
+              strstr(t, "\"refused\":[\"AVEnc.VideoWidget: Ret 607"), "the answer says so: %s", t ? t : "");
+    free(t);
+    cJSON_Delete(j);
+
+    /* Nothing changed: nothing written. */
+    g_refuse_osd = 0;
+    int nw = g_n_writes, ow = g_o_writes;
+    g_reconnect_ch = -1;
+    CHECK(cs_write(0, CS_PART_IMAGE | CS_PART_ENC, &o.set, &i) == 0 && i.verified == 1 && !i.written &&
+              g_n_writes == nw && g_o_writes == ow && g_reconnect_ch < 0,
+          "the same again: nothing sent, no reconnect");
+    /* A check that fails: nothing sent. */
+    w = o.set;
+    w.stream[1].res = (cs_res_t){ 999, 999, "" };
+    CHECK(cs_write(0, CS_PART_ENC, &w, &i) == -1 && strstr(i.error, "999x999") && g_n_writes == nw,
+          "a resolution it lacks: refused before anything is sent (%s)", i.error);
+    /* A part the camera has none of. */
+    g_oc.image.brightness = g_oc.image.contrast = (cs_range_t){ 1, 0 };
+    g_oc.image.daynight = 0;
+    g_oc.image.mirror = g_oc.image.flip = 0;
+    cs_caps_none(&g_oc);
+    CHECK(cs_write(0, CS_PART_IMAGE, &o.set, &i) == -1 && strstr(i.error, "no image"), "no image settings: %s", i.error);
+    /* A camera that answers OK and keeps its own. */
+    g_stubborn = 1;
+    w = o.set;
+    w.stream[1].bitrate = 1024;
+    CHECK(cs_write(0, CS_PART_ENC, &w, &i) == 0 && i.verified == 0 && strstr(i.mismatch, "sub bitrate 1024 -> 512") &&
+              g_reconnect_streams == 2,
+          "stubborn: reads back otherwise (%s), the sub-stream told", i.mismatch);
+    g_stubborn = 0;
+    /* Unreachable. */
+    g_down = 1;
+    CHECK(cs_read(0, &i) == 0 && i.state == CS_ERROR && strstr(i.error, "refused"), "down: an error (%s)", i.error);
+    g_down = 0;
+
+    /* The UI's worker. */
+    cs_info_t p;
+    cs_poll(0, &p);
+    unsigned gen = p.gen;
+    CHECK(cs_request_read(0) == 0, "a read queued");
+    for (int k = 0; k < 200; ++k) {
+        cs_poll(0, &p);
+        if (p.state != CS_BUSY && p.gen != gen) break;
+        sleep_ms(10);
+    }
+    CHECK(p.state == CS_READY && p.gen != gen, "the worker read it (%s)", cs_state_name(p.state));
+    w = p.set;
+    w.osd.time.on = 0;
+    CHECK(cs_request_write(0, CS_PART_OSD, &w) == 0, "a write queued");
+    gen = p.gen;
+    for (int k = 0; k < 200; ++k) {
+        cs_poll(0, &p);
+        if (p.state != CS_BUSY && p.gen != gen) break;
+        sleep_ms(10);
+    }
+    CHECK(p.state == CS_READY && p.verified == 1 && !p.set.osd.time.on, "the worker wrote it");
+    /* Another camera on the channel: forgotten. */
+    snprintf(cams[0].url, sizeof cams[0].url, "rtsp://admin:x@10.0.0.9/a");
+    cs_apply(cams, 3);
+    cs_poll(0, &p);
+    CHECK(p.state == CS_IDLE, "a new camera: not read yet");
+    cs_shutdown();
+    cs_set_ops_for_tests(NULL, 0);
+}
+
+int main(void)
+{
+    test_netip();
+    test_onvif();
+    test_check_json();
+    test_channels();
+    printf("%d checks, %d failed\n", g_checks, g_fail);
+    return g_fail ? 1 : 0;
+}

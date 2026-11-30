@@ -14,7 +14,9 @@
  *   -> ptz_start (the cameras' PTZ: a worker per channel once used),
  *      talk_apply (talking to the cameras: a worker per session)
  *   -> det_apply (the cameras' detection settings, detect.h: read and
- *      written only when asked)
+ *      written only when asked), cs_apply (the cameras' own image,
+ *      encoding and OSD settings, camset.h: the same; a new encoding
+ *      makes its channel connect again)
  *   -> alarm_start (the alarm rules' worker, alarm.h: camera events and
  *      the recorder's own alarms to their actions)
  *   -> api_start (HTTP/WebSocket API on its own threads, if configured),
@@ -27,7 +29,7 @@
  *      (channels_apply)
  *   -> SIGINT/SIGTERM: api_stop, alarm_stop (the buzzer off),
  *      ptz_shutdown (every move stopped), talk_shutdown (every talk
- *      ended), det_shutdown,
+ *      ended), det_shutdown, cs_shutdown,
  *      channels_stop, hal_shutdown.
  */
 #include <dirent.h>
@@ -72,6 +74,7 @@
 #include "ptz.h"
 #include "talk.h"
 #include "talk_local.h"
+#include "camset.h"
 #include "detect.h"
 #include "onvif_events.h"
 #include "rtsp_server.h"
@@ -532,6 +535,21 @@ static void apply_detect(const vigil_config_t *c)
     memset(cams, 0, sizeof cams);
 }
 
+/* The cameras as their own settings take them (cs_apply). */
+static void apply_camset(const vigil_config_t *c)
+{
+    static cs_camera_t cams[CS_CH_MAX];
+    int n = c->n_cameras < CS_CH_MAX ? c->n_cameras : CS_CH_MAX;
+    memset(cams, 0, sizeof cams);
+    for (int i = 0; i < n; ++i) {
+        snprintf(cams[i].url, sizeof cams[i].url, "%s", c->cameras[i].url);
+        snprintf(cams[i].onvif_url, sizeof cams[i].onvif_url, "%s", c->cameras[i].onvif_url);
+        cams[i].enabled = c->cameras[i].enabled;
+    }
+    cs_apply(cams, n);
+    memset(cams, 0, sizeof cams);
+}
+
 /* ---- the alarm rules' actions (alarm.h), on its worker thread ---------------------- */
 
 static void alarm_buzzer(void *user, int on)
@@ -652,6 +670,7 @@ static void apply_config_(void)
     apply_ptz(&c);
     apply_talk(&c);
     apply_detect(&c);
+    apply_camset(&c);
     alarm_apply(&c);
     apply_output(c.display.output);
     apply_output_adj(&c.display, 0);
@@ -884,6 +903,8 @@ int main(int argc, char **argv)
         apply_ptz(&running);
         apply_talk(&running);
         apply_detect(&running);
+        cs_set_reconnect(channels_reconnect);
+        apply_camset(&running);
         alarm_set_ops(&k_alarm_ops);
         alarm_apply(&running);
         if (alarm_start() < 0) vg_log("alarm: cannot start its worker; the alarm rules do nothing");
@@ -916,6 +937,7 @@ int main(int argc, char **argv)
         talk_local_shutdown();
         talk_shutdown();                /* every camera told to stop talking */
         det_shutdown();
+        cs_shutdown();
         snapshot_stop();
         disc_shutdown();
         mgmt_stop();

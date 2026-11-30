@@ -1,0 +1,335 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* camset.h — a camera's own settings, read from it and written to it in
+ * its own protocol, as a recorder's "camera parameters" pages do
+ * (docs/api.md, Camera settings; docs/ui.md, Channels):
+ *
+ *   image     brightness, contrast, saturation, sharpness, hue, day/night
+ *             (the IR-cut filter: auto, day, night), mirror, flip, WDR
+ *             and its level
+ *   encoding  per stream (main, sub): codec, resolution, frame rate,
+ *             bitrate and its mode (CBR, VBR), GOP, profile, quality
+ *   OSD       the name the camera draws on its picture, whether it and
+ *             the time are drawn, and in which corner
+ *
+ * What a camera offers is read with its values (cs_caps_t): ranges in the
+ * camera's own units, the choices it lists, and nothing it does not have,
+ * which is then neither shown nor written.
+ *
+ * Protocols (backends) sit behind cs_ops_t, one source file each, listed
+ * in camset.c (k_backends): NETIP (camset_netip.c, Xiongmai's
+ * configuration) and ONVIF (camset_onvif.c: Media, Media2, Imaging). A
+ * camera is read with the backend that fits it best (the channel's own
+ * protocol: NETIP for a netip:// URL, ONVIF for the others); a part
+ * (image, encoding, OSD) that one does not offer is read with the next
+ * backend that does, and written back through the same one.
+ *
+ * Writing changes the camera: only when asked (the API's PUT, the page's
+ * Save after its question), never by vigild on its own, only the parts
+ * asked for, and in them only what differs from what the camera has now.
+ * What the camera refuses (a NETIP Ret, an ONVIF fault) is said per call;
+ * what it answers OK to and keeps is found by reading it back and
+ * comparing (`mismatch`). After an encoding change the channel's session
+ * of that stream is told (cs_set_reconnect), so the recorder takes the
+ * new stream at once.
+ *
+ * Every call blocks on the network with its own time limits: the API calls
+ * cs_read and cs_write on its own thread, the UI goes through
+ * cs_request_* / cs_poll (a worker). Calls to one camera are one at a
+ * time.
+ */
+#ifndef CAMSET_H
+#define CAMSET_H
+
+#include <stddef.h>
+
+#include "channel.h"
+
+#define CS_CH_MAX    CHANNEL_MAX
+#define CS_STREAMS   2                  /* main, sub */
+#define CS_RES_MAX   24
+#define CS_COORD     10000              /* OSD positions: 0..CS_COORD from the top left */
+#define CS_NAME_MAX  64
+#define CS_REFUSED   4
+
+/* The parts, written separately. */
+enum { CS_PART_IMAGE = 1u, CS_PART_ENC = 2u, CS_PART_OSD = 4u, CS_PARTS = 7u };
+enum { CS_IMAGE = 0, CS_ENC = 1, CS_OSD = 2, CS_NPARTS = 3 };
+const char *cs_part_name(int part);     /* "image", "encoding", "osd" */
+
+enum { CS_DN_AUTO, CS_DN_DAY, CS_DN_NIGHT, CS_DN_N };
+enum { CS_CODEC_H264, CS_CODEC_H265, CS_CODEC_N };
+enum { CS_RC_CBR, CS_RC_VBR, CS_RC_N };
+enum { CS_PROF_BASELINE, CS_PROF_MAIN, CS_PROF_HIGH, CS_PROF_N };
+enum { CS_POS_UL, CS_POS_UR, CS_POS_LL, CS_POS_LR, CS_POS_CUSTOM, CS_POS_N };
+
+/* Their names in the API ("auto", "h265", "vbr", "main", "top_left");
+ * cs_*_parse: the index, -1 for another. */
+const char *cs_dn_name(int v);
+const char *cs_codec_name(int v);
+const char *cs_rc_name(int v);
+const char *cs_prof_name(int v);
+const char *cs_pos_name(int v);
+int cs_dn_parse(const char *s);
+int cs_codec_parse(const char *s);
+int cs_rc_parse(const char *s);
+int cs_prof_parse(const char *s);
+int cs_pos_parse(const char *s);
+
+/* A range in the camera's units; min > max: not offered. */
+typedef struct {
+    int min, max;
+} cs_range_t;
+#define CS_OFFERED(r) ((r).min <= (r).max)
+
+/* ---- image ---------------------------------------------------------------------------- */
+
+typedef struct {
+    cs_range_t brightness, contrast, saturation, sharpness, hue, wdr_level;
+    unsigned   daynight;                /* CS_DN_* bits offered */
+    int        mirror, flip;            /* can be set */
+    /* Mirror and flip only together (ONVIF's Rotate: 180 degrees). */
+    int        rotate_only;
+    int        wdr;                     /* WDR on/off can be set */
+} cs_image_caps_t;
+
+typedef struct {
+    int brightness, contrast, saturation, sharpness, hue;
+    int daynight;                       /* CS_DN_* */
+    int mirror, flip;                   /* 0, 1 */
+    int wdr, wdr_level;
+} cs_image_t;
+
+/* ---- encoding -------------------------------------------------------------------------- */
+
+typedef struct {
+    int  w, h;                          /* 0x0: the camera names it only */
+    char name[16];                      /* the camera's word for it (XM "1080P"); "" none */
+} cs_res_t;
+
+typedef struct {
+    int        present;                 /* the camera has this stream and says how it is set */
+    unsigned   codecs;                  /* CS_CODEC_* bits */
+    int        n_res;
+    cs_res_t   res[CS_RES_MAX];
+    cs_range_t fps, bitrate, gop, quality;  /* bitrate kbit/s */
+    int        gop_secs;                /* the GOP is set in seconds (XM's), else in frames */
+    unsigned   rcs;                     /* CS_RC_* bits */
+    unsigned   profiles[CS_CODEC_N];    /* CS_PROF_* bits per codec */
+} cs_stream_caps_t;
+
+typedef struct {
+    int      codec;                     /* CS_CODEC_*; -1 another (MJPEG...) */
+    cs_res_t res;
+    int      fps, bitrate, rc, gop, profile, quality;   /* rc, profile: -1 not known */
+} cs_stream_t;
+
+/* ---- OSD ------------------------------------------------------------------------------- */
+
+typedef struct {
+    int      name_len;                  /* the name can be changed: its most bytes; 0 not */
+    int      name_switch, time_switch;  /* can be shown and hidden */
+    unsigned positions;                 /* CS_POS_* bits a position can be set to (0: none) */
+} cs_osd_caps_t;
+
+typedef struct {
+    int on;                             /* drawn */
+    int pos;                            /* CS_POS_* */
+    int x, y;                           /* where (0..CS_COORD), as read */
+} cs_osd_item_t;
+
+typedef struct {
+    char          name[CS_NAME_MAX];
+    cs_osd_item_t title, time;
+} cs_osd_t;
+
+/* ---- the whole ------------------------------------------------------------------------- */
+
+typedef struct {
+    cs_image_caps_t  image;
+    cs_stream_caps_t stream[CS_STREAMS];
+    cs_osd_caps_t    osd;
+} cs_caps_t;
+
+typedef struct {
+    cs_image_t  image;
+    cs_stream_t stream[CS_STREAMS];
+    cs_osd_t    osd;
+} cs_set_t;
+
+/* The parts `c` offers anything of (CS_PART_* bits). */
+unsigned cs_parts_offered(const cs_caps_t *c);
+/* Nothing offered, every value unknown. */
+void cs_caps_none(cs_caps_t *c);
+void cs_set_none(cs_set_t *s);
+
+typedef enum {
+    CS_OFF = 0,                         /* no camera, or disabled */
+    CS_IDLE,                            /* not read yet */
+    CS_BUSY,                            /* reading or writing (cs_poll) */
+    CS_READY,
+    CS_NONE,                            /* the camera has no settings vigil can set */
+    CS_ERROR,                           /* unreachable, refused: `error` */
+} cs_state_t;
+const char *cs_state_name(cs_state_t s);    /* "off", "idle", "busy", "ready", "none", "error" */
+
+typedef struct {
+    cs_state_t state;
+    char       backend[CS_NPARTS][8];   /* which backend each part came from ("" none) */
+    cs_caps_t  caps;
+    cs_set_t   set;
+    char       error[160];              /* why ERROR or NONE */
+    /* After a write: the parts written; what the camera refused (a call
+     * it answered with an error); whether it reads back as written (1),
+     * not (0, `mismatch`), or -1 no write yet. */
+    unsigned   written;
+    int        n_refused;
+    char       refused[CS_REFUSED][160];
+    int        verified;
+    char       mismatch[256];
+    unsigned   gen;                     /* moves with every result */
+} cs_info_t;
+
+/* One channel's camera as the configuration has it. */
+typedef struct {
+    char url[512];                      /* "" no camera */
+    char onvif_url[160];
+    int  enabled;
+} cs_camera_t;
+
+/* ---- the channels -------------------------------------------------------------------------- */
+
+/* The cameras (the main thread, when the configuration changes): a
+ * channel whose camera changed forgets what it read. Never blocks. */
+void cs_apply(const cs_camera_t *cams, int n);
+
+/* Read channel `ch`'s (0-based) camera now: 0 with `out` (READY, NONE,
+ * OFF or ERROR), -1 no such channel. Blocks (seconds). */
+int cs_read(int ch, cs_info_t *out);
+
+/* Write the parts `parts` of `want` to channel `ch`'s camera, then read it
+ * back. The camera is read first; `want` is checked against what it says
+ * it can do now (cs_check: -1 and nothing written when it cannot be).
+ * 0 written (`out`: verified, mismatch, refused), -1 nothing written
+ * (`out->error`), -2 no such channel. Blocks. */
+int cs_write(int ch, unsigned parts, const cs_set_t *want, cs_info_t *out);
+
+/* The same off the caller's thread (the UI's): queued for the worker, one
+ * at a time. 0, or -1 (no channel, the queue full). cs_poll: what is
+ * known now (state BUSY while a call is queued or runs). */
+int  cs_request_read(int ch);
+int  cs_request_write(int ch, unsigned parts, const cs_set_t *want);
+void cs_poll(int ch, cs_info_t *out);
+
+/* After an encoding change was written: channel `ch`'s sessions of the
+ * streams in `streams` (bit 0 main, 1 sub) should connect again (the app
+ * sets it: channels_reconnect). NULL: nothing. */
+void cs_set_reconnect(void (*fn)(int ch, unsigned streams));
+
+/* Stop the worker (waiting for a call in flight to give up). */
+void cs_shutdown(void);
+
+/* ---- the model -------------------------------------------------------------------------------- */
+
+/* Make the parts `parts` of `s` something `caps` can take: what is not
+ * offered keeps `cur`'s value, numbers into their ranges, a profile the
+ * codec has. 0 when nothing needed changing, 1 when something was (`why`:
+ * the first), -1 when it cannot be (a codec, resolution or choice the
+ * camera does not offer, a name too long: `why`). */
+int cs_check(const cs_caps_t *caps, const cs_set_t *cur, unsigned parts, cs_set_t *s, char *why, size_t cap);
+
+/* Which of `parts` differ between `a` and `b` (what `caps` offers). */
+unsigned cs_differ(const cs_caps_t *caps, unsigned parts, const cs_set_t *a, const cs_set_t *b);
+
+/* The differences between what was written and what reads back, in words
+ * ("brightness 60 -> 50", "main bitrate 4096 -> 2048"), in the parts
+ * `parts`, of the settings that `want` changes from `base` (NULL: every
+ * one): a camera that moves the bitrate with the resolution was not asked
+ * to keep it. Their number; 0 none. */
+int cs_diff(const cs_caps_t *caps, unsigned parts, const cs_set_t *base, const cs_set_t *want, const cs_set_t *got,
+            char *out, size_t cap);
+
+/* A resolution in words: "1920x1080", or the camera's name when that is
+ * all there is. */
+void cs_res_text(const cs_res_t *r, char *out, size_t cap);
+/* `r` among the camera's (same size, or same name): its index, -1. */
+int cs_res_find(const cs_stream_caps_t *c, const cs_res_t *r);
+
+/* ---- JSON (the API's) ----------------------------------------------------------------------------- */
+
+struct cJSON;
+/* { "channel", "state", "error", "backend": {part: name}, "image": {...},
+ *   "encoding": {"main": {...}, "sub": {...}}, "osd": {...}, and after a
+ *   write "written", "refused", "verified", "mismatch" }: each setting
+ *   {"value", and "min"/"max" or "options"}. */
+struct cJSON *cs_info_json(int ch, const cs_info_t *i);
+/* A PUT's body over `s` (what it leaves out stays): the parts it names
+ * into *parts. 0, or -1 with `why`. */
+int cs_set_from_json(const struct cJSON *o, const cs_caps_t *caps, cs_set_t *s, unsigned *parts, char *why,
+                     size_t cap);
+
+/* ---- the backends -------------------------------------------------------------------------------- */
+
+/* A protocol. Each call on fresh connections, blocking, giving up once
+ * *quit is set.
+ *   fits   2 the camera's own protocol (its URL's), 1 it may answer it
+ *          too, 0 never tried
+ *   read   0 with what it offers in `caps` and the values in `set` (a
+ *          part it has nothing of left as cs_caps_none has it), 1 none
+ *          at all (`err`), -1 failed (`err`)
+ *   write  the parts `parts` of `want` (checked; `cur` is what read gave):
+ *          only what differs. 0 all taken, the number of calls the camera
+ *          refused (each said in `refused`, *n_refused counting), -1 none
+ *          could be made (`refused[0]`: why). */
+typedef struct {
+    const char *name;                   /* "netip", "onvif": the API's "backend" */
+    int (*fits)(const cs_camera_t *cam);
+    int (*read)(const cs_camera_t *cam, const volatile int *quit, cs_caps_t *caps, cs_set_t *set, char *err,
+                size_t cap);
+    int (*write)(const cs_camera_t *cam, const volatile int *quit, unsigned parts, const cs_set_t *cur,
+                 const cs_set_t *want, char refused[][160], int max, int *n_refused);
+} cs_ops_t;
+
+extern const cs_ops_t cs_netip_ops, cs_onvif_ops;
+
+/* Tests: these backends instead of the real ones (NULL: those again). */
+void cs_set_ops_for_tests(const cs_ops_t *const *ops, int n);
+
+/* A refusal into a backend's list. */
+void cs_refuse(char refused[][160], int max, int *n, const char *fmt, ...) __attribute__((format(printf, 4, 5)));
+
+/* ---- NETIP's wire (pure, for tests) ------------------------------------------------------------- */
+
+/* One channel's objects: AVEnc.VideoColor's (a list of time sections),
+ * Camera.Param's, Camera.ParamEx's, Simplify.Encode's, AVEnc.VideoWidget's,
+ * EncodeCapability (the whole; may be NULL); any may be NULL (the camera
+ * has none). `ch`: the channel, for EncodeCapability's per-channel lists. */
+void cs_netip_parse(const struct cJSON *color, const struct cJSON *param, const struct cJSON *paramex,
+                    const struct cJSON *encode, const struct cJSON *widget, const struct cJSON *enc_cap, int ch,
+                    cs_caps_t *caps, cs_set_t *s);
+/* `want` into those objects in place where it differs from `cur`, only the
+ * fields vigil sets (the rest as the camera gave it). Which objects
+ * changed: bits 0 color, 1 param, 2 paramex, 3 encode, 4 widget. */
+unsigned cs_netip_apply(struct cJSON *color, struct cJSON *param, struct cJSON *paramex, struct cJSON *encode,
+                        struct cJSON *widget, const cs_caps_t *caps, const cs_set_t *cur, const cs_set_t *want);
+/* XM's resolution names: the size of one (0 unknown), the name of mask bit `bit` ("" none). */
+int cs_xm_res_size(const char *name, int *w, int *h);
+const char *cs_xm_res_bit(int bit);
+
+/* ---- ONVIF's wire (pure, for tests) -------------------------------------------------------------- */
+
+/* GetImagingSettings and GetOptions (Imaging 2.0) into the image part. */
+void cs_onvif_imaging(const char *settings, size_t slen, const char *options, size_t olen, cs_image_caps_t *c,
+                      cs_image_t *v);
+/* The ImagingSettings of a SetImagingSettings for what differs. "" when
+ * nothing does. -1 when it does not fit. */
+int cs_onvif_imaging_body(const cs_image_caps_t *c, const cs_image_t *cur, const cs_image_t *want, char *out,
+                          size_t cap);
+/* A Media (1) VideoEncoderConfiguration and its options; a Media2 one and
+ * its options (one Options element per encoding). */
+void cs_onvif_venc(const char *cfg, size_t clen, const char *opts, size_t olen, cs_stream_caps_t *c, cs_stream_t *v);
+void cs_onvif_venc2(const char *cfg, size_t clen, const char *opts, size_t olen, cs_stream_caps_t *c,
+                    cs_stream_t *v);
+/* GetOSDs and GetOSDOptions into the OSD part. */
+void cs_onvif_osd(const char *osds, size_t len, const char *opts, size_t olen, cs_osd_caps_t *c, cs_osd_t *v);
+
+#endif /* CAMSET_H */

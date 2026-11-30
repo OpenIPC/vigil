@@ -50,6 +50,10 @@ add_test(NAME ptz COMMAND test_ptz ${CMAKE_CURRENT_BINARY_DIR})
 add_executable(test_detect test_detect.c)
 target_link_libraries(test_detect PRIVATE vigil_core)
 add_test(NAME detect COMMAND test_detect)
+# The cameras' own settings: XM's and ONVIF's wire, checks, JSON, the calls.
+add_executable(test_camset test_camset.c)
+target_link_libraries(test_camset PRIVATE vigil_core)
+add_test(NAME camset COMMAND test_camset)
 
 # src/sys on a fake root: fake /etc, /sys, /proc and /dev files, and a
 # recorder in place of ifup, mkfs, mount, date, ntpd, hostname, curl.

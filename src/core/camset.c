@@ -1,0 +1,1101 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* camset.c — the cameras' own settings (camset.h): the names, the checks
+ * and comparisons, the channels' cameras and the calls to them one at a
+ * time through the backends, the UI's worker, the API's JSON. The
+ * protocols are camset_netip.c and camset_onvif.c. */
+#define _DEFAULT_SOURCE
+#include <pthread.h>
+#include <stdarg.h>
+#include <stddef.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "camset.h"
+#include "cJSON.h"
+#include "log.h"
+
+#define QUEUE 8
+
+/* The protocols, best first when they fit a camera equally: a new one
+ * (a vendor's own) is a camset_<name>.c and a line here. */
+static const cs_ops_t *const k_backends[] = { &cs_netip_ops, &cs_onvif_ops };
+#define N_BACKENDS ((int)(sizeof k_backends / sizeof k_backends[0]))
+#define BACKENDS_MAX 8
+
+/* ---- names --------------------------------------------------------------------------- */
+
+static const char *const PARTS[CS_NPARTS] = { "image", "encoding", "osd" };
+static const char *const DNS[CS_DN_N] = { "auto", "day", "night" };
+static const char *const CODECS[CS_CODEC_N] = { "h264", "h265" };
+static const char *const RCS[CS_RC_N] = { "cbr", "vbr" };
+static const char *const PROFS[CS_PROF_N] = { "baseline", "main", "high" };
+static const char *const POSS[CS_POS_N] = { "top_left", "top_right", "bottom_left", "bottom_right", "custom" };
+static const char *const STREAMS[CS_STREAMS] = { "main", "sub" };
+
+static const char *name_of(const char *const *t, int n, int v) { return v >= 0 && v < n ? t[v] : ""; }
+static int parse_of(const char *const *t, int n, const char *s)
+{
+    for (int i = 0; s && i < n; ++i)
+        if (!strcmp(s, t[i])) return i;
+    return -1;
+}
+
+const char *cs_part_name(int part) { return name_of(PARTS, CS_NPARTS, part); }
+const char *cs_dn_name(int v) { return name_of(DNS, CS_DN_N, v); }
+const char *cs_codec_name(int v) { return name_of(CODECS, CS_CODEC_N, v); }
+const char *cs_rc_name(int v) { return name_of(RCS, CS_RC_N, v); }
+const char *cs_prof_name(int v) { return name_of(PROFS, CS_PROF_N, v); }
+const char *cs_pos_name(int v) { return name_of(POSS, CS_POS_N, v); }
+int cs_dn_parse(const char *s) { return parse_of(DNS, CS_DN_N, s); }
+int cs_codec_parse(const char *s) { return parse_of(CODECS, CS_CODEC_N, s); }
+int cs_rc_parse(const char *s) { return parse_of(RCS, CS_RC_N, s); }
+int cs_prof_parse(const char *s) { return parse_of(PROFS, CS_PROF_N, s); }
+int cs_pos_parse(const char *s) { return parse_of(POSS, CS_POS_N, s); }
+
+const char *cs_state_name(cs_state_t s)
+{
+    static const char *const n[] = { "off", "idle", "busy", "ready", "none", "error" };
+    return (unsigned)s < sizeof n / sizeof n[0] ? n[s] : "error";
+}
+
+/* ---- the model ------------------------------------------------------------------------ */
+
+/* The image's numbers and the streams', as tables: one loop for each
+ * check, comparison and JSON field. */
+typedef struct {
+    const char *key, *words;
+    size_t      v, c;                   /* offsets in the values' and the caps' structs */
+} num_t;
+
+#define IMG(k, w, f) { k, w, offsetof(cs_image_t, f), offsetof(cs_image_caps_t, f) }
+static const num_t IMG_NUM[] = {
+    IMG("brightness", "brightness", brightness), IMG("contrast", "contrast", contrast),
+    IMG("saturation", "saturation", saturation), IMG("sharpness", "sharpness", sharpness),
+    IMG("hue", "hue", hue), IMG("wdr_level", "WDR level", wdr_level),
+};
+#define N_IMG_NUM ((int)(sizeof IMG_NUM / sizeof IMG_NUM[0]))
+#define STR(k, w, f) { k, w, offsetof(cs_stream_t, f), offsetof(cs_stream_caps_t, f) }
+static const num_t STR_NUM[] = {
+    STR("fps", "frame rate", fps), STR("bitrate", "bitrate", bitrate), STR("gop", "GOP", gop),
+    STR("quality", "quality", quality),
+};
+#define N_STR_NUM ((int)(sizeof STR_NUM / sizeof STR_NUM[0]))
+
+#define VAL(p, off) (*(int *)((char *)(p) + (off)))
+#define CVAL(p, off) (*(const int *)((const char *)(p) + (off)))
+#define RNG(p, off) (*(const cs_range_t *)((const char *)(p) + (off)))
+
+static const cs_range_t NONE_RANGE = { 1, 0 };
+
+void cs_caps_none(cs_caps_t *c)
+{
+    memset(c, 0, sizeof *c);
+    for (int i = 0; i < N_IMG_NUM; ++i) *(cs_range_t *)((char *)&c->image + IMG_NUM[i].c) = NONE_RANGE;
+    for (int s = 0; s < CS_STREAMS; ++s)
+        for (int i = 0; i < N_STR_NUM; ++i) *(cs_range_t *)((char *)&c->stream[s] + STR_NUM[i].c) = NONE_RANGE;
+}
+
+void cs_set_none(cs_set_t *s)
+{
+    memset(s, 0, sizeof *s);
+    s->image.daynight = -1;
+    for (int i = 0; i < CS_STREAMS; ++i) {
+        s->stream[i].codec = s->stream[i].rc = s->stream[i].profile = -1;
+    }
+    s->osd.title.pos = s->osd.time.pos = -1;
+}
+
+static int image_offered(const cs_image_caps_t *c)
+{
+    for (int i = 0; i < N_IMG_NUM; ++i)
+        if (CS_OFFERED(RNG(c, IMG_NUM[i].c))) return 1;
+    return c->daynight || c->mirror || c->flip || c->wdr;
+}
+
+static int osd_offered(const cs_osd_caps_t *c) { return c->name_len || c->name_switch || c->time_switch || c->positions; }
+
+unsigned cs_parts_offered(const cs_caps_t *c)
+{
+    unsigned p = 0;
+    if (image_offered(&c->image)) p |= CS_PART_IMAGE;
+    if (c->stream[0].present || c->stream[1].present) p |= CS_PART_ENC;
+    if (osd_offered(&c->osd)) p |= CS_PART_OSD;
+    return p;
+}
+
+void cs_res_text(const cs_res_t *r, char *out, size_t cap)
+{
+    if (r->w > 0 && r->h > 0) snprintf(out, cap, "%dx%d", r->w, r->h);
+    else snprintf(out, cap, "%s", r->name);
+}
+
+int cs_res_find(const cs_stream_caps_t *c, const cs_res_t *r)
+{
+    for (int i = 0; i < c->n_res; ++i) {
+        const cs_res_t *o = &c->res[i];
+        if (r->w > 0 && r->h > 0 && o->w == r->w && o->h == r->h) return i;
+    }
+    for (int i = 0; i < c->n_res; ++i)
+        if (r->name[0] && !strcmp(c->res[i].name, r->name)) return i;
+    return -1;
+}
+
+static int same_res(const cs_res_t *a, const cs_res_t *b)
+{
+    if (a->w > 0 && b->w > 0) return a->w == b->w && a->h == b->h;
+    return !strcmp(a->name, b->name);
+}
+
+/* ---- the checks ------------------------------------------------------------------------ */
+
+static void said(int *rc, char *why, size_t cap, const char *fmt, ...) __attribute__((format(printf, 4, 5)));
+static void said(int *rc, char *why, size_t cap, const char *fmt, ...)
+{
+    if (*rc == 0 && why && cap) {
+        va_list ap;
+        va_start(ap, fmt);
+        vsnprintf(why, cap, fmt, ap);
+        va_end(ap);
+    }
+    if (*rc == 0) *rc = 1;
+}
+
+static int fail(char *why, size_t cap, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
+static int fail(char *why, size_t cap, const char *fmt, ...)
+{
+    if (why && cap) {
+        va_list ap;
+        va_start(ap, fmt);
+        vsnprintf(why, cap, fmt, ap);
+        va_end(ap);
+    }
+    return -1;
+}
+
+static void clamp_num(const cs_range_t *r, int *v, int keep, const char *words, int *rc, char *why, size_t cap)
+{
+    if (!CS_OFFERED(*r)) {
+        *v = keep;
+        return;
+    }
+    int n = *v < r->min ? r->min : *v > r->max ? r->max : *v;
+    if (n != *v) said(rc, why, cap, "%s %d is outside %d..%d: %d", words, *v, r->min, r->max, n);
+    *v = n;
+}
+
+static int check_image(const cs_image_caps_t *c, const cs_image_t *cur, cs_image_t *s, int *rc, char *why, size_t cap)
+{
+    for (int i = 0; i < N_IMG_NUM; ++i)
+        clamp_num(&RNG(c, IMG_NUM[i].c), &VAL(s, IMG_NUM[i].v), CVAL(cur, IMG_NUM[i].v), IMG_NUM[i].words, rc, why,
+                  cap);
+    if (!c->daynight) s->daynight = cur->daynight;
+    else if (s->daynight < 0 || s->daynight >= CS_DN_N || !(c->daynight & 1u << s->daynight))
+        return fail(why, cap, "day/night: not a mode the camera offers");
+    s->mirror = c->mirror ? !!s->mirror : cur->mirror;
+    s->flip = c->flip ? !!s->flip : cur->flip;
+    if (c->rotate_only && c->mirror && c->flip && s->mirror != s->flip)
+        return fail(why, cap, "the camera turns its picture 180 degrees only: mirror and flip together");
+    s->wdr = c->wdr ? !!s->wdr : cur->wdr;
+    return 0;
+}
+
+static int check_stream(const char *sn, const cs_stream_caps_t *c, const cs_stream_t *cur, cs_stream_t *s, int *rc,
+                        char *why, size_t cap)
+{
+    if (!c->present) {
+        *s = *cur;
+        return 0;
+    }
+    if (!c->codecs) s->codec = cur->codec;
+    else if (s->codec < 0 || s->codec >= CS_CODEC_N || !(c->codecs & 1u << s->codec))
+        return fail(why, cap, "%s stream: a codec the camera does not offer", sn);
+    if (!c->n_res) {
+        s->res = cur->res;
+    } else {
+        int k = cs_res_find(c, &s->res);
+        if (k < 0) {
+            char t[32];
+            cs_res_text(&s->res, t, sizeof t);
+            return fail(why, cap, "%s stream: the camera does not offer %s", sn, t);
+        }
+        s->res = c->res[k];
+    }
+    char words[48];
+    for (int i = 0; i < N_STR_NUM; ++i) {
+        snprintf(words, sizeof words, "%s %s", sn, STR_NUM[i].words);
+        clamp_num(&RNG(c, STR_NUM[i].c), &VAL(s, STR_NUM[i].v), CVAL(cur, STR_NUM[i].v), words, rc, why, cap);
+    }
+    if (!c->rcs) s->rc = cur->rc;
+    else if (s->rc < 0 || s->rc >= CS_RC_N || !(c->rcs & 1u << s->rc))
+        return fail(why, cap, "%s stream: a bitrate mode the camera does not offer", sn);
+    unsigned pm = s->codec >= 0 && s->codec < CS_CODEC_N ? c->profiles[s->codec] : 0;
+    if (!pm) {
+        s->profile = s->codec == cur->codec ? cur->profile : -1;
+    } else if (s->profile < 0 || s->profile >= CS_PROF_N || !(pm & 1u << s->profile)) {
+        /* A new codec without its own profile asked for: its main one. */
+        if (s->profile != cur->profile && s->profile >= 0)
+            return fail(why, cap, "%s stream: a profile the camera does not offer for %s", sn,
+                        s->codec == CS_CODEC_H265 ? "H.265" : "H.264");
+        int p = pm & 1u << CS_PROF_MAIN ? CS_PROF_MAIN : __builtin_ctz(pm);
+        if (s->profile >= 0) said(rc, why, cap, "%s stream: profile %s for the new codec", sn, cs_prof_name(p));
+        s->profile = p;
+    }
+    return 0;
+}
+
+static int check_item(const char *what, const cs_osd_caps_t *c, int sw, const cs_osd_item_t *cur, cs_osd_item_t *s,
+                      char *why, size_t cap)
+{
+    s->on = sw ? !!s->on : cur->on;
+    if (!c->positions || s->pos == cur->pos) {
+        s->pos = cur->pos;
+        s->x = cur->x;
+        s->y = cur->y;
+        return 0;
+    }
+    if (s->pos < 0 || s->pos >= CS_POS_N || s->pos == CS_POS_CUSTOM || !(c->positions & 1u << s->pos))
+        return fail(why, cap, "%s: a position the camera does not offer", what);
+    return 0;
+}
+
+int cs_check(const cs_caps_t *caps, const cs_set_t *cur, unsigned parts, cs_set_t *s, char *why, size_t cap)
+{
+    int rc = 0;
+    if (why && cap) why[0] = 0;
+    if (!(parts & CS_PART_IMAGE)) s->image = cur->image;
+    else if (check_image(&caps->image, &cur->image, &s->image, &rc, why, cap) < 0) return -1;
+    for (int i = 0; i < CS_STREAMS; ++i) {
+        if (!(parts & CS_PART_ENC)) s->stream[i] = cur->stream[i];
+        else if (check_stream(STREAMS[i], &caps->stream[i], &cur->stream[i], &s->stream[i], &rc, why, cap) < 0)
+            return -1;
+    }
+    if (!(parts & CS_PART_OSD)) {
+        s->osd = cur->osd;
+        return rc;
+    }
+    const cs_osd_caps_t *o = &caps->osd;
+    if (!o->name_len) memcpy(s->osd.name, cur->osd.name, sizeof s->osd.name);
+    else if (strnlen(s->osd.name, sizeof s->osd.name) > (size_t)o->name_len)
+        return fail(why, cap, "the name: at most %d bytes", o->name_len);
+    if (check_item("the name", o, o->name_switch, &cur->osd.title, &s->osd.title, why, cap) < 0 ||
+        check_item("the time", o, o->time_switch, &cur->osd.time, &s->osd.time, why, cap) < 0)
+        return -1;
+    return rc;
+}
+
+/* ---- comparing --------------------------------------------------------------------------- */
+
+typedef struct {
+    char  *out;
+    size_t cap, o;
+    int    n;
+} words_t;
+
+static void addf(words_t *w, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+static void addf(words_t *w, const char *fmt, ...)
+{
+    ++w->n;
+    if (!w->out || w->o + 1 >= w->cap) return;
+    if (w->o) {
+        int m = snprintf(w->out + w->o, w->cap - w->o, ", ");
+        if (m > 0) w->o += (size_t)m;
+        if (w->o + 1 >= w->cap) {
+            w->o = w->cap - 1;
+            return;
+        }
+    }
+    va_list ap;
+    va_start(ap, fmt);
+    int m = vsnprintf(w->out + w->o, w->cap - w->o, fmt, ap);
+    va_end(ap);
+    if (m > 0) w->o += (size_t)m;
+    if (w->o >= w->cap) w->o = w->cap - 1;
+}
+
+/* Compare the settings `want` changes from `base` (every one when NULL);
+ * into `w` when given. The number of differences. */
+static int compare(const cs_caps_t *caps, unsigned parts, const cs_set_t *base, const cs_set_t *want,
+                   const cs_set_t *got, words_t *w)
+{
+    words_t none = { NULL, 0, 0, 0 };
+    if (!w) w = &none;
+    int n0 = w->n;
+#define ASKED(expr) (!base || (expr))
+    if (parts & CS_PART_IMAGE) {
+        const cs_image_caps_t *c = &caps->image;
+        const cs_image_t *a = &want->image, *b = &got->image, *z = base ? &base->image : NULL;
+        for (int i = 0; i < N_IMG_NUM; ++i) {
+            size_t f = IMG_NUM[i].v;
+            if (CS_OFFERED(RNG(c, IMG_NUM[i].c)) && ASKED(CVAL(a, f) != CVAL(z, f)) && CVAL(a, f) != CVAL(b, f))
+                addf(w, "%s %d -> %d", IMG_NUM[i].words, CVAL(a, f), CVAL(b, f));
+        }
+        if (c->daynight && ASKED(a->daynight != z->daynight) && a->daynight != b->daynight)
+            addf(w, "day/night %s -> %s", cs_dn_name(a->daynight), cs_dn_name(b->daynight));
+        if (c->mirror && ASKED(a->mirror != z->mirror) && a->mirror != b->mirror)
+            addf(w, "mirror %s", b->mirror ? "on" : "off");
+        if (c->flip && ASKED(a->flip != z->flip) && a->flip != b->flip) addf(w, "flip %s", b->flip ? "on" : "off");
+        if (c->wdr && ASKED(a->wdr != z->wdr) && a->wdr != b->wdr) addf(w, "WDR %s", b->wdr ? "on" : "off");
+    }
+    if (parts & CS_PART_ENC) {
+        for (int s = 0; s < CS_STREAMS; ++s) {
+            const cs_stream_caps_t *c = &caps->stream[s];
+            const cs_stream_t *a = &want->stream[s], *b = &got->stream[s], *z = base ? &base->stream[s] : NULL;
+            if (!c->present) continue;
+            const char *sn = STREAMS[s];
+            if (c->codecs && ASKED(a->codec != z->codec) && a->codec != b->codec)
+                addf(w, "%s codec %s -> %s", sn, cs_codec_name(a->codec), cs_codec_name(b->codec));
+            if (c->n_res && ASKED(!same_res(&a->res, &z->res)) && !same_res(&a->res, &b->res)) {
+                char x[32], y[32];
+                cs_res_text(&a->res, x, sizeof x);
+                cs_res_text(&b->res, y, sizeof y);
+                addf(w, "%s resolution %s -> %s", sn, x, y);
+            }
+            for (int i = 0; i < N_STR_NUM; ++i) {
+                size_t f = STR_NUM[i].v;
+                if (CS_OFFERED(RNG(c, STR_NUM[i].c)) && ASKED(CVAL(a, f) != CVAL(z, f)) && CVAL(a, f) != CVAL(b, f))
+                    addf(w, "%s %s %d -> %d", sn, STR_NUM[i].words, CVAL(a, f), CVAL(b, f));
+            }
+            if (c->rcs && ASKED(a->rc != z->rc) && a->rc != b->rc)
+                addf(w, "%s bitrate mode %s -> %s", sn, cs_rc_name(a->rc), cs_rc_name(b->rc));
+            if (a->codec >= 0 && a->codec < CS_CODEC_N && c->profiles[a->codec] && ASKED(a->profile != z->profile) &&
+                a->profile != b->profile)
+                addf(w, "%s profile %s -> %s", sn, cs_prof_name(a->profile), cs_prof_name(b->profile));
+        }
+    }
+    if (parts & CS_PART_OSD) {
+        const cs_osd_caps_t *c = &caps->osd;
+        const cs_osd_t *a = &want->osd, *b = &got->osd, *z = base ? &base->osd : NULL;
+        if (c->name_len && ASKED(strcmp(a->name, z->name)) && strcmp(a->name, b->name))
+            addf(w, "name \"%.40s\" -> \"%.40s\"", a->name, b->name);
+        if (c->name_switch && ASKED(a->title.on != z->title.on) && a->title.on != b->title.on)
+            addf(w, "name %s", b->title.on ? "shown" : "hidden");
+        if (c->time_switch && ASKED(a->time.on != z->time.on) && a->time.on != b->time.on)
+            addf(w, "time %s", b->time.on ? "shown" : "hidden");
+        if (c->positions && ASKED(a->title.pos != z->title.pos) && a->title.pos != b->title.pos)
+            addf(w, "name at %s", cs_pos_name(b->title.pos));
+        if (c->positions && ASKED(a->time.pos != z->time.pos) && a->time.pos != b->time.pos)
+            addf(w, "time at %s", cs_pos_name(b->time.pos));
+    }
+#undef ASKED
+    return w->n - n0;
+}
+
+unsigned cs_differ(const cs_caps_t *caps, unsigned parts, const cs_set_t *a, const cs_set_t *b)
+{
+    unsigned d = 0;
+    for (int p = 0; p < CS_NPARTS; ++p)
+        if ((parts & 1u << p) && compare(caps, 1u << p, NULL, a, b, NULL)) d |= 1u << p;
+    return d;
+}
+
+int cs_diff(const cs_caps_t *caps, unsigned parts, const cs_set_t *base, const cs_set_t *want, const cs_set_t *got,
+            char *out, size_t cap)
+{
+    words_t w = { out, cap, 0, 0 };
+    if (out && cap) out[0] = 0;
+    return compare(caps, parts, base, want, got, &w);
+}
+
+void cs_refuse(char refused[][160], int max, int *n, const char *fmt, ...)
+{
+    if (*n < max) {
+        va_list ap;
+        va_start(ap, fmt);
+        vsnprintf(refused[*n], 160, fmt, ap);
+        va_end(ap);
+    }
+    ++*n;
+}
+
+/* ---- the channels -------------------------------------------------------------------------- */
+
+typedef struct {
+    pthread_mutex_t call;               /* one call to the camera at a time */
+    cs_camera_t     cam;                /* under g_mu */
+    cs_info_t       info;               /* under g_mu */
+    int             queued;
+} chan_t;
+
+typedef struct {
+    int      ch, write;
+    unsigned parts;
+    cs_set_t want;
+} job_t;
+
+static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t  g_cv = PTHREAD_COND_INITIALIZER;
+static pthread_once_t  g_once = PTHREAD_ONCE_INIT;
+static chan_t          g_ch[CS_CH_MAX];
+static int             g_n;
+static const cs_ops_t *g_test_ops[BACKENDS_MAX];
+static int             g_n_test;
+static job_t           g_q[QUEUE];
+static int             g_qh, g_qn, g_worker, g_quit_flag;
+static volatile int    g_quit;
+static pthread_t       g_thread;
+static void          (*g_reconnect)(int ch, unsigned streams);
+
+static void init_once(void)
+{
+    for (int i = 0; i < CS_CH_MAX; ++i) pthread_mutex_init(&g_ch[i].call, NULL);
+}
+
+void cs_set_ops_for_tests(const cs_ops_t *const *ops, int n)
+{
+    pthread_mutex_lock(&g_mu);
+    g_n_test = ops && n > 0 ? (n > BACKENDS_MAX ? BACKENDS_MAX : n) : 0;
+    for (int i = 0; i < g_n_test; ++i) g_test_ops[i] = ops[i];
+    pthread_mutex_unlock(&g_mu);
+}
+
+void cs_set_reconnect(void (*fn)(int ch, unsigned streams))
+{
+    pthread_mutex_lock(&g_mu);
+    g_reconnect = fn;
+    pthread_mutex_unlock(&g_mu);
+}
+
+static void info_init(cs_info_t *i)
+{
+    memset(i, 0, sizeof *i);
+    cs_caps_none(&i->caps);
+    cs_set_none(&i->set);
+    i->verified = -1;
+}
+
+void cs_apply(const cs_camera_t *cams, int n)
+{
+    pthread_once(&g_once, init_once);
+    if (n > CS_CH_MAX) n = CS_CH_MAX;
+    pthread_mutex_lock(&g_mu);
+    for (int i = 0; i < CS_CH_MAX; ++i) {
+        cs_camera_t c;
+        memset(&c, 0, sizeof c);
+        if (i < n) c = cams[i];
+        chan_t *ch = &g_ch[i];
+        if (memcmp(&c, &ch->cam, sizeof c)) {
+            ch->cam = c;
+            unsigned gen = ch->info.gen;
+            info_init(&ch->info);
+            ch->info.state = c.url[0] && c.enabled ? CS_IDLE : CS_OFF;
+            ch->info.gen = gen + 1;
+        }
+    }
+    g_n = n;
+    pthread_mutex_unlock(&g_mu);
+}
+
+static void wipe(void *p, size_t n)
+{
+    volatile unsigned char *q = p;
+    while (n--) *q++ = 0;
+}
+
+/* The backends for `cam`, best first. */
+static int backends(const cs_camera_t *cam, const cs_ops_t **out)
+{
+    const cs_ops_t *all[BACKENDS_MAX];
+    int n = 0;
+    pthread_mutex_lock(&g_mu);
+    if (g_n_test)
+        for (int i = 0; i < g_n_test; ++i) all[n++] = g_test_ops[i];
+    pthread_mutex_unlock(&g_mu);
+    if (!n)
+        for (int i = 0; i < N_BACKENDS && i < BACKENDS_MAX; ++i) all[n++] = k_backends[i];
+    int m = 0;
+    for (int want = 2; want >= 1; --want)
+        for (int i = 0; i < n; ++i)
+            if (all[i]->fits(cam) == want) out[m++] = all[i];
+    return m;
+}
+
+static const cs_ops_t *backend_named(const cs_camera_t *cam, const char *name)
+{
+    const cs_ops_t *b[BACKENDS_MAX];
+    int n = backends(cam, b);
+    for (int i = 0; i < n; ++i)
+        if (!strcmp(b[i]->name, name)) return b[i];
+    return NULL;
+}
+
+/* Copy part `p` of (c, s) into the info. */
+static void take_part(cs_info_t *i, int p, const cs_caps_t *c, const cs_set_t *s, const char *backend)
+{
+    if (p == CS_IMAGE) {
+        i->caps.image = c->image;
+        i->set.image = s->image;
+    } else if (p == CS_ENC) {
+        memcpy(i->caps.stream, c->stream, sizeof i->caps.stream);
+        memcpy(i->set.stream, s->stream, sizeof i->set.stream);
+    } else {
+        i->caps.osd = c->osd;
+        i->set.osd = s->osd;
+    }
+    snprintf(i->backend[p], sizeof i->backend[p], "%s", backend);
+}
+
+static void do_read(const cs_camera_t *cam, cs_info_t *out)
+{
+    info_init(out);
+    const cs_ops_t *b[BACKENDS_MAX];
+    int n = backends(cam, b);
+    unsigned have = 0;
+    int any_none = 0;
+    char err[160] = "", why[160];
+    cs_caps_t *c = malloc(sizeof *c);
+    cs_set_t *s = malloc(sizeof *s);
+    for (int k = 0; c && s && k < n && have != CS_PARTS && !g_quit; ++k) {
+        cs_caps_none(c);
+        cs_set_none(s);
+        why[0] = 0;
+        int rc = b[k]->read(cam, &g_quit, c, s, why, sizeof why);
+        if (rc != 0) {
+            /* The channel's own protocol's reason, unless it only had nothing. */
+            if (!err[0] || (any_none && rc < 0 && !have)) snprintf(err, sizeof err, "%s: %.150s", b[k]->name, why);
+            any_none |= rc > 0;
+            continue;
+        }
+        unsigned got = cs_parts_offered(c) & ~have;
+        for (int p = 0; p < CS_NPARTS; ++p)
+            if (got & 1u << p) take_part(out, p, c, s, b[k]->name);
+        have |= got;
+    }
+    free(c);
+    free(s);
+    if (have) {
+        out->state = CS_READY;
+    } else {
+        out->state = any_none && !strstr(err, "connect") ? CS_NONE : CS_ERROR;
+        snprintf(out->error, sizeof out->error, "%s", err[0] ? err : "no protocol vigil speaks reaches the camera");
+    }
+}
+
+/* The camera of channel `ch` now: 0, or -1 (none, off). */
+static int camera(int ch, cs_camera_t *out)
+{
+    pthread_mutex_lock(&g_mu);
+    int ok = ch >= 0 && ch < g_n && g_ch[ch].cam.url[0] && g_ch[ch].cam.enabled;
+    if (ok) *out = g_ch[ch].cam;
+    pthread_mutex_unlock(&g_mu);
+    return ok ? 0 : -1;
+}
+
+/* Keep what a call found, unless the camera was changed meanwhile. */
+static void publish(int ch, const cs_camera_t *cam, cs_info_t *i)
+{
+    pthread_mutex_lock(&g_mu);
+    chan_t *c = &g_ch[ch];
+    if (!memcmp(&c->cam, cam, sizeof *cam)) {
+        i->gen = c->info.gen + 1;
+        c->info = *i;
+    }
+    pthread_mutex_unlock(&g_mu);
+}
+
+int cs_read(int ch, cs_info_t *out)
+{
+    pthread_once(&g_once, init_once);
+    info_init(out);
+    if (ch < 0 || ch >= CS_CH_MAX) return -1;
+    cs_camera_t cam;
+    if (camera(ch, &cam) < 0) {
+        out->state = CS_OFF;
+        snprintf(out->error, sizeof out->error, "no camera on this channel, or it is disabled");
+        return 0;
+    }
+    pthread_mutex_lock(&g_ch[ch].call);
+    do_read(&cam, out);
+    pthread_mutex_unlock(&g_ch[ch].call);
+    publish(ch, &cam, out);
+    wipe(&cam, sizeof cam);
+    return 0;
+}
+
+/* The streams whose encoding `a` and `b` set differently (bit 0 main). */
+static unsigned streams_changed(const cs_caps_t *caps, const cs_set_t *a, const cs_set_t *b)
+{
+    unsigned m = 0;
+    for (int s = 0; s < CS_STREAMS; ++s) {
+        cs_caps_t one = *caps;
+        for (int o = 0; o < CS_STREAMS; ++o)
+            if (o != s) one.stream[o].present = 0;
+        if (compare(&one, CS_PART_ENC, NULL, a, b, NULL)) m |= 1u << s;
+    }
+    return m;
+}
+
+static int write_locked(const cs_camera_t *cam, int ch, unsigned parts, const cs_set_t *want, cs_info_t *out)
+{
+    cs_info_t *before = malloc(sizeof *before);
+    cs_set_t *w = malloc(sizeof *w);
+    if (!before || !w) {
+        free(before);
+        free(w);
+        snprintf(out->error, sizeof out->error, "out of memory");
+        return -1;
+    }
+    /* What the camera can take is what it says now. */
+    do_read(cam, before);
+    int rc = -1;
+    if (before->state != CS_READY) {
+        *out = *before;
+        goto done;
+    }
+    *w = *want;
+    char why[160];
+    unsigned offered = cs_parts_offered(&before->caps);
+    if (parts & ~offered) {
+        *out = *before;
+        snprintf(out->error, sizeof out->error, "the camera has no %s settings vigil can set",
+                 cs_part_name(__builtin_ctz(parts & ~offered)));
+        goto done;
+    }
+    if (cs_check(&before->caps, &before->set, parts, w, why, sizeof why) < 0) {
+        *out = *before;
+        snprintf(out->error, sizeof out->error, "%s", why);
+        goto done;
+    }
+    unsigned left = cs_differ(&before->caps, parts, &before->set, w), written = 0;
+    char refused[CS_REFUSED][160];
+    int n_refused = 0, tried = 0, failed = 0;
+    char first_err[160] = "";
+    /* Each backend once, with every part that came from it. */
+    for (int p = 0; p < CS_NPARTS; ++p) {
+        if (!(left & 1u << p)) continue;
+        unsigned mine = 0;
+        for (int q = p; q < CS_NPARTS; ++q)
+            if ((left & 1u << q) && !strcmp(before->backend[q], before->backend[p])) mine |= 1u << q;
+        left &= ~mine;
+        const cs_ops_t *b = backend_named(cam, before->backend[p]);
+        if (!b) continue;
+        int k = n_refused;
+        int r = b->write(cam, &g_quit, mine, &before->set, w, refused, CS_REFUSED, &n_refused);
+        ++tried;
+        written |= mine;
+        if (r < 0) {
+            ++failed;
+            if (!first_err[0] && n_refused > k && k < CS_REFUSED) snprintf(first_err, sizeof first_err, "%s", refused[k]);
+        }
+        char what[40] = "";
+        for (int q = 0; q < CS_NPARTS; ++q)
+            if (mine & 1u << q)
+                snprintf(what + strlen(what), sizeof what - strlen(what), "%s%s", what[0] ? ", " : "", PARTS[q]);
+        vg_log("camera settings: CAM%d: %s written over %s%s", ch + 1, what, b->name,
+               r < 0 ? ": failed" : r > 0 ? ": partly refused" : "");
+    }
+    if (!written) {
+        /* Nothing differed: the camera is as asked. */
+        *out = *before;
+        out->written = 0;
+        out->verified = 1;
+        rc = 0;
+        goto done;
+    }
+    if (tried && failed == tried) {
+        *out = *before;
+        snprintf(out->error, sizeof out->error, "%s", first_err[0] ? first_err : "the camera could not be written");
+        goto done;
+    }
+    do_read(cam, out);
+    if (out->state == CS_READY) {
+        int d = cs_diff(&out->caps, written, &before->set, w, &out->set, out->mismatch, sizeof out->mismatch);
+        out->verified = d == 0;
+        if (d) vg_log("camera settings: CAM%d: the camera reads back otherwise: %s", ch + 1, out->mismatch);
+    } else {
+        out->verified = 0;
+        snprintf(out->mismatch, sizeof out->mismatch, "could not read it back: %.200s", out->error);
+        out->state = CS_READY;
+        out->caps = before->caps;
+        out->set = *w;
+        memcpy(out->backend, before->backend, sizeof out->backend);
+        out->error[0] = 0;
+    }
+    out->written = written;
+    out->n_refused = n_refused < CS_REFUSED ? n_refused : CS_REFUSED;
+    memcpy(out->refused, refused, sizeof out->refused);
+    for (int k = 0; k < out->n_refused; ++k)
+        vg_log("camera settings: CAM%d: refused: %s", ch + 1, out->refused[k]);
+    if (written & CS_PART_ENC) {
+        unsigned streams = streams_changed(&before->caps, &before->set, w);
+        pthread_mutex_lock(&g_mu);
+        void (*fn)(int, unsigned) = g_reconnect;
+        pthread_mutex_unlock(&g_mu);
+        if (streams && fn) fn(ch, streams);
+    }
+    rc = 0;
+done:
+    free(before);
+    free(w);
+    return rc;
+}
+
+int cs_write(int ch, unsigned parts, const cs_set_t *want, cs_info_t *out)
+{
+    pthread_once(&g_once, init_once);
+    info_init(out);
+    if (ch < 0 || ch >= CS_CH_MAX) return -2;
+    cs_camera_t cam;
+    if (camera(ch, &cam) < 0) {
+        out->state = CS_OFF;
+        snprintf(out->error, sizeof out->error, "no camera on this channel, or it is disabled");
+        return -1;
+    }
+    pthread_mutex_lock(&g_ch[ch].call);
+    int rc = write_locked(&cam, ch, parts & CS_PARTS, want, out);
+    pthread_mutex_unlock(&g_ch[ch].call);
+    publish(ch, &cam, out);
+    wipe(&cam, sizeof cam);
+    return rc;
+}
+
+/* ---- the UI's worker ---------------------------------------------------------------------- */
+
+static void *worker(void *arg)
+{
+    (void)arg;
+    cs_info_t *i = malloc(sizeof *i);
+    job_t *j = malloc(sizeof *j);
+    pthread_mutex_lock(&g_mu);
+    for (;;) {
+        while (!g_qn && !g_quit_flag) pthread_cond_wait(&g_cv, &g_mu);
+        if (g_quit_flag || !i || !j) break;
+        *j = g_q[g_qh];
+        g_qh = (g_qh + 1) % QUEUE;
+        --g_qn;
+        pthread_mutex_unlock(&g_mu);
+        if (j->write) cs_write(j->ch, j->parts, &j->want, i);
+        else cs_read(j->ch, i);
+        pthread_mutex_lock(&g_mu);
+        if (g_ch[j->ch].queued > 0) --g_ch[j->ch].queued;
+    }
+    pthread_mutex_unlock(&g_mu);
+    free(i);
+    free(j);
+    return NULL;
+}
+
+static int enqueue(int ch, int write, unsigned parts, const cs_set_t *want)
+{
+    pthread_once(&g_once, init_once);
+    if (ch < 0 || ch >= CS_CH_MAX) return -1;
+    pthread_mutex_lock(&g_mu);
+    int rc = -1;
+    if (ch < g_n && g_qn < QUEUE && !g_quit_flag) {
+        if (!g_worker && pthread_create(&g_thread, NULL, worker, NULL) == 0) g_worker = 1;
+        if (g_worker) {
+            job_t *j = &g_q[(g_qh + g_qn) % QUEUE];
+            memset(j, 0, sizeof *j);
+            j->ch = ch;
+            j->write = write;
+            j->parts = parts;
+            if (want) j->want = *want;
+            ++g_qn;
+            ++g_ch[ch].queued;
+            pthread_cond_signal(&g_cv);
+            rc = 0;
+        }
+    }
+    pthread_mutex_unlock(&g_mu);
+    return rc;
+}
+
+int cs_request_read(int ch) { return enqueue(ch, 0, 0, NULL); }
+int cs_request_write(int ch, unsigned parts, const cs_set_t *want) { return enqueue(ch, 1, parts, want); }
+
+void cs_poll(int ch, cs_info_t *out)
+{
+    info_init(out);
+    if (ch < 0 || ch >= CS_CH_MAX) return;
+    pthread_mutex_lock(&g_mu);
+    *out = g_ch[ch].info;
+    if (g_ch[ch].queued) out->state = CS_BUSY;
+    pthread_mutex_unlock(&g_mu);
+}
+
+void cs_shutdown(void)
+{
+    pthread_mutex_lock(&g_mu);
+    g_quit_flag = 1;
+    g_quit = 1;
+    int had = g_worker;
+    g_worker = 0;
+    pthread_cond_broadcast(&g_cv);
+    pthread_mutex_unlock(&g_mu);
+    if (had) pthread_join(g_thread, NULL);
+    pthread_mutex_lock(&g_mu);
+    g_qn = 0;
+    g_quit_flag = 0;
+    g_quit = 0;
+    for (int i = 0; i < CS_CH_MAX; ++i) g_ch[i].queued = 0;
+    pthread_mutex_unlock(&g_mu);
+}
+
+/* ---- JSON ---------------------------------------------------------------------------------- */
+
+static void num_json(cJSON *o, const char *key, int v, cs_range_t r, const char *unit)
+{
+    if (!CS_OFFERED(r)) return;
+    cJSON *n = cJSON_AddObjectToObject(o, key);
+    cJSON_AddNumberToObject(n, "value", v);
+    cJSON_AddNumberToObject(n, "min", r.min);
+    cJSON_AddNumberToObject(n, "max", r.max);
+    if (unit) cJSON_AddStringToObject(n, "unit", unit);
+}
+
+static void choice_json(cJSON *o, const char *key, int v, unsigned mask, const char *(*name)(int), int n)
+{
+    if (!mask) return;
+    cJSON *c = cJSON_AddObjectToObject(o, key);
+    if (v >= 0 && v < n) cJSON_AddStringToObject(c, "value", name(v));
+    else cJSON_AddNullToObject(c, "value");
+    cJSON *a = cJSON_AddArrayToObject(c, "options");
+    for (int i = 0; i < n; ++i)
+        if (mask & 1u << i) cJSON_AddItemToArray(a, cJSON_CreateString(name(i)));
+}
+
+static void bool_json(cJSON *o, const char *key, int offered, int v)
+{
+    if (!offered) return;
+    cJSON *b = cJSON_AddObjectToObject(o, key);
+    cJSON_AddBoolToObject(b, "value", v);
+}
+
+static cJSON *image_json(const cs_image_caps_t *c, const cs_image_t *v)
+{
+    cJSON *o = cJSON_CreateObject();
+    for (int i = 0; i < N_IMG_NUM; ++i) num_json(o, IMG_NUM[i].key, CVAL(v, IMG_NUM[i].v), RNG(c, IMG_NUM[i].c), NULL);
+    choice_json(o, "day_night", v->daynight, c->daynight, cs_dn_name, CS_DN_N);
+    bool_json(o, "mirror", c->mirror, v->mirror);
+    bool_json(o, "flip", c->flip, v->flip);
+    if (c->rotate_only && c->mirror && c->flip) cJSON_AddBoolToObject(o, "mirror_and_flip_together", 1);
+    bool_json(o, "wdr", c->wdr, v->wdr);
+    return o;
+}
+
+static cJSON *stream_json(const cs_stream_caps_t *c, const cs_stream_t *v)
+{
+    cJSON *o = cJSON_CreateObject();
+    choice_json(o, "codec", v->codec, c->codecs, cs_codec_name, CS_CODEC_N);
+    if (c->n_res) {
+        cJSON *r = cJSON_AddObjectToObject(o, "resolution");
+        char t[32];
+        cs_res_text(&v->res, t, sizeof t);
+        cJSON_AddStringToObject(r, "value", t);
+        cJSON *a = cJSON_AddArrayToObject(r, "options");
+        for (int i = 0; i < c->n_res; ++i) {
+            cs_res_text(&c->res[i], t, sizeof t);
+            cJSON_AddItemToArray(a, cJSON_CreateString(t));
+        }
+    }
+    num_json(o, "fps", v->fps, c->fps, NULL);
+    num_json(o, "bitrate", v->bitrate, c->bitrate, "kbit/s");
+    choice_json(o, "bitrate_mode", v->rc, c->rcs, cs_rc_name, CS_RC_N);
+    num_json(o, "gop", v->gop, c->gop, c->gop_secs ? "s" : "frames");
+    unsigned pm = v->codec >= 0 && v->codec < CS_CODEC_N ? c->profiles[v->codec] : 0;
+    choice_json(o, "profile", v->profile, pm, cs_prof_name, CS_PROF_N);
+    num_json(o, "quality", v->quality, c->quality, NULL);
+    return o;
+}
+
+static cJSON *osd_json(const cs_osd_caps_t *c, const cs_osd_t *v)
+{
+    cJSON *o = cJSON_CreateObject();
+    if (c->name_len) {
+        cJSON *n = cJSON_AddObjectToObject(o, "name");
+        cJSON_AddStringToObject(n, "value", v->name);
+        cJSON_AddNumberToObject(n, "max_length", c->name_len);
+    }
+    bool_json(o, "name_shown", c->name_switch, v->title.on);
+    unsigned pm = c->positions;
+    if (pm) {
+        /* "custom": where the camera has it now, kept, not chosen. */
+        choice_json(o, "name_position", v->title.pos, pm | (v->title.pos == CS_POS_CUSTOM ? 1u << CS_POS_CUSTOM : 0),
+                    cs_pos_name, CS_POS_N);
+        choice_json(o, "time_position", v->time.pos, pm | (v->time.pos == CS_POS_CUSTOM ? 1u << CS_POS_CUSTOM : 0),
+                    cs_pos_name, CS_POS_N);
+    }
+    bool_json(o, "time_shown", c->time_switch, v->time.on);
+    return o;
+}
+
+cJSON *cs_info_json(int ch, const cs_info_t *i)
+{
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddNumberToObject(o, "channel", ch);
+    cJSON_AddStringToObject(o, "state", cs_state_name(i->state));
+    cJSON_AddStringToObject(o, "error", i->error);
+    if (i->state != CS_READY) return o;
+    unsigned parts = cs_parts_offered(&i->caps);
+    cJSON *b = cJSON_AddObjectToObject(o, "backend");
+    for (int p = 0; p < CS_NPARTS; ++p)
+        if (parts & 1u << p) cJSON_AddStringToObject(b, PARTS[p], i->backend[p]);
+    if (parts & CS_PART_IMAGE) cJSON_AddItemToObject(o, "image", image_json(&i->caps.image, &i->set.image));
+    if (parts & CS_PART_ENC) {
+        cJSON *e = cJSON_AddObjectToObject(o, "encoding");
+        for (int s = 0; s < CS_STREAMS; ++s)
+            if (i->caps.stream[s].present)
+                cJSON_AddItemToObject(e, STREAMS[s], stream_json(&i->caps.stream[s], &i->set.stream[s]));
+    }
+    if (parts & CS_PART_OSD) cJSON_AddItemToObject(o, "osd", osd_json(&i->caps.osd, &i->set.osd));
+    if (i->verified >= 0) {
+        cJSON *w = cJSON_AddArrayToObject(o, "written");
+        for (int p = 0; p < CS_NPARTS; ++p)
+            if (i->written & 1u << p) cJSON_AddItemToArray(w, cJSON_CreateString(PARTS[p]));
+        cJSON *r = cJSON_AddArrayToObject(o, "refused");
+        for (int k = 0; k < i->n_refused && k < CS_REFUSED; ++k) cJSON_AddItemToArray(r, cJSON_CreateString(i->refused[k]));
+        cJSON_AddBoolToObject(o, "verified", i->verified);
+        cJSON_AddStringToObject(o, "mismatch", i->mismatch);
+    }
+    return o;
+}
+
+/* ---- a PUT's body ----------------------------------------------------------------------------- */
+
+static int get_int(const cJSON *v, const char *key, int *out, char *why, size_t cap)
+{
+    if (!cJSON_IsNumber(v) || v->valuedouble < -1e9 || v->valuedouble > 1e9)
+        return fail(why, cap, "%s: a number", key);
+    *out = (int)(v->valuedouble + (v->valuedouble < 0 ? -0.5 : 0.5));
+    return 0;
+}
+
+static int get_bool(const cJSON *v, const char *key, int *out, char *why, size_t cap)
+{
+    if (!cJSON_IsBool(v)) return fail(why, cap, "%s: true or false", key);
+    *out = cJSON_IsTrue(v);
+    return 0;
+}
+
+static int get_choice(const cJSON *v, const char *key, int (*parse)(const char *), int *out, char *why, size_t cap)
+{
+    int k = cJSON_IsString(v) ? parse(v->valuestring) : -1;
+    if (k < 0) return fail(why, cap, "%s: not one of its options", key);
+    *out = k;
+    return 0;
+}
+
+static int image_from(const cJSON *o, cs_image_t *s, char *why, size_t cap)
+{
+    const cJSON *it;
+    cJSON_ArrayForEach(it, o) {
+        const char *k = it->string;
+        int done = 0;
+        for (int i = 0; i < N_IMG_NUM && !done; ++i)
+            if (!strcmp(k, IMG_NUM[i].key)) {
+                if (get_int(it, k, &VAL(s, IMG_NUM[i].v), why, cap) < 0) return -1;
+                done = 1;
+            }
+        if (done) continue;
+        if (!strcmp(k, "day_night")) {
+            if (get_choice(it, k, cs_dn_parse, &s->daynight, why, cap) < 0) return -1;
+        } else if (!strcmp(k, "mirror")) {
+            if (get_bool(it, k, &s->mirror, why, cap) < 0) return -1;
+        } else if (!strcmp(k, "flip")) {
+            if (get_bool(it, k, &s->flip, why, cap) < 0) return -1;
+        } else if (!strcmp(k, "wdr")) {
+            if (get_bool(it, k, &s->wdr, why, cap) < 0) return -1;
+        } else {
+            return fail(why, cap, "image.%s: no such setting", k);
+        }
+    }
+    return 0;
+}
+
+/* "1920x1080", or a camera's name for one ("1080P"). */
+static int res_from(const cJSON *v, cs_res_t *r, char *why, size_t cap)
+{
+    if (!cJSON_IsString(v) || !v->valuestring[0] || strlen(v->valuestring) >= sizeof r->name)
+        return fail(why, cap, "resolution: \"WIDTHxHEIGHT\" or the camera's name for it");
+    memset(r, 0, sizeof *r);
+    int w, h, n = 0;
+    if (sscanf(v->valuestring, "%dx%d%n", &w, &h, &n) == 2 && !v->valuestring[n] && w > 0 && h > 0) {
+        r->w = w;
+        r->h = h;
+    } else {
+        snprintf(r->name, sizeof r->name, "%s", v->valuestring);
+    }
+    return 0;
+}
+
+static int stream_from(const cJSON *o, cs_stream_t *s, char *why, size_t cap)
+{
+    const cJSON *it;
+    cJSON_ArrayForEach(it, o) {
+        const char *k = it->string;
+        int done = 0;
+        for (int i = 0; i < N_STR_NUM && !done; ++i)
+            if (!strcmp(k, STR_NUM[i].key)) {
+                if (get_int(it, k, &VAL(s, STR_NUM[i].v), why, cap) < 0) return -1;
+                done = 1;
+            }
+        if (done) continue;
+        if (!strcmp(k, "codec")) {
+            if (get_choice(it, k, cs_codec_parse, &s->codec, why, cap) < 0) return -1;
+        } else if (!strcmp(k, "resolution")) {
+            if (res_from(it, &s->res, why, cap) < 0) return -1;
+        } else if (!strcmp(k, "bitrate_mode")) {
+            if (get_choice(it, k, cs_rc_parse, &s->rc, why, cap) < 0) return -1;
+        } else if (!strcmp(k, "profile")) {
+            if (get_choice(it, k, cs_prof_parse, &s->profile, why, cap) < 0) return -1;
+        } else {
+            return fail(why, cap, "encoding: %s: no such setting", k);
+        }
+    }
+    return 0;
+}
+
+static int osd_from(const cJSON *o, cs_osd_t *s, char *why, size_t cap)
+{
+    const cJSON *it;
+    cJSON_ArrayForEach(it, o) {
+        const char *k = it->string;
+        if (!strcmp(k, "name")) {
+            if (!cJSON_IsString(it) || strlen(it->valuestring) >= sizeof s->name)
+                return fail(why, cap, "osd.name: text of at most %d bytes", (int)sizeof s->name - 1);
+            snprintf(s->name, sizeof s->name, "%s", it->valuestring);
+        } else if (!strcmp(k, "name_shown")) {
+            if (get_bool(it, k, &s->title.on, why, cap) < 0) return -1;
+        } else if (!strcmp(k, "time_shown")) {
+            if (get_bool(it, k, &s->time.on, why, cap) < 0) return -1;
+        } else if (!strcmp(k, "name_position")) {
+            if (get_choice(it, k, cs_pos_parse, &s->title.pos, why, cap) < 0) return -1;
+        } else if (!strcmp(k, "time_position")) {
+            if (get_choice(it, k, cs_pos_parse, &s->time.pos, why, cap) < 0) return -1;
+        } else {
+            return fail(why, cap, "osd.%s: no such setting", k);
+        }
+    }
+    return 0;
+}
+
+int cs_set_from_json(const cJSON *o, const cs_caps_t *caps, cs_set_t *s, unsigned *parts, char *why, size_t cap)
+{
+    (void)caps;
+    *parts = 0;
+    if (!cJSON_IsObject(o)) return fail(why, cap, "the settings: an object");
+    const cJSON *it;
+    cJSON_ArrayForEach(it, o) {
+        const char *k = it->string;
+        if (!cJSON_IsObject(it)) return fail(why, cap, "%s: an object", k);
+        if (!strcmp(k, "image")) {
+            if (image_from(it, &s->image, why, cap) < 0) return -1;
+            *parts |= CS_PART_IMAGE;
+        } else if (!strcmp(k, "encoding")) {
+            const cJSON *st;
+            cJSON_ArrayForEach(st, it) {
+                int n = parse_of(STREAMS, CS_STREAMS, st->string);
+                if (n < 0 || !cJSON_IsObject(st)) return fail(why, cap, "encoding: \"main\" and \"sub\" objects");
+                if (stream_from(st, &s->stream[n], why, cap) < 0) return -1;
+            }
+            *parts |= CS_PART_ENC;
+        } else if (!strcmp(k, "osd")) {
+            if (osd_from(it, &s->osd, why, cap) < 0) return -1;
+            *parts |= CS_PART_OSD;
+        } else {
+            return fail(why, cap, "%s: not a part of the camera's settings (image, encoding, osd)", k);
+        }
+    }
+    if (!*parts) return fail(why, cap, "nothing to write: image, encoding or osd");
+    return 0;
+}

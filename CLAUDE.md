@@ -75,6 +75,11 @@ comments; options override the file.
   when asked, read back after. `ai_events.c`: their events found again
   (the store's event log, the alarm log, the pictures) and counted, for
   the AI page and `/api/v1/ai/*`.
+- `src/core/camset*.c` — a camera's own settings (image, encoding, OSD),
+  read and written in its protocol behind `cs_ops_t` (`camset_netip.c`:
+  XM's configuration; `camset_onvif.c`: Imaging, Media, Media2), a part
+  one protocol lacks asked of the other; written only when asked, read
+  back after; an encoding change makes the channel connect again.
 - `src/core/plate*.c` — the licence plates the cameras read: the hub
   (one event per plate, look-alike matching, `plate.c`), the ONVIF
   analytics metadata track's documents (`plate_onvif.c`) and OpenIPC
