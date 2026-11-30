@@ -20,6 +20,8 @@ set(_hi ${CMAKE_SOURCE_DIR}/src/platform/hisilicon)
 set(VIGIL_PLATFORM_SOURCES
   ${_hi}/common/hi_display.c
   ${_hi}/common/hal_ui_hifb.c
+  ${_hi}/common/hi_pic.c
+  ${_hi}/common/hi_tlv320aic31.c
   ${_hi}/hi3520dv200/hal_hi3520dv200.c
   ${_hi}/hi3520dv200/hi_video_pipe.c
   ${_hi}/hi3520dv200/venc_reader.c)

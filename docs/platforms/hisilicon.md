@@ -320,8 +320,8 @@ reading them while video plays), and the codec's input.
 **NVR:** network cameras decoded into the tiles (VDEC → VPSS → VO), with
 the output's modes, `auto`, margins and picture presets as on
 hi3536dv100, and the pointer on hifb's cursor layer (`/dev/fb3`). H.264
-only (no H.265 decoder on this SoC), up to 1920x2048, four channels. No
-HDMI sound yet.
+only (no H.265 decoder on this SoC), up to 1920x2048, four channels.
+HDMI sound with its volume, the zero channel with the video under the UI.
 
 **DVR:** four analog cameras through an NVP6114 (`-c capture:0 …`),
 started only when a `capture:N` camera is configured. Not run on hardware
@@ -342,6 +342,52 @@ Platform notes:
 - Do not open `/dev/fb0` from another process while vigild runs: closing
   it resets the layer.
 
+**Zero channel and snapshots:** the [zero channel](../api.md#zero-channel)
+shows the tiles' video under the UI, and a snapshot of a camera that
+gives none itself is taken from its tile. Each is read back from its VO
+channel (`HI_MPI_VO_GetChnFrame`: the picture VO shows there, which VPSS
+has scaled to the tile and cropped for fill or a zoom, SP420 with V
+before U), mapped uncached (this SDK's libmpi has no cached mapping) and
+drawn at the tile's place on the screen (the margins taken off) by
+`hi_pic.c`, as on hi3536dv100. Nothing is read while
+no viewer is connected. VO's writeback (one frame of the whole video
+layer) is not used: `HI_MPI_VO_SetWbcAttr` refuses any size above
+720x576 (`0xa00f8003`, illegal parameter, for 1280x720 and 1920x1080),
+less than half the resolution of a 1280x720 screen. A snapshot's still
+is at the tile's size, not the camera's.
+
+**HDMI sound** (`display.hdmi_volume`, `display.hdmi_mute`, the camera
+heard): AO device 1, the one wired to the HDMI transmitter's I2S input
+(AO device 0 is SIO 0, for a codec on the board; the firmware's load
+script clocks AOP1 for this one), at 48 kHz, 16-bit stereo, I2S master,
+8 frames of 1024 samples; the transmitter is set for I2S 48 kHz 16-bit 2
+channels with the audio InfoFrame (`hi_display_hdmi_start`, shared with
+hi3536dv100). AO takes the two channels as two buffers: the core's
+interleaved PCM is split here. The volume is `HI_MPI_AO_SetVolume`, whole
+dB from -81 to +6 on this SDK (its driver's check: -82 and +7 are
+refused), 1..100 as (v - 100) / 2 dB. This AO has no mute call
+(`HI_MPI_AO_SetMute` is not in its libmpi): muted, or at volume 0, the
+frames go out as silence and the device keeps running.
+`HI_MPI_AO_SendFrame` has no timeout on this SDK, only blocking or not: a
+full buffer is tried again every 10 ms for up to a second, after which the
+core reopens the output 10 s later.
+
+**Talk from the recorder** ([api.md](../api.md#talk), the screen's talk
+chip): the chip has one AI device, SIO 0's I2S receiver, and no audio
+codec of its own, so an input needs one on the board. The codec its SDK
+has a driver for is TI's TLV320AIC31 (`tlv_320aic31.ko`, which the
+firmware ships in `/lib/modules/3.0.8/hisilicon` but does not load); the
+driver registers `/dev/tlv320aic31` only when the chip answers on I2C,
+so that device decides `hal_caps()->audio_in` (0 without it: no talk chip
+on the screen; talking from a browser needs nothing of the platform).
+Opening the input sets the codec up as on hi3536dv100
+(`hi_tlv320aic31.c`, shared: reset, I2S, the codec an I2S slave at the
+asked rate) and starts AI 0 as I2S master, mono 16-bit, 20 ms frames,
+AI channel 0, the left slot, where the driver's reset routes IN1L and
+IN2L. `HI_MPI_AI_GetFrame` has no timeout on this SDK: the read waits in
+`select` on the channel's fd. A DVR board's NVP6114 puts its own inputs'
+sound on SIO 0 as well; that is not read.
+
 ### Verified
 
 2026-11-30, lab Hi3520DV200 NVR (no NVP6114), three RTSP cameras (H.264
@@ -349,6 +395,33 @@ Platform notes:
 video (decoder errors 0), the H.265 cameras shown as "No decoder", the
 pointer, 720p and back while running, margins, Vivid. MMZ 60 of 128 MiB.
 Not verified: the analog path.
+
+In emulation (qemu-bench's `hi3520dv200` machine with its VOU model, the
+SDK's modules; the machine has no decoder, VPSS or audio blocks, so no
+camera's picture reaches VO there): the zero channel's reading of the
+tiles was checked by feeding four VO channels test frames of four sizes
+and colours with `HI_MPI_VO_SendFrame`, as VPSS would, and calling
+`hal_display_grab` in a 2x2 layout: each came out at its tile, scaled,
+with its colours (V before U), at 720p and at 1080p with 5 % margins
+(the screen's part only). The writeback's size limit above was read from
+the driver there. HDMI sound: with a NETIP camera with AAC 16 kHz sound
+(`tests/netip_server.py --audio aac`) and `vigild -a 1`, AO device 1
+opened at 48 kHz stereo at -10 dB (volume 80; -81 and +6 taken, -82 and
++7 refused), the transmitter reported its audio on, I2S, 48000 Hz with
+the audio InfoFrame (`/proc/umap/hdmi`), and AO took its 8 frames and then
+none, as the machine has no audio block to play them: the core gave the
+output up after a second and opened it again every 10 s. Not verified on
+a board: the sound itself, its level, and lip sync. Talk: the machine has
+no codec, so `audio_in` is 0 and the screen offers no talk chip. With
+`/dev/tlv320aic31` stood in by a link to `/dev/null`, the chip showed in
+CAM1's full screen and T asked the codec for 16 kHz, then 8 kHz, both
+refused ("Not a tty"), and the talk ended there. With the probe tool AI
+device 0 opened as above and gave no frames (no audio block); disabling
+it then failed busy (`0xa0158012`) in emulation, so an open retries after
+switching a device left on off. Not verified on a board: the codec, the
+input's level, AI's frames. Not verified on a board: frames from VPSS (their
+format and strides), the cost of the uncached reads, and snapshots
+(`hal_display_still`, which needs a decoder's frame).
 
 ### Build
 
