@@ -19,7 +19,8 @@ the API's refusals, the web interface's Playback showing the day's
 pictures (with Chrome or Chromium; AIIMG_SHOTS=DIR keeps a screenshot),
 and everything still there after a restart.
 """
-import cgi
+import email.parser
+import email.policy
 import io
 import json
 import os
@@ -74,20 +75,28 @@ class Club(BaseHTTPRequestHandler):
                 CLUB["refuse"] -= 1
                 CLUB["refused"] += 1
                 return self.reply(400, {"error": "refused for the test"})
-            fs = cgi.FieldStorage(fp=io.BytesIO(body), environ={"REQUEST_METHOD": "POST", "CONTENT_TYPE":
-                                  self.headers["Content-Type"], "CONTENT_LENGTH": str(len(body))})
             s = {"files": {}}
-            for item in fs.list:
-                if item.name == "sample":
-                    s["doc"] = json.loads(item.value)
+            for name, filename, value in multipart(body, self.headers["Content-Type"]):
+                if name == "sample":
+                    s["doc"] = json.loads(value)
                 else:
-                    s["files"][item.filename] = item.value
+                    s["files"][filename] = value
             CLUB["samples"].append(s)
             return self.reply(201, {"id": "s-%010d" % len(CLUB["samples"])})
         self.reply(404, {"error": "no"})
 
     def log_message(self, *a):
         pass
+
+
+def multipart(body, content_type):
+    """The parts of a multipart/form-data body: (name, filename, bytes) each.
+    The email parser, not cgi (gone from Python 3.13)."""
+    msg = email.parser.BytesParser(policy=email.policy.HTTP).parsebytes(
+        b"Content-Type: " + content_type.encode() + b"\r\n\r\n" + body)
+    for part in msg.iter_parts():
+        yield (part.get_param("name", header="content-disposition"), part.get_filename(),
+               part.get_payload(decode=True))
 
 
 def browser(port, tmp):
@@ -326,11 +335,15 @@ def main():
         check(wait_for(lambda: CLUB["refused"] == 1, 20), "the Club refused one upload")
         check(wait_for(lambda: unsure(), 20),
               "the unsure plate sent: %s" % [(x["doc"]["trigger"], sorted(x["files"])) for x in CLUB["samples"]])
+        # Both plates were kept before the samples were on, so which one the
+        # relay sends first -- and the Club refuses -- is not fixed: the
+        # other arrives, each with its own text and confidence.
+        pushed = {"R111RR": 0.3, "Q777QQ": 0.4}
         for x in unsure()[:1]:
             d = x["doc"]
+            got = d["stages"][1]["result"][0] if len(d["stages"]) > 1 and d["stages"][1].get("result") else {}
             check([s["output"] for s in d["stages"]] == ["boxes", "text"] and d["stages"][1]["parent"] ==
-                  {"stage": "s0", "item": 0} and d["stages"][1]["result"][0]["text"] == "Q777QQ" and
-                  d["stages"][1]["result"][0]["conf"] == 0.4,
+                  {"stage": "s0", "item": 0} and pushed.get(got.get("text")) == got.get("conf"),
                   "a box, and the camera's text and confidence on its crop: %s" % d["stages"])
             check(x["files"].get("frame.jpg") == CAR and x["files"].get("regions/1.jpg") == PLATE and
                   d["frame"]["file"] == "frame.jpg" and d["stages"][1]["input"] == {"file": "regions/1.jpg"},
