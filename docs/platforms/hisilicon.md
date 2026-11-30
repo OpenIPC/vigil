@@ -320,8 +320,8 @@ reading them while video plays), and the codec's input.
 **NVR:** network cameras decoded into the tiles (VDEC → VPSS → VO), with
 the output's modes, `auto`, margins and picture presets as on
 hi3536dv100, and the pointer on hifb's cursor layer (`/dev/fb3`). H.264
-only (no H.265 decoder on this SoC), up to 1920x2048, four channels. No
-HDMI sound yet.
+only (no H.265 decoder on this SoC), up to 1920x2048, four channels.
+HDMI sound with its volume, the zero channel with the video under the UI.
 
 **DVR:** four analog cameras through an NVP6114 (`-c capture:0 …`),
 started only when a `capture:N` camera is configured. Not run on hardware
@@ -356,6 +356,22 @@ layer) is not used: `HI_MPI_VO_SetWbcAttr` refuses any size above
 less than half the resolution of a 1280x720 screen. A snapshot's still
 is at the tile's size, not the camera's.
 
+**HDMI sound** (`display.hdmi_volume`, `display.hdmi_mute`, the camera
+heard): AO device 1, the one wired to the HDMI transmitter's I2S input
+(AO device 0 is SIO 0, for a codec on the board; the firmware's load
+script clocks AOP1 for this one), at 48 kHz, 16-bit stereo, I2S master,
+8 frames of 1024 samples; the transmitter is set for I2S 48 kHz 16-bit 2
+channels with the audio InfoFrame (`hi_display_hdmi_start`, shared with
+hi3536dv100). AO takes the two channels as two buffers: the core's
+interleaved PCM is split here. The volume is `HI_MPI_AO_SetVolume`, whole
+dB from -81 to +6 on this SDK (its driver's check: -82 and +7 are
+refused), 1..100 as (v - 100) / 2 dB. This AO has no mute call
+(`HI_MPI_AO_SetMute` is not in its libmpi): muted, or at volume 0, the
+frames go out as silence and the device keeps running.
+`HI_MPI_AO_SendFrame` has no timeout on this SDK, only blocking or not: a
+full buffer is tried again every 10 ms for up to a second, after which the
+core reopens the output 10 s later.
+
 ### Verified
 
 2026-11-30, lab Hi3520DV200 NVR (no NVP6114), three RTSP cameras (H.264
@@ -372,7 +388,14 @@ and colours with `HI_MPI_VO_SendFrame`, as VPSS would, and calling
 `hal_display_grab` in a 2x2 layout: each came out at its tile, scaled,
 with its colours (V before U), at 720p and at 1080p with 5 % margins
 (the screen's part only). The writeback's size limit above was read from
-the driver there. Not verified on a board: frames from VPSS (their
+the driver there. HDMI sound: with a NETIP camera with AAC 16 kHz sound
+(`tests/netip_server.py --audio aac`) and `vigild -a 1`, AO device 1
+opened at 48 kHz stereo at -10 dB (volume 80; -81 and +6 taken, -82 and
++7 refused), the transmitter reported its audio on, I2S, 48000 Hz with
+the audio InfoFrame (`/proc/umap/hdmi`), and AO took its 8 frames and then
+none, as the machine has no audio block to play them: the core gave the
+output up after a second and opened it again every 10 s. Not verified on
+a board: the sound itself, its level, and lip sync. Not verified on a board: frames from VPSS (their
 format and strides), the cost of the uncached reads, and snapshots
 (`hal_display_still`, which needs a decoder's frame).
 

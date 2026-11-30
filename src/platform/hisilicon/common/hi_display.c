@@ -128,11 +128,13 @@ void hi_display_hdmi_start(HI_HDMI_VIDEO_FMT_E fmt, int audio)
     ha.bDebugFlag           = HI_FALSE;
     ha.bHDCPEnable          = HI_FALSE;
     ha.b3DEnable            = HI_FALSE;
-#if defined(VG_HI3536DV100)
+    /* The sound comes from the AO device wired to the transmitter's I2S
+     * input, at the rate both platforms open it at. */
     ha.enSoundIntf          = HI_HDMI_SND_INTERFACE_I2S;
     ha.enSampleRate         = HI_HDMI_SAMPLE_RATE_48K;
     ha.u8DownSampleParm     = 0;
     ha.u8I2SCtlVbit         = 0;
+#if defined(VG_HI3536DV100)
     ha.enDefaultMode        = HI_HDMI_FORCE_HDMI;
 #endif
     HI_S32 rc = HI_MPI_HDMI_SetAttr(HI_HDMI_ID_0, &ha);

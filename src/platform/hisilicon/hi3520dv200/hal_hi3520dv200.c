@@ -16,7 +16,8 @@
  * channels VO refuses to overlap and the UI scaled into the output are as
  * on hi3536dv100 (hal_hi3536dv100.c, docs/platforms/hisilicon.md). The
  * picture presets are the device's CSC (HI_MPI_VO_SetDevCSC), which comes
- * after the video and UI layers are mixed. No HDMI sound here yet.
+ * after the video and UI layers are mixed. HDMI sound: AO device 1, which
+ * feeds the transmitter (hal_audio_open, below).
  *
  * The zero channel and snapshots read the tiles back from VO
  * (HI_MPI_VO_GetChnFrame), each at its place on the screen
@@ -42,11 +43,13 @@
 #include "hi_comm_vpss.h"
 #include "hi_comm_vo.h"
 #include "hi_comm_hdmi.h"
+#include "hi_comm_aio.h"
 #include "mpi_sys.h"
 #include "mpi_vb.h"
 #include "mpi_vdec.h"
 #include "mpi_vpss.h"
 #include "mpi_vo.h"
+#include "mpi_ao.h"
 
 #include "aspect.h"
 #include "hal.h"
@@ -74,6 +77,7 @@ static const hal_caps_t g_caps = {
     .max_channels = MAX_CH, .capture = VENC_READER_CHANNELS,
     .zoom = 1,                                  /* the VPSS crop and the VO rectangle */
     .margins = 1, .picture = 1,                 /* the output's inner rectangle, VO's device CSC */
+    .audio_out = 1,                             /* AO HDMI_AO_DEV into the HDMI transmitter */
 };
 
 const hal_caps_t *hal_caps(void) { return &g_caps; }
@@ -147,7 +151,7 @@ static int output_up(int mode)
     for (int ch = 0; ch < MAX_CH; ++ch)
         if (g_ch[ch].scr.w) tile_place(ch);
     picture_apply();
-    hi_display_hdmi_start(k_modes[mode].fmt, 0);
+    hi_display_hdmi_start(k_modes[mode].fmt, 1);
     hi_ui_place(m->w, m->h, g_inner.x, g_inner.y, (unsigned)g_inner.w, (unsigned)g_inner.h);
     return 0;
 }
@@ -804,12 +808,146 @@ int hal_display_set_picture(const vg_picture_t *p)
     return rc;
 }
 
-/* No HDMI sound here yet (hal_caps: 0): the cameras' sound is received,
- * recorded and served, not played. */
-int  hal_audio_set_volume(unsigned volume, int mute) { (void)volume; (void)mute; return -1; }
-int  hal_audio_open(unsigned rate, unsigned channels) { (void)rate; (void)channels; return -1; }
-int  hal_audio_write(const int16_t *pcm, unsigned frames) { (void)pcm; (void)frames; return -1; }
-void hal_audio_close(void) {}
+/*
+ * HDMI sound: AO device HDMI_AO_DEV, the one the chip wires to the HDMI
+ * transmitter's I2S input (AO device 0 is SIO 0, the board's codec; the
+ * firmware's load script clocks AOP1 for this one), at 48 kHz, 16-bit
+ * stereo, the transmitter's attributes saying the same
+ * (hi_display_hdmi_start with audio). AO takes stereo as two buffers, one
+ * per channel, a frame of AO_PT_PER_FRM samples at a time: the core's
+ * interleaved PCM is split and gathered here.
+ *
+ * The volume is HI_MPI_AO_SetVolume, which this SDK's AO takes in whole dB
+ * from -81 to +6 (AO_DRV_SetVolume's check; -82 and +7 are refused):
+ * 1..100 as (v - 100) / 2 dB, as on hi3536dv100 and SigmaStar (100: 0 dB,
+ * never above, camera sound would clip). This AO has no mute call: muted,
+ * or at 0, the frames go out as silence, the device kept running so that
+ * the TV does not resynchronise.
+ *
+ * HI_MPI_AO_SendFrame has no timeout here, only blocking or not: a full
+ * buffer is tried again every AO_NAP_MS for up to a second, so that an AO
+ * that stopped taking frames cannot hold the audio thread for ever.
+ */
+#define HDMI_AO_DEV     1
+#define AO_PT_PER_FRM   1024                        /* samples a frame: 21 ms */
+#define AO_FRM_NUM      8                           /* frames in AO's buffer: 170 ms */
+#define AO_NAP_MS       10
+#define AO_TRIES        100
+#define AO_DB_MIN       (-81)
+
+static struct {
+    pthread_mutex_t lock;
+    unsigned volume;
+    int      mute, up, told;
+    int16_t  l[AO_PT_PER_FRM], r[AO_PT_PER_FRM];    /* the frame being gathered */
+    unsigned fill;
+} g_audio = { PTHREAD_MUTEX_INITIALIZER, 80, 0, 0, 0, { 0 }, { 0 }, 0 };
+
+static int ao_silent(void) { return g_audio.mute || !g_audio.volume; }
+static int ao_db(void) { return ao_silent() ? AO_DB_MIN : ((int)g_audio.volume - 100) / 2; }
+
+/* Under g_audio.lock, with the device up. */
+static void ao_volume(void)
+{
+    HI_S32 r = HI_MPI_AO_SetVolume(HDMI_AO_DEV, 0, ao_db());
+    if (r != HI_SUCCESS) fprintf(stderr, "hi3520dv200: AO_SetVolume %d dB: 0x%x\n", ao_db(), r);
+}
+
+int hal_audio_set_volume(unsigned volume, int mute)
+{
+    pthread_mutex_lock(&g_audio.lock);
+    g_audio.volume = volume > 100 ? 100 : volume;
+    g_audio.mute = mute;
+    if (g_audio.up) ao_volume();
+    pthread_mutex_unlock(&g_audio.lock);
+    return 0;
+}
+
+int hal_audio_open(unsigned rate, unsigned channels)
+{
+    if (rate != 48000 || channels != 2) return -1;
+    pthread_mutex_lock(&g_audio.lock);
+    if (g_audio.up) {
+        pthread_mutex_unlock(&g_audio.lock);
+        return 0;
+    }
+    AIO_ATTR_S a;
+    memset(&a, 0, sizeof a);
+    a.enSamplerate = AUDIO_SAMPLE_RATE_48000;
+    a.enBitwidth = AUDIO_BIT_WIDTH_16;
+    a.enWorkmode = AIO_MODE_I2S_MASTER;
+    a.enSoundmode = AUDIO_SOUND_MODE_STEREO;
+    a.u32FrmNum = AO_FRM_NUM;
+    a.u32PtNumPerFrm = AO_PT_PER_FRM;
+    a.u32ChnCnt = 2;
+    a.u32ClkSel = 0;
+    HI_S32 r = HI_MPI_AO_SetPubAttr(HDMI_AO_DEV, &a);
+    if (r == HI_SUCCESS) r = HI_MPI_AO_Enable(HDMI_AO_DEV);
+    if (r == HI_SUCCESS && (r = HI_MPI_AO_EnableChn(HDMI_AO_DEV, 0)) != HI_SUCCESS) HI_MPI_AO_Disable(HDMI_AO_DEV);
+    if (r != HI_SUCCESS) {
+        if (!g_audio.told) fprintf(stderr, "hi3520dv200: no HDMI sound: AO device %d: 0x%x\n", HDMI_AO_DEV, r);
+        g_audio.told = 1;
+        pthread_mutex_unlock(&g_audio.lock);
+        return -1;
+    }
+    g_audio.told = 0;
+    g_audio.up = 1;
+    g_audio.fill = 0;
+    ao_volume();
+    fprintf(stderr, "hi3520dv200: HDMI sound on AO device %d, 48000 Hz stereo, %d dB%s\n", HDMI_AO_DEV, ao_db(),
+            g_audio.mute ? ", muted" : "");
+    pthread_mutex_unlock(&g_audio.lock);
+    return 0;
+}
+
+/* The gathered frame to AO: 0, or -1 when AO took none for a second. From
+ * the audio thread, which also closes: no lock needed for the buffers. */
+static int ao_send(void)
+{
+    if (ao_silent()) {
+        memset(g_audio.l, 0, sizeof g_audio.l);
+        memset(g_audio.r, 0, sizeof g_audio.r);
+    }
+    AUDIO_FRAME_S f;
+    memset(&f, 0, sizeof f);
+    f.enBitwidth = AUDIO_BIT_WIDTH_16;
+    f.enSoundmode = AUDIO_SOUND_MODE_STEREO;
+    f.pVirAddr[0] = g_audio.l;
+    f.pVirAddr[1] = g_audio.r;
+    f.u32Len = AO_PT_PER_FRM * 2;                   /* bytes, each channel */
+    int rc = -1;
+    for (int tries = 0; tries < AO_TRIES && rc < 0; ++tries) {
+        if (HI_MPI_AO_SendFrame(HDMI_AO_DEV, 0, &f, HI_FALSE) == HI_SUCCESS) rc = 0;
+        else nanosleep(&(struct timespec){ 0, AO_NAP_MS * 1000000L }, NULL);   /* full: it plays on */
+    }
+    if (rc < 0) fprintf(stderr, "hi3520dv200: AO_SendFrame: no room for a second, the output given up\n");
+    g_audio.fill = 0;                               /* sent or dropped: the next frame starts empty */
+    return rc;
+}
+
+int hal_audio_write(const int16_t *pcm, unsigned frames)
+{
+    if (!g_audio.up) return -1;
+    for (unsigned i = 0; i < frames; ++i) {
+        g_audio.l[g_audio.fill] = pcm[2 * i];
+        g_audio.r[g_audio.fill] = pcm[2 * i + 1];
+        if (++g_audio.fill == AO_PT_PER_FRM && ao_send() < 0) return -1;
+    }
+    return (int)frames;
+}
+
+void hal_audio_close(void)
+{
+    pthread_mutex_lock(&g_audio.lock);
+    if (g_audio.up) {
+        HI_MPI_AO_DisableChn(HDMI_AO_DEV, 0);
+        HI_MPI_AO_Disable(HDMI_AO_DEV);
+        g_audio.up = 0;
+    }
+    g_audio.fill = 0;
+    pthread_mutex_unlock(&g_audio.lock);
+}
+
 int  hal_audio_in_open(unsigned rate) { (void)rate; return -1; }
 int  hal_audio_in_read(int16_t *pcm, unsigned frames, int timeout_ms) { (void)pcm; (void)frames; (void)timeout_ms; return -1; }
 void hal_audio_in_close(void) {}
