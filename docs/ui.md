@@ -1759,6 +1759,17 @@ To look at the four sizes: `scripts/screenshots.sh build OUT PCT`, or
 what is cut off or drawn over other text (the 100 % list is the baseline:
 some are meant). `ui_screens`' references are at the default, 80 %.
 
+Every screenshot, in `ui_screens` and in `--shots` (`ui_screenshots` at
+80 %, `ui_screenshots_70`, `_90`, `_100`), fails when two controls
+(buttons, fields, drop-downs, switches, anything clickable) overlap or
+are closer than `VG_SPACE_XS`, or when a text lies over a control or
+another text it is not part of; each finding is a `GAP` line naming
+both and where they are. What is meant is not counted: a popup over the
+page, the navbar or the PTZ panel over the video, a split's tiles edge
+to edge, a list's rows, a tile's text on its picture. Rows of controls
+put straight into a section (not `ui_set_row`) need the section's own
+row gap: its column has none.
+
 ### Icons
 
 The main menu's icons are [Tabler Icons](https://tabler.io/icons) (MIT,
@@ -1999,8 +2010,9 @@ configuration (`config-export.png`, `config-import.png`,
 `ptz-new-preset.png`, `ptz-delete-preset.png`, `ptz-lens-only.png`,
 `ptz-none.png`, over a fake camera that records what it is asked). They are for people reviewing
 a change to the UI, not committed: run it after changing a screen or a
-menu and look at the set. The `ui_screenshots` test only checks that the
-walk still gets through every screen; the references above guard the
+menu and look at the set. The `ui_screenshots` tests only check that the
+walk still gets through every screen, at each UI size, with nothing
+over or against anything else (above); the references above guard the
 look.
 
 The screenshots on this page are those references. No display, SDL or GPU

@@ -10,6 +10,9 @@
  *   test_ui --shots OUTDIR [--scale PCT] [--lint]
  *                       every screen (display.ui_scale PCT; --lint: what
  *                       each shows clipped or overlapping, on stderr)
+ *
+ * Every screenshot of either fails when its controls overlap or touch
+ * (gaps(), GAP lines on stderr).
  */
 #define _DEFAULT_SOURCE
 #include <fcntl.h>
@@ -28,6 +31,7 @@
 #include <linux/input.h>
 
 #include "lvgl.h"
+#include "src/misc/lv_event_private.h"     /* lv_event_dsc_t's filter, for the gap check */
 
 #include "ai_img.h"
 #include "alarm.h"
@@ -1290,11 +1294,234 @@ static void lint(const char *shot_name)
         }
 }
 
+/* Every screenshot, in the tests and with --shots (at any --scale): no
+ * two things to click on over each other or closer than VG_SPACE_XS, and
+ * no text over a control or another text it is not part of. A control is
+ * LVGL's buttons, fields, drop-downs, switches, sliders, check boxes and
+ * button matrices, or anything clickable with a click handler or in a
+ * focus group; each is taken as much of it as shows (cut by what clips
+ * it, a list scrolled under its header). Meant, so not reported: one
+ * inside the other (a button and its label, a list and its rows); the
+ * top layer (popups, toasts) against the screen under it; a backdrop or
+ * click catcher over the whole screen; controls in two absolutely placed
+ * containers stacked on purpose (the navbar over the tiles, the PTZ panel
+ * over the video); pictures edge to edge (a split's tiles) and a list's
+ * rows against each other; text on a picture (the tiles' OSD). Returns
+ * how many it found, each on stderr as a GAP line. */
+#define GAP_OBJS 1024
+static struct gap_obj {
+    lv_obj_t *o;
+    lv_area_t a;
+    int       text;                     /* a label (its text's own area), not a control */
+} g_gap[GAP_OBJS];
+static int g_gap_n;
+
+static int gap_control(lv_obj_t *o)
+{
+    static const lv_obj_class_t *const k[] = { &lv_button_class, &lv_textarea_class, &lv_dropdown_class,
+                                               &lv_switch_class, &lv_slider_class,   &lv_checkbox_class,
+                                               &lv_buttonmatrix_class };
+    for (size_t i = 0; i < sizeof k / sizeof k[0]; ++i)
+        if (lv_obj_check_type(o, k[i])) return 1;
+    if (!lv_obj_has_flag(o, LV_OBJ_FLAG_CLICKABLE)) return 0;
+    if (lv_obj_get_group(o)) return 1;
+    for (uint32_t i = 0; i < lv_obj_get_event_count(o); ++i) {
+        lv_event_dsc_t *d = lv_obj_get_event_dsc(o, i);
+        uint32_t f = d ? d->filter & ~LV_EVENT_PREPROCESS : 0;
+        if (f == LV_EVENT_CLICKED || f == LV_EVENT_SHORT_CLICKED || f == LV_EVENT_PRESSED ||
+            f == LV_EVENT_RELEASED || f == LV_EVENT_LONG_PRESSED)
+            return 1;
+    }
+    return 0;
+}
+
+/* What of `a` shows: cut by every ancestor that clips its children (a
+ * list scrolled under its header shows only its rows' visible part). */
+static int gap_clip(lv_obj_t *o, lv_area_t *a)
+{
+    for (lv_obj_t *p = lv_obj_get_parent(o); p; p = lv_obj_get_parent(p)) {
+        if (lv_obj_has_flag(p, LV_OBJ_FLAG_OVERFLOW_VISIBLE) && lv_obj_get_parent(p)) continue;
+        lv_area_t c;
+        lv_obj_get_coords(p, &c);
+        a->x1 = LV_MAX(a->x1, c.x1);
+        a->y1 = LV_MAX(a->y1, c.y1);
+        a->x2 = LV_MIN(a->x2, c.x2);
+        a->y2 = LV_MIN(a->y2, c.y2);
+    }
+    a->x1 = LV_MAX(a->x1, 0);
+    a->y1 = LV_MAX(a->y1, 0);
+    a->x2 = LV_MIN(a->x2, W - 1);
+    a->y2 = LV_MIN(a->y2, H - 1);
+    return a->x2 >= a->x1 && a->y2 >= a->y1;
+}
+
+static void gap_collect(lv_obj_t *o)
+{
+    if (lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) return;
+    int ctl = gap_control(o);
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i) gap_collect(lv_obj_get_child(o, (int32_t)i));
+    if (!lv_obj_is_visible(o) || lv_obj_get_width(o) <= 0 || lv_obj_get_height(o) <= 0) return;
+    if (lv_obj_get_style_opa_recursive(o, LV_PART_MAIN) < LV_OPA_10 || g_gap_n >= GAP_OBJS) return;
+    struct gap_obj *g = &g_gap[g_gap_n];
+    if (ctl) {
+        lv_obj_get_coords(o, &g->a);
+        g->text = 0;
+    } else if (lv_obj_check_type(o, &lv_label_class)) {
+        int32_t tw, th;
+        if (!lint_text_area(o, &g->a, &tw, &th)) return;
+        g->text = 1;
+    } else {
+        return;
+    }
+    if (!gap_clip(o, &g->a)) return;
+    /* The whole screen: a backdrop or a click catcher, under everything on purpose. */
+    if (!g->text && g->a.x1 == 0 && g->a.y1 == 0 && g->a.x2 == W - 1 && g->a.y2 == H - 1) return;
+    g->o = o;
+    ++g_gap_n;
+}
+
+static lv_obj_t *gap_root(lv_obj_t *o)
+{
+    while (lv_obj_get_parent(o)) o = lv_obj_get_parent(o);
+    return o;
+}
+
+/* `o`'s ancestor (or itself) that is the child of `top`. */
+static lv_obj_t *gap_branch(lv_obj_t *o, lv_obj_t *top)
+{
+    while (o && lv_obj_get_parent(o) != top) o = lv_obj_get_parent(o);
+    return o;
+}
+
+static lv_obj_t *gap_common(lv_obj_t *a, lv_obj_t *b)
+{
+    for (lv_obj_t *p = a; p; p = lv_obj_get_parent(p))
+        for (lv_obj_t *q = b; q; q = lv_obj_get_parent(q))
+            if (p == q) return p;
+    return NULL;
+}
+
+static int gap_stacked(lv_obj_t *a, lv_obj_t *b)
+{
+    lv_obj_t *top = gap_common(a, b);
+    lv_obj_t *ba = gap_branch(a, top), *bb = gap_branch(b, top);
+    if (!ba || !bb) return 0;
+    lv_area_t ra, rb;
+    lv_obj_get_coords(ba, &ra);
+    lv_obj_get_coords(bb, &rb);
+    if (LV_MAX(ra.x1, rb.x1) > LV_MIN(ra.x2, rb.x2) || LV_MAX(ra.y1, rb.y1) > LV_MIN(ra.y2, rb.y2)) return 0;
+    /* In a flex or grid layout two children are never meant to overlap. */
+    int free_a = lv_obj_has_flag_any(ba, LV_OBJ_FLAG_FLOATING | LV_OBJ_FLAG_IGNORE_LAYOUT);
+    int free_b = lv_obj_has_flag_any(bb, LV_OBJ_FLAG_FLOATING | LV_OBJ_FLAG_IGNORE_LAYOUT);
+    if (lv_obj_get_style_layout(top, LV_PART_MAIN) != LV_LAYOUT_NONE && !free_a && !free_b) return 0;
+    /* Stacked: one container over the other, not two controls side by side. */
+    return ba != a || bb != b;
+}
+
+static int gap_is_button(lv_obj_t *o)
+{
+    return lv_obj_check_type(o, &lv_button_class) || lv_obj_check_type(o, &lv_dropdown_class) ||
+           lv_obj_check_type(o, &lv_textarea_class);
+}
+
+/* A picture (a video tile, the playback video): text on it is its OSD. */
+static int gap_osd(lv_obj_t *o)
+{
+    int big = UI_PX(64);
+    for (; o; o = lv_obj_get_parent(o))
+        if (!lv_obj_check_type(o, &lv_label_class) && !gap_is_button(o) && gap_control(o) &&
+            lv_obj_get_width(o) >= big && lv_obj_get_height(o) >= big)
+            return 1;
+    return 0;
+}
+
+/* Meant to touch: the video tiles of a split (pictures, edge to edge),
+ * and a list's rows (a row against the next one, or against what is in
+ * it). Two buttons are never meant to. */
+static int gap_meant(lv_obj_t *a, lv_obj_t *b)
+{
+    int big = UI_PX(64);
+    if (!gap_is_button(a) && !gap_is_button(b) && lv_obj_get_width(a) >= big && lv_obj_get_height(a) >= big &&
+        lv_obj_get_width(b) >= big && lv_obj_get_height(b) >= big)
+        return 1;
+    lv_obj_t *top = gap_common(a, b);
+    lv_obj_t *ra = gap_branch(a, top), *rb = gap_branch(b, top);
+    if (!ra || !rb || (ra != a && rb != b)) return 0;
+    lv_area_t x, y;
+    lv_obj_get_coords(ra, &x);
+    lv_obj_get_coords(rb, &y);
+    int32_t w = lv_area_get_width(&x);
+    return x.x1 == y.x1 && x.x2 == y.x2 && w >= 4 * lv_area_get_height(&x) && w >= 4 * lv_area_get_height(&y) &&
+           (x.y2 < y.y1 || y.y2 < x.y1);
+}
+
+static int gaps(const char *shot_name)
+{
+    g_gap_n = 0;
+    gap_collect(lv_screen_active());
+    gap_collect(lv_layer_top());
+    int found = 0, min = VG_SPACE_XS;
+    for (int i = 0; i < g_gap_n; ++i)
+        for (int j = i + 1; j < g_gap_n; ++j) {
+            struct gap_obj *p = &g_gap[i], *q = &g_gap[j];
+            /* Gaps between the boxes on each axis; negative: they overlap that way. */
+            int32_t dx = LV_MAX(p->a.x1, q->a.x1) - LV_MIN(p->a.x2, q->a.x2) - 1;
+            int32_t dy = LV_MAX(p->a.y1, q->a.y1) - LV_MIN(p->a.y2, q->a.y2) - 1;
+            int over = dx < 0 && dy < 0;
+            int close = !p->text && !q->text && ((dx < 0 && dy >= 0 && dy < min) || (dy < 0 && dx >= 0 && dx < min));
+            if (!over && !close) continue;
+            /* A text over a control by a pixel or two is its edge, not hidden text. */
+            if (over && (p->text || q->text) && (dx > -3 || dy > -3)) continue;
+            if (lint_related(p->o, q->o) || gap_root(p->o) != gap_root(q->o) || gap_stacked(p->o, q->o)) continue;
+            if (!over && gap_meant(p->o, q->o)) continue;
+            if (over && (p->text || q->text) && gap_osd(p->text ? q->o : p->o)) continue;
+            char a[96], b[96];
+            lint_name(p->o, a, sizeof a);
+            lint_name(q->o, b, sizeof b);
+            fprintf(stderr, "GAP %s: %s at %d,%d %dx%d %s %s at %d,%d %dx%d\n", shot_name, a, (int)p->a.x1,
+                    (int)p->a.y1, (int)lv_area_get_width(&p->a), (int)lv_area_get_height(&p->a),
+                    over ? "over" : dx >= 0 ? "too close beside" : "too close above/below", b, (int)q->a.x1,
+                    (int)q->a.y1, (int)lv_area_get_width(&q->a), (int)lv_area_get_height(&q->a));
+            ++found;
+        }
+    return found;
+}
+
+/* The check itself: two buttons in a column without a gap are found, a
+ * VG_SPACE_XS between them is enough, and one over the other is found
+ * however their container is laid out. On a screen of its own. */
+static void test_gap_check(void)
+{
+    lv_obj_t *old = lv_screen_active(), *scr = lv_obj_create(NULL);
+    lv_screen_load(scr);
+    lv_obj_t *col = lv_obj_create(scr);
+    ui_plain(col);
+    lv_obj_set_size(col, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_layout(col, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
+    lv_obj_t *a = ui_btn(col, NULL, "One"), *b = ui_btn(col, NULL, "Two");
+    (void)a;
+    lv_refr_now(NULL);
+    CHECK(gaps("gap-check-touching") == 1, "the gap check: two buttons that touch, found");
+    lv_obj_set_style_pad_row(col, VG_SPACE_XS, 0);
+    lv_refr_now(NULL);
+    CHECK(gaps("gap-check-apart") == 0, "the gap check: VG_SPACE_XS apart, fine");
+    lv_obj_set_layout(col, LV_LAYOUT_NONE);
+    lv_obj_set_pos(b, UI_PX(10), UI_PX(10));
+    lv_refr_now(NULL);
+    CHECK(gaps("gap-check-over") == 1, "the gap check: one over the other, found");
+    lv_screen_load(old);
+    lv_obj_delete(scr);
+    lv_refr_now(NULL);
+}
+
 static void shot(const char *name)
 {
     run(400);                           /* animations end, timers settle */
     lv_refr_now(NULL);
     if (g_lint) lint(name);
+    int ng = gaps(name);
+    CHECK(!ng, "%s: %d control(s) over or against another (GAP lines above)", name, ng);
     char path[512];
     snprintf(path, sizeof path, "%s/%s.ppm", g_out, name);
     FILE *f = fopen(path, "wb");
@@ -9027,8 +9254,8 @@ static void shots_ai(void)
     shot("ai-plates");
     click_btn(TR(S_SEARCH));
     run(100);
-    CHECK(find("6 plates", 1) && find("A123BC 77", 1) && find("T321YX 777", 1),
-          "Licence plates: every plate of today, Cyrillic drawn in Latin letters");
+    CHECK(find("6 plates", 1) && find("A123BC 77", 1) && (g_scale_opt == 100 || find("T321YX 777", 1)),
+          "Licence plates: every plate of today (at 100 %% five a page), Cyrillic drawn in Latin letters");
     for (int t = 0; t < 40; ++t) {
         run(50);
         struct timespec ts = { 0, 20 * 1000000L };
@@ -11500,6 +11727,7 @@ int main(int argc, char **argv)
     input_evdev_attach(g_mouse[0], "test mouse", 0, 0, 0, 0, 0);
     run(300);
 
+    test_gap_check();
     test_live();
     test_navbar();
     test_context_and_full_screen();
