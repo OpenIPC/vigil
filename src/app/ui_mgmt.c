@@ -368,10 +368,67 @@ static int disks(ui_disk_t *out, int max)
         CP(u->uuid, d[i].uuid);
         CP(u->label, d[i].label);
         u->usb = d[i].usb;
+        u->raid = d[i].raid;
+        CP(u->array, d[i].array);
     }
     free(d);
     return n;
 }
+
+/* ---- RAID --------------------------------------------------------------------------- */
+
+static int raid_supported(char *why, size_t cap) { return sys_raid_supported(why, cap); }
+
+static int raids(ui_raid_t *out, int max)
+{
+    sys_raid_t *a = calloc(SYS_RAID_MAX, sizeof *a);
+    sys_disk_t *d = calloc(SYS_DISK_MAX, sizeof *d);
+    int n = a && d ? mgmt_raid_list(a, SYS_RAID_MAX) : 0, nd = n && d ? sys_disk_list(d, SYS_DISK_MAX, NULL) : 0;
+    if (n > max) n = max;
+    _Static_assert(UI_RAID_CLEAN == (int)RAID_CLEAN && UI_RAID_M_MISSING == (int)RAID_M_MISSING &&
+                       UI_RAID_MEMBERS == SYS_RAID_MEMBERS, "the UI's RAID states are sys_raid's");
+    for (int i = 0; i < n; ++i) {
+        ui_raid_t *u = &out[i];
+        memset(u, 0, sizeof *u);
+        CP(u->name, a[i].name);
+        CP(u->level, a[i].level);
+        u->raid_disks = a[i].raid_disks;
+        u->degraded = a[i].degraded;
+        u->state = (int)a[i].state;
+        u->progress = a[i].progress;
+        u->eta = a[i].speed_kb > 0 && a[i].total > a[i].done
+                     ? (long)((a[i].total - a[i].done) / 2 / (unsigned long long)a[i].speed_kb) : -1;
+        u->size = a[i].size;
+        for (int k = 0; k < nd; ++k)
+            if (!strcmp(d[k].name, a[i].name)) {
+                CP(u->fs, d[k].fs);
+                CP(u->mnt, d[k].mnt);
+            }
+        u->n = a[i].n_members;
+        for (int k = 0; k < u->n; ++k) {
+            CP(u->m[k].disk, a[i].m[k].name);
+            u->m[k].slot = a[i].m[k].slot;
+            u->m[k].state = (int)a[i].m[k].state;
+        }
+    }
+    free(a);
+    free(d);
+    return n;
+}
+
+/* The UI's create: ext4 (or what this firmware makes first), the disks
+ * named as the confirmation (the page asked). */
+static int raid_create(const char *level, const char *const *disks, int n, char *err, size_t cap)
+{
+    char confirm[256] = "";
+    for (int i = 0; i < n; ++i) {
+        size_t l = strlen(confirm);
+        snprintf(confirm + l, sizeof confirm - l, "%s%s", i ? "," : "", disks[i]);
+    }
+    return mgmt_raid_create(level, disks, n, "", confirm, err, cap);
+}
+
+static int raid_delete(const char *md, char *err, size_t cap) { return mgmt_raid_delete(md, md, err, cap); }
 
 /* The recording targets: the store's status, the device each disk is
  * now, its disk's last SMART verdict. */
@@ -1200,6 +1257,8 @@ static const ui_mgmt_t g_mgmt = {
     .rec_pool = rec_pool,
     .disks = disks, .disk_formats = sys_disk_formats, .disk_format = mgmt_disk_format,
     .disk_mount = mgmt_disk_mount, .disk_unmount = mgmt_disk_unmount, .rec_targets = rec_targets,
+    .raid_supported = raid_supported, .raid_levels = sys_raid_levels, .raids = raids, .raid_create = raid_create,
+    .raid_replace = mgmt_raid_replace, .raid_delete = raid_delete,
     .smart_read = smart_read_, .smart_get = smart_get, .selftest = mgmt_selftest, .scan_start = scan_start_,
     .scan_get = scan_get, .scan_pause = mgmt_scan_pause, .scan_stop = mgmt_scan_stop,
     .time_get = time_get, .zones = zones, .zone_name = zone_name, .zone_tz = zone_tz, .tz_parse = tz_parse_,

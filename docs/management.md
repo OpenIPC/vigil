@@ -299,12 +299,13 @@ So: an array is the answer to "a disk must not stop recording or lose
 video", for every camera, inside the recorder; a redundant group is the
 answer to "these cameras' video must also be somewhere else". They
 combine: an array as the record target and a share as the redundant
-copy of the important cameras. The RAID page says what an array is for
-and points at Disk Groups for a copy of some cameras; Disk Groups shows
-an array as one disk ("md0 (RAID 1)"), and the page does not offer two
-mirrors of the same thing: a redundant group's targets on an array's own
-members cannot be made, since a member is not a disk the Disk Manager
-records onto.
+copy of the important cameras. So the pages keep one way each and never
+two mirrors of the same thing: the RAID page makes arrays and says, under
+them, that an array is recorded onto from the Disk Manager and that a
+copy of chosen cameras elsewhere is Disk Groups' redundant group; the
+Disk Manager and Disk Groups show an array as one disk, and its members
+not at all as places to record (a member is neither formatted nor
+mounted), so a redundant group cannot be put on an array's own disks.
 
 **Measured** (host tests only: `tests/test_sys_raid.c` on a fake sysfs,
 `tests/raid_test.py` with `tests/fake_mdadm.py` playing md): see

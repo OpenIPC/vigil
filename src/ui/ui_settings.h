@@ -82,7 +82,8 @@ enum { UI_DISPLAY_OUTPUT, UI_DISPLAY_OSD };
 void ui_display_open_at(int first);
 
 /* Storage's sub-pages, for the context menu's Record. */
-enum { UI_STORAGE_BASIC, UI_STORAGE_SCHEDULE, UI_STORAGE_DISKS, UI_STORAGE_MAINT, UI_STORAGE_QUOTA, UI_STORAGE_NAS };
+enum { UI_STORAGE_BASIC, UI_STORAGE_SCHEDULE, UI_STORAGE_DISKS, UI_STORAGE_RAID, UI_STORAGE_GROUPS, UI_STORAGE_MAINT,
+       UI_STORAGE_QUOTA, UI_STORAGE_NAS };
 
 /* Storage > Disk Maintenance (ui_set_maint.c): SMART and the surface
  * scan. ui_maint_scan_line: while a scan runs, a line about it (and its
@@ -90,6 +91,10 @@ enum { UI_STORAGE_BASIC, UI_STORAGE_SCHEDULE, UI_STORAGE_DISKS, UI_STORAGE_MAINT
 void *ui_maint_open(ui_set_t *s, lv_obj_t *pane);
 void  ui_maint_close(void *st);
 int   ui_maint_scan_line(char *out, size_t cap, char *disk, size_t dcap);
+
+/* Storage > RAID (ui_set_raid.c): the arrays, replacing a disk, a new array. */
+void *ui_raid_open(ui_set_t *s, lv_obj_t *pane);
+void  ui_raid_close(void *st);
 
 /* Operation > Status (ui_status.c): a tile per part of the box, each
  * with its figures and a graph of the last 10 minutes. */
