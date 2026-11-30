@@ -412,7 +412,17 @@ static void test_actions(void)
     fake_file("/proc/mdstat", "Personalities : [raid1]\n");
     CHECK(sys_raid_assemble(msg, sizeof msg) == 0 && fake_ran("--assemble --scan --run") &&
           fake_ran("modprobe raid0") && !fake_ran("modprobe raid1\n") && !fake_ran("modprobe md_mod"),
-          "assembly, the missing personalities loaded:\n%s", fake_log);
+          "assembly, no member's level known: the missing personalities loaded:\n%s", fake_log);
+    /* A RAID 10 member waiting: only raid10 is loaded. */
+    snprintf(p, sizeof p, "%s/dev/sde", fake_root);
+    fd = open(p, O_WRONLY);
+    unsigned char sb[76] = { 0xfc, 0x4e, 0x2b, 0xa9, 1, 0, 0, 0 };
+    sb[72] = 10;
+    CHECK(pwrite(fd, sb, sizeof sb, 4096) == sizeof sb, "a RAID 10 member's superblock");
+    close(fd);
+    fake_clear_log();
+    CHECK(sys_raid_assemble(msg, sizeof msg) == 0 && fake_ran("modprobe raid10") && !fake_ran("modprobe raid0") &&
+          !fake_ran("modprobe raid456"), "assembly of a RAID 10: raid10 alone loaded:\n%s", fake_log);
     fake_done();
 }
 

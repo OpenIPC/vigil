@@ -2,6 +2,7 @@
 /* sys_raid.c — RAID arrays through Linux md and mdadm (see sys_raid.h). */
 #define _GNU_SOURCE
 #include <dirent.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -711,6 +712,22 @@ int sys_raid_delete(const char *md, char *msg, size_t cap)
     return 0;
 }
 
+/* The level an md 1.x superblock on /dev/<name> names (4 KiB in, at 72),
+ * as sys_raid's levels; NULL for another one. */
+static const char *sb_level(const char *name)
+{
+    char rel[64], p[512];
+    unsigned char b[4];
+    snprintf(rel, sizeof rel, "/dev/%s", name);
+    int fd = open(sys_path(p, sizeof p, rel), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return NULL;
+    ssize_t n = pread(fd, b, sizeof b, 4096 + 72);
+    close(fd);
+    if (n != (ssize_t)sizeof b) return NULL;
+    int level = (int)(b[0] | b[1] << 8 | b[2] << 16 | (unsigned)b[3] << 24);
+    return level == 1 ? "raid1" : level == 0 ? "raid0" : level == 10 ? "raid10" : level == 5 ? "raid5" : NULL;
+}
+
 int sys_raid_assemble(char *msg, size_t cap)
 {
     msg[0] = 0;
@@ -718,7 +735,19 @@ int sys_raid_assemble(char *msg, size_t cap)
         snprintf(msg, cap, "no mdadm");
         return -1;
     }
-    load_md(NULL);
+    /* Only the personalities the members' superblocks name: raid456
+     * alone is 200 KiB of RAM and times its parity code when loaded. */
+    char loose[SYS_RAID_MEMBERS * 2][32];
+    int nl = sys_raid_loose(loose, SYS_RAID_MEMBERS * 2), known = 0;
+    if (!sys_exists("/proc/mdstat")) load("md_mod");
+    for (int i = 0; i < nl; ++i) {
+        const char *lv = sb_level(loose[i]);
+        if (lv) {
+            load_md(lv);
+            known = 1;
+        }
+    }
+    if (!known) load_md(NULL);
     char mdadm[512], out[1024];
     mdadm_path(mdadm, sizeof mdadm);
     /* --run: an array missing a member starts degraded, so that a disk
