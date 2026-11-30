@@ -8,6 +8,19 @@
 
 #include "lvgl.h"
 
+/* One evdev event as the kernel reads and writes it: its time is two
+ * __kernel_ulong_t (unsigned long on every Linux ABI), whatever the C
+ * library's time_t is. <linux/input.h>'s struct input_event is not that
+ * where the headers predate 4.16 and time_t is 64-bit on a 32-bit CPU (the
+ * musl toolchains': 24 bytes, against the kernel's 16), and read with it
+ * every mouse event came apart. Every device and pipe here uses this one. */
+typedef struct {
+    unsigned long sec, usec;
+    uint16_t      type, code;
+    int32_t       value;
+} vg_input_event_t;
+_Static_assert(sizeof(vg_input_event_t) == 2 * sizeof(unsigned long) + 8, "the kernel's struct input_event");
+
 typedef struct {
     /* After each right-button press. */
     void (*right)(void);
