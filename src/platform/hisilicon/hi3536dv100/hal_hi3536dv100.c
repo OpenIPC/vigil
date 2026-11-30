@@ -50,15 +50,11 @@
  * 0x12060024 and silently refuses frames when the value is above 1.
  */
 #define _POSIX_C_SOURCE 200809L
-#include <errno.h>
-#include <fcntl.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-#include <unistd.h>
-#include <sys/ioctl.h>
 
 #include "hi_type.h"
 #include "hi_common.h"
@@ -86,6 +82,7 @@
 #include "hal_audio.h"
 #include "hi_display.h"
 #include "hi_pic.h"
+#include "hi_tlv320aic31.h"
 
 #define MAX_CH             4        /* quad view */
 /* Pictures per decoder beyond its reference frames: the one being decoded
@@ -94,7 +91,7 @@
 #define SEND_TIMEOUT_MS    20
 
 /* Not const: audio_in is set by hal_init, when the board has the codec
- * (ai_codec_present). */
+ * (hi_tlv_present). */
 static hal_caps_t g_caps = {
     .name = "hi3536dv100", .display = 1, .decoder = 1,
     .dec_max_w = 3072, .dec_max_h = 3072,           /* VDH_H26xD_MAX_* */
@@ -104,7 +101,6 @@ static hal_caps_t g_caps = {
     .audio_out = 1,                                 /* AO HDMI_AO_DEV into the HDMI transmitter */
     .audio_in = 0,                                  /* AI device 0 through a TLV320AIC31, where there is one */
 };
-static int ai_codec_present(void);
 
 static struct {
     int        vo_up, vpss_up;
@@ -214,7 +210,7 @@ int hal_init(unsigned w, unsigned h, const vg_mode_t *out)
         .astCommPool   = { { .u32BlkSize = 640 * 320 * 3 / 2, .u32BlkCnt = 24, .acMmzName = "" } },
     };
     if (hi_display_sys_start(&vb) < 0) return -1;
-    g_caps.audio_in = ai_codec_present();
+    g_caps.audio_in = hi_tlv_present();
     g_sw = w;
     g_sh = h;
     vg_mode_t screen = { w, h, 60 }, want = out ? *out : screen;
@@ -1063,66 +1059,11 @@ void hal_audio_close(void)
  * and taken as the I2S slave of AI, which drives the clocks
  * (AIO_MODE_I2S_MASTER, as the SDK's sample pairs them); its driver's
  * reset already routes IN1L and IN2L to the left ADC at 0 dB, which is the
- * channel read here (mono, AI channel 0). 20 ms frames.
+ * channel read here (mono, AI channel 0). 20 ms frames. The codec's
+ * setup is shared with hi3520dv200 (hi_tlv320aic31.c).
  */
 #define AI_DEV          0
 #define AI_FRM_NUM      8
-#define TLV_DEV         "/dev/tlv320aic31"
-
-static int ai_codec_present(void) { return access(TLV_DEV, R_OK | W_OK) == 0; }
-
-/* The driver's Audio_Ctrl (tlv320aic31.h) and the commands used here: its
- * ioctl takes the bare numbers. */
-typedef struct {
-    unsigned int chip_num : 3;
-    unsigned int audio_in_out : 2;
-    unsigned int if_mute_route : 1;
-    unsigned int if_powerup : 1;
-    unsigned int input_level : 7;
-    unsigned int sample : 4;
-    unsigned int if_44100hz_series : 1;
-    unsigned int data_length : 2;
-    unsigned int ctrl_mode : 1;
-    unsigned int dac_path : 2;
-    unsigned int trans_mode : 2;
-    unsigned int reserved : 6;
-    unsigned int data_offset : 8;
-    unsigned int sampleRate;
-} tlv_ctrl_t;
-#define TLV_SET_ADC_SAMPLE    0x21
-#define TLV_SET_DAC_SAMPLE    0x22
-#define TLV_SET_CTRL_MODE     0x24
-#define TLV_SOFT_RESET        0x33
-#define TLV_SET_TRANSFER_MODE 0x34
-
-/* The codec at `rate`, I2S slave: 0, or -1 (logged). */
-static int tlv_setup(unsigned rate)
-{
-    /* the ADC's divider of its 48 kHz reference (AC31_SET_*K_SAMPLERATE) */
-    unsigned div = rate == 8000 ? 0xa : rate == 16000 ? 0x4 : rate == 48000 ? 0x0 : 0xf;
-    if (div == 0xf) return -1;
-    int fd = open(TLV_DEV, O_RDWR);
-    if (fd < 0) {
-        fprintf(stderr, "hi3536dv100: audio input: %s: %s\n", TLV_DEV, strerror(errno));
-        return -1;
-    }
-    tlv_ctrl_t c;
-    memset(&c, 0, sizeof c);
-    const char *step = "reset";
-    int r = ioctl(fd, TLV_SOFT_RESET, &c);
-    c.ctrl_mode = 0;                                /* slave: AI gives the clocks */
-    c.sample = div;
-    c.sampleRate = rate;
-    if (r == 0) step = "clocks", r = ioctl(fd, TLV_SET_CTRL_MODE, &c);
-    c.trans_mode = 0;                               /* I2S, not PCM */
-    if (r == 0) step = "I2S", r = ioctl(fd, TLV_SET_TRANSFER_MODE, &c);
-    if (r == 0) step = "DAC rate", r = ioctl(fd, TLV_SET_DAC_SAMPLE, &c);
-    if (r == 0) step = "ADC rate", r = ioctl(fd, TLV_SET_ADC_SAMPLE, &c);
-    if (r != 0) fprintf(stderr, "hi3536dv100: audio input: the codec's %s at %u Hz: %s\n", step, rate, strerror(errno));
-    close(fd);
-    return r == 0 ? 0 : -1;
-}
-
 static struct {
     pthread_mutex_t lock;
     int      up;
@@ -1142,7 +1083,7 @@ int hal_audio_in_open(unsigned rate)
         return ok ? 0 : -1;
     }
     HI_S32 r = HI_FAILURE;
-    if (tlv_setup(rate) == 0) {
+    if (hi_tlv_setup(rate, "hi3536dv100") == 0) {
         AIO_ATTR_S a;
         memset(&a, 0, sizeof a);
         a.enSamplerate = (AUDIO_SAMPLE_RATE_E)rate;
