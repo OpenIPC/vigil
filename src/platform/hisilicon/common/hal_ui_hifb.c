@@ -1,17 +1,35 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* hal_ui_hifb.c — the UI layer on HiSilicon: LVGL's fbdev driver on hifb
- * /dev/fb0 (RGB565 on hi3520dv200, ARGB8888 on hi3536dv100), above the VO
- * video layer. Tiles are holes keyed out by hifb's colorkey. */
+/* hal_ui_hifb.c — the UI layer on HiSilicon: LVGL on hifb /dev/fb0 (RGB565
+ * on hi3520dv200, ARGB8888 on hi3536dv100), above the VO video layer.
+ * Tiles are holes keyed out by hifb's colorkey.
+ *
+ * LVGL draws the screen (the UI's coordinates, w x h) a band at a time
+ * into its own buffers; each band is copied into the framebuffer at its
+ * place on the output (hi_ui_place: the output's inner rectangle). hifb
+ * cannot scale this layer on these SoCs (HIFB_CAPABILITY_S.bVoScale 0: a
+ * screen size larger than the display only shows more of the buffer), so
+ * on an output larger than the screen the framebuffer runs at the output's
+ * size and the copy scales. Bilinear, for text that is not jagged at 1.5x,
+ * except where one of the four pixels blended is the colour key: there
+ * the nearest pixel, so the key stays exact (no pink edges round the
+ * tiles). The scaling reads the screen from a copy of it (g_shadow): a
+ * band's edge rows blend with the rows next to it, which LVGL may not
+ * redraw. Same size, no margins: a plain copy, as before. The framebuffer
+ * outside the inner rectangle holds the key: the video layer's black
+ * background shows. */
 #define _POSIX_C_SOURCE 200809L
 #include <errno.h>
 #include <fcntl.h>
+#include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <linux/fb.h>
 
 #include "lvgl.h"
-#include "src/drivers/display/fb/lv_linux_fbdev.h"
 #include "hifb.h"
 
 #include "hal_ui.h"
@@ -20,37 +38,284 @@
 #define FB_DEV        "/dev/fb0"
 /* hifb compares its colorkey against the pixel's RGB888 value. */
 #define COLORKEY_RGB  0xFF00FFu
+#define COLORKEY_565  0xF81Fu
+#define BAND_LINES    (HI_DISPLAY_FB_BPP == 32 ? 30 : 60)  /* 300 KiB of draw buffers either way */
+#define PX            (HI_DISPLAY_FB_BPP / 8)
 
-static int g_mode_fd = -1;
+/* The fd stays open for the life of the process: hifb resets the layer to
+ * its default format (ARGB1555 on hi3536dv100) when the last fd closes. */
+static int g_fd = -1;
+static uint8_t *g_fb;                   /* mmap'd, g_fb_len bytes */
+static size_t g_fb_len;
+static unsigned g_pitch;                /* bytes a line of the framebuffer */
+static unsigned g_sw, g_sh;             /* the screen: LVGL's w x h */
+static unsigned g_ow, g_oh;             /* the framebuffer: the output's size */
+static struct { int set, x, y; unsigned ow, oh, w, h; } g_place;   /* hi_ui_place's */
+static int g_ix, g_iy;                  /* the inner rectangle in force */
+static unsigned g_iw, g_ih;
+/* Inner x (y) -> the screen's pixel at or left of (above) where its centre
+ * falls, and the next one's weight (0..255); g_xfirst[s] (g_yfirst): the
+ * first inner pixel whose left (upper) one is s or past it, for s up to
+ * and including the screen's size. */
+static uint16_t *g_xmap, *g_ymap;
+static uint8_t *g_xw, *g_yw;
+static uint16_t *g_xfirst, *g_yfirst;
+static uint8_t *g_shadow;               /* the screen as last drawn, w x h (32 bpp only) */
+static lv_display_t *g_disp;
+
+static void fb_fill_key(void)
+{
+    for (unsigned y = 0; y < g_oh; ++y) {
+        uint8_t *row = g_fb + (size_t)y * g_pitch;
+#if HI_DISPLAY_FB_BPP == 32
+        uint32_t *p = (uint32_t *)row;
+        for (unsigned x = 0; x < g_ow; ++x) p[x] = 0xFF000000u | COLORKEY_RGB;
+#else
+        uint16_t *p = (uint16_t *)row;
+        for (unsigned x = 0; x < g_ow; ++x) p[x] = COLORKEY_565;
+#endif
+    }
+}
+
+/* The framebuffer at w x h, mapped. 0, or -1 (hifb refused the size, or
+ * its memory does not hold it). */
+static int fb_open(unsigned w, unsigned h)
+{
+    if (g_fb) munmap(g_fb, g_fb_len);
+    g_fb = NULL;
+    if (hi_display_fb_set_mode(g_fd, w, h) < 0) return -1;
+    struct fb_fix_screeninfo fi;
+    if (ioctl(g_fd, FBIOGET_FSCREENINFO, &fi) < 0) {
+        perror("FBIOGET_FSCREENINFO");
+        return -1;
+    }
+    g_pitch = fi.line_length;
+    g_fb_len = fi.smem_len;
+    void *p = mmap(NULL, g_fb_len, PROT_READ | PROT_WRITE, MAP_SHARED, g_fd, 0);
+    if (p == MAP_FAILED) {
+        perror("mmap " FB_DEV);
+        return -1;
+    }
+    g_fb = p;
+    g_ow = w;
+    g_oh = h;
+    return 0;
+}
+
+/* One axis: `in` inner pixels showing `scr` screen pixels, centres
+ * aligned: inner pixel i shows screen position (i + 0.5) * scr / in - 0.5. */
+static void axis_map(unsigned in, unsigned scr, uint16_t *map, uint8_t *w, uint16_t *first)
+{
+    for (unsigned s = 0; s <= scr; ++s) first[s] = (uint16_t)in;
+    for (unsigned i = 0; i < in; ++i) {
+        long f = (long)((2UL * i + 1) * scr * 128UL / in) - 128;    /* 1/256ths */
+        if (f < 0) f = 0;
+        unsigned s0 = (unsigned)(f >> 8), wt = (unsigned)(f & 255);
+        if (s0 >= scr - 1) {
+            s0 = scr - 1;
+            wt = 0;
+        }
+        map[i] = (uint16_t)s0;
+        w[i] = (uint8_t)wt;
+    }
+    for (unsigned i = in; i-- > 0;) first[map[i]] = (uint16_t)i;
+    for (unsigned s = scr; s-- > 0;)
+        if (first[s] > first[s + 1]) first[s] = first[s + 1];
+}
+
+/* The maps for the inner rectangle in force. */
+static int maps_make(void)
+{
+    void *p;
+#define GROW(v, n)                                      \
+    if (!(p = realloc((v), (n) * sizeof *(v)))) return -1; \
+    (v) = p;
+    GROW(g_xmap, g_iw)
+    GROW(g_ymap, g_ih)
+    GROW(g_xw, g_iw)
+    GROW(g_yw, g_ih)
+    GROW(g_xfirst, g_sw + 1)
+    GROW(g_yfirst, g_sh + 1)
+#undef GROW
+    axis_map(g_iw, g_sw, g_xmap, g_xw, g_xfirst);
+    axis_map(g_ih, g_sh, g_ymap, g_yw, g_yfirst);
+    return 0;
+}
+
+#if HI_DISPLAY_FB_BPP == 32
+static uint32_t lerp(uint32_t a, uint32_t b, unsigned w)    /* XRGB, w/256 of b */
+{
+    uint32_t rb = (a & 0xFF00FFu) * (256 - w) + (b & 0xFF00FFu) * w;
+    uint32_t g = (a & 0x00FF00u) * (256 - w) + (b & 0x00FF00u) * w;
+    return 0xFF000000u | ((rb >> 8) & 0xFF00FFu) | ((g >> 8) & 0x00FF00u);
+}
+
+static int is_key(uint32_t p) { return (p & 0xFFFFFFu) == COLORKEY_RGB; }
+
+/* Inner rows y0..y1-1, columns x0..x1-1 from the shadow. */
+static void scale_rect(unsigned x0, unsigned x1, unsigned y0, unsigned y1)
+{
+    const uint32_t *sh = (const uint32_t *)g_shadow;
+    for (unsigned y = y0; y < y1; ++y) {
+        unsigned sy = g_ymap[y], wy = g_yw[y];
+        const uint32_t *r0 = sh + (size_t)sy * g_sw, *r1 = wy ? r0 + g_sw : r0;
+        uint32_t *d = (uint32_t *)(g_fb + (size_t)(g_iy + (int)y) * g_pitch) + g_ix;
+        for (unsigned x = x0; x < x1; ++x) {
+            unsigned sx = g_xmap[x], wx = g_xw[x], nx = wx ? sx + 1 : sx;
+            uint32_t a = r0[sx], b = r0[nx], c = r1[sx], e = r1[nx];
+            if (is_key(a) || is_key(b) || is_key(c) || is_key(e))
+                d[x] = wy < 128 ? (wx < 128 ? a : b) : (wx < 128 ? c : e);
+            else
+                d[x] = lerp(lerp(a, b, wx), lerp(c, e, wx), wy);
+        }
+    }
+}
+#endif
+
+/* The first inner pixel whose screen pixel is at or past screen pixel s,
+ * along an edge of `in` pixels showing `scr`. */
+static unsigned first_at(unsigned s, unsigned scr, unsigned in)
+{
+    return (unsigned)(((unsigned long)s * in + scr - 1) / scr);
+}
+
+static void flush_cb(lv_display_t *disp, const lv_area_t *a, uint8_t *px)
+{
+    if (!g_fb) {
+        lv_display_flush_ready(disp);
+        return;
+    }
+    unsigned aw = (unsigned)lv_area_get_width(a);
+    size_t stride = (size_t)aw * PX;
+    if (g_iw == g_sw && g_ih == g_sh) {             /* 1:1: rows as they are */
+        for (int y = a->y1; y <= a->y2; ++y)
+            memcpy(g_fb + (size_t)(g_iy + y) * g_pitch + (size_t)(g_ix + a->x1) * PX,
+                   px + (size_t)(y - a->y1) * stride, stride);
+#if HI_DISPLAY_FB_BPP == 32
+    } else if (g_shadow) {
+        for (int y = a->y1; y <= a->y2; ++y)
+            memcpy(g_shadow + ((size_t)y * g_sw + (size_t)a->x1) * PX, px + (size_t)(y - a->y1) * stride, stride);
+        /* every inner pixel that blends one of the area's: the ones whose
+         * left (upper) neighbour is just before it too */
+        unsigned sx0 = a->x1 ? (unsigned)a->x1 - 1 : 0, sy0 = a->y1 ? (unsigned)a->y1 - 1 : 0;
+        scale_rect(g_xfirst[sx0], g_xfirst[a->x2 + 1], g_yfirst[sy0], g_yfirst[a->y2 + 1]);
+#endif
+    } else {                                        /* nearest */
+        unsigned x0 = first_at((unsigned)a->x1, g_sw, g_iw), x1 = first_at((unsigned)a->x2 + 1, g_sw, g_iw);
+        unsigned y0 = first_at((unsigned)a->y1, g_sh, g_ih), y1 = first_at((unsigned)a->y2 + 1, g_sh, g_ih);
+        if (x1 > g_iw) x1 = g_iw;
+        if (y1 > g_ih) y1 = g_ih;
+        for (unsigned y = y0; y < y1; ++y) {
+            unsigned sy = (unsigned)((unsigned long)y * g_sh / g_ih);
+            const uint8_t *src = px + (size_t)(sy - (unsigned)a->y1) * stride;
+            uint8_t *dst = g_fb + (size_t)(g_iy + (int)y) * g_pitch + (size_t)g_ix * PX;
+#if HI_DISPLAY_FB_BPP == 32
+            const uint32_t *sp = (const uint32_t *)src;
+            uint32_t *d = (uint32_t *)dst;
+#else
+            const uint16_t *sp = (const uint16_t *)src;
+            uint16_t *d = (uint16_t *)dst;
+#endif
+            for (unsigned x = x0; x < x1; ++x) d[x] = sp[(unsigned long)x * g_sw / g_iw - (unsigned)a->x1];
+        }
+    }
+    lv_display_flush_ready(disp);
+}
+
+static void redraw_all(void)
+{
+    if (!g_disp) return;
+    lv_obj_invalidate(lv_display_get_screen_active(g_disp));
+    lv_obj_invalidate(lv_display_get_layer_top(g_disp));
+    lv_obj_invalidate(lv_display_get_layer_sys(g_disp));
+}
+
+/* The output's size and the inner rectangle into force: the framebuffer
+ * resized (keyed out) when the output's size changed, the maps made, the
+ * whole screen drawn again. The main thread, the layer open. */
+static int place_apply(void)
+{
+    if (g_fd < 0 || !g_place.set) return 0;
+    int rc = 0;
+    if (g_place.ow < g_sw || g_place.oh < g_sh) {
+        fprintf(stderr, "hifb: an output smaller than the screen (%ux%u) is not drawn on\n", g_place.ow,
+                g_place.oh);
+        rc = -1;
+    } else if (!g_fb || g_place.ow != g_ow || g_place.oh != g_oh) {
+        if (fb_open(g_place.ow, g_place.oh) < 0) {
+            fprintf(stderr, "hifb: the UI layer at %ux%u refused\n", g_place.ow, g_place.oh);
+            rc = -1;
+        }
+    }
+    if (rc < 0) {                       /* the screen as it is, top left */
+        if (!g_fb || g_ow != g_sw || g_oh != g_sh) fb_open(g_sw, g_sh);
+        g_ix = g_iy = 0;
+        g_iw = g_sw;
+        g_ih = g_sh;
+    } else {
+        g_ix = g_place.x;
+        g_iy = g_place.y;
+        g_iw = g_place.w;
+        g_ih = g_place.h;
+    }
+    if (g_fb) fb_fill_key();
+    if (maps_make() < 0) rc = -1;
+    redraw_all();
+    return rc;
+}
+
+int hi_ui_place(unsigned ow, unsigned oh, int x, int y, unsigned w, unsigned h)
+{
+    g_place.set = 1;
+    g_place.ow = ow;
+    g_place.oh = oh;
+    g_place.x = x;
+    g_place.y = y;
+    g_place.w = w;
+    g_place.h = h;
+    return place_apply();
+}
 
 lv_display_t *hal_ui_create(unsigned w, unsigned h)
 {
-    /* The fbdev driver takes the colour format from the bpp the kernel
-     * reports, so the SoC's format is set first. That fd stays open for
-     * the life of the process: hifb resets the layer to its default format
-     * (ARGB1555 on hi3536dv100) when the last fd closes, which would
-     * otherwise happen before lv_linux_fbdev opens its own. */
-    if (g_mode_fd < 0) {
-        g_mode_fd = open(FB_DEV, O_RDWR);
-        if (g_mode_fd < 0) {
+    if (g_fd < 0) {
+        g_fd = open(FB_DEV, O_RDWR);
+        if (g_fd < 0) {
             fprintf(stderr, "open %s: %s\n", FB_DEV, strerror(errno));
             return NULL;
         }
     }
-    if (hi_display_fb_set_mode(g_mode_fd, w, h) < 0) return NULL;
+    g_sw = w;
+    g_sh = h;
+    if (fb_open(w, h) < 0) return NULL;
+    g_iw = w;
+    g_ih = h;
+    if (maps_make() < 0) return NULL;
+#if HI_DISPLAY_FB_BPP == 32
+    g_shadow = calloc((size_t)w * h, PX);   /* NULL: scaled to the nearest pixel */
+#endif
 
-    lv_display_t *disp = lv_linux_fbdev_create();
-    if (!disp) return NULL;
-    lv_linux_fbdev_set_file(disp, FB_DEV);
-    lv_display_set_resolution(disp, (int32_t)w, (int32_t)h);
+    size_t band = (size_t)w * PX * BAND_LINES;
+    void *b1 = malloc(band), *b2 = malloc(band);
+    lv_display_t *disp = b1 && b2 ? lv_display_create((int32_t)w, (int32_t)h) : NULL;
+    if (!disp) {
+        free(b1);
+        free(b2);
+        return NULL;
+    }
+    lv_display_set_color_format(disp, HI_DISPLAY_FB_BPP == 32 ? LV_COLOR_FORMAT_XRGB8888 : LV_COLOR_FORMAT_RGB565);
+    lv_display_set_buffers(disp, b1, b2, (uint32_t)band, LV_DISPLAY_RENDER_MODE_PARTIAL);
+    lv_display_set_flush_cb(disp, flush_cb);
+    g_disp = disp;
 
     /* Make the tile colour transparent onto the video layer, and make sure
      * the layer is shown (some hifb builds default to hidden). */
     HIFB_COLORKEY_S ck = { .bKeyEnable = HI_TRUE, .u32Key = COLORKEY_RGB };
-    if (ioctl(g_mode_fd, FBIOPUT_COLORKEY_HIFB, &ck) < 0)
+    if (ioctl(g_fd, FBIOPUT_COLORKEY_HIFB, &ck) < 0)
         fprintf(stderr, "FBIOPUT_COLORKEY_HIFB: %s\n", strerror(errno));
     HI_BOOL show = HI_TRUE;
-    ioctl(g_mode_fd, FBIOPUT_SHOW_HIFB, &show);
+    ioctl(g_fd, FBIOPUT_SHOW_HIFB, &show);
+    place_apply();                      /* the output's, set before the layer was open */
     return disp;
 }
 
