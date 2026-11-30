@@ -698,6 +698,27 @@ static const schema_field_t smtp_fields[] = {
       .label = "To", .help = "Addresses, separated by commas." },
 };
 
+static const schema_field_t samples_fields[] = {
+    { .key = "enabled", BOOL(config_samples_t, enabled), .def_int = 0, .live = 1,
+      .label = "Help train the cameras' models",
+      .help = "Sends the cameras' detections worth learning from -- those you marked right or wrong, plates "
+              "the camera only guessed, detections it was unsure of, and one an hour at random -- to the "
+              "OpenIPC Club, an hour after they were seen. The pictures are not blurred: they show the plates, "
+              "cars and people the cameras saw, and only OpenIPC's maintainers see them; revoke the recorder "
+              "and delete everything it sent from your club page at any time (docs/samples.md)." },
+    { .key = "code", STR(config_samples_t, code), .def_str = "", .live = 1, .check = check_word,
+      .label = "Enrolment code",
+      .help = "The data-xxxx-xxxx code from openipc.org/club. Used once: the recorder then sends with a key "
+              "of its own." },
+    { .key = "token", STR(config_samples_t, token), .def_str = "", .secret = SCHEMA_SECRET, .live = 1,
+      .check = check_word, .label = "Recorder key",
+      .help = "What enrolling gave; shown as ***. Empty: not enrolled." },
+    { .key = "server", STR(config_samples_t, server), .def_str = "", .live = 1, .label = "Server",
+      .help = "Empty: the OpenIPC Club (https://openipc.org). Another only for a test." },
+    { .key = "budget_mb", INT(config_samples_t, budget_mb), .def_int = 50, .min = 1, .max = 1000, .live = 1,
+      .label = "Most to send a day (MB)", .help = "" },
+};
+
 static const schema_field_t alarm_fields[] = {
     { .key = "enabled", BOOL(config_alarm_t, enabled), .def_int = 0, .live = 1, .label = "Enabled",
       .help = "Send every event to an alarm center as it happens." },
@@ -1489,6 +1510,7 @@ static const schema_section_t sections[] = {
     OBJECT("ddns", ddns, ddns_fields, "Dynamic DNS"),
     OBJECT("upnp", upnp, upnp_fields, "UPnP"),
     OBJECT("smtp", smtp, smtp_fields, "Mail (SMTP)"),
+    OBJECT("samples", samples, samples_fields, "Training samples"),
     OBJECT("alarm", alarm, alarm_fields, "Alarm center"),
     { .key = "alarm_rules", .is_array = 1, .off = offsetof(vigil_config_t, alarm_rule),
       .count_off = offsetof(vigil_config_t, n_alarm_rules), .item_size = sizeof(config_alarm_rule_t),

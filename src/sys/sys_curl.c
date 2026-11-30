@@ -362,3 +362,60 @@ int http_post_json(const char *url, const char *json, char *msg, size_t cap)
     snprintf(msg, cap, "sent");
     return 0;
 }
+
+/* A quoted value for curl's config: " and \ escaped, nothing on a new line. */
+static int cfg_quote(char *out, size_t cap, const char *v)
+{
+    size_t k = 0;
+    for (; *v; ++v) {
+        if (*v == '\n' || *v == '\r') return -1;
+        if ((*v == '"' || *v == '\\') && k + 1 < cap) out[k++] = '\\';
+        if (k + 1 >= cap) return -1;
+        out[k++] = *v;
+    }
+    out[k] = 0;
+    return 0;
+}
+
+int http_post_parts(const char *url, const char *bearer, const char *const *fields, int nfields,
+                    const char *const *files, int nfiles, int *code, char *body, size_t cap)
+{
+    *code = 0;
+    if (cap) body[0] = 0;
+    if (!curl_available()) return -1;
+    size_t ccap = 2048 + 600 * (size_t)(nfields + nfiles);
+    char *cfg = malloc(ccap), q[600];
+    if (!cfg) return -1;
+    size_t l = (size_t)snprintf(cfg, ccap, "url = \"%s\"\nwrite-out = \"\\n%%{http_code}\"\n", url);
+    if (bearer && *bearer)
+        l += (size_t)snprintf(cfg + l, ccap - l, "header = \"Authorization: Bearer %s\"\n", bearer);
+    for (int i = 0; i < nfields; ++i) {
+        if (cfg_quote(q, sizeof q, fields[i]) < 0) goto bad;
+        l += (size_t)snprintf(cfg + l, ccap - l, "data-urlencode = \"%s\"\n", q);
+    }
+    for (int i = 0; i < nfiles; ++i) {
+        if (cfg_quote(q, sizeof q, files[i]) < 0) goto bad;
+        l += (size_t)snprintf(cfg + l, ccap - l, "form = \"%s\"\n", q);
+    }
+    base_opts(cfg, ccap, QOS_MANAGEMENT);
+    char out[2048];
+    int rc = run_curl(cfg, out, sizeof out);
+    memset(cfg, 0, ccap);                   /* it held the token */
+    free(cfg);
+    /* The body, then a line with the status (write-out). */
+    char *nl = strrchr(out, '\n');
+    const char *status = nl ? nl + 1 : out;
+    int c = atoi(status);
+    if (c >= 100 && c < 600) {
+        *code = c;
+        if (nl) *nl = 0;
+        snprintf(body, cap, "%s", nl ? out : "");
+        return 0;
+    }
+    snprintf(body, cap, "%s", out[0] ? out : "the request failed");
+    return rc == 0 ? 0 : -1;
+bad:
+    memset(cfg, 0, ccap);
+    free(cfg);
+    return -1;
+}

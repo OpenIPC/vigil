@@ -19,9 +19,13 @@ the API's refusals, the web interface's Playback showing the day's
 pictures (with Chrome or Chromium; AIIMG_SHOTS=DIR keeps a screenshot),
 and everything still there after a restart.
 """
+import cgi
+import io
 import json
 import os
 import socket
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import subprocess
 import sys
 import tempfile
@@ -42,6 +46,46 @@ def free_udp_port():
     return free_port(socket.SOCK_DGRAM)
 
 
+# ---- a stand-in for the OpenIPC Club's sample intake (docs/samples.md)
+CLUB = {"enrolled": [], "samples": [], "token": "cd" * 32}
+
+
+class Club(BaseHTTPRequestHandler):
+    def reply(self, code, obj):
+        b = json.dumps(obj).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        if self.path == "/api/v1/samples/enrol":
+            form = urllib.parse.parse_qs(body.decode())
+            CLUB["enrolled"].append(form)
+            if form.get("code") != ["data-test-0001"]:
+                return self.reply(403, {"error": "that code is unknown"})
+            return self.reply(200, {"camera": "k-test0001", "token": CLUB["token"]})
+        if self.path == "/api/v1/samples":
+            if self.headers.get("Authorization") != "Bearer " + CLUB["token"]:
+                return self.reply(401, {"error": "unknown token"})
+            fs = cgi.FieldStorage(fp=io.BytesIO(body), environ={"REQUEST_METHOD": "POST", "CONTENT_TYPE":
+                                  self.headers["Content-Type"], "CONTENT_LENGTH": str(len(body))})
+            s = {"files": {}}
+            for item in fs.list:
+                if item.name == "sample":
+                    s["doc"] = json.loads(item.value)
+                else:
+                    s["files"][item.filename] = item.value
+            CLUB["samples"].append(s)
+            return self.reply(201, {"id": "s-%010d" % len(CLUB["samples"])})
+        self.reply(404, {"error": "no"})
+
+    def log_message(self, *a):
+        pass
+
+
 def browser(port, tmp):
     import webui_test as WU
     exe = WU.find_chrome()
@@ -58,6 +102,10 @@ def browser(port, tmp):
         c.js("VG.store('pb-cam', 1); location.hash = '#/playback'")
         n = c.wait("(() => { const i = [...document.querySelectorAll('img[src*=\"/ai/images/\"]')];"
                    " return i.length && i.every(x => x.complete && x.naturalWidth > 0) ? i.length : 0; })()", 15)
+        check(c.wait("[...document.querySelectorAll('button[title=Right]')].length >= 2", 10),
+              "browser: each detection can be marked right or wrong")
+        check(c.wait("document.body.textContent.includes('= A123BD')", 10),
+              "browser: the plate's corrected text shown under it")
         check(n == 2, "browser: Playback shows CAM1's two detections' pictures under the day's bar (%s)" % n)
         shots = os.environ.get("AIIMG_SHOTS")
         if shots:
@@ -112,9 +160,13 @@ def main():
     def push(cam, what):
         udp.sendto(what.encode(), ("127.0.0.1", ctl1 if cam == 1 else ctl2))
 
+    club = ThreadingHTTPServer(("127.0.0.1", 0), Club)
+    threading.Thread(target=club.serve_forever, daemon=True).start()
+    env = dict(os.environ, VIGIL_SAMPLES_HOLD="0", VIGIL_SAMPLES_TICK="1")
+
     def start():
         return subprocess.Popen([vigild, "-f", cfg_path, "-t", "120"], stdout=open(log_path, "a"),
-                                stderr=subprocess.STDOUT)
+                                stderr=subprocess.STDOUT, env=env)
 
     def vlog():
         return open(log_path, encoding="utf-8", errors="replace").read()
@@ -244,7 +296,61 @@ def main():
         idx = os.path.join(tmp, "disk", "vigil-images", day, "index")
         check(os.path.exists(idx) and len(open(idx).read().splitlines()) == 3, "the day's index on the disk: %s" % idx)
 
-        # ---- the web interface: Playback has the day's pictures
+        # ---- the owner's word on them, and the samples sent to train on
+        person = [i for i in q("/api/v1/ai/images?kind=human&" + span()).get("images", [])]
+        check(len(person) == 1, "the person to label")
+        s, _, lab = api.json("PUT", "/api/v1/ai/images/%d/label" % img, {"plate": "A123BD"})
+        check(s == 200 and lab.get("label") == {"plate": "A123BD"}, "a plate's right text kept (%s %s)" % (s, lab))
+        if person:
+            s, _, lab = api.json("PUT", "/api/v1/ai/images/%d/label" % person[0]["id"], {"verdict": "wrong"})
+            check(s == 200 and lab.get("label") == {"verdict": "wrong"}, "a person marked wrong (%s %s)" % (s, lab))
+            s, _, _ = api.json("PUT", "/api/v1/ai/images/%d/label" % person[0]["id"], {"plate": "X1"})
+            check(s == 400, "a plate's text on a person refused (%d)" % s)
+        s, _, _ = api.json("PUT", "/api/v1/ai/images/%d/label" % img, {"verdict": "maybe"})
+        check(s == 400, "a verdict that is none refused (%d)" % s)
+        s, _, _ = api.json("PUT", "/api/v1/ai/images/%d/label" % (img + 50), {"verdict": "right"})
+        check(s == 404, "a label on no detection refused (%d)" % s)
+        check(q("/api/v1/ai/images/%d" % img).get("label") == {"plate": "A123BD"}, "the label read back")
+        s, _, _ = api.json("PUT", "/api/v1/config/samples", {"enabled": True, "code": "data-test-0001",
+                           "server": "http://127.0.0.1:%d" % club.server_address[1], "budget_mb": 50})
+        check(s == 200, "samples on, with a code (%d)" % s)
+        check(wait_for(lambda: CLUB["enrolled"], 10), "the recorder enrols with the code")
+        cfg = q("/api/v1/config/samples")
+        check(wait_for(lambda: q("/api/v1/config/samples").get("token") == "***" and
+                       q("/api/v1/config/samples").get("code") == "", 10),
+              "the key kept sealed, the code spent: %s" % q("/api/v1/config/samples"))
+        raw = open(cfg_path).read()
+        check(CLUB["token"] not in raw, "the key is not in the file in the clear")
+
+        def sent(kind):
+            return [x for x in CLUB["samples"] if x["doc"]["stages"][0]["labels"] == [kind]]
+
+        check(wait_for(lambda: sent("plate") and sent("person"), 20),
+              "the labelled plate and person sent: %s" % [(x["doc"]["stages"][0]["labels"], x["doc"]["trigger"],
+                                                            sorted(x["files"])) for x in CLUB["samples"]])
+        for x in sent("plate")[:1]:
+            d = x["doc"]
+            check([s["output"] for s in d["stages"]] == ["boxes", "text"] and d["stages"][1]["parent"] ==
+                  {"stage": "s0", "item": 0} and d["stages"][1]["result"][0]["text"] == "A123BC",
+                  "the plate: a box, and the camera's text on its crop: %s" % d["stages"])
+            check({"stage": "s1", "item": 0, "value": {"text": "A123BD", "source": "owner"}} in d["labels"],
+                  "with the owner's text as the Club's label: %s" % d["labels"])
+            check(x["files"].get("frame.jpg") == CAR and x["files"].get("regions/1.jpg") == PLATE and
+                  d["frame"]["file"] == "frame.jpg" and d["stages"][1]["input"] == {"file": "regions/1.jpg"},
+                  "its frame and crop as the camera sent them: %s" % sorted(x["files"]))
+            check(d["trigger"]["why"] == "labelled" and d["stages"][0]["model"]["name"] == "onboard-plate-box" and
+                  len(d["stages"][0]["model"]["files"]["detector"]) == 64, "why, and the camera's detector named")
+        for x in sent("person")[:1]:
+            check({"stage": "s0", "item": 0, "value": {"verdict": "wrong", "source": "owner"}} in x["doc"]["labels"]
+                  and x["files"].get("frame.jpg") == PERSON, "the person, marked wrong, with its frame")
+        n_sent = len(CLUB["samples"])
+        time.sleep(3)
+        check(len(CLUB["samples"]) == n_sent, "each sent once (%d, then %d)" % (n_sent, len(CLUB["samples"])))
+        st = q("/api/v1/samples")
+        check(st.get("enabled") is True and st.get("enrolled") is True and st.get("sent", 0) >= 2,
+              "GET /api/v1/samples: %s" % st)
+
+        # ---- the web interface: Playback has the day's pictures, and their labels
         browser(web_port, tmp)
 
         # ---- a restart: all there
@@ -266,6 +372,7 @@ def main():
         for f in fakes:
             f.terminate()
             f.wait(5)
+        club.shutdown()
         text = open(log_path, encoding="utf-8", errors="replace").read()
         print("---- vigild\n" + "\n".join(l for l in text.splitlines()
                                          if "AI" in l or "image" in l or "plate" in l or "human" in l))
