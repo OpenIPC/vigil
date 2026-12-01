@@ -2579,7 +2579,7 @@ static void test_capture_tiles(void)
     memset(g_tile_clears, 0, sizeof g_tile_clears);
     vg_rect_t quad[CHANNEL_MAX] = { { 0, 40, 640, 300 }, { 640, 40, 640, 300 },
                                     { 0, 340, 640, 300 }, { 640, 340, 640, 300 } };
-    channels_config_t cc = { .urls = { "capture:0" }, .n = 1, .seg_secs = 60 };
+    channels_config_t cc = { .cams = { CAM("capture:0") }, .n = 1, .seg_secs = 60 };
     CHECK(channels_start(&cc, quad) == 0, "capture: start");
     CHECK(rect_eq(g_tile_at[0], quad[0]), "capture: placed in its tile at start");
 
