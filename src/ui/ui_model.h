@@ -584,9 +584,10 @@ typedef struct {
 /* What a scan of a disk would touch (mgmt_scan_impact): its mounts, the
  * recording targets on it, the cameras that would stop recording and
  * those that would carry on onto their group's other disks (bit c:
- * channel c + 1), whether it holds the system or is in an array. */
+ * channel c + 1), whether it holds the system or is in an array (`array`
+ * a running one; `md_member` also one that did not assemble). */
 typedef struct {
-    int      mounted, recorded, system;
+    int      mounted, recorded, system, md_member;
     char     array[16];
     unsigned stop_cams, move_cams;
 } ui_scan_impact_t;

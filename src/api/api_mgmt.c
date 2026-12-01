@@ -817,6 +817,7 @@ static int scan_req(struct mg_connection *conn, const char *m, const char *actio
         cJSON_AddNumberToObject(d, "recorded", im.recorded);
         cJSON_AddBoolToObject(d, "system", im.system);
         cJSON_AddStringToObject(d, "array", im.array);
+        cJSON_AddBoolToObject(d, "raid_member", im.md_member);
         cJSON *st = cJSON_AddArrayToObject(d, "cameras_stop"), *mv = cJSON_AddArrayToObject(d, "cameras_move");
         for (int c = 0; c < 32; ++c) {
             if (im.stop_cams >> c & 1) cJSON_AddItemToArray(st, cJSON_CreateNumber(c + 1));

@@ -639,6 +639,7 @@ static int scan_impact_(const char *disk, ui_scan_impact_t *out)
     out->mounted = im.mounted;
     out->recorded = im.recorded;
     out->system = im.system;
+    out->md_member = im.md_member;
     CP(out->array, im.array);
     out->stop_cams = im.stop_cams;
     out->move_cams = im.move_cams;

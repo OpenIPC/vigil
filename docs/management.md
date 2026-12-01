@@ -486,9 +486,11 @@ class of its blocks. The default block is 256 sectors (128 KiB);
 Victoria's thresholds assume that size.
 
 Rules: one scan at a time; whole disks only. **Write** on any disk but
-the system's and a running array's member (take it out of the array
-first), confirmed: the screen names its model, serial and size, says
-that everything on it is lost, that recording onto it stops (naming the
+the system's and a RAID member's: one in a running array (take it out of
+the array first), or one carrying the superblock of an array that is not
+running (one that did not assemble, a member missing: format it first if
+that array is no longer wanted), confirmed: the screen names its model,
+serial and size, says that everything on it is lost, that recording onto it stops (naming the
 cameras that carry on onto their group's other disks and those that stop
 recording, their group having no other) and that it is unmounted, and
 asks with a red button; the API's `confirm` is the disk's name. Then, as

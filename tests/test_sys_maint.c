@@ -689,6 +689,26 @@ void test_sys_scan(void)
     scan_status(st);
     CHECK(!st->rec_paused && !rec_store_suspended("/mnt/sdz1/rec"), "recording goes on");
     CHECK(wait_scan(st, 20) == SCAN_DONE, "done");
+    /* Never a RAID member, also one whose array is not running (md lists
+     * only running arrays as holders): its superblock says so. */
+    snprintf(p, sizeof p, "%s/dev/sdx", fake_root);
+    fd = open(p, O_WRONLY);
+    unsigned char sb[64] = { 0xfc, 0x4e, 0x2b, 0xa9, 1, 0, 0, 0 };
+    CHECK(fd >= 0 && pwrite(fd, sb, sizeof sb, 4096) == (ssize_t)sizeof sb, "a RAID member's superblock on sdx");
+    if (fd >= 0) close(fd);
+    CHECK(mgmt_scan_impact("sdx", &im, err, sizeof err) == MGMT_OK && im.md_member && !im.array[0],
+          "impact: a member of no running array (%d, %s)", im.md_member, im.array);
+    CHECK(mgmt_scan_start("sdx", SCAN_WRITE, 0, 0, 0, "sdx", 0, err, sizeof err) == MGMT_EINVAL &&
+              strstr(err, "RAID array that is not running"), "a member of an array not running: no Write (%s)", err);
+    CHECK(mgmt_scan_start("sdx", SCAN_READ, 0, 0, 0, NULL, 0, err, sizeof err) == MGMT_OK &&
+              wait_scan(st, 10) == SCAN_DONE, "Read of it: allowed (%s)", err);
+    memset(sb, 0, sizeof sb);
+    fd = open(p, O_WRONLY);
+    if (fd >= 0) {
+        CHECK(pwrite(fd, sb, sizeof sb, 4096) == (ssize_t)sizeof sb, "superblock gone");
+        close(fd);
+    }
+
     /* Never the system's disk. */
     fake_file("/proc/cmdline", "root=/dev/sdx1\n");
     fake_file("/sys/block/sdx/sdx1/partition", "1\n");

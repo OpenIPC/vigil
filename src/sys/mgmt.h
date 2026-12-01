@@ -345,10 +345,12 @@ int mgmt_selftest(const char *name, int type, char *err, size_t cap);
  * mounted, the recording targets on it (record.path's included), the
  * cameras that would stop recording (their group has no other disk that
  * records) and those that would carry on onto their group's other disks;
- * whether it holds the system or is in a RAID array (never written).
- * MGMT_OK, or MGMT_EINVAL with `err`. */
+ * whether it holds the system or is a RAID member (never written): in a
+ * running array (`array`), or carrying a member's superblock (`md_member`,
+ * also when its array did not assemble). MGMT_OK, or MGMT_EINVAL with
+ * `err`. */
 typedef struct {
-    int      mounted, recorded, system;
+    int      mounted, recorded, system, md_member;
     char     array[16];
     uint32_t stop_cams, move_cams;  /* bit c: channel c + 1 */
 } mgmt_scan_impact_t;

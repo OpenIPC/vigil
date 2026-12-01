@@ -797,9 +797,11 @@ static void go_cb(lv_event_t *e)
     int mode = (int)lv_dropdown_get_selected(m->mode_dd);
     read_impact(m);
     if (mode == UI_SCAN_WRITE) {
-        if (m->impact.system || m->impact.array[0]) {
-            ui_toast(UI_TOAST_BAD, m->impact.system ? "%s holds the system: it is never written"
-                                                    : "%s is in a RAID array: take it out of the array first",
+        if (m->impact.system || m->impact.array[0] || m->impact.md_member) {
+            ui_toast(UI_TOAST_BAD, m->impact.system     ? "%s holds the system: it is never written"
+                                   : m->impact.array[0] ? "%s is in a RAID array: take it out of the array first"
+                                                        : "%s is a member of a RAID array that is not running: format it "
+                                                          "first if that array is no longer wanted",
                      m->cur);
             return;
         }

@@ -2367,11 +2367,16 @@ int mgmt_scan_impact(const char *name, mgmt_scan_impact_t *im, char *err, size_t
     if (whole_disk(name, &disk, err, cap) < 0) return MGMT_EINVAL;
     im->system = disk.system;
     snprintf(im->array, sizeof im->array, "%s", disk.array);
+    /* holders/ names running arrays only: a member whose array did not
+     * assemble (a disk missing at start, a USB one late) is known by its
+     * superblock, and writing over it ends any chance of assembling it. */
+    im->md_member = disk.array[0] || !strcmp(disk.fs, "mdraid");
     sys_disk_t *d = calloc(SYS_DISK_MAX, sizeof *d);
     int nd = d ? sys_disk_list(d, SYS_DISK_MAX, NULL) : 0;
     for (int i = 0; i < nd; ++i)
         if (!strcmp(d[i].parent, name)) {
             im->system |= d[i].system;
+            im->md_member |= d[i].array[0] || !strcmp(d[i].fs, "mdraid");
             if (!im->array[0] && d[i].array[0]) snprintf(im->array, sizeof im->array, "%s", d[i].array);
         }
     free(d);
@@ -2505,6 +2510,11 @@ int mgmt_scan_start(const char *name, int mode, unsigned long long start, unsign
         if (im.array[0]) {
             snprintf(err, cap, "%.31s is in the RAID array %.15s: take it out of the array (RAID) before writing over "
                                "it", name, im.array);
+            return MGMT_EINVAL;
+        }
+        if (im.md_member) {
+            snprintf(err, cap, "%.31s is a member of a RAID array that is not running: format it first if that array "
+                               "is no longer wanted", name);
             return MGMT_EINVAL;
         }
         if (disk.ro) {
