@@ -17,7 +17,6 @@
 #define HI_VIDEO_PIPE_H
 
 #include "hi_type.h"
-#include "hi_comm_vo.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -25,12 +24,19 @@ extern "C" {
 
 #define HI_VIDEO_PIPE_CHANNELS  4
 
-/* Bring up VI -> VPSS -> VO channels, in that order. The 4 video-plane
- * channels are positioned at the 4 quadrants of the screen (matches the
- * LVGL tile layout). Returns 0 on overall success, <0 if VPSS or VO
- * setup fails (VI failure is logged but tolerated). */
-int hi_video_pipe_start(int screen_w, int screen_h,
-                        int header_h, int strip_h);
+/* Bring up the encoders, VI (the decoder chip's modes, the bus's bit
+ * order found) and a VPSS group per input. 0, or -1 when VI or VPSS
+ * failed (an encoder that failed only leaves its input unrecorded). The
+ * HAL binds each group to its VO tile (hi_video_pipe_grp). */
+int hi_video_pipe_start(void);
+
+/* 1 when a Nextchip analog decoder (NVP6114, NVP6134) answers on the
+ * board's GPIO-I2C bus. */
+int hi_video_pipe_ad_present(void);
+
+/* The VPSS group input `in` is scaled in (bound to its VO tile by the
+ * HAL), -1 when the pipeline has none for it. */
+int hi_video_pipe_grp(int in);
 
 /* Tear down in reverse order. */
 void hi_video_pipe_stop(void);

@@ -1,23 +1,26 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* hi_video_pipe.c — VI (NVP6114 BT656 2MUX 720p25) → VPSS → VO_CHN.
+/* hi_video_pipe.c — analog inputs: VI (BT656 2MUX 720p25) → VPSS for the
+ * screen, and VI → VENC for the recorder.
  *
- * Wires the vendor MPP video pipeline up to the 4 tile windows of the
- * LVGL home screen so live (or no-signal) camera output appears under
- * the LVGL graphics overlay via VOU hardware compositing.
+ * Each input's VPSS group (hi_video_pipe_grp) is bound to its VO tile by
+ * the HAL, which places it like a network camera's (hal_cap_start).
  *
- * Written for vigil against the MPP V2.0.5.1 API. It handles the one case
- * this board uses: 4 cameras x 720p25 through the NVP6114 in BT656 2-mux
- * mode, channels 0/2/4/6 across VI devices 0 and 1. The VI device values
- * are the NVP6114's hardware parameters for that mode; the vendor's
- * SAMPLE_VI_MODE_8_720P is where they are documented.
+ * Written for vigil against the MPP V2.0.5.1 API. It handles 4 cameras x
+ * 720p25 from a Nextchip NVP6114 or NVP6134 in BT656 2-mux mode, channels
+ * 0/2/4/6 across VI devices 0 and 1, set up as the SDK's
+ * SAMPLE_VI_MODE_4_720P does.
  *
- * Status: builds; not run on hardware since the move into vigil, and VENC
- * channel creation is known to fail on the lab DVR (see venc_bringup).
+ * Status: capture, display and encoding verified on a Xiongmai DVR
+ * (NVP6134, a 720p AHD camera); recording to a disk not yet.
  */
 #define _POSIX_C_SOURCE 200809L
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
+#include <time.h>
+#include <unistd.h>
 
 #include "hi_type.h"
 #include "hi_common.h"
@@ -25,13 +28,11 @@
 #include "hi_comm_vb.h"
 #include "hi_comm_vi.h"
 #include "hi_comm_vpss.h"
-#include "hi_comm_vo.h"
 #include "hi_comm_venc.h"
 #include "hi_comm_rc.h"
 #include "mpi_sys.h"
 #include "mpi_vi.h"
 #include "mpi_vpss.h"
-#include "mpi_vo.h"
 #include "mpi_venc.h"
 
 #include "hi_video_pipe.h"
@@ -44,36 +45,32 @@
 #define PT_H264  96
 #endif
 
-#define VO_DEV_DHD0     0
-#define VO_LAYER_VHD0   0
 
 /* Channels selected by the BT656 2MUX layout: dev 0 -> ch 0,2; dev 1 -> ch 4,6 */
+/* Input n's VI channel and device: inputs 1-2 on device 0 (way 0, way 1:
+ * channels 0, 2), 3-4 on device 1 (channels 4, 6), with the decoder's
+ * port 1 carrying chid 0 (ad_setup). */
 static const int g_vi_chn[HI_VIDEO_PIPE_CHANNELS] = { 0, 2, 4, 6 };
+static const int g_vi_dev[HI_VIDEO_PIPE_CHANNELS] = { 0, 0, 1, 1 };
 static const int g_vpss_grp[HI_VIDEO_PIPE_CHANNELS] = { 0, 1, 2, 3 };
 #define VPSS_CHN_OUT    0      /* one output channel per group */
 
-/* NVP6114 720p BT656 2-mux device attributes in the V2.0.5.1
- * VI_DEV_ATTR_S layout (no enClkEdge, single s32AdChnId[4]). */
-static const VI_DEV_ATTR_S DEV_ATTR_NVP6114_720P_2MUX = {
-    .enIntfMode    = VI_MODE_BT656,
-    .enWorkMode    = VI_WORK_MODE_2Multiplex,
-    .au32CompMask  = { 0xFF000000, 0x0 },
-    .enScanMode    = VI_SCAN_PROGRESSIVE,
-    .s32AdChnId    = { -1, -1, -1, -1 },
-    .enDataSeq     = VI_INPUT_DATA_YVYU,
-    .stSynCfg      = {
-        .enVsync         = VI_VSYNC_FIELD,
-        .enVsyncNeg      = VI_VSYNC_NEG_HIGH,
-        .enHsync         = VI_HSYNC_VALID_SINGNAL,
-        .enHsyncNeg      = VI_HSYNC_NEG_HIGH,
-        .enVsyncValid    = VI_VSYNC_VALID_SINGAL,
-        .enVsyncValidNeg = VI_VSYNC_VALID_NEG_HIGH,
-        .stTimingBlank   = {0},
-    },
-    .enDataPath    = VI_PATH_BYPASS,
-    .enInputDataType = VI_DATA_TYPE_YUV,
-    .bDataRev      = HI_FALSE,
-};
+/* BT656 2-mux 720p device attributes as SAMPLE_VI_MODE_4_720P sets them:
+ * these five fields only, and each device on its own byte of the VI bus
+ * (dev 0 bits 31:24, dev 1 bits 23:16). bDataRev is the board's wiring:
+ * vi_bringup finds it. */
+static VI_DEV_ATTR_S dev_attr_720p_2mux(int dev, int rev)
+{
+    VI_DEV_ATTR_S a;
+    memset(&a, 0, sizeof a);
+    a.enIntfMode = VI_MODE_BT656;
+    a.enWorkMode = VI_WORK_MODE_2Multiplex;
+    a.au32CompMask[0] = dev ? 0x00FF0000 : 0xFF000000;
+    a.enScanMode = VI_SCAN_PROGRESSIVE;
+    a.s32AdChnId[0] = a.s32AdChnId[1] = a.s32AdChnId[2] = a.s32AdChnId[3] = -1;
+    a.bDataRev = rev ? HI_TRUE : HI_FALSE;
+    return a;
+}
 
 /* Track what we successfully brought up so teardown can be selective. */
 static struct {
@@ -81,103 +78,183 @@ static struct {
     int vi_chns_up;        /* bitmask of VI chns enabled (4 bits, idx into g_vi_chn) */
     int vpss_grps_up;      /* bitmask of VPSS grps created+started */
     int vpss_chns_up;      /* bitmask of VPSS display chns (chn 0) enabled */
-    int vpss_enc_chns_up;  /* bitmask of VPSS encode chns (chn 1) enabled */
-    int vo_chns_up;        /* bitmask of VO chns enabled */
     int venc_chns_up;      /* bitmask of VENC chns created+receiving */
     int bound_vi_vpss;     /* bitmask of VI->VPSS binds done */
-    int bound_vpss_vo;     /* bitmask of VPSS->VO binds done */
-    int bound_vpss_venc;   /* bitmask of VPSS->VENC binds done */
+    int bound_vi_venc;     /* bitmask of VI->VENC binds done */
 } g_state;
 
-#define VPSS_CHN_ENC    1      /* encode-output channel per group */
-/* One VPSS channel feeds both the VO tile and VENC (SYS_Bind fan-out), and
- * V2 VENC has no scaler: both receivers must take the same size. H.264
- * needs 16-pixel alignment, so the encode size is the tile rounded down
- * to 16 (640x288 for a 640x300 slot), and the VO tile is set to exactly
- * that, centred in its slot (compute_tile_rect). */
-#define ENCODE_W        640
-#define ENCODE_H        288
+/* VPSS on V2 has one output channel per group, which scales to the VO
+ * tile; the encoder (no scaler of its own) takes VI's full picture
+ * instead, bound straight to the VI channel. */
+#define ENCODE_W        1280
+#define ENCODE_H        720
 #define ENCODE_FPS      25
-#define ENCODE_BITRATE  256    /* kbps per channel */
+#define ENCODE_BITRATE  2048   /* kbps per channel */
 #define ENCODE_GOP      50
 
-static int vi_bringup(void)
+/* The NVP6134's own driver (open_nvp6134_ex, /dev/nc_vdec) starts every
+ * channel as 1080p "no video" and both ports in 2-mux 1080p: the channels
+ * are set to AHD 720p25 and the ports to 2-mux 720p here. (The NVP6114's
+ * driver takes its mode as module parameters, set when it is loaded.)
+ * The ioctl numbers, argument layouts (nvp6134_chn_mode, nvp6134_opt_mode)
+ * and mode values are the GPL driver's own: OpenIPC/openhisilicon,
+ * kernel/nvp6134c/common.h, built as open_nvp6134_ex.ko by OpenIPC's
+ * hisilicon-opensdk package; the mode numbering matches its set_chnmode
+ * and set_portmode switches. */
+#define NC_VDEC_DEV            "/dev/nc_vdec"
+#define NC_SET_CHNMODE         0x13
+#define NC_SET_OUTPORTMODE     0x14
+#define NC_VFMT_PAL            1
+#define NC_CHMODE_AHD_720P     0x10
+#define NC_PORTMODE_2MUX_HD    6
+
+static void ad_setup(void)
+{
+    int fd = open(NC_VDEC_DEV, O_RDWR);
+    if (fd < 0) return;
+    int failed = 0;
+    struct { unsigned char ch, vformat, chmode; } m;
+    for (int c = 0; c < HI_VIDEO_PIPE_CHANNELS; ++c) {
+        m.ch = (unsigned char)c;
+        m.vformat = NC_VFMT_PAL;
+        m.chmode = NC_CHMODE_AHD_720P;
+        if (ioctl(fd, NC_SET_CHNMODE, &m) < 0) {
+            fprintf(stderr, "nvp6134: channel %d mode failed\n", c);
+            ++failed;
+        }
+    }
+    /* The ports the driver itself uses for this chip (ID 0x90), as the
+     * vendor's application does: 1 and 2, chid 0 and 1. */
+    struct { unsigned char chip, port, mode, chid; } o[2] = {
+        { 0, 1, NC_PORTMODE_2MUX_HD, 0 }, { 0, 2, NC_PORTMODE_2MUX_HD, 1 },
+    };
+    for (int i = 0; i < 2; ++i)
+        if (ioctl(fd, NC_SET_OUTPORTMODE, &o[i]) < 0) {
+            fprintf(stderr, "nvp6134: port %d mode failed\n", o[i].port);
+            ++failed;
+        }
+    close(fd);
+    if (failed) fprintf(stderr, "nvp6134: %d of 6 settings refused\n", failed);
+    else fprintf(stderr, "nvp6134: inputs AHD 720p25, ports 2-mux 720p\n");
+}
+
+/* gpioi2c's byte access (OpenIPC/openhisilicon kernel/gpio_i2c, gpio_i2c.h):
+ * the device address, register and value packed into one int. */
+#define GPIO_I2C_DEV          "/dev/gpioi2c"
+#define GPIO_I2C_READ_BYTE    _IOR('I', 0x01, int)
+#define GPIO_I2C_WRITE_BYTE   _IOW('I', 0x02, int)
+
+int hi_video_pipe_ad_present(void)
+{
+    int fd = open(GPIO_I2C_DEV, O_RDWR);
+    if (fd < 0) return 0;
+    int found = 0;
+    /* Nextchip's decoders sit at 0x60-0x66 and keep their ID in bank 0,
+     * register 0xF4; nothing there reads 0xff (or 0 from a held reset). */
+    for (unsigned addr = 0x60; addr <= 0x66 && !found; addr += 2) {
+        unsigned v = addr << 24 | 0xFFu << 16;          /* bank 0 */
+        if (ioctl(fd, GPIO_I2C_WRITE_BYTE, &v) < 0) break;
+        v = addr << 24 | 0xF4u << 16;
+        if (ioctl(fd, GPIO_I2C_READ_BYTE, &v) < 0) break;
+        found = (v & 0xff) != 0xff && (v & 0xff) != 0;
+    }
+    close(fd);
+    return found;
+}
+
+static void vi_down(void)
+{
+    for (int i = 0; i < HI_VIDEO_PIPE_CHANNELS; ++i)
+        if (g_state.vi_chns_up & (1 << i)) HI_MPI_VI_DisableChn(g_vi_chn[i]);
+    for (int dev = 0; dev < 2; ++dev)
+        if (g_state.vi_devs_up & (1 << dev)) HI_MPI_VI_DisableDev(dev);
+    g_state.vi_chns_up = g_state.vi_devs_up = 0;
+}
+
+/* A decoder sends frames (black ones without a camera), so a VI that has
+ * counted no frame interrupt on any channel after this long is reading
+ * the bus in the wrong bit order. */
+#define VI_PROBE_MS 600
+
+static int vi_frames_seen(void)
+{
+    for (int i = 0; i < HI_VIDEO_PIPE_CHANNELS; ++i) {
+        VI_CHN_STAT_S st;
+        if ((g_state.vi_chns_up & (1 << i)) && HI_MPI_VI_Query(g_vi_chn[i], &st) == HI_SUCCESS && st.u32IntCnt)
+            return 1;
+    }
+    return 0;
+}
+
+static int vi_up(int rev)
 {
     HI_S32 rc;
-    int got_any = 0;
-
-    /* 2 VI devs (0, 1) — each handles 2 NVP6114 channels in BT656 2MUX. */
     for (int dev = 0; dev < 2; ++dev) {
-        VI_DEV_ATTR_S a = DEV_ATTR_NVP6114_720P_2MUX;
-        rc = HI_MPI_VI_SetDevAttr(dev, &a);
-        if (rc != HI_SUCCESS) {
-            fprintf(stderr, "VI: HI_MPI_VI_SetDevAttr(%d) 0x%x — skipping dev\n", dev, rc);
-            continue;
-        }
-        rc = HI_MPI_VI_EnableDev(dev);
-        if (rc != HI_SUCCESS) {
-            fprintf(stderr, "VI: HI_MPI_VI_EnableDev(%d) 0x%x — skipping dev\n", dev, rc);
+        VI_DEV_ATTR_S a = dev_attr_720p_2mux(dev, rev);
+        if ((rc = HI_MPI_VI_SetDevAttr(dev, &a)) != HI_SUCCESS ||
+            (rc = HI_MPI_VI_SetPortMode(dev, VI_PORTMODE_720P)) != HI_SUCCESS ||
+            (rc = HI_MPI_VI_EnableDev(dev)) != HI_SUCCESS) {
+            fprintf(stderr, "VI: dev %d 0x%x — skipping dev\n", dev, rc);
             continue;
         }
         g_state.vi_devs_up |= (1 << dev);
-        got_any = 1;
     }
+    if (!g_state.vi_devs_up) return -1;
 
-    if (!got_any) {
-        fprintf(stderr, "VI: no VI devs came up (NVP6114 likely reports 0 cameras).\n");
-        return -1;
-    }
-
-    /* 4 channels at 720p25, full-frame capture, output 720p (let VPSS scale).
-     * For SAMPLE_VI_MODE_8_720P, the 2MUX layout puts dev[0]: chn 0+2 and
-     * dev[1]: chn 4+6. The secondary chn of each dev (i.e. chn % 4 != 0)
-     * must be ChnBind'd to that dev's ViWay 1 before SetChnAttr — otherwise
-     * SetChnAttr returns 0xa0108047 (channel not supported on this way). */
+    /* Each device's second channel (2, 6) is on its way 1, and converts its
+     * 4:2:2 to 4:2:0 itself, as SAMPLE_VI_MODE_4_720P sets them. */
     for (int i = 0; i < HI_VIDEO_PIPE_CHANNELS; ++i) {
-        int chn = g_vi_chn[i];
-        int dev = i / 2;
+        int chn = g_vi_chn[i], dev = g_vi_dev[i];
         if (!(g_state.vi_devs_up & (1 << dev))) continue;
-
-        if (chn % 4 != 0) {
+        if (chn % 4) {
             VI_CHN_BIND_ATTR_S bind = { .ViDev = dev, .ViWay = 1 };
-            rc = HI_MPI_VI_ChnBind(chn, &bind);
-            if (rc != HI_SUCCESS && rc != (HI_S32)0xa0108029 /* already-bound */) {
+            HI_MPI_VI_ChnUnBind(chn);
+            if ((rc = HI_MPI_VI_ChnBind(chn, &bind)) != HI_SUCCESS)
                 fprintf(stderr, "VI: ChnBind(%d -> dev%d/way1) 0x%x\n", chn, dev, rc);
-            }
         }
-
-        VI_CHN_ATTR_S a = {0};
-        a.stCapRect.s32X      = 0;
-        a.stCapRect.s32Y      = 0;
-        a.stCapRect.u32Width  = 1280;
-        a.stCapRect.u32Height = 720;
-        a.stDestSize.u32Width  = 1280;
-        a.stDestSize.u32Height = 720;
-        a.enCapSel    = VI_CAPSEL_BOTH;
+        VI_CHN_ATTR_S a;
+        memset(&a, 0, sizeof a);
+        a.stCapRect.u32Width = a.stDestSize.u32Width = 1280;
+        a.stCapRect.u32Height = a.stDestSize.u32Height = 720;
+        a.enCapSel = VI_CAPSEL_BOTH;
         a.enPixFormat = PIXEL_FORMAT_YUV_SEMIPLANAR_420;
-        a.bMirror     = HI_FALSE;
-        a.bFlip       = HI_FALSE;
-        a.s32SrcFrameRate = -1;
-        a.s32FrameRate    = -1;
-        a.bChromaResample = HI_FALSE;
-
-        rc = HI_MPI_VI_SetChnAttr(chn, &a);
-        if (rc != HI_SUCCESS) {
+        a.s32SrcFrameRate = a.s32FrameRate = -1;
+        if ((rc = HI_MPI_VI_SetChnAttr(chn, &a)) != HI_SUCCESS) {
             fprintf(stderr, "VI: SetChnAttr(%d) 0x%x\n", chn, rc);
             continue;
         }
-        rc = HI_MPI_VI_EnableChn(chn);
-        if (rc != HI_SUCCESS) {
+        if (chn % 4 && (rc = HI_MPI_VI_EnableChn422to420(chn)) != HI_SUCCESS)
+            fprintf(stderr, "VI: EnableChn422to420(%d) 0x%x\n", chn, rc);
+        if ((rc = HI_MPI_VI_EnableChn(chn)) != HI_SUCCESS) {
             fprintf(stderr, "VI: EnableChn(%d) 0x%x\n", chn, rc);
             continue;
         }
         g_state.vi_chns_up |= (1 << i);
     }
-
     return g_state.vi_chns_up ? 0 : -1;
 }
 
-static int vpss_bringup(int tile_w, int tile_h)
+static int vi_bringup(void)
+{
+    ad_setup();
+    for (int rev = 0; rev < 2; ++rev) {
+        if (vi_up(rev) < 0) {
+            vi_down();
+            return -1;
+        }
+        struct timespec ts = { 0, 50 * 1000000L };
+        for (int ms = 0; ms < VI_PROBE_MS && !vi_frames_seen(); ms += 50) nanosleep(&ts, NULL);
+        if (vi_frames_seen()) {
+            fprintf(stderr, "VI: frames on the bus%s\n", rev ? ", its bit order reversed" : "");
+            return 0;
+        }
+        vi_down();
+    }
+    fprintf(stderr, "VI: no frame either bit order: no decoder output reaches VI\n");
+    return -1;
+}
+
+static int vpss_bringup(void)
 {
     HI_S32 rc;
     int got_any = 0;
@@ -220,14 +297,6 @@ static int vpss_bringup(int tile_w, int tile_h)
             continue;
         }
 
-        /* hi3520dv200 V2 VPSS has exactly one physical channel per group
-         * (chn 0) and no extend channels — SetChnAttr / SetExtChnAttr on
-         * any other chn id returns INVALID_CHNID (0xa0088002) and the
-         * subsequent bind to VENC fails (0xa0028003). For the encoder
-         * path we instead fan VPSS_CHN_OUT out to both VO and VENC via
-         * HI_MPI_SYS_Bind — V2 SYS supports one source → many
-         * destinations. bind_vpss_venc() picks up VPSS_CHN_OUT below. */
-        g_state.vpss_enc_chns_up |= (1 << i);
 
         rc = HI_MPI_VPSS_StartGrp(grp);
         if (rc != HI_SUCCESS) {
@@ -316,158 +385,72 @@ static void venc_start_recv(void)
     }
 }
 
-static void compute_tile_rect(int tile_idx, int screen_w, int header_h, int strip_h,
-                              int *x, int *y, int *w, int *h)
-{
-    int avail_h = 720 - header_h - strip_h;
-    int half_w  = screen_w / 2;
-    int half_h  = avail_h / 2;
-    int gx = tile_idx % 2;
-    int gy = tile_idx / 2;
-    /* The encoder's size (16-aligned), centred in the slot, so VPSS sends
-     * the same picture size to VO and VENC. */
-    *w = half_w & ~15;
-    *h = half_h & ~15;
-    *x = gx * half_w + (half_w - *w) / 2;
-    *y = header_h + gy * half_h + (half_h - *h) / 2;
-}
-
-static int vo_chn_bringup(int screen_w, int header_h, int strip_h)
-{
-    HI_S32 rc;
-    int got_any = 0;
-
-    for (int i = 0; i < HI_VIDEO_PIPE_CHANNELS; ++i) {
-        int x, y, w, h;
-        compute_tile_rect(i, screen_w, header_h, strip_h, &x, &y, &w, &h);
-
-        VO_CHN_ATTR_S a = {0};
-        a.stRect.s32X     = x;
-        a.stRect.s32Y     = y;
-        a.stRect.u32Width = (HI_U32)w;
-        a.stRect.u32Height = (HI_U32)h;
-        a.u32Priority     = 0;
-        a.bDeflicker      = HI_FALSE;
-        rc = HI_MPI_VO_SetChnAttr(VO_LAYER_VHD0, i, &a);
-        if (rc != HI_SUCCESS) {
-            fprintf(stderr, "VO_CHN: SetChnAttr(%d) 0x%x\n", i, rc);
-            continue;
-        }
-        rc = HI_MPI_VO_EnableChn(VO_LAYER_VHD0, i);
-        if (rc != HI_SUCCESS) {
-            fprintf(stderr, "VO_CHN: EnableChn(%d) 0x%x\n", i, rc);
-            continue;
-        }
-        g_state.vo_chns_up |= (1 << i);
-        got_any = 1;
-    }
-
-    return got_any ? 0 : -1;
-}
-
 static void bind_vi_vpss(void)
 {
     for (int i = 0; i < HI_VIDEO_PIPE_CHANNELS; ++i) {
         if (!(g_state.vi_chns_up & (1 << i))) continue;
         if (!(g_state.vpss_grps_up & (1 << i))) continue;
 
-        MPP_CHN_S src = { .enModId = HI_ID_VIU, .s32DevId = i / 2, .s32ChnId = g_vi_chn[i] };
+        MPP_CHN_S src = { .enModId = HI_ID_VIU, .s32DevId = g_vi_dev[i], .s32ChnId = g_vi_chn[i] };
         MPP_CHN_S dst = { .enModId = HI_ID_VPSS, .s32DevId = g_vpss_grp[i], .s32ChnId = 0 };
         HI_S32 rc = HI_MPI_SYS_Bind(&src, &dst);
         if (rc != HI_SUCCESS) {
             fprintf(stderr, "Bind VI(%d/%d) -> VPSS(%d): 0x%x\n",
-                    i / 2, g_vi_chn[i], g_vpss_grp[i], rc);
+                    g_vi_dev[i], g_vi_chn[i], g_vpss_grp[i], rc);
             continue;
         }
         g_state.bound_vi_vpss |= (1 << i);
     }
 }
 
-static void bind_vpss_vo(void)
+static void bind_vi_venc(void)
 {
     for (int i = 0; i < HI_VIDEO_PIPE_CHANNELS; ++i) {
-        if (!(g_state.vpss_chns_up & (1 << i))) continue;
-        if (!(g_state.vo_chns_up & (1 << i))) continue;
-
-        MPP_CHN_S src = { .enModId = HI_ID_VPSS, .s32DevId = g_vpss_grp[i], .s32ChnId = VPSS_CHN_OUT };
-        MPP_CHN_S dst = { .enModId = HI_ID_VOU,  .s32DevId = VO_LAYER_VHD0,  .s32ChnId = i };
-        HI_S32 rc = HI_MPI_SYS_Bind(&src, &dst);
-        if (rc != HI_SUCCESS) {
-            fprintf(stderr, "Bind VPSS(%d) -> VO_CHN(%d): 0x%x\n", g_vpss_grp[i], i, rc);
-            continue;
-        }
-        g_state.bound_vpss_vo |= (1 << i);
-    }
-}
-
-static void bind_vpss_venc(void)
-{
-    for (int i = 0; i < HI_VIDEO_PIPE_CHANNELS; ++i) {
-        if (!(g_state.vpss_enc_chns_up & (1 << i))) continue;
+        if (!(g_state.vi_chns_up & (1 << i))) continue;
         if (!(g_state.venc_chns_up & (1 << i))) continue;
 
-        /* V2 hi3520dv200 binds VPSS to the VENC GROUP, not to the VENC
-         * chn directly. The GROUP module routes frames to its
-         * registered chns (set up in venc_bringup() via
-         * HI_MPI_VENC_RegisterChn). */
-        MPP_CHN_S src = { .enModId = HI_ID_VPSS,  .s32DevId = g_vpss_grp[i], .s32ChnId = VPSS_CHN_OUT };
-        MPP_CHN_S dst = { .enModId = HI_ID_GROUP, .s32DevId = i,             .s32ChnId = 0 };
+        /* V2 binds a source to the VENC GROUP, not to the VENC chn: the
+         * GROUP routes frames to the chns registered to it (venc_bringup). */
+        MPP_CHN_S src = { .enModId = HI_ID_VIU,   .s32DevId = g_vi_dev[i], .s32ChnId = g_vi_chn[i] };
+        MPP_CHN_S dst = { .enModId = HI_ID_GROUP, .s32DevId = i,     .s32ChnId = 0 };
         HI_S32 rc = HI_MPI_SYS_Bind(&src, &dst);
         if (rc != HI_SUCCESS) {
-            fprintf(stderr, "Bind VPSS(%d,enc) -> VENC(%d): 0x%x\n", g_vpss_grp[i], i, rc);
+            fprintf(stderr, "Bind VI(%d) -> VENC(%d): 0x%x\n", g_vi_chn[i], i, rc);
             continue;
         }
-        g_state.bound_vpss_venc |= (1 << i);
+        g_state.bound_vi_venc |= (1 << i);
     }
 }
 
-int hi_video_pipe_start(int screen_w, int screen_h,
-                        int header_h, int strip_h)
+int hi_video_pipe_start(void)
 {
-    int tile_w = (screen_w / 2) & ~15;            /* 16-px aligned for H.264 */
-    int tile_h = ((screen_h - header_h - strip_h) / 2) & ~15;
-
     fprintf(stderr, "video_pipe: VENC bring-up (H.264 baseline %dx%d CBR %dkbps)\n",
             ENCODE_W, ENCODE_H, ENCODE_BITRATE);
-    if (venc_bringup() < 0) {
+    if (venc_bringup() < 0)
         fprintf(stderr, "video_pipe: VENC bring-up failed — recording disabled\n");
-    }
-
-    fprintf(stderr, "video_pipe: VI bring-up\n");
-    if (vi_bringup() < 0) {
-        fprintf(stderr, "video_pipe: VI bring-up returned no channels — continuing with VPSS/VO anyway.\n");
-    }
-
-    fprintf(stderr, "video_pipe: VPSS bring-up (%d×%d per chn)\n", tile_w, tile_h);
-    if (vpss_bringup(tile_w, tile_h) < 0) {
-        fprintf(stderr, "video_pipe: VPSS bring-up failed — bailing out.\n");
+    if (vi_bringup() < 0)
         return -1;
-    }
-
-    fprintf(stderr, "video_pipe: VO_CHN bring-up (4 tiles, %d×%d each)\n", tile_w, tile_h);
-    if (vo_chn_bringup(screen_w, header_h, strip_h) < 0) {
-        fprintf(stderr, "video_pipe: VO_CHN bring-up failed — bailing out.\n");
+    if (vpss_bringup() < 0)
         return -1;
-    }
-
-    fprintf(stderr, "video_pipe: bind VI -> VPSS\n");
     bind_vi_vpss();
-    fprintf(stderr, "video_pipe: bind VPSS -> VO_CHN\n");
-    bind_vpss_vo();
-    fprintf(stderr, "video_pipe: bind VPSS -> VENC GROUP\n");
-    bind_vpss_venc();
-
+    bind_vi_venc();
     venc_start_recv();
     return 0;
 }
 
+int hi_video_pipe_grp(int in)
+{
+    /* vpss_chns_up: the group's channel enabled and the group started */
+    return in >= 0 && in < HI_VIDEO_PIPE_CHANNELS && (g_state.vpss_chns_up & (1 << in)) ? g_vpss_grp[in] : -1;
+}
+
 void hi_video_pipe_stop(void)
 {
-    /* Unbind VPSS -> VENC GROUP */
+    /* Unbind VI -> VENC GROUP */
     for (int i = 0; i < HI_VIDEO_PIPE_CHANNELS; ++i) {
-        if (!(g_state.bound_vpss_venc & (1 << i))) continue;
-        MPP_CHN_S src = { .enModId = HI_ID_VPSS,  .s32DevId = g_vpss_grp[i], .s32ChnId = VPSS_CHN_OUT };
-        MPP_CHN_S dst = { .enModId = HI_ID_GROUP, .s32DevId = i,             .s32ChnId = 0 };
+        if (!(g_state.bound_vi_venc & (1 << i))) continue;
+        MPP_CHN_S src = { .enModId = HI_ID_VIU,   .s32DevId = g_vi_dev[i], .s32ChnId = g_vi_chn[i] };
+        MPP_CHN_S dst = { .enModId = HI_ID_GROUP, .s32DevId = i,     .s32ChnId = 0 };
         HI_MPI_SYS_UnBind(&src, &dst);
     }
     /* Stop / unregister / destroy VENC chns + their groups */
@@ -478,27 +461,14 @@ void hi_video_pipe_stop(void)
         HI_MPI_VENC_DestroyChn(i);
         HI_MPI_VENC_DestroyGroup(i);
     }
-    /* Unbind VPSS -> VO */
-    for (int i = 0; i < HI_VIDEO_PIPE_CHANNELS; ++i) {
-        if (!(g_state.bound_vpss_vo & (1 << i))) continue;
-        MPP_CHN_S src = { .enModId = HI_ID_VPSS, .s32DevId = g_vpss_grp[i], .s32ChnId = VPSS_CHN_OUT };
-        MPP_CHN_S dst = { .enModId = HI_ID_VOU,  .s32DevId = VO_LAYER_VHD0,  .s32ChnId = i };
-        HI_MPI_SYS_UnBind(&src, &dst);
-    }
     /* Unbind VI -> VPSS */
     for (int i = 0; i < HI_VIDEO_PIPE_CHANNELS; ++i) {
         if (!(g_state.bound_vi_vpss & (1 << i))) continue;
-        MPP_CHN_S src = { .enModId = HI_ID_VIU,  .s32DevId = i / 2, .s32ChnId = g_vi_chn[i] };
+        MPP_CHN_S src = { .enModId = HI_ID_VIU,  .s32DevId = g_vi_dev[i], .s32ChnId = g_vi_chn[i] };
         MPP_CHN_S dst = { .enModId = HI_ID_VPSS, .s32DevId = g_vpss_grp[i], .s32ChnId = 0 };
         HI_MPI_SYS_UnBind(&src, &dst);
     }
-    /* Disable VO chns */
-    for (int i = 0; i < HI_VIDEO_PIPE_CHANNELS; ++i) {
-        if (g_state.vo_chns_up & (1 << i)) HI_MPI_VO_DisableChn(VO_LAYER_VHD0, i);
-    }
-    /* Stop / destroy VPSS grps. VPSS chn 0 is the only physical chn on
-     * hi3520dv200 V2; vpss_enc_chns_up here only flags that the chn was
-     * fanned out to VENC too, no separate chn to disable. */
+    /* Stop / destroy VPSS grps (chn 0 is the only one on V2). */
     for (int i = 0; i < HI_VIDEO_PIPE_CHANNELS; ++i) {
         if (g_state.vpss_chns_up & (1 << i)) HI_MPI_VPSS_DisableChn(g_vpss_grp[i], VPSS_CHN_OUT);
         if (g_state.vpss_grps_up & (1 << i)) {
@@ -506,13 +476,7 @@ void hi_video_pipe_stop(void)
             HI_MPI_VPSS_DestroyGrp(g_vpss_grp[i]);
         }
     }
-    /* Disable VI */
-    for (int i = 0; i < HI_VIDEO_PIPE_CHANNELS; ++i) {
-        if (g_state.vi_chns_up & (1 << i)) HI_MPI_VI_DisableChn(g_vi_chn[i]);
-    }
-    for (int dev = 0; dev < 2; ++dev) {
-        if (g_state.vi_devs_up & (1 << dev)) HI_MPI_VI_DisableDev(dev);
-    }
+    vi_down();
 
     memset(&g_state, 0, sizeof g_state);
 }

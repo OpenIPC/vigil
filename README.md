@@ -53,7 +53,7 @@ are part of the design.
 |---|---|---|---|
 | [`hi3536dv100`](docs/platforms/hisilicon.md#hi3536dv100-nvr) | HiSilicon Hi3536DV100 NVRs | decode + HDMI + record | verified on hardware |
 | [`rockchip`](docs/platforms/rockchip.md) | RK3588 (Orange Pi 5 / 5 Plus, …) | decode + HDMI + record | verified headless (writeback) |
-| [`hi3520dv200`](docs/platforms/hisilicon.md#hi3520dv200-nvr-and-a-dvr-with-analog-inputs) | HiSilicon Hi3520DV200 NVRs and DVRs | decode (H.264) + HDMI; analog capture + encode | NVR verified on hardware; DVR experimental |
+| [`hi3520dv200`](docs/platforms/hisilicon.md#hi3520dv200-nvr-and-a-dvr-with-analog-inputs) | HiSilicon Hi3520DV200 NVRs and DVRs | decode (H.264) + HDMI; analog capture + encode | NVR verified on hardware; DVR: capture and encoding verified (NVP6134), recording not yet |
 | [`sigmastar`](docs/platforms/sigmastar.md) | SigmaStar SSR621Q NVRs (infinity2m) | decode + HDMI/VGA + record | experimental, qemu only |
 | [`generic`](docs/platforms/generic.md) | any Linux host | record only | CI-tested |
 

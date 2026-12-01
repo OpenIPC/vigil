@@ -1273,7 +1273,7 @@ static void slot_teardown(channel_t *c)
     pthread_mutex_lock(c->dec_lock);
     decoder_close(c);
     pthread_mutex_unlock(c->dec_lock);
-    if (!c->self_displayed && hal_caps()->display && !lent(c->idx)) hal_display_clear_tile(c->idx);
+    if (hal_caps()->display && !lent(c->idx)) hal_display_clear_tile(c->idx);
     pthread_mutex_lock(c->lock);
     rec_close(c);
     pthread_mutex_unlock(c->lock);
@@ -1374,7 +1374,7 @@ static int slot_start(int i, const channels_config_t *cfg)
         rec_setup(c, VG_CODEC_NONE);
         if (!c->rec_on) c->rec_retry_at = time(NULL);
     }
-    if (g_have_tiles && hal_caps()->display && !c->self_displayed && g_tiles[i].w > 0 && !lent(i))
+    if (g_have_tiles && hal_caps()->display && g_tiles[i].w > 0 && !lent(i))
         hal_display_set_tile(i, &g_tiles[i]);
     view_set(c, i);
     /* Active before its first session starts: that session's pictures
@@ -1513,9 +1513,10 @@ void channels_set_tiles(const vg_rect_t *tiles)
     g_have_tiles = 1;
     for (int i = 0; i < CHANNEL_MAX; ++i) {
         channel_t *c = &g_ch[i];
-        /* Only this thread starts and stops channels: active and
-         * self_displayed are stable here. */
-        if (!c->active || c->self_displayed || lent(i)) continue;
+        /* Only this thread starts and stops channels: active is stable
+         * here. A self-displayed source's tile is placed too: the platform
+         * shows it there. */
+        if (!c->active || lent(i)) continue;
         if (g_tiles[i].w > 0 && g_tiles[i].h > 0) {
             if (hal_display_set_tile(i, &g_tiles[i]) < 0)
                 vg_log("CAM%d: cannot move its picture to %dx%d at %d,%d", i + 1, g_tiles[i].w,
@@ -1587,7 +1588,7 @@ void channels_reclaim(void)
      * them again (channels_set_tiles). */
     for (int i = 0; i < CHANNEL_MAX; ++i) {
         channel_t *c = &g_ch[i];
-        if (!(m >> i & 1) || !c->active || c->self_displayed || !hal_caps()->display) continue;
+        if (!(m >> i & 1) || !c->active || !hal_caps()->display) continue;
         if (g_have_tiles && g_tiles[i].w > 0 && g_tiles[i].h > 0) hal_display_set_tile(i, &g_tiles[i]);
     }
     views_update();
