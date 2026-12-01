@@ -495,16 +495,42 @@ static void axis_steps(long long len, long long *label, long long *tick)
 static int tl_ry0(const lv_area_t *a) { return a->y1 + TL_AXIS + 2; }
 #define ROW_Y(ry0, i) ((ry0) + (i) * (TL_ROW + TL_GAP))
 
-/* [from, to) on track row y: clipped to the view, at least 2 px wide. */
-static void bar(const pg_t *g, lv_layer_t *layer, const lv_area_t *a, int y, long long from, long long to,
-                lv_color_t c, lv_opa_t opa)
+/* [from, to) on a bar from x0 to x1 showing [v0, v0 + len), rows y0..y1:
+ * clipped to the view, at least 2 px wide. */
+static void bar(lv_layer_t *layer, int x0, int x1, int y0, int y1, long long v0, long long len, long long from,
+                long long to, lv_color_t c, lv_opa_t opa)
 {
-    long long v1 = g->view0 + g->view_len;
-    if (to < g->view0 || from > v1) return;
-    int xa = x_of(g, a, from > g->view0 ? from : g->view0);
-    int xb = x_of(g, a, to < v1 ? to : v1);
+    long long v1 = v0 + len;
+    if (to < v0 || from > v1 || len <= 0) return;
+    int xa = x0 + (int)(((from > v0 ? from : v0) - v0) * (x1 - x0) / len);
+    int xb = x0 + (int)(((to < v1 ? to : v1) - v0) * (x1 - x0) / len);
     if (xb < xa + 1) xb = xa + 1;
-    rect(layer, xa, y, xb, y + TL_ROW - 1, c, opa);
+    rect(layer, xa, y0, xb, y1, c, opa);
+}
+
+void ui_play_track_draw(lv_layer_t *layer, int x0, int x1, int y0, int y1, long long v0, long long len,
+                        const ui_play_day_t *day, int k, int stream, unsigned filter)
+{
+    int s = stream ? 1 : 0;
+    if (filter & 1u << UI_PLAY_K_REC) {
+        /* The other stream's video dim under this one's: where Main (or
+         * Sub) would play what this one has not. */
+        for (int j = 0; j < day->n_spans[k][!s]; ++j)
+            bar(layer, x0, x1, y0, y1, v0, len, day->spans[k][!s][j].from_ms, day->spans[k][!s][j].to_ms, UI_C(REC),
+                LV_OPA_40);
+        for (int j = 0; j < day->n_spans[k][s]; ++j)
+            bar(layer, x0, x1, y0, y1, v0, len, day->spans[k][s][j].from_ms, day->spans[k][s][j].to_ms, UI_C(REC),
+                LV_OPA_COVER);
+    }
+    for (int kind = UI_PLAY_K_ALARM; kind < UI_PLAY_K_N; ++kind) {
+        if (!(filter & 1u << kind)) continue;
+        for (int j = 0; j < day->n_events; ++j) {
+            const ui_play_event_t *ev = &day->ev[j];
+            if (ev->kind != kind || (ev->ch != day->ch[k] && ev->ch >= 0)) continue;
+            bar(layer, x0, x1, y0, y1, v0, len, ev->t_ms, ev->t_ms + ev->dur_ms, lv_color_hex(k_kind_rgb[kind]),
+                LV_OPA_COVER);
+        }
+    }
 }
 
 static void tl_draw_cb(lv_event_t *e)
@@ -547,26 +573,8 @@ static void tl_draw_cb(lv_event_t *e)
         text_in(layer, nf, a.x1 + UI_PX(4), y + (TL_ROW - lv_font_get_line_height(nf)) / 2, TL_NAMES - UI_PX(6), num,
                 i == g->cur ? UI_C(TEXT) : UI_C(TEXT2), LV_TEXT_ALIGN_CENTER);
         int k = day_k(g, i);
-        if (k < 0) continue;
-        int s = g->stream[i];
-        if (f & 1u << UI_PLAY_K_REC) {
-            /* The other stream's video dim under this one's: where Main
-             * (or Sub) would play what this one has not. */
-            for (int j = 0; j < g->day->n_spans[k][!s]; ++j)
-                bar(g, layer, &a, y, g->day->spans[k][!s][j].from_ms, g->day->spans[k][!s][j].to_ms, UI_C(REC),
-                    LV_OPA_40);
-            for (int j = 0; j < g->day->n_spans[k][s]; ++j)
-                bar(g, layer, &a, y, g->day->spans[k][s][j].from_ms, g->day->spans[k][s][j].to_ms, UI_C(REC),
-                    LV_OPA_COVER);
-        }
-        for (int kind = UI_PLAY_K_ALARM; kind < UI_PLAY_K_N; ++kind) {
-            if (!(f & 1u << kind)) continue;
-            for (int j = 0; j < g->day->n_events; ++j) {
-                const ui_play_event_t *ev = &g->day->ev[j];
-                if (ev->kind != kind || (ev->ch != g->sel[i].ch && ev->ch >= 0)) continue;
-                bar(g, layer, &a, y, ev->t_ms, ev->t_ms + ev->dur_ms, lv_color_hex(k_kind_rgb[kind]), LV_OPA_COVER);
-            }
-        }
+        if (k >= 0)
+            ui_play_track_draw(layer, x0, x1, y, y + TL_ROW - 1, g->view0, g->view_len, g->day, k, g->stream[i], f);
     }
     if (!g->n) text(layer, x0, ry0 + 2, x1 - x0, "Choose the cameras to play at the top", UI_C(TEXT2),
                     LV_TEXT_ALIGN_CENTER);

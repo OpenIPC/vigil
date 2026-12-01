@@ -748,6 +748,7 @@ static const char *const k_help[][2] = {
     { "M   F2", "Main menu" },
     { "A", "Sound from the selected camera, and off" },
     { "S   F12", "Snapshot of the selected camera" },
+    { "Q", "Quick playback of the selected camera" },
     { "Menu   Shift+F10", "Context menu (Right: Split)" },
     { "P", "PTZ of the selected camera" },
     { "+ -   Esc", "Zoom the selected camera in, out; 1x" },

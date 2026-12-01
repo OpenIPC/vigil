@@ -21,9 +21,11 @@
  * right button opens a context menu: the main menu, Channels, Playback,
  * Record, PTZ, Display, Split and Exit.
  *
- * A tile's toolbar: while the pointer is on a camera's tile, buttons next
- * to its icons for that camera: Quick playback, Snapshot, Talk and its
- * sound (each where the recorder and the camera have it). The layout and
+ * A tile's toolbar: while the pointer is on a camera's tile, buttons on
+ * the line of its icons, beside them, for that camera: Quick playback,
+ * Snapshot, Talk and its sound (each where the recorder and the camera
+ * have it, and as many as fit there). A snapshot says how it went on its
+ * button alone, no message (snap_look). The layout and
  * the page the user picks are kept in live.* (saved SAVE_DELAY after the
  * last change, and by ui_live_flush when vigild stops), so a restart comes
  * back to them; a full screen by double click is a moment's look and is
@@ -35,8 +37,7 @@
  * tile (a ring inside its edge, ui_st_focus_in) and Enter shows it full
  * screen; Tab reaches the navigation bar, which comes up while it has the
  * focus. The shortcuts (1, 4, pages, menu, S or F12 a snapshot of the
- * selected tile, A for sound) are in ui_live_key; a snapshot's result is a
- * toast.
+ * selected tile, Q its quick playback, A for sound) are in ui_live_key.
  *
  * PTZ (the context menu's, or P) shows the camera full screen with the
  * PTZ panel over it (ui_ptz.c), which has the keys, the wheel and the
@@ -50,11 +51,14 @@
  * shows a speaker among its icons.
  *
  * Quick playback (where there are recordings: ui_play_src_t.start_in_tile):
- * the toolbar's button plays the camera's last five minutes in its own
- * tile, the other tiles live; a bar at the tile's top has 30 s back,
- * pause, 30 s on, the recorded time and close. It ends at close, the same
- * button, catching up with now, another view, or anything over the live
- * view. One tile at a time; its live sound is not heard meanwhile.
+ * the toolbar's button (Q) plays the camera's last five minutes in its own
+ * tile, the other tiles live; a bar the tile's width, inside the icons'
+ * line, has 30 s back, pause, 30 s on, a seekbar over the last five
+ * minutes up to now (the recording, its gaps, the events), the time
+ * played and close; Tab reaches the seekbar (quick_key). It ends at
+ * close, the same button, catching up with now, another view, or
+ * anything over the live view. One tile at a time; its live sound is not
+ * heard meanwhile.
  *
  * Talk (where the recorder has an audio input: model->talk_start): the
  * camera shown in single view, when it takes talk, has a chip at the
@@ -126,14 +130,22 @@
 #define TALK_HOLD     300       /* ms: a press longer talks while held, a shorter one until the next */
 #define TALK_METER_W  UI_PX(80)
 #define TB_BTN        UI_PX(28)   /* a toolbar button's side */
+#define TB_MAX        (4 * TB_BTN + 3 * VG_SPACE_XS)  /* the toolbar with every button */
+#define NAME_MIN      UI_PX(40)   /* a name cut narrower than this is hidden instead */
+#define SNAP_LIT_MS   600         /* a snapshot kept: its button lit this long */
+#define SNAP_BLINK_MS 200         /* none: its button red, plain, red, this long each */
+#define QBAR_PAD      UI_PX(2)    /* quick playback's bar: its chip round the buttons */
+#define QBAR_H        (TB_BTN + 2 * QBAR_PAD)
 #define QUICK_BACK_MS (5 * 60 * 1000)   /* quick playback starts this far back */
 #define QUICK_STEP_MS 30000
 #define QUICK_POLL    250       /* ms */
 #define QUICK_LIVE_MS 2000      /* this close to now is live again */
+#define QUICK_DAY_MS  10000     /* the seekbar's recordings asked for again: the recording goes on */
+#define QUICK_TRACK_H UI_PX(10) /* the seekbar's track, in its button-high bar */
 
 enum { ACT_MENU = 1, ACT_PREV, ACT_NEXT, ACT_PIN, ACT_FULL, ACT_CONTEXT, ACT_ESC, ACT_CHANNELS, ACT_RECORD,
        ACT_DISPLAY, ACT_EXIT, ACT_SNAPSHOT, ACT_PTZ, ACT_AUDIO, ACT_PLAYBACK, ACT_ZOOM_IN, ACT_ZOOM_OUT,
-       ACT_LAYOUT = 100 };
+       ACT_QUICK, ACT_LAYOUT = 100 };
 
 typedef struct {
     int         ch;
@@ -150,7 +162,13 @@ typedef struct {
     /* The toolbar while the pointer is on the tile, and its buttons. */
     lv_obj_t   *bar, *b_quick, *b_snap, *b_talk, *b_spk;
     /* Quick playback's bar (built when it starts here). */
-    lv_obj_t   *qbar, *q_pause, *q_time;
+    lv_obj_t   *qbar, *q_back, *q_pause, *q_fwd, *q_seek, *q_time;
+    /* Where the toolbar and quick playback's bar go (osd_place's dy):
+     * the toolbar on the icons' line, the bar past everything at that
+     * edge. The name may share the icons' line (name_line: the edge's
+     * other corner): name_max wide while the toolbar leaves it the room,
+     * cut or hidden while it does not (name_cut). */
+    int         w, line_dy, q_dy, name_line, name_max, name_cut;
     int         tiny;                  /* small tile: one line of state, a smaller "+" */
     int         veiled;                /* covered while its picture settles */
     ui_zoom_t   zoom;                  /* its digital zoom (obj NULL: none offered) */
@@ -192,9 +210,20 @@ static struct {
      * model last (-2: nothing yet). */
     int        audio_ch, audio_sent;
     int        hover_ch;                /* the tile whose toolbar is up (its channel; -1 none) */
-    /* Quick playback: the channel playing in its tile (-1 none). */
-    int        quick_ch;
+    /* Quick playback: the channel playing in its tile (-1 none), its
+     * stream, the player's state as last seen, the seekbar's drag (to
+     * where), started from the keyboard (its seekbar gets the focus);
+     * the recordings of the seekbar's range (q_day once have_day), asked
+     * for as q_id (q_wait) over [q_from, ...), again at q_due. */
+    int        quick_ch, quick_stream, quick_kbd;
     lv_timer_t *quick_timer;
+    ui_play_status_t q_st;
+    int        q_drag;
+    long long  q_drag_ms, q_from;
+    ui_play_day_t *q_day;
+    int        q_have_day, q_wait;
+    unsigned   q_id;
+    uint32_t   q_due;
     int        menu_ch;                 /* the channel the context menu was opened on */
     int        ptz_ch, ptz_switched;    /* PTZ open on: full screen for it (back on close) */
     /* An alarm's popup: the camera full screen until the timer, then
@@ -288,17 +317,19 @@ static int pos_top(int p) { return p == UI_POS_TL || p == UI_POS_TC || p == UI_P
 static int pos_left(int p) { return p == UI_POS_TL || p == UI_POS_BL; }
 static int pos_right(int p) { return p == UI_POS_TR || p == UI_POS_BR; }
 
-/* `o` at position `p` of its parent, SPACE_SM in from the edges and `dy`
- * further in, up or down. */
-static void osd_place(lv_obj_t *o, int p, int dy)
+/* `o` at position `p` of its parent, SPACE_SM in from the edges, `dx`
+ * further in from the side and `dy` up or down. */
+static void osd_place_at(lv_obj_t *o, int p, int dx, int dy)
 {
     static const lv_align_t align[UI_N_POS] = { LV_ALIGN_DEFAULT,     LV_ALIGN_TOP_LEFT,   LV_ALIGN_TOP_MID,
                                                 LV_ALIGN_TOP_RIGHT,   LV_ALIGN_BOTTOM_LEFT, LV_ALIGN_BOTTOM_MID,
                                                 LV_ALIGN_BOTTOM_RIGHT };
-    int x = pos_left(p) ? VG_SPACE_SM : pos_right(p) ? -VG_SPACE_SM : 0;
+    int x = pos_left(p) ? VG_SPACE_SM + dx : pos_right(p) ? -VG_SPACE_SM - dx : 0;
     int y = pos_top(p) ? VG_SPACE_SM + dy : -VG_SPACE_SM - dy;
     lv_obj_align(o, align[p], x, y);
 }
+
+static void osd_place(lv_obj_t *o, int p, int dy) { osd_place_at(o, p, 0, dy); }
 
 /* The settings section with `key`, or -1. */
 static int section_of(const char *key)
@@ -429,6 +460,21 @@ static void quick_toggle(int ch);
 static void talk_tile(int ch);
 static void do_action(int act, int ch);
 
+/* A snapshot's only answer on the screen is its button, no message: the
+ * icon in the accent colour while it is taken, the button lit for a
+ * moment when it is kept, red twice when there is none (the reason goes
+ * to the log). Kept by channel, as the tiles are built again; a tile
+ * whose toolbar is not up (S, F12) shows that button alone meanwhile, in
+ * the toolbar's place. */
+enum { SNAP_FB_NONE, SNAP_FB_TAKING, SNAP_FB_SAVED, SNAP_FB_FAILED };
+static struct {
+    int      state;
+    uint32_t t0;
+} g_snap_fb[UI_MAX_CHANNELS];
+static lv_timer_t *g_snap_fb_timer;
+
+static int snap_fb(int ch) { return ch >= 0 && ch < UI_MAX_CHANNELS ? g_snap_fb[ch].state : SNAP_FB_NONE; }
+
 /* A toolbar button: square and opaque, as everything over the video
  * (a translucent edge over a colour-keyed hole shows the key). */
 static lv_obj_t *tb_btn(lv_obj_t *bar, const lv_image_dsc_t *img, lv_event_cb_t cb, void *u)
@@ -464,42 +510,97 @@ static int quick_offered(void)
     return src && src->start_in_tile && !ui_model()->fixed_tiles;
 }
 
-/* What the toolbar of tile `c` has, and whether it is up. */
+/* The snapshot button as its feedback is now (g_snap_fb). */
+static void snap_look(cell_t *c)
+{
+    int fb = snap_fb(c->ch);
+    int red = fb == SNAP_FB_FAILED && lv_tick_elaps(g_snap_fb[c->ch].t0) / SNAP_BLINK_MS % 2 == 0;
+    if (fb == SNAP_FB_SAVED) lv_obj_add_state(c->b_snap, LV_STATE_USER_1);
+    else lv_obj_remove_state(c->b_snap, LV_STATE_USER_1);
+    if (red) lv_obj_add_state(c->b_snap, LV_STATE_USER_2);
+    else lv_obj_remove_state(c->b_snap, LV_STATE_USER_2);
+    tb_icon(c->b_snap, &ui_icon_tb_snapshot, fb == SNAP_FB_TAKING ? VG_COLOR_ACCENT : VG_COLOR_TEXT);
+}
+
+/* The name sharing the icons' line gets `room` px (-1: its own width
+ * again, the toolbar down): the toolbar's buttons go first, the name is
+ * cut, or hidden when that would leave too little of it to read. */
+static void name_room(cell_t *c, int room)
+{
+    if (!c->name || !c->name_line || c->ch < 0) return;
+    if (c->name_cut) {
+        lv_obj_set_style_max_width(c->name, c->name_max, 0);
+        show(c->name, 1);
+        c->name_cut = 0;
+    }
+    if (room < 0) return;
+    lv_obj_update_layout(c->name);
+    if (lv_obj_get_width(c->name) <= room) return;
+    c->name_cut = 1;
+    if (room >= NAME_MIN) lv_obj_set_style_max_width(c->name, room, 0);
+    else show(c->name, 0);
+}
+
+/* What the toolbar of tile `c` has, and whether it is up: while the
+ * pointer is on the tile, or (the snapshot button alone) while a
+ * snapshot's feedback shows. On the icons' line, centred on it, next to
+ * the icons on the tile's inner side, so it moves along as they come and
+ * go; the buttons that do not fit there go, the last first: a 32- or
+ * 64-way split's tile has room for one or two. */
 static void toolbar_update(cell_t *c)
 {
     if (!c->bar) return;
     const ui_chan_t *st = c->ch >= 0 ? ui_channel(c->ch) : NULL;
     int up = st && c->ch == L.hover_ch && st->configured && st->status != UI_CH_EMPTY;
-    if (!up) {
+    int fb = snap_fb(c->ch) != SNAP_FB_NONE && ui_model()->snapshot;
+    if (!up && !fb) {
         show(c->bar, 0);
+        name_room(c, -1);
         return;
     }
-    int any = 0, on;
-    on = quick_offered();
-    if (on) tb_icon(c->b_quick, &ui_icon_tb_quick, L.quick_ch == c->ch ? VG_COLOR_ACCENT : VG_COLOR_TEXT);
-    show(c->b_quick, on);
-    any |= on;
-    on = ui_model()->snapshot != NULL;
-    show(c->b_snap, on);
-    any |= on;
-    on = 0;
-    if (talk_allowed(c->ch)) {
-        ui_talk_t t;
-        ui_model()->talk_get(c->ch, &t);
-        on = t.supported != 0 || t.state != UI_TALK_IDLE;
-        if (on) tb_icon(c->b_talk, &ui_icon_talk, L.talk_ch == c->ch ? VG_COLOR_BAD : VG_COLOR_TEXT);
+    enum { B_QUICK, B_SNAP, B_TALK, B_SPK };
+    lv_obj_t *const b[4] = { c->b_quick, c->b_snap, c->b_talk, c->b_spk };
+    int on[4] = { 0, ui_model()->snapshot != NULL, 0, 0 };
+    if (up) {
+        on[B_QUICK] = quick_offered();
+        if (on[B_QUICK])
+            tb_icon(c->b_quick, &ui_icon_tb_quick, L.quick_ch == c->ch ? VG_COLOR_ACCENT : VG_COLOR_TEXT);
+        if (talk_allowed(c->ch)) {
+            ui_talk_t t;
+            ui_model()->talk_get(c->ch, &t);
+            on[B_TALK] = t.supported != 0 || t.state != UI_TALK_IDLE;
+            if (on[B_TALK]) tb_icon(c->b_talk, &ui_icon_talk, L.talk_ch == c->ch ? VG_COLOR_BAD : VG_COLOR_TEXT);
+        }
+        on[B_SPK] = audio_offered() && st->audio[0] && c->ch != L.quick_ch;
+        if (on[B_SPK]) {
+            int heard = audio_heard() == c->ch;
+            tb_icon(c->b_spk, heard ? &ui_icon_audio : &ui_icon_tb_mute, heard ? VG_COLOR_ACCENT : VG_COLOR_TEXT2);
+        }
     }
-    show(c->b_talk, on);
-    any |= on;
-    on = audio_offered() && st->audio[0] && c->ch != L.quick_ch;
-    if (on) {
-        int heard = audio_heard() == c->ch;
-        tb_icon(c->b_spk, heard ? &ui_icon_audio : &ui_icon_tb_mute, heard ? VG_COLOR_ACCENT : VG_COLOR_TEXT2);
+    if (on[B_SNAP]) snap_look(c);
+    int room = c->w - 2 * VG_SPACE_SM, dx = 0;
+    if (!lv_obj_has_flag(c->icons, LV_OBJ_FLAG_HIDDEN)) {
+        lv_obj_update_layout(c->icons);
+        dx = lv_obj_get_width(c->icons) + VG_SPACE_SM;
     }
-    show(c->b_spk, on);
-    any |= on;
-    show(c->bar, any);
-    if (any) lv_obj_move_foreground(c->bar);
+    room -= dx;
+    static const int drop[] = { B_SPK, B_TALK, B_QUICK, B_SNAP };
+    int n = on[0] + on[1] + on[2] + on[3];
+    for (size_t i = 0; i < sizeof drop / sizeof drop[0] && n && n * TB_BTN + (n - 1) * VG_SPACE_XS > room; ++i)
+        if (on[drop[i]]) {
+            on[drop[i]] = 0;
+            --n;
+        }
+    for (int i = 0; i < 4; ++i) show(b[i], on[i]);
+    if (!n) {
+        show(c->bar, 0);
+        name_room(c, -1);
+        return;
+    }
+    osd_place_at(c->bar, L.osd.icons, dx, c->line_dy);
+    show(c->bar, 1);
+    lv_obj_move_foreground(c->bar);
+    name_room(c, room - (n * TB_BTN + (n - 1) * VG_SPACE_XS) - VG_SPACE_SM);
 }
 
 static cell_t *cell_of(int ch)
@@ -533,7 +634,11 @@ static void hover_poll(void)
     toolbar_refresh(ch);
 }
 
-static void tb_quick_cb(lv_event_t *e) { quick_toggle(((cell_t *)lv_event_get_user_data(e))->ch); }
+static void tb_quick_cb(lv_event_t *e)
+{
+    L.quick_kbd = 0;
+    quick_toggle(((cell_t *)lv_event_get_user_data(e))->ch);
+}
 static void tb_snap_cb(lv_event_t *e) { do_action(ACT_SNAPSHOT, ((cell_t *)lv_event_get_user_data(e))->ch); }
 static void tb_talk_cb(lv_event_t *e) { talk_tile(((cell_t *)lv_event_get_user_data(e))->ch); }
 
@@ -702,14 +807,15 @@ static void zoom_reset_ch(int ch)
     if (c) ui_zoom_reset(&c->zoom);
 }
 
-/* The zoom's chip in the first corner the name and the icons (with the
- * toolbar) leave, clear of the clock. */
+/* The zoom's chip in the first corner the name leaves at the edge
+ * without the icons (their line, with the toolbar, may reach across the
+ * other), clear of the clock. */
 static void zoom_chip_place(cell_t *c, const ui_cell_t *g)
 {
     static const int corners[] = { UI_POS_TL, UI_POS_TR, UI_POS_BL, UI_POS_BR };
     int p = UI_POS_TL;
     for (size_t i = 0; i < sizeof corners / sizeof corners[0]; ++i)
-        if (corners[i] != L.osd.name && corners[i] != L.osd.icons) {
+        if (corners[i] != L.osd.name && pos_top(corners[i]) != pos_top(L.osd.icons)) {
             p = corners[i];
             break;
         }
@@ -855,9 +961,27 @@ static void cell_build(cell_t *c, const ui_cell_t *g)
     };
     c->icons = icon_row(o, osd->icons_bg);
     int icons_h = ICON_PX + (osd->icons_bg == UI_OSD_BOX ? 2 * VG_SPACE_XS : 2);
-    int icons_dy = osd->icons == osd->name ? name_dy + name_h + VG_SPACE_XS
-                                           : clock_offset(g, osd->icons, ICONS_W, icons_h);
+    /* The icons' line carries the toolbar too, taller than the icons and
+     * centred on them, and as long as both: the whole of it keeps clear
+     * of the name and the clock, not only the icons. */
+    int line_h = c->ch >= 0 ? LV_MAX(icons_h, TB_BTN) : icons_h, half = (line_h - icons_h) / 2, icons_dy;
+    if (osd->icons == osd->name) {
+        icons_dy = name_dy + name_h + VG_SPACE_XS + half;
+    } else {
+        int line_w = LV_MIN(g->w - 2 * VG_SPACE_SM, ICONS_W + (c->ch >= 0 ? VG_SPACE_SM + TB_MAX : 0));
+        int d = clock_offset(g, osd->icons, line_w, line_h);
+        icons_dy = d ? d + half : 0;
+    }
     osd_place(c->icons, osd->icons, icons_dy);
+    c->w = g->w;
+    c->line_dy = icons_dy - half;
+    c->name_line = c->name && osd->name != osd->icons && pos_top(osd->name) == pos_top(osd->icons);
+    c->name_max = g->w / 2;
+    /* Quick playback's bar, the tile's width, at the icons' edge past
+     * the line and a name there (and the clock). */
+    int edge = pos_top(osd->icons) ? UI_POS_TL : UI_POS_BL, q_dy = c->line_dy + line_h;
+    if (c->name && pos_top(osd->name) == pos_top(osd->icons)) q_dy = LV_MAX(q_dy, name_dy + name_h);
+    c->q_dy = LV_MAX(q_dy + VG_SPACE_XS, clock_offset(g, edge, g->w - 2 * VG_SPACE_SM, QBAR_H));
     c->rec = ui_osd_icon(c->icons, &ui_icon_rec, VG_COLOR_BAD, osd->icons_bg);
     if (audio_offered() && c->ch >= 0) {
         /* The camera heard; a click turns it off (the row passes the
@@ -870,12 +994,9 @@ static void cell_build(cell_t *c, const ui_cell_t *g)
     }
     for (int i = 0; i < N_EVENT_ICONS; ++i) c->ev[i] = ui_osd_icon(c->icons, ev_img[i], VG_COLOR_WARN, osd->icons_bg);
 
-    /* The toolbar, in the icons' corner (bottom right when they are off),
-     * next to them on the tile's inner side: up while the pointer is on
-     * the tile (hover_poll). */
+    /* The toolbar, on the icons' line next to them (toolbar_update): up
+     * while the pointer is on the tile (hover_poll). */
     if (c->ch >= 0) {
-        int tp = osd->icons != UI_POS_OFF ? osd->icons : UI_POS_BR;
-        int tdy = osd->icons != UI_POS_OFF ? icons_dy + icons_h + VG_SPACE_XS : 0;
         c->bar = lv_obj_create(o);
         ui_plain(c->bar);
         lv_obj_set_size(c->bar, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
@@ -885,9 +1006,13 @@ static void cell_build(cell_t *c, const ui_cell_t *g)
         lv_obj_remove_flag(c->bar, LV_OBJ_FLAG_CLICKABLE);
         c->b_quick = tb_btn(c->bar, &ui_icon_tb_quick, tb_quick_cb, c);
         c->b_snap = tb_btn(c->bar, &ui_icon_tb_snapshot, tb_snap_cb, c);
+        /* Kept (lit) and none (red): over hovered and pressed. */
+        lv_obj_set_style_bg_color(c->b_snap, UI_C(ACCENT), LV_STATE_USER_1);
+        lv_obj_set_style_border_color(c->b_snap, UI_C(ACCENT), LV_STATE_USER_1);
+        lv_obj_set_style_bg_color(c->b_snap, UI_C(BAD), LV_STATE_USER_2);
+        lv_obj_set_style_border_color(c->b_snap, UI_C(BAD), LV_STATE_USER_2);
         c->b_talk = tb_btn(c->bar, &ui_icon_talk, tb_talk_cb, c);
         c->b_spk = tb_btn(c->bar, &ui_icon_tb_mute, speaker_click_cb, c);
-        osd_place(c->bar, tp, tdy);
         lv_obj_add_flag(c->bar, LV_OBJ_FLAG_HIDDEN);
     }
     if (c->zoom.obj) zoom_chip_place(c, g);
@@ -1236,6 +1361,7 @@ static void osd_cb(lv_observer_t *o, lv_subject_t *s)
     ui_osd_get(&n);
     if (!memcmp(&n, &L.osd, sizeof n)) return;
     L.osd = n;
+    quick_stop();                               /* before its tile goes */
     make_clock();
     corner_place();
     ui_rect_t tiles[UI_MAX_CHANNELS];
@@ -1247,30 +1373,67 @@ static void osd_cb(lv_observer_t *o, lv_subject_t *s)
 
 /* ---- snapshots ----------------------------------------------------------------------------- */
 
-/* The requests under way: their result becomes a toast. */
+/* The requests under way: their result shows on the snapshot button
+ * (g_snap_fb). */
 #define SNAP_PENDING 4
 #define SNAP_POLL    200            /* ms */
 #define SNAP_GIVE_UP 30000          /* ms: the worker answers long before */
+#define SNAP_FB_POLL 50             /* ms: the button's blink */
 static struct {
     int      id, ch;
     uint32_t since;
 } g_snap[SNAP_PENDING];
 static lv_timer_t *g_snap_timer;
 
+static void snap_fb_cb(lv_timer_t *t)
+{
+    (void)t;
+    int going = 0;
+    for (int ch = 0; ch < UI_MAX_CHANNELS; ++ch) {
+        int fb = g_snap_fb[ch].state;
+        if (fb != SNAP_FB_SAVED && fb != SNAP_FB_FAILED) continue;
+        if (lv_tick_elaps(g_snap_fb[ch].t0) >= (fb == SNAP_FB_SAVED ? SNAP_LIT_MS : 3 * SNAP_BLINK_MS)) {
+            g_snap_fb[ch].state = SNAP_FB_NONE;
+            toolbar_refresh(ch);                /* plain again; gone unless the pointer is on it */
+            continue;
+        }
+        going = 1;
+        cell_t *c = cell_of(ch);
+        if (c && c->bar) snap_look(c);
+    }
+    if (!going) {
+        lv_timer_delete(g_snap_fb_timer);
+        g_snap_fb_timer = NULL;
+    }
+}
+
+static void snap_fb_set(int ch, int state)
+{
+    if (ch < 0 || ch >= UI_MAX_CHANNELS) return;
+    g_snap_fb[ch].state = state;
+    g_snap_fb[ch].t0 = lv_tick_get();
+    if (!L.scr) return;                         /* the live view being built again */
+    toolbar_refresh(ch);
+    if (state != SNAP_FB_TAKING && state != SNAP_FB_NONE && !g_snap_fb_timer)
+        g_snap_fb_timer = lv_timer_create(snap_fb_cb, SNAP_FB_POLL, NULL);
+}
+
 static void snap_poll_cb(lv_timer_t *t)
 {
     int left = 0;
     for (int i = 0; i < SNAP_PENDING; ++i) {
         if (!g_snap[i].id) continue;
-        char msg[200], who[40];
+        char msg[200];
         int rc = ui_model()->snapshot_result(g_snap[i].id, msg, sizeof msg);
         if (rc == 0 && lv_tick_elaps(g_snap[i].since) < SNAP_GIVE_UP) {
             ++left;
             continue;
         }
-        ui_chan_ref(g_snap[i].ch, who, sizeof who);
-        if (rc > 0) ui_toast(UI_TOAST_OK, "%s: snapshot saved (%s)", who, msg);
-        else ui_toast(UI_TOAST_BAD, "%s: no snapshot: %s", who, rc == 0 ? "no answer" : msg);
+        /* The worker logs why it kept none (snapshot.c); one that never
+         * answered is logged here, as vg_log would. */
+        if (rc == 0) fprintf(stderr, "vigil: CAM%d: no snapshot: no answer in %d s\n", g_snap[i].ch + 1,
+                             SNAP_GIVE_UP / 1000);
+        snap_fb_set(g_snap[i].ch, rc > 0 ? SNAP_FB_SAVED : SNAP_FB_FAILED);
         g_snap[i].id = 0;
     }
     if (!left) {
@@ -1282,10 +1445,11 @@ static void snap_poll_cb(lv_timer_t *t)
 static void snapshot_now(void *arg)
 {
     int ch = (int)(intptr_t)arg;
-    char who[40];
-    ui_chan_ref(ch, who, sizeof who);
     if (ch < 0 || ch >= n_channels() || !ui_channel(ch)->configured) {
-        ui_toast(UI_TOAST_WARN, "No camera to take a snapshot of");
+        /* An empty slot's tile shows it as a failure; with no tile at
+         * all there is nothing to show it on but words. */
+        if (cell_of(ch)) snap_fb_set(ch, SNAP_FB_FAILED);
+        else ui_toast(UI_TOAST_WARN, "No camera to take a snapshot of");
         return;
     }
     int slot = -1;
@@ -1293,12 +1457,14 @@ static void snapshot_now(void *arg)
         if (!g_snap[i].id) slot = i;
     int id = slot >= 0 ? ui_model()->snapshot(ch) : -1;
     if (id < 0) {
-        ui_toast(UI_TOAST_WARN, "%s: snapshots are busy; try again", who);
+        fprintf(stderr, "vigil: CAM%d: no snapshot: snapshots are busy\n", ch + 1);
+        snap_fb_set(ch, SNAP_FB_FAILED);
         return;
     }
     g_snap[slot].id = id;
     g_snap[slot].ch = ch;
     g_snap[slot].since = lv_tick_get();
+    snap_fb_set(ch, SNAP_FB_TAKING);
     if (!g_snap_timer) g_snap_timer = lv_timer_create(snap_poll_cb, SNAP_POLL, NULL);
 }
 
@@ -1364,6 +1530,10 @@ static void do_action(int act, int ch)
         break;
     case ACT_FULL:
         toggle_full_screen(ch);
+        break;
+    case ACT_QUICK:
+        L.quick_kbd = 1;                        /* its seekbar gets the focus */
+        quick_toggle(snapshot_channel(ch));
         break;
     case ACT_AUDIO:
         audio_toggle(ch);
@@ -1660,12 +1830,42 @@ void ui_live_context_menu(const lv_point_t *at)
 
 /* ---- quick playback in a tile ------------------------------------------------------------- */
 
+/* The model's clock, as PLAYBACK's (whole seconds). */
+static long long now_ms(void) { return (long long)ui_model()->now() * 1000; }
+
+/* The seekbar's range: the last QUICK_BACK_MS up to now, following now
+ * as the recording goes on, so that its right end is always live; back
+ * to where it plays when that is earlier (paused a while, 30 s back past
+ * its start), so the playhead is always on it. */
+static void quick_range(long long *r0, long long *r1)
+{
+    *r1 = now_ms();
+    *r0 = *r1 - QUICK_BACK_MS;
+    if (L.q_st.pos_ms > 0 && L.q_st.pos_ms < *r0) *r0 = L.q_st.pos_ms;
+}
+
+static int quick_seek_focused(void)
+{
+    cell_t *c = cell_of(L.quick_ch);
+    return c && c->q_seek && lv_group_get_focused(L.group) == c->q_seek;
+}
+
 static void quick_ui_off(void)
 {
     cell_t *c = cell_of(L.quick_ch);
-    if (c && c->qbar) show(c->qbar, 0);
+    if (c && c->qbar) {
+        /* The keyboard back on the tiles first: taken out of the group
+         * while it has the focus, the seekbar would hand it on to the
+         * navigation bar, which would come up. */
+        if (quick_seek_focused()) lv_group_focus_obj(L.grid);
+        lv_group_remove_obj(c->q_seek);
+        show(c->qbar, 0);
+    }
     if (L.quick_timer) lv_timer_delete(L.quick_timer);
     L.quick_timer = NULL;
+    free(L.q_day);
+    L.q_day = NULL;
+    L.q_have_day = L.q_wait = L.q_drag = 0;
     int ch = L.quick_ch;
     L.quick_ch = -1;
     L.audio_sent = -2;                          /* the live sound asked for again */
@@ -1686,88 +1886,162 @@ static void quick_stop(void)
     quick_ui_off();
 }
 
-/* The model's clock, as PLAYBACK's (whole seconds). */
-static long long now_ms(void) { return (long long)ui_model()->now() * 1000; }
-
-static void q_back_cb(lv_event_t *e);
-static void q_pause_cb(lv_event_t *e);
-static void q_fwd_cb(lv_event_t *e);
-static void q_close_cb(lv_event_t *e);
-
-static void quick_bar(cell_t *c)
+static void quick_close_async(void *u)
 {
-    if (c->qbar) {
-        show(c->qbar, 1);
-        lv_obj_move_foreground(c->qbar);
-        return;
-    }
-    c->qbar = lv_obj_create(c->obj);
-    ui_plain(c->qbar);
-    lv_obj_add_style(c->qbar, &ui_st_chip, 0);
-    lv_obj_set_style_pad_all(c->qbar, VG_SPACE_XS, 0);
-    lv_obj_set_style_pad_column(c->qbar, VG_SPACE_XS, 0);
-    lv_obj_set_size(c->qbar, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-    lv_obj_set_layout(c->qbar, LV_LAYOUT_FLEX);
-    lv_obj_set_flex_flow(c->qbar, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(c->qbar, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_remove_flag(c->qbar, LV_OBJ_FLAG_CLICKABLE);
-    tb_btn(c->qbar, &ui_icon_tb_back30, q_back_cb, c);
-    c->q_pause = tb_btn(c->qbar, &ui_icon_tb_pause, q_pause_cb, c);
-    tb_btn(c->qbar, &ui_icon_tb_fwd30, q_fwd_cb, c);
-    c->q_time = ui_label(c->qbar, "", VG_FONT_SM_LV, UI_C(TEXT));
-    lv_obj_set_style_pad_hor(c->q_time, VG_SPACE_XS, 0);
-    tb_btn(c->qbar, &ui_icon_tb_close, q_close_cb, c);
-    lv_obj_align(c->qbar, LV_ALIGN_TOP_MID, 0, VG_SPACE_SM);
+    (void)u;
+    quick_stop();
 }
 
-static void quick_timer_cb(lv_timer_t *t)
+/* The recordings and events of the seekbar's range (and a minute before
+ * it, so a paused playhead creeping back does not ask at every look),
+ * asked for again every QUICK_DAY_MS: the recording goes on. */
+static void quick_day_ask(const ui_play_src_t *src)
 {
-    (void)t;
-    const ui_play_src_t *src = ui_play_source();
-    cell_t *c = cell_of(L.quick_ch);
-    if (!src || !c || !src->in_tile || src->in_tile() != L.quick_ch) {
-        quick_ui_off();                         /* the page (or anything else) took the player */
+    if (!src->day_query || !src->day_result || !L.q_day) return;
+    long long r0, r1;
+    quick_range(&r0, &r1);
+    int ch = L.quick_ch;
+    L.q_from = r0 - 60000;
+    L.q_id = src->day_query(&ch, 1, L.q_from, r1 + 1000);
+    L.q_wait = 1;
+    L.q_due = lv_tick_get() + QUICK_DAY_MS;
+}
+
+static void quick_day_poll(const ui_play_src_t *src)
+{
+    if (L.q_wait) {
+        int rc = src->day_result(L.q_id, L.q_day);
+        if (rc > 0) L.q_have_day = 1;
+        if (rc != 0) L.q_wait = 0;
         return;
     }
-    if (lv_screen_active() != L.scr || ui_ptz_is_open()) {
-        quick_stop();
-        return;
+    long long r0, r1;
+    quick_range(&r0, &r1);
+    if ((int32_t)(lv_tick_get() - L.q_due) >= 0 || r0 < L.q_from) quick_day_ask(src);
+}
+
+/* Where on the seekbar: its track inside the focus ring's room. */
+static void quick_track(const cell_t *c, int *x0, int *x1, lv_area_t *a)
+{
+    lv_obj_get_coords(c->q_seek, a);
+    *x0 = a->x1 + VG_SIZE_FOCUS_RING + 1;
+    *x1 = a->x2 - VG_SIZE_FOCUS_RING - 1;
+}
+
+static int quick_x(int x0, int x1, long long r0, long long r1, long long t)
+{
+    if (t < r0) t = r0;
+    if (t > r1) t = r1;
+    return x0 + (int)((t - r0) * (x1 - x0) / (r1 > r0 ? r1 - r0 : 1));
+}
+
+static long long quick_t_at(const cell_t *c, int x)
+{
+    int x0, x1;
+    lv_area_t a;
+    quick_track(c, &x0, &x1, &a);
+    long long r0, r1;
+    quick_range(&r0, &r1);
+    if (x < x0) x = x0;
+    if (x > x1) x = x1;
+    return r0 + (long long)(x - x0) * (r1 - r0) / (x1 > x0 ? x1 - x0 : 1);
+}
+
+static void fill(lv_layer_t *layer, int x1, int y1, int x2, int y2, lv_color_t col)
+{
+    if (x2 < x1 || y2 < y1) return;
+    lv_draw_rect_dsc_t d;
+    lv_draw_rect_dsc_init(&d);
+    d.bg_color = col;
+    d.bg_opa = LV_OPA_COVER;
+    lv_area_t a = { x1, y1, x2, y2 };
+    lv_draw_rect(layer, &d, &a);
+}
+
+/* The seekbar: the range's track as PLAYBACK's (the recording, its gaps,
+ * the events), the playhead across it, and where a drag would go. */
+static void q_seek_draw_cb(lv_event_t *e)
+{
+    cell_t *c = lv_event_get_user_data(e);
+    lv_layer_t *layer = lv_event_get_layer(e);
+    int x0, x1;
+    lv_area_t a;
+    quick_track(c, &x0, &x1, &a);
+    int y0 = a.y1 + VG_SIZE_FOCUS_RING + 1, y1 = a.y2 - VG_SIZE_FOCUS_RING - 1;
+    int ty0 = (a.y1 + a.y2 - QUICK_TRACK_H) / 2, ty1 = ty0 + QUICK_TRACK_H - 1;
+    long long r0, r1;
+    quick_range(&r0, &r1);
+    fill(layer, x0, ty0, x1, ty1, UI_C(LINE));
+    for (int k = 0; L.q_have_day && L.q_day && k < L.q_day->n_ch; ++k)
+        if (L.q_day->ch[k] == c->ch)
+            ui_play_track_draw(layer, x0, x1, ty0, ty1, r0, r1 - r0, L.q_day, k, L.quick_stream, UI_PLAY_K_ALL);
+    if (L.q_st.pos_ms > 0) {
+        int x = quick_x(x0, x1, r0, r1, L.q_st.pos_ms);
+        fill(layer, x - 1, y0, x, y1, UI_C(PLAYHEAD));
     }
-    ui_play_status_t st;
-    src->status(&st);
+    if (L.q_drag) {
+        int x = quick_x(x0, x1, r0, r1, L.q_drag_ms);
+        fill(layer, x - 1, y0, x, y1, UI_C(ACCENT));
+    }
+}
+
+/* The bar as the player is: the time played (where a drag would go,
+ * while dragging), pause or play, the seekbar. */
+static void quick_show(cell_t *c)
+{
+    if (!c || !c->qbar) return;
+    const ui_play_status_t *st = &L.q_st;
+    long long at = L.q_drag ? L.q_drag_ms : st->pos_ms;
     char hm[16] = "";
-    if (st.pos_ms > 0) {
-        time_t tt = (time_t)(st.pos_ms / 1000);
+    if (at > 0) {
+        time_t tt = (time_t)(at / 1000);
         struct tm tm;
         localtime_r(&tt, &tm);
         strftime(hm, sizeof hm, "%H:%M:%S", &tm);
     }
-    const char *what = c->tiny ? "" : st.paused ? "Paused " : "Playback ";
-    int ts = st.n ? st.t[0].state : UI_PLAY_T_READING;
-    if (ts == UI_PLAY_T_NONE) lv_label_set_text_fmt(c->q_time, "%s%sno recording", c->tiny ? "" : hm, c->tiny ? "" : " ");
+    int ts = st->n ? st->t[0].state : UI_PLAY_T_READING;
+    if (L.q_drag) lv_label_set_text(c->q_time, hm);
+    else if (ts == UI_PLAY_T_NONE) lv_label_set_text_fmt(c->q_time, "%s%sno recording", c->tiny ? "" : hm, c->tiny ? "" : " ");
     else if (ts == UI_PLAY_T_NODEC) lv_label_set_text(c->q_time, "no decoder");
     else if (ts == UI_PLAY_T_OFFLINE) lv_label_set_text(c->q_time, "disk offline");
-    else lv_label_set_text_fmt(c->q_time, "%s%s", what, hm);
-    tb_icon(c->q_pause, st.paused ? &ui_icon_tb_play : &ui_icon_tb_pause, VG_COLOR_TEXT);
-    /* Caught up with now: live again. */
-    if (st.at_end || (!st.paused && st.pos_ms > 0 && st.pos_ms >= now_ms() - QUICK_LIVE_MS)) {
-        ui_toast(UI_TOAST_OK, "CAM%d: live again", L.quick_ch + 1);
-        quick_stop();
+    else lv_label_set_text(c->q_time, hm);
+    lv_obj_set_style_text_color(c->q_time, L.q_drag ? UI_C(ACCENT) : UI_C(TEXT), 0);
+    tb_icon(c->q_pause, st->paused ? &ui_icon_tb_play : &ui_icon_tb_pause, VG_COLOR_TEXT);
+    lv_obj_invalidate(c->q_seek);
+}
+
+/* To `t`: at the range's right end (now), live again. */
+static void quick_seek_to(long long t)
+{
+    const ui_play_src_t *src = ui_play_source();
+    if (!src || L.quick_ch < 0) return;
+    if (t >= now_ms() - QUICK_LIVE_MS) {
+        lv_async_call(quick_close_async, NULL);         /* after the event of the bar's own button */
+        return;
     }
+    if (t < 0) t = 0;
+    src->seek(t);
+    L.q_st.pos_ms = t;
+    L.q_st.at_end = 0;
+    quick_show(cell_of(L.quick_ch));
 }
 
 static void quick_seek(int dir)
 {
     const ui_play_src_t *src = ui_play_source();
     if (!src || L.quick_ch < 0) return;
-    ui_play_status_t st;
-    src->status(&st);
-    long long at = st.pos_ms + dir * QUICK_STEP_MS, now = now_ms();
-    if (dir > 0 && at >= now - QUICK_LIVE_MS) {
-        quick_stop();                           /* past now: live */
-        return;
-    }
-    src->seek(at);
+    src->status(&L.q_st);
+    quick_seek_to(L.q_st.pos_ms + dir * QUICK_STEP_MS);
+}
+
+static void quick_pause(void)
+{
+    const ui_play_src_t *src = ui_play_source();
+    if (!src || L.quick_ch < 0) return;
+    src->status(&L.q_st);
+    src->pause(!L.q_st.paused);
+    src->status(&L.q_st);
+    quick_show(cell_of(L.quick_ch));
 }
 
 static void q_back_cb(lv_event_t *e)
@@ -1785,18 +2059,7 @@ static void q_fwd_cb(lv_event_t *e)
 static void q_pause_cb(lv_event_t *e)
 {
     (void)e;
-    const ui_play_src_t *src = ui_play_source();
-    if (!src || L.quick_ch < 0) return;
-    ui_play_status_t st;
-    src->status(&st);
-    src->pause(!st.paused);
-    quick_timer_cb(NULL);
-}
-
-static void quick_close_async(void *u)
-{
-    (void)u;
-    quick_stop();
+    quick_pause();
 }
 
 /* After the click: the bar it came from goes. */
@@ -1804,6 +2067,132 @@ static void q_close_cb(lv_event_t *e)
 {
     (void)e;
     lv_async_call(quick_close_async, NULL);
+}
+
+/* A click or a drag on the seekbar: there, on release. */
+static void q_seek_cb(lv_event_t *e)
+{
+    cell_t *c = lv_event_get_user_data(e);
+    lv_event_code_t code = lv_event_get_code(e);
+    lv_indev_t *in = lv_indev_active();
+    if (!in || lv_indev_get_type(in) != LV_INDEV_TYPE_POINTER || c->ch != L.quick_ch) return;
+    lv_point_t p;
+    lv_indev_get_point(in, &p);
+    if (code == LV_EVENT_PRESSED || code == LV_EVENT_PRESSING) {
+        L.q_drag = 1;
+        L.q_drag_ms = quick_t_at(c, p.x);
+        quick_show(c);
+    } else if (code == LV_EVENT_RELEASED && L.q_drag) {
+        L.q_drag = 0;
+        quick_seek_to(quick_t_at(c, p.x));
+    } else if (code == LV_EVENT_PRESS_LOST) {
+        L.q_drag = 0;
+        quick_show(c);
+    }
+}
+
+/* The seekbar's keys while it has the focus, as PLAYBACK's: Left and
+ * Right 10 s (Shift: a minute), Space pause, Home the range's start, End
+ * live. */
+static int quick_key(uint32_t key, unsigned mods)
+{
+    if (!quick_seek_focused()) return 0;
+    const ui_play_src_t *src = ui_play_source();
+    long long r0, r1;
+    switch (key) {
+    case LV_KEY_LEFT:
+    case LV_KEY_RIGHT:
+        src->status(&L.q_st);
+        quick_seek_to(L.q_st.pos_ms + (key == LV_KEY_LEFT ? -1 : 1) * (mods & UI_MOD_SHIFT ? 60000LL : 10000LL));
+        return 1;
+    case ' ':
+        quick_pause();
+        return 1;
+    case LV_KEY_HOME:
+        quick_range(&r0, &r1);
+        quick_seek_to(r0);
+        return 1;
+    case LV_KEY_END:
+        lv_async_call(quick_close_async, NULL);
+        return 1;
+    }
+    return 0;
+}
+
+/* The bar over the tile, its width, at the icons' edge past their line
+ * (cell_build's q_dy): 30 s back, pause, 30 s on, the seekbar, the time,
+ * close; built once, shown again. */
+static void quick_bar(cell_t *c)
+{
+    if (!c->qbar) {
+        c->qbar = lv_obj_create(c->obj);
+        ui_plain(c->qbar);
+        lv_obj_add_style(c->qbar, &ui_st_chip, 0);
+        lv_obj_set_style_pad_all(c->qbar, QBAR_PAD, 0);
+        lv_obj_set_style_pad_column(c->qbar, VG_SPACE_XS, 0);
+        lv_obj_set_size(c->qbar, c->w - 2 * VG_SPACE_SM, LV_SIZE_CONTENT);
+        lv_obj_set_layout(c->qbar, LV_LAYOUT_FLEX);
+        lv_obj_set_flex_flow(c->qbar, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(c->qbar, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_remove_flag(c->qbar, LV_OBJ_FLAG_CLICKABLE);
+        c->q_back = tb_btn(c->qbar, &ui_icon_tb_back30, q_back_cb, c);
+        c->q_pause = tb_btn(c->qbar, &ui_icon_tb_pause, q_pause_cb, c);
+        c->q_fwd = tb_btn(c->qbar, &ui_icon_tb_fwd30, q_fwd_cb, c);
+        /* A small tile keeps pause, the seekbar, the time and close: the
+         * seekbar goes 30 s either way too. */
+        if (c->tiny) {
+            show(c->q_back, 0);
+            show(c->q_fwd, 0);
+        }
+        /* The keyboard's way in is Tab (quick_key); a click on it is a
+         * seek, and leaves the focus where it was. */
+        c->q_seek = lv_obj_create(c->qbar);
+        ui_plain(c->q_seek);
+        lv_obj_set_height(c->q_seek, TB_BTN);
+        lv_obj_set_flex_grow(c->q_seek, 1);
+        lv_obj_add_style(c->q_seek, &ui_st_focus_in, LV_STATE_FOCUSED);
+        lv_obj_add_flag(c->q_seek, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_remove_flag(c->q_seek, LV_OBJ_FLAG_CLICK_FOCUSABLE);
+        lv_obj_remove_flag(c->q_seek, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_add_event_cb(c->q_seek, q_seek_cb, LV_EVENT_PRESSED, c);
+        lv_obj_add_event_cb(c->q_seek, q_seek_cb, LV_EVENT_PRESSING, c);
+        lv_obj_add_event_cb(c->q_seek, q_seek_cb, LV_EVENT_RELEASED, c);
+        lv_obj_add_event_cb(c->q_seek, q_seek_cb, LV_EVENT_PRESS_LOST, c);
+        lv_obj_add_event_cb(c->q_seek, q_seek_draw_cb, LV_EVENT_DRAW_MAIN, c);
+        c->q_time = ui_label(c->qbar, "", VG_FONT_SM_LV, UI_C(TEXT));
+        ui_tnum(c->q_time);
+        tb_btn(c->qbar, &ui_icon_tb_close, q_close_cb, c);
+        osd_place(c->qbar, pos_top(L.osd.icons) ? UI_POS_TL : UI_POS_BL, c->q_dy);
+    }
+    show(c->qbar, 1);
+    lv_obj_move_foreground(c->qbar);
+    /* Tab goes from the tiles to the seekbar, then the navigation bar. */
+    lv_group_add_obj(L.group, c->q_seek);
+    lv_group_swap_obj(c->q_seek, L.nav);
+}
+
+static void quick_timer_cb(lv_timer_t *t)
+{
+    (void)t;
+    const ui_play_src_t *src = ui_play_source();
+    cell_t *c = cell_of(L.quick_ch);
+    if (!src || !c || !src->in_tile || src->in_tile() != L.quick_ch) {
+        quick_ui_off();                         /* the page (or anything else) took the player */
+        return;
+    }
+    if (lv_screen_active() != L.scr || ui_ptz_is_open()) {
+        quick_stop();
+        return;
+    }
+    src->status(&L.q_st);
+    /* Caught up with now: live again. */
+    if (L.q_st.at_end || (!L.q_st.paused && L.q_st.pos_ms > 0 && L.q_st.pos_ms >= now_ms() - QUICK_LIVE_MS)) {
+        ui_toast(UI_TOAST_OK, "CAM%d: live again", L.quick_ch + 1);
+        quick_stop();
+        return;
+    }
+    quick_day_poll(src);
+    quick_show(c);
 }
 
 /* Whether channel `ch` has video in `stream` on the day of `at_ms`. */
@@ -1821,6 +2210,8 @@ static int recorded_on(const ui_play_src_t *src, int ch, int stream, long long a
 static void quick_now(void *arg)
 {
     int ch = (int)(intptr_t)arg;
+    int kbd = L.quick_kbd;
+    L.quick_kbd = 0;
     const ui_play_src_t *src = ui_play_source();
     cell_t *c = cell_of(ch);
     if (!quick_offered() || !c || lv_screen_active() != L.scr) return;     /* the view changed under a login */
@@ -1844,13 +2235,20 @@ static void quick_now(void *arg)
         return;
     }
     L.quick_ch = ch;
+    L.quick_stream = stream;
+    memset(&L.q_st, 0, sizeof L.q_st);
+    L.q_st.pos_ms = at;
+    L.q_day = malloc(sizeof *L.q_day);          /* the seekbar shows no recordings without it */
     quick_bar(c);
+    if (kbd) lv_group_focus_obj(c->q_seek);
     L.quick_timer = lv_timer_create(quick_timer_cb, QUICK_POLL, NULL);
     audio_apply();                              /* its live sound off */
+    quick_day_ask(src);
     quick_timer_cb(NULL);
 }
 
-/* The toolbar's button: playing in this tile, or back to live. */
+/* The toolbar's button (Q for the selected tile): playing in this tile,
+ * or back to live. */
 static void quick_toggle(int ch)
 {
     if (ch < 0) return;
@@ -1918,7 +2316,7 @@ static void key_async(void *arg)
         ui_live_context_menu(&at);
     } else if (act == ACT_ESC) {
         cell_t *c = cell_of(L.sel_ch);
-        if (lv_obj_has_state(L.nav, LV_STATE_FOCUSED)) lv_group_focus_obj(L.grid);
+        if (lv_obj_has_state(L.nav, LV_STATE_FOCUSED) || quick_seek_focused()) lv_group_focus_obj(L.grid);
         else if (c) ui_zoom_escape(&c->zoom);  /* its rectangle, else its zoom */
     } else if (act == ACT_ZOOM_IN || act == ACT_ZOOM_OUT) {
         cell_t *c = cell_of(L.sel_ch);
@@ -1942,6 +2340,7 @@ int ui_live_key(uint32_t key, unsigned mods)
         talk_end();
         return 1;
     }
+    if (quick_key(key, mods)) return 1;
     int act;
     switch (key) {
     case '1': act = ACT_LAYOUT + 1; break;
@@ -1954,6 +2353,7 @@ int ui_live_key(uint32_t key, unsigned mods)
     case 'm': case 'M': case UI_KEY_F(2): act = ACT_MENU; break;
     case 'a': case 'A': act = ACT_AUDIO; break;
     case 's': case 'S': case UI_KEY_F(12): act = ACT_SNAPSHOT; break;
+    case 'q': case 'Q': act = ACT_QUICK; break;
     case UI_KEY_MENU: act = ACT_CONTEXT; break;
     case 'p': case 'P': act = ACT_PTZ; break;
     case LV_KEY_ESC: act = ACT_ESC; break;
@@ -2373,9 +2773,13 @@ void ui_live_destroy(void)
         if (*timers[i]) lv_timer_delete(*timers[i]);
         *timers[i] = NULL;
     }
+    if (g_snap_fb_timer) lv_timer_delete(g_snap_fb_timer);
+    g_snap_fb_timer = NULL;
+    memset(g_snap_fb, 0, sizeof g_snap_fb);
     lv_obj_delete(L.scr);               /* the cells' own timers go with them */
     lv_group_delete(L.group);
     L.scr = NULL;
+    L.n_cells = 0;                      /* a snapshot's answer finds no tile until the next */
 }
 
 /* Something over the live view (PLAYBACK, which may take the decoders
