@@ -11,7 +11,8 @@
  *                       every screen (display.ui_scale PCT; --lint: what
  *                       each shows clipped or overlapping, on stderr)
  *
- * Every screenshot of either fails when its controls overlap or touch
+ * Every screenshot of either fails when its controls overlap or touch, or
+ * a text comes within VG_SPACE_XS of a control
  * (gaps(), GAP lines on stderr).
  */
 #define _DEFAULT_SOURCE
@@ -1472,7 +1473,11 @@ static int gaps(const char *shot_name)
             int32_t dx = LV_MAX(p->a.x1, q->a.x1) - LV_MIN(p->a.x2, q->a.x2) - 1;
             int32_t dy = LV_MAX(p->a.y1, q->a.y1) - LV_MIN(p->a.y2, q->a.y2) - 1;
             int over = dx < 0 && dy < 0;
-            int close = !p->text && !q->text && ((dx < 0 && dy >= 0 && dy < min) || (dy < 0 && dx >= 0 && dx < min));
+            /* Two controls closer than VG_SPACE_XS, or a text that close
+             * to a control (a line of text just over a row of buttons): a
+             * near-collision, even where nothing intersects. */
+            int near = (dx < 0 && dy >= 0 && dy < min) || (dy < 0 && dx >= 0 && dx < min);
+            int close = near && (!p->text || !q->text);
             if (!over && !close) continue;
             /* A text over a control by a pixel or two is its edge, not hidden text. */
             if (over && (p->text || q->text) && (dx > -3 || dy > -3)) continue;
@@ -1514,6 +1519,17 @@ static void test_gap_check(void)
     lv_obj_set_pos(b, UI_PX(10), UI_PX(10));
     lv_refr_now(NULL);
     CHECK(gaps("gap-check-over") == 1, "the gap check: one over the other, found");
+    /* A line of text just over a button: a near-collision too. */
+    lv_obj_set_layout(col, LV_LAYOUT_FLEX);
+    lv_obj_delete(a);
+    lv_obj_t *l = ui_label(col, "Status", VG_FONT_SM_LV, UI_C(TEXT));
+    lv_obj_move_to_index(l, 0);
+    lv_obj_set_style_pad_row(col, 0, 0);
+    lv_refr_now(NULL);
+    CHECK(gaps("gap-check-text-close") == 1, "the gap check: a text touching a button, found");
+    lv_obj_set_style_pad_row(col, VG_SPACE_SM, 0);
+    lv_refr_now(NULL);
+    CHECK(gaps("gap-check-text-apart") == 0, "the gap check: a text VG_SPACE_SM above a button, fine");
     lv_screen_load(old);
     lv_obj_delete(scr);
     lv_refr_now(NULL);

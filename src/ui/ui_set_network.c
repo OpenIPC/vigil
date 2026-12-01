@@ -741,6 +741,7 @@ static void *lte_open(ui_set_t *s, lv_obj_t *pane)
             ui_set_note(sec, "wlandev names this profile: the firmware starts the modem at boot.", UI_C(OK));
         } else {
             lv_obj_t *b = ui_set_button(s, sec, LV_SYMBOL_OK, "Use this profile");
+            lv_obj_set_style_margin_bottom(b, VG_SPACE_SM, 0);     /* off the note under it */
             lv_obj_add_event_cb(b, lte_profile_cb, LV_EVENT_CLICKED, (void *)r->profile);
             ui_set_note(sec, "Sets wlandev; the modem starts at the next boot. Wi-Fi and the modem share "
                              "wlandev: a Wi-Fi profile set there is replaced.", UI_C(TEXT2));

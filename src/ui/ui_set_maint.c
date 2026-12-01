@@ -347,6 +347,7 @@ static void smart_build(maint_t *m)
     kv(grid, "Self-test", t, x->n_tests && x->tests[0].failed && !x->test_running ? UI_C(BAD) : UI_C(TEXT));
 
     row = ui_set_hbox(idp);
+    lv_obj_set_style_pad_top(row, VG_SPACE_SM, 0);         /* the buttons off the last line of the card */
     int ok = managed() && x->test_supported;
     snprintf(t, sizeof t, "Short test (%d min)", x->short_min ? x->short_min : 2);
     test_btn(m, row, LV_SYMBOL_PLAY, t, 1, ok && !x->test_running);

@@ -1853,8 +1853,9 @@ some are meant). `ui_screens`' references are at the default, 80 %.
 Every screenshot, in `ui_screens` and in `--shots` (`ui_screenshots` at
 80 %, `ui_screenshots_70`, `_90`, `_100`), fails when two controls
 (buttons, fields, drop-downs, switches, anything clickable) overlap or
-are closer than `VG_SPACE_XS`, or when a text lies over a control or
-another text it is not part of; each finding is a `GAP` line naming
+are closer than `VG_SPACE_XS`, when a text comes that close to a control
+(a line of text just over a row of buttons), or when a text lies over a
+control or another text it is not part of; each finding is a `GAP` line naming
 both and where they are. What is meant is not counted: a popup over the
 page, the navbar or the PTZ panel over the video, a split's tiles edge
 to edge, a list's rows, a tile's text on its picture. Rows of controls
