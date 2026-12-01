@@ -10,8 +10,8 @@
  * 0/2/4/6 across VI devices 0 and 1, set up as the SDK's
  * SAMPLE_VI_MODE_4_720P does.
  *
- * Status: VI capture verified on a Xiongmai DVR (NVP6134, 720p AHD
- * camera); VENC channel creation is known to fail (see venc_bringup).
+ * Status: capture, display and encoding verified on a Xiongmai DVR
+ * (NVP6134, a 720p AHD camera); recording to a disk not yet.
  */
 #define _POSIX_C_SOURCE 200809L
 #include <fcntl.h>
@@ -96,7 +96,11 @@ static struct {
  * channel as 1080p "no video" and both ports in 2-mux 1080p: the channels
  * are set to AHD 720p25 and the ports to 2-mux 720p here. (The NVP6114's
  * driver takes its mode as module parameters, set when it is loaded.)
- * ioctl numbers and layouts are the driver's (common.h). */
+ * The ioctl numbers, argument layouts (nvp6134_chn_mode, nvp6134_opt_mode)
+ * and mode values are the GPL driver's own: OpenIPC/openhisilicon,
+ * kernel/nvp6134c/common.h, built as open_nvp6134_ex.ko by OpenIPC's
+ * hisilicon-opensdk package; the mode numbering matches its set_chnmode
+ * and set_portmode switches. */
 #define NC_VDEC_DEV            "/dev/nc_vdec"
 #define NC_SET_CHNMODE         0x13
 #define NC_SET_OUTPORTMODE     0x14
@@ -108,12 +112,16 @@ static void ad_setup(void)
 {
     int fd = open(NC_VDEC_DEV, O_RDWR);
     if (fd < 0) return;
+    int failed = 0;
     struct { unsigned char ch, vformat, chmode; } m;
     for (int c = 0; c < HI_VIDEO_PIPE_CHANNELS; ++c) {
         m.ch = (unsigned char)c;
         m.vformat = NC_VFMT_PAL;
         m.chmode = NC_CHMODE_AHD_720P;
-        if (ioctl(fd, NC_SET_CHNMODE, &m) < 0) fprintf(stderr, "nvp6134: channel %d mode failed\n", c);
+        if (ioctl(fd, NC_SET_CHNMODE, &m) < 0) {
+            fprintf(stderr, "nvp6134: channel %d mode failed\n", c);
+            ++failed;
+        }
     }
     /* The ports the driver itself uses for this chip (ID 0x90), as the
      * vendor's application does: 1 and 2, chid 0 and 1. */
@@ -121,9 +129,37 @@ static void ad_setup(void)
         { 0, 1, NC_PORTMODE_2MUX_HD, 0 }, { 0, 2, NC_PORTMODE_2MUX_HD, 1 },
     };
     for (int i = 0; i < 2; ++i)
-        if (ioctl(fd, NC_SET_OUTPORTMODE, &o[i]) < 0) fprintf(stderr, "nvp6134: port %d mode failed\n", o[i].port);
+        if (ioctl(fd, NC_SET_OUTPORTMODE, &o[i]) < 0) {
+            fprintf(stderr, "nvp6134: port %d mode failed\n", o[i].port);
+            ++failed;
+        }
     close(fd);
-    fprintf(stderr, "nvp6134: inputs AHD 720p25, ports 2-mux 720p\n");
+    if (failed) fprintf(stderr, "nvp6134: %d of 6 settings refused\n", failed);
+    else fprintf(stderr, "nvp6134: inputs AHD 720p25, ports 2-mux 720p\n");
+}
+
+/* gpioi2c's byte access (OpenIPC/openhisilicon kernel/gpio_i2c, gpio_i2c.h):
+ * the device address, register and value packed into one int. */
+#define GPIO_I2C_DEV          "/dev/gpioi2c"
+#define GPIO_I2C_READ_BYTE    _IOR('I', 0x01, int)
+#define GPIO_I2C_WRITE_BYTE   _IOW('I', 0x02, int)
+
+int hi_video_pipe_ad_present(void)
+{
+    int fd = open(GPIO_I2C_DEV, O_RDWR);
+    if (fd < 0) return 0;
+    int found = 0;
+    /* Nextchip's decoders sit at 0x60-0x66 and keep their ID in bank 0,
+     * register 0xF4; nothing there reads 0xff (or 0 from a held reset). */
+    for (unsigned addr = 0x60; addr <= 0x66 && !found; addr += 2) {
+        unsigned v = addr << 24 | 0xFFu << 16;          /* bank 0 */
+        if (ioctl(fd, GPIO_I2C_WRITE_BYTE, &v) < 0) break;
+        v = addr << 24 | 0xF4u << 16;
+        if (ioctl(fd, GPIO_I2C_READ_BYTE, &v) < 0) break;
+        found = (v & 0xff) != 0xff && (v & 0xff) != 0;
+    }
+    close(fd);
+    return found;
 }
 
 static void vi_down(void)
@@ -404,7 +440,8 @@ int hi_video_pipe_start(void)
 
 int hi_video_pipe_grp(int in)
 {
-    return in >= 0 && in < HI_VIDEO_PIPE_CHANNELS && (g_state.vpss_grps_up & (1 << in)) ? g_vpss_grp[in] : -1;
+    /* vpss_chns_up: the group's channel enabled and the group started */
+    return in >= 0 && in < HI_VIDEO_PIPE_CHANNELS && (g_state.vpss_chns_up & (1 << in)) ? g_vpss_grp[in] : -1;
 }
 
 void hi_video_pipe_stop(void)

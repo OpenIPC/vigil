@@ -25,9 +25,10 @@
  * (hal_display_grab, below).
  *
  * Analog capture (hi_video_pipe.c, venc_reader.c) starts only when a
- * capture:N camera does (hal_cap_start), with its own fixed 2x2 tiles: an
- * NVR without a decoder chip never runs it. VI capture is verified on a
- * Xiongmai DVR (NVP6134); encoding for recording is not yet.
+ * capture:N camera does (hal_cap_start), each input in its channel's tile
+ * like a network camera: an NVR without a decoder chip never runs it.
+ * Capture, display and encoding are verified on a Xiongmai DVR (NVP6134);
+ * recording to a disk is not yet.
  */
 #define _POSIX_C_SOURCE 200809L
 #include <errno.h>
@@ -190,12 +191,16 @@ int hal_init(unsigned w, unsigned h, const vg_mode_t *out)
      * own picture pools (VDEC creates and destroys them with the channel,
      * hi_common.h), so the common ones are what the vendor's sample_vdec
      * gives VPSS, its histogram buffers (196 * 4 bytes, 6 per group), and
-     * the analog path's 720p capture (hi_video_pipe.c). */
+     * 720p blocks. VI takes its frames from the common pools only (no
+     * private pool on this SDK), and the analog path holds each in VPSS
+     * and the encoder at once: with 12 blocks one input of four lost most
+     * of its frames, 20 lose none. A board without a decoder chip keeps
+     * the 12 it had. */
     VB_CONF_S vb = {
         .u32MaxPoolCnt = 128,
         .astCommPool   = {
             { .u32BlkSize = 196 * 4, .u32BlkCnt = 6 * MAX_CH, .acMmzName = "" },
-            { .u32BlkSize = 1280 * 720 * 3 / 2, .u32BlkCnt = 20, .acMmzName = "" },
+            { .u32BlkSize = 1280 * 720 * 3 / 2, .u32BlkCnt = hi_video_pipe_ad_present() ? 20 : 12, .acMmzName = "" },
         },
     };
     if (hi_display_sys_start(&vb) < 0) return -1;
@@ -531,16 +536,17 @@ void hal_dec_reset(int ch)
 
 /* Input `in`'s VPSS group into channel `ch`'s VO tile, placed as a
  * decoder's picture is. Under g_lock. */
-static void analog_show(int in, int ch)
+static int analog_show(int in, int ch)
 {
     int grp = hi_video_pipe_grp(in);
-    if (grp < 0 || ch < 0 || ch >= MAX_CH || g_ch[ch].analog) return;
+    if (grp < 0 || ch < 0 || ch >= MAX_CH) return -1;
+    if (g_ch[ch].analog) return g_ch[ch].analog == in + 1 ? 0 : -1;
     MPP_CHN_S vpss = { .enModId = HI_ID_VPSS, .s32DevId = grp, .s32ChnId = 0 };
     MPP_CHN_S vo = { .enModId = HI_ID_VOU, .s32DevId = HI_DISPLAY_VO_LAYER, .s32ChnId = ch };
     HI_S32 rc = HI_MPI_SYS_Bind(&vpss, &vo);
     if (rc != HI_SUCCESS) {
         fprintf(stderr, "hi3520dv200: input %d to tile %d: 0x%x\n", in, ch, rc);
-        return;
+        return -1;
     }
     g_ch[ch].analog = in + 1;
     g_ch[ch].grp = grp;
@@ -548,6 +554,22 @@ static void analog_show(int in, int ch)
     g_ch[ch].pic_w = 1280;                      /* the pipeline's capture */
     g_ch[ch].pic_h = 720;
     if (g_ch[ch].scr.w) tile_place(ch);
+    return 0;
+}
+
+/* Input `in`'s picture off its tile. Under g_lock. */
+static void analog_hide(int in)
+{
+    for (int ch = 0; ch < MAX_CH; ++ch) {
+        if (g_ch[ch].analog != in + 1) continue;
+        MPP_CHN_S vpss = { .enModId = HI_ID_VPSS, .s32DevId = g_ch[ch].grp, .s32ChnId = 0 };
+        MPP_CHN_S vo = { .enModId = HI_ID_VOU, .s32DevId = HI_DISPLAY_VO_LAYER, .s32ChnId = ch };
+        HI_MPI_SYS_UnBind(&vpss, &vo);
+        if (g_ch[ch].vo_up) HI_MPI_VO_DisableChn(HI_DISPLAY_VO_LAYER, ch);
+        g_ch[ch].vo_up = g_ch[ch].vpss_up = g_ch[ch].analog = 0;
+        g_ch[ch].pic_w = g_ch[ch].pic_h = 0;
+        tiles_settle();
+    }
 }
 
 int hal_cap_start(int in, int ch, hal_cap_cb cb, void *user)
@@ -575,25 +597,25 @@ int hal_cap_start(int in, int ch, hal_cap_cb cb, void *user)
         }
         g_vi_up = 1;
     }
-    analog_show(in, ch);
+    if (analog_show(in, ch) < 0) {
+        vo_unlock();
+        return -1;
+    }
     vo_unlock();
-    return venc_reader_start(in, cb, user);
+    if (venc_reader_start(in, cb, user) < 0) {
+        vo_lock();
+        analog_hide(in);
+        vo_unlock();
+        return -1;
+    }
+    return 0;
 }
 
 void hal_cap_stop(int in)
 {
     venc_reader_stop(in);
     vo_lock();
-    for (int ch = 0; ch < MAX_CH; ++ch) {
-        if (g_ch[ch].analog != in + 1) continue;
-        MPP_CHN_S vpss = { .enModId = HI_ID_VPSS, .s32DevId = g_ch[ch].grp, .s32ChnId = 0 };
-        MPP_CHN_S vo = { .enModId = HI_ID_VOU, .s32DevId = HI_DISPLAY_VO_LAYER, .s32ChnId = ch };
-        HI_MPI_SYS_UnBind(&vpss, &vo);
-        if (g_ch[ch].vo_up) HI_MPI_VO_DisableChn(HI_DISPLAY_VO_LAYER, ch);
-        g_ch[ch].vo_up = g_ch[ch].vpss_up = g_ch[ch].analog = 0;
-        g_ch[ch].pic_w = g_ch[ch].pic_h = 0;
-        tiles_settle();
-    }
+    analog_hide(in);
     vo_unlock();
 }
 int  hal_cap_signal(int in) { return g_vi_up ? venc_reader_active(in) : 0; }

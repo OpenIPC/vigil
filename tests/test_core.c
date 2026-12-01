@@ -2361,6 +2361,31 @@ static void test_channel_tiles(void)
     close(fd);
 }
 
+/* A local input (capture:N) is shown by the platform, which still needs
+ * its tile from the core, as a decoded camera's. */
+static void test_capture_tiles(void)
+{
+    memset(g_tile_at, 0, sizeof g_tile_at);
+    memset(g_tile_sets, 0, sizeof g_tile_sets);
+    memset(g_tile_clears, 0, sizeof g_tile_clears);
+    vg_rect_t quad[CHANNEL_MAX] = { { 0, 40, 640, 300 }, { 640, 40, 640, 300 },
+                                    { 0, 340, 640, 300 }, { 640, 340, 640, 300 } };
+    channels_config_t cc = { .urls = { "capture:0" }, .n = 1, .seg_secs = 60 };
+    CHECK(channels_start(&cc, quad) == 0, "capture: start");
+    CHECK(rect_eq(g_tile_at[0], quad[0]), "capture: placed in its tile at start");
+
+    vg_rect_t one[CHANNEL_MAX] = { { 0 } };
+    one[1] = (vg_rect_t){ 0, 40, 1280, 600 };
+    channels_set_tiles(one);
+    CHECK(g_tile_at[0].w == 0 && g_tile_clears[0] >= 1, "capture: hidden with another channel full screen");
+
+    channels_set_tiles(quad);
+    CHECK(rect_eq(g_tile_at[0], quad[0]), "capture: back in its tile");
+    int clears = g_tile_clears[0];
+    channels_stop();
+    CHECK(g_tile_clears[0] > clears && g_tile_at[0].w == 0, "capture: tile cleared at stop");
+}
+
 /* ---- channels: decoders only for the tiles on screen ------------------------------ */
 
 /* A NETIP camera on loopback: logs anyone in and streams a clip, one
@@ -6013,6 +6038,7 @@ int main(int argc, char **argv)
     test_aspect_zoom();
     test_hi_pic();
     test_channel_tiles();
+    test_capture_tiles();
     test_channel_decode();
     test_sub_url();
     test_channel_substream();
