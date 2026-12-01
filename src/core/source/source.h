@@ -48,7 +48,8 @@ typedef struct {
     void (*close)(source_t *s);
     void (*destroy)(source_t *s);
     /* The platform shows this source itself (local capture): the channel
-     * records it but does not decode it. */
+     * records it but does not decode it, and gives the platform its tile
+     * (hal_display_set_tile) as for a decoded camera. */
     int  self_displayed;
     /* Optional: the camera's sub-stream for a main-stream URL. Returns 0
      * with `out` set, or -1 (none, or the URL is the sub-stream already). */

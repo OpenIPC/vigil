@@ -17,7 +17,6 @@
 #define HI_VIDEO_PIPE_H
 
 #include "hi_type.h"
-#include "hi_comm_vo.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -29,8 +28,11 @@ extern "C" {
  * channels are positioned at the 4 quadrants of the screen (matches the
  * LVGL tile layout). Returns 0 on overall success, <0 if VPSS or VO
  * setup fails (VI failure is logged but tolerated). */
-int hi_video_pipe_start(int screen_w, int screen_h,
-                        int header_h, int strip_h);
+int hi_video_pipe_start(void);
+
+/* The VPSS group input `in` is scaled in (bound to its VO tile by the
+ * HAL), -1 when the pipeline has none for it. */
+int hi_video_pipe_grp(int in);
 
 /* Tear down in reverse order. */
 void hi_video_pipe_stop(void);
