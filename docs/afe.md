@@ -49,12 +49,13 @@ difference that matters is listed under [Discrepancies](#discrepancies).
 | `afe_nvp1914.c`, `afe_nvp1918.c` | NVP1914; NVP1918 and NVP1918C (variant data) |
 | `afe_nvp6134_seq.c`, `afe_nvp6158_seq.c`, `afe_nvp6114_seq.c`, `afe_nvp19xx_seq.c` | **generated** from the vendor drivers (see [Tables](#tables)) |
 | `afe_nvp_tables.c` | **generated** from the datasheets: the NVP6114 register-map defaults (its D1) |
+| `afe_plan.h`, `afe_plan.c` | a mode's class on the chips: input format, multiplexing, the cameras' vote ([Plans](#plans-a-mode-on-the-chips-afe_planc)) |
 | `tools/afe_demo/afe_demo.c` | command-line tool for a board |
 | `tests/test_afe.c` | host tests on a fake I2C bus |
 
 CMake builds `vigil_afe` (static library) and `afe_demo` on every platform:
-plain C11 plus two Linux ioctls and `nanosleep`. No platform links the
-library yet.
+plain C11 plus two Linux ioctls and `nanosleep`. hi3520dv200's vigild
+links it (`VIGIL_PLATFORM_AFE`, [below](#wiring-it-into-hi3520dv200)).
 
 ## Interface
 
@@ -403,33 +404,61 @@ implemented in this round.
 
 No open TP2823/TP2825/TP2827 driver was found.
 
-## Wiring it into hi3520dv200 (next step)
+## Plans: a mode on the chips (`afe_plan.c`)
 
-`hi_video_pipe.c` currently sets the NVP6134 through the vendor module
-(`/dev/nc_vdec`, `ad_setup()`). It finds the chip through `/dev/gpioi2c`
-(`hi_video_pipe_ad_present()`, which reads bank 0's 0xF4 at the four
-addresses). The AFE replaces both:
+The recorder's Mode asks for a class ("720P", "1080N", "960H"; the
+`name` column above) on all or half of a board's inputs. `afe_plan.h`
+turns that into the chips' terms, SoC-neutral:
 
-1. `afe_i2c_open_gpioi2c(&bus, NULL)`. The board loads `gpioi2c` (OpenIPC's
-   `open_gpio_i2c`) and no longer loads `nvp6134_ex`: two drivers on the
-   chip would fight over the bank register.
-2. `n = afe_probe(&bus, devs, AFE_MAX_CHIPS)`. This replaces
-   `hi_video_pipe_ad_present()`, and also finds the NVP6114, whose ID lives
-   in bank 1 (the current check reads bank 0 only).
-3. `afe_setup(devs, n, fmt, 2, 0, &failed)`. `fmt` comes from the Mode
-   feature (today `AFE_FMT_AHD_720P25`). This gives each chip port 1 =
-   inputs 1,2 and port 2 = inputs 3,4. On an NVP6134 that writes the
-   vendor module's channel set-up and VPORT_1_SEQ 0x10, VPORT_2_SEQ 0x32,
-   CH_OUT_SEL 2/2 and 0x46 (148.5 MHz), what its `SET_OUTPORTMODE` with
-   2MUX_HD and chid 0/1 produces and what VI's `dev_attr_720p_2mux()`
-   expects. This replaces `ad_setup()`. It runs where `ad_setup()` runs
-   now, before `vi_up()`; `afe_init()` takes about 0.2 s (four 35 ms
-   restarts) plus the I2C writes.
-4. VI's per-input picture size (`VI_CHN_ATTR_S`, VPSS/VENC sizes) comes
-   from `afe_fmt_info(fmt)` instead of the fixed 1280×720.
-5. Once a second, `afe_video_loss()` on each chip gives the "no video"
-   state per input for the channel status. When the Mode feature
-   auto-detects formats, `afe_detect()` reads the incoming format.
+- `afe_fmt_for(caps, name, rate30, signal, &half)`: the input format of
+  the class the chip takes, PAL/25 or NTSC/30 (`rate30`), the signal asked
+  for (AHD, TVI, CVI) where the chip has it, AHD otherwise; 720N and 1080N
+  are AHD 720P and 1080P inputs on an X-format port (`half`). 50/60 fps,
+  3M18, 5M12.5 and 8M7.5 belong to no class here.
+- `afe_plan(devs, n, name, inputs, rate30, signal, max_khz, max_ports,
+  &plan)`: the fewest inputs a port that carries them, on at most
+  `max_ports` of the SoC's capture ports at `max_khz` each, from the
+  chips' own byte rates (`afe_port_rate_khz`): on hi3520dv200 (two VI
+  ports, 148.5 MHz on one edge), four 720P, 1080N, 720N or 960H inputs
+  2-mux, two 1080P 1-mux, four 1080P not at all (297 MHz).
+- `afe_plan_vote(seen, n, name, &rate30, &signal)`: the frame-rate family
+  and signal most of the cameras already on the inputs send
+  (`afe_detect` before the set-up), so a 720P30 camera gets 720P30.
+- `afe_plan_apply(devs, n, &plan, &failed)`: the chips, initialised, set
+  to the plan: every input at its format, the plan's ports.
 
-The NVP6114 boards (whose module takes its mode as load parameters today)
-go through the same five steps.
+`tests/test_dvr_plan.c` checks them, with hi3520dv200's side of the plan.
+
+## Wiring it into hi3520dv200
+
+`hi_video_pipe.c` drives the chips through the AFE; the vendor's modules
+(`nvp6134_ex` and its `/dev/nc_vdec`, `nvp6114_ex`) are no longer used,
+and must not be loaded beside vigild: two drivers on the chip would fight
+over the bank register. The board loads `gpioi2c` (OpenIPC's
+`open_gpio_i2c`), releases the chip's reset and clocks it
+([hisilicon.md](platforms/hisilicon.md#hi3520dv200-nvr-and-a-dvr-with-analog-inputs)).
+
+1. `afe_i2c_open_gpioi2c(&bus, NULL)` and `afe_probe()`, once, at the
+   first `hal_caps()`: the chips found (the NVP6114 too, whose ID is in
+   bank 1) decide the Mode's budgets (`hi_dvr_budget`: the classes a plan
+   exists for, the inputs).
+2. `hal_mode_set()` (before `hal_init`) gives the mode in force; the
+   plan at PAL/25 sizes the common pools (`hi_dvr_pools`).
+3. The first `capture:N` camera starts the pipeline: `afe_init()` on
+   every chip (about 0.2 s), `afe_detect()` on every input and
+   `afe_plan_vote()`, `afe_plan()` with VI's limits, `afe_plan_apply()`.
+   On an NVP6134 with 4x AHD 720P25 that writes the vendor module's
+   channel set-up and VPORT_1_SEQ 0x10, VPORT_2_SEQ 0x32, CH_OUT_SEL 2/2
+   and 0x46 (148.5 MHz): what its `SET_OUTPORTMODE` with 2MUX_HD and chid
+   0/1 produced on the board.
+4. VI, VPSS and the encoders take the plan's picture
+   (`afe_fmt_info(plan.pic)`: 1280x720, 960x1080, 960x576...) instead of
+   a fixed 1280x720; VI's work mode and port mode follow the plan's
+   multiplexing and rate.
+5. Once a second `afe_video_loss()` on each chip, and `afe_detect()` on
+   an input with a signal every few seconds: `hal_cap_status()`, the
+   channel's "no signal" or detected format.
+
+None of this has run on the board yet ([Verified](#verified)):
+`scripts/hisilicon/hi3520dv200-board-test.sh` compares the chip's registers under
+the vendor's module and under vigil (`afe_demo dump`) and checks the rest.

@@ -100,8 +100,7 @@ Rules that keep the layers apart:
     |               by the platform itself) --> tile on screen
     |
     +--> rec_store (if recording) --> writer thread --> <dir>/pool/c<n>.mp4
-    |                                                   <dir>/index/...
-    +--> seg_writer (local inputs only) --> <dir>/CAMn_<date>_<time>.h264
+                                                        <dir>/index/...
 ```
 
 Each channel runs on its own thread (`src/core/channel.c`). The thread:
@@ -326,9 +325,13 @@ picture, and anything before the first keyframe is dropped. The pictures
 themselves are untouched; the parameter sets are in each chunk's init
 segment. Every closed chunk plays as it is in VLC or ffmpeg.
 
-`seg_writer.c` remains for a DVR board's own inputs (hi3520dv200's local
-encoder): elementary stream segments of `-S` seconds, `-K` kept per
-camera, the oldest deleted below a free-space reserve.
+A DVR board's own inputs (`capture:N`) go into the same pool: the
+platform's encoder hands their access units over (`hal_capture.h`) as a
+camera's protocol would, and an input's sub-stream, when it is recorded
+(`record_sub`), is the platform's second encoder at a quarter of the
+picture. `seg_writer.c` (elementary-stream segments) is no longer used by
+the channels; `record.segment` and `record.keep` stay in the file only so
+that older ones load.
 
 Before anything is written, `rec_place.c` decides whether the directory
 may be recorded to at all: only on a disk, never on the root filesystem (a
@@ -514,9 +517,18 @@ resized while running, so applying a mode (`src/sys/mgmt_mode.c`) rewrites
 the configuration, sets `fw_setenv osmem <N>M` where the platform splits
 its memory that way (`split`) and the split changes, saves (osmem put back
 if the save fails) and asks for a reboot as the scheduled reboot does
-(`mgmt_power_request`). The generic platform declares no split; with
+(`mgmt_power_request`). The split takes effect only where U-Boot's saved
+`bootargs` pass `mem=${osmem}` on (load_hisilicon takes the kernel's
+`mem=` first): a fixed `mem=` there refuses a new split before anything
+is written, and a `totalmem` missing from the environment (load_hisilicon
+would take 256 MB) is written with it, the RAM the split was worked out
+on. The generic platform declares no split; with
 `VIGIL_GENERIC_ANALOG=N` it pretends to be a hybrid DVR of N inputs, for
-the Mode page and the API on a host.
+the Mode page and the API on a host, and with `VIGIL_GENERIC_CAPTURE` (an
+H.264 file each input plays as its encoder's output),
+`VIGIL_GENERIC_SIGNAL` (a file of a `1` or `0` per input: its signal) and
+`VIGIL_GENERIC_CAPTURE_JPEG` (the inputs' snapshot) its inputs run, for
+`tests/capture_test.py`.
 
 **Channel numbers.** Analog inputs are always CAM1..CAMn (`protocol:
 capture`, `channel` 0..n-1), the IP cameras after them. A new analog count
@@ -637,10 +649,10 @@ answers by their endpoint reference (`disc_set_self`).
 | Header | What the platform does |
 |---|---|
 | `hal.h` | `hal_init(w, h, out)` brings up the media system and the output (a w x h screen sent out at mode `out` where the platform can); `hal_caps()` says what is there (display, decoder and its maximum size, number of channels, capture inputs, and in `mode` the Mode's budgets); `hal_shutdown()`. |
-| `hal_mode.h` | The Mode's budgets ([Mode and capabilities](#mode-and-capabilities)): analog inputs and their formats, IP classes, encoder and decoder pixel rates, channels, media memory and whether its split is U-Boot's `osmem`, the modes run on a board. Declarations only, filled by each platform. |
+| `hal_mode.h` | The Mode's budgets ([Mode and capabilities](#mode-and-capabilities)): analog inputs and their formats, IP classes, encoder and decoder pixel rates, channels, media memory and whether its split is U-Boot's `osmem`, the modes run on a board. Declarations only, filled by each platform. `hal_mode_set`: the mode in force, told to the platform before `hal_init` (a DVR board's capture plan and its media memory's pools follow it). |
 | `hal_decoder.h` | One hardware decoder per channel: open for a codec, size and reference count; send an AU; reset after a reconnect; close. Decoded pictures go to that channel's tile without passing through the core. |
 | `hal_display.h` | Where each channel's tile is on the screen, and the display aspect ratio its picture is fitted inside it at (`aspect_fit`), stretched over it, or covering it with the overflow cut off (`aspect_crop`). The output modes it can switch to, the one in force, and a switch while running (the screen keeps its size, scaled to the mode). |
-| `hal_capture.h` | Local inputs: start input N in tile `ch` (the platform shows it itself) and deliver its *encoded* AUs to a callback for recording. |
+| `hal_capture.h` | Local inputs: start input N in tile `ch` (the platform shows it itself) and deliver its *encoded* AUs to a callback for recording; its quarter-size sub-stream (`hal_cap_sub_start`); its signal as the board's decoder chip reports it (`hal_cap_status`: video loss, the detected format); a JPEG of its picture from the platform's encoder (`hal_cap_jpeg`). |
 | `hal_ui.h` | Create the LVGL display on the graphics layer above the video, and say how the UI makes a tile transparent (a colour key, or alpha). |
 | `hal_audio.h` | The HDMI output's volume and mute, and its sound: open for 16-bit PCM at 48 kHz stereo, write (blocking while the output's buffer is full), close. The board's audio input (`hal_audio_in_open`, `read`, `close`: mono 16-bit at 16 or 8 kHz) for talking to a camera from the recorder. Platforms without either return -1. |
 

@@ -22,7 +22,7 @@ The same actions are in the HTTP API ([api.md](api.md#management)).
 | | Alarm center | works | Every event POSTed as JSON to `http://server:port/path`, and a heartbeat. |
 | | QoS | works | DSCP marking of vigild's own packets (`qos`): off, standard (RFC 4594: video AF41, management CS2, cameras AF41, alarms AF21) or custom values 0..63 per class; applied at once. Other programs (sshd, ntpd) are not marked: the firmware's kernel has no netfilter, so no iptables `DSCP` target. |
 | | P2P | works | Camex networks joined, up to 8 (`p2p`, [p2p.md](p2p.md)): a camex client each, supervised by vigild (started again with growing pauses, only a changed entry restarted), with its state, tunnel address and mesh peers. Needs camex on the image (the firmware's `camex` package, selected by `vigil`); without it the page says so. |
-| Storage | Basic | works | Settings only: when the disk is full: overwrite the oldest recordings, or stop (event `REC disk full`); segment length in minutes (local inputs only); the event images' share (% of the disk). No recording directory: recording goes onto each disk, array or share set to Record in Disk Manager, into its own directory there (`rec`, [below](#recording-where)). |
+| Storage | Basic | works | Settings only: when the disk is full: overwrite the oldest recordings, or stop (event `REC disk full`); the event images' share (% of the disk). No recording directory: recording goes onto each disk, array or share set to Record in Disk Manager, into its own directory there (`rec`, [below](#recording-where)). |
 | | Schedule | works | A week per camera in half hours: continuous, motion only, off. Motion only records while the camera reports a detection, or an alarm whose rule records ([api.md](api.md#alarms)), from `record.pre_s` before to `record.post_s` after ([recording.md](recording.md#pre-and-post)). Per camera, too: Record sub-stream too (`cameras[].record_sub`), also for a channel whose camera is not added yet. |
 | | Disk Manager | works | One list: a row per disk (its one partition on it; partitions of their own where a disk has several), the arrays, the shares, a disk recorded onto that is not connected; each with capacity, use, mode (Record / Read only / Not used: `record_targets`, [recording.md](recording.md#several-targets)), group, state, SMART verdict (a link to the disk's SMART in Disk Maintenance), and under a row holding recordings its oldest and newest video; format (ext4 by default where `mkfs.ext4` exists, else exFAT; FAT32), mount, unmount. |
 | | RAID | works (emulation; no board yet) | Arrays of whole disks through Linux md and mdadm: RAID 1, 0, 10, 5 where the kernel has them; made, formatted and mounted in one go, their state (clean, resyncing, degraded, rebuilding with its progress, failed) and members, a failed disk replaced and rebuilt onto, deleted; the `raid_degraded` alarm. An array is one disk to everything else ([below](#raid)). |
@@ -520,8 +520,7 @@ each LBA range once.
 ## Recording policies
 
 The cameras are recorded into a pool of chunk files used as a ring
-([recording.md](recording.md)); a DVR board's own inputs still as segment
-files.
+([recording.md](recording.md)), a DVR board's own inputs too.
 
 - `record.on_full`: `overwrite` (the default): when no chunk is free, the
   one holding the oldest video is reused, whichever camera it held.
@@ -539,8 +538,7 @@ files.
   over its size (one lowered meanwhile) frees its channels' oldest chunks
   down to it, and their chunks whose video ended more than its days ago
   are freed. Channels outside the quota and the other kind of stream are
-  never touched. A local input (`capture:N`) writes files of its own: it
-  keeps an equal part of its quota's size. An older file's per-camera
+  never touched. An older file's per-camera
   entries are read as one quota per channel, named `CAMn`, with the same
   limits.
 - `cameras[].record_sub`: the camera's sub-stream recorded too, into
@@ -567,9 +565,10 @@ files.
 - `record.chunk_mb`, `pool_mb`, `fragment_s`, `flush_s`, `index_save_s`,
   `pre_s`, `post_s`: the pool's ([api.md](api.md#the-configuration-file)). A pool keeps the
   chunk size it was made with.
-- `record.segment` (local inputs only) stays in seconds in the file and the
-  API, so existing files, `-S` and clients keep working; the UI shows
-  minutes.
+- `record.segment` and `record.keep` are no longer used (the local
+  inputs go into the pool too); they stay in the file and the API, so
+  existing files, `-S`, `-K` and clients keep working, and the UI no
+  longer shows them.
 
 ## Snapshots
 

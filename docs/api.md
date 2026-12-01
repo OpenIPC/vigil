@@ -126,8 +126,8 @@ defaults, commented.
 | `cameras[].time_sync` | `off`, `on` | `off` | Set the camera's clock to the recorder's local time when it connects and twice a day, where its protocol can: a dahua camera (`global.setCurrentTime`). Changes without reconnecting the streams. |
 | `cameras[].record_sub` | `off`, `on` | `off` | Record its sub-stream too, beside the main stream and by the same schedule ([recording.md](recording.md#sub-streams)): for playback over slow links, four cameras at once, an H.264 copy of an H.265 camera, a low-resolution copy kept longer. Changes without reconnecting the streams. The Schedule page sets it per channel; an empty slot (`protocol: ""`) keeps it, and `POST /api/v1/channels/N/assign` keeps it for the camera put there. |
 | `record.path` | absolute path, no `.` or `..` | `""` | For older files and tests; not on the screen or the web page. Where recording goes is automatic: a directory (`rec`) on each disk, array or share in `record_targets` (set to Record in Disk Manager). With `record_targets` empty, this is the one pool's directory ([recording.md](recording.md)). Empty: none. Used only on a disk: see [Where recordings may go](#where-recordings-may-go). |
-| `record.segment` | integer 10..3600 | 60 | Local inputs only (a DVR board's own encoder, recorded as files of their own): segment length in seconds. |
-| `record.keep` | integer 0..64 | 3 | Local inputs only: segments kept per camera; 0 keeps all (the free-space reserve still applies). 64 is what the segment writer can track. |
+| `record.segment` | integer 10..3600 | 60 | Not used: every camera, a DVR board's own inputs too, is recorded into the pool. Kept so that older files load. |
+| `record.keep` | integer 0..64 | 3 | Not used, as `record.segment`. |
 | `record.allow_rootfs` | boolean | `false` | Test-only: count the root filesystem as a disk, for the host tests that record into the build tree. Not on the screen or the web page; the recorder records only onto disks (SATA, USB) and network shares, never onto a board's flash. |
 | `record.on_full` | `overwrite` or `stop` | `overwrite` | A full disk: the oldest recordings make room, or recording stops (`REC disk full`) until there is room. |
 | `record.chunk_mb` | integer 4..1024 | 256 | The pool's chunk size in MiB, set when the pool is made (an existing pool keeps its own). |
@@ -279,8 +279,7 @@ why (`rec_state`), and the store looks again every 10 s, so recording
 starts by itself once the disk is mounted. While recording, the directory is
 looked at again every 5 s, so a disk that goes away stops recording before
 a chunk could be written on the mount point left behind; the store then
-waits for it the same way. (A local input recorded as segment files looks
-before every new segment, and after a failed write.) The
+waits for it the same way. The
 configuration is not changed: `record.path` stays what was set.
 
 **Several targets** (`record_targets`, `record_groups`;
@@ -1130,11 +1129,17 @@ Still pictures of the cameras, in JPEG. A picture comes from:
   emulation of the SSR621Q's Cortex-A7: 50-80 ms for 480x360, 240-390 ms
   for 960x720).
 - `auto`: the camera, else the recorder.
+- **a local input** (`capture`, a DVR board's analog camera): there is no
+  camera to ask, so `camera` and `auto` take the input's whole picture as
+  the platform's own JPEG encoder makes it (hi3520dv200: a VENC JPEG
+  channel bound to the input's VI channel for one picture), at the
+  captured size; `nvr`, or `auto` when that fails, the tile's picture as
+  for a decoded camera.
 
 ### `GET /api/v1/channels/<n>/snapshot.jpg`
 
 `?source=auto|camera|nvr` (default `auto`). `200` with `image/jpeg` and
-`X-Vigil-Source: camera/netip`, `camera/onvif`, `camera/url` (`snapshot_path`) or `nvr`;
+`X-Vigil-Source: camera/netip`, `camera/onvif`, `camera/url` (`snapshot_path`), `input` (a local input) or `nvr`;
 `404` no camera on channel n (or a disabled one); `503` no picture to be
 had (`{"error": "the camera: ...; no picture: the channel is not being
 decoded ..."}`, both reasons); `502` the camera failed with `source=camera`;
@@ -1324,6 +1329,13 @@ image, encoding and OSD settings), `ptz`, `talk` and `camera_events`. An IP
 camera has them all (whether the camera itself does is asked of it, as
 before); an analog input none yet. A channel without a camera has its
 mode's kind: the first `analog` channels are analog.
+
+An analog input's status follows its signal as the board's decoder chip
+reports it, read about once a second (`hal_cap_status`): without a camera
+on the input, `status` is `no_video` and `state` "no signal", though the
+platform's encoder still sends (and records) its blank picture; with
+one, `main.state` is the format detected on it (`"AHD 720P25"`), and the
+events say `no signal` and `signal` as it goes and comes.
 
 `uptime` is seconds since the API started, `time` the board's clock (Unix
 time). One channel per camera slot, in tile order (an empty slot, a camera

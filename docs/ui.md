@@ -455,20 +455,19 @@ with a submenu).
 ![Split opened by the pointer resting on it](../tests/ui/split_hover.png)
 
 **Split** offers 1, 4, 8, 9, 16, 32 and 64 windows, those up to the
-number of channels the platform can show (`hal_caps()->max_channels`;
-today every platform reports 4, so 1 and 4); the current one is checked.
+number of channels the platform can show (`hal_caps()->max_channels`:
+4 on most platforms, so 1 and 4; 8 on a hi3520dv200 DVR, whose analog inputs
+and IP cameras run together, so 1, 4 and 8); the current one is checked.
 The geometry is `ui_layout_cells`: N x N grids for 1, 4, 9, 16 and 64;
 **8** is the classic one large window (3 x 3 cells of a 4 x 4 grid) with
 three small ones down the right and four along the bottom; **32** is an
 8 x 4 grid of equal windows, which on a 16:9 screen is the usual way to
 show 32. Window edges are on 16-pixel columns and even rows. Paging walks
 through the channels a page at a time (1 window with four cameras: four
-pages). On a platform whose tiles are fixed (`fixed_tiles`, the
-hi3520dv200 capture pipeline), only the 2x2 view is offered, and the
-capture tiles keep the size and place the encoder needs (640x288, between
-where the old header and event strip were), so they sit inside the
-full-screen holes with a black band above and below; not run on that
-board.
+pages). Every platform places its tiles where the layout puts them, an
+analog input's (hi3520dv200: its VPSS group, scaled to the tile) as a
+decoded camera's; the encoder takes the input's whole picture, whatever
+the tile.
 
 ![8 windows](../tests/ui/split8.png)
 
@@ -907,8 +906,11 @@ system vigild does not manage, Apply saves it and says to restart vigild.
 ![Operation, Mode: 4x720P + 2xIP 1080P chosen: the cameras that move, one that has no room](../tests/ui/operation_mode_renumber.png)
 
 The Channels page lists an analog input as "Local input k" with the
-signal's size as the platform reports it ("Local input 2, 1280x720", "no
-signal"); its address cannot be edited or deleted there: the Mode owns it.
+picture's size while it is live ("Local input 2, 1280x720"), or "no
+signal" while the board's decoder chip reports video loss on the input
+(`hal_cap_status`, read about once a second; the channel's status is then
+no video, and its live tile says so); its address cannot be edited or
+deleted there: the Mode owns it.
 
 *Maintenance* (`ui_system.c`): the scheduled reboot and the hardware
 watchdog ([management.md](management.md#maintenance-scheduled-reboot-and-watchdog)):

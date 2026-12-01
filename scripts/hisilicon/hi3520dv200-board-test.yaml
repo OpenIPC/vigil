@@ -1,0 +1,41 @@
+# vigil on a Hi3520DV200 DVR, for scripts/hisilicon/hi3520dv200-board-test.sh:
+# four analog inputs at 720P (the mode that ran, OpenIPC/vigil#29); the
+# script's `modes` step writes the other modes from it, and with a
+# camera's address (CAM_HOST...) one IP camera beside two inputs
+# (2x720P + 1xIP 1080P).
+# The API listens on the board itself only, without a password: the
+# script asks it from the board. Not a configuration to keep on a board.
+mode:
+  analog: 4
+  analog_format: "720p"
+  ip: 0
+  ip_format: ""
+cameras:
+  - protocol: capture
+    channel: 0
+    name: Input 1
+    # its quarter-size sub-stream recorded too (VI's minor output)
+    record_sub: "on"
+  - protocol: capture
+    channel: 1
+    name: Input 2
+  - protocol: capture
+    channel: 2
+    name: Input 3
+  - protocol: capture
+    channel: 3
+    name: Input 4
+api:
+  listen: "127.0.0.1:8090"
+  auth: false
+web:
+  enabled: true
+rtsp_server:
+  enabled: true
+  auth: false
+onvif_server:
+  enabled: false
+netip_server:
+  enabled: false
+watchdog:
+  enabled: false
