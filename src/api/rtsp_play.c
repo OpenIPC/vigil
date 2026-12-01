@@ -30,6 +30,7 @@
 #include <string.h>
 #include <time.h>
 
+#include "audio_fmt.h"
 #include "log.h"
 #include "rec_read.h"
 #include "rec_replay.h"
@@ -50,6 +51,7 @@ static atomic_int g_players;
 typedef struct {
     rr_unit_t u;                            /* data malloc'ed */
     int       e, t;                         /* the E and T bits to send */
+    int       other;                        /* recorded in another codec (video) or sound (audio) than the SDP's */
 } unit_t;
 
 struct rs_play {
@@ -77,6 +79,7 @@ struct rs_play {
     int             have_hold, have_ahold, have_next;
     int             gop_after_gap;          /* back: the GOP being sent follows a gap */
     int             ended;                  /* T sent */
+    int             fmt_end;                /* the recording changes codec here: nothing more on this SDP */
     int             disc;                   /* the next unit sent gets D */
     uint64_t        m_ref;                  /* Rate-Control no: the recording's time at the RTP base */
     uint32_t        vbase, abase;
@@ -202,6 +205,11 @@ static int fetch(rs_play_t *p, unit_t *out)
     if (p->cur.to_us && (p->dir > 0 ? u.t_us >= p->cur.to_us : u.t_us < p->cur.to_us)) return -1;
     memset(out, 0, sizeof *out);
     out->u = u;
+    /* What the client was told (st, fixed at SETUP) against what this unit
+     * was recorded in: a camera set to another codec or sound between
+     * recordings. */
+    const rr_format_t *f = rr_format(p->rr);
+    if (f && p->st) out->other = u.audio ? !audio_info_same(&f->ai, &p->st->ai) : f->codec != p->st->codec;
     out->u.data = malloc(u.len ? u.len : 1);
     if (!out->u.data) return 0;
     memcpy(out->u.data, u.data, u.len);
@@ -293,7 +301,7 @@ static int send_unit(rs_play_t *p, unit_t *x)
     rr_unit_t *u = &x->u;
     rs_stream_t *st = p->st;
     int audio = u->audio;
-    if (audio && (!p->cur.audio || st->ai.codec == VG_AUDIO_NONE)) return 0;
+    if (audio && (x->other || !p->cur.audio || st->ai.codec == VG_AUDIO_NONE)) return 0;
     if (!audio && !p->cur.video) return 0;
     int64_t rtp_us;
     if (p->cur.ratectl) {
@@ -403,7 +411,7 @@ static void start_play(rs_play_t *p)
     p->rr = NULL;
     p->cur = r;
     p->dir = r.scale_q < 0 ? -1 : 1;
-    p->ended = 0;
+    p->ended = p->fmt_end = 0;
     p->disc = 1;
     p->gop_after_gap = 0;
     p->have_seg = p->rev_gap = 0;
@@ -457,9 +465,47 @@ static void start_play(rs_play_t *p)
      * unit's time is the reference; yes: the clock starts at it) */
     p->ack.ts = vb;
     p->ack.ats = ab;
-    p->ack.nothing = got != 1;
+    p->ack.nothing = got != 1 || (first.other && !first.u.audio);
     p->ack_gen = gen;
     rs_wake();
+}
+
+/* The last of each track sent with E and T (p->mu held): 0, or -1
+ * interrupted. */
+static int send_last(rs_play_t *p)
+{
+    if (p->have_hold) {
+        p->hold.e = p->hold.t = 1;
+        if (send_unit(p, &p->hold) < 0) {
+            p->hold.e = p->hold.t = 0;
+            return -1;
+        }
+        unit_free(&p->hold);
+        p->have_hold = 0;
+    }
+    if (p->have_ahold) {
+        p->ahold.e = p->ahold.t = 1;
+        if (send_unit(p, &p->ahold) < 0) {
+            p->ahold.e = p->ahold.t = 0;
+            return -1;
+        }
+        unit_free(&p->ahold);
+        p->have_ahold = 0;
+    }
+    p->ended = 1;
+    return 0;
+}
+
+/* Nothing at all that way: said to a plain client too (p->mu held). */
+static void say_end(rs_play_t *p)
+{
+    p->ended = 1;
+    if (!p->cur.onvif) {
+        pthread_mutex_lock(&p->st->lock);
+        p->st->bye = 1;
+        pthread_mutex_unlock(&p->st->lock);
+        rs_wake();
+    }
 }
 
 /* One step of playing (p->mu held): a unit sent, or a wait. */
@@ -482,41 +528,13 @@ static void play_step(rs_play_t *p)
              * is not being recorded; else more is coming. */
             int end = rc < 0 || p->dir < 0 || !recording_now(p);
             if (end && (p->have_hold || p->have_ahold)) {
-                /* the last of each track: E and T */
-                if (p->have_hold) {
-                    p->hold.e = p->hold.t = 1;
-                    if (send_unit(p, &p->hold) < 0) {
-                        p->hold.e = p->hold.t = 0;
-                        return;
-                    }
-                    unit_free(&p->hold);
-                    p->have_hold = 0;
-                }
-                if (p->have_ahold) {
-                    p->ahold.e = p->ahold.t = 1;
-                    if (send_unit(p, &p->ahold) < 0) {
-                        p->ahold.e = p->ahold.t = 0;
-                        return;
-                    }
-                    unit_free(&p->ahold);
-                    p->have_ahold = 0;
-                }
-                p->ended = 1;
+                if (send_last(p) < 0) return;
                 vg_log("rtsp: CAM%d %s playback: %s", p->ch + 1, p->sub ? "sub" : "main",
                        rc < 0 ? "the end of the range asked for" : p->dir < 0 ? "back at the start of the recordings"
                                                                           : "the end of the recording");
                 return;
             }
-            if (end && !p->ended) {
-                /* nothing at all that way: said to a plain client too */
-                p->ended = 1;
-                if (!p->cur.onvif) {
-                    pthread_mutex_lock(&p->st->lock);
-                    p->st->bye = 1;
-                    pthread_mutex_unlock(&p->st->lock);
-                    rs_wake();
-                }
-            }
+            if (end && !p->ended) say_end(p);
             /* Forward more may be recorded (6.9: delivery goes on with
              * it); past the range's end or back past the start, not. */
             if (end && (rc < 0 || p->dir < 0)) wait_until(p, 0);
@@ -527,6 +545,20 @@ static void play_step(rs_play_t *p)
     /* Each track holds its last unit back until the next of the same
      * track is read: the E (before a gap) and T (the end) go on it. */
     unit_t *n = &p->next;
+    if (n->other && !n->u.audio) {
+        /* Recorded in another codec from here: packetized as the SDP's it
+         * would be garbage. This stream ends here, as live ends when the
+         * camera changes codec; the client describes it again. */
+        if (p->have_hold || p->have_ahold) {
+            if (send_last(p) < 0) return;
+        } else if (!p->ended) {
+            say_end(p);
+        }
+        p->fmt_end = 1;
+        vg_log("rtsp: CAM%d %s playback: the recording changes codec here, the stream ends", p->ch + 1,
+               p->sub ? "sub" : "main");
+        return;
+    }
     if (n->u.audio) {
         if (p->have_ahold) {
             if (send_unit(p, &p->ahold) < 0) return;
@@ -575,7 +607,7 @@ static void *player(void *arg)
             start_play(p);
             continue;
         }
-        if (!p->rr || p->paused || !p->st) {
+        if (!p->rr || p->paused || !p->st || p->fmt_end) {
             wait_until(p, 0);
             continue;
         }

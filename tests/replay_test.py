@@ -6,14 +6,16 @@
     replay_test.py VIGILD DATA_DIR
 
 A vigild records two NETIP camera emulators (CAM1 H.264 with G.711 sound,
-gone for a while: a gap; CAM2 H.265) into a small pool, with its RTSP
-server and Digest logins on. Then, as clients see it:
+gone for a while: a gap; CAM2 H.265, gone at the same time and back as
+H.264) into a small pool, with its RTSP server and Digest logins on.
+Then, as clients see it:
 
   - who may play: the playback permission (a user with live only gets
     403, one with playback only plays recordings and not live);
   - ffprobe and ffmpeg on rtsp://.../ch1/main?start=...&end=...: the
     video and the sound, the right length, ended by the server (RTCP
-    BYE); H.265; the Hikvision and Dahua playback paths;
+    BYE); H.265, and played across its change to H.264 ending at the
+    change; the Hikvision and Dahua playback paths;
   - an RTSP client of its own, reading ONVIF's replay header extension
     in each packet: the first picture is the keyframe at or before the
     start, a seek with a new PLAY (Immediate) lands where asked with D
@@ -315,7 +317,7 @@ def run(vigild, data, tmp, procs):
     env = dict(os.environ, TZ="UTC", VIGIL_ONVIF_WSD_PORT=str(free_port(socket.SOCK_DGRAM)))
     log = open(os.path.join(tmp, "vigild.log"), "w")
     cam1 = camera(c1, "testsrc_640x360.h264", "--audio", "pcma")
-    camera(c2, "majestic_1080p.h265")
+    cam2 = camera(c2, "majestic_1080p.h265")
     procs.append(subprocess.Popen([vigild, "-f", cfg], stdout=log, stderr=subprocess.STDOUT, env=env))
     api = Api(api_port)
     # The users through the API: their passwords sealed, so that RTSP and
@@ -342,8 +344,13 @@ def run(vigild, data, tmp, procs):
     time.sleep(2)
     cam1.kill()
     cam1.wait()
+    # CAM2 set from H.265 to H.264 while it is away: its recordings change
+    # codec at its gap.
+    cam2.kill()
+    cam2.wait()
     time.sleep(10)
     cam1 = camera(c1, "testsrc_640x360.h264", "--audio", "pcma")
+    cam2 = camera(c2, "testsrc_640x360.h264")
     check(wait_for(recording(2), 25), "CAM1 back and recording")
     time.sleep(16)
 
@@ -424,6 +431,23 @@ def rtsp_tests(base, auth, port, tmp, a0, a1, b0, b1, sp2):
         got = ffprobe(auth + "/ch2/main?start=%s" % clock(s2))
         streams = [(x.get("codec_name"), x.get("width")) for x in got.get("streams", [])]
         check(streams == [("hevc", 1920)], "ffprobe CAM2 (H.265) recorded: %s" % (streams or got))
+    if len(sp2) == 2:
+        # Played across the codec change: what the SDP said (H.265) up to
+        # it, T on its last picture and a BYE; nothing of the H.264 after.
+        c = Rtsp(port, "anna", "secret")
+        u2 = base + "/ch2/main?start=%s" % clock(sp2[0][1] - 3)
+        code, sdp = c.setup(u2)
+        c.request("PLAY", u2, "Rate-Control: no\r\n")
+        pk, rtcp = c.frames(4.0)
+        fr = firsts(pk)
+        after = [p for p in fr if p.ext["t"] > sp2[0][1] + 1]
+        check(code == 200 and "H265/90000" in sdp and fr and not after and fr[-1].ext["T"] and
+              any(len(r[2]) > 48 and r[2][49] == 203 for r in rtcp),
+              "CAM2 played across its change to H.264: %d H.265 pictures, T on the last, a BYE; %d after the change"
+              % (len(fr), len(after)))
+        c.close()
+    else:
+        check(False, "CAM2 recorded twice, H.265 then H.264: %s" % sp2)
     hik = "/Streaming/tracks/101?starttime=%s&endtime=%s" % (time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(s)),
                                                              time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(s + 2)))
     dahua = "/cam/playback?channel=1&subtype=0&starttime=%s" % time.strftime("%Y_%m_%d_%H_%M_%S", time.localtime(s))

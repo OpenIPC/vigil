@@ -133,6 +133,11 @@ Specification's section 6 (*Playback*):
   every packet, so ffmpeg finishes; an ONVIF client is told by the T bit
   below and the session stays (a later recording is sent as it comes,
   6.9).
+- **A codec change**: the SDP describes the recording where the stream
+  starts. Where the camera was recorded in another codec later (set from
+  H.265 to H.264, say), the stream ends as at the end of a range, T and
+  `BYE`; a new `DESCRIBE` from there plays the rest. Recorded sound
+  unlike the SDP's (another codec or rate) is not sent.
 
 **The replay header extension** (ONVIF Streaming 6.3, id `0xABAC`): the
 first packet of every picture and every packet of the sound carries the
