@@ -23,6 +23,7 @@ Then, as clients see it:
     keyframes only, Rate-Control no as fast as the socket takes it, the
     gap marked E, reverse (Scale -1) GOP by GOP with D, the end of a
     closed range marked T, PAUSE and a PLAY without a range going on;
+    max_clients counting a playback client from its DESCRIBE;
   - ONVIF: the services advertised, GetRecordingSummary, GetRecordings,
     FindRecordings / GetRecordingSearchResults, GetRecordingInformation,
     GetMediaAttributes, FindEvents / GetEventSearchResults (the recorded
@@ -581,6 +582,22 @@ def rtsp_tests(base, auth, port, tmp, a0, a1, b0, b1, sp2):
           "last sound frame")
     check(any(len(r[2]) > 48 and r[2][49] == 203 for r in rtcp), "a plain client: an RTCP BYE after the last packet")
     c.close()
+
+    # max_clients (6) counts a playback client from its DESCRIBE, which
+    # starts the reader's thread: a seventh that only describes is refused.
+    time.sleep(1.0)                         # the players above ended
+    url7 = base + "/ch1/main?start=%s" % clock(s)
+    held = []
+    for _ in range(7):
+        c = Rtsp(port, "anna", "secret")
+        code, _, _ = c.request("DESCRIBE", url7, "Accept: application/sdp\r\n")
+        held.append((c, code))
+    codes = [code for _, code in held]
+    check(codes[:6] == [200] * 6 and codes[6] == 453,
+          "six clients that only describe a recording, the seventh refused (453): %s" % codes)
+    for c, _ in held:
+        c.close()
+    time.sleep(1.0)
 
 
 # ---- ONVIF -----------------------------------------------------------------------------------

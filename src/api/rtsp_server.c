@@ -544,6 +544,14 @@ static int sessions(void)
     return n;
 }
 
+/* Live sessions: those being sent a camera's stream, not a recording. */
+static int live_sessions(void)
+{
+    int n = 0;
+    for (int i = 0; i < CONN_MAX; ++i) n += g_conns[i] && g_conns[i]->st && !g_conns[i]->play;
+    return n;
+}
+
 static const char *stream_name(int sub) { return sub ? "sub" : "main"; }
 
 /* The player and its URL gone (its thread ends on its own). */
@@ -1614,7 +1622,17 @@ static int player_for(rs_conn_t *c, const char *cseq, int ch, int sub, uint64_t 
         reply(c, 459, "Aggregate Operation Not Allowed", cseq, NULL, NULL, 0);
         return -1;
     }
-    if (c->play) play_drop(c);
+    int had = c->play != NULL;
+    if (had) play_drop(c);
+    /* A player reads the disk on a thread of its own from the DESCRIBE
+     * on: it counts as a client from then, not from its SETUP, or clients
+     * that only describe would have up to CONN_MAX of them. The one just
+     * dropped (still ending) is not held against its own connection. */
+    if (live_sessions() + rsp_count() - had >= g_max) {
+        vg_log("rtsp: %s: %d clients already (rtsp_server.max_clients)", c->addr, g_max);
+        reply(c, 453, "Not Enough Bandwidth", cseq, NULL, NULL, 0);
+        return -1;
+    }
     c->play = rsp_new(ch, sub, start, end);
     if (!c->play) {
         reply(c, 503, "Service Unavailable", cseq, NULL, NULL, 0);

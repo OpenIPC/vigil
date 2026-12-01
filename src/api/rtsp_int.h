@@ -115,6 +115,9 @@ void         rsp_pause(rs_play_t *p);
 void         rsp_free(rs_play_t *p);
 /* Players still ending, waited for up to `ms` (the server stopping). */
 void         rsp_wait_all(int ms);
+/* Players whose thread runs: made and not yet ended (rsp_free'd ones
+ * still finishing a read included). */
+int          rsp_count(void);
 /* Units sent, for the log. */
 uint64_t     rsp_units(rs_play_t *p);
 

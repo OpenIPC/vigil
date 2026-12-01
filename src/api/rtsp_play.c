@@ -772,6 +772,8 @@ void rsp_wait_all(int ms)
     }
 }
 
+int rsp_count(void) { return atomic_load(&g_players); }
+
 uint64_t rsp_units(rs_play_t *p)
 {
     pthread_mutex_lock(&p->mu);

@@ -163,11 +163,12 @@ SDP then gives the range as `a=range:clock=…` and each track its
 `a=x-onvif-track:VIDEO001` / `AUDIO001`, the track tokens of
 [ONVIF's recordings](onvif.md#recordings-profile-g).
 
-Each playback session counts as one of `rtsp_server.max_clients`, over TCP
-or UDP alike, and needs the **`playback`** permission (below). Its
-reading is a thread of its own, at the pace the client takes the
-packets: a ring of 1 MiB (main stream; 512 KiB sub-stream, larger for a
-picture that does not fit) that the reader waits on when it is full,
+Each playback session counts as one of `rtsp_server.max_clients` from
+its `DESCRIBE` (which starts its reader), over TCP or UDP alike, and
+needs the **`playback`** permission (below). Its reading is a thread of
+its own, at the pace the client takes the packets: a ring of 1 MiB
+(main stream; 512 KiB sub-stream, larger for a picture that does not
+fit) that the reader waits on when it is full,
 rather than overwriting packets the client has not had, so a slow client
 only slows its own reading. The server thread never reads the disk.
 
