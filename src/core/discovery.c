@@ -326,7 +326,7 @@ typedef struct {
     disc_ip_item_t   items[DISC_JOB_MAX];
     int              n;
     char             start[16], mask[16], gw[16];
-    char             user[64], pass[64], name[32];
+    char             user[CAM_USER_MAX], pass[CAM_PASS_MAX], name[32];
     char             key[24];
     int              channel, dry_run, replace;
     unsigned         proto;
