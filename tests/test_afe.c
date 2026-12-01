@@ -124,14 +124,6 @@ static int last(uint8_t addr, uint8_t bank, uint8_t reg)
     return -1;
 }
 
-static int writes_to_bank(uint8_t addr, uint8_t bank)
-{
-    int n = 0;
-    for (int i = 0; i < fb.nlog; ++i)
-        n += fb.log[i].addr == addr && fb.log[i].bank == bank && fb.log[i].reg != 0xFF;
-    return n;
-}
-
 static uint8_t reg_now(uint8_t addr, uint8_t bank, uint8_t reg)
 {
     return fb.chip[addr - 0x30].regs[bank][reg];

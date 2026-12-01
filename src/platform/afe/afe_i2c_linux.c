@@ -73,8 +73,8 @@ static void bus_close(void *ctx)
     free(b);
 }
 
-static const afe_i2c_ops_t gpio_ops = { gpio_read, gpio_write, bus_close };
-static const afe_i2c_ops_t dev_ops = { dev_read, dev_write, bus_close };
+static const afe_i2c_ops_t gpio_ops = { gpio_read, gpio_write, bus_close, NULL };
+static const afe_i2c_ops_t dev_ops = { dev_read, dev_write, bus_close, NULL };
 
 static int bus_open(afe_bus_t *bus, const char *path, const afe_i2c_ops_t *ops)
 {
