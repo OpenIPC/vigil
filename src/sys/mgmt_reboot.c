@@ -130,11 +130,13 @@ void mgmt_reboot_tick(const vigil_config_t *c)
     g_plan = p;
     char busy[128] = "";
     /* Asked only when it matters (an instant is due or held): it reads
-     * the jobs and the upgrade's state. */
+     * the jobs and the upgrade's state. A hold that runs out now is asked
+     * too: the verdict after it is "go" when the work is done, "give up"
+     * when it is not. */
     time_t due = 0;
     ar_state_t peek = g_st;
     ar_verdict_t v = ar_check(&p, &peek, now, booted, "?", &due);
-    if (v == AR_HOLD || (v == AR_WAIT && peek.held)) {
+    if (v == AR_HOLD || v == AR_GIVE_UP || (v == AR_WAIT && peek.held)) {
         pthread_mutex_unlock(&g_lock);
         mgmt_reboot_busy(busy, sizeof busy);
         pthread_mutex_lock(&g_lock);

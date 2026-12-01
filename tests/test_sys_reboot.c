@@ -125,6 +125,25 @@ void test_sys_reboot(void)
     CHECK(!st.held && strstr(st.last, "rebooted"), "status: %s", st.last);
     mgmt_fw_dismiss();
 
+    /* Another week, the upgrade still under way when the hold runs out:
+     * skipped, not rebooted in the middle of it. */
+    CHECK(mgmt_fw_upload_begin(1000, "fw.tgz", 0, 0, up, sizeof up, err, sizeof err) == MGMT_OK, "upload: %s", err);
+    T += 7 * 86400;
+    int ops3 = count_op("scheduled_reboot");
+    g_now = T + 1;
+    usleep(1500 * 1000);
+    CHECK(count_op("scheduled_reboot") == ops3 + 1, "held again");
+    g_now = T + AR_HOLD_MAX + 1;
+    CHECK(wait_op("scheduled_reboot", "skipped: a firmware upgrade", 4, d, sizeof d), "skipped at the hold's end: %s",
+          d);
+    usleep(1500 * 1000);
+    CHECK(count_op("scheduled_reboot") == ops3 + 2, "and not rebooted (%d entries, want %d)",
+          count_op("scheduled_reboot"), ops3 + 2);
+    mgmt_reboot_status(&st);
+    CHECK(!st.held && strstr(st.last, "skipped"), "status: %s", st.last);
+    mgmt_fw_upload_end(0, "the client went away");
+    mgmt_fw_dismiss();
+
     /* Off: nothing next. */
     const char *off = "{\"schedule\":\"off\",\"day\":\"sun\",\"time\":\"03:00\"}";
     schema_errors_t e = { 0 };
