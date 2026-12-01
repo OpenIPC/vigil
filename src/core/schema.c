@@ -511,6 +511,7 @@ static cJSON *field_describe(const schema_section_t *sec, const schema_field_t *
     cJSON_AddStringToObject(o, "help", f->help ? f->help : "");
     cJSON_AddBoolToObject(o, "live", f->live);
     cJSON_AddBoolToObject(o, "required", f->required);
+    if (f->internal) cJSON_AddBoolToObject(o, "internal", 1);
     switch (f->type) {
     case SCHEMA_STRING:
         cJSON_AddStringToObject(o, "default", f->def_str ? f->def_str : "");

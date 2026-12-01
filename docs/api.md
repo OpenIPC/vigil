@@ -1207,7 +1207,7 @@ Errors are `{"error": "…"}`; validation errors add a list:
 | `GET /api/v1/status` | Platform, uptime, configuration generation, one entry per camera. |
 | `GET /api/v1/config` | The configuration in force, passwords redacted. |
 | `PUT /api/v1/config` | Replace the whole configuration. Sections and keys it omits get their defaults. |
-| `GET /api/v1/config/<section>` | One section (`cameras`, `record`, `snapshot`, `schedule`, `quota`, `nas`, `ddns`, `upnp`, `smtp`, `alarm`, `alarm_rules`, `alarm_actions`, `time`, `ui`, `display`, `live`, `api`, `discovery`, `qos`, `rtsp_server`, `onvif_server`, `netip_server`). |
+| `GET /api/v1/config/<section>` | One section (`mode`, `cameras`, `record`, `snapshot`, `schedule`, `quota`, `nas`, `ddns`, `upnp`, `smtp`, `alarm`, `alarm_rules`, `alarm_actions`, `time`, `ui`, `display`, `live`, `api`, `discovery`, `qos`, `rtsp_server`, `onvif_server`, `netip_server`). |
 | `PUT /api/v1/config/<section>` | Replace one section; the others stay. |
 | `GET /api/v1/schema` | Every setting: type, default, limits, label, help. |
 | `GET /api/v1/ws` | WebSocket: pushed status, events, alarms and configuration changes. |
@@ -1242,6 +1242,8 @@ Errors are `{"error": "…"}`; validation errors add a list:
 | `GET /api/v1/record/…` | The recordings: status, days, spans, events, MSE pieces, export ([Recordings](#recordings)). |
 | `… /api/v1/backup/…` | Video backups to the recorder's disks and shares: destinations, search, jobs ([Video backup](#video-backup)). |
 | `GET /api/v1/logs/...` | The alarm, operation and system logs ([Logs](#logs)). |
+| `GET /api/v1/system/mode` | The recorder's Mode: the one in force and every one the platform can run ([Mode](#mode)). |
+| `PUT /api/v1/system/mode` | Apply a mode (the cameras move, the memory split, a reboot), or with `dry_run` say what it would do. |
 
 A `PUT` is validated as a whole (every error is reported, at most 16 listed,
 `more_errors` counts the rest); unknown keys are errors here, to catch
@@ -1313,6 +1315,15 @@ For example:
   ]
 }
 ```
+
+`mode` is the [Mode](#mode) in force (`{"id": "4x720p+2xip1080p",
+"analog": 4, "ip": 2}`), and each channel says its `kind`, `analog` (a
+local input, `capture`) or `ip`, and its `caps`, what it can do:
+`analytics` (the camera's AI: people, vehicles, plates), `camset` (its own
+image, encoding and OSD settings), `ptz`, `talk` and `camera_events`. An IP
+camera has them all (whether the camera itself does is asked of it, as
+before); an analog input none yet. A channel without a camera has its
+mode's kind: the first `analog` channels are analog.
 
 `uptime` is seconds since the API started, `time` the board's clock (Unix
 time). One channel per camera slot, in tile order (an empty slot, a camera
@@ -1719,6 +1730,81 @@ reboot. `{"level": "factory"}`: OpenIPC's `firstboot` after vigild stops,
 the whole overlay erased, then a reboot. Answer `{"level", "rebooting"}`;
 `409` (`unmanaged`) where vigild does not manage the system (the factory
 reset, the network). Recordings stay.
+
+## Mode
+
+The recorder's channel mode, as on the screen's Operation > Mode
+([ui.md](ui.md), Operation > Mode): how many analog inputs it runs at which
+resolution (a DVR board's), and how many IP cameras, of which class where
+the platform offers classes. The platform declares what it can run at once
+(`hal_mode.h`: its analog inputs and the formats their decoder chip takes,
+its encoder's and decoder's pixel rates, its channels, its media memory)
+and vigild offers every mode that fits ([architecture.md](architecture.md#mode-and-capabilities)).
+A mode's id is its parts: `4x720p`, `4x960h+2xip1080p`, `2x1080p+1xip4mp`;
+an NVR's is a channel count, `8xip`. Formats: `d1`, `720n`, `960h`,
+`720p`, `1080n`, `1080p`, `3mp`, `4mp`, `5mp`.
+
+Analog inputs are always the first channels (CAM1.., `protocol: capture`,
+`channel` 0..), the IP cameras after them. A new analog count moves the IP
+cameras: they keep their order (and their gaps, when they fit so), those
+without room are taken off; each camera's schedule, quota, disk group and
+alarm rules follow it, and its recordings stay its own (`cameras[].rec_id`:
+the number the store keeps them under, [recording.md](recording.md)).
+
+Applying a mode reboots the recorder: on OpenIPC the media memory (MMZ) is
+what Linux's `osmem` in the U-Boot environment leaves of `totalmem`
+(`load_hisilicon`), and a mode needs its own split, so vigild sets
+`fw_setenv osmem <N>M` where the platform splits its memory that way, saves
+the configuration and reboots. On a system vigild does not manage (not
+OpenIPC) it saves the mode and says to restart vigild. Needs `system`.
+
+The configuration keeps the mode in its `mode` section (`analog`,
+`analog_format`, `ip`, `ip_format`; `ip: -1`, the default, is "none chosen
+yet": the platform's own, every channel it has, or on a DVR board with
+capture cameras every input at the platform's format). It changes only
+here: a `PUT /api/v1/config` or `/config/mode` that changes it is refused
+(`mode`: "changed through /api/v1/system/mode"); one without it keeps it.
+While a mode is chosen, `cameras` must keep to it (CAM1..CAMn capture
+inputs 0..n-1 in order, no capture camera after them, nothing past its
+channels).
+
+### `GET /api/v1/system/mode`
+
+```json
+{ "current": { "id": "4x720p", "name": "4x720P", "analog": 4, "analog_format": "720p",
+               "ip": 0, "ip_format": "", "chosen": false },
+  "platform": { "analog_inputs": 4, "analog_formats": ["960h", "720p", "1080n", "1080p"],
+                "ip_formats": ["1080p"], "mixed": false, "channels_max": 4, "memory_split": true,
+                "reboots": true, "memory_mb": 128, "linux_mb": 64 },
+  "modes": [ { "id": "2x1080p", "name": "2x1080P", "analog": 2, "analog_format": "1080p", "ip": 0,
+               "ip_format": "", "verified": false, "current": false, "media_mb": 64, "linux_mb": 64 },
+             { "id": "4x720p", "name": "4x720P", "analog": 4, "analog_format": "720p", "ip": 0,
+               "ip_format": "", "verified": true, "current": true, "media_mb": 64, "linux_mb": 64 } ] }
+```
+
+`chosen`: false while no mode was chosen (the platform's own). `refused`
+(with it): the file's mode does not fit this platform (another board's
+file), and why; the platform's own runs. `verified`: the mode ran on such a
+board; the others fit the chips' ratings but have not run yet.
+`media_mb`/`linux_mb`: the split it sets, where the platform splits its
+memory (`memory_split`); `reboots`: applying reboots (a managed system).
+
+### `PUT /api/v1/system/mode`
+
+`{"id": "4x720p+2xip1080p"}` (or `analog`, `analog_format`, `ip`,
+`ip_format`), with `"dry_run": true` to see what it would do. The answer:
+
+```json
+{ "mode": { "id": "4x720p+2xip1080p", "name": "4x720P + 2xIP 1080P", "analog": 4, "...": "..." },
+  "moved": [ { "from": 1, "to": 5, "name": "Gate" }, { "from": 2, "to": 6, "name": "Yard" } ],
+  "dropped": [ { "camera": 3, "name": "Garage" } ],
+  "media_mb": 80, "linux_mb": 176, "rebooting": true }
+```
+
+`400` a mode the platform cannot run (`errors[0].message` says why: "more
+than the encoder takes", "at most 4 channels", ...); `409` while a firmware
+upgrade, a disk change, a scan or a video backup is under way; `500` when
+`fw_setenv` or the save failed (nothing changed: osmem is put back).
 
 ## Logs
 

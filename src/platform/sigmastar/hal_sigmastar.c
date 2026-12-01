@@ -124,8 +124,12 @@ _Static_assert(MAX_CH <= MI_DISP_INPUTPORT_MAX, "one input port per channel");
 #define VEIL_MAX_MS     1000
 #define DISP_PROC       "/proc/mi_modules/mi_disp/mi_disp0"
 
+/* The Mode (hal_mode.h): an NVR of up to 16 channels, decoded only while
+ * on screen (dec_shown_only); none has run on a board yet. */
+static const hal_mode_budget_t g_mode_budget = { .ip_max = MAX_CH, .channels_max = MAX_CH };
+
 static const hal_caps_t g_caps = {
-    .name = "sigmastar", .display = 1, .decoder = 1,
+    .name = "sigmastar", .mode = &g_mode_budget, .display = 1, .decoder = 1,
     /* H.264 and H.265 up to 4096 in either direction: XM's own firmware
      * on these boards shows 4K and 12 MP (4000x3000) cameras. Past that
      * MI_VDEC_CreateChn, and the heap's account (dec_footprint), say. */

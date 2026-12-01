@@ -1,0 +1,167 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* chmode.h — the recorder's Mode (Operation > Mode, /api/v1/system/mode): how
+ * many analog inputs at which resolution and how many network cameras
+ * vigild runs, and what each channel can do. Pure C11.
+ *
+ * A mode is a row of a DVR's "channel mode" table: "4x720P",
+ * "4x960H + 2xIP 1080P", "8xIP". The rows are not listed per board:
+ * chmode_catalogue() enumerates those that fit the platform's budgets
+ * (hal_mode.h) by these rules:
+ *
+ *   - every analog input of a row runs at one resolution, one the
+ *     board's decoder chip takes; a row has all the inputs, or half of
+ *     them, or none;
+ *   - IP cameras come in 1, 2, 4, 8, 16, 32 or 64 (an NVR's channel
+ *     counts are 1, 4, 8, 9, 16, 32 and 64), each of one class (IP
+ *     1080P, IP 4M, ...) where the platform offers classes;
+ *   - for each analog part (format and count) a row with no IP camera,
+ *     and for each IP class the row with the most cameras that fit; then
+ *     the IP-only rows, the most of each class; a row another one beats
+ *     on both counts with the same formats is left out;
+ *   - a row fits when the encoder takes its analog channels (main and a
+ *     quarter-size sub-stream each), the decoder its IP cameras, the
+ *     channels the display's tiles, and its media memory leaves Linux
+ *     the platform's least (hal_mode_budget_t).
+ *
+ * Channel numbers follow the mode: analog inputs are always CAM1..CAMn
+ * (protocol capture, channel 0..n-1), the IP cameras after them. A new
+ * analog count moves the IP cameras (chmode_renumber): they keep their
+ * order, and those that no longer fit are listed before the mode is
+ * applied.
+ */
+#ifndef CHMODE_H
+#define CHMODE_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "hal.h"
+#include "hal_mode.h"
+
+#define CHMODE_ROWS_MAX  96
+#define CHMODE_SLOTS_MAX 64
+#define CHMODE_ID_MAX    40
+#define CHMODE_FPS       25             /* the frame rate every class is costed at */
+
+/* The platform's budgets (hal_caps_t.mode), or, for one that declares
+ * none, those of an NVR of its max_channels (`max_total` without), in
+ * `tmp`. */
+const hal_mode_budget_t *chmode_budget(const hal_caps_t *caps, int max_total, hal_mode_budget_t *tmp);
+
+/* ---- formats ---------------------------------------------------------------------- */
+
+/* "1080p", "960h", "4mp": the key in ids and the configuration (the name
+ * in lower case); NULL past the end. */
+const char *chmode_fmt_key(hal_fmt_t f);
+/* "1080P", "960H", "4MP": for people, and the analog front end's short
+ * names (src/platform/afe, afe_fmt_info()->name) one for one. */
+const char *chmode_fmt_name(hal_fmt_t f);
+unsigned    chmode_fmt_w(hal_fmt_t f);
+unsigned    chmode_fmt_h(hal_fmt_t f);
+/* By key (case ignored); HAL_FMT_NONE for "" and the unknown. */
+hal_fmt_t   chmode_fmt_parse(const char *key);
+/* By the analog front end's short name (afe_fmt_info()->name: "D1",
+ * "960H", "720P", "1080P", "3MP", "4MP", "5MP", "720N", "1080N"), the
+ * same words as chmode_fmt_name; HAL_FMT_NONE for the unknown. */
+hal_fmt_t   chmode_fmt_by_name(const char *name);
+/* The class a picture of w x h belongs to (an analog decoder's format,
+ * PAL or NTSC, 25 or 30 fps: by its size): the class with that size, or
+ * the largest one whose width and height it reaches; HAL_FMT_NONE below
+ * D1. */
+hal_fmt_t   chmode_fmt_by_size(unsigned w, unsigned h);
+
+/* ---- rows ---------------------------------------------------------------------------- */
+
+typedef struct {
+    int       analog;                   /* analog inputs used (CAM1..) */
+    hal_fmt_t afmt;                     /* their format; NONE without analog */
+    int       ip;                       /* IP cameras (after them) */
+    hal_fmt_t ipfmt;                    /* their class; NONE: unclassed (an NVR's count) */
+} chmode_row_t;
+
+/* "4x720p+2xip1080p", "4x960h", "8xip": the row's id. */
+void chmode_row_id(const chmode_row_t *r, char *out, size_t cap);
+/* "4x720P + 2xIP 1080P", "8 channels" (an NVR's). */
+void chmode_row_name(const chmode_row_t *r, char *out, size_t cap);
+/* An id back into a row: 0, or -1. */
+int  chmode_row_parse(const char *id, chmode_row_t *r);
+int  chmode_row_eq(const chmode_row_t *a, const chmode_row_t *b);
+static inline int chmode_row_channels(const chmode_row_t *r) { return r->analog + r->ip; }
+
+/* Whether `r` keeps to the rules and fits budget `b` with `mem_mb` of RAM
+ * (0: the budget's own), at most `max_total` channels (vigild's own
+ * limit, CHANNEL_MAX). 0, or -1 with why not in `why` (may be NULL). */
+int chmode_check(const hal_mode_budget_t *b, const chmode_row_t *r, unsigned mem_mb, int max_total, char *why,
+                 size_t cap);
+
+/* The media memory row `r` needs (MiB, rounded up to the budget's step),
+ * and Linux's share of `mem_mb` (0: the budget's) with it: osmem. 0, or
+ * -1 when the RAM is not known or too small. */
+int chmode_split(const hal_mode_budget_t *b, const chmode_row_t *r, unsigned mem_mb, unsigned *mmz_mb,
+                 unsigned *os_mb);
+
+/* Run on a board (the budget's verified list). */
+int chmode_verified(const hal_mode_budget_t *b, const chmode_row_t *r);
+
+/* Every row that fits, in the table's order (analog formats from the
+ * largest, all the inputs before half, no IP before IP; then IP only).
+ * Returns how many (at most `max`). */
+int chmode_catalogue(const hal_mode_budget_t *b, unsigned mem_mb, int max_total, chmode_row_t *rows, int max);
+
+/* The mode in force before one was chosen, as vigild ran until now: on a
+ * board with analog inputs and `capture_cams` capture cameras set, every
+ * input at the platform's format; otherwise every channel the platform
+ * has (capped at `max_total`) for IP cameras, unclassed. */
+chmode_row_t chmode_default(const hal_mode_budget_t *b, int capture_cams, int max_total);
+
+/* ---- renumbering ------------------------------------------------------------------- */
+
+enum { CHMODE_SLOT_EMPTY = 0, CHMODE_SLOT_ANALOG, CHMODE_SLOT_IP };
+enum { CHMODE_GONE = -1 };
+
+typedef struct {
+    int n_old;
+    /* Old slot (0-based) -> new slot, or CHMODE_GONE: an IP camera that
+     * does not fit, an analog input the mode no longer uses, an empty slot. */
+    int new_of_old[CHMODE_SLOTS_MAX];
+    /* Analog slot k (k < row.analog) comes from old slot from_analog[k]
+     * (its capture camera of input k), or -1: a new one. */
+    int from_analog[CHMODE_SLOTS_MAX];
+    int dropped[CHMODE_SLOTS_MAX];      /* old slots of the IP cameras that do not fit */
+    int n_dropped;
+    int moved;                          /* IP cameras that change their number */
+} chmode_plan_t;
+
+/* Where the cameras go under `row`. `kind` (CHMODE_SLOT_*) and
+ * `input` (a capture camera's input; others ignored) per old slot,
+ * `n_old` of them; `old_analog`: the analog slots of the mode in force
+ * (the IP cameras' numbers counted after them). The IP cameras keep
+ * their order: shifted together, gaps and all, when they fit so; packed
+ * otherwise, the last ones dropped when there is no room. 0, or -1. */
+int chmode_renumber(const int *kind, const int *input, int n_old, int old_analog, const chmode_row_t *row,
+                    chmode_plan_t *p);
+
+/* ---- capabilities ------------------------------------------------------------------- */
+
+/* What a channel can do: an IP camera everything below, through its
+ * protocol; an analog input none of these yet (its own motion detection,
+ * coaxial PTZ and image settings through the decoder chip come later). */
+enum {
+    CHMODE_CAP_ANALYTICS = 1u << 0,     /* the camera's AI: people, vehicles, plates */
+    CHMODE_CAP_CAMSET = 1u << 1,        /* the camera's own settings (image, encoding, OSD) */
+    CHMODE_CAP_PTZ = 1u << 2,           /* PTZ over its protocol */
+    CHMODE_CAP_TALK = 1u << 3,          /* talking to its speaker */
+    CHMODE_CAP_CAM_EVENTS = 1u << 4,    /* events the camera reports */
+    CHMODE_CAPS = 5,
+    CHMODE_CAP_IP = (1u << CHMODE_CAPS) - 1,
+    CHMODE_CAP_ANALOG = 0,
+};
+
+unsigned    chmode_caps(int analog);
+/* "analytics", "camset", "ptz", "talk", "camera_events" (bit index i). */
+const char *chmode_cap_key(int i);
+/* What a channel without capability bit `cap` lacks, in words: "no camera
+ * analytics". */
+const char *chmode_cap_lack(unsigned cap);
+
+#endif /* CHMODE_H */

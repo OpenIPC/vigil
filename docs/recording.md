@@ -73,6 +73,16 @@ Beside it on the same disk, `vigil-logs` (the alarm and operation logs)
 and `vigil-images` (the pictures of the cameras' AI detections, in a
 share of the disk: "Event images" below).
 
+A chunk's camera is the camera's number in the store, which is its
+channel's unless the recorder's Mode moved the camera to another channel
+(analog inputs come first, [architecture.md](architecture.md#mode-and-capabilities)):
+then it keeps the number it had (`cameras[].rec_id`), and `rec_ids.c`
+turns channels into these numbers at every call of the store and back, so
+its recordings, events and plates stay its own under its new channel and
+nothing on the disk is rewritten. A camera a Mode takes off keeps its
+recordings on the disk under its number, found by no channel, until the
+ring reuses their chunks.
+
 ### Filesystem
 
 - **ext4** is the default, as now: journaled, readable on any Linux.

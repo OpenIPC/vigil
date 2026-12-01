@@ -570,6 +570,11 @@ void ui_camset_open(int ch, int first)
         ui_not_yet("Camera settings");
         return;
     }
+    char why[96];
+    if (ui_chan_lacks(ch, UI_CAP_CAMSET, why, sizeof why)) {
+        ui_toast(UI_TOAST_WARN, "%s", why);
+        return;
+    }
     memset(&g.cur, 0, sizeof g.cur);
     g.ch = ch;
     g.result[0] = 0;

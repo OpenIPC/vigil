@@ -76,6 +76,9 @@ typedef struct rec_store_cfg {
     rec_group_cfg_t groups[REC_GROUPS];
     unsigned       check_s, retry_s;    /* a mounted target looked at, one not there tried again (0: 5, 10) */
     unsigned       pre_s;               /* record.pre_s: kept before an event (rec_store_pre) */
+    /* Each channel's number in the store (rec_ids.h), 1-based; 0: its
+     * own. groups[].cams and pool.quota[].cams are in store numbers. */
+    int            ids[REC_CAMS];
 } rec_store_cfg_t;
 
 /* Apply settings (from the main thread): a target whose place or role

@@ -8,10 +8,44 @@
 #include "hal_display.h"
 #include "hal_audio.h"
 
-static const hal_caps_t g_caps = { .name = "generic" };
+#include <pthread.h>
+#include <stdlib.h>
+
+/* The Mode's budgets: an NVR of vigild's channels. VIGIL_GENERIC_ANALOG=N
+ * makes it a made-up hybrid DVR of N analog inputs instead, for trying
+ * the Mode page and /api/v1/system/mode on a host: the figures are invented
+ * (N inputs at 1080N, eight IP 1080P cameras decoded), the inputs never
+ * start (hal_cap_start below), and the memory split is not set (no
+ * osmem). */
+static const hal_mode_budget_t g_nvr = { .ip_max = 64 };
+static hal_mode_budget_t g_dvr = {
+    .analog_fmts = HAL_FMT_BIT(HAL_FMT_960H) | HAL_FMT_BIT(HAL_FMT_720P) | HAL_FMT_BIT(HAL_FMT_1080N) |
+                   HAL_FMT_BIT(HAL_FMT_1080P),
+    .analog_fmt = HAL_FMT_720P,
+    .ip_fmts = HAL_FMT_BIT(HAL_FMT_1080P) | HAL_FMT_BIT(HAL_FMT_4M) | HAL_FMT_BIT(HAL_FMT_5M),
+    .mixed = 1, .ip_max = 16,
+    .dec_px_s = 8ull * 1920 * 1080 * 25,
+};
+static hal_caps_t g_caps = { .name = "generic", .mode = &g_nvr };
+static pthread_once_t g_once = PTHREAD_ONCE_INIT;
+
+static void caps_init(void)
+{
+    const char *e = getenv("VIGIL_GENERIC_ANALOG");
+    int n = e ? atoi(e) : 0;
+    if (n <= 0 || n > 16) return;
+    g_dvr.analog_inputs = n;
+    g_dvr.enc_px_s = (uint64_t)n * 960 * 1080 * 25 * 5 / 4;
+    g_caps.capture = n;
+    g_caps.mode = &g_dvr;
+}
 
 int hal_init(unsigned w, unsigned h, const vg_mode_t *out) { (void)w; (void)h; (void)out; return 0; }
-const hal_caps_t *hal_caps(void) { return &g_caps; }
+const hal_caps_t *hal_caps(void)
+{
+    pthread_once(&g_once, caps_init);
+    return &g_caps;
+}
 void hal_shutdown(void) {}
 void hal_keep_screen(void) {}
 

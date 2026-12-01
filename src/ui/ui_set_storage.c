@@ -469,7 +469,7 @@ static void *sched_open(ui_set_t *s, lv_obj_t *pane)
      * not fit one). */
     lv_obj_t *top = ui_set_hbox(pane);
     ui_label(top, TR(S_CHANNEL), VG_FONT_MD_LV, UI_C(TEXT));
-    sc->cam = ui_set_chan_pick(s, top, NULL, 0);
+    sc->cam = ui_set_chan_pick(s, top, NULL, 0, 0);
     lv_obj_add_event_cb(sc->cam, cam_cb, LV_EVENT_VALUE_CHANGED, sc);
     top = ui_set_hbox(pane);
     static const char *const brush_names[3] = { "Continuous", "Motion only", "Off" };
@@ -1694,7 +1694,7 @@ static void groups_build(groups_t *g)
         lv_obj_set_width(row, LV_PCT(100));
         lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW_WRAP);
         for (int c = 0; c < g->ncam; ++c) {
-            lv_obj_t *b = ui_set_chan_btn(row, g->ch[c] - 1, g->has_cam);
+            lv_obj_t *b = ui_set_chan_btn(row, g->ch[c] - 1, g->has_cam, 0);
             lv_group_add_obj(ui_set_group(g->s), b);
             lv_obj_set_user_data(b, (void *)(intptr_t)(gi * CAMS + c));
             lv_obj_add_event_cb(b, grp_cam_cb, LV_EVENT_CLICKED, g);
@@ -2116,7 +2116,7 @@ static void editor_view(quota_t *q)
     lv_obj_t *box = ui_set_row(sec, TR(S_CHANNELS), TR(S_QUOTA_CHANNELS_HELP));
     lv_obj_t *row = chan_row(box);
     for (int c = 0; c < q->nch; ++c) {
-        lv_obj_t *b = ui_set_chan_btn(row, q->ch[c], q->has_cam);
+        lv_obj_t *b = ui_set_chan_btn(row, q->ch[c], q->has_cam, 0);
         lv_group_add_obj(ui_set_group(q->s), b);
         lv_obj_set_user_data(b, (void *)(intptr_t)q->ch[c]);
         lv_obj_add_event_cb(b, ed_chan_cb, LV_EVENT_CLICKED, q);

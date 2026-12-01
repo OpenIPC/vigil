@@ -205,6 +205,114 @@ void ui_chan_btn_unset(lv_obj_t *b)
     lv_obj_set_style_text_opa(b, LV_OPA_70, LV_STATE_CHECKED);     /* still told apart while lit */
 }
 
+/* ---- a tip under a control; channels that cannot be chosen ------------------------------- */
+
+static lv_obj_t *g_tip, *g_tip_anchor;
+
+void ui_tip_hide(void)
+{
+    if (g_tip) lv_obj_delete(g_tip);
+    g_tip = g_tip_anchor = NULL;
+}
+
+void ui_tip_show(lv_obj_t *anchor, const char *text)
+{
+    if (!g_tip) {
+        g_tip = lv_label_create(lv_layer_top());
+        lv_obj_set_style_bg_color(g_tip, UI_C(PANEL), 0);
+        lv_obj_set_style_bg_opa(g_tip, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_color(g_tip, UI_C(LINE), 0);
+        lv_obj_set_style_border_width(g_tip, 1, 0);
+        lv_obj_set_style_radius(g_tip, VG_RADIUS_SM, 0);
+        lv_obj_set_style_pad_hor(g_tip, VG_SPACE_SM, 0);
+        lv_obj_set_style_pad_ver(g_tip, VG_SPACE_XS, 0);
+        lv_obj_set_style_text_font(g_tip, VG_FONT_SM_LV, 0);
+        lv_obj_set_style_text_color(g_tip, UI_C(TEXT), 0);
+        lv_obj_remove_flag(g_tip, LV_OBJ_FLAG_CLICKABLE);
+    }
+    g_tip_anchor = anchor;
+    lv_label_set_text(g_tip, text);
+    lv_obj_update_layout(g_tip);
+    lv_area_t a;
+    lv_obj_get_coords(anchor, &a);
+    int32_t sw = lv_display_get_horizontal_resolution(NULL), sh = lv_display_get_vertical_resolution(NULL);
+    int32_t w = lv_obj_get_width(g_tip), h = lv_obj_get_height(g_tip);
+    int32_t x = a.x1, y = a.y2 + VG_SPACE_XS;
+    if (x + w > sw) x = sw - w;
+    if (x < 0) x = 0;
+    if (y + h > sh) y = a.y1 - VG_SPACE_XS - h;     /* above it, at the bottom of the screen */
+    lv_obj_set_pos(g_tip, x, y);
+}
+
+typedef struct {
+    char why[96];
+} refuse_t;
+
+static void refuse_ev_cb(lv_event_t *e)
+{
+    lv_obj_t *b = lv_event_get_current_target(e);
+    refuse_t *r = lv_event_get_user_data(e);
+    switch (lv_event_get_code(e)) {
+    case LV_EVENT_HOVER_OVER:
+    case LV_EVENT_FOCUSED:
+    case LV_EVENT_CLICKED: ui_tip_show(b, r->why); break;
+    case LV_EVENT_HOVER_LEAVE:
+    case LV_EVENT_DEFOCUSED:
+        if (g_tip_anchor == b) ui_tip_hide();
+        break;
+    case LV_EVENT_DELETE:
+        if (g_tip_anchor == b) ui_tip_hide();
+        free(r);
+        break;
+    default: break;
+    }
+}
+
+void ui_chan_btn_refuse(lv_obj_t *b, const char *why)
+{
+    if (ui_chan_btn_refused(b)) return;
+    refuse_t *r = calloc(1, sizeof *r);
+    if (!r) return;
+    snprintf(r->why, sizeof r->why, "%s", why);
+    lv_obj_set_style_bg_opa(b, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_bg_opa(b, LV_OPA_TRANSP, LV_STATE_HOVERED);
+    lv_obj_set_style_border_color(b, UI_C(LINE), 0);
+    lv_obj_set_style_border_width(b, 1, 0);
+    lv_obj_set_style_text_color(b, UI_C(TEXT2), 0);
+    lv_obj_set_style_text_color(b, UI_C(TEXT2), LV_STATE_HOVERED);
+    lv_obj_set_style_text_opa(b, LV_OPA_50, 0);
+    /* Struck through: told apart from a channel without a camera yet,
+     * which is hollow too but can be chosen. */
+    lv_obj_set_style_text_decor(b, LV_TEXT_DECOR_STRIKETHROUGH, 0);
+    lv_obj_add_event_cb(b, refuse_ev_cb, LV_EVENT_ALL, r);
+}
+
+int ui_chan_btn_refused(lv_obj_t *b)
+{
+    uint32_t n = lv_obj_get_event_count(b);
+    for (uint32_t i = 0; i < n; ++i) {
+        lv_event_dsc_t *d = lv_obj_get_event_dsc(b, i);
+        if (d && lv_event_dsc_get_cb(d) == refuse_ev_cb) return 1;
+    }
+    return 0;
+}
+
+int ui_chan_lacks(int ch, unsigned need, char *why, size_t cap)
+{
+    const ui_model_t *m = ui_model();
+    if (!need || !m->chan_caps) return 0;
+    unsigned lack = need & ~m->chan_caps(ch);
+    if (!lack) return 0;
+    const char *what = lack & UI_CAP_ANALYTICS  ? "no camera analytics"
+                       : lack & UI_CAP_CAMSET   ? "no camera settings"
+                       : lack & UI_CAP_PTZ      ? "no PTZ"
+                       : lack & UI_CAP_TALK     ? "no talk"
+                                                : "no camera events";
+    int analog = m->chan_analog && m->chan_analog(ch);
+    if (why && cap) snprintf(why, cap, "CAM%d: %s, %s", ch + 1, analog ? "analog input" : "this channel", what);
+    return 1;
+}
+
 /* ui_chan_pick's row: the chosen one's index in its user data. */
 static void pick_show(lv_obj_t *row, int sel)
 {
@@ -220,6 +328,10 @@ static void pick_cb(lv_event_t *e)
 {
     lv_obj_t *b = lv_event_get_current_target(e), *row = lv_obj_get_parent(b);
     int sel = (int)lv_obj_get_index(b);
+    if (ui_chan_btn_refused(b)) {
+        pick_show(row, ui_chan_pick_get(row));  /* the choice stays where it was */
+        return;
+    }
     if (sel == ui_chan_pick_get(row)) {
         pick_show(row, sel);                    /* a click on the chosen one leaves it chosen */
         return;
@@ -251,6 +363,20 @@ lv_obj_t *ui_chan_pick(lv_obj_t *parent, lv_group_t *grp, const char *first, con
 }
 
 int ui_chan_pick_get(lv_obj_t *row) { return (int)(intptr_t)lv_obj_get_user_data(row); }
+
+void ui_chan_pick_need(lv_obj_t *row, int has_first, const int *chans, int n, unsigned need)
+{
+    char why[96];
+    int first_ok = -1;
+    for (int i = 0; i < n; ++i) {
+        lv_obj_t *b = lv_obj_get_child(row, i + (has_first ? 1 : 0));
+        if (!b) break;
+        if (ui_chan_lacks(chans[i], need, why, sizeof why)) ui_chan_btn_refuse(b, why);
+        else if (first_ok < 0) first_ok = i + (has_first ? 1 : 0);
+    }
+    lv_obj_t *cur = lv_obj_get_child(row, ui_chan_pick_get(row));
+    if (cur && ui_chan_btn_refused(cur) && first_ok >= 0) pick_show(row, first_ok);
+}
 
 void ui_chan_pick_set(lv_obj_t *row, int sel)
 {

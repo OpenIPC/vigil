@@ -69,6 +69,13 @@ status WebSocket (`/api/v1/ws`, [api.md](api.md)) is the API's too, shared
 with port 8080 (six clients at most, both ports together), and closes when
 the session ends.
 
+What a channel can do comes with the status (`channels[].kind` and
+`caps`, [api.md](api.md#mode)): `VG.lacks(cam, cap)` says why a channel
+lacks a capability ("CAM2: analog input, no talk"), `VG.chanOptions` makes a
+channel `<select>` with those channels disabled and the reason as their
+title. The live view offers no talk button and no PTZ panel on an analog
+input; the Cameras page lists one as "Local input k", set by the Mode.
+
 | Path | |
 |---|---|
 | `GET /` | The web interface; without a session `302` to `/login`. |
@@ -104,7 +111,7 @@ Settings' groups and sub-pages follow the on-screen UI:
 | `display` | `output` and `osd` (the `display` section: they change the monitor, not the page), `live` (the monitor's layout and page) |
 | `network` | `ethernet` (the address, applied and undone after 60 s unless kept; the addresses in force; IP aliases and VNIC, saved on their own), `wifi` (with its interface's IP aliases), `ports` (each server's port; moving this one reloads the page there), `qos`, `ddns`, `upnp`, `smtp`, `alarm`, `p2p` (the Camex networks with their clients' state, client ID and mesh peers; Add, Edit, Remove), `rtsp`, `onvif`, `netip` |
 | `storage` | `disks` (format, asked in the page with the filesystem, a warning and a red button, never a name typed; mount, unmount; as jobs), `maintenance` (SMART read now, self-tests, the surface scan's state), `nas` (the shares with their state; Add, Edit with Test, Remove; what this system cannot mount) |
-| `system` | `general` (host name, time zone, NTP, set the clock, sync), `ui`, `api`, `web`, `firmware` (placeholder), `configuration` (export, import with a check first, reset; `system` and `users`), `maintenance` (the scheduled reboot and the watchdog: their state and settings), `power` |
+| `system` | `general` (host name, time zone, NTP, set the clock, sync), `ui`, `api`, `web`, `firmware` (placeholder), `configuration` (export, import with a check first, reset; `system` and `users`), `maintenance` (the scheduled reboot and the watchdog: their state and settings), `mode` (the recorder's channel mode as on the screen's Operation > Mode: an NVR's channel counts or a DVR's table, a row chosen says what it does through a `dry_run`, then a red Apply; [api.md](api.md#mode)), `power` |
 | `accounts` | `users`, `groups` (a permission per column), `password` (the system account's) |
 
 A sub-page that is one section of `vigil.yaml` is a form built from
