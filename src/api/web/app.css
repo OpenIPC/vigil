@@ -14,6 +14,14 @@ button:hover:not(:disabled) { background: var(--vg-color-hover); }
 button:disabled { opacity: .5; cursor: default; }
 button.primary { background: var(--vg-color-accent); border-color: var(--vg-color-accent); color: #fff; font-weight: 600; }
 button.danger { border-color: var(--vg-color-bad); color: var(--vg-color-bad); }
+button.danger.solid { background: var(--vg-color-bad); color: #fff; font-weight: 600; }
+.veil { position: fixed; inset: 0; background: rgba(0, 0, 0, .6); display: flex; align-items: center;
+        justify-content: center; z-index: 50; padding: var(--vg-space-md); }
+.ask { background: var(--vg-color-panel); border: 2px solid var(--vg-color-bad); border-radius: var(--vg-radius-sm);
+       padding: var(--vg-space-lg); max-width: 520px; width: 100%; display: flex; flex-direction: column;
+       gap: var(--vg-space-sm); }
+.ask h3 { margin: 0; color: var(--vg-color-bad); }
+.ask .acts { justify-content: flex-end; }
 button.on { background: var(--vg-color-accent); border-color: var(--vg-color-accent); color: #fff; }
 input, select, textarea { background: var(--vg-color-chip); border: 1px solid var(--vg-color-line);
          border-radius: var(--vg-radius-sm); padding: 6px 8px; min-width: 0; }

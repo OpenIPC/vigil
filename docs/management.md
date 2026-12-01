@@ -145,7 +145,9 @@ A device that holds the system (it backs `/`, `/rom` or `/overlay`, is the
 kernel's `root=`, or is mounted somewhere other than under `/mnt`) is never
 formatted or unmounted, nor is a disk with such a partition.
 
-**Format** asks for the disk's name to be typed. Recording onto the disk is
+**Format** names the disk and what is lost and asks with a red button (the
+API's `confirm` must still be the disk's name; the screen and the web page
+fill it). Recording onto the disk is
 held first (the recording pool there closes its chunks and files, and
 opens again when the job ends), its partitions are unmounted, and then:
 
@@ -272,7 +274,8 @@ taken out (`mdadm --remove failed`, `detached`), `mdadm --add`; md
 rebuilds onto it while recording goes on. A disk added to an array with
 nothing missing is a spare, which md uses as soon as a member fails.
 Remove takes a member out (failed first); Delete stops the array (its
-mount unmounted first, the array's name typed to confirm) and erases the
+mount unmounted first, asked first with a red button; the API's
+`confirm` is the array's name) and erases the
 members' superblocks.
 
 **Assembly.** vigild assembles the arrays itself rather than an init
@@ -464,8 +467,9 @@ Victoria's thresholds assume that size.
 
 Rules: one scan at a time; whole disks only; Write only on a disk with
 nothing mounted, not the recording directory's (`record.path` under
-`/mnt/<one of its devices>`), not the system's, and with its name typed
-(the screen names its model, serial and size). Read and Verify are
+`/mnt/<one of its devices>`), not the system's, and confirmed (the screen
+names its model, serial and size and asks with a red button; the API's
+`confirm` is the disk's name). Read and Verify are
 allowed on a disk in use; on a mounted one the scan's thread runs at the
 idle I/O priority so recording goes first (the CFQ scheduler honours it;
 Verify's ATA commands bypass the scheduler), and recording may still slow
@@ -884,7 +888,8 @@ imported settings at once.
 
 Recordings on the disks are never touched by either level.
 
-- **vigil's settings** (`"level": "vigil"`, type `RESET` on the screen):
+- **vigil's settings** (`"level": "vigil"`; on the screen a red button
+  and a question saying what is lost):
   `vigil.yaml` becomes the image's (`/rom/etc/vigil.yaml`; vigil's
   defaults where there is none), `vigil.users.yaml` has no users, and
   `vigil.key` is made anew (nothing sealed with the old one could be
@@ -894,7 +899,7 @@ Recordings on the disks are never touched by either level.
   removed), `wlanssid` and `wlanpass` are removed (`wlandev`, the
   adapter's driver, stays) and the recorder reboots; the address may then
   change (DHCP).
-- **The whole firmware** (`"level": "factory"`, type `FACTORY`): OpenIPC's
+- **The whole firmware** (`"level": "factory"`, the same): OpenIPC's
   own reset, `firstboot`, which is `sysupgrade -n`: the overlay partition
   (`rootfs_data`) is erased (`flash_eraseall -j`, or the UBI volume
   truncated) and the board reboots into the image as flashed, every

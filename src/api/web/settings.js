@@ -722,11 +722,16 @@
       return h('button', { type: 'button', on: { click: async () => {
         let body = {};
         if (what === 'format') {
-          const fs = prompt('Filesystem for ' + k.name + ' (' + formats.join(', ') + '):', formats[0]);
-          if (!fs) return;
-          const c = prompt('Formatting erases everything on ' + k.name + '. Type its name (' + k.name + ') to go on:');
-          if (c !== k.name) return;
-          body = { fs, confirm: c };
+          // A warning and a red button; the API's confirm (the disk's
+          // name) is filled here, a guard against a call made by mistake.
+          const fs = h('select', formats.map((f) => h('option', { value: f }, f)));
+          const ok = await VG.ask({ title: 'Format ' + k.name + '?', yes: 'Format', body: [
+            h('p', (k.model ? k.model + ', ' : '') + gb(k.size) + '.'),
+            h('p', 'Everything on it is erased: its partitions, files and recordings. Recording onto it pauses '
+              + 'while it is formatted. It cannot be undone.'),
+            h('label', 'Filesystem ', fs)] });
+          if (!ok) return;
+          body = { fs: fs.value, confirm: k.name };
         }
         const r = await VG.api('POST', '/disks/' + encodeURIComponent(k.name) + '/' + what, body);
         if (!r.ok && r.status !== 202) { VG.toast(VG.why(r), 'bad'); return; }

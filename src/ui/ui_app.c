@@ -687,7 +687,19 @@ static void confirm_cb(lv_event_t *e)
 
 static void confirm_free_cb(lv_event_t *e) { free(lv_event_get_user_data(e)); }
 
+static void confirm_open(const char *text, const char *yes, void (*on_yes)(void *), void *user, int danger);
+
 void ui_confirm(const char *text, const char *yes, void (*on_yes)(void *), void *user)
+{
+    confirm_open(text, yes, on_yes, user, 0);
+}
+
+void ui_confirm_danger(const char *text, const char *yes, void (*on_yes)(void *), void *user)
+{
+    confirm_open(text, yes, on_yes, user, 1);
+}
+
+static void confirm_open(const char *text, const char *yes, void (*on_yes)(void *), void *user, int danger)
 {
     confirm_t *c = malloc(sizeof *c);
     if (!c) return;
@@ -696,7 +708,8 @@ void ui_confirm(const char *text, const char *yes, void (*on_yes)(void *), void 
     lv_obj_t *panel = ui_popup_open(NULL, 520);
     lv_obj_set_style_pad_all(panel, VG_SPACE_XL, 0);
     lv_obj_set_style_pad_row(panel, VG_SPACE_XL, 0);
-    lv_obj_set_style_border_color(panel, UI_C(ACCENT), 0);
+    lv_obj_set_style_border_color(panel, danger ? UI_C(BAD) : UI_C(ACCENT), 0);
+    if (danger) lv_obj_set_style_border_width(panel, 2, 0);
     lv_obj_add_event_cb(panel, confirm_free_cb, LV_EVENT_DELETE, c);
     lv_obj_t *l = ui_label(panel, text, VG_FONT_LG_LV, UI_C(TEXT));
     lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
@@ -713,6 +726,10 @@ void ui_confirm(const char *text, const char *yes, void (*on_yes)(void *), void 
     lv_obj_add_event_cb(no, confirm_cb, LV_EVENT_CLICKED, c);
     lv_obj_t *ok = ui_btn(row, NULL, yes);
     ui_btn_accent(ok);
+    if (danger) {
+        lv_obj_set_style_bg_color(ok, UI_C(BAD), 0);
+        lv_obj_set_style_bg_color(ok, lv_color_lighten(UI_C(BAD), LV_OPA_20), LV_STATE_HOVERED);
+    }
     lv_obj_set_user_data(ok, (void *)1);
     lv_obj_add_event_cb(ok, confirm_cb, LV_EVENT_CLICKED, c);
     /* Enter right away keeps things as they are: a removal or a discard

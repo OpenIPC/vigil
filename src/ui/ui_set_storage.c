@@ -747,7 +747,7 @@ typedef struct {
     drow_t      rows[ROWS];
     int         nrows;
     lv_obj_t   *table, *job, *scan;
-    lv_obj_t   *fmt, *fmt_title, *fmt_fs, *fmt_name, *fmt_go;
+    lv_obj_t   *fmt, *fmt_title, *fmt_what, *fmt_fs, *fmt_cancel, *fmt_go;
     char        target[32], scan_disk[32];
     lv_timer_t *timer, *later;
 } disks_t;
@@ -820,14 +820,6 @@ static void fmt_hide(disks_t *dk)
     dk->target[0] = 0;
 }
 
-static void fmt_check(disks_t *dk)
-{
-    if (!strcmp(lv_textarea_get_text(dk->fmt_name), dk->target)) lv_obj_remove_state(dk->fmt_go, LV_STATE_DISABLED);
-    else lv_obj_add_state(dk->fmt_go, LV_STATE_DISABLED);
-}
-
-static void fmt_name_cb(lv_event_t *e) { fmt_check(lv_event_get_user_data(e)); }
-
 static void fmt_cancel_cb(lv_event_t *e) { fmt_hide(lv_event_get_user_data(e)); }
 
 static void fmt_go_cb(lv_event_t *e)
@@ -835,7 +827,9 @@ static void fmt_go_cb(lv_event_t *e)
     disks_t *dk = lv_event_get_user_data(e);
     char fs[16], err[200] = "";
     lv_dropdown_get_selected_str(dk->fmt_fs, fs, sizeof fs);
-    int rc = MG()->disk_format(dk->target, fs, lv_textarea_get_text(dk->fmt_name), err, sizeof err);
+    /* The management layer still wants the name, a guard against a format
+     * asked by mistake: the red button is the user's word. */
+    int rc = MG()->disk_format(dk->target, fs, dk->target, err, sizeof err);
     if (rc <= 0) {
         ui_toast(UI_TOAST_BAD, "Not formatted: %s", rc == UI_MGMT_EUNMANAGED ? "vigild does not manage this system"
                                                                            : err);
@@ -848,16 +842,24 @@ static void fmt_go_cb(lv_event_t *e)
     ui_set_follow_job(dk->s, rc, dk->job, disk_job_done, dk);
 }
 
-static void fmt_show(disks_t *dk, const char *name)
+static void fmt_show(disks_t *dk, const ui_disk_t *d)
 {
-    snprintf(dk->target, sizeof dk->target, "%s", name);
-    lv_label_set_text_fmt(dk->fmt_title, LV_SYMBOL_WARNING "  Format %s", name);
-    lv_textarea_set_text(dk->fmt_name, "");
-    lv_textarea_set_placeholder_text(dk->fmt_name, name);
-    fmt_check(dk);
+    snprintf(dk->target, sizeof dk->target, "%s", d->name);
+    lv_label_set_text_fmt(dk->fmt_title, LV_SYMBOL_WARNING "  Format %s?", d->name);
+    /* Which disk, so the warning cannot be read as another's. */
+    const ui_disk_t *whole = d;
+    for (int i = 0; d->is_part && i < dk->n; ++i)
+        if (!strcmp(dk->d[i].name, d->parent)) whole = &dk->d[i];
+    char size[24];
+    ui_set_size_text(d->size, size, sizeof size);
+    lv_label_set_text_fmt(dk->fmt_what, "%s%s%s%s, %s. Everything on it is erased: its partitions, files and "
+                          "recordings. Recording onto it pauses while it is formatted. It cannot be undone.",
+                          d->is_part ? "A partition of " : "", whole->model[0] ? whole->model : "a disk",
+                          d->is_part ? " " : "", d->is_part ? whole->name : "", size);
     lv_obj_remove_flag(dk->fmt, LV_OBJ_FLAG_HIDDEN);
     lv_obj_scroll_to_view_recursive(dk->fmt, LV_ANIM_OFF);
-    lv_group_focus_obj(dk->fmt_fs);
+    /* Enter right away keeps the disk as it is. */
+    lv_group_focus_obj(dk->fmt_cancel);
 }
 
 /* What a row's control does, with the row: row * DA_N + DA_*. */
@@ -875,7 +877,7 @@ static void disk_act_cb(lv_event_t *e)
     if (i < 0 || i >= dk->n) return;
     const char *name = dk->d[i].name;
     if (act == DA_FORMAT) {
-        fmt_show(dk, name);
+        fmt_show(dk, &dk->d[i]);
         return;
     }
     char err[200] = "";
@@ -1377,13 +1379,14 @@ static void *disks_open(ui_set_t *s, lv_obj_t *pane)
     if (MG()->rec_targets) ui_set_note(panel, TR(S_DISKS_NOTE), UI_C(TEXT2));
     dk->job = ui_set_note(pane, "", UI_C(TEXT2));
 
-    /* The format question: in the pane, so the on-screen keyboard and
-     * the keyboard's Tab reach its fields. */
+    /* The format question: in the pane, so the keyboard's Tab reaches its
+     * fields; a warning naming the disk and a red button, never a word
+     * typed to confirm. */
     dk->fmt = ui_set_section(pane, NULL);
     lv_obj_set_style_border_color(dk->fmt, UI_C(BAD), 0);
+    lv_obj_set_style_border_width(dk->fmt, 2, 0);
     dk->fmt_title = ui_label(dk->fmt, "", VG_FONT_LG_LV, UI_C(BAD));
-    ui_set_note(dk->fmt, "Everything on it is erased. Recording onto it pauses while it is formatted.",
-                UI_C(TEXT));
+    dk->fmt_what = ui_set_note(dk->fmt, "", UI_C(TEXT));
     char fss[4][8], opts[48] = "";
     int nf = MG()->disk_formats ? MG()->disk_formats(fss, 4) : 0;
     for (int i = 0; i < nf; ++i) {
@@ -1396,12 +1399,10 @@ static void *disks_open(ui_set_t *s, lv_obj_t *pane)
                                                "exFAT where a computer must read the disk; FAT32 for old "
                                                "devices."),
                                  nf ? opts : "exfat", 0, 200);
-    lv_obj_t *nbox = ui_set_row(dk->fmt, "Type the name to confirm", NULL);
-    dk->fmt_name = ui_set_text(s, nbox, "", 31, 200);
-    lv_obj_add_event_cb(dk->fmt_name, fmt_name_cb, LV_EVENT_VALUE_CHANGED, dk);
     lv_obj_t *btns = ui_set_hbox(dk->fmt);
-    lv_obj_t *cancel = ui_set_button(s, btns, LV_SYMBOL_CLOSE, TR(S_CANCEL));
-    lv_obj_add_event_cb(cancel, fmt_cancel_cb, LV_EVENT_CLICKED, dk);
+    lv_obj_set_style_pad_ver(btns, VG_SPACE_SM, 0);
+    dk->fmt_cancel = ui_set_button(s, btns, LV_SYMBOL_CLOSE, TR(S_CANCEL));
+    lv_obj_add_event_cb(dk->fmt_cancel, fmt_cancel_cb, LV_EVENT_CLICKED, dk);
     dk->fmt_go = ui_set_button(s, btns, LV_SYMBOL_TRASH, TR(S_FORMAT));
     lv_obj_set_style_bg_color(dk->fmt_go, UI_C(BAD), 0);
     lv_obj_set_style_bg_opa(dk->fmt_go, LV_OPA_COVER, 0);

@@ -59,7 +59,7 @@ typedef struct {
     int         built_bad;
     lv_obj_t   *mode_dd, *block_dd, *start_ta, *end_ta, *go, *pause, *stop, *mode_help;
     lv_obj_t   *title, *fill, *stats, *msg, *map, *count[UI_SCAN_CLASSES], *bad;
-    lv_obj_t   *confirm, *confirm_text, *confirm_name, *confirm_go;
+    lv_obj_t   *confirm, *confirm_text, *confirm_cancel, *confirm_go;
 } maint_t;
 
 static void build(maint_t *m);
@@ -605,14 +605,6 @@ static void start_scan(maint_t *m, int mode, const char *confirm)
     build(m);
 }
 
-static void confirm_check(maint_t *m)
-{
-    if (!strcmp(lv_textarea_get_text(m->confirm_name), m->cur)) lv_obj_remove_state(m->confirm_go, LV_STATE_DISABLED);
-    else lv_obj_add_state(m->confirm_go, LV_STATE_DISABLED);
-}
-
-static void confirm_name_cb(lv_event_t *e) { confirm_check(lv_event_get_user_data(e)); }
-
 static void confirm_cancel_cb(lv_event_t *e)
 {
     maint_t *m = lv_event_get_user_data(e);
@@ -623,7 +615,9 @@ static void confirm_cancel_cb(lv_event_t *e)
 static void confirm_go_cb(lv_event_t *e)
 {
     maint_t *m = lv_event_get_user_data(e);
-    start_scan(m, UI_SCAN_WRITE, lv_textarea_get_text(m->confirm_name));
+    /* The management layer still wants the disk's name, a guard against
+     * a write asked by mistake: the red button is the user's word. */
+    start_scan(m, UI_SCAN_WRITE, m->cur);
 }
 
 static void confirm_show(maint_t *m)
@@ -637,12 +631,10 @@ static void confirm_show(maint_t *m)
              "this disk is erased - its partitions, files and recordings. It cannot be undone.", m->cur,
              model[0] ? model : "model unknown", serial ? "serial " : "serial unknown", serial ? serial : "", size);
     lv_label_set_text(m->confirm_text, t);
-    lv_textarea_set_text(m->confirm_name, "");
-    lv_textarea_set_placeholder_text(m->confirm_name, m->cur);
-    confirm_check(m);
     lv_obj_remove_flag(m->confirm, LV_OBJ_FLAG_HIDDEN);
     lv_obj_scroll_to_view_recursive(m->confirm, LV_ANIM_OFF);
-    lv_group_focus_obj(m->confirm_name);
+    /* Enter right away keeps the disk as it is. */
+    lv_group_focus_obj(m->confirm_cancel);
 }
 
 static void go_cb(lv_event_t *e)
@@ -728,8 +720,8 @@ static void scan_build(maint_t *m)
         ui_set_note(p, "A scan of another disk is under way (below): one scan at a time.", UI_C(WARN));
     mode_help(m);
 
-    /* The write question, in the pane so Tab and the on-screen keyboard
-     * reach its field. */
+    /* The write question, in the pane: a warning naming the disk and a red
+     * button, never a word typed to confirm. */
     m->confirm = ui_set_section(m->body, NULL);
     lv_obj_set_style_border_color(m->confirm, UI_C(BAD), 0);
     lv_obj_set_style_border_width(m->confirm, 2, 0);
@@ -737,12 +729,10 @@ static void scan_build(maint_t *m)
                             UI_C(BAD));
     (void)ct;
     m->confirm_text = ui_set_note(m->confirm, "", UI_C(TEXT));
-    lv_obj_t *nb = ui_set_row(m->confirm, "Type the disk's name to confirm", NULL);
-    m->confirm_name = ui_set_text(m->s, nb, "", 31, 200);
-    lv_obj_add_event_cb(m->confirm_name, confirm_name_cb, LV_EVENT_VALUE_CHANGED, m);
     lv_obj_t *btns = ui_set_hbox(m->confirm);
-    lv_obj_t *cancel = ui_set_button(m->s, btns, LV_SYMBOL_CLOSE, TR(S_CANCEL));
-    lv_obj_add_event_cb(cancel, confirm_cancel_cb, LV_EVENT_CLICKED, m);
+    lv_obj_set_style_pad_top(btns, VG_SPACE_SM, 0);
+    m->confirm_cancel = ui_set_button(m->s, btns, LV_SYMBOL_CLOSE, TR(S_CANCEL));
+    lv_obj_add_event_cb(m->confirm_cancel, confirm_cancel_cb, LV_EVENT_CLICKED, m);
     m->confirm_go = ui_set_button(m->s, btns, LV_SYMBOL_TRASH, "Erase and test");
     lv_obj_set_style_bg_color(m->confirm_go, UI_C(BAD), 0);
     lv_obj_set_style_bg_opa(m->confirm_go, LV_OPA_COVER, 0);

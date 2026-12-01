@@ -468,8 +468,10 @@ accounts) and saying so, with Log in, when the user lacks them:
   stays off. *Import now* asks once more, applies it, and offers the
   reboot the network settings need.
 - **Factory reset**: vigil's settings (with *Also the network* and its
-  warning) behind typing `RESET`, the whole firmware behind `FACTORY`;
-  "Recordings on the disks are never touched" above both.
+  warning) and the whole firmware, each a red button that asks first in
+  a red-framed question saying what is lost (Cancel focused, so Enter
+  right away resets nothing); "Recordings on the disks are never touched"
+  above both.
 
 The work runs on a thread of the bridge's (the export's key takes a
 second to derive); the page shows "Exporting...", "Checking...", then the
@@ -607,8 +609,8 @@ recorded onto (mounted, not the system's, not a RAID member); it edits
 label, else its name); the first change makes `record.path` the entry
 `main` on its disk's UUID; Not used on the last one empties `record.path`
 too. Format (ext4 by default where the firmware has `mkfs.ext4`, else
-exFAT) opens a panel in the page with the filesystem, a field to type the
-device's name and a Format button that works only when the name matches;
+exFAT) opens a red-framed panel in the page naming the disk (model,
+size) and what is lost, the filesystem, Cancel (focused) and a red Format;
 it runs as a job. A surface scan under way shows as a line above the list
 and its disk's state, `scanning`.
 *RAID* ([management.md](management.md#raid)): the arrays, a row each:
@@ -644,8 +646,9 @@ self-test log; read as a job, since a sleeping disk spins up first.
 Start, or Pause/Resume and Stop while one runs; the sector map, one drawn
 object of up to 2000 cells coloured by the worst latency class in each,
 the current position outlined; the counts per class, speed, elapsed and
-left, the bad LBA ranges. Write first opens a panel naming the disk's
-model, serial and size and wants its name typed. The scan runs in vigild:
+left, the bad LBA ranges. Write first opens a red-framed panel naming the
+disk's model, serial and size and what is lost, with Cancel (focused) and
+a red Erase and test. The scan runs in vigild:
 the page can be left and shows it again when opened (on the scan's tab).
 *Disk Quota*: the quotas as a list (name, channels, the main streams'
 and the sub-streams' limits) with Edit and Remove (asked first) per row and
@@ -1849,6 +1852,14 @@ To look at the four sizes: `scripts/screenshots.sh build OUT PCT`, or
 `test_ui --shots OUT --scale PCT --lint`, which also lists per screenshot
 what is cut off or drawn over other text (the 100 % list is the baseline:
 some are meant). `ui_screens`' references are at the default, 80 %.
+
+No interface asks for a word typed to confirm anything (a disk's name,
+RESET): typing on the on-screen keyboard is no confirmation. What cannot
+be undone is a warning saying what is lost and a red button, with Cancel
+focused (`ui_confirm_danger`, or a red-framed panel in the page; in the
+web interface `VG.ask`); the API's own `confirm` fields stay, filled by
+the interfaces. `ui_no_typed_confirm` (`tests/no_typed_confirm.py`)
+fails a "Type ... to confirm" or a `prompt()` in either.
 
 Every screenshot, in `ui_screens` and in `--shots` (`ui_screenshots` at
 80 %, `ui_screenshots_70`, `_90`, `_100`), fails when two controls

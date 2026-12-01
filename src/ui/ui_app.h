@@ -178,6 +178,10 @@ void      ui_bell_open(void);           /* what a click does */
 
 /* A modal question on top of everything: `on_yes(user)` if confirmed. */
 void ui_confirm(const char *text, const char *yes, void (*on_yes)(void *), void *user);
+/* The same for what cannot be undone (an erase, a reset): a red frame and
+ * a red `yes`; Cancel has the focus. The text says what is lost and
+ * what stops: no word is ever typed to confirm. */
+void ui_confirm_danger(const char *text, const char *yes, void (*on_yes)(void *), void *user);
 
 /* One popup at a time (context menu, question) on the top layer, closed by
  * a click outside it or by back. ui_popup_open returns the panel to fill,

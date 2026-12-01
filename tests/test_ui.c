@@ -4568,24 +4568,32 @@ static void test_backup_pages(void)
     CHECK(find("never touched", 1) && find("vigil's settings", 0) && find("The whole firmware", 0),
           "Factory reset: two levels, the recordings stay");
     lv_obj_t *go_v = btn("Reset vigil's settings");
-    CHECK(lv_obj_has_state(go_v, LV_STATE_DISABLED), "off until RESET is typed");
+    CHECK(go_v && !lv_obj_has_state(go_v, LV_STATE_DISABLED) && !textarea(0), "a red button, no word to type");
     lv_obj_t *net = nth_of(&lv_switch_class, 0);
     lv_obj_add_state(net, LV_STATE_CHECKED);
     lv_obj_send_event(net, LV_EVENT_VALUE_CHANGED, NULL);
-    lv_textarea_set_text(textarea(0), "RESET");
-    lv_obj_send_event(textarea(0), LV_EVENT_VALUE_CHANGED, NULL);
     run(50);
-    CHECK(!lv_obj_has_state(go_v, LV_STATE_DISABLED) && find("may no longer be where it is now", 1),
-          "typed: on, the network's warning shown");
-    shot("config_reset");
+    CHECK(find("may no longer be where it is now", 1), "the network's warning shown");
     click_btn("Reset vigil's settings");
+    run(100);
+    CHECK(find("Reset vigil's settings and the network?", 1) && g_fc_reset < 0,
+          "asked first, saying what is lost; nothing reset yet");
+    shot("config_reset");
+    lv_obj_t *no = btn_in(lv_layer_top(), "Cancel");
+    CHECK(no && lv_obj_has_state(no, LV_STATE_FOCUSED), "Cancel has the focus: Enter right away resets nothing");
+    if (no) click_obj(no);
+    run(300);
+    CHECK(g_fc_reset < 0 && !ui_popup_is_open(), "Cancel: nothing reset");
+    click_btn("Reset vigil's settings");
+    run(100);
+    click_btn("Reset");
     run(600);
     CHECK(g_fc_reset == 0 && g_fc_reset_net == 1 && find("the image's again", 1), "vigil's settings reset");
     run(VG_DURATION_TOAST);
-    lv_textarea_set_text(textarea(1), "FACTORY");
-    lv_obj_send_event(textarea(1), LV_EVENT_VALUE_CHANGED, NULL);
-    run(50);
     click_btn("Reset the firmware");
+    run(100);
+    CHECK(find("Reset the whole firmware?", 1), "the firmware's reset asked first");
+    click_btn("Reset the firmware");            /* the question's red button, on the top layer */
     run(600);
     CHECK(g_fc_reset == 1, "the firmware's reset asked for");
     run(VG_DURATION_TOAST);
@@ -6060,7 +6068,7 @@ static void test_storage_pages(void)
               !find(SAVE, 0) && find("1.0 TB", 0),
           "Disk Manager: a row a disk (its one partition on it), their states, nothing to save");
     shot("storage_disks");
-    /* sdb's Format: the whole disk, its name typed. */
+    /* sdb's Format: the whole disk, a warning naming it and a red button. */
     lv_obj_t *fmt = btn_in(disk_row("sdb") ? disk_row("sdb") : lv_screen_active(), TR(S_FORMAT));
     CHECK(fmt != NULL, "sdb has a Format button");
     int x, y;
@@ -6069,14 +6077,12 @@ static void test_storage_pages(void)
         click_at(x, y);
     }
     lv_obj_t *go = find(LV_SYMBOL_TRASH "  Format", 0);
-    CHECK(find("Format sdb", 1) && go && lv_obj_has_state(lv_obj_get_parent(go), LV_STATE_DISABLED),
-          "the question; Format disabled");
-    lv_obj_t *name = textarea(0);
-    if (name) lv_textarea_set_text(name, "sd");
-    CHECK(go && lv_obj_has_state(lv_obj_get_parent(go), LV_STATE_DISABLED), "a wrong name: still disabled");
+    lv_obj_t *cancel = btn("Cancel");
+    CHECK(find("Format sdb?", 1) && find("SanDisk Ultra, 31.9 GB. Everything on it is erased", 1) && go &&
+              !lv_obj_has_state(lv_obj_get_parent(go), LV_STATE_DISABLED) && !textarea(0),
+          "the question: the disk named, a red Format, no name to type");
+    CHECK(cancel && lv_obj_has_state(cancel, LV_STATE_FOCUSED), "Cancel has the focus");
     shot("storage_format");
-    if (name) lv_textarea_set_text(name, "sdb");
-    CHECK(go && !lv_obj_has_state(lv_obj_get_parent(go), LV_STATE_DISABLED), "the right name: enabled");
     if (go) {
         center_of(go, &x, &y);
         click_at(x, y);
@@ -6156,13 +6162,7 @@ static void test_storage_pages(void)
     click_text(LV_SYMBOL_PLAY "  Start");
     lv_obj_t *erase = find(LV_SYMBOL_TRASH "  Erase and test", 0);
     CHECK(find("Erase this disk and test it?", 1) && find("SanDisk Ultra, serial unknown", 1) && erase &&
-          lv_obj_has_state(lv_obj_get_parent(erase), LV_STATE_DISABLED), "the write question; Erase disabled");
-    lv_obj_t *nm = NULL;
-    for (int i = 0; (nm = textarea(i)) != NULL; ++i)
-        if (!strcmp(lv_textarea_get_placeholder_text(nm), "sdb")) break;
-    CHECK(nm != NULL, "the name field");
-    if (nm) lv_textarea_set_text(nm, "sdb");
-    CHECK(erase && !lv_obj_has_state(lv_obj_get_parent(erase), LV_STATE_DISABLED), "the name typed: enabled");
+          !lv_obj_has_state(lv_obj_get_parent(erase), LV_STATE_DISABLED), "the write question: a red button");
     shot("storage_maint_write");
     if (erase) {
         int ex, ey;
@@ -6303,10 +6303,6 @@ static void shots_maint(void)
         }
     }
     click_text(LV_SYMBOL_PLAY "  Start");
-    lv_obj_t *nm = NULL;
-    for (int i = 0; (nm = textarea(i)) != NULL; ++i)
-        if (!strcmp(lv_textarea_get_placeholder_text(nm), "sdb")) break;
-    if (nm) lv_textarea_set_text(nm, "sdb");
     shot("storage-maint-write-confirm");
     memset(&g_mg_scan, 0, sizeof g_mg_scan);
 }
@@ -6332,8 +6328,6 @@ static void shots_storage(void)
     nav_to("Disk Manager");
     lv_obj_t *fmt = disk_row("sdb") ? btn_in(disk_row("sdb"), TR(S_FORMAT)) : NULL;
     if (fmt) click_obj(fmt);
-    lv_obj_t *name = textarea(0);
-    if (name) lv_textarea_set_text(name, "sdb");
     shot("storage-disks-format");
     click_text(LV_SYMBOL_CLOSE "  Cancel");
     shots_maint();
