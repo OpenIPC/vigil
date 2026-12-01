@@ -19,23 +19,31 @@
 #include "seg_writer.h"
 #include "source.h"
 
-/* The source drivers' own parsers decide: a URL vigild accepts here is one
- * a channel can be created from (cheap: no connection is made). */
-static int check_url(const char *v, char *msg, size_t cap)
+/* A host name or address (an IPv6 literal without brackets). */
+static int check_cam_host(const char *v, char *msg, size_t cap)
 {
-    if (!*v) return 0;                  /* an empty slot (camera_fields: url) */
-    source_t *s = source_create(v, 0);
-    if (!s) {
-        snprintf(msg, cap, "not a camera URL (schemes: %s)", source_schemes());
-        return -1;
-    }
-    source_destroy(s);
+    for (const unsigned char *p = (const unsigned char *)v; *p; ++p)
+        if (*p <= 0x20 || *p == 0x7f || strchr("/?#@[]\\\"'", *p)) {
+            snprintf(msg, cap, "a host name or address, nothing else");
+            return -1;
+        }
     return 0;
 }
 
-static int check_sub_url(const char *v, char *msg, size_t cap)
+/* An HTTP or RTSP request path: it goes on the request line as it is. */
+static int check_cam_path(const char *v, char *msg, size_t cap)
 {
-    return *v ? check_url(v, msg, cap) : 0;
+    if (!*v) return 0;
+    if (v[0] != '/') {
+        snprintf(msg, cap, "must start with /");
+        return -1;
+    }
+    for (const unsigned char *p = (const unsigned char *)v; *p; ++p)
+        if (*p <= 0x20 || *p == 0x7f) {
+            snprintf(msg, cap, "no spaces or control characters (write a space as %%20)");
+            return -1;
+        }
+    return 0;
 }
 
 static int check_abs_path(const char *v, char *msg, size_t cap, int empty_ok)
@@ -319,26 +327,9 @@ static int check_url_path(const char *v, char *msg, size_t cap)
     return check_word(v, msg, cap);
 }
 
-/* ONVIF events need a device service the client can reach without TLS;
- * the camera's user and password come from its URL, not this one. */
-static int check_onvif_url(const char *v, char *msg, size_t cap)
-{
-    if (!*v) return 0;
-    if (strncmp(v, "http://", 7)) {
-        snprintf(msg, cap, "must start with http://");
-        return -1;
-    }
-    if (strchr(v + 7, '@')) {
-        snprintf(msg, cap, "no user or password here: the camera URL's are used");
-        return -1;
-    }
-    return check_word(v, msg, cap);
-}
-
-/* As onvif_url: the camera URL's user and password log in. */
-static int check_snapshot_url(const char *v, char *msg, size_t cap) { return check_onvif_url(v, msg, cap); }
-
 static const char *const off_on[] = { "off", "on", NULL };
+static const char *const cam_protocols[] = { "", "rtsp", "netip", "dahua", "capture", NULL };
+static const char *const cam_streams[] = { "main", "sub", NULL };
 static const char *const snapshot_sources[] = { "auto", "camera", "nvr", NULL };
 static const char *const events_modes[] = { "auto", "netip", "onvif", "majestic", "off", NULL };
 static const char *const metadata_modes[] = { "auto", "on", "off", NULL };
@@ -400,34 +391,60 @@ static int check_prefer(const char *v, char *msg, size_t cap)
 
 
 static const schema_field_t camera_fields[] = {
-    { .key = "url", STR(config_camera_t, url), .def_str = "", .secret = SCHEMA_SECRET_URL,
-      .live = 1, .check = check_url, .label = "Source URL",
-      .help = "rtsp://[user:pass@]host[:554]/path, "
-              "netip://[user:pass@]host[:34567]/[?ch=N&stream=main|extra], "
-              "dahua://[user:pass@]host[:37777]/[?ch=N&stream=main|sub] or capture:N. "
-              "The password is shown as *** and kept when sent back unchanged; in this file it is "
-              "sealed (enc:v1:..., docs/security.md). "
-              "Empty: no camera in this channel (the list is in channel order)." },
+    { .key = "protocol", ENUM(config_camera_t, addr.protocol, cam_protocols), .def_str = "", .live = 1,
+      .label = "Protocol",
+      .help = "How the camera is reached: rtsp, netip (Xiongmai), dahua (Dahua's own protocol), capture (a "
+              "local video input of a DVR board). Empty: no camera in this channel (the list is in channel "
+              "order)." },
+    { .key = "host", STR(config_camera_t, addr.host), .def_str = "", .live = 1, .check = check_cam_host,
+      .label = "Host", .help = "The camera's address or host name (not for capture)." },
+    { .key = "port", INT(config_camera_t, addr.port), .def_int = 0, .min = 0, .max = 65535, .live = 1,
+      .label = "Port", .help = "0: the protocol's own (RTSP 554, NETIP 34567, Dahua 37777)." },
+    { .key = "user", STR(config_camera_t, addr.user), .def_str = "", .live = 1, .label = "User",
+      .help = "Logs in to the camera for everything vigil asks of it: its streams, snapshots, PTZ, talk, "
+              "settings, ONVIF. Empty: admin for NETIP and Dahua, none for RTSP. Any characters." },
+    { .key = "password", STR(config_camera_t, addr.password), .def_str = "", .secret = SCHEMA_SECRET,
+      .live = 1, .label = "Password",
+      .help = "The user's password; any characters. Shown as *** and kept when sent back so; in this "
+              "file it is sealed (enc:v1:..., docs/security.md)." },
+    { .key = "channel", INT(config_camera_t, addr.channel), .def_int = 0, .min = 0, .max = 255, .live = 1,
+      .label = "Channel",
+      .help = "NETIP and Dahua: the device's channel, counted from 0 (an NVR's or an encoder's inputs); "
+              "capture: the local input." },
+    { .key = "stream", ENUM(config_camera_t, addr.stream, cam_streams), .def_str = "main", .live = 1,
+      .label = "Stream",
+      .help = "NETIP and Dahua: the channel's stream taken as this camera's main stream; sub leaves it "
+              "without a sub-stream." },
+    { .key = "path", STR(config_camera_t, addr.path), .def_str = "", .live = 1, .check = check_cam_path,
+      .label = "RTSP path",
+      .help = "RTSP: the main stream's path and query on the camera, /stream1, "
+              "/cam/realmonitor?channel=1&subtype=0; empty: /." },
+    { .key = "sub_path", STR(config_camera_t, addr.sub_path), .def_str = "", .live = 1, .check = check_cam_path,
+      .label = "RTSP sub-stream path",
+      .help = "RTSP: the sub-stream's path and query, used in multi-window views (the main stream full "
+              "screen and for recording). Empty: none, the main stream everywhere. NETIP and Dahua take "
+              "their channel's sub-stream themselves." },
     { .key = "name", STR(config_camera_t, name), .def_str = "", .live = 1,
       .label = "Name", .help = "Shown in the status and the API; empty: the camera's host." },
     { .key = "enabled", BOOL(config_camera_t, enabled), .def_int = 1, .live = 1,
       .label = "Enabled", .help = "A disabled camera keeps its tile, empty." },
-    { .key = "sub_url", STR(config_camera_t, sub_url), .def_str = "", .secret = SCHEMA_SECRET_URL,
-      .live = 1, .check = check_sub_url, .label = "Sub-stream URL",
-      .help = "Used in multi-window views; the main URL is used full screen and for recording. "
-              "Empty: derived for NETIP and Dahua, otherwise the main stream everywhere." },
     { .key = "events", ENUM(config_camera_t, events, events_modes), .def_str = "auto", .live = 1,
       .label = "Camera events",
       .help = "Where its alarms (motion, people, vehicles, line crossing, video loss, tamper, "
-              "alarm input) come from. auto: NETIP alarms for a netip:// camera, the events of a dahua:// "
+              "alarm input) come from. auto: NETIP alarms for a netip camera, the events of a dahua "
               "camera's own connection (Dahua's eventManager), else ONVIF events "
               "when it has them; netip; onvif (a NETIP camera's too); majestic: as auto, and the licence "
               "plates of OpenIPC majestic's own analytics feed (http://host/api/v1/analytics; its "
               "format not confirmed yet); off." },
-    { .key = "onvif_url", STR(config_camera_t, onvif_url), .def_str = "", .live = 1, .check = check_onvif_url,
-      .label = "ONVIF address",
-      .help = "Its ONVIF device service for the events and PTZ, http://host[:port]/onvif/device_service; "
-              "the URL's user and password log in. Empty: found from its address." },
+    { .key = "onvif_port", INT(config_camera_t, addr.onvif_port), .def_int = 0, .min = 0, .max = 65535,
+      .live = 1, .label = "ONVIF port",
+      .help = "Its ONVIF device service, for the events and PTZ: the HTTP port on the camera's host (0: 80 "
+              "when onvif_path is set). With onvif_path empty too: found from its address. The camera's "
+              "user and password log in." },
+    { .key = "onvif_path", STR(config_camera_t, addr.onvif_path), .def_str = "", .live = 1,
+      .check = check_cam_path, .label = "ONVIF path",
+      .help = "The device service's path (/onvif/device_service when onvif_port is set and this is "
+              "empty)." },
     { .key = "audio", ENUM(config_camera_t, audio, audio_modes), .def_str = "auto", .live = 1,
       .label = "Audio",
       .help = "The camera's sound (G.711, AAC or Opus, from its main stream): auto takes it when the "
@@ -441,18 +458,20 @@ static const schema_field_t camera_fields[] = {
               "camera's main stream." },
     { .key = "ptz", ENUM(config_camera_t, ptz, ptz_modes), .def_str = "auto", .live = 1, .label = "PTZ",
       .help = "How the camera is moved (pan, tilt, zoom, focus, presets). auto: NETIP's PTZ control for a "
-              "netip:// camera, Dahua's (port 37777) for a dahua:// one, ONVIF's PTZ service for the others "
+              "netip camera, Dahua's (port 37777) for a dahua one, ONVIF's PTZ service for the others "
               "when the camera has one; netip, onvif, dahua: that one (an RTSP camera's NETIP on port 34567 "
               "of its host, its Dahua protocol on 37777); off: no PTZ for this camera." },
     { .key = "talk", ENUM(config_camera_t, talk, talk_modes), .def_str = "auto", .live = 1, .label = "Talk",
-      .help = "Talking to the camera's speaker (two-way audio). auto: NETIP's talk for a netip:// camera, "
-              "the RTSP audio back channel (ONVIF) for an rtsp:// one; netip, onvif: that one (an RTSP "
+      .help = "Talking to the camera's speaker (two-way audio). auto: NETIP's talk for a netip camera, "
+              "the RTSP audio back channel (ONVIF) for an rtsp one; netip, onvif: that one (an RTSP "
               "camera's NETIP on port 34567 of its host); off: nobody talks to this camera." },
-    { .key = "snapshot_url", STR(config_camera_t, snapshot_url), .def_str = "", .live = 1,
-      .check = check_snapshot_url, .label = "Snapshot URL",
-      .help = "Where the camera gives a JPEG over HTTP (http://host/cgi-bin/snapshot.cgi), for a camera "
-              "with neither NETIP nor ONVIF; the URL's user and password log in. Empty: the camera's "
+    { .key = "snapshot_path", STR(config_camera_t, addr.snapshot_path), .def_str = "", .live = 1,
+      .check = check_cam_path, .label = "Snapshot path",
+      .help = "Where the camera gives a JPEG over HTTP on its host (/cgi-bin/snapshot.cgi), for a camera "
+              "with neither NETIP nor ONVIF; the camera's user and password log in. Empty: the camera's "
               "NETIP or ONVIF snapshot, else the recorder's own picture of it." },
+    { .key = "snapshot_port", INT(config_camera_t, addr.snapshot_port), .def_int = 0, .min = 0, .max = 65535,
+      .live = 1, .label = "Snapshot port", .help = "Its HTTP port; 0: 80." },
     { .key = "snapshot_on_event", ENUM(config_camera_t, snapshot_on_event, off_on), .def_str = "off", .live = 1,
       .label = "Snapshots on events",
       .help = "on: when the camera reports an event (motion, people, a line crossed, ...), "
@@ -464,7 +483,7 @@ static const schema_field_t camera_fields[] = {
               "a low-resolution copy kept longer (record.sub_share, quota[].sub_max_gb)." },
     { .key = "ai_push", ENUM(config_camera_t, ai_push, ai_push_modes), .def_str = "auto", .live = 1,
       .label = "AI pictures",
-      .help = "A netip:// camera's AI detections with their pictures (the whole frame and the plate, the "
+      .help = "A netip camera's AI detections with their pictures (the whole frame and the plate, the "
               "person or the face), asked for over its NETIP connection (OPIntelAnalysePushImg) and kept in "
               "the images share (record.images_pct). auto: licence plates and people, where the camera "
               "pushes them; plates; people; faces; all (plates, people, faces); off. A kind the camera "
@@ -473,7 +492,7 @@ static const schema_field_t camera_fields[] = {
       .label = "Set its clock",
       .help = "on: the camera's clock is set to the recorder's (its local time) when it connects and twice "
               "a day, for the time it draws on the picture and keeps in its own recordings; where its "
-              "protocol can (a dahua:// camera). off: its clock is left alone." },
+              "protocol can (a dahua camera). off: its clock is left alone." },
 };
 
 static const schema_field_t snapshot_fields[] = {
@@ -483,7 +502,7 @@ static const schema_field_t snapshot_fields[] = {
               "record.path (/mnt/sda1/rec: /mnt/sda1/snapshots)." },
     { .key = "source", ENUM(config_snapshot_t, source, snapshot_sources), .def_str = "auto", .live = 1,
       .label = "Source",
-      .help = "auto: the camera's own JPEG (NETIP, ONVIF, snapshot_url: full size), else the picture the "
+      .help = "auto: the camera's own JPEG (NETIP, ONVIF, cameras[].snapshot_path: full size), else the picture the "
               "recorder decodes for the screen; camera; nvr (only a channel on screen has one)." },
     { .key = "max_mb", INT(config_snapshot_t, max_mb), .def_int = 1024, .min = 0, .max = 1000000, .live = 1,
       .label = "Space (MB)", .help = "The oldest snapshots go when they take more. 0: no limit." },
@@ -1305,9 +1324,9 @@ static const schema_field_t discovery_fields[] = {
               "NETIP names both streams, ONVIF asks the camera, Dahua's RTSP path is fixed." },
     { .key = "dahua_native", BOOL(config_discovery_t, dahua_native), .def_int = 0, .live = 1,
       .label = "Dahua's own protocol",
-      .help = "A Dahua camera found (DHIP) is added over Dahua's own protocol (dahua://, its TCP port "
+      .help = "A Dahua camera found (DHIP) is added over Dahua's own protocol (protocol dahua, its TCP port "
               "37777: its events and PTZ over it too) rather than its RTSP path. Off: the RTSP path, which "
-              "every Dahua camera has; dahua:// is not confirmed on a real camera yet." },
+              "every Dahua camera has; Dahua's own protocol is not confirmed on a real camera yet." },
 };
 
 static const schema_field_t onvif_server_fields[] = {
@@ -1462,6 +1481,20 @@ int config_check_aliases(const vigil_config_t *c, const vigil_config_t *old, sch
             schema_error(errs, path, "%s", err[0] ? err : "the system has this address already");
             rc = -1;
         }
+    }
+    return rc;
+}
+
+int config_check_cameras(const vigil_config_t *c, schema_errors_t *errs)
+{
+    int rc = 0;
+    for (int i = 0; i < c->n_cameras && i < CHANNEL_MAX; ++i) {
+        const config_camera_t *cam = &c->cameras[i];
+        if (!cam->addr.protocol[0] || !cam->enabled || cam_is(&cam->addr, "capture") || cam->addr.host[0]) continue;
+        char path[48];
+        snprintf(path, sizeof path, "cameras[%d].host", i);
+        schema_error(errs, path, "a %s camera needs its host", cam->addr.protocol);
+        rc = -1;
     }
     return rc;
 }

@@ -35,6 +35,7 @@
 #include "src/misc/lv_event_private.h"     /* lv_event_dsc_t's filter, for the gap check */
 
 #include "ai_img.h"
+#include "cam_url.h"
 #include "alarm.h"
 #include "cJSON.h"
 #include "buzzer.h"
@@ -80,6 +81,16 @@
 
 #define W 1280
 #define H 720
+
+
+static const char *onvif_s(const cam_addr_t *a)
+{
+    static char buf[2][200];
+    static int n;
+    char *o = buf[n++ & 1];
+    cam_addr_onvif_url(a, o, 200);
+    return o;
+}
 
 static int g_fail, g_checks;
 #define CHECK(cond, ...) do { ++g_checks; if (!(cond)) { ++g_fail; \
@@ -3232,65 +3243,76 @@ static void open_form(const char *key)
     run(100);
 }
 
-/* A camera's URLs (as the model shows them) back into the add window's
- * fields: every form the window builds, and what it cannot hold. */
+/* A camera's settings as the model shows them (the password "***"),
+ * written the short way: an older file's URLs. */
+static int from_url(const char *url, const char *sub_url, const char *onvif_url, ui_manual_t *m)
+{
+    cam_addr_t a = cam_url(url), s = cam_url(sub_url ? sub_url : "");
+    ui_cam_fields_t f;
+    memset(&f, 0, sizeof f);
+    snprintf(f.protocol, sizeof f.protocol, "%s", a.protocol);
+    snprintf(f.host, sizeof f.host, "%s", a.host);
+    snprintf(f.user, sizeof f.user, "%s", a.user);
+    snprintf(f.pass, sizeof f.pass, "%s", a.password);
+    snprintf(f.stream, sizeof f.stream, "%s", a.stream);
+    snprintf(f.path, sizeof f.path, "%s", a.path);
+    if (cam_is(&s, "rtsp")) snprintf(f.sub_path, sizeof f.sub_path, "%s", s.path);
+    f.port = a.port;
+    f.channel = a.channel;
+    if (onvif_url) {
+        char u[64], pw[128], h[128];
+        if (cam_http_split(onvif_url, u, sizeof u, pw, sizeof pw, h, sizeof h, &f.onvif_port, f.onvif_path,
+                           sizeof f.onvif_path) < 0 || strcmp(h, a.host))
+            f.onvif_port = 0, f.onvif_path[0] = 0;
+    }
+    return ui_manual_from_fields(&f, m);
+}
+
+/* A camera's settings (as the model shows them) back into the add
+ * window's fields: every form the window makes, and what it cannot hold. */
 static void test_cam_url(void)
 {
     ui_manual_t m;
-    CHECK(ui_manual_from_url("netip://admin:***@192.168.1.30:34567/?ch=1&stream=main", "", NULL, &m) ==
-                  UI_URL_EXACT &&
+    CHECK(from_url("netip://admin:***@192.168.1.30:34567/?ch=1&stream=main", "", NULL, &m) == 0 &&
               m.kind == UI_MANUAL_NETIP && !strcmp(m.host, "192.168.1.30") && m.port == 34567 &&
               !strcmp(m.user, "admin") && !strcmp(m.pass, "***") && m.dev_channel == 2,
           "netip: %s:%d %s ch %d", m.host, m.port, m.user, m.dev_channel);
-    CHECK(ui_manual_from_url("netip://cam.local/", "", NULL, &m) == UI_URL_EXACT && m.kind == UI_MANUAL_NETIP &&
-              m.port == 34567 && !m.user[0] && !m.pass[0] && m.dev_channel == 1,
+    CHECK(from_url("netip://cam.local/", "", NULL, &m) == 0 && m.kind == UI_MANUAL_NETIP && m.port == 34567 &&
+              !m.user[0] && !m.pass[0] && m.dev_channel == 1,
           "netip, nothing but the host");
-    CHECK(ui_manual_from_url("netip://u:***@h/?stream=main&ch=3", "netip://u:***@h:34567/?ch=3&stream=extra", NULL,
-                             &m) == UI_URL_EXACT && m.dev_channel == 4,
-          "netip: its derived sub-stream written out");
-    CHECK(ui_manual_from_url("netip://h/?ch=0&stream=extra", "", NULL, &m) == UI_URL_NONE, "netip: extra as main");
-    CHECK(ui_manual_from_url("netip://h/?ch=0&stream=main", "netip://other/?ch=0&stream=extra", NULL, &m) ==
-              UI_URL_NONE, "netip: a sub-stream of its own");
-    CHECK(ui_manual_from_url("netip://h/?ch=0&x=1", "", NULL, &m) == UI_URL_NONE, "netip: another parameter");
-    CHECK(ui_manual_from_url("dahua://op:***@192.168.1.60:37777/?ch=2&stream=main", "", NULL, &m) == UI_URL_EXACT &&
+    CHECK(from_url("netip://h/?ch=0&stream=extra", "", NULL, &m) < 0, "netip: extra as main");
+    CHECK(from_url("dahua://op:***@192.168.1.60:37777/?ch=2&stream=main", "", NULL, &m) == 0 &&
               m.kind == UI_MANUAL_DAHUA_TCP && !strcmp(m.host, "192.168.1.60") && m.port == 37777 &&
               !strcmp(m.user, "op") && m.dev_channel == 3,
-          "dahua://: %s:%d ch %d", m.host, m.port, m.dev_channel);
-    CHECK(ui_manual_from_url("dahua://h/?ch=0&stream=main", "dahua://h:37777/?ch=0&stream=sub", NULL, &m) ==
-                  UI_URL_EXACT && m.kind == UI_MANUAL_DAHUA_TCP && m.port == 37777,
-          "dahua://: its derived sub-stream written out");
-    CHECK(ui_manual_from_url("dahua://h/?ch=0&stream=sub", "", NULL, &m) == UI_URL_NONE, "dahua://: sub as main");
-    CHECK(ui_manual_from_url("dahua://h/?ch=0&stream=extra", "", NULL, &m) == UI_URL_NONE, "dahua://: NETIP's word");
-    CHECK(ui_manual_from_url("rtsp://op:***@nvr:554/cam/realmonitor?channel=3&subtype=0",
-                             "rtsp://op:***@nvr/cam/realmonitor?channel=3&subtype=1", NULL, &m) == UI_URL_EXACT &&
+          "dahua: %s:%d ch %d", m.host, m.port, m.dev_channel);
+    CHECK(from_url("dahua://h/?ch=0&stream=sub", "", NULL, &m) < 0, "dahua: sub as main");
+    CHECK(from_url("rtsp://op:***@nvr:554/cam/realmonitor?channel=3&subtype=0",
+                   "rtsp://op:***@nvr/cam/realmonitor?channel=3&subtype=1", NULL, &m) == 0 &&
               m.kind == UI_MANUAL_DAHUA && m.dev_channel == 3 && m.port == 554 && !strcmp(m.user, "op"),
           "dahua, channel %d", m.dev_channel);
-    CHECK(ui_manual_from_url("rtsp://op:***@nvr/cam/realmonitor?channel=3&subtype=0", "", NULL, &m) ==
-                  UI_URL_EXACT &&
+    CHECK(from_url("rtsp://op:***@nvr/cam/realmonitor?channel=3&subtype=0", "", NULL, &m) == 0 &&
               m.kind == UI_MANUAL_RTSP && !strcmp(m.main_path, "/cam/realmonitor?channel=3&subtype=0"),
           "dahua's path without its sub-stream: plain RTSP, as it is");
-    CHECK(ui_manual_from_url("rtsp://admin:***@10.0.0.5:554/Streaming/Channels/101",
-                             "rtsp://admin:***@10.0.0.5/Streaming/Channels/102",
-                             "http://10.0.0.5:8080/onvif/device_service", &m) == UI_URL_EXACT &&
+    CHECK(from_url("rtsp://admin:***@10.0.0.5:554/Streaming/Channels/101",
+                   "rtsp://admin:***@10.0.0.5/Streaming/Channels/102", "http://10.0.0.5:8080/onvif/device_service",
+                   &m) == 0 &&
               m.kind == UI_MANUAL_ONVIF && m.port == 8080 && !strcmp(m.main_path, "/Streaming/Channels/101") &&
               !strcmp(m.sub_path, "/Streaming/Channels/102"),
           "onvif: its device service's port, the paths kept for RTSP");
-    CHECK(ui_manual_from_url("rtsp://10.0.0.5/x", "", "http://10.0.0.9/onvif/device_service", &m) == UI_URL_EXACT &&
+    CHECK(from_url("rtsp://10.0.0.5/x", "", "http://10.0.0.9/onvif/device_service", &m) == 0 &&
               m.kind == UI_MANUAL_RTSP, "an ONVIF address on another host: RTSP");
-    CHECK(ui_manual_from_url("rtsp://10.0.0.6:8554", "", NULL, &m) == UI_URL_EXACT && m.kind == UI_MANUAL_RTSP &&
-              m.port == 8554 && !m.user[0] && !strcmp(m.main_path, "/"), "rtsp, no path: /");
-    CHECK(ui_manual_from_url("rtsp://a:***@h/m", "rtsp://a:***@h2/s", NULL, &m) == UI_URL_WHOLE &&
-              !strcmp(m.main_path, "/m") && !strcmp(m.sub_path, "rtsp://a:***@h2/s"),
-          "a sub-stream elsewhere: whole");
-    CHECK(ui_manual_from_url("rtsp://a:***@h/x?k=v@w", "", NULL, &m) == UI_URL_WHOLE && m.kind == UI_MANUAL_RTSP &&
-              !strcmp(m.host, "h") && !strcmp(m.main_path, "rtsp://a:***@h/x?k=v@w") && !m.user[0],
-          "an '@' past the host: whole");
-    CHECK(ui_manual_from_url("rtsp://[fe80::1]/x", "", NULL, &m) == UI_URL_NONE, "IPv6");
-    CHECK(ui_manual_from_url("capture:0", "", NULL, &m) == UI_URL_NONE &&
-              ui_manual_from_url("", "", NULL, &m) == UI_URL_NONE &&
-              ui_manual_from_url("http://h/x", "", NULL, &m) == UI_URL_NONE &&
-              ui_manual_from_url("rtsp://h:99999/x", "", NULL, &m) == UI_URL_NONE,
-          "capture:N, empty, http, a bad port");
+    CHECK(from_url("rtsp://10.0.0.6:8554", "", NULL, &m) == 0 && m.kind == UI_MANUAL_RTSP && m.port == 8554 &&
+              !m.user[0] && !strcmp(m.main_path, "/"), "rtsp, no path: /");
+    /* Any characters in the login: shown as they are, never escaped. */
+    ui_cam_fields_t f;
+    memset(&f, 0, sizeof f);
+    snprintf(f.protocol, sizeof f.protocol, "netip");
+    snprintf(f.host, sizeof f.host, "10.0.0.7");
+    snprintf(f.user, sizeof f.user, "a@b:c");
+    snprintf(f.pass, sizeof f.pass, "p@ss:w/o?r#d \"x\" \\y %%41 z");
+    CHECK(ui_manual_from_fields(&f, &m) == 0 && !strcmp(m.user, "a@b:c") &&
+              !strcmp(m.pass, "p@ss:w/o?r#d \"x\" \\y %41 z"), "the login as it is: %s", m.pass);
+    CHECK(from_url("capture:0", "", NULL, &m) < 0 && from_url("", "", NULL, &m) < 0, "capture, empty");
 }
 
 static void test_layout_math(void)
@@ -3886,8 +3908,8 @@ static void test_cameras(void)
     vigil_config_t c;
     config_get(&c);
     CHECK(g_de_n == 1 && g_de_ch == 1 && g_de_keep && !strcmp(c.cameras[0].name, "Front gate") &&
-          !strcmp(c.cameras[0].url, "rtsp://admin:secret@192.168.1.10/stream1") && find("Search settings", 1),
-          "name saved, the URL and password kept (%s); the window closes", c.cameras[0].url);
+          !strcmp(cam_s(&c.cameras[0].addr), "rtsp://admin:secret@192.168.1.10/stream1") && find("Search settings", 1),
+          "name saved, the URL and password kept (%s); the window closes", cam_s(&c.cameras[0].addr));
 
     /* A change, then back: nothing saved. */
     click_chan_icon(0, CH_OP, OP_EDIT);
@@ -3914,7 +3936,7 @@ static void test_cameras(void)
     run(100);
     config_get(&c);
     CHECK(!ui_popup_is_open() && !strcmp(c.cameras[0].name, "Gate 1") &&
-          !strcmp(c.cameras[0].url, "rtsp://admin:secret@192.168.1.10/stream1"), "renamed, password kept: %s",
+          !strcmp(cam_s(&c.cameras[0].addr), "rtsp://admin:secret@192.168.1.10/stream1"), "renamed, password kept: %s",
           c.cameras[0].name);
     run(VG_DURATION_TOAST);
 
@@ -4331,6 +4353,38 @@ static void test_channels_scroll(void)
 /* Manual add: the page per protocol, Test (OK, an authentication
  * error), Save into the first empty channel, and asking before replacing. */
 /* The drop-down in the row labelled `label`. */
+/* The first dropdown in `o` or under it. */
+static lv_obj_t *dd_first(lv_obj_t *o)
+{
+    if (lv_obj_check_type(o, &lv_dropdown_class)) return o;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i) {
+        lv_obj_t *r = dd_first(lv_obj_get_child(o, (int32_t)i));
+        if (r) return r;
+    }
+    return NULL;
+}
+
+/* The dropdown nearest the label `label` in a form: the first in the
+ * smallest box holding both (its row). */
+static lv_obj_t *dd_row(const char *label)
+{
+    lv_obj_t *dd = NULL;
+    for (lv_obj_t *l = find(label, 0); l && !dd; l = lv_obj_get_parent(l)) dd = dd_first(l);
+    return dd;
+}
+
+/* The text field nearest the label `label`: the first in the smallest
+ * box holding both (a form's row). */
+static lv_obj_t *ta_near(const char *label)
+{
+    lv_obj_t *ta = NULL;
+    for (lv_obj_t *l = find(label, 0); l && !ta; l = lv_obj_get_parent(l)) {
+        int seen = 0;
+        ta = find_textarea(l, 0, &seen);
+    }
+    return ta;
+}
+
 static lv_obj_t *dd_near(const char *label)
 {
     lv_obj_t *dd = NULL;
@@ -4820,9 +4874,9 @@ static void test_same_redacted_urls(void)
     run(400);
     vigil_config_t c;
     config_get(&c);
-    CHECK(!strcmp(c.cameras[0].url, "rtsp://admin:one@192.168.1.20/s") &&
-          !strcmp(c.cameras[1].url, "rtsp://admin:two@192.168.1.20/s") && !strcmp(c.cameras[1].name, "B2"),
-          "each camera keeps its own password: %s, %s", c.cameras[0].url, c.cameras[1].url);
+    CHECK(!strcmp(cam_s(&c.cameras[0].addr), "rtsp://admin:one@192.168.1.20/s") &&
+          !strcmp(cam_s(&c.cameras[1].addr), "rtsp://admin:two@192.168.1.20/s") && !strcmp(c.cameras[1].name, "B2"),
+          "each camera keeps its own password: %s, %s", cam_s(&c.cameras[0].addr), cam_s(&c.cameras[1].addr));
     /* A field the URL comes from changed, the password left "***": its
      * own stored password in the new URL, not the other camera's. */
     click_chan_icon(1, CH_OP, OP_EDIT);
@@ -4831,9 +4885,9 @@ static void test_same_redacted_urls(void)
     run(400);
     config_get(&c);
     CHECK(!g_de_keep && g_de_manual.stored == 2 && !strcmp(g_de_manual.pass, "***") &&
-          !strcmp(c.cameras[1].url, "rtsp://admin:two@192.168.1.20:554/s2") &&
-          !strcmp(c.cameras[0].url, "rtsp://admin:one@192.168.1.20/s"), "a new path, its own password: %s",
-          c.cameras[1].url);
+          !strcmp(cam_s(&c.cameras[1].addr), "rtsp://admin:two@192.168.1.20:554/s2") &&
+          !strcmp(cam_s(&c.cameras[0].addr), "rtsp://admin:one@192.168.1.20/s"), "a new path, its own password: %s",
+          cam_s(&c.cameras[1].addr));
 
     /* Changed through the API while the window is open: refused, nothing
      * of the API's change lost, back to the (current) list. */
@@ -4850,11 +4904,12 @@ static void test_same_redacted_urls(void)
 }
 
 /* Editing a camera in the add window: a NETIP camera filled in, Test with
- * the password untouched, a new name saved with the URL and every other
- * setting kept, a new address refused until the password is typed again
- * (then its ONVIF address follows); a Dahua one; one whose sub-stream is
- * elsewhere (kept whole); one the window cannot show (the camera form);
- * More settings... */
+ * the password untouched, a new name saved with the address and every
+ * other setting kept, a new address refused until the password is typed
+ * again (then its ONVIF device service follows, being on its host); a
+ * Dahua one; one whose older sub_url was elsewhere (dropped when it was
+ * read); one the window cannot show (the camera form); More settings...
+ * The cameras are put as older URLs (the API's deprecated keys). */
 static void cam_get(int ch, const char *key, char *buf, size_t cap)
 {
     int sec = -1;
@@ -4907,12 +4962,12 @@ static void test_channel_edit(void)
     vigil_config_t c;
     config_get(&c);
     const config_camera_t *k = &c.cameras[0];
-    CHECK(g_de_keep && !strcmp(k->url, "netip://admin:nsecret@192.168.1.30:34567/?ch=1&stream=main") &&
+    CHECK(g_de_keep && !strcmp(cam_s(&k->addr), "netip://admin:nsecret@192.168.1.30:34567/?ch=1&stream=main") &&
           !strcmp(k->name, "Gate 2") && !k->enabled && !strcmp(k->events, "onvif") &&
-          !strcmp(k->onvif_url, "http://192.168.1.30:8899/onvif/device_service") && !strcmp(k->audio, "off") &&
+          !strcmp(onvif_s(&k->addr), "http://192.168.1.30:8899/onvif/device_service") && !strcmp(k->audio, "off") &&
           !strcmp(k->ptz, "off") && !strcmp(k->talk, "off") && !strcmp(k->metadata, "on") &&
           !strcmp(k->record_sub, "on") && find("Search settings", 1),
-          "renamed; the URL, password and every other setting kept (%s)", k->url);
+          "renamed; the URL, password and every other setting kept (%s)", cam_s(&k->addr));
     run(VG_DURATION_TOAST);
 
     /* Another address, the password left "***": refused (the stored one
@@ -4923,17 +4978,18 @@ static void test_channel_edit(void)
     run(400);
     config_get(&c);
     CHECK(find("Edit CAM1", 0) && find("type the password again", 1) &&
-          !strcmp(c.cameras[0].url, "netip://admin:nsecret@192.168.1.30:34567/?ch=1&stream=main"),
+          !strcmp(cam_s(&c.cameras[0].addr), "netip://admin:nsecret@192.168.1.30:34567/?ch=1&stream=main"),
           "a new address with ***: not saved, the password asked for");
     shot("channel_edit_moved");
     lv_textarea_set_text(textarea(3), "npw");
     click_text(SAVE);
     run(400);
     config_get(&c);
-    CHECK(!strcmp(k->url, "netip://admin:npw@192.168.1.32:34567/?ch=1&stream=main") && !k->sub_url[0] &&
-          !strcmp(k->onvif_url, "http://192.168.1.32:8899/onvif/device_service") && !strcmp(k->name, "Gate 2") &&
-          !strcmp(k->events, "onvif") && !strcmp(k->record_sub, "on") && !k->enabled,
-          "the new address and password; ONVIF moved along, the rest kept (%s, %s)", k->url, k->onvif_url);
+    CHECK(!strcmp(cam_s(&k->addr), "netip://admin:npw@192.168.1.32:34567/?ch=1&stream=main") &&
+          !k->addr.sub_path[0] && !strcmp(onvif_s(&k->addr), "http://192.168.1.32:8899/onvif/device_service") &&
+          !strcmp(k->name, "Gate 2") && !strcmp(k->events, "onvif") && !strcmp(k->record_sub, "on") && !k->enabled,
+          "the new address and password; ONVIF moved along, the rest kept (%s, %s)", cam_s(&k->addr),
+          onvif_s(&k->addr));
     run(VG_DURATION_TOAST);
 
     /* Dahua */
@@ -4948,36 +5004,35 @@ static void test_channel_edit(void)
     /* More settings...: the camera form, in place of the window. */
     click_text(LV_SYMBOL_SETTINGS "  More settings...");
     run(100);
-    CHECK(find("Cameras: 2", 0) && find("Source URL", 1) && find("Camera events", 1),
+    CHECK(find("Cameras: 2", 0) && find("RTSP path", 1) && find("Camera events", 1),
           "More settings...: the camera form for CAM2");
     button(BTN_RIGHT);
     run(100);
     CHECK(find("Search settings", 1), "Back: Channels");
 
-    /* A sub-stream on another device: kept whole. */
+    /* An older sub_url on another device: dropped when it was read, the
+     * camera's own stream everywhere. */
     click_chan_icon(2, CH_OP, OP_EDIT);
     sel[0] = 0;
     if (dd_near("Protocol")) lv_dropdown_get_selected_str(dd_near("Protocol"), sel, sizeof sel);
     CHECK(find("Edit CAM3", 0) && !strcmp(sel, "Generic RTSP") && !strcmp(lv_textarea_get_text(textarea(5)), "/main") &&
-          !strcmp(lv_textarea_get_text(textarea(6)), "rtsp://admin:***@192.168.1.41/sub") &&
-          find("its whole URL", 1), "a sub-stream elsewhere: its whole URL, said so");
-    shot("channel_edit_whole");
+          !lv_textarea_get_text(textarea(6))[0], "a sub-stream elsewhere: none any more");
     lv_textarea_set_text(textarea(5), "/main2");
     click_text(SAVE);
     run(400);
     config_get(&c);
-    CHECK(!strcmp(c.cameras[2].url, "rtsp://admin:m1@192.168.1.40:554/main2") &&
-          !strcmp(c.cameras[2].sub_url, "rtsp://admin:s1@192.168.1.41/sub") && !strcmp(c.cameras[2].name, "Odd"),
-          "a new path; each stream its own stored password (%s, %s)", c.cameras[2].url, c.cameras[2].sub_url);
+    CHECK(!strcmp(cam_s(&c.cameras[2].addr), "rtsp://admin:m1@192.168.1.40:554/main2") &&
+          !c.cameras[2].addr.sub_path[0] && !strcmp(c.cameras[2].name, "Odd"),
+          "a new path, its stored password (%s)", cam_s(&c.cameras[2].addr));
     run(VG_DURATION_TOAST);
 
     /* NETIP's extra stream as the main one: the camera form. */
-    char url[256];
-    cam_get(3, "url", url, sizeof url);
+    char host[256];
+    cam_get(3, "host", host, sizeof host);
     click_chan_icon(3, CH_OP, OP_EDIT);
     run(100);
-    CHECK(find("Cameras: 4", 0) && find("Source URL", 1) && !strcmp(lv_textarea_get_text(textarea(0)), url),
-          "a URL the window cannot show: the camera form (%s)", url);
+    CHECK(find("Cameras: 4", 0) && find("RTSP path", 1) && !strcmp(host, "192.168.1.50"),
+          "a camera the window cannot show: the camera form (%s)", host);
     button(BTN_RIGHT);
     run(100);
 
@@ -5555,7 +5610,7 @@ static void test_rec_targets(void)
         static vigil_config_t cc;
         config_get(&cc);
         for (int i = 0; i < cc.n_cameras && ncam < 16; ++i)
-            if (cc.cameras[i].url[0]) {
+            if (cc.cameras[i].addr.protocol[0]) {
                 chs[ncam++] = i + 1;
                 if (i + 1 > nch) nch = i + 1;
             }
@@ -6297,8 +6352,8 @@ static void test_storage_pages(void)
           "saved: channel 2 moved to back (front [%s], back [%s])", c.n_quotas ? c.quota[0].cameras : "",
           c.n_quotas > 1 ? c.quota[1].cameras : "");
     /* The sub-streams: CAM1's recorded too, their share 30 %. */
-    char url0[sizeof c.cameras[0].url];
-    snprintf(url0, sizeof url0, "%s", c.cameras[0].url);
+    char url0[700];
+    snprintf(url0, sizeof url0, "%s", cam_s(&c.cameras[0].addr));
     lv_obj_t *sub1 = chan_sq("1", 0), *share = textarea(0);
     if (sub1) click_obj(sub1);
     if (share) lv_textarea_set_text(share, "30");
@@ -6306,7 +6361,7 @@ static void test_storage_pages(void)
     run(100);
     config_get(&c);
     CHECK(c.record.sub_share == 30 && !strcmp(c.cameras[0].record_sub, "on") && !strcmp(c.cameras[1].record_sub, "off") &&
-              !strcmp(c.cameras[0].url, url0) && c.n_quotas == 2,
+              !strcmp(cam_s(&c.cameras[0].addr), url0) && c.n_quotas == 2,
           "saved: CAM1's sub-stream recorded, the share 30 %% (%d, %s), the URL (and password) kept",
           c.record.sub_share, c.cameras[0].record_sub);
     sub1 = chan_sq("1", 0);
@@ -7457,7 +7512,7 @@ static void test_alarm_pages(void)
             char t[12];
             snprintf(t, sizeof t, "%d", i + 1);
             lv_obj_t *l = find_in(cam, t, 0);
-            right = l && dimmed(lv_obj_get_parent(l)) == !(i < ac.n_cameras && ac.cameras[i].url[0]);
+            right = l && dimmed(lv_obj_get_parent(l)) == !(i < ac.n_cameras && ac.cameras[i].addr.protocol[0]);
         }
         CHECK(right && find_in(cam, "All", 0), "All, then every channel, those without a camera dimmed (%d)",
               pick_count(cam));
@@ -7520,7 +7575,7 @@ static void test_alarm_pages(void)
           c.alarm_rule[0].ptz_preset, c.alarm_rule[0].day[6]);
     int same = c.n_cameras == before.n_cameras;
     for (int i = 0; same && i < c.n_cameras; ++i)
-        same = !strcmp(c.cameras[i].url, before.cameras[i].url) && !strcmp(c.cameras[i].name, before.cameras[i].name) &&
+        same = cam_addr_same(&c.cameras[i].addr, &before.cameras[i].addr) && !strcmp(c.cameras[i].name, before.cameras[i].name) &&
                (i == 1 || !strcmp(c.cameras[i].events, before.cameras[i].events));
     CHECK(!strcmp(c.cameras[1].events, "onvif") && !strcmp(c.cameras[1].snapshot_on_event, "on") && same,
           "Yard's events from ONVIF, the cameras otherwise as they were, passwords too (%s)", c.cameras[1].events);
@@ -8659,17 +8714,18 @@ static void test_keyboard_settings(void)
     key(KEY_ENTER);
     CHECK(find("Cameras: 1", 0), "Enter: the camera's form, for what the window does not show");
     lv_obj_t *sw = NULL;
-    key(KEY_TAB);
-    key(KEY_TAB);
-    sw = focused();
-    CHECK(sw && lv_obj_check_type(sw, &lv_switch_class), "Tab, Tab: the switch");
+    for (int i = 0; i < 20 && !(sw && lv_obj_check_type(sw, &lv_switch_class)); ++i) {
+        key(KEY_TAB);
+        sw = focused();
+    }
+    CHECK(sw && lv_obj_check_type(sw, &lv_switch_class), "Tab on to the switch");
     int on = sw && lv_obj_has_state(sw, LV_STATE_CHECKED);
     key(KEY_SPACE);
     CHECK(sw && lv_obj_has_state(sw, LV_STATE_CHECKED) != on, "Space toggles it");
     key(KEY_ENTER);
     CHECK(sw && lv_obj_has_state(sw, LV_STATE_CHECKED) == on, "Enter toggles it back");
     key(KEY_UP);
-    CHECK(focused() == textarea(1), "Up: the field above");
+    CHECK(focused() && focused() == ta_near("Name"), "Up: the field above");
     key(KEY_ESC);
     CHECK(find("Search settings", 1) && !ui_popup_is_open(), "Esc: unchanged, back on the Channels page");
     key(KEY_DELETE);
@@ -8779,7 +8835,12 @@ static void test_empty_slot(void)
     click_text(LV_SYMBOL_SETTINGS "  More settings...");
     run(100);
     CHECK(find("Cameras 4: new", 0), "More settings...: the form for a camera on channel 4");
-    lv_obj_t *url = textarea(0);
+    lv_obj_t *proto = dd_row("Protocol");
+    if (proto) {
+        lv_dropdown_set_selected(proto, 1);         /* rtsp */
+        lv_obj_send_event(proto, LV_EVENT_VALUE_CHANGED, NULL);
+    }
+    lv_obj_t *url = ta_near("Host");
     center_of(url, &x, &y);
     click_at(x, y);
     lv_obj_t *kb = osk();
@@ -8790,23 +8851,29 @@ static void test_empty_slot(void)
           lv_obj_get_height(kb) <= 200, "the keyboard: small, right below the field (%d,%d %dx%d)",
           kb ? ka.x1 : -1, kb ? ka.y1 : -1, kb ? lv_obj_get_width(kb) : 0, kb ? lv_obj_get_height(kb) : 0);
     shot("osk");
-    static const char *const typed[] = { "r", "t", "s", "p", ":", "/", "/", "1", "0", ".", "1", ".",
-                                         "1", ".", "4", "/", LV_SYMBOL_UP, "C", "a", "m" };
+    static const char *const typed[] = { "1", "0", ".", "1", ".", "1", ".", "4" };
     for (size_t i = 0; kb && i < sizeof typed / sizeof typed[0]; ++i) osk_key(kb, typed[i]);
+    CHECK(!strcmp(lv_textarea_get_text(url), "10.1.1.4"), "typed with the mouse: %s", lv_textarea_get_text(url));
+    osk_key(kb, LV_SYMBOL_OK);
+    CHECK(kb && !visible(kb), "done: closed");
+    lv_obj_t *path = ta_near("RTSP path");
+    center_of(path, &x, &y);
+    click_at(x, y);
+    kb = osk();
+    static const char *const typed2[] = { "/", LV_SYMBOL_UP, "C", "a", "m" };
+    for (size_t i = 0; kb && i < sizeof typed2 / sizeof typed2[0]; ++i) osk_key(kb, typed2[i]);
     osk_key(kb, "#+=");
     shot("osk_symbols");
     osk_key(kb, "?");
     osk_key(kb, "a");                           /* not on this page */
     osk_key(kb, "abc");
     osk_key(kb, "x");
-    CHECK(!strcmp(lv_textarea_get_text(url), "rtsp://10.1.1.4/Cam?x"), "typed with the mouse: %s",
-          lv_textarea_get_text(url));
+    CHECK(!strcmp(lv_textarea_get_text(path), "/Cam?x"), "the path, symbols too: %s", lv_textarea_get_text(path));
     osk_key(kb, LV_SYMBOL_OK);
-    CHECK(kb && !visible(kb), "done: closed");
     click_text(SAVE);
     config_get(&c);
-    CHECK(c.n_cameras == 4 && !c.cameras[1].url[0] && !c.cameras[2].url[0] &&
-          !strcmp(c.cameras[3].url, "rtsp://10.1.1.4/Cam?x"), "a camera at channel 4, 2 and 3 empty (%d)",
+    CHECK(c.n_cameras == 4 && !c.cameras[1].addr.protocol[0] && !c.cameras[2].addr.protocol[0] &&
+          !strcmp(cam_s(&c.cameras[3].addr), "rtsp://10.1.1.4/Cam?x"), "a camera at channel 4, 2 and 3 empty (%d)",
           c.n_cameras);
     button(BTN_RIGHT);
     run(VG_DURATION_TOAST);
@@ -11769,7 +11836,7 @@ static int fd_read(const det_camera_t *cam, int ch, const volatile int *quit, de
                    char *err, size_t cap)
 {
     (void)ch, (void)quit;
-    if (!strncmp(cam->url, "netip://", 8)) {
+    if (cam_is(&cam->addr, "netip")) {
         snprintf(err, cap, "the camera has no detection settings over NETIP (no Detect configuration)");
         return 1;
     }
@@ -11982,7 +12049,7 @@ static void fake_ai(ui_model_t *m)
     memset(cams, 0, sizeof cams);
     int n = c.n_cameras < DET_CH_MAX ? c.n_cameras : DET_CH_MAX;
     for (int i = 0; i < n; ++i) {
-        snprintf(cams[i].url, sizeof cams[i].url, "%s", c.cameras[i].url);
+        cams[i].addr = c.cameras[i].addr;
         snprintf(cams[i].events, sizeof cams[i].events, "%s", c.cameras[i].events);
         cams[i].enabled = c.cameras[i].enabled;
     }
@@ -12370,13 +12437,13 @@ static void fcs_reset(void)
     g_fcs_writes = g_fcs_refuse_osd = 0;
 }
 
-static int fcs_fits(const cs_camera_t *cam) { return !strncmp(cam->url, "netip://", 8) ? 2 : 1; }
+static int fcs_fits(const cs_camera_t *cam) { return cam_is(&cam->addr, "netip") ? 2 : 1; }
 
 static int fcs_read(const cs_camera_t *cam, const volatile int *quit, cs_caps_t *caps, cs_set_t *set, char *err,
                    size_t cap)
 {
     (void)quit, (void)err, (void)cap;
-    int netip = !strncmp(cam->url, "netip://", 8);
+    int netip = cam_is(&cam->addr, "netip");
     *caps = netip ? g_fcs_nc : g_fcs_oc;
     *set = netip ? g_fcs_ns : g_fcs_os;
     return 0;
@@ -12389,7 +12456,7 @@ static int fcs_write(const cs_camera_t *cam, const volatile int *quit, unsigned 
     ++g_fcs_writes;
     g_fcs_parts = parts;
     g_fcs_last = *want;
-    cs_set_t *s = !strncmp(cam->url, "netip://", 8) ? &g_fcs_ns : &g_fcs_os;
+    cs_set_t *s = cam_is(&cam->addr, "netip") ? &g_fcs_ns : &g_fcs_os;
     if (parts & CS_PART_IMAGE) s->image = want->image;
     if (parts & CS_PART_ENC) memcpy(s->stream, want->stream, sizeof s->stream);
     if ((parts & CS_PART_OSD) && g_fcs_refuse_osd) {
@@ -12413,7 +12480,7 @@ static void fake_camset(ui_model_t *m)
     memset(cams, 0, sizeof cams);
     int n = c.n_cameras < CS_CH_MAX ? c.n_cameras : CS_CH_MAX;
     for (int i = 0; i < n; ++i) {
-        snprintf(cams[i].url, sizeof cams[i].url, "%s", c.cameras[i].url);
+        cams[i].addr = c.cameras[i].addr;
         cams[i].enabled = c.cameras[i].enabled;
     }
     cs_apply(cams, n);

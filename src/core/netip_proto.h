@@ -77,6 +77,11 @@ size_t netip_frame_head(uint8_t out[NETIP_FRAME_HEAD], int key, vg_codec_t codec
 uint32_t netip_time_pack(const struct tm *t);
 void     netip_time_unpack(uint32_t v, struct tm *t);
 
+/* The login request's JSON (msgid 1000): EncryptType MD5, LoginType
+ * DVRIP-Web, PassWord the Sofia hash of `pass`, UserName `user` (any
+ * characters, JSON-escaped). 0, or -1 when it does not fit `cap`. */
+int netip_login_body(const char *user, const char *pass, char *out, size_t cap);
+
 /* "0x0000000B" (or decimal) -> 11. 0, or -1. */
 int netip_session_parse(const char *s, uint32_t *v);
 

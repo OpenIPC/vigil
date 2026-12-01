@@ -177,7 +177,7 @@ struct plate_mj {
     int          ch;
     char         base[160];         /* http://host:port, without credentials */
     char         url[200];          /* what was asked last */
-    char         user[64], pass[64];
+    char         user[CAM_USER_MAX], pass[CAM_PASS_MAX];
     volatile int stop;
     pthread_t    thread;
     int          basic;             /* the camera took Basic: sent up front */
@@ -355,21 +355,12 @@ static void *watch(void *arg)
     return NULL;
 }
 
-plate_mj_t *plate_mj_start(int ch, const char *cam_url)
+plate_mj_t *plate_mj_start(int ch, const cam_addr_t *cam)
 {
-    const char *sep = cam_url ? strstr(cam_url, "://") : NULL;
-    char scheme[16];
-    if (!sep || (size_t)(sep - cam_url) >= sizeof scheme) return NULL;
-    memcpy(scheme, cam_url, (size_t)(sep - cam_url));
-    scheme[sep - cam_url] = 0;
     plate_mj_t *w = calloc(1, sizeof *w);
     if (!w) return NULL;
     char host[128];
-    const char *path;
-    int port = 0;
-    if (url_split(cam_url, scheme, w->user, sizeof w->user, w->pass, sizeof w->pass, host, sizeof host, &port,
-                  &path) < 0 ||
-        !host[0]) {
+    if (cam_addr_login(cam, NULL, host, sizeof host, w->user, sizeof w->user, w->pass, sizeof w->pass) < 0) {
         free(w);
         return NULL;
     }

@@ -42,7 +42,9 @@ from api_test import WebSocket
 from test_ports import free_port
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-PW = "camsecret"
+# Every character a camera URL could not carry: vigil puts the login only
+# into Dahua's own login, never a URL.
+PW = 'p@ss:w/o?r#d "x" \\y %41 z'
 failures = []
 
 
@@ -147,16 +149,19 @@ def run(vigild, data, tmp, procs):
     cam("c", "127.0.0.33", h264, "--dhip-udp", str(dhip_udp), "--title", "Porch", "--mac", "02:00:00:00:00:33")
     cfg = os.path.join(tmp, "vigil.yaml")
     with open(cfg, "w") as f:
-        f.write("cameras:\n"
-                "  - url: \"dahua://admin:%s@127.0.0.31:%d/?ch=0&stream=main\"\n    time_sync: \"on\"\n"
+        # CAM1 and CAM3 as fields (the password as YAML quotes it); CAM2 as
+        # an older file's URL, read as fields too.
+        f.write("version: 1\ncameras:\n"
+                "  - protocol: dahua\n    host: 127.0.0.31\n    port: %d\n    user: admin\n    password: %s\n"
+                "    time_sync: \"on\"\n"
                 "  - url: \"dahua://admin:wrong@127.0.0.31:%d/?ch=0\"\n"
-                "  - url: \"dahua://admin:%s@127.0.0.32:%d/\"\n"
+                "  - protocol: dahua\n    host: 127.0.0.32\n    port: %d\n    password: %s\n"
                 "  - url: \"\"\n"
                 "record:\n  path: \"\"\n"
                 "api:\n  listen: \"127.0.0.1:%d\"\n  auth: false\n"
                 "rtsp_server:\n  port: %d\n  auth: false\n"
                 "onvif_server:\n  enabled: false\nnetip_server:\n  enabled: false\nweb:\n  enabled: false\n"
-                % (PW, port["a"], port["a"], PW, port["b"], port["api"], port["rtsp"]))
+                % (port["a"], json.dumps(PW), port["a"], port["b"], json.dumps(PW), port["api"], port["rtsp"]))
     vlog = os.path.join(tmp, "vigild.log")
     time.sleep(0.5)
     procs.append(subprocess.Popen([vigild, "-f", cfg, "-t", "180"], stdout=open(vlog, "w"),
@@ -324,10 +329,11 @@ def run(vigild, data, tmp, procs):
           "with dahua_native: to be added over dahua:// (%s)" % dev.get("urls"))
     st, doc = api.job("POST", "/api/v1/channels/4/assign", {"device": "02:00:00:00:00:33", "password": PW})
     r = (doc or {}).get("results", [{}])[0]
-    check(r.get("ok") and r.get("url") == "dahua://admin:***@127.0.0.33:%d/?ch=0&stream=main" % port["c"],
+    check(r.get("ok") and r.get("url") == "dahua://127.0.0.33:%d/?ch=0&stream=main" % port["c"],
           "assigned to CAM4: %s" % r)
     st, cams = api.call("GET", "/api/v1/config/cameras")
-    check(st == 200 and len(cams) >= 4 and cams[3]["name"] == "Porch" and not cams[3]["sub_url"],
+    check(st == 200 and len(cams) >= 4 and cams[3]["name"] == "Porch" and not cams[3]["sub_path"] and
+          cams[3]["protocol"] == "dahua" and cams[3]["password"] == "***",
           "CAM4 named after the camera's ChannelTitle, its sub-stream derived (%s)" % (cams[3] if cams else None))
     check(wait_for(lambda: chan(4).get("live") and (chan(4).get("sub") or {}).get("status") == "live", 20),
           "CAM4 live, both streams")
@@ -337,7 +343,7 @@ def run(vigild, data, tmp, procs):
                       {"protocol": "dahua_tcp", "address": "127.0.0.32", "port": port["b"], "password": PW})
     r = (doc or {}).get("results", [{}])[0]
     check(r.get("ok") and r.get("codec") == "H.264" and r.get("width") == 640 and
-          r.get("url") == "dahua://admin:***@127.0.0.32:%d/?ch=0&stream=main" % port["b"],
+          r.get("url") == "dahua://127.0.0.32:%d/?ch=0&stream=main" % port["b"],
           "test by hand over dahua_tcp: %s %s" % (st, r or doc))
     st, doc = api.job("POST", "/api/v1/devices/test",
                       {"protocol": "dahua_tcp", "address": "127.0.0.32", "port": port["b"], "password": "nope"})

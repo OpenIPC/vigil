@@ -153,7 +153,7 @@ static void *create(const ptz_camera_t *cam, const volatile int *quit, char *err
 {
     netip_ptz_t *n = calloc(1, sizeof *n);
     if (!n) return NULL;
-    if (netip_ctl_init(&n->c, cam->url, quit, err, cap) < 0) {
+    if (netip_ctl_init(&n->c, &cam->addr, quit, err, cap) < 0) {
         free(n);
         return NULL;
     }

@@ -85,11 +85,12 @@ void disc_onvif_clock(disc_onvif_t *o);
 disc_rc_t disc_onvif_call(disc_onvif_t *o, const char *path, const char *hdr_xml, const char *body_xml,
                           int timeout_ms, disc_http_t *r, const char *what, char *err, size_t errcap);
 
-/* ONVIF: the main and sub-stream RTSP URLs of video channel `channel`
- * (0-based: media profiles 2 * channel and the one after), with user:pass
- * put into them. `sub` may come back "". */
+/* ONVIF: video channel `channel`'s (0-based: media profiles 2 * channel
+ * and the one after) RTSP stream as a camera (`a`: protocol rtsp, the main
+ * stream's host, port and path, the sub-stream's path when it is on the
+ * same host and port, else none; user and password the login). */
 disc_rc_t disc_onvif_stream_uris(const disc_device_t *d, const char *user, const char *pass, int channel,
-                                 char *url, size_t ucap, char *sub, size_t scap, char *err, size_t errcap);
+                                 cam_addr_t *a, char *err, size_t errcap);
 
 /* ONVIF: the device's address to ip/mask (static) and the default gateway. */
 disc_rc_t disc_onvif_set_ip(const disc_device_t *d, const char *ip, const char *mask, const char *gw,
@@ -108,8 +109,6 @@ disc_rc_t disc_netip_tcp_set_ip(const disc_device_t *d, const char *ip, const ch
 int disc_wsse_header(const char *user, const char *pass, const char *created, const unsigned char nonce[16],
                      char *out, size_t cap);
 
-/* Exposed for tests: an rtsp:// URL with user:pass put in (replacing any). */
-int disc_url_with_creds(const char *uri, const char *user, const char *pass, char *out, size_t cap);
 
 /* Exposed for tests: the Dahua RPC2 login hash. out: 33 bytes. */
 void disc_dahua_hash(const char *user, const char *pass, const char *realm, const char *random, char out[33]);

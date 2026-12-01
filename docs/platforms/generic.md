@@ -47,7 +47,7 @@ mkdir -p ~/rec
 | Option | Meaning |
 |---|---|
 | `-f FILE` | The configuration file (default `/etc/vigil.yaml`; JSON when the name ends in `.json`; see [api.md](../api.md)) |
-| `-c URL` | A camera, repeated for each one, in tile order (formats in [architecture.md](../architecture.md#sources-camera-protocols)); replaces the file's cameras |
+| `-c URL` | A camera, repeated for each one, in tile order; replaces the file's cameras. Given as older files' URLs: `rtsp://user:pass@host[:554]/path`, `netip://user:pass@host[:34567]/[?ch=N&stream=main\|extra]`, `dahua://user:pass@host[:37777]/[?ch=N&stream=main\|sub]`, `capture:N`; the user and password as written, so one with `/`, `?` or `#` goes in the file, where a camera is its `protocol`, `host`, `port`, `user`, `password` ([api.md](../api.md#the-configuration-file)) |
 | `-o DIR` | Where to record; `none` disables recording (default: `record.path` from the file, which is empty — no recording — unless set) |
 | `-S SECS` | Segment length, 10..3600 (default 60) |
 | `-K N` | Segments kept per camera, 0..64 (default 3; 0 keeps all, limited only by the free-space reserve) |

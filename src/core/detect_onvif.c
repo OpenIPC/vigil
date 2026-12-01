@@ -536,7 +536,7 @@ int det_onvif_rules_bodies(const det_onvif_state_t *st, const det_caps_t *caps, 
 /* ---- the calls ------------------------------------------------------------------------------ */
 
 typedef struct {
-    char host[128], user[64], pass[64], onvif_url[160];
+    char host[128], user[CAM_USER_MAX], pass[CAM_PASS_MAX], onvif_url[160];
     const volatile int *quit;
     disc_onvif_t dev, an, media;
 } conn_t;
@@ -640,22 +640,12 @@ static int find(conn_t *c, char *err, size_t cap)
 static int conn_init(conn_t *c, const det_camera_t *cam, const volatile int *quit, char *err, size_t cap)
 {
     memset(c, 0, sizeof *c);
-    char scheme[16];
-    const char *sep = strstr(cam->url, "://"), *path;
-    int port = 0;
-    if (!sep || (size_t)(sep - cam->url) >= sizeof scheme) {
-        snprintf(err, cap, "not a camera URL ONVIF can use");
+    if (cam_addr_login(&cam->addr, "admin", c->host, sizeof c->host, c->user, sizeof c->user, c->pass,
+                       sizeof c->pass) < 0) {
+        snprintf(err, cap, "no camera address ONVIF can use");
         return -1;
     }
-    memcpy(scheme, cam->url, (size_t)(sep - cam->url));
-    scheme[sep - cam->url] = 0;
-    if (url_split(cam->url, scheme, c->user, sizeof c->user, c->pass, sizeof c->pass, c->host, sizeof c->host, &port,
-                  &path) < 0 || !c->host[0]) {
-        snprintf(err, cap, "not a camera URL ONVIF can use");
-        return -1;
-    }
-    if (!c->user[0]) snprintf(c->user, sizeof c->user, "admin");
-    snprintf(c->onvif_url, sizeof c->onvif_url, "%s", cam->onvif_url);
+    cam_addr_onvif_url(&cam->addr, c->onvif_url, sizeof c->onvif_url);
     c->quit = quit;
     return 0;
 }

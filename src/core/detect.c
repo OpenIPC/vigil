@@ -271,7 +271,7 @@ void det_apply(const det_camera_t *cams, int n)
             ch->cam = c;
             unsigned gen = ch->info.gen;
             memset(&ch->info, 0, sizeof ch->info);
-            ch->info.state = c.url[0] && c.enabled ? DET_IDLE : DET_OFF;
+            ch->info.state = cam_addr_set(&c.addr) && c.enabled ? DET_IDLE : DET_OFF;
             ch->info.verified = -1;
             ch->info.gen = gen + 1;
         }
@@ -285,7 +285,7 @@ static det_backend_t backend_of(const det_camera_t *c)
 {
     if (!strcmp(c->events, "netip")) return DET_BACKEND_NETIP;
     if (!strcmp(c->events, "onvif")) return DET_BACKEND_ONVIF;
-    return !strncmp(c->url, "netip://", 8) ? DET_BACKEND_NETIP : DET_BACKEND_ONVIF;
+    return cam_is(&c->addr, "netip") ? DET_BACKEND_NETIP : DET_BACKEND_ONVIF;
 }
 
 static const det_ops_t *ops_of(det_backend_t b)
@@ -304,7 +304,7 @@ static void wipe(void *p, size_t n)
 static int camera(int ch, det_camera_t *out)
 {
     pthread_mutex_lock(&g_mu);
-    int ok = ch >= 0 && ch < g_n && g_ch[ch].cam.url[0] && g_ch[ch].cam.enabled;
+    int ok = ch >= 0 && ch < g_n && cam_addr_set(&g_ch[ch].cam.addr) && g_ch[ch].cam.enabled;
     if (ok) *out = g_ch[ch].cam;
     pthread_mutex_unlock(&g_mu);
     return ok ? 0 : -1;

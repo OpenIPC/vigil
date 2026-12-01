@@ -717,9 +717,9 @@ int disc_table_add(disc_device_t *tab, int *n, int max, const disc_device_t *in)
 
 int disc_cred_ok(const char *s, int is_user)
 {
-    for (const unsigned char *p = (const unsigned char *)s; *p; ++p)
-        if (*p <= 0x20 || *p == 0x7f || strchr("@/?#\"\\", *p) || (is_user && *p == ':')) return 0;
-    return 1;
+    /* Anything: credentials go into each protocol's login, escaped as it
+     * needs, never into a URL; only the length is bounded. */
+    return s && strlen(s) < (size_t)(is_user ? CAM_USER_MAX : CAM_PASS_MAX);
 }
 
 static volatile int g_dahua_native;
@@ -727,60 +727,42 @@ static volatile int g_dahua_native;
 void disc_set_dahua_native(int on) { g_dahua_native = on != 0; }
 int  disc_dahua_native(void) { return g_dahua_native; }
 
-int disc_url(const disc_device_t *d, unsigned proto, const char *user, const char *pass,
-             char *url, size_t ucap, char *sub, size_t scap)
+int disc_addr(const disc_device_t *d, unsigned proto, const char *user, const char *pass, cam_addr_t *a)
 {
-    return disc_url_with(d, proto, g_dahua_native, user, pass, url, ucap, sub, scap);
+    return disc_addr_with(d, proto, g_dahua_native, user, pass, a);
 }
 
-int disc_url_with(const disc_device_t *d, unsigned proto, int native, const char *user, const char *pass,
-                  char *url, size_t ucap, char *sub, size_t scap)
+int disc_addr_with(const disc_device_t *d, unsigned proto, int native, const char *user, const char *pass,
+                   cam_addr_t *a)
 {
-    if (ucap) url[0] = 0;
-    if (scap) sub[0] = 0;
+    memset(a, 0, sizeof *a);
     if (!user || !*user) user = "admin";
     if (!pass) pass = "";
     if (!d->ip[0] || !disc_cred_ok(user, 1) || !disc_cred_ok(pass, 0)) return -1;
-    int n, m = 0;
+    snprintf(a->host, sizeof a->host, "%s", d->ip);
+    snprintf(a->user, sizeof a->user, "%s", user);
+    snprintf(a->password, sizeof a->password, "%s", pass);
+    snprintf(a->stream, sizeof a->stream, "main");
     if (proto == DISC_NETIP) {
-        n = snprintf(url, ucap, "netip://%s:%s@%s:%d/?ch=0&stream=main", user, pass, d->ip,
-                     d->netip_port ? d->netip_port : 34567);
+        snprintf(a->protocol, sizeof a->protocol, "netip");
+        a->port = d->netip_port ? d->netip_port : 34567;
     } else if (proto == DISC_DHIP && native) {
         /* Its own protocol, on the port its search answer gave: the
-         * sub-stream derived (stream=sub), its events and PTZ there too. */
-        n = snprintf(url, ucap, "dahua://%s:%s@%s:%d/?ch=0&stream=main", user, pass, d->ip,
-                     d->dh_port ? d->dh_port : 37777);
+         * sub-stream derived, its events and PTZ there too. */
+        snprintf(a->protocol, sizeof a->protocol, "dahua");
+        a->port = d->dh_port ? d->dh_port : 37777;
     } else if (proto == DISC_DHIP) {
         /* The RTSP path every Dahua camera has: the default, as it is the
          * one known to work (Dahua's own protocol is not confirmed on a
          * real camera yet). */
-        int rp = d->rtsp_port ? d->rtsp_port : 554;
-        n = snprintf(url, ucap, "rtsp://%s:%s@%s:%d/cam/realmonitor?channel=1&subtype=0", user, pass, d->ip, rp);
-        m = snprintf(sub, scap, "rtsp://%s:%s@%s:%d/cam/realmonitor?channel=1&subtype=1", user, pass, d->ip, rp);
+        snprintf(a->protocol, sizeof a->protocol, "rtsp");
+        a->port = d->rtsp_port ? d->rtsp_port : 554;
+        snprintf(a->path, sizeof a->path, "/cam/realmonitor?channel=1&subtype=0");
+        snprintf(a->sub_path, sizeof a->sub_path, "/cam/realmonitor?channel=1&subtype=1");
     } else {
-        return -1;
-    }
-    if (n < 0 || (size_t)n >= ucap || m < 0 || (size_t)m >= scap) {
-        if (ucap) url[0] = 0;
-        if (scap) sub[0] = 0;
+        cam_addr_wipe(a);
+        memset(a, 0, sizeof *a);
         return -1;
     }
     return 0;
-}
-
-void disc_url_host(const char *url, char *host, size_t cap)
-{
-    if (cap) host[0] = 0;
-    const char *p = strstr(url, "://");
-    if (!p) return;
-    p += 3;
-    size_t auth = strcspn(p, "/?#");
-    const char *at = NULL;
-    for (const char *q = p; q < p + auth; ++q)
-        if (*q == '@') at = q;                  /* the last '@' before the path */
-    if (at) p = at + 1;
-    size_t n = strcspn(p, ":/?#");
-    if (n >= cap) return;
-    memcpy(host, p, n);
-    host[n] = 0;
 }

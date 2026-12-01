@@ -300,7 +300,7 @@ typedef struct {
 } ui_disc_ip_t;
 
 /* A camera entered by hand (Channels -> Manual add). DAHUA: its RTSP
- * paths; DAHUA_TCP: Dahua's own protocol (dahua://, port 37777). */
+ * paths; DAHUA_TCP: Dahua's own protocol (protocol dahua, port 37777). */
 typedef enum {
     UI_MANUAL_NETIP, UI_MANUAL_ONVIF, UI_MANUAL_DAHUA, UI_MANUAL_RTSP, UI_MANUAL_DAHUA_TCP
 } ui_manual_kind_t;
@@ -309,9 +309,9 @@ typedef struct {
     ui_manual_kind_t kind;
     char host[128];                 /* address or host name */
     int  port;                      /* 0: the protocol's */
-    char user[64], pass[64];
+    char user[64], pass[128];       /* any characters */
     int  dev_channel;               /* 1-based, of an NVR/DVR */
-    char main_path[256], sub_path[256];     /* RTSP: paths or whole URLs */
+    char main_path[256], sub_path[256];     /* RTSP: paths (or URLs on host:port, no credentials) */
     int  stored;                    /* editing channel `stored` (1-based): a password "***" is
                                      * its camera's stored one; 0: adding */
 } ui_manual_t;

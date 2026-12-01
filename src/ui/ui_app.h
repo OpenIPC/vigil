@@ -407,12 +407,17 @@ void ui_channels_open_at(int ch);
  * channel `ch` (0-based): the live view's "+". */
 void ui_channels_add_at(int ch);
 
-/* A camera's URLs, as the model shows them (the password "***"), read
- * back into the add window's fields (ui_cam_url.c): EXACT, the fields
- * build them again; WHOLE, Generic RTSP with the whole URL as the main
- * stream's path (the fields cannot hold it); NONE, not a URL the window
- * takes (capture:N, ...): the camera form edits it. */
-typedef enum { UI_URL_NONE, UI_URL_EXACT, UI_URL_WHOLE } ui_url_fit_t;
-ui_url_fit_t ui_manual_from_url(const char *url, const char *sub_url, const char *onvif_url, ui_manual_t *m);
+/* A camera's settings as the model shows them (cameras[] keys; the
+ * password "***"). */
+typedef struct {
+    char protocol[8], host[128], user[64], pass[128], stream[8];
+    char path[256], sub_path[256], onvif_path[96];
+    int  port, channel, onvif_port;
+} ui_cam_fields_t;
+
+/* ... read back into the add window's fields (ui_cam_url.c): 0, or -1
+ * when the window cannot show the camera (capture, a NETIP or Dahua
+ * camera whose main stream is its sub-stream): the camera form edits it. */
+int ui_manual_from_fields(const ui_cam_fields_t *f, ui_manual_t *m);
 
 #endif /* UI_APP_H */

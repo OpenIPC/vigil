@@ -99,7 +99,7 @@ Settings' groups and sub-pages follow the on-screen UI:
 
 | Group | Sub-pages |
 |---|---|
-| `channels` | `cameras` (the list with each camera's state; Add/Edit a channel with the schema's form), `search` (discovery: search, Add a device found to the next empty channel, the search settings) |
+| `channels` | `cameras` (the list with each camera's address, never its user or password, and state; Add/Edit a channel with the schema's form, showing only the fields the protocol uses: no host, port, user or password for `capture`, `channel` for NETIP, Dahua and `capture` only, `stream` for NETIP and Dahua only, `path` and `sub_path` for RTSP only), `search` (discovery: search, Add a device found to the next empty channel, the search settings) |
 | `recording` | `record`, `schedule` (the week as a grid of half hours, painted with a brush), `quota` (a table) |
 | `display` | `output` and `osd` (the `display` section: they change the monitor, not the page), `live` (the monitor's layout and page) |
 | `network` | `ethernet` (the address, applied and undone after 60 s unless kept; the addresses in force; IP aliases and VNIC, saved on their own), `wifi` (with its interface's IP aliases), `ports` (each server's port; moving this one reloads the page there), `qos`, `ddns`, `upnp`, `smtp`, `alarm`, `p2p` (the Camex networks with their clients' state, client ID and mesh peers; Add, Edit, Remove), `rtsp`, `onvif`, `netip` |

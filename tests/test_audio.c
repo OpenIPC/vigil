@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "cam_url.h"
 #include "audio_dec.h"
 #include "audio_fmt.h"
 #include "av_sync.h"
@@ -122,7 +123,7 @@ static void test_sdp(void)
     CHECK(rtp_audio_fmt(&f, 99, "MP4A-LATM/90000", "cpresent=0", other, sizeof other) == 0, "LATM not taken");
 
     rtsp_t r;
-    rtsp_init(&r, "rtsp://cam/live");
+    rtsp_init(&r, "cam", 0, NULL, NULL, "/live");
     const char *sdp = "v=0\r\no=- 1 1 IN IP4 1.2.3.4\r\ns=x\r\nt=0 0\r\na=control:*\r\n"
                       "m=audio 0 RTP/AVP 98 8\r\na=rtpmap:98 G726-32/8000\r\na=control:trackID=1\r\n"
                       "m=video 0 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\n"
@@ -393,7 +394,8 @@ static size_t xm_audio(uint8_t *b, uint8_t code, uint8_t rate, const uint8_t *pl
 
 static void test_netip(void)
 {
-    source_t *s = source_create("netip://admin:@127.0.0.1:1/", 0);
+    cam_addr_t na = cam_url("netip://admin:@127.0.0.1:1/");
+    source_t *s = source_create(&na, 0);
     netip_got_t g = { 0 };
     s->audio = netip_audio;
     s->audio_user = &g;

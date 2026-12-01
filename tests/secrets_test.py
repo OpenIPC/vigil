@@ -194,7 +194,7 @@ def run(vigild, clip, tmp, procs):
     for p, t in texts.items():
         for secret in (CAM_PASS, ROOT_PASS, USER_PASS, base64.b64encode(USER_PASS.encode()).decode()):
             check(secret not in t, "%s: no %r in the clear" % (os.path.basename(p), secret))
-    check("netip://admin:enc:v1:" in texts[cfg] and texts[users].count('password_enc: "enc:v1:') == 2,
+    check('\n    password: "enc:v1:' in texts[cfg] and texts[users].count('password_enc: "enc:v1:') == 2,
           "the camera's password, carol's and root's are sealed")
     key_path = os.path.join(tmp, "vigil.key")
     check((os.stat(key_path).st_mode & 0o777) == 0o600 and (os.stat(users).st_mode & 0o777) == 0o600 and

@@ -836,7 +836,7 @@ archive any `tar` lists:
 | `vigil.users.yaml` | the groups, the users (name, group, enabled) and their passwords sealed for the export; no `crypt(3)` hash (an import makes new ones) |
 | `system.json` | on a system vigild manages: `hostname`, `timezone` (`zone`, `tz`), `ntp_servers`, `interfaces.eth0` (`dhcp`, `address`, `netmask`, `gateway`, `dns1`, `dns2`, `mtu`), `wifi` (`ssid`, `password` sealed, `wlandev`) |
 
-**In it:** the cameras (URLs, names, sub-streams), recording, schedule,
+**In it:** the cameras (addresses, logins, names, sub-streams), recording, schedule,
 quotas, network storage, DDNS, UPnP, mail, alarm center, QoS, the ports
 and servers (API, web, ONVIF, RTSP, NETIP), the screen's settings and
 layout, NTP on or off; vigil's users and groups; the host name, time zone,
@@ -855,7 +855,7 @@ recording disks, other programs' settings (majestic, crontab).
 the default), each password is opened with `vigil.key` and sealed again
 with a key derived from that password: `enc:p1:…`, AES-256-GCM, the
 field's path as additional data, as [security.md](security.md#configuration-export)
-describes. Without one they are left out: the cameras' URLs lose their
+describes. Without one they are left out: the cameras lose their
 password, the users theirs, root's stays out.
 
 ### Import
@@ -966,7 +966,7 @@ Operation -> **Logs** ([ui.md](ui.md#logs)) and `/api/v1/logs`
 |---|---|---|
 | System | The firmware's syslog (BusyBox `logread`; vigild's own lines are in it, it runs with `-s`) and the kernel's (dmesg), read when shown, filtered by level and text. | The firmware's RAM ring only. Export saves it to a disk. |
 | Alarm | A camera's events as they start and stop (`motion`, `human`, `face`, `vehicle`, ... as the camera reports them), a camera `offline` (it cannot be reached, or the stream was lost; with why) and back, `rec_failed` (writing failed), `rec_off` (no disk, not a disk, read-only) and back, `disk_full` (`record.on_full: stop`) and room again, `disk_error` (a format failed), `disk_smart` (SMART turned warning or failing, and good again or the disk gone), `disk_bad_sectors` (a surface scan found bad ranges), `no_decoder`, `net_down` (eth0's cable out) and back, `ip_conflict` (another device on the recorder's address) and over, `nas_lost` (a share recorded onto not mounted or not answering, with why) and back. Each with the time, the channel (or none), the type, start / stop, a detail. | vigild: RAM, the disk, a short copy on flash (below). |
-| Operation | Who did what: `login` (the screen, the web page, the API; NETIP, RTSP and ONVIF clients too), `login_failed` (with the user name tried, the address, how many in a row), `lockout`, `logout`, `config_saved` (the section and the names of the fields that changed, never a value: `record: path, segment`, `cameras: 2 -> 3 items; [3] url, name`), `user_added`, `user_changed`, `user_deleted`, `group_*`, `password_changed`, `reboot`, `shutdown`, `factory_reset`,
+| Operation | Who did what: `login` (the screen, the web page, the API; NETIP, RTSP and ONVIF clients too), `login_failed` (with the user name tried, the address, how many in a row), `lockout`, `logout`, `config_saved` (the section and the names of the fields that changed, never a value: `record: path, segment`, `cameras: 2 -> 3 items; [3] host, password, name`), `user_added`, `user_changed`, `user_deleted`, `group_*`, `password_changed`, `reboot`, `shutdown`, `factory_reset`,
 `config_export`, `config_import`, `config_reset`, `ptz_preset_set` /
 `remove` / `rename`, `alarm_ack` (an alarm acknowledged: its id, or `all: N`), `start` and `stop` of vigild, `disk_format`, `disk_mount`, `disk_unmount`, `scan_start` / `pause` / `resume` / `stop`, `smart_selftest`, `network_changed` / `confirmed` / `rolled_back`, `wifi_changed`, `time_zone_set`, `clock_set`, `ntp_servers_set`, `hostname_set`, `log_export`. Each with the user, where from (`screen`, `web`, `api`, `onvif`, `netip`, `rtsp`, `system`) and a detail. | As the alarm log. |
 

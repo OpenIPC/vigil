@@ -65,10 +65,8 @@ static void cap_cb(void *user, const vg_au_t *au)
 
 static int cap_create(source_t *s)
 {
-    if (strncmp(s->url, "capture:", 8) != 0) return -1;
-    char *end;
-    long in = strtol(s->url + 8, &end, 10);
-    if (end == s->url + 8 || *end || in < 0) return -1;
+    if (!cam_is(&s->addr, "capture") || s->addr.channel < 0) return -1;
+    long in = s->addr.channel;
     cap_t *c = calloc(1, sizeof *c);
     if (!c) return -1;
     c->input = (int)in;

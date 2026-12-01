@@ -22,6 +22,7 @@
 #include <stdint.h>
 #include <time.h>
 
+#include "cam_addr.h"
 #include "dahua_proto.h"
 
 struct cJSON;
@@ -31,10 +32,10 @@ struct cJSON;
 typedef void (*dahua_notify_fn)(void *user, const char *json, size_t len);
 
 typedef struct {
-    char     user[64], pass[64], host[128];
+    char     user[CAM_USER_MAX], pass[CAM_PASS_MAX], host[128];
     int      port;
-    int      channel;                   /* ?ch=N, 0-based */
-    int      stream;                    /* ?stream=: 0 main, 1 sub */
+    int      channel;                   /* 0-based */
+    int      stream;                    /* 0 main, 1 sub */
     const volatile int *quit;
     int      fd;
     uint32_t session, id, tid;
@@ -59,10 +60,10 @@ typedef struct {
 
 #define DAHUA_HEARTBEAT_S 20
 
-/* For the camera at `url` (dahua://user:pass@host[:37777]/?ch=N&stream=
- * main|sub; another scheme: its host on port 37777, channel 0). No
- * connection yet. 0, or -1 with `err`. */
-int  dahua_ctl_init(dahua_ctl_t *c, const char *url, const volatile int *quit, char *err, size_t cap);
+/* For camera `a` (protocol dahua: its port, channel and stream; another
+ * protocol: its host on port 37777, channel 0), logging in with its user
+ * (empty: admin) and password. No connection yet. 0, or -1 with `err`. */
+int  dahua_ctl_init(dahua_ctl_t *c, const cam_addr_t *a, const volatile int *quit, char *err, size_t cap);
 /* Connect and log in (nothing when connected). 0, or -1 with `err`;
  * *auth (may be NULL) 1 when the device refused the user or password,
  * *unreach 1 when it could not be reached. */

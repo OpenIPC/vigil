@@ -11,7 +11,7 @@ are part of the design.
   H.265. They are recorded without re-encoding on every platform, and
   decoded in hardware for display where the board has a decoder and a
   display (see the table below). Multi-window views show the cameras'
-  sub-streams (`sub_url`, derived for NETIP and Dahua), full screen the main stream;
+  sub-streams (an RTSP camera's `sub_path`, derived for NETIP and Dahua), full screen the main stream;
   recording always takes the main stream.
 - **Local analog inputs** on DVR boards: shown, then encoded in hardware
   for recording.
@@ -69,8 +69,10 @@ cmake -B build && cmake --build build -j && (cd build && ctest)
 ./build/vigild -o /tmp/rec -c rtsp://user:pass@camera/stream -c netip://admin:@dvr:34567/
 ```
 
-Or put the cameras in a configuration file
-([example](docs/vigil.example.yaml)) and run `vigild -f vigil.yaml`;
+`-c` takes a camera as a URL for a quick run. Or put the cameras in a
+configuration file ([example](docs/vigil.example.yaml)), each as its
+protocol, host, port, user and password, which may hold any character,
+and run `vigild -f vigil.yaml`;
 then `curl -u root:PASSWORD http://localhost:8080/api/v1/status`.
 
 For a board, see its page under [docs/platforms](docs/platforms/).

@@ -129,13 +129,12 @@ static cJSON *device_json(const disc_device_t *d, time_t now, unsigned last_scan
     else cJSON_AddNullToObject(o, "channel");
     /* What adding it would use, without credentials. */
     cJSON *u = cJSON_AddObjectToObject(o, "urls");
-    char url[512], sub[512];
+    char url[512];
+    cam_addr_t a;
     for (unsigned b = DISC_NETIP; b <= DISC_DHIP; b <<= 1) {
         if (!(d->protos & b) || b == DISC_ONVIF) continue;
-        if (disc_url_with(d, b, native, "admin", "", url, sizeof url, sub, sizeof sub) == 0) {
-            /* "admin:@" -> no credentials at all */
-            char *at = strstr(url, "admin:@");
-            if (at) memmove(at, at + 7, strlen(at + 7) + 1);
+        if (disc_addr_with(d, b, native, "admin", "", &a) == 0) {
+            cam_addr_str(&a, url, sizeof url);
             cJSON_AddStringToObject(u, disc_proto_name(b), url);
         }
     }

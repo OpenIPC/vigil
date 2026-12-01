@@ -44,6 +44,7 @@
 
 #include <stddef.h>
 
+#include "cam_addr.h"
 #include "plate.h"
 
 #define PLATE_MJ_PATH   "/api/v1/analytics"
@@ -62,9 +63,9 @@ long long plate_majestic_newest(const char *json, size_t len);
 
 typedef struct plate_mj plate_mj_t;
 
-/* Watch channel `ch`'s (0-based) camera at `cam_url` (its host, user and
- * password). NULL when the URL has no host or the thread cannot start. */
-plate_mj_t *plate_mj_start(int ch, const char *cam_url);
+/* Watch channel `ch`'s (0-based) camera `cam` (its host, user and
+ * password, copied). NULL when it has no host or the thread cannot start. */
+plate_mj_t *plate_mj_start(int ch, const cam_addr_t *cam);
 /* Stop it and free it (waits for its thread: at most a call's time). */
 void plate_mj_stop(plate_mj_t *w);
 

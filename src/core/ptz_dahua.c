@@ -100,7 +100,7 @@ static void *create(const ptz_camera_t *cam, const volatile int *quit, char *err
 {
     dahua_ptz_t *d = calloc(1, sizeof *d);
     if (!d) return NULL;
-    if (dahua_ctl_init(&d->c, cam->url, quit, err, cap) < 0) {
+    if (dahua_ctl_init(&d->c, &cam->addr, quit, err, cap) < 0) {
         free(d);
         return NULL;
     }

@@ -33,7 +33,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 # openssl passwd -6 -salt vigiltestsalt secret
 HASH = ("$6$vigiltestsalt$YNf0cVVTPqcmB27N7LaoJSiqJTsS7DvT6GejoILXrgfuBwdj8rCp9"
         "lnFrtSM5TO4kEOwYmcBLCsL4TzvT5U4b1")
-CAM_PASS = "camsecret"
+# Every character a camera URL could not carry: the login goes into the
+# protocol's own message, never a URL.
+CAM_PASS = 'p@ss:w/o?r#d "x" \\y %41 z'
+CAM_USER = 'ad"m:i@n\\'
 # A recording pool of a few small chunks: a test fills no disk.
 SMALL_POOL = {"chunk_mb": 4, "pool_mb": 16}
 
@@ -209,7 +212,7 @@ def main():
             return json.load(f)
 
     srv = subprocess.Popen([sys.executable, os.path.join(HERE, "netip_server.py"), clip,
-                            "--port", str(cam_port), "--password", CAM_PASS],
+                            "--port", str(cam_port), "--user", CAM_USER, "--password", CAM_PASS],
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     log_path = os.path.join(tmp, "vigild.log")
     log = open(log_path, "w")
@@ -240,7 +243,7 @@ def main():
         check(status and status["platform"]["name"] == "generic" and status["channels"] == [],
               "status: generic platform, no channels")
         st, _, cfg = api.json("GET", "/api/v1/config")
-        check(st == 200 and cfg["version"] == 1 and cfg["record"]["path"] == rec and
+        check(st == 200 and cfg["version"] == 2 and cfg["record"]["path"] == rec and
               cfg["record"]["allow_rootfs"] is True and cfg["api"]["auth"] is True,
               "config: as in the YAML file")
         st, _, schema = api.json("GET", "/api/v1/schema")
@@ -496,11 +499,13 @@ def main():
         check(wait_for(lambda: ws.find(lambda m: m["type"] == "status"), 3),
               "WebSocket: a status right away")
 
-        # ---- add a camera
-        url = "netip://admin:%s@127.0.0.1:%d/" % (CAM_PASS, cam_port)
-        st, _, body = api.json("PUT", "/api/v1/config/cameras", [{"url": url, "name": "Emulator"}])
-        check(st == 200 and body[0]["url"] == "netip://admin:***@127.0.0.1:%d/" % cam_port,
-              "PUT a camera: 200, password redacted in the answer")
+        # ---- add a camera: its fields, the password any characters
+        cam = {"protocol": "netip", "host": "127.0.0.1", "port": cam_port, "user": CAM_USER, "password": CAM_PASS,
+               "name": "Emulator"}
+        st, _, body = api.json("PUT", "/api/v1/config/cameras", [cam])
+        check(st == 200 and body[0]["password"] == "***" and body[0]["host"] == "127.0.0.1" and
+              body[0]["port"] == cam_port and body[0]["protocol"] == "netip" and "url" not in body[0],
+              "PUT a camera: 200, its fields, password redacted in the answer (%s)" % body)
 
         def live():
             s, _, d = api.json("GET", "/api/v1/status")
@@ -533,19 +538,20 @@ def main():
 
         # ---- redaction and the stored file
         st, _, cfg = api.json("GET", "/api/v1/config")
-        check(cfg["cameras"][0]["url"].startswith("netip://admin:***@"), "GET config: password redacted")
+        check(cfg["cameras"][0]["password"] == "***" and CAM_PASS not in json.dumps(cfg), "GET config: password redacted")
         disk = open(cfg_path).read()
         key_path = os.path.join(tmp, "vigil.key")
-        check(CAM_PASS not in disk and "netip://admin:enc:v1:" in disk and (os.stat(cfg_path).st_mode & 0o777) == 0o600
+        check(CAM_PASS not in disk and '\n    password: "enc:v1:' in disk and (os.stat(cfg_path).st_mode & 0o777) == 0o600
               and (os.stat(key_path).st_mode & 0o777) == 0o600,
               "the file keeps the password sealed, mode 0600; the key beside it, 0600")
-        check(disk.startswith("# vigild configuration") and "\ncameras:\n  - url: \"netip://admin:" in disk and
+        check(disk.startswith("# vigild configuration") and "\ncameras:\n  - protocol: netip\n" in disk and
               "    name: Emulator\n" in disk and "\n  # Segment length (s): " in disk and
               "a comment of my own" not in disk,
               "the file is saved as YAML, with the settings' help as comments")
         if vigil_secret.HAVE:
             key = vigil_secret.read_key(key_path)
-            check(vigil_secret.open_url(key, "config:cameras[0].url", file_config()["cameras"][0]["url"]) == url,
+            check(vigil_secret.open_value(key, "config:cameras[0].password",
+                                          file_config()["cameras"][0]["password"]) == CAM_PASS,
                   "and reads back as saved")
         else:
             print("skip and reads back as saved (no python3-cryptography)")
@@ -555,14 +561,36 @@ def main():
         st, _, _ = api.json("PUT", "/api/v1/config", cfg)
         check(st == 200, "PUT the redacted config back with a new name: 200")
         disk = open(cfg_path).read()
-        check(":***@" not in disk and CAM_PASS not in disk and (not vigil_secret.HAVE or vigil_secret.open_url(
-              key, "config:cameras[0].url", file_config()["cameras"][0]["url"]) == url), "*** kept the stored password")
+        check('password: "***"' not in disk and CAM_PASS not in disk and (not vigil_secret.HAVE or vigil_secret.open_value(
+              key, "config:cameras[0].password", file_config()["cameras"][0]["password"]) == CAM_PASS),
+              "*** kept the stored password")
         renamed = wait_for(lambda: api.json("GET", "/api/v1/status")[2]["channels"][0]["name"] == "Gate", 5)
         check(renamed, "the new name shows in the status")
         time.sleep(1)
         check(not ws.find(lambda m: m["type"] == "event" and m["data"]["text"] == "restarted"),
               "a rename does not restart the camera")
         check(len(ws.find(lambda m: m["type"] == "event")) > events_before, "rename applied (event)")
+        # The cameras as URLs, as clients sent them before (deprecated):
+        # taken, as fields; a URL's "***" is the stored password.
+        st, _, cams = api.json("GET", "/api/v1/config/cameras")
+        st, _, body = api.json("PUT", "/api/v1/config/cameras",
+                               [cams[0], {"url": "netip://admin:***@127.0.0.1:%d/" % cam_port, "name": "Old"}])
+        check(st == 400 and any(e["path"] == "cameras[1].password" for e in body.get("errors", [])),
+              "a deprecated url with *** of another login: refused (%s)" % body)
+        st, _, body = api.json("PUT", "/api/v1/config/cameras",
+                               [cams[0], {"url": "netip://op:o!d$pw@127.0.0.9:3456/?ch=2&stream=extra", "name": "Old",
+                                          "enabled": False}])
+        check(st == 200 and body[1]["protocol"] == "netip" and body[1]["host"] == "127.0.0.9" and
+              body[1]["port"] == 3456 and body[1]["user"] == "op" and body[1]["password"] == "***" and
+              body[1]["channel"] == 2 and body[1]["stream"] == "sub" and "url" not in body[1] and
+              body[0]["password"] == "***", "PUT a deprecated url: as fields (%s)" % body)
+        check(not vigil_secret.HAVE or (vigil_secret.open_value(
+              key, "config:cameras[1].password", file_config()["cameras"][1]["password"]) == "o!d$pw" and
+              vigil_secret.open_value(key, "config:cameras[0].password",
+                                      file_config()["cameras"][0]["password"]) == CAM_PASS),
+              "the url's password stored as it was written; CAM1's *** kept")
+        st, _, _ = api.json("PUT", "/api/v1/config/cameras", [cams[0]])
+        check(st == 200, "back to the one camera")
         st, _, d = api.json("GET", "/api/v1/status")
         check(d["config"]["generation"] > gen and d["channels"][0]["live"], "generation moved, still live")
 

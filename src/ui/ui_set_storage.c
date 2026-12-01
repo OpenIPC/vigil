@@ -135,7 +135,7 @@ static void cam_names(char names[][32], int max)
     for (int i = 0; i < max; ++i) names[i][0] = 0;
     if (rows_load(&r, "cameras") < 0) return;
     for (int i = 0; i < r.n_items && i < max; ++i) {
-        const char *url = cell(&r, i, "url"), *name = cell(&r, i, "name");
+        const char *url = cell(&r, i, "protocol"), *name = cell(&r, i, "name");
         if (url && url[0] && name) snprintf(names[i], 32, "%s", name);
     }
     rows_free(&r);

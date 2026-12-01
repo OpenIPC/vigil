@@ -13,6 +13,7 @@
 #include <string.h>
 #include <time.h>
 
+#include "cam_url.h"
 #include "camset.h"
 #include "cJSON.h"
 #include "hal_capture.h"
@@ -439,8 +440,8 @@ static unsigned  g_n_parts, g_o_parts;
 static int       g_reconnect_ch = -1;
 static unsigned  g_reconnect_streams;
 
-static int fits_n(const cs_camera_t *cam) { return !strncmp(cam->url, "netip://", 8) ? 2 : 1; }
-static int fits_o(const cs_camera_t *cam) { return !strncmp(cam->url, "netip://", 8) ? 1 : 2; }
+static int fits_n(const cs_camera_t *cam) { return cam_is(&cam->addr, "netip") ? 2 : 1; }
+static int fits_o(const cs_camera_t *cam) { return cam_is(&cam->addr, "netip") ? 1 : 2; }
 
 static int read_n(const cs_camera_t *cam, const volatile int *quit, cs_caps_t *caps, cs_set_t *set, char *err, size_t cap)
 {
@@ -527,9 +528,9 @@ static void test_channels(void)
     cs_set_reconnect(reconnect);
     cs_camera_t cams[3];
     memset(cams, 0, sizeof cams);
-    snprintf(cams[0].url, sizeof cams[0].url, "netip://admin:x@10.0.0.2:34567/?ch=0");
+    cams[0].addr = cam_url("netip://admin:x@10.0.0.2:34567/?ch=0");
     cams[0].enabled = 1;
-    snprintf(cams[1].url, sizeof cams[1].url, "rtsp://admin:x@10.0.0.3/a");
+    cams[1].addr = cam_url("rtsp://admin:x@10.0.0.3/a");
     cams[1].enabled = 0;
     cs_apply(cams, 3);
 
@@ -622,7 +623,7 @@ static void test_channels(void)
     }
     CHECK(p.state == CS_READY && p.verified == 1 && !p.set.osd.time.on, "the worker wrote it");
     /* Another camera on the channel: forgotten. */
-    snprintf(cams[0].url, sizeof cams[0].url, "rtsp://admin:x@10.0.0.9/a");
+    cams[0].addr = cam_url("rtsp://admin:x@10.0.0.9/a");
     cs_apply(cams, 3);
     cs_poll(0, &p);
     CHECK(p.state == CS_IDLE, "a new camera: not read yet");

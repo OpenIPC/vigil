@@ -53,7 +53,7 @@
       return { el, get: () => el.checked, set: (x) => { el.checked = !!x; } };
     }
     if (f.type === 'enum') {
-      el = h('select', f.values.map((x) => h('option', { value: x }, x)));
+      el = h('select', f.values.map((x) => h('option', { value: x }, x || '—')));
       el.value = v == null ? f.default : v;
       return { el, get: () => el.value, set: (x) => { el.value = x; } };
     }
@@ -207,7 +207,8 @@
   async function cameras(pane) {
     const s = (await sections()).cameras;
     let cams = await VG.get('/config/cameras');
-    title(pane, 'Cameras', 'One camera per channel, in tile order: the first is CAM1. Passwords are shown as *** and kept unless changed. ' +
+    title(pane, 'Cameras', 'One camera per channel, in tile order: the first is CAM1. Each is its protocol, host, port, user and ' +
+      'password (any characters), and what its protocol needs. Passwords are shown as *** and kept unless changed. ' +
       'Search finds cameras on the network (the Search page).');
     const box = h('div.scroll'), editor = h('div');
     pane.appendChild(box);
@@ -219,38 +220,61 @@
       const what = st === 'live' ? (c.codec || '') + ' ' + (c.width ? c.width + '×' + c.height : '') + (c.fps ? ' ' + c.fps + ' fps' : '') : (c.state || st);
       return h('span', h('span.dot.' + (cls || 'none')), what);
     }
+    // Where a camera is, for the list: never its user or password.
+    function where(c) {
+      if (!c.protocol) return '';
+      if (c.protocol === 'capture') return 'local input ' + c.channel;
+      const host = (c.host || '?').indexOf(':') >= 0 ? '[' + c.host + ']' : c.host || '?';
+      return c.protocol + '://' + host + (c.port ? ':' + c.port : '') +
+        (c.protocol === 'rtsp' ? c.path || '/' : ' ch ' + ((c.channel || 0) + 1) + (c.stream === 'sub' ? ' sub' : ''));
+    }
     function draw() {
       box.textContent = '';
       const n = Math.max(cams.length, (VG.status && VG.status.platform && VG.status.platform.max_channels) || 0);
       const tb = h('tbody');
       for (let i = 0; i < Math.min(n, s.max_items || 16); ++i) {
         const c = cams[i] || {};
-        tb.appendChild(h('tr', { dataset: { path: 'cameras[' + i + '].url' } }, h('td', 'CAM' + (i + 1)), h('td', c.name || ''),
-          h('td', { style: { wordBreak: 'break-all' } }, c.url || h('span.muted', 'none')), h('td', stat(i)),
-          h('td', h('button', { type: 'button', on: { click: () => edit(i) } }, c.url ? 'Edit' : 'Add'))));
+        tb.appendChild(h('tr', { dataset: { path: 'cameras[' + i + '].host' } }, h('td', 'CAM' + (i + 1)), h('td', c.name || ''),
+          h('td', { style: { wordBreak: 'break-all' } }, where(c) || h('span.muted', 'none')), h('td', stat(i)),
+          h('td', h('button', { type: 'button', on: { click: () => edit(i) } }, c.protocol ? 'Edit' : 'Add'))));
       }
-      box.appendChild(h('table.t', h('thead', h('tr', ['Channel', 'Name', 'URL', 'State', ''].map((x) => h('th', x)))), tb));
+      box.appendChild(h('table.t', h('thead', h('tr', ['Channel', 'Name', 'Address', 'State', ''].map((x) => h('th', x)))), tb));
     }
+    // The fields a protocol uses; the others are hidden (and kept).
+    const uses = {
+      host: (p) => p && p !== 'capture', port: (p) => p && p !== 'capture', user: (p) => p && p !== 'capture',
+      password: (p) => p && p !== 'capture', channel: (p) => p === 'netip' || p === 'dahua' || p === 'capture',
+      stream: (p) => p === 'netip' || p === 'dahua', path: (p) => p === 'rtsp', sub_path: (p) => p === 'rtsp',
+    };
     function edit(i) {
       editor.textContent = '';
       const doc = Object.assign({}, cams[i] || {});
       if (!cams[i]) for (const f of s.fields) doc[f.key] = f.default;
       const f = objForm(s, doc);
       for (const r of f.el.querySelectorAll('.row')) r.dataset.path = r.dataset.path.replace('[]', '[' + i + ']');
+      const proto = f.el.querySelector('.row[data-path="cameras[' + i + '].protocol"] select');
+      const sync = () => {
+        for (const r of f.el.querySelectorAll('.row')) {
+          const k = r.dataset.path.replace(/^.*\./, '');
+          if (uses[k]) r.classList.toggle('hidden', !uses[k](proto ? proto.value : ''));
+        }
+      };
+      if (proto) proto.addEventListener('change', sync);
+      sync();
       editor.appendChild(h('h4', 'CAM' + (i + 1)));
       editor.appendChild(f.el);
       editor.appendChild(h('div.acts',
         h('button.primary', { type: 'button', on: { click: () => save(i, f.collect()) } }, 'Save'),
-        cams[i] && cams[i].url ? h('button.danger', { type: 'button', on: { click: () => { if (confirm('Remove CAM' + (i + 1) + '?')) save(i, null); } } }, 'Remove') : null,
+        cams[i] && cams[i].protocol ? h('button.danger', { type: 'button', on: { click: () => { if (confirm('Remove CAM' + (i + 1) + '?')) save(i, null); } } }, 'Remove') : null,
         h('button', { type: 'button', on: { click: () => { editor.textContent = ''; } } }, 'Close')));
       editor.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     }
     async function save(i, item) {
       const list = cams.slice();
-      while (list.length < i) list.push({ url: '' });
+      while (list.length < i) list.push({ protocol: '' });
       if (item) list[i] = item;
       else if (i === list.length - 1) list.pop();
-      else list[i] = { url: '' };
+      else list[i] = { protocol: '' };
       const r = await VG.api('PUT', '/config/cameras', list);
       if (!r.ok) { showErrors(pane, r); return; }
       cams = r.data;

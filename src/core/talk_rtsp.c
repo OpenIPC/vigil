@@ -59,12 +59,13 @@ static void wipe(void *p, size_t n)
     while (n--) *q++ = 0;
 }
 
-static void *create(const char *url, const volatile int *quit, char *err, size_t cap)
+static void *create(const cam_addr_t *cam, const volatile int *quit, char *err, size_t cap)
 {
     rtsp_talk_t *t = calloc(1, sizeof *t);
     if (!t) return NULL;
-    if (rtsp_init(&t->r, url) < 0) {
-        snprintf(err, cap, "not an RTSP URL");
+    if (!cam_is(cam, "rtsp") ||
+        rtsp_init(&t->r, cam->host, cam_port(cam), cam->user, cam->password, cam->path) < 0) {
+        snprintf(err, cap, "not an RTSP camera");
         rtsp_free(&t->r);
         free(t);
         return NULL;

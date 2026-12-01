@@ -25,32 +25,23 @@ static void wipe(void *p, size_t n)
     while (n--) *q++ = 0;
 }
 
-int netip_ctl_init(netip_ctl_t *c, const char *url, const volatile int *quit, char *err, size_t cap)
+int netip_ctl_init(netip_ctl_t *c, const cam_addr_t *a, const volatile int *quit, char *err, size_t cap)
 {
     memset(c, 0, sizeof *c);
     c->fd = -1;
     c->quit = quit;
-    const char *sep = strstr(url, "://"), *path = "";
-    char scheme[16];
-    if (!sep || (size_t)(sep - url) >= sizeof scheme) {
-        snprintf(err, cap, "not a camera URL");
+    if (!a->host[0] || strlen(a->host) >= sizeof c->host || strlen(a->user) >= sizeof c->user ||
+        strlen(a->password) >= sizeof c->pass) {
+        snprintf(err, cap, "no camera address NETIP can use");
         return -1;
     }
-    memcpy(scheme, url, (size_t)(sep - url));
-    scheme[sep - url] = 0;
-    int is_netip = !strcmp(scheme, "netip");
-    c->port = is_netip ? NETIP_CTL_PORT : 0;
-    if (url_split(url, scheme, c->user, sizeof c->user, c->pass, sizeof c->pass, c->host, sizeof c->host, &c->port,
-                  &path) < 0 || !c->host[0]) {
-        snprintf(err, cap, "not a camera URL NETIP can use");
-        return -1;
-    }
-    /* Another scheme (RTSP of an XM camera): the same host, NETIP's port. */
-    if (!is_netip) c->port = NETIP_CTL_PORT;
-    if (!c->user[0]) snprintf(c->user, sizeof c->user, "admin");
-    char v[16];
-    c->channel = is_netip && url_query(path, "ch", v, sizeof v) ? atoi(v) : 0;
-    if (c->channel < 0) c->channel = 0;
+    snprintf(c->host, sizeof c->host, "%s", a->host);
+    snprintf(c->user, sizeof c->user, "%s", a->user[0] ? a->user : "admin");
+    snprintf(c->pass, sizeof c->pass, "%s", a->password);
+    /* Another protocol (RTSP of an XM camera): the same host, NETIP's port. */
+    int is_netip = cam_is(a, "netip");
+    c->port = is_netip ? cam_port(a) : NETIP_CTL_PORT;
+    c->channel = is_netip && a->channel > 0 ? a->channel : 0;
     return 0;
 }
 
@@ -248,17 +239,8 @@ int netip_ctl_login(netip_ctl_t *c, char *err, size_t cap)
     c->session = c->seq = 0;
     c->fd = net_connect(c->host, c->port, 3000, c->quit, err, cap);
     if (c->fd < 0) return -1;
-    char hash[9], req[256];
-    md5_sofia(c->pass, hash);
-    cJSON *o = cJSON_CreateObject();
-    cJSON_AddStringToObject(o, "EncryptType", "MD5");
-    cJSON_AddStringToObject(o, "LoginType", "DVRIP-Web");
-    cJSON_AddStringToObject(o, "PassWord", hash);
-    cJSON_AddStringToObject(o, "UserName", c->user);
-    int ok = o && cJSON_PrintPreallocated(o, req, sizeof req, 0);
-    cJSON_Delete(o);
-    wipe(hash, sizeof hash);
-    if (!ok) {
+    char req[512];
+    if (netip_login_body(c->user, c->pass, req, sizeof req) < 0) {
         snprintf(err, cap, "the user name is too long");
         hangup(c);
         return -1;

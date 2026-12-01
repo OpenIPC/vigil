@@ -96,7 +96,9 @@ int schema_utf8_char(const char *s, unsigned *cp)
 static int check_string(const schema_field_t *f, const char *v, const char *path,
                         schema_errors_t *errs)
 {
-    for (const unsigned char *p = (const unsigned char *)v; *p; ++p)
+    /* A password of its own may hold anything: it is sealed in the file
+     * (never YAML text of its own) and goes only into logins. */
+    for (const unsigned char *p = (const unsigned char *)v; *p && f->secret != SCHEMA_SECRET; ++p)
         if (*p < 0x20 || *p == 0x7f) {
             schema_error(errs, path, "control characters are not allowed");
             return -1;

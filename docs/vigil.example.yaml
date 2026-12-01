@@ -4,31 +4,50 @@
 # each setting: comments and formatting written by hand are not kept.
 
 # The format of this file.
-version: 1
+version: 2
 
 # Cameras: In tile order: the first is CAM1. At most 16. Each one:
-#   url: Source URL. rtsp://[user:pass@]host[:554]/path,
-#     netip://[user:pass@]host[:34567]/[?ch=N&stream=main|extra],
-#     dahua://[user:pass@]host[:37777]/[?ch=N&stream=main|sub] or capture:N.
-#     The password is shown as *** and kept when sent back unchanged; in this
-#     file it is sealed (enc:v1:..., docs/security.md). Empty: no camera in
-#     this channel (the list is in channel order).
+#   protocol: Protocol. How the camera is reached: rtsp, netip (Xiongmai),
+#     dahua (Dahua's own protocol), capture (a local video input of a DVR
+#     board). Empty: no camera in this channel (the list is in channel order).
+#     One of: "", rtsp, netip, dahua, capture. Default "".
+#   host: Host. The camera's address or host name (not for capture).
+#   port: Port. 0: the protocol's own (RTSP 554, NETIP 34567, Dahua 37777).
+#     0..65535, default 0.
+#   user: User. Logs in to the camera for everything vigil asks of it: its
+#     streams, snapshots, PTZ, talk, settings, ONVIF. Empty: admin for NETIP
+#     and Dahua, none for RTSP. Any characters.
+#   password: Password. The user's password; any characters. Shown as *** and
+#     kept when sent back so; in this file it is sealed (enc:v1:...,
+#     docs/security.md).
+#   channel: Channel. NETIP and Dahua: the device's channel, counted from 0
+#     (an NVR's or an encoder's inputs); capture: the local input. 0..255,
+#     default 0.
+#   stream: Stream. NETIP and Dahua: the channel's stream taken as this
+#     camera's main stream; sub leaves it without a sub-stream. One of: main,
+#     sub. Default main.
+#   path: RTSP path. RTSP: the main stream's path and query on the camera,
+#     /stream1, /cam/realmonitor?channel=1&subtype=0; empty: /.
+#   sub_path: RTSP sub-stream path. RTSP: the sub-stream's path and query,
+#     used in multi-window views (the main stream full screen and for
+#     recording). Empty: none, the main stream everywhere. NETIP and Dahua
+#     take their channel's sub-stream themselves.
 #   name: Name. Shown in the status and the API; empty: the camera's host.
 #   enabled: Enabled. A disabled camera keeps its tile, empty. Default true.
-#   sub_url: Sub-stream URL. Used in multi-window views; the main URL is used
-#     full screen and for recording. Empty: derived for NETIP and Dahua,
-#     otherwise the main stream everywhere.
 #   events: Camera events. Where its alarms (motion, people, vehicles, line
 #     crossing, video loss, tamper, alarm input) come from. auto: NETIP alarms
-#     for a netip:// camera, the events of a dahua:// camera's own connection
+#     for a netip camera, the events of a dahua camera's own connection
 #     (Dahua's eventManager), else ONVIF events when it has them; netip; onvif
 #     (a NETIP camera's too); majestic: as auto, and the licence plates of
 #     OpenIPC majestic's own analytics feed (http://host/api/v1/analytics; its
 #     format not confirmed yet); off. One of: auto, netip, onvif, majestic,
 #     off. Default auto.
-#   onvif_url: ONVIF address. Its ONVIF device service for the events and PTZ,
-#     http://host[:port]/onvif/device_service; the URL's user and password log
-#     in. Empty: found from its address.
+#   onvif_port: ONVIF port. Its ONVIF device service, for the events and PTZ:
+#     the HTTP port on the camera's host (0: 80 when onvif_path is set). With
+#     onvif_path empty too: found from its address. The camera's user and
+#     password log in. 0..65535, default 0.
+#   onvif_path: ONVIF path. The device service's path (/onvif/device_service
+#     when onvif_port is set and this is empty).
 #   audio: Audio. The camera's sound (G.711, AAC or Opus, from its main
 #     stream): auto takes it when the camera sends some, for the recordings,
 #     the HDMI output and vigild's RTSP and NETIP servers; off leaves it out.
@@ -41,20 +60,21 @@ version: 1
 #     off reconnects the camera's main stream. One of: auto, on, off. Default
 #     auto.
 #   ptz: PTZ. How the camera is moved (pan, tilt, zoom, focus, presets). auto:
-#     NETIP's PTZ control for a netip:// camera, Dahua's (port 37777) for a
-#     dahua:// one, ONVIF's PTZ service for the others when the camera has
-#     one; netip, onvif, dahua: that one (an RTSP camera's NETIP on port 34567
-#     of its host, its Dahua protocol on 37777); off: no PTZ for this camera.
-#     One of: auto, netip, onvif, dahua, off. Default auto.
+#     NETIP's PTZ control for a netip camera, Dahua's (port 37777) for a dahua
+#     one, ONVIF's PTZ service for the others when the camera has one; netip,
+#     onvif, dahua: that one (an RTSP camera's NETIP on port 34567 of its
+#     host, its Dahua protocol on 37777); off: no PTZ for this camera. One of:
+#     auto, netip, onvif, dahua, off. Default auto.
 #   talk: Talk. Talking to the camera's speaker (two-way audio). auto: NETIP's
-#     talk for a netip:// camera, the RTSP audio back channel (ONVIF) for an
-#     rtsp:// one; netip, onvif: that one (an RTSP camera's NETIP on port
-#     34567 of its host); off: nobody talks to this camera. One of: auto,
-#     netip, onvif, off. Default auto.
-#   snapshot_url: Snapshot URL. Where the camera gives a JPEG over HTTP
-#     (http://host/cgi-bin/snapshot.cgi), for a camera with neither NETIP nor
-#     ONVIF; the URL's user and password log in. Empty: the camera's NETIP or
-#     ONVIF snapshot, else the recorder's own picture of it.
+#     talk for a netip camera, the RTSP audio back channel (ONVIF) for an rtsp
+#     one; netip, onvif: that one (an RTSP camera's NETIP on port 34567 of its
+#     host); off: nobody talks to this camera. One of: auto, netip, onvif,
+#     off. Default auto.
+#   snapshot_path: Snapshot path. Where the camera gives a JPEG over HTTP on
+#     its host (/cgi-bin/snapshot.cgi), for a camera with neither NETIP nor
+#     ONVIF; the camera's user and password log in. Empty: the camera's NETIP
+#     or ONVIF snapshot, else the recorder's own picture of it.
+#   snapshot_port: Snapshot port. Its HTTP port; 0: 80. 0..65535, default 0.
 #   snapshot_on_event: Snapshots on events. on: when the camera reports an
 #     event (motion, people, a line crossed, ...), snapshot.event_count
 #     pictures are taken and kept, named after it. One of: off, on. Default
@@ -64,60 +84,87 @@ version: 1
 #     four cameras at once, an H.264 copy of an H.265 camera, and a
 #     low-resolution copy kept longer (record.sub_share, quota[].sub_max_gb).
 #     One of: off, on. Default off.
-#   ai_push: AI pictures. A netip:// camera's AI detections with their
-#     pictures (the whole frame and the plate, the person or the face), asked
-#     for over its NETIP connection (OPIntelAnalysePushImg) and kept in the
-#     images share (record.images_pct). auto: licence plates and people, where
-#     the camera pushes them; plates; people; faces; all (plates, people,
-#     faces); off. A kind the camera refuses is asked again an hour later. One
-#     of: auto, plates, people, faces, all, off. Default auto.
+#   ai_push: AI pictures. A netip camera's AI detections with their pictures
+#     (the whole frame and the plate, the person or the face), asked for over
+#     its NETIP connection (OPIntelAnalysePushImg) and kept in the images
+#     share (record.images_pct). auto: licence plates and people, where the
+#     camera pushes them; plates; people; faces; all (plates, people, faces);
+#     off. A kind the camera refuses is asked again an hour later. One of:
+#     auto, plates, people, faces, all, off. Default auto.
 #   time_sync: Set its clock. on: the camera's clock is set to the recorder's
 #     (its local time) when it connects and twice a day, for the time it draws
 #     on the picture and keeps in its own recordings; where its protocol can
-#     (a dahua:// camera). off: its clock is left alone. One of: off, on.
-#     Default off.
+#     (a dahua camera). off: its clock is left alone. One of: off, on. Default
+#     off.
 cameras:
-  - url: "rtsp://admin@192.168.1.10/stream=0"
+  - protocol: rtsp
+    host: "192.168.1.10"
+    port: 0
+    user: admin
+    password: ""
+    channel: 0
+    stream: main
+    path: /stream=0
+    sub_path: ""
     name: Gate
     enabled: true
-    sub_url: ""
     events: auto
-    onvif_url: ""
+    onvif_port: 0
+    onvif_path: ""
     audio: auto
     metadata: auto
     ptz: auto
     talk: auto
-    snapshot_url: ""
+    snapshot_path: ""
+    snapshot_port: 0
     snapshot_on_event: "off"
     record_sub: "off"
     ai_push: auto
     time_sync: "off"
-  - url: "netip://admin:@192.168.1.11:34567/?ch=0&stream=main"
+  - protocol: netip
+    host: "192.168.1.11"
+    port: 34567
+    user: admin
+    password: ""
+    channel: 0
+    stream: main
+    path: ""
+    sub_path: ""
     name: Yard
     enabled: true
-    sub_url: ""
     events: auto
-    onvif_url: ""
+    onvif_port: 0
+    onvif_path: ""
     audio: auto
     metadata: auto
     ptz: auto
     talk: auto
-    snapshot_url: ""
+    snapshot_path: ""
+    snapshot_port: 0
     snapshot_on_event: "off"
     record_sub: "off"
     ai_push: auto
     time_sync: "off"
-  - url: "rtsp://192.168.1.12:554/live"
+  - protocol: rtsp
+    host: "192.168.1.12"
+    port: 554
+    user: ""
+    password: ""
+    channel: 0
+    stream: main
+    path: /live
+    sub_path: ""
     name: Garage
     enabled: false
-    sub_url: ""
     events: auto
-    onvif_url: ""
+    onvif_port: 0
+    onvif_path: ""
     audio: auto
     metadata: auto
     ptz: auto
     talk: auto
-    snapshot_url: ""
+    snapshot_path: ""
+    snapshot_port: 0
     snapshot_on_event: "off"
     record_sub: "off"
     ai_push: auto
@@ -226,10 +273,10 @@ snapshot:
   # never the flash. Empty: next to record.path (/mnt/sda1/rec:
   # /mnt/sda1/snapshots).
   path: ""
-  # Source: auto: the camera's own JPEG (NETIP, ONVIF, snapshot_url: full
-  # size), else the picture the recorder decodes for the screen; camera; nvr
-  # (only a channel on screen has one). One of: auto, camera, nvr. Default
-  # auto.
+  # Source: auto: the camera's own JPEG (NETIP, ONVIF,
+  # cameras[].snapshot_path: full size), else the picture the recorder decodes
+  # for the screen; camera; nvr (only a channel on screen has one). One of:
+  # auto, camera, nvr. Default auto.
   source: auto
   # Space (MB): The oldest snapshots go when they take more. 0: no limit.
   # 0..1000000, default 1024.
@@ -752,9 +799,10 @@ discovery:
   # Dahua's RTSP path is fixed. Default netip,onvif,dhip.
   prefer: "netip,onvif,dhip"
   # Dahua's own protocol: A Dahua camera found (DHIP) is added over Dahua's
-  # own protocol (dahua://, its TCP port 37777: its events and PTZ over it
-  # too) rather than its RTSP path. Off: the RTSP path, which every Dahua
-  # camera has; dahua:// is not confirmed on a real camera yet. Default false.
+  # own protocol (protocol dahua, its TCP port 37777: its events and PTZ over
+  # it too) rather than its RTSP path. Off: the RTSP path, which every Dahua
+  # camera has; Dahua's own protocol is not confirmed on a real camera yet.
+  # Default false.
   dahua_native: false
 
 # ONVIF server

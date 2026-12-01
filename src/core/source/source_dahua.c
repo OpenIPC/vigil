@@ -2,7 +2,7 @@
 /* source_dahua.c — live video from a Dahua camera or recorder over Dahua's
  * private protocol (TCP 37777, "DVRIP"), as Dahua's own clients take it:
  *
- *   dahua://[user:pass@]host[:37777]/[?ch=N&stream=main|sub]
+ *   protocol dahua: host[:37777], channel N, stream main|sub
  *
  * N is the device's channel from 0 (a camera's is 0). Two connections per
  * stream, as the device's own clients make them (dahua_proto.h has the
@@ -90,11 +90,11 @@ static uint64_t now_us(void)
 
 static int dahua_create(source_t *s)
 {
-    if (strncmp(s->url, "dahua://", 8)) return -1;
+    if (!cam_is(&s->addr, "dahua")) return -1;
     dahua_src_t *d = calloc(1, sizeof *d);
     if (!d) return -1;
     char err[64];
-    if (dahua_ctl_init(&d->ctl, s->url, s->stop, err, sizeof err) < 0) {
+    if (dahua_ctl_init(&d->ctl, &s->addr, s->stop, err, sizeof err) < 0) {
         free(d);
         return -1;
     }
@@ -587,36 +587,6 @@ static int dahua_title(source_t *s)
     return rc;
 }
 
-/* The sub-stream: the same channel with stream=sub. */
-static int dahua_sub_url(const char *url, char *out, size_t cap)
-{
-    char user[64], pass[64], host[128], v[16];
-    int port = DH_PORT;
-    const char *path;
-    if (url_split(url, "dahua", user, sizeof user, pass, sizeof pass, host, sizeof host, &port, &path) < 0)
-        return -1;
-    memset(pass, 0, sizeof pass);
-    if (url_query(path, "stream", v, sizeof v) && (v[0] == 's' || v[0] == 'S' || v[0] == 'e' || v[0] == 'E'))
-        return -1;
-    const char *q = strchr(path, '?');
-    size_t len = (size_t)((q ? q : path + strlen(path)) - url);
-    int n = snprintf(out, cap, "%.*s%s?", (int)len, url, *path && *path != '?' ? "" : "/");
-    if (n < 0 || (size_t)n >= cap) return -1;
-    size_t k = (size_t)n;
-    for (q = q ? q + 1 : NULL; q && *q;) {
-        size_t m = strcspn(q, "&");
-        if (m && strncmp(q, "stream=", 7)) {
-            if (k + m + 1 >= cap) return -1;
-            memcpy(out + k, q, m);
-            k += m;
-            out[k++] = '&';
-        }
-        q += m + (q[m] == '&');
-    }
-    n = snprintf(out + k, cap - k, "stream=sub");
-    return n > 0 && (size_t)n < cap - k ? 0 : -1;
-}
-
 const source_ops_t source_dahua_ops = {
     .scheme  = "dahua",
     .create  = dahua_create,
@@ -624,6 +594,5 @@ const source_ops_t source_dahua_ops = {
     .poll    = dahua_poll,
     .close   = dahua_close,
     .destroy = dahua_destroy,
-    .sub_url = dahua_sub_url,
     .title   = dahua_title,
 };
