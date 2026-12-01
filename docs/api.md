@@ -65,8 +65,9 @@ what changed):
   has one login, the main's (logged).
 - `onvif_url` and `snapshot_url` on the camera's host become
   `onvif_port`/`onvif_path` and `snapshot_port`/`snapshot_path`; on
-  another host they are dropped and logged (ONVIF is then found from the
-  camera's host).
+  another host, or `https://` (vigil's HTTP client has no TLS, and the
+  fields are plain HTTP), they are dropped and logged (ONVIF is then
+  found from the camera's host).
 - A `url` that does not read keeps the camera, switched off
   (`enabled: false`) and without a host, logged, to be set again: never
   dropped.

@@ -1598,6 +1598,8 @@ static void test_cam_addr(void)
               !strcmp(hu, "u") && !strcmp(hp, "p"), "http split");
     CHECK(cam_http_split("http://h", hu, sizeof hu, hp, sizeof hp, hh, sizeof hh, &hport, hpath, sizeof hpath) == 0 &&
               !strcmp(hpath, "/") && !hport, "http split, no path");
+    CHECK(cam_http_split("https://h:443/a", hu, sizeof hu, hp, sizeof hp, hh, sizeof hh, &hport, hpath,
+                         sizeof hpath) < 0, "https: not split (vigil has no TLS; its fields say http)");
     /* NETIP's login: JSON, the user escaped; the password only hashed. */
     char body[512];
     CHECK(netip_login_body("a\"d\\m\n", odd, body, sizeof body) == 0, "netip login body");
@@ -5899,11 +5901,14 @@ static void test_config_seal(void)
                  "  - url: \"\"\n"
                  "  - url: \"dahua://u:p@[fe80::1]/?ch=1\"\n"
                  "  - url: \"rtsp://10.0.0.6/my stream?x=a b\"\n"
-                 "  - url: \"rtsp://u:p@ho'st/x\"\n",
+                 "  - url: \"rtsp://u:p@ho'st/x\"\n"
+                 "  - url: \"rtsp://10.0.0.7/s\"\n"
+                 "    onvif_url: \"https://10.0.0.7/onvif/device_service\"\n"
+                 "    snapshot_url: \"https://10.0.0.7:8443/snap.jpg\"\n",
                  s0, s1, s2);
         write_file(path, old);
         memset(&e, 0, sizeof e);
-        CHECK(config_load_file(path, &d, &e) == 0 && d.n_cameras == 7, "version 1 read: %s", e.n ? e.e[0].msg : "");
+        CHECK(config_load_file(path, &d, &e) == 0 && d.n_cameras == 8, "version 1 read: %s", e.n ? e.e[0].msg : "");
         const cam_addr_t *a0 = &d.cameras[0].addr, *a1 = &d.cameras[1].addr;
         CHECK(!strcmp(cam_s(a0), "rtsp://admin:Pa%41ss%@10.0.0.2:8554/live?a=1") && !strcmp(a0->sub_path, "/sub") &&
                   a0->onvif_port == 8899 && !strcmp(a0->onvif_path, "/onvif/device_service") &&
@@ -5922,6 +5927,10 @@ static void test_config_seal(void)
               "a space the RTSP client sent as it was: escaped (%s)", d.cameras[5].addr.path);
         CHECK(!d.cameras[6].enabled && cam_is(&d.cameras[6].addr, "rtsp") && !d.cameras[6].addr.host[0],
               "a host the fields refuse: kept, switched off");
+        const cam_addr_t *a7 = &d.cameras[7].addr;
+        CHECK(!a7->onvif_port && !a7->onvif_path[0] && !a7->snapshot_port && !a7->snapshot_path[0],
+              "https endpoints, which vigil does not speak: dropped, not made plain http (onvif %d%s, snap %d%s)",
+              a7->onvif_port, a7->onvif_path, a7->snapshot_port, a7->snapshot_path);
     }
     write_file(path, "cameras:\n  - url: \"rtsp://admin:Old-Pa55@10.0.0.2/stream\"\n"
                      "smtp:\n  server: mail.example.org\n  password: \"Old-Mail\"\n");

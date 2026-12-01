@@ -482,7 +482,8 @@ static int quota_upgrade(cJSON *list, char *note, size_t cap)
  *                 when they differ from the main's, are not kept: one
  *                 login per camera, the main's (logged).
  *   onvif_url, snapshot_url   on the camera's host: onvif_port/onvif_path,
- *                 snapshot_port/snapshot_path; on another host, dropped
+ *                 snapshot_port/snapshot_path; on another host, or https
+ *                 (vigil has no TLS, the fields are plain http), dropped
  *                 and logged (ONVIF is then found from the camera's host).
  * A url that does not read keeps the camera, switched off, with no host
  * (its tile says so): it is logged, to be set again, rather than dropped.
@@ -534,7 +535,9 @@ static int http_on_host(const cam_addr_t *a, const char *url, int *port, char *p
         return 1;
     }
     vg_log("config: cameras[%d].%s %s is %s: dropped", k, key, ok ? h : "?",
-           ok ? "not on the camera's host" : "not an http URL vigil reads");
+           ok ? "not on the camera's host"
+              : !strncasecmp(url, "https://", 8) ? "https, which vigil does not speak (no TLS)"
+                                                : "not an http URL vigil reads");
     note_add(note, ncap, "cameras[%d].%s dropped", k, key);
     return 0;
 }

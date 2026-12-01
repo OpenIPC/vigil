@@ -96,9 +96,11 @@ void cam_addr_snapshot_url(const cam_addr_t *a, char *out, size_t cap);
  * `why` set (not a URL vigil reads, a field too long). */
 int cam_addr_from_url(const char *url, cam_addr_t *a, char *why, size_t cap);
 
-/* The parts of an http(s) URL as cam_addr_from_url reads them (for the
+/* The parts of an http URL as cam_addr_from_url reads them (for the
  * older snapshot_url and onvif_url): 0, or -1. `path` gets the path and
- * query ("/" when none). */
+ * query ("/" when none). An https URL is -1: vigil's HTTP client has no
+ * TLS and the fields it would go into are plain http, so taking it would
+ * send to a TLS endpoint, in clear, what was meant to go encrypted. */
 int cam_http_split(const char *url, char *user, size_t ul, char *pass, size_t pl, char *host, size_t hl,
                    int *port, char *path, size_t pathcap);
 

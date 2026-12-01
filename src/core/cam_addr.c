@@ -287,7 +287,6 @@ int cam_http_split(const char *url, char *user, size_t ul, char *pass, size_t pl
 {
     const char *p, *rest, *why;
     if (!strncmp(url, "http://", 7)) p = url + 7;
-    else if (!strncmp(url, "https://", 8)) p = url + 8;
     else return -1;
     if (split(p, user, ul, pass, pl, host, hl, port, &rest, &why) < 0) return -1;
     const char *r = *rest ? rest : "/";
