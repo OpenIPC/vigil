@@ -204,12 +204,12 @@ record:
   # (docs/recording.md); the Disk Manager makes it a target when a disk is
   # first set there. Empty: none.
   path: ""
-  # Segment length (s): Local inputs (a DVR board's own encoder) only,
-  # recorded as files of their own: a new file starts at the first keyframe
-  # after this many seconds. Cameras go into the pool. 10..3600, default 60.
+  # Segment length (s): Not used: every camera, a DVR board's own inputs too,
+  # is recorded into the pool. Kept so that older files load. 10..3600,
+  # default 60.
   segment: 60
-  # Segments kept per camera: Local inputs only. 0: all (the oldest recordings
-  # are deleted anyway when the disk runs low). 0..64, default 3.
+  # Segments kept per camera: Not used (record.segment): kept so that older
+  # files load. 0..64, default 3.
   keep: 0
   # Record onto the root filesystem: For the host tests only, which record
   # into the build tree; never shown on the screen or the web page. Off: the

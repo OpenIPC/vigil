@@ -255,6 +255,13 @@ if(Python3_FOUND)
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/rec_test.py $<TARGET_FILE:vigild>
                      ${CMAKE_CURRENT_SOURCE_DIR}/data)
     set_tests_properties(rec_e2e PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 400 RUN_SERIAL TRUE)
+    # A hybrid DVR's analog inputs on the generic platform's made-up board:
+    # two inputs and a NETIP camera together, the inputs recorded into the
+    # pool (a sub-stream too), their snapshot, video loss as "no signal".
+    add_test(NAME capture_e2e
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/capture_test.py $<TARGET_FILE:vigild>
+                     ${CMAKE_CURRENT_SOURCE_DIR}/data)
+    set_tests_properties(capture_e2e PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 200)
     # Sub-stream recording: an H.265 camera with its H.264 sub-stream recorded
     # too, the pool split between them (the sub-stream kept longer), the read
     # API with stream=sub, SIGKILL with both open, record_sub off live.

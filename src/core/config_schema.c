@@ -548,13 +548,12 @@ static const schema_field_t record_fields[] = {
               "first set there. Empty: none." },
     { .key = "segment", INT(config_record_t, segment), .def_int = 60, .min = 10, .max = 3600,
       .live = 1, .label = "Segment length (s)",
-      .help = "Local inputs (a DVR board's own encoder) only, recorded as files of their own: a new "
-              "file starts at the first keyframe after this many seconds. Cameras go into the pool." },
+      .help = "Not used: every camera, a DVR board's own inputs too, is recorded into the pool. Kept so "
+              "that older files load." },
     /* The writer remembers the files it made in a ring of SEG_KEEP_MAX. */
     { .key = "keep", INT(config_record_t, keep), .def_int = 3, .min = 0, .max = SEG_KEEP_MAX,
       .live = 1, .label = "Segments kept per camera",
-      .help = "Local inputs only. 0: all (the oldest recordings are deleted anyway when the disk runs "
-              "low)." },
+      .help = "Not used (record.segment): kept so that older files load." },
     { .key = "allow_rootfs", BOOL(config_record_t, allow_rootfs), .def_int = 0, .live = 1,
       .label = "Record onto the root filesystem",
       .help = "For the host tests only, which record into the build tree; never shown on the "

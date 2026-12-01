@@ -3,8 +3,7 @@
  * (ui_set_raid.c), Disk Maintenance (ui_set_maint.c), Disk Quota, Network Storage
  * (docs/management.md).
  *
- *   Basic            record.on_full, the segment length in minutes (the
- *                    file keeps seconds), the event images' share; no
+ *   Basic            record.on_full, the event images' share; no
  *                    directory: each disk recorded onto has its own
  *   Schedule         a week per camera, half hours, painted on one grid
  *                    object (drawn, not 336 widgets: the LVGL heap is 1 MiB),
@@ -137,16 +136,14 @@ typedef struct {
     ui_set_t *s;
     rows_t    rec;
     unsigned  gen;
-    int       seg_s, seg_min0, onfull0, img0;
-    lv_obj_t *onfull, *seg, *img;
+    int       onfull0, img0;
+    lv_obj_t *onfull, *img;
 } basic_t;
 
 static void basic_fill(basic_t *b)
 {
     lv_dropdown_set_selected(b->onfull, (uint32_t)b->onfull0);
     char m[16];
-    snprintf(m, sizeof m, "%d", b->seg_min0);
-    lv_textarea_set_text(b->seg, m);
     if (b->img) {
         snprintf(m, sizeof m, "%d", b->img0);
         lv_textarea_set_text(b->img, m);
@@ -158,12 +155,8 @@ static int basic_load(basic_t *b)
     rows_free(&b->rec);
     b->gen = generation();
     if (rows_load(&b->rec, "record") < 0) return -1;
-    const char *of = cell(&b->rec, 0, "on_full"), *seg = cell(&b->rec, 0, "segment");
+    const char *of = cell(&b->rec, 0, "on_full");
     b->onfull0 = of && !strcmp(of, "stop");
-    b->seg_s = seg ? atoi(seg) : 60;
-    b->seg_min0 = (b->seg_s + 30) / 60;
-    if (b->seg_min0 < 1) b->seg_min0 = 1;
-    if (b->seg_min0 > 60) b->seg_min0 = 60;
     const char *ip = cell(&b->rec, 0, "images_pct");
     b->img0 = ip ? atoi(ip) : -1;
     return 0;
@@ -186,13 +179,6 @@ static void *basic_open(ui_set_t *s, lv_obj_t *pane)
                                               "make room. Stop: nothing is deleted; recording stops with the "
                                               "event \"REC disk full\" until there is room again."),
                                 "Overwrite\nStop", 0, 240);
-    char help[160] = "Local inputs only (cameras go into the pool): a new file starts at the first keyframe "
-                     "after this long.";
-    if (b->seg_s % 60)
-        snprintf(help, sizeof help, "Local inputs only (cameras go into the pool): a new file starts at the first "
-                                    "keyframe after this long. Stored: %d s.",
-                 b->seg_s);
-    b->seg = ui_set_number(s, ui_set_row(sec, "Segment length (min)", help), b->seg_min0, 1, 60);
     /* The cameras' AI pictures: their share of the recording disk. */
     if (b->img0 >= 0)
         b->img = ui_set_number(s, ui_set_row(sec, "Event images (% of the disk)",
@@ -209,8 +195,7 @@ static int basic_dirty(void *st)
 {
     basic_t *b = st;
     if (!b) return 0;
-    return (int)lv_dropdown_get_selected(b->onfull) != b->onfull0 || ui_set_number_get(b->seg) != b->seg_min0 ||
-           (b->img && ui_set_number_get(b->img) != b->img0);
+    return (int)lv_dropdown_get_selected(b->onfull) != b->onfull0 || (b->img && ui_set_number_get(b->img) != b->img0);
 }
 
 static int basic_save(void *st)
@@ -223,10 +208,6 @@ static int basic_save(void *st)
     int f;
     if ((f = field_of(b->rec.sec, "on_full")) >= 0)
         snprintf(v[f], VAL_MAX, "%s", lv_dropdown_get_selected(b->onfull) ? "stop" : "overwrite");
-    /* Minutes only when changed: a stored 90 s is not rounded by a save
-     * of something else. */
-    int min = ui_set_number_get(b->seg);
-    if ((f = field_of(b->rec.sec, "segment")) >= 0 && min != b->seg_min0) snprintf(v[f], VAL_MAX, "%d", min * 60);
     if (b->img && (f = field_of(b->rec.sec, "images_pct")) >= 0)
         snprintf(v[f], VAL_MAX, "%d", ui_set_number_get(b->img));
     ui_errors_t errs;

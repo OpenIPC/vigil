@@ -1,9 +1,11 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* source_capture.c — `capture:N`: local video input N through
  * hal_capture.h. The platform shows the input in the channel's tile and
- * encodes it; its encoded access units arrive on a platform thread and
- * are queued here for the channel thread (bounded: on overflow the
- * oldest are dropped and the oldest AU left is flagged as a discontinuity). */
+ * encodes it (stream sub: its quarter-size second encoder); its encoded
+ * access units arrive on a platform thread and are queued here for the
+ * channel thread (bounded: on overflow the oldest are dropped and the
+ * oldest AU left is flagged as a discontinuity). Each poll also takes
+ * what the platform knows of the input's signal (hal_cap_status). */
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -24,6 +26,7 @@ typedef struct {
 
 typedef struct {
     int             input;
+    int             sub;            /* the sub-stream's encoder */
     int             started;
     pthread_mutex_t lock;
     pthread_cond_t  cond;
@@ -70,6 +73,7 @@ static int cap_create(source_t *s)
     cap_t *c = calloc(1, sizeof *c);
     if (!c) return -1;
     c->input = (int)in;
+    c->sub = cam_stream_sub(&s->addr);
     pthread_mutex_init(&c->lock, NULL);
     pthread_cond_init(&c->cond, NULL);
     snprintf(s->host, sizeof s->host, "input %ld", in);
@@ -80,8 +84,10 @@ static int cap_create(source_t *s)
 static int cap_open(source_t *s)
 {
     cap_t *c = s->priv;
-    if (hal_cap_start(c->input, s->index, cap_cb, c) < 0) {
-        snprintf(s->err, sizeof s->err, "no capture input %d", c->input);
+    int rc = c->sub ? hal_cap_sub_start(c->input, cap_cb, c) : hal_cap_start(c->input, s->index, cap_cb, c);
+    if (rc < 0) {
+        snprintf(s->err, sizeof s->err, c->sub ? "no sub-stream for capture input %d" : "no capture input %d",
+                 c->input);
         return -1;
     }
     c->started = 1;
@@ -91,6 +97,10 @@ static int cap_open(source_t *s)
 static int cap_poll(source_t *s, au_emit_fn emit, void *user)
 {
     cap_t *c = s->priv;
+    hal_cap_status_t st;
+    hal_cap_status(c->input, &st);
+    s->no_signal = st.known && !st.signal;
+    snprintf(s->signal, sizeof s->signal, "%s", st.known && st.signal ? st.format : "");
     pthread_mutex_lock(&c->lock);
     if (!c->n) {
         struct timespec t;
@@ -119,8 +129,13 @@ static void cap_close(source_t *s)
 {
     cap_t *c = s->priv;
     if (!c) return;
-    if (c->started) hal_cap_stop(c->input);
+    if (c->started) {
+        if (c->sub) hal_cap_sub_stop(c->input);
+        else hal_cap_stop(c->input);
+    }
     c->started = 0;
+    s->no_signal = 0;
+    s->signal[0] = 0;
     pthread_mutex_lock(&c->lock);
     while (c->n) {
         free(c->q[c->head].data);

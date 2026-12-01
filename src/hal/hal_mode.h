@@ -84,4 +84,18 @@ typedef struct {
     const char *const *verified;        /* NULL-terminated ids (chmode_row_id) that ran on a board */
 } hal_mode_budget_t;
 
+/* The mode vigild runs (the configuration's, chmode's row in force),
+ * told to the platform before hal_init: what it captures and how it
+ * sizes its media memory's pools follow it. */
+typedef struct {
+    int       analog;                   /* analog inputs in use, CAM1 onwards */
+    hal_fmt_t afmt;                     /* their format; HAL_FMT_NONE without */
+    int       ip;                       /* IP cameras after them */
+    hal_fmt_t ipfmt;                    /* their class; HAL_FMT_NONE unclassed */
+    int       sub;                      /* an analog input's sub-stream is recorded (record_sub) */
+} hal_run_mode_t;
+
+/* Before hal_init; a platform without analog inputs may ignore it. */
+void hal_mode_set(const hal_run_mode_t *m);
+
 #endif /* HAL_MODE_H */

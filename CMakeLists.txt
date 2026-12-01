@@ -260,8 +260,10 @@ target_include_directories(vigil_afe PUBLIC src/platform/afe)
 add_executable(afe_demo tools/afe_demo/afe_demo.c)
 target_link_libraries(afe_demo PRIVATE vigil_afe)
 
-# ---- platform: sets VIGIL_PLATFORM_SOURCES / _LIBS / _DEFS, VIGIL_HAS_UI ----
+# ---- platform: sets VIGIL_PLATFORM_SOURCES / _LIBS / _DEFS, VIGIL_HAS_UI,
+# VIGIL_PLATFORM_AFE (it drives analog decoder chips: vigild links vigil_afe)
 set(VIGIL_HAS_UI OFF)
+set(VIGIL_PLATFORM_AFE OFF)
 set(VIGIL_UI_COLOR_DEPTH 32)
 include(cmake/platforms/${VIGIL_PLATFORM}.cmake)
 
@@ -309,6 +311,9 @@ add_executable(vigild ${VIGILD_SOURCES} $<TARGET_OBJECTS:vigil_platform>)
 target_include_directories(vigild PRIVATE src/app src/api src/ui ${VIGIL_PLATFORM_INCLUDES})
 target_compile_definitions(vigild PRIVATE ${VIGIL_PLATFORM_DEFS} VIGIL_VERSION="${PROJECT_VERSION}")
 target_link_libraries(vigild PRIVATE vigil_sys vigil_core ${VIGIL_PLATFORM_LIBS})
+if(VIGIL_PLATFORM_AFE)
+  target_link_libraries(vigild PRIVATE vigil_afe)
+endif()
 if(VIGIL_API)
   target_link_libraries(vigild PRIVATE vigil_api)
   target_compile_definitions(vigild PRIVATE VIGIL_HAVE_USERS)

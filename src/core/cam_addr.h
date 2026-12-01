@@ -63,8 +63,10 @@ int cam_addr_set(const cam_addr_t *a);
 int cam_stream_sub(const cam_addr_t *a);
 
 /* The sub-stream of camera `a` as an address of its own (path = the
- * sub_path, stream = "sub"): 0, or -1 when it has none (RTSP without a
- * sub_path, NETIP or Dahua whose main is the sub-stream already, capture). */
+ * sub_path, stream = "sub"; a local input's: stream = "sub", the
+ * platform's quarter-size encoder): 0, or -1 when it has none (RTSP
+ * without a sub_path, NETIP, Dahua or capture whose main is the
+ * sub-stream already). */
 int cam_addr_sub(const cam_addr_t *a, cam_addr_t *sub);
 
 /* Whether `a` and `b` reach the same stream with the same login (the

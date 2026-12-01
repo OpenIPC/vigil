@@ -178,8 +178,12 @@ void hal_display_set_zoom(int ch, const vg_rect_t *z)
     if (ch >= 0 && ch < 16) g_hzoom[ch] = z ? *z : (vg_rect_t){ 0, 0, 0, 0 };
 }
 int  hal_display_still(int ch, hal_pic_t *pic, int timeout_ms) { (void)ch; (void)pic; (void)timeout_ms; return -1; }
+int  hal_cap_jpeg(int in, unsigned char **jpeg, size_t *len, int timeout_ms) { (void)in; (void)jpeg; (void)len; (void)timeout_ms; return -1; }
 int  hal_cap_start(int in, int ch, hal_cap_cb cb, void *user) { (void)in; (void)ch; (void)cb; (void)user; return -1; }
 void hal_cap_stop(int in) { (void)in; }
+int  hal_cap_sub_start(int in, hal_cap_cb cb, void *user) { (void)in; (void)cb; (void)user; return -1; }
+void hal_cap_sub_stop(int in) { (void)in; }
+void hal_cap_status(int in, hal_cap_status_t *st) { (void)in; *st = (hal_cap_status_t){ 0 }; }
 int  hal_cap_signal(int in) { (void)in; return 0; }
 /* An output with three modes; switching only notes the new one. */
 static const vg_mode_t k_modes[] = { { 1280, 720, 60 }, { 1920, 1080, 60 }, { 1024, 768, 60 } };
@@ -6178,14 +6182,15 @@ static void test_storage_pages(void)
     run(300);
     click_text("Main menu");
     click_text("STORAGE");
-    CHECK(find("When the disk is full", 0) && find("Segment length (min)", 0) && !find("Recording directory", 0) &&
+    CHECK(find("When the disk is full", 0) && !find("Segment length (min)", 0) && !find("Recording directory", 0) &&
               !find("Record onto the root filesystem", 0) && !find("/mnt/sda1/rec", 1) && !find("Pool:", 1) &&
               !find("Recording:", 1),
-          "STORAGE: Basic, settings only: no directory, no root filesystem, no status");
+          "STORAGE: Basic, settings only: no directory, no root filesystem, no status, no segment length (local "
+          "inputs go into the pool too)");
     shot("storage_basic");
-    lv_obj_t *seg = textarea(0);
-    CHECK(seg && !strcmp(lv_textarea_get_text(seg), "1"), "60 s shown as 1 min: %s", seg ? lv_textarea_get_text(seg) : "");
-    if (seg) lv_textarea_set_text(seg, "2");
+    vigil_config_t c;
+    config_get(&c);
+    int seg_was = c.record.segment;
     lv_obj_t *dd = NULL;
     for (lv_obj_t *o = lv_obj_get_parent(find("When the disk is full", 0)); o && !dd;) {
         for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i) {
@@ -6200,10 +6205,9 @@ static void test_storage_pages(void)
     if (dd) lv_dropdown_set_selected(dd, 1);
     click_text(SAVE);
     run(100);
-    vigil_config_t c;
     config_get(&c);
-    CHECK(c.record.segment == 120 && !strcmp(c.record.on_full, "stop"), "saved: segment %d s, on_full %s",
-          c.record.segment, c.record.on_full);
+    CHECK(c.record.segment == seg_was && !strcmp(c.record.on_full, "stop"),
+          "saved: on_full %s, segment as it was (%d s)", c.record.on_full, c.record.segment);
 
     nav_to("Schedule");
     lv_obj_t *grid = sched_grid();
