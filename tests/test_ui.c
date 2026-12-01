@@ -7284,7 +7284,8 @@ static void test_alarm_pages(void)
     /* System alarms: disk full with the buzzer, latched. */
     nav_to("System alarms");
     CHECK(find("Disk full", 0) && find("Logins locked out", 0) && find("Network cable unplugged", 0) &&
-              !find("Motion", 0), "System alarms: the recorder's own");
+              find("Disk health warning", 0) && find("Network storage lost", 0) && !find("Motion", 0),
+          "System alarms: the recorder's own, the disks' and the shares' among them");
     click_obj(btn_in(row_with("Disk full"), TR(S_EDIT)));
     run(100);
     CHECK(!find("Show full screen", 0) && find("Buzzer", 0), "no full screen for the recorder's own");

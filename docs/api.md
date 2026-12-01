@@ -127,7 +127,7 @@ defaults, commented.
 | `ip_aliases[].auto` | boolean | `false` | Added by VNIC; it removes it again. |
 | `alarm.enabled`, `protocol`, `host`, `port`, `path`, `interval` | | off, `http`, 80, `/`, 60 s | Every event POSTed as JSON, and a heartbeat. An alarm rule's `center` posts there too ([Alarms](#alarms)). |
 | `alarm_rules[]` | array, up to 64 | `[]` | What an alarm does ([Alarms](#alarms)). |
-| `alarm_rules[].source` | enum, required | | `motion`, `human`, `face`, `vehicle`, `line_crossing`, `intrusion`, `video_loss`, `tamper`, `alarm_input`, `other`, `animal` (a camera's events), `camera_offline`, `disk_full`, `disk_error`, `no_disk`, `rec_failed`, `net_down`, `ip_conflict`, `login_lockout`, `raid_degraded` (the recorder's own). |
+| `alarm_rules[].source` | enum, required | | `motion`, `human`, `face`, `vehicle`, `line_crossing`, `intrusion`, `video_loss`, `tamper`, `alarm_input`, `other`, `animal` (a camera's events), `camera_offline`, `disk_full`, `disk_error`, `no_disk`, `rec_failed`, `net_down`, `ip_conflict`, `login_lockout`, `raid_degraded`, `nas_lost`, `disk_warning` (the recorder's own), `plate`. |
 | `alarm_rules[].camera` | integer 0..16 | 0 | CAMn the rule is for; 0 every camera (a camera's own rule comes first). The recorder's own alarms take 0. |
 | `alarm_rules[].enabled` | boolean | `true` | Off: the alarm is only shown and listed. |
 | `alarm_rules[].mon` … `sun` | 48 letters of `A`, `-` | all `A` | Armed, per half hour from 00:00 local time; outside, the alarm is only listed. |
@@ -931,7 +931,14 @@ answers ARP for the recorder's address; busybox `arping -D` once a
 minute), `login_lockout` (an address locked out after five wrong
 passwords, on the API, the web page, ONVIF or NETIP), `raid_degraded`
 (a RAID array degraded, rebuilding, failed or not running: its detail
-`md0 degraded`; [management.md](management.md#raid)), `plate` (Listed
+`md0 degraded`; [management.md](management.md#raid)), `nas_lost`
+(Network storage lost: a share that recordings or pictures go to is not
+mounted after the retry, dropped, or its server does not answer; one
+alarm per share, its detail `office: the server did not answer`),
+`disk_warning` (Disk health warning: a disk's SMART verdict is Warning,
+the early signs Disk Maintenance shows; one alarm per disk, its detail
+`sda: 8 reallocated sectors`; failing is `disk_error`'s;
+[management.md](management.md#the-systems-alarms)), `plate` (Listed
 plate: a camera read a plate of `alarm_actions.plates`, a moment, the
 plate its detail; [Licence plates](#licence-plates)). `video_loss` is a
 camera's report or its stream connected with no picture for 3 s.
@@ -942,7 +949,8 @@ recorder's own alarms take the `camera: 0` one. An alarm without a rule,
 with its rule off, or in a half hour its rule's week does not arm (`-`)
 is listed and shown on its tile, nothing more. Otherwise its actions run
 as it starts, unless the same alarm (source and camera) ran them less than
-`cooldown` s before (a flapping camera); the alarm is listed either way:
+`cooldown` s before (a flapping camera; for `nas_lost` and `disk_warning`,
+the same share or disk); the alarm is listed either way:
 
 | Action | |
 |---|---|
