@@ -578,6 +578,14 @@ static void test_rtsp_server_play(void)
     CHECK(rtsp_server_range("clock=2026-11-30T10:15:00Z-2026-11", 0, &f, &to, &clk) < 0,
           "Range: clock= with half a time after: refused");
 
+    /* Scale: a number, nothing else; NaN is none. */
+    int q = 0;
+    CHECK(rtsp_server_scale("2.0", &q) == 0 && q == 8 && rtsp_server_scale("-1", &q) == 0 && q == -4 &&
+              rtsp_server_scale("0.1", &q) == 0 && q == 1 && rtsp_server_scale("-0.1", &q) == 0 && q == -1 &&
+              rtsp_server_scale(" 64;x", &q) == 0 && q == 256, "Scale: numbers in quarters");
+    CHECK(rtsp_server_scale("nan", &q) < 0 && rtsp_server_scale("-NaN", &q) < 0 && rtsp_server_scale("inf", &q) < 0 &&
+              rtsp_server_scale("0", &q) < 0 && rtsp_server_scale("65", &q) < 0 && rtsp_server_scale("2x", &q) < 0 &&
+              rtsp_server_scale("", &q) < 0, "Scale: NaN, infinity, 0, too fast, trailing text refused");
 }
 
 static void test_rtsp_server_sdp(void)

@@ -66,6 +66,11 @@ int rtsp_server_time(const char *s, uint64_t *us);
  * on from where it is), -1 when it does not parse. *clock: it was clock. */
 int rtsp_server_range(const char *h, uint64_t origin_us, uint64_t *from_us, uint64_t *to_us, int *clock);
 
+/* A Scale header's value (-64..64, not 0; a parameter after ';' allowed)
+ * in quarters, at least 1 either way: 0, or -1 when it is no such number
+ * (NaN, infinity, trailing text). */
+int rtsp_server_scale(const char *h, int *scale_q);
+
 /* The SDP of a stream, with an audio track (trackID=1) when `ai` has a
  * codec (NULL: none). Returns its length, or -1 if it does not fit. */
 int rtsp_server_sdp(char *out, size_t cap, vg_codec_t codec, const stream_tap_ps_t *ps,

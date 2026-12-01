@@ -38,6 +38,7 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <math.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
@@ -1690,6 +1691,19 @@ static void do_describe_play(rs_conn_t *c, const char *req, const char *url, con
     reply(c, 200, "OK", cseq, extra, sdp, (size_t)n);
 }
 
+int rtsp_server_scale(const char *h, int *scale_q)
+{
+    char *end;
+    while (*h == ' ' || *h == '\t') ++h;
+    double v = strtod(h, &end);
+    /* NaN passes every comparison below and is no int: refused first, as
+     * is anything but the number (a parameter after ';' aside). */
+    if (end == h || !isfinite(v) || (*end && !strchr(" \t;\r\n", *end)) || v == 0 || v > 64 || v < -64) return -1;
+    int q = (int)(v * 4 + (v < 0 ? -0.5 : 0.5));
+    *scale_q = q ? q : v < 0 ? -1 : 1;
+    return 0;
+}
+
 /* A PLAY of a recording: what it asks for to the player; answered when
  * the player has started (play_answer). */
 static void do_play_rec(rs_conn_t *c, const char *req, const char *url, const char *cseq)
@@ -1709,14 +1723,10 @@ static void do_play_rec(rs_conn_t *c, const char *req, const char *url, const ch
         r.has_range = rc == 1;
     }
     if (header(req, "Scale", h, sizeof h)) {
-        char *end;
-        double v = strtod(h, &end);
-        if (end == h || v == 0 || v > 64 || v < -64) {
+        if (rtsp_server_scale(h, &r.scale_q) < 0) {
             reply(c, 400, "Bad Request", cseq, NULL, NULL, 0);
             return;
         }
-        r.scale_q = (int)(v * 4 + (v < 0 ? -0.5 : 0.5));
-        if (!r.scale_q) r.scale_q = v < 0 ? -1 : 1;
         snprintf(r.scale, sizeof r.scale, "%.15s", h);
         r.scale[strcspn(r.scale, " ;\r\n")] = 0;
     }
