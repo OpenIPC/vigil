@@ -128,22 +128,17 @@ static int save_rows(int sec, int n, char (*vals)[VAL_MAX], unsigned gen, ui_err
     }
 }
 
-/* The channels that have a camera, 1-based, with their names. */
-static int cameras(int *ch, char names[][32], int max)
+/* The cameras' names by channel (0-based), "" where unnamed or none. */
+static void cam_names(char names[][32], int max)
 {
     rows_t r;
-    if (rows_load(&r, "cameras") < 0) return 0;
-    int n = 0;
-    for (int i = 0; i < r.n_items && n < max; ++i) {
+    for (int i = 0; i < max; ++i) names[i][0] = 0;
+    if (rows_load(&r, "cameras") < 0) return;
+    for (int i = 0; i < r.n_items && i < max; ++i) {
         const char *url = cell(&r, i, "url"), *name = cell(&r, i, "name");
-        if (!url || !url[0]) continue;
-        ch[n] = i + 1;
-        if (name && name[0]) snprintf(names[n], 32, "%s", name);
-        else snprintf(names[n], 32, "CAM %d", i + 1);
-        ++n;
+        if (url && url[0] && name) snprintf(names[i], 32, "%s", name);
     }
     rows_free(&r);
-    return n;
 }
 
 /* ---- Basic ------------------------------------------------------------------------ */
@@ -392,8 +387,9 @@ typedef struct {
     int        sec;
     unsigned   gen;
     int        n, cur;
-    int        ch[CAMS];
-    char       names[CAMS][32];
+    int        ch[CAMS];                /* every channel, 1-based: a week can be set before its camera */
+    uint64_t   has_cam;                 /* bit c: channel c + 1 has a camera */
+    char       names[CAMS][32];         /* its camera's name, "" none */
     char       week[CAMS][7][SLOTS + 1];
     char       stored[CAMS][7][SLOTS + 1];
     ui_week_t *grid;
@@ -426,13 +422,18 @@ static void brush_cb(lv_event_t *e)
         if (sc->brush_btn[i] == b) brush_set(sc, i);
 }
 
-/* The chosen camera's name beside its square; nothing for one without
- * a name (its "CAM 3" would only repeat the square). */
+/* What the chosen square is, in words after the squares ("CAM3: Gate",
+ * "CAM5: no camera yet"): a name alone there read as one more choice. */
 static void sched_name(sched_t *sc)
 {
-    char none[32];
-    snprintf(none, sizeof none, "CAM %d", sc->ch[sc->cur]);
-    lv_label_set_text(sc->cam_name, strcmp(sc->names[sc->cur], none) ? sc->names[sc->cur] : "");
+    char ref[16];
+    ui_chan_ref(sc->ch[sc->cur] - 1, ref, sizeof ref);
+    if (!(sc->has_cam >> (sc->ch[sc->cur] - 1) & 1))
+        lv_label_set_text_fmt(sc->cam_name, "%s: %s", ref, TR(S_NO_CAMERA_YET));
+    else if (sc->names[sc->cur][0])
+        lv_label_set_text_fmt(sc->cam_name, "%s: %s", ref, sc->names[sc->cur]);
+    else
+        lv_label_set_text(sc->cam_name, ref);
 }
 
 static void cam_cb(lv_event_t *e)
@@ -459,7 +460,7 @@ static void act_cb(lv_event_t *e)
     case ACT_COPY_CAMS:
         for (int c = 0; c < sc->n; ++c)
             if (c != sc->cur) memcpy(sc->week[c], w, sizeof sc->week[c]);
-        ui_toast(UI_TOAST_OK, "This week copied to every camera");
+        ui_toast(UI_TOAST_OK, "%s", TR(S_WEEK_COPIED_CHANNELS));
         break;
     case ACT_ALWAYS:
     case ACT_NEVER:
@@ -544,25 +545,25 @@ static void *sched_open(ui_set_t *s, lv_obj_t *pane)
     if (!sc) return NULL;
     sc->s = s;
     sc->sec = ui_set_section_index("schedule");
-    sc->n = cameras(sc->ch, sc->names, CAMS);
-    if (sc->sec < 0 || !sc->n) {
+    if (sc->sec < 0) {
         ui_set_hide_actions(s);
-        ui_set_note(pane, sc->sec < 0 ? "This build has no recording schedule."
-                                      : "No cameras yet: a schedule is per camera.", UI_C(TEXT2));
+        ui_set_note(pane, "This build has no recording schedule.", UI_C(TEXT2));
         free(sc);
         return NULL;
     }
+    sc->n = ui_set_channels(sc->ch, CAMS, &sc->has_cam);
+    cam_names(sc->names, CAMS);
+    for (int c = 0; c < sc->n; ++c) ++sc->ch[c];
     sched_load(sc);
 
-    /* The camera on a row of its own (sixteen squares and the brushes do
-     * not fit one), its name after the squares. */
+    /* The channel on a row of its own (sixteen squares and the brushes do
+     * not fit one), what it is after the squares. */
     lv_obj_t *top = ui_set_hbox(pane);
-    ui_label(top, "Camera", VG_FONT_MD_LV, UI_C(TEXT));
-    int chans[CAMS];
-    for (int c = 0; c < sc->n; ++c) chans[c] = sc->ch[c] - 1;
-    sc->cam = ui_chan_pick(top, ui_set_group(s), NULL, chans, sc->n, 0);
+    ui_label(top, TR(S_CHANNEL), VG_FONT_MD_LV, UI_C(TEXT));
+    sc->cam = ui_set_chan_pick(s, top, NULL, 0);
     lv_obj_add_event_cb(sc->cam, cam_cb, LV_EVENT_VALUE_CHANGED, sc);
     sc->cam_name = ui_label(top, "", VG_FONT_MD_LV, UI_C(TEXT2));
+    lv_obj_set_style_pad_left(sc->cam_name, VG_SPACE_SM, 0);
     sched_name(sc);
     top = ui_set_hbox(pane);
     static const char *const brush_names[3] = { "Continuous", "Motion only", "Off" };
@@ -572,6 +573,7 @@ static void *sched_open(ui_set_t *s, lv_obj_t *pane)
     }
 
     lv_obj_t *panel = ui_set_section(pane, NULL);
+    lv_obj_set_style_pad_row(panel, VG_SPACE_MD, 0);     /* the legend off the grid's last row */
     sc->grid = ui_week_create(panel, ui_set_group(s), sc->week[0], slot_color);
     if (!sc->grid) {
         free(sc);
@@ -586,7 +588,7 @@ static void *sched_open(ui_set_t *s, lv_obj_t *pane)
 
     lv_obj_t *acts = ui_set_hbox(pane);
     act_btn(sc, acts, LV_SYMBOL_COPY, "Copy the day to all days", ACT_COPY_DAY);
-    act_btn(sc, acts, LV_SYMBOL_COPY, "Copy to all cameras", ACT_COPY_CAMS);
+    act_btn(sc, acts, LV_SYMBOL_COPY, TR(S_COPY_ALL_CHANNELS), ACT_COPY_CAMS);
     act_btn(sc, acts, NULL, "Always", ACT_ALWAYS);
     act_btn(sc, acts, NULL, "Never", ACT_NEVER);
     ui_set_note(pane, "Click or drag over the half hours to paint them with the chosen kind; with a "
@@ -712,17 +714,27 @@ static void sched_cancel(void *st)
 
 static void free_st(void *st) { free(st); }
 
-/* ---- Disk Manager ------------------------------------------------------------------- */
+/* ---- Disk Manager -------------------------------------------------------------------
+ * One list of everything that can hold recordings: a row per disk (its
+ * one partition on the same row; a partition of its own only where a disk
+ * has more than one, or one that leaves much of the disk out), the RAID
+ * arrays as disks, the network shares, and a disk recorded onto that is
+ * not connected now. Each row says how it is used (Record, Read only,
+ * Not used: record_targets), its group, state, health, use and oldest
+ * video, with Format and Mount / Unmount. Refreshed every 2 s. */
 
 #define TARGETS 8
+#define ROWS    (DISKS + TARGETS + UI_NAS_MAX)
 
-/* A row of the recording section: a target, or a disk or share that
- * could be one. */
 typedef struct {
-    int  target;                    /* index in dk->t, or -1: a candidate */
-    char name[32];                  /* the candidate's: a device or a share's name */
-    char ident[80];                 /* its record_targets entry: "uuid:...", or a path */
-} rec_row_t;
+    int  d;                         /* index in dk->d of the disk or partition named; -1 none */
+    int  fs;                        /* index in dk->d of what holds its filesystem; -1 none */
+    int  part;                      /* a partition listed under its disk */
+    int  share;                     /* index in dk->ns; -1 not a share */
+    int  target;                    /* index in dk->t; -1 not recorded onto */
+    char name[32];                  /* a new record_targets entry's id comes from it */
+    char ident[80];                 /* what that entry names it by: "uuid:...", a share's path */
+} drow_t;
 
 typedef struct {
     ui_set_t   *s;
@@ -730,17 +742,17 @@ typedef struct {
     int         n;
     ui_rec_target_t t[TARGETS];
     int         nt;
-    rec_row_t   rr[TARGETS + DISKS + UI_NAS_MAX];
-    int         nrr;
-    lv_obj_t   *rec;
+    ui_nas_state_t ns[UI_NAS_MAX];
+    int         nns;
+    drow_t      rows[ROWS];
+    int         nrows;
     lv_obj_t   *table, *job, *scan;
     lv_obj_t   *fmt, *fmt_title, *fmt_fs, *fmt_name, *fmt_go;
     char        target[32], scan_disk[32];
     lv_timer_t *timer, *later;
 } disks_t;
 
-static void disks_build(disks_t *dk);
-static void rec_build(disks_t *dk);
+static void list_build(disks_t *dk);
 
 static int has_system_part(const disks_t *dk, const char *disk)
 {
@@ -761,7 +773,7 @@ static void refresh(disks_t *dk, int force)
     ui_disk_t now[DISKS];
     memset(now, 0, sizeof now);
     int n = MG() && MG()->disks ? MG()->disks(now, DISKS) : 0;
-    /* A surface scan under way: a line above the table, and its disk's
+    /* A surface scan under way: a line above the list, and its disk's
      * state says so. */
     char line[200], sd[32];
     ui_maint_scan_line(line, sizeof line, sd, sizeof sd);
@@ -775,18 +787,22 @@ static void refresh(disks_t *dk, int force)
     ui_rec_target_t tn[TARGETS];
     memset(tn, 0, sizeof tn);
     int nt = MG() && MG()->rec_targets ? MG()->rec_targets(tn, TARGETS) : 0;
-    int dchg = force || n != dk->n || memcmp(now, dk->d, sizeof now[0] * (size_t)n);
-    int tchg = dchg || nt != dk->nt || memcmp(tn, dk->t, sizeof tn[0] * (size_t)nt);
-    if (dchg) {
-        memcpy(dk->d, now, sizeof now);
-        dk->n = n;
-        disks_build(dk);
-    }
-    if (tchg) {
-        memcpy(dk->t, tn, sizeof tn);
-        dk->nt = nt;
-        rec_build(dk);
-    }
+    ui_nas_state_t ns[UI_NAS_MAX];
+    memset(ns, 0, sizeof ns);
+    int nns = MG() && MG()->nas_states ? MG()->nas_states(ns, UI_NAS_MAX) : 0;
+    /* The time of a share's last attempt moves without anything shown changing. */
+    for (int i = 0; i < nns; ++i) ns[i].last = 0;
+    if (!force && n == dk->n && !memcmp(now, dk->d, sizeof now[0] * (size_t)n) && nt == dk->nt &&
+        !memcmp(tn, dk->t, sizeof tn[0] * (size_t)nt) && nns == dk->nns &&
+        !memcmp(ns, dk->ns, sizeof ns[0] * (size_t)nns))
+        return;
+    memcpy(dk->d, now, sizeof now);
+    dk->n = n;
+    memcpy(dk->t, tn, sizeof tn);
+    dk->nt = nt;
+    memcpy(dk->ns, ns, sizeof ns);
+    dk->nns = nns;
+    list_build(dk);
 }
 
 static void disks_tick(lv_timer_t *t) { refresh(lv_timer_get_user_data(t), 0); }
@@ -844,14 +860,18 @@ static void fmt_show(disks_t *dk, const char *name)
     lv_group_focus_obj(dk->fmt_fs);
 }
 
-enum { DA_FORMAT, DA_MOUNT, DA_UNMOUNT };
+/* What a row's control does, with the row: row * DA_N + DA_*. */
+enum { DA_FORMAT, DA_MOUNT, DA_UNMOUNT, DA_MODE, DA_N };
 
 static void disk_act_cb(lv_event_t *e)
 {
     disks_t *dk = lv_event_get_user_data(e);
     lv_obj_t *b = lv_event_get_target(e);
     intptr_t code = (intptr_t)lv_obj_get_user_data(b);
-    int i = (int)(code / 4), act = (int)(code % 4);
+    int r = (int)(code / DA_N), act = (int)(code % DA_N);
+    if (r < 0 || r >= dk->nrows) return;
+    const drow_t *row = &dk->rows[r];
+    int i = act == DA_FORMAT ? row->d : row->fs;
     if (i < 0 || i >= dk->n) return;
     const char *name = dk->d[i].name;
     if (act == DA_FORMAT) {
@@ -880,22 +900,27 @@ static int col_w(int w, int sum)
     return UI_PX(w) + (sw - UI_PX(sw)) * 9 / 10 * w / sum;
 }
 
-#define DISK_COLS 660                   /* the disk table's columns at 100 % */
+/* The list's columns at 100 %: what fits beside Format and Unmount. */
+enum { DC_NAME = 150, DC_SIZE = 62, DC_USED = 62, DC_MODE = 110, DC_GROUP = 56, DC_STATE = 92, DC_HEALTH = 56,
+       DC_OLDEST = 118,
+       DC_SUM = DC_NAME + DC_SIZE + DC_USED + DC_MODE + DC_GROUP + DC_STATE + DC_HEALTH + DC_OLDEST };
 
+/* A column of one line, cut with dots. */
 static lv_obj_t *col(lv_obj_t *row, const char *text, int w, lv_color_t c)
 {
     lv_obj_t *l = ui_label(row, text, VG_FONT_SM_LV, c);
-    lv_obj_set_width(l, w);
+    lv_obj_set_width(l, col_w(w, DC_SUM));
+    lv_obj_set_height(l, lv_font_get_line_height(VG_FONT_SM_LV));
     lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
     return l;
 }
 
-static lv_obj_t *trow(lv_obj_t *table)
+static lv_obj_t *trow(lv_obj_t *table, int h)
 {
     lv_obj_t *r = lv_obj_create(table);
     ui_plain(r);
     ui_ring_room(r);
-    lv_obj_set_size(r, LV_PCT(100), UI_PX(40));
+    lv_obj_set_size(r, LV_PCT(100), UI_PX(h));
     lv_obj_set_style_pad_hor(r, VG_SPACE_SM, 0);
     lv_obj_set_style_pad_column(r, VG_SPACE_SM, 0);
     lv_obj_set_style_border_color(r, UI_C(LINE), 0);
@@ -907,87 +932,42 @@ static lv_obj_t *trow(lv_obj_t *table)
     return r;
 }
 
+/* A cell of its own width holding something else: two lines, a drop-down. */
+static lv_obj_t *cell_box(lv_obj_t *row, int w)
+{
+    lv_obj_t *b = lv_obj_create(row);
+    ui_plain(b);
+    ui_ring_room(b);
+    lv_obj_set_size(b, col_w(w, DC_SUM), LV_SIZE_CONTENT);
+    lv_obj_set_layout(b, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(b, LV_FLEX_FLOW_COLUMN);
+    return b;
+}
+
 static lv_color_t state_color(const char *st)
 {
-    if (!strcmp(st, "recording") || !strcmp(st, "mounted")) return UI_C(OK);
-    if (!strcmp(st, "error") || !strcmp(st, "read-only")) return UI_C(BAD);
-    if (!strcmp(st, "system") || !strcmp(st, "raid member")) return UI_C(TEXT2);
+    if (!strcmp(st, "recording") || !strcmp(st, "mounted") || !strcmp(st, "ready")) return UI_C(OK);
+    if (!strcmp(st, "error") || !strcmp(st, "offline") || !strcmp(st, "read-only")) return UI_C(BAD);
+    if (!strcmp(st, "system") || !strcmp(st, "raid member") || !strcmp(st, "-") || !st[0]) return UI_C(TEXT2);
     return UI_C(WARN);
 }
 
-static void disks_build(disks_t *dk)
+static const char *health_text(int h)
 {
-    /* The focused button, to give the focus back to its successor. */
-    lv_obj_t *foc = lv_group_get_focused(ui_set_group(dk->s));
-    intptr_t foc_code = -1;
-    if (foc && lv_obj_get_parent(foc) && lv_obj_get_parent(lv_obj_get_parent(foc)) == dk->table)
-        foc_code = (intptr_t)lv_obj_get_user_data(foc);
-    lv_obj_clean(dk->table);
-    lv_obj_t *h = trow(dk->table);
-    lv_obj_set_height(h, UI_PX(30));
-    col(h, "Device", col_w(110, DISK_COLS), UI_C(TEXT2));
-    col(h, "Model / filesystem", col_w(180, DISK_COLS), UI_C(TEXT2));
-    col(h, "Size", col_w(80, DISK_COLS), UI_C(TEXT2));
-    col(h, "Free", col_w(80, DISK_COLS), UI_C(TEXT2));
-    col(h, "Mounted at", col_w(110, DISK_COLS), UI_C(TEXT2));
-    col(h, "State", col_w(100, DISK_COLS), UI_C(TEXT2));
-    if (!dk->n) {
-        ui_set_note(dk->table, "No disk: plug in a USB disk, or connect a SATA one.", UI_C(TEXT2));
-        return;
-    }
-    lv_obj_t *refocus = NULL;
-    int ok = managed();
-    for (int i = 0; i < dk->n; ++i) {
-        const ui_disk_t *d = &dk->d[i];
-        lv_obj_t *r = trow(dk->table);
-        char name[48], what[96], size[24], avail[24];
-        snprintf(name, sizeof name, "%s%.31s", d->is_part ? "    " : "", d->name);
-        if (d->is_part || !d->model[0]) snprintf(what, sizeof what, "%s", d->fs[0] ? d->fs : "-");
-        else if (d->array[0]) snprintf(what, sizeof what, "%s, in %s", d->model, d->array);
-        else if (d->raid && d->fs[0]) snprintf(what, sizeof what, "%s, %s", d->model, d->fs);
-        else snprintf(what, sizeof what, "%s%s", d->model, d->removable || d->usb ? " (USB)" : "");
-        ui_set_size_text(d->size, size, sizeof size);
-        if (d->mnt[0]) ui_set_size_text(d->avail, avail, sizeof avail);
-        else snprintf(avail, sizeof avail, "-");
-        col(r, name, col_w(110, DISK_COLS), UI_C(TEXT));
-        col(r, what, col_w(180, DISK_COLS), UI_C(TEXT));
-        col(r, size, col_w(80, DISK_COLS), UI_C(TEXT));
-        col(r, avail, col_w(80, DISK_COLS), UI_C(TEXT));
-        col(r, d->mnt[0] ? d->mnt : "-", col_w(110, DISK_COLS), UI_C(TEXT));
-        const char *st = d->state[0] ? d->state : (has_parts(dk, d->name) ? "" : "-");
-        if (!d->is_part && dk->scan_disk[0] && !strcmp(d->name, dk->scan_disk)) st = "scanning";
-        col(r, st, col_w(100, DISK_COLS), state_color(st));
-        int whole_parts = !d->is_part && has_parts(dk, d->name);
-        /* A RAID member is the array's (Storage > RAID): neither formatted
-         * nor mounted on its own while the array runs. */
-        int member = d->array[0] || !strcmp(d->state, "raid member");
-        int can_format = !d->system && !(!d->is_part && has_system_part(dk, d->name)) && !d->array[0];
-        int can_mount = !d->system && !whole_parts && d->fs[0] && !d->mnt[0] && !member;
-        int can_umount = !d->system && d->mnt[0];
-        struct { int on, act; const char *sym, *text; } b[] = {
-            { can_format, DA_FORMAT, NULL, TR(S_FORMAT) },
-            { can_mount, DA_MOUNT, NULL, TR(S_MOUNT) },
-            { can_umount, DA_UNMOUNT, NULL, TR(S_UNMOUNT) },
-        };
-        for (size_t k = 0; k < sizeof b / sizeof b[0]; ++k) {
-            if (!b[k].on) continue;
-            lv_obj_t *bt = ui_set_button(dk->s, r, b[k].sym, b[k].text);
-            lv_obj_set_height(bt, UI_PX(32));
-            intptr_t code = (intptr_t)i * 4 + b[k].act;
-            lv_obj_set_user_data(bt, (void *)code);
-            lv_obj_add_event_cb(bt, disk_act_cb, LV_EVENT_CLICKED, dk);
-            if (!ok) lv_obj_add_state(bt, LV_STATE_DISABLED);
-            if (code == foc_code) refocus = bt;
-        }
-    }
-    if (refocus) lv_group_focus_obj(refocus);
+    return h == UI_SMART_GOOD ? "good" : h == UI_SMART_WARN ? "warning" : h == UI_SMART_FAIL ? "failing" : "-";
 }
 
-/* ---- Disk Manager: what is recorded onto ---------------------------------------------
- * The recording targets (record_targets; without any, record.path is the
- * one, "main") and the mounted disks and the share that could be one.
- * Record / Read only / Remove edit record_targets; the first edit turns
- * record.path into the target "main" on the disk that holds it. */
+static lv_color_t health_color(int h)
+{
+    return h == UI_SMART_GOOD ? UI_C(OK) : h == UI_SMART_WARN ? UI_C(WARN) : h == UI_SMART_FAIL ? UI_C(BAD)
+                                                                                                  : UI_C(TEXT2);
+}
+
+/* ---- Disk Manager: how each is used --------------------------------------------------
+ * record_targets (without any, record.path is the one, "main"): a row's
+ * Mode drop-down adds it there (Record, Read only), changes its role, or
+ * takes it out (Not used); the first change makes record.path the entry
+ * "main" on the disk that holds it. */
 
 enum { RA_RECORD, RA_READONLY, RA_REMOVE };
 
@@ -1011,39 +991,77 @@ static const ui_disk_t *disk_holding(const disks_t *dk, const char *path)
     return best;
 }
 
-static int is_target(const disks_t *dk, const char *dev, const char *ident, const char *mnt)
+/* The entry of record_targets on device `dev`, named `ident`, or under
+ * `mnt`, not taken by a row before (`taken`); -1 none. */
+static int target_of(const disks_t *dk, const char *dev, const char *ident, const char *mnt, uint32_t *taken)
 {
+    size_t ml = strlen(mnt);
     for (int i = 0; i < dk->nt; ++i) {
         const ui_rec_target_t *t = &dk->t[i];
-        if (dev[0] && !strcmp(t->dev, dev)) return 1;
-        if (t->disk[0] ? !strcasecmp(t->disk, ident) : mnt[0] && !strncmp(t->path, mnt, strlen(mnt)) &&
-                                                       (t->path[strlen(mnt)] == '/' || !t->path[strlen(mnt)]))
-            return 1;
+        if (*taken >> i & 1) continue;
+        int on = (dev[0] && !strcmp(t->dev, dev)) || (t->disk[0] && ident[0] && !strcasecmp(t->disk, ident)) ||
+                 (!t->disk[0] && ml && !strncmp(t->path, mnt, ml) && (t->path[ml] == '/' || !t->path[ml]));
+        if (on) {
+            *taken |= 1u << i;
+            return i;
+        }
     }
-    return 0;
+    return -1;
 }
 
-static void rec_rows(disks_t *dk)
+static void add_row(disks_t *dk, int d, int fs, int part, uint32_t *taken)
 {
-    dk->nrr = 0;
-    for (int i = 0; i < dk->nt; ++i) dk->rr[dk->nrr++] = (rec_row_t){ .target = i };
+    if (dk->nrows >= ROWS) return;
+    drow_t *r = &dk->rows[dk->nrows++];
+    *r = (drow_t){ .d = d, .fs = fs, .part = part, .share = -1, .target = -1 };
+    if (fs < 0) return;
+    const ui_disk_t *f = &dk->d[fs];
+    memcpy(r->name, f->name, sizeof r->name);         /* both char[32] */
+    r->name[sizeof r->name - 1] = 0;
+    ident_of(f, r->ident, sizeof r->ident);
+    if (!f->system) r->target = target_of(dk, f->name, r->ident, f->mnt, taken);
+}
+
+static void list_rows(disks_t *dk)
+{
+    uint32_t taken = 0;
+    dk->nrows = 0;
     for (int i = 0; i < dk->n; ++i) {
         const ui_disk_t *d = &dk->d[i];
-        if (d->system || !d->mnt[0] || (!d->is_part && has_parts(dk, d->name))) continue;
-        rec_row_t r = { .target = -1 };
-        snprintf(r.name, sizeof r.name, "%s", d->name);
-        ident_of(d, r.ident, sizeof r.ident);
-        if (!is_target(dk, d->name, r.ident, d->mnt)) dk->rr[dk->nrr++] = r;
+        if (d->is_part && d->parent[0]) {
+            int orphan = 1;
+            for (int k = 0; k < dk->n; ++k) orphan &= !(!dk->d[k].is_part && !strcmp(dk->d[k].name, d->parent));
+            if (orphan) add_row(dk, i, i, 0, &taken);
+            continue;
+        }
+        int nparts = 0, p = -1;
+        for (int k = 0; k < dk->n; ++k)
+            if (!strcmp(dk->d[k].parent, d->name)) {
+                ++nparts;
+                p = k;
+            }
+        /* One partition over (nearly) the whole disk is the disk to its
+         * user: one row. Anything else is shown as it is. */
+        if (nparts == 1 && !dk->d[p].system && dk->d[p].size >= d->size / 10 * 9) {
+            add_row(dk, i, p, 0, &taken);
+            continue;
+        }
+        add_row(dk, i, nparts ? -1 : i, 0, &taken);
+        for (int k = 0; k < dk->n; ++k)
+            if (!strcmp(dk->d[k].parent, d->name)) add_row(dk, k, k, 1, &taken);
     }
-    ui_nas_state_t ns[UI_NAS_MAX];
-    int nn = MG() && MG()->nas_states ? MG()->nas_states(ns, UI_NAS_MAX) : 0;
-    for (int i = 0; i < nn; ++i) {
-        if (!ns[i].mounted || is_target(dk, "", "", ns[i].mount)) continue;
-        rec_row_t r = { .target = -1 };
-        snprintf(r.name, sizeof r.name, "%.23s", ns[i].name);
-        snprintf(r.ident, sizeof r.ident, "%.70s/rec", ns[i].mount);
-        dk->rr[dk->nrr++] = r;
+    for (int i = 0; i < dk->nns && dk->nrows < ROWS; ++i) {
+        const ui_nas_state_t *ns = &dk->ns[i];
+        int t = target_of(dk, "", "", ns->mount, &taken);
+        if (t < 0 && !ns->mounted) continue;
+        drow_t *r = &dk->rows[dk->nrows++];
+        *r = (drow_t){ .d = -1, .fs = -1, .share = i, .target = t };
+        snprintf(r->name, sizeof r->name, "%.23s", ns->name);
+        snprintf(r->ident, sizeof r->ident, "%.70s/rec", ns->mount);
     }
+    /* Recorded onto, not here now: a disk unplugged, a path elsewhere. */
+    for (int i = 0; i < dk->nt && dk->nrows < ROWS; ++i)
+        if (!(taken >> i & 1)) dk->rows[dk->nrows++] = (drow_t){ .d = -1, .fs = -1, .share = -1, .target = i };
 }
 
 static int field_set(rows_t *r, int item, const char *key, const char *v)
@@ -1066,23 +1084,27 @@ static void item_defaults(int sec, char (*v)[VAL_MAX], int item)
     }
 }
 
-static void rec_later_cb(lv_timer_t *t)
+static void list_later_cb(lv_timer_t *t)
 {
     disks_t *dk = lv_timer_get_user_data(t);
     dk->later = NULL;
     refresh(dk, 1);
 }
 
-static void rec_act_cb(lv_event_t *e)
+/* Built again just after: the control changed is in the rows. */
+static void list_rebuild_soon(disks_t *dk)
 {
-    disks_t *dk = lv_event_get_user_data(e);
-    intptr_t code = (intptr_t)lv_obj_get_user_data(lv_event_get_target(e));
-    int i = (int)(code / 4), act = (int)(code % 4);
-    if (i < 0 || i >= dk->nrr) return;
-    const rec_row_t *row = &dk->rr[i];
+    if (dk->later) return;
+    dk->later = lv_timer_create(list_later_cb, 0, dk);
+    lv_timer_set_repeat_count(dk->later, 1);
+}
+
+static void set_mode(disks_t *dk, int ri, int act)
+{
+    const drow_t *row = &dk->rows[ri];
     rows_t r, rp;
     if (rows_load(&r, "record_targets") < 0) {
-        ui_toast(UI_TOAST_BAD, "This build has no recording targets");
+        ui_toast(UI_TOAST_BAD, "This build cannot change what is recorded onto");
         return;
     }
     unsigned gen = generation();
@@ -1103,7 +1125,7 @@ static void rec_act_cb(lv_event_t *e)
         rows_free(&rp);
     }
     if (!n && rec_path[0] && n < max) {
-        /* record.path, the one target so far: "main", on its disk. */
+        /* record.path, the one entry so far: "main", on its disk. */
         item_defaults(r.sec, v, n);
         field_set(&view, n, "id", "main");
         const ui_disk_t *d = disk_holding(dk, rec_path);
@@ -1119,25 +1141,29 @@ static void rec_act_cb(lv_event_t *e)
         }
         ++n;
     }
-    char msg[160] = "";
+    char msg[160] = "", what[40];
+    snprintf(what, sizeof what, "%s", row->target >= 0 && row->d < 0 && row->share < 0 ? dk->t[row->target].id
+                                                                                        : row->name);
     if (row->target >= 0) {
         const char *id = dk->t[row->target].id;
         int k = -1;
         for (int j = 0; j < n && k < 0; ++j)
             if (!strcmp(cell(&view, j, "id"), id)) k = j;
         if (k < 0) {
-            ui_toast(UI_TOAST_BAD, "%s is not in record_targets", id);
+            ui_toast(UI_TOAST_BAD, "%s is not in the settings any more", what);
         } else if (act == RA_REMOVE) {
             memmove(v[k * nf], v[(k + 1) * nf], (size_t)(n - k - 1) * (size_t)nf * VAL_MAX);
             --n;
-            snprintf(msg, sizeof msg, "%s: no longer recorded onto", id);
+            snprintf(msg, sizeof msg, "%s: no longer recorded onto", what);
         } else {
             field_set(&view, k, "role", act == RA_READONLY ? "read-only" : "record");
-            snprintf(msg, sizeof msg, "%s: %s", id, act == RA_READONLY ? "read only" : "recorded onto");
+            snprintf(msg, sizeof msg, "%s: %s", what, act == RA_READONLY ? "read only (playback)" : "recorded onto");
         }
+    } else if (act == RA_REMOVE) {
+        /* not used, and not used it stays */
     } else if (n < max) {
         item_defaults(r.sec, v, n);
-        /* A name of its own: the device's, numbered if taken. */
+        /* A name of its own: the device's or the share's, numbered if taken. */
         char id[24];
         snprintf(id, sizeof id, "%.20s", row->name);
         for (int k = 2, taken = 1; taken; ++k) {
@@ -1149,15 +1175,15 @@ static void rec_act_cb(lv_event_t *e)
         field_set(&view, n, row->ident[0] == '/' ? "path" : "disk", row->ident);
         field_set(&view, n, "role", act == RA_READONLY ? "read-only" : "record");
         ++n;
-        snprintf(msg, sizeof msg, "%s: %s", id, act == RA_READONLY ? "read only (playback)" : "recorded onto");
+        snprintf(msg, sizeof msg, "%s: %s", what, act == RA_READONLY ? "read only (playback)" : "recorded onto");
     } else {
-        ui_toast(UI_TOAST_BAD, "At most %d recording targets", max);
+        ui_toast(UI_TOAST_BAD, "At most %d disks and shares recorded onto", max);
     }
     ui_errors_t errs;
     if (msg[0] && save_rows(r.sec, n, v, gen, &errs) == 0) {
         ui_toast(UI_TOAST_OK, "%s", msg);
         if (!n && rec_path[0] && rows_load(&rp, "record") == 0) {
-            /* The last one removed: record.path would be it again. */
+            /* The last one taken out: record.path would be it again. */
             field_set(&rp, 0, "path", "");
             save_rows(rp.sec, 1, rp.v, generation(), &errs);
             rows_free(&rp);
@@ -1165,125 +1191,161 @@ static void rec_act_cb(lv_event_t *e)
     }
     free(v);
     rows_free(&r);
-    /* Built again just after: the button clicked is in the rows. */
-    if (!dk->later) {
-        dk->later = lv_timer_create(rec_later_cb, 0, dk);
-        lv_timer_set_repeat_count(dk->later, 1);
+    list_rebuild_soon(dk);
+}
+
+static void mode_cb(lv_event_t *e)
+{
+    disks_t *dk = lv_event_get_user_data(e);
+    lv_obj_t *dd = lv_event_get_target(e);
+    int r = (int)((intptr_t)lv_obj_get_user_data(dd) / DA_N), sel = (int)lv_dropdown_get_selected(dd);
+    if (r < 0 || r >= dk->nrows) return;
+    /* 0 Record, 1 Read only, 2 Not used; 3 Copy (a redundant one's), left as it is */
+    if (sel <= RA_REMOVE) set_mode(dk, r, sel);
+    else list_rebuild_soon(dk);
+}
+
+/* "612 GB": used by recordings on a disk recorded onto, else by files. */
+static void used_of(const disks_t *dk, const drow_t *r, char *out, size_t cap)
+{
+    const ui_rec_target_t *t = r->target >= 0 ? &dk->t[r->target] : NULL;
+    const ui_disk_t *f = r->fs >= 0 ? &dk->d[r->fs] : NULL;
+    if (t && t->size) ui_set_size_text(t->used, out, cap);
+    else if (f && f->mnt[0] && f->total >= f->avail) ui_set_size_text(f->total - f->avail, out, cap);
+    else snprintf(out, cap, "-");
+}
+
+/* The name's second line: what it is. */
+static void what_of(const disks_t *dk, const drow_t *r, char *out, size_t cap)
+{
+    const ui_disk_t *d = r->d >= 0 ? &dk->d[r->d] : NULL, *f = r->fs >= 0 ? &dk->d[r->fs] : NULL;
+    if (r->share >= 0) {
+        const ui_nas_state_t *ns = &dk->ns[r->share];
+        snprintf(out, cap, "%s%s", ns->mounted ? "network share, " : "network share, not mounted",
+                 ns->mounted ? (ns->proto[0] ? ns->proto : "mounted") : "");
+    } else if (!d) {
+        const ui_rec_target_t *t = &dk->t[r->target];
+        snprintf(out, cap, "%s", t->disk[0] ? "not connected" : t->path);
+    } else if (d->is_part || !d->model[0]) {
+        snprintf(out, cap, "%s", d->fs[0] ? d->fs : "-");
+    } else if (d->array[0]) {
+        snprintf(out, cap, "%s, in %s", d->model, d->array);
+    } else {
+        snprintf(out, cap, "%s%s%s%s", d->model, d->removable || d->usb ? " (USB)" : "",
+                 f && f->fs[0] ? ", " : "", f && f->fs[0] ? f->fs : "");
     }
 }
 
-static const char *health_text(int h)
+/* What the row is doing now, in a word. */
+static const char *state_of(const disks_t *dk, const drow_t *r)
 {
-    return h == UI_SMART_GOOD ? "good" : h == UI_SMART_WARN ? "warning" : h == UI_SMART_FAIL ? "failing" : "-";
+    const ui_disk_t *d = r->d >= 0 ? &dk->d[r->d] : NULL, *f = r->fs >= 0 ? &dk->d[r->fs] : NULL;
+    if (d && !d->is_part && dk->scan_disk[0] && !strcmp(d->name, dk->scan_disk)) return "scanning";
+    int here = (f && f->mnt[0]) || (r->share >= 0 && dk->ns[r->share].mounted);
+    if (r->target >= 0) {
+        const char *st = dk->t[r->target].state;
+        /* Read only is its mode; its state is whether it is there. */
+        if (!strcmp(st, "read-only")) return here ? "mounted" : "offline";
+        return st;
+    }
+    if (r->share >= 0) return here ? "mounted" : "not mounted";
+    if (f && f->state[0]) return f->state;
+    if (d && d->state[0]) return d->state;
+    return d && !d->is_part && has_parts(dk, d->name) ? "" : "-";
 }
 
-static lv_color_t health_color(int h)
+static void list_build(disks_t *dk)
 {
-    return h == UI_SMART_GOOD ? UI_C(OK) : h == UI_SMART_WARN ? UI_C(WARN) : h == UI_SMART_FAIL ? UI_C(BAD)
-                                                                                                  : UI_C(TEXT2);
-}
-
-static lv_color_t rec_state_color(const char *st)
-{
-    if (!strcmp(st, "recording") || !strcmp(st, "ready")) return UI_C(OK);
-    if (!strcmp(st, "read-only") || !strcmp(st, "candidate")) return UI_C(TEXT2);
-    if (!strcmp(st, "error") || !strcmp(st, "offline")) return UI_C(BAD);
-    return UI_C(WARN);
-}
-
-/* The recording section's columns: what fits beside two buttons. */
-enum { RC_NAME = 70, RC_WHERE = 100, RC_ROLE = 110, RC_STATE = 92, RC_HEALTH = 60, RC_USED = 90, RC_OLDEST = 150,
-       RC_SUM = RC_NAME + RC_WHERE + RC_ROLE + RC_STATE + RC_HEALTH + RC_USED + RC_OLDEST };
-
-/* A column of one line, cut with dots; `w` at 100 % (col_w). */
-static lv_obj_t *rcol(lv_obj_t *row, const char *text, int w, lv_color_t c)
-{
-    lv_obj_t *l = col(row, text, col_w(w, RC_SUM), c);
-    lv_obj_set_height(l, lv_font_get_line_height(VG_FONT_SM_LV));
-    return l;
-}
-
-/* "612/980 GB": both in the unit of the larger. */
-static void used_text(unsigned long long used, unsigned long long size, char *out, size_t cap)
-{
-    double div = size >= 1000000000000ull ? 1e12 : size >= 1000000000ull ? 1e9 : 1e6;
-    const char *unit = div == 1e12 ? "TB" : div == 1e9 ? "GB" : "MB";
-    if (div == 1e12) snprintf(out, cap, "%.1f/%.1f %s", (double)used / div, (double)size / div, unit);
-    else snprintf(out, cap, "%.0f/%.0f %s", (double)used / div, (double)size / div, unit);
-}
-
-static void rec_build(disks_t *dk)
-{
-    if (!dk->rec) return;
-    rec_rows(dk);
-    /* The focused button, to give the focus back to its successor. */
+    list_rows(dk);
+    /* The focused control, to give the focus back to its successor. */
     lv_obj_t *foc = lv_group_get_focused(ui_set_group(dk->s)), *refocus = NULL;
     intptr_t foc_code = -1;
-    if (foc && lv_obj_get_parent(foc) && lv_obj_get_parent(lv_obj_get_parent(foc)) == dk->rec)
-        foc_code = (intptr_t)lv_obj_get_user_data(foc);
-    lv_obj_clean(dk->rec);
-    lv_obj_t *h = trow(dk->rec);
-    lv_obj_set_height(h, UI_PX(30));
-    rcol(h, "Target", RC_NAME, UI_C(TEXT2));
-    rcol(h, "Disk / share", RC_WHERE, UI_C(TEXT2));
-    rcol(h, "Role, group", RC_ROLE, UI_C(TEXT2));
-    rcol(h, "State", RC_STATE, UI_C(TEXT2));
-    rcol(h, "Health", RC_HEALTH, UI_C(TEXT2));
-    rcol(h, "Used", RC_USED, UI_C(TEXT2));
-    rcol(h, "Oldest video", RC_OLDEST, UI_C(TEXT2));
-    if (!dk->nrr) {
-        ui_set_note(dk->rec, "Nothing is recorded: mount a disk, or set up network storage.", UI_C(TEXT2));
+    for (lv_obj_t *o = foc; o; o = lv_obj_get_parent(o))
+        if (lv_obj_get_parent(o) == dk->table) foc_code = (intptr_t)lv_obj_get_user_data(foc);
+    lv_obj_clean(dk->table);
+    lv_obj_t *h = trow(dk->table, 30);
+    col(h, TR(S_DISK), DC_NAME, UI_C(TEXT2));
+    col(h, TR(S_CAPACITY), DC_SIZE, UI_C(TEXT2));
+    col(h, TR(S_USED), DC_USED, UI_C(TEXT2));
+    col(h, TR(S_MODE), DC_MODE, UI_C(TEXT2));
+    col(h, TR(S_GROUP), DC_GROUP, UI_C(TEXT2));
+    col(h, TR(S_STATE), DC_STATE, UI_C(TEXT2));
+    col(h, TR(S_HEALTH), DC_HEALTH, UI_C(TEXT2));
+    col(h, TR(S_OLDEST_VIDEO), DC_OLDEST, UI_C(TEXT2));
+    if (!dk->nrows) {
+        ui_set_note(dk->table, "No disk: plug in a USB disk, or connect a SATA one.", UI_C(TEXT2));
         return;
     }
-    /* Settings, not disk work: allowed where vigild does not manage the system too. */
-    for (int i = 0; i < dk->nrr; ++i) {
-        const rec_row_t *rr = &dk->rr[i];
-        lv_obj_t *r = trow(dk->rec);
-        char where[200], rg[64], used[48], old[40];
-        const char *state, *role = NULL;
-        int health = -1;
-        if (rr->target >= 0) {
-            const ui_rec_target_t *t = &dk->t[rr->target];
-            if (t->dev[0]) snprintf(where, sizeof where, "%s", t->dev);
-            else if (t->disk[0]) snprintf(where, sizeof where, "%s", t->disk);
-            else snprintf(where, sizeof where, "%.95s", t->path);
-            snprintf(rg, sizeof rg, "%s, %s", t->role, t->group[0] ? t->group : "main");
-            if (t->size) used_text(t->used, t->size, used, sizeof used);
-            else snprintf(used, sizeof used, "-");
-            if (t->oldest) ui_set_time_text(t->oldest, old, sizeof old);
-            else snprintf(old, sizeof old, "-");
-            state = t->state;
-            health = t->health;
-            role = t->role;
-            rcol(r, t->id, RC_NAME, UI_C(TEXT));
+    int ok = managed(), modes = MG()->rec_targets != NULL;
+    for (int i = 0; i < dk->nrows; ++i) {
+        const drow_t *rw = &dk->rows[i];
+        const ui_disk_t *d = rw->d >= 0 ? &dk->d[rw->d] : NULL, *f = rw->fs >= 0 ? &dk->d[rw->fs] : NULL;
+        const ui_rec_target_t *t = rw->target >= 0 ? &dk->t[rw->target] : NULL;
+        lv_obj_t *r = trow(dk->table, 44);
+
+        char name[48], what[96], size[24], used[24], old[40];
+        if (d) snprintf(name, sizeof name, "%s%.31s", rw->part ? "    " : "", d->name);
+        else snprintf(name, sizeof name, "%.31s", rw->share >= 0 ? rw->name : t->id);
+        what_of(dk, rw, what, sizeof what);
+        lv_obj_t *nb = cell_box(r, DC_NAME);
+        col(nb, name, DC_NAME, UI_C(TEXT));
+        col(nb, what, DC_NAME, UI_C(TEXT2));
+        if (d) ui_set_size_text(d->size, size, sizeof size);
+        else if (t && t->size) ui_set_size_text(t->size, size, sizeof size);
+        else snprintf(size, sizeof size, "-");
+        col(r, size, DC_SIZE, UI_C(TEXT));
+        used_of(dk, rw, used, sizeof used);
+        col(r, used, DC_USED, UI_C(TEXT));
+
+        /* How it is used: what it can be is offered. A disk with
+         * partitions of its own, a system or RAID member's, or one not
+         * mounted cannot be recorded onto. */
+        int member = d && (d->array[0] || !strcmp(d->state, "raid member"));
+        int can_use = modes && (t || (rw->share >= 0 && dk->ns[rw->share].mounted) ||
+                                (f && f->mnt[0] && !f->system && !f->ro && !member));
+        lv_obj_t *mb = cell_box(r, DC_MODE);
+        if (can_use) {
+            int redundant = t && !strcmp(t->role, "redundant");
+            int sel = !t ? RA_REMOVE : redundant ? 3 : !strcmp(t->role, "read-only") ? RA_READONLY : RA_RECORD;
+            char opts[96];
+            snprintf(opts, sizeof opts, "%s\n%s\n%s%s%s", TR(S_RECORD), TR(S_READ_ONLY), TR(S_NOT_USED),
+                     redundant ? "\n" : "", redundant ? TR(S_COPY) : "");
+            lv_obj_t *dd = ui_set_dropdown(dk->s, mb, opts, sel, DC_MODE);
+            lv_obj_set_width(dd, LV_PCT(100));
+            lv_obj_set_height(dd, UI_PX(32));
+            lv_obj_set_user_data(dd, (void *)((intptr_t)i * DA_N + DA_MODE));
+            lv_obj_add_event_cb(dd, mode_cb, LV_EVENT_VALUE_CHANGED, dk);
+            if ((intptr_t)i * DA_N + DA_MODE == foc_code) refocus = dd;
         } else {
-            snprintf(where, sizeof where, "%s", rr->ident[0] == '/' ? rr->ident : rr->name);
-            snprintf(rg, sizeof rg, "-");
-            snprintf(used, sizeof used, "-");
-            snprintf(old, sizeof old, "-");
-            state = "candidate";
-            rcol(r, "-", RC_NAME, UI_C(TEXT2));
+            col(mb, "-", DC_MODE, UI_C(TEXT2));
         }
-        rcol(r, where, RC_WHERE, UI_C(TEXT));
-        rcol(r, rg, RC_ROLE, UI_C(TEXT));
-        rcol(r, !strcmp(state, "candidate") ? "not used" : state, RC_STATE, rec_state_color(state));
-        rcol(r, health_text(health), RC_HEALTH, health_color(health));
-        rcol(r, used, RC_USED, UI_C(TEXT));
-        rcol(r, old, RC_OLDEST, UI_C(TEXT));
-        struct { int on, act; const char *text; } bt[] = {
-            { !role || strcmp(role, "record"), RA_RECORD, "Record" },
-            { !role || strcmp(role, "read-only"), RA_READONLY, "Read only" },
-            { role != NULL, RA_REMOVE, "Remove" },
+        col(r, t && strcmp(t->role, "read-only") ? (t->group[0] ? t->group : "main") : "-", DC_GROUP, UI_C(TEXT));
+        const char *st = state_of(dk, rw);
+        col(r, st, DC_STATE, state_color(st));
+        int health = t ? t->health : -1;
+        col(r, health_text(health), DC_HEALTH, health_color(health));
+        if (t && t->oldest) ui_set_time_text(t->oldest, old, sizeof old);
+        else snprintf(old, sizeof old, "-");
+        col(r, old, DC_OLDEST, UI_C(TEXT));
+
+        int whole_parts = d && !d->is_part && has_parts(dk, d->name) && rw->fs != rw->d;
+        int can_format = d && !d->system && !(!d->is_part && has_system_part(dk, d->name)) && !d->array[0];
+        int can_mount = f && !f->system && !(whole_parts && f == d) && f->fs[0] && !f->mnt[0] && !member;
+        int can_umount = f && !f->system && f->mnt[0];
+        struct { int on, act; const char *text; } b[] = {
+            { can_format, DA_FORMAT, TR(S_FORMAT) },
+            { can_mount, DA_MOUNT, TR(S_MOUNT) },
+            { can_umount, DA_UNMOUNT, TR(S_UNMOUNT) },
         };
-        int shown = 0;
-        for (size_t k = 0; k < sizeof bt / sizeof bt[0]; ++k) {
-            if (!bt[k].on || shown == 2) continue;
-            lv_obj_t *btn = ui_set_button(dk->s, r, NULL, bt[k].text);
-            lv_obj_set_height(btn, UI_PX(32));
-            lv_obj_set_user_data(btn, (void *)((intptr_t)i * 4 + bt[k].act));
-            lv_obj_add_event_cb(btn, rec_act_cb, LV_EVENT_CLICKED, dk);
-            if ((intptr_t)i * 4 + bt[k].act == foc_code) refocus = btn;
-            ++shown;
+        for (size_t k = 0; k < sizeof b / sizeof b[0]; ++k) {
+            if (!b[k].on) continue;
+            lv_obj_t *bt = ui_set_button(dk->s, r, NULL, b[k].text);
+            lv_obj_set_height(bt, UI_PX(32));
+            intptr_t code = (intptr_t)i * DA_N + b[k].act;
+            lv_obj_set_user_data(bt, (void *)code);
+            lv_obj_add_event_cb(bt, disk_act_cb, LV_EVENT_CLICKED, dk);
+            if (!ok) lv_obj_add_state(bt, LV_STATE_DISABLED);
+            if (code == foc_code) refocus = bt;
         }
     }
     if (refocus) lv_group_focus_obj(refocus);
@@ -1312,21 +1374,8 @@ static void *disks_open(ui_set_t *s, lv_obj_t *pane)
     lv_obj_set_size(dk->table, LV_PCT(100), LV_SIZE_CONTENT);
     lv_obj_set_layout(dk->table, LV_LAYOUT_FLEX);
     lv_obj_set_flex_flow(dk->table, LV_FLEX_FLOW_COLUMN);
+    if (MG()->rec_targets) ui_set_note(panel, TR(S_DISKS_NOTE), UI_C(TEXT2));
     dk->job = ui_set_note(pane, "", UI_C(TEXT2));
-    if (MG()->rec_targets) {
-        lv_obj_t *rp = ui_set_section(pane, NULL);
-        lv_obj_set_style_pad_hor(rp, VG_SPACE_SM, 0);
-        dk->rec = lv_obj_create(rp);
-        ui_plain(dk->rec);
-        ui_ring_room(dk->rec);
-        lv_obj_set_size(dk->rec, LV_PCT(100), LV_SIZE_CONTENT);
-        lv_obj_set_layout(dk->rec, LV_LAYOUT_FLEX);
-        lv_obj_set_flex_flow(dk->rec, LV_FLEX_FLOW_COLUMN);
-        ui_set_note(rp, "Record: new chunks go to the group's disk with the most room; when all are full, the "
-                        "group's oldest video goes first. Read only: its recordings are played, nothing is "
-                        "written. A disk is known by its filesystem's UUID wherever it is mounted. Groups "
-                        "(which cameras record onto which disks): Disk Groups.", UI_C(TEXT2));
-    }
 
     /* The format question: in the pane, so the on-screen keyboard and
      * the keyboard's Tab reach its fields. */
@@ -1386,8 +1435,8 @@ typedef struct {
     ui_set_t *s;
     int       tsec, gsec;
     unsigned  gen;
-    int       ncam, ch[CAMS];
-    char      names[CAMS][32];
+    int       ncam, ch[CAMS];           /* every channel, 1-based: a group can be set before its camera */
+    uint64_t  has_cam;
     int       nt;
     char      tid[TARGETS][24], trole[TARGETS][12];
     int       tgroup[TARGETS], tgroup0[TARGETS];
@@ -1582,7 +1631,7 @@ static void groups_build(groups_t *g)
     lv_obj_t *add = ui_set_button(g->s, ui_set_hbox(sec), LV_SYMBOL_PLUS, "Add group");
     lv_obj_add_event_cb(add, grp_add_cb, LV_EVENT_CLICKED, g);
 
-    sec = ui_set_section(g->body, "Cameras");
+    sec = ui_set_section(g->body, "Channels");
     for (int gi = 0; gi < g->ng; ++gi) {
         char label[80], tl[64] = "";
         for (int t = 0; t < g->nt; ++t)
@@ -1598,7 +1647,7 @@ static void groups_build(groups_t *g)
         lv_obj_set_width(row, LV_PCT(100));
         lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW_WRAP);
         for (int c = 0; c < g->ncam; ++c) {
-            lv_obj_t *b = ui_chan_btn(row, g->ch[c] - 1);
+            lv_obj_t *b = ui_set_chan_btn(row, g->ch[c] - 1, g->has_cam);
             lv_group_add_obj(ui_set_group(g->s), b);
             lv_obj_set_user_data(b, (void *)(intptr_t)(gi * CAMS + c));
             lv_obj_add_event_cb(b, grp_cam_cb, LV_EVENT_CLICKED, g);
@@ -1615,7 +1664,8 @@ static void *groups_open(ui_set_t *s, lv_obj_t *pane)
     g->s = s;
     g->tsec = ui_set_section_index("record_targets");
     g->gsec = ui_set_section_index("record_groups");
-    g->ncam = cameras(g->ch, g->names, CAMS);
+    g->ncam = ui_set_channels(g->ch, CAMS, &g->has_cam);
+    for (int c = 0; c < g->ncam; ++c) ++g->ch[c];
     if (g->tsec < 0 || g->gsec < 0) {
         ui_set_hide_actions(s);
         ui_set_note(pane, "This build has no disk groups.", UI_C(TEXT2));
@@ -1630,9 +1680,10 @@ static void *groups_open(ui_set_t *s, lv_obj_t *pane)
         free(g);
         return NULL;
     }
-    ui_set_note(pane, "A group is one ring over its disks: its cameras' video goes to the disk with the most room, "
+    ui_set_note(pane, "A group's channels record onto its disks: their video goes to the disk with the most room, "
                       "and when all are full the group's oldest video makes room. A group whose disks are all "
-                      "redundant keeps a second copy of the cameras ticked there.", UI_C(TEXT2));
+                      "redundant keeps a second copy of the channels ticked there. A channel can be put in a "
+                      "group before its camera is added (its square dimmed until then).", UI_C(TEXT2));
     g->body = lv_obj_create(pane);
     ui_plain(g->body);
     lv_obj_set_size(g->body, LV_PCT(100), LV_SIZE_CONTENT);
@@ -1712,19 +1763,41 @@ static void groups_close(void *st)
     free(g);
 }
 
-/* ---- Disk Quota -------------------------------------------------------------------- */
+/* ---- Disk Quota --------------------------------------------------------------------
+ * Quotas added like groups (vigil.yaml's quota list): each a name, its
+ * channels (a channel in one quota at most) and its limits, the main
+ * streams' and the sub-streams': its channels' recordings of a kind
+ * together stay within its size, the oldest of them going first, and none
+ * is kept longer than its days. Add and Edit open the editor in place of
+ * the list (Done keeps it on the page, Save writes it); Remove asks
+ * first. Below, in a section of their own, whether each camera's
+ * sub-stream is recorded too (cameras[].record_sub: a camera's own
+ * setting, so its cameras only) and the sub-streams' share of a full disk
+ * (record.sub_share). */
 
-/* Per camera: [0] the main stream's, [1] the sub-stream's. */
+#define QUOTAS CAMS
+
 typedef struct {
-    ui_set_t *s;
-    int       sec;
-    unsigned  gen;
-    int       n;
-    int       ch[CAMS];
-    char      names[CAMS][32];
-    int       gb0[CAMS][2], days0[CAMS][2], sub0[CAMS], share0;
-    int       has_sub;                  /* this build has cameras[].record_sub and the sub quotas */
-    lv_obj_t *gb[CAMS][2], *days[CAMS][2], *sub[CAMS], *share;
+    char     name[24];
+    uint32_t cams;                      /* bit c: channel c + 1 */
+    int      gb[2], days[2];            /* [0] main streams, [1] sub-streams; 0 no limit */
+} qent_t;
+
+typedef struct {
+    ui_set_t   *s;
+    int         sec;
+    unsigned    gen;
+    int         has_sub;                /* this build has the sub-streams' limits, record_sub and sub_share */
+    int         nch, ch[CAMS];          /* every channel, 0-based */
+    uint64_t    has_cam;
+    qent_t      q[QUOTAS], q0[QUOTAS], qb[QUOTAS];  /* the page's, as stored, before the editor opened */
+    int         n, n0, nb;
+    uint32_t    sub, sub0;              /* record_sub, bit c: channel c + 1 */
+    int         share0;
+    int         edit, edit_new, rm;     /* the quota edited (-1 none), made by Add; the one Remove asks about */
+    lv_obj_t   *body, *share, *sub_btn[CAMS];
+    lv_obj_t   *ed_name, *ed_gb[2], *ed_days[2];
+    lv_timer_t *later;
 } quota_t;
 
 static int switch_on(lv_obj_t *sw) { return lv_obj_has_state(sw, LV_STATE_CHECKED); }
@@ -1738,32 +1811,35 @@ static void switch_set(lv_obj_t *sw, int on)
 static void quota_load(quota_t *q)
 {
     q->gen = generation();
-    memset(q->gb0, 0, sizeof q->gb0);
-    memset(q->days0, 0, sizeof q->days0);
-    memset(q->sub0, 0, sizeof q->sub0);
+    q->n = 0;
+    q->sub = 0;
     q->share0 = 0;
+    memset(q->q, 0, sizeof q->q);
     rows_t r;
     if (rows_load(&r, "quota") == 0) {
         q->has_sub = field_of(r.sec, "sub_max_gb") >= 0;
-        for (int i = 0; i < r.n_items; ++i) {
-            const char *cs = cell(&r, i, "camera");
-            const char *v[2][2] = { { cell(&r, i, "max_gb"), cell(&r, i, "max_days") },
-                                    { cell(&r, i, "sub_max_gb"), cell(&r, i, "sub_max_days") } };
-            int ch = cs ? atoi(cs) : 0;
-            for (int c = 0; c < q->n; ++c)
-                if (q->ch[c] == ch)
-                    for (int k = 0; k < 2; ++k) {
-                        q->gb0[c][k] = v[k][0] ? atoi(v[k][0]) : 0;
-                        q->days0[c][k] = v[k][1] ? atoi(v[k][1]) : 0;
-                    }
+        uint32_t seen = 0;
+        for (int i = 0; i < r.n_items && q->n < QUOTAS; ++i) {
+            qent_t *e = &q->q[q->n++];
+            const char *name = cell(&r, i, "name"), *cams = cell(&r, i, "cameras");
+            snprintf(e->name, sizeof e->name, "%.23s", name ? name : "");
+            /* a channel in two (a file written by hand) is the first's, as the recorder has it */
+            e->cams = cams_bits(cams ? cams : "") & ~seen;
+            seen |= e->cams;
+            static const char *const keys[2][2] = { { "max_gb", "max_days" }, { "sub_max_gb", "sub_max_days" } };
+            for (int k = 0; k < 2; ++k) {
+                const char *g = cell(&r, i, keys[k][0]), *d = cell(&r, i, keys[k][1]);
+                e->gb[k] = g ? atoi(g) : 0;
+                e->days[k] = d ? atoi(d) : 0;
+            }
         }
         rows_free(&r);
     }
     if (rows_load(&r, "cameras") == 0) {
         if (field_of(r.sec, "record_sub") < 0) q->has_sub = 0;
-        for (int c = 0; c < q->n; ++c) {
-            const char *v = q->ch[c] - 1 < r.n_items ? cell(&r, q->ch[c] - 1, "record_sub") : NULL;
-            q->sub0[c] = v && !strcmp(v, "on");
+        for (int i = 0; i < r.n_items && i < 32; ++i) {
+            const char *v = cell(&r, i, "record_sub");
+            if (q->has_cam >> i & 1 && v && !strcmp(v, "on")) q->sub |= 1u << i;
         }
         rows_free(&r);
     }
@@ -1773,6 +1849,9 @@ static void quota_load(quota_t *q)
         q->share0 = v ? atoi(v) : 0;
         rows_free(&r);
     }
+    memcpy(q->q0, q->q, sizeof q->q);
+    q->n0 = q->n;
+    q->sub0 = q->sub;
 }
 
 static void number_set(lv_obj_t *ta, int v)
@@ -1782,16 +1861,176 @@ static void number_set(lv_obj_t *ta, int v)
     lv_textarea_set_text(ta, b);
 }
 
-static void quota_fill(quota_t *q)
+/* "1, 3", or none */
+static void chans_text(uint32_t cams, char *out, size_t cap)
 {
-    for (int c = 0; c < q->n; ++c)
-        for (int k = 0; k < (q->has_sub ? 2 : 1); ++k) {
-            number_set(q->gb[c][k], q->gb0[c][k]);
-            number_set(q->days[c][k], q->days0[c][k]);
+    out[0] = 0;
+    for (int c = 0; c < 32; ++c)
+        if (cams >> c & 1) {
+            size_t l = strlen(out);
+            snprintf(out + l, cap - l, "%s%d", l ? ", " : "", c + 1);
         }
-    if (!q->has_sub) return;
-    for (int c = 0; c < q->n; ++c) switch_set(q->sub[c], q->sub0[c]);
-    number_set(q->share, q->share0);
+    if (!out[0]) snprintf(out, cap, "%s", TR(S_NONE));
+}
+
+/* "50 GB, 30 days", "no limit" */
+static void limit_text(int gb, int days, char *out, size_t cap)
+{
+    if (gb && days) snprintf(out, cap, "%d GB, %d %s", gb, days, TR(S_DAYS));
+    else if (gb) snprintf(out, cap, "%d GB", gb);
+    else if (days) snprintf(out, cap, "%d %s", days, TR(S_DAYS));
+    else snprintf(out, cap, "%s", TR(S_NO_LIMIT));
+}
+
+static void quota_build(quota_t *q);
+
+static void quota_later_cb(lv_timer_t *t)
+{
+    quota_t *q = lv_timer_get_user_data(t);
+    q->later = NULL;
+    quota_build(q);
+}
+
+/* An event's own object must not be deleted under it: built again just after. */
+static void quota_rebuild_soon(quota_t *q)
+{
+    if (q->later) return;
+    q->later = lv_timer_create(quota_later_cb, 0, q);
+    lv_timer_set_repeat_count(q->later, 1);
+}
+
+/* The editor's fields into the quota edited (its channels go in as they
+ * are clicked). */
+static void editor_read(quota_t *q)
+{
+    if (q->edit < 0 || !q->ed_name) return;
+    qent_t *e = &q->q[q->edit];
+    snprintf(e->name, sizeof e->name, "%s", lv_textarea_get_text(q->ed_name));
+    for (int k = 0; k < (q->has_sub ? 2 : 1); ++k) {
+        e->gb[k] = ui_set_number_get(q->ed_gb[k]);
+        e->days[k] = ui_set_number_get(q->ed_days[k]);
+    }
+}
+
+static void editor_open(quota_t *q, int i)
+{
+    memcpy(q->qb, q->q, sizeof q->q);
+    q->nb = q->n;
+    q->edit_new = i < 0;
+    if (i < 0) {
+        if (q->n >= QUOTAS) {
+            ui_toast(UI_TOAST_WARN, "At most %d quotas", QUOTAS);
+            return;
+        }
+        i = q->n++;
+        qent_t *e = &q->q[i];
+        memset(e, 0, sizeof *e);
+        /* A name of its own: quotaN, the first N not taken. */
+        for (int k = i + 1;; ++k) {
+            snprintf(e->name, sizeof e->name, "quota%d", k % 100);
+            int taken = 0;
+            for (int j = 0; j < q->n; ++j) taken |= j != i && !strcmp(q->q[j].name, e->name);
+            if (!taken) break;
+        }
+    }
+    q->edit = i;
+    quota_rebuild_soon(q);
+}
+
+static void add_cb(lv_event_t *e) { editor_open(lv_event_get_user_data(e), -1); }
+
+static void edit_cb(lv_event_t *e)
+{
+    editor_open(lv_event_get_user_data(e), (int)(intptr_t)lv_obj_get_user_data(lv_event_get_target(e)));
+}
+
+static void remove_yes(void *user)
+{
+    quota_t *q = user;
+    if (q->rm < 0 || q->rm >= q->n) return;
+    memmove(&q->q[q->rm], &q->q[q->rm + 1], (size_t)(q->n - q->rm - 1) * sizeof q->q[0]);
+    --q->n;
+    q->rm = -1;
+    quota_rebuild_soon(q);
+}
+
+static void remove_cb(lv_event_t *e)
+{
+    quota_t *q = lv_event_get_user_data(e);
+    q->rm = (int)(intptr_t)lv_obj_get_user_data(lv_event_get_target(e));
+    if (q->rm < 0 || q->rm >= q->n) return;
+    char text[160];
+    snprintf(text, sizeof text, "Remove the quota %s? Its channels are then limited only by the disk (once saved).",
+             q->q[q->rm].name);
+    ui_confirm(text, TR(S_REMOVE), remove_yes, q);
+}
+
+static int name_ok(quota_t *q)
+{
+    const char *name = q->q[q->edit].name;
+    for (int j = 0; j < q->n; ++j)
+        if (j != q->edit && !strcmp(q->q[j].name, name)) {
+            ui_toast(UI_TOAST_WARN, "There is a quota %s already", name);
+            return 0;
+        }
+    if (!name[0]) ui_toast(UI_TOAST_WARN, "The quota needs a name");
+    return name[0] != 0;
+}
+
+static void done_cb(lv_event_t *e)
+{
+    quota_t *q = lv_event_get_user_data(e);
+    editor_read(q);
+    if (!name_ok(q)) return;
+    q->edit = -1;
+    quota_rebuild_soon(q);
+}
+
+static void cancel_cb(lv_event_t *e)
+{
+    quota_t *q = lv_event_get_user_data(e);
+    memcpy(q->q, q->qb, sizeof q->q);
+    q->n = q->nb;
+    q->edit = -1;
+    quota_rebuild_soon(q);
+}
+
+/* A channel of the quota edited: in it, and out of any other. */
+static void ed_chan_cb(lv_event_t *e)
+{
+    quota_t *q = lv_event_get_user_data(e);
+    lv_obj_t *b = lv_event_get_target(e);
+    int c = (int)(intptr_t)lv_obj_get_user_data(b);
+    if (q->edit < 0) return;
+    uint32_t bit = 1u << c;
+    if (q->q[q->edit].cams & bit) {
+        q->q[q->edit].cams &= ~bit;
+        lv_obj_remove_state(b, LV_STATE_CHECKED);
+        return;
+    }
+    for (int j = 0; j < q->n; ++j) q->q[j].cams &= ~bit;
+    q->q[q->edit].cams |= bit;
+    lv_obj_add_state(b, LV_STATE_CHECKED);
+}
+
+static void sub_cb(lv_event_t *e)
+{
+    quota_t *q = lv_event_get_user_data(e);
+    lv_obj_t *b = lv_event_get_target(e);
+    int c = (int)(intptr_t)lv_obj_get_user_data(b);
+    q->sub ^= 1u << c;
+    switch_set(b, q->sub >> c & 1);
+}
+
+/* A row of channel squares that wraps. */
+static lv_obj_t *chan_row(lv_obj_t *box)
+{
+    lv_obj_t *row = ui_set_hbox(box);
+    lv_obj_set_style_pad_column(row, VG_SPACE_XS, 0);
+    lv_obj_set_style_pad_row(row, VG_SPACE_XS, 0);
+    lv_obj_set_width(row, LV_PCT(100));
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW_WRAP);
+    return row;
 }
 
 /* A label and its number, wrapping together. */
@@ -1803,70 +2042,159 @@ static lv_obj_t *quota_number(ui_set_t *s, lv_obj_t *box, const char *label, int
     return ui_set_number(s, h, v, 0, max);
 }
 
+/* The list's columns at 100 %. */
+enum { QC_NAME = 170, QC_CHANS = 200, QC_MAIN = 180, QC_SUB = 180, QC_SUM = QC_NAME + QC_CHANS + QC_MAIN + QC_SUB };
+
+static void qcol(lv_obj_t *row, const char *text, int w, lv_color_t c)
+{
+    lv_obj_t *l = ui_label(row, text, VG_FONT_SM_LV, c);
+    lv_obj_set_width(l, col_w(w, QC_SUM));
+    lv_obj_set_height(l, lv_font_get_line_height(VG_FONT_SM_LV));
+    lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
+}
+
+static void list_view(quota_t *q)
+{
+    lv_obj_t *sec = ui_set_section(q->body, TR(S_QUOTAS));
+    lv_obj_set_style_pad_row(sec, 0, 0);
+    lv_obj_t *h = trow(sec, 30);
+    qcol(h, TR(S_NAME), QC_NAME, UI_C(TEXT2));
+    qcol(h, TR(S_CHANNELS), QC_CHANS, UI_C(TEXT2));
+    qcol(h, TR(S_MAIN_STREAMS), QC_MAIN, UI_C(TEXT2));
+    if (q->has_sub) qcol(h, TR(S_SUB_STREAMS), QC_SUB, UI_C(TEXT2));
+    for (int i = 0; i < q->n; ++i) {
+        const qent_t *e = &q->q[i];
+        lv_obj_t *r = trow(sec, 44);
+        char t[96];
+        qcol(r, e->name, QC_NAME, UI_C(TEXT));
+        chans_text(e->cams, t, sizeof t);
+        qcol(r, t, QC_CHANS, e->cams ? UI_C(TEXT) : UI_C(TEXT2));
+        limit_text(e->gb[0], e->days[0], t, sizeof t);
+        qcol(r, t, QC_MAIN, UI_C(TEXT));
+        if (q->has_sub) {
+            limit_text(e->gb[1], e->days[1], t, sizeof t);
+            qcol(r, t, QC_SUB, UI_C(TEXT));
+        }
+        lv_obj_t *ed = ui_set_button(q->s, r, LV_SYMBOL_EDIT, TR(S_EDIT));
+        lv_obj_set_height(ed, UI_PX(32));
+        lv_obj_set_user_data(ed, (void *)(intptr_t)i);
+        lv_obj_add_event_cb(ed, edit_cb, LV_EVENT_CLICKED, q);
+        lv_obj_t *rm = ui_set_button(q->s, r, LV_SYMBOL_TRASH, TR(S_REMOVE));
+        lv_obj_set_height(rm, UI_PX(32));
+        lv_obj_set_user_data(rm, (void *)(intptr_t)i);
+        lv_obj_add_event_cb(rm, remove_cb, LV_EVENT_CLICKED, q);
+    }
+    if (!q->n) ui_set_note(sec, TR(S_NO_QUOTAS), UI_C(TEXT2));
+    lv_obj_t *bar = ui_set_hbox(sec);
+    lv_obj_set_style_pad_top(bar, VG_SPACE_SM, 0);
+    lv_obj_t *add = ui_set_button(q->s, bar, LV_SYMBOL_PLUS, TR(S_ADD_QUOTA));
+    lv_obj_add_event_cb(add, add_cb, LV_EVENT_CLICKED, q);
+}
+
+static void editor_view(quota_t *q)
+{
+    qent_t *e = &q->q[q->edit];
+    char title[64];
+    snprintf(title, sizeof title, "%s", q->edit_new ? TR(S_NEW_QUOTA) : e->name);
+    lv_obj_t *sec = ui_set_section(q->body, title);
+    q->ed_name = ui_set_text(q->s, ui_set_row(sec, TR(S_NAME), "Letters, digits, - and _."), e->name, 23, 240);
+    lv_obj_t *box = ui_set_row(sec, TR(S_CHANNELS), TR(S_QUOTA_CHANNELS_HELP));
+    lv_obj_t *row = chan_row(box);
+    for (int c = 0; c < q->nch; ++c) {
+        lv_obj_t *b = ui_set_chan_btn(row, q->ch[c], q->has_cam);
+        lv_group_add_obj(ui_set_group(q->s), b);
+        lv_obj_set_user_data(b, (void *)(intptr_t)q->ch[c]);
+        lv_obj_add_event_cb(b, ed_chan_cb, LV_EVENT_CLICKED, q);
+        if (e->cams >> q->ch[c] & 1) lv_obj_add_state(b, LV_STATE_CHECKED);
+    }
+    static const char *const help[2] = {
+        "Their main streams' recordings together; beyond it the oldest of them are deleted, whichever channel "
+        "recorded them. Days: none is kept longer. 0: no limit.",
+        "The same for their recorded sub-streams (Sub-streams, below).",
+    };
+    for (int k = 0; k < (q->has_sub ? 2 : 1); ++k) {
+        box = ui_set_row(sec, k ? TR(S_SUB_STREAMS) : TR(S_MAIN_STREAMS), help[k]);
+        q->ed_gb[k] = quota_number(q->s, box, TR(S_MAX_SIZE_GB), e->gb[k], 1000000);
+        q->ed_days[k] = quota_number(q->s, box, TR(S_MAX_DAYS), e->days[k], 3650);
+    }
+    lv_obj_t *bar = ui_set_hbox(sec);
+    lv_obj_set_style_pad_ver(bar, VG_SPACE_SM, 0);
+    lv_obj_t *done = ui_set_button(q->s, bar, LV_SYMBOL_OK, TR(S_DONE));
+    ui_btn_accent(done);
+    lv_obj_add_event_cb(done, done_cb, LV_EVENT_CLICKED, q);
+    lv_obj_t *cancel = ui_set_button(q->s, bar, LV_SYMBOL_CLOSE, TR(S_CANCEL));
+    lv_obj_add_event_cb(cancel, cancel_cb, LV_EVENT_CLICKED, q);
+    ui_set_note(sec, "Done keeps it on this page; Save writes the page.", UI_C(TEXT2));
+    lv_group_focus_obj(q->ed_name);
+}
+
+static void quota_build(quota_t *q)
+{
+    lv_obj_clean(q->body);
+    q->ed_name = NULL;
+    if (q->edit >= 0) editor_view(q);
+    else list_view(q);
+}
+
 static void *quota_open(ui_set_t *s, lv_obj_t *pane)
 {
     quota_t *q = calloc(1, sizeof *q);
     if (!q) return NULL;
     q->s = s;
+    q->edit = q->rm = -1;
     q->sec = ui_set_section_index("quota");
-    q->n = cameras(q->ch, q->names, CAMS);
-    if (q->sec < 0 || !q->n) {
+    if (q->sec < 0 || field_of(q->sec, "cameras") < 0) {
         ui_set_hide_actions(s);
-        ui_set_note(pane, q->sec < 0 ? "This build has no disk quotas." : "No cameras yet: a quota is per camera.",
-                    UI_C(TEXT2));
+        ui_set_note(pane, "This build has no disk quotas.", UI_C(TEXT2));
         free(q);
         return NULL;
     }
+    q->nch = ui_set_channels(q->ch, CAMS, &q->has_cam);
     quota_load(q);
-    ui_set_note(pane, "The most space and the most days of recordings each camera may keep; beyond them its "
-                      "oldest recordings are deleted (checked once a minute). 0: no limit; the disk's own "
-                      "rule (Basic: when the disk is full) applies either way.", UI_C(TEXT2));
+    ui_set_note(pane, TR(S_QUOTA_NOTE), UI_C(TEXT2));
+    q->body = lv_obj_create(pane);
+    ui_plain(q->body);
+    lv_obj_set_size(q->body, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_layout(q->body, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(q->body, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(q->body, VG_SPACE_MD, 0);
+    quota_build(q);
     if (q->has_sub) {
-        lv_obj_t *top = ui_set_section(pane, NULL);
-        q->share = ui_set_number(s, ui_set_row(top, "Sub-streams' share (%)",
+        /* The sub-streams: a camera's own setting and the disk's share. */
+        lv_obj_t *sec = ui_set_section(pane, TR(S_SUB_STREAMS));
+        lv_obj_t *box = ui_set_row(sec, TR(S_SUB_RECORDED),
+                                   "Lit: the camera's sub-stream is recorded beside its main stream, into chunks of "
+                                   "its own; a camera's setting, so its cameras only.");
+        lv_obj_t *row = chan_row(box);
+        int any = 0;
+        for (int c = 0; c < q->nch; ++c) {
+            if (!(q->has_cam >> q->ch[c] & 1)) continue;
+            lv_obj_t *b = ui_chan_btn(row, q->ch[c]);
+            lv_group_add_obj(ui_set_group(s), b);
+            lv_obj_set_user_data(b, (void *)(intptr_t)q->ch[c]);
+            lv_obj_add_event_cb(b, sub_cb, LV_EVENT_CLICKED, q);
+            switch_set(b, q->sub >> q->ch[c] & 1);
+            if (q->ch[c] < CAMS) q->sub_btn[q->ch[c]] = b;
+            any = 1;
+        }
+        if (!any) ui_label(row, TR(S_NO_CAMERA_YET), VG_FONT_SM_LV, UI_C(TEXT2));
+        q->share = ui_set_number(s, ui_set_row(sec, "Sub-streams' share (%)",
                                                "When the disk is full, the recorded sub-streams keep up to this "
                                                "part of it, the main streams the rest, each losing its own oldest "
                                                "first: the low-resolution copy outlives the full one. 0: the "
                                                "oldest video goes first, whichever stream."),
                                  q->share0, 0, 90);
     }
-    lv_obj_t *sec = ui_set_section(pane, NULL);
-    for (int c = 0; c < q->n; ++c) {
-        lv_obj_t *box = ui_set_row(sec, q->names[c], NULL);
-        q->gb[c][0] = quota_number(s, box, "Max size (GB)", q->gb0[c][0], 100000);
-        q->days[c][0] = quota_number(s, box, "Max days", q->days0[c][0], 3650);
-        if (!q->has_sub) continue;
-        /* Its sub-stream on a row of its own: recorded or not, and its limits. */
-        char name[48];
-        snprintf(name, sizeof name, "%s: sub-stream", q->names[c]);
-        box = ui_set_row(sec, name, NULL);
-        lv_obj_t *h = ui_set_hbox(box);
-        lv_obj_set_width(h, LV_PCT(100));
-        lv_obj_t *l = ui_label(h, "Recorded", VG_FONT_SM_LV, UI_C(TEXT2));
-        lv_obj_set_width(l, UI_PX(100));
-        q->sub[c] = ui_set_switch(s, h, q->sub0[c]);
-        q->gb[c][1] = quota_number(s, box, "Max size (GB)", q->gb0[c][1], 100000);
-        q->days[c][1] = quota_number(s, box, "Max days", q->days0[c][1], 3650);
-    }
-    quota_fill(q);
     return q;
 }
 
-static int quota_rows_dirty(const quota_t *q)
+static int quota_rows_dirty(quota_t *q)
 {
-    for (int c = 0; c < q->n; ++c)
-        for (int k = 0; k < (q->has_sub ? 2 : 1); ++k)
-            if (ui_set_number_get(q->gb[c][k]) != q->gb0[c][k] || ui_set_number_get(q->days[c][k]) != q->days0[c][k])
-                return 1;
-    return 0;
+    editor_read(q);
+    return q->n != q->n0 || memcmp(q->q, q->q0, sizeof q->q[0] * (size_t)q->n);
 }
 
-static int quota_subs_dirty(const quota_t *q)
-{
-    for (int c = 0; q->has_sub && c < q->n; ++c)
-        if (switch_on(q->sub[c]) != q->sub0[c]) return 1;
-    return 0;
-}
+static int quota_subs_dirty(const quota_t *q) { return q->has_sub && q->sub != q->sub0; }
 
 static int quota_share_dirty(const quota_t *q) { return q->has_sub && ui_set_number_get(q->share) != q->share0; }
 
@@ -1878,50 +2206,32 @@ static int quota_dirty(void *st)
 
 static int quota_save_rows(quota_t *q, unsigned gen)
 {
-    rows_t r;
-    if (rows_load(&r, "quota") < 0) return -1;
-    int nf = r.n_fields, max = ui_model()->sections[q->sec].max_items;
-    char(*v)[VAL_MAX] = calloc((size_t)(max ? max : 1) * (size_t)nf, VAL_MAX);
-    if (!v) {
-        rows_free(&r);
-        return -1;
-    }
-    int n = 0;
-    for (int i = 0; i < r.n_items && n < max; ++i) {
-        const char *cs = cell(&r, i, "camera");
-        int ch = cs ? atoi(cs) : 0, shown = 0;
-        for (int c = 0; c < q->n; ++c) shown |= q->ch[c] == ch;
-        if (shown) continue;
-        memcpy(v[n * nf], r.v[i * nf], (size_t)nf * VAL_MAX);
-        ++n;
-    }
-    for (int c = 0; c < q->n && n < max; ++c) {
-        int g[2] = { 0 }, d[2] = { 0 };
-        for (int k = 0; k < (q->has_sub ? 2 : 1); ++k) {
-            g[k] = ui_set_number_get(q->gb[c][k]);
-            d[k] = ui_set_number_get(q->days[c][k]);
-        }
-        if (!g[0] && !d[0] && !g[1] && !d[1]) continue;
+    int nf = ui_model()->sections[q->sec].n_fields;
+    char(*v)[VAL_MAX] = calloc((size_t)(q->n ? q->n : 1) * (size_t)nf, VAL_MAX);
+    if (!v) return -1;
+    for (int i = 0; i < q->n; ++i) {
+        const qent_t *e = &q->q[i];
         for (int f = 0; f < nf; ++f) {
             const char *key = ui_model()->sections[q->sec].fields[f].key;
-            int val = -1;
-            if (!strcmp(key, "camera")) val = q->ch[c];
-            else if (!strcmp(key, "max_gb")) val = g[0];
-            else if (!strcmp(key, "max_days")) val = d[0];
-            else if (!strcmp(key, "sub_max_gb")) val = g[1];
-            else if (!strcmp(key, "sub_max_days")) val = d[1];
-            if (val >= 0) snprintf(v[n * nf + f], VAL_MAX, "%d", val);
+            char *c = v[i * nf + f];
+            if (!strcmp(key, "name")) snprintf(c, VAL_MAX, "%s", e->name);
+            else if (!strcmp(key, "cameras")) {
+                c[0] = 0;
+                for (int k = 0; k < 32; ++k)
+                    if (e->cams >> k & 1) snprintf(c + strlen(c), VAL_MAX - strlen(c), "%s%d", c[0] ? "," : "", k + 1);
+            } else if (!strcmp(key, "max_gb")) snprintf(c, VAL_MAX, "%d", e->gb[0]);
+            else if (!strcmp(key, "max_days")) snprintf(c, VAL_MAX, "%d", e->days[0]);
+            else if (!strcmp(key, "sub_max_gb")) snprintf(c, VAL_MAX, "%d", e->gb[1]);
+            else if (!strcmp(key, "sub_max_days")) snprintf(c, VAL_MAX, "%d", e->days[1]);
         }
-        ++n;
     }
-    rows_free(&r);
     ui_errors_t errs;
-    int rc = save_rows(q->sec, n, v, gen, &errs);
+    int rc = save_rows(q->sec, q->n, v, gen, &errs);
     free(v);
     return rc;
 }
 
-/* cameras[] again with record_sub as the switches say: every other
+/* cameras[] again with record_sub as the squares say: every other
  * field as it is read (a redacted URL keeps its password: `origin`). */
 static int quota_save_subs(quota_t *q, unsigned gen)
 {
@@ -1945,10 +2255,8 @@ static int quota_save_subs(quota_t *q, unsigned gen)
             ui_model()->get_value(sec, k, f, v[k * nf + f], VAL_MAX);
             p[k * nf + f] = v[k * nf + f];
         }
+        if (k < 32 && q->has_cam >> k & 1) snprintf(v[k * nf + fr], VAL_MAX, "%s", q->sub >> k & 1 ? "on" : "off");
     }
-    for (int c = 0; c < q->n; ++c)
-        if (q->ch[c] - 1 < items)
-            snprintf(v[(q->ch[c] - 1) * nf + fr], VAL_MAX, "%s", switch_on(q->sub[c]) ? "on" : "off");
     ui_errors_t errs;
     memset(&errs, 0, sizeof errs);
     ui_save_rc_t rc = ui_model()->save(sec, items, p, origin, gen, &errs);
@@ -1981,12 +2289,26 @@ static int quota_save_share(quota_t *q, unsigned gen)
     return rc;
 }
 
+static void quota_show_stored(quota_t *q)
+{
+    quota_load(q);
+    q->edit = -1;
+    quota_rebuild_soon(q);
+    if (q->share) number_set(q->share, q->share0);
+    for (int c = 0; c < CAMS; ++c)
+        if (q->sub_btn[c]) switch_set(q->sub_btn[c], q->sub >> c & 1);
+}
+
 /* Up to three sections, each only when changed: the first saved against
  * what the page was read from, the next against what that save left. */
 static int quota_save(void *st)
 {
     quota_t *q = st;
     if (!q) return 0;
+    if (q->edit >= 0) {
+        editor_read(q);
+        if (!name_ok(q)) return -1;
+    }
     int rc = 0, saved = 0;
     if (quota_rows_dirty(q)) {
         rc = quota_save_rows(q, q->gen);
@@ -1997,8 +2319,7 @@ static int quota_save(void *st)
         saved = 1;
     }
     if (rc == 0 && quota_share_dirty(q)) rc = quota_save_share(q, saved ? generation() : q->gen);
-    quota_load(q);
-    quota_fill(q);
+    quota_show_stored(q);
     return rc;
 }
 
@@ -2006,8 +2327,15 @@ static void quota_cancel(void *st)
 {
     quota_t *q = st;
     if (!q) return;
-    quota_load(q);
-    quota_fill(q);
+    quota_show_stored(q);
+}
+
+static void quota_close(void *st)
+{
+    quota_t *q = st;
+    if (!q) return;
+    if (q->later) lv_timer_delete(q->later);
+    free(q);
 }
 
 /* ---- Network Storage ------------------------------------------------------------------- */
@@ -2600,7 +2928,7 @@ void ui_storage_open(int first)
         { TR(S_DISK_GROUPS), &ui_icon_nav_disk_groups, groups_open, groups_dirty, groups_save, groups_cancel,
           groups_close },
         { TR(S_DISK_MAINT), &ui_icon_nav_maint, ui_maint_open, NULL, NULL, NULL, ui_maint_close },
-        { TR(S_DISK_QUOTA), &ui_icon_nav_quota, quota_open, quota_dirty, quota_save, quota_cancel, free_st },
+        { TR(S_DISK_QUOTA), &ui_icon_nav_quota, quota_open, quota_dirty, quota_save, quota_cancel, quota_close },
         { TR(S_NET_STORAGE), &ui_icon_nav_nas, nas_open, NULL, NULL, NULL, nas_close },
     };
     memcpy(g_items, items, sizeof items);

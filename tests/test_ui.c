@@ -1937,8 +1937,40 @@ static int  fm_raid_delete(const char *md, char *err, size_t cap)
     return ++g_mg_jobs;
 }
 
+/* The stick (sdb) pulled out. */
+static int g_fm_stick_gone;
+/* Everything the Disk Manager lists at once: a disk with its one
+ * partition, an array and its members, a disk of two partitions; with a
+ * share (the config's nas) beside them. */
+static int g_fm_mixed;
+static int  fm_mixed_disks(ui_disk_t *o, int max)
+{
+    static const ui_disk_t d[] = {
+        { .name = "sda", .size = 4000787030016ull, .model = "WDC WD40PURZ" },
+        { .name = "sda1", .parent = "sda", .is_part = 1, .size = 4000785960960ull, .fs = "ext4",
+          .mnt = "/mnt/sda1", .total = 3936000000000ull, .avail = 120000000000ull, .state = "recording",
+          .uuid = "0b7e5d2a-61c4-4f0e-9d1a-2c3b4d5e6f70" },
+        { .name = "sdb", .size = 2000398934016ull, .model = "WDC WD20PURZ", .state = "raid member", .array = "md0" },
+        { .name = "sdc", .size = 2000398934016ull, .model = "ST2000VX015", .state = "raid member", .array = "md0" },
+        { .name = "md0", .size = 2000263577600ull, .model = "RAID 1, 2 disks", .raid = 1, .fs = "ext4",
+          .mnt = "/mnt/md0", .total = 1967000000000ull, .avail = 61000000000ull, .state = "recording",
+          .uuid = "6f1c2a0e-8d4b-4c55-9a8e-1b2c3d4e5f60" },
+        { .name = "sdd", .size = 2000398934016ull, .model = "Seagate Expansion", .removable = 1, .usb = 1 },
+        { .name = "sdd1", .parent = "sdd", .is_part = 1, .size = 1000204886016ull, .fs = "exfat",
+          .mnt = "/mnt/sdd1", .total = 1000170000000ull, .avail = 912400000000ull, .state = "mounted",
+          .uuid = "5E21-9C04", .usb = 1 },
+        { .name = "sdd2", .parent = "sdd", .is_part = 1, .size = 1000193000000ull, .fs = "ext4",
+          .state = "not mounted", .uuid = "c0ffee00-1111-4222-8333-944455556666", .usb = 1 },
+    };
+    int n = (int)(sizeof d / sizeof d[0]);
+    if (n > max) n = max;
+    memcpy(o, d, (size_t)n * sizeof *o);
+    return n;
+}
+
 static int  fm_disks(ui_disk_t *o, int max)
 {
+    if (g_fm_mixed) return fm_mixed_disks(o, max);
     if (g_raid != RAID_FX_OFF) return fm_raid_disks(o, max);
     static const ui_disk_t d[] = {
         { .name = "sda", .size = 1000204886016ull, .model = "WDC WD10PURZ" },
@@ -1959,7 +1991,7 @@ static int  fm_disks(ui_disk_t *o, int max)
         o[3].total = 31900000000ull;
         o[3].avail = 31850000000ull;
     }
-    return n;
+    return g_fm_stick_gone && n > 2 ? 2 : n;
 }
 static int  fm_formats(char out[][8], int max)
 {
@@ -2537,7 +2569,6 @@ static const ui_vbackup_t g_fbk = {
 /* The recording targets, as the store would show the configuration's:
  * record.path's "main" without record_targets; the stick (sdb1) away
  * while g_fm_stick_gone. */
-static int g_fm_stick_gone;
 static int fm_rec_targets(ui_rec_target_t *o, int max)
 {
     static vigil_config_t c;
@@ -2573,16 +2604,31 @@ static int fm_rec_targets(ui_rec_target_t *o, int max)
         u->used = sata ? 612000000000ull : 4200000000ull;
         u->oldest = sata ? 1795290000 : 1795800000;
         u->writing = sata ? 0x1 : 0x2;
+        if (sata || stick) continue;
+        /* Another disk of the fixture, by its UUID; else a share. */
+        ui_disk_t dl[24];
+        int nd = fm_disks(dl, 24);
+        u->dev[0] = 0;
+        for (int k = 0; k < nd; ++k)
+            if (t->disk[0] && !strcasecmp(t->disk + 5, dl[k].uuid)) {
+                snprintf(u->dev, sizeof u->dev, "%s", dl[k].name);
+                snprintf(u->path, sizeof u->path, "%s/rec", dl[k].mnt);
+                u->size = dl[k].total / 100 * 98;
+                u->health = UI_SMART_GOOD;
+            }
+        if (!t->disk[0]) u->size = 4000000000000ull;
+        u->used = u->size / 100 * 97;
+        u->oldest = t->disk[0] ? 1794400000 : 1792000000;
     }
     return n;
 }
 
 static int fm_rec_pool(char *out, size_t cap)
 {
-    snprintf(out, cap, "Pool: 1.8 TiB in 7420 chunks of 256 MiB, 1.2 TiB used; 2310 free, 3 recording. On disk, "
-                       "flushed every 2 s.\nMain streams 1.0 TiB, sub-streams 210.4 GiB (their share: 20 %%)."
+    snprintf(out, cap, "Pool: 2.0 TB in 7420 chunks of 268.4 MB, 1.3 TB used; 2310 free, 3 recording. On disk, "
+                       "flushed every 2 s.\nMain streams 1.1 TB, sub-streams 225.9 GB (their share: 20 %%)."
                        "\nOldest video: CAM1 2026-11-02 08:14 (24 d), sub 2026-10-05 08:14 (52 d), CAM2 2026-11-02 "
-                       "08:14 (24 d)\nEvent images: 734.0 MiB of 18.6 GiB (1 %% of the disk: 18.6 GiB), 4210 "
+                       "08:14 (24 d)\nEvent images: 769.7 MB of 20.0 GB (1 %% of the disk: 20.0 GB), 4210 "
                        "detections over 27 days.");
     return 4;
 }
@@ -5364,23 +5410,65 @@ static void edit_rec_path_back(vigil_config_t *c) { snprintf(c->record.path, siz
 static void edit_no_targets(vigil_config_t *c) { c->n_rec_targets = 0; }
 static void edit_no_groups(vigil_config_t *c) { c->n_rec_groups = 0; }
 
-/* The row of the recording section whose first or second column is `what`: its `nth` button. */
-static lv_obj_t *rec_row_button(const char *where, int nth)
+/* A channel's square shown for a channel without a camera (ui_chan_btn_unset). */
+static int dimmed(lv_obj_t *b)
 {
-    lv_obj_t *l = NULL;
-    for (int k = 0; (l = find_nth(lv_screen_active(), where, k)); ++k) {
-        lv_obj_t *row = lv_obj_get_parent(l);
-        if (lv_obj_get_index(l) > 1) continue;
-        for (uint32_t i = 0; i < lv_obj_get_child_count(row); ++i) {
-            lv_obj_t *b = lv_obj_get_child(row, (int32_t)i);
-            if (lv_obj_check_type(b, &lv_button_class) && nth-- == 0) return b;
-        }
-    }
-    return NULL;
+    lv_style_value_t v;
+    return b && lv_obj_get_local_style_prop(b, LV_STYLE_TEXT_COLOR, &v, 0) == LV_STYLE_RES_FOUND &&
+           lv_color_eq(v.color, UI_C(TEXT2));
 }
 
-/* Disk Manager's recording section and Disk Groups: record.path made a
- * target on its disk, the stick added, a group of its own for CAM2. */
+/* The `nth` channel square numbered `num` on the screen. */
+static lv_obj_t *chan_sq(const char *num, int nth)
+{
+    for (int k = 0;; ++k) {
+        lv_obj_t *l = find_nth(lv_screen_active(), num, k);
+        if (!l) return NULL;
+        lv_obj_t *b = lv_obj_get_parent(l);
+        if (lv_obj_check_type(b, &lv_button_class) && nth-- == 0) return b;
+    }
+}
+
+/* Disk Manager's row named `name` (its first line): the row. */
+static lv_obj_t *disk_row(const char *name)
+{
+    for (int k = 0;; ++k) {
+        lv_obj_t *l = find_nth(lv_screen_active(), name, k);
+        if (!l) return NULL;
+        lv_obj_t *box = lv_obj_get_parent(l);
+        if (lv_obj_get_index(l) == 0 && box && lv_obj_get_index(box) == 0) return lv_obj_get_parent(box);
+    }
+}
+
+/* That row's Mode drop-down, NULL where it has none. */
+static lv_obj_t *disk_mode(const char *name)
+{
+    lv_obj_t *row = disk_row(name);
+    int seen = 0;
+    return row ? nth_of_in(row, &lv_dropdown_class, 0, &seen) : NULL;
+}
+
+/* Its mode chosen: 0 Record, 1 Read only, 2 Not used. */
+static void disk_mode_set(const char *name, int sel)
+{
+    lv_obj_t *dd = disk_mode(name);
+    CHECK(dd != NULL, "%s has a Mode", name);
+    if (!dd) return;
+    lv_dropdown_set_selected(dd, (uint32_t)sel);
+    lv_obj_send_event(dd, LV_EVENT_VALUE_CHANGED, NULL);
+    run(300);
+}
+
+/* A label of the row: its text found in it. */
+static int disk_row_has(const char *name, const char *text)
+{
+    lv_obj_t *row = disk_row(name);
+    return row && find_in(row, text, 0) != NULL;
+}
+
+/* Disk Manager's one list and Disk Groups: record.path made the entry
+ * main on its disk, the stick recorded onto, a group of its own for the
+ * second camera; the stick pulled out shown as not connected. */
 static void test_rec_targets(void)
 {
     config_edit("record", edit_rec_path);
@@ -5388,15 +5476,11 @@ static void test_rec_targets(void)
     CHECK(find("Every camera records into the recording directory", 1), "Disk Groups: record.path only");
     nav_to("Disk Manager");
     run(2200);
-    CHECK(find("main", 0) && find("record, main", 0) && find("not used", 0), "Disk Manager: main, sdb1 not used");
-    lv_obj_t *rec = rec_row_button("sdb1", 0);
-    CHECK(rec && find("Record", 0), "sdb1: Record");
-    int x, y;
-    if (rec) {
-        center_of(rec, &x, &y);
-        click_at(x, y);
-    }
-    run(300);
+    lv_obj_t *m = disk_mode("sda"), *st = disk_mode("sdb");
+    CHECK(m && lv_dropdown_get_selected(m) == 0 && disk_row_has("sda", "main") && st &&
+              lv_dropdown_get_selected(st) == 2 && !find("    sda1", 0),
+          "one row a disk: sda recorded onto (main), sdb not used");
+    disk_mode_set("sdb", 0);
     static vigil_config_t c;
     config_get(&c);
     CHECK(c.n_rec_targets == 2 && !strcmp(c.rec_target[0].id, "main") &&
@@ -5405,20 +5489,23 @@ static void test_rec_targets(void)
           !strcmp(c.rec_target[1].role, "record"),
           "Record: record.path became main on its disk's UUID, the stick by its own (%d)", c.n_rec_targets);
     run(2200);
+    st = disk_mode("sdb");
+    CHECK(st && lv_dropdown_get_selected(st) == 0 && disk_row_has("sdb", "recording"), "sdb: Record, recording");
     shot("storage_disks_targets");
 
     nav_to("Disk Groups");
     CHECK(find("Add group", 1) && find("main", 0), "Disk Groups: the targets, the groups");
     int chs[16];
-    char cnames[16][32];
-    int ncam = 0;
+    int ncam = 0, nch = g_model.channels < 16 ? g_model.channels : 16;
     {
         static vigil_config_t cc;
         config_get(&cc);
         for (int i = 0; i < cc.n_cameras && ncam < 16; ++i)
-            if (cc.cameras[i].url[0]) chs[ncam++] = i + 1;
+            if (cc.cameras[i].url[0]) {
+                chs[ncam++] = i + 1;
+                if (i + 1 > nch) nch = i + 1;
+            }
     }
-    (void)cnames;
     click_text(LV_SYMBOL_PLUS "  Add group");
     run(200);
     /* sdb1 into group2 */
@@ -5433,18 +5520,30 @@ static void test_rec_targets(void)
     char second[8];
     snprintf(second, sizeof second, "%d", ncam > 1 ? chs[1] : 1);
     lv_obj_t *two = find_nth(lv_screen_active(), second, 1);
+    int x, y;
     if (two) {
         center_of(two, &x, &y);
         click_at(x, y);
     }
     run(200);
+    /* Every channel offered, those without a camera dimmed. */
+    lv_obj_t *no_cam = NULL;
+    for (int i = 1; i <= nch && !no_cam; ++i) {
+        int has = 0;
+        for (int k = 0; k < ncam; ++k) has |= chs[k] == i;
+        char t[12];
+        snprintf(t, sizeof t, "%d", i);
+        if (!has) no_cam = find_nth(lv_screen_active(), t, 0);
+    }
+    CHECK(nch > ncam && no_cam && dimmed(lv_obj_get_parent(no_cam)),
+          "Disk Groups: every channel, one without a camera dimmed (%d of %d with one)", ncam, nch);
     shot("storage_groups");
     click_text(SAVE);
     run(300);
     config_get(&c);
     char rest[96] = "";
-    for (int i = 0; i < ncam; ++i)
-        if (i != 1) snprintf(rest + strlen(rest), sizeof rest - strlen(rest), "%s%d", rest[0] ? "," : "", chs[i]);
+    for (int i = 1; i <= nch; ++i)
+        if (ncam < 2 || i != chs[1]) snprintf(rest + strlen(rest), sizeof rest - strlen(rest), "%s%d", rest[0] ? "," : "", i);
     CHECK(ncam >= 2 && c.n_rec_groups == 2 && !strcmp(c.rec_group[0].name, "main") &&
           !strcmp(c.rec_group[0].cameras, rest) && !strcmp(c.rec_group[1].name, "group2") &&
           !strcmp(c.rec_group[1].cameras, second) &&
@@ -5452,30 +5551,22 @@ static void test_rec_targets(void)
           "groups saved: %d, %s [%s], %s [%s], sdb1 in %s", c.n_rec_groups, c.rec_group[0].name,
           c.rec_group[0].cameras, c.rec_group[1].name, c.rec_group[1].cameras, c.rec_target[1].group);
 
-    /* The stick pulled out: offline, its alarm; Read only and Remove. */
+    /* The stick pulled out: a row of its own, offline; Read only. */
     g_fm_stick_gone = 1;
     nav_to("Disk Manager");
     run(2200);
-    CHECK(find("offline", 0) && find("record, group2", 0), "the stick offline");
+    CHECK(disk_row_has("sdb1", "offline") && disk_row_has("sdb1", "not connected") &&
+              disk_row_has("sdb1", "group2") && !disk_row("sdb"),
+          "the stick offline, not connected, in group2");
     shot("storage_disks_offline");
-    lv_obj_t *ro = rec_row_button("sdb1", 0);
-    if (ro) {
-        center_of(ro, &x, &y);
-        click_at(x, y);
-    }
-    run(300);
+    disk_mode_set("sdb1", 1);
     config_get(&c);
     CHECK(c.n_rec_targets == 2 && !strcmp(c.rec_target[1].role, "read-only"), "Read only: %s", c.rec_target[1].role);
     g_fm_stick_gone = 0;
     run(2200);
-    lv_obj_t *rm = rec_row_button("sdb1", 1);
-    if (rm) {
-        center_of(rm, &x, &y);
-        click_at(x, y);
-    }
-    run(300);
+    disk_mode_set("sdb", 2);
     config_get(&c);
-    CHECK(c.n_rec_targets == 1 && !strcmp(c.rec_target[0].id, "main"), "Remove: %d left", c.n_rec_targets);
+    CHECK(c.n_rec_targets == 1 && !strcmp(c.rec_target[0].id, "main"), "Not used: %d left", c.n_rec_targets);
     config_edit("record_targets", edit_no_targets);
     config_edit("record_groups", edit_no_groups);
     config_edit("record", edit_rec_path_back);
@@ -5823,6 +5914,38 @@ static void test_raid_page(void)
     CHECK(find("RAID 1, 2 disks, ext4", 0) && find("WDC WD20PURZ, in md0", 0) && find("raid member", 0),
           "Disk Manager: the array as a disk, its members");
     shot("storage_disks_raid");
+
+    /* Everything in the one list: a disk with its one partition, the
+     * array (its members under it as disks), a disk of two partitions,
+     * and a share; the array and the share recorded onto. */
+    char *tg = config_get_json("record_targets", 0), *nas = config_get_json("nas", 0);
+    static const char targets[] =
+        "[{\"id\":\"main\",\"disk\":\"uuid:0b7e5d2a-61c4-4f0e-9d1a-2c3b4d5e6f70\",\"dir\":\"rec\"},"
+        "{\"id\":\"md0\",\"disk\":\"uuid:6f1c2a0e-8d4b-4c55-9a8e-1b2c3d4e5f60\",\"dir\":\"rec\",\"group\":\"yard\"},"
+        "{\"id\":\"office\",\"path\":\"/mnt/nas/office/rec\",\"role\":\"read-only\"}]";
+    static const char share[] = "[{\"name\":\"office\",\"type\":\"smb\",\"server\":\"192.168.1.5\","
+                                "\"share\":\"nvr\",\"guest\":true}]";
+    schema_errors_t se = { 0 };
+    CHECK(config_put_json("record_targets", targets, strlen(targets), &se) == CONFIG_OK &&
+              config_put_json("nas", share, strlen(share), &se) == CONFIG_OK,
+          "three recorded onto, a share: %s", se.n ? se.e[0].msg : "");
+    g_fm_mixed = 1;
+    nav_to("Disk Manager");
+    run(2200);
+    lv_obj_t *mm = disk_mode("md0"), *om = disk_mode("office");
+    CHECK(mm && lv_dropdown_get_selected(mm) == 0 && disk_row_has("md0", "yard") && om &&
+              lv_dropdown_get_selected(om) == 1 && disk_row_has("office", "network share, SMB 2.1") &&
+              disk_row("    sdd1") && disk_row("    sdd2") && disk_mode("    sdd1") && !disk_mode("    sdd2") &&
+              !disk_mode("sdb") && disk_row_has("sdb", "WDC WD20PURZ, in md0"),
+          "the array recorded onto (yard), the share read only, sdd's two partitions, a member without a mode");
+    shot("storage_disks_mixed");
+    g_fm_mixed = 0;
+    se = (schema_errors_t){ 0 };
+    CHECK(tg && nas && config_put_json("record_targets", tg, strlen(tg), &se) == CONFIG_OK &&
+              config_put_json("nas", nas, strlen(nas), &se) == CONFIG_OK,
+          "back as they were: %s", se.n ? se.e[0].msg : "");
+    free(tg);
+    free(nas);
     g_raid = RAID_FX_OFF;
     if (ui_popup_is_open()) click_text("Discard");
 }
@@ -5908,42 +6031,44 @@ static void test_storage_pages(void)
     run(100);
     config_get(&c);
     CHECK(c.record.pre_s == 5 && c.record.post_s == 10, "back to pre_s 5, post_s 10");
+    /* Every channel offered: one without a camera can have its week before it. */
+    lv_obj_t *sq2 = chan_sq("2", 0);
+    CHECK(sq2 && dimmed(sq2) && chan_sq("1", 0) && !dimmed(chan_sq("1", 0)) && find("CAM1: B", 0),
+          "Schedule: channel 2 (no camera) offered, dimmed; CAM1 named after the squares");
+    if (sq2) click_obj(sq2);
+    CHECK(find("CAM2: no camera yet", 0), "channel 2 chosen: said to have no camera yet");
 
     nav_to("Disk Manager");
-    CHECK(find("sda1", 1) && find("recording", 0) && find("sdb1", 1) && find("WDC WD10PURZ", 0) && !find(SAVE, 0),
-          "Disk Manager: the disks, their states, nothing to save");
+    CHECK(disk_row("sda") && disk_row_has("sda", "WDC WD10PURZ, exfat") && disk_row_has("sda", "recording") &&
+              disk_row("sdb") && disk_row_has("sdb", "SanDisk Ultra (USB), vfat") && !disk_row("    sda1") &&
+              !find(SAVE, 0) && find("1.0 TB", 0),
+          "Disk Manager: a row a disk (its one partition on it), their states, nothing to save");
     shot("storage_disks");
-    /* sdb1's Format: the second row with a Format button after sda's two. */
-    lv_obj_t *sdb1 = find("    sdb1", 0);
-    lv_obj_t *fmt = NULL;
-    if (sdb1) {
-        lv_obj_t *row = lv_obj_get_parent(sdb1);
-        for (uint32_t i = 0; i < lv_obj_get_child_count(row) && !fmt; ++i) {
-            lv_obj_t *b = lv_obj_get_child(row, (int32_t)i);
-            if (lv_obj_check_type(b, &lv_button_class)) fmt = b;
-        }
-    }
-    CHECK(fmt != NULL, "sdb1 has a Format button");
+    /* sdb's Format: the whole disk, its name typed. */
+    lv_obj_t *fmt = btn_in(disk_row("sdb") ? disk_row("sdb") : lv_screen_active(), TR(S_FORMAT));
+    CHECK(fmt != NULL, "sdb has a Format button");
     int x, y;
     if (fmt) {
         center_of(fmt, &x, &y);
         click_at(x, y);
     }
     lv_obj_t *go = find(LV_SYMBOL_TRASH "  Format", 0);
-    CHECK(find("Format sdb1", 1) && go && lv_obj_has_state(lv_obj_get_parent(go), LV_STATE_DISABLED),
+    CHECK(find("Format sdb", 1) && go && lv_obj_has_state(lv_obj_get_parent(go), LV_STATE_DISABLED),
           "the question; Format disabled");
     lv_obj_t *name = textarea(0);
-    if (name) lv_textarea_set_text(name, "sdb");
+    if (name) lv_textarea_set_text(name, "sd");
     CHECK(go && lv_obj_has_state(lv_obj_get_parent(go), LV_STATE_DISABLED), "a wrong name: still disabled");
     shot("storage_format");
-    if (name) lv_textarea_set_text(name, "sdb1");
+    if (name) lv_textarea_set_text(name, "sdb");
     CHECK(go && !lv_obj_has_state(lv_obj_get_parent(go), LV_STATE_DISABLED), "the right name: enabled");
     if (go) {
         center_of(go, &x, &y);
         click_at(x, y);
     }
     run(1000);
-    CHECK(g_mg_formatted && find("/mnt/sdb1", 0), "formatted: mounted at /mnt/sdb1");
+    run(2200);
+    CHECK(g_mg_formatted && disk_row_has("sdb", "mounted") && disk_row_has("sdb", "SanDisk Ultra (USB), ext4"),
+          "formatted: mounted, ext4");
     test_rec_targets();
     g_mg_formatted = 0;
 
@@ -6039,35 +6164,80 @@ static void test_storage_pages(void)
     memset(&g_mg_scan, 0, sizeof g_mg_scan);
 
     nav_to("Disk Quota");
-    /* The sub-streams' share first, then per camera: main GB and days,
-     * the sub-stream's switch, its GB and days. */
-    lv_obj_t *share = textarea(0), *gb = textarea(1), *sgb = textarea(3), *sub_sw = nth_of(&lv_switch_class, 0);
-    CHECK(gb && find("Max size (GB)", 0) && find("Recorded", 0) && find("Sub-streams' share (%)", 0) &&
-          sub_sw && !lv_obj_has_state(sub_sw, LV_STATE_CHECKED), "Disk Quota: a row per camera, its sub-stream too");
-    if (gb) lv_textarea_set_text(gb, "50");
+    CHECK(find(TR(S_NO_QUOTAS), 0) && btn(TR(S_ADD_QUOTA)) && find(TR(S_SUB_RECORDED), 0) &&
+              find("Sub-streams' share (%)", 0), "Disk Quota: no quotas yet, the sub-streams' section");
+    /* A quota of CAM1 and channel 2 (no camera yet): 50 GB of main streams, 5 of sub-streams. */
+    click_btn(TR(S_ADD_QUOTA));
+    run(100);
+    lv_obj_t *qn = textarea(0), *qgb = textarea(1), *qsgb = textarea(3);
+    CHECK(qn && !strcmp(lv_textarea_get_text(qn), "quota1") && qgb && qsgb && find(TR(S_NEW_QUOTA), 0),
+          "Add quota: the editor, named quota1");
+    if (qn) lv_textarea_set_text(qn, "front");
+    if (qgb) lv_textarea_set_text(qgb, "50");
+    if (qsgb) lv_textarea_set_text(qsgb, "5");
+    lv_obj_t *q1 = chan_sq("1", 0), *q2 = chan_sq("2", 0);
+    if (q1) click_obj(q1);
+    if (q2) click_obj(q2);
+    CHECK(q2 && dimmed(q2) && lv_obj_has_state(q2, LV_STATE_CHECKED),
+          "channel 2, without a camera, offered (dimmed) and chosen");
+    shot("storage_quota_edit");
+    click_btn(TR(S_DONE));
+    run(100);
+    CHECK(find("front", 0) && find("1, 2", 0) && find("50 GB", 0) && find("5 GB", 0), "Done: front in the list");
     click_text(SAVE);
     run(100);
     config_get(&c);
-    CHECK(c.n_quotas == 1 && !strcmp(c.quota[0].cameras, "1") && c.quota[0].max_gb == 50 && !c.quota[0].max_days &&
-          !c.quota[0].sub_max_gb, "saved: CAM1 50 GB (%d entries)", c.n_quotas);
-    share = textarea(0);
-    sgb = textarea(3);
-    sub_sw = nth_of(&lv_switch_class, 0);
+    CHECK(c.n_quotas == 1 && !strcmp(c.quota[0].name, "front") && !strcmp(c.quota[0].cameras, "1,2") &&
+              c.quota[0].max_gb == 50 && !c.quota[0].max_days && c.quota[0].sub_max_gb == 5,
+          "saved: front [%s] 50 GB, sub 5 GB (%d)", c.n_quotas ? c.quota[0].cameras : "", c.n_quotas);
+    /* A second one takes channel 2 over: a channel is in one quota. */
+    click_btn(TR(S_ADD_QUOTA));
+    run(100);
+    if ((qn = textarea(0))) lv_textarea_set_text(qn, "back");
+    if (textarea(2)) lv_textarea_set_text(textarea(2), "30");
+    if ((q2 = chan_sq("2", 0))) click_obj(q2);
+    click_btn(TR(S_DONE));
+    run(100);
+    shot("storage_quota");
+    click_text(SAVE);
+    run(100);
+    config_get(&c);
+    CHECK(c.n_quotas == 2 && !strcmp(c.quota[0].cameras, "1") && !strcmp(c.quota[1].name, "back") &&
+              !strcmp(c.quota[1].cameras, "2") && c.quota[1].max_days == 30,
+          "saved: channel 2 moved to back (front [%s], back [%s])", c.n_quotas ? c.quota[0].cameras : "",
+          c.n_quotas > 1 ? c.quota[1].cameras : "");
+    /* The sub-streams: CAM1's recorded too, their share 30 %. */
     char url0[sizeof c.cameras[0].url];
     snprintf(url0, sizeof url0, "%s", c.cameras[0].url);
+    lv_obj_t *sub1 = chan_sq("1", 0), *share = textarea(0);
+    if (sub1) click_obj(sub1);
     if (share) lv_textarea_set_text(share, "30");
-    if (sgb) lv_textarea_set_text(sgb, "5");
-    if (sub_sw) lv_obj_add_state(sub_sw, LV_STATE_CHECKED);
     click_text(SAVE);
     run(100);
     config_get(&c);
-    CHECK(c.n_quotas == 1 && c.quota[0].max_gb == 50 && c.quota[0].sub_max_gb == 5 && c.record.sub_share == 30 &&
-          !strcmp(c.cameras[0].record_sub, "on") && !strcmp(c.cameras[1].record_sub, "off"),
-          "saved: CAM1's sub-stream recorded, 5 GB of it, the sub-streams' share 30 %% (%d, %s)", c.record.sub_share,
-          c.cameras[0].record_sub);
-    sub_sw = nth_of(&lv_switch_class, 0);
-    CHECK(sub_sw && lv_obj_has_state(sub_sw, LV_STATE_CHECKED) && !strcmp(c.cameras[0].url, url0),
-          "shown as saved, the camera's URL (and password) kept: %s", c.cameras[0].url);
+    CHECK(c.record.sub_share == 30 && !strcmp(c.cameras[0].record_sub, "on") && !strcmp(c.cameras[1].record_sub, "off") &&
+              !strcmp(c.cameras[0].url, url0) && c.n_quotas == 2,
+          "saved: CAM1's sub-stream recorded, the share 30 %% (%d, %s), the URL (and password) kept",
+          c.record.sub_share, c.cameras[0].record_sub);
+    sub1 = chan_sq("1", 0);
+    CHECK(sub1 && lv_obj_has_state(sub1, LV_STATE_CHECKED), "shown as saved");
+    /* Remove asks first. */
+    lv_obj_t *rm = disk_row("back") ? btn_in(disk_row("back"), TR(S_REMOVE)) : NULL;
+    for (int k = 0; !rm; ++k) {
+        lv_obj_t *l = find_nth(lv_screen_active(), "back", k);
+        if (!l) break;
+        rm = btn_in(lv_obj_get_parent(l), TR(S_REMOVE));
+    }
+    CHECK(rm != NULL, "back has Remove");
+    if (rm) click_obj(rm);
+    run(100);
+    CHECK(find("Remove the quota back?", 1), "Remove asks first");
+    click_btn(TR(S_REMOVE));
+    run(100);
+    click_text(SAVE);
+    run(100);
+    config_get(&c);
+    CHECK(c.n_quotas == 1 && !strcmp(c.quota[0].name, "front"), "back removed (%d)", c.n_quotas);
 
     test_nas_page();
     button(BTN_RIGHT);
@@ -6144,20 +6314,10 @@ static void shots_storage(void)
     shot("storage-schedule-painted");
     click_text("Always");
     nav_to("Disk Manager");
-    lv_obj_t *sdb1 = find("    sdb1", 0);
-    if (sdb1) {
-        lv_obj_t *row = lv_obj_get_parent(sdb1);
-        for (uint32_t i = 0; i < lv_obj_get_child_count(row); ++i) {
-            lv_obj_t *b = lv_obj_get_child(row, (int32_t)i);
-            if (!lv_obj_check_type(b, &lv_button_class)) continue;
-            int x, y;
-            center_of(b, &x, &y);
-            click_at(x, y);
-            break;
-        }
-    }
+    lv_obj_t *fmt = disk_row("sdb") ? btn_in(disk_row("sdb"), TR(S_FORMAT)) : NULL;
+    if (fmt) click_obj(fmt);
     lv_obj_t *name = textarea(0);
-    if (name) lv_textarea_set_text(name, "sdb1");
+    if (name) lv_textarea_set_text(name, "sdb");
     shot("storage-disks-format");
     click_text(LV_SYMBOL_CLOSE "  Cancel");
     shots_maint();
@@ -7197,8 +7357,20 @@ static void test_alarm_pages(void)
     CHECK(find("Every camera's rule applies", 1) && find("Motion", 0) && find("Line crossing", 0) &&
               find("Alarm input", 0), "Camera events: a row per type");
     lv_obj_t *cam = pick_near("Camera");
-    CHECK(pick_count(cam) == 4 && find_in(cam, "All", 0) && find_in(cam, "3", 0),
-          "All, then 1, 2 and 3 (%d)", pick_count(cam));
+    {
+        /* The ones without a camera in the settings dimmed. */
+        static vigil_config_t ac;
+        config_get(&ac);
+        int right = pick_count(cam) == 1 + g_model.channels;
+        for (int i = 0; i < g_model.channels && right; ++i) {
+            char t[12];
+            snprintf(t, sizeof t, "%d", i + 1);
+            lv_obj_t *l = find_in(cam, t, 0);
+            right = l && dimmed(lv_obj_get_parent(l)) == !(i < ac.n_cameras && ac.cameras[i].url[0]);
+        }
+        CHECK(right && find_in(cam, "All", 0), "All, then every channel, those without a camera dimmed (%d)",
+              pick_count(cam));
+    }
     pick(cam, 2);
     CHECK(find("Its events from", 0), "a camera: where its events come from");
     lv_obj_t *mrow = row_with("Motion");

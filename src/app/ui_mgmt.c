@@ -968,11 +968,13 @@ static int fw_check(char *err, size_t cap)
     return rc;
 }
 
+/* The Storage pages' one unit system: decimal, as disks are sold and
+ * as quotas are set (ui_set_size_text). */
 static void human(char *out, size_t cap, uint64_t bytes)
 {
-    if (bytes >= (1ull << 40)) snprintf(out, cap, "%.1f TiB", bytes / 1099511627776.0);
-    else if (bytes >= (1ull << 30)) snprintf(out, cap, "%.1f GiB", bytes / 1073741824.0);
-    else snprintf(out, cap, "%llu MiB", (unsigned long long)(bytes >> 20));
+    if (bytes >= 1000000000000ull) snprintf(out, cap, "%.1f TB", bytes / 1e12);
+    else if (bytes >= 1000000000ull) snprintf(out, cap, "%.1f GB", bytes / 1e9);
+    else snprintf(out, cap, "%.1f MB", bytes / 1e6);
 }
 
 static int rec_pool(char *out, size_t cap)
@@ -991,8 +993,10 @@ static int rec_pool(char *out, size_t cap)
     char size[24], used[24];
     human(size, sizeof size, st.size_bytes);
     human(used, sizeof used, st.used_bytes);
-    ADDF("Pool: %s in %u chunks of %u MiB, %s used; %u free, %u recording", size, st.chunks, st.chunk_mb, used,
-         st.free, st.open);
+    char chunk[24];
+    human(chunk, sizeof chunk, (uint64_t)st.chunk_mb << 20);
+    ADDF("Pool: %s in %u chunks of %s, %s used; %u free, %u recording", size, st.chunks, chunk, used, st.free,
+         st.open);
     if (st.chunks < st.want) ADDF("; %u more being made", st.want - st.chunks);
     ADDF(". On %s, flushed every %u s.", st.media, st.flush_s);
     int lines = 1;

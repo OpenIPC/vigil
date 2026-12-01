@@ -193,6 +193,18 @@ lv_obj_t *ui_chan_btn(lv_obj_t *parent, int ch)
     return b;
 }
 
+void ui_chan_btn_unset(lv_obj_t *b)
+{
+    lv_obj_set_style_bg_opa(b, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_text_color(b, UI_C(TEXT2), 0);
+    lv_obj_set_style_text_opa(b, LV_OPA_60, 0);
+    /* the button's own colours back while chosen or under the pointer */
+    lv_obj_set_style_bg_opa(b, LV_OPA_COVER, LV_STATE_CHECKED);
+    lv_obj_set_style_bg_opa(b, LV_OPA_COVER, LV_STATE_HOVERED);
+    lv_obj_set_style_text_color(b, UI_C(TEXT), LV_STATE_CHECKED);
+    lv_obj_set_style_text_opa(b, LV_OPA_70, LV_STATE_CHECKED);     /* still told apart while lit */
+}
+
 /* ui_chan_pick's row: the chosen one's index in its user data. */
 static void pick_show(lv_obj_t *row, int sel)
 {

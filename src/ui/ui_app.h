@@ -365,6 +365,10 @@ void ui_chan_ref(int ch, char *buf, size_t cap);
  * picker is made of these; a choice in words before them ("All") is a
  * plain ui_btn. */
 lv_obj_t *ui_chan_btn(lv_obj_t *parent, int ch);
+/* A channel's square shown for a channel with no camera yet, where
+ * something is set up ahead of its camera: hollow, its number dimmed, the
+ * same size, and lit as any other while chosen. */
+void      ui_chan_btn_unset(lv_obj_t *b);
 /* A row of them to choose one from (`n` channels, 0-based, in `chans`),
  * after a choice in words, `first` ("All", "None"), when not NULL. The
  * choice counts as a drop-down's options would, `first` being 0:
