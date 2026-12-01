@@ -2621,6 +2621,8 @@ static struct {
     const char    *title;
     int            refuse[2];
     int            wide;
+    int            claim_ms;           /* the claim answered this late */
+    atomic_int     claims, starts;     /* the main stream's */
 } g_cam;
 
 static void put_le32(uint8_t *p, size_t v)
@@ -2671,6 +2673,11 @@ static void *cam_client(void *arg)
                              g_cam.title ? g_cam.title : "");
             cam_send(fd, 1049, t, (size_t)n + 1);
         }
+        if (msgid == 1413 && !extra) {
+            atomic_fetch_add(&g_cam.claims, 1);
+            if (g_cam.claim_ms) usleep((useconds_t)g_cam.claim_ms * 1000);
+        }
+        if (msgid == 1410 && !extra) atomic_fetch_add(&g_cam.starts, 1);
         if (msgid == 1413 && g_cam.refuse[extra]) {
             cam_send(fd, 1414, no, sizeof no);
             goto out;
@@ -2771,6 +2778,29 @@ static void cam_stop(void)
 
 /* Wait up to `ms` for cond. */
 #define WAIT_FOR(cond, ms) do { for (int w_ = 0; w_ < (ms) / 20 && !(cond); ++w_) usleep(20 * 1000); } while (0)
+
+/* The camera's encoding changed (channels_reconnect) while the session
+ * was still connecting: the camera may have described its stream before
+ * the change, so the session connects once more rather than keep it. */
+static void test_channel_kick_while_opening(void)
+{
+    int port = cam_start("testsrc_640x360.h264", "testsrc_640x360.h264");
+    if (!port) return;
+    g_cam.claim_ms = 600;
+    char url[64];
+    snprintf(url, sizeof url, "netip://127.0.0.1:%d/", port);
+    vg_rect_t one[CHANNEL_MAX] = { { 0, 40, 640, 300 } };
+    channels_config_t cc = { .cams = { CAM(url) }, .n = 1, .seg_secs = 60 };
+    CHECK(channels_start(&cc, one) == 0, "start");
+    WAIT_FOR(atomic_load(&g_cam.claims) >= 1, 5000);
+    channels_reconnect(0, 1);
+    WAIT_FOR(atomic_load(&g_cam.starts) >= 2, 5000);
+    CHECK(atomic_load(&g_cam.claims) >= 1 && atomic_load(&g_cam.starts) >= 2,
+          "a change said while connecting: connected again (%d claims, %d starts)", atomic_load(&g_cam.claims),
+          atomic_load(&g_cam.starts));
+    channels_stop();
+    cam_stop();
+}
 
 static void test_channel_decode(void)
 {
@@ -6593,6 +6623,7 @@ int main(int argc, char **argv)
     test_channel_tiles();
     test_capture_tiles();
     test_channel_decode();
+    test_channel_kick_while_opening();
     test_sub_url();
     test_channel_substream();
     test_channel_instant_switch();

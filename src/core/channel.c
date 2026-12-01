@@ -1038,6 +1038,10 @@ static void *sess_thread(void *arg)
     while (!s->stop) {
         health_beat(hb);
         set_state(s, 0, CH_CONNECTING, "CONNECTING");
+        /* A change said before this connection starts is in what it gets;
+         * one said while it connects may not be (the camera described its
+         * stream first): that one stays for the loop below. */
+        atomic_store(&s->kick, 0);
         if (s->src->ops->open(s->src) < 0) {
             set_state(s, 0, fail_state(s->src->fail), "%.40s", s->src->err);
             if (!told_fail) {
@@ -1051,8 +1055,6 @@ static void *sess_thread(void *arg)
         }
         backoff = 1;
         told_fail = 0;
-        /* This connection already has the stream as it is now. */
-        atomic_store(&s->kick, 0);
 
         /* A new stream: same codec keeps the cache but waits for a keyframe. */
         if (s->src->codec != VG_CODEC_NONE && s->src->codec != s->norm.codec) {
