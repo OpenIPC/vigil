@@ -197,11 +197,17 @@ static void result_of_write(const ui_cs_t *got, int part)
         ui_toast(UI_TOAST_OK, "%s already has these %s settings", cam, part_words(part));
         return;
     }
+    /* snprintf says what it would have written: four long refusals add up
+     * past the buffer, and the next one would start beyond it. */
     size_t o = 0;
-    for (int k = 0; k < got->n_refused && k < UI_CS_REFUSED; ++k)
-        o += (size_t)snprintf(g.result + o, sizeof g.result - o, "%s%s", k ? "; " : "The camera refused: ",
-                              got->refused[k]);
-    if (o < sizeof g.result && got->verified == 0 && got->mismatch[0])
+    for (int k = 0; k < got->n_refused && k < UI_CS_REFUSED && o < sizeof g.result - 1; ++k) {
+        int w = snprintf(g.result + o, sizeof g.result - o, "%s%s", k ? "; " : "The camera refused: ",
+                         got->refused[k]);
+        if (w < 0) break;
+        o += (size_t)w;
+    }
+    if (o > sizeof g.result - 1) o = sizeof g.result - 1;
+    if (o < sizeof g.result - 1 && got->verified == 0 && got->mismatch[0])
         snprintf(g.result + o, sizeof g.result - o, "%sIt reads back otherwise: %s", o ? ". " : "", got->mismatch);
     g.result_bad = g.result[0] != 0;
     if (!g.result[0]) ui_toast(UI_TOAST_OK, "Written to %s and read back", cam);

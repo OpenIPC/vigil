@@ -12632,6 +12632,12 @@ static int fcs_write(const cs_camera_t *cam, const volatile int *quit, unsigned 
     cs_set_t *s = cam_is(&cam->addr, "netip") ? &g_fcs_ns : &g_fcs_os;
     if (parts & CS_PART_IMAGE) s->image = want->image;
     if (parts & CS_PART_ENC) memcpy(s->stream, want->stream, sizeof s->stream);
+    if ((parts & CS_PART_OSD) && g_fcs_refuse_osd == 2) {
+        /* As many refusals as are kept, each as long as one may be. */
+        for (int k = 0; k < CS_REFUSED; ++k)
+            cs_refuse(refused, max, n, "SetOSD %d: %0150d", k, 0);
+        return 1;
+    }
     if ((parts & CS_PART_OSD) && g_fcs_refuse_osd) {
         cs_refuse(refused, max, n, "DeleteOSD: the OSD cannot be changed");
         return 1;
@@ -12721,6 +12727,13 @@ static void test_camset_page(void)
     nav_to("OSD");
     CHECK(row_with("Name") && find("Channel name", 0) && find("Date and time", 0), "the name and the time");
     shot("camset_osd");
+    /* Four refusals as long as they come: as much of them as the page
+     * holds, and the page still itself. */
+    g_fcs_refuse_osd = 2;
+    set_switch(nth_of(&lv_switch_class, 1), 0);
+    CHECK(camset_save_wait("refused part of it"), "four long refusals: the toast says so");
+    CHECK(find("The camera refused: SetOSD 0: ", 1) && find("; SetOSD 2: ", 1) && !find("; SetOSD 3: ", 1) &&
+              find("Date and time", 0), "the page shows what fits of them (%d)", ui_page_top() != NULL);
     g_fcs_refuse_osd = 1;
     set_switch(nth_of(&lv_switch_class, 1), 0);
     CHECK(camset_save_wait("refused part of it"), "a refusal: the toast says so");
