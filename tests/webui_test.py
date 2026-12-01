@@ -418,6 +418,23 @@ def browser(port, tmp, cfg_path, file_config, shots):
         ok = c.wait("[...document.querySelectorAll('#toast div')].some(d => d.textContent === 'Saved')", 10)
         check(ok and wait_for(lambda: file_config().get("record", {}).get("segment") == 240, 5),
               "browser: saved through the form: vigil.yaml has record.segment 240")
+        hidden = c.js("['path', 'allow_rootfs', 'sub_share'].filter(k => document.querySelector("
+                      "'.row[data-path=\"record.' + k + '\"]')).join(',')")
+        rp = file_config().get("record", {}).get("path")
+        check(hidden == "" and rp, "browser: no recording directory, root filesystem or sub-streams' share on "
+              "Recording (%r), record.path kept as it was (%s)" % (hidden, rp))
+        # the sub-stream recorded too, per camera, on the Schedule page
+        c.js("location.hash = '#/settings/recording/schedule'")
+        check(c.wait("!!document.querySelector('.pane .acts input[type=checkbox]')"), "browser: Schedule's "
+              "Record sub-stream too")
+        c.js("(() => { const b = document.querySelector('.pane .acts input[type=checkbox]'); b.checked = true;"
+             " b.dispatchEvent(new Event('change')); [...document.querySelectorAll('button')].find(x => x.textContent === 'Save').click(); })()")
+        check(wait_for(lambda: (file_config().get("cameras") or [{}])[0].get("record_sub") == "on", 5),
+              "browser: CAM1's sub-stream recorded: vigil.yaml has cameras[0].record_sub on")
+        c.js("(() => { const b = document.querySelector('.pane .acts input[type=checkbox]'); b.checked = false;"
+             " b.dispatchEvent(new Event('change')); [...document.querySelectorAll('button')].find(x => x.textContent === 'Save').click(); })()")
+        check(wait_for(lambda: (file_config().get("cameras") or [{}])[0].get("record_sub") == "off", 5),
+              "browser: and off again")
         # a page of several parts of one section (OSD: four parts of display)
         c.js("location.hash = '#/settings/display/osd'")
         c.wait("!!document.querySelector('.row[data-path=\"display.clock_position\"] select')")
