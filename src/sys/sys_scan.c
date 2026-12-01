@@ -263,15 +263,10 @@ static void add_bad(uint64_t lba, uint64_t n)
     else ++s->bad_more;
 }
 
-/* One block's result into the status (g_lock held). */
-static void account(uint64_t lba, unsigned n, int cls, long long now)
+/* A block done, its position and the speed (g_lock held). */
+static void progress(uint64_t lba, unsigned n, long long now)
 {
     scan_status_t *s = &G.st;
-    ++s->counts[cls];
-    uint64_t bi = (lba - s->start) / s->block;
-    uint64_t cell = G.per_pass ? bi * (uint64_t)s->cells / G.per_pass : 0;
-    if (cell < (uint64_t)s->cells && s->map[cell] < cls + 1) s->map[cell] = (uint8_t)(cls + 1);
-    if (cls == SCAN_CERR) add_bad(lba, n);
     s->lba = lba + n;
     ++s->blocks_done;
     G.win_bytes += (uint64_t)n * s->sector;
@@ -282,6 +277,18 @@ static void account(uint64_t lba, unsigned n, int cls, long long now)
         G.win_t0 = now;
         G.win_bytes = 0;
     }
+}
+
+/* One block's result into the status (g_lock held). */
+static void account(uint64_t lba, unsigned n, int cls, long long now)
+{
+    scan_status_t *s = &G.st;
+    ++s->counts[cls];
+    uint64_t bi = (lba - s->start) / s->block;
+    uint64_t cell = G.per_pass ? bi * (uint64_t)s->cells / G.per_pass : 0;
+    if (cell < (uint64_t)s->cells && s->map[cell] < cls + 1) s->map[cell] = (uint8_t)(cls + 1);
+    if (cls == SCAN_CERR) add_bad(lba, n);
+    progress(lba, n, now);
 }
 
 /* Paused: wait (g_lock held). Returns 1 to stop. */
@@ -311,12 +318,13 @@ static void summary(char *out, size_t cap, const scan_status_t *s)
      * may count one block twice); the ranges are the bad LBAs. */
     uint64_t slow = s->counts[SCAN_C500] + s->counts[SCAN_CSLOW];
     unsigned long long ranges = (unsigned long long)s->n_bad + s->bad_more;
-    snprintf(out, cap, "%s of %s %s: %llu error%s in %llu bad range%s, %llu slow (>= 150 ms)%s",
+    snprintf(out, cap, "%s of %s %s: %llu error%s in %llu bad range%s, %llu slow (>= 150 ms)%s%s",
              scan_mode_name(s->mode), s->disk,
              s->state == SCAN_DONE ? "done" : s->state == SCAN_STOPPED ? "stopped" : "failed",
              (unsigned long long)s->counts[SCAN_CERR], s->counts[SCAN_CERR] == 1 ? "" : "s", ranges,
              ranges == 1 ? "" : "s", (unsigned long long)slow,
-             s->read_instead ? "; read, as the device does not pass READ VERIFY" : "");
+             s->read_instead ? "; read, as the device does not pass READ VERIFY" : "",
+             s->mode == SCAN_WRITE ? ". It has no filesystem now: format it to record onto it" : "");
 }
 
 static void *worker(void *arg)
@@ -358,9 +366,11 @@ static void *worker(void *arg)
         pthread_mutex_lock(&g_lock);
         G.st.pass = pass;
         G.st.lba = start;
-        if (mode == SCAN_WRITE)
+        if (mode == SCAN_WRITE && passes == 2)
             snprintf(G.st.msg, sizeof G.st.msg, "%s", pass == 1 ? "Pass 1 of 2: writing the pattern"
-                                                                : "Pass 2 of 2: reading it back");
+                                                                : "Pass 2 of 2: reading it back and comparing");
+        else if (mode == SCAN_WRITE)
+            snprintf(G.st.msg, sizeof G.st.msg, "Writing the pattern");
         pthread_mutex_unlock(&g_lock);
         int stopped = 0;
         for (uint64_t lba = start; lba < end; lba += block) {
@@ -394,7 +404,10 @@ static void *worker(void *arg)
                 break;
             }
             pthread_mutex_lock(&g_lock);
-            account(lba, n, rc == IO_OK ? scan_class_of(ms) : SCAN_CERR, t1);
+            /* Write's read-back: only what did not come back counts; the
+             * map and the classes are the writes' times (Victoria's). */
+            if (mode == SCAN_WRITE && pass == 2 && rc == IO_OK) progress(lba, n, t1);
+            else account(lba, n, rc == IO_OK ? scan_class_of(ms) : SCAN_CERR, t1);
             pthread_mutex_unlock(&g_lock);
         }
         if (stopped) break;
@@ -428,7 +441,9 @@ static void *worker(void *arg)
         G.st.mbps = (double)G.st.blocks_done * G.st.block * G.st.sector / ((double)active / 1e9) / 1e6;
     G.st.state = fail[0] ? SCAN_FAILED : G.stop ? SCAN_STOPPED : SCAN_DONE;
     G.st.finished = time(NULL);
-    if (fail[0]) snprintf(G.st.msg, sizeof G.st.msg, "%s", fail);
+    if (fail[0])
+        snprintf(G.st.msg, sizeof G.st.msg, "%.140s%s", fail,
+                 mode == SCAN_WRITE ? ". It may have no filesystem now: format it to record onto it" : "");
     else summary(G.st.msg, sizeof G.st.msg, &G.st);
     scan_status_t copy = G.st;
     void (*done)(const scan_status_t *) = G.req.done;
@@ -525,7 +540,9 @@ int scan_start(const scan_req_t *r, char *err, size_t cap)
     s->end = end;
     s->block = block;
     s->sector = sector;
-    s->passes = r->mode == SCAN_WRITE ? 2 : 1;
+    s->compare = r->mode == SCAN_WRITE && r->compare;
+    s->rec_paused = r->rec_paused;
+    s->passes = s->compare ? 2 : 1;
     s->pass = 1;
     s->lba = r->start;
     G.per_pass = (end - r->start + block - 1) / block;

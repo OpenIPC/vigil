@@ -456,7 +456,7 @@ by block on a thread of vigild and times each block:
 |---|---|
 | Read | `pread` with `O_DIRECT`: no page cache, the disk's own time |
 | Verify | ATA READ VERIFY SECTORS EXT through the same pass-through: the drive reads the block into nothing, no data crosses the cable. Where nothing passes it (a USB stick, some bridges), the scan reads and says so |
-| Write | destructive: each sector gets a pattern (its LBA, the scan's nonce, a fixed byte), then a second pass reads every block back and compares. The disk is opened `O_EXCL`, which the kernel refuses while a partition of it is mounted; afterwards the kernel re-reads the (now gone) partition table |
+| Write | destructive, as Victoria's Write: each sector gets a pattern (its LBA, the scan's nonce, a fixed byte), each block's write timed, and the map and the classes are the writes'. With *read back and compare* (on by default: a block that takes a write but does not keep it is found only so; `compare` in the API) a second pass reads every block back: one that does not come back as written is an error on its cell, its read time not counted. The disk is opened `O_EXCL`, which the kernel refuses while a partition of it is mounted; afterwards the kernel re-reads the (now gone) partition table, and the disk has no filesystem: the result says so and the screen offers Format (Disk Manager); nothing re-adds it by itself |
 
 Each block falls in a class by its time: under 5, 20, 50, 150, 500 ms,
 500 ms or more, or an error (a failed read, a drive error, a block that
@@ -465,16 +465,28 @@ ranges listed. The map is up to 2000 cells over the range, each the worst
 class of its blocks. The default block is 256 sectors (128 KiB);
 Victoria's thresholds assume that size.
 
-Rules: one scan at a time; whole disks only; Write only on a disk with
-nothing mounted, not the recording directory's (`record.path` under
-`/mnt/<one of its devices>`), not the system's, and confirmed (the screen
-names its model, serial and size and asks with a red button; the API's
-`confirm` is the disk's name). Read and Verify are
-allowed on a disk in use; on a mounted one the scan's thread runs at the
-idle I/O priority so recording goes first (the CFQ scheduler honours it;
-Verify's ATA commands bypass the scheduler), and recording may still slow
-down. A format of the scanned disk waits for the scan, and so does a
-mount during Write. The scan goes on when the page is left; stopping
+Rules: one scan at a time; whole disks only. **Write** on any disk but
+the system's and a running array's member (take it out of the array
+first), confirmed: the screen names its model, serial and size, says
+that everything on it is lost, that recording onto it stops (naming the
+cameras that carry on onto their group's other disks and those that stop
+recording, their group having no other) and that it is unmounted, and
+asks with a red button; the API's `confirm` is the disk's name. Then, as
+a job: recording onto it is suspended (`rec_store_suspend`: its pools
+close, its groups' other disks take their cameras), its partitions are
+unmounted, the write starts. **Read and Verify** of a disk recorded
+onto: Start asks whether recording onto it pauses for the scan (the
+times are then the surface's alone; the same suspension, as a job; the
+status says "recording paused") or goes on beside it (the scan's thread
+at the idle I/O priority so recording goes first: the CFQ scheduler
+honours it, Verify's ATA commands bypass the scheduler; the times
+include recording's). A disk not recorded onto is not asked about.
+**The suspension always ends**: when the scan ends, however it ends
+(done, stopped, failed), when it cannot start after all, and, should
+neither happen, by the management timer within a second of no scan
+running; it lives in memory only, so a restart of vigild ends it too. A
+format of the scanned disk waits for the scan, and so does a mount during
+Write. The scan goes on when the page is left; stopping
 vigild stops it after the block under way (Write leaves the disk partly
 written). Events: `disk sdb: surface scan (read) started`, `... done, 0
 bad ranges`. Errors are counted per block read or written, so Write's

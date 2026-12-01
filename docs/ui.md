@@ -643,12 +643,21 @@ again every 30 s meanwhile), the attribute table with amber rows for counts
 that should be zero and red ones at or below their threshold, and the
 self-test log; read as a job, since a sleeping disk spins up first.
 *Surface scan*: mode (Read, Verify, Write), block size, start and end LBA,
-Start, or Pause/Resume and Stop while one runs; the sector map, one drawn
+for Write *Read back and compare* (ticked), Start, or Pause/Resume and
+Stop while one runs. Read or Verify of a disk recorded onto first asks
+whether recording onto it pauses for the scan (naming the cameras that
+stop and those that carry on onto their group's other disks) or goes on
+beside it, with Cancel focused; paused, the status has a line saying so
+until the scan ends. Then the sector map, one drawn
 object of up to 2000 cells coloured by the worst latency class in each,
 the current position outlined; the counts per class, speed, elapsed and
 left, the bad LBA ranges. Write first opens a red-framed panel naming the
-disk's model, serial and size and what is lost, with Cancel (focused) and
-a red Erase and test. The scan runs in vigild:
+disk's model, serial and size and what is lost, and, for a disk recorded
+onto or mounted, that recording onto it stops (which cameras stop, which
+carry on) and that it is unmounted first; Cancel (focused) and a red
+Erase and test. During a Write the map is the writes' times; once it
+ended, the disk has no filesystem and **Format it in Disk Manager**
+goes there. The scan runs in vigild:
 the page can be left and shows it again when opened (on the scan's tab).
 *Disk Quota*: the quotas as a list (name, channels, the main streams'
 and the sub-streams' limits) with Edit and Remove (asked first) per row and
@@ -707,7 +716,13 @@ share is offered as a recording directory on *Basic* and as a target on
 
 ![Storage, Disk Maintenance: SMART](../tests/ui/storage_maint.png)
 
-![Storage, Disk Maintenance: a surface scan](../tests/ui/storage_maint_scan.png)
+![Storage, Disk Maintenance: a surface scan, recording onto the disk paused for it](../tests/ui/storage_maint_scan.png)
+
+![Storage, Disk Maintenance: Read of a disk recorded onto asks whether recording pauses](../tests/ui/storage_maint_pause_question.png)
+
+![Storage, Disk Maintenance: Write of a disk recorded onto, said in full](../tests/ui/storage_maint_write_recorded.png)
+
+![Storage, Disk Maintenance: a write test, the map of the writes' times](../tests/ui/storage_maint_write_map.png)
 
 **System.** *General*: the device name (the host name; shown in the main
 menu's bar and the API's status), the language (the languages there are),

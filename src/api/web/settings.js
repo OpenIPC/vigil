@@ -785,7 +785,10 @@
       if (!r.ok) { scan.appendChild(h('p.muted', VG.why(r))); return; }
       const s = r.data;
       if (s.state === 'idle') { scan.appendChild(h('p.muted', 'No scan has run since vigild started.')); return; }
-      scan.appendChild(kv([['State', s.state + (s.message ? ': ' + s.message : '')], ['Disk', s.disk + ' ' + (s.model || '')], ['Mode', s.mode],
+      const live = s.state === 'running' || s.state === 'paused';
+      scan.appendChild(kv([['State', s.state + (s.message ? ': ' + s.message : '')], ['Disk', s.disk + ' ' + (s.model || '')],
+        ['Mode', s.mode + (s.mode === 'write' ? (s.compare ? ', read back and compared' : ', no read-back') : '')],
+        live && s.recording_paused ? ['Recording', 'paused onto this disk for the scan; it resumes when the scan ends'] : null,
         ['Progress', s.progress != null ? s.progress + ' %' : null], ['Speed', s.mbps != null ? s.mbps + ' MB/s' : null],
         ['Bad blocks', s.counts ? String(s.counts.error) : null]]));
     }

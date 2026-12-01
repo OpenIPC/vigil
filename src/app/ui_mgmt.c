@@ -592,6 +592,8 @@ static void scan_get(ui_scan_t *u)
     u->state = s->state;
     u->mode = s->mode;
     u->read_instead = s->read_instead;
+    u->compare = s->compare;
+    u->rec_paused = s->rec_paused;
     CP(u->disk, s->disk);
     CP(u->model, s->model);
     CP(u->serial, s->serial);
@@ -621,9 +623,25 @@ static void scan_get(ui_scan_t *u)
 }
 
 static int scan_start_(const char *disk, int mode, unsigned long long start, unsigned long long end, unsigned block,
-                       const char *confirm, char *err, size_t cap)
+                       const char *confirm, unsigned flags, char *err, size_t cap)
 {
-    return mgmt_scan_start(disk, mode, start, end, block, confirm, err, cap);
+    unsigned f = (flags & UI_SCAN_PAUSE_REC ? MGMT_SCAN_PAUSE_REC : 0) | (flags & UI_SCAN_COMPARE ? MGMT_SCAN_COMPARE : 0);
+    return mgmt_scan_start(disk, mode, start, end, block, confirm, f, err, cap);
+}
+
+static int scan_impact_(const char *disk, ui_scan_impact_t *out)
+{
+    mgmt_scan_impact_t im;
+    char err[200];
+    memset(out, 0, sizeof *out);
+    if (mgmt_scan_impact(disk, &im, err, sizeof err) != MGMT_OK) return -1;
+    out->mounted = im.mounted;
+    out->recorded = im.recorded;
+    out->system = im.system;
+    CP(out->array, im.array);
+    out->stop_cams = im.stop_cams;
+    out->move_cams = im.move_cams;
+    return 0;
 }
 
 static void time_get(ui_time_t *u)
@@ -1285,7 +1303,7 @@ static const ui_mgmt_t g_mgmt = {
     .disk_mount = mgmt_disk_mount, .disk_unmount = mgmt_disk_unmount, .rec_targets = rec_targets,
     .raid_supported = raid_supported, .raid_levels = sys_raid_levels, .raids = raids, .raid_create = raid_create,
     .raid_replace = mgmt_raid_replace, .raid_delete = raid_delete,
-    .smart_read = smart_read_, .smart_get = smart_get, .selftest = mgmt_selftest, .scan_start = scan_start_,
+    .smart_read = smart_read_, .smart_get = smart_get, .selftest = mgmt_selftest, .scan_start = scan_start_, .scan_impact = scan_impact_,
     .scan_get = scan_get, .scan_pause = mgmt_scan_pause, .scan_stop = mgmt_scan_stop,
     .time_get = time_get, .zones = zones, .zone_name = zone_name, .zone_tz = zone_tz, .tz_parse = tz_parse_,
     .tz_build = tz_build_, .time_set = time_set, .ntp_set = ntp_set, .ntp_sync = ntp_sync_now,

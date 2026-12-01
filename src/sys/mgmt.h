@@ -332,14 +332,35 @@ int mgmt_smart_cached(const char *name, smart_info_t *out, time_t *when);
 /* A self-test: 1 short, 2 extended, 0 abort. MGMT_OK or an error. */
 int mgmt_selftest(const char *name, int type, char *err, size_t cap);
 
+/* What a surface scan of whole disk `name` would touch: its partitions
+ * mounted, the recording targets on it (record.path's included), the
+ * cameras that would stop recording (their group has no other disk that
+ * records) and those that would carry on onto their group's other disks;
+ * whether it holds the system or is in a RAID array (never written).
+ * MGMT_OK, or MGMT_EINVAL with `err`. */
+typedef struct {
+    int      mounted, recorded, system;
+    char     array[16];
+    uint32_t stop_cams, move_cams;  /* bit c: channel c + 1 */
+} mgmt_scan_impact_t;
+int  mgmt_scan_impact(const char *name, mgmt_scan_impact_t *im, char *err, size_t cap);
+
 /* A surface scan of whole disk `name` (sys_scan.h). Write erases the
- * disk: it needs `confirm` to be the disk's name again, no partition of
- * it mounted, the recording directory elsewhere and not the system's
- * disk. Read and Verify of a mounted disk run at the idle I/O priority.
- * end 0: the end of the disk; block 0: 256 sectors. MGMT_OK, or
- * MGMT_EINVAL / MGMT_EBUSY (another scan, a format) with `err`. */
+ * disk: it needs `confirm` to be the disk's name again (the interfaces
+ * fill it after their red button), and never touches the system's disk
+ * or an array's member; on a disk recorded onto or mounted it first
+ * suspends recording onto it (its groups' other disks carry on) and
+ * unmounts it, as a job. Read and Verify of a disk recorded onto either
+ * suspend recording onto it for the scan (MGMT_SCAN_PAUSE_REC, a job) or
+ * run at the idle I/O priority. The suspension ends with the scan,
+ * however it ends. MGMT_SCAN_COMPARE: Write reads back and compares.
+ * end 0: the end of the disk; block 0: 256 sectors. MGMT_OK (started), a
+ * job id (> 0) that starts it, or MGMT_EINVAL / MGMT_EBUSY (another
+ * scan, a format) with `err`. */
+#define MGMT_SCAN_PAUSE_REC 1u
+#define MGMT_SCAN_COMPARE   2u
 int  mgmt_scan_start(const char *name, int mode, unsigned long long start, unsigned long long end,
-                     unsigned block, const char *confirm, char *err, size_t cap);
+                     unsigned block, const char *confirm, unsigned flags, char *err, size_t cap);
 void mgmt_scan_status(scan_status_t *st);
 int  mgmt_scan_pause(int on);       /* MGMT_OK, MGMT_EINVAL when no scan runs */
 int  mgmt_scan_stop(void);

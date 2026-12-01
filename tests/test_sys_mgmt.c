@@ -207,8 +207,8 @@ void test_sys_mgmt(void)
     free(t);
 
     /* Disks: a format must be confirmed by the name; no such disk. */
-    CHECK(mgmt_disk_format("sda", "exfat", "sdb", err, sizeof err) == MGMT_EINVAL && strstr(err, "type"),
-          "format needs the name typed: %s", err);
+    CHECK(mgmt_disk_format("sda", "exfat", "sdb", err, sizeof err) == MGMT_EINVAL &&
+              strstr(err, "confirm must be the disk's name"), "format needs the name as its confirm: %s", err);
     CHECK(mgmt_disk_format("sdz", "exfat", "sdz", err, sizeof err) == MGMT_EINVAL, "unknown disk: %s", err);
 
     /* Host name and time zone go straight through. */

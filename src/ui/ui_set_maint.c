@@ -60,6 +60,10 @@ typedef struct {
     lv_obj_t   *mode_dd, *block_dd, *start_ta, *end_ta, *go, *pause, *stop, *mode_help;
     lv_obj_t   *title, *fill, *stats, *msg, *map, *count[UI_SCAN_CLASSES], *bad;
     lv_obj_t   *confirm, *confirm_text, *confirm_cancel, *confirm_go;
+    lv_obj_t   *compare_row, *compare_cb, *rec_line, *next;
+    int         compare;            /* Write: read back and compare (on until unticked) */
+    int         ask_mode;           /* the mode the pause question is about */
+    ui_scan_impact_t impact;        /* of cur, read when Start is pressed */
 } maint_t;
 
 static void build(maint_t *m);
@@ -121,11 +125,11 @@ int ui_maint_scan_line(char *out, size_t cap, char *disk, size_t dcap)
     int on = scan_active(sc);
     if (on) {
         unsigned long long ranges = (unsigned long long)sc->n_bad + sc->bad_more;
-        snprintf(out, cap, LV_SYMBOL_REFRESH "  Surface scan (%s) of %s %s: %.1f%%, %llu bad range%s. Disk "
+        snprintf(out, cap, LV_SYMBOL_REFRESH "  Surface scan (%s) of %s %s: %.1f%%, %llu bad range%s%s. Disk "
                  "Maintenance shows it.", mode_name(sc->mode), sc->disk,
                  sc->state == UI_SCAN_PAUSED ? "paused" : "under way",
                  sc->blocks_total ? (double)sc->blocks_done * 100.0 / (double)sc->blocks_total : 0.0, ranges,
-                 ranges == 1 ? "" : "s");
+                 ranges == 1 ? "" : "s", sc->rec_paused ? "; recording onto it paused for the scan" : "");
         if (disk && dcap) snprintf(disk, dcap, "%s", sc->disk);
     }
     free(sc);
@@ -523,13 +527,24 @@ static void scan_text(maint_t *m)
         hms(scan_active(sc) ? sc->eta : 0, d, sizeof d);
         snprintf(t, sizeof t, "LBA %s of %s   %.1f MB/s   %u sectors a block%s   elapsed %s   left %s", a, b,
                  sc->mbps, sc->block,
-                 sc->passes > 1 ? (sc->pass > 1 ? "   pass 2 of 2 (read back)" : "   pass 1 of 2 (write)") : "",
+                 sc->passes > 1 ? (sc->pass > 1 ? "   pass 2 of 2 (read back and compare)" : "   pass 1 of 2 (write)")
+                 : sc->mode == UI_SCAN_WRITE ? "   the map: write times" : "",
                  c, d);
         lv_label_set_text(m->stats, t);
         lv_label_set_text(m->msg, sc->msg);
         lv_obj_set_style_text_color(m->msg, sc->read_instead || sc->state == UI_SCAN_FAILED ? UI_C(WARN)
                                                                                            : UI_C(TEXT2), 0);
     }
+    if (sc->rec_paused && scan_active(sc)) {
+        lv_label_set_text_fmt(m->rec_line, LV_SYMBOL_PAUSE "  Recording onto %s is paused for the scan: it resumes "
+                              "by itself when the scan ends, is stopped or fails.", sc->disk);
+        lv_obj_remove_flag(m->rec_line, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(m->rec_line, LV_OBJ_FLAG_HIDDEN);
+    }
+    /* A write leaves no filesystem: the next step, offered. */
+    if (sc->mode == UI_SCAN_WRITE && sc->state >= UI_SCAN_DONE) lv_obj_remove_flag(m->next, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(m->next, LV_OBJ_FLAG_HIDDEN);
     for (int i = 0; i < UI_SCAN_CLASSES; ++i) {
         grouped(sc->counts[i], a, sizeof a);
         lv_label_set_text(m->count[i], a);
@@ -561,44 +576,120 @@ static void scan_text(maint_t *m)
     lv_obj_invalidate(m->map);
 }
 
+/* The cameras of `cams` as "CAM1, CAM3". */
+static void cams_list(unsigned cams, char *out, size_t cap)
+{
+    out[0] = 0;
+    for (int c = 0; c < 32; ++c)
+        if (cams >> c & 1) {
+            size_t l = strlen(out);
+            snprintf(out + l, cap - l, "%sCAM%d", l ? ", " : "", c + 1);
+        }
+}
+
+/* What a stop of recording onto the disk does to the cameras, a sentence. */
+static void cams_effect(const ui_scan_impact_t *im, char *out, size_t cap)
+{
+    char a[160], b[160];
+    cams_list(im->stop_cams, a, sizeof a);
+    cams_list(im->move_cams, b, sizeof b);
+    out[0] = 0;
+    if (b[0]) snprintf(out, cap, " %s carr%s on onto %s group's other disks.", b,
+                       strchr(b, ',') ? "y" : "ies", strchr(b, ',') ? "their" : "its");
+    if (a[0]) {
+        size_t l = strlen(out);
+        snprintf(out + l, cap - l, " %s STOP%s RECORDING meanwhile: %s group has no other disk.", a,
+                 strchr(a, ',') ? "" : "S", strchr(a, ',') ? "their" : "its");
+    }
+}
+
+static void read_impact(maint_t *m)
+{
+    memset(&m->impact, 0, sizeof m->impact);
+    if (MG()->scan_impact && m->cur[0] && MG()->scan_impact(m->cur, &m->impact) == 0) return;
+    /* An older bridge: what the disk list says. */
+    char mnt[128];
+    int use = in_use(m->cur, mnt, sizeof mnt);
+    m->impact.mounted = use > 0;
+    m->impact.recorded = use == 2;
+}
+
 static void mode_help(maint_t *m)
 {
     static const char *const H[] = {
-        "Read: every block is read (no cache) and timed. Safe on a disk in use.",
+        "Read: every block is read (no cache) and timed.",
         "Verify: the drive reads each block itself (READ VERIFY), nothing crosses the cable, so the times are "
         "the surface's alone. A USB bridge may not pass it: the scan then reads, and says so.",
-        "Write: a pattern is written over every block, then read back and compared. EVERYTHING ON THE DISK IS "
-        "ERASED. Only for a disk that is not mounted and not recorded onto.",
+        "Write, as Victoria's: a pattern is written over every block and each write timed (the map shows the "
+        "writes); with Read back and compare, a second pass reads every block back. EVERYTHING ON THE DISK IS "
+        "ERASED.",
     };
     int mode = (int)lv_dropdown_get_selected(m->mode_dd);
-    char mnt[128], t[400];
-    int use = in_use(m->cur, mnt, sizeof mnt);
+    read_impact(m);
+    const ui_scan_impact_t *im = &m->impact;
+    char t[700];
     snprintf(t, sizeof t, "%s", H[mode < 3 ? mode : 0]);
-    if (use && mode != UI_SCAN_WRITE) {
-        size_t l = strlen(t);
-        snprintf(t + l, sizeof t - l, "\n%s is mounted at %s%s: the scan reads at the idle I/O priority so the disk "
-                 "serves recording first, but recording may still slow down.", m->cur, mnt,
-                 use == 2 ? " and recorded onto" : "");
-    } else if (use) {
-        size_t l = strlen(t);
-        snprintf(t + l, sizeof t - l, "\n%s is mounted at %s: unmount it in Disk Manager first.", m->cur, mnt);
+    size_t l = strlen(t);
+    if (m->built_active) {
+        /* Under way: the controls are off, what Start would do is moot. */
+    } else if (mode == UI_SCAN_WRITE && (im->system || im->array[0])) {
+        snprintf(t + l, sizeof t - l, im->system ? "\n%s holds the system: it is never written."
+                                                 : "\n%s is in the RAID array %s: take it out of the array first.",
+                 m->cur, im->array);
+    } else if (mode == UI_SCAN_WRITE && (im->recorded || im->mounted)) {
+        snprintf(t + l, sizeof t - l, "\n%s is %s: recording onto it stops and it is unmounted first.", m->cur,
+                 im->recorded ? "recorded onto" : "mounted");
+    } else if (im->recorded) {
+        snprintf(t + l, sizeof t - l, "\n%s is recorded onto: Start asks whether recording onto it pauses for the "
+                 "scan (the times are then the surface's alone) or goes on beside it (the scan yields, its times "
+                 "include recording's).", m->cur);
+    } else if (im->mounted) {
+        snprintf(t + l, sizeof t - l, "\n%s is mounted: the scan reads at the idle I/O priority, so what uses the "
+                 "disk goes first.", m->cur);
     }
     lv_label_set_text(m->mode_help, t);
-    lv_obj_set_style_text_color(m->mode_help, mode == UI_SCAN_WRITE || (use == 2) ? UI_C(WARN) : UI_C(TEXT2), 0);
+    lv_obj_set_style_text_color(m->mode_help, mode == UI_SCAN_WRITE || im->recorded ? UI_C(WARN) : UI_C(TEXT2), 0);
+    if (m->compare_row) {
+        if (mode == UI_SCAN_WRITE) lv_obj_remove_flag(m->compare_row, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_add_flag(m->compare_row, LV_OBJ_FLAG_HIDDEN);
+    }
 }
 
 static void mode_cb(lv_event_t *e) { mode_help(lv_event_get_user_data(e)); }
 
 static unsigned long long ta_ull(lv_obj_t *ta) { return strtoull(lv_textarea_get_text(ta), NULL, 10); }
 
-static void start_scan(maint_t *m, int mode, const char *confirm)
+static void scan_job_done(void *user, int ok, const char *msg)
+{
+    maint_t *m = user;
+    ui_toast(ok ? UI_TOAST_OK : UI_TOAST_BAD, "%s", msg && *msg ? msg : ok ? "Started" : "Not started");
+    lv_label_set_text(m->job, "");
+    lv_obj_add_flag(m->job, LV_OBJ_FLAG_HIDDEN);
+    build(m);
+    /* The page's controls were built again: the focus on its own, not off
+     * to the menu on the left. */
+    if (m->go) lv_group_focus_obj(m->go);
+}
+
+static void start_scan(maint_t *m, int mode, const char *confirm, unsigned flags)
 {
     unsigned block = BLOCKS[lv_dropdown_get_selected(m->block_dd)];
     char err[256] = "";
-    int rc = MG()->scan_start(m->cur, mode, ta_ull(m->start_ta), ta_ull(m->end_ta), block, confirm, err, sizeof err);
+    int rc = MG()->scan_start(m->cur, mode, ta_ull(m->start_ta), ta_ull(m->end_ta), block, confirm, flags, err,
+                              sizeof err);
     if (rc < 0) {
         ui_toast(UI_TOAST_BAD, "Not started: %s", rc == UI_MGMT_EUNMANAGED ? "vigild does not manage this system"
                                                                          : err);
+        return;
+    }
+    if (rc > 0) {
+        /* Recording off the disk (and, for Write, the disk unmounted)
+         * first: a job of seconds. */
+        lv_obj_remove_flag(m->job, LV_OBJ_FLAG_HIDDEN);
+        lv_label_set_text_fmt(m->job, LV_SYMBOL_REFRESH "  Stopping recording onto %s%s...", m->cur,
+                              mode == UI_SCAN_WRITE && m->impact.mounted ? " and unmounting it" : "");
+        lv_obj_add_flag(m->confirm, LV_OBJ_FLAG_HIDDEN);
+        ui_set_follow_job(m->s, rc, m->job, scan_job_done, m);
         return;
     }
     ui_toast(UI_TOAST_OK, "%s scan of %s started", mode_name(mode), m->cur);
@@ -617,19 +708,25 @@ static void confirm_go_cb(lv_event_t *e)
     maint_t *m = lv_event_get_user_data(e);
     /* The management layer still wants the disk's name, a guard against
      * a write asked by mistake: the red button is the user's word. */
-    start_scan(m, UI_SCAN_WRITE, m->cur);
+    start_scan(m, UI_SCAN_WRITE, m->cur, m->compare ? UI_SCAN_COMPARE : 0);
 }
 
 static void confirm_show(maint_t *m)
 {
     const ui_disk_t *d = disk(m, m->cur);
-    char size[24], t[512];
+    char size[24], t[1400];
     ui_set_size_text(d ? d->size : 0, size, sizeof size);
     const char *model = m->smart_ok && m->smart->available ? m->smart->model : d ? d->model : "";
     const char *serial = m->smart_ok && m->smart->available && m->smart->serial[0] ? m->smart->serial : NULL;
-    snprintf(t, sizeof t, "%s: %s, %s%s, %s.\nEvery sector is written over and then read back: everything on "
-             "this disk is erased - its partitions, files and recordings. It cannot be undone.", m->cur,
-             model[0] ? model : "model unknown", serial ? "serial " : "serial unknown", serial ? serial : "", size);
+    const ui_scan_impact_t *im = &m->impact;
+    char eff[400] = "", rec[600] = "";
+    cams_effect(im, eff, sizeof eff);
+    if (im->recorded)
+        snprintf(rec, sizeof rec, "\nRecording onto it stops now.%s", eff);
+    snprintf(t, sizeof t, "%s: %s, %s%s, %s.\nEverything on it is lost: its partitions, files and recordings.%s%s"
+             "\nAfterwards it has no filesystem: format it (Disk Manager) to record onto it again. It cannot be "
+             "undone.", m->cur, model[0] ? model : "model unknown", serial ? "serial " : "serial unknown",
+             serial ? serial : "", size, rec, im->mounted ? "\nIt is unmounted first." : "");
     lv_label_set_text(m->confirm_text, t);
     lv_obj_remove_flag(m->confirm, LV_OBJ_FLAG_HIDDEN);
     lv_obj_scroll_to_view_recursive(m->confirm, LV_ANIM_OFF);
@@ -637,12 +734,89 @@ static void confirm_show(maint_t *m)
     lv_group_focus_obj(m->confirm_cancel);
 }
 
+/* The question for a Read or Verify of a disk recorded onto: pause
+ * recording onto it for the scan, keep recording, or not start. */
+static void ask_cb(lv_event_t *e)
+{
+    maint_t *m = lv_event_get_user_data(e);
+    int choice = (int)(intptr_t)lv_obj_get_user_data(lv_event_get_target(e));
+    ui_popup_close();
+    if (choice) start_scan(m, m->ask_mode, NULL, choice == 2 ? UI_SCAN_PAUSE_REC : 0);
+}
+
+static void ask_pause(maint_t *m, int mode)
+{
+    m->ask_mode = mode;
+    char eff[400], t[800];
+    cams_effect(&m->impact, eff, sizeof eff);
+    snprintf(t, sizeof t, "%s is recorded onto. Pause recording onto it during the %s?", m->cur,
+             mode == UI_SCAN_VERIFY ? "verify" : "read");
+    lv_obj_t *panel = ui_popup_open(NULL, 620);
+    lv_obj_set_style_pad_all(panel, VG_SPACE_XL, 0);
+    lv_obj_set_style_pad_row(panel, VG_SPACE_MD, 0);
+    lv_obj_set_style_border_color(panel, UI_C(WARN), 0);
+    lv_obj_t *l = ui_label(panel, t, VG_FONT_LG_LV, UI_C(TEXT));
+    lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(l, LV_PCT(100));
+    snprintf(t, sizeof t, "Pause: the scan's times are the surface's alone.%s Recording resumes by itself when the "
+             "scan ends, is stopped or fails.\nKeep recording: the scan yields to it, and its times include "
+             "recording's.", eff);
+    l = ui_label(panel, t, VG_FONT_MD_LV, UI_C(TEXT2));
+    lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(l, LV_PCT(100));
+    lv_obj_t *row = lv_obj_create(panel);
+    ui_plain(row);
+    ui_ring_room(row);
+    lv_obj_set_size(row, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_layout(row, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(row, VG_SPACE_MD, 0);
+    lv_obj_set_style_pad_top(row, VG_SPACE_SM, 0);
+    static const char *const B[3] = { "Cancel", "Keep recording", "Pause recording" };
+    lv_obj_t *first = NULL;
+    for (int i = 0; i < 3; ++i) {
+        lv_obj_t *b = ui_btn(row, NULL, B[i]);
+        if (i == 2) ui_btn_accent(b);
+        lv_obj_set_user_data(b, (void *)(intptr_t)i);
+        lv_obj_add_event_cb(b, ask_cb, LV_EVENT_CLICKED, m);
+        if (!i) first = b;
+    }
+    /* Enter right away starts nothing. */
+    ui_popup_focus(row, first, LV_GRIDNAV_CTRL_ROLLOVER);
+    ui_popup_place(NULL);
+}
+
 static void go_cb(lv_event_t *e)
 {
     maint_t *m = lv_event_get_user_data(e);
     int mode = (int)lv_dropdown_get_selected(m->mode_dd);
-    if (mode == UI_SCAN_WRITE) confirm_show(m);
-    else start_scan(m, mode, NULL);
+    read_impact(m);
+    if (mode == UI_SCAN_WRITE) {
+        if (m->impact.system || m->impact.array[0]) {
+            ui_toast(UI_TOAST_BAD, m->impact.system ? "%s holds the system: it is never written"
+                                                    : "%s is in a RAID array: take it out of the array first",
+                     m->cur);
+            return;
+        }
+        confirm_show(m);
+    } else if (m->impact.recorded) {
+        ask_pause(m, mode);
+    } else {
+        start_scan(m, mode, NULL, 0);
+    }
+}
+
+static void compare_cb(lv_event_t *e)
+{
+    maint_t *m = lv_event_get_user_data(e);
+    m->compare = lv_obj_has_state(m->compare_cb, LV_STATE_CHECKED);
+}
+
+static void next_cb(lv_event_t *e)
+{
+    maint_t *m = lv_event_get_user_data(e);
+    ui_set_goto(m->s, 2);           /* Storage > Disk Manager (ui_set_storage.c's order) */
 }
 
 static void pause_cb(lv_event_t *e)
@@ -715,6 +889,16 @@ static void scan_build(maint_t *m)
         lv_obj_add_event_cb(m->go, go_cb, LV_EVENT_CLICKED, m);
         if (!managed() || !m->cur[0]) lv_obj_add_state(m->go, LV_STATE_DISABLED);
     }
+    /* Write's read-back, ticked unless unticked: a block that takes a
+     * write but does not keep it is found only by reading it back. */
+    m->compare_row = ui_set_hbox(p);
+    m->compare_cb = lv_checkbox_create(m->compare_row);
+    lv_checkbox_set_text(m->compare_cb, "Read back and compare (a second pass, twice the time)");
+    if (m->compare) lv_obj_add_state(m->compare_cb, LV_STATE_CHECKED);
+    if (active) lv_obj_add_state(m->compare_cb, LV_STATE_DISABLED);
+    ui_focus_style(m->compare_cb);
+    lv_group_add_obj(ui_set_group(m->s), m->compare_cb);
+    lv_obj_add_event_cb(m->compare_cb, compare_cb, LV_EVENT_VALUE_CHANGED, m);
     m->mode_help = ui_set_note(p, "", UI_C(TEXT2));
     if (active && !here)
         ui_set_note(p, "A scan of another disk is under way (below): one scan at a time.", UI_C(WARN));
@@ -754,7 +938,12 @@ static void scan_build(maint_t *m)
     lv_obj_set_style_bg_opa(m->fill, LV_OPA_COVER, 0);
     lv_obj_set_style_radius(m->fill, VG_RADIUS_SM, 0);
     m->stats = ui_set_note(st, "", UI_C(TEXT2));
+    m->rec_line = ui_set_note(st, "", UI_C(WARN));
     m->msg = ui_set_note(st, "", UI_C(TEXT2));
+    lv_obj_t *nb = ui_set_hbox(st);
+    m->next = ui_set_button(m->s, nb, LV_SYMBOL_RIGHT, "Format it in Disk Manager");
+    lv_obj_add_event_cb(m->next, next_cb, LV_EVENT_CLICKED, m);
+    m->next = nb;
     m->map = lv_obj_create(st);
     ui_plain(m->map);
     lv_obj_remove_flag(m->map, LV_OBJ_FLAG_SCROLLABLE);
@@ -877,6 +1066,7 @@ void *ui_maint_open(ui_set_t *s, lv_obj_t *pane)
     }
     m->s = s;
     m->pane = pane;
+    m->compare = 1;
     ui_disk_t all[DISKS];
     int na = MG()->disks(all, DISKS);
     for (int i = 0; i < na && m->n < DISKS; ++i)

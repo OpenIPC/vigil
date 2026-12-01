@@ -2021,7 +2021,7 @@ static int  fm_disk_format(const char *name, const char *fs, const char *confirm
 {
     (void)fs;
     if (strcmp(name, confirm)) {
-        snprintf(err, cap, "type the disk's name (%s) to confirm", name);
+        snprintf(err, cap, "confirm must be the disk's name (%s)", name);
         return UI_MGMT_EINVAL;
     }
     g_mg_formatted = 1;
@@ -2151,16 +2151,43 @@ static void fm_scan_fixture(int mode, const char *disk, int state, int done_cell
     s->bad_lba[1] = 571 * per * 256 + 1024;
     s->bad_count[1] = 256;
 }
+/* sda recorded onto (CAM1 and CAM4 in its group, no other disk there),
+ * sdb mounted once formatted. */
+static unsigned g_mg_scan_flags;
+static int  fm_scan_impact(const char *disk, ui_scan_impact_t *o)
+{
+    memset(o, 0, sizeof *o);
+    if (!strcmp(disk, "sda")) {
+        o->mounted = o->recorded = 1;
+        o->stop_cams = 0x9;
+    } else {
+        o->mounted = g_mg_formatted;
+    }
+    return 0;
+}
 static int  fm_scan_start(const char *disk, int mode, unsigned long long start, unsigned long long end,
-                          unsigned block, const char *confirm, char *err, size_t cap)
+                          unsigned block, const char *confirm, unsigned flags, char *err, size_t cap)
 {
     (void)start, (void)end, (void)block;
     if (mode == UI_SCAN_WRITE && (!confirm || strcmp(confirm, disk))) {
-        snprintf(err, cap, "type the disk's name (%s) to confirm that everything on it is erased", disk);
+        snprintf(err, cap, "confirm must be the disk's name (%s)", disk);
         return UI_MGMT_EINVAL;
     }
-    fm_scan_fixture(mode, disk, UI_SCAN_RUNNING, mode == UI_SCAN_WRITE ? 20 : 740);
-    return 0;
+    g_mg_scan_flags = flags;
+    ui_scan_impact_t im;
+    fm_scan_impact(disk, &im);
+    int pause = mode == UI_SCAN_WRITE ? im.recorded : (flags & UI_SCAN_PAUSE_REC) && im.recorded;
+    fm_scan_fixture(mode, disk, UI_SCAN_RUNNING, mode == UI_SCAN_WRITE ? 600 : 740);
+    g_mg_scan.rec_paused = pause;
+    if (pause && mode != UI_SCAN_WRITE) g_mg_scan.msg[0] = 0;      /* not at the idle priority: alone */
+    if (mode == UI_SCAN_WRITE) {
+        g_mg_scan.compare = (flags & UI_SCAN_COMPARE) != 0;
+        g_mg_scan.passes = g_mg_scan.compare ? 2 : 1;
+        snprintf(g_mg_scan.msg, sizeof g_mg_scan.msg, "%s", g_mg_scan.compare ? "Pass 1 of 2: writing the pattern"
+                                                                              : "Writing the pattern");
+    }
+    /* Recording off it (and unmounted) first: a job, done at once here. */
+    return pause || (mode == UI_SCAN_WRITE && im.mounted) ? ++g_mg_jobs : 0;
 }
 static void fm_scan_get(ui_scan_t *o) { *o = g_mg_scan; }
 static int  fm_scan_pause(int on)
@@ -2883,6 +2910,7 @@ static void fake_mgmt(ui_model_t *m)
     g_mg.smart_get = fm_smart_get;
     g_mg.selftest = fm_selftest;
     g_mg.scan_start = fm_scan_start;
+    g_mg.scan_impact = fm_scan_impact;
     g_mg.scan_get = fm_scan_get;
     g_mg.scan_pause = fm_scan_pause;
     g_mg.scan_stop = fm_scan_stop;
@@ -6106,14 +6134,25 @@ static void test_storage_pages(void)
     shot("storage_maint");
     click_text("Short test (2 min)");
     CHECK(g_mg_selftest == 1, "a short self-test asked for");
-    /* The surface scan: Read starts at once, the map and the counts. */
+    /* The surface scan of sda, recorded onto: Start asks whether
+     * recording onto it pauses for the scan; Cancel focused. */
     click_text("Surface scan");
-    CHECK(find("No scan yet", 0) && find(LV_SYMBOL_PLAY "  Start", 0), "Surface scan: nothing yet");
+    CHECK(find("No scan yet", 0) && find(LV_SYMBOL_PLAY "  Start", 0) && find("Start asks whether recording", 1),
+          "Surface scan: nothing yet; the question announced");
     click_text(LV_SYMBOL_PLAY "  Start");
+    run(200);
+    lv_obj_t *qc = btn_in(lv_layer_top(), "Cancel");
+    CHECK(find("sda is recorded onto. Pause recording onto it during the read?", 1) &&
+              find("CAM1, CAM4 STOP RECORDING meanwhile", 1) && qc && lv_obj_has_state(qc, LV_STATE_FOCUSED) &&
+              g_mg_scan.state != UI_SCAN_RUNNING,
+          "the question: pause or keep recording, which cameras stop; Cancel focused, nothing started");
+    shot("storage_maint_pause_question");
+    click_btn("Pause recording");
     run(1200);
-    CHECK(g_mg_scan.state == UI_SCAN_RUNNING && find("Read of sda", 1) && find("37.0%", 1) &&
-          find(LV_SYMBOL_PAUSE "  Pause", 0) && find("Bad blocks (LBA ranges):", 1), "a read under way: %s",
-          g_mg_scan.msg);
+    CHECK(g_mg_scan.state == UI_SCAN_RUNNING && (g_mg_scan_flags & UI_SCAN_PAUSE_REC) && find("Read of sda", 1) &&
+              find("37.0%", 1) && find(LV_SYMBOL_PAUSE "  Pause", 0) && find("Bad blocks (LBA ranges):", 1) &&
+              find("Recording onto sda is paused for the scan", 1),
+          "a read under way, recording onto sda paused for it: %s", g_mg_scan.msg);
     shot("storage_maint_scan");
     click_text(LV_SYMBOL_PAUSE "  Pause");
     run(1200);
@@ -6135,7 +6174,30 @@ static void test_storage_pages(void)
     CHECK(find(LV_SYMBOL_STOP "  Stop", 0) && find("Read of sda", 1), "back on the scan under way");
     click_text(LV_SYMBOL_STOP "  Stop");
     run(1200);
-    /* Write: sdb, the question names it, its name typed. */
+    /* Write of sda, recorded onto: the warning says recording stops,
+     * which cameras stop with it, that it is unmounted first. */
+    lv_obj_t *wmode = NULL;
+    for (int i = 0; !wmode; ++i) {
+        lv_obj_t *o = nth_of(&lv_dropdown_class, i);
+        if (!o) break;
+        if (strstr(lv_dropdown_get_options(o), "Write")) wmode = o;
+    }
+    if (wmode) {
+        lv_dropdown_set_selected(wmode, UI_SCAN_WRITE);
+        lv_obj_send_event(wmode, LV_EVENT_VALUE_CHANGED, NULL);
+    }
+    lv_obj_t *cmp = nth_of(&lv_checkbox_class, 0);
+    CHECK(cmp && lv_obj_has_state(cmp, LV_STATE_CHECKED) && find("Read back and compare", 1),
+          "Write: read back and compare, ticked");
+    click_text(LV_SYMBOL_PLAY "  Start");
+    lv_obj_t *wcancel = btn("Cancel");
+    CHECK(find("Recording onto it stops now. CAM1, CAM4 STOP RECORDING meanwhile", 1) &&
+              find("It is unmounted first.", 1) && find("no filesystem", 1) && wcancel &&
+              lv_obj_has_state(wcancel, LV_STATE_FOCUSED), "the write of a disk recorded onto, said in full");
+    shot("storage_maint_write_recorded");
+    if (wcancel) click_obj(wcancel);
+    run(100);
+    /* Write: sdb, the question names it; read-back unticked. */
     lv_obj_t *ddisk = NULL;
     for (int i = 0; !ddisk; ++i) {
         lv_obj_t *o = nth_of(&lv_dropdown_class, i);
@@ -6159,6 +6221,11 @@ static void test_storage_pages(void)
         lv_dropdown_set_selected(mode, UI_SCAN_WRITE);
         lv_obj_send_event(mode, LV_EVENT_VALUE_CHANGED, NULL);
     }
+    cmp = nth_of(&lv_checkbox_class, 0);
+    if (cmp) {
+        lv_obj_remove_state(cmp, LV_STATE_CHECKED);
+        lv_obj_send_event(cmp, LV_EVENT_VALUE_CHANGED, NULL);
+    }
     click_text(LV_SYMBOL_PLAY "  Start");
     lv_obj_t *erase = find(LV_SYMBOL_TRASH "  Erase and test", 0);
     CHECK(find("Erase this disk and test it?", 1) && find("SanDisk Ultra, serial unknown", 1) && erase &&
@@ -6170,10 +6237,15 @@ static void test_storage_pages(void)
         click_at(ex, ey);
     }
     run(1200);
-    CHECK(g_mg_scan.state == UI_SCAN_RUNNING && g_mg_scan.mode == UI_SCAN_WRITE && find("Write of sdb", 1),
-          "write under way");
+    CHECK(g_mg_scan.state == UI_SCAN_RUNNING && g_mg_scan.mode == UI_SCAN_WRITE && find("Write of sdb", 1) &&
+              !(g_mg_scan_flags & UI_SCAN_COMPARE) && g_mg_scan.passes == 1 && find("the map: write times", 1),
+          "write under way, one pass: the map is the writes'");
+    shot("storage_maint_write_map");
     fm_scan_stop();
+    snprintf(g_mg_scan.msg, sizeof g_mg_scan.msg, "write of sdb stopped: 0 errors in 0 bad ranges, 2 slow (>= 150 "
+             "ms). It has no filesystem now: format it to record onto it");
     run(1200);
+    CHECK(find("Format it in Disk Manager", 1) && find("no filesystem now", 1), "the next step offered");
     click_text("SMART");
     run(1200);
     CHECK(find("SMART not available", 1) && find("A USB stick or a memory card", 1), "sdb: no SMART, said so");
