@@ -1,19 +1,28 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""nvp_vendor.py — register facts from Nextchip's NVP6134C and NVP6158C drivers.
+"""nvp_vendor.py — register facts from the Nextchip decoders' vendor drivers.
 
-Reads the driver's C source as text — it never compiles or runs it — and
-evaluates the straight-line register writes of its channel set-up
-functions for each channel and video format, following the calls between
-them. The writes come out as afe_nvp6134_seq.c: one table per format, in
-the channel-relative form of nvp_chop_t (afe_nvp.h). Only facts (banks,
-registers, values, their order, pauses) are taken from the source.
+Reads the drivers' C source as text — it never compiles or runs it — and
+evaluates the register writes of their set-up functions (straight-line
+code, and with Exec their loops, switches and whole-bank arrays) for each
+format and channel. The writes come out as afe_nvp*_seq.c tables of
+nvp_chop_t (afe_nvp.h), the per-channel ones in its channel-relative form.
+Only facts (banks, registers, values, their order, pauses) are taken.
 
-The source is OpenIPC/openhisilicon kernel/nvp6134c (Nextchip's
-nvp6134_ex_170306 reference driver, imported in commit 396a491), the
-driver that ran the Xiongmai Hi3520DV200 board's NVP6134 (vigil#29).
+Sources, each cited again where it is read:
+- NVP6134C: OpenIPC/openhisilicon kernel/nvp6134c (Nextchip's
+  nvp6134_ex_170306, imported in commit 396a491), the driver that ran the
+  Xiongmai Hi3520DV200 board's NVP6134 (vigil#29);
+- NVP6158C: rockchip-linux/kernel develop-5.10 (95a3ad8),
+  drivers/media/i2c/nvp6158_drv;
+- NVP6114: HiSilicon's Hi3520DV200 MPP 1.0.5.0 SDK, mpp/extdrv/nvp6114;
+- NVP1914/1918/1918C: Grain Media's GM8136 SDK (github.com/wafgo/
+  gm8136_sdk 34d0399), front_end/decoder/nextchip.
 
 usage: nvp_vendor.py <kernel/nvp6134c> c > src/platform/afe/afe_nvp6134_seq.c
+       nvp_vendor.py <hi3520dv200 mpp>/mpp/extdrv/nvp6114 c6114 > src/platform/afe/afe_nvp6114_seq.c
+       nvp_vendor.py <gm8136 sdk>/.../front_end/decoder/nextchip c19xx \
+           > src/platform/afe/afe_nvp19xx_seq.c
        nvp_vendor.py <rockchip kernel>/drivers/media/i2c/nvp6158_drv c6158 \
            > src/platform/afe/afe_nvp6158_seq.c
        nvp_vendor.py <kernel/nvp6134c> dump MODE VFMT CH   # one channel, raw
@@ -742,6 +751,342 @@ def gen_6158(rkdir):
 
 
 
+# ---- a structured reader, for drivers with loops and switches ------------
+# The Grain Media and HiSilicon SDK drivers set a mode through whole-bank
+# arrays, small loops and switches on the mode. Exec walks such a function
+# as text: if/else, for, switch/case/break, goto/return (the end), plain
+# assignments, the write and array-write calls, pauses. It evaluates only
+# integer expressions; anything else stops it with an error.
+
+class Exec:
+    def __init__(self, texts, writer, array_writer=None, ignore=()):
+        self.text = '\n'.join(strip(t) for t in texts)
+        self.writer, self.array_writer = writer, array_writer
+        self.ignore = set(ignore) | {'printk', 'printf', 'udelay'}
+        self.consts = dict(CONST)
+        for m in re.finditer(r'#define\s+(\w+)\s+\(?\s*(0x[0-9a-fA-F]+|\d+)\s*\)?\s*$', self.text, re.M):
+            self.consts[m.group(1)] = int(m.group(2), 0)
+        for m in re.finditer(r'enum\s*\w*\s*\{([^}]*)\}', self.text):
+            n = -1
+            for item in m.group(1).split(','):
+                item = item.strip()
+                if not item:
+                    continue
+                name, _, val = item.partition('=')
+                n = ev(val, self.consts) if val.strip() else n + 1
+                self.consts[name.strip()] = n
+        self.arrays = {}
+        for m in re.finditer(r'(\w+)\s*\[\s*\w*\s*\]\s*=\s*\{([^}]*)\}', self.text):
+            vals = [int(x, 0) for x in re.findall(r'0x[0-9a-fA-F]+|\b\d+\b', m.group(2))]
+            self.arrays[m.group(1)] = vals
+        self.ops, self.bank = [], None
+
+    def func(self, name):
+        m = re.search(r'\b(?:static\s+)?(?:int|void)\s+' + name + r'\s*\(([^)]*)\)\s*\{', self.text)
+        if not m:
+            raise KeyError(name)
+        params = [p.split()[-1].strip('*') for p in m.group(1).split(',') if p.strip() and p.strip() != 'void']
+        i, depth = m.end(), 1
+        while depth:
+            depth += {'{': 1, '}': -1}.get(self.text[i], 0)
+            i += 1
+        return params, self.text[m.end():i - 1]
+
+    # -- parsing
+    @staticmethod
+    def _paren(t, i):
+        assert t[i] == '(', t[i:i + 40]
+        depth = 0
+        for j in range(i, len(t)):
+            depth += {'(': 1, ')': -1}.get(t[j], 0)
+            if depth == 0:
+                return t[i + 1:j], j + 1
+        raise ValueError('unbalanced')
+
+    def parse(self, t, i=0, end=None):
+        end = len(t) if end is None else end
+        out = []
+        while True:
+            node, i = self.stmt(t, i, end)
+            if node is None:
+                return out
+            out.append(node)
+
+    def stmt(self, t, i, end):
+        while i < end and t[i] in ' \t\n;':
+            i += 1
+        if i >= end:
+            return None, i
+        if t[i] == '{':
+            depth, j = 0, i
+            while True:
+                depth += {'{': 1, '}': -1}.get(t[j], 0)
+                if depth == 0:
+                    break
+                j += 1
+            return ('block', self.parse(t, i + 1, j)), j + 1
+        m = re.match(r'(if|for|switch|while)\s*\(', t[i:])
+        if m:
+            kw = m.group(1)
+            cond, j = self._paren(t, i + m.end() - 1)
+            body, j = self.stmt(t, j, end)
+            if kw == 'if':
+                m2 = re.match(r'\s*else\b', t[j:])
+                if m2:
+                    other, j = self.stmt(t, j + m2.end(), end)
+                    return ('if', cond, body, other), j
+                return ('if', cond, body, None), j
+            if kw == 'for':
+                a, b, c = cond.split(';')
+                return ('for', a, b, c, body), j
+            if kw == 'switch':
+                return ('switch', cond, body), j
+            raise ValueError('while loop')
+        m = re.match(r'(case\s+[^:]+|default)\s*:', t[i:])
+        if m:
+            return ('label', m.group(1)), i + m.end()
+        m = re.match(r'\w+\s*:(?!:)', t[i:])
+        if m and not t[i:].startswith('default'):
+            return ('nop',), i + m.end()
+        depth, j = 0, i
+        while j < end and not (t[j] == ';' and depth == 0):
+            depth += {'(': 1, ')': -1}.get(t[j], 0)
+            j += 1
+        return ('simple', t[i:j].strip()), j + 1
+
+    # -- running
+    class Stop(Exception):
+        pass
+
+    class Break(Exception):
+        pass
+
+    def call(self, name, args=()):
+        params, body = self.func(name)
+        env = dict(self.consts)
+        env.update(zip(params, args))
+        env.setdefault('id', 0)
+        try:
+            self.run(self.parse(body), env)
+        except Exec.Stop:
+            pass
+
+    def run(self, nodes, env):
+        for n in nodes:
+            self.node(n, env)
+
+    def node(self, n, env):
+        k = n[0]
+        if k == 'block':
+            self.run(n[1], env)
+        elif k == 'if':
+            if self.val(n[1], env):
+                self.node(n[2], env)
+            elif n[3] is not None:
+                self.node(n[3], env)
+        elif k == 'for':
+            self.simple(n[1], env)
+            while self.val(n[2], env):
+                try:
+                    self.node(n[4], env)
+                except Exec.Break:
+                    break
+                self.simple(n[3], env)
+        elif k == 'switch':
+            v = self.val(n[1], env)
+            body = n[2][1] if n[2][0] == 'block' else [n[2]]
+            start = None
+            for idx, s in enumerate(body):
+                if s[0] == 'label' and s[1] != 'default' and self.val(s[1][4:], env) == v:
+                    start = idx
+                    break
+            if start is None:
+                start = next((idx for idx, s in enumerate(body) if s == ('label', 'default')), len(body))
+            try:
+                for s in body[start:]:
+                    if s[0] != 'label':
+                        self.node(s, env)
+            except Exec.Break:
+                pass
+        elif k == 'simple':
+            self.simple(n[1], env)
+
+    def val(self, e, env):
+        e = re.sub(r'sizeof\s*\(\s*(\w+)\s*\)', lambda m: str(len(self.arrays[m.group(1)])), e)
+        e = re.sub(r'\([A-Z_a-z]\w*_T\)', '', e)       # casts to the drivers' enum types
+        return ev(e, env)
+
+    def simple(self, st, env):
+        st = st.strip()
+        if not st:
+            return
+        if st == 'break':
+            raise Exec.Break()
+        if st.startswith('goto') or st.startswith('return'):
+            raise Exec.Stop()
+        m = re.match(r'(?:const\s+)?(?:unsigned\s+)?(?:char|int|u8|u32)\s+([\w,\s=x0-9]+)$', st)
+        if m:
+            for d in m.group(1).split(','):
+                name, eq, v = d.partition('=')
+                if eq:
+                    env[name.strip()] = self.val(v, env)
+            return
+        m = re.match(r'(\w+)\s*(\+\+|--)$', st)
+        if m:
+            env[m.group(1)] += 1 if m.group(2) == '++' else -1
+            return
+        m = re.match(r'(?:(\w+)\s*=\s*)?(\w+)\s*\((.*)\)$', st, re.S)
+        if m and m.group(2) not in env:
+            fn, args = m.group(2), [a for a in split_args(m.group(3)) if a]
+            if fn == self.writer:
+                reg, v = self.val(args[1], env), self.val(args[2], env) & 0xFF
+                if reg == 0xFF:
+                    self.bank = v
+                else:
+                    self.ops.append(('w', self.bank, reg, v))
+            elif fn == self.array_writer:
+                start, arr, n = self.val(args[1], env), self.arrays[args[2].strip()], self.val(args[3], env)
+                for i in range(n):
+                    # A 256-byte bank array ends on 0xFF, the bank select:
+                    # the drivers select the next bank right after anyway.
+                    if start + i != 0xFF:
+                        self.ops.append(('w', self.bank, start + i, arr[i]))
+            elif fn in ('msleep', 'mdelay'):
+                self.ops.append(('sleep', self.val(args[0], env)))
+            elif fn in self.ignore:
+                pass
+            else:
+                self.call(fn, [self.val(a, env) for a in args])
+            if m.group(1):
+                env[m.group(1)] = 0
+            return
+        m = re.match(r'(\w+)\s*(\+|-|\||&)?=\s*(.+)$', st)
+        if m:
+            v = self.val(m.group(3), env)
+            op = m.group(2)
+            env[m.group(1)] = {None: v, '+': env.get(m.group(1), 0) + v, '-': env.get(m.group(1), 0) - v,
+                               '|': env.get(m.group(1), 0) | v, '&': env.get(m.group(1), 0) & v}[op]
+            return
+        raise ValueError('statement not understood: %r' % st)
+
+
+def whole_chip(ops):
+    """A whole-chip sequence as nvp_chop_t lines (no channel steps)."""
+    lines = []
+    for op in ops:
+        if op[0] == 'sleep':
+            lines.append('    NVP_SLEEP(%d),' % op[1])
+        else:
+            lines.append('    { 0, 0x%02X, 0x%02X, 0x%02X },' % op[1:])
+    return lines
+
+
+# ---- NVP1914 / NVP1918 / NVP1918C ------------------------------------------
+# Source: Grain Media's GM8136 SDK, module_2015-01-09/front_end/decoder/
+# nextchip (github.com/wafgo/gm8136_sdk 34d0399), nvp19*_lib.c: each mode
+# function (common tables, the mode's writes, the R2 fix or the colour
+# adjust, the PLL/system init). The HiSilicon Hi3521 SDK's nvp1918 driver
+# and JUAN's DVR code agree with it register for register outside the ports.
+
+GM_MODES = [(chip, std, w) for chip in ('nvp1914', 'nvp1918', 'nvp1918c')
+            for std in ('ntsc', 'pal') for w in ('720h', '960h')]
+
+
+def gen_19xx(gmdir):
+    out = ["""/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* afe_nvp19xx_seq.c — GENERATED by scripts/afe/nvp_vendor.py; do not edit.
+ *
+ * NVP1914, NVP1918 and NVP1918C whole-chip mode set-ups, as facts (bank,
+ * register, value, order, pauses), from Grain Media's GM8136 SDK
+ * (github.com/wafgo/gm8136_sdk 34d0399, module_2015-01-09/front_end/
+ * decoder/nextchip/nvp19*_lib.c, the *_{ntsc,pal}_{720h,960h}_4ch()
+ * mode functions). The output ports they set (bank 1 0xC0-0xCF) are left
+ * out: afe_set_port() sets those. */
+#include "afe_nvp.h"
+"""]
+    inc = os.path.join(gmdir, '..', '..', '..', 'include', 'front_end', 'decoder', 'nextchip')
+
+    def table(name, comment, ops):
+        out.append('/* %s */' % comment)
+        out.append('const nvp_chop_t %s[] = {' % name)
+        out.extend(whole_chip(ops))
+        out.append('};')
+        out.append('const unsigned %s_len = sizeof %s / sizeof %s[0];' % (name, name, name))
+        out.append('')
+
+    def run(chip, fn):
+        texts = [open(os.path.join(gmdir, chip + '_lib.c'), 'rb').read().decode('gbk', 'replace').replace('\r', '')]
+        h = os.path.join(inc, chip + '.h')
+        if os.path.exists(h):
+            texts.insert(0, open(h, 'rb').read().decode('gbk', 'replace').replace('\r', ''))
+        x = Exec(texts, chip + '_i2c_write', chip + '_i2c_array_write')
+        x.call(fn)
+        return [op for op in x.ops if not (op[0] == 'w' and op[1] == 1 and 0xC0 <= op[2] <= 0xCF)]
+
+    # The common tables (the *_common_init() bank arrays) once per standard,
+    # then each width's writes after them.
+    for chip in ('nvp1914', 'nvp1918', 'nvp1918c'):
+        for std in ('ntsc', 'pal'):
+            common = run(chip, '%s_%s_common_init' % (chip, std))
+            table('%s_seq_%s' % (chip, std), '%s_%s_common_init()' % (chip, std), common)
+            for w in ('720h', '960h'):
+                fn = '%s_%s_%s_4ch' % (chip, std, w)
+                ops = run(chip, fn)
+                assert ops[:len(common)] == common, fn
+                table('%s_seq_%s_%s' % (chip, std, w), fn + '() after the common tables', ops[len(common):])
+    return '\n'.join(out).rstrip() + '\n'
+
+
+# ---- NVP6114 ---------------------------------------------------------------
+# Source: HiSilicon's Hi3520DV200 MPP 1.0.5.0 SDK, mpp/extdrv/nvp6114
+# (nvp6114_ex.ko; in github.com/hi35xx/hi35xx-buildroot 0f39440,
+# package/himpp/himpp-hi3520dv200/hi3520dv200-mpp-1.0.5.0.tgz; byte-identical
+# copies in lishaoliang/opendvr and thatking/hisilicon_mpp). Its ioctl sets a
+# mode as nvp6114_720p_{30,25}fps() (the "140621 ver 0.1" bank 0-5 tables,
+# then the PLL and soft resets) and nvp6114_960H_setting(std, mask): mask 0
+# all four channels AHD 720P, 0x0F all 960H.
+
+def gen_6114(sdkdir):
+    texts = [open(os.path.join(sdkdir, f), 'rb').read().decode('gbk', 'replace').replace('\r', '')
+             for f in ('nvp6114.h', 'video.h', 'common.h', 'video.c')]
+    out = ["""/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* afe_nvp6114_seq.c — GENERATED by scripts/afe/nvp_vendor.py; do not edit.
+ *
+ * NVP6114 whole-chip mode set-ups, as facts (bank, register, value,
+ * order, pauses), from HiSilicon's Hi3520DV200 SDK driver (MPP 1.0.5.0,
+ * mpp/extdrv/nvp6114, video.c): nvp6114_720p_30fps()/_25fps() and
+ * nvp6114_960H_setting(). The output ports they set (bank 1 0xC0-0xCF)
+ * are left out: afe_set_port() sets those. */
+#include "afe_nvp.h"
+"""]
+
+    def run(fn, args=()):
+        x = Exec(texts, 'gpio_i2c_write', 'vdec_write_table')
+        x.consts['vdec_cnt'] = 1
+        x.call(fn, args)
+        return [op for op in x.ops if not (op[0] == 'w' and op[1] == 1 and 0xC0 <= op[2] <= 0xCF)]
+
+    def table(name, comment, ops):
+        out.append('/* %s */' % comment)
+        out.append('const nvp_chop_t %s[] = {' % name)
+        out.extend(whole_chip(ops))
+        out.append('};')
+        out.append('const unsigned %s_len = sizeof %s / sizeof %s[0];' % (name, name, name))
+        out.append('')
+
+    table('nvp6114_seq_30p', 'nvp6114_720p_30fps(): the NTSC/30P tables, PLL, soft reset',
+          run('nvp6114_720p_30fps'))
+    table('nvp6114_seq_25p', 'nvp6114_720p_25fps(): the PAL/25P tables, PLL, soft reset',
+          run('nvp6114_720p_25fps'))
+    for name, std, mask, what in (('ahd_ntsc', 0, 0x00, 'NTSC, all AHD 720P'),
+                                  ('ahd_pal', 1, 0x00, 'PAL, all AHD 720P'),
+                                  ('960h_ntsc', 0, 0x0F, 'NTSC, all 960H'),
+                                  ('960h_pal', 1, 0x0F, 'PAL, all 960H')):
+        table('nvp6114_seq_' + name, 'nvp6114_960H_setting(%s, 0x%02X): %s' % ('PAL' if std else 'NTSC', mask, what),
+              run('nvp6114_960H_setting', (std, mask)))
+    return '\n'.join(out).rstrip() + '\n'
+
+
 HEADER = """/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* afe_nvp6134_seq.c — GENERATED by scripts/afe/nvp_vendor.py; do not edit.
  *
@@ -778,6 +1123,12 @@ def board():
 
 if __name__ == '__main__':
     D = sys.argv[1]
+    if sys.argv[2] == 'c6114':
+        sys.stdout.write(gen_6114(D))
+        sys.exit(0)
+    if sys.argv[2] == 'c19xx':
+        sys.stdout.write(gen_19xx(D))
+        sys.exit(0)
     if sys.argv[2] == 'c6158':
         sys.stdout.write(gen_6158(D))
         sys.exit(0)

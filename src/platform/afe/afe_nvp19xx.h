@@ -7,20 +7,22 @@
 #include "afe_nvp.h"
 
 typedef struct {
-    const afe_reg_t *t;
+    const nvp_chop_t *t;
     const unsigned *n;
-} nvp19_table_t;
+} nvp19_seq_t;
 
+/* A chip's modes as its vendor driver sets them: the standard's common
+ * tables, then the width's writes (720H "SH720" or 960H, both 4 x 36 MHz
+ * at 144 MHz). */
 typedef struct {
-    nvp19_table_t ntsc, pal;                /* whole-chip recommended settings, 960H */
-    nvp19_table_t ntsc_960h, ntsc_720h;     /* the 960H/SH720 difference tables */
-    nvp19_table_t pal_960h, pal_720h;
-    /* The difference table lists bank 0 registers of channels 1-4 only;
-     * channels 5-8 are the same registers 0x80 higher. */
-    uint8_t mirror_ch58;
+    nvp19_seq_t ntsc, pal;
+    nvp19_seq_t ntsc_720h, ntsc_960h, pal_720h, pal_960h;
 } nvp19_variant_t;
 
-#define NVP19_TABLE(name) { name, &name##_len }
+#define NVP19_SEQ(name) { name, &name##_len }
+#define NVP19_VARIANT(c) { NVP19_SEQ(c##_seq_ntsc), NVP19_SEQ(c##_seq_pal), \
+    NVP19_SEQ(c##_seq_ntsc_720h), NVP19_SEQ(c##_seq_ntsc_960h), \
+    NVP19_SEQ(c##_seq_pal_720h), NVP19_SEQ(c##_seq_pal_960h) }
 
 int nvp19_init(afe_dev_t *d);
 int nvp19_set_inputs(afe_dev_t *d, const nvp19_variant_t *v, const afe_fmt_t *fmts);

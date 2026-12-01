@@ -6,10 +6,14 @@ The datasheets give whole-chip register values in two shapes: the register
 map, one row per register with its bit fields and a value per column
 (Def./NT/PAL or Def./30P/25P), and "recommended setting" grids, sixteen
 registers per row. Copying those by hand is where transcription errors
-come from, so src/platform/afe/afe_nvp_tables.c is generated from them:
+come from, so they are read by script. The drivers now write the vendor
+drivers' set-ups (scripts/afe/nvp_vendor.py); of the datasheet tables
+only the NVP6114 register-map defaults are still written (its D1, which no
+driver has), and the others stay here for checking the vendors' against:
 
-    nvp_tables.py dump  <chip.md>                 # every row, for reading
-    nvp_tables.py c     <md dir> > afe_nvp_tables.c
+    nvp_tables.py dump   <chip.md>                # every row, for reading
+    nvp_tables.py tables <md dir>                 # every table, JSON
+    nvp_tables.py c      <md dir> > afe_nvp_tables.c
 
 The Markdown carries `<!-- page N -->` markers (PDF page numbers); every
 emitted table says the section and pages it came from.
@@ -24,8 +28,14 @@ HEX = re.compile(r'^0x([0-9A-Fa-f]{1,2})$')
 BANK = re.compile(r'^BANK\s*(\d+)$', re.I)
 
 
+SPACED_HEX = re.compile(r'^0\s*x(\s*[0-9A-Fa-f]){1,2}$')
+
+
 def cells(line):
-    return [c.strip() for c in line.strip().strip('|').split('|')]
+    # The PDF conversion spaced out one NVP1918C grid row's cells ("0 x 4 0",
+    # bank 1 0x46-0x4F of 8.1.2/8.2.2): a value all the same.
+    return [re.sub(r'\s', '', c) if SPACED_HEX.match(c.strip()) else c.strip()
+            for c in line.strip().strip('|').split('|')]
 
 
 def parse(path):
@@ -135,6 +145,21 @@ def grid_map(rows, col, bank_reserved_prefix):
     return out
 
 
+def fix_1918c_ntsc_bank4(t):
+    """NVP1918C 8.1.5 (NTSC bank 4, p107) repeats row 0x70 as row 0x80, so
+    rows 0x80-0xAF are one row late. The register map's NT column (p65)
+    and both open drivers (Grain Media's GM8136 SDK nvp1918c_lib.c, JUAN's
+    ad_nvp1108_def.h) have row 0x80 as the grid's 0x90: shift them back."""
+    row = lambda a: [t.get((4, a + i), (None, 0))[0] for i in range(16)]
+    if row(0x80) != row(0x70):
+        return t
+    for a in (0x80, 0x90, 0xA0):
+        for i in range(16):
+            if (4, a + 0x10 + i) in t:
+                t[(4, a + i)] = t[(4, a + 0x10 + i)]
+    return t
+
+
 def pages(t):
     p = sorted({pg for _, pg in t.values()})
     return 'p%d' % p[0] if len(p) == 1 else 'p%d-p%d' % (p[0], p[-1])
@@ -167,37 +192,45 @@ def generate(mddir):
            ' * section and the PDF pages it was read from. Bank-select writes',
            ' * (0xFF) are left out: the writer selects banks itself. */',
            '#include "afe_nvp.h"', '']
-    r = parse(os.path.join(mddir, 'nvp1914.md'))
-    emit('nvp1914_ntsc', grid(r, '9.1'), 'NVP1914 9.1 NTSC Recommended Register Setting', out)
-    emit('nvp1914_pal', grid(r, '9.2'), 'NVP1914 9.2 PAL Recommended Register Setting', out)
-    emit('nvp1914_ntsc_960h', grid(r, '9.4', 'H960'), 'NVP1914 9.4 H960 (NTSC)', out)
-    emit('nvp1914_ntsc_720h', grid(r, '9.4', 'SH720'), 'NVP1914 9.4 SH720 (NTSC)', out)
-    emit('nvp1914_pal_960h', grid(r, '9.5', 'H960'), 'NVP1914 9.5 H960 (PAL)', out)
-    emit('nvp1914_pal_720h', grid(r, '9.5', 'SH720'), 'NVP1914 9.5 SH720 (PAL)', out)
-    r = parse(os.path.join(mddir, 'nvp1918.md'))
-    emit('nvp1918_ntsc', grid(r, '9.1'), 'NVP1918 9.1 NTSC Recommended Register Setting', out)
-    emit('nvp1918_pal', grid(r, '9.2'), 'NVP1918 9.2 PAL Recommended Register Setting', out)
-    emit('nvp1918_ntsc_960h', grid(r, '9.4', 'H960'), 'NVP1918 9.4 H960 (NTSC)', out)
-    emit('nvp1918_ntsc_720h', grid(r, '9.4', 'SH720'), 'NVP1918 9.4 SH720 (NTSC)', out)
-    emit('nvp1918_pal_960h', grid(r, '9.5', 'H960'), 'NVP1918 9.5 H960 (PAL)', out)
-    emit('nvp1918_pal_720h', grid(r, '9.5', 'SH720'), 'NVP1918 9.5 SH720 (PAL)', out)
-    r = parse(os.path.join(mddir, 'nvp1918c.md'))
-    emit('nvp1918c_ntsc', grid(r, '8.1'), 'NVP1918C 8.1 NTSC Recommended Register Setting', out)
-    emit('nvp1918c_pal', grid(r, '8.2'), 'NVP1918C 8.2 PAL Recommended Register Setting', out)
-    emit('nvp1918c_960h', grid(r, '8.4', 'H960'), 'NVP1918C 8.4 H960', out)
-    emit('nvp1918c_720h', grid(r, '8.4', 'SH720'), 'NVP1918C 8.4 SH720', out)
     r = parse(os.path.join(mddir, 'nvp6114.md'))
-    for col, nm in (('Def', 'def'), ('30P', '30p'), ('25P', '25p')):
+    for col, nm in (('Def', 'def'),):
         t = regmap(r, col)
         t.update(grid_map(r, col, 'Reserved BANK'))
         emit('nvp6114_' + nm, t, 'NVP6114 6. Register Description, column %s' % col, out)
     return '\n'.join(out)
 
 
+def tables(mddir):
+    """Every datasheet table by name, for comparing with the vendors'."""
+    out = {}
+    r = parse(os.path.join(mddir, 'nvp1914.md'))
+    for nm, sec, lb in (('ntsc', '9.1', None), ('pal', '9.2', None), ('ntsc_960h', '9.4', 'H960'),
+                        ('ntsc_720h', '9.4', 'SH720'), ('pal_960h', '9.5', 'H960'), ('pal_720h', '9.5', 'SH720')):
+        out['nvp1914_' + nm] = grid(r, sec, lb)
+    r = parse(os.path.join(mddir, 'nvp1918.md'))
+    for nm, sec, lb in (('ntsc', '9.1', None), ('pal', '9.2', None), ('ntsc_960h', '9.4', 'H960'),
+                        ('ntsc_720h', '9.4', 'SH720'), ('pal_960h', '9.5', 'H960'), ('pal_720h', '9.5', 'SH720')):
+        out['nvp1918_' + nm] = grid(r, sec, lb)
+    r = parse(os.path.join(mddir, 'nvp1918c.md'))
+    out['nvp1918c_ntsc'] = fix_1918c_ntsc_bank4(grid(r, '8.1'))
+    out['nvp1918c_pal'] = grid(r, '8.2')
+    out['nvp1918c_960h'] = grid(r, '8.4', 'H960')
+    out['nvp1918c_720h'] = grid(r, '8.4', 'SH720')
+    r = parse(os.path.join(mddir, 'nvp6114.md'))
+    for col in ('Def', '30P', '25P'):
+        t = regmap(r, col)
+        t.update(grid_map(r, col, 'Reserved BANK'))
+        out['nvp6114_' + col.lower()] = t
+    return out
+
+
 def main():
-    if len(sys.argv) != 3 or sys.argv[1] not in ('dump', 'c'):
+    if len(sys.argv) != 3 or sys.argv[1] not in ('dump', 'c', 'tables'):
         sys.exit(__doc__)
-    if sys.argv[1] == 'dump':
+    if sys.argv[1] == 'tables':
+        t = tables(sys.argv[2])
+        print(json.dumps({n: {'%d:%02X' % k: v[0] for k, v in sorted(tab.items())} for n, tab in t.items()}))
+    elif sys.argv[1] == 'dump':
         for row in parse(sys.argv[2]):
             print(json.dumps(row))
     else:

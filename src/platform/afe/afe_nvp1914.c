@@ -3,22 +3,19 @@
  * 4 output ports, video encoder (not used here).
  *
  * Written from the NVP1914 datasheet (11.27.2012, rev 0.0); pN is its PDF
- * page. The driver is the 960H family's (afe_nvp19xx.c); here are the
- * chip's tables and limits: the recommended NTSC and PAL settings (9.1,
- * p104; 9.2, p105) and the H960/SH720 differences (9.4, 9.5, p106),
- * generated into afe_nvp_tables.c. Registers it relies on: VIDEO_FORMAT
- * and AUTO in the tables (p65), VPORTx_SEQy, CH_OUT_SELx, VDO_x_EN (bank 1
+ * page. The driver is the 960H family's (afe_nvp19xx.c), with the mode
+ * set-ups of Grain Media's GM8136 SDK driver (nvp1914_lib.c); the
+ * datasheet's recommended settings (9.1, 9.2, 9.4, 9.5, p104-p106) are
+ * what they were checked against. Registers it relies on: VPORTx_SEQy, CH_OUT_SELx, VDO_x_EN (bank 1
  * 0xC0-0xCA, p89), VCLKx_SEL (0xCC-0xCF, p90), NOVID (0xD8, p91), H_LOCK
  * (0xEE, p94), Auto_NT (0xEF, p95), DEV_ID 0x81 (bank 1 0xF4, p95). Not
  * run on hardware. */
 #include "afe_nvp19xx.h"
 
-static const nvp19_variant_t v = {
-    NVP19_TABLE(nvp1914_ntsc), NVP19_TABLE(nvp1914_pal),
-    NVP19_TABLE(nvp1914_ntsc_960h), NVP19_TABLE(nvp1914_ntsc_720h),
-    NVP19_TABLE(nvp1914_pal_960h), NVP19_TABLE(nvp1914_pal_720h),
-    0,
-};
+/* The GM8136 SDK's modes, with its "reversion2" fix: DEV_ID 0x81 is the
+ * NVP1914 R2 (the R0/R1 report 0x80, the NVP1918's; Hi3521 SDK
+ * nvp1918.h). */
+static const nvp19_variant_t v = NVP19_VARIANT(nvp1914);
 
 static int set_inputs(afe_dev_t *d, const afe_fmt_t *f) { return nvp19_set_inputs(d, &v, f); }
 

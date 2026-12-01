@@ -10,9 +10,10 @@
  * the eight channels), CH_OUT_SELx, VDO_x_EN (bank 1 0xC0-0xCA, p99);
  * VCLKx_SEL (p100); NOVID_01-08 (0xD8, p101); H_LOCK (0xEE), Auto_NT
  * 01-04/05-08 (0xEF/0xF0, p105); DEV_ID 0x80 (bank 1 0xF4, p106).
- * Section 2.10.3 (p20) names the 4-channel D1 mode 108 MHz, but its
- * CH_OUT_SEL code 8 says 144 MHz (p99) and VCLKx_SEL has no 108 MHz step:
- * 144 it is.
+ * Section 2.10.3 (p20) names the 4-channel D1 mode 108 MHz: that is
+ * true D1 (27 MHz per channel) on a 108 MHz PLL, which JUAN's DVR code
+ * runs; the GM and HiSilicon drivers run SH720 at 144 MHz instead, as
+ * here.
  *
  * NVP1918C: datasheet 01.06.2014 rev 0.0. Recommended NTSC/PAL settings
  * 8.1/8.2 (p105-p108, banks 0-4), H960/SH720 differences 8.4 (p108, one
@@ -20,28 +21,15 @@
  * (p90), VCLK1/2_SEL [6:4] (p91), NOVID (0xD8, p91), H_LOCK (0xEE, p95),
  * AUTO_NT (0xEF/0xF0, p95), DEV_ID 0x82 (p96).
  *
- * Neither has run on hardware. */
+ * The mode set-ups are the GM8136 SDK driver's (afe_nvp19xx.c). Neither
+ * chip has run on hardware with this driver. */
 #include "afe_nvp19xx.h"
 
-/* The NVP1918's difference tables give bank 0 registers for channels 1-4
- * only (0x18/0x19, 0x30-0x33, 0x58-0x5B, p118). Its recommended tables
- * repeat bank 0 0x00-0x7F at 0x80-0xFF for channels 5-8 (p116), and the
- * NVP1918C's difference table writes the same rows as "0x10 / 0x90"
- * (p108): so channels 5-8 get the same values 0x80 higher. Inferred, so
- * D1 is marked partial. */
-static const nvp19_variant_t v1918 = {
-    NVP19_TABLE(nvp1918_ntsc), NVP19_TABLE(nvp1918_pal),
-    NVP19_TABLE(nvp1918_ntsc_960h), NVP19_TABLE(nvp1918_ntsc_720h),
-    NVP19_TABLE(nvp1918_pal_960h), NVP19_TABLE(nvp1918_pal_720h),
-    1,
-};
-
-static const nvp19_variant_t v1918c = {
-    NVP19_TABLE(nvp1918c_ntsc), NVP19_TABLE(nvp1918c_pal),
-    NVP19_TABLE(nvp1918c_960h), NVP19_TABLE(nvp1918c_720h),
-    NVP19_TABLE(nvp1918c_960h), NVP19_TABLE(nvp1918c_720h),
-    0,
-};
+/* The vendor's modes (afe_nvp19xx.c): its 720H is SH720, 720 pixels at
+ * 36 MHz per channel, on channels 5-8 as on 1-4 (bank 0 registers 0x80
+ * higher, bank 3 0x89-0x8F like 0x81-0x87). */
+static const nvp19_variant_t v1918 = NVP19_VARIANT(nvp1918);
+static const nvp19_variant_t v1918c = NVP19_VARIANT(nvp1918c);
 
 static int set_inputs_1918(afe_dev_t *d, const afe_fmt_t *f) { return nvp19_set_inputs(d, &v1918, f); }
 static int set_inputs_1918c(afe_dev_t *d, const afe_fmt_t *f) { return nvp19_set_inputs(d, &v1918c, f); }
@@ -52,7 +40,7 @@ static int set_inputs_1918c(afe_dev_t *d, const afe_fmt_t *f) { return nvp19_set
 static const afe_caps_t caps_1918 = {
     .chip = AFE_CHIP_NVP1918, .name = "NVP1918",
     .inputs = 8, .ports = 4,
-    .in_fmts = SD, .partial_fmts = D1, .detect_fmts = SD,
+    .in_fmts = SD, .detect_fmts = SD,
     .mux_mask = 1 | 2 | 4,
     .one_format = 1,
     .clocks_khz = { 36000, 72000, 144000 },

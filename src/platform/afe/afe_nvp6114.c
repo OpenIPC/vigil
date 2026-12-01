@@ -2,18 +2,21 @@
 /* afe_nvp6114.c — Nextchip NVP6114, 4-channel CVBS/AHD1.0 (720P25/30)
  * decoder, 2 output ports.
  *
- * Written from the NVP6114 datasheet (04.03.2014, rev 0.0); pN below is
- * its PDF page. Its register map (p37-p58) gives every register's value
- * for AHD 720P30 and 720P25 next to the reset default, reserved ones
- * included, and those columns are the mode tables written here
- * (afe_nvp6114_tables: nvp6114_30p, nvp6114_25p). The AHD mode is one
- * register for the whole chip (AHD_MD, bank 3 0x5C[6:4], p95), so all
- * four inputs run one format.
+ * Registers from the NVP6114 datasheet (04.03.2014, rev 0.0; pN below is
+ * its PDF page): ports, status, IDs. The modes are HiSilicon's driver's,
+ * the Hi3520DV200 SDK's nvp6114_ex (MPP 1.0.5.0, mpp/extdrv/nvp6114,
+ * video.c; afe_nvp6114_seq.c): its bank 0-5 tables ("140621 ver 0.1", two
+ * months newer than the datasheet's 30P/25P columns, which they differ
+ * from in about 120 registers), the PLL and soft resets, then
+ * nvp6114_960H_setting(), which sets every channel pair to AHD 720P or to
+ * 960H. The AHD mode is one register for the whole chip (AHD_MD, bank 3
+ * 0x5C[6:4], p95), so all four inputs run one format.
  *
- * SD has no such column: the chip is put back to its defaults (Def.) and
- * the SD registers are set from their descriptions, with the VIDEO_FORMAT
- * values the other Nextchip datasheets give (0xA0 NTSC, 0xDD PAL). That
- * is marked partial. Not run on hardware. */
+ * D1 (720H) has no recipe in any source (the driver's 108 MHz 720H code is
+ * dead): the chip is put back to its register-map defaults and the SD
+ * registers are set from their descriptions, with the VIDEO_FORMAT
+ * values the driver uses (0xA0 NTSC, 0xDD PAL). That is marked partial.
+ * Not run on hardware. */
 #include "afe_nvp.h"
 
 static int is_sd(afe_fmt_t f)
@@ -30,28 +33,35 @@ static int set_inputs(afe_dev_t *d, const afe_fmt_t *fmts)
     case AFE_FMT_NONE:
         return 0;
     case AFE_FMT_AHD_720P30:
-        return nvp_wr_table(d, nvp6114_30p, nvp6114_30p_len);
+        if ((rc = NVP_RUN(d, 0, nvp6114_seq_30p))) return rc;
+        return NVP_RUN(d, 0, nvp6114_seq_ahd_ntsc);
     case AFE_FMT_AHD_720P25:
-        return nvp_wr_table(d, nvp6114_25p, nvp6114_25p_len);
+        if ((rc = NVP_RUN(d, 0, nvp6114_seq_25p))) return rc;
+        return NVP_RUN(d, 0, nvp6114_seq_ahd_pal);
+    case AFE_FMT_CVBS_NTSC_960H:
+        if ((rc = NVP_RUN(d, 0, nvp6114_seq_30p))) return rc;
+        return NVP_RUN(d, 0, nvp6114_seq_960h_ntsc);
+    case AFE_FMT_CVBS_PAL_960H:
+        if ((rc = NVP_RUN(d, 0, nvp6114_seq_25p))) return rc;
+        return NVP_RUN(d, 0, nvp6114_seq_960h_pal);
     default:
         break;
     }
     if (!is_sd((afe_fmt_t)one)) return AFE_EUNSUP;
+    /* D1, from the datasheet alone. */
     if ((rc = nvp_wr_table(d, nvp6114_def, nvp6114_def_len))) return rc;
-    int pal = one == AFE_FMT_CVBS_PAL_D1 || one == AFE_FMT_CVBS_PAL_960H;
-    int h960 = one == AFE_FMT_CVBS_NTSC_960H || one == AFE_FMT_CVBS_PAL_960H;
+    int pal = one == AFE_FMT_CVBS_PAL_D1;
     for (int ch = 0; ch < 4; ++ch)
         if ((rc = nvp_wr(d, 0, (uint8_t)(0x08 + ch), pal ? 0xDD : 0xA0))) return rc;
     /* AHD_DATA_EN_x = 0: SD data (p94); AHD_MD = 0: SD mode (p95);
-     * HAR_MODE_x = 0: SD active region (p95). The defaults already are,
-     * written for a chip coming from AHD. */
+     * HAR_MODE_x = 0: SD active region (p95). */
     if ((rc = nvp_wr(d, 1, 0xD3, 0x00)) || (rc = nvp_rmw(d, 3, 0x5C, 0x70, 0x00)) ||
         (rc = nvp_wr(d, 4, 0x5C, 0x00)))
         return rc;
-    /* STD_MODE_SEL (bank 3 0x62[0], p95): 0 720H, 1 960H; the audio clock
-     * follows (AUD_ENABLE, bank 1 0x3E[7], p94: 0 H720, 1 AHD and H960). */
-    if ((rc = nvp_rmw(d, 3, 0x62, 0x01, h960 ? 0x01 : 0x00))) return rc;
-    return nvp_rmw(d, 1, 0x3E, 0x80, h960 ? 0x80 : 0x00);
+    /* STD_MODE_SEL (bank 3 0x62[0], p95) 0: 720H; AUD_ENABLE (bank 1
+     * 0x3E[7], p94) 0: H720. */
+    if ((rc = nvp_rmw(d, 3, 0x62, 0x01, 0x00))) return rc;
+    return nvp_rmw(d, 1, 0x3E, 0x80, 0x00);
 }
 
 /* 27 MHz 720H, 36 MHz 960H, 72 MHz AHD per channel (2.10.1-2.10.5, p17-p21). */
@@ -86,8 +96,11 @@ static int set_port(afe_dev_t *d, int port, const afe_port_cfg_t *cfg, int dry)
     else if (clk == 54000 || clk == 72000) sel = 4, phases = 2;
     else if (clk == 108000 || clk == 144000) sel = 6, phases = 2;
     else return AFE_EUNSUP;
-    if (cfg->phase >= phases) return AFE_EINVAL;
-    int dly = cfg->delay >= 0 ? cfg->delay : 0;      /* the tables' 0x60 */
+    if (cfg->phase > phases) return AFE_EINVAL;
+    int step = cfg->phase ? cfg->phase - 1 : 0;
+    /* The driver's ports: 0x66 for two AHD inputs (144 MHz), 0x46 for two
+     * 960H (72 MHz): the first phase, delay 6 (the datasheet's 0x60 has 0). */
+    int dly = cfg->delay >= 0 ? cfg->delay : 6;
     if (dry) return 0;
 
     /* VPORTx_SEQy (p79): channel numbers 0-3, slot order. */
@@ -103,7 +116,7 @@ static int set_port(afe_dev_t *d, int port, const afe_port_cfg_t *cfg, int dry)
     if ((rc = port == 0 ? nvp_rmw(d, 1, 0xC8, 0x0F, outsel)
                         : nvp_rmw(d, 1, 0xC8, 0xF0, (uint8_t)(outsel << 4))))
         return rc;
-    if ((rc = nvp_wr(d, 1, (uint8_t)(0xCC + port), (uint8_t)((sel + cfg->phase) << 4 | dly)))) return rc;
+    if ((rc = nvp_wr(d, 1, (uint8_t)(0xCC + port), (uint8_t)((sel + step) << 4 | dly)))) return rc;
     return nvp_rmw(d, 1, 0xCA, (uint8_t)(1u << port), (uint8_t)(1u << port));   /* VDO_x_EN (p79) */
 }
 
@@ -156,7 +169,7 @@ static const afe_caps_t caps = {
     .chip = AFE_CHIP_NVP6114, .name = "NVP6114",
     .inputs = 4, .ports = 2,
     .in_fmts = SD | B(AFE_FMT_AHD_720P25) | B(AFE_FMT_AHD_720P30),
-    .partial_fmts = SD,
+    .partial_fmts = B(AFE_FMT_CVBS_NTSC_D1) | B(AFE_FMT_CVBS_PAL_D1),
     .detect_fmts = SD | B(AFE_FMT_AHD_720P25) | B(AFE_FMT_AHD_720P30),
     .mux_mask = 1 | 2 | 4,      /* 4 for SD only */
     .one_format = 1,

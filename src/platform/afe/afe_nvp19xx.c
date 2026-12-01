@@ -3,10 +3,21 @@
  * (4 inputs, 4 ports), NVP1918 (8 inputs, 4 ports), NVP1918C (8 inputs,
  * 2 ports). Their datasheets have one register layout for format, output
  * and status (the variant files cite their own pages), and give the
- * chip's setting as whole-chip "Recommended Register Setting" tables: one
- * for NTSC, one for PAL (both 960H), and the registers that differ for
- * 720H ("SH720", 720 pixels at 36 MHz). Those tables are the mode, so a
- * chip runs one standard and one width on all its inputs. */
+ * chip's setting as whole-chip tables: one standard and one width for
+ * every input.
+ *
+ * The set-up is the vendor drivers': Grain Media's GM8136 SDK
+ * (github.com/wafgo/gm8136_sdk 34d0399, front_end/decoder/nextchip/
+ * nvp19*_lib.c), whose mode functions the HiSilicon Hi3521 SDK's nvp1918
+ * driver (nvp1918_ver0.6.0) and JUAN's DVR code (dulton/hidvr-git,
+ * ad_nvp1108.c) match register for register outside the ports. They
+ * differ from the datasheets' recommended tables where those are wrong or
+ * old: the NVP1918's PLL is set to 144 MHz there (0x4A/0x4B 0x03/0x10,
+ * then latched), where its datasheet tables leave 108 MHz, with which no
+ * 36 MHz-per-channel port can run; its 960H mode sets bank 3 0x80-0x8F,
+ * 0x62, 0x68/0x69 and bank 2 0x12 the tables leave out; the NVP1914 R2's
+ * H_DELAY must be odd ("VALUE NEEDS TO BE ODD", 0x6D/0x7F for 720H); the
+ * delays are tuned. */
 #include "afe_nvp19xx.h"
 
 int nvp19_set_inputs(afe_dev_t *d, const nvp19_variant_t *v, const afe_fmt_t *fmts)
@@ -16,19 +27,11 @@ int nvp19_set_inputs(afe_dev_t *d, const nvp19_variant_t *v, const afe_fmt_t *fm
     if (one == AFE_FMT_NONE) return 0;
     int pal = one == AFE_FMT_CVBS_PAL_D1 || one == AFE_FMT_CVBS_PAL_960H;
     int d1 = one == AFE_FMT_CVBS_NTSC_D1 || one == AFE_FMT_CVBS_PAL_D1;
-    const nvp19_table_t *std = pal ? &v->pal : &v->ntsc;
-    const nvp19_table_t *w = d1 ? (pal ? &v->pal_720h : &v->ntsc_720h)
-                                : (pal ? &v->pal_960h : &v->ntsc_960h);
-    int rc;
-    if ((rc = nvp_wr_table(d, std->t, *std->n))) return rc;
-    for (unsigned i = 0; i < *w->n; ++i) {
-        const afe_reg_t *r = &w->t[i];
-        if ((rc = nvp_wr(d, r->bank, r->reg, r->val))) return rc;
-        if (v->mirror_ch58 && r->bank == 0 && r->reg < 0x80 &&
-            (rc = nvp_wr(d, 0, (uint8_t)(r->reg + 0x80), r->val)))
-            return rc;
-    }
-    return 0;
+    const nvp19_seq_t *std = pal ? &v->pal : &v->ntsc;
+    const nvp19_seq_t *w = d1 ? (pal ? &v->pal_720h : &v->ntsc_720h)
+                              : (pal ? &v->pal_960h : &v->ntsc_960h);
+    int rc = nvp_run_chops(d, 0, std->t, *std->n);
+    return rc ? rc : nvp_run_chops(d, 0, w->t, *w->n);
 }
 
 /* 36 MHz per channel in both widths (2.10.1 "36MHz 720H/960H 1-CH D1"). */
@@ -56,7 +59,10 @@ int nvp19_set_port(afe_dev_t *d, int port, const afe_port_cfg_t *cfg, int dry)
     case 144000: sel = 6; phases = 2; break;
     default: return AFE_EUNSUP;
     }
-    if (cfg->phase >= phases) return AFE_EINVAL;
+    /* Every driver clocks its 4-channel ports 0x70: the 144 MHz step's
+     * second phase, no delay. No source shows a 1- or 2-channel port. */
+    int step = cfg->phase ? cfg->phase - 1 : sel == 6;
+    if (step >= phases) return AFE_EINVAL;
     int dly = cfg->delay >= 0 ? cfg->delay : 0;
     if (dry) return 0;
 
@@ -77,7 +83,7 @@ int nvp19_set_port(afe_dev_t *d, int port, const afe_port_cfg_t *cfg, int dry)
     if ((rc = port % 2 ? nvp_rmw(d, 1, reg, 0xF0, (uint8_t)(outsel << 4))
                        : nvp_rmw(d, 1, reg, 0x0F, outsel)))
         return rc;
-    if ((rc = nvp_wr(d, 1, (uint8_t)(0xCC + port), (uint8_t)((sel + cfg->phase) << 4 | dly)))) return rc;
+    if ((rc = nvp_wr(d, 1, (uint8_t)(0xCC + port), (uint8_t)((sel + step) << 4 | dly)))) return rc;
     return nvp_rmw(d, 1, 0xCA, (uint8_t)(1u << port), (uint8_t)(1u << port));   /* VDO_x_EN */
 }
 

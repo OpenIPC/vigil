@@ -242,11 +242,13 @@ add_library(vigil_afe STATIC
   src/platform/afe/afe_i2c_linux.c
   src/platform/afe/afe_nvp_tables.c
   src/platform/afe/afe_nvp6114.c
+  src/platform/afe/afe_nvp6114_seq.c
   src/platform/afe/afe_nvp6134.c
   src/platform/afe/afe_nvp6134_seq.c
   src/platform/afe/afe_nvp6158.c
   src/platform/afe/afe_nvp6158_seq.c
   src/platform/afe/afe_nvp19xx.c
+  src/platform/afe/afe_nvp19xx_seq.c
   src/platform/afe/afe_nvp1914.c
   src/platform/afe/afe_nvp1918.c)
 target_include_directories(vigil_afe PUBLIC src/platform/afe)

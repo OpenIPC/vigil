@@ -108,15 +108,7 @@ afe_fmt_t nvp_uni_classify(uint8_t code);
 
 /* Generated from the datasheets (afe_nvp_tables.c). */
 #define NVP_TABLE(name) extern const afe_reg_t name[]; extern const unsigned name##_len
-NVP_TABLE(nvp1914_ntsc); NVP_TABLE(nvp1914_pal);
-NVP_TABLE(nvp1914_ntsc_960h); NVP_TABLE(nvp1914_ntsc_720h);
-NVP_TABLE(nvp1914_pal_960h); NVP_TABLE(nvp1914_pal_720h);
-NVP_TABLE(nvp1918_ntsc); NVP_TABLE(nvp1918_pal);
-NVP_TABLE(nvp1918_ntsc_960h); NVP_TABLE(nvp1918_ntsc_720h);
-NVP_TABLE(nvp1918_pal_960h); NVP_TABLE(nvp1918_pal_720h);
-NVP_TABLE(nvp1918c_ntsc); NVP_TABLE(nvp1918c_pal);
-NVP_TABLE(nvp1918c_960h); NVP_TABLE(nvp1918c_720h);
-NVP_TABLE(nvp6114_def); NVP_TABLE(nvp6114_30p); NVP_TABLE(nvp6114_25p);
+NVP_TABLE(nvp6114_def);
 
 /* From the vendor's NVP6134C driver (afe_nvp6134_seq.c, generated). */
 #define NVP_SEQ(name) extern const nvp_chop_t name[]; extern const unsigned name##_len
@@ -131,6 +123,15 @@ NVP_SEQ(nvp6134_seq_tvi_720p25); NVP_SEQ(nvp6134_seq_tvi_720p30);
 NVP_SEQ(nvp6134_seq_tvi_1080p25); NVP_SEQ(nvp6134_seq_tvi_1080p30);
 NVP_SEQ(nvp6134_seq_cvi_720p25); NVP_SEQ(nvp6134_seq_cvi_720p30);
 NVP_SEQ(nvp6134_seq_cvi_1080p25); NVP_SEQ(nvp6134_seq_cvi_1080p30);
+/* From HiSilicon's Hi3520DV200 SDK NVP6114 driver (afe_nvp6114_seq.c). */
+NVP_SEQ(nvp6114_seq_30p); NVP_SEQ(nvp6114_seq_25p);
+NVP_SEQ(nvp6114_seq_ahd_ntsc); NVP_SEQ(nvp6114_seq_ahd_pal);
+NVP_SEQ(nvp6114_seq_960h_ntsc); NVP_SEQ(nvp6114_seq_960h_pal);
+/* From Grain Media's GM8136 SDK NVP19xx drivers (afe_nvp19xx_seq.c). */
+#define NVP19_SEQS(c) NVP_SEQ(c##_seq_ntsc); NVP_SEQ(c##_seq_pal); \
+    NVP_SEQ(c##_seq_ntsc_720h); NVP_SEQ(c##_seq_ntsc_960h); \
+    NVP_SEQ(c##_seq_pal_720h); NVP_SEQ(c##_seq_pal_960h)
+NVP19_SEQS(nvp1914); NVP19_SEQS(nvp1918); NVP19_SEQS(nvp1918c);
 /* From Rockchip's port of the NVP6158 driver (afe_nvp6158_seq.c, generated). */
 NVP_SEQ(nvp6158_seq_init); NVP_SEQ(nvp6158_seq_novideo);
 NVP_SEQ(nvp6158_seq_cvbs_ntsc_d1); NVP_SEQ(nvp6158_seq_cvbs_pal_d1);
