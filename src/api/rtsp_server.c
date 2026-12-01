@@ -1240,6 +1240,25 @@ int rtsp_server_range(const char *h, uint64_t origin_us, uint64_t *from_us, uint
     } else {
         return -1;
     }
+    if (*clock) {
+        /* The times have dashes of their own (2026-11-30T10:15:00-03:00):
+         * the range's is the one with a time, or nothing, on each side. */
+        size_t vl = strcspn(h, ";, \r\n");
+        for (const char *d = memchr(h, '-', vl); d; d = memchr(d + 1, '-', (size_t)(h + vl - d - 1))) {
+            size_t al = (size_t)(d - h), bl = vl - al - 1;
+            if (al >= sizeof a || bl >= sizeof b) continue;
+            memcpy(a, h, al);
+            a[al] = 0;
+            memcpy(b, d + 1, bl);
+            b[bl] = 0;
+            uint64_t x = 0, y = 0;
+            if ((a[0] && rtsp_server_time(a, &x) < 0) || (b[0] && rtsp_server_time(b, &y) < 0)) continue;
+            *from_us = x;
+            *to_us = y;
+            return a[0] ? 1 : 0;
+        }
+        return -1;
+    }
     const char *dash = strchr(h, '-');
     if (!dash || (size_t)(dash - h) >= sizeof a) return -1;
     memcpy(a, h, (size_t)(dash - h));
@@ -1249,11 +1268,7 @@ int rtsp_server_range(const char *h, uint64_t origin_us, uint64_t *from_us, uint
     uint64_t v[2] = { 0, 0 };
     const char *s[2] = { a, b };
     for (int i = 0; i < 2; ++i) {
-        if (!s[i][0] || (!*clock && !strcmp(s[i], "now"))) continue;
-        if (*clock) {
-            if (rtsp_server_time(s[i], &v[i]) < 0) return -1;
-            continue;
-        }
+        if (!s[i][0] || !strcmp(s[i], "now")) continue;
         /* npt: seconds, or h:m:s, from the session's start */
         double secs = 0;
         int hh, mm, k = 0;

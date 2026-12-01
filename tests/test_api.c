@@ -566,6 +566,18 @@ static void test_rtsp_server_play(void)
     CHECK(rtsp_server_range("smpte=0:10:00-", 0, &f, &to, &clk) < 0 && rtsp_server_range("npt=x-", 0, &f, &to, &clk) < 0 &&
               rtsp_server_range("clock=2026-", 0, &f, &to, &clk) < 0,
           "Range: smpte, garbage refused");
+    /* The ISO times with dashes of their own (rtsp_server_time takes them). */
+    CHECK(rtsp_server_range("clock=2026-11-30T10:15:00Z-2026-11-30T10:16:00Z", 0, &f, &to, &clk) == 1 && f == T &&
+              to == T + 60000000 && clk, "Range: clock= with dashed times, closed");
+    CHECK(rtsp_server_range("clock=2026-11-30T10:15:00Z-", 0, &f, &to, &clk) == 1 && f == T && !to,
+          "Range: clock= with a dashed time, open");
+    CHECK(rtsp_server_range("clock=2026-11-30T05:15:00-05:00-2026-11-30T10:16:00+00:00;x=1", 0, &f, &to, &clk) == 1 &&
+              f == T && to == T + 60000000, "Range: clock= with negative and positive offsets");
+    CHECK(rtsp_server_range("clock=-2026-11-30T10:15:00Z", 0, &f, &to, &clk) == 0 && to == T,
+          "Range: clock=-t, dashed");
+    CHECK(rtsp_server_range("clock=2026-11-30T10:15:00Z-2026-11", 0, &f, &to, &clk) < 0,
+          "Range: clock= with half a time after: refused");
+
 }
 
 static void test_rtsp_server_sdp(void)
