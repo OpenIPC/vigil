@@ -1,0 +1,511 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""nvp_vendor.py — register facts from Nextchip's NVP6134C vendor driver.
+
+Reads the driver's C source as text — it never compiles or runs it — and
+evaluates the straight-line register writes of its channel set-up
+functions for each channel and video format, following the calls between
+them. The writes come out as afe_nvp6134_seq.c: one table per format, in
+the channel-relative form of nvp_chop_t (afe_nvp.h). Only facts (banks,
+registers, values, their order, pauses) are taken from the source.
+
+The source is OpenIPC/openhisilicon kernel/nvp6134c (Nextchip's
+nvp6134_ex_170306 reference driver, imported in commit 396a491), the
+driver that ran the Xiongmai Hi3520DV200 board's NVP6134 (vigil#29).
+
+usage: nvp_vendor.py <kernel/nvp6134c> c > src/platform/afe/afe_nvp6134_seq.c
+       nvp_vendor.py <kernel/nvp6134c> dump MODE VFMT CH   # one channel, raw
+       nvp_vendor.py <kernel/nvp6134c> board               # the board's state vs ours
+"""
+import os
+import re
+import sys
+
+CONST = {'PAL': 1, 'NTSC': 0}
+
+
+def strip(text):
+    text = re.sub(r'/\*.*?\*/', ' ', text, flags=re.S)
+    text = re.sub(r'//[^\n]*', '', text)
+    out, stack = [], []
+    for line in text.split('\n'):
+        s = line.strip()
+        m = re.match(r'#\s*(if|ifdef|ifndef|else|endif|elif)\b(.*)', s)
+        if m:
+            d, arg = m.group(1), m.group(2).strip()
+            if d == 'if':
+                stack.append(arg.split()[0] not in ('0',))
+            elif d == 'ifdef':
+                stack.append(False)          # none of their options are on
+            elif d == 'ifndef':
+                stack.append(True)
+            elif d == 'else':
+                stack[-1] = not stack[-1]
+            elif d == 'endif':
+                stack.pop()
+            continue
+        if all(stack):
+            out.append(line)
+    return '\n'.join(out)
+
+
+class Src:
+    def __init__(self, paths):
+        self.text = ''
+        for p in paths:
+            raw = open(p, 'rb').read().decode('gbk', 'replace').replace('\r', '')
+            self.text += strip(raw) + '\n'
+        self.defs = {}
+        for m in re.finditer(r'#define\s+(\w+)\s+(0x[0-9a-fA-F]+|\d+)\b', self.text):
+            self.defs[m.group(1)] = int(m.group(2), 0)
+
+    def body(self, name):
+        m = re.search(r'\n\s*(?:static\s+)?(?:void|int|unsigned\s+\w+)\s+' + name + r'\s*\([^)]*\)\s*\{', self.text)
+        if not m:
+            raise KeyError(name)
+        i, depth = m.end(), 1
+        while depth:
+            c = self.text[i]
+            depth += c == '{'
+            depth -= c == '}'
+            i += 1
+        return self.text[m.end():i - 1]
+
+
+# ---- expressions: a Pratt parser over C integer expressions ----------------
+TOK = re.compile(r'\s*(0x[0-9a-fA-F]+|\d+|[A-Za-z_]\w*|==|!=|<=|>=|<<|>>|&&|\|\||[-+*/%()?:<>&|^~!])')
+
+BIN = {'||': 1, '&&': 2, '|': 3, '^': 4, '&': 5, '==': 6, '!=': 6, '<': 7, '>': 7, '<=': 7, '>=': 7,
+       '<<': 8, '>>': 8, '+': 9, '-': 9, '*': 10, '/': 10, '%': 10}
+
+
+def ev(expr, env):
+    toks, pos = [], 0
+    expr = expr.strip()
+    while pos < len(expr):
+        m = TOK.match(expr, pos)
+        if not m:
+            raise ValueError('bad expr ' + expr)
+        toks.append(m.group(1))
+        pos = m.end()
+    toks.append(None)
+    i = [0]
+
+    def peek():
+        return toks[i[0]]
+
+    def nxt():
+        t = toks[i[0]]
+        i[0] += 1
+        return t
+
+    def atom():
+        t = nxt()
+        if t == '(':
+            v = parse(0)
+            assert nxt() == ')'
+            return v
+        if t == '-':
+            return -atom()
+        if t == '~':
+            return ~atom()
+        if t == '!':
+            return int(not atom())
+        if re.match(r'0x|\d', t):
+            return int(t, 0)
+        if t in env:
+            return env[t]
+        raise ValueError('unknown name %s in %s' % (t, expr))
+
+    def parse(minp):
+        left = atom()
+        while True:
+            t = peek()
+            if t == '?' and minp == 0:
+                nxt()
+                a = parse(0)
+                assert nxt() == ':'
+                b = parse(0)
+                left = a if left else b
+                continue
+            p = BIN.get(t)
+            if p is None or p <= minp - 1 or p < minp:
+                return left
+            nxt()
+            right = parse(p + 1)
+            left = {'||': lambda a, b: int(bool(a or b)), '&&': lambda a, b: int(bool(a and b)),
+                    '|': lambda a, b: a | b, '^': lambda a, b: a ^ b, '&': lambda a, b: a & b,
+                    '==': lambda a, b: int(a == b), '!=': lambda a, b: int(a != b),
+                    '<': lambda a, b: int(a < b), '>': lambda a, b: int(a > b),
+                    '<=': lambda a, b: int(a <= b), '>=': lambda a, b: int(a >= b),
+                    '<<': lambda a, b: a << b, '>>': lambda a, b: a >> b,
+                    '+': lambda a, b: a + b, '-': lambda a, b: a - b, '*': lambda a, b: a * b,
+                    '/': lambda a, b: a // b, '%': lambda a, b: a % b}[t](left, right)
+
+    v = parse(0)
+    assert peek() is None, expr
+    return v
+
+
+def split_args(s):
+    out, depth, cur = [], 0, ''
+    for c in s:
+        if c == ',' and depth == 0:
+            out.append(cur)
+            cur = ''
+            continue
+        depth += c in '(['
+        depth -= c in ')]'
+        cur += c
+    out.append(cur)
+    return [a.strip() for a in out]
+
+
+class Run:
+    """Evaluate functions; `bank` is the bank the chip has selected."""
+
+    def __init__(self, src, follow, writer='gpio_i2c_write', reader='gpio_i2c_read'):
+        self.src, self.follow = src, follow
+        self.writer, self.reader = writer, reader
+        self.ops, self.bank = [], None
+
+    def call(self, name, env, case=None):
+        body = self.src.body(name)
+        if case is not None:
+            body = case_block(body, case)
+        env = dict(env)
+        pend = {}
+        for st in statements(body):
+            st = st.strip()
+            if not st or st.startswith('printk') or st.startswith('return'):
+                continue
+            if re.match(r'(const\s+)?(unsigned\s+)?(char|int)\s+[\w,\s]+$', st):
+                continue
+            m = re.match(r'(\w+)\s*=\s*' + self.reader + r'\s*\((.*)\)$', st)
+            if m:
+                a = split_args(m.group(2))
+                pend[m.group(1)] = [self.bank, ev(a[-1], env), 0, 0]
+                continue
+            m = re.match(r'_?(CLE|SET)_BIT\s*\(\s*(\w+)\s*,(.*)\)$', st)
+            if m:
+                bit = 1 << ev(m.group(3), env)
+                p = pend[m.group(2)]
+                if m.group(1) == 'CLE':
+                    p[2] |= bit
+                    p[3] &= ~bit
+                else:
+                    p[3] |= bit
+                continue
+            m = re.match(r'(\w+)\s*&=\s*~\s*\(\s*1\s*<<\s*(.*)\)$', st)
+            if m and m.group(1) in pend:
+                bit = 1 << ev(m.group(2), env)
+                pend[m.group(1)][2] |= bit
+                continue
+            m = re.match(self.writer + r'\s*\((.*)\)$', st)
+            if m:
+                a = split_args(m.group(1))
+                reg = ev(a[1], env)
+                if a[2] in pend:
+                    p = pend.pop(a[2])
+                    assert p[0] == self.bank and p[1] == reg, st
+                    self.ops.append(('rmw', self.bank, reg, p[2], p[3]))
+                    continue
+                val = ev(a[2], env) & 0xFF
+                if reg == 0xFF:
+                    self.bank = val
+                else:
+                    self.ops.append(('w', self.bank, reg, val))
+                continue
+            m = re.match(r'msleep\s*\((.*)\)$', st)
+            if m:
+                self.ops.append(('sleep', ev(m.group(1), env)))
+                continue
+            m = re.match(r'(\w+)\s*\((.*)\)$', st)
+            if m and m.group(1) in self.follow:
+                args = split_args(m.group(2))
+                params = self.follow[m.group(1)]
+                sub = {k: ev(v, env) for k, v in zip(params, args)}
+                self.call(m.group(1), dict(CONST, **sub))
+                continue
+            raise ValueError('statement not understood in %s: %r' % (name, st))
+
+
+def statements(body):
+    out, cur, depth = [], '', 0
+    for c in body:
+        if c == ';' and depth == 0:
+            out.append(cur.strip())
+            cur = ''
+            continue
+        if c in '{}':
+            if cur.strip():
+                raise ValueError('control flow: ' + cur.strip()[:80])
+            continue
+        depth += c == '('
+        depth -= c == ')'
+        cur += c
+    if cur.strip():
+        out.append(cur.strip())
+    return out
+
+
+def case_block(body, label):
+    m = re.search(r'case\s+' + label + r'\s*:', body)
+    if not m:
+        return ''
+    rest = body[m.end():]
+    end = re.search(r'\bbreak\s*;', rest)
+    rest = rest[:end.start()]
+    return re.sub(r'case\s+\w+\s*:', '', rest)
+
+
+# ---- NVP6134C -----------------------------------------------------------
+FUNCS = {
+    0x00: 'nvp6134_setchn_720h', 0x01: 'nvp6134_setchn_960h',
+    0x10: 'nvp6134_setchn_ahd_720p', 0x18: 'nvp6134_setchn_ahd_720p5060',
+    0x20: 'nvp6134_setchn_ahd_1080p2530', 0x24: 'nvp6134_setchn_ahd_1080p_novideo',
+    0x30: 'nvp6134_setchn_ahd_3MNRT', 0x31: 'nvp6134_setchn_ahd_3M',
+    0x40: 'nvp6134_setchn_ahd_QHD_NRT', 0x41: 'nvp6134_setchn_ahd_QHD',
+    0x50: 'nvp6134_setchn_ahd_5MNRT', 0x56: 'nvp6134_setchn_ahd_5M_20p',
+    0x11: 'nvp6134_setchn_exc_720p', 0x12: 'nvp6134_setchn_exta_720p', 0x13: 'nvp6134_setchn_extb_720p',
+    0x19: 'nvp6134_setchn_exc_720p5060', 0x1A: 'nvp6134_setchn_ext_720p5060',
+    0x21: 'nvp6134_setchn_exc_1080p2530', 0x22: 'nvp6134_setchn_ext_1080p2530',
+}
+EQ_LABEL = {0x00: 'NVP6134_VI_720H', 0x01: 'NVP6134_VI_960H', 0x10: 'NVP6134_VI_720P_2530',
+            0x18: 'NVP6134_VI_720P_5060', 0x20: 'NVP6134_VI_1080P_2530', 0x30: 'NVP6134_VI_3M_NRT',
+            0x31: 'NVP6134_VI_3M', 0x40: 'NVP6134_VI_4M_NRT', 0x41: 'NVP6134_VI_4M',
+            0x50: 'NVP6134_VI_5M_NRT', 0x56: 'NVP6134_VI_5M_20P',
+            0x11: 'NVP6134_VI_EXC_720P', 0x12: 'NVP6134_VI_EXT_720PA', 0x13: 'NVP6134_VI_EXT_720PB',
+            0x19: 'NVP6134_VI_EXC_720PRT', 0x1A: 'NVP6134_VI_EXT_720PRT',
+            0x21: 'NVP6134_VI_EXC_1080P', 0x22: 'NVP6134_VI_EXT_1080P'}
+FOLLOW = {f: ('ch', 'vfmt') for f in list(FUNCS.values()) + [
+    'nvp6134_setchn_common_cvbs', 'nvp6134_setchn_common_720p', 'nvp6134_setchn_common_fhd',
+    'nvp6134_setchn_common_3M', 'nvp6134_setchn_ext_bsf']}
+FOLLOW['nvp6134_set_common_value'] = ('ch', 'mode')
+
+
+def chnmode(r, ch, vfmt, mode):
+    """nvp6134_set_chnmode() (video.c), coax/A-CP set-up left out."""
+    env = dict(CONST, ch=ch, vfmt=vfmt, mode=mode)
+    r.call('nvp6134_set_common_value', env)
+    r.call(FUNCS[mode], env)
+    if mode != 0x24:
+        # acp_each_setting(ch) comes first: coax only, not followed
+        eq(r, env, mode)
+    r.bank = 9
+    r.ops.append(('w', 9, 0x40 + ch % 4, 0x61))
+    r.ops.append(('sleep', 35))
+    r.ops.append(('w', 9, 0x40 + ch % 4, 0x60 if mode < 0x10 else 0x00))
+    r.bank = 0
+    r.ops.append(('w', 0, 0x00 + ch % 4, 0x00))
+
+
+def eq(r, env, mode):
+    body = src.body('eq_init_each_format')
+    # the part before the switch, then the case block
+    head = body[:body.index('switch')]
+    for st in statements(head):
+        if st.startswith('gpio_i2c_write'):
+            a = split_args(st[st.index('(') + 1:-1])
+            reg, val = ev(a[1], env), ev(a[2], env)
+            if reg == 0xFF:
+                r.bank = val
+            else:
+                r.ops.append(('w', r.bank, reg, val))
+    sw = body[body.index('switch'):]
+    blk = case_block(sw, EQ_LABEL[mode])
+    for st in statements(blk):
+        if not st or st.startswith('printk'):
+            continue
+        a = split_args(st[st.index('(') + 1:-1])
+        assert st.startswith('gpio_i2c_write'), st
+        reg, val = ev(a[1], env), ev(a[2], env)
+        if reg == 0xFF:
+            r.bank = val
+        else:
+            r.ops.append(('w', r.bank, reg, val))
+
+
+def run(ch, vfmt, mode):
+    r = Run(src, FOLLOW)
+    chnmode(r, ch, vfmt, mode)
+    return r.ops
+
+
+def fmt(op):
+    if op[0] == 'w':
+        return 'w  %02X %02X %02X' % op[1:]
+    if op[0] == 'rmw':
+        return 'rmw %02X %02X clr %02X set %02X' % op[1:]
+    return 'sleep %d' % op[1]
+
+
+
+# ---- channel-relative encoding ------------------------------------------------
+STRIDES = [(0, 'R0'), (1, 'R1'), (4, 'R4'), (6, 'R6'), (7, 'R7'), (0x10, 'R10'), (0x20, 'R20')]
+
+
+def encode(per_ch):
+    """per_ch: four op lists (channels 0-3) -> list of (opname, bank, reg, val)."""
+    n = len(per_ch[0])
+    assert all(len(p) == n for p in per_ch), [len(p) for p in per_ch]
+    out = []
+    for i in range(n):
+        ops = [p[i] for p in per_ch]
+        k = ops[0][0]
+        assert all(o[0] == k for o in ops)
+        if k == 'sleep':
+            assert all(o == ops[0] for o in ops)
+            out.append(('SLEEP', 0, 0, ops[0][1]))
+            continue
+        banks = [o[1] for o in ops]
+        regs = [o[2] for o in ops]
+        if all(b == banks[0] for b in banks):
+            bm = ''
+        elif banks == [banks[0] + c for c in range(4)]:
+            bm = 'BCH'
+        elif banks == [banks[0] + c // 2 for c in range(4)]:
+            bm = 'BCH2'
+        else:
+            raise ValueError(ops)
+        rm = None
+        if regs == [regs[0] + 0x80 * (c % 2) for c in range(4)]:
+            rm = 'R80'
+        for s, name in STRIDES:
+            if regs == [regs[0] + s * c for c in range(4)]:
+                rm = name
+                break
+        if rm is None:
+            raise ValueError(ops)
+        if k == 'w':
+            vals = [o[3] for o in ops]
+            if all(v == vals[0] for v in vals):
+                out.append(('W', bm, rm, banks[0], regs[0], vals[0]))
+            else:
+                assert vals[0] == vals[2] and vals[1] == vals[3], ops
+                out.append(('WEVEN', bm, rm, banks[0], regs[0], vals[0]))
+                out.append(('WODD', bm, rm, banks[0], regs[0], vals[1]))
+        else:
+            clr = [o[3] for o in ops]
+            st = [o[4] for o in ops]
+            if clr == [1 << c for c in range(4)] and not any(st):
+                out.append(('CLR', bm, rm, banks[0], regs[0], 0))
+            elif st == [1 << c for c in range(4)] and clr == [0] * 4:
+                out.append(('SET', bm, rm, banks[0], regs[0], 0))
+            else:
+                raise ValueError(ops)
+    return out
+
+
+def c_ops(enc):
+    lines = []
+    for e in enc:
+        if e[0] == 'SLEEP':
+            lines.append('    NVP_SLEEP(%d),' % e[3])
+            continue
+        kind, bm, rm, bank, reg, val = e
+        flags = '|'.join(x for x in ('NVP_' + kind if kind != 'W' else '', 'NVP_' + bm if bm else '',
+                                     'NVP_' + rm if rm != 'R0' else '') if x) or '0'
+        lines.append('    { %s, 0x%02X, 0x%02X, 0x%02X },' % (flags, bank, reg, val))
+    return lines
+
+
+def piece(ch, vfmt, mode, what):
+    r = Run(src, FOLLOW)
+    env = dict(CONST, ch=ch, vfmt=vfmt, mode=mode)
+    r.bank = None
+    if what == 'common':
+        r.call('nvp6134_set_common_value', env)
+    else:
+        r.call(FUNCS[mode], env)
+        if mode != 0x24:
+            eq(r, env, mode)
+    return r.ops
+
+
+# our format -> (vendor mode, vfmt)
+OURS = [
+    ('cvbs_ntsc_d1', 0x00, 0, 'NVP6134_VI_720H, NTSC'), ('cvbs_pal_d1', 0x00, 1, 'NVP6134_VI_720H, PAL'),
+    ('cvbs_ntsc_960h', 0x01, 0, 'NVP6134_VI_960H, NTSC'), ('cvbs_pal_960h', 0x01, 1, 'NVP6134_VI_960H, PAL'),
+    ('ahd_720p30', 0x10, 0, 'NVP6134_VI_720P_2530, NTSC'), ('ahd_720p25', 0x10, 1, 'NVP6134_VI_720P_2530, PAL'),
+    ('ahd_720p60', 0x18, 0, 'NVP6134_VI_720P_5060, NTSC'), ('ahd_720p50', 0x18, 1, 'NVP6134_VI_720P_5060, PAL'),
+    ('ahd_1080p30', 0x20, 0, 'NVP6134_VI_1080P_2530, NTSC'), ('ahd_1080p25', 0x20, 1, 'NVP6134_VI_1080P_2530, PAL'),
+    ('ahd_3m18', 0x30, 1, 'NVP6134_VI_3M_NRT, PAL'), ('ahd_4m15', 0x40, 1, 'NVP6134_VI_4M_NRT, PAL'),
+    ('ahd_5m12', 0x50, 1, 'NVP6134_VI_5M_NRT, PAL'),
+    ('novideo', 0x24, 1, 'NVP6134_VI_1080P_NOVIDEO, PAL'),
+]
+
+
+def gen_c():
+    out = []
+    enc = encode([piece(c, 1, 0x10, 'common') for c in range(4)])
+    out.append('/* nvp6134_set_common_value() (video.c): the same for every mode. */')
+    out.append('const nvp_chop_t nvp6134_seq_common[] = {')
+    out += c_ops(enc)
+    out.append('};')
+    out.append('const unsigned nvp6134_seq_common_len = sizeof nvp6134_seq_common / sizeof nvp6134_seq_common[0];')
+    for name, mode, vfmt, what in OURS:
+        enc = encode([piece(c, vfmt, mode, 'fmt') for c in range(4)])
+        out.append('')
+        fn = FUNCS[mode] + '()' + (' and eq_init_each_format() (eq.c)' if mode != 0x24 else '')
+        out.append('/* %s: %s. */' % (what, fn))
+        out.append('const nvp_chop_t nvp6134_seq_%s[] = {' % name)
+        if mode == 0x50:
+            # nvp6134_setchn_ahd_5MNRT() leaves AHD_MD as it was: the
+            # driver's channels come to it from 1080P no-video (PAL: 3).
+            out.append('    /* AHD_MD as the driver leaves it (1080P no-video, PAL). */')
+            out += c_ops([('W', '', 'R1', 0, 0x81, 0x03)])
+        out += c_ops(enc)
+        out.append('};')
+        out.append('const unsigned nvp6134_seq_%s_len = sizeof nvp6134_seq_%s / sizeof nvp6134_seq_%s[0];'
+                   % (name, name, name))
+    return '\n'.join(out)
+
+
+
+HEADER = """/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* afe_nvp6134_seq.c — GENERATED by scripts/afe/nvp_vendor.py; do not edit.
+ *
+ * The NVP6134C's per-channel set-up sequences: the register writes
+ * Nextchip's NVP6134(B/C) driver makes for each channel mode, as facts
+ * (bank, register, value, order), in the channel-relative form of
+ * nvp_chop_t (afe_nvp.h), written for channel 0. Source: OpenIPC/
+ * openhisilicon kernel/nvp6134c (nvp6134_ex_170306, commit 396a491),
+ * video.c nvp6134_set_chnmode() -> nvp6134_set_common_value(),
+ * nvp6134_setchn_*() and eq.c eq_init_each_format(); the A-CP (coax)
+ * set-up between them is left out. */
+#include "afe_nvp.h"
+"""
+
+
+def board():
+    """The Xiongmai board: module load (1080P no-video on every channel),
+    then vigil's 720P25 on every channel. Registers it leaves set that a
+    720P25 set-up alone does not write."""
+    def apply(state, ops):
+        for op in ops:
+            if op[0] == 'w':
+                state[(op[1], op[2])] = op[3]
+    b, o = {}, {}
+    for ch in range(4):
+        apply(b, run(ch, 1, 0x24))
+    for ch in range(4):
+        apply(b, run(ch, 1, 0x10))
+        apply(o, run(ch, 1, 0x10))
+    for k in sorted(b):
+        if k not in o:
+            print('left by no-video: bank %02X reg %02X = %02X' % (k[0], k[1], b[k]))
+
+
+if __name__ == '__main__':
+    D = sys.argv[1]
+    src = Src([os.path.join(D, f) for f in ('video.c', 'eq.c', 'video.h')])
+    if sys.argv[2] == 'c':
+        print(HEADER)
+        print(gen_c())
+    elif sys.argv[2] == 'dump':
+        mode, vfmt, ch = (int(a, 0) for a in sys.argv[3:6])
+        for op in run(ch, vfmt, mode):
+            print(fmt(op))
+    elif sys.argv[2] == 'board':
+        board()

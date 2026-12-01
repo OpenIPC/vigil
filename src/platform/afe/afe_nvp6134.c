@@ -1,35 +1,35 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* afe_nvp6134.c — Nextchip NVP6134C, 4-channel "Universal RX": CVBS and
- * AHD up to 1080P per channel, 2 output ports.
+ * AHD up to 5M per channel, 2 output ports.
  *
- * Written from the NVP6134C datasheet (2016.10.12, rev 1.0); pN below is
- * its PDF page. Its register layout (status in bank 0, output ports in
- * bank 1) is the NVP6158C's too, so those parts are shared (nvp_uni_*).
+ * Two sources. The NVP6134C datasheet (2016.10.12, rev 1.0; pN below is
+ * its PDF page) gives identification, status and the output ports. Format
+ * set-up comes from Nextchip's own driver, the one that ran the Xiongmai
+ * Hi3520DV200 board's NVP6134 (ID 0x90 at 0x30) in AHD 720P25 2-mux
+ * (vigil#29): OpenIPC/openhisilicon kernel/nvp6134c, nvp6134_ex_170306,
+ * commit 396a491 ("vendor" below). The datasheet's format tables are
+ * incomplete (p88 sends 3M/4M/5M to Nextchip) and disagree with each
+ * other (720P25/30 is AHD_MD 7/6 in Table 2.1, p12, and B/A in Table 7.1,
+ * p87); the vendor writes 7/6 (video.c nvp6134_setchn_ahd_720p), as
+ * Table 2.1 does, with the clocks and the many registers in banks 5-8, 9,
+ * 0x0A/0x0B and 0x11 that the datasheet calls not for users (p50). Its
+ * register facts are written here as data (afe_nvp6134_seq.c, generated
+ * by scripts/afe/nvp_vendor.py), not its code.
  *
- * The datasheet gives two settings for a format and they disagree:
- * Table 2.1 (p12, the mode codes alone) and the Guide Note's Table 7.1
- * (p87: codes, sampling and decoder clocks, output clock) with 7.2's
- * subcarrier values. 7.1 is the only complete recipe, so it is the one
- * written; its 720P25/30 rows use the _EX modes (AHD_MD B/A) at
- * 37.125 MHz sampling where Table 2.1 says AHD_MD 7/6. 3M/4M/5M get
- * Table 2.1's codes only: p88 sends their setup to Nextchip.
- *
- * Not run on hardware yet. The Xiongmai Hi3520DV200 board's NVP6134
- * (ID 0x90 at 0x30) ran AHD 720P25 through the vendor's module, which
- * also writes registers in banks 5-8, 9 and 0x11 that the datasheet
- * calls not for users (p50); this driver does not. */
+ * The register layout (status in bank 0, output ports in bank 1) is the
+ * NVP6158C's too, so those parts are shared (nvp_uni_*). */
 #include <string.h>
 
 #include "afe_nvp.h"
 
 /* ---- shared with the NVP6158C ------------------------------------------- */
 
-/* Byte rate of one input on a port. The clocks are 37.125/74.25/148.5 MHz
- * steps (VPORT_x_OCLK_SEL, p79). 720P25/30 runs at 74.25 MHz and
- * 720P50/60 and 1080P at 148.5 (timing figures 2.9 and 2.11, p18-p19);
- * SD at the 37.125 step. The 3M/4M/5M rate is not given: p25 pairs a
- * 3M_NRT input with a 1080P one on a 297 MHz 2-channel port, so they are
- * taken as 1080P's. */
+/* Byte rate of one input on a port: the vendor's port modes (video.c
+ * nvp6134_set_portmode, its comments) run one SD input at 37.125 MHz
+ * (1MUX_SD), 720P25/30 at 74.25 (1MUX_HD), and 720P50/60, 1080P and the
+ * 3M/4M/5M NRT formats at 148.5 (1MUX_HD5060, 1MUX_FHD, 1MUX_4M_NRT; two
+ * of them, 2MUX_FHD, at 297 on both edges). The datasheet agrees for SD,
+ * 720P and 1080P (figures 2.9 and 2.11, p18-p19). */
 static int uni_rate(afe_fmt_t f)
 {
     switch (afe_fmt_info(f)->full) {
@@ -46,6 +46,8 @@ int nvp_uni_port_rate(const afe_dev_t *d, const afe_port_cfg_t *cfg)
     return nvp_port_rate(d, cfg, uni_rate);
 }
 
+/* A port as the vendor's nvp6134_set_portmode() sets it; its ports 1 and
+ * 2 (the 6134B/C has two) are ours 0 and 1. */
 int nvp_uni_set_port(afe_dev_t *d, int port, const afe_port_cfg_t *cfg, int dry)
 {
     int rate = nvp_uni_port_rate(d, cfg);
@@ -54,38 +56,65 @@ int nvp_uni_set_port(afe_dev_t *d, int port, const afe_port_cfg_t *cfg, int dry)
     int clk = cfg->dual_edge ? rate / 2 : rate;
     /* VPORT_x_OCLK_SEL (p79): 0-3 74.25 MHz, 4-5 148.5 MHz, 8-B 37.125 MHz,
      * each with a phase. 297 MHz exists only as 148.5 on both edges
-     * (p23, 0xCD[6:4] = 4 with the dual-edge clock). */
-    int sel, phases;
+     * (p23, 0xCD[6:4] = 4 with the dual-edge clock). The vendor's phases:
+     * the second at 74.25 MHz (0x16: 1MUX_HD, 2MUX_SD, 2MUX_HD_X) and for
+     * two full-width inputs at 297 (0x56: 2MUX_FHD), else the first
+     * (0x86, 0x46). */
+    int sel, phases, def = 0;
     switch (clk) {
     case 37125: sel = 0x8; phases = 4; break;
-    case 74250: sel = 0x0; phases = 4; break;
-    case 148500: sel = 0x4; phases = 2; break;
+    case 74250: sel = 0x0; phases = 4; def = 1; break;
+    case 148500: sel = 0x4; phases = 2; def = rate == 297000 && cfg->mux == 2 && !cfg->half; break;
     default: return AFE_EUNSUP;
     }
-    if (cfg->phase >= phases) return AFE_EINVAL;
-    sel += cfg->phase;
-    int dly = cfg->delay >= 0 ? cfg->delay : 6;   /* default 0x46 (p45) */
+    int step = cfg->phase ? cfg->phase - 1 : def;
+    if (step >= phases) return AFE_EINVAL;
+    sel += step;
+    int dly = cfg->delay >= 0 ? cfg->delay : 6;   /* default 0x46 (p45); the vendor's 6 */
     if (dry) return 0;
 
+    int sd = afe_fmt_info(d->fmt[cfg->in[0]])->signal == AFE_SIG_CVBS;
+    int rc;
+    /* CHID_VINx (bank 0 0x55/0x56 nibbles, p44): the channel ID in a
+     * multiplexed stream's EAV/SAV, its slot in the port. The vendor
+     * writes 0x56 = 0x10 for 1- and 2-mux, 0x32 for 4-mux; with one input
+     * a port leaves the reset pattern 0x10 (ID = channel & 1). */
+    for (int s = 0; s < cfg->mux; ++s) {
+        int in = cfg->in[s];
+        uint8_t id = (uint8_t)(cfg->mux == 1 ? (in & 1) : s);
+        uint8_t sh = (uint8_t)(in & 1 ? 4 : 0);
+        if ((rc = nvp_rmw(d, 0, (uint8_t)(0x55 + in / 2), (uint8_t)(0x0F << sh), (uint8_t)(id << sh))))
+            return rc;
+    }
     /* VPORTx_SEQy (p78): the channel in slot y, +8 for its H_half picture
      * (Tables 2.4-2.6, p20-p22). A 1- or 2-input port repeats its order
-     * over the four slots. */
+     * over the four slots, as the vendor's 0x10/0x10 and 0x32/0x32. */
     uint8_t seq[4];
     for (int s = 0; s < 4; ++s)
         seq[s] = (uint8_t)(cfg->in[s % cfg->mux] + (cfg->half ? 8 : 0));
     uint8_t base = (uint8_t)(0xC2 + 2 * port);
-    int rc;
     if ((rc = nvp_wr(d, 1, base, (uint8_t)(seq[1] << 4 | seq[0]))) ||
         (rc = nvp_wr(d, 1, base + 1, (uint8_t)(seq[3] << 4 | seq[2]))))
         return rc;
     /* VPORT_x_CH_OUT_SEL: 0 one channel, 2 two, 8 four. Port 1's is
-     * 0xC8[7:4] and port 2's 0xC9[3:0] in the register map (p45) and the
-     * detail (p78); Table 2.6 (p22) has the nibbles the other way round. */
+     * 0xC8[7:4] and port 2's 0xC9[3:0] in the register map (p45), the
+     * detail (p78) and the vendor; Table 2.6 (p22) has them the other way. */
     uint8_t outsel = cfg->mux == 1 ? 0 : cfg->mux == 2 ? 2 : 8;
     rc = port == 0 ? nvp_rmw(d, 1, 0xC8, 0xF0, (uint8_t)(outsel << 4))
                    : nvp_rmw(d, 1, 0xC9, 0x0F, outsel);
     if (rc) return rc;
     if ((rc = nvp_wr(d, 1, (uint8_t)(0xCD + port), (uint8_t)(sel << 4 | dly)))) return rc;
+    /* Bank 1 0xE4/0xE5, "2mix cif mode" (chip-wide; the vendor's comment,
+     * undocumented): 0x10 for two SD or two half-width inputs on a port
+     * (2MUX_SD, 2MUX_HD_X, 2MUX_FHD_X, 2MUX_MIX), else 0x00. */
+    uint8_t cif = cfg->mux == 2 && (sd || cfg->half) ? 0x10 : 0x00;
+    if ((rc = nvp_wr(d, 1, 0xE4, cif)) || (rc = nvp_wr(d, 1, 0xE5, cif))) return rc;
+    /* Bank 1 0xA0+port ("TM clock mode sel", undocumented): manual (0x20)
+     * for 2MUX_SD, 4MUX_SD and 4MUX_HD_X (four 720N), else auto (0x00). */
+    int hd720 = afe_fmt_info(d->fmt[cfg->in[0]])->full == AFE_FMT_AHD_720P25 ||
+                afe_fmt_info(d->fmt[cfg->in[0]])->full == AFE_FMT_AHD_720P30;
+    uint8_t tm = (sd && cfg->mux > 1) || (cfg->mux == 4 && cfg->half && hd720) ? 0x20 : 0x00;
+    if ((rc = nvp_wr(d, 1, (uint8_t)(0xA1 + port), tm))) return rc;
     /* VCLK_x_EN [6:5], VDO_x_EN [2:1] (p78): a port left off is Hi-Z. */
     uint8_t en = (uint8_t)((0x20 << port) | (0x02 << port));
     return nvp_rmw(d, 1, 0xCA, en, en);
@@ -102,7 +131,9 @@ int nvp_uni_video_loss(afe_dev_t *d, uint32_t *mask)
 
 afe_fmt_t nvp_uni_classify(uint8_t code)
 {
-    /* 7.3 "When Auto Detection, Video Format Classifier" (p88). SD is
+    /* 7.3 "When Auto Detection, Video Format Classifier" (p88), and the
+     * vendor's nvp6134_vfmt_convert() (video.c) for 3M/4M/5M: 0x03/0x04
+     * AHD 3M NRT (18p), 0x4F QHD (4M) NRT 15p, 0xA0 5M 12.5p. SD is
      * reported at 960H: the classifier gives the standard, not a width. */
     switch (code) {
     case 0x00: return AFE_FMT_CVBS_NTSC_960H;
@@ -113,6 +144,9 @@ afe_fmt_t nvp_uni_classify(uint8_t code)
     case 0x23: return AFE_FMT_AHD_720P50;
     case 0x30: return AFE_FMT_AHD_1080P30;
     case 0x31: return AFE_FMT_AHD_1080P25;
+    case 0x03: case 0x04: return AFE_FMT_AHD_3M18;
+    case 0x4F: return AFE_FMT_AHD_4M15;
+    case 0xA0: return AFE_FMT_AHD_5M12;
     default: return AFE_FMT_NONE;
     }
 }
@@ -127,9 +161,14 @@ int nvp_uni_detect(afe_dev_t *d, int in, afe_status_t *st)
     st->novideo = (novid >> in) & 1;
     st->locked = (lock >> in) & 1;
     if (st->novideo) return 0;
-    /* The classifier of channel n is in bank 5+n (p88). */
+    /* The classifier of channel n is in bank 5+n (p88; the vendor's
+     * video_fmt_det() reads it there). */
     if ((rc = nvp_rd(d, (uint8_t)(5 + in), 0xF0, &code))) return rc;
     st->fmt = nvp_uni_classify(code);
+    /* SD in the width the input is set to, 960H when it is not. */
+    afe_fmt_t cur = d->fmt[in];
+    if (st->fmt == AFE_FMT_CVBS_NTSC_960H && cur == AFE_FMT_CVBS_NTSC_D1) st->fmt = cur;
+    if (st->fmt == AFE_FMT_CVBS_PAL_960H && cur == AFE_FMT_CVBS_PAL_D1) st->fmt = cur;
     return 0;
 }
 
@@ -148,84 +187,102 @@ int nvp_uni_init(afe_dev_t *d)
 
 /* ---- NVP6134C formats ----------------------------------------------------- */
 
+/* Each format is the vendor driver's channel set-up (afe_nvp6134_seq.c,
+ * from nvp6134_set_chnmode(), OpenIPC/openhisilicon kernel/nvp6134c
+ * video.c): nvp6134_set_common_value(), the format's nvp6134_setchn_*()
+ * with eq_init_each_format(), then a decoder restart in bank 9 and the
+ * channel's video AFE on. The vendor's NTSC/PAL argument picks 30 or 25
+ * frames for AHD; 3M/4M/5M take PAL, the driver's default (its
+ * nvp6134_mode module parameter). */
 typedef struct {
     afe_fmt_t fmt;
-    uint8_t vfmt;       /* bank 0 0x08+ch: AUTO/BSF_MODE/VIDEO_FORMAT (p51) */
-    uint8_t md;         /* bank 0 0x81+ch: SD_MD [7:4] / AHD_MD [3:0] */
-    uint8_t spl;        /* bank 0 0x85+ch: SPL_MD (Table 2.1, p12) */
-    uint8_t clocks;     /* the ADC/PRE/DEC clocks and FSC below are given */
-    uint8_t adc;        /* bank 1 0x84+ch [3:0]: ADC_CLK */
-    uint8_t dec_pre;    /* bank 1 0x8C+ch: DEC_CLK [7:4] / PRE_CLK [3:0] */
-    uint8_t fsc[4];     /* bank 9 0x50+4ch.. (Table 7.2, p87) */
+    const nvp_chop_t *seq;
+    const unsigned *len;
 } fmt_row_t;
 
-/* Table 7.1 (p87) gives each clock as a range, a frequency with its
- * phases (0~3, 4~5, 6~7, 8~B); the first phase of each is used. SD_NT
- * and SD_PAL are its SD_2EX modes (SD_MD C/D). */
+#define ROW(f, n) { f, nvp6134_seq_##n, &nvp6134_seq_##n##_len }
 static const fmt_row_t rows[] = {
-    { AFE_FMT_AHD_1080P30, 0x00, 0x02, 0, 1, 0x0, 0x40, { 0x2C, 0xF0, 0xCA, 0x52 } },
-    { AFE_FMT_AHD_1080P25, 0x00, 0x03, 0, 1, 0x0, 0x40, { 0xAB, 0x7D, 0xC3, 0x52 } },
-    { AFE_FMT_AHD_720P60,  0x00, 0x04, 0, 1, 0x0, 0x40, { 0x2C, 0xF9, 0xC5, 0x52 } },
-    { AFE_FMT_AHD_720P50,  0x00, 0x05, 0, 1, 0x0, 0x40, { 0x2C, 0xE7, 0xCF, 0x52 } },
-    { AFE_FMT_AHD_720P30,  0x00, 0x0A, 0, 1, 0x8, 0x48, { 0xED, 0x00, 0xE5, 0x4E } },
-    { AFE_FMT_AHD_720P25,  0x00, 0x0B, 0, 1, 0x8, 0x48, { 0x45, 0x08, 0x10, 0x4F } },
-    { AFE_FMT_CVBS_NTSC_960H, 0xA0, 0xC0, 0, 1, 0x6, 0x46, { 0x1E, 0x7C, 0xF0, 0x21 } },
-    { AFE_FMT_CVBS_PAL_960H,  0xDD, 0xD0, 0, 1, 0x6, 0x46, { 0xCB, 0x8A, 0x09, 0x2A } },
-    /* Table 2.1: SPL_MD 4 and AHD_MD 4 for all three; nothing else. */
-    { AFE_FMT_AHD_3M18, 0x00, 0x04, 0x4, 0, 0, 0, { 0 } },
-    { AFE_FMT_AHD_4M15, 0x00, 0x04, 0x4, 0, 0, 0, { 0 } },
-    { AFE_FMT_AHD_5M12, 0x00, 0x04, 0x4, 0, 0, 0, { 0 } },
+    ROW(AFE_FMT_CVBS_NTSC_D1, cvbs_ntsc_d1), ROW(AFE_FMT_CVBS_PAL_D1, cvbs_pal_d1),
+    ROW(AFE_FMT_CVBS_NTSC_960H, cvbs_ntsc_960h), ROW(AFE_FMT_CVBS_PAL_960H, cvbs_pal_960h),
+    ROW(AFE_FMT_AHD_720P25, ahd_720p25), ROW(AFE_FMT_AHD_720P30, ahd_720p30),
+    ROW(AFE_FMT_AHD_720P50, ahd_720p50), ROW(AFE_FMT_AHD_720P60, ahd_720p60),
+    ROW(AFE_FMT_AHD_1080P25, ahd_1080p25), ROW(AFE_FMT_AHD_1080P30, ahd_1080p30),
+    ROW(AFE_FMT_AHD_3M18, ahd_3m18), ROW(AFE_FMT_AHD_4M15, ahd_4m15), ROW(AFE_FMT_AHD_5M12, ahd_5m12),
 };
+#undef ROW
 
-static const fmt_row_t *row_of(afe_fmt_t f)
+/* The tail of nvp6134_set_chnmode(): bank 9 0x40+ch to 0x61, 35 ms, then
+ * 0x60 for SD ("for comet setting") or 0x00; then PD_VCHx = 0, the
+ * channel's video AFE on (bank 0 0x00+ch; p51). */
+static int chn_restart(afe_dev_t *d, int ch, int sd)
 {
-    for (unsigned i = 0; i < sizeof rows / sizeof rows[0]; ++i)
-        if (rows[i].fmt == f) return &rows[i];
-    return NULL;
+    int rc;
+    if ((rc = nvp_wr(d, 9, (uint8_t)(0x40 + ch), 0x61))) return rc;
+    nvp_sleep(d, 35);
+    if ((rc = nvp_wr(d, 9, (uint8_t)(0x40 + ch), sd ? 0x60 : 0x00))) return rc;
+    return nvp_wr(d, 0, (uint8_t)ch, 0x00);
+}
+
+static int set_chn(afe_dev_t *d, int ch, const nvp_chop_t *seq, unsigned len, int sd)
+{
+    int rc;
+    if ((rc = NVP_RUN(d, ch, nvp6134_seq_common)) || (rc = nvp_run_chops(d, ch, seq, len))) return rc;
+    return chn_restart(d, ch, sd);
 }
 
 static int set_inputs(afe_dev_t *d, const afe_fmt_t *fmts)
 {
     for (int ch = 0; ch < 4; ++ch) {
         if (fmts[ch] == AFE_FMT_NONE) continue;
-        const fmt_row_t *r = row_of(fmts[ch]);
+        const fmt_row_t *r = NULL;
+        for (unsigned i = 0; i < sizeof rows / sizeof rows[0]; ++i)
+            if (rows[i].fmt == fmts[ch]) r = &rows[i];
         if (!r) return AFE_EUNSUP;
-        int rc;
-        if ((rc = nvp_wr(d, 0, (uint8_t)(0x08 + ch), r->vfmt)) ||
-            (rc = nvp_wr(d, 0, (uint8_t)(0x81 + ch), r->md)) ||
-            (rc = nvp_rmw(d, 0, (uint8_t)(0x85 + ch), 0x0F, r->spl)))
-            return rc;
-        if (!r->clocks) continue;
-        /* Table 7.1's ADC_CLK is 1x84[3:0] (bank 1), PRE/DEC_CLK 1x8C. */
-        if ((rc = nvp_rmw(d, 1, (uint8_t)(0x84 + ch), 0x0F, r->adc)) ||
-            (rc = nvp_wr(d, 1, (uint8_t)(0x8C + ch), r->dec_pre)))
-            return rc;
-        for (int i = 0; i < 4; ++i)
-            if ((rc = nvp_wr(d, 9, (uint8_t)(0x50 + 4 * ch + i), r->fsc[i]))) return rc;
+        int rc = set_chn(d, ch, r->seq, *r->len, afe_fmt_info(r->fmt)->signal == AFE_SIG_CVBS);
+        if (rc) return rc;
     }
     return 0;
 }
 
+/* nvp6134_module_init(): nvp6134_common_init() — EACH_REG_SET 0xF (p60),
+ * both ports' clock and data on (bank 1 0xCA = 0x66, "NVP6134C/6134B ONLY
+ * HAS 2 PORTS"), bank 3/4 0x6B/0xEB (the A-CP's) cleared — then every
+ * channel in "1080P no video", the driver's idle mode, which it keeps
+ * until a format is set. That leaves bank 5+ch 0x5C, 0x77-0x79 and 0xD4
+ * set the way the board ran its 720P25 (vigil#29), which the 720P25
+ * set-up itself does not write. */
+static int init(afe_dev_t *d)
+{
+    static const nvp_chop_t acp_6b[] = { { NVP_BCH2 | NVP_R80, 0x03, 0x6B, 0x00 } };
+    int rc;
+    if ((rc = nvp_wr(d, 0, 0x80, 0x0F)) || (rc = nvp_wr(d, 1, 0xCA, 0x66))) return rc;
+    for (int ch = 0; ch < 4; ++ch)
+        if ((rc = nvp_run_chops(d, ch, acp_6b, 1))) return rc;
+    for (int ch = 0; ch < 4; ++ch)
+        if ((rc = set_chn(d, ch, nvp6134_seq_novideo, nvp6134_seq_novideo_len, 0))) return rc;
+    return 0;
+}
+
 #define B AFE_FMT_BIT
+/* The vendor's 720H (SD_MD 7/6) and 960H (SD_MD 1/0) modes give D1 and
+ * 960H; its 3M/4M/5M NRT modes 3M18, 4M15 (2560x1440) and 5M12.5. */
+#define FMTS (B(AFE_FMT_CVBS_NTSC_D1) | B(AFE_FMT_CVBS_PAL_D1) | B(AFE_FMT_CVBS_NTSC_960H) | \
+              B(AFE_FMT_CVBS_PAL_960H) | B(AFE_FMT_AHD_720P25) | B(AFE_FMT_AHD_720P30) | \
+              B(AFE_FMT_AHD_720P50) | B(AFE_FMT_AHD_720P60) | B(AFE_FMT_AHD_1080P25) | \
+              B(AFE_FMT_AHD_1080P30) | B(AFE_FMT_AHD_3M18) | B(AFE_FMT_AHD_4M15) | B(AFE_FMT_AHD_5M12))
 static const afe_caps_t caps = {
     .chip = AFE_CHIP_NVP6134, .name = "NVP6134C",
     .inputs = 4, .ports = 2,
-    .in_fmts = B(AFE_FMT_CVBS_NTSC_960H) | B(AFE_FMT_CVBS_PAL_960H) |
-               B(AFE_FMT_AHD_720P25) | B(AFE_FMT_AHD_720P30) | B(AFE_FMT_AHD_720P50) |
-               B(AFE_FMT_AHD_720P60) | B(AFE_FMT_AHD_1080P25) | B(AFE_FMT_AHD_1080P30) |
-               B(AFE_FMT_AHD_3M18) | B(AFE_FMT_AHD_4M15) | B(AFE_FMT_AHD_5M12),
-    /* SD: Table 7.1's SD_2EX setting; the output width it makes is not
-     * stated (Table 2.1 lists both 720 and 960). */
-    .partial_fmts = B(AFE_FMT_CVBS_NTSC_960H) | B(AFE_FMT_CVBS_PAL_960H) |
-                    B(AFE_FMT_AHD_3M18) | B(AFE_FMT_AHD_4M15) | B(AFE_FMT_AHD_5M12),
-    .detect_fmts = B(AFE_FMT_CVBS_NTSC_960H) | B(AFE_FMT_CVBS_PAL_960H) |
-                   B(AFE_FMT_AHD_720P25) | B(AFE_FMT_AHD_720P30) | B(AFE_FMT_AHD_720P50) |
-                   B(AFE_FMT_AHD_720P60) | B(AFE_FMT_AHD_1080P25) | B(AFE_FMT_AHD_1080P30),
+    .in_fmts = FMTS,
+    /* Every format has the vendor's complete set-up; none is partial. */
+    .partial_fmts = 0,
+    .detect_fmts = FMTS,
     .mux_mask = 1 | 2 | 4,
     .half_width = 1,
     .clocks_khz = { 37125, 74250, 148500, 297000 },
     .audio_in = 4, .mic_in = 1, .audio_out = 1,
 };
+#undef FMTS
 #undef B
 
 /* DEV_ID 0x90 with REV_ID 0x01 is the NVP6134C (p66). The vendor's driver
@@ -238,7 +295,7 @@ static const char *rev_name(uint8_t rev)
 const afe_driver_t afe_nvp6134 = {
     .chip = AFE_CHIP_NVP6134, .id_bank = 0, .dev_id = 0x90, .caps = &caps,
     .rev_name = rev_name,
-    .init = nvp_uni_init, .set_inputs = set_inputs,
+    .init = init, .set_inputs = set_inputs,
     .set_port = nvp_uni_set_port, .port_rate = nvp_uni_port_rate,
     .detect = nvp_uni_detect, .video_loss = nvp_uni_video_loss,
 };

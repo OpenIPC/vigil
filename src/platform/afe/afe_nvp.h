@@ -38,6 +38,35 @@ int nvp_wr(afe_dev_t *d, uint8_t bank, uint8_t reg, uint8_t val);
 int nvp_rd(afe_dev_t *d, uint8_t bank, uint8_t reg, uint8_t *val);
 int nvp_rmw(afe_dev_t *d, uint8_t bank, uint8_t reg, uint8_t mask, uint8_t val);
 int nvp_wr_table(afe_dev_t *d, const afe_reg_t *t, unsigned n);
+/* ---- per-channel register sequences ------------------------------------
+ * The vendor drivers set a channel up by long straight-line sequences in
+ * which the bank and the register follow the channel number (bank 5+ch,
+ * register 0x81+ch, 0x50+4*ch, bank 0x0A+ch/2 at 0x74+0x80*(ch&1) ...).
+ * A table of nvp_chop_t holds such a sequence once, for channel 0, with
+ * how each entry moves with the channel; nvp_run_chops() plays it for one.
+ * op: [2:0] register step per channel, [4:3] bank step, [7:5] kind. */
+typedef struct {
+    uint8_t op, bank, reg, val;
+} nvp_chop_t;
+
+#define NVP_R1   0x01   /* reg + ch */
+#define NVP_R4   0x02   /* reg + 4*ch */
+#define NVP_R6   0x03   /* reg + 6*ch */
+#define NVP_R7   0x04   /* reg + 7*ch */
+#define NVP_R10  0x05   /* reg + 0x10*ch */
+#define NVP_R20  0x06   /* reg + 0x20*ch */
+#define NVP_R80  0x07   /* reg + 0x80*(ch&1) */
+#define NVP_BCH  0x08   /* bank + ch */
+#define NVP_BCH2 0x10   /* bank + ch/2 */
+#define NVP_CLR  0x20   /* clear bit ch of the register (read-modify-write) */
+#define NVP_SET  0x40   /* set bit ch */
+#define NVP_WEVEN 0x80  /* write on an even channel only */
+#define NVP_WODD 0xA0   /* write on an odd channel only */
+#define NVP_SLEEP(ms) { 0x60, 0, 0, (ms) }   /* pause, ms */
+int nvp_run_chops(afe_dev_t *d, int ch, const nvp_chop_t *t, unsigned n);
+#define NVP_RUN(d, ch, t) nvp_run_chops((d), (ch), t, t##_len)
+void nvp_sleep(afe_dev_t *d, unsigned ms);
+
 /* Write back every port configured so far (after a mode table); dry:
  * only check that they still can be with the inputs' formats. */
 int nvp_reapply_ports(afe_dev_t *d, int dry);
@@ -74,5 +103,15 @@ NVP_TABLE(nvp1918_pal_960h); NVP_TABLE(nvp1918_pal_720h);
 NVP_TABLE(nvp1918c_ntsc); NVP_TABLE(nvp1918c_pal);
 NVP_TABLE(nvp1918c_960h); NVP_TABLE(nvp1918c_720h);
 NVP_TABLE(nvp6114_def); NVP_TABLE(nvp6114_30p); NVP_TABLE(nvp6114_25p);
+
+/* From the vendor's NVP6134C driver (afe_nvp6134_seq.c, generated). */
+#define NVP_SEQ(name) extern const nvp_chop_t name[]; extern const unsigned name##_len
+NVP_SEQ(nvp6134_seq_common); NVP_SEQ(nvp6134_seq_novideo);
+NVP_SEQ(nvp6134_seq_cvbs_ntsc_d1); NVP_SEQ(nvp6134_seq_cvbs_pal_d1);
+NVP_SEQ(nvp6134_seq_cvbs_ntsc_960h); NVP_SEQ(nvp6134_seq_cvbs_pal_960h);
+NVP_SEQ(nvp6134_seq_ahd_720p25); NVP_SEQ(nvp6134_seq_ahd_720p30);
+NVP_SEQ(nvp6134_seq_ahd_720p50); NVP_SEQ(nvp6134_seq_ahd_720p60);
+NVP_SEQ(nvp6134_seq_ahd_1080p25); NVP_SEQ(nvp6134_seq_ahd_1080p30);
+NVP_SEQ(nvp6134_seq_ahd_3m18); NVP_SEQ(nvp6134_seq_ahd_4m15); NVP_SEQ(nvp6134_seq_ahd_5m12);
 
 #endif /* VIGIL_AFE_NVP_H */

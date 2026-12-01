@@ -18,6 +18,7 @@
 #include <linux/i2c.h>
 #include <stdlib.h>
 #include <sys/ioctl.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "afe.h"
@@ -102,6 +103,13 @@ int afe_i2c_open_dev(afe_bus_t *bus, const char *path)
         return -1;
     }
     return bus_open(bus, path, &dev_ops);
+}
+
+void afe_sleep_ms(unsigned ms)
+{
+    struct timespec ts = { (time_t)(ms / 1000), (long)(ms % 1000) * 1000000L };
+    while (nanosleep(&ts, &ts) < 0 && errno == EINTR) {
+    }
 }
 
 void afe_i2c_close(afe_bus_t *bus)

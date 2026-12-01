@@ -4,8 +4,8 @@
 
 #include "afe_nvp.h"
 
-#define CVBS(id_, nm, lb, w_, h_, n, dn) \
-    { id_, nm, lb, w_, h_, n, dn, AFE_SIG_CVBS, 1, AFE_FMT_NONE }
+#define CVBS(id_, nm, lb, w_, h_, n, dn, self) \
+    { id_, nm, lb, w_, h_, n, dn, AFE_SIG_CVBS, 1, self }
 #define AHD(id_, nm, lb, w_, h_, n, dn, full_) \
     { id_, nm, lb, w_, h_, n, dn, AFE_SIG_AHD, 0, full_ }
 
@@ -13,10 +13,10 @@
  * p12, lists 30 Hz against NTSC's 59.94). */
 static const afe_fmt_info_t fmt_info[AFE_FMT_COUNT] = {
     [AFE_FMT_NONE] = { "none", "-", "No video", 0, 0, 0, 1, AFE_SIG_NONE, 0, AFE_FMT_NONE },
-    [AFE_FMT_CVBS_NTSC_D1] = CVBS("cvbs_ntsc_d1", "D1", "CVBS NTSC D1", 720, 480, 30000, 1001),
-    [AFE_FMT_CVBS_PAL_D1] = CVBS("cvbs_pal_d1", "D1", "CVBS PAL D1", 720, 576, 25, 1),
-    [AFE_FMT_CVBS_NTSC_960H] = CVBS("cvbs_ntsc_960h", "960H", "CVBS NTSC 960H", 960, 480, 30000, 1001),
-    [AFE_FMT_CVBS_PAL_960H] = CVBS("cvbs_pal_960h", "960H", "CVBS PAL 960H", 960, 576, 25, 1),
+    [AFE_FMT_CVBS_NTSC_D1] = CVBS("cvbs_ntsc_d1", "D1", "CVBS NTSC D1", 720, 480, 30000, 1001, AFE_FMT_CVBS_NTSC_D1),
+    [AFE_FMT_CVBS_PAL_D1] = CVBS("cvbs_pal_d1", "D1", "CVBS PAL D1", 720, 576, 25, 1, AFE_FMT_CVBS_PAL_D1),
+    [AFE_FMT_CVBS_NTSC_960H] = CVBS("cvbs_ntsc_960h", "960H", "CVBS NTSC 960H", 960, 480, 30000, 1001, AFE_FMT_CVBS_NTSC_960H),
+    [AFE_FMT_CVBS_PAL_960H] = CVBS("cvbs_pal_960h", "960H", "CVBS PAL 960H", 960, 576, 25, 1, AFE_FMT_CVBS_PAL_960H),
     [AFE_FMT_AHD_720P25] = AHD("ahd_720p25", "720P", "AHD 720P25", 1280, 720, 25, 1, AFE_FMT_AHD_720P25),
     [AFE_FMT_AHD_720P30] = AHD("ahd_720p30", "720P", "AHD 720P30", 1280, 720, 30, 1, AFE_FMT_AHD_720P30),
     [AFE_FMT_AHD_720P50] = AHD("ahd_720p50", "720P", "AHD 720P50", 1280, 720, 50, 1, AFE_FMT_AHD_720P50),
@@ -108,6 +108,32 @@ int nvp_wr_table(afe_dev_t *d, const afe_reg_t *t, unsigned n)
 {
     for (unsigned i = 0; i < n; ++i) {
         int rc = nvp_wr(d, t[i].bank, t[i].reg, t[i].val);
+        if (rc) return rc;
+    }
+    return 0;
+}
+
+void nvp_sleep(afe_dev_t *d, unsigned ms)
+{
+    if (d->bus->ops->sleep_ms) d->bus->ops->sleep_ms(d->bus->ctx, ms);
+    else afe_sleep_ms(ms);
+}
+
+int nvp_run_chops(afe_dev_t *d, int ch, const nvp_chop_t *t, unsigned n)
+{
+    static const uint8_t step[8] = { 0, 1, 4, 6, 7, 0x10, 0x20, 0 };
+    for (unsigned i = 0; i < n; ++i) {
+        uint8_t op = t[i].op, kind = op & 0xE0;
+        if (kind == 0x60) {
+            nvp_sleep(d, t[i].val);
+            continue;
+        }
+        if ((kind == NVP_WEVEN && (ch & 1)) || (kind == NVP_WODD && !(ch & 1))) continue;
+        uint8_t reg = (uint8_t)(t[i].reg + ((op & 7) == 7 ? 0x80 * (ch & 1) : step[op & 7] * ch));
+        uint8_t bank = (uint8_t)(t[i].bank + ((op & NVP_BCH) ? ch : (op & NVP_BCH2) ? ch / 2 : 0));
+        int rc = kind == NVP_CLR ? nvp_rmw(d, bank, reg, (uint8_t)(1u << ch), 0)
+               : kind == NVP_SET ? nvp_rmw(d, bank, reg, (uint8_t)(1u << ch), 0xFF)
+                                 : nvp_wr(d, bank, reg, t[i].val);
         if (rc) return rc;
     }
     return 0;

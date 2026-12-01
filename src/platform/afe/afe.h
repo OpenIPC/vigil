@@ -74,6 +74,9 @@ typedef struct {
     int (*read)(void *ctx, uint8_t addr7, uint8_t reg, uint8_t *val);
     int (*write)(void *ctx, uint8_t addr7, uint8_t reg, uint8_t val);
     void (*close)(void *ctx);
+    /* A pause the chips' set-up sequences ask for (the NVP6134C's 35 ms
+     * after a decoder reset). NULL: afe_sleep_ms(), a real sleep. */
+    void (*sleep_ms)(void *ctx, unsigned ms);
 } afe_i2c_ops_t;
 
 typedef struct {
@@ -86,6 +89,7 @@ typedef struct {
 int afe_i2c_open_gpioi2c(afe_bus_t *bus, const char *path);
 int afe_i2c_open_dev(afe_bus_t *bus, const char *path);
 void afe_i2c_close(afe_bus_t *bus);
+void afe_sleep_ms(unsigned ms);
 
 /* ---- chips and what they can do ------------------------------------------- */
 #define AFE_MAX_INPUTS 8
@@ -130,7 +134,9 @@ typedef struct {
     /* The SoC samples on both clock edges: the chip runs its clock at
      * half the byte rate (the NVP6134C's 297 MHz modes need it). */
     uint8_t dual_edge;
-    uint8_t phase;              /* clock phase step of the chip's selector (0 = first) */
+    /* Clock phase: 0 the driver's default (the vendor driver's choice
+     * where one is known), n > 0 the selector's step n-1. */
+    uint8_t phase;
     int8_t delay;               /* clock delay step 0-15, -1: the chip's default */
 } afe_port_cfg_t;
 
