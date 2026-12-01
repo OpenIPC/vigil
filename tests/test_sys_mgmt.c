@@ -5,6 +5,7 @@
  * system's alarms (the cable, an address conflict), a refused format
  * (mgmt.h); the network shares mounted, changed, removed and tested. */
 #define _DEFAULT_SOURCE
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,6 +22,7 @@
 
 void test_sys_mgmt(void);
 void test_sys_nas_mounts(void);
+void test_sys_nas_lost(void);
 
 #define FW_ETH0 "iface eth0 inet dhcp\n    hwaddress ether $(get_mac eth0)\n"
 
@@ -331,5 +333,100 @@ void test_sys_nas_mounts(void)
           "tested: %s", id > 0 ? j.msg : "no job");
     CHECK(fake_ran("//10.0.0.7/bak") && fake_ran("password=Office-Pw"), "with the saved password");
     mgmt_stop();
+    fake_done();
+}
+
+/* Alarm `src` on for `subject` (its detail begins "<subject>: "), or
+ * not, within `secs`; every tick looks again at once (the probes too). */
+static int wait_subject(int src, const char *subject, int on, const char *detail, int secs)
+{
+    for (int i = 0; i < secs * 20; ++i) {
+        mgmt_alarm_watch_now();
+        alarm_process(time(NULL));
+        alarm_entry_t al[16];
+        int n = alarm_list(al, 16), found = 0;
+        size_t l = strlen(subject);
+        for (int k = 0; k < n; ++k)
+            if (al[k].src == src && al[k].active && !strncmp(al[k].detail, subject, l) && al[k].detail[l] == ':' &&
+                (!detail || !strcmp(al[k].detail, detail)))
+                found = 1;
+        if (found == on) return 1;
+        usleep(50 * 1000);
+    }
+    return 0;
+}
+
+static int alarm_logged(const char *type, int active, const char *detail)
+{
+    logrec_t r[16];
+    logfilter_t f = { .ch = -1, .type = type };
+    int n = logbook_query(logs_alarms(), &f, 0, 16, r, NULL);
+    for (int i = 0; i < n; ++i)
+        if (r[i].active == active && !strcmp(r[i].detail, detail)) return 1;
+    return 0;
+}
+
+/* A share recorded onto, lost: not mounted after the retry, its server
+ * not answering while mounted, dropped after it had been mounted; each
+ * over when it is back. A share only for backups raises nothing. */
+void test_sys_nas_lost(void)
+{
+    fake_init();
+    fake_mkdir("/tmp");
+    fake_mkdir("/mnt/nas");
+    fake_file("/proc/filesystems", "nodev\tcifs\nnodev\tnfs\nnodev\tnfs4\n");
+    fake_file("/proc/mounts", "");
+    char cfgpath[300];
+    snprintf(cfgpath, sizeof cfgpath, "%s/etc/vigil.yaml", fake_root);
+    const char *nas = "nas:\n  - name: office\n    server: 10.0.0.5\n    share: rec\n    guest: true\n"
+                      "  - name: lab\n    type: nfs\n    server: 10.0.0.6\n    share: /export/nvr\n";
+    char yaml[512];
+    snprintf(yaml, sizeof yaml, "%srecord:\n  path: /mnt/nas/office/rec\n", nas);
+    fake_file("/etc/vigil.yaml", yaml);
+    CHECK(config_init(cfgpath) == 0, "config loaded");
+    alarm_reset();
+    mgmt_set_nas_retry(1);
+    fake_mount_errno = ETIMEDOUT;
+    CHECK(mgmt_start() == 0, "start");
+
+    /* Neither mounts: office, recorded onto, is lost once the retry failed
+     * too; lab, a backup share, is not. */
+    CHECK(wait_subject(ALARM_SRC_NAS_LOST, "office", 1, "office: the server did not answer", 10),
+          "office not mounted after the retry: lost (%s)", fake_log);
+    CHECK(fake_ran("/mnt/nas/lab nfs") && wait_subject(ALARM_SRC_NAS_LOST, "lab", 0, NULL, 1),
+          "lab tried too, no alarm: nothing recorded there");
+    CHECK(alarm_logged("nas_lost", 1, "office: the server did not answer"), "in the alarm log");
+
+    /* Mounted: over. */
+    fake_mount_errno = 0;
+    fake_file("/proc/mounts", "//10.0.0.5/rec /mnt/nas/office cifs rw 0 0\n10.0.0.6:/export/nvr /mnt/nas/lab nfs4 rw 0 0\n");
+    CHECK(wait_subject(ALARM_SRC_NAS_LOST, "office", 0, NULL, 10), "mounted: over");
+    CHECK(alarm_logged("nas_lost", 0, "office: back"), "logged as back");
+
+    /* Its server stops answering while it is mounted (an NFS or CIFS
+     * mount stays listed): lost after two probes; over when it answers. */
+    fake_clear_log();
+    fake_unreachable = 1;
+    CHECK(wait_subject(ALARM_SRC_NAS_LOST, "office", 1, "office: the server does not answer", 10),
+          "unanswered probes: lost (%s)", fake_log);
+    CHECK(fake_ran("reach 10.0.0.5:445") && !fake_ran("reach 10.0.0.6"), "office's server asked on 445, lab's not");
+    fake_unreachable = 0;
+    CHECK(wait_subject(ALARM_SRC_NAS_LOST, "office", 0, NULL, 10), "answering again: over");
+
+    /* Dropped (unmounted under it) and its mount refused: lost at once,
+     * without waiting for a second try. */
+    fake_mount_errno = ECONNREFUSED;
+    fake_file("/proc/mounts", "10.0.0.6:/export/nvr /mnt/nas/lab nfs4 rw 0 0\n");
+    CHECK(wait_subject(ALARM_SRC_NAS_LOST, "office", 1, "office: the server refused the connection", 10),
+          "dropped, not mounted again: lost");
+
+    /* Recording moved off the share: no longer watched, over. */
+    snprintf(yaml, sizeof yaml, "%srecord:\n  path: /mnt/sda1/rec\n", nas);
+    fake_file("/etc/vigil.yaml", yaml);
+    CHECK(config_init(cfgpath) == 0, "recording elsewhere");
+    CHECK(wait_subject(ALARM_SRC_NAS_LOST, "office", 0, NULL, 10), "not recorded onto any more: over");
+    mgmt_stop();
+    mgmt_set_nas_retry(0);
+    alarm_reset();
     fake_done();
 }

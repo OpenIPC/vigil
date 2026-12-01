@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <libgen.h>
+#include <netdb.h>
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
@@ -388,10 +389,32 @@ static pid_t real_spawn(const char *const *argv, const char *log)
     return pid;
 }
 
+static int real_reach(const char *host, int port, int timeout_ms)
+{
+    char ps[8];
+    snprintf(ps, sizeof ps, "%d", port);
+    struct addrinfo hints = { .ai_family = AF_INET, .ai_socktype = SOCK_STREAM }, *res = NULL;
+    if (getaddrinfo(host, ps, &hints, &res) != 0 || !res) return -1;
+    int fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0), rc = -1;
+    if (fd >= 0) {
+        if (connect(fd, res->ai_addr, res->ai_addrlen) == 0) {
+            rc = 0;
+        } else if (errno == EINPROGRESS) {
+            struct pollfd p = { .fd = fd, .events = POLLOUT };
+            int err = 0;
+            socklen_t l = sizeof err;
+            if (poll(&p, 1, timeout_ms) == 1 && getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &l) == 0 && !err) rc = 0;
+        }
+        close(fd);
+    }
+    freeaddrinfo(res);
+    return rc;
+}
+
 static const sys_ops_t REAL = {
     .run = real_run, .have = real_have, .sethostname = real_sethostname, .settime = real_settime,
     .mount = real_mount, .umount = real_umount, .reread_parts = real_reread_parts, .ifaddr = real_ifaddr, .klog = real_klog,
-    .spawn = real_spawn,
+    .spawn = real_spawn, .reach = real_reach,
 };
 
 static sys_ops_t g_ops = REAL;
@@ -402,7 +425,7 @@ void sys_set_ops(const sys_ops_t *ops)
     if (!ops) return;
 #define TAKE(m) if (ops->m) g_ops.m = ops->m
     TAKE(run); TAKE(have); TAKE(sethostname); TAKE(settime); TAKE(mount); TAKE(umount);
-    TAKE(reread_parts); TAKE(ifaddr); TAKE(klog); TAKE(spawn);
+    TAKE(reread_parts); TAKE(ifaddr); TAKE(klog); TAKE(spawn); TAKE(reach);
 #undef TAKE
 }
 

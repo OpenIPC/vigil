@@ -35,6 +35,7 @@ extern int    fake_umount_errno;
 extern int    fake_mount_errno_once; /* the next mount() only fails with it ... */
 extern int    fake_mount_fail_n;     /* ... or the next n, when set */
 extern char   fake_klog[4096];        /* what the kernel log holds (ops->klog) */
+extern int    fake_unreachable;     /* nonzero: no server takes a connection (ops->reach) */
 /* What the last run of each program got on stdin (one buffer, the last). */
 extern char   fake_stdin[8192];
 
