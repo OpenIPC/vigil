@@ -238,6 +238,27 @@ target_include_directories(vigil_sys PUBLIC src/sys)
 target_link_libraries(vigil_sys PUBLIC vigil_core)
 target_compile_definitions(vigil_sys PRIVATE VIGIL_VERSION="${PROJECT_VERSION}")
 
+# ---- afe: a DVR board's analog video decoder chips (docs/afe.md) -------------
+# Plain C and Linux I2C, no SDK: built on every platform, so the host tests
+# drive it against a fake bus; afe_demo exercises it on a board.
+add_library(vigil_afe STATIC
+  src/platform/afe/afe.c
+  src/platform/afe/afe_i2c_linux.c
+  src/platform/afe/afe_nvp_tables.c
+  src/platform/afe/afe_nvp6114.c
+  src/platform/afe/afe_nvp6114_seq.c
+  src/platform/afe/afe_nvp6134.c
+  src/platform/afe/afe_nvp6134_seq.c
+  src/platform/afe/afe_nvp6158.c
+  src/platform/afe/afe_nvp6158_seq.c
+  src/platform/afe/afe_nvp19xx.c
+  src/platform/afe/afe_nvp19xx_seq.c
+  src/platform/afe/afe_nvp1914.c
+  src/platform/afe/afe_nvp1918.c)
+target_include_directories(vigil_afe PUBLIC src/platform/afe)
+add_executable(afe_demo tools/afe_demo/afe_demo.c)
+target_link_libraries(afe_demo PRIVATE vigil_afe)
+
 # ---- platform: sets VIGIL_PLATFORM_SOURCES / _LIBS / _DEFS, VIGIL_HAS_UI ----
 set(VIGIL_HAS_UI OFF)
 set(VIGIL_UI_COLOR_DEPTH 32)

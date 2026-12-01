@@ -1,0 +1,435 @@
+# Analog front end (AFE): the DVR decoder chips
+
+On a DVR board, the analog cameras do not reach the SoC directly. A video
+decoder chip sits on an I2C bus: it takes four or eight analog inputs (CVBS,
+AHD, TVI, CVI) and sends them to the SoC's video capture as BT.656 byte
+streams, on two or four output ports. Each port carries one, two or four
+inputs time-multiplexed. `src/platform/afe/` drives these chips without any
+SoC knowledge. It finds the chips, says what each one can do, sets every
+input's format and every port's multiplexing, and reads back what is coming
+in. The platform opens the bus and wires the ports to its capture unit.
+
+It covers the Nextchip decoders that recorder boards carry: NVP6114,
+NVP6134(C), NVP6158C, NVP1914, NVP1918 and NVP1918C. Two kinds of source
+go into it ([Sources](#sources)):
+
+- **the datasheets** for identification, status and the output ports (the
+  citations in the code give PDF page numbers);
+- **the vendors' own drivers** for format set-up and detection, which the
+  datasheets leave incomplete, contradict themselves on, or (NVP6158C) leave
+  out. Their register facts (bank, register, value, order, pauses) are read
+  out of their source by `scripts/afe/nvp_vendor.py` and kept as tables;
+  none of their code is copied (most of it is GPL-2.0 vendor code).
+
+**None of it has run on hardware yet** ([Verified](#verified)).
+
+## Sources
+
+| chip | set-up and detection from | cross-checked with |
+|---|---|---|
+| NVP6134C | Nextchip's `nvp6134_ex` (170306), the driver that ran the Xiongmai Hi3520DV200 board: [OpenIPC/openhisilicon](https://github.com/OpenIPC/openhisilicon) `kernel/nvp6134c` (commit 396a491), `video.c` `nvp6134_set_chnmode()`, `nvp6134_set_portmode()`, `eq.c` `eq_init_each_format()` | [4e4o/nvp6134_ex](https://github.com/4e4o/nvp6134_ex) 081ebbf (driver 17.03.20.01): byte-identical tables from the generator |
+| NVP6158C | Nextchip's NVP6158 driver as Rockchip ships it: [rockchip-linux/kernel](https://github.com/rockchip-linux/kernel) `develop-5.10` 95a3ad8, `drivers/media/i2c/nvp6158_drv` (`nvp6158_set_chnmode()`, its EQ table `nvp6158_video_eq_table.h` at distance 0, `nvp6158_video_decoder_init`, `nvp6158_set_portmode`, `nvp6158_video_fmt_det`, `nvp6158_arrVfcType`) | Nextchip's raptor3 SDK copy, [LanceJch/nvp6158](https://github.com/LanceJch/nvp6158) b2eef74: same structural registers (0x81/0x85, clocks, scalers) |
+| NVP6114 | HiSilicon's Hi3520DV200 MPP 1.0.5.0 `mpp/extdrv/nvp6114` (`nvp6114_ex.ko`), in [hi35xx/hi35xx-buildroot](https://github.com/hi35xx/hi35xx-buildroot) 0f39440 `package/himpp/himpp-hi3520dv200/hi3520dv200-mpp-1.0.5.0.tgz` | byte-identical copies in [lishaoliang/opendvr](https://github.com/lishaoliang/opendvr) 19107b6 and [thatking/hisilicon_mpp](https://github.com/thatking/hisilicon_mpp) 5da2d36; a board vendor's variant, [wigewige/nvp6114-driver](https://github.com/wigewige/nvp6114-driver) a746c88 |
+| NVP1914, NVP1918, NVP1918C | Grain Media's GM8136 SDK, [wafgo/gm8136_sdk](https://github.com/wafgo/gm8136_sdk) 34d0399, `module_2015-01-09/front_end/decoder/nextchip/nvp19*_lib.c` (the `*_{ntsc,pal}_{720h,960h}_4ch()` mode functions) | HiSilicon's Hi3521 SDK `nvp1918_ver0.6.0`, [crushonme/extdrv_hi3521](https://github.com/crushonme/extdrv_hi3521) 8df5abb; JUAN's DVR code, [dulton/hidvr-git](https://github.com/dulton/hidvr-git) 964b614 `app/bsp/ad_nvp1108*`: the same register values outside the ports |
+
+Where a vendor value and a datasheet value differ, the vendor's wins: it is
+what shipped on boards (and, for the NVP6134C, what ran on ours). Each
+difference that matters is listed under [Discrepancies](#discrepancies).
+
+## Layout
+
+| File | What |
+|---|---|
+| `afe.h`, `afe.c` | the interface; the formats; identification; register access with a bank cache; `nvp_run_chops()`, the runner of the set-up tables |
+| `afe_i2c_linux.c` | transports: HiSilicon's `/dev/gpioi2c`, Linux `/dev/i2c-N`; `afe_sleep_ms()` |
+| `afe_nvp6134.c` | NVP6134C, and the port/status layout it shares with the NVP6158C (`nvp_uni_*`) |
+| `afe_nvp6158.c` | NVP6158C |
+| `afe_nvp6114.c` | NVP6114 |
+| `afe_nvp19xx.c` | the 960H CVBS family's shared driver |
+| `afe_nvp1914.c`, `afe_nvp1918.c` | NVP1914; NVP1918 and NVP1918C (variant data) |
+| `afe_nvp6134_seq.c`, `afe_nvp6158_seq.c`, `afe_nvp6114_seq.c`, `afe_nvp19xx_seq.c` | **generated** from the vendor drivers (see [Tables](#tables)) |
+| `afe_nvp_tables.c` | **generated** from the datasheets: the NVP6114 register-map defaults (its D1) |
+| `tools/afe_demo/afe_demo.c` | command-line tool for a board |
+| `tests/test_afe.c` | host tests on a fake I2C bus |
+
+CMake builds `vigil_afe` (static library) and `afe_demo` on every platform:
+plain C11 plus two Linux ioctls and `nanosleep`. No platform links the
+library yet.
+
+## Interface
+
+- **Bus.** An `afe_bus_t` is an `afe_i2c_ops_t` (register read and write at
+  a 7-bit address, and an optional `sleep_ms` for the pauses the set-up
+  sequences ask for; `NULL` sleeps for real) plus its context.
+  `afe_i2c_open_gpioi2c()` is HiSilicon's bit-banged bus. Its ioctl takes
+  the 8-bit address in bits 31:24, the register in 23:16 and the value in
+  7:0 (OpenIPC/openhisilicon, `kernel/gpio_i2c`). It cannot detect a
+  missing device: a read from one returns 0xFF. `afe_i2c_open_dev()` opens
+  Linux i2c-dev and reads with one `I2C_RDWR` (repeated start). The drivers
+  handle bank selection through register 0xFF. Each device caches the bank
+  it last selected, so polling costs one read.
+- **Finding chips.** `afe_probe(bus, devs, max)` scans 0x30–0x33 (pins
+  SA1/SA0: `0 1 1 0 0 SA1 SA0`, the same figure in all six datasheets). It
+  identifies each chip by DEV_ID at 0xF4 and REV_ID at 0xF5. It reads bank
+  0 first (NVP6134C 0x90, NVP6158C 0xA0), then bank 1 (NVP1918 0x80,
+  NVP1914 0x81, NVP1918C 0x82, NVP6114 0x83). Each chip found becomes an
+  `afe_dev_t`. An 8-channel board made of two 4-channel chips gives two
+  devices. `afe_identify()` checks a single address; `afe_name()` gives the
+  name with its revision.
+- **What a chip can do.** `dev->caps` (`afe_caps_t`) gives:
+  - inputs and ports;
+  - `in_fmts`, the formats its inputs accept, and `partial_fmts`, those whose
+    set-up no source gives completely;
+  - `detect_fmts`, the formats detection can tell apart;
+  - `mux_mask` (1|2|4 inputs per port) and `half_width` (X-format: 720N and
+    1080N pictures);
+  - `one_format`, set when every input must run the same format;
+  - output clocks;
+  - audio inputs (voice + mic) and outputs.
+
+  `afe_outputs(dev, in, out, max)` lists the pictures a port can make of one
+  input format.
+- **Setting up.** Call `afe_init()`, then `afe_set_inputs(dev, fmts[])` with
+  every input at once (`afe_set_input()` sets one). After that,
+  `afe_set_port(dev, port, &cfg)`: `cfg` lists the inputs in slot order,
+  `mux`, `half`, `dual_edge` for an SoC that samples on both clock edges,
+  `phase` (0: the vendor driver's choice; n: the clock selector's step
+  n−1) and `delay` (−1: the vendor's). A port's clock follows the formats
+  of its inputs, so set the inputs first. `afe_set_inputs()` writes the
+  configured ports again afterwards, because the chips' mode tables
+  overwrite them. If a port can no longer carry its inputs,
+  `afe_set_inputs()` refuses (`AFE_ECOMBO`) and writes nothing.
+  `afe_port_rate_khz()` gives a port's byte rate without writing anything.
+  `afe_setup(devs, n, fmt, mux, half, &failed)` is the common DVR case in a
+  single call: every input of every chip gets `fmt`, and port p of each chip
+  carries inputs p·mux … p·mux+mux−1.
+- **Reading back.** `afe_detect(dev, in, &st)` fills in the detected format,
+  `novideo`, `locked` and `guessed`. `afe_video_loss(dev, &mask)` reads one
+  register (bit n = input n has no video), which is cheap enough to poll
+  every second.
+- **Errors** are negative: `AFE_EIO`, `AFE_EINVAL`, `AFE_EUNSUP` (the chip
+  does not support it), `AFE_ECOMBO` (each part is supported, but not
+  together). `afe_strerror()` turns them into text.
+
+Changed in this round, for the Mode feature that consumes `afe_fmt_info()`
+and `afe_caps_t`: the format list grew (appended, the old values keep their
+numbers), `afe_i2c_ops_t` gained `sleep_ms` at its end, and `phase` 0 now
+means the vendor's phase.
+
+## Formats
+
+One vocabulary (`afe_fmt_t`, `afe_fmt_info()`) covers inputs and the
+pictures made of them. The `name` column is the short form meant for the
+Mode feature's columns.
+
+| id | name | label | picture | fps |
+|---|---|---|---|---|
+| `cvbs_ntsc_d1` | D1 | CVBS NTSC D1 | 720×480i | 29.97 |
+| `cvbs_pal_d1` | D1 | CVBS PAL D1 | 720×576i | 25 |
+| `cvbs_ntsc_960h` | 960H | CVBS NTSC 960H | 960×480i | 29.97 |
+| `cvbs_pal_960h` | 960H | CVBS PAL 960H | 960×576i | 25 |
+| `ahd_720p25` / `30` / `50` / `60` | 720P | AHD 720P25 … | 1280×720 | 25/30/50/60 |
+| `ahd_1080p25` / `30` | 1080P | AHD 1080P25 … | 1920×1080 | 25/30 |
+| `ahd_3m18` | 3MP | AHD 3M18 | 2048×1536 | 18 |
+| `ahd_4m15` | 4MP | AHD 4M15 | 2560×1440 | 15 |
+| `ahd_5m12` | 5MP | AHD 5M12.5 | 2592×1944 | 12.5 |
+| `ahd_720n25` / `30` | 720N | AHD 720N25 … | 640×720 | 25/30 |
+| `ahd_1080n25` / `30` | 1080N | AHD 1080N25 … | 960×1080 | 25/30 |
+| `ahd_8m7` (new) | 8MP | AHD 8M7.5 | 3840×2160 | 7.5 |
+| `tvi_720p25` / `30` (new) | 720P | TVI 720P25 … | 1280×720 | 25/30 |
+| `tvi_1080p25` / `30` (new) | 1080P | TVI 1080P25 … | 1920×1080 | 25/30 |
+| `cvi_720p25` / `30` (new) | 720P | CVI 720P25 … | 1280×720 | 25/30 |
+| `cvi_1080p25` / `30` (new) | 1080P | CVI 1080P25 … | 1920×1080 | 25/30 |
+
+720N and 1080N are not input formats. They are the half-width pictures that
+an X-format port (`half`) makes of AHD 720P and 1080P inputs
+(NVP6134C/6158C only); TVI and CVI have no half-width entries yet. TVI 720P
+is the "A" timing (the drivers' `EXT_720PA`, `TVI_HD`); the "B" timing
+(`TVI_HD_B`) is left out. The capability masks are 32 bits: 27 formats are
+defined, so five more fit before they must grow. PAL-M, PAL-N, NTSC-4.43,
+PAL-60, CIF and the Y/C-only port modes are left out.
+
+## Support matrix
+
+✓ means set from a complete vendor-driver recipe. **P** means partial: no
+source gives the whole set-up. – means the chip does not take that format.
+Nothing here has run on hardware with this driver.
+
+| format | NVP6114 | NVP6134C | NVP6158C | NVP1914 | NVP1918 | NVP1918C |
+|---|---|---|---|---|---|---|
+| CVBS NTSC/PAL D1 | P¹ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| CVBS NTSC/PAL 960H | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| AHD 720P25/30 | ✓ | ✓ | ✓ | – | – | – |
+| AHD 720P50/60 | – | ✓ | ✓² | – | – | – |
+| AHD 1080P25/30 | – | ✓ | ✓ | – | – | – |
+| AHD 3M18/4M15/5M12.5 | – | ✓ | ✓ | – | – | – |
+| AHD 8M7.5 | – | – | ✓ | – | – | – |
+| TVI, CVI 720P/1080P 25/30 | – | ✓ | ✓ | – | – | – |
+| 720N / 1080N output | – | ✓ | ✓ | – | – | – |
+| one format per chip | yes | no | no | yes | yes | yes |
+| inputs / ports | 4 / 2 | 4 / 2 | 4 / 2 | 4 / 4 | 8 / 4 | 8 / 2 |
+| mux per port | 1, 2 (AHD); 1, 2, 4 (SD) | 1, 2, 4 | 1, 2, 4 | 1, 2, 4 | 1, 2, 4 | 1, 2, 4 |
+| output clocks, MHz | 27/36, 54/72, 108/144 | 37.125, 74.25, 148.5, 297 (dual edge) | same as 6134C | 36, 72, 144 | 36, 72, 144 | 36, 72, 144 |
+| detection | SD standard, 720P25/30 | classifier: SD, AHD, TVI, CVI up to 5M | VFC: everything it sets | NTSC/PAL | NTSC/PAL | NTSC/PAL |
+| audio in (voice+mic) / out | 8+1 / 1 | 4+1 / 1 | 4+1 / 1 | 4+1 / 1 | 8+2 / 1 | 8+1 / 1 |
+
+1. **NVP6114 D1.** No driver has a 720H recipe (HiSilicon's 108 MHz 720H
+   code is commented out, wigewige's is never called). The driver resets the
+   chip to the register map's defaults and sets VIDEO_FORMAT, AHD_DATA_EN,
+   AHD_MD, HAR_MODE, STD_MODE_SEL and AUD_ENABLE as their descriptions say.
+2. The NVP6158C datasheet's feature list has no 720P50/60; its driver has
+   them (`AHD20_720P_50P/60P` with EQ entries).
+
+**One format per chip.** The NVP1914, NVP1918, NVP1918C and NVP6114
+drivers set whole-chip modes: one standard and one width (and on the
+NVP6114, one AHD frame rate: AHD_MD is bank 3 0x5C for the chip). Only the
+NVP6134C and NVP6158C set each channel on its own (EACH_REG_SET). Asking a
+one-format chip for mixed formats returns `AFE_ECOMBO`. (The NVP6114's
+driver can run 2×960H + 2×720P; vigil does not offer it.)
+
+## How each chip is set
+
+- **NVP6134C** (from `nvp6134_drv.c`, `video.c`, `eq.c`):
+  - `afe_init` is the module's load: EACH_REG_SET 0xF and both ports on
+    (`nvp6134_system_init`: 0:0x80 0x0F, 1:0xCA 0x66), the A-CP's bank 3/4
+    0x6B/0xEB cleared, then every channel set to "1080P no video" (PAL),
+    the driver's idle mode.
+  - Each channel then runs `nvp6134_set_chnmode`: `nvp6134_set_common_value`
+    (banks 0, 5+ch, 9, 0x0A/0x0B), the format's `nvp6134_setchn_*` (banks 0,
+    1, 2, 5+ch, 9, 0x11), `eq_init_each_format`, and the restart: bank 9
+    0x40+ch 0x61, 35 ms, 0x60 (SD) or 0x00, then PD_VCHx 0. The A-CP (coax)
+    set-up between them (`acp_each_setting`: bank 1 0xA8+ch/0xBC+ch MPP,
+    5+ch 0x2F-0x32 and 0x7C/0x7D, bank 3/4) is left out, as is audio.
+  - Formats: the driver's 720H (SD_MD 7/6) and 960H (1/0) for D1 and 960H;
+    720P_2530 (AHD_MD 7/6), 720P_5060, 1080P_2530; 3M_NRT, 4M_NRT (QHD,
+    2560×1440), 5M_NRT, which take its PAL path (its `nvp6134_mode`
+    default); EXT_720PA/EXT_1080P (TVI) and EXC_720P/EXC_1080P (CVI).
+    The 5M set-up leaves AHD_MD as it finds it; channels come to it from the
+    no-video mode, so 0x81+ch 0x03 is written first.
+  - Ports follow `nvp6134_set_portmode`: SEQ, CH_OUT_SEL, the clock (0x86
+    1MUX_SD; 0x16 1MUX_HD, 2MUX_SD, 2MUX_HD_X; 0x56 2MUX_FHD; 0x46 the
+    rest), CHID (bank 0 0x55/0x56: the slot in the port), "2mix cif"
+    (1:0xE4/E5 0x10 for 2-mux SD or half width), "TM clock" (1:0xA0+port
+    0x20 for 2MUX_SD, 4MUX_SD, 4MUX_HD_X).
+  - Detection: NOVID (0:0xA8), H_LOCK (0:0xE2), the classifier (bank 5+ch
+    0xF0) through the datasheet's table (p88) and the driver's
+    `nvp6134_vfmt_convert` for 3M/4M/5M/TVI/CVI. The driver's own
+    detection also rewrites 0x81/0x85 and clocks while it hunts (AHD vs
+    CVI); vigil does not.
+- **NVP6158C** (from Rockchip's `nvp6158_drv`):
+  - `afe_init` is `nvp6158_video_decoder_init`: EACH_REG_SET, the PLL reset
+    (1:0x80 0x40, 0x61, 0x60, 30 ms apart), both ports on; per channel the
+    common values, the "3M RT and up" picture set (banks 0x0A/0x0B 0x00-0x1F),
+    auto detection (bank 0x13 0x30/0x31/0x32 bits, 0x40-0x4F), the no-video
+    mode, the background colour (DATA_OUT_MODE 0xF), and
+    `nvp6158_set_colorpattern`'s 0:0x78/0x79.
+  - Each format is `nvp6158_set_chnmode`: `set_chn_commonvalue` (0x54
+    FLD_INV, 5+ch 0x69/0xB8, YC merge off), `onvideo_set` (5+ch 0x50 0xC6;
+    an AFE power-down pulse for AHD/CVI 720P30), `new_format_set` (bank
+    0x11, PN), the EQ table's 59 fields at distance 0 (base, coefficients,
+    colour, timing, clocks 1:0x84/0x8C, scalers, 0x81/0x85 format codes,
+    V_DELAY), its SD/HD rules, auto detection off, bank 0x11 cleared, the
+    restart, the picture shown, and the colour pattern's 5+ch 0x2C/0x6A.
+    Coax (`nvp6158_coax_*_init`) is left out.
+  - Ports: the shared code with this driver's clocks: 0x86 1MUX_SD, 0x16
+    1MUX_HD and 2MUX_SD, 0x56 1MUX_FHD and 2MUX_FHD (297 dual edge), 0x58
+    2MUX_HD, 2MUX_MIX and every 4-mux; TM clock 0x20 for 2MUX_SD/HD/MIX
+    and 4MUX_SD; no 1:0xE4/E5. Rockchip's own start code writes 0:0x54 0x00
+    (no channel IDs) and puts ch1+ch2 on both ports in 2-mux; vigil does
+    not copy that.
+  - Detection: NOVID, H_LOCK, and the VFC (bank 0x13 0xF0+ch in auto mode,
+    bank 5+ch 0xF0 once a format is set, as the driver's debounce reads it)
+    through `nvp6158_arrVfcType`. CVI and AHD 1080P25 share 0x36: bank 0x13
+    0xAB after 0x13:0x2B = ch, AHD at ≤ 0x09 (the driver takes ten samples
+    100 ms apart, vigil three). The driver's other second stages (5M20
+    AHD/TVI/CVI, 8M CVI/TVI, 1080P NRT) are for formats vigil does not set.
+- **NVP6114** (HiSilicon `nvp6114_ex`): `nvp6114_720p_30fps()` or
+  `_25fps()` (banks 0-5, registers 0x00-0xFD each, then the PLL at
+  0x03/0x10 and two soft resets, 100 ms pauses), then
+  `nvp6114_960H_setting(std, 0)` for AHD or `(std, 0x0F)` for 960H. Ports:
+  the datasheet's registers (VPORT 0xC0-0xC3, CH_OUT_SEL in 0xC8, VCLK
+  0xCC/0xCD) with the driver's clocks (0x66 for two AHD at 144 MHz, 0x46 for
+  two 960H at 72). No source has 4-mux AHD or 1-mux. Detection (SD_DET,
+  30P_DET, 25P_DET, AUTO_NT, p85-p86) is the datasheet's; the driver
+  checks SD first and bank 1 0xF0.
+- **NVP1914/1918/1918C** (GM8136 SDK): the standard's common tables (banks
+  0-3, 0-4 on the 1918C), the width's mode writes (720H is "SH720", 720
+  pixels at 36 MHz per channel), the NVP1914 R2 fix (DEV_ID 0x81 is the
+  R2) or the NVP1918C colour adjust, and the PLL at 144 MHz, latched
+  (1:0x48 0x60/0x61/0x60, 0x5E, 0x38, soft reset; 100 and 10 ms pauses).
+  Ports: VPORT 0xC0-0xC7, CH_OUT_SEL nibbles, VDO enables, VCLK
+  0xCC-0xCF with the drivers' 0x70 for 4-channel 144 MHz. Every driver
+  runs 4-mux only; 1- and 2-mux come from the datasheets alone. Detection
+  reads NOVID (0xD8), H_LOCK (0xEE) and Auto_NT (0xEF/0xF0); the drivers
+  read NOVID only.
+
+## The NVP6134C 720P25/30 mode code
+
+Table 2.1 (p12) gives AHD_MD 7/6 for 720P25/30; Table 7.1 (p87) gives B/A
+(the "EX" modes) with 37.125 MHz sampling. The vendor driver that ran the
+board writes **7/6** (`nvp6134_setchn_ahd_720p`: 0:0x81+ch 0x07 PAL / 0x06
+NTSC, 1:0x84+ch 0x00, 1:0x8C+ch 0x0A, FSC 0x45 0x08 0x10 0x4F as Table
+7.2) and never uses B/A, so vigil writes 7/6. Rockchip's NVP6158 driver
+has the same codes (`AHD20_720P_25P/30P`: format_set1 0x07/0x06); there
+0x0A/0x0B are CVI/TVI 720P EX.
+
+The board's state under the vendor module is reproduced: the module's load
+leaves bank 5+ch 0x5C, 0x77-0x79 and 0xD4 set by the no-video mode, which
+its 720P25 set-up does not rewrite; vigil's init runs the same no-video
+mode (`nvp_vendor.py board` lists those registers).
+
+## Discrepancies
+
+The datasheet against the vendor driver, where it matters (vendor wins):
+
+- **NVP6134C**: 720P25/30 mode code (above); 1080P30 FSC 0x2C **0xAF**
+  0xCA 0x52 (Table 7.2: 0xF0); 3M/4M/5M set-ups exist only in the driver
+  (5M: SPL_MD 5, where Table 2.1 says 4); SD output width: the driver's
+  720H and 960H modes (SD_MD 7/6 and 1/0), not Table 7.1's SD_2EX C/D.
+  Table 2.6 (p22) swaps the CH_OUT_SEL nibbles; the map, the detail and the
+  driver agree with each other.
+- **NVP6158C**: the old driver wrote NVP6134C codes the datasheet never
+  confirmed; most were wrong (0x0A/0x0B are CVI/TVI 720P EX here, 0xC0/0xD0
+  no SD mode). Within the vendor data: TVI_HD_25P's 1:0x8C is 0x04 where
+  TVI_HD_30P's is 0x44 (Rockchip's EQ table; followed as is).
+- **NVP6114**: the datasheet's 30P/25P columns (04.03.2014) are older than
+  the SDK's tables ("140621 ver 0.1"): about 120 registers apart, mostly
+  tuning, and the pair-mode registers (1:0x45/0x47/0x50, bank 3 0xE0-0xFF).
+  VCLK delay 6 in the driver, 0 in the datasheet.
+- **NVP1918**: its recommended tables leave the PLL at 108 MHz (1:0x4A/0x4B
+  0x22/0x20), with which no 36 MHz-per-channel port runs; every driver sets
+  0x03/0x10 (144) and latches it. Its 960H mode also needs bank 3 0x80
+  0x40, 0x81-0x8F 0x08 for all eight channels, 0x62 0x01, 0x68/0x69 0x55
+  and bank 2 0x12 0xFF, which the tables leave out. The +0x80 mirror for
+  channels 5-8 is confirmed; bank 3 0x89-0x8F (channels 5-8) was missing.
+  Delays are tuned (NTSC 960H Y 0x12/H 0x9C, PAL 960H 0x11/0xB8, NTSC
+  SH720 0x12/0x96, PAL SH720 0x11/0xA7).
+- **NVP1918C**: the PDF conversion spaced out the bank 1 0x40 grid row
+  ("0 x 4 0"), so 1:0x46-0x4F (the PLL among them) were dropped, and the
+  NTSC bank 4 grid (8.1.5, p107) repeats row 0x70 as 0x80; `nvp_tables.py`
+  now reads both right (the register map and both drivers agree). The
+  drivers keep 0:0x18/0x19 at 0x88 in SH720 where 8.4 has 0x44.
+- **NVP1914**: the R2's H_DELAY must be odd ("VALUE NEEDS TO BE ODD"): 0x6D
+  NTSC, 0x7F PAL in 720H where 9.4/9.5 have 0x6E/0x80.
+- **IDs**: an NVP1914 R0/R1 reports 0x80, the NVP1918's ID (Hi3521 SDK
+  `nvp1918.h`), so `afe_probe()` would take one for an 8-input NVP1918;
+  REV_ID bit 6 marks 720H-only "B" parts. Not handled yet.
+- **True D1**: JUAN's code runs the NVP19xx's 720H at a 108 MHz PLL (27 MHz
+  per channel); the GM and HiSilicon drivers run SH720 at 144 MHz, as vigil
+  does.
+
+## Verified
+
+- **On hardware, through the vendor's driver only:** a Xiongmai
+  Hi3520DV200 DVR with an NVP6134 at 8-bit address 0x60, DEV_ID 0x90, ran
+  AHD 720P25 over BT.656 2-mux 720P (OpenIPC/vigil#29). The vendor's
+  `open_nvp6134_ex` module set it up. NOVID (bank 0 0xA8) changed from
+  0x0F to 0x0E when a camera was plugged into input 1. `test_afe` uses
+  those values for its detection checks.
+- **The drivers here have not run on any board.** They are checked on the
+  host only (`tests/test_afe.c`, 251 checks): every check cites the
+  datasheet page or the vendor function its expected value comes from.
+  `afe_demo` cross-compiles with the OpenIPC musl ARM toolchain.
+- **What should now match the board:** for the NVP6134C, vigil's init plus
+  AHD 720P25 and 2-mux ports write the same registers, with the same
+  values, as the vendor module did, except its A-CP (coax, MPP) and audio
+  set-ups. `afe_demo dump 0 0,1,2,5,6,7,8,9,0xa,0xb,0x11` under each lets
+  that be diffed on the board.
+- **Unverified everywhere:** every NVP6158C, NVP6114 and NVP19xx path;
+  the NVP6134C's formats other than AHD 720P25; detection of anything but
+  "no video" and 720P25; the clock phases outside the vendors' modes (1-
+  and 2-mux on the NVP19xx come from the datasheets alone).
+
+## Tables
+
+`scripts/afe/nvp_vendor.py` reads the vendor drivers' C source as text (it
+never compiles or runs it) and evaluates their set-up functions:
+straight-line register writes, with `Exec` their loops, switches and
+whole-bank arrays, following calls between them. It writes the facts
+(bank, register, value, order, pauses) as `nvp_chop_t` tables: per channel
+(NVP6134C, NVP6158C) in a channel-relative form (`bank+ch`, `bank+ch/2`,
+`reg+n·ch`, `reg+0x80·(ch&1)`, bit `ch` or `ch+4` set or cleared,
+even/odd-channel values, pauses), whole-chip otherwise.
+
+```sh
+python3 scripts/afe/nvp_vendor.py <openhisilicon>/kernel/nvp6134c c > src/platform/afe/afe_nvp6134_seq.c
+python3 scripts/afe/nvp_vendor.py <rockchip kernel>/drivers/media/i2c/nvp6158_drv c6158 > src/platform/afe/afe_nvp6158_seq.c
+python3 scripts/afe/nvp_vendor.py <hi3520dv200 mpp>/mpp/extdrv/nvp6114 c6114 > src/platform/afe/afe_nvp6114_seq.c
+python3 scripts/afe/nvp_vendor.py <gm8136 sdk>/Software/Embedded_Linux/source/module_2015-01-09/front_end/decoder/nextchip c19xx > src/platform/afe/afe_nvp19xx_seq.c
+python3 scripts/afe/nvp_vendor.py <openhisilicon>/kernel/nvp6134c board   # what the no-video load leaves
+```
+
+`scripts/afe/nvp_tables.py` reads the datasheets converted to Markdown
+(`<!-- page N -->` markers): the "Recommended Register Setting" grids and
+the register maps. It generates `afe_nvp_tables.c` (the NVP6114 defaults
+its D1 path writes) and prints every table (`tables`) for comparing the
+vendors' with. Neither the datasheets nor the vendor sources are in this
+repository.
+
+## afe_demo
+
+```sh
+afe_demo [-g /dev/gpioi2c | -i /dev/i2c-N] probe       # chips, capabilities
+afe_demo setup ahd_720p25 2                            # every chip: inputs + 2-mux ports
+afe_demo set 0 ahd_720p25                              # chip 0, every input
+afe_demo port 0 0 0,1 ahd_720p25                       # chip 0 port 1: inputs 1,2
+afe_demo status                                        # loss and detected format per input
+afe_demo watch                                         # video loss once a second
+afe_demo rd 0 0 0xA8                                   # raw register (chip, bank, reg)
+afe_demo dump 0 0,1,5,9                                # whole banks, "bank reg value" lines
+```
+
+Each run starts with no state. A port's clock follows its inputs' formats,
+so `port` takes their format when `set` ran in an earlier invocation.
+`dump` under the vendor module and then under `afe_demo setup` gives two
+files to diff.
+
+## Candidates for later
+
+Chips that DVR boards carry and that a source documents well; not
+implemented in this round.
+
+| chip | source | covers | licence |
+|---|---|---|---|
+| NVP6124 / NVP6124B | [OpenIPC/openhisilicon](https://github.com/OpenIPC/openhisilicon) `kernel/nvp6124` (Hi3521A, Hi3535, Hi3536); [NexellCorp/linux_kernel-4.4.x](https://github.com/NexellCorp/linux_kernel-4.4.x) `drivers/media/i2c/nvp` (also NVP6114A, ID 0x85) | AHD 720P/1080P, 960H, EQ, coax | vendor GPL |
+| NVP6168 / NVP6168C | rockchip-linux/kernel `drivers/media/i2c/nvp6158_drv` (its 6168 paths, `nvp6168_eq_table.h`) | as the NVP6158C, plus 1080P50/60 | GPL-2.0 |
+| NVP6188 | rockchip-linux/kernel `drivers/media/i2c/nvp6188.c` | 4 × AHD up to 4K, MIPI CSI-2 | GPL-2.0 |
+| Nextchip "Jaguar1" (DEV_ID 0xB0/0xA0/0xA2; 0xA0 is also the NVP6158C's) | rockchip-linux/kernel `drivers/media/i2c/jaguar1_drv` | AHD/TVI/CVI, MIPI CSI-2 | GPL-2.0 |
+| TP2855, TP2815, TP9930, TP9950, TP9951 (Techpoint) | rockchip-linux/kernel `drivers/media/i2c/tp2855.c`, `drivers/media/i2c/techpoint/` | TVI/AHD/CVI, BT.656 and MIPI | GPL-2.0 |
+| TP2802 (Techpoint) | [yanggungg/trunk_gtk4_dev](https://github.com/yanggungg/trunk_gtk4_dev) `driver.nt9833x.ipxp5/decoder/tp2802` | HD-TVI (NT9833x) | none stated |
+| TW2864 / TW2865 / TW2815 | Linux mainline `drivers/media/pci/solo6x10/solo6x10-tw28.c` | 4 × D1 | GPL-2.0+ |
+| TW2865 / TW2868 / TW2960 / CX26828 | HiSilicon Hi3520DV200 MPP 1.0.5.0 `mpp/extdrv/` (the tarball above) | D1/960H | vendor GPL |
+| NVP1104 / 1108 / 1118 / 1914C | the GM8136 SDK above; JUAN's `ad_nvp1108*` | older D1/960H | GPL-2.0 / none |
+
+No open TP2823/TP2825/TP2827 driver was found.
+
+## Wiring it into hi3520dv200 (next step)
+
+`hi_video_pipe.c` currently sets the NVP6134 through the vendor module
+(`/dev/nc_vdec`, `ad_setup()`). It finds the chip through `/dev/gpioi2c`
+(`hi_video_pipe_ad_present()`, which reads bank 0's 0xF4 at the four
+addresses). The AFE replaces both:
+
+1. `afe_i2c_open_gpioi2c(&bus, NULL)`. The board loads `gpioi2c` (OpenIPC's
+   `open_gpio_i2c`) and no longer loads `nvp6134_ex`: two drivers on the
+   chip would fight over the bank register.
+2. `n = afe_probe(&bus, devs, AFE_MAX_CHIPS)`. This replaces
+   `hi_video_pipe_ad_present()`, and also finds the NVP6114, whose ID lives
+   in bank 1 (the current check reads bank 0 only).
+3. `afe_setup(devs, n, fmt, 2, 0, &failed)`. `fmt` comes from the Mode
+   feature (today `AFE_FMT_AHD_720P25`). This gives each chip port 1 =
+   inputs 1,2 and port 2 = inputs 3,4. On an NVP6134 that writes the
+   vendor module's channel set-up and VPORT_1_SEQ 0x10, VPORT_2_SEQ 0x32,
+   CH_OUT_SEL 2/2 and 0x46 (148.5 MHz), what its `SET_OUTPORTMODE` with
+   2MUX_HD and chid 0/1 produces and what VI's `dev_attr_720p_2mux()`
+   expects. This replaces `ad_setup()`. It runs where `ad_setup()` runs
+   now, before `vi_up()`; `afe_init()` takes about 0.2 s (four 35 ms
+   restarts) plus the I2C writes.
+4. VI's per-input picture size (`VI_CHN_ATTR_S`, VPSS/VENC sizes) comes
+   from `afe_fmt_info(fmt)` instead of the fixed 1280×720.
+5. Once a second, `afe_video_loss()` on each chip gives the "no video"
+   state per input for the channel status. When the Mode feature
+   auto-detects formats, `afe_detect()` reads the incoming format.
+
+The NVP6114 boards (whose module takes its mode as load parameters today)
+go through the same five steps.

@@ -1,0 +1,861 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* test_afe.c — the analog front end (src/platform/afe) on a fake I2C bus:
+ * up to four chips at 0x30-0x33, each a 32-bank register file that
+ * follows writes to 0xFF, serves reads and logs every write and pause.
+ * Per chip: the probe by ID, the register writes a format and a port need
+ * checked against their source (pN: the datasheet's PDF page; "vendor":
+ * the Nextchip driver the chip's file names), detection and video loss
+ * from the status registers, bank selection, and two chips on one bus. */
+#include <stdio.h>
+#include <string.h>
+
+#include "afe.h"
+
+static int g_fail, g_checks;
+#define CHECK(cond, ...) do { ++g_checks; if (!(cond)) { ++g_fail; \
+    fprintf(stderr, "FAIL %s:%d: ", __FILE__, __LINE__); fprintf(stderr, __VA_ARGS__); fputc('\n', stderr); } } while (0)
+
+/* ---- the fake bus ----------------------------------------------------------- */
+
+typedef struct {
+    int present;
+    uint8_t bank;
+    uint8_t regs[32][256];
+} fake_chip_t;
+
+typedef struct {
+    uint8_t addr, bank, reg, val;   /* a pause: addr 0, reg 0xFF, val its ms */
+} wlog_t;
+
+typedef struct {
+    fake_chip_t chip[4];
+    int nack_absent;        /* i2c-dev: an absent device fails; gpioi2c: reads 0xFF */
+    wlog_t log[32768];
+    int nlog;
+    int bank_writes, reads, sleeps;
+} fake_bus_t;
+
+static fake_bus_t fb;
+
+static fake_chip_t *chip_at(uint8_t addr)
+{
+    if (addr < 0x30 || addr > 0x33 || !fb.chip[addr - 0x30].present) return NULL;
+    return &fb.chip[addr - 0x30];
+}
+
+static int f_read(void *ctx, uint8_t addr, uint8_t reg, uint8_t *val)
+{
+    (void)ctx;
+    fake_chip_t *c = chip_at(addr);
+    ++fb.reads;
+    if (!c) {
+        if (fb.nack_absent) return -1;
+        *val = 0xFF;
+        return 0;
+    }
+    *val = reg == 0xFF ? c->bank : c->regs[c->bank & 31][reg];
+    return 0;
+}
+
+static int f_write(void *ctx, uint8_t addr, uint8_t reg, uint8_t val)
+{
+    (void)ctx;
+    fake_chip_t *c = chip_at(addr);
+    if (!c) return fb.nack_absent ? -1 : 0;
+    if (fb.nlog < (int)(sizeof fb.log / sizeof fb.log[0]))
+        fb.log[fb.nlog++] = (wlog_t){ addr, c->bank, reg, val };
+    if (reg == 0xFF) {
+        c->bank = val;
+        ++fb.bank_writes;
+    } else {
+        c->regs[c->bank & 31][reg] = val;
+    }
+    return 0;
+}
+
+static void f_sleep(void *ctx, unsigned ms)
+{
+    (void)ctx;
+    if (fb.nlog < (int)(sizeof fb.log / sizeof fb.log[0]))
+        fb.log[fb.nlog++] = (wlog_t){ 0, 0, 0xFF, (uint8_t)ms };
+    ++fb.sleeps;
+}
+
+static const afe_i2c_ops_t fake_ops = { f_read, f_write, NULL, f_sleep };
+static afe_bus_t bus = { &fake_ops, NULL };
+
+static void fake_reset(void)
+{
+    memset(&fb, 0, sizeof fb);
+}
+
+static void fake_log_clear(void)
+{
+    fb.nlog = 0;
+    fb.bank_writes = 0;
+    fb.reads = 0;
+    fb.sleeps = 0;
+}
+
+/* Index in the log of the first write of `val` to (bank, reg) at addr at
+ * or after `from`, -1 when none. */
+static int find_w(int from, uint8_t addr, uint8_t bank, uint8_t reg, uint8_t val)
+{
+    for (int i = from < 0 ? 0 : from; i < fb.nlog; ++i)
+        if (fb.log[i].addr == addr && fb.log[i].bank == bank && fb.log[i].reg == reg && fb.log[i].val == val)
+            return i;
+    return -1;
+}
+
+/* A chip that answers with its ID where its datasheet keeps it. */
+static void fake_chip(uint8_t addr, int id_bank, uint8_t id, uint8_t rev)
+{
+    fake_chip_t *c = &fb.chip[addr - 0x30];
+    c->present = 1;
+    c->regs[id_bank][0xF4] = id;
+    c->regs[id_bank][0xF5] = rev;
+}
+
+/* The last value written to (bank, reg) at addr, -1 when none was. */
+static int last(uint8_t addr, uint8_t bank, uint8_t reg)
+{
+    for (int i = fb.nlog - 1; i >= 0; --i)
+        if (fb.log[i].addr == addr && fb.log[i].bank == bank && fb.log[i].reg == reg) return fb.log[i].val;
+    return -1;
+}
+
+static uint8_t reg_now(uint8_t addr, uint8_t bank, uint8_t reg)
+{
+    return fb.chip[addr - 0x30].regs[bank][reg];
+}
+
+static afe_dev_t one_chip(uint8_t addr, int id_bank, uint8_t id, uint8_t rev)
+{
+    afe_dev_t d;
+    memset(&d, 0, sizeof d);
+    fake_chip(addr, id_bank, id, rev);
+    int rc = afe_identify(&bus, addr, &d);
+    CHECK(rc == 0, "identify %#x at %#x: %s", id, addr, afe_strerror(rc));
+    if (!rc) CHECK(afe_init(&d) == 0, "init %s", afe_name(&d));
+    fake_log_clear();
+    return d;
+}
+
+static void all(afe_fmt_t *fmts, afe_fmt_t f)
+{
+    for (int i = 0; i < AFE_MAX_INPUTS; ++i) fmts[i] = f;
+}
+
+/* ---- formats ------------------------------------------------------------------ */
+
+static void test_formats(void)
+{
+    const afe_fmt_info_t *i = afe_fmt_info(AFE_FMT_AHD_1080N25);
+    CHECK(i->w == 960 && i->h == 1080 && !strcmp(i->name, "1080N") && i->full == AFE_FMT_AHD_1080P25,
+          "1080N25: %ux%u %s", i->w, i->h, i->name);
+    i = afe_fmt_info(AFE_FMT_CVBS_PAL_960H);
+    CHECK(i->w == 960 && i->h == 576 && i->interlaced && !strcmp(i->name, "960H") && i->fps_num == 25,
+          "PAL 960H: %ux%u", i->w, i->h);
+    i = afe_fmt_info(AFE_FMT_CVBS_NTSC_D1);
+    CHECK(!strcmp(i->name, "D1") && i->fps_num == 30000 && i->fps_den == 1001, "NTSC D1 at 29.97");
+    i = afe_fmt_info(AFE_FMT_AHD_5M12);
+    CHECK(i->fps_num == 25 && i->fps_den == 2, "5M at 12.5");
+    CHECK(afe_fmt_info((afe_fmt_t)99) == afe_fmt_info(AFE_FMT_NONE), "out of range -> NONE");
+    for (int f = 0; f < AFE_FMT_COUNT; ++f)
+        CHECK(afe_fmt_by_id(afe_fmt_info((afe_fmt_t)f)->id) == (afe_fmt_t)f, "id round trip %d", f);
+    CHECK(afe_fmt_by_id("bogus") == AFE_FMT_NONE, "unknown id");
+    CHECK(afe_fmt_half(AFE_FMT_AHD_720P25) == AFE_FMT_AHD_720N25, "720P25 half");
+    CHECK(afe_fmt_half(AFE_FMT_AHD_720P60) == AFE_FMT_NONE, "720P60 has no half picture");
+    CHECK(afe_fmt_half(AFE_FMT_CVBS_PAL_960H) == AFE_FMT_NONE, "CVBS has no half picture");
+    for (int f = 1; f < AFE_FMT_COUNT; ++f)
+        if (afe_fmt_half((afe_fmt_t)f) != AFE_FMT_NONE || afe_fmt_info((afe_fmt_t)f)->signal == AFE_SIG_CVBS)
+            CHECK(afe_fmt_info((afe_fmt_t)f)->full == (afe_fmt_t)f, "input %d is its own full picture", f);
+}
+
+/* ---- probe -------------------------------------------------------------------- */
+
+static void test_probe(void)
+{
+    afe_dev_t devs[AFE_MAX_CHIPS];
+
+    /* Nothing on the bus, either way a transport sees it. */
+    fake_reset();
+    CHECK(afe_probe(&bus, devs, AFE_MAX_CHIPS) == 0, "empty gpioi2c-like bus");
+    fb.nack_absent = 1;
+    CHECK(afe_probe(&bus, devs, AFE_MAX_CHIPS) == 0, "empty i2c-dev-like bus");
+
+    /* Every ID where its datasheet keeps it: bank 0 for the universal
+     * chips (NVP6134C p66, NVP6158C p61), bank 1 for the rest (NVP6114
+     * p87, NVP1914 p95, NVP1918 p106, NVP1918C p96). */
+    static const struct { int bank; uint8_t id, rev; afe_chip_t chip; const char *name; int in, ports; } ids[] = {
+        { 0, 0x90, 0x01, AFE_CHIP_NVP6134, "NVP6134C", 4, 2 },
+        { 0, 0x90, 0x00, AFE_CHIP_NVP6134, "NVP6134B", 4, 2 },
+        { 0, 0xA0, 0x00, AFE_CHIP_NVP6158, "NVP6158C", 4, 2 },
+        { 1, 0x83, 0x00, AFE_CHIP_NVP6114, "NVP6114", 4, 2 },
+        { 1, 0x81, 0x00, AFE_CHIP_NVP1914, "NVP1914", 4, 4 },
+        { 1, 0x80, 0x00, AFE_CHIP_NVP1918, "NVP1918", 8, 4 },
+        { 1, 0x82, 0x00, AFE_CHIP_NVP1918C, "NVP1918C", 8, 2 },
+    };
+    for (unsigned k = 0; k < sizeof ids / sizeof ids[0]; ++k) {
+        fake_reset();
+        fake_chip(0x32, ids[k].bank, ids[k].id, ids[k].rev);
+        int n = afe_probe(&bus, devs, AFE_MAX_CHIPS);
+        CHECK(n == 1 && devs[0].addr == 0x32 && devs[0].caps->chip == ids[k].chip &&
+              !strcmp(afe_name(&devs[0]), ids[k].name) && devs[0].caps->inputs == ids[k].in &&
+              devs[0].caps->ports == ids[k].ports,
+              "ID %#x rev %u: %d found, %s", ids[k].id, ids[k].rev, n, n ? afe_name(&devs[0]) : "-");
+    }
+
+    /* An ID in the wrong bank is no chip: a 1914's 0x81 read in bank 0. */
+    fake_reset();
+    fake_chip(0x30, 0, 0x81, 0);
+    CHECK(afe_probe(&bus, devs, AFE_MAX_CHIPS) == 0, "0x81 in bank 0 is not an NVP1914");
+    fake_reset();
+    fake_chip(0x30, 0, 0x55, 0);
+    CHECK(afe_identify(&bus, 0x30, &devs[0]) == AFE_EUNSUP, "unknown ID");
+
+    /* Two NVP6134C (an 8-channel board) and an NVP1918C, in address
+     * order; `max` bounds what is filled. */
+    fake_reset();
+    fake_chip(0x31, 0, 0x90, 0x01);
+    fake_chip(0x30, 0, 0x90, 0x01);
+    fake_chip(0x33, 1, 0x82, 0x00);
+    int n = afe_probe(&bus, devs, AFE_MAX_CHIPS);
+    CHECK(n == 3 && devs[0].addr == 0x30 && devs[1].addr == 0x31 && devs[2].addr == 0x33 &&
+          devs[2].caps->chip == AFE_CHIP_NVP1918C, "three chips: %d", n);
+    CHECK(afe_probe(&bus, devs, 1) == 1 && devs[0].addr == 0x30, "max 1");
+}
+
+/* ---- NVP6134C ----------------------------------------------------------------- */
+
+static void test_nvp6134(void)
+{
+    fake_reset();
+    afe_dev_t d;
+    memset(&d, 0, sizeof d);
+    fake_chip(0x30, 0, 0x90, 0x01);
+    CHECK(afe_identify(&bus, 0x30, &d) == 0, "6134 identify");
+    fake_log_clear();
+    CHECK(afe_init(&d) == 0, "6134 init");
+    /* The vendor's module load (nvp6134_module_init, nvp6134_drv.c):
+     * EACH_REG_SET 0xF and both ports on (nvp6134_system_init), the A-CP's
+     * bank 3/4 0x6B/0xEB cleared (nvp6134_common_init), then every
+     * channel in 1080P no-video, PAL (nvp6134_setchn_ahd_1080p_novideo):
+     * AHD_MD 3, and bank 5+ch 0x77 0x80 / 0x79 0x11, which the board's
+     * 720P25 kept from it. */
+    CHECK(last(0x30, 0, 0x80) == 0x0F && last(0x30, 1, 0xCA) == 0x66, "6134 init: 0x80=%#x 1:0xCA=%#x",
+          last(0x30, 0, 0x80), last(0x30, 1, 0xCA));
+    CHECK(last(0x30, 3, 0x6B) == 0 && last(0x30, 3, 0xEB) == 0 && last(0x30, 4, 0x6B) == 0 &&
+          last(0x30, 4, 0xEB) == 0, "A-CP 0x6B cleared");
+    for (int ch = 0; ch < 4; ++ch)
+        CHECK(last(0x30, 0, (uint8_t)(0x81 + ch)) == 0x03 && last(0x30, (uint8_t)(5 + ch), 0x77) == 0x80 &&
+              last(0x30, (uint8_t)(5 + ch), 0x79) == 0x11 && last(0x30, 0, (uint8_t)ch) == 0x00,
+              "ch%d no-video", ch + 1);
+    /* nvp6134_set_chnmode's restart, per channel: bank 9 0x40+ch 0x61,
+     * 35 ms, 0x00 (AHD). */
+    int i61 = find_w(0, 0x30, 9, 0x41, 0x61);
+    CHECK(i61 >= 0 && fb.log[i61 + 1].reg == 0xFF && fb.log[i61 + 1].val == 35 &&
+          find_w(i61, 0x30, 9, 0x41, 0x00) == i61 + 2 && fb.sleeps == 4, "restart: %d pauses", fb.sleeps);
+    fake_log_clear();
+
+    afe_fmt_t f[AFE_MAX_INPUTS] = { AFE_FMT_AHD_720P25, AFE_FMT_CVBS_PAL_960H, AFE_FMT_AHD_1080P30,
+                                    AFE_FMT_AHD_3M18 };
+    int rc = afe_set_inputs(&d, f);
+    CHECK(rc == 0, "6134 mixed inputs: %s", afe_strerror(rc));
+    /* 720P25, the board's format (vendor nvp6134_setchn_ahd_720p, PAL):
+     * AHD_MD 7 as Table 2.1 (p12) has it, not Table 7.1's B; SPL_MD 0;
+     * ADC_CLK 0x00 and 1x8C 0x0A; FSC 0x45 0x08 0x10 0x4F in bank 9
+     * 0x50-0x53 (Table 7.2, p87, agrees). */
+    CHECK(last(0x30, 0, 0x08) == 0x00, "ch1 VIDEO_FORMAT %#x", last(0x30, 0, 0x08));
+    CHECK(last(0x30, 0, 0x81) == 0x07 && last(0x30, 0, 0x85) == 0x00, "ch1 AHD_MD %#x", last(0x30, 0, 0x81));
+    CHECK(last(0x30, 1, 0x84) == 0x00 && last(0x30, 1, 0x8C) == 0x0A,
+          "ch1 clocks %#x %#x", last(0x30, 1, 0x84), last(0x30, 1, 0x8C));
+    CHECK(last(0x30, 9, 0x50) == 0x45 && last(0x30, 9, 0x51) == 0x08 && last(0x30, 9, 0x52) == 0x10 &&
+          last(0x30, 9, 0x53) == 0x4F, "ch1 FSC");
+    /* The banks the datasheet calls not for users (p50): the analog
+     * front end (bank 5 0x58 0x02, 0x5B 0x03), eq_init_each_format's
+     * filter bypass (0x59 0x11 after common_720p's 0x00) and EQ source
+     * (bank 0x0A 0x74 0x02), H_EXT_MODE off (bank 0x11 0x00). */
+    CHECK(last(0x30, 5, 0x58) == 0x02 && last(0x30, 5, 0x5B) == 0x03 && last(0x30, 5, 0x59) == 0x11 &&
+          last(0x30, 0x0A, 0x74) == 0x02 && last(0x30, 0x11, 0x00) == 0x00, "ch1 hidden banks");
+    /* PAL 960H (vendor nvp6134_setchn_960h): VIDEO_FORMAT 0xDD, SD_MD 1;
+     * ADC 0x47, 1x8D 0xA6; FSC CB 8A 09 2A (Table 7.2 agrees); the
+     * restart ends 0x60 for SD. */
+    CHECK(last(0x30, 0, 0x09) == 0xDD && last(0x30, 0, 0x82) == 0x10, "ch2 PAL %#x %#x",
+          last(0x30, 0, 0x09), last(0x30, 0, 0x82));
+    CHECK(last(0x30, 1, 0x85) == 0x47 && last(0x30, 1, 0x8D) == 0xA6 && last(0x30, 9, 0x54) == 0xCB &&
+          last(0x30, 9, 0x57) == 0x2A && last(0x30, 9, 0x41) == 0x60, "ch2 PAL clocks/FSC");
+    /* 1080P30 (vendor nvp6134_setchn_ahd_1080p2530, NTSC): AHD_MD 2,
+     * 1x8E 0x40, FSC 2C AF CA 52 at 0x58 (Table 7.2 has F0 for AF). */
+    CHECK(last(0x30, 0, 0x83) == 0x02 && last(0x30, 1, 0x8E) == 0x40 && last(0x30, 9, 0x58) == 0x2C &&
+          last(0x30, 9, 0x59) == 0xAF && last(0x30, 9, 0x5B) == 0x52, "ch3 1080P30");
+    /* 3M18 (vendor nvp6134_setchn_ahd_3MNRT): AHD_MD 4 and SPL_MD 4 as
+     * Table 2.1, ADC 0x43, 1x8F 0x40, FSC A7 57 CA 52 at 0x5C. */
+    CHECK(last(0x30, 0, 0x84) == 0x04 && last(0x30, 0, 0x88) == 0x04 && last(0x30, 1, 0x87) == 0x43 &&
+          last(0x30, 1, 0x8F) == 0x40 && last(0x30, 9, 0x5C) == 0xA7, "ch4 3M18");
+    CHECK(d.caps->partial_fmts == 0, "6134 nothing partial");
+    CHECK(fb.sleeps == 4, "a restart per channel");
+
+    /* D1 (vendor nvp6134_setchn_720h): SD_MD 7 for PAL, 6 for NTSC. */
+    CHECK(afe_set_input(&d, 0, AFE_FMT_CVBS_PAL_D1) == 0 && last(0x30, 0, 0x81) == 0x70, "PAL D1");
+    CHECK(afe_set_input(&d, 1, AFE_FMT_CVBS_NTSC_D1) == 0 && last(0x30, 0, 0x82) == 0x60 &&
+          last(0x30, 0, 0x09) == 0xA0, "NTSC D1");
+    /* 5M12.5 (vendor nvp6134_setchn_ahd_5MNRT): SPL_MD 5; it leaves
+     * AHD_MD as the no-video mode had it (3), written here. */
+    fake_log_clear();
+    CHECK(afe_set_input(&d, 0, AFE_FMT_AHD_5M12) == 0 && last(0x30, 0, 0x81) == 0x03 &&
+          last(0x30, 0, 0x85) == 0x05 && last(0x30, 9, 0x50) == 0x5F, "5M12.5");
+    /* 4M15 (vendor nvp6134_setchn_ahd_QHD_NRT over _QHD): ADC 0xE5 on an
+     * even channel, 0x05 on an odd one, both rewritten 0x00; AHD_MD and
+     * SPL_MD end at 4. */
+    fake_log_clear();
+    CHECK(afe_set_input(&d, 1, AFE_FMT_AHD_4M15) == 0 && find_w(0, 0x30, 1, 0x85, 0x05) >= 0 &&
+          find_w(0, 0x30, 1, 0x85, 0xE5) < 0 && last(0x30, 1, 0x85) == 0x00 && last(0x30, 0, 0x82) == 0x04 &&
+          last(0x30, 0, 0x86) == 0x04, "4M15 on an odd channel");
+
+    /* TVI and CVI (vendor nvp6134_setchn_exta_720p, _exc_720p,
+     * _ext_1080p2530): AHD_MD 7/2/3 with SPL_MD 1 (TVI) or 2 (CVI). */
+    CHECK(afe_set_input(&d, 2, AFE_FMT_CVI_720P25) == 0 && last(0x30, 0, 0x83) == 0x07 &&
+          last(0x30, 0, 0x87) == 0x02 && last(0x30, 1, 0x8E) == 0x20, "CVI 720P25");
+    CHECK(afe_set_input(&d, 2, AFE_FMT_TVI_720P30) == 0 && last(0x30, 0, 0x83) == 0x06 &&
+          last(0x30, 0, 0x87) == 0x01 && last(0x30, 1, 0x86) == 0x55 && last(0x30, 0, 0x0A) == 0x60, "TVI 720P30");
+    CHECK(afe_set_input(&d, 2, AFE_FMT_TVI_1080P25) == 0 && last(0x30, 0, 0x83) == 0x03 &&
+          last(0x30, 0, 0x87) == 0x01 && last(0x30, 1, 0x86) == 0xF5, "TVI 1080P25");
+
+    /* Output ports: the Xiongmai board's 2-mux 720P, as the vendor's
+     * nvp6134_set_portmode(chip, 1|2, NVP6134_OUTMODE_2MUX_HD, 0|1) set
+     * it. Port 1 carries channels 1,2 and port 2 channels 3,4 (0x10 /
+     * 0x32 in VPORT_x_SEQ, Table 2.5 p21), CH_OUT_SEL 2 in 0xC8[7:4] /
+     * 0xC9[3:0] (p45, p78), 148.5 MHz: OCLK 0x46 (p79); channel IDs 0,1
+     * per port (bank 0 0x55/0x56 0x10), 2mix cif off (1xE4/E5 0x00), TM
+     * clock auto (1xA1/A2 0x00). */
+    all(f, AFE_FMT_AHD_720P25);
+    CHECK(afe_set_inputs(&d, f) == 0, "6134 all 720P25");
+    fake_log_clear();
+    afe_port_cfg_t p0 = { .mux = 2, .in = { 0, 1 }, .delay = -1 };
+    afe_port_cfg_t p1 = { .mux = 2, .in = { 2, 3 }, .delay = -1 };
+    CHECK(afe_port_rate_khz(&d, &p0) == 148500, "2 x 720P25 = 148.5 MHz");
+    CHECK(afe_set_port(&d, 0, &p0) == 0 && afe_set_port(&d, 1, &p1) == 0, "6134 ports");
+    CHECK(reg_now(0x30, 1, 0xC2) == 0x10 && reg_now(0x30, 1, 0xC3) == 0x10 &&
+          reg_now(0x30, 1, 0xC4) == 0x32 && reg_now(0x30, 1, 0xC5) == 0x32, "SEQ %#x %#x",
+          reg_now(0x30, 1, 0xC2), reg_now(0x30, 1, 0xC4));
+    CHECK(reg_now(0x30, 1, 0xC8) == 0x20 && reg_now(0x30, 1, 0xC9) == 0x02, "CH_OUT_SEL %#x %#x",
+          reg_now(0x30, 1, 0xC8), reg_now(0x30, 1, 0xC9));
+    CHECK(reg_now(0x30, 1, 0xCD) == 0x46 && reg_now(0x30, 1, 0xCE) == 0x46, "OCLK %#x",
+          reg_now(0x30, 1, 0xCD));
+    CHECK(reg_now(0x30, 0, 0x55) == 0x10 && reg_now(0x30, 0, 0x56) == 0x10 && last(0x30, 1, 0xE4) == 0 &&
+          last(0x30, 1, 0xE5) == 0 && last(0x30, 1, 0xA1) == 0 && last(0x30, 1, 0xA2) == 0,
+          "CHID %#x %#x", reg_now(0x30, 0, 0x55), reg_now(0x30, 0, 0x56));
+    /* VCLK_1/2_EN [6:5], VDO_1/2_EN [2:1] (p78). */
+    CHECK(reg_now(0x30, 1, 0xCA) == 0x66, "port enables %#x", reg_now(0x30, 1, 0xCA));
+    /* The vendor's other port modes: 1MUX_HD (one 720P) 74.25 MHz on its
+     * second phase, 0x16. */
+    afe_port_cfg_t one = { .mux = 1, .in = { 1 }, .delay = -1 };
+    CHECK(afe_set_port(&d, 0, &one) == 0 && reg_now(0x30, 1, 0xCD) == 0x16 && reg_now(0x30, 1, 0xC2) == 0x11,
+          "1MUX_HD %#x", reg_now(0x30, 1, 0xCD));
+    one.phase = 1;      /* the selector's first step, asked for */
+    CHECK(afe_set_port(&d, 0, &one) == 0 && reg_now(0x30, 1, 0xCD) == 0x06, "phase step 0");
+    one.phase = 5;
+    CHECK(afe_set_port(&d, 0, &one) == AFE_EINVAL, "74.25 MHz has four phases");
+    CHECK(afe_set_port(&d, 0, &p0) == 0, "port 1 back to 2-mux");
+
+    /* SD: 2MUX_SD is 74.25 MHz (0x16), 2mix cif on, TM clock manual;
+     * 4MUX_SD 148.5 (0x46), channel IDs 0-3 (0x56 = 0x32). */
+    CHECK(afe_set_port(&d, 0, NULL) == 0 && afe_set_port(&d, 1, NULL) == 0, "ports forgotten");
+    all(f, AFE_FMT_CVBS_PAL_960H);
+    CHECK(afe_set_inputs(&d, f) == 0, "6134 all PAL 960H");
+    CHECK(afe_set_port(&d, 1, &p1) == 0 && reg_now(0x30, 1, 0xCE) == 0x16 && last(0x30, 1, 0xE4) == 0x10 &&
+          last(0x30, 1, 0xE5) == 0x10 && last(0x30, 1, 0xA2) == 0x20, "2MUX_SD %#x", reg_now(0x30, 1, 0xCE));
+    afe_port_cfg_t q4 = { .mux = 4, .in = { 0, 1, 2, 3 }, .delay = -1 };
+    CHECK(afe_set_port(&d, 0, &q4) == 0 && reg_now(0x30, 1, 0xCD) == 0x46 && reg_now(0x30, 1, 0xC2) == 0x10 &&
+          reg_now(0x30, 1, 0xC3) == 0x32 && reg_now(0x30, 0, 0x55) == 0x10 && reg_now(0x30, 0, 0x56) == 0x32 &&
+          last(0x30, 1, 0xE4) == 0x00 && last(0x30, 1, 0xA1) == 0x20 && (reg_now(0x30, 1, 0xC8) >> 4) == 8,
+          "4MUX_SD %#x %#x", reg_now(0x30, 1, 0xCD), reg_now(0x30, 0, 0x56));
+    CHECK(afe_set_port(&d, 0, NULL) == 0 && afe_set_port(&d, 1, NULL) == 0, "ports forgotten");
+    all(f, AFE_FMT_AHD_720P25);
+    CHECK(afe_set_inputs(&d, f) == 0 && afe_set_port(&d, 0, &p0) == 0 && afe_set_port(&d, 1, &p1) == 0,
+          "board ports again");
+
+    /* 4 x 1080P in X-format is 297 MHz (p25: "1080P_X 4CH"): only on
+     * both edges of 148.5 (p23). X_MODE values 0x98 / 0xBA (Table 2.6). */
+    /* 2 x 1080P would need 297 MHz on the 2-mux ports set above: refused
+     * with nothing written, until the ports are forgotten. */
+    all(f, AFE_FMT_AHD_1080P25);
+    fake_log_clear();
+    CHECK(afe_set_inputs(&d, f) == AFE_ECOMBO && fb.nlog == 0 && d.fmt[0] == AFE_FMT_AHD_720P25,
+          "ports refuse 2 x 1080P");
+    CHECK(afe_set_port(&d, 0, NULL) == 0 && afe_set_port(&d, 1, NULL) == 0, "ports forgotten");
+    CHECK(afe_set_inputs(&d, f) == 0, "6134 all 1080P25");
+    afe_port_cfg_t x4 = { .mux = 4, .in = { 0, 1, 2, 3 }, .half = 1, .delay = -1 };
+    CHECK(afe_port_rate_khz(&d, &x4) == 297000, "4 x 1080N = 297 MHz");
+    CHECK(afe_set_port(&d, 0, &x4) == AFE_EUNSUP, "297 MHz needs dual edge");
+    x4.dual_edge = 1;
+    CHECK(afe_set_port(&d, 0, &x4) == 0, "297 MHz dual edge");
+    /* The vendor's 4MUX_FHD_X: 0x46, the first phase. */
+    CHECK(reg_now(0x30, 1, 0xC2) == 0x98 && reg_now(0x30, 1, 0xC3) == 0xBA &&
+          (reg_now(0x30, 1, 0xC8) >> 4) == 8 && reg_now(0x30, 1, 0xCD) == 0x46,
+          "X 4-mux %#x %#x %#x", reg_now(0x30, 1, 0xC2), reg_now(0x30, 1, 0xC3), reg_now(0x30, 1, 0xC8));
+    /* 2MUX_FHD: two 1080P at 297 MHz on both edges, 0x56. */
+    afe_port_cfg_t f2 = { .mux = 2, .in = { 2, 3 }, .dual_edge = 1, .delay = -1 };
+    CHECK(afe_set_port(&d, 1, &f2) == 0 && reg_now(0x30, 1, 0xCE) == 0x56, "2MUX_FHD %#x", reg_now(0x30, 1, 0xCE));
+    afe_fmt_t outs[4];
+    CHECK(afe_outputs(&d, AFE_FMT_AHD_1080P25, outs, 4) == 2 && outs[1] == AFE_FMT_AHD_1080N25,
+          "6134 1080P25 -> 1080P, 1080N");
+    afe_port_cfg_t bad = { .mux = 3, .in = { 0, 1, 2 } };
+    CHECK(afe_set_port(&d, 0, &bad) == AFE_EINVAL, "mux 3");
+    CHECK(afe_set_port(&d, 2, &p0) == AFE_EINVAL, "port 3 of 2");
+
+    /* Status: on the board, NOVID 0x0F became 0x0E with a camera on
+     * input 1 (OpenIPC/vigil#29); 1 = no video (p62). The classifier of
+     * channel n is bank 5+n, 0xF0 (p88): 0x21 is 720p25. */
+    fb.chip[0].regs[0][0xA8] = 0x0E;
+    fb.chip[0].regs[0][0xE2] = 0x01;
+    fb.chip[0].regs[5][0xF0] = 0x21;
+    fb.chip[0].regs[6][0xF0] = 0x31;     /* stale, under no video */
+    uint32_t loss = 0;
+    CHECK(afe_video_loss(&d, &loss) == 0 && loss == 0x0E, "video loss %#x", (unsigned)loss);
+    afe_status_t st;
+    CHECK(afe_detect(&d, 0, &st) == 0 && st.fmt == AFE_FMT_AHD_720P25 && !st.novideo && st.locked &&
+          !st.guessed, "ch1 720P25: fmt %d", st.fmt);
+    CHECK(afe_detect(&d, 1, &st) == 0 && st.novideo && st.fmt == AFE_FMT_NONE, "ch2 no video");
+    static const struct { uint8_t code; afe_fmt_t f; } cls[] = {
+        { 0x00, AFE_FMT_CVBS_NTSC_960H }, { 0x10, AFE_FMT_CVBS_PAL_960H }, { 0x20, AFE_FMT_AHD_720P30 },
+        { 0x21, AFE_FMT_AHD_720P25 }, { 0x22, AFE_FMT_AHD_720P60 }, { 0x23, AFE_FMT_AHD_720P50 },
+        { 0x30, AFE_FMT_AHD_1080P30 }, { 0x31, AFE_FMT_AHD_1080P25 }, { 0x7F, AFE_FMT_NONE },
+        /* the vendor's nvp6134_vfmt_convert() */
+        { 0x03, AFE_FMT_AHD_3M18 }, { 0x04, AFE_FMT_AHD_3M18 }, { 0x4F, AFE_FMT_AHD_4M15 },
+        { 0xA0, AFE_FMT_AHD_5M12 }, { 0x26, AFE_FMT_TVI_720P25 }, { 0x2B, AFE_FMT_CVI_720P30 },
+        { 0x34, AFE_FMT_TVI_1080P25 }, { 0x35, AFE_FMT_CVI_1080P30 },
+    };
+    for (unsigned k = 0; k < sizeof cls / sizeof cls[0]; ++k) {
+        fb.chip[0].regs[5][0xF0] = cls[k].code;
+        CHECK(afe_detect(&d, 0, &st) == 0 && st.fmt == cls[k].f, "classifier %#x -> %d", cls[k].code, st.fmt);
+    }
+
+    /* Bank selection: polling video loss once a second costs one read
+     * after the first bank write, none again while the bank holds. */
+    fake_log_clear();
+    afe_video_loss(&d, &loss);
+    int b1 = fb.bank_writes;
+    afe_video_loss(&d, &loss);
+    afe_video_loss(&d, &loss);
+    CHECK(b1 <= 1 && fb.bank_writes == b1 && fb.reads == 3, "polling: %d bank writes, %d reads",
+          fb.bank_writes, fb.reads);
+    /* A raw bank write moves the cache with it. */
+    CHECK(afe_reg_write(&d, 0, 0xFF, 5) == 0 && d.bank == 5, "raw bank select");
+    fake_log_clear();
+    afe_video_loss(&d, &loss);
+    CHECK(fb.bank_writes == 1 && fb.chip[0].bank == 0, "bank 0 selected again");
+}
+
+/* ---- NVP6158C ----------------------------------------------------------------- */
+
+static void test_nvp6158(void)
+{
+    /* The values below are Rockchip's NVP6158 driver's (rockchip-linux/
+     * kernel develop-5.10, drivers/media/i2c/nvp6158_drv; "vendor"):
+     * nvp6158_video_decoder_init, nvp6158_set_chnmode with its EQ table at
+     * distance 0, nvp6158_set_portmode, nvp6158_video_fmt_det. */
+    fake_reset();
+    afe_dev_t d;
+    memset(&d, 0, sizeof d);
+    fake_chip(0x31, 0, 0xA0, 0x00);
+    CHECK(afe_identify(&bus, 0x31, &d) == 0, "6158 identify");
+    fake_log_clear();
+    CHECK(afe_init(&d) == 0, "6158 init");
+    /* nvp6158_system_init: EACH_REG_SET, the bank 1 0x80 reset 0x40,
+     * 0x61, 0x60 with 30 ms between, both ports on. */
+    int i40 = find_w(0, 0x31, 1, 0x80, 0x40);
+    CHECK(last(0x31, 0, 0x80) == 0x0F && i40 >= 0 && fb.log[i40 + 1].reg == 0xFF && fb.log[i40 + 1].val == 30 &&
+          find_w(i40, 0x31, 1, 0x80, 0x61) >= 0 && last(0x31, 1, 0x80) == 0x60 && last(0x31, 1, 0xCA) == 0x66,
+          "6158 system init");
+    /* Every channel in auto detection (0x13:0x30/0x31 bits ch and 4+ch,
+     * 0x32 bit ch; 0x13:0x40-0x4F), parked in the no-video mode (0x81
+     * 0x0A, 0x85 0x02, 1x8C 0x55) behind the background colour (0:0x7A/
+     * 0x7B nibbles 0xF); the "3M RT" set in banks 0x0A/0x0B. */
+    CHECK(reg_now(0x31, 0x13, 0x30) == 0xFF && reg_now(0x31, 0x13, 0x31) == 0xFF &&
+          reg_now(0x31, 0x13, 0x32) == 0x0F && last(0x31, 0x13, 0x40) == 0x07 && last(0x31, 0x13, 0x4F) == 0x62,
+          "auto detection %#x", reg_now(0x31, 0x13, 0x30));
+    for (int ch = 0; ch < 4; ++ch)
+        CHECK(last(0x31, 0, (uint8_t)(0x81 + ch)) == 0x0A && last(0x31, 0, (uint8_t)(0x85 + ch)) == 0x02 &&
+              last(0x31, 1, (uint8_t)(0x8C + ch)) == 0x55 && last(0x31, (uint8_t)(5 + ch), 0x58) == 0x47,
+              "ch%d no-video", ch + 1);
+    CHECK(reg_now(0x31, 0, 0x7A) == 0xFF && reg_now(0x31, 0, 0x7B) == 0xFF && last(0x31, 0, 0x78) == 0xAA,
+          "hidden %#x", reg_now(0x31, 0, 0x7A));
+    CHECK(last(0x31, 0x0A, 0x00) == 0x80 && last(0x31, 0x0A, 0x9F) == 0xCC && last(0x31, 0x0B, 0x1F) == 0xCC,
+          "3M RT set");
+    CHECK(fb.sleeps == 2, "init pauses %d", fb.sleeps);
+
+    /* Auto detection: the format code in bank 0x13 0xF0+ch (the driver's
+     * VFC; nvp6158_arrVfcType). */
+    afe_status_t st;
+    fb.chip[1].regs[0][0xA8] = 0x00;
+    fb.chip[1].regs[0x13][0xF0] = 0x26;
+    fb.chip[1].regs[0x13][0xF1] = 0x52;
+    fb.chip[1].regs[0x13][0xF2] = 0x7F;
+    CHECK(afe_detect(&d, 0, &st) == 0 && st.fmt == AFE_FMT_TVI_720P25 && !st.guessed, "VFC 0x26 TVI 720P25");
+    CHECK(afe_detect(&d, 1, &st) == 0 && st.fmt == AFE_FMT_AHD_4M15, "VFC 0x52 AHD 4M15");
+    CHECK(afe_detect(&d, 2, &st) == 0 && st.fmt == AFE_FMT_NONE, "VFC 0x7F nothing");
+    /* 0x36 is CVI 1080P25 or AHD 1080P25: 0x13:0xAB after 0x13:0x2B = ch
+     * (cvi_ahd_1080p_distinguish), AHD at 0x09 or less. */
+    fb.chip[1].regs[0x13][0xF3] = 0x36;
+    fb.chip[1].regs[0x13][0xAB] = 0x05;
+    CHECK(afe_detect(&d, 3, &st) == 0 && st.fmt == AFE_FMT_AHD_1080P25 && last(0x31, 0x13, 0x2B) == 3,
+          "0x36, 0xAB 0x05: AHD");
+    fb.chip[1].regs[0x13][0xAB] = 0x20;
+    CHECK(afe_detect(&d, 3, &st) == 0 && st.fmt == AFE_FMT_CVI_1080P25, "0x36, 0xAB 0x20: CVI");
+
+    fake_log_clear();
+    afe_fmt_t f[AFE_MAX_INPUTS] = { AFE_FMT_AHD_720P25, AFE_FMT_CVBS_NTSC_960H, AFE_FMT_AHD_1080P25,
+                                    AFE_FMT_TVI_1080P30 };
+    CHECK(afe_set_inputs(&d, f) == 0, "6158 inputs");
+    /* AHD20_720P_25P: format_set1 (AHD_MD) 7, format_set2 0, ADC 0x02,
+     * DEC 0x40, v_delay 0x21, EQ band 0x77; auto detection off for the
+     * channel; the restart; the picture shown (0x7A nibble 1). */
+    CHECK(last(0x31, 0, 0x81) == 0x07 && last(0x31, 0, 0x85) == 0x00 && last(0x31, 1, 0x84) == 0x02 &&
+          last(0x31, 1, 0x8C) == 0x40 && last(0x31, 0, 0x64) == 0x21 && last(0x31, 5, 0x58) == 0x77,
+          "ch1 720P25 %#x", last(0x31, 0, 0x81));
+    CHECK((reg_now(0x31, 0x13, 0x30) & 0x11) == 0 && (reg_now(0x31, 0x13, 0x32) & 1) == 0 &&
+          last(0x31, 9, 0x40) == 0x00 && (reg_now(0x31, 0, 0x7A) & 0x0F) == 0x1 && last(0x31, 5, 0x2C) == 0x08,
+          "ch1 auto off, shown");
+    /* AHD20_SD_H960_NT: SD_MD 0, VIDEO_FORMAT 0xA0, FLD_INV (0x54 bit
+     * 5) on, ADC 0x06, DEC 0xA6, V_DELAY 0xD0; restart ends 0x60. */
+    CHECK(last(0x31, 0, 0x82) == 0x00 && last(0x31, 0, 0x09) == 0xA0 && (reg_now(0x31, 0, 0x54) & 0x20) &&
+          last(0x31, 1, 0x85) == 0x06 && last(0x31, 1, 0x8D) == 0xA6 && last(0x31, 0, 0x5D) == 0xD0 &&
+          last(0x31, 9, 0x41) == 0x60, "ch2 NTSC 960H");
+    CHECK(last(0x31, 0, 0x83) == 0x03 && (reg_now(0x31, 0, 0x54) & 0x40) == 0, "ch3 1080P25");
+    /* TVI_FHD_30P: AHD_MD 2 with SPL 1, ADC 0x05, DEC 0x44. */
+    CHECK(last(0x31, 0, 0x84) == 0x02 && last(0x31, 0, 0x88) == 0x01 && last(0x31, 1, 0x87) == 0x05 &&
+          last(0x31, 1, 0x8F) == 0x44, "ch4 TVI 1080P30");
+    CHECK(fb.sleeps == 4, "a restart per channel: %d", fb.sleeps);
+    /* AHD30_8M_7_5P: format_set1 0, format_set2 8. */
+    CHECK(afe_set_input(&d, 0, AFE_FMT_AHD_8M7) == 0 && last(0x31, 0, 0x81) == 0x00 && last(0x31, 0, 0x85) == 0x08,
+          "8M7.5");
+    /* AHD 720P30: the AFE power-down pulse first (bank 0 0x00 bit 0). */
+    fake_log_clear();
+    CHECK(afe_set_input(&d, 1, AFE_FMT_AHD_720P30) == 0 && find_w(0, 0x31, 0, 0x01, 0x11) >= 0 &&
+          last(0x31, 0, 0x01) == 0x10 && last(0x31, 0, 0x82) == 0x06, "720P30 with its AFE pulse");
+    CHECK(d.caps->partial_fmts == 0, "6158 nothing partial");
+
+    /* Once set, the code is read from bank 5+ch 0xF0 (the driver's
+     * debounce). */
+    fb.chip[1].regs[5][0xF0] = 0x21;
+    fb.chip[1].regs[0x13][0xF0] = 0x7F;
+    CHECK(afe_detect(&d, 0, &st) == 0 && st.fmt == AFE_FMT_AHD_720P25, "set channel: bank 5 code");
+
+    /* Ports (nvp6158_set_portmode): the NVP6134C's layout with this
+     * driver's clocks. 1MUX_FHD on port 2: 0x56, TM auto. */
+    all(f, AFE_FMT_AHD_1080P25);
+    CHECK(afe_set_inputs(&d, f) == 0, "6158 all 1080P25");
+    afe_port_cfg_t p = { .mux = 1, .in = { 2 }, .delay = -1 };
+    CHECK(afe_set_port(&d, 1, &p) == 0, "6158 port 2");
+    CHECK(reg_now(0x31, 1, 0xC4) == 0x22 && (reg_now(0x31, 1, 0xC9) & 0x0F) == 0 &&
+          reg_now(0x31, 1, 0xCE) == 0x56 && last(0x31, 1, 0xA2) == 0x00 && last(0x31, 1, 0xE4) == -1,
+          "1MUX_FHD on port 2: %#x %#x", reg_now(0x31, 1, 0xC4), reg_now(0x31, 1, 0xCE));
+    /* 2MUX_FHD: two 1080P at 297 on both edges, 0x56. */
+    afe_port_cfg_t p2 = { .mux = 2, .in = { 0, 1 }, .dual_edge = 1, .delay = -1 };
+    CHECK(afe_set_port(&d, 0, &p2) == 0 && reg_now(0x31, 1, 0xCD) == 0x56 && last(0x31, 1, 0xA1) == 0x00,
+          "2MUX_FHD %#x", reg_now(0x31, 1, 0xCD));
+    /* 2MUX_HD: two 720P, 148.5 MHz 0x58, TM manual. */
+    CHECK(afe_set_port(&d, 0, NULL) == 0 && afe_set_port(&d, 1, NULL) == 0, "ports forgotten");
+    all(f, AFE_FMT_AHD_720P25);
+    CHECK(afe_set_inputs(&d, f) == 0, "6158 all 720P25");
+    p2.dual_edge = 0;
+    CHECK(afe_set_port(&d, 0, &p2) == 0 && reg_now(0x31, 1, 0xCD) == 0x58 && last(0x31, 1, 0xA1) == 0x20,
+          "2MUX_HD %#x", reg_now(0x31, 1, 0xCD));
+    /* 4MUX_SD: 148.5 MHz 0x58, TM manual, channel IDs 0-3. */
+    CHECK(afe_set_port(&d, 0, NULL) == 0, "port forgotten");
+    all(f, AFE_FMT_CVBS_PAL_D1);
+    CHECK(afe_set_inputs(&d, f) == 0 && last(0x31, 0, 0x81) == 0x70, "6158 all PAL D1");
+    afe_port_cfg_t q4 = { .mux = 4, .in = { 0, 1, 2, 3 }, .delay = -1 };
+    CHECK(afe_set_port(&d, 0, &q4) == 0 && reg_now(0x31, 1, 0xCD) == 0x58 && last(0x31, 1, 0xA1) == 0x20 &&
+          reg_now(0x31, 0, 0x56) == 0x32, "4MUX_SD %#x", reg_now(0x31, 1, 0xCD));
+}
+
+/* ---- NVP6114 ------------------------------------------------------------------ */
+
+static void test_nvp6114(void)
+{
+    fake_reset();
+    afe_dev_t d = one_chip(0x32, 1, 0x83, 0x00);
+    afe_fmt_t f[AFE_MAX_INPUTS];
+    all(f, AFE_FMT_AHD_720P25);
+    CHECK(afe_set_inputs(&d, f) == 0, "6114 720P25");
+    /* HiSilicon's SDK driver ("vendor": Hi3520DV200 MPP 1.0.5.0 nvp6114,
+     * nvp6114_720p_25fps then nvp6114_960H_setting(PAL, 0)): AHD_MD 7
+     * (bank 3 0x5C[6:4], p95), AHD_DATA_EN all (bank 1 0xD3, p94),
+     * HAR_MODE AHD (bank 4 0x5C, p95); its tables' bank 3 0x06 0x60 where
+     * the datasheet's 25P column has 0x40 (p52); H_DELAY 0x64; the PLL
+     * at 0x03/0x10 with its pauses. The ports are left to set_port. */
+    CHECK(last(0x32, 3, 0x5C) == 0x70 && last(0x32, 1, 0xD3) == 0x0F && last(0x32, 4, 0x5C) == 0xFF,
+          "25P: %#x %#x %#x", last(0x32, 3, 0x5C), last(0x32, 1, 0xD3), last(0x32, 4, 0x5C));
+    CHECK(last(0x32, 3, 0x06) == 0x60 && last(0x32, 0, 0x88) == 0x0C && last(0x32, 0, 0x58) == 0x64 &&
+          last(0x32, 1, 0x4A) == 0x03 && last(0x32, 1, 0x4B) == 0x10 && fb.sleeps == 4 && last(0x32, 1, 0xCA) == -1,
+          "25P table: %#x %#x %d", last(0x32, 3, 0x06), last(0x32, 0, 0x58), fb.sleeps);
+    fake_log_clear();
+    all(f, AFE_FMT_AHD_720P30);
+    CHECK(afe_set_inputs(&d, f) == 0 && last(0x32, 3, 0x5C) == 0x60 && last(0x32, 0, 0x58) == 0xA0 &&
+          last(0x32, 0, 0x40) == 0xFD, "30P: %#x %#x", last(0x32, 3, 0x5C), last(0x32, 0, 0x58));
+    /* AHD_MD is one register for the chip. */
+    f[1] = AFE_FMT_AHD_720P25;
+    CHECK(afe_set_inputs(&d, f) == AFE_ECOMBO, "25P and 30P together");
+    CHECK(afe_set_input(&d, 0, AFE_FMT_AHD_1080P25) == AFE_EUNSUP, "no 1080P");
+
+    /* 144 MHz AHD 2-channel (2.10.4, p20): VCLK_SEL 6 (p80), CH_OUT_SEL1
+     * [3:0] = 2 (p79). Four AHD channels on a port have no code. */
+    all(f, AFE_FMT_AHD_720P25);
+    afe_set_inputs(&d, f);
+    afe_port_cfg_t p0 = { .mux = 2, .in = { 0, 1 }, .delay = -1 };
+    afe_port_cfg_t p1 = { .mux = 2, .in = { 2, 3 }, .delay = -1 };
+    CHECK(afe_set_port(&d, 0, &p0) == 0 && afe_set_port(&d, 1, &p1) == 0, "6114 ports");
+    /* The vendor's 2-mux AHD clock: 0x66 (144 MHz, delay 6). */
+    CHECK(reg_now(0x32, 1, 0xC0) == 0x10 && reg_now(0x32, 1, 0xC2) == 0x32 && reg_now(0x32, 1, 0xC8) == 0x22 &&
+          reg_now(0x32, 1, 0xCC) == 0x66 && reg_now(0x32, 1, 0xCD) == 0x66 && (reg_now(0x32, 1, 0xCA) & 3) == 3,
+          "2-mux AHD: %#x %#x %#x", reg_now(0x32, 1, 0xC0), reg_now(0x32, 1, 0xC8), reg_now(0x32, 1, 0xCC));
+    afe_port_cfg_t p4 = { .mux = 4, .in = { 0, 1, 2, 3 }, .delay = -1 };
+    CHECK(afe_set_port(&d, 0, &p4) == AFE_EUNSUP, "4 x AHD");
+    p0.mux = 1;
+    CHECK(afe_set_port(&d, 0, &p0) == 0 && (reg_now(0x32, 1, 0xCC) >> 4) == 4 &&
+          (reg_now(0x32, 1, 0xC8) & 0x0F) == 0, "1-ch AHD at 72 MHz (2.10.2, p18)");
+    /* A mode change re-applies the ports over the table's own. */
+    fake_log_clear();
+    afe_set_inputs(&d, f);
+    CHECK(reg_now(0x32, 1, 0xCC) == 0x46 && (reg_now(0x32, 1, 0xC8) & 0x0F) == 0, "port 1 kept: %#x",
+          reg_now(0x32, 1, 0xCC));
+
+    /* 960H (vendor nvp6114_960H_setting(PAL, 0x0F) over the 25P tables):
+     * VIDEO_FORMAT 0xDD, STD_MODE_SEL 1 (bank 3 0x62 0x21, p95), AUD_ENABLE
+     * (bank 1 0x3E[7], p94), AHD off, H_DELAY 0x40, pair modes 1x50 0x77;
+     * 4 x 960H at 144 MHz (p21). */
+    all(f, AFE_FMT_CVBS_PAL_960H);
+    CHECK(afe_set_inputs(&d, f) == 0, "6114 PAL 960H");
+    CHECK(reg_now(0x32, 0, 0x08) == 0xDD && reg_now(0x32, 0, 0x0B) == 0xDD && reg_now(0x32, 3, 0x62) == 0x21 &&
+          (reg_now(0x32, 1, 0x3E) & 0x80) && reg_now(0x32, 3, 0x5C) == 0 && reg_now(0x32, 1, 0xD3) == 0 &&
+          reg_now(0x32, 0, 0x58) == 0x40 && reg_now(0x32, 1, 0x50) == 0x77, "SD PAL 960H");
+    CHECK(!(d.caps->partial_fmts & AFE_FMT_BIT(AFE_FMT_CVBS_PAL_960H)) &&
+          (d.caps->partial_fmts & AFE_FMT_BIT(AFE_FMT_CVBS_PAL_D1)), "6114: only D1 partial");
+    CHECK(afe_set_port(&d, 0, &p4) == 0 && (reg_now(0x32, 1, 0xC8) & 0x0F) == 8 && (reg_now(0x32, 1, 0xCC) >> 4) == 6,
+          "4 x 960H");
+
+    /* Detection (p85-p86): input 1 25P_DET, input 2 SD_DET with AUTO_NT
+     * "found, PAL", inputs 3-4 no video. */
+    fb.chip[2].regs[1][0xD8] = 0x0C;
+    fb.chip[2].regs[1][0xEE] = 0x10 | 0x01;
+    fb.chip[2].regs[1][0xEC] = 0x20;
+    fb.chip[2].regs[1][0xEF] = 0x08;
+    afe_status_t st;
+    CHECK(afe_detect(&d, 0, &st) == 0 && st.fmt == AFE_FMT_AHD_720P25 && st.locked, "6114 25P");
+    CHECK(afe_detect(&d, 1, &st) == 0 && st.fmt == AFE_FMT_CVBS_PAL_960H, "6114 PAL: %d", st.fmt);
+    fb.chip[2].regs[1][0xEF] = 0x0C;
+    CHECK(afe_detect(&d, 1, &st) == 0 && st.fmt == AFE_FMT_CVBS_NTSC_960H, "6114 NTSC");
+    CHECK(afe_detect(&d, 2, &st) == 0 && st.novideo && st.fmt == AFE_FMT_NONE, "6114 no video");
+    uint32_t loss;
+    CHECK(afe_video_loss(&d, &loss) == 0 && loss == 0x0C, "6114 loss %#x", (unsigned)loss);
+}
+
+/* ---- NVP1914 / NVP1918 / NVP1918C ------------------------------------------- */
+
+static void test_nvp1914(void)
+{
+    fake_reset();
+    afe_dev_t d = one_chip(0x33, 1, 0x81, 0x00);
+    afe_fmt_t f[AFE_MAX_INPUTS];
+    all(f, AFE_FMT_CVBS_PAL_960H);
+    CHECK(afe_set_inputs(&d, f) == 0, "1914 PAL 960H");
+    /* Grain Media's GM8136 SDK ("vendor", nvp1914_pal_960h_4ch): 0x08-0x0B
+     * 0xDD, contrast 0x6B as 9.2 (p105); brightness 0x08 and 1xA0 0x4D
+     * where 9.2 has 0x05 and 0x0D; SEL960H 0 (9.5, p106); the R2 fix's
+     * Y/H delay 0x13/0x07; PLL 144 MHz. */
+    CHECK(last(0x33, 0, 0x08) == 0xDD && last(0x33, 0, 0x0B) == 0xDD && last(0x33, 0, 0x0C) == 0x08 &&
+          last(0x33, 0, 0x10) == 0x6B && last(0x33, 1, 0xA0) == 0x4D && last(0x33, 3, 0x63) == 0x00 &&
+          last(0x33, 0, 0x30) == 0x13 && last(0x33, 0, 0x58) == 0x07 && last(0x33, 1, 0x4A) == 0x03,
+          "PAL table");
+    fake_log_clear();
+    all(f, AFE_FMT_CVBS_NTSC_D1);
+    CHECK(afe_set_inputs(&d, f) == 0, "1914 NTSC D1");
+    /* Vendor nvp1914_ntsc_720h_4ch: 0x18 0x22, bank 3 0x54 0x8B, 0x63 0xFF,
+     * 0x81-0x87 0x48 as 9.4 SH720 (p106); the R2 fix's Y_DELAY 0x12 and
+     * H_DELAY 0x6D ("VALUE NEEDS TO BE ODD") where 9.4 has 0x11 and 0x6E. */
+    CHECK(last(0x33, 0, 0x08) == 0xA0 && last(0x33, 0, 0x18) == 0x22 && last(0x33, 0, 0x30) == 0x12 &&
+          last(0x33, 0, 0x5B) == 0x6D && last(0x33, 3, 0x54) == 0x8B && last(0x33, 3, 0x63) == 0xFF &&
+          last(0x33, 3, 0x81) == 0x48 && last(0x33, 3, 0x87) == 0x48,
+          "NTSC SH720: 0x30=%#x 0x5B=%#x", last(0x33, 0, 0x30), last(0x33, 0, 0x5B));
+    f[2] = AFE_FMT_CVBS_PAL_D1;
+    CHECK(afe_set_inputs(&d, f) == AFE_ECOMBO, "NTSC and PAL together");
+    f[2] = AFE_FMT_CVBS_NTSC_960H;
+    CHECK(afe_set_inputs(&d, f) == AFE_ECOMBO, "D1 and 960H together");
+    CHECK(afe_set_input(&d, 0, AFE_FMT_AHD_720P25) == AFE_EUNSUP, "no AHD");
+
+    /* Four ports, one channel each at 36 MHz (2.10.1, p18): CH_OUT_SEL 0
+     * in all four nibbles (p89), VCLK_SEL 0 (p90), VDO_1-4_EN. */
+    for (int p = 0; p < 4; ++p) {
+        afe_port_cfg_t c = { .mux = 1, .in = { (int8_t)p }, .delay = -1 };
+        CHECK(afe_set_port(&d, p, &c) == 0, "1914 port %d", p);
+    }
+    CHECK(reg_now(0x33, 1, 0xC0) == 0x00 && reg_now(0x33, 1, 0xC6) == 0x33 && reg_now(0x33, 1, 0xC8) == 0 &&
+          reg_now(0x33, 1, 0xC9) == 0 && reg_now(0x33, 1, 0xCF) == 0x00 && (reg_now(0x33, 1, 0xCA) & 0x0F) == 0x0F,
+          "four 1-ch ports: %#x %#x", reg_now(0x33, 1, 0xC6), reg_now(0x33, 1, 0xCA));
+    /* 2 x D1 at 72 MHz (2.10.2, p19) on port 2: CH_OUT_SEL2 [7:4] = 2. */
+    afe_port_cfg_t c2 = { .mux = 2, .in = { 2, 3 }, .delay = -1 };
+    CHECK(afe_set_port(&d, 1, &c2) == 0 && reg_now(0x33, 1, 0xC2) == 0x32 && reg_now(0x33, 1, 0xC8) == 0x20 &&
+          (reg_now(0x33, 1, 0xCD) >> 4) == 4, "2-ch port 2: %#x", reg_now(0x33, 1, 0xC8));
+    afe_port_cfg_t ph = { .mux = 1, .in = { 0 }, .phase = 4, .delay = 5 };
+    CHECK(afe_set_port(&d, 0, &ph) == 0 && reg_now(0x33, 1, 0xCC) == 0x35, "phase 4 delay 5: %#x",
+          reg_now(0x33, 1, 0xCC));
+    ph.phase = 5;
+    CHECK(afe_set_port(&d, 0, &ph) == AFE_EINVAL, "no fifth phase");
+    afe_port_cfg_t half = { .mux = 1, .in = { 0 }, .half = 1 };
+    CHECK(afe_set_port(&d, 0, &half) == AFE_EUNSUP, "no X-format on the 1914");
+
+    /* Status (p91, p94, p95): input 1 NTSC found, 2 PAL found, 3 no
+     * standard yet, 4 no video. */
+    fb.chip[3].regs[1][0xD8] = 0x08;
+    fb.chip[3].regs[1][0xEE] = 0x07;
+    fb.chip[3].regs[1][0xEF] = 0x03 | 0x08;
+    afe_status_t st;
+    CHECK(afe_detect(&d, 0, &st) == 0 && st.fmt == AFE_FMT_CVBS_NTSC_D1 && st.locked, "1914 NTSC (D1 set)");
+    CHECK(afe_detect(&d, 1, &st) == 0 && st.fmt == AFE_FMT_CVBS_PAL_D1, "1914 PAL");
+    CHECK(afe_detect(&d, 2, &st) == 0 && st.fmt == AFE_FMT_NONE && !st.novideo, "1914 not found yet");
+    CHECK(afe_detect(&d, 3, &st) == 0 && st.novideo, "1914 no video");
+    uint32_t loss;
+    CHECK(afe_video_loss(&d, &loss) == 0 && loss == 0x08, "1914 loss");
+}
+
+static void test_nvp1918(void)
+{
+    fake_reset();
+    afe_dev_t d = one_chip(0x30, 1, 0x80, 0x00);
+    afe_fmt_t f[AFE_MAX_INPUTS];
+    all(f, AFE_FMT_CVBS_NTSC_D1);
+    CHECK(afe_set_inputs(&d, f) == 0, "1918 NTSC D1");
+    /* Vendor nvp1918_ntsc_720h_4ch: VIDEO_FORMAT 1-4 and 5-8 (0x88, p72)
+     * 0xA0; Y/H delay 0x12/0x96 (9.4 SH720, p118: 0x06/0xA2) on channels
+     * 1-4 and 5-8 (0xB0 / 0xD8); bank 3 0x63 0xFF, 0x81-0x8F 0x40 for all
+     * eight; the PLL at 144 MHz (0x4A/0x4B 0x03/0x10, 9.1's 0x22/0x20 is
+     * 108) and latched (0x48, 0x38, soft reset). */
+    CHECK(last(0x30, 0, 0x08) == 0xA0 && last(0x30, 0, 0x8B) == 0xA0, "1918 VIDEO_FORMAT");
+    CHECK(last(0x30, 0, 0x30) == 0x12 && last(0x30, 0, 0xB3) == 0x12 && last(0x30, 0, 0x58) == 0x96 &&
+          last(0x30, 0, 0xDB) == 0x96 && last(0x30, 3, 0x63) == 0xFF && last(0x30, 3, 0x8F) == 0x40,
+          "1918 SH720 incl. ch5-8");
+    int pll = find_w(0, 0x30, 1, 0x4A, 0x03);
+    CHECK(pll >= 0 && last(0x30, 1, 0x4B) == 0x10 && find_w(pll, 0x30, 1, 0x48, 0x61) > pll &&
+          find_w(pll, 0x30, 1, 0x48, 0x40) > pll && last(0x30, 1, 0x48) == 0x60 && fb.sleeps == 2, "1918 PLL");
+    CHECK(d.caps->partial_fmts == 0, "1918 nothing partial");
+    fake_log_clear();
+    all(f, AFE_FMT_CVBS_PAL_960H);
+    CHECK(afe_set_inputs(&d, f) == 0 && last(0x30, 3, 0x80) == 0x40 && last(0x30, 3, 0x89) == 0x08 &&
+          last(0x30, 3, 0x62) == 0x01 && last(0x30, 3, 0x68) == 0x55 && last(0x30, 2, 0x12) == 0xFF,
+          "1918 960H block");
+    /* Port 4 with channels 7, 8 (VPORT values 0-7, p99): 0xC6 0x76,
+     * CH_OUT_SELD [7:4] in 0xC9 (p99). */
+    afe_port_cfg_t c = { .mux = 2, .in = { 6, 7 }, .delay = -1 };
+    CHECK(afe_set_port(&d, 3, &c) == 0 && reg_now(0x30, 1, 0xC6) == 0x76 && reg_now(0x30, 1, 0xC7) == 0x76 &&
+          (reg_now(0x30, 1, 0xC9) >> 4) == 2 && (reg_now(0x30, 1, 0xCF) >> 4) == 4 &&
+          (reg_now(0x30, 1, 0xCA) & 0x08), "1918 port 4");
+    /* 4 x D1 is 144 MHz (CH_OUT_SEL 8, p99). */
+    afe_port_cfg_t c4 = { .mux = 4, .in = { 0, 1, 2, 3 }, .delay = -1 };
+    /* The vendors' 4-channel port clock: 0x70. */
+    CHECK(afe_port_rate_khz(&d, &c4) == 144000 && afe_set_port(&d, 0, &c4) == 0 &&
+          (reg_now(0x30, 1, 0xC8) & 0x0F) == 8 && reg_now(0x30, 1, 0xCC) == 0x70, "1918 4 x D1");
+    /* Channels 5-8: NOVID bits 4-7 (p101), Auto_NT_05-08 in 0xF0 (p105). */
+    fb.chip[0].regs[1][0xD8] = 0x0F;
+    fb.chip[0].regs[1][0xF0] = 0x02;      /* channel 5: found, PAL */
+    uint32_t loss;
+    CHECK(afe_video_loss(&d, &loss) == 0 && loss == 0x0F, "1918 loss %#x", (unsigned)loss);
+    afe_status_t st;
+    CHECK(afe_detect(&d, 4, &st) == 0 && st.fmt == AFE_FMT_CVBS_PAL_960H, "1918 ch5 PAL (960H set): %d", st.fmt);
+}
+
+static void test_nvp1918c(void)
+{
+    fake_reset();
+    afe_dev_t d = one_chip(0x31, 1, 0x82, 0x00);
+    afe_fmt_t f[AFE_MAX_INPUTS];
+    all(f, AFE_FMT_CVBS_PAL_D1);
+    CHECK(afe_set_inputs(&d, f) == 0, "1918C PAL D1");
+    /* Vendor nvp1918c_pal_720h_4ch: 0x08 and 0x88 0xDD (8.2, p107); 0x18/
+     * 0x99 kept at 0x88 where 8.4 SH720 (p108) has 0x44; bank 3 0x53 0x00,
+     * 0x62 0x01, 0x63 0xFF; the PLL (bank 1 0x4A/0x4B 0x03/0x10, the grid
+     * row the Markdown spaced out) latched. */
+    CHECK(last(0x31, 0, 0x08) == 0xDD && last(0x31, 0, 0x88) == 0xDD, "1918C VIDEO_FORMAT");
+    CHECK(last(0x31, 0, 0x18) == 0x88 && last(0x31, 0, 0x99) == 0x88 && last(0x31, 3, 0x53) == 0x00 &&
+          last(0x31, 3, 0x62) == 0x01 && last(0x31, 3, 0x63) == 0xFF && last(0x31, 1, 0x4A) == 0x03 &&
+          last(0x31, 1, 0x38) == 0x08, "1918C SH720: %#x %#x", last(0x31, 0, 0x18), last(0x31, 0, 0x99));
+    CHECK(d.caps->partial_fmts == 0, "1918C fully documented");
+    /* The recommended setting's ports (8.1, p105: 0x10 0x32 0x54 0x76,
+     * CH_OUT_SEL 0x88): channels 1-4 on port 1, 5-8 on port 2, 144 MHz. */
+    afe_port_cfg_t a = { .mux = 4, .in = { 0, 1, 2, 3 }, .delay = -1 };
+    afe_port_cfg_t b = { .mux = 4, .in = { 4, 5, 6, 7 }, .delay = -1 };
+    CHECK(afe_set_port(&d, 0, &a) == 0 && afe_set_port(&d, 1, &b) == 0, "1918C ports");
+    CHECK(reg_now(0x31, 1, 0xC0) == 0x10 && reg_now(0x31, 1, 0xC1) == 0x32 && reg_now(0x31, 1, 0xC2) == 0x54 &&
+          reg_now(0x31, 1, 0xC3) == 0x76 && reg_now(0x31, 1, 0xC8) == 0x88 && reg_now(0x31, 1, 0xCC) == 0x70 &&
+          reg_now(0x31, 1, 0xCA) == 0x03, "1918C 2 x 4-mux: %#x %#x", reg_now(0x31, 1, 0xC8), reg_now(0x31, 1, 0xCA));
+    CHECK(afe_set_port(&d, 2, &a) == AFE_EINVAL, "1918C has two ports");
+}
+
+/* ---- two chips on one bus ----------------------------------------------------- */
+
+static void test_two_chips(void)
+{
+    fake_reset();
+    fake_chip(0x30, 0, 0x90, 0x01);
+    fake_chip(0x31, 0, 0x90, 0x01);
+    fb.chip[0].regs[0][0xA8] = 0x0E;
+    fb.chip[1].regs[0][0xA8] = 0x07;
+    afe_dev_t devs[AFE_MAX_CHIPS];
+    CHECK(afe_probe(&bus, devs, AFE_MAX_CHIPS) == 2, "two 6134C");
+    int failed = -1;
+    int rc = afe_setup(devs, 2, AFE_FMT_AHD_720P25, 2, 0, &failed);
+    CHECK(rc == 0, "afe_setup: %s (chip %d)", afe_strerror(rc), failed);
+    for (int c = 0; c < 2; ++c) {
+        uint8_t a = (uint8_t)(0x30 + c);
+        CHECK(reg_now(a, 0, 0x81) == 0x07 && reg_now(a, 0, 0x84) == 0x07 && reg_now(a, 1, 0xC2) == 0x10 &&
+              reg_now(a, 1, 0xC4) == 0x32 && reg_now(a, 1, 0xCD) == 0x46, "chip %d set up", c);
+    }
+    /* Each chip keeps its own bank. */
+    afe_reg_write(&devs[0], 5, 0x10, 0xAA);
+    afe_reg_write(&devs[1], 6, 0x10, 0xBB);
+    CHECK(reg_now(0x30, 5, 0x10) == 0xAA && reg_now(0x31, 6, 0x10) == 0xBB && reg_now(0x30, 6, 0x10) == 0 &&
+          fb.chip[0].bank == 5 && fb.chip[1].bank == 6, "banks per chip");
+    uint32_t l0, l1;
+    CHECK(afe_video_loss(&devs[0], &l0) == 0 && afe_video_loss(&devs[1], &l1) == 0 && l0 == 0x0E && l1 == 0x07,
+          "loss per chip %#x %#x", (unsigned)l0, (unsigned)l1);
+
+    /* afe_setup stops at a chip that cannot: 1080N is no input format. */
+    failed = -1;
+    CHECK(afe_setup(devs, 2, AFE_FMT_AHD_1080N25, 1, 0, &failed) == AFE_EUNSUP && failed == 0, "setup refused");
+}
+
+static void test_transport(void)
+{
+    /* The Linux transports against something that is no I2C bus: they
+     * open, every transfer fails, the probe finds nothing. */
+    afe_bus_t b;
+    afe_dev_t devs[AFE_MAX_CHIPS];
+    if (afe_i2c_open_dev(&b, "/dev/null") == 0) {
+        CHECK(afe_probe(&b, devs, AFE_MAX_CHIPS) == 0, "i2c-dev on /dev/null");
+        afe_i2c_close(&b);
+        CHECK(b.ops == NULL, "closed");
+    }
+    if (afe_i2c_open_gpioi2c(&b, "/dev/null") == 0) {
+        CHECK(afe_probe(&b, devs, AFE_MAX_CHIPS) == 0, "gpioi2c on /dev/null");
+        afe_i2c_close(&b);
+    }
+    CHECK(afe_i2c_open_dev(&b, "/nonexistent/i2c-9") < 0, "missing device");
+}
+
+int main(void)
+{
+    test_formats();
+    test_probe();
+    test_nvp6134();
+    test_nvp6158();
+    test_nvp6114();
+    test_nvp1914();
+    test_nvp1918();
+    test_nvp1918c();
+    test_two_chips();
+    test_transport();
+    printf("%d checks, %d failed\n", g_checks, g_fail);
+    return g_fail ? 1 : 0;
+}

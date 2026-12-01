@@ -1,0 +1,380 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* afe.c — formats, chip identification, and the calls into the drivers. */
+#include <string.h>
+
+#include "afe_nvp.h"
+
+#define CVBS(id_, nm, lb, w_, h_, n, dn, self) \
+    { id_, nm, lb, w_, h_, n, dn, AFE_SIG_CVBS, 1, self }
+#define AHD(id_, nm, lb, w_, h_, n, dn, full_) \
+    { id_, nm, lb, w_, h_, n, dn, AFE_SIG_AHD, 0, full_ }
+#define HD(sig, id_, nm, lb, w_, h_, n, self) \
+    { id_, nm, lb, w_, h_, n, 1, sig, 0, self }
+
+/* NTSC runs at 30000/1001; the AHD rates are whole (NVP6134C Table 2.1,
+ * p12, lists 30 Hz against NTSC's 59.94). */
+static const afe_fmt_info_t fmt_info[AFE_FMT_COUNT] = {
+    [AFE_FMT_NONE] = { "none", "-", "No video", 0, 0, 0, 1, AFE_SIG_NONE, 0, AFE_FMT_NONE },
+    [AFE_FMT_CVBS_NTSC_D1] = CVBS("cvbs_ntsc_d1", "D1", "CVBS NTSC D1", 720, 480, 30000, 1001, AFE_FMT_CVBS_NTSC_D1),
+    [AFE_FMT_CVBS_PAL_D1] = CVBS("cvbs_pal_d1", "D1", "CVBS PAL D1", 720, 576, 25, 1, AFE_FMT_CVBS_PAL_D1),
+    [AFE_FMT_CVBS_NTSC_960H] = CVBS("cvbs_ntsc_960h", "960H", "CVBS NTSC 960H", 960, 480, 30000, 1001, AFE_FMT_CVBS_NTSC_960H),
+    [AFE_FMT_CVBS_PAL_960H] = CVBS("cvbs_pal_960h", "960H", "CVBS PAL 960H", 960, 576, 25, 1, AFE_FMT_CVBS_PAL_960H),
+    [AFE_FMT_AHD_720P25] = AHD("ahd_720p25", "720P", "AHD 720P25", 1280, 720, 25, 1, AFE_FMT_AHD_720P25),
+    [AFE_FMT_AHD_720P30] = AHD("ahd_720p30", "720P", "AHD 720P30", 1280, 720, 30, 1, AFE_FMT_AHD_720P30),
+    [AFE_FMT_AHD_720P50] = AHD("ahd_720p50", "720P", "AHD 720P50", 1280, 720, 50, 1, AFE_FMT_AHD_720P50),
+    [AFE_FMT_AHD_720P60] = AHD("ahd_720p60", "720P", "AHD 720P60", 1280, 720, 60, 1, AFE_FMT_AHD_720P60),
+    [AFE_FMT_AHD_1080P25] = AHD("ahd_1080p25", "1080P", "AHD 1080P25", 1920, 1080, 25, 1, AFE_FMT_AHD_1080P25),
+    [AFE_FMT_AHD_1080P30] = AHD("ahd_1080p30", "1080P", "AHD 1080P30", 1920, 1080, 30, 1, AFE_FMT_AHD_1080P30),
+    [AFE_FMT_AHD_3M18] = AHD("ahd_3m18", "3MP", "AHD 3M18", 2048, 1536, 18, 1, AFE_FMT_AHD_3M18),
+    [AFE_FMT_AHD_4M15] = AHD("ahd_4m15", "4MP", "AHD 4M15", 2560, 1440, 15, 1, AFE_FMT_AHD_4M15),
+    [AFE_FMT_AHD_5M12] = AHD("ahd_5m12", "5MP", "AHD 5M12.5", 2592, 1944, 25, 2, AFE_FMT_AHD_5M12),
+    [AFE_FMT_AHD_720N25] = AHD("ahd_720n25", "720N", "AHD 720N25", 640, 720, 25, 1, AFE_FMT_AHD_720P25),
+    [AFE_FMT_AHD_720N30] = AHD("ahd_720n30", "720N", "AHD 720N30", 640, 720, 30, 1, AFE_FMT_AHD_720P30),
+    [AFE_FMT_AHD_1080N25] = AHD("ahd_1080n25", "1080N", "AHD 1080N25", 960, 1080, 25, 1, AFE_FMT_AHD_1080P25),
+    [AFE_FMT_AHD_1080N30] = AHD("ahd_1080n30", "1080N", "AHD 1080N30", 960, 1080, 30, 1, AFE_FMT_AHD_1080P30),
+    [AFE_FMT_AHD_8M7] = AHD("ahd_8m7", "8MP", "AHD 8M7.5", 3840, 2160, 15, 2, AFE_FMT_AHD_8M7),
+    [AFE_FMT_TVI_720P25] = HD(AFE_SIG_TVI, "tvi_720p25", "720P", "TVI 720P25", 1280, 720, 25, AFE_FMT_TVI_720P25),
+    [AFE_FMT_TVI_720P30] = HD(AFE_SIG_TVI, "tvi_720p30", "720P", "TVI 720P30", 1280, 720, 30, AFE_FMT_TVI_720P30),
+    [AFE_FMT_TVI_1080P25] = HD(AFE_SIG_TVI, "tvi_1080p25", "1080P", "TVI 1080P25", 1920, 1080, 25, AFE_FMT_TVI_1080P25),
+    [AFE_FMT_TVI_1080P30] = HD(AFE_SIG_TVI, "tvi_1080p30", "1080P", "TVI 1080P30", 1920, 1080, 30, AFE_FMT_TVI_1080P30),
+    [AFE_FMT_CVI_720P25] = HD(AFE_SIG_CVI, "cvi_720p25", "720P", "CVI 720P25", 1280, 720, 25, AFE_FMT_CVI_720P25),
+    [AFE_FMT_CVI_720P30] = HD(AFE_SIG_CVI, "cvi_720p30", "720P", "CVI 720P30", 1280, 720, 30, AFE_FMT_CVI_720P30),
+    [AFE_FMT_CVI_1080P25] = HD(AFE_SIG_CVI, "cvi_1080p25", "1080P", "CVI 1080P25", 1920, 1080, 25, AFE_FMT_CVI_1080P25),
+    [AFE_FMT_CVI_1080P30] = HD(AFE_SIG_CVI, "cvi_1080p30", "1080P", "CVI 1080P30", 1920, 1080, 30, AFE_FMT_CVI_1080P30),
+};
+_Static_assert(AFE_FMT_COUNT <= 32, "afe_caps_t's format masks are 32 bits");
+
+const afe_fmt_info_t *afe_fmt_info(afe_fmt_t f)
+{
+    if ((unsigned)f >= AFE_FMT_COUNT) f = AFE_FMT_NONE;
+    return &fmt_info[f];
+}
+
+afe_fmt_t afe_fmt_by_id(const char *id)
+{
+    for (int f = 0; id && f < AFE_FMT_COUNT; ++f)
+        if (!strcmp(fmt_info[f].id, id)) return (afe_fmt_t)f;
+    return AFE_FMT_NONE;
+}
+
+afe_fmt_t afe_fmt_half(afe_fmt_t in)
+{
+    switch (in) {
+    case AFE_FMT_AHD_720P25: return AFE_FMT_AHD_720N25;
+    case AFE_FMT_AHD_720P30: return AFE_FMT_AHD_720N30;
+    case AFE_FMT_AHD_1080P25: return AFE_FMT_AHD_1080N25;
+    case AFE_FMT_AHD_1080P30: return AFE_FMT_AHD_1080N30;
+    default: return AFE_FMT_NONE;
+    }
+}
+
+const char *afe_strerror(int err)
+{
+    switch (err) {
+    case 0: return "ok";
+    case AFE_EIO: return "I2C transfer failed";
+    case AFE_EINVAL: return "invalid argument";
+    case AFE_EUNSUP: return "not supported by the chip";
+    case AFE_ECOMBO: return "combination not supported by the chip";
+    default: return "unknown error";
+    }
+}
+
+/* ---- register access ---------------------------------------------------- */
+
+int nvp_wr(afe_dev_t *d, uint8_t bank, uint8_t reg, uint8_t val)
+{
+    afe_bus_t *b = d->bus;
+    if (d->bank != bank) {
+        if (b->ops->write(b->ctx, d->addr, NVP_BANK_SEL, bank) < 0) {
+            d->bank = -1;
+            return AFE_EIO;
+        }
+        d->bank = bank;
+    }
+    return b->ops->write(b->ctx, d->addr, reg, val) < 0 ? AFE_EIO : 0;
+}
+
+int nvp_rd(afe_dev_t *d, uint8_t bank, uint8_t reg, uint8_t *val)
+{
+    afe_bus_t *b = d->bus;
+    if (d->bank != bank) {
+        if (b->ops->write(b->ctx, d->addr, NVP_BANK_SEL, bank) < 0) {
+            d->bank = -1;
+            return AFE_EIO;
+        }
+        d->bank = bank;
+    }
+    return b->ops->read(b->ctx, d->addr, reg, val) < 0 ? AFE_EIO : 0;
+}
+
+int nvp_rmw(afe_dev_t *d, uint8_t bank, uint8_t reg, uint8_t mask, uint8_t val)
+{
+    uint8_t v;
+    int rc = nvp_rd(d, bank, reg, &v);
+    if (rc) return rc;
+    return nvp_wr(d, bank, reg, (uint8_t)((v & ~mask) | (val & mask)));
+}
+
+int nvp_wr_table(afe_dev_t *d, const afe_reg_t *t, unsigned n)
+{
+    for (unsigned i = 0; i < n; ++i) {
+        int rc = nvp_wr(d, t[i].bank, t[i].reg, t[i].val);
+        if (rc) return rc;
+    }
+    return 0;
+}
+
+void nvp_sleep(afe_dev_t *d, unsigned ms)
+{
+    if (d->bus->ops->sleep_ms) d->bus->ops->sleep_ms(d->bus->ctx, ms);
+    else afe_sleep_ms(ms);
+}
+
+int nvp_run_chops(afe_dev_t *d, int ch, const nvp_chop_t *t, unsigned n)
+{
+    static const uint8_t step[8] = { 0, 1, 4, 6, 7, 0x10, 0x20, 0 };
+    for (unsigned i = 0; i < n; ++i) {
+        uint8_t op = t[i].op, kind = op & 0xE0;
+        if (kind == 0x60) {
+            nvp_sleep(d, t[i].val);
+            continue;
+        }
+        if ((kind == NVP_WEVEN && (ch & 1)) || (kind == NVP_WODD && !(ch & 1))) continue;
+        uint8_t reg = (uint8_t)(t[i].reg + ((op & 7) == 7 ? 0x80 * (ch & 1) : step[op & 7] * ch));
+        uint8_t bank = (uint8_t)(t[i].bank + ((op & NVP_BCH) ? ch : (op & NVP_BCH2) ? ch / 2 : 0));
+        int rc = kind == NVP_CLR ? nvp_rmw(d, bank, reg, (uint8_t)(1u << ch), 0)
+               : kind == NVP_SET ? nvp_rmw(d, bank, reg, (uint8_t)(1u << ch), 0xFF)
+               : kind == NVP_CLR4 ? nvp_rmw(d, bank, reg, (uint8_t)(0x10u << ch), 0)
+               : kind == NVP_SET4 ? nvp_rmw(d, bank, reg, (uint8_t)(0x10u << ch), 0xFF)
+                                  : nvp_wr(d, bank, reg, t[i].val);
+        if (rc) return rc;
+    }
+    return 0;
+}
+
+int nvp_reapply_ports(afe_dev_t *d, int dry)
+{
+    for (int p = 0; p < d->caps->ports; ++p) {
+        if (!(d->ports_set & (1u << p))) continue;
+        int rc = d->drv->set_port(d, p, &d->port[p], dry);
+        if (rc) return rc;
+    }
+    return 0;
+}
+
+int nvp_one_format(const afe_dev_t *d, const afe_fmt_t *fmts)
+{
+    afe_fmt_t one = AFE_FMT_NONE;
+    for (int i = 0; i < d->caps->inputs; ++i) {
+        if (fmts[i] == AFE_FMT_NONE) continue;
+        if (one != AFE_FMT_NONE && fmts[i] != one) return AFE_ECOMBO;
+        one = fmts[i];
+    }
+    return one;
+}
+
+int nvp_port_check(const afe_dev_t *d, int port, const afe_port_cfg_t *cfg)
+{
+    if (!cfg || port < 0 || port >= d->caps->ports) return AFE_EINVAL;
+    if (cfg->mux != 1 && cfg->mux != 2 && cfg->mux != 4) return AFE_EINVAL;
+    if (!(d->caps->mux_mask & cfg->mux)) return AFE_EUNSUP;
+    if (cfg->half && !d->caps->half_width) return AFE_EUNSUP;
+    if (cfg->delay > 15) return AFE_EINVAL;
+    for (int s = 0; s < cfg->mux; ++s)
+        if (cfg->in[s] < 0 || cfg->in[s] >= d->caps->inputs) return AFE_EINVAL;
+    return 0;
+}
+
+int nvp_port_rate(const afe_dev_t *d, const afe_port_cfg_t *cfg, nvp_rate_fn rate)
+{
+    int max = 0;
+    for (int s = 0; s < cfg->mux; ++s) {
+        int r = rate(d->fmt[cfg->in[s]]);
+        if (r < 0) return r;
+        if (cfg->half) r /= 2;
+        if (r > max) max = r;
+    }
+    return max * cfg->mux;      /* 0: no input of the port has a format yet */
+}
+
+/* ---- identification ----------------------------------------------------- */
+
+static const afe_driver_t *const drivers[] = {
+    &afe_nvp6134, &afe_nvp6158,                 /* DEV_ID in bank 0 */
+    &afe_nvp6114, &afe_nvp1914, &afe_nvp1918, &afe_nvp1918c,   /* in bank 1 */
+};
+
+int afe_identify(afe_bus_t *bus, uint8_t addr7, afe_dev_t *dev)
+{
+    afe_dev_t d;
+    memset(&d, 0, sizeof d);
+    d.bus = bus;
+    d.addr = addr7;
+    d.bank = -1;
+    /* Bank 0 first: the newer chips keep DEV_ID there (NVP6134C p42,
+     * NVP6158C p39). The older ones keep it in bank 1 (NVP1914 p95,
+     * NVP1918 p106, NVP1918C p96, NVP6114 p87), where bank 0's 0xF4 is a
+     * video register their recommended tables leave at 0x00. */
+    int io_ok = 0;
+    for (int bank = 0; bank <= 1; ++bank) {
+        uint8_t id, rev;
+        if (nvp_rd(&d, (uint8_t)bank, 0xF4, &id)) continue;
+        io_ok = 1;
+        for (unsigned i = 0; i < sizeof drivers / sizeof drivers[0]; ++i) {
+            const afe_driver_t *drv = drivers[i];
+            if (drv->id_bank != bank || drv->dev_id != id) continue;
+            if (nvp_rd(&d, (uint8_t)bank, 0xF5, &rev)) return AFE_EIO;
+            d.dev_id = id;
+            d.rev_id = rev;
+            d.drv = drv;
+            d.caps = drv->caps;
+            *dev = d;
+            return 0;
+        }
+    }
+    return io_ok ? AFE_EUNSUP : AFE_EIO;
+}
+
+int afe_probe(afe_bus_t *bus, afe_dev_t *devs, int max)
+{
+    int n = 0;
+    for (int a = 0; a < AFE_MAX_CHIPS && n < max; ++a)
+        if (afe_identify(bus, (uint8_t)(AFE_ADDR_FIRST + a), &devs[n]) == 0) ++n;
+    return n;
+}
+
+const char *afe_name(const afe_dev_t *d)
+{
+    if (!d || !d->drv) return "none";
+    const char *r = d->drv->rev_name ? d->drv->rev_name(d->rev_id) : NULL;
+    return r ? r : d->caps->name;
+}
+
+/* ---- calls into the drivers -------------------------------------------- */
+
+int afe_init(afe_dev_t *d)
+{
+    if (!d || !d->drv) return AFE_EINVAL;
+    d->bank = -1;
+    return d->drv->init(d);
+}
+
+int afe_set_inputs(afe_dev_t *d, const afe_fmt_t *fmts)
+{
+    if (!d || !d->drv || !fmts) return AFE_EINVAL;
+    afe_fmt_t want[AFE_MAX_INPUTS];
+    for (int i = 0; i < d->caps->inputs; ++i) {
+        afe_fmt_t f = fmts[i];
+        if ((unsigned)f >= AFE_FMT_COUNT) return AFE_EINVAL;
+        if (f != AFE_FMT_NONE && !(d->caps->in_fmts & AFE_FMT_BIT(f))) return AFE_EUNSUP;
+        want[i] = f != AFE_FMT_NONE ? f : d->fmt[i];
+    }
+    /* The ports set before must still be possible with the new formats
+     * (their clock follows them); refuse before writing anything. */
+    afe_fmt_t old[AFE_MAX_INPUTS];
+    memcpy(old, d->fmt, sizeof old);
+    memcpy(d->fmt, want, sizeof want[0] * d->caps->inputs);
+    int rc = nvp_reapply_ports(d, 1);
+    if (rc) {
+        memcpy(d->fmt, old, sizeof old);
+        return AFE_ECOMBO;
+    }
+    if ((rc = d->drv->set_inputs(d, want))) {
+        memcpy(d->fmt, old, sizeof old);
+        return rc;
+    }
+    return nvp_reapply_ports(d, 0);
+}
+
+int afe_set_input(afe_dev_t *d, int in, afe_fmt_t f)
+{
+    if (!d || !d->caps || in < 0 || in >= d->caps->inputs) return AFE_EINVAL;
+    afe_fmt_t fmts[AFE_MAX_INPUTS];
+    memcpy(fmts, d->fmt, sizeof fmts);
+    fmts[in] = f;
+    return afe_set_inputs(d, fmts);
+}
+
+int afe_outputs(const afe_dev_t *d, afe_fmt_t in, afe_fmt_t *out, int max)
+{
+    if (!d || !d->caps || !(d->caps->in_fmts & AFE_FMT_BIT(in)) || in == AFE_FMT_NONE) return 0;
+    int n = 0;
+    if (n < max) out[n++] = in;
+    afe_fmt_t h = afe_fmt_half(in);
+    if (d->caps->half_width && h != AFE_FMT_NONE && n < max) out[n++] = h;
+    return n;
+}
+
+int afe_port_rate_khz(const afe_dev_t *d, const afe_port_cfg_t *cfg)
+{
+    if (!d || !d->drv) return AFE_EINVAL;
+    int rc = nvp_port_check(d, 0, cfg);
+    if (rc) return rc;
+    return d->drv->port_rate(d, cfg);
+}
+
+int afe_set_port(afe_dev_t *d, int port, const afe_port_cfg_t *cfg)
+{
+    if (!d || !d->drv) return AFE_EINVAL;
+    if (!cfg) {
+        if (port < 0 || port >= d->caps->ports) return AFE_EINVAL;
+        d->ports_set &= (uint8_t)~(1u << port);
+        return 0;
+    }
+    int rc = nvp_port_check(d, port, cfg);
+    if (rc) return rc;
+    if ((rc = d->drv->set_port(d, port, cfg, 0))) return rc;
+    d->port[port] = *cfg;
+    d->ports_set |= (uint8_t)(1u << port);
+    return 0;
+}
+
+int afe_detect(afe_dev_t *d, int in, afe_status_t *st)
+{
+    if (!d || !d->drv || !st || in < 0 || in >= d->caps->inputs) return AFE_EINVAL;
+    memset(st, 0, sizeof *st);
+    return d->drv->detect(d, in, st);
+}
+
+int afe_video_loss(afe_dev_t *d, uint32_t *mask)
+{
+    if (!d || !d->drv || !mask) return AFE_EINVAL;
+    return d->drv->video_loss(d, mask);
+}
+
+int afe_reg_read(afe_dev_t *d, uint8_t bank, uint8_t reg, uint8_t *val)
+{
+    return d && val ? nvp_rd(d, bank, reg, val) : AFE_EINVAL;
+}
+
+int afe_reg_write(afe_dev_t *d, uint8_t bank, uint8_t reg, uint8_t val)
+{
+    if (!d) return AFE_EINVAL;
+    if (reg != NVP_BANK_SEL) return nvp_wr(d, bank, reg, val);
+    d->bank = -1;
+    if (d->bus->ops->write(d->bus->ctx, d->addr, reg, val) < 0) return AFE_EIO;
+    d->bank = val;
+    return 0;
+}
+
+int afe_setup(afe_dev_t *devs, int n, afe_fmt_t fmt, int mux, int half, int *failed)
+{
+    for (int c = 0; c < n; ++c) {
+        afe_dev_t *d = &devs[c];
+        afe_fmt_t fmts[AFE_MAX_INPUTS];
+        int rc = afe_init(d);
+        for (int i = 0; i < AFE_MAX_INPUTS; ++i) fmts[i] = fmt;
+        if (!rc) rc = afe_set_inputs(d, fmts);
+        for (int p = 0; !rc && p < d->caps->ports && (p + 1) * mux <= d->caps->inputs; ++p) {
+            afe_port_cfg_t cfg = { .mux = (uint8_t)mux, .half = (uint8_t)half, .delay = -1 };
+            for (int s = 0; s < 4; ++s) cfg.in[s] = (int8_t)(p * mux + s % mux);
+            rc = afe_set_port(d, p, &cfg);
+        }
+        if (rc) {
+            if (failed) *failed = c;
+            return rc;
+        }
+    }
+    return 0;
+}

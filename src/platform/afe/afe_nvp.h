@@ -1,0 +1,149 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* afe_nvp.h — what the Nextchip drivers share inside the AFE layer. */
+#ifndef VIGIL_AFE_NVP_H
+#define VIGIL_AFE_NVP_H
+
+#include "afe.h"
+
+/* All six datasheets select the register bank by writing it to 0xFF
+ * (BANK_SEL [3:0], e.g. NVP1914 p52, NVP6114 p47); the NVP6134C/6158C maps
+ * do not list 0xFF but number their banks the same way. */
+#define NVP_BANK_SEL 0xFF
+
+typedef struct {
+    uint8_t bank, reg, val;
+} afe_reg_t;
+
+typedef struct afe_driver {
+    afe_chip_t chip;
+    uint8_t id_bank;            /* bank holding DEV_ID at 0xF4 */
+    uint8_t dev_id;
+    const afe_caps_t *caps;
+    /* A name for this revision (rev_id from 0xF5), NULL for caps->name. */
+    const char *(*rev_name)(uint8_t rev);
+    int (*init)(afe_dev_t *d);
+    int (*set_inputs)(afe_dev_t *d, const afe_fmt_t *fmts);
+    /* dry: check that the chip can, write nothing. */
+    int (*set_port)(afe_dev_t *d, int port, const afe_port_cfg_t *cfg, int dry);
+    int (*port_rate)(const afe_dev_t *d, const afe_port_cfg_t *cfg);
+    int (*detect)(afe_dev_t *d, int in, afe_status_t *st);
+    int (*video_loss)(afe_dev_t *d, uint32_t *mask);
+} afe_driver_t;
+
+extern const afe_driver_t afe_nvp6114, afe_nvp6134, afe_nvp6158;
+extern const afe_driver_t afe_nvp1914, afe_nvp1918, afe_nvp1918c;
+
+/* Register access through the device's bank cache: 0 or AFE_EIO. */
+int nvp_wr(afe_dev_t *d, uint8_t bank, uint8_t reg, uint8_t val);
+int nvp_rd(afe_dev_t *d, uint8_t bank, uint8_t reg, uint8_t *val);
+int nvp_rmw(afe_dev_t *d, uint8_t bank, uint8_t reg, uint8_t mask, uint8_t val);
+int nvp_wr_table(afe_dev_t *d, const afe_reg_t *t, unsigned n);
+/* ---- per-channel register sequences ------------------------------------
+ * The vendor drivers set a channel up by long straight-line sequences in
+ * which the bank and the register follow the channel number (bank 5+ch,
+ * register 0x81+ch, 0x50+4*ch, bank 0x0A+ch/2 at 0x74+0x80*(ch&1) ...).
+ * A table of nvp_chop_t holds such a sequence once, for channel 0, with
+ * how each entry moves with the channel; nvp_run_chops() plays it for one.
+ * op: [2:0] register step per channel, [4:3] bank step, [7:5] kind. */
+typedef struct {
+    uint8_t op, bank, reg, val;
+} nvp_chop_t;
+
+#define NVP_R1   0x01   /* reg + ch */
+#define NVP_R4   0x02   /* reg + 4*ch */
+#define NVP_R6   0x03   /* reg + 6*ch */
+#define NVP_R7   0x04   /* reg + 7*ch */
+#define NVP_R10  0x05   /* reg + 0x10*ch */
+#define NVP_R20  0x06   /* reg + 0x20*ch */
+#define NVP_R80  0x07   /* reg + 0x80*(ch&1) */
+#define NVP_BCH  0x08   /* bank + ch */
+#define NVP_BCH2 0x10   /* bank + ch/2 */
+#define NVP_CLR  0x20   /* clear bit ch of the register (read-modify-write) */
+#define NVP_SET  0x40   /* set bit ch */
+#define NVP_WEVEN 0x80  /* write on an even channel only */
+#define NVP_WODD 0xA0   /* write on an odd channel only */
+#define NVP_CLR4 0xC0   /* clear bit ch+4 */
+#define NVP_SET4 0xE0   /* set bit ch+4 */
+#define NVP_SLEEP(ms) { 0x60, 0, 0, (ms) }   /* pause, ms */
+int nvp_run_chops(afe_dev_t *d, int ch, const nvp_chop_t *t, unsigned n);
+#define NVP_RUN(d, ch, t) nvp_run_chops((d), (ch), t, t##_len)
+void nvp_sleep(afe_dev_t *d, unsigned ms);
+
+/* Write back every port configured so far (after a mode table); dry:
+ * only check that they still can be with the inputs' formats. */
+int nvp_reapply_ports(afe_dev_t *d, int dry);
+
+/* The byte rate of one input's picture on a port, kHz; 0 for NONE. The
+ * chips' clocks are fixed steps, so this is the step a format needs. */
+typedef int (*nvp_rate_fn)(afe_fmt_t f);
+/* A port's byte rate: the fastest slot times the multiplexing. */
+int nvp_port_rate(const afe_dev_t *d, const afe_port_cfg_t *cfg, nvp_rate_fn rate);
+/* Validate the generic parts of a port configuration. */
+int nvp_port_check(const afe_dev_t *d, int port, const afe_port_cfg_t *cfg);
+/* The one format shared by every set input, AFE_FMT_NONE when none is
+ * set, AFE_ECOMBO (as a negative afe_fmt_t) when they differ. */
+int nvp_one_format(const afe_dev_t *d, const afe_fmt_t *fmts);
+
+/* The NVP6134C's layout, shared by the NVP6158C (same addresses in both
+ * register maps): status in bank 0, output ports in bank 1. The vendor
+ * drivers' port modes differ between the two in a few values: a profile
+ * gives them. */
+typedef struct {
+    uint8_t oclk;       /* VPORT_x_OCLK_SEL byte: selector [7:4], delay [3:0] */
+    uint8_t tm;         /* bank 1 0xA0+port ("TM clock mode") */
+    int16_t cif;        /* bank 1 0xE4/0xE5 ("2mix cif"), -1 not written */
+} nvp_uni_mode_t;
+typedef nvp_uni_mode_t (*nvp_uni_prof_fn)(const afe_dev_t *d, const afe_port_cfg_t *cfg, int rate, int clk);
+int nvp_uni_port(afe_dev_t *d, int port, const afe_port_cfg_t *cfg, int dry, nvp_uni_prof_fn prof);
+int nvp_uni_set_port(afe_dev_t *d, int port, const afe_port_cfg_t *cfg, int dry);
+int nvp_uni_port_rate(const afe_dev_t *d, const afe_port_cfg_t *cfg);
+int nvp_uni_video_loss(afe_dev_t *d, uint32_t *mask);
+int nvp_uni_detect(afe_dev_t *d, int in, afe_status_t *st);
+int nvp_uni_init(afe_dev_t *d);
+/* The bank 9 0x40+ch restart both drivers end a channel's set-up with:
+ * 0x61, 35 ms, then 0x60 for SD or 0x00. */
+int nvp_uni_restart(afe_dev_t *d, int ch, int sd);
+/* NVP6134C 7.3's classifier code (bank 5+ch, 0xF0) to a format. */
+afe_fmt_t nvp_uni_classify(uint8_t code);
+
+/* Generated from the datasheets (afe_nvp_tables.c). */
+#define NVP_TABLE(name) extern const afe_reg_t name[]; extern const unsigned name##_len
+NVP_TABLE(nvp6114_def);
+
+/* From the vendor's NVP6134C driver (afe_nvp6134_seq.c, generated). */
+#define NVP_SEQ(name) extern const nvp_chop_t name[]; extern const unsigned name##_len
+NVP_SEQ(nvp6134_seq_common); NVP_SEQ(nvp6134_seq_novideo);
+NVP_SEQ(nvp6134_seq_cvbs_ntsc_d1); NVP_SEQ(nvp6134_seq_cvbs_pal_d1);
+NVP_SEQ(nvp6134_seq_cvbs_ntsc_960h); NVP_SEQ(nvp6134_seq_cvbs_pal_960h);
+NVP_SEQ(nvp6134_seq_ahd_720p25); NVP_SEQ(nvp6134_seq_ahd_720p30);
+NVP_SEQ(nvp6134_seq_ahd_720p50); NVP_SEQ(nvp6134_seq_ahd_720p60);
+NVP_SEQ(nvp6134_seq_ahd_1080p25); NVP_SEQ(nvp6134_seq_ahd_1080p30);
+NVP_SEQ(nvp6134_seq_ahd_3m18); NVP_SEQ(nvp6134_seq_ahd_4m15); NVP_SEQ(nvp6134_seq_ahd_5m12);
+NVP_SEQ(nvp6134_seq_tvi_720p25); NVP_SEQ(nvp6134_seq_tvi_720p30);
+NVP_SEQ(nvp6134_seq_tvi_1080p25); NVP_SEQ(nvp6134_seq_tvi_1080p30);
+NVP_SEQ(nvp6134_seq_cvi_720p25); NVP_SEQ(nvp6134_seq_cvi_720p30);
+NVP_SEQ(nvp6134_seq_cvi_1080p25); NVP_SEQ(nvp6134_seq_cvi_1080p30);
+/* From HiSilicon's Hi3520DV200 SDK NVP6114 driver (afe_nvp6114_seq.c). */
+NVP_SEQ(nvp6114_seq_30p); NVP_SEQ(nvp6114_seq_25p);
+NVP_SEQ(nvp6114_seq_ahd_ntsc); NVP_SEQ(nvp6114_seq_ahd_pal);
+NVP_SEQ(nvp6114_seq_960h_ntsc); NVP_SEQ(nvp6114_seq_960h_pal);
+/* From Grain Media's GM8136 SDK NVP19xx drivers (afe_nvp19xx_seq.c). */
+#define NVP19_SEQS(c) NVP_SEQ(c##_seq_ntsc); NVP_SEQ(c##_seq_pal); \
+    NVP_SEQ(c##_seq_ntsc_720h); NVP_SEQ(c##_seq_ntsc_960h); \
+    NVP_SEQ(c##_seq_pal_720h); NVP_SEQ(c##_seq_pal_960h)
+NVP19_SEQS(nvp1914); NVP19_SEQS(nvp1918); NVP19_SEQS(nvp1918c);
+/* From Rockchip's port of the NVP6158 driver (afe_nvp6158_seq.c, generated). */
+NVP_SEQ(nvp6158_seq_init); NVP_SEQ(nvp6158_seq_novideo);
+NVP_SEQ(nvp6158_seq_cvbs_ntsc_d1); NVP_SEQ(nvp6158_seq_cvbs_pal_d1);
+NVP_SEQ(nvp6158_seq_cvbs_ntsc_960h); NVP_SEQ(nvp6158_seq_cvbs_pal_960h);
+NVP_SEQ(nvp6158_seq_ahd_720p25); NVP_SEQ(nvp6158_seq_ahd_720p30);
+NVP_SEQ(nvp6158_seq_ahd_720p50); NVP_SEQ(nvp6158_seq_ahd_720p60);
+NVP_SEQ(nvp6158_seq_ahd_1080p25); NVP_SEQ(nvp6158_seq_ahd_1080p30);
+NVP_SEQ(nvp6158_seq_ahd_3m18); NVP_SEQ(nvp6158_seq_ahd_4m15); NVP_SEQ(nvp6158_seq_ahd_5m12);
+NVP_SEQ(nvp6158_seq_ahd_8m7);
+NVP_SEQ(nvp6158_seq_tvi_720p25); NVP_SEQ(nvp6158_seq_tvi_720p30);
+NVP_SEQ(nvp6158_seq_tvi_1080p25); NVP_SEQ(nvp6158_seq_tvi_1080p30);
+NVP_SEQ(nvp6158_seq_cvi_720p25); NVP_SEQ(nvp6158_seq_cvi_720p30);
+NVP_SEQ(nvp6158_seq_cvi_1080p25); NVP_SEQ(nvp6158_seq_cvi_1080p30);
+
+#endif /* VIGIL_AFE_NVP_H */
