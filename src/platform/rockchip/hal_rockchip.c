@@ -43,8 +43,13 @@
 #define MAX_CH        4                 /* quad view */
 #define COMPOSE_HZ    30
 
+/* The Mode (hal_mode.h): an NVR of the quad view's four channels (run
+ * headless, writeback captures). */
+static const char *const k_verified[] = { "4xip", NULL };
+static const hal_mode_budget_t g_mode = { .ip_max = MAX_CH, .channels_max = MAX_CH, .verified = k_verified };
+
 static const hal_caps_t g_caps = {
-    .name = "rockchip", .display = 1, .decoder = 1,
+    .name = "rockchip", .mode = &g_mode, .display = 1, .decoder = 1,
     .dec_max_w = 8192, .dec_max_h = 4320,
     .max_channels = MAX_CH,
     .zoom = 1,                          /* RGA's source rectangle (compose_one) */

@@ -495,6 +495,25 @@ static const schema_field_t camera_fields[] = {
       .help = "on: the camera's clock is set to the recorder's (its local time) when it connects and twice "
               "a day, for the time it draws on the picture and keeps in its own recordings; where its "
               "protocol can (a dahua camera). off: its clock is left alone." },
+    { .key = "rec_id", INT(config_camera_t, rec_id), .def_int = 0, .min = 0, .max = CHANNEL_MAX, .live = 1,
+      .label = "Recording number",
+      .help = "The number its recordings are kept under; 0: its channel's. Set when a new Mode moves the "
+              "camera to another channel, so its recordings follow it. Not to be edited by hand." },
+};
+
+static const char *const mode_formats[] = { "", "d1", "720n", "960h", "720p", "1080n", "1080p", "3m", "4m", "5m",
+                                            NULL };
+
+static const schema_field_t mode_fields[] = {
+    { .key = "analog", INT(config_mode_t, analog), .def_int = 0, .min = 0, .max = CHANNEL_MAX,
+      .label = "Analog inputs", .help = "Analog inputs in use, CAM1 onwards (a DVR board's)." },
+    { .key = "analog_format", ENUM(config_mode_t, analog_format, mode_formats), .def_str = "",
+      .label = "Analog format", .help = "Their resolution: d1, 720n, 960h, 720p, 1080n, 1080p, 3m, 4m, 5m." },
+    { .key = "ip", INT(config_mode_t, ip), .def_int = -1, .min = -1, .max = 64, .label = "IP cameras",
+      .help = "IP cameras, after the analog inputs. -1: no mode chosen yet, the platform's own (every channel "
+              "it has; on a DVR board with capture cameras, every input)." },
+    { .key = "ip_format", ENUM(config_mode_t, ip_format, mode_formats), .def_str = "", .label = "IP class",
+      .help = "The IP cameras' class where the platform offers classes (1080p, 4m, 5m); \"\": none." },
 };
 
 static const schema_field_t snapshot_fields[] = {
@@ -1619,6 +1638,10 @@ int config_check_nas(const vigil_config_t *c, schema_errors_t *errs)
 #define N(a) (int)(sizeof(a) / sizeof((a)[0]))
 
 static const schema_section_t sections[] = {
+    { .key = "mode", .off = offsetof(vigil_config_t, mode), .fields = mode_fields, .n_fields = N(mode_fields),
+      .label = "Mode",
+      .help = "The recorder's channel mode (Operation > Mode): analog inputs and IP cameras. Changed through "
+              "/api/v1/mode, which moves the cameras' channels, sets the memory split and reboots." },
     { .key = "cameras", .is_array = 1, .off = offsetof(vigil_config_t, cameras),
       .count_off = offsetof(vigil_config_t, n_cameras), .item_size = sizeof(config_camera_t),
       .max_items = CHANNEL_MAX, .fields = camera_fields, .n_fields = N(camera_fields),

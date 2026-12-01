@@ -1,0 +1,362 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* chmode.c — the recorder's Mode: the rows a platform's budgets allow, the
+ * channels moved by a new one, what each kind of channel can do
+ * (chmode.h). */
+#include <ctype.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+
+#include "chmode.h"
+
+static const struct {
+    const char *key, *name;
+    unsigned    w, h;
+} k_fmt[HAL_FMT_N] = {
+    [HAL_FMT_NONE] = { "", "", 0, 0 },
+    [HAL_FMT_D1] = { "d1", "D1", 720, 576 },
+    [HAL_FMT_720N] = { "720n", "720N", 640, 720 },
+    [HAL_FMT_960H] = { "960h", "960H", 960, 576 },
+    [HAL_FMT_720P] = { "720p", "720P", 1280, 720 },
+    [HAL_FMT_1080N] = { "1080n", "1080N", 960, 1080 },
+    [HAL_FMT_1080P] = { "1080p", "1080P", 1920, 1080 },
+    [HAL_FMT_3M] = { "3m", "3M", 2048, 1536 },
+    [HAL_FMT_4M] = { "4m", "4M", 2560, 1440 },
+    [HAL_FMT_5M] = { "5m", "5M", 2592, 1944 },
+};
+
+/* The counts a row's IP cameras come in; an NVR's channel counts. */
+static const int k_ip_counts[] = { 1, 2, 4, 8, 16, 32, 64 };
+static const int k_nvr_counts[] = { 1, 4, 8, 9, 16, 32, 64 };
+#define N_OF(a) ((int)(sizeof(a) / sizeof(a)[0]))
+
+const char *chmode_fmt_key(hal_fmt_t f) { return f >= 0 && f < HAL_FMT_N ? k_fmt[f].key : NULL; }
+const char *chmode_fmt_name(hal_fmt_t f) { return f >= 0 && f < HAL_FMT_N ? k_fmt[f].name : ""; }
+unsigned    chmode_fmt_w(hal_fmt_t f) { return f >= 0 && f < HAL_FMT_N ? k_fmt[f].w : 0; }
+unsigned    chmode_fmt_h(hal_fmt_t f) { return f >= 0 && f < HAL_FMT_N ? k_fmt[f].h : 0; }
+
+hal_fmt_t chmode_fmt_parse(const char *key)
+{
+    if (!key || !*key) return HAL_FMT_NONE;
+    for (int f = 1; f < HAL_FMT_N; ++f)
+        if (!strcasecmp(key, k_fmt[f].key)) return (hal_fmt_t)f;
+    return HAL_FMT_NONE;
+}
+
+hal_fmt_t chmode_fmt_by_size(unsigned w, unsigned h)
+{
+    /* NTSC's standard-definition frames: costed as PAL's. */
+    if (h == 480) h = 576;
+    for (int f = 1; f < HAL_FMT_N; ++f)
+        if (k_fmt[f].w == w && k_fmt[f].h == h) return (hal_fmt_t)f;
+    hal_fmt_t best = HAL_FMT_NONE;
+    for (int f = 1; f < HAL_FMT_N; ++f)
+        if (w >= k_fmt[f].w && h >= k_fmt[f].h &&
+            (best == HAL_FMT_NONE || (uint64_t)k_fmt[f].w * k_fmt[f].h > (uint64_t)k_fmt[best].w * k_fmt[best].h))
+            best = (hal_fmt_t)f;
+    return best;
+}
+
+static uint64_t px(hal_fmt_t f) { return (uint64_t)chmode_fmt_w(f) * chmode_fmt_h(f); }
+
+const hal_mode_budget_t *chmode_budget(const hal_caps_t *caps, int max_total, hal_mode_budget_t *tmp)
+{
+    if (caps && caps->mode) return caps->mode;
+    memset(tmp, 0, sizeof *tmp);
+    tmp->ip_max = caps && caps->max_channels > 0 ? caps->max_channels : max_total;
+    tmp->channels_max = tmp->ip_max;
+    return tmp;
+}
+
+/* ---- rows ---------------------------------------------------------------------------- */
+
+static void lower(char *s)
+{
+    for (; *s; ++s) *s = (char)tolower((unsigned char)*s);
+}
+
+void chmode_row_id(const chmode_row_t *r, char *out, size_t cap)
+{
+    char a[16] = "", b[16] = "";
+    if (r->analog > 0) snprintf(a, sizeof a, "%dx%s", r->analog, chmode_fmt_key(r->afmt));
+    if (r->ip > 0) snprintf(b, sizeof b, "%dxip%s", r->ip, chmode_fmt_key(r->ipfmt));
+    snprintf(out, cap, "%s%s%s", a, a[0] && b[0] ? "+" : "", b);
+    lower(out);
+}
+
+void chmode_row_name(const chmode_row_t *r, char *out, size_t cap)
+{
+    if (!r->analog && r->ipfmt == HAL_FMT_NONE) {
+        snprintf(out, cap, "%d channel%s", r->ip, r->ip == 1 ? "" : "s");
+        return;
+    }
+    char a[24] = "", b[24] = "";
+    if (r->analog > 0) snprintf(a, sizeof a, "%dx%s", r->analog, chmode_fmt_name(r->afmt));
+    if (r->ip > 0)
+        snprintf(b, sizeof b, "%dxIP%s%s", r->ip, r->ipfmt ? " " : "", chmode_fmt_name(r->ipfmt));
+    snprintf(out, cap, "%s%s%s", a, a[0] && b[0] ? " + " : "", b);
+}
+
+static int parse_part(const char *s, size_t len, chmode_row_t *r)
+{
+    char buf[24];
+    if (!len || len >= sizeof buf) return -1;
+    memcpy(buf, s, len);
+    buf[len] = 0;
+    char *x = strchr(buf, 'x');
+    if (!x || x == buf) return -1;
+    *x = 0;
+    for (char *d = buf; *d; ++d)
+        if (!isdigit((unsigned char)*d)) return -1;
+    int n = atoi(buf);
+    const char *key = x + 1;
+    if (n <= 0 || n > CHMODE_SLOTS_MAX) return -1;
+    if (!strncasecmp(key, "ip", 2)) {
+        if (r->ip) return -1;
+        r->ip = n;
+        r->ipfmt = chmode_fmt_parse(key + 2);
+        return key[2] && r->ipfmt == HAL_FMT_NONE ? -1 : 0;
+    }
+    if (r->analog) return -1;
+    r->analog = n;
+    r->afmt = chmode_fmt_parse(key);
+    return r->afmt == HAL_FMT_NONE ? -1 : 0;
+}
+
+int chmode_row_parse(const char *id, chmode_row_t *r)
+{
+    memset(r, 0, sizeof *r);
+    if (!id || !*id) return -1;
+    const char *plus = strchr(id, '+');
+    if (!plus) return parse_part(id, strlen(id), r);
+    if (strchr(plus + 1, '+')) return -1;
+    if (parse_part(id, (size_t)(plus - id), r) < 0 || parse_part(plus + 1, strlen(plus + 1), r) < 0) return -1;
+    return r->analog && r->ip ? 0 : -1;
+}
+
+int chmode_row_eq(const chmode_row_t *a, const chmode_row_t *b)
+{
+    return a->analog == b->analog && a->ip == b->ip && (!a->analog || a->afmt == b->afmt) &&
+           (!a->ip || a->ipfmt == b->ipfmt);
+}
+
+static int in_list(const int *l, int n, int v)
+{
+    for (int i = 0; i < n; ++i)
+        if (l[i] == v) return 1;
+    return 0;
+}
+
+#define WHY(...) (why ? snprintf(why, cap, __VA_ARGS__) : 0, -1)
+
+int chmode_split(const hal_mode_budget_t *b, const chmode_row_t *r, unsigned mem_mb, unsigned *mmz_mb,
+                 unsigned *os_mb)
+{
+    /* An unclassed IP camera (an NVR's) is costed as a 1080P one. */
+    uint64_t ip_px = px(r->ipfmt != HAL_FMT_NONE ? r->ipfmt : HAL_FMT_1080P);
+    uint64_t bytes = (uint64_t)r->analog * px(r->afmt) * b->mmz_analog_bpp + (uint64_t)r->ip * ip_px * b->mmz_ip_bpp;
+    uint64_t mmz = b->mmz_base_mb + (bytes + (1u << 20) - 1) / (1u << 20);
+    unsigned step = b->mmz_step_mb ? b->mmz_step_mb : 1;
+    mmz = (mmz + step - 1) / step * step;
+    if (mmz_mb) *mmz_mb = (unsigned)mmz;
+    unsigned mem = mem_mb ? mem_mb : b->mem_mb;
+    if (os_mb) *os_mb = 0;
+    if (!mem || mmz >= mem) return -1;
+    if (os_mb) *os_mb = mem - (unsigned)mmz;
+    return mem - mmz >= b->os_min_mb ? 0 : -1;
+}
+
+int chmode_check(const hal_mode_budget_t *b, const chmode_row_t *r, unsigned mem_mb, int max_total, char *why,
+                 size_t cap)
+{
+    int total = r->analog + r->ip;
+    if (r->analog < 0 || r->ip < 0 || total < 1) return WHY("no channel");
+    if (r->analog) {
+        int n = b->analog_inputs;
+        if (!n) return WHY("this recorder has no analog inputs");
+        if (r->analog != n && !(n % 2 == 0 && r->analog == n / 2))
+            return WHY("%d or %d analog inputs, not %d", n, n % 2 ? n : n / 2, r->analog);
+        if (r->afmt <= HAL_FMT_NONE || r->afmt >= HAL_FMT_N || !(b->analog_fmts & HAL_FMT_BIT(r->afmt)))
+            return WHY("the inputs do not take %s", r->afmt > 0 && r->afmt < HAL_FMT_N ? chmode_fmt_name(r->afmt) : "that");
+    } else if (r->afmt != HAL_FMT_NONE) {
+        return WHY("a format without analog inputs");
+    }
+    if (r->ip) {
+        int nvr = !b->analog_inputs;
+        if (nvr ? !in_list(k_nvr_counts, N_OF(k_nvr_counts), r->ip) : !in_list(k_ip_counts, N_OF(k_ip_counts), r->ip))
+            return WHY("%s, not %d", nvr ? "1, 4, 8, 9, 16, 32 or 64 channels" : "1, 2, 4, 8, 16, 32 or 64 IP cameras",
+                       r->ip);
+        if (r->ip > b->ip_max) return WHY("at most %d IP cameras", b->ip_max);
+        if (b->ip_fmts && !nvr) {
+            if (r->ipfmt <= HAL_FMT_NONE || r->ipfmt >= HAL_FMT_N || !(b->ip_fmts & HAL_FMT_BIT(r->ipfmt)))
+                return WHY("IP cameras of a class this recorder offers");
+        } else if (r->ipfmt != HAL_FMT_NONE) {
+            return WHY("IP cameras without a class here");
+        }
+    } else if (r->ipfmt != HAL_FMT_NONE) {
+        return WHY("a class without IP cameras");
+    }
+    if (r->analog && r->ip && !b->mixed) return WHY("analog inputs and IP cameras do not run together here");
+    if (b->channels_max && total > b->channels_max) return WHY("at most %d channels", b->channels_max);
+    if (max_total > 0 && total > max_total) return WHY("at most %d channels", max_total);
+    uint64_t enc = (uint64_t)r->analog * px(r->afmt) * CHMODE_FPS * 5 / 4;
+    if (enc > b->enc_px_s) return WHY("more than the encoder takes");
+    if (b->dec_px_s && r->ipfmt != HAL_FMT_NONE && (uint64_t)r->ip * px(r->ipfmt) * CHMODE_FPS > b->dec_px_s)
+        return WHY("more than the decoder takes");
+    unsigned mmz = 0, os = 0, mem = mem_mb ? mem_mb : b->mem_mb;
+    if (mem && chmode_split(b, r, mem_mb, &mmz, &os) < 0)
+        return WHY("needs %u MB of media memory, leaving Linux %u MB of %u", mmz, os, mem);
+    return 0;
+}
+
+int chmode_verified(const hal_mode_budget_t *b, const chmode_row_t *r)
+{
+    char id[CHMODE_ID_MAX];
+    chmode_row_id(r, id, sizeof id);
+    for (const char *const *v = b->verified; v && *v; ++v)
+        if (!strcasecmp(*v, id)) return 1;
+    return 0;
+}
+
+typedef struct {
+    const hal_mode_budget_t *b;
+    unsigned mem;
+    int      max_total;
+    chmode_row_t *rows;
+    int      n, max;
+} cat_t;
+
+static int fits(cat_t *c, const chmode_row_t *r) { return chmode_check(c->b, r, c->mem, c->max_total, NULL, 0) == 0; }
+
+static void add(cat_t *c, const chmode_row_t *r)
+{
+    if (c->n >= c->max || !fits(c, r)) return;
+    for (int i = 0; i < c->n; ++i)
+        if (chmode_row_eq(&c->rows[i], r)) return;
+    c->rows[c->n++] = *r;
+}
+
+/* The row with analog part `r` and the most IP cameras of class `cls` that fit. */
+static void add_most_ip(cat_t *c, chmode_row_t r, hal_fmt_t cls)
+{
+    r.ipfmt = cls;
+    for (int i = N_OF(k_ip_counts) - 1; i >= 0; --i) {
+        r.ip = k_ip_counts[i];
+        if (fits(c, &r)) {
+            add(c, &r);
+            return;
+        }
+    }
+}
+
+int chmode_catalogue(const hal_mode_budget_t *b, unsigned mem_mb, int max_total, chmode_row_t *rows, int max)
+{
+    cat_t c = { b, mem_mb, max_total, rows, 0, max };
+    if (!b->analog_inputs) {
+        for (int i = 0; i < N_OF(k_nvr_counts); ++i) add(&c, &(chmode_row_t){ 0, HAL_FMT_NONE, k_nvr_counts[i], HAL_FMT_NONE });
+        return c.n;
+    }
+    hal_fmt_t cls[HAL_FMT_N];
+    int ncls = 0;
+    for (int f = 1; f < HAL_FMT_N; ++f)
+        if (b->ip_fmts & HAL_FMT_BIT(f)) cls[ncls++] = (hal_fmt_t)f;
+    if (!ncls) cls[ncls++] = HAL_FMT_NONE;
+    int counts[2] = { b->analog_inputs, b->analog_inputs % 2 == 0 ? b->analog_inputs / 2 : 0 };
+    for (int f = HAL_FMT_N - 1; f > HAL_FMT_NONE; --f) {
+        if (!(b->analog_fmts & HAL_FMT_BIT(f))) continue;
+        for (int k = 0; k < 2; ++k) {
+            if (counts[k] <= 0) continue;
+            chmode_row_t r = { counts[k], (hal_fmt_t)f, 0, HAL_FMT_NONE };
+            add(&c, &r);
+            for (int i = 0; i < ncls; ++i) add_most_ip(&c, r, cls[i]);
+        }
+    }
+    for (int i = 0; i < ncls; ++i) add_most_ip(&c, (chmode_row_t){ 0, HAL_FMT_NONE, 0, HAL_FMT_NONE }, cls[i]);
+    /* A row another beats on both counts, with the same formats, is no choice. */
+    int n = 0;
+    for (int i = 0; i < c.n; ++i) {
+        const chmode_row_t *r = &rows[i];
+        int beaten = 0;
+        for (int j = 0; j < c.n && !beaten; ++j) {
+            const chmode_row_t *s = &rows[j];
+            beaten = j != i && s->afmt == r->afmt && s->ipfmt == r->ipfmt && s->analog >= r->analog && s->ip >= r->ip;
+        }
+        if (!beaten) rows[n++] = *r;
+    }
+    return n;
+}
+
+chmode_row_t chmode_default(const hal_mode_budget_t *b, int capture_cams, int max_total)
+{
+    chmode_row_t r = { 0, HAL_FMT_NONE, 0, HAL_FMT_NONE };
+    if (b->analog_inputs > 0 && capture_cams > 0) {
+        r.analog = b->analog_inputs;
+        r.afmt = b->analog_fmt;
+        for (int f = 1; r.afmt == HAL_FMT_NONE && f < HAL_FMT_N; ++f)
+            if (b->analog_fmts & HAL_FMT_BIT(f)) r.afmt = (hal_fmt_t)f;
+        return r;
+    }
+    r.ip = b->channels_max > 0 ? b->channels_max : max_total;
+    if (b->ip_max > 0 && r.ip > b->ip_max) r.ip = b->ip_max;
+    if (max_total > 0 && r.ip > max_total) r.ip = max_total;
+    if (r.ip < 1) r.ip = 1;
+    return r;
+}
+
+/* ---- renumbering ------------------------------------------------------------------- */
+
+int chmode_renumber(const int *kind, const int *input, int n_old, int old_analog, const chmode_row_t *row,
+                    chmode_plan_t *p)
+{
+    memset(p, 0, sizeof *p);
+    if (n_old < 0 || n_old > CHMODE_SLOTS_MAX || row->analog > CHMODE_SLOTS_MAX ||
+        row->analog + row->ip > CHMODE_SLOTS_MAX)
+        return -1;
+    p->n_old = n_old;
+    for (int i = 0; i < CHMODE_SLOTS_MAX; ++i) {
+        p->new_of_old[i] = CHMODE_GONE;
+        p->from_analog[i] = -1;
+    }
+    /* Each analog input keeps its camera (its name, its recordings) while
+     * the mode still has it. */
+    for (int i = 0; i < n_old; ++i)
+        if (kind[i] == CHMODE_SLOT_ANALOG && input[i] >= 0 && input[i] < row->analog && p->from_analog[input[i]] < 0) {
+            p->from_analog[input[i]] = i;
+            p->new_of_old[i] = input[i];
+        }
+    int ips[CHMODE_SLOTS_MAX], n = 0, shift = 1;
+    for (int i = 0; i < n_old; ++i) {
+        if (kind[i] != CHMODE_SLOT_IP) continue;
+        ips[n++] = i;
+        int rel = i - old_analog;
+        if (rel < 0 || rel >= row->ip) shift = 0;
+    }
+    for (int j = 0; j < n; ++j) {
+        int to = shift ? row->analog + ips[j] - old_analog : j < row->ip ? row->analog + j : CHMODE_GONE;
+        p->new_of_old[ips[j]] = to;
+        if (to == CHMODE_GONE) p->dropped[p->n_dropped++] = ips[j];
+        else if (to != ips[j]) ++p->moved;
+    }
+    return 0;
+}
+
+/* ---- capabilities ------------------------------------------------------------------- */
+
+unsigned chmode_caps(int analog) { return analog ? CHMODE_CAP_ANALOG : CHMODE_CAP_IP; }
+
+const char *chmode_cap_key(int i)
+{
+    static const char *const k[CHMODE_CAPS] = { "analytics", "camset", "ptz", "talk", "camera_events" };
+    return i >= 0 && i < CHMODE_CAPS ? k[i] : NULL;
+}
+
+const char *chmode_cap_lack(unsigned cap)
+{
+    if (cap & CHMODE_CAP_ANALYTICS) return "no camera analytics";
+    if (cap & CHMODE_CAP_CAMSET) return "no camera settings";
+    if (cap & CHMODE_CAP_PTZ) return "no PTZ";
+    if (cap & CHMODE_CAP_TALK) return "no talk";
+    if (cap & CHMODE_CAP_CAM_EVENTS) return "no camera events";
+    return "";
+}

@@ -23,6 +23,7 @@
 #include "rec_place.h"
 #include "rec_pre.h"
 #include "health.h"
+#include "rec_ids.h"
 #include "rec_store.h"
 
 #define RETRY_SECS  10                  /* a target not there yet is looked at again */
@@ -575,9 +576,12 @@ static void pre_flush(int cam, int stream)
     pre_deliver_list(cam, stream, &l);
 }
 
+static int st_put_at(int cam, int stream, const vg_au_t *au, uint64_t wall_us);
+static int st_put_audio(int cam, int stream, const vg_audio_t *a);
+
 int rec_store_pre(int cam, int stream, const vg_au_t *au) { return rec_store_pre_at(cam, stream, au, now_us()); }
 
-int rec_store_pre_at(int cam, int stream, const vg_au_t *au, uint64_t wall_us)
+static int st_pre_at(int cam, int stream, const vg_au_t *au, uint64_t wall_us)
 {
     pthread_once(&g.once, init_once);
     if (cam < 0 || cam >= REC_CAMS || stream < 0 || stream >= REC_STREAMS) return 1;
@@ -587,7 +591,7 @@ int rec_store_pre_at(int cam, int stream, const vg_au_t *au, uint64_t wall_us)
     int tail = accept && rec_pre_tail(&g.pre, cam, stream) && !au->key;
     int want = accept && !tail && rec_pre_wants(&g.pre, cam, stream, au->key);
     pthread_mutex_unlock(&g.qmu);
-    if (tail) return rec_store_put_at(cam, stream, au, wall_us);   /* the GOP being recorded, to its end */
+    if (tail) return st_put_at(cam, stream, au, wall_us);   /* the GOP being recorded, to its end */
     if (!want) return 1;
     qitem_t *it = rec_item_au(cam, stream, au, wall_us);
     if (!it) return 1;
@@ -600,7 +604,7 @@ int rec_store_pre_at(int cam, int stream, const vg_au_t *au, uint64_t wall_us)
     return 0;
 }
 
-int rec_store_pre_audio(int cam, int stream, const vg_audio_t *a)
+static int st_pre_audio(int cam, int stream, const vg_audio_t *a)
 {
     pthread_once(&g.once, init_once);
     if (cam < 0 || cam >= REC_CAMS || stream < 0 || stream >= REC_STREAMS || !a->len || a->len > (1u << 20)) return 1;
@@ -609,7 +613,7 @@ int rec_store_pre_audio(int cam, int stream, const vg_audio_t *a)
     int tail = accept && rec_pre_tail(&g.pre, cam, stream);
     int want = accept && !tail && rec_pre_bytes(&g.pre, cam, stream) > 0;
     pthread_mutex_unlock(&g.qmu);
-    if (tail) return rec_store_put_audio(cam, stream, a);    /* with the GOP being recorded */
+    if (tail) return st_put_audio(cam, stream, a);    /* with the GOP being recorded */
     if (!want) return 1;
     qitem_t *it = rec_item_audio(cam, stream, a, now_us());
     if (!it) return 1;
@@ -621,7 +625,7 @@ int rec_store_pre_audio(int cam, int stream, const vg_audio_t *a)
     return 0;
 }
 
-int rec_store_put_at(int cam, int stream, const vg_au_t *au, uint64_t wall_us)
+static int st_put_at(int cam, int stream, const vg_au_t *au, uint64_t wall_us)
 {
     pthread_once(&g.once, init_once);
     if (cam < 0 || cam >= REC_CAMS || stream < 0 || stream >= REC_STREAMS) return 1;
@@ -689,7 +693,7 @@ static qitem_t *audio_item(int cam, int stream, const vg_audio_t *a)
     return it;
 }
 
-int rec_store_put_audio(int cam, int stream, const vg_audio_t *a)
+static int st_put_audio(int cam, int stream, const vg_audio_t *a)
 {
     pthread_once(&g.once, init_once);
     if (cam < 0 || cam >= REC_CAMS || stream < 0 || stream >= REC_STREAMS || !a->len || a->len > (1u << 20)) return 1;
@@ -707,7 +711,7 @@ int rec_store_put_audio(int cam, int stream, const vg_audio_t *a)
     return rc;
 }
 
-void rec_store_break(int cam, int stream)
+static void st_break(int cam, int stream)
 {
     pthread_once(&g.once, init_once);
     if (cam < 0 || cam >= REC_CAMS || stream < 0 || stream >= REC_STREAMS) return;
@@ -745,7 +749,7 @@ static uint32_t slots_of_cam(int cam)
     return m;
 }
 
-void rec_store_event_at(int cam, int type, int active, uint64_t us)
+static void st_event_at(int cam, int type, int active, uint64_t us)
 {
     pthread_once(&g.once, init_once);
     if (cam < 0 || cam >= REC_CAMS) return;
@@ -765,7 +769,7 @@ static void on_cam_event(void *user, const cam_event_t *ev)
         if (ev->type & (1u << b)) rec_store_event_at(ev->channel, rec_event_of_bit(b), ev->active, us);
 }
 
-void rec_store_plate_at(int cam, const plate_t *pl, uint64_t us)
+static void st_plate_at(int cam, const plate_t *pl, uint64_t us)
 {
     pthread_once(&g.once, init_once);
     if (cam < 0 || cam >= REC_CAMS || !pl) return;
@@ -1385,6 +1389,7 @@ void rec_store_configure(const rec_store_cfg_t *cfg)
     pthread_once(&g.once, init_once);
     rec_store_cfg_t c = *cfg;
     normalize(&c);
+    if (rec_ids_set(c.ids) < 0) vg_log("recording: the channels' store numbers repeat; kept as they were");
     pthread_mutex_lock(&g.qmu);
     int common = memcmp(&c.pool, &g.cfg.pool, sizeof c.pool) || c.allow_rootfs != g.cfg.allow_rootfs;
     g.cfg = c;
@@ -1628,7 +1633,9 @@ int rec_store_takeover_target(const char *id)
 
 int rec_store_delete(int cam, int stream, uint64_t from_us, uint64_t to_us)
 {
-    return command(CMD_DELETE, cam, stream, from_us, to_us, 0xFFFFFFFFu);
+    int st = rec_ids_store1(cam);
+    if (st < 0) return -1;
+    return command(CMD_DELETE, st, stream, from_us, to_us, 0xFFFFFFFFu);
 }
 
 int rec_store_under(const char *dir)
@@ -1710,6 +1717,7 @@ static void target_status(int slot, rec_target_status_t *o)
     for (int c = 0; c < REC_CAMS; ++c)
         for (int l = 0; l < LANES; ++l)
             if (g.route[l][c][0] == slot) o->writing |= 1u << c;
+    o->writing = rec_ids_bits_chan(o->writing);
     int used = t->used;
     pthread_mutex_unlock(&g.qmu);
     rec_pool_t *p = &t->pool;
@@ -1778,6 +1786,7 @@ int rec_store_groups(rec_group_status_t *out, int max)
         o->redundant = g.group_redundant[i];
         for (int c = 0; c < REC_CAMS; ++c)
             if (g.cam_group[o->redundant ? LANE_COPY : LANE_MAIN][c] == i) o->cams |= 1u << c;
+        o->cams = rec_ids_bits_chan(o->cams);
     }
     pthread_mutex_unlock(&g.qmu);
     for (int k = 0; k < nt; ++k) {
@@ -1878,12 +1887,21 @@ void rec_store_status(rec_store_status_t *st)
         }
         pthread_mutex_unlock(&p->mu);
     }
+    /* By channel, as the callers count cameras. */
+    rec_store_cam_t cam[REC_CAMS], sub[REC_CAMS];
+    memcpy(cam, st->cam, sizeof cam);
+    memcpy(sub, st->sub, sizeof sub);
+    for (int c = 0; c < REC_CAMS; ++c) {
+        st->cam[c] = cam[rec_ids_store(c)];
+        st->sub[c] = sub[rec_ids_store(c)];
+    }
 }
 
 void rec_store_stream(int cam, int stream, rec_stream_status_t *s)
 {
     pthread_once(&g.once, init_once);
     memset(s, 0, sizeof *s);
+    cam = rec_ids_store(cam);
     if (cam < 0 || cam >= REC_CAMS || stream < 0 || stream >= REC_STREAMS) return;
     pthread_mutex_lock(&g.qmu);
     int r = g.route[LANE_MAIN][cam][stream], grp = g.cam_group[LANE_MAIN][cam];
@@ -1913,3 +1931,19 @@ void rec_store_stream(int cam, int stream, rec_stream_status_t *s)
     }
     pthread_mutex_unlock(&p->mu);
 }
+
+/* ---- channels in, the store's numbers inside (rec_ids.h) ------------------------------ */
+
+int rec_store_pre_at(int cam, int stream, const vg_au_t *au, uint64_t wall_us)
+{
+    return st_pre_at(rec_ids_store(cam), stream, au, wall_us);
+}
+int rec_store_pre_audio(int cam, int stream, const vg_audio_t *a) { return st_pre_audio(rec_ids_store(cam), stream, a); }
+int rec_store_put_at(int cam, int stream, const vg_au_t *au, uint64_t wall_us)
+{
+    return st_put_at(rec_ids_store(cam), stream, au, wall_us);
+}
+int rec_store_put_audio(int cam, int stream, const vg_audio_t *a) { return st_put_audio(rec_ids_store(cam), stream, a); }
+void rec_store_break(int cam, int stream) { st_break(rec_ids_store(cam), stream); }
+void rec_store_event_at(int cam, int type, int active, uint64_t us) { st_event_at(rec_ids_store(cam), type, active, us); }
+void rec_store_plate_at(int cam, const plate_t *pl, uint64_t us) { st_plate_at(rec_ids_store(cam), pl, us); }

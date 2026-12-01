@@ -74,10 +74,40 @@
 #define DEC_MAX_H       2048
 #define SEND_TIMEOUT_MS 20
 
+/* The Mode's budgets (hal_mode.h). Estimates, not measurements, except
+ * the 4x720P row, which ran (capture, display, encoding: PR #29):
+ *  - the inputs' formats are the NVP6134's (CVBS 960H, AHD 720P, 1080N,
+ *    1080P); an NVP6114 board takes 960H and 720P only, which the HAL
+ *    does not tell apart before the pipeline starts;
+ *  - the encoder is costed at four 1080N inputs at 25 fps with their
+ *    sub-streams, what Xiongmai's firmware sells on this SoC;
+ *  - IP cameras up to 1920 wide (the decoder's limit), counted by the
+ *    channels only (the decoder's rate here is not measured);
+ *  - analog inputs and IP cameras do not run together yet: the analog
+ *    pipeline's VPSS groups have the decoders' numbers (g_vi_up below);
+ *  - media memory: the display, the UI and the encoder's private pool
+ *    (24 MB), then per analog pixel VI/VPSS/VENC's five 4:2:0 blocks a
+ *    channel and the stream buffer (9 bytes), per IP pixel the decoder's
+ *    pool and VPSS (6), in steps of 16 MB; 4x720P comes to the 64 MB of
+ *    MMZ it ran with on a 128 MB board (load_hisilicon's osmem 64). */
+static const char *const k_verified[] = { "4x720p", NULL };
+static const hal_mode_budget_t g_mode = {
+    .analog_inputs = VENC_READER_CHANNELS,
+    .analog_fmts = HAL_FMT_BIT(HAL_FMT_960H) | HAL_FMT_BIT(HAL_FMT_720P) | HAL_FMT_BIT(HAL_FMT_1080N) |
+                   HAL_FMT_BIT(HAL_FMT_1080P),
+    .analog_fmt = HAL_FMT_720P,
+    .ip_fmts = HAL_FMT_BIT(HAL_FMT_1080P),
+    .mixed = 0, .ip_max = MAX_CH, .channels_max = MAX_CH,
+    .enc_px_s = 4ull * 960 * 1080 * 25 * 5 / 4,
+    .mem_mb = 128, .mmz_base_mb = 24, .mmz_analog_bpp = 9, .mmz_ip_bpp = 6, .mmz_step_mb = 16, .os_min_mb = 40,
+    .split = 1,
+    .verified = k_verified,
+};
+
 /* Not const: audio_in is set by hal_init, when the board has the codec
  * (hi_tlv_present). */
 static hal_caps_t g_caps = {
-    .name = "hi3520dv200", .display = 1, .decoder = 1,
+    .name = "hi3520dv200", .mode = &g_mode, .display = 1, .decoder = 1,
     .dec_max_w = DEC_MAX_W, .dec_max_h = DEC_MAX_H,
     .max_channels = MAX_CH, .capture = VENC_READER_CHANNELS,
     .zoom = 1,                                  /* the VPSS crop and the VO rectangle */

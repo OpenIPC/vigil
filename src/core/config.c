@@ -31,9 +31,42 @@ void config_defaults(vigil_config_t *c)
     schema_defaults(&config_schema, c);
 }
 
+void config_rec_ids(const vigil_config_t *c, int ids[CHANNEL_MAX])
+{
+    int used[CHANNEL_MAX + 1] = { 0 };
+    for (int i = 0; i < CHANNEL_MAX; ++i) ids[i] = 0;
+    for (int i = 0; i < c->n_cameras && i < CHANNEL_MAX; ++i) {
+        int r = c->cameras[i].rec_id;
+        if (r >= 1 && r <= CHANNEL_MAX && !used[r]) {
+            ids[i] = r;
+            used[r] = 1;
+        }
+    }
+    for (int i = 0; i < CHANNEL_MAX; ++i)
+        if (!ids[i] && !used[i + 1]) {
+            ids[i] = i + 1;
+            used[i + 1] = 1;
+        }
+    for (int i = 0, r = 1; i < CHANNEL_MAX; ++i) {
+        if (ids[i]) continue;
+        while (used[r]) ++r;
+        ids[i] = r;
+        used[r] = 1;
+    }
+}
+
 void config_trim(vigil_config_t *c)
 {
     while (c->n_cameras > 0 && !c->cameras[c->n_cameras - 1].addr.protocol[0]) --c->n_cameras;
+    /* Once a Mode has moved a camera, every camera's number in the store
+     * is written down: a camera added later to a channel whose own number
+     * another one has gets a free one, and keeps it. */
+    int any = 0, ids[CHANNEL_MAX];
+    for (int i = 0; i < c->n_cameras; ++i) any |= c->cameras[i].rec_id != 0;
+    if (!any) return;
+    config_rec_ids(c, ids);
+    for (int i = 0; i < c->n_cameras; ++i)
+        if (c->cameras[i].addr.protocol[0]) c->cameras[i].rec_id = ids[i];
 }
 
 unsigned config_ai_push(const char *mode, const char *protocol)
@@ -110,6 +143,15 @@ static int group_index(rec_store_cfg_t *rc, const char *name)
     return rc->n_groups++;
 }
 
+/* Channel bits (bit c: CAMc+1) as the store's numbers' bits. */
+static uint32_t bits_to_store(uint32_t chans, const int ids[CHANNEL_MAX])
+{
+    uint32_t m = 0;
+    for (int c = 0; c < CHANNEL_MAX && c < REC_CAMS; ++c)
+        if (chans >> c & 1) m |= 1u << (ids[c] - 1);
+    return m;
+}
+
 static uint32_t cams_of(const char *s) { return config_channels_bits(s) & (uint32_t)((1ull << REC_CAMS) - 1); }
 
 static void config_rec_targets(const vigil_config_t *c, rec_store_cfg_t *rc)
@@ -166,6 +208,12 @@ void config_to_store(const vigil_config_t *c, rec_store_cfg_t *rc)
     }
     rc->pool.sub_share = c->record.sub_share > 0 ? (unsigned)c->record.sub_share : 0;
     config_rec_targets(c, rc);
+    /* The store counts its cameras by their numbers there (rec_ids.h). */
+    int ids[CHANNEL_MAX];
+    config_rec_ids(c, ids);
+    for (int i = 0; i < REC_CAMS && i < CHANNEL_MAX; ++i) rc->ids[i] = ids[i];
+    for (int i = 0; i < REC_QUOTAS; ++i) rc->pool.quota[i].cams = bits_to_store(rc->pool.quota[i].cams, ids);
+    for (int i = 0; i < rc->n_groups; ++i) rc->groups[i].cams = bits_to_store(rc->groups[i].cams, ids);
 }
 
 int config_to_schedule(const vigil_config_t *c, rec_week_t weeks[CHANNEL_MAX])
@@ -1367,6 +1415,12 @@ config_rc_t config_put_json(const char *section, const char *body, size_t len,
     return config_put_json_at(section, body, len, 0, errs);
 }
 
+static int mode_same(const config_mode_t *a, const config_mode_t *b)
+{
+    return a->analog == b->analog && a->ip == b->ip && !strcmp(a->analog_format, b->analog_format) &&
+           !strcmp(a->ip_format, b->ip_format);
+}
+
 config_rc_t config_put_json_at(const char *section, const char *body, size_t len, unsigned gen,
                                schema_errors_t *errs)
 {
@@ -1413,6 +1467,14 @@ config_rc_t config_put_json_at(const char *section, const char *body, size_t len
         rc = schema_from_json(&config_schema, doc, &nc, 1, errs);
     }
     if (bad_urls) rc = -1;              /* a deprecated url that did not read */
+    /* The mode moves channels and the memory split: it changes only
+     * through config_replace (/api/v1/mode, Operation > Mode). A whole
+     * document without it keeps it. */
+    if (rc == 0 && !sec && !cJSON_GetObjectItemCaseSensitive(doc, "mode")) nc.mode = old.mode;
+    if (rc == 0 && !mode_same(&nc.mode, &old.mode)) {
+        schema_error(errs, "mode", "changed through /api/v1/mode (Operation > Mode): it moves channels and reboots");
+        rc = -1;
+    }
     cJSON_Delete(doc);
     /* What is sent must be UTF-8 (the file is YAML). Only what is sent:
      * a value loaded from an older .json file is not the client's to fix. */

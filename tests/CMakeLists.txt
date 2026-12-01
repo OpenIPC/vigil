@@ -62,6 +62,11 @@ add_test(NAME detect COMMAND test_detect)
 add_executable(test_camset test_camset.c)
 target_link_libraries(test_camset PRIVATE vigil_core)
 add_test(NAME camset COMMAND test_camset)
+# The recorder's Mode: rows from made-up budgets, the cameras moved, the
+# settings and store numbers that follow them, the channels' capabilities.
+add_executable(test_mode test_mode.c)
+target_link_libraries(test_mode PRIVATE vigil_core)
+add_test(NAME mode COMMAND test_mode ${CMAKE_CURRENT_BINARY_DIR})
 
 # src/sys on a fake root: fake /etc, /sys, /proc and /dev files, and a
 # recorder in place of ifup, mkfs, mount, date, ntpd, hostname, curl.
