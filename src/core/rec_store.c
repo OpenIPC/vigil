@@ -54,7 +54,7 @@ typedef struct {
     uint64_t         in_bytes, dropped;
     size_t           qpre;              /* flushed pre-record items not yet taken (not in qbytes) */
     pthread_cond_t   qcond;
-    unsigned         hold_seen;
+    unsigned         hold_seen, susp_seen;
     int              cmd, cmd_cam, cmd_stream, cmd_rc, cmd_done;
     uint64_t         cmd_from, cmd_to;
     /* for the choice of a target (qmu; the writer fills it) */
@@ -98,6 +98,12 @@ static struct {
     char            hold[192];
     int             hold_on;
     unsigned        hold_seq;
+    /* Recording suspended onto the disks under these (a surface scan),
+     * beside the hold: a scan takes hours, a format or an unmount the
+     * hold for minutes, and either may come during the other. */
+    char            susp[REC_SUSPEND][192];
+    int             n_susp;
+    unsigned        susp_seq;
     int             cmd_busy;
     volatile int    stop;
     int             started;
@@ -153,6 +159,14 @@ static int under(const char *dir, const char *top)
 }
 
 static unsigned check_secs(void) { return g.cfg.check_s ? g.cfg.check_s : CHECK_SECS; }
+
+/* Is `dir` under one of the `n` suspended directories in `s`? */
+static int suspended_in(const char (*s)[192], int n, const char *dir)
+{
+    for (int i = 0; i < n; ++i)
+        if (dir[0] && under(dir, s[i])) return 1;
+    return 0;
+}
 static unsigned retry_secs(void) { return g.cfg.retry_s ? g.cfg.retry_s : RETRY_SECS; }
 
 /* The lane a target serves for a camera: its main group, or its copy. Under qmu. */
@@ -1117,7 +1131,7 @@ static void *writer_main(void *arg)
         health_beat(hb);
         pthread_mutex_lock(&g.qmu);
         if (!t->head && !g.stop && t->gen == applied && !(g.hold_on && t->hold_seen != g.hold_seq) &&
-            !(t->cmd && !t->cmd_done)) {
+            t->susp_seen == g.susp_seq && !(t->cmd && !t->cmd_done)) {
             struct timespec ts;
             clock_gettime(CLOCK_REALTIME, &ts);
             ts.tv_nsec += 200 * 1000000L;
@@ -1141,6 +1155,10 @@ static void *writer_main(void *arg)
         unsigned hold_seq = g.hold_seq;
         char hold_dir[192];
         snprintf(hold_dir, sizeof hold_dir, "%s", g.hold);
+        char susp[REC_SUSPEND][192];
+        int n_susp = g.n_susp;
+        unsigned susp_seq = g.susp_seq;
+        memcpy(susp, g.susp, sizeof susp);
         uint64_t in = t->in_bytes;
         pthread_mutex_unlock(&g.qmu);
 
@@ -1168,20 +1186,29 @@ static void *writer_main(void *arg)
             used = want_used;
             allow_rootfs = want_rootfs;
         }
-        if (hold && t->pool.mounted && under(t->pool.dir, hold_dir)) {
+        int susp_here = suspended_in(susp, n_susp, t->path) || suspended_in(susp, n_susp, t->pool.dir) ||
+                        (!tc.disk[0] && suspended_in(susp, n_susp, tc.path));
+        if (t->pool.mounted && ((hold && under(t->pool.dir, hold_dir)) || susp_here)) {
             drain(list);
             list = NULL;
             unmount(t);
         }
-        if (hold) {
-            pthread_mutex_lock(&g.qmu);
-            if (t->hold_seen != hold_seq) {
-                t->hold_seen = hold_seq;
-                pthread_cond_broadcast(&g.done);
-            }
-            pthread_mutex_unlock(&g.qmu);
+        if (susp_here && !t->pool.mounted) {
+            /* Said where the disk is listed: not a fault, it comes back. */
+            pthread_mutex_lock(&t->pool.mu);
+            t->pool.state = RP_WAITING;
+            snprintf(t->pool.why, sizeof t->pool.why, "paused for a surface scan of its disk");
+            pthread_mutex_unlock(&t->pool.mu);
+            shown(t, "paused for a scan", 0, now);
         }
-        int held = hold && (under(t->path, hold_dir) || (!tc.disk[0] && under(tc.path, hold_dir)));
+        pthread_mutex_lock(&g.qmu);
+        if ((hold && t->hold_seen != hold_seq) || t->susp_seen != susp_seq) {
+            if (hold) t->hold_seen = hold_seq;
+            t->susp_seen = susp_seq;
+            pthread_cond_broadcast(&g.done);
+        }
+        pthread_mutex_unlock(&g.qmu);
+        int held = susp_here || (hold && (under(t->path, hold_dir) || (!tc.disk[0] && under(tc.path, hold_dir))));
         if (stop) {
             drain(list);
             unmount(t);
@@ -1455,6 +1482,64 @@ int rec_store_hold(const char *dir, int timeout_ms)
     for (int k = 0; k < REC_TARGETS; ++k) still |= g.t[k].running && g.t[k].hold_seen != seq;
     pthread_mutex_unlock(&g.qmu);
     return still;
+}
+
+int rec_store_suspend(const char *const *dirs, int n, int timeout_ms)
+{
+    pthread_once(&g.once, init_once);
+    pthread_mutex_lock(&g.qmu);
+    g.n_susp = 0;
+    for (int i = 0; i < n && g.n_susp < REC_SUSPEND; ++i)
+        if (dirs[i] && dirs[i][0]) snprintf(g.susp[g.n_susp++], sizeof g.susp[0], "%s", dirs[i]);
+    unsigned seq = ++g.susp_seq;
+    for (int k = 0; k < REC_TARGETS; ++k) {
+        tgt_t *t = &g.t[k];
+        if (t->running && (suspended_in(g.susp, g.n_susp, t->path) || suspended_in(g.susp, g.n_susp, t->pool.dir)))
+            atomic_store(&t->accept, 0);
+        pthread_cond_signal(&t->qcond);
+    }
+    set_any_accept();
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    ts.tv_sec += timeout_ms / 1000;
+    ts.tv_nsec += (long)(timeout_ms % 1000) * 1000000L;
+    if (ts.tv_nsec >= 1000000000L) {
+        ts.tv_sec++;
+        ts.tv_nsec -= 1000000000L;
+    }
+    int still;
+    for (;;) {
+        still = 0;
+        for (int k = 0; k < REC_TARGETS; ++k) still |= g.t[k].running && g.t[k].susp_seen != seq;
+        if (!still || pthread_cond_timedwait(&g.done, &g.qmu, &ts) == ETIMEDOUT) break;
+    }
+    still = 0;
+    for (int k = 0; k < REC_TARGETS; ++k) still |= g.t[k].running && g.t[k].susp_seen != seq;
+    pthread_mutex_unlock(&g.qmu);
+    return still;
+}
+
+void rec_store_resume(void)
+{
+    pthread_once(&g.once, init_once);
+    pthread_mutex_lock(&g.qmu);
+    int was = g.n_susp;
+    g.n_susp = 0;
+    ++g.susp_seq;
+    for (int k = 0; k < REC_TARGETS; ++k) {
+        if (was) g.t[k].retry_at = 0;
+        pthread_cond_signal(&g.t[k].qcond);
+    }
+    pthread_mutex_unlock(&g.qmu);
+}
+
+int rec_store_suspended(const char *path)
+{
+    pthread_once(&g.once, init_once);
+    pthread_mutex_lock(&g.qmu);
+    int s = suspended_in(g.susp, g.n_susp, path);
+    pthread_mutex_unlock(&g.qmu);
+    return s;
 }
 
 int rec_store_held(const char *path)

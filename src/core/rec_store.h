@@ -140,6 +140,20 @@ void rec_store_release(void);
 /* Is `path` under the disk work's directory now? */
 int  rec_store_held(const char *path);
 
+/* Recording onto the targets under `dirs` (`n` of them, at most
+ * REC_SUSPEND: a disk's mounts) suspended, for a surface scan: their
+ * pools close as for a hold and stay closed, shown "paused for a scan",
+ * and their groups' other targets take their cameras (a group with none
+ * left does not record), until rec_store_resume. Beside the hold, which
+ * disk work takes for minutes meanwhile. Kept in memory only: a restart
+ * resumes. 0 when the pools there are closed within `timeout_ms`, 1
+ * still open. A new call replaces the directories. */
+#define REC_SUSPEND 8
+int  rec_store_suspend(const char *const *dirs, int n, int timeout_ms);
+void rec_store_resume(void);
+/* Is `path` under a suspended directory now? */
+int  rec_store_suspended(const char *path);
+
 /* What a camera's stream holds in the pool: its video's oldest and
  * newest times, the bytes written into its chunks, the chunks. */
 typedef struct {

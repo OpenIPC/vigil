@@ -360,6 +360,70 @@ static void test_one_group(void)
     rec_store_shutdown();
 }
 
+/* Recording suspended onto two targets for a surface scan: the group
+ * with another target carries on there, the one without does not record;
+ * a hold for other disk work meanwhile leaves the suspension alone; resumed,
+ * both record again. */
+static void test_suspend(void)
+{
+    char a[450], b[450], c3[450];
+    dir_of("spa", a, sizeof a);
+    dir_of("spb", b, sizeof b);
+    dir_of("spc", c3, sizeof c3);
+    rm_rf(a);
+    rm_rf(b);
+    rm_rf(c3);
+    rec_store_cfg_t c = base_cfg();
+    add_group(&c, "one", 0x1);
+    add_group(&c, "two", 0x2);
+    add_target(&c, "a", a, NULL, REC_ROLE_RECORD, 0);
+    add_target(&c, "b", b, NULL, REC_ROLE_RECORD, 0);
+    add_target(&c, "c", c3, NULL, REC_ROLE_RECORD, 1);
+    rec_store_configure(&c);
+    const char *ids[] = { "a", "b", "c" };
+    CHECK(wait_ready(ids, 3, 20) == 0, "suspend: three targets ready");
+    feed(0x3, 10);
+    rec_pool_t *pb = pool_in(b);
+    int b1 = chunks_of(pb, 1, NULL);
+    rec_target_status_t tc0;
+    target("c", &tc0);
+    const char *dirs[] = { a, c3 };
+    CHECK(rec_store_suspend(dirs, 2, 5000) == 0, "suspended: a's and c's pools closed");
+    CHECK(rec_store_suspended(a) && rec_store_suspended(c3) && !rec_store_suspended(b), "a and c suspended, b not");
+    rec_target_status_t ta, tc;
+    CHECK(wait_state("a", RP_WAITING, 5) == 0 && wait_state("c", RP_WAITING, 5) == 0 && target("a", &ta) == 0 &&
+              !strcmp(ta.place, "paused for a scan") && !ta.fault,
+          "shown paused for a scan, not a fault (%s)", ta.place);
+    target("c", &tc);
+    uint64_t dropped0 = 0;
+    {
+        rec_store_status_t *st = calloc(1, sizeof *st);
+        rec_store_status(st);
+        dropped0 = st->cam[1].dropped;
+        free(st);
+    }
+    feed(0x3, 60);
+    int b1n = chunks_of(pb, 1, NULL);
+    CHECK(b1n > b1, "CAM1 carries on onto b (%d -> %d chunks)", b1, b1n);
+    target("a", &ta);
+    target("c", &tc);
+    CHECK(!ta.writing && !tc.writing && tc.newest_us <= tc0.newest_us,
+          "nothing written to a or c meanwhile: CAM2, whose group has no other target, not recorded");
+    /* A format's hold of another disk, and its release, meanwhile. */
+    rec_store_hold("/nonexistent-disk", 1000);
+    rec_store_release();
+    sleep_ms(1500);
+    CHECK(rec_store_suspended(a) && wait_state("a", RP_WAITING, 2) == 0, "a hold's release leaves the suspension");
+    rec_store_resume();
+    CHECK(!rec_store_suspended(a) && !rec_store_suspended(c3), "resumed");
+    CHECK(wait_ready(ids, 3, 20) == 0, "a and c ready again");
+    feed(0x3, 30);
+    CHECK(chunks_of(pool_in(c3), 2, NULL) >= 1, "CAM2 records onto c again");
+    (void)dropped0;
+    (void)tc;
+    rec_store_shutdown();
+}
+
 /* Two groups, a camera each: each records only into its own. */
 static void test_two_groups(void)
 {
@@ -767,6 +831,7 @@ int main(int argc, char **argv)
     const char *only = getenv("REC_MULTI_ONLY");
     if (!only || strstr(only, "group")) test_one_group();
     if (!only || strstr(only, "two")) test_two_groups();
+    if (!only || strstr(only, "suspend")) test_suspend();
     if (!only || strstr(only, "redundant")) test_redundant();
     if (!only || strstr(only, "sub")) test_sub();
     if (!only || strstr(only, "unplug")) test_unplug();
