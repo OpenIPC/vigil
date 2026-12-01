@@ -24,11 +24,11 @@ The same actions are in the HTTP API ([api.md](api.md#management)).
 | | P2P | works | Camex networks joined, up to 8 (`p2p`, [p2p.md](p2p.md)): a camex client each, supervised by vigild (started again with growing pauses, only a changed entry restarted), with its state, tunnel address and mesh peers. Needs camex on the image (the firmware's `camex` package, selected by `vigil`); without it the page says so. |
 | Storage | Basic | works | The recording pool's state: size, chunks, free and recording, the medium, what the main streams and the recorded sub-streams take, the oldest video of each camera's streams, a rebuild's progress, the event images' share and what it holds ([recording.md](recording.md)); when the disk is full: overwrite the oldest recordings, or stop (event `REC disk full`); segment length in minutes (local inputs only); the recording directory; the event images' share (% of the disk). |
 | | Schedule | works | A week per camera in half hours: continuous, motion only, off. Motion only records while the camera reports a detection, or an alarm whose rule records ([api.md](api.md#alarms)), from `record.pre_s` before to `record.post_s` after ([recording.md](recording.md#pre-and-post)). |
-| | Disk Manager | works | Disks and partitions with their state; format (ext4 by default where `mkfs.ext4` exists, else exFAT; FAT32), mount, unmount. The recording targets (each disk or share recorded onto: role, group, state, SMART verdict, use, oldest video) and Record / Read only / Remove ([recording.md](recording.md#several-targets)). |
+| | Disk Manager | works | One list: a row per disk (its one partition on it; partitions of their own where a disk has several), the arrays, the shares, a disk recorded onto that is not connected; each with capacity, use, mode (Record / Read only / Not used: `record_targets`, [recording.md](recording.md#several-targets)), group, state, SMART verdict, oldest video; format (ext4 by default where `mkfs.ext4` exists, else exFAT; FAT32), mount, unmount. |
 | | RAID | works (emulation; no board yet) | Arrays of whole disks through Linux md and mdadm: RAID 1, 0, 10, 5 where the kernel has them; made, formatted and mounted in one go, their state (clean, resyncing, degraded, rebuilding with its progress, failed) and members, a failed disk replaced and rebuilt onto, deleted; the `raid_degraded` alarm. An array is one disk to everything else ([below](#raid)). |
 | | Disk Groups | works | Which cameras record onto which disks and shares; a group of redundant disks keeps a copy. |
 | | Disk Maintenance | works | SMART of a SATA disk or a USB enclosure that passes ATA commands (verdict, identity, attributes with the important ones highlighted, self-tests and their log); a surface scan (Read, Verify, Write) with a sector map. |
-| | Disk Quota | works | The sub-streams' share of a full pool; per camera: the most space (GB) and the most days its main stream's recordings may take, whether its sub-stream is recorded too, and the same limits for that one. |
+| | Disk Quota | works | Quotas added like groups, each with its channels (a channel in one at most): the most space (GB) their main streams' recordings take together and the most days any is kept, the same for their sub-streams; whether each channel's sub-stream is recorded too, and the sub-streams' share of a full disk. |
 | | Network Storage | works | Up to 8 shares, SMB (CIFS, SMB2/3; SMB1 only where the kernel has nothing else, guest or a user) and NFS 3 or 4 (4.2, else 4.1, else 4.0), each mounted at `/mnt/nas/<name>`; Test mounts, writes and reads a file. |
 | System | General | works | Device name (host name), language (English for now), date and time, time zone with DST, NTP, date and time format. |
 | Alarm | Live alarms, Camera events, System alarms, Actions | works | The alarm rules ([api.md](api.md#alarms), [ui.md](ui.md#alarm)): what each alarm does and when it is armed. The system's own alarms come from here ([below](#the-systems-alarms)). |
@@ -145,7 +145,9 @@ A device that holds the system (it backs `/`, `/rom` or `/overlay`, is the
 kernel's `root=`, or is mounted somewhere other than under `/mnt`) is never
 formatted or unmounted, nor is a disk with such a partition.
 
-**Format** asks for the disk's name to be typed. Recording onto the disk is
+**Format** names the disk and what is lost and asks with a red button (the
+API's `confirm` must still be the disk's name; the screen and the web page
+fill it). Recording onto the disk is
 held first (the recording pool there closes its chunks and files, and
 opens again when the job ends), its partitions are unmounted, and then:
 
@@ -272,7 +274,8 @@ taken out (`mdadm --remove failed`, `detached`), `mdadm --add`; md
 rebuilds onto it while recording goes on. A disk added to an array with
 nothing missing is a spare, which md uses as soon as a member fails.
 Remove takes a member out (failed first); Delete stops the array (its
-mount unmounted first, the array's name typed to confirm) and erases the
+mount unmounted first, asked first with a red button; the API's
+`confirm` is the array's name) and erases the
 members' superblocks.
 
 **Assembly.** vigild assembles the arrays itself rather than an init
@@ -453,7 +456,7 @@ by block on a thread of vigild and times each block:
 |---|---|
 | Read | `pread` with `O_DIRECT`: no page cache, the disk's own time |
 | Verify | ATA READ VERIFY SECTORS EXT through the same pass-through: the drive reads the block into nothing, no data crosses the cable. Where nothing passes it (a USB stick, some bridges), the scan reads and says so |
-| Write | destructive: each sector gets a pattern (its LBA, the scan's nonce, a fixed byte), then a second pass reads every block back and compares. The disk is opened `O_EXCL`, which the kernel refuses while a partition of it is mounted; afterwards the kernel re-reads the (now gone) partition table |
+| Write | destructive, as Victoria's Write: each sector gets a pattern (its LBA, the scan's nonce, a fixed byte), each block's write timed, and the map and the classes are the writes'. With *read back and compare* (on by default: a block that takes a write but does not keep it is found only so; `compare` in the API) a second pass reads every block back: one that does not come back as written is an error on its cell, its read time not counted. The disk is opened `O_EXCL`, which the kernel refuses while a partition of it is mounted; afterwards the kernel re-reads the (now gone) partition table, and the disk has no filesystem: the result says so and the screen offers Format (Disk Manager); nothing re-adds it by itself |
 
 Each block falls in a class by its time: under 5, 20, 50, 150, 500 ms,
 500 ms or more, or an error (a failed read, a drive error, a block that
@@ -462,15 +465,28 @@ ranges listed. The map is up to 2000 cells over the range, each the worst
 class of its blocks. The default block is 256 sectors (128 KiB);
 Victoria's thresholds assume that size.
 
-Rules: one scan at a time; whole disks only; Write only on a disk with
-nothing mounted, not the recording directory's (`record.path` under
-`/mnt/<one of its devices>`), not the system's, and with its name typed
-(the screen names its model, serial and size). Read and Verify are
-allowed on a disk in use; on a mounted one the scan's thread runs at the
-idle I/O priority so recording goes first (the CFQ scheduler honours it;
-Verify's ATA commands bypass the scheduler), and recording may still slow
-down. A format of the scanned disk waits for the scan, and so does a
-mount during Write. The scan goes on when the page is left; stopping
+Rules: one scan at a time; whole disks only. **Write** on any disk but
+the system's and a running array's member (take it out of the array
+first), confirmed: the screen names its model, serial and size, says
+that everything on it is lost, that recording onto it stops (naming the
+cameras that carry on onto their group's other disks and those that stop
+recording, their group having no other) and that it is unmounted, and
+asks with a red button; the API's `confirm` is the disk's name. Then, as
+a job: recording onto it is suspended (`rec_store_suspend`: its pools
+close, its groups' other disks take their cameras), its partitions are
+unmounted, the write starts. **Read and Verify** of a disk recorded
+onto: Start asks whether recording onto it pauses for the scan (the
+times are then the surface's alone; the same suspension, as a job; the
+status says "recording paused") or goes on beside it (the scan's thread
+at the idle I/O priority so recording goes first: the CFQ scheduler
+honours it, Verify's ATA commands bypass the scheduler; the times
+include recording's). A disk not recorded onto is not asked about.
+**The suspension always ends**: when the scan ends, however it ends
+(done, stopped, failed), when it cannot start after all, and, should
+neither happen, by the management timer within a second of no scan
+running; it lives in memory only, so a restart of vigild ends it too. A
+format of the scanned disk waits for the scan, and so does a mount during
+Write. The scan goes on when the page is left; stopping
 vigild stops it after the block under way (Write leaves the disk partly
 written). Events: `disk sdb: surface scan (read) started`, `... done, 0
 bad ranges`. Errors are counted per block read or written, so Write's
@@ -488,14 +504,21 @@ files.
   `stop`: nothing is reused; a stream that needs a chunk stops with the
   event `REC disk full` and the state `disk full`, until one is free
   (recordings deleted, `DELETE /api/v1/record/recordings`).
-- `quota`: per camera, the most gigabytes and the most days of its main
-  stream (`max_gb`, `max_days`) and of its recorded sub-stream
-  (`sub_max_gb`, `sub_max_days`). A stream whose chunks (counted at their
-  full size) would go over its size takes back its own oldest chunk
-  instead of a free one; once a minute, a stream over its size (one
-  lowered meanwhile) frees its oldest chunks down to it, and its chunks
-  whose video ended more than its days ago are freed. Other cameras' and
-  the other stream's recordings are never touched.
+- `quota`: named limits, each shared by its channels (`cameras: "1,3"`;
+  a channel is in one quota at most): the most gigabytes their main
+  streams' recordings take together and the most days any of them is
+  kept (`max_gb`, `max_days`), and the same for their recorded
+  sub-streams (`sub_max_gb`, `sub_max_days`). A stream whose quota one
+  more chunk (chunks counted at their full size) would put over its size
+  takes back the oldest chunk of that kind among the quota's channels,
+  whichever recorded it, instead of a free one; once a minute, a quota
+  over its size (one lowered meanwhile) frees its channels' oldest chunks
+  down to it, and their chunks whose video ended more than its days ago
+  are freed. Channels outside the quota and the other kind of stream are
+  never touched. A local input (`capture:N`) writes files of its own: it
+  keeps an equal part of its quota's size. An older file's per-camera
+  entries are read as one quota per channel, named `CAMn`, with the same
+  limits.
 - `cameras[].record_sub`: the camera's sub-stream recorded too, into
   chunks of its own, by the same schedule and the same alarm record
   action as its main stream. Switched on or off without reconnecting.
@@ -877,7 +900,8 @@ imported settings at once.
 
 Recordings on the disks are never touched by either level.
 
-- **vigil's settings** (`"level": "vigil"`, type `RESET` on the screen):
+- **vigil's settings** (`"level": "vigil"`; on the screen a red button
+  and a question saying what is lost):
   `vigil.yaml` becomes the image's (`/rom/etc/vigil.yaml`; vigil's
   defaults where there is none), `vigil.users.yaml` has no users, and
   `vigil.key` is made anew (nothing sealed with the old one could be
@@ -887,7 +911,7 @@ Recordings on the disks are never touched by either level.
   removed), `wlanssid` and `wlanpass` are removed (`wlandev`, the
   adapter's driver, stays) and the recorder reboots; the address may then
   change (DHCP).
-- **The whole firmware** (`"level": "factory"`, type `FACTORY`): OpenIPC's
+- **The whole firmware** (`"level": "factory"`, the same): OpenIPC's
   own reset, `firstboot`, which is `sysupgrade -n`: the overlay partition
   (`rootfs_data`) is erased (`flash_eraseall -j`, or the UBI volume
   truncated) and the board reboots into the image as flashed, every

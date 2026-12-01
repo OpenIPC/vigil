@@ -353,6 +353,8 @@ def main():
         check(st == 400 and err["errors"][0]["path"] == "mode", "scan: an unknown mode (%s)" % st)
         st, _, _ = api.json("POST", "/api/v1/storage/scan/stop", {})
         check(st == 409, "scan: nothing to stop (%s)" % st)
+        st, _, err = api.json("GET", "/api/v1/storage/scan/impact?disk=nosuchdisk")
+        check(st == 400 and err["errors"][0]["path"] == "disk", "scan impact: no such disk (%s)" % st)
         # ---- backup: the requests checked; the jobs themselves need recordings
         st, _, d = api.json("GET", "/api/v1/backup/destinations")
         check(st == 200 and isinstance(d["destinations"], list), "backup: destinations (%s)" % st)

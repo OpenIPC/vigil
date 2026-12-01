@@ -1043,7 +1043,7 @@ static void cell_build(cell_t *c, const ui_cell_t *g)
     lv_obj_add_flag(c->add, LV_OBJ_FLAG_HIDDEN);
     c->add_caption = ui_outlined(o, VG_FONT_SM_LV, VG_COLOR_TEXT);
     ui_outlined_set_text(c->add_caption, TR(S_ADD_CAMERA));
-    lv_obj_align(c->add_caption, LV_ALIGN_CENTER, 0, VG_SIZE_ADD_DISC / 2 + VG_SPACE_MD);
+    lv_obj_align(c->add_caption, LV_ALIGN_CENTER, 0, VG_SIZE_ADD_DISC / 2 + VG_SPACE_LG);
     lv_obj_add_flag(c->add_caption, LV_OBJ_FLAG_HIDDEN);
 
     c->alert = lv_obj_create(o);

@@ -21,6 +21,8 @@
 #ifndef UI_SETTINGS_H
 #define UI_SETTINGS_H
 
+#include <stdint.h>
+
 #include "lvgl.h"
 #include "ui_app.h"
 
@@ -134,6 +136,24 @@ void        ui_set_goto(ui_set_t *s, int i);
 int ui_set_section_index(const char *key);
 /* A form of the object section `key` inside `parent` (NULL if none). */
 ui_form_t *ui_set_form(ui_set_t *s, lv_obj_t *parent, const char *key);
+
+/* ---- channels, where something is set up per channel ---------------------------------
+ * A schedule, a disk group, a quota or an alarm rule can be set up before
+ * the channel's camera is added: those pages offer every channel the
+ * platform has, the ones without a camera yet dimmed (ui_chan_btn_unset)
+ * but chosen like the others. Pages for what only a camera has (live
+ * view, playback, PTZ, the camera's own settings) list its cameras. */
+
+/* The channels, 0-based, into `chans` (at most `max`): every one the
+ * platform has, and any further one that has a camera. Their count.
+ * `has_cam` (may be NULL): bit c set where channel c has a camera (a
+ * URL in cameras[]). */
+int ui_set_channels(int *chans, int max, uint64_t *has_cam);
+/* Channel `ch`'s square (ui_chan_btn), dimmed without a camera. */
+lv_obj_t *ui_set_chan_btn(lv_obj_t *parent, int ch, uint64_t has_cam);
+/* ui_chan_pick of every channel (ui_set_channels), joined to the page's
+ * group: choice i is channel i - 1 after `first`, channel i without. */
+lv_obj_t *ui_set_chan_pick(ui_set_t *s, lv_obj_t *parent, const char *first, int sel);
 
 /* ---- building blocks for the sub-pages ---------------------------------------------- */
 

@@ -41,7 +41,7 @@
 typedef enum {
     J_NET, J_WIFI, J_NTP_SYNC, J_NTP_CHECK, J_NTP_DAEMON, J_DDNS, J_SMTP_TEST, J_MAIL, J_ALARM,
     J_FORMAT, J_MOUNT, J_UNMOUNT, J_NAS_TEST, J_NAS_MOUNT, J_SMART, J_IPCHECK, J_NAS_UMOUNT, J_ALIAS,
-    J_RAID_CREATE, J_RAID_REPLACE, J_RAID_REMOVE, J_RAID_DELETE, J_RAID_ASSEMBLE, J_NAS_PROBE,
+    J_RAID_CREATE, J_RAID_REPLACE, J_RAID_REMOVE, J_RAID_DELETE, J_RAID_ASSEMBLE, J_NAS_PROBE, J_SCAN,
 } jkind_t;
 
 /* The jobs that change disks: one at a time for a disk, none during a
@@ -127,7 +127,7 @@ static const char *kind_name(jkind_t k)
                                      "smtp-test", "mail", "alarm", "format", "mount", "unmount",
                                      "nas-test", "nas-mount", "smart", "ip-check", "nas-unmount", "aliases",
                                      "raid-create", "raid-replace", "raid-remove", "raid-delete",
-                                     "raid-assemble", "nas-probe" };
+                                     "raid-assemble", "nas-probe", "scan" };
     return n[k];
 }
 
@@ -194,6 +194,8 @@ static int  smart_job(const char *name, char *msg, size_t cap);
 static int  raid_job(const slot_t *s, char *msg, size_t cap);
 static void raid_fresh_add(const char *md);
 static int  ip_check(const char *ifname, char *msg, size_t cap);
+static int  scan_prep_job(slot_t *s, char *msg, size_t cap);
+static void scan_susp_check(void);
 static const char *disk_of(const char *name);
 
 /* ---- running a job ------------------------------------------------------------------ */
@@ -636,6 +638,8 @@ static int run_job(slot_t *s, char *msg, size_t cap)
     case J_SMART:
         rc = smart_job(s->a, msg, cap);
         return rc;
+    case J_SCAN:
+        return scan_prep_job(s, msg, cap);
     case J_IPCHECK:
         return ip_check(s->a, msg, cap);
     case J_ALIAS:
@@ -1057,6 +1061,9 @@ static void *timer(void *arg)
         }
         pthread_mutex_unlock(&g_lock);
 
+        /* Recording onto a disk suspended for a scan that is not there
+         * (any more): never left so by accident. */
+        scan_susp_check();
         if (revert) {
             char err[256];
             int rc = net_restore(ifname, had_old ? old : NULL, err, sizeof err);
@@ -1556,7 +1563,7 @@ int mgmt_disk_format(const char *name, const char *fs, const char *confirm, char
     err[0] = 0;
     if (!sys_managed()) return MGMT_EUNMANAGED;
     if (!confirm || strcmp(confirm, name) != 0) {
-        snprintf(err, cap, "type the disk's name (%.31s) to confirm", name);
+        snprintf(err, cap, "confirm must be the disk's name (%.31s)", name);
         return MGMT_EINVAL;
     }
     char fss[4][8];
@@ -1887,7 +1894,7 @@ int mgmt_raid_delete(const char *md, const char *confirm, char *err, size_t cap)
         return MGMT_EINVAL;
     }
     if (!confirm || strcmp(confirm, md)) {
-        snprintf(err, cap, "type the array's name (%s) to confirm: everything on it is lost", md);
+        snprintf(err, cap, "confirm must be the array's name (%s): everything on it is lost", md);
         return MGMT_EINVAL;
     }
     if (disk_free_of_work(md, err, cap) < 0) return MGMT_EINVAL;
@@ -2265,8 +2272,32 @@ int mgmt_selftest(const char *name, int type, char *err, size_t cap)
     return MGMT_OK;
 }
 
+/* ---- the surface scan ----------------------------------------------------------------
+ * Read and Verify of a disk recorded onto may suspend recording onto it
+ * for the scan (MGMT_SCAN_PAUSE_REC: the times are then the surface's
+ * alone); Write always does, and unmounts the disk first. Either way the
+ * store's suspension (rec_store_suspend) is undone when the scan ends,
+ * however it ends, when it cannot start, and by the timer should neither
+ * have happened; it lives in memory only, so a restart undoes it too. */
+
+static pthread_mutex_t g_susp_lock = PTHREAD_MUTEX_INITIALIZER;
+static int             g_susp;          /* this layer suspended recording for a scan (g_susp_lock) */
+static scan_req_t      g_scan_req;      /* the scan a J_SCAN job starts (g_lock) */
+
+static void scan_resume(const char *why)
+{
+    pthread_mutex_lock(&g_susp_lock);
+    int was = g_susp;
+    g_susp = 0;
+    pthread_mutex_unlock(&g_susp_lock);
+    if (!was) return;
+    rec_store_resume();
+    vg_log("mgmt: recording resumed (%s)", why);
+}
+
 static void scan_done(const scan_status_t *st)
 {
+    scan_resume("the surface scan ended");
     vg_log("mgmt: %s", st->msg);
     unsigned long long ranges = (unsigned long long)st->n_bad + st->bad_more;
     events_push(0, "disk %s: surface scan (%s) %s, %llu bad range%s", st->disk, scan_mode_name(st->mode),
@@ -2277,17 +2308,145 @@ static void scan_done(const scan_status_t *st)
                        ranges == 1 ? "" : "s", scan_mode_name(st->mode));
 }
 
-/* Is the recording directory on `dev` (/mnt/<dev>, as automount.sh and
- * vigild mount)? */
-static int records_on(const char *path, const char *dev)
+static void scan_susp_check(void)
 {
-    char m[64];
-    int n = snprintf(m, sizeof m, "/mnt/%s", dev);
-    return path[0] && !strncmp(path, m, (size_t)n) && (path[n] == 0 || path[n] == '/');
+    pthread_mutex_lock(&g_susp_lock);
+    int on = g_susp;
+    pthread_mutex_unlock(&g_susp_lock);
+    if (!on || scan_active(NULL) >= 0) return;
+    int prep = 0;
+    pthread_mutex_lock(&g_lock);
+    for (int i = 0; i < JOBS; ++i)
+        prep |= g_jobs[i].pub.id && g_jobs[i].kind == J_SCAN && g_jobs[i].pub.state < JOB_DONE;
+    pthread_mutex_unlock(&g_lock);
+    if (!prep) scan_resume("no surface scan runs");
+}
+
+/* Is `path` under `mnt`? */
+static int path_under(const char *path, const char *mnt)
+{
+    size_t l = strlen(mnt);
+    return l && path[0] && !strncmp(path, mnt, l) && (path[l] == '/' || !path[l]);
+}
+
+int mgmt_scan_impact(const char *name, mgmt_scan_impact_t *im, char *err, size_t cap)
+{
+    memset(im, 0, sizeof *im);
+    err[0] = 0;
+    sys_disk_t disk;
+    if (whole_disk(name, &disk, err, cap) < 0) return MGMT_EINVAL;
+    im->system = disk.system;
+    snprintf(im->array, sizeof im->array, "%s", disk.array);
+    sys_disk_t *d = calloc(SYS_DISK_MAX, sizeof *d);
+    int nd = d ? sys_disk_list(d, SYS_DISK_MAX, NULL) : 0;
+    for (int i = 0; i < nd; ++i)
+        if (!strcmp(d[i].parent, name)) {
+            im->system |= d[i].system;
+            if (!im->array[0] && d[i].array[0]) snprintf(im->array, sizeof im->array, "%s", d[i].array);
+        }
+    free(d);
+    char mnts[8][128];
+    im->mounted = sys_disk_mounts(name, mnts, 8);
+
+    /* The targets on the disk, their groups, and whether each group has
+     * another target that records: its cameras move there, else stop. */
+    vigil_config_t *c;
+    cfg_get(&c);
+    rec_target_status_t *ts = calloc(REC_TARGETS, sizeof *ts);
+    rec_store_cfg_t *rc = calloc(1, sizeof *rc);
+    if (!c || !ts || !rc) {
+        free(c);
+        free(ts);
+        free(rc);
+        return MGMT_OK;
+    }
+    config_to_store(c, rc);
+    uint32_t cams = 0, assigned = 0;
+    for (int i = 0; i < c->n_cameras && i < REC_CAMS; ++i)
+        if (c->cameras[i].url[0]) cams |= 1u << i;
+    for (int g = 0; g < rc->n_groups; ++g) assigned |= rc->groups[g].cams;
+    int nt = rec_store_targets(ts, REC_TARGETS);
+    uint32_t on_groups = 0, other_groups = 0;
+    for (int i = 0; i < nt; ++i) {
+        int on = 0;
+        for (int k = 0; k < im->mounted; ++k) on |= path_under(ts[i].path, mnts[k]);
+        /* Not mounted now: the disk by its identity. */
+        int g = 0;
+        for (int k = 0; k < rc->n_groups; ++k)
+            if (!strcmp(rc->groups[k].name, ts[i].group[0] ? ts[i].group : "main")) g = k;
+        if (on) {
+            ++im->recorded;
+            if (ts[i].role != REC_ROLE_READONLY) on_groups |= 1u << g;
+        } else if (ts[i].role != REC_ROLE_READONLY && ts[i].state == RP_READY) {
+            other_groups |= 1u << g;
+        }
+    }
+    if (!nt && c->record.path[0])
+        for (int k = 0; k < im->mounted; ++k)
+            if (path_under(c->record.path, mnts[k])) {
+                ++im->recorded;
+                on_groups |= 1;
+            }
+    for (int g = 0; g < REC_GROUPS; ++g) {
+        if (!(on_groups >> g & 1)) continue;
+        uint32_t gc = (rc->n_groups ? rc->groups[g].cams : 0) | (g == 0 ? ~assigned : 0);
+        if (!nt) gc = ~0u;
+        if (other_groups >> g & 1) im->move_cams |= gc & cams;
+        else im->stop_cams |= gc & cams;
+    }
+    im->move_cams &= ~im->stop_cams;
+    free(c);
+    free(ts);
+    free(rc);
+    return MGMT_OK;
+}
+
+/* On the job thread: recording off the disk, the disk unmounted (Write),
+ * then the scan. Anything failing undoes the suspension. */
+static int scan_prep_job(slot_t *s, char *msg, size_t cap)
+{
+    pthread_mutex_lock(&g_lock);
+    scan_req_t r = g_scan_req;
+    pthread_mutex_unlock(&g_lock);
+    char mnts[8][128], err[256] = "";
+    int nm = sys_disk_mounts(s->a, mnts, 8);
+    if (r.rec_paused) {
+        const char *dirs[8];
+        for (int i = 0; i < nm; ++i) dirs[i] = mnts[i];
+        pthread_mutex_lock(&g_susp_lock);
+        g_susp = 1;
+        pthread_mutex_unlock(&g_susp_lock);
+        int open = rec_store_suspend(dirs, nm, 5000);
+        vg_log("mgmt: recording onto %s suspended for its surface scan%s", s->a,
+               open ? " (a pool still closing)" : "");
+    }
+    int rc = 0;
+    if (r.mode == SCAN_WRITE && nm) {
+        int held = hold_for(s->a);
+        rc = sys_disk_unmount(s->a, err, sizeof err);
+        if (held) {
+            channels_rec_release();
+            logs_release();
+        }
+        vg_log("mgmt: unmount %s for a write test: %s", s->a, err);
+        if (rc < 0) snprintf(msg, cap, "not started: %s could not be unmounted: %.180s", s->a, err);
+    }
+    if (rc == 0 && scan_start(&r, err, sizeof err) < 0) {
+        snprintf(msg, cap, "not started: %.200s", err);
+        rc = -1;
+    }
+    if (rc < 0) {
+        scan_resume("the surface scan did not start");
+        return -1;
+    }
+    snprintf(msg, cap, "%s scan of %s started%s", scan_mode_name(r.mode), s->a,
+             r.rec_paused ? "; recording onto it paused for the scan" : "");
+    events_push(0, "disk %s: surface scan (%s) started", s->a, scan_mode_name(r.mode));
+    return 0;
 }
 
 int mgmt_scan_start(const char *name, int mode, unsigned long long start, unsigned long long end,
-                    unsigned block, const char *confirm, char *err, size_t cap)
+                    unsigned block, const char *confirm, unsigned flags, char *err, size_t cap)
 {
     err[0] = 0;
     if (!sys_managed()) return MGMT_EUNMANAGED;
@@ -2297,38 +2456,24 @@ int mgmt_scan_start(const char *name, int mode, unsigned long long start, unsign
     }
     sys_disk_t disk;
     if (whole_disk(name, &disk, err, cap) < 0) return MGMT_EINVAL;
-    char mnts[8][128];
-    int nm = sys_disk_mounts(name, mnts, 8);
+    mgmt_scan_impact_t im;
+    if (mgmt_scan_impact(name, &im, err, cap) != MGMT_OK) return MGMT_EINVAL;
     if (mode == SCAN_WRITE) {
         if (!confirm || strcmp(confirm, name)) {
-            snprintf(err, cap, "type the disk's name (%.31s) to confirm that everything on it is erased", name);
+            snprintf(err, cap, "confirm must be the disk's name (%.31s): everything on it is erased", name);
             return MGMT_EINVAL;
         }
-        if (disk.system) {
-            snprintf(err, cap, "%.31s holds the system", name);
+        if (im.system) {
+            snprintf(err, cap, "%.31s holds the system: it is never written", name);
+            return MGMT_EINVAL;
+        }
+        if (im.array[0]) {
+            snprintf(err, cap, "%.31s is in the RAID array %.15s: take it out of the array (RAID) before writing over "
+                               "it", name, im.array);
             return MGMT_EINVAL;
         }
         if (disk.ro) {
             snprintf(err, cap, "%.31s is read-only", name);
-            return MGMT_EINVAL;
-        }
-        if (nm) {
-            snprintf(err, cap, "%.127s is mounted: unmount %.31s first", mnts[0], name);
-            return MGMT_EINVAL;
-        }
-        /* Not mounted now, but recording would come back to it with
-         * the disk: the directory goes elsewhere first. */
-        vigil_config_t *c;
-        cfg_get(&c);
-        int rec = 0;
-        sys_disk_t *d = calloc(SYS_DISK_MAX, sizeof *d);
-        int n = d ? sys_disk_list(d, SYS_DISK_MAX, NULL) : 0;
-        for (int i = 0; c && i < n && !rec; ++i)
-            if (!strcmp(d[i].name, name) || !strcmp(d[i].parent, name)) rec = records_on(c->record.path, d[i].name);
-        free(d);
-        free(c);
-        if (rec) {
-            snprintf(err, cap, "the recording directory is on %.31s: choose another one first", name);
             return MGMT_EINVAL;
         }
     }
@@ -2338,10 +2483,11 @@ int mgmt_scan_start(const char *name, int mode, unsigned long long start, unsign
     pthread_mutex_lock(&g_lock);
     for (int i = 0; i < JOBS; ++i)
         if (g_jobs[i].pub.id && g_jobs[i].pub.state < JOB_DONE &&
-            (g_jobs[i].kind == J_FORMAT || g_jobs[i].kind == J_MOUNT || g_jobs[i].kind == J_UNMOUNT))
-            snprintf(targets[nt++], 32, "%s", g_jobs[i].pub.target);
+            (g_jobs[i].kind == J_FORMAT || g_jobs[i].kind == J_MOUNT || g_jobs[i].kind == J_UNMOUNT ||
+             g_jobs[i].kind == J_SCAN))
+            snprintf(targets[nt++], 32, "%s", g_jobs[i].kind == J_SCAN ? "" : g_jobs[i].pub.target);
     pthread_mutex_unlock(&g_lock);
-    for (int i = 0; i < nt; ++i) busy |= !strcmp(disk_of(targets[i]), name);
+    for (int i = 0; i < nt; ++i) busy |= !targets[i][0] || !strcmp(disk_of(targets[i]), name);
     if (busy) {
         snprintf(err, cap, "%.31s is busy with another change", name);
         return MGMT_EBUSY;
@@ -2353,7 +2499,12 @@ int mgmt_scan_start(const char *name, int mode, unsigned long long start, unsign
         free(st);
         return MGMT_EBUSY;
     }
-    scan_req_t r = { .mode = mode, .start = start, .end = end, .block = block, .idle = nm > 0, .done = scan_done };
+    /* A Write stops recording onto the disk, whatever was asked; Read and
+     * Verify only when asked, and only where there is recording to stop. */
+    int pause = mode == SCAN_WRITE ? im.recorded > 0 : (flags & MGMT_SCAN_PAUSE_REC) && im.recorded > 0;
+    scan_req_t r = { .mode = mode, .start = start, .end = end, .block = block, .done = scan_done,
+                     .idle = im.mounted > 0 && mode != SCAN_WRITE && !pause,
+                     .compare = mode == SCAN_WRITE && (flags & MGMT_SCAN_COMPARE), .rec_paused = pause };
     snprintf(r.disk, sizeof r.disk, "%s", name);
     snprintf(r.model, sizeof r.model, "%s", disk.model);
     smart_info_t *si = malloc(sizeof *si);
@@ -2362,17 +2513,34 @@ int mgmt_scan_start(const char *name, int mode, unsigned long long start, unsign
         snprintf(r.serial, sizeof r.serial, "%s", si->serial);
     }
     free(si);
+    oplog_pushf(NULL, NULL, "scan_start", "%s: %s%s", name, scan_mode_name(mode), pause ? ", recording paused" : "");
+    if (pause || (mode == SCAN_WRITE && im.mounted)) {
+        /* Seconds of closing pools and unmounting: a job. */
+        slot_t j = { .kind = J_SCAN };
+        snprintf(j.a, sizeof j.a, "%s", name);
+        snprintf(j.pub.target, sizeof j.pub.target, "%s", name);
+        pthread_mutex_lock(&g_lock);
+        g_scan_req = r;
+        pthread_mutex_unlock(&g_lock);
+        int id = submit(&j);
+        if (id < 0) {
+            snprintf(err, cap, "too many changes under way");
+            return MGMT_EBUSY;
+        }
+        vg_log("mgmt: surface scan (%s) of %s: %s first", scan_mode_name(mode), name,
+               mode == SCAN_WRITE && im.mounted ? "recording off it and unmounted" : "recording off it");
+        return id;
+    }
     if (scan_start(&r, err, cap) < 0) return strstr(err, "under way") ? MGMT_EBUSY : MGMT_EINVAL;
     scan_status_t *st = malloc(sizeof *st);
     if (st) {
         scan_status(st);
         vg_log("mgmt: surface scan (%s) of %s started, LBA %llu..%llu, %u sectors a block%s", scan_mode_name(mode),
                name, (unsigned long long)st->start, (unsigned long long)st->end, st->block,
-               nm ? ", at idle I/O priority" : "");
+               r.idle ? ", at idle I/O priority" : "");
         free(st);
     }
     events_push(0, "disk %s: surface scan (%s) started", name, scan_mode_name(mode));
-    oplog_pushf(NULL, NULL, "scan_start", "%s: %s", name, scan_mode_name(mode));
     return MGMT_OK;
 }
 

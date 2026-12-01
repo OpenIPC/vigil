@@ -149,6 +149,27 @@
     }
   };
 
+  // A question in the page, for what cannot be undone: a warning, what is
+  // asked (`body`, nodes), a red button (`yes`) and Cancel, which has the
+  // focus so that Enter does not destroy anything by accident. Never a
+  // word typed to confirm. Resolves true for the red button, else false.
+  VG.ask = function (opt) {
+    return new Promise((done) => {
+      const yes = h('button.danger.solid', { type: 'button' }, opt.yes || 'OK');
+      const no = h('button', { type: 'button' }, 'Cancel');
+      const box = h('div.ask', { role: 'dialog', 'aria-modal': 'true' }, h('h3', opt.title || ''), opt.body || null,
+        h('div.acts', no, yes));
+      const veil = h('div.veil', box);
+      const end = (v) => { veil.remove(); document.removeEventListener('keydown', key); done(v); };
+      const key = (e) => { if (e.key === 'Escape') end(false); };
+      yes.onclick = () => end(true);
+      no.onclick = () => end(false);
+      document.addEventListener('keydown', key);
+      document.body.appendChild(veil);
+      no.focus();
+    });
+  };
+
   VG.toast = function (text, kind) {
     const t = h('div', { class: kind || '' }, text);
     document.getElementById('toast').appendChild(t);

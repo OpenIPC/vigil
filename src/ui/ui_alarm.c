@@ -967,8 +967,7 @@ static void cam_cb(lv_event_t *e)
 {
     rules_t *p = lv_event_get_user_data(e);
     if (p->edit >= 0) editor_close(p);
-    int sel = ui_chan_pick_get(p->cam_dd);
-    p->cam = sel > 0 && sel <= p->n_cams ? p->cams[sel - 1] + 1 : 0;
+    p->cam = ui_chan_pick_get(p->cam_dd);       /* every channel after "All": a rule ahead of its camera */
     ev_show(p);
     rules_list(p);
 }
@@ -1002,7 +1001,7 @@ static void *rules_open(ui_set_t *s, lv_obj_t *pane, int system)
     if (!system) {
         p->ev_row = ui_set_hbox(pane);
         ui_label(p->ev_row, "Camera", VG_FONT_MD_LV, UI_C(TEXT));
-        p->cam_dd = ui_chan_pick(p->ev_row, ui_set_group(s), "All", p->cams, p->n_cams, 0);
+        p->cam_dd = ui_set_chan_pick(s, p->ev_row, "All", 0);
         lv_obj_add_event_cb(p->cam_dd, cam_cb, LV_EVENT_VALUE_CHANGED, p);
         lv_obj_t *evbox = ui_set_hbox(p->ev_row);
         lv_obj_set_style_pad_left(evbox, VG_SPACE_XL, 0);

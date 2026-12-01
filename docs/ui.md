@@ -509,8 +509,10 @@ accounts) and saying so, with Log in, when the user lacks them:
   stays off. *Import now* asks once more, applies it, and offers the
   reboot the network settings need.
 - **Factory reset**: vigil's settings (with *Also the network* and its
-  warning) behind typing `RESET`, the whole firmware behind `FACTORY`;
-  "Recordings on the disks are never touched" above both.
+  warning) and the whole firmware, each a red button that asks first in
+  a red-framed question saying what is lost (Cancel focused, so Enter
+  right away resets nothing); "Recordings on the disks are never touched"
+  above both.
 
 The work runs on a thread of the bridge's (the export's key takes a
 second to derive); the page shows "Exporting...", "Checking...", then the
@@ -613,36 +615,45 @@ directory with a button for each mounted disk's `/mnt/<dev>/rec` and each
 mounted share's `/mnt/nas/<name>/rec`, recording onto the root filesystem, the
 event images' share (`record.images_pct`, % of the disk), and each camera's
 recording state; above them the pool in a few lines, the event images'
-last ("Event images: 734.0 MiB of 18.6 GiB (1 % of the disk), 4210
-detections over 27 days", or why none are kept). *Schedule*: a camera, a brush (Continuous, Motion only,
-Off) and the week as one drawn grid of 7 days by 48 half hours; click or
+last ("Event images: 769.7 MB of 20.0 GB (1 % of the disk), 4210
+detections over 27 days", or why none are kept); sizes on every Storage
+page in decimal units (TB, GB, MB), as disks are sold and quotas set.
+*Schedule*: a channel (every channel the platform has, a square each,
+those without a camera yet dimmed: a week can be set before the camera is
+added; after the squares, what the chosen one is: "CAM1: Gate", "CAM2: no
+camera yet"), a brush (Continuous, Motion only,
+Off) and the week as one drawn grid of 7 days by 48 half hours, its legend
+under it; click or
 drag to paint, or with the keyboard move a cursor with the arrows and paint
-with Space or Enter; copy a day to every day, a week to every camera,
-Always, Never. Edits to several cameras are kept until Save; a week that is
+with Space or Enter; copy a day to every day, a week to every channel,
+Always, Never. Edits to several channels are kept until Save; a week that is
 all Continuous writes no entry. Motion only records while the camera
 reports a detection, or an alarm whose rule records (Alarm, below), from
 "Before an event (s)" (`record.pre_s`) before to "After it ends (s)"
 (`record.post_s`) after, the two numbers under the grid, saved with it. The
-grid is `ui_week.c`, which the Alarm page's arming week draws too. *Disk Manager*: disks and their partitions (model or
-filesystem, size, free, mount point, state), refreshed every 2 s so a disk
-plugged in shows up; Format, Mount and Unmount per row (never on a device
-that holds the system); Format (ext4 by default where the firmware has
-`mkfs.ext4`, else exFAT) opens a panel in the page with the
-filesystem, a field to type the device's name and a Format button that
-works only when the name matches; it runs as a job. A surface scan under
-way shows as a line above the table and its disk's state, `scanning`.
-Under the disks, what is recorded onto: each recording target (record.path's
-`main` until there are `record_targets`) with its disk or share (the
-device it is now, or its UUID while it is away), role and group, state
-(recording, ready, offline, waiting for disk, read-only, error), its
-disk's SMART verdict (good, warning, failing, `-` before one is read or
-for a share), how full its pool is, and its oldest video; then the mounted
-disks and the mounted share that are not used, "not used". Record, Read
-only and Remove edit `record_targets` (a disk added by its filesystem's
-UUID, else its label, else its name); the first edit makes `record.path`
-the target `main` on its disk's UUID; Remove of the last target empties
-`record.path` too. A RAID array is one disk there ("RAID 1, 2 disks, ext4"),
-its members "raid member" with their array named, without Format or Mount.
+grid is `ui_week.c`, which the Alarm page's arming week draws too. *Disk
+Manager*: one list of everything that can hold recordings, refreshed every
+2 s so a disk plugged in shows up: a row per disk (its one partition, when
+it covers the disk, on the same row; a row of its own for each partition
+only where a disk has more than one, or one that leaves much of the disk
+out), the RAID arrays as disks (their members as disks "in md0", without
+Format or Mount), the network shares, and a disk recorded onto that is not
+connected now ("not connected", offline). Each row: the name and, under
+it, what it is (model and filesystem; a share's protocol), capacity, used
+(by recordings where it is recorded onto, else by files), its mode, group,
+state (recording, ready, mounted, not mounted, unformatted, offline,
+scanning, ...), its disk's SMART verdict and its oldest video; then Format
+and Mount / Unmount (never on a device that holds the system). The mode is
+a drop-down, Record, Read only or Not used, offered where it can be
+recorded onto (mounted, not the system's, not a RAID member); it edits
+`record_targets` at once (a disk added by its filesystem's UUID, else its
+label, else its name); the first change makes `record.path` the entry
+`main` on its disk's UUID; Not used on the last one empties `record.path`
+too. Format (ext4 by default where the firmware has `mkfs.ext4`, else
+exFAT) opens a red-framed panel in the page naming the disk (model,
+size) and what is lost, the filesystem, Cancel (focused) and a red Format;
+it runs as a job. A surface scan under way shows as a line above the list
+and its disk's state, `scanning`.
 *RAID* ([management.md](management.md#raid)): the arrays, a row each:
 level, size, state (clean in green; degraded, resyncing or rebuilding with
 its percentage and time left in amber; failed or not running in red) and
@@ -658,7 +669,8 @@ naming the disks it erases; one job makes, formats and mounts it. A note
 says that an array is recorded onto from the Disk Manager, and that a
 second copy of chosen cameras on another disk or a share is Disk Groups'
 redundant group. *Disk Groups*: each target's group (a drop-down, with
-Add group) and, per group, a button per camera: a camera is in one group
+Add group) and, per group, a square per channel (every channel, dimmed
+without a camera yet): a channel is in one group
 (ticking it in one unticks it in the others), except in a group of
 redundant targets, where the cameras ticked are copied; a camera in no
 group shows in the first, where it records. Save writes `record_groups`
@@ -672,18 +684,34 @@ again every 30 s meanwhile), the attribute table with amber rows for counts
 that should be zero and red ones at or below their threshold, and the
 self-test log; read as a job, since a sleeping disk spins up first.
 *Surface scan*: mode (Read, Verify, Write), block size, start and end LBA,
-Start, or Pause/Resume and Stop while one runs; the sector map, one drawn
+for Write *Read back and compare* (ticked), Start, or Pause/Resume and
+Stop while one runs. Read or Verify of a disk recorded onto first asks
+whether recording onto it pauses for the scan (naming the cameras that
+stop and those that carry on onto their group's other disks) or goes on
+beside it, with Cancel focused; paused, the status has a line saying so
+until the scan ends. Then the sector map, one drawn
 object of up to 2000 cells coloured by the worst latency class in each,
 the current position outlined; the counts per class, speed, elapsed and
-left, the bad LBA ranges. Write first opens a panel naming the disk's
-model, serial and size and wants its name typed. The scan runs in vigild:
+left, the bad LBA ranges. Write first opens a red-framed panel naming the
+disk's model, serial and size and what is lost, and, for a disk recorded
+onto or mounted, that recording onto it stops (which cameras stop, which
+carry on) and that it is unmounted first; Cancel (focused) and a red
+Erase and test. During a Write the map is the writes' times; once it
+ended, the disk has no filesystem and **Format it in Disk Manager**
+goes there. The scan runs in vigild:
 the page can be left and shows it again when opened (on the scan's tab).
-*Disk Quota*: the
-sub-streams' share of a full pool (`record.sub_share`), then per camera
-the most gigabytes and days of its main stream, and a row for its
-sub-stream: whether it is recorded too (`cameras[].record_sub`) and its
-own most gigabytes and days; a save writes only the sections that changed
-(`record`, `quota`, `cameras`, the cameras' passwords kept). *Basic*'s
+*Disk Quota*: the quotas as a list (name, channels, the main streams'
+and the sub-streams' limits) with Edit and Remove (asked first) per row and
+Add quota under it; Add and Edit open the editor in the list's place: the
+name, the channels (every channel, a square each, dimmed without a camera;
+a channel is in one quota at most, so lighting it here takes it out of the
+one it was in), and for the main streams and the sub-streams the most
+gigabytes their recordings take together and the most days any is kept
+(0: no limit); Done keeps it on the page, Save writes it. Below, a section
+of its own for the sub-streams: a square per camera, lit when its
+sub-stream is recorded too (`cameras[].record_sub`), and their share of a
+full disk (`record.sub_share`). A save writes only the sections that
+changed (`quota`, `cameras`, `record`, the cameras' passwords kept). *Basic*'s
 pool lines show, once a sub-stream is recorded, what the main streams and
 the sub-streams take and the share, and each camera's oldest video of
 both, with the days each covers. *Network Storage*: the shares (`nas[]`, up to 8), a row each: name, type
@@ -711,7 +739,13 @@ share is offered as a recording directory on *Basic* and as a target on
 
 ![Storage, Schedule](../tests/ui/storage_schedule.png)
 
-![Storage, Disk Manager: the recording targets, a USB stick offline](../tests/ui/storage_disks_offline.png)
+![Storage, Disk Manager: a disk, an array, a disk of two partitions and a share in one list](../tests/ui/storage_disks_mixed.png)
+
+![Storage, Disk Manager: a USB stick recorded onto, pulled out](../tests/ui/storage_disks_offline.png)
+
+![Storage, Disk Quota: two quotas](../tests/ui/storage_quota.png)
+
+![Storage, Disk Quota: a quota's channels and limits](../tests/ui/storage_quota_edit.png)
 
 ![Storage, Disk Groups](../tests/ui/storage_groups.png)
 
@@ -723,7 +757,13 @@ share is offered as a recording directory on *Basic* and as a target on
 
 ![Storage, Disk Maintenance: SMART](../tests/ui/storage_maint.png)
 
-![Storage, Disk Maintenance: a surface scan](../tests/ui/storage_maint_scan.png)
+![Storage, Disk Maintenance: a surface scan, recording onto the disk paused for it](../tests/ui/storage_maint_scan.png)
+
+![Storage, Disk Maintenance: Read of a disk recorded onto asks whether recording pauses](../tests/ui/storage_maint_pause_question.png)
+
+![Storage, Disk Maintenance: Write of a disk recorded onto, said in full](../tests/ui/storage_maint_write_recorded.png)
+
+![Storage, Disk Maintenance: a write test, the map of the writes' times](../tests/ui/storage_maint_write_map.png)
 
 **System.** *General*: the device name (the host name; shown in the main
 menu's bar and the API's status), the language (the languages there are),
@@ -1300,7 +1340,9 @@ until **Mark all read** or the next opening.
 
 ![Alarm, Live alarms: the notifications](../tests/ui/alarm_notifications.png)
 
-**Camera events.** A camera (or All cameras) at the top and, for a camera,
+**Camera events.** A channel (or All cameras) at the top, every channel
+the platform has (dimmed without a camera yet: its rules can be set before
+it is added) and, for a channel with a camera,
 where its events come from (`cameras[].events`: Auto, NETIP, ONVIF, majestic, Off)
 and whether its events take pictures (`cameras[].snapshot_on_event`,
 Pictures: Off, On).
@@ -1874,11 +1916,20 @@ To look at the four sizes: `scripts/screenshots.sh build OUT PCT`, or
 what is cut off or drawn over other text (the 100 % list is the baseline:
 some are meant). `ui_screens`' references are at the default, 80 %.
 
+No interface asks for a word typed to confirm anything (a disk's name,
+RESET): typing on the on-screen keyboard is no confirmation. What cannot
+be undone is a warning saying what is lost and a red button, with Cancel
+focused (`ui_confirm_danger`, or a red-framed panel in the page; in the
+web interface `VG.ask`); the API's own `confirm` fields stay, filled by
+the interfaces. `ui_no_typed_confirm` (`tests/no_typed_confirm.py`)
+fails a "Type ... to confirm" or a `prompt()` in either.
+
 Every screenshot, in `ui_screens` and in `--shots` (`ui_screenshots` at
 80 %, `ui_screenshots_70`, `_90`, `_100`), fails when two controls
 (buttons, fields, drop-downs, switches, anything clickable) overlap or
-are closer than `VG_SPACE_XS`, or when a text lies over a control or
-another text it is not part of; each finding is a `GAP` line naming
+are closer than `VG_SPACE_XS`, when a text comes that close to a control
+(a line of text just over a row of buttons), or when a text lies over a
+control or another text it is not part of; each finding is a `GAP` line naming
 both and where they are. What is meant is not counted: a popup over the
 page, the navbar or the PTZ panel over the video, a split's tiles edge
 to edge, a list's rows, a tile's text on its picture. Rows of controls

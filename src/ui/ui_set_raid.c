@@ -570,7 +570,9 @@ void *ui_raid_open(ui_set_t *s, lv_obj_t *pane)
         lv_obj_set_flex_flow(p->disks_box, LV_FLEX_FLOW_COLUMN);
         lv_obj_set_style_pad_row(p->disks_box, VG_SPACE_SM, 0);
         p->info = ui_set_note(p->new_sec, "", UI_C(TEXT2));
-        p->create = ui_set_button(s, ui_set_hbox(p->new_sec), LV_SYMBOL_PLUS, "Create array");
+        lv_obj_t *bar = ui_set_hbox(p->new_sec);
+        lv_obj_set_style_pad_top(bar, VG_SPACE_SM, 0);     /* off the line saying what the disks give */
+        p->create = ui_set_button(s, bar, LV_SYMBOL_PLUS, "Create array");
         ui_btn_accent(p->create);
         lv_obj_add_event_cb(p->create, create_cb, LV_EVENT_CLICKED, p);
     }

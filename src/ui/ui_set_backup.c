@@ -9,7 +9,8 @@
  *                   (and refuses a wrong password, a changed file, a newer
  *                   vigil), Import applies it; a reboot for the network
  *   Factory reset   vigil's settings (and the network), or the whole
- *                   firmware; each with a word typed to confirm
+ *                   firmware; each a red button, then a question saying
+ *                   what is lost (never a word typed to confirm)
  *
  * The work is the model's (cfg_*), on a thread of its own; the pages poll
  * for the outcome. Each sub-page needs the system and users permissions
@@ -27,8 +28,6 @@
 #define POLL_MS     250
 #define PLACES_MAX  8
 #define FILES_MAX   16
-#define WORD_VIGIL  "RESET"
-#define WORD_FIRM   "FACTORY"
 
 static const ui_mgmt_t *MG(void) { return ui_model()->mgmt; }
 
@@ -80,8 +79,10 @@ static void show(lv_obj_t *o, int on)
 
 static lv_obj_t *danger_button(ui_set_t *s, lv_obj_t *box, const char *sym, const char *text)
 {
+    lv_obj_set_style_pad_ver(box, VG_SPACE_SM, 0);         /* off the warning over it */
     lv_obj_t *b = ui_set_button(s, box, sym, text);
     lv_obj_set_style_bg_color(b, UI_C(BAD), 0);
+    lv_obj_set_style_bg_color(b, lv_color_lighten(UI_C(BAD), LV_OPA_20), LV_STATE_HOVERED);
     lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
     return b;
 }
@@ -415,13 +416,13 @@ void ui_cfg_import_close(void *st)
 typedef struct {
     ui_set_t *s;
     poll_t    poll;
-    lv_obj_t *net, *net_warn, *word_v, *go_v, *word_f, *go_f, *status;
+    lv_obj_t *net, *net_warn, *go_v, *go_f, *status;
 } rst_t;
 
 static void rst_check(rst_t *r)
 {
-    enable(r->go_v, !strcmp(lv_textarea_get_text(r->word_v), WORD_VIGIL));
-    enable(r->go_f, managed() && !strcmp(lv_textarea_get_text(r->word_f), WORD_FIRM));
+    enable(r->go_v, !r->poll.waiting);
+    enable(r->go_f, managed() && !r->poll.waiting);
     show(r->net_warn, lv_obj_has_state(r->net, LV_STATE_CHECKED));
 }
 
@@ -435,8 +436,6 @@ static void rst_done(void *st, const ui_cfg_result_t *res)
     lv_obj_set_style_text_color(r->status, ok ? UI_C(OK) : UI_C(BAD), 0);
     if (ok) ui_toast(UI_TOAST_OK, "%s", res->msg);
     else ui_toast(UI_TOAST_BAD, "Not reset: %s", res->msg);
-    lv_textarea_set_text(r->word_v, "");
-    lv_textarea_set_text(r->word_f, "");
     rst_check(r);
 }
 
@@ -454,8 +453,27 @@ static void rst_go(rst_t *r, int level)
     r->poll.waiting = 1;
 }
 
-static void rst_vigil_cb(lv_event_t *e) { rst_go(lv_event_get_user_data(e), 0); }
-static void rst_firm_cb(lv_event_t *e) { rst_go(lv_event_get_user_data(e), 1); }
+static void rst_vigil_yes(void *user) { rst_go(user, 0); }
+static void rst_firm_yes(void *user) { rst_go(user, 1); }
+
+static void rst_vigil_cb(lv_event_t *e)
+{
+    rst_t *r = lv_event_get_user_data(e);
+    ui_confirm_danger(lv_obj_has_state(r->net, LV_STATE_CHECKED)
+                          ? "Reset vigil's settings and the network? The cameras, users and groups and every "
+                            "setting go back to the image's; the recorder reboots and takes its address from "
+                            "DHCP. Recordings stay."
+                          : "Reset vigil's settings? The cameras, users and groups and every setting go back to "
+                            "the image's, at once. Recordings stay.",
+                      "Reset", rst_vigil_yes, r);
+}
+
+static void rst_firm_cb(lv_event_t *e)
+{
+    ui_confirm_danger("Reset the whole firmware? Every setting of the system is erased (vigil's, the network, "
+                      "SSH keys, root's password) and the recorder reboots, unclaimed. Recordings stay.",
+                      "Reset the firmware", rst_firm_yes, lv_event_get_user_data(e));
+}
 
 void *ui_cfg_reset_open(ui_set_t *s, lv_obj_t *pane)
 {
@@ -479,9 +497,6 @@ void *ui_cfg_reset_open(ui_set_t *s, lv_obj_t *pane)
     lv_obj_add_event_cb(r->net, rst_changed_cb, LV_EVENT_VALUE_CHANGED, r);
     r->net_warn = ui_set_note(sec, LV_SYMBOL_WARNING "  After the reboot the recorder takes its address from DHCP: "
                                                      "it may no longer be where it is now.", UI_C(WARN));
-    r->word_v = ui_set_text(s, ui_set_row(sec, "Type " WORD_VIGIL " to confirm", NULL), "", 15, 200);
-    lv_textarea_set_placeholder_text(r->word_v, WORD_VIGIL);
-    lv_obj_add_event_cb(r->word_v, rst_changed_cb, LV_EVENT_VALUE_CHANGED, r);
     r->go_v = danger_button(s, ui_set_hbox(sec), LV_SYMBOL_REFRESH, "Reset vigil's settings");
     lv_obj_add_event_cb(r->go_v, rst_vigil_cb, LV_EVENT_CLICKED, r);
 
@@ -493,9 +508,6 @@ void *ui_cfg_reset_open(ui_set_t *s, lv_obj_t *pane)
     if (!managed())
         ui_set_note(sec, LV_SYMBOL_WARNING "  vigild does not manage this system (it is not OpenIPC firmware): "
                                            "no factory reset here.", UI_C(WARN));
-    r->word_f = ui_set_text(s, ui_set_row(sec, "Type " WORD_FIRM " to confirm", NULL), "", 15, 200);
-    lv_textarea_set_placeholder_text(r->word_f, WORD_FIRM);
-    lv_obj_add_event_cb(r->word_f, rst_changed_cb, LV_EVENT_VALUE_CHANGED, r);
     r->go_f = danger_button(s, ui_set_hbox(sec), LV_SYMBOL_WARNING, "Reset the firmware");
     lv_obj_add_event_cb(r->go_f, rst_firm_cb, LV_EVENT_CLICKED, r);
     r->status = ui_set_note(pane, "", UI_C(TEXT2));

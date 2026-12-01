@@ -564,6 +564,8 @@ enum { UI_SCAN_IDLE, UI_SCAN_RUNNING, UI_SCAN_PAUSED, UI_SCAN_DONE, UI_SCAN_STOP
 
 typedef struct {
     int    state, mode, read_instead;
+    int    compare;                 /* Write: reads back and compares */
+    int    rec_paused;              /* recording onto the disk suspended for the scan */
     char   disk[32], model[64], serial[24];
     unsigned long long start, end, lba, blocks_done, blocks_total;
     unsigned long long counts[UI_SCAN_CLASSES];
@@ -578,6 +580,18 @@ typedef struct {
     int    cells;
     unsigned char map[UI_SCAN_MAP]; /* 0 not yet, 1 + class */
 } ui_scan_t;
+
+/* What a scan of a disk would touch (mgmt_scan_impact): its mounts, the
+ * recording targets on it, the cameras that would stop recording and
+ * those that would carry on onto their group's other disks (bit c:
+ * channel c + 1), whether it holds the system or is in an array. */
+typedef struct {
+    int      mounted, recorded, system;
+    char     array[16];
+    unsigned stop_cams, move_cams;
+} ui_scan_impact_t;
+#define UI_SCAN_PAUSE_REC 1u        /* scan_start's flags: Read / Verify suspend recording onto the disk */
+#define UI_SCAN_COMPARE   2u        /* Write reads back and compares */
 
 /* A time zone as fields (minutes east of UTC; rules: month 1..12, week
  * 1..5 (5 = last), weekday 0..6 (0 = Sunday), minutes after midnight). */
@@ -774,13 +788,15 @@ typedef struct {
 
     /* disk maintenance: SMART (smart_read is a job; smart_get the last
      * read, 0, or -1 before one), self-tests (1 short, 2 extended, 0
-     * abort), the surface scan (scan_start 0 or < 0 with err; Write
-     * needs `confirm` = the disk's name) */
+     * abort), the surface scan (scan_start 0 started, > 0 a job that
+     * starts it, < 0 with err; Write needs `confirm` = the disk's name,
+     * which the page fills after its red button; flags UI_SCAN_*) */
     int  (*smart_read)(const char *disk, char *err, size_t cap);
     int  (*smart_get)(const char *disk, ui_smart_t *out);
     int  (*selftest)(const char *disk, int type, char *err, size_t cap);
     int  (*scan_start)(const char *disk, int mode, unsigned long long start, unsigned long long end,
-                       unsigned block, const char *confirm, char *err, size_t cap);
+                       unsigned block, const char *confirm, unsigned flags, char *err, size_t cap);
+    int  (*scan_impact)(const char *disk, ui_scan_impact_t *out);   /* 0, -1 */
     void (*scan_get)(ui_scan_t *out);
     int  (*scan_pause)(int on);
     int  (*scan_stop)(void);

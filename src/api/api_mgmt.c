@@ -735,6 +735,8 @@ static cJSON *scan_json(const scan_status_t *st)
     cJSON_AddStringToObject(d, "serial", st->serial);
     cJSON_AddStringToObject(d, "mode", scan_mode_name(st->mode));
     cJSON_AddBoolToObject(d, "read_instead", st->read_instead);
+    cJSON_AddBoolToObject(d, "compare", st->compare);
+    cJSON_AddBoolToObject(d, "recording_paused", st->rec_paused);
     cJSON_AddNumberToObject(d, "start", (double)st->start);
     cJSON_AddNumberToObject(d, "end", (double)st->end);
     cJSON_AddNumberToObject(d, "block", st->block);
@@ -793,12 +795,34 @@ static int scan_req(struct mg_connection *conn, const char *m, const char *actio
         char disk[32], confirm[32], err[256] = "";
         snprintf(disk, sizeof disk, "%s", jstr(b, "disk", ""));
         snprintf(confirm, sizeof confirm, "%s", jstr(b, "confirm", ""));
+        unsigned flags = (jint(b, "pause_recording", 0) ? MGMT_SCAN_PAUSE_REC : 0) |
+                         (jint(b, "compare", 1) ? MGMT_SCAN_COMPARE : 0);
         cJSON_Delete(b);
         if (bad || block > SCAN_BLOCK_MAX) return bad_request(conn, bad ? "start" : "block", "not a valid number");
         if (mode < 0) return bad_request(conn, "mode", "read, verify or write");
-        int rc = mgmt_scan_start(disk, mode, start, end, (unsigned)block, confirm, err, sizeof err);
-        return answer(conn, rc, strstr(err, "type the") ? "confirm" : strstr(err, "range") ? "start"
+        int rc = mgmt_scan_start(disk, mode, start, end, (unsigned)block, confirm, flags, err, sizeof err);
+        return answer(conn, rc, strstr(err, "confirm must") ? "confirm" : strstr(err, "range") ? "start"
                                 : strstr(err, "block") ? "block" : "disk", err);
+    }
+    if (!strcmp(action, "/impact")) {
+        if (!get(m)) return method_not_allowed(conn, "GET, HEAD");
+        const struct mg_request_info *ri = mg_get_request_info(conn);
+        char disk[32] = "", err[256] = "";
+        if (ri->query_string) mg_get_var(ri->query_string, strlen(ri->query_string), "disk", disk, sizeof disk);
+        mgmt_scan_impact_t im;
+        if (mgmt_scan_impact(disk, &im, err, sizeof err) != MGMT_OK) return bad_request(conn, "disk", err);
+        cJSON *d = cJSON_CreateObject();
+        cJSON_AddStringToObject(d, "disk", disk);
+        cJSON_AddNumberToObject(d, "mounted", im.mounted);
+        cJSON_AddNumberToObject(d, "recorded", im.recorded);
+        cJSON_AddBoolToObject(d, "system", im.system);
+        cJSON_AddStringToObject(d, "array", im.array);
+        cJSON *st = cJSON_AddArrayToObject(d, "cameras_stop"), *mv = cJSON_AddArrayToObject(d, "cameras_move");
+        for (int c = 0; c < 32; ++c) {
+            if (im.stop_cams >> c & 1) cJSON_AddItemToArray(st, cJSON_CreateNumber(c + 1));
+            if (im.move_cams >> c & 1) cJSON_AddItemToArray(mv, cJSON_CreateNumber(c + 1));
+        }
+        return send_json(conn, 200, d);
     }
     if (!is(m, "POST")) return method_not_allowed(conn, "POST");
     int rc;
@@ -841,7 +865,7 @@ static int disk_action(struct mg_connection *conn, const char *m, const char *re
         const char *fs = jstr(b, "fs", nf ? fss[0] : "");
         rc = mgmt_disk_format(name, fs, jstr(b, "confirm", ""), err, sizeof err);
         cJSON_Delete(b);
-        return answer(conn, rc, strstr(err, "type the") ? "confirm" : strstr(err, "cannot make") ? "fs" : "name",
+        return answer(conn, rc, strstr(err, "confirm must") ? "confirm" : strstr(err, "cannot make") ? "fs" : "name",
                       err);
     }
     if (!strcmp(action, "mount")) rc = mgmt_disk_mount(name, err, sizeof err);
@@ -997,7 +1021,7 @@ static int raid_req(struct mg_connection *conn, const char *m, const char *rest)
         return send_error(conn, 404, "not found", NULL);
     }
     cJSON_Delete(b);
-    return answer(conn, rc, strstr(err, "type the") ? "confirm" : strstr(err, "no array") ? "name"
+    return answer(conn, rc, strstr(err, "confirm must") ? "confirm" : strstr(err, "no array") ? "name"
                             : strstr(err, " is not in ") || strstr(err, "do without") ? "member" : "disk", err);
 }
 

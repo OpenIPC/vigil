@@ -103,7 +103,7 @@ Settings' groups and sub-pages follow the on-screen UI:
 | `recording` | `record`, `schedule` (the week as a grid of half hours, painted with a brush), `quota` (a table) |
 | `display` | `output` and `osd` (the `display` section: they change the monitor, not the page), `live` (the monitor's layout and page) |
 | `network` | `ethernet` (the address, applied and undone after 60 s unless kept; the addresses in force; IP aliases and VNIC, saved on their own), `wifi` (with its interface's IP aliases), `ports` (each server's port; moving this one reloads the page there), `qos`, `ddns`, `upnp`, `smtp`, `alarm`, `p2p` (the Camex networks with their clients' state, client ID and mesh peers; Add, Edit, Remove), `rtsp`, `onvif`, `netip` |
-| `storage` | `disks` (format, mount, unmount, as jobs), `maintenance` (SMART read now, self-tests, the surface scan's state), `nas` (the shares with their state; Add, Edit with Test, Remove; what this system cannot mount) |
+| `storage` | `disks` (format, asked in the page with the filesystem, a warning and a red button, never a name typed; mount, unmount; as jobs), `maintenance` (SMART read now, self-tests, the surface scan's state), `nas` (the shares with their state; Add, Edit with Test, Remove; what this system cannot mount) |
 | `system` | `general` (host name, time zone, NTP, set the clock, sync), `ui`, `api`, `web`, `firmware` (placeholder), `configuration` (export, import with a check first, reset; `system` and `users`), `maintenance` (the scheduled reboot and the watchdog: their state and settings), `power` |
 | `accounts` | `users`, `groups` (a permission per column), `password` (the system account's) |
 

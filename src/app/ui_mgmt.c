@@ -592,6 +592,8 @@ static void scan_get(ui_scan_t *u)
     u->state = s->state;
     u->mode = s->mode;
     u->read_instead = s->read_instead;
+    u->compare = s->compare;
+    u->rec_paused = s->rec_paused;
     CP(u->disk, s->disk);
     CP(u->model, s->model);
     CP(u->serial, s->serial);
@@ -621,9 +623,25 @@ static void scan_get(ui_scan_t *u)
 }
 
 static int scan_start_(const char *disk, int mode, unsigned long long start, unsigned long long end, unsigned block,
-                       const char *confirm, char *err, size_t cap)
+                       const char *confirm, unsigned flags, char *err, size_t cap)
 {
-    return mgmt_scan_start(disk, mode, start, end, block, confirm, err, cap);
+    unsigned f = (flags & UI_SCAN_PAUSE_REC ? MGMT_SCAN_PAUSE_REC : 0) | (flags & UI_SCAN_COMPARE ? MGMT_SCAN_COMPARE : 0);
+    return mgmt_scan_start(disk, mode, start, end, block, confirm, f, err, cap);
+}
+
+static int scan_impact_(const char *disk, ui_scan_impact_t *out)
+{
+    mgmt_scan_impact_t im;
+    char err[200];
+    memset(out, 0, sizeof *out);
+    if (mgmt_scan_impact(disk, &im, err, sizeof err) != MGMT_OK) return -1;
+    out->mounted = im.mounted;
+    out->recorded = im.recorded;
+    out->system = im.system;
+    CP(out->array, im.array);
+    out->stop_cams = im.stop_cams;
+    out->move_cams = im.move_cams;
+    return 0;
 }
 
 static void time_get(ui_time_t *u)
@@ -968,11 +986,13 @@ static int fw_check(char *err, size_t cap)
     return rc;
 }
 
+/* The Storage pages' one unit system: decimal, as disks are sold and
+ * as quotas are set (ui_set_size_text). */
 static void human(char *out, size_t cap, uint64_t bytes)
 {
-    if (bytes >= (1ull << 40)) snprintf(out, cap, "%.1f TiB", bytes / 1099511627776.0);
-    else if (bytes >= (1ull << 30)) snprintf(out, cap, "%.1f GiB", bytes / 1073741824.0);
-    else snprintf(out, cap, "%llu MiB", (unsigned long long)(bytes >> 20));
+    if (bytes >= 1000000000000ull) snprintf(out, cap, "%.1f TB", bytes / 1e12);
+    else if (bytes >= 1000000000ull) snprintf(out, cap, "%.1f GB", bytes / 1e9);
+    else snprintf(out, cap, "%.1f MB", bytes / 1e6);
 }
 
 static int rec_pool(char *out, size_t cap)
@@ -991,8 +1011,10 @@ static int rec_pool(char *out, size_t cap)
     char size[24], used[24];
     human(size, sizeof size, st.size_bytes);
     human(used, sizeof used, st.used_bytes);
-    ADDF("Pool: %s in %u chunks of %u MiB, %s used; %u free, %u recording", size, st.chunks, st.chunk_mb, used,
-         st.free, st.open);
+    char chunk[24];
+    human(chunk, sizeof chunk, (uint64_t)st.chunk_mb << 20);
+    ADDF("Pool: %s in %u chunks of %s, %s used; %u free, %u recording", size, st.chunks, chunk, used, st.free,
+         st.open);
     if (st.chunks < st.want) ADDF("; %u more being made", st.want - st.chunks);
     ADDF(". On %s, flushed every %u s.", st.media, st.flush_s);
     int lines = 1;
@@ -1281,7 +1303,7 @@ static const ui_mgmt_t g_mgmt = {
     .disk_mount = mgmt_disk_mount, .disk_unmount = mgmt_disk_unmount, .rec_targets = rec_targets,
     .raid_supported = raid_supported, .raid_levels = sys_raid_levels, .raids = raids, .raid_create = raid_create,
     .raid_replace = mgmt_raid_replace, .raid_delete = raid_delete,
-    .smart_read = smart_read_, .smart_get = smart_get, .selftest = mgmt_selftest, .scan_start = scan_start_,
+    .smart_read = smart_read_, .smart_get = smart_get, .selftest = mgmt_selftest, .scan_start = scan_start_, .scan_impact = scan_impact_,
     .scan_get = scan_get, .scan_pause = mgmt_scan_pause, .scan_stop = mgmt_scan_stop,
     .time_get = time_get, .zones = zones, .zone_name = zone_name, .zone_tz = zone_tz, .tz_parse = tz_parse_,
     .tz_build = tz_build_, .time_set = time_set, .ntp_set = ntp_set, .ntp_sync = ntp_sync_now,

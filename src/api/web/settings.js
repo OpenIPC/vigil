@@ -722,11 +722,16 @@
       return h('button', { type: 'button', on: { click: async () => {
         let body = {};
         if (what === 'format') {
-          const fs = prompt('Filesystem for ' + k.name + ' (' + formats.join(', ') + '):', formats[0]);
-          if (!fs) return;
-          const c = prompt('Formatting erases everything on ' + k.name + '. Type its name (' + k.name + ') to go on:');
-          if (c !== k.name) return;
-          body = { fs, confirm: c };
+          // A warning and a red button; the API's confirm (the disk's
+          // name) is filled here, a guard against a call made by mistake.
+          const fs = h('select', formats.map((f) => h('option', { value: f }, f)));
+          const ok = await VG.ask({ title: 'Format ' + k.name + '?', yes: 'Format', body: [
+            h('p', (k.model ? k.model + ', ' : '') + gb(k.size) + '.'),
+            h('p', 'Everything on it is erased: its partitions, files and recordings. Recording onto it pauses '
+              + 'while it is formatted. It cannot be undone.'),
+            h('label', 'Filesystem ', fs)] });
+          if (!ok) return;
+          body = { fs: fs.value, confirm: k.name };
         }
         const r = await VG.api('POST', '/disks/' + encodeURIComponent(k.name) + '/' + what, body);
         if (!r.ok && r.status !== 202) { VG.toast(VG.why(r), 'bad'); return; }
@@ -780,7 +785,10 @@
       if (!r.ok) { scan.appendChild(h('p.muted', VG.why(r))); return; }
       const s = r.data;
       if (s.state === 'idle') { scan.appendChild(h('p.muted', 'No scan has run since vigild started.')); return; }
-      scan.appendChild(kv([['State', s.state + (s.message ? ': ' + s.message : '')], ['Disk', s.disk + ' ' + (s.model || '')], ['Mode', s.mode],
+      const live = s.state === 'running' || s.state === 'paused';
+      scan.appendChild(kv([['State', s.state + (s.message ? ': ' + s.message : '')], ['Disk', s.disk + ' ' + (s.model || '')],
+        ['Mode', s.mode + (s.mode === 'write' ? (s.compare ? ', read back and compared' : ', no read-back') : '')],
+        live && s.recording_paused ? ['Recording', 'paused onto this disk for the scan; it resumes when the scan ends'] : null,
         ['Progress', s.progress != null ? s.progress + ' %' : null], ['Speed', s.mbps != null ? s.mbps + ' MB/s' : null],
         ['Bad blocks', s.counts ? String(s.counts.error) : null]]));
     }
@@ -1081,8 +1089,13 @@
   S('recording', 'record', 'Recording', 'storage', sectionPage('record'), 10);
   S('recording', 'schedule', 'Schedule', 'storage', schedule, 20);
   S('recording', 'quota', 'Disk quota', 'storage', arrayPage('quota', {
-    empty: 'No quotas: every camera may use the whole disk.',
-    fresh: (o, items) => { o.camera = Math.max(0, ...items.map((x) => x.camera || 0)) + 1; },
+    empty: 'No quotas: every channel may use the whole disk.',
+    fresh: (o, items) => {
+      // A name of its own: quotaN, the first N not taken.
+      let k = items.length + 1;
+      while (items.some((x) => x.name === 'quota' + k)) ++k;
+      o.name = 'quota' + k;
+    },
   }), 30);
   S('display', 'output', 'Output', 'system', sectionPage('display', {
     title: 'Output', lead: 'The recorder\'s HDMI/VGA output: these change the monitor, not this page.',
