@@ -31,7 +31,7 @@ live view                  tiles over the whole screen, clock in a corner
  |  page arrows            < > at the left and right edges, half way down
  |  tile toolbar           pointer on a tile: Quick playback, Snapshot, Talk, sound
  |  quick playback         that camera's last 5 min in its own tile: -30 s, pause,
- |                         +30 s, the time, close; the other tiles live
+ |                         +30 s, a seekbar, the time, close; the other tiles live
  |  context menu           right button: Main menu, Channels, Playback (that camera,
  |                         5 min ago), Record, PTZ, Display, Split >
  |  PTZ panel              the camera full screen, a panel on the right: pad, zoom,
@@ -246,10 +246,11 @@ to one camera its tile's toolbar. Backing recordings up is BACKUP's.
 
 ### A tile's toolbar
 
-While the pointer is on a camera's tile, a row of buttons comes up next to
-its icons (in their corner, on the tile's inner side; bottom right when
-the icons are off), for that camera, each where the recorder and the
-camera have it:
+While the pointer is on a camera's tile, a row of buttons comes up on the
+line of its icons (REC, the events: in their corner, bottom right by
+default, the line of the name), centred on that line and next to the
+icons on the tile's inner side, for that camera, each where the recorder
+and the camera have it:
 
 - **Quick playback** (a clock turning back): [below](#quick-playback);
 - **Snapshot** (a camera);
@@ -257,9 +258,20 @@ camera have it:
 - **sound** (a speaker, crossed out while muted): [below](#sound).
 
 It goes when the pointer leaves the tile, and stays off while a menu or
-PTZ is open.
+PTZ is open. As icons come and go (recording starts, an event ends) it
+moves along beside them. The line is laid out as a whole: with the icons
+in a top corner it is at the top, below the name when they share the
+corner, and the line keeps clear of the clock. Where the name is on the
+same line (the edge's other corner), the toolbar has the room first: the
+name is cut while the toolbar is up, or hidden when less than 40 pixels
+(at 100 %) of it would be left; back when the pointer leaves. On a tile
+too narrow for every button beside the icons (32 and 64 windows), the
+buttons that do not fit are left out, the sound first, then Talk, then
+Quick playback; Snapshot last.
 
 ![A tile's toolbar](../tests/ui/tile_toolbar.png)
+![Beside a recording camera's icons](../tests/ui/tile_toolbar_icons.png)
+![In a 64-way split's tile: the name hidden meanwhile](../tests/ui/tile_toolbar64.png)
 
 ### Digital zoom
 
@@ -314,26 +326,55 @@ The toolbar's **Quick playback** plays the camera's last five minutes in
 its own tile while the other tiles stay live: the player
 (`ui_play_src_t.start_in_tile`) borrows that camera's decoder and window
 alone (`channels_lend` of its channel). In a grid it plays the sub-stream
-where one was recorded, full screen the main. A bar at the tile's top has
-30 s back, pause/play, 30 s on, "Playback 14:27:05" (the recorded time;
-"Paused" when paused; or no recording, no decoder, disk offline) and
-close. It ends at close or the same button again, when it catches up with
-now ("CAM1: live again"), at another layout or page, and when anything
-comes over the live view (the main menu, PTZ, PLAYBACK, which takes the
-player over). One tile at a time; it needs the `playback` permission.
+where one was recorded, full screen the main. A bar the tile's width,
+at the edge of the icons' line just inside it (above it at the bottom,
+below it at the top, past a name at that edge), has 30 s back,
+pause/play, 30 s on, a seekbar, the time played ("14:27:05"; or no
+recording, no decoder, disk offline) and close; a tile narrower than 240
+pixels (at 100 %) leaves the 30 s buttons out.
+
+The seekbar spans the last five minutes up to now, and follows now as
+time goes on, so its right end is always live; when the playhead is
+further back (paused a while, 30 s back past the start) it reaches back
+to it. Like a PLAYBACK track it shows the recording in green with its
+gaps and the events in their colours (`ui_play_track_draw`, asked again
+every 10 s), the playhead in white. A click plays from there, a drag
+shows where it would (the time in the accent colour) until the release;
+at the right end it is live again. From the keyboard: `Q` starts (or
+ends) quick playback of the selected tile with its seekbar focused, Tab
+reaches the seekbar from the tiles; there Left/Right go 10 s back and on
+(with Shift a minute), Space pauses, Home goes to the range's start, End
+back to live, Esc back to the tiles.
+
+It ends at close or the same button again, when it catches up with now
+("CAM1: live again"), at another layout or page, at a change of the
+OSD's settings, and when anything comes over the live view (the main
+menu, PTZ, PLAYBACK, which takes the player over). One tile at a time; it
+needs the `playback` permission.
 
 ![Quick playback in a tile](../tests/ui/quick_playback.png)
+![... clicked half way along the seekbar](../tests/ui/quick_seekbar.png)
 
 **Snapshot** (the toolbar's, or `S` or F12 for the selected tile, or the
 one full screen) keeps a still picture of the camera in the snapshot directory on
 the recording disk ([api.md](api.md#snapshots)): the camera's own JPEG at
 its full size when it gives one (NETIP, ONVIF, a snapshot URL), else the
 picture decoded for the screen, at the tile's size. It is taken off the
-UI thread; a toast says the file's name, or why there is none (no disk
-for it, the camera has none and the channel is not decoded). There is no
-page to look through them yet: the API lists and serves them.
+UI thread. Nothing is written on the screen about it: the snapshot button
+says it. Its icon turns the accent colour while the picture is taken; the
+button lights up in the accent colour for 0.6 s when it is kept; when
+there is none it flashes red twice (0.2 s on, off, on), and the log says
+why (no disk for it, the camera has none and the channel is not decoded,
+no answer). From the keyboard, with the toolbar not up, the selected
+tile shows its snapshot button alone in the toolbar's place for as long
+as that lasts. `S` on an empty slot flashes it red the same way; only
+with no tile at all ("No camera to take a snapshot of") is there a
+toast. There is no page to look through them yet: the API lists and
+serves them.
 
-![A snapshot kept](../tests/ui/snapshot_toast.png)
+![A snapshot kept](../tests/ui/snapshot_saved.png)
+![None: red](../tests/ui/snapshot_failed.png)
+![`S`: the selected tile's button alone](../tests/ui/snapshot_key.png)
 
 ### Sound
 
@@ -1970,7 +2011,9 @@ longer opens the on-screen keyboard: type into it.
 | | `1`, `4`, `8`, `9`, `0` | 1, 4, 8, 9 or 16 windows, with the selected camera in view (up to what the platform shows) |
 | | PgUp / PgDn, `[` / `]` | previous / next page |
 | | `M`, F2 | main menu |
-| | `S`, F12 | a snapshot of the selected camera (or the one full screen), kept; a toast says where |
+| | `S`, F12 | a snapshot of the selected camera (or the one full screen), kept; its tile's snapshot button lights up (red: none) |
+| | `Q` | quick playback of the selected camera in its tile, its seekbar focused; again: live ([quick playback](#quick-playback)) |
+| | Tab | (quick playback) to its seekbar: Left/Right 10 s (Shift: 1 min), Space pause, Home its start, End live, Esc back |
 | | `A` | the selected camera's sound, and off again (where the board plays sound) |
 | | `T` | the camera full screen: talk to it until `T` again (where the recorder has an audio input); `Esc` stops |
 | | Menu key, Shift+F10 | context menu of the selected camera; Right (or Enter) on Split opens it, Left or Esc closes it |

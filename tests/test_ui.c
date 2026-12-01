@@ -276,8 +276,10 @@ static int        g_channels = 4;       /* the platform's, as the model says */
 static void shots_status(int idx, ui_chan_t *st);
 static void quiet(void);
 static void key(int code);
+static int  toolbar_on_icons_line(lv_obj_t *t, int left, const char *name);
 static void shots_logs(void);
 static void shots_playback(void);
+static void shots_quick(void);
 static lv_obj_t *focused(void);
 static int g_kbd[2];
 static lv_obj_t *nth_of(const lv_obj_class_t *cls, int nth);
@@ -6963,6 +6965,13 @@ static void test_display_pages(void)
     } else {
         CHECK(0, "Gate's icons");
     }
+    /* The toolbar goes where the icons are: on their line at the top,
+     * beside them, below the name (the snapshot button S brings up on
+     * the selected tile, CAM1's, the pointer left where it is). */
+    ui_live_key('s', 0);
+    run(100);
+    CHECK(toolbar_on_icons_line(tile("Gate"), 0, "Gate"), "the toolbar on the icons' line at the top right");
+    run(1000);
 
     /* The clock at the top left, the names there too: the first tile's
      * name moves below the clock, the others stay at the top. */
@@ -8067,45 +8076,125 @@ static lv_obj_t *focused(void)
 
 static int has_focus(lv_obj_t *o) { return o && lv_obj_has_state(o, LV_STATE_FOCUSED); }
 
+/* The toolbar's row on tile `t` (the snapshot button's) is on the line
+ * of its icons (the row with REC): centred on it, beside it on the
+ * tile's inner side (`left`: the icons at the left), clear of it and of
+ * the name. */
+static int toolbar_on_icons_line(lv_obj_t *t, int left, const char *name)
+{
+    lv_obj_t *b = t ? icon_btn_in(t, &ui_icon_tb_snapshot) : NULL, *row = NULL;
+    for (uint32_t i = 0; t && i < lv_obj_get_child_count(t); ++i)
+        if (icon_shown(lv_obj_get_child(t, (int32_t)i), &ui_icon_rec)) row = lv_obj_get_child(t, (int32_t)i);
+    if (!b || !row) {
+        fprintf(stderr, "toolbar %p, icons %p\n", (void *)b, (void *)row);
+        return 0;
+    }
+    lv_area_t ba, ra, na = { 0 };
+    lv_obj_get_coords(lv_obj_get_parent(b), &ba);
+    lv_obj_get_coords(row, &ra);
+    lv_obj_t *nl = name ? find(name, 0) : NULL;
+    if (nl) lv_obj_get_coords(nl, &na);
+    int mid = (ba.y1 + ba.y2) - (ra.y1 + ra.y2);           /* twice the centres' distance */
+    int beside = left ? ba.x1 >= ra.x2 + VG_SPACE_XS : ba.x2 <= ra.x1 - VG_SPACE_XS;
+    int named = !nl || (left ? na.x1 > ba.x2 : na.x2 < ba.x1) || na.y1 > ba.y2 || na.y2 < ba.y1;
+    if (mid < -2 || mid > 2 || !beside || !named)
+        fprintf(stderr, "toolbar %d,%d..%d,%d icons %d,%d..%d,%d name %d,%d..%d,%d\n", ba.x1, ba.y1, ba.x2, ba.y2, ra.x1,
+                ra.y1, ra.x2, ra.y2, na.x1, na.y1, na.x2, na.y2);
+    return mid >= -2 && mid <= 2 && beside && named;
+}
+
+/* The snapshot button's look: 1 lit (kept), 2 red (none), 3 its icon
+ * in the accent colour (being taken), 0 plain. */
+static int snap_look(lv_obj_t *b)
+{
+    if (!b) return -1;
+    if (lv_obj_has_state(b, LV_STATE_USER_1)) return 1;
+    if (lv_obj_has_state(b, LV_STATE_USER_2)) return 2;
+    lv_color_t c = lv_obj_get_style_image_recolor(lv_obj_get_child(b, 0), 0);
+    return lv_color_to_u32(c) == lv_color_to_u32(lv_color_hex(VG_COLOR_ACCENT)) ? 3 : 0;
+}
+
 /* Snapshot from a tile's toolbar (its camera) and from S or F12 (the
- * selected tile): a toast when the worker answers. */
+ * selected tile): no message, the button says it, lit or red. */
 static void test_snapshot_menu(void)
 {
     quiet();
     int n0 = g_snap_n;
+    move_to(300, 200);                          /* over CAM1 (Gate): recording, two events */
+    run(200);
+    CHECK(toolbar_on_icons_line(tile("Gate"), 0, "Gate"),
+          "the pointer on CAM1: its toolbar on its icons' line, at their left, clear of the name");
+    shot("tile_toolbar_icons");
     move_to(900, 200);                          /* over CAM2 (Yard) */
     run(200);
     lv_obj_t *b = icon_btn(&ui_icon_tb_snapshot);
-    CHECK(b != NULL, "the pointer on CAM2: its toolbar, with Snapshot");
+    CHECK(b != NULL && snap_look(b) == 0, "the pointer on CAM2: its toolbar, with Snapshot");
     shot("tile_toolbar");
     if (b) click_obj(b);
     CHECK(g_snap_n == n0 + 1 && g_snap_ch[n0] == 1, "toolbar Snapshot: of that tile's camera (CAM2)");
-    run(500);
-    CHECK(find("CAM2: snapshot saved (ch02_20261126-143205-000_manual.jpg)", 1), "a toast with the file");
-    shot("snapshot_toast");
-    quiet();
+    run(100);
+    CHECK(snap_look(b) == 3, "being taken: its icon in the accent colour (%d)", snap_look(b));
+    run(50);
+    shot("snapshot_saved");                     /* kept at 400 ms, lit for 600 */
+    CHECK(snap_look(b) == 1 && !find("snapshot saved", 1) && !find("ch02_", 1),
+          "kept: the button lit, no message (%d)", snap_look(b));
+    run(600);
+    CHECK(snap_look(b) == 0 && visible(b), "then plain again, the toolbar still up (%d)", snap_look(b));
     move_to(300, 500);                          /* CAM3: its camera gives none */
     run(200);
     if ((b = icon_btn(&ui_icon_tb_snapshot))) click_obj(b);
-    run(500);
-    CHECK(g_snap_ch[g_snap_n - 1] == 2 && find("no snapshot: the camera: no answer in time", 1),
-          "a failed snapshot says why");
+    run(100);
+    shot("snapshot_failed");                    /* none at 400 ms: red, plain, red, 200 ms each */
+    CHECK(g_snap_ch[g_snap_n - 1] == 2 && snap_look(b) == 2 && !find("no snapshot", 1),
+          "none: the button red, no message (%d)", snap_look(b));
+    char seq[8] = "2";
+    for (int i = 0, n = 1; i < 40; ++i) {
+        run(20);
+        int l = snap_look(b);
+        if (l != seq[n - 1] - '0' && n < 7) seq[n++] = (char)('0' + l);
+    }
+    CHECK(!strcmp(seq, "2020"), "red, plain, red, then plain (%s)", seq);
     quiet();
 }
 
+/* S or F12 with the pointer elsewhere: the selected tile's snapshot
+ * button alone, in the toolbar's place, for as long as it says. */
 static void test_snapshot_keys(void)
 {
     quiet();
     int n0 = g_snap_n;
     click_at(300, 200);                         /* CAM1 selected */
     run(VG_DURATION_DOUBLE_CLICK + 100);
+    move_to(900, 200);                          /* the pointer on CAM2 */
+    run(200);
     key(KEY_S);
-    run(500);
-    CHECK(g_snap_n == n0 + 1 && g_snap_ch[n0] == 0 && find("CAM1: snapshot saved", 1), "S: a snapshot of CAM1");
-    quiet();
+    lv_obj_t *b = icon_btn_in(tile("Gate"), &ui_icon_tb_snapshot);
+    CHECK(g_snap_n == n0 + 1 && g_snap_ch[n0] == 0 && b && snap_look(b) == 3 &&
+              !icon_btn_in(tile("Gate"), &ui_icon_tb_quick),
+          "S: a snapshot of CAM1; its snapshot button alone, being taken");
+    CHECK(toolbar_on_icons_line(tile("Gate"), 0, "Gate"), "where its toolbar goes");
+    run(250);
+    shot("snapshot_key");
+    CHECK(snap_look(b) == 1 && !find("snapshot saved", 1), "kept: lit, no message");
+    run(700);
+    CHECK(!icon_btn_in(tile("Gate"), &ui_icon_tb_snapshot), "then gone again");
     key(KEY_F12);
     run(500);
-    CHECK(g_snap_n == n0 + 2 && g_snap_ch[n0 + 1] == 0, "F12: the same");
+    CHECK(g_snap_n == n0 + 2 && g_snap_ch[n0 + 1] == 0 && icon_btn_in(tile("Gate"), &ui_icon_tb_snapshot),
+          "F12: the same");
+    run(700);
+    /* An empty slot: nothing to take, said on its tile as a failure. */
+    click_at(1200, 400);                        /* CAM4, an empty slot */
+    run(VG_DURATION_DOUBLE_CLICK + 100);
+    move_to(900, 200);
+    run(200);
+    key(KEY_S);
+    b = icon_btn_in(tile("CAM 4"), &ui_icon_tb_snapshot);
+    CHECK(g_snap_n == n0 + 2 && b && snap_look(b) == 2 && !find("No camera", 1),
+          "S on an empty slot: its snapshot button red, no message");
+    run(800);
+    click_at(300, 200);                         /* CAM1 selected again, the pointer on it, for the steps after */
+    run(VG_DURATION_DOUBLE_CLICK + 100);
     quiet();
 }
 
@@ -9187,6 +9276,20 @@ static void test_split64(void)
     click_text("64 windows");
     CHECK(rect_is(0, 0, 0, 160, 90) && rect_is(63, 1120, 630, 160, 90), "64: 8x8");
     shot("split64");
+    /* A tile 160 px wide, with snapshots too: the toolbar keeps to the
+     * icons' line beside them, the name hidden meanwhile (no room for
+     * it to be read). */
+    g_model.snapshot = fake_snapshot;
+    g_model.snapshot_result = fake_snapshot_result;
+    move_to(80, 40);
+    run(200);
+    CHECK(toolbar_on_icons_line(first_tile(), 0, NULL) && icon_btn(&ui_icon_tb_snapshot) &&
+              icon_btn(&ui_icon_tb_quick) && !find("Gate", 0),
+          "64: CAM1's toolbar on its icons' line, the name hidden");
+    shot("tile_toolbar64");
+    move_to(240, 40);
+    run(200);
+    CHECK(find("Gate", 0) && !icon_btn_in(first_tile(), &ui_icon_tb_snapshot), "the pointer gone: the name back");
 }
 
 /* The UI with `channels` channels, a configuration `json`, a mouse and a
@@ -9933,6 +10036,7 @@ static int shots_16(void)
     click_text("Channel info");
     shot("channel-info-16");
     shots_playback();
+    shots_quick();
     input_evdev_delete();
     unlink(path);
     return g_fail ? 1 : 0;
@@ -10413,6 +10517,16 @@ static void fake_pstop(void)
 {
     g_pslot = -1;
     g_preal->stop();
+}
+
+/* Quick playback's seekbar, shown (its bar: -30 s, pause, +30 s, the
+ * seekbar, the time, close). */
+static lv_obj_t *quick_seekbar(void)
+{
+    lv_obj_t *b = icon_btn(&ui_icon_tb_back30);
+    if (!b) b = icon_btn(&ui_icon_tb_close);
+    lv_obj_t *bar = b ? lv_obj_get_parent(b) : NULL;
+    return bar && lv_obj_get_child_count(bar) == 6 ? lv_obj_get_child(bar, 3) : NULL;
 }
 
 static void test_playback_page(void)
@@ -10906,17 +11020,36 @@ static void test_playback_page(void)
           "quick playback: CAM1 from five minutes ago, in its tile (%lld)", st.pos_ms);
     CHECK(g_fdec[0].opens > opens0 && g_fdec[0].sent > 0 && g_fdec[1].sent == sent1,
           "on CAM1's own decoder (channel 0) alone");
-    CHECK(find("Playback 14:27:0", 1) != NULL, "its bar: the recorded time");
+    CHECK(find("14:27:0", 1) != NULL, "its bar: the recorded time");
+    lv_obj_t *sk = quick_seekbar();
+    lv_area_t ka, ta;
+    if (sk) {
+        lv_obj_get_coords(lv_obj_get_parent(sk), &ka);
+        lv_obj_get_coords(tile("Gate"), &ta);
+    }
+    CHECK(sk && ka.x1 < ta.x1 + 12 && ka.x2 > ta.x2 - 12 && ka.y2 < ta.y2 - 24 && ka.y1 > (ta.y1 + ta.y2) / 2,
+          "its bar the tile's width, at the bottom above the icons' line");
     shot("quick_playback");
+    /* The seekbar: the last five minutes up to now (14:27:05 .. 14:32:05);
+     * a click half way plays from 14:29:35. */
+    if (sk) {
+        lv_obj_get_coords(sk, &ka);
+        click_at((ka.x1 + ka.x2) / 2, (ka.y1 + ka.y2) / 2);
+    }
+    psettle(300);
+    st = pstatus();
+    CHECK(st.pos_ms >= (long long)(AT(14, 29, 32) / 1000) && st.pos_ms < (long long)(AT(14, 29, 42) / 1000),
+          "a click half way along the seekbar: 14:29:35 (%lld)", st.pos_ms);
+    shot("quick_seekbar");
     lv_obj_t *qb = icon_btn(&ui_icon_tb_back30);
     if (qb) click_obj(qb);
     psettle(300);
     st = pstatus();
-    CHECK(st.pos_ms >= (long long)(AT(14, 26, 34) / 1000) && st.pos_ms < (long long)(AT(14, 26, 40) / 1000),
+    CHECK(st.pos_ms >= (long long)(AT(14, 29, 2) / 1000) && st.pos_ms < (long long)(AT(14, 29, 12) / 1000),
           "30 s back (%lld)", st.pos_ms);
     if ((qb = icon_btn(&ui_icon_tb_pause))) click_obj(qb);
     psettle(200);
-    CHECK(pstatus().paused && icon_btn(&ui_icon_tb_play) && find("Paused 14:26:3", 1), "paused, said on its bar");
+    CHECK(pstatus().paused && icon_btn(&ui_icon_tb_play) && find("14:29:", 1), "paused, said on its bar");
     /* The full page takes the player over; back from it, the tile is live. */
     move_to(960, 180);
     button(BTN_RIGHT);
@@ -10925,7 +11058,7 @@ static void test_playback_page(void)
     CHECK(ui_play_is_open() && ui_play_source()->in_tile() == -1, "the page instead");
     key(KEY_ESC);
     run(300);
-    CHECK(!find("Paused 14:", 1) && !find("Playback 14:", 1), "no quick playback bar left");
+    CHECK(!quick_seekbar() && !find("14:29:", 1), "no quick playback bar left");
     /* Again, and closed: the decoder lent back. */
     move_to(320, 180);
     run(200);
@@ -10935,8 +11068,40 @@ static void test_playback_page(void)
     if ((qb = icon_btn(&ui_icon_tb_close))) click_obj(qb);
     run(300);
     st = pstatus();
-    CHECK(ui_play_source()->in_tile() == -1 && !st.running && !g_fdec[0].open && !find("Playback 14:", 1),
+    CHECK(ui_play_source()->in_tile() == -1 && !st.running && !g_fdec[0].open && !quick_seekbar(),
           "closed: live again, its decoder given back");
+    /* The keyboard: Q plays the selected tile's camera with its seekbar
+     * focused, whose keys are PLAYBACK's; Esc back to the tiles, Tab to
+     * it again, End live. */
+    click_at(320, 180);
+    run(VG_DURATION_DOUBLE_CLICK + 100);
+    key(KEY_Q);
+    psettle(400);
+    sk = quick_seekbar();
+    long long q0 = pstatus().pos_ms;
+    CHECK(ui_play_source()->in_tile() == 0 && sk && focused() == sk, "Q: CAM1 plays in its tile, its seekbar focused");
+    key(KEY_RIGHT);
+    psettle(200);
+    st = pstatus();
+    CHECK(st.pos_ms >= q0 + 10000 && st.pos_ms < q0 + 14000, "Right: 10 s on (%lld)", st.pos_ms - q0);
+    key_with(KEY_LEFTSHIFT, KEY_LEFT);
+    psettle(200);
+    st = pstatus();
+    CHECK(st.pos_ms >= q0 - 50000 && st.pos_ms < q0 - 45000, "Shift+Left: a minute back (%lld)", st.pos_ms - q0);
+    key(KEY_SPACE);
+    psettle(200);
+    CHECK(pstatus().paused && icon_btn(&ui_icon_tb_play), "Space: paused");
+    key(KEY_ESC);
+    run(200);
+    CHECK(focused() == lv_obj_get_child(lv_screen_active(), 0) && ui_play_source()->in_tile() == 0,
+          "Esc: the focus back on the tiles, still playing back");
+    key(KEY_TAB);
+    run(100);
+    CHECK(focused() == sk, "Tab: the seekbar");
+    key(KEY_END);
+    run(300);
+    CHECK(ui_play_source()->in_tile() == -1 && !quick_seekbar() && focused() == lv_obj_get_child(lv_screen_active(), 0),
+          "End: live, the focus back on the tiles");
     ui_play_set_source(ui_play_bridge());
 }
 
@@ -10999,6 +11164,27 @@ static void shots_playback(void)
     run(200);
     button(BTN_RIGHT);
     run(200);
+}
+
+/* A 16-way tile's toolbar beside its icons and its quick playback, at
+ * every UI size (the gap check). */
+static void shots_quick(void)
+{
+    while (ui_page_top()) button(BTN_RIGHT);
+    g_model.snapshot = fake_snapshot;
+    g_model.snapshot_result = fake_snapshot_result;
+    move_to(160, 60);
+    run(200);
+    shot("live-16-toolbar");
+    lv_obj_t *q = icon_btn(&ui_icon_tb_quick);
+    if (q) click_obj(q);
+    psettle(400);
+    CHECK(q && ui_play_source()->in_tile() == 0, "quick playback in CAM1's 16-way tile");
+    shot("live-16-quick-playback");
+    if ((q = icon_btn(&ui_icon_tb_close))) click_obj(q);
+    run(300);
+    g_model.snapshot = NULL;
+    g_model.snapshot_result = NULL;
 }
 
 /* ---- Operation -> Logs ---------------------------------------------------------------------- */
