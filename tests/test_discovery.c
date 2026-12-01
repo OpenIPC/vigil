@@ -314,6 +314,25 @@ static void test_dhip(void)
           !strcmp(d.serial, "5J0000000000001") && d.channels == 1, "fields %s %s %s", d.mac, d.model, d.vendor);
     hammer(disc_dhip_parse, buf, n, "dhip");
 
+    /* White-label firmware: "Private" says nothing; Dahua's search means
+     * Dahua's make, unless Manufacturer names a real one. */
+    {
+        static const struct { const char *vendor, *maker, *want; } V[] = {
+            { "Private", "Dahua", "Dahua" }, { "Private", "General", "Dahua" },
+            { "General", "", "Dahua" }, { "", "Acme", "Acme" }, { "Private", "Acme", "Acme" },
+            { "Lorex", "Dahua", "Lorex" },
+        };
+        for (size_t i = 0; i < sizeof V / sizeof V[0]; ++i) {
+            char js[2048];
+            const char *a = strstr(DEVINFO, "\"Manufacturer\""), *b = strstr(DEVINFO, ",\"Version\"");
+            snprintf(js, sizeof js, "%.*s\"Manufacturer\":\"%s\",\"Port\":37777,\"SerialNo\":\"5J0000000000001\","
+                     "\"Vendor\":\"%s\"%s", (int)(a - DEVINFO), DEVINFO, V[i].maker, V[i].vendor, b);
+            n = dhip_pkt(buf, js, 0, 0x50494844);
+            CHECK(disc_dhip_parse(buf, n, &d) == 0 && !strcmp(d.vendor, V[i].want), "vendor %s/%s -> %s (%s)",
+                  V[i].vendor, V[i].maker, V[i].want, d.vendor);
+        }
+    }
+
     n = dhip_pkt(buf, DEVINFO, 0xffffffffu, 0x50494844);
     CHECK(disc_dhip_parse(buf, n, &d) == 0, "message length beyond the datagram");
     n = dhip_pkt(buf, DEVINFO, 0, 0x50494845);

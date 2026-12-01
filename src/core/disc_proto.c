@@ -564,6 +564,11 @@ size_t disc_dhip_search(uint8_t *buf, size_t cap)
     return 32 + bl;
 }
 
+static int dhip_vendor_generic(const char *v)
+{
+    return !v[0] || !strcasecmp(v, "Private") || !strcasecmp(v, "General");
+}
+
 int disc_dhip_parse(const uint8_t *pkt, size_t len, disc_device_t *d)
 {
     memset(d, 0, sizeof *d);
@@ -599,8 +604,14 @@ int disc_dhip_parse(const uint8_t *pkt, size_t len, disc_device_t *d)
         if (!d->model[0]) copy_text(d->model, sizeof d->model, jstr(info, "DeviceClass"));
         copy_text(d->name, sizeof d->name, jstr(info, "MachineName"));
         copy_text(d->serial, sizeof d->serial, jstr(info, "SerialNo"));
+        /* Dahua's white-label firmware answers "Private" (or "General")
+         * for its vendor: no brand, which says nothing to the user. A
+         * device that speaks Dahua's own search is Dahua's make, so that
+         * is the word then, unless Manufacturer names a real one. */
         copy_text(d->vendor, sizeof d->vendor, jstr(info, "Vendor"));
-        if (!d->vendor[0]) copy_text(d->vendor, sizeof d->vendor, jstr(info, "Manufacturer"));
+        if (dhip_vendor_generic(d->vendor))
+            copy_text(d->vendor, sizeof d->vendor, jstr(info, "Manufacturer"));
+        if (dhip_vendor_generic(d->vendor)) copy(d->vendor, sizeof d->vendor, "Dahua");
         copy_text(d->version, sizeof d->version, jstr(info, "Version"));
         d->protos = DISC_DHIP;
         rc = 0;
