@@ -81,32 +81,8 @@ static const char *last_line(char *out)
     return l ? l + 1 : out;
 }
 
-static void kernel_release(char *out, size_t cap) { sys_read_line("/proc/sys/kernel/osrelease", out, cap); }
-
-/* Is md's module `mod` there: built in, loaded, or a .ko in the module
- * tree (modules.dep names it)? */
-static int have_module(const char *mod)
-{
-    char rel[160], rls[64], pat[40], *buf = malloc(65536);
-    if (!buf) return 0;
-    int found = 0;
-    kernel_release(rls, sizeof rls);
-    snprintf(pat, sizeof pat, "/%s.ko", mod);
-    for (int k = 0; k < 2 && !found && rls[0]; ++k) {
-        snprintf(rel, sizeof rel, "/lib/modules/%s/%s", rls, k ? "modules.builtin" : "modules.dep");
-        if (sys_read(rel, buf, 65536) > 0) {
-            for (char *p = buf; (p = strstr(p, pat)) != NULL; ++p) {
-                char next = p[strlen(pat)];
-                if (next == ':' || next == '\n' || next == 0 || next == '.') {
-                    found = 1;
-                    break;
-                }
-            }
-        }
-    }
-    free(buf);
-    return found;
-}
+/* Is md's module `mod` there for the running kernel (sys_kmod_present)? */
+static int have_module(const char *mod) { return sys_kmod_present(mod); }
 
 /* The personalities /proc/mdstat lists: "[raid1] [raid0] ...". */
 static int personality(const char *level)

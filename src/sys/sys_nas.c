@@ -32,37 +32,7 @@ static int fs_registered(const char *fs)
     return 0;
 }
 
-/* Is <mod>.ko anywhere under /lib/modules? (The tree is small on a
- * board; the depth is bounded all the same.) */
-static int find_ko(const char *dir, const char *ko, int depth)
-{
-    char p[512];
-    DIR *d = opendir(sys_path(p, sizeof p, dir));
-    if (!d) return 0;
-    int found = 0;
-    struct dirent *e;
-    while (!found && (e = readdir(d)) != NULL) {
-        if (e->d_name[0] == '.') continue;
-        if (!strcmp(e->d_name, ko)) {
-            found = 1;
-            break;
-        }
-        char sub[512];
-        struct stat st;
-        snprintf(sub, sizeof sub, "%s/%s", dir, e->d_name);
-        if (depth > 0 && stat(sys_path(p, sizeof p, sub), &st) == 0 && S_ISDIR(st.st_mode))
-            found = find_ko(sub, ko, depth - 1);
-    }
-    closedir(d);
-    return found;
-}
-
-static int have_module(const char *mod)
-{
-    char ko[64];
-    snprintf(ko, sizeof ko, "%s.ko", mod);
-    return find_ko("/lib/modules", ko, 6);
-}
+static int have_module(const char *mod) { return sys_kmod_present(mod); }
 
 static int is_smb(const char *type) { return !strcmp(type, "smb") || !strcmp(type, "cifs"); }
 

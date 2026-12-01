@@ -102,6 +102,12 @@ char *sys_read_line(const char *path, char *buf, size_t cap);
 long long sys_read_ll(const char *path, long long dflt);
 int sys_exists(const char *path);
 
+/* Is kernel module `mod` (e.g. "cifs", "md-mod") there for the running
+ * kernel: named by its modules.dep or modules.builtin, with any .ko
+ * suffix (.ko, .ko.xz, .ko.zst …)? Without a modules.dep, its directory
+ * is walked instead. Only the running kernel's modules count. */
+int sys_kmod_present(const char *mod);
+
 /* Replace `path` (under the root) with `data`: a new file beside it,
  * fsync, rename, fsync of the directory; `mode` for the new file. 0, or
  * -1 with `err`. */
