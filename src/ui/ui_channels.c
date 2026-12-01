@@ -685,8 +685,6 @@ static int chans_checked(const chans_t *c, int *with_camera, int *first)
     return n;
 }
 
-/* The camera's address in a source URL: no scheme, user, password, port
- * or path ("rtsp://admin:pw@192.168.1.10:554/x" -> 192.168.1.10). */
 /* What the channels' list says of where camera `ch` is. */
 static void slot_where(chans_t *c, int ch, const char *proto, char *out, size_t cap)
 {

@@ -42,8 +42,9 @@ comments; options override the file.
   USB mouse's would.) It reads
   snapshots (`channels_status`, `config_get`, its own `events` cursor) and
   writes the configuration store; the main thread applies a new generation.
-  Camera passwords never leave the process: redact URLs
-  (`schema_redact_url`) in API output and logs. In vigil's files every
+  Camera passwords never leave the process: a camera's login is fields
+  (`cam_addr.h`), never part of a URL, and its password is a sealed secret,
+  `***` in API output and never logged. In vigil's files every
   password is sealed (`src/core/secret.h`, `docs/security.md`): a new
   secret setting is a `SCHEMA_SECRET` field, which `config.c` seals.
 - **Pixels never pass through the core.** Decoded or captured pictures stay
