@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -27,7 +28,7 @@ static const char *const k_way[WAYS] = { "NETIP snapshot", "ONVIF snapshot", "Da
 typedef struct {
     volatile int  stop;
     disc_device_t d;
-    char          user[64], pass[64];
+    char          user[CAM_USER_MAX], pass[CAM_PASS_MAX];
     int           max_w, max_h;
     /* under g_mu */
     int           state;
@@ -62,24 +63,36 @@ static snap_rc_t fetch(pv_t *s, int way, char *uri, size_t ucap, snap_jpeg_t *j,
 {
     const disc_device_t *d = &s->d;
     char url[512];
+    cam_addr_t a;
     if (way == WAY_NETIP) {
-        char sub[8];
-        if (disc_url(d, DISC_NETIP, s->user, s->pass, url, sizeof url, sub, sizeof sub) < 0) {
-            snprintf(err, cap, "the user or password has characters a camera URL cannot carry");
+        if (disc_addr(d, DISC_NETIP, s->user, s->pass, &a) < 0) {
+            snprintf(err, cap, "the user or the password is too long");
             return SNAP_EFAIL;
         }
-        snap_rc_t rc = snap_netip(url, PREVIEW_CAMERA_MS, &s->stop, j, err, cap);
-        memset(url, 0, sizeof url);
+        snap_rc_t rc = snap_netip(&a, PREVIEW_CAMERA_MS, &s->stop, j, err, cap);
+        cam_addr_wipe(&a);
         return rc;
     }
     if (way == WAY_ONVIF) {
         if (!uri[0]) {
-            /* The device service discovery heard, else the host's usual
-             * ones (snap_cam.h); the credentials ride in the URL. */
-            snprintf(url, sizeof url, "http://%s:%s@%s/", s->user, s->pass, d->ip);
-            const char *xaddr = !strncmp(d->xaddr, "http://", 7) ? d->xaddr : "";
-            snap_rc_t rc = snap_onvif_uri(url, xaddr, 0, &s->stop, uri, ucap, err, cap);
-            memset(url, 0, sizeof url);
+            /* The device service discovery heard (on its host), else the
+             * host's usual ones (snap_cam.h). */
+            memset(&a, 0, sizeof a);
+            snprintf(a.protocol, sizeof a.protocol, "rtsp");
+            snprintf(a.host, sizeof a.host, "%s", d->ip);
+            snprintf(a.user, sizeof a.user, "%s", s->user);
+            snprintf(a.password, sizeof a.password, "%s", s->pass);
+            char u[CAM_USER_MAX], pw[CAM_PASS_MAX], h[128];
+            int port = 0;
+            if (!strncmp(d->xaddr, "http://", 7) &&
+                cam_http_split(d->xaddr, u, sizeof u, pw, sizeof pw, h, sizeof h, &port, a.onvif_path,
+                               sizeof a.onvif_path) == 0 && !strcasecmp(h, d->ip))
+                a.onvif_port = port;
+            else
+                a.onvif_path[0] = 0;
+            memset(pw, 0, sizeof pw);
+            snap_rc_t rc = snap_onvif_uri(&a, 0, &s->stop, uri, ucap, err, cap);
+            cam_addr_wipe(&a);
             if (rc != SNAP_OK) return rc;
         }
         return snap_http_get(uri, s->user, s->pass, PREVIEW_CAMERA_MS, &s->stop, j, err, cap);
@@ -178,7 +191,7 @@ int cam_preview_start(const char *key, const char *user, const char *pass, int m
     if (!user || !*user) user = "admin";
     if (!pass) pass = "";
     if (!disc_cred_ok(user, 1) || !disc_cred_ok(pass, 0)) {
-        snprintf(err, cap, "the user or password has characters a camera URL cannot carry");
+        snprintf(err, cap, "the user or the password is too long");
         return -1;
     }
     /* Refused passwords are counted by discovery (disc_auth_wait): the

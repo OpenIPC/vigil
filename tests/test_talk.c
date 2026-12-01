@@ -15,6 +15,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "cam_url.h"
 #include "audio_dec.h"
 #include "audio_enc.h"
 #include "hal_capture.h"
@@ -147,9 +148,9 @@ typedef struct {
 
 static fake_t g_fake = { .lock = PTHREAD_MUTEX_INITIALIZER };
 
-static void *f_create(const char *url, const volatile int *quit, char *err, size_t cap)
+static void *f_create(const cam_addr_t *cam, const volatile int *quit, char *err, size_t cap)
 {
-    (void)url;
+    (void)cam;
     (void)err;
     (void)cap;
     return (void *)quit;
@@ -271,10 +272,10 @@ static void test_sessions(void)
     talk_set_drivers(&k_fake, &k_fake);
     talk_camera_t cams[4];
     memset(cams, 0, sizeof cams);
-    snprintf(cams[0].url, sizeof cams[0].url, "netip://admin:x@cam1/");
-    snprintf(cams[1].url, sizeof cams[1].url, "rtsp://cam2/live");
-    snprintf(cams[2].url, sizeof cams[2].url, "capture:0");
-    snprintf(cams[3].url, sizeof cams[3].url, "rtsp://cam4/live");
+    cams[0].addr = cam_url("netip://admin:x@cam1/");
+    cams[1].addr = cam_url("rtsp://cam2/live");
+    cams[2].addr = cam_url("capture:0");
+    cams[3].addr = cam_url("rtsp://cam4/live");
     for (int i = 0; i < 4; ++i) {
         snprintf(cams[i].mode, sizeof cams[i].mode, "auto");
         cams[i].enabled = 1;
@@ -376,7 +377,7 @@ static void test_sessions(void)
     fake_reset();
     CHECK(talk_open(0, "x", &a, who, sizeof who) == TALK_OK, "open (changed)");
     wait_state(a, TALK_S_TALKING, 1000);
-    snprintf(cams[0].url, sizeof cams[0].url, "netip://admin:x@cam9/");
+    cams[0].addr = cam_url("netip://admin:x@cam9/");
     talk_apply(cams, 4);
     talk_status(a, &st);
     CHECK(st.state == TALK_S_ENDED && strstr(st.error, "changed"), "camera changed: %s", st.error);

@@ -93,8 +93,7 @@ typedef struct {
 
 /* One channel's camera as the configuration has it. */
 typedef struct {
-    char url[512];                  /* "" no camera */
-    char onvif_url[160];            /* the ONVIF device service; "" found from the URL's host */
+    cam_addr_t addr;                /* protocol "": no camera; onvif_*: its device service */
     char mode[8];                   /* "auto", "netip", "onvif", "dahua", "off" */
     int  enabled;
 } ptz_camera_t;

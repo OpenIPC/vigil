@@ -433,7 +433,7 @@ static cJSON *of_channel(cJSON *v, int ch)
 static int raw_read(raw_t *r, const cs_camera_t *cam, const volatile int *quit, unsigned parts, char *err, size_t cap)
 {
     memset(r, 0, sizeof *r);
-    if (netip_ctl_init(&r->c, cam->url, quit, err, cap) < 0) return -1;
+    if (netip_ctl_init(&r->c, &cam->addr, quit, err, cap) < 0) return -1;
     if (netip_ctl_login(&r->c, err, cap) < 0) return -1;
     static const unsigned PART_OF[N_OBJ] = { CS_PART_IMAGE, CS_PART_IMAGE, CS_PART_IMAGE, CS_PART_ENC, CS_PART_OSD };
     int ret, any = 0;
@@ -468,7 +468,7 @@ static void parse_raw(raw_t *r, cs_caps_t *caps, cs_set_t *set)
                    of_channel(r->cfg[O_ENCODE], c), of_channel(r->cfg[O_WIDGET], c), r->enc_cap, c, caps, set);
 }
 
-static int nfits(const cs_camera_t *cam) { return !strncmp(cam->url, "netip://", 8) ? 2 : 1; }
+static int nfits(const cs_camera_t *cam) { return cam_is(&cam->addr, "netip") ? 2 : 1; }
 
 static int nread(const cs_camera_t *cam, const volatile int *quit, cs_caps_t *caps, cs_set_t *set, char *err,
                  size_t cap)

@@ -8,6 +8,7 @@
 #include "cJSON.h"
 #include "cam_events.h"
 #include "channel.h"
+#include "md5.h"
 #include "netip_proto.h"
 
 static void put32(uint8_t *p, uint32_t v) { p[0] = v; p[1] = v >> 8; p[2] = v >> 16; p[3] = v >> 24; }
@@ -183,5 +184,26 @@ int netip_alarm_parse(const char *body, size_t len, netip_alarm_t *a)
         rc = 0;
     }
     cJSON_Delete(doc);
+    return rc;
+}
+
+int netip_login_body(const char *user, const char *pass, char *out, size_t cap)
+{
+    char hash[9];
+    md5_sofia(pass ? pass : "", hash);
+    cJSON *o = cJSON_CreateObject();
+    int rc = -1;
+    /* Built with cJSON, so a user with '"' or '\' in it stays one string. */
+    if (o && cJSON_AddStringToObject(o, "EncryptType", "MD5") && cJSON_AddStringToObject(o, "LoginType", "DVRIP-Web") &&
+        cJSON_AddStringToObject(o, "PassWord", hash) && cJSON_AddStringToObject(o, "UserName", user ? user : "")) {
+        char *t = cJSON_PrintUnformatted(o);
+        if (t && strlen(t) < cap) {
+            memcpy(out, t, strlen(t) + 1);
+            rc = 0;
+        }
+        free(t);
+    }
+    cJSON_Delete(o);
+    if (rc < 0 && cap) out[0] = 0;
     return rc;
 }

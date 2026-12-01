@@ -190,11 +190,9 @@ static int private_cams(const vigil_config_t *c, uint32_t *out)
 {
     int n = 0;
     for (int i = 0; i < c->n_cameras; ++i) {
-        if (!c->cameras[i].enabled || !c->cameras[i].url[0]) continue;
-        char host[64];
+        if (!c->cameras[i].enabled || !c->cameras[i].addr.protocol[0]) continue;
         uint32_t ip;
-        disc_url_host(c->cameras[i].url, host, sizeof host);
-        if (disc_ip_parse(host, &ip) < 0 || !net_private(ip)) continue;
+        if (disc_ip_parse(c->cameras[i].addr.host, &ip) < 0 || !net_private(ip)) continue;
         int dup = 0;
         for (int k = 0; k < n && !dup; ++k) dup = out[k] == ip;
         if (!dup) out[n++] = ip;

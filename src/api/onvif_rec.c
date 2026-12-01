@@ -65,7 +65,7 @@ static int recordings(const req_t *q, recn_t *out, int sound)
     int ok = store_ok(st), n = 0;
     rec_pool_t *pool = ok ? rec_store_pool() : NULL;
     for (int i = 0; i < REC_CAMS && i < CHANNEL_MAX; ++i) {
-        int set_up = i < q->cfg->n_cameras && q->cfg->cameras[i].url[0];
+        int set_up = i < q->cfg->n_cameras && q->cfg->cameras[i].addr.protocol[0];
         int has = ok && (st->cam[i].newest_us || st->sub[i].newest_us);
         if (!set_up && !has) continue;
         recn_t *r = &out[n++];

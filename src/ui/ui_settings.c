@@ -76,7 +76,7 @@ int ui_set_channels(int *chans, int max, uint64_t *has_cam)
         const ui_section_t *cs = &ui_model()->sections[sec];
         int url = -1;
         for (int f = 0; f < cs->n_fields; ++f)
-            if (!strcmp(cs->fields[f].key, "url")) url = f;
+            if (!strcmp(cs->fields[f].key, "protocol")) url = f;
         int items = url < 0 ? 0 : ui_model()->item_count(sec);
         for (int k = 0; k < items && k < UI_MAX_CHANNELS; ++k) {
             char v[16] = "";

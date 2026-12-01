@@ -81,11 +81,11 @@ void talk_set_drivers(const talk_drv_t *netip, const talk_drv_t *onvif)
 
 talk_backend_t talk_backend_for(const talk_camera_t *cam)
 {
-    if (!cam->url[0] || !cam->enabled || !strcmp(cam->mode, "off")) return TALK_BACKEND_NONE;
-    int netip = !strncmp(cam->url, "netip://", 8), rtsp = !strncmp(cam->url, "rtsp://", 7);
+    if (!cam_addr_set(&cam->addr) || !cam->enabled || !strcmp(cam->mode, "off")) return TALK_BACKEND_NONE;
+    int netip = cam_is(&cam->addr, "netip"), rtsp = cam_is(&cam->addr, "rtsp");
     if (!netip && !rtsp) return TALK_BACKEND_NONE;
     if (!strcmp(cam->mode, "netip")) return TALK_BACKEND_NETIP;
-    /* The back channel is RTSP's: a netip:// camera has no RTSP URL to ask. */
+    /* The back channel is RTSP's: a netip camera has no RTSP path to ask. */
     if (!strcmp(cam->mode, "onvif")) return rtsp ? TALK_BACKEND_ONVIF : TALK_BACKEND_NONE;
     return netip ? TALK_BACKEND_NETIP : TALK_BACKEND_ONVIF;
 }
@@ -101,7 +101,7 @@ struct talk_sess {
     int            ch;
     unsigned       gen;                 /* the slot's when opened */
     talk_backend_t backend;
-    char           url[512];
+    cam_addr_t     cam;
     char           owner[TALK_OWNER_LEN];
     long long      opened_ms;
     int            refs;                /* owner + worker */
@@ -152,7 +152,7 @@ static void sess_unref(talk_sess_t *s)
     resample_free(s->rs);
     free(s->rs_buf);
     pthread_cond_destroy(&s->wake);
-    wipe(s->url, sizeof s->url);
+    cam_addr_wipe(&s->cam);
     free(s);
 }
 
@@ -179,7 +179,7 @@ typedef struct {
     int      ch;
     unsigned gen;
     talk_backend_t backend;
-    char     url[512];
+    cam_addr_t cam;
 } probe_t;
 
 static volatile int g_probe_quit;
@@ -191,7 +191,7 @@ static void *probe_thread(void *arg)
     char err[96] = "";
     vg_acodec_t codec = VG_AUDIO_NONE;
     int rc = -1;
-    void *l = d ? d->create(p->url, &g_probe_quit, err, sizeof err) : NULL;
+    void *l = d ? d->create(&p->cam, &g_probe_quit, err, sizeof err) : NULL;
     if (l) {
         rc = d->probe(l, &codec, err, sizeof err);
         d->destroy(l);
@@ -210,7 +210,7 @@ static void *probe_thread(void *arg)
     --g_threads;
     pthread_cond_broadcast(&g_idle);
     pthread_mutex_unlock(&g_lock);
-    wipe(p->url, sizeof p->url);
+    cam_addr_wipe(&p->cam);
     free(p);
     return NULL;
 }
@@ -224,7 +224,7 @@ static void probe_start(int ch)
     p->ch = ch;
     p->gen = sl->gen;
     p->backend = sl->backend;
-    snprintf(p->url, sizeof p->url, "%s", sl->cam.url);
+    p->cam = sl->cam.addr;
     pthread_t t;
     pthread_attr_t a;
     pthread_attr_init(&a);
@@ -279,7 +279,7 @@ static void *worker(void *arg)
     /* (Not counting itself: released before it got here.) */
     while (g_slot[s->ch].finishing - s->counted > 0 && !s->quit) pthread_cond_wait(&g_idle, &g_lock);
     pthread_mutex_unlock(&g_lock);
-    void *l = d && !s->quit ? d->create(s->url, &s->quit, err, sizeof err) : NULL;
+    void *l = d && !s->quit ? d->create(&s->cam, &s->quit, err, sizeof err) : NULL;
     if (l) rc = d->open(l, &codec, &frame, err, sizeof err);
     if (rc == 0 && (frame == 0 || frame > FRAME_MAX || (codec != VG_AUDIO_PCMA && codec != VG_AUDIO_PCMU))) {
         snprintf(err, sizeof err, "the camera's talk is not G.711");
@@ -384,7 +384,7 @@ static void *worker(void *arg)
 
 static int cam_same(const talk_camera_t *a, const talk_camera_t *b)
 {
-    return !strcmp(a->url, b->url) && !strcmp(a->mode, b->mode) && a->enabled == b->enabled;
+    return cam_addr_same(&a->addr, &b->addr) && !strcmp(a->mode, b->mode) && a->enabled == b->enabled;
 }
 
 void talk_apply(const talk_camera_t *cams, int n)
@@ -478,7 +478,7 @@ int talk_open(int ch, const char *owner, talk_sess_t **out, char *who, size_t ca
     slot_t *sl = &g_slot[ch];
     if (!sl->backend || sl->state == TALK_NONE) {
         if (who && cap) snprintf(who, cap, "%s", sl->state == TALK_NONE && sl->error[0] ? sl->error
-                                                 : !sl->cam.url[0] ? "no camera on this channel"
+                                                 : !cam_addr_set(&sl->cam.addr) ? "no camera on this channel"
                                                  : !sl->cam.enabled ? "the camera is disabled"
                                                  : !strcmp(sl->cam.mode, "off") ? "talk is off for this camera"
                                                  : "this camera's protocol has no talk");
@@ -498,7 +498,7 @@ int talk_open(int ch, const char *owner, talk_sess_t **out, char *who, size_t ca
     s->ch = ch;
     s->gen = sl->gen;
     s->backend = sl->backend;
-    snprintf(s->url, sizeof s->url, "%s", sl->cam.url);
+    s->cam = sl->cam.addr;
     snprintf(s->owner, sizeof s->owner, "%s", owner && owner[0] ? owner : "someone");
     s->opened_ms = s->last_write_ms = mono_ms();
     s->refs = 2;

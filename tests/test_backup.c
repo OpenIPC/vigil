@@ -283,7 +283,7 @@ int main(void)
     char *man = file_of(tar, len, "manifest.json");
     CHECK(man && strstr(man, "\"secrets\":\t\"password\"") && strstr(man, "PBKDF2-HMAC-SHA256") &&
               strstr(man, "\"board\":\t\"ssr621q_lite\"") && strstr(man, "aa:bb:cc:00:00:01") &&
-              strstr(man, "\"root_password\":\ttrue") && strstr(man, "\"camera_passwords\":\t2"),
+              strstr(man, "\"root_password\":\ttrue") && strstr(man, "\"camera_passwords\":\t1"),
           "manifest: %s", man ? man : "(none)");
     char *sys_a = file_of(tar, len, "system.json");
     CHECK(sys_a && strstr(sys_a, "HomeNet") && strstr(sys_a, "nvr-a") && strstr(sys_a, "mt7601u-generic"),
@@ -349,7 +349,7 @@ int main(void)
     free(t4);
     free(mv);
     mv = strdup(man);
-    fv = strstr(mv, "\"config_version\":\t1");
+    fv = strstr(mv, "\"config_version\":\t2");
     fv[strlen("\"config_version\":\t")] = '7';
     t4 = repack(tar, len, "manifest.json", mv, &tl);
     CHECK(backup_import(t4, tl, &o, &s, err, sizeof err) == BACKUP_EVERSION, "newer settings: %s", err);
@@ -382,8 +382,12 @@ int main(void)
     CHECK(backup_import(tar, len, &o, &s, err, sizeof err) == BACKUP_OK && s.applied, "import on B: %s", err);
     vigil_config_t *c = malloc(sizeof *c);
     config_get(c);
-    CHECK(c->n_cameras == 2 && !strcmp(c->cameras[0].url, "rtsp://admin:camPass1@10.0.0.2/stream") &&
-              !strcmp(c->cameras[0].sub_url, "rtsp://admin:subPass2@10.0.0.2/sub") &&
+    /* A's file had the cameras as URLs (version 1): fields now, one login,
+     * the main stream's. */
+    CHECK(c->n_cameras == 2 && !strcmp(c->cameras[0].addr.protocol, "rtsp") &&
+              !strcmp(c->cameras[0].addr.host, "10.0.0.2") && !strcmp(c->cameras[0].addr.user, "admin") &&
+              !strcmp(c->cameras[0].addr.password, "camPass1") && !strcmp(c->cameras[0].addr.path, "/stream") &&
+              !strcmp(c->cameras[0].addr.sub_path, "/sub") && !strcmp(c->cameras[1].addr.path, "/open") &&
               !strcmp(c->smtp.password, "mailPass9") && c->n_nas == 1 && !strcmp(c->nas[0].password, "nasPass3"),
           "the cameras' and services' passwords in force on B");
     CHECK(!strcmp(c->api.users, g_users) && !strcmp(c->api.shadow, g_shadow), "B's own account files");
@@ -394,7 +398,7 @@ int main(void)
           "B's file: sealed with B's key");
     vigil_config_t *c2 = malloc(sizeof *c2);
     schema_errors_t se = { 0 };
-    CHECK(config_load_file(g_cfg, c2, &se) == 0 && !strcmp(c2->cameras[0].url, c->cameras[0].url),
+    CHECK(config_load_file(g_cfg, c2, &se) == 0 && cam_addr_same(&c2->cameras[0].addr, &c->cameras[0].addr),
           "and it opens with B's key");
     unsigned perms;
     char why[200];
@@ -421,8 +425,9 @@ int main(void)
     CHECK(backup_import(open_tar, open_len, &o2, &s, err, sizeof err) == BACKUP_OK, "plain import: %s", err);
     CHECK(has_line(&s, "without passwords") && !s.root_password, "summary says so");
     config_get(c);
-    CHECK(!strcmp(c->cameras[0].url, "rtsp://admin@10.0.0.2/stream") && !c->smtp.password[0],
-          "the cameras without their passwords: %s", c->cameras[0].url);
+    CHECK(!strcmp(c->cameras[0].addr.user, "admin") && !c->cameras[0].addr.password[0] &&
+              !strcmp(c->cameras[0].addr.host, "10.0.0.2") && !c->smtp.password[0],
+          "the cameras without their passwords: %s", c->cameras[0].addr.password);
     CHECK(users_login("anna", "annaPass7", &perms, why, sizeof why) == 0, "anna needs a new password");
     CHECK(users_digest("root", ha1, &perms) == 1, "root's password as it was, still known to RTSP, ONVIF, NETIP");
     CHECK(users_login("root", "rootPass5", &perms, why, sizeof why) == 1, "root's password as it was");

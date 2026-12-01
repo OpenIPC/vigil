@@ -3,9 +3,13 @@
  *
  * The file (default /etc/vigil.yaml, -f FILE) is YAML, like majestic's:
  *
- *   version: 1
+ *   version: 2
  *   cameras:
- *     - url: "rtsp://admin:12345@192.168.1.10/stream=0"
+ *     - protocol: rtsp
+ *       host: 192.168.1.10
+ *       user: admin
+ *       password: "enc:v1:..."     (sealed; any characters)
+ *       path: /stream=0
  *       name: Gate
  *       enabled: true
  *   record:
@@ -39,26 +43,24 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "cam_addr.h"
 #include "channel.h"
 #include "qos.h"
 #include "rec_sched.h"
 #include "schema.h"
 
-#define CONFIG_VERSION      1
+#define CONFIG_VERSION      2
 #define CONFIG_DEFAULT_PATH "/etc/vigil.yaml"
 
 typedef struct {
-    char url[512];                  /* source.h's URL buffer */
-    char sub_url[512];              /* "": derived, or none (channels_config_t) */
+    cam_addr_t addr;                /* where it is, its login (cam_addr.h); protocol "": no camera */
     char name[32];
     int  enabled;
     char events[12];                /* "auto" | "netip" | "onvif" | "majestic" | "off" (ch_events_mode) */
-    char onvif_url[160];            /* "": found from the camera's address */
     char audio[8];                  /* "auto" | "off" (channels_config_t.audio_off) */
     char metadata[8];               /* "auto" | "on" | "off" (channels_config_t.metadata) */
     char ptz[8];                    /* "auto" | "netip" | "onvif" | "dahua" | "off" (ptz.h) */
     char talk[8];                   /* "auto" | "netip" | "onvif" | "off" (talk.h) */
-    char snapshot_url[256];         /* "": the camera's own (NETIP, ONVIF), else the decoder's */
     char snapshot_on_event[4];      /* "off" | "on" */
     char record_sub[4];             /* "off" | "on": its sub-stream recorded too */
     char ai_push[8];                /* "auto" | "plates" | "people" | "faces" | "all" | "off" (ai_push.h) */
@@ -343,7 +345,7 @@ typedef struct {
     char interfaces[128];           /* "eth0,eth1"; "" = every IPv4 interface */
     char targets[256];              /* unicast addresses also searched */
     char prefer[32];                /* "netip,onvif,dhip" */
-    int  dahua_native;              /* a Dahua device added over dahua:// (disc_set_dahua_native) */
+    int  dahua_native;              /* a Dahua device added over its own protocol (disc_set_dahua_native) */
 } config_discovery_t;
 
 /* vigild as an ONVIF device (src/api/onvif.c, docs/onvif.md). */
@@ -418,7 +420,7 @@ void config_trim(vigil_config_t *c);
 void config_to_channels(const vigil_config_t *c, channels_config_t *cc);
 
 /* A camera's ai_push setting as AI_SUB_* bits (ai_push.h): 0 for "off"
- * and for a camera that is not netip://. */
+ * and for a camera that is not netip. */
 unsigned config_ai_push(const char *mode, const char *url);
 
 /* The recording store's settings (rec_store.h); owner and host are the
@@ -442,6 +444,11 @@ const config_p2p_t *config_p2p_find(const vigil_config_t *c, const char *name);
  * vigild passes on, their values checked. The count, or -1 with `msg`. */
 int config_p2p_options(const char *opts, char *buf, size_t cap, const char **argv, int max, char *msg,
                        size_t mcap);
+
+/* cameras: an enabled camera has what its protocol needs (a host, but
+ * for capture). One switched off may lack it (an older file's URL that
+ * did not read). 0, or -1 with the error at its path. */
+int config_check_cameras(const vigil_config_t *c, schema_errors_t *errs);
 
 /* quota: names unique, a channel in one quota at most. 0, or -1 with
  * the error at the later one's path. config_put_json checks it. */

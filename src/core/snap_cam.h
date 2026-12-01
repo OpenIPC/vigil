@@ -4,7 +4,7 @@
  * with their own time limits, for a worker or an API thread; the camera's
  * user and password come from its URL and are used for the call only.
  *
- * NETIP (netip:// cameras; Xiongmai's "DVR interface protocol" V1.0.0:
+ * NETIP (netip cameras; Xiongmai's "DVR interface protocol" V1.0.0:
  * NET_SNAP_REQ 1560 / NET_SNAP_RSP 1561; OpenIPC python-dvr's snapshot()):
  * a connection of its own, the login (msgid 1000), then
  *   1560 {"Name": "OPSNAP", "SessionID": "0x...", "OPSNAP": {"Channel": N}}
@@ -31,6 +31,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "cam_addr.h"
 #include "netip_proto.h"
 
 #define SNAP_JPEG_MAX    (8u << 20)     /* a 4K camera's JPEG is 1-3 MiB */
@@ -81,14 +82,14 @@ int snap_netip_take(snap_netip_rx_t *rx, const netip_hdr_t *h, const uint8_t *bo
 /* Nothing more came: 1 when what was taken is a whole JPEG, else 0. */
 int snap_netip_done(snap_netip_rx_t *rx);
 
-/* The snapshot of the camera at `url` (netip://user:pass@host[:port]/?ch=N). */
-snap_rc_t snap_netip(const char *url, int timeout_ms, const volatile int *stop, snap_jpeg_t *out, char *err,
+/* The snapshot of NETIP camera `cam` (its host, port, channel, login). */
+snap_rc_t snap_netip(const cam_addr_t *cam, int timeout_ms, const volatile int *stop, snap_jpeg_t *out, char *err,
                      size_t cap);
 
 /* ---- HTTP and ONVIF ----------------------------------------------------------------- */
 
-/* GET `url` (http://[user:pass@]host[:port]/path; `user`/`pass` used when it
- * has none). SNAP_OK with a checked JPEG in `out`. */
+/* GET `url` (http://host[:port]/path, logging in as `user` with `pass`;
+ * a URL the camera gave with credentials in it uses those). SNAP_OK with a checked JPEG in `out`. */
 snap_rc_t snap_http_get(const char *url, const char *user, const char *pass, int timeout_ms,
                         const volatile int *stop, snap_jpeg_t *out, char *err, size_t cap);
 
@@ -110,12 +111,12 @@ snap_rc_t snap_http_fetch_basic(const char *url, const char *user, const char *p
 int snap_digest(const char *www, const char *user, const char *pass, const char *method, const char *uri,
                 const char *cnonce, char *out, size_t cap);
 
-/* The camera's ONVIF snapshot URI: the device service at `onvif_url` (NULL
- * or "": found from the host of `cam_url`, whose user and password log
- * in). SNAP_OK with `uri`. `self_port`: vigild's own ONVIF port, not tried
- * on this host (0: none). */
-snap_rc_t snap_onvif_uri(const char *cam_url, const char *onvif_url, int self_port, const volatile int *stop,
-                         char *uri, size_t ucap, char *err, size_t cap);
+/* The camera's ONVIF snapshot URI: its device service (cam_addr_onvif_url,
+ * else found from its host), its user and password logging in. SNAP_OK
+ * with `uri`. `self_port`: vigild's own ONVIF port, not tried on this
+ * host (0: none). */
+snap_rc_t snap_onvif_uri(const cam_addr_t *cam, int self_port, const volatile int *stop, char *uri, size_t ucap,
+                         char *err, size_t cap);
 
 /* The user, password and host of any camera URL (scheme://[user[:pass]@]host...). 0, or -1. */
 int snap_url_creds(const char *url, char *user, size_t ul, char *pass, size_t pl, char *host, size_t hl);

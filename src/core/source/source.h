@@ -1,15 +1,17 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* source.h — where a channel's video comes from.
  *
- * A source is a protocol driver picked by the URL scheme:
+ * A source is a protocol driver picked by the camera's protocol
+ * (cam_addr.h: host, port, user, password and the protocol's own fields):
  *
- *   rtsp://[user:pass@]host[:554]/path         RTSP, RTP over TCP (source_rtsp.c)
- *   netip://[user:pass@]host[:34567]/[?ch=N&stream=main|extra]
- *                                              Xiongmai NETIP / DVRIP (source_netip.c)
- *   dahua://[user:pass@]host[:37777]/[?ch=N&stream=main|sub]
- *                                              Dahua's private protocol (source_dahua.c)
- *   capture:N                                  local video input N (source_capture.c,
- *                                              through hal_capture.h)
+ *   rtsp      RTSP, RTP over TCP, `path` (source_rtsp.c)
+ *   netip     Xiongmai NETIP / DVRIP, `channel` and `stream` (source_netip.c)
+ *   dahua     Dahua's private protocol, `channel` and `stream` (source_dahua.c)
+ *   capture   local video input `channel` (source_capture.c, through
+ *             hal_capture.h)
+ *
+ * The user and the password reach the camera only inside the protocol's
+ * login, escaped as it needs: any character works.
  *
  * Every driver hands out the same thing: Annex-B access units (vg_au_t),
  * which the channel runs through au_norm before decoding and recording,
@@ -22,6 +24,7 @@
 #define SOURCE_H
 
 #include "au_norm.h"
+#include "cam_addr.h"
 #include "vg_types.h"
 
 typedef struct source source_t;
@@ -38,8 +41,9 @@ typedef enum {
 } src_fail_t;
 
 typedef struct {
-    const char *scheme;
-    /* Parse s->url and set up s->priv. Returns 0, or -1 (bad URL). */
+    const char *scheme;             /* the protocol, cam_addr_t.protocol */
+    /* Check s->addr and set up s->priv. Returns 0, or -1 (an address the
+     * protocol cannot use). */
     int  (*create)(source_t *s);
     /* Connect and start the stream. Returns 0, or -1 with s->err set.
      * s->codec may stay VG_CODEC_NONE until the first frame says. */
@@ -52,9 +56,6 @@ typedef struct {
     /* The platform shows this source itself (local capture): the channel
      * records it but does not decode it. */
     int  self_displayed;
-    /* Optional: the camera's sub-stream for a main-stream URL. Returns 0
-     * with `out` set, or -1 (none, or the URL is the sub-stream already). */
-    int  (*sub_url)(const char *url, char *out, size_t cap);
     /* Optional: connect, ask the camera what it calls this channel, hang
      * up (s->title set, "" when it does not say). Returns 0, or -1 with
      * s->err set. */
@@ -65,7 +66,7 @@ typedef struct {
 
 struct source {
     const source_ops_t *ops;
-    char        url[512];
+    cam_addr_t  addr;               /* the camera, this stream's (cam_addr_sub for the sub) */
     char        host[128];          /* for status lines */
     char        err[160];           /* last error */
     src_fail_t  fail;               /* ... and what kind it is */
@@ -113,19 +114,14 @@ struct source {
     void       *priv;
 };
 
-/* NULL if the scheme is unknown or the URL is malformed. */
-source_t *source_create(const char *url, int index);
+/* NULL if the protocol is unknown or the address is not one it can use. */
+source_t *source_create(const cam_addr_t *a, int index);
 void      source_destroy(source_t *s);
 
-/* The sub-stream of a camera given by its main-stream URL, where the
- * protocol has a fixed way to name it (NETIP: stream=extra); RTSP paths
- * are the vendor's own, so none there. 0 with `out` set, or -1. */
-int source_sub_url(const char *url, char *out, size_t cap);
-
-/* The camera's own name for the channel of `url` (ops->title): 0 with
+/* The camera's own name for the channel of `a` (ops->title): 0 with
  * `out` set (maybe ""), or -1 (the protocol has none, or the camera could
  * not be asked). `stop` (may be NULL) abandons the attempt. */
-int source_title(const char *url, char *out, size_t cap, const volatile int *stop);
+int source_title(const cam_addr_t *a, char *out, size_t cap, const volatile int *stop);
 
 /* NETIP: channel `ch`'s name from a ChannelTitle reply (a list of names,
  * or of objects with a "Name"). 0 with `out` set, or -1. */
@@ -143,11 +139,5 @@ void source_clean_name(const char *in, char *out, size_t cap);
 
 /* "rtsp, netip, dahua, capture" — for usage text. */
 const char *source_schemes(void);
-
-/* Small URL helpers shared by the drivers. */
-int url_split(const char *url, const char *scheme, char *user, size_t ul,
-              char *pass, size_t pl, char *host, size_t hl, int *port,
-              const char **path);
-int url_query(const char *path, const char *key, char *out, size_t cap);
 
 #endif /* SOURCE_H */

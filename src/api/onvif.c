@@ -290,13 +290,14 @@ static int chans(const vigil_config_t *c, chan_t *out)
     int n = 0;
     for (int i = 0; i < c->n_cameras && i < CHANNEL_MAX; ++i) {
         const config_camera_t *cam = &c->cameras[i];
-        if (!cam->url[0] || !cam->enabled) continue;
+        if (!cam_addr_set(&cam->addr) || !cam->enabled) continue;
         channel_status_t st;
         channels_status(i, &st);
         chan_t *o = &out[n++];
         memset(o, 0, sizeof *o);
         o->ch = i + 1;
-        o->has_sub = st.sub_status != CH_EMPTY || cam->sub_url[0];
+        cam_addr_t sub;
+        o->has_sub = st.sub_status != CH_EMPTY || cam_addr_sub(&cam->addr, &sub) == 0;
         if (cam->name[0]) snprintf(o->name, sizeof o->name, "%s", cam->name);
         else if (st.name[0]) snprintf(o->name, sizeof o->name, "%s", st.name);
         else snprintf(o->name, sizeof o->name, "CAM%d", i + 1);

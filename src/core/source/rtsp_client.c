@@ -127,35 +127,24 @@ static void auth_param(const char *h, const char *key, char *out, size_t cap)
 
 /* ---- connection ---------------------------------------------------------- */
 
-int rtsp_init(rtsp_t *r, const char *url)
+int rtsp_init(rtsp_t *r, const char *host, int port, const char *user, const char *pass, const char *path)
 {
     memset(r, 0, sizeof *r);
     r->fd = -1;
-    r->port = 554;
-    if (strncmp(url, "rtsp://", 7) != 0) return -1;
-
-    const char *p = url + 7;
-    const char *slash = strchr(p, '/');
-    const char *at = strchr(p, '@');
-    if (at && (!slash || at < slash)) {
-        const char *colon = memchr(p, ':', (size_t)(at - p));
-        size_t ul = (size_t)((colon ? colon : at) - p);
-        if (ul >= sizeof r->user) return -1;
-        memcpy(r->user, p, ul);
-        if (colon) {
-            size_t pl = (size_t)(at - colon - 1);
-            if (pl >= sizeof r->pass) return -1;
-            memcpy(r->pass, colon + 1, pl);
-        }
-        p = at + 1;
-    }
-    const char *hend = slash ? slash : p + strlen(p);
-    const char *colon = memchr(p, ':', (size_t)(hend - p));
-    size_t hl = (size_t)((colon ? colon : hend) - p);
-    if (hl == 0 || hl >= sizeof r->host) return -1;
-    memcpy(r->host, p, hl);
-    if (colon) r->port = atoi(colon + 1);
-    snprintf(r->url, sizeof r->url, "rtsp://%.*s%s", (int)(hend - p), p, slash ? slash : "/");
+    r->port = port > 0 && port < 65536 ? port : 554;
+    if (!user) user = "";
+    if (!pass) pass = "";
+    if (!path || !*path) path = "/";
+    if (!host || !*host || strlen(host) >= sizeof r->host || strlen(user) >= sizeof r->user ||
+        strlen(pass) >= sizeof r->pass)
+        return -1;
+    snprintf(r->host, sizeof r->host, "%s", host);
+    snprintf(r->user, sizeof r->user, "%s", user);
+    snprintf(r->pass, sizeof r->pass, "%s", pass);
+    int v6 = strchr(host, ':') != NULL;
+    int n = snprintf(r->url, sizeof r->url, "rtsp://%s%s%s:%d%s%s", v6 ? "[" : "", host, v6 ? "]" : "", r->port,
+                     *path == '/' ? "" : "/", path);
+    if (n < 0 || (size_t)n >= sizeof r->url) return -1;
 
     r->buf_cap = 128 * 1024;
     r->buf = malloc(r->buf_cap);
@@ -238,11 +227,21 @@ int rtsp_transport_channel(const char *transport)
     return p ? atoi(p + 12) : 0;
 }
 
+void rtsp_quote(const char *in, char *out, size_t cap)
+{
+    size_t k = 0;
+    for (; *in && k + 2 < cap; ++in) {
+        if (*in == '"' || *in == '\\') out[k++] = '\\';
+        out[k++] = *in;
+    }
+    if (cap) out[k < cap ? k : cap - 1] = 0;
+}
+
 static void auth_header(rtsp_t *r, const char *method, const char *uri, char *out, size_t cap)
 {
     out[0] = 0;
     if (r->auth == 1) {
-        char cred[160], b64[224];
+        char cred[CAM_USER_MAX + CAM_PASS_MAX], b64[(CAM_USER_MAX + CAM_PASS_MAX + 2) / 3 * 4 + 1];
         snprintf(cred, sizeof cred, "%s:%s", r->user, r->pass);
         b64_encode(cred, b64, sizeof b64);
         snprintf(out, cap, "Authorization: Basic %s\r\n", b64);
@@ -257,10 +256,14 @@ static void auth_header(rtsp_t *r, const char *method, const char *uri, char *ou
         }
         rtsp_digest_response(r->user, r->realm, r->pass, method, uri, r->nonce,
                              nc, cnonce, r->qop_auth ? "auth" : NULL, resp);
+        /* The username is a quoted-string: '"' and '\\' escaped (the hash
+         * takes it as it is). */
+        char quser[2 * CAM_USER_MAX];
+        rtsp_quote(r->user, quser, sizeof quser);
         int n = snprintf(out, cap,
                          "Authorization: Digest username=\"%s\", realm=\"%s\", nonce=\"%s\", "
                          "uri=\"%s\", response=\"%s\"%s",
-                         r->user, r->realm, r->nonce, uri, resp, extra);
+                         quser, r->realm, r->nonce, uri, resp, extra);
         if (n > 0 && (size_t)n < cap && r->opaque[0])
             n += snprintf(out + n, cap - (size_t)n, ", opaque=\"%s\"", r->opaque);
         if (n > 0 && (size_t)n < cap) snprintf(out + n, cap - (size_t)n, "\r\n");

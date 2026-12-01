@@ -13,6 +13,7 @@
 #include <unistd.h>
 #include <sys/socket.h>
 
+#include "cam_url.h"
 #include "cJSON.h"
 #include "cam_events.h"
 #include "channel.h"
@@ -295,26 +296,30 @@ static void test_ptz(void)
 static void test_urls(void)
 {
     char out[256];
-    CHECK(source_sub_url("dahua://admin:pw@10.0.0.5:37777/?ch=2&stream=main", out, sizeof out) == 0 &&
-          !strcmp(out, "dahua://admin:pw@10.0.0.5:37777/?ch=2&stream=sub"), "sub of main: %s", out);
-    CHECK(source_sub_url("dahua://10.0.0.5", out, sizeof out) == 0 && !strcmp(out, "dahua://10.0.0.5/?stream=sub"),
-          "sub of a bare host: %s", out);
-    CHECK(source_sub_url("dahua://10.0.0.5?ch=1", out, sizeof out) == 0 &&
-          !strcmp(out, "dahua://10.0.0.5/?ch=1&stream=sub"), "sub without a slash: %s", out);
-    CHECK(source_sub_url("dahua://10.0.0.5/?stream=sub", out, sizeof out) < 0, "the sub-stream has none");
-    CHECK(source_sub_url("dahua://10.0.0.5/?ch=0", out, 20) < 0, "does not fit");
-    source_t *s = source_create("dahua://u:p@cam.lan/?ch=3", 0);
-    CHECK(s && !strcmp(s->host, "cam.lan"), "dahua:// is a source");
+    cam_addr_t a = cam_url("dahua://admin:pw@10.0.0.5:37777/?ch=2&stream=main"), sub;
+    CHECK(cam_addr_sub(&a, &sub) == 0 && cam_stream_sub(&sub) && sub.channel == 2 && !strcmp(sub.host, "10.0.0.5") &&
+          !strcmp(sub.password, "pw"), "sub of main");
+    cam_addr_str(&sub, out, sizeof out);
+    CHECK(!strcmp(out, "dahua://10.0.0.5:37777/?ch=2&stream=sub"), "its text: %s", out);
+    a = cam_url("dahua://10.0.0.5/?stream=sub");
+    CHECK(cam_addr_sub(&a, &sub) < 0, "the sub-stream has none");
+    a = cam_url("dahua://u:p@cam.lan/?ch=3");
+    source_t *s = source_create(&a, 0);
+    CHECK(s && !strcmp(s->host, "cam.lan"), "dahua is a source");
     source_destroy(s);
-    CHECK(!source_create("dahua://", 0), "no host");
+    memset(&a, 0, sizeof a);
+    snprintf(a.protocol, sizeof a.protocol, "dahua");
+    CHECK(!source_create(&a, 0), "no host");
 
     dahua_ctl_t c;
     char err[64];
-    CHECK(dahua_ctl_init(&c, "dahua://op:se:cret@10.1.2.3:3777/?ch=5&stream=sub", NULL, err, sizeof err) == 0 &&
+    a = cam_url("dahua://op:se:cret@10.1.2.3:3777/?ch=5&stream=sub");
+    CHECK(dahua_ctl_init(&c, &a, NULL, err, sizeof err) == 0 &&
           !strcmp(c.user, "op") && !strcmp(c.pass, "se:cret") && c.port == 3777 && c.channel == 5 && c.stream == 1,
-          "the URL's parts");
+          "the camera's parts");
     dahua_ctl_close(&c);
-    CHECK(dahua_ctl_init(&c, "rtsp://10.1.2.3:554/cam/realmonitor?channel=1", NULL, err, sizeof err) == 0 &&
+    a = cam_url("rtsp://10.1.2.3:554/cam/realmonitor?channel=1");
+    CHECK(dahua_ctl_init(&c, &a, NULL, err, sizeof err) == 0 &&
           c.port == 37777 && c.channel == 0 && !strcmp(c.user, "admin"), "an RTSP camera's host on 37777");
     dahua_ctl_close(&c);
 
@@ -365,7 +370,8 @@ static void test_ctl(void)
     dahua_ctl_t c;
     char err[96];
     notes_t notes = { 0 };
-    dahua_ctl_init(&c, "dahua://admin:x@127.0.0.1/", NULL, err, sizeof err);
+    cam_addr_t a = cam_url("dahua://admin:x@127.0.0.1/");
+    dahua_ctl_init(&c, &a, NULL, err, sizeof err);
     c.fd = sv[0];
     c.notify = on_note;
     c.notify_user = &notes;

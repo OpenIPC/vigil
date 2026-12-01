@@ -10,8 +10,8 @@
  *           sendonly audio track set up, RTP sent on its interleaved
  *           channel; talk_rtsp.c)
  *
- * chosen like PTZ's: `talk: auto` takes NETIP for a netip:// camera and
- * the back channel for an rtsp:// one; netip / onvif force one (an RTSP
+ * chosen like PTZ's: `talk: auto` takes NETIP for a netip camera and
+ * the back channel for an rtsp one; netip / onvif force one (an RTSP
  * camera's NETIP on port 34567 of its host); off, none.
  *
  * What goes to the camera is G.711 at 8 kHz, A-law or µ-law as the camera
@@ -61,7 +61,7 @@ const char *talk_state_name(talk_state_t s);
 
 /* One channel's camera as the configuration has it. */
 typedef struct {
-    char url[512];                  /* "" no camera */
+    cam_addr_t addr;                /* protocol "": no camera */
     char mode[8];                   /* "auto", "netip", "onvif", "off" */
     int  enabled;
 } talk_camera_t;
@@ -129,7 +129,7 @@ typedef struct talk_drv {
     const char *name;
     /* Parse only (no connection): NULL with `err` when the camera cannot
      * be reached this way. */
-    void *(*create)(const char *url, const volatile int *quit, char *err, size_t cap);
+    void *(*create)(const cam_addr_t *cam, const volatile int *quit, char *err, size_t cap);
     void  (*destroy)(void *l);
     /* Ask whether the camera takes talk and in which codec, and hang up.
      * 0 with *codec; 1: it has none (`err` why); -1 with `err`. */
@@ -152,8 +152,8 @@ extern const talk_drv_t talk_drv_onvif;
 /* Replace the backends (tests); NULL: the real one. */
 void talk_set_drivers(const talk_drv_t *netip, const talk_drv_t *onvif);
 
-/* The backend a camera gets: auto picks NETIP for netip:// and the back
- * channel for rtsp:// (capture: and the rest, none). */
+/* The backend a camera gets: auto picks NETIP for netip and the back
+ * channel for rtsp (capture and the rest, none). */
 talk_backend_t talk_backend_for(const talk_camera_t *cam);
 
 /* NETIP: an OPTalk request, `action` "Claim", "Start" or "Stop", for

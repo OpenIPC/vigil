@@ -39,6 +39,8 @@
 
 #include <stddef.h>
 
+#include "cam_addr.h"
+
 #define ONVIF_EV_RETRY_AUTO 600     /* s between tries at a camera that had no events */
 
 /* ---- the wire (pure, for tests) ------------------------------------------- */
@@ -83,11 +85,11 @@ int onvif_ev_service(const char *xml, size_t len, char *out, size_t cap);
 
 typedef struct onvif_ev onvif_ev_t;
 
-/* Watch the events of channel `ch`'s (0-based) camera at `cam_url` (its
- * host, user and password), its device service at `onvif_url` (NULL or
+/* Watch the events of channel `ch`'s (0-based) camera `cam` (its host,
+ * user and password, copied), its device service at `onvif_url` (NULL or
  * "": found as above). `quiet`: events "auto" (a camera without them is
- * no news). NULL when the URL has no host or the thread cannot start. */
-onvif_ev_t *onvif_ev_start(int ch, const char *cam_url, const char *onvif_url, int quiet);
+ * no news). NULL when it has no host or the thread cannot start. */
+onvif_ev_t *onvif_ev_start(int ch, const cam_addr_t *cam, const char *onvif_url, int quiet);
 /* Tell it to stop (it unsubscribes on its way out), without waiting. */
 void onvif_ev_signal(onvif_ev_t *w);
 /* Wait for it to end and free it (signalled first if it was not). */

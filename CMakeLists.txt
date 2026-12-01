@@ -100,6 +100,7 @@ add_library(vigil_core STATIC
   src/core/camset.c
   src/core/camset_netip.c
   src/core/camset_onvif.c
+  src/core/cam_addr.c
   src/core/channel.c
   src/core/config.c
   src/core/config_schema.c

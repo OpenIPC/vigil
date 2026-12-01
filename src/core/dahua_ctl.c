@@ -19,29 +19,25 @@
 #define LOGIN_SECS 10
 #define RPC_MAX    (1u << 20)               /* an answer longer than this is not one we asked for */
 
-int dahua_ctl_init(dahua_ctl_t *c, const char *url, const volatile int *quit, char *err, size_t cap)
+int dahua_ctl_init(dahua_ctl_t *c, const cam_addr_t *a, const volatile int *quit, char *err, size_t cap)
 {
     memset(c, 0, sizeof *c);
     c->fd = -1;
     c->quit = quit;
     c->port = DH_PORT;
-    const char *path = "";
-    const char *scheme = !strncmp(url, "dahua://", 8) ? "dahua" : !strncmp(url, "rtsp://", 7) ? "rtsp" : "http";
-    int port = 0;
-    if (url_split(url, scheme, c->user, sizeof c->user, c->pass, sizeof c->pass, c->host, sizeof c->host, &port,
-                  &path) < 0) {
-        snprintf(err, cap, "not a camera URL");
+    if (!a->host[0] || strlen(a->host) >= sizeof c->host || strlen(a->user) >= sizeof c->user ||
+        strlen(a->password) >= sizeof c->pass) {
+        snprintf(err, cap, "no camera address Dahua's protocol can use");
         return -1;
     }
-    if (!strcmp(scheme, "dahua")) {
-        if (port > 0 && port < 65536) c->port = port;
-        char v[16];
-        if (url_query(path, "ch", v, sizeof v)) c->channel = atoi(v);
-        if (c->channel < 0 || c->channel > 255) c->channel = 0;
-        if (url_query(path, "stream", v, sizeof v) && (v[0] == 's' || v[0] == 'S' || v[0] == 'e' || v[0] == 'E'))
-            c->stream = 1;
+    snprintf(c->host, sizeof c->host, "%s", a->host);
+    snprintf(c->user, sizeof c->user, "%s", a->user[0] ? a->user : "admin");
+    snprintf(c->pass, sizeof c->pass, "%s", a->password);
+    if (cam_is(a, "dahua")) {
+        c->port = cam_port(a);
+        c->channel = a->channel >= 0 && a->channel <= 255 ? a->channel : 0;
+        c->stream = cam_stream_sub(a);
     }
-    if (!c->user[0]) snprintf(c->user, sizeof c->user, "admin");
     return 0;
 }
 
@@ -255,7 +251,7 @@ int dahua_ctl_login(dahua_ctl_t *c, int *auth, int *unreach, char *err, size_t c
     time_t deadline = time(NULL) + LOGIN_SECS;
     uint8_t h[DH_HDR_LEN];
     dh_realm_request(h);
-    char realm[128] = "", rnd[64] = "", body[200];
+    char realm[128] = "", rnd[64] = "", body[CAM_USER_MAX + 80];
     if (dahua_ctl_send(c, h, NULL, 0) < 0) {
         snprintf(err, cap, "send failed");
         return -1;

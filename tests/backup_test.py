@@ -205,8 +205,8 @@ def run(vigild, clip, tmp, procs):
           "the manifest: %s" % {k: man[k] for k in ("secrets", "kdf", "included")})
     if vigil_secret.HAVE:
         import re
-        url = re.search(r'url: "(netip://admin:enc:p1:[^@]+)@', files["vigil.yaml"]).group(1)
-        check(open_export(man, EXPORT_PASS, "config:cameras[0].url", url.split("admin:")[1]) == CAM_PASS,
+        pw = re.search(r'\n    password: "(enc:p1:[^"]+)"', files["vigil.yaml"]).group(1)
+        check(open_export(man, EXPORT_PASS, "config:cameras[0].password", pw) == CAM_PASS,
               "opened here with the export's password: the camera's password")
         sealed = re.findall(r'password_enc: "(enc:p1:[^"]+)"', files["vigil.users.yaml"])
         check(open_export(man, EXPORT_PASS, "users:dora.password", sealed[0]) == USER_PASS and
@@ -279,8 +279,8 @@ def run(vigild, clip, tmp, procs):
           "B's vigil.yaml: no password in the clear, nothing sealed for the export")
     if vigil_secret.HAVE:
         import re
-        sealed = re.search(r"enc:v1:[A-Za-z0-9+/=]+", cfg_b).group(0)
-        check(vigil_secret.open_value(bytes.fromhex(key_b), "config:cameras[0].url", sealed) == CAM_PASS,
+        sealed = re.search(r'\n    password: "(enc:v1:[A-Za-z0-9+/=]+)"', cfg_b).group(1)
+        check(vigil_secret.open_value(bytes.fromhex(key_b), "config:cameras[0].password", sealed) == CAM_PASS,
               "and the camera's password opens with B's own key")
 
     # ---- reset B's settings: the defaults, no users, a new key

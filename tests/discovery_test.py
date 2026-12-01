@@ -30,7 +30,20 @@ import vigil_secret
 from test_ports import free_port                  # noqa: E402  one registry for parallel ctest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-PW = "camPW1"
+# Every character a camera URL could not carry: the login goes into each
+# protocol's own message (NETIP's JSON, ONVIF's WS-Security, Dahua's
+# RPC2), never a URL.
+PW = 'p@ss:w/o?r#d "x" \\y %41 z'
+
+
+def where(c):
+    """A camera from GET /config/cameras written the short way, its
+    password as the API shows it ("***")."""
+    cred = c["user"] + (":" + c["password"] if c["password"] else "") + "@" if c["user"] or c["password"] else ""
+    port = ":%d" % c["port"] if c["port"] else ""
+    if c["protocol"] == "rtsp":
+        return "rtsp://%s%s%s%s" % (cred, c["host"], port, c["path"])
+    return "%s://%s%s%s/?ch=%d&stream=%s" % (c["protocol"], cred, c["host"], port, c["channel"], c["stream"])
 failures = []
 
 
@@ -121,7 +134,7 @@ def main():
     tcp = [free_port() for _ in range(3)]
     cfg = os.path.join(tmp, "vigil.yaml")
     with open(cfg, "w") as f:
-        f.write("cameras:\n  - url: \"rtsp://admin:keep@127.0.0.99/x\"\n    name: Old\n"
+        f.write("cameras:\n  - url: \"rtsp://admin:k33p-Old@127.0.0.99/x\"\n    name: Old\n"
                 "api:\n  listen: \"127.0.0.1:%d\"\n  auth: false\n"
                 "netip_server:\n  enabled: false\n" % api_port)
     common = ["--ports", ",".join(map(str, udp)), "--tcp-ports", ",".join(map(str, tcp)), "--password", PW]
@@ -257,7 +270,7 @@ def main():
                                {"device": "02:00:00:00:00:11", "password": PW, "name": "Gate"})
         raw_all += raw
         r = doc["results"][0]
-        check(r["ok"] and r["channel"] == 3 and r["url"] == "rtsp://admin:***@127.0.0.51:554/cam/realmonitor?channel=1&subtype=0",
+        check(r["ok"] and r["channel"] == 3 and r["url"] == "rtsp://127.0.0.51:554/cam/realmonitor?channel=1&subtype=0",
               "assign to channel 3: %s" % r)
         st, doc, raw = api.job("POST", "/api/v1/channels/1/assign", {"device": "02:00:00:00:00:12", "password": PW})
         check(not doc["results"][0]["ok"] and "has a camera" in doc["results"][0]["message"], "an occupied channel is refused")
@@ -267,30 +280,33 @@ def main():
         st, doc, raw = api.job("POST", "/api/v1/discovery/autoadd", {"user": "admin", "password": PW})
         raw_all += raw
         got = {r["device"]: (r.get("channel"), r.get("protocol"), r.get("url")) for r in doc["results"]}
-        check(got.get("02:00:00:00:00:10") == (2, "netip", "netip://admin:***@127.0.0.50:%d/?ch=0&stream=main" % tcp[0]) and
+        check(got.get("02:00:00:00:00:10") == (2, "netip", "netip://127.0.0.50:%d/?ch=0&stream=main" % tcp[0]) and
               got.get("02:00:00:00:00:12", (0,))[0] == 4 and got["02:00:00:00:00:12"][1] == "onvif" and
               got.get("02:00:00:00:00:13", (0,))[0] == 5 and "02:00:00:00:00:11" not in got,
               "auto-add fills 2, 4, 5 by address order: %s" % got)
         st, cams, raw = api.call("GET", "/api/v1/config/cameras")
-        urls = [c["url"] for c in cams]
+        urls = [where(c) for c in cams]
         check(len(cams) == 5 and urls[0] == "rtsp://admin:***@127.0.0.99/x" and cams[2]["name"] == "Gate" and
-              urls[3] == "rtsp://admin:***@127.0.0.52:554/main?a=1&b=2" and
-              cams[3]["sub_url"] == "rtsp://admin:***@127.0.0.52:554/sub?a=1&b=2" and
-              cams[2]["sub_url"].endswith("subtype=1"), "the configuration: %s" % cams)
+              urls[3] == "rtsp://admin:***@127.0.0.52:554/main?a=1&b=2" and cams[3]["sub_path"] == "/sub?a=1&b=2" and
+              cams[2]["sub_path"].endswith("subtype=1") and all("url" not in c for c in cams),
+              "the configuration: %s" % urls)
         check(cams[1]["name"] == "Porch0" and cams[3]["name"] == "fake2",
               "names: the NETIP camera's channel title, the ONVIF device's name: %s / %s" %
               (cams[1]["name"], cams[3]["name"]))
         with open(cfg) as f:
             saved = f.read()
-        sealed = re.findall(r"enc:v1:[A-Za-z0-9+/=]+@127\.0\.0\.(\d+)", saved)
-        check(PW not in saved and ":keep@" not in saved and {"99", "50", "51", "52", "53"} <= set(sealed),
+        items = re.split(r"^  - ", saved.split("\ncameras:\n", 1)[1].split("\n\n", 1)[0], flags=re.M)[1:]
+        sealed = [(re.search(r'host: "?127\.0\.0\.(\d+)"?\n', it) or re.search("()", "")).group(1) for it in items
+                  if re.search(r'\n    password: "enc:v1:[A-Za-z0-9+/=]+"\n', it)]
+        check(PW not in saved and "k33p-Old" not in saved and {"99", "50", "51", "52", "53"} <= set(sealed),
               "the file holds the passwords sealed (and kept the old one): %s" % sealed)
         if vigil_secret.HAVE:
             key = vigil_secret.read_key(os.path.join(os.path.dirname(cfg), "vigil.key"))
-            urls = re.findall(r'^  - url: "(.*)"$', saved, re.M)
-            opened = [vigil_secret.open_url(key, "config:cameras[%d].url" % i, u) for i, u in enumerate(urls)]
-            check(opened[0] == "rtsp://admin:keep@127.0.0.99/x" and all(PW in u for u in opened[1:5]),
-                  "and they open to what was set: %s" % [re.sub(PW, "PW", u) for u in opened])
+            pws = [re.search(r'\n    password: "([^"]*)"\n', it).group(1) for it in items]
+            opened = [vigil_secret.open_value(key, "config:cameras[%d].password" % i, v) if v else ""
+                      for i, v in enumerate(pws)]
+            check(opened[0] == "k33p-Old" and all(v == PW for v in opened[1:5]),
+                  "and they open to what was set: %s" % ["PW" if v == PW else v for v in opened])
         st, doc, raw = api.call("GET", "/api/v1/discovery")
         ch = {d["mac"]: d["channel"] for d in doc["devices"]}
         check(ch == {"02:00:00:00:00:10": 2, "02:00:00:00:00:11": 3, "02:00:00:00:00:12": 4, "02:00:00:00:00:13": 5},
@@ -307,7 +323,7 @@ def main():
             st, r, raw = test(nd)
             raw_all += raw
             check(st == 200 and r.get("ok") and r.get("codec") == "H.264" and r.get("width") == 640 and
-                  r.get("height") == 360 and r.get("url") == "netip://admin:***@127.0.0.1:%d/?ch=0&stream=main" % netip_port,
+                  r.get("height") == 360 and r.get("url") == "netip://127.0.0.1:%d/?ch=0&stream=main" % netip_port,
                   "test NETIP: H.264 640x360: %s" % r)
             st, r, raw = test(dict(nd, password="wrong"))
             raw_all += raw
@@ -319,7 +335,7 @@ def main():
         st, doc, raw = api.job("POST", "/api/v1/devices/test", od)
         raw_all += raw
         r = doc["results"][0]
-        check(r.get("url") == "rtsp://admin:***@127.0.0.52:554/main?a=1&b=2" and r.get("error") == "unreachable",
+        check(r.get("url") == "rtsp://127.0.0.52:554/main?a=1&b=2" and r.get("error") == "unreachable",
               "test ONVIF: GetStreamUri, then nothing at the RTSP address: %s" % r)
         st, doc, raw = api.job("POST", "/api/v1/devices/test", dict(od, password="wrong"))
         r = doc["results"][0]
@@ -337,12 +353,12 @@ def main():
 
         st, doc, raw = api.job("POST", "/api/v1/channels/6/assign",
                                {"manual": {"protocol": "rtsp", "address": "cam.example", "port": 8554, "user": "u",
-                                           "password": PW, "main": "/live/ch1", "sub": "rtsp://10.0.0.9/sub"},
+                                           "password": PW, "main": "rtsp://cam.example:8554/live/ch1", "sub": "/sub"},
                                 "name": "Hand"})
         raw_all += raw
         r = doc["results"][0]
-        check(r["ok"] and r["channel"] == 6 and r["url"] == "rtsp://u:***@cam.example:8554/live/ch1" and
-              r["sub_url"] == "rtsp://u:***@10.0.0.9/sub", "assign RTSP by hand to 6: %s" % r)
+        check(r["ok"] and r["channel"] == 6 and r["url"] == "rtsp://cam.example:8554/live/ch1" and
+              r["sub_url"] == "rtsp://cam.example:8554/sub", "assign RTSP by hand to 6: %s" % r)
         st, doc, raw = api.job("POST", "/api/v1/channels/6/assign",
                                {"manual": {"protocol": "dahua", "address": "10.0.0.7", "password": PW, "channel": 3}})
         check(not doc["results"][0]["ok"] and "has a camera" in doc["results"][0]["message"],
@@ -352,16 +368,17 @@ def main():
                                 "replace": True, "name": "Hand"})
         raw_all += raw
         r = doc["results"][0]
-        check(r["ok"] and r["url"] == "rtsp://admin:***@10.0.0.7:554/cam/realmonitor?channel=3&subtype=0" and
+        check(r["ok"] and r["url"] == "rtsp://10.0.0.7:554/cam/realmonitor?channel=3&subtype=0" and
               r["sub_url"].endswith("channel=3&subtype=1"), "replace with Dahua channel 3: %s" % r)
         st, doc, raw = api.job("POST", "/api/v1/channels/7/assign", {"manual": od})
         raw_all += raw
         r = doc["results"][0]
-        check(r["ok"] and r["url"] == "rtsp://admin:***@127.0.0.52:554/main?a=1&b=2" and
-              r["sub_url"] == "rtsp://admin:***@127.0.0.52:554/sub?a=1&b=2", "assign ONVIF by hand: %s" % r)
+        check(r["ok"] and r["url"] == "rtsp://127.0.0.52:554/main?a=1&b=2" and
+              r["sub_url"] == "rtsp://127.0.0.52:554/sub?a=1&b=2", "assign ONVIF by hand: %s" % r)
         st, cams, raw = api.call("GET", "/api/v1/config/cameras")
-        check(len(cams) == 7 and cams[5]["url"].startswith("rtsp://admin:***@10.0.0.7") and cams[5]["name"] == "Hand"
-              and cams[6]["url"].endswith("/main?a=1&b=2"), "the configuration: %s" % cams[5:])
+        check(len(cams) == 7 and where(cams[5]).startswith("rtsp://admin:***@10.0.0.7") and cams[5]["name"] == "Hand"
+              and where(cams[6]).endswith("/main?a=1&b=2") and cams[6]["onvif_path"] == "/onvif/device_service" and
+              cams[6]["onvif_port"] == tcp[1], "the configuration: %s" % [where(c) for c in cams[5:]])
 
         # Results while the scan runs: polled, they grow device by device.
         slow = {"targets": ["127.0.0.21", "127.0.0.22", "127.0.0.23"], "broadcast": False, "seconds": 4,

@@ -21,6 +21,7 @@
 #include <unistd.h>
 #include <sys/socket.h>
 
+#include "cam_url.h"
 #include "cJSON.h"
 #include "hal_capture.h"
 #include "netip_proto.h"
@@ -337,10 +338,10 @@ static void cams(const char *url0, const char *mode)
 {
     ptz_camera_t c[2];
     memset(c, 0, sizeof c);
-    snprintf(c[0].url, sizeof c[0].url, "%s", url0);
+    c[0].addr = cam_url(url0);
     snprintf(c[0].mode, sizeof c[0].mode, "%s", mode);
     c[0].enabled = 1;
-    snprintf(c[1].url, sizeof c[1].url, "capture:0");
+    c[1].addr = cam_url("capture:0");
     snprintf(c[1].mode, sizeof c[1].mode, "auto");
     c[1].enabled = 1;
     ptz_apply(c, 2);
@@ -348,18 +349,18 @@ static void cams(const char *url0, const char *mode)
 
 static void test_backend_choice(void)
 {
-    ptz_camera_t c = { .url = "netip://10.0.0.2/", .mode = "auto", .enabled = 1 };
+    ptz_camera_t c = { .addr = cam_url("netip://10.0.0.2/"), .mode = "auto", .enabled = 1 };
     CHECK(ptz_backend_for(&c) == PTZ_BACKEND_NETIP, "netip:// auto: NETIP");
-    snprintf(c.url, sizeof c.url, "rtsp://10.0.0.2/s");
+    c.addr = cam_url("rtsp://10.0.0.2/s");
     CHECK(ptz_backend_for(&c) == PTZ_BACKEND_ONVIF, "rtsp:// auto: ONVIF");
     snprintf(c.mode, sizeof c.mode, "netip");
     CHECK(ptz_backend_for(&c) == PTZ_BACKEND_NETIP, "rtsp:// forced netip");
     snprintf(c.mode, sizeof c.mode, "off");
     CHECK(ptz_backend_for(&c) == PTZ_BACKEND_NONE, "off");
-    snprintf(c.url, sizeof c.url, "capture:1");
+    c.addr = cam_url("capture:1");
     snprintf(c.mode, sizeof c.mode, "auto");
     CHECK(ptz_backend_for(&c) == PTZ_BACKEND_NONE, "capture: none");
-    snprintf(c.url, sizeof c.url, "netip://h/");
+    c.addr = cam_url("netip://h/");
     c.enabled = 0;
     CHECK(ptz_backend_for(&c) == PTZ_BACKEND_NONE, "disabled: none");
 }

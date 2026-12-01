@@ -478,7 +478,7 @@ void cs_apply(const cs_camera_t *cams, int n)
             ch->cam = c;
             unsigned gen = ch->info.gen;
             info_init(&ch->info);
-            ch->info.state = c.url[0] && c.enabled ? CS_IDLE : CS_OFF;
+            ch->info.state = cam_addr_set(&c.addr) && c.enabled ? CS_IDLE : CS_OFF;
             ch->info.gen = gen + 1;
         }
     }
@@ -578,7 +578,7 @@ static void do_read(const cs_camera_t *cam, cs_info_t *out)
 static int camera(int ch, cs_camera_t *out)
 {
     pthread_mutex_lock(&g_mu);
-    int ok = ch >= 0 && ch < g_n && g_ch[ch].cam.url[0] && g_ch[ch].cam.enabled;
+    int ok = ch >= 0 && ch < g_n && cam_addr_set(&g_ch[ch].cam.addr) && g_ch[ch].cam.enabled;
     if (ok) *out = g_ch[ch].cam;
     pthread_mutex_unlock(&g_mu);
     return ok ? 0 : -1;

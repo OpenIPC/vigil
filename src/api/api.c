@@ -511,9 +511,10 @@ static cJSON *status_json(void)
         if (!o) break;
         cJSON_AddNumberToObject(o, "camera", i + 1);
         if (i < c->n_cameras) {
-            char red[1024];
-            schema_redact_url(c->cameras[i].url, red, sizeof red);
-            cJSON_AddStringToObject(o, "url", red);
+            /* Where, for people: never the user or the password. */
+            char where[512];
+            cam_addr_str(&c->cameras[i].addr, where, sizeof where);
+            cJSON_AddStringToObject(o, "url", where);
             cJSON_AddStringToObject(o, "name", c->cameras[i].name);
             cJSON_AddBoolToObject(o, "enabled", c->cameras[i].enabled);
         } else {

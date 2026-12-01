@@ -503,9 +503,8 @@ static void apply_ptz(const vigil_config_t *c)
     int n = c->n_cameras < PTZ_CH_MAX ? c->n_cameras : PTZ_CH_MAX;
     memset(cams, 0, sizeof cams);
     for (int i = 0; i < n; ++i) {
-        snprintf(cams[i].url, sizeof cams[i].url, "%s", c->cameras[i].url);
+        cams[i].addr = c->cameras[i].addr;
         snprintf(cams[i].mode, sizeof cams[i].mode, "%s", c->cameras[i].ptz[0] ? c->cameras[i].ptz : "auto");
-        snprintf(cams[i].onvif_url, sizeof cams[i].onvif_url, "%s", c->cameras[i].onvif_url);
         cams[i].enabled = c->cameras[i].enabled;
     }
     ptz_apply(cams, n);
@@ -519,7 +518,7 @@ static void apply_talk(const vigil_config_t *c)
     int n = c->n_cameras < TALK_CH_MAX ? c->n_cameras : TALK_CH_MAX;
     memset(cams, 0, sizeof cams);
     for (int i = 0; i < n; ++i) {
-        snprintf(cams[i].url, sizeof cams[i].url, "%s", c->cameras[i].url);
+        cams[i].addr = c->cameras[i].addr;
         snprintf(cams[i].mode, sizeof cams[i].mode, "%s", c->cameras[i].talk[0] ? c->cameras[i].talk : "auto");
         cams[i].enabled = c->cameras[i].enabled;
     }
@@ -534,9 +533,8 @@ static void apply_detect(const vigil_config_t *c)
     int n = c->n_cameras < DET_CH_MAX ? c->n_cameras : DET_CH_MAX;
     memset(cams, 0, sizeof cams);
     for (int i = 0; i < n; ++i) {
-        snprintf(cams[i].url, sizeof cams[i].url, "%s", c->cameras[i].url);
+        cams[i].addr = c->cameras[i].addr;
         snprintf(cams[i].events, sizeof cams[i].events, "%s", c->cameras[i].events[0] ? c->cameras[i].events : "auto");
-        snprintf(cams[i].onvif_url, sizeof cams[i].onvif_url, "%s", c->cameras[i].onvif_url);
         cams[i].enabled = c->cameras[i].enabled;
     }
     det_apply(cams, n);
@@ -550,8 +548,7 @@ static void apply_camset(const vigil_config_t *c)
     int n = c->n_cameras < CS_CH_MAX ? c->n_cameras : CS_CH_MAX;
     memset(cams, 0, sizeof cams);
     for (int i = 0; i < n; ++i) {
-        snprintf(cams[i].url, sizeof cams[i].url, "%s", c->cameras[i].url);
-        snprintf(cams[i].onvif_url, sizeof cams[i].onvif_url, "%s", c->cameras[i].onvif_url);
+        cams[i].addr = c->cameras[i].addr;
         cams[i].enabled = c->cameras[i].enabled;
     }
     cs_apply(cams, n);
@@ -780,15 +777,21 @@ int main(int argc, char **argv)
     vigil_config_t cfg;
     config_get(&cfg);
     /* A value that does not fit is refused, not shortened: a shortened URL
-     * or path can still be valid, and name another camera or directory. */
+     * or path can still be valid, and name another camera or directory.
+     * -c takes a camera as the URL older files had (cam_addr_from_url:
+     * the credentials as written), for a quick run. */
     int too_long = 0;
-    for (int i = 0; i < n_urls; ++i)
-        if (strlen(urls[i]) >= sizeof cfg.cameras[0].url) {
-            char red[sizeof cfg.cameras[0].url];
+    static cam_addr_t cli_cams[CHANNEL_MAX];
+    for (int i = 0; i < n_urls; ++i) {
+        char why[96];
+        memset(&cli_cams[i], 0, sizeof cli_cams[i]);
+        if (cam_addr_from_url(urls[i], &cli_cams[i], why, sizeof why) < 0) {
+            char red[512];
             schema_redact_url(urls[i], red, sizeof red);
-            vg_log("-c %.64s...: too long (at most %zu bytes)", red, sizeof cfg.cameras[0].url - 1);
+            vg_log("-c %.64s: %s", red, why);
             too_long = 1;
         }
+    }
     if (rec_dir && strlen(rec_dir) >= sizeof cfg.record.path) {
         vg_log("-o %.64s...: too long (at most %zu bytes)", rec_dir, sizeof cfg.record.path - 1);
         too_long = 1;
@@ -802,7 +805,9 @@ int main(int argc, char **argv)
         for (int i = 0; i < n_urls; ++i) {
             config_camera_t *cam = &cfg.cameras[i];
             memset(cam, 0, sizeof *cam);
-            snprintf(cam->url, sizeof cam->url, "%s", urls[i]);
+            cam->addr = cli_cams[i];
+            cam_addr_wipe(&cli_cams[i]);
+            if (!cam->addr.stream[0]) snprintf(cam->addr.stream, sizeof cam->addr.stream, "main");
             snprintf(cam->events, sizeof cam->events, "auto");
             snprintf(cam->audio, sizeof cam->audio, "auto");
             snprintf(cam->metadata, sizeof cam->metadata, "auto");

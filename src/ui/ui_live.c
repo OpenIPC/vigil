@@ -2594,7 +2594,7 @@ static int on_screen(int ch)
 
 /* What the tiles do not show becomes a notification (ui_note: the
  * bell's list, not over the screen): recording trouble (failed, waiting
- * for a disk), a channel that cannot run (no decoder, bad URL), a
+ * for a disk), a channel that cannot run (no decoder, bad address), a
  * configuration that could not be applied, and a camera failing to
  * connect, going offline or coming back while its tile is not on the
  * screen; and every licence plate read. "REC on", "added", "config
@@ -2618,7 +2618,7 @@ static void event_note(const ui_event_t *ev)
     }
     if (!strncmp(t, "REC ", 4) && strcmp(t, "REC on"))
         sev = UI_NOTE_WARN;
-    else if (!strcmp(t, "no decoder") || !strcmp(t, "bad URL") || (!strncmp(t, "config:", 7) && strstr(t, "failed")))
+    else if (!strcmp(t, "no decoder") || !strcmp(t, "bad address") || (!strncmp(t, "config:", 7) && strstr(t, "failed")))
         sev = UI_NOTE_BAD;
     else if (off && (!strcmp(t, "offline") || !strcmp(t, "down")))
         sev = UI_NOTE_WARN;

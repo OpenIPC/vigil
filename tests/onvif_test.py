@@ -306,7 +306,7 @@ def main():
         log = re.sub(r"/\S+", "", open(log_path).read())
         check("annapw" not in log and "secret" not in log, "no password in the log")
         files = open(cfg).read() + open(os.path.join(tmp, "users.yaml")).read()
-        check("admin:cam@" not in files and "annapw" not in files and "netip://admin:enc:v1:" in files and
+        check("admin:cam@" not in files and "annapw" not in files and '\n    password: "enc:v1:' in files and
               "password_enc:" in files, "the files hold the passwords sealed")
     finally:
         vd.terminate()

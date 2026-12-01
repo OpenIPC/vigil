@@ -416,9 +416,12 @@ static void describe(char *out, size_t cap, const char *label, const char *sep, 
         break;
     case SCHEMA_ENUM:
         n += (size_t)snprintf(out + n, cap - n, " One of:");
+        /* "" (an empty value, as a camera's protocol for no camera) is
+         * written as YAML has it. */
         for (const char *const *e = f->values; *e && n < cap; ++e)
-            n += (size_t)snprintf(out + n, cap - n, " %s%s", *e, e[1] ? "," : ".");
-        if (f->def_str && n < cap) snprintf(out + n, cap - n, " Default %s.", f->def_str);
+            n += (size_t)snprintf(out + n, cap - n, " %s%s", **e ? *e : "\"\"", e[1] ? "," : ".");
+        if (f->def_str && n < cap)
+            snprintf(out + n, cap - n, " Default %s.", *f->def_str ? f->def_str : "\"\"");
         break;
     case SCHEMA_BOOL:
         snprintf(out + n, cap - n, " Default %s.", f->def_int ? "true" : "false");

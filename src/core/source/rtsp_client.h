@@ -16,6 +16,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "cam_addr.h"
 #include "rtp_audio.h"
 #include "vg_types.h"
 
@@ -23,11 +24,11 @@
 #define RTSP_SPROP_BYTES  256
 
 typedef struct {
-    /* From the URL. */
+    /* Where, and the login (only ever in the Authorization header). */
     char host[128];
     int  port;
-    char user[64], pass[64];
-    char url[512];                  /* request URL, credentials stripped */
+    char user[CAM_USER_MAX], pass[CAM_PASS_MAX];
+    char url[512];                  /* request URL: rtsp://host:port/path, no credentials */
 
     /* Connection state. */
     int  fd;
@@ -79,8 +80,10 @@ typedef struct {
     int      fail;                  /* its kind: src_fail_t (source.h) */
 } rtsp_t;
 
-/* Parse rtsp://[user[:pass]@]host[:port]/path into `r`. Returns 0 or -1. */
-int rtsp_init(rtsp_t *r, const char *url);
+/* Set `r` up for rtsp://host:port/path (port 0: 554; path "": "/"),
+ * logging in as `user` with `pass` (NULL or "": none; any characters).
+ * Returns 0 or -1 (a field too long, no host). */
+int rtsp_init(rtsp_t *r, const char *host, int port, const char *user, const char *pass, const char *path);
 
 /* Connect (timeout `connect_ms`), DESCRIBE, SETUP, PLAY. Returns 0 on
  * success; on failure -1 with r->err set and the connection closed. */
@@ -99,6 +102,10 @@ int rtsp_keepalive(rtsp_t *r);
 void rtsp_close(rtsp_t *r);
 
 void rtsp_free(rtsp_t *r);
+
+/* `in` as the inside of an HTTP quoted-string ('"' and '\\' escaped), cut
+ * to fit `cap`. */
+void rtsp_quote(const char *in, char *out, size_t cap);
 
 /* RFC 2617 Digest response (MD5). qop NULL/"" = legacy form without
  * nc/cnonce. Exposed for tests. */

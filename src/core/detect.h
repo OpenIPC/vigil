@@ -20,7 +20,7 @@
  * cannot do is not in its det_caps_t, and is neither shown nor written.
  *
  * Backends (detect_netip.c, detect_onvif.c), chosen per camera as its
- * events are (cameras[].events: netip, onvif; auto: NETIP for netip://,
+ * events are (cameras[].events: netip, onvif; auto: NETIP for netip,
  * ONVIF for the others):
  *   NETIP  Xiongmai's configuration (ConfigGet 1042 / ConfigSet 1040):
  *          Detect.MotionDetect, Detect.HumanDetection (with its PedRule
@@ -127,8 +127,7 @@ typedef struct {
 
 /* One channel's camera as the configuration has it. */
 typedef struct {
-    char url[512];                      /* "" no camera */
-    char onvif_url[160];
+    cam_addr_t addr;                    /* protocol "": no camera */
     char events[12];                    /* "auto", "netip", "onvif", "majestic", "off" */
     int  enabled;
 } det_camera_t;

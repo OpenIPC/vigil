@@ -2356,7 +2356,7 @@ int mgmt_scan_impact(const char *name, mgmt_scan_impact_t *im, char *err, size_t
     config_to_store(c, rc);
     uint32_t cams = 0, assigned = 0;
     for (int i = 0; i < c->n_cameras && i < REC_CAMS; ++i)
-        if (c->cameras[i].url[0]) cams |= 1u << i;
+        if (c->cameras[i].addr.protocol[0]) cams |= 1u << i;
     for (int g = 0; g < rc->n_groups; ++g) assigned |= rc->groups[g].cams;
     int nt = rec_store_targets(ts, REC_TARGETS);
     uint32_t on_groups = 0, other_groups = 0;

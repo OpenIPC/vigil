@@ -211,8 +211,9 @@ static void random_bytes(unsigned char *b, size_t n) { vg_random(b, n, VG_RAND_W
 static void digest_header(const char *www, const char *user, const char *pass, const char *path, char *out,
                           size_t cap)
 {
-    char realm[128], nonce[192], opaque[128], qop[64], resp[33], cn[17];
+    char realm[128], nonce[192], opaque[128], qop[64], resp[33], cn[17], quser[2 * CAM_USER_MAX];
     unsigned char rb[8];
+    rtsp_quote(user, quser, sizeof quser);
     auth_param(www, "realm", realm, sizeof realm);
     auth_param(www, "nonce", nonce, sizeof nonce);
     auth_param(www, "opaque", opaque, sizeof opaque);
@@ -223,7 +224,7 @@ static void digest_header(const char *www, const char *user, const char *pass, c
     rtsp_digest_response(user, realm, pass, "POST", path, nonce, "00000001", cn, q ? "auth" : NULL, resp);
     snprintf(out, cap,
              "Digest username=\"%s\", realm=\"%s\", nonce=\"%s\", uri=\"%s\", response=\"%s\", algorithm=MD5%s%s%s%s%s%s",
-             user, realm, nonce, path, resp, q ? ", qop=auth, nc=00000001, cnonce=\"" : "", q ? cn : "",
+             quser, realm, nonce, path, resp, q ? ", qop=auth, nc=00000001, cnonce=\"" : "", q ? cn : "",
              q ? "\"" : "", opaque[0] ? ", opaque=\"" : "", opaque, opaque[0] ? "\"" : "");
 }
 
@@ -435,32 +436,17 @@ static void onvif_clock(onvif_t *o)
     free(r.body);
 }
 
-int disc_url_with_creds(const char *uri, const char *user, const char *pass, char *out, size_t cap)
-{
-    const char *p = strstr(uri, "://");
-    if (!p || !disc_cred_ok(user, 1) || !disc_cred_ok(pass, 0)) return -1;
-    p += 3;
-    size_t auth = strcspn(p, "/?#");
-    const char *at = NULL;
-    for (const char *q = p; q < p + auth; ++q)
-        if (*q == '@') at = q;
-    const char *hostpart = at ? at + 1 : p;
-    int n = snprintf(out, cap, "%.*s%s:%s@%s", (int)(p - uri), uri, user, pass, hostpart);
-    return n > 0 && (size_t)n < cap ? 0 : -1;
-}
-
 disc_rc_t disc_onvif_stream_uris(const disc_device_t *d, const char *user, const char *pass, int channel,
-                                 char *url, size_t ucap, char *sub, size_t scap, char *err, size_t errcap)
+                                 cam_addr_t *a, char *err, size_t errcap)
 {
     onvif_t o, m;
-    if (ucap) url[0] = 0;
-    if (scap) sub[0] = 0;
+    memset(a, 0, sizeof *a);
     if (!d->xaddr[0] || onvif_init(&o, d->xaddr, d, user, pass) < 0) {
         snprintf(err, errcap, "no ONVIF service address");
         return DISC_EUNSUPPORTED;
     }
-    if (!disc_cred_ok(o.user, 1) || !disc_cred_ok(o.pass, 0)) {
-        snprintf(err, errcap, "the user or password has characters a camera URL cannot carry");
+    if (strlen(o.user) >= sizeof a->user || strlen(o.pass) >= sizeof a->password) {
+        snprintf(err, errcap, "the user or the password is too long");
         return DISC_EINVAL;
     }
     onvif_clock(&o);
@@ -514,11 +500,23 @@ disc_rc_t disc_onvif_stream_uris(const disc_device_t *d, const char *user, const
             snprintf(err, errcap, "GetStreamUri: no rtsp:// URI");
             return DISC_EPROTO;
         }
-        if (disc_url_with_creds(uri, o.user, o.pass, i ? sub : url, i ? scap : ucap) < 0) {
+        /* The camera's URI, any credentials it put in replaced by the
+         * login (which is never written into a URL). */
+        cam_addr_t u = { 0 };
+        char why[64];
+        if (cam_addr_from_url(uri, &u, why, sizeof why) < 0 || !cam_is(&u, "rtsp")) {
             if (i) break;
-            snprintf(err, errcap, "the stream URL is too long");
+            snprintf(err, errcap, "GetStreamUri: %s", why[0] ? why : "not an rtsp:// URI");
             return DISC_EPROTO;
         }
+        if (!i) {
+            *a = u;
+            snprintf(a->user, sizeof a->user, "%s", o.user);
+            snprintf(a->password, sizeof a->password, "%s", o.pass);
+        } else if (!strcasecmp(u.host, a->host) && cam_port(&u) == cam_port(a)) {
+            snprintf(a->sub_path, sizeof a->sub_path, "%s", u.path);
+        }
+        cam_addr_wipe(&u);
     }
     return DISC_OK;
 }

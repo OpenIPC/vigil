@@ -70,7 +70,6 @@
 #include "netip_proto.h"
 #include "source.h"
 
-#define NETIP_PORT       34567
 #define MSG_LOGIN        1000
 #define MSG_KEEPALIVE    1006
 #define MSG_TITLE        1048       /* config get "ChannelTitle" (python-dvr: ChannelTitle) */
@@ -87,7 +86,7 @@
 #define FRAME_MAX        (4u << 20)
 
 typedef struct {
-    char     user[64], pass[64], host[128];
+    char     user[CAM_USER_MAX], pass[CAM_PASS_MAX], host[128];
     int      port, channel;
     char     stream[8];             /* "Main" / "Extra" */
     int      fd;
@@ -250,19 +249,18 @@ static int netip_create(source_t *s)
 {
     netip_t *n = calloc(1, sizeof *n);
     if (!n) return -1;
-    const char *path;
-    n->port = NETIP_PORT;
-    if (url_split(s->url, "netip", n->user, sizeof n->user, n->pass, sizeof n->pass,
-                  n->host, sizeof n->host, &n->port, &path) < 0) {
+    const cam_addr_t *a = &s->addr;
+    if (!a->host[0] || strlen(a->host) >= sizeof n->host || strlen(a->user) >= sizeof n->user ||
+        strlen(a->password) >= sizeof n->pass) {
         free(n);
         return -1;
     }
-    if (!n->user[0]) snprintf(n->user, sizeof n->user, "admin");
-    char v[16];
-    n->channel = url_query(path, "ch", v, sizeof v) ? atoi(v) : 0;
-    snprintf(n->stream, sizeof n->stream, "Main");
-    if (url_query(path, "stream", v, sizeof v) && (v[0] == 'e' || v[0] == 'E' || v[0] == 's'))
-        snprintf(n->stream, sizeof n->stream, "Extra");
+    snprintf(n->host, sizeof n->host, "%s", a->host);
+    n->port = cam_port(a);
+    snprintf(n->user, sizeof n->user, "%s", a->user[0] ? a->user : "admin");
+    snprintf(n->pass, sizeof n->pass, "%s", a->password);
+    n->channel = a->channel;
+    snprintf(n->stream, sizeof n->stream, "%s", cam_stream_sub(a) ? "Extra" : "Main");
     n->fd = -1;
     n->ai_wait = -1;
     ai_pair_init(&n->pair, AI_PIC_BOTH);
@@ -322,7 +320,7 @@ int netip_title_parse(const char *reply, int ch, char *out, size_t cap)
 static int netip_login(source_t *s)
 {
     netip_t *n = s->priv;
-    char hash[9], req[256], reply[4096];
+    char req[512], reply[4096];
     n->session = 0;
     n->seq = 0;
     s->fail = SRC_FAIL_OTHER;
@@ -331,10 +329,10 @@ static int netip_login(source_t *s)
         s->fail = SRC_FAIL_UNREACHABLE;
         return -1;
     }
-    md5_sofia(n->pass, hash);
-    snprintf(req, sizeof req,
-             "{\"EncryptType\":\"MD5\",\"LoginType\":\"DVRIP-Web\",\"PassWord\":\"%s\",\"UserName\":\"%s\"}",
-             hash, n->user);
+    if (netip_login_body(n->user, n->pass, req, sizeof req) < 0) {
+        snprintf(s->err, sizeof s->err, "the user name is too long");
+        return -1;
+    }
     if (transact(s, MSG_LOGIN, req, reply, sizeof reply, TRANSACT_SECS) < 0) return -1;
     int ret = json_int(reply, "Ret", -1);
     if (ret != 100 && ret != 515) {
@@ -975,43 +973,6 @@ static void netip_destroy(source_t *s)
     s->priv = NULL;
 }
 
-/* Append `s` (n bytes) to out[*len]; -1 if it does not fit. */
-static int put(char *out, size_t cap, size_t *len, const char *s, size_t n)
-{
-    if (*len + n >= cap) return -1;
-    memcpy(out + *len, s, n);
-    *len += n;
-    out[*len] = 0;
-    return 0;
-}
-
-/* Xiongmai's sub-stream is the same channel with stream=extra: the URL
- * with that instead of stream=main (or no stream). */
-static int netip_sub_url(const char *url, char *out, size_t cap)
-{
-    char user[64], pass[64], host[128], v[16];
-    int port = NETIP_PORT;
-    const char *path;
-    if (url_split(url, "netip", user, sizeof user, pass, sizeof pass, host, sizeof host, &port,
-                  &path) < 0)
-        return -1;
-    if (url_query(path, "stream", v, sizeof v) && (v[0] == 'e' || v[0] == 'E' || v[0] == 's'))
-        return -1;                          /* the sub-stream already */
-    const char *q = strchr(path, '?');
-    size_t len = 0;
-    if (put(out, cap, &len, url, (size_t)((q ? q : path + strlen(path)) - url)) < 0 ||
-        (!*path && put(out, cap, &len, "/", 1) < 0) || put(out, cap, &len, "?", 1) < 0)
-        return -1;
-    for (q = q ? q + 1 : NULL; q && *q; ) {
-        size_t n = strcspn(q, "&");
-        if (n && strncmp(q, "stream=", 7) != 0 &&
-            (put(out, cap, &len, q, n) < 0 || put(out, cap, &len, "&", 1) < 0))
-            return -1;
-        q += n + (q[n] == '&');
-    }
-    return put(out, cap, &len, "stream=extra", 12);
-}
-
 const source_ops_t source_netip_ops = {
     .scheme  = "netip",
     .create  = netip_create,
@@ -1019,6 +980,5 @@ const source_ops_t source_netip_ops = {
     .poll    = netip_poll,
     .close   = netip_close,
     .destroy = netip_destroy,
-    .sub_url = netip_sub_url,
     .title   = netip_title,
 };
