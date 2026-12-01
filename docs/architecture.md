@@ -332,7 +332,8 @@ camera, the oldest deleted below a free-space reserve.
 
 Before anything is written, `rec_place.c` decides whether the directory
 may be recorded to at all: only on a disk, never on the root filesystem (a
-board's flash) unless `record.allow_rootfs` says it is a disk, never on RAM
+board's flash; `record.allow_rootfs`, for the host tests, lets them
+record into the build tree), never on RAM
 or flash filesystems ([api.md](api.md#where-recordings-may-go)). A target
 refused, or whose disk goes away, is looked at again every 10 s; the
 channels keep their video meanwhile.

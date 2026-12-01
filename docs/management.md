@@ -22,13 +22,13 @@ The same actions are in the HTTP API ([api.md](api.md#management)).
 | | Alarm center | works | Every event POSTed as JSON to `http://server:port/path`, and a heartbeat. |
 | | QoS | works | DSCP marking of vigild's own packets (`qos`): off, standard (RFC 4594: video AF41, management CS2, cameras AF41, alarms AF21) or custom values 0..63 per class; applied at once. Other programs (sshd, ntpd) are not marked: the firmware's kernel has no netfilter, so no iptables `DSCP` target. |
 | | P2P | works | Camex networks joined, up to 8 (`p2p`, [p2p.md](p2p.md)): a camex client each, supervised by vigild (started again with growing pauses, only a changed entry restarted), with its state, tunnel address and mesh peers. Needs camex on the image (the firmware's `camex` package, selected by `vigil`); without it the page says so. |
-| Storage | Basic | works | The recording pool's state: size, chunks, free and recording, the medium, what the main streams and the recorded sub-streams take, the oldest video of each camera's streams, a rebuild's progress, the event images' share and what it holds ([recording.md](recording.md)); when the disk is full: overwrite the oldest recordings, or stop (event `REC disk full`); segment length in minutes (local inputs only); the recording directory; the event images' share (% of the disk). |
-| | Schedule | works | A week per camera in half hours: continuous, motion only, off. Motion only records while the camera reports a detection, or an alarm whose rule records ([api.md](api.md#alarms)), from `record.pre_s` before to `record.post_s` after ([recording.md](recording.md#pre-and-post)). |
-| | Disk Manager | works | One list: a row per disk (its one partition on it; partitions of their own where a disk has several), the arrays, the shares, a disk recorded onto that is not connected; each with capacity, use, mode (Record / Read only / Not used: `record_targets`, [recording.md](recording.md#several-targets)), group, state, SMART verdict, oldest video; format (ext4 by default where `mkfs.ext4` exists, else exFAT; FAT32), mount, unmount. |
+| Storage | Basic | works | Settings only: when the disk is full: overwrite the oldest recordings, or stop (event `REC disk full`); segment length in minutes (local inputs only); the event images' share (% of the disk). No recording directory: recording goes onto each disk, array or share set to Record in Disk Manager, into its own directory there (`rec`, [below](#recording-where)). |
+| | Schedule | works | A week per camera in half hours: continuous, motion only, off. Motion only records while the camera reports a detection, or an alarm whose rule records ([api.md](api.md#alarms)), from `record.pre_s` before to `record.post_s` after ([recording.md](recording.md#pre-and-post)). Per camera, too: Record sub-stream too (`cameras[].record_sub`), also for a channel whose camera is not added yet. |
+| | Disk Manager | works | One list: a row per disk (its one partition on it; partitions of their own where a disk has several), the arrays, the shares, a disk recorded onto that is not connected; each with capacity, use, mode (Record / Read only / Not used: `record_targets`, [recording.md](recording.md#several-targets)), group, state, SMART verdict (a link to the disk's SMART in Disk Maintenance), and under a row holding recordings its oldest and newest video; format (ext4 by default where `mkfs.ext4` exists, else exFAT; FAT32), mount, unmount. |
 | | RAID | works (emulation; no board yet) | Arrays of whole disks through Linux md and mdadm: RAID 1, 0, 10, 5 where the kernel has them; made, formatted and mounted in one go, their state (clean, resyncing, degraded, rebuilding with its progress, failed) and members, a failed disk replaced and rebuilt onto, deleted; the `raid_degraded` alarm. An array is one disk to everything else ([below](#raid)). |
 | | Disk Groups | works | Which cameras record onto which disks and shares; a group of redundant disks keeps a copy. |
 | | Disk Maintenance | works | SMART of a SATA disk or a USB enclosure that passes ATA commands (verdict, identity, attributes with the important ones highlighted, self-tests and their log); a surface scan (Read, Verify, Write) with a sector map. |
-| | Disk Quota | works | Quotas added like groups, each with its channels (a channel in one at most): the most space (GB) their main streams' recordings take together and the most days any is kept, the same for their sub-streams; whether each channel's sub-stream is recorded too, and the sub-streams' share of a full disk. |
+| | Disk Quota | works | Quotas added like groups, each with its channels (a channel in one at most): the most space (GB) their main streams' recordings take together and the most days any is kept, the same for their sub-streams. Whether a channel's sub-stream is recorded is the Schedule's; the sub-streams' share of a full pool (`record.sub_share`) is the file's and the API's only. |
 | | Network Storage | works | Up to 8 shares, SMB (CIFS, SMB2/3; SMB1 only where the kernel has nothing else, guest or a user) and NFS 3 or 4 (4.2, else 4.1, else 4.0), each mounted at `/mnt/nas/<name>`; Test mounts, writes and reads a file. |
 | System | General | works | Device name (host name), language (English for now), date and time, time zone with DST, NTP, date and time format. |
 | Alarm | Live alarms, Camera events, System alarms, Actions | works | The alarm rules ([api.md](api.md#alarms), [ui.md](ui.md#alarm)): what each alarm does and when it is armed. The system's own alarms come from here ([below](#the-systems-alarms)). |
@@ -138,7 +138,7 @@ is tried again after 5 minutes.
 The Disk Manager lists `/sys/block` (not loop, RAM, zram or flash devices)
 with each disk's partitions: model, size, filesystem (from `/proc/mounts`,
 or read from the superblock), mount point, free space and a state:
-`recording` (the recording directory is on it), `mounted`, `read-only`,
+`recording` (a recording pool is on it), `mounted`, `read-only`,
 `not mounted`, `unformatted`, `no medium`, `system`.
 
 A device that holds the system (it backs `/`, `/rom` or `/overlay`, is the
@@ -183,12 +183,32 @@ the disk `sdb`. A disk that is there but not mounted is "not mounted"
 **The recording targets** ([recording.md](recording.md#several-targets))
 are listed under the disks: each with its role (record, redundant,
 read-only), group, state (recording, ready, offline, waiting for disk,
-read-only, error), its disk's last SMART verdict, its pool's use and its
-oldest video; the mounted disks and the share not used yet are offered.
+read-only, error), its disk's last SMART verdict, its pool's use and the
+span of its video (oldest to newest); the mounted disks and the share not
+used yet are offered. A disk's model is the kernel's vendor and model
+fields without the `ATA` that libata puts in every SATA disk's vendor
+field (`WDC WD40PURZ`, not `ATA WDC WD40PURZ`), the same in Disk
+Maintenance, RAID and the API.
 Record adds one (or makes a read-only one recorded onto again), Read only
 makes it playback only, Remove takes it out of recording (its recordings
 stay on the disk). These edit the configuration (`record_targets`), so
 they work where vigild does not manage the system too.
+
+### Recording: where
+
+There is no recording directory to set. Each disk, array or share set to
+Record holds its own pool in a directory on it: `record_targets[].dir`,
+`rec` by default, under wherever the disk is mounted (`/mnt/sda1/rec`), or
+a share's `/mnt/nas/<name>/rec`. A fresh install records as soon as one
+disk is set to Record in Disk Manager. The recorder records only onto
+disks (SATA, USB block devices) and network shares, never onto its own
+flash or RAM.
+
+Two keys remain in the file, neither shown on the screen or the web page:
+`record.path`, an older file's one pool (used while `record_targets` is
+empty; the Disk Manager turns it into the target `main` on its disk the
+first time a disk's mode is changed), and `record.allow_rootfs`, for the
+host tests only, which record into the build tree.
 
 ## RAID
 
@@ -363,8 +383,8 @@ not.
 
 What the kernel can mount is looked up in `/proc/filesystems` and the
 module tree (`cifs.ko`, `nfsv3.ko`, `nfsv4.ko`); a type it cannot mount is
-said in one line, naming the kernel option. A path under
-`/mnt/nas/<name>` records onto the share (`record.path`, a
+said in one line, naming the kernel option. A share set to
+Record in Disk Manager records into `/mnt/nas/<name>/rec` (its
 `record_targets[].path`). An older `vigil.yaml` with one `nas:` object
 (mounted at `/mnt/nas` itself) is read as the share `nas`, its recording
 paths moved from `/mnt/nas/...` to `/mnt/nas/nas/...`, logged and written
@@ -521,8 +541,12 @@ files.
   limits.
 - `cameras[].record_sub`: the camera's sub-stream recorded too, into
   chunks of its own, by the same schedule and the same alarm record
-  action as its main stream. Switched on or off without reconnecting.
-- `record.sub_share`: when the pool is full, the part of it the recorded
+  action as its main stream. Switched on or off without reconnecting. Set
+  on the Schedule page per channel; a channel without a camera keeps it in
+  its empty slot of `cameras[]` (`protocol: ""`), and a camera added there
+  (the Channels page, a search's Add, `POST /api/v1/channels/N/assign`)
+  keeps it.
+- `record.sub_share` (the file and the API only): when the pool is full, the part of it the recorded
   sub-streams keep (percent); the main streams keep the rest and each
   kind reuses its own oldest chunk inside its part, so the low-resolution
   copy is kept longer ([recording.md](recording.md#sub-streams)). 0 (the
@@ -547,10 +571,10 @@ files.
 
 Still pictures ([api.md](api.md#snapshots)) are kept in one directory of
 JPEG files on the recording disk: `snapshot.path`, else next to the
-recordings (`record.path` `/mnt/sda1/rec`: `/mnt/sda1/snapshots`), or a
-USB stick by giving its path. Like a recording directory it is used only
-on a disk: never the root filesystem (the flash) unless
-`record.allow_rootfs`, never a RAM or flash filesystem, never read-only;
+recordings (`/mnt/sda1/rec`: `/mnt/sda1/snapshots`), or a
+USB stick by giving its path. Like the recordings it is used only
+on a disk: never the root filesystem (the flash; `record.allow_rootfs` is
+for the host tests), never a RAM or flash filesystem, never read-only;
 with no disk there a picture is refused, not written to the flash. The
 files' names say the channel, the time and why (`manual`, or the camera
 event: `motion`, `human`, ...). After each picture the oldest go while the

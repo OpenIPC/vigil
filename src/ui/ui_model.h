@@ -512,7 +512,7 @@ typedef struct {
     int  fault;                     /* 0, 1 its disk missing, 2 failing (an alarm) */
     int  health;                    /* its disk's SMART verdict: UI_SMART_*; -1 none (a share, not read) */
     unsigned long long size, used;
-    long long oldest;               /* its oldest video, Unix seconds; 0 none */
+    long long oldest, newest;       /* its oldest and newest video, Unix seconds; 0 none */
     unsigned writing;               /* bit c: CAMc+1 writing there */
 } ui_rec_target_t;
 
@@ -747,10 +747,6 @@ typedef struct {
 
     int  (*job)(int id, ui_mjob_t *j);              /* 0, or -1 when forgotten */
 
-    /* The recording pool in a few lines (docs/recording.md): its state,
-     * size and chunks, the oldest video of each camera, a rebuild under
-     * way. Returns the lines (0: no pool set up). */
-    int  (*rec_pool)(char *out, size_t cap);
     /* configuration export and import, the resets (NULL: not in this
      * build). Each of cfg_export, cfg_import and cfg_reset starts the
      * work on a thread of its own (the key derivation alone takes a

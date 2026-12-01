@@ -471,8 +471,8 @@ and go):
 | `fragment_s` | 4 | Longest fragment, seconds |
 | `flush_s` | auto | 2 on disks and shares, 5 on flash |
 | `pre_s`, `post_s` | 5, 10 | Event recording before and after |
-| `cameras[].record_sub` | off | Record the camera's sub-stream too |
-| `sub_share` | 0 | Percent of a full pool the sub-streams keep (0: no split) |
+| `cameras[].record_sub` | off | Record the camera's sub-stream too (Storage, Schedule, per channel) |
+| `sub_share` | 0 | Percent of a full pool the sub-streams keep (0: no split); the file and the API only |
 | `index_save_s` | 300 | Chunk table save interval |
 | `images_pct` | 1 | The event images' share of the disk, percent ("Event images"); 0: none kept |
 
@@ -579,12 +579,22 @@ and sends (each piece read from its target: `rec_piece_t.src`,
 hand-over) is taken once. The playback on the screen, the browser's, the
 exports and the backup jobs all read through them.
 
-**record.path** stays: with no `record_targets`, it is the one target,
-named `main`, in one group with every camera, the pool the same as
-before. The logs and the snapshots go beside `record.path` as before.
-Disk Manager's first change (Record, Read only, Remove) turns it into the
-target `main` on its disk's UUID; removing the last target empties
-`record.path` too.
+**Where, automatically**: no directory is set on the screen or the web
+page. A disk, array or share set to Record in Disk Manager becomes a
+target whose pool is in a directory on it (`dir`, `rec`: `/mnt/sda1/rec`,
+`/mnt/nas/<name>/rec`), so a fresh install records as soon as one disk is
+set to Record (`raid_e2e` does exactly that: `record.path` empty, one
+target by its UUID). Only disks (SATA, USB block devices) and network
+shares are recorded onto, never the recorder's own flash.
+`record.allow_rootfs` is for the host tests only, which record into the
+build tree.
+
+**record.path** stays for older files: with no `record_targets`, it is the
+one target, named `main`, in one group with every camera, the pool the
+same as before. The logs and the snapshots go beside it (else beside the
+first target writing). Disk Manager's first change (Record, Read only,
+Remove) turns it into the target `main` on its disk's UUID; removing the
+last target empties `record.path` too. No page shows or sets it.
 
 **With sub-streams** ("Sub-streams" below): a camera's two streams
 are routed each on its own, so its main and its sub-stream may be on
@@ -620,8 +630,9 @@ by a disk's speed.
 
 **Status**: `GET /api/v1/record/status` lists `targets[]` and `groups[]`
 ([api.md](api.md#recordings)); Storage, Disk Manager shows each target
-with its role, group, state, its disk's SMART verdict, use and oldest
-video; Disk Groups puts targets and cameras in groups ([ui.md](ui.md)).
+with its role, group, state, its disk's SMART verdict, use, and under its
+row the span of its video (`oldest` to `newest`, from the chunk table);
+Disk Groups puts targets and cameras in groups ([ui.md](ui.md)).
 
 ## Phases
 
@@ -661,7 +672,10 @@ the sub-stream too costs no connection, only disk. It buys:
 **Configuration**: `cameras[].record_sub: on` per camera (off by default;
 changed without reconnecting), `record.sub_share` for the pool, and per
 quota `quota[].sub_max_gb` and `sub_max_days` beside the main streams'
-`max_gb` and `max_days`. On the screen: Storage, Disk Quota.
+`max_gb` and `max_days`. On the screen: Storage, Schedule (Record
+sub-stream too, per channel, with its week; a channel without a camera
+keeps it in its empty slot) and Disk Quota (the limits); `sub_share` in
+the file or the API only.
 
 **Writing**: the sub-stream's session hands its access units to the
 store as stream 1 of the camera, through the same queue, writer, flush,

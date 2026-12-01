@@ -347,6 +347,10 @@ lv_obj_t *ui_set_row(lv_obj_t *sect, const char *label, const char *help)
     lv_obj_set_style_border_color(row, UI_C(LINE), 0);
     lv_obj_set_style_border_side(row, LV_BORDER_SIDE_TOP, 0);
     lv_obj_set_style_border_width(row, lv_obj_get_child_count(sect) > 1 ? 1 : 0, 0);
+    /* A line of text before it in the section (a note): off its rule. */
+    uint32_t nc = lv_obj_get_child_count(sect);
+    lv_obj_t *prev = nc > 1 ? lv_obj_get_child(sect, (int32_t)nc - 2) : NULL;
+    if (prev && lv_obj_check_type(prev, &lv_label_class)) lv_obj_set_style_margin_top(row, VG_SPACE_SM, 0);
     lv_obj_set_layout(row, LV_LAYOUT_FLEX);
     lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
@@ -377,6 +381,16 @@ lv_obj_t *ui_set_note(lv_obj_t *parent, const char *text, lv_color_t color)
     lv_obj_t *l = ui_label(parent, text, VG_FONT_SM_LV, color);
     lv_obj_set_width(l, LV_PCT(100));
     lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
+    return l;
+}
+
+lv_obj_t *ui_set_empty(lv_obj_t *table, const char *text)
+{
+    lv_obj_t *l = ui_set_note(table, text, UI_C(TEXT2));
+    /* off the header's line above it, in from the edge as the columns are */
+    lv_obj_set_style_pad_top(l, VG_SPACE_MD, 0);
+    lv_obj_set_style_pad_bottom(l, VG_SPACE_SM, 0);
+    lv_obj_set_style_pad_hor(l, VG_SPACE_SM, 0);
     return l;
 }
 

@@ -68,6 +68,10 @@ typedef struct {
 
 static void build(maint_t *m);
 
+static char g_want[32];             /* ui_maint_select's, for the next open */
+
+void ui_maint_select(const char *disk) { snprintf(g_want, sizeof g_want, "%s", disk ? disk : ""); }
+
 /* ---- text ----------------------------------------------------------------------------- */
 
 /* 1953525168 -> "1 953 525 168" */
@@ -1078,9 +1082,10 @@ void *ui_maint_open(ui_set_t *s, lv_obj_t *pane)
     lv_obj_t *top = ui_set_hbox(pane);
     ui_label(top, "Disk", VG_FONT_MD_LV, UI_C(TEXT));
     char opts[DISKS * 96] = "";
-    int sel = 0;
+    int sel = 0, want = -1;
     MG()->scan_get(m->scan);
     for (int i = 0; i < m->n; ++i) {
+        if (g_want[0] && !strcmp(g_want, m->d[i].name)) want = i;
         char size[24];
         ui_set_size_text(m->d[i].size, size, sizeof size);
         size_t l = strlen(opts);
@@ -1088,6 +1093,7 @@ void *ui_maint_open(ui_set_t *s, lv_obj_t *pane)
                  m->d[i].model[0] ? "  " : "", size);
         if (scan_active(m->scan) && !strcmp(m->scan->disk, m->d[i].name)) sel = i;
     }
+    if (want >= 0) sel = want;
     m->disk_dd = ui_set_dropdown(s, top, m->n ? opts : "-", sel, 400);
     lv_obj_add_event_cb(m->disk_dd, disk_cb, LV_EVENT_VALUE_CHANGED, m);
     if (!m->n) lv_obj_add_state(m->disk_dd, LV_STATE_DISABLED);
@@ -1102,8 +1108,9 @@ void *ui_maint_open(ui_set_t *s, lv_obj_t *pane)
     lv_obj_add_flag(m->job, LV_OBJ_FLAG_HIDDEN);
     m->body = column(pane);
     lv_obj_set_style_pad_row(m->body, VG_SPACE_LG, 0);
-    /* A scan under way opens on its map. */
-    m->tab = scan_active(m->scan) ? TAB_SCAN : TAB_SMART;
+    /* A scan under way opens on its map; a disk asked for, on its SMART. */
+    m->tab = scan_active(m->scan) && want < 0 ? TAB_SCAN : TAB_SMART;
+    g_want[0] = 0;
     select_disk(m, m->n ? sel : -1);
     m->timer = lv_timer_create(tick, TICK_MS, m);
     return m;

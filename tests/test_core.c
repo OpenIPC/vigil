@@ -1742,7 +1742,7 @@ static void test_config_file(void)
     CHECK(raw && !strncmp(raw, "# vigild configuration", 22) && strstr(raw, "\nversion: 2\n") &&
           strstr(raw, "\ncameras:\n  - protocol: rtsp\n    host: \"10.0.0.2\"\n    port: 0\n    user: admin\n") &&
           strstr(raw, "\n    path: /stream\n") && strstr(raw, "\n    name: Gate\n    enabled: true\n") &&
-          strstr(raw, "\nrecord:\n  # Recording directory: Where the streams are recorded") &&
+          strstr(raw, "\nrecord:\n  # Recording directory: Not set on the screen") &&
           strstr(raw, "\n  path: /mnt/sda1/rec\n") &&
           strstr(raw, "  # after this many seconds. Cameras go into the pool. 10..3600, default 60.\n"
                       "  segment: 300\n") &&

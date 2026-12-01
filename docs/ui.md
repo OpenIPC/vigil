@@ -610,24 +610,31 @@ page says P2P is not available.
 full (Overwrite: the oldest recordings make room; Stop: recording stops
 until there is room), the segment length in minutes (the file keeps
 `record.segment` in seconds; a value that is not whole minutes is shown
-rounded with what is stored, and kept unless changed), the recording
-directory with a button for each mounted disk's `/mnt/<dev>/rec` and each
-mounted share's `/mnt/nas/<name>/rec`, recording onto the root filesystem, the
-event images' share (`record.images_pct`, % of the disk), and each camera's
-recording state; above them the pool in a few lines, the event images'
-last ("Event images: 769.7 MB of 20.0 GB (1 % of the disk), 4210
-detections over 27 days", or why none are kept); sizes on every Storage
-page in decimal units (TB, GB, MB), as disks are sold and quotas set.
+rounded with what is stored, and kept unless changed) and the event
+images' share (`record.images_pct`, % of the disk): settings only. There is
+no recording directory to set: recording goes onto each disk, array or
+share set to Record in *Disk Manager*, into a directory of its own there
+(`record_targets[].dir`, `rec`: `/mnt/sda1/rec`, `/mnt/nas/<name>/rec`).
+`record.path` is kept in the file for older files (with no
+`record_targets`, it is the one pool) and `record.allow_rootfs` for the
+host tests; neither is shown, and the recorder never records onto its own
+flash, only onto disks (SATA, USB) and network shares. Sizes on every
+Storage page are in decimal units (TB, GB, MB), as disks are sold and
+quotas set.
 *Schedule*: a channel (every channel the platform has, a square each,
 those without a camera yet dimmed: a week can be set before the camera is
-added; after the squares, what the chosen one is: "CAM1: Gate", "CAM2: no
-camera yet"), a brush (Continuous, Motion only,
-Off) and the week as one drawn grid of 7 days by 48 half hours, its legend
+added; the squares alone), a brush (Continuous, Motion only,
+Off), **Record sub-stream too** beside the brushes (the chosen channel's
+`cameras[].record_sub`: its sub-stream recorded beside the main one, by the
+same week; a channel without a camera keeps it in its empty slot of
+`cameras[]`, and the camera added there later takes it) and the week as
+one drawn grid of 7 days by 48 half hours, its legend
 under it; click or
 drag to paint, or with the keyboard move a cursor with the arrows and paint
-with Space or Enter; copy a day to every day, a week to every channel,
-Always, Never. Edits to several channels are kept until Save; a week that is
-all Continuous writes no entry. Motion only records while the camera
+with Space or Enter; copy a day to every day, a week to every channel
+(with its Record sub-stream too), Always, Never. Edits to several channels
+are kept until Save; a week that is all Continuous writes no entry; the
+sub-streams are saved into `cameras` (the passwords kept). Motion only records while the camera
 reports a detection, or an alarm whose rule records (Alarm, below), from
 "Before an event (s)" (`record.pre_s`) before to "After it ends (s)"
 (`record.post_s`) after, the two numbers under the grid, saved with it. The
@@ -642,8 +649,15 @@ connected now ("not connected", offline). Each row: the name and, under
 it, what it is (model and filesystem; a share's protocol), capacity, used
 (by recordings where it is recorded onto, else by files), its mode, group,
 state (recording, ready, mounted, not mounted, unformatted, offline,
-scanning, ...), its disk's SMART verdict and its oldest video; then Format
-and Mount / Unmount (never on a device that holds the system). The mode is
+scanning, ...) and its disk's SMART verdict, then Format and Mount /
+Unmount (never on a device that holds the system); a row that holds
+recordings has a line under it with the span of its video, oldest and
+newest ("Video 2026-11-11  12:26 ... 2026-11-26  14:25", the target's
+`oldest` and `newest` in `/api/v1/record/status`). The model is cut short
+with dots where it does not fit its column (SATA disks' models come
+without the kernel's `ATA` vendor field). Health is a link on a disk's
+row (not a share's or an array's), by mouse or Tab and Enter: Disk
+Maintenance opens on that disk's SMART. The mode is
 a drop-down, Record, Read only or Not used, offered where it can be
 recorded onto (mounted, not the system's, not a RAID member); it edits
 `record_targets` at once (a disk added by its filesystem's UUID, else its
@@ -665,7 +679,9 @@ failed and missing ones, or a good member, which is taken out first) and
 array*: the level (those the kernel has, mirror first), a checkbox per
 free whole disk, a line saying what the ticked disks give (room, how many
 may fail) or what is missing, and **Create array**, which asks first,
-naming the disks it erases; one job makes, formats and mounts it. A note
+naming the disks it erases; one job makes, formats and mounts it. With no
+array yet the table says so under its header, kept off the header's line
+(`ui_set_empty`, as every empty table of the settings pages). A note
 says that an array is recorded onto from the Disk Manager, and that a
 second copy of chosen cameras on another disk or a share is Disk Groups'
 redundant group. *Disk Groups*: each target's group (a drop-down, with
@@ -707,14 +723,10 @@ name, the channels (every channel, a square each, dimmed without a camera;
 a channel is in one quota at most, so lighting it here takes it out of the
 one it was in), and for the main streams and the sub-streams the most
 gigabytes their recordings take together and the most days any is kept
-(0: no limit); Done keeps it on the page, Save writes it. Below, a section
-of its own for the sub-streams: a square per camera, lit when its
-sub-stream is recorded too (`cameras[].record_sub`), and their share of a
-full disk (`record.sub_share`). A save writes only the sections that
-changed (`quota`, `cameras`, `record`, the cameras' passwords kept). *Basic*'s
-pool lines show, once a sub-stream is recorded, what the main streams and
-the sub-streams take and the share, and each camera's oldest video of
-both, with the days each covers. *Network Storage*: the shares (`nas[]`, up to 8), a row each: name, type
+(0: no limit); Done keeps it on the page, Save writes it. Whether a
+channel's sub-stream is recorded at all is chosen on *Schedule*; the
+sub-streams' share of a full pool (`record.sub_share`) is set in the file
+or the API only. *Network Storage*: the shares (`nas[]`, up to 8), a row each: name, type
 (SMB, NFSv3, NFSv4), server and share, and state (mounted, with what
 mounted: `SMB 2.1`, `NFS 4.1`; or why not, in red), refreshed every 2 s.
 Under the list **Add**, **Edit** and **Remove**; Edit and Remove act on
@@ -728,8 +740,7 @@ said in one line in the window and OK is refused. **Test** mounts what the
 window holds, not saved, at a test directory, writes and reads a file and
 unmounts (a password left as it was is the saved one's); **OK** saves,
 **Cancel** closes. A click outside the window does not close it. A mounted
-share is offered as a recording directory on *Basic* and as a target on
-*Disk Manager*.
+share is a row of *Disk Manager*, to be set to Record there.
 
 ![Storage, Network Storage: two shares](../tests/ui/storage_nas.png)
 
@@ -737,9 +748,17 @@ share is offered as a recording directory on *Basic* and as a target on
 
 ![Storage, Network Storage: an NFS share, NFSv3 refused by this kernel](../tests/ui/storage_nas_nfs3.png)
 
+![Storage, Basic](../tests/ui/storage_basic.png)
+
 ![Storage, Schedule](../tests/ui/storage_schedule.png)
 
+![Storage, Schedule: channel 2's sub-stream recorded too, before its camera](../tests/ui/storage_schedule_sub.png)
+
 ![Storage, Disk Manager: a disk, an array, a disk of two partitions and a share in one list](../tests/ui/storage_disks_mixed.png)
+
+![Storage, Disk Manager: two disks recorded onto, the oldest and newest video under each](../tests/ui/storage_disks_targets.png)
+
+![Storage, Disk Manager: a long model cut short in its column](../tests/ui/storage_disks_video.png)
 
 ![Storage, Disk Manager: a USB stick recorded onto, pulled out](../tests/ui/storage_disks_offline.png)
 
@@ -748,6 +767,8 @@ share is offered as a recording directory on *Basic* and as a target on
 ![Storage, Disk Quota: a quota's channels and limits](../tests/ui/storage_quota_edit.png)
 
 ![Storage, Disk Groups](../tests/ui/storage_groups.png)
+
+![Storage, RAID: no array yet](../tests/ui/storage_raid_empty.png)
 
 ![Storage, RAID: a mirror, the free disks for a new array](../tests/ui/storage_raid.png)
 
@@ -1935,11 +1956,16 @@ Every screenshot, in `ui_screens` and in `--shots` (`ui_screenshots` at
 80 %, `ui_screenshots_70`, `_90`, `_100`), fails when two controls
 (buttons, fields, drop-downs, switches, anything clickable) overlap or
 are closer than `VG_SPACE_XS`, when a text comes that close to a control
-(a line of text just over a row of buttons), or when a text lies over a
+(a line of text just over a row of buttons), when a text outside a
+table's rows comes within `VG_SPACE_XS` of a ruled line (a note squeezed
+under a table's header or over a `ui_set_row`'s rule: `ui_set_empty` and
+`ui_set_row`'s margin after a note keep them off), or when a text lies over a
 control or another text it is not part of; each finding is a `GAP` line naming
 both and where they are. What is meant is not counted: a popup over the
 page, the navbar or the PTZ panel over the video, a split's tiles edge
-to edge, a list's rows, a tile's text on its picture. Rows of controls
+to edge, a list's rows (their texts against each other's rules), a text
+scrolled half under a bar, an open drop-down's list, a tile's text on its
+picture. Rows of controls
 put straight into a section (not `ui_set_row`) need the section's own
 row gap: its column has none.
 

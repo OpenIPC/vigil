@@ -287,7 +287,7 @@ static void users_list(users_t *u)
     cell(h, "Group", 180, UI_C(TEXT2));
     cell(h, "Enabled", 110, UI_C(TEXT2));
     cell(h, "Password", 120, UI_C(TEXT2));
-    if (!u->n_users) ui_set_note(u->list, "No users yet: only the system account logs in.", UI_C(TEXT2));
+    if (!u->n_users) ui_set_empty(u->list, "No users yet: only the system account logs in.");
     for (int i = 0; i < u->n_users; ++i) {
         const ui_user_t *x = &u->users[i];
         lv_obj_t *r = trow(u->list, 0);

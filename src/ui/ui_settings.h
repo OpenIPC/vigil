@@ -98,6 +98,9 @@ enum { UI_STORAGE_BASIC, UI_STORAGE_SCHEDULE, UI_STORAGE_DISKS, UI_STORAGE_RAID,
  * disk) for the Disk Manager; 1, else 0. */
 void *ui_maint_open(ui_set_t *s, lv_obj_t *pane);
 void  ui_maint_close(void *st);
+/* The disk (sda) the page opens on next, at its SMART: Disk Manager's
+ * Health leads there. */
+void  ui_maint_select(const char *disk);
 int   ui_maint_scan_line(char *out, size_t cap, char *disk, size_t dcap);
 
 /* Storage > RAID (ui_set_raid.c): the arrays, replacing a disk, a new array. */
@@ -164,6 +167,9 @@ lv_obj_t *ui_set_section(lv_obj_t *pane, const char *title);
 lv_obj_t *ui_set_row(lv_obj_t *sect, const char *label, const char *help);
 /* A line of text (wrapped), in `color` (UI_C(TEXT2), UI_C(WARN), ...). */
 lv_obj_t *ui_set_note(lv_obj_t *parent, const char *text, lv_color_t color);
+/* A table's "nothing here yet" line under its header row: kept off the
+ * header's line and in line with the columns. */
+lv_obj_t *ui_set_empty(lv_obj_t *table, const char *text);
 /* "label   value" read-only rows; returns the value label. */
 lv_obj_t *ui_set_info(lv_obj_t *sect, const char *label, const char *value);
 

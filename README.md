@@ -17,8 +17,9 @@ are part of the design.
   for recording.
 - **Recording** into segments that play on their own, with a free-space
   reserve: the oldest recordings are deleted when the disk fills up. Only
-  onto a disk: with none mounted where the path leads, nothing is written
-  to the root filesystem (a board's flash) or to RAM.
+  onto disks (SATA, USB) and network shares, each set to Record in the
+  Disk Manager and recorded into a directory of its own: never onto the
+  root filesystem (a board's flash) or RAM.
 - **Configuration** in one YAML file (`/etc/vigil.yaml`, like majestic's,
   every setting explained in a comment) and an
   **HTTP/WebSocket API** to read and change it while video keeps running,
