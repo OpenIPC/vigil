@@ -171,6 +171,14 @@ int  ui_play_wheel(int steps);
 /* An event's pictures are shown over the timeline now (the tests'). */
 int  ui_play_card_shown(void);
 
+/* Camera `k` of `day` as a track's bar draws it, on x0..x1, y0..y1 (screen
+ * pixels) showing [v0, v0 + len): `stream`'s video in the recording's
+ * colour over the other stream's, dim; then the events of the kinds in
+ * `filter` (bit UI_PLAY_K_*) in theirs. PLAYBACK's tracks and the live
+ * view's quick playback seekbar. */
+void ui_play_track_draw(lv_layer_t *layer, int x0, int x1, int y0, int y1, long long v0, long long len,
+                        const ui_play_day_t *day, int k, int stream, unsigned filter);
+
 /* The live view puts its tiles back (the playback page closed). */
 void ui_live_tiles_again(void);
 
