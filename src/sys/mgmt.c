@@ -433,11 +433,11 @@ static void nas_tick(const vigil_config_t *c, nas_seen_t *seen, int *n_seen, int
     *known = 1;
 }
 
-/* `path` is `mnt` or under it. */
+/* `path` is `mnt` or under it (an empty `mnt` holds nothing). */
 static int path_under(const char *path, const char *mnt)
 {
     size_t l = strlen(mnt);
-    return path[0] && !strncmp(path, mnt, l) && (path[l] == '/' || !path[l]);
+    return l && path[0] && !strncmp(path, mnt, l) && (path[l] == '/' || !path[l]);
 }
 
 /* Does the configuration keep recordings or pictures on share `name`
@@ -2320,13 +2320,6 @@ static void scan_susp_check(void)
         prep |= g_jobs[i].pub.id && g_jobs[i].kind == J_SCAN && g_jobs[i].pub.state < JOB_DONE;
     pthread_mutex_unlock(&g_lock);
     if (!prep) scan_resume("no surface scan runs");
-}
-
-/* Is `path` under `mnt`? */
-static int path_under(const char *path, const char *mnt)
-{
-    size_t l = strlen(mnt);
-    return l && path[0] && !strncmp(path, mnt, l) && (path[l] == '/' || !path[l]);
 }
 
 int mgmt_scan_impact(const char *name, mgmt_scan_impact_t *im, char *err, size_t cap)
