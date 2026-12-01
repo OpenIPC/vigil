@@ -24,7 +24,8 @@ extern const char *const alarm_src_labels[ALARM_SRC_N];
 
 #define QUEUE    256
 #define UI_RING  16
-#define CH_KEYS  (CHANNEL_MAX + 1)          /* [0] the system's, [1 + ch] a channel's */
+#define CH_KEYS  (CHANNEL_MAX + 1)          /* [0] the system's, [1 + ch] a channel's or a subject's */
+_Static_assert(ALARM_SUBJECTS <= CHANNEL_MAX, "a system source's subjects take the channels' keys");
 #define MAIL_MAX 4096
 
 typedef struct {
@@ -32,10 +33,12 @@ typedef struct {
     alarm_orig_t orig;
     time_t time;
     char   detail[48];
+    char   subject[ALARM_SUBJECT_MAX];      /* "": keyed by the channel */
 } input_t;
 
 /* One source on one channel. */
 typedef struct {
+    char     subject[ALARM_SUBJECT_MAX];    /* a system source's key 1.. : whose ("" free) */
     unsigned origins;               /* (1 << alarm_orig_t) saying it is on */
     time_t   pulse_until;
     int      on;                    /* held, as the engine last saw it */
@@ -84,11 +87,8 @@ static int           g_thread_up, g_sub = -1, g_plate_sub = -1;
 
 /* ---- reports -------------------------------------------------------------------------- */
 
-void alarm_report_at(int src, int ch, alarm_orig_t orig, int what, const char *detail, time_t now)
+static void report(int src, int ch, const char *subject, alarm_orig_t orig, int what, const char *detail, time_t now)
 {
-    if (src < 0 || src >= ALARM_SRC_N || ch < -1 || ch >= CHANNEL_MAX || (unsigned)orig >= ALARM_ORIG_N) return;
-    if (!alarm_src_per_camera(src)) ch = -1;
-    else if (ch < 0) return;
     pthread_mutex_lock(&g_qlock);
     if (g_qn == QUEUE) {
         if (g_dropped++ % 100 == 0) vg_log("alarm: the queue is full; reports dropped (%u so far)", g_dropped);
@@ -102,13 +102,36 @@ void alarm_report_at(int src, int ch, alarm_orig_t orig, int what, const char *d
     in->what = what;
     in->time = now;
     snprintf(in->detail, sizeof in->detail, "%s", detail ? detail : "");
+    snprintf(in->subject, sizeof in->subject, "%s", subject ? subject : "");
     pthread_cond_signal(&g_qwake);
     pthread_mutex_unlock(&g_qlock);
+}
+
+void alarm_report_at(int src, int ch, alarm_orig_t orig, int what, const char *detail, time_t now)
+{
+    if (src < 0 || src >= ALARM_SRC_N || ch < -1 || ch >= CHANNEL_MAX || (unsigned)orig >= ALARM_ORIG_N) return;
+    if (!alarm_src_per_camera(src)) ch = -1;
+    else if (ch < 0) return;
+    report(src, ch, NULL, orig, what, detail, now);
 }
 
 void alarm_report(int src, int ch, alarm_orig_t orig, int what, const char *detail)
 {
     alarm_report_at(src, ch, orig, what, detail, time(NULL));
+}
+
+void alarm_report_subject_at(int src, const char *subject, alarm_orig_t orig, int what, const char *detail,
+                             time_t now)
+{
+    if (src < 0 || src >= ALARM_SRC_N || alarm_src_per_camera(src) || !subject || !*subject ||
+        (unsigned)orig >= ALARM_ORIG_N)
+        return;
+    report(src, -1, subject, orig, what, detail, now);
+}
+
+void alarm_report_subject(int src, const char *subject, alarm_orig_t orig, int what, const char *detail)
+{
+    alarm_report_subject_at(src, subject, orig, what, detail, time(NULL));
 }
 
 unsigned alarm_dropped(void)
@@ -420,6 +443,24 @@ static void stop(akey_t *k, time_t t, todo_t *todo)
 
 static int held(const akey_t *k, time_t now) { return k->origins || (k->pulse_until && now < k->pulse_until); }
 
+/* The key of `subject` for system source `src` (under g_lock): its own,
+ * else one no subject holds any more (neither on nor listed), its
+ * cooldown forgotten with its old subject. NULL when all are taken, or
+ * for a stop of a subject that has none. */
+static akey_t *subject_key(int src, const char *subject, int what)
+{
+    akey_t *free_k = NULL;
+    for (int c = 1; c <= ALARM_SUBJECTS; ++c) {
+        akey_t *k = &g_key[src][c];
+        if (!strcmp(k->subject, subject)) return k;
+        if (!free_k && !k->on && !k->listed && !k->origins) free_k = k;
+    }
+    if (!free_k || what == ALARM_STOP) return NULL;
+    memset(free_k, 0, sizeof *free_k);
+    snprintf(free_k->subject, sizeof free_k->subject, "%s", subject);
+    return free_k;
+}
+
 /* ---- the engine's turn ------------------------------------------------------------------ */
 
 static void flush_mail(time_t now, todo_t *todo)
@@ -453,7 +494,11 @@ void alarm_process(time_t now)
     pthread_mutex_lock(&g_lock);
     for (int i = 0; i < n; ++i) {
         const input_t *x = &in[i];
-        akey_t *k = &g_key[x->src][x->ch + 1];
+        akey_t *k = x->subject[0] ? subject_key(x->src, x->subject, x->what) : &g_key[x->src][x->ch + 1];
+        if (!k) {
+            if (x->what != ALARM_STOP) vg_log("alarm: %s %s: no room for another", alarm_src_keys[x->src], x->subject);
+            continue;
+        }
         if (x->what == ALARM_START) k->origins |= 1u << x->orig;
         else if (x->what == ALARM_STOP) k->origins &= ~(1u << x->orig);
         else k->pulse_until = x->time + ALARM_PULSE_SECS;

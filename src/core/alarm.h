@@ -5,7 +5,10 @@
  * An alarm is a source (alarm_src_t: each camera event type of
  * cam_events.h, and the system's own: a camera offline, the disk full or
  * failing, recording failed, the network cable out, an address conflict,
- * logins locked out) on a channel (0-based; -1 for the system's). Whoever
+ * logins locked out, a share lost, a disk's SMART warning) on a channel
+ * (0-based; -1 for the system's), or, for the system's alarms that are
+ * one per thing (a share, a disk), on a subject (alarm_report_subject).
+ * Whoever
  * sees one reports its start and stop (alarm_report: any thread, never
  * blocks: it is queued); the engine's worker thread matches it with the
  * rules (alarm_rules in the configuration: the first rule for that source
@@ -59,6 +62,9 @@ typedef enum {
     ALARM_SRC_LOGIN_LOCKOUT,            /* logins from an address locked out after wrong passwords */
     ALARM_SRC_PLATE,                    /* a camera read a licence plate of alarm_actions.plates (a moment) */
     ALARM_SRC_RAID,                     /* a RAID array degraded, rebuilding, failed or not running */
+    /* Appended: the sources' numbers are in the history and the API. */
+    ALARM_SRC_NAS_LOST,                 /* a share recorded onto is not mounted, or its server does not answer */
+    ALARM_SRC_DISK_WARN,                /* SMART's verdict on a disk is Warning (pre-failure signs) */
     ALARM_SRC_N
 } alarm_src_t;
 
@@ -122,6 +128,18 @@ typedef struct {
  * thread, never blocks: dropped (and counted) when the queue is full. */
 void alarm_report(int src, int ch, alarm_orig_t orig, int what, const char *detail);
 void alarm_report_at(int src, int ch, alarm_orig_t orig, int what, const char *detail, time_t now);
+
+/* The same for a system source with one alarm per thing: `subject` (a
+ * share's name, a disk's: "office", "sda"; at most ALARM_SUBJECT_MAX
+ * - 1 characters) is the alarm's own, so that a second share lost is an
+ * alarm of its own, with its own actions and its own stop. The detail
+ * names the subject too: alarm_entry_t has no field for it. At most
+ * ALARM_SUBJECTS at once per source; more are dropped (logged). */
+#define ALARM_SUBJECT_MAX 24
+#define ALARM_SUBJECTS    16
+void alarm_report_subject(int src, const char *subject, alarm_orig_t orig, int what, const char *detail);
+void alarm_report_subject_at(int src, const char *subject, alarm_orig_t orig, int what, const char *detail,
+                             time_t now);
 
 /* The rules and settings in force (the main thread, when the
  * configuration changes). */
