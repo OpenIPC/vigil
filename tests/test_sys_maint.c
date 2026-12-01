@@ -16,7 +16,9 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "alarm.h"
 #include "config.h"
+#include "logs.h"
 #include "mgmt.h"
 #include "sys.h"
 #include "sys_ata.h"
@@ -380,6 +382,24 @@ static void fake_disk(const char *name, long long bytes, const char *model)
     if (truncate(p, bytes) < 0) perror(p);
 }
 
+/* Alarm `src` on with a detail beginning `detail`, or none on, within 5 s;
+ * every timer tick looks at the cached verdicts again at once. */
+static int wait_alarm(int src, int on, const char *detail)
+{
+    for (int i = 0; i < 100; ++i) {
+        mgmt_alarm_watch_now();
+        alarm_process(time(NULL));
+        alarm_entry_t al[8];
+        int n = alarm_list(al, 8), found = 0;
+        for (int k = 0; k < n; ++k)
+            if (al[k].src == src && al[k].active && (!detail || !strncmp(al[k].detail, detail, strlen(detail))))
+                found = 1;
+        if (found == on) return 1;
+        usleep(50 * 1000);
+    }
+    return 0;
+}
+
 static void use_config(const char *yaml)
 {
     char cfgpath[300];
@@ -423,6 +443,38 @@ void test_sys_smart(void)
     CHECK(mgmt_selftest("sdz", 2, err, sizeof err) == MGMT_OK && D.exec == 2, "extended self-test started");
     CHECK(mgmt_selftest("sdz", 0, err, sizeof err) == MGMT_OK && D.exec == 0x7f, "aborted");
     CHECK(mgmt_smart("sdq", s, err, sizeof err) == MGMT_EINVAL && strstr(err, "no disk"), "no such disk: %s", err);
+
+    /* The alarms from the verdicts kept: failing is disk_error, a warning
+     * disk_warning of its own (one per disk), until the verdict changes or
+     * the disk goes. sdz's kept verdict is failing now. */
+    alarm_reset();
+    CHECK(mgmt_start() == 0, "the timer started");
+    CHECK(wait_alarm(ALARM_SRC_DISK_ERROR, 1, "sdz SMART failing") && wait_alarm(ALARM_SRC_DISK_WARN, 0, NULL),
+          "failing: disk error, not a warning");
+    CHECK(mgmt_smart("sdz", s, err, sizeof err) == MGMT_OK && s->verdict == SMART_WARN, "read again: a warning");
+    char want[48];
+    snprintf(want, sizeof want, "sdz: %.20s", s->reason);
+    CHECK(wait_alarm(ALARM_SRC_DISK_WARN, 1, want) && wait_alarm(ALARM_SRC_DISK_ERROR, 0, NULL),
+          "warning: the disk health warning, naming the disk (%s); disk error over", s->reason);
+    smart_data(D.data, D.thr, WD_PURPLE, N(WD_PURPLE), 0);
+    CHECK(mgmt_smart("sdz", s, err, sizeof err) == MGMT_OK && s->verdict == SMART_GOOD &&
+              wait_alarm(ALARM_SRC_DISK_WARN, 0, NULL),
+          "good again: over");
+    smart_data(D.data, D.thr, ST_BAD, N(ST_BAD), 0);
+    CHECK(mgmt_smart("sdz", s, err, sizeof err) == MGMT_OK && wait_alarm(ALARM_SRC_DISK_WARN, 1, "sdz: "),
+          "a warning again");
+    char rm[400];
+    snprintf(rm, sizeof rm, "rm -rf '%s/sys/block/sdz'", fake_root);
+    CHECK(system(rm) == 0 && wait_alarm(ALARM_SRC_DISK_WARN, 0, NULL), "the disk gone: over");
+    {
+        logrec_t r[8];
+        logfilter_t f = { .ch = -1, .type = "disk_smart" };
+        int n = logbook_query(logs_alarms(), &f, 0, 8, r, NULL);
+        CHECK(n > 0 && !strcmp(r[0].detail, "sdz: gone") && r[0].active == 0, "logged: %s", n ? r[0].detail : "");
+    }
+    mgmt_stop();
+    alarm_reset();
+    fake_disk("sdz", 4 * MIB, "WDC WD10PURZ-85U\n");
 
     /* A USB stick: nothing passes ATA. */
     D.unsup = 1;

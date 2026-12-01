@@ -1268,9 +1268,16 @@ camera's own, every camera's, none), what it does (and whether it is armed
 all week), Edit. Turning a camera's switch, or changing anything in its
 editor, makes it a rule of its own from every camera's; left unchanged,
 it keeps every camera's. **System alarms** is the same for the
-recorder's own alarms (camera offline, disk full, disk error, no disk,
-recording failed, network cable unplugged, IP address conflict, logins
-locked out), without Show full screen.
+recorder's own alarms, the storage's together (camera offline, disk
+full, disk error, disk health warning, no disk, RAID degraded, network
+storage lost, recording failed, network cable unplugged, IP address
+conflict, logins locked out), without Show full screen. Every alarm about
+the disks and the shares is set here, none in Storage: disk health
+warning is SMART's Warning verdict of Disk Maintenance, one alarm per
+disk; network storage lost a share that recordings or pictures go to,
+not mounted or not answering, one per share
+([management.md](management.md#the-systems-alarms)). Without a rule
+they are listed and shown, as the other disk alarms.
 
 ![Alarm, Camera events](../tests/ui/alarm_cameras.png)
 ![Alarm, System alarms](../tests/ui/alarm_system.png)

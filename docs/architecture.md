@@ -393,7 +393,11 @@ are meant to be others.
 `alarm.c` subscribes to the camera events and adds the recorder's own
 alarms (from the channels' state, which its worker reads once a second:
 a camera offline, no video, the recording's trouble; from `mgmt.c`'s timer:
-the cable, an address conflict, SMART; from the logins: a lockout).
+the cable, an address conflict, SMART failing or warning, a share lost;
+from the logins: a lockout). An alarm is keyed by its source and camera;
+the system's that are one per thing (a share lost, a disk's SMART
+warning) by their subject instead (`alarm_report_subject`, the share's or
+the disk's name), in the keys a system source leaves unused.
 `alarm_report` only queues, from any thread. The worker matches each
 start with `alarm_rules` (the camera's own rule, else every camera's),
 its arming week and cooldown, and runs the actions, the app's

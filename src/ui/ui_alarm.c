@@ -616,8 +616,10 @@ typedef struct {
 
 static const char *const k_cam_sources[] = { "motion", "human", "face", "vehicle", "line_crossing", "intrusion",
                                              "video_loss", "tamper", "alarm_input", "other", "animal" };
-static const char *const k_sys_sources[] = { "camera_offline", "disk_full", "disk_error", "no_disk", "rec_failed",
-                                             "net_down", "ip_conflict", "login_lockout", "raid_degraded" };
+/* The storage's alarms together (the disks', RAID's, the shares'), then the rest. */
+static const char *const k_sys_sources[] = { "camera_offline", "disk_full", "disk_error", "disk_warning", "no_disk",
+                                             "raid_degraded", "nas_lost", "rec_failed", "net_down", "ip_conflict",
+                                             "login_lockout" };
 
 static int find_rule(const rules_t *p, const char *src, int camera)
 {
@@ -1023,7 +1025,10 @@ static void *rules_open(ui_set_t *s, lv_obj_t *pane, int system)
     rules_list(p);
     if (system)
         ui_set_note(pane, "The recorder's own alarms. Video loss is a camera's (Camera events): the camera's report, "
-                          "or a stream with no picture for 3 s.", UI_C(TEXT2));
+                          "or a stream with no picture for 3 s. Disk health warning: SMART's early signs of a "
+                          "failing disk (Storage > Disk Maintenance), one alarm per disk. Network storage lost: a "
+                          "share that recordings or pictures go to, not mounted or not answering, one per share.",
+                    UI_C(TEXT2));
     else
         ui_set_note(pane, "Every camera's rule applies to a camera without one of its own. An alarm without a rule "
                           "(or with its rule off, or outside its armed hours) is still shown on its tile and "

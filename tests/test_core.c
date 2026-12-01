@@ -4619,6 +4619,74 @@ static void test_alarms(void)
     alarm_report_at(ALARM_SRC_DISK_FULL, -1, ALARM_ORIG_STATE, ALARM_STOP, NULL, t + 51);
     alarm_process(t + 51);
 
+    /* One alarm per subject: two disks warn, each an alarm of its own with
+     * its own actions and its own stop; a share lost likewise, without a
+     * rule. */
+    CHECK(alarm_src_bit("nas_lost") == ALARM_SRC_NAS_LOST && alarm_src_bit("disk_warning") == ALARM_SRC_DISK_WARN &&
+              !strcmp(alarm_src_label(ALARM_SRC_NAS_LOST), "Network storage lost") &&
+              !strcmp(alarm_src_label(ALARM_SRC_DISK_WARN), "Disk health warning") &&
+              !alarm_src_per_camera(ALARM_SRC_NAS_LOST) && !alarm_src_per_camera(ALARM_SRC_DISK_WARN),
+          "the new sources: appended, the recorder's own");
+    config_alarm_rule_t *wr = alm_rule(&c, "disk_warning", 0);
+    wr->toast = wr->mail = 1;
+    alarm_apply(&c);
+    time_t w = t + 300;
+    alarm_process(w - 100);                     /* the mail gathered before goes */
+    while (alarm_ui_next(&ui)) {}
+    g_alm.n = 0;
+    alarm_report_subject_at(ALARM_SRC_DISK_WARN, "sda", ALARM_ORIG_SYSTEM, ALARM_START, "sda: 8 reallocated sectors", w);
+    alarm_report_subject_at(ALARM_SRC_DISK_WARN, "sdb", ALARM_ORIG_SYSTEM, ALARM_START, "sdb: too hot (61 °C)", w);
+    alarm_report_subject_at(ALARM_SRC_NAS_LOST, "office", ALARM_ORIG_SYSTEM, ALARM_START,
+                            "office: the server did not answer", w);
+    alarm_process(w);
+    n = alm_listed(l, 16);
+    CHECK(n == 3 && l[0].src == ALARM_SRC_DISK_WARN && l[0].ch == -1 && !strcmp(l[0].detail, "sda: 8 reallocated sectors") &&
+              l[1].src == ALARM_SRC_DISK_WARN && !strcmp(l[1].detail, "sdb: too hot (61 °C)") && l[0].id != l[1].id &&
+              l[0].armed && l[1].armed && l[0].actions == (ALARM_ACT_TOAST | ALARM_ACT_MAIL) &&
+              l[2].src == ALARM_SRC_NAS_LOST && !l[2].armed && !strcmp(l[2].detail, "office: the server did not answer"),
+          "two disks, two alarms; the share's listed without a rule (%d)", n);
+    CHECK(alarm_ui_next(&ui) && !strcmp(ui.text, "Disk health warning: sda: 8 reallocated sectors") &&
+              alarm_ui_next(&ui) && !strcmp(ui.text, "Disk health warning: sdb: too hot (61 °C)") && !alarm_ui_next(&ui),
+          "a message for each disk: %s", ui.text);
+    alarm_process(w + ALARM_MAIL_GATHER + 200);
+    CHECK(strstr(alm_find("mail "), "subject=2 alarms lines=2"), "both in one mail: %s", alm_find("mail "));
+    alarm_report_subject_at(ALARM_SRC_DISK_WARN, "sda", ALARM_ORIG_SYSTEM, ALARM_STOP, NULL, w + 300);
+    alarm_report_subject_at(ALARM_SRC_DISK_WARN, "sdc", ALARM_ORIG_SYSTEM, ALARM_STOP, NULL, w + 300);
+    alarm_report_subject_at(ALARM_SRC_MOTION, "sda", ALARM_ORIG_SYSTEM, ALARM_START, NULL, w + 300);
+    alarm_process(w + 300);
+    n = alm_listed(l, 16);
+    CHECK(n == 2 && !strcmp(l[0].detail, "sdb: too hot (61 °C)") && l[0].active && l[1].src == ALARM_SRC_NAS_LOST,
+          "sda over, sdb still on; a stop of a disk never on and a camera's source by subject: nothing (%d)", n);
+    alarm_report_subject_at(ALARM_SRC_DISK_WARN, "sda", ALARM_ORIG_SYSTEM, ALARM_START, "sda: 16 reallocated sectors",
+                            w + 310);
+    alarm_process(w + 310);
+    n = alm_listed(l, 16);
+    CHECK(n == 3 && l[2].src == ALARM_SRC_DISK_WARN && !strcmp(l[2].detail, "sda: 16 reallocated sectors") &&
+              l[2].actions == (ALARM_ACT_TOAST | ALARM_ACT_MAIL),
+          "sda warns again after the cooldown: a new alarm, actions again (%d)", n);
+    alarm_report_subject_at(ALARM_SRC_DISK_WARN, "sda", ALARM_ORIG_SYSTEM, ALARM_STOP, NULL, w + 311);
+    alarm_report_subject_at(ALARM_SRC_DISK_WARN, "sdb", ALARM_ORIG_SYSTEM, ALARM_STOP, NULL, w + 311);
+    alarm_report_subject_at(ALARM_SRC_NAS_LOST, "office", ALARM_ORIG_SYSTEM, ALARM_STOP, NULL, w + 311);
+    alarm_process(w + 311);
+    CHECK(alm_listed(l, 16) == 0, "all over");
+    for (int i = 0; i <= ALARM_SUBJECTS; ++i) {
+        char sub[8];
+        snprintf(sub, sizeof sub, "sd%c", 'a' + i);
+        alarm_report_subject_at(ALARM_SRC_DISK_WARN, sub, ALARM_ORIG_SYSTEM, ALARM_START, sub, w + 320);
+    }
+    alarm_process(w + 320);
+    alarm_entry_t many[ALARM_SUBJECTS + 4];
+    CHECK(alm_listed(many, ALARM_SUBJECTS + 4) == ALARM_SUBJECTS, "at most %d at once", ALARM_SUBJECTS);
+    for (int i = 0; i <= ALARM_SUBJECTS; ++i) {
+        char sub[8];
+        snprintf(sub, sizeof sub, "sd%c", 'a' + i);
+        alarm_report_subject_at(ALARM_SRC_DISK_WARN, sub, ALARM_ORIG_SYSTEM, ALARM_STOP, NULL, w + 321);
+    }
+    alarm_process(w + 321);
+    --c.n_alarm_rules;
+    alarm_apply(&c);
+    while (alarm_ui_next(&ui)) {}
+
     /* Out of range and a full queue. */
     alarm_report_at(ALARM_SRC_N, 0, ALARM_ORIG_CAMERA, ALARM_START, NULL, t);
     alarm_report_at(0, CHANNEL_MAX, ALARM_ORIG_CAMERA, ALARM_START, NULL, t);

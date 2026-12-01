@@ -20,6 +20,18 @@ char   fake_mounted[512];
 char   fake_umounted[256];
 int    fake_mount_errno, fake_umount_errno, fake_mount_errno_once, fake_mount_fail_n;
 char   fake_klog[4096];
+int    fake_unreachable;
+
+static void logf_(const char *line);
+
+static int f_reach(const char *host, int port, int timeout_ms)
+{
+    (void)timeout_ms;
+    char l[160];
+    snprintf(l, sizeof l, "reach %s:%d", host, port);
+    logf_(l);
+    return fake_unreachable ? -1 : 0;
+}
 
 static int f_klog(char *buf, size_t cap)
 {
@@ -204,7 +216,8 @@ void fake_init(void)
     sys_set_root(fake_root);
     static const sys_ops_t ops = { .run = f_run, .have = f_have, .sethostname = f_sethostname,
                                    .settime = f_settime, .mount = f_mount, .umount = f_umount,
-                                   .reread_parts = f_reread, .ifaddr = f_ifaddr, .klog = f_klog };
+                                   .reread_parts = f_reread, .ifaddr = f_ifaddr, .klog = f_klog,
+                                   .reach = f_reach };
     sys_set_ops(&ops);
     memset(g_ans, 0, sizeof g_ans);
     memset(g_have, 0, sizeof g_have);
@@ -215,6 +228,7 @@ void fake_init(void)
     fake_time = 0;
     fake_mount_errno = fake_umount_errno = fake_mount_errno_once = fake_mount_fail_n = 0;
     fake_klog[0] = 0;
+    fake_unreachable = 0;
 }
 
 void fake_done(void)

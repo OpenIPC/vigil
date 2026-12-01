@@ -31,6 +31,9 @@
 
 #define JOBS          16
 #define NAS_RETRY     60            /* seconds between attempts to mount a share */
+#define NAS_PROBE_EVERY 30          /* s between asking a mounted share's server whether it answers */
+#define NAS_PROBE_MS  3000          /* ... and how long it has to */
+#define NAS_MISSES    2             /* probes unanswered in a row before the share is lost */
 #define NAS_STATES    (2 * CONFIG_NAS_MAX)
 #define MAIL_GAP      600           /* at most one trouble mail this often */
 #define MAIL_LINES    40
@@ -38,7 +41,7 @@
 typedef enum {
     J_NET, J_WIFI, J_NTP_SYNC, J_NTP_CHECK, J_NTP_DAEMON, J_DDNS, J_SMTP_TEST, J_MAIL, J_ALARM,
     J_FORMAT, J_MOUNT, J_UNMOUNT, J_NAS_TEST, J_NAS_MOUNT, J_SMART, J_IPCHECK, J_NAS_UMOUNT, J_ALIAS,
-    J_RAID_CREATE, J_RAID_REPLACE, J_RAID_REMOVE, J_RAID_DELETE, J_RAID_ASSEMBLE,
+    J_RAID_CREATE, J_RAID_REPLACE, J_RAID_REMOVE, J_RAID_DELETE, J_RAID_ASSEMBLE, J_NAS_PROBE,
 } jkind_t;
 
 /* The jobs that change disks: one at a time for a disk, none during a
@@ -93,7 +96,11 @@ static struct {
     char              name[CONFIG_NAS_NAME_MAX + 1];
     char              proto[16];
     mgmt_svc_status_t st;
+    int               fails;        /* mounts failed in a row */
+    int               was_up;       /* seen mounted since vigild started */
+    int               misses;       /* mounted, its server unanswered this many probes in a row */
 } g_nas[NAS_STATES];
+static int g_nas_retry = NAS_RETRY;
 
 static time_t mono(void)
 {
@@ -120,7 +127,7 @@ static const char *kind_name(jkind_t k)
                                      "smtp-test", "mail", "alarm", "format", "mount", "unmount",
                                      "nas-test", "nas-mount", "smart", "ip-check", "nas-unmount", "aliases",
                                      "raid-create", "raid-replace", "raid-remove", "raid-delete",
-                                     "raid-assemble" };
+                                     "raid-assemble", "nas-probe" };
     return n[k];
 }
 
@@ -261,6 +268,9 @@ static void nas_set(const char *name, const vigil_config_t *c, int ok, const cha
     int i = nas_slot(name, c);
     g_nas[i].st.last = time(NULL);
     g_nas[i].st.ok = ok;
+    g_nas[i].fails = ok ? 0 : g_nas[i].fails + 1;
+    g_nas[i].was_up |= ok;
+    if (ok) g_nas[i].misses = 0;
     snprintf(g_nas[i].st.result, sizeof g_nas[i].st.result, "%.159s", msg);
     snprintf(g_nas[i].proto, sizeof g_nas[i].proto, "%s", ok ? proto : "");
     pthread_mutex_unlock(&g_lock);
@@ -399,7 +409,7 @@ static void nas_tick(const vigil_config_t *c, nas_seen_t *seen, int *n_seen, int
             snprintf(j.a, sizeof j.a, "%s", e->name);
             snprintf(j.pub.target, sizeof j.pub.target, "%s", e->name);
             submit(&j);
-            at = now + NAS_RETRY;
+            at = now + g_nas_retry;
         }
         next[n].cfg = *e;
         next[n++].at = at;
@@ -419,6 +429,71 @@ static void nas_tick(const vigil_config_t *c, nas_seen_t *seen, int *n_seen, int
     memset(next, 0, sizeof next);
     *n_seen = n;
     *known = 1;
+}
+
+/* `path` is `mnt` or under it. */
+static int path_under(const char *path, const char *mnt)
+{
+    size_t l = strlen(mnt);
+    return path[0] && !strncmp(path, mnt, l) && (path[l] == '/' || !path[l]);
+}
+
+/* Does the configuration keep recordings or pictures on share `name`
+ * (record.path, a target recorded onto, snapshot.path under its mount)?
+ * Only such a share is watched for the nas_lost alarm: a share used for
+ * backups is wanted only while a backup runs, which says itself when the
+ * share is away, and a PC's share that sleeps at night would otherwise
+ * raise an alarm every night. */
+static int nas_records(const vigil_config_t *c, const char *name)
+{
+    char mnt[64];
+    mgmt_nas_mount_path(name, mnt, sizeof mnt);
+    if (path_under(c->record.path, mnt) || path_under(c->snapshot.path, mnt)) return 1;
+    for (int i = 0; i < c->n_rec_targets && i < CONFIG_REC_TARGETS; ++i)
+        if (!c->rec_target[i].disk[0] && strcmp(c->rec_target[i].role, "read-only") &&
+            path_under(c->rec_target[i].path, mnt))
+            return 1;
+    return 0;
+}
+
+/* The port a share's server answers on: the options' port=, else SMB's
+ * 445 or NFS's 2049. */
+static int nas_port(const config_nas_t *n)
+{
+    const char *p = strstr(n->options, "port=");
+    int port = p && (p == n->options || p[-1] == ',') ? atoi(p + 5) : 0;
+    return port > 0 && port < 65536 ? port : !strcmp(n->type, "nfs") ? 2049 : 445;
+}
+
+static int g_probing;               /* a probe job is queued or running (g_lock) */
+
+/* Each mounted share recorded onto: does its server still answer? Not
+ * the mount itself: a read on a hard NFS mount whose server went away
+ * waits for it for ever. */
+static int nas_probe_job(char *msg, size_t cap)
+{
+    vigil_config_t *c;
+    cfg_get(&c);
+    msg[0] = 0;
+    for (int i = 0; c && i < c->n_nas; ++i) {
+        const config_nas_t *n = &c->nas[i];
+        char mnt[64];
+        mgmt_nas_mount_path(n->name, mnt, sizeof mnt);
+        if (config_nas_find(c, n->name) != n || !nas_records(c, n->name) || !sys_nas_mounted(mnt)) continue;
+        int ok = sys_ops()->reach(n->server, nas_port(n), NAS_PROBE_MS) == 0;
+        pthread_mutex_lock(&g_lock);
+        int k = nas_slot(n->name, c);
+        g_nas[k].misses = ok ? 0 : g_nas[k].misses + 1;
+        pthread_mutex_unlock(&g_lock);
+        size_t l = strlen(msg);
+        snprintf(msg + l, cap - l, "%s%s %s", l ? ", " : "", n->name, ok ? "answers" : "does not answer");
+    }
+    free(c);
+    pthread_mutex_lock(&g_lock);
+    g_probing = 0;
+    pthread_mutex_unlock(&g_lock);
+    if (!msg[0]) snprintf(msg, cap, "no share to ask");
+    return 0;
 }
 
 static int run_job(slot_t *s, char *msg, size_t cap)
@@ -580,6 +655,8 @@ static int run_job(slot_t *s, char *msg, size_t cap)
         return nas_mount_job(s->a, s->flag, msg, cap);
     case J_NAS_UMOUNT:
         return nas_umount_job(s->a, msg, cap);
+    case J_NAS_PROBE:
+        return nas_probe_job(msg, cap);
     }
     snprintf(msg, cap, "unknown job");
     return -1;
@@ -633,7 +710,10 @@ static int mail_worthy(const char *text)
                                        NULL };
     for (int i = 0; pre[i]; ++i)
         if (!strncmp(text, pre[i], strlen(pre[i]))) return 1;
-    return 0;
+    /* A share or a disk going bad, not one coming back. */
+    size_t l = strlen(text);
+    return (!strncmp(text, "NAS ", 4) && l > 9 && !strcmp(text + l - 5, " lost")) ||
+           (!strncmp(text, "SMART ", 6) && l > 14 && !strcmp(text + l - 8, " warning"));
 }
 
 static void alarm_post(const vigil_config_t *c, cJSON *doc)
@@ -657,10 +737,149 @@ static void alarm_post(const vigil_config_t *c, cJSON *doc)
 #define SMART_EVERY   (6 * 3600)    /* s between SMART reads of each disk */
 #define SMART_FIRST   300           /* the first, this long after vigild starts */
 
+#define WATCH_DISKS   16
+
+/* One alarm per share or disk (alarm_report_subject): those told, with
+ * their detail. */
+typedef struct {
+    char name[32];
+    char detail[48];                /* the alarm's: "<name>: <why>", cut */
+    char why[100];                  /* the log's */
+} told_t;
+
 static struct {
     int    net_down, conflict, smart_fail;
-    time_t net_at, ip_at, smart_at, smart_read_at;
+    time_t net_at, ip_at, smart_at, smart_read_at, nas_at, probe_at;
+    told_t nas_lost[CONFIG_NAS_MAX], disk_warn[WATCH_DISKS];
+    int    n_nas_lost, n_disk_warn;
 } g_watch;
+
+/* "<name>: <why>", cut to the alarm's detail (the log keeps it whole). */
+static void told_set(told_t *t, const char *name, const char *why)
+{
+    snprintf(t->name, sizeof t->name, "%.16s", name);
+    snprintf(t->why, sizeof t->why, "%s", why);
+    int room = (int)sizeof t->detail - 3 - (int)strlen(t->name);
+    snprintf(t->detail, sizeof t->detail, "%s: %.*s", t->name, room > 0 ? room : 0, why);
+}
+
+/* Told set `t` (*n of them) becomes `now` (nn): a stop for each that is
+ * no longer in it, a start for each new one; `on_change` says it too
+ * (the log, the events). */
+static void told_update(int src, told_t *t, int *n, const told_t *now, int nn,
+                        void (*on_change)(const told_t *x, int on))
+{
+    for (int i = 0; i < *n;) {
+        int still = 0;
+        for (int k = 0; k < nn && !still; ++k) still = !strcmp(now[k].name, t[i].name);
+        if (still) {
+            ++i;
+            continue;
+        }
+        alarm_report_subject(src, t[i].name, ALARM_ORIG_SYSTEM, ALARM_STOP, NULL);
+        on_change(&t[i], 0);
+        t[i] = t[--*n];
+    }
+    for (int k = 0; k < nn; ++k) {
+        int known = 0;
+        for (int i = 0; i < *n && !known; ++i) known = !strcmp(now[k].name, t[i].name);
+        if (known) continue;
+        alarm_report_subject(src, now[k].name, ALARM_ORIG_SYSTEM, ALARM_START, now[k].detail);
+        on_change(&now[k], 1);
+        t[(*n)++] = now[k];
+    }
+}
+
+static void nas_lost_said(const told_t *x, int on)
+{
+    if (on) {
+        alarmlog_pushf(0, ALARM_NAS_LOST, 1, "%s: %s", x->name, x->why);
+        events_push(0, "NAS %.24s lost", x->name);     /* an event's text is short: the why is in the log */
+        vg_log("mgmt: network storage %s lost: %s", x->name, x->why);
+    } else {
+        alarmlog_pushf(0, ALARM_NAS_LOST, 0, "%s: back", x->name);
+        events_push(0, "NAS %.24s back", x->name);
+        vg_log("mgmt: network storage %s back (or no longer recorded onto)", x->name);
+    }
+}
+
+/* Why share `n` counts as lost now, into `why` ("" when it does not): not
+ * mounted after a mount failed twice in a row (the first try and the
+ * retry NAS_RETRY s later, so that a server still booting with the
+ * recorder is no alarm), or once after it had been mounted (it dropped);
+ * mounted, but its server left NAS_MISSES probes in a row unanswered. */
+static void nas_lost_why(const config_nas_t *n, char *why, size_t cap)
+{
+    char mnt[64];
+    why[0] = 0;
+    mgmt_nas_mount_path(n->name, mnt, sizeof mnt);
+    int mounted = sys_nas_mounted(mnt);
+    pthread_mutex_lock(&g_lock);
+    for (int i = 0; i < NAS_STATES; ++i) {
+        if (strcmp(g_nas[i].name, n->name)) continue;
+        /* Seen mounted (by this vigild or not): it was up, and the
+         * failures before are history; after a drop only new ones count. */
+        if (mounted) {
+            g_nas[i].fails = 0;
+            g_nas[i].was_up = 1;
+        }
+        if (mounted && g_nas[i].misses >= NAS_MISSES) {
+            snprintf(why, cap, "the server does not answer");
+        } else if (!mounted && (g_nas[i].fails >= 2 || (g_nas[i].fails && g_nas[i].was_up))) {
+            /* "cannot mount //10.0.0.5/rec: the server did not answer": the why. */
+            const char *r = g_nas[i].st.result, *c = strstr(r, ": ");
+            snprintf(why, cap, "%s", !strncmp(r, "cannot mount ", 13) && c ? c + 2 : r[0] ? r : "not mounted");
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+/* Every few seconds, on the timer: the shares recorded onto, each lost
+ * one an alarm of its own (nas_lost); their servers asked now and then. */
+static void nas_watch(const vigil_config_t *c, time_t now)
+{
+    if (now - g_watch.nas_at < 2) return;
+    g_watch.nas_at = now;
+    told_t lost[CONFIG_NAS_MAX];
+    int nl = 0, probe = 0;
+    for (int i = 0; i < c->n_nas && nl < CONFIG_NAS_MAX; ++i) {
+        const config_nas_t *n = &c->nas[i];
+        if (config_nas_find(c, n->name) != n || !nas_records(c, n->name)) continue;
+        char mnt[64], why[160];
+        mgmt_nas_mount_path(n->name, mnt, sizeof mnt);
+        probe |= sys_nas_mounted(mnt);
+        nas_lost_why(n, why, sizeof why);
+        if (!why[0]) continue;
+        told_set(&lost[nl++], n->name, why);
+    }
+    told_update(ALARM_SRC_NAS_LOST, g_watch.nas_lost, &g_watch.n_nas_lost, lost, nl, nas_lost_said);
+    if (probe && now - g_watch.probe_at >= NAS_PROBE_EVERY) {
+        pthread_mutex_lock(&g_lock);
+        int busy = g_probing;
+        g_probing = 1;
+        pthread_mutex_unlock(&g_lock);
+        if (!busy) {
+            g_watch.probe_at = now;
+            slot_t j = { .kind = J_NAS_PROBE, .internal = 1 };
+            if (submit(&j) < 0) {
+                pthread_mutex_lock(&g_lock);
+                g_probing = 0;
+                pthread_mutex_unlock(&g_lock);
+            }
+        }
+    }
+}
+
+static int whole_disk(const char *name, sys_disk_t *out, char *err, size_t cap);
+
+static void disk_warn_said(const told_t *x, int on)
+{
+    /* A change of the verdict is in the alarm log already (smart_alarm);
+     * a disk that went is not. */
+    char err[96] = "";
+    if (on) events_push(0, "SMART %.16s warning", x->name);
+    else if (whole_disk(x->name, NULL, err, sizeof err) < 0) alarmlog_pushf(0, ALARM_DISK_SMART, 0, "%s: gone", x->name);
+}
 
 static void raid_watch(time_t now);
 
@@ -736,15 +955,22 @@ static void alarm_watch(time_t now, time_t started)
         sys_disk_t d[16];
         int n = sys_disk_list(d, 16, NULL);
         char bad[64] = "";
+        /* A disk whose verdict is Warning: an alarm of its own, until the
+         * verdict changes (to failing: disk_error's then) or the disk goes. */
+        told_t warn[WATCH_DISKS];
+        int nw = 0;
         for (int i = 0; i < n; ++i) {
             smart_info_t *si = d[i].is_part ? NULL : malloc(sizeof *si);
             time_t when;
             if (si && mgmt_smart_cached(d[i].name, si, &when) == 0 && si->available && si->verdict == SMART_FAIL) {
                 size_t l = strlen(bad);
                 snprintf(bad + l, sizeof bad - l, "%s%.16s SMART failing", l ? ", " : "", d[i].name);
+            } else if (si && si->available && si->verdict == SMART_WARN && nw < WATCH_DISKS) {
+                told_set(&warn[nw++], d[i].name, si->reason);
             }
             free(si);
         }
+        told_update(ALARM_SRC_DISK_WARN, g_watch.disk_warn, &g_watch.n_disk_warn, warn, nw, disk_warn_said);
         int fail = bad[0] != 0;
         if (fail != g_watch.smart_fail) {
             g_watch.smart_fail = fail;
@@ -756,7 +982,7 @@ static void alarm_watch(time_t now, time_t started)
 void mgmt_alarm_watch_now(void)
 {
     pthread_mutex_lock(&g_lock);
-    g_watch.net_at = g_watch.ip_at = g_watch.smart_at = 0;
+    g_watch.net_at = g_watch.ip_at = g_watch.smart_at = g_watch.nas_at = g_watch.probe_at = 0;
     pthread_mutex_unlock(&g_lock);
 }
 
@@ -872,6 +1098,7 @@ static void *timer(void *arg)
                 ddns_at = now + (time_t)c->ddns.interval * 60;
             }
             nas_tick(c, nas_seen, &n_nas_seen, &nas_known, now);
+            nas_watch(c, now);
             mgmt_reboot_tick(c);
         }
 
@@ -1005,6 +1232,7 @@ int mgmt_net_apply(const net_cfg_t *cfg, int confirm, char *field, size_t fcap, 
 }
 
 void mgmt_set_confirm_secs(int secs) { g_confirm_secs = secs; }
+void mgmt_set_nas_retry(int secs) { g_nas_retry = secs > 0 ? secs : NAS_RETRY; }
 
 int mgmt_net_pending(char *ifname, size_t cap, int *secs_left)
 {

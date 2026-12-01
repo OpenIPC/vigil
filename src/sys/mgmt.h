@@ -87,6 +87,9 @@ int mgmt_net_pending(char *ifname, size_t cap, int *secs_left);
 int mgmt_net_confirm(void);         /* 0, or -1 when nothing waits */
 /* For the tests: a shorter wait (and no pause before applying). */
 void mgmt_set_confirm_secs(int secs);
+/* For the tests: a share that is not mounted is tried again this often
+ * (s; 0: the 60 s of NAS_RETRY). */
+void mgmt_set_nas_retry(int secs);
 int mgmt_net_revert(void);          /* undo now: the job id, or -1 */
 
 /* Wi-Fi: store the network (and `profile` as wlandev when given) and
@@ -233,7 +236,8 @@ int mgmt_ddns_update(void);         /* job id */
  * alarm center set, the queue full). The timer also watches what only
  * the system knows for the rules: the Ethernet cable (carrier), another
  * device on this recorder's address (arping -D), a disk whose SMART says
- * failing (read every few hours). */
+ * failing (read every few hours: disk_error) or warns (disk_warning, one
+ * per disk), a share recorded onto lost (nas_lost, below). */
 #define MGMT_MAIL_FILES 4
 int mgmt_alarm_mail(const char *to, const char *subject, const char *body, const char *const *files, int n);
 int mgmt_alarm_post(const char *json);
@@ -297,7 +301,12 @@ void mgmt_raid_watch_now(void);
  * MGMT_NAS_MOUNT/<name>, and again every 60 s while it is not mounted; a
  * share whose settings change is unmounted (recording and the logs held
  * off it, as off a disk) and mounted again; a removed one is unmounted;
- * the others are left alone. */
+ * the others are left alone. A share that recordings or pictures go to
+ * (record.path, a recording target, snapshot.path) is watched: its server
+ * is asked every 30 s whether it still answers (a TCP connection to its
+ * port), and the share is the nas_lost alarm (alarm.h, one per share)
+ * while it is not mounted after the retry, or after it had been, or
+ * while its server leaves two questions in a row unanswered. */
 
 /* MGMT_NAS_MOUNT/<name>; "" MGMT_NAS_MOUNT. */
 void mgmt_nas_mount_path(const char *name, char *out, size_t cap);
