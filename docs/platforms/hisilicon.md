@@ -332,10 +332,19 @@ hi3536dv100, and the pointer on hifb's cursor layer (`/dev/fb3`). H.264
 only (no H.265 decoder on this SoC), up to 1920x2048, four channels.
 HDMI sound with its volume, the zero channel with the video under the UI.
 
-**DVR:** four analog cameras through an NVP6114 (`-c capture:0 …`),
-started only when a `capture` camera is configured. Not run on hardware
-since it moved into vigil; its encoder is known to fail (`VENC_CreateChn`
-`0xa007800c`).
+**DVR:** four analog cameras through a Nextchip NVP6114 or NVP6134
+(`protocol: capture`, `channel` 0 … 3), started when such a camera is
+configured; network cameras and analog inputs are not mixed. Each input is
+captured as AHD 720p25 (VI, BT656 2-mux, as the SDK's
+`SAMPLE_VI_MODE_4_720P`), shown in its UI tile like a network camera, and
+encoded from VI at 1280x720 H.264 for the recorder. The VI bus's bit order
+is found at start (Xiongmai boards wire it reversed).
+
+The firmware has to bring the decoder up before its driver loads: on the
+Xiongmai NVP6134 board, release its reset (pin mux `0x200F00C0` = 0,
+GPIO1_2 high), clock it at 27 MHz (`PERI_CRG11` bits 19:18 = 01; the
+SDK's default, 54 MHz, leaves it blind), and load `nvp6134_ex.ko` without
+the NVP6114's parameters.
 
 Platform notes:
 
@@ -403,7 +412,12 @@ sound on SIO 0 as well; that is not read.
 1080p, two H.265 5 MP), 1080p monitor: `auto` to 1080p60, UI and CAM1's
 video (decoder errors 0), the H.265 cameras shown as "No decoder", the
 pointer, 720p and back while running, margins, Vivid. MMZ 60 of 128 MiB.
-Not verified: the analog path.
+2026-12-01, a Xiongmai Hi3520DV200 DVR (NVP6134, a 720p AHD camera on
+input 1), the firmware steps above done by hand: all four inputs live at
+1280x720 H.264 25 fps (`GET /api/v1/status`), the camera in CAM1's tile
+at its shape at 1080p, its stream decoded from `rtsp://…/ch1/main`. Not
+verified: recording to a disk, NVP6114 boards, snapshots of an analog
+channel (`/snapshot.jpg` answers 503).
 
 In emulation (qemu-bench's `hi3520dv200` machine with its VOU model, the
 SDK's modules; the machine has no decoder, VPSS or audio blocks, so no

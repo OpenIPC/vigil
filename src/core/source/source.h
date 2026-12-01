@@ -54,7 +54,8 @@ typedef struct {
     void (*close)(source_t *s);
     void (*destroy)(source_t *s);
     /* The platform shows this source itself (local capture): the channel
-     * records it but does not decode it. */
+     * records it but does not decode it, and gives the platform its tile
+     * (hal_display_set_tile) as for a decoded camera. */
     int  self_displayed;
     /* Optional: connect, ask the camera what it calls this channel, hang
      * up (s->title set, "" when it does not say). Returns 0, or -1 with
