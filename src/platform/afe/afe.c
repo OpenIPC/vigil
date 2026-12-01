@@ -8,6 +8,8 @@
     { id_, nm, lb, w_, h_, n, dn, AFE_SIG_CVBS, 1, self }
 #define AHD(id_, nm, lb, w_, h_, n, dn, full_) \
     { id_, nm, lb, w_, h_, n, dn, AFE_SIG_AHD, 0, full_ }
+#define HD(sig, id_, nm, lb, w_, h_, n, self) \
+    { id_, nm, lb, w_, h_, n, 1, sig, 0, self }
 
 /* NTSC runs at 30000/1001; the AHD rates are whole (NVP6134C Table 2.1,
  * p12, lists 30 Hz against NTSC's 59.94). */
@@ -30,7 +32,17 @@ static const afe_fmt_info_t fmt_info[AFE_FMT_COUNT] = {
     [AFE_FMT_AHD_720N30] = AHD("ahd_720n30", "720N", "AHD 720N30", 640, 720, 30, 1, AFE_FMT_AHD_720P30),
     [AFE_FMT_AHD_1080N25] = AHD("ahd_1080n25", "1080N", "AHD 1080N25", 960, 1080, 25, 1, AFE_FMT_AHD_1080P25),
     [AFE_FMT_AHD_1080N30] = AHD("ahd_1080n30", "1080N", "AHD 1080N30", 960, 1080, 30, 1, AFE_FMT_AHD_1080P30),
+    [AFE_FMT_AHD_8M7] = AHD("ahd_8m7", "8MP", "AHD 8M7.5", 3840, 2160, 15, 2, AFE_FMT_AHD_8M7),
+    [AFE_FMT_TVI_720P25] = HD(AFE_SIG_TVI, "tvi_720p25", "720P", "TVI 720P25", 1280, 720, 25, AFE_FMT_TVI_720P25),
+    [AFE_FMT_TVI_720P30] = HD(AFE_SIG_TVI, "tvi_720p30", "720P", "TVI 720P30", 1280, 720, 30, AFE_FMT_TVI_720P30),
+    [AFE_FMT_TVI_1080P25] = HD(AFE_SIG_TVI, "tvi_1080p25", "1080P", "TVI 1080P25", 1920, 1080, 25, AFE_FMT_TVI_1080P25),
+    [AFE_FMT_TVI_1080P30] = HD(AFE_SIG_TVI, "tvi_1080p30", "1080P", "TVI 1080P30", 1920, 1080, 30, AFE_FMT_TVI_1080P30),
+    [AFE_FMT_CVI_720P25] = HD(AFE_SIG_CVI, "cvi_720p25", "720P", "CVI 720P25", 1280, 720, 25, AFE_FMT_CVI_720P25),
+    [AFE_FMT_CVI_720P30] = HD(AFE_SIG_CVI, "cvi_720p30", "720P", "CVI 720P30", 1280, 720, 30, AFE_FMT_CVI_720P30),
+    [AFE_FMT_CVI_1080P25] = HD(AFE_SIG_CVI, "cvi_1080p25", "1080P", "CVI 1080P25", 1920, 1080, 25, AFE_FMT_CVI_1080P25),
+    [AFE_FMT_CVI_1080P30] = HD(AFE_SIG_CVI, "cvi_1080p30", "1080P", "CVI 1080P30", 1920, 1080, 30, AFE_FMT_CVI_1080P30),
 };
+_Static_assert(AFE_FMT_COUNT <= 32, "afe_caps_t's format masks are 32 bits");
 
 const afe_fmt_info_t *afe_fmt_info(afe_fmt_t f)
 {
@@ -133,7 +145,9 @@ int nvp_run_chops(afe_dev_t *d, int ch, const nvp_chop_t *t, unsigned n)
         uint8_t bank = (uint8_t)(t[i].bank + ((op & NVP_BCH) ? ch : (op & NVP_BCH2) ? ch / 2 : 0));
         int rc = kind == NVP_CLR ? nvp_rmw(d, bank, reg, (uint8_t)(1u << ch), 0)
                : kind == NVP_SET ? nvp_rmw(d, bank, reg, (uint8_t)(1u << ch), 0xFF)
-                                 : nvp_wr(d, bank, reg, t[i].val);
+               : kind == NVP_CLR4 ? nvp_rmw(d, bank, reg, (uint8_t)(0x10u << ch), 0)
+               : kind == NVP_SET4 ? nvp_rmw(d, bank, reg, (uint8_t)(0x10u << ch), 0xFF)
+                                  : nvp_wr(d, bank, reg, t[i].val);
         if (rc) return rc;
     }
     return 0;

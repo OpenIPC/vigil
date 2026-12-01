@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""nvp_vendor.py — register facts from Nextchip's NVP6134C vendor driver.
+"""nvp_vendor.py — register facts from Nextchip's NVP6134C and NVP6158C drivers.
 
 Reads the driver's C source as text — it never compiles or runs it — and
 evaluates the straight-line register writes of its channel set-up
@@ -14,6 +14,8 @@ nvp6134_ex_170306 reference driver, imported in commit 396a491), the
 driver that ran the Xiongmai Hi3520DV200 board's NVP6134 (vigil#29).
 
 usage: nvp_vendor.py <kernel/nvp6134c> c > src/platform/afe/afe_nvp6134_seq.c
+       nvp_vendor.py <rockchip kernel>/drivers/media/i2c/nvp6158_drv c6158 \
+           > src/platform/afe/afe_nvp6158_seq.c
        nvp_vendor.py <kernel/nvp6134c> dump MODE VFMT CH   # one channel, raw
        nvp_vendor.py <kernel/nvp6134c> board               # the board's state vs ours
 """
@@ -179,7 +181,7 @@ class Run:
             st = st.strip()
             if not st or st.startswith('printk') or st.startswith('return'):
                 continue
-            if re.match(r'(const\s+)?(unsigned\s+)?(char|int)\s+[\w,\s]+$', st):
+            if re.match(r'(const\s+)?(unsigned\s+)?(char|int)\s+[\w,\s=]+$', st):
                 continue
             m = re.match(r'(\w+)\s*=\s*' + self.reader + r'\s*\((.*)\)$', st)
             if m:
@@ -392,6 +394,10 @@ def encode(per_ch):
                 out.append(('CLR', bm, rm, banks[0], regs[0], 0))
             elif st == [1 << c for c in range(4)] and clr == [0] * 4:
                 out.append(('SET', bm, rm, banks[0], regs[0], 0))
+            elif clr == [1 << (c + 4) for c in range(4)] and not any(st):
+                out.append(('CLR4', bm, rm, banks[0], regs[0], 0))
+            elif st == [1 << (c + 4) for c in range(4)] and clr == [0] * 4:
+                out.append(('SET4', bm, rm, banks[0], regs[0], 0))
             else:
                 raise ValueError(ops)
     return out
@@ -432,6 +438,10 @@ OURS = [
     ('ahd_1080p30', 0x20, 0, 'NVP6134_VI_1080P_2530, NTSC'), ('ahd_1080p25', 0x20, 1, 'NVP6134_VI_1080P_2530, PAL'),
     ('ahd_3m18', 0x30, 1, 'NVP6134_VI_3M_NRT, PAL'), ('ahd_4m15', 0x40, 1, 'NVP6134_VI_4M_NRT, PAL'),
     ('ahd_5m12', 0x50, 1, 'NVP6134_VI_5M_NRT, PAL'),
+    ('tvi_720p30', 0x12, 0, 'NVP6134_VI_EXT_720PA, NTSC'), ('tvi_720p25', 0x12, 1, 'NVP6134_VI_EXT_720PA, PAL'),
+    ('tvi_1080p30', 0x22, 0, 'NVP6134_VI_EXT_1080P, NTSC'), ('tvi_1080p25', 0x22, 1, 'NVP6134_VI_EXT_1080P, PAL'),
+    ('cvi_720p30', 0x11, 0, 'NVP6134_VI_EXC_720P, NTSC'), ('cvi_720p25', 0x11, 1, 'NVP6134_VI_EXC_720P, PAL'),
+    ('cvi_1080p30', 0x21, 0, 'NVP6134_VI_EXC_1080P, NTSC'), ('cvi_1080p25', 0x21, 1, 'NVP6134_VI_EXC_1080P, PAL'),
     ('novideo', 0x24, 1, 'NVP6134_VI_1080P_NOVIDEO, PAL'),
 ]
 
@@ -460,6 +470,275 @@ def gen_c():
         out.append('const unsigned nvp6134_seq_%s_len = sizeof nvp6134_seq_%s / sizeof nvp6134_seq_%s[0];'
                    % (name, name, name))
     return '\n'.join(out)
+
+
+# ---- NVP6158C ------------------------------------------------------------
+# Source: Rockchip's port of Nextchip's NVP6158 driver, rockchip-linux/kernel
+# develop-5.10 (95a3ad8), drivers/media/i2c/nvp6158_drv. The per-format
+# values are its EQ table at distance 0 (nvp6158_video_eq_table.h,
+# nvp6158_equalizer_value_fmtdef); the steps around them are those of
+# nvp6158_set_chnmode() (nvp6158_video.c), written out below as facts with
+# their source lines.
+
+# (field, bank, reg) in the order the __nvp6158_eq_*_set_value() functions
+# write them (nvp6158_video_eq.c:244-459). Bank 'C' = 5+ch, 'P' = 0x0A+ch/2
+# with reg+0x80*(ch%2); reg step per channel in the third element.
+EQ_FIELDS = (
+    [('eq_bypass', 'C', 0x01, 0), ('eq_band_sel', 'C', 0x58, 0), ('eq_gain_sel', 'C', 0x5C, 0),
+     ('deq_a_on', 'P', 0x3D, 0), ('deq_a_sel', 'P', 0x3C, 0), ('deq_b_sel', 9, 0x80, 0x20)] +
+    [('deqA_%02d' % i, 'P', 0x2F + i, 0) for i in range(1, 13)] +
+    [('contrast', 0, 0x10, 1), ('h_peaking', 0, 0x18, 1), ('c_filter', 0, 0x21, 4), ('hue', 0, 0x40, 1),
+     ('u_gain', 0, 0x44, 1), ('v_gain', 0, 0x48, 1), ('u_offset', 0, 0x4C, 1), ('v_offset', 0, 0x50, 1),
+     ('black_level', 'C', 0x20, 0), ('acc_ref', 'C', 0x27, 0), ('cti_delay', 'C', 0x28, 0),
+     ('sub_saturation', 'C', 0x2B, 0), ('burst_dec_a', 'C', 0x24, 0), ('burst_dec_b', 'C', 0x5F, 0),
+     ('burst_dec_c', 'C', 0xD1, 0), ('c_option', 'C', 0xD5, 0),
+     ('y_filter_b', 'P', 0x25, 0), ('y_filter_b_sel', 'P', 0x27, 0),
+     ('#color_tail', None, 0, 0),
+     ('h_delay_a', 0, 0x58, 1), ('h_delay_b', 0, 0x89, 1), ('h_delay_c', 0, 0x8E, 1), ('y_delay', 0, 0xA0, 1),
+     ('clk_adc', 1, 0x84, 1), ('clk_dec', 1, 0x8C, 1)] +
+    [('h_scaler%d' % i, 9, 0x95 + i, 0x20) for i in range(1, 10)] +
+    [('pn_auto', 9, 0x40, 1), ('comb_mode', 'C', 0x90, 0), ('h_pll_op_a', 'C', 0xB9, 0),
+     ('mem_path', 'C', 0x57, 0), ('fsc_lock_speed', 'C', 0x25, 0),
+     ('format_set1', 0, 0x81, 1), ('format_set2', 0, 0x85, 1), ('v_delay', 0, 0x64, 1)])
+
+
+def eq6158_table(path):
+    """{format name: {field: value at distance 0}} from the EQ table."""
+    text = strip(open(path, 'rb').read().decode('gbk', 'replace').replace('\r', ''))
+    start = text.index('nvp6158_equalizer_value_fmtdef')
+    body = text[start:]
+    out = {}
+    marks = list(re.finditer(r'\[\s*(\w+)\s*\]\s*=\s*\{', body))
+    for i, m in enumerate(marks):
+        end = marks[i + 1].start() if i + 1 < len(marks) else len(body)
+        vals = {}
+        for f in re.finditer(r'\.(\w+)\[0\]\s*=\s*(0x[0-9a-fA-F]+|\d+)', body[m.end():end]):
+            assert f.group(1) not in vals, (m.group(1), f.group(1))
+            vals[f.group(1)] = int(f.group(2), 0)
+        out[m.group(1)] = vals
+    return out
+
+
+# Our format -> the driver's format, its enum value (nvp6158_common.h,
+# used by the SD rules: 2..15 is SD, even is NTSC, 2..11 no line memory).
+OURS_6158 = [
+    ('cvbs_ntsc_d1', 'AHD20_SD_SH720_NT', 4), ('cvbs_pal_d1', 'AHD20_SD_SH720_PAL', 5),
+    ('cvbs_ntsc_960h', 'AHD20_SD_H960_NT', 2), ('cvbs_pal_960h', 'AHD20_SD_H960_PAL', 3),
+    ('ahd_720p30', 'AHD20_720P_30P', 85), ('ahd_720p25', 'AHD20_720P_25P', 86),
+    ('ahd_720p60', 'AHD20_720P_60P', 83), ('ahd_720p50', 'AHD20_720P_50P', 84),
+    ('ahd_1080p30', 'AHD20_1080P_30P', 81), ('ahd_1080p25', 'AHD20_1080P_25P', 82),
+    ('ahd_3m18', 'AHD30_3M_18P', 21), ('ahd_4m15', 'AHD30_4M_15P', 18),
+    ('ahd_5m12', 'AHD30_5M_12_5P', 22), ('ahd_8m7', 'AHD30_8M_7_5P', 29),
+    ('tvi_720p30', 'TVI_HD_30P', 36), ('tvi_720p25', 'TVI_HD_25P', 37),
+    ('tvi_1080p30', 'TVI_FHD_30P', 32), ('tvi_1080p25', 'TVI_FHD_25P', 33),
+    ('cvi_720p30', 'CVI_HD_30P', 56), ('cvi_720p25', 'CVI_HD_25P', 57),
+    ('cvi_1080p30', 'CVI_FHD_30P', 52), ('cvi_1080p25', 'CVI_FHD_25P', 53),
+]
+
+
+def seq6158(ch, eqv, enum):
+    """The writes of nvp6158_set_chnmode(ch, fmt) up to the bank 9 restart,
+    coax set-up left out, for one channel."""
+    ops = []
+
+    def w(bank, reg, val):
+        ops.append(('w', bank, reg, val))
+
+    def rmw(bank, reg, clr, st):
+        ops.append(('rmw', bank, reg, clr, st))
+
+    sd = 2 <= enum <= 15
+    ntsc = sd and enum % 2 == 0
+    b4 = 1 << (ch + 4)
+    # nvp6158_set_chn_commonvalue (nvp6158_video.c:958-997): FLD_INV of
+    # 0:0x54 bit 4+ch, 5+ch 0x69 and 0xB8.
+    rmw(0, 0x54, 0 if ntsc else b4, b4 if ntsc else 0)
+    w(5 + ch, 0x69, 0x01 if sd else 0x00)
+    w(5 + ch, 0xB8, 0xB8 if sd else 0x39)
+    # set_chn_ycmerge(ch, 0) (:931-949): none of these formats is "over
+    # 3M RT"; 1:0xED bit ch off (5+ch 0x69 bit 4 is already 0).
+    rmw(1, 0xED, 1 << ch, 0)
+    # nvp6158_video_input_onvideo_set (auto_detect.c:1071-1105): 0xC6.
+    w(5 + ch, 0x50, 0xC6)
+    # nvp6158_video_input_new_format_set (nvp6158_video.c:910-929).
+    w(0x11, 0x00 + 0x20 * ch, 0x00)
+    rmw(9, 0x44, 1 << ch, 0)
+    for i, v in enumerate((0x30, 0x6F, 0x67, 0x48)):
+        w(9, 0x50 + 4 * ch + i, v)
+    # (coax tx/rx init: not written)
+    # nvp6158_set_equalizer, distance 0 (nvp6158_video_eq.c:628-985).
+    assert eqv.get('eq_bypass', 0) != 0 and eqv.get('eq_band_sel') != 0xFF
+    for name, bank, reg, step in EQ_FIELDS:
+        if name == '#color_tail':          # :346-358
+            w(0, 0x0C + ch, 0x00)
+            w(0, 0x3C + ch, 0x80)
+            continue
+        v = eqv[name]
+        if bank == 'C':
+            w(5 + ch, reg, v)
+        elif bank == 'P':
+            w(0x0A + ch // 2, reg + 0x80 * (ch % 2), v)
+        else:
+            w(bank, reg + step * ch, v)
+    if sd:                                  # :697-735
+        w(0, 0x34 + ch, 0x00 if enum <= 11 else 0x01)
+        rmw(0, 0x54, 0 if ntsc else b4, b4 if ntsc else 0)
+        w(0, 0x08 + ch, 0xA0 if ntsc else 0xDD)
+        w(0, 0x5C + ch, 0xD0 if ntsc else 0xBF)
+        w(5 + ch, 0x2C, 0x08)
+        w(5 + ch, 0x47, 0x04)
+        w(5 + ch, 0x64, 0x00 if enum <= 11 else 0x01)
+    else:                                   # :736-760
+        w(0, 0x34 + ch, 0x00)
+        rmw(0, 0x54, b4, 0)
+        w(0, 0x08 + ch, 0x00)
+        w(0, 0x5C + ch, 0x80)
+        w(5 + ch, 0x2C, 0x00)
+        w(5 + ch, 0x47, 0xEE)
+        w(5 + ch, 0x64, 0x00)
+        w(5 + ch, 0x6E, 0x00)
+        w(5 + ch, 0x6F, 0x00)
+    # auto format off: bank 0x13 0x30/0x31 bits ch and 4+ch, 0x32 bit ch (:762-774)
+    for reg in (0x30, 0x31):
+        rmw(0x13, reg, 1 << ch, 0)
+        rmw(0x13, reg, b4, 0)
+    rmw(0x13, 0x32, 1 << ch, 0)
+    w(5 + ch, 0x59, 0x00)                   # :776-780
+    w(0, 0x23 + 4 * ch, 0x41)
+    for i in range(0x16):                   # :782-786
+        w(0x11, 0x20 * ch + i, 0x00)
+    # not TVI 4M/5M/8M nor CVI 5M20 (:944-953)
+    w(0x11, 0x04 + 0x20 * ch, 0x00)
+    w(0x11, 0x00 + 0x20 * ch, 0x00)
+    rmw(9, 0x44, 1 << ch, 0)
+    # not 1080P NRT EX: 1:0x7A bit ch on (:968-983); 0x11 0x00 bit 4 is 0.
+    rmw(1, 0x7A, 0, 1 << ch)
+    return ops
+
+
+def init6158_ch(ch):
+    """Per channel, at chip init (nvp6158_video_decoder_init): common init,
+    additional_for3MoverDef, auto-detect set-up, then the no-video mode."""
+    ops = []
+
+    def w(bank, reg, val):
+        ops.append(('w', bank, reg, val))
+
+    def rmw(bank, reg, clr, st):
+        ops.append(('rmw', bank, reg, clr, st))
+
+    # nvp6158_common_init (nvp6158_video.c:166-187)
+    w(0, 0x22 + 4 * ch, 0x0B)
+    w(0, 0x23 + 4 * ch, 0x41)
+    for reg, v in ((0x00, 0xD0), (0xA9, 0x80), (0x76, 0x00), (0x78, 0x00), (0xD5, 0x80)):
+        w(5 + ch, reg, v)
+    # nvp6158_additional_for3MoverDef (nvp6158_video.c:1618-1658)
+    add = (0x80, 0x02, 0x04, 0x80, 0x06, 0x07, 0x80, 0x07, 0x03, 0x08, 0x04, 0x10, 0x08, 0x1F, 0x2E, 0x08,
+           0x38, 0x35, 0x00, 0x20, 0x0D, 0x80, 0x54, 0xB1, 0x91, 0x1C, 0x87, 0x92, 0xE2, 0x20, 0xD0, 0xCC)
+    for i, v in enumerate(add):
+        w(0x0A + ch // 2, i + 0x80 * (ch % 2), v)
+    # nvp6158_video_input_auto_detect_set (auto_detect.c:152-206, 279-395)
+    rmw(1, 0x7A, 0, 1 << ch)
+    w(0, 0x00 + ch, 0x10)
+    w(1, 0x84 + ch, 0x00)
+    w(5 + ch, 0x00, 0xD0)                   # [7:4] = 0xD over common init's 0xD0
+    for reg, v in ((0x01, 0x62), (0x58, 0x07), (0x59, 0x10), (0x5B, 0x43), (0x5C, 0x7F),
+                   (0x03, 0x3F), (0x08, 0x5A), (0xB9, 0x72), (0xCA, 0x10)):
+        w(5 + ch, reg, v)
+    for reg in (0x30, 0x31):
+        rmw(0x13, reg, 0, 1 << (ch + 4))
+        rmw(0x13, reg, 0, 1 << ch)
+    rmw(0x13, 0x32, 0, 1 << ch)
+    w(0x13, 0x36, 0x0A)
+    w(0x13, 0x37, 0x82)
+    w(0, 0x81 + ch, 0x0A)
+    w(0, 0x85 + ch, 0x02)
+    w(0x13, 0x00, 0x04)
+    w(0x13, 0x01, 0x00)
+    for i, v in enumerate((0x07, 0x01, 0x3F, 0x5A, 0x30, 0xEE, 0xC6, 0x00,
+                           0x80, 0x00, 0x11, 0x7F, 0x00, 0xB9, 0x78, 0x62)):
+        w(0x13, 0x40 + i, v)
+    w(0, 0x23 + 4 * ch, 0x41)
+    w(1, 0x84 + ch, 0x00)
+    w(1, 0x8C + ch, 0x55)
+    ops += novideo6158(ch)
+    return ops
+
+
+def novideo6158(ch):
+    """nvp6158_set_chnmode(ch, UNKNOWN) after hide_ch: no_video_set
+    (auto_detect.c:459-535), then set_chn_ycmerge(ch, 0)."""
+    ops = []
+
+    def w(bank, reg, val):
+        ops.append(('w', bank, reg, val))
+
+    def rmw(bank, reg, clr, st):
+        ops.append(('rmw', bank, reg, clr, st))
+
+    w(0, 0x21 + 4 * ch, 0x82)
+    w(0, 0x23 + 4 * ch, 0x41)
+    w(9, 0x80 + 0x20 * ch, 0x00)
+    w(9, 0x81 + 0x20 * ch, 0x00)
+    w(0x0A + ch // 2, 0x3D + 0x80 * (ch % 2), 0x00)
+    w(0x0A + ch // 2, 0x3C + 0x80 * (ch % 2), 0x00)
+    for reg, v in ((0x2C, 0x00), (0x01, 0x62), (0x47, 0xEE), (0x50, 0xC6), (0x58, 0x47), (0x5C, 0x7F),
+                   (0x6E, 0x00), (0x6F, 0x00), (0x59, 0x10), (0xB8, 0xB9), (0xB9, 0xB2)):
+        w(5 + ch, reg, v)
+    w(0x13, 0x43, 0x5A)
+    for reg in (0x30, 0x31):
+        rmw(0x13, reg, 0, 1 << (ch + 4))
+        rmw(0x13, reg, 0, 1 << ch)
+    rmw(0x13, 0x32, 0, 1 << ch)
+    w(0x11, 0x00 + 0x20 * ch, 0x00)
+    for i, v in enumerate((0x30, 0x6F, 0x67, 0x48)):
+        w(9, 0x50 + 4 * ch + i, v)
+    rmw(9, 0x44, 0, 1 << ch)
+    w(0, 0x81 + ch, 0x0A)
+    w(0, 0x85 + ch, 0x02)
+    w(1, 0x84 + ch, 0x00)
+    w(1, 0x8C + ch, 0x55)
+    rmw(1, 0x7A, 0, 1 << ch)
+    rmw(1, 0xED, 1 << ch, 0)                # set_chn_ycmerge(ch, 0); 5+ch 0x69 bit 4
+    return ops
+
+
+HEADER_6158 = """/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* afe_nvp6158_seq.c — GENERATED by scripts/afe/nvp_vendor.py; do not edit.
+ *
+ * The NVP6158C's per-channel set-up sequences, as facts (bank, register,
+ * value, order) in the channel-relative form of nvp_chop_t (afe_nvp.h),
+ * written for channel 0. Source: Rockchip's port of Nextchip's NVP6158
+ * driver, rockchip-linux/kernel develop-5.10 (95a3ad8),
+ * drivers/media/i2c/nvp6158_drv: nvp6158_set_chnmode() with its EQ
+ * table at distance 0 (nvp6158_video_eq_table.h), the chip's decoder
+ * init and its no-video mode; the coax set-up is left out. */
+#include "afe_nvp.h"
+"""
+
+
+def gen_6158(rkdir):
+    eq = eq6158_table(os.path.join(rkdir, 'nvp6158_video_eq_table.h'))
+    out = [HEADER_6158]
+
+    def table(name, per_ch, comment):
+        out.append('/* %s */' % comment)
+        out.append('const nvp_chop_t nvp6158_seq_%s[] = {' % name)
+        out.extend(c_ops(encode(per_ch)))
+        out.append('};')
+        out.append('const unsigned nvp6158_seq_%s_len = sizeof nvp6158_seq_%s / sizeof nvp6158_seq_%s[0];'
+                   % (name, name, name))
+        out.append('')
+
+    table('init', [init6158_ch(c) for c in range(4)],
+          'Per channel at init: nvp6158_common_init, nvp6158_additional_for3MoverDef,\n'
+          ' * nvp6158_video_input_auto_detect_set, then the no-video mode.')
+    table('novideo', [novideo6158(c) for c in range(4)],
+          'nvp6158_set_chnmode(ch, UNKNOWN) after hide_ch: no_video_set, ycmerge off.')
+    for ours, name, enum in OURS_6158:
+        table(ours, [seq6158(c, eq[name], enum) for c in range(4)],
+              '%s (%d): nvp6158_set_chnmode up to the bank 9 restart.' % (name, enum))
+    return '\n'.join(out).rstrip() + '\n'
 
 
 
@@ -499,6 +778,9 @@ def board():
 
 if __name__ == '__main__':
     D = sys.argv[1]
+    if sys.argv[2] == 'c6158':
+        sys.stdout.write(gen_6158(D))
+        sys.exit(0)
     src = Src([os.path.join(D, f) for f in ('video.c', 'eq.c', 'video.h')])
     if sys.argv[2] == 'c':
         print(HEADER)

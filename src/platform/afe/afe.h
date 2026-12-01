@@ -45,15 +45,25 @@ typedef enum {
     AFE_FMT_AHD_720N30,
     AFE_FMT_AHD_1080N25,
     AFE_FMT_AHD_1080N30,
-    AFE_FMT_COUNT
+    /* Added with the vendor drivers' set-ups (NVP6134C, NVP6158C): */
+    AFE_FMT_AHD_8M7,            /* 3840x2160 at 7.5 fps */
+    AFE_FMT_TVI_720P25,         /* HD-TVI (Techpoint) 720P, the "A" timing */
+    AFE_FMT_TVI_720P30,
+    AFE_FMT_TVI_1080P25,
+    AFE_FMT_TVI_1080P30,
+    AFE_FMT_CVI_720P25,         /* HD-CVI (Dahua) */
+    AFE_FMT_CVI_720P30,
+    AFE_FMT_CVI_1080P25,
+    AFE_FMT_CVI_1080P30,
+    AFE_FMT_COUNT               /* at most 32: the caps masks are 32 bits */
 } afe_fmt_t;
 
-enum { AFE_SIG_NONE, AFE_SIG_CVBS, AFE_SIG_AHD };
+enum { AFE_SIG_NONE, AFE_SIG_CVBS, AFE_SIG_AHD, AFE_SIG_TVI, AFE_SIG_CVI };
 
 typedef struct {
     const char *id;         /* stable token for files and the CLI: "ahd_1080p25" */
     const char *name;       /* short column name: "1080P", "1080N", "720P", "960H", "D1" */
-    const char *label;      /* "AHD 1080P25", "CVBS PAL 960H" */
+    const char *label;      /* "AHD 1080P25", "CVBS PAL 960H", "TVI 720P30" */
     uint16_t w, h;          /* active picture of a frame */
     uint16_t fps_num, fps_den;
     uint8_t signal;         /* AFE_SIG_* */

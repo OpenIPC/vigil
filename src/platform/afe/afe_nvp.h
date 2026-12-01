@@ -62,6 +62,8 @@ typedef struct {
 #define NVP_SET  0x40   /* set bit ch */
 #define NVP_WEVEN 0x80  /* write on an even channel only */
 #define NVP_WODD 0xA0   /* write on an odd channel only */
+#define NVP_CLR4 0xC0   /* clear bit ch+4 */
+#define NVP_SET4 0xE0   /* set bit ch+4 */
 #define NVP_SLEEP(ms) { 0x60, 0, 0, (ms) }   /* pause, ms */
 int nvp_run_chops(afe_dev_t *d, int ch, const nvp_chop_t *t, unsigned n);
 #define NVP_RUN(d, ch, t) nvp_run_chops((d), (ch), t, t##_len)
@@ -83,12 +85,24 @@ int nvp_port_check(const afe_dev_t *d, int port, const afe_port_cfg_t *cfg);
 int nvp_one_format(const afe_dev_t *d, const afe_fmt_t *fmts);
 
 /* The NVP6134C's layout, shared by the NVP6158C (same addresses in both
- * register maps): status in bank 0, output ports in bank 1. */
+ * register maps): status in bank 0, output ports in bank 1. The vendor
+ * drivers' port modes differ between the two in a few values: a profile
+ * gives them. */
+typedef struct {
+    uint8_t oclk;       /* VPORT_x_OCLK_SEL byte: selector [7:4], delay [3:0] */
+    uint8_t tm;         /* bank 1 0xA0+port ("TM clock mode") */
+    int16_t cif;        /* bank 1 0xE4/0xE5 ("2mix cif"), -1 not written */
+} nvp_uni_mode_t;
+typedef nvp_uni_mode_t (*nvp_uni_prof_fn)(const afe_dev_t *d, const afe_port_cfg_t *cfg, int rate, int clk);
+int nvp_uni_port(afe_dev_t *d, int port, const afe_port_cfg_t *cfg, int dry, nvp_uni_prof_fn prof);
 int nvp_uni_set_port(afe_dev_t *d, int port, const afe_port_cfg_t *cfg, int dry);
 int nvp_uni_port_rate(const afe_dev_t *d, const afe_port_cfg_t *cfg);
 int nvp_uni_video_loss(afe_dev_t *d, uint32_t *mask);
 int nvp_uni_detect(afe_dev_t *d, int in, afe_status_t *st);
 int nvp_uni_init(afe_dev_t *d);
+/* The bank 9 0x40+ch restart both drivers end a channel's set-up with:
+ * 0x61, 35 ms, then 0x60 for SD or 0x00. */
+int nvp_uni_restart(afe_dev_t *d, int ch, int sd);
 /* NVP6134C 7.3's classifier code (bank 5+ch, 0xF0) to a format. */
 afe_fmt_t nvp_uni_classify(uint8_t code);
 
@@ -113,5 +127,22 @@ NVP_SEQ(nvp6134_seq_ahd_720p25); NVP_SEQ(nvp6134_seq_ahd_720p30);
 NVP_SEQ(nvp6134_seq_ahd_720p50); NVP_SEQ(nvp6134_seq_ahd_720p60);
 NVP_SEQ(nvp6134_seq_ahd_1080p25); NVP_SEQ(nvp6134_seq_ahd_1080p30);
 NVP_SEQ(nvp6134_seq_ahd_3m18); NVP_SEQ(nvp6134_seq_ahd_4m15); NVP_SEQ(nvp6134_seq_ahd_5m12);
+NVP_SEQ(nvp6134_seq_tvi_720p25); NVP_SEQ(nvp6134_seq_tvi_720p30);
+NVP_SEQ(nvp6134_seq_tvi_1080p25); NVP_SEQ(nvp6134_seq_tvi_1080p30);
+NVP_SEQ(nvp6134_seq_cvi_720p25); NVP_SEQ(nvp6134_seq_cvi_720p30);
+NVP_SEQ(nvp6134_seq_cvi_1080p25); NVP_SEQ(nvp6134_seq_cvi_1080p30);
+/* From Rockchip's port of the NVP6158 driver (afe_nvp6158_seq.c, generated). */
+NVP_SEQ(nvp6158_seq_init); NVP_SEQ(nvp6158_seq_novideo);
+NVP_SEQ(nvp6158_seq_cvbs_ntsc_d1); NVP_SEQ(nvp6158_seq_cvbs_pal_d1);
+NVP_SEQ(nvp6158_seq_cvbs_ntsc_960h); NVP_SEQ(nvp6158_seq_cvbs_pal_960h);
+NVP_SEQ(nvp6158_seq_ahd_720p25); NVP_SEQ(nvp6158_seq_ahd_720p30);
+NVP_SEQ(nvp6158_seq_ahd_720p50); NVP_SEQ(nvp6158_seq_ahd_720p60);
+NVP_SEQ(nvp6158_seq_ahd_1080p25); NVP_SEQ(nvp6158_seq_ahd_1080p30);
+NVP_SEQ(nvp6158_seq_ahd_3m18); NVP_SEQ(nvp6158_seq_ahd_4m15); NVP_SEQ(nvp6158_seq_ahd_5m12);
+NVP_SEQ(nvp6158_seq_ahd_8m7);
+NVP_SEQ(nvp6158_seq_tvi_720p25); NVP_SEQ(nvp6158_seq_tvi_720p30);
+NVP_SEQ(nvp6158_seq_tvi_1080p25); NVP_SEQ(nvp6158_seq_tvi_1080p30);
+NVP_SEQ(nvp6158_seq_cvi_720p25); NVP_SEQ(nvp6158_seq_cvi_720p30);
+NVP_SEQ(nvp6158_seq_cvi_1080p25); NVP_SEQ(nvp6158_seq_cvi_1080p30);
 
 #endif /* VIGIL_AFE_NVP_H */
