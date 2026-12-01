@@ -184,7 +184,8 @@ int chmode_check(const hal_mode_budget_t *b, const chmode_row_t *r, unsigned mem
         int n = b->analog_inputs;
         if (!n) return WHY("this recorder has no analog inputs");
         if (r->analog != n && !(n % 2 == 0 && r->analog == n / 2))
-            return WHY("%d or %d analog inputs, not %d", n, n % 2 ? n : n / 2, r->analog);
+            return n % 2 ? WHY("%d analog inputs, not %d", n, r->analog)
+                         : WHY("%d or %d analog inputs, not %d", n, n / 2, r->analog);
         if (r->afmt <= HAL_FMT_NONE || r->afmt >= HAL_FMT_N || !(b->analog_fmts & HAL_FMT_BIT(r->afmt)))
             return WHY("the inputs do not take %s", r->afmt > 0 && r->afmt < HAL_FMT_N ? chmode_fmt_name(r->afmt) : "that");
     } else if (r->afmt != HAL_FMT_NONE) {
