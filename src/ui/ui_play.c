@@ -121,7 +121,7 @@ typedef struct {
     ui_zoom_t      zoom_t[UI_PLAY_MAX];   /* each tile's digital zoom (obj NULL: none offered) */
     lv_obj_t      *note, *empty;
     ui_cal_t      *cal;                 /* the calendar, in the panel at the right */
-    lv_obj_t      *cams;
+    lv_obj_t      *cams, *cams_box;  /* the squares; them with their heading */
     int            n_cams;
     int            cam_ch[UI_MAX_CHANNELS];
     lv_obj_t      *cam_btn[UI_MAX_CHANNELS];
@@ -1331,15 +1331,17 @@ static void card_sync(pg_t *g)
                      ev->type >= 0 && ev->type < (int)(sizeof kind / sizeof kind[0]) ? kind[ev->type] : "Event");
         ui_label(g->card, cap, VG_FONT_SM_LV, UI_C(TEXT));
         lv_obj_update_layout(g->card);
-        /* In the panel under the cameras (over the last of them when they
-         * fill it): nothing of the video, the tracks or the controls
-         * covered. */
+        /* In the panel between the calendar and the cameras (over the
+         * calendar's last rows when that room is short): nothing of the
+         * video, the tracks, the controls or the channels covered. */
         int w = lv_obj_get_width(g->card), h = lv_obj_get_height(g->card);
-        lv_area_t ca;
-        lv_obj_get_coords(g->cams, &ca);
-        int cx = GEO.side_x + (GEO.side_w - w) / 2, cy = ca.y2 + VG_SPACE_SM;
+        lv_area_t ka, ca;
+        lv_obj_get_coords(ui_cal_obj(g->cal), &ka);
+        lv_obj_get_coords(g->cams_box, &ca);
+        int cx = GEO.side_x + (GEO.side_w - w) / 2, cy = ka.y2 + VG_SPACE_SM;
         if (cx + w > GEO.sw - VG_SPACE_SM) cx = GEO.sw - VG_SPACE_SM - w;
-        if (cy + h > TR_Y - VG_SPACE_XS) cy = TR_Y - VG_SPACE_XS - h;
+        if (cy + h > ca.y1 - VG_SPACE_SM) cy = ca.y1 - VG_SPACE_SM - h;
+        if (cy < VID_Y) cy = VID_Y;
         (void)x;
         lv_obj_set_pos(g->card, cx, cy);
         lv_obj_move_foreground(g->card);
@@ -1668,14 +1670,30 @@ static void geo_set(void)
     GEO.vid_h = GEO.tr_y - VG_SPACE_XS - GEO.vid_y;
 }
 
-/* The cameras, in the panel under the calendar: a square per channel by
- * its number (ui_chan_btn, as every channel picker), eight to a row (the
- * calendar is at least eight squares wide at every size) up to the
- * recorder's channels, those without a camera greyed; the squares scroll
- * when there are more rows than fit. */
+/* The cameras, at the bottom of the panel under a "Channel:" heading: a
+ * square per channel by its number (ui_chan_btn, as every channel
+ * picker), eight to a row (the calendar is at least eight squares wide at
+ * every size) up to the recorder's channels, those without a camera
+ * greyed; the squares scroll when there are more rows than fit. The room
+ * between them and the calendar is the event card's (card_sync). */
 static void cams_build(pg_t *g, lv_obj_t *side, lv_group_t *grp, int max_h)
 {
-    g->cams = lv_obj_create(side);
+    lv_obj_t *gap = lv_obj_create(side);
+    ui_plain(gap);
+    ui_inert(gap);
+    lv_obj_set_width(gap, 1);
+    lv_obj_set_flex_grow(gap, 1);
+    g->cams_box = lv_obj_create(side);
+    ui_plain(g->cams_box);
+    lv_obj_set_size(g->cams_box, GEO.side_w, LV_SIZE_CONTENT);
+    lv_obj_set_layout(g->cams_box, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(g->cams_box, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(g->cams_box, VG_SPACE_XS, 0);
+    lv_obj_remove_flag(g->cams_box, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *head = ui_label(g->cams_box, "Channel:", VG_FONT_MD_LV, UI_C(TEXT2));
+    lv_obj_update_layout(head);
+    max_h -= lv_obj_get_height(head) + VG_SPACE_XS;
+    g->cams = lv_obj_create(g->cams_box);
     ui_plain(g->cams);
     ui_ring_room(g->cams);
     lv_obj_set_size(g->cams, GEO.side_w, LV_SIZE_CONTENT);
@@ -1826,8 +1844,9 @@ static void build(pg_t *g)
     lv_obj_add_event_cb(g->tl, tl_press_cb, LV_EVENT_PRESS_LOST, g);
     lv_group_add_obj(grp, g->tl);
 
-    /* The panel: the calendar, always there, the cameras under it, then
-     * the pictures of the event the pointer is on (card_sync). */
+    /* The panel: the calendar at the top, always there, the cameras at
+     * the bottom, and between them the pictures of the event the pointer
+     * is on (card_sync). */
     lv_obj_t *side = lv_obj_create(scr);
     ui_plain(side);
     ui_ring_room(side);

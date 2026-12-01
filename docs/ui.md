@@ -1052,12 +1052,12 @@ panel and taller rows, had 960x548).
   shown outlined, today grey; a click on a day plays it from its first
   video; the arrows change the month (`ui_calendar.c`, which BACKUP's
   search uses too).
-- **Cameras**, under the calendar: a square per channel with its number,
-  eight to a row up to the recorder's channels (scrolling when there are
-  more rows than fit), those without a camera greyed; a click adds or
-  removes it, at most four at once (the decoders: more says so). Under
-  them, the pictures of the event the pointer is on (**An event's
-  pictures**, below).
+- **Channel:**, at the bottom of the panel: a square per channel with its
+  number, eight to a row up to the recorder's channels (scrolling when
+  there are more rows than fit), those without a camera greyed; a click
+  adds or removes it, at most four at once (the decoders: more says so).
+  Between them and the calendar, the pictures of the event the pointer is
+  on (**An event's pictures**, below).
 - **Video**: one camera, or two to four in a 2x2 grid, nothing written
   over the picture but what a tile does instead of showing it: **No
   recording** with nothing recorded at the clock, **End of the
