@@ -173,6 +173,57 @@ class WebSocket:
         self.sock.close()
 
 
+def dvr_mode(vigild):
+    """The Mode on a made-up 4-input hybrid DVR (VIGIL_GENERIC_ANALOG=4):
+    the table, a mode applied, the analog inputs first and capabilities."""
+    tmp = tempfile.mkdtemp(prefix="vigil-mode-", dir=os.getcwd())
+    port = free_port()
+    shadow = os.path.join(tmp, "shadow")
+    with open(shadow, "w") as f:
+        f.write("root:%s:19000:0:99999:7:::\n" % HASH)
+    cfg = os.path.join(tmp, "vigil.yaml")
+    with open(cfg, "w") as f:
+        f.write("cameras:\n"
+                "  - {protocol: rtsp, host: 127.0.0.1, port: 9, path: /a, name: A, enabled: false}\n"
+                "  - {protocol: rtsp, host: 127.0.0.1, port: 9, path: /b, name: B, enabled: false}\n"
+                "api:\n  listen: 127.0.0.1:%d\n  auth: on\n  user: root\n  shadow: %s\n  users: %s\n"
+                % (port, json.dumps(shadow), json.dumps(os.path.join(tmp, "users.yaml"))))
+    log_path = os.path.join(tmp, "vigild.log")
+    log = open(log_path, "w")
+    env = dict(os.environ, VIGIL_GENERIC_ANALOG="4")
+    vd = subprocess.Popen([vigild, "-f", cfg, "-t", "60"], stdout=log, stderr=subprocess.STDOUT, env=env)
+    try:
+        if not check(wait_for(lambda: "api: listening" in open(log_path).read(), 10), "DVR: vigild serves the API"):
+            return
+        api = Api(port)
+        st, _, md = api.json("GET", "/api/v1/system/mode")
+        ids = [m["id"] for m in md["modes"]] if st == 200 else []
+        check(st == 200 and md["platform"]["analog_inputs"] == 4 and "4x1080n" in ids and "4x720p+8xip1080p" in ids and
+              "8xip1080p" in ids and "4x1080p" not in ids and md["platform"]["analog_formats"] == ["960h", "720p", "1080n", "1080p"],
+              "DVR: its table (%s)" % ids)
+        st, _, dry = api.json("PUT", "/api/v1/system/mode", {"id": "4x720p+8xip1080p", "dry_run": True})
+        check(st == 200 and [(m["from"], m["to"]) for m in dry["moved"]] == [(1, 5), (2, 6)] and dry["dropped"] == [],
+              "DVR: A and B would move to CAM5 and CAM6 (%s)" % dry)
+        st, _, res = api.json("PUT", "/api/v1/system/mode", {"id": "4x720p+8xip1080p"})
+        check(st == 200, "DVR: applied (%s %s)" % (st, res))
+        st, _, cams = api.json("GET", "/api/v1/config/cameras")
+        check([c["protocol"] for c in cams[:6]] == ["capture"] * 4 + ["rtsp"] * 2 and cams[4]["name"] == "A" and
+              cams[4]["rec_id"] == 1 and cams[5]["rec_id"] == 2, "DVR: CAM1-4 analog, A and B after them with their recordings")
+        status = wait_for(lambda: (lambda s: s if len(s["channels"]) >= 6 else None)(api.json("GET", "/api/v1/status")[2]), 5)
+        chans = status["channels"] if status else []
+        check(len(chans) >= 6 and chans[1]["kind"] == "analog" and chans[1]["caps"] == [] and chans[4]["kind"] == "ip" and
+              "analytics" in chans[4]["caps"], "DVR: status says which channels are analog and what each can do")
+    finally:
+        vd.send_signal(signal.SIGTERM)
+        try:
+            vd.wait(10)
+        except subprocess.TimeoutExpired:
+            vd.kill()
+        log.close()
+        print("---- vigild log (DVR)\n" + open(log_path).read(), end="")
+        subprocess.call(["rm", "-rf", tmp])
+
+
 def main():
     vigild, clip = sys.argv[1], sys.argv[2]
     # In the build tree, not /tmp: recordings need a disk (tmpfs is refused),
@@ -249,7 +300,7 @@ def main():
         st, _, schema = api.json("GET", "/api/v1/schema")
         secs = {s["key"]: s for s in schema["sections"]} if st == 200 else {}
         seg = [f for f in secs.get("record", {}).get("fields", []) if f["key"] == "segment"]
-        check(set(secs) == {"cameras", "record", "record_targets", "record_groups", "snapshot", "schedule", "quota",
+        check(set(secs) == {"mode", "cameras", "record", "record_targets", "record_groups", "snapshot", "schedule", "quota",
                               "nas", "ddns", "upnp", "smtp", "samples",
                               "alarm", "alarm_rules", "alarm_actions", "time", "reboot", "watchdog", "ui", "display", "live", "api", "web",
                               "discovery", "onvif_server",
@@ -706,6 +757,41 @@ def main():
         check(wait_for(lambda: ws.find(lambda m: m["type"] == "event" and m["data"]["text"] == "removed"), 3),
               "WebSocket: event removed")
 
+        # ---- the recorder's Mode: an NVR's channel counts, chosen with a PUT
+        st, _, md = api.json("GET", "/api/v1/system/mode")
+        ids = [m["id"] for m in md["modes"]] if st == 200 else []
+        check(st == 200 and md["platform"]["analog_inputs"] == 0 and ids == ["1xip", "4xip", "8xip", "9xip", "16xip"] and
+              md["current"]["id"] == "16xip" and md["current"]["chosen"] is False and not md["platform"]["reboots"],
+              "mode: a generic NVR's channel counts, 16 in force, none chosen (%s %s)" % (st, ids))
+        rid = [f for f in secs.get("cameras", {}).get("fields", []) if f["key"] == "rec_id"]
+        check(rid and rid[0].get("internal") is True, "schema: cameras[].rec_id is vigild's own")
+        st, _, err = api.json("PUT", "/api/v1/config/mode", {"analog": 0, "analog_format": "", "ip": 4, "ip_format": ""})
+        check(st == 400 and err["errors"][0]["path"] == "mode", "PUT config/mode: refused, through /system/mode (%s)" % st)
+        st, _, err = api.json("PUT", "/api/v1/system/mode", {"id": "12xip"})
+        check(st == 400, "12 channels: refused (%s %s)" % (st, err))
+        st, _, err = api.json("PUT", "/api/v1/system/mode", {"id": "4x720p"})
+        check(st == 400 and "analog" in json.dumps(err), "analog on an NVR: refused (%s)" % st)
+        st, _, dry = api.json("PUT", "/api/v1/system/mode", {"id": "4xip", "dry_run": True})
+        check(st == 200 and dry["mode"]["ip"] == 4 and dry["moved"] == [] and dry["dropped"] == [],
+              "dry run: 4 channels, nothing moves (%s %s)" % (st, dry))
+        check(api.json("GET", "/api/v1/config/mode")[2]["ip"] == -1, "dry run: nothing changed")
+        st, _, res = api.json("PUT", "/api/v1/system/mode", {"id": "4xip"})
+        check(st == 200 and res["rebooting"] is False and "restart vigild" in res.get("message", ""),
+              "applied: saved, no reboot on a system vigild does not manage (%s %s)" % (st, res))
+        st, _, md = api.json("GET", "/api/v1/system/mode")
+        check(md["current"]["id"] == "4xip" and md["current"]["chosen"] is True and
+              [m["id"] for m in md["modes"] if m["current"]] == ["4xip"], "in force: 4 channels, chosen")
+        st, _, _ = api.json("PUT", "/api/v1/config/cameras", [{"protocol": "rtsp", "host": "127.0.0.1", "port": 9,
+                                                               "path": "/x", "enabled": False}])
+        st2, _, status = api.json("GET", "/api/v1/status")
+        ch = status["channels"][0] if st2 == 200 and status["channels"] else {}
+        check(st == 200 and status["mode"]["id"] == "4xip" and ch.get("kind") == "ip" and
+              set(ch.get("caps", [])) == {"analytics", "camset", "ptz", "talk", "camera_events"},
+              "status: the mode, an IP channel and what it can do (%s)" % ch.get("caps"))
+        st, _, err = api.json("PUT", "/api/v1/config/cameras", [{"protocol": "capture", "channel": 0}])
+        check(st == 400 and "analog" in json.dumps(err), "a capture camera on an NVR mode: refused (%s)" % st)
+        st, _, _ = api.json("PUT", "/api/v1/config/cameras", [])
+
         # ---- a second vigild cannot have the port: it runs on without the API
         busy = subprocess.run([vigild, "-f", cfg_path, "-o", "none", "-t", "2"],
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=20)
@@ -892,6 +978,7 @@ def main():
         check(CAM_PASS not in text, "no camera password in the log")
         subprocess.call(["rm", "-rf", tmp])
 
+    dvr_mode(vigild)
     if failures:
         print("FAIL: %d check(s)" % len(failures))
         sys.exit(1)

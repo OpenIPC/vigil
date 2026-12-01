@@ -13,7 +13,7 @@
 
 /* The Mode's budgets: an NVR of vigild's channels. VIGIL_GENERIC_ANALOG=N
  * makes it a made-up hybrid DVR of N analog inputs instead, for trying
- * the Mode page and /api/v1/mode on a host: the figures are invented
+ * the Mode page and /api/v1/system/mode on a host: the figures are invented
  * (N inputs at 1080N, eight IP 1080P cameras decoded), the inputs never
  * start (hal_cap_start below), and the memory split is not set (no
  * osmem). */

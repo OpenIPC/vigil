@@ -33,10 +33,13 @@
 
 #include <stdint.h>
 
-/* Resolution classes, analog and IP alike, smallest first. An analog decoder's formats
- * (CVBS PAL/NTSC, AHD 25/30 fps, ...) map onto these by their size
- * (chmode_fmt_by_size): the frame rate and the colour system do not
- * change what a mode costs here beyond the class's own figures. */
+/* Resolution classes, analog and IP alike, smallest first. They are the
+ * analog front end's short format names (src/platform/afe: afe_fmt_info()
+ * ->name "D1", "960H", "720P", "1080P", "3MP", "4MP", "5MP", "720N",
+ * "1080N"), one for one: an AFE format (CVBS PAL or NTSC, AHD at 25, 30,
+ * 50 or 60 fps) maps onto its class by that name (chmode_fmt_by_name) or
+ * its size (chmode_fmt_by_size); the frame rate and the colour system do
+ * not change what a mode costs here beyond the class's own figures. */
 typedef enum {
     HAL_FMT_NONE = 0,
     HAL_FMT_D1,                         /* CVBS 720x576 (PAL) / 720x480 (NTSC) */
@@ -45,9 +48,9 @@ typedef enum {
     HAL_FMT_720P,                       /* 1280x720 */
     HAL_FMT_1080N,                      /* half-width 1080P: 960x1080 */
     HAL_FMT_1080P,                      /* 1920x1080 */
-    HAL_FMT_3M,                         /* 2048x1536 */
-    HAL_FMT_4M,                         /* 2560x1440 */
-    HAL_FMT_5M,                         /* 2592x1944 */
+    HAL_FMT_3M,                         /* 3MP: 2048x1536 */
+    HAL_FMT_4M,                         /* 4MP: 2560x1440 */
+    HAL_FMT_5M,                         /* 5MP: 2592x1944 */
     HAL_FMT_N
 } hal_fmt_t;
 
@@ -55,7 +58,15 @@ typedef enum {
 
 typedef struct {
     int      analog_inputs;             /* BNC inputs; 0: an NVR */
-    uint32_t analog_fmts;               /* HAL_FMT_BIT of each format the decoder chip takes */
+    /* HAL_FMT_BIT of each format the board's decoder chip(s) take: on an
+     * AFE board, afe_caps_t.in_fmts mapped by name (chmode_fmt_by_name). */
+    uint32_t analog_fmts;
+    uint32_t analog_partial;            /* of those, set up from incomplete datasheets (afe_caps_t
+                                         * .partial_fmts): never "verified" */
+    /* The chip takes one format for every input (afe_caps_t.one_format;
+     * NVP6114, NVP1914, NVP1918). Every row keeps its inputs at one
+     * format anyway; 0 leaves room for rows mixing formats later. */
+    int      one_format;
     hal_fmt_t analog_fmt;               /* the format the inputs run at before a mode is chosen */
     uint32_t ip_fmts;                   /* the IP classes offered as columns (none: one "IP" column) */
     int      mixed;                     /* analog inputs and IP cameras can run at once */

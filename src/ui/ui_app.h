@@ -373,6 +373,20 @@ lv_obj_t *ui_chan_btn(lv_obj_t *parent, int ch);
  * something is set up ahead of its camera: hollow, its number dimmed, the
  * same size, and lit as any other while chosen. */
 void      ui_chan_btn_unset(lv_obj_t *b);
+/* A channel's square that cannot be chosen here: what this page sets
+ * needs a capability the channel lacks (an analog input has no camera
+ * analytics, no talk, ...). Greyed; a click chooses nothing; the reason
+ * (`why`, copied) shows under it while the pointer is on it or it has the
+ * keyboard's focus, and on a click. */
+void      ui_chan_btn_refuse(lv_obj_t *b, const char *why);
+int       ui_chan_btn_refused(lv_obj_t *b);
+/* Whether channel `ch` (0-based) lacks any of `need` (UI_CAP_*): 1 and
+ * the reason, "CAM2: analog input, no camera analytics"; 0. */
+int       ui_chan_lacks(int ch, unsigned need, char *why, size_t cap);
+/* A short text under `anchor` on the top layer (a hint, a reason), until
+ * ui_tip_hide or the anchor goes. */
+void      ui_tip_show(lv_obj_t *anchor, const char *text);
+void      ui_tip_hide(void);
 /* A row of them to choose one from (`n` channels, 0-based, in `chans`),
  * after a choice in words, `first` ("All", "None"), when not NULL. The
  * choice counts as a drop-down's options would, `first` being 0:
@@ -380,6 +394,10 @@ void      ui_chan_btn_unset(lv_obj_t *b);
  * LV_EVENT_VALUE_CHANGED when it changes, wraps when it is given a width,
  * and joins `grp` as one stop the arrows move along. */
 lv_obj_t *ui_chan_pick(lv_obj_t *parent, lv_group_t *grp, const char *first, const int *chans, int n, int sel);
+/* The channels of a ui_chan_pick row that lack `need` (UI_CAP_*) refused
+ * (ui_chan_btn_refuse); a choice on one of them moves to the first
+ * channel that has it. */
+void      ui_chan_pick_need(lv_obj_t *row, int has_first, const int *chans, int n, unsigned need);
 int       ui_chan_pick_get(lv_obj_t *row);
 void      ui_chan_pick_set(lv_obj_t *row, int sel);
 /* What a channel is doing, in words ("Live", "Authentication error", ...). */

@@ -1115,13 +1115,23 @@ static void *det_open(ui_set_t *s, lv_obj_t *pane)
         ui_set_note(pane, "No camera yet: add one under Camera.", UI_C(TEXT2));
         return d;
     }
-    int sel = 0;
+    /* The cameras' own detection: an analog input has none (greyed). */
+    int sel = -1;
     for (int i = 0; i < d->n_chans; ++i)
-        if (d->chans[i] == g_det_ch) sel = i;
+        if (d->chans[i] == g_det_ch && !ui_chan_lacks(d->chans[i], UI_CAP_ANALYTICS, NULL, 0)) sel = i;
+    for (int i = 0; i < d->n_chans && sel < 0; ++i)
+        if (!ui_chan_lacks(d->chans[i], UI_CAP_ANALYTICS, NULL, 0)) sel = i;
+    if (sel < 0) {
+        ui_set_hide_actions(s);
+        ui_set_note(pane, "No IP camera yet: analog inputs have no camera detection.", UI_C(TEXT2));
+        return d;
+    }
+    g_det_ch = d->chans[sel];
     lv_obj_t *top = hbox(pane);
     lv_obj_set_width(top, LV_PCT(100));
     ui_label(top, "Camera", VG_FONT_MD_LV, UI_C(TEXT));
     d->cam_dd = ui_chan_pick(top, ui_set_group(s), NULL, d->chans, d->n_chans, sel);
+    ui_chan_pick_need(d->cam_dd, 0, d->chans, d->n_chans, UI_CAP_ANALYTICS);
     lv_obj_add_event_cb(d->cam_dd, cam_dd_cb, LV_EVENT_VALUE_CHANGED, d);
     d->state = ui_label(top, "", VG_FONT_SM_LV, UI_C(TEXT2));
     lv_obj_set_flex_grow(d->state, 1);
@@ -1313,7 +1323,10 @@ static lv_obj_t *cam_chip(ui_set_t *s, lv_obj_t *parent, int ch, lv_event_cb_t c
 {
     lv_obj_t *b = ui_chan_btn(parent, ch);
     lv_group_add_obj(ui_set_group(s), b);
-    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, user);
+    char why[96];
+    /* What the cameras' AI found: none from an analog input. */
+    if (ui_chan_lacks(ch, UI_CAP_ANALYTICS, why, sizeof why)) ui_chan_btn_refuse(b, why);
+    else lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, user);
     return b;
 }
 
@@ -2369,8 +2382,10 @@ static void *stats_open(ui_set_t *s, lv_obj_t *pane)
     lv_obj_t *top = hbox(pane);
     k->range_dd = ui_set_dropdown(s, top, STAT_RANGES, g_stat_range, 240);
     ui_label(top, "  Camera", VG_FONT_MD_LV, UI_C(TEXT));
-    k->cam_dd = ui_chan_pick(top, ui_set_group(s), "All", k->chans, k->n_chans,
-                             g_stat_cam <= k->n_chans ? g_stat_cam : 0);
+    if (g_stat_cam > k->n_chans || (g_stat_cam > 0 && ui_chan_lacks(k->chans[g_stat_cam - 1], UI_CAP_ANALYTICS, NULL, 0)))
+        g_stat_cam = 0;
+    k->cam_dd = ui_chan_pick(top, ui_set_group(s), "All", k->chans, k->n_chans, g_stat_cam);
+    ui_chan_pick_need(k->cam_dd, 1, k->chans, k->n_chans, UI_CAP_ANALYTICS);
     lv_obj_add_event_cb(k->range_dd, stats_cb, LV_EVENT_VALUE_CHANGED, k);
     lv_obj_add_event_cb(k->cam_dd, stats_cb, LV_EVENT_VALUE_CHANGED, k);
     lv_obj_t *rf = ui_set_button(s, top, LV_SYMBOL_REFRESH, "Refresh");

@@ -1468,11 +1468,11 @@ config_rc_t config_put_json_at(const char *section, const char *body, size_t len
     }
     if (bad_urls) rc = -1;              /* a deprecated url that did not read */
     /* The mode moves channels and the memory split: it changes only
-     * through config_replace (/api/v1/mode, Operation > Mode). A whole
+     * through config_replace (/api/v1/system/mode, Operation > Mode). A whole
      * document without it keeps it. */
     if (rc == 0 && !sec && !cJSON_GetObjectItemCaseSensitive(doc, "mode")) nc.mode = old.mode;
     if (rc == 0 && !mode_same(&nc.mode, &old.mode)) {
-        schema_error(errs, "mode", "changed through /api/v1/mode (Operation > Mode): it moves channels and reboots");
+        schema_error(errs, "mode", "changed through /api/v1/system/mode (Operation > Mode): it moves channels and reboots");
         rc = -1;
     }
     cJSON_Delete(doc);

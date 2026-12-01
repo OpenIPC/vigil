@@ -23,6 +23,7 @@
 #include "auth.h"
 #include "channel.h"
 #include "config.h"
+#include "config_mode.h"
 #include "events.h"
 #include "hal.h"
 #include "log.h"
@@ -501,6 +502,18 @@ static cJSON *status_json(void)
     cJSON_AddNumberToObject(p, "capture_inputs", caps->capture);
     cJSON_AddNumberToObject(p, "max_in_kbps", caps->max_in_kbps);
 
+    /* The mode in force (Operation > Mode): each channel's kind and what
+     * it can do. */
+    hal_mode_budget_t tmp;
+    chmode_row_t mode;
+    config_mode_row(c, chmode_budget(caps, CHANNEL_MAX, &tmp), 0, &mode, NULL, 0);
+    cJSON *jm = cJSON_AddObjectToObject(doc, "mode");
+    char mid[CHMODE_ID_MAX];
+    chmode_row_id(&mode, mid, sizeof mid);
+    cJSON_AddStringToObject(jm, "id", mid);
+    cJSON_AddNumberToObject(jm, "analog", mode.analog);
+    cJSON_AddNumberToObject(jm, "ip", mode.ip);
+
     cJSON *chans = cJSON_AddArrayToObject(doc, "channels");
     int n = channels_count();
     if (c->n_cameras > n) n = c->n_cameras;
@@ -510,6 +523,12 @@ static cJSON *status_json(void)
         cJSON *o = cJSON_CreateObject();
         if (!o) break;
         cJSON_AddNumberToObject(o, "camera", i + 1);
+        int analog = config_chan_analog(c, &mode, i);
+        cJSON_AddStringToObject(o, "kind", analog ? "analog" : "ip");
+        cJSON *cp = cJSON_AddArrayToObject(o, "caps");
+        unsigned cb = chmode_caps(analog);
+        for (int k = 0; k < CHMODE_CAPS; ++k)
+            if (cb >> k & 1) cJSON_AddItemToArray(cp, cJSON_CreateString(chmode_cap_key(k)));
         if (i < c->n_cameras) {
             /* Where, for people: never the user or the password. */
             char where[512];

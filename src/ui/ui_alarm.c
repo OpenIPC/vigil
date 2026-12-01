@@ -891,6 +891,7 @@ static void editor_open(rules_t *p, const char *src)
         if (r->ptz_camera == p->cams[c] + 1) sel = c + 1;
     box = ui_set_row(sec, "PTZ camera", "Goes to the preset when the alarm starts.");
     p->dd_ptz = ui_chan_pick(box, ui_set_group(s), "None", p->cams, p->n_cams, sel);
+    ui_chan_pick_need(p->dd_ptz, 1, p->cams, p->n_cams, UI_CAP_PTZ);
     lv_obj_t *hb = ui_set_hbox(box);
     ui_label(hb, "preset", VG_FONT_MD_LV, UI_C(TEXT2));
     p->ta_preset = ui_set_text(s, hb, r->ptz_preset, 31, 120);
@@ -1001,7 +1002,7 @@ static void *rules_open(ui_set_t *s, lv_obj_t *pane, int system)
     if (!system) {
         p->ev_row = ui_set_hbox(pane);
         ui_label(p->ev_row, "Camera", VG_FONT_MD_LV, UI_C(TEXT));
-        p->cam_dd = ui_set_chan_pick(s, p->ev_row, "All", 0);
+        p->cam_dd = ui_set_chan_pick(s, p->ev_row, "All", 0, UI_CAP_CAM_EVENTS);
         lv_obj_add_event_cb(p->cam_dd, cam_cb, LV_EVENT_VALUE_CHANGED, p);
         lv_obj_t *evbox = ui_set_hbox(p->ev_row);
         lv_obj_set_style_pad_left(evbox, VG_SPACE_XL, 0);

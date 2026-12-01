@@ -91,7 +91,7 @@
  *    pool and VPSS (6), in steps of 16 MB; 4x720P comes to the 64 MB of
  *    MMZ it ran with on a 128 MB board (load_hisilicon's osmem 64). */
 static const char *const k_verified[] = { "4x720p", NULL };
-static const hal_mode_budget_t g_mode = {
+static const hal_mode_budget_t g_mode_budget = {
     .analog_inputs = VENC_READER_CHANNELS,
     .analog_fmts = HAL_FMT_BIT(HAL_FMT_960H) | HAL_FMT_BIT(HAL_FMT_720P) | HAL_FMT_BIT(HAL_FMT_1080N) |
                    HAL_FMT_BIT(HAL_FMT_1080P),
@@ -107,7 +107,7 @@ static const hal_mode_budget_t g_mode = {
 /* Not const: audio_in is set by hal_init, when the board has the codec
  * (hi_tlv_present). */
 static hal_caps_t g_caps = {
-    .name = "hi3520dv200", .mode = &g_mode, .display = 1, .decoder = 1,
+    .name = "hi3520dv200", .mode = &g_mode_budget, .display = 1, .decoder = 1,
     .dec_max_w = DEC_MAX_W, .dec_max_h = DEC_MAX_H,
     .max_channels = MAX_CH, .capture = VENC_READER_CHANNELS,
     .zoom = 1,                                  /* the VPSS crop and the VO rectangle */

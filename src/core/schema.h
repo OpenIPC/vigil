@@ -59,6 +59,7 @@ typedef struct {
     int                 secret;     /* SCHEMA_PLAIN / SCHEMA_SECRET_URL */
     int                 live;       /* applied without restarting vigild */
     schema_check_fn     check;
+    int                 internal;   /* set by vigild itself, not by hand: the UIs carry it, hidden */
     const char         *label;
     const char         *help;
 } schema_field_t;

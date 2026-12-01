@@ -72,6 +72,9 @@ static void ids_of(const chmode_row_t *rows, int n, char *out, size_t cap)
 
 static void test_formats_and_ids(void)
 {
+    CHECK(chmode_fmt_by_name("4MP") == HAL_FMT_4M && chmode_fmt_by_name("1080N") == HAL_FMT_1080N &&
+              chmode_fmt_by_name("D1") == HAL_FMT_D1 && chmode_fmt_by_name("4M") == HAL_FMT_NONE,
+          "the AFE's short names");
     CHECK(chmode_fmt_parse("1080N") == HAL_FMT_1080N && chmode_fmt_parse("") == HAL_FMT_NONE &&
               chmode_fmt_parse("8k") == HAL_FMT_NONE,
           "format keys");
@@ -113,6 +116,10 @@ static void test_catalogue(void)
     CHECK(chmode_verified(&k_hi3520dv200, &r), "4x720P verified");
     r.afmt = HAL_FMT_1080N;
     CHECK(!chmode_verified(&k_hi3520dv200, &r), "4x1080N not verified");
+    hal_mode_budget_t part = k_hi3520dv200;
+    part.analog_partial = FMT(720P);
+    r.afmt = HAL_FMT_720P;
+    CHECK(!chmode_verified(&part, &r), "a format set up from an incomplete datasheet: never verified");
     unsigned mmz = 0, os = 0;
     r.afmt = HAL_FMT_720P;
     CHECK(chmode_split(&k_hi3520dv200, &r, 0, &mmz, &os) == 0 && mmz == 64 && os == 64,
@@ -140,7 +147,7 @@ static void test_catalogue(void)
     printf("xm hybrid: %s\n", ids);
     CHECK(has_row(rows, n, "4x1080n") && has_row(rows, n, "4x1080n+2xip1080p") && has_row(rows, n, "4x960h+2xip1080p") &&
               has_row(rows, n, "4x720p+2xip1080p") && has_row(rows, n, "2x1080p+2xip1080p") &&
-              has_row(rows, n, "4x720p+1xip4m") && has_row(rows, n, "2xip1080p") && has_row(rows, n, "1xip4m"),
+              has_row(rows, n, "4x720p+1xip4mp") && has_row(rows, n, "2xip1080p") && has_row(rows, n, "1xip4mp"),
           "the vendor's rows: %s", ids);
     CHECK(!has_row(rows, n, "2x720p") && !has_row(rows, n, "4x720p+1xip1080p") && !has_row(rows, n, "4x1080p"),
           "beaten or too big rows left out: %s", ids);

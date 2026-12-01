@@ -345,6 +345,8 @@
     // Which cameras take talk: the button shows where they may.
     function talkProbe(t) {
       if (!t.mic) return;
+      // An analog input has no talk (Operation > Mode): not asked.
+      if (VG.lacks(t.cam, 'talk')) { t.mic.classList.add('hidden'); return; }
       VG.api('GET', '/channels/' + t.cam + '/talk?wait=4000').then((r) => {
         if (!r.ok) return;
         talkCaps[t.cam] = r.data;
@@ -404,6 +406,7 @@
     // not, after its timeout), let go to stop.
     async function ptzPanel(t) {
       const cam = t.cam;
+      if (VG.lacks(cam, 'ptz')) return;      // an analog input: no PTZ over a protocol
       const r = await VG.api('GET', '/channels/' + cam + '/ptz?wait=3000');
       if (!r.ok || r.data.state !== 'ready' || big !== cam || !t.el.isConnected) return;
       const caps = r.data.capabilities || [];

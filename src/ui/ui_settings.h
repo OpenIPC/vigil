@@ -112,12 +112,18 @@ void  ui_raid_close(void *st);
 void *ui_status_open(ui_set_t *s, lv_obj_t *pane);
 void  ui_status_close(void *st);
 
+/* Operation > Mode (ui_set_mode.c): the recorder's channel mode, applied
+ * with a reboot. */
+void *ui_mode_open(ui_set_t *s, lv_obj_t *pane);
+void  ui_mode_close(void *st);
+
 /* Operation > Upgrade (ui_set_fwup.c): the firmware upgrade. */
 void *ui_fwup_open(ui_set_t *s, lv_obj_t *pane);
 void  ui_fwup_close(void *st);
 /* Operation, on entry `first`. */
 enum {
     UI_OPERATION_STATUS, UI_OPERATION_INFO, UI_OPERATION_BITRATE, UI_OPERATION_UPGRADE, UI_OPERATION_MAINT,
+    UI_OPERATION_MODE,
     UI_OPERATION_EXPORT, UI_OPERATION_IMPORT, UI_OPERATION_RESET,
     UI_OPERATION_LOGS,
 };
@@ -152,11 +158,15 @@ ui_form_t *ui_set_form(ui_set_t *s, lv_obj_t *parent, const char *key);
  * `has_cam` (may be NULL): bit c set where channel c has a camera (a
  * URL in cameras[]). */
 int ui_set_channels(int *chans, int max, uint64_t *has_cam);
-/* Channel `ch`'s square (ui_chan_btn), dimmed without a camera. */
-lv_obj_t *ui_set_chan_btn(lv_obj_t *parent, int ch, uint64_t has_cam);
+/* Channel `ch`'s square (ui_chan_btn), dimmed without a camera, refused
+ * (greyed, not chosen, the reason on hover and focus) when it lacks a
+ * capability of `need` (UI_CAP_*, ui_chan_lacks: an analog input for
+ * what only an IP camera has). `need` 0: every channel. */
+lv_obj_t *ui_set_chan_btn(lv_obj_t *parent, int ch, uint64_t has_cam, unsigned need);
 /* ui_chan_pick of every channel (ui_set_channels), joined to the page's
- * group: choice i is channel i - 1 after `first`, channel i without. */
-lv_obj_t *ui_set_chan_pick(ui_set_t *s, lv_obj_t *parent, const char *first, int sel);
+ * group: choice i is channel i - 1 after `first`, channel i without;
+ * those lacking `need` refused as above. */
+lv_obj_t *ui_set_chan_pick(ui_set_t *s, lv_obj_t *parent, const char *first, int sel, unsigned need);
 
 /* ---- building blocks for the sub-pages ---------------------------------------------- */
 

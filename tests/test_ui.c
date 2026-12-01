@@ -12815,6 +12815,171 @@ static void test_maintenance(void)
     run(200);
 }
 
+/* ---- Operation > Mode --------------------------------------------------------------------- */
+
+/* A refused channel square numbered `num` (ui_chan_btn_refuse). */
+static lv_obj_t *refused_chan(lv_obj_t *o, const char *num)
+{
+    if (lv_obj_check_type(o, &lv_button_class) && ui_chan_btn_refused(o) && lv_obj_get_child_count(o) &&
+        lv_obj_check_type(lv_obj_get_child(o, 0), &lv_label_class) &&
+        !strcmp(lv_label_get_text(lv_obj_get_child(o, 0)), num))
+        return o;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i) {
+        lv_obj_t *r = refused_chan(lv_obj_get_child(o, (int32_t)i), num);
+        if (r) return r;
+    }
+    return NULL;
+}
+
+/* The radio button of the Mode table's row `nth` (0-based). */
+static lv_obj_t *mode_radio(int nth) { return nth_of(&lv_checkbox_class, nth); }
+
+/* Operation > Mode: an NVR's channel counts; a hybrid DVR's table, a row
+ * chosen that moves the IP cameras and has no room for one, the warning
+ * and the red Apply; applied (this test's system is not one vigild
+ * reboots: saved, in force), the analog inputs first; then a channel
+ * picker for what only IP cameras have, the inputs greyed with the reason
+ * under the pointer. The configuration goes back after. */
+static void test_mode_page(void)
+{
+    vigil_config_t *saved = malloc(sizeof *saved);
+    config_get(saved);
+    /* Three IP cameras, CAM1-CAM3; no mode chosen yet. */
+    {
+        const char *cams = "[{\"protocol\":\"rtsp\",\"host\":\"192.168.1.10\",\"name\":\"Gate\"},"
+                           "{\"protocol\":\"rtsp\",\"host\":\"192.168.1.11\",\"name\":\"Yard\"},"
+                           "{\"protocol\":\"rtsp\",\"host\":\"192.168.1.12\",\"name\":\"Garage\"}]";
+        schema_errors_t e0 = { 0 };
+        CHECK(saved->mode.ip == -1 && config_put_json("cameras", cams, strlen(cams), &e0) == CONFIG_OK,
+              "three cameras: %s", e0.n ? e0.e[0].msg : "");
+    }
+    /* An NVR of 16 channels. */
+    static const hal_mode_budget_t nvr = { .ip_max = 16, .channels_max = 16 };
+    ui_mode_bridge_budget(&nvr);
+    sys_set_managed(1);                 /* the words of a recorder that reboots; nothing is applied here */
+    ui_operation_open(UI_OPERATION_MODE);
+    run(300);
+    CHECK(mode_radio(0) && !strcmp(lv_checkbox_get_text(mode_radio(0)), "1 channel") && mode_radio(4) &&
+              !strcmp(lv_checkbox_get_text(mode_radio(4)), "16 channels") && !mode_radio(5),
+          "an NVR: its channel counts");
+    CHECK(find("16 channels (the platform's own: none chosen yet)", 0), "none chosen: the platform's 16");
+    CHECK(mode_radio(4) && lv_obj_has_state(mode_radio(4), LV_STATE_CHECKED) && find("In force", 0),
+          "16 in force");
+    if (mode_radio(2)) {
+        lv_area_t a;
+        lv_obj_get_coords(mode_radio(2), &a);
+        click_at(a.x1 + UI_PX(10), (a.y1 + a.y2) / 2);
+    }
+    run(200);
+    CHECK(find("Applying 8 channels restarts the recorder", 1) && btn("Apply and reboot"), "8: the warning, Apply");
+    CHECK(find("Not verified", 0), "none of these ran on a board here");
+    shot("operation_mode_nvr");
+    while (ui_page_top()) button(BTN_RIGHT);
+    run(200);
+
+    /* A hybrid DVR: 4 inputs, IP cameras beside them. */
+    static const hal_mode_budget_t dvr = {
+        .analog_inputs = 4,
+        .analog_fmts = HAL_FMT_BIT(HAL_FMT_960H) | HAL_FMT_BIT(HAL_FMT_720P) | HAL_FMT_BIT(HAL_FMT_1080N) |
+                       HAL_FMT_BIT(HAL_FMT_1080P),
+        .analog_fmt = HAL_FMT_720P, .ip_fmts = HAL_FMT_BIT(HAL_FMT_1080P) | HAL_FMT_BIT(HAL_FMT_4M), .mixed = 1,
+        .ip_max = 8, .channels_max = 8, .enc_px_s = 4ull * 960 * 1080 * 25 * 5 / 4,
+        .dec_px_s = 2ull * 1920 * 1080 * 25,
+    };
+    static const char *const verified[] = { "4x720p", NULL };
+    hal_mode_budget_t *dv = malloc(sizeof *dv);
+    *dv = dvr;
+    dv->verified = verified;
+    ui_mode_bridge_budget(dv);
+    ui_operation_open(UI_OPERATION_MODE);
+    run(300);
+    CHECK(find("Channel modes", 0) && find("1080N", 0) && find("960H", 0) && find("IP 1080P", 0) && find("IP 4MP", 0),
+          "the table's columns");
+    shot("operation_mode_dvr");
+    /* 4x720P + 2xIP 1080P: the table's 8th row (1080P: 2, +2, +1; 1080N: 3; 720P: 4x, then +2). */
+    int row = -1;
+    for (int i = 0; i < 20 && row < 0; ++i) {
+        lv_obj_t *r = mode_radio(i);
+        if (!r) break;
+        lv_obj_t *line = lv_obj_get_parent(r);
+        /* cells: 1080P 1080N 720P 960H IP1080P IP4MP */
+        lv_obj_t *c720 = lv_obj_get_child(line, 3), *cip = lv_obj_get_child(line, 5);
+        if (c720 && cip && !strcmp(lv_label_get_text(c720), "4") && !strcmp(lv_label_get_text(cip), "2")) row = i;
+    }
+    CHECK(row >= 0, "a row 4x720P + 2xIP 1080P");
+    if (row >= 0) {
+        lv_area_t a;
+        lv_obj_get_coords(mode_radio(row), &a);
+        click_at(a.x1 + UI_PX(10), (a.y1 + a.y2) / 2);
+        run(200);
+    }
+    CHECK(find("CAM1 becomes CAM5, CAM2 becomes CAM6", 1), "the IP cameras move after the inputs");
+    CHECK(find("No room for this IP camera", 1) && find("CAM3 Garage", 1), "CAM3 has no room, said");
+    CHECK(find("Not verified: this mode", 1), "not run on a board: said");
+    shot("operation_mode_renumber");
+
+    /* Applied: not a system vigild reboots here. */
+    sys_set_managed(0);
+    while (ui_page_top()) button(BTN_RIGHT);
+    ui_operation_open(UI_OPERATION_MODE);
+    run(300);
+    if (row >= 0) {
+        lv_area_t a;
+        lv_obj_get_coords(mode_radio(row), &a);
+        click_at(a.x1 + UI_PX(10), (a.y1 + a.y2) / 2);
+        run(200);
+    }
+    click_btn("Apply");
+    run(200);
+    CHECK(ui_popup_is_open(), "asked first");
+    click_text("Apply");
+    run(300);
+    vigil_config_t *c = malloc(sizeof *c);
+    config_get(c);
+    CHECK(c->mode.analog == 4 && !strcmp(c->mode.analog_format, "720p") && c->mode.ip == 2 &&
+              !strcmp(c->cameras[0].addr.protocol, "capture") && !strcmp(c->cameras[4].name, "Gate") &&
+              !strcmp(c->cameras[5].name, "Yard") && c->n_cameras == 6 && !c->cameras[6].addr.protocol[0],
+          "applied: CAM1-4 inputs, Gate and Yard at CAM5 and CAM6 (%d cameras)", c->n_cameras);
+    CHECK(c->cameras[4].rec_id == 1 && c->cameras[5].rec_id == 2, "their recordings with them");
+    CHECK(find("restart vigild", 1), "said: restart vigild");
+    while (ui_page_top()) button(BTN_RIGHT);
+    run(200);
+
+    /* Camera events are a camera's: CAM1-CAM4 greyed, the reason shown. */
+    int was = g_model.channels;
+    g_model.channels = 8;
+    ui_alarm_open(UI_ALARM_CAMERAS);
+    run(300);
+    lv_obj_t *b2 = refused_chan(lv_screen_active(), "2");
+    CHECK(b2 && refused_chan(lv_screen_active(), "4") && !refused_chan(lv_screen_active(), "5"),
+          "CAM1-4 refused, CAM5 not");
+    if (b2) {
+        int x, y;
+        center_of(b2, &x, &y);
+        move_to(x, y);
+        run(200);
+        CHECK(find("CAM2: analog input, no camera events", 0), "the reason under the pointer");
+        click_at(x, y);
+        run(100);
+        CHECK(!lv_obj_has_state(b2, LV_STATE_CHECKED), "not chosen");
+    }
+    shot("chan_pick_refused");
+    move_to(10, 10);
+    while (ui_page_top()) button(BTN_RIGHT);
+    run(200);
+    g_model.channels = was;
+
+    schema_errors_t e = { 0 };
+    config_replace(saved, &e);
+    ui_mode_bridge_budget(NULL);
+    free(c);
+    free(dv);
+    free(saved);
+    if (ui_popup_is_open()) click_text("Discard");
+    for (int i = 0; i < 4 && ui_page_top(); ++i) button(BTN_RIGHT);
+    run(200);
+}
+
 int main(int argc, char **argv)
 {
     if (argc > 2 && !strcmp(argv[1], "--shots")) {
@@ -12951,6 +13116,7 @@ int main(int argc, char **argv)
     test_camset_page();
     test_cursor_plane(disp);
     test_playback_page();
+    test_mode_page();
     test_ui_scale();
 
     lv_mem_monitor_t mon;

@@ -496,24 +496,25 @@ static const schema_field_t camera_fields[] = {
               "a day, for the time it draws on the picture and keeps in its own recordings; where its "
               "protocol can (a dahua camera). off: its clock is left alone." },
     { .key = "rec_id", INT(config_camera_t, rec_id), .def_int = 0, .min = 0, .max = CHANNEL_MAX, .live = 1,
+      .internal = 1,
       .label = "Recording number",
       .help = "The number its recordings are kept under; 0: its channel's. Set when a new Mode moves the "
               "camera to another channel, so its recordings follow it. Not to be edited by hand." },
 };
 
-static const char *const mode_formats[] = { "", "d1", "720n", "960h", "720p", "1080n", "1080p", "3m", "4m", "5m",
+static const char *const mode_formats[] = { "", "d1", "720n", "960h", "720p", "1080n", "1080p", "3mp", "4mp", "5mp",
                                             NULL };
 
 static const schema_field_t mode_fields[] = {
     { .key = "analog", INT(config_mode_t, analog), .def_int = 0, .min = 0, .max = CHANNEL_MAX,
-      .label = "Analog inputs", .help = "Analog inputs in use, CAM1 onwards (a DVR board's)." },
+      .label = "Analog inputs", .help = "In use, CAM1 onwards (a DVR board's)." },
     { .key = "analog_format", ENUM(config_mode_t, analog_format, mode_formats), .def_str = "",
-      .label = "Analog format", .help = "Their resolution: d1, 720n, 960h, 720p, 1080n, 1080p, 3m, 4m, 5m." },
+      .label = "Analog format", .help = "Their resolution: d1, 720n, 960h, 720p, 1080n, 1080p, 3mp, 4mp, 5mp." },
     { .key = "ip", INT(config_mode_t, ip), .def_int = -1, .min = -1, .max = 64, .label = "IP cameras",
-      .help = "IP cameras, after the analog inputs. -1: no mode chosen yet, the platform's own (every channel "
+      .help = "After the analog inputs. -1: no mode chosen yet, the platform's own (every channel "
               "it has; on a DVR board with capture cameras, every input)." },
     { .key = "ip_format", ENUM(config_mode_t, ip_format, mode_formats), .def_str = "", .label = "IP class",
-      .help = "The IP cameras' class where the platform offers classes (1080p, 4m, 5m); \"\": none." },
+      .help = "Where the platform offers classes (1080p, 4mp, 5mp); \"\": none." },
 };
 
 static const schema_field_t snapshot_fields[] = {
@@ -1521,6 +1522,25 @@ int config_check_cameras(const vigil_config_t *c, schema_errors_t *errs)
         schema_error(errs, path, "a %s camera needs its host", cam->addr.protocol);
         rc = -1;
     }
+    /* A chosen mode (Operation > Mode) owns the channels' kinds: its
+     * analog inputs first, in order, the IP cameras after them. */
+    if (c->mode.ip < 0) return rc;
+    int analog = c->mode.analog, total = analog + c->mode.ip;
+    for (int i = 0; i < c->n_cameras && i < CHANNEL_MAX; ++i) {
+        const cam_addr_t *a = &c->cameras[i].addr;
+        char path[48];
+        snprintf(path, sizeof path, "cameras[%d].protocol", i);
+        if (i < analog && (!cam_is(a, "capture") || a->channel != i)) {
+            schema_error(errs, path, "CAM%d is analog input %d in this mode (Operation > Mode)", i + 1, i + 1);
+            rc = -1;
+        } else if (i >= analog && cam_is(a, "capture")) {
+            schema_error(errs, path, "the mode's analog inputs are CAM1..CAM%d (Operation > Mode)", analog);
+            rc = -1;
+        } else if (i >= total && a->protocol[0]) {
+            schema_error(errs, path, "the mode has %d channels (Operation > Mode)", total);
+            rc = -1;
+        }
+    }
     return rc;
 }
 
@@ -1641,7 +1661,7 @@ static const schema_section_t sections[] = {
     { .key = "mode", .off = offsetof(vigil_config_t, mode), .fields = mode_fields, .n_fields = N(mode_fields),
       .label = "Mode",
       .help = "The recorder's channel mode (Operation > Mode): analog inputs and IP cameras. Changed through "
-              "/api/v1/mode, which moves the cameras' channels, sets the memory split and reboots." },
+              "/api/v1/system/mode, which moves the cameras' channels, sets the memory split and reboots." },
     { .key = "cameras", .is_array = 1, .off = offsetof(vigil_config_t, cameras),
       .count_off = offsetof(vigil_config_t, n_cameras), .item_size = sizeof(config_camera_t),
       .max_items = CHANNEL_MAX, .fields = camera_fields, .n_fields = N(camera_fields),

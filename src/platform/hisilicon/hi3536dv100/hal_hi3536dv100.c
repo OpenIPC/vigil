@@ -94,12 +94,12 @@
  * ran on hardware. Its memory split stays as the firmware sets it: the
  * decoders' pools are sized from each stream's SPS (VBSource=1). */
 static const char *const k_verified[] = { "4xip", NULL };
-static const hal_mode_budget_t g_mode = { .ip_max = MAX_CH, .channels_max = MAX_CH, .verified = k_verified };
+static const hal_mode_budget_t g_mode_budget = { .ip_max = MAX_CH, .channels_max = MAX_CH, .verified = k_verified };
 
 /* Not const: audio_in is set by hal_init, when the board has the codec
  * (hi_tlv_present). */
 static hal_caps_t g_caps = {
-    .name = "hi3536dv100", .mode = &g_mode, .display = 1, .decoder = 1,
+    .name = "hi3536dv100", .mode = &g_mode_budget, .display = 1, .decoder = 1,
     .dec_max_w = 3072, .dec_max_h = 3072,           /* VDH_H26xD_MAX_* */
     .max_channels = MAX_CH,
     .zoom = 1,                                      /* the VPSS crop and the VO rectangle */

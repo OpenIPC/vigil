@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* chmode.h — the recorder's Mode (Operation > Mode, /api/v1/mode): how
+/* chmode.h — the recorder's Mode (Operation > Mode, /api/v1/system/mode): how
  * many analog inputs at which resolution and how many network cameras
  * vigild runs, and what each channel can do. Pure C11.
  *
@@ -50,14 +50,20 @@ const hal_mode_budget_t *chmode_budget(const hal_caps_t *caps, int max_total, ha
 
 /* ---- formats ---------------------------------------------------------------------- */
 
-/* "1080p", "960h": the key in ids and the configuration; NULL past the end. */
+/* "1080p", "960h", "4mp": the key in ids and the configuration (the name
+ * in lower case); NULL past the end. */
 const char *chmode_fmt_key(hal_fmt_t f);
-/* "1080P", "960H": for people. */
+/* "1080P", "960H", "4MP": for people, and the analog front end's short
+ * names (src/platform/afe, afe_fmt_info()->name) one for one. */
 const char *chmode_fmt_name(hal_fmt_t f);
 unsigned    chmode_fmt_w(hal_fmt_t f);
 unsigned    chmode_fmt_h(hal_fmt_t f);
 /* By key (case ignored); HAL_FMT_NONE for "" and the unknown. */
 hal_fmt_t   chmode_fmt_parse(const char *key);
+/* By the analog front end's short name (afe_fmt_info()->name: "D1",
+ * "960H", "720P", "1080P", "3MP", "4MP", "5MP", "720N", "1080N"), the
+ * same words as chmode_fmt_name; HAL_FMT_NONE for the unknown. */
+hal_fmt_t   chmode_fmt_by_name(const char *name);
 /* The class a picture of w x h belongs to (an analog decoder's format,
  * PAL or NTSC, 25 or 30 fps: by its size): the class with that size, or
  * the largest one whose width and height it reaches; HAL_FMT_NONE below

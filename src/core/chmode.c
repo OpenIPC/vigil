@@ -21,9 +21,9 @@ static const struct {
     [HAL_FMT_720P] = { "720p", "720P", 1280, 720 },
     [HAL_FMT_1080N] = { "1080n", "1080N", 960, 1080 },
     [HAL_FMT_1080P] = { "1080p", "1080P", 1920, 1080 },
-    [HAL_FMT_3M] = { "3m", "3M", 2048, 1536 },
-    [HAL_FMT_4M] = { "4m", "4M", 2560, 1440 },
-    [HAL_FMT_5M] = { "5m", "5M", 2592, 1944 },
+    [HAL_FMT_3M] = { "3mp", "3MP", 2048, 1536 },
+    [HAL_FMT_4M] = { "4mp", "4MP", 2560, 1440 },
+    [HAL_FMT_5M] = { "5mp", "5MP", 2592, 1944 },
 };
 
 /* The counts a row's IP cameras come in; an NVR's channel counts. */
@@ -41,6 +41,14 @@ hal_fmt_t chmode_fmt_parse(const char *key)
     if (!key || !*key) return HAL_FMT_NONE;
     for (int f = 1; f < HAL_FMT_N; ++f)
         if (!strcasecmp(key, k_fmt[f].key)) return (hal_fmt_t)f;
+    return HAL_FMT_NONE;
+}
+
+hal_fmt_t chmode_fmt_by_name(const char *name)
+{
+    if (!name || !*name) return HAL_FMT_NONE;
+    for (int f = 1; f < HAL_FMT_N; ++f)
+        if (!strcasecmp(name, k_fmt[f].name)) return (hal_fmt_t)f;
     return HAL_FMT_NONE;
 }
 
@@ -212,6 +220,7 @@ int chmode_check(const hal_mode_budget_t *b, const chmode_row_t *r, unsigned mem
 
 int chmode_verified(const hal_mode_budget_t *b, const chmode_row_t *r)
 {
+    if (r->analog && (b->analog_partial & HAL_FMT_BIT(r->afmt))) return 0;
     char id[CHMODE_ID_MAX];
     chmode_row_id(r, id, sizeof id);
     for (const char *const *v = b->verified; v && *v; ++v)
