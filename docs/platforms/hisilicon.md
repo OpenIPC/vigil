@@ -333,7 +333,7 @@ only (no H.265 decoder on this SoC), up to 1920x2048, four channels.
 HDMI sound with its volume, the zero channel with the video under the UI.
 
 **DVR:** four analog cameras through an NVP6114 (`-c capture:0 …`),
-started only when a `capture:N` camera is configured. Not run on hardware
+started only when a `capture` camera is configured. Not run on hardware
 since it moved into vigil; its encoder is known to fail (`VENC_CreateChn`
 `0xa007800c`).
 

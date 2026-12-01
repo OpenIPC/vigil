@@ -11,7 +11,8 @@ each access unit to the server too (`src/core/stream_tap.c`).
 
 `rtsp://<recorder>:554/ch<N>/main` and `/ch<N>/sub`, N from 1 (the
 camera's tile, CAM1 is `ch1`); `/ch<N>` alone is the main stream. A `sub`
-exists when the camera has a sub-stream (`sub_url`, or derived for NETIP).
+exists when the camera has a sub-stream (an RTSP camera's `sub_path`,
+derived for NETIP and Dahua).
 For clients that only know other recorders' paths, these name the same
 streams:
 

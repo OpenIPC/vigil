@@ -53,7 +53,7 @@ live view                  tiles over the whole screen, clock in a corner
       |    +-> Camera      settings screen: the camera's own Image, Encoding,
       |    |               OSD (read from it, written to it)
       |    +-> a camera    Manual add's window, filled in ("Edit CAM3"); More
-      |                    settings...: the camera form (URL, name, enabled, ...)
+      |                    settings...: the camera form (address, login, name, ...)
       +-> NETWORK          settings screen: Ethernet, Wi-Fi, LTE, Ports, DDNS,
       |                    UPnP, SMTP, Alarm center, QoS, P2P
       +-> STORAGE          settings screen: Basic, Schedule, Disk Manager,
@@ -152,7 +152,7 @@ comes up over the screen. A tile shows its channel's state all the time;
 what the tiles do not show becomes a **notification**, a line in a list
 (`ui_notes.c`; the HTTP API's WebSocket carries every event): recording
 trouble (`REC failed`, `REC waiting for disk`, ...), a channel that cannot
-run (`no decoder`, `bad URL`), a configuration that could not be applied, a
+run (`no decoder`, `bad address`), a configuration that could not be applied, a
 camera going offline or failing to connect (`down`) or coming back while
 its tile is not on the screen, an alarm's message (a rule's *Message on
 screen*), a licence plate a camera read ([api.md](api.md#licence-plates):
@@ -358,7 +358,7 @@ needs the `playback` permission.
 **Snapshot** (the toolbar's, or `S` or F12 for the selected tile, or the
 one full screen) keeps a still picture of the camera in the snapshot directory on
 the recording disk ([api.md](api.md#snapshots)): the camera's own JPEG at
-its full size when it gives one (NETIP, ONVIF, a snapshot URL), else the
+its full size when it gives one (NETIP, ONVIF, a snapshot path), else the
 picture decoded for the screen, at the tile's size. It is taken off the
 UI thread. Nothing is written on the screen about it: the snapshot button
 says it. Its icon turns the accent colour while the picture is taken; the
@@ -1208,7 +1208,7 @@ reported is found again (`ui_ai.c`, the model's `ui_ai_t`, filled by
 [api.md](api.md#detection)).
 
 **Detection.** A camera at the top; it is read from the camera
-(`detect.h`: NETIP's `Detect.*` configuration for a `netip://` camera,
+(`detect.h`: NETIP's `Detect.*` configuration for a netip camera,
 ONVIF's Analytics service for the others, as `cameras[].events` says)
 with its picture: the camera's own JPEG (its snapshot, `snapshot.h`), or
 the decoder's when there is none or it is one TJpgDec cannot read (4:4:0),
@@ -1551,8 +1551,10 @@ layout (`live.*`) in place as it is built, before the first picture.
 tile of a quarter of the screen or less (2x2 and smaller, the small
 windows of the 8-split) shows the camera's sub-stream, a larger one (1x1,
 full screen, the 8-split's large window) its main stream. The sub-stream is
-the camera's `sub_url`, or for a NETIP camera the same URL with
-`stream=extra`; a camera without either shows its main stream everywhere.
+the camera's `sub_path` for RTSP, derived for NETIP and Dahua (the same
+channel's sub-stream); an RTSP camera without a `sub_path`, or a NETIP or
+Dahua one whose main is already its sub-stream, shows its main stream
+everywhere.
 Both streams stay connected whatever is on screen, and each keeps the GOP
 it is in, so full screen and back, or another page, shows the new stream
 at once rather than at the camera's next keyframe (see
@@ -1597,19 +1599,21 @@ with a toast. A success shows "Saved" (or that some changes apply after a
 restart); a configuration that was saved but whose directory sync failed
 shows the store's warning.
 
-**Secrets.** Camera URLs are shown as the API shows them, with the password
-replaced by `***`. A URL saved back unchanged keeps the stored password
-(the store's rule for `***`); typing a new URL replaces it.
+**Secrets.** A password is shown as the API shows it, `***`. Saved back
+so, it keeps the stored password (the store's rule for `***`: the stored
+camera with the same protocol, host, port and user); typing a new one
+replaces it. The camera form shows every field of `cameras[]`; an empty
+`protocol` shows as "-".
 
 Leaving a page with unsaved changes asks first. Removing a camera asks
 first and saves at once.
 
 **Camera slots.** Cameras are in channel order (`cameras[i]` is channel
-i + 1), so a camera with an empty `url` is an empty slot: a camera can be
+i + 1), so a camera with an empty `protocol` is an empty slot: a camera can be
 on channel 7 with 3 to 6 empty. The list shows an empty slot as "Empty"
 with "Add here"; removing a camera empties its slot rather than moving the
 later cameras up; empty slots at the end are not saved (`config_trim`). In
-YAML an empty slot is `- url: ""` (or `- ~` by hand). In the UI model a
+YAML an empty slot is `- protocol: ""` (or `- ~` by hand). In the UI model a
 section with positions is `ui_section_t.slots`; `ui_form_open_slot(sec,
 slot)` opens the form for a new item at a position.
 
@@ -1624,7 +1628,7 @@ The page CAMERA and the context menu's **Channels** open
 (its progress and how many have answered beside it), and a table of the
 devices found: the row's number, a check box, address, port, MAC, vendor
 and model, the protocols that answered, "New" or "On channel N" (the
-channel whose camera URL points at that address), **Preview** and **Add
+channel whose camera's host is that address), **Preview** and **Add
 to...**. **Show** (after Select all) narrows
 the table to the devices **Not added** to a channel or those **Added**
 (as "On channel N" says), or shows **All**; the count beside it says "N
@@ -1651,7 +1655,7 @@ device gets which address (addresses in use skipped) and **Apply** applies
 exactly that. **Auto add all** asks for the credentials and fills the empty
 channels with every new device, showing where each went or why not.
 **Add with user / password** are the credentials Add uses (admin, empty
-password by default); they are not kept, except in the URL of a camera
+password by default); they are not kept, except as the login of a camera
 added. Discovery itself is in the core ([api.md](api.md#discovery)); the
 page starts its jobs through the model (`disc_*` in `ui_model.h`) and
 follows them on a timer, so the screen never waits for the network.
@@ -1685,9 +1689,11 @@ has no snapshot at all says so.
 the protocol (NETIP (XMeye), ONVIF, Dahua (TCP 37777): Dahua's own
 protocol, Dahua (DHIP/RTSP): its RTSP paths, Generic RTSP), the
 address or host name, the port (34567, 80, 37777, 554, 554 by protocol; it follows
-a change of protocol until edited), user and password, the device's channel
-(an NVR's or DVR's; not for plain RTSP), and for Generic RTSP the main and
-optional sub-stream, each a path or a whole URL. The target channel is a
+a change of protocol until edited), user and password (any characters),
+the device's channel (an NVR's or DVR's; not for plain RTSP), and for
+Generic RTSP the main and optional sub-stream's paths (`/stream1`; an
+`rtsp://` URL there is taken for its path when it is on the same host and
+port and has no user or password in it). The target channel is a
 drop-down of every channel with the first empty one chosen (or the channel
 the page was opened for); an occupied one
 is asked about before it is replaced. **Test** connects as a channel would
@@ -1702,29 +1708,29 @@ channel 3", following the channel chosen.
 ![Manual add, tested](../tests/ui/manual_test_ok.png)
 
 The same window **edits a camera** ("Edit CAM3": a channel's edit icon, E
-on its row), filled in from its URLs as the model shows them:
+on its row), filled in from the camera's fields as the model shows them
+(`ui_cam_url.c`):
 
-| URL | Fields |
+| Camera | Window |
 |---|---|
-| `netip://user:pass@host:port/?ch=N&stream=main`, sub-stream none or the same with `stream=extra` | NETIP (XMeye), device channel N+1 |
-| `dahua://user:pass@host:port/?ch=N&stream=main`, sub-stream none or the same with `stream=sub` | Dahua (TCP 37777), device channel N+1 |
-| `rtsp://.../cam/realmonitor?channel=N&subtype=0`, sub-stream the same with `subtype=1` | Dahua (DHIP/RTSP), device channel N |
-| `rtsp://...` with an `onvif_url` on the same host | ONVIF, the port its device service's; the paths kept for Generic RTSP |
-| any other `rtsp://user:pass@host:port/path` | Generic RTSP, the paths; a sub-stream on another device or with other credentials as its whole URL |
-| an `rtsp://` URL the fields cannot hold (an `@` past the host) | Generic RTSP with the whole URL as the main stream, said above the buttons |
-| `capture:N`, a NETIP URL with other parameters (`stream=extra` as the main stream) or a sub-stream of its own, an IPv6 host, another scheme | not the window: the camera form, as before |
+| `protocol: netip`, `channel` N | NETIP (XMeye), device channel N+1 |
+| `protocol: dahua`, `channel` N | Dahua (TCP 37777), device channel N+1 |
+| `protocol: rtsp`, `path` `/cam/realmonitor?channel=N&subtype=0` and `sub_path` the same with `subtype=1` | Dahua (DHIP/RTSP), device channel N |
+| `protocol: rtsp` with `onvif_port` or `onvif_path` set | ONVIF, the port its device service's; the paths kept for Generic RTSP |
+| any other `protocol: rtsp` | Generic RTSP, the paths |
+| `capture`, a NETIP or Dahua camera whose main is its sub-stream (`stream: sub`), no host | not the window: the camera form |
 
 The channel is the camera's own (greyed: a camera is not moved here). The
 password shows as dots for the stored "***" ("the stored one; clear it to
 type another"): left so, Test and Save use the stored password, but only
 for the camera's own address. With another address the stored password is
 not sent there; Save says "the address changed: type the password again".
-Save rewrites the URLs only when a field they are built from changed (an
-ONVIF camera is then asked for its streams again, a NETIP camera's
-sub-stream is derived again), else only the name; every other setting of
-the camera (enabled, events, ONVIF address, audio, PTZ, talk, metadata,
-snapshot, recording the sub-stream) is kept, and an ONVIF address on its
-old host follows it to a new one. Saved after the settings changed
+Save rewrites the address only when a field of the window changed (an
+ONVIF camera is then asked for its streams again), else only the name;
+every other setting of the camera (enabled, events, ONVIF port and path,
+audio, PTZ, talk, metadata, snapshot, recording the sub-stream) is kept,
+and its ONVIF device service and snapshot, being on the camera's host,
+follow it to a new one. Saved after the settings changed
 elsewhere (the API), it is refused: "Not saved: the settings were changed
 elsewhere meanwhile". **More settings...** opens the camera form for it.
 
@@ -1741,7 +1747,7 @@ figure), and the figure shown changes only every 5 s, so it reads as a
 level rather than jumping at every refresh. It turns amber from 80 % of
 the rating and red over it. One row per channel: its number, a check box
 (the one in the header checks every channel, or none when every one is),
-the camera's address (no URL, no password), **Op**: edit (the camera in
+the camera's address (its host, never the user or password), **Op**: edit (the camera in
 Manual add's window, filled in; on an empty channel, the window adding
 one there) and delete (the camera off the channel, asked first), or on
 an empty channel **+** in place of delete (the one device checked above
@@ -1763,7 +1769,8 @@ long as the window is open, off the UI thread: by **ICMP echo** where
 vigild may send it (an unprivileged ping socket where
 `net.ipv4.ping_group_range` allows one, else a raw socket: root, as
 vigild is on the board), otherwise by the time a **TCP connection** to the
-camera's port (the URL's, else 554 for RTSP and 34567 for NETIP) takes to
+camera's port (its `port`, else 554 for RTSP, 34567 for NETIP, 37777 for
+Dahua) takes to
 be answered, accepted or refused, then reset at once. The window says
 which, and why not ICMP. A TCP round trip includes the camera's stack
 accepting the connection, so it reads a little higher than ICMP's, and a

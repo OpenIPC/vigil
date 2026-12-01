@@ -188,8 +188,8 @@ comes from the [RTSP server's playback](rtsp.md#recordings).
 (one removed since). Its tracks: `VIDEO001` the main stream, `AUDIO001`
 the camera's sound when it was recorded, `VIDEO002` the sub-stream when
 it is recorded (`cameras[].record_sub`). Its source: the camera's name,
-`CAM<N>` and its live stream's address on the recorder (the camera's own
-URL carries its password). Its status: `Recording` while the store writes
+`CAM<N>` and its live stream's address on the recorder (never the
+camera's own address and login). Its status: `Recording` while the store writes
 it, `Stopped` after, `Initiated` before it has any video. Recordings are
 vigil's own: no recording, track or recording job is created, changed or
 deleted over ONVIF (`CreateRecording` and the like answer
