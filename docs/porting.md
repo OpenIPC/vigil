@@ -82,6 +82,15 @@ from 5, 4x4 from 10). Set `.fixed_tiles` when the platform places the
 tiles itself and `hal_display_set_tile` cannot move them: the UI then
 offers only the 2x2 view.
 
+`.mode` points at the platform's budgets for the recorder's Mode
+(`hal_mode.h`, [architecture.md](architecture.md#mode-and-capabilities)):
+an NVR sets its channels (`ip_max`, `channels_max`); a DVR board its analog
+inputs and their formats, the encoder's and decoder's pixels a second, the
+media memory per pixel and whether its split is U-Boot's `osmem`
+(`split`). Only the modes that ran on a board go into `verified`; the rest
+are offered marked "not verified". Without `.mode` the platform is an NVR
+of `.max_channels`.
+
 `hal_init(w, h, out)` brings up the vendor media system and the display:
 a w×h screen (1280×720), the UI's and the tiles' coordinates, sent out at
 mode `out` (`display.output`) if the platform has it, else at its own

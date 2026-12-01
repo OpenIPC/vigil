@@ -473,6 +473,79 @@ saves only a mode the user keeps. Changed margins, picture preset or HDMI
 volume go to the platform the same way (`apply_output_adj`), the Display
 page having put them in force already as the user moved them.
 
+## Mode and capabilities
+
+A recorder runs in one **mode** at a time (Operation > Mode, [ui.md](ui.md);
+`/api/v1/system/mode`, [api.md](api.md#mode)): how many analog inputs at
+which resolution (a DVR board's: BNC inputs through a video decoder chip,
+captured and encoded by the SoC) and how many IP cameras, of which class.
+It is a row of the table DVR vendors call "channel mode": `4x1080N`,
+`4x960H + 2xIP 1080P`, `8xIP 1080P`.
+
+**What the platform declares.** Nothing per board is listed; each HAL
+declares its budgets in `hal_caps_t.mode` (`src/hal/hal_mode.h`): its analog
+inputs and the formats the decoder chip takes (as a bit set of the
+resolution classes, which are the analog front end's short names one for
+one, `src/platform/afe`: D1, 720N, 960H, 720P, 1080N, 1080P, 3MP, 4MP, 5MP;
+an AFE chip's `afe_caps_t.in_fmts`, `partial_fmts` and `one_format` map onto
+`analog_fmts`, `analog_partial` and `one_format` by name), the IP classes
+it offers, whether analog and IP run together, its channels, the encoder's
+and the decoder's pixels a second, and its media memory (a base, bytes per
+pixel of each kind, the least Linux needs, the RAM when the U-Boot
+environment does not say). The rows that have run on a board are listed
+(`verified`); the rest are offered marked "not verified". A platform that
+declares nothing is an NVR of its `max_channels`.
+
+**The catalogue** (`src/core/chmode.c`, pure): every row that fits. All the
+analog inputs of a row share one format, and a row has all the inputs,
+half of them, or none; IP cameras come in 1, 2, 4, 8, 16, 32 or 64 (an
+NVR's counts are 1, 4, 8, 9, 16, 32, 64); for each analog part the row
+without IP and, per IP class, the row with the most IP cameras that fit;
+then the IP-only rows; a row another beats on both counts is left out. A
+row fits when the encoder takes its analog channels (main stream and a
+quarter-size sub-stream each, at 25 fps), the decoder its IP cameras, the
+channels the platform's, and its media memory (rounded up to the
+platform's step) leaves Linux at least its least.
+
+**The memory split.** The MMZ a mode needs is what Linux's share leaves of
+the RAM: on OpenIPC, U-Boot boots Linux with `mem=${osmem}` and
+`load_hisilicon` gives the rest of `totalmem` to the MMZ. Neither can be
+resized while running, so applying a mode (`src/sys/mgmt_mode.c`) rewrites
+the configuration, sets `fw_setenv osmem <N>M` where the platform splits
+its memory that way (`split`) and the split changes, saves (osmem put back
+if the save fails) and asks for a reboot as the scheduled reboot does
+(`mgmt_power_request`). The generic platform declares no split; with
+`VIGIL_GENERIC_ANALOG=N` it pretends to be a hybrid DVR of N inputs, for
+the Mode page and the API on a host.
+
+**Channel numbers.** Analog inputs are always CAM1..CAMn (`protocol:
+capture`, `channel` 0..n-1), the IP cameras after them. A new analog count
+moves the IP cameras (`chmode_renumber`: in order, shifted with their gaps
+when they fit, packed otherwise, those past the last channel listed before
+anything is applied), and `config_mode_apply` makes every setting that
+names a channel follow its camera: schedules, quotas, disk groups, alarm
+rules (their record and PTZ cameras); a rule of a camera taken off goes.
+The recording store keys its chunks and events by a camera number written
+on the disk, so a moved camera keeps its own: `cameras[].rec_id` (set by
+the mode, then kept; 0 is the channel's own number), and `rec_ids.c` turns
+channels into store numbers at every `rec_store`/`rec_read` call and back,
+so everything above the store still counts channels. A new analog input
+gets a number no camera had: it does not inherit anyone's video. The
+event images, snapshots and alarm logs are still kept by channel.
+
+**Capabilities.** A channel's kind decides what it can do
+(`chmode_caps`): an IP camera everything below, through its protocol; an
+analog input none of these yet (its own motion detection, coaxial PTZ and
+image settings through the decoder chip come later): camera analytics (AI,
+plates, people), the camera's own settings, PTZ, talk, events the camera
+reports. A channel without a camera has its mode's kind. The UI's channel
+pickers take the capability a page needs (`ui_set_chan_pick`,
+`ui_set_chan_btn`, `ui_chan_pick_need`): a channel without it is greyed,
+struck through and cannot be chosen, its reason shown under it on hover
+and focus ("CAM2: analog input, no camera analytics"). The API gives each
+channel's `kind` and `caps` in `/api/v1/status`, which the web interface
+uses the same way (`VG.lacks`).
+
 ## Threads
 
 | Thread | Does |
@@ -563,7 +636,8 @@ answers by their endpoint reference (`disc_set_self`).
 
 | Header | What the platform does |
 |---|---|
-| `hal.h` | `hal_init(w, h, out)` brings up the media system and the output (a w x h screen sent out at mode `out` where the platform can); `hal_caps()` says what is there (display, decoder and its maximum size, number of channels, capture inputs); `hal_shutdown()`. |
+| `hal.h` | `hal_init(w, h, out)` brings up the media system and the output (a w x h screen sent out at mode `out` where the platform can); `hal_caps()` says what is there (display, decoder and its maximum size, number of channels, capture inputs, and in `mode` the Mode's budgets); `hal_shutdown()`. |
+| `hal_mode.h` | The Mode's budgets ([Mode and capabilities](#mode-and-capabilities)): analog inputs and their formats, IP classes, encoder and decoder pixel rates, channels, media memory and whether its split is U-Boot's `osmem`, the modes run on a board. Declarations only, filled by each platform. |
 | `hal_decoder.h` | One hardware decoder per channel: open for a codec, size and reference count; send an AU; reset after a reconnect; close. Decoded pictures go to that channel's tile without passing through the core. |
 | `hal_display.h` | Where each channel's tile is on the screen, and the display aspect ratio its picture is fitted inside it at (`aspect_fit`), stretched over it, or covering it with the overflow cut off (`aspect_crop`). The output modes it can switch to, the one in force, and a switch while running (the screen keeps its size, scaled to the mode). |
 | `hal_capture.h` | Local inputs: start input N in tile `ch` (the platform shows it itself) and deliver its *encoded* AUs to a callback for recording. |
