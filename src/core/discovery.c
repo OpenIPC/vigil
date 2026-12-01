@@ -1111,6 +1111,12 @@ char *disc_cameras_with(const char *cameras, int ch, const cam_addr_t *a, const 
     }
     cJSON_AddStringToObject(cam, "name", name ? name : "");
     cJSON_AddBoolToObject(cam, "enabled", 1);
+    /* What the channel was set to before its camera (Schedule's Record
+     * sub-stream too, kept in its empty slot) goes with the camera. */
+    cJSON *was = cJSON_GetArrayItem(arr, ch - 1), *wp = cJSON_GetObjectItemCaseSensitive(was, "protocol");
+    cJSON *sub = cJSON_GetObjectItemCaseSensitive(was, "record_sub");
+    if (cJSON_IsString(wp) && !wp->valuestring[0] && cJSON_IsString(sub))
+        cJSON_AddStringToObject(cam, "record_sub", sub->valuestring);
     cJSON_ReplaceItemInArray(arr, ch - 1, cam);
     char *text = cJSON_PrintUnformatted(arr);
     cJSON_Delete(arr);

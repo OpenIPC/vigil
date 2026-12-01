@@ -442,6 +442,18 @@ static void test_devices(void)
               strstr(t, "\"onvif_port\":8899") && strstr(t, "\"onvif_path\":\"/onvif/device_service\""),
           "replace, with the ONVIF device service %s", t);
     free(t);
+    /* An empty slot's sub-stream recording, set before the camera, stays;
+     * a camera replaced takes nothing of the one before. */
+    t = disc_cameras_with("[{\"protocol\":\"rtsp\",\"host\":\"a\",\"record_sub\":\"on\"},"
+                          "{\"protocol\":\"\",\"record_sub\":\"on\"}]", 2, &na, "N");
+    arr = t ? cJSON_Parse(t) : NULL;
+    cJSON *s2 = cJSON_GetObjectItem(cJSON_GetArrayItem(arr, 1), "record_sub");
+    CHECK(cJSON_IsString(s2) && !strcmp(s2->valuestring, "on"), "an empty slot's record_sub kept: %s", t);
+    cJSON_Delete(arr);
+    free(t);
+    t = disc_cameras_with("[{\"protocol\":\"rtsp\",\"host\":\"a\",\"record_sub\":\"on\"}]", 1, &na, "N");
+    CHECK(t && !strstr(t, "record_sub"), "a camera replaced: its record_sub not taken over: %s", t);
+    free(t);
     CHECK(!disc_cameras_with("{}", 1, &na, "") && !disc_cameras_with("[]", 0, &na, "") &&
           !disc_cameras_with("[]", 999, &na, ""), "cameras_with refuses");
 
