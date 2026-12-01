@@ -556,6 +556,65 @@ int sys_disk_can_format(const char *name, char *why, size_t cap)
     return rc;
 }
 
+/* What it is fed, into a 64-bit FNV-1a hash. */
+static void fnv(uint64_t *h, const char *s)
+{
+    for (; *s; ++s) *h = (*h ^ (unsigned char)*s) * 1099511628211ull;
+    *h = (*h ^ 0xff) * 1099511628211ull;        /* a separator: "ab","c" is not "a","bc" */
+}
+
+static void stamp_dev(uint64_t *h, const char *dir, const char *name)
+{
+    char rel[192], v[32], fs[16], uuid[40], label[32];
+    snprintf(rel, sizeof rel, "%.150s/size", dir);
+    snprintf(v, sizeof v, "%lld", sys_read_ll(rel, -1));
+    probe_dev(name, fs, sizeof fs, uuid, sizeof uuid, label, sizeof label);
+    fnv(h, name);
+    fnv(h, v);
+    fnv(h, fs);
+    fnv(h, uuid);
+    fnv(h, label);
+}
+
+int sys_disk_stamp(const char *name, uint64_t *stamp)
+{
+    if (!name || !*name || strchr(name, '/') || name[0] == '.') return -1;
+    char disk[32] = "", rel[160], p[512];
+    snprintf(rel, sizeof rel, "/sys/block/%.31s", name);
+    if (sys_exists(rel)) {
+        snprintf(disk, sizeof disk, "%.31s", name);
+    } else {
+        char disks[SYS_DISK_MAX][32];
+        int nd = names("/sys/block", disks, SYS_DISK_MAX, keep_disk);
+        for (int i = 0; i < nd && !disk[0]; ++i) {
+            snprintf(rel, sizeof rel, "/sys/block/%.31s/%.31s/partition", disks[i], name);
+            if (sys_exists(rel)) snprintf(disk, sizeof disk, "%.31s", disks[i]);
+        }
+        if (!disk[0]) return -1;
+    }
+    uint64_t h = 14695981039346656037ull;
+    /* Where it sits: the controller, port, USB path (sysfs's link). */
+    char target[512] = "";
+    snprintf(rel, sizeof rel, "/sys/block/%.31s", disk);
+    ssize_t ln = readlink(sys_path(p, sizeof p, rel), target, sizeof target - 1);
+    target[ln > 0 ? ln : 0] = 0;
+    fnv(&h, target);
+    char model[64];
+    model_of(disk, model, sizeof model);
+    fnv(&h, model);
+    stamp_dev(&h, rel, disk);
+    /* What is on it: each partition, its size, filesystem, UUID, label. */
+    char parts[SYS_DISK_MAX][32];
+    int np = names(rel, parts, SYS_DISK_MAX, keep_part);
+    for (int i = 0; i < np; ++i) {
+        char dir[96];
+        snprintf(dir, sizeof dir, "/sys/block/%.31s/%.31s", disk, parts[i]);
+        stamp_dev(&h, dir, parts[i]);
+    }
+    *stamp = h;
+    return 0;
+}
+
 int sys_disk_mounts(const char *name, char mnts[][128], int max)
 {
     mnt_t *m = calloc(MOUNTS_MAX, sizeof *m);

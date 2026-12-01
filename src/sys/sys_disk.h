@@ -33,6 +33,7 @@
 #define SYS_DISK_H
 
 #include <stddef.h>
+#include <stdint.h>
 
 #define SYS_DISK_MAX 32
 
@@ -76,6 +77,17 @@ int sys_disk_find(const char *ident, char *mnt, size_t cap, char *name, size_t n
 /* A partition's identity for record_targets[].disk: "uuid:..." when its
  * filesystem has one, else "label:...", else "dev:<name>". */
 void sys_disk_ident(const sys_disk_t *d, char *out, size_t cap);
+
+/* What tells the disk `name` (or the disk of partition `name`) from
+ * another that takes its name later -- it unplugged, another plugged in,
+ * the kernel naming them anew: where it sits (sysfs's path to it), its
+ * size and model, and what is on it (each partition's size, filesystem,
+ * UUID and label; an md member's array). A job that erases a disk takes
+ * it when it is asked for and compares it before it erases: a disk with
+ * data has its own UUIDs; two blank ones of one model in one place are
+ * the same to it, and nothing is lost on either. 0, or -1 when there is
+ * no such disk. */
+int sys_disk_stamp(const char *name, uint64_t *stamp);
 
 /* The filesystems this system can make, best (the default) first: ext4
  * (mkfs.ext4), exfat (mkfs.exfat), vfat (mkfs.vfat); only those whose

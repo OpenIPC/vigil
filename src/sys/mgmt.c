@@ -63,6 +63,7 @@ typedef struct {
     net_cfg_t  net;
     int        confirm, flag;
     char       a[64], b[96], c[48];
+    uint64_t   stamp[SYS_RAID_MEMBERS]; /* the disks it erases as they were when it was asked (sys_disk_stamp) */
     char       to[256];             /* an alarm mail's addresses ("": smtp.to) */
     char       att[MGMT_MAIL_FILES][320];  /* an alarm mail's pictures */
     int        n_att;
@@ -197,6 +198,8 @@ static int  ip_check(const char *ifname, char *msg, size_t cap);
 static int  scan_prep_job(slot_t *s, char *msg, size_t cap);
 static void scan_susp_check(void);
 static const char *disk_of(const char *name);
+static int  stamp_of(const char *name, uint64_t *stamp, char *err, size_t cap);
+static int  same_disk(const char *name, uint64_t stamp, char *msg, size_t cap);
 
 /* ---- running a job ------------------------------------------------------------------ */
 
@@ -605,6 +608,7 @@ static int run_job(slot_t *s, char *msg, size_t cap)
         snprintf(msg, cap, "%s", err);
         return rc;
     case J_FORMAT: {
+        if (same_disk(s->a, s->stamp[0], msg, cap) < 0) return -1;
         int held = hold_for(s->a);
         rc = sys_disk_format(s->a, s->b, err, sizeof err);
         if (held) {
@@ -1503,6 +1507,7 @@ static int disk_job(jkind_t kind, const char *name, const char *fs, char *err, s
     slot_t j = { .kind = kind };
     snprintf(j.a, sizeof j.a, "%s", name);
     snprintf(j.b, sizeof j.b, "%s", fs ? fs : "");
+    if (kind == J_FORMAT && stamp_of(name, &j.stamp[0], err, cap) < 0) return MGMT_EINVAL;
     snprintf(j.pub.target, sizeof j.pub.target, "%s", name);
     /* One disk job at a time for a disk. */
     pthread_mutex_lock(&g_lock);
@@ -1626,6 +1631,29 @@ static int disk_off(const char *name, char *err, size_t cap)
     return rc;
 }
 
+/* The disk a job erases taken as it is now (sys_disk_stamp), when the
+ * job is asked for: 0, or -1 with err. */
+static int stamp_of(const char *name, uint64_t *stamp, char *err, size_t cap)
+{
+    if (sys_disk_stamp(name, stamp) == 0) return 0;
+    snprintf(err, cap, "there is no disk %.31s", name);
+    return -1;
+}
+
+/* Still that disk, just before it is erased: the job waited in the
+ * queue (behind a format, a share's mount), and a disk unplugged in the
+ * meantime leaves its name to the next one plugged in. 0, or -1 with
+ * msg: nothing is done to a disk nobody chose. */
+static int same_disk(const char *name, uint64_t stamp, char *msg, size_t cap)
+{
+    uint64_t now;
+    if (sys_disk_stamp(name, &now) == 0 && now == stamp) return 0;
+    snprintf(msg, cap, "%.31s is not the disk it was when this was asked (unplugged, or another disk has its name "
+                       "now): nothing was done to it", name);
+    vg_log("mgmt: %s", msg);
+    return -1;
+}
+
 static int raid_job(const slot_t *s, char *msg, size_t cap)
 {
     char err[256] = "";
@@ -1640,10 +1668,14 @@ static int raid_job(const slot_t *s, char *msg, size_t cap)
         for (char *save = NULL, *t = strtok_r(list, ",", &save); t && n < SYS_RAID_MEMBERS; t = strtok_r(NULL, ",", &save))
             disks[n++] = t;
         for (int i = 0; i < n; ++i)
+            if (same_disk(disks[i], s->stamp[i], msg, cap) < 0) return -1;
+        for (int i = 0; i < n; ++i)
             if (disk_off(disks[i], err, sizeof err) < 0) {
                 snprintf(msg, cap, "%s", err);
                 return -1;
             }
+        for (int i = 0; i < n; ++i)
+            if (same_disk(disks[i], s->stamp[i], msg, cap) < 0) return -1;
         rc = sys_raid_create(s->a, disks, n, md, sizeof md, err, sizeof err);
         vg_log("mgmt: RAID: %s", err);
         if (rc < 0) {
@@ -1661,10 +1693,12 @@ static int raid_job(const slot_t *s, char *msg, size_t cap)
     }
     case J_RAID_REPLACE: {
         /* a: the array; b: the disk to add; c: the member it replaces ("": a missing or failed one). */
+        if (same_disk(s->b, s->stamp[0], msg, cap) < 0) return -1;
         if (disk_off(s->b, err, sizeof err) < 0) {
             snprintf(msg, cap, "%s", err);
             return -1;
         }
+        if (same_disk(s->b, s->stamp[0], msg, cap) < 0) return -1;
         if (s->c[0]) {
             sys_raid_t a;
             int gone = 1;
@@ -1792,7 +1826,8 @@ int mgmt_raid_create(const char *level, const char *const *disks, int n, const c
                 snprintf(err, cap, "%.31s is named twice", disks[i]);
                 return MGMT_EINVAL;
             }
-        if (sys_raid_can_use(disks[i], err, cap) < 0 || disk_free_of_work(disks[i], err, cap) < 0)
+        if (sys_raid_can_use(disks[i], err, cap) < 0 || disk_free_of_work(disks[i], err, cap) < 0 ||
+            stamp_of(disks[i], &j.stamp[i], err, cap) < 0)
             return MGMT_EINVAL;
         l += (size_t)snprintf(j.b + l, sizeof j.b - l, "%s%.31s", i ? "," : "", disks[i]);
         if (l >= sizeof j.b) {
@@ -1844,8 +1879,10 @@ int mgmt_raid_replace(const char *md, const char *member, const char *disk, char
             return MGMT_EINVAL;
         }
     }
-    if (sys_raid_can_use(disk, err, cap) < 0 || disk_free_of_work(disk, err, cap) < 0) return MGMT_EINVAL;
     slot_t j = { .kind = J_RAID_REPLACE };
+    if (sys_raid_can_use(disk, err, cap) < 0 || disk_free_of_work(disk, err, cap) < 0 ||
+        stamp_of(disk, &j.stamp[0], err, cap) < 0)
+        return MGMT_EINVAL;
     snprintf(j.a, sizeof j.a, "%s", md);
     snprintf(j.b, sizeof j.b, "%s", disk);
     snprintf(j.c, sizeof j.c, "%s", member ? member : "");
@@ -2401,6 +2438,10 @@ static int scan_prep_job(slot_t *s, char *msg, size_t cap)
     pthread_mutex_lock(&g_lock);
     scan_req_t r = g_scan_req;
     pthread_mutex_unlock(&g_lock);
+    if (r.mode == SCAN_WRITE && same_disk(s->a, s->stamp[0], msg, cap) < 0) {
+        scan_resume("the surface scan did not start");
+        return -1;
+    }
     char mnts[8][128], err[256] = "";
     int nm = sys_disk_mounts(s->a, mnts, 8);
     if (r.rec_paused) {
@@ -2424,6 +2465,7 @@ static int scan_prep_job(slot_t *s, char *msg, size_t cap)
         vg_log("mgmt: unmount %s for a write test: %s", s->a, err);
         if (rc < 0) snprintf(msg, cap, "not started: %s could not be unmounted: %.180s", s->a, err);
     }
+    if (rc == 0 && r.mode == SCAN_WRITE && same_disk(s->a, s->stamp[0], msg, cap) < 0) rc = -1;
     if (rc == 0 && scan_start(&r, err, sizeof err) < 0) {
         snprintf(msg, cap, "not started: %.200s", err);
         rc = -1;
@@ -2511,6 +2553,7 @@ int mgmt_scan_start(const char *name, int mode, unsigned long long start, unsign
         /* Seconds of closing pools and unmounting: a job. */
         slot_t j = { .kind = J_SCAN };
         snprintf(j.a, sizeof j.a, "%s", name);
+        if (mode == SCAN_WRITE && stamp_of(name, &j.stamp[0], err, cap) < 0) return MGMT_EINVAL;
         snprintf(j.pub.target, sizeof j.pub.target, "%s", name);
         pthread_mutex_lock(&g_lock);
         g_scan_req = r;

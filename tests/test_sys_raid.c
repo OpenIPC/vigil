@@ -12,6 +12,8 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "config.h"
+#include "mgmt.h"
 #include "sys.h"
 #include "sys_disk.h"
 #include "sys_fake.h"
@@ -426,10 +428,103 @@ static void test_actions(void)
     fake_done();
 }
 
+/* The format that holds the jobs' queue: a second and a half. */
+static int slow_mkfs(const char *const *argv, char *out, size_t cap)
+{
+    (void)argv;
+    snprintf(out, cap, "slow");
+    usleep(1500 * 1000);
+    return 1;
+}
+
+static mgmt_job_state_t wait_job(int id, int secs, mgmt_job_t *j)
+{
+    for (int i = 0; i < secs * 100; ++i) {
+        if (mgmt_job(id, j) == 0 && j->state >= JOB_DONE) return j->state;
+        usleep(10 * 1000);
+    }
+    return mgmt_job(id, j) == 0 ? j->state : JOB_FAILED;
+}
+
+/* Another disk with data on it, of the same model, under `name`: an
+ * ext4 superblock with its own UUID. */
+static void other_disk(const char *name)
+{
+    char p[512];
+    snprintf(p, sizeof p, "%s/dev/%s", fake_root, name);
+    int fd = open(p, O_WRONLY);
+    unsigned char sb[0x80] = { 0 };
+    sb[0x38] = 0x53;
+    sb[0x39] = 0xEF;
+    for (int i = 0; i < 16; ++i) sb[0x68 + i] = (unsigned char)(0xA0 + i);
+    CHECK(fd >= 0 && pwrite(fd, sb, sizeof sb, 0x400) == (ssize_t)sizeof sb, "another disk under %s", name);
+    if (fd >= 0) close(fd);
+}
+
+/* A job that erases a disk waits in the queue (here behind a slow
+ * format); a disk unplugged meanwhile leaves its name to the next one.
+ * What runs is checked against what was asked: another disk under the
+ * name is left alone. */
+static void test_jobs(void)
+{
+    setup();
+    fake_file("/etc/os-release", "OPENIPC_VERSION=2.6\n");
+    fake_file("/proc/mdstat", "Personalities : [raid1]\n");
+    disk("sdb", 2);
+    disk("sdc", 2);
+    disk("sdd", 2);
+    fake_file("/sys/block/sdd/sdd1/partition", "1\n");
+    fake_file("/sys/block/sdd/sdd1/size", "1000000\n");
+    dev_file("sdd1", MIB);
+    char cfgpath[300];
+    fake_file("/etc/vigil.yaml", "record:\n  path: /mnt/none/rec\n");
+    snprintf(cfgpath, sizeof cfgpath, "%s/etc/vigil.yaml", fake_root);
+    CHECK(config_init(cfgpath) == 0, "config loaded");
+    fake_handler("mdadm", mdadm_scan);
+    fake_handler("mkfs.vfat", slow_mkfs);
+    CHECK(mgmt_start() == 0, "the jobs' threads");
+
+    char err[256];
+    mgmt_job_t j;
+    const char *two[] = { "sdb", "sdc" };
+    fake_clear_log();
+    int slow = mgmt_disk_format("sdd1", "vfat", "sdd1", err, sizeof err);
+    int id = mgmt_raid_create("raid1", two, 2, "ext4", "sdb,sdc", err, sizeof err);
+    CHECK(slow > 0 && id > 0, "a format, then a mirror of sdb and sdc queued: %s", err);
+    other_disk("sdc");
+    CHECK(wait_job(id, 10, &j) == JOB_FAILED && strstr(j.msg, "sdc is not the disk it was"),
+          "another disk under sdc: the mirror not made (%s)", j.msg);
+    CHECK(!fake_ran("--create") && !fake_ran("--zero-superblock") && !fake_ran("reread"),
+          "nothing written to sdb or sdc:\n%s", fake_log);
+    wait_job(slow, 10, &j);
+
+    /* Chosen as it is now: made. */
+    fake_handler("mkfs.vfat", NULL);
+    fake_clear_log();
+    id = mgmt_raid_create("raid1", two, 2, "ext4", "sdb,sdc", err, sizeof err);
+    CHECK(id > 0 && wait_job(id, 10, &j) >= JOB_DONE && fake_ran("--create") && fake_ran("/dev/sdc"),
+          "sdc as it is now: the mirror made (%s)", j.msg);
+
+    /* A format the same way. */
+    fake_handler("mkfs.vfat", slow_mkfs);
+    fake_clear_log();
+    slow = mgmt_disk_format("sdd1", "vfat", "sdd1", err, sizeof err);
+    id = mgmt_disk_format("sdb", "ext4", "sdb", err, sizeof err);
+    CHECK(slow > 0 && id > 0, "a format, then sdb's queued: %s", err);
+    other_disk("sdb");
+    CHECK(wait_job(id, 10, &j) == JOB_FAILED && strstr(j.msg, "sdb is not the disk it was") &&
+              !fake_ran("mkfs.ext4"), "another disk under sdb: not formatted (%s)", j.msg);
+    wait_job(slow, 10, &j);
+    fake_handler("mkfs.vfat", NULL);
+    mgmt_stop();
+    fake_done();
+}
+
 void test_sys_raid(void)
 {
     test_support();
     test_states();
     test_disks();
     test_actions();
+    test_jobs();
 }
