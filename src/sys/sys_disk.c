@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 #include <unistd.h>
 #include <sys/stat.h>
@@ -278,6 +279,10 @@ static void model_of(const char *disk, char *out, size_t cap)
     char *v = vendor, *m = model;
     while (*v == ' ') ++v;
     while (*m == ' ') ++m;
+    /* libata fills the SCSI vendor field of every SATA disk with "ATA":
+     * not the maker, and it pushed the model out of the Disk Manager's
+     * column ("ATA WDC WD40PURZ"). The maker is in the model already. */
+    if (!strcasecmp(v, "ATA")) *v = 0;
     snprintf(out, cap, "%.31s%s%.31s", v, *v && *m ? " " : "", m);
 }
 

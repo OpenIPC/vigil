@@ -210,7 +210,7 @@ static void table_build(raid_page_t *p)
     col(h, "State", RC_STATE, UI_C(TEXT2));
     col(h, "Disks", RC_DISKS, UI_C(TEXT2));
     if (!p->n) {
-        ui_set_note(p->table, "No array yet: tick two disks or more below to make one.", UI_C(TEXT2));
+        ui_set_empty(p->table, "No array yet: tick two disks or more below to make one.");
         return;
     }
     int ok = managed();

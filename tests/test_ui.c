@@ -12,8 +12,8 @@
  *                       each shows clipped or overlapping, on stderr)
  *
  * Every screenshot of either fails when its controls overlap or touch, or
- * a text comes within VG_SPACE_XS of a control
- * (gaps(), GAP lines on stderr).
+ * a text comes within VG_SPACE_XS of a control or of a table's ruled
+ * line (gaps(), GAP lines on stderr).
  */
 #define _DEFAULT_SOURCE
 #include <fcntl.h>
@@ -1331,6 +1331,7 @@ static struct gap_obj {
     lv_obj_t *o;
     lv_area_t a;
     int       text;                     /* a label (its text's own area), not a control */
+    int       cut;                      /* partly hidden by what clips it (scrolled under a bar) */
 } g_gap[GAP_OBJS];
 static int g_gap_n;
 
@@ -1391,7 +1392,9 @@ static void gap_collect(lv_obj_t *o)
     } else {
         return;
     }
+    lv_area_t whole = g->a;
     if (!gap_clip(o, &g->a)) return;
+    g->cut = memcmp(&whole, &g->a, sizeof whole) != 0;
     /* The whole screen: a backdrop or a click catcher, under everything on purpose. */
     if (!g->text && g->a.x1 == 0 && g->a.y1 == 0 && g->a.x2 == W - 1 && g->a.y2 == H - 1) return;
     g->o = o;
@@ -1473,12 +1476,85 @@ static int gap_meant(lv_obj_t *a, lv_obj_t *b)
            (x.y2 < y.y1 || y.y2 < x.y1);
 }
 
+/* A table's ruled lines: a row's border on one side only (a header's
+ * line under it, a row's under each). */
+#define GAP_RULES 256
+static struct {
+    lv_obj_t *o;
+    lv_area_t a;
+} g_rule[GAP_RULES];
+static int g_rule_n;
+
+static int gap_ruled(lv_obj_t *o)
+{
+    if (lv_obj_get_style_border_width(o, LV_PART_MAIN) <= 0) return 0;
+    lv_border_side_t side = lv_obj_get_style_border_side(o, LV_PART_MAIN);
+    return side == LV_BORDER_SIDE_BOTTOM || side == LV_BORDER_SIDE_TOP;
+}
+
+/* `o` in a ruled row: one of a list's rows, which touch on purpose. */
+static int gap_in_row(lv_obj_t *o)
+{
+    for (lv_obj_t *p = lv_obj_get_parent(o); p; p = lv_obj_get_parent(p))
+        if (gap_ruled(p)) return 1;
+    return 0;
+}
+
+/* `o` in an open drop-down's list: over the page on purpose. */
+static int gap_in_list(lv_obj_t *o)
+{
+    for (; o; o = lv_obj_get_parent(o))
+        if (lv_obj_check_type(o, &lv_dropdownlist_class)) return 1;
+    return 0;
+}
+
+static void gap_rules(lv_obj_t *o)
+{
+    if (lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) return;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i) gap_rules(lv_obj_get_child(o, (int32_t)i));
+    int32_t bw = lv_obj_get_style_border_width(o, LV_PART_MAIN);
+    lv_border_side_t side = lv_obj_get_style_border_side(o, LV_PART_MAIN);
+    if (bw <= 0 || (side != LV_BORDER_SIDE_BOTTOM && side != LV_BORDER_SIDE_TOP) || g_rule_n >= GAP_RULES) return;
+    if (lv_obj_get_style_border_opa(o, LV_PART_MAIN) < LV_OPA_10 || !lv_obj_is_visible(o)) return;
+    lv_area_t a;
+    lv_obj_get_coords(o, &a);
+    if (side == LV_BORDER_SIDE_BOTTOM) a.y1 = a.y2 - bw + 1;
+    else a.y2 = a.y1 + bw - 1;
+    if (!gap_clip(o, &a)) return;
+    g_rule[g_rule_n].o = o;
+    g_rule[g_rule_n++].a = a;
+}
+
 static int gaps(const char *shot_name)
 {
     g_gap_n = 0;
     gap_collect(lv_screen_active());
     gap_collect(lv_layer_top());
     int found = 0, min = VG_SPACE_XS;
+    /* A text against a ruled line: a note squeezed under a table's header
+     * (a list's rows against each other are meant to touch). */
+    g_rule_n = 0;
+    gap_rules(lv_screen_active());
+    gap_rules(lv_layer_top());
+    for (int r = 0; r < g_rule_n; ++r)
+        for (int i = 0; i < g_gap_n; ++i) {
+            struct gap_obj *p = &g_gap[i];
+            if (!p->text || p->cut || lint_related(p->o, g_rule[r].o) || gap_root(p->o) != gap_root(g_rule[r].o) ||
+                gap_in_row(p->o) || gap_in_list(p->o))
+                continue;
+            const lv_area_t *l = &g_rule[r].a;
+            int32_t dx = LV_MAX(p->a.x1, l->x1) - LV_MIN(p->a.x2, l->x2) - 1;
+            int32_t dy = LV_MAX(p->a.y1, l->y1) - LV_MIN(p->a.y2, l->y2) - 1;
+            if (dx >= 0 || dy >= min) continue;
+            char a[96], b[96];
+            lint_name(p->o, a, sizeof a);
+            lint_name(g_rule[r].o, b, sizeof b);
+            fprintf(stderr, "GAP %s: %s at %d,%d %dx%d %s the line of %s at %d,%d %dx%d\n", shot_name, a,
+                    (int)p->a.x1, (int)p->a.y1, (int)lv_area_get_width(&p->a), (int)lv_area_get_height(&p->a),
+                    dy < 0 ? "over" : "too close to", b, (int)l->x1, (int)l->y1, (int)lv_area_get_width(l),
+                    (int)lv_area_get_height(l));
+            ++found;
+        }
     for (int i = 0; i < g_gap_n; ++i)
         for (int j = i + 1; j < g_gap_n; ++j) {
             struct gap_obj *p = &g_gap[i], *q = &g_gap[j];
@@ -1543,6 +1619,27 @@ static void test_gap_check(void)
     lv_obj_set_style_pad_row(col, VG_SPACE_SM, 0);
     lv_refr_now(NULL);
     CHECK(gaps("gap-check-text-apart") == 0, "the gap check: a text VG_SPACE_SM above a button, fine");
+    /* A note right under a table's header line (RAID's "No array yet"). */
+    lv_obj_t *tab = lv_obj_create(scr);
+    ui_plain(tab);
+    lv_obj_set_pos(tab, 0, UI_PX(200));
+    lv_obj_set_size(tab, UI_PX(400), LV_SIZE_CONTENT);
+    lv_obj_set_layout(tab, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(tab, LV_FLEX_FLOW_COLUMN);
+    lv_obj_t *head = lv_obj_create(tab);
+    ui_plain(head);
+    lv_obj_set_size(head, LV_PCT(100), UI_PX(30));
+    lv_obj_set_style_border_side(head, LV_BORDER_SIDE_BOTTOM, 0);
+    lv_obj_set_style_border_width(head, 1, 0);
+    lv_obj_set_style_border_color(head, UI_C(LINE), 0);
+    ui_label(head, "Array", VG_FONT_SM_LV, UI_C(TEXT2));
+    lv_obj_t *note = ui_set_note(tab, "No array yet", UI_C(TEXT2));
+    lv_refr_now(NULL);
+    CHECK(gaps("gap-check-under-line") == 1, "the gap check: a note against a header's line, found");
+    lv_obj_delete(note);
+    ui_set_empty(tab, "No array yet");
+    lv_refr_now(NULL);
+    CHECK(gaps("gap-check-empty") == 0, "the gap check: ui_set_empty off the line, fine");
     lv_screen_load(old);
     lv_obj_delete(scr);
     lv_refr_now(NULL);
@@ -1972,6 +2069,8 @@ static int g_fm_stick_gone;
  * partition, an array and its members, a disk of two partitions; with a
  * share (the config's nas) beside them. */
 static int g_fm_mixed;
+/* sda's model as long as a drive's can be: cut short in its column. */
+static int g_fm_long_model;
 static int  fm_mixed_disks(ui_disk_t *o, int max)
 {
     static const ui_disk_t d[] = {
@@ -1994,6 +2093,7 @@ static int  fm_mixed_disks(ui_disk_t *o, int max)
     int n = (int)(sizeof d / sizeof d[0]);
     if (n > max) n = max;
     memcpy(o, d, (size_t)n * sizeof *o);
+    if (g_fm_long_model && n) snprintf(o[0].model, sizeof o[0].model, "WDC WD40EFZX-68AWUN0 Red Plus NAS");
     return n;
 }
 
@@ -2633,7 +2733,7 @@ static int fm_rec_targets(ui_rec_target_t *o, int max)
     if (!c.n_rec_targets && c.record.path[0] && max > 0) {
         o[0] = (ui_rec_target_t){ .id = "main", .role = "record", .group = "main", .state = "recording",
                                   .health = UI_SMART_WARN, .size = 980000000000ull, .used = 612000000000ull,
-                                  .oldest = 1795290000, .writing = 0x3 };
+                                  .oldest = 1795290000, .newest = 1795703100, .writing = 0x3 };
         snprintf(o[0].path, sizeof o[0].path, "%s", c.record.path);
         snprintf(o[0].dev, sizeof o[0].dev, "sda1");
         return 1;
@@ -2658,7 +2758,8 @@ static int fm_rec_targets(ui_rec_target_t *o, int max)
         } else snprintf(u->state, sizeof u->state, "recording");
         u->size = sata ? 980000000000ull : 30000000000ull;
         u->used = sata ? 612000000000ull : 4200000000ull;
-        u->oldest = sata ? 1795290000 : 1795800000;
+        u->oldest = sata ? 1795290000 : 1795600000;
+        u->newest = 1795703100;
         u->writing = sata ? 0x1 : 0x2;
         if (sata || stick) continue;
         /* Another disk of the fixture, by its UUID; else a share. */
@@ -2675,18 +2776,9 @@ static int fm_rec_targets(ui_rec_target_t *o, int max)
         if (!t->disk[0]) u->size = 4000000000000ull;
         u->used = u->size / 100 * 97;
         u->oldest = t->disk[0] ? 1794400000 : 1792000000;
+        u->newest = t->disk[0] ? 1795703100 : 1794950000;
     }
     return n;
-}
-
-static int fm_rec_pool(char *out, size_t cap)
-{
-    snprintf(out, cap, "Pool: 2.0 TB in 7420 chunks of 268.4 MB, 1.3 TB used; 2310 free, 3 recording. On disk, "
-                       "flushed every 2 s.\nMain streams 1.1 TB, sub-streams 225.9 GB (their share: 20 %%)."
-                       "\nOldest video: CAM1 2026-11-02 08:14 (24 d), sub 2026-10-05 08:14 (52 d), CAM2 2026-11-02 "
-                       "08:14 (24 d)\nEvent images: 769.7 MB of 20.0 GB (1 %% of the disk: 20.0 GB), 4210 "
-                       "detections over 27 days.");
-    return 4;
 }
 
 /* Operation -> Configuration: one stick, two exports on it; the
@@ -2913,7 +3005,6 @@ static void fake_mgmt(ui_model_t *m)
     g_mg.raid_create = fm_raid_create;
     g_mg.raid_replace = fm_raid_replace;
     g_mg.raid_delete = fm_raid_delete;
-    g_mg.rec_pool = fm_rec_pool;
     g_mg.rec_targets = fm_rec_targets;
     g_mg.disk_formats = fm_formats;
     g_mg.disk_format = fm_disk_format;
@@ -5582,7 +5673,7 @@ static void test_rec_targets(void)
 {
     config_edit("record", edit_rec_path);
     nav_to("Disk Groups");
-    CHECK(find("Every camera records into the recording directory", 1), "Disk Groups: record.path only");
+    CHECK(find("Every camera records onto the one disk recorded onto", 1), "Disk Groups: record.path only");
     nav_to("Disk Manager");
     run(2200);
     lv_obj_t *m = disk_mode("sda"), *st = disk_mode("sdb");
@@ -5600,6 +5691,9 @@ static void test_rec_targets(void)
     run(2200);
     st = disk_mode("sdb");
     CHECK(st && lv_dropdown_get_selected(st) == 0 && disk_row_has("sdb", "recording"), "sdb: Record, recording");
+    CHECK(find("Video 2026-11-21  19:40 ... 2026-11-26  14:25", 0) &&
+              find("Video 2026-11-25  09:46 ... 2026-11-26  14:25", 0) && find(TR(S_HEALTH), 0),
+          "the video on each disk recorded onto, oldest and newest, on a line under its row");
     shot("storage_disks_targets");
 
     nav_to("Disk Groups");
@@ -5829,9 +5923,11 @@ static void test_nas_page(void)
     CHECK(c.n_nas == 1 && !strcmp(c.nas[0].name, "office2") && !strcmp(c.nas[0].password, "Secret1") && !find("lab", 0),
           "lab removed (%d)", c.n_nas);
 
-    /* A mounted share is a recording directory's shortcut. */
-    nav_to("Basic");
-    CHECK(find("/mnt/nas/office2/rec", 0), "Basic: the mounted share as a shortcut");
+    /* A mounted share can be recorded onto: a Mode of its own in Disk Manager. */
+    nav_to("Disk Manager");
+    run(2200);
+    CHECK(disk_mode("office2") != NULL && disk_row_has("office2", "network share, SMB 2.1"),
+          "Disk Manager: the mounted share, to record onto");
     if (ui_popup_is_open()) click_text("Discard");
 }
 
@@ -5955,7 +6051,6 @@ static lv_obj_t *checkbox_of(const char *prefix)
  * progress, Delete asked first; the Disk Manager's members and array. */
 static void test_raid_page(void)
 {
-    g_raid = RAID_FX_CLEAN;
     run(VG_DURATION_TOAST);
     move_to(W / 2, H - 1);
     run(300);
@@ -5963,6 +6058,10 @@ static void test_raid_page(void)
     click_text("STORAGE");
     nav_to("RAID");
     run(300);
+    CHECK(find("No array yet: tick two disks or more below to make one.", 0), "RAID: none yet, said so");
+    shot("storage_raid_empty");
+    g_raid = RAID_FX_CLEAN;
+    run(2200);
     lv_obj_t *create = btn("Create array");
     CHECK(find("md0", 0) && find("RAID 1", 0) && find("clean", 0) && find("sda ok, sdb ok", 0) &&
           find("2.0 TB", 0) && !find(SAVE, 0) && create && off(create),
@@ -6048,6 +6147,19 @@ static void test_raid_page(void)
               !disk_mode("sdb") && disk_row_has("sdb", "WDC WD20PURZ, in md0"),
           "the array recorded onto (yard), the share read only, sdd's two partitions, a member without a mode");
     shot("storage_disks_mixed");
+    /* A model as long as they come: cut short in its column, the rest of
+     * the row where it was. */
+    g_fm_long_model = 1;
+    run(2200);
+    lv_obj_t *ml = disk_row("sda") ? find_in(disk_row("sda"), "WDC WD40EFZX", 1) : NULL;
+    lv_obj_t *cap = disk_row("sda") ? find_in(disk_row("sda"), "4.0 TB", 0) : NULL;
+    lv_area_t ma, ca;
+    if (ml) lv_obj_get_coords(ml, &ma);
+    if (cap) lv_obj_get_coords(cap, &ca);
+    CHECK(ml && cap && lv_label_get_long_mode(ml) == LV_LABEL_LONG_DOT && ma.x2 < ca.x1,
+          "a long model: shortened with dots, inside its column");
+    shot("storage_disks_video");
+    g_fm_long_model = 0;
     g_fm_mixed = 0;
     se = (schema_errors_t){ 0 };
     CHECK(tg && nas && config_put_json("record_targets", tg, strlen(tg), &se) == CONFIG_OK &&
@@ -6066,8 +6178,10 @@ static void test_storage_pages(void)
     run(300);
     click_text("Main menu");
     click_text("STORAGE");
-    CHECK(find("When the disk is full", 0) && find("Segment length (min)", 0) && find("/mnt/sda1/rec", 1),
-          "STORAGE: Basic, with the mounted disk as a shortcut");
+    CHECK(find("When the disk is full", 0) && find("Segment length (min)", 0) && !find("Recording directory", 0) &&
+              !find("Record onto the root filesystem", 0) && !find("/mnt/sda1/rec", 1) && !find("Pool:", 1) &&
+              !find("Recording:", 1),
+          "STORAGE: Basic, settings only: no directory, no root filesystem, no status");
     shot("storage_basic");
     lv_obj_t *seg = textarea(0);
     CHECK(seg && !strcmp(lv_textarea_get_text(seg), "1"), "60 s shown as 1 min: %s", seg ? lv_textarea_get_text(seg) : "");
@@ -6142,10 +6256,50 @@ static void test_storage_pages(void)
     CHECK(c.record.pre_s == 5 && c.record.post_s == 10, "back to pre_s 5, post_s 10");
     /* Every channel offered: one without a camera can have its week before it. */
     lv_obj_t *sq2 = chan_sq("2", 0);
-    CHECK(sq2 && dimmed(sq2) && chan_sq("1", 0) && !dimmed(chan_sq("1", 0)) && find("CAM1: B", 0),
-          "Schedule: channel 2 (no camera) offered, dimmed; CAM1 named after the squares");
+    CHECK(sq2 && dimmed(sq2) && chan_sq("1", 0) && !dimmed(chan_sq("1", 0)) && !find("CAM1: B", 0) &&
+              !find("no camera yet", 1),
+          "Schedule: channel 2 (no camera) offered, dimmed; the squares alone, no name after them");
+    /* The sub-stream recorded too, per channel: channel 2's before its
+     * camera (kept in its empty slot), CAM1's with its login kept. */
+    lv_obj_t *sub = nth_of(&lv_switch_class, 0);
+    CHECK(sub && !lv_obj_has_state(sub, LV_STATE_CHECKED) && find(TR(S_RECORD_SUB), 0),
+          "Schedule: Record sub-stream too, off for CAM1");
     if (sq2) click_obj(sq2);
-    CHECK(find("CAM2: no camera yet", 0), "channel 2 chosen: said to have no camera yet");
+    if ((sub = nth_of(&lv_switch_class, 0))) click_obj(sub);
+    CHECK(sub && lv_obj_has_state(sub, LV_STATE_CHECKED), "channel 2: on");
+    shot("storage_schedule_sub");
+    click_text(SAVE);
+    run(100);
+    config_get(&c);
+    CHECK(c.n_cameras >= 2 && !c.cameras[1].addr.protocol[0] && !strcmp(c.cameras[1].record_sub, "on") &&
+              !strcmp(c.cameras[0].record_sub, "off"),
+          "saved: channel 2's sub-stream, in its empty slot (%d slots, %s)", c.n_cameras,
+          c.n_cameras > 1 ? c.cameras[1].record_sub : "");
+    char url0[700];
+    snprintf(url0, sizeof url0, "%s", cam_s(&c.cameras[0].addr));
+    lv_obj_t *sq1 = chan_sq("1", 0);
+    if (sq1) click_obj(sq1);
+    sub = nth_of(&lv_switch_class, 0);
+    CHECK(sub && !lv_obj_has_state(sub, LV_STATE_CHECKED), "CAM1 chosen: its own, off");
+    if (sub) click_obj(sub);
+    /* Copy to all channels takes it along with the week. */
+    click_text(TR(S_COPY_ALL_CHANNELS));
+    click_text(SAVE);
+    run(100);
+    config_get(&c);
+    int all_sub = 1;
+    for (int i = 0; i < c.n_cameras; ++i) all_sub &= !strcmp(c.cameras[i].record_sub, "on");
+    CHECK(all_sub && !strcmp(cam_s(&c.cameras[0].addr), url0),
+          "Copy to all channels: every channel's sub-stream recorded, CAM1's login kept");
+    /* Off again, every one, as the tests after this expect. */
+    if (sub) click_obj(sub);
+    click_text(TR(S_COPY_ALL_CHANNELS));
+    click_text(SAVE);
+    run(100);
+    config_get(&c);
+    all_sub = 1;
+    for (int i = 0; i < c.n_cameras; ++i) all_sub &= !strcmp(c.cameras[i].record_sub, "off");
+    CHECK(all_sub && c.n_schedules == 0, "every sub-stream off again, still no schedule entry (%d)", c.n_schedules);
 
     nav_to("Disk Manager");
     CHECK(disk_row("sda") && disk_row_has("sda", "WDC WD10PURZ, exfat") && disk_row_has("sda", "recording") &&
@@ -6178,6 +6332,40 @@ static void test_storage_pages(void)
           "formatted: mounted, ext4");
     test_rec_targets();
     g_mg_formatted = 0;
+
+    /* Health leads to the disk's SMART: sdb's, by the keyboard. */
+    lv_obj_t *hl = NULL;
+    for (int k = 0; disk_row("sdb") && !hl; ++k) {
+        lv_obj_t *l = find_nth(disk_row("sdb"), "-", k);
+        if (!l) break;
+        if (lv_obj_has_flag(l, LV_OBJ_FLAG_CLICKABLE)) hl = l;
+    }
+    CHECK(hl && lv_obj_has_flag(hl, LV_OBJ_FLAG_CLICKABLE) && lv_obj_get_group(hl),
+          "Disk Manager: sdb's health a link, in the keyboard's order");
+    if (pipe(g_kbd) == 0) {                     /* a keyboard, for this */
+        fcntl(g_kbd[0], F_SETFL, O_NONBLOCK);
+        input_evdev_attach_keyboard(g_kbd[0], "test keyboard");
+    }
+    run(50);
+    if (hl) {
+        lv_group_focus_obj(hl);
+        key(KEY_ENTER);
+    }
+    run(1500);
+    close(g_kbd[1]);
+    g_kbd[1] = -1;
+    run(200);
+    lv_obj_t *mdd = nth_of(&lv_dropdown_class, 0);
+    CHECK(find("SMART not available", 1) && mdd && lv_dropdown_get_selected(mdd) == 1,
+          "Enter on it: Disk Maintenance, sdb chosen, its SMART");
+    nav_to("Disk Manager");
+    run(2200);
+    hl = disk_row("sda") ? find_in(disk_row("sda"), "warning", 0) : NULL;
+    if (hl) click_obj(hl);
+    run(1500);
+    mdd = nth_of(&lv_dropdown_class, 0);
+    CHECK(hl && find(LV_SYMBOL_WARNING "  Warning", 0) && mdd && lv_dropdown_get_selected(mdd) == 0,
+          "sda's warning clicked: its SMART");
 
     /* Disk Maintenance: SMART of sda, the verdict and the highlighted rows. */
     nav_to("Disk Maintenance");
@@ -6309,8 +6497,8 @@ static void test_storage_pages(void)
     memset(&g_mg_scan, 0, sizeof g_mg_scan);
 
     nav_to("Disk Quota");
-    CHECK(find(TR(S_NO_QUOTAS), 0) && btn(TR(S_ADD_QUOTA)) && find(TR(S_SUB_RECORDED), 0) &&
-              find("Sub-streams' share (%)", 0), "Disk Quota: no quotas yet, the sub-streams' section");
+    CHECK(find(TR(S_NO_QUOTAS), 0) && btn(TR(S_ADD_QUOTA)) && !find("Recorded too", 0) &&
+              !find("Sub-streams' share (%)", 0), "Disk Quota: no quotas yet, no sub-streams' section");
     /* A quota of CAM1 and channel 2 (no camera yet): 50 GB of main streams, 5 of sub-streams. */
     click_btn(TR(S_ADD_QUOTA));
     run(100);
@@ -6351,21 +6539,6 @@ static void test_storage_pages(void)
               !strcmp(c.quota[1].cameras, "2") && c.quota[1].max_days == 30,
           "saved: channel 2 moved to back (front [%s], back [%s])", c.n_quotas ? c.quota[0].cameras : "",
           c.n_quotas > 1 ? c.quota[1].cameras : "");
-    /* The sub-streams: CAM1's recorded too, their share 30 %. */
-    char url0[700];
-    snprintf(url0, sizeof url0, "%s", cam_s(&c.cameras[0].addr));
-    lv_obj_t *sub1 = chan_sq("1", 0), *share = textarea(0);
-    if (sub1) click_obj(sub1);
-    if (share) lv_textarea_set_text(share, "30");
-    click_text(SAVE);
-    run(100);
-    config_get(&c);
-    CHECK(c.record.sub_share == 30 && !strcmp(c.cameras[0].record_sub, "on") && !strcmp(c.cameras[1].record_sub, "off") &&
-              !strcmp(cam_s(&c.cameras[0].addr), url0) && c.n_quotas == 2,
-          "saved: CAM1's sub-stream recorded, the share 30 %% (%d, %s), the URL (and password) kept",
-          c.record.sub_share, c.cameras[0].record_sub);
-    sub1 = chan_sq("1", 0);
-    CHECK(sub1 && lv_obj_has_state(sub1, LV_STATE_CHECKED), "shown as saved");
     /* Remove asks first. */
     lv_obj_t *rm = disk_row("back") ? btn_in(disk_row("back"), TR(S_REMOVE)) : NULL;
     for (int k = 0; !rm; ++k) {

@@ -90,7 +90,6 @@
     X(S_SEARCH, "Search") \
     X(S_JOBS, "Jobs") \
     X(S_CHANNEL, "Channel") \
-    X(S_NO_CAMERA_YET, "no camera yet") \
     X(S_COPY_ALL_CHANNELS, "Copy to all channels") \
     X(S_WEEK_COPIED_CHANNELS, "This week copied to every channel") \
     X(S_DISK, "Disk") \
@@ -100,7 +99,6 @@
     X(S_GROUP, "Group") \
     X(S_STATE, "State") \
     X(S_HEALTH, "Health") \
-    X(S_OLDEST_VIDEO, "Oldest video") \
     X(S_RECORD, "Record") \
     X(S_READ_ONLY, "Read only") \
     X(S_NOT_USED, "Not used") \
@@ -109,7 +107,7 @@
                     "the group's disks are full its oldest video is overwritten. Read only: its recordings are " \
                     "played back, nothing is written. Not used: nothing is recorded onto it. A disk is known by " \
                     "its filesystem's ID wherever it is plugged in; which channels record onto which disks: " \
-                    "Disk Groups.") \
+                    "Disk Groups. Health: the disk's SMART, in Disk Maintenance.") \
     X(S_NONE, "none") \
     X(S_DAYS, "days") \
     X(S_NO_LIMIT, "no limit") \
@@ -126,7 +124,7 @@
     X(S_MAX_SIZE_GB, "Max size (GB)") \
     X(S_MAX_DAYS, "Max days") \
     X(S_DONE, "Done") \
-    X(S_SUB_RECORDED, "Recorded too") \
+    X(S_RECORD_SUB, "Record sub-stream too") \
     X(S_QUOTA_NOTE, "A quota limits what its channels keep: their recordings together stay within its size, the " \
                     "oldest of them going first, and none is kept longer than its days (checked once a minute). " \
                     "A channel in no quota is limited only by the disk (Basic: when the disk is full).")

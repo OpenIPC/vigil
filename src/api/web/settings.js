@@ -77,12 +77,13 @@
     return r;
   }
 
-  // A form over an object section (or some of its fields).
-  function objForm(sec, doc, only) {
+  // A form over an object section (or some of its fields, or all but `hide`).
+  function objForm(sec, doc, only, hide) {
     const ws = {}, rows = [];
     const el = h('div.panel');
     for (const f of sec.fields) {
       if (only && only.indexOf(f.key) < 0) continue;
+      if (hide && hide.indexOf(f.key) >= 0) continue;
       const w = ws[f.key] = widget(f, doc[f.key]);
       const help = (f.help || '') + (f.live === false ? ' Takes effect when vigild starts again.' : '');
       const r = row(f.label || f.key, w.el, help, f.path);
@@ -131,7 +132,7 @@
       const doc = await VG.get('/config/' + key);
       title(pane, opt.title || s.label, opt.lead || s.help);
       const parts = (opt.parts || [[null, null]]).map(([head, only]) => {
-        const f = objForm(s, doc, only);
+        const f = objForm(s, doc, only, opt.hide);
         if (head) pane.appendChild(h('h4', head));
         pane.appendChild(f.el);
         return f;
@@ -356,7 +357,14 @@
       return e;
     });
     const grid = h('div.scroll');
+    // Whether the channel's sub-stream is recorded too (cameras[].record_sub),
+    // by the same week; a channel without a camera keeps it in its empty slot.
+    let cams = await VG.get('/config/cameras');
+    const subs = cams.map((c) => c.record_sub === 'on');
+    const sub = h('input', { type: 'checkbox' });
+    sub.onchange = () => { subs[Number(cam.value) - 1] = sub.checked; };
     pane.appendChild(h('div.acts', h('label', 'Camera '), cam, h('span', '  '), brushes,
+      h('label', { title: 'The channel\'s sub-stream recorded too, beside the main stream, by this week: for playback over slow links, and kept longer where a disk quota says so.' }, sub, ' Record sub-stream too'),
       h('button', { type: 'button', on: { click: () => { const w = week(); for (const d of DAYS) w[d] = w.mon; draw(); } } }, 'Monday to every day'),
       h('button', { type: 'button', on: { click: () => { const w = week(); for (const d of DAYS) w[d] = brush.repeat(48); draw(); } } }, 'All week')));
     pane.appendChild(grid);
@@ -389,7 +397,9 @@
     }
     const up = () => { painting = false; };
     window.addEventListener('pointerup', up);
-    cam.onchange = draw;
+    const showSub = () => { sub.checked = !!subs[Number(cam.value) - 1]; };
+    cam.onchange = () => { showSub(); draw(); };
+    showSub();
     draw();
     pane.appendChild(saveBar(async () => {
       // A week that is all Continuous is no entry, as the on-screen page writes it.
@@ -397,6 +407,20 @@
       const r = await VG.api('PUT', '/config/schedule', body);
       if (!r.ok) { showErrors(pane, r); return; }
       weeks = r.data;
+      // The sub-streams, where changed: empty slots made up to a channel set.
+      const list = cams.slice();
+      let changed = false;
+      subs.forEach((on, i) => {
+        if (!!on === (list[i] ? list[i].record_sub === 'on' : false)) return;
+        while (list.length <= i) list.push({ protocol: '' });
+        list[i] = Object.assign({}, list[i], { record_sub: on ? 'on' : 'off' });
+        changed = true;
+      });
+      if (changed) {
+        const rc = await VG.api('PUT', '/config/cameras', list);
+        if (!rc.ok) { showErrors(pane, rc); return; }
+        cams = rc.data;
+      }
       draw();
       VG.toast('Saved', 'ok');
     }, () => VG.route()));
@@ -1110,7 +1134,13 @@
   const S = (group, id, t, perm, render, order) => VG.subpage({ group, id, title: t, perm, render, order });
   S('channels', 'cameras', 'Cameras', 'cameras', cameras, 10);
   S('channels', 'search', 'Search', 'cameras', search, 20);
-  S('recording', 'record', 'Recording', 'storage', sectionPage('record'), 10);
+  // Where recording goes is automatic (a directory on each disk set to
+  // Record), the root filesystem is for the host tests, the sub-streams'
+  // share is the file's and the API's: none of them here.
+  S('recording', 'record', 'Recording', 'storage', sectionPage('record', {
+    lead: 'Recording goes onto the disks, arrays and shares set to Record (on the recorder\'s Disk Manager), each in a directory of its own: there is no directory to set.',
+    hide: ['path', 'allow_rootfs', 'sub_share'],
+  }), 10);
   S('recording', 'schedule', 'Schedule', 'storage', schedule, 20);
   S('recording', 'quota', 'Disk quota', 'storage', arrayPage('quota', {
     empty: 'No quotas: every channel may use the whole disk.',

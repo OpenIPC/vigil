@@ -242,7 +242,7 @@ static void build(p2p_page_t *p)
     memset(p->row, 0, sizeof p->row);
     memset(p->state, 0, sizeof p->state);
     if (!p->n_items) {
-        ui_set_note(p->table, "No networks yet: Add one.", UI_C(TEXT2));
+        ui_set_empty(p->table, "No networks yet: Add one.");
         select_row(p, -1);
         return;
     }

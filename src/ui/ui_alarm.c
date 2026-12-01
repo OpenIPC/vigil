@@ -420,7 +420,7 @@ static void live_build(live_t *v)
     cell(h, "Alarm", 230, UI_C(TEXT2));
     cell(h, "State", 170, UI_C(TEXT2));
     cell(h, "Done", 130, UI_C(TEXT2));
-    if (!v->n) ui_set_note(v->now, "Nothing is going off.", UI_C(TEXT2));
+    if (!v->n) ui_set_empty(v->now, "Nothing is going off.");
     for (int i = v->n - 1; i >= 0; --i) {               /* newest first */
         const ui_alarm_t *a = &v->list[i];
         lv_obj_t *r = trow(v->now, 0);
@@ -451,7 +451,7 @@ static void live_build(live_t *v)
     cell(h, "Camera", 140, UI_C(TEXT2));
     cell(h, "Alarm", 230, UI_C(TEXT2));
     cell(h, "", 340, UI_C(TEXT2));
-    if (!k) ui_set_note(v->recent, "No alarm since vigild started.", UI_C(TEXT2));
+    if (!k) ui_set_empty(v->recent, "No alarm since vigild started.");
     for (int i = 0; i < k; ++i) {
         const ui_alarm_rec_t *x = &hist[i];
         lv_obj_t *r = trow(v->recent, 0);

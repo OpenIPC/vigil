@@ -83,7 +83,8 @@ version: 2
 #     the main stream, by the same schedule: for playback over slow links,
 #     four cameras at once, an H.264 copy of an H.265 camera, and a
 #     low-resolution copy kept longer (record.sub_share, quota[].sub_max_gb).
-#     One of: off, on. Default off.
+#     Set per channel on the Schedule page; an empty slot (protocol "") keeps
+#     it for the camera added there later. One of: off, on. Default off.
 #   ai_push: AI pictures. A netip camera's AI detections with their pictures
 #     (the whole frame and the plate, the person or the face), asked for over
 #     its NETIP connection (OPIntelAnalysePushImg) and kept in the images
@@ -172,9 +173,13 @@ cameras:
 
 # Recording
 record:
-  # Recording directory: Where the streams are recorded, as received: the pool
-  # of chunks and its index (docs/recording.md). Empty: no recording.
-  path: /mnt/sda1/rec
+  # Recording directory: Not set on the screen or the web page: where
+  # recording goes is automatic, a directory (rec) on each disk, array or
+  # share set to Record (record_targets, the Disk Manager). Kept for older
+  # files and tests: with no record_targets, the one pool's directory
+  # (docs/recording.md); the Disk Manager makes it a target when a disk is
+  # first set there. Empty: none.
+  path: ""
   # Segment length (s): Local inputs (a DVR board's own encoder) only,
   # recorded as files of their own: a new file starts at the first keyframe
   # after this many seconds. Cameras go into the pool. 10..3600, default 60.
@@ -182,11 +187,11 @@ record:
   # Segments kept per camera: Local inputs only. 0: all (the oldest recordings
   # are deleted anyway when the disk runs low). 0..64, default 3.
   keep: 0
-  # Record onto the root filesystem: Off: recording waits until a disk is
-  # mounted where the path leads, and never writes to the root filesystem (on
-  # a board, its flash). On only where the root filesystem is itself a disk.
-  # RAM and flash filesystems are refused either way, the root included.
-  # Default false.
+  # Record onto the root filesystem: For the host tests only, which record
+  # into the build tree; never shown on the screen or the web page. Off: the
+  # recorder records only onto disks (SATA, USB) and network shares, never
+  # onto the root filesystem (on a board, its flash). RAM and flash
+  # filesystems are refused either way, the root included. Default false.
   allow_rootfs: false
   # When the disk is full: overwrite: the oldest recordings, whichever camera
   # made them, make room; stop: recording stops (event "REC disk full") until
@@ -211,12 +216,13 @@ record:
   # every chunk closed); the journal covers what came between. 30..3600,
   # default 300.
   index_save_s: 300
-  # Sub-streams' share (%): When the pool is full, the recorded sub-streams
-  # (cameras[].record_sub) keep up to this part of it and the main streams the
-  # rest; each gives up its own oldest video inside its part: a sub-stream at
-  # a fifth of the main stream's bitrate is kept as long as it given 17 %, 2.5
-  # times as long given 33 %, five times given 50 %. 0: no split, the oldest
-  # video goes first, whichever stream it is. 0..90, default 0.
+  # Sub-streams' share (%): In the file and the API only. When the pool is
+  # full, the recorded sub-streams (cameras[].record_sub) keep up to this part
+  # of it and the main streams the rest; each gives up its own oldest video
+  # inside its part: a sub-stream at a fifth of the main stream's bitrate is
+  # kept as long as it given 17 %, 2.5 times as long given 33 %, five times
+  # given 50 %. 0: no split, the oldest video goes first, whichever stream it
+  # is. 0..90, default 0.
   sub_share: 0
   # Pre-record (s): Motion-only hours: a recording starts this long before the
   # event (from the last seconds kept in memory, whole GOPs: up to one GOP
@@ -230,15 +236,16 @@ record:
   post_s: 10
   # Event images (% of the disk): The share of the recording disk kept for the
   # pictures the cameras send with their AI detections (cameras[].ai_push),
-  # beside the recording directory (vigil-images); the oldest day goes when
-  # they take more. A pool made or grown leaves it free; an older pool is not
-  # made smaller, the share is then what is free beside it. 0: no pictures
-  # kept. 0..20, default 1.
+  # beside the recordings (vigil-images); the oldest day goes when they take
+  # more. A pool made or grown leaves it free; an older pool is not made
+  # smaller, the share is then what is free beside it. 0: no pictures kept.
+  # 0..20, default 1.
   images_pct: 1
 
-# Recording targets: The disks and shares recorded onto, each with a pool of
-# its own. None: record.path is the one target (named main). At most 8. Each
-# one:
+# Recording targets: The disks and shares recorded onto (the Disk Manager's
+# Record and Read only), each with a pool of its own in its directory (dir,
+# rec). None: record.path, if set, is the one target (named main). At most 8.
+# Each one:
 #   id: Name. The target's name in the status, the groups and the log (sata,
 #     usb1, nas). Required.
 #   disk: Disk. The disk, as what stays when devices are named anew (a USB
@@ -255,7 +262,13 @@ record:
 #     read-only: playback only (a disk from another recorder, an old pool).
 #     One of: record, redundant, read-only. Default record.
 #   group: Group. The disk group it belongs to (record_groups); empty: main.
-record_targets: []
+record_targets:
+  - id: sata
+    disk: "uuid:0b7e5d2a-61c4-4f0e-9d1a-2c3b4d5e6f70"
+    dir: rec
+    path: ""
+    role: record
+    group: ""
 
 # Disk groups: Which cameras record into which targets: a group is one ring
 # over its targets. None: every camera into every target. At most 8. Each one:
@@ -270,7 +283,7 @@ record_groups: []
 # and on camera events.
 snapshot:
   # Snapshot directory: Where snapshots are kept; on a disk or a USB stick,
-  # never the flash. Empty: next to record.path (/mnt/sda1/rec:
+  # never the flash. Empty: beside the recordings (/mnt/sda1/rec:
   # /mnt/sda1/snapshots).
   path: ""
   # Source: auto: the camera's own JPEG (NETIP, ONVIF,

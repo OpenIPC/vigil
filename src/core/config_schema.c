@@ -480,7 +480,9 @@ static const schema_field_t camera_fields[] = {
       .label = "Record sub-stream",
       .help = "on: its sub-stream is recorded too, beside the main stream, by the same schedule: for "
               "playback over slow links, four cameras at once, an H.264 copy of an H.265 camera, and "
-              "a low-resolution copy kept longer (record.sub_share, quota[].sub_max_gb)." },
+              "a low-resolution copy kept longer (record.sub_share, quota[].sub_max_gb). Set per "
+              "channel on the Schedule page; an empty slot (protocol \"\") keeps it for the camera "
+              "added there later." },
     { .key = "ai_push", ENUM(config_camera_t, ai_push, ai_push_modes), .def_str = "auto", .live = 1,
       .label = "AI pictures",
       .help = "A netip camera's AI detections with their pictures (the whole frame and the plate, the "
@@ -498,8 +500,8 @@ static const schema_field_t camera_fields[] = {
 static const schema_field_t snapshot_fields[] = {
     { .key = "path", STR(config_snapshot_t, path), .def_str = "", .live = 1, .check = check_rec_path,
       .label = "Snapshot directory",
-      .help = "Where snapshots are kept; on a disk or a USB stick, never the flash. Empty: next to "
-              "record.path (/mnt/sda1/rec: /mnt/sda1/snapshots)." },
+      .help = "Where snapshots are kept; on a disk or a USB stick, never the flash. Empty: beside the "
+              "recordings (/mnt/sda1/rec: /mnt/sda1/snapshots)." },
     { .key = "source", ENUM(config_snapshot_t, source, snapshot_sources), .def_str = "auto", .live = 1,
       .label = "Source",
       .help = "auto: the camera's own JPEG (NETIP, ONVIF, cameras[].snapshot_path: full size), else the picture the "
@@ -519,8 +521,11 @@ static const schema_field_t snapshot_fields[] = {
 static const schema_field_t record_fields[] = {
     { .key = "path", STR(config_record_t, path), .def_str = "", .live = 1, .check = check_rec_path,
       .label = "Recording directory",
-      .help = "Where the streams are recorded, as received: the pool of chunks and its index "
-              "(docs/recording.md). Empty: no recording." },
+      .help = "Not set on the screen or the web page: where recording goes is automatic, a "
+              "directory (rec) on each disk, array or share set to Record (record_targets, the Disk "
+              "Manager). Kept for older files and tests: with no record_targets, the one pool's "
+              "directory (docs/recording.md); the Disk Manager makes it a target when a disk is "
+              "first set there. Empty: none." },
     { .key = "segment", INT(config_record_t, segment), .def_int = 60, .min = 10, .max = 3600,
       .live = 1, .label = "Segment length (s)",
       .help = "Local inputs (a DVR board's own encoder) only, recorded as files of their own: a new "
@@ -532,10 +537,10 @@ static const schema_field_t record_fields[] = {
               "low)." },
     { .key = "allow_rootfs", BOOL(config_record_t, allow_rootfs), .def_int = 0, .live = 1,
       .label = "Record onto the root filesystem",
-      .help = "Off: recording waits until a disk is mounted where the path leads, and never "
-              "writes to the root filesystem (on a board, its flash). On only where the root "
-              "filesystem is itself a disk. RAM and flash filesystems are refused either way, "
-              "the root included." },
+      .help = "For the host tests only, which record into the build tree; never shown on the "
+              "screen or the web page. Off: the recorder records only onto disks (SATA, USB) and "
+              "network shares, never onto the root filesystem (on a board, its flash). RAM and "
+              "flash filesystems are refused either way, the root included." },
     { .key = "on_full", ENUM(config_record_t, on_full, on_full_values), .def_str = "overwrite",
       .live = 1, .label = "When the disk is full",
       .help = "overwrite: the oldest recordings, whichever camera made them, make room; stop: "
@@ -562,7 +567,8 @@ static const schema_field_t record_fields[] = {
               "covers what came between." },
     { .key = "sub_share", INT(config_record_t, sub_share), .def_int = 0, .min = 0, .max = 90, .live = 1,
       .label = "Sub-streams' share (%)",
-      .help = "When the pool is full, the recorded sub-streams (cameras[].record_sub) keep up to this "
+      .help = "In the file and the API only. When the pool is full, the recorded sub-streams "
+              "(cameras[].record_sub) keep up to this "
               "part of it and the main streams the rest; each gives up its own oldest video inside its "
               "part: a sub-stream at a fifth of the main stream's bitrate is kept as long as it given 17 %, "
               "2.5 times as long given 33 %, five times given 50 %. 0: no split, the oldest video goes "
@@ -581,7 +587,7 @@ static const schema_field_t record_fields[] = {
     { .key = "images_pct", INT(config_record_t, images_pct), .def_int = 1, .min = 0, .max = 20, .live = 1,
       .label = "Event images (% of the disk)",
       .help = "The share of the recording disk kept for the pictures the cameras send with their AI "
-              "detections (cameras[].ai_push), beside the recording directory (vigil-images); the oldest "
+              "detections (cameras[].ai_push), beside the recordings (vigil-images); the oldest "
               "day goes when they take more. A pool made or grown leaves it free; an older pool is not "
               "made smaller, the share is then what is free beside it. 0: no pictures kept." },
 };
@@ -1623,8 +1629,9 @@ static const schema_section_t sections[] = {
       .count_off = offsetof(vigil_config_t, n_rec_targets), .item_size = sizeof(config_rec_target_t),
       .max_items = CONFIG_REC_TARGETS, .fields = rec_target_fields, .n_fields = N(rec_target_fields),
       .label = "Recording targets",
-      .help = "The disks and shares recorded onto, each with a pool of its own. None: record.path is the one "
-              "target (named main)." },
+      .help = "The disks and shares recorded onto (the Disk Manager's Record and Read only), each with a "
+              "pool of its own in its directory (dir, rec). None: record.path, if set, is the one target "
+              "(named main)." },
     { .key = "record_groups", .is_array = 1, .off = offsetof(vigil_config_t, rec_group),
       .count_off = offsetof(vigil_config_t, n_rec_groups), .item_size = sizeof(config_rec_group_t),
       .max_items = CONFIG_REC_GROUPS, .fields = rec_group_fields, .n_fields = N(rec_group_fields),

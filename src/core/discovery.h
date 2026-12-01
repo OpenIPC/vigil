@@ -246,7 +246,8 @@ int disc_plan(const char *start, const char *mask, int n, int (*used)(const char
 /* The cameras section with camera `a` (its fields, the ONVIF device
  * service's too) named `name` put at channel `ch` (1-based), empty slots
  * padding up to it: JSON text (malloc'd) for config_put_json("cameras",
- * ...). `cameras` is the current section as JSON text (unredacted). */
+ * ...). `cameras` is the current section as JSON text (unredacted). An
+ * empty slot's record_sub (set before the camera) is kept. */
 char *disc_cameras_with(const char *cameras, int ch, const cam_addr_t *a, const char *name);
 
 /* The same with channel `ch`'s camera changed in place: its address and

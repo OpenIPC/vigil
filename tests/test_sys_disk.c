@@ -89,7 +89,9 @@ static void setup(void)
     fake_file("/sys/block/loop0/size", "0\n");
     fake_file("/sys/block/sdb/size", "0\n");
     fake_file("/sys/block/sdc/size", "262144\n");
-    fake_file("/sys/block/sdc/device/model", "QEMU HARDDISK\n");
+    /* A SATA disk: libata's SCSI vendor field is "ATA", padded. */
+    fake_file("/sys/block/sdc/device/vendor", "ATA     \n");
+    fake_file("/sys/block/sdc/device/model", " WDC WD40PURZ-85A  \n");
     fake_dev("sdc", 3 * MIB, 0, NULL, 0);
     fake_dev("sdc1", 2 * MIB, 100, "junk-from-before", 16);
     fake_file("/sys/block/sdd/size", "10737418240\n");
@@ -124,6 +126,7 @@ static void test_list(void)
     const sys_disk_t *b = get(d, n, "sdb"), *c = get(d, n, "sdc");
     CHECK(b && !strcmp(b->state, "no medium"), "sdb: %s", b ? b->state : "");
     CHECK(c && !strcmp(c->state, "unformatted") && !c->fs[0], "sdc: %s", c ? c->state : "");
+    CHECK(c && !strcmp(c->model, "WDC WD40PURZ-85A"), "a SATA disk's model without \"ATA\": [%s]", c ? c->model : "");
     n = sys_disk_list(d, SYS_DISK_MAX, NULL);
     a1 = get(d, n, "sda1");
     CHECK(a1 && !strcmp(a1->state, "mounted"), "without recording: mounted (%s)", a1 ? a1->state : "");
