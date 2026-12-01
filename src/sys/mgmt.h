@@ -197,6 +197,9 @@ void         mgmt_power_run(mgmt_power_t what);
 /* The board's RAM and Linux's share now, MiB, from the U-Boot environment
  * (totalmem, osmem); 0 when it does not say. */
 void mgmt_mode_mem(unsigned *total_mb, unsigned *os_mb);
+/* Whether U-Boot's `bootargs` pass the environment's osmem on to the
+ * kernel (mem=${osmem}, or no mem= at all): 1, or 0 with why not. */
+int mgmt_mode_bootargs_ok(const char *bootargs, char *why, size_t cap);
 
 /* What applying `row` would do, for the warning before it: 0 with the
  * plan (the cameras moved and those off the list), the media memory and

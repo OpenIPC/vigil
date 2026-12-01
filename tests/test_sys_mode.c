@@ -3,7 +3,8 @@
  * system: the U-Boot environment's totalmem and osmem read, osmem set to
  * the mode's split, the configuration rewritten (the cameras moved), a
  * reboot asked for; osmem left alone when it is already right; a failed
- * fw_setenv changes nothing. */
+ * fw_setenv changes nothing; bootargs with a mem= of their own refuse a
+ * new split (it would not take effect); a missing totalmem is written. */
 #define _DEFAULT_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
@@ -19,13 +20,16 @@
 void test_sys_mode(void);
 
 static char g_osmem[16] = "64M";
+static char g_total[16] = "256M";
+static char g_bootargs[256] = "mem=${osmem} console=ttyAMA0,115200 panic=20 root=/dev/mtdblock3 rootfstype=squashfs";
 static int  g_setenv_fails;
 
 static int f_printenv(const char *const *argv, char *out, size_t cap)
 {
     const char *name = argv[1] && !strcmp(argv[1], "-n") ? argv[2] : argv[1];
-    if (name && !strcmp(name, "totalmem")) return snprintf(out, cap, "256M\n"), 0;
+    if (name && !strcmp(name, "totalmem") && g_total[0]) return snprintf(out, cap, "%s\n", g_total), 0;
     if (name && !strcmp(name, "osmem")) return snprintf(out, cap, "%s\n", g_osmem), 0;
+    if (name && !strcmp(name, "bootargs") && g_bootargs[0]) return snprintf(out, cap, "%s\n", g_bootargs), 0;
     return snprintf(out, cap, "## Error: \"%s\" not defined\n", name ? name : ""), 1;
 }
 
@@ -33,6 +37,7 @@ static int f_setenv(const char *const *argv, char *out, size_t cap)
 {
     if (g_setenv_fails) return snprintf(out, cap, "Cannot access MTD device\n"), 1;
     if (argv[1] && argv[2] && !strcmp(argv[1], "osmem")) snprintf(g_osmem, sizeof g_osmem, "%s", argv[2]);
+    if (argv[1] && argv[2] && !strcmp(argv[1], "totalmem")) snprintf(g_total, sizeof g_total, "%s", argv[2]);
     return 0;
 }
 
@@ -121,6 +126,39 @@ void test_sys_mode(void)
     /* What the platform cannot run is refused before anything changes. */
     row = (chmode_row_t){ 4, HAL_FMT_1080P, 0, HAL_FMT_NONE };
     CHECK(mgmt_mode_apply(&k_dvr, &row, "admin", err, sizeof err) == MGMT_EINVAL, "1080P refused: %s", err);
+
+    /* Which bootargs pass osmem on to the kernel. */
+    char why[160];
+    CHECK(mgmt_mode_bootargs_ok("mem=${osmem} console=ttyAMA0", why, sizeof why) &&
+              mgmt_mode_bootargs_ok("mem=${osmem:-32M} console=ttyAMA0 mmz=anonymous,0,0x84000000,64M", why, sizeof why) &&
+              mgmt_mode_bootargs_ok("console=ttyAMA0 panic=20", why, sizeof why) && mgmt_mode_bootargs_ok("", why, sizeof why),
+          "bootargs with ${osmem}, or no mem= at all, pass it on");
+    CHECK(!mgmt_mode_bootargs_ok("console=ttyAMA0 mem=64M root=/dev/mtdblock3", why, sizeof why) &&
+              strstr(why, "mem=64M"), "a fixed mem= does not: %s", why);
+
+    /* A vendor's environment with a fixed mem=: a new split is refused,
+     * nothing written, nothing saved. */
+    snprintf(g_bootargs, sizeof g_bootargs, "mem=64M console=ttyAMA0,115200");
+    snprintf(g_osmem, sizeof g_osmem, "64M");
+    fake_clear_log();
+    reboots = count_op("reboot");
+    row = (chmode_row_t){ 0, HAL_FMT_NONE, 4, HAL_FMT_1080P };
+    CHECK(mgmt_mode_apply(&k_dvr, &row, "admin", err, sizeof err) == MGMT_EFAIL && strstr(err, "mem=64M") &&
+              strstr(err, "would not take effect"), "a split that would not take effect refused: %s", err);
+    config_get(c);
+    CHECK(!fake_ran("fw_setenv") && !strcmp(g_osmem, "64M") && !strcmp(c->mode.analog_format, "960h") &&
+              count_op("reboot") == reboots, "nothing changed: %s", fake_log);
+
+    /* No totalmem in the environment: the RAM the split was worked out on
+     * (the budget's 128 MB) is written with it. */
+    snprintf(g_bootargs, sizeof g_bootargs, "mem=${osmem} console=ttyAMA0,115200");
+    g_total[0] = 0;
+    snprintf(g_osmem, sizeof g_osmem, "176M");
+    fake_clear_log();
+    row = (chmode_row_t){ 4, HAL_FMT_720P, 0, HAL_FMT_NONE };
+    CHECK(mgmt_mode_apply(&k_dvr, &row, "admin", err, sizeof err) == MGMT_OK, "applied: %s", err);
+    CHECK(fake_ran("fw_setenv totalmem 128M") && fake_ran("fw_setenv osmem 64M") && !strcmp(g_total, "128M") &&
+              !strcmp(g_osmem, "64M"), "totalmem 128M and osmem 64M written: %s", fake_log);
     free(c);
     fake_handler("fw_printenv", NULL);
     fake_handler("fw_setenv", NULL);
