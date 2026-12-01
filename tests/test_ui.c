@@ -4438,7 +4438,7 @@ static void pick(lv_obj_t *pk, int sel)
 
 static void man_proto(int kind)
 {
-    /* The list's order: NETIP, ONVIF, Dahua (TCP 37777), Dahua (RTSP), RTSP. */
+    /* The list's order: NETIP, ONVIF, Dahua DVRIP (TCP 37777), Dahua RTSP, RTSP. */
     static const int index[] = { [UI_MANUAL_NETIP] = 0, [UI_MANUAL_ONVIF] = 1, [UI_MANUAL_DAHUA_TCP] = 2,
                                  [UI_MANUAL_DAHUA] = 3, [UI_MANUAL_RTSP] = 4 };
     lv_obj_t *dd = dd_near("Protocol");
@@ -4996,7 +4996,7 @@ static void test_channel_edit(void)
     click_chan_icon(1, CH_OP, OP_EDIT);
     sel[0] = 0;
     if (dd_near("Protocol")) lv_dropdown_get_selected_str(dd_near("Protocol"), sel, sizeof sel);
-    CHECK(find("Edit CAM2", 0) && !strcmp(sel, "Dahua (DHIP/RTSP)") &&
+    CHECK(find("Edit CAM2", 0) && !strcmp(sel, "Dahua RTSP") &&
           !strcmp(lv_textarea_get_text(textarea(0)), "192.168.1.31") &&
           !strcmp(lv_textarea_get_text(textarea(1)), "554") && !strcmp(lv_textarea_get_text(textarea(2)), "op") &&
           !strcmp(lv_textarea_get_text(textarea(4)), "2"), "Dahua: channel 2 of 192.168.1.31");

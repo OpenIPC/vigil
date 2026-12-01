@@ -701,7 +701,10 @@ static void slot_where(chans_t *c, int ch, const char *proto, char *out, size_t 
 static const char *scheme_word(const char *proto)
 {
     if (!strcmp(proto, "netip")) return "NETIP";
-    if (!strcmp(proto, "dahua")) return "Dahua";
+    /* The wire a channel uses: Dahua's own protocol is DVRIP (TCP 37777;
+     * its JSON-RPC rides inside it). DHIP is only discovery's, never a
+     * camera's connection; a Dahua camera added over RTSP says RTSP. */
+    if (!strcmp(proto, "dahua")) return "DVRIP";
     if (!strcmp(proto, "rtsp")) return "RTSP";
     if (!strcmp(proto, "capture")) return "Local";
     return proto[0] ? "?" : "-";
@@ -2353,7 +2356,7 @@ static void autoadd_open(chans_t *c)
 
 /* The protocols in the order the list offers them (ui_manual_kind_t's
  * order is the API's). */
-static const char *const k_manual_opts = "NETIP (XMeye)\nONVIF\nDahua (TCP 37777)\nDahua (DHIP/RTSP)\nGeneric RTSP";
+static const char *const k_manual_opts = "NETIP (XMeye)\nONVIF\nDahua DVRIP (TCP 37777)\nDahua RTSP\nGeneric RTSP";
 static const int k_manual_kind[] = { UI_MANUAL_NETIP, UI_MANUAL_ONVIF, UI_MANUAL_DAHUA_TCP, UI_MANUAL_DAHUA,
                                      UI_MANUAL_RTSP };
 
