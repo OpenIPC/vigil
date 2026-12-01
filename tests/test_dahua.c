@@ -6,12 +6,14 @@
  * events, the PTZ codes, and the control connection's reading of answers
  * in parts and of the device's own calls over a socket pair. */
 #define _DEFAULT_SOURCE
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 
 #include "cam_url.h"
 #include "cJSON.h"
@@ -408,6 +410,59 @@ static void test_ctl(void)
     dahua_ctl_close(&c);
 }
 
+/* The camera's end of a send: it reads nothing for 300 ms, then all. */
+typedef struct {
+    int    fd;
+    size_t want, got;
+} slow_reader_t;
+
+static void *slow_read(void *arg)
+{
+    slow_reader_t *r = arg;
+    static uint8_t buf[65536];
+    usleep(300 * 1000);
+    while (r->got < r->want) {
+        ssize_t n = read(r->fd, buf, sizeof buf);
+        if (n <= 0) break;
+        r->got += (size_t)n;
+    }
+    return NULL;
+}
+
+/* A packet larger than the socket takes before the send timeout runs
+ * out: sendmsg writes part of it; the rest follows on the same
+ * connection, which stays up. */
+static void test_short_write(void)
+{
+    int sv[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) < 0) {
+        CHECK(0, "socketpair");
+        return;
+    }
+    int small = 4096;
+    setsockopt(sv[0], SOL_SOCKET, SO_SNDBUF, &small, sizeof small);
+    struct timeval tv = { .tv_usec = 200 * 1000 };
+    setsockopt(sv[0], SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+    dahua_ctl_t c;
+    char err[96];
+    cam_addr_t a = cam_url("dahua://admin:x@127.0.0.1/");
+    dahua_ctl_init(&c, &a, NULL, err, sizeof err);
+    c.fd = sv[0];
+    size_t len = 256 * 1024;
+    uint8_t *body = calloc(1, len), h[DH_HDR_LEN];
+    dh_header(h, DH_CMD_RPC, (uint32_t)len);
+    slow_reader_t r = { .fd = sv[1], .want = DH_HDR_LEN + len };
+    pthread_t t;
+    pthread_create(&t, NULL, slow_read, &r);
+    int rc = dahua_ctl_send(&c, h, body, len);
+    pthread_join(t, NULL);
+    CHECK(rc == 0 && c.fd == sv[0] && r.got == DH_HDR_LEN + len, "a short write: the rest sent (%d, %zu of %zu bytes)",
+          rc, r.got, DH_HDR_LEN + len);
+    free(body);
+    close(sv[1]);
+    dahua_ctl_close(&c);
+}
+
 int main(void)
 {
     test_login();
@@ -416,6 +471,7 @@ int main(void)
     test_ptz();
     test_urls();
     test_ctl();
+    test_short_write();
     printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

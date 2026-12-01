@@ -70,11 +70,27 @@ int dahua_ctl_send(dahua_ctl_t *c, const uint8_t h[DH_HDR_LEN], const void *body
     if (c->fd < 0) return -1;
     struct iovec iov[2] = { { (void *)h, DH_HDR_LEN }, { (void *)body, len } };
     struct msghdr m = { .msg_iov = iov, .msg_iovlen = body && len ? 2 : 1 };
-    size_t total = DH_HDR_LEN + (body ? len : 0);
-    ssize_t n = sendmsg(c->fd, &m, MSG_NOSIGNAL);
-    if (n != (ssize_t)total) {
-        dahua_ctl_hangup(c);
-        return -1;
+    /* A blocking socket still writes short: a signal, or the send timeout
+     * (net.h) running out with the camera's window full after part of it
+     * went. The rest follows; a send that moves nothing in its timeout is
+     * a stalled connection, hung up as before (half a packet on it cannot
+     * be taken back). */
+    for (;;) {
+        ssize_t n = sendmsg(c->fd, &m, MSG_NOSIGNAL);
+        if (n < 0 && errno == EINTR && !(c->quit && *c->quit)) continue;
+        if (n <= 0) {
+            dahua_ctl_hangup(c);
+            return -1;
+        }
+        size_t k = (size_t)n;
+        while (m.msg_iovlen && k >= m.msg_iov[0].iov_len) {
+            k -= m.msg_iov[0].iov_len;
+            ++m.msg_iov;
+            --m.msg_iovlen;
+        }
+        if (!m.msg_iovlen) break;
+        m.msg_iov[0].iov_base = (uint8_t *)m.msg_iov[0].iov_base + k;
+        m.msg_iov[0].iov_len -= k;
     }
     c->last_sent = time(NULL);
     return 0;
