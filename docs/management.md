@@ -334,8 +334,9 @@ Disk Manager and Disk Groups show an array as one disk, and its members
 not at all as places to record (a member is neither formatted nor
 mounted), so a redundant group cannot be put on an array's own disks.
 
-**Measured** only in emulation, never on a board. qemu-bench's `ssr621q`
-(OpenIPC `ssr621q_lite` image with the RAID option, the vigil of this
+**Measured** only in emulation, never on a board. The `ssr621q` machine
+of [qemu-bench](https://github.com/OpenIPC/qemu-bench), OpenIPC's QEMU
+models (OpenIPC `ssr621q_lite` image with the RAID option, the vigil of this
 change; a 4 GiB disk on the AHCI port and a 4 GiB `usb-storage` disk; one
 fake NETIP camera): a mirror of the two made through the API (made,
 formatted and mounted at `/mnt/md0` in 6 s, resynced at 12-48 MB/s),

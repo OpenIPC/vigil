@@ -316,7 +316,8 @@ pictures through VO's `GetChnFrame` (their format, and the cost of
 reading them while video plays), and the codec's input.
 
 **RAID: in emulation only** ([management.md](../management.md#raid)).
-qemu-bench's `hi3536dv100` machine, with a disk on its AHCI port (attached
+The `hi3536dv100` machine of [qemu-bench](https://github.com/OpenIPC/qemu-bench)
+(OpenIPC's QEMU models), with a disk on its AHCI port (attached
 as `-device ide-hd,bus=ide.0`: the machine wires no `if=ide` drive) and
 two `usb-storage` disks: a RAID 5 of the three made and recorded onto, a
 USB member pulled, a fourth disk rebuilt onto, a reset in the middle of
