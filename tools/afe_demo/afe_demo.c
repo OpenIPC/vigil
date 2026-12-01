@@ -13,6 +13,11 @@
  *     port CHIP PORT IN[,IN...] [FMT] [half] [dual]
  *     setup FMT MUX [half]          afe_setup(): every chip, in order
  *     rd CHIP BANK REG | wr CHIP BANK REG VAL
+ *     dump CHIP BANK[,BANK...]      whole banks, "bank reg value" lines
+ *
+ * `dump` is for comparing with a vendor module: dump the banks under the
+ * vendor's set-up, then under ours, and diff (NVP6134C: 0,1,2,5-9,0xa,
+ * 0xb,0x11 hold its set-up).
  *
  * Without -g/-i it opens /dev/gpioi2c, HiSilicon's bus. Each run starts
  * from nothing: a port's clock follows its inputs' formats, so `port`
@@ -31,7 +36,7 @@ static int ndev;
 static int usage(void)
 {
     fprintf(stderr, "usage: afe_demo [-g /dev/gpioi2c | -i /dev/i2c-N] "
-                    "formats|probe|status|watch|init|set|port|setup|rd|wr ...\n");
+                    "formats|probe|status|watch|init|set|port|setup|rd|wr|dump ...\n");
     return 2;
 }
 
@@ -200,6 +205,16 @@ int main(int argc, char **argv)
         rc = afe_reg_read(d, (uint8_t)strtol(v[1], NULL, 0), (uint8_t)strtol(v[2], NULL, 0), &val);
         if (!rc) printf("0x%02x\n", val);
         rc = report("rd", rc);
+    } else if (!strcmp(cmd, "dump") && n == 2 && (d = chip_arg(v[0]))) {
+        rc = 0;
+        for (char *b = strtok(v[1], ","); b && !rc; b = strtok(NULL, ",")) {
+            uint8_t bank = (uint8_t)strtol(b, NULL, 0);
+            for (int r = 0; r < 0xFF && !rc; ++r) {
+                uint8_t val;
+                if (!(rc = afe_reg_read(d, bank, (uint8_t)r, &val))) printf("%02x %02x %02x\n", bank, r, val);
+            }
+        }
+        rc = report("dump", rc);
     } else if (!strcmp(cmd, "wr") && n == 4 && (d = chip_arg(v[0])))
         rc = report("wr", afe_reg_write(d, (uint8_t)strtol(v[1], NULL, 0), (uint8_t)strtol(v[2], NULL, 0),
                                         (uint8_t)strtol(v[3], NULL, 0)));
