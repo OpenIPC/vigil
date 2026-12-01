@@ -216,6 +216,19 @@ static void test_dhav(void)
         seen_t s = { 0 };
         dhav_feed(&d, buf, n, on_frame, &s);
         CHECK(s.codec == VG_CODEC_H264 && s.key == 1, "sniffed H.264");
+
+        /* The camera set to H.265 at a smaller size, then connected again:
+         * a frame without extensions takes nothing from the old stream. */
+        static const uint8_t h265[] = { 0, 0, 0, 1, 0x40, 1, 0x0c, 0, 0, 0, 1, 0x26, 1, 0xaf };
+        static const uint8_t sz[] = { 0x80, 0, 1920 / 8, 1080 / 8 };
+        n = frame(buf, DHAV_I, sz, sizeof sz, h264, sizeof h264, 2);
+        dhav_feed(&d, buf, n, on_frame, &s);
+        dhav_reset(&d);
+        memset(&s, 0, sizeof s);
+        n = frame(buf, DHAV_I, NULL, 0, h265, sizeof h265, 3);
+        dhav_feed(&d, buf, n, on_frame, &s);
+        CHECK(s.codec == VG_CODEC_H265 && s.w == 0 && s.h == 0, "after a reset the codec is sniffed again (%d, %dx%d)",
+              (int)s.codec, s.w, s.h);
         dhav_free(&d);
     }
 

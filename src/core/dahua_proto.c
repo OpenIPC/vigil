@@ -182,9 +182,14 @@ const char *dh_login_error(int result, int *auth)
 
 /* ---- DHAV ---------------------------------------------------------------------------- */
 
+/* A new connection: the camera may have been set to another codec or
+ * size since the last one, and frames without the extensions take what is
+ * held here, so nothing of the old stream may carry over. */
 void dhav_reset(dhav_t *d)
 {
     d->len = 0;
+    d->codec = VG_CODEC_NONE;
+    d->width = d->height = d->fps = 0;
 }
 
 void dhav_free(dhav_t *d)
