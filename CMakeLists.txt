@@ -254,7 +254,8 @@ add_library(vigil_afe STATIC
   src/platform/afe/afe_nvp19xx.c
   src/platform/afe/afe_nvp19xx_seq.c
   src/platform/afe/afe_nvp1914.c
-  src/platform/afe/afe_nvp1918.c)
+  src/platform/afe/afe_nvp1918.c
+  src/platform/afe/afe_plan.c)
 target_include_directories(vigil_afe PUBLIC src/platform/afe)
 add_executable(afe_demo tools/afe_demo/afe_demo.c)
 target_link_libraries(afe_demo PRIVATE vigil_afe)

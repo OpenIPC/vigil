@@ -1,0 +1,87 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* hi_dvr_plan.h — hi3520dv200: what a recorder mode means for the SoC,
+ * as plain numbers (no SDK header, so the host tests run it): the analog
+ * front end's plan on VI's devices and channels, the common picture
+ * pools, the media memory it all takes, and the Mode's budgets with the
+ * board's decoder chip. hi_video_pipe.c and hal_hi3520dv200.c turn them
+ * into MPP calls. */
+#ifndef HI_DVR_PLAN_H
+#define HI_DVR_PLAN_H
+
+#include <stdint.h>
+
+#include "afe_plan.h"
+#include "hal_mode.h"
+
+#define HI_DVR_IN_MAX     8         /* VI's physical channels (VIU_MAX_PHYCHN_NUM) */
+#define HI_DVR_VI_DEVS    2         /* VIU_MAX_DEV_NUM: two BT.656 ports */
+#define HI_DVR_PORT_KHZ   148500    /* a VI port's fastest byte clock (VI_PORTMODE_720P, one edge) */
+#define HI_DVR_ENC_MAX_W  1920      /* H264E_MAX_WIDTH */
+#define HI_DVR_MAX_CH     8         /* channels at once: the display's tiles, the HAL's tables */
+#define HI_DVR_IP_MAX     4         /* network cameras decoded at once */
+#define HI_DVR_SD_KHZ     37125     /* below this per input: a CVBS input, VI_PORTMODE_D1 */
+
+/* VPSS groups: a decoder's is its channel's number (0..HI_DVR_MAX_CH-1),
+ * an analog input's HI_DVR_VPSS_ANALOG + the input, so that the two never
+ * meet (VPSS_MAX_GRP_NUM is 128). VENC: an input's main stream is group
+ * and channel `in`, its sub-stream HI_DVR_VENC_SUB + in, the snapshots'
+ * JPEG channel HI_DVR_VENC_JPEG (VENC_MAX_GRP_NUM, _CHN_NUM 64). */
+#define HI_DVR_VPSS_ANALOG 32
+#define HI_DVR_VENC_SUB    8
+#define HI_DVR_VENC_JPEG   16
+
+typedef struct {
+    int      n;                     /* inputs captured: 0..n-1 */
+    int      mux;                   /* VI_WORK_MODE: 1, 2 or 4 inputs a device */
+    int      hd;                    /* VI_PORTMODE_720P (HD byte rates); else VI_PORTMODE_D1 */
+    int      interlaced;            /* CVBS: VI_SCAN_INTERLACED, both fields */
+    unsigned w, h;                  /* each input's picture: VI's capture, the main encoder's */
+    unsigned sub_w, sub_h;          /* the sub-stream's: VI's minor channel, a quarter */
+    unsigned fps;                   /* 25 or 30 */
+    unsigned devs;                  /* bit per VI device in use */
+    struct {
+        int dev, chn, way;          /* VI device, channel and way (the slot in the multiplex) */
+        int minor;                  /* the channel has a minor (scaled-down) output */
+    } in[HI_DVR_IN_MAX];
+} hi_dvr_vi_t;
+
+/* VI's side of an AFE plan: port k of the plan on VI device k; in 2-mux
+ * a device's ways 0 and 1 on channels 4k and 4k+2 (the second re-bound
+ * to way 1, as the SDK's SAMPLE_VI_MODE_4_720P does), in 4-mux channels
+ * 4k..4k+3, in 1-mux channel 4k. 0, or -1 when VI cannot take it (more
+ * than two ports, a picture wider than the encoder takes). */
+int hi_dvr_vi(const afe_plan_t *p, hi_dvr_vi_t *vi);
+
+/* A 4:2:0 semi-planar picture's bytes, both sides aligned to 16. */
+uint32_t hi_dvr_pic_bytes(unsigned w, unsigned h);
+
+typedef struct {
+    uint32_t size, count;
+} hi_dvr_pool_t;
+
+#define HI_DVR_POOLS 4
+/* The common pools (VB_CONF_S) for a mode: `vi` its analog inputs (NULL
+ * or n 0: none), `ip` its IP cameras. Returns how many pools (at most
+ * HI_DVR_POOLS). */
+int hi_dvr_pools(const hi_dvr_vi_t *vi, int ip, hi_dvr_pool_t *out);
+
+/* The media memory the mode takes, bytes: the pools, the encoders'
+ * stream buffers and the snapshot channel, the private pool registered
+ * before the encoders, hifb's frame buffers, and for each IP camera of
+ * `ip_w` x `ip_h` its decoder's pictures (one reference) and stream
+ * buffer. An estimate of what vigild allocates, not of the drivers'
+ * own bookkeeping. */
+uint64_t hi_dvr_mmz_bytes(const hi_dvr_vi_t *vi, int ip, unsigned ip_w, unsigned ip_h);
+
+/* The encoders' stream buffers (u32BufSize) for a picture of w x h. */
+uint32_t hi_dvr_stream_buf(unsigned w, unsigned h);
+
+/* The Mode's budgets for this board: `devs[0..n)` its decoder chips
+ * (n 0: an NVR). The formats are those a plan exists for, all the
+ * inputs or half of them, on VI's two ports. */
+void hi_dvr_budget(hal_mode_budget_t *b, const afe_dev_t *devs, int n);
+
+/* The AFE class of a Mode format ("720P", "1080N"...). */
+const char *hi_dvr_class(hal_fmt_t f);
+
+#endif /* HI_DVR_PLAN_H */

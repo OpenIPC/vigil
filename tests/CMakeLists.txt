@@ -20,6 +20,12 @@ add_test(NAME talk COMMAND test_talk)
 add_executable(test_afe test_afe.c)
 target_link_libraries(test_afe PRIVATE vigil_afe)
 add_test(NAME afe COMMAND test_afe)
+# A mode's analog part: the AFE's plan, hi3520dv200's VI, pools, media
+# memory and budgets (plain C, no SDK) on a fake bus.
+add_executable(test_dvr_plan test_dvr_plan.c ${CMAKE_SOURCE_DIR}/src/platform/hisilicon/hi3520dv200/hi_dvr_plan.c)
+target_include_directories(test_dvr_plan PRIVATE ${CMAKE_SOURCE_DIR}/src/platform/hisilicon/hi3520dv200)
+target_link_libraries(test_dvr_plan PRIVATE vigil_afe vigil_core)
+add_test(NAME dvr_plan COMMAND test_dvr_plan)
 # The recording store: records, boxes, the ring, power cuts, rebuild, export.
 add_executable(test_rec test_rec.c)
 target_link_libraries(test_rec PRIVATE vigil_core)
