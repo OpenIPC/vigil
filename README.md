@@ -96,6 +96,8 @@ For a board, see its page under [docs/platforms](docs/platforms/).
   settings, design tokens, mouse and keyboard input, headless tests.
 - [Adding a platform](docs/porting.md): what a new SoC family has to
   implement.
+- [Analog front end](docs/afe.md): the DVR boards' video decoder chips,
+  what each takes and how they are set.
 - Platforms: [HiSilicon](docs/platforms/hisilicon.md),
   [Rockchip](docs/platforms/rockchip.md),
   [SigmaStar](docs/platforms/sigmastar.md),
