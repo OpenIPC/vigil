@@ -613,21 +613,24 @@ static const schema_field_t sched_fields[] = {
 };
 
 static const schema_field_t quota_fields[] = {
-    { .key = "camera", INT(config_quota_t, camera), .min = 1, .max = CHANNEL_MAX, .required = 1,
-      .live = 1, .label = "Camera", .help = "CAMn: the camera's channel." },
+    { .key = "name", STR(config_quota_t, name), .required = 1, .live = 1, .check = check_name, .label = "Name",
+      .help = "Letters, digits, - and _; unique." },
+    { .key = "cameras", STR(config_quota_t, cameras), .def_str = "", .live = 1, .check = check_channels,
+      .label = "Channels",
+      .help = "The channels that share this quota (\"1,3\"); a channel is in one quota at most." },
     { .key = "max_gb", INT(config_quota_t, max_gb), .def_int = 0, .min = 0, .max = 1000000, .live = 1,
       .label = "Largest size (GB)",
-      .help = "The camera's oldest main-stream recordings are deleted beyond this. 0: no limit." },
+      .help = "Their main streams' recordings together; beyond it the oldest of them are deleted. 0: no "
+              "limit." },
     { .key = "max_days", INT(config_quota_t, max_days), .def_int = 0, .min = 0, .max = 3650, .live = 1,
       .label = "Kept at most (days)",
-      .help = "Recordings older than this are deleted. 0: no limit." },
+      .help = "Their main streams' recordings older than this are deleted. 0: no limit." },
     { .key = "sub_max_gb", INT(config_quota_t, sub_max_gb), .def_int = 0, .min = 0, .max = 1000000, .live = 1,
-      .label = "Sub-stream: largest size (GB)",
-      .help = "The same for its recorded sub-stream (cameras[].record_sub); max_gb and max_days are the "
-              "main stream's. 0: no limit." },
+      .label = "Sub-streams: largest size (GB)",
+      .help = "The same for their recorded sub-streams (cameras[].record_sub) together. 0: no limit." },
     { .key = "sub_max_days", INT(config_quota_t, sub_max_days), .def_int = 0, .min = 0, .max = 3650, .live = 1,
-      .label = "Sub-stream: kept at most (days)",
-      .help = "Its sub-stream's recordings older than this are deleted. 0: no limit." },
+      .label = "Sub-streams: kept at most (days)",
+      .help = "Their sub-streams' recordings older than this are deleted. 0: no limit." },
 };
 
 static const schema_field_t nas_fields[] = {
@@ -1489,6 +1492,56 @@ int config_check_targets(const vigil_config_t *c, schema_errors_t *errs)
     return rc;
 }
 
+uint32_t config_channels_bits(const char *cameras)
+{
+    if (!strcmp(cameras, "all")) return (uint32_t)((1ull << CHANNEL_MAX) - 1);
+    uint32_t m = 0;
+    for (const char *p = cameras; *p;) {
+        char *end;
+        long n = strtol(p, &end, 10);
+        if (end == p) {
+            ++p;
+            continue;
+        }
+        if (n >= 1 && n <= CHANNEL_MAX) m |= 1u << (n - 1);
+        p = end;
+    }
+    return m;
+}
+
+int config_check_quotas(const vigil_config_t *c, schema_errors_t *errs)
+{
+    int rc = 0;
+    uint32_t seen = 0;
+    for (int i = 0; i < c->n_quotas; ++i) {
+        const config_quota_t *q = &c->quota[i];
+        char path[48];
+        if (!q->name[0]) {
+            snprintf(path, sizeof path, "quota[%d].name", i);
+            schema_error(errs, path, "a name");
+            rc = -1;
+        }
+        for (int k = 0; k < i; ++k)
+            if (!strcmp(c->quota[k].name, q->name)) {
+                snprintf(path, sizeof path, "quota[%d].name", i);
+                schema_error(errs, path, "%s is quota[%d]'s already", q->name, k);
+                rc = -1;
+            }
+        uint32_t m = config_channels_bits(q->cameras), twice = m & seen;
+        if (twice) {
+            int ch = 1;
+            while (!(twice >> (ch - 1) & 1)) ++ch;
+            int k = 0;
+            while (k < i && !(config_channels_bits(c->quota[k].cameras) >> (ch - 1) & 1)) ++k;
+            snprintf(path, sizeof path, "quota[%d].cameras", i);
+            schema_error(errs, path, "channel %d is in quota %s already", ch, c->quota[k].name);
+            rc = -1;
+        }
+        seen |= m;
+    }
+    return rc;
+}
+
 const config_nas_t *config_nas_find(const vigil_config_t *c, const char *name)
 {
     for (int i = 0; i < c->n_nas; ++i)
@@ -1557,7 +1610,9 @@ static const schema_section_t sections[] = {
           "letters, one per half hour from 00:00: C continuous, M when the camera reports "
           "motion, - not at all."),
     ARRAY("quota", quota, config_quota_t, quota_fields, "Disk quota",
-          "Per camera; a camera without one is limited only by the disk."),
+          "Limits on what channels keep, each shared by its channels; a channel in none is limited only by "
+          "the disk. An entry of an older file, {camera: N, ...}, is read as a quota of that channel alone, "
+          "named CAMN."),
     { .key = "nas", .is_array = 1, .off = offsetof(vigil_config_t, nas), .count_off = offsetof(vigil_config_t, n_nas),
       .item_size = sizeof(config_nas_t), .max_items = CONFIG_NAS_MAX, .fields = nas_fields, .n_fields = N(nas_fields),
       .label = "Network storage",

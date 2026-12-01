@@ -837,11 +837,11 @@ static void pool_cfg_of(const tgt_t *t, const rec_target_cfg_t *tc, const char *
     snprintf(pc->path, sizeof pc->path, "%s", path);
     pc->readonly = tc->role == REC_ROLE_READONLY;
     (void)t;
-    for (int c = 0; c < REC_CAMS; ++c)
+    for (int q = 0; q < REC_QUOTAS; ++q)
         for (int k = 0; k < REC_STREAMS; ++k)
-            if (pc->quota_bytes[c][k] && pm < 1000) {
-                pc->quota_bytes[c][k] = pc->quota_bytes[c][k] / 1000 * pm;
-                if (!pc->quota_bytes[c][k]) pc->quota_bytes[c][k] = 1;
+            if (pc->quota[q].bytes[k] && pm < 1000) {
+                pc->quota[q].bytes[k] = pc->quota[q].bytes[k] / 1000 * pm;
+                if (!pc->quota[q].bytes[k]) pc->quota[q].bytes[k] = 1;
             }
 }
 

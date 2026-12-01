@@ -6048,7 +6048,7 @@ static void test_storage_pages(void)
     click_text(SAVE);
     run(100);
     config_get(&c);
-    CHECK(c.n_quotas == 1 && c.quota[0].camera == 1 && c.quota[0].max_gb == 50 && !c.quota[0].max_days &&
+    CHECK(c.n_quotas == 1 && !strcmp(c.quota[0].cameras, "1") && c.quota[0].max_gb == 50 && !c.quota[0].max_days &&
           !c.quota[0].sub_max_gb, "saved: CAM1 50 GB (%d entries)", c.n_quotas);
     share = textarea(0);
     sgb = textarea(3);

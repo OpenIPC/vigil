@@ -1106,8 +1106,7 @@ int rec_pool_mount(rec_pool_t *p, const rec_pool_cfg_t *cfg, time_t now)
 void rec_pool_update(rec_pool_t *p, const rec_pool_cfg_t *cfg)
 {
     pthread_mutex_lock(&p->mu);
-    memcpy(p->cfg.quota_bytes, cfg->quota_bytes, sizeof p->cfg.quota_bytes);
-    memcpy(p->cfg.quota_age, cfg->quota_age, sizeof p->cfg.quota_age);
+    memcpy(p->cfg.quota, cfg->quota, sizeof p->cfg.quota);
     p->cfg.stop_when_full = cfg->stop_when_full;
     p->cfg.sub_share = cfg->sub_share;
     snprintf(p->cfg.snap_path, sizeof p->cfg.snap_path, "%s", cfg->snap_path);
@@ -1208,23 +1207,49 @@ int rec_pool_save(rec_pool_t *p)
 
 /* ---- the writer ------------------------------------------------------------------ */
 
-/* The oldest closed chunk (under mu) of camera `cam` (1-based; 0 any)
- * and stream `stream` (-1 any); -1 none. */
-static int64_t oldest_of(const rec_pool_t *p, int cam, int stream)
+/* The oldest closed chunk (under mu) of the cameras `cams` (bit c for
+ * camera c + 1; 0 any) and stream `stream` (-1 any); -1 none. */
+static int64_t oldest_of(const rec_pool_t *p, uint32_t cams, int stream)
 {
     int64_t oldest = -1;
     for (uint32_t i = 0; i < p->n; ++i) {
         const rec_chunk_t *c = &p->tab[i];
-        if (!p->known[i] || c->state != RC_CLOSED || (cam && c->cam != cam) || (stream >= 0 && c->stream != stream))
+        if (!p->known[i] || c->state != RC_CLOSED || (stream >= 0 && c->stream != stream) ||
+            (cams && (c->cam < 1 || c->cam > REC_CAMS || !(cams >> (c->cam - 1) & 1))))
             continue;
         if (oldest < 0 || c->start_us < p->tab[oldest].start_us) oldest = i;
     }
     return oldest;
 }
 
+/* The quota camera `cam` (1-based) is in, or NULL. */
+static const rec_quota_t *quota_of(const rec_pool_t *p, int cam)
+{
+    if (cam < 1 || cam > REC_CAMS) return NULL;
+    for (int q = 0; q < REC_QUOTAS; ++q)
+        if (p->cfg.quota[q].cams >> (cam - 1) & 1) return &p->cfg.quota[q];
+    return NULL;
+}
+
+/* What quota `q`'s cameras hold of stream kind `stream` (under mu), each
+ * chunk at its full size: a chunk being written counts whole. */
+static uint64_t quota_used(const rec_pool_t *p, const rec_quota_t *q, int stream)
+{
+    uint64_t used = 0;
+    for (uint32_t i = 0; i < p->n; ++i) {
+        const rec_chunk_t *c = &p->tab[i];
+        if (p->known[i] && c->stream == stream && (c->state == RC_OPEN || c->state == RC_CLOSED) && c->cam >= 1 &&
+            c->cam <= REC_CAMS && q->cams >> (c->cam - 1) & 1)
+            used += p->chunk_bytes;
+    }
+    return used;
+}
+
 /* The chunk stream `stream` of camera `cam` (1-based) takes next (under
  * mu):
- *   1. a stream over its own size quota gives up its own oldest;
+ *   1. a stream whose quota one more chunk would put over its size gives
+ *      up the oldest of that quota's streams of its kind (its cameras
+ *      share the size: whichever of them recorded it);
  *   2. else a free chunk;
  *   3. else none when on_full is stop;
  *   4. else, with the pool split (sub_share), the stream kind (main or
@@ -1235,15 +1260,10 @@ static int64_t oldest_of(const rec_pool_t *p, int cam, int stream)
  *   5. else the oldest closed chunk, whichever camera and stream. */
 static int64_t pick_chunk(rec_pool_t *p, int cam, int stream)
 {
-    if (p->cfg.quota_bytes[cam - 1][stream]) {
-        uint64_t used = 0;
-        for (uint32_t i = 0; i < p->n; ++i) {
-            const rec_chunk_t *c = &p->tab[i];
-            if (p->known[i] && c->cam == cam && c->stream == stream && (c->state == RC_OPEN || c->state == RC_CLOSED))
-                used += p->chunk_bytes;
-        }
-        int64_t own = oldest_of(p, cam, stream);
-        if (used + p->chunk_bytes > p->cfg.quota_bytes[cam - 1][stream] && own >= 0) return own;
+    const rec_quota_t *q = quota_of(p, cam);
+    if (q && q->bytes[stream]) {
+        int64_t own = oldest_of(p, q->cams, stream);
+        if (own >= 0 && quota_used(p, q, stream) + p->chunk_bytes > q->bytes[stream]) return own;
     }
     for (uint32_t i = 0; i < p->n; ++i)
         if (p->known[i] && p->tab[i].state == RC_FREE) return i;
@@ -2173,33 +2193,27 @@ static void age_quota(rec_pool_t *p, uint64_t now_us)
     for (uint32_t i = 0; i < p->n; ++i) {
         pthread_mutex_lock(&p->mu);
         rec_chunk_t c = p->tab[i];
-        time_t age = c.cam >= 1 && c.cam <= REC_CAMS && c.stream < REC_STREAMS ? p->cfg.quota_age[c.cam - 1][c.stream] : 0;
+        const rec_quota_t *q = c.stream < REC_STREAMS ? quota_of(p, c.cam) : NULL;
+        time_t age = q ? q->age[c.stream] : 0;
         int k = p->known[i];
         pthread_mutex_unlock(&p->mu);
         if (k && c.state == RC_CLOSED && age && c.end_us + (uint64_t)age * 1000000 < now_us) chunk_free(p, i);
     }
 }
 
-/* A stream over its size quota (lowered, or its other kind's chunks
- * taken into account only now) frees its oldest chunks down to it:
- * pick_chunk alone would keep it where it is. */
+/* A quota's streams of a kind over its size (lowered, or the other
+ * kind's chunks taken into account only now) free their oldest chunks,
+ * whichever of its cameras recorded them, down to it: pick_chunk alone
+ * would keep them where they are. */
 static void size_quota(rec_pool_t *p)
 {
-    for (int cam = 1; cam <= REC_CAMS; ++cam)
+    for (int k = 0; k < REC_QUOTAS; ++k)
         for (int s = 0; s < REC_STREAMS; ++s) {
             for (;;) {
                 pthread_mutex_lock(&p->mu);
-                uint64_t q = p->cfg.quota_bytes[cam - 1][s], used = 0;
+                const rec_quota_t *q = &p->cfg.quota[k];
                 int64_t oldest = -1;
-                if (q) {
-                    for (uint32_t i = 0; i < p->n; ++i) {
-                        const rec_chunk_t *c = &p->tab[i];
-                        if (p->known[i] && c->cam == cam && c->stream == s &&
-                            (c->state == RC_OPEN || c->state == RC_CLOSED))
-                            used += p->chunk_bytes;
-                    }
-                    if (used > q) oldest = oldest_of(p, cam, s);
-                }
+                if (q->cams && q->bytes[s] && quota_used(p, q, s) > q->bytes[s]) oldest = oldest_of(p, q->cams, s);
                 pthread_mutex_unlock(&p->mu);
                 if (oldest < 0 || chunk_free(p, (uint32_t)oldest) < 0) break;
             }

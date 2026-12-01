@@ -105,10 +105,11 @@ defaults, commented.
 | `schedule[]` | array, up to 16 | `[]` | A week per camera ([management.md](management.md#recording-policies)); a camera without one records all the time. |
 | `schedule[].camera` | integer 1..16, required | | The camera's channel. |
 | `schedule[].mon` … `sun` | 48 letters of `C`, `M`, `-` | all `C` | One per half hour from 00:00 local time: continuous, motion only (a detection or an alarm's record action, with `record.pre_s` before and `record.post_s` after), off. |
-| `quota[]` | array, up to 16 | `[]` | Per camera limits. |
-| `quota[].camera` | integer 1..16, required | | The camera's channel. |
-| `quota[].max_gb`, `max_days` | integer | 0 | The most gigabytes / days of its main stream's recordings; 0: no limit. |
-| `quota[].sub_max_gb`, `sub_max_days` | integer | 0 | The same for its recorded sub-stream (`cameras[].record_sub`). |
+| `quota[]` | array, up to 16 | `[]` | Limits shared by channels ([management.md](management.md#recording-policies)); a channel in none is limited only by the disk. An older file's per-camera entry (`camera: N`) is read as a quota of that channel alone, named `CAMN`; so is one PUT in that shape. |
+| `quota[].name` | `[A-Za-z0-9_-]`, 1..23, required, unique | | Its name. |
+| `quota[].cameras` | text: channels `"1,3"` | `""` | The channels that share it; a channel is in one quota at most. |
+| `quota[].max_gb`, `max_days` | integer | 0 | The most gigabytes their main streams' recordings take together, and the most days any of them is kept; 0: no limit. |
+| `quota[].sub_max_gb`, `sub_max_days` | integer | 0 | The same for their recorded sub-streams (`cameras[].record_sub`). |
 | `nas[]` | array, up to 8 | `[]` | Network shares, each mounted at `/mnt/nas/<name>` ([management.md](management.md#network-storage)). An older file's single `nas:` object is read as one share named `nas`, and the recording paths under `/mnt/nas` move to `/mnt/nas/nas`. |
 | `nas[].name` | `[a-z0-9_-]`, 1..16, required, unique | | Its mount point's name. |
 | `nas[].type` | `smb`, `nfs` | `smb` | `cifs` is read as `smb`. |

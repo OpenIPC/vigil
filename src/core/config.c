@@ -72,11 +72,20 @@ void config_to_channels(const vigil_config_t *c, channels_config_t *cc)
      * without it (local inputs record into record.path only). */
     cc->rec_dir = c->record.path[0] ? c->record.path : c->n_rec_targets ? "" : NULL;
     cc->stop_when_full = !strcmp(c->record.on_full, "stop");
+    /* A local input's files are its own (seg_writer.h), not counted
+     * together with the others': each channel of a quota gets an equal
+     * part of its size, so that together they stay within it. */
+    uint32_t taken = 0;
     for (int i = 0; i < c->n_quotas; ++i) {
-        int k = c->quota[i].camera - 1;
-        if (k < 0 || k >= CHANNEL_MAX) continue;
-        cc->quota_bytes[k] = (uint64_t)c->quota[i].max_gb * 1000000000ull;
-        cc->quota_age[k] = (time_t)c->quota[i].max_days * 86400;
+        uint32_t m = config_channels_bits(c->quota[i].cameras) & ~taken;
+        taken |= m;
+        int n = 0;
+        for (int k = 0; k < CHANNEL_MAX; ++k) n += m >> k & 1;
+        for (int k = 0; n && k < CHANNEL_MAX; ++k) {
+            if (!(m >> k & 1)) continue;
+            cc->quota_bytes[k] = (uint64_t)c->quota[i].max_gb * 1000000000ull / (uint64_t)n;
+            cc->quota_age[k] = (time_t)c->quota[i].max_days * 86400;
+        }
     }
     cc->seg_secs = c->record.segment;
     cc->keep = c->record.keep;
@@ -98,22 +107,7 @@ static int group_index(rec_store_cfg_t *rc, const char *name)
     return rc->n_groups++;
 }
 
-static uint32_t cams_of(const char *s)
-{
-    if (!strcmp(s, "all")) return (uint32_t)((1ull << REC_CAMS) - 1);
-    uint32_t m = 0;
-    for (const char *p = s; *p;) {
-        char *end;
-        long n = strtol(p, &end, 10);
-        if (end == p) {
-            ++p;
-            continue;
-        }
-        if (n >= 1 && n <= REC_CAMS) m |= 1u << (n - 1);
-        p = end;
-    }
-    return m;
-}
+static uint32_t cams_of(const char *s) { return config_channels_bits(s) & (uint32_t)((1ull << REC_CAMS) - 1); }
 
 static void config_rec_targets(const vigil_config_t *c, rec_store_cfg_t *rc)
 {
@@ -156,13 +150,16 @@ void config_to_store(const vigil_config_t *c, rec_store_cfg_t *rc)
     snprintf(rc->pool.snap_path, sizeof rc->pool.snap_path, "%s", c->snapshot.path);
     rc->pool.snap_mb = c->snapshot.max_mb > 0 ? (unsigned)c->snapshot.max_mb : 0;
     rc->pool.images_pct = c->record.images_pct > 0 ? (unsigned)c->record.images_pct : 0;
-    for (int i = 0; i < c->n_quotas; ++i) {
-        int k = c->quota[i].camera - 1;
-        if (k < 0 || k >= REC_CAMS) continue;
-        rc->pool.quota_bytes[k][0] = (uint64_t)c->quota[i].max_gb * 1000000000ull;
-        rc->pool.quota_age[k][0] = (time_t)c->quota[i].max_days * 86400;
-        rc->pool.quota_bytes[k][1] = (uint64_t)c->quota[i].sub_max_gb * 1000000000ull;
-        rc->pool.quota_age[k][1] = (time_t)c->quota[i].sub_max_days * 86400;
+    /* A channel in two quotas (a file written by hand): the first has it. */
+    uint32_t taken = 0;
+    for (int i = 0; i < c->n_quotas && i < REC_QUOTAS; ++i) {
+        rec_quota_t *q = &rc->pool.quota[i];
+        q->cams = cams_of(c->quota[i].cameras) & ~taken;
+        taken |= q->cams;
+        q->bytes[0] = (uint64_t)c->quota[i].max_gb * 1000000000ull;
+        q->age[0] = (time_t)c->quota[i].max_days * 86400;
+        q->bytes[1] = (uint64_t)c->quota[i].sub_max_gb * 1000000000ull;
+        q->age[1] = (time_t)c->quota[i].sub_max_days * 86400;
     }
     rc->pool.sub_share = c->record.sub_share > 0 ? (unsigned)c->record.sub_share : 0;
     config_rec_targets(c, rc);
@@ -428,14 +425,55 @@ static int nas_path(cJSON *o, const char *k, char *note, size_t cap)
     return cJSON_SetValuestring(v, p) != NULL;
 }
 
+/* Until channels shared a quota, an entry was one camera's: {camera: N,
+ * max_gb, ...}. Such an entry is now a quota of that channel alone, named
+ * CAMN: the same limits on the same recordings. A name taken already
+ * (the camera listed twice) gets a number. 1 when there was one (`note`
+ * says so), 0 when not, -1 when out of memory. */
+static int quota_upgrade(cJSON *list, char *note, size_t cap)
+{
+    int n = 0;
+    cJSON *it;
+    cJSON_ArrayForEach(it, list) {
+        cJSON *cam = cJSON_GetObjectItemCaseSensitive(it, "camera");
+        if (!cam) continue;
+        char ch[24] = "";
+        if (cJSON_IsNumber(cam)) snprintf(ch, sizeof ch, "%d", cam->valueint);
+        else if (cJSON_IsString(cam)) snprintf(ch, sizeof ch, "%.20s", cam->valuestring);
+        if (!cJSON_HasObjectItem(it, "cameras") && !cJSON_AddStringToObject(it, "cameras", ch)) return -1;
+        if (!cJSON_HasObjectItem(it, "name")) {
+            char name[24];
+            snprintf(name, sizeof name, "CAM%.18s", ch);
+            for (int k = 2, taken = 1; taken && k < 100; ++k) {
+                taken = 0;
+                cJSON *o;
+                cJSON_ArrayForEach(o, list) taken |= o != it && !strcmp(doc_str(o, "name"), name);
+                if (taken) snprintf(name, sizeof name, "CAM%.12s-%d", ch, k);
+            }
+            if (!cJSON_AddStringToObject(it, "name", name)) return -1;
+        }
+        cJSON_DeleteItemFromObjectCaseSensitive(it, "camera");
+        ++n;
+    }
+    if (n) {
+        size_t l = strlen(note);
+        snprintf(note + l, cap - l, "%squota: %d camera entr%s, now a quota of one channel each", l ? "; " : "", n,
+                 n == 1 ? "y" : "ies");
+    }
+    return n > 0;
+}
+
 /* 1 when `doc` was an older file's (`note` says what changed), 0 when
  * not, -1 when out of memory. */
 static int upgrade_doc(cJSON *doc, char *note, size_t cap)
 {
     note[0] = 0;
+    cJSON *quota = cJSON_GetObjectItemCaseSensitive(doc, "quota");
+    int up = cJSON_IsArray(quota) ? quota_upgrade(quota, note, cap) : 0;
+    if (up < 0) return -1;
     cJSON *old = cJSON_GetObjectItemCaseSensitive(doc, "nas");
     if (cJSON_IsArray(old)) nas_types(old);
-    if (!cJSON_IsObject(old)) return 0;
+    if (!cJSON_IsObject(old)) return up;
     const char *type = doc_str(old, "type");
     cJSON *list = cJSON_CreateArray();
     if (!list) return -1;
@@ -455,14 +493,16 @@ static int upgrade_doc(cJSON *doc, char *note, size_t cap)
             cJSON_AddStringToObject(n, keep[i], doc_str(old, keep[i]));
         if (!smb) cJSON_AddNumberToObject(n, "nfs_version", 3);
         cJSON_AddBoolToObject(n, "guest", smb && !doc_str(old, "user")[0]);
-        snprintf(note, cap, "nas: the %s share %s:%s is now nas[0], named nas, at /mnt/nas/nas", type,
-                 doc_str(old, "server"), doc_str(old, "share"));
+        size_t l = strlen(note);
+        snprintf(note + l, cap - l, "%snas: the %s share %s:%s is now nas[0], named nas, at /mnt/nas/nas",
+                 l ? "; " : "", type, doc_str(old, "server"), doc_str(old, "share"));
         nas_path(cJSON_GetObjectItemCaseSensitive(doc, "record"), "path", note, cap);
         nas_path(cJSON_GetObjectItemCaseSensitive(doc, "snapshot"), "path", note, cap);
         cJSON *t;
         cJSON_ArrayForEach(t, cJSON_GetObjectItemCaseSensitive(doc, "record_targets")) nas_path(t, "path", note, cap);
     } else {
-        snprintf(note, cap, "nas: none, now an empty list");
+        size_t l = strlen(note);
+        snprintf(note + l, cap - l, "%snas: none, now an empty list", l ? "; " : "");
     }
     /* The old object held the password in the clear by now. */
     cJSON *pw = cJSON_GetObjectItemCaseSensitive(old, "password");
@@ -1097,7 +1137,10 @@ config_rc_t config_put_json_at(const char *section, const char *body, size_t len
     }
     int rc;
     char note[400];
+    note[0] = 0;
     if (sec && !strcmp(sec->key, "nas") && cJSON_IsArray(doc)) nas_types(doc);
+    else if (sec && !strcmp(sec->key, "quota") && cJSON_IsArray(doc) && quota_upgrade(doc, note, sizeof note) > 0)
+        vg_log("config: an older quota list: %s", note);
     else if (!sec && upgrade_doc(doc, note, sizeof note) > 0) vg_log("config: an older document: %s", note);
     if (sec) {
         nc = old;
@@ -1119,6 +1162,7 @@ config_rc_t config_put_json_at(const char *section, const char *body, size_t len
     if (rc == 0) rc = config_check_p2p(&nc, errs);
     if (rc == 0) rc = config_check_ports(&nc, errs);
     if (rc == 0) rc = config_check_targets(&nc, errs);
+    if (rc == 0) rc = config_check_quotas(&nc, errs);
     if (rc == 0) rc = config_check_aliases(&nc, &old, errs);
     if (rc == 0) rc = config_check_nas(&nc, errs);
     if (rc == 0) rc = check_listens(&nc, &old, errs);
@@ -1142,6 +1186,7 @@ config_rc_t config_replace(const vigil_config_t *c, schema_errors_t *errs)
     if (rc == 0) rc = config_check_p2p(&nc, errs);
     if (rc == 0) rc = config_check_ports(&nc, errs);
     if (rc == 0) rc = config_check_targets(&nc, errs);
+    if (rc == 0) rc = config_check_quotas(&nc, errs);
     if (rc == 0) rc = config_check_aliases(&nc, &old, errs);
     if (rc == 0) rc = config_check_nas(&nc, errs);
     if (rc == 0) rc = check_listens(&nc, &old, errs);

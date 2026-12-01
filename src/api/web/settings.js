@@ -1081,8 +1081,13 @@
   S('recording', 'record', 'Recording', 'storage', sectionPage('record'), 10);
   S('recording', 'schedule', 'Schedule', 'storage', schedule, 20);
   S('recording', 'quota', 'Disk quota', 'storage', arrayPage('quota', {
-    empty: 'No quotas: every camera may use the whole disk.',
-    fresh: (o, items) => { o.camera = Math.max(0, ...items.map((x) => x.camera || 0)) + 1; },
+    empty: 'No quotas: every channel may use the whole disk.',
+    fresh: (o, items) => {
+      // A name of its own: quotaN, the first N not taken.
+      let k = items.length + 1;
+      while (items.some((x) => x.name === 'quota' + k)) ++k;
+      o.name = 'quota' + k;
+    },
   }), 30);
   S('display', 'output', 'Output', 'system', sectionPage('display', {
     title: 'Output', lead: 'The recorder\'s HDMI/VGA output: these change the monitor, not this page.',

@@ -4760,8 +4760,9 @@ static void test_rec_policies(void)
     config_defaults(&c);
     schema_errors_t e = { 0 };
     cJSON *doc = cJSON_Parse("{\"schedule\":[{\"camera\":3,\"sat\":\"------------------------------------------------\"}],"
-                             "\"quota\":[{\"camera\":2,\"max_gb\":5,\"max_days\":7,\"sub_max_gb\":2,"
-                             "\"sub_max_days\":30}],"
+                             "\"quota\":[{\"name\":\"yard\",\"cameras\":\"2,3\",\"max_gb\":5,\"max_days\":7,"
+                             "\"sub_max_gb\":2,\"sub_max_days\":30},"
+                             "{\"name\":\"late\",\"cameras\":\"3,5\",\"max_gb\":1}],"
                              "\"cameras\":[{\"url\":\"rtsp://a/1\"},{\"url\":\"rtsp://b/1\",\"record_sub\":\"on\"}],"
                              "\"record\":{\"path\":\"/x\",\"on_full\":\"stop\",\"sub_share\":30}}");
     CHECK(schema_from_json(&config_schema, doc, &c, 1, &e) == 0, "schedule and quota load: %s",
@@ -4774,15 +4775,19 @@ static void test_rec_policies(void)
           rec_week_at(&weeks[2], &tm) == REC_SCHED_CONT, "CAM3: Saturday off, the rest on");
     channels_config_t cc;
     config_to_channels(&c, &cc);
-    CHECK(cc.stop_when_full && cc.quota_bytes[1] == 5000000000ull && cc.quota_age[1] == 7 * 86400 &&
-          !cc.quota_bytes[0], "on_full and quotas reach the channels");
+    /* A local input's files are its own: each channel of the quota an equal part of its size. A channel
+     * in two quotas (by hand) is the first's. */
+    CHECK(cc.stop_when_full && cc.quota_bytes[1] == 2500000000ull && cc.quota_bytes[2] == 2500000000ull &&
+          cc.quota_age[1] == 7 * 86400 && cc.quota_age[2] == 7 * 86400 && !cc.quota_bytes[0] &&
+          cc.quota_bytes[4] == 1000000000ull, "on_full and quotas reach the channels");
     CHECK(!cc.record_sub[0] && cc.record_sub[1], "record_sub reaches the channels");
     rec_store_cfg_t rsc;
     config_to_store(&c, &rsc);
-    CHECK(rsc.pool.quota_bytes[1][0] == 5000000000ull && rsc.pool.quota_age[1][0] == 7 * 86400 &&
-          rsc.pool.quota_bytes[1][1] == 2000000000ull && rsc.pool.quota_age[1][1] == 30 * 86400 &&
-          !rsc.pool.quota_bytes[0][0] && !rsc.pool.quota_bytes[0][1] && rsc.pool.sub_share == 30,
-          "per-stream quotas and the sub-streams' share reach the store");
+    const rec_quota_t *q = rsc.pool.quota;
+    CHECK(q[0].cams == 0x6 && q[0].bytes[0] == 5000000000ull && q[0].age[0] == 7 * 86400 &&
+              q[0].bytes[1] == 2000000000ull && q[0].age[1] == 30 * 86400 && q[1].cams == 0x10 &&
+              q[1].bytes[0] == 1000000000ull && !q[2].cams && rsc.pool.sub_share == 30,
+          "shared per-stream quotas (CAM3 the first's) and the sub-streams' share reach the store");
     e = (schema_errors_t){ 0 };
     doc = cJSON_Parse("{\"schedule\":[{\"camera\":1,\"mon\":\"CCX\"}]}");
     CHECK(schema_from_json(&config_schema, doc, &c, 1, &e) < 0 && e.n && !strcmp(e.e[0].path, "schedule[0].mon"),
@@ -4822,6 +4827,60 @@ static void test_secrets(void)
     e = (schema_errors_t){ 0 };
     CHECK(config_put_json("smtp", body, strlen(body), &e) == CONFIG_EINVAL && !strcmp(e.e[0].path, "smtp.to"),
           "a bad address is refused");
+    char cmd[80];
+    snprintf(cmd, sizeof cmd, "rm -rf %s", dir);
+    if (system(cmd)) {}
+}
+
+/* Quotas: an older file's per-camera entries become quotas of one
+ * channel each, named after it, in the file too; a list in that shape
+ * PUT through the API the same; a channel in two quotas, a name twice
+ * refused. */
+static void test_config_quota(void)
+{
+    char dir[] = "/tmp/vigil-quota-XXXXXX", path[128];
+    if (!mkdtemp(dir)) return;
+    snprintf(path, sizeof path, "%s/vigil.yaml", dir);
+    write_file(path, "quota:\n  - camera: 2\n    max_gb: 50\n    max_days: 7\n  - camera: 4\n    sub_max_gb: 5\n"
+                     "    sub_max_days: 30\n  - camera: 2\n    max_days: 3\n");
+    CHECK(config_init(path) == 0, "an older file's quotas load");
+    static vigil_config_t c;
+    config_get(&c);
+    CHECK(c.n_quotas == 3 && !strcmp(c.quota[0].name, "CAM2") && !strcmp(c.quota[0].cameras, "2") &&
+              c.quota[0].max_gb == 50 && c.quota[0].max_days == 7 && !strcmp(c.quota[1].name, "CAM4") &&
+              !strcmp(c.quota[1].cameras, "4") && c.quota[1].sub_max_gb == 5 && c.quota[1].sub_max_days == 30 &&
+              !strcmp(c.quota[2].name, "CAM2-2"),
+          "a quota per entry, named after its channel: %d, %s [%s], %s [%s], %s", c.n_quotas, c.quota[0].name,
+          c.quota[0].cameras, c.quota[1].name, c.quota[1].cameras, c.quota[2].name);
+    rec_store_cfg_t rsc;
+    config_to_store(&c, &rsc);
+    CHECK(rsc.pool.quota[0].cams == 0x2 && rsc.pool.quota[0].bytes[0] == 50000000000ull &&
+              rsc.pool.quota[1].cams == 0x8 && rsc.pool.quota[1].bytes[1] == 5000000000ull && !rsc.pool.quota[2].cams,
+          "the same limits on the same recordings (CAM2 listed twice: the first entry's)");
+    char *t = read_file(path);
+    CHECK(t && !strstr(t, "camera: 2") && strstr(t, "name: CAM2") && strstr(t, "cameras: \"2\""),
+          "the file rewritten in the new shape:\n%s", t ? t : "");
+    free(t);
+
+    schema_errors_t e = { 0 };
+    const char *body = "[{\"camera\":3,\"max_gb\":10}]";
+    CHECK(config_put_json("quota", body, strlen(body), &e) == CONFIG_OK, "PUT in the old shape: %s",
+          e.n ? e.e[0].msg : "");
+    config_get(&c);
+    CHECK(c.n_quotas == 1 && !strcmp(c.quota[0].name, "CAM3") && !strcmp(c.quota[0].cameras, "3") &&
+              c.quota[0].max_gb == 10, "read as a quota of CAM3 alone");
+    body = "[{\"name\":\"front\",\"cameras\":\"1,2\",\"max_gb\":10},{\"name\":\"back\",\"cameras\":\"3,2\"}]";
+    e = (schema_errors_t){ 0 };
+    CHECK(config_put_json("quota", body, strlen(body), &e) == CONFIG_EINVAL && e.n &&
+              !strcmp(e.e[0].path, "quota[1].cameras") && strstr(e.e[0].msg, "channel 2 is in quota front"),
+          "a channel in two quotas refused: %s %s", e.n ? e.e[0].path : "", e.n ? e.e[0].msg : "");
+    body = "[{\"name\":\"front\",\"cameras\":\"1\"},{\"name\":\"front\",\"cameras\":\"2\"}]";
+    e = (schema_errors_t){ 0 };
+    CHECK(config_put_json("quota", body, strlen(body), &e) == CONFIG_EINVAL && e.n &&
+              !strcmp(e.e[0].path, "quota[1].name"), "a name twice refused");
+    body = "[{\"name\":\"front\",\"cameras\":\"1,2\",\"max_gb\":10,\"max_days\":30},{\"name\":\"back\",\"cameras\":\"3\"}]";
+    e = (schema_errors_t){ 0 };
+    CHECK(config_put_json("quota", body, strlen(body), &e) == CONFIG_OK, "two quotas: %s", e.n ? e.e[0].msg : "");
     char cmd[80];
     snprintf(cmd, sizeof cmd, "rm -rf %s", dir);
     if (system(cmd)) {}
@@ -6203,6 +6262,7 @@ int main(int argc, char **argv)
     test_alarms();
     test_rec_policies();
     test_secrets();
+    test_config_quota();
     test_config_seal();
     test_config_p2p();
     test_display_config();

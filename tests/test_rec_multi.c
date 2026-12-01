@@ -438,7 +438,7 @@ static void test_sub(void)
     rm_rf(b);
     rec_store_cfg_t c = base_cfg();
     c.pool.sub_share = 40;
-    c.pool.quota_bytes[0][1] = 8ull << 20;      /* CAM1's sub-stream: two chunks in all */
+    c.pool.quota[0] = (rec_quota_t){ .cams = 1u << 0, .bytes = { 0, 8ull << 20 } };   /* CAM1's sub-stream: two chunks in all */
     add_target(&c, "a", a, NULL, REC_ROLE_RECORD, 0);
     add_target(&c, "b", b, NULL, REC_ROLE_RECORD, 0);
     rec_store_configure(&c);

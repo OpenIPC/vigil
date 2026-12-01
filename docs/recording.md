@@ -104,8 +104,8 @@ at 4 Mbit/s about 8.5 minutes, at 512 kbit/s about an hour.
   as files are ready (recording starts with what is there).
 - **Ring**: when a stream needs a chunk and none is free, the oldest
   closed chunk on the target is reused, whichever camera it held, subject
-  to the quotas (`record.quota`): a stream over its quota gives up its own
-  oldest chunk first; with the pool split between main streams and
+  to the quotas (`quota[]`): a stream whose quota is full gives up the
+  oldest chunk of that quota's cameras (of its kind) first; with the pool split between main streams and
   sub-streams (`record.sub_share`), a kind over its share gives up its own
   ("Sub-streams"). `record.on_full: stop` reuses nothing and stops
   recording when the pool is used up.
@@ -545,8 +545,9 @@ records in the group of the first record target. With no
   jump: the spans show one recording across the targets, and an export
   reads it fragment by fragment from both.
 - **Quotas** (`quota[]`) are split between a group's targets in
-  proportion to their size, so a camera keeps what its quota says across
-  the group.
+  proportion to their size, so a quota's cameras keep what it says across
+  the group (a quota whose cameras record into different groups applies
+  in each group to the cameras there).
 
 **Roles.** `record` (the default); `redundant`: a group whose targets are
 all redundant holds a second copy of the cameras it lists (`cameras:
@@ -593,8 +594,8 @@ one pool does; the ring of a kind goes across the group: with the share
 set, a stream that finds no free chunk in the group goes to the target
 whose oldest chunk *of its own kind* is the group's oldest of that kind
 (without it, the oldest of any kind). A sub-stream gives up first in its
-target's queue (three quarters of it). Camera quotas, the main stream's
-and the sub-stream's, are split between a group's targets by their
+target's queue (three quarters of it). The quotas, the main streams'
+and the sub-streams', are split between a group's targets by their
 size. `record/status` sums every target: `streams.main` and
 `streams.sub`, each camera's `dropped` (both lanes), the store's `log`;
 each of `targets[]` has its own `streams` and `sub_share`.
@@ -659,7 +660,7 @@ the sub-stream too costs no connection, only disk. It buys:
 
 **Configuration**: `cameras[].record_sub: on` per camera (off by default;
 changed without reconnecting), `record.sub_share` for the pool, and per
-camera `quota[].sub_max_gb` and `sub_max_days` beside the main stream's
+quota `quota[].sub_max_gb` and `sub_max_days` beside the main streams'
 `max_gb` and `max_days`. On the screen: Storage, Disk Quota.
 
 **Writing**: the sub-stream's session hands its access units to the
@@ -696,8 +697,10 @@ outlives the main ones keeps its events, and a rebuild finds them there
 
 **When the pool is full** (the order `pick_chunk` takes):
 
-1. a stream over its own size quota (`max_gb`, `sub_max_gb`) reuses its
-   own oldest chunk;
+1. a stream that one more chunk would put its quota over its size
+   (`max_gb`, `sub_max_gb`: what the quota's cameras keep of that kind
+   together) reuses the oldest chunk of that kind among the quota's
+   cameras, whichever of them recorded it;
 2. else a free chunk is taken;
 3. else, with `on_full: stop`, none: the stream stops, `disk full`;
 4. else, with `record.sub_share` set, the pool is split between the two
@@ -815,7 +818,7 @@ Where the code settles what the design leaves open, or differs from it:
   the rest). A lost event log is refilled from the chunks' vgix.
 - **Ring**: the oldest by start time; a stream that finds no chunk while
   the pool is still being made or rebuilt waits, it is not "disk full".
-  A camera's size quota counts its chunks at their full size.
+  A quota's size counts its cameras' chunks at their full size.
 - **Room for the others on the disk**: the pool leaves, beside its
   reserve, what the logs keep beside the recording directory (`vigil-logs`:
   8 x 2 MiB of alarms, 4 x 512 KiB of operations) and, when the snapshots'

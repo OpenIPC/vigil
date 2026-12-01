@@ -488,14 +488,21 @@ files.
   `stop`: nothing is reused; a stream that needs a chunk stops with the
   event `REC disk full` and the state `disk full`, until one is free
   (recordings deleted, `DELETE /api/v1/record/recordings`).
-- `quota`: per camera, the most gigabytes and the most days of its main
-  stream (`max_gb`, `max_days`) and of its recorded sub-stream
-  (`sub_max_gb`, `sub_max_days`). A stream whose chunks (counted at their
-  full size) would go over its size takes back its own oldest chunk
-  instead of a free one; once a minute, a stream over its size (one
-  lowered meanwhile) frees its oldest chunks down to it, and its chunks
-  whose video ended more than its days ago are freed. Other cameras' and
-  the other stream's recordings are never touched.
+- `quota`: named limits, each shared by its channels (`cameras: "1,3"`;
+  a channel is in one quota at most): the most gigabytes their main
+  streams' recordings take together and the most days any of them is
+  kept (`max_gb`, `max_days`), and the same for their recorded
+  sub-streams (`sub_max_gb`, `sub_max_days`). A stream whose quota one
+  more chunk (chunks counted at their full size) would put over its size
+  takes back the oldest chunk of that kind among the quota's channels,
+  whichever recorded it, instead of a free one; once a minute, a quota
+  over its size (one lowered meanwhile) frees its channels' oldest chunks
+  down to it, and their chunks whose video ended more than its days ago
+  are freed. Channels outside the quota and the other kind of stream are
+  never touched. A local input (`capture:N`) writes files of its own: it
+  keeps an equal part of its quota's size. An older file's per-camera
+  entries are read as one quota per channel, named `CAMn`, with the same
+  limits.
 - `cameras[].record_sub`: the camera's sub-stream recorded too, into
   chunks of its own, by the same schedule and the same alarm record
   action as its main stream. Switched on or off without reconnecting.

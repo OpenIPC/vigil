@@ -119,11 +119,16 @@ typedef struct {
     char day[7][CONFIG_DAY_SLOTS + 1];  /* mon .. sun */
 } config_sched_t;
 
+/* A disk quota: channels that share one limit. Their main streams'
+ * recordings together stay under max_gb, their sub-streams' under
+ * sub_max_gb; max_days applies to each recording of theirs. A channel is
+ * in one quota at most (config_check_quotas). */
 typedef struct {
-    int camera;                     /* 1-based */
-    int max_gb;                     /* 0: no limit */
-    int max_days;                   /* 0: no limit */
-    int sub_max_gb, sub_max_days;   /* the same for its sub-stream */
+    char name[24];
+    char cameras[96];               /* "1,3,5", "": none */
+    int  max_gb;                    /* 0: no limit */
+    int  max_days;                  /* 0: no limit */
+    int  sub_max_gb, sub_max_days;  /* the same for their sub-streams */
 } config_quota_t;
 
 /* Network storage: shares mounted at /mnt/nas/<name> (sys_nas.h). An
@@ -437,6 +442,14 @@ const config_p2p_t *config_p2p_find(const vigil_config_t *c, const char *name);
  * vigild passes on, their values checked. The count, or -1 with `msg`. */
 int config_p2p_options(const char *opts, char *buf, size_t cap, const char **argv, int max, char *msg,
                        size_t mcap);
+
+/* quota: names unique, a channel in one quota at most. 0, or -1 with
+ * the error at the later one's path. config_put_json checks it. */
+int config_check_quotas(const vigil_config_t *c, schema_errors_t *errs);
+
+/* The channels of `cameras` ("1,3", "all") as bits: bit c for channel
+ * c + 1, up to CHANNEL_MAX. */
+uint32_t config_channels_bits(const char *cameras);
 
 /* nas: names unique; each with a server and a share; SMB with a user or
  * guest. 0, or -1 with the error at the later one's path. config_put_json
