@@ -12,6 +12,7 @@
  * one), and load_hisilicon takes 256 MB for a totalmem it does not find:
  * applying a mode checks the one and writes the other. */
 #define _DEFAULT_SOURCE
+#include "zero_stream.h"
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -101,7 +102,8 @@ int mgmt_mode_preview(const hal_mode_budget_t *b, const chmode_row_t *row, chmod
         rc = MGMT_EINVAL;
     }
     unsigned mmz = 0, os = 0;
-    chmode_split(b, row, total, &mmz, &os);
+    chmode_zero_t z;
+    chmode_split_zero(b, row, total, zero_stream_wanted(&z) ? &z : NULL, &mmz, &os);
     if (mmz_mb) *mmz_mb = b->split ? mmz : 0;
     if (os_mb) *os_mb = b->split && sys_managed() ? os : 0;
     free(c);
@@ -214,7 +216,8 @@ int mgmt_mode_apply(const hal_mode_budget_t *b, const chmode_row_t *row, const c
     int split = managed && b->split, set_os = 0, set_total = 0;
     if (split) {
         mgmt_mode_mem(NULL, &was_os);
-        if (chmode_split(b, row, total, &mmz, &os) < 0) {
+        chmode_zero_t z;
+        if (chmode_split_zero(b, row, total, zero_stream_wanted(&z) ? &z : NULL, &mmz, &os) < 0) {
             snprintf(err, cap, "%u MB of RAM leaves Linux too little for it", total ? total : b->mem_mb);
             free(c);
             return MGMT_EINVAL;

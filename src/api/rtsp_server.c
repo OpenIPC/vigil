@@ -166,7 +166,7 @@ typedef struct {
     time_t locked_until, last;
 } rs_fail_t;
 
-static rs_stream_t     g_streams[CHANNEL_MAX * 2];
+static rs_stream_t     g_streams[STREAM_TAP_SLOTS * 2];
 static rs_conn_t      *g_conns[CONN_MAX];
 static rs_fail_t       g_fails[FAIL_ADDRS];
 static pthread_t       g_thread;
@@ -470,12 +470,15 @@ static void on_audio(void *user, const vg_audio_t *a)
     wake();
 }
 
+/* A stream's number in the log: CH1.., CH0 the zero channel's screen. */
+static int ch_no(int ch) { return ch == STREAM_TAP_ZERO ? 0 : ch + 1; }
+
 /* ---- streams (server thread) ---------------------------------------------------- */
 
 static rs_stream_t *stream_get(int ch, int sub, vg_codec_t codec, const vg_audio_info_t *ai)
 {
     rs_stream_t *free_st = NULL;
-    for (int i = 0; i < CHANNEL_MAX * 2; ++i) {
+    for (int i = 0; i < STREAM_TAP_SLOTS * 2; ++i) {
         rs_stream_t *st = &g_streams[i];
         if (st->used && st->ch == ch && st->sub == sub && !st->codec_changed && st->codec == codec &&
             audio_info_same(&st->ai, ai))
@@ -533,7 +536,7 @@ static void stream_drop(rs_stream_t *st)
 static int open_streams(void)
 {
     int n = 0;
-    for (int i = 0; i < CHANNEL_MAX * 2; ++i) n += g_streams[i].used;
+    for (int i = 0; i < STREAM_TAP_SLOTS * 2; ++i) n += g_streams[i].used;
     return n;
 }
 
@@ -572,11 +575,11 @@ static void session_end(rs_conn_t *c, const char *why)
     }
     if (c->play_at && c->play)
         vg_log("rtsp: %s%s%s CH%d %s playback: %s after %ld s, %llu KiB, %llu frames", c->addr,
-               c->user[0] ? " " : "", c->user, c->ch + 1, stream_name(c->sub), why, (long)(mono() - c->play_at),
+               c->user[0] ? " " : "", c->user, ch_no(c->ch), stream_name(c->sub), why, (long)(mono() - c->play_at),
                (unsigned long long)(c->bytes >> 10), (unsigned long long)rsp_units(c->play));
     else if (c->play_at)
         vg_log("rtsp: %s%s%s CH%d %s: %s after %ld s, %llu KiB, skipped to a keyframe %u times", c->addr,
-               c->user[0] ? " " : "", c->user, c->ch + 1, stream_name(c->sub), why, (long)(mono() - c->play_at),
+               c->user[0] ? " " : "", c->user, ch_no(c->ch), stream_name(c->sub), why, (long)(mono() - c->play_at),
                (unsigned long long)(c->bytes >> 10), c->drops);
     rs_stream_t *st = c->st;
     if (c->play) {
@@ -1075,8 +1078,16 @@ int rtsp_server_path(const char *url, int *ch, int *sub)
     } else if (sscanf(path, "/ch%d/%15[a-z]%n", &c, word, &k) == 2 && !path[k]) {
         if (!strcmp(word, "sub")) s = 1;
         else if (strcmp(word, "main")) return -1;
+        if (c == 0 && s) return -1;
     } else if (!(sscanf(path, "/ch%d%n", &c, &k) == 1 && !path[k])) {
         return -1;
+    }
+    /* ch0: the zero channel, the screen as the platform encodes it
+     * (zero_stream.h), vigil's own paths only, main only. */
+    if (c == 0 && !dahua && !strncmp(path, "/ch0", 4) && path[4] != '0') {
+        *ch = STREAM_TAP_ZERO;
+        *sub = 0;
+        return 0;
     }
     if (c < 1 || c > CHANNEL_MAX) return -1;
     *ch = c - 1;
@@ -1230,6 +1241,7 @@ int rtsp_server_url(const char *url, int *ch, int *sub, uint64_t *start_us, uint
     }
     if (rtsp_server_path(live, ch, sub) < 0) return -1;
     if (have_start) play = 1;
+    if (play && *ch == STREAM_TAP_ZERO) return -1;     /* the screen is never recorded */
     if (!play && *end_us) return -1;
     if (*start_us && *end_us && *end_us <= *start_us) return -1;
     return play;
@@ -1412,7 +1424,8 @@ static void do_describe(rs_conn_t *c, const char *url, const char *cseq, int ch,
     char ip[48] = "0.0.0.0";
     if (getsockname(c->fd, (struct sockaddr *)&me, &ml) == 0) inet_ntop(AF_INET, &me.sin_addr, ip, sizeof ip);
     char title[32];
-    snprintf(title, sizeof title, "CAM%d %s", ch + 1, stream_name(sub));
+    if (ch == STREAM_TAP_ZERO) snprintf(title, sizeof title, "Zero channel");
+    else snprintf(title, sizeof title, "CAM%d %s", ch + 1, stream_name(sub));
     char sdp[2560], extra[600];
     vg_audio_info_t ai;
     if (stream_tap_audio_info(ch, &ai) < 0) memset(&ai, 0, sizeof ai);
@@ -1603,7 +1616,7 @@ static void do_play(rs_conn_t *c, const char *url, const char *cseq)
         if (c->tcp) qos_mark(c->fd, QOS_VIDEO, 1);
         if (!c->play_at) {
             c->play_at = mono();
-            vg_log("rtsp: %s%s%s plays CH%d %s over %s%s", c->addr, c->user[0] ? " " : "", c->user, c->ch + 1,
+            vg_log("rtsp: %s%s%s plays CH%d %s over %s%s", c->addr, c->user[0] ? " " : "", c->user, ch_no(c->ch),
                    stream_name(c->sub), c->tcp ? "TCP" : "UDP",
                    c->audio && c->video ? ", with sound" : c->audio ? ", sound only" : "");
         }
@@ -1691,7 +1704,7 @@ static void do_describe_play(rs_conn_t *c, const char *req, const char *url, con
     char ip[48] = "0.0.0.0";
     if (getsockname(c->fd, (struct sockaddr *)&me, &ml) == 0) inet_ntop(AF_INET, &me.sin_addr, ip, sizeof ip);
     char title[48], range[96], a[32], b[32];
-    snprintf(title, sizeof title, "CAM%d %s playback", c->ch + 1, stream_name(c->sub));
+    snprintf(title, sizeof title, "CAM%d %s playback", ch_no(c->ch), stream_name(c->sub));
     clock_text(c->play_origin, a, sizeof a);
     if (c->play_end) clock_text(c->play_end, b, sizeof b);
     if (c->onvif) snprintf(range, sizeof range, "clock=%s-%s", a, c->play_end ? b : "");
@@ -1824,7 +1837,7 @@ static void play_answer(rs_conn_t *c)
     char when[32];
     clock_text(a.from_us, when, sizeof when);
     vg_log("rtsp: %s%s%s plays CH%d %s recorded from %s%s at %s%s over %s%s", c->addr, c->user[0] ? " " : "",
-           c->user, c->ch + 1, stream_name(c->sub), when, a.nothing ? " (nothing recorded there yet)" : "",
+           c->user, ch_no(c->ch), stream_name(c->sub), when, a.nothing ? " (nothing recorded there yet)" : "",
            r->scale[0] ? r->scale : "1", r->ratectl ? "x" : "x, as fast as it takes", c->tcp ? "TCP" : "UDP",
            c->audio && c->video ? ", with sound" : c->audio ? ", sound only" : "");
 }
@@ -2094,7 +2107,7 @@ static void tick(void)
             if (c->audio && c->apkts) send_sr(c, 1, 0);
         }
     }
-    for (int i = 0; i < CHANNEL_MAX * 2; ++i) {
+    for (int i = 0; i < STREAM_TAP_SLOTS * 2; ++i) {
         rs_stream_t *st = &g_streams[i];
         if (st->used && !st->clients && (now - st->idle_since >= LINGER_SECS || st->codec_changed))
             stream_drop(st);
@@ -2168,7 +2181,7 @@ static void *server_thread(void *arg)
         }
     }
     for (int i = 0; i < CONN_MAX; ++i) conn_close(i, "stopping");
-    for (int i = 0; i < CHANNEL_MAX * 2; ++i)
+    for (int i = 0; i < STREAM_TAP_SLOTS * 2; ++i)
         if (g_streams[i].used) stream_drop(&g_streams[i]);
     /* the players end on their own, out of their reads */
     rsp_wait_all(5000);
@@ -2315,7 +2328,7 @@ int rtsp_server_start(void)
 {
     static int locks_made;
     if (!locks_made) {
-        for (int i = 0; i < CHANNEL_MAX * 2; ++i) pthread_mutex_init(&g_streams[i].lock, NULL);
+        for (int i = 0; i < STREAM_TAP_SLOTS * 2; ++i) pthread_mutex_init(&g_streams[i].lock, NULL);
         locks_made = 1;
     }
     config_rtsp_server_t rs;

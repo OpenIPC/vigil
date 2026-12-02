@@ -40,6 +40,7 @@
 
 #include "hal_display.h"
 #include "hal_ui.h"
+#include "hal_zero.h"
 #include "input_evdev.h"
 #include "jpeg_enc.h"
 #include "kvm.h"
@@ -400,6 +401,32 @@ static void halve(kvm_client_t *c)
     }
 }
 
+/* ---- the platform's JPEG encoder (hal_zero.h) --------------------------------------------- */
+
+/* One encoder, set up for one size at a time: the viewers take turns. */
+static pthread_mutex_t g_hwj = PTHREAD_MUTEX_INITIALIZER;
+static int             g_hwj_failed;    /* refused once: software from then on */
+
+static int hw_jpeg(const jpeg_planes_t *p, int quality, unsigned char **out, size_t *len)
+{
+    pthread_mutex_lock(&g_hwj);
+    int rc = g_hwj_failed ? -1 : hal_zero_jpeg(p->y, p->u, p->v, p->w, p->h, p->ys, p->cs, quality, out, len);
+    if (rc < 0 && !g_hwj_failed) {
+        g_hwj_failed = 1;
+        vg_log("kvm: the platform's JPEG encoder refused a %ux%u picture; encoding in software", p->w, p->h);
+    }
+    pthread_mutex_unlock(&g_hwj);
+    return rc;
+}
+
+static kvm_jpeg_hw_fn hw_jpeg_fn(void)
+{
+    hal_zero_caps_t zc;
+    hal_zero_caps(&zc);
+    if (getenv("VIGIL_KVM_SOFT_JPEG")) zc.jpeg = 0;     /* for measuring one against the other */
+    return zc.jpeg ? hw_jpeg : NULL;
+}
+
 /* ---- kvm.h -------------------------------------------------------------------------------- */
 
 int kvm_available(void)
@@ -510,6 +537,10 @@ void kvm_close(kvm_client_t *c)
     pthread_mutex_unlock(&g.lock);
     pthread_mutex_unlock(&g.comp);
     hal_display_grab_keep(0);
+    pthread_mutex_lock(&g_hwj);
+    hal_zero_jpeg_release();
+    g_hwj_failed = 0;
+    pthread_mutex_unlock(&g_hwj);
 }
 
 void kvm_options(kvm_client_t *c, int scale, int quality)
@@ -592,6 +623,7 @@ int kvm_next(kvm_client_t *c, int max_fps, unsigned char **msg, size_t *len, int
             free(c->half);
             c->half = scale == 2 ? malloc((size_t)sw * sh * 3 / 2) : NULL;
             if ((scale == 2 && !c->half) || kvm_enc_init(&c->enc, sw, sh) < 0) goto out;
+            c->enc.hw = hw_jpeg_fn();
         }
         if (!g.cy) goto out;            /* the last viewer went meanwhile */
         unsigned gen = compose();

@@ -479,6 +479,8 @@ static void test_rtsp_server_paths(void)
         { "rtsp://nvr/cam/realmonitor?channel=2&subtype=1", 1, 1 },
         { "rtsp://nvr/cam/realmonitor?channel=7&subtype=0/trackID=0", 6, 0 },
         { "rtsp://nvr/cam/realmonitor?channel=3", 2, 0 },
+        { "rtsp://nvr/ch0", CHANNEL_MAX, 0 },              /* the zero channel: STREAM_TAP_ZERO */
+        { "rtsp://nvr/ch0/main/trackID=0", CHANNEL_MAX, 0 },
     };
     for (size_t i = 0; i < sizeof OK / sizeof OK[0]; ++i) {
         int ch = -1, sub = -1;
@@ -486,7 +488,8 @@ static void test_rtsp_server_paths(void)
               "%s -> ch %d sub %d (%d, %d)", OK[i].url, OK[i].ch, OK[i].sub, ch, sub);
     }
     static const char *const BAD[] = {
-        "rtsp://nvr/", "rtsp://nvr/ch0/main", "rtsp://nvr/ch17/main", "rtsp://nvr/ch1/third",
+        "rtsp://nvr/", "rtsp://nvr/ch0/sub", "rtsp://nvr/ch00", "rtsp://nvr/Streaming/Channels/001",
+        "rtsp://nvr/cam/realmonitor?channel=0", "rtsp://nvr/ch17/main", "rtsp://nvr/ch1/third",
         "rtsp://nvr/Streaming/Channels/103", "rtsp://nvr/Streaming/Channels/1", "rtsp://nvr/Streaming/Channels/x01",
         "rtsp://nvr/cam/realmonitor?channel=1&subtype=2", "rtsp://nvr/cam/realmonitor?channel=99",
         "rtsp://nvr/ch1/main/extra", "rtsp://nvr", "rtsp://nvr/../etc/passwd",

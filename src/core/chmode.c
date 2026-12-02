@@ -158,15 +158,27 @@ static int in_list(const int *l, int n, int v)
 
 #define WHY(...) (why ? snprintf(why, cap, __VA_ARGS__) : 0, -1)
 
+static int zero_on(const chmode_zero_t *z) { return z && z->w && z->h && z->fps; }
+
 int chmode_split(const hal_mode_budget_t *b, const chmode_row_t *r, unsigned mem_mb, unsigned *mmz_mb,
                  unsigned *os_mb)
+{
+    return chmode_split_zero(b, r, mem_mb, NULL, mmz_mb, os_mb);
+}
+
+int chmode_split_zero(const hal_mode_budget_t *b, const chmode_row_t *r, unsigned mem_mb, const chmode_zero_t *z,
+                      unsigned *mmz_mb, unsigned *os_mb)
 {
     /* An unclassed IP camera (an NVR's) is costed as a 1080P one. */
     uint64_t ip_px = px(r->ipfmt != HAL_FMT_NONE ? r->ipfmt : HAL_FMT_1080P);
     uint64_t bytes = (uint64_t)r->analog * px(r->afmt) * b->mmz_analog_bpp + (uint64_t)r->ip * ip_px * b->mmz_ip_bpp;
+    /* Without the platform's own figure the stream's encoder is costed
+     * as an analog channel of its size. */
+    if (zero_on(z)) bytes += (uint64_t)z->w * z->h * b->mmz_analog_bpp;
     uint64_t mmz = b->mmz_base_mb + (bytes + (1u << 20) - 1) / (1u << 20);
     if (b->mmz_kb) {
-        hal_run_mode_t m = { r->analog, r->afmt, r->ip, r->ipfmt, 1 };
+        hal_run_mode_t m = { r->analog, r->afmt, r->ip, r->ipfmt, 1, 0, 0, 0 };
+        if (zero_on(z)) m.zero_w = z->w, m.zero_h = z->h, m.zero_fps = z->fps;
         mmz = (b->mmz_kb(&m) + 1023) / 1024;
     }
     unsigned step = b->mmz_step_mb ? b->mmz_step_mb : 1;
@@ -181,6 +193,12 @@ int chmode_split(const hal_mode_budget_t *b, const chmode_row_t *r, unsigned mem
 
 int chmode_check(const hal_mode_budget_t *b, const chmode_row_t *r, unsigned mem_mb, int max_total, char *why,
                  size_t cap)
+{
+    return chmode_check_zero(b, r, mem_mb, max_total, NULL, why, cap);
+}
+
+int chmode_check_zero(const hal_mode_budget_t *b, const chmode_row_t *r, unsigned mem_mb, int max_total,
+                      const chmode_zero_t *z, char *why, size_t cap)
 {
     int total = r->analog + r->ip;
     if (r->analog < 0 || r->ip < 0 || total < 1) return WHY("no channel");
@@ -215,11 +233,15 @@ int chmode_check(const hal_mode_budget_t *b, const chmode_row_t *r, unsigned mem
     if (max_total > 0 && total > max_total) return WHY("at most %d channels", max_total);
     uint64_t enc = (uint64_t)r->analog * px(r->afmt) * CHMODE_FPS * 5 / 4;
     if (enc > b->enc_px_s) return WHY("more than the encoder takes");
+    /* An NVR's encoder has nothing else to do (enc_px_s 0: not counted). */
+    if (zero_on(z) && b->enc_px_s && enc + (uint64_t)z->w * z->h * z->fps > b->enc_px_s)
+        return WHY("more than the encoder takes with the zero channel's stream");
     if (b->dec_px_s && r->ipfmt != HAL_FMT_NONE && (uint64_t)r->ip * px(r->ipfmt) * CHMODE_FPS > b->dec_px_s)
         return WHY("more than the decoder takes");
     unsigned mmz = 0, os = 0, mem = mem_mb ? mem_mb : b->mem_mb;
-    if (mem && chmode_split(b, r, mem_mb, &mmz, &os) < 0)
-        return WHY("needs %u MB of media memory, leaving Linux %u MB of %u", mmz, os, mem);
+    if (mem && chmode_split_zero(b, r, mem_mb, z, &mmz, &os) < 0)
+        return WHY("needs %u MB of media memory%s, leaving Linux %u MB of %u", mmz,
+                   zero_on(z) ? " with the zero channel's stream" : "", os, mem);
     return 0;
 }
 

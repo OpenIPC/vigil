@@ -279,6 +279,11 @@ if(Python3_FOUND)
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/rec_test.py $<TARGET_FILE:vigild>
                      ${CMAKE_CURRENT_SOURCE_DIR}/data)
     set_tests_properties(rec_e2e PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 400 RUN_SERIAL TRUE)
+    # The zero channel's stream on the generic platform's made-up encoder:
+    # RTSP /ch0 and the web's fMP4 of camera 0 decoded, the API's status.
+    add_test(NAME zero_stream_e2e
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/zero_stream_test.py $<TARGET_FILE:vigild>)
+    set_tests_properties(zero_stream_e2e PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
     # A hybrid DVR's analog inputs on the generic platform's made-up board:
     # two inputs and a NETIP camera together, the inputs recorded into the
     # pool (a sub-stream too), their snapshot, video loss as "no signal".

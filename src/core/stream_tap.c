@@ -37,19 +37,20 @@ typedef struct {
     stream_tap_ps_t  ps;
 } tap_stream_t;
 
-static tap_stream_t   g_st[CHANNEL_MAX][2];
+/* The cameras' channels, then the zero channel's screen (STREAM_TAP_ZERO). */
+static tap_stream_t   g_st[STREAM_TAP_SLOTS][2];
 /* Each channel's sound: what its frames are, while they arrive. */
 static struct {
     pthread_mutex_t lock;
     int             on;
     vg_audio_info_t ai;
-} g_audio[CHANNEL_MAX];
+} g_audio[STREAM_TAP_SLOTS];
 static pthread_once_t g_once = PTHREAD_ONCE_INIT;
 static atomic_int     g_standby;
 
 static void init_once(void)
 {
-    for (int i = 0; i < CHANNEL_MAX; ++i)
+    for (int i = 0; i < STREAM_TAP_SLOTS; ++i)
     {
         for (int s = 0; s < 2; ++s) pthread_mutex_init(&g_st[i][s].lock, NULL);
         pthread_mutex_init(&g_audio[i].lock, NULL);
@@ -58,7 +59,7 @@ static void init_once(void)
 
 static tap_stream_t *stream_of(int ch, int sub)
 {
-    if (ch < 0 || ch >= CHANNEL_MAX || (sub != 0 && sub != 1)) return NULL;
+    if (ch < 0 || ch >= STREAM_TAP_SLOTS || (sub != 0 && sub != 1)) return NULL;
     pthread_once(&g_once, init_once);
     return &g_st[ch][sub];
 }
@@ -118,6 +119,12 @@ int stream_tap_exists(int ch, int sub)
     int present = st->present;
     pthread_mutex_unlock(&st->lock);
     return present;
+}
+
+int stream_tap_clients(int ch, int sub)
+{
+    tap_stream_t *st = stream_of(ch, sub);
+    return st ? atomic_load(&st->n_taps) : 0;
 }
 
 int stream_tap_info(int ch, int sub, vg_stream_info_t *si, vg_codec_t *codec)
