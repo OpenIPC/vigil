@@ -81,6 +81,23 @@ cJSON *api_fw_status_json(void);
 cJSON *api_fw_json(const mgmt_fw_status_t *st);
 void  api_fw_signature(const mgmt_fw_status_t *st, char *out, size_t cap);
 
+/* The WebSocket's "upgrade" messages, a pusher's turn at a time: every
+ * change of state `next` gives (mgmt_fw_change_next; the tests' fake),
+ * in order, then the progress within the state the status (`now`:
+ * mgmt_fw_status, read after the queue) is in, once the queue has given
+ * that state. A message after changes the queue no
+ * longer held (a reader more than FW_CHANGES behind) says how many in
+ * "missed", so a page knows to read the status again. `send` NULL: no
+ * one listens, the feed only keeps up. */
+typedef struct {
+    unsigned long long cursor;
+    int                state;           /* the last state the queue gave */
+    char               last[320];       /* api_fw_signature of the last message */
+} api_fw_feed_t;
+void api_fw_feed_init(api_fw_feed_t *f, unsigned long long cursor, const mgmt_fw_status_t *now);
+void api_fw_feed(api_fw_feed_t *f, int (*next)(unsigned long long *, mgmt_fw_status_t *, unsigned *),
+                 void (*now)(mgmt_fw_status_t *), void (*send)(cJSON *doc, void *ctx), void *ctx);
+
 /* The API on another of vigild's servers (web.c, port 80), whose own
  * authorization hook logged the user in: api_mount registers the API's
  * request and WebSocket handlers on `ctx` (api_unmount after its

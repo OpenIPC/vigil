@@ -121,7 +121,8 @@ target_include_directories(test_snapshot PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
 target_link_libraries(test_snapshot PRIVATE vigil_sys vigil_core)
 
 if(TARGET vigil_api)
-  add_executable(test_api test_api.c)
+  add_executable(test_api test_api.c sys_fake.c)
+  target_include_directories(test_api PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   target_link_libraries(test_api PRIVATE vigil_api)
   add_test(NAME api_auth COMMAND test_api)
   # Configuration export and import, the resets: two recorders on fake

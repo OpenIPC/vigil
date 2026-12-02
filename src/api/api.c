@@ -1007,6 +1007,12 @@ static void ws_close(const struct mg_connection *conn, void *cbdata)
     pthread_mutex_unlock(&g_ws_lock);
 }
 
+static void send_upgrade(cJSON *doc, void *ctx)
+{
+    (void)ctx;
+    broadcast(message("upgrade", doc), 0);
+}
+
 /* One thread watches for news and puts it in every client's mailbox:
  * events as they come (from its own events cursor, so the UI still sees
  * them all), a config message when the generation changes, the status
@@ -1018,12 +1024,11 @@ static void *pusher(void *arg)
     unsigned gen = config_generation(), applied = config_applied();
     time_t last_status = 0, last_sess_check = 0;
     char sig[CHANNEL_MAX * 160], last_sig[sizeof sig] = "";
-    char fw[320], last_fw[sizeof fw] = "";
-    unsigned long long fw_cursor = mgmt_fw_changes();
+    api_fw_feed_t fw;
+    unsigned long long fw_cursor = mgmt_fw_changes();        /* before the status: no change between missed */
     mgmt_fw_status_t fst;
     mgmt_fw_status(&fst);
-    api_fw_signature(&fst, last_fw, sizeof last_fw);
-    mgmt_fw_state_t fw_state = fst.state;
+    api_fw_feed_init(&fw, fw_cursor, &fst);
 
     while (!g_pusher_stop) {
         usleep(PUSH_MS * 1000);
@@ -1069,20 +1074,8 @@ static void *pusher(void *arg)
          * without polling, until vigild is stopped for the flash. Each
          * change of its state comes from the upgrade's own queue, however
          * short it lasted (failed, then dismissed between two pushes);
-         * the progress within one is the status as it is now (a state
-         * newer than the queue gave waits for the queue's next turn). */
-        while (mgmt_fw_change_next(&fw_cursor, &fst, NULL)) {
-            api_fw_signature(&fst, fw, sizeof fw);
-            if (n && strcmp(fw, last_fw)) broadcast(message("upgrade", api_fw_json(&fst)), 0);
-            memcpy(last_fw, fw, sizeof fw);
-            fw_state = fst.state;
-        }
-        mgmt_fw_status(&fst);
-        api_fw_signature(&fst, fw, sizeof fw);
-        if (fst.state == fw_state && strcmp(fw, last_fw)) {
-            if (n) broadcast(message("upgrade", api_fw_json(&fst)), 0);
-            memcpy(last_fw, fw, sizeof fw);
-        }
+         * the progress within one is the status as it is now. */
+        api_fw_feed(&fw, mgmt_fw_change_next, mgmt_fw_status, n ? send_upgrade : NULL, NULL);
 
         time_t now = mono();
         if (n && g_sess_alive && now != last_sess_check) {
