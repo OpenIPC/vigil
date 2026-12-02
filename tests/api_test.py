@@ -28,6 +28,7 @@ import urllib.request
 
 import vigil_secret
 from test_ports import free_port                  # noqa: E402  one registry for parallel ctest
+import diag                                       # noqa: E402  what vigild does when it hangs
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 # openssl passwd -6 -salt vigiltestsalt secret
@@ -978,6 +979,11 @@ def main():
               "api.listen changed: the API moved to %d at once" % new_port)
         api_port = new_port
         api = Api(api_port)
+    except (TimeoutError, socket.timeout, urllib.error.URLError) as e:
+        # a request not answered: what vigild was doing (diag.py)
+        if vd.poll() is None:
+            diag.dump(vd.pid, "a request not answered (%s)" % e)
+        raise
     finally:
         if ws:
             ws.close()

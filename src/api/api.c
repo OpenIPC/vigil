@@ -719,8 +719,18 @@ static int request_handler(struct mg_connection *conn, void *cbdata)
 {
     (void)cbdata;
     atomic_fetch_add(&g_answering, 1);
+    struct timespec a, b;
+    clock_gettime(CLOCK_MONOTONIC, &a);
     int rc = answer(conn);
+    clock_gettime(CLOCK_MONOTONIC, &b);
     atomic_fetch_sub(&g_answering, 1);
+    long ms = (long)(b.tv_sec - a.tv_sec) * 1000 + (b.tv_nsec - a.tv_nsec) / 1000000;
+    if (ms >= 1000 && vg_debug()) {
+        /* VIGIL_DEBUG: one that took long (a request not answered for
+         * 10 s, seen on CI runners only) */
+        const struct mg_request_info *ri = mg_get_request_info(conn);
+        vg_log("api: debug: %s %s took %ld ms", ri->request_method, ri->local_uri, ms);
+    }
     return rc;
 }
 

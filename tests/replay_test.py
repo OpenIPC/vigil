@@ -48,6 +48,7 @@ import traceback
 import urllib.error
 import urllib.request
 from test_ports import free_port                  # noqa: E402  one registry for parallel ctest
+import diag                                       # noqa: E402  what vigild does when it hangs
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 # openssl passwd -6 -salt vigiltestsalt secret
@@ -282,24 +283,6 @@ def wait_for(fn, secs, step=0.3):
     return fn()
 
 
-def threads(pid):
-    """Each thread of `pid`: its name, its state and where in the kernel it
-    waits (wchan: futex_wait_queue, a socket, a disk sync ...)."""
-    out = ["vigild's threads (pid %d):" % pid]
-    try:
-        for t in sorted(os.listdir("/proc/%d/task" % pid), key=int):
-            def rd(f):
-                try:
-                    return open("/proc/%d/task/%s/%s" % (pid, t, f)).read().strip()
-                except OSError:
-                    return "?"
-            st = rd("stat")
-            out.append("  %s %-16s %s %s" % (t, rd("comm"), st[st.rfind(")") + 2:][:1], rd("wchan")))
-    except OSError as e:
-        out.append("  (%s)" % e)
-    return "\n".join(out)
-
-
 def main():
     vigild, data = sys.argv[1], sys.argv[2]
     if not shutil.which("ffprobe") or not shutil.which("ffmpeg"):
@@ -316,7 +299,7 @@ def main():
         traceback.print_exc()
         for p in procs:
             if p.poll() is None and os.path.basename(p.args[0]) == "vigild":
-                print(threads(p.pid))
+                diag.dump(p.pid, "stopped by an exception")
         print("vigild.log, its end:")
         print(open(os.path.join(tmp, "vigild.log")).read()[-4000:])
     finally:
