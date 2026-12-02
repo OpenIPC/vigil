@@ -89,6 +89,8 @@ struct rs_play {
     uint64_t        wall0;                  /* monotonic us when the clock was at p_anchor */
     int64_t         p_anchor;
     uint64_t        units;
+    /* VIGIL_DEBUG: how this play keeps up (dbg_report) */
+    uint64_t        dbg_at, dbg_units, dbg_read_us, dbg_late_us;
 };
 
 static uint64_t mono_us(void)
@@ -225,6 +227,21 @@ static int fetch(rs_play_t *p, unit_t *out)
 
 /* ---- the clock and the packets ---------------------------------------------------------- */
 
+/* VIGIL_DEBUG: since the last report, how many units went, the time spent
+ * reading them, and the latest send against when it was due. Every 2 s
+ * while playing, and when a new PLAY replaces this one. */
+static void dbg_report(rs_play_t *p, const char *why)
+{
+    if (!vg_debug() || !p->dbg_at) return;
+    vg_log("rtsp: debug: CAM%d%s playback (%s, scale %d/4, %s): %llu units in %llu ms, reading %llu ms, "
+           "latest send %llu ms late", p->ch + 1, p->sub ? " sub" : "", why, p->cur.scale_q,
+           p->cur.ratectl ? "paced" : "as fast as taken", (unsigned long long)p->dbg_units,
+           (unsigned long long)((mono_us() - p->dbg_at) / 1000), (unsigned long long)(p->dbg_read_us / 1000),
+           (unsigned long long)(p->dbg_late_us / 1000));
+    p->dbg_at = mono_us();
+    p->dbg_units = p->dbg_read_us = p->dbg_late_us = 0;
+}
+
 /* The pacing clock as the sender reports read it (rs_stream_t.clk_*):
  * it read p_anchor at wall0. Called with p->mu held, st->lock not. */
 static void clock_publish(rs_play_t *p)
@@ -345,6 +362,8 @@ static int send_unit(rs_play_t *p, unit_t *x)
         uint64_t due = p->wall0 + (uint64_t)(at > p->p_anchor ? at - p->p_anchor : 0);
         while (!interrupted(p) && mono_us() < due) wait_until(p, due);
         if (interrupted(p)) return -1;
+        uint64_t now = mono_us();
+        if (now > due && now - due > p->dbg_late_us) p->dbg_late_us = now - due;
     } else {
         rtp_us = (int64_t)u->pts_us - (int64_t)p->m_ref;
     }
@@ -384,6 +403,8 @@ static int send_unit(rs_play_t *p, unit_t *x)
     pthread_mutex_lock(&p->mu);
     if (!audio) p->disc = 0;
     ++p->units;
+    ++p->dbg_units;
+    if (p->dbg_at && mono_us() - p->dbg_at >= 2000000) dbg_report(p, "going");
     return 0;
 }
 
@@ -399,6 +420,9 @@ static int recording_now(const rs_play_t *p)
 /* Start what p->req asks (p->mu held; unlocked around the reads). */
 static void start_play(rs_play_t *p)
 {
+    dbg_report(p, "replaced");
+    p->dbg_at = mono_us();
+    p->dbg_units = p->dbg_read_us = p->dbg_late_us = 0;
     rs_play_req_t r = p->req;
     unsigned gen = p->req_gen;
     int was = p->rr != NULL;
@@ -545,8 +569,10 @@ static void play_step(rs_play_t *p)
     if (!p->have_next) {
         unit_t u;
         pthread_mutex_unlock(&p->mu);
+        uint64_t r0 = mono_us();
         int rc = fetch(p, &u);
         pthread_mutex_lock(&p->mu);
+        p->dbg_read_us += mono_us() - r0;
         if (rc == 1) {
             /* kept through a PAUSE; a new PLAY drops it with the rest */
             p->next = u;
