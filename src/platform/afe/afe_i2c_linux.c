@@ -53,8 +53,10 @@ static int dev_read(void *ctx, uint8_t addr7, uint8_t reg, uint8_t *val)
         { .addr = addr7, .flags = 0, .len = 1, .buf = &reg },
         { .addr = addr7, .flags = I2C_M_RD, .len = 1, .buf = val },
     };
+    /* I2C_RDWR answers how many messages went through: a read is both
+     * (the register, then its value), or *val was never filled. */
     struct i2c_rdwr_ioctl_data x = { .msgs = m, .nmsgs = 2 };
-    return ioctl(b->fd, I2C_RDWR, &x) < 0 ? -1 : 0;
+    return ioctl(b->fd, I2C_RDWR, &x) == 2 ? 0 : -1;
 }
 
 static int dev_write(void *ctx, uint8_t addr7, uint8_t reg, uint8_t val)
@@ -63,7 +65,7 @@ static int dev_write(void *ctx, uint8_t addr7, uint8_t reg, uint8_t val)
     uint8_t buf[2] = { reg, val };
     struct i2c_msg m = { .addr = addr7, .flags = 0, .len = 2, .buf = buf };
     struct i2c_rdwr_ioctl_data x = { .msgs = &m, .nmsgs = 1 };
-    return ioctl(b->fd, I2C_RDWR, &x) < 0 ? -1 : 0;
+    return ioctl(b->fd, I2C_RDWR, &x) == 1 ? 0 : -1;
 }
 
 static void bus_close(void *ctx)
