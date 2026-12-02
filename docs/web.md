@@ -234,7 +234,7 @@ Source Extensions.
 
 | From the page (JSON) | |
 |---|---|
-| `{"t": "play", "codecs": ["h264", "h265"], "tiles": [{"id": 0, "camera": 1, "stream": "sub", "keys": false}]}` | What each tile shows (`id` 0..15; `keys`: keyframes only). A tile left out is closed; one asked for again as it is goes on untouched. `codecs`: what this browser decodes. |
+| `{"t": "play", "codecs": ["h264", "h265"], "tiles": [{"id": 0, "camera": 1, "stream": "sub", "keys": false}]}` | What each tile shows (`id` 0..15; `keys`: keyframes only). A tile left out is closed; one asked for again as it is goes on untouched. `codecs`: what this browser decodes. `camera` 0: the zero channel's video stream, the screen as the recorder encodes it (`zero_channel.stream`; main only, for users with `remote`): the Console page plays it. |
 | `{"t": "ping", "c"}` | `pong`. |
 
 | From vigild | |

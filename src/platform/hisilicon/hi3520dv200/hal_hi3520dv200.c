@@ -74,6 +74,7 @@
 #include "hi_dvr_plan.h"
 #include "hi_video_pipe.h"
 #include "venc_reader.h"
+#include "hi_zero.h"
 
 #define MAX_CH          HI_DVR_MAX_CH       /* tiles: four decoded cameras beside the analog inputs */
 #define DEC_MAX_W       1920                /* VEDU_H264D_MAX_WIDTH/HEIGHT */
@@ -824,6 +825,7 @@ int hal_display_preferred(vg_mode_t *m)
 
 static int switch_to(int mode)
 {
+    hi_zero_vo(0);                  /* WBC off before the device (the SDK's order) */
     hi_display_hdmi_stop();
     for (int ch = 0; ch < MAX_CH; ++ch) {
         if (!g_ch[ch].vo_up) continue;
@@ -831,7 +833,9 @@ static int switch_to(int mode)
         g_ch[ch].vo_up = 0;
     }
     hi_display_vo_stop();
-    return output_up(mode);
+    int rc = output_up(mode);
+    if (rc == 0) hi_zero_vo(1);
+    return rc;
 }
 
 int hal_display_set_mode(const vg_mode_t *m)

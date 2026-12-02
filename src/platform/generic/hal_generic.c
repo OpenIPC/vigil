@@ -326,3 +326,126 @@ int  hal_audio_in_read(int16_t *pcm, unsigned frames, int timeout_ms) { (void)pc
 void hal_audio_in_close(void) {}
 /* No buzzer known on these boards (alarm_actions.buzzer_gpio names one). */
 int hal_buzzer(int on) { (void)on; return -1; }
+
+/* ---- the zero channel's stream, made up --------------------------------------------
+ *
+ * No screen here. With VIGIL_GENERIC_ZERO=1 the platform says it encodes
+ * one anyway, for the host tests of what serves the stream (RTSP /ch0,
+ * the web interface's fMP4, the API's status): a picture of grey bars
+ * with a white band that moves a step each picture, as I_PCM H.264
+ * (fake_h264.c), at most 640x360, H.264 only. No JPEG encoder. */
+
+#include "hal_zero.h"
+#include "fake_h264.h"
+
+#define ZERO_MAX_W 640
+#define ZERO_MAX_H 360
+
+static struct {
+    pthread_t      thr;
+    int            running;
+    volatile int   stop;
+    hal_zero_cfg_t cfg;
+    hal_cap_cb     cb;
+    void          *user;
+} g_zero;
+
+static int zero_on(void)
+{
+    const char *e = getenv("VIGIL_GENERIC_ZERO");
+    return e && atoi(e) > 0;
+}
+
+void hal_zero_caps(hal_zero_caps_t *c)
+{
+    memset(c, 0, sizeof *c);
+    if (!zero_on()) {
+        c->why = "this platform has no screen to encode";
+        return;
+    }
+    c->stream = 1;
+    c->max_w = ZERO_MAX_W;
+    c->max_h = ZERO_MAX_H;
+    c->codecs = 1u << VG_CODEC_H264;
+    c->why = "";
+}
+
+static void *zero_main(void *arg)
+{
+    (void)arg;
+    unsigned w = g_zero.cfg.w, h = g_zero.cfg.h, n = 0;
+    uint8_t *y = malloc((size_t)w * h * 3 / 2);
+    if (!y) return NULL;
+    uint8_t *u = y + (size_t)w * h, *v = u + (size_t)w * h / 4;
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    uint64_t t0 = (uint64_t)t.tv_sec * 1000000u + (uint64_t)t.tv_nsec / 1000u;
+    while (!g_zero.stop) {
+        unsigned band = (n * 8) % w;
+        for (unsigned r = 0; r < h; ++r)
+            for (unsigned x = 0; x < w; ++x)
+                y[(size_t)r * w + x] = x >= band && x < band + 16 ? 235 : (uint8_t)(16 + (x * 8 / w) * 25);
+        memset(u, 128, (size_t)w * h / 4);
+        memset(v, 128, (size_t)w * h / 4);
+        fake_pic_t p = { y, u, v, w, h, w, w / 2 };
+        uint8_t *au;
+        size_t len;
+        if (fake_h264_frame(&p, n, &au, &len) == 0) {
+            vg_au_t a = { .codec = VG_CODEC_H264, .data = au, .len = len,
+                          .pts_us = t0 + (uint64_t)n * 1000000u / g_zero.cfg.fps, .key = 1 };
+            g_zero.cb(g_zero.user, &a);
+            free(au);
+        }
+        ++n;
+        long ns = 1000000000L / (long)g_zero.cfg.fps;
+        nanosleep(&(struct timespec){ ns / 1000000000L, ns % 1000000000L }, NULL);
+    }
+    free(y);
+    return NULL;
+}
+
+int hal_zero_start(const hal_zero_cfg_t *cfg, hal_cap_cb cb, void *user, char *why, size_t cap)
+{
+    if (!zero_on()) {
+        snprintf(why, cap, "this platform has no screen to encode");
+        return -1;
+    }
+    if (g_zero.running) {
+        snprintf(why, cap, "running already");
+        return -1;
+    }
+    if (cfg->codec != VG_CODEC_H264 || cfg->w < 16 || cfg->h < 16 || cfg->w > ZERO_MAX_W || cfg->h > ZERO_MAX_H ||
+        !cfg->fps) {
+        snprintf(why, cap, "the encoder takes H.264 up to %ux%u", ZERO_MAX_W, ZERO_MAX_H);
+        return -1;
+    }
+    g_zero.cfg = *cfg;
+    g_zero.cb = cb;
+    g_zero.user = user;
+    g_zero.stop = 0;
+    if (pthread_create(&g_zero.thr, NULL, zero_main, NULL) != 0) {
+        snprintf(why, cap, "no thread");
+        return -1;
+    }
+    g_zero.running = 1;
+    return 0;
+}
+
+void hal_zero_stop(void)
+{
+    if (!g_zero.running) return;
+    g_zero.stop = 1;
+    pthread_join(g_zero.thr, NULL);
+    g_zero.running = 0;
+}
+
+int hal_zero_jpeg(const unsigned char *y, const unsigned char *u, const unsigned char *v, unsigned w, unsigned h,
+                  unsigned ys, unsigned cs, int quality, unsigned char **out, size_t *len)
+{
+    (void)y, (void)u, (void)v, (void)w, (void)h, (void)ys, (void)cs, (void)quality;
+    *out = NULL;
+    *len = 0;
+    return -1;
+}
+
+void hal_zero_jpeg_release(void) {}

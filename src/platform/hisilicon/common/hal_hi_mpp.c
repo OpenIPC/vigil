@@ -101,6 +101,7 @@
 #include "hi_pic.h"
 #include "hi_tlv320aic31.h"
 #include "hi_soc.h"
+#include "hi_zero.h"
 #ifdef HI_CAPTURE
 #include "hi_cap.h"
 #endif
@@ -971,6 +972,7 @@ int hal_display_preferred(vg_mode_t *m)
  * and VO stopped, then up again at `mode`. g_lock held. */
 static int switch_to(int mode)
 {
+    hi_zero_vo(0);                  /* WBC off before the device (the SDK's order) */
     hi_display_hdmi_stop();
     for (int ch = 0; ch < MAX_CH; ++ch) {
         if (!g_ch[ch].vo_up) continue;
@@ -978,7 +980,9 @@ static int switch_to(int mode)
         g_ch[ch].vo_up = 0;
     }
     hi_display_vo_stop();
-    return output_up(mode);
+    int rc = output_up(mode);
+    if (rc == 0) hi_zero_vo(1);
+    return rc;
 }
 
 int hal_display_set_mode(const vg_mode_t *m)

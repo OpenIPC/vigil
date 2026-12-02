@@ -13,4 +13,12 @@
 #define HI_VO_INTF       VO_INTF_HDMI
 #define HI_VB_MAX_POOLS  16
 
+/* The zero channel's VENC channels (hi_zero_mpp.c): the stream's and,
+ * one after it, its JPEG encoder's; VENC_MAX_CHN_NUM is 16 here: the last two. Its codecs: those the
+ * SDK's hi_defines.h has an encoder for (not run on a board). */
+#define HI_ZERO_VENC     14
+/* VENC_ATTR_S's JPEG member: its name differs between the SDKs. */
+#define HI_VENC_JPEG_ATTR stAttrJpege
+#define HI_ZERO_CODECS   ((1u << VG_CODEC_H264) | (1u << VG_CODEC_H265))
+
 #endif /* HI_SOC_H */

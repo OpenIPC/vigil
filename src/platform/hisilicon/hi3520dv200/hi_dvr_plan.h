@@ -26,10 +26,14 @@
  * an analog input's HI_DVR_VPSS_ANALOG + the input, so that the two never
  * meet (VPSS_MAX_GRP_NUM is 128). VENC: an input's main stream is group
  * and channel `in`, its sub-stream HI_DVR_VENC_SUB + in, the snapshots'
- * JPEG channel HI_DVR_VENC_JPEG (VENC_MAX_GRP_NUM, _CHN_NUM 64). */
+ * JPEG channel HI_DVR_VENC_JPEG, the zero channel's stream
+ * HI_DVR_VENC_ZERO and its JPEG channel HI_DVR_VENC_ZJPEG (hi_zero.c;
+ * VENC_MAX_GRP_NUM, _CHN_NUM 64). */
 #define HI_DVR_VPSS_ANALOG 32
 #define HI_DVR_VENC_SUB    8
 #define HI_DVR_VENC_JPEG   16
+#define HI_DVR_VENC_ZERO   17
+#define HI_DVR_VENC_ZJPEG  18
 
 typedef struct {
     int      n;                     /* inputs captured: 0..n-1 */

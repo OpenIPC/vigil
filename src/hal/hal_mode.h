@@ -101,6 +101,9 @@ typedef struct hal_run_mode {
     int       ip;                       /* IP cameras after them */
     hal_fmt_t ipfmt;                    /* their class; HAL_FMT_NONE unclassed */
     int       sub;                      /* an analog input's sub-stream is recorded (record_sub) */
+    /* The zero channel's stream (hal_zero.h) when it is on: its encoder
+     * and buffers counted with the mode's (mmz_kb); 0 x 0 off. */
+    unsigned  zero_w, zero_h, zero_fps;
 } hal_run_mode_t;
 
 /* Before hal_init; a platform without analog inputs may ignore it. */

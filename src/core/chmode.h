@@ -94,6 +94,30 @@ static inline int chmode_row_channels(const chmode_row_t *r) { return r->analog 
 int chmode_check(const hal_mode_budget_t *b, const chmode_row_t *r, unsigned mem_mb, int max_total, char *why,
                  size_t cap);
 
+/* The zero channel's stream (zero_stream.h) beside the mode's channels:
+ * w x h pictures at fps, encoded by the same encoder; NULL or 0 x 0 none.
+ * On a DVR (an encoder budget) it takes encoder time from the analog
+ * inputs, and media memory where the platform works that out (mmz_kb). */
+typedef struct {
+    unsigned w, h, fps;
+} chmode_zero_t;
+
+/* chmode_check with the stream running too. */
+int chmode_check_zero(const hal_mode_budget_t *b, const chmode_row_t *r, unsigned mem_mb, int max_total,
+                      const chmode_zero_t *z, char *why, size_t cap);
+/* Whether the stream has room beside row `r` (the mode in force) with
+ * the media memory split in force, `mmz_now` MiB (0: not known, or the
+ * platform does not split): 0 it has; 1 the split in force is short of
+ * what `r` needs with it, *mmz_mb and *os_mb the split applying `r` again
+ * would set (the Mode reserves exactly what its mode needs, the stream
+ * counted when it is on); -1 it does not fit `r` at all (why). */
+int chmode_zero_room(const hal_mode_budget_t *b, const chmode_row_t *r, unsigned mem_mb, unsigned mmz_now,
+                     const chmode_zero_t *z, unsigned *mmz_mb, unsigned *os_mb, char *why, size_t cap);
+
+/* chmode_split with the stream's memory counted. */
+int chmode_split_zero(const hal_mode_budget_t *b, const chmode_row_t *r, unsigned mem_mb, const chmode_zero_t *z,
+                      unsigned *mmz_mb, unsigned *os_mb);
+
 /* The media memory row `r` needs (MiB, rounded up to the budget's step),
  * and Linux's share of `mem_mb` (0: the budget's) with it: osmem. 0, or
  * -1 when the RAM is not known or too small. */

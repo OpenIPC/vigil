@@ -1363,6 +1363,7 @@ typedef struct {
     int  cells[UI_MODE_COLS];           /* channels of each column; 0: none */
     int  verified;                      /* run on a board */
     int  current;                       /* the mode in force */
+    int  no_zero;                       /* the zero channel's stream (on) does not fit beside it */
 } ui_mode_row_t;
 
 typedef struct {
@@ -1374,6 +1375,11 @@ typedef struct {
     char current[40], current_name[48]; /* the mode in force */
     int  chosen;                        /* 0: none chosen, the platform's own */
     int  restart;                       /* applying reboots the recorder (else vigild just applies it) */
+    /* The zero channel's stream is on and the split in force is short of
+     * the mode with it: applying the mode in force again changes the
+     * split (zero_note says to what); "" otherwise. */
+    int  resplit;
+    char zero_note[240];
 } ui_mode_cat_t;
 
 #define UI_MODE_DROPPED 16

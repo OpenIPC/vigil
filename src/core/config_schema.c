@@ -331,6 +331,7 @@ static const char *const off_on[] = { "off", "on", NULL };
 static const char *const coax_protocols[] = { "auto", "pelco", "acp16", "acp8", "tvi", "cvi", NULL };
 static const char *const cam_protocols[] = { "", "rtsp", "netip", "dahua", "capture", NULL };
 static const char *const cam_streams[] = { "main", "sub", NULL };
+static const char *const zero_codecs[] = { "h264", "h265", NULL };
 static const char *const snapshot_sources[] = { "auto", "camera", "nvr", NULL };
 static const char *const events_modes[] = { "auto", "netip", "onvif", "majestic", "off", NULL };
 static const char *const metadata_modes[] = { "auto", "on", "off", NULL };
@@ -1114,6 +1115,39 @@ static const schema_field_t web_fields[] = {
               "re-encoding), a copy of it in memory per browser. A tile past the limit says so." },
 };
 
+/* "auto", or WxH: even, 64x64 to 1920x1080 (what the platform takes is
+ * its own: hal_zero.h, the status says what runs). */
+static int check_zero_size(const char *v, char *msg, size_t cap)
+{
+    if (!strcmp(v, "auto")) return 0;
+    unsigned w, h;
+    char tail;
+    if (sscanf(v, "%ux%u%c", &w, &h, &tail) == 2 && w >= 64 && h >= 64 && w <= 1920 && h <= 1080 && !(w & 1) &&
+        !(h & 1))
+        return 0;
+    snprintf(msg, cap, "\"auto\", or WxH: even, from 64x64 to 1920x1080");
+    return -1;
+}
+
+static const schema_field_t zero_fields[] = {
+    { .key = "stream", BOOL(config_zero_t, stream), .def_int = 0, .live = 1, .label = "Video stream",
+      .help = "The screen as the monitor shows it, the cameras' tiles and the UI over them, encoded by "
+              "the recorder's own video encoder: rtsp://<this recorder>/ch0, and the Console page plays "
+              "it instead of the pictures it puts together itself. Never recorded. On a DVR it takes "
+              "encoder time and media memory from the analog inputs (Operation -> Mode). Only where the "
+              "platform reads its output back (docs/web.md, Zero channel)." },
+    { .key = "size", STR(config_zero_t, size), .def_str = "auto", .check = check_zero_size, .live = 1,
+      .label = "Size",
+      .help = "The stream's picture: auto, the screen's shape at the largest size the platform encodes "
+              "it (720x400 for a 16:9 screen on hi3520dv200), or WxH, at most the platform's." },
+    { .key = "fps", INT(config_zero_t, fps), .def_int = 10, .min = 1, .max = 30, .live = 1,
+      .label = "Pictures a second" },
+    { .key = "kbps", INT(config_zero_t, kbps), .def_int = 1024, .min = 64, .max = 8192, .live = 1,
+      .label = "Bit rate, kbit/s" },
+    { .key = "codec", ENUM(config_zero_t, codec, zero_codecs), .def_str = "h264", .live = 1, .label = "Codec",
+      .help = "H.265 only where the encoder has it; else H.264." },
+};
+
 static const schema_field_t rtsp_server_fields[] = {
     { .key = "enabled", BOOL(config_rtsp_server_t, enabled), .def_int = 1, .live = 1, .label = "On",
       .help = "The cameras' streams to other clients (a VMS, VLC, another recorder) at "
@@ -1757,6 +1791,9 @@ static const schema_section_t sections[] = {
     { .key = "api", .off = offsetof(vigil_config_t, api), .fields = api_fields,
       .n_fields = N(api_fields), .label = "HTTP API" },
     OBJECT("web", web, web_fields, "Web interface"),
+    { .key = "zero_channel", .off = offsetof(vigil_config_t, zero_channel), .fields = zero_fields,
+      .n_fields = N(zero_fields), .label = "Zero channel stream",
+      .help = "The screen as a video stream (docs/web.md, Zero channel; docs/rtsp.md, ch0)." },
     { .key = "netip_server", .off = offsetof(vigil_config_t, netip_server), .fields = netip_server_fields,
       .n_fields = N(netip_server_fields), .label = "NETIP server",
       .help = "The cameras over Xiongmai's NETIP (DVRIP), for XM's clients (docs/api.md, NETIP server)." },

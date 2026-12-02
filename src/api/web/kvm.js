@@ -3,6 +3,11 @@
 // of the web interface, and on its own at /console (kvm.html). Pictures
 // come over /ws as changed parts, each a JPEG (src/app/kvm_enc.h); the
 // mouse, wheel, touch and keyboard go back as JSON (src/app/kvm_input.h).
+// Where the recorder encodes its screen (zero_channel.stream, the hello's
+// "stream"), the picture is that video instead, from /live as camera 0
+// (fMP4 through Media Source Extensions), the canvas over it taking the
+// input; the JPEG pictures pause meanwhile, and come back if the video
+// cannot play.
 'use strict';
 (function () {
 // The console in `root`, whose elements are #k-screen, #k-wrap, ...;
@@ -11,6 +16,17 @@ function mount(root) {
   const $ = (id) => root.querySelector('#k-' + id);
   const cv = $('screen'), ctx = cv.getContext('2d');
   const wrap = $('wrap'), msgEl = $('msg');
+  let vid = $('video');
+  if (!vid) {
+    vid = document.createElement('video');
+    vid.id = 'k-video';
+    Object.assign(vid, { muted: true, autoplay: true, playsInline: true });
+    vid.style.position = 'absolute';
+    vid.style.display = 'none';
+    vid.style.background = '#000';
+    wrap.insertBefore(vid, cv);
+  }
+  let streamOk = false, useStream = false, lv = null, ms = null, sb = null, q = [];
   let ws = null, scrW = 1280, scrH = 720, retry = 0, chain = Promise.resolve(), stopped = false;
   let drawn = 0, drawnAt = performance.now(), rtt = null, pingT = null;
   const held = new Set();                       // keys down, released on blur
@@ -30,7 +46,11 @@ function mount(root) {
   }
   function message(text) { msgEl.textContent = text || ''; msgEl.style.display = text ? 'flex' : 'none'; }
   function send(o) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); }
-  function opts() { send({ t: 'opts', scale: +$('size').value, quality: +$('quality').value }); }
+  function opts() {
+    // The pictures' own size and quality mean nothing to the video.
+    for (const id of ['size', 'quality']) $(id).style.display = useStream ? 'none' : '';
+    send({ t: 'opts', scale: +$('size').value, quality: +$('quality').value, pictures: !useStream });
+  }
 
   // The canvas as large as the window allows at the screen's shape.
   function fit() {
@@ -38,7 +58,103 @@ function mount(root) {
     const w = Math.max(1, Math.floor(scrW * s)), h = Math.max(1, Math.floor(scrH * s));
     cv.style.width = w + 'px'; cv.style.height = h + 'px';
     cv.style.left = Math.floor((W - w) / 2) + 'px'; cv.style.top = Math.floor((H - h) / 2) + 'px';
+    for (const k of ['width', 'height', 'left', 'top']) vid.style[k] = cv.style[k];
   }
+
+  // ---- the video stream (camera 0 of /live) -----------------------------------------------
+  function mse() { return window.MediaSource || window.ManagedMediaSource; }
+  function codecs() {
+    const MS = mse(), l = [];
+    if (MS && (MS.isTypeSupported('video/mp4; codecs="avc1.42E01E"') || MS.isTypeSupported('video/mp4; codecs="avc1.640028"'))) l.push('h264');
+    if (MS && (MS.isTypeSupported('video/mp4; codecs="hvc1.1.6.L93.B0"') || MS.isTypeSupported('video/mp4; codecs="hev1.1.6.L93.B0"'))) l.push('h265');
+    return l;
+  }
+  function pump() {
+    if (!sb || sb.updating || !ms || ms.readyState !== 'open' || !q.length) return;
+    try { sb.appendBuffer(q.shift()); } catch (e) { q = []; }
+  }
+  function edge() {
+    const b = vid.buffered;
+    if (!b.length) return;
+    const end = b.end(b.length - 1), start = b.start(b.length - 1);
+    if (vid.currentTime < start || end - vid.currentTime > 1) vid.currentTime = Math.max(start, end - 0.15);
+    if (vid.paused) vid.play().catch(() => { /* muted autoplay */ });
+    if (b.start(0) < vid.currentTime - 8 && !sb.updating) { try { sb.remove(0, vid.currentTime - 6); } catch (e) { /* busy */ } }
+  }
+  function track(m) {
+    const mime = 'video/mp4; codecs="' + m.codecs + '"', MS = mse();
+    if (!MS || !MS.isTypeSupported(mime)) { pictures('this browser cannot play the video stream'); return; }
+    q = [];
+    ms = new MS();
+    sb = null;
+    const url = URL.createObjectURL(ms);
+    vid.src = url;
+    ms.addEventListener('sourceopen', () => {
+      URL.revokeObjectURL(url);
+      try {
+        sb = ms.addSourceBuffer(mime);
+        sb.mode = 'segments';
+        sb.addEventListener('updateend', () => { edge(); pump(); });
+      } catch (e) { pictures('the player refused the video stream'); return; }
+      pump();
+    }, { once: true });
+    $('rate').textContent = 'video ' + m.width + 'x' + m.height + ' ' + m.codec.toUpperCase();
+    message('');
+  }
+  function stopVideo() {
+    if (lv) { lv.onclose = null; lv.close(); lv = null; }
+    if (ms && ms.readyState === 'open') { try { ms.endOfStream(); } catch (e) { /* closed */ } }
+    ms = null; sb = null; q = [];
+    if (vid.getAttribute('src')) { vid.removeAttribute('src'); vid.load(); }
+    vid.style.display = 'none';
+    cv.style.background = '';
+  }
+  // Back to the JPEG pictures (why: shown for a moment).
+  function pictures(why) {
+    stopVideo();
+    useStream = false;
+    opts();
+    if (why) { message(why); setTimeout(() => message(''), 3000); }
+  }
+  function video() {
+    if (lv || stopped) return;
+    useStream = true;
+    ctx.clearRect(0, 0, cv.width, cv.height);
+    cv.style.background = 'transparent';
+    vid.style.display = '';
+    opts();
+    lv = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/live');
+    lv.binaryType = 'arraybuffer';
+    lv.onmessage = (e) => {
+      if (typeof e.data !== 'string') {
+        const d = new Uint8Array(e.data);
+        if (d[1] !== 0) return;
+        const body = e.data.slice(8);
+        if (d[0] === 0x49) q = [body]; else q.push(body);
+        if (q.length > 200) q = q.slice(-1);
+        pump();
+        return;
+      }
+      let m;
+      try { m = JSON.parse(e.data); } catch (err) { return; }
+      if (m.type === 'hello') lv.send(JSON.stringify({ t: 'play', codecs: codecs(), tiles: [{ id: 0, camera: 0, stream: 'main' }] }));
+      else if (m.type === 'track' && m.id === 0) track(m);
+      else if (m.type === 'error' && m.id === 0) pictures('video stream: ' + m.message);
+    };
+    lv.onclose = () => { lv = null; if (useStream && !stopped) pictures('the video stream ended'); };
+  }
+  const srcSel = $('src');
+  if (srcSel) {
+    srcSel.style.display = 'none';         // until the hello says there is a stream
+    const v = load('src');
+    if (v) srcSel.value = v;
+    srcSel.addEventListener('change', () => {
+      store('src', srcSel.value);
+      if (srcSel.value === 'video' && streamOk) video(); else pictures();
+      cv.focus();
+    });
+  }
+  function wantVideo() { return streamOk && (!srcSel || srcSel.value === 'video') && codecs().length > 0; }
   window.addEventListener('resize', fit);
   const ro = window.ResizeObserver ? new ResizeObserver(fit) : null;
   if (ro) ro.observe(wrap);
@@ -47,6 +163,7 @@ function mount(root) {
   function picture(buf) {
     const dv = new DataView(buf);
     if (dv.getUint8(0) !== 0x46) return;
+    if (useStream) { send({ t: 'ack', seq: dv.getUint32(8, true) }); return; }   // one sent before the pause
     const w = dv.getUint16(2, true), h = dv.getUint16(4, true), n = dv.getUint16(6, true);
     const seq = dv.getUint32(8, true), parts = [];
     let off = 12;
@@ -81,10 +198,13 @@ function mount(root) {
         scrW = m.width; scrH = m.height; fit();
         $('user').textContent = m.user;
         state('live', 'live');
+        streamOk = !!m.stream;
+        if (srcSel) srcSel.style.display = streamOk ? '' : 'none';
+        if (wantVideo()) video(); else { stopVideo(); useStream = false; }
         opts();
         cv.focus();
       } else if (m.type === 'stats') {
-        $('rate').textContent = Math.round(m.kbps) + ' kbit/s, ' + m.ms + ' ms to encode';
+        if (!useStream) $('rate').textContent = Math.round(m.kbps) + ' kbit/s, ' + m.ms + ' ms to encode';
       } else if (m.type === 'pong') {
         rtt = performance.now() - m.c;
         $('rtt').textContent = 'RTT ' + Math.round(rtt) + ' ms';
@@ -94,6 +214,7 @@ function mount(root) {
     };
     ws.onclose = () => {
       ws = null;
+      stopVideo();
       if (stopped) return;
       releaseAll();
       if (!hello) {
@@ -115,6 +236,11 @@ function mount(root) {
 
   const tick = setInterval(() => {
     const now = performance.now();
+    if (useStream && vid.getVideoPlaybackQuality) {
+      const n = vid.getVideoPlaybackQuality().totalVideoFrames;
+      drawn = n - (vid._seen || 0);
+      vid._seen = n;
+    }
     $('fps').textContent = (drawn * 1000 / (now - drawnAt)).toFixed(1) + ' fps';
     drawn = 0; drawnAt = now;
     send({ t: 'ping', c: now });
@@ -202,6 +328,7 @@ function mount(root) {
     window.removeEventListener('resize', fit);
     window.removeEventListener('mouseup', onUp);
     if (ro) ro.disconnect();
+    stopVideo();
     if (ws) { releaseAll(); ws.close(); }
   };
 }
@@ -222,6 +349,7 @@ if (window.VG) {
         h('div.bar', h('span.kdot#k-dot'), h('span#k-state', 'connecting'),
           h('span.num#k-fps'), h('span.num#k-rtt'), h('span.num#k-rate'), h('span.sp'),
           K('Escape', 'Esc', 'Esc: back'), K('F1', 'F1', 'F1: help'), K('ContextMenu', 'Menu', 'Menu key: the menu'),
+          sel('src', [['video', 'Video stream', 1], ['pictures', 'Pictures']]),
           sel('size', [['1', 'Full size'], ['2', 'Half size']]),
           sel('quality', [['85', 'High'], ['70', 'Normal', 1], ['45', 'Low']]),
           h('span.num#k-user'), h('a', { href: '/console', target: '_blank', title: 'The console alone in a window' }, 'Own window')),
