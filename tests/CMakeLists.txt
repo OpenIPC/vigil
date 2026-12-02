@@ -21,6 +21,10 @@ add_executable(test_rec test_rec.c)
 target_link_libraries(test_rec PRIVATE vigil_core)
 add_test(NAME rec COMMAND test_rec ${CMAKE_CURRENT_SOURCE_DIR}/data ${CMAKE_CURRENT_BINARY_DIR}/rec-work)
 # Playing recordings into decoders: seeks, pace, keyframes only, four cameras on one clock.
+add_executable(test_replay test_replay.c)
+target_link_libraries(test_replay PRIVATE vigil_core)
+add_test(NAME replay COMMAND test_replay ${CMAKE_CURRENT_SOURCE_DIR}/data ${CMAKE_CURRENT_BINARY_DIR}/replay-work)
+
 add_executable(test_play test_play.c)
 target_link_libraries(test_play PRIVATE vigil_core)
 add_test(NAME play COMMAND test_play ${CMAKE_CURRENT_SOURCE_DIR}/data ${CMAKE_CURRENT_BINARY_DIR}/play-work)
@@ -29,6 +33,10 @@ add_executable(test_rec_multi test_rec_multi.c)
 target_link_libraries(test_rec_multi PRIVATE vigil_core)
 add_test(NAME rec_multi COMMAND test_rec_multi ${CMAKE_CURRENT_SOURCE_DIR}/data ${CMAKE_CURRENT_BINARY_DIR}/rec-multi)
 set_tests_properties(rec_multi PROPERTIES TIMEOUT 300)
+# Dahua's private protocol: hashes, packets, DHAV, events, the control connection.
+add_executable(test_dahua test_dahua.c)
+target_link_libraries(test_dahua PRIVATE vigil_core)
+add_test(NAME dahua COMMAND test_dahua)
 add_executable(test_discovery test_discovery.c)
 target_link_libraries(test_discovery PRIVATE vigil_core)
 add_test(NAME discovery COMMAND test_discovery ${CMAKE_CURRENT_SOURCE_DIR}/data)
@@ -50,11 +58,15 @@ add_test(NAME ptz COMMAND test_ptz ${CMAKE_CURRENT_BINARY_DIR})
 add_executable(test_detect test_detect.c)
 target_link_libraries(test_detect PRIVATE vigil_core)
 add_test(NAME detect COMMAND test_detect)
+# The cameras' own settings: XM's and ONVIF's wire, checks, JSON, the calls.
+add_executable(test_camset test_camset.c)
+target_link_libraries(test_camset PRIVATE vigil_core)
+add_test(NAME camset COMMAND test_camset)
 
 # src/sys on a fake root: fake /etc, /sys, /proc and /dev files, and a
 # recorder in place of ifup, mkfs, mount, date, ntpd, hostname, curl.
 add_executable(test_sys test_sys.c sys_fake.c test_sys_net.c test_sys_alias.c test_sys_time.c test_sys_curl.c
-               test_sys_disk.c test_sys_mgmt.c test_sys_maint.c test_sys_fwup.c test_sys_log.c test_sys_backup.c test_sys_stat.c test_sys_p2p.c
+               test_sys_disk.c test_sys_mgmt.c test_sys_maint.c test_sys_fwup.c test_sys_log.c test_sys_backup.c test_sys_stat.c test_sys_p2p.c test_sys_raid.c test_sys_reboot.c
                bak_fake.c)
 target_include_directories(test_sys PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(test_sys PRIVATE vigil_sys)
@@ -87,7 +99,7 @@ if(TARGET vigil_ui)
   add_executable(test_ui test_ui.c ${CMAKE_SOURCE_DIR}/src/app/ui_bridge.c ${CMAKE_SOURCE_DIR}/src/app/talk_local.c ${CMAKE_SOURCE_DIR}/src/app/ui_logs_bridge.c
                  ${CMAKE_SOURCE_DIR}/src/app/buzzer.c
                  ${CMAKE_SOURCE_DIR}/src/app/ui_mgmt.c ${CMAKE_SOURCE_DIR}/src/app/ui_bak.c ${CMAKE_SOURCE_DIR}/src/app/input_evdev.c
-                 ${CMAKE_SOURCE_DIR}/src/app/ui_ai_bridge.c ${CMAKE_SOURCE_DIR}/src/app/jpeg_dec.c
+                 ${CMAKE_SOURCE_DIR}/src/app/ui_ai_bridge.c ${CMAKE_SOURCE_DIR}/src/app/ui_cam_bridge.c ${CMAKE_SOURCE_DIR}/src/app/jpeg_dec.c
                  ${CMAKE_SOURCE_DIR}/src/app/link_ping.c ${CMAKE_SOURCE_DIR}/src/app/cam_preview.c
                  ${CMAKE_SOURCE_DIR}/src/app/ui_play_bridge.c ${CMAKE_SOURCE_DIR}/src/app/snapshot.c
                  ${CMAKE_SOURCE_DIR}/src/app/ui_status_bridge.c
@@ -104,8 +116,13 @@ if(TARGET vigil_ui)
   add_custom_target(screenshots
                     COMMAND ${CMAKE_SOURCE_DIR}/scripts/screenshots.sh ${CMAKE_BINARY_DIR}
                     DEPENDS test_ui USES_TERMINAL)
-  # ... and that it still walks through every screen.
+  # ... and that it still walks through every screen, with no control over
+  # or against another (test_ui.c's gap check), at every UI size.
   add_test(NAME ui_screenshots COMMAND test_ui --shots ${CMAKE_CURRENT_BINARY_DIR}/shots)
+  foreach(scale 70 90 100)
+    add_test(NAME ui_screenshots_${scale}
+             COMMAND test_ui --shots ${CMAKE_CURRENT_BINARY_DIR}/shots_${scale} --scale ${scale})
+  endforeach()
 
   # The zero channel: its encoders and input mapping, and src/app/kvm.c on
   # an in-memory display with the evdev reader; with --serve, the web
@@ -129,6 +146,9 @@ if(Python3_FOUND)
   add_test(NAME theme_tokens COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/gen-theme.py --check)
   # src/ui/icons.[ch] are rendered from src/ui/icons/*.svg and committed.
   add_test(NAME ui_icons COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/gen-icons.py --check)
+  # No word typed to confirm, no prompt(), in either interface.
+  add_test(NAME ui_no_typed_confirm COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/no_typed_confirm.py
+                                            ${CMAKE_SOURCE_DIR})
   if(TARGET test_ui)
     # Screenshots of the main screens against tests/ui/*.png
     # (UPDATE=1 ctest -R ui_screens rewrites them).
@@ -190,6 +210,14 @@ if(Python3_FOUND)
     add_test(NAME onvif_e2e
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/onvif_test.py $<TARGET_FILE:vigild>
                      ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264)
+    # Recordings over the RTSP server: logins and the playback permission,
+    # ffprobe and ffmpeg from a time, seeks, Scale, Rate-Control no,
+    # reverse, the gap and the end in ONVIF's replay header extension;
+    # and ONVIF Profile G: recording search, recordings, replay.
+    add_test(NAME replay_e2e
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/replay_test.py $<TARGET_FILE:vigild>
+                     ${CMAKE_CURRENT_SOURCE_DIR}/data)
+    set_tests_properties(replay_e2e PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
     # The NETIP server: XM's clients' logins, information, live view on one
     # connection or two, the LAN search, and vigil's own NETIP source
     # recording from it. Alone: it answers searches on UDP 34569.
@@ -239,6 +267,14 @@ if(Python3_FOUND)
     add_test(NAME events_e2e
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/events_test.py $<TARGET_FILE:vigild>
                      ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264)
+    # Dahua cameras over Dahua's own protocol (dahua://) against fake ones
+    # (dahua_server.py, both dialects): logins, both streams through the
+    # RTSP server (ffprobe), names, the clock, events, PTZ, the LAN search
+    # and adding over dahua://, a test by hand, a camera that drops.
+    add_test(NAME dahua_e2e
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/dahua_test.py $<TARGET_FILE:vigild>
+                     ${CMAKE_CURRENT_SOURCE_DIR}/data)
+    set_tests_properties(dahua_e2e PROPERTIES TIMEOUT 240)
     # The cameras' sound: RTSP and NETIP cameras with G.711, AAC and Opus,
     # through vigild's RTSP server (ffprobe, ffmpeg) and NETIP server.
     add_test(NAME audio_e2e
@@ -279,11 +315,31 @@ if(Python3_FOUND)
     add_test(NAME detect_e2e
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/detect_test.py $<TARGET_FILE:vigild>
                      ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264)
+    # The cameras' own image, encoding and OSD through the API against fake
+    # XM and ONVIF cameras: read, written, read back, refused, the session
+    # taking a new encoding.
+    add_test(NAME camset_e2e
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/camset_test.py $<TARGET_FILE:vigild>
+                     ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264
+                     ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h265
+                     ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_704x576.h264)
     # The firmware upgrade through the API on a fake system, with a fake
     # sysupgrade that stops vigild as the real one does.
     add_test(NAME fwup_e2e
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/fwup_test.py $<TARGET_FILE:vigild>
                      ${CMAKE_CURRENT_SOURCE_DIR}/fake_sysupgrade.sh)
+    # RAID through the API on a fake system, with a fake mdadm that does to
+    # sysfs what md does: a mirror made and recorded onto, a member failing
+    # (the alarm), replaced and rebuilt, assembled after a restart, deleted.
+    add_test(NAME raid_e2e
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/raid_test.py $<TARGET_FILE:vigild>
+                     ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264)
+    set_tests_properties(raid_e2e PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300 RUN_SERIAL TRUE)
+    # The scheduled reboot held by a firmware upload, and the hardware
+    # watchdog on a FIFO (a thread stopped alone, the whole process
+    # stopped, the magic close).
+    add_test(NAME maint_e2e
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/maint_test.py $<TARGET_FILE:vigild>)
     # Licence plates from a fake RTSP camera's ONVIF metadata track and a fake
     # majestic feed: one event per plate, the store, the search, pictures,
     # the WebSocket, the alarm for a listed plate.

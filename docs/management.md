@@ -22,17 +22,19 @@ The same actions are in the HTTP API ([api.md](api.md#management)).
 | | Alarm center | works | Every event POSTed as JSON to `http://server:port/path`, and a heartbeat. |
 | | QoS | works | DSCP marking of vigild's own packets (`qos`): off, standard (RFC 4594: video AF41, management CS2, cameras AF41, alarms AF21) or custom values 0..63 per class; applied at once. Other programs (sshd, ntpd) are not marked: the firmware's kernel has no netfilter, so no iptables `DSCP` target. |
 | | P2P | works | Camex networks joined, up to 8 (`p2p`, [p2p.md](p2p.md)): a camex client each, supervised by vigild (started again with growing pauses, only a changed entry restarted), with its state, tunnel address and mesh peers. Needs camex on the image (the firmware's `camex` package, selected by `vigil`); without it the page says so. |
-| Storage | Basic | works | The recording pool's state: size, chunks, free and recording, the medium, what the main streams and the recorded sub-streams take, the oldest video of each camera's streams, a rebuild's progress, the event images' share and what it holds ([recording.md](recording.md)); when the disk is full: overwrite the oldest recordings, or stop (event `REC disk full`); segment length in minutes (local inputs only); the recording directory; the event images' share (% of the disk). |
-| | Schedule | works | A week per camera in half hours: continuous, motion only, off. Motion only records while the camera reports a detection, or an alarm whose rule records ([api.md](api.md#alarms)), from `record.pre_s` before to `record.post_s` after ([recording.md](recording.md#pre-and-post)). |
-| | Disk Manager | works | Disks and partitions with their state; format (ext4 by default where `mkfs.ext4` exists, else exFAT; FAT32), mount, unmount. The recording targets (each disk or share recorded onto: role, group, state, SMART verdict, use, oldest video) and Record / Read only / Remove ([recording.md](recording.md#several-targets)). |
+| Storage | Basic | works | Settings only: when the disk is full: overwrite the oldest recordings, or stop (event `REC disk full`); segment length in minutes (local inputs only); the event images' share (% of the disk). No recording directory: recording goes onto each disk, array or share set to Record in Disk Manager, into its own directory there (`rec`, [below](#recording-where)). |
+| | Schedule | works | A week per camera in half hours: continuous, motion only, off. Motion only records while the camera reports a detection, or an alarm whose rule records ([api.md](api.md#alarms)), from `record.pre_s` before to `record.post_s` after ([recording.md](recording.md#pre-and-post)). Per camera, too: Record sub-stream too (`cameras[].record_sub`), also for a channel whose camera is not added yet. |
+| | Disk Manager | works | One list: a row per disk (its one partition on it; partitions of their own where a disk has several), the arrays, the shares, a disk recorded onto that is not connected; each with capacity, use, mode (Record / Read only / Not used: `record_targets`, [recording.md](recording.md#several-targets)), group, state, SMART verdict (a link to the disk's SMART in Disk Maintenance), and under a row holding recordings its oldest and newest video; format (ext4 by default where `mkfs.ext4` exists, else exFAT; FAT32), mount, unmount. |
+| | RAID | works (emulation; no board yet) | Arrays of whole disks through Linux md and mdadm: RAID 1, 0, 10, 5 where the kernel has them; made, formatted and mounted in one go, their state (clean, resyncing, degraded, rebuilding with its progress, failed) and members, a failed disk replaced and rebuilt onto, deleted; the `raid_degraded` alarm. An array is one disk to everything else ([below](#raid)). |
 | | Disk Groups | works | Which cameras record onto which disks and shares; a group of redundant disks keeps a copy. |
 | | Disk Maintenance | works | SMART of a SATA disk or a USB enclosure that passes ATA commands (verdict, identity, attributes with the important ones highlighted, self-tests and their log); a surface scan (Read, Verify, Write) with a sector map. |
-| | Disk Quota | works | The sub-streams' share of a full pool; per camera: the most space (GB) and the most days its main stream's recordings may take, whether its sub-stream is recorded too, and the same limits for that one. |
+| | Disk Quota | works | Quotas added like groups, each with its channels (a channel in one at most): the most space (GB) their main streams' recordings take together and the most days any is kept, the same for their sub-streams. Whether a channel's sub-stream is recorded is the Schedule's; the sub-streams' share of a full pool (`record.sub_share`) is the file's and the API's only. |
 | | Network Storage | works | Up to 8 shares, SMB (CIFS, SMB2/3; SMB1 only where the kernel has nothing else, guest or a user) and NFS 3 or 4 (4.2, else 4.1, else 4.0), each mounted at `/mnt/nas/<name>`; Test mounts, writes and reads a file. |
 | System | General | works | Device name (host name), language (English for now), date and time, time zone with DST, NTP, date and time format. |
 | Alarm | Live alarms, Camera events, System alarms, Actions | works | The alarm rules ([api.md](api.md#alarms), [ui.md](ui.md#alarm)): what each alarm does and when it is armed. The system's own alarms come from here ([below](#the-systems-alarms)). |
 | Operation | Export, Import, Factory reset | works | Export the configuration to a disk (or the browser, through the API), import one, reset vigil's settings or the whole firmware ([below](#configuration-export-import-factory-reset)). |
 | Account | Users, Groups | works | vigild's own users in groups with permissions, enforced by the API ([api.md](api.md#accounts-and-permissions)). The on-screen UI does not ask for a login yet. |
+| Operation | Maintenance | works | A reboot by the clock (daily, or weekly on a day, at a local time), held while the recorder is busy; the board's hardware watchdog, fed while vigild's threads turn ([below](#maintenance-scheduled-reboot-and-watchdog)). |
 | Operation | Upgrade | works | The firmware, by OpenIPC's `sysupgrade`: from OpenIPC's build index (a channel or a build), a release archive on a USB stick or disk, or an upload through the API; checked and named before anything is written, settings kept or reset ([below](#firmware-upgrade)). U-Boot is never written. |
 
 ## Where things are kept
@@ -136,14 +138,16 @@ is tried again after 5 minutes.
 The Disk Manager lists `/sys/block` (not loop, RAM, zram or flash devices)
 with each disk's partitions: model, size, filesystem (from `/proc/mounts`,
 or read from the superblock), mount point, free space and a state:
-`recording` (the recording directory is on it), `mounted`, `read-only`,
+`recording` (a recording pool is on it), `mounted`, `read-only`,
 `not mounted`, `unformatted`, `no medium`, `system`.
 
 A device that holds the system (it backs `/`, `/rom` or `/overlay`, is the
 kernel's `root=`, or is mounted somewhere other than under `/mnt`) is never
 formatted or unmounted, nor is a disk with such a partition.
 
-**Format** asks for the disk's name to be typed. Recording onto the disk is
+**Format** names the disk and what is lost and asks with a red button (the
+API's `confirm` must still be the disk's name; the screen and the web page
+fill it). Recording onto the disk is
 held first (the recording pool there closes its chunks and files, and
 opens again when the job ends), its partitions are unmounted, and then:
 
@@ -179,12 +183,181 @@ the disk `sdb`. A disk that is there but not mounted is "not mounted"
 **The recording targets** ([recording.md](recording.md#several-targets))
 are listed under the disks: each with its role (record, redundant,
 read-only), group, state (recording, ready, offline, waiting for disk,
-read-only, error), its disk's last SMART verdict, its pool's use and its
-oldest video; the mounted disks and the share not used yet are offered.
+read-only, error), its disk's last SMART verdict, its pool's use and the
+span of its video (oldest to newest); the mounted disks and the share not
+used yet are offered. A disk's model is the kernel's vendor and model
+fields without the `ATA` that libata puts in every SATA disk's vendor
+field (`WDC WD40PURZ`, not `ATA WDC WD40PURZ`), the same in Disk
+Maintenance, RAID and the API.
 Record adds one (or makes a read-only one recorded onto again), Read only
 makes it playback only, Remove takes it out of recording (its recordings
 stay on the disk). These edit the configuration (`record_targets`), so
 they work where vigild does not manage the system too.
+
+### Recording: where
+
+There is no recording directory to set. Each disk, array or share set to
+Record holds its own pool in a directory on it: `record_targets[].dir`,
+`rec` by default, under wherever the disk is mounted (`/mnt/sda1/rec`), or
+a share's `/mnt/nas/<name>/rec`. A fresh install records as soon as one
+disk is set to Record in Disk Manager. The recorder records only onto
+disks (SATA, USB block devices) and network shares, never onto its own
+flash or RAM.
+
+Two keys remain in the file, neither shown on the screen or the web page:
+`record.path`, an older file's one pool (used while `record_targets` is
+empty; the Disk Manager turns it into the target `main` on its disk the
+first time a disk's mode is changed), and `record.allow_rootfs`, for the
+host tests only, which record into the build tree.
+
+## RAID
+
+Storage > **RAID** and `/api/v1/storage/raid` ([api.md](api.md#management))
+make arrays of the recorder's disks the way recorders with several bays
+do, with the kernel's md driver doing the RAID and mdadm writing the
+superblocks (`src/sys/sys_raid.c`): vigild does no RAID of its own. An
+array is one block device, `/dev/md0`, which the Disk Manager lists,
+formats, mounts and records onto like any disk; a recording target names
+it by its filesystem's UUID like any disk.
+
+| Level | Disks | Room | Survives |
+|---|---|---|---|
+| RAID 1 (mirror) | 2 or more | one disk | all but one failing |
+| RAID 0 (stripe) | 2 or more | all of them | none: one failing loses everything |
+| RAID 10 | 4, 6, 8 | half | one disk of each mirrored pair |
+| RAID 5 | 3 or more | all but one | one |
+
+Only the levels whose module (or built-in personality) the kernel has are
+offered. RAID 6 is not: it gives two disks to parity, and these boards
+have one SATA port (more disks are USB disks, or a port multiplier's).
+
+**Making one.** Whole disks only (not a partition, not the system's
+disk, not a member of another array, at least 1 GiB); their names are
+given again to confirm, since everything on them is erased. As a job:
+recording held off their mounts and the mounts unmounted; each disk's
+old md superblock erased, its first 2 MiB zeroed and its partitions
+dropped (no old partition table or filesystem for automount.sh to mount);
+the md modules loaded (`modprobe md_mod raid1 ...`, where they are
+modules); `mdadm --create /dev/mdN --run --metadata=1.2 --level=L
+--raid-devices=N --bitmap=internal`, the bitmap but for RAID 0 (a power
+cut, common on a recorder, then costs a resync of what was being
+written, not of the whole disks); `/etc/mdadm.conf` rewritten from
+`mdadm --detail --scan` (`HOMEHOST <ignore>`: an array keeps its number
+when the host name changes); the array formatted whole (ext4 by default;
+no partition table: md0 has one minor) and mounted at `/mnt/mdN`. A new
+mirror resyncs at once ("resyncing", with its progress); it is usable
+meanwhile, and md gives recording's writes the disks first. Metadata 1.2
+puts the superblock 4 KiB in and the data after it, so a mirror's member
+holds no filesystem at its start and is never mounted on its own.
+
+**State.** Read from sysfs (`/sys/block/mdN/md`: `level`, `raid_disks`,
+`array_state`, `sync_action`, `sync_completed`, `sync_speed`, and each
+member's `dev-<name>/state` and `slot`), never from mdadm's text:
+
+| State | When |
+|---|---|
+| clean | every slot holds an in-sync member |
+| resyncing | the members made the same (after creation, after an unclean stop) |
+| rebuilding | a member being rebuilt (md's `recover`), with its progress and time left |
+| checking | a check or repair asked for |
+| degraded | a slot empty or its member failed, no rebuild under way |
+| failed | more members gone than the level can do without (RAID 10: both of a pair) |
+| inactive | assembled but not running |
+
+The members are listed by slot (an empty slot as "missing"), then spares
+and failed members. The Disk Manager shows an array as a disk ("RAID 1,
+2 disks") and each member as "raid member" with its array; a member is
+never formatted or mounted, and a disk carrying a member's superblock of
+no running array (another recorder's, an old one) may be formatted, which
+erases it.
+
+**A disk failing.** md marks the member faulty and the array runs on
+degraded; recording does not notice. The management timer looks at the
+arrays every 5 s: each change of state is an event ("RAID md0: degraded
+(sdc failed)", "RAID md0: rebuilding", "RAID md0: clean"), mailed with
+the other troubles when mail is set; a member failing or missing is an
+alarm log entry (`raid_degraded`, or `raid_failed` when the array is
+lost); and while any array is degraded, rebuilding, failed or not running
+the `raid_degraded` alarm is on, which the alarm rules turn into a
+buzzer, a popup, a mail, the alarm center (System alarms on the Alarm
+page). An array that failed takes its recording target offline as an
+unplugged disk does (`no_disk`, `disk_error`). The first sync of an array
+made here is no alarm: md makes a RAID 5 degraded and rebuilds its last
+disk ("first sync" in the events, `initial` in the API), and a mirror
+resyncs; only a member failing meanwhile is.
+
+**Replacing it.** Replace names the new disk (and, optionally, the member
+it replaces: a member that is still good but whose SMART says failing is
+taken out first, refused when the array cannot do without it). As a job:
+the new disk cleaned as for a new array, the failed and detached members
+taken out (`mdadm --remove failed`, `detached`), `mdadm --add`; md
+rebuilds onto it while recording goes on. A disk added to an array with
+nothing missing is a spare, which md uses as soon as a member fails.
+Remove takes a member out (failed first); Delete stops the array (its
+mount unmounted first, asked first with a red button; the API's
+`confirm` is the array's name) and erases the
+members' superblocks.
+
+**Assembly.** vigild assembles the arrays itself rather than an init
+script: the SATA module and USB disks come up late at boot. Every 30 s
+the timer looks for disks carrying a member's superblock that are in no
+running array; when there are some (and not the same ones it tried in
+the last 5 minutes) it runs `mdadm --assemble --scan --run` as a job:
+`--run` starts an array missing a member degraded, so a disk that died
+while the recorder was off does not stop recording. An array that comes
+up running with a filesystem is mounted at `/mnt/mdN`, as automount.sh
+mounts a disk plugged in (it has no rule for md devices); its recording
+target, named by its UUID, finds it there.
+
+### RAID and disk groups
+
+Both keep video when a disk dies, at different levels, and the pages
+offer each for what it does best:
+
+| | RAID (md) | A redundant disk group |
+|---|---|---|
+| What is copied | every block of the array: all cameras, the index, the logs | the chosen cameras' video |
+| Where | disks of this recorder, the same size | any other target: another disk, of any size, or a network share |
+| A disk dies | nothing is lost, recording does not stop; a new disk is rebuilt onto | the other copy plays; the dead target's cameras record on in the copy's group |
+| Costs | the redundant levels give half (RAID 1, 10) or one disk (RAID 5) of the room; a rebuild loads the disks for hours | the room of the copy, and the writes twice for those cameras only |
+| Protects from | a disk failing | a disk failing, the recorder's disks stolen or burnt (a copy on a share), a filesystem lost |
+
+So: an array is the answer to "a disk must not stop recording or lose
+video", for every camera, inside the recorder; a redundant group is the
+answer to "these cameras' video must also be somewhere else". They
+combine: an array as the record target and a share as the redundant
+copy of the important cameras. So the pages keep one way each and never
+two mirrors of the same thing: the RAID page makes arrays and says, under
+them, that an array is recorded onto from the Disk Manager and that a
+copy of chosen cameras elsewhere is Disk Groups' redundant group; the
+Disk Manager and Disk Groups show an array as one disk, and its members
+not at all as places to record (a member is neither formatted nor
+mounted), so a redundant group cannot be put on an array's own disks.
+
+**Measured** only in emulation, never on a board. The `ssr621q` machine
+of [qemu-bench](https://github.com/OpenIPC/qemu-bench), OpenIPC's QEMU
+models (OpenIPC `ssr621q_lite` image with the RAID option, the vigil of this
+change; a 4 GiB disk on the AHCI port and a 4 GiB `usb-storage` disk; one
+fake NETIP camera): a mirror of the two made through the API (made,
+formatted and mounted at `/mnt/md0` in 6 s, resynced at 12-48 MB/s),
+recorded onto as a target named by its UUID; the USB disk pulled (the
+monitor's `device_del`): md marked it faulty, the page's state "degraded"
+with "sda failed", the `raid_degraded` alarm and its log entry, recording
+went on without a dropped frame; a new USB disk plugged in (`device_add`)
+and put in its place: rebuilt (`recover`, about 1.5 min), the alarm
+ended; one recording span covered it all. QEMU reset (a power cut):
+vigild assembled md0 from its members (now named differently), mounted
+it, and recording resumed. On `hi3536dv100` (the same with three disks:
+the AHCI's and two USB): a RAID 5 made, recorded onto, a USB member
+pulled, a fourth disk put in its place, reset in the middle of the
+rebuild: assembled degraded, the rebuild went on from where it was,
+mounted, recording resumed. In emulation a third disk at once on
+`ssr621q` (its AHCI drive and two `usb-storage`) aborts QEMU, so RAID 5
+and 10 were not tried there; the `hi3536dv100` machine attaches no
+`if=ide` drive to its AHCI (`-device ide-hd,bus=ide.0` does). How md's
+resync shares a real disk with recording, a SATA port multiplier, a
+real disk dying (rather than vanishing), and the boards' RAM with
+raid456 loaded are unverified.
 
 ## Network storage
 
@@ -211,8 +384,8 @@ not.
 
 What the kernel can mount is looked up in `/proc/filesystems` and the
 module tree (`cifs.ko`, `nfsv3.ko`, `nfsv4.ko`); a type it cannot mount is
-said in one line, naming the kernel option. A path under
-`/mnt/nas/<name>` records onto the share (`record.path`, a
+said in one line, naming the kernel option. A share set to
+Record in Disk Manager records into `/mnt/nas/<name>/rec` (its
 `record_targets[].path`). An older `vigil.yaml` with one `nas:` object
 (mounted at `/mnt/nas` itself) is read as the share `nas`, its recording
 paths moved from `/mnt/nas/...` to `/mnt/nas/nas/...`, logged and written
@@ -304,7 +477,7 @@ by block on a thread of vigild and times each block:
 |---|---|
 | Read | `pread` with `O_DIRECT`: no page cache, the disk's own time |
 | Verify | ATA READ VERIFY SECTORS EXT through the same pass-through: the drive reads the block into nothing, no data crosses the cable. Where nothing passes it (a USB stick, some bridges), the scan reads and says so |
-| Write | destructive: each sector gets a pattern (its LBA, the scan's nonce, a fixed byte), then a second pass reads every block back and compares. The disk is opened `O_EXCL`, which the kernel refuses while a partition of it is mounted; afterwards the kernel re-reads the (now gone) partition table |
+| Write | destructive, as Victoria's Write: each sector gets a pattern (its LBA, the scan's nonce, a fixed byte), each block's write timed, and the map and the classes are the writes'. With *read back and compare* (on by default: a block that takes a write but does not keep it is found only so; `compare` in the API) a second pass reads every block back: one that does not come back as written is an error on its cell, its read time not counted. The disk is opened `O_EXCL`, which the kernel refuses while a partition of it is mounted; afterwards the kernel re-reads the (now gone) partition table, and the disk has no filesystem: the result says so and the screen offers Format (Disk Manager); nothing re-adds it by itself |
 
 Each block falls in a class by its time: under 5, 20, 50, 150, 500 ms,
 500 ms or more, or an error (a failed read, a drive error, a block that
@@ -313,15 +486,30 @@ ranges listed. The map is up to 2000 cells over the range, each the worst
 class of its blocks. The default block is 256 sectors (128 KiB);
 Victoria's thresholds assume that size.
 
-Rules: one scan at a time; whole disks only; Write only on a disk with
-nothing mounted, not the recording directory's (`record.path` under
-`/mnt/<one of its devices>`), not the system's, and with its name typed
-(the screen names its model, serial and size). Read and Verify are
-allowed on a disk in use; on a mounted one the scan's thread runs at the
-idle I/O priority so recording goes first (the CFQ scheduler honours it;
-Verify's ATA commands bypass the scheduler), and recording may still slow
-down. A format of the scanned disk waits for the scan, and so does a
-mount during Write. The scan goes on when the page is left; stopping
+Rules: one scan at a time; whole disks only. **Write** on any disk but
+the system's and a RAID member's: one in a running array (take it out of
+the array first), or one carrying the superblock of an array that is not
+running (one that did not assemble, a member missing: format it first if
+that array is no longer wanted), confirmed: the screen names its model,
+serial and size, says that everything on it is lost, that recording onto it stops (naming the
+cameras that carry on onto their group's other disks and those that stop
+recording, their group having no other) and that it is unmounted, and
+asks with a red button; the API's `confirm` is the disk's name. Then, as
+a job: recording onto it is suspended (`rec_store_suspend`: its pools
+close, its groups' other disks take their cameras), its partitions are
+unmounted, the write starts. **Read and Verify** of a disk recorded
+onto: Start asks whether recording onto it pauses for the scan (the
+times are then the surface's alone; the same suspension, as a job; the
+status says "recording paused") or goes on beside it (the scan's thread
+at the idle I/O priority so recording goes first: the CFQ scheduler
+honours it, Verify's ATA commands bypass the scheduler; the times
+include recording's). A disk not recorded onto is not asked about.
+**The suspension always ends**: when the scan ends, however it ends
+(done, stopped, failed), when it cannot start after all, and, should
+neither happen, by the management timer within a second of no scan
+running; it lives in memory only, so a restart of vigild ends it too. A
+format of the scanned disk waits for the scan, and so does a mount during
+Write. The scan goes on when the page is left; stopping
 vigild stops it after the block under way (Write leaves the disk partly
 written). Events: `disk sdb: surface scan (read) started`, `... done, 0
 bad ranges`. Errors are counted per block read or written, so Write's
@@ -339,18 +527,29 @@ files.
   `stop`: nothing is reused; a stream that needs a chunk stops with the
   event `REC disk full` and the state `disk full`, until one is free
   (recordings deleted, `DELETE /api/v1/record/recordings`).
-- `quota`: per camera, the most gigabytes and the most days of its main
-  stream (`max_gb`, `max_days`) and of its recorded sub-stream
-  (`sub_max_gb`, `sub_max_days`). A stream whose chunks (counted at their
-  full size) would go over its size takes back its own oldest chunk
-  instead of a free one; once a minute, a stream over its size (one
-  lowered meanwhile) frees its oldest chunks down to it, and its chunks
-  whose video ended more than its days ago are freed. Other cameras' and
-  the other stream's recordings are never touched.
+- `quota`: named limits, each shared by its channels (`cameras: "1,3"`;
+  a channel is in one quota at most): the most gigabytes their main
+  streams' recordings take together and the most days any of them is
+  kept (`max_gb`, `max_days`), and the same for their recorded
+  sub-streams (`sub_max_gb`, `sub_max_days`). A stream whose quota one
+  more chunk (chunks counted at their full size) would put over its size
+  takes back the oldest chunk of that kind among the quota's channels,
+  whichever recorded it, instead of a free one; once a minute, a quota
+  over its size (one lowered meanwhile) frees its channels' oldest chunks
+  down to it, and their chunks whose video ended more than its days ago
+  are freed. Channels outside the quota and the other kind of stream are
+  never touched. A local input (`capture:N`) writes files of its own: it
+  keeps an equal part of its quota's size. An older file's per-camera
+  entries are read as one quota per channel, named `CAMn`, with the same
+  limits.
 - `cameras[].record_sub`: the camera's sub-stream recorded too, into
   chunks of its own, by the same schedule and the same alarm record
-  action as its main stream. Switched on or off without reconnecting.
-- `record.sub_share`: when the pool is full, the part of it the recorded
+  action as its main stream. Switched on or off without reconnecting. Set
+  on the Schedule page per channel; a channel without a camera keeps it in
+  its empty slot of `cameras[]` (`protocol: ""`), and a camera added there
+  (the Channels page, a search's Add, `POST /api/v1/channels/N/assign`)
+  keeps it.
+- `record.sub_share` (the file and the API only): when the pool is full, the part of it the recorded
   sub-streams keep (percent); the main streams keep the rest and each
   kind reuses its own oldest chunk inside its part, so the low-resolution
   copy is kept longer ([recording.md](recording.md#sub-streams)). 0 (the
@@ -375,10 +574,10 @@ files.
 
 Still pictures ([api.md](api.md#snapshots)) are kept in one directory of
 JPEG files on the recording disk: `snapshot.path`, else next to the
-recordings (`record.path` `/mnt/sda1/rec`: `/mnt/sda1/snapshots`), or a
-USB stick by giving its path. Like a recording directory it is used only
-on a disk: never the root filesystem (the flash) unless
-`record.allow_rootfs`, never a RAM or flash filesystem, never read-only;
+recordings (`/mnt/sda1/rec`: `/mnt/sda1/snapshots`), or a
+USB stick by giving its path. Like the recordings it is used only
+on a disk: never the root filesystem (the flash; `record.allow_rootfs` is
+for the host tests), never a RAM or flash filesystem, never read-only;
 with no disk there a picture is refused, not written to the flash. The
 files' names say the channel, the time and why (`manual`, or the camera
 event: `motion`, `human`, ...). After each picture the oldest go while the
@@ -558,6 +757,94 @@ U-Boot's logo followed, and the live view was back on the new firmware
 about 34 s after the confirmation. A real NOR chip erases and programs far
 slower, so the upgrade's screen says "a few minutes".
 
+## Maintenance: scheduled reboot and watchdog
+
+Operation → Maintenance, the web interface's System → Maintenance and the
+API ([api.md](api.md#management)): what each does now (the next reboot,
+what holds it, the last one; the watchdog's state and driver), above their
+settings, `reboot` and `watchdog` in `vigil.yaml`.
+
+### Scheduled reboot
+
+`reboot.schedule` is `off`, `daily` or `weekly` (`reboot.day`, `mon` ..
+`sun`), at `reboot.time` (`HH:MM`) in the recorder's local time: the time
+zone of System → General, which vigild applies to itself when it is set.
+The management timer looks every second (`mgmt_reboot.c`, the clock in
+`src/core/autoreboot.c`):
+
+- **When.** Each day the schedule falls on has one instant: the first
+  moment the wall clock reads `HH:MM` or later. On the night the clocks
+  go forward a time they skip (02:30 in Central Europe) is the first
+  minute after the jump (03:00 summer time); on the night they go back a
+  time that comes twice is taken the first time.
+- **How.** As the UI's Exit → Reboot: `mgmt_power_request`; vigild stops
+  as on SIGTERM (every channel closes its segment, the recording store
+  its chunks and index), the disks are synced, then busybox's `reboot`.
+  The operation log gets `scheduled_reboot` (by the system, with the
+  schedule), then `reboot`.
+- **Held**, not skipped, while a firmware upgrade (vigild's or a
+  `sysupgrade` from elsewhere: its lock), a format, mount or unmount, a
+  surface scan, a video backup or a network change waiting for its
+  confirmation is under way: it goes as soon as that ends, up to two
+  hours late; after that it is skipped until the next one. Held and
+  skipped are in the operation log and the event strip.
+- **Once.** Never twice for one instant: the instant acted on is kept in
+  `/tmp/vigil-reboot.done` (RAM: a vigild started again without a reboot
+  finds it), and an instant the board has booted since is done too, so a
+  board back within the same minute (or within the repeated hour in
+  autumn) does not go again. A board up for less than five minutes
+  is not rebooted by the clock (it just was, or its clock may still be a
+  guess); a clock before 2020 (not set yet) never. An instant vigild was
+  not running for is not caught up.
+
+### Hardware watchdog
+
+With `watchdog.enabled` (the default) vigild opens `/dev/watchdog` as it
+starts, before the platform's init, sets `watchdog.timeout` (60 s; 10 to
+300) with `WDIOC_SETTIMEOUT`, and feeds it from a thread of its own every
+second (`src/sys/wdog.c`) -- but only while every thread it cannot do
+without keeps turning (`src/core/health.h`):
+
+| Thread | Silent for longer than this stops the feeding |
+|---|---|
+| the main loop (the screen; headless: the status loop) | 60 s |
+| each camera session (main, sub; it also feeds the decoder) | 120 s |
+| each recording target's writer | 180 s |
+| start-up, until the main loop turns (the platform's init) | 180 s |
+
+A decoder call that never returns, a disk that never answers, a deadlock,
+a kernel that no longer schedules vigild: the watchdog is no longer fed,
+and the board resets `timeout` seconds later. What stalled is said once
+in the log, the event strip and the operation log (`watchdog`), and on
+the page; a thread that turns again is fed again.
+
+Disarmed with the magic close (`V`, then close) when vigild stops for a
+reason it did not choose (SIGTERM: `S95vigil stop`, sysupgrade, the
+shell), as soon as its loops end, so that what follows -- a flash -- is
+not reset under it; before a shutdown or a factory reset; and when
+`watchdog.enabled` is turned off. A reboot vigild asks for (Exit, the
+API, the schedule) keeps it fed through the stop for up to 60 s and then
+leaves it counting: a reboot that hangs is finished by it.
+
+While armed vigild keeps `/var/run/vigild.watchdog` (the timeout). A
+vigild that crashed or was killed leaves it, with the dog still counting
+where the driver has the magic close, and S95vigil acts on it: it feeds
+the dog through its wait before the next start (5, 30, 120 s), so a
+crash restart does not reset the board; it disarms it when it gives up
+after a crash loop (a board that rebooted forever would be no easier to
+reach) and when it is stopped (a vigild it had to kill, under
+sysupgrade). A vigild started with the watchdog turned off disarms what
+the last one left. sysupgrade's own keeper (`watchdog_keep`) takes over a
+dog whose owner died in its flash phase, as for majestic.
+
+The drivers on vigil's boards:
+
+| Board | Driver | `/dev/watchdog` | Disarm |
+|---|---|---|---|
+| SSR621Q (infinity2m) | the kernel's `mdrv_wdt` (`CONFIG_MS_WATCHDOG=y`, watchdog core), 0x1F006000, 12 MHz | always (built in, nothing else opens it) | any close stops it: the driver has no `WDIOF_MAGICCLOSE`, so a crash disarms it too (a hang still resets the board); at most ~357 s (32-bit count at 12 MHz) |
+| hi3536dv100 | openhisilicon's `open_wdt` (an SP805 at 0x12070000) | kept loaded by `load_hisilicon` on vigil images (other images load it and take it out again); its kernel thread feeds it until vigild opens it | the magic close, with the fixed driver the vigil images build (the SDK's inverts it) |
+| hi3520dv200 | openhisilicon's `open_wdt` (SP805 at 0x20040000), installed as `wdt.ko` on vigil images, loaded by `load_hisilicon` | yes, on vigil images | the magic close |
+
 ## Configuration: export, import, factory reset
 
 Operation → **Export**, **Import** and **Factory reset** on the screen, `/api/v1/system/config/…`
@@ -576,7 +863,7 @@ archive any `tar` lists:
 | `vigil.users.yaml` | the groups, the users (name, group, enabled) and their passwords sealed for the export; no `crypt(3)` hash (an import makes new ones) |
 | `system.json` | on a system vigild manages: `hostname`, `timezone` (`zone`, `tz`), `ntp_servers`, `interfaces.eth0` (`dhcp`, `address`, `netmask`, `gateway`, `dns1`, `dns2`, `mtu`), `wifi` (`ssid`, `password` sealed, `wlandev`) |
 
-**In it:** the cameras (URLs, names, sub-streams), recording, schedule,
+**In it:** the cameras (addresses, logins, names, sub-streams), recording, schedule,
 quotas, network storage, DDNS, UPnP, mail, alarm center, QoS, the ports
 and servers (API, web, ONVIF, RTSP, NETIP), the screen's settings and
 layout, NTP on or off; vigil's users and groups; the host name, time zone,
@@ -595,7 +882,7 @@ recording disks, other programs' settings (majestic, crontab).
 the default), each password is opened with `vigil.key` and sealed again
 with a key derived from that password: `enc:p1:…`, AES-256-GCM, the
 field's path as additional data, as [security.md](security.md#configuration-export)
-describes. Without one they are left out: the cameras' URLs lose their
+describes. Without one they are left out: the cameras lose their
 password, the users theirs, root's stays out.
 
 ### Import
@@ -640,7 +927,8 @@ imported settings at once.
 
 Recordings on the disks are never touched by either level.
 
-- **vigil's settings** (`"level": "vigil"`, type `RESET` on the screen):
+- **vigil's settings** (`"level": "vigil"`; on the screen a red button
+  and a question saying what is lost):
   `vigil.yaml` becomes the image's (`/rom/etc/vigil.yaml`; vigil's
   defaults where there is none), `vigil.users.yaml` has no users, and
   `vigil.key` is made anew (nothing sealed with the old one could be
@@ -650,7 +938,7 @@ Recordings on the disks are never touched by either level.
   removed), `wlanssid` and `wlanpass` are removed (`wlandev`, the
   adapter's driver, stays) and the recorder reboots; the address may then
   change (DHCP).
-- **The whole firmware** (`"level": "factory"`, type `FACTORY`): OpenIPC's
+- **The whole firmware** (`"level": "factory"`, the same): OpenIPC's
   own reset, `firstboot`, which is `sysupgrade -n`: the overlay partition
   (`rootfs_data`) is erased (`flash_eraseall -j`, or the UBI volume
   truncated) and the board reboots into the image as flashed, every
@@ -685,6 +973,9 @@ OpenIPC firmware (or a test root) only:
 | `disk_error` | Every disk's SMART read as a job five minutes after vigild starts and every six hours (not removable ones, not flash); a cached verdict of failing is an alarm, as are the recording directory's own troubles (read-only, not a disk, an error) that the channels report, and each recording target that fails (I/O errors, an error setting it up), named in the detail. |
 | `no_disk` | A recording target whose disk is not there (unplugged, not mounted, the share gone), named in the detail, even while its cameras record into the other targets of their group; and a camera whose group has no target left. |
 | `login_lockout` | The API's, the web page's and ONVIF's logins (`api.c`) and the NETIP server's: an address locked out after five wrong passwords. |
+| `raid_degraded` | md's sysfs read every 5 s ([RAID](#raid)): an array degraded, rebuilding, failed or not running, named in the detail (`md0 degraded`), for as long as one is. |
+| `disk_warning` | The same cached SMART verdicts, looked at every minute: a disk whose verdict is Warning (Storage > Disk Maintenance's: reallocated, pending or uncorrectable sectors, command timeouts, interface CRC errors, too hot, an SSD worn out, an attribute once at its threshold) is an alarm of its own, its detail the disk and why (`sda: 8 reallocated sectors, ...`), until the verdict is good again, turns failing (then it is `disk_error`'s) or the disk goes. The verdict's changes are the alarm log's `disk_smart`, a disk gone with its warning on too (`sda: gone`); a start is the event `SMART sda warning`. |
+| `nas_lost` | Each share of `nas` that recordings or pictures go to (`record.path`, a recording target that is not read-only, `snapshot.path` under its `/mnt/nas/<name>`), looked at every 2 s: an alarm of its own, its detail the share and why (`office: the server did not answer`), while it is not mounted after its mount failed twice in a row (the first try and the retry 60 s later, so a NAS still booting with the recorder is no alarm), or once after it had been mounted (it dropped), or while it is mounted but its server left two questions in a row unanswered (a TCP connection to its port, 445 for SMB, 2049 for NFS, the options' `port=` when given, every 30 s as a job: the mount itself is never touched, a read on a hard NFS mount whose server went away would wait for ever). Over when it is mounted and answering again, or no longer recorded onto. A share used only for backups raises nothing: a backup says itself that its share is away, and a PC's share that sleeps at night would otherwise be an alarm every night. In the alarm log as `nas_lost` (start with why, stop `office: back`); the events `NAS office lost` and `NAS office back`. |
 
 The rules' mails go through the same queue as the test mail (one
 `smtp-test`-like job each, to `alarm_actions.mail_to` when set) and their
@@ -701,8 +992,8 @@ Operation -> **Logs** ([ui.md](ui.md#logs)) and `/api/v1/logs`
 | Log | What | Kept |
 |---|---|---|
 | System | The firmware's syslog (BusyBox `logread`; vigild's own lines are in it, it runs with `-s`) and the kernel's (dmesg), read when shown, filtered by level and text. | The firmware's RAM ring only. Export saves it to a disk. |
-| Alarm | A camera's events as they start and stop (`motion`, `human`, `face`, `vehicle`, ... as the camera reports them), a camera `offline` (it cannot be reached, or the stream was lost; with why) and back, `rec_failed` (writing failed), `rec_off` (no disk, not a disk, read-only) and back, `disk_full` (`record.on_full: stop`) and room again, `disk_error` (a format failed), `disk_smart` (SMART turned warning or failing, and good again), `disk_bad_sectors` (a surface scan found bad ranges), `no_decoder`, `net_down` (eth0's cable out) and back, `ip_conflict` (another device on the recorder's address) and over. Each with the time, the channel (or none), the type, start / stop, a detail. | vigild: RAM, the disk, a short copy on flash (below). |
-| Operation | Who did what: `login` (the screen, the web page, the API; NETIP, RTSP and ONVIF clients too), `login_failed` (with the user name tried, the address, how many in a row), `lockout`, `logout`, `config_saved` (the section and the names of the fields that changed, never a value: `record: path, segment`, `cameras: 2 -> 3 items; [3] url, name`), `user_added`, `user_changed`, `user_deleted`, `group_*`, `password_changed`, `reboot`, `shutdown`, `factory_reset`,
+| Alarm | A camera's events as they start and stop (`motion`, `human`, `face`, `vehicle`, ... as the camera reports them), a camera `offline` (it cannot be reached, or the stream was lost; with why) and back, `rec_failed` (writing failed), `rec_off` (no disk, not a disk, read-only) and back, `disk_full` (`record.on_full: stop`) and room again, `disk_error` (a format failed), `disk_smart` (SMART turned warning or failing, and good again or the disk gone), `disk_bad_sectors` (a surface scan found bad ranges), `no_decoder`, `net_down` (eth0's cable out) and back, `ip_conflict` (another device on the recorder's address) and over, `nas_lost` (a share recorded onto not mounted or not answering, with why) and back. Each with the time, the channel (or none), the type, start / stop, a detail. | vigild: RAM, the disk, a short copy on flash (below). |
+| Operation | Who did what: `login` (the screen, the web page, the API; NETIP, RTSP and ONVIF clients too), `login_failed` (with the user name tried, the address, how many in a row), `lockout`, `logout`, `config_saved` (the section and the names of the fields that changed, never a value: `record: path, segment`, `cameras: 2 -> 3 items; [3] host, password, name`), `user_added`, `user_changed`, `user_deleted`, `group_*`, `password_changed`, `reboot`, `shutdown`, `factory_reset`,
 `config_export`, `config_import`, `config_reset`, `ptz_preset_set` /
 `remove` / `rename`, `alarm_ack` (an alarm acknowledged: its id, or `all: N`), `start` and `stop` of vigild, `disk_format`, `disk_mount`, `disk_unmount`, `scan_start` / `pause` / `resume` / `stop`, `smart_selftest`, `network_changed` / `confirmed` / `rolled_back`, `wifi_changed`, `time_zone_set`, `clock_set`, `ntp_servers_set`, `hostname_set`, `log_export`. Each with the user, where from (`screen`, `web`, `api`, `onvif`, `netip`, `rtsp`, `system`) and a detail. | As the alarm log. |
 
@@ -809,6 +1100,7 @@ Found on the ssr621q image (`ssr621q_lite`, OpenIPC/firmware branch
 | Format exFAT | `mkfs.exfat` | there (exfatprogs) |
 | Format FAT32 | busybox `mkfs.vfat` | there |
 | SATA disks | the SATA host module | loaded at boot |
+| RAID | md (`md_mod`, `raid0`, `raid1`, `raid10`, `raid456` modules, loaded by vigild) and `mdadm` | the `vigil` package's RAID option (`BR2_PACKAGE_VIGIL_RAID`), on in `ssr621q_lite` and `hi3536dv100_lite` |
 | SMB storage | the `cifs` module with SMB2/3 | there, as a module |
 | NFS storage | NFS v3 (`nfsv3`, loaded by vigild; mounted with `addr=`, `nolock`, `vers=3`) | there, as a module |
 | RTC | `hwclock` and `/dev/rtc0` | `hwclock` there; `CONFIG_MS_RTC=y` |

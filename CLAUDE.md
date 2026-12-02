@@ -10,7 +10,8 @@ before changing anything structural.
 ## What this is
 
 `vigil` is the DVR/NVR application for cheap recorder boards running OpenIPC:
-one daemon, `vigild`, that takes cameras over RTSP or NETIP (or local analog
+one daemon, `vigild`, that takes cameras over RTSP, NETIP or Dahua's own
+protocol (or local analog
 inputs on DVR boards), shows them on HDMI with an LVGL UI for mouse and keyboard, and
 records the compressed streams without re-encoding. One source tree builds for
 HiSilicon (hi3536dv100, hi3520dv200), Rockchip (RK3588) and a hardware-free
@@ -41,8 +42,9 @@ comments; options override the file.
   USB mouse's would.) It reads
   snapshots (`channels_status`, `config_get`, its own `events` cursor) and
   writes the configuration store; the main thread applies a new generation.
-  Camera passwords never leave the process: redact URLs
-  (`schema_redact_url`) in API output and logs. In vigil's files every
+  Camera passwords never leave the process: a camera's login is fields
+  (`cam_addr.h`), never part of a URL, and its password is a sealed secret,
+  `***` in API output and never logged. In vigil's files every
   password is sealed (`src/core/secret.h`, `docs/security.md`): a new
   secret setting is a `SCHEMA_SECRET` field, which `config.c` seals.
 - **Pixels never pass through the core.** Decoded or captured pictures stay
@@ -67,7 +69,7 @@ comments; options override the file.
   setting as a table row), `schema_yaml.c` (the file's YAML, via libyaml,
   to and from the same cJSON document), `config.c` (the file and the store).
 - `src/core/ptz*.c` — moving the cameras (PTZ): a worker per channel,
-  NETIP and ONVIF backends, the moves' safety stops (`docs/api.md`, PTZ).
+  NETIP, Dahua and ONVIF backends, the moves' safety stops (`docs/api.md`, PTZ).
 - `src/core/detect*.c` — what the cameras detect and how they are set
   (motion grid, sensitivities, lines, fields), read from and written to
   the camera over NETIP's `Detect.*` configuration (`netip_ctl.c`, a
@@ -75,6 +77,11 @@ comments; options override the file.
   when asked, read back after. `ai_events.c`: their events found again
   (the store's event log, the alarm log, the pictures) and counted, for
   the AI page and `/api/v1/ai/*`.
+- `src/core/camset*.c` — a camera's own settings (image, encoding, OSD),
+  read and written in its protocol behind `cs_ops_t` (`camset_netip.c`:
+  XM's configuration; `camset_onvif.c`: Imaging, Media, Media2), a part
+  one protocol lacks asked of the other; written only when asked, read
+  back after; an encoding change makes the channel connect again.
 - `src/core/plate*.c` — the licence plates the cameras read: the hub
   (one event per plate, look-alike matching, `plate.c`), the ONVIF
   analytics metadata track's documents (`plate_onvif.c`) and OpenIPC
@@ -89,7 +96,9 @@ comments; options override the file.
   events and the recorder's own alarms matched with `alarm_rules`, their
   actions run from a worker through callbacks the app sets.
 - `src/core/source/` — camera protocols behind `source_ops_t`: RTSP
-  (`rtsp_client`, `rtp_depay`), NETIP, `capture:N`. A new protocol is one
+  (`rtsp_client`, `rtp_depay`), NETIP, Dahua's private protocol
+  (`source_dahua.c`; the packets and DHAV in `src/core/dahua_proto.c`, a
+  connection in `dahua_ctl.c`), `capture:N`. A new protocol is one
   `source_<name>.c` listed in `source.c`.
 - `src/hal/` — the platform contract, declarations only.
 - `src/platform/<name>/` — one HAL implementation per SoC family;
@@ -114,7 +123,9 @@ comments; options override the file.
   interfaces, time zone and NTP, host name, disks (with SMART and a surface
   scan), network storage, mail and DDNS through curl, and `mgmt.c`, the jobs and timers both front ends use;
   `mgmt_backup.c`, where backups may go; `mgmt_p2p.c`, the camex clients of
-  the P2P networks (`docs/p2p.md`).
+  the P2P networks (`docs/p2p.md`); `mgmt_reboot.c`, the scheduled reboot
+  (its clock, pure, in `src/core/autoreboot.c`); `wdog.c`, the hardware
+  watchdog, fed while the threads that beat in `src/core/health.h` turn.
   Linux, outside the POSIX-only core; every file and command goes through
   `sys.h` (a root prefix and replaceable actions), so `test_sys` runs it all
   on a fake system.
@@ -123,7 +134,7 @@ comments; options override the file.
 - `tests/` — `test_core.c` unit tests, `test_api.c` (password check),
   `test_kvm.c` and `web_test.py` (the zero channel), `webui_test.py`
   (the web interface, with Chrome when there is one), a NETIP
-  camera emulator, a GStreamer RTSP server, the scripts that run `vigild`
+  camera emulator, a Dahua one (`dahua_server.py`, `dahua_test.py`), a GStreamer RTSP server, the scripts that run `vigild`
   against them, `api_test.py` (the API end to end), and `test_ui.c` with
   `ui_compare.py` (the UI headless, screenshots against `tests/ui/*.png`;
   `live_search_shots.sh`: a search on the Channels page filling as fake

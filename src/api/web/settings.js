@@ -53,7 +53,7 @@
       return { el, get: () => el.checked, set: (x) => { el.checked = !!x; } };
     }
     if (f.type === 'enum') {
-      el = h('select', f.values.map((x) => h('option', { value: x }, x)));
+      el = h('select', f.values.map((x) => h('option', { value: x }, x || '—')));
       el.value = v == null ? f.default : v;
       return { el, get: () => el.value, set: (x) => { el.value = x; } };
     }
@@ -77,12 +77,13 @@
     return r;
   }
 
-  // A form over an object section (or some of its fields).
-  function objForm(sec, doc, only) {
+  // A form over an object section (or some of its fields, or all but `hide`).
+  function objForm(sec, doc, only, hide) {
     const ws = {}, rows = [];
     const el = h('div.panel');
     for (const f of sec.fields) {
       if (only && only.indexOf(f.key) < 0) continue;
+      if (hide && hide.indexOf(f.key) >= 0) continue;
       const w = ws[f.key] = widget(f, doc[f.key]);
       const help = (f.help || '') + (f.live === false ? ' Takes effect when vigild starts again.' : '');
       const r = row(f.label || f.key, w.el, help, f.path);
@@ -131,7 +132,7 @@
       const doc = await VG.get('/config/' + key);
       title(pane, opt.title || s.label, opt.lead || s.help);
       const parts = (opt.parts || [[null, null]]).map(([head, only]) => {
-        const f = objForm(s, doc, only);
+        const f = objForm(s, doc, only, opt.hide);
         if (head) pane.appendChild(h('h4', head));
         pane.appendChild(f.el);
         return f;
@@ -207,7 +208,8 @@
   async function cameras(pane) {
     const s = (await sections()).cameras;
     let cams = await VG.get('/config/cameras');
-    title(pane, 'Cameras', 'One camera per channel, in tile order: the first is CAM1. Passwords are shown as *** and kept unless changed. ' +
+    title(pane, 'Cameras', 'One camera per channel, in tile order: the first is CAM1. Each is its protocol, host, port, user and ' +
+      'password (any characters), and what its protocol needs. Passwords are shown as *** and kept unless changed. ' +
       'Search finds cameras on the network (the Search page).');
     const box = h('div.scroll'), editor = h('div');
     pane.appendChild(box);
@@ -219,38 +221,61 @@
       const what = st === 'live' ? (c.codec || '') + ' ' + (c.width ? c.width + '×' + c.height : '') + (c.fps ? ' ' + c.fps + ' fps' : '') : (c.state || st);
       return h('span', h('span.dot.' + (cls || 'none')), what);
     }
+    // Where a camera is, for the list: never its user or password.
+    function where(c) {
+      if (!c.protocol) return '';
+      if (c.protocol === 'capture') return 'local input ' + c.channel;
+      const host = (c.host || '?').indexOf(':') >= 0 ? '[' + c.host + ']' : c.host || '?';
+      return c.protocol + '://' + host + (c.port ? ':' + c.port : '') +
+        (c.protocol === 'rtsp' ? c.path || '/' : ' ch ' + ((c.channel || 0) + 1) + (c.stream === 'sub' ? ' sub' : ''));
+    }
     function draw() {
       box.textContent = '';
       const n = Math.max(cams.length, (VG.status && VG.status.platform && VG.status.platform.max_channels) || 0);
       const tb = h('tbody');
       for (let i = 0; i < Math.min(n, s.max_items || 16); ++i) {
         const c = cams[i] || {};
-        tb.appendChild(h('tr', { dataset: { path: 'cameras[' + i + '].url' } }, h('td', 'CAM' + (i + 1)), h('td', c.name || ''),
-          h('td', { style: { wordBreak: 'break-all' } }, c.url || h('span.muted', 'none')), h('td', stat(i)),
-          h('td', h('button', { type: 'button', on: { click: () => edit(i) } }, c.url ? 'Edit' : 'Add'))));
+        tb.appendChild(h('tr', { dataset: { path: 'cameras[' + i + '].host' } }, h('td', 'CAM' + (i + 1)), h('td', c.name || ''),
+          h('td', { style: { wordBreak: 'break-all' } }, where(c) || h('span.muted', 'none')), h('td', stat(i)),
+          h('td', h('button', { type: 'button', on: { click: () => edit(i) } }, c.protocol ? 'Edit' : 'Add'))));
       }
-      box.appendChild(h('table.t', h('thead', h('tr', ['Channel', 'Name', 'URL', 'State', ''].map((x) => h('th', x)))), tb));
+      box.appendChild(h('table.t', h('thead', h('tr', ['Channel', 'Name', 'Address', 'State', ''].map((x) => h('th', x)))), tb));
     }
+    // The fields a protocol uses; the others are hidden (and kept).
+    const uses = {
+      host: (p) => p && p !== 'capture', port: (p) => p && p !== 'capture', user: (p) => p && p !== 'capture',
+      password: (p) => p && p !== 'capture', channel: (p) => p === 'netip' || p === 'dahua' || p === 'capture',
+      stream: (p) => p === 'netip' || p === 'dahua', path: (p) => p === 'rtsp', sub_path: (p) => p === 'rtsp',
+    };
     function edit(i) {
       editor.textContent = '';
       const doc = Object.assign({}, cams[i] || {});
       if (!cams[i]) for (const f of s.fields) doc[f.key] = f.default;
       const f = objForm(s, doc);
       for (const r of f.el.querySelectorAll('.row')) r.dataset.path = r.dataset.path.replace('[]', '[' + i + ']');
+      const proto = f.el.querySelector('.row[data-path="cameras[' + i + '].protocol"] select');
+      const sync = () => {
+        for (const r of f.el.querySelectorAll('.row')) {
+          const k = r.dataset.path.replace(/^.*\./, '');
+          if (uses[k]) r.classList.toggle('hidden', !uses[k](proto ? proto.value : ''));
+        }
+      };
+      if (proto) proto.addEventListener('change', sync);
+      sync();
       editor.appendChild(h('h4', 'CAM' + (i + 1)));
       editor.appendChild(f.el);
       editor.appendChild(h('div.acts',
         h('button.primary', { type: 'button', on: { click: () => save(i, f.collect()) } }, 'Save'),
-        cams[i] && cams[i].url ? h('button.danger', { type: 'button', on: { click: () => { if (confirm('Remove CAM' + (i + 1) + '?')) save(i, null); } } }, 'Remove') : null,
+        cams[i] && cams[i].protocol ? h('button.danger', { type: 'button', on: { click: () => { if (confirm('Remove CAM' + (i + 1) + '?')) save(i, null); } } }, 'Remove') : null,
         h('button', { type: 'button', on: { click: () => { editor.textContent = ''; } } }, 'Close')));
       editor.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     }
     async function save(i, item) {
       const list = cams.slice();
-      while (list.length < i) list.push({ url: '' });
+      while (list.length < i) list.push({ protocol: '' });
       if (item) list[i] = item;
       else if (i === list.length - 1) list.pop();
-      else list[i] = { url: '' };
+      else list[i] = { protocol: '' };
       const r = await VG.api('PUT', '/config/cameras', list);
       if (!r.ok) { showErrors(pane, r); return; }
       cams = r.data;
@@ -332,7 +357,14 @@
       return e;
     });
     const grid = h('div.scroll');
+    // Whether the channel's sub-stream is recorded too (cameras[].record_sub),
+    // by the same week; a channel without a camera keeps it in its empty slot.
+    let cams = await VG.get('/config/cameras');
+    const subs = cams.map((c) => c.record_sub === 'on');
+    const sub = h('input', { type: 'checkbox' });
+    sub.onchange = () => { subs[Number(cam.value) - 1] = sub.checked; };
     pane.appendChild(h('div.acts', h('label', 'Camera '), cam, h('span', '  '), brushes,
+      h('label', { title: 'The channel\'s sub-stream recorded too, beside the main stream, by this week: for playback over slow links, and kept longer where a disk quota says so.' }, sub, ' Record sub-stream too'),
       h('button', { type: 'button', on: { click: () => { const w = week(); for (const d of DAYS) w[d] = w.mon; draw(); } } }, 'Monday to every day'),
       h('button', { type: 'button', on: { click: () => { const w = week(); for (const d of DAYS) w[d] = brush.repeat(48); draw(); } } }, 'All week')));
     pane.appendChild(grid);
@@ -365,7 +397,9 @@
     }
     const up = () => { painting = false; };
     window.addEventListener('pointerup', up);
-    cam.onchange = draw;
+    const showSub = () => { sub.checked = !!subs[Number(cam.value) - 1]; };
+    cam.onchange = () => { showSub(); draw(); };
+    showSub();
     draw();
     pane.appendChild(saveBar(async () => {
       // A week that is all Continuous is no entry, as the on-screen page writes it.
@@ -373,6 +407,20 @@
       const r = await VG.api('PUT', '/config/schedule', body);
       if (!r.ok) { showErrors(pane, r); return; }
       weeks = r.data;
+      // The sub-streams, where changed: empty slots made up to a channel set.
+      const list = cams.slice();
+      let changed = false;
+      subs.forEach((on, i) => {
+        if (!!on === (list[i] ? list[i].record_sub === 'on' : false)) return;
+        while (list.length <= i) list.push({ protocol: '' });
+        list[i] = Object.assign({}, list[i], { record_sub: on ? 'on' : 'off' });
+        changed = true;
+      });
+      if (changed) {
+        const rc = await VG.api('PUT', '/config/cameras', list);
+        if (!rc.ok) { showErrors(pane, rc); return; }
+        cams = rc.data;
+      }
       draw();
       VG.toast('Saved', 'ok');
     }, () => VG.route()));
@@ -722,11 +770,16 @@
       return h('button', { type: 'button', on: { click: async () => {
         let body = {};
         if (what === 'format') {
-          const fs = prompt('Filesystem for ' + k.name + ' (' + formats.join(', ') + '):', formats[0]);
-          if (!fs) return;
-          const c = prompt('Formatting erases everything on ' + k.name + '. Type its name (' + k.name + ') to go on:');
-          if (c !== k.name) return;
-          body = { fs, confirm: c };
+          // A warning and a red button; the API's confirm (the disk's
+          // name) is filled here, a guard against a call made by mistake.
+          const fs = h('select', formats.map((f) => h('option', { value: f }, f)));
+          const ok = await VG.ask({ title: 'Format ' + k.name + '?', yes: 'Format', body: [
+            h('p', (k.model ? k.model + ', ' : '') + gb(k.size) + '.'),
+            h('p', 'Everything on it is erased: its partitions, files and recordings. Recording onto it pauses '
+              + 'while it is formatted. It cannot be undone.'),
+            h('label', 'Filesystem ', fs)] });
+          if (!ok) return;
+          body = { fs: fs.value, confirm: k.name };
         }
         const r = await VG.api('POST', '/disks/' + encodeURIComponent(k.name) + '/' + what, body);
         if (!r.ok && r.status !== 202) { VG.toast(VG.why(r), 'bad'); return; }
@@ -780,7 +833,10 @@
       if (!r.ok) { scan.appendChild(h('p.muted', VG.why(r))); return; }
       const s = r.data;
       if (s.state === 'idle') { scan.appendChild(h('p.muted', 'No scan has run since vigild started.')); return; }
-      scan.appendChild(kv([['State', s.state + (s.message ? ': ' + s.message : '')], ['Disk', s.disk + ' ' + (s.model || '')], ['Mode', s.mode],
+      const live = s.state === 'running' || s.state === 'paused';
+      scan.appendChild(kv([['State', s.state + (s.message ? ': ' + s.message : '')], ['Disk', s.disk + ' ' + (s.model || '')],
+        ['Mode', s.mode + (s.mode === 'write' ? (s.compare ? ', read back and compared' : ', no read-back') : '')],
+        live && s.recording_paused ? ['Recording', 'paused onto this disk for the scan; it resumes when the scan ends'] : null,
         ['Progress', s.progress != null ? s.progress + ' %' : null], ['Speed', s.mbps != null ? s.mbps + ' MB/s' : null],
         ['Bad blocks', s.counts ? String(s.counts.error) : null]]));
     }
@@ -827,6 +883,49 @@
       if (!r.ok) { showErrors(pane, r); return; }
       VG.toast('Saved', 'ok');
     }, () => VG.route()));
+  }
+
+  // System -> Maintenance: the scheduled reboot and the hardware watchdog,
+  // what they do now (GET /system/maintenance) above their settings (the
+  // reboot and watchdog sections).
+  async function maintenancePage(pane) {
+    title(pane, 'Maintenance', 'A reboot by the clock, and the board\'s hardware watchdog: vigild feeds it while the screen, the cameras and the recording keep turning, so a board that hangs resets itself.');
+    const now = h('div');
+    pane.appendChild(h('h4', 'Now'));
+    pane.appendChild(now);
+    let gone = false;
+    async function fill() {
+      const r = await VG.api('GET', '/system/maintenance');
+      if (gone || !r.ok) return;
+      const b = r.data.reboot, w = r.data.watchdog;
+      const next = !b.scheduled ? 'None: no reboot is scheduled.' :
+        b.held ? b.held_local + ', held: ' + (b.held_by || 'busy') + '. It goes as soon as that ends (2 hours at most).' : b.next_local || '-';
+      now.textContent = '';
+      now.appendChild(kv([['Next reboot', next], ['Last', b.last || '-'], ['Watchdog', w.state || (w.enabled ? 'not started' : 'off')],
+        ['Driver', w.armed ? (w.driver || '/dev/watchdog') + ', ' + w.timeout + ' s' + (w.magic_close ? '' : '; cannot be disarmed') : '-']]));
+    }
+    await fill();
+    const timer = setInterval(fill, 2000);
+    const sec = await sections();
+    const parts = [];
+    for (const key of ['reboot', 'watchdog']) {
+      const doc = await VG.get('/config/' + key);
+      pane.appendChild(h('h4', sec[key].label));
+      const f = objForm(sec[key], doc);
+      pane.appendChild(f.el);
+      parts.push({ key, doc, f });
+    }
+    pane.appendChild(saveBar(async () => {
+      for (const p of parts) {
+        const r = await VG.api('PUT', '/config/' + p.key, Object.assign({}, p.doc, p.f.own()));
+        if (!r.ok) { showErrors(pane, r); return; }
+        Object.assign(p.doc, r.data);
+        p.f.clear();
+      }
+      VG.toast('Saved', 'ok');
+      fill();
+    }, () => VG.route()));
+    return () => { gone = true; clearInterval(timer); };
   }
 
   function power(pane) {
@@ -1035,11 +1134,22 @@
   const S = (group, id, t, perm, render, order) => VG.subpage({ group, id, title: t, perm, render, order });
   S('channels', 'cameras', 'Cameras', 'cameras', cameras, 10);
   S('channels', 'search', 'Search', 'cameras', search, 20);
-  S('recording', 'record', 'Recording', 'storage', sectionPage('record'), 10);
+  // Where recording goes is automatic (a directory on each disk set to
+  // Record), the root filesystem is for the host tests, the sub-streams'
+  // share is the file's and the API's: none of them here.
+  S('recording', 'record', 'Recording', 'storage', sectionPage('record', {
+    lead: 'Recording goes onto the disks, arrays and shares set to Record (on the recorder\'s Disk Manager), each in a directory of its own: there is no directory to set.',
+    hide: ['path', 'allow_rootfs', 'sub_share'],
+  }), 10);
   S('recording', 'schedule', 'Schedule', 'storage', schedule, 20);
   S('recording', 'quota', 'Disk quota', 'storage', arrayPage('quota', {
-    empty: 'No quotas: every camera may use the whole disk.',
-    fresh: (o, items) => { o.camera = Math.max(0, ...items.map((x) => x.camera || 0)) + 1; },
+    empty: 'No quotas: every channel may use the whole disk.',
+    fresh: (o, items) => {
+      // A name of its own: quotaN, the first N not taken.
+      let k = items.length + 1;
+      while (items.some((x) => x.name === 'quota' + k)) ++k;
+      o.name = 'quota' + k;
+    },
   }), 30);
   S('display', 'output', 'Output', 'system', sectionPage('display', {
     title: 'Output', lead: 'The recorder\'s HDMI/VGA output: these change the monitor, not this page.',
@@ -1070,6 +1180,7 @@
   S('system', 'ui', 'On-screen UI', 'system', sectionPage('ui'), 20);
   S('system', 'api', 'HTTP API', 'users', sectionPage('api'), 30);
   S('system', 'web', 'Web interface', 'users', sectionPage('web'), 40);
+  S('system', 'maintenance', 'Maintenance', 'system', maintenancePage, 85);
   S('system', 'power', 'Power', 'system', power, 90);
   // What the firmware-upgrade and configuration-backup branches deliver.
   // What the firmware-upgrade branch delivers.

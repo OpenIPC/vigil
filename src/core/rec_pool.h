@@ -27,6 +27,17 @@
 #define REC_PS_BYTES    256
 #define REC_IDLE_CLOSE  60              /* a stream silent this long closes its chunk (s) */
 
+/* A quota: cameras (bit c for camera c + 1) sharing, per stream kind (0
+ * main, 1 sub), the most their chunks may take together, in bytes (each
+ * chunk counted at its full size), and the oldest any of them may be.
+ * 0: none. A camera is in one quota at most (the first that has it). */
+#define REC_QUOTAS      REC_CAMS
+typedef struct {
+    uint32_t cams;
+    uint64_t bytes[REC_STREAMS];
+    time_t   age[REC_STREAMS];
+} rec_quota_t;
+
 /* The pool's file operations, replaceable by the power-cut tests. */
 typedef struct {
     ssize_t (*pwrite)(int fd, const void *buf, size_t len, off_t off);
@@ -42,10 +53,8 @@ typedef struct {
     unsigned flush_s;                   /* 0: by the medium (rec_media_flush) */
     unsigned index_save_s;
     int      stop_when_full;
-    /* Per camera and stream (0 main, 1 sub): the most it may keep, in
-     * bytes (its chunks counted at their full size) and in age. 0: none. */
-    uint64_t quota_bytes[REC_CAMS][REC_STREAMS];
-    time_t   quota_age[REC_CAMS][REC_STREAMS];
+    /* The quotas (rec_quota_t); an entry without cameras is none. */
+    rec_quota_t quota[REC_QUOTAS];
     /* The sub-streams' share of the pool when it is full, percent (0: no
      * split, the oldest chunk goes whichever stream it holds): each
      * stream kind is a ring of its own inside its share (pick_chunk,

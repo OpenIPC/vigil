@@ -64,7 +64,8 @@ static int rtsp_src_create(source_t *s)
 {
     rtsp_src_t *r = calloc(1, sizeof *r);
     if (!r) return -1;
-    if (rtsp_init(&r->rtsp, s->url) < 0) {
+    const cam_addr_t *c = &s->addr;
+    if (rtsp_init(&r->rtsp, c->host, cam_port(c), c->user, c->password, c->path) < 0) {
         free(r);
         return -1;
     }

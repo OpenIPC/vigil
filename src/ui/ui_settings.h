@@ -21,6 +21,8 @@
 #ifndef UI_SETTINGS_H
 #define UI_SETTINGS_H
 
+#include <stdint.h>
+
 #include "lvgl.h"
 #include "ui_app.h"
 
@@ -77,19 +79,33 @@ void ui_ai_open(int first);
 int  ui_ai_picture_area(lv_area_t *out);
 int  ui_ai_viewer_open(void);
 
+/* A camera's own settings (ui_camset.c): channel `ch`'s (0-based) image,
+ * encoding and OSD, read from the camera and written to it; `first` the
+ * sub-page. Saving needs the cameras permission. */
+enum { UI_CAMSET_IMAGE, UI_CAMSET_ENCODING, UI_CAMSET_OSD };
+void ui_camset_open(int ch, int first);
+
 /* Display (ui_set_display.c; ui_display_open in ui_app.h: Output first). */
 enum { UI_DISPLAY_OUTPUT, UI_DISPLAY_OSD };
 void ui_display_open_at(int first);
 
 /* Storage's sub-pages, for the context menu's Record. */
-enum { UI_STORAGE_BASIC, UI_STORAGE_SCHEDULE, UI_STORAGE_DISKS, UI_STORAGE_MAINT, UI_STORAGE_QUOTA, UI_STORAGE_NAS };
+enum { UI_STORAGE_BASIC, UI_STORAGE_SCHEDULE, UI_STORAGE_DISKS, UI_STORAGE_RAID, UI_STORAGE_GROUPS, UI_STORAGE_MAINT,
+       UI_STORAGE_QUOTA, UI_STORAGE_NAS };
 
 /* Storage > Disk Maintenance (ui_set_maint.c): SMART and the surface
  * scan. ui_maint_scan_line: while a scan runs, a line about it (and its
  * disk) for the Disk Manager; 1, else 0. */
 void *ui_maint_open(ui_set_t *s, lv_obj_t *pane);
 void  ui_maint_close(void *st);
+/* The disk (sda) the page opens on next, at its SMART: Disk Manager's
+ * Health leads there. */
+void  ui_maint_select(const char *disk);
 int   ui_maint_scan_line(char *out, size_t cap, char *disk, size_t dcap);
+
+/* Storage > RAID (ui_set_raid.c): the arrays, replacing a disk, a new array. */
+void *ui_raid_open(ui_set_t *s, lv_obj_t *pane);
+void  ui_raid_close(void *st);
 
 /* Operation > Status (ui_status.c): a tile per part of the box, each
  * with its figures and a graph of the last 10 minutes. */
@@ -101,7 +117,8 @@ void *ui_fwup_open(ui_set_t *s, lv_obj_t *pane);
 void  ui_fwup_close(void *st);
 /* Operation, on entry `first`. */
 enum {
-    UI_OPERATION_STATUS, UI_OPERATION_INFO, UI_OPERATION_BITRATE, UI_OPERATION_UPGRADE, UI_OPERATION_EXPORT, UI_OPERATION_IMPORT, UI_OPERATION_RESET,
+    UI_OPERATION_STATUS, UI_OPERATION_INFO, UI_OPERATION_BITRATE, UI_OPERATION_UPGRADE, UI_OPERATION_MAINT,
+    UI_OPERATION_EXPORT, UI_OPERATION_IMPORT, UI_OPERATION_RESET,
     UI_OPERATION_LOGS,
 };
 void  ui_operation_open(int first);
@@ -123,6 +140,24 @@ int ui_set_section_index(const char *key);
 /* A form of the object section `key` inside `parent` (NULL if none). */
 ui_form_t *ui_set_form(ui_set_t *s, lv_obj_t *parent, const char *key);
 
+/* ---- channels, where something is set up per channel ---------------------------------
+ * A schedule, a disk group, a quota or an alarm rule can be set up before
+ * the channel's camera is added: those pages offer every channel the
+ * platform has, the ones without a camera yet dimmed (ui_chan_btn_unset)
+ * but chosen like the others. Pages for what only a camera has (live
+ * view, playback, PTZ, the camera's own settings) list its cameras. */
+
+/* The channels, 0-based, into `chans` (at most `max`): every one the
+ * platform has, and any further one that has a camera. Their count.
+ * `has_cam` (may be NULL): bit c set where channel c has a camera (a
+ * URL in cameras[]). */
+int ui_set_channels(int *chans, int max, uint64_t *has_cam);
+/* Channel `ch`'s square (ui_chan_btn), dimmed without a camera. */
+lv_obj_t *ui_set_chan_btn(lv_obj_t *parent, int ch, uint64_t has_cam);
+/* ui_chan_pick of every channel (ui_set_channels), joined to the page's
+ * group: choice i is channel i - 1 after `first`, channel i without. */
+lv_obj_t *ui_set_chan_pick(ui_set_t *s, lv_obj_t *parent, const char *first, int sel);
+
 /* ---- building blocks for the sub-pages ---------------------------------------------- */
 
 /* A titled group of rows (a panel); returns the panel to add rows to. */
@@ -132,6 +167,9 @@ lv_obj_t *ui_set_section(lv_obj_t *pane, const char *title);
 lv_obj_t *ui_set_row(lv_obj_t *sect, const char *label, const char *help);
 /* A line of text (wrapped), in `color` (UI_C(TEXT2), UI_C(WARN), ...). */
 lv_obj_t *ui_set_note(lv_obj_t *parent, const char *text, lv_color_t color);
+/* A table's "nothing here yet" line under its header row: kept off the
+ * header's line and in line with the columns. */
+lv_obj_t *ui_set_empty(lv_obj_t *table, const char *text);
 /* "label   value" read-only rows; returns the value label. */
 lv_obj_t *ui_set_info(lv_obj_t *sect, const char *label, const char *value);
 

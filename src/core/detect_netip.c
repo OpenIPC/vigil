@@ -294,7 +294,7 @@ static cJSON *of_channel(cJSON *v, int ch)
 static int raw_read(raw_t *r, const det_camera_t *cam, const volatile int *quit, char *err, size_t cap)
 {
     memset(r, 0, sizeof *r);
-    if (netip_ctl_init(&r->c, cam->url, quit, err, cap) < 0) return -1;
+    if (netip_ctl_init(&r->c, &cam->addr, quit, err, cap) < 0) return -1;
     if (netip_ctl_login(&r->c, err, cap) < 0) return -1;
     int ret, any = 0;
     char e[160];

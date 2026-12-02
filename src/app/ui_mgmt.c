@@ -23,6 +23,7 @@
 #include "sys_nas.h"
 #include "sys_smart.h"
 #include "ui_bridge.h"
+#include "wdog.h"
 #ifdef VIGIL_HAVE_USERS
 #include "api.h"
 #include "backup.h"
@@ -368,10 +369,67 @@ static int disks(ui_disk_t *out, int max)
         CP(u->uuid, d[i].uuid);
         CP(u->label, d[i].label);
         u->usb = d[i].usb;
+        u->raid = d[i].raid;
+        CP(u->array, d[i].array);
     }
     free(d);
     return n;
 }
+
+/* ---- RAID --------------------------------------------------------------------------- */
+
+static int raid_supported(char *why, size_t cap) { return sys_raid_supported(why, cap); }
+
+static int raids(ui_raid_t *out, int max)
+{
+    sys_raid_t *a = calloc(SYS_RAID_MAX, sizeof *a);
+    sys_disk_t *d = calloc(SYS_DISK_MAX, sizeof *d);
+    int n = a && d ? mgmt_raid_list(a, SYS_RAID_MAX) : 0, nd = n && d ? sys_disk_list(d, SYS_DISK_MAX, NULL) : 0;
+    if (n > max) n = max;
+    _Static_assert(UI_RAID_CLEAN == (int)RAID_CLEAN && UI_RAID_M_MISSING == (int)RAID_M_MISSING &&
+                       UI_RAID_MEMBERS == SYS_RAID_MEMBERS, "the UI's RAID states are sys_raid's");
+    for (int i = 0; i < n; ++i) {
+        ui_raid_t *u = &out[i];
+        memset(u, 0, sizeof *u);
+        CP(u->name, a[i].name);
+        CP(u->level, a[i].level);
+        u->raid_disks = a[i].raid_disks;
+        u->degraded = a[i].degraded;
+        u->state = (int)a[i].state;
+        u->progress = a[i].progress;
+        u->eta = a[i].speed_kb > 0 && a[i].total > a[i].done
+                     ? (long)((a[i].total - a[i].done) / 2 / (unsigned long long)a[i].speed_kb) : -1;
+        u->size = a[i].size;
+        for (int k = 0; k < nd; ++k)
+            if (!strcmp(d[k].name, a[i].name)) {
+                CP(u->fs, d[k].fs);
+                CP(u->mnt, d[k].mnt);
+            }
+        u->n = a[i].n_members;
+        for (int k = 0; k < u->n; ++k) {
+            CP(u->m[k].disk, a[i].m[k].name);
+            u->m[k].slot = a[i].m[k].slot;
+            u->m[k].state = (int)a[i].m[k].state;
+        }
+    }
+    free(a);
+    free(d);
+    return n;
+}
+
+/* The UI's create: ext4 (or what this firmware makes first), the disks
+ * named as the confirmation (the page asked). */
+static int raid_create(const char *level, const char *const *disks, int n, char *err, size_t cap)
+{
+    char confirm[256] = "";
+    for (int i = 0; i < n; ++i) {
+        size_t l = strlen(confirm);
+        snprintf(confirm + l, sizeof confirm - l, "%s%s", i ? "," : "", disks[i]);
+    }
+    return mgmt_raid_create(level, disks, n, "", confirm, err, cap);
+}
+
+static int raid_delete(const char *md, char *err, size_t cap) { return mgmt_raid_delete(md, md, err, cap); }
 
 /* The recording targets: the store's status, the device each disk is
  * now, its disk's last SMART verdict. */
@@ -408,6 +466,7 @@ static int rec_targets(ui_rec_target_t *out, int max)
             u->size = t->size_bytes;
             u->used = t->used_bytes;
             u->oldest = (long long)(t->oldest_us / 1000000);
+            u->newest = (long long)(t->newest_us / 1000000);
             u->writing = t->writing;
             u->health = -1;
             /* The device: the disk it names, or the mount holding its path. */
@@ -534,6 +593,8 @@ static void scan_get(ui_scan_t *u)
     u->state = s->state;
     u->mode = s->mode;
     u->read_instead = s->read_instead;
+    u->compare = s->compare;
+    u->rec_paused = s->rec_paused;
     CP(u->disk, s->disk);
     CP(u->model, s->model);
     CP(u->serial, s->serial);
@@ -563,9 +624,26 @@ static void scan_get(ui_scan_t *u)
 }
 
 static int scan_start_(const char *disk, int mode, unsigned long long start, unsigned long long end, unsigned block,
-                       const char *confirm, char *err, size_t cap)
+                       const char *confirm, unsigned flags, char *err, size_t cap)
 {
-    return mgmt_scan_start(disk, mode, start, end, block, confirm, err, cap);
+    unsigned f = (flags & UI_SCAN_PAUSE_REC ? MGMT_SCAN_PAUSE_REC : 0) | (flags & UI_SCAN_COMPARE ? MGMT_SCAN_COMPARE : 0);
+    return mgmt_scan_start(disk, mode, start, end, block, confirm, f, err, cap);
+}
+
+static int scan_impact_(const char *disk, ui_scan_impact_t *out)
+{
+    mgmt_scan_impact_t im;
+    char err[200];
+    memset(out, 0, sizeof *out);
+    if (mgmt_scan_impact(disk, &im, err, sizeof err) != MGMT_OK) return -1;
+    out->mounted = im.mounted;
+    out->recorded = im.recorded;
+    out->system = im.system;
+    out->md_member = im.md_member;
+    CP(out->array, im.array);
+    out->stop_cams = im.stop_cams;
+    out->move_cams = im.move_cams;
+    return 0;
 }
 
 static void time_get(ui_time_t *u)
@@ -777,6 +855,27 @@ static void system_user(char *buf, size_t cap)
 
 static int power(int reboot) { return mgmt_power_request(reboot ? MGMT_POWER_REBOOT : MGMT_POWER_OFF); }
 
+static void maint(ui_maint_t *m)
+{
+    memset(m, 0, sizeof *m);
+    mgmt_reboot_status_t r;
+    mgmt_reboot_status(&r);
+    m->reboot_on = r.on;
+    m->reboot_next = r.next;
+    m->reboot_held = r.held;
+    snprintf(m->reboot_why, sizeof m->reboot_why, "%s", r.why);
+    snprintf(m->reboot_last, sizeof m->reboot_last, "%s", r.last);
+    wdog_status_t w;
+    wdog_status(&w);
+    m->wd_enabled = w.enabled;
+    m->wd_armed = w.armed;
+    m->wd_fed = w.fed;
+    m->wd_timeout = w.timeout;
+    m->wd_magic_close = w.magic_close;
+    snprintf(m->wd_driver, sizeof m->wd_driver, "%s", w.identity);
+    snprintf(m->wd_state, sizeof m->wd_state, "%s", w.state);
+}
+
 #ifdef VIGIL_HAVE_USERS
 static void listening(int server, ui_listen_t *out)
 {
@@ -887,91 +986,6 @@ static int fw_check(char *err, size_t cap)
     int rc = mgmt_fw_check(err, cap);
     if (rc == MGMT_EUNMANAGED) snprintf(err, cap, "vigild does not manage this system (it is not OpenIPC firmware)");
     return rc;
-}
-
-static void human(char *out, size_t cap, uint64_t bytes)
-{
-    if (bytes >= (1ull << 40)) snprintf(out, cap, "%.1f TiB", bytes / 1099511627776.0);
-    else if (bytes >= (1ull << 30)) snprintf(out, cap, "%.1f GiB", bytes / 1073741824.0);
-    else snprintf(out, cap, "%llu MiB", (unsigned long long)(bytes >> 20));
-}
-
-static int rec_pool(char *out, size_t cap)
-{
-    rec_store_status_t st;
-    rec_store_status(&st);
-    out[0] = 0;
-    if (st.state == RP_OFF) return 0;
-    size_t n = 0;
-#define ADDF(...) do { if (n < cap) n += (size_t)snprintf(out + n, cap - n, __VA_ARGS__); } while (0)
-    if (st.state == RP_WAITING || st.state == RP_ERROR) {
-        ADDF("Pool: %s", st.state == RP_WAITING && st.place[0] ? st.place : "error");
-        if (st.why[0]) ADDF(" (%.100s)", st.why);
-        return 1;
-    }
-    char size[24], used[24];
-    human(size, sizeof size, st.size_bytes);
-    human(used, sizeof used, st.used_bytes);
-    ADDF("Pool: %s in %u chunks of %u MiB, %s used; %u free, %u recording", size, st.chunks, st.chunk_mb, used,
-         st.free, st.open);
-    if (st.chunks < st.want) ADDF("; %u more being made", st.want - st.chunks);
-    ADDF(". On %s, flushed every %u s.", st.media, st.flush_s);
-    int lines = 1;
-    if (st.state == RP_READONLY) {
-        ADDF("\nAnother recorder's pool, %s: playback only.", st.why);
-        ++lines;
-    }
-    if (st.rebuilding) {
-        ADDF("\nRebuilding the index: %u of %u chunks read.", st.rebuild_done, st.chunks);
-        ++lines;
-    }
-    if (st.kind[1].chunks) {
-        /* Sub-streams recorded too: what each kind holds and keeps. */
-        char mb[24], sb[24];
-        human(mb, sizeof mb, st.kind[0].bytes);
-        human(sb, sizeof sb, st.kind[1].bytes);
-        ADDF("\nMain streams %s, sub-streams %s", mb, sb);
-        if (st.sub_share) ADDF(" (their share: %u %%)", st.sub_share);
-        ADDF(".");
-        ++lines;
-    }
-    int first = 1;
-    for (int i = 0; i < REC_CAMS; ++i) {
-        if (!st.cam[i].chunks && !st.sub[i].chunks) continue;
-        ADDF("%sCAM%d ", first ? "\nOldest video: " : ", ", i + 1);
-        for (int s = 0; s < REC_STREAMS; ++s) {
-            const rec_store_cam_t *k = s ? &st.sub[i] : &st.cam[i];
-            if (!k->chunks) continue;
-            time_t t = (time_t)(k->oldest_us / 1000000);
-            struct tm tm;
-            localtime_r(&t, &tm);
-            double days = (double)(k->newest_us - k->oldest_us) / 86400e6;
-            if (s && st.cam[i].chunks) ADDF(", sub ");
-            else if (s) ADDF("sub ");
-            ADDF("%04d-%02d-%02d %02d:%02d", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min);
-            if (days >= 1) ADDF(" (%.0f d)", days);
-        }
-        first = 0;
-    }
-    if (!first) ++lines;
-    /* The cameras' AI pictures, in their share of the disk (ai_img.h). */
-    ai_img_status_t im;
-    ai_img_status(&im);
-    if (im.ready) {
-        char u[24], l[24], sh[24];
-        human(u, sizeof u, im.used);
-        human(l, sizeof l, im.limit);
-        human(sh, sizeof sh, im.share);
-        ADDF("\nEvent images: %s of %s (%d %% of the disk: %s), %u detection%s over %u day%s.", u, l, im.pct, sh,
-             im.records, im.records == 1 ? "" : "s", im.days, im.days == 1 ? "" : "s");
-        if (im.why[0]) ADDF(" %s.", im.why);
-        ++lines;
-    } else if (im.pct > 0 && im.why[0]) {
-        ADDF("\nEvent images: none kept: %s.", im.why);
-        ++lines;
-    }
-#undef ADDF
-    return lines;
 }
 
 #ifdef VIGIL_HAVE_USERS
@@ -1197,10 +1211,11 @@ static const ui_mgmt_t g_mgmt = {
     .services = services, .ddns_update = mgmt_ddns_update, .smtp_test = mgmt_smtp_test,
     .nas_test = nas_test, .nas_support = sys_nas_support, .nas_states = nas_states,
     .curl = curl_available, .job = job,
-    .rec_pool = rec_pool,
     .disks = disks, .disk_formats = sys_disk_formats, .disk_format = mgmt_disk_format,
     .disk_mount = mgmt_disk_mount, .disk_unmount = mgmt_disk_unmount, .rec_targets = rec_targets,
-    .smart_read = smart_read_, .smart_get = smart_get, .selftest = mgmt_selftest, .scan_start = scan_start_,
+    .raid_supported = raid_supported, .raid_levels = sys_raid_levels, .raids = raids, .raid_create = raid_create,
+    .raid_replace = mgmt_raid_replace, .raid_delete = raid_delete,
+    .smart_read = smart_read_, .smart_get = smart_get, .selftest = mgmt_selftest, .scan_start = scan_start_, .scan_impact = scan_impact_,
     .scan_get = scan_get, .scan_pause = mgmt_scan_pause, .scan_stop = mgmt_scan_stop,
     .time_get = time_get, .zones = zones, .zone_name = zone_name, .zone_tz = zone_tz, .tz_parse = tz_parse_,
     .tz_build = tz_build_, .time_set = time_set, .ntp_set = ntp_set, .ntp_sync = ntp_sync_now,
@@ -1213,7 +1228,7 @@ static const ui_mgmt_t g_mgmt = {
     .cfg_places = cfg_places, .cfg_files = cfg_files, .cfg_export = cfg_export, .cfg_import = cfg_import,
     .cfg_reset = cfg_reset, .cfg_poll = cfg_poll,
 #endif
-    .system_user = system_user, .power = power,
+    .system_user = system_user, .power = power, .maint = maint,
     .fw_status = fw_status, .fw_online = fw_online, .fw_files = fw_files, .fw_check = fw_check,
     .fw_start = fw_start, .fw_confirm = mgmt_fw_confirm, .fw_cancel = mgmt_fw_cancel, .fw_dismiss = mgmt_fw_dismiss,
     .p2p_available = mgmt_p2p_available, .p2p_states = p2p_states,

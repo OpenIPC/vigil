@@ -86,6 +86,9 @@ unsigned api_perm_needed(const char *method, const char *uri)
      * the camera); the detections found again are like the recordings. */
     used = 0;
     if (sscanf(uri, "/api/v1/channels/%d/detection%n", &ch, &used) == 1 && used && !uri[used]) return PERM_CAMERAS;
+    /* A camera's own image, encoding and OSD: its settings, as above. */
+    used = 0;
+    if (sscanf(uri, "/api/v1/channels/%d/camera%n", &ch, &used) == 1 && used && !uri[used]) return PERM_CAMERAS;
     if (at(uri, "/api/v1/ai")) return PERM_PLAYBACK;
     /* What the recorder sends the OpenIPC Club: its samples settings'. */
     if (at(uri, "/api/v1/samples")) return PERM_NETWORK;

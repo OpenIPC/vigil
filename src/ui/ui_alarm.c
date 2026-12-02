@@ -420,7 +420,7 @@ static void live_build(live_t *v)
     cell(h, "Alarm", 230, UI_C(TEXT2));
     cell(h, "State", 170, UI_C(TEXT2));
     cell(h, "Done", 130, UI_C(TEXT2));
-    if (!v->n) ui_set_note(v->now, "Nothing is going off.", UI_C(TEXT2));
+    if (!v->n) ui_set_empty(v->now, "Nothing is going off.");
     for (int i = v->n - 1; i >= 0; --i) {               /* newest first */
         const ui_alarm_t *a = &v->list[i];
         lv_obj_t *r = trow(v->now, 0);
@@ -451,7 +451,7 @@ static void live_build(live_t *v)
     cell(h, "Camera", 140, UI_C(TEXT2));
     cell(h, "Alarm", 230, UI_C(TEXT2));
     cell(h, "", 340, UI_C(TEXT2));
-    if (!k) ui_set_note(v->recent, "No alarm since vigild started.", UI_C(TEXT2));
+    if (!k) ui_set_empty(v->recent, "No alarm since vigild started.");
     for (int i = 0; i < k; ++i) {
         const ui_alarm_rec_t *x = &hist[i];
         lv_obj_t *r = trow(v->recent, 0);
@@ -616,8 +616,10 @@ typedef struct {
 
 static const char *const k_cam_sources[] = { "motion", "human", "face", "vehicle", "line_crossing", "intrusion",
                                              "video_loss", "tamper", "alarm_input", "other", "animal" };
-static const char *const k_sys_sources[] = { "camera_offline", "disk_full", "disk_error", "no_disk", "rec_failed",
-                                             "net_down", "ip_conflict", "login_lockout" };
+/* The storage's alarms together (the disks', RAID's, the shares'), then the rest. */
+static const char *const k_sys_sources[] = { "camera_offline", "disk_full", "disk_error", "disk_warning", "no_disk",
+                                             "raid_degraded", "nas_lost", "rec_failed", "net_down", "ip_conflict",
+                                             "login_lockout" };
 
 static int find_rule(const rules_t *p, const char *src, int camera)
 {
@@ -754,7 +756,7 @@ static void editor_read(rules_t *p)
     if (p->sw_snap) r->snapshot = sw_on(p->sw_snap);
     r->mail = sw_on(p->sw_mail);
     r->center = sw_on(p->sw_center);
-    int sel = (int)lv_dropdown_get_selected(p->dd_ptz);
+    int sel = ui_chan_pick_get(p->dd_ptz);
     r->ptz_camera = sel > 0 && sel <= p->n_cams ? p->cams[sel - 1] + 1 : 0;
     snprintf(r->ptz_preset, sizeof r->ptz_preset, "%s", lv_textarea_get_text(p->ta_preset));
 }
@@ -884,18 +886,12 @@ static void editor_open(rules_t *p, const char *src)
     p->sw_mail = switch_row(p, sec, "Mail", "Through Network > SMTP, to the addresses in Actions; alarms "
                                             "together go in one mail.", r->mail);
     p->sw_center = switch_row(p, sec, "Alarm center", "Its start and stop, to Network > Alarm center.", r->center);
-    char opts[CAMS * 40] = "None";
     int sel = 0;
-    for (int c = 0; c < p->n_cams; ++c) {
-        char t[40];
-        ui_chan_ref(p->cams[c], t, sizeof t);
-        size_t l = strlen(opts);
-        snprintf(opts + l, sizeof opts - l, "\n%s", t);
+    for (int c = 0; c < p->n_cams; ++c)
         if (r->ptz_camera == p->cams[c] + 1) sel = c + 1;
-    }
     box = ui_set_row(sec, "PTZ camera", "Goes to the preset when the alarm starts.");
+    p->dd_ptz = ui_chan_pick(box, ui_set_group(s), "None", p->cams, p->n_cams, sel);
     lv_obj_t *hb = ui_set_hbox(box);
-    p->dd_ptz = ui_set_dropdown(s, hb, opts, sel, 240);
     ui_label(hb, "preset", VG_FONT_MD_LV, UI_C(TEXT2));
     p->ta_preset = ui_set_text(s, hb, r->ptz_preset, 31, 120);
     if (r->ptz_camera > 0 && ui_model()->ptz_info) {
@@ -912,6 +908,7 @@ static void editor_open(rules_t *p, const char *src)
     }
 
     sec = ui_set_section(p->editor, "Armed");
+    lv_obj_set_style_pad_row(sec, VG_SPACE_SM, 0);        /* the brushes off the week's grid */
     lv_obj_t *top = ui_set_hbox(sec);
     p->brush_btn[0] = ui_set_button(s, top, NULL, "Armed");
     p->brush_btn[1] = ui_set_button(s, top, NULL, "Off");
@@ -970,8 +967,7 @@ static void cam_cb(lv_event_t *e)
 {
     rules_t *p = lv_event_get_user_data(e);
     if (p->edit >= 0) editor_close(p);
-    int sel = (int)lv_dropdown_get_selected(p->cam_dd);
-    p->cam = sel > 0 && sel <= p->n_cams ? p->cams[sel - 1] + 1 : 0;
+    p->cam = ui_chan_pick_get(p->cam_dd);       /* every channel after "All": a rule ahead of its camera */
     ev_show(p);
     rules_list(p);
 }
@@ -1005,14 +1001,7 @@ static void *rules_open(ui_set_t *s, lv_obj_t *pane, int system)
     if (!system) {
         p->ev_row = ui_set_hbox(pane);
         ui_label(p->ev_row, "Camera", VG_FONT_MD_LV, UI_C(TEXT));
-        char opts[CAMS * 40] = "All cameras";
-        for (int c = 0; c < p->n_cams; ++c) {
-            char t[40];
-            ui_chan_ref(p->cams[c], t, sizeof t);
-            size_t l = strlen(opts);
-            snprintf(opts + l, sizeof opts - l, "\n%s", t);
-        }
-        p->cam_dd = ui_set_dropdown(s, p->ev_row, opts, 0, 260);
+        p->cam_dd = ui_set_chan_pick(s, p->ev_row, "All", 0);
         lv_obj_add_event_cb(p->cam_dd, cam_cb, LV_EVENT_VALUE_CHANGED, p);
         lv_obj_t *evbox = ui_set_hbox(p->ev_row);
         lv_obj_set_style_pad_left(evbox, VG_SPACE_XL, 0);
@@ -1035,7 +1024,10 @@ static void *rules_open(ui_set_t *s, lv_obj_t *pane, int system)
     rules_list(p);
     if (system)
         ui_set_note(pane, "The recorder's own alarms. Video loss is a camera's (Camera events): the camera's report, "
-                          "or a stream with no picture for 3 s.", UI_C(TEXT2));
+                          "or a stream with no picture for 3 s. Disk health warning: SMART's early signs of a "
+                          "failing disk (Storage > Disk Maintenance), one alarm per disk. Network storage lost: a "
+                          "share that recordings or pictures go to, not mounted or not answering, one per share.",
+                    UI_C(TEXT2));
     else
         ui_set_note(pane, "Every camera's rule applies to a camera without one of its own. An alarm without a rule "
                           "(or with its rule off, or outside its armed hours) is still shown on its tile and "

@@ -315,6 +315,16 @@ took frames until its buffer was full. What a board has to show: real
 pictures through VO's `GetChnFrame` (their format, and the cost of
 reading them while video plays), and the codec's input.
 
+**RAID: in emulation only** ([management.md](../management.md#raid)).
+The `hi3536dv100` machine of [qemu-bench](https://github.com/OpenIPC/qemu-bench)
+(OpenIPC's QEMU models), with a disk on its AHCI port (attached
+as `-device ide-hd,bus=ide.0`: the machine wires no `if=ide` drive) and
+two `usb-storage` disks: a RAID 5 of the three made and recorded onto, a
+USB member pulled, a fourth disk rebuilt onto, a reset in the middle of
+the rebuild, the array assembled degraded and the rebuild finished. The
+hi3520dv200 image has the same md modules and mdadm (its 3.0.8 kernel's
+md); nothing of it has run, in emulation or on a board.
+
 ## hi3520dv200 (NVR, and a DVR with analog inputs)
 
 **NVR:** network cameras decoded into the tiles (VDEC → VPSS → VO), with
@@ -324,7 +334,7 @@ only (no H.265 decoder on this SoC), up to 1920x2048, four channels.
 HDMI sound with its volume, the zero channel with the video under the UI.
 
 **DVR:** four analog cameras through a Nextchip NVP6114 or NVP6134
-(`capture:0` … `capture:3`), started when a `capture:N` camera is
+(`protocol: capture`, `channel` 0 … 3), started when such a camera is
 configured; network cameras and analog inputs are not mixed. Each input is
 captured as AHD 720p25 (VI, BT656 2-mux, as the SDK's
 `SAMPLE_VI_MODE_4_720P`), shown in its UI tile like a network camera, and

@@ -3,9 +3,13 @@
  *
  * The file (default /etc/vigil.yaml, -f FILE) is YAML, like majestic's:
  *
- *   version: 1
+ *   version: 2
  *   cameras:
- *     - url: "rtsp://admin:12345@192.168.1.10/stream=0"
+ *     - protocol: rtsp
+ *       host: 192.168.1.10
+ *       user: admin
+ *       password: "enc:v1:..."     (sealed; any characters)
+ *       path: /stream=0
  *       name: Gate
  *       enabled: true
  *   record:
@@ -39,29 +43,28 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "cam_addr.h"
 #include "channel.h"
 #include "qos.h"
 #include "rec_sched.h"
 #include "schema.h"
 
-#define CONFIG_VERSION      1
+#define CONFIG_VERSION      2
 #define CONFIG_DEFAULT_PATH "/etc/vigil.yaml"
 
 typedef struct {
-    char url[512];                  /* source.h's URL buffer */
-    char sub_url[512];              /* "": derived, or none (channels_config_t) */
+    cam_addr_t addr;                /* where it is, its login (cam_addr.h); protocol "": no camera */
     char name[32];
     int  enabled;
     char events[12];                /* "auto" | "netip" | "onvif" | "majestic" | "off" (ch_events_mode) */
-    char onvif_url[160];            /* "": found from the camera's address */
     char audio[8];                  /* "auto" | "off" (channels_config_t.audio_off) */
     char metadata[8];               /* "auto" | "on" | "off" (channels_config_t.metadata) */
-    char ptz[8];                    /* "auto" | "netip" | "onvif" | "off" (ptz.h) */
+    char ptz[8];                    /* "auto" | "netip" | "onvif" | "dahua" | "off" (ptz.h) */
     char talk[8];                   /* "auto" | "netip" | "onvif" | "off" (talk.h) */
-    char snapshot_url[256];         /* "": the camera's own (NETIP, ONVIF), else the decoder's */
     char snapshot_on_event[4];      /* "off" | "on" */
     char record_sub[4];             /* "off" | "on": its sub-stream recorded too */
     char ai_push[8];                /* "auto" | "plates" | "people" | "faces" | "all" | "off" (ai_push.h) */
+    char time_sync[4];              /* "off" | "on": the camera's clock set to the recorder's */
 } config_camera_t;
 
 typedef struct {
@@ -118,11 +121,16 @@ typedef struct {
     char day[7][CONFIG_DAY_SLOTS + 1];  /* mon .. sun */
 } config_sched_t;
 
+/* A disk quota: channels that share one limit. Their main streams'
+ * recordings together stay under max_gb, their sub-streams' under
+ * sub_max_gb; max_days applies to each recording of theirs. A channel is
+ * in one quota at most (config_check_quotas). */
 typedef struct {
-    int camera;                     /* 1-based */
-    int max_gb;                     /* 0: no limit */
-    int max_days;                   /* 0: no limit */
-    int sub_max_gb, sub_max_days;   /* the same for its sub-stream */
+    char name[24];
+    char cameras[96];               /* "1,3,5", "": none */
+    int  max_gb;                    /* 0: no limit */
+    int  max_days;                  /* 0: no limit */
+    int  sub_max_gb, sub_max_days;  /* the same for their sub-streams */
 } config_quota_t;
 
 /* Network storage: shares mounted at /mnt/nas/<name> (sys_nas.h). An
@@ -234,6 +242,19 @@ typedef struct {
     int ntp_interval;               /* minutes between vigild's own checks */
 } config_time_t;
 
+/* The scheduled reboot (autoreboot.h). */
+typedef struct {
+    char schedule[8];               /* "off" | "daily" | "weekly" */
+    char day[4];                    /* weekly: "mon" .. "sun" */
+    char time[6];                   /* "HH:MM", local time */
+} config_reboot_t;
+
+/* The hardware watchdog (src/sys/wdog.h). */
+typedef struct {
+    int enabled;
+    int timeout;                    /* s */
+} config_watchdog_t;
+
 typedef struct {
     char language[8];
     char date_format[12];           /* "YYYY-MM-DD" | "DD.MM.YYYY" | "MM/DD/YYYY" */
@@ -324,6 +345,7 @@ typedef struct {
     char interfaces[128];           /* "eth0,eth1"; "" = every IPv4 interface */
     char targets[256];              /* unicast addresses also searched */
     char prefer[32];                /* "netip,onvif,dhip" */
+    int  dahua_native;              /* a Dahua device added over its own protocol (disc_set_dahua_native) */
 } config_discovery_t;
 
 /* vigild as an ONVIF device (src/api/onvif.c, docs/onvif.md). */
@@ -365,6 +387,8 @@ typedef struct {
     int             n_ip_aliases;
     config_ip_alias_t ip_alias[IP_ALIASES_MAX];
     config_time_t   time;
+    config_reboot_t reboot;
+    config_watchdog_t watchdog;
     config_ui_t     ui;
     config_display_t display;
     config_live_t   live;
@@ -396,7 +420,7 @@ void config_trim(vigil_config_t *c);
 void config_to_channels(const vigil_config_t *c, channels_config_t *cc);
 
 /* A camera's ai_push setting as AI_SUB_* bits (ai_push.h): 0 for "off"
- * and for a camera that is not netip://. */
+ * and for a camera that is not netip. */
 unsigned config_ai_push(const char *mode, const char *url);
 
 /* The recording store's settings (rec_store.h); owner and host are the
@@ -420,6 +444,19 @@ const config_p2p_t *config_p2p_find(const vigil_config_t *c, const char *name);
  * vigild passes on, their values checked. The count, or -1 with `msg`. */
 int config_p2p_options(const char *opts, char *buf, size_t cap, const char **argv, int max, char *msg,
                        size_t mcap);
+
+/* cameras: an enabled camera has what its protocol needs (a host, but
+ * for capture). One switched off may lack it (an older file's URL that
+ * did not read). 0, or -1 with the error at its path. */
+int config_check_cameras(const vigil_config_t *c, schema_errors_t *errs);
+
+/* quota: names unique, a channel in one quota at most. 0, or -1 with
+ * the error at the later one's path. config_put_json checks it. */
+int config_check_quotas(const vigil_config_t *c, schema_errors_t *errs);
+
+/* The channels of `cameras` ("1,3", "all") as bits: bit c for channel
+ * c + 1, up to CHANNEL_MAX. */
+uint32_t config_channels_bits(const char *cameras);
 
 /* nas: names unique; each with a server and a share; SMB with a user or
  * guest. 0, or -1 with the error at the later one's path. config_put_json

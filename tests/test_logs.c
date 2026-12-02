@@ -375,7 +375,7 @@ static void test_config_saved(void)
            "{\"url\":\"rtsp://192.168.1.11/x\"}]";
     CHECK(config_put_json("cameras", body, strlen(body), &e) == CONFIG_OK, "put cameras: %s",
           e.n ? e.e[0].msg : "");
-    CHECK(find_op("config_saved", "cameras: 1 -> 2 items; [1] url", &r), "cameras: %s", r.detail);
+    CHECK(find_op("config_saved", "cameras: 1 -> 2 items; [1] password", &r), "cameras: %s", r.detail);
     /* No value of any secret, old or new, anywhere in the log. */
     logrec_t all[LOGS_OPS_RAM];
     int n = logbook_query(logs_ops(), NULL, 0, LOGS_OPS_RAM, all, NULL);

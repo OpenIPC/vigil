@@ -31,10 +31,12 @@
 
 #define NETIP_CTL_PORT 34567
 
+#include "cam_addr.h"
+
 struct cJSON;
 
 typedef struct {
-    char     user[64], pass[64], host[128];
+    char     user[CAM_USER_MAX], pass[CAM_PASS_MAX], host[128];
     int      port, channel;             /* ?ch=N of a netip:// URL */
     const volatile int *quit;
     int      fd;
@@ -50,10 +52,10 @@ typedef struct {
     uint32_t skip;
 } netip_ctl_t;
 
-/* For the camera at `url` (netip://user:pass@host[:port]/?ch=N; another
- * scheme: its host on NETIP's port, channel 0). No connection yet. 0, or
- * -1 with `err`. */
-int  netip_ctl_init(netip_ctl_t *c, const char *url, const volatile int *quit, char *err, size_t cap);
+/* For camera `a` (protocol netip: its port and channel; another protocol:
+ * its host on NETIP's port, channel 0), logging in with its user (empty:
+ * admin) and password. No connection yet. 0, or -1 with `err`. */
+int  netip_ctl_init(netip_ctl_t *c, const cam_addr_t *a, const volatile int *quit, char *err, size_t cap);
 /* Connect and log in (nothing when connected). 0, or -1 with `err`. */
 int  netip_ctl_login(netip_ctl_t *c, char *err, size_t cap);
 /* Close the connection and forget the password. */

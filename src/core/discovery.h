@@ -58,8 +58,8 @@ typedef struct {
     int       done;                 /* this item ran (or was planned, dry run) */
     int       reprobed;             /* IP jobs: answered at the new address */
     char      msg[96];
-    char      url[512];             /* ASSIGN/AUTOADD/TEST: redacted */
-    char      sub_url[512];         /* ASSIGN/TEST: redacted; "" none or derived */
+    char      url[512];             /* ASSIGN/AUTOADD/TEST: where (cam_addr_str: no credentials) */
+    char      sub_url[512];         /* ASSIGN/TEST: an RTSP sub-stream's; "" none or derived */
     char      codec[8];             /* TEST: "H.264", "H.265" */
     int       width, height;        /* TEST: the main stream's picture */
 } disc_result_t;
@@ -95,7 +95,9 @@ void disc_set_self_netip(const char *serial, int port);
 
 /* Preference order of protocols for a device's URL, "netip,onvif,dhip"
  * (the default: NETIP names both streams without guessing a path; ONVIF
- * asks the device; Dahua's RTSP path is fixed). -1 on an unknown name. */
+ * asks the device; Dahua's RTSP path is fixed, or with
+ * discovery.dahua_native its own protocol). -1 on an unknown
+ * name. */
 int disc_set_prefer(const char *list);
 
 /* Snapshot of the table (live entries), sorted by address; returns the
@@ -158,41 +160,45 @@ int disc_autoadd_job(const char *user, const char *pass);
 
 /* ---- a device entered by hand ------------------------------------------------- */
 
-typedef enum { DISC_MANUAL_NETIP, DISC_MANUAL_ONVIF, DISC_MANUAL_DAHUA, DISC_MANUAL_RTSP } disc_manual_kind_t;
+/* DAHUA: a Dahua camera's RTSP paths; DAHUA_TCP: Dahua's own protocol
+ * (protocol dahua, its TCP port 37777: events and PTZ on it too). */
+typedef enum {
+    DISC_MANUAL_NETIP, DISC_MANUAL_ONVIF, DISC_MANUAL_DAHUA, DISC_MANUAL_RTSP, DISC_MANUAL_DAHUA_TCP
+} disc_manual_kind_t;
 
 typedef struct {
     disc_manual_kind_t kind;
     char host[128];                 /* IPv4 address or host name */
     int  port;                      /* 0: the protocol's (34567, 80, 554, 554) */
-    char user[64], pass[64];
+    char user[CAM_USER_MAX], pass[CAM_PASS_MAX];    /* any characters */
     int  dev_channel;               /* 1-based channel of an NVR/DVR; 0 = 1 */
-    char main_path[256];            /* RTSP: path ("/stream1") or a whole rtsp:// URL */
+    char main_path[256];            /* RTSP: path ("/stream1"), or an rtsp:// URL on host:port
+                                     * without credentials (its path taken) */
     char sub_path[256];             /* RTSP: the same for the sub-stream; "" none */
     int  stored;                    /* editing channel `stored` (1-based): a password "***" (the
                                      * screen shows the stored one so) is its camera's; 0: none */
 } disc_manual_t;
 
-/* The protocol's default port: NETIP 34567, ONVIF 80, Dahua 554 (RTSP;
- * its 37777 is not used), RTSP 554. */
+/* The protocol's default port: NETIP 34567, ONVIF 80, Dahua 554 (RTSP),
+ * RTSP 554, Dahua's own protocol 37777. */
 int disc_manual_port(disc_manual_kind_t kind);
 
-/* "netip", "onvif", "dahua", "rtsp" <-> kind; -1 if unknown. */
+/* "netip", "onvif", "dahua", "rtsp", "dahua_tcp" <-> kind; -1 if unknown. */
 int         disc_manual_kind(const char *name);
 const char *disc_manual_name(disc_manual_kind_t kind);
 
-/* The camera URLs for `m`: fixed forms for NETIP (sub-stream derived:
- * `sub` "") and Dahua, the paths for RTSP; ONVIF asks the device
- * (GetProfiles, GetStreamUri), a blocking call. */
-disc_rc_t disc_manual_urls(const disc_manual_t *m, char *url, size_t ucap, char *sub, size_t scap, char *err,
-                           size_t errcap);
+/* The camera `m` describes: fixed forms for NETIP and Dahua's own protocol
+ * (sub-stream derived) and Dahua's RTSP paths, the paths given for RTSP;
+ * ONVIF asks the device (GetProfiles, GetStreamUri), a blocking call. */
+disc_rc_t disc_manual_addr(const disc_manual_t *m, cam_addr_t *a, char *err, size_t errcap);
 
-/* Connect to `url` as a channel would (NETIP login and stream, RTSP
+/* Connect to camera `a` as a channel would (NETIP login and stream, RTSP
  * DESCRIBE, SETUP and PLAY) and wait up to `secs` for the first keyframe:
  * its codec and picture size. DISC_OK, or DISC_EAUTH / DISC_EUNREACHABLE /
  * DISC_ECODEC / DISC_ETIMEOUT (no video) / DISC_EPROTO with `err`, the
  * failure classification the tiles use. Blocking. */
-disc_rc_t disc_test_url(const char *url, int secs, char codec[8], int *width, int *height, char *err,
-                        size_t errcap);
+disc_rc_t disc_test_addr(const cam_addr_t *a, int secs, char codec[8], int *width, int *height, char *err,
+                         size_t errcap);
 
 /* Jobs: test `m` (its URLs, then the main stream: one result with codec
  * and size), and put `m` on `channel` (1-based) with `name`; a channel
@@ -201,18 +207,17 @@ int disc_test_job(const disc_manual_t *m);
 int disc_assign_manual_job(const disc_manual_t *m, int channel, const char *name, int replace);
 
 /* Editing a camera in the window it was added with: `m`'s password "***"
- * becomes the camera's stored one (from its `url`, else `sub_url`), and
- * so does a "***" in a whole rtsp:// URL given as a path (the password in
- * effect: the one typed, else the stored one). Only for the camera's own
+ * becomes the camera's stored one (`stored`). Only for the camera's own
  * host: the stored password never goes to an address the camera was not
  * at, so a "***" left for another host is an error (-1, `err`). 0. */
-int disc_manual_unredact(disc_manual_t *m, const char *url, const char *sub_url, char *err, size_t errcap);
+int disc_manual_unredact(disc_manual_t *m, const cam_addr_t *stored, char *err, size_t errcap);
 
-/* Channel `channel`'s (1-based) camera edited: its URLs from `m` (NULL:
- * kept as they are), its name `name`, and every other setting of it kept
- * (enabled, events, onvif_url, audio, PTZ, talk, metadata, record_sub,
- * ...). An ONVIF `m` sets onvif_url as adding does; for the others a
- * stored onvif_url on the camera's old host follows it to the new one.
+/* Channel `channel`'s (1-based) camera edited: its address and login from
+ * `m` (NULL: kept as they are), its name `name`, and every other setting
+ * of it kept (enabled, events, onvif_port/onvif_path, snapshot_path,
+ * audio, PTZ, talk, metadata, record_sub, ...). An ONVIF `m` sets the
+ * device service as adding does; the others keep theirs, which is on the
+ * camera's host wherever that is now.
  * Blocking (ONVIF asks the device); the job runs it on the thread. */
 disc_rc_t disc_edit_camera(const disc_manual_t *m, int channel, const char *name, char *err, size_t errcap);
 int       disc_edit_manual_job(const disc_manual_t *m, int channel, const char *name);
@@ -238,17 +243,17 @@ void disc_shutdown(void);
 int disc_plan(const char *start, const char *mask, int n, int (*used)(const char *ip, void *u), void *u,
               char out[][16]);
 
-/* The cameras section with `url`/`sub_url`/`name` put at channel `ch`
- * (1-based), empty slots padding up to it: JSON text (malloc'd) for
- * config_put_json("cameras", ...). `cameras` is the current section as
- * JSON text (unredacted). */
-char *disc_cameras_with(const char *cameras, int ch, const char *url, const char *sub_url, const char *name,
-                        const char *onvif_url);
+/* The cameras section with camera `a` (its fields, the ONVIF device
+ * service's too) named `name` put at channel `ch` (1-based), empty slots
+ * padding up to it: JSON text (malloc'd) for config_put_json("cameras",
+ * ...). `cameras` is the current section as JSON text (unredacted). An
+ * empty slot's record_sub (set before the camera) is kept. */
+char *disc_cameras_with(const char *cameras, int ch, const cam_addr_t *a, const char *name);
 
-/* The same with channel `ch`'s camera changed in place: `url` and
- * `sub_url` (url NULL: both kept), `name`, `onvif_url` (NULL: kept), its
- * other settings as they are. NULL when there is no camera at `ch`. */
-char *disc_cameras_edit(const char *cameras, int ch, const char *url, const char *sub_url, const char *name,
-                        const char *onvif_url);
+/* The same with channel `ch`'s camera changed in place: its address and
+ * login from `a` (NULL: kept; its onvif_port and onvif_path only when
+ * `onvif`), `name` (NULL: kept), its other settings as they are. NULL
+ * when there is no camera at `ch`. */
+char *disc_cameras_edit(const char *cameras, int ch, const cam_addr_t *a, const char *name, int onvif);
 
 #endif /* DISCOVERY_H */

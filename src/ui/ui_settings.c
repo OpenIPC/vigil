@@ -68,6 +68,49 @@ int ui_set_section_index(const char *key)
     return -1;
 }
 
+int ui_set_channels(int *chans, int max, uint64_t *has_cam)
+{
+    uint64_t cams = 0;
+    int n = ui_model()->channels, sec = ui_set_section_index("cameras");
+    if (sec >= 0) {
+        const ui_section_t *cs = &ui_model()->sections[sec];
+        int url = -1;
+        for (int f = 0; f < cs->n_fields; ++f)
+            if (!strcmp(cs->fields[f].key, "protocol")) url = f;
+        int items = url < 0 ? 0 : ui_model()->item_count(sec);
+        for (int k = 0; k < items && k < UI_MAX_CHANNELS; ++k) {
+            char v[16] = "";
+            ui_model()->get_value(sec, k, url, v, sizeof v);
+            if (!v[0]) continue;
+            cams |= 1ull << k;
+            if (k >= n) n = k + 1;
+        }
+    }
+    if (n > max) n = max;
+    if (n > UI_MAX_CHANNELS) n = UI_MAX_CHANNELS;
+    for (int i = 0; i < n; ++i) chans[i] = i;
+    if (has_cam) *has_cam = cams;
+    return n;
+}
+
+lv_obj_t *ui_set_chan_btn(lv_obj_t *parent, int ch, uint64_t has_cam)
+{
+    lv_obj_t *b = ui_chan_btn(parent, ch);
+    if (ch < 0 || ch >= 64 || !(has_cam >> ch & 1)) ui_chan_btn_unset(b);
+    return b;
+}
+
+lv_obj_t *ui_set_chan_pick(ui_set_t *s, lv_obj_t *parent, const char *first, int sel)
+{
+    int chans[UI_MAX_CHANNELS];
+    uint64_t has = 0;
+    int n = ui_set_channels(chans, UI_MAX_CHANNELS, &has);
+    lv_obj_t *row = ui_chan_pick(parent, ui_set_group(s), first, chans, n, sel);
+    for (int i = 0; i < n; ++i)
+        if (!(has >> i & 1)) ui_chan_btn_unset(lv_obj_get_child(row, i + (first ? 1 : 0)));
+    return row;
+}
+
 ui_form_t *ui_set_form(ui_set_t *s, lv_obj_t *parent, const char *key)
 {
     int sec = ui_set_section_index(key);
@@ -304,6 +347,10 @@ lv_obj_t *ui_set_row(lv_obj_t *sect, const char *label, const char *help)
     lv_obj_set_style_border_color(row, UI_C(LINE), 0);
     lv_obj_set_style_border_side(row, LV_BORDER_SIDE_TOP, 0);
     lv_obj_set_style_border_width(row, lv_obj_get_child_count(sect) > 1 ? 1 : 0, 0);
+    /* A line of text before it in the section (a note): off its rule. */
+    uint32_t nc = lv_obj_get_child_count(sect);
+    lv_obj_t *prev = nc > 1 ? lv_obj_get_child(sect, (int32_t)nc - 2) : NULL;
+    if (prev && lv_obj_check_type(prev, &lv_label_class)) lv_obj_set_style_margin_top(row, VG_SPACE_SM, 0);
     lv_obj_set_layout(row, LV_LAYOUT_FLEX);
     lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
@@ -334,6 +381,16 @@ lv_obj_t *ui_set_note(lv_obj_t *parent, const char *text, lv_color_t color)
     lv_obj_t *l = ui_label(parent, text, VG_FONT_SM_LV, color);
     lv_obj_set_width(l, LV_PCT(100));
     lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
+    return l;
+}
+
+lv_obj_t *ui_set_empty(lv_obj_t *table, const char *text)
+{
+    lv_obj_t *l = ui_set_note(table, text, UI_C(TEXT2));
+    /* off the header's line above it, in from the edge as the columns are */
+    lv_obj_set_style_pad_top(l, VG_SPACE_MD, 0);
+    lv_obj_set_style_pad_bottom(l, VG_SPACE_SM, 0);
+    lv_obj_set_style_pad_hor(l, VG_SPACE_SM, 0);
     return l;
 }
 

@@ -6,18 +6,20 @@ mouse and keyboard UI and records their streams to disk. One code base
 runs on HiSilicon, Rockchip and SigmaStar boards; plain Linux / cloud hosts
 are part of the design.
 
-- **Network cameras** over RTSP or Xiongmai NETIP (DVRIP), H.264 and
+- **Network cameras** over RTSP, Xiongmai NETIP (DVRIP) or Dahua's own
+  protocol (TCP 37777), H.264 and
   H.265. They are recorded without re-encoding on every platform, and
   decoded in hardware for display where the board has a decoder and a
   display (see the table below). Multi-window views show the cameras'
-  sub-streams (`sub_url`, derived for NETIP), full screen the main stream;
+  sub-streams (an RTSP camera's `sub_path`, derived for NETIP and Dahua), full screen the main stream;
   recording always takes the main stream.
 - **Local analog inputs** on DVR boards: shown, then encoded in hardware
   for recording.
 - **Recording** into segments that play on their own, with a free-space
   reserve: the oldest recordings are deleted when the disk fills up. Only
-  onto a disk: with none mounted where the path leads, nothing is written
-  to the root filesystem (a board's flash) or to RAM.
+  onto disks (SATA, USB) and network shares, each set to Record in the
+  Disk Manager and recorded into a directory of its own: never onto the
+  root filesystem (a board's flash) or RAM.
 - **Configuration** in one YAML file (`/etc/vigil.yaml`, like majestic's,
   every setting explained in a comment) and an
   **HTTP/WebSocket API** to read and change it while video keeps running,
@@ -38,11 +40,13 @@ are part of the design.
 - **RTSP server**: every camera's main and sub-stream to a VMS, VLC or
   another recorder at `rtsp://<recorder>/ch1/main`, as the camera sends it
   (no re-encoding), over TCP or UDP, starting at once at a keyframe, with
-  Digest logins of vigil's users ([docs/rtsp.md](docs/rtsp.md)).
+  Digest logins of vigil's users; and the recordings from a time
+  (`?start=`), with seeks, speeds and ONVIF's replay extensions
+  ([docs/rtsp.md](docs/rtsp.md)).
 - **ONVIF server**: VMS and other recorders find the recorder by
   WS-Discovery and get a profile per camera and stream (media and media2,
-  H.265 too) with its RTSP address, logging in as vigil's users
-  ([docs/onvif.md](docs/onvif.md)).
+  H.265 too) with its RTSP address, logging in as vigil's users; Profile G
+  recording search and replay ([docs/onvif.md](docs/onvif.md)).
 - **NETIP server**: Xiongmai's own clients (CMS, VMS, XMEye on the LAN)
   find the recorder by XM's search and show its cameras live, both
   streams, as vigil's users ([docs/api.md](docs/api.md#netip-server)).
@@ -66,8 +70,10 @@ cmake -B build && cmake --build build -j && (cd build && ctest)
 ./build/vigild -o /tmp/rec -c rtsp://user:pass@camera/stream -c netip://admin:@dvr:34567/
 ```
 
-Or put the cameras in a configuration file
-([example](docs/vigil.example.yaml)) and run `vigild -f vigil.yaml`;
+`-c` takes a camera as a URL for a quick run. Or put the cameras in a
+configuration file ([example](docs/vigil.example.yaml)), each as its
+protocol, host, port, user and password, which may hold any character,
+and run `vigild -f vigil.yaml`;
 then `curl -u root:PASSWORD http://localhost:8080/api/v1/status`.
 
 For a board, see its page under [docs/platforms](docs/platforms/).
@@ -78,12 +84,12 @@ For a board, see its page under [docs/platforms](docs/platforms/).
   protocol sources, HAL and platforms, and how a stream flows through it.
 - [Configuration and HTTP API](docs/api.md): the configuration file, the
   endpoints, the WebSocket, authentication and password redaction.
-- [RTSP server](docs/rtsp.md): the cameras' streams to other clients.
+- [RTSP server](docs/rtsp.md): the cameras' streams and their recordings to other clients.
 - [P2P](docs/p2p.md): joining Camex networks, OpenIPC's own tunnel, to reach the
   recorder from elsewhere.
 - [Recording](docs/recording.md): the design of how video is stored, indexed, played and exported.
 - [ONVIF server](docs/onvif.md): what VMS see, logins and permissions,
-  WS-Discovery.
+  the recordings (Profile G), WS-Discovery.
 - [Credentials](docs/security.md): where passwords are kept, the key that
   seals them, what it protects and what it does not.
 - [On-screen UI](docs/ui.md): screens, data binding, schema-driven

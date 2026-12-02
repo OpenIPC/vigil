@@ -178,6 +178,85 @@ void ui_chan_title(int ch, char *buf, size_t cap)
 
 void ui_chan_ref(int ch, char *buf, size_t cap) { snprintf(buf, cap, "CAM%d", ch + 1); }
 
+lv_obj_t *ui_chan_btn(lv_obj_t *parent, int ch)
+{
+    char num[12];
+    snprintf(num, sizeof num, "%d", ch + 1);
+    lv_obj_t *b = ui_btn(parent, NULL, num);
+    /* One size for "1" and "64": a square as high as a button. */
+    lv_obj_set_size(b, VG_SIZE_BUTTON, VG_SIZE_BUTTON);
+    lv_obj_set_style_min_height(b, 0, 0);
+    lv_obj_set_style_pad_all(b, 0, 0);
+    /* lit while chosen, under the pointer too (the hover's colour would win) */
+    lv_obj_set_style_bg_color(b, UI_C(ACCENT), LV_STATE_CHECKED | LV_STATE_HOVERED);
+    lv_obj_set_style_bg_opa(b, LV_OPA_COVER, LV_STATE_CHECKED | LV_STATE_HOVERED);
+    return b;
+}
+
+void ui_chan_btn_unset(lv_obj_t *b)
+{
+    lv_obj_set_style_bg_opa(b, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_text_color(b, UI_C(TEXT2), 0);
+    lv_obj_set_style_text_opa(b, LV_OPA_60, 0);
+    /* the button's own colours back while chosen or under the pointer */
+    lv_obj_set_style_bg_opa(b, LV_OPA_COVER, LV_STATE_CHECKED);
+    lv_obj_set_style_bg_opa(b, LV_OPA_COVER, LV_STATE_HOVERED);
+    lv_obj_set_style_text_color(b, UI_C(TEXT), LV_STATE_CHECKED);
+    lv_obj_set_style_text_opa(b, LV_OPA_70, LV_STATE_CHECKED);     /* still told apart while lit */
+}
+
+/* ui_chan_pick's row: the chosen one's index in its user data. */
+static void pick_show(lv_obj_t *row, int sel)
+{
+    lv_obj_set_user_data(row, (void *)(intptr_t)sel);
+    for (uint32_t i = 0; i < lv_obj_get_child_count(row); ++i) {
+        lv_obj_t *b = lv_obj_get_child(row, (int32_t)i);
+        if ((int)i == sel) lv_obj_add_state(b, LV_STATE_CHECKED);
+        else lv_obj_remove_state(b, LV_STATE_CHECKED);
+    }
+}
+
+static void pick_cb(lv_event_t *e)
+{
+    lv_obj_t *b = lv_event_get_current_target(e), *row = lv_obj_get_parent(b);
+    int sel = (int)lv_obj_get_index(b);
+    if (sel == ui_chan_pick_get(row)) {
+        pick_show(row, sel);                    /* a click on the chosen one leaves it chosen */
+        return;
+    }
+    pick_show(row, sel);
+    lv_obj_send_event(row, LV_EVENT_VALUE_CHANGED, NULL);
+}
+
+lv_obj_t *ui_chan_pick(lv_obj_t *parent, lv_group_t *grp, const char *first, const int *chans, int n, int sel)
+{
+    lv_obj_t *row = lv_obj_create(parent);
+    ui_plain(row);
+    ui_ring_room(row);
+    lv_obj_set_size(row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_layout(row, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW_WRAP);
+    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(row, VG_SPACE_XS, 0);
+    lv_obj_set_style_pad_row(row, VG_SPACE_XS, 0);
+    if (first) {
+        lv_obj_t *b = ui_btn(row, NULL, first);
+        lv_obj_add_event_cb(b, pick_cb, LV_EVENT_CLICKED, NULL);
+    }
+    for (int i = 0; i < n; ++i) lv_obj_add_event_cb(ui_chan_btn(row, chans[i]), pick_cb, LV_EVENT_CLICKED, NULL);
+    pick_show(row, sel >= 0 && sel < (int)lv_obj_get_child_count(row) ? sel : 0);
+    ui_gridnav(row, LV_GRIDNAV_CTRL_ROLLOVER);
+    if (grp) lv_group_add_obj(grp, row);
+    return row;
+}
+
+int ui_chan_pick_get(lv_obj_t *row) { return (int)(intptr_t)lv_obj_get_user_data(row); }
+
+void ui_chan_pick_set(lv_obj_t *row, int sel)
+{
+    if (sel >= 0 && sel < (int)lv_obj_get_child_count(row)) pick_show(row, sel);
+}
+
 /* ---- snapshots ------------------------------------------------------------------ */
 
 /* ui.date_format, ui.time_format and ui.language, read again when the
@@ -608,7 +687,19 @@ static void confirm_cb(lv_event_t *e)
 
 static void confirm_free_cb(lv_event_t *e) { free(lv_event_get_user_data(e)); }
 
+static void confirm_open(const char *text, const char *yes, void (*on_yes)(void *), void *user, int danger);
+
 void ui_confirm(const char *text, const char *yes, void (*on_yes)(void *), void *user)
+{
+    confirm_open(text, yes, on_yes, user, 0);
+}
+
+void ui_confirm_danger(const char *text, const char *yes, void (*on_yes)(void *), void *user)
+{
+    confirm_open(text, yes, on_yes, user, 1);
+}
+
+static void confirm_open(const char *text, const char *yes, void (*on_yes)(void *), void *user, int danger)
 {
     confirm_t *c = malloc(sizeof *c);
     if (!c) return;
@@ -617,7 +708,8 @@ void ui_confirm(const char *text, const char *yes, void (*on_yes)(void *), void 
     lv_obj_t *panel = ui_popup_open(NULL, 520);
     lv_obj_set_style_pad_all(panel, VG_SPACE_XL, 0);
     lv_obj_set_style_pad_row(panel, VG_SPACE_XL, 0);
-    lv_obj_set_style_border_color(panel, UI_C(ACCENT), 0);
+    lv_obj_set_style_border_color(panel, danger ? UI_C(BAD) : UI_C(ACCENT), 0);
+    if (danger) lv_obj_set_style_border_width(panel, 2, 0);
     lv_obj_add_event_cb(panel, confirm_free_cb, LV_EVENT_DELETE, c);
     lv_obj_t *l = ui_label(panel, text, VG_FONT_LG_LV, UI_C(TEXT));
     lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
@@ -634,6 +726,10 @@ void ui_confirm(const char *text, const char *yes, void (*on_yes)(void *), void 
     lv_obj_add_event_cb(no, confirm_cb, LV_EVENT_CLICKED, c);
     lv_obj_t *ok = ui_btn(row, NULL, yes);
     ui_btn_accent(ok);
+    if (danger) {
+        lv_obj_set_style_bg_color(ok, UI_C(BAD), 0);
+        lv_obj_set_style_bg_color(ok, lv_color_lighten(UI_C(BAD), LV_OPA_20), LV_STATE_HOVERED);
+    }
     lv_obj_set_user_data(ok, (void *)1);
     lv_obj_add_event_cb(ok, confirm_cb, LV_EVENT_CLICKED, c);
     /* Enter right away keeps things as they are: a removal or a discard
@@ -681,6 +777,7 @@ static const char *const k_help[][2] = {
     { "M   F2", "Main menu" },
     { "A", "Sound from the selected camera, and off" },
     { "S   F12", "Snapshot of the selected camera" },
+    { "Q", "Quick playback of the selected camera" },
     { "Menu   Shift+F10", "Context menu (Right: Split)" },
     { "P", "PTZ of the selected camera" },
     { "+ -   Esc", "Zoom the selected camera in, out; 1x" },

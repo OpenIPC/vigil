@@ -276,7 +276,7 @@ static int available(char *why, size_t cap)
     rec_store_status(&st);
     /* Offline: what it held still shows on the timeline ("disk offline"). */
     if (st.state == RP_READY || st.state == RP_READONLY || st.state == RP_OFFLINE) return 1;
-    if (st.state == RP_OFF) snprintf(why, cap, "nothing is recorded (record.path is empty)");
+    if (st.state == RP_OFF) snprintf(why, cap, "nothing is recorded (no disk set to Record in Disk Manager)");
     else snprintf(why, cap, "the recordings are not there: %s", st.why[0] ? st.why : "the disk is not ready");
     return 0;
 }

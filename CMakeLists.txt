@@ -88,6 +88,7 @@ add_library(vigil_core STATIC
   src/core/alarm_src.c
   src/core/alarm_feed.c
   src/core/aspect.c
+  src/core/autoreboot.c
   src/core/cam_events.c
   src/core/au_norm.c
   src/core/audio_dec.c
@@ -96,6 +97,10 @@ add_library(vigil_core STATIC
   src/core/audio_out.c
   src/core/bak_jobs.c
   src/core/bak_rec.c
+  src/core/camset.c
+  src/core/camset_netip.c
+  src/core/camset_onvif.c
+  src/core/cam_addr.c
   src/core/channel.c
   src/core/config.c
   src/core/config_schema.c
@@ -107,6 +112,7 @@ add_library(vigil_core STATIC
   src/core/discovery.c
   src/core/events.c
   src/core/gop_cache.c
+  src/core/health.c
   src/core/link_stats.c
   src/core/logbook.c
   src/core/logs.c
@@ -114,6 +120,8 @@ add_library(vigil_core STATIC
   src/core/mp4.c
   src/core/net.c
   src/core/netip_ctl.c
+  src/core/dahua_ctl.c
+  src/core/dahua_proto.c
   src/core/netip_proto.c
   src/core/overscan.c
   src/core/picture.c
@@ -123,6 +131,7 @@ add_library(vigil_core STATIC
   src/core/onvif_events.c
   src/core/ptz.c
   src/core/ptz_netip.c
+  src/core/ptz_dahua.c
   src/core/ptz_onvif.c
   src/core/onvif_proto.c
   src/core/qos.c
@@ -134,6 +143,7 @@ add_library(vigil_core STATIC
   src/core/rec_place.c
   src/core/rec_pool.c
   src/core/rec_read.c
+  src/core/rec_replay.c
   src/core/playback.c
   src/core/rec_pre.c
   src/core/rec_sched.c
@@ -156,6 +166,7 @@ add_library(vigil_core STATIC
   src/core/source/source.c
   src/core/source/source_capture.c
   src/core/source/source_netip.c
+  src/core/source/source_dahua.c
   src/core/source/source_rtsp.c)
 target_include_directories(vigil_core PUBLIC src/core src/core/source src/hal)
 target_link_libraries(vigil_core PUBLIC cjson vigil_yaml vigil_mbedcrypto Threads::Threads m)
@@ -201,6 +212,8 @@ add_library(vigil_sys STATIC
   src/sys/mgmt_backup.c
   src/sys/mgmt_fw.c
   src/sys/mgmt_p2p.c
+  src/sys/mgmt_reboot.c
+  src/sys/wdog.c
   src/sys/sys.c
   src/sys/sys_ata.c
   src/sys/sys_gpio.c
@@ -212,6 +225,7 @@ add_library(vigil_sys STATIC
   src/sys/sys_fwup.c
   src/sys/sys_log.c
   src/sys/sys_nas.c
+  src/sys/sys_raid.c
   src/sys/sys_scan.c
   src/sys/sys_smart.c
   src/sys/sys_stat.c
@@ -233,9 +247,9 @@ set(VIGILD_SOURCES src/app/main.c src/app/frontend_common.c src/app/buzzer.c src
     src/app/talk_local.c)
 # The UI (src/ui: LVGL and hal_ui.h only) as a library: vigild links it on
 # platforms with a display, the host build for its screenshot tests.
-set(VIGIL_UI_SOURCES src/ui/ui_app.c src/ui/ui_notes.c src/ui/ui_backup.c src/ui/ui_cam_url.c src/ui/ui_channels.c src/ui/icons.c src/ui/ui_cursor.c src/ui/ui_form.c src/ui/ui_i18n.c src/ui/ui_settings.c src/ui/ui_set_network.c src/ui/ui_set_p2p.c src/ui/ui_set_storage.c src/ui/ui_set_maint.c src/ui/ui_set_fwup.c
+set(VIGIL_UI_SOURCES src/ui/ui_app.c src/ui/ui_notes.c src/ui/ui_backup.c src/ui/ui_cam_url.c src/ui/ui_channels.c src/ui/icons.c src/ui/ui_cursor.c src/ui/ui_form.c src/ui/ui_i18n.c src/ui/ui_settings.c src/ui/ui_set_network.c src/ui/ui_set_p2p.c src/ui/ui_set_storage.c src/ui/ui_set_maint.c src/ui/ui_set_raid.c src/ui/ui_set_fwup.c
     src/ui/ui_set_system.c src/ui/ui_set_account.c src/ui/ui_set_display.c src/ui/ui_set_backup.c
-    src/ui/ui_layout.c src/ui/ui_live.c src/ui/ui_zoom.c src/ui/ui_logs.c src/ui/ui_menu.c src/ui/ui_osk.c src/ui/ui_play.c src/ui/ui_scale.c src/ui/ui_calendar.c src/ui/ui_ptz.c src/ui/ui_session.c src/ui/ui_status.c src/ui/ui_system.c src/ui/ui_theme.c src/ui/ui_week.c src/ui/ui_alarm.c src/ui/ui_ai.c)
+    src/ui/ui_layout.c src/ui/ui_live.c src/ui/ui_zoom.c src/ui/ui_logs.c src/ui/ui_menu.c src/ui/ui_osk.c src/ui/ui_play.c src/ui/ui_scale.c src/ui/ui_calendar.c src/ui/ui_ptz.c src/ui/ui_session.c src/ui/ui_status.c src/ui/ui_system.c src/ui/ui_theme.c src/ui/ui_week.c src/ui/ui_alarm.c src/ui/ui_ai.c src/ui/ui_camset.c)
 if(VIGIL_HAS_UI OR (BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING))
   include(cmake/lvgl.cmake)
   add_library(vigil_ui STATIC ${VIGIL_UI_SOURCES})
@@ -251,7 +265,7 @@ set_source_files_properties(src/app/kvm.c src/app/kvm_enc.c src/app/jpeg_enc.c
                             ${CMAKE_SOURCE_DIR}/src/app/jpeg_enc.c PROPERTIES COMPILE_OPTIONS "-O2")
 if(VIGIL_HAS_UI)
   list(APPEND VIGILD_SOURCES src/app/frontend_ui.c src/app/ui_bridge.c src/app/ui_logs_bridge.c src/app/ui_mgmt.c src/app/ui_bak.c
-       src/app/ui_play_bridge.c src/app/ui_ai_bridge.c src/app/ui_status_bridge.c src/app/jpeg_dec.c src/app/link_ping.c src/app/cam_preview.c
+       src/app/ui_play_bridge.c src/app/ui_ai_bridge.c src/app/ui_cam_bridge.c src/app/ui_status_bridge.c src/app/jpeg_dec.c src/app/link_ping.c src/app/cam_preview.c
        src/app/input_evdev.c ${VIGIL_KVM_SOURCES})
   target_link_libraries(vigil_platform PRIVATE lvgl)
 else()

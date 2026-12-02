@@ -62,6 +62,7 @@
 #include "icons.h"
 #include "ui_app.h"
 #include "ui_osk.h"
+#include "ui_settings.h"
 #include "ui_theme.h"
 
 #define POLL_MS     200
@@ -600,7 +601,7 @@ static const col_t k_dev_cols[] = {
 #define OP_COL 68
 static const col_t k_ch_cols[] = {
     { "#", 28 }, { "", 20 }, { "IP address", 150 }, { "", OP_COL }, { "Protocol", 70 }, { "State", 150 },
-    { "Channel name", 0 }, { "Diag", 48 },
+    { "Channel name", 0 }, { "Diag", 48 }, { "Camera", 64 },
 };
 
 /* The channel table's State column: 150 px at 100 %, and at a smaller UI
@@ -630,7 +631,7 @@ static lv_obj_t *header(lv_obj_t *parent, const col_t *cols, size_t n)
     lv_obj_set_style_pad_right(h, VG_SPACE_SM + SCROLLBAR_W, 0);
     for (size_t i = 0; i < n; ++i) {
         lv_obj_t *l = tcell(h, cols[i].t, cols[i].w, UI_C(TEXT2));
-        if (!strcmp(cols[i].t, "Diag") || !strcmp(cols[i].t, "Preview"))
+        if (!strcmp(cols[i].t, "Diag") || !strcmp(cols[i].t, "Preview") || !strcmp(cols[i].t, "Camera"))
             lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
     }
     return h;
@@ -655,8 +656,8 @@ static void slot_value(chans_t *c, int ch, const char *key, char *buf, size_t ca
 
 static int slot_empty(chans_t *c, int ch)
 {
-    char buf[1024];
-    slot_value(c, ch, "url", buf, sizeof buf);
+    char buf[16];
+    slot_value(c, ch, "protocol", buf, sizeof buf);
     return !buf[0];
 }
 
@@ -684,38 +685,29 @@ static int chans_checked(const chans_t *c, int *with_camera, int *first)
     return n;
 }
 
-/* The camera's address in a source URL: no scheme, user, password, port
- * or path ("rtsp://admin:pw@192.168.1.10:554/x" -> 192.168.1.10). */
-static void url_host(const char *url, char *out, size_t cap)
+/* What the channels' list says of where camera `ch` is. */
+static void slot_where(chans_t *c, int ch, const char *proto, char *out, size_t cap)
 {
-    if (!strncmp(url, "capture:", 8)) {
-        snprintf(out, cap, "Local input %.16s", url + 8);
+    char v[128];
+    if (!strcmp(proto, "capture")) {
+        slot_value(c, ch, "channel", v, sizeof v);
+        snprintf(out, cap, "Local input %.16s", v);
         return;
     }
-    const char *p = strstr(url, "://");
-    p = p ? p + 3 : url;
-    const char *end = p + strcspn(p, "/?#");
-    const char *at = NULL;
-    for (const char *q = p; q < end; ++q)
-        if (*q == '@') at = q;
-    if (at) p = at + 1;
-    if (*p == '[') {                    /* [IPv6]:port */
-        const char *rb = memchr(p, ']', (size_t)(end - p));
-        if (rb) end = rb, ++p;
-    } else {
-        const char *colon = memchr(p, ':', (size_t)(end - p));
-        if (colon) end = colon;
-    }
-    snprintf(out, cap, "%.*s", (int)(end - p), p);
-    if (!out[0]) snprintf(out, cap, "?");
+    slot_value(c, ch, "host", v, sizeof v);
+    snprintf(out, cap, "%s", v[0] ? v : "?");
 }
 
-static const char *scheme_word(const char *url)
+static const char *scheme_word(const char *proto)
 {
-    if (!strncmp(url, "netip://", 8)) return "NETIP";
-    if (!strncmp(url, "rtsp://", 7)) return "RTSP";
-    if (!strncmp(url, "capture:", 8)) return "Local";
-    return url[0] ? "?" : "-";
+    if (!strcmp(proto, "netip")) return "NETIP";
+    /* The wire a channel uses: Dahua's own protocol is DVRIP (TCP 37777;
+     * its JSON-RPC rides inside it). DHIP is only discovery's, never a
+     * camera's connection; a Dahua camera added over RTSP says RTSP. */
+    if (!strcmp(proto, "dahua")) return "DVRIP";
+    if (!strcmp(proto, "rtsp")) return "RTSP";
+    if (!strcmp(proto, "capture")) return "Local";
+    return proto[0] ? "?" : "-";
 }
 
 static lv_color_t state_color(const ui_chan_t *st)
@@ -867,6 +859,13 @@ static void diag_open(chans_t *c, int ch);
 
 static void diag_cb(lv_event_t *e) { diag_open(lv_event_get_user_data(e), btn_ch(e)); }
 
+/* The camera's own image, encoding and OSD (ui_camset.c). */
+static void camset_cb(lv_event_t *e)
+{
+    (void)lv_event_get_user_data(e);
+    ui_camset_open(btn_ch(e), UI_CAMSET_IMAGE);
+}
+
 /* A channel row's children. */
 enum { CH_NUM, CH_TICK, CH_IP, CH_OP, CH_PROTO, CH_STATE, CH_NAME, CH_DIAG };
 
@@ -921,6 +920,7 @@ static void chan_key_cb(lv_event_t *e)
     else if (k == LV_KEY_DEL) rm_one(c, ch);
     else if (k == 'a' || k == 'A' || k == '+') plus_on(c, ch);
     else if ((k == 'd' || k == 'D') && !slot_empty(c, ch)) diag_open(c, ch);
+    else if ((k == 's' || k == 'S') && !slot_empty(c, ch) && M()->camset) ui_camset_open(ch, UI_CAMSET_IMAGE);
 }
 
 static void chans_build(chans_t *c)
@@ -951,13 +951,13 @@ static void chans_build(chans_t *c)
         snprintf(idx, sizeof idx, "%d", ch + 1);
         tcell(r, idx, 28, ch == c->target ? UI_C(ACCENT) : UI_C(TEXT));
         tick_set(tick(r), c->ch_checked[ch]);
-        slot_value(c, ch, "url", url, sizeof url);
+        slot_value(c, ch, "protocol", url, sizeof url);
         const ui_chan_t *st = ui_channel(ch);
         int empty = !url[0];
         if (empty) {
             tcell(r, "Empty", 150, UI_C(TEXT2));
         } else {
-            url_host(url, host, sizeof host);
+            slot_where(c, ch, url, host, sizeof host);
             tcell(r, host, 150, UI_C(TEXT));
         }
         lv_obj_t *op = icon_col(r, OP_COL);
@@ -970,6 +970,7 @@ static void chans_build(chans_t *c)
         if (empty) {
             tcell(r, "-", 0, UI_C(TEXT2));
             icon_col(r, 48);
+            icon_col(r, 64);
             continue;
         }
         slot_value(c, ch, "name", name, sizeof name);
@@ -979,7 +980,10 @@ static void chans_build(chans_t *c)
         if (!named) c->name_cell[ch] = nc;
         /* A local input has no link to look at. */
         lv_obj_t *b = ibtn(icon_col(r, 48), &ui_icon_row_diag, VG_COLOR_TEXT, diag_cb, c, ch);
-        if (!M()->diag_start || !strncmp(url, "capture:", 8)) lv_obj_add_state(b, LV_STATE_DISABLED);
+        if (!M()->diag_start || !strcmp(url, "capture")) lv_obj_add_state(b, LV_STATE_DISABLED);
+        /* A local input has no settings of its own to set. */
+        b = ibtn(icon_col(r, 64), &ui_icon_row_camset, VG_COLOR_TEXT, camset_cb, c, ch);
+        if (!M()->camset || !strcmp(url, "capture")) lv_obj_add_state(b, LV_STATE_DISABLED);
     }
     if (first) ui_gridnav_focus(t, first);
     lv_obj_scroll_to_y(t, sy, LV_ANIM_OFF);
@@ -2023,7 +2027,7 @@ void ui_channels_open_at(int target)
     ui_label(r2, "Add with user", VG_FONT_SM_LV, UI_C(TEXT2));
     c->user = field(r2, p, c->kb, "admin", 150, 0, NULL, 63);
     ui_label(r2, "password", VG_FONT_SM_LV, UI_C(TEXT2));
-    c->pass = field(r2, p, c->kb, "", 170, 1, NULL, 63);
+    c->pass = field(r2, p, c->kb, "", 170, 1, NULL, 127);
 
     header(sp, k_dev_cols, sizeof k_dev_cols / sizeof k_dev_cols[0]);
     c->devs = table_rows(sp, 0);
@@ -2252,7 +2256,7 @@ static void sub_finish(sub_t *s, const char *run_text)
     const char *u, *pw;
     creds(s->c, &u, &pw);
     s->user = labelled(p->body, p, s->kb, "User", u, 0, NULL, 63);
-    s->pass = labelled(p->body, p, s->kb, "Password", pw, 1, NULL, 63);
+    s->pass = labelled(p->body, p, s->kb, "Password", pw, 1, NULL, 127);
     lv_obj_t *r = row_box(p->body, VG_SPACE_MD);
     if (s->kind == SUB_MASS) {
         s->preview = ui_btn(r, LV_SYMBOL_EYE_OPEN, "Preview");
@@ -2341,18 +2345,32 @@ static void autoadd_open(chans_t *c)
 
 /* One window adds a camera by hand ("Add channel 3": Manual add, an empty
  * channel's + and edit icon, the live view's "+") and edits one ("Edit
- * CAM3": a channel's edit icon, E), filled from its URLs then
- * (ui_manual_from_url). Editing, the channel is that one (a camera is not
- * moved here), the password is the stored one as "***" until typed over
- * (the model takes the stored one for it: Test and Save work untouched),
- * Save changes the URLs only when a field they come from changed, and the
+ * CAM3": a channel's edit icon, E), filled from its settings then
+ * (ui_manual_from_fields). Editing, the channel is that one (a camera is
+ * not moved here), the password is the stored one as "***" until typed
+ * over (the model takes the stored one for it: Test and Save work
+ * untouched), Save changes the address only when a field changed, and the
  * name, and keeps the camera's every other setting. "More settings..."
- * opens the camera form for the rest. A URL the window cannot show
- * (capture:N, ...) opens the camera form at once. */
+ * opens the camera form for the rest. A camera the window cannot show
+ * (capture, ...) opens the camera form at once. */
 
-static const char *const k_manual_opts = "NETIP (XMeye)\nONVIF\nDahua (DHIP/RTSP)\nGeneric RTSP";
+/* The protocols in the order the list offers them (ui_manual_kind_t's
+ * order is the API's). */
+static const char *const k_manual_opts = "NETIP (XMeye)\nONVIF\nDahua DVRIP (TCP 37777)\nDahua RTSP\nGeneric RTSP";
+static const int k_manual_kind[] = { UI_MANUAL_NETIP, UI_MANUAL_ONVIF, UI_MANUAL_DAHUA_TCP, UI_MANUAL_DAHUA,
+                                     UI_MANUAL_RTSP };
 
-static int manual_port(int kind) { return kind == UI_MANUAL_NETIP ? 34567 : kind == UI_MANUAL_ONVIF ? 80 : 554; }
+static uint32_t manual_index(int kind)
+{
+    for (uint32_t i = 0; i < sizeof k_manual_kind / sizeof k_manual_kind[0]; ++i)
+        if (k_manual_kind[i] == kind) return i;
+    return 0;
+}
+
+static int manual_port(int kind)
+{
+    return kind == UI_MANUAL_NETIP ? 34567 : kind == UI_MANUAL_ONVIF ? 80 : kind == UI_MANUAL_DAHUA_TCP ? 37777 : 554;
+}
 
 typedef struct {
     chans_t       *c;
@@ -2402,6 +2420,7 @@ static void man_rows(man_t *m)
         "The streams are asked from the camera (GetProfiles, GetStreamUri).",
         "RTSP port; main and sub-stream: /cam/realmonitor?channel=N&subtype=0 and 1.",
         "A path (/stream1) or a whole rtsp:// URL for each stream.",
+        "Dahua's own protocol: main and sub-stream, events and PTZ on its TCP port.",
     };
     lv_label_set_text(m->port_hint, hint[m->kind]);
 }
@@ -2421,7 +2440,8 @@ static void man_proto_cb(lv_event_t *e)
 {
     man_t *m = lv_event_get_user_data(e);
     int old = m->kind;
-    m->kind = (int)lv_dropdown_get_selected(m->proto);
+    uint32_t sel = lv_dropdown_get_selected(m->proto);
+    m->kind = sel < sizeof k_manual_kind / sizeof k_manual_kind[0] ? k_manual_kind[sel] : UI_MANUAL_NETIP;
     /* A port still at the old protocol's default follows the new one. */
     const char *t = lv_textarea_get_text(m->port);
     char buf[8];
@@ -2649,9 +2669,8 @@ static lv_obj_t *man_row(man_t *m, const char *label, lv_obj_t **row)
 
 /* The window: adding (`edit` NULL), the channel `at` (0-based) chosen
  * in it, else the one the page was opened for, else the first empty one;
- * or editing channel `at`'s camera, `edit` its fields (`fit`: how they
- * hold its URLs). */
-static void man_open(chans_t *c, int at, const ui_manual_t *edit, ui_url_fit_t fit)
+ * or editing channel `at`'s camera, `edit` its fields. */
+static void man_open(chans_t *c, int at, const ui_manual_t *edit)
 {
     man_t *m = lv_malloc_zeroed(sizeof *m);
     if (!m) return;
@@ -2691,7 +2710,7 @@ static void man_open(chans_t *c, int at, const ui_manual_t *edit, ui_url_fit_t f
     lv_label_set_long_mode(m->port_hint, LV_LABEL_LONG_WRAP);
     m->user = field(man_row(m, "User", NULL), p, m->kb, user, 320, 0, NULL, 63);
     r = man_row(m, "Password", NULL);
-    m->pass = field(r, p, m->kb, pass, 320, 1, NULL, 63);
+    m->pass = field(r, p, m->kb, pass, 320, 1, NULL, 127);
     if (edit && !strcmp(pass, "***")) {
         m->pass_hint = ui_label(r, "the stored one; clear it to type another", VG_FONT_SM_LV, UI_C(TEXT2));
         lv_obj_add_event_cb(m->pass, man_pass_cb, LV_EVENT_VALUE_CHANGED, m);
@@ -2700,7 +2719,7 @@ static void man_open(chans_t *c, int at, const ui_manual_t *edit, ui_url_fit_t f
     m->devch = field(r, p, m->kb, "1", 120, 0, "0123456789", 3);
     ui_label(r, "of an NVR or DVR; 1 for a camera", VG_FONT_SM_LV, UI_C(TEXT2));
     m->mainp = field(man_row(m, "Main stream", &m->row_main), p, m->kb, "", 520, 0, NULL, 255);
-    lv_textarea_set_placeholder_text(m->mainp, "/stream1  or  rtsp://...");
+    lv_textarea_set_placeholder_text(m->mainp, "/stream1");
     m->subp = field(man_row(m, "Sub-stream", &m->row_sub), p, m->kb, "", 520, 0, NULL, 255);
     lv_textarea_set_placeholder_text(m->subp, "optional");
 
@@ -2711,7 +2730,7 @@ static void man_open(chans_t *c, int at, const ui_manual_t *edit, ui_url_fit_t f
     char opts[UI_MAX_CHANNELS * 48] = "", url[1024], nm[64];
     int first = -1, n = 0;
     for (int ch = 0; ch < M()->channels && ch < UI_MAX_CHANNELS; ++ch) {
-        slot_value(c, ch, "url", url, sizeof url);
+        slot_value(c, ch, "protocol", url, sizeof url);
         m->target_ch[n] = ch + 1;
         m->occupied[n] = url[0] != 0;
         size_t l = strlen(opts);
@@ -2744,12 +2763,6 @@ static void man_open(chans_t *c, int at, const ui_manual_t *edit, ui_url_fit_t f
     if (edit) slot_value(c, at, "name", nm, sizeof nm);
     m->name = field(man_row(m, "Name", NULL), p, m->kb, nm, 320, 0, NULL, 31);
     lv_textarea_set_placeholder_text(m->name, "optional");
-    if (fit == UI_URL_WHOLE) {
-        lv_obj_t *w = ui_label(p->body, LV_SYMBOL_WARNING " Not all of its URL fits the fields: a stream is kept as "
-                               "its whole URL.", VG_FONT_SM_LV, UI_C(WARN));
-        lv_obj_set_width(w, LV_PCT(100));
-        lv_label_set_long_mode(w, LV_LABEL_LONG_WRAP);
-    }
 
     r = row_box(p->body, VG_SPACE_MD);
     m->test = ui_btn(r, LV_SYMBOL_REFRESH, "Test");
@@ -2781,7 +2794,7 @@ static void man_open(chans_t *c, int at, const ui_manual_t *edit, ui_url_fit_t f
     if (edit) {
         char num[16];
         m->kind = (int)edit->kind;
-        lv_dropdown_set_selected(m->proto, (uint32_t)m->kind);
+        lv_dropdown_set_selected(m->proto, manual_index(m->kind));
         lv_textarea_set_text(m->host, edit->host);
         snprintf(num, sizeof num, "%d", edit->port > 0 ? edit->port : manual_port(m->kind));
         lv_textarea_set_text(m->port, num);
@@ -2800,7 +2813,7 @@ static void man_open(chans_t *c, int at, const ui_manual_t *edit, ui_url_fit_t f
     ui_page_ready(p);
 }
 
-static void manual_open(chans_t *c, int at) { man_open(c, at, NULL, UI_URL_NONE); }
+static void manual_open(chans_t *c, int at) { man_open(c, at, NULL); }
 
 /* A channel's edit icon, E: its camera in the window, filled in; one it
  * cannot show (capture:N, ...), and a build without the model's editing,
@@ -2812,18 +2825,32 @@ static void edit_open(chans_t *c, int ch)
         manual_open(c, ch);
         return;
     }
-    char url[1024], sub[1024], onvif[256];
-    slot_value(c, ch, "url", url, sizeof url);
-    slot_value(c, ch, "sub_url", sub, sizeof sub);
-    slot_value(c, ch, "onvif_url", onvif, sizeof onvif);
+    ui_cam_fields_t f;
+    char num[16];
+    memset(&f, 0, sizeof f);
+    slot_value(c, ch, "protocol", f.protocol, sizeof f.protocol);
+    slot_value(c, ch, "host", f.host, sizeof f.host);
+    slot_value(c, ch, "user", f.user, sizeof f.user);
+    slot_value(c, ch, "password", f.pass, sizeof f.pass);
+    slot_value(c, ch, "stream", f.stream, sizeof f.stream);
+    slot_value(c, ch, "path", f.path, sizeof f.path);
+    slot_value(c, ch, "sub_path", f.sub_path, sizeof f.sub_path);
+    slot_value(c, ch, "onvif_path", f.onvif_path, sizeof f.onvif_path);
+    slot_value(c, ch, "port", num, sizeof num);
+    f.port = atoi(num);
+    slot_value(c, ch, "channel", num, sizeof num);
+    f.channel = atoi(num);
+    slot_value(c, ch, "onvif_port", num, sizeof num);
+    f.onvif_port = atoi(num);
     ui_manual_t u;
-    ui_url_fit_t fit = ui_manual_from_url(url, sub, onvif, &u);
-    if (fit == UI_URL_NONE || !M()->disc_edit_manual) {
+    int fit = ui_manual_from_fields(&f, &u);
+    memset(&f, 0, sizeof f);
+    if (fit < 0 || !M()->disc_edit_manual) {
         ui_form_open_slot(c->sec, ch);
         return;
     }
     scan_out_of_the_way(c);
-    man_open(c, ch, &u, fit);
+    man_open(c, ch, &u);
     memset(&u, 0, sizeof u);
 }
 

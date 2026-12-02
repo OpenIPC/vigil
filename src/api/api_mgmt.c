@@ -19,6 +19,7 @@
 #include "sys.h"
 #include "sys_curl.h"
 #include "sys_nas.h"
+#include "wdog.h"
 
 #define ETH "eth0"
 
@@ -95,6 +96,16 @@ static void add_time(cJSON *o, const char *k, time_t t)
 {
     if (t) cJSON_AddNumberToObject(o, k, (double)t);
     else cJSON_AddNullToObject(o, k);
+}
+
+/* The recorder's local time, as its schedules read it (a browser's
+ * toLocaleString would use the browser's zone). */
+static void add_local(cJSON *o, const char *k, time_t t)
+{
+    char s[32] = "";
+    struct tm tm;
+    if (t && localtime_r(&t, &tm)) strftime(s, sizeof s, "%a %Y-%m-%d %H:%M %Z", &tm);
+    cJSON_AddStringToObject(o, k, s);
 }
 
 static cJSON *svc_json(const mgmt_svc_status_t *s, int enabled)
@@ -586,6 +597,10 @@ static int disks(struct mg_connection *conn, const char *m)
         cJSON_AddNumberToObject(o, "free", (double)d[i].avail);
         cJSON_AddBoolToObject(o, "system", d[i].system);
         cJSON_AddStringToObject(o, "state", d[i].state);
+        cJSON_AddStringToObject(o, "uuid", d[i].uuid);
+        cJSON_AddStringToObject(o, "label", d[i].label);
+        cJSON_AddBoolToObject(o, "raid", d[i].raid);
+        cJSON_AddStringToObject(o, "array", d[i].array);
         cJSON_AddItemToArray(a, o);
     }
     free(d);
@@ -720,6 +735,8 @@ static cJSON *scan_json(const scan_status_t *st)
     cJSON_AddStringToObject(d, "serial", st->serial);
     cJSON_AddStringToObject(d, "mode", scan_mode_name(st->mode));
     cJSON_AddBoolToObject(d, "read_instead", st->read_instead);
+    cJSON_AddBoolToObject(d, "compare", st->compare);
+    cJSON_AddBoolToObject(d, "recording_paused", st->rec_paused);
     cJSON_AddNumberToObject(d, "start", (double)st->start);
     cJSON_AddNumberToObject(d, "end", (double)st->end);
     cJSON_AddNumberToObject(d, "block", st->block);
@@ -778,12 +795,35 @@ static int scan_req(struct mg_connection *conn, const char *m, const char *actio
         char disk[32], confirm[32], err[256] = "";
         snprintf(disk, sizeof disk, "%s", jstr(b, "disk", ""));
         snprintf(confirm, sizeof confirm, "%s", jstr(b, "confirm", ""));
+        unsigned flags = (jint(b, "pause_recording", 0) ? MGMT_SCAN_PAUSE_REC : 0) |
+                         (jint(b, "compare", 1) ? MGMT_SCAN_COMPARE : 0);
         cJSON_Delete(b);
         if (bad || block > SCAN_BLOCK_MAX) return bad_request(conn, bad ? "start" : "block", "not a valid number");
         if (mode < 0) return bad_request(conn, "mode", "read, verify or write");
-        int rc = mgmt_scan_start(disk, mode, start, end, (unsigned)block, confirm, err, sizeof err);
-        return answer(conn, rc, strstr(err, "type the") ? "confirm" : strstr(err, "range") ? "start"
+        int rc = mgmt_scan_start(disk, mode, start, end, (unsigned)block, confirm, flags, err, sizeof err);
+        return answer(conn, rc, strstr(err, "confirm must") ? "confirm" : strstr(err, "range") ? "start"
                                 : strstr(err, "block") ? "block" : "disk", err);
+    }
+    if (!strcmp(action, "/impact")) {
+        if (!get(m)) return method_not_allowed(conn, "GET, HEAD");
+        const struct mg_request_info *ri = mg_get_request_info(conn);
+        char disk[32] = "", err[256] = "";
+        if (ri->query_string) mg_get_var(ri->query_string, strlen(ri->query_string), "disk", disk, sizeof disk);
+        mgmt_scan_impact_t im;
+        if (mgmt_scan_impact(disk, &im, err, sizeof err) != MGMT_OK) return bad_request(conn, "disk", err);
+        cJSON *d = cJSON_CreateObject();
+        cJSON_AddStringToObject(d, "disk", disk);
+        cJSON_AddNumberToObject(d, "mounted", im.mounted);
+        cJSON_AddNumberToObject(d, "recorded", im.recorded);
+        cJSON_AddBoolToObject(d, "system", im.system);
+        cJSON_AddStringToObject(d, "array", im.array);
+        cJSON_AddBoolToObject(d, "raid_member", im.md_member);
+        cJSON *st = cJSON_AddArrayToObject(d, "cameras_stop"), *mv = cJSON_AddArrayToObject(d, "cameras_move");
+        for (int c = 0; c < 32; ++c) {
+            if (im.stop_cams >> c & 1) cJSON_AddItemToArray(st, cJSON_CreateNumber(c + 1));
+            if (im.move_cams >> c & 1) cJSON_AddItemToArray(mv, cJSON_CreateNumber(c + 1));
+        }
+        return send_json(conn, 200, d);
     }
     if (!is(m, "POST")) return method_not_allowed(conn, "POST");
     int rc;
@@ -826,13 +866,164 @@ static int disk_action(struct mg_connection *conn, const char *m, const char *re
         const char *fs = jstr(b, "fs", nf ? fss[0] : "");
         rc = mgmt_disk_format(name, fs, jstr(b, "confirm", ""), err, sizeof err);
         cJSON_Delete(b);
-        return answer(conn, rc, strstr(err, "type the") ? "confirm" : strstr(err, "cannot make") ? "fs" : "name",
+        return answer(conn, rc, strstr(err, "confirm must") ? "confirm" : strstr(err, "cannot make") ? "fs" : "name",
                       err);
     }
     if (!strcmp(action, "mount")) rc = mgmt_disk_mount(name, err, sizeof err);
     else if (!strcmp(action, "unmount")) rc = mgmt_disk_unmount(name, err, sizeof err);
     else return send_error(conn, 404, "not found", NULL);
     return answer(conn, rc, "name", err);
+}
+
+/* ---- RAID: /api/v1/storage/raid ------------------------------------------------------------ */
+
+static cJSON *raid_json(const sys_raid_t *a, const sys_disk_t *d, int nd)
+{
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddStringToObject(o, "name", a->name);
+    cJSON_AddStringToObject(o, "level", a->level);
+    cJSON_AddStringToObject(o, "state", sys_raid_state_name(a->state));
+    cJSON_AddBoolToObject(o, "initial", mgmt_raid_initial(a->name) &&
+                                        (a->state == RAID_REBUILDING || a->state == RAID_RESYNCING));
+    cJSON_AddStringToObject(o, "array_state", a->array_state);
+    cJSON_AddStringToObject(o, "sync_action", a->sync_action);
+    cJSON_AddNumberToObject(o, "raid_disks", a->raid_disks);
+    cJSON_AddNumberToObject(o, "degraded", a->degraded);
+    cJSON_AddNumberToObject(o, "redundancy", sys_raid_redundancy(a->level, a->raid_disks));
+    cJSON_AddNumberToObject(o, "size", (double)a->size);
+    if (a->progress >= 0) {
+        cJSON_AddNumberToObject(o, "progress", a->progress / 10.0);
+        cJSON_AddNumberToObject(o, "speed", (double)a->speed_kb);
+        long eta = a->speed_kb > 0 && a->total > a->done ? (long)((a->total - a->done) / 2 / (unsigned long long)a->speed_kb) : -1;
+        if (eta >= 0) cJSON_AddNumberToObject(o, "eta", (double)eta);
+        else cJSON_AddNullToObject(o, "eta");
+    } else {
+        cJSON_AddNullToObject(o, "progress");
+    }
+    const char *mnt = "", *fs = "";
+    for (int i = 0; i < nd; ++i)
+        if (!strcmp(d[i].name, a->name)) mnt = d[i].mnt, fs = d[i].fs;
+    cJSON_AddStringToObject(o, "fs", fs);
+    cJSON_AddStringToObject(o, "mount", mnt);
+    cJSON *m = cJSON_AddArrayToObject(o, "members");
+    for (int i = 0; i < a->n_members; ++i) {
+        cJSON *x = cJSON_CreateObject();
+        if (a->m[i].name[0]) cJSON_AddStringToObject(x, "disk", a->m[i].name);
+        else cJSON_AddNullToObject(x, "disk");
+        if (a->m[i].slot >= 0) cJSON_AddNumberToObject(x, "slot", a->m[i].slot);
+        else cJSON_AddNullToObject(x, "slot");
+        cJSON_AddStringToObject(x, "state", sys_raid_member_state_name(a->m[i].state));
+        cJSON_AddItemToArray(m, x);
+    }
+    return o;
+}
+
+/* The disks's names from a JSON array of strings: how many, -1 when not one. */
+static int raid_disks_of(const cJSON *b, char names[][32], int max)
+{
+    const cJSON *l = cJSON_GetObjectItemCaseSensitive(b, "disks");
+    if (!cJSON_IsArray(l)) return -1;
+    int n = 0;
+    const cJSON *it;
+    cJSON_ArrayForEach(it, l) {
+        if (!cJSON_IsString(it) || strlen(it->valuestring) >= 32 || n >= max) return -1;
+        snprintf(names[n++], 32, "%s", it->valuestring);
+    }
+    return n;
+}
+
+static int raid_req(struct mg_connection *conn, const char *m, const char *rest)
+{
+    char err[256] = "";
+    if (!*rest) {
+        if (get(m)) {
+            cJSON *doc = cJSON_CreateObject();
+            cJSON_AddBoolToObject(doc, "managed", sys_managed());
+            int ok = sys_raid_supported(err, sizeof err) == 0;
+            cJSON_AddBoolToObject(doc, "supported", ok);
+            cJSON_AddStringToObject(doc, "why", ok ? "" : err);
+            char lv[8][8];
+            int nl = ok ? sys_raid_levels(lv, 8) : 0;
+            cJSON *levels = cJSON_AddArrayToObject(doc, "levels");
+            for (int i = 0; i < nl; ++i) {
+                cJSON *x = cJSON_CreateObject();
+                cJSON_AddStringToObject(x, "level", lv[i]);
+                cJSON_AddNumberToObject(x, "min_disks", sys_raid_min_disks(lv[i]));
+                cJSON_AddItemToArray(levels, x);
+            }
+            sys_raid_t *a = calloc(SYS_RAID_MAX, sizeof *a);
+            sys_disk_t *d = calloc(SYS_DISK_MAX, sizeof *d);
+            if (!a || !d) {
+                free(a);
+                free(d);
+                cJSON_Delete(doc);
+                return send_error(conn, 500, "out of memory", NULL);
+            }
+            int n = mgmt_raid_list(a, SYS_RAID_MAX), nd = mgmt_disks(d, SYS_DISK_MAX);
+            cJSON *arr = cJSON_AddArrayToObject(doc, "arrays");
+            for (int i = 0; i < n; ++i) cJSON_AddItemToArray(arr, raid_json(&a[i], d, nd));
+            /* The disks an array could be made of, or rebuilt onto. */
+            cJSON *fr = cJSON_AddArrayToObject(doc, "disks");
+            for (int i = 0; i < nd; ++i) {
+                char why[160];
+                if (d[i].is_part || sys_raid_usable(d, nd, d[i].name, why, sizeof why) < 0) continue;
+                cJSON *x = cJSON_CreateObject();
+                cJSON_AddStringToObject(x, "name", d[i].name);
+                cJSON_AddStringToObject(x, "model", d[i].model);
+                cJSON_AddNumberToObject(x, "size", (double)d[i].size);
+                cJSON_AddBoolToObject(x, "usb", d[i].usb);
+                cJSON_AddStringToObject(x, "state", d[i].state);
+                cJSON_AddItemToArray(fr, x);
+            }
+            free(a);
+            free(d);
+            return send_json(conn, 200, doc);
+        }
+        if (!is(m, "POST")) return method_not_allowed(conn, "GET, HEAD, POST");
+        cJSON *b = body_json(conn);
+        if (!b) return 400;
+        char names[SYS_RAID_MEMBERS][32];
+        int n = raid_disks_of(b, names, SYS_RAID_MEMBERS);
+        if (n < 0) {
+            cJSON_Delete(b);
+            return bad_request(conn, "disks", "a list of disks' names");
+        }
+        const char *disks[SYS_RAID_MEMBERS];
+        for (int i = 0; i < n; ++i) disks[i] = names[i];
+        int rc = mgmt_raid_create(jstr(b, "level", ""), disks, n, jstr(b, "fs", ""), jstr(b, "confirm", ""), err,
+                                  sizeof err);
+        cJSON_Delete(b);
+        return answer(conn, rc, strstr(err, "confirm") ? "confirm" : strstr(err, "level") ? "level"
+                                : strstr(err, "make") ? "fs" : "disks", err);
+    }
+    if (!strcmp(rest, "/assemble")) {
+        if (!is(m, "POST")) return method_not_allowed(conn, "POST");
+        return answer(conn, mgmt_raid_assemble(err, sizeof err), "", err);
+    }
+    /* /<md>/<action> */
+    char md[16], action[16];
+    const char *slash = strchr(rest + 1, '/');
+    if (rest[0] != '/' || !slash || (size_t)(slash - rest - 1) >= sizeof md || strlen(slash + 1) >= sizeof action)
+        return send_error(conn, 404, "not found", NULL);
+    snprintf(md, sizeof md, "%.*s", (int)(slash - rest - 1), rest + 1);
+    snprintf(action, sizeof action, "%s", slash + 1);
+    if (!is(m, "POST")) return method_not_allowed(conn, "POST");
+    cJSON *b = body_json(conn);
+    if (!b) return 400;
+    int rc;
+    if (!strcmp(action, "replace") || !strcmp(action, "add"))
+        rc = mgmt_raid_replace(md, jstr(b, "member", ""), jstr(b, "disk", ""), err, sizeof err);
+    else if (!strcmp(action, "remove"))
+        rc = mgmt_raid_remove(md, jstr(b, "member", ""), err, sizeof err);
+    else if (!strcmp(action, "delete"))
+        rc = mgmt_raid_delete(md, jstr(b, "confirm", ""), err, sizeof err);
+    else {
+        cJSON_Delete(b);
+        return send_error(conn, 404, "not found", NULL);
+    }
+    cJSON_Delete(b);
+    return answer(conn, rc, strstr(err, "confirm must") ? "confirm" : strstr(err, "no array") ? "name"
+                            : strstr(err, " is not in ") || strstr(err, "do without") ? "member" : "disk", err);
 }
 
 /* ---- network storage: the shares (vigil.yaml's nas list) and their state ------------- */
@@ -1087,6 +1278,41 @@ static int nas(struct mg_connection *conn, const char *m, const char *rest)
     return send_json(conn, 200, d);
 }
 
+/* The scheduled reboot and the watchdog: what they do now (their settings
+ * are the reboot and watchdog sections of /config). */
+static int maintenance(struct mg_connection *conn, const char *m)
+{
+    if (!get(m)) return method_not_allowed(conn, "GET, HEAD");
+    mgmt_reboot_status_t r;
+    mgmt_reboot_status(&r);
+    char busy[128] = "";
+    mgmt_reboot_busy(busy, sizeof busy);
+    cJSON *d = cJSON_CreateObject();
+    cJSON *o = cJSON_AddObjectToObject(d, "reboot");
+    cJSON_AddBoolToObject(o, "scheduled", r.on);
+    add_time(o, "next", r.next);
+    add_local(o, "next_local", r.next);
+    add_time(o, "held", r.held);
+    add_local(o, "held_local", r.held);
+    cJSON_AddStringToObject(o, "held_by", r.why);
+    cJSON_AddStringToObject(o, "busy", busy);
+    cJSON_AddStringToObject(o, "last", r.last);
+    add_time(o, "last_at", r.last_at);
+    wdog_status_t w;
+    wdog_status(&w);
+    o = cJSON_AddObjectToObject(d, "watchdog");
+    cJSON_AddBoolToObject(o, "enabled", w.enabled);
+    cJSON_AddBoolToObject(o, "armed", w.armed);
+    cJSON_AddBoolToObject(o, "fed", w.fed);
+    cJSON_AddNumberToObject(o, "timeout", w.timeout);
+    cJSON_AddBoolToObject(o, "magic_close", w.magic_close);
+    cJSON_AddStringToObject(o, "driver", w.identity);
+    cJSON_AddStringToObject(o, "state", w.state);
+    add_time(o, "since", w.since);
+    cJSON_AddBoolToObject(d, "managed", sys_managed());
+    return send_json(conn, 200, d);
+}
+
 static int job(struct mg_connection *conn, const char *m, const char *id)
 {
     if (!get(m)) return method_not_allowed(conn, "GET, HEAD");
@@ -1131,6 +1357,7 @@ int api_mgmt_request(struct mg_connection *conn, const char *uri, const char *m)
     }
     if (!strcmp(uri, "/api/v1/system/zones")) return zones(conn, m);
     if (!strcmp(uri, "/api/v1/system/hostname")) return hostname(conn, m);
+    if (!strcmp(uri, "/api/v1/system/maintenance")) return maintenance(conn, m);
     if (!strcmp(uri, "/api/v1/system/reboot") || !strcmp(uri, "/api/v1/system/shutdown")) {
         if (!is(m, "POST")) return method_not_allowed(conn, "POST");
         /* Answered first; the main loop then stops vigild cleanly
@@ -1143,6 +1370,7 @@ int api_mgmt_request(struct mg_connection *conn, const char *uri, const char *m)
     if (!strncmp(uri, "/api/v1/storage/nas", 19) && (!uri[19] || (uri[19] == '/' && uri[20])))
         return nas(conn, m, uri + 19);
     if (!strncmp(uri, "/api/v1/storage/scan", 20) && (!uri[20] || uri[20] == '/')) return scan_req(conn, m, uri + 20);
+    if (!strncmp(uri, "/api/v1/storage/raid", 20) && (!uri[20] || uri[20] == '/')) return raid_req(conn, m, uri + 20);
     if (!strncmp(uri, "/api/v1/jobs/", 13)) return job(conn, m, uri + 13);
     return 0;
 }

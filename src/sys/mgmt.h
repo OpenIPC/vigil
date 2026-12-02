@@ -34,6 +34,7 @@
 #include "sys_disk.h"
 #include "sys_fwup.h"
 #include "sys_net.h"
+#include "sys_raid.h"
 #include "sys_scan.h"
 #include "sys_smart.h"
 #include "sys_time.h"
@@ -86,6 +87,9 @@ int mgmt_net_pending(char *ifname, size_t cap, int *secs_left);
 int mgmt_net_confirm(void);         /* 0, or -1 when nothing waits */
 /* For the tests: a shorter wait (and no pause before applying). */
 void mgmt_set_confirm_secs(int secs);
+/* For the tests: a share that is not mounted is tried again this often
+ * (s; 0: the 60 s of NAS_RETRY). */
+void mgmt_set_nas_retry(int secs);
 int mgmt_net_revert(void);          /* undo now: the job id, or -1 */
 
 /* Wi-Fi: store the network (and `profile` as wlandev when given) and
@@ -182,6 +186,33 @@ mgmt_power_t mgmt_power_pending(void);
  * failed (logged). */
 void         mgmt_power_run(mgmt_power_t what);
 
+/* ---- the scheduled reboot (vigil.yaml: reboot; mgmt_reboot.c) ---------------------------
+ *
+ * The timer looks every second (autoreboot.h: when it is due, held,
+ * given up). A reboot that is due is asked for with mgmt_power_request,
+ * logged as scheduled_reboot in the operation log. Held while
+ * mgmt_reboot_busy says so: a firmware upgrade (or sysupgrade from
+ * elsewhere), a format, mount or unmount, a surface scan, a network
+ * change waiting for its confirmation, a video backup. */
+
+typedef struct {
+    int    on;                      /* a schedule in force */
+    time_t next;                    /* its next instant, 0 none */
+    time_t held;                    /* the instant held off now, 0 none */
+    char   why[128];                /* what holds it */
+    char   last[160];               /* the last thing it did: "2026-12-06 03:00: held, ..." */
+    time_t last_at;
+} mgmt_reboot_status_t;
+
+void mgmt_reboot_status(mgmt_reboot_status_t *st);
+/* What keeps the recorder from a scheduled reboot now: 1 and why, else 0. */
+int  mgmt_reboot_busy(char *why, size_t cap);
+/* The timer's turn (mgmt.c). */
+void mgmt_reboot_tick(const vigil_config_t *c);
+/* For the tests: the clock and the boot time (NULL: the real ones); the
+ * state forgotten. */
+void mgmt_reboot_clock(time_t (*now)(void), time_t (*booted)(void));
+
 /* ---- services (vigil.yaml: ddns, smtp, alarm) --------------------------------------- */
 
 typedef struct {
@@ -205,7 +236,8 @@ int mgmt_ddns_update(void);         /* job id */
  * alarm center set, the queue full). The timer also watches what only
  * the system knows for the rules: the Ethernet cable (carrier), another
  * device on this recorder's address (arping -D), a disk whose SMART says
- * failing (read every few hours). */
+ * failing (read every few hours: disk_error) or warns (disk_warning, one
+ * per disk), a share recorded onto lost (nas_lost, below). */
 #define MGMT_MAIL_FILES 4
 int mgmt_alarm_mail(const char *to, const char *subject, const char *body, const char *const *files, int n);
 int mgmt_alarm_post(const char *json);
@@ -231,12 +263,50 @@ int mgmt_disk_mount(const char *name, char *err, size_t cap);
 int mgmt_disk_busy(char *what, size_t cap);
 int mgmt_disk_unmount(const char *name, char *err, size_t cap);
 
+/* ---- RAID (sys_raid.h; docs/management.md, "RAID") -----------------------------------
+ * Each change is a job on the slow queue, one RAID change at a time;
+ * validated now (MGMT_EINVAL with err), the job's id returned. The timer
+ * looks at the arrays every few seconds: a state change is an event
+ * ("RAID md0: degraded (sdb failed)"), a degraded, rebuilding, failed or
+ * stopped array the raid_degraded alarm (alarm.h) while it lasts, a
+ * member failing an alarm log entry; members of an array that is not
+ * running are assembled (mdadm --assemble --scan --run), and an array
+ * that comes up with a filesystem is mounted at /mnt/<md>. */
+
+int mgmt_raid_list(sys_raid_t *out, int max);
+/* A new array of `level` from whole disks `disks` (their mounts held off
+ * and unmounted first), formatted as `fs` ("" the first of
+ * sys_disk_formats) and mounted at /mnt/<md>. `confirm` must be the
+ * disks' names joined by commas, as given: all they hold is erased. */
+int mgmt_raid_create(const char *level, const char *const *disks, int n, const char *fs, const char *confirm,
+                     char *err, size_t cap);
+/* `disk` into array `md`, rebuilt onto: in place of `member` (taken out
+ * first: refused when the array could not do without it), or of the
+ * failed and missing ones ("" or NULL), or as a spare. */
+int mgmt_raid_replace(const char *md, const char *member, const char *disk, char *err, size_t cap);
+/* `member` out of `md` (failed first); "" the failed and missing ones. */
+int mgmt_raid_remove(const char *md, const char *member, char *err, size_t cap);
+/* Stop `md` (unmounted first) and free its disks; `confirm` its name. */
+int mgmt_raid_delete(const char *md, const char *confirm, char *err, size_t cap);
+/* Was `md` made here and is it in its first sync (a new RAID 5 rebuilds
+ * its last disk, a new mirror resyncs: no alarm for those)? */
+int mgmt_raid_initial(const char *md);
+/* Assemble what can be, now. */
+int mgmt_raid_assemble(char *err, size_t cap);
+/* For the tests: the timer looks at the arrays at its next tick. */
+void mgmt_raid_watch_now(void);
+
 /* ---- network storage (vigil.yaml: nas) -------------------------------------------------
  * The timer mounts each share of the settings in force at
  * MGMT_NAS_MOUNT/<name>, and again every 60 s while it is not mounted; a
  * share whose settings change is unmounted (recording and the logs held
  * off it, as off a disk) and mounted again; a removed one is unmounted;
- * the others are left alone. */
+ * the others are left alone. A share that recordings or pictures go to
+ * (record.path, a recording target, snapshot.path) is watched: its server
+ * is asked every 30 s whether it still answers (a TCP connection to its
+ * port), and the share is the nas_lost alarm (alarm.h, one per share)
+ * while it is not mounted after the retry, or after it had been, or
+ * while its server leaves two questions in a row unanswered. */
 
 /* MGMT_NAS_MOUNT/<name>; "" MGMT_NAS_MOUNT. */
 void mgmt_nas_mount_path(const char *name, char *out, size_t cap);
@@ -271,14 +341,37 @@ int mgmt_smart_cached(const char *name, smart_info_t *out, time_t *when);
 /* A self-test: 1 short, 2 extended, 0 abort. MGMT_OK or an error. */
 int mgmt_selftest(const char *name, int type, char *err, size_t cap);
 
+/* What a surface scan of whole disk `name` would touch: its partitions
+ * mounted, the recording targets on it (record.path's included), the
+ * cameras that would stop recording (their group has no other disk that
+ * records) and those that would carry on onto their group's other disks;
+ * whether it holds the system or is a RAID member (never written): in a
+ * running array (`array`), or carrying a member's superblock (`md_member`,
+ * also when its array did not assemble). MGMT_OK, or MGMT_EINVAL with
+ * `err`. */
+typedef struct {
+    int      mounted, recorded, system, md_member;
+    char     array[16];
+    uint32_t stop_cams, move_cams;  /* bit c: channel c + 1 */
+} mgmt_scan_impact_t;
+int  mgmt_scan_impact(const char *name, mgmt_scan_impact_t *im, char *err, size_t cap);
+
 /* A surface scan of whole disk `name` (sys_scan.h). Write erases the
- * disk: it needs `confirm` to be the disk's name again, no partition of
- * it mounted, the recording directory elsewhere and not the system's
- * disk. Read and Verify of a mounted disk run at the idle I/O priority.
- * end 0: the end of the disk; block 0: 256 sectors. MGMT_OK, or
- * MGMT_EINVAL / MGMT_EBUSY (another scan, a format) with `err`. */
+ * disk: it needs `confirm` to be the disk's name again (the interfaces
+ * fill it after their red button), and never touches the system's disk
+ * or an array's member; on a disk recorded onto or mounted it first
+ * suspends recording onto it (its groups' other disks carry on) and
+ * unmounts it, as a job. Read and Verify of a disk recorded onto either
+ * suspend recording onto it for the scan (MGMT_SCAN_PAUSE_REC, a job) or
+ * run at the idle I/O priority. The suspension ends with the scan,
+ * however it ends. MGMT_SCAN_COMPARE: Write reads back and compares.
+ * end 0: the end of the disk; block 0: 256 sectors. MGMT_OK (started), a
+ * job id (> 0) that starts it, or MGMT_EINVAL / MGMT_EBUSY (another
+ * scan, a format) with `err`. */
+#define MGMT_SCAN_PAUSE_REC 1u
+#define MGMT_SCAN_COMPARE   2u
 int  mgmt_scan_start(const char *name, int mode, unsigned long long start, unsigned long long end,
-                     unsigned block, const char *confirm, char *err, size_t cap);
+                     unsigned block, const char *confirm, unsigned flags, char *err, size_t cap);
 void mgmt_scan_status(scan_status_t *st);
 int  mgmt_scan_pause(int on);       /* MGMT_OK, MGMT_EINVAL when no scan runs */
 int  mgmt_scan_stop(void);

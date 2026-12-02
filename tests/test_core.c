@@ -21,8 +21,11 @@
 #include <pthread.h>
 
 #include "ai_push.h"
+#include "cam_url.h"
 #include "alarm.h"
 #include "aspect.h"
+#include "autoreboot.h"
+#include "health.h"
 #include "au_norm.h"
 #include "gop_cache.h"
 #include "cam_events.h"
@@ -39,6 +42,7 @@
 #include "link_stats.h"
 #include "net.h"
 #include "netip_ctl.h"
+#include "md5.h"
 #include "netip_proto.h"
 #include "overscan.h"
 #include "picture.h"
@@ -51,6 +55,7 @@
 #include "rec_sched.h"
 #include "rec_store.h"
 #include "secret.h"
+#include "sha1.h"
 #include "tar.h"
 #include "vg_random.h"
 #include "rtp_depay.h"
@@ -1070,7 +1075,7 @@ static void test_rtsp_read(void)
     struct timeval tv = { .tv_usec = 100000 };
     setsockopt(sv[0], SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
     rtsp_t r;
-    rtsp_init(&r, "rtsp://test/");
+    rtsp_init(&r, "test", 0, NULL, NULL, "/");
     r.fd = sv[0];
 
     const uint8_t *p;
@@ -1099,7 +1104,7 @@ static void test_rtsp_request(void)
     int sv[2];
     socketpair(AF_UNIX, SOCK_STREAM, 0, sv);
     rtsp_t r;
-    rtsp_init(&r, "rtsp://cam:8554/live");
+    rtsp_init(&r, "cam", 8554, NULL, NULL, "/live");
     r.fd = sv[0];
     snprintf(r.session, sizeof r.session, "12345678");
     CHECK(rtsp_keepalive(&r) == 0, "keepalive sent");
@@ -1111,6 +1116,39 @@ static void test_rtsp_request(void)
     CHECK(strstr(req, "\r\nUser-Agent: vigil\r\n") != NULL, "User-Agent");
     CHECK(strstr(req, "\r\nSession: 12345678\r\n") != NULL, "Session");
     CHECK(n > 4 && strcmp(req + n - 4, "\r\n\r\n") == 0, "request ends with an empty line");
+    close(sv[1]);
+    r.fd = -1;
+    close(sv[0]);
+    rtsp_free(&r);
+
+    /* Any user and password: never in the request URI; Digest's username
+     * a quoted-string ('"' and '\\' escaped), the hash over them as they
+     * are; Basic's base64 of user:password. */
+    static const char user[] = "a\"d\\m:i@n", pass[] = "p@ss:w/o?r#d \"x\" \\y %41 z";
+    socketpair(AF_UNIX, SOCK_STREAM, 0, sv);
+    CHECK(rtsp_init(&r, "cam", 554, user, pass, "/live?a=1") == 0, "rtsp_init with any login");
+    CHECK(!strcmp(r.url, "rtsp://cam:554/live?a=1"), "request URL without the login: %s", r.url);
+    r.fd = sv[0];
+    r.auth = 2;
+    snprintf(r.realm, sizeof r.realm, "cam");
+    snprintf(r.nonce, sizeof r.nonce, "n0nce");
+    rtsp_keepalive(&r);
+    n = read(sv[1], req, sizeof req - 1);
+    req[n > 0 ? n : 0] = 0;
+    char want[33], hdr[512];
+    rtsp_digest_response(user, "cam", pass, "OPTIONS", "rtsp://cam:554/live?a=1", "n0nce", "", "", NULL, want);
+    snprintf(hdr, sizeof hdr, "Authorization: Digest username=\"a\\\"d\\\\m:i@n\", realm=\"cam\", nonce=\"n0nce\", "
+             "uri=\"rtsp://cam:554/live?a=1\", response=\"%s\"\r\n", want);
+    CHECK(strstr(req, hdr) && !strstr(req, "p@ss"), "Digest with any login:\n%s", req);
+    r.auth = 1;
+    rtsp_keepalive(&r);
+    n = read(sv[1], req, sizeof req - 1);
+    req[n > 0 ? n : 0] = 0;
+    char cred[256], b64[400];
+    snprintf(cred, sizeof cred, "%s:%s", user, pass);
+    base64_encode(cred, strlen(cred), b64, sizeof b64);
+    snprintf(hdr, sizeof hdr, "Authorization: Basic %s\r\n", b64);
+    CHECK(strstr(req, hdr) != NULL, "Basic with any login:\n%s", req);
     close(sv[1]);
     r.fd = -1;
     close(sv[0]);
@@ -1154,8 +1192,11 @@ static void csink(void *user, const vg_au_t *au)
 static void test_capture_source(void)
 {
     static const volatile int stop = 0;
-    CHECK(source_create("capture:x", 0) == NULL, "bad capture URL accepted");
-    source_t *src = source_create("capture:0", 2);
+    cam_addr_t bad = cam_url("rtsp://x/"), in0 = cam_url("capture:0");
+    snprintf(bad.protocol, sizeof bad.protocol, "capture");
+    bad.channel = -1;
+    CHECK(source_create(&bad, 0) == NULL, "bad capture input accepted");
+    source_t *src = source_create(&in0, 2);
     CHECK(src && src->ops->self_displayed, "capture source");
     if (!src) return;
     src->stop = &stop;
@@ -1348,6 +1389,10 @@ static int t_parse(const char *json, t_root_t *r, int strict, schema_errors_t *e
     return rc;
 }
 
+/* A camera for channels_config_t.cams, alive to the end of the block. */
+#define CAM(u) (&(cam_addr_t[1]){ cam_url(u) }[0])
+
+
 static int has_error(const schema_errors_t *e, const char *path, const char *msg_part)
 {
     for (int i = 0; i < e->n; ++i)
@@ -1463,6 +1508,112 @@ static void test_redact(void)
     }
 }
 
+/* ---- a camera's address and login ------------------------------------------------------- */
+
+static void test_cam_addr(void)
+{
+    static const char odd[] = "p@ss:w/o?r#d \"x\" \\y %41 z";
+    char out[512], why[96];
+    cam_addr_t a;
+    /* Older files' URLs: every form, the credentials as written (no
+     * '%' decoding), up to the last '@' before the path. */
+    static const struct {
+        const char *url, *proto, *host, *user, *pass, *path, *stream;
+        int port, ch;
+    } ok[] = {
+        { "rtsp://admin:12345@10.0.0.2/stream=0", "rtsp", "10.0.0.2", "admin", "12345", "/stream=0", "main", 0, 0 },
+        { "rtsp://10.0.0.2:8554", "rtsp", "10.0.0.2", "", "", "/", "main", 8554, 0 },
+        { "rtsp://u:p%41ss@h/x?a=1&b=2#frag", "rtsp", "h", "u", "p%41ss", "/x?a=1&b=2", "main", 0, 0 },
+        { "rtsp://u:p@ss@h/x", "rtsp", "h", "u", "p@ss", "/x", "main", 0, 0 },
+        { "rtsp://u:a:b:c@h/x", "rtsp", "h", "u", "a:b:c", "/x", "main", 0, 0 },
+        { "rtsp://u@[fe80::1]:554/x", "rtsp", "fe80::1", "u", "", "/x", "main", 554, 0 },
+        { "netip://admin:@10.0.0.3:34567/?ch=2&stream=extra", "netip", "10.0.0.3", "admin", "", "", "sub", 34567, 2 },
+        { "netip://10.0.0.3", "netip", "10.0.0.3", "", "", "", "main", 0, 0 },
+        { "netip://h/?stream=Main&ch=1", "netip", "h", "", "", "", "main", 0, 1 },
+        { "dahua://op:pw@cam.lan:3777/?ch=5&stream=sub", "dahua", "cam.lan", "op", "pw", "", "sub", 3777, 5 },
+        { "capture:3", "capture", "", "", "", "", "", 0, 3 },
+    };
+    for (size_t i = 0; i < sizeof ok / sizeof ok[0]; ++i) {
+        memset(&a, 0, sizeof a);
+        int rc = cam_addr_from_url(ok[i].url, &a, why, sizeof why);
+        CHECK(rc == 0 && !strcmp(a.protocol, ok[i].proto) && !strcmp(a.host, ok[i].host) &&
+                  !strcmp(a.user, ok[i].user) && !strcmp(a.password, ok[i].pass) && !strcmp(a.path, ok[i].path) &&
+                  !strcmp(a.stream, ok[i].stream) && a.port == ok[i].port && a.channel == ok[i].ch,
+              "from %s: %s %s:%d %s/%s %s %s ch %d (%s)", ok[i].url, a.protocol, a.host, a.port, a.user, a.password,
+              a.path, a.stream, a.channel, rc ? why : "");
+    }
+    static const char *const bad[] = {
+        "", "http://x/", "rtsp://", "rtsp://h:99999/x", "rtsp://h:x/", "netip://h/?ch=300", "capture:x",
+        "capture:-1", "ftp://h/", "rtsp://u:p/w@h/x",
+    };
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; ++i) {
+        memset(&a, 0, sizeof a);
+        CHECK(cam_addr_from_url(bad[i], &a, why, sizeof why) < 0 && why[0] && !a.protocol[0], "not read: %s (%s)",
+              bad[i], why);
+    }
+    /* Text for people: never the login, whatever it holds. */
+    memset(&a, 0, sizeof a);
+    snprintf(a.protocol, sizeof a.protocol, "rtsp");
+    snprintf(a.host, sizeof a.host, "10.0.0.2");
+    snprintf(a.user, sizeof a.user, "ad@min");
+    snprintf(a.password, sizeof a.password, "%s", odd);
+    snprintf(a.path, sizeof a.path, "/live?x=1");
+    cam_addr_str(&a, out, sizeof out);
+    CHECK(!strcmp(out, "rtsp://10.0.0.2:554/live?x=1"), "str: %s", out);
+    snprintf(a.protocol, sizeof a.protocol, "netip");
+    a.channel = 3;
+    cam_addr_str(&a, out, sizeof out);
+    CHECK(!strcmp(out, "netip://10.0.0.2:34567/?ch=3&stream=main") && !strstr(out, "ad@min"), "str: %s", out);
+    snprintf(a.host, sizeof a.host, "fe80::2");
+    snprintf(a.stream, sizeof a.stream, "sub");
+    cam_addr_str(&a, out, sizeof out);
+    CHECK(!strcmp(out, "netip://[fe80::2]:34567/?ch=3&stream=extra"), "str, IPv6: %s", out);
+    /* The device service and the snapshot: on its host, no login in them. */
+    snprintf(a.host, sizeof a.host, "cam");
+    cam_addr_onvif_url(&a, out, sizeof out);
+    CHECK(!out[0], "no ONVIF set: found from the host");
+    a.onvif_port = 8899;
+    cam_addr_onvif_url(&a, out, sizeof out);
+    CHECK(!strcmp(out, "http://cam:8899/onvif/device_service"), "onvif: %s", out);
+    a.onvif_port = 0;
+    snprintf(a.onvif_path, sizeof a.onvif_path, "/dev");
+    cam_addr_onvif_url(&a, out, sizeof out);
+    CHECK(!strcmp(out, "http://cam/dev"), "onvif, its path: %s", out);
+    snprintf(a.snapshot_path, sizeof a.snapshot_path, "/cgi-bin/snap.cgi?c=1");
+    a.snapshot_port = 8080;
+    cam_addr_snapshot_url(&a, out, sizeof out);
+    CHECK(!strcmp(out, "http://cam:8080/cgi-bin/snap.cgi?c=1") && !strstr(out, "p@ss"), "snapshot: %s", out);
+    /* The login copied out for a protocol, as it is. */
+    char host[128], user[CAM_USER_MAX], pass[CAM_PASS_MAX];
+    CHECK(cam_addr_login(&a, "admin", host, sizeof host, user, sizeof user, pass, sizeof pass) == 0 &&
+              !strcmp(user, "ad@min") && !strcmp(pass, odd) && !strcmp(host, "cam"), "login: %s / %s", user, pass);
+    a.user[0] = 0;
+    CHECK(cam_addr_login(&a, "admin", host, sizeof host, user, sizeof user, pass, sizeof pass) == 0 &&
+              !strcmp(user, "admin"), "no user: admin");
+    CHECK(cam_addr_login(&a, "admin", host, 3, user, sizeof user, pass, sizeof pass) < 0, "a host too long");
+    char hu[64], hp[64], hh[64], hpath[64];
+    int hport = 0;
+    CHECK(cam_http_split("http://u:p@h:81/a?b", hu, sizeof hu, hp, sizeof hp, hh, sizeof hh, &hport, hpath,
+                         sizeof hpath) == 0 && !strcmp(hh, "h") && hport == 81 && !strcmp(hpath, "/a?b") &&
+              !strcmp(hu, "u") && !strcmp(hp, "p"), "http split");
+    CHECK(cam_http_split("http://h", hu, sizeof hu, hp, sizeof hp, hh, sizeof hh, &hport, hpath, sizeof hpath) == 0 &&
+              !strcmp(hpath, "/") && !hport, "http split, no path");
+    CHECK(cam_http_split("https://h:443/a", hu, sizeof hu, hp, sizeof hp, hh, sizeof hh, &hport, hpath,
+                         sizeof hpath) < 0, "https: not split (vigil has no TLS; its fields say http)");
+    /* NETIP's login: JSON, the user escaped; the password only hashed. */
+    char body[512];
+    CHECK(netip_login_body("a\"d\\m\n", odd, body, sizeof body) == 0, "netip login body");
+    cJSON *j = cJSON_Parse(body);
+    const cJSON *un = cJSON_GetObjectItemCaseSensitive(j, "UserName"), *pw = cJSON_GetObjectItemCaseSensitive(j, "PassWord");
+    char hash[9];
+    md5_sofia(odd, hash);
+    CHECK(cJSON_IsString(un) && !strcmp(un->valuestring, "a\"d\\m\n") && cJSON_IsString(pw) &&
+              !strcmp(pw->valuestring, hash) && !strstr(body, "p@ss"),
+          "netip login: %s", body);
+    cJSON_Delete(j);
+    CHECK(netip_login_body("admin", odd, body, 20) < 0, "netip login: too long for the buffer");
+}
+
 /* ---- configuration file and store ---------------------------------------------------------- */
 
 static void write_file(const char *path, const char *text)
@@ -1535,10 +1686,10 @@ static void test_config_file(void)
 
     /* save + load: the same settings */
     c.n_cameras = 2;
-    snprintf(c.cameras[0].url, sizeof c.cameras[0].url, "rtsp://admin:secret@10.0.0.2/stream");
+    c.cameras[0].addr = cam_url("rtsp://admin:secret@10.0.0.2/stream");
     snprintf(c.cameras[0].name, sizeof c.cameras[0].name, "Gate");
     c.cameras[0].enabled = 1;
-    snprintf(c.cameras[1].url, sizeof c.cameras[1].url, "netip://admin:@10.0.0.3/?ch=1&stream=extra");
+    c.cameras[1].addr = cam_url("netip://admin:@10.0.0.3/?ch=1&stream=extra");
     c.cameras[1].enabled = 0;
     /* Items built in C carry their defaults themselves (an array's are zeroed). */
     snprintf(c.cameras[0].events, sizeof c.cameras[0].events, "auto");
@@ -1549,7 +1700,8 @@ static void test_config_file(void)
     snprintf(c.cameras[1].record_sub, sizeof c.cameras[1].record_sub, "on");
     snprintf(c.cameras[0].ai_push, sizeof c.cameras[0].ai_push, "auto");
     snprintf(c.cameras[1].ai_push, sizeof c.cameras[1].ai_push, "plates");
-    snprintf(c.cameras[1].onvif_url, sizeof c.cameras[1].onvif_url, "http://10.0.0.3:8899/onvif/device_service");
+    c.cameras[1].addr.onvif_port = 8899;
+    snprintf(c.cameras[1].addr.onvif_path, sizeof c.cameras[1].addr.onvif_path, "/onvif/device_service");
     snprintf(c.cameras[0].audio, sizeof c.cameras[0].audio, "auto");
     snprintf(c.cameras[1].audio, sizeof c.cameras[1].audio, "off");
     snprintf(c.cameras[0].ptz, sizeof c.cameras[0].ptz, "auto");
@@ -1558,6 +1710,8 @@ static void test_config_file(void)
     snprintf(c.cameras[1].talk, sizeof c.cameras[1].talk, "off");
     snprintf(c.cameras[0].metadata, sizeof c.cameras[0].metadata, "auto");
     snprintf(c.cameras[1].metadata, sizeof c.cameras[1].metadata, "off");
+    snprintf(c.cameras[0].time_sync, sizeof c.cameras[0].time_sync, "off");
+    snprintf(c.cameras[1].time_sync, sizeof c.cameras[1].time_sync, "on");
     snprintf(c.record.path, sizeof c.record.path, "/mnt/sda1/rec");
     c.record.segment = 300;
     /* A world-readable file and a symlink where an older vigild put its
@@ -1584,17 +1738,18 @@ static void test_config_file(void)
     CHECK(a && b && !strcmp(a, b), "round trip:\n%s\n%s", a, b);
     free(b);
     char *raw = read_file(path);
-    CHECK(raw && strstr(raw, "admin:enc:v1:") && !strstr(raw, "secret"), "the file has the password, sealed");
+    CHECK(raw && strstr(raw, "\n    password: \"enc:v1:") && !strstr(raw, "secret"),
+          "the file has the password, sealed");
     /* YAML, documented by the schema's own help text */
-    CHECK(raw && !strncmp(raw, "# vigild configuration", 22) && strstr(raw, "\nversion: 1\n") &&
-          strstr(raw, "\ncameras:\n  - url: \"rtsp://admin:enc:v1:") &&
-          strstr(raw, "@10.0.0.2/stream\"\n    name: Gate\n    enabled: true\n") &&
-          strstr(raw, "\nrecord:\n  # Recording directory: Where the streams are recorded") &&
+    CHECK(raw && !strncmp(raw, "# vigild configuration", 22) && strstr(raw, "\nversion: 2\n") &&
+          strstr(raw, "\ncameras:\n  - protocol: rtsp\n    host: \"10.0.0.2\"\n    port: 0\n    user: admin\n") &&
+          strstr(raw, "\n    path: /stream\n") && strstr(raw, "\n    name: Gate\n    enabled: true\n") &&
+          strstr(raw, "\nrecord:\n  # Recording directory: Not set on the screen") &&
           strstr(raw, "\n  path: /mnt/sda1/rec\n") &&
           strstr(raw, "  # after this many seconds. Cameras go into the pool. 10..3600, default 60.\n"
                       "  segment: 300\n") &&
           strstr(raw, "  # pool is made; a pool keeps its own. 4..1024, default 256.\n  chunk_mb: 256\n") &&
-          strstr(raw, "# Cameras: In tile order: the first is CAM1. At most 16. Each one:\n#   url: Source URL.") &&
+          strstr(raw, "# Cameras: In tile order: the first is CAM1. At most 16. Each one:\n#   protocol: Protocol.") &&
           strstr(raw, "\n  listen: \"0.0.0.0:8080\"\n") && strstr(raw, "not kept"),
           "YAML with the help as comments:\n%s", raw ? raw : "");
     free(raw);
@@ -1634,31 +1789,47 @@ static void test_config_file(void)
         CHECK(rc == 0 && !strcmp(d.cameras[0].name, names[i]) && d.n_cameras == 2 && d.cameras[0].enabled,
               "name '%s' comes back as '%s' (%s)", names[i], d.cameras[0].name, e.n ? e.e[0].msg : "");
     }
-    static const char *const urls[] = {
-        "rtsp://admin:p?ss#w&rd:x@10.0.0.2:554/live?a=1&b=2",
-        "rtsp://admin:\"q\" \\ @10.0.0.2/x",
-        "rtsp://u:pw@h/x?token=a@b#frag",
-        "netip://admin:@10.0.0.3:34567/?ch=0&stream=main",
-        "capture:1",
+    /* Any user and password, saved and read back as they are: the
+     * password sealed, the user quoted as YAML needs. */
+    static const struct {
+        const char *proto, *user, *pass, *path;
+    } logins[] = {
+        { "rtsp", "admin", "p@ss:w/o?r#d \"x\" \\y %41 z", "/live?a=1&b=2" },
+        { "rtsp", "a\"d\\m:i@n/#?", "\"q\" \\ @", "/x" },
+        { "netip", "admin", "%%25%zz%", "" },
+        { "dahua", "ад:мин", "пароль\twith\x01" "control", "" },
+        { "rtsp", "u", "", "/x?token=a@b" },
     };
     snprintf(c.cameras[0].name, sizeof c.cameras[0].name, "Gate");
-    for (size_t i = 0; i < sizeof urls / sizeof urls[0]; ++i) {
-        snprintf(c.cameras[0].url, sizeof c.cameras[0].url, "%s", urls[i]);
+    for (size_t i = 0; i < sizeof logins / sizeof logins[0]; ++i) {
+        cam_addr_t *a = &c.cameras[0].addr;
+        memset(a, 0, sizeof *a);
+        snprintf(a->protocol, sizeof a->protocol, "%s", logins[i].proto);
+        snprintf(a->host, sizeof a->host, "10.0.0.2");
+        snprintf(a->user, sizeof a->user, "%s", logins[i].user);
+        snprintf(a->password, sizeof a->password, "%s", logins[i].pass);
+        snprintf(a->path, sizeof a->path, "%s", logins[i].path);
+        snprintf(a->stream, sizeof a->stream, "main");
         memset(&e, 0, sizeof e);
-        CHECK(schema_validate(&config_schema, &c, &e) == 0, "URL %s valid: %s", urls[i], e.n ? e.e[0].msg : "");
-        CHECK(config_save_file(path, &c, err, sizeof err) == 0, "save URL: %s", err);
+        CHECK(schema_validate(&config_schema, &c, &e) == 0, "login %s valid: %s", logins[i].user,
+              e.n ? e.e[0].msg : "");
+        CHECK(config_save_file(path, &c, err, sizeof err) == 0, "save login: %s", err);
+        raw = read_file(path);
+        CHECK(raw && (!logins[i].pass[0] || !strstr(raw, logins[i].pass)), "the password sealed in the file");
+        free(raw);
         memset(&e, 0, sizeof e);
-        CHECK(config_load_file(path, &d, &e) == 0 && !strcmp(d.cameras[0].url, urls[i]),
-              "URL %s comes back as %s (%s)", urls[i], d.cameras[0].url, e.n ? e.e[0].msg : "");
+        CHECK(config_load_file(path, &d, &e) == 0 && cam_addr_same(&d.cameras[0].addr, a),
+              "login %s / %s comes back as %s / %s (%s)", logins[i].user, logins[i].pass, d.cameras[0].addr.user,
+              d.cameras[0].addr.password, e.n ? e.e[0].msg : "");
     }
-    snprintf(c.cameras[0].url, sizeof c.cameras[0].url, "rtsp://admin:secret@10.0.0.2/stream");
+    c.cameras[0].addr = cam_url("rtsp://admin:secret@10.0.0.2/stream");
 
     /* the documented example stays valid, and is what vigild writes */
     char example[512];
     snprintf(example, sizeof example, "%s/../../docs/vigil.example.yaml", g_data);
     memset(&e, 0, sizeof e);
     CHECK(config_load_file(example, &d, &e) == 0 && d.n_cameras == 3 && !d.cameras[2].enabled &&
-          !strcmp(d.cameras[1].url, "netip://admin:@192.168.1.11:34567/?ch=0&stream=main"),
+          !strcmp(cam_s(&d.cameras[1].addr), "netip://admin@192.168.1.11:34567/?ch=0&stream=main"),
           "docs/vigil.example.yaml: %s", e.n ? e.e[0].msg : "");
     char *ex = read_file(example), *gen = config_file_text(&d, CONFIG_YAML);
     CHECK(ex && gen && !strcmp(ex, gen),
@@ -1689,10 +1860,11 @@ static void test_config_file(void)
           "hand-written YAML: %s %s", e.n ? e.e[0].path : "", e.n ? e.e[0].msg : "");
     CHECK(d.n_cameras == 3 && d.cameras[0].enabled == 1 && !d.cameras[0].name[0] &&
           !strcmp(d.cameras[1].name, "it's") && d.cameras[1].enabled == 0 && d.cameras[2].enabled == 0 &&
-          !strcmp(d.cameras[2].url, "capture:0") && !strcmp(d.record.path, "/mnt/sda1/rec") &&
+          !strcmp(cam_s(&d.cameras[2].addr), "capture:0") && !strcmp(d.record.path, "/mnt/sda1/rec") &&
           d.record.segment == 90 && d.record.keep == 5 && d.record.allow_rootfs == 1 &&
           !strcmp(d.api.listen, "8080") && d.api.auth == 1, "values as typed");
-    /* the firmware's earlier vigil.yaml: a camera is just its URL */
+    /* the firmware's earlier vigil.yaml: a camera is just its URL (read as
+     * an older file's: fields now) */
     CHECK(load_text(path,
                     "cameras:\n"
                     "  - rtsp://admin:12345@192.168.1.10/stream=0\n"
@@ -1701,21 +1873,25 @@ static void test_config_file(void)
                     "  path: \"\"\n"
                     "  segment: 60\n"
                     "  keep: 0\n", &d, &e) == 0 && d.n_cameras == 2 && d.cameras[0].enabled &&
-          !strcmp(d.cameras[0].url, "rtsp://admin:12345@192.168.1.10/stream=0") && !d.cameras[0].name[0] &&
-          !strcmp(d.cameras[1].url, "netip://admin:@192.168.1.11:34567/?ch=0&stream=main") && d.record.keep == 0,
+          !strcmp(cam_s(&d.cameras[0].addr), "rtsp://admin:12345@192.168.1.10/stream=0") && !d.cameras[0].name[0] &&
+          !strcmp(cam_s(&d.cameras[1].addr), "netip://admin@192.168.1.11:34567/?ch=0&stream=main") &&
+          d.record.keep == 0,
           "a camera given as its URL: %s %s", e.n ? e.e[0].path : "", e.n ? e.e[0].msg : "");
-    CHECK(load_text(path, "cameras:\n  - http://x/\n  -\n", &d, &e) < 0 &&
-          has_error(&e, "cameras[0].url", "not a camera URL") && e.total == 1,
-          "a bad URL; an empty item is an empty slot");
+    /* An older URL that does not read: the camera kept, switched off,
+     * no host, for its address to be set again; never dropped. */
+    CHECK(load_text(path, "cameras:\n  - url: http://x/\n    name: Odd\n  -\n", &d, &e) == 0 && d.n_cameras == 2 &&
+              !d.cameras[0].enabled && !strcmp(d.cameras[0].name, "Odd") && d.cameras[0].addr.protocol[0] &&
+              !d.cameras[0].addr.host[0] && !d.cameras[1].addr.protocol[0],
+          "a bad URL: kept, off; an empty item is an empty slot (%d %s)", d.n_cameras, e.n ? e.e[0].msg : "");
     CHECK(load_text(path, "cameras:\nrecord:\n", &d, &e) == 0 && d.n_cameras == 0 && d.record.segment == 60,
           "an empty section: no cameras, defaults");
-    CHECK(load_text(path, "{\"version\": 1, \"record\": {\"segment\": 120, \"allow_rootfs\": true}}", &d, &e) == 0 &&
+    CHECK(load_text(path, "{\"version\": 2, \"record\": {\"segment\": 120, \"allow_rootfs\": true}}", &d, &e) == 0 &&
           d.record.segment == 120 && d.record.allow_rootfs, "JSON is YAML too");
-    CHECK(load_text(path, "version: 1\nfuture:\n  x: [1, {y: 2}]\nrecord:\n  segment: 90\n  later: true\n",
+    CHECK(load_text(path, "version: 2\nfuture:\n  x: [1, {y: 2}]\nrecord:\n  segment: 90\n  later: true\n",
                     &d, &e) == 0 && d.record.segment == 90, "a newer file's keys are skipped");
 
     /* wrong values: the defaults, with each error and its path */
-    CHECK(load_text(path, "record:\n  allow_rootfs: maybe\n  segment: 1e2\ncameras:\n  - url: capture:0\n"
+    CHECK(load_text(path, "record:\n  allow_rootfs: maybe\n  segment: 1e2\ncameras:\n  - protocol: capture\n"
                           "    enabled: 1\n", &d, &e) < 0 &&
           has_error(&e, "record.allow_rootfs", "true or false") && has_error(&e, "record.segment", "integer") &&
           has_error(&e, "cameras[0].enabled", "true or false") && !d.n_cameras && !d.record.allow_rootfs,
@@ -1726,14 +1902,16 @@ static void test_config_file(void)
           has_error(&e, "record.segment", "integer"), "beyond int");
     CHECK(load_text(path, "record:\n  segment: ~\n", &d, &e) < 0 && has_error(&e, "record.segment", "integer"),
           "null for an integer");
-    CHECK(load_text(path, "record:\n  segment: 5\ncameras:\n  - url: http://x/\n", &d, &e) < 0 &&
-          has_error(&e, "record.segment", "range") && has_error(&e, "cameras[0].url", "not a camera URL") &&
-          !d.n_cameras, "bad values");
-    CHECK(load_text(path, "record: [1, 2]\ncameras:\n  url: capture:0\n", &d, &e) < 0 &&
+    CHECK(load_text(path, "record:\n  segment: 5\ncameras:\n  - protocol: http\n    host: a/b\n", &d, &e) < 0 &&
+          has_error(&e, "record.segment", "range") && has_error(&e, "cameras[0].protocol", "one of") &&
+          has_error(&e, "cameras[0].host", "host name") && !d.n_cameras, "bad values");
+    CHECK(load_text(path, "record: [1, 2]\ncameras:\n  protocol: capture\n", &d, &e) < 0 &&
           has_error(&e, "record", "object") && has_error(&e, "cameras", "array"), "wrong shapes");
-    CHECK(load_text(path, "cameras:\n  - name: x\n", &d, &e) == 0 && d.n_cameras == 1 && !d.cameras[0].url[0],
-          "no url: an empty slot");
-    CHECK(load_text(path, "version: 2\n", &d, &e) < 0 && has_error(&e, "version", "must be 1"), "version");
+    CHECK(load_text(path, "cameras:\n  - name: x\n", &d, &e) == 0 && d.n_cameras == 1 &&
+              !d.cameras[0].addr.protocol[0], "no protocol: an empty slot");
+    CHECK(load_text(path, "version: 3\n", &d, &e) < 0 && has_error(&e, "version", "must be 2"), "version");
+    CHECK(load_text(path, "version: 1\nrecord:\n  segment: 90\n", &d, &e) == 0 && d.record.segment == 90,
+          "version 1: an older file, read");
     CHECK(load_text(path, "api:\n  listen: 1.2.3:80\n", &d, &e) < 0 && has_error(&e, "api.listen", "IPv4"),
           "listen address");
     CHECK(load_text(path, "api:\n  listen: 0.0.0.0:0\n", &d, &e) < 0 && has_error(&e, "api.listen", "port"),
@@ -1863,42 +2041,55 @@ static void test_config_store(void)
     CHECK(c.record.segment == 60, "defaults in force");
 
     schema_errors_t e = { 0 };
+    /* The cameras as URLs, as API clients sent them before (deprecated):
+     * taken, as fields. */
     static const char cams[] = "[{\"url\":\"rtsp://admin:s3cret@10.0.0.2/live\",\"name\":\"Gate\"},"
                                "{\"url\":\"netip://admin:@10.0.0.3/\",\"enabled\":false}]";
     CHECK(config_put_json("cameras", cams, strlen(cams), &e) == CONFIG_OK, "put cameras: %s",
           e.n ? e.e[0].msg : "");
     unsigned g1 = config_get(&c);
     CHECK(g1 == g0 + 1 && c.n_cameras == 2 && c.cameras[0].enabled && !c.cameras[1].enabled &&
-          !strcmp(c.cameras[0].url, "rtsp://admin:s3cret@10.0.0.2/live"), "stored");
+          !strcmp(cam_s(&c.cameras[0].addr), "rtsp://admin:s3cret@10.0.0.2/live") &&
+          !strcmp(cam_s(&c.cameras[1].addr), "netip://admin@10.0.0.3/?ch=0&stream=main"), "stored");
     struct stat st;
     CHECK(stat(bad, &st) == 0, "the invalid file is kept as .bad");
     char *raw = read_file(path);
-    CHECK(raw && !strstr(raw, "s3cret") && strstr(raw, "admin:enc:v1:") && strstr(raw, "\n    name: Gate\n") &&
+    CHECK(raw && !strstr(raw, "s3cret") && strstr(raw, "\n    password: \"enc:v1:") && !strstr(raw, "\n  - url:") &&
+              strstr(raw, "\n    name: Gate\n") &&
               strstr(raw, "# Segment length"), "saved to the file, as YAML, the password sealed");
     free(raw);
     char *kept = read_file(bad);
     CHECK(kept && !strcmp(kept, "record:\n  segment: 1\n"), "the .bad copy is the file as it was");
     free(kept);
     /* Not UTF-8: it could be saved, but not read back from YAML. */
-    static const char latin1[] = "[{\"url\":\"capture:0\",\"name\":\"Garage \xe9\"}]";
+    static const char latin1[] = "[{\"protocol\":\"capture\",\"name\":\"Garage \xe9\"}]";
     memset(&e, 0, sizeof e);
     CHECK(config_put_json("cameras", latin1, strlen(latin1), &e) == CONFIG_EINVAL &&
           has_error(&e, "cameras[0].name", "UTF-8"), "a name that is not UTF-8 is refused");
 
     /* redacted out, "***" in = keep; cameras may be reordered */
     char *out = config_get_json("cameras", 1);
-    CHECK(out && strstr(out, "admin:***@10.0.0.2") && !strstr(out, "s3cret"), "redacted: %s", out ? out : "");
+    CHECK(out && strstr(out, "\"password\":\t\"***\"") && strstr(out, "\"host\":\t\"10.0.0.2\"") &&
+              !strstr(out, "s3cret") && !strstr(out, "\"url\""), "redacted: %s", out ? out : "");
     free(out);
     out = config_get_json(NULL, 1);
     CHECK(out && !strstr(out, "s3cret") && strstr(out, "\"record\""), "whole document redacted");
     free(out);
-    static const char odd[] = "[{\"url\":\"rtsp://admin:s3?cr#t@10.0.0.4/live\"}]";
+    /* Any password, as a field: stored as it is, redacted whole. */
+    static const char odd[] = "[{\"protocol\":\"rtsp\",\"host\":\"10.0.0.4\",\"user\":\"ad\\\"min\","
+                              "\"password\":\"p@ss:w/o?r#d \\\"x\\\" \\\\y %41 z\",\"path\":\"/live\"}]";
     memset(&e, 0, sizeof e);
-    CHECK(config_put_json("cameras", odd, strlen(odd), &e) == CONFIG_OK, "a password with ? and #");
+    CHECK(config_put_json("cameras", odd, strlen(odd), &e) == CONFIG_OK, "any password: %s", e.n ? e.e[0].msg : "");
+    config_get(&c);
+    CHECK(!strcmp(c.cameras[0].addr.password, "p@ss:w/o?r#d \"x\" \\y %41 z") &&
+              !strcmp(c.cameras[0].addr.user, "ad\"min"), "kept as sent: %s", c.cameras[0].addr.password);
     out = config_get_json(NULL, 1);
-    CHECK(out && !strstr(out, "s3?cr") && !strstr(out, "cr#t") && strstr(out, "admin:***@10.0.0.4/live"),
-          "a password with ? and # is redacted: %s", out ? out : "");
+    CHECK(out && !strstr(out, "p@ss") && !strstr(out, "o?r#d") && strstr(out, "\"password\":\t\"***\""),
+          "redacted whole: %s", out ? out : "");
     free(out);
+    raw = read_file(path);
+    CHECK(raw && !strstr(raw, "p@ss") && !strstr(raw, "%41"), "sealed in the file");
+    free(raw);
     memset(&e, 0, sizeof e);
     CHECK(config_put_json("cameras", cams, strlen(cams), &e) == CONFIG_OK, "put cameras again");
     static const char back[] = "[{\"url\":\"netip://admin:@10.0.0.3/\"},"
@@ -1906,12 +2097,31 @@ static void test_config_store(void)
     memset(&e, 0, sizeof e);
     CHECK(config_put_json("cameras", back, strlen(back), &e) == CONFIG_OK, "put redacted back");
     config_get(&c);
-    CHECK(!strcmp(c.cameras[1].url, "rtsp://admin:s3cret@10.0.0.2/live") && !strcmp(c.cameras[1].name, "Gate 2"),
-          "*** kept the stored password: %s", c.cameras[1].url);
+    CHECK(!strcmp(cam_s(&c.cameras[1].addr), "rtsp://admin:s3cret@10.0.0.2/live") &&
+              !strcmp(c.cameras[1].name, "Gate 2"), "*** kept the stored password: %s", cam_s(&c.cameras[1].addr));
     static const char wrong[] = "[{\"url\":\"rtsp://admin:***@10.0.0.9/live\"}]";
     memset(&e, 0, sizeof e);
     CHECK(config_put_json("cameras", wrong, strlen(wrong), &e) == CONFIG_EINVAL &&
-          has_error(&e, "cameras[0].url", "does not match"), "*** for an unknown camera");
+          has_error(&e, "cameras[0].password", "does not match"), "*** for an unknown camera");
+    static const char badurl[] = "[{\"url\":\"http://x/\"},{\"url\":\"rtsp://u:p/w@h/x\"}]";
+    memset(&e, 0, sizeof e);
+    CHECK(config_put_json("cameras", badurl, strlen(badurl), &e) == CONFIG_EINVAL &&
+              has_error(&e, "cameras[0].url", "not a camera URL") && has_error(&e, "cameras[1].url", "not a port"),
+          "a deprecated url the API cannot read: refused, not kept (%s)", e.n ? e.e[0].msg : "");
+    /* The fields: "***" is the stored camera's (same protocol, host, port,
+     * user), reordered or not. */
+    static const char fields[] = "[{\"protocol\":\"rtsp\",\"host\":\"10.0.0.2\",\"user\":\"admin\","
+                                 "\"password\":\"***\",\"path\":\"/live2\",\"name\":\"Gate 3\"}]";
+    memset(&e, 0, sizeof e);
+    CHECK(config_put_json("cameras", fields, strlen(fields), &e) == CONFIG_OK, "fields with ***: %s",
+          e.n ? e.e[0].msg : "");
+    config_get(&c);
+    CHECK(c.n_cameras == 1 && !strcmp(cam_s(&c.cameras[0].addr), "rtsp://admin:s3cret@10.0.0.2/live2"),
+          "*** of the same camera: %s", cam_s(&c.cameras[0].addr));
+    static const char nohost[] = "[{\"protocol\":\"netip\",\"user\":\"admin\"}]";
+    memset(&e, 0, sizeof e);
+    CHECK(config_put_json("cameras", nohost, strlen(nohost), &e) == CONFIG_EINVAL &&
+          has_error(&e, "cameras[0].host", "needs its host"), "an enabled camera without its host");
 
     /* errors change nothing */
     unsigned g2 = config_generation();
@@ -1956,13 +2166,14 @@ static void test_config_store(void)
 
     channels_config_t cc;
     c.n_cameras = 2;
-    snprintf(c.cameras[0].url, sizeof c.cameras[0].url, "capture:0");
+    c.cameras[0].addr = cam_url("capture:0");
     c.cameras[0].enabled = 0;
-    snprintf(c.cameras[1].url, sizeof c.cameras[1].url, "capture:1");
+    c.cameras[1].addr = cam_url("capture:1");
     c.cameras[1].enabled = 1;
     config_to_channels(&c, &cc);
-    CHECK(cc.n == 2 && cc.urls[0] == NULL && !strcmp(cc.urls[1], "capture:1") && !strcmp(cc.rec_dir, "/rec") &&
-          cc.seg_secs == 120, "to channels: a disabled camera keeps its tile");
+    CHECK(cc.n == 2 && cc.cams[0] == NULL && cc.disabled[0] && cc.cams[1] && cam_is(cc.cams[1], "capture") &&
+              cc.cams[1]->channel == 1 && !strcmp(cc.rec_dir, "/rec") && cc.seg_secs == 120,
+          "to channels: a disabled camera keeps its tile");
 
     char cmd[64];
     snprintf(cmd, sizeof cmd, "rm -rf %s", dir);
@@ -2333,7 +2544,7 @@ static void test_channel_tiles(void)
 
     vg_rect_t quad[CHANNEL_MAX] = { { 0, 40, 640, 300 }, { 640, 40, 640, 300 },
                                     { 0, 340, 640, 300 }, { 640, 340, 640, 300 } };
-    channels_config_t cc = { .urls = { url0, url1 }, .n = 2, .seg_secs = 60 };
+    channels_config_t cc = { .cams = { CAM(url0), CAM(url1) }, .n = 2, .seg_secs = 60 };
     CHECK(channels_start(&cc, quad) == 0, "start");
     CHECK(rect_eq(g_tile_at[0], quad[0]) && rect_eq(g_tile_at[1], quad[1]), "quad tiles");
     CHECK(g_tile_sets[2] == 0 && g_tile_sets[3] == 0, "no tile for an empty slot");
@@ -2349,8 +2560,8 @@ static void test_channel_tiles(void)
     /* A channel started while hidden stays hidden; one shown starts in
      * its new tile. */
     int sets0 = g_tile_sets[0];
-    cc.urls[1] = url1b;
-    cc.urls[0] = url1;
+    cc.cams[1] = CAM(url1b);
+    cc.cams[0] = CAM(url1);
     CHECK(channels_apply(&cc) == 0, "apply");
     CHECK(g_tile_sets[0] == sets0 && g_tile_at[0].w == 0, "restarted hidden channel not shown");
     CHECK(rect_eq(g_tile_at[1], one[1]), "restarted channel in its full-screen tile");
@@ -2370,7 +2581,7 @@ static void test_capture_tiles(void)
     memset(g_tile_clears, 0, sizeof g_tile_clears);
     vg_rect_t quad[CHANNEL_MAX] = { { 0, 40, 640, 300 }, { 640, 40, 640, 300 },
                                     { 0, 340, 640, 300 }, { 640, 340, 640, 300 } };
-    channels_config_t cc = { .urls = { "capture:0" }, .n = 1, .seg_secs = 60 };
+    channels_config_t cc = { .cams = { CAM("capture:0") }, .n = 1, .seg_secs = 60 };
     CHECK(channels_start(&cc, quad) == 0, "capture: start");
     CHECK(rect_eq(g_tile_at[0], quad[0]), "capture: placed in its tile at start");
 
@@ -2410,6 +2621,8 @@ static struct {
     const char    *title;
     int            refuse[2];
     int            wide;
+    int            claim_ms;           /* the claim answered this late */
+    atomic_int     claims, starts;     /* the main stream's */
 } g_cam;
 
 static void put_le32(uint8_t *p, size_t v)
@@ -2460,6 +2673,11 @@ static void *cam_client(void *arg)
                              g_cam.title ? g_cam.title : "");
             cam_send(fd, 1049, t, (size_t)n + 1);
         }
+        if (msgid == 1413 && !extra) {
+            atomic_fetch_add(&g_cam.claims, 1);
+            if (g_cam.claim_ms) usleep((useconds_t)g_cam.claim_ms * 1000);
+        }
+        if (msgid == 1410 && !extra) atomic_fetch_add(&g_cam.starts, 1);
         if (msgid == 1413 && g_cam.refuse[extra]) {
             cam_send(fd, 1414, no, sizeof no);
             goto out;
@@ -2561,6 +2779,29 @@ static void cam_stop(void)
 /* Wait up to `ms` for cond. */
 #define WAIT_FOR(cond, ms) do { for (int w_ = 0; w_ < (ms) / 20 && !(cond); ++w_) usleep(20 * 1000); } while (0)
 
+/* The camera's encoding changed (channels_reconnect) while the session
+ * was still connecting: the camera may have described its stream before
+ * the change, so the session connects once more rather than keep it. */
+static void test_channel_kick_while_opening(void)
+{
+    int port = cam_start("testsrc_640x360.h264", "testsrc_640x360.h264");
+    if (!port) return;
+    g_cam.claim_ms = 600;
+    char url[64];
+    snprintf(url, sizeof url, "netip://127.0.0.1:%d/", port);
+    vg_rect_t one[CHANNEL_MAX] = { { 0, 40, 640, 300 } };
+    channels_config_t cc = { .cams = { CAM(url) }, .n = 1, .seg_secs = 60 };
+    CHECK(channels_start(&cc, one) == 0, "start");
+    WAIT_FOR(atomic_load(&g_cam.claims) >= 1, 5000);
+    channels_reconnect(0, 1);
+    WAIT_FOR(atomic_load(&g_cam.starts) >= 2, 5000);
+    CHECK(atomic_load(&g_cam.claims) >= 1 && atomic_load(&g_cam.starts) >= 2,
+          "a change said while connecting: connected again (%d claims, %d starts)", atomic_load(&g_cam.claims),
+          atomic_load(&g_cam.starts));
+    channels_stop();
+    cam_stop();
+}
+
 static void test_channel_decode(void)
 {
     int port = cam_start("testsrc_640x360.h264", "testsrc_640x360.h264");
@@ -2574,7 +2815,7 @@ static void test_channel_decode(void)
     g_fake_caps.dec_shown_only = 1;
     g_dec_slots = 1;
     vg_rect_t both[CHANNEL_MAX] = { { 0, 40, 640, 300 }, { 640, 40, 640, 300 } };
-    channels_config_t cc = { .urls = { url, url }, .n = 2, .seg_secs = 60 };
+    channels_config_t cc = { .cams = { CAM(url), CAM(url) }, .n = 2, .seg_secs = 60 };
     CHECK(channels_start(&cc, both) == 0, "start");
     WAIT_FOR((dec_count(g_dec_open, 0) || dec_count(g_dec_open, 1)) &&
              dec_count(g_dec_fails, 0) + dec_count(g_dec_fails, 1) > 0, 5000);
@@ -2618,28 +2859,34 @@ static void test_sub_url(void)
 {
     char out[512];
     static const struct { const char *url, *sub; } cases[] = {
-        { "netip://admin:@10.0.0.5:34567/?ch=0&stream=main", "netip://admin:@10.0.0.5:34567/?ch=0&stream=extra" },
-        { "netip://10.0.0.5", "netip://10.0.0.5/?stream=extra" },
-        { "netip://10.0.0.5/", "netip://10.0.0.5/?stream=extra" },
-        { "netip://10.0.0.5/?stream=Main&ch=2", "netip://10.0.0.5/?ch=2&stream=extra" },
+        { "netip://admin:@10.0.0.5:34567/?ch=0&stream=main", "netip://10.0.0.5:34567/?ch=0&stream=extra" },
+        { "netip://10.0.0.5", "netip://10.0.0.5:34567/?ch=0&stream=extra" },
+        { "netip://10.0.0.5/?stream=Main&ch=2", "netip://10.0.0.5:34567/?ch=2&stream=extra" },
+        { "dahua://u:p@10.0.0.5/?ch=1", "dahua://10.0.0.5:37777/?ch=1&stream=sub" },
         { "netip://10.0.0.5/?stream=extra", NULL },     /* the sub-stream already */
         { "netip://10.0.0.5/?ch=1&stream=sub", NULL },
         { "rtsp://10.0.0.5/stream1", NULL },            /* no vendor-neutral path */
         { "capture:0", NULL },
     };
     for (size_t i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
-        int rc = source_sub_url(cases[i].url, out, sizeof out);
+        cam_addr_t a = cam_url(cases[i].url), sub;
+        int rc = cam_addr_sub(&a, &sub);
+        if (rc == 0) cam_addr_str(&sub, out, sizeof out);
         if (cases[i].sub)
-            CHECK(rc == 0 && !strcmp(out, cases[i].sub), "sub of %s: %s", cases[i].url, rc ? "none" : out);
+            CHECK(rc == 0 && !strcmp(out, cases[i].sub) && !strcmp(sub.password, a.password),
+                  "sub of %s: %s", cases[i].url, rc ? "none" : out);
         else
-            CHECK(rc < 0, "%s has no sub-stream (%s)", cases[i].url, out);
+            CHECK(rc < 0, "%s has no sub-stream", cases[i].url);
         if (cases[i].sub) {
-            source_t *src = source_create(out, 0);
-            CHECK(src != NULL, "the derived %s is a URL", out);
+            source_t *src = source_create(&sub, 0);
+            CHECK(src != NULL, "the derived %s is a source", out);
             source_destroy(src);
         }
     }
-    CHECK(source_sub_url("netip://10.0.0.5/?ch=1", out, 20) < 0, "too long for the buffer: none");
+    cam_addr_t a = cam_url("rtsp://u:p@10.0.0.5:8554/main"), sub;
+    snprintf(a.sub_path, sizeof a.sub_path, "/sub?x=1");
+    CHECK(cam_addr_sub(&a, &sub) == 0 && !strcmp(sub.path, "/sub?x=1") && sub.port == 8554 &&
+              !strcmp(sub.user, "u") && !strcmp(sub.password, "p"), "RTSP: the sub_path, the same login");
 }
 
 /* Count the files in `dir`, and whether one is open (the writer's .tmp?). */
@@ -2680,7 +2927,7 @@ static void test_channel_substream(void)
     vg_rect_t quad[CHANNEL_MAX] = { { 0, 40, 640, 300 }, { 640, 40, 640, 300 } };
     vg_rect_t full[CHANNEL_MAX] = { { 0, 40, 1280, 600 } };
     vg_rect_t none[CHANNEL_MAX] = { { 0 } };
-    channels_config_t cc = { .urls = { url, rtsp }, .n = 2, .seg_secs = 60, .rec_dir = dir,
+    channels_config_t cc = { .cams = { CAM(url), CAM(rtsp) }, .n = 2, .seg_secs = 60, .rec_dir = dir,
                              .allow_rootfs = 1 };
     /* The cameras are recorded into the pool (rec_store.h). */
     rec_store_cfg_t rc = { .allow_rootfs = 1 };
@@ -2733,15 +2980,6 @@ static void test_channel_substream(void)
     WAIT_FOR(view_is(0, "sub", 640), 5000);
     CHECK(view_is(0, "sub", 640), "shown again: the sub-stream decodes");
 
-    /* An explicit sub_url wins, and changing it restarts only the
-     * sub-stream. */
-    char sub[64];
-    snprintf(sub, sizeof sub, "netip://127.0.0.1:%d/?ch=7&stream=extra", port);
-    cc.sub_urls[0] = sub;
-    CHECK(channels_apply(&cc) == 0, "apply a sub_url");
-    WAIT_FOR(atomic_load(&g_cam.last_channel) == 7 && view_is(0, "sub", 640), 5000);
-    CHECK(atomic_load(&g_cam.last_channel) == 7 && view_is(0, "sub", 640), "the sub_url given is used");
-
     /* All along: one recording, never broken by the view changes: one
      * chunk, no gap in it. */
     channels_status(0, &st);
@@ -2781,7 +3019,7 @@ static void test_channel_instant_switch(void)
     vg_rect_t quad[CHANNEL_MAX] = { { 0, 40, 640, 300 } };
     vg_rect_t full[CHANNEL_MAX] = { { 0, 40, 1280, 600 } };
     vg_rect_t none[CHANNEL_MAX] = { { 0 } };
-    channels_config_t cc = { .urls = { url }, .n = 1, .seg_secs = 60 };
+    channels_config_t cc = { .cams = { CAM(url) }, .n = 1, .seg_secs = 60 };
     CHECK(channels_start(&cc, quad) == 0, "start");
     WAIT_FOR(view_is(0, "sub", 640), 5000);
     CHECK(view_is(0, "sub", 640), "2x2: the sub-stream");
@@ -2906,7 +3144,7 @@ static void test_stream_tap(void)
     snprintf(url, sizeof url, "netip://127.0.0.1:%d/?ch=0&stream=main", port);
     /* Off screen: the decoders keep no main-stream GOP of their own. */
     vg_rect_t none[CHANNEL_MAX] = { { 0 } };
-    channels_config_t cc = { .urls = { url }, .n = 1, .seg_secs = 60 };
+    channels_config_t cc = { .cams = { CAM(url) }, .n = 1, .seg_secs = 60 };
     CHECK(channels_start(&cc, none) == 0, "start");
     WAIT_FOR(stream_tap_info(0, 0, &si, &codec) == 0 && stream_tap_info(0, 1, NULL, NULL) == 0, 5000);
     CHECK(stream_tap_info(0, 0, &si, &codec) == 0 && codec == VG_CODEC_H265 && si.width == 1920,
@@ -3014,7 +3252,7 @@ static void test_channel_aspect(void)
     channels_set_screen(1280, 720);
     vg_rect_t quad[CHANNEL_MAX] = { { 0, 40, 640, 300 } };
     vg_rect_t full[CHANNEL_MAX] = { { 0, 40, 1280, 600 } };
-    channels_config_t cc = { .urls = { url }, .n = 1, .seg_secs = 60 };
+    channels_config_t cc = { .cams = { CAM(url) }, .n = 1, .seg_secs = 60 };
     CHECK(channels_start(&cc, quad) == 0, "start");
     WAIT_FOR(view_is(0, "sub", 704) && aspect_now(0, 16, 9), 6000);
     CHECK(view_is(0, "sub", 704) && aspect_now(0, 16, 9), "the D1 sub-stream at the main stream's 16:9 (%u:%u)",
@@ -3445,7 +3683,7 @@ static void test_netip_ctl(void)
     if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) < 0) return;
     netip_ctl_t c;
     char err[128];
-    CHECK(netip_ctl_init(&c, "netip://admin:@cam/", NULL, err, sizeof err) == 0, "init: %s", err);
+    CHECK(netip_ctl_init(&c, CAM("netip://admin:@cam/"), NULL, err, sizeof err) == 0, "init: %s", err);
     c.fd = sv[0];
     static uint8_t m[8192];
     /* A keepalive's answer cut by TCP: its header and part of its body
@@ -3510,7 +3748,7 @@ static void test_netip_server_proto(void)
     memcpy(key, "\0\0\0\1\x40\x01", 6);                /* VPS ... */
     for (size_t i = 0; i < 5000; ++i) p[i] = (uint8_t)(i * 13 + 1);
     memcpy(p, "\0\0\0\1\x02\x01", 6);                  /* a TRAIL_R slice */
-    source_t *src = source_create("netip://admin:x@127.0.0.1/", 0);
+    source_t *src = source_create(CAM("netip://admin:x@127.0.0.1/"), 0);
     CHECK(src != NULL, "a NETIP source to parse with");
     if (!src) return;
     emitted_t e = { 0 };
@@ -3585,7 +3823,7 @@ static void test_channel_stream_states(void)
     channels_set_screen(1280, 720);
     vg_rect_t quad[CHANNEL_MAX] = { { 0, 40, 640, 300 } };
     vg_rect_t full[CHANNEL_MAX] = { { 0, 40, 1280, 600 } };
-    channels_config_t cc = { .urls = { url }, .n = 1, .seg_secs = 60 };
+    channels_config_t cc = { .cams = { CAM(url) }, .n = 1, .seg_secs = 60 };
     CHECK(channels_start(&cc, quad) == 0, "start");
 
     /* 2x2, the main stream refused: the sub-stream plays, the tile is live. */
@@ -3649,9 +3887,9 @@ static void test_channel_stream_states(void)
 
     /* Asked when a camera is added: the name it gives its channel. */
     snprintf(url, sizeof url, "netip://127.0.0.1:%d/?ch=0", port);
-    CHECK(source_title(url, name, sizeof name, NULL) == 0 && !strcmp(name, "Front door"), "source_title: '%s'",
+    CHECK(source_title(CAM(url), name, sizeof name, NULL) == 0 && !strcmp(name, "Front door"), "source_title: '%s'",
           name);
-    CHECK(source_title("rtsp://127.0.0.1:1/x", name, sizeof name, NULL) < 0 && !name[0], "RTSP: no title");
+    CHECK(source_title(CAM("rtsp://127.0.0.1:1/x"), name, sizeof name, NULL) < 0 && !name[0], "RTSP: no title");
 
     cam_stop();
     channels_set_screen(0, 0);
@@ -3671,13 +3909,13 @@ static void test_camera_slots(void)
         snprintf(path, sizeof path, "%s/vigil.%s", dir, fmt ? "json" : "yaml");
         config_defaults(&c);
         c.n_cameras = 4;
-        snprintf(c.cameras[0].url, sizeof c.cameras[0].url, "rtsp://10.0.0.1/a");
-        snprintf(c.cameras[3].url, sizeof c.cameras[3].url, "rtsp://10.0.0.4/a");
+        c.cameras[0].addr = cam_url("rtsp://10.0.0.1/a");
+        c.cameras[3].addr = cam_url("rtsp://10.0.0.4/a");
         for (int i = 0; i < 4; ++i) c.cameras[i].enabled = 1;
         CHECK(config_save_file(path, &c, err, sizeof err) == 0, "save with empty slots: %s", err);
         memset(&e, 0, sizeof e);
-        CHECK(config_load_file(path, &d, &e) == 0 && d.n_cameras == 4 && !d.cameras[1].url[0] &&
-              !d.cameras[2].url[0] && !strcmp(d.cameras[3].url, "rtsp://10.0.0.4/a"),
+        CHECK(config_load_file(path, &d, &e) == 0 && d.n_cameras == 4 && !d.cameras[1].addr.protocol[0] &&
+              !d.cameras[2].addr.protocol[0] && !strcmp(cam_s(&d.cameras[3].addr), "rtsp://10.0.0.4/a"),
               "%s: empty slots between cameras round-trip (%d)", fmt ? "JSON" : "YAML", d.n_cameras);
     }
     /* A YAML slot left empty by hand ("- ~") is an empty slot too. */
@@ -3686,14 +3924,14 @@ static void test_camera_slots(void)
     fputs("version: 1\ncameras:\n  - rtsp://10.0.0.1/a\n  - ~\n  - rtsp://10.0.0.3/a\n", f);
     fclose(f);
     memset(&e, 0, sizeof e);
-    CHECK(config_load_file(path, &d, &e) == 0 && d.n_cameras == 3 && !d.cameras[1].url[0] &&
-          !strcmp(d.cameras[2].url, "rtsp://10.0.0.3/a"), "\"- ~\" is an empty slot");
+    CHECK(config_load_file(path, &d, &e) == 0 && d.n_cameras == 3 && !d.cameras[1].addr.protocol[0] &&
+          !strcmp(cam_s(&d.cameras[2].addr), "rtsp://10.0.0.3/a"), "\"- ~\" is an empty slot");
 
     channels_config_t cc;
     d.cameras[2].enabled = 0;
     config_to_channels(&d, &cc);
-    CHECK(cc.urls[0] && !cc.urls[1] && !cc.disabled[1] && !cc.urls[2] && cc.disabled[2],
-          "empty slot: no URL, not disabled; switched off: no URL, disabled");
+    CHECK(cc.cams[0] && !cc.cams[1] && !cc.disabled[1] && !cc.cams[2] && cc.disabled[2],
+          "empty slot: no camera, not disabled; switched off: no camera, disabled");
 
     /* Through the store, as the UI and the API add a camera at channel 4
      * with 2 and 3 empty; trailing empty slots are not kept. */
@@ -3705,10 +3943,10 @@ static void test_camera_slots(void)
     CHECK(config_put_json("cameras", put, strlen(put), &e) == CONFIG_OK, "put with empty slots: %s",
           e.n ? e.e[0].msg : "");
     config_get(&c);
-    CHECK(c.n_cameras == 4 && !strcmp(c.cameras[3].name, "Four") && !c.cameras[1].url[0],
+    CHECK(c.n_cameras == 4 && !strcmp(c.cameras[3].name, "Four") && !c.cameras[1].addr.protocol[0],
           "camera at channel 4 kept there, trailing slots trimmed (%d)", c.n_cameras);
     config_load_file(path, &d, &e);
-    CHECK(d.n_cameras == 4 && !strcmp(d.cameras[3].url, "rtsp://10.0.0.4/a"), "and so in the file");
+    CHECK(d.n_cameras == 4 && !strcmp(cam_s(&d.cameras[3].addr), "rtsp://10.0.0.4/a"), "and so in the file");
     char cmd[200];
     snprintf(cmd, sizeof cmd, "rm -rf %s", dir);
     if (system(cmd)) {}
@@ -3797,7 +4035,7 @@ static void srv_stop(void)
  * a codec vigil has not. */
 static src_fail_t open_fail(const char *url, char *err, size_t cap)
 {
-    source_t *s = source_create(url, 0);
+    source_t *s = source_create(CAM(url), 0);
     if (!s) return (src_fail_t)-1;
     static const volatile int no_stop;
     s->stop = &no_stop;
@@ -3843,7 +4081,7 @@ static void test_fail_kinds(void)
 
     /* ... and what the channel says: auth for that camera, disabled for a
      * camera switched off, nothing for an empty slot. */
-    channels_config_t cc = { .urls = { url }, .n = 3, .seg_secs = 60 };
+    channels_config_t cc = { .cams = { CAM(url) }, .n = 3, .seg_secs = 60 };
     cc.disabled[1] = 1;
     cc.names[1] = "Gate";
     CHECK(channels_start(&cc, NULL) == 0, "start");
@@ -4639,6 +4877,74 @@ static void test_alarms(void)
     alarm_report_at(ALARM_SRC_DISK_FULL, -1, ALARM_ORIG_STATE, ALARM_STOP, NULL, t + 51);
     alarm_process(t + 51);
 
+    /* One alarm per subject: two disks warn, each an alarm of its own with
+     * its own actions and its own stop; a share lost likewise, without a
+     * rule. */
+    CHECK(alarm_src_bit("nas_lost") == ALARM_SRC_NAS_LOST && alarm_src_bit("disk_warning") == ALARM_SRC_DISK_WARN &&
+              !strcmp(alarm_src_label(ALARM_SRC_NAS_LOST), "Network storage lost") &&
+              !strcmp(alarm_src_label(ALARM_SRC_DISK_WARN), "Disk health warning") &&
+              !alarm_src_per_camera(ALARM_SRC_NAS_LOST) && !alarm_src_per_camera(ALARM_SRC_DISK_WARN),
+          "the new sources: appended, the recorder's own");
+    config_alarm_rule_t *wr = alm_rule(&c, "disk_warning", 0);
+    wr->toast = wr->mail = 1;
+    alarm_apply(&c);
+    time_t w = t + 300;
+    alarm_process(w - 100);                     /* the mail gathered before goes */
+    while (alarm_ui_next(&ui)) {}
+    g_alm.n = 0;
+    alarm_report_subject_at(ALARM_SRC_DISK_WARN, "sda", ALARM_ORIG_SYSTEM, ALARM_START, "sda: 8 reallocated sectors", w);
+    alarm_report_subject_at(ALARM_SRC_DISK_WARN, "sdb", ALARM_ORIG_SYSTEM, ALARM_START, "sdb: too hot (61 °C)", w);
+    alarm_report_subject_at(ALARM_SRC_NAS_LOST, "office", ALARM_ORIG_SYSTEM, ALARM_START,
+                            "office: the server did not answer", w);
+    alarm_process(w);
+    n = alm_listed(l, 16);
+    CHECK(n == 3 && l[0].src == ALARM_SRC_DISK_WARN && l[0].ch == -1 && !strcmp(l[0].detail, "sda: 8 reallocated sectors") &&
+              l[1].src == ALARM_SRC_DISK_WARN && !strcmp(l[1].detail, "sdb: too hot (61 °C)") && l[0].id != l[1].id &&
+              l[0].armed && l[1].armed && l[0].actions == (ALARM_ACT_TOAST | ALARM_ACT_MAIL) &&
+              l[2].src == ALARM_SRC_NAS_LOST && !l[2].armed && !strcmp(l[2].detail, "office: the server did not answer"),
+          "two disks, two alarms; the share's listed without a rule (%d)", n);
+    CHECK(alarm_ui_next(&ui) && !strcmp(ui.text, "Disk health warning: sda: 8 reallocated sectors") &&
+              alarm_ui_next(&ui) && !strcmp(ui.text, "Disk health warning: sdb: too hot (61 °C)") && !alarm_ui_next(&ui),
+          "a message for each disk: %s", ui.text);
+    alarm_process(w + ALARM_MAIL_GATHER + 200);
+    CHECK(strstr(alm_find("mail "), "subject=2 alarms lines=2"), "both in one mail: %s", alm_find("mail "));
+    alarm_report_subject_at(ALARM_SRC_DISK_WARN, "sda", ALARM_ORIG_SYSTEM, ALARM_STOP, NULL, w + 300);
+    alarm_report_subject_at(ALARM_SRC_DISK_WARN, "sdc", ALARM_ORIG_SYSTEM, ALARM_STOP, NULL, w + 300);
+    alarm_report_subject_at(ALARM_SRC_MOTION, "sda", ALARM_ORIG_SYSTEM, ALARM_START, NULL, w + 300);
+    alarm_process(w + 300);
+    n = alm_listed(l, 16);
+    CHECK(n == 2 && !strcmp(l[0].detail, "sdb: too hot (61 °C)") && l[0].active && l[1].src == ALARM_SRC_NAS_LOST,
+          "sda over, sdb still on; a stop of a disk never on and a camera's source by subject: nothing (%d)", n);
+    alarm_report_subject_at(ALARM_SRC_DISK_WARN, "sda", ALARM_ORIG_SYSTEM, ALARM_START, "sda: 16 reallocated sectors",
+                            w + 310);
+    alarm_process(w + 310);
+    n = alm_listed(l, 16);
+    CHECK(n == 3 && l[2].src == ALARM_SRC_DISK_WARN && !strcmp(l[2].detail, "sda: 16 reallocated sectors") &&
+              l[2].actions == (ALARM_ACT_TOAST | ALARM_ACT_MAIL),
+          "sda warns again after the cooldown: a new alarm, actions again (%d)", n);
+    alarm_report_subject_at(ALARM_SRC_DISK_WARN, "sda", ALARM_ORIG_SYSTEM, ALARM_STOP, NULL, w + 311);
+    alarm_report_subject_at(ALARM_SRC_DISK_WARN, "sdb", ALARM_ORIG_SYSTEM, ALARM_STOP, NULL, w + 311);
+    alarm_report_subject_at(ALARM_SRC_NAS_LOST, "office", ALARM_ORIG_SYSTEM, ALARM_STOP, NULL, w + 311);
+    alarm_process(w + 311);
+    CHECK(alm_listed(l, 16) == 0, "all over");
+    for (int i = 0; i <= ALARM_SUBJECTS; ++i) {
+        char sub[8];
+        snprintf(sub, sizeof sub, "sd%c", 'a' + i);
+        alarm_report_subject_at(ALARM_SRC_DISK_WARN, sub, ALARM_ORIG_SYSTEM, ALARM_START, sub, w + 320);
+    }
+    alarm_process(w + 320);
+    alarm_entry_t many[ALARM_SUBJECTS + 4];
+    CHECK(alm_listed(many, ALARM_SUBJECTS + 4) == ALARM_SUBJECTS, "at most %d at once", ALARM_SUBJECTS);
+    for (int i = 0; i <= ALARM_SUBJECTS; ++i) {
+        char sub[8];
+        snprintf(sub, sizeof sub, "sd%c", 'a' + i);
+        alarm_report_subject_at(ALARM_SRC_DISK_WARN, sub, ALARM_ORIG_SYSTEM, ALARM_STOP, NULL, w + 321);
+    }
+    alarm_process(w + 321);
+    --c.n_alarm_rules;
+    alarm_apply(&c);
+    while (alarm_ui_next(&ui)) {}
+
     /* Out of range and a full queue. */
     alarm_report_at(ALARM_SRC_N, 0, ALARM_ORIG_CAMERA, ALARM_START, NULL, t);
     alarm_report_at(0, CHANNEL_MAX, ALARM_ORIG_CAMERA, ALARM_START, NULL, t);
@@ -4780,9 +5086,11 @@ static void test_rec_policies(void)
     config_defaults(&c);
     schema_errors_t e = { 0 };
     cJSON *doc = cJSON_Parse("{\"schedule\":[{\"camera\":3,\"sat\":\"------------------------------------------------\"}],"
-                             "\"quota\":[{\"camera\":2,\"max_gb\":5,\"max_days\":7,\"sub_max_gb\":2,"
-                             "\"sub_max_days\":30}],"
-                             "\"cameras\":[{\"url\":\"rtsp://a/1\"},{\"url\":\"rtsp://b/1\",\"record_sub\":\"on\"}],"
+                             "\"quota\":[{\"name\":\"yard\",\"cameras\":\"2,3\",\"max_gb\":5,\"max_days\":7,"
+                             "\"sub_max_gb\":2,\"sub_max_days\":30},"
+                             "{\"name\":\"late\",\"cameras\":\"3,5\",\"max_gb\":1}],"
+                             "\"cameras\":[{\"protocol\":\"rtsp\",\"host\":\"a\"},"
+                             "{\"protocol\":\"rtsp\",\"host\":\"b\",\"record_sub\":\"on\"}],"
                              "\"record\":{\"path\":\"/x\",\"on_full\":\"stop\",\"sub_share\":30}}");
     CHECK(schema_from_json(&config_schema, doc, &c, 1, &e) == 0, "schedule and quota load: %s",
           e.n ? e.e[0].msg : "");
@@ -4794,15 +5102,19 @@ static void test_rec_policies(void)
           rec_week_at(&weeks[2], &tm) == REC_SCHED_CONT, "CAM3: Saturday off, the rest on");
     channels_config_t cc;
     config_to_channels(&c, &cc);
-    CHECK(cc.stop_when_full && cc.quota_bytes[1] == 5000000000ull && cc.quota_age[1] == 7 * 86400 &&
-          !cc.quota_bytes[0], "on_full and quotas reach the channels");
+    /* A local input's files are its own: each channel of the quota an equal part of its size. A channel
+     * in two quotas (by hand) is the first's. */
+    CHECK(cc.stop_when_full && cc.quota_bytes[1] == 2500000000ull && cc.quota_bytes[2] == 2500000000ull &&
+          cc.quota_age[1] == 7 * 86400 && cc.quota_age[2] == 7 * 86400 && !cc.quota_bytes[0] &&
+          cc.quota_bytes[4] == 1000000000ull, "on_full and quotas reach the channels");
     CHECK(!cc.record_sub[0] && cc.record_sub[1], "record_sub reaches the channels");
     rec_store_cfg_t rsc;
     config_to_store(&c, &rsc);
-    CHECK(rsc.pool.quota_bytes[1][0] == 5000000000ull && rsc.pool.quota_age[1][0] == 7 * 86400 &&
-          rsc.pool.quota_bytes[1][1] == 2000000000ull && rsc.pool.quota_age[1][1] == 30 * 86400 &&
-          !rsc.pool.quota_bytes[0][0] && !rsc.pool.quota_bytes[0][1] && rsc.pool.sub_share == 30,
-          "per-stream quotas and the sub-streams' share reach the store");
+    const rec_quota_t *q = rsc.pool.quota;
+    CHECK(q[0].cams == 0x6 && q[0].bytes[0] == 5000000000ull && q[0].age[0] == 7 * 86400 &&
+              q[0].bytes[1] == 2000000000ull && q[0].age[1] == 30 * 86400 && q[1].cams == 0x10 &&
+              q[1].bytes[0] == 1000000000ull && !q[2].cams && rsc.pool.sub_share == 30,
+          "shared per-stream quotas (CAM3 the first's) and the sub-streams' share reach the store");
     e = (schema_errors_t){ 0 };
     doc = cJSON_Parse("{\"schedule\":[{\"camera\":1,\"mon\":\"CCX\"}]}");
     CHECK(schema_from_json(&config_schema, doc, &c, 1, &e) < 0 && e.n && !strcmp(e.e[0].path, "schedule[0].mon"),
@@ -4842,6 +5154,60 @@ static void test_secrets(void)
     e = (schema_errors_t){ 0 };
     CHECK(config_put_json("smtp", body, strlen(body), &e) == CONFIG_EINVAL && !strcmp(e.e[0].path, "smtp.to"),
           "a bad address is refused");
+    char cmd[80];
+    snprintf(cmd, sizeof cmd, "rm -rf %s", dir);
+    if (system(cmd)) {}
+}
+
+/* Quotas: an older file's per-camera entries become quotas of one
+ * channel each, named after it, in the file too; a list in that shape
+ * PUT through the API the same; a channel in two quotas, a name twice
+ * refused. */
+static void test_config_quota(void)
+{
+    char dir[] = "/tmp/vigil-quota-XXXXXX", path[128];
+    if (!mkdtemp(dir)) return;
+    snprintf(path, sizeof path, "%s/vigil.yaml", dir);
+    write_file(path, "quota:\n  - camera: 2\n    max_gb: 50\n    max_days: 7\n  - camera: 4\n    sub_max_gb: 5\n"
+                     "    sub_max_days: 30\n  - camera: 2\n    max_days: 3\n");
+    CHECK(config_init(path) == 0, "an older file's quotas load");
+    static vigil_config_t c;
+    config_get(&c);
+    CHECK(c.n_quotas == 3 && !strcmp(c.quota[0].name, "CAM2") && !strcmp(c.quota[0].cameras, "2") &&
+              c.quota[0].max_gb == 50 && c.quota[0].max_days == 7 && !strcmp(c.quota[1].name, "CAM4") &&
+              !strcmp(c.quota[1].cameras, "4") && c.quota[1].sub_max_gb == 5 && c.quota[1].sub_max_days == 30 &&
+              !strcmp(c.quota[2].name, "CAM2-2"),
+          "a quota per entry, named after its channel: %d, %s [%s], %s [%s], %s", c.n_quotas, c.quota[0].name,
+          c.quota[0].cameras, c.quota[1].name, c.quota[1].cameras, c.quota[2].name);
+    rec_store_cfg_t rsc;
+    config_to_store(&c, &rsc);
+    CHECK(rsc.pool.quota[0].cams == 0x2 && rsc.pool.quota[0].bytes[0] == 50000000000ull &&
+              rsc.pool.quota[1].cams == 0x8 && rsc.pool.quota[1].bytes[1] == 5000000000ull && !rsc.pool.quota[2].cams,
+          "the same limits on the same recordings (CAM2 listed twice: the first entry's)");
+    char *t = read_file(path);
+    CHECK(t && !strstr(t, "camera: 2") && strstr(t, "name: CAM2") && strstr(t, "cameras: \"2\""),
+          "the file rewritten in the new shape:\n%s", t ? t : "");
+    free(t);
+
+    schema_errors_t e = { 0 };
+    const char *body = "[{\"camera\":3,\"max_gb\":10}]";
+    CHECK(config_put_json("quota", body, strlen(body), &e) == CONFIG_OK, "PUT in the old shape: %s",
+          e.n ? e.e[0].msg : "");
+    config_get(&c);
+    CHECK(c.n_quotas == 1 && !strcmp(c.quota[0].name, "CAM3") && !strcmp(c.quota[0].cameras, "3") &&
+              c.quota[0].max_gb == 10, "read as a quota of CAM3 alone");
+    body = "[{\"name\":\"front\",\"cameras\":\"1,2\",\"max_gb\":10},{\"name\":\"back\",\"cameras\":\"3,2\"}]";
+    e = (schema_errors_t){ 0 };
+    CHECK(config_put_json("quota", body, strlen(body), &e) == CONFIG_EINVAL && e.n &&
+              !strcmp(e.e[0].path, "quota[1].cameras") && strstr(e.e[0].msg, "channel 2 is in quota front"),
+          "a channel in two quotas refused: %s %s", e.n ? e.e[0].path : "", e.n ? e.e[0].msg : "");
+    body = "[{\"name\":\"front\",\"cameras\":\"1\"},{\"name\":\"front\",\"cameras\":\"2\"}]";
+    e = (schema_errors_t){ 0 };
+    CHECK(config_put_json("quota", body, strlen(body), &e) == CONFIG_EINVAL && e.n &&
+              !strcmp(e.e[0].path, "quota[1].name"), "a name twice refused");
+    body = "[{\"name\":\"front\",\"cameras\":\"1,2\",\"max_gb\":10,\"max_days\":30},{\"name\":\"back\",\"cameras\":\"3\"}]";
+    e = (schema_errors_t){ 0 };
+    CHECK(config_put_json("quota", body, strlen(body), &e) == CONFIG_OK, "two quotas: %s", e.n ? e.e[0].msg : "");
     char cmd[80];
     snprintf(cmd, sizeof cmd, "rm -rf %s", dir);
     if (system(cmd)) {}
@@ -5498,10 +5864,10 @@ static void test_config_seal(void)
     schema_errors_t e = { 0 };
     config_defaults(&c);
     c.n_cameras = 3;
-    snprintf(c.cameras[0].url, sizeof c.cameras[0].url, "rtsp://admin:Cam-Pa55@10.0.0.2/stream");
-    snprintf(c.cameras[0].sub_url, sizeof c.cameras[0].sub_url, "rtsp://admin:Sub-Pa55@10.0.0.2/sub");
-    snprintf(c.cameras[1].url, sizeof c.cameras[1].url, "netip://admin:@10.0.0.3/");
-    snprintf(c.cameras[2].url, sizeof c.cameras[2].url, "rtsp://10.0.0.4/live");
+    c.cameras[0].addr = cam_url("rtsp://admin:Cam-Pa55@10.0.0.2/stream");
+    snprintf(c.cameras[0].addr.sub_path, sizeof c.cameras[0].addr.sub_path, "/sub");
+    c.cameras[1].addr = cam_url("netip://admin:@10.0.0.3/");
+    c.cameras[2].addr = cam_url("rtsp://10.0.0.4/live");
     for (int i = 0; i < 3; ++i) c.cameras[i].enabled = 1;
     snprintf(c.smtp.password, sizeof c.smtp.password, "Mail-Pa55");
     snprintf(c.ddns.password, sizeof c.ddns.password, "Ddns-Pa55");
@@ -5510,18 +5876,18 @@ static void test_config_seal(void)
                                .password = "Nass-Pa55", .nfs_version = 4 };
     CHECK(config_save_file(path, &c, err, sizeof err) == 0, "save: %s", err);
     char *t = read_file(path);
-    CHECK(t && !strstr(t, "Pa55") && strstr(t, "\"rtsp://admin:enc:v1:") && strstr(t, "password: \"enc:v1:") &&
-              strstr(t, "netip://admin:@10.0.0.3/") && strstr(t, "rtsp://10.0.0.4/live"),
-          "no password in the clear, the URLs' shape kept:\n%s", t ? t : "");
+    CHECK(t && !strstr(t, "Pa55") && strstr(t, "\n    password: \"enc:v1:") && strstr(t, "host: \"10.0.0.3\"\n") &&
+              strstr(t, "path: /live\n") && !strstr(t, "\n  - url:"),
+          "no password in the clear, the cameras as fields:\n%s", t ? t : "");
     memset(&e, 0, sizeof e);
-    CHECK(config_load_file(path, &d, &e) == 0 && !strcmp(d.cameras[0].url, c.cameras[0].url) &&
-              !strcmp(d.cameras[0].sub_url, c.cameras[0].sub_url) && !strcmp(d.smtp.password, "Mail-Pa55") &&
-              !strcmp(d.ddns.password, "Ddns-Pa55") && !strcmp(d.nas[0].password, "Nass-Pa55") &&
-              !strcmp(d.cameras[1].url, c.cameras[1].url),
-          "read back as they were: %s", e.n ? e.e[0].msg : d.cameras[0].url);
+    CHECK(config_load_file(path, &d, &e) == 0 && cam_addr_same(&d.cameras[0].addr, &c.cameras[0].addr) &&
+              !strcmp(d.smtp.password, "Mail-Pa55") && !strcmp(d.ddns.password, "Ddns-Pa55") &&
+              !strcmp(d.nas[0].password, "Nass-Pa55") && cam_addr_same(&d.cameras[1].addr, &c.cameras[1].addr),
+          "read back as they were: %s", e.n ? e.e[0].msg : cam_s(&d.cameras[0].addr));
 
     /* A sealed value moved to another field does not open there. */
-    char *p = t ? strstr(t, "password: \"enc:v1:") : NULL;      /* nas comes first */
+    char *nas = t ? strstr(t, "\nnas:") : NULL;
+    char *p = nas ? strstr(nas, "password: \"enc:v1:") : NULL;  /* nas comes first */
     char *q = p ? strstr(p + 1, "password: \"enc:v1:") : NULL;  /* then ddns */
     if (p && q) {
         size_t lp = strcspn(p + 11, "\""), lq = strcspn(q + 11, "\"");
@@ -5540,19 +5906,75 @@ static void test_config_seal(void)
     }
     free(t);
 
-    /* The file of an older vigild, passwords in the clear: sealed at once. */
+    /* A version 1 file, its cameras as URLs with the passwords sealed in
+     * them (as vigild wrote them then): read as fields, each password
+     * opened under its old path and taken as written ('%' and all: older
+     * vigil never escaped it), one login per camera (sub_url's differs:
+     * the main's kept), an onvif_url on the camera's host as its fields. */
+    {
+        char s0[256], s1[256], s2[256], old[2048];
+        CHECK(secret_seal("config:cameras[0].url", "Pa%41ss%", s0, sizeof s0) == SECRET_OK &&
+                  secret_seal("config:cameras[0].sub_url", "Sub-Pa55", s1, sizeof s1) == SECRET_OK &&
+                  secret_seal("config:cameras[1].url", "N:e!t$&'()*+,;=", s2, sizeof s2) == SECRET_OK,
+              "sealed the old way");
+        snprintf(old, sizeof old,
+                 "version: 1\ncameras:\n"
+                 "  - url: \"rtsp://admin:%s@10.0.0.2:8554/live?a=1\"\n"
+                 "    sub_url: \"rtsp://admin:%s@10.0.0.2:8554/sub\"\n"
+                 "    onvif_url: \"http://10.0.0.2:8899/onvif/device_service\"\n"
+                 "    snapshot_url: \"http://10.0.0.2/cgi-bin/snap.cgi?ch=1\"\n"
+                 "    name: Gate\n"
+                 "  - url: \"netip://op:%s@10.0.0.3:34568/?ch=2&stream=extra\"\n"
+                 "    sub_url: \"netip://op:x@10.0.0.9/?ch=2\"\n"
+                 "    onvif_url: \"http://10.0.0.99/onvif/device_service\"\n"
+                 "  - url: \"capture:3\"\n"
+                 "  - url: \"\"\n"
+                 "  - url: \"dahua://u:p@[fe80::1]/?ch=1\"\n"
+                 "  - url: \"rtsp://10.0.0.6/my stream?x=a b\"\n"
+                 "  - url: \"rtsp://u:p@ho'st/x\"\n"
+                 "  - url: \"rtsp://10.0.0.7/s\"\n"
+                 "    onvif_url: \"https://10.0.0.7/onvif/device_service\"\n"
+                 "    snapshot_url: \"https://10.0.0.7:8443/snap.jpg\"\n",
+                 s0, s1, s2);
+        write_file(path, old);
+        memset(&e, 0, sizeof e);
+        CHECK(config_load_file(path, &d, &e) == 0 && d.n_cameras == 8, "version 1 read: %s", e.n ? e.e[0].msg : "");
+        const cam_addr_t *a0 = &d.cameras[0].addr, *a1 = &d.cameras[1].addr;
+        CHECK(!strcmp(cam_s(a0), "rtsp://admin:Pa%41ss%@10.0.0.2:8554/live?a=1") && !strcmp(a0->sub_path, "/sub") &&
+                  a0->onvif_port == 8899 && !strcmp(a0->onvif_path, "/onvif/device_service") &&
+                  !strcmp(a0->snapshot_path, "/cgi-bin/snap.cgi?ch=1") && !a0->snapshot_port &&
+                  !strcmp(d.cameras[0].name, "Gate"),
+              "camera 1: %s sub %s onvif %d%s snap %s", cam_s(a0), a0->sub_path, a0->onvif_port, a0->onvif_path,
+              a0->snapshot_path);
+        CHECK(!strcmp(cam_s(a1), "netip://op:N:e!t$&'()*+,;=@10.0.0.3:34568/?ch=2&stream=extra") &&
+                  !a1->sub_path[0] && !a1->onvif_port && !a1->onvif_path[0],
+              "camera 2: %s (its sub_url and onvif_url elsewhere: dropped)", cam_s(a1));
+        CHECK(cam_is(&d.cameras[2].addr, "capture") && d.cameras[2].addr.channel == 3 &&
+                  !d.cameras[3].addr.protocol[0] && !strcmp(d.cameras[4].addr.host, "fe80::1") &&
+                  d.cameras[4].addr.channel == 1,
+              "capture, an empty slot, an IPv6 host");
+        CHECK(!strcmp(d.cameras[5].addr.path, "/my%20stream?x=a%20b") && d.cameras[5].enabled,
+              "a space the RTSP client sent as it was: escaped (%s)", d.cameras[5].addr.path);
+        CHECK(!d.cameras[6].enabled && cam_is(&d.cameras[6].addr, "rtsp") && !d.cameras[6].addr.host[0],
+              "a host the fields refuse: kept, switched off");
+        const cam_addr_t *a7 = &d.cameras[7].addr;
+        CHECK(!a7->onvif_port && !a7->onvif_path[0] && !a7->snapshot_port && !a7->snapshot_path[0],
+              "https endpoints, which vigil does not speak: dropped, not made plain http (onvif %d%s, snap %d%s)",
+              a7->onvif_port, a7->onvif_path, a7->snapshot_port, a7->snapshot_path);
+    }
     write_file(path, "cameras:\n  - url: \"rtsp://admin:Old-Pa55@10.0.0.2/stream\"\n"
                      "smtp:\n  server: mail.example.org\n  password: \"Old-Mail\"\n");
     CHECK(config_init(path) == 0, "old file loaded");
     config_get(&d);
-    CHECK(!strcmp(d.cameras[0].url, "rtsp://admin:Old-Pa55@10.0.0.2/stream") && !strcmp(d.smtp.password, "Old-Mail"),
-          "in force as they were");
+    CHECK(!strcmp(cam_s(&d.cameras[0].addr), "rtsp://admin:Old-Pa55@10.0.0.2/stream") &&
+              !strcmp(d.smtp.password, "Old-Mail"), "in force as they were");
     t = read_file(path);
-    CHECK(t && !strstr(t, "Old-Pa55") && !strstr(t, "Old-Mail") && strstr(t, "rtsp://admin:enc:v1:"),
-          "and the file rewritten sealed:\n%s", t ? t : "");
+    CHECK(t && !strstr(t, "Old-Pa55") && !strstr(t, "Old-Mail") && strstr(t, "\n    password: \"enc:v1:") &&
+              strstr(t, "\nversion: 2\n") && !strstr(t, "\n  - url:"),
+          "and the file rewritten, version 2, sealed:\n%s", t ? t : "");
     free(t);
     char *j = config_get_json(NULL, 1);
-    CHECK(j && !strstr(j, "Old-") && !strstr(j, "enc:v1") && strstr(j, "admin:***@10.0.0.2"),
+    CHECK(j && !strstr(j, "Old-") && !strstr(j, "enc:v1") && strstr(j, "\"password\":\t\"***\""),
           "the API shows neither the password nor its sealed form");
     free(j);
 
@@ -5568,9 +5990,9 @@ static void test_config_seal(void)
     CHECK(rename(key, moved) == 0, "key moved away");
     secret_set_key_path(key);
     memset(&e, 0, sizeof e);
-    CHECK(config_load_file(path, &d, &e) == 0 && !strcmp(d.cameras[0].url, "rtsp://admin@10.0.0.2/stream") &&
+    CHECK(config_load_file(path, &d, &e) == 0 && !strcmp(cam_s(&d.cameras[0].addr), "rtsp://admin@10.0.0.2/stream") &&
               !d.smtp.password[0] && !strcmp(d.smtp.server, "mail.example.org"),
-          "no key: passwords unknown, the camera without one: %s", d.cameras[0].url);
+          "no key: passwords unknown, the camera without one: %s", cam_s(&d.cameras[0].addr));
     CHECK(access(key, F_OK) < 0, "and no key made by reading");
 
     /* A save without the key keeps the values that did not open sealed as
@@ -5579,8 +6001,9 @@ static void test_config_seal(void)
      * anew. */
     t = read_file(path);
     char cam[512] = "", mail[256] = "";
-    const char *cu = t ? strstr(t, "rtsp://admin:enc:v1:") : NULL, *mp = t ? strstr(t, "password: \"enc:v1:") : NULL;
-    if (cu) snprintf(cam, sizeof cam, "%.*s", (int)strcspn(cu, "\""), cu);
+    const char *cs = t ? strstr(t, "\ncameras:") : NULL, *ms = t ? strstr(t, "\nsmtp:") : NULL;
+    const char *cu = cs ? strstr(cs, "password: \"enc:v1:") : NULL, *mp = ms ? strstr(ms, "password: \"enc:v1:") : NULL;
+    if (cu) snprintf(cam, sizeof cam, "%.*s", (int)strcspn(cu + 11, "\""), cu + 11);
     if (mp) snprintf(mail, sizeof mail, "%.*s", (int)strcspn(mp + 11, "\""), mp + 11);
     free(t);
     CHECK(cam[0] && mail[0], "sealed camera and mail passwords in the file");
@@ -5606,8 +6029,8 @@ static void test_config_seal(void)
     secret_set_key_path(key);
     CHECK(config_init(path) == 0, "loaded with the old key back");
     config_get(&d);
-    CHECK(!strcmp(d.cameras[0].url, "rtsp://admin:Old-Pa55@10.0.0.2/stream"), "the camera's password back: %s",
-          d.cameras[0].url);
+    CHECK(!strcmp(cam_s(&d.cameras[0].addr), "rtsp://admin:Old-Pa55@10.0.0.2/stream"),
+          "the camera's password back: %s", cam_s(&d.cameras[0].addr));
     char cmd[200];
     snprintf(cmd, sizeof cmd, "rm -rf %s", dir);
     if (system(cmd)) {}
@@ -5940,13 +6363,13 @@ static void test_random_pool(const char *keydir)
     for (int i = 0; i < 200 && !sealed_now; ++i) {
         usleep(10000);
         t = read_file(cfg);
-        sealed_now = t && !strstr(t, "Early-Pa55") && strstr(t, "rtsp://admin:enc:v1:");
+        sealed_now = t && !strstr(t, "Early-Pa55") && strstr(t, "password: \"enc:v1:");
         free(t);
     }
     CHECK(sealed_now, "sealed once it is ready");
     vigil_config_t d;
     config_get(&d);
-    CHECK(!strcmp(d.cameras[0].url, "rtsp://admin:Early-Pa55@10.0.0.2/stream"), "in force all along");
+    CHECK(!strcmp(cam_s(&d.cameras[0].addr), "rtsp://admin:Early-Pa55@10.0.0.2/stream"), "in force all along");
 
     vg_random_set_source(NULL);
     secret_set_key_path(old);
@@ -6000,6 +6423,165 @@ static void test_link_stats(void)
     CHECK(n == 3 && v[0] == 20000 && v[2] == 20000, "the newest three");
 }
 
+/* ---- the scheduled reboot's clock (autoreboot.h) and the threads' heartbeats (health.h) ---- */
+
+static void tz(const char *posix)
+{
+    setenv("TZ", posix, 1);
+    tzset();
+}
+
+static time_t utc(int y, int mon, int d, int h, int mi)
+{
+    struct tm t = { .tm_year = y - 1900, .tm_mon = mon - 1, .tm_mday = d, .tm_hour = h, .tm_min = mi };
+    return timegm(&t);
+}
+
+static void test_autoreboot(void)
+{
+    char *saved = getenv("TZ") ? strdup(getenv("TZ")) : NULL;
+    int h, m;
+    ar_plan_t p;
+    CHECK(ar_parse_hhmm("03:00", &h, &m) == 0 && h == 3 && m == 0, "03:00");
+    CHECK(ar_parse_hhmm("23:59", &h, &m) == 0 && h == 23 && m == 59, "23:59");
+    CHECK(ar_parse_hhmm("24:00", &h, &m) < 0 && ar_parse_hhmm("3:00", &h, &m) < 0 &&
+          ar_parse_hhmm("03:60", &h, &m) < 0 && ar_parse_hhmm("03-00", &h, &m) < 0 && ar_parse_hhmm("", &h, &m) < 0,
+          "bad times refused");
+    CHECK(ar_plan_parse("off", "sun", "03:00", &p) == 0 && p.mode == AR_OFF, "off");
+    CHECK(ar_plan_parse("weekly", "sun", "04:30", &p) == 0 && p.mode == AR_WEEKLY && p.wday == 0 && p.hour == 4 &&
+          p.min == 30, "weekly sun 04:30");
+    CHECK(ar_plan_parse("weekly", "xyz", "04:30", &p) < 0 && p.mode == AR_OFF, "a bad day: off");
+    CHECK(ar_plan_parse("hourly", "sun", "04:30", &p) < 0, "a bad schedule");
+
+    /* UTC, daily 03:00: the instant, and what ar_check says around it. */
+    tz("UTC0");
+    ar_plan_parse("daily", "sun", "03:00", &p);
+    time_t T = utc(2026, 11, 30, 3, 0), boot = utc(2026, 1, 1, 0, 0);
+    CHECK(ar_instant(&p, 2026, 11, 30) == T, "UTC 03:00");
+    CHECK(ar_next(&p, T - 1) == T && ar_next(&p, T) == T + 86400, "the next one");
+    ar_state_t st = { 0 };
+    time_t at;
+    CHECK(ar_check(&p, &st, T - 30, boot, NULL, &at) == AR_WAIT && !st.done, "not yet (yesterday's is past)");
+    CHECK(ar_check(&p, &st, T + 5, boot, NULL, &at) == AR_GO && at == T, "due: go");
+    CHECK(ar_check(&p, &st, T + 6, boot, NULL, &at) == AR_WAIT, "not twice for one instant");
+    /* Back within the minute (the reboot took 20 s): the boot time says
+     * it was done, without any state. */
+    memset(&st, 0, sizeof st);
+    CHECK(ar_check(&p, &st, T + 50, T + 20, NULL, &at) == AR_WAIT && st.done == T,
+          "booted after it: done, not again in the same minute");
+    /* A board just up (its clock maybe still a guess): not on the schedule. */
+    memset(&st, 0, sizeof st);
+    CHECK(ar_check(&p, &st, T + 5, T - 60, NULL, &at) == AR_WAIT, "up for a minute only: not rebooted");
+    /* vigild was not running at T: skipped, not caught up. */
+    memset(&st, 0, sizeof st);
+    CHECK(ar_check(&p, &st, T + 120, boot, NULL, &at) == AR_MISSED && ar_check(&p, &st, T + 121, boot, NULL, &at) ==
+          AR_WAIT, "missed: skipped once");
+    memset(&st, 0, sizeof st);
+    CHECK(ar_check(&p, &st, T + 5 * 3600, boot, NULL, &at) == AR_WAIT && st.done == T,
+          "vigild started hours later: past, not said");
+    /* A clock not set yet. */
+    memset(&st, 0, sizeof st);
+    CHECK(ar_check(&p, &st, 3 * 3600 + 5, 0, NULL, &at) == AR_WAIT, "1970: never");
+
+    /* Busy: held, then gone as soon as it is not; or given up. */
+    memset(&st, 0, sizeof st);
+    CHECK(ar_check(&p, &st, T + 2, boot, "a firmware upgrade is under way", &at) == AR_HOLD && st.held == T, "held");
+    CHECK(ar_check(&p, &st, T + 600, boot, "a firmware upgrade is under way", &at) == AR_WAIT, "still held");
+    CHECK(ar_check(&p, &st, T + 601, boot, NULL, &at) == AR_GO && at == T && !st.held, "the upgrade over: go");
+    CHECK(ar_check(&p, &st, T + 700, boot, NULL, &at) == AR_WAIT, "once");
+    memset(&st, 0, sizeof st);
+    ar_check(&p, &st, T + 2, boot, "a surface scan is under way", &at);
+    CHECK(ar_check(&p, &st, T + AR_HOLD_MAX, boot, "a surface scan is under way", &at) == AR_GIVE_UP && !st.held &&
+          st.done == T, "busy for too long: given up");
+    CHECK(ar_check(&p, &st, T + AR_HOLD_MAX + 5, boot, NULL, &at) == AR_WAIT, "and not done later");
+    /* Held across midnight: yesterday's instant still goes. */
+    ar_plan_parse("daily", "sun", "23:50", &p);
+    time_t T2 = utc(2026, 11, 30, 23, 50);
+    memset(&st, 0, sizeof st);
+    CHECK(ar_check(&p, &st, T2 + 10, boot, "a disk change (format of sda1) is under way", &at) == AR_HOLD, "held at 23:50");
+    CHECK(ar_check(&p, &st, utc(2026, 12, 1, 0, 30), boot, NULL, &at) == AR_GO && at == T2, "goes at 00:30 the next day");
+    /* The plan changed while held: the held instant is forgotten. */
+    memset(&st, 0, sizeof st);
+    ar_check(&p, &st, T2 + 10, boot, "busy", &at);
+    ar_plan_parse("off", "", "", &p);
+    CHECK(ar_check(&p, &st, T2 + 20, boot, NULL, &at) == AR_WAIT && !st.held, "turned off while held");
+
+    /* Weekly, Sunday 04:00, New York: the next one from a Wednesday. */
+    tz("EST5EDT,M3.2.0,M11.1.0");
+    ar_plan_parse("weekly", "sun", "04:00", &p);
+    CHECK(ar_next(&p, utc(2026, 12, 2, 12, 0)) == utc(2026, 12, 6, 9, 0), "Sun 2026-12-06 04:00 EST is 09:00 UTC");
+    CHECK(ar_instant(&p, 2026, 12, 7) == 0, "not on a Monday");
+    CHECK(ar_instant(&p, 2026, 7, 5) == utc(2026, 7, 5, 8, 0), "in summer: 04:00 EDT is 08:00 UTC");
+    ar_plan_parse("weekly", "sat", "04:00", &p);
+    CHECK(ar_next(&p, utc(2026, 12, 2, 12, 0)) == utc(2026, 12, 5, 9, 0), "Saturday's");
+
+    /* Kathmandu, +05:45: local time is what counts. */
+    tz("<+0545>-5:45");
+    ar_plan_parse("daily", "sun", "03:00", &p);
+    CHECK(ar_instant(&p, 2026, 11, 30) == utc(2026, 11, 29, 21, 15), "03:00 in Kathmandu is 21:15 UTC the day before");
+
+    /* Central Europe: the night the clocks go forward (2026-03-29, 02:00
+     * -> 03:00) has no 02:30, the reboot is at 03:00 CEST; the night they
+     * go back (2026-10-25, 03:00 -> 02:00) has two, the first is taken
+     * and the second is not acted on. */
+    tz("CET-1CEST,M3.5.0,M10.5.0/3");
+    ar_plan_parse("daily", "sun", "02:30", &p);
+    CHECK(ar_instant(&p, 2026, 3, 28) == utc(2026, 3, 28, 1, 30), "an ordinary night: 02:30 CET");
+    CHECK(ar_instant(&p, 2026, 3, 29) == utc(2026, 3, 29, 1, 0), "spring forward: no 02:30, the end of the gap (03:00 CEST)");
+    CHECK(ar_instant(&p, 2026, 10, 25) == utc(2026, 10, 25, 0, 30), "fall back: the first 02:30 (CEST)");
+    T = utc(2026, 10, 25, 0, 30);
+    memset(&st, 0, sizeof st);
+    CHECK(ar_check(&p, &st, T + 3, boot, NULL, &at) == AR_GO, "the first 02:30: go");
+    CHECK(ar_check(&p, &st, T + 3600 + 3, boot, NULL, &at) == AR_WAIT, "the second 02:30 (CET): not again");
+    memset(&st, 0, sizeof st);
+    CHECK(ar_check(&p, &st, T + 3600 + 3, T + 40, NULL, &at) == AR_WAIT,
+          "the second 02:30 after the reboot (no state): the boot time says done");
+    ar_plan_parse("daily", "sun", "02:00", &p);
+    CHECK(ar_instant(&p, 2026, 3, 29) == utc(2026, 3, 29, 1, 0), "02:00 on the spring night: 03:00 CEST");
+    ar_plan_parse("daily", "sun", "03:00", &p);
+    CHECK(ar_instant(&p, 2026, 3, 29) == utc(2026, 3, 29, 1, 0), "03:00 on the spring night is the same instant");
+    /* Spring forward in ar_check: 02:30 is due at 03:00 CEST. */
+    ar_plan_parse("daily", "sun", "02:30", &p);
+    memset(&st, 0, sizeof st);
+    CHECK(ar_check(&p, &st, utc(2026, 3, 29, 0, 59), boot, NULL, &at) == AR_WAIT &&
+          ar_check(&p, &st, utc(2026, 3, 29, 1, 0) + 1, boot, NULL, &at) == AR_GO, "due at the jump");
+
+    /* Lord Howe: half-hour summer time (02:00 -> 02:30 on 2026-10-04). */
+    tz("<+1030>-10:30<+11>-11,M10.1.0,M4.1.0");
+    ar_plan_parse("daily", "sun", "02:15", &p);
+    CHECK(ar_instant(&p, 2026, 10, 4) == utc(2026, 10, 3, 15, 30), "02:15 skipped: 02:30 (+11)");
+    CHECK(ar_instant(&p, 2026, 10, 3) == utc(2026, 10, 2, 15, 45), "the day before: 02:15 (+10:30)");
+
+    if (saved) {
+        setenv("TZ", saved, 1);
+        free(saved);
+    } else {
+        unsetenv("TZ");
+    }
+    tzset();
+}
+
+static void test_health(void)
+{
+    int n0 = health_count();
+    int a = health_add("ui", 60), b = health_add("CAM1 main", 10000);
+    CHECK(a >= 0 && b >= 0 && health_count() == n0 + 2, "two slots");
+    char who[HEALTH_NAME];
+    unsigned long ms;
+    CHECK(health_check(who, sizeof who, &ms) == 0 && !who[0], "none stalled");
+    usleep(120 * 1000);
+    CHECK(health_check(who, sizeof who, &ms) == 1 && !strcmp(who, "ui") && ms >= 100, "ui stalled: %s %lu", who, ms);
+    health_beat(a);
+    CHECK(health_check(who, sizeof who, &ms) == 0, "it beat: none");
+    health_del(a);
+    usleep(120 * 1000);
+    CHECK(health_check(who, sizeof who, &ms) == 0 && health_count() == n0 + 1, "a slot gone is not checked");
+    health_beat(-1);
+    health_del(-1);
+    health_del(b);
+    CHECK(health_count() == n0, "all gone");
+}
+
 int main(int argc, char **argv)
 {
     g_data = argc > 1 ? argv[1] : "tests/data";
@@ -6025,6 +6607,7 @@ int main(int argc, char **argv)
     test_net_connect_stop();
     test_schema();
     test_redact();
+    test_cam_addr();
     test_config_file();
     test_config_store();
     test_events();
@@ -6040,6 +6623,7 @@ int main(int argc, char **argv)
     test_channel_tiles();
     test_capture_tiles();
     test_channel_decode();
+    test_channel_kick_while_opening();
     test_sub_url();
     test_channel_substream();
     test_channel_instant_switch();
@@ -6065,6 +6649,7 @@ int main(int argc, char **argv)
     test_alarms();
     test_rec_policies();
     test_secrets();
+    test_config_quota();
     test_config_seal();
     test_config_p2p();
     test_display_config();
@@ -6075,6 +6660,8 @@ int main(int argc, char **argv)
     test_snap_cam();
     test_snap_store();
     test_link_stats();
+    test_autoreboot();
+    test_health();
     char cmd[100];
     snprintf(cmd, sizeof cmd, "rm -rf %s", keydir);
     if (system(cmd)) {}

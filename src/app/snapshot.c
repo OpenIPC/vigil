@@ -60,7 +60,7 @@ static pthread_mutex_t g_cam_lock[CHANNEL_MAX] = { [0 ... CHANNEL_MAX - 1] = PTH
 /* What ONVIF said, per channel, for the camera it was asked of. */
 static pthread_mutex_t g_onvif_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct {
-    char   key[700];                /* url | onvif_url */
+    char   key[1100];               /* cam_key: the camera and its login */
     char   uri[512];
     time_t fail_until;              /* not asked again before then */
 } g_onvif[CHANNEL_MAX];
@@ -73,9 +73,14 @@ static struct {
     time_t until;
 } g_nocam[CHANNEL_MAX];
 
+/* Which camera, logged in how: a change asks it again. In memory only. */
 static void cam_key(const config_camera_t *cam, char *out, size_t cap)
 {
-    snprintf(out, cap, "%s|%s|%s", cam->url, cam->onvif_url, cam->snapshot_url);
+    char where[512], onvif[160], snap[256];
+    cam_addr_str(&cam->addr, where, sizeof where);
+    cam_addr_onvif_url(&cam->addr, onvif, sizeof onvif);
+    cam_addr_snapshot_url(&cam->addr, snap, sizeof snap);
+    snprintf(out, cap, "%s|%s|%s|%s|%s", where, cam->addr.user, cam->addr.password, onvif, snap);
 }
 
 static int self_onvif_port(const vigil_config_t *c) { return c->onvif_server.enabled ? c->onvif_server.port : 0; }
@@ -85,7 +90,7 @@ static snap_rc_t by_onvif(const vigil_config_t *c, int ch, const char *user, con
 {
     const config_camera_t *cam = &c->cameras[ch];
     char key[sizeof g_onvif[0].key], uri[sizeof g_onvif[0].uri] = "";
-    snprintf(key, sizeof key, "%s|%s", cam->url, cam->onvif_url);
+    cam_key(cam, key, sizeof key);
     time_t now = time(NULL);
     pthread_mutex_lock(&g_onvif_lock);
     int known = !strcmp(g_onvif[ch].key, key);
@@ -98,7 +103,7 @@ static snap_rc_t by_onvif(const vigil_config_t *c, int ch, const char *user, con
     }
     for (int pass_n = 0; pass_n < 2; ++pass_n) {
         if (!uri[0]) {
-            snap_rc_t rc = snap_onvif_uri(cam->url, cam->onvif_url, self_onvif_port(c), NULL, uri, sizeof uri, err, cap);
+            snap_rc_t rc = snap_onvif_uri(&cam->addr, self_onvif_port(c), NULL, uri, sizeof uri, err, cap);
             pthread_mutex_lock(&g_onvif_lock);
             snprintf(g_onvif[ch].key, sizeof g_onvif[ch].key, "%s", key);
             snprintf(g_onvif[ch].uri, sizeof g_onvif[ch].uri, "%s", rc == SNAP_OK ? uri : "");
@@ -125,19 +130,20 @@ static snap_rc_t by_camera(const vigil_config_t *c, int ch, snap_jpeg_t *j, char
                            size_t cap)
 {
     const config_camera_t *cam = &c->cameras[ch];
-    char user[64], pass[64], host[128];
-    if (snap_url_creds(cam->url, user, sizeof user, pass, sizeof pass, host, sizeof host) < 0) {
+    char user[CAM_USER_MAX], pass[CAM_PASS_MAX], host[128], snap[256];
+    if (cam_addr_login(&cam->addr, NULL, host, sizeof host, user, sizeof user, pass, sizeof pass) < 0) {
         snprintf(err, cap, "a local input has no camera of its own to ask");
         return SNAP_EUNSUPPORTED;
     }
     snap_rc_t rc;
     pthread_mutex_lock(&g_cam_lock[ch]);
-    if (cam->snapshot_url[0]) {
+    cam_addr_snapshot_url(&cam->addr, snap, sizeof snap);
+    if (snap[0]) {
         snprintf(used, ucap, "camera/url");
-        rc = snap_http_get(cam->snapshot_url, user, pass, CAMERA_MS, NULL, j, err, cap);
-    } else if (!strncmp(cam->url, "netip://", 8)) {
+        rc = snap_http_get(snap, user, pass, CAMERA_MS, NULL, j, err, cap);
+    } else if (cam_is(&cam->addr, "netip")) {
         snprintf(used, ucap, "camera/netip");
-        rc = snap_netip(cam->url, CAMERA_MS, NULL, j, err, cap);
+        rc = snap_netip(&cam->addr, CAMERA_MS, NULL, j, err, cap);
         /* An XM camera whose NETIP has no snapshot may still have ONVIF's. */
         if (rc == SNAP_EUNSUPPORTED) {
             char e2[160];
@@ -217,7 +223,7 @@ static int take_cfg(const vigil_config_t *c, int ch, int dec, snapshot_src_t src
     if (ucap) used[0] = 0;
     /* A recording's still needs no camera there now (one since removed). */
     if (ch < 0 || ch >= CHANNEL_MAX ||
-        (dec < 0 && (ch >= c->n_cameras || !c->cameras[ch].url[0] || !c->cameras[ch].enabled))) {
+        (dec < 0 && (ch >= c->n_cameras || !cam_addr_set(&c->cameras[ch].addr) || !c->cameras[ch].enabled))) {
         *status = 404;
         snprintf(err, cap, "no camera on channel %d", ch + 1);
         return -1;

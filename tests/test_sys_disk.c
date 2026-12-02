@@ -89,7 +89,9 @@ static void setup(void)
     fake_file("/sys/block/loop0/size", "0\n");
     fake_file("/sys/block/sdb/size", "0\n");
     fake_file("/sys/block/sdc/size", "262144\n");
-    fake_file("/sys/block/sdc/device/model", "QEMU HARDDISK\n");
+    /* A SATA disk: libata's SCSI vendor field is "ATA", padded. */
+    fake_file("/sys/block/sdc/device/vendor", "ATA     \n");
+    fake_file("/sys/block/sdc/device/model", " WDC WD40PURZ-85A  \n");
     fake_dev("sdc", 3 * MIB, 0, NULL, 0);
     fake_dev("sdc1", 2 * MIB, 100, "junk-from-before", 16);
     fake_file("/sys/block/sdd/size", "10737418240\n");
@@ -124,6 +126,7 @@ static void test_list(void)
     const sys_disk_t *b = get(d, n, "sdb"), *c = get(d, n, "sdc");
     CHECK(b && !strcmp(b->state, "no medium"), "sdb: %s", b ? b->state : "");
     CHECK(c && !strcmp(c->state, "unformatted") && !c->fs[0], "sdc: %s", c ? c->state : "");
+    CHECK(c && !strcmp(c->model, "WDC WD40PURZ-85A"), "a SATA disk's model without \"ATA\": [%s]", c ? c->model : "");
     n = sys_disk_list(d, SYS_DISK_MAX, NULL);
     a1 = get(d, n, "sda1");
     CHECK(a1 && !strcmp(a1->state, "mounted"), "without recording: mounted (%s)", a1 ? a1->state : "");
@@ -329,7 +332,9 @@ static void test_nas(void)
     char why[200], msg[300], src[300], data[700], pr[16];
     CHECK(!sys_nas_support("smb", 0, why, sizeof why) && strstr(why, "CONFIG_CIFS"), "no SMB: %s", why);
     CHECK(!sys_nas_support("nfs", 4, why, sizeof why) && strstr(why, "CONFIG_NFS_FS"), "no NFS: %s", why);
-    /* the ssr621q kernel before firmware#2991: cifs, and NFS with version 2 only */
+    /* the ssr621q kernel before firmware#2991: cifs, and NFS with version 2
+     * only (a board without depmod's lists: its module tree is walked) */
+    fake_file("/proc/sys/kernel/osrelease", "4.9.84\n");
     fake_file("/lib/modules/4.9.84/kernel/fs/cifs/cifs.ko", "");
     fake_file("/lib/modules/4.9.84/kernel/fs/nfs/nfs.ko", "");
     fake_file("/lib/modules/4.9.84/kernel/fs/nfs/nfsv2.ko", "");
@@ -344,6 +349,23 @@ static void test_nas(void)
               sys_nas_support("nfs", 0, why, sizeof why), "nfsv3.ko: v3, not v4");
     fake_file("/lib/modules/4.9.84/kernel/fs/nfs/nfsv4.ko", "");
     CHECK(sys_nas_support("nfs", 4, why, sizeof why), "nfsv4.ko: v4");
+    /* Another kernel's modules do not count, and with depmod's lists only
+     * they are read (a desktop's tree took seconds to walk): compressed
+     * modules are named there too. */
+    fake_file("/proc/sys/kernel/osrelease", "6.8.0\n");
+    fake_file("/lib/modules/6.8.0/kernel/fs/smb/client/x.txt", "");
+    CHECK(!sys_nas_support("smb", 0, why, sizeof why), "4.9.84's cifs.ko is not 6.8.0's");
+    fake_file("/lib/modules/6.8.0/modules.dep",
+              "kernel/fs/smb/client/cifs.ko.zst: kernel/fs/netfs/netfs.ko.zst\n"
+              "kernel/fs/nfs/nfsv4.ko.zst: kernel/fs/nfs/nfs.ko.zst\nkernel/fs/nfs/nfs.ko.zst:\n");
+    fake_file("/lib/modules/6.8.0/modules.builtin", "kernel/fs/nfs/nfsv3.ko\n");
+    CHECK(sys_nas_support("smb", 0, why, sizeof why), "cifs.ko.zst in modules.dep: SMB");
+    CHECK(sys_nas_support("nfs", 4, why, sizeof why) && sys_nas_support("nfs", 3, why, sizeof why),
+          "nfsv4 from modules.dep, nfsv3 built in");
+    fake_file("/lib/modules/6.8.0/modules.dep", "kernel/fs/smb/client/cifsx.ko.zst:\nkernel/fs/nfs/nfs.ko:\n");
+    fake_file("/lib/modules/6.8.0/modules.builtin", "");
+    CHECK(!sys_nas_support("smb", 0, why, sizeof why), "cifsx.ko is not cifs.ko");
+    fake_file("/proc/sys/kernel/osrelease", "4.9.84\n");
 
     /* SMB: a user and a password (commas doubled), a folder in the share. */
     config_nas_t n = { .type = "smb", .server = "10.0.0.5", .share = "rec/nvr1", .user = "cam",

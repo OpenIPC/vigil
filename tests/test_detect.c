@@ -11,6 +11,7 @@
 #include <string.h>
 #include <time.h>
 
+#include "cam_url.h"
 #include "cJSON.h"
 #include "detect.h"
 #include "hal_capture.h"
@@ -340,11 +341,11 @@ static int f_read(const det_camera_t *cam, int ch, const volatile int *quit, det
     (void)quit;
     ++g_reads;
     if (g_slow) sleep_ms(g_slow);
-    if (strstr(cam->url, "nodetect")) {
+    if (strstr(cam->addr.path, "nodetect")) {
         snprintf(err, cap, "none here");
         return 1;
     }
-    if (strstr(cam->url, "down")) {
+    if (strstr(cam->addr.path, "down")) {
         snprintf(err, cap, "no answer");
         return -1;
     }
@@ -370,11 +371,11 @@ static void test_channels(void)
     det_set_ops_for_tests(&k_fake);
     det_camera_t cams[3];
     memset(cams, 0, sizeof cams);
-    snprintf(cams[0].url, sizeof cams[0].url, "netip://admin:@10.0.0.1/");
+    cams[0].addr = cam_url("netip://admin:@10.0.0.1/");
     cams[0].enabled = 1;
-    snprintf(cams[1].url, sizeof cams[1].url, "rtsp://10.0.0.2/nodetect");
+    cams[1].addr = cam_url("rtsp://10.0.0.2/nodetect");
     cams[1].enabled = 1;
-    snprintf(cams[2].url, sizeof cams[2].url, "rtsp://10.0.0.3/down");
+    cams[2].addr = cam_url("rtsp://10.0.0.3/down");
     cams[2].enabled = 0;
     det_apply(cams, 3);
     memset(&g_cam, 0, sizeof g_cam);
@@ -429,7 +430,7 @@ static void test_channels(void)
     /* A camera changed while asked: its old result is not kept. */
     CHECK(det_request_read(0) == 0, "another read");
     sleep_ms(50);                       /* it runs (150 ms) */
-    snprintf(cams[0].url, sizeof cams[0].url, "netip://admin:@10.0.0.9/");
+    cams[0].addr = cam_url("netip://admin:@10.0.0.9/");
     det_apply(cams, 3);
     for (int t = 0; t < 100; ++t) {
         sleep_ms(20);

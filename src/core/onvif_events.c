@@ -325,7 +325,7 @@ struct onvif_ev {
     int           ch;
     int           quiet;
     char          host[128];
-    char          user[64], pass[64];
+    char          user[CAM_USER_MAX], pass[CAM_PASS_MAX];
     char          onvif_url[160];
     volatile int  stop;
     pthread_t     thread;
@@ -623,24 +623,14 @@ static void *watch(void *arg)
     return NULL;
 }
 
-onvif_ev_t *onvif_ev_start(int ch, const char *cam_url, const char *onvif_url, int quiet)
+onvif_ev_t *onvif_ev_start(int ch, const cam_addr_t *cam, const char *onvif_url, int quiet)
 {
-    char scheme[16];
-    const char *sep = cam_url ? strstr(cam_url, "://") : NULL;
-    if (!sep || (size_t)(sep - cam_url) >= sizeof scheme) return NULL;
-    memcpy(scheme, cam_url, (size_t)(sep - cam_url));
-    scheme[sep - cam_url] = 0;
     onvif_ev_t *w = calloc(1, sizeof *w);
     if (!w) return NULL;
-    const char *path;
-    int port = 0;
-    if (url_split(cam_url, scheme, w->user, sizeof w->user, w->pass, sizeof w->pass, w->host, sizeof w->host, &port,
-                  &path) < 0 ||
-        !w->host[0]) {
+    if (cam_addr_login(cam, "admin", w->host, sizeof w->host, w->user, sizeof w->user, w->pass, sizeof w->pass) < 0) {
         free(w);
         return NULL;
     }
-    if (!w->user[0]) snprintf(w->user, sizeof w->user, "admin");
     w->ch = ch;
     w->quiet = quiet;
     snprintf(w->onvif_url, sizeof w->onvif_url, "%s", onvif_url ? onvif_url : "");

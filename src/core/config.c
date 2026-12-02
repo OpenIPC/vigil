@@ -5,9 +5,11 @@
 #include <fcntl.h>
 #include <libgen.h>
 #include <pthread.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <unistd.h>
 #include <sys/stat.h>
 
@@ -31,12 +33,12 @@ void config_defaults(vigil_config_t *c)
 
 void config_trim(vigil_config_t *c)
 {
-    while (c->n_cameras > 0 && !c->cameras[c->n_cameras - 1].url[0]) --c->n_cameras;
+    while (c->n_cameras > 0 && !c->cameras[c->n_cameras - 1].addr.protocol[0]) --c->n_cameras;
 }
 
-unsigned config_ai_push(const char *mode, const char *url)
+unsigned config_ai_push(const char *mode, const char *protocol)
 {
-    if (!url || strncmp(url, "netip://", 8) || !mode || !strcmp(mode, "off")) return 0;
+    if (!protocol || strcmp(protocol, "netip") || !mode || !strcmp(mode, "off")) return 0;
     if (!strcmp(mode, "plates")) return AI_SUB_PLATE;
     if (!strcmp(mode, "people")) return AI_SUB_HUMAN;
     if (!strcmp(mode, "faces")) return AI_SUB_FACE;
@@ -49,21 +51,23 @@ void config_to_channels(const vigil_config_t *c, channels_config_t *cc)
     memset(cc, 0, sizeof *cc);
     cc->n = c->n_cameras;
     for (int i = 0; i < c->n_cameras && i < CHANNEL_MAX; ++i) {
-        /* An empty URL is an empty slot: cameras are in tile order, so a
-         * camera can sit at channel 7 with nothing at 3 to 6. */
-        int has = c->cameras[i].url[0] != 0;
-        cc->urls[i] = has && c->cameras[i].enabled ? c->cameras[i].url : NULL;
-        cc->disabled[i] = has && !c->cameras[i].enabled;
+        /* No protocol is an empty slot: cameras are in tile order, so a
+         * camera can sit at channel 7 with nothing at 3 to 6. One whose
+         * address is incomplete (an older file's URL that did not read)
+         * shows as switched off until it is set. */
+        const cam_addr_t *a = &c->cameras[i].addr;
+        int has = a->protocol[0] != 0;
+        cc->cams[i] = has && c->cameras[i].enabled && cam_addr_set(a) ? a : NULL;
+        cc->disabled[i] = has && !cc->cams[i];
         cc->names[i] = c->cameras[i].name;
-        cc->sub_urls[i] = c->cameras[i].sub_url;
         int m = ch_events_mode(c->cameras[i].events);
         cc->events[i] = m < 0 ? CH_EVENTS_AUTO : (ch_events_mode_t)m;
-        cc->onvif_urls[i] = c->cameras[i].onvif_url;
         cc->record_sub[i] = !strcmp(c->cameras[i].record_sub, "on");
-        cc->ai_push[i] = (unsigned char)config_ai_push(c->cameras[i].ai_push, c->cameras[i].url);
+        cc->ai_push[i] = (unsigned char)config_ai_push(c->cameras[i].ai_push, a->protocol);
         cc->audio_off[i] = !strcmp(c->cameras[i].audio, "off");
+        cc->time_sync[i] = !strcmp(c->cameras[i].time_sync, "on");
         const char *md = c->cameras[i].metadata;
-        int rtsp = !strncmp(c->cameras[i].url, "rtsp://", 7);
+        int rtsp = cam_is(a, "rtsp");
         cc->metadata[i] = rtsp && (!strcmp(md, "on") || (strcmp(md, "off") && (cc->events[i] == CH_EVENTS_AUTO ||
                                                                                 cc->events[i] == CH_EVENTS_ONVIF)));
     }
@@ -71,11 +75,20 @@ void config_to_channels(const vigil_config_t *c, channels_config_t *cc)
      * without it (local inputs record into record.path only). */
     cc->rec_dir = c->record.path[0] ? c->record.path : c->n_rec_targets ? "" : NULL;
     cc->stop_when_full = !strcmp(c->record.on_full, "stop");
+    /* A local input's files are its own (seg_writer.h), not counted
+     * together with the others': each channel of a quota gets an equal
+     * part of its size, so that together they stay within it. */
+    uint32_t taken = 0;
     for (int i = 0; i < c->n_quotas; ++i) {
-        int k = c->quota[i].camera - 1;
-        if (k < 0 || k >= CHANNEL_MAX) continue;
-        cc->quota_bytes[k] = (uint64_t)c->quota[i].max_gb * 1000000000ull;
-        cc->quota_age[k] = (time_t)c->quota[i].max_days * 86400;
+        uint32_t m = config_channels_bits(c->quota[i].cameras) & ~taken;
+        taken |= m;
+        int n = 0;
+        for (int k = 0; k < CHANNEL_MAX; ++k) n += m >> k & 1;
+        for (int k = 0; n && k < CHANNEL_MAX; ++k) {
+            if (!(m >> k & 1)) continue;
+            cc->quota_bytes[k] = (uint64_t)c->quota[i].max_gb * 1000000000ull / (uint64_t)n;
+            cc->quota_age[k] = (time_t)c->quota[i].max_days * 86400;
+        }
     }
     cc->seg_secs = c->record.segment;
     cc->keep = c->record.keep;
@@ -97,22 +110,7 @@ static int group_index(rec_store_cfg_t *rc, const char *name)
     return rc->n_groups++;
 }
 
-static uint32_t cams_of(const char *s)
-{
-    if (!strcmp(s, "all")) return (uint32_t)((1ull << REC_CAMS) - 1);
-    uint32_t m = 0;
-    for (const char *p = s; *p;) {
-        char *end;
-        long n = strtol(p, &end, 10);
-        if (end == p) {
-            ++p;
-            continue;
-        }
-        if (n >= 1 && n <= REC_CAMS) m |= 1u << (n - 1);
-        p = end;
-    }
-    return m;
-}
+static uint32_t cams_of(const char *s) { return config_channels_bits(s) & (uint32_t)((1ull << REC_CAMS) - 1); }
 
 static void config_rec_targets(const vigil_config_t *c, rec_store_cfg_t *rc)
 {
@@ -155,13 +153,16 @@ void config_to_store(const vigil_config_t *c, rec_store_cfg_t *rc)
     snprintf(rc->pool.snap_path, sizeof rc->pool.snap_path, "%s", c->snapshot.path);
     rc->pool.snap_mb = c->snapshot.max_mb > 0 ? (unsigned)c->snapshot.max_mb : 0;
     rc->pool.images_pct = c->record.images_pct > 0 ? (unsigned)c->record.images_pct : 0;
-    for (int i = 0; i < c->n_quotas; ++i) {
-        int k = c->quota[i].camera - 1;
-        if (k < 0 || k >= REC_CAMS) continue;
-        rc->pool.quota_bytes[k][0] = (uint64_t)c->quota[i].max_gb * 1000000000ull;
-        rc->pool.quota_age[k][0] = (time_t)c->quota[i].max_days * 86400;
-        rc->pool.quota_bytes[k][1] = (uint64_t)c->quota[i].sub_max_gb * 1000000000ull;
-        rc->pool.quota_age[k][1] = (time_t)c->quota[i].sub_max_days * 86400;
+    /* A channel in two quotas (a file written by hand): the first has it. */
+    uint32_t taken = 0;
+    for (int i = 0; i < c->n_quotas && i < REC_QUOTAS; ++i) {
+        rec_quota_t *q = &rc->pool.quota[i];
+        q->cams = cams_of(c->quota[i].cameras) & ~taken;
+        taken |= q->cams;
+        q->bytes[0] = (uint64_t)c->quota[i].max_gb * 1000000000ull;
+        q->age[0] = (time_t)c->quota[i].max_days * 86400;
+        q->bytes[1] = (uint64_t)c->quota[i].sub_max_gb * 1000000000ull;
+        q->age[1] = (time_t)c->quota[i].sub_max_days * 86400;
     }
     rc->pool.sub_share = c->record.sub_share > 0 ? (unsigned)c->record.sub_share : 0;
     config_rec_targets(c, rc);
@@ -201,8 +202,9 @@ config_format_t config_format(const char *path)
 /* ---- the passwords in the file (docs/security.md) -------------------------------------
  * In memory every password is itself (the channels connect with it, the
  * API hides it); in the file each is sealed (secret.h), the field's path
- * its additional data. A camera URL keeps its shape, only the password in
- * it sealed: "rtsp://admin:enc:v1:...@10.0.0.2/stream". */
+ * its additional data: a camera's `password: "enc:v1:..."`. (A camera URL
+ * of a version 1 file kept its shape, only the password in it sealed:
+ * "rtsp://admin:enc:v1:...@10.0.0.2/stream"; opened when it is read.) */
 
 /* A sealed value that did not open (no key, another key). Its field in
  * memory is unknown ("", or the URL without a password); the file keeps
@@ -427,14 +429,308 @@ static int nas_path(cJSON *o, const char *k, char *note, size_t cap)
     return cJSON_SetValuestring(v, p) != NULL;
 }
 
+/* Until channels shared a quota, an entry was one camera's: {camera: N,
+ * max_gb, ...}. Such an entry is now a quota of that channel alone, named
+ * CAMN: the same limits on the same recordings. A name taken already
+ * (the camera listed twice) gets a number. 1 when there was one (`note`
+ * says so), 0 when not, -1 when out of memory. */
+static int quota_upgrade(cJSON *list, char *note, size_t cap)
+{
+    int n = 0;
+    cJSON *it;
+    cJSON_ArrayForEach(it, list) {
+        cJSON *cam = cJSON_GetObjectItemCaseSensitive(it, "camera");
+        if (!cam) continue;
+        char ch[24] = "";
+        if (cJSON_IsNumber(cam)) snprintf(ch, sizeof ch, "%d", cam->valueint);
+        else if (cJSON_IsString(cam)) snprintf(ch, sizeof ch, "%.20s", cam->valuestring);
+        if (!cJSON_HasObjectItem(it, "cameras") && !cJSON_AddStringToObject(it, "cameras", ch)) return -1;
+        if (!cJSON_HasObjectItem(it, "name")) {
+            char name[24];
+            snprintf(name, sizeof name, "CAM%.18s", ch);
+            for (int k = 2, taken = 1; taken && k < 100; ++k) {
+                taken = 0;
+                cJSON *o;
+                cJSON_ArrayForEach(o, list) taken |= o != it && !strcmp(doc_str(o, "name"), name);
+                if (taken) snprintf(name, sizeof name, "CAM%.12s-%d", ch, k);
+            }
+            if (!cJSON_AddStringToObject(it, "name", name)) return -1;
+        }
+        cJSON_DeleteItemFromObjectCaseSensitive(it, "camera");
+        ++n;
+    }
+    if (n) {
+        size_t l = strlen(note);
+        snprintf(note + l, cap - l, "%squota: %d camera entr%s, now a quota of one channel each", l ? "; " : "", n,
+                 n == 1 ? "y" : "ies");
+    }
+    return n > 0;
+}
+
+/* ---- cameras as URLs (version 1) ------------------------------------------------------
+ * Until version 2 a camera was a URL with the credentials in it
+ * (url: rtsp://user:pass@host:554/path, sub_url, onvif_url, snapshot_url),
+ * which could not carry a password with '@', '/', '?', '#', quotes or
+ * spaces. Read now, each becomes the fields of cam_addr.h:
+ *   url           protocol, host, port, user, password (the sealed one
+ *                 opened under its old path), channel and stream (NETIP
+ *                 and Dahua: ch=, stream=), path (RTSP); the credentials
+ *                 taken as written (vigil never escaped them)
+ *   sub_url       RTSP on the same host and port: sub_path; NETIP and
+ *                 Dahua: nothing (their sub-stream is derived); anything
+ *                 else is dropped and logged. Its own user or password,
+ *                 when they differ from the main's, are not kept: one
+ *                 login per camera, the main's (logged).
+ *   onvif_url, snapshot_url   on the camera's host: onvif_port/onvif_path,
+ *                 snapshot_port/snapshot_path; on another host, or https
+ *                 (vigil has no TLS, the fields are plain http), dropped
+ *                 and logged (ONVIF is then found from the camera's host).
+ * A url that does not read keeps the camera, switched off, with no host
+ * (its tile says so): it is logged, to be set again, rather than dropped.
+ * The API takes the same keys in a PUT (deprecated), converted alike. */
+
+static int jset(cJSON *o, const char *k, cJSON *v)
+{
+    if (!v) return -1;
+    int ok = cJSON_HasObjectItem(o, k) ? cJSON_ReplaceItemInObjectCaseSensitive(o, k, v) : cJSON_AddItemToObject(o, k, v);
+    if (!ok) cJSON_Delete(v);
+    return ok ? 0 : -1;
+}
+
+static void note_add(char *note, size_t cap, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
+static void note_add(char *note, size_t cap, const char *fmt, ...)
+{
+    size_t l = strlen(note);
+    if (l + 3 >= cap) return;
+    if (l) {
+        memcpy(note + l, "; ", 3);
+        l += 2;
+    }
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(note + l, cap - l, fmt, ap);
+    va_end(ap);
+}
+
+/* `o`[key] wiped and removed. */
+static void drop_key(cJSON *o, const char *key)
+{
+    cJSON *v = cJSON_GetObjectItemCaseSensitive(o, key);
+    if (cJSON_IsString(v)) secret_wipe(v->valuestring, strlen(v->valuestring));
+    cJSON_DeleteItemFromObjectCaseSensitive(o, key);
+}
+
+/* An http URL on camera `a`'s host into `*port` and `path`: 1, 0 when on
+ * another host (or not one: logged). */
+static int http_on_host(const cam_addr_t *a, const char *url, int *port, char *path, size_t cap, int k,
+                        const char *key, char *note, size_t ncap)
+{
+    char u[CAM_USER_MAX], pw[CAM_PASS_MAX], h[128], p[256];
+    int pt = 0;
+    int ok = cam_http_split(url, u, sizeof u, pw, sizeof pw, h, sizeof h, &pt, p, sizeof p) == 0 && strlen(p) < cap;
+    secret_wipe(pw, sizeof pw);
+    if (ok && a->host[0] && !strcasecmp(h, a->host)) {
+        *port = pt;
+        memcpy(path, p, strlen(p) + 1);
+        return 1;
+    }
+    vg_log("config: cameras[%d].%s %s is %s: dropped", k, key, ok ? h : "?",
+           ok ? "not on the camera's host"
+              : !strncasecmp(url, "https://", 8) ? "https, which vigil does not speak (no TLS)"
+                                                : "not an http URL vigil reads");
+    note_add(note, ncap, "cameras[%d].%s dropped", k, key);
+    return 0;
+}
+
+/* An older URL's path as a request path the schema takes: a space or a
+ * control character, which the RTSP client sent as it was, %-escaped (as
+ * it should have been on the request line). 0, or -1 when it no longer
+ * fits. */
+static int path_escape(char *p, size_t cap)
+{
+    char out[256];
+    size_t k = 0;
+    for (const unsigned char *q = (const unsigned char *)p; *q; ++q) {
+        if (k + 4 > sizeof out) return -1;
+        if (*q <= 0x20 || *q == 0x7f) k += (size_t)snprintf(out + k, sizeof out - k, "%%%02X", *q);
+        else out[k++] = (char)*q;
+    }
+    out[k] = 0;
+    if (k >= cap) return -1;
+    memcpy(p, out, k + 1);
+    return 0;
+}
+
+/* A host the schema takes (config_schema.c's check). */
+static int host_ok(const char *h)
+{
+    for (const unsigned char *p = (const unsigned char *)h; *p; ++p)
+        if (*p <= 0x20 || *p == 0x7f || strchr("/?#@[]\\\"'", *p)) return 0;
+    return 1;
+}
+
+/* Camera item `o` (cameras[k]) with any of the older keys: converted in
+ * place. 1 when it had some, 0 when not, -1 out of memory or a sealed
+ * password that cannot be opened for want of memory. `errs`: an API
+ * client's document, where a url that does not read is an error (at
+ * cameras[k].url) rather than a camera kept for later. */
+static int camera_upgrade(cJSON *o, int k, seal_stats_t *st, schema_errors_t *errs, char *note, size_t ncap)
+{
+    static const schema_field_t f_url = { .key = "url", .type = SCHEMA_STRING, .secret = SCHEMA_SECRET_URL };
+    static const schema_field_t f_sub = { .key = "sub_url", .type = SCHEMA_STRING, .secret = SCHEMA_SECRET_URL };
+    /* "- rtsp://...": an item written as its first field, then url. */
+    cJSON *proto = cJSON_GetObjectItemCaseSensitive(o, "protocol");
+    if (cJSON_IsString(proto) && proto->valuestring[0] && !cam_protocol_known(proto->valuestring) &&
+        strchr(proto->valuestring, ':') && !cJSON_HasObjectItem(o, "url")) {
+        cJSON *v = cJSON_DetachItemFromObjectCaseSensitive(o, "protocol");
+        if (!cJSON_AddItemToObject(o, "url", v)) {
+            cJSON_Delete(v);
+            return -1;
+        }
+    }
+    static const char *const old_keys[] = { "url", "sub_url", "onvif_url", "snapshot_url" };
+    int any = 0;
+    for (size_t i = 0; i < sizeof old_keys / sizeof old_keys[0]; ++i) any |= cJSON_HasObjectItem(o, old_keys[i]);
+    if (!any) return 0;
+    char aad[64];
+    if (st) {
+        snprintf(aad, sizeof aad, "config:cameras[%d].url", k);
+        if (seal_field(o, &f_url, aad, 0, st) < 0) return -1;
+        snprintf(aad, sizeof aad, "config:cameras[%d].sub_url", k);
+        if (seal_field(o, &f_sub, aad, 0, st) < 0) return -1;
+    }
+    cam_addr_t *a = calloc(1, sizeof *a), *sub = calloc(1, sizeof *sub);
+    int rc = -1;
+    if (!a || !sub) goto out;
+    const char *url = doc_str(o, "url"), *sub_url = doc_str(o, "sub_url");
+    char why[96] = "", red[600];
+    int fields = cJSON_HasObjectItem(o, "host"), readable = 0;
+    if (!fields && *url) {
+        readable = cam_addr_from_url(url, a, why, sizeof why) == 0;
+        if (readable && !host_ok(a->host)) readable = 0, snprintf(why, sizeof why, "not a host name");
+        if (readable && path_escape(a->path, sizeof a->path) < 0) readable = 0, snprintf(why, sizeof why, "too long");
+        if (!readable) a->protocol[0] = 0;
+    }
+    if (fields) {
+        /* Both shapes (a hand edit): the fields win. */
+        note_add(note, ncap, "cameras[%d]: url and host both given, url dropped", k);
+    } else if (*url && !readable && errs) {
+        char path[48];
+        snprintf(path, sizeof path, "cameras[%d].url", k);
+        schema_error(errs, path, "not a camera URL: %s", why);
+    } else if (*url && !readable) {
+        schema_redact_url(url, red, sizeof red);
+        vg_log("config: cameras[%d].url '%s' cannot be read (%s): the camera is kept, switched off, until its "
+               "address is set again", k, red, why);
+        note_add(note, ncap, "cameras[%d]: its url did not read, switched off", k);
+        char scheme[8] = "rtsp";
+        const char *sep = strstr(url, "://");
+        if (sep && (size_t)(sep - url) < sizeof scheme) {
+            char t[8];
+            memcpy(t, url, (size_t)(sep - url));
+            t[sep - url] = 0;
+            if (cam_protocol_known(t)) memcpy(scheme, t, sizeof t);
+        }
+        if (jset(o, "protocol", cJSON_CreateString(scheme)) < 0 || jset(o, "host", cJSON_CreateString("")) < 0 ||
+            jset(o, "enabled", cJSON_CreateBool(0)) < 0)
+            goto out;
+    } else if (*url) {
+        if (*sub_url) {
+            int sub_ok = cam_addr_from_url(sub_url, sub, why, sizeof why) == 0;
+            int same = sub_ok && !strcmp(sub->protocol, a->protocol) && !strcasecmp(sub->host, a->host) &&
+                       cam_port(sub) == cam_port(a);
+            if (same && (strcmp(sub->user, a->user) || strcmp(sub->password, a->password))) {
+                vg_log("config: cameras[%d]: sub_url logs in otherwise than url; the camera now has one login, "
+                       "url's", k);
+                note_add(note, ncap, "cameras[%d]: one login, url's", k);
+            }
+            if (same && cam_is(a, "rtsp") && path_escape(sub->path, sizeof sub->path) == 0) {
+                snprintf(a->sub_path, sizeof a->sub_path, "%s", sub->path);
+            } else if (!(same && (cam_is(a, "netip") || cam_is(a, "dahua")) && sub->channel == a->channel)) {
+                schema_redact_url(sub_url, red, sizeof red);
+                vg_log("config: cameras[%d].sub_url '%s' is not this camera's sub-stream (%s): dropped", k, red,
+                       sub_ok ? "another address or protocol" : why);
+                note_add(note, ncap, "cameras[%d].sub_url dropped", k);
+            }
+        }
+        const char *onvif = doc_str(o, "onvif_url"), *snap = doc_str(o, "snapshot_url");
+        if (*onvif &&
+            http_on_host(a, onvif, &a->onvif_port, a->onvif_path, sizeof a->onvif_path, k, "onvif_url", note, ncap) &&
+            path_escape(a->onvif_path, sizeof a->onvif_path) < 0)
+            a->onvif_path[0] = 0, a->onvif_port = 0;
+        if (*snap &&
+            http_on_host(a, snap, &a->snapshot_port, a->snapshot_path, sizeof a->snapshot_path, k, "snapshot_url",
+                         note, ncap) &&
+            path_escape(a->snapshot_path, sizeof a->snapshot_path) < 0)
+            a->snapshot_path[0] = 0, a->snapshot_port = 0;
+        if (jset(o, "protocol", cJSON_CreateString(a->protocol)) < 0 ||
+            jset(o, "host", cJSON_CreateString(a->host)) < 0 || jset(o, "port", cJSON_CreateNumber(a->port)) < 0 ||
+            jset(o, "user", cJSON_CreateString(a->user)) < 0 ||
+            jset(o, "password", cJSON_CreateString(a->password)) < 0 ||
+            jset(o, "channel", cJSON_CreateNumber(a->channel)) < 0 ||
+            jset(o, "stream", cJSON_CreateString(cam_stream_sub(a) ? "sub" : "main")) < 0 ||
+            jset(o, "path", cJSON_CreateString(a->path)) < 0 ||
+            jset(o, "sub_path", cJSON_CreateString(a->sub_path)) < 0 ||
+            jset(o, "onvif_port", cJSON_CreateNumber(a->onvif_port)) < 0 ||
+            jset(o, "onvif_path", cJSON_CreateString(a->onvif_path)) < 0 ||
+            jset(o, "snapshot_port", cJSON_CreateNumber(a->snapshot_port)) < 0 ||
+            jset(o, "snapshot_path", cJSON_CreateString(a->snapshot_path)) < 0)
+            goto out;
+    } else if (!cJSON_HasObjectItem(o, "protocol")) {
+        if (jset(o, "protocol", cJSON_CreateString("")) < 0) goto out;          /* an empty slot */
+    }
+    for (size_t i = 0; i < sizeof old_keys / sizeof old_keys[0]; ++i) drop_key(o, old_keys[i]);
+    rc = 1;
+out:
+    if (a) cam_addr_wipe(a);
+    if (sub) cam_addr_wipe(sub);
+    free(a);
+    free(sub);
+    return rc;
+}
+
+/* Every camera of a cameras list. The count converted, or -1. */
+static int cameras_upgrade(cJSON *list, seal_stats_t *st, schema_errors_t *errs, char *note, size_t cap)
+{
+    int n = 0, k = 0;
+    cJSON *it;
+    cJSON_ArrayForEach(it, list) {
+        int r = cJSON_IsObject(it) ? camera_upgrade(it, k, st, errs, note, cap) : 0;
+        if (r < 0) return -1;
+        n += r;
+        ++k;
+    }
+    if (n) note_add(note, cap, "cameras: %d URL%s now host, port, user, password and the protocol's fields", n,
+                    n == 1 ? "" : "s");
+    return n;
+}
+
 /* 1 when `doc` was an older file's (`note` says what changed), 0 when
- * not, -1 when out of memory. */
-static int upgrade_doc(cJSON *doc, char *note, size_t cap)
+ * not, -1 when out of memory. `st`: the file's passwords being opened (an
+ * older camera URL's sealed password is opened under its old path); NULL
+ * for a document from the API. */
+static int upgrade_doc(cJSON *doc, seal_stats_t *st, schema_errors_t *errs, char *note, size_t cap)
 {
     note[0] = 0;
+    int up = 0;
+    cJSON *ver = cJSON_GetObjectItemCaseSensitive(doc, "version");
+    if (cJSON_IsNumber(ver) && ver->valuedouble >= 1 && ver->valuedouble < CONFIG_VERSION) {
+        int was = (int)ver->valuedouble;
+        cJSON_SetNumberValue(ver, CONFIG_VERSION);
+        note_add(note, cap, "version %d -> %d", was, CONFIG_VERSION);
+        up = 1;
+    }
+    cJSON *cams = cJSON_GetObjectItemCaseSensitive(doc, "cameras");
+    int cu = cJSON_IsArray(cams) ? cameras_upgrade(cams, st, errs, note, cap) : 0;
+    if (cu < 0) return -1;
+    if (cu) up = 1;
+    cJSON *quota = cJSON_GetObjectItemCaseSensitive(doc, "quota");
+    int qu = cJSON_IsArray(quota) ? quota_upgrade(quota, note, cap) : 0;
+    if (qu < 0) return -1;
+    if (qu) up = 1;
     cJSON *old = cJSON_GetObjectItemCaseSensitive(doc, "nas");
     if (cJSON_IsArray(old)) nas_types(old);
-    if (!cJSON_IsObject(old)) return 0;
+    if (!cJSON_IsObject(old)) return up;
     const char *type = doc_str(old, "type");
     cJSON *list = cJSON_CreateArray();
     if (!list) return -1;
@@ -454,14 +750,16 @@ static int upgrade_doc(cJSON *doc, char *note, size_t cap)
             cJSON_AddStringToObject(n, keep[i], doc_str(old, keep[i]));
         if (!smb) cJSON_AddNumberToObject(n, "nfs_version", 3);
         cJSON_AddBoolToObject(n, "guest", smb && !doc_str(old, "user")[0]);
-        snprintf(note, cap, "nas: the %s share %s:%s is now nas[0], named nas, at /mnt/nas/nas", type,
-                 doc_str(old, "server"), doc_str(old, "share"));
+        size_t l = strlen(note);
+        snprintf(note + l, cap - l, "%snas: the %s share %s:%s is now nas[0], named nas, at /mnt/nas/nas",
+                 l ? "; " : "", type, doc_str(old, "server"), doc_str(old, "share"));
         nas_path(cJSON_GetObjectItemCaseSensitive(doc, "record"), "path", note, cap);
         nas_path(cJSON_GetObjectItemCaseSensitive(doc, "snapshot"), "path", note, cap);
         cJSON *t;
         cJSON_ArrayForEach(t, cJSON_GetObjectItemCaseSensitive(doc, "record_targets")) nas_path(t, "path", note, cap);
     } else {
-        snprintf(note, cap, "nas: none, now an empty list");
+        size_t l = strlen(note);
+        snprintf(note + l, cap - l, "%snas: none, now an empty list", l ? "; " : "");
     }
     /* The old object held the password in the clear by now. */
     cJSON *pw = cJSON_GetObjectItemCaseSensitive(old, "password");
@@ -495,7 +793,7 @@ static int load_file(const char *path, vigil_config_t *c, schema_errors_t *errs,
     free(buf);
     if (!doc) return -1;
     char note[400];
-    int up = seal_doc(doc, 0, st) < 0 ? -1 : upgrade_doc(doc, note, sizeof note);
+    int up = seal_doc(doc, 0, st) < 0 ? -1 : upgrade_doc(doc, st, NULL, note, sizeof note);
     if (up < 0) {
         schema_error(errs, "", "out of memory");
         cJSON_Delete(doc);
@@ -695,7 +993,7 @@ int config_import_text(const char *text, size_t len, config_secret_fn fn, void *
         return -1;
     }
     char note[400];
-    int up = upgrade_doc(doc, note, sizeof note);
+    int up = upgrade_doc(doc, &st, NULL, note, sizeof note);
     if (up < 0) {
         schema_error(errs, "", "out of memory");
         cJSON_Delete(doc);
@@ -977,27 +1275,31 @@ static int check_listens(const vigil_config_t *nc, const vigil_config_t *old, sc
     return rc;
 }
 
-/* A URL sent back exactly as GET showed it (password "***") means "keep
- * the stored one". Matched on the whole redacted URL, not the position,
- * so cameras can be reordered. */
+/* A camera's password sent back as GET showed it ("***") means "keep the
+ * stored one": the stored camera's at the same place when it is the same
+ * camera (protocol, host, port, user), else the first such camera, so the
+ * list can be reordered. */
+static int same_login(const cam_addr_t *a, const cam_addr_t *b)
+{
+    return !strcmp(a->protocol, b->protocol) && !strcmp(a->host, b->host) && cam_port(a) == cam_port(b) &&
+           !strcmp(a->user, b->user);
+}
+
 static int resolve_secrets(vigil_config_t *nc, const vigil_config_t *old, schema_errors_t *errs)
 {
     int rc = 0;
     for (int i = 0; i < nc->n_cameras; ++i) {
-        char *url = nc->cameras[i].url, red[1024];
-        schema_redact_url(url, red, sizeof red);
-        if (strcmp(red, url) != 0 || !strstr(url, ":***@")) continue;   /* a real password */
-        int found = 0;
-        for (int k = 0; k < old->n_cameras && !found; ++k) {
-            schema_redact_url(old->cameras[k].url, red, sizeof red);
-            if (!strcmp(red, url)) {
-                snprintf(url, sizeof nc->cameras[i].url, "%s", old->cameras[k].url);
-                found = 1;
-            }
-        }
-        if (!found) {
+        cam_addr_t *a = &nc->cameras[i].addr;
+        if (strcmp(a->password, SCHEMA_REDACTED) != 0) continue;
+        const cam_addr_t *o = NULL;
+        if (i < old->n_cameras && same_login(a, &old->cameras[i].addr)) o = &old->cameras[i].addr;
+        for (int k = 0; k < old->n_cameras && !o; ++k)
+            if (same_login(a, &old->cameras[k].addr)) o = &old->cameras[k].addr;
+        if (o) {
+            snprintf(a->password, sizeof a->password, "%s", o->password);
+        } else {
             char path[64];
-            snprintf(path, sizeof path, "cameras[%d].url", i);
+            snprintf(path, sizeof path, "cameras[%d].password", i);
             schema_error(errs, path, "password \"***\" does not match a stored camera; send the password");
             rc = -1;
         }
@@ -1096,8 +1398,16 @@ config_rc_t config_put_json_at(const char *section, const char *body, size_t len
     }
     int rc;
     char note[400];
+    note[0] = 0;
+    int errs_before = errs->total;
     if (sec && !strcmp(sec->key, "nas") && cJSON_IsArray(doc)) nas_types(doc);
-    else if (!sec && upgrade_doc(doc, note, sizeof note) > 0) vg_log("config: an older document: %s", note);
+    else if (sec && !strcmp(sec->key, "cameras") && cJSON_IsArray(doc) &&
+             cameras_upgrade(doc, NULL, errs, note, sizeof note) > 0)
+        vg_log("config: cameras given as URLs (deprecated): %s", note);
+    else if (sec && !strcmp(sec->key, "quota") && cJSON_IsArray(doc) && quota_upgrade(doc, note, sizeof note) > 0)
+        vg_log("config: an older quota list: %s", note);
+    else if (!sec && upgrade_doc(doc, NULL, errs, note, sizeof note) > 0) vg_log("config: an older document: %s", note);
+    int bad_urls = errs->total > errs_before;
     if (sec) {
         nc = old;
         rc = schema_section_from_json(&config_schema, sec, doc, &nc, 1, errs);
@@ -1105,6 +1415,7 @@ config_rc_t config_put_json_at(const char *section, const char *body, size_t len
         config_defaults(&nc);
         rc = schema_from_json(&config_schema, doc, &nc, 1, errs);
     }
+    if (bad_urls) rc = -1;              /* a deprecated url that did not read */
     cJSON_Delete(doc);
     /* What is sent must be UTF-8 (the file is YAML). Only what is sent:
      * a value loaded from an older .json file is not the client's to fix. */
@@ -1118,6 +1429,8 @@ config_rc_t config_put_json_at(const char *section, const char *body, size_t len
     if (rc == 0) rc = config_check_p2p(&nc, errs);
     if (rc == 0) rc = config_check_ports(&nc, errs);
     if (rc == 0) rc = config_check_targets(&nc, errs);
+    if (rc == 0) rc = config_check_cameras(&nc, errs);
+    if (rc == 0) rc = config_check_quotas(&nc, errs);
     if (rc == 0) rc = config_check_aliases(&nc, &old, errs);
     if (rc == 0) rc = config_check_nas(&nc, errs);
     if (rc == 0) rc = check_listens(&nc, &old, errs);
@@ -1141,6 +1454,8 @@ config_rc_t config_replace(const vigil_config_t *c, schema_errors_t *errs)
     if (rc == 0) rc = config_check_p2p(&nc, errs);
     if (rc == 0) rc = config_check_ports(&nc, errs);
     if (rc == 0) rc = config_check_targets(&nc, errs);
+    if (rc == 0) rc = config_check_cameras(&nc, errs);
+    if (rc == 0) rc = config_check_quotas(&nc, errs);
     if (rc == 0) rc = config_check_aliases(&nc, &old, errs);
     if (rc == 0) rc = config_check_nas(&nc, errs);
     if (rc == 0) rc = check_listens(&nc, &old, errs);

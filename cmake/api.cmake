@@ -54,7 +54,7 @@ add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/web_assets.c
 
 add_library(vigil_api STATIC ${CMAKE_SOURCE_DIR}/src/api/api.c ${CMAKE_SOURCE_DIR}/src/api/api_disc.c
             ${CMAKE_SOURCE_DIR}/src/api/api_ptz.c ${CMAKE_SOURCE_DIR}/src/api/api_talk.c
-            ${CMAKE_SOURCE_DIR}/src/api/api_ai.c
+            ${CMAKE_SOURCE_DIR}/src/api/api_ai.c ${CMAKE_SOURCE_DIR}/src/api/api_camset.c
             ${CMAKE_SOURCE_DIR}/src/api/api_alarm.c
             ${CMAKE_SOURCE_DIR}/src/api/api_p2p.c
             ${CMAKE_SOURCE_DIR}/src/api/web.c ${CMAKE_SOURCE_DIR}/src/api/web_live.c
@@ -66,7 +66,9 @@ add_library(vigil_api STATIC ${CMAKE_SOURCE_DIR}/src/api/api.c ${CMAKE_SOURCE_DI
             ${CMAKE_SOURCE_DIR}/src/api/api_logs.c
             ${CMAKE_SOURCE_DIR}/src/api/api_backup.c ${CMAKE_SOURCE_DIR}/src/api/backup.c
             ${CMAKE_SOURCE_DIR}/src/api/netip_srv.c ${CMAKE_SOURCE_DIR}/src/api/rtsp_server.c
-            ${CMAKE_SOURCE_DIR}/src/api/users.c ${CMAKE_SOURCE_DIR}/src/api/onvif.c)
+            ${CMAKE_SOURCE_DIR}/src/api/rtsp_play.c
+            ${CMAKE_SOURCE_DIR}/src/api/users.c ${CMAKE_SOURCE_DIR}/src/api/onvif.c
+            ${CMAKE_SOURCE_DIR}/src/api/onvif_rec.c)
 target_include_directories(vigil_api PUBLIC ${CMAKE_SOURCE_DIR}/src/api)
 target_compile_definitions(vigil_api PRIVATE VIGIL_VERSION="${PROJECT_VERSION}"
                            $<$<BOOL:${VIGIL_HAVE_CRYPT_H}>:VIGIL_HAVE_CRYPT_H>)

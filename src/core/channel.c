@@ -5,9 +5,10 @@
  * own source and au_norm, both connected for as long as the channel runs,
  * whatever the view:
  *
- *   main   the camera's `url`: the connection the events follow, the
- *          recording, and the picture when the tile is large
- *   sub    the sub-stream (`sub_url`, or derived from a NETIP main URL):
+ *   main   the camera (cam_addr.h): the connection the events follow,
+ *          the recording, and the picture when the tile is large
+ *   sub    the sub-stream (cam_addr_sub: an RTSP camera's sub_path, the
+ *          same channel's sub-stream of a NETIP or Dahua one):
  *          the picture while the tile is small (multi-window)
  *
  * The channel's one decoder (hal_decoder.h) belongs to one session at a
@@ -48,6 +49,7 @@
 #include "hal.h"
 #include "hal_decoder.h"
 #include "hal_display.h"
+#include "health.h"
 #include "log.h"
 #include "onvif_events.h"
 #include "plate_majestic.h"
@@ -98,6 +100,7 @@ typedef struct {
     unsigned        frames;
     unsigned        frames_total;   /* video AUs on this connection, for the log */
     int             title_taken;    /* the source's title went to the channel */
+    atomic_int      kick;           /* connect again: the camera's encoding changed (channels_reconnect) */
     time_t          last_video;     /* last access unit from the source */
     time_t          info_at;        /* sub: its first SPS came then */
     /* Its recording into the pool (rec_feed; the session thread's own):
@@ -127,7 +130,10 @@ struct channel {
     int             active;         /* set up and running (status readers: under lock) */
     /* What it was started with, to tell whether a new configuration
      * changes it. */
-    char            url[512], sub_url[512], rec_dir[192];
+    cam_addr_t      cam, sub;       /* sub: valid when has_sub */
+    int             has_sub;
+    char            rec_dir[192];
+    int             rec_wanted;     /* recording asked for (rec_dir, "" with record targets, or none) */
     int             seg_secs, keep, allow_rootfs, stop_when_full;
     int             audio_off;      /* cameras[].audio off */
     int             metadata;       /* channels_config_t.metadata */
@@ -138,7 +144,7 @@ struct channel {
      * inputs, which keep their segment files (seg_writer.h) for now. */
     int             store;
     char            title[32];      /* the camera's name for the channel (under lock) */
-    /* Where its events come from (channels_config_t.events, onvif_urls):
+    /* Where its events come from (channels_config_t.events, cam_addr_onvif_url):
      * the main session's NETIP connection (its source's `events`). */
     ch_events_mode_t ev_mode;
     char            onvif_url[160];
@@ -347,13 +353,24 @@ void channels_status(int idx, channel_status_t *st)
         st->rec_bytes = c->seg.bytes;
         if (c->store && c->rec_on) {
             store_state(c, 0, c->rec_why, &st->recording, st->rec_state, &st->rec_bytes);
-            if (atomic_load(&c->rec_sub) && c->sub_url[0])
+            if (atomic_load(&c->rec_sub) && c->has_sub)
                 store_state(c, 1, c->sub_rec_why, &st->sub_recording, st->sub_rec_state, &st->sub_rec_bytes);
         } else if (c->rec_on)
             snprintf(st->rec_state, sizeof st->rec_state, "%s",
                      c->rec_why[0] ? c->rec_why
                      : c->rec_fail_told ? "failed" : st->recording ? "recording" : "ready");
     }
+    pthread_mutex_unlock(&g_locks[idx]);
+}
+
+void channels_reconnect(int idx, unsigned streams)
+{
+    if (idx < 0 || idx >= CHANNEL_MAX) return;
+    pthread_once(&g_once, locks_init);
+    channel_t *c = &g_ch[idx];
+    pthread_mutex_lock(&g_locks[idx]);
+    for (int i = 0; c->active && i < S_N; ++i)
+        if ((streams & 1u << i) && c->s[i].thread_up && !c->s[i].done) atomic_store(&c->s[i].kick, 1);
     pthread_mutex_unlock(&g_locks[idx]);
 }
 
@@ -1012,9 +1029,19 @@ static void *sess_thread(void *arg)
     channel_t *c = s->c;
     int ch = c->idx + 1, backoff = 1, told_fail = 0, main = s->id == S_MAIN;
     const char *tag = main ? "" : " sub";
+    /* The watchdog's (health.h): this loop also feeds the decoder, so a
+     * decoder call that never returns stops the beats too. */
+    char hname[HEALTH_NAME];
+    snprintf(hname, sizeof hname, "CAM%d %s", ch, main ? "main" : "sub");
+    int hb = health_add(hname, HEALTH_SESSION_MS);
 
     while (!s->stop) {
+        health_beat(hb);
         set_state(s, 0, CH_CONNECTING, "CONNECTING");
+        /* A change said before this connection starts is in what it gets;
+         * one said while it connects may not be (the camera described its
+         * stream first): that one stays for the loop below. */
+        atomic_store(&s->kick, 0);
         if (s->src->ops->open(s->src) < 0) {
             set_state(s, 0, fail_state(s->src->fail), "%.40s", s->src->err);
             if (!told_fail) {
@@ -1060,9 +1087,18 @@ static void *sess_thread(void *arg)
         s->frames_total = 0;
         s->bytes = 0;
         while (!s->stop) {
+            health_beat(hb);
             int rc = s->src->ops->poll(s->src, on_raw_au, s);
             time_t now = time(NULL);
             if (s->src->title[0] && !s->title_taken) take_title(s);
+            if (atomic_exchange(&s->kick, 0)) {
+                /* A stream whose codec or size changed may not say so in
+                 * band (an RTSP session keeps its SDP): a new connection
+                 * describes it afresh. */
+                vg_log("CAM%d%s %s: the camera's encoding changed: connecting again", ch, tag, s->src->host);
+                set_state(s, 0, CH_CONNECTING, "CONNECTING");
+                break;
+            }
             if (rc < 0) {
                 vg_log("CAM%d%s %s: %s", ch, tag, s->src->host, s->src->err);
                 if (main) events_push(ch, "offline");
@@ -1118,6 +1154,7 @@ static void *sess_thread(void *arg)
     pthread_mutex_lock(c->dec_lock);
     if (atomic_load(&c->dec_holder) == s->id) decoder_close(c);
     pthread_mutex_unlock(c->dec_lock);
+    health_del(hb);
     atomic_store(&s->gop_ok, 0);
     gop_cache_free(&s->gop);
     pthread_mutex_lock(c->lock);
@@ -1128,10 +1165,10 @@ static void *sess_thread(void *arg)
 
 /* ---- sessions (from the thread that calls channels_apply) --------------- */
 
-static int sess_start(channel_t *c, int id, const char *url)
+static int sess_start(channel_t *c, int id, const cam_addr_t *a)
 {
     sess_t *s = &c->s[id];
-    s->src = source_create(url, c->idx);
+    s->src = source_create(a, c->idx);
     if (!s->src) return -1;
     s->c = c;
     s->id = id;
@@ -1206,7 +1243,7 @@ static int view_for(const channel_t *c, int i)
     if (!g_have_tiles) return S_MAIN;
     const vg_rect_t *t = &g_tiles[i];
     if (t->w <= 0 || t->h <= 0) return g_shown_only ? VIEW_NONE : S_MAIN;
-    if (c->sub_url[0] && g_screen_area && (unsigned long long)t->w * (unsigned)t->h * 4 <= g_screen_area)
+    if (c->has_sub && g_screen_area && (unsigned long long)t->w * (unsigned)t->h * 4 <= g_screen_area)
         return S_SUB;
     return S_MAIN;
 }
@@ -1228,22 +1265,25 @@ static void views_update(void)
 
 static const char *str_or_empty(const char *s) { return s ? s : ""; }
 
-/* The sub-stream of camera i in `cfg`: its sub_url, or one derived from
- * the main URL (source.h); "" for none. */
-static void sub_url_of(const channels_config_t *cfg, int i, char *out, size_t cap)
+/* The sub-stream of camera i in `cfg` (cam_addr_sub): 1 with `out` set,
+ * 0 for none. */
+static int sub_of(const channels_config_t *cfg, int i, cam_addr_t *out)
 {
-    out[0] = 0;
-    if (cfg->sub_urls[i] && cfg->sub_urls[i][0]) snprintf(out, cap, "%s", cfg->sub_urls[i]);
-    else if (cfg->urls[i] && source_sub_url(cfg->urls[i], out, cap) < 0) out[0] = 0;
+    memset(out, 0, sizeof *out);
+    return cfg->cams[i] && cam_addr_sub(cfg->cams[i], out) == 0;
 }
 
 /* Does channel i run what `cfg` asks for? (The name and the sub-stream do
  * not count: they change without a restart.) */
 static int slot_matches(const channel_t *c, const channels_config_t *cfg, int i)
 {
-    const char *url = i < cfg->n ? cfg->urls[i] : NULL;
-    if (!c->active) return url == NULL;
-    return url && !strcmp(c->url, url) && !strcmp(c->rec_dir, str_or_empty(cfg->rec_dir)) &&
+    const cam_addr_t *a = i < cfg->n ? cfg->cams[i] : NULL;
+    if (!c->active) return a == NULL;
+    /* rec_dir "" is both "no recording" (NULL) and "the record targets'
+     * store": the first target added to a recorder with none must start
+     * the recording, so whether it is asked for counts too. */
+    return a && cam_addr_same_stream(&c->cam, a) && !strcmp(c->rec_dir, str_or_empty(cfg->rec_dir)) &&
+           c->rec_wanted == (cfg->rec_dir != NULL) &&
            c->seg_secs == cfg->seg_secs && c->keep == cfg->keep && c->allow_rootfs == cfg->allow_rootfs &&
            c->stop_when_full == cfg->stop_when_full && c->quota_bytes == cfg->quota_bytes[i] &&
            c->audio_off == !!cfg->audio_off[i] && c->metadata == !!cfg->metadata[i] &&
@@ -1267,6 +1307,7 @@ static void slot_teardown(channel_t *c)
     /* The camera is gone: nothing it said goes on. */
     cam_events_clear(c->idx, CAM_EV_SRC_NETIP);
     cam_events_clear(c->idx, CAM_EV_SRC_ONVIF);
+    cam_events_clear(c->idx, CAM_EV_SRC_DAHUA);
     pthread_mutex_lock(c->lock);
     c->active = 0;
     pthread_mutex_unlock(c->lock);
@@ -1285,51 +1326,57 @@ static void slot_teardown(channel_t *c)
 
 /* ---- events ------------------------------------------------------------------ */
 
-static int is_netip(const char *url) { return !strncmp(url, "netip://", 8); }
+static int is_netip(const channel_t *c) { return cam_is(&c->cam, "netip"); }
+static int is_dahua(const channel_t *c) { return cam_is(&c->cam, "dahua"); }
 
 /* Where channel c's camera events come from, from the thread that calls
  * channels_apply: its NETIP connection's alarms (auto or netip, a NETIP
- * camera), or ONVIF events (onvif; auto, a camera that is not NETIP's),
- * or none. A change applies at once, the streams untouched. */
-static void events_apply(channel_t *c, ch_events_mode_t mode, const char *onvif_url, unsigned ai)
+ * camera), its Dahua connection's events (auto, a Dahua camera), or ONVIF
+ * events (onvif; auto, a camera that is neither), or none. A change
+ * applies at once, the streams untouched; so does the camera's clock
+ * (`time_sync`), which the main session's source sets. */
+static void events_apply(channel_t *c, ch_events_mode_t mode, unsigned ai, int time_sync)
 {
+    char onvif_url[sizeof c->onvif_url];
+    cam_addr_onvif_url(&c->cam, onvif_url, sizeof onvif_url);
+    if (c->s[S_MAIN].src) c->s[S_MAIN].src->time_sync = time_sync;
     /* The AI pictures: the main session's NETIP connection asks for them. */
     if (c->s[S_MAIN].src) c->s[S_MAIN].src->ai = c->self_displayed ? 0 : ai;
-    if (!onvif_url) onvif_url = "";
     int changed = c->ev_mode != mode || strcmp(c->onvif_url, onvif_url) != 0;
     c->ev_mode = mode;
     /* majestic: its own feed's plates, and the events as auto. */
-    int majestic = mode == CH_EVENTS_MAJESTIC && !c->self_displayed && strstr(c->url, "://");
+    int majestic = mode == CH_EVENTS_MAJESTIC && !c->self_displayed && c->cam.host[0];
     if (c->majestic && !majestic) {
         plate_mj_stop(c->majestic);
         c->majestic = NULL;
     }
     if (majestic && !c->majestic) {
-        c->majestic = plate_mj_start(c->idx, c->url);
+        c->majestic = plate_mj_start(c->idx, &c->cam);
         if (!c->majestic) vg_log("CAM%d: cannot read majestic's plates", c->idx + 1);
     }
     if (mode == CH_EVENTS_MAJESTIC) mode = CH_EVENTS_AUTO;
     snprintf(c->onvif_url, sizeof c->onvif_url, "%s", onvif_url);
-    int netip = is_netip(c->url) && (mode == CH_EVENTS_AUTO || mode == CH_EVENTS_NETIP);
-    int onvif = !c->self_displayed && strstr(c->url, "://") &&
-                (mode == CH_EVENTS_ONVIF || (mode == CH_EVENTS_AUTO && !is_netip(c->url)));
+    int netip = (is_netip(c) && (mode == CH_EVENTS_AUTO || mode == CH_EVENTS_NETIP)) ||
+                (is_dahua(c) && mode == CH_EVENTS_AUTO);
+    int onvif = !c->self_displayed && c->cam.host[0] &&
+                (mode == CH_EVENTS_ONVIF || (mode == CH_EVENTS_AUTO && !is_netip(c) && !is_dahua(c)));
     if (c->s[S_MAIN].src) c->s[S_MAIN].src->events = netip;
     if (c->onvif && (changed || !onvif)) {
         onvif_ev_join(c->onvif);
         c->onvif = NULL;
     }
     if (onvif && !c->onvif) {
-        c->onvif = onvif_ev_start(c->idx, c->url, onvif_url, mode == CH_EVENTS_AUTO);
+        c->onvif = onvif_ev_start(c->idx, &c->cam, onvif_url, mode == CH_EVENTS_AUTO);
         if (!c->onvif) vg_log("CAM%d: cannot watch its ONVIF events", c->idx + 1);
     }
-    if (changed && mode == CH_EVENTS_NETIP && !is_netip(c->url))
-        vg_log("CAM%d: events netip: not a netip:// camera, no events", c->idx + 1);
+    if (changed && mode == CH_EVENTS_NETIP && !is_netip(c))
+        vg_log("CAM%d: events netip: not a netip camera, no events", c->idx + 1);
 }
 
 static int slot_start(int i, const channels_config_t *cfg)
 {
     channel_t *c = &g_ch[i];
-    const char *url = cfg->urls[i];
+    const cam_addr_t *a = cfg->cams[i];
     const char *name = cfg->names[i] ? cfg->names[i] : "";
     pthread_mutex_lock(&g_locks[i]);
     memset(c, 0, sizeof *c);
@@ -1340,21 +1387,22 @@ static int slot_start(int i, const channels_config_t *cfg)
     atomic_store(&c->view, VIEW_NONE);
     pthread_mutex_unlock(&g_locks[i]);
 
-    source_t *probe = source_create(url, i);
+    source_t *probe = source_create(a, i);
     if (!probe) {
-        char red[512];
-        schema_redact_url(url, red, sizeof red);
-        vg_log("CAM%d: cannot use '%s' (schemes: %s)", i + 1, red, source_schemes());
-        events_push(i + 1, "bad URL");
+        char where[512];
+        cam_addr_str(a, where, sizeof where);
+        vg_log("CAM%d: cannot use '%s' (protocols: %s)", i + 1, where, source_schemes());
+        events_push(i + 1, "bad address");
         return -1;
     }
     c->self_displayed = probe->ops->self_displayed;
     snprintf(c->st.host, sizeof c->st.host, "%.63s", probe->host);
     source_destroy(probe);
 
-    snprintf(c->url, sizeof c->url, "%s", url);
-    if (!c->self_displayed) sub_url_of(cfg, i, c->sub_url, sizeof c->sub_url);
+    c->cam = *a;
+    c->has_sub = !c->self_displayed && sub_of(cfg, i, &c->sub);
     snprintf(c->rec_dir, sizeof c->rec_dir, "%s", str_or_empty(cfg->rec_dir));
+    c->rec_wanted = cfg->rec_dir != NULL;
     c->seg_secs = cfg->seg_secs;
     c->keep = cfg->keep;
     c->allow_rootfs = cfg->allow_rootfs;
@@ -1384,15 +1432,15 @@ static int slot_start(int i, const channels_config_t *cfg)
     pthread_mutex_lock(c->lock);
     c->active = 1;
     pthread_mutex_unlock(c->lock);
-    if (sess_start(c, S_MAIN, url) < 0) {
+    if (sess_start(c, S_MAIN, &c->cam) < 0) {
         vg_log("CAM%d: cannot start its thread", i + 1);
         slot_teardown(c);
         return -1;
     }
-    events_apply(c, cfg->events[i], cfg->onvif_urls[i], cfg->ai_push[i]);
+    events_apply(c, cfg->events[i], cfg->ai_push[i], cfg->time_sync[i]);
     /* Both streams for as long as the channel runs: the sub-stream's
      * picture is there the moment a tile wants it. */
-    if (c->sub_url[0] && sess_start(c, S_SUB, c->sub_url) < 0)
+    if (c->has_sub && sess_start(c, S_SUB, &c->sub) < 0)
         vg_log("CAM%d: cannot start its sub-stream", i + 1);
     return 0;
 }
@@ -1405,7 +1453,7 @@ int channels_apply(const channels_config_t *cfg)
     if (caps->max_channels && caps->max_channels < limit) limit = caps->max_channels;
     if (cfg->n > limit) {
         int used = 0;
-        for (int i = limit; i < cfg->n; ++i) used |= cfg->urls[i] != NULL;
+        for (int i = limit; i < cfg->n; ++i) used |= cfg->cams[i] != NULL;
         if (used) vg_log("%s shows at most %d channels; using the first %d", caps->name, limit, limit);
     }
 
@@ -1427,19 +1475,21 @@ int channels_apply(const channels_config_t *cfg)
                 pthread_mutex_lock(c->lock);
                 snprintf(c->st.name, sizeof c->st.name, "%s", name);
                 pthread_mutex_unlock(c->lock);
-                events_apply(c, cfg->events[i], cfg->onvif_urls[i], cfg->ai_push[i]);
+                /* What only ONVIF or the snapshot use changes without a restart. */
+                c->cam = *cfg->cams[i];
+                events_apply(c, cfg->events[i], cfg->ai_push[i], cfg->time_sync[i]);
                 /* Its sub-stream recorded or not: the sub's session sees it at its next AU. */
                 atomic_store(&c->rec_sub, c->store && cfg->record_sub[i]);
                 /* A new sub-stream: only that session starts again. */
-                char sub[sizeof c->sub_url];
-                if (!c->self_displayed) sub_url_of(cfg, i, sub, sizeof sub);
-                else sub[0] = 0;
-                if (strcmp(sub, c->sub_url)) {
+                cam_addr_t sub;
+                int has = !c->self_displayed && sub_of(cfg, i, &sub);
+                if (has != c->has_sub || (has && !cam_addr_same_stream(&sub, &c->sub))) {
                     c->s[S_SUB].stop = 1;
                     sess_reap(c, S_SUB);
-                    snprintf(c->sub_url, sizeof c->sub_url, "%s", sub);
+                    c->sub = sub;
+                    c->has_sub = has;
                     view_set(c, i);
-                    if (sub[0] && sess_start(c, S_SUB, sub) < 0)
+                    if (has && sess_start(c, S_SUB, &c->sub) < 0)
                         vg_log("CAM%d: cannot start its sub-stream", i + 1);
                 }
             }
@@ -1452,16 +1502,16 @@ int channels_apply(const channels_config_t *cfg)
     for (int i = 0; i < CHANNEL_MAX; ++i) {
         if (!change[i] || !was[i]) continue;
         slot_teardown(&g_ch[i]);
-        if (i >= cfg->n || !cfg->urls[i]) events_push(i + 1, "removed");
+        if (i >= cfg->n || !cfg->cams[i]) events_push(i + 1, "removed");
     }
 
     int failed = 0, n = 0;
     for (int i = 0; i < limit && i < cfg->n; ++i) {
-        if (change[i] && cfg->urls[i]) {
+        if (change[i] && cfg->cams[i]) {
             if (slot_start(i, cfg) < 0) ++failed;
             else if (g_running) events_push(i + 1, was[i] ? "restarted" : "added");
         }
-        if (cfg->urls[i]) n = i + 1;
+        if (cfg->cams[i]) n = i + 1;
     }
     views_update();
     pthread_mutex_lock(&g_n_lock);

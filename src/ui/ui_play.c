@@ -62,7 +62,6 @@ static struct {
 #define GAP_NOTE_MS    2500
 #define SEEK_S    10
 #define SEEK_BIG_S 60
-#define CAM_SQ    VG_SIZE_BUTTON        /* a camera's square's height (eight to a row in the panel) */
 #define FRAG_BACK_MS 2000               /* Previous this soon after a start: the one before */
 
 enum { PREF_AUTO, PREF_MAIN, PREF_SUB };
@@ -122,7 +121,7 @@ typedef struct {
     ui_zoom_t      zoom_t[UI_PLAY_MAX];   /* each tile's digital zoom (obj NULL: none offered) */
     lv_obj_t      *note, *empty;
     ui_cal_t      *cal;                 /* the calendar, in the panel at the right */
-    lv_obj_t      *cams;
+    lv_obj_t      *cams, *cams_box;  /* the squares; them with their heading */
     int            n_cams;
     int            cam_ch[UI_MAX_CHANNELS];
     lv_obj_t      *cam_btn[UI_MAX_CHANNELS];
@@ -496,16 +495,42 @@ static void axis_steps(long long len, long long *label, long long *tick)
 static int tl_ry0(const lv_area_t *a) { return a->y1 + TL_AXIS + 2; }
 #define ROW_Y(ry0, i) ((ry0) + (i) * (TL_ROW + TL_GAP))
 
-/* [from, to) on track row y: clipped to the view, at least 2 px wide. */
-static void bar(const pg_t *g, lv_layer_t *layer, const lv_area_t *a, int y, long long from, long long to,
-                lv_color_t c, lv_opa_t opa)
+/* [from, to) on a bar from x0 to x1 showing [v0, v0 + len), rows y0..y1:
+ * clipped to the view, at least 2 px wide. */
+static void bar(lv_layer_t *layer, int x0, int x1, int y0, int y1, long long v0, long long len, long long from,
+                long long to, lv_color_t c, lv_opa_t opa)
 {
-    long long v1 = g->view0 + g->view_len;
-    if (to < g->view0 || from > v1) return;
-    int xa = x_of(g, a, from > g->view0 ? from : g->view0);
-    int xb = x_of(g, a, to < v1 ? to : v1);
+    long long v1 = v0 + len;
+    if (to < v0 || from > v1 || len <= 0) return;
+    int xa = x0 + (int)(((from > v0 ? from : v0) - v0) * (x1 - x0) / len);
+    int xb = x0 + (int)(((to < v1 ? to : v1) - v0) * (x1 - x0) / len);
     if (xb < xa + 1) xb = xa + 1;
-    rect(layer, xa, y, xb, y + TL_ROW - 1, c, opa);
+    rect(layer, xa, y0, xb, y1, c, opa);
+}
+
+void ui_play_track_draw(lv_layer_t *layer, int x0, int x1, int y0, int y1, long long v0, long long len,
+                        const ui_play_day_t *day, int k, int stream, unsigned filter)
+{
+    int s = stream ? 1 : 0;
+    if (filter & 1u << UI_PLAY_K_REC) {
+        /* The other stream's video dim under this one's: where Main (or
+         * Sub) would play what this one has not. */
+        for (int j = 0; j < day->n_spans[k][!s]; ++j)
+            bar(layer, x0, x1, y0, y1, v0, len, day->spans[k][!s][j].from_ms, day->spans[k][!s][j].to_ms, UI_C(REC),
+                LV_OPA_40);
+        for (int j = 0; j < day->n_spans[k][s]; ++j)
+            bar(layer, x0, x1, y0, y1, v0, len, day->spans[k][s][j].from_ms, day->spans[k][s][j].to_ms, UI_C(REC),
+                LV_OPA_COVER);
+    }
+    for (int kind = UI_PLAY_K_ALARM; kind < UI_PLAY_K_N; ++kind) {
+        if (!(filter & 1u << kind)) continue;
+        for (int j = 0; j < day->n_events; ++j) {
+            const ui_play_event_t *ev = &day->ev[j];
+            if (ev->kind != kind || (ev->ch != day->ch[k] && ev->ch >= 0)) continue;
+            bar(layer, x0, x1, y0, y1, v0, len, ev->t_ms, ev->t_ms + ev->dur_ms, lv_color_hex(k_kind_rgb[kind]),
+                LV_OPA_COVER);
+        }
+    }
 }
 
 static void tl_draw_cb(lv_event_t *e)
@@ -548,26 +573,8 @@ static void tl_draw_cb(lv_event_t *e)
         text_in(layer, nf, a.x1 + UI_PX(4), y + (TL_ROW - lv_font_get_line_height(nf)) / 2, TL_NAMES - UI_PX(6), num,
                 i == g->cur ? UI_C(TEXT) : UI_C(TEXT2), LV_TEXT_ALIGN_CENTER);
         int k = day_k(g, i);
-        if (k < 0) continue;
-        int s = g->stream[i];
-        if (f & 1u << UI_PLAY_K_REC) {
-            /* The other stream's video dim under this one's: where Main
-             * (or Sub) would play what this one has not. */
-            for (int j = 0; j < g->day->n_spans[k][!s]; ++j)
-                bar(g, layer, &a, y, g->day->spans[k][!s][j].from_ms, g->day->spans[k][!s][j].to_ms, UI_C(REC),
-                    LV_OPA_40);
-            for (int j = 0; j < g->day->n_spans[k][s]; ++j)
-                bar(g, layer, &a, y, g->day->spans[k][s][j].from_ms, g->day->spans[k][s][j].to_ms, UI_C(REC),
-                    LV_OPA_COVER);
-        }
-        for (int kind = UI_PLAY_K_ALARM; kind < UI_PLAY_K_N; ++kind) {
-            if (!(f & 1u << kind)) continue;
-            for (int j = 0; j < g->day->n_events; ++j) {
-                const ui_play_event_t *ev = &g->day->ev[j];
-                if (ev->kind != kind || (ev->ch != g->sel[i].ch && ev->ch >= 0)) continue;
-                bar(g, layer, &a, y, ev->t_ms, ev->t_ms + ev->dur_ms, lv_color_hex(k_kind_rgb[kind]), LV_OPA_COVER);
-            }
-        }
+        if (k >= 0)
+            ui_play_track_draw(layer, x0, x1, y, y + TL_ROW - 1, g->view0, g->view_len, g->day, k, g->stream[i], f);
     }
     if (!g->n) text(layer, x0, ry0 + 2, x1 - x0, "Choose the cameras to play at the top", UI_C(TEXT2),
                     LV_TEXT_ALIGN_CENTER);
@@ -1324,15 +1331,17 @@ static void card_sync(pg_t *g)
                      ev->type >= 0 && ev->type < (int)(sizeof kind / sizeof kind[0]) ? kind[ev->type] : "Event");
         ui_label(g->card, cap, VG_FONT_SM_LV, UI_C(TEXT));
         lv_obj_update_layout(g->card);
-        /* In the panel under the cameras (over the last of them when they
-         * fill it): nothing of the video, the tracks or the controls
-         * covered. */
+        /* In the panel between the calendar and the cameras (over the
+         * calendar's last rows when that room is short): nothing of the
+         * video, the tracks, the controls or the channels covered. */
         int w = lv_obj_get_width(g->card), h = lv_obj_get_height(g->card);
-        lv_area_t ca;
-        lv_obj_get_coords(g->cams, &ca);
-        int cx = GEO.side_x + (GEO.side_w - w) / 2, cy = ca.y2 + VG_SPACE_SM;
+        lv_area_t ka, ca;
+        lv_obj_get_coords(ui_cal_obj(g->cal), &ka);
+        lv_obj_get_coords(g->cams_box, &ca);
+        int cx = GEO.side_x + (GEO.side_w - w) / 2, cy = ka.y2 + VG_SPACE_SM;
         if (cx + w > GEO.sw - VG_SPACE_SM) cx = GEO.sw - VG_SPACE_SM - w;
-        if (cy + h > TR_Y - VG_SPACE_XS) cy = TR_Y - VG_SPACE_XS - h;
+        if (cy + h > ca.y1 - VG_SPACE_SM) cy = ca.y1 - VG_SPACE_SM - h;
+        if (cy < VID_Y) cy = VID_Y;
         (void)x;
         lv_obj_set_pos(g->card, cx, cy);
         lv_obj_move_foreground(g->card);
@@ -1653,7 +1662,7 @@ static void geo_set(void)
     GEO.vid_x = VG_SPACE_SM;
     GEO.vid_y = VG_SIZE_PAGE_HEADER + VG_SPACE_XS;
     /* The panel as wide as the calendar (ui_calendar.c's width). */
-    GEO.side_w = 7 * UI_PX(CAL_CELL_W) + 6 * 2 + 2 * VG_SPACE_SM + 2;
+    GEO.side_w = ui_cal_width(CAL_CELL_W);
     GEO.side_x = sw - VG_SPACE_SM - GEO.side_w;
     GEO.vid_w = GEO.side_x - VG_SPACE_SM - GEO.vid_x;
     GEO.tl_y = sh - VG_SPACE_SM - GEO.tl_h;
@@ -1661,13 +1670,30 @@ static void geo_set(void)
     GEO.vid_h = GEO.tr_y - VG_SPACE_XS - GEO.vid_y;
 }
 
-/* The cameras, in the panel under the calendar: a square per channel by
- * its number, eight to a row up to the recorder's channels, those without
- * a camera greyed; the squares scroll when there are more rows than fit. */
+/* The cameras, at the bottom of the panel under a "Channel:" heading: a
+ * square per channel by its number (ui_chan_btn, as every channel
+ * picker), eight to a row (the calendar is at least eight squares wide at
+ * every size) up to the recorder's channels, those without a camera
+ * greyed; the squares scroll when there are more rows than fit. The room
+ * between them and the calendar is the event card's (card_sync). */
 static void cams_build(pg_t *g, lv_obj_t *side, lv_group_t *grp, int max_h)
 {
-    int sq = (GEO.side_w - 7 * VG_SPACE_XS) / 8;
-    g->cams = lv_obj_create(side);
+    lv_obj_t *gap = lv_obj_create(side);
+    ui_plain(gap);
+    ui_inert(gap);
+    lv_obj_set_width(gap, 1);
+    lv_obj_set_flex_grow(gap, 1);
+    g->cams_box = lv_obj_create(side);
+    ui_plain(g->cams_box);
+    lv_obj_set_size(g->cams_box, GEO.side_w, LV_SIZE_CONTENT);
+    lv_obj_set_layout(g->cams_box, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(g->cams_box, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(g->cams_box, VG_SPACE_XS, 0);
+    lv_obj_remove_flag(g->cams_box, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *head = ui_label(g->cams_box, "Channel:", VG_FONT_MD_LV, UI_C(TEXT2));
+    lv_obj_update_layout(head);
+    max_h -= lv_obj_get_height(head) + VG_SPACE_XS;
+    g->cams = lv_obj_create(g->cams_box);
     ui_plain(g->cams);
     ui_ring_room(g->cams);
     lv_obj_set_size(g->cams, GEO.side_w, LV_SIZE_CONTENT);
@@ -1681,23 +1707,13 @@ static void cams_build(pg_t *g, lv_obj_t *side, lv_group_t *grp, int max_h)
     ui_scrollbar(g->cams);
     int nch = ui_model()->channels < UI_MAX_CHANNELS ? ui_model()->channels : UI_MAX_CHANNELS;
     for (int ch = 0; ch < nch; ++ch) {
-        char num[16];
-        snprintf(num, sizeof num, "%d", ch + 1);
-        lv_obj_t *b = ui_btn(g->cams, NULL, num);
-        lv_obj_set_size(b, sq, CAM_SQ);
-        lv_obj_set_style_min_height(b, 0, 0);
-        lv_obj_set_style_pad_all(b, 0, 0);
+        lv_obj_t *b = ui_chan_btn(g->cams, ch);
         if (!ui_channel(ch)->configured) {
             lv_obj_add_state(b, LV_STATE_DISABLED);
             continue;
         }
         int k = g->n_cams++;
         g->cam_ch[k] = ch;
-        /* lit while chosen, under the pointer too */
-        lv_obj_set_style_bg_color(b, UI_C(ACCENT), LV_STATE_CHECKED);
-        lv_obj_set_style_bg_opa(b, LV_OPA_COVER, LV_STATE_CHECKED);
-        lv_obj_set_style_bg_color(b, UI_C(ACCENT), LV_STATE_CHECKED | LV_STATE_HOVERED);
-        lv_obj_set_style_bg_opa(b, LV_OPA_COVER, LV_STATE_CHECKED | LV_STATE_HOVERED);
         lv_obj_add_event_cb(b, cam_cb, LV_EVENT_CLICKED, (void *)(intptr_t)k);
         g->cam_btn[k] = b;
     }
@@ -1828,8 +1844,9 @@ static void build(pg_t *g)
     lv_obj_add_event_cb(g->tl, tl_press_cb, LV_EVENT_PRESS_LOST, g);
     lv_group_add_obj(grp, g->tl);
 
-    /* The panel: the calendar, always there, the cameras under it, then
-     * the pictures of the event the pointer is on (card_sync). */
+    /* The panel: the calendar at the top, always there, the cameras at
+     * the bottom, and between them the pictures of the event the pointer
+     * is on (card_sync). */
     lv_obj_t *side = lv_obj_create(scr);
     ui_plain(side);
     ui_ring_room(side);

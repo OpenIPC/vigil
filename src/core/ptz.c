@@ -38,7 +38,7 @@ const char *ptz_state_name(ptz_state_t s) { return (unsigned)s < 5 ? k_state[s] 
 const char *ptz_cap_name(int bit) { return bit >= 0 && bit < PTZ_N_CAPS ? k_caps[bit] : ""; }
 const char *ptz_backend_name(ptz_backend_t b)
 {
-    return b == PTZ_BACKEND_NETIP ? "netip" : b == PTZ_BACKEND_ONVIF ? "onvif" : "";
+    return b == PTZ_BACKEND_NETIP ? "netip" : b == PTZ_BACKEND_ONVIF ? "onvif" : b == PTZ_BACKEND_DAHUA ? "dahua" : "";
 }
 
 const char *ptz_rc_text(int rc)
@@ -62,7 +62,7 @@ static long long mono_ms(void)
 
 /* ---- the backend for a camera --------------------------------------------------------- */
 
-static const ptz_drv_t *g_drv_netip = &ptz_drv_netip, *g_drv_onvif = &ptz_drv_onvif;
+static const ptz_drv_t *g_drv_netip = &ptz_drv_netip, *g_drv_onvif = &ptz_drv_onvif, *g_drv_dahua = &ptz_drv_dahua;
 
 void ptz_set_drivers(const ptz_drv_t *netip, const ptz_drv_t *onvif)
 {
@@ -70,19 +70,27 @@ void ptz_set_drivers(const ptz_drv_t *netip, const ptz_drv_t *onvif)
     g_drv_onvif = onvif ? onvif : &ptz_drv_onvif;
 }
 
+void ptz_set_driver_dahua(const ptz_drv_t *dahua)
+{
+    g_drv_dahua = dahua ? dahua : &ptz_drv_dahua;
+}
+
 ptz_backend_t ptz_backend_for(const ptz_camera_t *cam)
 {
-    if (!cam->url[0] || !cam->enabled || !strcmp(cam->mode, "off")) return PTZ_BACKEND_NONE;
+    if (!cam_addr_set(&cam->addr) || !cam->enabled || !strcmp(cam->mode, "off")) return PTZ_BACKEND_NONE;
     if (!strcmp(cam->mode, "netip")) return PTZ_BACKEND_NETIP;
     if (!strcmp(cam->mode, "onvif")) return PTZ_BACKEND_ONVIF;
-    if (!strncmp(cam->url, "netip://", 8)) return PTZ_BACKEND_NETIP;
-    if (!strncmp(cam->url, "rtsp://", 7) || cam->onvif_url[0]) return PTZ_BACKEND_ONVIF;
+    if (!strcmp(cam->mode, "dahua")) return PTZ_BACKEND_DAHUA;
+    if (cam_is(&cam->addr, "netip")) return PTZ_BACKEND_NETIP;
+    if (cam_is(&cam->addr, "dahua")) return PTZ_BACKEND_DAHUA;
+    if (cam_is(&cam->addr, "rtsp") || cam->addr.onvif_path[0] || cam->addr.onvif_port) return PTZ_BACKEND_ONVIF;
     return PTZ_BACKEND_NONE;
 }
 
 static const ptz_drv_t *drv_of(ptz_backend_t b)
 {
-    return b == PTZ_BACKEND_NETIP ? g_drv_netip : b == PTZ_BACKEND_ONVIF ? g_drv_onvif : NULL;
+    return b == PTZ_BACKEND_NETIP ? g_drv_netip : b == PTZ_BACKEND_ONVIF ? g_drv_onvif
+         : b == PTZ_BACKEND_DAHUA ? g_drv_dahua : NULL;
 }
 
 /* ---- preset names ------------------------------------------------------------------- */
@@ -303,21 +311,20 @@ static void presets_refresh(ptz_slot_t *s)
     bump(s);
 }
 
+/* The key the preset names are kept under: "backend:host:port:ch", the
+ * port as the camera's settings give it (0: the default), as when the
+ * cameras were URLs, so names kept then still match. */
 static void camera_key(ptz_slot_t *s)
 {
-    char user[64], pass[64], host[128];
-    const char *path = "";
-    int port = 0;
-    const char *url = s->cam.url;
-    s->key[0] = 0;
-    if (s->backend == PTZ_BACKEND_ONVIF && s->cam.onvif_url[0]) url = s->cam.onvif_url;
-    const char *scheme = !strncmp(url, "netip://", 8) ? "netip" : !strncmp(url, "rtsp://", 7) ? "rtsp" : "http";
-    if (url_split(url, scheme, user, sizeof user, pass, sizeof pass, host, sizeof host, &port, &path) < 0) return;
-    char v[16] = "0";
-    if (s->backend == PTZ_BACKEND_NETIP) url_query(path, "ch", v, sizeof v);
-    snprintf(s->key, sizeof s->key, "%s:%s:%d:%s", ptz_backend_name(s->backend), host,
-             s->backend == PTZ_BACKEND_NETIP && strcmp(scheme, "netip") ? 34567 : port, v);
-    memset(pass, 0, sizeof pass);
+    const cam_addr_t *a = &s->cam.addr;
+    int port = a->port, ch = 0;
+    if (s->backend == PTZ_BACKEND_ONVIF && (a->onvif_path[0] || a->onvif_port)) port = a->onvif_port;
+    else if (s->backend == PTZ_BACKEND_NETIP && !cam_is(a, "netip")) port = 34567;
+    else if (s->backend == PTZ_BACKEND_DAHUA && !cam_is(a, "dahua")) port = 37777;
+    if ((s->backend == PTZ_BACKEND_NETIP || s->backend == PTZ_BACKEND_DAHUA) &&
+        (cam_is(a, "netip") || cam_is(a, "dahua")))
+        ch = a->channel;
+    snprintf(s->key, sizeof s->key, "%s:%s:%d:%d", ptz_backend_name(s->backend), a->host, port, ch);
 }
 
 /* ---- the worker ----------------------------------------------------------------------- */
@@ -626,7 +633,7 @@ int ptz_start(const char *names_path)
 
 static int cam_same(const ptz_camera_t *a, const ptz_camera_t *b)
 {
-    return !strcmp(a->url, b->url) && !strcmp(a->onvif_url, b->onvif_url) && !strcmp(a->mode, b->mode) &&
+    return cam_addr_same(&a->addr, &b->addr) && !strcmp(a->mode, b->mode) &&
            !a->enabled == !b->enabled;
 }
 
@@ -844,7 +851,7 @@ int ptz_preset_goto(int ch, const char *token)
     return queue(ch, PTZ_CAP_PRESETS, &op);
 }
 
-/* NETIP: the lowest preset number not in the list. Slot locked. */
+/* NETIP and Dahua: the lowest preset number not in the list. Slot locked. */
 static void free_number(const ptz_slot_t *s, char *out, size_t cap)
 {
     for (int n = 1; n <= 255; ++n) {
@@ -874,7 +881,7 @@ int ptz_preset_set(int ch, const char *token, const char *name)
     int rc;
     ptz_slot_t *s = ready(ch, PTZ_CAP_PRESETS, &rc);
     if (!s) return rc;
-    if (s->backend == PTZ_BACKEND_NETIP) {
+    if (s->backend == PTZ_BACKEND_NETIP || s->backend == PTZ_BACKEND_DAHUA) {
         char *end;
         long n = op.token[0] ? strtol(op.token, &end, 10) : 0;
         if (op.token[0] && (*end || n < 1 || n > 255)) rc = PTZ_EINVAL;

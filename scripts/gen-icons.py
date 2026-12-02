@@ -95,14 +95,17 @@ ICONS = [
     ("search", "search.svg", 24, 2),
     ("channels", "device-cctv.svg", 24, 2),
     # ... their tables' rows: a channel's Op (edit, delete, or add on an
-    # empty one) and Diag, a device's Preview
+    # empty one), Diag and the camera's own settings, a device's Preview
     ("row_edit", "pencil.svg", 18, 2),
     ("row_delete", "trash.svg", 18, 2),
     ("row_add", "plus.svg", 18, 2.25),
     ("row_diag", "activity-heartbeat.svg", 18, 2),
     ("row_preview", "eye.svg", 18, 2),
+    ("row_camset", "adjustments-horizontal.svg", 18, 2),
     # the settings screens' left panes
     ("nav_ethernet", "network.svg", 22, 2),
+    ("nav_image", "aperture.svg", 22, 2),
+    ("nav_encoding", "gauge.svg", 22, 2),
     ("nav_wifi", "wifi.svg", 22, 2),
     ("nav_lte", "antenna-bars-5.svg", 22, 2),
     ("nav_ddns", "world-www.svg", 22, 2),
@@ -119,6 +122,7 @@ ICONS = [
     ("nav_quota", "chart-pie.svg", 22, 2),
     ("nav_nas", "folder-share.svg", 22, 2),
     ("nav_disk_groups", "database.svg", 22, 2),
+    ("nav_raid", "stack-2.svg", 22, 2),
     ("nav_general", "settings.svg", 22, 2),
     ("nav_users", "users.svg", 22, 2),
     ("nav_groups", "users-group.svg", 22, 2),

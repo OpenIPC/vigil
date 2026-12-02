@@ -97,7 +97,7 @@ enum { VG_FONT_I_SM, VG_FONT_I_MD, VG_FONT_I_LG, VG_FONT_I_XL, VG_FONT_N };
 #define VG_SIZE_OSK_W                UI_PX(560)
 #define VG_SIZE_ADD_DISC             UI_PX(36)
 #define VG_SIZE_OSK_H                UI_PX(190)
-#define VG_SIZE_PAGE_HEADER          UI_PX(56)
+#define VG_SIZE_PAGE_HEADER          UI_PX(48)
 #define VG_SIZE_BUTTON               UI_PX(32)
 #define VG_SIZE_CURSOR               19
 #define VG_SIZE_PTZ_PANEL            UI_PX(320)

@@ -612,7 +612,7 @@ static void test_ring(void)
 
     /* A quota: CAM2 limited to 2 chunks takes back its own; CAM1 keeps
      * the rest. */
-    cfg.quota_bytes[1][0] = 2u << 20;
+    cfg.quota[0] = (rec_quota_t){ .cams = 1u << 1, .bytes = { 2u << 20 } };
     rec_pool_update(&p, &cfg);
     for (int k = 0; k < 3; ++k) t = record(&p, &g_h264, 1, t, 60);
     int c2 = 0;
@@ -620,7 +620,7 @@ static void test_ring(void)
     CHECK(c2 <= 2, "CAM2 within its quota of 2 chunks: %d", c2);
     /* on_full stop: nothing is reused, the stream says it is full */
     cfg.stop_when_full = 1;
-    cfg.quota_bytes[1][0] = 0;
+    cfg.quota[0].bytes[0] = 0;
     rec_pool_update(&p, &cfg);
     uint32_t uses[64];
     for (uint32_t i = 0; i < p.n; ++i) uses[i] = p.tab[i].use;
@@ -630,7 +630,7 @@ static void test_ring(void)
     CHECK(reused == 0 && p.ws[0][0].full, "on_full stop: no chunk reused, full (%d)", reused);
     /* the age quota frees CAM2's chunks */
     cfg.stop_when_full = 0;
-    cfg.quota_age[1][0] = 60;
+    cfg.quota[0].age[0] = 60;
     rec_pool_update(&p, &cfg);
     p.next_quota = 0;
     rec_pool_tick(&p, (time_t)(t / 1000000) + 3600, t + 3600000000ull);
@@ -643,6 +643,67 @@ static void test_ring(void)
     int alive = 0;
     for (uint32_t i = 0; i < p.n; ++i) alive += p.tab[i].state == RC_CLOSED;
     CHECK(alive == 0, "the freed chunks stay free: %d closed", alive);
+    rec_pool_unmount(&p);
+    rec_pool_free(&p);
+}
+
+/* A quota shared by two cameras: what they keep together stays under its
+ * size, whichever of them recorded it, the oldest of either going first;
+ * its age applies to both; a camera outside it is left alone. */
+static int cam_chunks(const rec_pool_t *p, int cam, int closed_only, uint64_t *oldest)
+{
+    int n = 0;
+    if (oldest) *oldest = UINT64_MAX;
+    for (uint32_t i = 0; i < p->n; ++i) {
+        const rec_chunk_t *c = &p->tab[i];
+        if (c->cam != cam || c->state == RC_FREE || c->state == RC_BAD || (closed_only && c->state != RC_CLOSED))
+            continue;
+        ++n;
+        if (oldest && c->start_us < *oldest) *oldest = c->start_us;
+    }
+    return n;
+}
+
+static void test_quota_shared(void)
+{
+    char dir[600];
+    snprintf(dir, sizeof dir, "%s/quota", g_work);
+    rm_rf(dir);
+    rec_pool_t p;
+    rec_pool_init(&p);
+    rec_pool_cfg_t cfg = pool_cfg(dir, 1, 12);
+    cfg.quota[0] = (rec_quota_t){ .cams = 1u << 0 | 1u << 1, .bytes = { 4u << 20 } };
+    CHECK(mount_full(&p, &cfg) == 0 && p.n == 12, "a pool of 12, CAM1 and CAM2 sharing 4 chunks");
+    uint64_t t = T0;
+    t = record(&p, &g_h264, 0, t, 240);
+    t = record(&p, &g_h264, 2, t, 120);
+    uint64_t old1;
+    int c1 = cam_chunks(&p, 1, 0, &old1), c3 = cam_chunks(&p, 3, 0, NULL);
+    CHECK(c1 == 4 && c3 >= 2 && c1 + c3 <= 12, "CAM1 alone at the quota's 4 chunks (%d), CAM3 beside it (%d)", c1, c3);
+    t = record(&p, &g_h264, 1, t, 120);
+    uint64_t now1;
+    int n1 = cam_chunks(&p, 1, 0, &now1), n2 = cam_chunks(&p, 2, 0, NULL);
+    CHECK(n1 + n2 <= 4 && n2 >= 2 && n1 < c1 && now1 > old1,
+          "CAM2 took CAM1's oldest: together %d + %d within the 4 shared", n1, n2);
+    CHECK(cam_chunks(&p, 3, 0, NULL) == c3, "CAM3, in no quota, kept its %d chunks", c3);
+
+    /* The size lowered: the oldest of either go down to it. */
+    for (int cam = 0; cam < 3; ++cam) rec_pool_close_stream(&p, cam, 0);
+    cfg.quota[0].bytes[0] = 2u << 20;
+    rec_pool_update(&p, &cfg);
+    p.next_quota = 0;
+    rec_pool_tick(&p, (time_t)(t / 1000000), t);
+    n1 = cam_chunks(&p, 1, 0, NULL);
+    n2 = cam_chunks(&p, 2, 0, NULL);
+    CHECK(n1 + n2 == 2 && n2 == 2, "lowered to 2 chunks: CAM1's go first (%d CAM1, %d CAM2)", n1, n2);
+
+    /* The age applies to each camera of it. */
+    cfg.quota[0].age[0] = 60;
+    rec_pool_update(&p, &cfg);
+    p.next_quota = 0;
+    rec_pool_tick(&p, (time_t)(t / 1000000) + 3600, t + 3600000000ull);
+    CHECK(!cam_chunks(&p, 1, 1, NULL) && !cam_chunks(&p, 2, 1, NULL) && cam_chunks(&p, 3, 1, NULL) == c3,
+          "the age quota freed CAM1's and CAM2's chunks, not CAM3's");
     rec_pool_unmount(&p);
     rec_pool_free(&p);
 }
@@ -793,14 +854,14 @@ static void test_sub_streams(void)
            (now - k.oldest[0]) / 1e6, (now - k.oldest[1]) / 1e6);
 
     /* A size quota on the sub-stream alone: it takes back its own. */
-    cfg.quota_bytes[0][1] = 3u << 20;
+    cfg.quota[0] = (rec_quota_t){ .cams = 1u << 0, .bytes = { 0, 3u << 20 } };
     rec_pool_update(&p, &cfg);
     p.next_quota = 0;
     t = record_both(&p, &g_h264, &g_h264, 0, t, 600, &si);
     k = kinds(&p, 1);
     CHECK(k.chunks[1] <= 3 && k.chunks[0] >= 8, "a sub-stream quota of 3 chunks: %d sub, %d main", k.chunks[1],
           k.chunks[0]);
-    cfg.quota_bytes[0][1] = 0;
+    cfg.quota[0].bytes[1] = 0;
 
     /* An age quota on the main stream: its old chunks go, the sub's stay. */
     rec_pool_break(&p, 0, 0);
@@ -808,7 +869,7 @@ static void test_sub_streams(void)
     rec_pool_close_stream(&p, 0, 0);
     rec_pool_close_stream(&p, 0, 1);
     kinds_t before = kinds(&p, 1);
-    cfg.quota_age[0][0] = 60;
+    cfg.quota[0].age[0] = 60;
     rec_pool_update(&p, &cfg);
     p.next_quota = 0;
     rec_pool_tick(&p, (time_t)(t / 1000000) + 3600, t + 3600000000ull);
@@ -816,7 +877,7 @@ static void test_sub_streams(void)
     CHECK(k.chunks[0] == 0 && k.chunks[1] == before.chunks[1] && before.chunks[1] > 0,
           "a main-stream age quota frees the main stream's chunks only (%d main, %d of %d sub)", k.chunks[0],
           k.chunks[1], before.chunks[1]);
-    cfg.quota_age[0][0] = 0;
+    cfg.quota[0].age[0] = 0;
     rec_pool_update(&p, &cfg);
     t = record_both(&p, &g_h264, &g_h264, 0, t + 3600000000ull, 120, &si);
     rec_pool_close_stream(&p, 0, 0);
@@ -2650,6 +2711,7 @@ int main(int argc, char **argv)
     test_images_store();
     test_pool_images_share();
     test_ring();
+    test_quota_shared();
     test_sub_streams();
     test_rebuild();
     test_bframes();

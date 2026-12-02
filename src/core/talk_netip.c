@@ -130,11 +130,11 @@ typedef struct {
     size_t      pend_n;
 } netip_talk_t;
 
-static void *create(const char *url, const volatile int *quit, char *err, size_t cap)
+static void *create(const cam_addr_t *cam, const volatile int *quit, char *err, size_t cap)
 {
     netip_talk_t *t = calloc(1, sizeof *t);
     if (!t) return NULL;
-    if (netip_ctl_init(&t->c, url, quit, err, cap) < 0) {
+    if (netip_ctl_init(&t->c, cam, quit, err, cap) < 0) {
         free(t);
         return NULL;
     }

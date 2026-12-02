@@ -250,7 +250,7 @@ static int channel_of(const vigil_config_t *c, const char *ip)
 {
     for (int i = 0; i < c->n_cameras; ++i) {
         char host[128];
-        disc_url_host(c->cameras[i].url, host, sizeof host);
+        snprintf(host, sizeof host, "%s", c->cameras[i].addr.host);
         if (host[0] && !strcmp(host, ip)) return i + 1;
     }
     return 0;
@@ -326,7 +326,7 @@ typedef struct {
     disc_ip_item_t   items[DISC_JOB_MAX];
     int              n;
     char             start[16], mask[16], gw[16];
-    char             user[64], pass[64], name[32];
+    char             user[CAM_USER_MAX], pass[CAM_PASS_MAX], name[32];
     char             key[24];
     int              channel, dry_run, replace;
     unsigned         proto;
@@ -1060,8 +1060,37 @@ out:
 
 /* ---- adding to channels ------------------------------------------------------------------ */
 
-char *disc_cameras_with(const char *cameras, int ch, const char *url, const char *sub_url, const char *name,
-                        const char *onvif_url)
+/* `v` as `o`[k], replacing what is there. 0, or -1 (and `v` freed). */
+static int jset(cJSON *o, const char *k, cJSON *v)
+{
+    if (!v) return -1;
+    int ok = cJSON_HasObjectItem(o, k) ? cJSON_ReplaceItemInObjectCaseSensitive(o, k, v) : cJSON_AddItemToObject(o, k, v);
+    if (!ok) cJSON_Delete(v);
+    return ok ? 0 : -1;
+}
+
+/* `a`'s connection fields into camera object `cam` (cameras[] keys); its
+ * ONVIF device service's too when `onvif`. 0, or -1. */
+static int put_addr(cJSON *cam, const cam_addr_t *a, int onvif)
+{
+    int rc = 0;
+    rc |= jset(cam, "protocol", cJSON_CreateString(a->protocol));
+    rc |= jset(cam, "host", cJSON_CreateString(a->host));
+    rc |= jset(cam, "port", cJSON_CreateNumber(a->port));
+    rc |= jset(cam, "user", cJSON_CreateString(a->user));
+    rc |= jset(cam, "password", cJSON_CreateString(a->password));
+    rc |= jset(cam, "channel", cJSON_CreateNumber(a->channel));
+    rc |= jset(cam, "stream", cJSON_CreateString(cam_stream_sub(a) ? "sub" : "main"));
+    rc |= jset(cam, "path", cJSON_CreateString(a->path));
+    rc |= jset(cam, "sub_path", cJSON_CreateString(a->sub_path));
+    if (onvif) {
+        rc |= jset(cam, "onvif_port", cJSON_CreateNumber(a->onvif_port));
+        rc |= jset(cam, "onvif_path", cJSON_CreateString(a->onvif_path));
+    }
+    return rc ? -1 : 0;
+}
+
+char *disc_cameras_with(const char *cameras, int ch, const cam_addr_t *a, const char *name)
 {
     if (ch < 1 || ch > CHANNEL_MAX) return NULL;
     cJSON *arr = cameras && *cameras ? cJSON_Parse(cameras) : cJSON_CreateArray();
@@ -1071,65 +1100,67 @@ char *disc_cameras_with(const char *cameras, int ch, const char *url, const char
     }
     while (cJSON_GetArraySize(arr) < ch) {
         cJSON *e = cJSON_CreateObject();
-        cJSON_AddStringToObject(e, "url", "");
+        cJSON_AddStringToObject(e, "protocol", "");
         cJSON_AddItemToArray(arr, e);
     }
     cJSON *cam = cJSON_CreateObject();
-    cJSON_AddStringToObject(cam, "url", url);
+    if (!cam || put_addr(cam, a, 1) < 0) {
+        cJSON_Delete(cam);
+        cJSON_Delete(arr);
+        return NULL;
+    }
     cJSON_AddStringToObject(cam, "name", name ? name : "");
     cJSON_AddBoolToObject(cam, "enabled", 1);
-    cJSON_AddStringToObject(cam, "sub_url", sub_url ? sub_url : "");
-    if (onvif_url && *onvif_url) cJSON_AddStringToObject(cam, "onvif_url", onvif_url);
+    /* What the channel was set to before its camera (Schedule's Record
+     * sub-stream too, kept in its empty slot) goes with the camera. */
+    cJSON *was = cJSON_GetArrayItem(arr, ch - 1), *wp = cJSON_GetObjectItemCaseSensitive(was, "protocol");
+    cJSON *sub = cJSON_GetObjectItemCaseSensitive(was, "record_sub");
+    if (cJSON_IsString(wp) && !wp->valuestring[0] && cJSON_IsString(sub))
+        cJSON_AddStringToObject(cam, "record_sub", sub->valuestring);
     cJSON_ReplaceItemInArray(arr, ch - 1, cam);
     char *text = cJSON_PrintUnformatted(arr);
     cJSON_Delete(arr);
     return text;
 }
 
-char *disc_cameras_edit(const char *cameras, int ch, const char *url, const char *sub_url, const char *name,
-                        const char *onvif_url)
+char *disc_cameras_edit(const char *cameras, int ch, const cam_addr_t *a, const char *name, int onvif)
 {
     if (ch < 1 || ch > CHANNEL_MAX || !cameras) return NULL;
     cJSON *arr = cJSON_Parse(cameras);
     cJSON *cam = cJSON_IsArray(arr) ? cJSON_GetArrayItem(arr, ch - 1) : NULL;
-    cJSON *was = cam ? cJSON_GetObjectItemCaseSensitive(cam, "url") : NULL;
-    if (!cJSON_IsObject(cam) || !cJSON_IsString(was) || !was->valuestring[0]) {
+    cJSON *was = cam ? cJSON_GetObjectItemCaseSensitive(cam, "protocol") : NULL;
+    if (!cJSON_IsObject(cam) || !cJSON_IsString(was) || !was->valuestring[0] ||
+        (a && put_addr(cam, a, onvif) < 0) || (name && jset(cam, "name", cJSON_CreateString(name)) < 0)) {
         cJSON_Delete(arr);
         return NULL;
-    }
-    struct { const char *key, *v; } set[] = {
-        { "url", url }, { "sub_url", url ? (sub_url ? sub_url : "") : NULL }, { "name", name },
-        { "onvif_url", onvif_url },
-    };
-    for (size_t i = 0; i < sizeof set / sizeof set[0]; ++i) {
-        if (!set[i].v) continue;
-        cJSON *v = cJSON_CreateString(set[i].v);
-        if (!v || (cJSON_HasObjectItem(cam, set[i].key) ? !cJSON_ReplaceItemInObjectCaseSensitive(cam, set[i].key, v)
-                                                         : !cJSON_AddItemToObject(cam, set[i].key, v))) {
-            cJSON_Delete(v);
-            cJSON_Delete(arr);
-            return NULL;
-        }
     }
     char *text = cJSON_PrintUnformatted(arr);
     cJSON_Delete(arr);
     return text;
 }
 
-/* A device's ONVIF device service, for a camera's onvif_url: the one it
- * answered discovery with (any of its protocols may have added it). */
-static const char *onvif_url_of(const disc_device_t *d)
+/* A device's ONVIF device service (`xaddr`, http://host[:port]/path) as
+ * camera `a`'s onvif_port and onvif_path, when it is on the camera's host
+ * (any of its protocols may have added it); else left to be found from
+ * the host. */
+static void onvif_from(cam_addr_t *a, const char *xaddr)
 {
-    return (d->protos & DISC_ONVIF) && !strncmp(d->xaddr, "http://", 7) && !strchr(d->xaddr + 7, '@') &&
-                   strlen(d->xaddr) < sizeof ((config_camera_t *)0)->onvif_url
-               ? d->xaddr
-               : "";
+    char u[CAM_USER_MAX], pw[CAM_PASS_MAX], h[128], path[sizeof a->onvif_path];
+    int port = 0;
+    if (xaddr && !strncmp(xaddr, "http://", 7) &&
+        cam_http_split(xaddr, u, sizeof u, pw, sizeof pw, h, sizeof h, &port, path, sizeof path) == 0 && !u[0] &&
+        !strcasecmp(h, a->host)) {
+        a->onvif_port = port;
+        snprintf(a->onvif_path, sizeof a->onvif_path, "%s", path);
+    }
+    wipe(pw, sizeof pw);
 }
 
-/* The URLs for `d` over `proto` (0: by preference); the protocol used. */
-static unsigned device_urls(const disc_device_t *d, unsigned proto, const char *user, const char *pass,
-                            char *url, size_t ucap, char *sub, size_t scap, disc_rc_t *rc, char *err, size_t errcap,
-                            unsigned *tried)
+static const char *onvif_xaddr(const disc_device_t *d) { return d->protos & DISC_ONVIF ? d->xaddr : ""; }
+
+/* The camera for `d` over `proto` (0: by preference); the protocol used. */
+static unsigned device_addr(const disc_device_t *d, unsigned proto, const char *user, const char *pass,
+                            cam_addr_t *a, disc_rc_t *rc, char *err, size_t errcap, unsigned *tried)
 {
     unsigned order[3];
     *tried = 0;
@@ -1140,15 +1171,16 @@ static unsigned device_urls(const disc_device_t *d, unsigned proto, const char *
     for (int p = 0; p < np && !g_stop; ++p) {
         *tried = order[p];
         if (order[p] == DISC_ONVIF) {
-            *rc = disc_onvif_stream_uris(d, user, pass, 0, url, ucap, sub, scap, err, errcap);
-        } else if (disc_url(d, order[p], user, pass, url, ucap, sub, scap) == 0) {
+            *rc = disc_onvif_stream_uris(d, user, pass, 0, a, err, errcap);
+        } else if (disc_addr(d, order[p], user, pass, a) == 0) {
             *rc = DISC_OK;
         } else {
             *rc = DISC_EINVAL;
-            snprintf(err, errcap, "the user or password has characters a camera URL cannot carry");
+            snprintf(err, errcap, "the user or the password is too long");
         }
         if (*rc == DISC_OK) {
             err[0] = 0;
+            onvif_from(a, onvif_xaddr(d));
             return order[p];
         }
         if (*rc == DISC_EAUTH || *rc == DISC_EINVAL) break;
@@ -1181,27 +1213,27 @@ static void device_name(const disc_device_t *d, const char *given, char *out, si
     out[k] = 0;
 }
 
-/* The name a new camera's channel gets when none is given. A NETIP camera
- * names its channels itself (ChannelTitle, the name it draws on the
- * picture): that, rather than the device's host name from the search,
- * which is the same on every camera of a make ("XM"). One that does not
- * answer gets "": the channel shows the camera's title once it connects.
- * Other protocols: the device's name (device_name). */
-static void channel_name(const disc_device_t *d, const char *given, const char *url, char *out, size_t cap)
+/* The name a new camera's channel gets when none is given. A NETIP or
+ * Dahua camera names its channels itself (ChannelTitle, the name it draws
+ * on the picture): that, rather than the device's host name from the
+ * search, which is the same on every camera of a make ("XM"). One that
+ * does not answer gets "": the channel shows the camera's title once it
+ * connects. Other protocols: the device's name (device_name). */
+static void channel_name(const disc_device_t *d, const char *given, const cam_addr_t *a, char *out, size_t cap)
 {
-    if ((given && *given) || strncmp(url, "netip://", 8) != 0) {
+    if ((given && *given) || (!cam_is(a, "netip") && !cam_is(a, "dahua"))) {
         if (d) device_name(d, given, out, cap);
         else snprintf(out, cap, "%s", given ? given : "");
         return;
     }
     job_msg("asking for the channel's name");
-    if (source_title(url, out, cap, &g_stop) < 0) out[0] = 0;
+    if (source_title(a, out, cap, &g_stop) < 0) out[0] = 0;
 }
 
 static int first_empty(const vigil_config_t *c, int after)
 {
     for (int ch = after + 1; ch <= g_max_ch; ++ch)
-        if (ch > c->n_cameras || !c->cameras[ch - 1].url[0]) return ch;
+        if (ch > c->n_cameras || !c->cameras[ch - 1].addr.protocol[0]) return ch;
     return 0;
 }
 
@@ -1212,7 +1244,7 @@ static void run_assign(job_args_t *a)
     disc_device_t d;
     vigil_config_t *c = malloc(sizeof *c);
     char *cams = NULL, *text = NULL;
-    char url[512], sub[512], red[512];
+    cam_addr_t addr = { 0 };
     r.done = 1;
     if (!c) {
         r.rc = DISC_EPROTO;
@@ -1238,28 +1270,27 @@ static void run_assign(job_args_t *a)
         snprintf(r.msg, sizeof r.msg, a->channel ? "no channel %d" : "no empty channel", a->channel);
         goto out;
     }
-    if (ch <= c->n_cameras && c->cameras[ch - 1].url[0] && !a->replace && on != ch) {
+    if (ch <= c->n_cameras && c->cameras[ch - 1].addr.protocol[0] && !a->replace && on != ch) {
         r.rc = DISC_EINVAL;
         snprintf(r.msg, sizeof r.msg, "channel %d has a camera", ch);
         goto out;
     }
     r.channel = ch;
     job_msg("adding %s to channel %d", d.ip, ch);
-    device_urls(&d, a->proto, a->user, a->pass, url, sizeof url, sub, sizeof sub, &r.rc, r.msg, sizeof r.msg, &r.proto);
+    device_addr(&d, a->proto, a->user, a->pass, &addr, &r.rc, r.msg, sizeof r.msg, &r.proto);
     if (r.rc != DISC_OK) goto out;
     char name[32];
-    channel_name(&d, a->name, url, name, sizeof name);
+    channel_name(&d, a->name, &addr, name, sizeof name);
     cams = config_get_json("cameras", 0);
-    /* Where its events are (cameras[].onvif_url), while discovery knows. */
-    text = cams ? disc_cameras_with(cams, ch, url, sub, name, onvif_url_of(&d)) : NULL;
+    /* Where its events are (onvif_port, onvif_path), while discovery knows. */
+    text = cams ? disc_cameras_with(cams, ch, &addr, name) : NULL;
     if (!text) {
         r.rc = DISC_EPROTO;
         snprintf(r.msg, sizeof r.msg, "out of memory");
         goto out;
     }
     r.rc = save_cameras(text, gen, r.msg, sizeof r.msg);
-    schema_redact_url(url, red, sizeof red);
-    snprintf(r.url, sizeof r.url, "%s", red);
+    cam_addr_str(&addr, r.url, sizeof r.url);
     if (r.rc == DISC_OK) snprintf(r.msg, sizeof r.msg, "added to channel %d", ch);
 out:
     job_result(0, &r);
@@ -1268,8 +1299,7 @@ out:
     if (text) wipe(text, strlen(text));
     free(cams);
     free(text);
-    wipe(url, sizeof url);
-    wipe(sub, sizeof sub);
+    wipe(&addr, sizeof addr);
     if (c) wipe(c, sizeof *c);
     free(c);
 }
@@ -1301,23 +1331,22 @@ static void run_autoadd(job_args_t *a)
         }
         job_msg("%s", d->ip);
         job_progress(i * 100 / n);
-        char url[512], sub[512], name[32];
-        device_urls(d, 0, a->user, a->pass, url, sizeof url, sub, sizeof sub, &r.rc, r.msg, sizeof r.msg, &r.proto);
+        cam_addr_t addr = { 0 };
+        char name[32];
+        device_addr(d, 0, a->user, a->pass, &addr, &r.rc, r.msg, sizeof r.msg, &r.proto);
         if (r.rc == DISC_OK) {
-            channel_name(d, NULL, url, name, sizeof name);
-            char *t = disc_cameras_with(cams, ch, url, sub, name, onvif_url_of(d));
+            channel_name(d, NULL, &addr, name, sizeof name);
+            char *t = disc_cameras_with(cams, ch, &addr, name);
             if (t) {
                 wipe(cams, strlen(cams));
                 free(cams);
                 cams = t;
                 r.channel = ch;
-                char red[512];
-                schema_redact_url(url, red, sizeof red);
-                snprintf(r.url, sizeof r.url, "%s", red);
+                cam_addr_str(&addr, r.url, sizeof r.url);
                 snprintf(r.msg, sizeof r.msg, "channel %d", ch);
                 /* the channel is taken now, for first_empty */
                 if (ch > c->n_cameras) c->n_cameras = ch;
-                snprintf(c->cameras[ch - 1].url, sizeof c->cameras[ch - 1].url, "%s", url);
+                c->cameras[ch - 1].addr = addr;
                 ++added;
             } else {
                 r.rc = DISC_EPROTO;
@@ -1327,8 +1356,7 @@ static void run_autoadd(job_args_t *a)
         } else {
             --ch;                                         /* the channel is still free */
         }
-        wipe(url, sizeof url);
-        wipe(sub, sizeof sub);
+        wipe(&addr, sizeof addr);
         job_result(k++, &r);
     }
     if (added) {
@@ -1357,13 +1385,14 @@ out:
 
 /* The configuration's discovery settings under the request's: its
  * interfaces when the request names none, its targets as well, its
- * protocol order. */
+ * protocol order, whether a Dahua device is added over its own protocol. */
 static void with_config(job_args_t *a)
 {
     vigil_config_t *c = malloc(sizeof *c);
     if (!c) return;
     config_get(c);
     if (c->discovery.prefer[0]) disc_set_prefer(c->discovery.prefer);
+    disc_set_dahua_native(c->discovery.dahua_native);
     disc_scan_opts_t *o = &a->scan;
     if (!o->ifaces[0]) snprintf(o->ifaces, sizeof o->ifaces, "%s", c->discovery.interfaces);
     if (c->discovery.targets[0]) {
@@ -1379,16 +1408,18 @@ static void with_config(job_args_t *a)
 
 /* ---- a device entered by hand ----------------------------------------------------------- */
 
-static const char *const k_manual_names[] = { "netip", "onvif", "dahua", "rtsp" };
+static const char *const k_manual_names[] = { "netip", "onvif", "dahua", "rtsp", "dahua_tcp" };
+#define MANUAL_KINDS (int)(sizeof k_manual_names / sizeof k_manual_names[0])
 
 int disc_manual_port(disc_manual_kind_t kind)
 {
-    return kind == DISC_MANUAL_NETIP ? 34567 : kind == DISC_MANUAL_ONVIF ? 80 : 554;
+    return kind == DISC_MANUAL_NETIP ? 34567 : kind == DISC_MANUAL_ONVIF ? 80
+         : kind == DISC_MANUAL_DAHUA_TCP ? 37777 : 554;
 }
 
 int disc_manual_kind(const char *name)
 {
-    for (int i = 0; i < 4; ++i)
+    for (int i = 0; i < MANUAL_KINDS; ++i)
         if (name && !strcasecmp(name, k_manual_names[i])) return i;
     if (name && !strcasecmp(name, "dhip")) return DISC_MANUAL_DAHUA;
     return -1;
@@ -1396,7 +1427,7 @@ int disc_manual_kind(const char *name)
 
 const char *disc_manual_name(disc_manual_kind_t kind)
 {
-    return (unsigned)kind < 4 ? k_manual_names[kind] : "";
+    return (unsigned)kind < (unsigned)MANUAL_KINDS ? k_manual_names[kind] : "";
 }
 
 /* A host name or an IPv4 address, nothing a URL would read as more. */
@@ -1408,29 +1439,40 @@ static int host_ok(const char *h)
     return 1;
 }
 
-/* An RTSP URL from a path or a whole URL, with the credentials put in
- * when there are some and the URL has none. */
-static int rtsp_from(const disc_manual_t *m, int port, const char *path, char *out, size_t cap)
+/* An RTSP request path from what was typed: a path ("/stream1",
+ * "stream1"), or a whole rtsp:// URL on the camera's own host and port,
+ * whose path is taken. The user and the password are never part of it:
+ * a URL with credentials in it is refused (they have fields of their own). */
+static int rtsp_path(const disc_manual_t *m, int port, const char *in, char *out, size_t cap, const char **why)
 {
-    while (*path == ' ') ++path;
-    if (!strncasecmp(path, "rtsp://", 7)) {
-        const char *auth = path + 7;
-        size_t n = strcspn(auth, "/?#");
-        if (!m->user[0] || memchr(auth, '@', n)) return snprintf(out, cap, "%s", path) < (int)cap ? 0 : -1;
-        return disc_url_with_creds(path, m->user, m->pass, out, cap);
+    while (*in == ' ') ++in;
+    if (!strncasecmp(in, "rtsp://", 7)) {
+        cam_addr_t u = { 0 };
+        char w[64];
+        int bad = cam_addr_from_url(in, &u, w, sizeof w) < 0;
+        if (!bad && (u.user[0] || u.password[0])) *why = "the user and the password go in their own fields";
+        else if (!bad && (strcasecmp(u.host, m->host) || cam_port(&u) != port))
+            *why = "that URL is for another address: give its host and port in their fields";
+        else if (bad) *why = "not an rtsp:// URL";
+        if (bad || *why) {
+            cam_addr_wipe(&u);
+            return -1;
+        }
+        int n = snprintf(out, cap, "%s", u.path);
+        return n > 0 && (size_t)n < cap ? 0 : (*why = "the path is too long", -1);
     }
-    if (strpbrk(path, " \"\t\r\n")) return -1;
-    int n = m->user[0] ? snprintf(out, cap, "rtsp://%s:%s@%s:%d%s%s", m->user, m->pass, m->host, port,
-                                  *path == '/' ? "" : "/", path)
-                       : snprintf(out, cap, "rtsp://%s:%d%s%s", m->host, port, *path == '/' ? "" : "/", path);
-    return n > 0 && (size_t)n < cap ? 0 : -1;
+    for (const unsigned char *q = (const unsigned char *)in; *q; ++q)
+        if (*q <= 0x20 || *q == 0x7f) {
+            *why = "no spaces or control characters in a path (a space is %20)";
+            return -1;
+        }
+    int n = snprintf(out, cap, "%s%s", *in == '/' ? "" : "/", in);
+    return n > 0 && (size_t)n < cap ? 0 : (*why = "the path is too long", -1);
 }
 
-disc_rc_t disc_manual_urls(const disc_manual_t *m, char *url, size_t ucap, char *sub, size_t scap, char *err,
-                           size_t errcap)
+disc_rc_t disc_manual_addr(const disc_manual_t *m, cam_addr_t *a, char *err, size_t errcap)
 {
-    if (ucap) url[0] = 0;
-    if (scap) sub[0] = 0;
+    memset(a, 0, sizeof *a);
     err[0] = 0;
     const char *user = m->user[0] || m->kind == DISC_MANUAL_RTSP ? m->user : "admin";
     int port = m->port > 0 && m->port < 65536 ? m->port : disc_manual_port(m->kind);
@@ -1443,36 +1485,11 @@ disc_rc_t disc_manual_urls(const disc_manual_t *m, char *url, size_t ucap, char 
         snprintf(err, errcap, m->port < 0 || m->port > 65535 ? "port out of range" : "channel out of range");
         return DISC_EINVAL;
     }
-    if ((user[0] && !disc_cred_ok(user, 1)) || !disc_cred_ok(m->pass, 0)) {
-        snprintf(err, errcap, "the user or password has characters a camera URL cannot carry");
+    if (!disc_cred_ok(user, 1) || !disc_cred_ok(m->pass, 0)) {
+        snprintf(err, errcap, "the user or the password is too long");
         return DISC_EINVAL;
     }
-    int n = 0, k = 0;
-    switch (m->kind) {
-    case DISC_MANUAL_NETIP:
-        n = snprintf(url, ucap, "netip://%s:%s@%s:%d/?ch=%d&stream=main", user, m->pass, m->host, port, ch - 1);
-        break;
-    case DISC_MANUAL_DAHUA:
-        n = snprintf(url, ucap, "rtsp://%s:%s@%s:%d/cam/realmonitor?channel=%d&subtype=0", user, m->pass, m->host,
-                     port, ch);
-        k = snprintf(sub, scap, "rtsp://%s:%s@%s:%d/cam/realmonitor?channel=%d&subtype=1", user, m->pass, m->host,
-                     port, ch);
-        break;
-    case DISC_MANUAL_RTSP:
-        if (!m->main_path[0]) {
-            snprintf(err, errcap, "the main stream's path or URL is missing");
-            return DISC_EINVAL;
-        }
-        n = 1;                                  /* rtsp_from checked the length */
-        if (rtsp_from(m, port, m->main_path, url, ucap) < 0 ||
-            (m->sub_path[0] && rtsp_from(m, port, m->sub_path, sub, scap) < 0)) {
-            snprintf(err, errcap, "the stream path or URL is not usable");
-            if (ucap) url[0] = 0;
-            if (scap) sub[0] = 0;
-            return DISC_EINVAL;
-        }
-        break;
-    case DISC_MANUAL_ONVIF: {
+    if (m->kind == DISC_MANUAL_ONVIF) {
         disc_device_t d;
         memset(&d, 0, sizeof d);
         d.dhcp = -1;
@@ -1481,24 +1498,44 @@ disc_rc_t disc_manual_urls(const disc_manual_t *m, char *url, size_t ucap, char 
         if (hl < sizeof d.ip) memcpy(d.ip, m->host, hl + 1);
         snprintf(d.xaddr, sizeof d.xaddr, "http://%s:%d/onvif/device_service", m->host, port);
         d.protos = DISC_ONVIF;
-        return disc_onvif_stream_uris(&d, user, m->pass, ch - 1, url, ucap, sub, scap, err, errcap);
+        return disc_onvif_stream_uris(&d, user, m->pass, ch - 1, a, err, errcap);
     }
+    snprintf(a->host, sizeof a->host, "%s", m->host);
+    a->port = port;
+    snprintf(a->user, sizeof a->user, "%s", user);
+    snprintf(a->password, sizeof a->password, "%s", m->pass);
+    snprintf(a->stream, sizeof a->stream, "main");
+    const char *why = NULL;
+    switch (m->kind) {
+    case DISC_MANUAL_NETIP:
+        snprintf(a->protocol, sizeof a->protocol, "netip");
+        a->channel = ch - 1;
+        break;
+    case DISC_MANUAL_DAHUA_TCP:
+        snprintf(a->protocol, sizeof a->protocol, "dahua");
+        a->channel = ch - 1;
+        break;
+    case DISC_MANUAL_DAHUA:
+        snprintf(a->protocol, sizeof a->protocol, "rtsp");
+        snprintf(a->path, sizeof a->path, "/cam/realmonitor?channel=%d&subtype=0", ch);
+        snprintf(a->sub_path, sizeof a->sub_path, "/cam/realmonitor?channel=%d&subtype=1", ch);
+        break;
+    case DISC_MANUAL_RTSP:
+        snprintf(a->protocol, sizeof a->protocol, "rtsp");
+        if (!m->main_path[0]) why = "the main stream's path is missing";
+        else if (rtsp_path(m, port, m->main_path, a->path, sizeof a->path, &why) == 0 && m->sub_path[0])
+            rtsp_path(m, port, m->sub_path, a->sub_path, sizeof a->sub_path, &why);
+        break;
     default:
-        snprintf(err, errcap, "unknown protocol");
-        return DISC_EINVAL;
-    }
-    if (n <= 0 || (size_t)n >= ucap || k < 0 || (size_t)k >= scap) {
-        if (ucap) url[0] = 0;
-        if (scap) sub[0] = 0;
-        snprintf(err, errcap, "too long for a camera URL");
-        return DISC_EINVAL;
+        why = "unknown protocol";
+        break;
     }
     /* What the configuration would refuse is refused here. */
-    source_t *t = source_create(url, 0);
+    source_t *t = why ? NULL : source_create(a, 0);
     if (!t) {
-        snprintf(err, errcap, "not a usable camera URL");
-        url[0] = 0;
-        if (scap) sub[0] = 0;
+        snprintf(err, errcap, "%s", why ? why : "not a usable camera address");
+        cam_addr_wipe(a);
+        memset(a, 0, sizeof *a);
         return DISC_EINVAL;
     }
     source_destroy(t);
@@ -1543,14 +1580,14 @@ static disc_rc_t fail_rc(src_fail_t f)
          : f == SRC_FAIL_CODEC ? DISC_ECODEC : DISC_EPROTO;
 }
 
-disc_rc_t disc_test_url(const char *url, int secs, char codec[8], int *width, int *height, char *err,
-                        size_t errcap)
+disc_rc_t disc_test_addr(const cam_addr_t *a, int secs, char codec[8], int *width, int *height, char *err,
+                         size_t errcap)
 {
     codec[0] = 0;
     *width = *height = 0;
-    source_t *s = source_create(url, 0);
+    source_t *s = source_create(a, 0);
     if (!s) {
-        snprintf(err, errcap, "not a usable camera URL");
+        snprintf(err, errcap, "not a usable camera address");
         return DISC_EINVAL;
     }
     if (s->ops->self_displayed) {
@@ -1610,7 +1647,7 @@ static disc_rc_t manual_stored(disc_manual_t *m, char *err, size_t errcap)
     int rc = 0;
     if (m->stored > 0 && m->stored <= c->n_cameras && m->stored <= CHANNEL_MAX) {
         const config_camera_t *cam = &c->cameras[m->stored - 1];
-        rc = disc_manual_unredact(m, cam->url, cam->sub_url, err, errcap);
+        rc = disc_manual_unredact(m, &cam->addr, err, errcap);
     }
     wipe(c, sizeof *c);
     free(c);
@@ -1625,17 +1662,19 @@ static void run_test(job_args_t *a)
     snprintf(r.key, sizeof r.key, "%.23s", a->manual.host);
     snprintf(r.ip, sizeof r.ip, "%.15s", a->manual.host);
     r.proto = a->manual.kind == DISC_MANUAL_NETIP ? DISC_NETIP : a->manual.kind == DISC_MANUAL_ONVIF ? DISC_ONVIF
-            : a->manual.kind == DISC_MANUAL_DAHUA ? DISC_DHIP : 0;
-    char url[512], sub[512];
-    url[0] = sub[0] = 0;
+            : a->manual.kind == DISC_MANUAL_DAHUA || a->manual.kind == DISC_MANUAL_DAHUA_TCP ? DISC_DHIP : 0;
+    cam_addr_t addr = { 0 }, sub;
     job_msg("%s", a->manual.kind == DISC_MANUAL_ONVIF ? "asking for the streams" : "connecting");
     r.rc = manual_stored(&a->manual, r.msg, sizeof r.msg);
-    if (r.rc == DISC_OK) r.rc = disc_manual_urls(&a->manual, url, sizeof url, sub, sizeof sub, r.msg, sizeof r.msg);
+    if (r.rc == DISC_OK) r.rc = disc_manual_addr(&a->manual, &addr, r.msg, sizeof r.msg);
     if (r.rc == DISC_OK) {
-        schema_redact_url(url, r.url, sizeof r.url);
-        if (sub[0]) schema_redact_url(sub, r.sub_url, sizeof r.sub_url);
+        cam_addr_str(&addr, r.url, sizeof r.url);
+        if (cam_is(&addr, "rtsp") && cam_addr_sub(&addr, &sub) == 0) {
+            cam_addr_str(&sub, r.sub_url, sizeof r.sub_url);
+            wipe(&sub, sizeof sub);
+        }
         job_msg("connecting");
-        r.rc = disc_test_url(url, TEST_SECS, r.codec, &r.width, &r.height, r.msg, sizeof r.msg);
+        r.rc = disc_test_addr(&addr, TEST_SECS, r.codec, &r.width, &r.height, r.msg, sizeof r.msg);
         if (r.rc == DISC_OK) {
             if (r.width) snprintf(r.msg, sizeof r.msg, "%s %dx%d", r.codec, r.width, r.height);
             else snprintf(r.msg, sizeof r.msg, "%s", r.codec);
@@ -1643,8 +1682,16 @@ static void run_test(job_args_t *a)
     }
     job_result(0, &r);
     job_msg("%s", r.rc == DISC_OK ? "OK" : r.msg);
-    wipe(url, sizeof url);
-    wipe(sub, sizeof sub);
+    wipe(&addr, sizeof addr);
+}
+
+/* An ONVIF camera added by hand: its device service where it was asked
+ * (the address typed, its port), when the stream is on that host. */
+static void manual_onvif(const disc_manual_t *m, cam_addr_t *a)
+{
+    if (m->kind != DISC_MANUAL_ONVIF || strcasecmp(a->host, m->host)) return;
+    a->onvif_port = m->port > 0 ? m->port : disc_manual_port(DISC_MANUAL_ONVIF);
+    snprintf(a->onvif_path, sizeof a->onvif_path, "/onvif/device_service");
 }
 
 static void run_assign_manual(job_args_t *a)
@@ -1653,8 +1700,8 @@ static void run_assign_manual(job_args_t *a)
     snprintf(r.key, sizeof r.key, "%.23s", a->manual.host);
     snprintf(r.ip, sizeof r.ip, "%.15s", a->manual.host);
     vigil_config_t *c = malloc(sizeof *c);
-    char url[512], sub[512], *cams = NULL, *text = NULL;
-    url[0] = sub[0] = 0;
+    char *cams = NULL, *text = NULL;
+    cam_addr_t addr = { 0 }, sub;
     int ch = a->channel;
     if (!c) {
         r.rc = DISC_EPROTO;
@@ -1668,33 +1715,31 @@ static void run_assign_manual(job_args_t *a)
         snprintf(r.msg, sizeof r.msg, a->channel ? "no channel %d" : "no empty channel", a->channel);
         goto out;
     }
-    if (ch <= c->n_cameras && c->cameras[ch - 1].url[0] && !a->replace) {
+    if (ch <= c->n_cameras && c->cameras[ch - 1].addr.protocol[0] && !a->replace) {
         r.rc = DISC_EINVAL;
         snprintf(r.msg, sizeof r.msg, "channel %d has a camera", ch);
         goto out;
     }
     r.channel = ch;
     job_msg("adding %s to channel %d", a->manual.host, ch);
-    r.rc = disc_manual_urls(&a->manual, url, sizeof url, sub, sizeof sub, r.msg, sizeof r.msg);
+    r.rc = disc_manual_addr(&a->manual, &addr, r.msg, sizeof r.msg);
     if (r.rc != DISC_OK) goto out;
+    manual_onvif(&a->manual, &addr);
     char name[32];
-    channel_name(NULL, a->name, url, name, sizeof name);
+    channel_name(NULL, a->name, &addr, name, sizeof name);
     cams = config_get_json("cameras", 0);
-    /* cameras[].onvif_url's size: a longer one is left out, not cut. */
-    char xaddr[200] = "";
-    if (a->manual.kind == DISC_MANUAL_ONVIF &&
-        snprintf(xaddr, sizeof xaddr, "http://%s:%d/onvif/device_service", a->manual.host,
-                 a->manual.port > 0 ? a->manual.port : disc_manual_port(DISC_MANUAL_ONVIF)) >= 160)
-        xaddr[0] = 0;
-    text = cams ? disc_cameras_with(cams, ch, url, sub, name, xaddr) : NULL;
+    text = cams ? disc_cameras_with(cams, ch, &addr, name) : NULL;
     if (!text) {
         r.rc = DISC_EPROTO;
         snprintf(r.msg, sizeof r.msg, "out of memory");
         goto out;
     }
     r.rc = save_cameras(text, gen, r.msg, sizeof r.msg);
-    schema_redact_url(url, r.url, sizeof r.url);
-    if (sub[0]) schema_redact_url(sub, r.sub_url, sizeof r.sub_url);
+    cam_addr_str(&addr, r.url, sizeof r.url);
+    if (cam_is(&addr, "rtsp") && cam_addr_sub(&addr, &sub) == 0) {
+        cam_addr_str(&sub, r.sub_url, sizeof r.sub_url);
+        wipe(&sub, sizeof sub);
+    }
     if (r.rc == DISC_OK) snprintf(r.msg, sizeof r.msg, "added to channel %d", ch);
 out:
     job_result(0, &r);
@@ -1703,156 +1748,43 @@ out:
     if (text) wipe(text, strlen(text));
     free(cams);
     free(text);
-    wipe(url, sizeof url);
-    wipe(sub, sizeof sub);
+    wipe(&addr, sizeof addr);
     if (c) wipe(c, sizeof *c);
     free(c);
 }
 
 /* ---- editing a camera --------------------------------------------------------------------- */
 
-/* "scheme://[user[:pass]@]host[:port]...": where its host is (the last
- * '@' before the path, as the drivers read it); 0, or -1 with none. */
-static int url_host_span(const char *url, const char **host, size_t *len)
+int disc_manual_unredact(disc_manual_t *m, const cam_addr_t *stored, char *err, size_t errcap)
 {
-    const char *p = url ? strstr(url, "://") : NULL;
-    if (!p) return -1;
-    p += 3;
-    size_t auth = strcspn(p, "/?#");
-    for (const char *q = p; q < p + auth; ++q)
-        if (*q == '@') p = q + 1, auth = strcspn(p, "/?#");
-    size_t n = strcspn(p, ":/?#");
-    if (*p == '[') n = strcspn(p, "]/?#") + (p[strcspn(p, "]/?#")] == ']');
-    if (!n) return -1;
-    *host = p;
-    *len = n;
-    return 0;
-}
-
-static int url_host_is(const char *url, const char *host)
-{
-    const char *h;
-    size_t n;
-    return url_host_span(url, &h, &n) == 0 && strlen(host) == n && !strncasecmp(h, host, n);
-}
-
-/* Two URLs for the same host. */
-static int same_host(const char *a, const char *b)
-{
-    const char *h, *k;
-    size_t n, m;
-    return url_host_span(a, &h, &n) == 0 && url_host_span(b, &k, &m) == 0 && n == m && !strncasecmp(h, k, n);
-}
-
-/* The password in "scheme://user:pass@host...", where schema_redact_url
- * puts its "***": the span, or -1 (none, or an empty one). */
-static int url_pass_span(const char *url, const char **pass, size_t *len)
-{
-    const char *auth = url ? strstr(url, "://") : NULL;
-    if (!auth) return -1;
-    auth += 3;
-    const char *at = strrchr(auth, '@');
-    const char *colon = at ? memchr(auth, ':', (size_t)(at - auth)) : NULL;
-    if (!colon || colon + 1 == at) return -1;
-    *pass = colon + 1;
-    *len = (size_t)(at - colon - 1);
-    return 0;
-}
-
-/* A whole URL given as a path, its "***" given `pass`; 0, -1 (too long). */
-static int path_unredact(char *path, size_t cap, const char *pass)
-{
-    const char *p;
-    size_t n;
-    if (url_pass_span(path, &p, &n) < 0 || n != 3 || strncmp(p, SCHEMA_REDACTED, 3)) return 0;
-    char out[sizeof ((disc_manual_t *)0)->main_path];
-    size_t head = (size_t)(p - path);
-    int k = snprintf(out, sizeof out, "%.*s%s%s", (int)head, path, pass, p + 3);
-    if (k < 0 || (size_t)k >= sizeof out || (size_t)k >= cap) {
-        wipe(out, sizeof out);
+    if (strcmp(m->pass, SCHEMA_REDACTED) != 0) return 0;
+    /* The stored password never goes to an address the camera was not at. */
+    if (!stored->host[0] || strcasecmp(stored->host, m->host) != 0) {
+        snprintf(err, errcap, "the address changed: type the password again");
         return -1;
     }
-    memcpy(path, out, (size_t)k + 1);
-    wipe(out, sizeof out);
+    if (strlen(stored->password) >= sizeof m->pass) {
+        snprintf(err, errcap, "the stored password is too long for this form");
+        return -1;
+    }
+    snprintf(m->pass, sizeof m->pass, "%s", stored->password);
     return 0;
-}
-
-int disc_manual_unredact(disc_manual_t *m, const char *url, const char *sub_url, char *err, size_t errcap)
-{
-    const char *from = url, *p;
-    size_t n;
-    if (url_pass_span(from, &p, &n) < 0 && url_pass_span(from = sub_url, &p, &n) < 0) return 0;
-    const char *ask = "the address changed: type the password again";
-    char stored[sizeof m->pass];
-    if (n >= sizeof stored) n = sizeof stored - 1;
-    memcpy(stored, p, n);
-    stored[n] = 0;
-    int typed = m->pass[0] && strcmp(m->pass, SCHEMA_REDACTED) != 0;
-    if (!strcmp(m->pass, SCHEMA_REDACTED)) {
-        if (!url_host_is(from, m->host)) {
-            snprintf(err, errcap, "%s", ask);
-            wipe(stored, sizeof stored);
-            return -1;
-        }
-        memcpy(m->pass, stored, sizeof m->pass);
-    }
-    /* A whole URL with "***": the stored URL it is the redacted form of,
-     * else the password typed (or the stored one) put in. */
-    char *paths[] = { m->main_path, m->sub_path };
-    const char *olds[] = { url, sub_url };
-    int rc = 0;
-    for (int i = 0; i < 2 && !rc; ++i) {
-        const char *q;
-        size_t k;
-        if (url_pass_span(paths[i], &q, &k) < 0 || k != 3 || strncmp(q, SCHEMA_REDACTED, 3)) continue;
-        char red[sizeof m->main_path + 8];
-        int done = 0;
-        for (int j = 0; j < 2 && !done && !typed; ++j) {
-            if (!olds[j] || strlen(olds[j]) >= sizeof m->main_path) continue;
-            schema_redact_url(olds[j], red, sizeof red);
-            if (!strcmp(red, paths[i])) {
-                snprintf(paths[i], sizeof m->main_path, "%s", olds[j]);
-                done = 1;
-            }
-        }
-        if (done) continue;
-        if (!same_host(paths[i], from)) {       /* a whole URL: its own host counts */
-            snprintf(err, errcap, "%s", ask);
-            rc = -1;
-        } else if (path_unredact(paths[i], sizeof m->main_path, typed ? m->pass : stored) < 0) {
-            snprintf(err, errcap, "the stream URL is too long");
-            rc = -1;
-        }
-    }
-    wipe(stored, sizeof stored);
-    return rc;
-}
-
-/* `url` with its host `host`; 0, or -1. */
-static int url_with_host(const char *url, const char *host, char *out, size_t cap)
-{
-    const char *h;
-    size_t n;
-    if (url_host_span(url, &h, &n) < 0) return -1;
-    int k = snprintf(out, cap, "%.*s%s%s", (int)(h - url), url, host, h + n);
-    return k > 0 && (size_t)k < cap ? 0 : -1;
 }
 
 disc_rc_t disc_edit_camera(const disc_manual_t *m, int channel, const char *name, char *err, size_t errcap)
 {
     vigil_config_t *c = malloc(sizeof *c);
     disc_manual_t *mm = m ? malloc(sizeof *mm) : NULL;
-    char url[512], sub[512], onvif[sizeof c->cameras[0].onvif_url], *cams = NULL, *text = NULL;
-    const char *onv = NULL;
+    char *cams = NULL, *text = NULL;
+    cam_addr_t addr = { 0 };
     disc_rc_t rc = DISC_EPROTO;
-    url[0] = sub[0] = 0;
     err[0] = 0;
     if (!c || (m && !mm)) {
         snprintf(err, errcap, "out of memory");
         goto out;
     }
     unsigned gen = config_get(c);
-    if (channel < 1 || channel > g_max_ch || channel > c->n_cameras || !c->cameras[channel - 1].url[0]) {
+    if (channel < 1 || channel > g_max_ch || channel > c->n_cameras || !c->cameras[channel - 1].addr.protocol[0]) {
         rc = DISC_EINVAL;
         snprintf(err, errcap, "channel %d has no camera", channel);
         goto out;
@@ -1865,30 +1797,20 @@ disc_rc_t disc_edit_camera(const disc_manual_t *m, int channel, const char *name
     const config_camera_t *cam = &c->cameras[channel - 1];
     if (mm) {
         *mm = *m;
-        if (disc_manual_unredact(mm, cam->url, cam->sub_url, err, errcap) < 0) {
+        if (disc_manual_unredact(mm, &cam->addr, err, errcap) < 0) {
             rc = DISC_EINVAL;
             goto out;
         }
-        rc = disc_manual_urls(mm, url, sizeof url, sub, sizeof sub, err, errcap);
+        rc = disc_manual_addr(mm, &addr, err, errcap);
         if (rc != DISC_OK) goto out;
-        if (mm->kind == DISC_MANUAL_ONVIF) {
-            /* As adding sets it; a longer one is left as it was. */
-            int n = snprintf(onvif, sizeof onvif, "http://%s:%d/onvif/device_service", mm->host,
-                             mm->port > 0 ? mm->port : disc_manual_port(DISC_MANUAL_ONVIF));
-            if (n > 0 && (size_t)n < sizeof onvif) onv = onvif;
-        } else if (cam->onvif_url[0] && same_host(cam->onvif_url, cam->url) && !same_host(url, cam->url)) {
-            /* Its events and PTZ were at its old address: at the new one now. */
-            const char *h;
-            size_t n;
-            char host[130];
-            if (url_host_span(url, &h, &n) == 0 && n < sizeof host) {
-                snprintf(host, sizeof host, "%.*s", (int)n, h);
-                if (url_with_host(cam->onvif_url, host, onvif, sizeof onvif) == 0) onv = onvif;
-            }
-        }
+        /* ONVIF sets its device service as adding does; the others keep
+         * theirs (on the camera's host, wherever that is now). */
+        manual_onvif(mm, &addr);
     }
     cams = config_get_json("cameras", 0);
-    text = cams ? disc_cameras_edit(cams, channel, mm ? url : NULL, sub, name ? name : cam->name, onv) : NULL;
+    text = cams ? disc_cameras_edit(cams, channel, mm ? &addr : NULL, name ? name : cam->name,
+                                    mm && mm->kind == DISC_MANUAL_ONVIF)
+                : NULL;
     if (!text) {
         rc = DISC_EPROTO;
         snprintf(err, errcap, "out of memory");
@@ -1900,8 +1822,7 @@ out:
     if (text) wipe(text, strlen(text));
     free(cams);
     free(text);
-    wipe(url, sizeof url);
-    wipe(sub, sizeof sub);
+    wipe(&addr, sizeof addr);
     if (mm) wipe(mm, sizeof *mm);
     free(mm);
     if (c) wipe(c, sizeof *c);
@@ -2018,7 +1939,7 @@ int disc_assign_job(const char *key, int channel, unsigned proto, const char *us
 
 static int manual_ok(const disc_manual_t *m)
 {
-    return (unsigned)m->kind < 4 && m->host[0] && memchr(m->host, 0, sizeof m->host) &&
+    return (unsigned)m->kind < (unsigned)MANUAL_KINDS && m->host[0] && memchr(m->host, 0, sizeof m->host) &&
            memchr(m->user, 0, sizeof m->user) && memchr(m->pass, 0, sizeof m->pass) &&
            memchr(m->main_path, 0, sizeof m->main_path) && memchr(m->sub_path, 0, sizeof m->sub_path);
 }

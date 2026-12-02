@@ -49,7 +49,10 @@ extern const lv_image_dsc_t ui_icon_row_delete;    /* 18 px, trash.svg */
 extern const lv_image_dsc_t ui_icon_row_add;    /* 18 px, plus.svg */
 extern const lv_image_dsc_t ui_icon_row_diag;    /* 18 px, activity-heartbeat.svg */
 extern const lv_image_dsc_t ui_icon_row_preview;    /* 18 px, eye.svg */
+extern const lv_image_dsc_t ui_icon_row_camset;    /* 18 px, adjustments-horizontal.svg */
 extern const lv_image_dsc_t ui_icon_nav_ethernet;    /* 22 px, network.svg */
+extern const lv_image_dsc_t ui_icon_nav_image;    /* 22 px, aperture.svg */
+extern const lv_image_dsc_t ui_icon_nav_encoding;    /* 22 px, gauge.svg */
 extern const lv_image_dsc_t ui_icon_nav_wifi;    /* 22 px, wifi.svg */
 extern const lv_image_dsc_t ui_icon_nav_lte;    /* 22 px, antenna-bars-5.svg */
 extern const lv_image_dsc_t ui_icon_nav_ddns;    /* 22 px, world-www.svg */
@@ -66,6 +69,7 @@ extern const lv_image_dsc_t ui_icon_nav_maint;    /* 22 px, stethoscope.svg */
 extern const lv_image_dsc_t ui_icon_nav_quota;    /* 22 px, chart-pie.svg */
 extern const lv_image_dsc_t ui_icon_nav_nas;    /* 22 px, folder-share.svg */
 extern const lv_image_dsc_t ui_icon_nav_disk_groups;    /* 22 px, database.svg */
+extern const lv_image_dsc_t ui_icon_nav_raid;    /* 22 px, stack-2.svg */
 extern const lv_image_dsc_t ui_icon_nav_general;    /* 22 px, settings.svg */
 extern const lv_image_dsc_t ui_icon_nav_users;    /* 22 px, users.svg */
 extern const lv_image_dsc_t ui_icon_nav_groups;    /* 22 px, users-group.svg */

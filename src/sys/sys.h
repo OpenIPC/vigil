@@ -60,6 +60,11 @@ typedef struct {
      * or be watched while it runs (a download); the caller reaps it
      * (waitpid) or leaves that to init. */
     pid_t (*spawn)(const char *const *argv, const char *log);
+    /* Does `host` (a name or an IPv4 address) take a TCP connection on
+     * `port` within `timeout_ms`? 0 yes, -1 no. A mounted network share's
+     * server is asked this way: looking at the mount itself would hang
+     * on an NFS server that went away. */
+    int (*reach)(const char *host, int port, int timeout_ms);
 } sys_ops_t;
 
 /* Replace the actions; NULL members (or a NULL ops) are the real ones. */
@@ -96,6 +101,12 @@ long sys_read(const char *path, char *buf, size_t cap);
 char *sys_read_line(const char *path, char *buf, size_t cap);
 long long sys_read_ll(const char *path, long long dflt);
 int sys_exists(const char *path);
+
+/* Is kernel module `mod` (e.g. "cifs", "md-mod") there for the running
+ * kernel: named by its modules.dep or modules.builtin, with any .ko
+ * suffix (.ko, .ko.xz, .ko.zst …)? Without a modules.dep, its directory
+ * is walked instead. Only the running kernel's modules count. */
+int sys_kmod_present(const char *mod);
 
 /* Replace `path` (under the root) with `data`: a new file beside it,
  * fsync, rename, fsync of the directory; `mode` for the new file. 0, or

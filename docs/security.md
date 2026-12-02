@@ -6,7 +6,7 @@ encrypted with AES-256-GCM under one key that lives in a file of its own.
 
 | What | File | Kept as |
 |---|---|---|
-| The cameras' passwords (in `cameras[].url` and `sub_url`) | `/etc/vigil.yaml` | sealed, inside the URL: `rtsp://admin:enc:v1:…@10.0.0.2/stream` |
+| The cameras' passwords (`cameras[].password`) | `/etc/vigil.yaml` | sealed: `password: "enc:v1:…"`; never written into a URL |
 | `smtp.password`, `ddns.password`, `nas[].password`, `p2p[].network` (a Camex network's name is its key) | `/etc/vigil.yaml` | sealed: `password: "enc:v1:…"`, `network: "enc:v1:…"` |
 | vigil's users' passwords | `/etc/vigil.users.yaml` (`api.users`) | a `crypt(3)` hash (`password`) **and** sealed (`password_enc`) |
 | The system account's (`root`) password | `/etc/shadow` (`api.shadow`), and `/etc/vigil.users.yaml` | a `crypt(3)` hash in the shadow file; sealed in the users file's `system` section |
@@ -29,10 +29,12 @@ fixed or removed.
 
 A sealed value is `enc:v1:` and the base64 of a fresh 12-byte nonce, the
 ciphertext and GCM's 16-byte tag. The field it belongs to is the cipher's
-additional data — `config:cameras[0].url`, `config:smtp.password`,
+additional data — `config:cameras[0].password`, `config:smtp.password`,
 `users:anna.password`, `users:system:root.password` — so a value copied
 into another field, another user or another camera's place does not open
-there. The cipher is mbedTLS's (`libmbedcrypto`, already on OpenIPC
+there. (A camera's password in an older file, sealed inside its URL, is
+opened under its old name, `config:cameras[0].url`, when the file is
+converted: [api.md](api.md#the-configuration-file).) The cipher is mbedTLS's (`libmbedcrypto`, already on OpenIPC
 images); `src/core/secret.c`.
 
 ### Random numbers just after power-on

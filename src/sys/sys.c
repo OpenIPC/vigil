@@ -5,12 +5,14 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <libgen.h>
+#include <netdb.h>
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
 #include <spawn.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <dirent.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -102,6 +104,66 @@ char *sys_read_line(const char *path, char *buf, size_t cap)
     buf[strcspn(buf, "\n")] = 0;
     sys_trim(buf);
     return buf;
+}
+
+/* "…/<mod>.ko" followed by nothing, ':' or a compression suffix. */
+static int kmod_named(const char *line, const char *mod)
+{
+    size_t ml = strlen(mod);
+    for (const char *p = line; (p = strstr(p, mod)) != NULL; ++p) {
+        if (p != line && p[-1] != '/') continue;
+        if (strncmp(p + ml, ".ko", 3)) continue;
+        char next = p[ml + 3];
+        if (!next || next == ':' || next == '.' || next == '\n' || next == ' ') return 1;
+    }
+    return 0;
+}
+
+/* <mod>.ko* anywhere under `dir` (a board without depmod's files). */
+static int kmod_walk(const char *dir, const char *mod, int depth)
+{
+    char p[512];
+    DIR *d = opendir(sys_path(p, sizeof p, dir));
+    if (!d) return 0;
+    int found = 0;
+    struct dirent *e;
+    while (!found && (e = readdir(d)) != NULL) {
+        if (e->d_name[0] == '.') continue;
+        if (kmod_named(e->d_name, mod)) {
+            found = 1;
+            break;
+        }
+        char sub[512];
+        struct stat st;
+        snprintf(sub, sizeof sub, "%s/%s", dir, e->d_name);
+        if (depth > 0 && stat(sys_path(p, sizeof p, sub), &st) == 0 && S_ISDIR(st.st_mode))
+            found = kmod_walk(sub, mod, depth - 1);
+    }
+    closedir(d);
+    return found;
+}
+
+int sys_kmod_present(const char *mod)
+{
+    char rls[64], rel[160], p[512], line[512];
+    sys_read_line("/proc/sys/kernel/osrelease", rls, sizeof rls);
+    if (!rls[0] || !mod[0]) return 0;
+    /* The lists, read a line at a time: a desktop's modules.dep is about
+     * a megabyte, and walking its tree took seconds per question. */
+    int lists = 0;
+    for (int k = 0; k < 2; ++k) {
+        snprintf(rel, sizeof rel, "/lib/modules/%s/%s", rls, k ? "modules.builtin" : "modules.dep");
+        FILE *f = fopen(sys_path(p, sizeof p, rel), "r");
+        if (!f) continue;
+        ++lists;
+        int found = 0;
+        while (!found && fgets(line, sizeof line, f)) found = kmod_named(line, mod);
+        fclose(f);
+        if (found) return 1;
+    }
+    if (lists) return 0;
+    snprintf(rel, sizeof rel, "/lib/modules/%s", rls);
+    return kmod_walk(rel, mod, 6);
 }
 
 long long sys_read_ll(const char *path, long long dflt)
@@ -388,10 +450,32 @@ static pid_t real_spawn(const char *const *argv, const char *log)
     return pid;
 }
 
+static int real_reach(const char *host, int port, int timeout_ms)
+{
+    char ps[8];
+    snprintf(ps, sizeof ps, "%d", port);
+    struct addrinfo hints = { .ai_family = AF_INET, .ai_socktype = SOCK_STREAM }, *res = NULL;
+    if (getaddrinfo(host, ps, &hints, &res) != 0 || !res) return -1;
+    int fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0), rc = -1;
+    if (fd >= 0) {
+        if (connect(fd, res->ai_addr, res->ai_addrlen) == 0) {
+            rc = 0;
+        } else if (errno == EINPROGRESS) {
+            struct pollfd p = { .fd = fd, .events = POLLOUT };
+            int err = 0;
+            socklen_t l = sizeof err;
+            if (poll(&p, 1, timeout_ms) == 1 && getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &l) == 0 && !err) rc = 0;
+        }
+        close(fd);
+    }
+    freeaddrinfo(res);
+    return rc;
+}
+
 static const sys_ops_t REAL = {
     .run = real_run, .have = real_have, .sethostname = real_sethostname, .settime = real_settime,
     .mount = real_mount, .umount = real_umount, .reread_parts = real_reread_parts, .ifaddr = real_ifaddr, .klog = real_klog,
-    .spawn = real_spawn,
+    .spawn = real_spawn, .reach = real_reach,
 };
 
 static sys_ops_t g_ops = REAL;
@@ -402,7 +486,7 @@ void sys_set_ops(const sys_ops_t *ops)
     if (!ops) return;
 #define TAKE(m) if (ops->m) g_ops.m = ops->m
     TAKE(run); TAKE(have); TAKE(sethostname); TAKE(settime); TAKE(mount); TAKE(umount);
-    TAKE(reread_parts); TAKE(ifaddr); TAKE(klog); TAKE(spawn);
+    TAKE(reread_parts); TAKE(ifaddr); TAKE(klog); TAKE(spawn); TAKE(reach);
 #undef TAKE
 }
 

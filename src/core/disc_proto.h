@@ -46,6 +46,8 @@
 #include <stdint.h>
 #include <time.h>
 
+#include "cam_addr.h"
+
 #define DISC_NETIP 1u
 #define DISC_ONVIF 2u
 #define DISC_DHIP  4u
@@ -180,22 +182,29 @@ void disc_merge(disc_device_t *d, const disc_device_t *in);
  * as its answers arrive and redraw only when there is news. */
 int disc_table_add(disc_device_t *tab, int *n, int max, const disc_device_t *in);
 
-/* Text that can go into a camera URL as user or password: no ':' (user),
- * '@', '/', '?', '#', white space, control characters, quotes or '\'. */
+/* A user (is_user) or a password vigil can log in to a camera with: any
+ * text that fits cam_addr_t (CAM_USER_MAX, CAM_PASS_MAX). */
 int disc_cred_ok(const char *s, int is_user);
 
-/* The source URLs for `d` over `proto` (DISC_NETIP or DISC_DHIP: fixed
- * forms; ONVIF needs GetStreamUri, discovery.c) with credentials:
- *   NETIP  netip://user:pass@ip:port/?ch=0&stream=main   (sub: derived)
- *   DHIP   rtsp://user:pass@ip:554/cam/realmonitor?channel=1&subtype=0
- *          sub_url ...subtype=1
- * 0, or -1 (unsupported, credentials that a URL cannot carry, too long). */
-int disc_url(const disc_device_t *d, unsigned proto, const char *user, const char *pass,
-             char *url, size_t ucap, char *sub, size_t scap);
-
-/* The host of a camera URL ("rtsp://u:p@10.0.0.5:554/x" -> "10.0.0.5"),
- * "" for capture: and malformed ones. */
-void disc_url_host(const char *url, char *host, size_t cap);
+/* The camera for `d` over `proto` (DISC_NETIP or DISC_DHIP: fixed forms;
+ * ONVIF needs GetStreamUri, discovery.c), logging in as `user` (""
+ * admin) with `pass`:
+ *   NETIP  protocol netip, the search answer's port (34567), channel 0,
+ *          stream main (sub-stream: derived)
+ *   DHIP   protocol rtsp, port 554, path /cam/realmonitor?channel=1&subtype=0,
+ *          sub_path ...subtype=1; with disc_set_dahua_native(1) Dahua's own
+ *          protocol instead: protocol dahua, the answer's port (37777),
+ *          channel 0, stream main (sub: derived)
+ * 0, or -1 (unsupported, credentials too long). */
+/* discovery.dahua_native: whether disc_addr gives a DHIP device over
+ * Dahua's own protocol rather than its RTSP path (off by default; set from
+ * the configuration by each discovery job). Any thread. */
+void disc_set_dahua_native(int on);
+int  disc_dahua_native(void);
+/* disc_addr with `native` given rather than the setting's. */
+int disc_addr_with(const disc_device_t *d, unsigned proto, int native, const char *user, const char *pass,
+                   cam_addr_t *a);
+int disc_addr(const disc_device_t *d, unsigned proto, const char *user, const char *pass, cam_addr_t *a);
 
 /* IPv4 helpers: dotted quad <-> host-order u32. -1 if malformed. */
 int  disc_ip_parse(const char *s, uint32_t *v);

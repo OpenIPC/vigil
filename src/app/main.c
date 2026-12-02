@@ -14,7 +14,9 @@
  *   -> ptz_start (the cameras' PTZ: a worker per channel once used),
  *      talk_apply (talking to the cameras: a worker per session)
  *   -> det_apply (the cameras' detection settings, detect.h: read and
- *      written only when asked)
+ *      written only when asked), cs_apply (the cameras' own image,
+ *      encoding and OSD settings, camset.h: the same; a new encoding
+ *      makes its channel connect again)
  *   -> alarm_start (the alarm rules' worker, alarm.h: camera events and
  *      the recorder's own alarms to their actions)
  *   -> api_start (HTTP/WebSocket API on its own threads, if configured),
@@ -27,7 +29,7 @@
  *      (channels_apply)
  *   -> SIGINT/SIGTERM: api_stop, alarm_stop (the buzzer off),
  *      ptz_shutdown (every move stopped), talk_shutdown (every talk
- *      ended), det_shutdown,
+ *      ended), det_shutdown, cs_shutdown,
  *      channels_stop, hal_shutdown.
  */
 #include <dirent.h>
@@ -60,6 +62,7 @@
 #include "hal.h"
 #include "hal_display.h"
 #include "hal_audio.h"
+#include "health.h"
 #include "log.h"
 #include "logs.h"
 #include "mgmt.h"
@@ -72,6 +75,7 @@
 #include "ptz.h"
 #include "talk.h"
 #include "talk_local.h"
+#include "camset.h"
 #include "detect.h"
 #include "onvif_events.h"
 #include "rtsp_server.h"
@@ -80,6 +84,7 @@
 #include "sys_disk.h"
 #include "snapshot.h"
 #include "web.h"
+#include "wdog.h"
 
 static volatile sig_atomic_t g_stop;
 
@@ -467,10 +472,16 @@ static void recorder_id(char *id, size_t cap, char *host, size_t hcap)
 }
 
 /* A recording target named by its disk ("uuid:..."): where that disk is
- * mounted now, whatever its device is called (rec_store_set_resolver). */
+ * mounted now, whatever its device is called (rec_store_set_resolver).
+ * Under a test's root (VIGIL_SYS_ROOT) the mount point is that root's
+ * directory, as every other path of the system is; on a device the same. */
 static int resolve_disk(const char *disk, char *mnt, size_t cap, char *why, size_t wcap)
 {
-    return sys_disk_find(disk, mnt, cap, NULL, 0, why, wcap);
+    char at[192];
+    if (cap) mnt[0] = 0;
+    if (sys_disk_find(disk, at, sizeof at, NULL, 0, why, wcap) < 0) return -1;
+    sys_path(mnt, cap, at);
+    return 0;
 }
 
 static void apply_store(const vigil_config_t *c)
@@ -492,9 +503,8 @@ static void apply_ptz(const vigil_config_t *c)
     int n = c->n_cameras < PTZ_CH_MAX ? c->n_cameras : PTZ_CH_MAX;
     memset(cams, 0, sizeof cams);
     for (int i = 0; i < n; ++i) {
-        snprintf(cams[i].url, sizeof cams[i].url, "%s", c->cameras[i].url);
+        cams[i].addr = c->cameras[i].addr;
         snprintf(cams[i].mode, sizeof cams[i].mode, "%s", c->cameras[i].ptz[0] ? c->cameras[i].ptz : "auto");
-        snprintf(cams[i].onvif_url, sizeof cams[i].onvif_url, "%s", c->cameras[i].onvif_url);
         cams[i].enabled = c->cameras[i].enabled;
     }
     ptz_apply(cams, n);
@@ -508,7 +518,7 @@ static void apply_talk(const vigil_config_t *c)
     int n = c->n_cameras < TALK_CH_MAX ? c->n_cameras : TALK_CH_MAX;
     memset(cams, 0, sizeof cams);
     for (int i = 0; i < n; ++i) {
-        snprintf(cams[i].url, sizeof cams[i].url, "%s", c->cameras[i].url);
+        cams[i].addr = c->cameras[i].addr;
         snprintf(cams[i].mode, sizeof cams[i].mode, "%s", c->cameras[i].talk[0] ? c->cameras[i].talk : "auto");
         cams[i].enabled = c->cameras[i].enabled;
     }
@@ -523,12 +533,25 @@ static void apply_detect(const vigil_config_t *c)
     int n = c->n_cameras < DET_CH_MAX ? c->n_cameras : DET_CH_MAX;
     memset(cams, 0, sizeof cams);
     for (int i = 0; i < n; ++i) {
-        snprintf(cams[i].url, sizeof cams[i].url, "%s", c->cameras[i].url);
+        cams[i].addr = c->cameras[i].addr;
         snprintf(cams[i].events, sizeof cams[i].events, "%s", c->cameras[i].events[0] ? c->cameras[i].events : "auto");
-        snprintf(cams[i].onvif_url, sizeof cams[i].onvif_url, "%s", c->cameras[i].onvif_url);
         cams[i].enabled = c->cameras[i].enabled;
     }
     det_apply(cams, n);
+    memset(cams, 0, sizeof cams);
+}
+
+/* The cameras as their own settings take them (cs_apply). */
+static void apply_camset(const vigil_config_t *c)
+{
+    static cs_camera_t cams[CS_CH_MAX];
+    int n = c->n_cameras < CS_CH_MAX ? c->n_cameras : CS_CH_MAX;
+    memset(cams, 0, sizeof cams);
+    for (int i = 0; i < n; ++i) {
+        cams[i].addr = c->cameras[i].addr;
+        cams[i].enabled = c->cameras[i].enabled;
+    }
+    cs_apply(cams, n);
     memset(cams, 0, sizeof cams);
 }
 
@@ -652,7 +675,9 @@ static void apply_config_(void)
     apply_ptz(&c);
     apply_talk(&c);
     apply_detect(&c);
+    apply_camset(&c);
     alarm_apply(&c);
+    wdog_apply(c.watchdog.enabled, c.watchdog.timeout);
     apply_output(c.display.output);
     apply_output_adj(&c.display, 0);
     channels_set_aspect(video_aspect(c.display.video_aspect));
@@ -752,15 +777,21 @@ int main(int argc, char **argv)
     vigil_config_t cfg;
     config_get(&cfg);
     /* A value that does not fit is refused, not shortened: a shortened URL
-     * or path can still be valid, and name another camera or directory. */
+     * or path can still be valid, and name another camera or directory.
+     * -c takes a camera as the URL older files had (cam_addr_from_url:
+     * the credentials as written), for a quick run. */
     int too_long = 0;
-    for (int i = 0; i < n_urls; ++i)
-        if (strlen(urls[i]) >= sizeof cfg.cameras[0].url) {
-            char red[sizeof cfg.cameras[0].url];
+    static cam_addr_t cli_cams[CHANNEL_MAX];
+    for (int i = 0; i < n_urls; ++i) {
+        char why[96];
+        memset(&cli_cams[i], 0, sizeof cli_cams[i]);
+        if (cam_addr_from_url(urls[i], &cli_cams[i], why, sizeof why) < 0) {
+            char red[512];
             schema_redact_url(urls[i], red, sizeof red);
-            vg_log("-c %.64s...: too long (at most %zu bytes)", red, sizeof cfg.cameras[0].url - 1);
+            vg_log("-c %.64s: %s", red, why);
             too_long = 1;
         }
+    }
     if (rec_dir && strlen(rec_dir) >= sizeof cfg.record.path) {
         vg_log("-o %.64s...: too long (at most %zu bytes)", rec_dir, sizeof cfg.record.path - 1);
         too_long = 1;
@@ -774,13 +805,16 @@ int main(int argc, char **argv)
         for (int i = 0; i < n_urls; ++i) {
             config_camera_t *cam = &cfg.cameras[i];
             memset(cam, 0, sizeof *cam);
-            snprintf(cam->url, sizeof cam->url, "%s", urls[i]);
+            cam->addr = cli_cams[i];
+            cam_addr_wipe(&cli_cams[i]);
+            if (!cam->addr.stream[0]) snprintf(cam->addr.stream, sizeof cam->addr.stream, "main");
             snprintf(cam->events, sizeof cam->events, "auto");
             snprintf(cam->audio, sizeof cam->audio, "auto");
             snprintf(cam->metadata, sizeof cam->metadata, "auto");
             snprintf(cam->snapshot_on_event, sizeof cam->snapshot_on_event, "off");
             snprintf(cam->record_sub, sizeof cam->record_sub, "off");
             snprintf(cam->ai_push, sizeof cam->ai_push, "auto");
+            snprintf(cam->time_sync, sizeof cam->time_sync, "off");
             cam->enabled = 1;
             snprintf(cam->ptz, sizeof cam->ptz, "auto");
             snprintf(cam->talk, sizeof cam->talk, "auto");
@@ -827,12 +861,18 @@ int main(int argc, char **argv)
     else snprintf(logdir, sizeof logdir, "%s", LOGS_DIR);
     if (logs_start(logdir, alarm_feed_poll) < 0) vg_log("logs: cannot start their thread; the alarm and operation logs stay in memory");
     oplog_push("", "system", "start", "vigild " VIGIL_VERSION);
+    /* The hardware watchdog (wdog.h), armed before the platform comes up,
+     * so a board that hangs in its init resets too: "start" stands for the
+     * main loop until that turns. */
+    int start_hb = health_add("start", HEALTH_START_MS);
+    wdog_apply(cfg.watchdog.enabled, cfg.watchdog.timeout);
 
     vg_mode_t out = { SCREEN_W, SCREEN_H, 60 };
     if (config_output_mode(cfg.display.output, &out.w, &out.h, &out.hz) < 0) vg_log("display.output: bad");
     snprintf(g_output, sizeof g_output, "%s", cfg.display.output);
     if (hal_init(SCREEN_W, SCREEN_H, &out) < 0) {
         vg_log("platform init failed");
+        wdog_stop(1);
         logs_stop();
         log_to_syslog_stop();
         return 1;
@@ -884,6 +924,8 @@ int main(int argc, char **argv)
         apply_ptz(&running);
         apply_talk(&running);
         apply_detect(&running);
+        cs_set_reconnect(channels_reconnect);
+        apply_camset(&running);
         alarm_set_ops(&k_alarm_ops);
         alarm_apply(&running);
         if (alarm_start() < 0) vg_log("alarm: cannot start its worker; the alarm rules do nothing");
@@ -896,7 +938,16 @@ int main(int argc, char **argv)
          * (or into a WAV file, -a CH:WAV). */
         if ((caps->audio_out || audio_wav) && audio_out_start(audio_wav) < 0) vg_log("audio: cannot start its thread");
         if (audio_ch > 0) audio_out_select(audio_ch - 1);
+        health_del(start_hb);
+        start_hb = -1;
         rc = frontend_run(run_secs, &g_stop, apply_config) < 0 ? 1 : 0;
+        /* A reboot vigild asked for (the UI, the API, the schedule) keeps
+         * the watchdog fed through the stop, then counting (wdog_stop):
+         * a reboot that hangs is finished by it. Any other stop
+         * (S95vigil stop, sysupgrade, a shutdown) disarms it now, so that
+         * nothing that follows -- a flash, a halt -- is reset under it. */
+        if (mgmt_power_pending() == MGMT_POWER_REBOOT) wdog_stopping();
+        else wdog_disarm(mgmt_power_pending() == MGMT_POWER_NONE ? "vigild stopping" : "shutdown or reset");
         audio_out_stop();
         /* Stopped by sysupgrade (S95vigil stop) under an upgrade: the
          * screen's last picture says "do not power off" until the board
@@ -916,6 +967,7 @@ int main(int argc, char **argv)
         talk_local_shutdown();
         talk_shutdown();                /* every camera told to stop talking */
         det_shutdown();
+        cs_shutdown();
         snapshot_stop();
         disc_shutdown();
         mgmt_stop();
@@ -931,6 +983,8 @@ int main(int argc, char **argv)
     logs_stop();                        /* written out: the disk, the flash copies */
     vg_log("stopped");
     /* Reboot or shutdown asked for (UI, API): after the clean stop. */
+    health_del(start_hb);
+    wdog_stop(mgmt_power_pending() != MGMT_POWER_REBOOT);
     if (mgmt_power_pending() != MGMT_POWER_NONE) mgmt_power_run(mgmt_power_pending());
     log_to_syslog_stop();
     return rc;

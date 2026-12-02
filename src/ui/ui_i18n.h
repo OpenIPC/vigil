@@ -35,6 +35,7 @@
     X(S_DISK_MAINT, "Disk Maintenance") \
     X(S_DISK_QUOTA, "Disk Quota") \
     X(S_DISK_GROUPS, "Disk Groups") \
+    X(S_RAID, "RAID") \
     X(S_NET_STORAGE, "Network Storage") \
     X(S_GENERAL, "General") \
     X(S_USERS, "Users") \
@@ -87,7 +88,46 @@
     X(S_LOGGED_OUT, "Logged out") \
     X(S_BACKUP, "Backup") \
     X(S_SEARCH, "Search") \
-    X(S_JOBS, "Jobs")
+    X(S_JOBS, "Jobs") \
+    X(S_CHANNEL, "Channel") \
+    X(S_COPY_ALL_CHANNELS, "Copy to all channels") \
+    X(S_WEEK_COPIED_CHANNELS, "This week copied to every channel") \
+    X(S_DISK, "Disk") \
+    X(S_CAPACITY, "Capacity") \
+    X(S_USED, "Used") \
+    X(S_MODE, "Mode") \
+    X(S_GROUP, "Group") \
+    X(S_STATE, "State") \
+    X(S_HEALTH, "Health") \
+    X(S_RECORD, "Record") \
+    X(S_READ_ONLY, "Read only") \
+    X(S_NOT_USED, "Not used") \
+    X(S_COPY, "Copy") \
+    X(S_DISKS_NOTE, "Mode: Record: new video goes to the disk of its group with the most room, and when all of " \
+                    "the group's disks are full its oldest video is overwritten. Read only: its recordings are " \
+                    "played back, nothing is written. Not used: nothing is recorded onto it. A disk is known by " \
+                    "its filesystem's ID wherever it is plugged in; which channels record onto which disks: " \
+                    "Disk Groups. Health: the disk's SMART, in Disk Maintenance.") \
+    X(S_NONE, "none") \
+    X(S_DAYS, "days") \
+    X(S_NO_LIMIT, "no limit") \
+    X(S_QUOTAS, "Quotas") \
+    X(S_NAME, "Name") \
+    X(S_CHANNELS, "Channels") \
+    X(S_MAIN_STREAMS, "Main streams") \
+    X(S_SUB_STREAMS, "Sub-streams") \
+    X(S_NO_QUOTAS, "No quotas: every channel may use the whole disk.") \
+    X(S_ADD_QUOTA, "Add quota") \
+    X(S_NEW_QUOTA, "New quota") \
+    X(S_QUOTA_CHANNELS_HELP, "Lit: in this quota. A channel is in one quota at most: lit here, it leaves the one " \
+                             "it was in. Dimmed: no camera yet.") \
+    X(S_MAX_SIZE_GB, "Max size (GB)") \
+    X(S_MAX_DAYS, "Max days") \
+    X(S_DONE, "Done") \
+    X(S_RECORD_SUB, "Record sub-stream too") \
+    X(S_QUOTA_NOTE, "A quota limits what its channels keep: their recordings together stay within its size, the " \
+                    "oldest of them going first, and none is kept longer than its days (checked once a minute). " \
+                    "A channel in no quota is limited only by the disk (Basic: when the disk is full).")
 
 typedef enum {
 #define UI_STR_ID(id, en) id,

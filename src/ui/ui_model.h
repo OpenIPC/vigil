@@ -299,16 +299,19 @@ typedef struct {
     char ip[16];                    /* "": the next free one from the start address */
 } ui_disc_ip_t;
 
-/* A camera entered by hand (Channels -> Manual add). */
-typedef enum { UI_MANUAL_NETIP, UI_MANUAL_ONVIF, UI_MANUAL_DAHUA, UI_MANUAL_RTSP } ui_manual_kind_t;
+/* A camera entered by hand (Channels -> Manual add). DAHUA: its RTSP
+ * paths; DAHUA_TCP: Dahua's own protocol (protocol dahua, port 37777). */
+typedef enum {
+    UI_MANUAL_NETIP, UI_MANUAL_ONVIF, UI_MANUAL_DAHUA, UI_MANUAL_RTSP, UI_MANUAL_DAHUA_TCP
+} ui_manual_kind_t;
 
 typedef struct {
     ui_manual_kind_t kind;
     char host[128];                 /* address or host name */
     int  port;                      /* 0: the protocol's */
-    char user[64], pass[64];
+    char user[64], pass[128];       /* any characters */
     int  dev_channel;               /* 1-based, of an NVR/DVR */
-    char main_path[256], sub_path[256];     /* RTSP: paths or whole URLs */
+    char main_path[256], sub_path[256];     /* RTSP: paths (or URLs on host:port, no credentials) */
     int  stored;                    /* editing channel `stored` (1-based): a password "***" is
                                      * its camera's stored one; 0: adding */
 } ui_manual_t;
@@ -466,7 +469,34 @@ typedef struct {
     char state[24];
     char uuid[40], label[32];       /* the filesystem's (a recording target names the disk by them) */
     int  usb;
+    int  raid;                      /* an md array itself (md0) */
+    char array[16];                 /* the array it is a member of ("" none) */
 } ui_disk_t;
+
+/* A RAID array (sys_raid.h), as Storage > RAID shows it. The states worst
+ * first, as sys_raid's. */
+enum { UI_RAID_FAILED, UI_RAID_INACTIVE, UI_RAID_DEGRADED, UI_RAID_REBUILDING, UI_RAID_RESYNCING,
+       UI_RAID_CHECKING, UI_RAID_CLEAN };
+enum { UI_RAID_M_OK, UI_RAID_M_REBUILDING, UI_RAID_M_SPARE, UI_RAID_M_FAILED, UI_RAID_M_MISSING };
+#define UI_RAID_MAX     8
+#define UI_RAID_MEMBERS 8
+
+typedef struct {
+    char disk[32];                  /* "" a missing slot */
+    int  slot;                      /* -1 none */
+    int  state;                     /* UI_RAID_M_* */
+} ui_raid_member_t;
+
+typedef struct {
+    char name[16], level[12];       /* "md0", "raid1" */
+    int  raid_disks, degraded, state;
+    int  progress;                  /* of a resync or rebuild, per mille; -1 none */
+    long eta;                       /* s left of it; -1 not known */
+    unsigned long long size;
+    char fs[16], mnt[128];
+    int  n;
+    ui_raid_member_t m[UI_RAID_MEMBERS];
+} ui_raid_t;
 
 /* A recording target (rec_store.h: a disk or a share recorded onto), as
  * Disk Manager shows it. */
@@ -482,7 +512,7 @@ typedef struct {
     int  fault;                     /* 0, 1 its disk missing, 2 failing (an alarm) */
     int  health;                    /* its disk's SMART verdict: UI_SMART_*; -1 none (a share, not read) */
     unsigned long long size, used;
-    long long oldest;               /* its oldest video, Unix seconds; 0 none */
+    long long oldest, newest;       /* its oldest and newest video, Unix seconds; 0 none */
     unsigned writing;               /* bit c: CAMc+1 writing there */
 } ui_rec_target_t;
 
@@ -534,6 +564,8 @@ enum { UI_SCAN_IDLE, UI_SCAN_RUNNING, UI_SCAN_PAUSED, UI_SCAN_DONE, UI_SCAN_STOP
 
 typedef struct {
     int    state, mode, read_instead;
+    int    compare;                 /* Write: reads back and compares */
+    int    rec_paused;              /* recording onto the disk suspended for the scan */
     char   disk[32], model[64], serial[24];
     unsigned long long start, end, lba, blocks_done, blocks_total;
     unsigned long long counts[UI_SCAN_CLASSES];
@@ -548,6 +580,19 @@ typedef struct {
     int    cells;
     unsigned char map[UI_SCAN_MAP]; /* 0 not yet, 1 + class */
 } ui_scan_t;
+
+/* What a scan of a disk would touch (mgmt_scan_impact): its mounts, the
+ * recording targets on it, the cameras that would stop recording and
+ * those that would carry on onto their group's other disks (bit c:
+ * channel c + 1), whether it holds the system or is in an array (`array`
+ * a running one; `md_member` also one that did not assemble). */
+typedef struct {
+    int      mounted, recorded, system, md_member;
+    char     array[16];
+    unsigned stop_cams, move_cams;
+} ui_scan_impact_t;
+#define UI_SCAN_PAUSE_REC 1u        /* scan_start's flags: Read / Verify suspend recording onto the disk */
+#define UI_SCAN_COMPARE   2u        /* Write reads back and compares */
 
 /* A time zone as fields (minutes east of UTC; rules: month 1..12, week
  * 1..5 (5 = last), weekday 0..6 (0 = Sunday), minutes after midnight). */
@@ -640,6 +685,18 @@ typedef struct {
     int       ours;                 /* named for this recorder's SoC */
 } ui_fw_file_t;
 
+/* Operation > Maintenance: the scheduled reboot and the watchdog now. */
+typedef struct {
+    int       reboot_on;            /* a schedule in force */
+    long long reboot_next;          /* its next time, 0 */
+    long long reboot_held;          /* the time held off now (busy), 0 */
+    char      reboot_why[128];      /* what holds it */
+    char      reboot_last[160];     /* the last thing it did, "" */
+    int       wd_enabled, wd_armed, wd_fed, wd_timeout, wd_magic_close;
+    char      wd_driver[32];        /* the driver's name, "" */
+    char      wd_state[192];        /* in words */
+} ui_maint_t;
+
 /* Permissions, users.h's PERM_* bits (the bridge asserts they agree). */
 enum {
     UI_PERM_LIVE = 1u << 0, UI_PERM_PLAYBACK = 1u << 1, UI_PERM_PTZ = 1u << 2, UI_PERM_CAMERAS = 1u << 3,
@@ -691,10 +748,6 @@ typedef struct {
 
     int  (*job)(int id, ui_mjob_t *j);              /* 0, or -1 when forgotten */
 
-    /* The recording pool in a few lines (docs/recording.md): its state,
-     * size and chunks, the oldest video of each camera, a rebuild under
-     * way. Returns the lines (0: no pool set up). */
-    int  (*rec_pool)(char *out, size_t cap);
     /* configuration export and import, the resets (NULL: not in this
      * build). Each of cfg_export, cfg_import and cfg_reset starts the
      * work on a thread of its own (the key derivation alone takes a
@@ -718,15 +771,29 @@ typedef struct {
     /* the recording targets now (record_targets, or record.path's one) */
     int  (*rec_targets)(ui_rec_target_t *out, int max);
 
+    /* RAID (Storage > RAID): raid_supported 0, or -1 with why; the levels
+     * this system makes, mirror first; the arrays now. The changes are
+     * jobs (their id, or < 0 with err): create of whole disks, formatted
+     * and mounted; replace a member ("" the failed and missing ones) with
+     * a disk, rebuilt onto; delete. */
+    int  (*raid_supported)(char *why, size_t cap);
+    int  (*raid_levels)(char out[][8], int max);
+    int  (*raids)(ui_raid_t *out, int max);
+    int  (*raid_create)(const char *level, const char *const *disks, int n, char *err, size_t cap);
+    int  (*raid_replace)(const char *md, const char *member, const char *disk, char *err, size_t cap);
+    int  (*raid_delete)(const char *md, char *err, size_t cap);
+
     /* disk maintenance: SMART (smart_read is a job; smart_get the last
      * read, 0, or -1 before one), self-tests (1 short, 2 extended, 0
-     * abort), the surface scan (scan_start 0 or < 0 with err; Write
-     * needs `confirm` = the disk's name) */
+     * abort), the surface scan (scan_start 0 started, > 0 a job that
+     * starts it, < 0 with err; Write needs `confirm` = the disk's name,
+     * which the page fills after its red button; flags UI_SCAN_*) */
     int  (*smart_read)(const char *disk, char *err, size_t cap);
     int  (*smart_get)(const char *disk, ui_smart_t *out);
     int  (*selftest)(const char *disk, int type, char *err, size_t cap);
     int  (*scan_start)(const char *disk, int mode, unsigned long long start, unsigned long long end,
-                       unsigned block, const char *confirm, char *err, size_t cap);
+                       unsigned block, const char *confirm, unsigned flags, char *err, size_t cap);
+    int  (*scan_impact)(const char *disk, ui_scan_impact_t *out);   /* 0, -1 */
     void (*scan_get)(ui_scan_t *out);
     int  (*scan_pause)(int on);
     int  (*scan_stop)(void);
@@ -787,6 +854,10 @@ typedef struct {
     int  (*fw_confirm)(char *err, size_t cap);
     int  (*fw_cancel)(void);
     void (*fw_dismiss)(void);
+
+    /* the scheduled reboot and the hardware watchdog now (NULL: not in
+     * this build) */
+    void (*maint)(ui_maint_t *m);
 
     /* P2P: camex on the image (1, with its path), each saved network's
      * client in their order (the count) */
@@ -1015,6 +1086,111 @@ typedef struct {
      * no playback screen in this build (the page says so). */
     void (*play)(int ch, long long t);
 } ui_ai_t;
+
+/* ---- a camera's own settings (Channels -> Camera settings) --------------------------- */
+
+/* As the core has them (camset.h, the same layout: ui_cam_bridge.c checks
+ * it): what the camera offers, in its own units, and how it is set. */
+#define UI_CS_STREAMS 2
+#define UI_CS_RES_MAX 24
+#define UI_CS_NAME    64
+#define UI_CS_REFUSED 4
+enum { UI_CS_PART_IMAGE = 1u, UI_CS_PART_ENC = 2u, UI_CS_PART_OSD = 4u };
+enum { UI_CS_OFF, UI_CS_IDLE, UI_CS_BUSY, UI_CS_READY, UI_CS_NONE, UI_CS_ERROR };
+enum { UI_DN_AUTO, UI_DN_DAY, UI_DN_NIGHT, UI_DN_N };
+enum { UI_CODEC_H264, UI_CODEC_H265, UI_CODEC_N };
+enum { UI_RC_CBR, UI_RC_VBR, UI_RC_N };
+enum { UI_PROF_BASELINE, UI_PROF_MAIN, UI_PROF_HIGH, UI_PROF_N };
+enum { UI_CSPOS_UL, UI_CSPOS_UR, UI_CSPOS_LL, UI_CSPOS_LR, UI_CSPOS_CUSTOM, UI_CSPOS_N };
+
+typedef struct {
+    int min, max;                   /* min > max: not offered */
+} ui_range_t;
+
+typedef struct {
+    ui_range_t brightness, contrast, saturation, sharpness, hue, wdr_level;
+    unsigned   daynight;            /* UI_DN_* bits */
+    int        mirror, flip, rotate_only, wdr;
+} ui_cs_image_caps_t;
+
+typedef struct {
+    int brightness, contrast, saturation, sharpness, hue;
+    int daynight, mirror, flip, wdr, wdr_level;
+} ui_cs_image_t;
+
+typedef struct {
+    int  w, h;                      /* 0x0: the camera names it only */
+    char name[16];
+} ui_cs_res_t;
+
+typedef struct {
+    int         present;
+    unsigned    codecs;             /* UI_CODEC_* bits */
+    int         n_res;
+    ui_cs_res_t res[UI_CS_RES_MAX];
+    ui_range_t  fps, bitrate, gop, quality;
+    int         gop_secs;           /* GOP in seconds, else frames */
+    unsigned    rcs;                /* UI_RC_* bits */
+    unsigned    profiles[UI_CODEC_N];
+} ui_cs_stream_caps_t;
+
+typedef struct {
+    int         codec;
+    ui_cs_res_t res;
+    int         fps, bitrate, rc, gop, profile, quality;
+} ui_cs_stream_t;
+
+typedef struct {
+    int      name_len, name_switch, time_switch;
+    unsigned positions;             /* UI_CSPOS_* bits */
+} ui_cs_osd_caps_t;
+
+typedef struct {
+    int on, pos, x, y;
+} ui_cs_osd_item_t;
+
+typedef struct {
+    char             name[UI_CS_NAME];
+    ui_cs_osd_item_t title, time;
+} ui_cs_osd_t;
+
+typedef struct {
+    ui_cs_image_caps_t  image;
+    ui_cs_stream_caps_t stream[UI_CS_STREAMS];
+    ui_cs_osd_caps_t    osd;
+} ui_cs_caps_t;
+
+typedef struct {
+    ui_cs_image_t  image;
+    ui_cs_stream_t stream[UI_CS_STREAMS];
+    ui_cs_osd_t    osd;
+} ui_cs_set_t;
+
+typedef struct {
+    int          state;             /* UI_CS_* */
+    char         backend[3][8];     /* per part: "netip", "onvif", "" */
+    ui_cs_caps_t caps;
+    ui_cs_set_t  set;
+    char         error[160];
+    /* the last write: the parts written, what the camera refused, whether
+     * it reads back as written (1, 0 `mismatch`, -1 no write) */
+    unsigned     written;
+    int          n_refused;
+    char         refused[UI_CS_REFUSED][160];
+    int          verified;
+    char         mismatch[256];
+    unsigned     gen;               /* moves with every result */
+} ui_cs_t;
+
+typedef struct {
+    /* Read channel `ch`'s (0-based) camera again, or write the parts
+     * `parts` (UI_CS_PART_*) of `want` to it (only from Save, after the
+     * user said yes): queued, the outcome in get (state UI_CS_BUSY
+     * meanwhile). 0, or -1. */
+    int  (*read)(int ch);
+    int  (*write)(int ch, unsigned parts, const ui_cs_set_t *want);
+    void (*get)(int ch, ui_cs_t *out);
+} ui_camset_t;
 
 /* ---- Operation -> Status ------------------------------------------------------------ */
 
@@ -1281,6 +1457,9 @@ typedef struct ui_model {
     void (*talk_get)(int ch, ui_talk_t *out);
     /* AI (NULL: none in this build). */
     const ui_ai_t *ai;
+    /* A camera's own image, encoding and OSD settings (NULL: none in this
+     * build). */
+    const ui_camset_t *camset;
     /* Operation -> Status: the samples so far into `out` (~40 KB): 0, or
      * -1 (none yet). NULL: no status page. */
     int (*status)(ui_status_t *out);

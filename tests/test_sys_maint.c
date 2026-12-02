@@ -16,8 +16,11 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "alarm.h"
 #include "config.h"
+#include "logs.h"
 #include "mgmt.h"
+#include "rec_store.h"
 #include "sys.h"
 #include "sys_ata.h"
 #include "sys_fake.h"
@@ -380,6 +383,24 @@ static void fake_disk(const char *name, long long bytes, const char *model)
     if (truncate(p, bytes) < 0) perror(p);
 }
 
+/* Alarm `src` on with a detail beginning `detail`, or none on, within 5 s;
+ * every timer tick looks at the cached verdicts again at once. */
+static int wait_alarm(int src, int on, const char *detail)
+{
+    for (int i = 0; i < 100; ++i) {
+        mgmt_alarm_watch_now();
+        alarm_process(time(NULL));
+        alarm_entry_t al[8];
+        int n = alarm_list(al, 8), found = 0;
+        for (int k = 0; k < n; ++k)
+            if (al[k].src == src && al[k].active && (!detail || !strncmp(al[k].detail, detail, strlen(detail))))
+                found = 1;
+        if (found == on) return 1;
+        usleep(50 * 1000);
+    }
+    return 0;
+}
+
 static void use_config(const char *yaml)
 {
     char cfgpath[300];
@@ -424,6 +445,38 @@ void test_sys_smart(void)
     CHECK(mgmt_selftest("sdz", 0, err, sizeof err) == MGMT_OK && D.exec == 0x7f, "aborted");
     CHECK(mgmt_smart("sdq", s, err, sizeof err) == MGMT_EINVAL && strstr(err, "no disk"), "no such disk: %s", err);
 
+    /* The alarms from the verdicts kept: failing is disk_error, a warning
+     * disk_warning of its own (one per disk), until the verdict changes or
+     * the disk goes. sdz's kept verdict is failing now. */
+    alarm_reset();
+    CHECK(mgmt_start() == 0, "the timer started");
+    CHECK(wait_alarm(ALARM_SRC_DISK_ERROR, 1, "sdz SMART failing") && wait_alarm(ALARM_SRC_DISK_WARN, 0, NULL),
+          "failing: disk error, not a warning");
+    CHECK(mgmt_smart("sdz", s, err, sizeof err) == MGMT_OK && s->verdict == SMART_WARN, "read again: a warning");
+    char want[48];
+    snprintf(want, sizeof want, "sdz: %.20s", s->reason);
+    CHECK(wait_alarm(ALARM_SRC_DISK_WARN, 1, want) && wait_alarm(ALARM_SRC_DISK_ERROR, 0, NULL),
+          "warning: the disk health warning, naming the disk (%s); disk error over", s->reason);
+    smart_data(D.data, D.thr, WD_PURPLE, N(WD_PURPLE), 0);
+    CHECK(mgmt_smart("sdz", s, err, sizeof err) == MGMT_OK && s->verdict == SMART_GOOD &&
+              wait_alarm(ALARM_SRC_DISK_WARN, 0, NULL),
+          "good again: over");
+    smart_data(D.data, D.thr, ST_BAD, N(ST_BAD), 0);
+    CHECK(mgmt_smart("sdz", s, err, sizeof err) == MGMT_OK && wait_alarm(ALARM_SRC_DISK_WARN, 1, "sdz: "),
+          "a warning again");
+    char rm[400];
+    snprintf(rm, sizeof rm, "rm -rf '%s/sys/block/sdz'", fake_root);
+    CHECK(system(rm) == 0 && wait_alarm(ALARM_SRC_DISK_WARN, 0, NULL), "the disk gone: over");
+    {
+        logrec_t r[8];
+        logfilter_t f = { .ch = -1, .type = "disk_smart" };
+        int n = logbook_query(logs_alarms(), &f, 0, 8, r, NULL);
+        CHECK(n > 0 && !strcmp(r[0].detail, "sdz: gone") && r[0].active == 0, "logged: %s", n ? r[0].detail : "");
+    }
+    mgmt_stop();
+    alarm_reset();
+    fake_disk("sdz", 4 * MIB, "WDC WD10PURZ-85U\n");
+
     /* A USB stick: nothing passes ATA. */
     D.unsup = 1;
     CHECK(mgmt_smart("sdy", s, err, sizeof err) == MGMT_OK && !s->available && s->verdict == SMART_UNKNOWN &&
@@ -457,6 +510,15 @@ static int hook(int mode, int pass, uint64_t lba, unsigned n, double *ms)
     else *ms = 1;
     if (H.err_from && lba >= H.err_from) return -1;
     return lba == H.err_lba && (!H.err_pass || H.err_pass == pass) ? -1 : 0;
+}
+
+static mgmt_job_state_t wait_job(int id, int secs, mgmt_job_t *j)
+{
+    for (int i = 0; i < secs * 100; ++i) {
+        if (mgmt_job(id, j) == 0 && j->state >= JOB_DONE) return j->state;
+        usleep(10 * 1000);
+    }
+    return mgmt_job(id, j) == 0 ? j->state : JOB_FAILED;
 }
 
 static int wait_scan(scan_status_t *st, int secs)
@@ -508,7 +570,7 @@ void test_sys_scan(void)
     char err[256];
     scan_status_t *st = calloc(1, sizeof *st);
     /* Read of the recording disk, mounted: allowed, at idle priority. */
-    CHECK(mgmt_scan_start("sdz", SCAN_READ, 0, 0, 0, NULL, err, sizeof err) == MGMT_OK, "read started: %s", err);
+    CHECK(mgmt_scan_start("sdz", SCAN_READ, 0, 0, 0, NULL, 0, err, sizeof err) == MGMT_OK, "read started: %s", err);
     CHECK(wait_scan(st, 10) == SCAN_DONE, "read done (%s)", st->msg);
     CHECK(st->blocks_done == 256 && st->blocks_total == 256 && st->cells == 256, "256 blocks, a cell each");
     CHECK(st->counts[SCAN_CERR] == 1 && st->counts[SCAN_CSLOW] == 1 && st->counts[SCAN_C150] == 1 &&
@@ -521,42 +583,39 @@ void test_sys_scan(void)
     CHECK(strstr(st->msg, "1 error in 1 bad range"), "summary: %s", st->msg);
 
     /* A range and a block size; the map scaled when blocks outnumber cells. */
-    CHECK(mgmt_scan_start("sdz", SCAN_READ, 1000, 9000, 8, NULL, err, sizeof err) == MGMT_OK, "a range: %s", err);
+    CHECK(mgmt_scan_start("sdz", SCAN_READ, 1000, 9000, 8, NULL, 0, err, sizeof err) == MGMT_OK, "a range: %s", err);
     CHECK(wait_scan(st, 10) == SCAN_DONE && st->blocks_done == 1000 && st->cells == 1000 && st->start == 1000 &&
           st->end == 9000, "1000 blocks of 8 sectors (%llu)", (unsigned long long)st->blocks_done);
-    CHECK(mgmt_scan_start("sdz", SCAN_READ, 0, 0, 4, NULL, err, sizeof err) == MGMT_OK, "4-sector blocks");
+    CHECK(mgmt_scan_start("sdz", SCAN_READ, 0, 0, 4, NULL, 0, err, sizeof err) == MGMT_OK, "4-sector blocks");
     CHECK(wait_scan(st, 30) == SCAN_DONE && st->blocks_done == 16384 && st->cells == SCAN_MAP &&
           st->map[SCAN_MAP - 1] && st->map[(2560 / 4) * SCAN_MAP / 16384] == 1 + SCAN_CERR,
           "16384 blocks on %d cells", st->cells);
-    CHECK(mgmt_scan_start("sdz", SCAN_READ, 9000, 1000, 0, NULL, err, sizeof err) == MGMT_EINVAL, "backwards: %s",
+    CHECK(mgmt_scan_start("sdz", SCAN_READ, 9000, 1000, 0, NULL, 0, err, sizeof err) == MGMT_EINVAL, "backwards: %s",
           err);
-    CHECK(mgmt_scan_start("sdz1", SCAN_READ, 0, 0, 0, NULL, err, sizeof err) == MGMT_EINVAL &&
+    CHECK(mgmt_scan_start("sdz1", SCAN_READ, 0, 0, 0, NULL, 0, err, sizeof err) == MGMT_EINVAL &&
           strstr(err, "partition"), "a partition: %s", err);
-    CHECK(mgmt_scan_start("sdz", SCAN_READ, 0, 0, 8192, NULL, err, sizeof err) == MGMT_EINVAL, "4 MiB blocks: %s",
+    CHECK(mgmt_scan_start("sdz", SCAN_READ, 0, 0, 8192, NULL, 0, err, sizeof err) == MGMT_EINVAL, "4 MiB blocks: %s",
           err);
 
     /* Verify: READ VERIFY EXT through the transport; one bad LBA. */
     D.verify_bad = 5000;
     H.err_lba = UINT64_MAX;
-    CHECK(mgmt_scan_start("sdz", SCAN_VERIFY, 0, 0, 0, NULL, err, sizeof err) == MGMT_OK, "verify: %s", err);
+    CHECK(mgmt_scan_start("sdz", SCAN_VERIFY, 0, 0, 0, NULL, 0, err, sizeof err) == MGMT_OK, "verify: %s", err);
     CHECK(wait_scan(st, 10) == SCAN_DONE && !st->read_instead && D.verifies == 257 && st->counts[SCAN_CERR] == 1 &&
           st->bad[0].lba == 4864, "verify: %d commands, the block of LBA 5000 bad", D.verifies);
     /* A bridge without it: reading instead, said. */
     D.verify_unsup = 1;
-    CHECK(mgmt_scan_start("sdz", SCAN_VERIFY, 0, 0, 0, NULL, err, sizeof err) == MGMT_OK, "verify 2");
+    CHECK(mgmt_scan_start("sdz", SCAN_VERIFY, 0, 0, 0, NULL, 0, err, sizeof err) == MGMT_OK, "verify 2");
     CHECK(wait_scan(st, 10) == SCAN_DONE && st->read_instead && strstr(st->msg, "READ VERIFY") && st->counts[SCAN_CERR] == 0,
           "fell back to reading: %s", st->msg);
     D.verify_unsup = 0;
 
-    /* Write: refused on the mounted recording disk, without the name. */
-    CHECK(mgmt_scan_start("sdz", SCAN_WRITE, 0, 0, 0, "sdz", err, sizeof err) == MGMT_EINVAL &&
-          strstr(err, "mounted"), "write: mounted (%s)", err);
-    fake_file("/proc/mounts", "/dev/root / squashfs ro 0 0\n");
-    CHECK(mgmt_scan_start("sdz", SCAN_WRITE, 0, 0, 0, "sdz", err, sizeof err) == MGMT_EINVAL &&
-          strstr(err, "recording directory"), "write: the recording directory (%s)", err);
-    CHECK(mgmt_scan_start("sdx", SCAN_WRITE, 0, 0, 0, "", err, sizeof err) == MGMT_EINVAL && strstr(err, "type"),
-          "write: the name typed (%s)", err);
-    /* Fill sdx with something, write it over. */
+    /* Write: never without the API's confirm (the interfaces fill it). */
+    CHECK(mgmt_scan_start("sdx", SCAN_WRITE, 0, 0, 0, "", MGMT_SCAN_COMPARE, err, sizeof err) == MGMT_EINVAL &&
+              strstr(err, "confirm must be the disk's name"), "write: confirm (%s)", err);
+    /* Fill sdx with something, write it over, read back and compared:
+     * the map and the classes are the writes', the read-back adds only
+     * what did not come back. */
     char p[512];
     snprintf(p, sizeof p, "%s/dev/sdx", fake_root);
     int fd = open(p, O_WRONLY);
@@ -566,22 +625,105 @@ void test_sys_scan(void)
     close(fd);
     H.err_lba = 256 * 3;
     H.err_pass = 2;
+    H.slow_lba = 256 * 5;
     fake_clear_log();
-    CHECK(mgmt_scan_start("sdx", SCAN_WRITE, 0, 0, 0, "sdx", err, sizeof err) == MGMT_OK, "write: %s", err);
-    CHECK(wait_scan(st, 10) == SCAN_DONE && st->passes == 2 && st->blocks_total == 64 && st->blocks_done == 64,
-          "write: two passes (%llu blocks)", (unsigned long long)st->blocks_done);
-    CHECK(st->counts[SCAN_CERR] == 1 && st->n_bad == 1 && st->bad[0].lba == 768, "the read-back error");
+    CHECK(mgmt_scan_start("sdx", SCAN_WRITE, 0, 0, 0, "sdx", MGMT_SCAN_COMPARE, err, sizeof err) == MGMT_OK,
+          "write of a disk nothing uses: started at once: %s", err);
+    CHECK(wait_scan(st, 10) == SCAN_DONE && st->passes == 2 && st->compare && st->blocks_total == 64 &&
+              st->blocks_done == 64, "write and compare: two passes (%llu blocks)", (unsigned long long)st->blocks_done);
+    CHECK(st->counts[SCAN_CERR] == 1 && st->n_bad == 1 && st->bad[0].lba == 768 && st->counts[SCAN_CSLOW] == 1 &&
+              st->counts[SCAN_C5] == 30 && st->counts[SCAN_C150] == 1 && st->map[3] == 1 + SCAN_CERR &&
+              st->map[5] == 1 + SCAN_CSLOW,
+          "the writes' classes (30 fast, 1 at 60 ms, 1 slow), the read-back's error on its block (%llu, %llu, %llu)",
+          (unsigned long long)st->counts[SCAN_C5], (unsigned long long)st->counts[SCAN_CSLOW],
+          (unsigned long long)st->counts[SCAN_CERR]);
+    CHECK(strstr(st->msg, "no filesystem now"), "said: no filesystem left (%s)", st->msg);
     uint64_t v = 0;
     CHECK(le64_at("sdx", 0, &v) && v == 0, "sector 0 holds LBA 0");
     CHECK(le64_at("sdx", 512 * 4321ull, &v) && v == 4321, "sector 4321 holds its LBA (%llu)", (unsigned long long)v);
     CHECK(fake_ran("reread"), "the partition table re-read");
+    /* Without the read-back: one pass, Victoria's Write. */
+    CHECK(mgmt_scan_start("sdx", SCAN_WRITE, 0, 0, 0, "sdx", 0, err, sizeof err) == MGMT_OK, "write only: %s", err);
+    CHECK(wait_scan(st, 10) == SCAN_DONE && st->passes == 1 && !st->compare && st->blocks_total == 32 &&
+              !st->counts[SCAN_CERR], "write only: one pass, the read-back's error not seen");
     H.err_pass = 0;
+    H.slow_lba = 256 * 20;
+
+    /* The recording disk, mounted and recorded onto: Write suspends
+     * recording onto it and unmounts it first (a job), and the
+     * suspension ends with the scan. */
+    CHECK(mgmt_start() == 0, "the jobs' threads");
+    mgmt_scan_impact_t im;
+    CHECK(mgmt_scan_impact("sdz", &im, err, sizeof err) == MGMT_OK && im.mounted == 1 && im.recorded == 1 &&
+              !im.system && !im.array[0], "impact: sdz mounted, recorded onto (%d, %d)", im.mounted, im.recorded);
+    H.err_lba = UINT64_MAX;
+    H.delay_us = 2000;
+    fake_clear_log();
+    int id = mgmt_scan_start("sdz", SCAN_WRITE, 0, 0, 0, "sdz", MGMT_SCAN_COMPARE, err, sizeof err);
+    mgmt_job_t j;
+    CHECK(id > 0 && wait_job(id, 10, &j) == JOB_DONE && strstr(j.msg, "recording onto it paused"),
+          "write of the recording disk: a job (%d: %s)", id, id > 0 ? j.msg : err);
+    scan_status(st);
+    CHECK(fake_ran("umount") && st->rec_paused && rec_store_suspended("/mnt/sdz1/rec"),
+          "unmounted, recording onto it suspended while it runs");
+    CHECK(mgmt_disk_mount("sdz1", err, sizeof err) == MGMT_EBUSY, "not mounted again under the write: %s", err);
+    CHECK(mgmt_scan_stop() == MGMT_OK && wait_scan(st, 10) == SCAN_STOPPED, "stopped");
+    usleep(50 * 1000);
+    CHECK(!rec_store_suspended("/mnt/sdz1/rec") && strstr(st->msg, "no filesystem now"),
+          "stopped: recording resumed by itself; no filesystem said (%s)", st->msg);
+
+    /* Read with recording paused: the same suspension, undone when it
+     * ends; one that cannot start undoes it at once. */
+    fake_file("/proc/mounts", "/dev/root / squashfs ro 0 0\n/dev/sdz1 /mnt/sdz1 vfat rw 0 0\n");
+    id = mgmt_scan_start("sdz", SCAN_READ, 0, 0, 0, NULL, MGMT_SCAN_PAUSE_REC, err, sizeof err);
+    CHECK(id > 0 && wait_job(id, 10, &j) == JOB_DONE, "read, recording paused: a job (%s)", id > 0 ? j.msg : err);
+    scan_status(st);
+    CHECK(st->rec_paused && rec_store_suspended("/mnt/sdz1/rec") && !fake_ran("umount /mnt/sdz1 "),
+          "suspended, not unmounted");
+    CHECK(wait_scan(st, 20) == SCAN_DONE && !rec_store_suspended("/mnt/sdz1/rec"), "done: resumed (%s)", st->msg);
+    id = mgmt_scan_start("sdz", SCAN_READ, 0, 99999999, 0, NULL, MGMT_SCAN_PAUSE_REC, err, sizeof err);
+    CHECK(id > 0 && wait_job(id, 10, &j) == JOB_FAILED && strstr(j.msg, "not started") &&
+              !rec_store_suspended("/mnt/sdz1/rec"), "a scan that cannot start: resumed at once (%s)", j.msg);
+    /* Keep recording (no flag): no job, no suspension, the idle priority. */
+    CHECK(mgmt_scan_start("sdz", SCAN_READ, 0, 0, 0, NULL, 0, err, sizeof err) == MGMT_OK, "read beside recording");
+    scan_status(st);
+    CHECK(!st->rec_paused && !rec_store_suspended("/mnt/sdz1/rec"), "recording goes on");
+    CHECK(wait_scan(st, 20) == SCAN_DONE, "done");
+    /* Never a RAID member, also one whose array is not running (md lists
+     * only running arrays as holders): its superblock says so. */
+    snprintf(p, sizeof p, "%s/dev/sdx", fake_root);
+    fd = open(p, O_WRONLY);
+    unsigned char sb[64] = { 0xfc, 0x4e, 0x2b, 0xa9, 1, 0, 0, 0 };
+    CHECK(fd >= 0 && pwrite(fd, sb, sizeof sb, 4096) == (ssize_t)sizeof sb, "a RAID member's superblock on sdx");
+    if (fd >= 0) close(fd);
+    CHECK(mgmt_scan_impact("sdx", &im, err, sizeof err) == MGMT_OK && im.md_member && !im.array[0],
+          "impact: a member of no running array (%d, %s)", im.md_member, im.array);
+    CHECK(mgmt_scan_start("sdx", SCAN_WRITE, 0, 0, 0, "sdx", 0, err, sizeof err) == MGMT_EINVAL &&
+              strstr(err, "RAID array that is not running"), "a member of an array not running: no Write (%s)", err);
+    CHECK(mgmt_scan_start("sdx", SCAN_READ, 0, 0, 0, NULL, 0, err, sizeof err) == MGMT_OK &&
+              wait_scan(st, 10) == SCAN_DONE, "Read of it: allowed (%s)", err);
+    memset(sb, 0, sizeof sb);
+    fd = open(p, O_WRONLY);
+    if (fd >= 0) {
+        CHECK(pwrite(fd, sb, sizeof sb, 4096) == (ssize_t)sizeof sb, "superblock gone");
+        close(fd);
+    }
+
+    /* Never the system's disk. */
+    fake_file("/proc/cmdline", "root=/dev/sdx1\n");
+    fake_file("/sys/block/sdx/sdx1/partition", "1\n");
+    fake_file("/sys/block/sdx/sdx1/size", "8000\n");
+    CHECK(mgmt_scan_start("sdx", SCAN_WRITE, 0, 0, 0, "sdx", 0, err, sizeof err) == MGMT_EINVAL &&
+              strstr(err, "holds the system"), "the system's disk refused: %s", err);
+    fake_file("/proc/cmdline", "root=/dev/mtdblock3\n");
+    H.delay_us = 0;
+    mgmt_stop();
 
     /* Pause, resume, one at a time, stop. */
     H.err_lba = UINT64_MAX;
     H.delay_us = 20000;
-    CHECK(mgmt_scan_start("sdz", SCAN_READ, 0, 0, 0, NULL, err, sizeof err) == MGMT_OK, "slow read");
-    CHECK(mgmt_scan_start("sdx", SCAN_READ, 0, 0, 0, NULL, err, sizeof err) == MGMT_EBUSY &&
+    CHECK(mgmt_scan_start("sdz", SCAN_READ, 0, 0, 0, NULL, 0, err, sizeof err) == MGMT_OK, "slow read");
+    CHECK(mgmt_scan_start("sdx", SCAN_READ, 0, 0, 0, NULL, 0, err, sizeof err) == MGMT_EBUSY &&
           strstr(err, "under way"), "one at a time: %s", err);
     CHECK(mgmt_disk_format("sdz1", "vfat", "sdz1", err, sizeof err) == MGMT_EBUSY && strstr(err, "surface scan"),
           "no format under a scan: %s", err);
@@ -605,7 +747,7 @@ void test_sys_scan(void)
     CHECK(mgmt_scan_stop() == MGMT_EINVAL, "nothing to stop");
 
     /* vigild exits during a scan: stopped and joined. */
-    CHECK(mgmt_scan_start("sdz", SCAN_READ, 0, 0, 0, NULL, err, sizeof err) == MGMT_OK, "again");
+    CHECK(mgmt_scan_start("sdz", SCAN_READ, 0, 0, 0, NULL, 0, err, sizeof err) == MGMT_OK, "again");
     usleep(50 * 1000);
     scan_shutdown();
     scan_status(st);
@@ -614,7 +756,7 @@ void test_sys_scan(void)
     /* ... or in a block that takes long (a VERIFY retrying a weak sector):
      * not waited for beyond a couple of seconds; it stops when it can. */
     D.verify_ms = 4000;
-    CHECK(mgmt_scan_start("sdz", SCAN_VERIFY, 0, 0, 0, NULL, err, sizeof err) == MGMT_OK, "a slow verify");
+    CHECK(mgmt_scan_start("sdz", SCAN_VERIFY, 0, 0, 0, NULL, 0, err, sizeof err) == MGMT_OK, "a slow verify");
     usleep(50 * 1000);
     struct timespec t0, t1;
     clock_gettime(CLOCK_MONOTONIC, &t0);
@@ -627,7 +769,7 @@ void test_sys_scan(void)
 
     /* Unplugged under the scan: its reads fail and sysfs has no disk. */
     H.err_from = 2048;
-    CHECK(mgmt_scan_start("sdx", SCAN_READ, 0, 0, 0, NULL, err, sizeof err) == MGMT_OK, "a scan of sdx");
+    CHECK(mgmt_scan_start("sdx", SCAN_READ, 0, 0, 0, NULL, 0, err, sizeof err) == MGMT_OK, "a scan of sdx");
     char cmd[400];
     snprintf(cmd, sizeof cmd, "rm -rf '%s/sys/block/sdx'", fake_root);
     CHECK(system(cmd) == 0, "sdx unplugged");

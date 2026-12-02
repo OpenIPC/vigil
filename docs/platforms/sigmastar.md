@@ -209,12 +209,12 @@ Sixteen CIF sub-streams took 24 MiB.
 
 **Sub-streams.** The 9- and 16-window views are meant for the cameras'
 sub-streams: a tile of a quarter of the screen or less shows the camera's
-`sub_url` (or, for a NETIP camera, the same URL with `stream=extra`), a
-larger tile and full screen its main stream, and recording always takes
-the main stream ([architecture](../architecture.md)). Give RTSP cameras a
-`sub_url` (the vendor's second stream, e.g. `.../stream2` or
-`.../h264Preview_01_sub`): without one they decode their main stream in
-every tile. Both streams of every camera stay connected, and a switch
+sub-stream (an RTSP camera's `sub_path`; derived for NETIP and Dahua, the
+same channel's sub-stream), a larger tile and full screen its main
+stream, and recording always takes the main stream
+([architecture](../architecture.md)). Give RTSP cameras a `sub_path` (the
+vendor's second stream, e.g. `/stream2` or `/h264Preview_01_sub`):
+without one they decode their main stream in every tile. Both streams of every camera stay connected, and a switch
 between them (full screen and back, another page) opens the decoder at
 once from the GOP the stream kept, the whole GOP so far sent in one go
 ([architecture](../architecture.md), "Main stream and sub-stream").
@@ -588,7 +588,7 @@ interrupt several times a frame) are unverified.
 
 Sixteen channels, also only in emulation (OpenIPC firmware image, 16 fake
 cameras: ten NETIP with a CIF sub-stream on `stream=extra`, six RTSP with a
-`sub_url`; 720p main streams, H.264 and H.265): with the stock emulated
+sub-stream; 720p main streams, H.264 and H.265): with the stock emulated
 efuse, `mi_vdec` takes 4 channels, 2x2 pages through all 16 cameras and
 4x4 decodes 4 of them; with the efuse UUID zeroed in the emulator (32
 channels), 4x4 decodes all 16 sub-streams and full screen switches to the
@@ -705,3 +705,11 @@ new MAC at each boot, so after a restart the pool counts as another
 recorder's (read-only) until taken over. On a board, a stick's speed, a
 USB disk's power and how the store's reads share a hard disk with its
 writes are unverified.
+
+RAID, also only in emulation ([management.md](../management.md#raid)): on
+the `ssr621q` machine with a disk on its AHCI port and a `usb-storage`
+disk, a mirror made, recorded onto, a member pulled, another disk rebuilt
+onto, and the array assembled after a reset, with the image's md modules
+and mdadm (the firmware's RAID option). The machine takes at most two
+disks at once (a third aborts QEMU). Nothing has run on a board with
+several disks.

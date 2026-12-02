@@ -48,7 +48,7 @@
 #define NS_MEDIA "http://www.onvif.org/ver10/media/wsdl"
 
 typedef struct {
-    char host[128], user[64], pass[64], onvif_url[160];
+    char host[128], user[CAM_USER_MAX], pass[CAM_PASS_MAX], onvif_url[160];
     const volatile int *quit;
     disc_onvif_t dev, ptz, img, media;
     int  have_ptz, have_img;
@@ -282,24 +282,13 @@ static void *create(const ptz_camera_t *cam, const volatile int *quit, char *err
 {
     onvif_ptz_t *o = calloc(1, sizeof *o);
     if (!o) return NULL;
-    char scheme[16];
-    const char *sep = strstr(cam->url, "://"), *path;
-    int port = 0;
-    if (!sep || (size_t)(sep - cam->url) >= sizeof scheme) {
-        snprintf(err, cap, "not a camera URL ONVIF can use");
+    if (cam_addr_login(&cam->addr, "admin", o->host, sizeof o->host, o->user, sizeof o->user, o->pass,
+                       sizeof o->pass) < 0) {
+        snprintf(err, cap, "no camera address ONVIF can use");
         free(o);
         return NULL;
     }
-    memcpy(scheme, cam->url, (size_t)(sep - cam->url));
-    scheme[sep - cam->url] = 0;
-    if (url_split(cam->url, scheme, o->user, sizeof o->user, o->pass, sizeof o->pass, o->host, sizeof o->host, &port,
-                  &path) < 0 || !o->host[0]) {
-        snprintf(err, cap, "not a camera URL ONVIF can use");
-        free(o);
-        return NULL;
-    }
-    if (!o->user[0]) snprintf(o->user, sizeof o->user, "admin");
-    snprintf(o->onvif_url, sizeof o->onvif_url, "%s", cam->onvif_url);
+    cam_addr_onvif_url(&cam->addr, o->onvif_url, sizeof o->onvif_url);
     o->quit = quit;
     return o;
 }

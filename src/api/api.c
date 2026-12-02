@@ -511,9 +511,10 @@ static cJSON *status_json(void)
         if (!o) break;
         cJSON_AddNumberToObject(o, "camera", i + 1);
         if (i < c->n_cameras) {
-            char red[1024];
-            schema_redact_url(c->cameras[i].url, red, sizeof red);
-            cJSON_AddStringToObject(o, "url", red);
+            /* Where, for people: never the user or the password. */
+            char where[512];
+            cam_addr_str(&c->cameras[i].addr, where, sizeof where);
+            cJSON_AddStringToObject(o, "url", where);
             cJSON_AddStringToObject(o, "name", c->cameras[i].name);
             cJSON_AddBoolToObject(o, "enabled", c->cameras[i].enabled);
         } else {
@@ -720,6 +721,7 @@ static int request_handler(struct mg_connection *conn, void *cbdata)
     if ((rc = api_ptz_request(conn, uri, m)) != 0) return rc;
     if ((rc = api_talk_request(conn, uri, m)) != 0) return rc;
     if ((rc = api_ai_request(conn, uri, m)) != 0) return rc;
+    if ((rc = api_camset_request(conn, uri, m)) != 0) return rc;
     if ((rc = api_alarm_request(conn, uri, m)) != 0) return rc;
     if ((rc = api_p2p_request(conn, uri, m)) != 0) return rc;
     if (!strncmp(uri, "/api/v1/discovery", 17) || !strncmp(uri, "/api/v1/channels/", 17) ||

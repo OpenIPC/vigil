@@ -26,11 +26,13 @@
 #include <time.h>
 
 #include "vg_types.h"
+#include "cam_addr.h"
 
 #define CHANNEL_MAX  16
 
 /* Where a camera's events come from (cameras[].events): its NETIP
- * connection's alarms for a netip:// camera, else ONVIF events
+ * connection's alarms for a netip:// camera, its own connection's events
+ * for a dahua:// one, else ONVIF events
  * (CH_EVENTS_AUTO); one of them; none. CH_EVENTS_MAJESTIC: as auto, and
  * the licence plates of OpenIPC majestic's own analytics feed
  * (plate_majestic.h). */
@@ -39,12 +41,13 @@ typedef enum { CH_EVENTS_AUTO = 0, CH_EVENTS_NETIP, CH_EVENTS_ONVIF, CH_EVENTS_O
 int ch_events_mode(const char *s);
 
 typedef struct {
-    const char *urls[CHANNEL_MAX];  /* source URLs, in tile order; NULL: an empty tile */
+    /* The cameras, in tile order (cam_addr.h); NULL: an empty tile. The
+     * sub-stream, shown in small tiles, is cam_addr_sub's (an RTSP
+     * camera's sub_path, NETIP's and Dahua's own); none: the main
+     * stream everywhere. */
+    const cam_addr_t *cams[CHANNEL_MAX];
     const char *names[CHANNEL_MAX]; /* optional display names (NULL or "") */
-    /* Optional sub-streams, shown in small tiles (NULL or "": derived from
-     * the URL where the protocol knows how, source_sub_url; else none) */
-    const char *sub_urls[CHANNEL_MAX];
-    /* A camera in the slot but switched off (its url is NULL): the tile
+    /* A camera in the slot but switched off (cams[] NULL): the tile
      * says "Disabled" rather than offering to add one. */
     char        disabled[CHANNEL_MAX];
     int         n;
@@ -55,11 +58,10 @@ typedef struct {
     int         stop_when_full;     /* record.on_full "stop": nothing deleted for space */
     uint64_t    quota_bytes[CHANNEL_MAX];   /* per camera, 0: none (seg_set_quota) */
     time_t      quota_age[CHANNEL_MAX];     /* seconds, 0: none */
-    /* Where each camera's events come from, and its ONVIF device service
-     * (NULL or "": found from the camera's address). Changed without a
-     * restart of the camera's streams. */
+    /* Where each camera's events come from (its ONVIF device service:
+     * cam_addr_onvif_url). Changed without a restart of the camera's
+     * streams. */
     ch_events_mode_t events[CHANNEL_MAX];
-    const char *onvif_urls[CHANNEL_MAX];
     /* Record the camera's sub-stream too (into the pool, rec_store.h),
      * by the same schedule as its main stream. Changed without a restart. */
     char        record_sub[CHANNEL_MAX];
@@ -76,6 +78,10 @@ typedef struct {
      * connection (ai_push.h's AI_SUB_* bits; cameras[].ai_push). Changed
      * without a restart. */
     unsigned char ai_push[CHANNEL_MAX];
+    /* The camera's clock set to the recorder's, where its protocol can
+     * (cameras[].time_sync; source_t.time_sync). Changed without a
+     * restart. */
+    char        time_sync[CHANNEL_MAX];
 } channels_config_t;
 
 /* What a channel is doing, for the tile and the API (ch_state_name). */
@@ -190,7 +196,7 @@ typedef struct {
 
 /* Start every configured channel. `tiles` (may be NULL) are the screen
  * rectangles for the decoders' output, CHANNEL_MAX of them. Returns 0, or
- * -1 on a bad URL (nothing is left running). */
+ * -1 on a bad address (nothing is left running). */
 int  channels_start(const channels_config_t *cfg, const vg_rect_t *tiles);
 
 /* Make the running channels match `cfg`, from the thread that called
@@ -259,6 +265,11 @@ int  channels_rec_held(const char *dir);
 
 /* Snapshot of channel `idx` (0-based). Any thread, at any time. */
 void channels_status(int idx, channel_status_t *st);
+/* Channel `idx`'s sessions of the streams `streams` (bit 0 main, 1 sub)
+ * connect again, as soon as they can: the camera's encoding was changed
+ * (camset.h), and a new connection describes the stream afresh. The
+ * recording goes on in a new piece. Any thread. */
+void channels_reconnect(int idx, unsigned streams);
 /* Tiles in use: the last configured channel + 1. */
 int  channels_count(void);
 

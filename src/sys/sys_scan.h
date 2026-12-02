@@ -6,11 +6,15 @@
  *   Verify   ATA READ VERIFY SECTORS EXT (sys_ata.h): the drive reads
  *            the block into nothing, so no data crosses the bus. A USB
  *            bridge may not pass it: the scan then reads, and says so.
- *   Write    destructive: a pattern (each sector's LBA in its first
- *            bytes) to every block, then a second pass reads each block
- *            back and compares. Everything on the disk is lost, the
- *            partition table first; the device is opened O_EXCL, which
- *            the kernel refuses while anything on it is mounted.
+ *   Write    destructive, Victoria's Write: a pattern (each sector's LBA
+ *            in its first bytes) to every block, each write timed; the
+ *            map and the classes are the writes'. With `compare`, a
+ *            second pass reads each block back and compares: a block
+ *            that does not come back as written is an error on the map
+ *            (its read time is not counted). Everything on the disk is
+ *            lost, the partition table first; the device is opened
+ *            O_EXCL, which the kernel refuses while anything on it is
+ *            mounted.
  *
  * Each block's time puts it in a class, Victoria's: < 5, < 20, < 50,
  * < 150, < 500, >= 500 ms, or an error (the block, a range of LBAs,
@@ -50,6 +54,8 @@ typedef struct {
     int      state;                 /* SCAN_IDLE .. SCAN_FAILED */
     int      mode;                  /* SCAN_READ / VERIFY / WRITE */
     int      read_instead;          /* Verify asked, the device did not pass it: reading */
+    int      compare;               /* Write: the second pass reads back and compares */
+    int      rec_paused;            /* recording onto the disk suspended for the scan (the caller's) */
     char     disk[32], model[64], serial[24];
     uint64_t start, end;            /* LBAs, [start, end) */
     unsigned block;                 /* sectors per block */
@@ -76,6 +82,8 @@ typedef struct {
     uint64_t start, end;            /* LBAs; end 0: the end of the disk */
     unsigned block;                 /* sectors; 0: 256 */
     int      idle;                  /* idle I/O priority */
+    int      compare;               /* Write: read back and compare after */
+    int      rec_paused;            /* shown in the status: the caller suspended recording onto it */
     /* Called on the scan's thread when it ends (any end). */
     void   (*done)(const scan_status_t *st);
 } scan_req_t;

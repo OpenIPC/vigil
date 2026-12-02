@@ -12,13 +12,14 @@
 const char *const alarm_src_keys[ALARM_SRC_N + 1] = {
     "motion", "human", "face", "vehicle", "line_crossing", "intrusion", "video_loss", "tamper", "alarm_input",
     "other", "animal", "camera_offline", "disk_full", "disk_error", "no_disk", "rec_failed", "net_down", "ip_conflict",
-    "login_lockout", "plate", NULL,
+    "login_lockout", "plate", "raid_degraded", "nas_lost", "disk_warning", NULL,
 };
 
 const char *const alarm_src_labels[ALARM_SRC_N] = {
     "Motion", "Human", "Face", "Vehicle", "Line crossing", "Intrusion", "Video loss", "Tamper", "Alarm input",
     "Other alarm", "Animal", "Camera offline", "Disk full", "Disk error", "No disk", "Recording failed",
-    "Network cable unplugged", "IP address conflict", "Logins locked out", "Listed plate",
+    "Network cable unplugged", "IP address conflict", "Logins locked out", "Listed plate", "RAID degraded",
+    "Network storage lost", "Disk health warning",
 };
 
 _Static_assert((int)CH_EV_TYPES == (int)ALARM_SRC_CAMERA_OFFLINE && (1u << ALARM_SRC_VIDEO_LOSS) == CH_EV_VIDEO_LOSS &&

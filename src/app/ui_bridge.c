@@ -37,6 +37,7 @@
 #include "ptz.h"
 #include "talk_local.h"
 #include "ui_ai_bridge.h"
+#include "ui_cam_bridge.h"
 #include "ui_bridge.h"
 #include "ui_logs.h"
 #include "ui_play_bridge.h"
@@ -457,7 +458,8 @@ _Static_assert(UI_DISC_NETIP == DISC_NETIP && UI_DISC_ONVIF == DISC_ONVIF && UI_
 _Static_assert(UI_DISC_MAX >= DISC_JOB_MAX && UI_DISC_MAX >= DISC_MAX, "the UI holds every result");
 _Static_assert((int)UI_JOB_SCAN == (int)DISC_JOB_SCAN && (int)UI_JOB_AUTOADD == (int)DISC_JOB_AUTOADD &&
                    (int)UI_JOB_TEST == (int)DISC_JOB_TEST && (int)UI_MANUAL_RTSP == (int)DISC_MANUAL_RTSP &&
-                   (int)UI_MANUAL_DAHUA == (int)DISC_MANUAL_DAHUA,
+                   (int)UI_MANUAL_DAHUA == (int)DISC_MANUAL_DAHUA &&
+                   (int)UI_MANUAL_DAHUA_TCP == (int)DISC_MANUAL_DAHUA_TCP,
                "ui_job_kind_t follows disc_job_kind_t");
 
 static void job_err(char *err, size_t cap)
@@ -504,9 +506,7 @@ static int disc_devices_ui(ui_disc_dev_t *out, int max)
         u->protos = d[i].protos;
         u->port = d[i].protos & DISC_NETIP ? d[i].netip_port : d[i].http_port;
         for (int k = 0; k < c->n_cameras && d[i].ip[0] && !u->channel; ++k) {
-            char host[128];
-            disc_url_host(c->cameras[k].url, host, sizeof host);
-            if (!strcmp(host, d[i].ip)) u->channel = k + 1;
+            if (!strcmp(c->cameras[k].addr.host, d[i].ip)) u->channel = k + 1;
         }
         u->stale = last && d[i].scan != last;
     }
@@ -868,40 +868,20 @@ static const ui_alarms_t k_alarms = {
 
 /* ---- Channels -> Diag ---------------------------------------------------------------- */
 
-/* The port of a camera URL: the one written, else the scheme's. */
-static int url_port(const char *url)
-{
-    const char *p = strstr(url, "://");
-    if (!p) return 0;
-    int def = !strncmp(url, "netip:", 6) ? 34567 : !strncmp(url, "rtsp:", 5) ? 554
-            : !strncmp(url, "https:", 6) ? 443 : !strncmp(url, "http:", 5) ? 80 : 0;
-    p += 3;
-    size_t auth = strcspn(p, "/?#");
-    const char *at = NULL;
-    for (const char *q = p; q < p + auth; ++q)
-        if (*q == '@') at = q;
-    if (at) p = at + 1;
-    size_t n = strcspn(p, ":/?#");
-    if (p[n] != ':') return def;
-    int port = atoi(p + n + 1);
-    return port > 0 && port < 65536 ? port : def;
-}
-
-/* Channel `ch`'s camera, at the address and port of its URL. */
+/* Channel `ch`'s camera, at its address and port. */
 static int diag_start_ui(int ch, char *err, size_t cap)
 {
     const vigil_config_t *c = cfg();
-    if (ch < 0 || ch >= c->n_cameras || !c->cameras[ch].url[0]) {
+    if (ch < 0 || ch >= c->n_cameras || !c->cameras[ch].addr.protocol[0]) {
         snprintf(err, cap, "no camera on this channel");
         return -1;
     }
-    char host[128];
-    disc_url_host(c->cameras[ch].url, host, sizeof host);
-    if (!host[0]) {
+    const cam_addr_t *a = &c->cameras[ch].addr;
+    if (!a->host[0] || cam_is(a, "capture")) {
         snprintf(err, cap, "not a network camera");
         return -1;
     }
-    return link_ping_start(host, url_port(c->cameras[ch].url), err, cap);
+    return link_ping_start(a->host, cam_port(a), err, cap);
 }
 
 int ui_bridge_init(ui_model_t *m)
@@ -955,6 +935,7 @@ int ui_bridge_init(ui_model_t *m)
     m->mgmt = ui_mgmt_model();
     m->vbackup = ui_vbackup_model();
     m->ai = ui_ai_model();
+    m->camset = ui_camset_model();
     m->out_adj_caps = out_adj_caps;
     m->out_margins = out_margins;
     m->out_picture = out_picture;

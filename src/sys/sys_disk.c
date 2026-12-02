@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 #include <unistd.h>
 #include <sys/stat.h>
@@ -135,12 +136,24 @@ static void serial4(const unsigned char *b, char *out, size_t cap)
     if (v) snprintf(out, cap, "%04X-%04X", v >> 16, v & 0xFFFF);
 }
 
+/* An md superblock of version 1.2 (the one sys_raid.c makes) 4 KiB in,
+ * or 1.1 at the start: magic a92b4efc, major version 1. */
+#define MD_SB_OFF   4096
+#define MD_MAGIC    0xa92b4efcu
+
+static unsigned le32_at(const unsigned char *b) { return b[0] | b[1] << 8 | b[2] << 16 | (unsigned)b[3] << 24; }
+
+static int md_member(const unsigned char *b, ssize_t n)
+{
+    return n >= MD_SB_OFF + 64 && le32_at(b + MD_SB_OFF) == MD_MAGIC && le32_at(b + MD_SB_OFF + 4) == 1;
+}
+
 /* The filesystem on /dev/<name> by its magic (`fs` may be NULL), its
  * UUID and its label from its superblock. */
 static void probe_dev(const char *name, char *fs, size_t cap, char *uuid, size_t ucap, char *label, size_t lcap)
 {
     char dev[64], p[512], t[16] = "";
-    unsigned char b[4096];
+    unsigned char b[8192];
     if (fs) fs[0] = 0;
     uuid[0] = label[0] = 0;
     snprintf(dev, sizeof dev, "/dev/%s", name);
@@ -149,7 +162,12 @@ static void probe_dev(const char *name, char *fs, size_t cap, char *uuid, size_t
     ssize_t n = pread(fd, b, sizeof b, 0);
     close(fd);
     if (n < 1100) return;
-    if (!memcmp(b + 3, "EXFAT   ", 8)) {
+    if (md_member(b, n)) {
+        /* As blkid: the array's UUID, its name ("host:0") as the label. */
+        snprintf(t, sizeof t, "mdraid");
+        hex_uuid(b + MD_SB_OFF + 16, uuid, ucap);
+        label_of(b + MD_SB_OFF + 32, 32, label, lcap);
+    } else if (!memcmp(b + 3, "EXFAT   ", 8)) {
         snprintf(t, sizeof t, "exfat");
         serial4(b + 0x64, uuid, ucap);
     } else if (!memcmp(b + 3, "NTFS    ", 8)) {
@@ -184,7 +202,7 @@ static void probe_dev(const char *name, char *fs, size_t cap, char *uuid, size_t
 static void probe_fs(const char *name, char *fs, size_t cap)
 {
     char dev[64], p[512];
-    unsigned char b[4096];
+    unsigned char b[8192];
     fs[0] = 0;
     snprintf(dev, sizeof dev, "/dev/%s", name);
     int fd = open(sys_path(p, sizeof p, dev), O_RDONLY | O_CLOEXEC);
@@ -192,7 +210,8 @@ static void probe_fs(const char *name, char *fs, size_t cap)
     ssize_t n = pread(fd, b, sizeof b, 0);
     close(fd);
     if (n < 1100) return;
-    if (!memcmp(b + 3, "EXFAT   ", 8)) snprintf(fs, cap, "exfat");
+    if (md_member(b, n)) snprintf(fs, cap, "mdraid");
+    else if (!memcmp(b + 3, "EXFAT   ", 8)) snprintf(fs, cap, "exfat");
     else if (!memcmp(b + 3, "NTFS    ", 8)) snprintf(fs, cap, "ntfs");
     else if (!memcmp(b, "XFSB", 4)) snprintf(fs, cap, "xfs");
     else if (b[0x438] == 0x53 && b[0x439] == 0xEF) snprintf(fs, cap, "ext4");
@@ -260,7 +279,44 @@ static void model_of(const char *disk, char *out, size_t cap)
     char *v = vendor, *m = model;
     while (*v == ' ') ++v;
     while (*m == ' ') ++m;
+    /* libata fills the SCSI vendor field of every SATA disk with "ATA":
+     * not the maker, and it pushed the model out of the Disk Manager's
+     * column ("ATA WDC WD40PURZ"). The maker is in the model already. */
+    if (!strcasecmp(v, "ATA")) *v = 0;
     snprintf(out, cap, "%.31s%s%.31s", v, *v && *m ? " " : "", m);
+}
+
+/* The md array holding /sys/block/<rel> (a disk, or "sda/sda1"): its
+ * holders/ directory names it. "" when none. */
+static void holder_of(const char *rel, char *out, size_t cap)
+{
+    char dir[160], p[512];
+    out[0] = 0;
+    snprintf(dir, sizeof dir, "/sys/block/%s/holders", rel);
+    DIR *d = opendir(sys_path(p, sizeof p, dir));
+    if (!d) return;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL)
+        if (!strncmp(e->d_name, "md", 2)) {
+            snprintf(out, cap, "%.15s", e->d_name);
+            break;
+        }
+    closedir(d);
+}
+
+/* An md array: "RAID 1, 2 disks" from its md/ directory. */
+static int md_model(const char *name, char *out, size_t cap)
+{
+    char rel[128], level[16], disks[16];
+    snprintf(rel, sizeof rel, "/sys/block/%s/md", name);
+    if (!sys_exists(rel)) return 0;
+    snprintf(rel, sizeof rel, "/sys/block/%s/md/level", name);
+    sys_read_line(rel, level, sizeof level);
+    snprintf(rel, sizeof rel, "/sys/block/%s/md/raid_disks", name);
+    sys_read_line(rel, disks, sizeof disks);
+    if (!strncmp(level, "raid", 4)) snprintf(out, cap, "RAID %s, %s disks", level + 4, disks[0] ? disks : "?");
+    else snprintf(out, cap, "%s array", level[0] ? level : "inactive");
+    return 1;
 }
 
 static int is_system(const char *name, const mnt_t *m, int nm, const char *root)
@@ -290,7 +346,12 @@ static void fill(sys_disk_t *d, const char *name, const char *parent, const mnt_
     d->removable = sys_read_ll(rel, 0) == 1;
     snprintf(rel, sizeof rel, "/sys/block/%s/ro", disk);
     d->ro = sys_read_ll(rel, 0) == 1;
-    if (!parent) model_of(name, d->model, sizeof d->model);
+    if (!parent) {
+        d->raid = md_model(name, d->model, sizeof d->model);
+        if (!d->raid) model_of(name, d->model, sizeof d->model);
+    }
+    snprintf(rel, sizeof rel, "%s%s%s", parent ? parent : "", parent ? "/" : "", name);
+    holder_of(rel, d->array, sizeof d->array);
 
     char dev[64];
     snprintf(dev, sizeof dev, "/dev/%s", name);
@@ -324,6 +385,7 @@ static void fill(sys_disk_t *d, const char *name, const char *parent, const mnt_
     const char *st;
     if (d->system) st = "system";
     else if (!d->size) st = "no medium";
+    else if ((d->array[0] || !strcmp(d->fs, "mdraid")) && !d->mnt[0]) st = "raid member";
     else if (d->mnt[0]) st = holds(d->mnt, rec_path) ? "recording" : d->ro ? "read-only" : "mounted";
     else if (!d->fs[0]) st = "unformatted";
     else st = "not mounted";
@@ -350,6 +412,7 @@ int sys_disk_list(sys_disk_t *out, int max, const char *rec_path)
             sys_disk_t *p = &out[n++];
             fill(p, parts[k], disks[i], m, nm, root, rec_path);
             if (p->system) d->system = 1;
+            if (p->array[0] && !d->array[0]) memcpy(d->array, p->array, sizeof d->array);
             rec |= !strcmp(p->state, "recording");
             mounted |= p->mnt[0] != 0;
         }
@@ -358,7 +421,8 @@ int sys_disk_list(sys_disk_t *out, int max, const char *rec_path)
         if (np) {
             d->fs[0] = 0;
             const char *st = d->system ? "system" : !d->size ? "no medium" : rec ? "recording"
-                           : mounted ? "mounted" : d->mnt[0] ? d->state : "not mounted";
+                           : mounted ? "mounted" : d->mnt[0] ? d->state : d->array[0] ? "raid member"
+                           : "not mounted";
             snprintf(d->state, sizeof d->state, "%s", st);
         }
     }
@@ -467,6 +531,15 @@ static int can_format(const char *name, sys_disk_t *all, int n, char *why, size_
         snprintf(why, cap, "%s is too small to record onto", name);
         return -1;
     }
+    /* A running array's member: formatting it would wreck the array
+     * (its data, or the mirror's half); it leaves the array first. A
+     * member's superblock with no array running may go: that is how an
+     * old array's disk is used again. */
+    const char *arr = dev->array[0] ? dev->array : disk && disk->array[0] ? disk->array : NULL;
+    if (arr) {
+        snprintf(why, cap, "%s is in RAID array %s: take it out of the array first (Storage > RAID)", name, arr);
+        return -1;
+    }
     return 0;
 }
 
@@ -481,6 +554,65 @@ int sys_disk_can_format(const char *name, char *why, size_t cap)
     int rc = can_format(name, all, n, why, cap);
     free(all);
     return rc;
+}
+
+/* What it is fed, into a 64-bit FNV-1a hash. */
+static void fnv(uint64_t *h, const char *s)
+{
+    for (; *s; ++s) *h = (*h ^ (unsigned char)*s) * 1099511628211ull;
+    *h = (*h ^ 0xff) * 1099511628211ull;        /* a separator: "ab","c" is not "a","bc" */
+}
+
+static void stamp_dev(uint64_t *h, const char *dir, const char *name)
+{
+    char rel[192], v[32], fs[16], uuid[40], label[32];
+    snprintf(rel, sizeof rel, "%.150s/size", dir);
+    snprintf(v, sizeof v, "%lld", sys_read_ll(rel, -1));
+    probe_dev(name, fs, sizeof fs, uuid, sizeof uuid, label, sizeof label);
+    fnv(h, name);
+    fnv(h, v);
+    fnv(h, fs);
+    fnv(h, uuid);
+    fnv(h, label);
+}
+
+int sys_disk_stamp(const char *name, uint64_t *stamp)
+{
+    if (!name || !*name || strchr(name, '/') || name[0] == '.') return -1;
+    char disk[32] = "", rel[160], p[512];
+    snprintf(rel, sizeof rel, "/sys/block/%.31s", name);
+    if (sys_exists(rel)) {
+        snprintf(disk, sizeof disk, "%.31s", name);
+    } else {
+        char disks[SYS_DISK_MAX][32];
+        int nd = names("/sys/block", disks, SYS_DISK_MAX, keep_disk);
+        for (int i = 0; i < nd && !disk[0]; ++i) {
+            snprintf(rel, sizeof rel, "/sys/block/%.31s/%.31s/partition", disks[i], name);
+            if (sys_exists(rel)) snprintf(disk, sizeof disk, "%.31s", disks[i]);
+        }
+        if (!disk[0]) return -1;
+    }
+    uint64_t h = 14695981039346656037ull;
+    /* Where it sits: the controller, port, USB path (sysfs's link). */
+    char target[512] = "";
+    snprintf(rel, sizeof rel, "/sys/block/%.31s", disk);
+    ssize_t ln = readlink(sys_path(p, sizeof p, rel), target, sizeof target - 1);
+    target[ln > 0 ? ln : 0] = 0;
+    fnv(&h, target);
+    char model[64];
+    model_of(disk, model, sizeof model);
+    fnv(&h, model);
+    stamp_dev(&h, rel, disk);
+    /* What is on it: each partition, its size, filesystem, UUID, label. */
+    char parts[SYS_DISK_MAX][32];
+    int np = names(rel, parts, SYS_DISK_MAX, keep_part);
+    for (int i = 0; i < np; ++i) {
+        char dir[96];
+        snprintf(dir, sizeof dir, "/sys/block/%.31s/%.31s", disk, parts[i]);
+        stamp_dev(&h, dir, parts[i]);
+    }
+    *stamp = h;
+    return 0;
 }
 
 int sys_disk_mounts(const char *name, char mnts[][128], int max)
@@ -505,8 +637,7 @@ int sys_disk_mounts(const char *name, char mnts[][128], int max)
 
 /* ---- doing ------------------------------------------------------------------------------ */
 
-/* Zeros over the first `bytes` of /dev/<name>. */
-static int wipe(const char *name, unsigned long long bytes, char *msg, size_t cap)
+int sys_disk_wipe(const char *name, unsigned long long bytes, char *msg, size_t cap)
 {
     char dev[64], p[512];
     snprintf(dev, sizeof dev, "/dev/%s", name);
@@ -783,10 +914,12 @@ int sys_disk_format(const char *name, const char *fs, char *msg, size_t cap)
         unsigned long long sectors = dev->size / 512;
         /* The old partition's start is wiped too: the new one starts
          * there, and automount.sh mounts whatever it finds on its uevent. */
-        if (wipe(name, 2ull * MIB, msg, cap) < 0) goto out;
-        if (sectors - PART_START > MBR_MAX_SECT) {
+        if (sys_disk_wipe(name, 2ull * MIB, msg, cap) < 0) goto out;
+        if (sectors - PART_START > MBR_MAX_SECT || dev->raid) {
             /* Over 2 TiB an MBR cannot describe it: the filesystem goes
-             * on the whole disk, which automount.sh mounts as it is. */
+             * on the whole disk, which automount.sh mounts as it is. An
+             * md array gets no partition table either: md0p1 would need
+             * a partitionable array, and nothing gains from one. */
             snprintf(target, sizeof target, "%s", name);
             whole = 1;
         } else {
@@ -796,7 +929,8 @@ int sys_disk_format(const char *name, const char *fs, char *msg, size_t cap)
         char dp[64], p[512];
         snprintf(dp, sizeof dp, "/dev/%s", name);
         ino_t old_node = whole ? 0 : node_ino(target);
-        if (sys_ops()->reread_parts(sys_path(p, sizeof p, dp)) < 0) {
+        /* An array (one minor, no partitions) refuses BLKRRPART. */
+        if (!dev->raid && sys_ops()->reread_parts(sys_path(p, sizeof p, dp)) < 0) {
             snprintf(msg, cap, "the kernel kept the old partition table of %s (%s); unplug it and try again",
                      name, strerror(errno));
             goto out;
@@ -813,7 +947,7 @@ int sys_disk_format(const char *name, const char *fs, char *msg, size_t cap)
     } else {
         snprintf(target, sizeof target, "%s", name);
     }
-    if (wipe(target, MIB, msg, cap) < 0) goto out;
+    if (sys_disk_wipe(target, MIB, msg, cap) < 0) goto out;
     if (mkfs(target, fs, whole, msg, cap) < 0) goto out;
     char mmsg[160];
     if (mount_one(target, fs, mmsg, sizeof mmsg) < 0) {
@@ -849,6 +983,10 @@ int sys_disk_mount(const char *name, char *msg, size_t cap)
         snprintf(msg, cap, "%s has no medium", name);
         goto out;
     }
+    if (!strcmp(dev->state, "raid member")) {
+        snprintf(msg, cap, "%s is a RAID member: its array is what is mounted (Storage > RAID)", name);
+        goto out;
+    }
     int idx = (int)(dev - all);
     int has_parts = !dev->is_part && idx + 1 < n && all[idx + 1].is_part;
     if (!has_parts) {
@@ -862,7 +1000,8 @@ int sys_disk_mount(const char *name, char *msg, size_t cap)
     }
     /* A disk: each partition with a filesystem; say the last answer. */
     for (int i = idx + 1; i < n && all[i].is_part; ++i) {
-        if (all[i].mnt[0] || !all[i].fs[0] || all[i].system || !all[i].size) continue;
+        if (all[i].mnt[0] || !all[i].fs[0] || all[i].system || !all[i].size || !strcmp(all[i].fs, "mdraid"))
+            continue;
         if (mount_one(all[i].name, all[i].fs, msg, cap) == 0) ++done;
         else goto out;
     }

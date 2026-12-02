@@ -22,10 +22,10 @@
 #include "sha1.h"
 #include "snap_cam.h"
 #include "vg_random.h"
+#include "rtsp_client.h"
 #include "source.h"
 
 #define CONNECT_MS   3000
-#define NETIP_PORT   34567
 #define NETIP_IDLE_MS 1000          /* no count and no EOI yet: this long without more ends it */
 #define ONVIF_MS     5000
 
@@ -229,32 +229,30 @@ static int xm_msg(xm_t *x, netip_hdr_t *h, uint8_t **body, long long deadline, c
     return 0;
 }
 
-snap_rc_t snap_netip(const char *url, int timeout_ms, const volatile int *stop, snap_jpeg_t *out, char *err,
+snap_rc_t snap_netip(const cam_addr_t *cam, int timeout_ms, const volatile int *stop, snap_jpeg_t *out, char *err,
                      size_t cap)
 {
-    char user[64], pass[64], host[128], v[16], req[256];
-    int port = NETIP_PORT;
-    const char *path;
+    char user[CAM_USER_MAX], pass[CAM_PASS_MAX], host[128], req[512];
     memset(out, 0, sizeof *out);
-    if (url_split(url, "netip", user, sizeof user, pass, sizeof pass, host, sizeof host, &port, &path) < 0) {
-        snprintf(err, cap, "not a netip:// URL");
+    if (!cam_is(cam, "netip") ||
+        cam_addr_login(cam, "admin", host, sizeof host, user, sizeof user, pass, sizeof pass) < 0) {
+        snprintf(err, cap, "not a NETIP camera");
         return SNAP_EUNSUPPORTED;
     }
-    if (!user[0]) snprintf(user, sizeof user, "admin");
-    int ch = url_query(path, "ch", v, sizeof v) ? atoi(v) : 0;
+    int port = cam_port(cam), ch = cam->channel;
     long long deadline = now_ms() + (timeout_ms > 0 ? timeout_ms : 8000);
     xm_t x = { .fd = net_connect(host, port, CONNECT_MS, stop, err, cap) };
     if (x.fd < 0) {
         wipe(pass, sizeof pass);
         return SNAP_EFAIL;
     }
-    char hash[9];
-    md5_sofia(pass, hash);
+    int too_long = netip_login_body(user, pass, req, sizeof req) < 0;
     wipe(pass, sizeof pass);
-    snprintf(req, sizeof req,
-             "{\"EncryptType\":\"MD5\",\"LoginType\":\"DVRIP-Web\",\"PassWord\":\"%s\",\"UserName\":\"%s\"}", hash,
-             user);
-    wipe(hash, sizeof hash);
+    if (too_long) {
+        close(x.fd);
+        snprintf(err, cap, "the user name is too long");
+        return SNAP_EFAIL;
+    }
     snap_rc_t rc = SNAP_EFAIL;
     netip_hdr_t h;
     uint8_t *b = NULL;
@@ -387,7 +385,8 @@ int snap_digest(const char *www, const char *user, const char *pass, const char 
         t += tl;
     }
     if (qop[0] && !use_qop) return -1;
-    char buf[640], ha1[33], ha2[33], resp[33];
+    char buf[640], ha1[33], ha2[33], resp[33], quser[2 * CAM_USER_MAX];
+    rtsp_quote(user, quser, sizeof quser);
     snprintf(buf, sizeof buf, "%s:%s:%s", user, realm, pass);
     md5_hex(buf, strlen(buf), ha1);
     wipe(buf, sizeof buf);
@@ -398,7 +397,7 @@ int snap_digest(const char *www, const char *user, const char *pass, const char 
     md5_hex(buf, strlen(buf), resp);
     wipe(ha1, sizeof ha1);
     int n = snprintf(out, cap, "Digest username=\"%s\", realm=\"%s\", nonce=\"%s\", uri=\"%s\", response=\"%s\"%s%s%s%s%s%s",
-                     user, realm, nonce, uri, resp, alg[0] ? ", algorithm=MD5" : "", opaque[0] ? ", opaque=\"" : "",
+                     quser, realm, nonce, uri, resp, alg[0] ? ", algorithm=MD5" : "", opaque[0] ? ", opaque=\"" : "",
                      opaque, opaque[0] ? "\"" : "", use_qop ? ", qop=auth, nc=00000001, cnonce=\"" : "",
                      use_qop ? cnonce : "");
     if (n > 0 && (size_t)n < cap && use_qop) n += snprintf(out + n, cap - (size_t)n, "\"");
@@ -578,7 +577,7 @@ int snap_url_creds(const char *url, char *user, size_t ul, char *pass, size_t pl
 
 static int basic_authz(const char *u, const char *pw, char *authz, size_t cap)
 {
-    char cred[160], b64[224];
+    char cred[CAM_USER_MAX + CAM_PASS_MAX], b64[(CAM_USER_MAX + CAM_PASS_MAX + 2) / 3 * 4 + 1];
     int n = snprintf(cred, sizeof cred, "%s:%s", u[0] ? u : "admin", pw);
     int ok = n > 0 && (size_t)n < sizeof cred && base64_encode(cred, (size_t)n, b64, sizeof b64) >= 0 ? 0 : -1;
     if (!ok) snprintf(authz, cap, "Basic %s", b64);
@@ -595,7 +594,7 @@ static snap_rc_t http_fetch(const char *url, const char *user, const char *pass,
         snprintf(err, cap, "not an http:// address");
         return SNAP_EUNSUPPORTED;
     }
-    char u[64], pw[64], host[128], path[768];
+    char u[CAM_USER_MAX], pw[CAM_PASS_MAX], host[128], path[768];
     if (snap_url_creds(url, u, sizeof u, pw, sizeof pw, host, sizeof host) < 0) {
         snprintf(err, cap, "a bad snapshot address");
         return SNAP_EUNSUPPORTED;
@@ -752,18 +751,19 @@ static snap_rc_t snapshot_uri(disc_onvif_t *dev, char *uri, size_t ucap, char *e
     return SNAP_OK;
 }
 
-snap_rc_t snap_onvif_uri(const char *cam_url, const char *onvif_url, int self_port, const volatile int *stop,
-                         char *uri, size_t ucap, char *err, size_t cap)
+snap_rc_t snap_onvif_uri(const cam_addr_t *cam, int self_port, const volatile int *stop, char *uri, size_t ucap,
+                         char *err, size_t cap)
 {
-    char user[64], pass[64], host[128];
+    char user[CAM_USER_MAX], pass[CAM_PASS_MAX], host[128], onvif_url[160];
     if (ucap) uri[0] = 0;
-    if (snap_url_creds(cam_url, user, sizeof user, pass, sizeof pass, host, sizeof host) < 0) {
-        snprintf(err, cap, "the camera's URL has no host");
+    if (cam_addr_login(cam, "admin", host, sizeof host, user, sizeof user, pass, sizeof pass) < 0) {
+        snprintf(err, cap, "the camera has no host");
         return SNAP_EUNSUPPORTED;
     }
+    cam_addr_onvif_url(cam, onvif_url, sizeof onvif_url);
     char cand[4][192];
     int n = 0;
-    if (onvif_url && onvif_url[0]) {
+    if (onvif_url[0]) {
         snprintf(cand[n++], sizeof cand[0], "%s", onvif_url);
     } else {
         char x[160];
@@ -778,7 +778,7 @@ snap_rc_t snap_onvif_uri(const char *cam_url, const char *onvif_url, int self_po
     snprintf(err, cap, "no ONVIF address to try");
     for (int i = 0; i < n && !(stop && *stop); ++i) {
         disc_onvif_t dev;
-        if (disc_onvif_init(&dev, cand[i], onvif_url && onvif_url[0] ? NULL : host, user, pass) < 0) continue;
+        if (disc_onvif_init(&dev, cand[i], onvif_url[0] ? NULL : host, user, pass) < 0) continue;
         dev.stop = stop;
         disc_onvif_clock(&dev);
         rc = snapshot_uri(&dev, uri, ucap, err, cap);

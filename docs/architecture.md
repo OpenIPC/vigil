@@ -91,7 +91,7 @@ Rules that keep the layers apart:
 ## Data path of one channel
 
 ```
- source (rtsp:// | netip:// | capture:N)
+ source (protocol: rtsp | netip | dahua | capture)
     |  Annex-B access units, as the protocol delivers them
     v
  au_norm  -- parameter-set cache, waits for a keyframe, SPS -> size/refs
@@ -106,8 +106,9 @@ Rules that keep the layers apart:
 
 Each channel runs on its own thread (`src/core/channel.c`). The thread:
 
-1. Creates the source from the URL. The scheme picks the protocol driver
-   (`src/core/source/source.c`).
+1. Creates the source from the camera's address (`cam_addr.h`: protocol,
+   host, port, user, password and the protocol's own fields). The
+   protocol picks the driver (`src/core/source/source.c`).
 2. Opens it. On failure it retries with a back-off growing from 1 to 10
    seconds.
 3. Calls the driver's `poll` in a loop. The driver hands back complete
@@ -135,8 +136,9 @@ pictures after it would refer to a picture the decoder never got.
 
 ### Main stream and sub-stream
 
-A camera can have a second session: its **sub-stream** (`sub_url`, or for
-NETIP the same URL with `stream=extra`), a second thread with its own
+A camera can have a second session: its **sub-stream** (RTSP's
+`sub_path`; NETIP and Dahua derive theirs, the same channel's sub-stream,
+`extra` in NETIP), a second thread with its own
 source and normalizer. Both sessions run, and reconnect with the same
 back-off, for as long as the channel does, whatever is on screen: the main
 one carries the camera's events and the recording, the sub-stream is there
@@ -330,7 +332,8 @@ camera, the oldest deleted below a free-space reserve.
 
 Before anything is written, `rec_place.c` decides whether the directory
 may be recorded to at all: only on a disk, never on the root filesystem (a
-board's flash) unless `record.allow_rootfs` says it is a disk, never on RAM
+board's flash; `record.allow_rootfs`, for the host tests, lets them
+record into the build tree), never on RAM
 or flash filesystems ([api.md](api.md#where-recordings-may-go)). A target
 refused, or whose disk goes away, is looked at again every 10 s; the
 channels keep their video meanwhile.
@@ -352,7 +355,9 @@ What the cameras report (motion, people, vehicles, faces, a line crossed,
 something inside a field, video loss, tamper, an alarm input, anything
 else: `CH_EV_*` in `channel.h`) goes through `cam_events.c`, whatever its
 origin: the main session's NETIP connection (`source_netip.c` asks for
-AlarmInfo with AlarmSet and reports each Start and Stop), the channel's
+AlarmInfo with AlarmSet and reports each Start and Stop), a Dahua
+camera's control connection (`source_dahua.c` attaches to its
+eventManager and reports the codes it is called with), the channel's
 ONVIF watcher (`onvif_events.c`: a pull-point subscription on a thread of
 its own) or the API (`POST /api/v1/channels/<n>/events`). Each channel's
 type is held while any origin has a start without its stop, or 5 s after
@@ -391,7 +396,11 @@ are meant to be others.
 `alarm.c` subscribes to the camera events and adds the recorder's own
 alarms (from the channels' state, which its worker reads once a second:
 a camera offline, no video, the recording's trouble; from `mgmt.c`'s timer:
-the cable, an address conflict, SMART; from the logins: a lockout).
+the cable, an address conflict, SMART failing or warning, a share lost;
+from the logins: a lockout). An alarm is keyed by its source and camera;
+the system's that are one per thing (a share lost, a disk's SMART
+warning) by their subject instead (`alarm_report_subject`, the share's or
+the disk's name), in the keys a system source leaves unused.
 `alarm_report` only queues, from any thread. The worker matches each
 start with `alarm_rules` (the camera's own rule, else every camera's),
 its arming week and cooldown, and runs the actions, the app's
@@ -451,8 +460,8 @@ elsewhere. The on-screen settings pages ([ui.md](ui.md)) write through
 and applied exactly like one made through the API. The frontend loop (LVGL or headless) calls a tick several times
 a second; when the generation moved, it hands the new camera list and
 recording settings to `channels_apply()`. That compares each tile with
-what runs there: a renamed camera keeps its stream, a changed URL or a
-changed recording setting stops and restarts just those channels (all the
+what runs there: a renamed camera keeps its stream, a changed address
+(protocol, host, port, login, paths) or a changed recording setting stops and restarts just those channels (all the
 stops first, so their timeouts overlap). Each channel has its own stop
 flag, and its status lock outlives restarts, so `channels_status()` is
 safe from any thread at any time. The outcome goes out as events. A
@@ -496,13 +505,26 @@ page having put them in force already as the user moved them.
 
 ## Sources (camera protocols)
 
-| URL | Protocol | Driver |
-|---|---|---|
-| `rtsp://[user:pass@]host[:554]/path` | RTSP, RTP interleaved over TCP; Basic and Digest auth; H.264 and H.265; sound: G.711, AAC, Opus | `source_rtsp.c`, `rtsp_client.c`, `rtp_depay.c`, `rtp_audio.c` |
-| `netip://[user:pass@]host[:34567]/[?ch=N&stream=main\|extra]` | Xiongmai NETIP / DVRIP: XM cameras and DVRs, and OpenIPC majestic with `netip` enabled; sound: G.711, AAC, Opus | `source_netip.c` |
-| `capture:N` | Local video input N of the board (DVR) | `source_capture.c` → `hal_capture.h` |
+A camera is fields (`cameras[]` in [api.md](api.md#the-configuration-file),
+`cam_addr.h`), never a URL with its credentials in it: `protocol`,
+`host`, `port` (0: the protocol's own), one `user` and `password` for
+everything vigil asks of the camera, and the protocol's own fields below.
+The user and password reach the camera only inside its protocol's login,
+escaped as that protocol needs (RTSP's `Authorization` header, NETIP's
+login JSON, Dahua's binary login, ONVIF's WS-Security token, HTTP's
+`Authorization` for a snapshot), so they may hold any character but NUL.
+Logs and the status show a camera as `cam_addr_str` writes it, in the
+shape of older files' URLs without the credentials
+(`rtsp://host:554/path`, `netip://host:34567/?ch=0&stream=main`).
 
-A driver implements `source_ops_t` (`source.h`): `create` parses the URL,
+| `protocol` and its fields | Protocol | Driver |
+|---|---|---|
+| `rtsp`: `host`, `port` (554), `path`, `sub_path` | RTSP, RTP interleaved over TCP; Basic and Digest auth; H.264 and H.265; sound: G.711, AAC, Opus | `source_rtsp.c`, `rtsp_client.c`, `rtp_depay.c`, `rtp_audio.c` |
+| `netip`: `host`, `port` (34567), `channel`, `stream` (`main`, `sub`) | Xiongmai NETIP / DVRIP: XM cameras and DVRs, and OpenIPC majestic with `netip` enabled; sound: G.711, AAC, Opus | `source_netip.c` |
+| `dahua`: `host`, `port` (37777), `channel`, `stream` (`main`, `sub`) | Dahua's private protocol ("DVRIP", TCP 37777): Dahua cameras and recorders and their OEMs, both of the dialects their live view comes in; DHAV frames; sound: G.711, AAC; the camera's events, title and clock on the same login | `source_dahua.c`, `dahua_ctl.c`, `dahua_proto.c` |
+| `capture`: `channel` N | Local video input N of the board (DVR) | `source_capture.c` → `hal_capture.h` |
+
+A driver implements `source_ops_t` (`source.h`): `create` checks the address,
 `open` connects, `poll` waits up to about a second and emits complete AUs,
 and `close`/`destroy` clean up. Every driver watches the channel's stop
 flag, so stopping never waits for a slow camera. Adding a protocol (RTMP,
@@ -510,7 +532,8 @@ HTTP-FLV, …) means writing one new `source_<name>.c` and listing it in
 `source.c`. Nothing else changes.
 
 **Discovery** is not a source: `discovery.c` finds cameras (NETIP, ONVIF
-WS-Discovery, Dahua DHIP), changes their addresses and adds them to the
+WS-Discovery, Dahua DHIP: added by its RTSP path, or over Dahua's own
+protocol with `discovery.dahua_native`), changes their addresses and adds them to the
 cameras section through the configuration store, as the API and the
 settings pages do. Its network work runs as jobs on a thread of its own;
 the API (`api_disc.c`) and the UI (through `ui_model.h`) start them and
@@ -519,8 +542,9 @@ read their state. Formats, sources and the protocol matrix are in
 
 **PTZ** is not a source either: `ptz.c` gives each channel a backend
 (`ptz_netip.c`: NETIP's `OPPTZControl` on a control connection of its
-own; `ptz_onvif.c`: ONVIF's PTZ and Imaging services), chosen by
-`cameras[].ptz` and the URL's scheme, and a worker thread of the
+own; `ptz_dahua.c`: Dahua's `ptz.start` / `ptz.stop` the same way;
+`ptz_onvif.c`: ONVIF's PTZ and Imaging services), chosen by
+`cameras[].ptz` and the camera's protocol, and a worker thread of the
 channel's own, started the first time the channel's PTZ is used, which
 does every network call; the UI (through `ui_model.h`) and the API
 (`api_ptz.c`) only queue commands and read its state. A continuous move
@@ -673,6 +697,15 @@ adding a platform is covered in [porting.md](porting.md).
   account's, logging in over RTSP, ONVIF and NETIP at once and after a
   restart (the camera's sealed password too); none in the clear in a file,
   the log or the API (`tests/secrets_test.py`).
+- `dahua`: Dahua's private protocol: the login's hashes against published
+  vectors, the packets against captured layouts, the DHAV demuxer on
+  frames cut at every byte with garbage and damaged frames between, the
+  events, the PTZ codes, the control connection reading answers in parts
+  and the device's own calls. `dahua_e2e`: `vigild` against
+  `tests/dahua_server.py`, fake Dahua cameras of both dialects: logins
+  (a wrong password too), both streams through the RTSP server (ffprobe),
+  the channels' names, the clock, events, PTZ, the LAN search and adding
+  over Dahua's own protocol, a test by hand, a camera dropping every connection.
 - `netip_*`: `vigild` against `tests/netip_server.py`, a NETIP camera
   emulator, with H.264 and H.265 clips and a wrong password; its alarms
   pushed and refused, and asked for again after a dropped connection

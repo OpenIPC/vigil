@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "cam_url.h"
 #include "cJSON.h"
 #include "disc_ops.h"
 #include "disc_proto.h"
@@ -313,6 +314,25 @@ static void test_dhip(void)
           !strcmp(d.serial, "5J0000000000001") && d.channels == 1, "fields %s %s %s", d.mac, d.model, d.vendor);
     hammer(disc_dhip_parse, buf, n, "dhip");
 
+    /* White-label firmware: "Private" says nothing; Dahua's search means
+     * Dahua's make, unless Manufacturer names a real one. */
+    {
+        static const struct { const char *vendor, *maker, *want; } V[] = {
+            { "Private", "Dahua", "Dahua" }, { "Private", "General", "Dahua" },
+            { "General", "", "Dahua" }, { "", "Acme", "Acme" }, { "Private", "Acme", "Acme" },
+            { "Lorex", "Dahua", "Lorex" },
+        };
+        for (size_t i = 0; i < sizeof V / sizeof V[0]; ++i) {
+            char js[2048];
+            const char *a = strstr(DEVINFO, "\"Manufacturer\""), *b = strstr(DEVINFO, ",\"Version\"");
+            snprintf(js, sizeof js, "%.*s\"Manufacturer\":\"%s\",\"Port\":37777,\"SerialNo\":\"5J0000000000001\","
+                     "\"Vendor\":\"%s\"%s", (int)(a - DEVINFO), DEVINFO, V[i].maker, V[i].vendor, b);
+            n = dhip_pkt(buf, js, 0, 0x50494844);
+            CHECK(disc_dhip_parse(buf, n, &d) == 0 && !strcmp(d.vendor, V[i].want), "vendor %s/%s -> %s (%s)",
+                  V[i].vendor, V[i].maker, V[i].want, d.vendor);
+        }
+    }
+
     n = dhip_pkt(buf, DEVINFO, 0xffffffffu, 0x50494844);
     CHECK(disc_dhip_parse(buf, n, &d) == 0, "message length beyond the datagram");
     n = dhip_pkt(buf, DEVINFO, 0, 0x50494845);
@@ -370,26 +390,37 @@ static void test_devices(void)
     disc_merge(&a, &moved);
     CHECK(!strcmp(a.ip, "10.0.0.50") && !a.xaddr[0], "moved: %s xaddr '%s'", a.ip, a.xaddr);
 
-    char url[512], sub[512];
-    CHECK(disc_url(&a, DISC_NETIP, "admin", "pw", url, sizeof url, sub, sizeof sub) == 0 &&
-          !strcmp(url, "netip://admin:pw@10.0.0.50:34567/?ch=0&stream=main") && !sub[0], "netip url %s", url);
-    CHECK(disc_url(&a, DISC_DHIP, "", NULL, url, sizeof url, sub, sizeof sub) == 0 &&
-          !strcmp(url, "rtsp://admin:@10.0.0.50:554/cam/realmonitor?channel=1&subtype=0") &&
-          !strcmp(sub, "rtsp://admin:@10.0.0.50:554/cam/realmonitor?channel=1&subtype=1"), "dhip url %s", url);
-    CHECK(disc_url(&a, DISC_ONVIF, "admin", "pw", url, sizeof url, sub, sizeof sub) < 0, "onvif needs the device");
-    CHECK(disc_url(&a, DISC_NETIP, "admin", "p@ss", url, sizeof url, sub, sizeof sub) < 0 && !url[0], "@ in a password");
-    CHECK(disc_url(&a, DISC_NETIP, "ad:min", "x", url, sizeof url, sub, sizeof sub) < 0, ": in a user");
-    CHECK(disc_url(&a, DISC_NETIP, "admin", "pw", url, 20, sub, sizeof sub) < 0, "url does not fit");
-    CHECK(disc_cred_ok("p:w!$%", 0) && !disc_cred_ok("a b", 0) && !disc_cred_ok("x/y", 0) && !disc_cred_ok("\x01", 0),
-          "cred_ok");
-
-    char host[64];
-    disc_url_host("rtsp://u:p@ss@10.1.2.3:554/x?a=@", host, sizeof host);
-    CHECK(!strcmp(host, "10.1.2.3"), "url host %s", host);
-    disc_url_host("netip://10.1.2.4/?ch=0", host, sizeof host);
-    CHECK(!strcmp(host, "10.1.2.4"), "url host %s", host);
-    disc_url_host("capture:0", host, sizeof host);
-    CHECK(!host[0], "capture host");
+    cam_addr_t ca;
+    CHECK(disc_addr(&a, DISC_NETIP, "admin", "pw", &ca) == 0 &&
+          !strcmp(cam_s(&ca), "netip://admin:pw@10.0.0.50:34567/?ch=0&stream=main") && !ca.sub_path[0],
+          "netip %s", cam_s(&ca));
+    CHECK(!disc_dahua_native() && disc_addr(&a, DISC_DHIP, "", NULL, &ca) == 0 &&
+          !strcmp(cam_s(&ca), "rtsp://admin@10.0.0.50:554/cam/realmonitor?channel=1&subtype=0") &&
+          !strcmp(ca.sub_path, "/cam/realmonitor?channel=1&subtype=1"), "dhip %s", cam_s(&ca));
+    /* discovery.dahua_native: Dahua's own protocol, on the port its search gave. */
+    disc_set_dahua_native(1);
+    CHECK(disc_addr(&a, DISC_DHIP, "", NULL, &ca) == 0 &&
+          !strcmp(cam_s(&ca), "dahua://admin@10.0.0.50:37777/?ch=0&stream=main") && !ca.sub_path[0],
+          "dhip, native %s", cam_s(&ca));
+    a.dh_port = 3777;
+    CHECK(disc_addr(&a, DISC_DHIP, "op", "pw", &ca) == 0 &&
+          !strcmp(cam_s(&ca), "dahua://op:pw@10.0.0.50:3777/?ch=0&stream=main"), "dhip, native, its port %s",
+          cam_s(&ca));
+    disc_set_dahua_native(0);
+    CHECK(disc_addr_with(&a, DISC_DHIP, 1, "op", "pw", &ca) == 0 && cam_is(&ca, "dahua") &&
+          disc_addr(&a, DISC_DHIP, "op", "pw", &ca) == 0 && cam_is(&ca, "rtsp"), "native given, and back to RTSP");
+    CHECK(disc_addr(&a, DISC_ONVIF, "admin", "pw", &ca) < 0, "onvif needs the device");
+    /* Any characters in the login: it goes into fields, never a URL. */
+    static const char odd[] = "p@ss:w/o?r#d \"x\" \\y %41 z";
+    CHECK(disc_addr(&a, DISC_NETIP, "ad:m@in", odd, &ca) == 0 && !strcmp(ca.user, "ad:m@in") &&
+          !strcmp(ca.password, odd) && !strcmp(ca.host, "10.0.0.50"), "any login: %s", ca.password);
+    char longpw[200];
+    memset(longpw, 'x', sizeof longpw - 1);
+    longpw[sizeof longpw - 1] = 0;
+    CHECK(disc_addr(&a, DISC_NETIP, "admin", longpw, &ca) < 0, "a password too long");
+    CHECK(disc_cred_ok("p:w!$%", 0) && disc_cred_ok("a b", 0) && disc_cred_ok("x/y", 0) && disc_cred_ok("\x01", 0) &&
+              disc_cred_ok(odd, 0) && disc_cred_ok("ad:min", 1) && !disc_cred_ok(longpw, 0),
+          "cred_ok: anything that fits");
 
     uint32_t v;
     CHECK(disc_ip_parse("10.0.0.1", &v) == 0 && v == 0x0a000001, "ip parse");
@@ -407,22 +438,43 @@ static void test_devices(void)
     CHECK(disc_plan("192.168.1.0", "255.255.255.0", 1, NULL, NULL, plan) == 0, "network address is no start");
     CHECK(disc_plan("192.168.1.5", "255.0.255.0", 1, NULL, NULL, plan) == 0, "bad mask");
 
-    char *t = disc_cameras_with("[{\"url\":\"rtsp://a/x\",\"name\":\"A\"}]", 3, "netip://u:p@h/", "", "C", NULL);
-    cJSON *arr = t ? cJSON_Parse(t) : NULL;
+    cam_addr_t na = cam_url("netip://u:p@h/");
+    snprintf(na.password, sizeof na.password, "%s", odd);
+    char *t = disc_cameras_with("[{\"protocol\":\"rtsp\",\"host\":\"a\",\"name\":\"A\"}]", 3, &na, "C");
+    cJSON *arr = t ? cJSON_Parse(t) : NULL, *c2 = cJSON_GetArrayItem(arr, 2);
     CHECK(cJSON_GetArraySize(arr) == 3 &&
-          !strcmp(cJSON_GetObjectItem(cJSON_GetArrayItem(arr, 0), "url")->valuestring, "rtsp://a/x") &&
-          !strcmp(cJSON_GetObjectItem(cJSON_GetArrayItem(arr, 1), "url")->valuestring, "") &&
-          !strcmp(cJSON_GetObjectItem(cJSON_GetArrayItem(arr, 2), "name")->valuestring, "C"), "cameras_with %s", t);
+          !strcmp(cJSON_GetObjectItem(cJSON_GetArrayItem(arr, 0), "host")->valuestring, "a") &&
+          !strcmp(cJSON_GetObjectItem(cJSON_GetArrayItem(arr, 1), "protocol")->valuestring, "") &&
+          !strcmp(cJSON_GetObjectItem(c2, "name")->valuestring, "C") &&
+          !strcmp(cJSON_GetObjectItem(c2, "protocol")->valuestring, "netip") &&
+          !strcmp(cJSON_GetObjectItem(c2, "password")->valuestring, odd) &&
+          !strcmp(cJSON_GetObjectItem(c2, "user")->valuestring, "u") && !cJSON_GetObjectItem(c2, "url"),
+          "cameras_with %s", t);
     cJSON_Delete(arr);
     free(t);
-    t = disc_cameras_with("[{\"url\":\"rtsp://a/x\"},{\"url\":\"rtsp://b/x\"}]", 1, "netip://h/", "", "N",
-                          "http://h:8899/onvif/device_service");
-    CHECK(t && strstr(t, "netip://h/") && !strstr(t, "rtsp://a/x") && strstr(t, "rtsp://b/x") &&
-              strstr(t, "\"onvif_url\":\"http://h:8899/onvif/device_service\""),
-          "replace, with the ONVIF address %s", t);
+    na = cam_url("netip://h/");
+    na.onvif_port = 8899;
+    snprintf(na.onvif_path, sizeof na.onvif_path, "/onvif/device_service");
+    t = disc_cameras_with("[{\"protocol\":\"rtsp\",\"host\":\"a\"},{\"protocol\":\"rtsp\",\"host\":\"b\"}]", 1,
+                          &na, "N");
+    CHECK(t && strstr(t, "\"host\":\"h\"") && !strstr(t, "\"host\":\"a\"") && strstr(t, "\"host\":\"b\"") &&
+              strstr(t, "\"onvif_port\":8899") && strstr(t, "\"onvif_path\":\"/onvif/device_service\""),
+          "replace, with the ONVIF device service %s", t);
     free(t);
-    CHECK(!disc_cameras_with("{}", 1, "x", "", "", NULL) && !disc_cameras_with("[]", 0, "x", "", "", NULL) &&
-          !disc_cameras_with("[]", 999, "x", "", "", NULL), "cameras_with refuses");
+    /* An empty slot's sub-stream recording, set before the camera, stays;
+     * a camera replaced takes nothing of the one before. */
+    t = disc_cameras_with("[{\"protocol\":\"rtsp\",\"host\":\"a\",\"record_sub\":\"on\"},"
+                          "{\"protocol\":\"\",\"record_sub\":\"on\"}]", 2, &na, "N");
+    arr = t ? cJSON_Parse(t) : NULL;
+    cJSON *s2 = cJSON_GetObjectItem(cJSON_GetArrayItem(arr, 1), "record_sub");
+    CHECK(cJSON_IsString(s2) && !strcmp(s2->valuestring, "on"), "an empty slot's record_sub kept: %s", t);
+    cJSON_Delete(arr);
+    free(t);
+    t = disc_cameras_with("[{\"protocol\":\"rtsp\",\"host\":\"a\",\"record_sub\":\"on\"}]", 1, &na, "N");
+    CHECK(t && !strstr(t, "record_sub"), "a camera replaced: its record_sub not taken over: %s", t);
+    free(t);
+    CHECK(!disc_cameras_with("{}", 1, &na, "") && !disc_cameras_with("[]", 0, &na, "") &&
+          !disc_cameras_with("[]", 999, &na, ""), "cameras_with refuses");
 
     CHECK(disc_proto_bits("all") == DISC_ALL && disc_proto_bits("netip, dhip") == (DISC_NETIP | DISC_DHIP) &&
           disc_proto_bits("netip,ftp") == 0, "proto bits");
@@ -532,54 +584,65 @@ static void test_creds(void)
     disc_dahua_hash("admin", "secret", "Login to 2J0000", "1234567", h);
     CHECK(!strcmp(h, "17F04A414CF27D2A66B8297646D3FFE2"), "dahua hash %s", h);
 
-    char u[256];
-    CHECK(disc_url_with_creds("rtsp://10.0.0.5:554/stream1", "admin", "pw", u, sizeof u) == 0 &&
-          !strcmp(u, "rtsp://admin:pw@10.0.0.5:554/stream1"), "creds in %s", u);
-    CHECK(disc_url_with_creds("rtsp://old:x@10.0.0.5/s?a=b@c", "admin", "", u, sizeof u) == 0 &&
-          !strcmp(u, "rtsp://admin:@10.0.0.5/s?a=b@c"), "creds replaced %s", u);
-    CHECK(disc_url_with_creds("10.0.0.5/x", "a", "b", u, sizeof u) < 0, "no scheme");
 }
 
 /* ---- devices entered by hand ---------------------------------------------------------- */
 
 static void test_manual(void)
 {
-    char u[512], sub[512], err[96];
+    char err[96];
+    cam_addr_t a, sub;
     disc_manual_t m = { .kind = DISC_MANUAL_NETIP, .host = "192.168.1.30", .pass = "pw", .dev_channel = 3 };
-    CHECK(disc_manual_urls(&m, u, sizeof u, sub, sizeof sub, err, sizeof err) == DISC_OK &&
-          !strcmp(u, "netip://admin:pw@192.168.1.30:34567/?ch=2&stream=main") && !sub[0], "netip %s", u);
+    CHECK(disc_manual_addr(&m, &a, err, sizeof err) == DISC_OK &&
+          !strcmp(cam_s(&a), "netip://admin:pw@192.168.1.30:34567/?ch=2&stream=main") && !a.sub_path[0],
+          "netip %s", cam_s(&a));
     m = (disc_manual_t){ .kind = DISC_MANUAL_DAHUA, .host = "nvr.local", .user = "op", .pass = "x" };
-    CHECK(disc_manual_urls(&m, u, sizeof u, sub, sizeof sub, err, sizeof err) == DISC_OK &&
-          !strcmp(u, "rtsp://op:x@nvr.local:554/cam/realmonitor?channel=1&subtype=0") &&
-          !strcmp(sub, "rtsp://op:x@nvr.local:554/cam/realmonitor?channel=1&subtype=1"), "dahua %s %s", u, sub);
+    CHECK(disc_manual_addr(&m, &a, err, sizeof err) == DISC_OK &&
+          !strcmp(cam_s(&a), "rtsp://op:x@nvr.local:554/cam/realmonitor?channel=1&subtype=0") &&
+          !strcmp(a.sub_path, "/cam/realmonitor?channel=1&subtype=1"), "dahua %s %s", cam_s(&a), a.sub_path);
+    m = (disc_manual_t){ .kind = DISC_MANUAL_DAHUA_TCP, .host = "cam.local", .pass = "x", .dev_channel = 3 };
+    CHECK(disc_manual_addr(&m, &a, err, sizeof err) == DISC_OK &&
+          !strcmp(cam_s(&a), "dahua://admin:x@cam.local:37777/?ch=2&stream=main") && cam_addr_sub(&a, &sub) == 0,
+          "dahua_tcp %s", cam_s(&a));
     m = (disc_manual_t){ .kind = DISC_MANUAL_RTSP, .host = "10.0.0.5", .port = 8554, .main_path = "live" };
-    CHECK(disc_manual_urls(&m, u, sizeof u, sub, sizeof sub, err, sizeof err) == DISC_OK &&
-          !strcmp(u, "rtsp://10.0.0.5:8554/live") && !sub[0], "rtsp without user %s", u);
-    m = (disc_manual_t){ .kind = DISC_MANUAL_RTSP, .host = "10.0.0.5", .user = "a", .pass = "b",
-                         .main_path = "rtsp://10.0.0.6:10554/x?y=1", .sub_path = "rtsp://c:d@10.0.0.6/s" };
-    CHECK(disc_manual_urls(&m, u, sizeof u, sub, sizeof sub, err, sizeof err) == DISC_OK &&
-          !strcmp(u, "rtsp://a:b@10.0.0.6:10554/x?y=1") && !strcmp(sub, "rtsp://c:d@10.0.0.6/s"),
-          "whole URLs %s %s", u, sub);
+    CHECK(disc_manual_addr(&m, &a, err, sizeof err) == DISC_OK && !strcmp(cam_s(&a), "rtsp://10.0.0.5:8554/live") &&
+          !a.sub_path[0], "rtsp without user %s", cam_s(&a));
+    /* A whole URL as a path: on the camera's host and port, its path
+     * taken; the login never in it. */
+    m = (disc_manual_t){ .kind = DISC_MANUAL_RTSP, .host = "10.0.0.6", .port = 10554, .user = "a", .pass = "b",
+                         .main_path = "rtsp://10.0.0.6:10554/x?y=1", .sub_path = "/s" };
+    CHECK(disc_manual_addr(&m, &a, err, sizeof err) == DISC_OK && !strcmp(cam_s(&a), "rtsp://a:b@10.0.0.6:10554/x?y=1") &&
+          !strcmp(a.sub_path, "/s"), "a whole URL on its host %s %s (%s)", cam_s(&a), a.sub_path, err);
+    /* Any login: as typed. */
+    m = (disc_manual_t){ .kind = DISC_MANUAL_RTSP, .host = "10.0.0.5", .user = "u\"s:e@r", .main_path = "/m" };
+    snprintf(m.pass, sizeof m.pass, "p@ss:w/o?r#d \"x\" \\y %%41 z");
+    CHECK(disc_manual_addr(&m, &a, err, sizeof err) == DISC_OK && !strcmp(a.user, "u\"s:e@r") &&
+          !strcmp(a.password, "p@ss:w/o?r#d \"x\" \\y %41 z") && !strcmp(a.path, "/m"), "any login: %s", err);
     static const disc_manual_t bad[] = {
         { .kind = DISC_MANUAL_NETIP, .host = "" },
         { .kind = DISC_MANUAL_NETIP, .host = "a b" },
         { .kind = DISC_MANUAL_NETIP, .host = "x@y" },
-        { .kind = DISC_MANUAL_NETIP, .host = "10.0.0.1", .pass = "p@ss" },
         { .kind = DISC_MANUAL_NETIP, .host = "10.0.0.1", .port = 70000 },
         { .kind = DISC_MANUAL_RTSP, .host = "10.0.0.1" },
         { .kind = DISC_MANUAL_RTSP, .host = "10.0.0.1", .main_path = "a b" },
+        { .kind = DISC_MANUAL_RTSP, .host = "10.0.0.1", .main_path = "rtsp://u:p@10.0.0.1/x" },
+        { .kind = DISC_MANUAL_RTSP, .host = "10.0.0.1", .main_path = "rtsp://10.0.0.2/x" },
         { .kind = 9, .host = "10.0.0.1" },
     };
     for (size_t i = 0; i < sizeof bad / sizeof bad[0]; ++i)
-        CHECK(disc_manual_urls(&bad[i], u, sizeof u, sub, sizeof sub, err, sizeof err) == DISC_EINVAL && !u[0],
-              "bad manual %zu: %s", i, u);
+        CHECK(disc_manual_addr(&bad[i], &a, err, sizeof err) == DISC_EINVAL && !a.host[0] && !a.protocol[0],
+              "bad manual %zu: %s", i, err);
     CHECK(disc_manual_port(DISC_MANUAL_NETIP) == 34567 && disc_manual_port(DISC_MANUAL_ONVIF) == 80 &&
-          disc_manual_port(DISC_MANUAL_DAHUA) == 554 && disc_manual_port(DISC_MANUAL_RTSP) == 554, "ports");
+          disc_manual_port(DISC_MANUAL_DAHUA) == 554 && disc_manual_port(DISC_MANUAL_RTSP) == 554 &&
+          disc_manual_port(DISC_MANUAL_DAHUA_TCP) == 37777, "ports");
     CHECK(disc_manual_kind("DHIP") == DISC_MANUAL_DAHUA && disc_manual_kind("rtsp") == DISC_MANUAL_RTSP &&
+          disc_manual_kind("dahua_tcp") == DISC_MANUAL_DAHUA_TCP &&
+          !strcmp(disc_manual_name(DISC_MANUAL_DAHUA_TCP), "dahua_tcp") &&
           disc_manual_kind("x") < 0, "kinds");
     char codec[8];
     int w, h;
-    CHECK(disc_test_url("capture:0", 1, codec, &w, &h, err, sizeof err) == DISC_EINVAL, "a local input is no camera");
+    a = cam_url("capture:0");
+    CHECK(disc_test_addr(&a, 1, codec, &w, &h, err, sizeof err) == DISC_EINVAL, "a local input is no camera");
 }
 
 /* ---- editing a camera in the add window ------------------------------------------------- */
@@ -588,58 +651,52 @@ static void test_edit(void)
 {
     char err[96] = "";
     /* "***" is the camera's stored password, on its own host only. */
+    cam_addr_t st = cam_url("netip://admin:se:cret@192.168.1.30:34567/?ch=0");
     disc_manual_t m = { .kind = DISC_MANUAL_NETIP, .host = "192.168.1.30", .user = "admin", .pass = "***",
                         .stored = 1 };
-    CHECK(disc_manual_unredact(&m, "netip://admin:se:cret@192.168.1.30:34567/?ch=0", "", err, sizeof err) == 0 &&
-          !strcmp(m.pass, "se:cret"), "*** -> the stored password: %s", m.pass);
+    CHECK(disc_manual_unredact(&m, &st, err, sizeof err) == 0 && !strcmp(m.pass, "se:cret"),
+          "*** -> the stored password: %s", m.pass);
     m = (disc_manual_t){ .kind = DISC_MANUAL_NETIP, .host = "192.168.1.31", .pass = "***", .stored = 1 };
-    CHECK(disc_manual_unredact(&m, "netip://admin:secret@192.168.1.30/", "", err, sizeof err) < 0 &&
-          !strcmp(m.pass, "***") && strstr(err, "type the password again"), "another host: refused (%s)", err);
+    CHECK(disc_manual_unredact(&m, &st, err, sizeof err) < 0 && !strcmp(m.pass, "***") &&
+          strstr(err, "type the password again"), "another host: refused (%s)", err);
     m = (disc_manual_t){ .kind = DISC_MANUAL_NETIP, .host = "192.168.1.31", .pass = "new", .stored = 1 };
-    CHECK(disc_manual_unredact(&m, "netip://admin:secret@192.168.1.30/", "", err, sizeof err) == 0 &&
-          !strcmp(m.pass, "new"), "a typed password stays");
-    m = (disc_manual_t){ .kind = DISC_MANUAL_RTSP, .host = "cam", .pass = "***", .stored = 1 };
-    CHECK(disc_manual_unredact(&m, "rtsp://cam/x", "rtsp://u:subpw@CAM/y", err, sizeof err) == 0 &&
-          !strcmp(m.pass, "subpw"), "none in the main URL: the sub-stream's");
-    m = (disc_manual_t){ .kind = DISC_MANUAL_RTSP, .host = "cam", .pass = "", .stored = 1 };
-    CHECK(disc_manual_unredact(&m, "rtsp://cam/x", "", err, sizeof err) == 0 && !m.pass[0], "none stored: nothing");
-    /* Whole URLs as paths: each the stored URL it is the redacted form of. */
-    m = (disc_manual_t){ .kind = DISC_MANUAL_RTSP, .host = "10.0.0.40", .main_path = "rtsp://a:***@10.0.0.40/m",
-                         .sub_path = "rtsp://a:***@10.0.0.41/s", .stored = 3 };
-    CHECK(disc_manual_unredact(&m, "rtsp://a:one@10.0.0.40/m", "rtsp://a:two@10.0.0.41/s", err, sizeof err) == 0 &&
-          !strcmp(m.main_path, "rtsp://a:one@10.0.0.40/m") && !strcmp(m.sub_path, "rtsp://a:two@10.0.0.41/s"),
-          "whole URLs restored: %s %s", m.main_path, m.sub_path);
-    m = (disc_manual_t){ .kind = DISC_MANUAL_RTSP, .host = "10.0.0.40", .main_path = "rtsp://a:***@10.0.0.40/m2",
-                         .stored = 3 };
-    CHECK(disc_manual_unredact(&m, "rtsp://a:one@10.0.0.40/m", "", err, sizeof err) == 0 &&
-          !strcmp(m.main_path, "rtsp://a:one@10.0.0.40/m2"), "a whole URL edited, same host: %s", m.main_path);
-    m = (disc_manual_t){ .kind = DISC_MANUAL_RTSP, .host = "10.0.0.40", .main_path = "rtsp://a:***@evil/m",
-                         .stored = 3 };
-    CHECK(disc_manual_unredact(&m, "rtsp://a:one@10.0.0.40/m", "", err, sizeof err) < 0 &&
-          !strstr(m.main_path, "one"), "a whole URL to another host: refused");
+    CHECK(disc_manual_unredact(&m, &st, err, sizeof err) == 0 && !strcmp(m.pass, "new"), "a typed password stays");
+    st = cam_url("rtsp://cam/x");
+    m = (disc_manual_t){ .kind = DISC_MANUAL_RTSP, .host = "CAM", .pass = "***", .stored = 1 };
+    CHECK(disc_manual_unredact(&m, &st, err, sizeof err) == 0 && !m.pass[0], "none stored: none");
 
-    /* In place: the URLs, the name, the rest kept. */
-    static const char cams[] = "[{\"url\":\"rtsp://a/x\",\"name\":\"A\",\"enabled\":false,\"events\":\"off\","
-                               "\"record_sub\":\"on\",\"onvif_url\":\"http://a/onvif/device_service\"},"
-                               "{\"url\":\"\"}]";
-    char *t = disc_cameras_edit(cams, 1, "netip://u:p@h/", "", "B", NULL);
+    /* In place: the address and login, the name, the rest kept. */
+    static const char cams[] = "[{\"protocol\":\"rtsp\",\"host\":\"a\",\"path\":\"/x\",\"name\":\"A\","
+                               "\"enabled\":false,\"events\":\"off\",\"record_sub\":\"on\",\"onvif_port\":80,"
+                               "\"onvif_path\":\"/onvif/device_service\",\"snapshot_path\":\"/snap.jpg\"},"
+                               "{\"protocol\":\"\"}]";
+    cam_addr_t na = cam_url("netip://u:p@h/");
+    char *t = disc_cameras_edit(cams, 1, &na, "B", 0);
     cJSON *arr = t ? cJSON_Parse(t) : NULL, *c = cJSON_GetArrayItem(arr, 0);
-    CHECK(c && !strcmp(cJSON_GetObjectItem(c, "url")->valuestring, "netip://u:p@h/") &&
-          !strcmp(cJSON_GetObjectItem(c, "sub_url")->valuestring, "") &&
+    CHECK(c && !strcmp(cJSON_GetObjectItem(c, "protocol")->valuestring, "netip") &&
+          !strcmp(cJSON_GetObjectItem(c, "host")->valuestring, "h") &&
+          !strcmp(cJSON_GetObjectItem(c, "password")->valuestring, "p") &&
+          !strcmp(cJSON_GetObjectItem(c, "path")->valuestring, "") &&
           !strcmp(cJSON_GetObjectItem(c, "name")->valuestring, "B") &&
           cJSON_IsFalse(cJSON_GetObjectItem(c, "enabled")) &&
           !strcmp(cJSON_GetObjectItem(c, "events")->valuestring, "off") &&
           !strcmp(cJSON_GetObjectItem(c, "record_sub")->valuestring, "on") &&
-          !strcmp(cJSON_GetObjectItem(c, "onvif_url")->valuestring, "http://a/onvif/device_service") &&
+          !strcmp(cJSON_GetObjectItem(c, "onvif_path")->valuestring, "/onvif/device_service") &&
+          !strcmp(cJSON_GetObjectItem(c, "snapshot_path")->valuestring, "/snap.jpg") &&
           cJSON_GetArraySize(arr) == 2, "cameras_edit: %s", t);
     cJSON_Delete(arr);
     free(t);
-    t = disc_cameras_edit(cams, 1, NULL, NULL, "C", "http://b/onvif/device_service");
-    CHECK(t && strstr(t, "\"url\":\"rtsp://a/x\"") && strstr(t, "\"name\":\"C\"") &&
-          strstr(t, "http://b/onvif/device_service") && !strstr(t, "sub_url"), "URLs kept: %s", t);
+    na.onvif_port = 8899;
+    snprintf(na.onvif_path, sizeof na.onvif_path, "/onvif/device_service");
+    t = disc_cameras_edit(cams, 1, NULL, "C", 0);
+    CHECK(t && strstr(t, "\"host\":\"a\"") && strstr(t, "\"name\":\"C\"") && strstr(t, "\"onvif_port\":80"),
+          "address kept: %s", t);
     free(t);
-    CHECK(!disc_cameras_edit(cams, 2, "rtsp://b/", "", "", NULL) && !disc_cameras_edit(cams, 3, NULL, NULL, "", NULL) &&
-          !disc_cameras_edit("{}", 1, NULL, NULL, "", NULL), "cameras_edit: no camera there");
+    t = disc_cameras_edit(cams, 1, &na, NULL, 1);
+    CHECK(t && strstr(t, "\"onvif_port\":8899") && strstr(t, "\"name\":\"A\""), "ONVIF set as adding does: %s", t);
+    free(t);
+    CHECK(!disc_cameras_edit(cams, 2, &na, "", 0) && !disc_cameras_edit(cams, 3, NULL, "", 0) &&
+          !disc_cameras_edit("{}", 1, NULL, "", 0), "cameras_edit: no camera there");
 }
 
 int main(int argc, char **argv)

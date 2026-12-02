@@ -333,7 +333,8 @@ static void field_row(lv_obj_t *list, form_t *f, int i)
         int sel = 0;
         for (int k = 0; fd->values && fd->values[k]; ++k) {
             size_t n = strlen(opts);
-            snprintf(opts + n, sizeof opts - n, "%s%s", k ? "\n" : "", fd->values[k]);
+            /* An empty value (a camera's protocol: no camera) shows as "-". */
+            snprintf(opts + n, sizeof opts - n, "%s%s", k ? "\n" : "", fd->values[k][0] ? fd->values[k] : "-");
             if (!strcmp(fd->values[k], value)) sel = k;
         }
         lv_dropdown_set_options(f->w[i], opts);

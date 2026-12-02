@@ -5,7 +5,9 @@
  * cameras: the device service (identity, time, capabilities, services,
  * network, users read-only, reboot), media ver10 and media2 ver20 (a
  * profile per camera and stream, ch<N>_main / ch<N>_sub, and their RTSP
- * addresses on the recorder's own RTSP server), and WS-Discovery.
+ * addresses on the recorder's own RTSP server), and WS-Discovery; the
+ * recordings' search, control (read-only) and replay of Profile G are in
+ * onvif_rec.c.
  *
  * Its own CivetWeb server at onvif_server.port (8899 by default, as on
  * Xiongmai devices): port 80 belongs to the zero channel (web.c), which
@@ -57,6 +59,7 @@
 #include "net.h"
 #include "mgmt.h"
 #include "onvif.h"
+#include "onvif_int.h"
 #include "onvif_proto.h"
 #include "sys_net.h"
 #include "users.h"
@@ -229,90 +232,12 @@ static void ident_init(ident_t *id)
     onvif_scope_encode(id->model, hw, sizeof hw);
     snprintf(id->scopes, sizeof id->scopes,
              "onvif://www.onvif.org/type/NetworkVideoTransmitter onvif://www.onvif.org/type/video_encoder "
-             "onvif://www.onvif.org/Profile/Streaming onvif://www.onvif.org/name/%s "
+             "onvif://www.onvif.org/Profile/Streaming onvif://www.onvif.org/Profile/G onvif://www.onvif.org/name/%s "
              "onvif://www.onvif.org/hardware/%s onvif://www.onvif.org/manufacturer/OpenIPC%s%s",
              name, hw, id->mac[0] ? " onvif://www.onvif.org/MAC/" : "", id->mac);
 }
 
 /* ---- the answer -------------------------------------------------------------------- */
-
-typedef struct {
-    char  *p;
-    size_t n, cap;
-    int    oom;
-} buf_t;
-
-static void bput(buf_t *b, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
-static void bput(buf_t *b, const char *fmt, ...)
-{
-    if (b->oom) return;
-    for (;;) {
-        va_list ap;
-        va_start(ap, fmt);
-        int n = vsnprintf(b->p ? b->p + b->n : NULL, b->p ? b->cap - b->n : 0, fmt, ap);
-        va_end(ap);
-        if (n < 0) {
-            b->oom = 1;
-            return;
-        }
-        if (b->p && b->n + (size_t)n < b->cap) {
-            b->n += (size_t)n;
-            return;
-        }
-        size_t cap = (b->cap ? b->cap : 2048) * 2;
-        while (cap < b->n + (size_t)n + 1) cap *= 2;
-        char *p = realloc(b->p, cap);
-        if (!p) {
-            b->oom = 1;
-            return;
-        }
-        b->p = p;
-        b->cap = cap;
-    }
-}
-
-/* `s` as XML text. */
-static void besc(buf_t *b, const char *s)
-{
-    char e[512];
-    if (onvif_xml_escape(s, e, sizeof e) == 0) bput(b, "%s", e);
-    else bput(b, "?");
-}
-
-typedef struct {
-    struct mg_connection *conn;
-    const char           *xml;
-    size_t                len;
-    onvif_soap_t          soap;
-    vigil_config_t       *cfg;
-    char                  host[80];     /* as the client reached us: "10.0.0.5:8899" */
-    char                  hostname[64]; /* the same without the port */
-    char                  user[USERS_NAME_MAX];
-    /* A fault instead of an answer: its HTTP status, codes and reason. */
-    int                   f_status;
-    const char           *f_code, *f_sub, *f_sub2, *f_text;
-} req_t;
-
-static int fault(req_t *q, int status, const char *code, const char *sub, const char *sub2, const char *text)
-{
-    q->f_status = status;
-    q->f_code = code;
-    q->f_sub = sub;
-    q->f_sub2 = sub2;
-    q->f_text = text;
-    return -1;
-}
-
-static int bad_arg(req_t *q, const char *sub2, const char *text)
-{
-    return fault(q, 400, "s:Sender", "ter:InvalidArgVal", sub2, text);
-}
-
-/* The operation's argument `name` (its first element of that local name). */
-static int arg(const req_t *q, const char *name, char *out, size_t cap)
-{
-    return disc_xml_text(q->xml + q->soap.arg0, q->soap.arg1 - q->soap.arg0, name, out, cap, NULL);
-}
 
 /* ---- cameras as profiles ------------------------------------------------------------ */
 
@@ -365,13 +290,14 @@ static int chans(const vigil_config_t *c, chan_t *out)
     int n = 0;
     for (int i = 0; i < c->n_cameras && i < CHANNEL_MAX; ++i) {
         const config_camera_t *cam = &c->cameras[i];
-        if (!cam->url[0] || !cam->enabled) continue;
+        if (!cam_addr_set(&cam->addr) || !cam->enabled) continue;
         channel_status_t st;
         channels_status(i, &st);
         chan_t *o = &out[n++];
         memset(o, 0, sizeof *o);
         o->ch = i + 1;
-        o->has_sub = st.sub_status != CH_EMPTY || cam->sub_url[0];
+        cam_addr_t sub;
+        o->has_sub = st.sub_status != CH_EMPTY || cam_addr_sub(&cam->addr, &sub) == 0;
         if (cam->name[0]) snprintf(o->name, sizeof o->name, "%s", cam->name);
         else if (st.name[0]) snprintf(o->name, sizeof o->name, "%s", st.name);
         else snprintf(o->name, sizeof o->name, "CAM%d", i + 1);
@@ -538,12 +464,6 @@ static int dev_info(req_t *q, buf_t *b)
     return 0;
 }
 
-static void put_xaddr(buf_t *b, const req_t *q, const char *svc)
-{
-    bput(b, "http://");
-    besc(b, q->host);
-    bput(b, "/onvif/%s", svc);
-}
 
 static void put_dev_caps(buf_t *b)
 {
@@ -611,6 +531,8 @@ static int dev_caps(req_t *q, buf_t *b)
                 "<tt:RTP_TCP>true</tt:RTP_TCP><tt:RTP_RTSP_TCP>true</tt:RTP_RTSP_TCP></tt:StreamingCapabilities>"
                 "</tt:Media>");
     }
+    /* the recordings (Profile G): in the extension, with everything */
+    if (all) onvif_rec_capabilities(b, q);
     bput(b, "</tds:Capabilities></tds:GetCapabilitiesResponse>");
     return 0;
 }
@@ -624,6 +546,9 @@ static int dev_services(req_t *q, buf_t *b)
         { ONVIF_NS_DEVICE, "device_service", 2, 60 },
         { ONVIF_NS_MEDIA, "media_service", 2, 60 },
         { ONVIF_NS_MEDIA2, "media2_service", 20, 12 },
+        { ONVIF_NS_SEARCH, "search_service", 2, 60 },
+        { ONVIF_NS_RECORDING, "recording_service", 2, 60 },
+        { ONVIF_NS_REPLAY, "replay_service", 2, 60 },
     };
     bput(b, "<tds:GetServicesResponse>");
     for (size_t i = 0; i < sizeof S / sizeof S[0]; ++i) {
@@ -634,7 +559,10 @@ static int dev_services(req_t *q, buf_t *b)
             bput(b, "<tds:Capabilities>");
             if (i == 0) put_dev_caps(b);
             else if (i == 1) put_media_caps(b, q);
-            else put_media2_caps(b, q);
+            else if (i == 2) put_media2_caps(b, q);
+            else if (i == 3) onvif_rec_search_caps(b);
+            else if (i == 4) onvif_rec_recording_caps(b);
+            else onvif_rec_replay_caps(b);
             bput(b, "</tds:Capabilities>");
         }
         bput(b, "<tds:Version><tt:Major>%d</tt:Major><tt:Minor>%d</tt:Minor></tds:Version></tds:Service>",
@@ -1010,16 +938,6 @@ static int m2_caps(req_t *q, buf_t *b)
     return 0;
 }
 
-/* Every element `name` of the arguments, as one string. */
-static void args_all(const req_t *q, const char *name, char *out, size_t cap)
-{
-    const char *x = q->xml + q->soap.arg0;
-    size_t len = q->soap.arg1 - q->soap.arg0, from = 0, o = 0;
-    char v[64];
-    out[0] = 0;
-    while (disc_xml_text(x, len, name, v, sizeof v, &from) == 0 && o + strlen(v) + 2 < cap)
-        o += (size_t)snprintf(out + o, cap - o, "%s ", v);
-}
 
 static int m2_profiles(req_t *q, buf_t *b)
 {
@@ -1156,6 +1074,26 @@ static const op_t OPS[] = {
     { ONVIF_NS_MEDIA2, "GetVideoSourceConfigurations", PERM_LIVE, m2_vscs },
     { ONVIF_NS_MEDIA2, "GetVideoEncoderConfigurations", PERM_LIVE, m2_vecs },
     /* GetVideoSources is media ver10's; media2 clients ask it there too */
+    /* Profile G: the recordings (onvif_rec.c) */
+    { ONVIF_NS_SEARCH, "GetServiceCapabilities", PRE_AUTH, srch_caps },
+    { ONVIF_NS_SEARCH, "GetRecordingSummary", PERM_PLAYBACK, srch_summary },
+    { ONVIF_NS_SEARCH, "GetRecordingInformation", PERM_PLAYBACK, srch_info },
+    { ONVIF_NS_SEARCH, "GetMediaAttributes", PERM_PLAYBACK, srch_media },
+    { ONVIF_NS_SEARCH, "FindRecordings", PERM_PLAYBACK, srch_find_recordings },
+    { ONVIF_NS_SEARCH, "GetRecordingSearchResults", PERM_PLAYBACK, srch_recording_results },
+    { ONVIF_NS_SEARCH, "FindEvents", PERM_PLAYBACK, srch_find_events },
+    { ONVIF_NS_SEARCH, "GetEventSearchResults", PERM_PLAYBACK, srch_event_results },
+    { ONVIF_NS_SEARCH, "GetSearchState", PERM_PLAYBACK, srch_state },
+    { ONVIF_NS_SEARCH, "EndSearch", PERM_PLAYBACK, srch_end },
+    { ONVIF_NS_RECORDING, "GetServiceCapabilities", PRE_AUTH, rec_caps },
+    { ONVIF_NS_RECORDING, "GetRecordings", PERM_PLAYBACK, rec_recordings },
+    { ONVIF_NS_RECORDING, "GetRecordingConfiguration", PERM_PLAYBACK, rec_configuration },
+    { ONVIF_NS_RECORDING, "GetTrackConfiguration", PERM_PLAYBACK, rec_track_configuration },
+    { ONVIF_NS_RECORDING, "GetRecordingJobs", PERM_PLAYBACK, rec_jobs },
+    { ONVIF_NS_REPLAY, "GetServiceCapabilities", PRE_AUTH, rpl_caps },
+    { ONVIF_NS_REPLAY, "GetReplayUri", PERM_PLAYBACK, rpl_uri },
+    { ONVIF_NS_REPLAY, "GetReplayConfiguration", PERM_PLAYBACK, rpl_config },
+    { ONVIF_NS_REPLAY, "SetReplayConfiguration", PERM_PLAYBACK, rpl_set_config },
 };
 
 /* The operation: by its namespace, else (none declared) by the service
@@ -1163,7 +1101,13 @@ static const op_t OPS[] = {
 static const op_t *find_op(const onvif_soap_t *s, const char *uri)
 {
     const char *ns = s->ns;
-    if (!ns[0]) ns = strstr(uri, "media2") ? ONVIF_NS_MEDIA2 : strstr(uri, "media") ? ONVIF_NS_MEDIA : ONVIF_NS_DEVICE;
+    if (!ns[0])
+        ns = strstr(uri, "media2")      ? ONVIF_NS_MEDIA2
+           : strstr(uri, "media")       ? ONVIF_NS_MEDIA
+           : strstr(uri, "search")      ? ONVIF_NS_SEARCH
+           : strstr(uri, "recording")   ? ONVIF_NS_RECORDING
+           : strstr(uri, "replay")      ? ONVIF_NS_REPLAY
+                                        : ONVIF_NS_DEVICE;
     for (size_t i = 0; i < sizeof OPS / sizeof OPS[0]; ++i)
         if (!strcmp(OPS[i].ns, ns) && !strcmp(OPS[i].name, s->op)) return &OPS[i];
     return NULL;
@@ -1291,6 +1235,9 @@ static int authenticate(req_t *q, unsigned *perms)
     "<s:Envelope xmlns:s=\"http://www.w3.org/2003/05/soap-envelope\""                               \
     " xmlns:tt=\"http://www.onvif.org/ver10/schema\" xmlns:tds=\"" ONVIF_NS_DEVICE "\""             \
     " xmlns:trt=\"" ONVIF_NS_MEDIA "\" xmlns:tr2=\"" ONVIF_NS_MEDIA2 "\""                           \
+    " xmlns:tse=\"" ONVIF_NS_SEARCH "\" xmlns:trc=\"" ONVIF_NS_RECORDING "\""                         \
+    " xmlns:trp=\"" ONVIF_NS_REPLAY "\" xmlns:wsnt=\"http://docs.oasis-open.org/wsn/b-2\""            \
+    " xmlns:tns1=\"http://www.onvif.org/ver10/topics\""                                             \
     " xmlns:ter=\"http://www.onvif.org/ver10/error\"><s:Body>"
 #define ENV_TAIL "</s:Body></s:Envelope>"
 
@@ -1450,7 +1397,8 @@ static int handler(struct mg_connection *conn, void *cbdata)
         } else if (op->perm != PRE_AUTH && (perms & op->perm) != op->perm) {
             char why[160];
             snprintf(why, sizeof why, "%s's group does not have the %s permission", q->user,
-                     op->perm == PERM_LIVE ? "live" : op->perm == PERM_USERS ? "users" : "system");
+                     op->perm == PERM_LIVE ? "live" : op->perm == PERM_PLAYBACK ? "playback"
+                                                    : op->perm == PERM_USERS ? "users" : "system");
             fault(q, 400, "s:Sender", "ter:NotAuthorized", NULL, why);
             rc = send_fault(q, NULL, NULL);
         } else {

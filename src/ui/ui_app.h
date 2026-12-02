@@ -178,6 +178,10 @@ void      ui_bell_open(void);           /* what a click does */
 
 /* A modal question on top of everything: `on_yes(user)` if confirmed. */
 void ui_confirm(const char *text, const char *yes, void (*on_yes)(void *), void *user);
+/* The same for what cannot be undone (an erase, a reset): a red frame and
+ * a red `yes`; Cancel has the focus. The text says what is lost and
+ * what stops: no word is ever typed to confirm. */
+void ui_confirm_danger(const char *text, const char *yes, void (*on_yes)(void *), void *user);
 
 /* One popup at a time (context menu, question) on the top layer, closed by
  * a click outside it or by back. ui_popup_open returns the panel to fill,
@@ -355,9 +359,29 @@ void ui_format_datetime(const struct tm *tm, int seconds, char *buf, size_t cap)
 /* "CAM 3" or the camera's name: its title, where the title is the thing
  * shown (the tile's name, the Channels page). */
 void ui_chan_title(int ch, char *buf, size_t cap);
-/* "CAM3": how every other screen names a camera (menus, lists, toasts,
- * chips), by its channel, whatever its title. */
+/* "CAM3": how every other screen names a camera in words (menus, lists,
+ * toasts, a row's camera), by its channel, whatever its title. */
 void ui_chan_ref(int ch, char *buf, size_t cap);
+
+/* Where a channel is picked (cameras to search, back up, play, put in a
+ * group), it is its number alone, "3": a ui_btn square as high as a
+ * button, the same for "1" and "16", lit while chosen. Every channel
+ * picker is made of these; a choice in words before them ("All") is a
+ * plain ui_btn. */
+lv_obj_t *ui_chan_btn(lv_obj_t *parent, int ch);
+/* A channel's square shown for a channel with no camera yet, where
+ * something is set up ahead of its camera: hollow, its number dimmed, the
+ * same size, and lit as any other while chosen. */
+void      ui_chan_btn_unset(lv_obj_t *b);
+/* A row of them to choose one from (`n` channels, 0-based, in `chans`),
+ * after a choice in words, `first` ("All", "None"), when not NULL. The
+ * choice counts as a drop-down's options would, `first` being 0:
+ * `sel`, ui_chan_pick_get(), ui_chan_pick_set(). The row sends
+ * LV_EVENT_VALUE_CHANGED when it changes, wraps when it is given a width,
+ * and joins `grp` as one stop the arrows move along. */
+lv_obj_t *ui_chan_pick(lv_obj_t *parent, lv_group_t *grp, const char *first, const int *chans, int n, int sel);
+int       ui_chan_pick_get(lv_obj_t *row);
+void      ui_chan_pick_set(lv_obj_t *row, int sel);
 /* What a channel is doing, in words ("Live", "Authentication error", ...). */
 const char *ui_chan_status_word(const ui_chan_t *st);
 
@@ -383,12 +407,17 @@ void ui_channels_open_at(int ch);
  * channel `ch` (0-based): the live view's "+". */
 void ui_channels_add_at(int ch);
 
-/* A camera's URLs, as the model shows them (the password "***"), read
- * back into the add window's fields (ui_cam_url.c): EXACT, the fields
- * build them again; WHOLE, Generic RTSP with the whole URL as the main
- * stream's path (the fields cannot hold it); NONE, not a URL the window
- * takes (capture:N, ...): the camera form edits it. */
-typedef enum { UI_URL_NONE, UI_URL_EXACT, UI_URL_WHOLE } ui_url_fit_t;
-ui_url_fit_t ui_manual_from_url(const char *url, const char *sub_url, const char *onvif_url, ui_manual_t *m);
+/* A camera's settings as the model shows them (cameras[] keys; the
+ * password "***"). */
+typedef struct {
+    char protocol[8], host[128], user[64], pass[128], stream[8];
+    char path[256], sub_path[256], onvif_path[96];
+    int  port, channel, onvif_port;
+} ui_cam_fields_t;
+
+/* ... read back into the add window's fields (ui_cam_url.c): 0, or -1
+ * when the window cannot show the camera (capture, a NETIP or Dahua
+ * camera whose main stream is its sub-stream): the camera form edits it. */
+int ui_manual_from_fields(const ui_cam_fields_t *f, ui_manual_t *m);
 
 #endif /* UI_APP_H */
