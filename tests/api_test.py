@@ -332,7 +332,7 @@ def main():
         seg = [f for f in secs.get("record", {}).get("fields", []) if f["key"] == "segment"]
         check(set(secs) == {"mode", "cameras", "record", "record_targets", "record_groups", "snapshot", "schedule", "quota",
                               "nas", "ddns", "upnp", "smtp", "samples",
-                              "alarm", "alarm_rules", "alarm_actions", "time", "reboot", "watchdog", "ui", "display", "live", "api", "web",
+                              "alarm", "alarm_rules", "alarm_actions", "time", "reboot", "watchdog", "ui", "display", "live", "api", "web", "zero_channel",
                               "discovery", "onvif_server",
                               "qos", "rtsp_server", "netip_server", "network", "ip_aliases", "p2p"} and seg and seg[0]["min"] == 10 and
               seg[0]["max"] == 3600 and seg[0]["live"], "schema: sections and limits")
