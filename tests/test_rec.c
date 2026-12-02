@@ -140,9 +140,13 @@ static void test_records(void)
 
     rec_jrec_t j = { .type = RJ_FRAG, .a = 0x40, .b = 0x34, .c = 0x12, .chunk = 9, .use = 3, .w0 = 1, .w1 = 2,
                      .w2 = 3, .w3 = 4 | REC_FRAG_KEY }, k;
-    uint8_t jb[REC_JREC];
+    uint8_t jb[REC_JREC], jb2[REC_JREC];
     rec_jrec_encode(&j, pool, jb);
-    CHECK(rec_jrec_decode(&k, pool, jb) == 0 && !memcmp(&j, &k, sizeof j), "journal record round trip");
+    /* Compared as records, not structs: their padding is not data, and the
+     * decoded one's was whatever the stack held (a failure now and then). */
+    int jok = rec_jrec_decode(&k, pool, jb) == 0;
+    rec_jrec_encode(&k, pool, jb2);
+    CHECK(jok && !memcmp(jb, jb2, sizeof jb) && k.type == j.type && k.w3 == j.w3, "journal record round trip");
     rec_jrec_t o = { .type = RJ_OPEN, .a = 1, .b = 0, .c = 1, .chunk = 5, .use = 1, .u64 = T0, .w0 = 700,
                      .w1 = 640 | 360u << 16 };
     rec_jrec_encode(&o, pool, jb);
@@ -152,9 +156,12 @@ static void test_records(void)
 
     rec_event_t e = { .time_us = T0 + 5, .dur_ms = 12000, .cam = 4, .type = REC_EV_HUMAN, .detail = 2, .chunk = 17,
                       .frag = 3, .seq = 99 }, f;
-    uint8_t eb[REC_EVREC];
+    uint8_t eb[REC_EVREC], eb2[REC_EVREC];
     rec_event_encode(&e, pool, eb);
-    CHECK(rec_event_decode(&f, pool, eb) == 0 && !memcmp(&e, &f, sizeof e), "event record round trip");
+    int eok = rec_event_decode(&f, pool, eb) == 0;
+    rec_event_encode(&f, pool, eb2);
+    CHECK(eok && !memcmp(eb, eb2, sizeof eb) && f.time_us == e.time_us && f.seq == e.seq && f.detail == e.detail,
+          "event record round trip");
     CHECK(rec_event_type("vehicle") == REC_EV_VEHICLE && !strcmp(rec_event_name(REC_EV_MOTION), "motion") &&
           !rec_event_type("nope") && !rec_event_name(0) && rec_event_type("line_crossing") == REC_EV_LINE &&
           !strcmp(rec_event_name(REC_EV_OTHER), "other"), "event names");
