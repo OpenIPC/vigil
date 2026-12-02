@@ -142,11 +142,15 @@ static void test_records(void)
                      .w2 = 3, .w3 = 4 | REC_FRAG_KEY }, k;
     uint8_t jb[REC_JREC], jb2[REC_JREC];
     rec_jrec_encode(&j, pool, jb);
-    /* Compared as records, not structs: their padding is not data, and the
-     * decoded one's was whatever the stack held (a failure now and then). */
+    /* Field by field and as bytes again, not memcmp of the structs: their
+     * padding is not data, and the decoded one's was whatever the stack
+     * held (a failure now and then). */
     int jok = rec_jrec_decode(&k, pool, jb) == 0;
-    rec_jrec_encode(&k, pool, jb2);
-    CHECK(jok && !memcmp(jb, jb2, sizeof jb) && k.type == j.type && k.w3 == j.w3, "journal record round trip");
+    if (jok) rec_jrec_encode(&k, pool, jb2);
+    CHECK(jok && !memcmp(jb, jb2, sizeof jb) && k.type == j.type && k.a == j.a && k.b == j.b && k.c == j.c &&
+              k.chunk == j.chunk && k.use == j.use && k.u64 == j.u64 && k.w0 == j.w0 && k.w1 == j.w1 &&
+              k.w2 == j.w2 && k.w3 == j.w3,
+          "journal record round trip");
     rec_jrec_t o = { .type = RJ_OPEN, .a = 1, .b = 0, .c = 1, .chunk = 5, .use = 1, .u64 = T0, .w0 = 700,
                      .w1 = 640 | 360u << 16 };
     rec_jrec_encode(&o, pool, jb);
@@ -159,8 +163,9 @@ static void test_records(void)
     uint8_t eb[REC_EVREC], eb2[REC_EVREC];
     rec_event_encode(&e, pool, eb);
     int eok = rec_event_decode(&f, pool, eb) == 0;
-    rec_event_encode(&f, pool, eb2);
-    CHECK(eok && !memcmp(eb, eb2, sizeof eb) && f.time_us == e.time_us && f.seq == e.seq && f.detail == e.detail,
+    if (eok) rec_event_encode(&f, pool, eb2);
+    CHECK(eok && !memcmp(eb, eb2, sizeof eb) && f.time_us == e.time_us && f.dur_ms == e.dur_ms && f.cam == e.cam &&
+              f.type == e.type && f.detail == e.detail && f.chunk == e.chunk && f.frag == e.frag && f.seq == e.seq,
           "event record round trip");
     CHECK(rec_event_type("vehicle") == REC_EV_VEHICLE && !strcmp(rec_event_name(REC_EV_MOTION), "motion") &&
           !rec_event_type("nope") && !rec_event_name(0) && rec_event_type("line_crossing") == REC_EV_LINE &&
@@ -185,7 +190,10 @@ static void test_records(void)
     rec_table_hdr_t th = { pool, 42, 256u << 20, 32000, 0xDEADBEEF }, th2;
     uint8_t hb[REC_TABLE_HDR];
     rec_table_hdr_encode(&th, hb);
-    CHECK(rec_table_hdr_decode(&th2, hb) == 0 && !memcmp(&th, &th2, sizeof th), "table header round trip");
+    /* field by field: the struct has 4 bytes of padding at its end */
+    CHECK(rec_table_hdr_decode(&th2, hb) == 0 && th2.pool_id == th.pool_id && th2.generation == th.generation &&
+              th2.chunk_bytes == th.chunk_bytes && th2.n == th.n && th2.records_crc == th.records_crc,
+          "table header round trip");
     CHECK(rec_crc32c(0, "123456789", 9) == 0xE3069283, "CRC32C check value");
 }
 
