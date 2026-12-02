@@ -156,7 +156,10 @@ static void do_probe(rs_play_t *p)
     int rc = RSP_NOTREADY;
     rr_format_t f;
     uint64_t first = 0;
-    if (store_ready()) {
+    uint64_t t0 = mono_us();
+    int ready = store_ready();
+    uint64_t t1 = mono_us();
+    if (ready) {
         rec_pool_t *pool = rec_store_pool();
         rc = RSP_NONE;
         /* the URL's start, or the oldest video; a start after everything
@@ -172,6 +175,10 @@ static void do_probe(rs_play_t *p)
     }
     p->probe = rc;
     pthread_mutex_unlock(&p->mu);
+    if (vg_debug())
+        vg_log("rtsp: debug: CAM%d%s playback probe: %d in %llu ms (store status %llu ms)", p->ch + 1,
+               p->sub ? " sub" : "", rc, (unsigned long long)((mono_us() - t0) / 1000),
+               (unsigned long long)((t1 - t0) / 1000));
     rs_wake();
 }
 

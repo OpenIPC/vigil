@@ -140,6 +140,7 @@ typedef struct {
     uint64_t        wait_from;
     uint32_t        pkts, octets, last_ts;
     time_t          sr_at, play_at;
+    uint64_t        pend_at;        /* VIGIL_DEBUG: when the request began to wait (monotonic us) */
     unsigned        drops;
     uint64_t        bytes;
     unsigned        perms;          /* the logged-in user's (users.h) */
@@ -1666,6 +1667,7 @@ static int play_format(rs_conn_t *c, const char *req, const char *cseq, rr_forma
             return -1;
         }
         c->pending = 1;
+        c->pend_at = mono_us();
         return 0;
     }
     if (rc == RSP_NONE) {
@@ -2024,6 +2026,10 @@ static int conn_pending(rs_conn_t *c)
     if (!c->pending || !c->play) return 0;
     if (c->pending == 1) {
         if (rsp_probe(c->play, NULL, NULL) == RSP_PENDING) return 0;
+        if (vg_debug() && c->pend_at)
+            vg_log("rtsp: debug: a request waited %llu ms for its recording's format",
+                   (unsigned long long)((mono_us() - c->pend_at) / 1000));
+        c->pend_at = 0;
         char *r = c->pend;
         c->pend = NULL;
         c->pending = 0;

@@ -175,6 +175,7 @@ typedef struct {
     uint64_t   bytes_total;
     time_t     last_write;
     int        failed, full;
+    uint32_t   dbg_no_chunk;            /* VIGIL_DEBUG: opens refused since the last one */
 } rec_wstream_t;
 
 typedef enum {
