@@ -123,7 +123,13 @@ its picture. With a 1920×1080-only EDID loaded through
 the connector's debugfs `edid_override`: 1920×1080@60, both planes scaled
 to it, the log line about scaling, and a 1920×1080 snapshot.
 
-Not verified yet: unplugging and replugging the monitor while vigild runs
-(hotplug is not handled), RK356x boards, and the UI's layouts and full screen
+Unplugging the monitor while vigild ran and plugging it back in 10 s
+later: the connector went `disconnected` and back, the CRTC kept its mode
+and planes, vigild ran on and logged nothing, and the monitor showed the
+live view with video again; a snapshot afterwards worked. vigild does not
+look at the monitor again (hotplug is not handled), so a different monitor
+plugged in gets the mode chosen at start.
+
+Not verified yet: RK356x boards, and the UI's layouts and full screen
 ([ui.md](../ui.md)): moving tiles now clears both mosaic buffers, and a
 hidden channel is no longer composed; this has only been compiled.
