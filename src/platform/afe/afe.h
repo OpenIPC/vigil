@@ -55,7 +55,29 @@ typedef enum {
     AFE_FMT_CVI_720P30,
     AFE_FMT_CVI_1080P25,
     AFE_FMT_CVI_1080P30,
-    AFE_FMT_COUNT               /* at most 32: the caps masks are 32 bits */
+    /* Techpoint: added with the TP2822/TP2825B/TP2850/TP2860 drivers' set-ups
+     * (docs/afe.md, "Techpoint"). */
+    AFE_FMT_TVI_720P50,
+    AFE_FMT_TVI_720P60,
+    AFE_FMT_TVI_3M18,           /* 2048x1536 at 18.75 fps */
+    AFE_FMT_TVI_4M15,           /* 2688x1520 at 15 fps */
+    AFE_FMT_TVI_5M12,           /* 2592x1944 at 12.5 fps */
+    AFE_FMT_TVI_4M25,           /* 2560x1440 (QHD) */
+    AFE_FMT_TVI_4M30,
+    AFE_FMT_TVI_5M20,           /* 2592x1944 at 20 fps */
+    AFE_FMT_TVI_8M15,           /* 3840x2160 at 15 fps */
+    AFE_FMT_AHD_3M25,           /* 2048x1536 (QXGA) */
+    AFE_FMT_AHD_3M30,
+    AFE_FMT_AHD_4M25,           /* 2560x1440 (QHD) */
+    AFE_FMT_AHD_4M30,
+    AFE_FMT_AHD_5M20,
+    AFE_FMT_AHD_8M15,
+    AFE_FMT_CVI_4M25,
+    AFE_FMT_CVI_4M30,
+    AFE_FMT_CVI_5M20,
+    AFE_FMT_CVI_8M12,           /* 3840x2160 at 12.5 fps */
+    AFE_FMT_CVI_8M15,
+    AFE_FMT_COUNT               /* at most 64: the caps masks are 64 bits */
 } afe_fmt_t;
 
 enum { AFE_SIG_NONE, AFE_SIG_CVBS, AFE_SIG_AHD, AFE_SIG_TVI, AFE_SIG_CVI };
@@ -75,7 +97,7 @@ const afe_fmt_info_t *afe_fmt_info(afe_fmt_t f);   /* never NULL */
 afe_fmt_t afe_fmt_by_id(const char *id);           /* AFE_FMT_NONE when unknown */
 /* The half-width picture of an input format, AFE_FMT_NONE when it has none. */
 afe_fmt_t afe_fmt_half(afe_fmt_t in);
-#define AFE_FMT_BIT(f) (1u << (f))
+#define AFE_FMT_BIT(f) ((uint64_t)1 << (f))
 
 /* ---- the I2C bus ------------------------------------------------------------
  * Register access at a 7-bit device address. Bank selection (register
@@ -126,19 +148,28 @@ typedef enum {
     /* Techwell (Intersil, now Renesas): afe_tw286x.c */
     AFE_CHIP_TW2864, AFE_CHIP_TW2865, AFE_CHIP_TW2866, AFE_CHIP_TW2868,
     AFE_CHIP_TW2960, AFE_CHIP_TW2964, AFE_CHIP_TW2968,
+    /* Techpoint (docs/afe.md, "Techpoint") */
+    AFE_CHIP_TP2802,            /* TP2802C/D */
+    AFE_CHIP_TP2822,
+    AFE_CHIP_TP2825,            /* TP2825B */
+    AFE_CHIP_TP2850,            /* TP2850 / TP9950: one ID */
+    AFE_CHIP_TP2860,            /* TP2860 / TP9951 */
+    AFE_CHIP_TP2855,            /* MIPI CSI-2 only */
+    AFE_CHIP_TP2815,            /* MIPI CSI-2 only */
+    AFE_CHIP_TP9930,            /* TP9930 / TP2832 */
 } afe_chip_t;
 
 typedef struct {
     afe_chip_t chip;
     const char *name;           /* "NVP6134C" */
     uint8_t inputs, ports;
-    uint32_t in_fmts;           /* AFE_FMT_BIT() of the inputs it takes */
+    uint64_t in_fmts;           /* AFE_FMT_BIT() of the inputs it takes */
     /* Of in_fmts, those whose setup the datasheet leaves incomplete (mode
      * codes without the rest, "contact Nextchip", banks it calls not for
      * users, values carried over from a sibling chip): written as far as
      * documented, expect work on hardware. docs/afe.md says which and why. */
-    uint32_t partial_fmts;
-    uint32_t detect_fmts;       /* what afe_detect() can tell apart */
+    uint64_t partial_fmts;
+    uint64_t detect_fmts;       /* what afe_detect() can tell apart */
     uint8_t mux_mask;           /* the multiplexings it has, OR'ed: 1 | 2 | 4 */
     uint8_t half_width;         /* X-format ports: 720N/1080N pictures */
     /* One format for every input of the chip: the datasheet's settings
