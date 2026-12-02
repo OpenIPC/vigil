@@ -771,6 +771,17 @@ def main():
         check(st == 400, "12 channels: refused (%s %s)" % (st, err))
         st, _, err = api.json("PUT", "/api/v1/system/mode", {"id": "4x720p"})
         check(st == 400 and "analog" in json.dumps(err), "analog on an NVR: refused (%s)" % st)
+        # Malformed requests are refused, never read as defaults: a dry_run
+        # that is no boolean would otherwise apply (and reboot).
+        for body, path in (({"id": "4xip", "dry_run": "yes"}, "dry_run"), ({"id": 4}, "id"),
+                           ({"analog": "x", "ip": 4}, "analog"), ({"ip": 4.5}, "ip"), ({"ip": -1}, "ip"),
+                           ({"ip": 4, "ip_format": 1080}, "ip_format"), ({"ip": 4, "ip_format": "8k"}, "ip_format"),
+                           ({"dry_run": False}, "id")):
+            st, _, err = api.json("PUT", "/api/v1/system/mode", body)
+            check(st == 400 and err["errors"][0]["path"] == path, "mode %s: refused at %s (%s %s)" % (body, path, st, err))
+        check(api.json("GET", "/api/v1/config/mode")[2]["ip"] == -1, "malformed requests: nothing changed")
+        st, _, dry = api.json("PUT", "/api/v1/system/mode", {"ip": 4, "dry_run": True})
+        check(st == 200 and dry["mode"]["ip"] == 4, "fields instead of an id (%s %s)" % (st, dry))
         st, _, dry = api.json("PUT", "/api/v1/system/mode", {"id": "4xip", "dry_run": True})
         check(st == 200 and dry["mode"]["ip"] == 4 and dry["moved"] == [] and dry["dropped"] == [],
               "dry run: 4 channels, nothing moves (%s %s)" % (st, dry))

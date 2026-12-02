@@ -1416,25 +1416,70 @@ static int mode_get(struct mg_connection *conn)
 
 /* PUT {"id": "4x720p+2xip1080p"} (or analog, analog_format, ip, ip_format);
  * "dry_run": true answers what it would do and changes nothing. */
+/* A field of a mode request, checked as it is given: a count a whole
+ * number in 0..max, a format one of chmode's keys or "". Absent: `dflt`.
+ * 0, or -1 with the reason in `why`. */
+static int mode_count(const cJSON *doc, const char *k, int max, int *out, char *why, size_t cap)
+{
+    const cJSON *v = cJSON_GetObjectItemCaseSensitive(doc, k);
+    *out = 0;
+    if (!v) return 0;
+    if (!cJSON_IsNumber(v) || v->valuedouble != (double)(int)v->valuedouble || v->valuedouble < 0 ||
+        v->valuedouble > max) {
+        snprintf(why, cap, "a whole number, 0..%d", max);
+        return -1;
+    }
+    *out = (int)v->valuedouble;
+    return 0;
+}
+
+static int mode_fmt(const cJSON *doc, const char *k, hal_fmt_t *out, char *why, size_t cap)
+{
+    const cJSON *v = cJSON_GetObjectItemCaseSensitive(doc, k);
+    *out = HAL_FMT_NONE;
+    if (!v) return 0;
+    if (!cJSON_IsString(v) || (v->valuestring[0] && (*out = chmode_fmt_parse(v->valuestring)) == HAL_FMT_NONE)) {
+        snprintf(why, cap, "one of d1, 720n, 960h, 720p, 1080n, 1080p, 3mp, 4mp, 5mp, or \"\"");
+        return -1;
+    }
+    return 0;
+}
+
 static int mode_put(struct mg_connection *conn)
 {
     cJSON *doc = body_json(conn);
     if (!doc) return 400;
+    /* What would reboot the recorder is taken only as it is meant: a
+     * field of the wrong type or out of range is refused, not read as its
+     * default (a dry_run of "yes" is no dry run of false). */
     chmode_row_t row = { 0 };
-    const char *id = jstr(doc, "id", NULL);
-    if (id) {
-        if (chmode_row_parse(id, &row) < 0) {
-            cJSON_Delete(doc);
-            return bad_request(conn, "id", "a mode's id: 4x720p, 4x960h+2xip1080p, 8xip");
+    char why[120] = "";
+    const char *bad = NULL;
+    const cJSON *jid = cJSON_GetObjectItemCaseSensitive(doc, "id");
+    const cJSON *jdry = cJSON_GetObjectItemCaseSensitive(doc, "dry_run");
+    if (jdry && !cJSON_IsBool(jdry)) {
+        bad = "dry_run";
+        snprintf(why, sizeof why, "true or false");
+    } else if (jid) {
+        if (!cJSON_IsString(jid) || chmode_row_parse(jid->valuestring, &row) < 0) {
+            bad = "id";
+            snprintf(why, sizeof why, "a mode's id: 4x720p, 4x960h+2xip1080p, 8xip");
         }
-    } else {
-        row.analog = jint(doc, "analog", 0);
-        row.afmt = chmode_fmt_parse(jstr(doc, "analog_format", ""));
-        row.ip = jint(doc, "ip", 0);
-        row.ipfmt = chmode_fmt_parse(jstr(doc, "ip_format", ""));
+    } else if (!has(doc, "analog") && !has(doc, "ip")) {
+        bad = "id";
+        snprintf(why, sizeof why, "a mode: its id, or analog, analog_format, ip, ip_format");
+    } else if (mode_count(doc, "analog", CHANNEL_MAX, &row.analog, why, sizeof why) < 0) {
+        bad = "analog";
+    } else if (mode_fmt(doc, "analog_format", &row.afmt, why, sizeof why) < 0) {
+        bad = "analog_format";
+    } else if (mode_count(doc, "ip", 64, &row.ip, why, sizeof why) < 0) {
+        bad = "ip";
+    } else if (mode_fmt(doc, "ip_format", &row.ipfmt, why, sizeof why) < 0) {
+        bad = "ip_format";
     }
-    int dry = jint(doc, "dry_run", 0);
+    int dry = cJSON_IsTrue(jdry);
     cJSON_Delete(doc);
+    if (bad) return bad_request(conn, bad, why);
     const hal_mode_budget_t *b = mode_budget();
     char err[240] = "";
     chmode_plan_t plan;
