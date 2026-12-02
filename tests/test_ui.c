@@ -17,6 +17,7 @@
  */
 #define _DEFAULT_SOURCE
 #include <fcntl.h>
+#include <pthread.h>
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -12848,6 +12849,24 @@ static lv_obj_t *refused_chan(lv_obj_t *o, const char *num)
     return NULL;
 }
 
+/* The U-Boot environment as the Mode page's model reads it: fw_printenv
+ * counted when it runs on the UI thread, and held (up to 5 s) while
+ * g_fw_hold is set, as a slow flash would. */
+static pthread_t g_ui_thread;
+static int       g_fw_on_ui, g_fw_calls;
+static volatile int g_fw_hold;
+static int fw_run(const char *const *argv, const char *input, int timeout_s, char *out, size_t cap)
+{
+    (void)input;
+    (void)timeout_s;
+    if (cap) out[0] = 0;
+    if (strncmp(argv[0], "fw_", 3)) return 127;
+    __atomic_add_fetch(&g_fw_calls, 1, __ATOMIC_SEQ_CST);
+    if (pthread_equal(pthread_self(), g_ui_thread)) ++g_fw_on_ui;
+    for (int i = 0; i < 500 && g_fw_hold; ++i) usleep(10000);
+    return 1;                               /* "not defined" */
+}
+
 /* The radio button of the Mode table's row `nth` (0-based). */
 static lv_obj_t *mode_radio(int nth) { return nth_of(&lv_checkbox_class, nth); }
 
@@ -12873,7 +12892,11 @@ static void test_mode_page(void)
     /* An NVR of 16 channels. */
     static const hal_mode_budget_t nvr = { .ip_max = 16, .channels_max = 16 };
     ui_mode_bridge_budget(&nvr);
-    sys_set_managed(1);                 /* the words of a recorder that reboots; nothing is applied here */
+    static const sys_ops_t fw_ops = { .run = fw_run };
+    g_ui_thread = pthread_self();
+    g_fw_on_ui = 0;
+    sys_set_ops(&fw_ops);
+    sys_set_managed(1);                 /* the words of a recorder that reboots */
     ui_operation_open(UI_OPERATION_MODE);
     run(300);
     CHECK(mode_radio(0) && !strcmp(lv_checkbox_get_text(mode_radio(0)), "1 channel") && mode_radio(4) &&
@@ -12934,9 +12957,10 @@ static void test_mode_page(void)
     CHECK(find("No room for this IP camera", 1) && find("CAM3 Garage", 1), "CAM3 has no room, said");
     CHECK(find("Not verified: this mode", 1), "not run on a board: said");
     shot("operation_mode_renumber");
+    CHECK(g_fw_on_ui == 0, "the U-Boot environment never read on the UI thread (%d times)", g_fw_on_ui);
 
-    /* Applied: not a system vigild reboots here. */
-    sys_set_managed(0);
+    /* Applied, on a recorder that reboots: the environment held, the UI
+     * goes on, Apply off and "Applying..." until the worker is done. */
     while (ui_page_top()) button(BTN_RIGHT);
     ui_operation_open(UI_OPERATION_MODE);
     run(300);
@@ -12946,19 +12970,33 @@ static void test_mode_page(void)
         click_at(a.x1 + UI_PX(10), (a.y1 + a.y2) / 2);
         run(200);
     }
-    click_btn("Apply");
+    click_btn("Apply and reboot");
     run(200);
     CHECK(ui_popup_is_open(), "asked first");
-    click_text("Apply");
+    int calls = __atomic_load_n(&g_fw_calls, __ATOMIC_SEQ_CST);
+    g_fw_hold = 1;
+    click_text("Apply and reboot");
+    for (int i = 0; i < 100 && __atomic_load_n(&g_fw_calls, __ATOMIC_SEQ_CST) == calls; ++i) usleep(10000);
     run(300);
     vigil_config_t *c = malloc(sizeof *c);
+    config_get(c);
+    CHECK(find("Applying...", 1) && btn("Apply and reboot") &&
+              lv_obj_has_state(btn("Apply and reboot"), LV_STATE_DISABLED) && c->mode.ip == -1 && g_fw_on_ui == 0,
+          "applying in the background: the UI runs, Apply off, nothing saved yet");
+    g_fw_hold = 0;
+    for (int i = 0; i < 200 && !find("Saved: the recorder reboots", 1); ++i) {
+        usleep(10000);
+        run(100);
+    }
+    sys_set_ops(NULL);
+    sys_set_managed(0);
     config_get(c);
     CHECK(c->mode.analog == 4 && !strcmp(c->mode.analog_format, "720p") && c->mode.ip == 2 &&
               !strcmp(c->cameras[0].addr.protocol, "capture") && !strcmp(c->cameras[4].name, "Gate") &&
               !strcmp(c->cameras[5].name, "Yard") && c->n_cameras == 6 && !c->cameras[6].addr.protocol[0],
           "applied: CAM1-4 inputs, Gate and Yard at CAM5 and CAM6 (%d cameras)", c->n_cameras);
     CHECK(c->cameras[4].rec_id == 1 && c->cameras[5].rec_id == 2, "their recordings with them");
-    CHECK(find("restart vigild", 1), "said: restart vigild");
+    CHECK(find("Saved: the recorder reboots", 1), "said: it reboots");
     while (ui_page_top()) button(BTN_RIGHT);
     run(200);
 

@@ -23,6 +23,7 @@ typedef struct {
     lv_obj_t      *radio[UI_MODE_ROWS];
     int            sel;                 /* the row chosen, -1 none */
     lv_obj_t      *what, *moves, *dropped, *unverified, *apply, *status;
+    lv_timer_t    *poll;                /* while it is being applied */
 } mode_page_t;
 
 static const ui_modes_t *MO(void) { return ui_model()->modes; }
@@ -146,19 +147,39 @@ static void pick_cb(lv_event_t *e)
     lv_obj_scroll_to_view_recursive(m->apply, LV_ANIM_OFF);
 }
 
+/* Applying runs away from the UI (the model's worker): its outcome is
+ * polled, Apply off meanwhile. */
+static void poll_cb(lv_timer_t *t)
+{
+    mode_page_t *m = lv_timer_get_user_data(t);
+    char msg[240] = "";
+    int rc = MO()->apply_poll(msg, sizeof msg);
+    if (rc == 1) return;
+    lv_timer_delete(m->poll);
+    m->poll = NULL;
+    if (rc < 0) {
+        lv_obj_remove_state(m->apply, LV_STATE_DISABLED);
+        show(m->status, 0);
+        ui_toast(UI_TOAST_BAD, "Not applied: %s", msg);
+        return;
+    }
+    lv_label_set_text(m->status, msg[0] ? msg : LV_SYMBOL_REFRESH "  Saved: the recorder reboots...");
+}
+
 static void apply_yes(void *user)
 {
     mode_page_t *m = user;
-    if (m->sel < 0) return;
+    if (m->sel < 0 || m->poll) return;
     char msg[240] = "";
     if (MO()->apply(m->cat->rows[m->sel].id, msg, sizeof msg) < 0) {
         ui_toast(UI_TOAST_BAD, "Not applied: %s", msg);
         return;
     }
     lv_obj_add_state(m->apply, LV_STATE_DISABLED);
-    lv_label_set_text(m->status, msg[0] ? msg : LV_SYMBOL_REFRESH "  Saved: the recorder reboots...");
+    lv_label_set_text(m->status, LV_SYMBOL_REFRESH "  Applying...");
     lv_obj_set_style_text_color(m->status, UI_C(TEXT2), 0);
     show(m->status, 1);
+    m->poll = lv_timer_create(poll_cb, 100, m);
 }
 
 static void apply_cb(lv_event_t *e)
@@ -176,7 +197,7 @@ static void apply_cb(lv_event_t *e)
 void *ui_mode_open(ui_set_t *s, lv_obj_t *pane)
 {
     ui_set_hide_actions(s);
-    if (!MO()) {
+    if (!MO() || !MO()->apply_poll) {
         ui_set_note(pane, "This build has no channel modes.", UI_C(TEXT2));
         return NULL;
     }
@@ -259,6 +280,7 @@ void ui_mode_close(void *st)
 {
     mode_page_t *m = st;
     if (!m) return;
+    if (m->poll) lv_timer_delete(m->poll);      /* the worker finishes alone; its outcome waits */
     free(m->cat);
     free(m);
 }

@@ -515,14 +515,18 @@ the RAM: on OpenIPC, U-Boot boots Linux with `mem=${osmem}` and
 `load_hisilicon` gives the rest of `totalmem` to the MMZ. Neither can be
 resized while running, so applying a mode (`src/sys/mgmt_mode.c`) rewrites
 the configuration, sets `fw_setenv osmem <N>M` where the platform splits
-its memory that way (`split`) and the split changes, saves (osmem put back
-if the save fails) and asks for a reboot as the scheduled reboot does
+its memory that way (`split`) and the split changes, saves (totalmem and
+osmem put back as they were, unset where they were not there, if a later
+step fails) and asks for a reboot as the scheduled reboot does
 (`mgmt_power_request`). The split takes effect only where U-Boot's saved
 `bootargs` pass `mem=${osmem}` on (load_hisilicon takes the kernel's
 `mem=` first): a fixed `mem=` there refuses a new split before anything
 is written, and a `totalmem` missing from the environment (load_hisilicon
-would take 256 MB) is written with it, the RAM the split was worked out
-on. The generic platform declares no split; with
+would take 256 MB) is written, the RAM the split was worked out on,
+whether osmem changes or not. The environment is read once at start
+(`mgmt_mode_mem`) and the Mode page and previews use that
+(`mgmt_mode_mem_known`): fw_printenv and fw_setenv take seconds, never
+on the UI thread, where Apply runs in a worker and is polled. The generic platform declares no split; with
 `VIGIL_GENERIC_ANALOG=N` it pretends to be a hybrid DVR of N inputs, for
 the Mode page and the API on a host, and with `VIGIL_GENERIC_CAPTURE` (an
 H.264 file each input plays as its encoder's output),

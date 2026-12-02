@@ -197,11 +197,19 @@ void         mgmt_power_run(mgmt_power_t what);
 /* The board's RAM and Linux's share now, MiB, from the U-Boot environment
  * (totalmem, osmem); 0 when it does not say. */
 void mgmt_mode_mem(unsigned *total_mb, unsigned *os_mb);
+/* The same as last read (fw_printenv takes up to seconds; the split in
+ * force is the boot's and changes only by a reboot), without reading:
+ * 0 until mgmt_mode_mem has read it (vigild does at start; see
+ * mgmt_mode_mem_sample). For the UI thread and previews. */
+void mgmt_mode_mem_known(unsigned *total_mb, unsigned *os_mb);
+/* Read it once in a thread of its own, if nothing has yet. */
+void mgmt_mode_mem_sample(void);
 /* Whether U-Boot's `bootargs` pass the environment's osmem on to the
  * kernel (mem=${osmem}, or no mem= at all): 1, or 0 with why not. */
 int mgmt_mode_bootargs_ok(const char *bootargs, char *why, size_t cap);
 
-/* What applying `row` would do, for the warning before it: 0 with the
+/* What applying `row` would do, for the warning before it (the RAM as
+ * mgmt_mode_mem_known has it: nothing is read): 0 with the
  * plan (the cameras moved and those off the list), the media memory and
  * Linux's share it sets (os_mb 0: not set here); MGMT_EINVAL with `err`
  * when the platform cannot run it. */
@@ -211,7 +219,8 @@ int mgmt_mode_preview(const hal_mode_budget_t *b, const chmode_row_t *row, chmod
 /* Apply `row`: the configuration rewritten for it (config_mode_apply:
  * the cameras moved, analog inputs CAM1..), osmem set where the platform
  * splits its memory that way (b->split) and the system is managed, the
- * configuration saved (osmem put back if that fails), then a reboot
+ * configuration saved (totalmem and osmem put back as they were if that
+ * fails), then a reboot
  * asked for (mgmt_power_request). MGMT_OK (rebooting; on a system vigild
  * does not manage, saved and in force without one: `err` says so),
  * MGMT_EBUSY (an upgrade, a format, a backup is under way: `err`),

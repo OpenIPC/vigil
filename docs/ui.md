@@ -898,7 +898,9 @@ its memory, Linux's and the video's share; the IP cameras that move
 ("CAM1 becomes CAM5", analog inputs coming first); in red, the IP cameras
 that no longer fit and are taken off the channels (their recordings stay
 on the disk); "Not verified" for a row not run on a board. Apply asks
-once more (red, Cancel focused), then saves the mode and reboots. On a
+once more (red, Cancel focused), then saves the mode and reboots, in the
+background ("Applying...", Apply off until it is done: the U-Boot
+environment's writes take seconds). On a
 system vigild does not manage, Apply saves it and says to restart vigild.
 
 ![Operation, Mode: an NVR's channel counts, 8 chosen](../tests/ui/operation_mode_nvr.png)

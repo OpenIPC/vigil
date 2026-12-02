@@ -1365,9 +1365,13 @@ typedef struct {
     int (*catalogue)(ui_mode_cat_t *out);
     /* What applying `id` would do: 0, or -1 with `err`. */
     int (*plan)(const char *id, ui_mode_plan_t *out, char *err, size_t cap);
-    /* Apply it: 0 (the recorder reboots; `msg` may say otherwise), or -1
-     * with `msg`. */
+    /* Start applying it, away from the UI thread (it writes the U-Boot
+     * environment and the configuration, seconds): 0 started, or -1 with
+     * `msg` (another is under way, no such mode). */
     int (*apply)(const char *id, char *msg, size_t cap);
+    /* Its outcome: 1 still under way; 0 applied (the recorder reboots;
+     * `msg` may say otherwise); -1 not, with `msg`. Reported once. */
+    int (*apply_poll)(char *msg, size_t cap);
 } ui_modes_t;
 
 typedef struct ui_model {

@@ -2,6 +2,7 @@
 /* ui_mode_bridge.c — Operation > Mode's model (ui_model.h: ui_modes_t)
  * and each channel's kind and capabilities, from the platform's budgets
  * (hal_caps()->mode), the configuration and mgmt_mode.c. */
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -81,7 +82,7 @@ static int catalogue(ui_mode_cat_t *o)
     memset(o, 0, sizeof *o);
     const hal_mode_budget_t *b = ui_mode_budget();
     unsigned total = 0;
-    mgmt_mode_mem(&total, NULL);
+    mgmt_mode_mem_known(&total, NULL);      /* not fw_printenv on the UI thread */
     chmode_row_t *rows = malloc(CHMODE_ROWS_MAX * sizeof *rows);
     if (!rows || !cfg()) {
         free(rows);
@@ -168,6 +169,32 @@ static int plan(const char *id, ui_mode_plan_t *o, char *err, size_t cap)
     return 0;
 }
 
+/* Applying runs in a worker: fw_setenv (up to 10 s each), the
+ * configuration's save and fw_printenv would hold the UI still. */
+static struct {
+    pthread_mutex_t lock;
+    int             busy, done, rc;
+    chmode_row_t    row;
+    char            msg[240];
+} g_ap = { .lock = PTHREAD_MUTEX_INITIALIZER };
+
+static void *apply_main(void *arg)
+{
+    (void)arg;
+    char msg[240] = "";
+    pthread_mutex_lock(&g_ap.lock);
+    chmode_row_t row = g_ap.row;
+    pthread_mutex_unlock(&g_ap.lock);
+    int rc = mgmt_mode_apply(ui_mode_budget(), &row, "", msg, sizeof msg) == MGMT_OK ? 0 : -1;
+    pthread_mutex_lock(&g_ap.lock);
+    g_ap.rc = rc;
+    snprintf(g_ap.msg, sizeof g_ap.msg, "%s", msg);
+    g_ap.busy = 0;
+    g_ap.done = 1;
+    pthread_mutex_unlock(&g_ap.lock);
+    return NULL;
+}
+
 static int apply(const char *id, char *msg, size_t cap)
 {
     chmode_row_t row;
@@ -176,14 +203,47 @@ static int apply(const char *id, char *msg, size_t cap)
         snprintf(msg, cap, "no such mode");
         return -1;
     }
-    return mgmt_mode_apply(ui_mode_budget(), &row, "", msg, cap) == MGMT_OK ? 0 : -1;
+    pthread_mutex_lock(&g_ap.lock);
+    if (g_ap.busy) {
+        pthread_mutex_unlock(&g_ap.lock);
+        snprintf(msg, cap, "a mode is being applied already");
+        return -1;
+    }
+    g_ap.row = row;
+    g_ap.busy = 1;
+    g_ap.done = 0;
+    pthread_t t;
+    pthread_attr_t at;
+    pthread_attr_init(&at);
+    pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+    int rc = pthread_create(&t, &at, apply_main, NULL);
+    pthread_attr_destroy(&at);
+    if (rc != 0) {
+        g_ap.busy = 0;
+        snprintf(msg, cap, "cannot start it (no thread)");
+    }
+    pthread_mutex_unlock(&g_ap.lock);
+    return rc ? -1 : 0;
 }
 
-static const ui_modes_t k_modes = { catalogue, plan, apply };
+static int apply_poll(char *msg, size_t cap)
+{
+    pthread_mutex_lock(&g_ap.lock);
+    int rc = g_ap.busy || !g_ap.done ? 1 : g_ap.rc;
+    if (rc != 1) {
+        snprintf(msg, cap, "%s", g_ap.msg);
+        g_ap.done = 0;
+    }
+    pthread_mutex_unlock(&g_ap.lock);
+    return rc;
+}
+
+static const ui_modes_t k_modes = { catalogue, plan, apply, apply_poll };
 
 void ui_mode_bridge_init(ui_model_t *m)
 {
     g_gen = 0;
+    mgmt_mode_mem_sample();             /* the RAM's split, read once, off this thread */
     m->modes = &k_modes;
     m->chan_analog = chan_analog;
     m->chan_caps = chan_caps;

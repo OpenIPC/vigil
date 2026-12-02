@@ -12,6 +12,8 @@
  * one), and load_hisilicon takes 256 MB for a totalmem it does not find:
  * applying a mode checks the one and writes the other. */
 #define _DEFAULT_SOURCE
+#include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -30,20 +32,54 @@ static unsigned env_mb(const char *name)
     return (unsigned)strtoul(out, NULL, 10);    /* "256M", "64M" */
 }
 
+/* What mgmt_mode_mem read last, for mgmt_mode_mem_known. */
+static _Atomic unsigned g_total, g_os;
+static atomic_flag      g_sampled = ATOMIC_FLAG_INIT;
+
 void mgmt_mode_mem(unsigned *total_mb, unsigned *os_mb)
 {
     int managed = sys_managed();
-    if (total_mb) *total_mb = managed ? env_mb("totalmem") : 0;
-    if (os_mb) *os_mb = managed ? env_mb("osmem") : 0;
+    unsigned t = managed ? env_mb("totalmem") : 0, o = managed ? env_mb("osmem") : 0;
+    atomic_store(&g_total, t);
+    atomic_store(&g_os, o);
+    atomic_flag_test_and_set(&g_sampled);
+    if (total_mb) *total_mb = t;
+    if (os_mb) *os_mb = o;
 }
 
-/* The settings in force, the mode in force under `b` and the RAM. */
-static vigil_config_t *current(const hal_mode_budget_t *b, chmode_row_t *cur, unsigned *total)
+void mgmt_mode_mem_known(unsigned *total_mb, unsigned *os_mb)
+{
+    if (total_mb) *total_mb = atomic_load(&g_total);
+    if (os_mb) *os_mb = atomic_load(&g_os);
+}
+
+static void *sample_main(void *arg)
+{
+    (void)arg;
+    mgmt_mode_mem(NULL, NULL);
+    return NULL;
+}
+
+void mgmt_mode_mem_sample(void)
+{
+    if (atomic_flag_test_and_set(&g_sampled)) return;
+    pthread_t t;
+    pthread_attr_t at;
+    pthread_attr_init(&at);
+    pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+    if (pthread_create(&t, &at, sample_main, NULL) != 0) atomic_flag_clear(&g_sampled);
+    pthread_attr_destroy(&at);
+}
+
+/* The settings in force, the mode in force under `b` and the RAM: read
+ * now (fresh), or as known. */
+static vigil_config_t *current(const hal_mode_budget_t *b, chmode_row_t *cur, unsigned *total, int fresh)
 {
     vigil_config_t *c = malloc(sizeof *c);
     if (!c) return NULL;
     config_get(c);
-    mgmt_mode_mem(total, NULL);
+    if (fresh) mgmt_mode_mem(total, NULL);
+    else mgmt_mode_mem_known(total, NULL);
     config_mode_row(c, b, *total, cur, NULL, 0);
     return c;
 }
@@ -54,7 +90,7 @@ int mgmt_mode_preview(const hal_mode_budget_t *b, const chmode_row_t *row, chmod
     unsigned total = 0;
     chmode_row_t cur;
     if (chmode_check(b, row, 0, CHANNEL_MAX, err, cap) < 0) return MGMT_EINVAL;
-    vigil_config_t *c = current(b, &cur, &total);
+    vigil_config_t *c = current(b, &cur, &total, 0);
     if (!c) {
         snprintf(err, cap, "out of memory");
         return MGMT_EFAIL;
@@ -154,7 +190,7 @@ int mgmt_mode_apply(const hal_mode_budget_t *b, const chmode_row_t *row, const c
     }
     unsigned total = 0, was_os = 0;
     chmode_row_t cur;
-    vigil_config_t *c = current(b, &cur, &total);
+    vigil_config_t *c = current(b, &cur, &total, 1);
     if (!c) {
         snprintf(err, cap, "out of memory");
         return MGMT_EFAIL;
