@@ -184,6 +184,13 @@ int main(int argc, char **argv)
         return 1;
     }
     if (a >= argc) return usage();
+    /* Each chip's selected bank as found, put back at the end: a vigild
+     * driving the chips keeps the bank it last selected in mind and reads
+     * its status registers without selecting it again, so a dump taken
+     * under it (paused) must leave the chips as they were. */
+    uint8_t bank0[4];
+    int have0[4];
+    for (int i = 0; i < 4; ++i) have0[i] = bus.ops->read(bus.ctx, (uint8_t)(0x30 + i), 0xFF, &bank0[i]) == 0;
     ndev = afe_probe(&bus, devs, AFE_MAX_CHIPS);
     const char *cmd = argv[a++];
     int n = argc - a;
@@ -219,6 +226,10 @@ int main(int argc, char **argv)
         rc = report("wr", afe_reg_write(d, (uint8_t)strtol(v[1], NULL, 0), (uint8_t)strtol(v[2], NULL, 0),
                                         (uint8_t)strtol(v[3], NULL, 0)));
     else rc = usage();
+    for (int c = 0; c < ndev; ++c) {
+        int i = devs[c].addr - 0x30;
+        if (i >= 0 && i < 4 && have0[i]) bus.ops->write(bus.ctx, devs[c].addr, 0xFF, bank0[i]);
+    }
     afe_i2c_close(&bus);
     return rc;
 }

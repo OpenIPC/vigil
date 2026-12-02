@@ -21,7 +21,8 @@ go into it ([Sources](#sources)):
   out of their source by `scripts/afe/nvp_vendor.py` and kept as tables;
   none of their code is copied (most of it is GPL-2.0 vendor code).
 
-**None of it has run on hardware yet** ([Verified](#verified)).
+**On hardware: the NVP6134C at AHD 720P25, 2-mux, on one board**; the
+other chips and formats have not run ([Verified](#verified)).
 
 ## Sources
 
@@ -334,15 +335,34 @@ The datasheet against the vendor driver, where it matters (vendor wins):
   `open_nvp6134_ex` module set it up. NOVID (bank 0 0xA8) changed from
   0x0F to 0x0E when a camera was plugged into input 1. `test_afe` uses
   those values for its detection checks.
-- **The drivers here have not run on any board.** They are checked on the
-  host only (`tests/test_afe.c`, 251 checks): every check cites the
-  datasheet page or the vendor function its expected value comes from.
-  `afe_demo` cross-compiles with the OpenIPC musl ARM toolchain.
-- **What should now match the board:** for the NVP6134C, vigil's init plus
-  AHD 720P25 and 2-mux ports write the same registers, with the same
-  values, as the vendor module did, except its A-CP (coax, MPP) and audio
-  set-ups. `afe_demo dump 0 0,1,2,5,6,7,8,9,0xa,0xb,0x11` under each lets
-  that be diffed on the board.
+- **vigil's NVP6134C driver, on the same board** (2026-12-02, without the
+  vendor's module): AHD 720P25 on all four inputs, 2-mux 720P ports; the
+  camera on input 1 correct on HDMI, over RTSP (main and sub-stream) and
+  in the JPEG snapshot. Its registers, banks 0, 1, 2, 5-0xB and 0x11 read
+  under the vendor's module and under vigil (`afe_demo dump`, the
+  board-test kit's `vendor` and `vigil` steps), differ in 14 registers,
+  each of which also changes by itself within 5 s under one driver or
+  the other: status, not set-up. They are bank 0 0xC0-0xC3 and 0xF2
+  (not in the datasheet's map, written by neither driver), bank 2 0x1C
+  (past the four channels' motion registers 0x00-0x1B, written by
+  neither), and in input 1's bank 5 0xC5, 0xC7, 0xE0, 0xE3, 0xE8, 0xE9,
+  0xEB and 0xF2: the vendor's `eq_common.c` and `video.c` only read
+  0xC4/0xC5 (sync width), 0xE2/0xE3 (ACC gain), 0xE8/0xE9 and 0xEA/0xEB
+  (the Y slopes) and 0xF0/0xF2 (the format detector). 0xEE/0xEF of the
+  inputs without a camera (banks 6-8) read 0x02xx in one vendor run and
+  0x0000 in the next. No set-up register differs.
+- **Reading the registers under a running vigild:** `afe_demo` selects
+  banks too, and vigild remembers the bank it last selected (its status
+  reads do not select it again). A dump taken while vigild ran read part
+  of bank 7 from bank 0 (vigild had selected it meanwhile), and vigild's
+  next loss reads came from whichever bank `afe_demo` left: inputs
+  without a camera flapped between "signal" and "no signal". The kit now
+  pauses vigild (SIGSTOP) for each dump, and `afe_demo` puts back the
+  bank it found selected on every chip when it exits.
+- **Checked on the host:** `tests/test_afe.c` (251 checks): every check
+  cites the datasheet page or the vendor function its expected value
+  comes from. `afe_demo` cross-compiles with the OpenIPC musl ARM
+  toolchain.
 - **Unverified everywhere:** every NVP6158C, NVP6114 and NVP19xx path;
   the NVP6134C's formats other than AHD 720P25; detection of anything but
   "no video" and 720P25; the clock phases outside the vendors' modes (1-
@@ -466,6 +486,6 @@ over the bank register. The board loads `gpioi2c` (OpenIPC's
    an input with a signal every few seconds: `hal_cap_status()`, the
    channel's "no signal" or detected format.
 
-None of this has run on the board yet ([Verified](#verified)):
+Run on the Xiongmai NVP6134 board at 4x AHD 720P25 ([Verified](#verified)):
 `scripts/hisilicon/hi3520dv200-board-test.sh` compares the chip's registers under
 the vendor's module and under vigil (`afe_demo dump`) and checks the rest.
