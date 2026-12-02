@@ -493,10 +493,11 @@ def main():
         check(t.status == 403, "web: another site's page: 403 (%s)" % t.status)
         t = Talker(web_port, 1)
         check(t.status == 401, "web: no session: 401 (%s)" % t.status)
-        time.sleep(1)
+        said = "talk: root (api 127.0.0.1) talks to CAM1 (netip, G.711A)"
+        wait_for(lambda: said in open(vlog).read(), 10)
         with open(vlog) as f:
             text = f.read()
-        check("talk: root (api 127.0.0.1) talks to CAM1 (netip, G.711A)" in text, "the log says who talked")
+        check(said in text, "the log says who talked")
         check("cam@" not in text, "no camera password in the log")
         browser(web_port, tmp, api, wav["netip"], tlog["netip"], shots)
     finally:
