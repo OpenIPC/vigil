@@ -27,6 +27,11 @@ typedef struct {
     void (*clear)(int buf, const vg_rect_t *r);
     /* A picture the mosaic is done with (replaced, dropped). */
     void (*release)(void *frame);
+    /* 1: the engine draws the whole mosaic in each round, the parts no
+     * picture covers black (one job of several layers); every shown
+     * picture is composed in a round that has anything new, and clear is
+     * not called. 0: only what changed is drawn, bars cleared. */
+    int  whole;
     /* Optional: SIGUSR1's snapshot of mosaic `buf` (just composed) into
      * `path`; NULL: the KMS writeback capture of the next flip. */
     void (*shot)(int buf, const char *path);

@@ -136,21 +136,9 @@ void hal_ui_hole(lv_color_t *color, lv_opa_t *opa)
     *opa = LV_OPA_TRANSP;
 }
 
-/* No cursor plane used here: LVGL draws the pointer. */
-int hal_ui_cursor_create(const uint32_t *argb, int w, int h)
-{
-    (void)argb;
-    (void)w;
-    (void)h;
-    return -1;
-}
-
-void hal_ui_cursor_move(int x, int y)
-{
-    (void)x;
-    (void)y;
-}
-
-void hal_ui_cursor_show(int on) { (void)on; }
-
-void hal_ui_cursor_delete(void) {}
+/* The cursor plane where the platform enabled it (kms.c); otherwise -1 and
+ * LVGL draws the pointer. */
+int  hal_ui_cursor_create(const uint32_t *argb, int w, int h) { return kms_cursor_create(argb, w, h); }
+void hal_ui_cursor_move(int x, int y) { kms_cursor_move(x, y); }
+void hal_ui_cursor_show(int on) { kms_cursor_show(on); }
+void hal_ui_cursor_delete(void) { kms_cursor_delete(); }

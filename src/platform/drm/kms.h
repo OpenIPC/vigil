@@ -61,4 +61,16 @@ int  kms_can_shot(void);
 
 int  kms_connected(void);           /* 1 = a monitor, 0 = headless */
 
+/* The pointer on the CRTC's cursor plane (hal_ui.h's hal_ui_cursor_*):
+ * only once the platform has enabled it (kms_cursor_enable before
+ * kms_start), and only where the CRTC has a cursor plane. The arrow is
+ * w x h ARGB8888 in UI pixels, alpha 0 or 255, hot spot top left; x, y in
+ * UI coordinates. move and show never wait for the display: a thread of
+ * the cursor's applies the newest state. */
+void kms_cursor_enable(int on);
+int  kms_cursor_create(const uint32_t *argb, int w, int h);
+void kms_cursor_move(int x, int y);
+void kms_cursor_show(int on);
+void kms_cursor_delete(void);
+
 #endif /* KMS_H */

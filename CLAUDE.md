@@ -14,7 +14,8 @@ one daemon, `vigild`, that takes cameras over RTSP, NETIP or Dahua's own
 protocol (or local analog
 inputs on DVR boards), shows them on HDMI with an LVGL UI for mouse and keyboard, and
 records the compressed streams without re-encoding. One source tree builds for
-HiSilicon (hi3536dv100, hi3520dv200, hi3521a, hi3521dv100), Rockchip (RK3588) and a hardware-free
+HiSilicon (hi3536dv100, hi3520dv200, hi3521a, hi3521dv100), Rockchip (RK3588), x86 boxes
+with Intel graphics (`intel`: VA-API through libavcodec) and a hardware-free
 `generic` platform used by CI and as a plain Linux recorder.
 
 On OpenIPC firmware it is meant to ship as the `vigil` package
@@ -108,7 +109,9 @@ comments; options override the file.
   `hi_soc.h`;
   `src/platform/drm/` by the platforms that show a composed NV12 mosaic
   through DRM/KMS (the output, the UI plane, the tiles and the compositor
-  thread; the platform brings the decoder and the 2D engine).
+  thread; the platform brings the decoder and the 2D engine): `rockchip`
+  (MPP, RGA) and `intel` (libavcodec's vaapi hwaccel, VA-VPP). On `intel`
+  no stream is decoded on the CPU: one the GPU cannot take is refused.
 - `src/platform/afe/` — a DVR board's analog video decoder chips (Nextchip
   NVP61xx/NVP19xx, Techpoint TP2823) over I2C, SoC-neutral (`docs/afe.md`); its set-up
   tables are register facts generated from the vendor drivers' source
@@ -186,8 +189,9 @@ look, regenerate them (`UPDATE=1 ctest -R ui_screens`) and commit them. A
 parser or protocol change comes with a test in `tests/test_core.c` that
 fails without it.
 
-CI (`.github/workflows/ci.yml`): the generic build + ctest on x86, and a
-compile-only Rockchip build on an arm64 runner. The HiSilicon platforms are not
+CI (`.github/workflows/ci.yml`): the generic build + ctest on x86, a
+compile-only Rockchip build on an arm64 runner, and a compile-only Intel
+build on x86. The HiSilicon platforms are not
 built in CI (the SDK is not redistributable here); cross-build them locally
 before pushing a change that touches them.
 

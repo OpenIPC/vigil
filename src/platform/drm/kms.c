@@ -55,6 +55,8 @@ static struct {
     uint32_t  ui_fb[2], ui_handle[2];
     pthread_mutex_t shot_lock;
     char      shot_path[256];
+    int       cursor_on;                /* the platform wants the cursor plane */
+    int       has_cursor;               /* the CRTC has one */
 } g = { .fd = -1, .tag = "kms", .shot_lock = PTHREAD_MUTEX_INITIALIZER,
         .mosaic = { { .fd = -1 }, { .fd = -1 } }, .ui = { { .fd = -1 }, { .fd = -1 } } };
 
@@ -247,6 +249,7 @@ static int pick_planes(int any_mod)
     if (!pr) return -1;
     plane_t pl[64];
     int n = 0;
+    g.has_cursor = 0;
     for (uint32_t i = 0; i < pr->count_planes && n < 64; ++i) {
         drmModePlane *p = drmModeGetPlane(g.fd, pr->planes[i]);
         if (!p || !(p->possible_crtcs & (1u << g.crtc_idx))) { drmModeFreePlane(p); continue; }
@@ -260,6 +263,7 @@ static int pick_planes(int any_mod)
         q->zpos_fixed = imm;
         q->nv12 = plane_takes(p, DRM_FORMAT_NV12, any_mod ? DRM_FORMAT_MOD_LINEAR : g.mosaic_mod);
         q->argb = plane_takes(p, DRM_FORMAT_ARGB8888, DRM_FORMAT_MOD_LINEAR);
+        if (q->type == DRM_PLANE_TYPE_CURSOR && q->argb) g.has_cursor = 1;
         drmModeFreePlane(p);
     }
     drmModeFreePlaneResources(pr);
@@ -500,9 +504,10 @@ int kms_start(void)
         return -1;
     }
     g.front = 0;
-    fprintf(stderr, "%s: %s %ux%u@%u, video plane %u, UI plane %u%s\n", g.tag,
+    fprintf(stderr, "%s: %s %ux%u@%u, video plane %u, UI plane %u%s%s\n", g.tag,
             g.connected ? "output" : "headless (writeback only)", mode.hdisplay, mode.vdisplay,
-            mode.vrefresh, g.video_plane, g.ui_plane, g.wb_id ? ", writeback available" : "");
+            mode.vrefresh, g.video_plane, g.ui_plane, g.wb_id ? ", writeback available" : "",
+            g.cursor_on && g.has_cursor ? ", cursor plane" : "");
     return 0;
 }
 
@@ -609,6 +614,7 @@ int kms_flip(void)
 void kms_close(void)
 {
     if (g.fd < 0) return;
+    kms_cursor_delete();
     if (g.crtc_id) {
         drmModeAtomicReq *req = drmModeAtomicAlloc();
         add(req, g.video_plane, DRM_MODE_OBJECT_PLANE, "FB_ID", 0);
@@ -626,4 +632,118 @@ void kms_close(void)
     if (g.mode_blob) drmModeDestroyPropertyBlob(g.fd, g.mode_blob);
     close(g.fd);
     g.fd = -1;
+}
+
+/* ---- the pointer on the cursor plane --------------------------------------- */
+
+/* The legacy cursor calls: the kernel puts them on the CRTC's cursor plane,
+ * and i915 moves it without waiting for a vblank. They are still made from
+ * a thread of their own, so a busy commit never holds up the UI. */
+static struct {
+    pthread_mutex_t lock;
+    pthread_cond_t  cond;
+    pthread_t       thread;
+    int             running, stop;
+    int             x, y, show;
+    int             new_pos, new_show;
+    uint32_t        handle, cw, ch;
+    kms_buf_t       buf;
+} C = { .lock = PTHREAD_MUTEX_INITIALIZER, .cond = PTHREAD_COND_INITIALIZER, .buf = { .fd = -1 } };
+
+void kms_cursor_enable(int on) { g.cursor_on = on; }
+
+static void *cursor_thread(void *arg)
+{
+    (void)arg;
+    pthread_mutex_lock(&C.lock);
+    while (!C.stop) {
+        if (!C.new_pos && !C.new_show) {
+            pthread_cond_wait(&C.cond, &C.lock);
+            continue;
+        }
+        int x = C.x, y = C.y, show = C.show, nshow = C.new_show;
+        C.new_pos = C.new_show = 0;
+        pthread_mutex_unlock(&C.lock);
+        /* UI pixels to the output's (the planes scale the UI to the mode). */
+        int ox = (int)((long long)x * g.out_w / g.w), oy = (int)((long long)y * g.out_h / g.h);
+        if (nshow)
+            drmModeSetCursor(g.fd, g.crtc_id, show ? C.handle : 0, show ? C.cw : 0, show ? C.ch : 0);
+        if (show) drmModeMoveCursor(g.fd, g.crtc_id, ox, oy);
+        pthread_mutex_lock(&C.lock);
+    }
+    pthread_mutex_unlock(&C.lock);
+    drmModeSetCursor(g.fd, g.crtc_id, 0, 0, 0);
+    return NULL;
+}
+
+int kms_cursor_create(const uint32_t *argb, int w, int h)
+{
+    if (!g.cursor_on || !g.has_cursor || !g.crtc_id || C.running || w <= 0 || h <= 0) return -1;
+    uint64_t cw = 64, ch = 64;
+    drmGetCap(g.fd, DRM_CAP_CURSOR_WIDTH, &cw);
+    drmGetCap(g.fd, DRM_CAP_CURSOR_HEIGHT, &ch);
+    if ((uint64_t)w > cw || (uint64_t)h > ch) return -1;
+    if (dumb_create((uint32_t)cw, (uint32_t)ch, 32, &C.handle, &C.buf) < 0) return -1;
+    C.cw = (uint32_t)cw;
+    C.ch = (uint32_t)ch;
+    memset(C.buf.map, 0, (size_t)C.buf.pitch * ch);
+    /* Alpha is 0 or 255: premultiplied and straight are the same pixels,
+     * once the transparent ones are zeroed. */
+    for (int y = 0; y < h; ++y) {
+        uint32_t *row = (uint32_t *)(C.buf.map + (size_t)y * C.buf.pitch);
+        for (int x = 0; x < w; ++x) {
+            uint32_t p = argb[(size_t)y * (size_t)w + (size_t)x];
+            row[x] = (p >> 24) ? p : 0;
+        }
+    }
+    pthread_mutex_lock(&C.lock);
+    C.x = (int)g.w / 2;
+    C.y = (int)g.h / 2;
+    C.show = 0;
+    C.stop = 0;
+    C.new_pos = C.new_show = 1;
+    C.running = pthread_create(&C.thread, NULL, cursor_thread, NULL) == 0;
+    pthread_mutex_unlock(&C.lock);
+    if (!C.running) {
+        dumb_destroy(C.handle, &C.buf, (size_t)C.buf.pitch * C.ch);
+        C.handle = 0;
+        return -1;
+    }
+    return 0;
+}
+
+void kms_cursor_move(int x, int y)
+{
+    pthread_mutex_lock(&C.lock);
+    if (x != C.x || y != C.y) {
+        C.x = x;
+        C.y = y;
+        C.new_pos = 1;
+        pthread_cond_signal(&C.cond);
+    }
+    pthread_mutex_unlock(&C.lock);
+}
+
+void kms_cursor_show(int on)
+{
+    pthread_mutex_lock(&C.lock);
+    if (!on != !C.show) {
+        C.show = on != 0;
+        C.new_show = 1;
+        pthread_cond_signal(&C.cond);
+    }
+    pthread_mutex_unlock(&C.lock);
+}
+
+void kms_cursor_delete(void)
+{
+    if (!C.running) return;
+    pthread_mutex_lock(&C.lock);
+    C.stop = 1;
+    pthread_cond_signal(&C.cond);
+    pthread_mutex_unlock(&C.lock);
+    pthread_join(C.thread, NULL);
+    C.running = 0;
+    dumb_destroy(C.handle, &C.buf, (size_t)C.buf.pitch * C.ch);
+    C.handle = 0;
 }
