@@ -39,6 +39,9 @@
 #include "kvm_enc.h"
 #include "kvm_input.h"
 #include "web.h"
+#include "fake_h264.h"
+#include "zero_stream.h"
+#include <pthread.h>
 
 #define W 1280
 #define H 720
@@ -511,6 +514,33 @@ static void test_kvm(void)
 static volatile sig_atomic_t g_stop;
 static void on_signal(int s) { (void)s; g_stop = 1; }
 
+/* VIGIL_TEST_STREAM: the zero channel's stream as if the platform
+ * encoded the screen (a grey picture with a moving band, I_PCM H.264,
+ * 320x176 at 10 a second), for the Console page's video (webui shots). */
+static void *stream_main(void *arg)
+{
+    (void)arg;
+    enum { SW = 320, SH = 176 };
+    static uint8_t y[SW * SH], u[SW * SH / 4], v[SW * SH / 4];
+    memset(u, 128, sizeof u);
+    memset(v, 128, sizeof v);
+    zero_stream_started(SW, SH, 10, 1024, VG_CODEC_H264);
+    for (unsigned n = 0; !g_stop; ++n) {
+        for (unsigned r = 0; r < SH; ++r)
+            for (unsigned x = 0; x < SW; ++x) y[r * SW + x] = (x + n * 8) % SW < 24 ? 235 : (uint8_t)(40 + r / 2);
+        fake_pic_t p = { y, u, v, SW, SH, SW, SW / 2 };
+        uint8_t *au;
+        size_t len;
+        if (fake_h264_frame(&p, n, &au, &len) == 0) {
+            vg_au_t a = { .codec = VG_CODEC_H264, .data = au, .len = len, .pts_us = (uint64_t)n * 100000u + 1, .key = 1 };
+            zero_stream_au(NULL, &a);
+            free(au);
+        }
+        usleep(100000);
+    }
+    return NULL;
+}
+
 static int serve(const char *cfg)
 {
     g_serve = 1;
@@ -523,6 +553,8 @@ static int serve(const char *cfg)
     }
     ui_up();
     if (web_start() < 0) return 1;
+    pthread_t st;
+    int streaming = getenv("VIGIL_TEST_STREAM") && pthread_create(&st, NULL, stream_main, NULL) == 0;
     printf("ready\n");
     fflush(stdout);
     struct pollfd pf = { .fd = 0, .events = POLLIN };
@@ -532,6 +564,11 @@ static int serve(const char *cfg)
             char b[64];
             if (read(0, b, sizeof b) <= 0) break;
         }
+    }
+    g_stop = 1;
+    if (streaming) {
+        pthread_join(st, NULL);
+        zero_stream_stopped(ZS_OFF, "");
     }
     web_stop();
     kvm_detach();

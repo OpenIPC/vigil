@@ -642,7 +642,16 @@ static void *web_open(ui_set_t *s, lv_obj_t *pane)
     return a;
 }
 
-static ui_set_item_t g_items[3];
+/* ---- the zero channel's video stream (zero_channel: RTSP ch0) --------------------------- */
+
+static void *zero_open(ui_set_t *s, lv_obj_t *pane)
+{
+    api_t *a = calloc(1, sizeof *a);
+    if (a) a->form = ui_set_form(s, pane, "zero_channel");
+    return a;
+}
+
+static ui_set_item_t g_items[4];
 
 void ui_sysset_open(int first)
 {
@@ -650,7 +659,8 @@ void ui_sysset_open(int first)
         { TR(S_GENERAL), &ui_icon_nav_general, gen_open, gen_dirty, gen_save, gen_cancel, gen_close },
         { "HTTP API", &ui_icon_nav_ethernet, api_open, api_dirty, api_save, api_cancel, api_close },
         { "Zero channel", &ui_icon_nav_output, web_open, api_dirty, api_save, api_cancel, api_close },
+        { "Zero channel stream", &ui_icon_nav_output, zero_open, api_dirty, api_save, api_cancel, api_close },
     };
     memcpy(g_items, items, sizeof items);
-    ui_settings_open(TR(S_SYSTEM), g_items, 3, first);
+    ui_settings_open(TR(S_SYSTEM), g_items, 4, first);
 }

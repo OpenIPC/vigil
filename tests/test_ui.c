@@ -6896,6 +6896,13 @@ static void test_system_pages(void)
     if (sync) click_obj(sync);
     run(800);
     CHECK(g_mg_jobs > jobs && find("Clock synchronised", 1), "Sync now: a job");
+
+    /* The zero channel's video stream: its settings from the schema. */
+    click_text("Zero channel stream");
+    run(100);
+    CHECK(find("Video stream", 0) && find("Bit rate, kbit/s", 0) && find("Codec", 0),
+          "System -> Zero channel stream: its settings");
+    shot("system_zero_stream");
     button(BTN_RIGHT);
     CHECK(find("Main menu", 0), "back in the menu");
 }

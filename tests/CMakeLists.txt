@@ -169,8 +169,10 @@ if(TARGET vigil_ui)
   if(TARGET vigil_api)
     add_executable(test_kvm test_kvm.c ${CMAKE_SOURCE_DIR}/src/app/input_evdev.c
                    ${CMAKE_SOURCE_DIR}/src/app/kvm.c ${CMAKE_SOURCE_DIR}/src/app/kvm_enc.c
-                   ${CMAKE_SOURCE_DIR}/src/app/kvm_input.c ${CMAKE_SOURCE_DIR}/src/app/jpeg_enc.c)
-    target_include_directories(test_kvm PRIVATE ${CMAKE_SOURCE_DIR}/src/app ${CMAKE_SOURCE_DIR}/src/api)
+                   ${CMAKE_SOURCE_DIR}/src/app/kvm_input.c ${CMAKE_SOURCE_DIR}/src/app/jpeg_enc.c
+                   ${CMAKE_SOURCE_DIR}/src/platform/generic/fake_h264.c)
+    target_include_directories(test_kvm PRIVATE ${CMAKE_SOURCE_DIR}/src/app ${CMAKE_SOURCE_DIR}/src/api
+                               ${CMAKE_SOURCE_DIR}/src/platform/generic)
     target_link_libraries(test_kvm PRIVATE vigil_api vigil_ui vigil_core)
     add_test(NAME kvm COMMAND test_kvm)
   endif()
