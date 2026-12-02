@@ -169,8 +169,9 @@ Mode feature's columns.
 an X-format port (`half`) makes of AHD 720P and 1080P inputs
 (NVP6134C/6158C only); TVI and CVI have no half-width entries yet. TVI 720P
 is the "A" timing (the drivers' `EXT_720PA`, `TVI_HD`); the "B" timing
-(`TVI_HD_B`) is left out. The capability masks are 32 bits: 27 formats are
-defined, so five more fit before they must grow. PAL-M, PAL-N, NTSC-4.43,
+(`TVI_HD_B`) is left out. The capability masks (`afe_caps_t`'s
+`in_fmts`, `partial_fmts`, `detect_fmts`, `AFE_FMT_BIT`) are 64 bits: the
+format list outgrew 32 with the newer Nextchip chips. PAL-M, PAL-N, NTSC-4.43,
 PAL-60, CIF and the Y/C-only port modes are left out.
 
 **Wiring.** `afe_dev_t.wired` (with `nwired`) lists the chip's ports

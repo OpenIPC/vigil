@@ -58,7 +58,7 @@ static afe_fmt_t fmt_arg(const char *s)
     return f;
 }
 
-static void print_fmts(uint32_t mask, uint32_t partial)
+static void print_fmts(uint64_t mask, uint64_t partial)
 {
     for (int f = 1; f < AFE_FMT_COUNT; ++f)
         if (mask & AFE_FMT_BIT(f))

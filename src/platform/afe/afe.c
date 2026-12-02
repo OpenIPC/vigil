@@ -42,7 +42,7 @@ static const afe_fmt_info_t fmt_info[AFE_FMT_COUNT] = {
     [AFE_FMT_CVI_1080P25] = HD(AFE_SIG_CVI, "cvi_1080p25", "1080P", "CVI 1080P25", 1920, 1080, 25, AFE_FMT_CVI_1080P25),
     [AFE_FMT_CVI_1080P30] = HD(AFE_SIG_CVI, "cvi_1080p30", "1080P", "CVI 1080P30", 1920, 1080, 30, AFE_FMT_CVI_1080P30),
 };
-_Static_assert(AFE_FMT_COUNT <= 32, "afe_caps_t's format masks are 32 bits");
+_Static_assert(AFE_FMT_COUNT <= 64, "afe_caps_t's format masks are 64 bits");
 
 const afe_fmt_info_t *afe_fmt_info(afe_fmt_t f)
 {
