@@ -1837,8 +1837,17 @@ With the zero channel's video stream on (`zero_channel.stream`), the
 answer has `zero_stream` (its `width`, `height`, `fps`), each mode a
 `zero_stream` boolean, whether the stream runs beside it (on a DVR it
 takes encoder time and media memory from the analog inputs), and
-`zero_stream_why` where it does not; `media_mb` counts the stream. A mode
-in force that leaves it no room keeps the stream off (`over budget`).
+`zero_stream_why` where it does not; `media_mb` counts the stream (only
+while it is on: the split reserves what the mode needs). `platform.media_mb`
+is the split in force. When the stream was switched on under a split made
+without it and that split is short of the mode with it, the stream stays
+off (`over budget`, its `why` saying so) rather than run past the media
+memory set aside: `zero_stream.fits` is false, `zero_stream.split_needed`
+gives the `media_mb` and `linux_mb` that applying the mode in force again
+sets, and the current mode's `split_changes` is true. Applying it again
+(`PUT` with its own `id`; the Mode page offers it) makes the room and
+reboots. A mode in force that leaves the encoder no room keeps the stream
+off too.
 
 ### `PUT /api/v1/system/mode`
 

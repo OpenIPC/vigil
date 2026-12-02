@@ -105,6 +105,15 @@ typedef struct {
 /* chmode_check with the stream running too. */
 int chmode_check_zero(const hal_mode_budget_t *b, const chmode_row_t *r, unsigned mem_mb, int max_total,
                       const chmode_zero_t *z, char *why, size_t cap);
+/* Whether the stream has room beside row `r` (the mode in force) with
+ * the media memory split in force, `mmz_now` MiB (0: not known, or the
+ * platform does not split): 0 it has; 1 the split in force is short of
+ * what `r` needs with it, *mmz_mb and *os_mb the split applying `r` again
+ * would set (the Mode reserves exactly what its mode needs, the stream
+ * counted when it is on); -1 it does not fit `r` at all (why). */
+int chmode_zero_room(const hal_mode_budget_t *b, const chmode_row_t *r, unsigned mem_mb, unsigned mmz_now,
+                     const chmode_zero_t *z, unsigned *mmz_mb, unsigned *os_mb, char *why, size_t cap);
+
 /* chmode_split with the stream's memory counted. */
 int chmode_split_zero(const hal_mode_budget_t *b, const chmode_row_t *r, unsigned mem_mb, const chmode_zero_t *z,
                       unsigned *mmz_mb, unsigned *os_mb);

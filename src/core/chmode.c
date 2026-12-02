@@ -245,6 +245,21 @@ int chmode_check_zero(const hal_mode_budget_t *b, const chmode_row_t *r, unsigne
     return 0;
 }
 
+int chmode_zero_room(const hal_mode_budget_t *b, const chmode_row_t *r, unsigned mem_mb, unsigned mmz_now,
+                     const chmode_zero_t *z, unsigned *mmz_mb, unsigned *os_mb, char *why, size_t cap)
+{
+    if (chmode_check_zero(b, r, mem_mb, 0, z, why, cap) < 0) return -1;
+    unsigned mmz = 0, os = 0;
+    if (!b->split || !mmz_now || chmode_split_zero(b, r, mem_mb, z, &mmz, &os) < 0 || mmz <= mmz_now) return 0;
+    if (mmz_mb) *mmz_mb = mmz;
+    if (os_mb) *os_mb = os;
+    if (why)
+        snprintf(why, cap, "the memory split in force (%u MB of video memory) has no room for it: applying the mode "
+                           "again (Operation -> Mode) sets %u MB of video memory and %u MB for Linux",
+                 mmz_now, mmz, os);
+    return 1;
+}
+
 int chmode_verified(const hal_mode_budget_t *b, const chmode_row_t *r)
 {
     if (r->analog && (b->analog_partial & HAL_FMT_BIT(r->afmt))) return 0;

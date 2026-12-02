@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "zero_stream.h"
 #include "analog.h"
 #include "chmode.h"
 #include "config_mode.h"
@@ -82,8 +83,8 @@ static int catalogue(ui_mode_cat_t *o)
 {
     memset(o, 0, sizeof *o);
     const hal_mode_budget_t *b = ui_mode_budget();
-    unsigned total = 0;
-    mgmt_mode_mem_known(&total, NULL);      /* not fw_printenv on the UI thread */
+    unsigned total = 0, os = 0;
+    mgmt_mode_mem_known(&total, &os);       /* not fw_printenv on the UI thread */
     chmode_row_t *rows = malloc(CHMODE_ROWS_MAX * sizeof *rows);
     if (!rows || !cfg()) {
         free(rows);
@@ -94,6 +95,22 @@ static int catalogue(ui_mode_cat_t *o)
     o->dvr = b->analog_inputs > 0;
     o->chosen = g_chosen;
     o->restart = sys_managed();
+    chmode_zero_t z;
+    int zon = zero_stream_wanted(&z);
+    if (zon) {
+        unsigned rm = 0, ro = 0;
+        char why[200];
+        int room = chmode_zero_room(b, &g_row, total, b->split && total > os && os ? total - os : 0, &z, &rm, &ro, why,
+                                    sizeof why);
+        o->resplit = room == 1;
+        if (room == 1)
+            snprintf(o->zero_note, sizeof o->zero_note,
+                     "The zero channel's video stream is on, and the memory split in force has no room for it: "
+                     "applying the mode in force again sets %u MB of video memory and %u MB for Linux.", rm, ro);
+        else if (room < 0 && chmode_check(b, &g_row, total, CHANNEL_MAX, NULL, 0) == 0)
+            snprintf(o->zero_note, sizeof o->zero_note, "The zero channel's video stream is on but does not fit "
+                                                        "the mode in force: %.150s.", why);
+    }
     chmode_row_id(&g_row, o->current, sizeof o->current);
     chmode_row_name(&g_row, o->current_name, sizeof o->current_name);
     /* The columns: the analog formats from the largest, then the IP classes. */
@@ -119,6 +136,7 @@ static int catalogue(ui_mode_cat_t *o)
         chmode_row_name(&rows[i], r->name, sizeof r->name);
         r->verified = chmode_verified(b, &rows[i]);
         r->current = chmode_row_eq(&rows[i], &g_row);
+        r->no_zero = zon && chmode_check_zero(b, &rows[i], total, CHANNEL_MAX, &z, NULL, 0) < 0;
         if (!o->dvr) continue;
         if (rows[i].analog) {
             int k = col_of(o, chmode_fmt_name(rows[i].afmt));

@@ -29,7 +29,7 @@ typedef enum {
 
 typedef struct {
     zs_state_t state;
-    char       why[128];
+    char       why[256];
     unsigned   w, h, fps, kbps;     /* as started */
     vg_codec_t codec;
     uint64_t   frames, bytes;       /* since started */

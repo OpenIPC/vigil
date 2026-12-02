@@ -781,7 +781,7 @@ static void apply_zero(const vigil_config_t *c)
 {
     hal_zero_cfg_t zc;
     zs_state_t st = ZS_OFF;
-    char why[128] = "";
+    char why[256] = "";
     int want = zero_want(&c->zero_channel, &zc, &st, why, sizeof why);
     chmode_zero_t z = { zc.w, zc.h, zc.fps };
     zero_stream_want(want > 0 ? &z : NULL);
@@ -790,15 +790,21 @@ static void apply_zero(const vigil_config_t *c)
          * analog inputs: only where the mode in force leaves room. */
         hal_mode_budget_t tmp;
         const hal_mode_budget_t *b = chmode_budget(hal_caps(), CHANNEL_MAX, &tmp);
-        unsigned total = 0;
-        mgmt_mode_mem_known(&total, NULL);
+        unsigned total = 0, os = 0;
+        mgmt_mode_mem_known(&total, &os);
         chmode_row_t row;
-        char mwhy[160];
+        char mwhy[200];
         config_mode_row(c, b, total, &row, mwhy, sizeof mwhy);
-        if (chmode_check_zero(b, &row, total, CHANNEL_MAX, &z, mwhy, sizeof mwhy) < 0) {
+        /* The split reserves what the mode needs, the stream counted only
+         * when it is on: one switched on under a split made without it
+         * waits for the mode to be applied again, rather than running past
+         * the media memory the split set aside. */
+        int room = chmode_zero_room(b, &row, total, total > os && os ? total - os : 0, &z, NULL, NULL, mwhy,
+                                    sizeof mwhy);
+        if (room != 0) {
             want = -1;
             st = ZS_OVER_BUDGET;
-            snprintf(why, sizeof why, "the mode in force with it: %.100s", mwhy);
+            snprintf(why, sizeof why, "%s%.200s", room < 0 ? "the mode in force with it: " : "", mwhy);
         }
     }
     if (want > 0 && g_zero.on && !memcmp(&zc, &g_zero.cfg, sizeof zc)) return;

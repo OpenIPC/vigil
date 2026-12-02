@@ -1398,11 +1398,25 @@ static int mode_get(struct mg_connection *conn)
     cJSON_AddNumberToObject(o, "linux_mb", os);
     chmode_zero_t zw;
     int zon = zero_stream_wanted(&zw);
+    unsigned now_mmz = b->split && total > os && os ? total - os : 0;
+    if (now_mmz) cJSON_AddNumberToObject(o, "media_mb", now_mmz);
     if (zon) {
+        /* The stream is on: the split in force may be short of the mode
+         * with it, which applying the mode again puts right. */
         cJSON *z = cJSON_AddObjectToObject(d, "zero_stream");
         cJSON_AddNumberToObject(z, "width", zw.w);
         cJSON_AddNumberToObject(z, "height", zw.h);
         cJSON_AddNumberToObject(z, "fps", zw.fps);
+        unsigned rm = 0, ro = 0;
+        char zwhy[200] = "";
+        int room = chmode_zero_room(b, &cur, total, now_mmz, &zw, &rm, &ro, zwhy, sizeof zwhy);
+        cJSON_AddBoolToObject(z, "fits", room == 0);
+        if (room == 1) {
+            cJSON *n = cJSON_AddObjectToObject(z, "split_needed");
+            cJSON_AddNumberToObject(n, "media_mb", rm);
+            cJSON_AddNumberToObject(n, "linux_mb", ro);
+        }
+        if (room) cJSON_AddStringToObject(z, "why", zwhy);
     }
     int n = chmode_catalogue(b, total, CHANNEL_MAX, rows, CHMODE_ROWS_MAX);
     cJSON *a = cJSON_AddArrayToObject(d, "modes");
@@ -1422,6 +1436,8 @@ static int mode_get(struct mg_connection *conn)
         if (b->split && chmode_split_zero(b, &rows[i], total, zon ? &zw : NULL, &mmz, &lin) == 0) {
             cJSON_AddNumberToObject(m, "media_mb", mmz);
             cJSON_AddNumberToObject(m, "linux_mb", lin);
+            /* The mode in force applied again would change the split. */
+            if (chmode_row_eq(&rows[i], &cur) && now_mmz) cJSON_AddBoolToObject(m, "split_changes", mmz != now_mmz);
         }
         cJSON_AddItemToArray(a, m);
     }

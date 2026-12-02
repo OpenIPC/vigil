@@ -85,7 +85,9 @@ static void show(lv_obj_t *o, int on)
 static void explain(mode_page_t *m)
 {
     const ui_mode_row_t *r = m->sel >= 0 ? &m->cat->rows[m->sel] : NULL;
-    int change = r && !r->current;
+    /* The mode in force again: only to give the zero channel's stream
+     * the split it needs. */
+    int change = r && (!r->current || m->cat->resplit);
     show(m->what, change);
     show(m->moves, 0);
     show(m->dropped, 0);
@@ -253,11 +255,13 @@ void *ui_mode_open(ui_set_t *s, lv_obj_t *pane)
             cell(row, n, MC_CELL, UI_C(TEXT));
         }
         if (r->current) cell(row, "In force", MC_MARK, UI_C(OK));
+        else if (r->no_zero) cell(row, "Stream: no room", MC_MARK, UI_C(TEXT2));
         else if (!r->verified) cell(row, "Not verified", MC_MARK, UI_C(TEXT2));
         else cell(row, "", MC_MARK, UI_C(TEXT2));
     }
     if (!cat->n_rows) ui_set_empty(table, "No mode fits this recorder.");
 
+    if (cat->zero_note[0]) ui_set_note(pane, cat->zero_note, UI_C(WARN));
     m->what = ui_set_note(pane, "", UI_C(WARN));
     m->moves = ui_set_note(pane, "", UI_C(TEXT));
     m->dropped = ui_set_note(pane, "", UI_C(BAD));

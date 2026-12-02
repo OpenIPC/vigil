@@ -519,9 +519,13 @@ first: the get has no timeout on this MPP and stayed blocked after some
 seconds (the thread in `VouGetWbcFrame`), holding up the stop; bound, it
 runs. WBC is disabled before the device goes down for another output
 mode and enabled after (the SDK's order); the stream ran on through 720p
-and 1080p switches. Its media memory: about 1.1 MB (the encoder's stream
-buffer, its two pictures and its context; WBC's two pictures are common
-pool blocks), counted in the Mode's figures when the stream is on.
+and 1080p switches. Its media memory, measured at 720x400: 1080 KiB
+(`h264e17_Str` 224, `_Ctx` 12, its pictures' `vb` 844 KiB; MMZ free went
+from 11300 to 10220 KiB), WBC's two pictures being blocks of the common
+pools already there; the Mode counts that figure when the stream is on
+and not when it is off. 4x720P is 84 MB without it and 85 MB with it, so
+on a board whose split was set without the stream it stays `over budget`
+until the mode is applied again (85 MB video, 43 MB Linux).
 **The JPEG encoder** (`hal_zero_jpeg`): a JPEG channel (group 18) set up
 at the size asked, fed the zero channel's composed picture copied into a
 private pool's block as SP420, V before U; `HI_MPI_VENC_SendFrame`

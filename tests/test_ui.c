@@ -53,6 +53,7 @@
 #include "audio_out.h"
 #include "hal_audio.h"
 #include "hal_ui.h"
+#include "zero_stream.h"
 #include "input_evdev.h"
 #include "logs.h"
 #include "sys.h"
@@ -13152,6 +13153,17 @@ static void test_mode_page(void)
     CHECK(find("Not verified: this mode", 1), "not run on a board: said");
     shot("operation_mode_renumber");
     CHECK(g_fw_on_ui == 0, "the U-Boot environment never read on the UI thread (%d times)", g_fw_on_ui);
+
+    /* The zero channel's stream on: the rows that leave the encoder no
+     * room for it say so (4x1080N fills it). */
+    while (ui_page_top()) button(BTN_RIGHT);
+    chmode_zero_t zs = { 720, 400, 15 };
+    zero_stream_want(&zs);
+    ui_operation_open(UI_OPERATION_MODE);
+    run(300);
+    CHECK(find("Stream: no room", 0) && !find("does not fit the mode in force", 0), "the stream on: a row without room for it says so");
+    shot("operation_mode_zero");
+    zero_stream_want(NULL);
 
     /* Applied, on a recorder that reboots: the environment held, the UI
      * goes on, Apply off and "Applying..." until the worker is done. */
