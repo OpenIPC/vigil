@@ -486,8 +486,18 @@ def main():
         st, _, _ = api.json("DELETE", "/api/v1/storage/nas/lab")
         st, _, _ = api.json("GET", "/api/v1/jobs/999")
         check(st == 404, "unknown job: 404")
-        st, _, _ = api.json("GET", "/api/v1/network/wifi/scan")
-        check(st == 409, "Wi-Fi scan without an adapter: 409 (%s)" % st)
+        # vigild runs on this machine as it is: with no Wi-Fi interface (a CI
+        # runner) the scan is refused; with one (a laptop) it is tried, and
+        # an unprivileged iw fails, said (vigil's own test: sys_net.c).
+        wifi = sorted(i for i in os.listdir("/sys/class/net")
+                      if os.path.exists("/sys/class/net/%s/wireless" % i) or
+                      os.path.exists("/sys/class/net/%s/phy80211" % i))
+        st, _, err = api.json("GET", "/api/v1/network/wifi/scan")
+        if not wifi:
+            check(st == 409, "Wi-Fi scan without an adapter: 409 (%s)" % st)
+        else:
+            check(st == 200 or (st == 501 and (err or {}).get("error")),
+                  "Wi-Fi scan on this machine's %s: the networks or why not (%s %s)" % (wifi[0], st, err))
         st, _, j = api.json("POST", "/api/v1/network/smtp/test")
         check(st == 202 and j["job"] > 0, "test mail: a job (%s)" % st)
         st, _, job = api.json("GET", "/api/v1/jobs/%d" % j["job"])
