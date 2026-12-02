@@ -27,6 +27,14 @@ A channel without a camera, or without that stream, answers `404`; one
 whose camera has not sent its first picture yet (connecting, offline)
 answers `503` with `Retry-After`.
 
+`/ch0` (or `/ch0/main`) is the **zero channel**: the recorder's own
+screen as the monitor shows it, the cameras' tiles and the UI over them,
+encoded by the SoC's video encoder (`zero_channel.stream` on; [api.md,
+Zero channel](api.md#zero-channel)). vigil's own path only, main stream
+only, no sound, never recorded (`/playback/ch0` and a `/ch0?start=` are
+refused). While it is off, or on a platform that cannot encode its screen,
+`/ch0` answers `404`; `GET /api/v1/system/zero_stream` says why.
+
 ## What it serves
 
 - **The camera's sound** as a second track (`trackID=1`) when the camera

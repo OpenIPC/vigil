@@ -80,6 +80,15 @@ Rules that keep the layers apart:
   JPEG comes through the core (`snap_cam.c`, compressed bytes like an
   access unit), the recorder's own picture stays in the platform until it
   is a JPEG (`hal_display_still`, then `jpeg_enc.c` in the app).
+  The zero channel's video stream ([api.md](api.md#zero-channel)) is the
+  same rule: the platform reads its output back and encodes it
+  (`hal_zero.h`), and only its access units reach the core
+  (`zero_stream.c`), which serves them through a stream-tap slot past the
+  cameras' (`STREAM_TAP_ZERO`): RTSP `/ch0`, `/live` camera 0. It is no
+  channel: nothing records or decodes it. The app starts and stops it as
+  the configuration says (`main.c`, `apply_zero`), within the Mode's
+  budget (`chmode_check_zero`); its JPEG encoder takes the zero channel's
+  whole pictures (`hal_zero_jpeg`, `kvm_enc.c`).
 - A platform provides every HAL function. Functions it cannot support
   return an error, and `hal_caps()` reports what it can do. The core reads
   those capabilities at run time and does not assume them.

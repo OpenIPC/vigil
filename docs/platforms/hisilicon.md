@@ -201,6 +201,17 @@ as on SigmaStar.
 
 ### Zero channel and snapshots
 
+The zero channel's video stream and JPEG encoder on hi3536dv100, hi3521a
+and hi3521dv100 (`common/hi_zero_mpp.c`): VO's writeback with the device
+as its source (`HI_MPI_VO_SetWbcSource`, `VO_WBC_SOURCE_DEV`, which the
+SDK's reference describes as the video layer overlaid with the graphics
+layer) bound to a VENC channel (14 on hi3536dv100, 17 on the others;
+JPEG one after it), at most the output's size (WBC only scales down),
+width and height multiples of 16 as on hi3520dv200; H.265 where the SDK
+has its encoder (hi3536dv100, hi3521dv100). Cross-built; not run on a
+board, and qemu-bench's models of these SoCs have no VO writeback or
+VENC.
+
 The [zero channel](../api.md#zero-channel) draws the UI from LVGL's own
 pixels (`src/app/kvm.c`) and asks the platform for the video under its
 holes (`hal_display_grab`). VO has no composed picture to read: it mixes
@@ -490,11 +501,31 @@ has scaled to the tile and cropped for fill or a zoom, SP420 with V
 before U), mapped uncached (this SDK's libmpi has no cached mapping) and
 drawn at the tile's place on the screen (the margins taken off) by
 `hi_pic.c`, as on hi3536dv100. Nothing is read while
-no viewer is connected. VO's writeback (one frame of the whole video
-layer) is not used: `HI_MPI_VO_SetWbcAttr` refuses any size above
-720x576 (`0xa00f8003`, illegal parameter, for 1280x720 and 1920x1080),
-less than half the resolution of a 1280x720 screen. A snapshot's still
-is at the tile's size, not the camera's.
+no viewer is connected. A snapshot's still is at the tile's size, not
+the camera's.
+
+**The zero channel's video stream** (`zero_channel.stream`,
+`hi3520dv200/hi_zero.c`): VO's writeback (WBC) of the device with the
+mixer as its source (`VO_WBC_DATASOURCE_MIXER`: the video layer with the
+hifb layers over it, the UI and the pointer), bound to VENC group 17
+(`HI_MPI_SYS_Bind` from VOU device 0, channel 0), H.264 CBR; its access
+units drained by `venc_reader.c`, nothing on the CPU but that. Measured:
+`HI_MPI_VO_SetWbcAttr` refuses any size above 720x576 (`0xa00f8003` for
+1280x720), so the stream is at most 720x576, and the encoder a width or
+height that is not a multiple of 16 (`CreateChn 0xa0078003` for 720x404
+and 712x400): `auto` is 720x400 for a 16:9 screen. A loop of
+`HI_MPI_VO_WbcGetScreenFrame` and `HI_MPI_VENC_SendFrame` was tried
+first: the get has no timeout on this MPP and stayed blocked after some
+seconds (the thread in `VouGetWbcFrame`), holding up the stop; bound, it
+runs. WBC is disabled before the device goes down for another output
+mode and enabled after (the SDK's order); the stream ran on through 720p
+and 1080p switches. Its media memory: about 1.1 MB (the encoder's stream
+buffer, its two pictures and its context; WBC's two pictures are common
+pool blocks), counted in the Mode's figures when the stream is on.
+**The JPEG encoder** (`hal_zero_jpeg`): a JPEG channel (group 18) set up
+at the size asked, fed the zero channel's composed picture copied into a
+private pool's block as SP420, V before U; `HI_MPI_VENC_SendFrame`
+refuses (`0xa0078003`) a picture whose `u32TimeRef` does not move on.
 
 **HDMI sound** (`display.hdmi_volume`, `display.hdmi_mute`, the camera
 heard): AO device 1, the one wired to the HDMI transmitter's I2S input
@@ -541,6 +572,21 @@ ports, through its `/dev/nc_vdec`): all four inputs live at 1280x720
 H.264 25 fps (`GET /api/v1/status`), the camera in CAM1's tile at its
 shape at 1080p, its stream decoded from `rtsp://…/ch1/main`. That is all
 that has run through the vendor's driver.
+2026-12-02, the same board and camera (4x AHD 720P25 mode, one camera
+on input 1), output 720p60: the zero channel's video stream at 720x400
+H.264 15 fps 1536 kbit/s, `rtsp://…/ch0` decoded here with ffmpeg (121
+pictures in 8 s) showing the monitor's picture with the UI (the tile
+names, "No video", the clock, the icons); restarted at 640x352, 704x400
+and 720x400 and refused at 720x404 with the reason, through output mode
+switches 720p → 1080p → 720p; MMZ free 11.3 MB without it, 10.2 MB with
+it. vigild's CPU without a viewer: 13.8 % of the core with the stream
+off, 14.8 % with it on. The zero channel's pictures with one viewer (the
+camera's tile moving): software JPEG 0.6 pictures a second, 750-840 ms
+each, vigild at 57.5 %; with the JPEG encoder 1.4-1.9 a second, 260-390
+ms each (the composition is most of it), vigild at 54.8 %: about a third
+of the CPU per picture. The camera's tile in those pictures is noise
+(both encoders: what `hal_display_grab` reads from VO for an analog
+input), where the writeback stream shows it right: not looked into here.
 2026-12-02, the same board and camera, vigil driving the chip itself
 ([afe.md](../afe.md#verified): its registers against the vendor
 driver's) at 4x AHD 720P25, 2-mux, the vendor's module unloaded,
