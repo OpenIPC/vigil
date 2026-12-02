@@ -885,9 +885,11 @@ int rec_q_events(rec_pool_t *p, int cam, int type, uint64_t from, uint64_t to, i
     STORE_CAM(cam, 0);
     int n = q_events(p, st_, type, from, to, newest_first, limit, out), k = 0;
     /* A store number no channel has now (a camera a Mode took off): its
-     * events are not any channel's. */
+     * events are not any channel's. One map for all of them. */
+    rec_ids_map_t m;
+    rec_ids_get(&m);
     for (int i = 0; i < n; ++i) {
-        int c = rec_ids_chan1((*out)[i].cam);
+        int c = rec_ids_m_chan1(&m, (*out)[i].cam);
         if (c < 0) continue;
         (*out)[k] = (*out)[i];
         (*out)[k++].cam = (uint8_t)c;
@@ -901,8 +903,10 @@ int rec_q_plates(rec_pool_t *p, int cam, uint64_t from, uint64_t to, const char 
     *out = NULL;
     STORE_CAM(cam, 0);
     int n = q_plates(p, st_, from, to, match, newest_first, limit, out), k = 0;
+    rec_ids_map_t m;
+    rec_ids_get(&m);
     for (int i = 0; i < n; ++i) {
-        int c = rec_ids_chan1((*out)[i].pl.cam);
+        int c = rec_ids_m_chan1(&m, (*out)[i].pl.cam);
         if (c < 0) continue;
         (*out)[k] = (*out)[i];
         (*out)[k++].pl.cam = (uint8_t)c;

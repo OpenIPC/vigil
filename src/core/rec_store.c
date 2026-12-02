@@ -1891,9 +1891,17 @@ void rec_store_status(rec_store_status_t *st)
     rec_store_cam_t cam[REC_CAMS], sub[REC_CAMS];
     memcpy(cam, st->cam, sizeof cam);
     memcpy(sub, st->sub, sizeof sub);
+    rec_ids_map_t m;
+    rec_ids_get(&m);
     for (int c = 0; c < REC_CAMS; ++c) {
-        st->cam[c] = cam[rec_ids_store(c)];
-        st->sub[c] = sub[rec_ids_store(c)];
+        int s = rec_ids_m_store(&m, c);
+        if (s < 0) {
+            memset(&st->cam[c], 0, sizeof st->cam[c]);
+            memset(&st->sub[c], 0, sizeof st->sub[c]);
+            continue;
+        }
+        st->cam[c] = cam[s];
+        st->sub[c] = sub[s];
     }
 }
 

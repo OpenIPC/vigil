@@ -4,6 +4,8 @@
  * settings that follow them, the channels' numbers in the store, what each
  * kind of channel can do, and an older configuration's mode. */
 #define _DEFAULT_SOURCE
+#include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -390,6 +392,55 @@ static void test_rec_ids(void)
     int id0[REC_CAMS] = { 0 };
     rec_ids_set(id0);
     CHECK(rec_ids_store(5) == 5 && rec_ids_chan(5) == 5, "no map: the same");
+
+    /* A channel without a number, a number without a channel. */
+    int part[REC_CAMS] = { 0 };
+    part[8] = -1;                       /* CAM9: none */
+    part[4] = 9;                        /* CAM5 takes 9; 5 is nobody's */
+    CHECK(rec_ids_set(part) == 0, "a partial map");
+    CHECK(rec_ids_store(8) == -1 && rec_ids_store1(9) == -1 && rec_ids_chan(8) == 4 && rec_ids_chan(4) == -1 &&
+              rec_ids_chan1(5) == -1 && rec_ids_bits_store(1u << 8) == 0 && rec_ids_bits_chan(1u << 4) == 0,
+          "none either way");
+    rec_ids_set(id0);
+}
+
+/* A new map while channels record and searches read: each reader sees
+ * one whole map, never two channels with one store number. */
+static atomic_int g_flip_stop;
+static void *flip_main(void *arg)
+{
+    (void)arg;
+    int a[REC_CAMS], b[REC_CAMS];
+    for (int c = 0; c < REC_CAMS; ++c) {
+        a[c] = c + 1;
+        b[c] = REC_CAMS - c;
+    }
+    for (unsigned k = 0; !atomic_load(&g_flip_stop); ++k) rec_ids_set(k & 1 ? b : a);
+    return NULL;
+}
+
+static void test_rec_ids_race(void)
+{
+    pthread_t t;
+    atomic_store(&g_flip_stop, 0);
+    if (pthread_create(&t, NULL, flip_main, NULL) != 0) return;
+    const uint32_t all = (1u << REC_CAMS) - 1;
+    int torn = 0, mixed = 0;
+    for (int i = 0; i < 400000 && !(torn && mixed); ++i) {
+        torn += rec_ids_bits_store(all) != all;
+        rec_ids_map_t m;
+        rec_ids_get(&m);
+        for (int c = 0; c < REC_CAMS; ++c)
+            if (m.st[c] < 0 || m.ch[(int)m.st[c]] != c) {
+                ++mixed;
+                break;
+            }
+    }
+    atomic_store(&g_flip_stop, 1);
+    pthread_join(t, NULL);
+    CHECK(!torn && !mixed, "a new map is seen whole (%d torn, %d mixed)", torn, mixed);
+    int id0[REC_CAMS] = { 0 };
+    rec_ids_set(id0);
 }
 
 /* The store refuses a direct change of the mode; config_replace (the
@@ -427,6 +478,7 @@ int main(int argc, char **argv)
     test_caps();
     test_config(dir);
     test_rec_ids();
+    test_rec_ids_race();
     test_store(dir);
     printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
