@@ -5,7 +5,7 @@
  *
  * Everything that differs between the supported SoCs lives behind this
  * interface (hi_display.c), selected at build time by the platform's CMake
- * file (-DVG_HI3520DV200 / -DVG_HI3536DV100).
+ * file (-DVG_HI3520DV200 / -DVG_HI3536DV100 / -DVG_HI3521A).
  */
 #ifndef HI_DISPLAY_H
 #define HI_DISPLAY_H

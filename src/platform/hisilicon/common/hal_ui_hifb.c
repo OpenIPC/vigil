@@ -349,7 +349,8 @@ void hal_ui_hole(lv_color_t *color, lv_opa_t *opa)
 
 /*
  * The pointer on hifb's cursor layer (/dev/fb3, where the chip has one:
- * hi3520dv200, up to 128x128), so that moving it redraws nothing: drawn by
+ * hi3520dv200, up to 128x128; /dev/fb2 on hi3521a, HI_CURSOR_FB from its
+ * CMake file), so that moving it redraws nothing: drawn by
  * LVGL it costs a redraw, and on a scaled output a scale, of both its old
  * and new places at every move. The arrow is scaled to the output like the
  * UI (nearest pixel) and placed at the pointer's point on it
@@ -358,7 +359,10 @@ void hal_ui_hole(lv_color_t *color, lv_opa_t *opa)
  * an hifb layer blacked the layer out). Positions are applied by a thread,
  * the newest one each time, so the input thread never waits on the driver.
  */
-#define CUR_DEV  "/dev/fb3"
+#ifndef HI_CURSOR_FB
+#define HI_CURSOR_FB "/dev/fb3"
+#endif
+#define CUR_DEV  HI_CURSOR_FB
 #define CUR_MAX  128
 
 /* Where the UI is drawn on the output, as place_apply left it (not as
