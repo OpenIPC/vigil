@@ -29,6 +29,9 @@
 /* The configuration's URL check links the capture source; it never runs. */
 int  hal_cap_start(int in, int ch, hal_cap_cb cb, void *user) { (void)in; (void)ch; (void)cb; (void)user; return -1; }
 void hal_cap_stop(int in) { (void)in; }
+int  hal_cap_sub_start(int in, hal_cap_cb cb, void *user) { (void)in; (void)cb; (void)user; return -1; }
+void hal_cap_sub_stop(int in) { (void)in; }
+void hal_cap_status(int in, hal_cap_status_t *st) { (void)in; *st = (hal_cap_status_t){ 0 }; }
 
 static int g_fail, g_checks;
 #define CHECK(cond, ...) do { ++g_checks; if (!(cond)) { ++g_fail; \

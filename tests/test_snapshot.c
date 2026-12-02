@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* test_snapshot.c — snapshot.c's choices and the recorder's own pictures,
  * on a faked platform: a decoder picture (video range, a known pattern)
- * for channel 1, none for channel 2. Writes the JPEGs it made into DIR
+ * for channel 1, none for channel 2; channels 4 and 5 local inputs 1 and
+ * 2, the platform's JPEG for input 2 only. Writes the JPEGs it made into DIR
  * (nvr.jpg at 704x576, full.jpg at 1920x1080) for snapshot_test.py to
  * decode with PIL.
  *
@@ -20,6 +21,7 @@
 #include "hal_capture.h"
 #include "hal_decoder.h"
 #include "hal_display.h"
+#include "jpeg_enc.h"
 #include "snap_cam.h"
 #include "snap_store.h"
 #include "snapshot.h"
@@ -54,7 +56,34 @@ void hal_display_clear_tile(int ch) { (void)ch; }
 void hal_display_set_aspect(int ch, unsigned w, unsigned h, vg_aspect_t how) { (void)ch; (void)w; (void)h; (void)how; }
 int  hal_cap_start(int in, int ch, hal_cap_cb cb, void *user) { (void)in; (void)ch; (void)cb; (void)user; return -1; }
 void hal_cap_stop(int in) { (void)in; }
+int  hal_cap_sub_start(int in, hal_cap_cb cb, void *user) { (void)in; (void)cb; (void)user; return -1; }
+void hal_cap_sub_stop(int in) { (void)in; }
+void hal_cap_status(int in, hal_cap_status_t *st) { (void)in; *st = (hal_cap_status_t){ 0 }; }
 int  hal_cap_signal(int in) { (void)in; return 0; }
+
+/* The platform's JPEG of input 1 (0-based; the second): 320x180 grey. */
+static int g_jpegs, g_jpeg_in = -1;
+int hal_cap_jpeg(int in, unsigned char **jpeg, size_t *len, int timeout_ms)
+{
+    (void)timeout_ms;
+    ++g_jpegs;
+    g_jpeg_in = in;
+    *jpeg = NULL;
+    *len = 0;
+    if (in != 1) return -1;
+    static unsigned char y[320 * 180], c[160 * 90];
+    memset(y, 128, sizeof y);
+    memset(c, 128, sizeof c);
+    jpeg_planes_t pl = { y, c, c, 320, 180, 320, 160 };
+    jpeg_buf_t out = { 0 };
+    if (jpeg_encode(&pl, 0, 0, 320, 180, 80, &out) < 0) {
+        free(out.p);
+        return -1;
+    }
+    *jpeg = out.p;
+    *len = out.len;
+    return 0;
+}
 
 /* Channel 1's decoder: g_w x g_h, Y from 16 (left) to 235 (right) in video
  * range, grey, with a red block (Cr 240) in the top left quarter of it.
@@ -105,6 +134,8 @@ int main(int argc, char **argv)
              "  - url: \"rtsp://admin:pw@127.0.0.1:1/other\"\n"
              "    onvif_url: \"http://127.0.0.1:1/onvif/device_service\"\n"
              "  - url: \"rtsp://127.0.0.1:1/off\"\n    enabled: false\n"
+             "  - protocol: capture\n    channel: 0\n"
+             "  - protocol: capture\n    channel: 1\n"
              "record:\n  path: %s\n  allow_rootfs: true\nsnapshot:\n  quality: 85\n", rec);
     write_file(path, text, strlen(text));
     if (config_init(path) != 0) {
@@ -145,6 +176,32 @@ int main(int argc, char **argv)
               status == 404, "a disabled camera: 404");
     CHECK(snapshot_take(7, SNAPSHOT_AUTO, &jpeg, &len, used, sizeof used, &status, err, sizeof err) < 0 &&
               status == 404, "no camera: 404");
+
+    /* Local inputs: the platform's own JPEG of the input, at its size. */
+    before = g_stills;
+    CHECK(snapshot_take(4, SNAPSHOT_AUTO, &jpeg, &len, used, sizeof used, &status, err, sizeof err) == 0 &&
+              !strcmp(used, "input") && g_jpeg_in == 1 && g_stills == before,
+          "a local input, auto: the platform's JPEG of input 2 (%s), no tile read", used);
+    n = len;
+    CHECK(snap_jpeg_check(jpeg, &n, &w, &h) == 0 && w == 320 && h == 180, "... a JPEG of the input's picture (%ux%u)",
+          w, h);
+    free(jpeg);
+    CHECK(snapshot_take(4, SNAPSHOT_CAMERA, &jpeg, &len, used, sizeof used, &status, err, sizeof err) == 0 &&
+              !strcmp(used, "input"), "a local input, camera: the input's picture (%s)", used);
+    free(jpeg);
+    before = g_stills;
+    int jpegs = g_jpegs;
+    CHECK(snapshot_take(3, SNAPSHOT_AUTO, &jpeg, &len, used, sizeof used, &status, err, sizeof err) < 0 &&
+              status == 503 && g_jpeg_in == 0 && g_jpegs == jpegs + 1 && g_stills == before + 1 &&
+              strstr(err, "local input 1") && strstr(err, "not being decoded"),
+          "a local input without a picture: its tile tried next, 503 with both reasons (%s)", err);
+    jpegs = g_jpegs;
+    CHECK(snapshot_take(3, SNAPSHOT_CAMERA, &jpeg, &len, used, sizeof used, &status, err, sizeof err) < 0 &&
+              status == 503 && g_jpegs == jpegs + 1, "camera: the input's picture only (%d %s)", status, err);
+    jpegs = g_jpegs;
+    before = g_stills;
+    CHECK(snapshot_take(3, SNAPSHOT_NVR, &jpeg, &len, used, sizeof used, &status, err, sizeof err) < 0 &&
+              g_jpegs == jpegs && g_stills == before + 1, "nvr: the tile's picture only (%s)", err);
 
     char name[SNAP_NAME_MAX];
     CHECK(snapshot_save(0, SNAPSHOT_NVR, "manual", name, sizeof name, used, sizeof used, &status, err, sizeof err) ==

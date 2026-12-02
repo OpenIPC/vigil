@@ -1,0 +1,235 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* afe.h — the analog front end of a DVR board: its video decoder chips.
+ *
+ * A DVR's analog cameras reach the SoC through decoder chips (Nextchip
+ * NVP61xx/NVP19xx) on an I2C bus: each takes 4 or 8 analog inputs
+ * (CVBS, AHD) and sends them as BT.656 byte streams on 2 or 4 output
+ * ports, one to four inputs time-multiplexed per port. This layer finds
+ * the chips, tells what each can do, sets each input's format and each
+ * port's multiplexing, and reads back what is coming in. It knows no SoC:
+ * the platform opens the bus (afe_i2c_*), then wires the ports to its
+ * video capture as afe_port_cfg_t describes them.
+ *
+ * Plain C11; the Linux I2C transports are the only system calls
+ * (afe_i2c_linux.c). docs/afe.md has the per-chip support matrix.
+ */
+#ifndef VIGIL_AFE_H
+#define VIGIL_AFE_H
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* ---- formats --------------------------------------------------------------
+ * One vocabulary for analog inputs and the pictures the chips make of
+ * them. An input format is what a camera sends; a half-width format
+ * ("1080N", "720N") is what a chip's X-format output makes of one. */
+typedef enum {
+    AFE_FMT_NONE = 0,           /* no video, or not set */
+    AFE_FMT_CVBS_NTSC_D1,       /* CVBS NTSC sampled 720 wide */
+    AFE_FMT_CVBS_PAL_D1,
+    AFE_FMT_CVBS_NTSC_960H,     /* CVBS NTSC sampled 960 wide */
+    AFE_FMT_CVBS_PAL_960H,
+    AFE_FMT_AHD_720P25,
+    AFE_FMT_AHD_720P30,
+    AFE_FMT_AHD_720P50,
+    AFE_FMT_AHD_720P60,
+    AFE_FMT_AHD_1080P25,
+    AFE_FMT_AHD_1080P30,
+    AFE_FMT_AHD_3M18,           /* 2048x1536 at 18 fps */
+    AFE_FMT_AHD_4M15,           /* 2560x1440 at 15 fps */
+    AFE_FMT_AHD_5M12,           /* 2592x1944 at 12.5 fps */
+    AFE_FMT_AHD_720N25,         /* half-width outputs of the above */
+    AFE_FMT_AHD_720N30,
+    AFE_FMT_AHD_1080N25,
+    AFE_FMT_AHD_1080N30,
+    /* Added with the vendor drivers' set-ups (NVP6134C, NVP6158C): */
+    AFE_FMT_AHD_8M7,            /* 3840x2160 at 7.5 fps */
+    AFE_FMT_TVI_720P25,         /* HD-TVI (Techpoint) 720P, the "A" timing */
+    AFE_FMT_TVI_720P30,
+    AFE_FMT_TVI_1080P25,
+    AFE_FMT_TVI_1080P30,
+    AFE_FMT_CVI_720P25,         /* HD-CVI (Dahua) */
+    AFE_FMT_CVI_720P30,
+    AFE_FMT_CVI_1080P25,
+    AFE_FMT_CVI_1080P30,
+    AFE_FMT_COUNT               /* at most 32: the caps masks are 32 bits */
+} afe_fmt_t;
+
+enum { AFE_SIG_NONE, AFE_SIG_CVBS, AFE_SIG_AHD, AFE_SIG_TVI, AFE_SIG_CVI };
+
+typedef struct {
+    const char *id;         /* stable token for files and the CLI: "ahd_1080p25" */
+    const char *name;       /* short column name: "1080P", "1080N", "720P", "960H", "D1" */
+    const char *label;      /* "AHD 1080P25", "CVBS PAL 960H", "TVI 720P30" */
+    uint16_t w, h;          /* active picture of a frame */
+    uint16_t fps_num, fps_den;
+    uint8_t signal;         /* AFE_SIG_* */
+    uint8_t interlaced;
+    afe_fmt_t full;         /* the input it is a picture of: itself for an input */
+} afe_fmt_info_t;
+
+const afe_fmt_info_t *afe_fmt_info(afe_fmt_t f);   /* never NULL */
+afe_fmt_t afe_fmt_by_id(const char *id);           /* AFE_FMT_NONE when unknown */
+/* The half-width picture of an input format, AFE_FMT_NONE when it has none. */
+afe_fmt_t afe_fmt_half(afe_fmt_t in);
+#define AFE_FMT_BIT(f) (1u << (f))
+
+/* ---- the I2C bus ------------------------------------------------------------
+ * Register access at a 7-bit device address. Bank selection (register
+ * 0xFF on every one of these chips) is the drivers' business. */
+typedef struct {
+    int (*read)(void *ctx, uint8_t addr7, uint8_t reg, uint8_t *val);
+    int (*write)(void *ctx, uint8_t addr7, uint8_t reg, uint8_t val);
+    void (*close)(void *ctx);
+    /* A pause the chips' set-up sequences ask for (the NVP6134C's 35 ms
+     * after a decoder reset). NULL: afe_sleep_ms(), a real sleep. */
+    void (*sleep_ms)(void *ctx, unsigned ms);
+} afe_i2c_ops_t;
+
+typedef struct {
+    const afe_i2c_ops_t *ops;
+    void *ctx;
+} afe_bus_t;
+
+/* HiSilicon's GPIO bit-banged bus, /dev/gpioi2c (path NULL for that);
+ * Linux i2c-dev, /dev/i2c-N. 0, or -1 with errno. */
+int afe_i2c_open_gpioi2c(afe_bus_t *bus, const char *path);
+int afe_i2c_open_dev(afe_bus_t *bus, const char *path);
+void afe_i2c_close(afe_bus_t *bus);
+void afe_sleep_ms(unsigned ms);
+
+/* ---- chips and what they can do ------------------------------------------- */
+#define AFE_MAX_INPUTS 8
+#define AFE_MAX_PORTS  4
+#define AFE_MAX_CHIPS  4        /* SA1/SA0: four addresses on one bus */
+#define AFE_ADDR_FIRST 0x30     /* 7-bit 0b01100xx */
+
+typedef enum {
+    AFE_CHIP_NVP6114,
+    AFE_CHIP_NVP6134,
+    AFE_CHIP_NVP6158,
+    AFE_CHIP_NVP1914,
+    AFE_CHIP_NVP1918,
+    AFE_CHIP_NVP1918C,
+} afe_chip_t;
+
+typedef struct {
+    afe_chip_t chip;
+    const char *name;           /* "NVP6134C" */
+    uint8_t inputs, ports;
+    uint32_t in_fmts;           /* AFE_FMT_BIT() of the inputs it takes */
+    /* Of in_fmts, those whose setup the datasheet leaves incomplete (mode
+     * codes without the rest, "contact Nextchip", banks it calls not for
+     * users, values carried over from a sibling chip): written as far as
+     * documented, expect work on hardware. docs/afe.md says which and why. */
+    uint32_t partial_fmts;
+    uint32_t detect_fmts;       /* what afe_detect() can tell apart */
+    uint8_t mux_mask;           /* the multiplexings it has, OR'ed: 1 | 2 | 4 */
+    uint8_t half_width;         /* X-format ports: 720N/1080N pictures */
+    /* One format for every input of the chip: the datasheet's settings
+     * are whole-chip tables (CVBS standard and width, the NVP6114's AHD
+     * frame rate). */
+    uint8_t one_format;
+    uint32_t clocks_khz[6];     /* output clocks, 0-terminated */
+    uint8_t audio_in, mic_in, audio_out;
+} afe_caps_t;
+
+typedef struct {
+    uint8_t mux;                /* 1, 2 or 4 inputs time-multiplexed */
+    int8_t in[4];               /* the inputs in their slot order (0-based) */
+    uint8_t half;               /* X-format: half-width pictures (720N, 1080N) */
+    /* The SoC samples on both clock edges: the chip runs its clock at
+     * half the byte rate (the NVP6134C's 297 MHz modes need it). */
+    uint8_t dual_edge;
+    /* Clock phase: 0 the driver's default (the vendor driver's choice
+     * where one is known), n > 0 the selector's step n-1. */
+    uint8_t phase;
+    int8_t delay;               /* clock delay step 0-15, -1: the chip's default */
+} afe_port_cfg_t;
+
+struct afe_driver;
+typedef struct afe_dev {
+    afe_bus_t *bus;
+    uint8_t addr;               /* 7-bit */
+    uint8_t dev_id, rev_id;
+    const struct afe_driver *drv;
+    const afe_caps_t *caps;
+    int bank;                   /* selected bank as last written, -1 unknown */
+    afe_fmt_t fmt[AFE_MAX_INPUTS];
+    afe_port_cfg_t port[AFE_MAX_PORTS];
+    uint8_t ports_set;          /* bit per port configured, re-applied after mode tables */
+} afe_dev_t;
+
+/* Errors: negative. */
+enum {
+    AFE_EIO = -1,               /* the bus failed */
+    AFE_EINVAL = -2,            /* bad argument */
+    AFE_EUNSUP = -3,            /* the chip does not take this format or mode */
+    AFE_ECOMBO = -4,            /* each is supported, not together */
+};
+const char *afe_strerror(int err);
+
+/* Scan the four addresses of `bus` (0x30-0x33: pins SA1/SA0); fills up
+ * to `max` devices, in address order, with the chips that answer with a
+ * known ID. Returns their number. An address that does not answer is no
+ * chip, whatever the transport makes of it (a NACK, or 0xFF). */
+int afe_probe(afe_bus_t *bus, afe_dev_t *devs, int max);
+/* One address: 0 and `dev` filled; AFE_EUNSUP when it answers with no
+ * known ID, AFE_EIO when it does not answer. */
+int afe_identify(afe_bus_t *bus, uint8_t addr7, afe_dev_t *dev);
+/* The chip's name with its revision where the ID tells it ("NVP6134C"). */
+const char *afe_name(const afe_dev_t *d);
+
+/* Power the decoders up and set what every mode shares. */
+int afe_init(afe_dev_t *d);
+/* Every input's format at once (AFE_FMT_NONE: leave the input as it is);
+ * a chip with caps->one_format takes one format for all. Ports set
+ * before are written again: the chips' mode tables overwrite them, and
+ * their clock follows the formats. AFE_ECOMBO, with nothing written,
+ * when a port set before cannot carry the new formats: forget it first
+ * (afe_set_port with NULL) or change it. */
+int afe_set_inputs(afe_dev_t *d, const afe_fmt_t *fmts);
+int afe_set_input(afe_dev_t *d, int in, afe_fmt_t f);
+/* What a port of the chip can carry: the pictures of input format `in`
+ * (full, and half width where the chip has X-format). Returns how many. */
+int afe_outputs(const afe_dev_t *d, afe_fmt_t in, afe_fmt_t *out, int max);
+/* Output port `port` (0-based): its inputs, multiplexing and clock. The
+ * inputs' formats decide the byte rate, so set them first. cfg NULL
+ * forgets the port (its registers stay as they are). */
+int afe_set_port(afe_dev_t *d, int port, const afe_port_cfg_t *cfg);
+/* The byte rate a port would run at in kHz (before dual-edge halving),
+ * or an error when the chip cannot. */
+int afe_port_rate_khz(const afe_dev_t *d, const afe_port_cfg_t *cfg);
+
+typedef struct {
+    afe_fmt_t fmt;              /* detected format, AFE_FMT_NONE without one */
+    uint8_t novideo;            /* no signal on the input */
+    uint8_t locked;             /* horizontal sync locked */
+    /* Read from registers whose meaning comes from a sibling chip's
+     * datasheet (NVP6158C: NVP6134C's format classifier). */
+    uint8_t guessed;
+} afe_status_t;
+
+int afe_detect(afe_dev_t *d, int in, afe_status_t *st);
+/* Bit n set: input n has no video. One register read once the bank is
+ * selected: cheap enough to poll every second. */
+int afe_video_loss(afe_dev_t *d, uint32_t *mask);
+
+/* The common DVR set-up in one call: every chip initialised, every input
+ * of every chip set to `fmt`, and each chip's port p carrying its inputs
+ * p*mux .. p*mux+mux-1 (half: X-format pictures). Stops at the first
+ * error and returns it, with the chip's index in *failed when not NULL. */
+int afe_setup(afe_dev_t *devs, int n, afe_fmt_t fmt, int mux, int half, int *failed);
+
+/* Raw access with bank selection, for tools. */
+int afe_reg_read(afe_dev_t *d, uint8_t bank, uint8_t reg, uint8_t *val);
+int afe_reg_write(afe_dev_t *d, uint8_t bank, uint8_t reg, uint8_t val);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* VIGIL_AFE_H */

@@ -56,6 +56,7 @@
 #include "cam_events.h"
 #include "channel.h"
 #include "config.h"
+#include "config_mode.h"
 #include "events.h"
 #include "discovery.h"
 #include "frontend.h"
@@ -696,6 +697,29 @@ static void apply_config_(void)
     if (!g_servers_quiet) netip_server_apply(&c.netip_server);
 }
 
+
+/* The mode in force (Operation > Mode; the platform's own until one is
+ * chosen) to the platform before hal_init: a DVR board's capture and its
+ * media memory's pools follow it. A mode that no longer fits (another
+ * board, less RAM) falls back to the default, as the Mode page shows it. */
+static void tell_mode(const vigil_config_t *c)
+{
+    hal_mode_budget_t tmp;
+    const hal_mode_budget_t *b = chmode_budget(hal_caps(), CHANNEL_MAX, &tmp);
+    unsigned total = 0;
+    mgmt_mode_mem(&total, NULL);
+    chmode_row_t row;
+    char why[160] = "";
+    int rc = config_mode_row(c, b, total, &row, why, sizeof why);
+    if (rc < 0) vg_log("mode: the one chosen does not fit here (%s): the default instead", why);
+    hal_run_mode_t m = { row.analog, row.afmt, row.ip, row.ipfmt, 0 };
+    for (int i = 0; i < c->n_cameras && i < row.analog; ++i)
+        if (cam_is(&c->cameras[i].addr, "capture") && !strcmp(c->cameras[i].record_sub, "on")) m.sub = 1;
+    char id[CHMODE_ID_MAX];
+    chmode_row_id(&row, id, sizeof id);
+    vg_log("mode %s%s%s", id, rc == 1 ? "" : " (the platform's own)", m.sub ? ", analog sub-streams recorded" : "");
+    hal_mode_set(&m);
+}
 int main(int argc, char **argv)
 {
     const char *cfg_path = CONFIG_DEFAULT_PATH, *rec_dir = NULL, *seg = NULL, *keep = NULL;
@@ -867,6 +891,7 @@ int main(int argc, char **argv)
     int start_hb = health_add("start", HEALTH_START_MS);
     wdog_apply(cfg.watchdog.enabled, cfg.watchdog.timeout);
 
+    tell_mode(&cfg);
     vg_mode_t out = { SCREEN_W, SCREEN_H, 60 };
     if (config_output_mode(cfg.display.output, &out.w, &out.h, &out.hz) < 0) vg_log("display.output: bad");
     snprintf(g_output, sizeof g_output, "%s", cfg.display.output);

@@ -65,7 +65,17 @@ typedef struct {
     char record_sub[4];             /* "off" | "on": its sub-stream recorded too */
     char ai_push[8];                /* "auto" | "plates" | "people" | "faces" | "all" | "off" (ai_push.h) */
     char time_sync[4];              /* "off" | "on": the camera's clock set to the recorder's */
+    int  rec_id;                    /* its recordings' number in the store; 0: its channel's (config_rec_ids) */
 } config_camera_t;
+
+/* The recorder's Mode (chmode.h, Operation > Mode): analog inputs and IP
+ * cameras. ip -1: none chosen, the platform's own (chmode_default). */
+typedef struct {
+    int  analog;
+    char analog_format[8];          /* chmode_fmt_key; "" without analog */
+    int  ip;
+    char ip_format[8];              /* "": unclassed */
+} config_mode_t;
 
 typedef struct {
     char path[192];                 /* the pool's directory (rec_store.h); "" = not recording */
@@ -361,6 +371,7 @@ typedef struct {
 } config_qos_t;
 
 typedef struct {
+    config_mode_t   mode;
     int             n_cameras;
     config_camera_t cameras[CHANNEL_MAX];
     config_record_t record;
@@ -418,6 +429,13 @@ void config_defaults(vigil_config_t *c);
 void config_trim(vigil_config_t *c);
 
 void config_to_channels(const vigil_config_t *c, channels_config_t *cc);
+
+/* Each channel's number in the recording store (1-based), ids[slot]: a
+ * camera's rec_id when set, else its channel's own number, else (taken
+ * by another's rec_id) the lowest number free. The store keys its
+ * recordings by these (rec_ids.h), so a camera moved to another channel
+ * by a new Mode keeps its recordings. */
+void config_rec_ids(const vigil_config_t *c, int ids[CHANNEL_MAX]);
 
 /* A camera's ai_push setting as AI_SUB_* bits (ai_push.h): 0 for "off"
  * and for a camera that is not netip. */

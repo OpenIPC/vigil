@@ -9,12 +9,12 @@ Two HiSilicon recorder SoCs are supported. They share the display code in
 
 | | hi3536dv100 | hi3520dv200 |
 |---|---|---|
-| Role | NVR: decodes network cameras | DVR: four analog inputs, encodes them |
+| Role | NVR: decodes network cameras | NVR, and DVR: four analog inputs encoded, with network cameras beside them |
 | `VIGIL_PLATFORM` | `hi3536dv100` | `hi3520dv200` |
 | SDK | Hi3536DV100_SDK_V2.0.2.0, linked statically | MPP V2.0.5.1 from the OpenIPC toolchain |
 | C library | glibc | musl |
 | UI format | ARGB8888 | RGB565 |
-| Status | verified on hardware | **experimental**: builds, not verified |
+| Status | verified on hardware | NVR verified on hardware; DVR: only 4x AHD 720P25 capture, display and encoding, through the vendor's chip driver ([Verified](#verified-1)) |
 
 On both, video and UI are separate hardware layers. VO shows the video
 (decoder or input → VPSS scaler → VO channel per tile). The UI is drawn in
@@ -330,22 +330,72 @@ md); nothing of it has run, in emulation or on a board.
 **NVR:** network cameras decoded into the tiles (VDEC → VPSS → VO), with
 the output's modes, `auto`, margins and picture presets as on
 hi3536dv100, and the pointer on hifb's cursor layer (`/dev/fb3`). H.264
-only (no H.265 decoder on this SoC), up to 1920x2048, four channels.
+only (no H.265 decoder on this SoC), up to 1920x2048, four cameras.
 HDMI sound with its volume, the zero channel with the video under the UI.
 
-**DVR:** four analog cameras through a Nextchip NVP6114 or NVP6134
-(`protocol: capture`, `channel` 0 … 3), started when such a camera is
-configured; network cameras and analog inputs are not mixed. Each input is
-captured as AHD 720p25 (VI, BT656 2-mux, as the SDK's
-`SAMPLE_VI_MODE_4_720P`), shown in its UI tile like a network camera, and
-encoded from VI at 1280x720 H.264 for the recorder. The VI bus's bit order
-is found at start (Xiongmai boards wire it reversed).
+**DVR:** the analog cameras of a board's Nextchip decoder chip (`protocol:
+capture`, `channel` 0 … 3), as the [Mode](../architecture.md#mode-and-capabilities)
+says: how many inputs, at which format, and how many network cameras
+beside them (up to eight channels: four inputs and four decoded cameras;
+"4x720P + 2xIP 1080P"). vigild drives the chip itself, through its
+[analog front end](../afe.md) over `/dev/gpioi2c` (the vendor's
+`nvp6134_ex`/`nvp6114_ex` must not be loaded: both would select the
+chip's register banks). Per mode, `src/platform/hisilicon/hi3520dv200/`:
 
-The firmware has to bring the decoder up before its driver loads: on the
+- **The chip** (`hi_video_pipe.c`): found by its ID (`afe_probe`: an
+  NVP6134C, NVP6114, NVP6158C, NVP1914/1918 at 0x60-0x66), its formats
+  giving the Mode's columns (`hi_dvr_budget`: those the chip takes and VI
+  can capture, all four inputs or two). At start every input is set to
+  the mode's format, 25 or 30 fps and AHD, TVI or CVI as the cameras
+  already plugged in say (`afe_detect`, `afe_plan_vote`), and each port
+  to the plan's multiplexing (`afe_plan`: the fewest inputs a port on
+  VI's two ports at 148.5 MHz at most): 720P, 720N, 1080N and 960H/D1
+  2-mux, 1080P 1-mux (two inputs).
+- **VI** (`hi_dvr_plan.c`, `hi_dvr_vi`): port k on VI device k, its bus
+  byte (device 0 bits 31:24, device 1 bits 23:16); in 2-mux channels 4k
+  and 4k+2 (the second bound to way 1 and converting 4:2:2 itself, as the
+  SDK's `SAMPLE_VI_MODE_4_720P`), in 1-mux channel 4k; 720P port mode for
+  the HD formats, D1 mode (interlaced, both fields) for CVBS. The bus's
+  bit order is found at start (Xiongmai boards wire it reversed).
+- **Display:** each input's VPSS group (32 + the input, apart from the
+  decoders' 0-7, so analog inputs and decoded cameras run together) bound
+  to its channel's VO tile and placed like a network camera's. Playback,
+  which borrows the live view's channels, parks the input and gives it
+  its tile back when it is done.
+- **Encoding:** an H.264 encoder per input bound straight to its VI
+  channel at the captured size (2 Mbit/s at 720P, in proportion
+  otherwise), and, when an input's sub-stream is recorded
+  (`record_sub`), VI's minor output at a quarter of the picture into a
+  second encoder. Their access units go into the recording pool like a
+  camera's.
+- **Signal:** each chip's video loss read once a second, an input's
+  detected format every few seconds: the channel says "no signal"
+  (status `no_video`) or its format (`AHD 720P25`).
+- **Snapshots** of an input: a JPEG channel bound to its VI channel for
+  one picture (`HI_MPI_VENC_StartRecvPicEx`), at the captured size.
+- **Pools** (`hi_dvr_pools`): the histograms, five blocks of the
+  captured picture an input (at least a 2x2 tile's size, for VPSS's
+  tiles), three of the sub-stream's, and the decoders' 720p blocks (12
+  for an NVR, as it ran; three a camera beside inputs).
+
+The firmware has to bring the decoder up before vigild starts: on the
 Xiongmai NVP6134 board, release its reset (pin mux `0x200F00C0` = 0,
-GPIO1_2 high), clock it at 27 MHz (`PERI_CRG11` bits 19:18 = 01; the
-SDK's default, 54 MHz, leaves it blind), and load `nvp6134_ex.ko` without
-the NVP6114's parameters.
+GPIO1_2 high) and clock it at 27 MHz (`PERI_CRG11` bits 19:18 = 01; the
+SDK's default, 54 MHz, leaves it blind). GPIO1_2 is the temperature
+sensor's line (`TEMPER_DQ`) on boards without the chip, and nothing can
+be probed while the chip is held in reset, so it is driven only where the
+board says it has one (a U-Boot environment variable naming the chip). On
+a vigil image the vendor's chip drivers are not loaded; `gpioi2c` is.
+
+**Memory split:** the Mode sets U-Boot's `osmem` (Linux's share;
+load_hisilicon gives the rest of `totalmem` to the MMZ) and reboots: 4x720P
+needs 64 MB of MMZ on a 128 MB board, 4x960H 48, 4x720P with an IP 1080P
+camera 80 (`tests/test_dvr_plan.c` lists every row). The split takes
+effect only where the saved `bootargs` pass `mem=${osmem}` (OpenIPC's
+U-Boot does; a fixed `mem=` refuses the change). `sdktype` (the load
+script's capture clock dividers and memory priorities) stays as it is:
+the 4x720P run used its default (`8d1`), the other formats' rates are no
+faster, and the SDK has no setting for two 1080P inputs.
 
 Platform notes:
 
@@ -354,8 +404,9 @@ Platform notes:
   its JPEG and audio libraries are linked by name.
 - vigild is linked with 1 MiB thread stacks (`-z stack-size`): musl's
   default of 128 KiB is too small for the API's handlers.
-- The decoders allocate their own picture pools; the common pools only
-  hold VPSS's histogram buffers and the analog path's 720p capture.
+- The decoders allocate their own picture pools; the common pools hold
+  VPSS's histogram buffers, the analog inputs' pictures and VPSS's
+  pictures for the tiles (above).
 - VO has no per-channel aspect control: fit is the VO channel's
   rectangle, fill and zoom crop in VPSS.
 - Do not open `/dev/fb0` from another process while vigild runs: closing
@@ -414,11 +465,18 @@ sound on SIO 0 as well; that is not read.
 video (decoder errors 0), the H.265 cameras shown as "No decoder", the
 pointer, 720p and back while running, margins, Vivid. MMZ 60 of 128 MiB.
 2026-12-01, a Xiongmai Hi3520DV200 DVR (NVP6134, a 720p AHD camera on
-input 1), the firmware steps above done by hand: all four inputs live at
-1280x720 H.264 25 fps (`GET /api/v1/status`), the camera in CAM1's tile
-at its shape at 1080p, its stream decoded from `rtsp://…/ch1/main`. Not
-verified: recording to a disk, NVP6114 boards, snapshots of an analog
-channel (`/snapshot.jpg` answers 503).
+input 1; OpenIPC/vigil#29), the chip's reset and clock set by hand and
+the chip set up by the vendor's `nvp6134_ex` (AHD 720P25, 2-mux 720P
+ports, through its `/dev/nc_vdec`): all four inputs live at 1280x720
+H.264 25 fps (`GET /api/v1/status`), the camera in CAM1's tile at its
+shape at 1080p, its stream decoded from `rtsp://…/ch1/main`. That is all
+that has run of the DVR. Not run on a board since: vigil setting the chip
+itself (the analog front end in the vendor driver's place), every format
+but AHD 720P25, analog inputs beside decoded cameras, the sub-streams
+(VI's minor outputs), the JPEG snapshots, the inputs' signal status, the
+pools as the mode sizes them, the memory split per mode, recording the
+inputs to a disk, NVP6114 boards. `scripts/hisilicon/hi3520dv200-board-test.sh`
+is the kit for the next run.
 
 In emulation (qemu-bench's `hi3520dv200` machine with its VOU model, the
 SDK's modules; the machine has no decoder, VPSS or audio blocks, so no

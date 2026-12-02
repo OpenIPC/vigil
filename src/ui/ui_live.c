@@ -2276,6 +2276,11 @@ static void ptz_now(void *arg)
         ui_toast(UI_TOAST_WARN, "PTZ: no camera on this channel");
         return;
     }
+    char why[96];
+    if (ui_chan_lacks(ch, UI_CAP_PTZ, why, sizeof why)) {
+        ui_toast(UI_TOAST_WARN, "%s", why);
+        return;
+    }
     quick_stop();
     zoom_reset_ch(ch);                          /* the camera's own zoom, not the display's */
     L.ptz_ch = ch;
@@ -2377,7 +2382,7 @@ int ui_live_key(uint32_t key, unsigned mods)
 static int talk_allowed(int ch)
 {
     if (!ui_model()->talk_start || !ui_model()->talk_get || ch < 0 || !on_screen(ch) || ui_ptz_is_open() ||
-        lv_screen_active() != L.scr)
+        lv_screen_active() != L.scr || ui_chan_lacks(ch, UI_CAP_TALK, NULL, 0))
         return 0;
     ui_ch_status_t s = ui_channel(ch)->status;
     return s != UI_CH_EMPTY && s != UI_CH_DISABLED;

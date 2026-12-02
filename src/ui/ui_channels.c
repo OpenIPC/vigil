@@ -690,8 +690,14 @@ static void slot_where(chans_t *c, int ch, const char *proto, char *out, size_t 
 {
     char v[128];
     if (!strcmp(proto, "capture")) {
+        /* Its picture as the platform reports it, the signal's size:
+         * "Local input 2, 1280x720", or no signal. */
         slot_value(c, ch, "channel", v, sizeof v);
-        snprintf(out, cap, "Local input %.16s", v);
+        const ui_chan_t *st = ui_channel(ch);
+        int in = atoi(v) + 1;
+        if (st->live && st->main_w) snprintf(out, cap, "Local input %d, %ux%u", in, st->main_w, st->main_h);
+        else if (st->status == UI_CH_NO_VIDEO) snprintf(out, cap, "Local input %d, no signal", in);
+        else snprintf(out, cap, "Local input %d", in);
         return;
     }
     slot_value(c, ch, "host", v, sizeof v);
@@ -961,9 +967,14 @@ static void chans_build(chans_t *c)
             tcell(r, host, 150, UI_C(TEXT));
         }
         lv_obj_t *op = icon_col(r, OP_COL);
-        ibtn(op, &ui_icon_row_edit, VG_COLOR_TEXT, edit_cb, c, ch);
+        /* An analog input is the Mode's (Operation > Mode): no address
+         * to edit, nothing to delete. */
+        int local = !strcmp(url, "capture");
+        lv_obj_t *eb = ibtn(op, &ui_icon_row_edit, VG_COLOR_TEXT, edit_cb, c, ch);
         if (empty) ibtn(op, &ui_icon_row_add, VG_COLOR_ACCENT, plus_cb, c, ch);
+        else if (local) lv_obj_add_state(ibtn(op, &ui_icon_row_delete, VG_COLOR_BAD, x_cb, c, ch), LV_STATE_DISABLED);
         else ibtn(op, &ui_icon_row_delete, VG_COLOR_BAD, x_cb, c, ch);
+        if (local) lv_obj_add_state(eb, LV_STATE_DISABLED);
         tcell(r, empty ? "-" : scheme_word(url), 70, empty ? UI_C(TEXT2) : UI_C(TEXT));
         c->state_cell[ch] = tcell(r, empty ? "-" : ui_chan_status_word(st), 150, empty ? UI_C(TEXT2) : state_color(st));
         lv_obj_set_width(c->state_cell[ch], state_px());

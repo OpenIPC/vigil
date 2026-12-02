@@ -29,6 +29,7 @@
 #include <stddef.h>
 #include <time.h>
 
+#include "chmode.h"
 #include "config.h"
 #include "sys_alias.h"
 #include "sys_disk.h"
@@ -185,6 +186,37 @@ mgmt_power_t mgmt_power_pending(void);
 /* sync(), then busybox's reboot or poweroff. Returns only when that
  * failed (logged). */
 void         mgmt_power_run(mgmt_power_t what);
+
+/* ---- the recorder's Mode (Operation > Mode, /api/v1/system/mode; mgmt_mode.c) -------------------
+ *
+ * A mode (chmode.h) sets how the media memory is split from Linux's: on
+ * OpenIPC, the U-Boot environment's osmem (the kernel's mem=, the rest
+ * MMZ: load_hisilicon), so applying one saves it, sets osmem and
+ * reboots, as the vendors' firmware does. */
+
+/* The board's RAM and Linux's share now, MiB, from the U-Boot environment
+ * (totalmem, osmem); 0 when it does not say. */
+void mgmt_mode_mem(unsigned *total_mb, unsigned *os_mb);
+/* Whether U-Boot's `bootargs` pass the environment's osmem on to the
+ * kernel (mem=${osmem}, or no mem= at all): 1, or 0 with why not. */
+int mgmt_mode_bootargs_ok(const char *bootargs, char *why, size_t cap);
+
+/* What applying `row` would do, for the warning before it: 0 with the
+ * plan (the cameras moved and those off the list), the media memory and
+ * Linux's share it sets (os_mb 0: not set here); MGMT_EINVAL with `err`
+ * when the platform cannot run it. */
+int mgmt_mode_preview(const hal_mode_budget_t *b, const chmode_row_t *row, chmode_plan_t *plan, unsigned *mmz_mb,
+                      unsigned *os_mb, char *err, size_t cap);
+
+/* Apply `row`: the configuration rewritten for it (config_mode_apply:
+ * the cameras moved, analog inputs CAM1..), osmem set where the platform
+ * splits its memory that way (b->split) and the system is managed, the
+ * configuration saved (osmem put back if that fails), then a reboot
+ * asked for (mgmt_power_request). MGMT_OK (rebooting; on a system vigild
+ * does not manage, saved and in force without one: `err` says so),
+ * MGMT_EBUSY (an upgrade, a format, a backup is under way: `err`),
+ * MGMT_EINVAL or MGMT_EFAIL with `err`. `who`: for the operation log. */
+int mgmt_mode_apply(const hal_mode_budget_t *b, const chmode_row_t *row, const char *who, char *err, size_t cap);
 
 /* ---- the scheduled reboot (vigil.yaml: reboot; mgmt_reboot.c) ---------------------------
  *

@@ -16,6 +16,16 @@ add_test(NAME audio COMMAND test_audio ${CMAKE_CURRENT_SOURCE_DIR}/data)
 add_executable(test_talk test_talk.c)
 target_link_libraries(test_talk PRIVATE vigil_core m)
 add_test(NAME talk COMMAND test_talk)
+# The analog front end: the decoder chips' drivers on a fake I2C bus.
+add_executable(test_afe test_afe.c)
+target_link_libraries(test_afe PRIVATE vigil_afe)
+add_test(NAME afe COMMAND test_afe)
+# A mode's analog part: the AFE's plan, hi3520dv200's VI, pools, media
+# memory and budgets (plain C, no SDK) on a fake bus.
+add_executable(test_dvr_plan test_dvr_plan.c ${CMAKE_SOURCE_DIR}/src/platform/hisilicon/hi3520dv200/hi_dvr_plan.c)
+target_include_directories(test_dvr_plan PRIVATE ${CMAKE_SOURCE_DIR}/src/platform/hisilicon/hi3520dv200)
+target_link_libraries(test_dvr_plan PRIVATE vigil_afe vigil_core)
+add_test(NAME dvr_plan COMMAND test_dvr_plan)
 # The recording store: records, boxes, the ring, power cuts, rebuild, export.
 add_executable(test_rec test_rec.c)
 target_link_libraries(test_rec PRIVATE vigil_core)
@@ -62,11 +72,16 @@ add_test(NAME detect COMMAND test_detect)
 add_executable(test_camset test_camset.c)
 target_link_libraries(test_camset PRIVATE vigil_core)
 add_test(NAME camset COMMAND test_camset)
+# The recorder's Mode: rows from made-up budgets, the cameras moved, the
+# settings and store numbers that follow them, the channels' capabilities.
+add_executable(test_mode test_mode.c)
+target_link_libraries(test_mode PRIVATE vigil_core)
+add_test(NAME mode COMMAND test_mode ${CMAKE_CURRENT_BINARY_DIR})
 
 # src/sys on a fake root: fake /etc, /sys, /proc and /dev files, and a
 # recorder in place of ifup, mkfs, mount, date, ntpd, hostname, curl.
 add_executable(test_sys test_sys.c sys_fake.c test_sys_net.c test_sys_alias.c test_sys_time.c test_sys_curl.c
-               test_sys_disk.c test_sys_mgmt.c test_sys_maint.c test_sys_fwup.c test_sys_log.c test_sys_backup.c test_sys_stat.c test_sys_p2p.c test_sys_raid.c test_sys_reboot.c
+               test_sys_disk.c test_sys_mgmt.c test_sys_maint.c test_sys_fwup.c test_sys_log.c test_sys_backup.c test_sys_stat.c test_sys_p2p.c test_sys_raid.c test_sys_reboot.c test_sys_mode.c
                bak_fake.c)
 target_include_directories(test_sys PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(test_sys PRIVATE vigil_sys)
@@ -96,7 +111,7 @@ endif()
 if(TARGET vigil_ui)
   # The on-screen UI on an in-memory display, with the real evdev reader,
   # the bridge and the configuration store, and fake channels.
-  add_executable(test_ui test_ui.c ${CMAKE_SOURCE_DIR}/src/app/ui_bridge.c ${CMAKE_SOURCE_DIR}/src/app/talk_local.c ${CMAKE_SOURCE_DIR}/src/app/ui_logs_bridge.c
+  add_executable(test_ui test_ui.c ${CMAKE_SOURCE_DIR}/src/app/ui_bridge.c ${CMAKE_SOURCE_DIR}/src/app/ui_mode_bridge.c ${CMAKE_SOURCE_DIR}/src/app/talk_local.c ${CMAKE_SOURCE_DIR}/src/app/ui_logs_bridge.c
                  ${CMAKE_SOURCE_DIR}/src/app/buzzer.c
                  ${CMAKE_SOURCE_DIR}/src/app/ui_mgmt.c ${CMAKE_SOURCE_DIR}/src/app/ui_bak.c ${CMAKE_SOURCE_DIR}/src/app/input_evdev.c
                  ${CMAKE_SOURCE_DIR}/src/app/ui_ai_bridge.c ${CMAKE_SOURCE_DIR}/src/app/ui_cam_bridge.c ${CMAKE_SOURCE_DIR}/src/app/jpeg_dec.c
@@ -240,6 +255,13 @@ if(Python3_FOUND)
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/rec_test.py $<TARGET_FILE:vigild>
                      ${CMAKE_CURRENT_SOURCE_DIR}/data)
     set_tests_properties(rec_e2e PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 400 RUN_SERIAL TRUE)
+    # A hybrid DVR's analog inputs on the generic platform's made-up board:
+    # two inputs and a NETIP camera together, the inputs recorded into the
+    # pool (a sub-stream too), their snapshot, video loss as "no signal".
+    add_test(NAME capture_e2e
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/capture_test.py $<TARGET_FILE:vigild>
+                     ${CMAKE_CURRENT_SOURCE_DIR}/data)
+    set_tests_properties(capture_e2e PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 200)
     # Sub-stream recording: an H.265 camera with its H.264 sub-stream recorded
     # too, the pool split between them (the sub-stream kept longer), the read
     # API with stream=sub, SIGKILL with both open, record_sub off live.

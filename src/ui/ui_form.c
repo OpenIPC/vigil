@@ -32,7 +32,7 @@
 #include "ui_osk.h"
 #include "ui_theme.h"
 
-#define FIELDS_MAX 24
+#define FIELDS_MAX 32
 #define LABEL_W    UI_PX(320)
 
 typedef struct {
@@ -344,7 +344,9 @@ static void field_row(lv_obj_t *list, form_t *f, int i)
     }
     }
     ui_focus_style(f->w[i]);
-    lv_group_add_obj(f->group, f->w[i]);
+    /* A value vigild keeps for itself (cameras[].rec_id): carried, not shown. */
+    if (fd->hidden) lv_obj_add_flag(row, LV_OBJ_FLAG_HIDDEN);
+    else lv_group_add_obj(f->group, f->w[i]);
     if (fd->help && *fd->help) {
         lv_obj_t *h = ui_label(right, fd->help, VG_FONT_SM_LV, UI_C(TEXT2));
         lv_obj_set_width(h, LV_PCT(100));

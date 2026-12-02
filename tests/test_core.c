@@ -1176,6 +1176,11 @@ static hal_cap_cb g_cap_cb;
 static void      *g_cap_user;
 int  hal_cap_start(int in, int ch, hal_cap_cb cb, void *user) { (void)ch; if (in != 0) return -1; g_cap_cb = cb; g_cap_user = user; return 0; }
 void hal_cap_stop(int in) { (void)in; g_cap_cb = NULL; }
+static int g_cap_sub = -1;          /* the input whose sub-stream runs */
+int  hal_cap_sub_start(int in, hal_cap_cb cb, void *user) { if (in != 0) return -1; g_cap_sub = in; g_cap_cb = cb; g_cap_user = user; return 0; }
+void hal_cap_sub_stop(int in) { if (in == g_cap_sub) g_cap_sub = -1; g_cap_cb = NULL; }
+static hal_cap_status_t g_cap_st;
+void hal_cap_status(int in, hal_cap_status_t *st) { *st = in == 0 ? g_cap_st : (hal_cap_status_t){ 0 }; }
 int  hal_cap_signal(int in) { return in == 0; }
 
 typedef struct { int n, discont, first_discont_at; uint8_t first[8]; } csink_t;
@@ -1218,6 +1223,36 @@ static void test_capture_source(void)
           "overflow: n=%d first=%d discont=%d at=%d", cs.n, first, cs.discont, cs.first_discont_at);
     source_destroy(src);
     CHECK(g_cap_cb == NULL, "capture stopped on destroy");
+
+    /* What the platform says of the input's signal, at each poll. */
+    src = source_create(&in0, 2);
+    src->stop = &stop;
+    CHECK(src->ops->open(src) == 0, "capture open again");
+    g_cap_st = (hal_cap_status_t){ .known = 1, .signal = 1, .format = "AHD 720P25", .w = 1280, .h = 720 };
+    src->ops->poll(src, csink, &cs);
+    CHECK(!src->no_signal && !strcmp(src->signal, "AHD 720P25"), "a signal: %s", src->signal);
+    g_cap_st = (hal_cap_status_t){ .known = 1, .signal = 0 };
+    src->ops->poll(src, csink, &cs);
+    CHECK(src->no_signal && !src->signal[0], "video loss: no signal");
+    g_cap_st = (hal_cap_status_t){ 0 };
+    src->ops->poll(src, csink, &cs);
+    CHECK(!src->no_signal, "a platform that cannot tell: not 'no signal'");
+    source_destroy(src);
+
+    /* The sub-stream: the platform's second encoder of the same input. */
+    cam_addr_t sub;
+    CHECK(cam_addr_sub(&in0, &sub) == 0, "capture:0 has a sub-stream");
+    src = source_create(&sub, 2);
+    CHECK(src && src->ops->open(src) == 0 && g_cap_sub == 0 && g_cap_cb, "its open starts the sub-stream's encoder");
+    if (src) {
+        uint8_t one = 0;
+        vg_au_t au = { .codec = VG_CODEC_H264, .data = &one, .len = 1, .key = 1 };
+        g_cap_cb(g_cap_user, &au);
+        csink_t cs2 = { .first_discont_at = -1 };
+        CHECK(src->ops->poll(src, csink, &cs2) == 1 && cs2.n == 1, "its access units come through");
+        source_destroy(src);
+    }
+    CHECK(g_cap_sub < 0 && g_cap_cb == NULL, "... and stop with it");
 }
 
 /* ---- segment writer ---------------------------------------------------------------- */
@@ -1746,8 +1781,8 @@ static void test_config_file(void)
           strstr(raw, "\n    path: /stream\n") && strstr(raw, "\n    name: Gate\n    enabled: true\n") &&
           strstr(raw, "\nrecord:\n  # Recording directory: Not set on the screen") &&
           strstr(raw, "\n  path: /mnt/sda1/rec\n") &&
-          strstr(raw, "  # after this many seconds. Cameras go into the pool. 10..3600, default 60.\n"
-                      "  segment: 300\n") &&
+          strstr(raw, "  # is recorded into the pool. Kept so that older files load. 10..3600,\n"
+                      "  # default 60.\n  segment: 300\n") &&
           strstr(raw, "  # pool is made; a pool keeps its own. 4..1024, default 256.\n  chunk_mb: 256\n") &&
           strstr(raw, "# Cameras: In tile order: the first is CAM1. At most 16. Each one:\n#   protocol: Protocol.") &&
           strstr(raw, "\n  listen: \"0.0.0.0:8080\"\n") && strstr(raw, "not kept"),
@@ -2866,7 +2901,7 @@ static void test_sub_url(void)
         { "netip://10.0.0.5/?stream=extra", NULL },     /* the sub-stream already */
         { "netip://10.0.0.5/?ch=1&stream=sub", NULL },
         { "rtsp://10.0.0.5/stream1", NULL },            /* no vendor-neutral path */
-        { "capture:0", NULL },
+        { "capture:0", "capture:0" },                  /* the platform's quarter-size encoder */
     };
     for (size_t i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
         cam_addr_t a = cam_url(cases[i].url), sub;
@@ -2883,6 +2918,10 @@ static void test_sub_url(void)
             source_destroy(src);
         }
     }
+    cam_addr_t in1 = cam_url("capture:1"), in1s, again;
+    CHECK(cam_addr_sub(&in1, &in1s) == 0 && cam_stream_sub(&in1s) && in1s.channel == 1 &&
+              !cam_addr_same_stream(&in1, &in1s) && cam_addr_sub(&in1s, &again) < 0,
+          "capture:1's sub-stream: the same input, stream sub, none of its own");
     cam_addr_t a = cam_url("rtsp://u:p@10.0.0.5:8554/main"), sub;
     snprintf(a.sub_path, sizeof a.sub_path, "/sub?x=1");
     CHECK(cam_addr_sub(&a, &sub) == 0 && !strcmp(sub.path, "/sub?x=1") && sub.port == 8554 &&

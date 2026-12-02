@@ -6,6 +6,24 @@
 # The format of this file.
 version: 2
 
+# Mode: The recorder's channel mode (Operation > Mode): analog inputs and IP
+# cameras. Changed through /api/v1/system/mode, which moves the cameras'
+# channels, sets the memory split and reboots.
+mode:
+  # Analog inputs: In use, CAM1 onwards (a DVR board's). 0..16, default 0.
+  analog: 0
+  # Analog format: Their resolution: d1, 720n, 960h, 720p, 1080n, 1080p, 3mp,
+  # 4mp, 5mp. One of: "", d1, 720n, 960h, 720p, 1080n, 1080p, 3mp, 4mp, 5mp.
+  # Default "".
+  analog_format: ""
+  # IP cameras: After the analog inputs. -1: no mode chosen yet, the
+  # platform's own (every channel it has; on a DVR board with capture cameras,
+  # every input). -1..64, default -1.
+  ip: -1
+  # IP class: Where the platform offers classes (1080p, 4mp, 5mp); "": none.
+  # One of: "", d1, 720n, 960h, 720p, 1080n, 1080p, 3mp, 4mp, 5mp. Default "".
+  ip_format: ""
+
 # Cameras: In tile order: the first is CAM1. At most 16. Each one:
 #   protocol: Protocol. How the camera is reached: rtsp, netip (Xiongmai),
 #     dahua (Dahua's own protocol), capture (a local video input of a DVR
@@ -97,6 +115,9 @@ version: 2
 #     on the picture and keeps in its own recordings; where its protocol can
 #     (a dahua camera). off: its clock is left alone. One of: off, on. Default
 #     off.
+#   rec_id: Recording number. The number its recordings are kept under; 0: its
+#     channel's. Set when a new Mode moves the camera to another channel, so
+#     its recordings follow it. Not to be edited by hand. 0..16, default 0.
 cameras:
   - protocol: rtsp
     host: "192.168.1.10"
@@ -122,6 +143,7 @@ cameras:
     record_sub: "off"
     ai_push: auto
     time_sync: "off"
+    rec_id: 0
   - protocol: netip
     host: "192.168.1.11"
     port: 34567
@@ -146,6 +168,7 @@ cameras:
     record_sub: "off"
     ai_push: auto
     time_sync: "off"
+    rec_id: 0
   - protocol: rtsp
     host: "192.168.1.12"
     port: 554
@@ -170,6 +193,7 @@ cameras:
     record_sub: "off"
     ai_push: auto
     time_sync: "off"
+    rec_id: 0
 
 # Recording
 record:
@@ -180,12 +204,12 @@ record:
   # (docs/recording.md); the Disk Manager makes it a target when a disk is
   # first set there. Empty: none.
   path: ""
-  # Segment length (s): Local inputs (a DVR board's own encoder) only,
-  # recorded as files of their own: a new file starts at the first keyframe
-  # after this many seconds. Cameras go into the pool. 10..3600, default 60.
+  # Segment length (s): Not used: every camera, a DVR board's own inputs too,
+  # is recorded into the pool. Kept so that older files load. 10..3600,
+  # default 60.
   segment: 60
-  # Segments kept per camera: Local inputs only. 0: all (the oldest recordings
-  # are deleted anyway when the disk runs low). 0..64, default 3.
+  # Segments kept per camera: Not used (record.segment): kept so that older
+  # files load. 0..64, default 3.
   keep: 0
   # Record onto the root filesystem: For the host tests only, which record
   # into the build tree; never shown on the screen or the web page. Off: the

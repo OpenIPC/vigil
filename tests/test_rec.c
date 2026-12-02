@@ -38,6 +38,7 @@
 #include "sps.h"
 
 #include "rec_fill.h"
+#include "rec_ids.h"
 
 static int g_fail, g_checks;
 #define CHECK(cond, ...) do { ++g_checks; if (!(cond)) { ++g_fail; \
@@ -576,6 +577,34 @@ static void test_pool_basic(void)
         free(ce);
     }
     CHECK(found == 1, "the motion event is in its chunk's vgix: %d", found);
+
+    /* A Mode put four analog inputs first: CAM1 is CAM5 now, CAM2 CAM6,
+     * keeping their store numbers 1 and 2 (rec_ids.h); the new inputs
+     * have 3, 4, 7, 8. Their recordings are found under the new channels,
+     * and nothing under CAM1. */
+    int ids[REC_CAMS] = { 3, 4, 7, 8, 1, 2, 5, 6 };
+    for (int i = 8; i < REC_CAMS; ++i) ids[i] = i + 1;
+    CHECK(rec_ids_set(ids) == 0, "the store numbers of a Mode");
+    n = rec_q_spans(&p, 5, 0, T0 - 1000000, T0 + 3600000000ull, &sp);
+    CHECK(n == 2, "CAM5 (CAM1 before): its two spans");
+    free(sp);
+    n = rec_q_spans(&p, 1, 0, T0 - 1000000, T0 + 3600000000ull, &sp);
+    CHECK(n == 0, "CAM1, an analog input now: none of the camera's");
+    free(sp);
+    CHECK(rec_q_days(&p, 5, 0, tm.tm_year + 1900, tm.tm_mon + 1, &mask) == 0 && mask == 1u << (tm.tm_mday - 1),
+          "CAM5: the day recorded");
+    n = rec_q_events(&p, 0, 0, T0, T0 + 60000000, 0, 100, &ev);
+    CHECK(n == 2 && ev[0].cam == 5 && ev[1].cam == 6, "events: CAM5's and CAM6's (%d: %d %d)", n, n ? ev[0].cam : 0,
+          n > 1 ? ev[1].cam : 0);
+    free(ev);
+    n = rec_q_events(&p, 6, 0, T0, T0 + 60000000, 0, 100, &ev);
+    CHECK(n == 1 && ev[0].cam == 6 && ev[0].type == REC_EV_HUMAN, "events of CAM6 (CAM2 before) only");
+    free(ev);
+    rec_plan_t pl;
+    CHECK(rec_q_plan(&p, 5, 0, T0, T0 + 10000000, 0, 0, &pl) == 0 && pl.n > 0, "CAM5 plays: %d pieces", pl.n);
+    rec_plan_free(&pl);
+    int id0[REC_CAMS] = { 0 };
+    rec_ids_set(id0);
     rec_pool_unmount(&p);
     rec_pool_free(&p);
 }
@@ -2160,6 +2189,9 @@ static int bench(const char *dir, int secs)
 /* ai_events.c reads the configuration, whose URL check can make a capture source: no HAL here. */
 int hal_cap_start(int in, int ch, hal_cap_cb cb, void *user) { (void)in; (void)ch; (void)cb; (void)user; return -1; }
 void hal_cap_stop(int in) { (void)in; }
+int  hal_cap_sub_start(int in, hal_cap_cb cb, void *user) { (void)in; (void)cb; (void)user; return -1; }
+void hal_cap_sub_stop(int in) { (void)in; }
+void hal_cap_status(int in, hal_cap_status_t *st) { (void)in; *st = (hal_cap_status_t){ 0 }; }
 
 /* ---- the AI page's search and statistics (ai_events.h) ------------------------------- */
 

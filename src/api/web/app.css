@@ -176,3 +176,5 @@ td.bad input, td.bad select { border-color: var(--vg-color-bad); }
   .grid { grid-template-rows: none !important; align-content: start; overflow-y: auto; }
   .tile { aspect-ratio: 16 / 9; }
 }
+p.warn { color: var(--vg-color-warn); } p.bad { color: var(--vg-color-bad); }
+table.t.modes { max-width: 820px; }

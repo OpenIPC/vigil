@@ -73,6 +73,16 @@ Beside it on the same disk, `vigil-logs` (the alarm and operation logs)
 and `vigil-images` (the pictures of the cameras' AI detections, in a
 share of the disk: "Event images" below).
 
+A chunk's camera is the camera's number in the store, which is its
+channel's unless the recorder's Mode moved the camera to another channel
+(analog inputs come first, [architecture.md](architecture.md#mode-and-capabilities)):
+then it keeps the number it had (`cameras[].rec_id`), and `rec_ids.c`
+turns channels into these numbers at every call of the store and back, so
+its recordings, events and plates stay its own under its new channel and
+nothing on the disk is rewritten. A camera a Mode takes off keeps its
+recordings on the disk under its number, found by no channel, until the
+ring reuses their chunks.
+
 ### Filesystem
 
 - **ext4** is the default, as now: journaled, readable on any Linux.
@@ -484,8 +494,10 @@ there. Setting up a pool on a disk that has them keeps them unless the
 user formats. (Wrapping them into chunks is possible, their times coming
 from the file names and the frame count, but not planned.)
 
-`seg_writer` stays for the DVR boards that record their own encoder
-(`hi3520dv200`) until they move to the pool too.
+The DVR boards' own inputs (`capture:N`, hi3520dv200's encoder) go into
+the pool like the cameras, a recorded sub-stream (`record_sub`) being the
+platform's second encoder at a quarter of the picture; `seg_writer` is no
+longer used by the channels.
 
 ## Several targets
 
@@ -788,9 +800,9 @@ Where the code settles what the design leaves open, or differs from it:
   largest size; a pool grows to a larger value, never shrinks),
   `fragment_s`, `flush_s`, `index_save_s`; `pre_s` and `post_s` came
   with phase 3 ("Pre and post"), the sub-stream's settings later
-  ("Sub-streams"). `segment` and `keep` stay, for the local
-  inputs only: a board's own encoder (`capture:N`, hi3520dv200) is still
-  recorded by `seg_writer`; every camera goes into the pool. The
+  ("Sub-streams"). `segment` and `keep` are no longer used (a
+  board's own inputs, `capture:N`, go into the pool too) and stay in the
+  file only so that older ones load. The
   environment variable `VIGIL_REC_POOL_MB_MAX` caps every pool's size
   (the tests set it, so a `record.path` in a build tree never fills the
   build machine's disk).

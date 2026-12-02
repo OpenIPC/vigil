@@ -103,6 +103,11 @@ comments; options override the file.
 - `src/hal/` — the platform contract, declarations only.
 - `src/platform/<name>/` — one HAL implementation per SoC family;
   `src/platform/hisilicon/common/` is shared by the two HiSilicon SoCs.
+- `src/platform/afe/` — a DVR board's analog video decoder chips (Nextchip
+  NVP61xx/NVP19xx) over I2C, SoC-neutral (`docs/afe.md`); its set-up
+  tables are register facts generated from the vendor drivers' source
+  (`scripts/afe/nvp_vendor.py`; never copied code) and the datasheets
+  (`scripts/afe/nvp_tables.py`), `tools/afe_demo` drives it on a board.
 - `src/ui/` — the LVGL app (`docs/ui.md`): live view, menus, settings pages
   built from the schema; `theme.json` is the design tokens' source
   (`scripts/gen-theme.py` generates `theme_tokens.h` and `web/theme.css`).

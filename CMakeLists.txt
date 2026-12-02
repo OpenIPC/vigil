@@ -143,6 +143,9 @@ add_library(vigil_core STATIC
   src/core/rec_place.c
   src/core/rec_pool.c
   src/core/rec_read.c
+  src/core/rec_ids.c
+  src/core/chmode.c
+  src/core/config_mode.c
   src/core/rec_replay.c
   src/core/playback.c
   src/core/rec_pre.c
@@ -213,6 +216,7 @@ add_library(vigil_sys STATIC
   src/sys/mgmt_fw.c
   src/sys/mgmt_p2p.c
   src/sys/mgmt_reboot.c
+  src/sys/mgmt_mode.c
   src/sys/wdog.c
   src/sys/sys.c
   src/sys/sys_ata.c
@@ -234,8 +238,32 @@ target_include_directories(vigil_sys PUBLIC src/sys)
 target_link_libraries(vigil_sys PUBLIC vigil_core)
 target_compile_definitions(vigil_sys PRIVATE VIGIL_VERSION="${PROJECT_VERSION}")
 
-# ---- platform: sets VIGIL_PLATFORM_SOURCES / _LIBS / _DEFS, VIGIL_HAS_UI ----
+# ---- afe: a DVR board's analog video decoder chips (docs/afe.md) -------------
+# Plain C and Linux I2C, no SDK: built on every platform, so the host tests
+# drive it against a fake bus; afe_demo exercises it on a board.
+add_library(vigil_afe STATIC
+  src/platform/afe/afe.c
+  src/platform/afe/afe_i2c_linux.c
+  src/platform/afe/afe_nvp_tables.c
+  src/platform/afe/afe_nvp6114.c
+  src/platform/afe/afe_nvp6114_seq.c
+  src/platform/afe/afe_nvp6134.c
+  src/platform/afe/afe_nvp6134_seq.c
+  src/platform/afe/afe_nvp6158.c
+  src/platform/afe/afe_nvp6158_seq.c
+  src/platform/afe/afe_nvp19xx.c
+  src/platform/afe/afe_nvp19xx_seq.c
+  src/platform/afe/afe_nvp1914.c
+  src/platform/afe/afe_nvp1918.c
+  src/platform/afe/afe_plan.c)
+target_include_directories(vigil_afe PUBLIC src/platform/afe)
+add_executable(afe_demo tools/afe_demo/afe_demo.c)
+target_link_libraries(afe_demo PRIVATE vigil_afe)
+
+# ---- platform: sets VIGIL_PLATFORM_SOURCES / _LIBS / _DEFS, VIGIL_HAS_UI,
+# VIGIL_PLATFORM_AFE (it drives analog decoder chips: vigild links vigil_afe)
 set(VIGIL_HAS_UI OFF)
+set(VIGIL_PLATFORM_AFE OFF)
 set(VIGIL_UI_COLOR_DEPTH 32)
 include(cmake/platforms/${VIGIL_PLATFORM}.cmake)
 
@@ -247,7 +275,7 @@ set(VIGILD_SOURCES src/app/main.c src/app/frontend_common.c src/app/buzzer.c src
     src/app/talk_local.c)
 # The UI (src/ui: LVGL and hal_ui.h only) as a library: vigild links it on
 # platforms with a display, the host build for its screenshot tests.
-set(VIGIL_UI_SOURCES src/ui/ui_app.c src/ui/ui_notes.c src/ui/ui_backup.c src/ui/ui_cam_url.c src/ui/ui_channels.c src/ui/icons.c src/ui/ui_cursor.c src/ui/ui_form.c src/ui/ui_i18n.c src/ui/ui_settings.c src/ui/ui_set_network.c src/ui/ui_set_p2p.c src/ui/ui_set_storage.c src/ui/ui_set_maint.c src/ui/ui_set_raid.c src/ui/ui_set_fwup.c
+set(VIGIL_UI_SOURCES src/ui/ui_app.c src/ui/ui_notes.c src/ui/ui_backup.c src/ui/ui_cam_url.c src/ui/ui_channels.c src/ui/icons.c src/ui/ui_cursor.c src/ui/ui_form.c src/ui/ui_i18n.c src/ui/ui_settings.c src/ui/ui_set_network.c src/ui/ui_set_p2p.c src/ui/ui_set_storage.c src/ui/ui_set_maint.c src/ui/ui_set_mode.c src/ui/ui_set_raid.c src/ui/ui_set_fwup.c
     src/ui/ui_set_system.c src/ui/ui_set_account.c src/ui/ui_set_display.c src/ui/ui_set_backup.c
     src/ui/ui_layout.c src/ui/ui_live.c src/ui/ui_zoom.c src/ui/ui_logs.c src/ui/ui_menu.c src/ui/ui_osk.c src/ui/ui_play.c src/ui/ui_scale.c src/ui/ui_calendar.c src/ui/ui_ptz.c src/ui/ui_session.c src/ui/ui_status.c src/ui/ui_system.c src/ui/ui_theme.c src/ui/ui_week.c src/ui/ui_alarm.c src/ui/ui_ai.c src/ui/ui_camset.c)
 if(VIGIL_HAS_UI OR (BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING))
@@ -264,7 +292,7 @@ set_source_files_properties(src/app/kvm.c src/app/kvm_enc.c src/app/jpeg_enc.c
                             ${CMAKE_SOURCE_DIR}/src/app/kvm.c ${CMAKE_SOURCE_DIR}/src/app/kvm_enc.c
                             ${CMAKE_SOURCE_DIR}/src/app/jpeg_enc.c PROPERTIES COMPILE_OPTIONS "-O2")
 if(VIGIL_HAS_UI)
-  list(APPEND VIGILD_SOURCES src/app/frontend_ui.c src/app/ui_bridge.c src/app/ui_logs_bridge.c src/app/ui_mgmt.c src/app/ui_bak.c
+  list(APPEND VIGILD_SOURCES src/app/frontend_ui.c src/app/ui_bridge.c src/app/ui_mode_bridge.c src/app/ui_logs_bridge.c src/app/ui_mgmt.c src/app/ui_bak.c
        src/app/ui_play_bridge.c src/app/ui_ai_bridge.c src/app/ui_cam_bridge.c src/app/ui_status_bridge.c src/app/jpeg_dec.c src/app/link_ping.c src/app/cam_preview.c
        src/app/input_evdev.c ${VIGIL_KVM_SOURCES})
   target_link_libraries(vigil_platform PRIVATE lvgl)
@@ -283,6 +311,9 @@ add_executable(vigild ${VIGILD_SOURCES} $<TARGET_OBJECTS:vigil_platform>)
 target_include_directories(vigild PRIVATE src/app src/api src/ui ${VIGIL_PLATFORM_INCLUDES})
 target_compile_definitions(vigild PRIVATE ${VIGIL_PLATFORM_DEFS} VIGIL_VERSION="${PROJECT_VERSION}")
 target_link_libraries(vigild PRIVATE vigil_sys vigil_core ${VIGIL_PLATFORM_LIBS})
+if(VIGIL_PLATFORM_AFE)
+  target_link_libraries(vigild PRIVATE vigil_afe)
+endif()
 if(VIGIL_API)
   target_link_libraries(vigild PRIVATE vigil_api)
   target_compile_definitions(vigild PRIVATE VIGIL_HAVE_USERS)
