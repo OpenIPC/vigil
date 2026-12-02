@@ -18,9 +18,11 @@
  *                   stream, at its class's size
  *   channels        how many the display and the HAL's tables take
  *                   (hal_caps_t.max_channels)
- *   media memory    the MMZ a mode needs: a base (display, UI, common
- *                   pools) and bytes per pixel of each analog and IP
- *                   channel; what is left of the RAM is Linux's. Where
+ *   media memory    the MMZ a mode needs: what the platform works out
+ *                   from the mode's allocations (mmz_kb), else a base
+ *                   (display, UI, common pools) and bytes per pixel of
+ *                   each analog and IP channel; what is left of the RAM
+ *                   is Linux's. Where
  *                   the split is the U-Boot environment's `osmem`
  *                   (`split`), applying a mode sets it and reboots.
  *
@@ -56,6 +58,8 @@ typedef enum {
 
 #define HAL_FMT_BIT(f) (1u << (f))
 
+struct hal_run_mode;                    /* hal_run_mode_t, below */
+
 typedef struct {
     int      analog_inputs;             /* BNC inputs; 0: an NVR */
     /* HAL_FMT_BIT of each format the board's decoder chip(s) take: on an
@@ -79,6 +83,10 @@ typedef struct {
     unsigned mmz_analog_bpp;            /* media memory per pixel of an analog channel, bytes */
     unsigned mmz_ip_bpp;                /* ... of an IP camera */
     unsigned mmz_step_mb;               /* the media memory rounded up to this (0: 1) */
+    /* Where the platform works the media memory out from what a mode
+     * allocates: KiB for mode `m` (every sub-stream counted), in place of
+     * the base and the bytes per pixel above. */
+    uint64_t (*mmz_kb)(const struct hal_run_mode *m);
     unsigned os_min_mb;                 /* the least Linux runs vigild in */
     int      split;                     /* the split is U-Boot's osmem: applying a mode sets it */
     const char *const *verified;        /* NULL-terminated ids (chmode_row_id) that ran on a board */
@@ -87,7 +95,7 @@ typedef struct {
 /* The mode vigild runs (the configuration's, chmode's row in force),
  * told to the platform before hal_init: what it captures and how it
  * sizes its media memory's pools follow it. */
-typedef struct {
+typedef struct hal_run_mode {
     int       analog;                   /* analog inputs in use, CAM1 onwards */
     hal_fmt_t afmt;                     /* their format; HAL_FMT_NONE without */
     int       ip;                       /* IP cameras after them */

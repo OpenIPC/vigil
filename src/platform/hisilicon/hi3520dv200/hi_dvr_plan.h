@@ -77,13 +77,46 @@ typedef struct {
  * HI_DVR_POOLS). */
 int hi_dvr_pools(const hi_dvr_vi_t *vi, int ip, hi_dvr_pool_t *out);
 
-/* The media memory the mode takes, bytes: the pools, the encoders'
- * stream buffers and the snapshot channel, the private pool registered
- * before the encoders, hifb's frame buffers, and for each IP camera of
- * `ip_w` x `ip_h` its decoder's pictures (one reference) and stream
- * buffer. An estimate of what vigild allocates, not of the drivers'
- * own bookkeeping. */
-uint64_t hi_dvr_mmz_bytes(const hi_dvr_vi_t *vi, int ip, unsigned ip_w, unsigned ip_h);
+/* ---- media memory (the MMZ), as measured on the board ----------------------
+ *
+ * What the kernel modules take when load_hisilicon loads them, before
+ * vigild: TDE's 2672 KiB (its 800x600 temporary buffer), hifb's 11372
+ * (the vram sizes load_hisilicon gives it: 8100 + 1620 + 1620 + 32),
+ * higo_log's 52. vigild adds those up from /proc/media-mem when it
+ * starts (hi_dvr_mmz_load_set), so a load script with other sizes is
+ * counted as it is. */
+#define HI_DVR_MMZ_LOAD_KB   14096
+/* Room above what the parts below add up to: allocations not counted
+ * (HDMI sound's AO buffers, the drivers' small ones) and the rounding. */
+#define HI_DVR_MMZ_MARGIN_KB 2048
+/* The least Linux runs vigild in, MB (vigild's 10 MiB RSS, the kernel's
+ * own and BusyBox's: 28 MiB, mem=32M, was too little). */
+#define HI_DVR_OS_MIN_MB     40
+/* VO's composed pictures (hi_display.h HI_DISPLAY_VO_BUFS), at the
+ * largest output. */
+#define HI_DVR_VO_BUFS       3
+#define HI_DVR_VO_MAX_W      1920
+#define HI_DVR_VO_MAX_H      1080
+/* The private pool registered before the first VENC call (pipe_up). */
+#define HI_DVR_VENC_REG_BLK  4096
+#define HI_DVR_VENC_REG_CNT  1
+/* The reference frames an IP camera's decoder is costed with: VDEC
+ * takes the camera's own (its SPS, hal_dec_open), each a picture, 3 MiB
+ * at 1080p; cameras send one, some two. */
+#define HI_DVR_DEC_REFS      2
+
+void     hi_dvr_mmz_load_set(unsigned kb);      /* 0: keep HI_DVR_MMZ_LOAD_KB */
+unsigned hi_dvr_mmz_load_kb(void);
+
+/* What vigild allocates in the MMZ for a mode, bytes: VO's tables and
+ * composed pictures, the common pools, per analog input its encoder, its
+ * VPSS group's noise reduction and (`sub`) its sub-stream's encoder, the
+ * snapshot channel, and per IP camera of `ip_w` x `ip_h` its decoder. */
+uint64_t hi_dvr_mmz_bytes(const hi_dvr_vi_t *vi, int sub, int ip, unsigned ip_w, unsigned ip_h);
+/* The MMZ mode `m` needs, KiB: the modules' (hi_dvr_mmz_load_kb), what
+ * vigild allocates with every sub-stream running, the margin. The
+ * budget's mmz_kb. */
+uint64_t hi_dvr_mode_mmz_kb(const hal_run_mode_t *m);
 
 /* The encoders' stream buffers (u32BufSize) for a picture of w x h. */
 uint32_t hi_dvr_stream_buf(unsigned w, unsigned h);

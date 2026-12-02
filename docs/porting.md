@@ -86,8 +86,9 @@ offers only the 2x2 view.
 (`hal_mode.h`, [architecture.md](architecture.md#mode-and-capabilities)):
 an NVR sets its channels (`ip_max`, `channels_max`); a DVR board its analog
 inputs and their formats, the encoder's and decoder's pixels a second, the
-media memory per pixel and whether its split is U-Boot's `osmem`
-(`split`). Only the modes that ran on a board go into `verified`; the rest
+media memory (`mmz_kb`: what a mode allocates, worked out from what the
+platform's drivers take for it, measured on the board; or a base and bytes
+per pixel) and whether its split is U-Boot's `osmem` (`split`). Only the modes that ran on a board go into `verified`; the rest
 are offered marked "not verified". Without `.mode` the platform is an NVR
 of `.max_channels`.
 

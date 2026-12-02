@@ -493,9 +493,10 @@ one, `src/platform/afe`: D1, 720N, 960H, 720P, 1080N, 1080P, 3MP, 4MP, 5MP;
 an AFE chip's `afe_caps_t.in_fmts`, `partial_fmts` and `one_format` map onto
 `analog_fmts`, `analog_partial` and `one_format` by name), the IP classes
 it offers, whether analog and IP run together, its channels, the encoder's
-and the decoder's pixels a second, and its media memory (a base, bytes per
-pixel of each kind, the least Linux needs, the RAM when the U-Boot
-environment does not say). The rows that have run on a board are listed
+and the decoder's pixels a second, and its media memory (what a mode
+allocates, worked out by the platform from its parts, `mmz_kb`, or else a
+base and bytes per pixel of each kind; the least Linux needs; the RAM when
+the U-Boot environment does not say). The rows that have run on a board are listed
 (`verified`); the rest are offered marked "not verified". A platform that
 declares nothing is an NVR of its `max_channels`.
 
@@ -507,7 +508,7 @@ without IP and, per IP class, the row with the most IP cameras that fit;
 then the IP-only rows; a row another beats on both counts is left out. A
 row fits when the encoder takes its analog channels (main stream and a
 quarter-size sub-stream each, at 25 fps), the decoder its IP cameras, the
-channels the platform's, and its media memory (rounded up to the
+channels the platform's, and its media memory (in whole MB, or the
 platform's step) leaves Linux at least its least.
 
 **The memory split.** The MMZ a mode needs is what Linux's share leaves of

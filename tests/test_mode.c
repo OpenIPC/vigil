@@ -31,7 +31,10 @@ void hal_cap_status(int in, hal_cap_status_t *st) { (void)in; *st = (hal_cap_sta
 
 #define FMT(f) HAL_FMT_BIT(HAL_FMT_##f)
 
-/* hi3520dv200's own figures (hal_hi3520dv200.c): analog or IP, not both. */
+/* A DVR on hi3520dv200 as its figures were first given (analog or IP,
+ * not both; the media memory as a base and bytes per pixel, the linear
+ * form a platform without its own figure uses). The board's exact
+ * figures: k_measured, below. */
 static const char *const k_v3520[] = { "4x720p", NULL };
 static const hal_mode_budget_t k_hi3520dv200 = {
     .analog_inputs = 4, .analog_fmts = FMT(960H) | FMT(720P) | FMT(1080N) | FMT(1080P), .analog_fmt = HAL_FMT_720P,
@@ -50,6 +53,24 @@ static const hal_mode_budget_t k_xm_hybrid = {
     .enc_px_s = 4ull * 960 * 1080 * 25 * 5 / 4, .dec_px_s = 2ull * 1920 * 1080 * 25,
     .mem_mb = 256, .mmz_base_mb = 24, .mmz_analog_bpp = 9, .mmz_ip_bpp = 6, .mmz_step_mb = 16, .os_min_mb = 40,
     .split = 1,
+};
+
+/* hi3520dv200's media memory as measured on the Xiongmai DVR
+ * (hi_dvr_mode_mmz_kb, test_dvr_plan): the modules' 14096 KiB, what
+ * vigild allocates, the 2048 KiB margin. */
+static uint64_t measured_kb(const hal_run_mode_t *m)
+{
+    if (m->analog == 4 && m->afmt == HAL_FMT_720P && !m->ip) return 14096 + 69264 + 2048;
+    if (m->analog == 4 && m->afmt == HAL_FMT_960H && !m->ip) return 14096 + 47812 + 2048;
+    if (m->analog == 2 && m->afmt == HAL_FMT_720P && m->ip == 1 && m->sub) return 82104;
+    return 200 * 1024;                              /* the rest: more than the board has */
+}
+
+static const hal_mode_budget_t k_measured = {
+    .analog_inputs = 4, .analog_fmts = FMT(960H) | FMT(720P), .analog_fmt = HAL_FMT_720P,
+    .ip_fmts = FMT(1080P), .mixed = 1, .ip_max = 4, .channels_max = 8,
+    .enc_px_s = 4ull * 960 * 1080 * 25 * 5 / 4,
+    .mem_mb = 128, .mmz_kb = measured_kb, .os_min_mb = 40, .split = 1,
 };
 
 static const hal_mode_budget_t k_nvr16 = { .ip_max = 16, .channels_max = 16 };
@@ -133,7 +154,24 @@ static void test_catalogue(void)
     CHECK(chmode_split(&k_hi3520dv200, &r, 256, &mmz, &os) == 0 && os == 192, "on 256 MB: osmem %u", os);
     r = (chmode_row_t){ 4, HAL_FMT_960H, 0, HAL_FMT_NONE };
     CHECK(chmode_split(&k_hi3520dv200, &r, 0, &mmz, &os) == 0 && mmz == 48 && os == 80, "4x960H: %u/%u", mmz, os);
+    /* The platform's own figure: whole MB of it for the MMZ, the rest
+     * Linux's, a row leaving Linux less than os_min_mb out. */
+    r = (chmode_row_t){ 4, HAL_FMT_720P, 0, HAL_FMT_NONE };
+    CHECK(chmode_split(&k_measured, &r, 0, &mmz, &os) == 0 && mmz == 84 && os == 44,
+          "4x720P as measured: 85408 KiB, 84 MB, osmem 44 (%u, %u)", mmz, os);
+    r.afmt = HAL_FMT_960H;
+    CHECK(chmode_split(&k_measured, &r, 0, &mmz, &os) == 0 && mmz == 63 && os == 65, "4x960H: %u/%u", mmz, os);
+    r = (chmode_row_t){ 2, HAL_FMT_720P, 1, HAL_FMT_1080P };
+    CHECK(chmode_split(&k_measured, &r, 0, &mmz, &os) == 0 && mmz == 81 && os == 47,
+          "2x720P + an IP 1080P, every sub-stream counted: %u/%u", mmz, os);
+    CHECK(chmode_split(&k_measured, &r, 120, &mmz, &os) < 0 && os == 39, "on 120 MB: Linux 39, too little");
     char why[160];
+    r = (chmode_row_t){ 4, HAL_FMT_720P, 1, HAL_FMT_1080P };
+    CHECK(chmode_check(&k_measured, &r, 0, 16, why, sizeof why) < 0 && strstr(why, "200 MB"), "%s", why);
+    chmode_row_t mrows[CHMODE_ROWS_MAX];
+    int mn = chmode_catalogue(&k_measured, 0, 16, mrows, CHMODE_ROWS_MAX);
+    ids_of(mrows, mn, ids, sizeof ids);
+    CHECK(!strcmp(ids, "4x720p 2x720p+1xip1080p 4x960h"), "the rows that fit as measured: %s", ids);
     r = (chmode_row_t){ 4, HAL_FMT_1080P, 0, HAL_FMT_NONE };
     CHECK(chmode_check(&k_hi3520dv200, &r, 0, 16, why, sizeof why) < 0 && strstr(why, "encoder"), "4x1080P: %s", why);
     r = (chmode_row_t){ 4, HAL_FMT_720P, 1, HAL_FMT_1080P };

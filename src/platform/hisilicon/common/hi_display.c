@@ -167,6 +167,15 @@ int hi_display_vo_start(VO_INTF_TYPE_E intf, VO_INTF_SYNC_E sync, unsigned w, un
 #if !defined(VG_HI3536DV100)
     pub.bDoubleFrame = HI_FALSE;
 #endif
+#if defined(VG_HI3520DV200)
+    /* VO composes the video layer's channels into pictures of its own, a
+     * pool of output-sized SP420 frames VOU holds (4 by default: 12 MiB at
+     * 1080p, /proc/umap/vb); HI_DISPLAY_VO_BUFS of them (hi_dvr_plan.c
+     * counts them in the media memory). Set while the device is off
+     * (0xa00f8042 after HI_MPI_VO_Enable). */
+    if ((rc = HI_MPI_VO_SetDispBufLen(HI_DISPLAY_VO_DEV, HI_DISPLAY_VO_BUFS)) != HI_SUCCESS)
+        fprintf(stderr, "HI_MPI_VO_SetDispBufLen(%d): 0x%x\n", HI_DISPLAY_VO_BUFS, rc);
+#endif
     if ((rc = HI_MPI_VO_SetPubAttr(HI_DISPLAY_VO_DEV, &pub)) != HI_SUCCESS ||
         (rc = HI_MPI_VO_Enable(HI_DISPLAY_VO_DEV)) != HI_SUCCESS) {
         fprintf(stderr, "VO device: 0x%x\n", rc);

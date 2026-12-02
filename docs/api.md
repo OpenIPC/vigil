@@ -1789,11 +1789,11 @@ channels).
                "ip": 0, "ip_format": "", "chosen": false },
   "platform": { "analog_inputs": 4, "analog_formats": ["960h", "720p", "1080n", "1080p"],
                 "ip_formats": ["1080p"], "mixed": false, "channels_max": 4, "memory_split": true,
-                "reboots": true, "memory_mb": 128, "linux_mb": 64 },
-  "modes": [ { "id": "2x1080p", "name": "2x1080P", "analog": 2, "analog_format": "1080p", "ip": 0,
-               "ip_format": "", "verified": false, "current": false, "media_mb": 64, "linux_mb": 64 },
-             { "id": "4x720p", "name": "4x720P", "analog": 4, "analog_format": "720p", "ip": 0,
-               "ip_format": "", "verified": true, "current": true, "media_mb": 64, "linux_mb": 64 } ] }
+                "reboots": true, "memory_mb": 128, "linux_mb": 44 },
+  "modes": [ { "id": "4x720p", "name": "4x720P", "analog": 4, "analog_format": "720p", "ip": 0,
+               "ip_format": "", "verified": true, "current": true, "media_mb": 84, "linux_mb": 44 },
+             { "id": "4x960h", "name": "4x960H", "analog": 4, "analog_format": "960h", "ip": 0,
+               "ip_format": "", "verified": false, "current": false, "media_mb": 63, "linux_mb": 65 } ] }
 ```
 
 `chosen`: false while no mode was chosen (the platform's own). `refused`
@@ -1801,18 +1801,22 @@ channels).
 file), and why; the platform's own runs. `verified`: the mode ran on such a
 board; the others fit the chips' ratings but have not run yet.
 `media_mb`/`linux_mb`: the split it sets, where the platform splits its
-memory (`memory_split`); `reboots`: applying reboots (a managed system).
+memory (`memory_split`): the media memory the mode allocates (on
+hi3520dv200 worked out from what its drivers take, measured; every
+sub-stream and the snapshot channel counted) and a small margin, in whole
+MB, and the rest Linux's; `reboots`: applying reboots (a managed system).
 
 ### `PUT /api/v1/system/mode`
 
 `{"id": "4x720p+2xip1080p"}` (or `analog`, `analog_format`, `ip`,
-`ip_format`), with `"dry_run": true` to see what it would do. The answer:
+`ip_format`), with `"dry_run": true` to see what it would do. The answer
+(a 256 MB board):
 
 ```json
 { "mode": { "id": "4x720p+2xip1080p", "name": "4x720P + 2xIP 1080P", "analog": 4, "...": "..." },
   "moved": [ { "from": 1, "to": 5, "name": "Gate" }, { "from": 2, "to": 6, "name": "Yard" } ],
   "dropped": [ { "camera": 3, "name": "Garage" } ],
-  "media_mb": 80, "linux_mb": 176, "rebooting": true }
+  "media_mb": 134, "linux_mb": 122, "rebooting": true }
 ```
 
 `400` a mode the platform cannot run (`errors[0].message` says why: "more

@@ -21,6 +21,9 @@ extern "C" {
 
 #define HI_DISPLAY_VO_DEV    0      /* DHD0 */
 #define HI_DISPLAY_VO_LAYER  0      /* VHD0, sits under the hifb layer */
+/* hi3520dv200: the pictures VO composes the video layer into (its
+ * HI_MPI_VO_SetDispBufLen; the driver's default is 4). */
+#define HI_DISPLAY_VO_BUFS   3
 
 /* hifb bits per pixel these SoCs are driven at: 32, ARGB8888. Both
  * power the layer up in ARGB1555 (hi3520dv200's as read on the lab NVR:

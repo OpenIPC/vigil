@@ -97,8 +97,36 @@ static hal_caps_t g_caps = {
 };
 static pthread_once_t g_caps_once = PTHREAD_ONCE_INIT;
 
+_Static_assert(HI_DVR_VO_BUFS == HI_DISPLAY_VO_BUFS, "hi_dvr_plan.c counts VO's pictures");
+
+/* What the modules took of the MMZ when they were loaded, KiB: the
+ * allocations /proc/media-mem names after them (hifb's frame buffers
+ * "hifb_layerN", TDE's "TDE_*", "higo_log"), not the total in use: VB's
+ * pools of a vigild that has just exited stay listed for a while. 0 when
+ * it cannot be read. */
+static unsigned mmz_load_kb(void)
+{
+    FILE *f = fopen("/proc/media-mem", "r");
+    if (!f) return 0;
+    char line[256];
+    unsigned kb = 0;
+    while (fgets(line, sizeof line, f)) {
+        const char *len = strstr(line, "length="), *name = strstr(line, "name=\"");
+        if (!len || !name) continue;
+        name += 6;
+        if (!strncmp(name, "hifb", 4) || !strncmp(name, "TDE_", 4) || !strncmp(name, "higo", 4))
+            kb += (unsigned)strtoul(len + 7, NULL, 10);
+    }
+    fclose(f);
+    return kb;
+}
+
 static void caps_init(void)
 {
+    unsigned load = mmz_load_kb();
+    hi_dvr_mmz_load_set(load);
+    fprintf(stderr, "hi3520dv200: the modules hold %u KiB of the MMZ%s\n", hi_dvr_mmz_load_kb(),
+            load ? "" : " (assumed: /proc/media-mem not read)");
     int n;
     const afe_dev_t *devs = hi_video_pipe_chips(&n);
     hi_dvr_budget(&g_mode_budget, devs, n);
@@ -241,9 +269,9 @@ int hal_init(unsigned w, unsigned h, const vg_mode_t *out)
         vb.astCommPool[i].u32BlkCnt = pools[i].count;
         total += (uint64_t)pools[i].size * pools[i].count;
     }
-    fprintf(stderr, "hi3520dv200: mode %d analog%s%s + %d IP: %d common pools, %llu KiB\n", g_run.analog,
-            analog ? " at " : "", analog ? hi_dvr_class(g_run.afmt) : "", g_run.ip, np,
-            (unsigned long long)(total >> 10));
+    fprintf(stderr, "hi3520dv200: mode %d analog%s%s + %d IP: %d common pools, %llu KiB; the mode's MMZ %llu KiB\n",
+            g_run.analog, analog ? " at " : "", analog ? hi_dvr_class(g_run.afmt) : "", g_run.ip, np,
+            (unsigned long long)(total >> 10), (unsigned long long)hi_dvr_mode_mmz_kb(&g_run));
     if (hi_display_sys_start(&vb) < 0) return -1;
     g_caps.audio_in = hi_tlv_present();
     g_sw = w;
@@ -664,10 +692,12 @@ static int pipe_up(void)
         m.afmt = g_mode_budget.analog_fmt;
     }
     /* A private pool before any VENC call, as the vendor's sample_venc
-     * does; registering it with libmpi is what matters. Once: a pool
-     * stays registered after a failed start. */
+     * does; registering it with libmpi is what matters: no block of it
+     * was ever taken (/proc/umap/vb, the vendor's 768 KiB x 10 free for
+     * hours), so the smallest (HI_DVR_VENC_REG_*). Once: a pool stays
+     * registered after a failed start. */
     static int pool;
-    if (!pool && HI_MPI_VB_CreatePool(768 * 1024, 10, NULL) == VB_INVALID_POOLID)
+    if (!pool && HI_MPI_VB_CreatePool(HI_DVR_VENC_REG_BLK, HI_DVR_VENC_REG_CNT, NULL) == VB_INVALID_POOLID)
         fprintf(stderr, "hi3520dv200: VB_CreatePool failed (VENC may fail)\n");
     pool = 1;
     if (hi_video_pipe_start(&m, m.sub) < 0) {

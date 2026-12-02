@@ -405,14 +405,44 @@ from U-Boot. Not from `/tmp`: with 32 MB for Linux the copy in RAM leaves
 too little, and the board stopped answering when tried.
 
 **Memory split:** the Mode sets U-Boot's `osmem` (Linux's share;
-load_hisilicon gives the rest of `totalmem` to the MMZ) and reboots: 4x720P
-needs 64 MB of MMZ on a 128 MB board, 4x960H 48, 4x720P with an IP 1080P
-camera 80 (`tests/test_dvr_plan.c` lists every row). The split takes
-effect only where the saved `bootargs` pass `mem=${osmem}` (OpenIPC's
-U-Boot does; a fixed `mem=` refuses the change). `sdktype` (the load
-script's capture clock dividers and memory priorities) stays as it is:
-the 4x720P run used its default (`8d1`), the other formats' rates are no
-faster, and the SDK has no setting for two 1080P inputs.
+load_hisilicon gives the rest of `totalmem` to the MMZ, `mmz.ko` at
+`0x80000000 + osmem`, any whole MB) and reboots. The MMZ a mode gets is
+what it allocates, worked out from its parts (`hi_dvr_mode_mmz_kb`,
+`hi_dvr_plan.c`), and a 2 MiB margin, in whole MB; Linux has the rest.
+The parts as `/proc/media-mem` lists them on the Xiongmai DVR (every
+allocation whole 4 KiB pages), the formulas checked against 4x720P,
+4x960H, 4xD1, 4x720N, 2x720P with an IP 1080P camera and 2x960H with two,
+to the KiB (`tests/test_dvr_plan.c`):
+
+| Part | MMZ | 4x720P |
+|---|---|---|
+| The modules, at load (load_hisilicon's sizes; vigild adds them up from `/proc/media-mem` when it starts) | hifb 8100 + 1620 + 1620 + 32 KiB, TDE 2672 (its 800x600 buffer), higo_log 52 | 14096 KiB |
+| VO's tables and channels, IVE's queues | 140 KiB | 140 |
+| VO's composed pictures | 3 (`HI_MPI_VO_SetDispBufLen`, was the driver's 4) x 1920x1080 SP420 | 9116 |
+| Common pools (each block 2048 bytes more) | VPSS histograms 6 a group; 5 pictures an input (VI's, held by VPSS and the encoder), 2 sub-stream pictures an input (was 3), 3 720p pictures an IP camera | 200 + 27040 + 2776 |
+| VENC's registration pool | 4 KiB (was 768 KiB x 10, never a block taken) | 4 |
+| An H.264 encoder (each input, each sub-stream) | stream buffer (3/4 of the pixels) and 12 KiB, context 12 KiB, its own pool of 2 pictures (`H264eVBSource=1`) | 4 x 3400 + 4 x 888 |
+| An input's VPSS group | noise reduction 2 pictures and 1/8 of one (64-byte stride), "model buf" 164 KiB; CVBS: the de-interlacer, a luma plane | 4 x 2980 |
+| The snapshot channel | the pixels, and 16 KiB | 916 |
+| An IP camera's decoder (1080p) | vfmw once 736 KiB; context and buffers 332 KiB, `_Scd` a raw picture, `_Vdh` the references + 3 pictures (1920x1088), `_StreamBuf` 5/4 of the pixels, its VPSS group's 164 KiB: 18.3 MiB with 1 reference, costed with 2 (21.3) | |
+| Margin | 2048 KiB | 2048 |
+| **Total** | | **85408 KiB: 84 MB, Linux 44** |
+
+What vigild took before (the same run, `mem=32M`): 89.6 of 96 MB; Linux
+had 28 MB, and the OOM killer ended vigild twice. The rows on a 128 MB
+board (media / Linux MB): 4x720P 84/44, 4x960H 63/65, 4xD1 57/71, 4x720N
+57/71, 2x1080N 59/69, 2x720P + 1 IP 1080P 81/47, 2x960H + 1 IP 70/58,
+4x720N or 4xD1 + 1 IP 83/45, 2x1080N + 1 IP 84/44, 2 IP 84/44 (the
+estimate before: 64, 48, 48, 48, 48, 64, 48, 64, 64, 48 MB). 4x1080N (91)
+and 2x1080P (92) leave Linux less than its 40 MB and are no longer
+offered, nor 4x720P with an IP camera (109; the estimate said 80); an NVR
+of 128 MB decodes one 1080p camera (63 MB), four need 126 (the estimate:
+80). The split takes effect only where the saved `bootargs` pass
+`mem=${osmem}` (OpenIPC's U-Boot does; a fixed `mem=` refuses the change).
+`sdktype` (the load script's capture clock dividers and memory priorities)
+stays as it is: the 4x720P run used its default (`8d1`), the other
+formats' rates are no faster, and the SDK has no setting for two 1080P
+inputs.
 
 Platform notes:
 
@@ -518,6 +548,23 @@ free, the kernel's OOM killer twice ended vigild while RTSP clients and
 (SIGSEGV in `lv_event_get_layer` called from the outline labels' draw
 callback, its stack corrupt) and started fine once the page cache was
 dropped; the cause is not known.
+2026-12-02, the same board, the memory split per mode ("Memory split"
+above): what each part takes measured in `/proc/media-mem`
+and `/proc/umap/vb` at 4x720P, 4x960H, 4xD1, 4x720N, and with IP cameras
+(two H.264 1080p RTSP cameras served from a PC, one and two reference
+frames) at 2x720P + 1 and 2x960H + 2; the model matches every run to the
+KiB. 4x720P applied through `PUT /api/v1/system/mode`: `osmem` 44M,
+`mem=44M` after the reboot, MemTotal 40208 kB (was 28040), MMZ 84 MB with
+75.6 MB in use (one sub-stream running, 720p output); vigild up for 10
+minutes with RTSP clients on `ch1/main` and `ch1/sub` and a snapshot
+every 30 s: its RSS steady at 9.2 MiB, Linux about 20 MiB free with its
+caches, no OOM. 2x720P + an IP 1080P camera applied the same way:
+`mem=47M`, MMZ 81 MB, the camera decoded on its tile and served at
+`ch3/main`, 10 minutes the same, no OOM. VO with three composed pictures
+(`HI_MPI_VO_SetDispBufLen`) and VENC's 4 KiB registration pool ran
+without a lost frame counted. The reboot vigild asks for did not complete
+on this test set-up (`/etc` on NFS; the shutdown stops the network
+first); the plug's power cycle did it.
 
 In emulation (qemu-bench's `hi3520dv200` machine with its VOU model, the
 SDK's modules; the machine has no decoder, VPSS or audio blocks, so no
