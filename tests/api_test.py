@@ -525,7 +525,9 @@ def main():
         # vigild runs on this machine as it is: with no Wi-Fi interface (a CI
         # runner) the scan is refused; with one (a laptop) it is tried, and
         # an unprivileged iw fails, said (vigil's own test: sys_net.c).
-        wifi = sorted(i for i in os.listdir("/sys/class/net")
+        # (A container may have no /sys/class/net at all: no interface, then.)
+        nets = os.listdir("/sys/class/net") if os.path.isdir("/sys/class/net") else []
+        wifi = sorted(i for i in nets
                       if os.path.exists("/sys/class/net/%s/wireless" % i) or
                       os.path.exists("/sys/class/net/%s/phy80211" % i))
         st, _, err = api.json("GET", "/api/v1/network/wifi/scan")
