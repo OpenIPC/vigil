@@ -204,6 +204,10 @@ uint64_t hi_dvr_mode_mmz_kb(const hal_run_mode_t *m)
     if (m->ip <= 0 || class_vi(m->ipfmt != HAL_FMT_NONE ? m->ipfmt : HAL_FMT_1080P, 1, &ipv) < 0)
         class_vi(HAL_FMT_1080P, 1, &ipv);
     uint64_t b = hi_dvr_mmz_bytes(analog ? &vi : NULL, 1, m->ip > 0 ? m->ip : 0, ipv.w, ipv.h);
+    /* The zero channel's stream (hi_zero.c): its encoder, and WBC's two
+     * pictures (common pool blocks: counted as if they were its own). */
+    if (m->zero_w && m->zero_h)
+        b += h264e_bytes(m->zero_w, m->zero_h) + PAGES(2ull * hi_dvr_pic_bytes(m->zero_w, m->zero_h));
     return g_load_kb + (b + KIB - 1) / KIB + HI_DVR_MMZ_MARGIN_KB;
 }
 
