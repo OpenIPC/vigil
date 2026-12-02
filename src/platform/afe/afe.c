@@ -92,6 +92,7 @@ static uint8_t bank_reg(const afe_dev_t *d)
 int nvp_wr(afe_dev_t *d, uint8_t bank, uint8_t reg, uint8_t val)
 {
     afe_bus_t *b = d->bus;
+    if (d->drv && d->drv->flat) bank = 0, d->bank = 0;     /* nothing to select */
     if (d->bank != bank) {
         if (b->ops->write(b->ctx, d->addr, bank_reg(d), bank) < 0) {
             d->bank = -1;
@@ -105,6 +106,7 @@ int nvp_wr(afe_dev_t *d, uint8_t bank, uint8_t reg, uint8_t val)
 int nvp_rd(afe_dev_t *d, uint8_t bank, uint8_t reg, uint8_t *val)
 {
     afe_bus_t *b = d->bus;
+    if (d->drv && d->drv->flat) bank = 0, d->bank = 0;     /* nothing to select */
     if (d->bank != bank) {
         if (b->ops->write(b->ctx, d->addr, bank_reg(d), bank) < 0) {
             d->bank = -1;
@@ -251,6 +253,27 @@ static int identify_tp(afe_dev_t *d, afe_dev_t *dev)
     return AFE_EUNSUP;
 }
 
+/* Techwell keeps DEV_ID[6:5] at 0xFE [7:6] (0 on every chip here),
+ * DEV_ID[4:0] at 0xFF [7:3] and REV_ID at 0xFF [2:0] (TW2865 datasheet
+ * FN7746 p128, the other six alike). Only reads: no page is selected, so
+ * a TW2868/TW2968 left on another page by an earlier driver is not seen
+ * (the TW2868's page 1 repeats 0xFF, FN7796 p65; the TW2968's does not). */
+static int identify_tw(afe_dev_t *d, afe_dev_t *dev)
+{
+    afe_bus_t *b = d->bus;
+    uint8_t hi, id;
+    if (b->ops->read(b->ctx, d->addr, 0xFE, &hi) < 0 || b->ops->read(b->ctx, d->addr, 0xFF, &id) < 0)
+        return AFE_EIO;
+    const afe_driver_t *drv = (hi & 0xC0) ? NULL : tw286x_match((uint8_t)(id >> 3));
+    if (!drv) return AFE_EUNSUP;
+    d->dev_id = (uint8_t)(id >> 3);
+    d->rev_id = id & 7;
+    d->drv = drv;
+    d->caps = drv->caps_probe ? drv->caps_probe : drv->caps;
+    *dev = *d;
+    return 0;
+}
+
 int afe_identify(afe_bus_t *bus, uint8_t addr7, afe_dev_t *dev)
 {
     afe_dev_t d;
@@ -259,6 +282,7 @@ int afe_identify(afe_bus_t *bus, uint8_t addr7, afe_dev_t *dev)
     d.addr = addr7;
     d.bank = -1;
     if (addr7 >= AFE_ADDR_TP_FIRST && addr7 < AFE_ADDR_TP_FIRST + AFE_MAX_CHIPS) return identify_tp(&d, dev);
+    if (addr7 >= AFE_ADDR_TW_FIRST && addr7 < AFE_ADDR_TW_FIRST + AFE_MAX_CHIPS) return identify_tw(&d, dev);
     /* Bank 0 first: the newer chips keep DEV_ID there (NVP6134C p42,
      * NVP6158C p39; NVP6124/6124B: the drivers' check_id). The older ones keep it in bank 1 (NVP1914 p95,
      * NVP1918 p106, NVP1918C p96, NVP6114 p87), where bank 0's 0xF4 is a
@@ -285,7 +309,7 @@ int afe_identify(afe_bus_t *bus, uint8_t addr7, afe_dev_t *dev)
 
 int afe_probe(afe_bus_t *bus, afe_dev_t *devs, int max)
 {
-    static const uint8_t first[] = { AFE_ADDR_FIRST, AFE_ADDR_TP_FIRST };
+    static const uint8_t first[] = { AFE_ADDR_FIRST, AFE_ADDR_TP_FIRST, AFE_ADDR_TW_FIRST };
     int n = 0;
     for (unsigned f = 0; f < sizeof first; ++f)
         for (int a = 0; a < AFE_MAX_CHIPS && n < max; ++a)
@@ -574,8 +598,10 @@ uint32_t afe_pic_caps(const afe_dev_t *d)
 static void pic_loc(const afe_dev_t *d, int in, int which, uint8_t *bank, uint8_t *reg)
 {
     if (d->drv->pic) {
+        uint8_t off = 0;
         *bank = (uint8_t)in;
-        *reg = d->drv->pic[which].reg;
+        if (d->drv->pic_loc) d->drv->pic_loc(d, in, bank, &off);
+        *reg = (uint8_t)(d->drv->pic[which].reg + off);
         return;
     }
     *bank = 0;
@@ -626,7 +652,11 @@ static int pic_write(afe_dev_t *d, int in, int which)
         if ((rc = nvp_rd(d, bank, reg, &d->pic_base[in][which]))) return rc;
         d->pic_known[in] |= (uint8_t)(1u << which);
     }
-    return nvp_wr(d, bank, reg, pic_value(d, which, d->pic_base[in][which], d->pic_off[in][which]));
+    uint8_t v = pic_value(d, which, d->pic_base[in][which], d->pic_off[in][which]);
+    if ((rc = nvp_wr(d, bank, reg, v))) return rc;
+    if (d->drv->pic && d->drv->pic[which].reg2)
+        rc = nvp_wr(d, bank, (uint8_t)(reg - d->drv->pic[which].reg + d->drv->pic[which].reg2), v);
+    return rc;
 }
 
 /* After a format's set-up on `in`: its values read again, the
