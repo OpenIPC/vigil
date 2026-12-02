@@ -152,6 +152,9 @@ def start(vigild, r, procs):
     # A reset goes back to the image's vigil.yaml (/rom on the firmware):
     # here the recorder's own, without cameras.
     env = dict(os.environ, VIGIL_DEFAULTS=r["rom"])
+    # The import's reply held past the next apply (headless: every 200 ms),
+    # which moves the API to A's port: the reply must still arrive.
+    env["VIGIL_TEST_IMPORT_HOLD_MS"] = "700"
     p = subprocess.Popen([vigild, "-f", r["cfg"], "-t", "400"], stdout=open(r["log"], "a"),
                          stderr=subprocess.STDOUT, env=env)
     procs.append(p)
@@ -264,7 +267,7 @@ def run(vigild, clip, tmp, procs):
     # ---- A gone: B takes its configuration, and its ports
     secrets_test.stop(va)
     st, out = imp({"file": b64, "password": EXPORT_PASS})
-    check(st == 200 and out["applied"], "B: imported (%s %s)" % (st, out.get("error")))
+    check(st == 200 and out["applied"], "B: imported (%s %s)" % (st, out.get("error", out.get("raw"))))
     time.sleep(1)
     check(live(pa["api"], ROOT_PASS, 30), "B, now on A's API port: the camera live with its password, re-sealed")
     check(req(pa["api"], "GET", "/api/v1/me", USER_PASS, user="dora")[0] == 200, "B: dora logs in")

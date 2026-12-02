@@ -704,9 +704,8 @@ static int send_denied(struct mg_connection *conn, unsigned missing)
     return send_json(conn, 403, doc);
 }
 
-static int request_handler(struct mg_connection *conn, void *cbdata)
+static int handle_request(struct mg_connection *conn)
 {
-    (void)cbdata;
     const struct mg_request_info *ri = mg_get_request_info(conn);
     const char *uri = ri->local_uri, *m = ri->request_method;
     int get = !strcmp(m, "GET") || !strcmp(m, "HEAD");
@@ -1138,6 +1137,43 @@ static void random_key_once(void)
  * both. The first mount starts them, the last unmount stops them. */
 static pthread_mutex_t g_mount_lock = PTHREAD_MUTEX_INITIALIZER;
 
+/* The API requests being answered, on either server. A request can move
+ * the server it came in on (a configuration import, a new api.listen):
+ * the main thread restarts that server as soon as it applies the change,
+ * and mg_stop cuts short the reply still being written, so the client
+ * saw its import fail although it had been applied. api_requests_settle
+ * lets them finish first. */
+static pthread_mutex_t g_req_lock = PTHREAD_MUTEX_INITIALIZER;
+static int             g_req_n;
+
+static int request_handler(struct mg_connection *conn, void *cbdata)
+{
+    (void)cbdata;
+    pthread_mutex_lock(&g_req_lock);
+    ++g_req_n;
+    pthread_mutex_unlock(&g_req_lock);
+    int rc = handle_request(conn);
+    pthread_mutex_lock(&g_req_lock);
+    --g_req_n;
+    pthread_mutex_unlock(&g_req_lock);
+    return rc;
+}
+
+void api_requests_settle(unsigned max_ms)
+{
+    for (unsigned waited = 0;; waited += 10) {
+        pthread_mutex_lock(&g_req_lock);
+        int n = g_req_n;
+        pthread_mutex_unlock(&g_req_lock);
+        if (!n) return;
+        if (waited >= max_ms) {
+            vg_log("api: %d request(s) still running after %u ms; the server stops under them", n, max_ms);
+            return;
+        }
+        usleep(10 * 1000);
+    }
+}
+
 void api_mount(struct mg_context *ctx)
 {
     mg_set_request_handler(ctx, "/api/v1", request_handler, NULL);
@@ -1336,6 +1372,7 @@ int api_restart(const char *listen, char *err, size_t cap)
     config_get(c);
     int auth = c->api.auth;
     free(c);
+    api_requests_settle(API_SETTLE_MS);
     api_stop();
     int rc = start_at(listen, auth);
     api_server_moved(0, listen, rc < 0, err != NULL, err, cap);

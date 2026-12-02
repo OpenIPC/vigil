@@ -146,4 +146,11 @@ void api_qos_conn(const struct mg_connection *conn, qos_class_t c);
 void api_server_state(int srv, const char *listen, const char *why);
 void api_server_moved(int srv, const char *listen, int failed, int requested, char *err, size_t cap);
 
+/* Before a server moves (api_restart, web_restart): wait, at most
+ * `max_ms`, for the API requests being answered to finish, so that the
+ * one that moved it gets its reply. Bounded: a long download does not
+ * hold the main thread, it is cut as before. */
+#define API_SETTLE_MS 5000
+void api_requests_settle(unsigned max_ms);
+
 #endif /* API_INT_H */

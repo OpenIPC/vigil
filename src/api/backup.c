@@ -1039,6 +1039,10 @@ static int import_locked(const void *data, size_t len, const backup_import_opts_
     snap_free(&users_snap);
     s->applied = 1;
     rc = BACKUP_OK;
+    /* Tests only: hold the reply past the main thread's next apply, which
+     * moves the API when the import changed api.listen (backup_test.py). */
+    const char *hold = getenv("VIGIL_TEST_IMPORT_HOLD_MS");
+    if (hold) usleep((useconds_t)atoi(hold) * 1000u);
     char e[200];
     if (im && users_import_root(im)[0] && s->secrets) {
         if (users_set_system_password(users_import_root(im), &ue) != USERS_OK)
