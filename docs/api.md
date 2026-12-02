@@ -1432,7 +1432,7 @@ answering.
 | `event` | As they happen | `{"seq": 42, "time": 1795700819, "camera": 2, "text": "online"}` — `camera` 0 is the system; `missed` counts events lost by a slow reader. A camera's event also has `event` (its name, as in the status), `state` (`start` or `stop`) and, when the camera names it, `detail`: `{"seq": 43, "time": 1795700820, "camera": 1, "text": "motion start", "event": "motion", "state": "start", "detail": "VideoMotion"}`. A licence plate read is a moment, no `state`: `{"seq": 44, "time": 1795700821, "camera": 1, "text": "plate А123ВС 77", "event": "plate", "plate": "А123ВС 77"}`, with `"unconfirmed": true` for a camera's unconfirmed guess ([Licence plates](#licence-plates)) |
 | `alarm` | An alarm starts, stops or is acknowledged ([Alarms](#alarms)) | `{"seq": 7, "state": "start", "id": 3, "source": "motion", "label": "Motion", "camera": 2, "detail": "VideoMotion", "time": 1795700820, "armed": true, "cooldown": false, "actions": ["popup", "mail", "ptz"]}`; an acknowledgement has `"by": "root"` |
 | `config` | On connect, and when a configuration is saved or applied | `{"generation": 8, "applied": 7}` |
-| `upgrade` | When the firmware upgrade moves (state, percent, stage, message) | as `GET /api/v1/system/firmware/upgrade` without `log` ([Firmware upgrade](#firmware-upgrade)) |
+| `upgrade` | When the firmware upgrade moves (state, percent, stage, message); every change of `state` in order, however briefly it lasted | as `GET /api/v1/system/firmware/upgrade` without `log` ([Firmware upgrade](#firmware-upgrade)) |
 
 Events are the same ones the TV's event strip shows: `online`, `offline`,
 `down`, `no decoder`, `REC failed`, `REC on`, `REC waiting for disk`,

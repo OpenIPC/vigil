@@ -6,6 +6,7 @@
 
 #include <stddef.h>
 
+#include "mgmt.h"
 #include "qos.h"
 #include "schema.h"
 
@@ -73,10 +74,12 @@ int api_origin_ok(const struct mg_connection *conn);
 
 /* /api/v1/system/firmware... (api_fw.c); 0 when `uri` is not one of
  * them. The upgrade's state as JSON (GET .../upgrade, the WebSocket's
- * "upgrade" messages), and what changes when it moves. */
+ * "upgrade" messages: the current one, or a status as one of its changes
+ * left it), and what changes when it moves. */
 int   api_fw_request(struct mg_connection *conn, const char *uri, const char *method);
 cJSON *api_fw_status_json(void);
-void  api_fw_signature(char *out, size_t cap);
+cJSON *api_fw_json(const mgmt_fw_status_t *st);
+void  api_fw_signature(const mgmt_fw_status_t *st, char *out, size_t cap);
 
 /* The API on another of vigild's servers (web.c, port 80), whose own
  * authorization hook logged the user in: api_mount registers the API's

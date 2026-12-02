@@ -63,6 +63,12 @@ cJSON *api_fw_status_json(void)
 {
     mgmt_fw_status_t st;
     mgmt_fw_status(&st);
+    return api_fw_json(&st);
+}
+
+cJSON *api_fw_json(const mgmt_fw_status_t *s)
+{
+    const mgmt_fw_status_t st = *s;
     cJSON *o = cJSON_CreateObject();
     cJSON_AddStringToObject(o, "state", mgmt_fw_state_name(st.state));
     cJSON_AddStringToObject(o, "source", source_name(st.source));
@@ -90,10 +96,9 @@ cJSON *api_fw_status_json(void)
 
 /* What makes an "upgrade" WebSocket message worth sending: anything the
  * page shows moved. */
-void api_fw_signature(char *out, size_t cap)
+void api_fw_signature(const mgmt_fw_status_t *s, char *out, size_t cap)
 {
-    mgmt_fw_status_t st;
-    mgmt_fw_status(&st);
+    const mgmt_fw_status_t st = *s;
     snprintf(out, cap, "%d|%d|%llu|%.60s|%.120s|%.40s", (int)st.state, st.percent, st.bytes >> 16, st.stage, st.msg,
              st.to_id);
 }

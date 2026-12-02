@@ -481,6 +481,16 @@ typedef struct {
 
 const char *mgmt_fw_state_name(mgmt_fw_state_t s);  /* "idle", "receiving", ... */
 void mgmt_fw_status(mgmt_fw_status_t *st);
+/* Every change of the status's state, in order, for a reader that must
+ * not miss one (the WebSocket's "upgrade" messages): from a cursor
+ * mgmt_fw_changes() started, mgmt_fw_change_next gives the status in
+ * each state, as it last was in it (its message), 0 when there is none
+ * yet. The last FW_CHANGES
+ * are kept; `missed` (may be NULL) says how many older ones a slow reader
+ * lost. */
+#define FW_CHANGES 16
+unsigned long long mgmt_fw_changes(void);
+int mgmt_fw_change_next(unsigned long long *cursor, mgmt_fw_status_t *st, unsigned *missed);
 /* The last lines of sysupgrade's log (colour codes out), "" when none. */
 void mgmt_fw_log(char *out, size_t cap);
 

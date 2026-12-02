@@ -184,6 +184,23 @@ static mgmt_fw_state_t wait_fw(mgmt_fw_state_t want, int secs, mgmt_fw_status_t 
     return st->state;
 }
 
+/* The states the change queue gives from `*cursor` on, as names joined by
+ * spaces, the last change's message in `msg`. */
+static const char *fw_changes(unsigned long long *cursor, char *msg, size_t cap)
+{
+    static char out[512];
+    mgmt_fw_status_t c;
+    size_t o = 0;
+    out[0] = 0;
+    if (msg) msg[0] = 0;
+    while (mgmt_fw_change_next(cursor, &c, NULL)) {
+        o += (size_t)snprintf(out + o, sizeof out - o, "%s%s", o ? " " : "", mgmt_fw_state_name(c.state));
+        if (o >= sizeof out) o = sizeof out - 1;
+        if (msg) snprintf(msg, cap, "%s", c.msg);
+    }
+    return out;
+}
+
 /* The upgrade job (mgmt_fw.c) with the fake sysupgrade: from a disk,
  * online, uploaded; refused, cancelled, failed in sysupgrade, and what
  * the next vigild finds. */
@@ -210,6 +227,7 @@ static void test_job(const char *ap)
           "a path outside /mnt: refused");
     CHECK(mgmt_fw_start(FWU_SRC_FILE, "/mnt/sda1/nothing.tgz", 0, 0, err, sizeof err) == MGMT_EINVAL,
           "no such file: refused (%s)", err);
+    unsigned long long cur = mgmt_fw_changes();
     CHECK(mgmt_fw_start(FWU_SRC_FILE, ap, 0, 0, err, sizeof err) == MGMT_OK, "start: %s", err);
     CHECK(wait_fw(FWU_READY, 20, &st) == FWU_READY, "ready: %s %s", mgmt_fw_state_name(st.state), st.msg);
     CHECK(!strcmp(st.from.id, "local-20261127-build") && !strcmp(st.to_id, "nightly-20261128-aaaaaaa") &&
@@ -229,6 +247,8 @@ static void test_job(const char *ap)
         usleep(50 * 1000);
         mgmt_fw_status(&st);
     }
+    const char *seq = fw_changes(&cur, NULL, 0);
+    CHECK(!strcmp(seq, "verifying ready stopping flashing"), "every state, in order: %s", seq);
     char *a = fake_read("/tmp/su-args");
     char want[600];
     snprintf(want, sizeof want, "--archive=%s%s\n", fake_root, ap);
@@ -289,9 +309,26 @@ static void test_job(const char *ap)
     /* A refusal while vigild still runs (another sysupgrade), cancel at
      * ready, a scan or a format under way. */
     setenv("FAKE_SU_FAIL", "lock", 1);
+    cur = mgmt_fw_changes();
     CHECK(mgmt_fw_start(FWU_SRC_FILE, ap, 0, 1, err, sizeof err) == MGMT_OK, "start: %s", err);
     CHECK(wait_fw(FWU_FAILED, 20, &st) == FWU_FAILED && strstr(st.msg, "Another sysupgrade"), "its lock: %s",
           st.msg);
+    /* A failure dismissed at once is still in the queue, with its message,
+     * before the idle that followed it. */
+    mgmt_fw_dismiss();
+    char last[256];
+    seq = fw_changes(&cur, NULL, 0);
+    CHECK(strstr(seq, "failed idle") && !strcmp(seq + strlen(seq) - strlen("failed idle"), "failed idle"),
+          "failed, then idle, both queued: %s", seq);
+    /* A reader that fell behind gets the last FW_CHANGES and how many it lost. */
+    unsigned long long head = mgmt_fw_changes(), old = 0;
+    unsigned missed = 0;
+    mgmt_fw_status_t c;
+    int n = 0;
+    while (mgmt_fw_change_next(&old, &c, n ? NULL : &missed)) ++n;
+    CHECK(old == head && n == (head < FW_CHANGES ? (int)head : FW_CHANGES) &&
+          missed == (head > FW_CHANGES ? head - FW_CHANGES : 0), "behind: %d kept, %u lost of %llu", n, missed, head);
+    CHECK(!mgmt_fw_change_next(&old, &c, NULL) && !fw_changes(&cur, last, sizeof last)[0], "nothing new");
     unsetenv("FAKE_SU_FAIL");
     CHECK(mgmt_fw_start(FWU_SRC_FILE, ap, 0, 0, err, sizeof err) == MGMT_OK, "start: %s", err);
     CHECK(wait_fw(FWU_READY, 20, &st) == FWU_READY, "ready");
