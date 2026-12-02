@@ -68,6 +68,18 @@ def ptz_log(path):
         return []
 
 
+def wait_ptz(port, ch, pred, secs=10.0):
+    """GET .../ptz until pred(body) holds: a change asked for (202) is made
+    by the channel's worker after the answer, sooner or later (a fixed
+    0.5 s read a set before the rename queued after it, once on CI)."""
+    end = time.time() + secs
+    while True:
+        st, b = api(port, "GET", "/api/v1/channels/%d/ptz" % ch)
+        if (b and pred(b)) or time.time() >= end:
+            return st, b
+        time.sleep(0.05)
+
+
 def wait_log(path, pred, secs=5.0):
     end = time.time() + secs
     while time.time() < end:
@@ -159,10 +171,12 @@ def main():
 
         # ---- a move the client stops
         n = len(ptz_log(log))
+        t_move = time.time()
         api(api_port, "POST", "/api/v1/channels/1/ptz", {"move": {"tilt": 0.5, "zoom": 0}, "timeout": 5000})
-        time.sleep(0.6)
-        st, b = api(api_port, "GET", "/api/v1/channels/1/ptz")
+        st, b = wait_ptz(api_port, 1, lambda b: b["moving"], 3)
         check(b and b["moving"], "moving while it holds")
+        # held 0.6 s, then stopped: the stop is the client's, not the timeout's
+        time.sleep(max(0.0, 0.6 - (time.time() - t_move)))
         st, _ = api(api_port, "POST", "/api/v1/channels/1/ptz", {"stop": True})
         lines = wait_log(log, lambda l: any(x["cmd"] == "DirectionUp" and x["preset"] == -1 for x in l[n:]))
         new = lines[n:]
@@ -192,8 +206,7 @@ def main():
         pan_at_set = ptz_log(log)[-1]["pan"]
         st, b = api(api_port, "POST", "/api/v1/channels/1/ptz", {"preset": {"set": None, "name": "Gate"}})
         check(st == 202, "a new preset (%s)" % st)
-        time.sleep(0.5)
-        st, b = api(api_port, "GET", "/api/v1/channels/1/ptz")
+        st, b = wait_ptz(api_port, 1, lambda b: b["presets"] == [{"id": "1", "name": "Gate"}])
         check(b["presets"] == [{"id": "1", "name": "Gate"}], "listed as 1 Gate (%s)" % b["presets"])
         check(any(x["cmd"] == "SetPreset" and x["preset"] == 1 for x in ptz_log(log)), "SetPreset 1 sent")
         api(api_port, "POST", "/api/v1/channels/1/ptz", {"move": {"pan": 1}, "timeout": 500})
@@ -204,17 +217,15 @@ def main():
               "goto 1: back where it was set (%.1f)" % lines[-1]["pan"])
         api(api_port, "POST", "/api/v1/channels/1/ptz", {"preset": {"set": 5}})
         api(api_port, "POST", "/api/v1/channels/1/ptz", {"preset": {"rename": "5", "name": "Road"}})
-        time.sleep(0.5)
-        st, b = api(api_port, "GET", "/api/v1/channels/1/ptz")
-        check(b["presets"] == [{"id": "1", "name": "Gate"}, {"id": "5", "name": "Road"}],
-              "set 5, renamed Road (%s)" % b["presets"])
+        both = [{"id": "1", "name": "Gate"}, {"id": "5", "name": "Road"}]
+        st, b = wait_ptz(api_port, 1, lambda b: b["presets"] == both)
+        check(b["presets"] == both, "set 5, renamed Road (%s)" % b["presets"])
         names = open(os.path.join(tmp, "vigil.ptz.json")).read()
         check("Road" in names and "Gate" in names and "cam@" not in names and ":cam" not in names,
               "the names kept in vigil.ptz.json, no password")
         api(api_port, "POST", "/api/v1/channels/1/ptz", {"preset": {"remove": "1"}})
         lines = wait_log(log, lambda l: l[-1]["cmd"] == "ClearPreset")
-        time.sleep(0.3)
-        st, b = api(api_port, "GET", "/api/v1/channels/1/ptz")
+        st, b = wait_ptz(api_port, 1, lambda b: b["presets"] == [{"id": "5", "name": "Road"}])
         check(lines[-1]["cmd"] == "ClearPreset" and b["presets"] == [{"id": "5", "name": "Road"}],
               "remove 1: ClearPreset, gone from the list")
         api(api_port, "POST", "/api/v1/channels/1/ptz", {"tour": {"start": 2}})
@@ -276,13 +287,11 @@ def main():
         check(lines[-1].get("autofocus") == "AUTO", "focus auto: SetImagingSettings AutoFocusMode AUTO")
         api(api_port, "POST", "/api/v1/channels/3/ptz", {"preset": {"set": None, "name": "Gate"}})
         lines = wait_log(olog[0], lambda l: l[-1]["op"] == "GetPresets" and any(x["op"] == "SetPreset" for x in l))
-        time.sleep(0.3)
-        st, b = api(api_port, "GET", "/api/v1/channels/3/ptz")
+        st, b = wait_ptz(api_port, 3, lambda b: {"id": "Preset_3", "name": "Gate"} in b["presets"])
         check({"id": "Preset_3", "name": "Gate"} in b["presets"], "a new preset: the camera's token (%s)" % b["presets"])
         n = len(ptz_log(olog[0]))
         api(api_port, "POST", "/api/v1/channels/3/ptz", {"preset": {"rename": "Preset_3", "name": "Lane"}})
-        time.sleep(0.5)
-        st, b = api(api_port, "GET", "/api/v1/channels/3/ptz")
+        st, b = wait_ptz(api_port, 3, lambda b: {"id": "Preset_3", "name": "Lane"} in b["presets"])
         check({"id": "Preset_3", "name": "Lane"} in b["presets"] and len(ptz_log(olog[0])) == n,
               "renamed here, the camera not touched")
         api(api_port, "POST", "/api/v1/channels/3/ptz", {"preset": {"goto": "2"}})
@@ -291,8 +300,7 @@ def main():
               "goto 2: Window's position")
         api(api_port, "POST", "/api/v1/channels/3/ptz", {"preset": {"remove": "Preset_3"}})
         wait_log(olog[0], lambda l: l[-1]["op"] == "GetPresets" and l[-2]["op"] == "RemovePreset")
-        time.sleep(0.3)
-        st, b = api(api_port, "GET", "/api/v1/channels/3/ptz")
+        st, b = wait_ptz(api_port, 3, lambda b: all(p["id"] != "Preset_3" for p in b["presets"]))
         check(all(p["id"] != "Preset_3" for p in b["presets"]), "removed")
         api(api_port, "POST", "/api/v1/channels/3/ptz", {"home": True})
         lines = wait_log(olog[0], lambda l: l[-1]["op"] == "GotoHomePosition")
