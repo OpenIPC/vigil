@@ -407,10 +407,12 @@ static int venc_h264(int ve, unsigned w, unsigned h)
     a.stVeAttr.stAttrH264e.bByFrame = HI_TRUE;
     a.stVeAttr.stAttrH264e.bMainStream = HI_TRUE;
     a.stRcAttr.enRcMode = VENC_RC_MODE_H264CBR;
-    a.stRcAttr.stAttrH264Cbr.u32Gop = g_vi.fps * ENCODE_GOP_S;
+    /* Within the encoder budget the mode was offered on (hi_dvr_enc_fps). */
+    unsigned fps = hi_dvr_enc_fps(&g_vi);
+    a.stRcAttr.stAttrH264Cbr.u32Gop = fps * ENCODE_GOP_S;
     a.stRcAttr.stAttrH264Cbr.u32StatTime = 1;
     a.stRcAttr.stAttrH264Cbr.u32ViFrmRate = g_vi.fps;
-    a.stRcAttr.stAttrH264Cbr.fr32TargetFrmRate = g_vi.fps;
+    a.stRcAttr.stAttrH264Cbr.fr32TargetFrmRate = fps;
     a.stRcAttr.stAttrH264Cbr.u32BitRate = kbps_for(w, h);
     HI_S32 rc = HI_MPI_VENC_CreateGroup(ve);
     if (rc != HI_SUCCESS && rc != (HI_S32)VENC_EXIST) goto fail;
@@ -456,9 +458,9 @@ int hi_video_pipe_start(const hal_run_mode_t *m, int sub)
         return -1;
     }
     g_sub = sub;
-    fprintf(stderr, "video_pipe: %d inputs %ux%u@%u, VI %d-mux %s%s, H.264 %u kbit/s%s\n", g_vi.n, g_vi.w, g_vi.h,
-            g_vi.fps, g_vi.mux, g_vi.hd ? "720P" : "D1", g_vi.interlaced ? " interlaced" : "", kbps_for(g_vi.w, g_vi.h),
-            sub ? ", sub-streams possible" : "");
+    fprintf(stderr, "video_pipe: %d inputs %ux%u@%u, VI %d-mux %s%s, H.264 %u kbit/s at %u fps%s\n", g_vi.n, g_vi.w,
+            g_vi.h, g_vi.fps, g_vi.mux, g_vi.hd ? "720P" : "D1", g_vi.interlaced ? " interlaced" : "",
+            kbps_for(g_vi.w, g_vi.h), hi_dvr_enc_fps(&g_vi), sub ? ", sub-streams possible" : "");
     for (int i = 0; i < g_vi.n; ++i)
         if (venc_h264(i, g_vi.w, g_vi.h) == 0) g_up.venc |= 1u << i;
     if (!g_up.venc) fprintf(stderr, "video_pipe: no encoder — recording disabled\n");

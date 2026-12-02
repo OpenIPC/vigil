@@ -52,6 +52,19 @@ typedef struct {
  * than two ports, a picture wider than the encoder takes). */
 int hi_dvr_vi(const afe_plan_t *p, hi_dvr_vi_t *vi);
 
+/* The encoder's pixels a second the Mode offers rows on (hal_mode_budget_t
+ * enc_px_s): four 1080N inputs at 25 fps with their quarter sub-streams. */
+#define HI_DVR_ENC_PX_S (4ull * 960 * 1080 * 25 * 5 / 4)
+#define HI_DVR_ENC_FPS  25          /* the rate the Mode costs every class at (chmode.h CHMODE_FPS) */
+
+/* The frame rate the encoders take the inputs at: their own (vi->fps),
+ * or HI_DVR_ENC_FPS when all of them at their own would be more than
+ * HI_DVR_ENC_PX_S. The catalogue costs every row at CHMODE_FPS, but
+ * cameras at 30 fps pick the 30 fps variant of a class (afe_plan_vote):
+ * 4x720P or 4x1080N at 30 would be more than the encoder the row was
+ * offered on, so they are encoded at 25 (VENC drops frames). */
+unsigned hi_dvr_enc_fps(const hi_dvr_vi_t *vi);
+
 /* A 4:2:0 semi-planar picture's bytes, both sides aligned to 16. */
 uint32_t hi_dvr_pic_bytes(unsigned w, unsigned h);
 

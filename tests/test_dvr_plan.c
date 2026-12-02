@@ -229,6 +229,27 @@ static void test_budget(const afe_dev_t *d, int n, const char *board, unsigned w
                  hybrid);
 }
 
+/* Cameras at 30 fps pick a class's 30 fps variant; the encoders take
+ * the inputs at a rate that keeps every row within the budget the Mode
+ * offered it on (costed at 25 fps): 4x720P30 at 25, 2x720P30 at 30. */
+static void test_enc_fps(afe_dev_t *d)
+{
+    for (int f = 1; f < HAL_FMT_N; ++f) {
+        const char *cls = hi_dvr_class((hal_fmt_t)f);
+        for (int n = 2; cls && n <= 4; n += 2) {
+            afe_plan_t p;
+            hi_dvr_vi_t vi;
+            if (afe_plan(d, 1, cls, n, 1, AFE_SIG_NONE, HI_DVR_PORT_KHZ, HI_DVR_VI_DEVS, &p) || hi_dvr_vi(&p, &vi)) continue;
+            unsigned fps = hi_dvr_enc_fps(&vi);
+            uint64_t px = (uint64_t)vi.n * vi.w * vi.h * fps * 5 / 4;
+            CHECK(px <= HI_DVR_ENC_PX_S && (fps == vi.fps || fps == 25), "%dx%s at %u fps of %u: %llu px/s", n, cls, fps,
+                  vi.fps, (unsigned long long)px);
+            if (f == HAL_FMT_720P)
+                CHECK(vi.fps == 30 && fps == (n == 4 ? 25u : 30u), "%dx720P30: encoded at %u", n, fps);
+        }
+    }
+}
+
 int main(void)
 {
     afe_dev_t d6134[AFE_MAX_CHIPS], d6114[AFE_MAX_CHIPS];
@@ -239,6 +260,7 @@ int main(void)
     test_vote();
     test_vi(d6134);
     test_pools(d6134);
+    test_enc_fps(d6134);
     unsigned hd = HAL_FMT_BIT(HAL_FMT_720P), x = HAL_FMT_BIT(HAL_FMT_720N) | HAL_FMT_BIT(HAL_FMT_1080N);
     unsigned sd = HAL_FMT_BIT(HAL_FMT_D1) | HAL_FMT_BIT(HAL_FMT_960H), big = HAL_FMT_BIT(HAL_FMT_3M) |
                   HAL_FMT_BIT(HAL_FMT_4M) | HAL_FMT_BIT(HAL_FMT_5M);

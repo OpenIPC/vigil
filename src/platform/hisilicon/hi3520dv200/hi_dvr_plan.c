@@ -171,5 +171,12 @@ void hi_dvr_budget(hal_mode_budget_t *b, const afe_dev_t *devs, int n)
     b->one_format = devs[0].caps->one_format;
     b->analog_fmt = b->analog_fmts & HAL_FMT_BIT(HAL_FMT_720P) ? HAL_FMT_720P : HAL_FMT_NONE;
     b->mixed = 1;
-    b->enc_px_s = 4ull * 960 * 1080 * 25 * 5 / 4;
+    b->enc_px_s = HI_DVR_ENC_PX_S;
+}
+
+unsigned hi_dvr_enc_fps(const hi_dvr_vi_t *vi)
+{
+    if (vi->fps <= HI_DVR_ENC_FPS) return vi->fps;
+    uint64_t px = (uint64_t)vi->n * vi->w * vi->h * vi->fps * 5 / 4;
+    return px > HI_DVR_ENC_PX_S ? HI_DVR_ENC_FPS : vi->fps;
 }
