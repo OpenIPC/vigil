@@ -84,6 +84,11 @@ void ui_theme_init(lv_display_t *disp)
     lv_theme_set_parent(&g_th, th);
     lv_theme_set_apply_cb(&g_th, input_apply_cb);
     lv_display_set_theme(disp, &g_th);
+    /* LVGL 9.2 gives the theme to screens[0] of a fresh display meaning its
+     * first screen, but screens[0] is the bottom layer: it came out opaque,
+     * drawn under every screen that is not, and on a platform whose tiles
+     * are transparent holes (Rockchip's UI plane) it covered the video. */
+    lv_obj_remove_style_all(lv_display_get_layer_bottom(disp));
     if (!g_init) {
         lv_style_init(&ui_st_focus);
         lv_style_init(&ui_st_focus_in);

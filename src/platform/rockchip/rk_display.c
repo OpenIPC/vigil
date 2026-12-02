@@ -38,6 +38,7 @@ static struct {
     uint32_t  mode_blob;
     unsigned  w, h;
     int       connected;
+    uint32_t  out_w, out_h;         /* the CRTC's mode: what writeback captures */
     rk_buf_t  mosaic[2];
     uint32_t  mosaic_fb[2], mosaic_handle[2];
     int       front;
@@ -258,6 +259,8 @@ int rk_display_open(unsigned w, unsigned h)
         return -1;
     }
     if (drmModeCreatePropertyBlob(g.fd, &mode, sizeof mode, &g.mode_blob) < 0) return -1;
+    g.out_w = mode.hdisplay;
+    g.out_h = mode.vdisplay;
 
     drmModeAtomicReq *req = drmModeAtomicAlloc();
     add(req, g.crtc_id, DRM_MODE_OBJECT_CRTC, "MODE_ID", g.mode_blob);
@@ -278,9 +281,16 @@ int rk_display_open(unsigned w, unsigned h)
         add(req, p, DRM_MODE_OBJECT_PLANE, "CRTC_H", mode.vdisplay);
         add(req, p, DRM_MODE_OBJECT_PLANE, "zpos", (uint64_t)i);    /* video below UI */
     }
-    /* LVGL writes straight (not premultiplied) alpha. */
-    int64_t cov = prop_enum(g.ui_plane, DRM_MODE_OBJECT_PLANE, "pixel blend mode", "Coverage");
-    if (cov >= 0) add(req, g.ui_plane, DRM_MODE_OBJECT_PLANE, "pixel blend mode", (uint64_t)cov);
+    /* hal_ui_drm.c premultiplies LVGL's straight alpha: VOP2 blended a
+     * "Coverage" plane as premultiplied anyway. */
+    int64_t pre = prop_enum(g.ui_plane, DRM_MODE_OBJECT_PLANE, "pixel blend mode", "Pre-multiplied");
+    if (pre >= 0) add(req, g.ui_plane, DRM_MODE_OBJECT_PLANE, "pixel blend mode", (uint64_t)pre);
+    /* RGB to the monitor: the vendor kernel picks YCbCr 4:4:4 for a monitor
+     * that takes it, and VOP2's writeback refuses a CRTC whose output is
+     * YUV ("YUV2RGB is not supported by writeback"), so no snapshot could
+     * be taken with a monitor attached. Every HDMI sink takes RGB. */
+    int64_t rgb = g.connected ? prop_enum(g.conn_id, DRM_MODE_OBJECT_CONNECTOR, "color_format", "rgb") : -1;
+    if (rgb >= 0) add(req, g.conn_id, DRM_MODE_OBJECT_CONNECTOR, "color_format", (uint64_t)rgb);
     int rc = drmModeAtomicCommit(g.fd, req, DRM_MODE_ATOMIC_ALLOW_MODESET, NULL);
     drmModeAtomicFree(req);
     if (rc < 0) {
@@ -315,19 +325,21 @@ void rk_display_request_shot(const char *path)
     pthread_mutex_unlock(&g.shot_lock);
 }
 
-/* One writeback job: ARGB8888 buffer, attached for this commit only. */
+/* One writeback job: ARGB8888 buffer, attached for this commit only. It is
+ * the output's size: VOP2 scales a writeback down only horizontally, or by
+ * exactly half vertically, so a 1080p output refused a 1280x720 buffer. */
 static int shot_commit(drmModeAtomicReq *req, const char *path, int back)
 {
     rk_buf_t wb = { .fd = -1 };
     uint32_t handle = 0, fb = 0;
     int rc = -1;
-    if (dumb_create(g.w, g.h, 32, &handle, &wb) < 0) {
+    if (dumb_create(g.out_w, g.out_h, 32, &handle, &wb) < 0) {
         fprintf(stderr, "rockchip: writeback buffer: %s\n", strerror(errno));
         goto out;
     }
     uint32_t handles[4] = { handle }, pitches[4] = { wb.pitch }, offsets[4] = { 0 };
     /* VOP2 writeback takes BGR888, ARGB8888, RGB565, NV12 — not XRGB8888. */
-    if (drmModeAddFB2(g.fd, g.w, g.h, DRM_FORMAT_ARGB8888, handles, pitches, offsets, &fb, 0) < 0) {
+    if (drmModeAddFB2(g.fd, g.out_w, g.out_h, DRM_FORMAT_ARGB8888, handles, pitches, offsets, &fb, 0) < 0) {
         fprintf(stderr, "rockchip: writeback framebuffer: %s\n", strerror(errno));
         goto out;
     }
@@ -344,9 +356,9 @@ static int shot_commit(drmModeAtomicReq *req, const char *path, int back)
         close(fence);
         FILE *f = fopen(path, "wb");
         if (f) {
-            for (uint32_t y = 0; y < g.h; ++y) fwrite(wb.map + (size_t)y * wb.pitch, 4, g.w, f);
+            for (uint32_t y = 0; y < g.out_h; ++y) fwrite(wb.map + (size_t)y * wb.pitch, 4, g.out_w, f);
             fclose(f);
-            fprintf(stderr, "rockchip: writeback capture -> %s\n", path);
+            fprintf(stderr, "rockchip: writeback capture %ux%u -> %s\n", g.out_w, g.out_h, path);
         } else {
             fprintf(stderr, "rockchip: writeback capture: cannot write %s\n", path);
         }
@@ -361,7 +373,7 @@ static int shot_commit(drmModeAtomicReq *req, const char *path, int back)
     }
 out:
     if (fb) drmModeRmFB(g.fd, fb);
-    if (handle) dumb_destroy(handle, &wb, (size_t)wb.pitch * g.h);
+    if (handle) dumb_destroy(handle, &wb, (size_t)wb.pitch * g.out_h);
     return rc;
 }
 
