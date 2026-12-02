@@ -321,7 +321,7 @@ static int detect(afe_dev_t *d, int in, afe_status_t *st)
 static const afe_pic_reg_t pic[AFE_PICS] = {
     [AFE_PIC_BRIGHTNESS] = { 0x01, 0, 8, 1, 0, 2, 0 },
     [AFE_PIC_CONTRAST] = { 0x02, 0, 8, 0, 0, 2, 0 },
-    [AFE_PIC_SATURATION] = { 0x04, 0, 8, 0, 0, 2, 0x05 },
+    [AFE_PIC_SATURATION] = { 0x04, 0, 8, 0, 0, 2, .reg2 = 0x05 },
     [AFE_PIC_HUE] = { 0x06, 0, 8, 1, 0, 1, 0 },
     [AFE_PIC_SHARPNESS] = { 0x03, 0, 4, 0, 0, -3, 0 },
 };

@@ -29,6 +29,9 @@ add_test(NAME afe_i2c COMMAND test_afe_i2c)
 add_executable(test_afe_techwell test_afe_techwell.c)
 target_link_libraries(test_afe_techwell PRIVATE vigil_afe)
 add_test(NAME afe_techwell COMMAND test_afe_techwell)
+add_executable(test_afe_nextchip2 test_afe_nextchip2.c)
+target_link_libraries(test_afe_nextchip2 PRIVATE vigil_afe)
+add_test(NAME afe_nextchip2 COMMAND test_afe_nextchip2)
 # A mode's analog part: the AFE's plan, hi3520dv200's VI, pools, media
 # memory and budgets (plain C, no SDK) on a fake bus.
 add_executable(test_dvr_plan test_dvr_plan.c ${CMAKE_SOURCE_DIR}/src/platform/hisilicon/hi3520dv200/hi_dvr_plan.c)

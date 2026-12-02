@@ -11,9 +11,14 @@ in. The platform opens the bus and wires the ports to its capture unit.
 
 It covers the Nextchip decoders that recorder boards carry: NVP6114,
 NVP6124, NVP6124B, NVP6134(C), NVP6158C, NVP1914, NVP1918 and NVP1918C,
-Techpoint's TP2823, and the Techwell (Intersil, now Renesas) CVBS
-decoders of the pre-HD DVRs: TW2864, TW2865, TW2866, TW2868, TW2960,
-TW2964 and TW2968 ([Techwell](#techwell-tw286x-tw296x)). Two kinds of source go into it
+Techpoint's TP2823, TP2802C/D, TP2822, TP2825B, TP2850/TP9950,
+TP2860/TP9951, TP2855, TP2815 and TP9930 ([Techpoint](#techpoint)),
+Nextchip's newer NVP6158 (4-port), NVP6168C, NVP6168, and the MIPI CSI-2
+parts NVP6188 and Jaguar1 (NVP6324)
+([Nextchip's newer parts](#nextchips-newer-parts-nvp6168-nvp6158-nvp6188-jaguar1)),
+and the Techwell (Intersil, now Renesas) CVBS decoders of the pre-HD
+DVRs: TW2864, TW2865, TW2866, TW2868, TW2960, TW2964 and TW2968
+([Techwell](#techwell-tw286x-tw296x)). Two kinds of source go into it
 ([Sources](#sources)):
 
 - **the datasheets** for identification, status and the output ports (the
@@ -45,6 +50,7 @@ other chips and formats have not run ([Verified](#verified)).
 | TP2802C/D, TP2822 | the TP2823's driver above: `tp2802_comm_init()` per `id[]` (TP2802C 0x0200, TP2802D 0x0201, TP2822 0x2200), `tp2802_set_video_mode()`, `tp282x_SYSCLK_V1()` (TP2822/23 only), the watchdog's per-chip branches | [yanggungg/trunk_gtk4_dev](https://github.com/yanggungg/trunk_gtk4_dev) 69386ca `driver.nt9833x.ipxp5/decoder/tp2802` (Techpoint 0.1.6 for Novatek NT9833x: the same TP2802C/D load, without the TP2802C's 0x06 0xC0 and with other TP2802D values) |
 | TP2825B, TP2850 (TP9950), TP2860 (TP9951) | Techpoint's TP2825B driver 0.0.8 as ArtInChip ships it, [artinchip/luban](https://github.com/artinchip/luban) 13fa021 `source/linux-5.10/drivers/media/i2c/tp2825b` (`tp2825bx.c`, `tp2825b_tbl.c`, `tp2802_def.h`) and `include/uapi/video/tp2825B.h`: `tp2802_comm_init()`, `TP2825B_output()`/`TP2850_output()`/`TP2860_output()`, `tp2802_set_video_mode(mode, ch, std)`, the `*_DataSet()` and `*_SYSCLK_*()` tables, the watchdog's detection, `TP2802_SET_IMAGE_ADJUST` | rockchip-linux/kernel `techpoint_tp2855.c` "def ahd config" (the AHD 720P/1080P values, equal); `techpoint_dev.c` (TP9950 = ID 0x50 "tp2850", TP9951 = 0x60 "tp2860") |
 | TP2855, TP2815, TP9930 | Rockchip's techpoint driver, [rockchip-linux/kernel](https://github.com/rockchip-linux/kernel) `develop-5.10` 95a3ad8 `drivers/media/i2c/techpoint`: `techpoint_dev.c` `check_chip_id()` (IDs, output each is driven with; the TP2815 runs the TP2855's code), `techpoint_tp2855.c` `tp2855_set_channel_reso()`/`tp2855_get_channel_reso()`, `techpoint_tp9930.c` `common_setting_148M_*` and `tp9930_get_channel_reso()` | the same tree's standalone `drivers/media/i2c/tp2855.c` (MIPI only too) |
+| NVP6158 (4-port), NVP6168C, NVP6168, NVP6188, Jaguar1 | Rockchip's copies of Nextchip's drivers: [Nextchip's newer parts](#nextchips-newer-parts-nvp6168-nvp6158-nvp6188-jaguar1), "Sources" | the raptor3 SDK copy (LanceJch/nvp6158) for the IDs |
 | NVP1914, NVP1918, NVP1918C | Grain Media's GM8136 SDK, [wafgo/gm8136_sdk](https://github.com/wafgo/gm8136_sdk) 34d0399, `module_2015-01-09/front_end/decoder/nextchip/nvp19*_lib.c` (the `*_{ntsc,pal}_{720h,960h}_4ch()` mode functions) | HiSilicon's Hi3521 SDK `nvp1918_ver0.6.0`, [crushonme/extdrv_hi3521](https://github.com/crushonme/extdrv_hi3521) 8df5abb; JUAN's DVR code, [dulton/hidvr-git](https://github.com/dulton/hidvr-git) 964b614 `app/bsp/ad_nvp1108*`: the same register values outside the ports |
 
 Where a vendor value and a datasheet value differ, the vendor's wins: it is
@@ -67,12 +73,15 @@ difference that matters is listed under [Discrepancies](#discrepancies).
 | `afe_tp_rk.c` | TP2855, TP2815 (MIPI only), TP9930: Rockchip's driver as the source |
 | `afe_nvp19xx.c` | the 960H CVBS family's shared driver |
 | `afe_nvp1914.c`, `afe_nvp1918.c` | NVP1914; NVP1918 and NVP1918C (variant data) |
+| `afe_nvp6168.c`, `afe_nvp6188.c`, `afe_jaguar1.c` | NVP6168C and NVP6168; NVP6188 (and the MIPI link code it shares); Jaguar1 (NVP6324) |
 | `afe_tw286x.c`, `afe_tw286x_seq.c` | the Techwell chips (one driver, variant data); the set-ups **generated** by `scripts/afe/tw_vendor.py` |
+| `afe_nvp6168_seq.c`, `afe_nvp6188_seq.c`, `afe_jaguar1_seq.c` | **generated** by `scripts/afe/nvp_vendor2.py` |
 | `afe_nvp6134_seq.c`, `afe_nvp6158_seq.c`, `afe_nvp6114_seq.c`, `afe_nvp19xx_seq.c`, `afe_nvp6124_seq.c`, `afe_tp2823_seq.c`, `afe_tp2802_seq.c`, `afe_tp2825_seq.c`, `afe_tp_rk_seq.c` | **generated** from the vendor drivers (see [Tables](#tables)) |
 | `afe_nvp_tables.c` | **generated** from the datasheets: the NVP6114 register-map defaults (its D1) |
 | `afe_plan.h`, `afe_plan.c` | a mode's class on the chips: input format, multiplexing, the cameras' vote ([Plans](#plans-a-mode-on-the-chips-afe_planc)) |
 | `tools/afe_demo/afe_demo.c` | command-line tool for a board |
 | `tests/test_afe.c`, `tests/test_afe_techpoint.c` | host tests on a fake I2C bus (the second: the Techpoint chips but the TP2823) |
+| `tests/test_afe_nextchip2.c` | the same for the newer Nextchip parts (256 banks: the MIPI ones use 0x20-0x23) |
 | `tests/test_afe_techwell.c` | the Techwell chips' host tests, a fake bus of their own |
 
 CMake builds `vigil_afe` (static library) and `afe_demo` on every platform:
@@ -177,13 +186,38 @@ Mode feature's columns.
 | `tvi_1080p25` / `30` (new) | 1080P | TVI 1080P25 … | 1920×1080 | 25/30 |
 | `cvi_720p25` / `30` (new) | 720P | CVI 720P25 … | 1280×720 | 25/30 |
 | `cvi_1080p25` / `30` (new) | 1080P | CVI 1080P25 … | 1920×1080 | 25/30 |
+| `tvi_720p50` / `60` | 720P | TVI 720P50 … | 1280×720 | 50/60 |
+| `tvi_3m18` | 3MP | TVI 3M18.75 | 2048×1536 | 18.75 |
+| `tvi_4m15` | 4MP | TVI 4M15 | 2688×1520 | 15 |
+| `tvi_5m12` | 5MP | TVI 5M12.5 | 2592×1944 | 12.5 |
+| `tvi_4m25` / `30` | 4MP | TVI 4M25 … | 2560×1440 | 25/30 |
+| `tvi_5m20` | 5MP | TVI 5M20 | 2592×1944 | 20 |
+| `tvi_8m15` | 8MP | TVI 8M15 | 3840×2160 | 15 |
+| `ahd_3m25` / `30` | 3MP | AHD 3M25 … | 2048×1536 | 25/30 |
+| `ahd_4m25` / `30` | 4MP | AHD 4M25 … | 2560×1440 | 25/30 |
+| `ahd_5m20` | 5MP | AHD 5M20 | 2592×1944 | 20 |
+| `ahd_8m12` / `ahd_8m15` | 8MP | AHD 8M12.5, AHD 8M15 | 3840×2160 | 12.5/15 |
+| `cvi_4m25` / `30` | 4MP | CVI 4M25 … | 2560×1440 | 25/30 |
+| `cvi_5m20` | 5MP | CVI 5M20 | 2592×1944 | 20 |
+| `cvi_8m12` / `cvi_8m15` | 8MP | CVI 8M12.5, CVI 8M15 | 3840×2160 | 12.5/15 |
+| `ahd_1080p50` / `60` | 1080P | AHD 1080P50 … | 1920×1080 | 50/60 |
+| `ahd_960p25` / `30` | 960P | AHD 960P25 … | 1280×960 | 25/30 |
+
+The rows from `tvi_720p50` on came with the Techpoint
+([Techpoint](#techpoint)) and the newer Nextchip chips
+([Nextchip's newer parts](#nextchips-newer-parts-nvp6168-nvp6158-nvp6188-jaguar1)),
+in two blocks appended to `afe_fmt_t`: the Techpoint one first (the AHD
+3M25-8M15 ids, which both families take, are in it), then the Nextchip
+one. Code, tables and tests name formats only by symbol or id string,
+never by number.
 
 720N and 1080N are not input formats. They are the half-width pictures that
 an X-format port (`half`) makes of AHD 720P and 1080P inputs
 (NVP6134C/6158C only); TVI and CVI have no half-width entries yet. TVI 720P
 is the "A" timing (the drivers' `EXT_720PA`, `TVI_HD`); the "B" timing
-(`TVI_HD_B`) is left out. The capability masks are 32 bits: 27 formats are
-defined, so five more fit before they must grow. PAL-M, PAL-N, NTSC-4.43,
+(`TVI_HD_B`) is left out. The capability masks (`afe_caps_t`'s
+`in_fmts`, `partial_fmts`, `detect_fmts`, `AFE_FMT_BIT`) are 64 bits: the
+format list outgrew 32 with the Techpoint and newer Nextchip chips. PAL-M, PAL-N, NTSC-4.43,
 PAL-60, CIF and the Y/C-only port modes are left out.
 
 **Wiring.** `afe_dev_t.wired` (with `nwired`) lists the chip's ports
@@ -197,7 +231,11 @@ reference board sends on its ports 3 and 4 (the SDK's samples:
 ✓ means set from a complete vendor-driver recipe. **P** means partial: no
 source gives the whole set-up. – means the chip does not take that format.
 Nothing here but the NVP6134C at AHD 720P25 has run on hardware with this
-driver.
+driver. The Techwell chips ([Techwell](#techwell-tw286x-tw296x)), the
+Techpoint chips other than the TP2823 ([Techpoint](#techpoint)) and the
+newer Nextchip chips
+([Nextchip's newer parts](#nextchips-newer-parts-nvp6168-nvp6158-nvp6188-jaguar1))
+have their matrices in their own sections.
 
 | format | NVP6124 | NVP6124B | TP2823 |
 |---|---|---|---|
@@ -662,10 +700,10 @@ list below).
   comes from; `tests/test_afe_techpoint.c` likewise for the Techpoint
   chips (each check names the vendor function). `afe_demo` cross-compiles with the OpenIPC musl ARM
   toolchain.
-- **Unverified everywhere:** every Techpoint chip ([Techpoint](#techpoint)), every NVP6124, NVP6124B, NVP6158C,
-  NVP6114 and NVP19xx path; every Techwell chip (TW2864, TW2865, TW2866,
-  TW2868, TW2960, TW2964, TW2968), including the TW2868 ID 0x16 that
-  only JUAN's code has;
+- **Unverified everywhere:** every Techpoint chip ([Techpoint](#techpoint)); every NVP6124, NVP6124B, NVP6158C,
+  NVP6158, NVP6168(C), NVP6188, Jaguar1, NVP6114 and NVP19xx path; every
+  Techwell chip (TW2864, TW2865, TW2866, TW2868, TW2960, TW2964, TW2968),
+  including the TW2868 ID 0x16 that only JUAN's code has;
   the NVP6134C's formats other than AHD 720P25; detection of anything but
   "no video" and 720P25; the clock phases outside the vendors' modes (1-
   and 2-mux on the NVP19xx come from the datasheets alone).
@@ -694,6 +732,9 @@ python3 scripts/afe/nvp_vendor.py <openhisilicon>/kernel/nvp6134c board   # what
 python3 scripts/afe/tp_vendor.py <openhisilicon>/kernel/tp2823/hi3521a c2802 > src/platform/afe/afe_tp2802_seq.c
 python3 scripts/afe/tp_vendor.py <luban>/source/linux-5.10/drivers/media/i2c/tp2825b <luban>/source/linux-5.10/include/uapi/video c2825 > src/platform/afe/afe_tp2825_seq.c
 python3 scripts/afe/tp_vendor.py <rockchip kernel>/drivers/media/i2c/techpoint crk > src/platform/afe/afe_tp_rk_seq.c
+python3 scripts/afe/nvp_vendor2.py <rockchip kernel>/drivers/media/i2c c6168 > src/platform/afe/afe_nvp6168_seq.c
+python3 scripts/afe/nvp_vendor2.py <rockchip kernel>/drivers/media/i2c c6188 > src/platform/afe/afe_nvp6188_seq.c
+python3 scripts/afe/nvp_vendor2.py <rockchip kernel>/drivers/media/i2c cjaguar1 [--misses] > src/platform/afe/afe_jaguar1_seq.c
 python3 scripts/afe/tw_vendor.py <Hi3515-SDK>/extdrv/tw2864 <openhisilicon>/kernel \
     <gm8136 sdk>/Software/Embedded_Linux/source/module_2015-01-09/front_end/decoder/intersil \
     > src/platform/afe/afe_tw286x_seq.c
@@ -704,6 +745,14 @@ Techpoint drivers ([Techpoint](#techpoint)) and writes `afe_seq_t`
 tables (page, register, value or bits, pauses); Rockchip's straight-line
 `techpoint_write_reg()` calls and `{ reg, val }` tables it reads with a
 pattern.
+
+`nvp_vendor2.py` uses the same readers on the newer drivers (an `Exec3`
+that also takes a read OR'ed into a plain value, reads through a pointer,
+the drivers' structs flattened to the channel and format in scope, the
+Jaguar1's `REG_SET_*` macros expanded, its tables' fields looked up by
+pointer). Where a driver writes a register field the channel-relative
+ops cannot say (the Jaguar1's `vd_register_set` with a bit position and
+size), the tables are `nvp_chopm_t`: the same op with a mask.
 
 `scripts/afe/tw_vendor.py` (the Techwell chips) evaluates the same way:
 straight-line writes, `for` loops, `if`/`else` on the standard, table
@@ -781,7 +830,8 @@ hardware, and there is no qemu model of a Techpoint chip.
 | picture | 0x10-0x14 per page | the same | 0x10-0x14 | none in the source | none in the source |
 | coax | none | none | none | none | none |
 
-New formats, appended to `afe_fmt_t` in one "Techpoint" block: TVI
+New formats, appended to `afe_fmt_t` in one "Techpoint" block (the
+newer Nextchip chips take its AHD 3M-8M15 ids too): TVI
 720P50/60, 3M18 (18.75 fps, `tp2825B.h` TP2802_3M18), 4M15 (2688x1520),
 5M12.5, 4M25/30 (2560x1440, QHD), 5M20, 8M15; AHD 3M25/30, 4M25/30,
 5M20, 8M15; CVI 4M25/30, 5M20, 8M12.5, 8M15. That passed 32 formats, so
@@ -878,6 +928,187 @@ stop at 5MP: the 8MP formats have no class there.
 | TP2854 (TP2854B) | MIPI CSI-2 only in both sources, [bkleiner/hdzero-goggle-linux](https://github.com/bkleiner/hdzero-goggle-linux) d200845 `sunxi-vin/modules/sensor/tp2854b.c` and [Fneger/chip-driver](https://github.com/Fneger/chip-driver) 43c3556 `CameraAD/tp2854` (a Hi3519 board's MIPI code): not usable on a HiSilicon DVR SoC; not driven |
 | TP2856 | only binaries: [openhisilicon/HIVIEW](https://github.com/openhisilicon/HIVIEW) `mod/mpp/3531d/ko/extdrv/hi_tp2856.ko` (and `hi_tp2854b.ko`), with headers `tp2854.h`/`tp2856.h`: no source |
 | TP2830/2831/2833/2834 | not in this round's list |
+## Nextchip's newer parts (NVP6168, NVP6158, NVP6188, Jaguar1)
+
+### Sources
+
+No datasheet of these was found (the six in hand are the older chips').
+Everything comes from the vendor's driver source, as data
+(`scripts/afe/nvp_vendor2.py`):
+
+| chip | DEV_ID (bank 0 0xF4) | source |
+|---|---|---|
+| NVP6168C (2 ports), NVP6168 (4 ports) | 0xC0, 0xC1 | Nextchip's NVP6158 driver as Rockchip ships it, its NVP6168 paths: [rockchip-linux/kernel](https://github.com/rockchip-linux/kernel) `develop-5.10` 95a3ad8, `drivers/media/i2c/nvp6158_drv`: `nvp6158_common.h:33-37` (IDs), `nvp6158_drv.c` decoder init (NVP6168 block :194-286, ports :307-318), `nvp6158_video.c` `nvp6168_set_chnmode()`, `nvp6158_set_portmode()`, `nvp6158_video_eq.c` `nvp6168_set_equalizer()`, `__nvp6168_set_eq_ext_val()`, `nvp6168_eq_table.h`, `nvp6158_video_auto_detect.c` (`nvp6168_video_input_*`, `nvp6158_arrVfcType_raptor4`) |
+| NVP6158 (4 ports) | 0xA1 | the same driver's NVP6158 paths (those of the NVP6158C, 0xA0), its 4-port system init and port numbering; the raptor3 SDK's `RAPTOR3_4PORT_R0_ID 0xA1 //6158` ([LanceJch/nvp6158](https://github.com/LanceJch/nvp6158) b2eef74 `common.h:48-51`) |
+| NVP6188 | 0xD0, 0xD3 | Rockchip's V4L2 driver with Nextchip's values: rockchip-linux/kernel 95a3ad8 `drivers/media/i2c/nvp6188.c` (`check_chip_id` :2846, `common_setting_1458M_regs`, `nv6188_set_chn_*`, `nvp6188_manual_mode`, `nvp6188_auto_detect_fmt`, `nvp6188_auto_det_set`) |
+| Jaguar1 (NVP6324) | 0xB0 | Nextchip's Jaguar1 driver: rockchip-linux/kernel 95a3ad8 `drivers/media/i2c/jaguar1_drv` (`jaguar1_drv.c` IDs :71-74, `video_decoder_init`, `vd_set_all`; `jaguar1_video.c` `vd_jaguar1_init_set` and its `vd_vi_*_seq1-9`; `jaguar1_video_table.h`, `jaguar1_cableA_video_eq_table.h`, `jaguar1_mipi.c`, `jaguar1_mipi_table.h`, `jaguar1_reg_set_def.h`); its V4L2 glue registers "nvp6324" (`jaguar1_v4l2.c:1446`) |
+
+The same Jaguar1 driver is in many vendor SDKs (Rockchip RV1106/RK3506
+SDKs, Allwinner's sunxi-vin `nvp6324`); the Allwinner firmware's
+`nvp6324.ko` is the same part.
+
+### Identification: 0xA0 and the "2-port Jaguar1"
+
+The Jaguar1 driver accepts four IDs (`jaguar1_drv.c:71-78, 274-278`):
+`JAGUAR1_4PORT_R0_ID 0xB0`, `JAGUAR1_2PORT_R0_ID 0xA0`,
+`JAGUAR1_1PORT_R0_ID 0xA2` and `AFE_NVP6134E_R0_ID 0x80`, and treats all
+of them alike. Those names and the last three values are the raptor3
+(NVP6158 family) driver's list with 0xB0 in place of 0xA1: the raptor3
+SDK has `RAPTOR3_4PORT_R0_ID 0xA1 //6158`, `RAPTOR3_2PORT_R0_ID 0xA0
+//6158C`, `RAPTOR3_1PORT_R0_ID 0xA2` and the same `AFE_NVP6134E_R0_ID
+0x80` (LanceJch/nvp6158 `common.h:48-51`), and Rockchip's NVP6158 driver
+takes 0xA0 as the NVP6158C ("6158B AND 6158C USES THE SAME CHIPID",
+`nvp6158_common.h:34`); "port" is the BT.656 output count, not the
+inputs. So the "2-port Jaguar1" with the NVP6158C's ID is the NVP6158C
+itself, which the Jaguar1 driver would mis-drive as a MIPI part. vigil
+tells the parts apart by ID: 0xA0 NVP6158C, 0xA1 NVP6158, 0xB0 Jaguar1,
+0xC0/0xC1 NVP6168C/NVP6168, 0xD0/0xD3 NVP6188. No source has a register
+that would tell a MIPI chip answering 0xA0 from the NVP6158C; none names
+one. 0x80 stays the NVP1918's (bank 1) and the NVP6134E is not driven.
+
+### MIPI CSI-2 (NVP6188, Jaguar1)
+
+`afe_caps_t.mipi_lanes` is the link's lane count (4; 0 for the BT.656
+chips). Such a chip has one port, the link: slot n of a port is virtual
+channel n and carries input n (both drivers fix the mapping); the
+arbiter's channel enables (bank 0x20 0x00, `0x11 << ch` for each, the
+Jaguar1's `mipi_video_format_set`/`arb_enable`, the NVP6188's 0xFF) are
+the slots. `afe_port_rate_khz()` is the lane bit rate: the NVP6188's
+table runs 1458 Mbit/s a lane (`NVP6188_LINK_FREQ_1458M`), the Jaguar1
+756 (its default `jaguar1_mclk`) or 1242 ("for FHD*4ch") as the inputs
+need. `half`, `dual_edge`, `phase` and `delay` are refused. `afe_plan()`
+refuses MIPI chips: its plans are BT.656 ports.
+
+### Support matrix (Nextchip's newer parts)
+
+| format | NVP6168C / NVP6168 | NVP6158 (4-port) | NVP6188 | Jaguar1 |
+|---|---|---|---|---|
+| CVBS D1 (720H) | – (no EQ entry) | ✓ | – | ✓ (`AHD20_SD_SH720`) |
+| CVBS 960H | P | ✓ | ✓ | – (its H960 entries are empty) |
+| AHD 720P25/30 | P | ✓ | ✓ | ✓ |
+| AHD 720P50/60 | – (no EQ entry) | ✓ | – | ✓ |
+| AHD 960P25/30 (1280×960) | ✓ | – | ✓ | ✓ (`AHD20_720P_960P`) |
+| AHD 1080P25/30 | ✓ | ✓ | ✓ | ✓ |
+| AHD 1080P50/60 | ✓ (297 MB/s, both edges) | – | – | – |
+| AHD 3M18, 4M15, 5M12.5 | ✓ | ✓ | – | – |
+| AHD 3M25/30, 4M25/30, 5M20, 8M12.5/15 | ✓ (297, both edges) | – | – | – |
+| AHD 8M7.5 | P | ✓ | – | – |
+| TVI / CVI 720P25/30 | P | ✓ | – | ✓ |
+| TVI / CVI 1080P25/30 | ✓ | ✓ | – | ✓ |
+| outputs | 2 / 4 BT.656, 1-4 mux, 720N/1080N | 4 BT.656 | MIPI 4 lanes | MIPI 4 lanes |
+| detection | raptor4 VFC (5+ch 0xF0) | as the NVP6158C | its NVP_RESO codes (5+ch 0xF0) | video loss only (0:0xA0) |
+| picture | the NVP bank 0 layout | the same | the NVP layout (the family's, not in its source) | bank 0 reg+ch: 0x20/0x24/0x58/0x40/0x44/0x48 |
+| coax | not implemented | not implemented | not implemented | not implemented |
+
+P: the driver's own table entry is set, but `__nvp6168_set_eq_ext_val`
+(`nvp6158_video_eq.c:987-1891`) has no case for these plain modes (its
+detection reports the 2EX_Btype SD, the 720P EX_Btype and the TVI/CVI HD
+EX modes, whose pictures are twice as wide); they keep bank 0
+0x22/0x30/0x34/0x5C and 5+ch 0x05/0x7B/0xB5 as the no-video mode left
+them. New format ids, appended in one "Nextchip" block after the
+Techpoint one: `ahd_1080p50`, `ahd_1080p60`, `ahd_960p25`, `ahd_960p30`,
+`ahd_8m12`; `ahd_3m25`, `ahd_3m30`, `ahd_4m25`, `ahd_4m30`, `ahd_5m20`
+and `ahd_8m15` are the Techpoint block's ([Formats](#formats)). TVI/CVI
+4M-8M and TVI 720P50/60 have ids (Techpoint's) but these drivers do not
+set them; TVI/CVI 720P50/60 on these chips and the NVP6188's "1300P"
+are in the drivers but not driven here.
+
+### How each is set
+
+- **NVP6168C / NVP6168** (`afe_nvp6168.c`): `afe_init` is the decoder
+  init's NVP6168 path: `nvp6158_common_init` (EACH_REG_SET, the PLL
+  reset with 30 ms pauses), the NVP6168 block (channel reset 1:0x97,
+  clock auto 1:0x7A 0x0F, 1:0xCA 0xFF, per channel 5+ch analog values,
+  bank 0x13 detection limits, 9:0x96+0x20ch), the auto-detection set-up
+  (13:0x30 0x7F, 0x70 0xF0...), then each channel's no-video mode
+  (hide_ch, `nvp6168_video_input_no_video_set`, YC merge off) and the
+  colour pattern's 0:0x78/0x79. A format is `nvp6168_set_chnmode`:
+  `nvp6158_set_chn_commonvalue` (FLD_INV, 5+ch 0x69/0xB8, YC merge on for
+  the driver's "over 3M RT" list, `nvp6168_video_input_onvideo_set`), the
+  6168 EQ table at distance 0 through the shared
+  `__nvp6158_eq_*_set_value` field order, `__nvp6168_set_eq_ext_val`, the
+  equaliser's tail (bank 0x11 cleared, 9:0x44, 5+ch 0x6E/0x6F, 0xB8
+  0x39), the bank 9 restart, show_ch, the colour pattern's 5+ch
+  0x2C/0x6A. The coax set-up is left out. Ports are the NVP6158C's
+  (`nvp6158_set_portmode`, shared `nvp_uni_port_sel`, the same clock
+  bytes): the 6168C sends on its ports 1 and 2, the 6168 on 0-3 (VPORT
+  1:0xC0+2p, CH_OUT_SEL 1:0xC8+p/2's nibble, clock 1:0xCC+p, TM clock
+  1:0xA0+p, enables 1:0xCA bits p and p+4). Detection: NOVID 0:0xA8,
+  H_LOCK 0:0xE2, the raptor4 VFC table at 5+ch 0xF0.
+- **NVP6158** (0xA1, `afe_nvp6158.c`): the NVP6158C's set-up with 1:0xCA
+  0xFF ("NVP6158 HAS 4 PORTS") and ports 0-3.
+- **NVP6188** (`afe_nvp6188.c`): `afe_init` is `nvp6188_video_init`:
+  `common_setting_1458M_regs` (its modes all take it; the link left off),
+  every channel through `nvp6188_manual_mode`'s default (1080P30, 13:0x70
+  bit off), `nvp6188_auto_det_set` (30 ms pause). A format is
+  `nvp6188_manual_mode`: 13:0x70/0x71 bit ch, `nv6188_set_chn_960h`,
+  `_720p`, `_960p` or `_1080p`; their arbiter writes (0x20:0x01's two bits
+  per channel, 0x12+2ch/0x13+2ch) are a separate triple per format, their
+  step being 2. The port turns the arbiter's channels on. Detection reads
+  the driver's codes; it has no lock register, so `locked` is "a code".
+- **Jaguar1** (`afe_jaguar1.c`): `afe_init` is the module load
+  (`video_decoder_init`: pads 4:0xA0-0xC3, clock delays, MIPI_V_REG_OFF,
+  AGC off), `mipi_tx_init` at 756 Mbit/s for YUV 4:2:2 on 4 lanes, and
+  `arb_init` with no channel enabled, `disable_parallel` (1:0xC8-0xCF 0)
+  and `vd_pattern_enable`. A format is `vd_jaguar1_init_set` for a
+  single-ended input: EACH_SET, the VO table's 1080P30 entry (as the
+  driver takes for every format), `vd_vi_manual_set_seq1` to `seq9` with
+  the VI table's entry, the SD and 960P extras, EQ stage 0 (cable A), then
+  `mipi_video_format_set`'s frame option (0x21:0x3E/0x3F nibble) and
+  arbiter scale. The coax set-up is left out. A port is vd_set_all's
+  order: the transmitter at the rate the inputs need, `arb_init`, the
+  channels' enables.
+
+### Discrepancies and quirks
+
+- **Jaguar1, the bank cache.** `vd_register_set` keeps its own idea of
+  the selected bank and writes 0xFF only when it thinks the bank changes;
+  `vd_vo_manual_mode_set` selects bank 0x13 by a direct write, which that
+  cache does not see, so the next `REG_SET_1x7C_*_clk_auto_*` in
+  `vd_vi_manual_set_seq1` goes to bank 0x13 0x7C, not bank 1. The tables
+  follow what the driver sends (13:0x7C), which is what ran on its
+  boards; `nvp_vendor2.py cjaguar1 --misses` lists such writes (this is
+  the only one).
+- **Jaguar1, frame option.** `mipi_frame_opt_set` keeps the other nibble
+  for an odd channel but ORs the value in unshifted; every table value is
+  0, so it makes no difference.
+- **NVP6168 plain modes** (above, "P"): written as the table has them.
+- **NVP6168C 1:0xCA.** The system init writes 0x66 ("ONLY HAS 2 PORTS"),
+  the NVP6168 block right after 0xFF on both parts; vigil does the same
+  and `afe_set_port` sets the bits of the ports it uses.
+- **NVP6188 0xD0/0xD3.** The driver takes both IDs and sets them up
+  alike; no source says how they differ. It is sold as a 4K receiver, but
+  no source has its 3M-8M set-up: only 960H, 720P, 960P, 1080P (and
+  1300P) are driven.
+- **Picture scales.** The NVP6188's picture registers are the family's
+  NVP layout (its set-up writes the same 0:0x81/0x85 format codes and
+  banks as the NVP6158C); the Jaguar1's are its VI table's colour
+  registers with the NVP datasheets' steps for the same names. Neither
+  scale is in its own source.
+
+### Not driven
+
+- **NVP6114A** (0x85): Nexell's driver (`drivers/media/i2c/nvp/nvp6114a.c`,
+  be4b97b) drives it with its own NVP6124 tables (not the Hi3521A SDK's)
+  and port functions that contradict each other (its 1-mux writes the
+  2-mux slot pattern and both ports' clocks, `video.c:1034-1100`); the
+  Hi3521A SDK's driver only declares its port functions; Rockchip's has
+  just its coax lines (`init_acp`). Not clear enough to add.
+- **NVP6021**: not a decoder. Cvitek's SDKs drive it as a video *output*
+  target, a BT.1120 panel (milkv-duo/duo-buildroot-sdk-v2
+  `cvi_mpi/component/panel/cv181x/bt1120_nvp6021.h`): an AHD encoder.
+- **0xA2**, the raptor3 SDK's 1-port part, and the NVP6134E (0x80): in the
+  lists, with no set-up of their own in any source.
+- **Coax** on the 6158 family (`nvp6158_coax_protocol.c`, also used by
+  the NVP6168) and the Jaguar1 (`jaguar1_coax_protocol.c`): not ported
+  yet, as for the NVP6158C.
+
+### Verified
+
+Nothing of this has run on hardware or in an emulator (qemu-bench has no
+model of these chips). `tests/test_afe_nextchip2.c` checks the probe, the
+set-ups' key registers, the ports and links, detection and the picture
+against the driver lines it cites, on a fake bus.
 
 ## Candidates for later
 
@@ -886,16 +1117,15 @@ implemented in this round.
 
 | chip | source | covers | licence |
 |---|---|---|---|
-| NVP6168 / NVP6168C | rockchip-linux/kernel `drivers/media/i2c/nvp6158_drv` (its 6168 paths, `nvp6168_eq_table.h`) | as the NVP6158C, plus 1080P50/60 | GPL-2.0 |
-| NVP6188 | rockchip-linux/kernel `drivers/media/i2c/nvp6188.c` | 4 × AHD up to 4K, MIPI CSI-2 | GPL-2.0 |
-| Nextchip "Jaguar1" (DEV_ID 0xB0/0xA0/0xA2; 0xA0 is also the NVP6158C's) | rockchip-linux/kernel `drivers/media/i2c/jaguar1_drv` | AHD/TVI/CVI, MIPI CSI-2 | GPL-2.0 |
 | TW2815 (Techwell's older part, ID at 0x59) | Linux mainline `drivers/media/pci/solo6x10/solo6x10-tw28.c` | 4 × D1 | GPL-2.0+ |
 | CX26828 | HiSilicon Hi3520DV200 MPP 1.0.5.0 `mpp/extdrv/` (the tarball above) | 960H | vendor GPL |
 | NVP1104 / 1108 / 1118 / 1914C | the GM8136 SDK above; JUAN's `ad_nvp1108*` | older D1/960H | GPL-2.0 / none |
 
-The NVP6114A (DEV_ID 0x85, in the Hi3521A SDK's NVP6124 driver) is not
-driven. The Techpoint chips without a usable source are listed under
-[Techpoint](#techpoint), "Not driven".
+The Techpoint chips without a usable source are listed under
+[Techpoint](#techpoint), "Not driven"; the NVP6114A (DEV_ID 0x85, in the
+Hi3521A SDK's NVP6124 driver) and the raptor3 1-port part under
+[Nextchip's newer parts](#nextchips-newer-parts-nvp6168-nvp6158-nvp6188-jaguar1),
+"Not driven".
 
 ## Plans: a mode on the chips (`afe_plan.c`)
 
