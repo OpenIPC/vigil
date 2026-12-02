@@ -98,7 +98,7 @@ class Api:
 def lines(path):
     try:
         with open(path) as f:
-            return [json.loads(x) for x in f if x.strip()]
+            return [json.loads(x) for x in f if x.endswith("\n") and x.strip()]
     except OSError:
         return []
 

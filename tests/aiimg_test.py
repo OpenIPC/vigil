@@ -246,7 +246,10 @@ def main():
         for _ in range(3):
             push(1, "plate text=A123BC obj=car-1")
             time.sleep(0.3)
-        time.sleep(2.5)
+        # kept once: the first there (polled, a slow machine keeps it late),
+        # then time for the others to come and not be kept
+        wait_for(lambda: q("/api/v1/ai/images?kind=plate&" + span()).get("total"), 15)
+        time.sleep(1.5)
         doc = q("/api/v1/ai/images?kind=plate&" + span())
         check(doc.get("total") == 1, "the same plate again and again: one detection kept (%s)" % doc.get("total"))
         check(plates().get("total") == 1, "and one plate event")

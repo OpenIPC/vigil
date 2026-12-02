@@ -1282,8 +1282,18 @@ static void *bg_main(void *arg)
 {
     tgt_t *t = arg;
     while (!g.stop) {
-        if (rec_pool_rebuild_due(&t->pool)) rec_pool_rebuild(&t->pool, &g.stop);
-        else if (rec_pool_prealloc_due(&t->pool)) rec_pool_prealloc(&t->pool, &g.stop);
+        uint64_t a = now_us();
+        const char *did = NULL;
+        if (rec_pool_rebuild_due(&t->pool)) {
+            rec_pool_rebuild(&t->pool, &g.stop);
+            did = "rebuild";
+        } else if (rec_pool_prealloc_due(&t->pool)) {
+            rec_pool_prealloc(&t->pool, &g.stop);
+            did = "pre-allocation";
+        }
+        if (did && vg_debug())
+            vg_log("rec: debug: %s: %s pass, %llu ms", t->cfg.path[0] ? t->cfg.path : "(the pool)", did,
+                   (unsigned long long)((now_us() - a) / 1000));
         for (int i = 0; i < 10 && !g.stop && !t->bg_kick; ++i) {
             struct timespec ts = { 0, 100 * 1000000L };
             nanosleep(&ts, NULL);
@@ -1431,6 +1441,11 @@ void rec_store_shutdown(void)
 {
     pthread_once(&g.once, init_once);
     pthread_mutex_lock(&g.qmu);
+    if (vg_debug())
+        for (int k = 0; k < REC_TARGETS; ++k)
+            if (g.t[k].used)
+                vg_log("rec: debug: stopping: target %d queued %u bytes (+%u pre), dropped %llu", k, g.t[k].qbytes,
+                       (unsigned)g.t[k].qpre, (unsigned long long)g.t[k].dropped);
     g.stop = 1;
     for (int k = 0; k < REC_TARGETS; ++k) pthread_cond_broadcast(&g.t[k].qcond);
     pthread_mutex_unlock(&g.qmu);

@@ -205,7 +205,7 @@ static pthread_mutex_t g_n_lock = PTHREAD_MUTEX_INITIALIZER;
 /* Per slot, under g_locks: switched off (with its name). Kept whether a
  * channel runs or not, as its events are (cam_events.c). */
 static char            g_disabled[CHANNEL_MAX];
-static char            g_off_name[CHANNEL_MAX][32];
+static char            g_off_name[CHANNEL_MAX][32];   /* the configured name, for when it is not running */
 static int             g_n;         /* tiles in use */
 static int             g_can_decode;
 static int             g_running;   /* past the first apply: changes are news */
@@ -306,10 +306,11 @@ void channels_status(int idx, channel_status_t *st)
     channel_t *c = &g_ch[idx];
     pthread_mutex_lock(&g_locks[idx]);
     if (!c->active) {
-        if (g_disabled[idx]) {
-            st->status = CH_DISABLED;
-            snprintf(st->name, sizeof st->name, "%s", g_off_name[idx]);
-        }
+        /* Disabled, or not running: restarting for a new configuration
+         * (record.segment restarts them all), or a camera that could not
+         * start. Its name stays: a live view starting then took "". */
+        if (g_disabled[idx]) st->status = CH_DISABLED;
+        snprintf(st->name, sizeof st->name, "%s", g_off_name[idx]);
     } else {
         *st = c->st;
         /* The stream on screen: the decoder's, else the one the tile waits
@@ -1490,7 +1491,8 @@ int channels_apply(const channels_config_t *cfg)
     for (int i = 0; i < CHANNEL_MAX; ++i) {
         pthread_mutex_lock(&g_locks[i]);
         g_disabled[i] = i < cfg->n && i < limit && cfg->disabled[i];
-        snprintf(g_off_name[i], sizeof g_off_name[i], "%s", g_disabled[i] && cfg->names[i] ? cfg->names[i] : "");
+        int named = g_disabled[i] || (i < cfg->n && i < limit && cfg->cams[i]);
+        snprintf(g_off_name[i], sizeof g_off_name[i], "%s", named && cfg->names[i] ? cfg->names[i] : "");
         pthread_mutex_unlock(&g_locks[i]);
     }
 

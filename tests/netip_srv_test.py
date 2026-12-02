@@ -413,13 +413,24 @@ def run(vigild, h264, h265, tmp, procs):
     with open(bcfg, "w") as f:
         f.write("record:\n  allow_rootfs: true\n  chunk_mb: 4\n  pool_mb: 24\napi:\n  listen: \"\"\n"
                 "web:\n  enabled: false\nnetip_server:\n  enabled: false\n")
-    out = subprocess.run([vigild, "-t", "7", "-f", bcfg, "-S", "60", "-o", rec,
+    t0 = time.time()
+    b = subprocess.Popen([vigild, "-t", "7", "-f", bcfg, "-S", "60", "-o", rec,
                           "-c", "netip://viewer:secret@127.0.0.1:%d/?ch=0" % port,
                           "-c", "netip://viewer:secret@127.0.0.1:%d/?ch=1" % port],
-                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=30).stdout
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    procs.append(b)
+    stamped = []                    # its lines, with when they came (s after the start)
+    for line in b.stdout:
+        stamped.append((time.time() - t0, line.rstrip("\n")))
+    b.wait(30)
+    took = time.time() - t0
+    out = "\n".join(l for _, l in stamped)
     rc = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "rec_check.py"),
                          rec, "--cameras", "2", "--codec", "h264", "--codec", "hevc"], capture_output=True, text=True)
-    check(rc.returncode == 0, "vigil's NETIP source records both, and they decode: %s" % rc.stdout.strip())
+    if not check(rc.returncode == 0, "vigil's NETIP source records both, and they decode: %s" % rc.stdout.strip()):
+        # Once on a CI runner, 0.4 s of the 7: where the time went.
+        print("     vigild ran %.1f s; its output, by the second:" % took)
+        print("".join("     | %5.1f %s\n" % x for x in stamped), end="")
     check('the camera calls it "Gate"' in out, "... and takes the names")
 
     # ---- five wrong logins lock the address out, even for the right one

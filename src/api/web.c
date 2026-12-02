@@ -1017,6 +1017,7 @@ int web_start(void) { return start_at(web_config(NULL).listen); }
 
 int web_restart(const char *listen, char *err, size_t cap)
 {
+    api_settle();
     web_stop();
     int rc = start_at(listen);
     api_server_moved(1, listen, rc < 0, err != NULL, err, cap);

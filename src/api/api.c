@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -704,9 +705,37 @@ static int send_denied(struct mg_connection *conn, unsigned missing)
     return send_json(conn, 403, doc);
 }
 
+static atomic_int g_answering;          /* requests inside request_handler (api_settle) */
+#define SETTLE_MS 2000
+
+void api_settle(void)
+{
+    for (int ms = 0; ms < SETTLE_MS && atomic_load(&g_answering) > 0; ms += 10) usleep(10000);
+}
+
+static int answer(struct mg_connection *conn);
+
 static int request_handler(struct mg_connection *conn, void *cbdata)
 {
     (void)cbdata;
+    atomic_fetch_add(&g_answering, 1);
+    struct timespec a, b;
+    clock_gettime(CLOCK_MONOTONIC, &a);
+    int rc = answer(conn);
+    clock_gettime(CLOCK_MONOTONIC, &b);
+    atomic_fetch_sub(&g_answering, 1);
+    long ms = (long)(b.tv_sec - a.tv_sec) * 1000 + (b.tv_nsec - a.tv_nsec) / 1000000;
+    if (ms >= 1000 && vg_debug()) {
+        /* VIGIL_DEBUG: one that took long (a request not answered for
+         * 10 s, seen on CI runners only) */
+        const struct mg_request_info *ri = mg_get_request_info(conn);
+        vg_log("api: debug: %s %s took %ld ms", ri->request_method, ri->local_uri, ms);
+    }
+    return rc;
+}
+
+static int answer(struct mg_connection *conn)
+{
     const struct mg_request_info *ri = mg_get_request_info(conn);
     const char *uri = ri->local_uri, *m = ri->request_method;
     int get = !strcmp(m, "GET") || !strcmp(m, "HEAD");
@@ -1320,6 +1349,7 @@ int api_restart(const char *listen, char *err, size_t cap)
     config_get(c);
     int auth = c->api.auth;
     free(c);
+    api_settle();
     api_stop();
     int rc = start_at(listen, auth);
     api_server_moved(0, listen, rc < 0, err != NULL, err, cap);

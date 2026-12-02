@@ -344,7 +344,7 @@ void onvif_ev_set_self_port(int port) { atomic_store(&g_self_port, port); }
 static int debug_on(void)
 {
     static int on = -1;
-    if (on < 0) on = getenv("VIGIL_DEBUG") != NULL;
+    if (on < 0) on = vg_debug();
     return on;
 }
 

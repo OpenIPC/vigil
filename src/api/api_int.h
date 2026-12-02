@@ -19,6 +19,11 @@ int send_text(struct mg_connection *conn, int status, const char *text, const ch
 int send_json(struct mg_connection *conn, int status, cJSON *doc);
 int send_error(struct mg_connection *conn, int status, const char *msg, const schema_errors_t *errs);
 int method_not_allowed(struct mg_connection *conn, const char *allow);
+/* Before a server stops to move (api.listen, web.listen): the requests
+ * still being answered by the API's handlers, on either server, get up to
+ * two seconds to finish. The request that moved it is one of them: mg_stop
+ * cut its answer short (the client saw the connection close). */
+void api_settle(void);
 
 /* The request body, NUL-terminated (free it); NULL with *status set. */
 char *read_body(struct mg_connection *conn, size_t *len, int *status);

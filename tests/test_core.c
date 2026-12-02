@@ -3896,6 +3896,22 @@ static void test_channel_stream_states(void)
     channels_status(0, &st);
     CHECK(!strcmp(st.name, "Gate") && !strcmp(st.title, "Front door"), "configured name: '%s' (title '%s')",
           st.name, st.title);
+    /* A camera that is not running (one that cannot start, as one
+     * restarting for a new configuration): its name all the same. The
+     * live view took "" from a channel restarting under it. */
+    cc.cams[1] = CAM("nosuchproto://10.0.0.9/");
+    cc.names[1] = "Yard";
+    cc.n = 2;
+    CHECK(channels_apply(&cc) == 1, "a camera that cannot start");
+    channel_status_t st1;
+    channels_status(1, &st1);
+    CHECK(!st1.configured && !strcmp(st1.name, "Yard"), "... keeps its name while not running: '%s'", st1.name);
+    cc.cams[1] = NULL;
+    cc.names[1] = NULL;
+    cc.n = 1;
+    CHECK(channels_apply(&cc) == 0, "and gone again");
+    channels_status(1, &st1);
+    CHECK(!st1.name[0], "... its name gone with it ('%s')", st1.name);
     channels_stop();
 
     /* The other way round: the sub-stream refused. Full screen shows the
