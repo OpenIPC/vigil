@@ -20,13 +20,33 @@ jobs:
       - name: Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake libyaml-dev libmbedtls-dev ffmpeg python3-cryptography python3-gi \
+          sudo apt-get install -y cmake libyaml-dev libmbedtls-dev ffmpeg python3-cryptography python3-gi gdb \
             gir1.2-gst-rtsp-server-1.0 \
             gstreamer1.0-plugins-ugly gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
       - name: Build
-        run: cmake -S . -B build -DVIGIL_PLATFORM=generic && cmake --build build -j
+        # -g: a test that finds vigild stuck prints every thread's backtrace
+        # (tests/diag.py), with the names of vigil's own functions.
+        run: cmake -S . -B build -DVIGIL_PLATFORM=generic -DCMAKE_C_FLAGS=-g && cmake --build build -j
       - name: Test
+        # vigild's lines timed and its debug on: a failure seen only on a
+        # runner says, in the log below, when and where the time went.
+        env:
+          VIGIL_LOG_TIME: "1"
+          VIGIL_DEBUG: "1"
         run: cd build && ctest --output-on-failure
+      - name: Keep what the failed tests left
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-logs
+          retention-days: 14
+          if-no-files-found: ignore
+          path: |
+            build/Testing/Temporary/LastTest.log
+            build/tests/vigil-*/**/*.log
+            build/tests/vigil-*/**/*.yaml
+            build/tests/vigil-*/**/*.mkv
+            build/tests/vigil-*/**/*.txt
 
   rockchip:
     # The rockchip platform (MPP + RGA + DRM + LVGL UI) on an arm64 runner:

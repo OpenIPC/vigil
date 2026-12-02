@@ -78,7 +78,7 @@ def listening(port, secs=15):
 def jlines(path):
     try:
         with open(path) as f:
-            return [json.loads(line) for line in f if line.strip()]
+            return [json.loads(line) for line in f if line.endswith("\n") and line.strip()]
     except OSError:
         return []
 

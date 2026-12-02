@@ -291,7 +291,12 @@ def main():
     vd, log, log_path, ok = start("vigild3")
     try:
         check(ok, "restarted with the disk")
-        time.sleep(1.5)
+
+        def saved_there():
+            st_, o = api.json("GET", "/api/v1/logs/operations?limit=1000")
+            return st_ == 200 and any(e["action"] == "config_saved" and e["detail"].startswith("ui:")
+                                      for e in o["entries"])
+        wait_for(saved_there, 10)       # the log read back from the disk: not at a fixed 1.5 s
         st, ops3 = api.json("GET", "/api/v1/logs/operations?limit=1000")
         ids = [e["id"] for e in ops3["entries"]]
         check(st == 200 and ops3["disk"] == logdir and len(ids) == len(set(ids)), "no doubles in the answer")

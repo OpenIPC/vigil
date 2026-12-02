@@ -2,6 +2,7 @@
 /* sys_fake.c — a fake system for src/sys (see sys_fake.h). */
 #define _DEFAULT_SOURCE
 #include <errno.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -13,7 +14,7 @@
 
 int g_fail, g_checks;
 char   fake_root[256];
-char   fake_log[16384];
+char   fake_log[65536];
 char   fake_hostname[256];
 time_t fake_time;
 char   fake_mounted[512];
@@ -59,10 +60,23 @@ void fake_handler(const char *prog, fake_fn fn)
         }
 }
 
+/* Commands come from several threads at once (vigil's workers and
+ * timers): appended under a lock, or two lines landed in one place and
+ * one was lost ("ntpd restarted for the new servers" failed on CI). Full,
+ * it says so rather than dropping lines unseen. */
+static pthread_mutex_t g_log_mu = PTHREAD_MUTEX_INITIALIZER;
+
 static void logf_(const char *line)
 {
-    size_t n = strlen(fake_log);
-    snprintf(fake_log + n, sizeof fake_log - n, "%s\n", line);
+    pthread_mutex_lock(&g_log_mu);
+    size_t n = strlen(fake_log), want = strlen(line) + 2;
+    if (n + want <= sizeof fake_log) {
+        snprintf(fake_log + n, sizeof fake_log - n, "%s\n", line);
+    } else {
+        static int said;
+        if (!said++) fprintf(stderr, "sys_fake: the command log is full (%zu bytes): later commands not kept\n", n);
+    }
+    pthread_mutex_unlock(&g_log_mu);
 }
 
 static char g_onrun_prog[128], g_onrun_dir[256];
@@ -321,9 +335,20 @@ void fake_snapshot(const char *prog, const char *path)
     fake_snap[0] = 0;
 }
 
-int fake_ran(const char *substr) { return strstr(fake_log, substr) != NULL; }
+int fake_ran(const char *substr)
+{
+    pthread_mutex_lock(&g_log_mu);
+    int r = strstr(fake_log, substr) != NULL;
+    pthread_mutex_unlock(&g_log_mu);
+    return r;
+}
 
-void fake_clear_log(void) { fake_log[0] = 0; }
+void fake_clear_log(void)
+{
+    pthread_mutex_lock(&g_log_mu);
+    fake_log[0] = 0;
+    pthread_mutex_unlock(&g_log_mu);
+}
 
 /* ---- a fake ip and arping ---------------------------------------------------------- */
 

@@ -55,6 +55,13 @@ typedef struct rs_stream {
     uint64_t        rpos;
     pthread_cond_t  room;
     int             ratectl;        /* the client's Rate-Control (sender reports as RTP timing), else zeros */
+    /* With Rate-Control, the clock the player paces by, for the sender
+     * reports: at monotonic `clk_at` it read `clk_us` (us of RTP time past
+     * the bases). Not the last packet's send time: a late send moved the
+     * reports' mapping, and a client that follows them jumped its times. */
+    uint64_t        clk_at;         /* 0: none (live, or nothing played yet) */
+    int64_t         clk_us;
+    uint32_t        clk_vbase, clk_abase;
     int             bye;            /* all sent: an RTCP BYE once the client has it all */
 } rs_stream_t;
 

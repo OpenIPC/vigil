@@ -23,7 +23,7 @@ extern int g_fail, g_checks;
     fprintf(stderr, "FAIL %s:%d: ", __FILE__, __LINE__); fprintf(stderr, __VA_ARGS__); fputc('\n', stderr); } } while (0)
 
 extern char fake_root[256];
-extern char fake_log[16384];
+extern char fake_log[65536];
 
 /* The last sethostname / settime / mount (data included) / umount. */
 extern char   fake_hostname[256];

@@ -1085,6 +1085,9 @@ int rec_pool_mount(rec_pool_t *p, const rec_pool_cfg_t *cfg, time_t now)
     snprintf(p->media, sizeof p->media, "%s", kind);
     p->flush_s = cfg->flush_s ? cfg->flush_s : fl;
     p->state = readonly ? RP_READONLY : RP_READY;
+    if (vg_debug())
+        vg_log("rec: debug: %s: %s, %u of %u chunks, media %s", p->dir, readonly ? "read only" : "ready", p->n, p->want,
+               kind);
     if (readonly && cfg->readonly)
         snprintf(p->why, sizeof p->why, "read only (%s's pool)", id.host[0] ? id.host : id.owner[0] ? id.owner : "a recorder");
     else if (readonly)
@@ -1316,10 +1319,17 @@ static int chunk_open(rec_pool_t *p, rec_wstream_t *w, int cam, int stream, int6
         /* Full, or no chunk ready yet (being made, or not read back by
          * the rebuild yet): only the first is "disk full". */
         w->full = !(p->n < p->want || p->rebuilding);
+        if (vg_debug() && w->dbg_no_chunk++ % 25 == 0)
+            vg_log("rec: debug: CAM%d%s: no chunk to open (%u of %u made, rebuilding %d, full %d; refused %u)", cam + 1,
+                   stream ? " sub" : "", p->n, p->want, p->rebuilding, w->full, w->dbg_no_chunk);
         pthread_mutex_unlock(&p->mu);
         return -1;
     }
     w->full = 0;
+    if (vg_debug())
+        vg_log("rec: debug: CAM%d%s: chunk %u opened (%u of %u made; refused %u before)", cam + 1, stream ? " sub" : "",
+               (unsigned)idx, p->n, p->want, w->dbg_no_chunk);
+    w->dbg_no_chunk = 0;
     rec_chunk_t old = p->tab[idx];
     p->tab[idx].state = RC_OPEN;        /* taken: no other stream picks it */
     p->tab[idx].use = old.use + 1;
@@ -2515,11 +2525,20 @@ void rec_pool_prealloc(rec_pool_t *p, volatile int *stop)
             pthread_mutex_unlock(&p->mu);
             return;
         }
+        struct timespec pa;
+        clock_gettime(CLOCK_MONOTONIC, &pa);
         int rc = need ? posix_fallocate(fd, 0, p->chunk_bytes) : 0;
         if (rc == EOPNOTSUPP || rc == EINVAL || rc == ENOSYS)
             rc = zero_fill(fd, st.st_size, p->chunk_bytes, stop) < 0 ? errno : 0;
         else if (!rc && need)
             rc = fdatasync(fd) < 0 ? errno : 0;
+        if (vg_debug()) {
+            struct timespec pb;
+            clock_gettime(CLOCK_MONOTONIC, &pb);
+            vg_log("rec: debug: %s: chunk %u of %u made in %ld ms (%s)", p->dir, i, want,
+                   (long)((pb.tv_sec - pa.tv_sec) * 1000 + (pb.tv_nsec - pa.tv_nsec) / 1000000),
+                   rc ? strerror(rc) : need ? "allocated" : "there");
+        }
         close(fd);
         if (rc) {
             if (!*stop) rec_note("cannot allocate %s: %s", path, strerror(rc));

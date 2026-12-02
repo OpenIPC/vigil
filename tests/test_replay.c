@@ -261,6 +261,26 @@ static void test_probe(void)
           "probe H.265");
     CHECK(rr_probe(&g_pool, 2, 0, T0 + 5 * S, 1, &f, &at) == 0 && f.ai.codec == VG_AUDIO_PCMA, "probe: the sound");
     CHECK(rr_probe(&g_pool, 9, 0, T0, 1, &f, &at) < 0, "a camera without recordings: none");
+    {
+        /* Back from the newest instant recorded (GetRecordings' sound): the
+         * fragments' times are whole milliseconds, cut short, so the last one
+         * can end over a millisecond before the span says (30 fps, off a
+         * millisecond). */
+        uint64_t t = T0 + 300 * S + 777;
+        for (int i = 0; i < 30 * 6; ++i, t += 33367) {
+            feed(&g_pool, &g_h264, i, 4, t);              /* camera 5 */
+            if (i % 30 == 29) rec_pool_tick(&g_pool, (time_t)(t / S), t);
+        }
+        rec_span_t *sp = NULL;
+        int n = rec_q_spans(&g_pool, 5, 0, T0 + 300 * S, T0 + 310 * S, &sp);
+        uint64_t end = n > 0 ? sp[n - 1].to_us : 0;
+        free(sp);
+        int bad = 0;
+        for (uint64_t back = 0; back < 3000 && end; back += 100)
+            bad += rr_probe(&g_pool, 5, 0, end - back, -1, &f, &at) < 0;
+        CHECK(end && !bad, "probe back from the newest instant recorded: found (%d of 30 not; %d spans, end +%.3f s)", bad, n,
+              end ? rel(end) : 0.0);
+    }
     CHECK(rr_probe(&g_pool, 1, 0, 0, 1, &f, &at) == 0 && at == T0, "probe from 0: the oldest video (+%.2f s)",
           rel(at));
 }

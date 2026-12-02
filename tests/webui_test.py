@@ -234,7 +234,12 @@ class Chrome:
     def __init__(self, exe, tmp, w, h, extra=()):
         self.prof = tempfile.mkdtemp(prefix="chrome-", dir=tmp)
         port = free_port()
+        # Only local servers, as the machine is: no proxy (one set for the
+        # desktop sent http://vigil-nvr.test, mapped here, to it), and a fake
+        # sound output (with a desktop's sound server Chromium could not
+        # open, an AudioContext stood still, and talk never got a sample).
         self.p = subprocess.Popen([exe, "--headless=new", "--no-sandbox", "--disable-gpu", "--no-first-run",
+                                   "--no-proxy-server", "--disable-audio-output",
                                    "--autoplay-policy=no-user-gesture-required", "--remote-debugging-port=%d" % port,
                                    "--user-data-dir=" + self.prof, "--window-size=%d,%d" % (w, h),
                                    "--hide-scrollbars"] + list(extra) + ["about:blank"],

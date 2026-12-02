@@ -77,7 +77,7 @@ def listening(port, secs=15):
 def jlines(path):
     try:
         with open(path) as f:
-            return [json.loads(line) for line in f if line.strip()]
+            return [json.loads(line) for line in f if line.endswith("\n") and line.strip()]
     except OSError:
         return []
 
@@ -251,8 +251,13 @@ def main():
         for ch, typ in ((1, "human"), (1, "human"), (3, "vehicle"), (1, "motion")):
             api(api_port, "POST", "/api/v1/channels/%d/events" % ch, {"events": [typ]})
             time.sleep(0.3)
-        time.sleep(1.5)
-        st, d = api(api_port, "GET", "/api/v1/ai/events?from=%d&to=%d" % (t0 - 5, t0 + 60))
+        # found once the alarm log has them: polled, not a fixed 1.5 s
+        end = time.time() + 15
+        while True:
+            st, d = api(api_port, "GET", "/api/v1/ai/events?from=%d&to=%d" % (t0 - 5, t0 + 60))
+            if (d and d.get("total", 0) >= 3) or time.time() >= end:
+                break
+            time.sleep(0.2)
         evs = d.get("events", []) if d else []
         check(st == 200 and d["total"] >= 3 and all(e["source"] == "alarm_log" for e in evs),
               "the events found in the alarm log: %s" % [(e["camera"], e["type"]) for e in evs])

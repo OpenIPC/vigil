@@ -285,7 +285,13 @@ def run(vigild, data, secs, here, tmp, procs):
     st, j = api.json("POST", "/api/v1/backup/jobs", {"cameras": [1, 2], "from": frm, "to": to, "dest": usb,
                                                      "gaps": "split", "split_mb": 1})
     st, j = api.json("DELETE", "/api/v1/backup/jobs/%d" % j["id"]) if st == 202 else (st, None)
-    time.sleep(1)
+
+    def gone():
+        st_, jj = api.json("GET", "/api/v1/backup/jobs/%d" % j["id"])
+        left = [n for n in os.listdir(os.path.join(usb, "vigil-backup")) if n.endswith(".part")]
+        return jj and jj["state"] == "cancelled" and not left
+    if j:
+        wait_for(gone, 10)              # the worker stops between writes: not at a fixed 1 s
     st, j = api.json("GET", "/api/v1/backup/jobs/%d" % j["id"]) if j else (0, None)
     parts = [n for n in os.listdir(os.path.join(usb, "vigil-backup")) if n.endswith(".part")]
     check(j and j["state"] == "cancelled" and not parts, "cancelled: %s, no part file left (%s)" %

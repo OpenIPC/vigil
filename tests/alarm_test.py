@@ -167,7 +167,7 @@ def main():
 
     def ptz_lines():
         try:
-            return [json.loads(l) for l in open(ptz_log) if l.strip()]
+            return [json.loads(l) for l in open(ptz_log) if l.endswith("\n") and l.strip()]
         except OSError:
             return []
 
