@@ -40,12 +40,31 @@ static void area_join(lv_area_t *acc, int *have, const lv_area_t *a)
     if (a->y2 > acc->y2) acc->y2 = a->y2;
 }
 
+/* Premultiplied on the way out. VOP2 blends a UI pixel as src + (1 - a) * dst
+ * whatever the plane's "pixel blend mode" says, and LVGL leaves colour in
+ * pixels it made fully transparent (the inside of a "C" next to its
+ * outline, measured on an RK3588: alpha 0, near white): straight, those
+ * showed as white blots in the text over the video. */
 static void copy_out(rk_buf_t *dst, const lv_area_t *a)
 {
-    size_t row = (size_t)lv_area_get_width(a) * 4;
-    for (int32_t y = a->y1; y <= a->y2; ++y)
-        memcpy(dst->map + (size_t)y * dst->pitch + (size_t)a->x1 * 4,
-               u.shadow + ((size_t)y * u.w + (size_t)a->x1) * 4, row);
+    int32_t w = lv_area_get_width(a);
+    for (int32_t y = a->y1; y <= a->y2; ++y) {
+        const uint8_t *s = u.shadow + ((size_t)y * u.w + (size_t)a->x1) * 4;
+        uint8_t *d = dst->map + (size_t)y * dst->pitch + (size_t)a->x1 * 4;
+        for (int32_t x = 0; x < w; ++x, s += 4, d += 4) {
+            uint32_t al = s[3];
+            if (al == 255) {
+                memcpy(d, s, 4);
+            } else if (al == 0) {
+                memset(d, 0, 4);
+            } else {
+                d[0] = (uint8_t)((s[0] * al + 127) / 255);
+                d[1] = (uint8_t)((s[1] * al + 127) / 255);
+                d[2] = (uint8_t)((s[2] * al + 127) / 255);
+                d[3] = (uint8_t)al;
+            }
+        }
+    }
 }
 
 static void flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px)
