@@ -1,0 +1,56 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* hi_afe.h — a HiSilicon DVR board's analog decoder chips through vigil's
+ * analog front end (src/platform/afe, docs/afe.md), for a platform's
+ * capture pipeline: the chips found once, set up for a mode's plan, their
+ * inputs' signal and format read by a thread, the cameras' coax controls
+ * and the picture adjustments (hal_analog.h), all under one lock so that
+ * one thread at a time selects the chips' register banks.
+ *
+ * SoC-neutral: the platform names the bus (/dev/i2c-N, or HiSilicon's
+ * /dev/gpioi2c) and the limits of its capture unit. Used by hi3521a; the
+ * same steps are in hi3520dv200's hi_video_pipe.c. */
+#ifndef HI_AFE_H
+#define HI_AFE_H
+
+#include "afe_plan.h"
+#include "hal_analog.h"
+#include "hal_capture.h"
+
+#define HI_AFE_IN_MAX 16                    /* inputs counted over every chip */
+
+/* The chips on `bus` (a Linux i2c-dev path; NULL: /dev/gpioi2c), found
+ * once, `soc` naming the log's lines: their number (0: none, an NVR).
+ * `hisi`: the i2c-dev is HiSilicon's i2c-hisilicon controller
+ * (afe_i2c_open_hisi).
+ * `wire` (may be NULL) then says which of each chip's ports the board
+ * sends to VI (afe_dev_t.wired). */
+int hi_afe_probe(const char *soc, const char *bus, int hisi, void (*wire)(afe_dev_t *devs, int n));
+const afe_dev_t *hi_afe_chips(int *n);
+
+/* The plan for `inputs` at class `cls` on at most `max_ports` ports of
+ * `max_khz` each (up to `max_khz_dual` on both edges, 0: never), at PAL /
+ * 25 fps (what the pools are sized for), from the chips' capabilities
+ * alone. 0, or -1. */
+int hi_afe_plan(const char *cls, int inputs, unsigned max_khz, unsigned max_khz_dual, int max_ports, afe_plan_t *p);
+
+/* Every chip initialised, the inputs' cameras asked their frame rate and
+ * signal (a camera at 30 fps, or TVI, picks that variant of the class),
+ * then the plan made and set up. 0, or -1. */
+int hi_afe_bringup(const char *cls, int inputs, unsigned max_khz, unsigned max_khz_dual, int max_ports,
+                   afe_plan_t *p);
+
+/* The signal thread (video loss once a second, the format every few
+ * seconds) on, and off with the inputs forgotten. */
+void hi_afe_signal_start(void);
+void hi_afe_signal_stop(void);
+/* What the chip says of input `in` (hal_cap_status). */
+void hi_afe_status(int in, hal_cap_status_t *st);
+
+/* hal_analog.h through the chips. */
+unsigned hi_afe_analog_caps(int in);
+unsigned hi_afe_coax_cmds(int in);
+int hi_afe_coax_protocol(int in, const char *proto, char *now, unsigned cap);
+int hi_afe_coax_send(int in, int cmd);
+int hi_afe_pic_set(int in, int which, int value);
+
+#endif /* HI_AFE_H */

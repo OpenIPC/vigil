@@ -1,22 +1,28 @@
 # HiSilicon
 
-Two HiSilicon recorder SoCs are supported. They share the display code in
+Four HiSilicon recorder platforms are supported. They share code in
 `src/platform/hisilicon/common/`:
 
 - `hi_display.c`: the MPP system (SYS/VB), the VO display device, the
   video layer and HDMI.
 - `hal_ui_hifb.c`: the UI on the hifb framebuffer.
+- `hal_hi_mpp.c`: the whole HAL of hi3536dv100, hi3521a and hi3521dv100,
+  whose MPP is one generation (VO layers, private decoder pools, VPSS group crops);
+  each SoC's differences are its `hi_soc.h`.
+- `hi_afe.c`: a DVR board's decoder chips through the
+  [analog front end](../afe.md) (hi3521a, hi3521dv100; hi3520dv200 has
+  the same steps in its `hi_video_pipe.c`).
 
-| | hi3536dv100 | hi3520dv200 |
-|---|---|---|
-| Role | NVR: decodes network cameras | NVR, and DVR: four analog inputs encoded, with network cameras beside them |
-| `VIGIL_PLATFORM` | `hi3536dv100` | `hi3520dv200` |
-| SDK | Hi3536DV100_SDK_V2.0.2.0, linked statically | MPP V2.0.5.1 from the OpenIPC toolchain |
-| C library | glibc | musl |
-| UI format | ARGB8888 | RGB565 |
-| Status | verified on hardware | NVR verified on hardware; DVR: only 4x AHD 720P25 capture, display and encoding, through the vendor's chip driver ([Verified](#verified-1)) |
+| | hi3536dv100 | hi3520dv200 | hi3521a | hi3521dv100 |
+|---|---|---|---|---|
+| Role | NVR: decodes network cameras | NVR, and DVR: four analog inputs encoded, with network cameras beside them | NVR, and DVR: up to eight analog inputs (Hi3521A; four on the Hi3520DV300) | NVR (H.264 and H.265), and DVR: up to eight analog inputs (Hi3521DV100; four on the Hi3520DV400) |
+| `VIGIL_PLATFORM` | `hi3536dv100` | `hi3520dv200` | `hi3521a` (`HI3521A_MODEL` hi3521a or hi3520dv300) | `hi3521dv100` (`HI3521DV100_MODEL` hi3521dv100 or hi3520dv400) |
+| SDK | Hi3536DV100_SDK_V2.0.2.0, linked statically | MPP V2.0.5.1 from the OpenIPC toolchain | Hi3521A_SDK_V1.0.5.0, linked statically | Hi3521DV100_SDK_V2.0.4.0, shared, through glibc-compat |
+| C library | glibc | musl | glibc | musl |
+| UI format | ARGB8888 | RGB565 | ARGB8888 | ARGB8888 |
+| Status | verified on hardware | NVR verified on hardware; DVR: only 4x AHD 720P25 with vigil driving the NVP6134 (capture, display, main and sub-streams, JPEG snapshots, signal) ([Verified](#verified-1)) | cross-built; the UI in emulation; nothing on hardware ([below](#hi3521a-hi3521a-and-hi3520dv300)) | cross-built; the UI in emulation; nothing on hardware ([below](#hi3521dv100-hi3521dv100-and-hi3520dv400)) |
 
-On both, video and UI are separate hardware layers. VO shows the video
+On all of them, video and UI are separate hardware layers. VO shows the video
 (decoder or input → VPSS scaler → VO channel per tile). The UI is drawn in
 hifb `/dev/fb0` above it, and tiles are made see-through with hifb's
 colour key: the UI paints them magenta (`0xFF00FF`), and the hardware shows
@@ -365,14 +371,23 @@ chip's register banks). Per mode, `src/platform/hisilicon/hi3520dv200/`:
 - **Encoding:** an H.264 encoder per input bound straight to its VI
   channel at the captured size (2 Mbit/s at 720P, in proportion
   otherwise), and, when an input's sub-stream is recorded
-  (`record_sub`), VI's minor output at a quarter of the picture into a
-  second encoder. Their access units go into the recording pool like a
-  camera's.
+  (`record_sub`), its VPSS group's PRE0 channel, which scales to the
+  encoder bound to it (a quarter of the picture), into a second encoder,
+  as the SDK's 720p sample (`sample_venc`) takes its sub-stream. Not VI's
+  minor output: on Hi3520D that is "MixCap", the channel's frames shared
+  between the two outputs by frame rate, and its driver refuses a minor
+  height other than the capture's (`SetChnMinorAttr` 0xa0108003, illegal
+  parameter: "it must be same as stCapRect.u32Height:720 when enCapSel:2"
+  in `/dev/logmpp`). Their access units go into the recording pool like
+  a camera's.
 - **Signal:** each chip's video loss read once a second, an input's
   detected format every few seconds: the channel says "no signal"
   (status `no_video`) or its format (`AHD 720P25`).
 - **Snapshots** of an input: a JPEG channel bound to its VI channel for
-  one picture (`HI_MPI_VENC_StartRecvPicEx`), at the captured size.
+  one picture (`HI_MPI_VENC_StartRecvPicEx`), at the captured size. Its
+  stream buffer is at least the picture's pixels: `jpege.ko` refuses less
+  (`CreateChn` 0xa0078003, "Buffer [460800] not enough!At least 921600"
+  at 1280x720).
 - **Pools** (`hi_dvr_pools`): the histograms, five blocks of the
   captured picture an input (at least a 2x2 tile's size, for VPSS's
   tiles), three of the sub-stream's, and the decoders' 720p blocks (12
@@ -396,14 +411,61 @@ from U-Boot. Not from `/tmp`: with 32 MB for Linux the copy in RAM leaves
 too little, and the board stopped answering when tried.
 
 **Memory split:** the Mode sets U-Boot's `osmem` (Linux's share;
-load_hisilicon gives the rest of `totalmem` to the MMZ) and reboots: 4x720P
-needs 64 MB of MMZ on a 128 MB board, 4x960H 48, 4x720P with an IP 1080P
-camera 80 (`tests/test_dvr_plan.c` lists every row). The split takes
-effect only where the saved `bootargs` pass `mem=${osmem}` (OpenIPC's
-U-Boot does; a fixed `mem=` refuses the change). `sdktype` (the load
-script's capture clock dividers and memory priorities) stays as it is:
-the 4x720P run used its default (`8d1`), the other formats' rates are no
-faster, and the SDK has no setting for two 1080P inputs.
+load_hisilicon gives the rest of `totalmem` to the MMZ, `mmz.ko` at
+`0x80000000 + osmem`, any whole MB) and reboots. The MMZ a mode gets is
+what it allocates, worked out from its parts (`hi_dvr_mode_mmz_kb`,
+`hi_dvr_plan.c`), and a 2 MiB margin, in whole MB; Linux has the rest.
+The parts as `/proc/media-mem` lists them on the Xiongmai DVR (every
+allocation whole 4 KiB pages), the formulas checked against 4x720P,
+4x960H, 4xD1, 4x720N, 2x720P with an IP 1080P camera and 2x960H with two,
+to the KiB (`tests/test_dvr_plan.c`):
+
+| Part | MMZ | 4x720P |
+|---|---|---|
+| The modules, at load (load_hisilicon's sizes; vigild adds them up from `/proc/media-mem` when it starts) | hifb 8100 + 1620 + 1620 + 32 KiB, TDE 2672 (its 800x600 buffer), higo_log 52 | 14096 KiB |
+| VO's tables and channels, IVE's queues | 140 KiB | 140 |
+| VO's composed pictures | 3 (`HI_MPI_VO_SetDispBufLen`, was the driver's 4) x 1920x1080 SP420 | 9116 |
+| Common pools (each block 2048 bytes more) | VPSS histograms 6 a group; 5 pictures an input (VI's, held by VPSS and the encoder), 2 sub-stream pictures an input (was 3); none for the decoders (was 3 720p pictures a camera, 12 for an NVR: never taken, their VPSS feeds VO's composed pictures) | 200 + 27040 + 2776 |
+| VENC's registration pool | 4 KiB (was 768 KiB x 10, never a block taken) | 4 |
+| An H.264 encoder (each input, each sub-stream) | stream buffer (3/4 of the pixels) and 12 KiB, context 12 KiB, its own pool of 2 pictures (`H264eVBSource=1`) | 4 x 3400 + 4 x 888 |
+| An input's VPSS group | noise reduction 2 pictures and 1/8 of one (64-byte stride), "model buf" 164 KiB; CVBS: the de-interlacer, a luma plane | 4 x 2980 |
+| The snapshot channel | the pixels, and 16 KiB | 916 |
+| An IP camera's decoder (1080p) | vfmw once 736 KiB; context and buffers 332 KiB, `_Scd` a raw picture (smaller is refused), `_Vdh` the camera's references + 1 shown (`s32DisplayFrameNum`, was the driver's 2) + 1 decoded (1920x1088), `_StreamBuf` 5/4 of the pixels, its VPSS group's 164 KiB: 15260 KiB with 1 reference (was 18320). Costed with 1; a camera with more gets its decoder where the MMZ has room, else "no decoder" | |
+| Margin | 2048 KiB | 2048 |
+| **Total** | | **85408 KiB: 84 MB, Linux 44** |
+
+What vigild took before (the same run, `mem=32M`): 89.6 of 96 MB; Linux
+had 28 MB, and the OOM killer ended vigild twice.
+
+Linux's least (`HI_DVR_OS_MIN_MB`, 42 MB): measured at the heaviest load,
+an NVR's four decoded cameras with two RTSP clients and snapshots at
+`mem=42M`: the kernel reserves 4.9 MB, 31.2 MB in use (vigild 19-21 MB;
+the kernel's slab, the MPP modules and the other daemons 11.4 MB with the
+caches dropped), some 4 MB of page cache for vigild's code: 40, and 2 to
+spare. An analog mode takes less (vigild 9-13 MB at 4x720P).
+
+The decoder opens three 1080p H.264 cameras at once: a fourth's
+`VDEC_CreateChn` fails (`/dev/logmpp`: "valg alloc mmz buffer failed",
+its stream buffer) with 18 MB of the MMZ free, while a fourth at 720p
+opens. The Mode offers three 1080P cameras at most (`dec_px_s`); an NVR's
+channels are not classed, and its four run where one is smaller.
+
+The rows on a 128 MB board (media / Linux MB): 4x720P 84/44, 4x960H
+63/65, 4xD1 57/71, 4x720N 57/71, 2x1080N 59/69, 2x720P + 2 IP 1080P
+86/42, 4x960H + 1 IP 79/49, 2x960H + 2 IP 75/53, 4x720N or 4xD1 + 1 IP
+73/55, 2x720N or 2xD1 + 2 IP 72/56, 2x1080N + 1 IP 75/53, 2 IP 56/72; an
+NVR: 1 camera 41/87, 4 cameras 86/42 (the estimate before: 4x720P 64,
+4x960H, 4xD1 and 4x720N 48, an NVR's four 80). Not offered: 4x1080N
+(91) and 2x1080P (92) leave Linux less than its 42, as does 4x720P with
+an IP camera (100). Not run: analog inputs 1080 lines high, costed with
+their height aligned to 16 as the others are.
+
+The split takes effect only where the saved `bootargs` pass
+`mem=${osmem}` (OpenIPC's U-Boot does; a fixed `mem=` refuses the change).
+`sdktype` (the load script's capture clock dividers and memory priorities)
+stays as it is: the 4x720P run used its default (`8d1`), the other
+formats' rates are no faster, and the SDK has no setting for two 1080P
+inputs.
 
 Platform notes:
 
@@ -478,13 +540,59 @@ the chip set up by the vendor's `nvp6134_ex` (AHD 720P25, 2-mux 720P
 ports, through its `/dev/nc_vdec`): all four inputs live at 1280x720
 H.264 25 fps (`GET /api/v1/status`), the camera in CAM1's tile at its
 shape at 1080p, its stream decoded from `rtsp://…/ch1/main`. That is all
-that has run of the DVR. Not run on a board since: vigil setting the chip
-itself (the analog front end in the vendor driver's place), every format
-but AHD 720P25, analog inputs beside decoded cameras, the sub-streams
-(VI's minor outputs), the JPEG snapshots, the inputs' signal status, the
-pools as the mode sizes them, the memory split per mode, recording the
-inputs to a disk, NVP6114 boards. `scripts/hisilicon/hi3520dv200-board-test.sh`
-is the kit for the next run.
+that has run through the vendor's driver.
+2026-12-02, the same board and camera, vigil driving the chip itself
+([afe.md](../afe.md#verified): its registers against the vendor
+driver's) at 4x AHD 720P25, 2-mux, the vendor's module unloaded,
+vigild from NFS (`scripts/hisilicon/hi3520dv200-board-test.sh`, every
+check passed): the camera on HDMI, `rtsp://…/ch1/main` (1280x720) and
+`rtsp://…/ch1/sub` (640x360, 25 fps, VENC 8 bound to VPSS group 32's
+PRE0) decoded on a PC, inputs 2-4 "no signal", the snapshot from the
+VENC JPEG channel (1280x720, about 235 KiB; 0.9 s for the first, which
+creates the channel, then 80-280 ms in the log) with VI and the main
+encoder at 25.0 fps across five snapshots. MMZ: 5.4 of 96 MiB free
+(mem=32M), vigild's RSS 9.4 MiB, Linux's free memory 6.6 MiB with its
+caches. Snapshots read back from
+an analog input's tile (`?source=nvr`, VO's frame encoded here) are
+colour noise and take 2.5 s: VO's frame of a VPSS group fed by VI is not
+the SP420 that `hal_display_still` reads; not resolved. Not run on a
+board: every format but AHD 720P25, analog inputs beside decoded
+cameras, the memory split per mode, recording the inputs to a disk,
+NVP6114 boards.
+2026-12-02, the same board: an analog camera's picture in the chip
+(`PUT /api/v1/channels/1/picture`, applied from the file at start too)
+changed CAM1's RTSP picture and back; coax commands (`POST
+/api/v1/channels/1/coax`, `hal_analog.h` through the AFE under the
+signal thread's lock) went out but the camera showed no OSD menu, as
+with the vendor's own module ([afe.md](../afe.md#coax-the-cameras-controls)).
+Linux has about 28 MiB here and vigild about 10 MiB of it; with 1 MiB
+free, the kernel's OOM killer twice ended vigild while RTSP clients and
+`curl` came and went. Twice that day vigild also crashed while starting
+(SIGSEGV in `lv_event_get_layer` called from the outline labels' draw
+callback, its stack corrupt) and started fine once the page cache was
+dropped; the cause is not known.
+2026-12-02, the same board, the memory split per mode ("Memory split"
+above): what each part takes measured in `/proc/media-mem`
+and `/proc/umap/vb` at 4x720P, 4x960H, 4xD1, 4x720N, and with IP cameras
+(two H.264 1080p RTSP cameras served from a PC, one and two reference
+frames) at 2x720P + 1 and 2x960H + 2; the model matches every run to the
+KiB. 4x720P applied through `PUT /api/v1/system/mode`: `osmem` 44M,
+`mem=44M` after the reboot, MemTotal 40208 kB (was 28040), MMZ 84 MB with
+75.6 MB in use (one sub-stream running, 720p output); vigild up for 10
+minutes with RTSP clients on `ch1/main` and `ch1/sub` and a snapshot
+every 30 s: its RSS steady at 9.2 MiB, Linux about 20 MiB free with its
+caches, no OOM. 2x720P + an IP 1080P camera applied the same way:
+`mem=47M`, MMZ 81 MB, the camera decoded on its tile and served at
+`ch3/main`, 10 minutes the same, no OOM. Four RTSP cameras with no
+analog input (`mem=42M`, MMZ 86 MB): three at 1080p and a 720p one (a
+fourth at 1080p gets no decoder), 77040 KiB of the MMZ in use as the
+model says, 10 minutes with RTSP clients on two of them and a snapshot
+read back from the display every 30 s: decoder errors 0, vigild's RSS
+18.6 MiB, no OOM. VO with three composed pictures
+(`HI_MPI_VO_SetDispBufLen`) and VENC's 4 KiB registration pool ran
+without a lost frame counted. The reboot vigild asks for did not complete
+on this test set-up (`/etc` on NFS; the shutdown stops the network
+first); the plug's power cycle did it.
 
 In emulation (qemu-bench's `hi3520dv200` machine with its VOU model, the
 SDK's modules; the machine has no decoder, VPSS or audio blocks, so no
@@ -530,3 +638,325 @@ cmake --build build-hi3520
 
 `vigild` links `libmpi.so` dynamically, so the board needs the SDK's
 shared libraries. The OpenIPC firmware for this SoC ships them.
+
+## hi3521a (Hi3521A and Hi3520DV300)
+
+**Experimental: nothing of it has run on a board.** It is cross-built,
+and its NVR side has run in emulation ([Verified](#verified-2)).
+
+The Hi3521A and the Hi3520DV300 are one die: one `SC_SYSID`
+(0x3521A100), one SDK (`Hi3521A_SDK_V1.0.5.0`, Linux 3.10, no OSAL), one
+kernel and module set (OpenIPC's `hi3521a_lite` and `hi3520dv300_lite`,
+openhisilicon's `kernel/hi3521a.kbuild`). The data sheets (Brief Data
+Sheets, Issue 04) differ in what is bonded and how fast it runs:
+
+| | Hi3521A | Hi3520DV300 |
+|---|---|---|
+| CPU | Cortex-A7, 1.1 GHz | Cortex-A7, 800 MHz |
+| Codec | H.264 (BP/MP/HP) and JPEG; **no H.265** | the same |
+| Decoding | 5x1080p30 | 4x1080p30 |
+| Encoding | 4x1080p30 + 4xCIF, or 8x720p30 + 8xCIF | 4x720p30 + 4xCIF, or 8x960H + 8xCIF |
+| VI | four 8-bit BT.656 ports (2x720P a port at 148.5 MHz; 4x720P and 2x1080P at 297 MHz or dual edge) | two |
+| Output | HDMI 1.4 + VGA (one source) + CVBS, 1080p60 | the same |
+
+vigild cannot tell them apart, so the build says which one it is for
+(`-DHI3521A_MODEL=hi3521a`, the default, or `hi3520dv300`); OpenIPC's
+vigil package passes the board's model.
+
+### How it is built into vigil
+
+The MPP is hi3536dv100's generation: VO layers, decoder channels with
+their own picture pools (`VBSource=1`, `HI_MPI_VDEC_SetChnVBCnt`), VPSS
+group crops, channel-only VENC. So the HAL is the shared
+`common/hal_hi_mpp.c`, the one hi3536dv100 uses, with
+`hi3521a/hi_soc.h` for what differs:
+
+- H.264 only: an H.265 camera's tile says "No decoder" (its sub-stream
+  is H.264 on most cameras, and the core takes that one);
+- HDMI and VGA together (`VO_INTF_HDMI | VO_INTF_VGA`), at the modes
+  hi3536dv100 offers, `auto` from the monitor's EDID;
+- `HI_MPI_HDMI_Init` takes its parameters (as on hi3520dv200; `hi_display.c`);
+- the pointer on hifb's cursor layer, `/dev/fb2` (`GRAPHICS_LAYER_HC0`),
+  bound to the HD device before it starts, as the SDK's `sample_hifb` does;
+- up to 16 channels in the HAL's tables, the Mode deciding how many run.
+
+The margins, picture presets (VO's CSC), the zero channel and the
+snapshots read back from VO, HDMI sound on AO device 1 and talk through a
+TLV320AIC31 are hi3536dv100's code unchanged.
+
+**The SDK's userspace is uClibc-only** (`libmpi.so` needs `libc.so.0`),
+and OpenIPC's image is glibc, so vigild links the static archives
+(`libmpi.a`, `libhdmi.a`, `libjpeg.a` and the audio ones) into itself.
+What `libmpi.a` takes from the C library links against glibc 2.38; the one
+structure it lays out itself, `struct stat` (for `stat()` in VDEC and
+VENC), is 88 bytes in both on ARM (its stack frame, read from the
+disassembly). Its JPEG decoder's `setjmp` buffer would not be, but vigil
+never decodes JPEG through VDEC.
+
+### DVR: analog inputs
+
+As on hi3520dv200 (`protocol: capture`, the Mode's rows), through vigil's
+[analog front end](../afe.md#wiring-it-into-hi3521a) on `/dev/i2c-0`
+(`common/hi_afe.c`) and `hi3521a/hi3521a_pipe.c`, after the SDK's
+`sample_vio` and `sample_venc`:
+
+- **VI**: port k of the plan on VI device k (its byte of the bus:
+  `0xFF << 8k`), 1-, 2- or 4-mux; in 2-mux the second input on channel
+  4k+2 bound to way 1 (`SAMPLE_VI_MODE_8_720P`), in 1-mux channel 4k
+  (`SAMPLE_VI_MODE_4_1080P`); two 1080P a port on both clock edges
+  (`SAMPLE_VI_MODE_8_1080P`). The bus's bit order is found by trying.
+- **VPSS**, a group per input (32 + the input): channel 0 at the
+  picture's size for the main encoder and the snapshots, channel 1 at a
+  quarter for the sub-stream (`record_sub`), channel 2 in auto mode for
+  the tile. The group feeds the encoders, so its crop is never used: on an
+  analog tile fill is fit and there is no digital zoom.
+- **VENC**: an H.264 channel per input (2 Mbit/s at 720P, in proportion),
+  a sub-stream channel, one JPEG channel bound for a picture at a time.
+- **The Mode** (`hi3521a/hi3521a_plan.c`, `tests/test_hi3521a_plan.c`):
+  the formats a plan exists for on the model's ports, the encoder and the
+  decoder as the data sheets rate them, 720P and 1080P IP classes, eight
+  IP cameras (four on the Hi3520DV300). The media memory per row is
+  estimated from what vigild allocates (the SDK samples' pools, cut to six
+  blocks an input since there is no SD output; their stream buffers, two
+  bytes a pixel) and the decoders' pools (two references): 24 MB of base,
+  15 bytes an analog pixel, 7 an IP pixel, in steps of 8 MB, the RAM 256 MB
+  (Hi3521A) or 128 MB (Hi3520DV300) unless U-Boot's `totalmem` says.
+  **None of these figures is measured.** The data sheets share one codec
+  between encoding and decoding ("4x1080p encoding + 1x1080p decoding"),
+  which the Mode's budgets do not express: a row with both at their most
+  is offered and may not run.
+
+**The decoder chips.** The SDK and OpenIPC's image support an NVP6124
+(the demo board's, the default `ad_type`) or a Techpoint TP2823, and
+boards carry the NVP6124B too; vigil's AFE drives all three
+([afe.md](../afe.md#wiring-it-into-hi3521a)), from the SDK's own drivers
+(the NVP6124B from Rockchip's), with the SDK samples' use of them: an
+NVP6124's ports 3 and 4 to VI, 2-mux 720P at 148.5 MHz
+(`SAMPLE_VI_MODE_8_720P`), 2-mux 1080P on both clock edges
+(`SAMPLE_VI_MODE_8_1080P`, `VI_CLK_EDGE_DOUBLE`). The bus is `/dev/i2c-0`
+in the one-message transfers HiSilicon's `i2c-hisilicon` driver takes
+(8-bit addresses: 0x60-0x66, the TP2823's 0x88-0x8E). On images with
+vigild, `load_hisilicon` no longer loads the vendor's `open_nvp6124` or
+`open_tp2823`: two drivers on one chip's bank register would fight. A
+board with another chip the AFE knows (NVP6134C, NVP6158C, NVP6114,
+NVP19xx) on that bus gets the same DVR path. None of it has run on a
+board.
+
+### Build
+
+```sh
+cmake -B build-hi3521a --toolchain cmake/toolchains/cross.cmake \
+      -DCROSS_PREFIX=<toolchain>/bin/arm-openipc-linux-gnueabi- \
+      -DVIGIL_PLATFORM=hi3521a -DHI3521A_SDK=<sdk root with mpp/include, mpp/lib>
+#   or -DHI3521A_INCLUDE_DIR=<openhisilicon>/kernel/include/hi3521a
+#      -DHI3521A_LIB_DIR=<the same SDK's static archives>
+#   and -DHI3521A_MODEL=hi3520dv300 for that chip
+cmake --build build-hi3521a
+```
+
+The toolchain is the one an OpenIPC `hi3521a_lite` build makes (glibc).
+The board needs `open_vdec` loaded with `VBSource=1` (OpenIPC's
+`load_hisilicon` does it when `/usr/bin/vigild` is there, on the branch
+that adds vigil to these images).
+
+### Verified
+
+Nothing on a board: there is none here. In emulation, 2026-12-02:
+qemu-bench's `hi3521a` machine (the vendor kernel, OpenIPC U-Boot, its VO,
+HDMI transmitter and JPEG decoder models; VDEC is a register bank, and
+there is no VI, VPSS, encoder or audio block), a `hi3521a_lite` image with
+vigil (9344 KB `firmware.bin` of 15808 KB, the SDK's modules loaded by
+`load_hisilicon`):
+
+- vigild starts at boot (`S95vigil`) and draws the UI on HDMI: `auto` took
+  1920x1080@60 from the model's EDID, the 1280x720 screen scaled into it,
+  the pointer on the cursor layer (`/dev/fb2`); 1080p to 720p while
+  running through the API, the UI and VO following. MMZ 30-34 MB in use.
+- Two NETIP test cameras (`tests/netip_server.py`): the H.264 one got a
+  decoder (`hi3521a: decoder 0: 640x360, 4 pictures, ~1 MiB`, VDEC
+  channel 0 started in `/proc/umap/vdec`) and its tile; the H.265 one
+  "No decoder". No picture reaches VO (the model does not decode).
+- HDMI sound: AO device 1 at 48 kHz stereo, -10 dB; AO took its eight
+  frames and no more (the machine has no audio block).
+- With U-Boot's default `osmem` (32M, `mem=32M`) Linux ran out of
+  memory with vigild and two cameras with sound (the guest stopped
+  answering, its CPU in page reclaim); with `osmem=96M` it ran. The
+  Mode's split sets `osmem` when a mode is applied; the image's default
+  is too small for vigild with cameras.
+- The analog chip, 2026-12-02 (a `hi3521a_lite` image with this vigil,
+  `load_hisilicon` loading no vendor decoder driver; the machine's
+  NVP6124B I2C model with its register trace on, `-global
+  hisi-nvp6124b.trace=on`): vigild found it over `/dev/i2c-0` in
+  i2c-hisilicon's transfers (`w 00 ff 00`, `r 00 f4 86`, `r 00 f5 00`:
+  "hi3521a: analog decoder NVP6124B at 0x60 (rev 0): 4 inputs, 2 ports").
+  The probe of the other six addresses took two minutes: each read of an
+  absent device ends in the kernel driver's FIFO timeouts in the model
+  (`hi_i2c_wait_rxfifo_notempty`); on silicon not measured. With
+  `mode: {analog: 4, analog_format: 720p, ip: 0}` and four `capture`
+  cameras the Mode was "4x720p" and the plan "inputs 1-4 AHD 720P25, 2-mux
+  on 2 ports at 148500 kHz"; the model's trace shows Rockchip's NVP6124B
+  set-up as the tables have it (the common tables, PLL 1:0x82 0x12, then
+  per channel 0:0x30+ch 0x15, 0x81+ch 0x07, bank 9 0x64 0x18 ...) and the
+  ports (0:0x56 0x10, 1:0x90 0x03, 0xC0 0x10, 0xC2 0x32, 0xCF/0xCD 0x43,
+  0xCA 0xAE), then the status reads (0:0xB8, 0xD0+ch). The model keeps
+  eight banks (`page & 7`): banks 9-0x0B land on 1-3 there, which is the
+  model's, not the chip's. VI then counted no frame ("no frame either bit
+  order"): the machine has no VI, and the pipeline retried.
+- With TP2823 there is no model: host tests only.
+
+Not run anywhere: decoding to the screen, the zero channel's and
+snapshots' pictures, VGA, talk, the DVR path past the decoder chip's
+registers (VI, VPSS, VENC, JPEG; the chip's set-up on a real chip), the
+Mode's memory figures, the Hi3520DV300 build.
+
+## hi3521dv100 (Hi3521DV100 and Hi3520DV400)
+
+**Experimental: nothing of it has run on a board.** It is cross-built,
+and its NVR side has run in emulation ([Verified](#verified-3)).
+
+The Hi3521DV100 and the Hi3520DV400 are one die (ipctool tells them apart
+by `SCSYSID0[31:24]`; the Hi3536CV100, an NVR, is a third variant, which
+OpenIPC builds as its own family and this platform does not cover), one
+SDK (`Hi3521DV100_SDK_V2.0.4.0`, Linux 3.18, OSAL), one kernel and module
+set (OpenIPC's `hi3521dv100_lite` and `hi3520dv400_lite`, openhisilicon's
+`kernel/hi3521dv100.kbuild`). No data sheet of either is at hand; what is
+known comes from the SDK:
+
+| | Hi3521DV100 | Hi3520DV400 |
+|---|---|---|
+| Codec | H.264 and H.265 encoding and decoding, JPEG (`hi_defines.h`: 4096x4096 for both) | the same |
+| Decoding | 4x1080p30 (**estimate**) | 2x1080p30 (**estimate**) |
+| Encoding | 4x1080p30 + 4xCIF (**estimate**: `sample_venc` runs four 1080P inputs) | 2x1080p30 + 2xCIF, or 4x1080N (**estimate**: the sample runs two) |
+| VI | four 8-bit BT.656 devices (`VIU_MAX_DEV_NUM`, 16 channels) | two (`SAMPLE_COMM_VI_GetMaxDev`: half for any chip ID but `HI3521D_V100`) |
+| Output | HDMI + VGA (one source, `DHD0`) + CVBS; a second HD device the samples put VGA on | the same |
+| SDK demo board | 1 GB, one NVP6134 | 512 MB, one NVP6134 |
+
+The build says which chip (`-DHI3521DV100_MODEL=hi3521dv100`, the
+default, or `hi3520dv400`; OpenIPC's vigil package passes the board's
+model). vigild logs it when the chip ID `HI_MPI_SYS_GetChipId` reports
+does not match.
+
+### How it is built into vigil
+
+The SDK's MPP headers are hi3536dv100's, file for file, but for
+`hi_defines.h`. So the HAL is the shared `common/hal_hi_mpp.c` with
+`hi3521dv100/hi_soc.h`:
+
+- H.264 and H.265 decoded, pictures up to 4096x4096 (the decoder's
+  private pools, `VBSource=1`, as on hi3536dv100);
+- HDMI and VGA together (`VO_INTF_HDMI | VO_INTF_VGA` on `DHD0`, as the
+  SDK's `sample_vio` does), `auto` from the monitor's EDID;
+- `HI_MPI_HDMI_Init` without parameters and `enDefaultMode`, no
+  `bDoubleFrame` (hi3536dv100's, `hi_display.c`);
+- the pointer on hifb's cursor layer `GRAPHICS_LAYER_HC0`, which is layer
+  3 and `/dev/fb3` on this SDK, bound to the HD device before it starts;
+  hifb must have video memory for it (`vram3_size`: OpenIPC's
+  `load_hisilicon` gives it on a vigil image);
+- HDMI sound on AO device 1 (`SAMPLE_AUDIO_INNER_HDMI_AO_DEV`), talk on AI
+  device 0 through a TLV320AIC31 where there is one;
+- up to 16 channels in the HAL's tables, the Mode deciding how many run.
+
+**The SDK's userspace is glibc-built and OpenIPC's image is musl** (the
+family's 3.18 kernel refuses the 4.9-built glibc toolchains), so the
+link is hi3520dv200's: the shared `libmpi.so` family with OpenIPC's
+`glibc-compat` (`libglibc-compat.so` first in load order for glibc's
+88-byte `struct stat`, its static `mmap` shims exported from vigild).
+The headers come from the SDK or openhisilicon
+(`kernel/include/hi3521dv100`, the same files), **not** from the OpenIPC
+toolchain's `sdk/include`, which carries an older SDK's (Hi3520D MPP V2)
+headers next to this SDK's libraries; the CMake file refuses them.
+
+### DVR: analog inputs
+
+Through vigil's [analog front end](../afe.md#wiring-it-into-hi3521dv100) on
+`/dev/i2c-0` (`common/hi_afe.c`) and `hi3521dv100/hi3521dv100_pipe.c`,
+hi3521a's steps with what this SDK's samples do differently:
+
+- **VI**: port k of the plan on VI device k, its byte of the bus by the
+  device's parity (`SAMPLE_COMM_VI_SetMask`: `0xFF000000` on an even
+  device, `0x00FF0000` on an odd one); input s of the port on channel
+  4k+s, every channel bound to its device and way (the samples bind
+  channel 4k in 1-mux themselves). 148.5 MHz a port on one edge. The
+  bus's bit order is found by trying.
+- **VPSS**, a group per input (32 + the input), channels 0 (encoder,
+  snapshots), 1 (sub-stream) and 2 (the tile), as on hi3521a: fill is fit
+  and there is no digital zoom on an analog tile.
+- **VENC**: H.264 per input (2 Mbit/s at 720P, in proportion; the chip
+  encodes H.265 too, the recordings stay H.264 as on the other DVR SoCs),
+  with this SDK's GOP attributes (normal P), a sub-stream channel, one
+  JPEG channel bound for a picture at a time.
+- **The Mode** (`hi3521dv100/hi3521dv100_plan.c`,
+  `tests/test_hi3521dv100_plan.c`): the formats a plan exists for on the
+  model's ports, the encoder and decoder figures above (**estimates**),
+  720P and 1080P IP classes, eight IP cameras (four on the Hi3520DV400),
+  the media memory as hi3521a's (24 MB of base, 15 bytes an analog pixel,
+  7 an IP pixel, steps of 8 MB), the RAM 256 MB (Hi3521DV100) or 128 MB
+  (Hi3520DV400) unless U-Boot's `totalmem` says (guesses at the boards
+  sold). **None of these figures is measured.** One codec block encodes
+  and decodes, which the Mode's separate budgets do not express.
+
+The SDK's demo boards carry an NVP6134; its other decoder driver is a
+Techpoint TP2823; the AFE drives both, on `/dev/i2c-0` in the transfers
+the kernel's `i2c-hisilicon` takes (`afe_i2c_open_hisi`). With one
+NVP6134 (two ports) four 1080P inputs have no plan at 148.5 MHz a port:
+the Mode offers 4x1080N, 4x720P and 2x1080P. OpenIPC's `load_hisilicon`
+loads no decoder chip module on this family, so the chip is vigild's.
+
+### Build
+
+```sh
+cmake -B build-hi3521dv100 --toolchain cmake/toolchains/cross.cmake \
+      -DCROSS_PREFIX=<toolchain>/bin/arm-openipc-linux-musleabi- \
+      -DVIGIL_PLATFORM=hi3521dv100 \
+      -DHI3521DV100_INCLUDE_DIR=<openhisilicon>/kernel/include/hi3521dv100 \
+      -DHI3521DV100_LIB_DIR=<toolchain>/sdk/lib
+#   and -DHI3521DV100_MODEL=hi3520dv400 for that chip
+cmake --build build-hi3521dv100
+```
+
+The toolchain is OpenIPC's `hi3521dv100` one (musl, 3.18 headers); its
+`sdk/lib` has the SDK's shared libraries and `glibc-compat`. The board
+needs `open_vdec` loaded with `VBSource=1` and hifb with `vram3_size` for
+the cursor (OpenIPC's `load_hisilicon` does both when `/usr/bin/vigild`
+is there, on the branch that adds vigil to these images).
+
+### Verified
+
+Nothing on a board: there is none here. In emulation, 2026-12-02:
+qemu-bench's `hi3521dv100` machine (OpenIPC U-Boot, the family's 3.18
+kernel, its VO, HDMI transmitter and JPEG decoder models; VDEC is a
+register bank, and there is no VI, VPSS, encoder or audio block), a
+`hi3521dv100_lite` image with vigil (9088 KB `firmware.bin` of 15808 KB,
+the SDK's modules loaded by `load_hisilicon`, `open_vdec VBSource=1`,
+hifb with the cursor layer's memory):
+
+- vigild starts at boot (`S95vigil`), the SDK's glibc `libmpi.so` loaded
+  through glibc-compat, and draws the UI on HDMI and VGA (`/proc/umap/vo`:
+  device 0, VGA + HDMI): 1280x720@60 (the model gives no EDID), then
+  1920x1080@60 through the API, the UI and VO following; the pointer on
+  the cursor layer (`/dev/fb3`).
+- Two NETIP test cameras (`tests/netip_server.py`): H.264 640x360 and
+  H.265 1920x1080 both got a decoder (`/proc/umap/vdec`: channels 0 H264
+  and 1 H265 started, `VBSource 1`, private pools of 4 and 3 pictures) and
+  their tiles. The model does not decode: no picture reaches VPSS or VO.
+  MMZ 41-48 MB in use.
+- With U-Boot's default `osmem` (32M) the guest ran out of memory with
+  vigild and the two cameras (no answer on the console or the API); with
+  `osmem=96M` it ran. As on hi3521a, the Mode's split sets `osmem` when a
+  mode is applied.
+- The kernel's I2C driver (`i2c-hisilicon.c`) takes one message a
+  transfer: the AFE's plain two-message register read was refused
+  ("Unsupported this length: 1") and found no chip. With the i2c-hisilicon
+  transport (`afe_i2c_open_hisi`, which this platform now uses) and the
+  machine's NVP6124B placed at its real address (`-device
+  hisi-nvp6124b,address=0x30`; the machine's default puts it at 7-bit
+  0x60), vigild found it (`analog decoder NVP6124B at 0x60: 4 inputs, 2
+  ports`), offered 4x1080N / 720P / 960H / 720N / D1 rows, alone and with
+  IP cameras, and started in 4x720P with two common pools (39600 KiB).
+  After that the chip stopped answering in the model (also to
+  `afe_demo probe`), so no analog channel was opened: not understood.
+
+Not run anywhere: decoding to the screen, the zero channel's and
+snapshots' pictures, talk, HDMI sound with a camera's audio, the DVR path
+past the probe (VI, VPSS, VENC, JPEG), the Mode's memory figures, the
+Hi3520DV400 build (cross-built only).

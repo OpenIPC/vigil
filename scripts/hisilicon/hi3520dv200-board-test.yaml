@@ -14,7 +14,7 @@ cameras:
   - protocol: capture
     channel: 0
     name: Input 1
-    # its quarter-size sub-stream recorded too (VI's minor output)
+    # its quarter-size sub-stream recorded too (VPSS scales it)
     record_sub: "on"
   - protocol: capture
     channel: 1

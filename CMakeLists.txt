@@ -10,7 +10,7 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 
 set(VIGIL_PLATFORM generic CACHE STRING "Target platform")
-set_property(CACHE VIGIL_PLATFORM PROPERTY STRINGS generic hi3536dv100 hi3520dv200 rockchip sigmastar)
+set_property(CACHE VIGIL_PLATFORM PROPERTY STRINGS generic hi3536dv100 hi3520dv200 hi3521a hi3521dv100 rockchip sigmastar)
 if(NOT EXISTS ${CMAKE_SOURCE_DIR}/cmake/platforms/${VIGIL_PLATFORM}.cmake)
   message(FATAL_ERROR "Unknown VIGIL_PLATFORM '${VIGIL_PLATFORM}'")
 endif()
@@ -125,6 +125,7 @@ add_library(vigil_core STATIC
   src/core/dahua_proto.c
   src/core/netip_proto.c
   src/core/overscan.c
+  src/core/analog.c
   src/core/picture.c
   src/core/plate.c
   src/core/plate_majestic.c
@@ -249,13 +250,32 @@ add_library(vigil_afe STATIC
   src/platform/afe/afe_nvp6114.c
   src/platform/afe/afe_nvp6114_seq.c
   src/platform/afe/afe_nvp6134.c
+  src/platform/afe/afe_nvp6134_coax.c
   src/platform/afe/afe_nvp6134_seq.c
   src/platform/afe/afe_nvp6158.c
   src/platform/afe/afe_nvp6158_seq.c
   src/platform/afe/afe_nvp19xx.c
   src/platform/afe/afe_nvp19xx_seq.c
+  src/platform/afe/afe_nvp6124.c
+  src/platform/afe/afe_nvp6124_seq.c
+  src/platform/afe/afe_tp2823.c
+  src/platform/afe/afe_tp2823_seq.c
+  src/platform/afe/afe_tw286x.c
+  src/platform/afe/afe_tw286x_seq.c
+  src/platform/afe/afe_tp2802_seq.c
+  src/platform/afe/afe_tp2825.c
+  src/platform/afe/afe_tp2825_seq.c
+  src/platform/afe/afe_tp_rk.c
+  src/platform/afe/afe_tp_rk_seq.c
   src/platform/afe/afe_nvp1914.c
   src/platform/afe/afe_nvp1918.c
+  # Nextchip's newer parts (docs/afe.md)
+  src/platform/afe/afe_nvp6168.c
+  src/platform/afe/afe_nvp6168_seq.c
+  src/platform/afe/afe_nvp6188.c
+  src/platform/afe/afe_nvp6188_seq.c
+  src/platform/afe/afe_jaguar1.c
+  src/platform/afe/afe_jaguar1_seq.c
   src/platform/afe/afe_plan.c)
 target_include_directories(vigil_afe PUBLIC src/platform/afe)
 add_executable(afe_demo tools/afe_demo/afe_demo.c)

@@ -1325,9 +1325,11 @@ For example:
 "analog": 4, "ip": 2}`), and each channel says its `kind`, `analog` (a
 local input, `capture`) or `ip`, and its `caps`, what it can do:
 `analytics` (the camera's AI: people, vehicles, plates), `camset` (its own
-image, encoding and OSD settings), `ptz`, `talk` and `camera_events`. An IP
-camera has them all (whether the camera itself does is asked of it, as
-before); an analog input none yet. A channel without a camera has its
+image, encoding and OSD settings), `ptz`, `talk`, `camera_events`,
+`coax` (its controls up the coax, [UTC control](#utc-control-and-picture-analog-inputs))
+and `picture` (its picture in the decoder chip). An IP camera has the
+first five (whether the camera itself does is asked of it, as before); an
+analog input `coax` and `picture` where the board's decoder chip has them. A channel without a camera has its
 mode's kind: the first `analog` channels are analog.
 
 An analog input's status follows its signal as the board's decoder chip
@@ -1430,7 +1432,7 @@ answering.
 | `event` | As they happen | `{"seq": 42, "time": 1795700819, "camera": 2, "text": "online"}` — `camera` 0 is the system; `missed` counts events lost by a slow reader. A camera's event also has `event` (its name, as in the status), `state` (`start` or `stop`) and, when the camera names it, `detail`: `{"seq": 43, "time": 1795700820, "camera": 1, "text": "motion start", "event": "motion", "state": "start", "detail": "VideoMotion"}`. A licence plate read is a moment, no `state`: `{"seq": 44, "time": 1795700821, "camera": 1, "text": "plate А123ВС 77", "event": "plate", "plate": "А123ВС 77"}`, with `"unconfirmed": true` for a camera's unconfirmed guess ([Licence plates](#licence-plates)) |
 | `alarm` | An alarm starts, stops or is acknowledged ([Alarms](#alarms)) | `{"seq": 7, "state": "start", "id": 3, "source": "motion", "label": "Motion", "camera": 2, "detail": "VideoMotion", "time": 1795700820, "armed": true, "cooldown": false, "actions": ["popup", "mail", "ptz"]}`; an acknowledgement has `"by": "root"` |
 | `config` | On connect, and when a configuration is saved or applied | `{"generation": 8, "applied": 7}` |
-| `upgrade` | When the firmware upgrade moves (state, percent, stage, message) | as `GET /api/v1/system/firmware/upgrade` without `log` ([Firmware upgrade](#firmware-upgrade)) |
+| `upgrade` | When the firmware upgrade moves (state, percent, stage, message); every change of `state` in order, however briefly it lasted | as `GET /api/v1/system/firmware/upgrade` without `log` ([Firmware upgrade](#firmware-upgrade)); `missed` counts the changes of `state` lost before this one (more than 16 between two pushes), each message being the whole status all the same |
 
 Events are the same ones the TV's event strip shows: `online`, `offline`,
 `down`, `no decoder`, `REC failed`, `REC on`, `REC waiting for disk`,
@@ -1787,11 +1789,11 @@ channels).
                "ip": 0, "ip_format": "", "chosen": false },
   "platform": { "analog_inputs": 4, "analog_formats": ["960h", "720p", "1080n", "1080p"],
                 "ip_formats": ["1080p"], "mixed": false, "channels_max": 4, "memory_split": true,
-                "reboots": true, "memory_mb": 128, "linux_mb": 64 },
-  "modes": [ { "id": "2x1080p", "name": "2x1080P", "analog": 2, "analog_format": "1080p", "ip": 0,
-               "ip_format": "", "verified": false, "current": false, "media_mb": 64, "linux_mb": 64 },
-             { "id": "4x720p", "name": "4x720P", "analog": 4, "analog_format": "720p", "ip": 0,
-               "ip_format": "", "verified": true, "current": true, "media_mb": 64, "linux_mb": 64 } ] }
+                "reboots": true, "memory_mb": 128, "linux_mb": 44 },
+  "modes": [ { "id": "4x720p", "name": "4x720P", "analog": 4, "analog_format": "720p", "ip": 0,
+               "ip_format": "", "verified": true, "current": true, "media_mb": 84, "linux_mb": 44 },
+             { "id": "4x960h", "name": "4x960H", "analog": 4, "analog_format": "960h", "ip": 0,
+               "ip_format": "", "verified": false, "current": false, "media_mb": 63, "linux_mb": 65 } ] }
 ```
 
 `chosen`: false while no mode was chosen (the platform's own). `refused`
@@ -1799,18 +1801,22 @@ channels).
 file), and why; the platform's own runs. `verified`: the mode ran on such a
 board; the others fit the chips' ratings but have not run yet.
 `media_mb`/`linux_mb`: the split it sets, where the platform splits its
-memory (`memory_split`); `reboots`: applying reboots (a managed system).
+memory (`memory_split`): the media memory the mode allocates (on
+hi3520dv200 worked out from what its drivers take, measured; every
+sub-stream and the snapshot channel counted) and a small margin, in whole
+MB, and the rest Linux's; `reboots`: applying reboots (a managed system).
 
 ### `PUT /api/v1/system/mode`
 
 `{"id": "4x720p+2xip1080p"}` (or `analog`, `analog_format`, `ip`,
-`ip_format`), with `"dry_run": true` to see what it would do. The answer:
+`ip_format`), with `"dry_run": true` to see what it would do. The answer
+(a 256 MB board):
 
 ```json
 { "mode": { "id": "4x720p+2xip1080p", "name": "4x720P + 2xIP 1080P", "analog": 4, "...": "..." },
   "moved": [ { "from": 1, "to": 5, "name": "Gate" }, { "from": 2, "to": 6, "name": "Yard" } ],
   "dropped": [ { "camera": 3, "name": "Garage" } ],
-  "media_mb": 80, "linux_mb": 176, "rebooting": true }
+  "media_mb": 114, "linux_mb": 142, "rebooting": true }
 ```
 
 `400` a mode the platform cannot run (`errors[0].message` says why: "more
@@ -2185,6 +2191,61 @@ a channel goes to the next empty channel, in address order, with these
 credentials (one camera per device: for an NVR or DVR found this way, its
 first channel). The configuration is saved once, at the end; the results
 say which device went where.
+
+## UTC control and picture (analog inputs)
+
+An analog camera on a DVR board's input (`capture:N`) can be driven up
+its coax cable ("UTC"): its own OSD menu, its lens and head, where the
+board's decoder chip has a coax transmitter (the NVP6134C,
+[afe.md](afe.md#coax-the-cameras-controls)); and its picture can be
+adjusted in the decoder chip itself (brightness, contrast...). The
+channel's `caps` in `/api/v1/status` say which: `coax`, `picture`. The
+commands run one at a time on vigild's worker (a quarter of a second each
+on the chip); a request queues and answers at once.
+
+### `GET /api/v1/channels/<n>/coax`
+
+```json
+{"channel": 1, "input": 1,
+ "commands": ["stop", "menu", "up", "down", "left", "right", "enter", "zoom_tele", "zoom_wide",
+              "focus_near", "focus_far", "iris_open", "iris_close", "preset1", "preset2", "preset3"],
+ "protocol": "auto",
+ "last": {"cmd": "menu", "state": "sent", "seq": 1, "time_ms": 1796205116278, "protocol": "acp16"}}
+```
+
+`commands` are those the input takes now: with the format its camera
+sends and the protocol (`cameras[].coax_protocol`: `auto`, the format's;
+`pelco` for CVBS, `acp16` and `acp8` for AHD 720P, `acp8` for AHD 1080P
+and 3M, `tvi`, `cvi`); none without a signal or for a format without coax
+(AHD 720P50/60, 4M, 5M). `last`: the last command asked for on this
+channel, `queued`, `sent` (the chip sent it: whether the camera listened
+cannot be told), `refused` or `failed`, with the protocol it went out in.
+404: not an analog input, or no chip with coax for it. Permission: `ptz`.
+
+### `POST /api/v1/channels/<n>/coax`
+
+`{"cmd": "menu"}`: one of `stop`, `menu`, `menu_close` (CVI only),
+`up`, `down`, `left`, `right`, `enter`, `zoom_tele`, `zoom_wide`,
+`focus_near`, `focus_far`, `iris_open`, `iris_close`, `preset1`..`preset3`
+(the Pelco protocols). 202 with the state above (`last.state` `queued`);
+400 an unknown command or member; 409 a command the input does not take
+now; 503 the queue is full (16). A move is the command's own (a few
+fields of the video): `stop` ends one that goes on. Permission: `ptz`.
+
+### `GET`, `PUT /api/v1/channels/<n>/picture`
+
+```json
+{"channel": 1, "input": 1, "default": 50, "brightness": 50, "contrast": 50, "saturation": 50,
+ "hue": 50, "sharpness": 50, "u_gain": 50, "v_gain": 50}
+```
+
+Each 0..100, 50 being the value the format's set-up writes (the chip's
+own look for that camera format). `PUT` takes any of them (others kept),
+saves them in `cameras[n-1]` (`brightness` ... `v_gain`, settings edited
+here and on the live view's Color panel, not on the camera form) and the
+main thread applies them; the chip keeps them over a format change. 400
+a value out of range or an unknown member; 404 not an analog input with
+picture adjustments; 409 no camera on the channel. Permission: `cameras`.
 
 ## Talk
 

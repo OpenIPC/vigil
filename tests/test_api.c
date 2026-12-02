@@ -11,6 +11,7 @@
 
 #include "api_int.h"
 #include "auth.h"
+#include "cJSON.h"
 #include "config.h"
 #include "hal_capture.h"
 #include "md5.h"
@@ -19,12 +20,7 @@
 #include "secret.h"
 #include "users.h"
 
-/* The configuration's URL check links the capture source; it never runs. */
-int  hal_cap_start(int in, int ch, hal_cap_cb cb, void *user) { (void)in; (void)ch; (void)cb; (void)user; return -1; }
-void hal_cap_stop(int in) { (void)in; }
-int  hal_cap_sub_start(int in, hal_cap_cb cb, void *user) { (void)in; (void)cb; (void)user; return -1; }
-void hal_cap_sub_stop(int in) { (void)in; }
-void hal_cap_status(int in, hal_cap_status_t *st) { (void)in; *st = (hal_cap_status_t){ 0 }; }
+/* The HAL the API's code links (the capture source, the decoder, the display) is sys_fake.c's: none of it runs. */
 
 static int g_fail, g_checks;
 #define CHECK(cond, ...) do { ++g_checks; if (!(cond)) { ++g_fail; \
@@ -720,6 +716,99 @@ static void test_perm_table(void)
     CHECK(users_perm_bit("storage") == PERM_STORAGE && users_perm_bit("nope") == 0, "names");
 }
 
+/* ---- the WebSocket's "upgrade" messages (api_fw_feed) on a fake change queue ---- */
+
+static mgmt_fw_status_t g_fq[8], g_fnow;
+static int g_fq_n, g_fq_at;
+static unsigned g_fq_lost;                  /* what the queue lost before its next entry */
+static cJSON *g_fsent[8];
+static int g_fsent_n;
+
+static int fq_next(unsigned long long *cursor, mgmt_fw_status_t *st, unsigned *missed)
+{
+    if (missed) *missed = 0;
+    if (g_fq_at >= g_fq_n) return 0;
+    *st = g_fq[g_fq_at++];
+    *cursor += 1 + g_fq_lost;
+    if (missed) *missed = g_fq_lost;
+    g_fq_lost = 0;
+    return 1;
+}
+
+static void fq_now(mgmt_fw_status_t *st) { *st = g_fnow; }
+
+static void fq_send(cJSON *doc, void *ctx)
+{
+    (void)ctx;
+    if (g_fsent_n < 8) g_fsent[g_fsent_n++] = doc;
+    else cJSON_Delete(doc);
+}
+
+static const char *fq_state(int i)
+{
+    const cJSON *s = i < g_fsent_n ? cJSON_GetObjectItemCaseSensitive(g_fsent[i], "state") : NULL;
+    return cJSON_IsString(s) ? s->valuestring : "";
+}
+
+static int fq_missed(int i)
+{
+    const cJSON *m = i < g_fsent_n ? cJSON_GetObjectItemCaseSensitive(g_fsent[i], "missed") : NULL;
+    return cJSON_IsNumber(m) ? m->valueint : -1;
+}
+
+static void fq_clear(void)
+{
+    for (int i = 0; i < g_fsent_n; ++i) cJSON_Delete(g_fsent[i]);
+    g_fsent_n = g_fq_n = g_fq_at = 0;
+}
+
+static void test_fw_feed(void)
+{
+    api_fw_feed_t f;
+    memset(&g_fnow, 0, sizeof g_fnow);
+    g_fnow.state = FWU_IDLE;
+    api_fw_feed_init(&f, 0, &g_fnow);
+    /* A reader more than FW_CHANGES behind: the queue's oldest kept is
+     * "failed", 5 changes before it gone. Its message says so; the rest
+     * do not. */
+    g_fq[0].state = FWU_FAILED;
+    snprintf(g_fq[0].msg, sizeof g_fq[0].msg, "does not match its checksum");
+    g_fq[1].state = FWU_IDLE;
+    g_fq[2].state = FWU_RECEIVING;
+    g_fq_n = 3;
+    g_fq_lost = 5;
+    g_fnow = g_fq[2];
+    api_fw_feed(&f, fq_next, fq_now, fq_send, NULL);
+    CHECK(g_fsent_n == 3 && !strcmp(fq_state(0), "failed") && fq_missed(0) == 5 && !strcmp(fq_state(1), "idle") &&
+              fq_missed(1) == -1 && !strcmp(fq_state(2), "receiving") && fq_missed(2) == -1,
+          "upgrade: the changes in order, the first with what was lost (%d sent, missed %d)", g_fsent_n, fq_missed(0));
+    fq_clear();
+    /* A loss before a change that looks like the last one sent still
+     * tells the page. */
+    g_fq[0] = g_fnow;
+    g_fq_n = 1;
+    g_fq_lost = 2;
+    api_fw_feed(&f, fq_next, fq_now, fq_send, NULL);
+    CHECK(g_fsent_n == 1 && fq_missed(0) == 2, "upgrade: a loss alone is sent (%d sent)", g_fsent_n);
+    fq_clear();
+    /* Progress within the state: from the status; nothing when nothing moved. */
+    g_fnow.percent = 20;
+    api_fw_feed(&f, fq_next, fq_now, fq_send, NULL);
+    api_fw_feed(&f, fq_next, fq_now, fq_send, NULL);
+    CHECK(g_fsent_n == 1 && !strcmp(fq_state(0), "receiving") && fq_missed(0) == -1, "upgrade: progress once (%d)",
+          g_fsent_n);
+    fq_clear();
+    /* No one listening: kept up with, nothing sent, nothing owed. */
+    g_fq[0].state = FWU_VERIFYING;
+    g_fq_n = 1;
+    g_fq_lost = 3;
+    g_fnow = g_fq[0];
+    api_fw_feed(&f, fq_next, fq_now, NULL, NULL);
+    api_fw_feed(&f, fq_next, fq_now, fq_send, NULL);
+    CHECK(g_fsent_n == 0 && f.state == FWU_VERIFYING, "upgrade: no listener, no message (%d)", g_fsent_n);
+    fq_clear();
+}
+
 int main(void)
 {
     test_base64();
@@ -732,6 +821,7 @@ int main(void)
     test_rtsp_server_play();
     test_rtsp_server_sdp();
     test_rtsp_server_digest();
+    test_fw_feed();
     printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

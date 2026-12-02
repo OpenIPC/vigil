@@ -19,6 +19,7 @@
 #define HI_DVR_ENC_MAX_W  1920      /* H264E_MAX_WIDTH */
 #define HI_DVR_MAX_CH     8         /* channels at once: the display's tiles, the HAL's tables */
 #define HI_DVR_IP_MAX     4         /* network cameras decoded at once */
+#define HI_DVR_DEC_1080P  3         /* of them at 1080p (hi_dvr_budget) */
 #define HI_DVR_SD_KHZ     37125     /* below this per input: a CVBS input, VI_PORTMODE_D1 */
 
 /* VPSS groups: a decoder's is its channel's number (0..HI_DVR_MAX_CH-1),
@@ -36,12 +37,11 @@ typedef struct {
     int      hd;                    /* VI_PORTMODE_720P (HD byte rates); else VI_PORTMODE_D1 */
     int      interlaced;            /* CVBS: VI_SCAN_INTERLACED, both fields */
     unsigned w, h;                  /* each input's picture: VI's capture, the main encoder's */
-    unsigned sub_w, sub_h;          /* the sub-stream's: VI's minor channel, a quarter */
+    unsigned sub_w, sub_h;          /* the sub-stream's, a quarter: its VPSS group's PRE0 channel scales to it */
     unsigned fps;                   /* 25 or 30 */
     unsigned devs;                  /* bit per VI device in use */
     struct {
         int dev, chn, way;          /* VI device, channel and way (the slot in the multiplex) */
-        int minor;                  /* the channel has a minor (scaled-down) output */
     } in[HI_DVR_IN_MAX];
 } hi_dvr_vi_t;
 
@@ -78,16 +78,64 @@ typedef struct {
  * HI_DVR_POOLS). */
 int hi_dvr_pools(const hi_dvr_vi_t *vi, int ip, hi_dvr_pool_t *out);
 
-/* The media memory the mode takes, bytes: the pools, the encoders'
- * stream buffers and the snapshot channel, the private pool registered
- * before the encoders, hifb's frame buffers, and for each IP camera of
- * `ip_w` x `ip_h` its decoder's pictures (one reference) and stream
- * buffer. An estimate of what vigild allocates, not of the drivers'
- * own bookkeeping. */
-uint64_t hi_dvr_mmz_bytes(const hi_dvr_vi_t *vi, int ip, unsigned ip_w, unsigned ip_h);
+/* ---- media memory (the MMZ), as measured on the board ----------------------
+ *
+ * What the kernel modules take when load_hisilicon loads them, before
+ * vigild: TDE's 2672 KiB (its 800x600 temporary buffer), hifb's 11372
+ * (the vram sizes load_hisilicon gives it: 8100 + 1620 + 1620 + 32),
+ * higo_log's 52. vigild adds those up from /proc/media-mem when it
+ * starts (hi_dvr_mmz_load_set), so a load script with other sizes is
+ * counted as it is. */
+#define HI_DVR_MMZ_LOAD_KB   14096
+/* Room above what the parts below add up to: allocations not counted
+ * (HDMI sound's AO buffers, the drivers' small ones) and the rounding. */
+#define HI_DVR_MMZ_MARGIN_KB 2048
+/* The least Linux runs vigild in, MB of osmem, as measured on the DVR
+ * at its heaviest (an NVR's four decoded cameras, two RTSP clients,
+ * snapshots, mem=42M): 4.9 MB the kernel reserves, 31.2 MB in use with
+ * vigild at 19-21 MB (11.4 MB the kernel's slab, the MPP modules and
+ * the other daemons), some 4 MB of page cache for vigild's code: 40, and
+ * 2 MB to spare. mem=32M (28 MB for Linux) ran out with vigild's 10 MB. */
+#define HI_DVR_OS_MIN_MB     42
+/* VO's composed pictures (hi_display.h HI_DISPLAY_VO_BUFS), at the
+ * largest output. */
+#define HI_DVR_VO_BUFS       3
+#define HI_DVR_VO_MAX_W      1920
+#define HI_DVR_VO_MAX_H      1080
+/* The private pool registered before the first VENC call (pipe_up). */
+#define HI_DVR_VENC_REG_BLK  4096
+#define HI_DVR_VENC_REG_CNT  1
+/* The reference frames an IP camera's decoder is costed with: VDEC
+ * takes the camera's own (its SPS, hal_dec_open), each a picture, 3 MiB
+ * at 1080p. Cameras send one; one that sends more gets its decoder where
+ * the MMZ has room left, else it is shown as having none. */
+#define HI_DVR_DEC_REFS      1
+/* The pictures a decoder keeps shown (VDEC_PRTCL_PARAM_S
+ * .s32DisplayFrameNum; the driver's default is 2). */
+#define HI_DVR_DEC_SHOWN     1
+/* A decoder's stream buffer (VDEC_CHN_ATTR_S.u32BufSize): half a raw
+ * picture, the least it takes. */
+uint32_t hi_dvr_dec_stream_buf(unsigned w, unsigned h);
+
+void     hi_dvr_mmz_load_set(unsigned kb);      /* 0: keep HI_DVR_MMZ_LOAD_KB */
+unsigned hi_dvr_mmz_load_kb(void);
+
+/* What vigild allocates in the MMZ for a mode, bytes: VO's tables and
+ * composed pictures, the common pools, per analog input its encoder, its
+ * VPSS group's noise reduction and (`sub`) its sub-stream's encoder, the
+ * snapshot channel, and per IP camera of `ip_w` x `ip_h` its decoder. */
+uint64_t hi_dvr_mmz_bytes(const hi_dvr_vi_t *vi, int sub, int ip, unsigned ip_w, unsigned ip_h);
+/* The MMZ mode `m` needs, KiB: the modules' (hi_dvr_mmz_load_kb), what
+ * vigild allocates with every sub-stream running, the margin. The
+ * budget's mmz_kb. */
+uint64_t hi_dvr_mode_mmz_kb(const hal_run_mode_t *m);
 
 /* The encoders' stream buffers (u32BufSize) for a picture of w x h. */
 uint32_t hi_dvr_stream_buf(unsigned w, unsigned h);
+/* The JPEG channel's: at least the picture's pixels, which jpege.ko asks
+ * for ("JPEGE_CreateChn: Buffer [460800] not enough!At least 921600" for
+ * 1280x720, and CreateChn's 0xa0078003). */
+uint32_t hi_dvr_jpeg_buf(unsigned w, unsigned h);
 
 /* The Mode's budgets for this board: `devs[0..n)` its decoder chips
  * (n 0: an NVR). The formats are those a plan exists for, all the

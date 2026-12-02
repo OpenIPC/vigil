@@ -23,6 +23,7 @@
 #include "ai_push.h"
 #include "cam_url.h"
 #include "alarm.h"
+#include "analog.h"
 #include "aspect.h"
 #include "autoreboot.h"
 #include "health.h"
@@ -1747,6 +1748,12 @@ static void test_config_file(void)
     snprintf(c.cameras[1].metadata, sizeof c.cameras[1].metadata, "off");
     snprintf(c.cameras[0].time_sync, sizeof c.cameras[0].time_sync, "off");
     snprintf(c.cameras[1].time_sync, sizeof c.cameras[1].time_sync, "on");
+    for (int k = 0; k < 2; ++k) {
+        snprintf(c.cameras[k].coax_protocol, sizeof c.cameras[k].coax_protocol, "auto");
+        for (int w = 0; w < 7; ++w) c.cameras[k].pic[w] = 50;
+    }
+    c.cameras[1].pic[0] = 62;               /* an analog input's brightness, kept */
+    snprintf(c.cameras[1].coax_protocol, sizeof c.cameras[1].coax_protocol, "acp8");
     snprintf(c.record.path, sizeof c.record.path, "/mnt/sda1/rec");
     c.record.segment = 300;
     /* A world-readable file and a symlink where an older vigild put its
@@ -1771,6 +1778,8 @@ static void test_config_file(void)
     CHECK(config_load_file(path, &d, &e) == 0, "load what was saved: %s", e.n ? e.e[0].msg : "");
     char *a = config_text(&c), *b = config_text(&d);
     CHECK(a && b && !strcmp(a, b), "round trip:\n%s\n%s", a, b);
+    CHECK(d.cameras[1].pic[0] == 62 && d.cameras[1].pic[1] == 50 && !strcmp(d.cameras[1].coax_protocol, "acp8"),
+          "an analog input's picture and coax protocol kept");
     free(b);
     char *raw = read_file(path);
     CHECK(raw && strstr(raw, "\n    password: \"enc:v1:") && !strstr(raw, "secret"),
@@ -6637,6 +6646,119 @@ static void test_health(void)
     CHECK(health_count() == n0, "all gone");
 }
 
+/* ---- analog.c's worker, on a fake chip whose coax sends wait for the test ---- */
+
+static struct {
+    pthread_mutex_t lock;
+    pthread_cond_t  cond;
+    int             sends, allowed;                 /* send k (1-based) returns once allowed >= k */
+    int             pic[ANALOG_INPUTS][HAL_PICS], pics;
+    char            proto[ANALOG_INPUTS][8];
+} g_an = { .lock = PTHREAD_MUTEX_INITIALIZER, .cond = PTHREAD_COND_INITIALIZER };
+
+static unsigned an_caps(int in) { (void)in; return HAL_ANALOG_COAX | HAL_ANALOG_PICTURE; }
+static unsigned an_cmds(int in) { (void)in; return 1u << 1 | 1u << 3; }      /* menu, up */
+
+static int an_send(int in, int cmd)
+{
+    (void)in, (void)cmd;
+    pthread_mutex_lock(&g_an.lock);
+    int k = ++g_an.sends;
+    pthread_cond_broadcast(&g_an.cond);
+    while (g_an.allowed < k) pthread_cond_wait(&g_an.cond, &g_an.lock);
+    pthread_mutex_unlock(&g_an.lock);
+    return 0;
+}
+
+static int an_protocol(int in, const char *p, char *now, unsigned cap)
+{
+    pthread_mutex_lock(&g_an.lock);
+    if (p) snprintf(g_an.proto[in], sizeof g_an.proto[in], "%s", p);
+    if (now) snprintf(now, cap, "%s", g_an.proto[in][0] ? g_an.proto[in] : "pelco");
+    pthread_mutex_unlock(&g_an.lock);
+    return 0;
+}
+
+static int an_pic(int in, int w, int v)
+{
+    pthread_mutex_lock(&g_an.lock);
+    g_an.pic[in][w] = v;
+    ++g_an.pics;
+    pthread_mutex_unlock(&g_an.lock);
+    return 0;
+}
+
+/* Until the fake has seen `n` sends (the worker inside the n-th), 2 s at most. */
+static int an_wait_sends(int n)
+{
+    for (int i = 0; i < 200; ++i) {
+        pthread_mutex_lock(&g_an.lock);
+        int s = g_an.sends;
+        pthread_mutex_unlock(&g_an.lock);
+        if (s >= n) return 1;
+        usleep(10 * 1000);
+    }
+    return 0;
+}
+
+static void an_allow(int k)
+{
+    pthread_mutex_lock(&g_an.lock);
+    g_an.allowed = k;
+    pthread_cond_broadcast(&g_an.cond);
+    pthread_mutex_unlock(&g_an.lock);
+}
+
+static void test_analog_worker(void)
+{
+    static const analog_ops_t ops = { .caps = an_caps, .cmds = an_cmds, .protocol = an_protocol, .send = an_send,
+                                      .pic_set = an_pic };
+    CHECK(analog_start(&ops) == 0, "analog: started");
+    analog_last_t l;
+
+    /* The same command twice: the first's end does not report the second. */
+    CHECK(analog_coax_send(0, 0, 1) == ANALOG_OK && an_wait_sends(1), "analog: menu, being sent");
+    CHECK(analog_coax_send(0, 0, 1) == ANALOG_OK, "analog: menu again, queued");
+    analog_last(0, &l);
+    unsigned second = l.seq;
+    an_allow(1);                                    /* the first one ends; the worker takes the second */
+    CHECK(an_wait_sends(2), "analog: the second menu being sent");
+    analog_last(0, &l);
+    CHECK(l.seq == second && l.state == ANALOG_LAST_QUEUED,
+          "analog: the second menu still queued while it is sent (%s, seq %u of %u)", analog_last_state(l.state), l.seq,
+          second);
+    an_allow(2);
+    CHECK(analog_wait_idle(2000) == 0, "analog: idle");
+    analog_last(0, &l);
+    CHECK(l.seq == second && l.state == ANALOG_LAST_SENT && !strcmp(l.protocol, "pelco"), "analog: then sent (%s)",
+          analog_last_state(l.state));
+
+    /* A boot: every input's picture and protocol at once, the worker busy
+     * with a command meanwhile; none of them refused, every one given. */
+    CHECK(analog_coax_send(1, 1, 3) == ANALOG_OK && an_wait_sends(3), "analog: up, being sent");
+    int refused = 0;
+    for (int in = 0; in < ANALOG_INPUTS; ++in) {
+        for (int w = 0; w < HAL_PICS; ++w) refused += analog_pic_set(in, w, 10 + in + w) != ANALOG_OK;
+        refused += analog_coax_protocol(in, in & 1 ? "acp16" : "tvi") != ANALOG_OK;
+    }
+    CHECK(!refused, "analog: %d of %d picture and protocol settings refused at once", refused, ANALOG_INPUTS * 8);
+    CHECK(analog_pic_set(3, 0, 77) == ANALOG_OK, "analog: input 4's brightness again");
+    an_allow(3);
+    CHECK(analog_wait_idle(2000) == 0, "analog: idle again");
+    int wrong = 0;
+    pthread_mutex_lock(&g_an.lock);
+    for (int in = 0; in < ANALOG_INPUTS; ++in) {
+        for (int w = 0; w < HAL_PICS; ++w) wrong += g_an.pic[in][w] != (in == 3 && w == 0 ? 77 : 10 + in + w);
+        wrong += strcmp(g_an.proto[in], in & 1 ? "acp16" : "tvi") != 0;
+    }
+    int pics = g_an.pics;
+    pthread_mutex_unlock(&g_an.lock);
+    CHECK(!wrong && pics == ANALOG_INPUTS * HAL_PICS, "analog: every input's given, the last of each once (%d wrong, %d writes)",
+          wrong, pics);
+    analog_stop();
+    CHECK(analog_pic_set(0, 0, 1) == ANALOG_EOFF && analog_coax_protocol(0, "auto") == ANALOG_EOFF, "analog: stopped");
+}
+
 int main(int argc, char **argv)
 {
     g_data = argc > 1 ? argv[1] : "tests/data";
@@ -6717,6 +6839,7 @@ int main(int argc, char **argv)
     test_link_stats();
     test_autoreboot();
     test_health();
+    test_analog_worker();
     char cmd[100];
     snprintf(cmd, sizeof cmd, "rm -rf %s", keydir);
     if (system(cmd)) {}

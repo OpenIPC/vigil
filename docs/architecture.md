@@ -493,9 +493,10 @@ one, `src/platform/afe`: D1, 720N, 960H, 720P, 1080N, 1080P, 3MP, 4MP, 5MP;
 an AFE chip's `afe_caps_t.in_fmts`, `partial_fmts` and `one_format` map onto
 `analog_fmts`, `analog_partial` and `one_format` by name), the IP classes
 it offers, whether analog and IP run together, its channels, the encoder's
-and the decoder's pixels a second, and its media memory (a base, bytes per
-pixel of each kind, the least Linux needs, the RAM when the U-Boot
-environment does not say). The rows that have run on a board are listed
+and the decoder's pixels a second, and its media memory (what a mode
+allocates, worked out by the platform from its parts, `mmz_kb`, or else a
+base and bytes per pixel of each kind; the least Linux needs; the RAM when
+the U-Boot environment does not say). The rows that have run on a board are listed
 (`verified`); the rest are offered marked "not verified". A platform that
 declares nothing is an NVR of its `max_channels`.
 
@@ -507,7 +508,7 @@ without IP and, per IP class, the row with the most IP cameras that fit;
 then the IP-only rows; a row another beats on both counts is left out. A
 row fits when the encoder takes its analog channels (main stream and a
 quarter-size sub-stream each, at 25 fps), the decoder its IP cameras, the
-channels the platform's, and its media memory (rounded up to the
+channels the platform's, and its media memory (in whole MB, or the
 platform's step) leaves Linux at least its least.
 
 **The memory split.** The MMZ a mode needs is what Linux's share leaves of
@@ -558,11 +559,12 @@ racing a change sees the old map or the new one, never a mix. The
 event images, snapshots and alarm logs are still kept by channel.
 
 **Capabilities.** A channel's kind decides what it can do
-(`chmode_caps`): an IP camera everything below, through its protocol; an
-analog input none of these yet (its own motion detection, coaxial PTZ and
-image settings through the decoder chip come later): camera analytics (AI,
-plates, people), the camera's own settings, PTZ, talk, events the camera
-reports. A channel without a camera has its mode's kind. The UI's channel
+(`chmode_caps`): an IP camera the first five, through its protocol: camera
+analytics (AI, plates, people), the camera's own settings, PTZ, talk,
+events the camera reports; an analog input the last two where the board's
+decoder chip has them (`config_chan_caps` asks `analog.c`): its controls
+up the coax (UTC: the camera's OSD menu, its lens) and its picture in the
+chip (its own motion detection comes later). A channel without a camera has its mode's kind. The UI's channel
 pickers take the capability a page needs (`ui_set_chan_pick`,
 `ui_set_chan_btn`, `ui_chan_pick_need`): a channel without it is greyed,
 struck through and cannot be chosen, its reason shown under it on hover
@@ -596,6 +598,7 @@ uses the same way (`VG.lacks`).
 | camera events ticker | ends momentary events when their 5 s are over (`cam_events.c`) |
 | talk: one per session, while someone talks to a camera (and one a probe, asking whether a camera takes talk) | connects, paces the voice out as G.711 every 20 ms, tells the camera to stop (`talk.c`) |
 | talk from the recorder's input, while the screen's talk chip is on | reads the board's audio input 20 ms at a time into the session (`talk_local.c`) |
+| analog: one, on a DVR board | the analog inputs' coax commands, queued and run one at a time on the decoder chip, and their picture and coax protocol, kept as what the chip should have and given before the next command (`analog.c` through `hal_analog.h`): a command takes the chip a quarter of a second, under the lock its signal polling shares |
 | PTZ: one per channel, once its PTZ is used | probes the camera, sends the moves, presets and their stops (`ptz.c`); its connection closes after a minute idle |
 | snapshot worker | the screen's snapshot requests and the pictures on camera events, mailing them (`src/app/snapshot.c`); the API's snapshots run on its own workers |
 | log reader (`-s`) | turns stdout/stderr lines into syslog messages |

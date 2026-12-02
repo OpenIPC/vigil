@@ -16,6 +16,35 @@ they differ from it (it takes the headers and shared libraries as the
 firmware ships them, not an SDK root, and binds the decoder straight to the
 display), the finished port is the reference.
 
+### Another SoC of a family vigil already has
+
+A SoC whose vendor API is one vigil already drives is not a new HAL. Its
+differences go into the shared code instead of a copy of it. hi3521a is the
+example: its MPP is hi3536dv100's (VO layers, private decoder pools, VPSS
+group crops), so both use `src/platform/hisilicon/common/hal_hi_mpp.c`.
+Each has a `hi_soc.h` on its include path: the name, the channels, the
+decoder's codecs and limits, the VO interfaces, the cursor layer, and
+`HI_CAPTURE` for analog inputs (`hi_cap.h`, implemented in the SoC's own
+directory). Whatever only the new SoC needs is compiled in only where its
+`hi_soc.h` asks for it, so the older SoC builds exactly as before. Check
+that by building it before and after and comparing the platform objects
+(`objcopy --strip-debug`, then `objdump -s`): for hi3521a they were
+byte-identical on hi3536dv100 and hi3520dv200.
+
+The analog front end's glue (chips found, set up for a plan, signal,
+coax, picture) is SoC-neutral in `common/hi_afe.c`. A SoC adds its own
+capture unit (VI), its pools and its Mode budget (`hi3521a_plan.c`,
+plain numbers with a host test, as `hi_dvr_plan.c` is for hi3520dv200).
+
+hi3521dv100 is the third on `hal_hi_mpp.c`: its SDK's MPP headers are
+hi3536dv100's but for `hi_defines.h`, so the NVR side needed only a
+`hi_soc.h` and the SoC added to `hi_display.c`'s HDMI and VO conditions.
+Its capture pipeline follows `hi3521a_pipe.c` with what the SDK's samples
+do differently (VI's byte masks, the channels' binding, the encoder's GOP
+attributes). The libraries' C library is a second axis, independent of
+the MPP generation: hi3521dv100's are glibc-built on a musl image, so its
+link line is hi3520dv200's (glibc-compat), not hi3536dv100's.
+
 ## 1. Start from the generic platform
 
 `src/platform/generic/hal_generic.c` implements every HAL function as
@@ -86,8 +115,9 @@ offers only the 2x2 view.
 (`hal_mode.h`, [architecture.md](architecture.md#mode-and-capabilities)):
 an NVR sets its channels (`ip_max`, `channels_max`); a DVR board its analog
 inputs and their formats, the encoder's and decoder's pixels a second, the
-media memory per pixel and whether its split is U-Boot's `osmem`
-(`split`). Only the modes that ran on a board go into `verified`; the rest
+media memory (`mmz_kb`: what a mode allocates, worked out from what the
+platform's drivers take for it, measured on the board; or a base and bytes
+per pixel) and whether its split is U-Boot's `osmem` (`split`). Only the modes that ran on a board go into `verified`; the rest
 are offered marked "not verified". Without `.mode` the platform is an NVR
 of `.max_channels`.
 

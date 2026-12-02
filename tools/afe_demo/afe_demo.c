@@ -2,7 +2,8 @@
 /* afe_demo — the AFE layer (src/platform/afe) from a shell on the board:
  * find the decoder chips, set their inputs and ports, watch what comes in.
  *
- *   afe_demo [-g /dev/gpioi2c | -i /dev/i2c-N] COMMAND
+ *   afe_demo [-g /dev/gpioi2c | -i /dev/i2c-N | -H /dev/i2c-N] COMMAND
+ *   (-H: i2c-dev on HiSilicon's i2c-hisilicon controller, Hi3521A/Hi3531A/Hi3536)
  *     formats                       the format vocabulary
  *     probe                         chips found, what each can do
  *     status                        per input: video loss, detected format
@@ -35,8 +36,8 @@ static int ndev;
 
 static int usage(void)
 {
-    fprintf(stderr, "usage: afe_demo [-g /dev/gpioi2c | -i /dev/i2c-N] "
-                    "formats|probe|status|watch|init|set|port|setup|rd|wr|dump ...\n");
+    fprintf(stderr, "usage: afe_demo [-g /dev/gpioi2c | -i /dev/i2c-N | -H /dev/i2c-N] "
+                    "formats|probe|status|watch|init|set|port|setup|rd|wr|dump|coax|pic ...\n");
     return 2;
 }
 
@@ -57,7 +58,7 @@ static afe_fmt_t fmt_arg(const char *s)
     return f;
 }
 
-static void print_fmts(uint32_t mask, uint32_t partial)
+static void print_fmts(uint64_t mask, uint64_t partial)
 {
     for (int f = 1; f < AFE_FMT_COUNT; ++f)
         if (mask & AFE_FMT_BIT(f))
@@ -165,11 +166,53 @@ static int cmd_port(int argc, char **argv)
     return report("port", afe_set_port(d, atoi(argv[1]), &cfg));
 }
 
+/* coax CHIP IN FORMAT PROTO STEP...: the input taken as being at FORMAT
+ * (as set by vigild or `set`: nothing of its video is written), its coax
+ * set up for PROTO ("auto", "acp16", ...) on "init", then each STEP, a
+ * command ("menu", "down", "enter"...) or a pause in ms ("500"). */
+static int cmd_coax(int argc, char **argv)
+{
+    afe_dev_t *d;
+    if (argc < 5 || !(d = chip_arg(argv[0]))) return usage();
+    int in = atoi(argv[1]), p = afe_coax_proto_by_name(argv[3]);
+    afe_fmt_t f = fmt_arg(argv[2]);
+    if (in < 0 || in >= d->caps->inputs || f == AFE_FMT_NONE || p < 0) return usage();
+    d->fmt[in] = f;
+    for (int a = 4; a < argc; ++a) {
+        int c = afe_coax_cmd_by_name(argv[a]), rc;
+        if (!strcmp(argv[a], "init")) rc = afe_coax_init(d, in, p);
+        else if (c >= 0) {
+            if (!afe_coax_proto(d, in) && (rc = afe_coax_init(d, in, p))) return report("coax init", rc);
+            rc = afe_coax_send(d, in, c);
+        } else if (atoi(argv[a]) > 0) {
+            afe_sleep_ms((unsigned)atoi(argv[a]));
+            continue;
+        } else return usage();
+        printf("coax %s %s: %s\n", afe_coax_proto_name(afe_coax_proto(d, in)), argv[a], rc ? afe_strerror(rc) : "sent");
+        if (rc) return 1;
+    }
+    return 0;
+}
+
+/* pic CHIP IN FORMAT WHICH VALUE: input IN (at FORMAT, as set) gets
+ * adjustment WHICH ("brightness"...) at VALUE (0..100, 50 the format's). */
+static int cmd_pic(int argc, char **argv)
+{
+    afe_dev_t *d;
+    if (argc != 5 || !(d = chip_arg(argv[0]))) return usage();
+    int in = atoi(argv[1]), w = afe_pic_by_name(argv[3]);
+    afe_fmt_t f = fmt_arg(argv[2]);
+    if (in < 0 || in >= d->caps->inputs || f == AFE_FMT_NONE || w < 0) return usage();
+    d->fmt[in] = f;
+    return report("pic", afe_pic_set(d, in, w, atoi(argv[4])));
+}
+
 int main(int argc, char **argv)
 {
     afe_bus_t bus;
     int a = 1, rc;
     if (argc > 2 && !strcmp(argv[1], "-i")) rc = afe_i2c_open_dev(&bus, argv[2]), a = 3;
+    else if (argc > 2 && !strcmp(argv[1], "-H")) rc = afe_i2c_open_hisi(&bus, argv[2]), a = 3;
     else if (argc > 2 && !strcmp(argv[1], "-g")) rc = afe_i2c_open_gpioi2c(&bus, argv[2]), a = 3;
     else if (argc > 1 && !strcmp(argv[1], "formats")) {
         for (int f = 1; f < AFE_FMT_COUNT; ++f) {
@@ -184,6 +227,13 @@ int main(int argc, char **argv)
         return 1;
     }
     if (a >= argc) return usage();
+    /* Each chip's selected bank as found, put back at the end: a vigild
+     * driving the chips keeps the bank it last selected in mind and reads
+     * its status registers without selecting it again, so a dump taken
+     * under it (paused) must leave the chips as they were. */
+    uint8_t bank0[4];
+    int have0[4];
+    for (int i = 0; i < 4; ++i) have0[i] = bus.ops->read(bus.ctx, (uint8_t)(0x30 + i), 0xFF, &bank0[i]) == 0;
     ndev = afe_probe(&bus, devs, AFE_MAX_CHIPS);
     const char *cmd = argv[a++];
     int n = argc - a;
@@ -195,6 +245,8 @@ int main(int argc, char **argv)
     else if (!strcmp(cmd, "init")) rc = n == 1 && (d = chip_arg(v[0])) ? report("init", afe_init(d)) : usage();
     else if (!strcmp(cmd, "set")) rc = cmd_set(n, v);
     else if (!strcmp(cmd, "port")) rc = cmd_port(n, v);
+    else if (!strcmp(cmd, "coax")) rc = cmd_coax(n, v);
+    else if (!strcmp(cmd, "pic")) rc = cmd_pic(n, v);
     else if (!strcmp(cmd, "setup") && n >= 2) {
         int failed = -1;
         rc = afe_setup(devs, ndev, fmt_arg(v[0]), atoi(v[1]), n > 2 && !strcmp(v[2], "half"), &failed);
@@ -219,6 +271,10 @@ int main(int argc, char **argv)
         rc = report("wr", afe_reg_write(d, (uint8_t)strtol(v[1], NULL, 0), (uint8_t)strtol(v[2], NULL, 0),
                                         (uint8_t)strtol(v[3], NULL, 0)));
     else rc = usage();
+    for (int c = 0; c < ndev; ++c) {
+        int i = devs[c].addr - 0x30;
+        if (i >= 0 && i < 4 && have0[i]) bus.ops->write(bus.ctx, devs[c].addr, 0xFF, bank0[i]);
+    }
     afe_i2c_close(&bus);
     return rc;
 }

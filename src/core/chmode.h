@@ -143,22 +143,26 @@ int chmode_renumber(const int *kind, const int *input, int n_old, int old_analog
 
 /* ---- capabilities ------------------------------------------------------------------- */
 
-/* What a channel can do: an IP camera everything below, through its
- * protocol; an analog input none of these yet (its own motion detection,
- * coaxial PTZ and image settings through the decoder chip come later). */
+/* What a channel can do: an IP camera the first five, through its
+ * protocol; an analog input the last two where the board's decoder chip
+ * has them (chmode_caps gives the kind's; config_chan_caps adds the
+ * chip's), not the IP ones (its own motion detection comes later). */
 enum {
     CHMODE_CAP_ANALYTICS = 1u << 0,     /* the camera's AI: people, vehicles, plates */
     CHMODE_CAP_CAMSET = 1u << 1,        /* the camera's own settings (image, encoding, OSD) */
     CHMODE_CAP_PTZ = 1u << 2,           /* PTZ over its protocol */
     CHMODE_CAP_TALK = 1u << 3,          /* talking to its speaker */
     CHMODE_CAP_CAM_EVENTS = 1u << 4,    /* events the camera reports */
-    CHMODE_CAPS = 5,
-    CHMODE_CAP_IP = (1u << CHMODE_CAPS) - 1,
+    CHMODE_CAP_COAX = 1u << 5,          /* its controls up the coax (UTC: OSD menu, lens) */
+    CHMODE_CAP_PICTURE = 1u << 6,       /* its picture adjusted in the decoder chip */
+    CHMODE_CAPS = 7,
+    CHMODE_CAP_IP = (1u << 5) - 1,
     CHMODE_CAP_ANALOG = 0,
 };
 
 unsigned    chmode_caps(int analog);
-/* "analytics", "camset", "ptz", "talk", "camera_events" (bit index i). */
+/* "analytics", "camset", "ptz", "talk", "camera_events", "coax", "picture"
+ * (bit index i). */
 const char *chmode_cap_key(int i);
 /* What a channel without capability bit `cap` lacks, in words: "no camera
  * analytics". */

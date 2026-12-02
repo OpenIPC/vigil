@@ -1083,8 +1083,8 @@ static void *sess_thread(void *arg)
          * the claim and then sends nothing is not live meanwhile. */
         set_state(s, 0, CH_CONNECTING, "waiting for video");
 
-        time_t sec = time(NULL);
-        s->last_video = sec;
+        unsigned long long rate_t0 = health_now_ms();
+        s->last_video = time(NULL);
         s->frames_total = 0;
         s->bytes = 0;
         int nosig = 0;                  /* the source said no signal (a local input) */
@@ -1118,15 +1118,20 @@ static void *sess_thread(void *arg)
                 break;
             }
             /* Rate over 2 s: cameras deliver in bursts over TCP, so a
-             * one-second sample reads 0 or half the rate now and then. */
-            if (now - sec >= 2) {
+             * one-second sample reads 0 or half the rate now and then.
+             * Timed in milliseconds: whole seconds of time() made the
+             * window anything from 1 to 3 s while counted as 2, and a
+             * steady 25 fps read from 13 to 37 (a DVR input, on a board). */
+            unsigned long long ms = health_now_ms();
+            if (ms - rate_t0 >= 2000) {
+                unsigned long long el = ms - rate_t0;
                 pthread_mutex_lock(c->lock);
-                s->fps = (s->frames + (unsigned)(now - sec) / 2) / (unsigned)(now - sec);
+                s->fps = (unsigned)((s->frames * 1000ull + el / 2) / el);
                 s->frames = 0;
-                s->kbps = (unsigned)(s->bytes * 8 / 1000 / (uint64_t)(now - sec));
+                s->kbps = (unsigned)(s->bytes * 8 / el);
                 s->bytes = 0;
                 pthread_mutex_unlock(c->lock);
-                sec = now;
+                rate_t0 = ms;
             }
             if (s->audio_on && now - s->last_audio >= LIVE_SECS) audio_gone(s);
             /* A local input with no camera on it: its encoder still sends

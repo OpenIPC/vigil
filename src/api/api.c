@@ -527,7 +527,7 @@ static cJSON *status_json(void)
         int analog = config_chan_analog(c, &mode, i);
         cJSON_AddStringToObject(o, "kind", analog ? "analog" : "ip");
         cJSON *cp = cJSON_AddArrayToObject(o, "caps");
-        unsigned cb = chmode_caps(analog);
+        unsigned cb = config_chan_caps(c, &mode, i);
         for (int k = 0; k < CHMODE_CAPS; ++k)
             if (cb >> k & 1) cJSON_AddItemToArray(cp, cJSON_CreateString(chmode_cap_key(k)));
         if (i < c->n_cameras) {
@@ -767,6 +767,7 @@ static int answer(struct mg_connection *conn)
     if ((rc = api_rec_request(conn, uri, m))) return rc;
     if ((rc = api_snap_request(conn, uri, m)) != 0) return rc;
     if ((rc = api_ptz_request(conn, uri, m)) != 0) return rc;
+    if ((rc = api_analog_request(conn, uri, m)) != 0) return rc;
     if ((rc = api_talk_request(conn, uri, m)) != 0) return rc;
     if ((rc = api_ai_request(conn, uri, m)) != 0) return rc;
     if ((rc = api_camset_request(conn, uri, m)) != 0) return rc;
@@ -1036,6 +1037,12 @@ static void ws_close(const struct mg_connection *conn, void *cbdata)
     pthread_mutex_unlock(&g_ws_lock);
 }
 
+static void send_upgrade(cJSON *doc, void *ctx)
+{
+    (void)ctx;
+    broadcast(message("upgrade", doc), 0);
+}
+
 /* One thread watches for news and puts it in every client's mailbox:
  * events as they come (from its own events cursor, so the UI still sees
  * them all), a config message when the generation changes, the status
@@ -1047,8 +1054,11 @@ static void *pusher(void *arg)
     unsigned gen = config_generation(), applied = config_applied();
     time_t last_status = 0, last_sess_check = 0;
     char sig[CHANNEL_MAX * 160], last_sig[sizeof sig] = "";
-    char fw[320], last_fw[sizeof fw] = "";
-    api_fw_signature(last_fw, sizeof last_fw);
+    api_fw_feed_t fw;
+    unsigned long long fw_cursor = mgmt_fw_changes();        /* before the status: no change between missed */
+    mgmt_fw_status_t fst;
+    mgmt_fw_status(&fst);
+    api_fw_feed_init(&fw, fw_cursor, &fst);
 
     while (!g_pusher_stop) {
         usleep(PUSH_MS * 1000);
@@ -1091,12 +1101,11 @@ static void *pusher(void *arg)
         }
 
         /* The firmware upgrade, as it moves: a page shows its progress
-         * without polling, until vigild is stopped for the flash. */
-        api_fw_signature(fw, sizeof fw);
-        if (strcmp(fw, last_fw)) {
-            if (n) broadcast(message("upgrade", api_fw_status_json()), 0);
-            memcpy(last_fw, fw, sizeof fw);
-        }
+         * without polling, until vigild is stopped for the flash. Each
+         * change of its state comes from the upgrade's own queue, however
+         * short it lasted (failed, then dismissed between two pushes);
+         * the progress within one is the status as it is now. */
+        api_fw_feed(&fw, mgmt_fw_change_next, mgmt_fw_status, n ? send_upgrade : NULL, NULL);
 
         time_t now = mono();
         if (n && g_sess_alive && now != last_sess_check) {
@@ -1150,6 +1159,7 @@ static void random_key_once(void)
  * the API, the web server (port 80, its pages' status and events), or
  * both. The first mount starts them, the last unmount stops them. */
 static pthread_mutex_t g_mount_lock = PTHREAD_MUTEX_INITIALIZER;
+
 
 void api_mount(struct mg_context *ctx)
 {

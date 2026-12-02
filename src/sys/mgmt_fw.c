@@ -58,6 +58,16 @@ static int              g_held;             /* recording held off record.path */
  * the flash and its outcome happen on the job's thread, logged as theirs. */
 static char             g_by_user[64], g_by_src[24];
 
+/* The upgrade's changes, in order (mgmt_fw_change_next): a copy of the
+ * status each time its state moves, so a state that lasts
+ * a moment (a damaged upload failed, then dismissed; ready, then
+ * confirmed) still reaches the WebSocket. One entry per state: while the
+ * state stays, its entry is kept up to date. Every release of L records it
+ * (unlock(), and before each wait on C), so no reader of the status sees
+ * a state the queue has not. */
+static mgmt_fw_status_t g_chg[FW_CHANGES];
+static unsigned long long g_chg_head;        /* changes recorded so far */
+
 /* Copy, cut to fit. A loop, not strnlen(s, n - 1): the source is often
  * the smaller buffer, and a bound past its end is what _FORTIFY_SOURCE's
  * strnlen check aborts on (gcc -O2 warns of it, -Wstringop-overread). */
@@ -80,18 +90,63 @@ const char *mgmt_fw_state_name(mgmt_fw_state_t s)
 
 static int active(mgmt_fw_state_t s) { return s >= FWU_RECEIVING && s <= FWU_FLASHING; }
 
+/* Caller holds L. */
+static void changed(void)
+{
+    mgmt_fw_status_t *last = g_chg_head ? &g_chg[(g_chg_head - 1) % FW_CHANGES] : NULL;
+    if (last ? last->state == g_st.state : g_st.state == FWU_IDLE) {
+        /* The same state: its entry follows the progress, for a reader
+         * that has not taken it yet (its message, its percent). */
+        if (last) *last = g_st;
+        return;
+    }
+    g_chg[g_chg_head % FW_CHANGES] = g_st;
+    ++g_chg_head;
+}
+
+static void unlock(void)
+{
+    changed();
+    pthread_mutex_unlock(&L);
+}
+
+unsigned long long mgmt_fw_changes(void)
+{
+    pthread_mutex_lock(&L);
+    unsigned long long h = g_chg_head;
+    pthread_mutex_unlock(&L);
+    return h;
+}
+
+int mgmt_fw_change_next(unsigned long long *cursor, mgmt_fw_status_t *st, unsigned *missed)
+{
+    pthread_mutex_lock(&L);
+    unsigned long long c = *cursor, lost = 0;
+    if (c > g_chg_head) c = g_chg_head;     /* not one of ours: from now on */
+    if (g_chg_head - c > FW_CHANGES) {
+        lost = g_chg_head - FW_CHANGES - c;
+        c = g_chg_head - FW_CHANGES;
+    }
+    int got = c < g_chg_head;
+    if (got) *st = g_chg[c++ % FW_CHANGES];
+    *cursor = c;
+    pthread_mutex_unlock(&L);
+    if (missed) *missed = (unsigned)lost;
+    return got;
+}
+
 void mgmt_fw_status(mgmt_fw_status_t *st)
 {
     pthread_mutex_lock(&L);
     *st = g_st;
-    pthread_mutex_unlock(&L);
+    unlock();
 }
 
 void mgmt_fw_online(mgmt_fw_online_t *o)
 {
     pthread_mutex_lock(&L);
     *o = g_on;
-    pthread_mutex_unlock(&L);
+    unlock();
 }
 
 /* Caller holds L. */
@@ -131,7 +186,7 @@ static void end(mgmt_fw_state_t s, const char *fmt, ...)
     g_st.state = s;
     CP(g_st.msg, msg);
     g_st.finished = time(NULL);
-    pthread_mutex_unlock(&L);
+    unlock();
     cleanup();
     vg_log("mgmt: firmware upgrade %s: %s", mgmt_fw_state_name(s), msg);
     if (confirmed && s == FWU_FAILED) {
@@ -155,7 +210,7 @@ static void oplog_outcome(const char *outcome)
     char r[160], d[400];
     pthread_mutex_lock(&L);
     route(r, sizeof r);
-    pthread_mutex_unlock(&L);
+    unlock();
     snprintf(d, sizeof d, "%s: %.230s", r, outcome);
     oplog_push("", "system", "firmware_upgrade", d);
 }
@@ -205,14 +260,14 @@ static int watch(const char *const *argv, const char *log, pid_t *slot, int use_
     if (pid < 0) return -1;
     pthread_mutex_lock(&L);
     *slot = pid;
-    pthread_mutex_unlock(&L);
+    unlock();
     int status = 0, killed = 0;
     for (;;) {
         pid_t w = waitpid(pid, &status, WNOHANG);
         if (w == pid || (w < 0 && errno != EINTR)) break;
         pthread_mutex_lock(&L);
         int stop = g_stop || (use_cancel && g_cancel);
-        pthread_mutex_unlock(&L);
+        unlock();
         int enough = !killed && tick && tick();
         if ((stop || enough) && !killed) {
             kill(-pid, SIGTERM);
@@ -223,7 +278,7 @@ static int watch(const char *const *argv, const char *log, pid_t *slot, int use_
     }
     pthread_mutex_lock(&L);
     *slot = 0;
-    pthread_mutex_unlock(&L);
+    unlock();
     if (killed) return killed == 2 ? -3 : -2;
     return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + (WIFSIGNALED(status) ? WTERMSIG(status) : 0);
 }
@@ -315,7 +370,7 @@ static void *check_main(void *arg)
     else memset(&g_on.index, 0, sizeof g_on.index);
     --g_threads;
     pthread_cond_broadcast(&C);
-    pthread_mutex_unlock(&L);
+    unlock();
     if (rc == 0) vg_log("mgmt: firmware: %d build(s) for %s online, nightly %s", x->n, x->key,
                         x->nightly[0] ? x->nightly : "-");
     else vg_log("mgmt: firmware: online check: %s", err);
@@ -342,17 +397,17 @@ int mgmt_fw_check(char *err, size_t cap)
     mkdir(sys_path(d, sizeof d, FW_DIR), 0700);
     pthread_mutex_lock(&L);
     if (g_on.running) {
-        pthread_mutex_unlock(&L);
+        unlock();
         return MGMT_OK;
     }
     g_on.running = 1;
     ++g_threads;
-    pthread_mutex_unlock(&L);
+    unlock();
     if (thread(check_main) != 0) {
         pthread_mutex_lock(&L);
         g_on.running = 0;
         --g_threads;
-        pthread_mutex_unlock(&L);
+        unlock();
         snprintf(err, cap, "cannot start the check");
         return MGMT_EFAIL;
     }
@@ -401,7 +456,7 @@ static int download_tick(void)
     pthread_mutex_lock(&L);
     g_st.bytes = n;
     if (g_st.total) g_st.percent = (int)(n * 40 / g_st.total > 40 ? 40 : n * 40 / g_st.total);
-    pthread_mutex_unlock(&L);
+    unlock();
     return g_dl_max && n > g_dl_max;
 }
 
@@ -436,7 +491,7 @@ static int download(const char *what)
     }
     pthread_mutex_lock(&L);
     step(FWU_DOWNLOADING, 0, "looking the build up");
-    pthread_mutex_unlock(&L);
+    unlock();
     if (fetch_index(FW_MANIFEST, FW_CURL_LOG, &g_child, 1, url, sizeof url, x, err, sizeof err) < 0) {
         free(x);
         if (!strcmp(err, "cancelled")) end(FWU_CANCELLED, "cancelled");
@@ -491,7 +546,7 @@ static int download(const char *what)
     char stage[96];
     snprintf(stage, sizeof stage, "downloading %.60s", off.id);
     step(FWU_DOWNLOADING, 0, stage);
-    pthread_mutex_unlock(&L);
+    unlock();
     vg_log("mgmt: firmware upgrade: downloading %s (%llu bytes) from %s", off.id, off.size, off.url);
     char abs[512];
     sys_path(abs, sizeof abs, FW_DOWNLOAD);
@@ -530,7 +585,7 @@ static int cancelled(void)
 {
     pthread_mutex_lock(&L);
     int c = g_cancel || g_stop;
-    pthread_mutex_unlock(&L);
+    unlock();
     if (c) end(FWU_CANCELLED, "cancelled");
     return c;
 }
@@ -548,7 +603,7 @@ static int verify(const char *path)
     step(FWU_VERIFYING, 40, "reading the archive");
     char soc[24];
     CP(soc, g_st.from.soc);
-    pthread_mutex_unlock(&L);
+    unlock();
     if (fw_archive_list(path, soc, a, err, sizeof err) < 0) {
         free(a);
         end(FWU_FAILED, "%s", err);
@@ -560,7 +615,7 @@ static int verify(const char *path)
     }
     pthread_mutex_lock(&L);
     step(FWU_VERIFYING, 44, "checking the checksums");
-    pthread_mutex_unlock(&L);
+    unlock();
     if (fw_archive_check(path, a, err, sizeof err) < 0) {
         free(a);
         end(FWU_FAILED, "%s", err);
@@ -577,7 +632,7 @@ static int verify(const char *path)
         else CP(g_st.to, a->to.id);
     }
     step(FWU_VERIFYING, 50, "checked");
-    pthread_mutex_unlock(&L);
+    unlock();
     vg_log("mgmt: firmware upgrade: %s checked: %s, kernel %s, rootfs %s", path, a->img[0].name,
            a->kernel[0] ? a->kernel : "?", a->to.id[0] ? a->to.id : a->to_note);
     free(a);
@@ -592,7 +647,7 @@ static void release(void)
     g_held = 0;
     g_quiet = 0;
     g_handed = 0;
-    pthread_mutex_unlock(&L);
+    unlock();
     if (held) channels_rec_release();
     rm(FW_STATE);
     rm(FW_MARKER);
@@ -619,7 +674,7 @@ static void flash_tick(fw_su_t *su)
         CP(g_st.stage, s);
     }
     if (su->text[0]) CP(g_st.msg, su->text);
-    pthread_mutex_unlock(&L);
+    unlock();
 }
 
 /* Whether the sysupgrade at `prog` (absolute) takes --vigil. */
@@ -651,10 +706,11 @@ static void flash(const char *path)
         struct timespec ts;
         clock_gettime(CLOCK_REALTIME, &ts);
         ts.tv_sec += QUIET_WAIT_MS / 1000;
+        changed();
         while (!g_quiet_ack && !g_stop)
             if (pthread_cond_timedwait(&C, &L, &ts) == ETIMEDOUT) break;
     }
-    pthread_mutex_unlock(&L);
+    unlock();
     /* The recordings closed and on the disk before anything else: the
      * hold takes the recording pool at record.path (rec_store_hold: the
      * queue written out, every chunk closed, the index saved, the pool
@@ -671,7 +727,7 @@ static void flash(const char *path)
             int open = channels_rec_hold(hd, 5000);
             pthread_mutex_lock(&L);
             g_held = 1;
-            pthread_mutex_unlock(&L);
+            unlock();
             vg_log("mgmt: firmware upgrade: recording held off %s%s", hd,
                    open ? " (still open after 5 s)" : ": closed, its index saved");
         }
@@ -687,7 +743,7 @@ static void flash(const char *path)
     pthread_mutex_lock(&L);
     int wipe = g_st.wipe;
     mgmt_fw_status_t snap = g_st;
-    pthread_mutex_unlock(&L);
+    unlock();
     /* What a vigild after this one needs to tell the user: in RAM for a
      * refusal (sysupgrade starts vigild again), on the overlay for the
      * reboot (carried over with the settings, unless -n). */
@@ -705,14 +761,14 @@ static void flash(const char *path)
     step(FWU_FLASHING, 55, "starting sysupgrade");
     g_st.msg[0] = 0;
     g_handed = 1;
-    pthread_mutex_unlock(&L);
+    unlock();
     vg_log("mgmt: firmware upgrade: sysupgrade %s%s (%s -> %s)", arg, wipe ? " -n" : "",
            snap.from.id[0] ? snap.from.id : "?", snap.to[0] ? snap.to : "?");
     {
         char r[160], d[200];
         pthread_mutex_lock(&L);
         route(r, sizeof r);
-        pthread_mutex_unlock(&L);
+        unlock();
         snprintf(d, sizeof d, "%s%s", r, wipe ? ", settings reset" : "");
         oplog_push(g_by_user, g_by_src[0] ? g_by_src : NULL, "firmware_upgrade", d);
     }
@@ -737,7 +793,7 @@ static void flash(const char *path)
         if (w == pid || (w < 0 && errno != EINTR)) break;
         pthread_mutex_lock(&L);
         int stop = g_stop;
-        pthread_mutex_unlock(&L);
+        unlock();
         if (stop) return;               /* vigild ends: sysupgrade goes on alone */
     }
     flash_tick(&su);
@@ -745,7 +801,7 @@ static void flash(const char *path)
     if (rc == 0) {
         pthread_mutex_lock(&L);
         CP(g_st.msg, "sysupgrade has finished: the recorder restarts");
-        pthread_mutex_unlock(&L);
+        unlock();
         vg_log("mgmt: firmware upgrade: sysupgrade finished");
         return;
     }
@@ -763,23 +819,24 @@ static void *fw_main(void *arg)
     int src = g_st.source;
     char what[192];
     CP(what, g_st.what);
-    pthread_mutex_unlock(&L);
+    unlock();
     const char *path = src == FWU_SRC_UPLOAD ? FW_UPLOAD : src == FWU_SRC_ONLINE ? FW_DOWNLOAD : g_path;
     int ok = src != FWU_SRC_ONLINE || download(what) == 0;
     if (ok) ok = verify(path) == 0;
     if (ok) {
         pthread_mutex_lock(&L);
         step(FWU_READY, 50, "ready");
+        changed();
         while (!g_confirmed && !g_cancel && !g_stop) pthread_cond_wait(&C, &L);
         int go = g_confirmed && !g_cancel && !g_stop;
-        pthread_mutex_unlock(&L);
+        unlock();
         if (go) flash(path);
         else end(FWU_CANCELLED, "cancelled");
     }
     pthread_mutex_lock(&L);
     --g_threads;
     pthread_cond_broadcast(&C);
-    pthread_mutex_unlock(&L);
+    unlock();
     return NULL;
 }
 
@@ -794,7 +851,7 @@ static int may_start(char *err, size_t cap)
     }
     pthread_mutex_lock(&L);
     int a = active(g_st.state);
-    pthread_mutex_unlock(&L);
+    unlock();
     if (a) {
         snprintf(err, cap, "an upgrade is already under way");
         return MGMT_EBUSY;
@@ -865,7 +922,7 @@ int mgmt_fw_start(int source, const char *what, int wipe, int confirm, char *err
     mkdir(sys_path(d, sizeof d, FW_DIR), 0700);
     pthread_mutex_lock(&L);
     if (active(g_st.state)) {
-        pthread_mutex_unlock(&L);
+        unlock();
         snprintf(err, cap, "an upgrade is already under way");
         return MGMT_EBUSY;
     }
@@ -874,11 +931,11 @@ int mgmt_fw_start(int source, const char *what, int wipe, int confirm, char *err
     if (source == FWU_SRC_FILE) CP(g_path, what);
     step(source == FWU_SRC_ONLINE ? FWU_DOWNLOADING : FWU_VERIFYING, 0, "starting");
     ++g_threads;
-    pthread_mutex_unlock(&L);
+    unlock();
     if (thread(fw_main) != 0) {
         pthread_mutex_lock(&L);
         --g_threads;
-        pthread_mutex_unlock(&L);
+        unlock();
         end(FWU_FAILED, "cannot start the upgrade");
         snprintf(err, cap, "cannot start the upgrade");
         return MGMT_EFAIL;
@@ -904,7 +961,7 @@ int mgmt_fw_upload_begin(unsigned long long size, const char *name, int wipe, in
     mkdir(sys_path(d, sizeof d, FW_DIR), 0700);
     pthread_mutex_lock(&L);
     if (active(g_st.state)) {
-        pthread_mutex_unlock(&L);
+        unlock();
         snprintf(err, cap, "an upgrade is already under way");
         return MGMT_EBUSY;
     }
@@ -912,7 +969,7 @@ int mgmt_fw_upload_begin(unsigned long long size, const char *name, int wipe, in
     fw_current(&g_st.from);
     g_st.total = size;
     step(FWU_RECEIVING, 0, "receiving the file");
-    pthread_mutex_unlock(&L);
+    unlock();
     sys_path(path, pcap, FW_UPLOAD);
     return MGMT_OK;
 }
@@ -923,7 +980,7 @@ int mgmt_fw_upload_progress(unsigned long long bytes)
     g_st.bytes = bytes;
     if (g_st.total) g_st.percent = (int)(bytes * 40 / g_st.total > 40 ? 40 : bytes * 40 / g_st.total);
     int go = g_st.state == FWU_RECEIVING && !g_cancel && !g_stop;
-    pthread_mutex_unlock(&L);
+    unlock();
     return go ? 0 : -1;
 }
 
@@ -931,7 +988,7 @@ void mgmt_fw_upload_end(int ok, const char *why)
 {
     pthread_mutex_lock(&L);
     int receiving = g_st.state == FWU_RECEIVING, cancel = g_cancel;
-    pthread_mutex_unlock(&L);
+    unlock();
     if (!receiving) return;
     if (cancel) {
         end(FWU_CANCELLED, "cancelled");
@@ -945,11 +1002,11 @@ void mgmt_fw_upload_end(int ok, const char *why)
     g_st.total = g_st.bytes;
     step(FWU_VERIFYING, 40, "received");
     ++g_threads;
-    pthread_mutex_unlock(&L);
+    unlock();
     if (thread(fw_main) != 0) {
         pthread_mutex_lock(&L);
         --g_threads;
-        pthread_mutex_unlock(&L);
+        unlock();
         end(FWU_FAILED, "cannot start the upgrade");
     }
 }
@@ -959,7 +1016,7 @@ int mgmt_fw_confirm(char *err, size_t cap)
     err[0] = 0;
     pthread_mutex_lock(&L);
     int ready = g_st.state == FWU_READY;
-    pthread_mutex_unlock(&L);
+    unlock();
     if (!ready) {
         snprintf(err, cap, "no upgrade waits for a confirmation");
         return MGMT_EINVAL;
@@ -969,7 +1026,7 @@ int mgmt_fw_confirm(char *err, size_t cap)
     take_actor();
     g_confirmed = 1;
     pthread_cond_broadcast(&C);
-    pthread_mutex_unlock(&L);
+    unlock();
     return MGMT_OK;
 }
 
@@ -982,7 +1039,7 @@ int mgmt_fw_cancel(void)
         if (g_child > 0) kill(-g_child, SIGTERM);
         pthread_cond_broadcast(&C);
     }
-    pthread_mutex_unlock(&L);
+    unlock();
     return can ? MGMT_OK : MGMT_EINVAL;
 }
 
@@ -994,7 +1051,7 @@ void mgmt_fw_dismiss(void)
         memset(&g_st, 0, sizeof g_st);
         g_st.from = from;
     }
-    pthread_mutex_unlock(&L);
+    unlock();
 }
 
 void mgmt_fw_log(char *out, size_t cap)
@@ -1043,7 +1100,7 @@ int mgmt_fw_quiet(void)
 {
     pthread_mutex_lock(&L);
     int q = g_quiet;
-    pthread_mutex_unlock(&L);
+    unlock();
     return q;
 }
 
@@ -1052,21 +1109,21 @@ void mgmt_fw_quiet_ack(int quiet)
     pthread_mutex_lock(&L);
     g_quiet_ack = quiet;
     pthread_cond_broadcast(&C);
-    pthread_mutex_unlock(&L);
+    unlock();
 }
 
 void mgmt_fw_quiet_hook(int on)
 {
     pthread_mutex_lock(&L);
     g_quiet_hooked = on;
-    pthread_mutex_unlock(&L);
+    unlock();
 }
 
 int mgmt_fw_keep_screen(void)
 {
     pthread_mutex_lock(&L);
     int k = g_handed || g_st.state == FWU_FLASHING;
-    pthread_mutex_unlock(&L);
+    unlock();
     return k;
 }
 
@@ -1093,7 +1150,7 @@ static void judge_log(void)
     g_st.percent = 55 + su.percent * 45 / 100;
     CP(g_st.msg, msg);
     g_st.finished = time(NULL);
-    pthread_mutex_unlock(&L);
+    unlock();
     rm(FW_STATE);
     rm(FW_MARKER);
     vg_log("mgmt: firmware upgrade failed: %s", msg);
@@ -1110,7 +1167,7 @@ static void *lock_main(void *arg)
     for (;;) {
         pthread_mutex_lock(&L);
         int stop = g_stop;
-        pthread_mutex_unlock(&L);
+        unlock();
         if (stop || !fw_lock_pid()) break;
         fw_su_t su;
         flash_tick(&su);
@@ -1118,12 +1175,12 @@ static void *lock_main(void *arg)
     }
     pthread_mutex_lock(&L);
     int stop = g_stop;
-    pthread_mutex_unlock(&L);
+    unlock();
     if (!stop) judge_log();
     pthread_mutex_lock(&L);
     --g_threads;
     pthread_cond_broadcast(&C);
-    pthread_mutex_unlock(&L);
+    unlock();
     return NULL;
 }
 
@@ -1135,7 +1192,7 @@ void mgmt_fw_init(void)
     g_stop = g_cancel = g_confirmed = g_handed = g_held = g_quiet = g_quiet_ack = 0;
     g_child = g_chk_child = 0;
     fw_current(&g_st.from);
-    pthread_mutex_unlock(&L);
+    unlock();
     char text[1024], v[192];
     if (sys_read(FW_STATE, text, sizeof text) > 0) {
         pthread_mutex_lock(&L);
@@ -1148,7 +1205,7 @@ void mgmt_fw_init(void)
         kv_get(text, "to_id", g_st.to_id, sizeof g_st.to_id);
         kv_get(text, "started", v, sizeof v);
         g_st.started = (time_t)atoll(v);
-        pthread_mutex_unlock(&L);
+        unlock();
         int pid = fw_lock_pid();
         if (pid) {
             /* A vigild started by hand while sysupgrade works. */
@@ -1156,11 +1213,11 @@ void mgmt_fw_init(void)
             g_st.state = FWU_FLASHING;
             snprintf(g_st.msg, sizeof g_st.msg, "sysupgrade (pid %d) is still running", pid);
             ++g_threads;
-            pthread_mutex_unlock(&L);
+            unlock();
             if (thread(lock_main) != 0) {
                 pthread_mutex_lock(&L);
                 --g_threads;
-                pthread_mutex_unlock(&L);
+                unlock();
             }
         } else {
             judge_log();
@@ -1194,7 +1251,7 @@ void mgmt_fw_init(void)
     mgmt_fw_state_t s = g_st.state;
     char msg[256];
     CP(msg, g_st.msg);
-    pthread_mutex_unlock(&L);
+    unlock();
     vg_log("mgmt: firmware: %s", msg);
     events_push(0, s == FWU_DONE ? "firmware upgraded" : "firmware upgrade failed");
     char d[400];
@@ -1214,7 +1271,8 @@ void mgmt_fw_shutdown(void)
     struct timespec ts;
     clock_gettime(CLOCK_REALTIME, &ts);
     ts.tv_sec += 2;
+    changed();
     while (g_threads > 0)
         if (pthread_cond_timedwait(&C, &L, &ts) == ETIMEDOUT) break;
-    pthread_mutex_unlock(&L);
+    unlock();
 }

@@ -1,0 +1,16 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* hi_soc.h — Hi3536DV100 for the shared HAL (common/hal_hi_mpp.c): an NVR,
+ * H.264 and H.265 decoded into the quad view on HDMI; no analog capture,
+ * no cursor layer. */
+#ifndef HI_SOC_H
+#define HI_SOC_H
+
+#define HI_SOC           "hi3536dv100"
+#define HI_MAX_CH        4                  /* quad view */
+#define HI_DEC_MAX_W     3072               /* VDH_H26xD_MAX_* */
+#define HI_DEC_MAX_H     3072
+#define HI_DEC_H265      1
+#define HI_VO_INTF       VO_INTF_HDMI
+#define HI_VB_MAX_POOLS  16
+
+#endif /* HI_SOC_H */

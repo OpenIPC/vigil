@@ -32,7 +32,7 @@
 #include "ui_osk.h"
 #include "ui_theme.h"
 
-#define FIELDS_MAX 32
+#define FIELDS_MAX 48
 #define LABEL_W    UI_PX(320)
 
 typedef struct {

@@ -10,6 +10,9 @@
  *   - HI_MPI_HDMI_Init takes HI_HDMI_INIT_PARA_S on hi3520dv200 and no
  *     argument on hi3536dv100 (the force mode moved to
  *     HI_HDMI_ATTR_S.enDefaultMode).
+ *   - hi3521a is hi3536dv100's VO (no bDoubleFrame in VO_PUB_ATTR_S) with
+ *     hi3520dv200's HDMI (HI_HDMI_INIT_PARA_S, no enDefaultMode).
+ *   - hi3521dv100 is hi3536dv100's VO and HDMI (the same MPP headers).
  *   - hifb: both power the layer up in ARGB1555; vigil switches it to
  *     ARGB8888 (hi_display.h, HI_DISPLAY_FB_BPP).
  */
@@ -65,7 +68,7 @@ static int hdmi_fmt(VO_INTF_SYNC_E sync, HI_HDMI_VIDEO_FMT_E *fmt)
 {
     switch (sync) {
     case VO_OUTPUT_720P60:  *fmt = HI_HDMI_VIDEO_FMT_720P_60;  return 0;
-#if defined(VG_HI3536DV100)
+#if defined(VG_HI3536DV100) || defined(VG_HI3521A) || defined(VG_HI3521DV100)
     case VO_OUTPUT_1080P60: *fmt = HI_HDMI_VIDEO_FMT_1080P_60; return 0;
 #endif
     default: return -1;
@@ -82,7 +85,7 @@ static int g_hdmi_open;
 void hi_display_hdmi_open(void)
 {
     if (g_hdmi_open) return;
-#if defined(VG_HI3536DV100)
+#if defined(VG_HI3536DV100) || defined(VG_HI3521DV100)
     HI_MPI_HDMI_Init();
 #else
     HI_HDMI_INIT_PARA_S hp = { .enForceMode = HI_HDMI_FORCE_HDMI };
@@ -134,7 +137,7 @@ void hi_display_hdmi_start(HI_HDMI_VIDEO_FMT_E fmt, int audio)
     ha.enSampleRate         = HI_HDMI_SAMPLE_RATE_48K;
     ha.u8DownSampleParm     = 0;
     ha.u8I2SCtlVbit         = 0;
-#if defined(VG_HI3536DV100)
+#if defined(VG_HI3536DV100) || defined(VG_HI3521DV100)
     ha.enDefaultMode        = HI_HDMI_FORCE_HDMI;
 #endif
     HI_S32 rc = HI_MPI_HDMI_SetAttr(HI_HDMI_ID_0, &ha);
@@ -164,8 +167,17 @@ int hi_display_vo_start(VO_INTF_TYPE_E intf, VO_INTF_SYNC_E sync, unsigned w, un
     pub.u32BgColor = 0x000000;
     pub.enIntfType = intf;
     pub.enIntfSync = sync;
-#if !defined(VG_HI3536DV100)
+#if !defined(VG_HI3536DV100) && !defined(VG_HI3521A) && !defined(VG_HI3521DV100)
     pub.bDoubleFrame = HI_FALSE;
+#endif
+#if defined(VG_HI3520DV200)
+    /* VO composes the video layer's channels into pictures of its own, a
+     * pool of output-sized SP420 frames VOU holds (4 by default: 12 MiB at
+     * 1080p, /proc/umap/vb); HI_DISPLAY_VO_BUFS of them (hi_dvr_plan.c
+     * counts them in the media memory). Set while the device is off
+     * (0xa00f8042 after HI_MPI_VO_Enable). */
+    if ((rc = HI_MPI_VO_SetDispBufLen(HI_DISPLAY_VO_DEV, HI_DISPLAY_VO_BUFS)) != HI_SUCCESS)
+        fprintf(stderr, "HI_MPI_VO_SetDispBufLen(%d): 0x%x\n", HI_DISPLAY_VO_BUFS, rc);
 #endif
     if ((rc = HI_MPI_VO_SetPubAttr(HI_DISPLAY_VO_DEV, &pub)) != HI_SUCCESS ||
         (rc = HI_MPI_VO_Enable(HI_DISPLAY_VO_DEV)) != HI_SUCCESS) {

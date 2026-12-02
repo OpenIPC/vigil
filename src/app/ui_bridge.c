@@ -46,7 +46,7 @@
 #define VIGIL_VERSION "dev"
 #endif
 
-#define FIELDS_MAX 32                   /* per section; sections_build checks */
+#define FIELDS_MAX 48                   /* per section; sections_build checks */
 
 static ui_section_t *g_sections;
 static uint64_t      g_ev_cursor;

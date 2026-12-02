@@ -217,9 +217,14 @@ def main():
               "servers stopped" in text, "it said why, and kept the screen")
         msgs = ws.find(lambda m: m.get("type") == "upgrade")
         states = [m["data"]["state"] for m in msgs]
-        # (A small upload is in and checked between two pushes.)
-        check("failed" in states and "ready" in states and "stopping" in states and states[-1] == "flashing",
-              "WebSocket \"upgrade\" messages: %s" % sorted(set(states)))
+        # Every state, in order, however short (the damaged upload failed
+        # and was dismissed, ready was confirmed, within one push).
+        changes = [x for i, x in enumerate(states) if not i or x != states[i - 1]]
+        want = ["failed", "idle", "ready", "stopping", "flashing"]
+        check([x for x in changes if x in want] == want and states[-1] == "flashing" and
+              next((m["data"]["message"] for m in msgs if m["data"]["state"] == "failed"), "").find(
+                  "does not match its checksum") >= 0,
+              "WebSocket \"upgrade\" messages: %s" % changes)
         ws.close()
         # It refused (FAKE_SU_FAIL=md5) and started vigild again.
         check(wait_for(lambda: os.path.exists(restarted), 15), "sysupgrade refused and started vigild again")

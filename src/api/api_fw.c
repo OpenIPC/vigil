@@ -63,6 +63,12 @@ cJSON *api_fw_status_json(void)
 {
     mgmt_fw_status_t st;
     mgmt_fw_status(&st);
+    return api_fw_json(&st);
+}
+
+cJSON *api_fw_json(const mgmt_fw_status_t *s)
+{
+    const mgmt_fw_status_t st = *s;
     cJSON *o = cJSON_CreateObject();
     cJSON_AddStringToObject(o, "state", mgmt_fw_state_name(st.state));
     cJSON_AddStringToObject(o, "source", source_name(st.source));
@@ -90,12 +96,47 @@ cJSON *api_fw_status_json(void)
 
 /* What makes an "upgrade" WebSocket message worth sending: anything the
  * page shows moved. */
-void api_fw_signature(char *out, size_t cap)
+void api_fw_signature(const mgmt_fw_status_t *s, char *out, size_t cap)
 {
-    mgmt_fw_status_t st;
-    mgmt_fw_status(&st);
+    const mgmt_fw_status_t st = *s;
     snprintf(out, cap, "%d|%d|%llu|%.60s|%.120s|%.40s", (int)st.state, st.percent, st.bytes >> 16, st.stage, st.msg,
              st.to_id);
+}
+
+void api_fw_feed_init(api_fw_feed_t *f, unsigned long long cursor, const mgmt_fw_status_t *now)
+{
+    f->cursor = cursor;
+    f->state = now->state;
+    api_fw_signature(now, f->last, sizeof f->last);
+}
+
+void api_fw_feed(api_fw_feed_t *f, int (*next)(unsigned long long *, mgmt_fw_status_t *, unsigned *),
+                 void (*now)(mgmt_fw_status_t *), void (*send)(cJSON *doc, void *ctx), void *ctx)
+{
+    mgmt_fw_status_t st;
+    char sig[sizeof f->last];
+    unsigned lost = 0, m = 0;
+    while (next(&f->cursor, &st, &m)) {
+        lost += m;
+        api_fw_signature(&st, sig, sizeof sig);
+        if (strcmp(sig, f->last) || lost) {
+            if (send) {
+                cJSON *doc = api_fw_json(&st);
+                if (lost) cJSON_AddNumberToObject(doc, "missed", lost);
+                send(doc, ctx);
+            }
+            lost = 0;
+        }
+        memcpy(f->last, sig, sizeof sig);
+        f->state = st.state;
+    }
+    /* A state newer than the queue gave waits for the queue's next turn. */
+    now(&st);
+    api_fw_signature(&st, sig, sizeof sig);
+    if ((int)st.state == f->state && strcmp(sig, f->last)) {
+        if (send) send(api_fw_json(&st), ctx);
+        memcpy(f->last, sig, sizeof sig);
+    }
 }
 
 static cJSON *offer_json(const fw_offer_t *o, const fw_build_t *cur)

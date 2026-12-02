@@ -145,7 +145,7 @@
 
 enum { ACT_MENU = 1, ACT_PREV, ACT_NEXT, ACT_PIN, ACT_FULL, ACT_CONTEXT, ACT_ESC, ACT_CHANNELS, ACT_RECORD,
        ACT_DISPLAY, ACT_EXIT, ACT_SNAPSHOT, ACT_PTZ, ACT_AUDIO, ACT_PLAYBACK, ACT_ZOOM_IN, ACT_ZOOM_OUT,
-       ACT_QUICK, ACT_LAYOUT = 100 };
+       ACT_QUICK, ACT_UTC, ACT_COLOR, ACT_LAYOUT = 100 };
 
 typedef struct {
     int         ch;
@@ -1516,6 +1516,12 @@ static void do_action(int act, int ch)
     case ACT_PTZ:
         ui_live_ptz(ch);
         break;
+    case ACT_UTC:
+        ui_live_utc(ch);
+        break;
+    case ACT_COLOR:
+        ui_live_color(ch);
+        break;
     case ACT_PLAYBACK:
         /* The camera under the pointer, from five minutes ago. */
         quick_stop();
@@ -1815,6 +1821,12 @@ void ui_live_context_menu(const lv_point_t *at)
     if (section_of("record") >= 0) menu_item(panel, LV_SYMBOL_SAVE, "Record", ACT_RECORD, -1);
     if (ui_model()->ptz_info) menu_item(panel, LV_SYMBOL_GPS, "PTZ", ACT_PTZ, L.menu_ch);
     else menu_item_later(panel, LV_SYMBOL_GPS, "PTZ");
+    /* An analog camera whose decoder chip can: its own menu and lens up
+     * the coax, its picture in the chip. Not there for other channels. */
+    if (ui_model()->coax_cmds && L.menu_ch >= 0 && !ui_chan_lacks(L.menu_ch, UI_CAP_COAX, NULL, 0))
+        menu_item(panel, LV_SYMBOL_KEYBOARD, "UTC Control", ACT_UTC, L.menu_ch);
+    if (ui_model()->pic_get && L.menu_ch >= 0 && !ui_chan_lacks(L.menu_ch, UI_CAP_PICTURE, NULL, 0))
+        menu_item(panel, LV_SYMBOL_IMAGE, "Color", ACT_COLOR, L.menu_ch);
     menu_item(panel, LV_SYMBOL_SETTINGS, "Display", ACT_DISPLAY, -1);
     if (!ui_model()->fixed_tiles) {
         lv_obj_t *split = menu_item(panel, LV_SYMBOL_BARS, "Split", 0, -1);
@@ -2269,15 +2281,17 @@ static void ptz_closed(void)
     L.ptz_switched = 0;
 }
 
-static void ptz_now(void *arg)
+/* The panel of `kind` (UI_PANEL_*) over channel `ch`, full screen. */
+static void panel_now(int ch, int kind)
 {
-    int ch = (int)(intptr_t)arg;
+    static const char *const what[] = { "PTZ", "UTC", "Color" };
+    static const unsigned need[] = { UI_CAP_PTZ, UI_CAP_COAX, UI_CAP_PICTURE };
     if (ch < 0 || ch >= n_channels() || !ui_channel(ch)->configured) {
-        ui_toast(UI_TOAST_WARN, "PTZ: no camera on this channel");
+        ui_toast(UI_TOAST_WARN, "%s: no camera on this channel", what[kind]);
         return;
     }
     char why[96];
-    if (ui_chan_lacks(ch, UI_CAP_PTZ, why, sizeof why)) {
+    if (ui_chan_lacks(ch, need[kind], why, sizeof why)) {
         ui_toast(UI_TOAST_WARN, "%s", why);
         return;
     }
@@ -2289,13 +2303,31 @@ static void ptz_now(void *arg)
         toggle_full_screen(ch);                 /* the grid is kept to come back to */
         L.ptz_switched = 1;
     }
-    ui_ptz_open(L.scr, ch, ptz_closed);
+    ui_ptz_open_kind(L.scr, ch, kind, ptz_closed);
 }
+
+static void ptz_now(void *arg) { panel_now((int)(intptr_t)arg, UI_PANEL_PTZ); }
+static void utc_now(void *arg) { panel_now((int)(intptr_t)arg, UI_PANEL_UTC); }
+static void color_now(void *arg) { panel_now((int)(intptr_t)arg, UI_PANEL_COLOR); }
 
 void ui_live_ptz(int ch)
 {
     if (ch < 0) ch = L.sel_ch;
     ui_with_perm(UI_PERM_PTZ, ptz_now, (void *)(intptr_t)ch);
+}
+
+/* Moving through a camera's own menu is moving it: the ptz permission.
+ * Its picture is its settings: cameras. */
+void ui_live_utc(int ch)
+{
+    if (ch < 0) ch = L.sel_ch;
+    ui_with_perm(UI_PERM_PTZ, utc_now, (void *)(intptr_t)ch);
+}
+
+void ui_live_color(int ch)
+{
+    if (ch < 0) ch = L.sel_ch;
+    ui_with_perm(UI_PERM_CAMERAS, color_now, (void *)(intptr_t)ch);
 }
 
 /* ---- keyboard ----------------------------------------------------------------------------- */

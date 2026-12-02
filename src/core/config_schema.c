@@ -328,6 +328,7 @@ static int check_url_path(const char *v, char *msg, size_t cap)
 }
 
 static const char *const off_on[] = { "off", "on", NULL };
+static const char *const coax_protocols[] = { "auto", "pelco", "acp16", "acp8", "tvi", "cvi", NULL };
 static const char *const cam_protocols[] = { "", "rtsp", "netip", "dahua", "capture", NULL };
 static const char *const cam_streams[] = { "main", "sub", NULL };
 static const char *const snapshot_sources[] = { "auto", "camera", "nvr", NULL };
@@ -500,6 +501,23 @@ static const schema_field_t camera_fields[] = {
       .label = "Recording number",
       .help = "The number its recordings are kept under; 0: its channel's. Set when a new Mode moves the "
               "camera to another channel, so its recordings follow it. Not to be edited by hand." },
+#define PIC(k, i, l, what) \
+    { .key = k, INT(config_camera_t, pic[i]), .def_int = 50, .min = 0, .max = 100, .live = 1, .internal = 1, \
+      .label = l, .help = "An analog input's " what " in the decoder chip, 0..100; 50: the format's own. Set " \
+                          "from the live view's Color panel or the API (/api/v1/channels/N/picture)." }
+    PIC("brightness", 0, "Brightness", "brightness (the luma's DC level)"),
+    PIC("contrast", 1, "Contrast", "contrast (the luma's gain)"),
+    PIC("saturation", 2, "Saturation", "saturation (the colour's gain)"),
+    PIC("hue", 3, "Hue", "hue (1.4 degrees a step)"),
+    PIC("sharpness", 4, "Sharpness", "horizontal sharpness"),
+    PIC("u_gain", 5, "U gain", "U (blue difference) gain"),
+    PIC("v_gain", 6, "V gain", "V (red difference) gain"),
+#undef PIC
+    { .key = "coax_protocol", ENUM(config_camera_t, coax_protocol, coax_protocols), .def_str = "auto", .live = 1,
+      .internal = 1, .label = "UTC protocol",
+      .help = "An analog input: the protocol its camera's controls (UTC: OSD menu, lens) take up the coax. "
+              "auto: its format's (CVBS pelco, AHD 720P acp16, AHD 1080P acp8, tvi, cvi); acp8 is the other "
+              "one AHD 720P cameras may take. Set from the UTC Control panel or the API." },
 };
 
 static const char *const mode_formats[] = { "", "d1", "720n", "960h", "720p", "1080n", "1080p", "3mp", "4mp", "5mp",

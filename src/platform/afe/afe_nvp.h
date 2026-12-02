@@ -14,8 +14,36 @@ typedef struct {
     uint8_t bank, reg, val;
 } afe_reg_t;
 
+/* A per-input picture register (afe_pic_*) of a chip whose layout is not
+ * the NVP datasheets' bank 0 one: in the input's own bank (page), the
+ * value in [lo + bits - 1 : lo], `step` register units a vigil unit (0:
+ * one per -step units), signed or wrapping. reg 0: the chip has none. */
+typedef struct {
+    uint8_t reg, lo, bits, sign, wrap;
+    int8_t step;
+    uint8_t reg2;               /* written the same value too (Techwell's U and V saturation), 0 none */
+    /* In bank 0 at reg + input (the Jaguar1's layout), not in the
+     * input's own page. */
+    uint8_t per_ch;
+} afe_pic_reg_t;
+
+/* A set-up sequence with read-modify-writes (Techpoint's): kind, bank
+ * (page), register, the bits written (0xFF: all, a plain write), value;
+ * AFE_SEQ_SLEEP's pause in val, ms. */
+typedef struct {
+    uint8_t kind, bank, reg, mask, val;
+} afe_seq_t;
+enum { AFE_SEQ_W, AFE_SEQ_RMW, AFE_SEQ_SLEEP_K };
+#define AFE_SEQ_SLEEP(ms) { AFE_SEQ_SLEEP_K, 0, 0, 0, (ms) }
+int afe_run_seq(afe_dev_t *d, const afe_seq_t *t, unsigned n);
+
 typedef struct afe_driver {
     afe_chip_t chip;
+    /* Techpoint: identified by 0xFE = 0x28 and dev_id at 0xFF (no bank
+     * written), at AFE_ADDR_TP_FIRST.. */
+    uint8_t techpoint;
+    /* The bank (page) select register; 0: NVP_BANK_SEL. */
+    uint8_t bank_reg;
     uint8_t id_bank;            /* bank holding DEV_ID at 0xF4 */
     uint8_t dev_id;
     const afe_caps_t *caps;
@@ -31,10 +59,45 @@ typedef struct afe_driver {
     int (*port_rate)(const afe_dev_t *d, const afe_port_cfg_t *cfg);
     int (*detect)(afe_dev_t *d, int in, afe_status_t *st);
     int (*video_loss)(afe_dev_t *d, uint32_t *mask);
+    /* Coax camera control (afe.h, afe_coax_*); NULL: none. `p` is never
+     * AUTO here: afe.c resolves it with coax_auto first. */
+    int (*coax_auto)(const afe_dev_t *d, int in);           /* the format's protocol, 0 none */
+    uint32_t (*coax_cmds)(const afe_dev_t *d, int in, int p);
+    int (*coax_init)(afe_dev_t *d, int in, int p);
+    int (*coax_send)(afe_dev_t *d, int in, int p, int cmd);
+    /* Picture registers when not the NVP bank 0 layout; NULL: that. */
+    const afe_pic_reg_t *pic;
+    /* Techwell: no page register at all (the 4-input chips); `bank`
+     * arguments are ignored and nothing is ever written to select one. */
+    uint8_t flat;
+    /* Where input `in`'s picture registers are when not in its own bank:
+     * the bank, and an offset added to each afe_pic_reg_t's registers.
+     * NULL: bank `in`, offset 0. */
+    void (*pic_loc)(const afe_dev_t *d, int in, uint8_t *bank, uint8_t *off);
 } afe_driver_t;
+
+/* afe_nvp6134_coax.c */
+int nvp6134_coax_auto(const afe_dev_t *d, int in);
+uint32_t nvp6134_coax_cmds(const afe_dev_t *d, int in, int p);
+int nvp6134_coax_init(afe_dev_t *d, int in, int p);
+int nvp6134_coax_send(afe_dev_t *d, int in, int p, int cmd);
 
 extern const afe_driver_t afe_nvp6114, afe_nvp6134, afe_nvp6158;
 extern const afe_driver_t afe_nvp1914, afe_nvp1918, afe_nvp1918c;
+extern const afe_driver_t afe_nvp6124, afe_nvp6124b, afe_tp2823;
+/* Techwell (afe_tw286x.c): the driver of the chip whose ID (0xFF [7:3])
+ * this is, NULL none. */
+const afe_driver_t *tw286x_match(uint8_t dev_id);
+/* Techpoint (afe_tp2823.c, afe_tp2825.c, afe_tp_rk.c) */
+extern const afe_driver_t afe_tp2802, afe_tp2822, afe_tp2825, afe_tp2850, afe_tp2860;
+extern const afe_driver_t afe_tp2855, afe_tp2815, afe_tp9930;
+/* Nextchip's newer parts */
+extern const afe_driver_t afe_nvp6168c, afe_nvp6168, afe_nvp6188, afe_nvp6188_d3, afe_jaguar1,
+    afe_nvp6158_4p;
+/* The MIPI CSI-2 chips' link (afe_nvp6188.c; afe.h, mipi_lanes): port 0
+ * only, VC n = input n; the arbiter's channel enables in bank 0x20 0x00. */
+int nc_mipi_port_check(const afe_dev_t *d, int port, const afe_port_cfg_t *cfg);
+int nc_mipi_enable(afe_dev_t *d, const afe_port_cfg_t *cfg);
 
 /* Register access through the device's bank cache: 0 or AFE_EIO. */
 int nvp_wr(afe_dev_t *d, uint8_t bank, uint8_t reg, uint8_t val);
@@ -70,6 +133,15 @@ typedef struct {
 #define NVP_SLEEP(ms) { 0x60, 0, 0, (ms) }   /* pause, ms */
 int nvp_run_chops(afe_dev_t *d, int ch, const nvp_chop_t *t, unsigned n);
 #define NVP_RUN(d, ch, t) nvp_run_chops((d), (ch), t, t##_len)
+/* nvp_chop_t with a mask, for drivers that write register fields
+ * (the Jaguar1's vd_register_set with its bit position and size): a W
+ * kind writes only `mask`'s bits (0xFF: the whole register); mask 0 writes
+ * val + ch (the Jaguar1's channel-ID register). The other kinds as above. */
+typedef struct {
+    uint8_t op, bank, reg, mask, val;
+} nvp_chopm_t;
+#define NVP_SLEEPM(ms) { 0x60, 0, 0, 0, (ms) }
+int nvp_run_chopm(afe_dev_t *d, int ch, const nvp_chopm_t *t, unsigned n);
 void nvp_sleep(afe_dev_t *d, unsigned ms);
 
 /* Write back every port configured so far (after a mode table); dry:
@@ -98,6 +170,8 @@ typedef struct {
 } nvp_uni_mode_t;
 typedef nvp_uni_mode_t (*nvp_uni_prof_fn)(const afe_dev_t *d, const afe_port_cfg_t *cfg, int rate, int clk);
 int nvp_uni_port(afe_dev_t *d, int port, const afe_port_cfg_t *cfg, int dry, nvp_uni_prof_fn prof);
+/* The same at the chip's port number `psel` (nvp_uni_port: port + 1). */
+int nvp_uni_port_sel(afe_dev_t *d, int psel, const afe_port_cfg_t *cfg, int dry, nvp_uni_prof_fn prof);
 int nvp_uni_set_port(afe_dev_t *d, int port, const afe_port_cfg_t *cfg, int dry);
 int nvp_uni_port_rate(const afe_dev_t *d, const afe_port_cfg_t *cfg);
 int nvp_uni_video_loss(afe_dev_t *d, uint32_t *mask);
@@ -148,5 +222,48 @@ NVP_SEQ(nvp6158_seq_tvi_720p25); NVP_SEQ(nvp6158_seq_tvi_720p30);
 NVP_SEQ(nvp6158_seq_tvi_1080p25); NVP_SEQ(nvp6158_seq_tvi_1080p30);
 NVP_SEQ(nvp6158_seq_cvi_720p25); NVP_SEQ(nvp6158_seq_cvi_720p30);
 NVP_SEQ(nvp6158_seq_cvi_1080p25); NVP_SEQ(nvp6158_seq_cvi_1080p30);
+
+/* From the Hi3521A SDK's NVP6124 driver and Rockchip's NVP6124B one
+ * (afe_nvp6124_seq.c, generated). */
+NVP_SEQ(nvp6124_seq_common_ntsc); NVP_SEQ(nvp6124_seq_common_pal); NVP_SEQ(nvp6124b_seq_common);
+#define NVP6124_SEQS(c) NVP_SEQ(c##_seq_cvbs_ntsc_d1); NVP_SEQ(c##_seq_cvbs_pal_d1); \
+    NVP_SEQ(c##_seq_cvbs_ntsc_960h); NVP_SEQ(c##_seq_cvbs_pal_960h); \
+    NVP_SEQ(c##_seq_ahd_720p25); NVP_SEQ(c##_seq_ahd_720p30); \
+    NVP_SEQ(c##_seq_ahd_720p50); NVP_SEQ(c##_seq_ahd_720p60); \
+    NVP_SEQ(c##_seq_ahd_1080p25); NVP_SEQ(c##_seq_ahd_1080p30)
+NVP6124_SEQS(nvp6124); NVP6124_SEQS(nvp6124b);
+
+/* From the NVP6168 paths of Rockchip's NVP6158 driver (afe_nvp6168_seq.c,
+ * generated by scripts/afe/nvp_vendor2.py). */
+NVP_SEQ(nvp6168_seq_init); NVP_SEQ(nvp6168_seq_novideo);
+NVP_SEQ(nvp6168_seq_cvbs_ntsc_960h); NVP_SEQ(nvp6168_seq_cvbs_pal_960h);
+NVP_SEQ(nvp6168_seq_ahd_720p25); NVP_SEQ(nvp6168_seq_ahd_720p30);
+NVP_SEQ(nvp6168_seq_ahd_1080p25); NVP_SEQ(nvp6168_seq_ahd_1080p30);
+NVP_SEQ(nvp6168_seq_ahd_1080p50); NVP_SEQ(nvp6168_seq_ahd_1080p60);
+NVP_SEQ(nvp6168_seq_ahd_960p25); NVP_SEQ(nvp6168_seq_ahd_960p30);
+NVP_SEQ(nvp6168_seq_ahd_3m18); NVP_SEQ(nvp6168_seq_ahd_3m25); NVP_SEQ(nvp6168_seq_ahd_3m30);
+NVP_SEQ(nvp6168_seq_ahd_4m15); NVP_SEQ(nvp6168_seq_ahd_4m25); NVP_SEQ(nvp6168_seq_ahd_4m30);
+NVP_SEQ(nvp6168_seq_ahd_5m12); NVP_SEQ(nvp6168_seq_ahd_5m20);
+NVP_SEQ(nvp6168_seq_ahd_8m7); NVP_SEQ(nvp6168_seq_ahd_8m12); NVP_SEQ(nvp6168_seq_ahd_8m15);
+NVP_SEQ(nvp6168_seq_tvi_720p25); NVP_SEQ(nvp6168_seq_tvi_720p30);
+NVP_SEQ(nvp6168_seq_tvi_1080p25); NVP_SEQ(nvp6168_seq_tvi_1080p30);
+NVP_SEQ(nvp6168_seq_cvi_720p25); NVP_SEQ(nvp6168_seq_cvi_720p30);
+NVP_SEQ(nvp6168_seq_cvi_1080p25); NVP_SEQ(nvp6168_seq_cvi_1080p30);
+/* From Rockchip's NVP6188 driver (afe_nvp6188_seq.c, nvp_vendor2.py); each
+ * format's arbiter triple: scale, 0x12+2ch, 0x13+2ch. */
+#define NVP6188_SEQ(n) NVP_SEQ(nvp6188_seq_##n); extern const uint8_t nvp6188_arb_##n[3]
+NVP_SEQ(nvp6188_seq_common); NVP_SEQ(nvp6188_seq_autodet); NVP6188_SEQ(novideo);
+NVP6188_SEQ(cvbs_ntsc_960h); NVP6188_SEQ(cvbs_pal_960h); NVP6188_SEQ(ahd_720p25); NVP6188_SEQ(ahd_720p30);
+NVP6188_SEQ(ahd_960p25); NVP6188_SEQ(ahd_960p30); NVP6188_SEQ(ahd_1080p25); NVP6188_SEQ(ahd_1080p30);
+/* From Nextchip's Jaguar1 driver (afe_jaguar1_seq.c, nvp_vendor2.py); each
+ * format's MIPI pair: arbiter scale, frame option. */
+NVP_SEQ(jaguar1_seq_load); NVP_SEQ(jaguar1_seq_tx_756); NVP_SEQ(jaguar1_seq_tx_1242); NVP_SEQ(jaguar1_seq_arb);
+#define JAGUAR1_SEQ(n) extern const nvp_chopm_t jaguar1_seq_##n[]; extern const unsigned jaguar1_seq_##n##_len; \
+    extern const uint8_t jaguar1_mipi_##n[2]
+JAGUAR1_SEQ(cvbs_ntsc_d1); JAGUAR1_SEQ(cvbs_pal_d1);
+JAGUAR1_SEQ(ahd_720p25); JAGUAR1_SEQ(ahd_720p30); JAGUAR1_SEQ(ahd_720p50); JAGUAR1_SEQ(ahd_720p60);
+JAGUAR1_SEQ(ahd_1080p25); JAGUAR1_SEQ(ahd_1080p30); JAGUAR1_SEQ(ahd_960p25); JAGUAR1_SEQ(ahd_960p30);
+JAGUAR1_SEQ(tvi_720p25); JAGUAR1_SEQ(tvi_720p30); JAGUAR1_SEQ(tvi_1080p25); JAGUAR1_SEQ(tvi_1080p30);
+JAGUAR1_SEQ(cvi_720p25); JAGUAR1_SEQ(cvi_720p30); JAGUAR1_SEQ(cvi_1080p25); JAGUAR1_SEQ(cvi_1080p30);
 
 #endif /* VIGIL_AFE_NVP_H */

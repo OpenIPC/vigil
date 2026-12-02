@@ -9555,6 +9555,191 @@ static void test_ptz(void)
     run(VG_DURATION_TOAST);
 }
 
+
+/* ---- an analog camera's UTC control and Color ------------------------------------------- */
+
+/* CAM2 an analog input whose decoder chip has coax (no "menu close", as
+ * AHD's protocols) and picture adjustments; what it is asked, logged. */
+static char     g_ax_log[2048];
+static unsigned g_ax_seq;
+static int      g_ax_last = -1, g_ax_pic[UI_PICS], g_ax_saved[UI_PICS], g_ax_saves;
+
+static void ax_log(const char *fmt, int a, int b, int c)
+{
+    char l[64];
+    snprintf(l, sizeof l, fmt, a, b, c);
+    if (strlen(g_ax_log) + strlen(l) + 2 < sizeof g_ax_log) {
+        strcat(g_ax_log, l);
+        strcat(g_ax_log, ";");
+    }
+}
+static int      ax_analog(int ch) { return ch == 1; }
+static unsigned ax_caps(int ch) { return ch == 1 ? UI_CAP_COAX | UI_CAP_PICTURE : 0x1F; }
+static unsigned ax_cmds(int ch)
+{
+    return ch == 1 ? ((1u << UI_COAX_CMDS) - 1) & ~(1u << UI_COAX_MENU_CLOSE) : 0;
+}
+static int ax_send(int ch, int cmd)
+{
+    if (!(ax_cmds(ch) & (1u << cmd))) return -1;
+    ax_log("coax %d %d", ch, cmd, 0);
+    ++g_ax_seq;
+    g_ax_last = cmd;
+    return 0;
+}
+static void ax_last(int ch, ui_coax_last_t *o)
+{
+    memset(o, 0, sizeof *o);
+    o->cmd = ch == 1 ? g_ax_last : -1;
+    o->seq = ch == 1 ? g_ax_seq : 0;
+    snprintf(o->state, sizeof o->state, "sent");
+    snprintf(o->protocol, sizeof o->protocol, "acp16");
+}
+static int ax_pic_get(int ch, int *v)
+{
+    if (ch != 1) return -1;
+    memcpy(v, g_ax_saved, sizeof g_ax_saved);
+    return 0;
+}
+static int ax_pic_preview(int ch, int w, int v)
+{
+    ax_log("pic %d %d %d", ch, w, v);
+    g_ax_pic[w] = v;
+    return 0;
+}
+static int ax_pic_save(int ch, const int *v)
+{
+    ax_log("save %d %d %d", ch, v[0], v[2]);
+    memcpy(g_ax_saved, v, sizeof g_ax_saved);
+    ++g_ax_saves;
+    return 0;
+}
+
+static void fake_analog(int on)
+{
+    static int (*was_analog)(int);
+    static unsigned (*was_caps)(int);
+    if (on) {
+        was_analog = g_model.chan_analog;
+        was_caps = g_model.chan_caps;
+    }
+    g_model.chan_analog = on ? ax_analog : was_analog;
+    g_model.chan_caps = on ? ax_caps : was_caps;
+    g_model.coax_cmds = on ? ax_cmds : NULL;
+    g_model.coax_send = on ? ax_send : NULL;
+    g_model.coax_last = on ? ax_last : NULL;
+    g_model.pic_get = on ? ax_pic_get : NULL;
+    g_model.pic_preview = on ? ax_pic_preview : NULL;
+    g_model.pic_save = on ? ax_pic_save : NULL;
+    g_ax_log[0] = 0;
+    g_ax_seq = 0;
+    g_ax_last = -1;
+    g_ax_saves = 0;
+    for (int w = 0; w < UI_PICS; ++w) g_ax_pic[w] = g_ax_saved[w] = UI_PIC_DEFAULT;
+}
+
+static void test_utc_color(void)
+{
+    run(VG_DURATION_TOAST);
+    fake_analog(1);
+    /* An IP camera's menu: neither. */
+    move_to(300, 200);
+    button(BTN_RIGHT);
+    run(50);
+    CHECK(find("PTZ", 1) && !find("UTC Control", 1) && !find("Color", 1), "CAM1 (IP): no UTC Control, no Color");
+    button(BTN_RIGHT);
+    run(50);
+
+    /* CAM2's: both, right below PTZ, in that order. */
+    move_to(900, 200);
+    button(BTN_RIGHT);
+    run(50);
+    lv_obj_t *ptz = find("PTZ", 1), *utc = find("UTC Control", 1), *col = find("Color", 1), *disp = find("Display", 1);
+    int yp = 0, yu = 0, yc = 0, yd = 0, x;
+    if (ptz) center_of(ptz, &x, &yp);
+    if (utc) center_of(utc, &x, &yu);
+    if (col) center_of(col, &x, &yc);
+    if (disp) center_of(disp, &x, &yd);
+    CHECK(ptz && utc && col && disp && yp < yu && yu < yc && yc < yd,
+          "CAM2 (analog): PTZ, UTC Control, Color, Display (%d %d %d %d)", yp, yu, yc, yd);
+    shot("utc_menu");
+    click_text("UTC Control");
+    run(100);
+    CHECK(ui_ptz_is_open() && ui_ptz_kind() == UI_PANEL_UTC && ui_ptz_channel() == 1,
+          "UTC Control opened on the camera the menu was opened on");
+    CHECK(g_tiles[1].w == W && g_tiles[1].h == H, "that camera full screen under the panel");
+    lv_obj_t *close = find("Close", 0);
+    CHECK(find("Menu", 0) && find("Set", 0) && close && lv_obj_has_state(lv_obj_get_parent(close), LV_STATE_DISABLED) &&
+              icon_button(&ui_icon_ptz_iris, 0, NULL, NULL) && find("Presets", 0),
+          "the menu's pad, Menu, Close greyed (no such command), the lens, the presets");
+    shot("utc_panel");
+
+    click_text("Menu");
+    run(100);
+    CHECK(strstr(g_ax_log, "coax 1 1;") != NULL, "Menu: the camera's menu opened (%s)", g_ax_log);
+    run(300);
+    CHECK(find("acp16: Menu sent", 1), "the status says how it went");
+    g_ax_log[0] = 0;
+    kev(g_kbd[1], KEY_DOWN, 1);
+    run(100);
+    kev(g_kbd[1], KEY_DOWN, 2);                 /* the kernel's repeat: not another step */
+    run(100);
+    kev(g_kbd[1], KEY_DOWN, 0);
+    run(400);
+    key(KEY_RIGHT);
+    click_text("Set");
+    key(KEY_ENTER);                             /* the focused button: Set again */
+    CHECK(!strcmp(g_ax_log, "coax 1 4;coax 1 6;coax 1 7;coax 1 7;"), "Down once, Right, Set, Enter (%s)", g_ax_log);
+    g_ax_log[0] = 0;
+    run(400);
+    key(KEY_BACKSPACE);
+    CHECK(!g_ax_log[0] && find("no Close", 1), "Backspace: Close, which this protocol has not, said (%s)", g_ax_log);
+    run(400);
+    key(KEY_M);
+    run(400);
+    key(KEY_2);
+    CHECK(!strcmp(g_ax_log, "coax 1 1;coax 1 15;"), "M: Menu; 2: preset 2 (%s)", g_ax_log);
+    key(KEY_ESC);
+    run(100);
+    CHECK(!ui_ptz_is_open() && g_tiles[0].w == 640, "Esc: closed, the 2x2 back");
+
+    /* Color: sliders tried on the picture, Default, saved on closing. */
+    run(VG_DURATION_TOAST);
+    g_ax_log[0] = 0;
+    move_to(900, 200);
+    button(BTN_RIGHT);
+    run(50);
+    click_text("Color");
+    run(100);
+    CHECK(ui_ptz_is_open() && ui_ptz_kind() == UI_PANEL_COLOR && ui_ptz_channel() == 1, "Color opened on CAM2");
+    CHECK(find("Brightness", 0) && find("Sharpness", 0) && find("V gain", 0) && find("Default", 0),
+          "its sliders and Default");
+    shot("color_panel");
+    for (int i = 0; i < 4; ++i) key(KEY_RIGHT);    /* the focused slider: brightness */
+    run(300);
+    CHECK(g_ax_pic[0] > UI_PIC_DEFAULT && strstr(g_ax_log, "pic 1 0 ") && !g_ax_saves,
+          "the arrows move brightness, tried on the picture, not saved yet (%s)", g_ax_log);
+    int bright = g_ax_pic[0];
+    key(KEY_ESC);
+    run(100);
+    CHECK(!ui_ptz_is_open() && g_ax_saves == 1 && g_ax_saved[0] == bright, "closed: saved (%s)", g_ax_log);
+    move_to(900, 200);
+    button(BTN_RIGHT);
+    run(50);
+    click_text("Color");
+    run(100);
+    click_text("Default");
+    run(300);
+    CHECK(g_ax_pic[0] == UI_PIC_DEFAULT, "Default: the format's own");
+    button(BTN_RIGHT);                          /* the right button closes it too */
+    run(100);
+    CHECK(!ui_ptz_is_open() && g_ax_saves == 2 && g_ax_saved[0] == UI_PIC_DEFAULT, "and saved so");
+    fake_analog(0);
+    click_at(300, 200);                         /* CAM1 selected again, as the tests after expect */
+    run(VG_DURATION_DOUBLE_CLICK + 100);
+    run(VG_DURATION_TOAST);
+}
+
 /* Caps Lock, Num Lock, a second keyboard, and unplugging with Shift held. */
 static void test_keyboard_plug(void)
 {
@@ -13151,6 +13336,7 @@ int main(int argc, char **argv)
     test_keyboard_settings();
     test_keyboard_dropdown();
     test_ptz();
+    test_utc_color();
     test_keyboard_plug();
     test_empty_slot();
     test_session();

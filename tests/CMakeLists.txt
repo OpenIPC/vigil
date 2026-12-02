@@ -20,15 +20,36 @@ add_test(NAME talk COMMAND test_talk)
 add_executable(test_afe test_afe.c)
 target_link_libraries(test_afe PRIVATE vigil_afe)
 add_test(NAME afe COMMAND test_afe)
+add_executable(test_afe_techpoint test_afe_techpoint.c)
+target_link_libraries(test_afe_techpoint PRIVATE vigil_afe)
+add_test(NAME afe_techpoint COMMAND test_afe_techpoint)
 add_executable(test_afe_i2c test_afe_i2c.c)
 target_link_libraries(test_afe_i2c PRIVATE vigil_afe)
 add_test(NAME afe_i2c COMMAND test_afe_i2c)
+add_executable(test_afe_techwell test_afe_techwell.c)
+target_link_libraries(test_afe_techwell PRIVATE vigil_afe)
+add_test(NAME afe_techwell COMMAND test_afe_techwell)
+add_executable(test_afe_nextchip2 test_afe_nextchip2.c)
+target_link_libraries(test_afe_nextchip2 PRIVATE vigil_afe)
+add_test(NAME afe_nextchip2 COMMAND test_afe_nextchip2)
 # A mode's analog part: the AFE's plan, hi3520dv200's VI, pools, media
 # memory and budgets (plain C, no SDK) on a fake bus.
 add_executable(test_dvr_plan test_dvr_plan.c ${CMAKE_SOURCE_DIR}/src/platform/hisilicon/hi3520dv200/hi_dvr_plan.c)
 target_include_directories(test_dvr_plan PRIVATE ${CMAKE_SOURCE_DIR}/src/platform/hisilicon/hi3520dv200)
 target_link_libraries(test_dvr_plan PRIVATE vigil_afe vigil_core)
 add_test(NAME dvr_plan COMMAND test_dvr_plan)
+# The same for hi3521a (Hi3521A and Hi3520DV300): VI, pools, budgets, every
+# catalogue row in its memory.
+add_executable(test_hi3521a_plan test_hi3521a_plan.c ${CMAKE_SOURCE_DIR}/src/platform/hisilicon/hi3521a/hi3521a_plan.c)
+target_include_directories(test_hi3521a_plan PRIVATE ${CMAKE_SOURCE_DIR}/src/platform/hisilicon/hi3521a)
+target_link_libraries(test_hi3521a_plan PRIVATE vigil_afe vigil_core)
+add_test(NAME hi3521a_plan COMMAND test_hi3521a_plan)
+# And for hi3521dv100 (Hi3521DV100 and Hi3520DV400).
+add_executable(test_hi3521dv100_plan test_hi3521dv100_plan.c
+               ${CMAKE_SOURCE_DIR}/src/platform/hisilicon/hi3521dv100/hi3521dv100_plan.c)
+target_include_directories(test_hi3521dv100_plan PRIVATE ${CMAKE_SOURCE_DIR}/src/platform/hisilicon/hi3521dv100)
+target_link_libraries(test_hi3521dv100_plan PRIVATE vigil_afe vigil_core)
+add_test(NAME hi3521dv100_plan COMMAND test_hi3521dv100_plan)
 # The recording store: records, boxes, the ring, power cuts, rebuild, export.
 add_executable(test_rec test_rec.c)
 target_link_libraries(test_rec PRIVATE vigil_core)
@@ -100,7 +121,8 @@ target_include_directories(test_snapshot PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
 target_link_libraries(test_snapshot PRIVATE vigil_sys vigil_core)
 
 if(TARGET vigil_api)
-  add_executable(test_api test_api.c)
+  add_executable(test_api test_api.c sys_fake.c)
+  target_include_directories(test_api PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   target_link_libraries(test_api PRIVATE vigil_api)
   add_test(NAME api_auth COMMAND test_api)
   # Configuration export and import, the resets: two recorders on fake

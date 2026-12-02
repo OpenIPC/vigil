@@ -312,6 +312,11 @@ void      ui_display_open(void);
  * closed. Closing stops whatever the camera was doing. ui_ptz_key and
  * ui_ptz_wheel return 1 for what they took. */
 void        ui_ptz_open(lv_obj_t *scr, int ch, void (*on_close)(void));
+/* The same panel for an analog camera: its UTC control (UI_PANEL_UTC)
+ * or its Color (UI_PANEL_COLOR, saved when it closes). */
+enum { UI_PANEL_PTZ, UI_PANEL_UTC, UI_PANEL_COLOR };
+void        ui_ptz_open_kind(lv_obj_t *scr, int ch, int kind, void (*on_close)(void));
+int         ui_ptz_kind(void);              /* UI_PANEL_*, -1: closed */
 void        ui_ptz_close(void);
 int         ui_ptz_is_open(void);
 int         ui_ptz_channel(void);           /* -1: closed */
@@ -323,6 +328,10 @@ int         ui_ptz_wheel(int steps);
  * the panel over it, the grid back when it closes; asks for a login with
  * the ptz permission first when the on-screen login is on. */
 void        ui_live_ptz(int ch);
+/* The same for an analog camera's UTC Control and Color (ptz, cameras
+ * permissions). */
+void        ui_live_utc(int ch);
+void        ui_live_color(int ch);
 
 /* Every channel: state, stream on screen, codec, size, fps, recording,
  * events (System -> Channel info). */

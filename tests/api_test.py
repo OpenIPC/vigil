@@ -191,7 +191,8 @@ def dvr_mode(vigild):
                 % (port, json.dumps(shadow), json.dumps(os.path.join(tmp, "users.yaml"))))
     log_path = os.path.join(tmp, "vigild.log")
     log = open(log_path, "w")
-    env = dict(os.environ, VIGIL_GENERIC_ANALOG="4")
+    analog_log = os.path.join(tmp, "analog.log")
+    env = dict(os.environ, VIGIL_GENERIC_ANALOG="4", VIGIL_GENERIC_ANALOG_LOG=analog_log)
     vd = subprocess.Popen([vigild, "-f", cfg, "-t", "60"], stdout=log, stderr=subprocess.STDOUT, env=env)
     try:
         if not check(wait_for(lambda: "api: listening" in open(log_path).read(), 10), "DVR: vigild serves the API"):
@@ -212,8 +213,42 @@ def dvr_mode(vigild):
               cams[4]["rec_id"] == 1 and cams[5]["rec_id"] == 2, "DVR: CAM1-4 analog, A and B after them with their recordings")
         status = wait_for(lambda: (lambda s: s if len(s["channels"]) >= 6 else None)(api.json("GET", "/api/v1/status")[2]), 5)
         chans = status["channels"] if status else []
-        check(len(chans) >= 6 and chans[1]["kind"] == "analog" and chans[1]["caps"] == [] and chans[4]["kind"] == "ip" and
-              "analytics" in chans[4]["caps"], "DVR: status says which channels are analog and what each can do")
+        check(len(chans) >= 6 and chans[1]["kind"] == "analog" and chans[1]["caps"] == ["coax", "picture"] and
+              chans[4]["kind"] == "ip" and "analytics" in chans[4]["caps"] and "coax" not in chans[4]["caps"],
+              "DVR: status says which channels are analog and what each can do")
+        # UTC control: the fake chip's commands, one queued and sent.
+        st, _, cx = api.json("GET", "/api/v1/channels/2/coax")
+        check(st == 200 and cx["input"] == 2 and "menu" in cx["commands"] and "menu_close" not in cx["commands"] and
+              cx["protocol"] == "auto" and cx["last"]["state"] == "none", "DVR: CAM2's coax (%s)" % cx)
+        st, _, cx = api.json("POST", "/api/v1/channels/2/coax", {"cmd": "menu"})
+        check(st == 202 and cx["last"]["cmd"] == "menu", "DVR: menu queued (%s %s)" % (st, cx))
+        cx = wait_for(lambda: (lambda d: d if d["last"]["state"] == "sent" else None)(
+            api.json("GET", "/api/v1/channels/2/coax")[2]), 5)
+        check(cx and cx["last"]["protocol"] == "acp16", "DVR: menu sent (%s)" % cx)
+        st, _, _ = api.json("POST", "/api/v1/channels/2/coax", {"cmd": "menu_close"})
+        check(st == 409, "DVR: a command the protocol lacks refused (%s)" % st)
+        st, _, _ = api.json("POST", "/api/v1/channels/2/coax", {"cmd": "dance"})
+        check(st == 400, "DVR: an unknown command: 400 (%s)" % st)
+        st, _, _ = api.json("GET", "/api/v1/channels/5/coax")
+        check(st == 404, "DVR: an IP camera has no UTC control (%s)" % st)
+        # The picture: saved, then applied by the main thread through the worker.
+        st, _, pic = api.json("GET", "/api/v1/channels/1/picture")
+        check(st == 200 and pic["brightness"] == 50 and pic["default"] == 50, "DVR: CAM1's picture (%s)" % pic)
+        st, _, pic = api.json("PUT", "/api/v1/channels/1/picture", {"brightness": 70, "saturation": 20})
+        check(st == 200 and pic["brightness"] == 70 and pic["saturation"] == 20 and pic["hue"] == 50,
+              "DVR: CAM1's picture saved (%s %s)" % (st, pic))
+        st, _, _ = api.json("PUT", "/api/v1/channels/1/picture", {"brightness": 101})
+        check(st == 400, "DVR: 101 refused (%s)" % st)
+        # A channel number below 1 (the URI's %d takes a sign) indexes no camera.
+        bad = [api.json("GET", "/api/v1/channels/%s/%s" % (n, w))[0]
+               for n in ("0", "-1", "-100000000") for w in ("picture", "coax")]
+        check(bad == [404] * 6 and api.json("GET", "/api/v1/status")[0] == 200,
+              "DVR: channels 0 and below: 404, vigild still up (%s)" % bad)
+        st, _, cams = api.json("GET", "/api/v1/config/cameras")
+        check(st == 200 and cams[0]["brightness"] == 70 and cams[0]["saturation"] == 20, "DVR: in cameras[0]")
+        got = wait_for(lambda: (lambda t: t if "pic 0 0 70" in t and "pic 0 2 20" in t else None)(
+            open(analog_log).read() if os.path.exists(analog_log) else ""), 5)
+        check(got and "coax 1 1" in got, "DVR: the chip was asked (%s)" % got)
     finally:
         vd.send_signal(signal.SIGTERM)
         try:
@@ -490,7 +525,9 @@ def main():
         # vigild runs on this machine as it is: with no Wi-Fi interface (a CI
         # runner) the scan is refused; with one (a laptop) it is tried, and
         # an unprivileged iw fails, said (vigil's own test: sys_net.c).
-        wifi = sorted(i for i in os.listdir("/sys/class/net")
+        # (A container may have no /sys/class/net at all: no interface, then.)
+        nets = os.listdir("/sys/class/net") if os.path.isdir("/sys/class/net") else []
+        wifi = sorted(i for i in nets
                       if os.path.exists("/sys/class/net/%s/wireless" % i) or
                       os.path.exists("/sys/class/net/%s/phy80211" % i))
         st, _, err = api.json("GET", "/api/v1/network/wifi/scan")

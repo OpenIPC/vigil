@@ -165,6 +165,10 @@ int chmode_split(const hal_mode_budget_t *b, const chmode_row_t *r, unsigned mem
     uint64_t ip_px = px(r->ipfmt != HAL_FMT_NONE ? r->ipfmt : HAL_FMT_1080P);
     uint64_t bytes = (uint64_t)r->analog * px(r->afmt) * b->mmz_analog_bpp + (uint64_t)r->ip * ip_px * b->mmz_ip_bpp;
     uint64_t mmz = b->mmz_base_mb + (bytes + (1u << 20) - 1) / (1u << 20);
+    if (b->mmz_kb) {
+        hal_run_mode_t m = { r->analog, r->afmt, r->ip, r->ipfmt, 1 };
+        mmz = (b->mmz_kb(&m) + 1023) / 1024;
+    }
     unsigned step = b->mmz_step_mb ? b->mmz_step_mb : 1;
     mmz = (mmz + step - 1) / step * step;
     if (mmz_mb) *mmz_mb = (unsigned)mmz;
@@ -357,7 +361,8 @@ unsigned chmode_caps(int analog) { return analog ? CHMODE_CAP_ANALOG : CHMODE_CA
 
 const char *chmode_cap_key(int i)
 {
-    static const char *const k[CHMODE_CAPS] = { "analytics", "camset", "ptz", "talk", "camera_events" };
+    static const char *const k[CHMODE_CAPS] = { "analytics", "camset", "ptz", "talk", "camera_events",
+                                                          "coax", "picture" };
     return i >= 0 && i < CHMODE_CAPS ? k[i] : NULL;
 }
 
@@ -368,5 +373,7 @@ const char *chmode_cap_lack(unsigned cap)
     if (cap & CHMODE_CAP_PTZ) return "no PTZ";
     if (cap & CHMODE_CAP_TALK) return "no talk";
     if (cap & CHMODE_CAP_CAM_EVENTS) return "no camera events";
+    if (cap & CHMODE_CAP_COAX) return "no UTC control";
+    if (cap & CHMODE_CAP_PICTURE) return "no picture adjustments";
     return "";
 }

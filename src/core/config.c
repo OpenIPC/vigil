@@ -1552,6 +1552,36 @@ config_rc_t config_put_json_at(const char *section, const char *body, size_t len
     return r;
 }
 
+config_rc_t config_camera_analog(int ch, const int *pic, const char *proto, schema_errors_t *errs)
+{
+    if (ch < 0 || ch >= CHANNEL_MAX) return CONFIG_EINVAL;
+    for (int w = 0; pic && w < 7; ++w)
+        if (pic[w] < 0 || pic[w] > 100) return CONFIG_EINVAL;
+    /* Not static: a DVR board's Linux has a few MB, kept only while used. */
+    vigil_config_t *nc = malloc(sizeof *nc);
+    if (!nc) return CONFIG_EIO;
+    pthread_mutex_lock(&g_write);
+    config_get(nc);
+    config_rc_t r = CONFIG_OK;
+    if (ch >= nc->n_cameras) {
+        r = CONFIG_ENOENT;
+    } else {
+        config_camera_t *cam = &nc->cameras[ch];
+        if (pic) memcpy(cam->pic, pic, sizeof cam->pic);
+        if (proto) snprintf(cam->coax_protocol, sizeof cam->coax_protocol, "%s", proto);
+        if (schema_validate(&config_schema, nc, errs) < 0) {
+            r = CONFIG_EINVAL;
+        } else {
+            char what[48];
+            snprintf(what, sizeof what, "cameras[%d] picture", ch);
+            r = commit_locked(nc, what, errs);
+        }
+    }
+    pthread_mutex_unlock(&g_write);
+    free(nc);
+    return r;
+}
+
 config_rc_t config_replace(const vigil_config_t *c, schema_errors_t *errs)
 {
     pthread_mutex_lock(&g_write);

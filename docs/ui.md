@@ -45,9 +45,12 @@ live view                  tiles over the whole screen, clock in a corner
  |  quick playback         that camera's last 5 min in its own tile: -30 s, pause,
  |                         +30 s, a seekbar, the time, close; the other tiles live
  |  context menu           right button: Main menu, Channels, Playback (that camera,
- |                         5 min ago), Record, PTZ, Display, Split >
+ |                         5 min ago), Record, PTZ, [UTC Control, Color: an analog
+ |                         camera's], Display, Split >
  |  PTZ panel              the camera full screen, a panel on the right: pad, zoom,
  |                         focus, iris, speed, presets, tours; the picture moves it
+ |  UTC Control, Color     an analog camera: its menu and lens up the coax; its
+ |                         picture in the decoder chip (the same panel's place)
  +-> Main menu             cards: PLAYBACK, AI, ALARM, OPERATION, BACKUP, DISPLAY
       |                    MANAGEMENT: CAMERA, NETWORK, STORAGE, SYSTEM, ACCOUNT
       +-> PLAYBACK         the recordings: video (1 or 2x2), the calendar and
@@ -248,7 +251,9 @@ The **context menu** (right button, or the Menu key) is, in this order:
 **Main menu**; **Channels** (the Channels page); **Playback** (the camera
 the menu was opened on, from five minutes ago: [below](#playback));
 **Record** (the recording settings); **PTZ** (the camera the menu was
-opened on, [below](#ptz)); **Display** (the Display settings screen,
+opened on, [below](#ptz)); for an analog camera whose decoder chip can,
+**UTC Control** and **Color** ([below](#utc-control-and-color)), not there
+for other channels; **Display** (the Display settings screen,
 below); **Split**, a submenu of the layouts; and **Exit**: Logout, Reboot,
 Shutdown, Cancel (below). Nothing else: full screen is a double click or
 Enter, pages the arrows, pinning the bar its own button, and what is done
@@ -1522,6 +1527,45 @@ mouse and keyboard.
 With the on-screen login on, PTZ asks for a user with the `ptz`
 permission.
 
+## UTC Control and Color
+
+An analog camera on a DVR board's input, where the board's decoder chip
+has them (the channel's `coax` and `picture` capabilities), has two more
+items in the context menu, right below PTZ: **UTC Control** and
+**Color**. Each shows the camera the menu was opened on full screen with
+a panel at PTZ's place on the right; closing it (the X, Esc, the right
+button) brings the grid back.
+
+![UTC Control in the context menu](../tests/ui/utc_menu.png)
+
+**UTC Control** drives the camera up its coax cable: a pad for its own
+OSD menu (up, down, left, right, **Set** in the middle), **Menu** (opens
+the camera's menu), **Close** (where the protocol has it: CVI; greyed
+otherwise, the camera's menu has its own Exit), **Stop**, and where the
+protocol has them zoom, focus and iris (- and +) and presets 1-3. One
+click is one command (the chip takes a quarter of a second); the status
+line says the protocol and how the last one went ("acp16: Menu sent";
+whether the camera listened, only its picture tells). Keys: the arrows
+move in the camera's menu (a held key one step each 0.4 s), Enter
+presses the focused button (Set at first), M opens the menu, Backspace
+closes it, + and - zoom, PgUp and PgDn focus, 1-3 the presets, Tab moves
+over the panel, Esc closes it. Without a signal (or for a format with no
+coax) it says so. With the on-screen login on, it asks for the `ptz`
+permission.
+
+![UTC Control](../tests/ui/utc_panel.png)
+
+**Color** adjusts the camera's picture in the recorder's decoder chip:
+Brightness, Contrast, Saturation, Hue, Sharpness, U gain and V gain,
+0..100, 50 the camera format's own. Each slider is tried on the picture
+as it moves (at most every 250 ms each), **Default** puts them all at 50,
+and they are saved (`cameras[].brightness` ...) when the panel closes.
+Keys: Tab moves between them, the arrows change the focused one. It asks
+for the `cameras` permission. (An IP camera's image settings are the
+camera's own: Camera settings.)
+
+![Color](../tests/ui/color_panel.png)
+
 ## Login and Exit
 
 **Exit**, the context menu's last item, offers Logout, Reboot, Shutdown and
@@ -1576,7 +1620,8 @@ src/ui/ui_layout.c      tile geometry (plain C, shared with frontend_tiles)
 src/ui/ui_theme.c       LVGL styles from the design tokens
 src/ui/ui_scale.c       the UI's size (display.ui_scale): UI_PX, the fonts at each size
 src/ui/ui_cursor.c      the mouse pointer's arrow
-src/ui/ui_ptz.c         the PTZ panel over a camera full screen (model->ptz_*, src/core/ptz.c)
+src/ui/ui_ptz.c         the PTZ panel over a camera full screen (model->ptz_*, src/core/ptz.c);
+                        the same panel's UTC Control and Color (model->coax_*, pic_*, src/core/analog.c)
 ```
 
 The layering rule holds: `src/ui` includes LVGL and `hal_ui.h` only. All
@@ -2212,7 +2257,10 @@ and slid off, arrows held, together and with the release never told, +,
 -, PgUp, digits and Home, presets stored, named, renamed, deleted and
 gone to, a tour, Esc and the right button stopping what moves, a camera
 without PTZ, one still being asked, a lens without pan and tilt, and the
-login it asks for.
+login it asks for. UTC Control and Color, over a fake analog CAM2: the
+items only for it, below PTZ; Menu, a key held (one step), Set, a command
+the protocol lacks said, M and a preset; a slider moved and tried, saved
+on Esc, Default saved on the right button.
 
 `tests/ui_compare.py` compares those with the references in `tests/ui/*.png`
 (a pixel differs when a channel is off by more than 24; at most 0.3 % may

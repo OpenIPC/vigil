@@ -141,18 +141,18 @@ static void test_vi(const afe_dev_t *d)
               vi.h == 720 && vi.sub_w == 640 && vi.sub_h == 360 && vi.fps == 25 && vi.devs == 3,
           "4x720P: VI 2-mux in 720P mode, 1280x720, sub 640x360");
     CHECK(vi.in[0].chn == 0 && vi.in[1].chn == 2 && vi.in[2].chn == 4 && vi.in[3].chn == 6 && vi.in[1].way == 1 &&
-              vi.in[2].dev == 1 && vi.in[3].way == 1 && vi.in[0].minor && vi.in[1].minor,
-          "channels 0/2 on device 0, 4/6 on device 1 (SAMPLE_VI_MODE_4_720P), each with a minor output");
+              vi.in[2].dev == 1 && vi.in[3].way == 1,
+          "channels 0/2 on device 0, 4/6 on device 1 (SAMPLE_VI_MODE_4_720P)");
+    CHECK(hi_dvr_jpeg_buf(vi.w, vi.h) >= 1280 * 720, "the JPEG channel's buffer: jpege.ko's minimum, w x h");
     afe_plan(d, 1, "1080P", 2, 1, AFE_SIG_NONE, HI_DVR_PORT_KHZ, HI_DVR_VI_DEVS, &p);
     CHECK(hi_dvr_vi(&p, &vi) == 0 && vi.mux == 1 && vi.in[0].chn == 0 && vi.in[1].chn == 4 && vi.in[1].dev == 1 &&
-              vi.w == 1920 && vi.sub_w == 960 && vi.sub_h == 540 && vi.in[0].minor && vi.fps == 30,
-          "2x1080P30: channels 0 and 4, sub 960x540 (channel 0's minor goes to 960)");
+              vi.w == 1920 && vi.sub_w == 960 && vi.sub_h == 540 && vi.fps == 30,
+          "2x1080P30: channels 0 and 4, sub 960x540");
     afe_plan(d, 1, "960H", 4, 0, AFE_SIG_NONE, HI_DVR_PORT_KHZ, HI_DVR_VI_DEVS, &p);
     CHECK(hi_dvr_vi(&p, &vi) == 0 && !vi.hd && vi.interlaced && vi.w == 960 && vi.h == 576 && vi.sub_w == 480 &&
               vi.sub_h == 288, "4x960H: D1 mode, interlaced, 960x576, sub 480x288");
     afe_plan(d, 1, "960H", 4, 0, AFE_SIG_NONE, HI_DVR_PORT_KHZ, 1, &p);
-    CHECK(hi_dvr_vi(&p, &vi) == 0 && vi.mux == 4 && vi.in[3].chn == 3 && vi.in[3].way == 3 && !vi.in[1].minor &&
-              vi.in[2].minor, "4-mux: channels 0-3, the odd ones without a minor output");
+    CHECK(hi_dvr_vi(&p, &vi) == 0 && vi.mux == 4 && vi.in[3].chn == 3 && vi.in[3].way == 3, "4-mux: channels 0-3");
     afe_plan(d, 1, "1080P", 4, 0, AFE_SIG_NONE, 0, 0, &p);
     p.nport = 3;
     CHECK(hi_dvr_vi(&p, &vi) < 0, "three ports: VI has two");
@@ -169,27 +169,70 @@ static void test_pools(const afe_dev_t *d)
 {
     hi_dvr_pool_t p[HI_DVR_POOLS];
     int n = hi_dvr_pools(NULL, 4, p);
-    CHECK(n == 2 && p[0].size == 784 && p[0].count == 6 * HI_DVR_MAX_CH && p[1].size == 1280 * 720 * 3 / 2 &&
-              p[1].count == 12, "an NVR of four: histograms and twelve 720p blocks, as it ran");
-    CHECK(hi_dvr_pools(NULL, 0, p) == 2 && p[1].count == 12, "no mode told: the same");
+    CHECK(n == 1 && p[0].size == 784 && p[0].count == 6 * HI_DVR_MAX_CH,
+          "an NVR of four: the histograms only (the decoders' VPSS takes no common block)");
+    CHECK(hi_dvr_pools(NULL, 0, p) == 1, "no mode told: the same");
     afe_plan_t ap;
     hi_dvr_vi_t vi;
     afe_plan(d, 1, "720P", 4, 0, AFE_SIG_NONE, HI_DVR_PORT_KHZ, HI_DVR_VI_DEVS, &ap);
     hi_dvr_vi(&ap, &vi);
     n = hi_dvr_pools(&vi, 0, p);
     CHECK(n == 3 && p[1].size == 1280 * 720 * 3 / 2 && p[1].count == 20 && p[2].size == 640 * 368 * 3 / 2 &&
-              p[2].count == 12 && p[0].count == 6 * (HI_DVR_MAX_CH + 4),
-          "4x720P: twenty 720p blocks (as it ran), twelve sub-stream ones");
-    n = hi_dvr_pools(&vi, 2, p);
-    CHECK(n == 4 && p[3].count == 6, "4x720P + 2 IP: six 720p blocks for the decoders' VPSS");
+              p[2].count == 8 && p[0].count == 6 * (HI_DVR_MAX_CH + 4),
+          "4x720P: twenty 720p blocks (as it ran), two sub-stream ones an input");
+    CHECK(hi_dvr_pools(&vi, 2, p) == 3, "4x720P + 2 IP: no pool more");
     afe_plan(d, 1, "D1", 4, 0, AFE_SIG_NONE, HI_DVR_PORT_KHZ, HI_DVR_VI_DEVS, &ap);
     hi_dvr_vi(&ap, &vi);
     n = hi_dvr_pools(&vi, 0, p);
     CHECK(p[1].size == hi_dvr_pic_bytes(960, 540) && p[1].count == 20,
           "4xD1: blocks of a 2x2 tile's size at least (%u), VPSS's tiles draw on them", p[1].size);
-    uint64_t mmz = hi_dvr_mmz_bytes(&vi, 0, 0, 0);
+    uint64_t mmz = hi_dvr_mmz_bytes(&vi, 1, 0, 0, 0);
     CHECK(mmz > pools_bytes(p, n), "the media memory counts more than the pools (%llu KiB)",
           (unsigned long long)(mmz >> 10));
+}
+
+/* What vigild took of the MMZ on the Xiongmai DVR (/proc/media-mem's
+ * "used" less the modules' 14096 KiB, 1080p output, every sub-stream
+ * running, a snapshot taken), against what hi_dvr_mmz_bytes says, KiB
+ * for KiB; the IP cameras H.264 1080p with one reference frame. */
+static void test_mmz_measured(const afe_dev_t *d)
+{
+    static const struct {
+        const char *cls;
+        int n, ip;
+        uint64_t kib, less;         /* measured; what the run did not allocate of the model */
+    } runs[] = {
+        { "720P", 4, 0, 83360 - 14096, 0 },
+        { "960H", 4, 0, 61908 - 14096, 0 },
+        { "D1", 4, 0, 56196 - 14096, 0 },
+        { "720N", 4, 0, 55752 - 14096, 0 },
+        { "720P", 2, 1, 69880 - 14096, 0 },
+        { NULL, 0, 3, 70004 - 14096, 0 },             /* an NVR's three 1080p cameras */
+    };
+    for (unsigned i = 0; i < sizeof runs / sizeof runs[0]; ++i) {
+        afe_plan_t p;
+        hi_dvr_vi_t vi;
+        if (runs[i].cls)
+            CHECK(afe_plan(d, 1, runs[i].cls, runs[i].n, 0, AFE_SIG_NONE, HI_DVR_PORT_KHZ, HI_DVR_VI_DEVS, &p) == 0 &&
+                      hi_dvr_vi(&p, &vi) == 0, "%dx%s: a plan", runs[i].n, runs[i].cls);
+        uint64_t kib = (hi_dvr_mmz_bytes(runs[i].cls ? &vi : NULL, 1, runs[i].ip, 1920, 1080) >> 10) - runs[i].less;
+        CHECK(kib == runs[i].kib, "%dx%s + %d IP: %llu KiB as measured (%llu)", runs[i].n,
+              runs[i].cls ? runs[i].cls : "-", runs[i].ip, (unsigned long long)kib, (unsigned long long)runs[i].kib);
+    }
+    /* An NVR's four: three 1080p cameras and a 720p one (the decoder
+     * opens no fourth at 1080p): 77040 KiB in use. */
+    uint64_t one720 = hi_dvr_mmz_bytes(NULL, 1, 1, 1280, 720) - hi_dvr_mmz_bytes(NULL, 1, 0, 0, 0) - 736 * 1024;
+    uint64_t four = (hi_dvr_mmz_bytes(NULL, 1, 3, 1920, 1080) + one720) >> 10;
+    CHECK(four == 77040 - 14096, "3 x 1080p + 720p: %llu KiB as measured (%d)", (unsigned long long)four, 77040 - 14096);
+    /* The mode's figure: the modules', vigild's and the margin. */
+    hal_run_mode_t m = { 4, HAL_FMT_720P, 0, HAL_FMT_NONE, 1 };
+    CHECK(hi_dvr_mmz_load_kb() == HI_DVR_MMZ_LOAD_KB && hi_dvr_mode_mmz_kb(&m) == 14096 + 69264 + 2048,
+          "4x720P: %llu KiB", (unsigned long long)hi_dvr_mode_mmz_kb(&m));
+    hi_dvr_mmz_load_set(14096 - 3240);              /* hifb without its layers 1 and 2 */
+    CHECK(hi_dvr_mode_mmz_kb(&m) == 14096 - 3240 + 69264 + 2048, "the modules' as read at start");
+    hi_dvr_mmz_load_set(0);
+    CHECK(hi_dvr_mmz_load_kb() == 14096 - 3240, "0: kept");
+    hi_dvr_mmz_load_set(HI_DVR_MMZ_LOAD_KB);
 }
 
 /* Every row the Mode offers with this board fits the media memory its
@@ -215,18 +258,20 @@ static void test_budget(const afe_dev_t *d, int n, const char *board, unsigned w
             ok = afe_plan(d, n, hi_dvr_class(rows[i].afmt), rows[i].analog, 0, AFE_SIG_NONE, HI_DVR_PORT_KHZ,
                           HI_DVR_VI_DEVS, &p) == 0 && hi_dvr_vi(&p, &vi) == 0;
         }
-        uint64_t need = hi_dvr_mmz_bytes(rows[i].analog ? &vi : NULL, rows[i].ip, 1920, 1080);
-        printf("     %-24s mmz %3u MB, Linux %3u MB, allocated %5.1f MB%s\n", id, mmz, os, need / 1048576.0,
+        /* What vigild allocates for the plan's pictures, the modules' and
+         * the margin, in whole MB: the split, not a MB more. */
+        uint64_t need = hi_dvr_mmz_bytes(rows[i].analog ? &vi : NULL, 1, rows[i].ip, 1920, 1080);
+        uint64_t kib = HI_DVR_MMZ_LOAD_KB + (need + 1023) / 1024 + HI_DVR_MMZ_MARGIN_KB;
+        printf("     %-24s mmz %3u MB, Linux %3u MB, vigild's %5.1f MB%s\n", id, mmz, os, need / 1048576.0,
                chmode_verified(&b, &rows[i]) ? " (verified)" : "");
-        ok = ok && need <= (uint64_t)mmz << 20;
+        ok = ok && mmz == (kib + 1023) / 1024 && os == 128 - mmz && os >= HI_DVR_OS_MIN_MB;
         fits += ok;
-        if (!ok) CHECK(0, "%s %s: a plan, and %.1f MB in %u MB of MMZ", board, id, need / 1048576.0, mmz);
-        if (!strcmp(id, "4x720p")) has_4x720 = mmz == 64 && os == 64 && chmode_verified(&b, &rows[i]);
+        if (!ok) CHECK(0, "%s %s: a plan, and %llu KiB in %u MB of MMZ", board, id, (unsigned long long)kib, mmz);
+        if (!strcmp(id, "4x720p")) has_4x720 = mmz == 84 && os == 44 && chmode_verified(&b, &rows[i]);
         hybrid += rows[i].analog && rows[i].ip;
     }
     CHECK(fits == nr && nr > 0, "%s: %d rows, each fits", board, nr);
-    if (n) CHECK(has_4x720 && hybrid > 0, "%s: 4x720P in 64 MB of MMZ (osmem 64, as it ran); %d hybrid rows", board,
-                 hybrid);
+    if (n) CHECK(has_4x720 && hybrid > 0, "%s: 4x720P in 84 MB of MMZ (osmem 44); %d hybrid rows", board, hybrid);
 }
 
 /* Cameras at 30 fps pick a class's 30 fps variant; the encoders take
@@ -260,6 +305,7 @@ int main(void)
     test_vote();
     test_vi(d6134);
     test_pools(d6134);
+    test_mmz_measured(d6134);
     test_enc_fps(d6134);
     unsigned hd = HAL_FMT_BIT(HAL_FMT_720P), x = HAL_FMT_BIT(HAL_FMT_720N) | HAL_FMT_BIT(HAL_FMT_1080N);
     unsigned sd = HAL_FMT_BIT(HAL_FMT_D1) | HAL_FMT_BIT(HAL_FMT_960H), big = HAL_FMT_BIT(HAL_FMT_3M) |

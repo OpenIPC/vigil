@@ -10,6 +10,7 @@
 #include <stddef.h>
 
 #include "afe_plan.h"
+#include "hal_analog.h"
 #include "hal_capture.h"
 #include "hal_mode.h"
 #include "hi_dvr_plan.h"
@@ -25,8 +26,8 @@ int hi_video_pipe_plan(const hal_run_mode_t *m, afe_plan_t *p, hi_dvr_vi_t *vi);
 
 /* The chips set up for `m` (the inputs' cameras pick 25 or 30 fps and
  * the signal), the encoders, VI (the bus's bit order found), a VPSS group
- * per input, the inputs' signal read once a second. `sub`: VI's minor
- * outputs set for sub-streams. 0, or -1 when VI or VPSS failed (an
+ * per input, the inputs' signal read once a second. `sub`: each group's
+ * sub-stream channel enabled too. 0, or -1 when VI or VPSS failed (an
  * encoder that failed leaves its input unrecorded); stop it anyway. */
 int  hi_video_pipe_start(const hal_run_mode_t *m, int sub);
 void hi_video_pipe_stop(void);
@@ -47,5 +48,12 @@ int  hi_video_pipe_jpeg(int in, unsigned char **out, size_t *len, int timeout_ms
 
 /* What the decoder chip says of the input (hal_cap_status). */
 void hi_video_pipe_status(int in, hal_cap_status_t *st);
+
+/* hal_analog.h through the chips, serialized with the signal thread. */
+unsigned hi_video_pipe_analog_caps(int in);
+unsigned hi_video_pipe_coax_cmds(int in);
+int hi_video_pipe_coax_protocol(int in, const char *proto, char *now, unsigned cap);
+int hi_video_pipe_coax_send(int in, int cmd);
+int hi_video_pipe_pic_set(int in, int which, int value);
 
 #endif /* HI_VIDEO_PIPE_H */

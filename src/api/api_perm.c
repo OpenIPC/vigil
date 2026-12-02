@@ -78,6 +78,12 @@ unsigned api_perm_needed(const char *method, const char *uri)
     /* Moving a camera is its own permission, reading its PTZ too. */
     used = 0;
     if (sscanf(uri, "/api/v1/channels/%d/ptz%n", &ch, &used) == 1 && used && !uri[used]) return PERM_PTZ;
+    /* An analog camera's controls up the coax (its OSD menu, its lens) are
+     * moving it as PTZ is; its picture in the decoder is its settings. */
+    used = 0;
+    if (sscanf(uri, "/api/v1/channels/%d/coax%n", &ch, &used) == 1 && used && !uri[used]) return PERM_PTZ;
+    used = 0;
+    if (sscanf(uri, "/api/v1/channels/%d/picture%n", &ch, &used) == 1 && used && !uri[used]) return PERM_CAMERAS;
     /* Talking to a camera is heard wherever it stands: its own, apart
      * from watching it; asking whether it can, too. */
     used = 0;

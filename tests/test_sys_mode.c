@@ -53,14 +53,22 @@ static int count_op(const char *action)
     return logbook_query(logs_ops(), &f, 0, 64, r, NULL);
 }
 
-/* A hybrid 4-input DVR on 256 MB. */
+/* A hybrid 4-input DVR on 256 MB, its media memory hi3520dv200's as
+ * measured (hi_dvr_mode_mmz_kb: the modules', vigild's, the margin). */
+static uint64_t dvr_mmz_kb(const hal_run_mode_t *m)
+{
+    if (m->analog == 4 && m->ip == 2 && m->afmt == HAL_FMT_720P) return 116664;
+    if (m->analog == 4 && m->ip == 2 && m->afmt == HAL_FMT_960H) return 95212;
+    if (m->analog == 4 && !m->ip && m->afmt == HAL_FMT_960H) return 14096 + 47812 + 2048;
+    return 14096 + 69264 + 2048;                    /* 4x720P's */
+}
+
 static const hal_mode_budget_t k_dvr = {
     .analog_inputs = 4,
     .analog_fmts = HAL_FMT_BIT(HAL_FMT_960H) | HAL_FMT_BIT(HAL_FMT_720P) | HAL_FMT_BIT(HAL_FMT_1080N),
     .analog_fmt = HAL_FMT_720P, .ip_fmts = HAL_FMT_BIT(HAL_FMT_1080P), .mixed = 1, .ip_max = 8, .channels_max = 8,
     .enc_px_s = 4ull * 960 * 1080 * 25 * 5 / 4,
-    .mem_mb = 128, .mmz_base_mb = 24, .mmz_analog_bpp = 9, .mmz_ip_bpp = 6, .mmz_step_mb = 16, .os_min_mb = 40,
-    .split = 1,
+    .mem_mb = 256, .mmz_kb = dvr_mmz_kb, .os_min_mb = 40, .split = 1,
 };
 
 void test_sys_mode(void)
@@ -88,8 +96,8 @@ void test_sys_mode(void)
     CHECK(mgmt_mode_preview(&k_dvr, &row, &plan, &mmz, &os, err, sizeof err) == MGMT_OK, "preview: %s", err);
     CHECK(plan.n_dropped == 1 && plan.dropped[0] == 2 && plan.new_of_old[0] == 4 && plan.new_of_old[1] == 5,
           "C is off the list, A and B to CAM5 and CAM6");
-    /* 24 + 4x1280x720x9 + 2x1920x1080x6 bytes, in 16 MB steps: 80 MB. */
-    CHECK(mmz == 80 && os == 176, "the split: %u MB media memory, osmem %u", mmz, os);
+    /* 116664 KiB in whole MB: 114 MB, the rest of 256 Linux's. */
+    CHECK(mmz == 114 && os == 142, "the split: %u MB media memory, osmem %u", mmz, os);
 
     /* A failed fw_setenv: nothing saved, no reboot. */
     int reboots = count_op("reboot");
@@ -104,7 +112,7 @@ void test_sys_mode(void)
     g_setenv_fails = 0;
     fake_clear_log();
     CHECK(mgmt_mode_apply(&k_dvr, &row, "admin", err, sizeof err) == MGMT_OK, "applied: %s", err);
-    CHECK(fake_ran("fw_setenv osmem 176M") && !strcmp(g_osmem, "176M"), "osmem set: %s", fake_log);
+    CHECK(fake_ran("fw_setenv osmem 142M") && !strcmp(g_osmem, "142M"), "osmem set: %s", fake_log);
     config_get(c);
     CHECK(c->mode.analog == 4 && !strcmp(c->mode.analog_format, "720p") && c->mode.ip == 2 && c->n_cameras == 6 &&
               !strcmp(c->cameras[4].name, "A") && !strcmp(c->cameras[5].name, "B") &&
@@ -118,8 +126,9 @@ void test_sys_mode(void)
     CHECK(count_op("reboot") == reboots + 1 && mgmt_power_pending() == MGMT_POWER_REBOOT, "a reboot asked for");
     CHECK(count_op("mode") >= 1, "in the operation log");
 
-    /* The same split again (960H at 4 + 2 IP needs as much): osmem is not
-     * written, the mode is. */
+    /* A split the environment has already (960H at 4 + 2 IP: 93 MB,
+     * osmem 163): osmem is not written, the mode is. */
+    snprintf(g_osmem, sizeof g_osmem, "163M");
     fake_clear_log();
     row.afmt = HAL_FMT_960H;
     CHECK(mgmt_mode_apply(&k_dvr, &row, "admin", err, sizeof err) == MGMT_OK, "applied: %s", err);
@@ -163,15 +172,15 @@ void test_sys_mode(void)
               count_op("reboot") == reboots, "nothing changed: %s", fake_log);
 
     /* No totalmem in the environment: the RAM the split was worked out on
-     * (the budget's 128 MB) is written with it. */
+     * (the budget's 256 MB) is written with it. */
     snprintf(g_bootargs, sizeof g_bootargs, "mem=${osmem} console=ttyAMA0,115200");
     g_total[0] = 0;
     snprintf(g_osmem, sizeof g_osmem, "176M");
     fake_clear_log();
     row = (chmode_row_t){ 4, HAL_FMT_720P, 0, HAL_FMT_NONE };
     CHECK(mgmt_mode_apply(&k_dvr, &row, "admin", err, sizeof err) == MGMT_OK, "applied: %s", err);
-    CHECK(fake_ran("fw_setenv totalmem 128M") && fake_ran("fw_setenv osmem 64M") && !strcmp(g_total, "128M") &&
-              !strcmp(g_osmem, "64M"), "totalmem 128M and osmem 64M written: %s", fake_log);
+    CHECK(fake_ran("fw_setenv totalmem 256M") && fake_ran("fw_setenv osmem 172M") && !strcmp(g_total, "256M") &&
+              !strcmp(g_osmem, "172M"), "totalmem 256M and osmem 172M (84 MB of MMZ) written: %s", fake_log);
 
     /* No totalmem, osmem already the mode's: totalmem is still written
      * (load_hisilicon would take 256 MB otherwise). */
@@ -179,16 +188,16 @@ void test_sys_mode(void)
     fake_clear_log();
     row = (chmode_row_t){ 4, HAL_FMT_720P, 0, HAL_FMT_NONE };
     CHECK(mgmt_mode_apply(&k_dvr, &row, "admin", err, sizeof err) == MGMT_OK, "applied: %s", err);
-    CHECK(fake_ran("fw_setenv totalmem 128M") && !fake_ran("fw_setenv osmem") && !strcmp(g_total, "128M") &&
-              !strcmp(g_osmem, "64M"), "totalmem written, osmem as it was: %s", fake_log);
+    CHECK(fake_ran("fw_setenv totalmem 256M") && !fake_ran("fw_setenv osmem") && !strcmp(g_total, "256M") &&
+              !strcmp(g_osmem, "172M"), "totalmem written, osmem as it was: %s", fake_log);
 
     /* No totalmem and osmem's write fails: totalmem is unset again. */
     g_total[0] = 0;
     snprintf(g_setenv_fails_on, sizeof g_setenv_fails_on, "osmem");
-    row = (chmode_row_t){ 0, HAL_FMT_NONE, 4, HAL_FMT_1080P };
+    row = (chmode_row_t){ 4, HAL_FMT_960H, 0, HAL_FMT_NONE };
     CHECK(mgmt_mode_apply(&k_dvr, &row, "admin", err, sizeof err) == MGMT_EFAIL && strstr(err, "osmem"),
           "osmem refused: %s", err);
-    CHECK(!g_total[0] && !strcmp(g_osmem, "64M"), "totalmem gone again (%s), osmem %s", g_total, g_osmem);
+    CHECK(!g_total[0] && !strcmp(g_osmem, "172M"), "totalmem gone again (%s), osmem %s", g_total, g_osmem);
     config_get(c);
     CHECK(c->mode.analog == 4 && !strcmp(c->mode.analog_format, "720p") && !c->mode.ip, "the mode as it was");
     g_setenv_fails_on[0] = 0;
