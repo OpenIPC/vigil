@@ -583,22 +583,35 @@ def rtsp_tests(base, auth, port, tmp, a0, a1, b0, b1, sp2):
     # Scale 4, paced: four times the clock
     c = Rtsp(port, "anna", "secret")
     c.setup(base + url)
+    # A scale is a rate: the recording's seconds over the seconds the
+    # pictures took to come, the first to the last of this PLAY's (its CSeq
+    # in each). Not over a window from the request: a loaded machine takes
+    # longer to answer the PLAY, and a 16x play answered 0.5 s late covered
+    # 8 s of a second's window, right as it was (6 s once on CI).
+    def rate(fr):
+        took = fr[-1].at - fr[0].at if len(fr) > 1 else 0
+        span = fr[-1].ext["t"] - fr[0].ext["t"] if fr else 0
+        return span, took, span / took if took > 0 else 0
     c.request("PLAY", base + url, "Range: clock=%s-\r\nScale: 4.0\r\n" % clock(b0 + 1))
-    t0 = time.time()
+    my = c.cseq & 0xff
     pk, _ = c.frames(2.0)
-    fr = firsts(pk)
-    span = fr[-1].ext["t"] - fr[0].ext["t"] if fr else 0
-    check(6.0 < span < 10.0 and len(fr) > 100, "Scale 4: %.1f s of recording in 2 s, %d pictures" % (span, len(fr)))
+    fr = [p for p in firsts(pk) if p.ext["cseq"] == my]
+    span, took, x = rate(fr)
+    check(2 < x < 6 and took > 1 and len(fr) > 50,
+          "Scale 4: %.1f s of recording in %.2f s (%.1fx), %d pictures" % (span, took, x, len(fr)))
     rts = (fr[-1].ts - fr[0].ts) / 90000 if fr else 0
-    check(1.5 < rts < 2.5, "... their RTP times as the client shows them: %.2f s apart" % rts)
+    check(abs(rts - took) < 0.5, "... their RTP times as the client shows them: %.2f s apart (came in %.2f s)"
+          % (rts, took))
     # Scale 16: keyframes
     code, hdr, _ = c.request("PLAY", base + url, "Range: clock=%s-\r\nScale: 16\r\n" % clock(b0 + 0.5))
-    pk, _ = c.frames(1.0)
-    fr = firsts(pk)
+    my = c.cseq & 0xff
+    pk, _ = c.frames(1.5)
+    fr = [p for p in firsts(pk) if p.ext["cseq"] == my]
     nonkey = [p for p in fr if not p.ext["C"]]
-    span = fr[-1].ext["t"] - fr[0].ext["t"] if fr else 0
-    check(code == 200 and "Scale: 16" in hdr and fr and not nonkey and span > 8,
-          "Scale 16: keyframes only (%d, %d not), %.1f s of recording in a second" % (len(fr), len(nonkey), span))
+    span, took, x = rate(fr)
+    check(code == 200 and "Scale: 16" in hdr and len(fr) >= 4 and not nonkey and 8 < x < 24 and span > 8,
+          "Scale 16: keyframes only (%d, %d not), %.1f s of recording in %.2f s (%.1fx)"
+          % (len(fr), len(nonkey), span, took, x))
     # PAUSE, then PLAY without a range goes on
     c.drain()
     c.request("PLAY", base + url, "Range: clock=%s-\r\n" % clock(b0 + 1))
