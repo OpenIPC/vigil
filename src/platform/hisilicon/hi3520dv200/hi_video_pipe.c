@@ -381,6 +381,14 @@ static unsigned kbps_for(unsigned w, unsigned h)
     return k < 256 ? 256 : k;
 }
 
+static void venc_destroy(int ve)
+{
+    HI_MPI_VENC_StopRecvPic(ve);
+    HI_MPI_VENC_UnRegisterChn(ve);
+    HI_MPI_VENC_DestroyChn(ve);
+    HI_MPI_VENC_DestroyGroup(ve);
+}
+
 /* Group and channel `ve` for H.264 at w x h, registered. V2 puts a group
  * (HI_ID_GROUP) between a source and its channels: CreateGroup,
  * CreateChn, RegisterChn, then SYS_Bind to the group, then StartRecvPic.
@@ -413,15 +421,11 @@ static int venc_h264(int ve, unsigned w, unsigned h)
     return 0;
 fail:
     fprintf(stderr, "VENC: %d (H.264 %ux%u) 0x%x\n", ve, w, h, rc);
+    /* Whatever was made goes: the caller marks only an encoder that came
+     * up, so a group left here would never be torn down, and the next
+     * start would take it (VENC_EXIST) with this one's attributes. */
+    venc_destroy(ve);
     return -1;
-}
-
-static void venc_destroy(int ve)
-{
-    HI_MPI_VENC_StopRecvPic(ve);
-    HI_MPI_VENC_UnRegisterChn(ve);
-    HI_MPI_VENC_DestroyChn(ve);
-    HI_MPI_VENC_DestroyGroup(ve);
 }
 
 static int bind_vi(int vichn, int dev, int mod, int dst_dev)
