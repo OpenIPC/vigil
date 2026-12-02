@@ -62,7 +62,11 @@ int afe_plan_ex(const afe_dev_t *devs, int n, const char *name, int inputs, int 
     memset(p, 0, sizeof *p);
     if (!devs || n < 1 || n > AFE_MAX_CHIPS || inputs < 1) return AFE_EINVAL;
     int total = 0;
-    for (int c = 0; c < n; ++c) total += devs[c].caps ? devs[c].caps->inputs : 0;
+    for (int c = 0; c < n; ++c) {
+        /* A MIPI CSI-2 chip (NVP6188, Jaguar1) has no BT.656 port to plan. */
+        if (devs[c].caps && devs[c].caps->mipi_lanes) return AFE_EUNSUP;
+        total += devs[c].caps ? devs[c].caps->inputs : 0;
+    }
     if (inputs > total) return AFE_EINVAL;
     /* One format on every chip: the first chip's choice, which every
      * other one must take too. */

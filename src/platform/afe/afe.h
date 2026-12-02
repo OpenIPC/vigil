@@ -55,6 +55,18 @@ typedef enum {
     AFE_FMT_CVI_720P30,
     AFE_FMT_CVI_1080P25,
     AFE_FMT_CVI_1080P30,
+    /* Nextchip: added with the NVP6168, NVP6188 and Jaguar1 drivers. */
+    AFE_FMT_AHD_1080P50,
+    AFE_FMT_AHD_1080P60,
+    AFE_FMT_AHD_960P25,         /* 1280x960, AHD's 1.3M */
+    AFE_FMT_AHD_960P30,
+    AFE_FMT_AHD_3M25,           /* 2048x1536 real time */
+    AFE_FMT_AHD_3M30,
+    AFE_FMT_AHD_4M25,           /* 2560x1440 real time */
+    AFE_FMT_AHD_4M30,
+    AFE_FMT_AHD_5M20,           /* 2592x1944 at 20 fps */
+    AFE_FMT_AHD_8M12,           /* 3840x2160 at 12.5 fps */
+    AFE_FMT_AHD_8M15,
     AFE_FMT_COUNT               /* at most 64: the caps masks are 64 bits */
 } afe_fmt_t;
 
@@ -122,6 +134,12 @@ typedef enum {
     AFE_CHIP_NVP6124,
     AFE_CHIP_NVP6124B,
     AFE_CHIP_TP2823,
+    /* Nextchip's newer parts (docs/afe.md): */
+    AFE_CHIP_NVP6168C,
+    AFE_CHIP_NVP6168,
+    AFE_CHIP_NVP6188,
+    AFE_CHIP_JAGUAR1,
+    AFE_CHIP_NVP6158_4P,        /* the NVP6158C's 4-port sibling */
 } afe_chip_t;
 
 typedef struct {
@@ -143,6 +161,12 @@ typedef struct {
     uint8_t one_format;
     uint32_t clocks_khz[6];     /* output clocks, 0-terminated */
     uint8_t audio_in, mic_in, audio_out;
+    /* MIPI CSI-2 instead of BT.656 (NVP6188, Jaguar1): the lanes of its
+     * link, 0 for a BT.656 chip. Such a chip has one "port", the link: a
+     * slot is a virtual channel (slot n: VC n, its input fixed to n by the
+     * chip), clocks_khz and afe_port_rate_khz() are the lane bit rate, and
+     * half, dual_edge, phase and delay do not apply. */
+    uint8_t mipi_lanes;
 } afe_caps_t;
 
 typedef struct {

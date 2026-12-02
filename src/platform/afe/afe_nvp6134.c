@@ -35,7 +35,16 @@
 static int uni_rate(afe_fmt_t f)
 {
     const afe_fmt_info_t *i = afe_fmt_info(f);
-    if (f == AFE_FMT_NONE) return 0;
+    switch (f) {
+    case AFE_FMT_NONE: return 0;
+    /* The NVP6168's real-time formats over 2M: 1MUX_FHD on both edges of
+     * 148.5, 297 MB/s (Rockchip's NVP6158 driver, nvp6158_drv.c:866-873). */
+    case AFE_FMT_AHD_1080P50: case AFE_FMT_AHD_1080P60: case AFE_FMT_AHD_3M25: case AFE_FMT_AHD_3M30:
+    case AFE_FMT_AHD_4M25: case AFE_FMT_AHD_4M30: case AFE_FMT_AHD_5M20: case AFE_FMT_AHD_8M12:
+    case AFE_FMT_AHD_8M15:
+        return 297000;
+    default: break;
+    }
     if (i->signal == AFE_SIG_CVBS) return 37125;
     if (i->h == 720 && i->fps_den == 1 && i->fps_num <= 30) return 74250;
     return 148500;
@@ -67,7 +76,9 @@ static nvp_uni_mode_t prof_6134(const afe_dev_t *d, const afe_port_cfg_t *cfg, i
 
 /* A port as the vendors' set_portmode() sets it; their ports 1 and 2
  * (the 6134B/C and 6158C have two) are ours 0 and 1. */
-int nvp_uni_port(afe_dev_t *d, int port, const afe_port_cfg_t *cfg, int dry, nvp_uni_prof_fn prof)
+/* `psel`: the chip's own number for the port, the vendors' `portsel`
+ * (the 2-port parts send on their ports 1 and 2, the 4-port ones on 0-3). */
+int nvp_uni_port_sel(afe_dev_t *d, int psel, const afe_port_cfg_t *cfg, int dry, nvp_uni_prof_fn prof)
 {
     int rate = nvp_uni_port_rate(d, cfg);
     if (rate < 0) return rate;
@@ -107,7 +118,7 @@ int nvp_uni_port(afe_dev_t *d, int port, const afe_port_cfg_t *cfg, int dry, nvp
     uint8_t seq[4];
     for (int s = 0; s < 4; ++s)
         seq[s] = (uint8_t)(cfg->in[s % cfg->mux] + (cfg->half ? 8 : 0));
-    uint8_t reg = (uint8_t)(0xC2 + 2 * port);
+    uint8_t reg = (uint8_t)(0xC0 + 2 * psel);
     if ((rc = nvp_wr(d, 1, reg, (uint8_t)(seq[1] << 4 | seq[0]))) ||
         (rc = nvp_wr(d, 1, reg + 1, (uint8_t)(seq[3] << 4 | seq[2]))))
         return rc;
@@ -115,16 +126,21 @@ int nvp_uni_port(afe_dev_t *d, int port, const afe_port_cfg_t *cfg, int dry, nvp
      * 0xC8[7:4] and port 2's 0xC9[3:0] in the register map (p45), the
      * detail (p78) and the vendors; Table 2.6 (p22) has them the other way. */
     uint8_t outsel = cfg->mux == 1 ? 0 : cfg->mux == 2 ? 2 : 8;
-    rc = port == 0 ? nvp_rmw(d, 1, 0xC8, 0xF0, (uint8_t)(outsel << 4))
-                   : nvp_rmw(d, 1, 0xC9, 0x0F, outsel);
+    rc = psel & 1 ? nvp_rmw(d, 1, (uint8_t)(0xC8 + psel / 2), 0xF0, (uint8_t)(outsel << 4))
+                  : nvp_rmw(d, 1, (uint8_t)(0xC8 + psel / 2), 0x0F, outsel);
     if (rc) return rc;
-    if ((rc = nvp_wr(d, 1, (uint8_t)(0xCD + port), (uint8_t)(sel << 4 | dly)))) return rc;
+    if ((rc = nvp_wr(d, 1, (uint8_t)(0xCC + psel), (uint8_t)(sel << 4 | dly)))) return rc;
     if (m.cif >= 0 && ((rc = nvp_wr(d, 1, 0xE4, (uint8_t)m.cif)) || (rc = nvp_wr(d, 1, 0xE5, (uint8_t)m.cif))))
         return rc;
-    if ((rc = nvp_wr(d, 1, (uint8_t)(0xA1 + port), m.tm))) return rc;
+    if ((rc = nvp_wr(d, 1, (uint8_t)(0xA0 + psel), m.tm))) return rc;
     /* VCLK_x_EN [6:5], VDO_x_EN [2:1] (p78): a port left off is Hi-Z. */
-    uint8_t en = (uint8_t)((0x20 << port) | (0x02 << port));
+    uint8_t en = (uint8_t)((0x10 << psel) | (0x01 << psel));
     return nvp_rmw(d, 1, 0xCA, en, en);
+}
+
+int nvp_uni_port(afe_dev_t *d, int port, const afe_port_cfg_t *cfg, int dry, nvp_uni_prof_fn prof)
+{
+    return nvp_uni_port_sel(d, port + 1, cfg, dry, prof);
 }
 
 int nvp_uni_set_port(afe_dev_t *d, int port, const afe_port_cfg_t *cfg, int dry)

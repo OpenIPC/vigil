@@ -261,6 +261,13 @@ add_library(vigil_afe STATIC
   src/platform/afe/afe_tp2823_seq.c
   src/platform/afe/afe_nvp1914.c
   src/platform/afe/afe_nvp1918.c
+  # Nextchip's newer parts (docs/afe.md)
+  src/platform/afe/afe_nvp6168.c
+  src/platform/afe/afe_nvp6168_seq.c
+  src/platform/afe/afe_nvp6188.c
+  src/platform/afe/afe_nvp6188_seq.c
+  src/platform/afe/afe_jaguar1.c
+  src/platform/afe/afe_jaguar1_seq.c
   src/platform/afe/afe_plan.c)
 target_include_directories(vigil_afe PUBLIC src/platform/afe)
 add_executable(afe_demo tools/afe_demo/afe_demo.c)

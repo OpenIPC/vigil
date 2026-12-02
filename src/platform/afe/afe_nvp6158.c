@@ -98,7 +98,8 @@ static int init(afe_dev_t *d)
     nvp_sleep(d, 30);
     if ((rc = nvp_wr(d, 1, 0x80, 0x61))) return rc;
     nvp_sleep(d, 30);
-    if ((rc = nvp_wr(d, 1, 0x80, 0x60)) || (rc = nvp_wr(d, 1, 0xCA, 0x66))) return rc;
+    /* "NVP6158C/6158B ONLY HAS 2 PORTS" (0x66), "NVP6158 HAS 4 PORTS" (0xFF) */
+    if ((rc = nvp_wr(d, 1, 0x80, 0x60)) || (rc = nvp_wr(d, 1, 0xCA, d->caps->ports == 4 ? 0xFF : 0x66))) return rc;
     for (int ch = 0; ch < 4; ++ch)
         if ((rc = data_out(d, ch, 0xF)) || (rc = NVP_RUN(d, ch, nvp6158_seq_init))) return rc;
     if ((rc = nvp_wr(d, 0, 0x78, 0xAA)) || (rc = nvp_wr(d, 0, 0x79, 0xAA))) return rc;
@@ -122,9 +123,11 @@ static nvp_uni_mode_t prof_6158(const afe_dev_t *d, const afe_port_cfg_t *cfg, i
     return m;
 }
 
+/* The 2-port NVP6158C sends on its ports 1 and 2, the 4-port NVP6158 on
+ * 0-3 (nvp6158_drv.c:307-318, "portsel=[1,2]" / "0~3 port"). */
 static int set_port(afe_dev_t *d, int port, const afe_port_cfg_t *cfg, int dry)
 {
-    return nvp_uni_port(d, port, cfg, dry, prof_6158);
+    return nvp_uni_port_sel(d, d->caps->ports == 4 ? port : port + 1, cfg, dry, prof_6158);
 }
 
 /* The driver's VFC table for the 6158/6158C (nvp6158_arrVfcType,
@@ -218,6 +221,19 @@ static const afe_caps_t caps = {
     .clocks_khz = { 37125, 74250, 148500, 297000 },   /* p75, p22 */
     .audio_in = 4, .mic_in = 1, .audio_out = 1,
 };
+/* The 4-port NVP6158 (DEV_ID 0xA1, NVP6158_R0_ID; the raptor3 SDK's
+ * RAPTOR3_4PORT_R0_ID "6158"): the same driver paths, four ports. */
+static const afe_caps_t caps_4 = {
+    .chip = AFE_CHIP_NVP6158_4P, .name = "NVP6158",
+    .inputs = 4, .ports = 4,
+    .in_fmts = FMTS,
+    .partial_fmts = 0,
+    .detect_fmts = FMTS,
+    .mux_mask = 1 | 2 | 4,
+    .half_width = 1,
+    .clocks_khz = { 37125, 74250, 148500, 297000 },
+    .audio_in = 4, .mic_in = 1, .audio_out = 1,
+};
 #undef FMTS
 #undef B
 
@@ -225,6 +241,12 @@ static const afe_caps_t caps = {
  * as the 2-port 6158C (nvp6158_common.h). */
 const afe_driver_t afe_nvp6158 = {
     .chip = AFE_CHIP_NVP6158, .id_bank = 0, .dev_id = 0xA0, .caps = &caps,
+    .init = init, .set_inputs = set_inputs,
+    .set_port = set_port, .port_rate = nvp_uni_port_rate,
+    .detect = detect, .video_loss = nvp_uni_video_loss,
+};
+const afe_driver_t afe_nvp6158_4p = {
+    .chip = AFE_CHIP_NVP6158_4P, .id_bank = 0, .dev_id = 0xA1, .caps = &caps_4,
     .init = init, .set_inputs = set_inputs,
     .set_port = set_port, .port_rate = nvp_uni_port_rate,
     .detect = detect, .video_loss = nvp_uni_video_loss,

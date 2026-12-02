@@ -41,6 +41,18 @@ static const afe_fmt_info_t fmt_info[AFE_FMT_COUNT] = {
     [AFE_FMT_CVI_720P30] = HD(AFE_SIG_CVI, "cvi_720p30", "720P", "CVI 720P30", 1280, 720, 30, AFE_FMT_CVI_720P30),
     [AFE_FMT_CVI_1080P25] = HD(AFE_SIG_CVI, "cvi_1080p25", "1080P", "CVI 1080P25", 1920, 1080, 25, AFE_FMT_CVI_1080P25),
     [AFE_FMT_CVI_1080P30] = HD(AFE_SIG_CVI, "cvi_1080p30", "1080P", "CVI 1080P30", 1920, 1080, 30, AFE_FMT_CVI_1080P30),
+    /* Nextchip (NVP6168, NVP6188, Jaguar1) */
+    [AFE_FMT_AHD_1080P50] = AHD("ahd_1080p50", "1080P", "AHD 1080P50", 1920, 1080, 50, 1, AFE_FMT_AHD_1080P50),
+    [AFE_FMT_AHD_1080P60] = AHD("ahd_1080p60", "1080P", "AHD 1080P60", 1920, 1080, 60, 1, AFE_FMT_AHD_1080P60),
+    [AFE_FMT_AHD_960P25] = AHD("ahd_960p25", "960P", "AHD 960P25", 1280, 960, 25, 1, AFE_FMT_AHD_960P25),
+    [AFE_FMT_AHD_960P30] = AHD("ahd_960p30", "960P", "AHD 960P30", 1280, 960, 30, 1, AFE_FMT_AHD_960P30),
+    [AFE_FMT_AHD_3M25] = AHD("ahd_3m25", "3MP", "AHD 3M25", 2048, 1536, 25, 1, AFE_FMT_AHD_3M25),
+    [AFE_FMT_AHD_3M30] = AHD("ahd_3m30", "3MP", "AHD 3M30", 2048, 1536, 30, 1, AFE_FMT_AHD_3M30),
+    [AFE_FMT_AHD_4M25] = AHD("ahd_4m25", "4MP", "AHD 4M25", 2560, 1440, 25, 1, AFE_FMT_AHD_4M25),
+    [AFE_FMT_AHD_4M30] = AHD("ahd_4m30", "4MP", "AHD 4M30", 2560, 1440, 30, 1, AFE_FMT_AHD_4M30),
+    [AFE_FMT_AHD_5M20] = AHD("ahd_5m20", "5MP", "AHD 5M20", 2592, 1944, 20, 1, AFE_FMT_AHD_5M20),
+    [AFE_FMT_AHD_8M12] = AHD("ahd_8m12", "8MP", "AHD 8M12.5", 3840, 2160, 25, 2, AFE_FMT_AHD_8M12),
+    [AFE_FMT_AHD_8M15] = AHD("ahd_8m15", "8MP", "AHD 8M15", 3840, 2160, 15, 1, AFE_FMT_AHD_8M15),
 };
 _Static_assert(AFE_FMT_COUNT <= 64, "afe_caps_t's format masks are 64 bits");
 
@@ -172,6 +184,31 @@ int nvp_run_chops(afe_dev_t *d, int ch, const nvp_chop_t *t, unsigned n)
     return 0;
 }
 
+int nvp_run_chopm(afe_dev_t *d, int ch, const nvp_chopm_t *t, unsigned n)
+{
+    static const uint8_t step[8] = { 0, 1, 4, 6, 7, 0x10, 0x20, 0 };
+    for (unsigned i = 0; i < n; ++i) {
+        uint8_t op = t[i].op, kind = op & 0xE0;
+        if (kind == 0x60) {
+            nvp_sleep(d, t[i].val);
+            continue;
+        }
+        if ((kind == NVP_WEVEN && (ch & 1)) || (kind == NVP_WODD && !(ch & 1))) continue;
+        uint8_t reg = (uint8_t)(t[i].reg + ((op & 7) == 7 ? 0x80 * (ch & 1) : step[op & 7] * ch));
+        uint8_t bank = (uint8_t)(t[i].bank + ((op & NVP_BCH) ? ch : (op & NVP_BCH2) ? ch / 2 : 0));
+        uint8_t m = t[i].mask;
+        int rc = kind == NVP_CLR ? nvp_rmw(d, bank, reg, (uint8_t)(1u << ch), 0)
+               : kind == NVP_SET ? nvp_rmw(d, bank, reg, (uint8_t)(1u << ch), 0xFF)
+               : kind == NVP_CLR4 ? nvp_rmw(d, bank, reg, (uint8_t)(0x10u << ch), 0)
+               : kind == NVP_SET4 ? nvp_rmw(d, bank, reg, (uint8_t)(0x10u << ch), 0xFF)
+               : m == 0 ? nvp_wr(d, bank, reg, (uint8_t)(t[i].val + ch))
+               : m == 0xFF ? nvp_wr(d, bank, reg, t[i].val)
+                           : nvp_rmw(d, bank, reg, m, t[i].val);
+        if (rc) return rc;
+    }
+    return 0;
+}
+
 int nvp_reapply_ports(afe_dev_t *d, int dry)
 {
     for (int p = 0; p < d->caps->ports; ++p) {
@@ -223,6 +260,9 @@ static const afe_driver_t *const drivers[] = {
     &afe_nvp6134, &afe_nvp6158, &afe_nvp6124, &afe_nvp6124b,   /* DEV_ID in bank 0 */
     &afe_nvp6114, &afe_nvp1914, &afe_nvp1918, &afe_nvp1918c,   /* in bank 1 */
     &afe_tp2823,                                                /* Techpoint: 0xFE/0xFF */
+    /* Nextchip's newer parts, DEV_ID in bank 0 */
+    &afe_nvp6168c, &afe_nvp6168, &afe_nvp6188, &afe_nvp6188_d3, &afe_jaguar1,
+    &afe_nvp6158_4p,
 };
 #define NDRIVERS (sizeof drivers / sizeof drivers[0])
 
@@ -574,8 +614,9 @@ uint32_t afe_pic_caps(const afe_dev_t *d)
 static void pic_loc(const afe_dev_t *d, int in, int which, uint8_t *bank, uint8_t *reg)
 {
     if (d->drv->pic) {
-        *bank = (uint8_t)in;
-        *reg = d->drv->pic[which].reg;
+        const afe_pic_reg_t *p = &d->drv->pic[which];
+        *bank = p->per_ch ? 0 : (uint8_t)in;
+        *reg = (uint8_t)(p->reg + (p->per_ch ? in : 0));
         return;
     }
     *bank = 0;
