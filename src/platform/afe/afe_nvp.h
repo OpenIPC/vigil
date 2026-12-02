@@ -19,6 +19,9 @@ typedef struct afe_driver {
     uint8_t id_bank;            /* bank holding DEV_ID at 0xF4 */
     uint8_t dev_id;
     const afe_caps_t *caps;
+    /* What identification gives where the ID is shared with a smaller
+     * chip (afe_full_inputs gives `caps`); NULL: `caps`. */
+    const afe_caps_t *caps_probe;
     /* A name for this revision (rev_id from 0xF5), NULL for caps->name. */
     const char *(*rev_name)(uint8_t rev);
     int (*init)(afe_dev_t *d);

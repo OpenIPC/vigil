@@ -47,6 +47,22 @@ static const afe_caps_t caps_1918 = {
     .audio_in = 8, .mic_in = 2, .audio_out = 1,
 };
 
+/* DEV_ID 0x80 as identified: an NVP1918 or an NVP1914 R0/R1, which
+ * report the same DEV_ID and REV_ID (Hi3521 SDK nvp1918.h; its driver
+ * drives both alike, so the NVP1918's tables are right for both). No
+ * register either datasheet lists tells them apart, so only the four
+ * inputs both have are counted: four that do not exist would be offered
+ * by the Mode page and set up, scanned and shown as lost. */
+static const afe_caps_t caps_1918_4 = {
+    .chip = AFE_CHIP_NVP1918, .name = "NVP1918/NVP1914",
+    .inputs = 4, .ports = 4,
+    .in_fmts = SD, .detect_fmts = SD,
+    .mux_mask = 1 | 2 | 4,
+    .one_format = 1,
+    .clocks_khz = { 36000, 72000, 144000 },
+    .audio_in = 4, .mic_in = 1, .audio_out = 1,
+};
+
 static const afe_caps_t caps_1918c = {
     .chip = AFE_CHIP_NVP1918C, .name = "NVP1918C",
     .inputs = 8, .ports = 2,
@@ -61,7 +77,7 @@ static const afe_caps_t caps_1918c = {
 #undef B
 
 const afe_driver_t afe_nvp1918 = {
-    .chip = AFE_CHIP_NVP1918, .id_bank = 1, .dev_id = 0x80, .caps = &caps_1918,
+    .chip = AFE_CHIP_NVP1918, .id_bank = 1, .dev_id = 0x80, .caps = &caps_1918, .caps_probe = &caps_1918_4,
     .init = nvp19_init, .set_inputs = set_inputs_1918,
     .set_port = nvp19_set_port, .port_rate = nvp19_port_rate,
     .detect = nvp19_detect, .video_loss = nvp19_video_loss,

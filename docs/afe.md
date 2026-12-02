@@ -73,7 +73,8 @@ links it (`VIGIL_PLATFORM_AFE`, [below](#wiring-it-into-hi3520dv200)).
   SA1/SA0: `0 1 1 0 0 SA1 SA0`, the same figure in all six datasheets). It
   identifies each chip by DEV_ID at 0xF4 and REV_ID at 0xF5. It reads bank
   0 first (NVP6134C 0x90, NVP6158C 0xA0), then bank 1 (NVP1918 0x80,
-  NVP1914 0x81, NVP1918C 0x82, NVP6114 0x83). Each chip found becomes an
+  NVP1914 0x81, NVP1918C 0x82, NVP6114 0x83; 0x80 counts four inputs,
+  [Discrepancies](#discrepancies)). Each chip found becomes an
   `afe_dev_t`. An 8-channel board made of two 4-channel chips gives two
   devices. `afe_identify()` checks a single address; `afe_name()` gives the
   name with its revision.
@@ -312,9 +313,15 @@ The datasheet against the vendor driver, where it matters (vendor wins):
   drivers keep 0:0x18/0x19 at 0x88 in SH720 where 8.4 has 0x44.
 - **NVP1914**: the R2's H_DELAY must be odd ("VALUE NEEDS TO BE ODD"): 0x6D
   NTSC, 0x7F PAL in 720H where 9.4/9.5 have 0x6E/0x80.
-- **IDs**: an NVP1914 R0/R1 reports 0x80, the NVP1918's ID (Hi3521 SDK
-  `nvp1918.h`), so `afe_probe()` would take one for an 8-input NVP1918;
-  REV_ID bit 6 marks 720H-only "B" parts. Not handled yet.
+- **IDs**: an NVP1914 R0/R1 reports 0x80, the NVP1918's ID, with the
+  NVP1918's REV_IDs too (Hi3521 SDK `nvp1918.h`: `NVP1914_R0` =
+  `NVP1918_R0` = 0x8000, `NVP1914_R1` = `NVP1918_R1` = 0x8080; its driver
+  sets both up alike), and no register either datasheet lists tells them
+  apart (the R2 datasheet's reserved bank 0 0x88-0x8A describe the R2, not
+  the earlier parts). So `afe_identify()` counts four inputs for 0x80
+  ("NVP1918/NVP1914"), the ones both have, and a board known to carry an
+  NVP1918 gets all eight with `afe_full_inputs()`. REV_ID bit 6 marks
+  720H-only "B" parts; not handled yet.
 - **True D1**: JUAN's code runs the NVP19xx's 720H at a 108 MHz PLL (27 MHz
   per channel); the GM and HiSilicon drivers run SH720 at 144 MHz, as vigil
   does.

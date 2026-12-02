@@ -180,6 +180,13 @@ int afe_probe(afe_bus_t *bus, afe_dev_t *devs, int max);
 /* One address: 0 and `dev` filled; AFE_EUNSUP when it answers with no
  * known ID, AFE_EIO when it does not answer. */
 int afe_identify(afe_bus_t *bus, uint8_t addr7, afe_dev_t *dev);
+/* A chip whose ID a smaller one shares is identified as the smaller one:
+ * DEV_ID 0x80 with its REV_ID is an NVP1918 or an NVP1914 R0/R1 alike
+ * (HiSilicon's Hi3521 SDK nvp1918.h: NVP1914_R0 == NVP1918_R0 0x8000,
+ * NVP1914_R1 == NVP1918_R1 0x8080), so it counts four inputs, the ones
+ * both have. A board known to carry the NVP1918 says so here: all eight.
+ * 0, or AFE_EINVAL when the chip has nothing more. */
+int afe_full_inputs(afe_dev_t *d);
 /* The chip's name with its revision where the ID tells it ("NVP6134C"). */
 const char *afe_name(const afe_dev_t *d);
 

@@ -194,7 +194,7 @@ static void test_probe(void)
         { 0, 0xA0, 0x00, AFE_CHIP_NVP6158, "NVP6158C", 4, 2 },
         { 1, 0x83, 0x00, AFE_CHIP_NVP6114, "NVP6114", 4, 2 },
         { 1, 0x81, 0x00, AFE_CHIP_NVP1914, "NVP1914", 4, 4 },
-        { 1, 0x80, 0x00, AFE_CHIP_NVP1918, "NVP1918", 8, 4 },
+        { 1, 0x80, 0x00, AFE_CHIP_NVP1918, "NVP1918/NVP1914", 4, 4 },  /* or an NVP1914 R0/R1 */
         { 1, 0x82, 0x00, AFE_CHIP_NVP1918C, "NVP1918C", 8, 2 },
     };
     for (unsigned k = 0; k < sizeof ids / sizeof ids[0]; ++k) {
@@ -726,6 +726,11 @@ static void test_nvp1918(void)
 {
     fake_reset();
     afe_dev_t d = one_chip(0x30, 1, 0x80, 0x00);
+    /* DEV_ID 0x80 is an NVP1914 R0/R1's too: four inputs, until the
+     * board says it is an NVP1918. */
+    CHECK(d.caps->inputs == 4 && afe_full_inputs(&d) == 0 && d.caps->inputs == 8 && !strcmp(afe_name(&d), "NVP1918") &&
+              afe_full_inputs(&d) == AFE_EINVAL,
+          "0x80: 4 inputs; 8 when the board says NVP1918");
     afe_fmt_t f[AFE_MAX_INPUTS];
     all(f, AFE_FMT_CVBS_NTSC_D1);
     CHECK(afe_set_inputs(&d, f) == 0, "1918 NTSC D1");

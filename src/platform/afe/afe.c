@@ -228,7 +228,7 @@ int afe_identify(afe_bus_t *bus, uint8_t addr7, afe_dev_t *dev)
             d.dev_id = id;
             d.rev_id = rev;
             d.drv = drv;
-            d.caps = drv->caps;
+            d.caps = drv->caps_probe ? drv->caps_probe : drv->caps;
             *dev = d;
             return 0;
         }
@@ -242,6 +242,13 @@ int afe_probe(afe_bus_t *bus, afe_dev_t *devs, int max)
     for (int a = 0; a < AFE_MAX_CHIPS && n < max; ++a)
         if (afe_identify(bus, (uint8_t)(AFE_ADDR_FIRST + a), &devs[n]) == 0) ++n;
     return n;
+}
+
+int afe_full_inputs(afe_dev_t *d)
+{
+    if (!d || !d->drv || d->caps == d->drv->caps) return AFE_EINVAL;
+    d->caps = d->drv->caps;
+    return 0;
 }
 
 const char *afe_name(const afe_dev_t *d)

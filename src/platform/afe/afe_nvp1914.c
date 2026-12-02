@@ -14,7 +14,7 @@
 
 /* The GM8136 SDK's modes, with its "reversion2" fix: DEV_ID 0x81 is the
  * NVP1914 R2 (the R0/R1 report 0x80, the NVP1918's; Hi3521 SDK
- * nvp1918.h). */
+ * nvp1918.h: identified as afe_nvp1918's four-input caps). */
 static const nvp19_variant_t v = NVP19_VARIANT(nvp1914);
 
 static int set_inputs(afe_dev_t *d, const afe_fmt_t *f) { return nvp19_set_inputs(d, &v, f); }
