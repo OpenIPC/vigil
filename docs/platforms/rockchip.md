@@ -40,7 +40,10 @@ Display selection at start:
   when the monitor offers that mode, and otherwise the monitor's preferred
   mode. In that case the 1280×720 video and UI planes are scaled to fill
   the screen, and the log says so. The CRTC (display pipe) is one that the
-  connector can be driven from and that has the planes vigil needs.
+  connector can be driven from and that has the planes vigil needs. The
+  output is RGB (the vendor kernel's `color_format`): left to itself the
+  kernel sends YCbCr 4:4:4 to a monitor that takes it, and VOP2's
+  writeback cannot capture a YUV output.
 - With no monitor, vigil drives the writeback connector alone ("headless").
   Everything is composed as usual and can be captured.
 
@@ -89,12 +92,16 @@ rockchip: decoder 0: H.265 1920x1080
 ## Capture the output
 
 Send `SIGUSR1` to capture the next composed frame through the writeback
-connector. It is saved as raw ARGB8888 to `$VIGIL_SNAPSHOT` (default
-`/tmp/vigil-snapshot.argb`). Convert it to PNG:
+connector, with or without a monitor attached. It is saved as raw ARGB8888
+to `$VIGIL_SNAPSHOT` (default `/tmp/vigil-snapshot.argb`) at the output's
+size, which the log gives (`writeback capture 1920x1080 -> …`; VOP2 cannot
+scale a capture of a 1080p output down to 1280×720). It is 1280×720 only
+when that is the output's mode. Convert it to PNG at the logged size:
 
 ```sh
 kill -USR1 $(pidof vigild)
-ffmpeg -f rawvideo -pix_fmt bgra -s 1280x720 \
+SIZE=1280x720          # as in the log line: writeback capture WxH -> ...
+ffmpeg -f rawvideo -pix_fmt bgra -s $SIZE \
        -i "${VIGIL_SNAPSHOT:-/tmp/vigil-snapshot.argb}" snapshot.png
 ```
 
@@ -107,7 +114,22 @@ through writeback. Four cameras: RTSP 1080p H.265, two RTSP 5 MP H.265,
 and a NETIP H.264 stream. All four decoded and were composed with the UI,
 using about 5% CPU in total, and the recordings decoded cleanly.
 
-Not verified yet: output to a physical monitor (mode setting with a real
-connector), RK356x boards, and the UI's layouts and full screen
+On the same board with a monitor on HDMI-A-1 (an LG 34UM95, 3440×1440,
+which offers 1280×720@60), four RTSP cameras (1080p H.265, two 5 MP
+H.265, 1080p H.264): 1280×720@60 on the monitor, the cameras' video under
+the UI and the outlined text clean over it, with no tearing, seen on the
+monitor; writeback snapshots taken with the monitor attached, which kept
+its picture. With a 1920×1080-only EDID loaded through
+the connector's debugfs `edid_override`: 1920×1080@60, both planes scaled
+to it, the log line about scaling, and a 1920×1080 snapshot.
+
+Unplugging the monitor while vigild ran and plugging it back in 10 s
+later: the connector went `disconnected` and back, the CRTC kept its mode
+and planes, vigild ran on and logged nothing, and the monitor showed the
+live view with video again; a snapshot afterwards worked. vigild does not
+look at the monitor again (hotplug is not handled), so a different monitor
+plugged in gets the mode chosen at start.
+
+Not verified yet: RK356x boards, and the UI's layouts and full screen
 ([ui.md](../ui.md)): moving tiles now clears both mosaic buffers, and a
 hidden channel is no longer composed; this has only been compiled.

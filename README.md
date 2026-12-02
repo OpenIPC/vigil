@@ -56,7 +56,7 @@ are part of the design.
 | Platform | Hardware | Role | Status |
 |---|---|---|---|
 | [`hi3536dv100`](docs/platforms/hisilicon.md#hi3536dv100-nvr) | HiSilicon Hi3536DV100 NVRs | decode + HDMI + record | verified on hardware |
-| [`rockchip`](docs/platforms/rockchip.md) | RK3588 (Orange Pi 5 / 5 Plus, …) | decode + HDMI + record | verified headless (writeback) |
+| [`rockchip`](docs/platforms/rockchip.md) | RK3588 (Orange Pi 5 / 5 Plus, …) | decode + HDMI + record | verified on hardware (HDMI monitor, unplug and replug, headless) |
 | [`hi3520dv200`](docs/platforms/hisilicon.md#hi3520dv200-nvr-and-a-dvr-with-analog-inputs) | HiSilicon Hi3520DV200 NVRs and DVRs | decode (H.264) + HDMI; analog capture + encode | NVR verified on hardware; DVR: 4x AHD 720P capture, display and encoding verified through the vendor's NVP6134 driver; vigil's own chip driver, the other formats, hybrid, sub-streams, snapshots and recording of the inputs not yet |
 | [`hi3521a`](docs/platforms/hisilicon.md#hi3521a-hi3521a-and-hi3520dv300) | HiSilicon Hi3521A and Hi3520DV300 NVRs and DVRs | decode (H.264) + HDMI/VGA; analog capture + encode | experimental: cross-built, UI in qemu only; nothing on hardware |
 | [`hi3521dv100`](docs/platforms/hisilicon.md#hi3521dv100-hi3521dv100-and-hi3520dv400) | HiSilicon Hi3521DV100 and Hi3520DV400 NVRs and DVRs | decode (H.264, H.265) + HDMI/VGA; analog capture + encode | experimental: cross-built, UI in qemu only; nothing on hardware |

@@ -3466,6 +3466,8 @@ static void test_live(void)
           !icon_shown(tile("Yard"), &ui_icon_rec), "REC, motion and human icons on the recording tile only");
     CHECK(!find("offline", 1), "no toast for a camera whose tile shows it");
     CHECK(!find("Main menu", 0), "navigation bar hidden at first");
+    /* Drawn under the live view's alpha holes (Rockchip): opaque, it hid the video. */
+    CHECK(lv_obj_get_style_bg_opa(lv_layer_bottom(), 0) == LV_OPA_TRANSP, "the bottom layer is transparent");
     shot("live");
 }
 
