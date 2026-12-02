@@ -10,6 +10,11 @@
 #define BAND     4                  /* block rows per band */
 #define GAP      2                  /* clean blocks a part bridges rather than split */
 #define FULL_PCT 50                 /* past this many changed, the whole picture */
+/* ... with the platform's JPEG encoder: a camera's tile of a quad view
+ * moving is a quarter of the screen, which in software goes as bands of
+ * parts; the hardware takes the whole picture for less CPU than those
+ * bands cost, at more bytes on the wire. */
+#define FULL_PCT_HW 20
 #define PARTS_MAX 256
 
 int kvm_enc_init(kvm_enc_t *e, unsigned w, unsigned h)
@@ -136,7 +141,7 @@ int kvm_enc_frame(kvm_enc_t *e, const jpeg_planes_t *pic, int quality, unsigned 
     if (!changed) return 0;
 
     static __thread part_t parts[PARTS_MAX];
-    int n, full = !e->have || changed * 100 > bw * bh * FULL_PCT;
+    int n, full = !e->have || changed * 100 > bw * bh * (e->hw ? FULL_PCT_HW : FULL_PCT);
     if (full) {
         parts[0] = (part_t){ 0, 0, e->w, e->h };
         n = 1;

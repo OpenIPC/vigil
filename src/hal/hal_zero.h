@@ -20,6 +20,7 @@
 typedef struct {
     int         stream;             /* hal_zero_start can run */
     unsigned    max_w, max_h;       /* the largest picture it encodes */
+    unsigned    align;              /* its width and height a multiple of this (0: 2) */
     uint32_t    codecs;             /* 1u << VG_CODEC_H264, H265 */
     int         jpeg;               /* hal_zero_jpeg can run */
     const char *why;                /* without a stream: why ("" with one) */
@@ -28,7 +29,7 @@ typedef struct {
 void hal_zero_caps(hal_zero_caps_t *c);
 
 typedef struct {
-    unsigned   w, h;                /* even, within max_w x max_h */
+    unsigned   w, h;                /* within max_w x max_h, multiples of align */
     unsigned   fps, kbps;
     vg_codec_t codec;               /* one of caps.codecs */
 } hal_zero_cfg_t;

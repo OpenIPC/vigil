@@ -473,7 +473,11 @@ static void recorder_id(char *id, size_t cap, char *host, size_t hcap)
         snprintf(id, cap, "%s", mac);
     }
     if (d) closedir(d);
-    if (!id[0]) snprintf(id, cap, "%s", host);
+    if (!id[0] && cap) {
+        size_t n = strlen(host) < cap ? strlen(host) : cap - 1;    /* the host name cut to fit */
+        memcpy(id, host, n);
+        id[n] = 0;
+    }
 }
 
 /* A recording target named by its disk ("uuid:..."): where that disk is
@@ -760,10 +764,11 @@ static int zero_want(const config_zero_t *z, hal_zero_cfg_t *zc, zs_state_t *st,
     }
     unsigned w = 0, h = 0;
     if (!strcmp(z->size, "auto") || sscanf(z->size, "%ux%u", &w, &h) != 2) {
-        zero_stream_auto_size(SCREEN_W, SCREEN_H, hc.max_w, hc.max_h, &w, &h);
-    } else if (w > hc.max_w || h > hc.max_h) {
+        zero_stream_auto_size(SCREEN_W, SCREEN_H, hc.max_w, hc.max_h, hc.align, &w, &h);
+    } else if (w > hc.max_w || h > hc.max_h || (hc.align > 1 && (w % hc.align || h % hc.align))) {
         *st = ZS_FAILED;
-        snprintf(why, cap, "zero_channel.size %s: this platform encodes at most %ux%u", z->size, hc.max_w, hc.max_h);
+        snprintf(why, cap, "zero_channel.size %s: this platform encodes at most %ux%u, each a multiple of %u", z->size,
+                 hc.max_w, hc.max_h, hc.align > 1 ? hc.align : 2);
         return -1;
     }
     vg_codec_t codec = !strcmp(z->codec, "h265") ? VG_CODEC_H265 : VG_CODEC_H264;
@@ -793,7 +798,7 @@ static void apply_zero(const vigil_config_t *c)
         if (chmode_check_zero(b, &row, total, CHANNEL_MAX, &z, mwhy, sizeof mwhy) < 0) {
             want = -1;
             st = ZS_OVER_BUDGET;
-            snprintf(why, sizeof why, "the mode in force with it: %s", mwhy);
+            snprintf(why, sizeof why, "the mode in force with it: %.100s", mwhy);
         }
     }
     if (want > 0 && g_zero.on && !memcmp(&zc, &g_zero.cfg, sizeof zc)) return;

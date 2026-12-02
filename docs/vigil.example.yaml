@@ -880,7 +880,7 @@ zero_channel:
   # Default false.
   stream: false
   # Size: The stream's picture: auto, the screen's shape at the largest size
-  # the platform encodes it (720x404 for a 16:9 screen on hi3520dv200), or
+  # the platform encodes it (720x400 for a 16:9 screen on hi3520dv200), or
   # WxH, at most the platform's. Default auto.
   size: auto
   # Pictures a second. 1..30, default 10.

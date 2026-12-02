@@ -58,8 +58,10 @@ void zero_stream_want(const chmode_zero_t *z);
 int  zero_stream_wanted(chmode_zero_t *z);
 
 /* The size "auto" gives for a screen of sw x sh within the encoder's
- * max_w x max_h: the screen's shape, as large as fits, both even (and
- * a multiple of 4 wide). */
-void zero_stream_auto_size(unsigned sw, unsigned sh, unsigned max_w, unsigned max_h, unsigned *w, unsigned *h);
+ * max_w x max_h: the screen's shape, as large as fits, never larger than
+ * the screen, both rounded down to a multiple of `align` (0: 4 wide, 2
+ * high). */
+void zero_stream_auto_size(unsigned sw, unsigned sh, unsigned max_w, unsigned max_h, unsigned align, unsigned *w,
+                           unsigned *h);
 
 #endif /* ZERO_STREAM_H */

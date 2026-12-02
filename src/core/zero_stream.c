@@ -141,7 +141,8 @@ int zero_stream_wanted(chmode_zero_t *z)
     return z->w && z->h && z->fps;
 }
 
-void zero_stream_auto_size(unsigned sw, unsigned sh, unsigned max_w, unsigned max_h, unsigned *w, unsigned *h)
+void zero_stream_auto_size(unsigned sw, unsigned sh, unsigned max_w, unsigned max_h, unsigned align, unsigned *w,
+                           unsigned *h)
 {
     if (!sw || !sh) sw = 16, sh = 9;
     unsigned ow = max_w, oh = (unsigned)((uint64_t)max_w * sh / sw);
@@ -150,6 +151,11 @@ void zero_stream_auto_size(unsigned sw, unsigned sh, unsigned max_w, unsigned ma
         ow = (unsigned)((uint64_t)max_h * sw / sh);
     }
     if (ow > sw && oh > sh) ow = sw, oh = sh;   /* never larger than the screen */
-    *w = ow & ~3u;
-    *h = oh & ~1u;
+    if (align > 1) {
+        *w = ow / align * align;
+        *h = oh / align * align;
+    } else {
+        *w = ow & ~3u;
+        *h = oh & ~1u;
+    }
 }

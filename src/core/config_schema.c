@@ -1139,7 +1139,7 @@ static const schema_field_t zero_fields[] = {
     { .key = "size", STR(config_zero_t, size), .def_str = "auto", .check = check_zero_size, .live = 1,
       .label = "Size",
       .help = "The stream's picture: auto, the screen's shape at the largest size the platform encodes "
-              "it (720x404 for a 16:9 screen on hi3520dv200), or WxH, at most the platform's." },
+              "it (720x400 for a 16:9 screen on hi3520dv200), or WxH, at most the platform's." },
     { .key = "fps", INT(config_zero_t, fps), .def_int = 10, .min = 1, .max = 30, .live = 1,
       .label = "Pictures a second" },
     { .key = "kbps", INT(config_zero_t, kbps), .def_int = 1024, .min = 64, .max = 8192, .live = 1,
