@@ -5,8 +5,10 @@
  * The chip takes a quarter of a second for a coax command, under the lock
  * the platform shares with its signal polling, so neither the UI's thread
  * nor the API's calls it: they queue here and one worker thread runs the
- * queue in order. Picture changes are coalesced (a slider dragged sends
- * many: the chip gets the last of each). What came of the last command is
+ * queue in order. The picture and the protocol are not queued but kept
+ * as what the chip should have (a slider dragged sends many: the chip
+ * gets the last of each; a boot asks for every input's at once), given
+ * by the worker before its next command. What came of the last command is
  * kept per channel for the API and the panel. The platform's calls come
  * in through analog_ops_t (main.c gives hal_analog.h's), so the core's
  * tests run it on a fake. */
@@ -57,9 +59,11 @@ const char *analog_rc_text(int rc);
  * ANALOG_OK, or EUNSUP (the input does not take it now), EOFF (not
  * started), EBUSY (the queue is full), EINVAL. */
 int analog_coax_send(int ch, int in, int cmd);
-/* Input `in`'s coax protocol ("auto"...), queued. OK or EINVAL. */
+/* Input `in`'s coax protocol ("auto"...), to be given. OK, EOFF or
+ * EINVAL; never EBUSY. */
 int analog_coax_protocol(int in, const char *proto);
-/* Input `in`'s picture adjustment, queued (only the last of each counts). */
+/* Input `in`'s picture adjustment, to be given (only the last of each
+ * counts). OK, EOFF or EINVAL; never EBUSY. */
 int analog_pic_set(int in, int which, int value);
 
 /* What came of channel `ch`'s last command. */

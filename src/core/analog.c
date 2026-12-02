@@ -13,10 +13,10 @@
 
 #define CHANNELS 64
 
-enum { Q_COAX, Q_PROTO, Q_PIC };
+/* A coax command: a key press, each one sent. */
 typedef struct {
-    int  kind, ch, in, arg, value;
-    char proto[8];
+    int      ch, in, cmd;
+    unsigned seq;                   /* the analog_last_t.seq it was given */
 } item_t;
 
 static struct {
@@ -29,6 +29,15 @@ static struct {
     int             head, n;
     analog_last_t   last[CHANNELS];
     unsigned        seq;
+    /* The picture and the coax protocol are state, not commands: what the
+     * chip should have, and what it has not been given yet. A boot with
+     * 16 inputs asks for 16 x 8 of them at once, which no queue of
+     * commands held; the worker gives these first, before the next
+     * command, so a command goes in the protocol last asked for. */
+    int             pic[ANALOG_INPUTS][HAL_PICS];
+    unsigned        pic_dirty[ANALOG_INPUTS];       /* bit `which` */
+    char            proto[ANALOG_INPUTS][8];
+    unsigned        proto_dirty;                    /* bit `in` */
 } A = { .lock = PTHREAD_MUTEX_INITIALIZER, .cond = PTHREAD_COND_INITIALIZER, .idle = PTHREAD_COND_INITIALIZER };
 
 static const char *const k_cmd[HAL_COAX_CMDS] = {
@@ -97,19 +106,10 @@ unsigned analog_cmds(int in)
     return A.running && A.ops.cmds && in >= 0 && in < ANALOG_INPUTS ? A.ops.cmds(in) : 0;
 }
 
-/* Under A.lock: `it` at the queue's end; a picture change replaces one
- * still queued for the same adjustment. */
+/* Under A.lock: `it` at the queue's end. */
 static int push(const item_t *it)
 {
     if (!A.running) return ANALOG_EOFF;
-    if (it->kind == Q_PIC)
-        for (int k = 0; k < A.n; ++k) {
-            item_t *o = &A.q[(A.head + k) % ANALOG_QUEUE];
-            if (o->kind == Q_PIC && o->in == it->in && o->arg == it->arg) {
-                o->value = it->value;
-                return ANALOG_OK;
-            }
-        }
     if (A.n == ANALOG_QUEUE) return ANALOG_EBUSY;
     A.q[(A.head + A.n++) % ANALOG_QUEUE] = *it;
     pthread_cond_signal(&A.cond);
@@ -122,8 +122,8 @@ int analog_coax_send(int ch, int in, int cmd)
         return ANALOG_EINVAL;
     if (!A.running) return ANALOG_EOFF;
     if (!(analog_cmds(in) & (1u << cmd))) return ANALOG_EUNSUP;
-    item_t it = { .kind = Q_COAX, .ch = ch, .in = in, .arg = cmd };
     pthread_mutex_lock(&A.lock);
+    item_t it = { .ch = ch, .in = in, .cmd = cmd, .seq = A.seq + 1 };
     int rc = push(&it);
     if (rc == ANALOG_OK) {
         analog_last_t *l = &A.last[ch];
@@ -138,10 +138,13 @@ int analog_coax_send(int ch, int in, int cmd)
 int analog_coax_protocol(int in, const char *proto)
 {
     if (in < 0 || in >= ANALOG_INPUTS || !analog_proto_known(proto)) return ANALOG_EINVAL;
-    item_t it = { .kind = Q_PROTO, .in = in };
-    snprintf(it.proto, sizeof it.proto, "%s", proto);
     pthread_mutex_lock(&A.lock);
-    int rc = push(&it);
+    int rc = A.running ? ANALOG_OK : ANALOG_EOFF;
+    if (rc == ANALOG_OK) {
+        snprintf(A.proto[in], sizeof A.proto[in], "%s", proto);
+        A.proto_dirty |= 1u << in;
+        pthread_cond_signal(&A.cond);
+    }
     pthread_mutex_unlock(&A.lock);
     return rc;
 }
@@ -150,9 +153,13 @@ int analog_pic_set(int in, int which, int value)
 {
     if (in < 0 || in >= ANALOG_INPUTS || which < 0 || which >= HAL_PICS || value < 0 || value > 100)
         return ANALOG_EINVAL;
-    item_t it = { .kind = Q_PIC, .in = in, .arg = which, .value = value };
     pthread_mutex_lock(&A.lock);
-    int rc = push(&it);
+    int rc = A.running ? ANALOG_OK : ANALOG_EOFF;
+    if (rc == ANALOG_OK) {
+        A.pic[in][which] = value;
+        A.pic_dirty[in] |= 1u << which;
+        pthread_cond_signal(&A.cond);
+    }
     pthread_mutex_unlock(&A.lock);
     return rc;
 }
@@ -169,28 +176,59 @@ void analog_last(int ch, analog_last_t *out)
 
 static void run(const item_t *it)
 {
-    if (it->kind == Q_PIC) {
-        if (A.ops.pic_set && A.ops.pic_set(it->in, it->arg, it->value) < 0)
-            vg_log("analog: input %d: %s %d refused", it->in + 1, analog_pic_name(it->arg), it->value);
-        return;
-    }
-    if (it->kind == Q_PROTO) {
-        if (!A.ops.protocol || A.ops.protocol(it->in, it->proto, NULL, 0) < 0)
-            vg_log("analog: input %d: coax protocol %s refused", it->in + 1, it->proto);
-        return;
-    }
-    int rc = A.ops.send ? A.ops.send(it->in, it->arg) : -1;
+    int rc = A.ops.send ? A.ops.send(it->in, it->cmd) : -1;
     char proto[8] = "";
     if (A.ops.protocol) A.ops.protocol(it->in, NULL, proto, sizeof proto);
     pthread_mutex_lock(&A.lock);
     analog_last_t *l = &A.last[it->ch];
-    if (l->cmd == it->arg) {            /* not overtaken by a newer one already */
+    /* Not overtaken by a newer one already: the same command pressed
+     * twice is two, and the first's end is not the second's. */
+    if (l->seq == it->seq) {
         l->state = rc == 0 ? ANALOG_LAST_SENT : rc == -1 ? ANALOG_LAST_REFUSED : ANALOG_LAST_FAILED;
         l->when_ms = now_ms();
         snprintf(l->protocol, sizeof l->protocol, "%s", proto);
     }
     pthread_mutex_unlock(&A.lock);
-    if (rc) vg_log("analog: input %d: coax %s %s", it->in + 1, analog_cmd_name(it->arg), rc == -1 ? "refused" : "failed");
+    if (rc) vg_log("analog: input %d: coax %s %s", it->in + 1, analog_cmd_name(it->cmd), rc == -1 ? "refused" : "failed");
+}
+
+static int any_state(void)
+{
+    if (A.proto_dirty) return 1;
+    for (int in = 0; in < ANALOG_INPUTS; ++in)
+        if (A.pic_dirty[in]) return 1;
+    return 0;
+}
+
+/* Under A.lock, which it lets go of while the chip is written: one
+ * protocol or picture value not given yet. 0 when there was none. */
+static int run_state(void)
+{
+    for (int in = 0; in < ANALOG_INPUTS; ++in) {
+        if (A.proto_dirty & (1u << in)) {
+            char p[8];
+            snprintf(p, sizeof p, "%s", A.proto[in]);
+            A.proto_dirty &= ~(1u << in);
+            pthread_mutex_unlock(&A.lock);
+            if (!A.ops.protocol || A.ops.protocol(in, p, NULL, 0) < 0)
+                vg_log("analog: input %d: coax protocol %s refused", in + 1, p);
+            pthread_mutex_lock(&A.lock);
+            return 1;
+        }
+    }
+    for (int in = 0; in < ANALOG_INPUTS; ++in) {
+        for (int w = 0; w < HAL_PICS; ++w) {
+            if (!(A.pic_dirty[in] & (1u << w))) continue;
+            int v = A.pic[in][w];
+            A.pic_dirty[in] &= ~(1u << w);
+            pthread_mutex_unlock(&A.lock);
+            if (A.ops.pic_set && A.ops.pic_set(in, w, v) < 0)
+                vg_log("analog: input %d: %s %d refused", in + 1, analog_pic_name(w), v);
+            pthread_mutex_lock(&A.lock);
+            return 1;
+        }
+    }
+    return 0;
 }
 
 static void *worker(void *arg)
@@ -198,16 +236,17 @@ static void *worker(void *arg)
     (void)arg;
     pthread_mutex_lock(&A.lock);
     for (;;) {
-        while (!A.stop && !A.n) {
+        while (!A.stop && !A.n && !any_state()) {
             A.busy = 0;
             pthread_cond_broadcast(&A.idle);
             pthread_cond_wait(&A.cond, &A.lock);
         }
         if (A.stop) break;
+        A.busy = 1;
+        if (run_state()) continue;
         item_t it = A.q[A.head];
         A.head = (A.head + 1) % ANALOG_QUEUE;
         --A.n;
-        A.busy = 1;
         pthread_mutex_unlock(&A.lock);
         run(&it);
         pthread_mutex_lock(&A.lock);
@@ -225,6 +264,8 @@ int analog_start(const analog_ops_t *ops)
     A.ops = *ops;
     A.stop = A.n = A.head = A.busy = 0;
     memset(A.last, 0, sizeof A.last);
+    memset(A.pic_dirty, 0, sizeof A.pic_dirty);
+    A.proto_dirty = 0;
     pthread_mutex_unlock(&A.lock);
     if (pthread_create(&A.thr, NULL, worker, NULL)) return -1;
     A.running = 1;
@@ -254,8 +295,8 @@ int analog_wait_idle(int timeout_ms)
     }
     int rc = 0;
     pthread_mutex_lock(&A.lock);
-    while (A.running && (A.n || A.busy) && rc == 0) rc = pthread_cond_timedwait(&A.idle, &A.lock, &dl);
-    int left = A.n || A.busy;
+    while (A.running && (A.n || A.busy || any_state()) && rc == 0) rc = pthread_cond_timedwait(&A.idle, &A.lock, &dl);
+    int left = A.n || A.busy || any_state();
     pthread_mutex_unlock(&A.lock);
     return left ? -1 : 0;
 }

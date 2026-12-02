@@ -598,7 +598,7 @@ uses the same way (`VG.lacks`).
 | camera events ticker | ends momentary events when their 5 s are over (`cam_events.c`) |
 | talk: one per session, while someone talks to a camera (and one a probe, asking whether a camera takes talk) | connects, paces the voice out as G.711 every 20 ms, tells the camera to stop (`talk.c`) |
 | talk from the recorder's input, while the screen's talk chip is on | reads the board's audio input 20 ms at a time into the session (`talk_local.c`) |
-| analog: one, on a DVR board | the analog inputs' coax commands and picture changes, queued and run one at a time on the decoder chip (`analog.c` through `hal_analog.h`): a command takes the chip a quarter of a second, under the lock its signal polling shares |
+| analog: one, on a DVR board | the analog inputs' coax commands, queued and run one at a time on the decoder chip, and their picture and coax protocol, kept as what the chip should have and given before the next command (`analog.c` through `hal_analog.h`): a command takes the chip a quarter of a second, under the lock its signal polling shares |
 | PTZ: one per channel, once its PTZ is used | probes the camera, sends the moves, presets and their stops (`ptz.c`); its connection closes after a minute idle |
 | snapshot worker | the screen's snapshot requests and the pictures on camera events, mailing them (`src/app/snapshot.c`); the API's snapshots run on its own workers |
 | log reader (`-s`) | turns stdout/stderr lines into syslog messages |
