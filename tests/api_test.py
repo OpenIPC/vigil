@@ -238,6 +238,11 @@ def dvr_mode(vigild):
               "DVR: CAM1's picture saved (%s %s)" % (st, pic))
         st, _, _ = api.json("PUT", "/api/v1/channels/1/picture", {"brightness": 101})
         check(st == 400, "DVR: 101 refused (%s)" % st)
+        # A channel number below 1 (the URI's %d takes a sign) indexes no camera.
+        bad = [api.json("GET", "/api/v1/channels/%s/%s" % (n, w))[0]
+               for n in ("0", "-1", "-100000000") for w in ("picture", "coax")]
+        check(bad == [404] * 6 and api.json("GET", "/api/v1/status")[0] == 200,
+              "DVR: channels 0 and below: 404, vigild still up (%s)" % bad)
         st, _, cams = api.json("GET", "/api/v1/config/cameras")
         check(st == 200 and cams[0]["brightness"] == 70 and cams[0]["saturation"] == 20, "DVR: in cameras[0]")
         got = wait_for(lambda: (lambda t: t if "pic 0 0 70" in t and "pic 0 2 20" in t else None)(

@@ -138,7 +138,7 @@ static int do_picture(struct mg_connection *conn, int ch, const char *m)
     vigil_config_t *c = malloc(sizeof *c);
     if (!c) return send_error(conn, 500, "out of memory", NULL);
     int in = input_of(ch, CHMODE_CAP_PICTURE, c);
-    int has_cam = ch - 1 < c->n_cameras;
+    int has_cam = ch >= 1 && ch - 1 < c->n_cameras;
     int pic[HAL_PICS];
     for (int w = 0; w < HAL_PICS; ++w) pic[w] = has_cam ? c->cameras[ch - 1].pic[w] : HAL_PIC_DEFAULT;
     cJSON *doc = in >= 0 ? pic_json(ch, in, c) : NULL;
@@ -174,11 +174,15 @@ static int do_picture(struct mg_connection *conn, int ch, const char *m)
 
 int api_analog_request(struct mg_connection *conn, const char *uri, const char *method)
 {
-    int ch, used = 0;
-    if (sscanf(uri, "/api/v1/channels/%d/coax%n", &ch, &used) == 1 && used && !uri[used])
-        return do_coax(conn, ch, method);
-    used = 0;
-    if (sscanf(uri, "/api/v1/channels/%d/picture%n", &ch, &used) == 1 && used && !uri[used])
-        return do_picture(conn, ch, method);
-    return 0;
+    int ch, used = 0, coax = 0;
+    if (sscanf(uri, "/api/v1/channels/%d/coax%n", &ch, &used) == 1 && used && !uri[used]) {
+        coax = 1;
+    } else {
+        used = 0;
+        if (sscanf(uri, "/api/v1/channels/%d/picture%n", &ch, &used) != 1 || !used || uri[used]) return 0;
+    }
+    /* The handlers index cameras[ch - 1]: a channel 0 or below (%d takes
+     * a sign) would read before the array. */
+    if (ch < 1 || ch > CHANNEL_MAX) return send_error(conn, 404, "no such channel", NULL);
+    return coax ? do_coax(conn, ch, method) : do_picture(conn, ch, method);
 }
