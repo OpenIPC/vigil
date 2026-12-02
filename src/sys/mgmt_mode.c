@@ -86,6 +86,23 @@ static int set_env_mb(const char *name, unsigned mb, char *err, size_t cap)
 
 static int set_osmem(unsigned mb, char *err, size_t cap) { return set_env_mb("osmem", mb, err, cap); }
 
+/* `name` back as it was before this apply: `mb`, or gone (0: it was not
+ * there). What fails is logged and added to `err`: the next boot may not
+ * use the split the mode in force was worked out on. */
+static void env_back(const char *name, unsigned mb, char *err, size_t cap)
+{
+    char out[256] = "", e[240] = "";
+    int rc = mb ? set_env_mb(name, mb, e, sizeof e) : sys_run(out, sizeof out, 10, "fw_setenv", name, NULL);
+    if (rc == 0) return;
+    if (!mb) {
+        sys_trim(out);
+        snprintf(e, sizeof e, "fw_setenv %s (unset) failed: %.150s", name, out);
+    }
+    vg_log("mode: %s: the U-Boot environment may not match the mode in force", e);
+    size_t n = strlen(err);
+    if (n + 1 < cap) snprintf(err + n, cap - n, "; and %s was not put back: %s", name, e);
+}
+
 int mgmt_mode_bootargs_ok(const char *bootargs, char *why, size_t cap)
 {
     if (why && cap) why[0] = 0;
@@ -135,9 +152,12 @@ int mgmt_mode_apply(const hal_mode_budget_t *b, const chmode_row_t *row, const c
     chmode_row_id(row, id, sizeof id);
 
     /* The split first: a mode saved without its memory would come up
-     * short of it after the reboot. */
+     * short of it after the reboot. osmem is written when it changes,
+     * totalmem when the environment has none (whatever osmem does); each
+     * goes back as it was (gone, where it was not there) when a later step
+     * fails, so a mode not applied leaves the next boot's split alone. */
     unsigned mmz = 0, os = 0;
-    int split = managed && b->split;
+    int split = managed && b->split, set_os = 0, set_total = 0;
     if (split) {
         mgmt_mode_mem(NULL, &was_os);
         if (chmode_split(b, row, total, &mmz, &os) < 0) {
@@ -145,9 +165,10 @@ int mgmt_mode_apply(const hal_mode_budget_t *b, const chmode_row_t *row, const c
             free(c);
             return MGMT_EINVAL;
         }
-        if (os == was_os) split = 0;
+        set_os = os != was_os;
+        set_total = !total;
     }
-    if (split) {
+    if (set_os) {
         char boot[512], bwhy[160];
         env_str("bootargs", boot, sizeof boot);
         if (!mgmt_mode_bootargs_ok(boot, bwhy, sizeof bwhy)) {
@@ -155,18 +176,18 @@ int mgmt_mode_apply(const hal_mode_budget_t *b, const chmode_row_t *row, const c
             free(c);
             return MGMT_EFAIL;
         }
-        /* The RAM the split was worked out on, where the environment does
-         * not say: load_hisilicon would take 256 MB, beyond a 128 MB
-         * board's. */
-        if (!total && set_env_mb("totalmem", b->mem_mb, err, cap) < 0) {
-            free(c);
-            return MGMT_EFAIL;
-        }
-        if (!total) vg_log("totalmem %uM written: the environment had none", b->mem_mb);
-        if (set_osmem(os, err, cap) < 0) {
-            free(c);
-            return MGMT_EFAIL;
-        }
+    }
+    /* The RAM the split was worked out on, where the environment does not
+     * say: load_hisilicon would take 256 MB, beyond a 128 MB board's. */
+    if (set_total && set_env_mb("totalmem", b->mem_mb, err, cap) < 0) {
+        free(c);
+        return MGMT_EFAIL;
+    }
+    if (set_total) vg_log("totalmem %uM written: the environment had none", b->mem_mb);
+    if (set_os && set_osmem(os, err, cap) < 0) {
+        if (set_total) env_back("totalmem", 0, err, cap);
+        free(c);
+        return MGMT_EFAIL;
     }
     schema_errors_t e = { 0 };
     config_rc_t rc = config_replace(c, &e);
@@ -174,17 +195,17 @@ int mgmt_mode_apply(const hal_mode_budget_t *b, const chmode_row_t *row, const c
     if (rc != CONFIG_OK && rc != CONFIG_EUNSYNCED) {
         snprintf(err, cap, "not saved: %s%s%s", e.n ? e.e[0].path : "", e.n && e.e[0].path[0] ? ": " : "",
                  e.n ? e.e[0].msg : "");
-        char ignore[160];
-        if (split && was_os) set_osmem(was_os, ignore, sizeof ignore);
+        if (set_os) env_back("osmem", was_os, err, cap);
+        if (set_total) env_back("totalmem", 0, err, cap);
         return MGMT_EFAIL;
     }
     vg_log("mode %s: %d camera(s) moved, %d off the list", id, plan.moved, plan.n_dropped);
-    oplog_pushf(who, "system", "mode", "%s%s", id, split ? ", memory split changed" : "");
+    oplog_pushf(who, "system", "mode", "%s%s", id, set_os || set_total ? ", memory split changed" : "");
     if (!managed) {
         snprintf(err, cap, "saved; vigild does not reboot this system: restart vigild for the new channels");
         return MGMT_OK;
     }
-    if (split) vg_log("osmem %uM (was %uM), media memory %u MB: rebooting", os, was_os, mmz);
+    if (set_os) vg_log("osmem %uM (was %uM), media memory %u MB: rebooting", os, was_os, mmz);
     if (mgmt_power_request(MGMT_POWER_REBOOT) != MGMT_OK) {
         snprintf(err, cap, "saved, but the reboot was refused");
         return MGMT_EFAIL;

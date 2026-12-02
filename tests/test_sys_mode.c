@@ -9,6 +9,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include "chmode.h"
 #include "config.h"
@@ -23,21 +25,24 @@ static char g_osmem[16] = "64M";
 static char g_total[16] = "256M";
 static char g_bootargs[256] = "mem=${osmem} console=ttyAMA0,115200 panic=20 root=/dev/mtdblock3 rootfstype=squashfs";
 static int  g_setenv_fails;
+static char g_setenv_fails_on[16];      /* only this variable's write fails */
 
 static int f_printenv(const char *const *argv, char *out, size_t cap)
 {
     const char *name = argv[1] && !strcmp(argv[1], "-n") ? argv[2] : argv[1];
     if (name && !strcmp(name, "totalmem") && g_total[0]) return snprintf(out, cap, "%s\n", g_total), 0;
-    if (name && !strcmp(name, "osmem")) return snprintf(out, cap, "%s\n", g_osmem), 0;
+    if (name && !strcmp(name, "osmem") && g_osmem[0]) return snprintf(out, cap, "%s\n", g_osmem), 0;
     if (name && !strcmp(name, "bootargs") && g_bootargs[0]) return snprintf(out, cap, "%s\n", g_bootargs), 0;
     return snprintf(out, cap, "## Error: \"%s\" not defined\n", name ? name : ""), 1;
 }
 
 static int f_setenv(const char *const *argv, char *out, size_t cap)
 {
-    if (g_setenv_fails) return snprintf(out, cap, "Cannot access MTD device\n"), 1;
-    if (argv[1] && argv[2] && !strcmp(argv[1], "osmem")) snprintf(g_osmem, sizeof g_osmem, "%s", argv[2]);
-    if (argv[1] && argv[2] && !strcmp(argv[1], "totalmem")) snprintf(g_total, sizeof g_total, "%s", argv[2]);
+    if (g_setenv_fails || (argv[1] && g_setenv_fails_on[0] && !strcmp(argv[1], g_setenv_fails_on)))
+        return snprintf(out, cap, "Cannot access MTD device\n"), 1;
+    /* fw_setenv NAME alone unsets it. */
+    if (argv[1] && !strcmp(argv[1], "osmem")) snprintf(g_osmem, sizeof g_osmem, "%s", argv[2] ? argv[2] : "");
+    if (argv[1] && !strcmp(argv[1], "totalmem")) snprintf(g_total, sizeof g_total, "%s", argv[2] ? argv[2] : "");
     return 0;
 }
 
@@ -159,6 +164,40 @@ void test_sys_mode(void)
     CHECK(mgmt_mode_apply(&k_dvr, &row, "admin", err, sizeof err) == MGMT_OK, "applied: %s", err);
     CHECK(fake_ran("fw_setenv totalmem 128M") && fake_ran("fw_setenv osmem 64M") && !strcmp(g_total, "128M") &&
               !strcmp(g_osmem, "64M"), "totalmem 128M and osmem 64M written: %s", fake_log);
+
+    /* No totalmem, osmem already the mode's: totalmem is still written
+     * (load_hisilicon would take 256 MB otherwise). */
+    g_total[0] = 0;
+    fake_clear_log();
+    row = (chmode_row_t){ 4, HAL_FMT_720P, 0, HAL_FMT_NONE };
+    CHECK(mgmt_mode_apply(&k_dvr, &row, "admin", err, sizeof err) == MGMT_OK, "applied: %s", err);
+    CHECK(fake_ran("fw_setenv totalmem 128M") && !fake_ran("fw_setenv osmem") && !strcmp(g_total, "128M") &&
+              !strcmp(g_osmem, "64M"), "totalmem written, osmem as it was: %s", fake_log);
+
+    /* No totalmem and osmem's write fails: totalmem is unset again. */
+    g_total[0] = 0;
+    snprintf(g_setenv_fails_on, sizeof g_setenv_fails_on, "osmem");
+    row = (chmode_row_t){ 0, HAL_FMT_NONE, 4, HAL_FMT_1080P };
+    CHECK(mgmt_mode_apply(&k_dvr, &row, "admin", err, sizeof err) == MGMT_EFAIL && strstr(err, "osmem"),
+          "osmem refused: %s", err);
+    CHECK(!g_total[0] && !strcmp(g_osmem, "64M"), "totalmem gone again (%s), osmem %s", g_total, g_osmem);
+    config_get(c);
+    CHECK(c->mode.analog == 4 && !strcmp(c->mode.analog_format, "720p") && !c->mode.ip, "the mode as it was");
+    g_setenv_fails_on[0] = 0;
+
+    /* Neither variable there and the save fails: both gone again. */
+    g_total[0] = 0;
+    g_osmem[0] = 0;
+    char etc[300];
+    snprintf(etc, sizeof etc, "%s/etc", fake_root);
+    chmod(etc, 0555);
+    int writable = access(etc, W_OK) == 0;      /* root writes anyway */
+    if (!writable) {
+        CHECK(mgmt_mode_apply(&k_dvr, &row, "admin", err, sizeof err) == MGMT_EFAIL && strstr(err, "not saved"),
+              "not saved: %s", err);
+        CHECK(!g_total[0] && !g_osmem[0], "totalmem and osmem unset again (%s, %s)", g_total, g_osmem);
+    }
+    chmod(etc, 0755);
     free(c);
     fake_handler("fw_printenv", NULL);
     fake_handler("fw_setenv", NULL);
