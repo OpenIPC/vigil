@@ -35,5 +35,10 @@ int config_mode_apply(vigil_config_t *c, const chmode_row_t *row, const chmode_p
 int config_chan_analog(const vigil_config_t *c, const chmode_row_t *row, int ch);
 /* Its capabilities (CHMODE_CAP_*). */
 unsigned config_chan_caps(const vigil_config_t *c, const chmode_row_t *row, int ch);
+/* Does any capture camera record its sub-stream (record_sub on)? The
+ * platform's analog sub-encoders are set up, or not, when the inputs
+ * start: wherever the camera sits, since a mode not chosen yet takes its
+ * analog count from the capture cameras anywhere in the list. */
+int config_analog_sub(const vigil_config_t *c);
 
 #endif /* CONFIG_MODE_H */

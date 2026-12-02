@@ -450,6 +450,21 @@ static void test_retired(const char *dir)
     free(c);
 }
 
+/* A mode not chosen yet counts capture cameras anywhere in the list; one
+ * after an IP camera that records its sub-stream needs the analog
+ * sub-encoders as much as one at CAM1. */
+static void test_analog_sub(const char *dir)
+{
+    vigil_config_t *c = load(dir, "version: 2\ncameras:\n  - {protocol: rtsp, host: 10.0.0.1}\n"
+                                  "  - {protocol: capture, channel: 0, record_sub: \"on\"}\n");
+    chmode_row_t r;
+    CHECK(config_mode_row(c, &k_hi3520dv200, 0, &r, NULL, 0) == 0, "no mode chosen");
+    CHECK(config_analog_sub(c) == 1, "CAM2's sub-stream: the sub-encoders wanted");
+    snprintf(c->cameras[1].record_sub, sizeof c->cameras[1].record_sub, "off");
+    CHECK(config_analog_sub(c) == 0, "none recorded: none wanted");
+    free(c);
+}
+
 static void test_rec_ids(void)
 {
     int ids[REC_CAMS] = { 3, 7, 8, 9, 1, 2, 4, 5 };
@@ -552,6 +567,7 @@ int main(int argc, char **argv)
     test_caps();
     test_config(dir);
     test_retired(dir);
+    test_analog_sub(dir);
     test_rec_ids();
     test_rec_ids_race();
     test_store(dir);

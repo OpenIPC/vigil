@@ -712,9 +712,7 @@ static void tell_mode(const vigil_config_t *c)
     char why[160] = "";
     int rc = config_mode_row(c, b, total, &row, why, sizeof why);
     if (rc < 0) vg_log("mode: the one chosen does not fit here (%s): the default instead", why);
-    hal_run_mode_t m = { row.analog, row.afmt, row.ip, row.ipfmt, 0 };
-    for (int i = 0; i < c->n_cameras && i < row.analog; ++i)
-        if (cam_is(&c->cameras[i].addr, "capture") && !strcmp(c->cameras[i].record_sub, "on")) m.sub = 1;
+    hal_run_mode_t m = { row.analog, row.afmt, row.ip, row.ipfmt, config_analog_sub(c) };
     char id[CHMODE_ID_MAX];
     chmode_row_id(&row, id, sizeof id);
     vg_log("mode %s%s%s", id, rc == 1 ? "" : " (the platform's own)", m.sub ? ", analog sub-streams recorded" : "");

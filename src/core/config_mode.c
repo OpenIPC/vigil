@@ -199,3 +199,10 @@ unsigned config_chan_caps(const vigil_config_t *c, const chmode_row_t *row, int 
 {
     return chmode_caps(config_chan_analog(c, row, ch));
 }
+
+int config_analog_sub(const vigil_config_t *c)
+{
+    for (int i = 0; i < c->n_cameras && i < CHANNEL_MAX; ++i)
+        if (cam_is(&c->cameras[i].addr, "capture") && !strcmp(c->cameras[i].record_sub, "on")) return 1;
+    return 0;
+}
