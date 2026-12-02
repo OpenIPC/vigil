@@ -9,7 +9,7 @@
 #   hi3520dv200-board-test.sh [step...]     (default: info vendor vigil checks mem)
 #
 #   info     the board: kernel command line, U-Boot's memory split
-#            (totalmem, osmem, bootargs, sdktype, decoder), modules, MMZ
+#            (totalmem, osmem, bootargs, sdktype), modules, MMZ
 #   vendor   the chip's registers as the vendor's driver leaves them: with
 #            nvp6134_ex loaded and OLD_VIGILD (a vigild from before the
 #            AFE, which sets 4x AHD 720P25 through /dev/nc_vdec) run for 15 s;
@@ -78,7 +78,7 @@ step_info() {
 	{
 		uname -a
 		echo "cmdline: $(cat /proc/cmdline)"
-		for v in totalmem osmem sdktype decoder bootargs; do echo "$v=$(fw_printenv -n $v 2>/dev/null)"; done
+		for v in totalmem osmem sdktype bootargs; do echo "$v=$(fw_printenv -n $v 2>/dev/null)"; done
 		grep -E "MemTotal|MemFree|MemAvailable" /proc/meminfo
 		lsmod
 		devmem 0x2003002c 32 2>/dev/null | sed 's/^/PERI_CRG11 (VI_ADC_CLK bits 19:18 = 01: 27 MHz) /'

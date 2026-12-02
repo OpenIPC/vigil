@@ -381,11 +381,19 @@ chip's register banks). Per mode, `src/platform/hisilicon/hi3520dv200/`:
 The firmware has to bring the decoder up before vigild starts: on the
 Xiongmai NVP6134 board, release its reset (pin mux `0x200F00C0` = 0,
 GPIO1_2 high) and clock it at 27 MHz (`PERI_CRG11` bits 19:18 = 01; the
-SDK's default, 54 MHz, leaves it blind). GPIO1_2 is the temperature
-sensor's line (`TEMPER_DQ`) on boards without the chip, and nothing can
-be probed while the chip is held in reset, so it is driven only where the
-board says it has one (a U-Boot environment variable naming the chip). On
-a vigil image the vendor's chip drivers are not loaded; `gpioi2c` is.
+SDK's default, 54 MHz, leaves it blind). load_hisilicon finds the chip by
+probing: it loads the NVP6134's driver to see whether a chip answers, and
+when none does releases GPIO1_2 and tries again; with still none, the pin
+is put back as it was (on boards without the chip it is the temperature
+sensor's line, `TEMPER_DQ`). On a vigil image the driver the probe loaded
+is taken out again and no vendor chip driver stays loaded; `gpioi2c` does.
+
+**Flash:** a `hi3520dv200_lite` image with vigil is about 8.5 MB
+(firmware.bin), so vigil on a DVR needs 16 MB of flash, which is what that
+board configuration builds for. An 8 MB board (the Xiongmai test DVR is
+one) runs vigild only for testing: from an NFS mount on a kernel booted
+from U-Boot. Not from `/tmp`: with 32 MB for Linux the copy in RAM leaves
+too little, and the board stopped answering when tried.
 
 **Memory split:** the Mode sets U-Boot's `osmem` (Linux's share;
 load_hisilicon gives the rest of `totalmem` to the MMZ) and reboots: 4x720P
