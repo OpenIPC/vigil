@@ -334,4 +334,6 @@ const afe_driver_t afe_nvp6134 = {
     .init = init, .set_inputs = set_inputs,
     .set_port = nvp_uni_set_port, .port_rate = nvp_uni_port_rate,
     .detect = nvp_uni_detect, .video_loss = nvp_uni_video_loss,
+    .coax_auto = nvp6134_coax_auto, .coax_cmds = nvp6134_coax_cmds,
+    .coax_init = nvp6134_coax_init, .coax_send = nvp6134_coax_send,
 };

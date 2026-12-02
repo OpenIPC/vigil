@@ -872,6 +872,214 @@ static void test_transport(void)
     CHECK(afe_i2c_open_dev(&b, "/nonexistent/i2c-9") < 0, "missing device");
 }
 
+
+/* ---- coax: the cameras' own controls ------------------------------------------ */
+
+typedef struct {
+    uint8_t bank, reg, val;         /* bank 0xFF: a pause of val ms */
+} wexp_t;
+#define PAUSE(ms) { 0xFF, 0, ms }
+
+/* The log from `from` on, bank selections left out, against `e`. */
+static int log_is(int from, const wexp_t *e, int n, const char *what)
+{
+    int k = 0, ok = 1;
+    for (int i = from; i < fb.nlog && ok; ++i) {
+        const wlog_t *w = &fb.log[i];
+        if (w->addr && w->reg == 0xFF) continue;        /* bank select */
+        wexp_t got = w->addr ? (wexp_t){ w->bank, w->reg, w->val } : (wexp_t)PAUSE(w->val);
+        if (k >= n || got.bank != e[k].bank || got.reg != e[k].reg || got.val != e[k].val) {
+            CHECK(0, "%s: write %d is %x:%02x=%02x, expected %x:%02x=%02x", what, k, got.bank, got.reg, got.val,
+                  k < n ? e[k].bank : 0, k < n ? e[k].reg : 0, k < n ? e[k].val : 0);
+            ok = 0;
+        }
+        ++k;
+    }
+    if (ok) CHECK(k == n, "%s: %d writes, expected %d", what, k, n);
+    return ok;
+}
+
+static void test_coax(void)
+{
+    fake_reset();
+    afe_dev_t d = one_chip(0x30, 0, 0x90, 0x01);
+    CHECK(afe_coax_cmds(&d, 0, AFE_COAX_AUTO) == 0, "no coax before a format");
+    CHECK(afe_coax_send(&d, 0, AFE_COAX_MENU) == AFE_EUNSUP, "no coax on an input without a format");
+    afe_fmt_t f[AFE_MAX_INPUTS] = { AFE_FMT_AHD_720P25, AFE_FMT_AHD_1080P30, AFE_FMT_CVBS_PAL_960H,
+                                    AFE_FMT_CVI_720P25 };
+    CHECK(afe_set_inputs(&d, f) == 0, "mixed formats");
+
+    /* What each protocol has (the vendor's coax.c tables): no "menu close"
+     * but in CVI's (EXC_CMD_OSD_CLOSE); presets in the Pelco tables only. */
+    uint32_t all_cmds = (1u << AFE_COAX_CMDS) - 1, close = 1u << AFE_COAX_MENU_CLOSE;
+    uint32_t presets = (1u << AFE_COAX_PRESET1) | (1u << AFE_COAX_PRESET2) | (1u << AFE_COAX_PRESET3);
+    CHECK(afe_coax_cmds(&d, 0, AFE_COAX_AUTO) == (all_cmds & ~close), "720P: acp16, no close");
+    CHECK(afe_coax_cmds(&d, 0, AFE_COAX_ACP8) == (all_cmds & ~close & ~presets), "720P acp8: no presets");
+    CHECK(afe_coax_cmds(&d, 0, AFE_COAX_CVI) == 0, "720P AHD is no CVI");
+    CHECK(afe_coax_cmds(&d, 1, AFE_COAX_ACP16) == 0, "1080P has no 16-bit Pelco");
+    CHECK(afe_coax_cmds(&d, 3, AFE_COAX_AUTO) == (all_cmds & ~presets), "CVI: close, no presets");
+    CHECK(afe_coax_proto(&d, 0) == AFE_COAX_AUTO, "nothing set up yet");
+
+    /* AHD 720P25 on channel 1, the vendor's AHD_PELCO_16BIT build:
+     * acp_each_setting() with acp_set_baudrate()'s 720P_2530 branch (PAL),
+     * then nvp6134_coax_command(PELCO_CMD_OSD). */
+    static const wexp_t init16[] = {
+        { 1, 0xA8, 0x01 }, { 1, 0xBC, 0x07 },
+        { 5, 0x2F, 0x00 }, { 5, 0x30, 0x00 }, { 5, 0x31, 0x43 }, { 5, 0x32, 0xA2 }, { 5, 0x7C, 0x11 },
+        { 5, 0x7D, 0x80 },
+        { 5, 0x7C, 0x01 }, { 3, 0x02, 0x12 }, { 3, 0x07, 0x0D }, { 3, 0x0D, 0x50 }, { 3, 0x0E, 0x00 },
+        { 3, 0x0B, 0x06 }, { 3, 0x2F, 0x00 },
+        { 3, 0x60, 0x55 }, { 3, 0x0B, 0x10 }, { 3, 0x66, 0x80 }, { 3, 0x62, 0x05 }, { 3, 0x68, 0x70 },
+        { 3, 0x63, 0x01 }, { 3, 0x64, 0x00 }, { 3, 0x67, 0x01 }, { 3, 0x3A, 0x01 }, PAUSE(10), { 3, 0x3A, 0x00 },
+        PAUSE(200),
+    };
+    static const wexp_t menu16[] = {
+        { 3, 0x0B, 0x06 }, PAUSE(20),
+        { 3, 0x20, 0x00 }, { 3, 0x21, 0x00 }, { 3, 0x22, 0x00 }, { 3, 0x23, 0x00 },
+        { 3, 0x0C, 0x01 }, PAUSE(30), { 3, 0x0C, 0x00 },
+        { 3, 0x20, 0x00 }, { 3, 0x21, 0xC0 }, { 3, 0x22, 0xC0 }, { 3, 0x23, 0xFA },
+        { 3, 0x0C, 0x01 }, PAUSE(70), { 3, 0x0C, 0x10 }, { 3, 0x0C, 0x00 }, PAUSE(30),
+        { 3, 0x0B, 0x10 },
+    };
+    fake_log_clear();
+    CHECK(afe_coax_send(&d, 0, AFE_COAX_MENU) == 0, "720P menu");
+    CHECK(afe_coax_proto(&d, 0) == AFE_COAX_ACP16, "set up with acp16");
+    int n_init = (int)(sizeof init16 / sizeof init16[0]);
+    /* the set-up's writes, then the command's */
+    int split = 0;
+    for (int i = 0, k = 0; i < fb.nlog; ++i) {
+        if (fb.log[i].addr && fb.log[i].reg == 0xFF) continue;
+        if (++k == n_init) { split = i + 1; break; }
+    }
+    int keep = fb.nlog;
+    fb.nlog = split;
+    log_is(0, init16, n_init, "acp16 set-up");
+    fb.nlog = keep;
+    log_is(split, menu16, (int)(sizeof menu16 / sizeof menu16[0]), "acp16 menu");
+
+    /* Down (PELCO_CMD_DOWN, 16-bit: 00 08 08 4C), once set up: no set-up again. */
+    fake_log_clear();
+    CHECK(afe_coax_send(&d, 0, AFE_COAX_DOWN) == 0, "720P down");
+    CHECK(find_w(0, 0x30, 1, 0xA8, 0x01) < 0, "no second set-up");
+    CHECK(reg_now(0x30, 3, 0x21) == 0x08 && reg_now(0x30, 3, 0x22) == 0x08 && reg_now(0x30, 3, 0x23) == 0x4C,
+          "down's bytes");
+    CHECK(afe_coax_send(&d, 0, AFE_COAX_MENU_CLOSE) == AFE_EUNSUP, "no close in acp16");
+
+    /* The 8-bit variant (the vendor's #else branch; Table 7.4, p88): BAUD
+     * 0x15, BL_TXST 0x0D (25p), BL_HSP 0x35, ACT_LEN 3, TX_BYTE_LENGTH 3. */
+    fake_log_clear();
+    CHECK(afe_coax_init(&d, 0, AFE_COAX_ACP8) == 0 && afe_coax_proto(&d, 0) == AFE_COAX_ACP8, "acp8 on 720P");
+    CHECK(last(0x30, 5, 0x7C) == 0x11 && last(0x30, 3, 0x00) == 0x15 && last(0x30, 3, 0x03) == 0x0D &&
+          last(0x30, 3, 0x0D) == 0x35 && last(0x30, 3, 0x05) == 0x03 && last(0x30, 3, 0x0A) == 0x03,
+          "acp8 720P25 set-up");
+    static const wexp_t menu8[] = {
+        { 3, 0x0B, 0x10 }, PAUSE(20),
+        { 3, 0x10, 0x00 }, { 3, 0x11, 0x00 }, { 3, 0x12, 0x00 }, { 3, 0x13, 0x00 },
+        { 3, 0x09, 0x08 }, PAUSE(25), { 3, 0x09, 0x10 }, { 3, 0x09, 0x00 },
+        { 3, 0x10, 0x00 }, { 3, 0x11, 0x03 }, { 3, 0x12, 0x00 }, { 3, 0x13, 0x5F },
+        { 3, 0x09, 0x08 }, PAUSE(25), { 3, 0x09, 0x10 }, { 3, 0x09, 0x00 }, PAUSE(25),
+        { 3, 0x0B, 0x10 },
+    };
+    fake_log_clear();
+    CHECK(afe_coax_send(&d, 0, AFE_COAX_MENU) == 0, "acp8 menu");
+    log_is(0, menu8, (int)(sizeof menu8 / sizeof menu8[0]), "acp8 menu");
+
+    /* Channel 2, AHD 1080P30: bank 3 +0x80, bank 6; BL_HSP 0xBB (NTSC) where
+     * Table 7.4 has 0x248; the MPP's second-channel values. */
+    fake_log_clear();
+    CHECK(afe_coax_send(&d, 1, AFE_COAX_UP) == 0, "1080P up");
+    CHECK(last(0x30, 1, 0xA9) == 0x01 && last(0x30, 1, 0xBD) == 0x0F && last(0x30, 6, 0x7C) == 0x11 &&
+          last(0x30, 3, 0x80) == 0x27 && last(0x30, 3, 0x8D) == 0xBB && last(0x30, 3, 0xE2) == 0x06,
+          "1080P30 set-up on channel 2");
+    CHECK(reg_now(0x30, 3, 0x91) == 0x08 && reg_now(0x30, 3, 0x93) == 0x32 && last(0x30, 3, 0x89) == 0x00 &&
+          find_w(0, 0x30, 3, 0x89, 0x08) >= 0, "Pelco-D up into TX_DATA, shot");
+
+    /* Channel 3, CVBS PAL: Coaxitron (PELCO_BAUD 0x1B, PELCO_TXST 0x0E,
+     * BL_HSP 0x620, EVEN_SUM 1), bank 4; its 30 ms shot. */
+    fake_log_clear();
+    CHECK(afe_coax_send(&d, 2, AFE_COAX_PRESET2) == 0 && afe_coax_proto(&d, 2) == AFE_COAX_PELCO, "CVBS preset 2");
+    CHECK(last(0x30, 1, 0xAA) == 0x02 && last(0x30, 4, 0x02) == 0x1B && last(0x30, 4, 0x0D) == 0x20 &&
+          last(0x30, 4, 0x0E) == 0x06 && last(0x30, 4, 0x2F) == 0x01 && last(0x30, 7, 0x7C) == 0x11,
+          "Coaxitron set-up");
+    CHECK(reg_now(0x30, 4, 0x21) == 0xE0 && reg_now(0x30, 4, 0x23) == 0x40, "preset 2: 00 E0 00 40");
+
+    /* Channel 4, CVI 720P25 (EXC_CMD_OSD_CLOSE): twelve bytes, the pre-shot,
+     * bytes 13-14 at 0x10/0x11, 0xC1 0xFF pairs to 0x1B; PACKET_MODE 0x40. */
+    fake_log_clear();
+    CHECK(afe_coax_send(&d, 3, AFE_COAX_MENU_CLOSE) == 0 && afe_coax_proto(&d, 3) == AFE_COAX_CVI, "CVI close");
+    CHECK(last(0x30, 4, 0x80) == 0x0B && last(0x30, 4, 0xE9) == 0x2B && find_w(0, 0x30, 4, 0x8B, 0x40) >= 0,
+          "CVI 720P25 set-up: BAUD 0x0B, M_DUTY 0x2B (PAL), mode 0x40");
+    int a = find_w(0, 0x30, 4, 0x91, 0xA5), b = find_w(0, 0x30, 4, 0x90, 0x81), c = find_w(0, 0x30, 4, 0x91, 0xF4);
+    CHECK(a >= 0 && b > a && c > b && reg_now(0x30, 4, 0x92) == 0xC1 && reg_now(0x30, 4, 0x9B) == 0xFF &&
+          reg_now(0x30, 4, 0x97) == 0xFF, "CVI bytes in order (%d %d %d)", a, b, c);
+    CHECK(last(0x30, 4, 0x8B) == 0x10, "back to A-CP mode after");
+
+    /* A format set on an input forgets its coax set-up. */
+    CHECK(afe_set_input(&d, 0, AFE_FMT_AHD_720P30) == 0 && afe_coax_proto(&d, 0) == AFE_COAX_AUTO,
+          "720P30: coax set up again");
+    fake_log_clear();
+    CHECK(afe_coax_init(&d, 0, AFE_COAX_AUTO) == 0 && last(0x30, 3, 0x07) == 0x0E, "PELCO_TXST 0x0E at 30p");
+    CHECK(afe_coax_init(&d, 0, AFE_COAX_TVI) == AFE_EUNSUP, "AHD is no TVI");
+    CHECK(afe_coax_send(&d, 9, AFE_COAX_MENU) == AFE_EINVAL && afe_coax_send(&d, 0, 99) == AFE_EINVAL, "bad args");
+    CHECK(afe_coax_proto_by_name("acp16") == AFE_COAX_ACP16 && afe_coax_cmd_by_name("menu_close") ==
+          AFE_COAX_MENU_CLOSE && afe_coax_cmd_by_name("x") < 0 && !strcmp(afe_coax_cmd_name(AFE_COAX_ENTER), "enter"),
+          "names");
+
+    /* No coax on the other chips yet (their drivers have none). */
+    fake_reset();
+    afe_dev_t o = one_chip(0x31, 1, 0x83, 0x00);
+    all(f, AFE_FMT_AHD_720P25);
+    CHECK(afe_set_inputs(&o, f) == 0 && afe_coax_cmds(&o, 0, AFE_COAX_AUTO) == 0 &&
+          afe_coax_send(&o, 0, AFE_COAX_MENU) == AFE_EUNSUP, "NVP6114: no coax");
+}
+
+/* ---- picture adjustments -------------------------------------------------------- */
+
+static void test_picture(void)
+{
+    fake_reset();
+    afe_dev_t d = one_chip(0x30, 0, 0x90, 0x01);
+    CHECK(afe_pic_caps(&d) == (1u << AFE_PICS) - 1, "every adjustment");
+    /* A value set before the format: kept, written with its set-up. */
+    CHECK(afe_pic_set(&d, 1, AFE_PIC_BRIGHTNESS, 60) == 0 && afe_pic_get(&d, 1, AFE_PIC_BRIGHTNESS) == 60, "kept");
+    fake_log_clear();
+    afe_fmt_t f[AFE_MAX_INPUTS];
+    all(f, AFE_FMT_AHD_720P25);
+    CHECK(afe_set_inputs(&d, f) == 0, "720P25");
+    /* The vendor's 720P set-up writes BRIGHTNESS 0x08, CONTRAST 0x8D,
+     * H/V_SHARPNESS 0x90, SATURATION 0x84, HUE 0x00 (after 0x01), U/V gains
+     * 0x20/0x11 (afe_nvp6134_seq.c); input 2 then +10 steps of 2. */
+    CHECK(last(0x30, 0, 0x0D) == 0x08 + 20 && last(0x30, 0, 0x0C) == 0x08, "input 2's brightness written after");
+    fake_log_clear();
+    CHECK(afe_pic_set(&d, 0, AFE_PIC_BRIGHTNESS, 0) == 0 && last(0x30, 0, 0x0C) == 0xA4, "brightness 0: 8-100");
+    CHECK(afe_pic_set(&d, 0, AFE_PIC_BRIGHTNESS, 100) == 0 && last(0x30, 0, 0x0C) == 0x6C, "brightness 100: 8+100");
+    CHECK(afe_pic_set(&d, 0, AFE_PIC_CONTRAST, 100) == 0 && last(0x30, 0, 0x10) == 0xF1, "contrast 100");
+    CHECK(afe_pic_set(&d, 0, AFE_PIC_CONTRAST, 0) == 0 && last(0x30, 0, 0x10) == 0x29, "contrast 0");
+    CHECK(afe_pic_set(&d, 0, AFE_PIC_SATURATION, 0) == 0 && last(0x30, 0, 0x3C) == 0x20, "saturation 0");
+    CHECK(afe_pic_set(&d, 0, AFE_PIC_SATURATION, 100) == 0 && last(0x30, 0, 0x3C) == 0xE8, "saturation 100");
+    CHECK(afe_pic_set(&d, 0, AFE_PIC_HUE, 40) == 0 && last(0x30, 0, 0x40) == 0xF6, "hue wraps: 0-10");
+    CHECK(afe_pic_set(&d, 0, AFE_PIC_SHARPNESS, 100) == 0 && last(0x30, 0, 0x14) == 0xF0, "sharpness at 15");
+    CHECK(afe_pic_set(&d, 0, AFE_PIC_SHARPNESS, 0) == 0 && last(0x30, 0, 0x14) == 0x10, "sharpness 9-8");
+    CHECK(afe_pic_set(&d, 3, AFE_PIC_V_GAIN, 45) == 0 && last(0x30, 0, 0x4B) == 0x07, "input 4's V gain");
+    CHECK(afe_pic_set(&d, 0, AFE_PIC_BRIGHTNESS, 50) == 0 && last(0x30, 0, 0x0C) == 0x08, "back to the format's");
+    CHECK(afe_pic_set(&d, 0, AFE_PIC_HUE, 101) == AFE_EINVAL && afe_pic_set(&d, 0, AFE_PICS, 50) == AFE_EINVAL,
+          "out of range");
+    /* A format's set-up rewrites them: written again over its values. */
+    fake_log_clear();
+    CHECK(afe_set_input(&d, 0, AFE_FMT_AHD_720P30) == 0, "720P30");
+    int sat = find_w(0, 0x30, 0, 0x3C, 0xE8), base = find_w(0, 0x30, 0, 0x3C, 0x84);
+    CHECK(base >= 0 && sat > base, "re-applied after the set-up (%d %d)", base, sat);
+    CHECK(afe_pic_by_name("u_gain") == AFE_PIC_U_GAIN && !strcmp(afe_pic_name(AFE_PIC_HUE), "hue"), "names");
+
+    /* NVP1914: hue and U/V gains in [7:2] (its p40): 4 a step. */
+    fake_reset();
+    afe_dev_t o = one_chip(0x33, 1, 0x81, 0x00);
+    all(f, AFE_FMT_CVBS_PAL_960H);
+    CHECK(afe_set_inputs(&o, f) == 0, "1914 PAL");
+    uint8_t h0 = reg_now(0x33, 0, 0x41);
+    CHECK(afe_pic_set(&o, 1, AFE_PIC_HUE, 52) == 0 && reg_now(0x33, 0, 0x41) == (uint8_t)(h0 + 8), "1914 hue x4");
+}
+
 int main(void)
 {
     test_formats();
@@ -885,6 +1093,8 @@ int main(void)
     test_two_chips();
     test_plan_seen();
     test_transport();
+    test_coax();
+    test_picture();
     printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

@@ -31,7 +31,19 @@ typedef struct afe_driver {
     int (*port_rate)(const afe_dev_t *d, const afe_port_cfg_t *cfg);
     int (*detect)(afe_dev_t *d, int in, afe_status_t *st);
     int (*video_loss)(afe_dev_t *d, uint32_t *mask);
+    /* Coax camera control (afe.h, afe_coax_*); NULL: none. `p` is never
+     * AUTO here: afe.c resolves it with coax_auto first. */
+    int (*coax_auto)(const afe_dev_t *d, int in);           /* the format's protocol, 0 none */
+    uint32_t (*coax_cmds)(const afe_dev_t *d, int in, int p);
+    int (*coax_init)(afe_dev_t *d, int in, int p);
+    int (*coax_send)(afe_dev_t *d, int in, int p, int cmd);
 } afe_driver_t;
+
+/* afe_nvp6134_coax.c */
+int nvp6134_coax_auto(const afe_dev_t *d, int in);
+uint32_t nvp6134_coax_cmds(const afe_dev_t *d, int in, int p);
+int nvp6134_coax_init(afe_dev_t *d, int in, int p);
+int nvp6134_coax_send(afe_dev_t *d, int in, int p, int cmd);
 
 extern const afe_driver_t afe_nvp6114, afe_nvp6134, afe_nvp6158;
 extern const afe_driver_t afe_nvp1914, afe_nvp1918, afe_nvp1918c;

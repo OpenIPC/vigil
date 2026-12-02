@@ -260,10 +260,14 @@ const char *afe_name(const afe_dev_t *d)
 
 /* ---- calls into the drivers -------------------------------------------- */
 
+static int pic_reapply(afe_dev_t *d, int in);
+
 int afe_init(afe_dev_t *d)
 {
     if (!d || !d->drv) return AFE_EINVAL;
     d->bank = -1;
+    memset(d->coax, 0, sizeof d->coax);         /* the chip's set-up starts again */
+    memset(d->pic_known, 0, sizeof d->pic_known);
     return d->drv->init(d);
 }
 
@@ -287,10 +291,15 @@ int afe_set_inputs(afe_dev_t *d, const afe_fmt_t *fmts)
         memcpy(d->fmt, old, sizeof old);
         return AFE_ECOMBO;
     }
+    /* A format's set-up rewrites the channel: its coax set-up goes too. */
+    for (int i = 0; i < d->caps->inputs; ++i)
+        if (fmts[i] != AFE_FMT_NONE) d->coax[i] = 0;
     if ((rc = d->drv->set_inputs(d, want))) {
         memcpy(d->fmt, old, sizeof old);
         return rc;
     }
+    for (int i = 0; i < d->caps->inputs; ++i)
+        if (fmts[i] != AFE_FMT_NONE && (rc = pic_reapply(d, i))) return rc;
     return nvp_reapply_ports(d, 0);
 }
 
@@ -384,4 +393,177 @@ int afe_setup(afe_dev_t *devs, int n, afe_fmt_t fmt, int mux, int half, int *fai
         }
     }
     return 0;
+}
+
+/* ---- coax camera control ------------------------------------------------- */
+
+static const char *const k_coax_proto[AFE_COAX_PROTOS] = { "auto", "pelco", "acp16", "acp8", "tvi", "cvi" };
+static const char *const k_coax_cmd[AFE_COAX_CMDS] = {
+    "stop", "menu", "menu_close", "up", "down", "left", "right", "enter", "zoom_tele", "zoom_wide",
+    "focus_near", "focus_far", "iris_open", "iris_close", "preset1", "preset2", "preset3",
+};
+
+const char *afe_coax_proto_name(int p) { return p >= 0 && p < AFE_COAX_PROTOS ? k_coax_proto[p] : "?"; }
+const char *afe_coax_cmd_name(int c) { return c >= 0 && c < AFE_COAX_CMDS ? k_coax_cmd[c] : "?"; }
+
+int afe_coax_proto_by_name(const char *name)
+{
+    for (int i = 0; name && i < AFE_COAX_PROTOS; ++i)
+        if (!strcmp(name, k_coax_proto[i])) return i;
+    return -1;
+}
+
+int afe_coax_cmd_by_name(const char *name)
+{
+    for (int i = 0; name && i < AFE_COAX_CMDS; ++i)
+        if (!strcmp(name, k_coax_cmd[i])) return i;
+    return -1;
+}
+
+static int coax_input(const afe_dev_t *d, int in)
+{
+    return d && d->drv && d->caps && in >= 0 && in < d->caps->inputs && in < AFE_MAX_INPUTS;
+}
+
+/* AUTO to the format's protocol, 0 when the chip or format has none. */
+static int coax_resolve(const afe_dev_t *d, int in, int p)
+{
+    if (!d->drv->coax_auto || p < 0 || p >= AFE_COAX_PROTOS) return 0;
+    return p == AFE_COAX_AUTO ? d->drv->coax_auto(d, in) : p;
+}
+
+int afe_coax_has(const afe_dev_t *d) { return d && d->drv && d->drv->coax_auto; }
+
+uint32_t afe_coax_cmds(const afe_dev_t *d, int in, int p)
+{
+    if (!coax_input(d, in)) return 0;
+    if (p == AFE_COAX_AUTO && d->coax[in]) p = d->coax[in];
+    p = coax_resolve(d, in, p);
+    return p ? d->drv->coax_cmds(d, in, p) : 0;
+}
+
+int afe_coax_proto(const afe_dev_t *d, int in)
+{
+    return coax_input(d, in) ? d->coax[in] : AFE_COAX_AUTO;
+}
+
+int afe_coax_init(afe_dev_t *d, int in, int p)
+{
+    if (!coax_input(d, in) || p < 0 || p >= AFE_COAX_PROTOS) return AFE_EINVAL;
+    p = coax_resolve(d, in, p);
+    if (!p) return AFE_EUNSUP;
+    d->coax[in] = 0;
+    int rc = d->drv->coax_init(d, in, p);
+    if (!rc) d->coax[in] = (uint8_t)p;
+    return rc;
+}
+
+int afe_coax_send(afe_dev_t *d, int in, int cmd)
+{
+    if (!coax_input(d, in) || cmd < 0 || cmd >= AFE_COAX_CMDS) return AFE_EINVAL;
+    if (!d->coax[in]) {
+        int rc = afe_coax_init(d, in, AFE_COAX_AUTO);
+        if (rc) return rc;
+    }
+    return d->drv->coax_send(d, in, d->coax[in], cmd);
+}
+
+/* ---- picture adjustments ------------------------------------------------- */
+
+/* Every NVP datasheet's bank 0 map has the same per-input registers
+ * (NVP6134C p37-p39, details p52-p55; NVP6158C, NVP6114, NVP1914,
+ * NVP1918, NVP1918C alike, inputs 5-8 at +0x80). Steps per vigil unit
+ * (0..100, 50 the format's value): brightness 2 (of -128..127, signed,
+ * p52), contrast and saturation 2 (x0..x2 over 0..255, p52, p55), hue 1
+ * (1.4 deg, a circle: it wraps, p55), sharpness H_SHARPNESS [7:4] one
+ * step per 6 units (0..15, x0..x2, p52; V_SHARPNESS [3:0] is kept), U and
+ * V gains 2 (0..255, p55). The NVP1914 keeps hue and the U/V gains in
+ * [7:2] (its p40): four register units a step there. */
+static const struct {
+    const char *name;
+    uint8_t reg, sign, wrap, step;
+} k_pic[AFE_PICS] = {
+    [AFE_PIC_BRIGHTNESS] = { "brightness", 0x0C, 1, 0, 2 },
+    [AFE_PIC_CONTRAST] = { "contrast", 0x10, 0, 0, 2 },
+    [AFE_PIC_SATURATION] = { "saturation", 0x3C, 0, 0, 2 },
+    [AFE_PIC_HUE] = { "hue", 0x40, 0, 1, 1 },
+    [AFE_PIC_SHARPNESS] = { "sharpness", 0x14, 0, 0, 0 },
+    [AFE_PIC_U_GAIN] = { "u_gain", 0x44, 0, 0, 2 },
+    [AFE_PIC_V_GAIN] = { "v_gain", 0x48, 0, 0, 2 },
+};
+
+const char *afe_pic_name(int which) { return which >= 0 && which < AFE_PICS ? k_pic[which].name : "?"; }
+
+int afe_pic_by_name(const char *name)
+{
+    for (int i = 0; name && i < AFE_PICS; ++i)
+        if (!strcmp(name, k_pic[i].name)) return i;
+    return -1;
+}
+
+uint32_t afe_pic_caps(const afe_dev_t *d)
+{
+    return d && d->drv ? (1u << AFE_PICS) - 1 : 0;
+}
+
+static uint8_t pic_reg(int in, int which)
+{
+    return (uint8_t)(k_pic[which].reg + (in & 3) + 0x80 * (in >> 2));
+}
+
+/* The register's value for offset `off` from the format's `base`. */
+static uint8_t pic_value(const afe_dev_t *d, int which, uint8_t base, int off)
+{
+    if (which == AFE_PIC_SHARPNESS) {
+        int h = (base >> 4) + (off >= 0 ? (off + 3) / 6 : -((-off + 3) / 6));
+        h = h < 0 ? 0 : h > 15 ? 15 : h;
+        return (uint8_t)(h << 4 | (base & 0x0F));
+    }
+    int step = k_pic[which].step;
+    if (d->drv->chip == AFE_CHIP_NVP1914 &&
+        (which == AFE_PIC_HUE || which == AFE_PIC_U_GAIN || which == AFE_PIC_V_GAIN))
+        step *= 4;
+    int v = (k_pic[which].sign ? (int)(int8_t)base : (int)base) + off * step;
+    if (k_pic[which].wrap) return (uint8_t)(v & 0xFF);
+    int lo = k_pic[which].sign ? -128 : 0, hi = k_pic[which].sign ? 127 : 255;
+    return (uint8_t)(v < lo ? lo : v > hi ? hi : v);
+}
+
+static int pic_write(afe_dev_t *d, int in, int which)
+{
+    uint8_t reg = pic_reg(in, which);
+    int rc;
+    if (!(d->pic_known[in] & (1u << which))) {
+        /* The format's own value, as its set-up left it. */
+        if ((rc = nvp_rd(d, 0, reg, &d->pic_base[in][which]))) return rc;
+        d->pic_known[in] |= (uint8_t)(1u << which);
+    }
+    return nvp_wr(d, 0, reg, pic_value(d, which, d->pic_base[in][which], d->pic_off[in][which]));
+}
+
+/* After a format's set-up on `in`: its values read again, the
+ * adjustments written over them. */
+static int pic_reapply(afe_dev_t *d, int in)
+{
+    d->pic_known[in] = 0;
+    for (int w = 0; w < AFE_PICS; ++w) {
+        if (!d->pic_off[in][w]) continue;
+        int rc = pic_write(d, in, w);
+        if (rc) return rc;
+    }
+    return 0;
+}
+
+int afe_pic_set(afe_dev_t *d, int in, int which, int value)
+{
+    if (!coax_input(d, in) || which < 0 || which >= AFE_PICS || value < 0 || value > 100) return AFE_EINVAL;
+    d->pic_off[in][which] = (int8_t)(value - AFE_PIC_DEFAULT);
+    if (d->fmt[in] == AFE_FMT_NONE) return 0;       /* written with the input's set-up */
+    return pic_write(d, in, which);
+}
+
+int afe_pic_get(const afe_dev_t *d, int in, int which)
+{
+    if (!coax_input(d, in) || which < 0 || which >= AFE_PICS) return AFE_EINVAL;
+    return AFE_PIC_DEFAULT + d->pic_off[in][which];
 }

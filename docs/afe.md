@@ -44,6 +44,7 @@ difference that matters is listed under [Discrepancies](#discrepancies).
 | `afe.h`, `afe.c` | the interface; the formats; identification; register access with a bank cache; `nvp_run_chops()`, the runner of the set-up tables |
 | `afe_i2c_linux.c` | transports: HiSilicon's `/dev/gpioi2c`, Linux `/dev/i2c-N`; `afe_sleep_ms()` |
 | `afe_nvp6134.c` | NVP6134C, and the port/status layout it shares with the NVP6158C (`nvp_uni_*`) |
+| `afe_nvp6134_coax.c` | NVP6134C: the cameras' controls up the coax ([Coax](#coax-the-cameras-controls)) |
 | `afe_nvp6158.c` | NVP6158C |
 | `afe_nvp6114.c` | NVP6114 |
 | `afe_nvp19xx.c` | the 960H CVBS family's shared driver |
@@ -202,7 +203,9 @@ driver can run 2×960H + 2×720P; vigil does not offer it.)
     1, 2, 5+ch, 9, 0x11), `eq_init_each_format`, and the restart: bank 9
     0x40+ch 0x61, 35 ms, 0x60 (SD) or 0x00, then PD_VCHx 0. The A-CP (coax)
     set-up between them (`acp_each_setting`: bank 1 0xA8+ch/0xBC+ch MPP,
-    5+ch 0x2F-0x32 and 0x7C/0x7D, bank 3/4) is left out, as is audio.
+    5+ch 0x2F-0x32 and 0x7C/0x7D, bank 3/4) is left out of the format's
+    set-up, as is audio: `afe_coax_init` writes it when the input's
+    coax is first used ([Coax](#coax-the-cameras-controls)).
   - Formats: the driver's 720H (SD_MD 7/6) and 960H (1/0) for D1 and 960H;
     720P_2530 (AHD_MD 7/6), 720P_5060, 1080P_2530; 3M_NRT, 4M_NRT (QHD,
     2560×1440), 5M_NRT, which take its PAL path (its `nvp6134_mode`
@@ -323,9 +326,98 @@ The datasheet against the vendor driver, where it matters (vendor wins):
   ("NVP1918/NVP1914"), the ones both have, and a board known to carry an
   NVP1918 gets all eight with `afe_full_inputs()`. REV_ID bit 6 marks
   720H-only "B" parts; not handled yet.
+- **NVP6134 / 6134B / 6134C**: the vendor driver (`common.h`) has
+  DEV_ID 0x91 for the first NVP6134 (`NVP6134_R0_ID`) and 0x90 for both
+  the NVP6134B and the NVP6134C, told apart by REV_ID (bank 0 0xF5):
+  0x00 the B, 0x01 the C (the C's datasheet: DEV_ID 0x90, REV_ID 0x01,
+  p39). The board reads 0x90 / 0x01: an NVP6134C, as its marking says.
+  vigil identifies 0x90 only (named by REV_ID); a 0x91 part is not
+  probed (no source for how it differs).
 - **True D1**: JUAN's code runs the NVP19xx's 720H at a 108 MHz PLL (27 MHz
   per channel); the GM and HiSilicon drivers run SH720 at 144 MHz, as vigil
   does.
+
+## Coax: the cameras' controls
+
+A DVR's camera can be driven up its own coax cable ("UTC", up the coax):
+the decoder chip puts a command into the vertical blanking of the line it
+receives the camera on, through its MPP1-4 pins ("Coaxial Output", p14),
+and the camera opens its OSD menu, moves through it, or moves its lens.
+`afe_coax_init(dev, input, protocol)` sets an input's transmitter up,
+`afe_coax_send(dev, input, cmd)` sends one command (set up first when
+not), `afe_coax_cmds()` says what the input takes. The commands are
+vendor-neutral (`afe_coax_cmd_t`): stop, menu, menu close, up, down,
+left, right, enter (Set), zoom, focus and iris both ways, preset 1-3.
+
+**NVP6134C** (`afe_nvp6134_coax.c`), from the vendor driver that ran the
+board (openhisilicon `kernel/nvp6134c`: `acp.c` `acp_each_setting()`,
+`acp_set_baudrate()`; `coax.c` `nvp6134_coax_command()`,
+`nvp6134_presend_comm()`, `nvp6134_send_comm()`, their byte tables) and
+the datasheet (4.1-4.2 p33-p35, the bank 3/4 map p47-p50, Table 7.4
+p88). Registers: bank 3 for channels 1-2, bank 4 for 3-4, +0x80 for the
+second of each pair.
+
+| protocol | formats | data | shot | commands | source |
+|---|---|---|---|---|---|
+| `pelco` (Coaxitron) | CVBS | 4 bytes at PELCO_TXDAT 0x20, mode 0x06 | PELCO_CTEN 0x0C, 30 ms | all but close; presets | vendor's last table |
+| `acp16` (16-bit Pelco) | AHD 720P25/30 (default) | 4 bytes at 0x20, mode 0x06 | 0x0C, 70 ms | all but close; presets | vendor's `AHD_PELCO_16BIT` (defined in its `common.h`) |
+| `acp8` (8-bit A-CP, Pelco-D bytes) | AHD 720P, 1080P25/30, 3M18 | 4 bytes at TX_DATA 0x10, mode 0x10 | 0x09 = 0x08, 25 ms (3M: 55) | all but close, presets | vendor's `#else` branch; Table 7.4 for 720P |
+| `tvi` | TVI 720P/1080P | 10 bytes at 0x10, mode 0x08 | 0x09, 25 ms | all but close, presets | vendor `EXT_CMD_*` |
+| `cvi` | CVI 720P/1080P | 14 bytes (12, a pre-shot, 2), mode 0x40 | 0x09, 25 ms | all (with close) but presets | vendor `EXC_CMD_*` |
+
+Each command: PACKET_MODE (0x0B) for the protocol, 20 ms, the data
+cleared and shot once (not TVI), the command, the shot, reset (0x10),
+and 0x0B back to 0x10 (A-CP, the receiver's mode), as the vendor does.
+The set-up: bank 1 0xA8+ch / 0xBC+ch (the MPP pins as coax outputs:
+past the datasheet's map), bank 5+ch 0x2F-0x32, 0x7C/0x7D, the
+transmitter per format (baud, start line, active lines, byte length,
+BL_HSP), the receiver (header 0x55, its start line and size), and a
+clear of its buffer (10 ms, then 200 ms). Not done: AHD 720P50/60 (the
+vendor writes the Pelco registers and shoots the A-CP transmitter), 4M
+and 5M (it sends eight bytes out of a four-byte table), the vendor's scan
+and pattern commands, the TVI "OSD enter" of Rockchip's newer NVP6158
+driver (the NVP6134C driver's Set is 0x0F, its OSD too). CVI's menu
+moves are the vendor's "fulhan CFHD UTC osd" codes, which its ioctl sends
+for CVI 1080P only; vigil sends them for 720P too. 1080P30's BL_HSP is
+the vendor's 0xBB, Table 7.4 has 0x248.
+
+Other chips: none yet. The NVP6158C's datasheet describes the same coax
+for AHD, TVI and CVI and Rockchip's driver has it
+(`nvp6158_coax_protocol.c`, `nvp6158_coax_table.h`: the same command
+bytes, other line timings, MPP select 0x08+ch); not implemented.
+
+**On the board** (2026-12-02, the Xiongmai NVP6134C board, one AHD
+720P25 camera on input 1): vigil's set-up and commands go out (the
+chip's registers read back as written) and the camera's own A-CP
+status comes in on the receiver (bank 3 0x50-0x57: `55 a3 ..`, changing),
+but the camera showed no OSD menu for `menu`, `enter` (also eight in a
+row), `down`, preset 95 set or called, in `acp16` and `acp8`, nor for
+the vendor's own module (`nvp6134_ex`, `IOC_VDEC_SET_CHNMODE` 720P then
+`IOC_VDEC_PTZ_PELCO_SET`/`UP`/`IRIS_OPEN`/`ZOOM_TELE`), nor for MPP
+select values 0x00-0x0F on the other pins. Whether the board drives its
+MPP pins onto the inputs (the transmit side needs a coupling circuit
+the receive side does not) or the camera wants other commands is not
+known yet. Unverified: every protocol's effect on a camera.
+
+## Picture
+
+`afe_pic_set(dev, input, which, value)` and `afe_pic_get`: brightness,
+contrast, saturation, hue, sharpness, U and V gain per input, 0..100
+with 50 the value the format's set-up wrote (read back from the chip
+right after it). Every NVP datasheet's bank 0 map has them at the same
+place: 0x0C, 0x10, 0x14 ([7:4], H_SHARPNESS; V_SHARPNESS [3:0] is kept),
+0x3C, 0x40, 0x44, 0x48 + input, +0x80 for inputs 5-8 (NVP6134C p37-p39,
+details p52-p55), so all six chips have them. A vigil step is two
+register units (brightness: signed, -128..127; contrast, saturation, U/V
+gain: x0..x2 over 0..255), one for hue (1.4 deg, wrapping), a sharpness
+step per six. The NVP1914 keeps hue and U/V in [7:2]: four units a step.
+The vendor driver's `nvp6134_video_set_*` work the same way (the
+format's table value plus an offset). A value set before an input has a
+format is kept and written with its set-up; `afe_set_inputs` writes them
+again after any set-up (which rewrites the registers). No black-level
+register is in any of the maps. On the board: brightness and saturation
+of input 1 changed the RTSP picture as expected and back (the "Verified"
+list below).
 
 ## Verified
 
@@ -359,7 +451,14 @@ The datasheet against the vendor driver, where it matters (vendor wins):
   without a camera flapped between "signal" and "no signal". The kit now
   pauses vigild (SIGSTOP) for each dump, and `afe_demo` puts back the
   bank it found selected on every chip when it exits.
-- **Checked on the host:** `tests/test_afe.c` (251 checks): every check
+- **Coax and picture, on the same board** (2026-12-02): picture
+  adjustments through vigild's API changed input 1's picture over RTSP
+  (brightness 80/saturation 10 washed out, 30/90 with contrast 70 darker
+  and stronger, applied at vigild's start from the file too) and back at
+  50. Coax commands go out as the vendor's do; the camera did not react,
+  to vigil's nor to the vendor module's ([Coax](#coax-the-cameras-controls)).
+- **Checked on the host:** `tests/test_afe.c` (324 checks, coax and
+  picture among them): every check
   cites the datasheet page or the vendor function its expected value
   comes from. `afe_demo` cross-compiles with the OpenIPC musl ARM
   toolchain.
@@ -405,6 +504,8 @@ afe_demo status                                        # loss and detected forma
 afe_demo watch                                         # video loss once a second
 afe_demo rd 0 0 0xA8                                   # raw register (chip, bank, reg)
 afe_demo dump 0 0,1,5,9                                # whole banks, "bank reg value" lines
+afe_demo coax 0 0 ahd_720p25 acp16 init menu 500 down  # input 1 at 720P25: coax set up, menu, down
+afe_demo pic 0 0 ahd_720p25 brightness 70              # input 1's brightness (50: as the chip has it now)
 ```
 
 Each run starts with no state. A port's clock follows its inputs' formats,

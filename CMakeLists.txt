@@ -248,6 +248,7 @@ add_library(vigil_afe STATIC
   src/platform/afe/afe_nvp6114.c
   src/platform/afe/afe_nvp6114_seq.c
   src/platform/afe/afe_nvp6134.c
+  src/platform/afe/afe_nvp6134_coax.c
   src/platform/afe/afe_nvp6134_seq.c
   src/platform/afe/afe_nvp6158.c
   src/platform/afe/afe_nvp6158_seq.c

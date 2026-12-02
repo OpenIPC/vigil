@@ -161,6 +161,15 @@ typedef struct afe_dev {
     afe_fmt_t fmt[AFE_MAX_INPUTS];
     afe_port_cfg_t port[AFE_MAX_PORTS];
     uint8_t ports_set;          /* bit per port configured, re-applied after mode tables */
+    /* Per input: the coax protocol set up (afe_coax_proto_t), 0 none.
+     * A format set on the input forgets it. */
+    uint8_t coax[AFE_MAX_INPUTS];
+    /* Per input: the picture adjustments (afe_pic_*) as offsets from the
+     * format's own values (0: as set up), those values once read back
+     * (bit per adjustment in pic_known). */
+    int8_t pic_off[AFE_MAX_INPUTS][8];
+    uint8_t pic_base[AFE_MAX_INPUTS][8];
+    uint8_t pic_known[AFE_MAX_INPUTS];
 } afe_dev_t;
 
 /* Errors: negative. */
@@ -230,6 +239,90 @@ int afe_video_loss(afe_dev_t *d, uint32_t *mask);
  * p*mux .. p*mux+mux-1 (half: X-format pictures). Stops at the first
  * error and returns it, with the chip's index in *failed when not NULL. */
 int afe_setup(afe_dev_t *devs, int n, afe_fmt_t fmt, int mux, int half, int *failed);
+
+/* ---- the cameras' own controls over the coax ("up the coax", UTC) --------
+ * The chip puts a command into the vertical blanking of the line it
+ * receives the camera on: Pelco's Coaxitron for CVBS, A-CP (Nextchip's
+ * AHD coaxial protocol) for AHD, the TVI and CVI equivalents. A camera
+ * that listens opens its own OSD menu, moves through it, or moves its lens
+ * and head. The protocol follows the input's format; AHD 720P has two
+ * (the vendor driver's 16-bit Pelco, its default, and 8-bit A-CP).
+ * docs/afe.md, "Coax", has which chip and format takes which. */
+typedef enum {
+    AFE_COAX_AUTO = 0,          /* the input's format decides */
+    AFE_COAX_PELCO,             /* CVBS: Pelco Coaxitron */
+    AFE_COAX_ACP16,             /* AHD 720P: 16-bit Pelco in A-CP's lines */
+    AFE_COAX_ACP8,              /* AHD: 8-bit A-CP (Pelco-D bytes) */
+    AFE_COAX_TVI,               /* HD-TVI's coax commands */
+    AFE_COAX_CVI,               /* HD-CVI's */
+    AFE_COAX_PROTOS
+} afe_coax_proto_t;
+
+typedef enum {
+    AFE_COAX_STOP = 0,          /* whatever moves stops */
+    AFE_COAX_MENU,              /* the camera's OSD menu opens */
+    AFE_COAX_MENU_CLOSE,        /* ... closes (protocols that have it) */
+    AFE_COAX_UP, AFE_COAX_DOWN, AFE_COAX_LEFT, AFE_COAX_RIGHT,
+    AFE_COAX_ENTER,             /* the menu's item chosen (Set) */
+    AFE_COAX_ZOOM_TELE, AFE_COAX_ZOOM_WIDE,
+    AFE_COAX_FOCUS_NEAR, AFE_COAX_FOCUS_FAR,
+    AFE_COAX_IRIS_OPEN, AFE_COAX_IRIS_CLOSE,
+    AFE_COAX_PRESET1, AFE_COAX_PRESET2, AFE_COAX_PRESET3,  /* go to preset n */
+    AFE_COAX_CMDS
+} afe_coax_cmd_t;
+
+/* "pelco", "acp16", "acp8", "tvi", "cvi" ("auto"); and back, -1 unknown. */
+const char *afe_coax_proto_name(int p);
+int afe_coax_proto_by_name(const char *name);
+/* "stop", "menu", "menu_close", "up", ..., "preset3"; and back, -1. */
+const char *afe_coax_cmd_name(int c);
+int afe_coax_cmd_by_name(const char *name);
+
+/* Whether the chip has coax control at all (some format and protocol). */
+int afe_coax_has(const afe_dev_t *d);
+/* The commands (bit per afe_coax_cmd_t) protocol `p` (AUTO: the one the
+ * input's format takes) has on input `in` as it is set now; 0 when the
+ * chip, the format or the protocol has no coax. */
+uint32_t afe_coax_cmds(const afe_dev_t *d, int in, int p);
+/* The protocol in force on `in`, AFE_COAX_AUTO when none is set up. */
+int afe_coax_proto(const afe_dev_t *d, int in);
+/* Set input `in`'s coax up for protocol `p` (AUTO: the format's) at its
+ * format, as the vendor driver does once per format (about 0.2 s, most
+ * of it waiting for the receiver to clear). AFE_EUNSUP: the chip, the
+ * format or this protocol with it has none. */
+int afe_coax_init(afe_dev_t *d, int in, int p);
+/* Send one command to input `in`'s camera (set up first with AUTO when
+ * it is not): about 0.15-0.25 s, the chip's pauses. AFE_EUNSUP when its
+ * protocol lacks the command. */
+int afe_coax_send(afe_dev_t *d, int in, int cmd);
+
+/* ---- the picture: per-input adjustments in the decoder ---------------------
+ * Each NVP chip has, per input, a brightness (a signed DC offset of the
+ * luma), a contrast and a saturation (gains, x0..x2), a hue (360/256 deg
+ * a step), a horizontal sharpness and U/V gains in bank 0 (every
+ * datasheet's map: 0x0C, 0x10, 0x14, 0x3C, 0x40, 0x44, 0x48 + input,
+ * +0x80 for inputs 5-8). A format's set-up writes its own values there;
+ * vigil's scale is 0..100 with 50 that value, each step a fixed number of
+ * register units (docs/afe.md, "Picture"), so a camera's picture keeps
+ * its look through a format change. */
+typedef enum {
+    AFE_PIC_BRIGHTNESS, AFE_PIC_CONTRAST, AFE_PIC_SATURATION, AFE_PIC_HUE, AFE_PIC_SHARPNESS,
+    AFE_PIC_U_GAIN, AFE_PIC_V_GAIN,
+    AFE_PICS
+} afe_pic_t;
+#define AFE_PIC_DEFAULT 50
+/* "brightness", "contrast", "saturation", "hue", "sharpness", "u_gain",
+ * "v_gain"; and back, -1 unknown. */
+const char *afe_pic_name(int which);
+int afe_pic_by_name(const char *name);
+/* Bit per afe_pic_t the chip has on its inputs; 0 none. */
+uint32_t afe_pic_caps(const afe_dev_t *d);
+/* Input `in`'s adjustment `which`, 0..100 (50: the format's own). A
+ * value set before the input has a format is kept and written with its
+ * set-up; afe_set_inputs writes every one again after a format's set-up
+ * (which rewrites the registers). */
+int afe_pic_set(afe_dev_t *d, int in, int which, int value);
+int afe_pic_get(const afe_dev_t *d, int in, int which);
 
 /* Raw access with bank selection, for tools. */
 int afe_reg_read(afe_dev_t *d, uint8_t bank, uint8_t reg, uint8_t *val);

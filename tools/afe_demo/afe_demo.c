@@ -36,7 +36,7 @@ static int ndev;
 static int usage(void)
 {
     fprintf(stderr, "usage: afe_demo [-g /dev/gpioi2c | -i /dev/i2c-N] "
-                    "formats|probe|status|watch|init|set|port|setup|rd|wr|dump ...\n");
+                    "formats|probe|status|watch|init|set|port|setup|rd|wr|dump|coax|pic ...\n");
     return 2;
 }
 
@@ -165,6 +165,47 @@ static int cmd_port(int argc, char **argv)
     return report("port", afe_set_port(d, atoi(argv[1]), &cfg));
 }
 
+/* coax CHIP IN FORMAT PROTO STEP...: the input taken as being at FORMAT
+ * (as set by vigild or `set`: nothing of its video is written), its coax
+ * set up for PROTO ("auto", "acp16", ...) on "init", then each STEP, a
+ * command ("menu", "down", "enter"...) or a pause in ms ("500"). */
+static int cmd_coax(int argc, char **argv)
+{
+    afe_dev_t *d;
+    if (argc < 5 || !(d = chip_arg(argv[0]))) return usage();
+    int in = atoi(argv[1]), p = afe_coax_proto_by_name(argv[3]);
+    afe_fmt_t f = fmt_arg(argv[2]);
+    if (in < 0 || in >= d->caps->inputs || f == AFE_FMT_NONE || p < 0) return usage();
+    d->fmt[in] = f;
+    for (int a = 4; a < argc; ++a) {
+        int c = afe_coax_cmd_by_name(argv[a]), rc;
+        if (!strcmp(argv[a], "init")) rc = afe_coax_init(d, in, p);
+        else if (c >= 0) {
+            if (!afe_coax_proto(d, in) && (rc = afe_coax_init(d, in, p))) return report("coax init", rc);
+            rc = afe_coax_send(d, in, c);
+        } else if (atoi(argv[a]) > 0) {
+            afe_sleep_ms((unsigned)atoi(argv[a]));
+            continue;
+        } else return usage();
+        printf("coax %s %s: %s\n", afe_coax_proto_name(afe_coax_proto(d, in)), argv[a], rc ? afe_strerror(rc) : "sent");
+        if (rc) return 1;
+    }
+    return 0;
+}
+
+/* pic CHIP IN FORMAT WHICH VALUE: input IN (at FORMAT, as set) gets
+ * adjustment WHICH ("brightness"...) at VALUE (0..100, 50 the format's). */
+static int cmd_pic(int argc, char **argv)
+{
+    afe_dev_t *d;
+    if (argc != 5 || !(d = chip_arg(argv[0]))) return usage();
+    int in = atoi(argv[1]), w = afe_pic_by_name(argv[3]);
+    afe_fmt_t f = fmt_arg(argv[2]);
+    if (in < 0 || in >= d->caps->inputs || f == AFE_FMT_NONE || w < 0) return usage();
+    d->fmt[in] = f;
+    return report("pic", afe_pic_set(d, in, w, atoi(argv[4])));
+}
+
 int main(int argc, char **argv)
 {
     afe_bus_t bus;
@@ -202,6 +243,8 @@ int main(int argc, char **argv)
     else if (!strcmp(cmd, "init")) rc = n == 1 && (d = chip_arg(v[0])) ? report("init", afe_init(d)) : usage();
     else if (!strcmp(cmd, "set")) rc = cmd_set(n, v);
     else if (!strcmp(cmd, "port")) rc = cmd_port(n, v);
+    else if (!strcmp(cmd, "coax")) rc = cmd_coax(n, v);
+    else if (!strcmp(cmd, "pic")) rc = cmd_pic(n, v);
     else if (!strcmp(cmd, "setup") && n >= 2) {
         int failed = -1;
         rc = afe_setup(devs, ndev, fmt_arg(v[0]), atoi(v[1]), n > 2 && !strcmp(v[2], "half"), &failed);
