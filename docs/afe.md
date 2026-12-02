@@ -36,6 +36,9 @@ other chips and formats have not run ([Verified](#verified)).
 | NVP6124 | HiSilicon's Hi3521A SDK V1.0.5.0 `mpp/extdrv/nvp6124` (Nextchip's driver 0.4.5, "NVP6124&NVP6114A Test Driver 2015.7.28"), as [OpenIPC/openhisilicon](https://github.com/OpenIPC/openhisilicon) `kernel/nvp6124/hi3521a` carries it (30bfcf7): `video.c` `nvp6124_{ntsc,pal}_common_init()`, `nvp6124_each_mode_setting()`, `nvp6124_set_portmode()`, `nvp6124_set_clockmode()`, `video_fmt_det()`, `nvp6124_getvideoloss()`; the SDK's `sample_comm_vi.c` for how the Hi3521A uses its ports | byte-identical copy in [LyndonXu/Project](https://github.com/LyndonXu/Project) 10d5efd `mpp/extdrv/nvp6124`; [NexellCorp/linux_kernel-4.4.x](https://github.com/NexellCorp/linux_kernel-4.4.x) be4b97b `drivers/media/i2c/nvp` (the same IDs and status registers) |
 | NVP6124B | Rockchip's port of Nextchip's driver for it, [rk3288-dev/android_kernel_firefly_rk3288](https://github.com/rk3288-dev/android_kernel_firefly_rk3288) 9446799 `drivers/media/platform/rk-cif/nvp6124/nvp6124b.c` (`nvp6124b_common_init()`, `nvp6124_each_mode_setting()` with `chip_id` `NVP6124B_R0_ID`, `nvp6124b_syncchange()`, `nvp6124b_set_portmode()`) | Nexell's driver above (`nvp6124B_reg.h`: other bank tables, [Discrepancies](#discrepancies)) |
 | TP2823 | HiSilicon's Hi3521A SDK V1.0.5.0 `mpp/extdrv/tp2823` (Techpoint's "TP2802 Linux Module" 0.3.4, which also drives the TP2802C/D and TP2822), openhisilicon `kernel/tp2823/hi3521a` (30bfcf7): `tp2802_comm_init()`, `TP282x_output()`, `tp2802_set_video_mode()`, `tp282x_SYSCLK_V1/V2()`, `TP2823_{V1,PAL,NTSC}_DataSet()`, the watchdog thread (`TP2802_watchdog_deamon`: detection and what it sets per format), `TP2802_SET_IMAGE_ADJUST` | byte-identical copy in LyndonXu/Project `mpp/extdrv/tp2823`; JUAN's DVR application, [dulton/FNF_Project1](https://github.com/dulton/FNF_Project1) 661d005 `hidvr-git/app/hdtvi_drv.c` (the same TP2823 set-up; calls its SD 960H); [OpenIPC/ipctool](https://github.com/OpenIPC/ipctool) `src/decoders.c` (the ID at 0xFE/0xFF) |
+| TP2802C/D, TP2822 | the TP2823's driver above: `tp2802_comm_init()` per `id[]` (TP2802C 0x0200, TP2802D 0x0201, TP2822 0x2200), `tp2802_set_video_mode()`, `tp282x_SYSCLK_V1()` (TP2822/23 only), the watchdog's per-chip branches | [yanggungg/trunk_gtk4_dev](https://github.com/yanggungg/trunk_gtk4_dev) 69386ca `driver.nt9833x.ipxp5/decoder/tp2802` (Techpoint 0.1.6 for Novatek NT9833x: the same TP2802C/D load, without the TP2802C's 0x06 0xC0 and with other TP2802D values) |
+| TP2825B, TP2850 (TP9950), TP2860 (TP9951) | Techpoint's TP2825B driver 0.0.8 as ArtInChip ships it, [artinchip/luban](https://github.com/artinchip/luban) 13fa021 `source/linux-5.10/drivers/media/i2c/tp2825b` (`tp2825bx.c`, `tp2825b_tbl.c`, `tp2802_def.h`) and `include/uapi/video/tp2825B.h`: `tp2802_comm_init()`, `TP2825B_output()`/`TP2850_output()`/`TP2860_output()`, `tp2802_set_video_mode(mode, ch, std)`, the `*_DataSet()` and `*_SYSCLK_*()` tables, the watchdog's detection, `TP2802_SET_IMAGE_ADJUST` | rockchip-linux/kernel `techpoint_tp2855.c` "def ahd config" (the AHD 720P/1080P values, equal); `techpoint_dev.c` (TP9950 = ID 0x50 "tp2850", TP9951 = 0x60 "tp2860") |
+| TP2855, TP2815, TP9930 | Rockchip's techpoint driver, [rockchip-linux/kernel](https://github.com/rockchip-linux/kernel) `develop-5.10` 95a3ad8 `drivers/media/i2c/techpoint`: `techpoint_dev.c` `check_chip_id()` (IDs, output each is driven with; the TP2815 runs the TP2855's code), `techpoint_tp2855.c` `tp2855_set_channel_reso()`/`tp2855_get_channel_reso()`, `techpoint_tp9930.c` `common_setting_148M_*` and `tp9930_get_channel_reso()` | the same tree's standalone `drivers/media/i2c/tp2855.c` (MIPI only too) |
 | NVP1914, NVP1918, NVP1918C | Grain Media's GM8136 SDK, [wafgo/gm8136_sdk](https://github.com/wafgo/gm8136_sdk) 34d0399, `module_2015-01-09/front_end/decoder/nextchip/nvp19*_lib.c` (the `*_{ntsc,pal}_{720h,960h}_4ch()` mode functions) | HiSilicon's Hi3521 SDK `nvp1918_ver0.6.0`, [crushonme/extdrv_hi3521](https://github.com/crushonme/extdrv_hi3521) 8df5abb; JUAN's DVR code, [dulton/hidvr-git](https://github.com/dulton/hidvr-git) 964b614 `app/bsp/ad_nvp1108*`: the same register values outside the ports |
 
 Where a vendor value and a datasheet value differ, the vendor's wins: it is
@@ -53,14 +56,16 @@ difference that matters is listed under [Discrepancies](#discrepancies).
 | `afe_nvp6158.c` | NVP6158C |
 | `afe_nvp6114.c` | NVP6114 |
 | `afe_nvp6124.c` | NVP6124 and NVP6124B |
-| `afe_tp2823.c` | TP2823 |
+| `afe_tp2823.c` | TP2823; TP2822 and TP2802C/D (the same vendor driver) |
+| `afe_tp2825.c` | TP2825B, TP2850/TP9950, TP2860/TP9951 (one channel each) |
+| `afe_tp_rk.c` | TP2855, TP2815 (MIPI only), TP9930: Rockchip's driver as the source |
 | `afe_nvp19xx.c` | the 960H CVBS family's shared driver |
 | `afe_nvp1914.c`, `afe_nvp1918.c` | NVP1914; NVP1918 and NVP1918C (variant data) |
-| `afe_nvp6134_seq.c`, `afe_nvp6158_seq.c`, `afe_nvp6114_seq.c`, `afe_nvp19xx_seq.c`, `afe_nvp6124_seq.c`, `afe_tp2823_seq.c` | **generated** from the vendor drivers (see [Tables](#tables)) |
+| `afe_nvp6134_seq.c`, `afe_nvp6158_seq.c`, `afe_nvp6114_seq.c`, `afe_nvp19xx_seq.c`, `afe_nvp6124_seq.c`, `afe_tp2823_seq.c`, `afe_tp2802_seq.c`, `afe_tp2825_seq.c`, `afe_tp_rk_seq.c` | **generated** from the vendor drivers (see [Tables](#tables)) |
 | `afe_nvp_tables.c` | **generated** from the datasheets: the NVP6114 register-map defaults (its D1) |
 | `afe_plan.h`, `afe_plan.c` | a mode's class on the chips: input format, multiplexing, the cameras' vote ([Plans](#plans-a-mode-on-the-chips-afe_planc)) |
 | `tools/afe_demo/afe_demo.c` | command-line tool for a board |
-| `tests/test_afe.c` | host tests on a fake I2C bus |
+| `tests/test_afe.c`, `tests/test_afe_techpoint.c` | host tests on a fake I2C bus (the second: the Techpoint chips but the TP2823) |
 
 CMake builds `vigil_afe` (static library) and `afe_demo` on every platform:
 plain C11 plus two Linux ioctls and `nanosleep`. hi3520dv200's vigild
@@ -192,7 +197,8 @@ driver.
 | CVBS NTSC/PAL 960H | ✓ (`VI_SD`) | ✓ | ✓ (its SD, 960H as JUAN's code names it) |
 | AHD 720P25/30, 720P50/60, 1080P25/30 | ✓ | ✓ | – |
 | TVI 720P25/30 ("V1"), 1080P25/30 | – | – | ✓ |
-| TVI 720P50/60, TVI 2.0 720P ("V2") | – | – | in the driver, not offered (no `afe_fmt_t`) |
+| TVI 720P50/60 | – | – | ✓ |
+| TVI 2.0 720P ("V2") | – | – | in the driver, not offered |
 | 720N / 1080N output | ✓ (2MUX_HD_X, 2MUX_FHD_X, 4MUX_HD_X) | ✓ | – |
 | one format per chip | one standard (NTSC or PAL) | no | no |
 | inputs / ports | 4 / 4 | 4 / 2 | 4 / 2 (the driver sets 0xF6/0xF7 only) |
@@ -586,9 +592,10 @@ list below).
 - **Checked on the host:** `tests/test_afe.c` (415 checks, coax and
   picture among them): every check
   cites the datasheet page or the vendor function its expected value
-  comes from. `afe_demo` cross-compiles with the OpenIPC musl ARM
+  comes from; `tests/test_afe_techpoint.c` likewise for the Techpoint
+  chips (each check names the vendor function). `afe_demo` cross-compiles with the OpenIPC musl ARM
   toolchain.
-- **Unverified everywhere:** every NVP6124, NVP6124B, TP2823, NVP6158C,
+- **Unverified everywhere:** every Techpoint chip ([Techpoint](#techpoint)), every NVP6124, NVP6124B, NVP6158C,
   NVP6114 and NVP19xx path;
   the NVP6134C's formats other than AHD 720P25; detection of anything but
   "no video" and 720P25; the clock phases outside the vendors' modes (1-
@@ -615,7 +622,16 @@ python3 scripts/afe/nvp_vendor.py <gm8136 sdk>/Software/Embedded_Linux/source/mo
 python3 scripts/afe/nvp_vendor.py <openhisilicon>/kernel/nvp6124/hi3521a c6124 <firefly kernel>/drivers/media/platform/rk-cif/nvp6124 > src/platform/afe/afe_nvp6124_seq.c
 python3 scripts/afe/nvp_vendor.py <openhisilicon>/kernel/tp2823/hi3521a ctp2823 > src/platform/afe/afe_tp2823_seq.c
 python3 scripts/afe/nvp_vendor.py <openhisilicon>/kernel/nvp6134c board   # what the no-video load leaves
+python3 scripts/afe/tp_vendor.py <openhisilicon>/kernel/tp2823/hi3521a c2802 > src/platform/afe/afe_tp2802_seq.c
+python3 scripts/afe/tp_vendor.py <luban>/source/linux-5.10/drivers/media/i2c/tp2825b <luban>/source/linux-5.10/include/uapi/video c2825 > src/platform/afe/afe_tp2825_seq.c
+python3 scripts/afe/tp_vendor.py <rockchip kernel>/drivers/media/i2c/techpoint crk > src/platform/afe/afe_tp_rk_seq.c
 ```
+
+`scripts/afe/tp_vendor.py` uses `nvp_vendor.py`'s `Exec2` for the
+Techpoint drivers ([Techpoint](#techpoint)) and writes `afe_seq_t`
+tables (page, register, value or bits, pauses); Rockchip's straight-line
+`techpoint_write_reg()` calls and `{ reg, val }` tables it reads with a
+pattern.
 
 `scripts/afe/nvp_tables.py` reads the datasheets converted to Markdown
 (`<!-- page N -->` markers): the "Recommended Register Setting" grids and
@@ -644,6 +660,148 @@ so `port` takes their format when `set` ran in an earlier invocation.
 `dump` under the vendor module and then under `afe_demo setup` gives two
 files to diff.
 
+## Techpoint
+
+Every Techpoint chip answers at 0x44-0x47 (8-bit 0x88-0x8E) with 0x28 at
+0xFE, its part at 0xFF and its revision at 0xFD; the probe only reads
+them there, so a Techpoint part is never confused with a Nextchip one
+(whose addresses and ID registers differ) and the parts are told apart by
+0xFF alone. Two IDs are shared by two names: Rockchip's `check_chip_id()`
+reads 0x50 as "TP9950" (commented "tp2850") and 0x60 as "TP9951"
+("tp2860"), and Techpoint's TP2825B driver prints "TP2850/TP9950" for
+0x50; 0x32 is the TP9930's in Rockchip's driver and "tp2832" in its
+comment. vigil names those chips "TP2850/TP9950", "TP2860/TP9951" and
+"TP9930". No datasheet was found for any of them; nothing here has run on
+hardware, and there is no qemu model of a Techpoint chip.
+
+| chip | 0xFF (0xFD) | inputs | outputs (per source) | on a HiSilicon DVR SoC | driver |
+|---|---|---|---|---|---|
+| TP2802C, TP2802D | 0x02 (0, 1) | 4 | 8-bit BT.656/BT.1120, two ports | yes (BT.656) | `afe_tp2823.c` |
+| TP2822 | 0x22 | 4 | two BT.656 ports, MUX_1CH/MUX_2CH/DDR_2CH | yes | `afe_tp2823.c` |
+| TP2823 | 0x23 | 4 | the same | yes | `afe_tp2823.c` |
+| TP2825B | 0x25 | 1 | BT.656 8-bit (embedded or separate sync), BT.1120 16-bit | yes (BT.656) | `afe_tp2825.c` |
+| TP2850 / TP9950 | 0x50 | 1 (0x41: the input, `DEFAULT_VIN_CH`) | BT.656 8-bit, MIPI CSI-2 2-lane | yes (BT.656) | `afe_tp2825.c` |
+| TP2860 / TP9951 | 0x60 | 1 | BT.656 8-bit, MIPI CSI-2 1/2-lane | yes (BT.656) | `afe_tp2825.c` |
+| TP2855 | 0x55 | 4 | MIPI CSI-2 only (Rockchip's `input_type` TECHPOINT_MIPI, no parallel set-up) | **no** | `afe_tp_rk.c`, no port |
+| TP2815 | 0x15 | 4 | MIPI CSI-2 only (the TP2855's code) | **no** | `afe_tp_rk.c`, no port |
+| TP9930 | 0x32 | 4 | BT.1120 (TECHPOINT_DVP_BT1120): four channels on one bus | BT.1120 capture: unverified | `afe_tp_rk.c` |
+
+### Support matrix (Techpoint)
+
+| format | TP2802C/D | TP2822 | TP2825B, TP2850, TP2860 | TP2855, TP2815 | TP9930 |
+|---|---|---|---|---|---|
+| CVBS NTSC/PAL 960H | – | – | ✓ (0x35 bit 6: 960 wide) | – | – |
+| TVI 720P25/30/50/60, 1080P25/30 | ✓ | ✓ | ✓ | – | – |
+| AHD 720P25/30, 1080P25/30 | – | – | ✓ (STD_HDA) | ✓ | ✓ |
+| CVI 720P25/30, 1080P25/30 | – | – | ✓ (STD_HDC) | – | – |
+| AHD 3M18/25/30, 4M15/25/30, 5M12.5/20, 8M15 | – | – | ✓ | – | – |
+| TVI 3M18.75, 4M15 (2688x1520), 4M25/30, 5M12.5/20, 8M15 | – | – | ✓ | – | – |
+| CVI 4M25/30, 5M20, 8M12.5/15 | – | – | ✓ | – | – |
+| one format per chip | no | no | (one channel) | no | yes |
+| ports, mux | 2, 2 (fixed slots) | 2, 1 or 2 | 1, 1 | none | 1 (BT.1120), 4 |
+| port clocks, MHz | 148.5 | 148.5, 297 (DDR_2CH) | 37.125 (960H), 74.25, 148.5, 297 | – | 148.5 (720P), 297 (1080P) |
+| detection | 0x03 CVSTD, 0x01 loss/lock | the same | 0x2F 0x09 → 0x04 line code; TVI/AHD/CVI from 0x01, 0x94, 0x04 | 0x03 [2:0], 0x01 | 0x03 [2:0], 0x01 |
+| picture | 0x10-0x14 per page | the same | 0x10-0x14 | none in the source | none in the source |
+| coax | none | none | none | none | none |
+
+New formats, appended to `afe_fmt_t` in one "Techpoint" block: TVI
+720P50/60, 3M18 (18.75 fps, `tp2825B.h` TP2802_3M18), 4M15 (2688x1520),
+5M12.5, 4M25/30 (2560x1440, QHD), 5M20, 8M15; AHD 3M25/30, 4M25/30,
+5M20, 8M15; CVI 4M25/30, 5M20, 8M12.5, 8M15. That passed 32 formats, so
+the caps masks (`in_fmts`, `partial_fmts`, `detect_fmts`) and
+`AFE_FMT_BIT()` are 64-bit now. The mode table's classes (`hal_mode.h`)
+stop at 5MP: the 8MP formats have no class there.
+
+### How each is set
+
+- **TP2802C/D, TP2822** (the TP2823's driver): `afe_init` is the
+  module's load for the chip (`tp2802_comm_init()` per `id[]`, 720P25 on
+  all channels, the PLL/ADC/soft resets); the TP2822's for each `output`
+  mode, as the TP2823's ([above](#how-each-chip-is-set)), TP2822 values
+  (0x22 0x38, 0x39 0x00, 0x3D 0x08 then 0x00, no 0x0B/0x23/0x38). A TVI
+  format is `tp2802_set_video_mode()` and, on the TP2822 (and TP2823),
+  `tp282x_SYSCLK_V1()`; only the TP2823 adds `TP2823_V1_DataSet()`. The
+  driver's SD branch is the TP2823's alone, so the TP2822 and TP2802 take
+  TVI only. The TP2823 gains TVI 720P50/60 (same functions, its
+  `tbl_tp2802_720p50/60_raster`), at 148.5 MHz a port.
+- **TP2802 ports.** The driver has no `output` for it; the TP2802C's
+  load writes `tbl_tp2802_common_oe` (0x4B 0x10, 0x4C 0x32, 0x4D 0x0F,
+  0x4E 0xFF). vigil reads 0x4B/0x4C as the TP2823's 0xF6/0xF7 slot
+  nibbles: channels 1/2 on port 1, 3/4 on port 2, two to a port at 148.5
+  MHz, so 2×720P25/30 only. That reading has no source: unverified, and
+  the TP2802D's load writes neither register.
+- **TP2825B, TP2850, TP2860** (Techpoint's TP2825B driver): `afe_init`
+  is `tp2802_comm_init()` for the chip with `output` MUX656_8BIT (8-bit
+  BT.656, embedded sync) and the module's default mode (TP2802_PAL in
+  ArtInChip's copy); its PTZ receiver set-up (`TP2825B_RX_init`) is left
+  out. A format is `tp2802_set_video_mode(mode, VIDEO_PAGE, std)`: TVI
+  formats with STD_TVI, AHD with STD_HDA, CVI with STD_HDC; AHD/CVI 720P
+  are the driver's 720P25V2/30V2 modes. The three chips differ in the
+  TP2860's own AHD tables and SYSCLKs (`TP2860_A*_DataSet`,
+  `TP2860_SYSCLK_A720P/A1080P`) and their output blocks (page 8). One
+  port, one channel: `set_port` only checks; the clock follows the
+  format (0x02 0xC8/0xCA/0xCF/0xD8 and the SYSCLK step).
+- **TP2855, TP2815** (Rockchip): no load (the driver's own is its MIPI
+  set-up). A channel's format is `tp2855_set_channel_reso()` for it:
+  0xF5's SYS_MODE[ch] bit, the TVI values, then its "def ahd config":
+  the result is AHD. Formats and detection only; `afe_set_port` refuses
+  (no port).
+- **TP9930** (Rockchip): one whole-chip table per format
+  (`common_setting_148M_{720p,1080p}_{25,30}fps_regs`): every channel,
+  the channel IDs, the BT.1120 output (0xF1-0xFB). One format for the
+  chip, one port carrying the four channels in order at the mode's
+  `link_freq_value`. Rockchip's PLL reset (`tp9930_pll_reset`) is called
+  around stream start, not with a format: not taken.
+
+### Detection
+
+- TP2802/2822/2823: per page, 0x01 bit 7 loss (or 0x2F 0x08 and 0x04 ≥
+  0x30), 0x01 & 0x68 locked, 0x03 [3:0] the TVI format (0 720P60, 1
+  720P50, 2-5 1080P30/25, 720P30/25); SD only on the TP2823.
+- TP2825B/2850/2860: 0x01 bit 7 loss, 0x60 locked (FLAG_HV_LOCKED);
+  the format as the watchdog finds it: 0x2F 0x09, then 0x04's line code
+  (0x7B 720P25, 0x67 720P30, 0x33 720P60, 0x3D 720P50, 0x52 1080P25,
+  0x44 1080P30, 0x4E 3M18, 0x5C/0x5D 5M12.5 or TVI 4M15, 0x38/0x2E AHD
+  3M25/30, 0x3A 5M20, 0x93/0x94 NTSC/PAL). Codes the watchdog tries two
+  rasters for (0x67, 0x44, 0x52, 0x33, 0x3D, 0x5D) give the first,
+  `guessed`. Locked and 0x01 & 0x64 = 0x60 is not TVI: 720P/1080P by
+  0x94 (0xFF CVI, else AHD; 0x00 `guessed`, the driver's "HDC default"),
+  3MP and up by 0x2F 0x0F, 0x04 > 0x30 AHD, else CVI. vigil does not
+  run the watchdog's later steps (EQ, the HDC-default recheck).
+- TP2855/2815/9930: 0x01 bit 7 loss, 0x03 [2:0] the raster; Rockchip
+  reads no lock bit (its TP9930 compares 0x01 with 0x7A, "inaccuracy"):
+  vigil takes 0x60 from the TP2825B driver. 0x03 does not tell TVI from
+  AHD: the format is given as the AHD the driver sets, `guessed`.
+
+### Discrepancies (Techpoint)
+
+- **TP9950 vs TP2850.** Rockchip drives ID 0x50 over MIPI CSI-2 only
+  (`techpoint_tp9950.c`); Techpoint's driver drives the same ID as
+  "TP2850/TP9950" with BT.656 too (ArtInChip's copy loads it with
+  SEP656_8BIT, commented "for TP2850"). vigil follows Techpoint's. Whether a TP9950-marked part has the
+  parallel pins is not known.
+- **TP9951 vs TP2860**: the same (Rockchip MIPI, Techpoint BT.656 too).
+- **AHD 720P/1080P**: Techpoint's `TP2825B_A1080P25_DataSet` and
+  Rockchip's "def ahd config" agree register for register on 0x0D, 0x20,
+  0x21, 0x25, 0x26, 0x2C-0x2E, 0x30-0x33.
+- **Default mode**: ArtInChip's copy of the TP2825B driver loads with
+  TP2802_PAL (`DEFAULT_FORMAT`, their board's camera); vigil keeps it for
+  `afe_init` and sets the format asked for after.
+- **Coax**: none of the three sources has a command table; their PTZ
+  ioctls send what the caller gives (`TP2802_SET_PTZ_DATA`). No coax on
+  any Techpoint chip.
+
+### Not driven
+
+| chip | why |
+|---|---|
+| TP2824 | no usable source: [hardyyang74/scripts](https://github.com/hardyyang74/scripts) 0b9544e `c/driver/tp2824_reg.c` has empty 1080P set-ups; ID 0x24 stays unknown |
+| TP2827 | no source found on GitHub; the HiSilicon SDKs checked (Hi3521A V1.0.5.0, Hi3521DV100 V2.0.4.0, Hi3536 V2.0.2.0) carry no Techpoint driver but the Hi3521A's `tp2823` |
+| TP2852 | no source found |
+| TP2854 (TP2854B) | MIPI CSI-2 only in both sources, [bkleiner/hdzero-goggle-linux](https://github.com/bkleiner/hdzero-goggle-linux) d200845 `sunxi-vin/modules/sensor/tp2854b.c` and [Fneger/chip-driver](https://github.com/Fneger/chip-driver) 43c3556 `CameraAD/tp2854` (a Hi3519 board's MIPI code): not usable on a HiSilicon DVR SoC; not driven |
+| TP2856 | only binaries: [openhisilicon/HIVIEW](https://github.com/openhisilicon/HIVIEW) `mod/mpp/3531d/ko/extdrv/hi_tp2856.ko` (and `hi_tp2854b.ko`), with headers `tp2854.h`/`tp2856.h`: no source |
+| TP2830/2831/2833/2834 | not in this round's list |
+
 ## Candidates for later
 
 Chips that DVR boards carry and that a source documents well; not
@@ -654,15 +812,13 @@ implemented in this round.
 | NVP6168 / NVP6168C | rockchip-linux/kernel `drivers/media/i2c/nvp6158_drv` (its 6168 paths, `nvp6168_eq_table.h`) | as the NVP6158C, plus 1080P50/60 | GPL-2.0 |
 | NVP6188 | rockchip-linux/kernel `drivers/media/i2c/nvp6188.c` | 4 × AHD up to 4K, MIPI CSI-2 | GPL-2.0 |
 | Nextchip "Jaguar1" (DEV_ID 0xB0/0xA0/0xA2; 0xA0 is also the NVP6158C's) | rockchip-linux/kernel `drivers/media/i2c/jaguar1_drv` | AHD/TVI/CVI, MIPI CSI-2 | GPL-2.0 |
-| TP2855, TP2815, TP9930, TP9950, TP9951 (Techpoint) | rockchip-linux/kernel `drivers/media/i2c/tp2855.c`, `drivers/media/i2c/techpoint/` | TVI/AHD/CVI, BT.656 and MIPI | GPL-2.0 |
-| TP2802 (Techpoint) | [yanggungg/trunk_gtk4_dev](https://github.com/yanggungg/trunk_gtk4_dev) `driver.nt9833x.ipxp5/decoder/tp2802` | HD-TVI (NT9833x) | none stated |
 | TW2864 / TW2865 / TW2815 | Linux mainline `drivers/media/pci/solo6x10/solo6x10-tw28.c` | 4 × D1 | GPL-2.0+ |
 | TW2865 / TW2868 / TW2960 / CX26828 | HiSilicon Hi3520DV200 MPP 1.0.5.0 `mpp/extdrv/` (the tarball above) | D1/960H | vendor GPL |
 | NVP1104 / 1108 / 1118 / 1914C | the GM8136 SDK above; JUAN's `ad_nvp1108*` | older D1/960H | GPL-2.0 / none |
 
-No open TP2825/TP2827 driver was found; the NVP6114A (DEV_ID 0x85,
-in the Hi3521A SDK's NVP6124 driver) and the TP2802C/D and TP2822 (in
-its TP2823 driver) are not driven.
+The NVP6114A (DEV_ID 0x85, in the Hi3521A SDK's NVP6124 driver) is not
+driven. The Techpoint chips without a usable source are listed under
+[Techpoint](#techpoint), "Not driven".
 
 ## Plans: a mode on the chips (`afe_plan.c`)
 

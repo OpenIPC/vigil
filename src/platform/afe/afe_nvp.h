@@ -74,6 +74,9 @@ int nvp6134_coax_send(afe_dev_t *d, int in, int p, int cmd);
 extern const afe_driver_t afe_nvp6114, afe_nvp6134, afe_nvp6158;
 extern const afe_driver_t afe_nvp1914, afe_nvp1918, afe_nvp1918c;
 extern const afe_driver_t afe_nvp6124, afe_nvp6124b, afe_tp2823;
+/* Techpoint (afe_tp2823.c, afe_tp2825.c, afe_tp_rk.c) */
+extern const afe_driver_t afe_tp2802, afe_tp2822, afe_tp2825, afe_tp2850, afe_tp2860;
+extern const afe_driver_t afe_tp2855, afe_tp2815, afe_tp9930;
 
 /* Register access through the device's bank cache: 0 or AFE_EIO. */
 int nvp_wr(afe_dev_t *d, uint8_t bank, uint8_t reg, uint8_t val);

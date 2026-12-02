@@ -259,6 +259,11 @@ add_library(vigil_afe STATIC
   src/platform/afe/afe_nvp6124_seq.c
   src/platform/afe/afe_tp2823.c
   src/platform/afe/afe_tp2823_seq.c
+  src/platform/afe/afe_tp2802_seq.c
+  src/platform/afe/afe_tp2825.c
+  src/platform/afe/afe_tp2825_seq.c
+  src/platform/afe/afe_tp_rk.c
+  src/platform/afe/afe_tp_rk_seq.c
   src/platform/afe/afe_nvp1914.c
   src/platform/afe/afe_nvp1918.c
   src/platform/afe/afe_plan.c)

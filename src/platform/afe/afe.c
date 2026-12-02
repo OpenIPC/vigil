@@ -41,8 +41,31 @@ static const afe_fmt_info_t fmt_info[AFE_FMT_COUNT] = {
     [AFE_FMT_CVI_720P30] = HD(AFE_SIG_CVI, "cvi_720p30", "720P", "CVI 720P30", 1280, 720, 30, AFE_FMT_CVI_720P30),
     [AFE_FMT_CVI_1080P25] = HD(AFE_SIG_CVI, "cvi_1080p25", "1080P", "CVI 1080P25", 1920, 1080, 25, AFE_FMT_CVI_1080P25),
     [AFE_FMT_CVI_1080P30] = HD(AFE_SIG_CVI, "cvi_1080p30", "1080P", "CVI 1080P30", 1920, 1080, 30, AFE_FMT_CVI_1080P30),
+    /* Techpoint: the TP2825B driver's tp2825B.h names their sizes and rates. */
+#define TP(sig, id_, nm, lb, w_, h_, n, dn, self) { id_, nm, lb, w_, h_, n, dn, sig, 0, self }
+    [AFE_FMT_TVI_720P50] = HD(AFE_SIG_TVI, "tvi_720p50", "720P", "TVI 720P50", 1280, 720, 50, AFE_FMT_TVI_720P50),
+    [AFE_FMT_TVI_720P60] = HD(AFE_SIG_TVI, "tvi_720p60", "720P", "TVI 720P60", 1280, 720, 60, AFE_FMT_TVI_720P60),
+    [AFE_FMT_TVI_3M18] = TP(AFE_SIG_TVI, "tvi_3m18", "3MP", "TVI 3M18.75", 2048, 1536, 75, 4, AFE_FMT_TVI_3M18),
+    [AFE_FMT_TVI_4M15] = TP(AFE_SIG_TVI, "tvi_4m15", "4MP", "TVI 4M15", 2688, 1520, 15, 1, AFE_FMT_TVI_4M15),
+    [AFE_FMT_TVI_5M12] = TP(AFE_SIG_TVI, "tvi_5m12", "5MP", "TVI 5M12.5", 2592, 1944, 25, 2, AFE_FMT_TVI_5M12),
+    [AFE_FMT_TVI_4M25] = HD(AFE_SIG_TVI, "tvi_4m25", "4MP", "TVI 4M25", 2560, 1440, 25, AFE_FMT_TVI_4M25),
+    [AFE_FMT_TVI_4M30] = HD(AFE_SIG_TVI, "tvi_4m30", "4MP", "TVI 4M30", 2560, 1440, 30, AFE_FMT_TVI_4M30),
+    [AFE_FMT_TVI_5M20] = HD(AFE_SIG_TVI, "tvi_5m20", "5MP", "TVI 5M20", 2592, 1944, 20, AFE_FMT_TVI_5M20),
+    [AFE_FMT_TVI_8M15] = HD(AFE_SIG_TVI, "tvi_8m15", "8MP", "TVI 8M15", 3840, 2160, 15, AFE_FMT_TVI_8M15),
+    [AFE_FMT_AHD_3M25] = AHD("ahd_3m25", "3MP", "AHD 3M25", 2048, 1536, 25, 1, AFE_FMT_AHD_3M25),
+    [AFE_FMT_AHD_3M30] = AHD("ahd_3m30", "3MP", "AHD 3M30", 2048, 1536, 30, 1, AFE_FMT_AHD_3M30),
+    [AFE_FMT_AHD_4M25] = AHD("ahd_4m25", "4MP", "AHD 4M25", 2560, 1440, 25, 1, AFE_FMT_AHD_4M25),
+    [AFE_FMT_AHD_4M30] = AHD("ahd_4m30", "4MP", "AHD 4M30", 2560, 1440, 30, 1, AFE_FMT_AHD_4M30),
+    [AFE_FMT_AHD_5M20] = AHD("ahd_5m20", "5MP", "AHD 5M20", 2592, 1944, 20, 1, AFE_FMT_AHD_5M20),
+    [AFE_FMT_AHD_8M15] = AHD("ahd_8m15", "8MP", "AHD 8M15", 3840, 2160, 15, 1, AFE_FMT_AHD_8M15),
+    [AFE_FMT_CVI_4M25] = HD(AFE_SIG_CVI, "cvi_4m25", "4MP", "CVI 4M25", 2560, 1440, 25, AFE_FMT_CVI_4M25),
+    [AFE_FMT_CVI_4M30] = HD(AFE_SIG_CVI, "cvi_4m30", "4MP", "CVI 4M30", 2560, 1440, 30, AFE_FMT_CVI_4M30),
+    [AFE_FMT_CVI_5M20] = HD(AFE_SIG_CVI, "cvi_5m20", "5MP", "CVI 5M20", 2592, 1944, 20, AFE_FMT_CVI_5M20),
+    [AFE_FMT_CVI_8M12] = TP(AFE_SIG_CVI, "cvi_8m12", "8MP", "CVI 8M12.5", 3840, 2160, 25, 2, AFE_FMT_CVI_8M12),
+    [AFE_FMT_CVI_8M15] = HD(AFE_SIG_CVI, "cvi_8m15", "8MP", "CVI 8M15", 3840, 2160, 15, AFE_FMT_CVI_8M15),
+#undef TP
 };
-_Static_assert(AFE_FMT_COUNT <= 32, "afe_caps_t's format masks are 32 bits");
+_Static_assert(AFE_FMT_COUNT <= 64, "afe_caps_t's format masks are 64 bits");
 
 const afe_fmt_info_t *afe_fmt_info(afe_fmt_t f)
 {
@@ -223,6 +246,8 @@ static const afe_driver_t *const drivers[] = {
     &afe_nvp6134, &afe_nvp6158, &afe_nvp6124, &afe_nvp6124b,   /* DEV_ID in bank 0 */
     &afe_nvp6114, &afe_nvp1914, &afe_nvp1918, &afe_nvp1918c,   /* in bank 1 */
     &afe_tp2823,                                                /* Techpoint: 0xFE/0xFF */
+    &afe_tp2802, &afe_tp2822, &afe_tp2825, &afe_tp2850, &afe_tp2860,  /* Techpoint, by 0xFF */
+    &afe_tp2855, &afe_tp2815, &afe_tp9930,
 };
 #define NDRIVERS (sizeof drivers / sizeof drivers[0])
 
