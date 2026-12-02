@@ -83,7 +83,7 @@ def wav_info(path):
 def log_lines(path):
     try:
         with open(path) as f:
-            return [json.loads(l) for l in f if l.strip()]
+            return [json.loads(l) for l in f if l.endswith("\n") and l.strip()]
     except OSError:
         return []
 

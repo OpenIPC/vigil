@@ -63,7 +63,7 @@ def api(port, method, path, body=None, user="root", password="secret"):
 def ptz_log(path):
     try:
         with open(path) as f:
-            return [json.loads(line) for line in f if line.strip()]
+            return [json.loads(line) for line in f if line.endswith("\n") and line.strip()]
     except OSError:
         return []
 
