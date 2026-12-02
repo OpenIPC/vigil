@@ -211,6 +211,7 @@ typedef struct {
     int                 secret;     /* shown redacted; "***" keeps the stored one */
     int                 live;       /* applies without restarting vigild */
     int                 required;
+    int                 hidden;     /* vigild's own (schema_field_t.internal): kept, not shown */
 } ui_field_t;
 
 typedef struct {
@@ -1317,6 +1318,62 @@ typedef struct {
     int      w, h;                  /* the newest picture's */
 } ui_preview_t;
 
+/* ---- the recorder's Mode (Operation > Mode) ----------------------------------------- */
+
+/* What a channel can do (the core's CHMODE_CAP_*): an IP camera all of
+ * these, an analog input none yet. */
+enum {
+    UI_CAP_ANALYTICS = 1u << 0,         /* the camera's AI: people, vehicles, plates */
+    UI_CAP_CAMSET = 1u << 1,            /* the camera's own settings */
+    UI_CAP_PTZ = 1u << 2,
+    UI_CAP_TALK = 1u << 3,
+    UI_CAP_CAM_EVENTS = 1u << 4,        /* events the camera reports */
+};
+
+#define UI_MODE_ROWS 96
+#define UI_MODE_COLS 16
+
+typedef struct {
+    char id[40];                        /* "4x720p+2xip1080p" */
+    char name[48];                      /* "4x720P + 2xIP 1080P", "8 channels" */
+    int  cells[UI_MODE_COLS];           /* channels of each column; 0: none */
+    int  verified;                      /* run on a board */
+    int  current;                       /* the mode in force */
+} ui_mode_row_t;
+
+typedef struct {
+    int  dvr;                           /* analog inputs: a table; else channel counts */
+    int  n_cols;
+    char cols[UI_MODE_COLS][16];        /* "1080P", "720P", "IP 1080P"; an NVR's: "IP" */
+    int  n_rows;
+    ui_mode_row_t rows[UI_MODE_ROWS];
+    char current[40], current_name[48]; /* the mode in force */
+    int  chosen;                        /* 0: none chosen, the platform's own */
+    int  restart;                       /* applying reboots the recorder (else vigild just applies it) */
+} ui_mode_cat_t;
+
+#define UI_MODE_DROPPED 16
+typedef struct {
+    int      moved;                     /* IP cameras that change their number */
+    char     moves[160];                /* "CAM1-CAM2 become CAM5-CAM6" */
+    int      n_dropped;
+    char     dropped[UI_MODE_DROPPED][48];  /* "CAM7 Yard": IP cameras that do not fit */
+    unsigned mmz_mb, os_mb;             /* the memory split it sets (0: none) */
+} ui_mode_plan_t;
+
+typedef struct {
+    int (*catalogue)(ui_mode_cat_t *out);
+    /* What applying `id` would do: 0, or -1 with `err`. */
+    int (*plan)(const char *id, ui_mode_plan_t *out, char *err, size_t cap);
+    /* Start applying it, away from the UI thread (it writes the U-Boot
+     * environment and the configuration, seconds): 0 started, or -1 with
+     * `msg` (another is under way, no such mode). */
+    int (*apply)(const char *id, char *msg, size_t cap);
+    /* Its outcome: 1 still under way; 0 applied (the recorder reboots;
+     * `msg` may say otherwise); -1 not, with `msg`. Reported once. */
+    int (*apply_poll)(char *msg, size_t cap);
+} ui_modes_t;
+
 typedef struct ui_model {
     /* platform */
     const char *role;           /* "NVR" / "DVR" */
@@ -1479,6 +1536,13 @@ typedef struct ui_model {
                           size_t cap);
     int  (*preview_get)(ui_preview_t *st, unsigned have, uint32_t *px, size_t cap);
     void (*preview_stop)(void);
+
+    /* The recorder's Mode (NULL: none in this build). */
+    const ui_modes_t *modes;
+    /* Channel `ch` (0-based): an analog input (1) or an IP channel (0),
+     * and what it can do (UI_CAP_*). NULL: every channel is IP. */
+    int      (*chan_analog)(int ch);
+    unsigned (*chan_caps)(int ch);
 } ui_model_t;
 
 enum { UI_OUT_MARGINS = 1u, UI_OUT_PICTURE = 2u, UI_OUT_AUDIO = 4u };

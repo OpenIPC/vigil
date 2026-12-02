@@ -1,5 +1,7 @@
-# Hi3520DV200 DVR: four analog cameras (NVP6114 -> VI) shown in the HDMI
-# tiles and encoded to H.264 for recording. UI on hifb in RGB565.
+# Hi3520DV200 NVR and DVR: network cameras decoded, and a DVR board's
+# analog cameras (a Nextchip decoder chip -> VI, vigil's AFE driving the
+# chip) shown in the HDMI tiles and encoded to H.264 for recording, both
+# at once. UI on hifb.
 # Toolchain + MPP: the OpenIPC hi3520dv200 SDK toolchain (musl), whose
 # sdk/include and sdk/lib carry MPP V2.0.5.1 (openipc/firmware#2108, #2120)
 # and libglibc-compat-static.a (#2110/#2119).
@@ -24,8 +26,12 @@ set(VIGIL_PLATFORM_SOURCES
   ${_hi}/common/hi_tlv320aic31.c
   ${_hi}/hi3520dv200/hal_hi3520dv200.c
   ${_hi}/hi3520dv200/hi_video_pipe.c
-  ${_hi}/hi3520dv200/venc_reader.c)
-set(VIGIL_PLATFORM_INCLUDES ${HI3520DV200_TOOLCHAIN_SDK}/sdk/include ${_hi}/common ${_hi}/hi3520dv200)
+  ${_hi}/hi3520dv200/venc_reader.c
+  ${_hi}/hi3520dv200/hi_dvr_plan.c)
+set(VIGIL_PLATFORM_INCLUDES ${HI3520DV200_TOOLCHAIN_SDK}/sdk/include ${_hi}/common ${_hi}/hi3520dv200
+    ${CMAKE_SOURCE_DIR}/src/platform/afe)
+# The analog decoder chips through vigil's own front end (docs/afe.md).
+set(VIGIL_PLATFORM_AFE ON)
 set(VIGIL_PLATFORM_DEFS VG_HI3520DV200)
 # libmpi.so on this SoC is glibc-built. OpenIPC's glibc-compat supplies what
 # it needs from a musl process: the static shim its mmap entry points,
@@ -49,7 +55,7 @@ set(VIGIL_PLATFORM_LIBS
   # and a PUT of display overflowed a civetweb worker's stack. 1 MiB each;
   # only the pages a thread touches are used.
   -Wl,-z,stack-size=1048576 m)
-# EXPERIMENTAL: see src/platform/hisilicon/hi3520dv200/hal_hi3520dv200.c.
+# What has run on a board: docs/platforms/hisilicon.md, "Verified".
 
 function(vigil_platform_extras)
   add_executable(fbtest ${CMAKE_SOURCE_DIR}/tools/fbtest/fbtest.c ${_hi}/common/hi_display.c)

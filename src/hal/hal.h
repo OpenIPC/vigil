@@ -9,6 +9,7 @@
 #ifndef HAL_H
 #define HAL_H
 
+#include "hal_mode.h"
 #include "vg_types.h"
 
 typedef struct {
@@ -39,6 +40,9 @@ typedef struct {
                                  * network cameras (every stream, main and
                                  * sub), kbit/s, as its datasheet or product
                                  * brief gives it; 0: not known */
+    /* What it runs at once, for the recorder's Mode (hal_mode.h); NULL:
+     * an NVR of max_channels channels (chmode_budget). */
+    const hal_mode_budget_t *mode;
 } hal_caps_t;
 
 /* Bring up the media system and the display: a w x h screen (the UI's

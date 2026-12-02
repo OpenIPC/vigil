@@ -1,0 +1,250 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* ui_mode_bridge.c — Operation > Mode's model (ui_model.h: ui_modes_t)
+ * and each channel's kind and capabilities, from the platform's budgets
+ * (hal_caps()->mode), the configuration and mgmt_mode.c. */
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "chmode.h"
+#include "config_mode.h"
+#include "hal.h"
+#include "mgmt.h"
+#include "sys.h"
+#include "ui_bridge.h"
+
+static const hal_mode_budget_t *g_override;
+static hal_mode_budget_t        g_tmp;
+static unsigned                 g_gen;      /* the generation g_cfg is of; 0: read it again */
+
+void ui_mode_bridge_budget(const hal_mode_budget_t *b)
+{
+    g_override = b;
+    g_gen = 0;                          /* the mode in force again, under these */
+}
+
+const hal_mode_budget_t *ui_mode_budget(void)
+{
+    return g_override ? g_override : chmode_budget(hal_caps(), CHANNEL_MAX, &g_tmp);
+}
+
+/* The configuration and the mode in force, kept until the next generation:
+ * the pickers ask for every channel they draw. */
+static vigil_config_t *g_cfg;
+static chmode_row_t    g_row;
+static int             g_chosen;
+
+static const vigil_config_t *cfg(void)
+{
+    if (!g_cfg && !(g_cfg = malloc(sizeof *g_cfg))) return NULL;
+    unsigned gen = config_generation();
+    if (gen != g_gen || !g_gen) {
+        g_gen = config_get(g_cfg);
+        g_chosen = config_mode_row(g_cfg, ui_mode_budget(), 0, &g_row, NULL, 0) == 1;
+    }
+    return g_cfg;
+}
+
+int ui_mode_channels(void)
+{
+    const vigil_config_t *c = cfg();
+    if (!c) return 0;
+    int n = chmode_row_channels(&g_row);
+    if (hal_caps()->max_channels > 0 && n > hal_caps()->max_channels) n = hal_caps()->max_channels;
+    return n > CHANNEL_MAX ? CHANNEL_MAX : n;
+}
+
+static int chan_analog(int ch)
+{
+    const vigil_config_t *c = cfg();
+    return c ? config_chan_analog(c, &g_row, ch) : 0;
+}
+
+static unsigned chan_caps(int ch)
+{
+    const vigil_config_t *c = cfg();
+    /* CHMODE_CAP_* and UI_CAP_* are the same bits. */
+    return c ? config_chan_caps(c, &g_row, ch) : (unsigned)CHMODE_CAP_IP;
+}
+
+static int col_of(ui_mode_cat_t *o, const char *name)
+{
+    for (int i = 0; i < o->n_cols; ++i)
+        if (!strcmp(o->cols[i], name)) return i;
+    if (o->n_cols >= UI_MODE_COLS) return -1;
+    snprintf(o->cols[o->n_cols], sizeof o->cols[0], "%s", name);
+    return o->n_cols++;
+}
+
+static int catalogue(ui_mode_cat_t *o)
+{
+    memset(o, 0, sizeof *o);
+    const hal_mode_budget_t *b = ui_mode_budget();
+    unsigned total = 0;
+    mgmt_mode_mem_known(&total, NULL);      /* not fw_printenv on the UI thread */
+    chmode_row_t *rows = malloc(CHMODE_ROWS_MAX * sizeof *rows);
+    if (!rows || !cfg()) {
+        free(rows);
+        return -1;
+    }
+    int n = chmode_catalogue(b, total, CHANNEL_MAX, rows, CHMODE_ROWS_MAX);
+    if (n > UI_MODE_ROWS) n = UI_MODE_ROWS;
+    o->dvr = b->analog_inputs > 0;
+    o->chosen = g_chosen;
+    o->restart = sys_managed();
+    chmode_row_id(&g_row, o->current, sizeof o->current);
+    chmode_row_name(&g_row, o->current_name, sizeof o->current_name);
+    /* The columns: the analog formats from the largest, then the IP classes. */
+    if (o->dvr) {
+        for (int f = HAL_FMT_N - 1; f > HAL_FMT_NONE; --f)
+            for (int i = 0; i < n; ++i)
+                if (rows[i].analog && rows[i].afmt == (hal_fmt_t)f) {
+                    col_of(o, chmode_fmt_name((hal_fmt_t)f));
+                    break;
+                }
+        for (int f = HAL_FMT_NONE; f < HAL_FMT_N; ++f)
+            for (int i = 0; i < n; ++i)
+                if (rows[i].ip && rows[i].ipfmt == (hal_fmt_t)f) {
+                    char name[16];
+                    snprintf(name, sizeof name, "IP%s%s", f ? " " : "", chmode_fmt_name((hal_fmt_t)f));
+                    col_of(o, name);
+                    break;
+                }
+    }
+    for (int i = 0; i < n; ++i) {
+        ui_mode_row_t *r = &o->rows[o->n_rows++];
+        chmode_row_id(&rows[i], r->id, sizeof r->id);
+        chmode_row_name(&rows[i], r->name, sizeof r->name);
+        r->verified = chmode_verified(b, &rows[i]);
+        r->current = chmode_row_eq(&rows[i], &g_row);
+        if (!o->dvr) continue;
+        if (rows[i].analog) {
+            int k = col_of(o, chmode_fmt_name(rows[i].afmt));
+            if (k >= 0) r->cells[k] = rows[i].analog;
+        }
+        if (rows[i].ip) {
+            char name[16];
+            snprintf(name, sizeof name, "IP%s%s", rows[i].ipfmt ? " " : "", chmode_fmt_name(rows[i].ipfmt));
+            int k = col_of(o, name);
+            if (k >= 0) r->cells[k] = rows[i].ip;
+        }
+    }
+    free(rows);
+    return 0;
+}
+
+static void ref(const vigil_config_t *c, int slot, char *out, size_t cap)
+{
+    const char *name = slot < c->n_cameras ? c->cameras[slot].name : "";
+    snprintf(out, cap, "CAM%d%s%.38s", slot + 1, name[0] ? " " : "", name);
+}
+
+static int plan(const char *id, ui_mode_plan_t *o, char *err, size_t cap)
+{
+    memset(o, 0, sizeof *o);
+    chmode_row_t row;
+    if (chmode_row_parse(id, &row) < 0) {
+        snprintf(err, cap, "no such mode");
+        return -1;
+    }
+    chmode_plan_t p;
+    if (mgmt_mode_preview(ui_mode_budget(), &row, &p, &o->mmz_mb, &o->os_mb, err, cap) != MGMT_OK) return -1;
+    const vigil_config_t *c = cfg();
+    if (!c) return -1;
+    o->moved = p.moved;
+    size_t k = 0;
+    int shown = 0;
+    for (int i = 0; i < p.n_old && k < sizeof o->moves; ++i) {
+        int to = p.new_of_old[i];
+        if (to < 0 || to == i || !c->cameras[i].addr.protocol[0] || cam_is(&c->cameras[i].addr, "capture")) continue;
+        if (shown++ == 3) {
+            snprintf(o->moves + k, sizeof o->moves - k, " and %d more", p.moved - 3);
+            break;
+        }
+        k += (size_t)snprintf(o->moves + k, sizeof o->moves - k, "%sCAM%d becomes CAM%d", k ? ", " : "", i + 1, to + 1);
+    }
+    for (int i = 0; i < p.n_dropped && o->n_dropped < UI_MODE_DROPPED; ++i)
+        ref(c, p.dropped[i], o->dropped[o->n_dropped++], sizeof o->dropped[0]);
+    return 0;
+}
+
+/* Applying runs in a worker: fw_setenv (up to 10 s each), the
+ * configuration's save and fw_printenv would hold the UI still. */
+static struct {
+    pthread_mutex_t lock;
+    int             busy, done, rc;
+    chmode_row_t    row;
+    char            msg[240];
+} g_ap = { .lock = PTHREAD_MUTEX_INITIALIZER };
+
+static void *apply_main(void *arg)
+{
+    (void)arg;
+    char msg[240] = "";
+    pthread_mutex_lock(&g_ap.lock);
+    chmode_row_t row = g_ap.row;
+    pthread_mutex_unlock(&g_ap.lock);
+    int rc = mgmt_mode_apply(ui_mode_budget(), &row, "", msg, sizeof msg) == MGMT_OK ? 0 : -1;
+    pthread_mutex_lock(&g_ap.lock);
+    g_ap.rc = rc;
+    snprintf(g_ap.msg, sizeof g_ap.msg, "%s", msg);
+    g_ap.busy = 0;
+    g_ap.done = 1;
+    pthread_mutex_unlock(&g_ap.lock);
+    return NULL;
+}
+
+static int apply(const char *id, char *msg, size_t cap)
+{
+    chmode_row_t row;
+    msg[0] = 0;
+    if (chmode_row_parse(id, &row) < 0) {
+        snprintf(msg, cap, "no such mode");
+        return -1;
+    }
+    pthread_mutex_lock(&g_ap.lock);
+    if (g_ap.busy) {
+        pthread_mutex_unlock(&g_ap.lock);
+        snprintf(msg, cap, "a mode is being applied already");
+        return -1;
+    }
+    g_ap.row = row;
+    g_ap.busy = 1;
+    g_ap.done = 0;
+    pthread_t t;
+    pthread_attr_t at;
+    pthread_attr_init(&at);
+    pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+    int rc = pthread_create(&t, &at, apply_main, NULL);
+    pthread_attr_destroy(&at);
+    if (rc != 0) {
+        g_ap.busy = 0;
+        snprintf(msg, cap, "cannot start it (no thread)");
+    }
+    pthread_mutex_unlock(&g_ap.lock);
+    return rc ? -1 : 0;
+}
+
+static int apply_poll(char *msg, size_t cap)
+{
+    pthread_mutex_lock(&g_ap.lock);
+    int rc = g_ap.busy || !g_ap.done ? 1 : g_ap.rc;
+    if (rc != 1) {
+        snprintf(msg, cap, "%s", g_ap.msg);
+        g_ap.done = 0;
+    }
+    pthread_mutex_unlock(&g_ap.lock);
+    return rc;
+}
+
+static const ui_modes_t k_modes = { catalogue, plan, apply, apply_poll };
+
+void ui_mode_bridge_init(ui_model_t *m)
+{
+    g_gen = 0;
+    mgmt_mode_mem_sample();             /* the RAM's split, read once, off this thread */
+    m->modes = &k_modes;
+    m->chan_analog = chan_analog;
+    m->chan_caps = chan_caps;
+}

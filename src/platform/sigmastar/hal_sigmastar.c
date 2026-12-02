@@ -124,8 +124,12 @@ _Static_assert(MAX_CH <= MI_DISP_INPUTPORT_MAX, "one input port per channel");
 #define VEIL_MAX_MS     1000
 #define DISP_PROC       "/proc/mi_modules/mi_disp/mi_disp0"
 
+/* The Mode (hal_mode.h): an NVR of up to 16 channels, decoded only while
+ * on screen (dec_shown_only); none has run on a board yet. */
+static const hal_mode_budget_t g_mode_budget = { .ip_max = MAX_CH, .channels_max = MAX_CH };
+
 static const hal_caps_t g_caps = {
-    .name = "sigmastar", .display = 1, .decoder = 1,
+    .name = "sigmastar", .mode = &g_mode_budget, .display = 1, .decoder = 1,
     /* H.264 and H.265 up to 4096 in either direction: XM's own firmware
      * on these boards shows 4K and 12 MP (4000x3000) cameras. Past that
      * MI_VDEC_CreateChn, and the heap's account (dec_footprint), say. */
@@ -1359,6 +1363,12 @@ void hal_dec_reset(int ch)
 int  hal_cap_start(int in, int ch, hal_cap_cb cb, void *user) { (void)in; (void)ch; (void)cb; (void)user; return -1; }
 void hal_cap_stop(int in) { (void)in; }
 int  hal_cap_signal(int in) { (void)in; return 0; }
+int  hal_cap_sub_start(int in, hal_cap_cb cb, void *user) { (void)in; (void)cb; (void)user; return -1; }
+void hal_cap_sub_stop(int in) { (void)in; }
+void hal_cap_status(int in, hal_cap_status_t *st) { (void)in; *st = (hal_cap_status_t){ 0 }; }
+int  hal_cap_jpeg(int in, unsigned char **jpeg, size_t *len, int timeout_ms) { (void)in; (void)jpeg; (void)len; (void)timeout_ms; return -1; }
+/* No analog inputs: nothing follows the mode here. */
+void hal_mode_set(const hal_run_mode_t *m) { (void)m; }
 
 /* ---- the zero channel: the video layer read back -------------------------------- */
 

@@ -84,6 +84,7 @@
     for (const f of sec.fields) {
       if (only && only.indexOf(f.key) < 0) continue;
       if (hide && hide.indexOf(f.key) >= 0) continue;
+      if (f.internal) continue;          // vigild's own (cameras[].rec_id): collect() carries it from doc
       const w = ws[f.key] = widget(f, doc[f.key]);
       const help = (f.help || '') + (f.live === false ? ' Takes effect when vigild starts again.' : '');
       const r = row(f.label || f.key, w.el, help, f.path);
@@ -167,14 +168,14 @@
         const tb = h('tbody');
         items.forEach((it, i) => {
           const ws = {};
-          const tr = h('tr', s.fields.map((f) => {
+          const tr = h('tr', s.fields.filter((f) => !f.internal).map((f) => {
             const w = ws[f.key] = widget(f, it[f.key]);
             return h('td', { dataset: { path: key + '[' + i + '].' + f.key } }, w.el);
           }), h('td', h('button', { type: 'button', title: 'Remove', on: { click: () => { items = collect(); items.splice(i, 1); draw(); } } }, '✕')));
           rows.push(ws);
           tb.appendChild(tr);
         });
-        box.appendChild(h('table.t', h('thead', h('tr', s.fields.map((f) => h('th', { title: f.help }, f.label)), h('th'))), tb));
+        box.appendChild(h('table.t', h('thead', h('tr', s.fields.filter((f) => !f.internal).map((f) => h('th', { title: f.help }, f.label)), h('th'))), tb));
         if (!items.length) box.appendChild(h('p.muted', opt.empty || 'None.'));
       }
       function collect() { return rows.map((ws, i) => { const o = Object.assign({}, items[i]); for (const k in ws) o[k] = ws[k].get(); return o; }); }
@@ -224,7 +225,7 @@
     // Where a camera is, for the list: never its user or password.
     function where(c) {
       if (!c.protocol) return '';
-      if (c.protocol === 'capture') return 'local input ' + c.channel;
+      if (c.protocol === 'capture') return 'Local input ' + ((c.channel || 0) + 1);
       const host = (c.host || '?').indexOf(':') >= 0 ? '[' + c.host + ']' : c.host || '?';
       return c.protocol + '://' + host + (c.port ? ':' + c.port : '') +
         (c.protocol === 'rtsp' ? c.path || '/' : ' ch ' + ((c.channel || 0) + 1) + (c.stream === 'sub' ? ' sub' : ''));
@@ -237,7 +238,9 @@
         const c = cams[i] || {};
         tb.appendChild(h('tr', { dataset: { path: 'cameras[' + i + '].host' } }, h('td', 'CAM' + (i + 1)), h('td', c.name || ''),
           h('td', { style: { wordBreak: 'break-all' } }, where(c) || h('span.muted', 'none')), h('td', stat(i)),
-          h('td', h('button', { type: 'button', on: { click: () => edit(i) } }, c.protocol ? 'Edit' : 'Add'))));
+          // An analog input is the Mode's (System > Mode): nothing to edit here.
+          h('td', c.protocol === 'capture' ? h('span.muted', { title: 'Set by the Mode (System > Mode)' }, 'Mode')
+            : h('button', { type: 'button', on: { click: () => edit(i) } }, c.protocol ? 'Edit' : 'Add'))));
       }
       box.appendChild(h('table.t', h('thead', h('tr', ['Channel', 'Name', 'Address', 'State', ''].map((x) => h('th', x)))), tb));
     }
@@ -1130,6 +1133,64 @@
       h('button.danger', { type: 'button', on: { click: () => reset({ level: 'factory' }, 'Factory reset: the whole firmware overlay is erased and the recorder reboots. Recordings stay.') } }, 'Factory reset')));
   }
 
+
+  // ---- System -> Mode: the recorder's channel mode (docs/web.md, docs/api.md) -------------
+  // As on the screen (Operation > Mode): an NVR's channel counts, or a
+  // DVR's table, a row a mode, a column a kind of input; a row chosen says
+  // what applying it does (dry_run) above a red Apply; the recorder saves
+  // it and reboots.
+  async function modePage(pane) {
+    const r = await VG.api('GET', '/system/mode');
+    if (!r.ok) { pane.appendChild(h('p.note', VG.why(r))); return; }
+    const d = r.data, dvr = d.platform.analog_inputs > 0;
+    title(pane, 'Mode', dvr
+      ? 'Each row is a mode: how many channels of each kind it runs. Analog inputs are always the first channels (CAM1 on), the IP cameras after them. Only the modes this recorder can run are listed.'
+      : 'How many channels the recorder runs, as many as it can decode.');
+    pane.appendChild(h('p', 'In force: ' + d.current.name + (d.current.chosen ? '' : ' (the platform\'s own: none chosen yet)')));
+    const fmtName = (k) => k.toUpperCase();
+    const cols = [];
+    if (dvr) {
+      for (const m of d.modes) if (m.analog && cols.indexOf('a:' + m.analog_format) < 0) cols.push('a:' + m.analog_format);
+      for (const m of d.modes) if (m.ip && cols.indexOf('i:' + m.ip_format) < 0) cols.push('i:' + m.ip_format);
+    }
+    const head = h('tr', h('th', ''), dvr ? cols.map((c) => h('th', (c[0] === 'i' ? 'IP ' : '') + fmtName(c.slice(2)))) : h('th', 'Channels'), h('th', ''));
+    const body = h('tbody');
+    const what = h('div.panel.hidden'), act = h('div.acts.hidden');
+    let sel = null;
+    const pick = async (m) => {
+      sel = m;
+      what.textContent = '';
+      if (m.current) { what.classList.add('hidden'); act.classList.add('hidden'); return; }
+      const p = await VG.api('PUT', '/system/mode', { id: m.id, dry_run: true });
+      if (sel !== m) return;
+      what.classList.remove('hidden');
+      if (!p.ok) { what.appendChild(h('p.bad', m.name + ' cannot run here: ' + VG.why(p))); act.classList.add('hidden'); return; }
+      what.appendChild(h('p.warn', 'Applying ' + m.name + (d.platform.reboots
+        ? ' restarts the recorder: the mode is saved' + (p.data.linux_mb ? ', Linux gets ' + p.data.linux_mb + ' MB and the video ' + p.data.media_mb + ' MB of the memory,' : '') + ' and the recorder reboots. Nothing is recorded until it is back, about a minute.'
+        : ' saves it; vigild does not reboot this system, so restart vigild for the new channels.')));
+      if (p.data.moved.length) what.appendChild(h('p', 'Analog inputs come first: ' + p.data.moved.map((x) => 'CAM' + x.from + ' becomes CAM' + x.to).join(', ') + '.'));
+      if (p.data.dropped.length) what.appendChild(h('p.bad', 'No room for ' + (p.data.dropped.length === 1 ? 'this IP camera' : 'these IP cameras') + ', taken off the channels (their recordings stay on the disk): ' +
+        p.data.dropped.map((x) => 'CAM' + x.camera + (x.name ? ' ' + x.name : '')).join(', ')));
+      if (!m.verified) what.appendChild(h('p.note', 'Not verified: this mode fits what the recorder\'s chips are rated for, but has not been run on such a board yet.'));
+      act.classList.remove('hidden');
+    };
+    for (const m of d.modes) {
+      const radio = h('input', { type: 'radio', name: 'mode', value: m.id, on: { change: () => pick(m) } });
+      if (m.current) radio.checked = true;
+      const cells = dvr ? cols.map((c) => h('td', String(c === 'a:' + m.analog_format ? m.analog : c === 'i:' + m.ip_format ? m.ip : '') || ''))
+        : h('td', m.name);
+      body.appendChild(h('tr', { dataset: { mode: m.id } }, h('td', radio), cells, h('td', m.current ? 'In force' : m.verified ? '' : 'Not verified')));
+    }
+    pane.appendChild(h('table.t.modes', h('thead', head), body));
+    pane.appendChild(what);
+    act.appendChild(h('button.danger', { type: 'button', on: { click: async () => {
+      if (!sel || !confirm('Apply ' + sel.name + '? ' + (d.platform.reboots ? 'The recorder reboots; recording stops until it is back.' : 'The channels change.'))) return;
+      const a = await VG.api('PUT', '/system/mode', { id: sel.id });
+      VG.toast(a.ok ? (a.data.rebooting ? 'Saved: the recorder reboots' : (a.data.message || 'Saved')) : VG.why(a), a.ok ? 'ok' : 'bad');
+    } } }, d.platform.reboots ? 'Apply and reboot' : 'Apply'));
+    pane.appendChild(act);
+  }
+
   // ---- the list ---------------------------------------------------------------------------
   const S = (group, id, t, perm, render, order) => VG.subpage({ group, id, title: t, perm, render, order });
   S('channels', 'cameras', 'Cameras', 'cameras', cameras, 10);
@@ -1181,6 +1242,7 @@
   S('system', 'api', 'HTTP API', 'users', sectionPage('api'), 30);
   S('system', 'web', 'Web interface', 'users', sectionPage('web'), 40);
   S('system', 'maintenance', 'Maintenance', 'system', maintenancePage, 85);
+  S('system', 'mode', 'Mode', 'system', modePage, 87);
   S('system', 'power', 'Power', 'system', power, 90);
   // What the firmware-upgrade and configuration-backup branches deliver.
   // What the firmware-upgrade branch delivers.

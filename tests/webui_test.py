@@ -478,6 +478,20 @@ def browser(port, tmp, cfg_path, file_config, shots):
         check(msg and not file_config().get("ip_aliases"), "browser: saving aliases refused here, nothing saved (%s)" % msg)
         if shots:
             c.shot(os.path.join(shots, "webui-ethernet-aliases-1280x800.png"))
+        # System > Mode: an NVR's channel counts; a row chosen says what it does
+        c.js("location.hash = '#/settings/system/mode'")
+        check(c.wait("document.querySelectorAll('table.modes input[type=radio]').length === 5 &&"
+                     " document.querySelector('tr[data-mode=\"16xip\"] input').checked", 10),
+              "browser: Mode, five channel counts, 16 in force")
+        c.js("(() => { const r = document.querySelector('tr[data-mode=\"8xip\"] input'); r.checked = true;"
+             " r.dispatchEvent(new Event('change')); })()")
+        check(c.wait("[...document.querySelectorAll('.pane p.warn')].some(p => /Applying 8 channels/.test(p.textContent)) &&"
+                     " [...document.querySelectorAll('.pane button.danger')].some(b => b.textContent === 'Apply')", 10),
+              "browser: 8 channels chosen: the warning and a red Apply")
+        if shots:
+            c.shot(os.path.join(shots, "webui-mode-1280x800.png"))
+        caps = c.js("JSON.stringify([VG.lacks(1, 'talk'), VG.status.channels[0] && VG.status.channels[0].kind])")
+        check(caps and json.loads(caps) == ["", "ip"], "browser: CAM1 is an IP camera, it may be talked to (%s)" % caps)
         if shots:
             c.shot(os.path.join(shots, "webui-settings-1280x800.png"))
             for hsh, name in (("#/settings/channels/cameras", "cameras"), ("#/settings/accounts/groups", "groups"),

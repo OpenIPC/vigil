@@ -1,0 +1,576 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* test_mode.c — the recorder's Mode (chmode.h, config_mode.h): the rows
+ * made-up platforms' budgets allow, the cameras a new mode moves and the
+ * settings that follow them, the channels' numbers in the store, what each
+ * kind of channel can do, and an older configuration's mode. */
+#define _DEFAULT_SOURCE
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "chmode.h"
+#include "config.h"
+#include "config_mode.h"
+#include "hal_capture.h"
+#include "rec_ids.h"
+#include "rec_store.h"
+
+static int g_fail, g_checks;
+#define CHECK(cond, ...) do { ++g_checks; if (!(cond)) { ++g_fail; \
+    fprintf(stderr, "FAIL %s:%d: ", __FILE__, __LINE__); fprintf(stderr, __VA_ARGS__); fputc('\n', stderr); } } while (0)
+
+int hal_cap_start(int in, int ch, hal_cap_cb cb, void *user) { (void)in; (void)ch; (void)cb; (void)user; return -1; }
+void hal_cap_stop(int in) { (void)in; }
+int  hal_cap_sub_start(int in, hal_cap_cb cb, void *user) { (void)in; (void)cb; (void)user; return -1; }
+void hal_cap_sub_stop(int in) { (void)in; }
+void hal_cap_status(int in, hal_cap_status_t *st) { (void)in; *st = (hal_cap_status_t){ 0 }; }
+
+#define FMT(f) HAL_FMT_BIT(HAL_FMT_##f)
+
+/* hi3520dv200's own figures (hal_hi3520dv200.c): analog or IP, not both. */
+static const char *const k_v3520[] = { "4x720p", NULL };
+static const hal_mode_budget_t k_hi3520dv200 = {
+    .analog_inputs = 4, .analog_fmts = FMT(960H) | FMT(720P) | FMT(1080N) | FMT(1080P), .analog_fmt = HAL_FMT_720P,
+    .ip_fmts = FMT(1080P), .mixed = 0, .ip_max = 4, .channels_max = 4,
+    .enc_px_s = 4ull * 960 * 1080 * 25 * 5 / 4,
+    .mem_mb = 128, .mmz_base_mb = 24, .mmz_analog_bpp = 9, .mmz_ip_bpp = 6, .mmz_step_mb = 16, .os_min_mb = 40,
+    .split = 1, .verified = k_v3520,
+};
+
+/* The same SoC as Xiongmai sells it, hybrid: 4 inputs and IP cameras
+ * together, eight channels on screen, two 1080P cameras decoded at once
+ * (or four 720P), 256 MB. */
+static const hal_mode_budget_t k_xm_hybrid = {
+    .analog_inputs = 4, .analog_fmts = FMT(960H) | FMT(720P) | FMT(1080N) | FMT(1080P), .analog_fmt = HAL_FMT_720P,
+    .ip_fmts = FMT(1080P) | FMT(4M) | FMT(5M), .mixed = 1, .ip_max = 8, .channels_max = 8,
+    .enc_px_s = 4ull * 960 * 1080 * 25 * 5 / 4, .dec_px_s = 2ull * 1920 * 1080 * 25,
+    .mem_mb = 256, .mmz_base_mb = 24, .mmz_analog_bpp = 9, .mmz_ip_bpp = 6, .mmz_step_mb = 16, .os_min_mb = 40,
+    .split = 1,
+};
+
+static const hal_mode_budget_t k_nvr16 = { .ip_max = 16, .channels_max = 16 };
+static const hal_mode_budget_t k_nvr32 = { .ip_max = 32, .channels_max = 32 };
+
+static int has_row(const chmode_row_t *rows, int n, const char *id)
+{
+    char x[CHMODE_ID_MAX];
+    for (int i = 0; i < n; ++i) {
+        chmode_row_id(&rows[i], x, sizeof x);
+        if (!strcmp(x, id)) return 1;
+    }
+    return 0;
+}
+
+static void ids_of(const chmode_row_t *rows, int n, char *out, size_t cap)
+{
+    size_t k = 0;
+    out[0] = 0;
+    for (int i = 0; i < n && k < cap; ++i) {
+        char x[CHMODE_ID_MAX];
+        chmode_row_id(&rows[i], x, sizeof x);
+        k += (size_t)snprintf(out + k, cap - k, "%s%s", i ? " " : "", x);
+    }
+}
+
+static void test_formats_and_ids(void)
+{
+    CHECK(chmode_fmt_by_name("4MP") == HAL_FMT_4M && chmode_fmt_by_name("1080N") == HAL_FMT_1080N &&
+              chmode_fmt_by_name("D1") == HAL_FMT_D1 && chmode_fmt_by_name("4M") == HAL_FMT_NONE,
+          "the AFE's short names");
+    CHECK(chmode_fmt_parse("1080N") == HAL_FMT_1080N && chmode_fmt_parse("") == HAL_FMT_NONE &&
+              chmode_fmt_parse("8k") == HAL_FMT_NONE,
+          "format keys");
+    /* An analog decoder's formats by their size: PAL and NTSC alike. */
+    CHECK(chmode_fmt_by_size(960, 576) == HAL_FMT_960H && chmode_fmt_by_size(960, 480) == HAL_FMT_960H &&
+              chmode_fmt_by_size(720, 480) == HAL_FMT_D1 && chmode_fmt_by_size(1280, 720) == HAL_FMT_720P &&
+              chmode_fmt_by_size(960, 1080) == HAL_FMT_1080N && chmode_fmt_by_size(640, 720) == HAL_FMT_720N &&
+              chmode_fmt_by_size(2560, 1920) == HAL_FMT_4M && chmode_fmt_by_size(352, 288) == HAL_FMT_NONE,
+          "formats by size");
+    chmode_row_t r = { 4, HAL_FMT_960H, 2, HAL_FMT_1080P }, b;
+    char id[CHMODE_ID_MAX], name[64];
+    chmode_row_id(&r, id, sizeof id);
+    chmode_row_name(&r, name, sizeof name);
+    CHECK(!strcmp(id, "4x960h+2xip1080p") && !strcmp(name, "4x960H + 2xIP 1080P"), "%s, %s", id, name);
+    CHECK(chmode_row_parse(id, &b) == 0 && chmode_row_eq(&r, &b), "the id read back");
+    r = (chmode_row_t){ 0, HAL_FMT_NONE, 8, HAL_FMT_NONE };
+    chmode_row_id(&r, id, sizeof id);
+    chmode_row_name(&r, name, sizeof name);
+    CHECK(!strcmp(id, "8xip") && !strcmp(name, "8 channels"), "an NVR's: %s, %s", id, name);
+    CHECK(chmode_row_parse("8xip", &b) == 0 && b.ip == 8 && b.ipfmt == HAL_FMT_NONE, "8xip read");
+    CHECK(chmode_row_parse("4x720p", &b) == 0 && b.analog == 4 && b.afmt == HAL_FMT_720P && !b.ip, "4x720p read");
+    static const char *const bad[] = { "", "x720p", "4x", "4x8k", "4x720p+", "4x720p+2x1080p", "ip", "4x720p+2xip+1xip",
+                                       "-1x720p", "4xipfoo" };
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; ++i)
+        CHECK(chmode_row_parse(bad[i], &b) < 0, "'%s' refused", bad[i]);
+}
+
+static void test_catalogue(void)
+{
+    chmode_row_t rows[CHMODE_ROWS_MAX];
+    char ids[1024];
+
+    /* hi3520dv200: every input at one format, or IP only; 1080P only at
+     * two inputs (the encoder), none of IP and analog together. */
+    int n = chmode_catalogue(&k_hi3520dv200, 0, 16, rows, CHMODE_ROWS_MAX);
+    ids_of(rows, n, ids, sizeof ids);
+    CHECK(!strcmp(ids, "2x1080p 4x1080n 4x720p 4x960h 4xip1080p"), "hi3520dv200: %s", ids);
+    chmode_row_t r = { 4, HAL_FMT_720P, 0, HAL_FMT_NONE };
+    CHECK(chmode_verified(&k_hi3520dv200, &r), "4x720P verified");
+    r.afmt = HAL_FMT_1080N;
+    CHECK(!chmode_verified(&k_hi3520dv200, &r), "4x1080N not verified");
+    hal_mode_budget_t part = k_hi3520dv200;
+    part.analog_partial = FMT(720P);
+    r.afmt = HAL_FMT_720P;
+    CHECK(!chmode_verified(&part, &r), "a format set up from an incomplete datasheet: never verified");
+    unsigned mmz = 0, os = 0;
+    r.afmt = HAL_FMT_720P;
+    CHECK(chmode_split(&k_hi3520dv200, &r, 0, &mmz, &os) == 0 && mmz == 64 && os == 64,
+          "4x720P: 64 MB of MMZ, osmem 64 on 128 (%u, %u)", mmz, os);
+    CHECK(chmode_split(&k_hi3520dv200, &r, 256, &mmz, &os) == 0 && os == 192, "on 256 MB: osmem %u", os);
+    r = (chmode_row_t){ 4, HAL_FMT_960H, 0, HAL_FMT_NONE };
+    CHECK(chmode_split(&k_hi3520dv200, &r, 0, &mmz, &os) == 0 && mmz == 48 && os == 80, "4x960H: %u/%u", mmz, os);
+    char why[160];
+    r = (chmode_row_t){ 4, HAL_FMT_1080P, 0, HAL_FMT_NONE };
+    CHECK(chmode_check(&k_hi3520dv200, &r, 0, 16, why, sizeof why) < 0 && strstr(why, "encoder"), "4x1080P: %s", why);
+    r = (chmode_row_t){ 4, HAL_FMT_720P, 1, HAL_FMT_1080P };
+    CHECK(chmode_check(&k_hi3520dv200, &r, 0, 16, why, sizeof why) < 0 && strstr(why, "together"), "%s", why);
+    r = (chmode_row_t){ 3, HAL_FMT_720P, 0, HAL_FMT_NONE };
+    CHECK(chmode_check(&k_hi3520dv200, &r, 0, 16, why, sizeof why) < 0, "3 of 4 inputs: %s", why);
+    r = (chmode_row_t){ 4, HAL_FMT_5M, 0, HAL_FMT_NONE };
+    CHECK(chmode_check(&k_hi3520dv200, &r, 0, 16, why, sizeof why) < 0 && strstr(why, "5M"), "%s", why);
+    /* Too little RAM for anything but the smallest. */
+    n = chmode_catalogue(&k_hi3520dv200, 96, 16, rows, CHMODE_ROWS_MAX);
+    ids_of(rows, n, ids, sizeof ids);
+    CHECK(!strcmp(ids, "2x1080n 2x720p 4x960h 2xip1080p"), "on 96 MB: half the inputs, or 960H: %s", ids);
+
+    /* A hybrid DVR as Xiongmai sells one: the vendor's table. */
+    n = chmode_catalogue(&k_xm_hybrid, 0, 16, rows, CHMODE_ROWS_MAX);
+    ids_of(rows, n, ids, sizeof ids);
+    printf("xm hybrid: %s\n", ids);
+    CHECK(has_row(rows, n, "4x1080n") && has_row(rows, n, "4x1080n+2xip1080p") && has_row(rows, n, "4x960h+2xip1080p") &&
+              has_row(rows, n, "4x720p+2xip1080p") && has_row(rows, n, "2x1080p+2xip1080p") &&
+              has_row(rows, n, "4x720p+1xip4mp") && has_row(rows, n, "2xip1080p") && has_row(rows, n, "1xip4mp"),
+          "the vendor's rows: %s", ids);
+    CHECK(!has_row(rows, n, "2x720p") && !has_row(rows, n, "4x720p+1xip1080p") && !has_row(rows, n, "4x1080p"),
+          "beaten or too big rows left out: %s", ids);
+    for (int i = 0; i < n; ++i) {
+        CHECK(chmode_check(&k_xm_hybrid, &rows[i], 0, 16, why, sizeof why) == 0, "row %d fits: %s", i, why);
+        CHECK(!rows[i].analog || rows[i].analog == 4 || rows[i].analog == 2, "all the inputs or half");
+    }
+    /* Analog formats from the largest, then IP only. */
+    CHECK(n > 2 && rows[0].afmt == HAL_FMT_1080P && rows[n - 1].analog == 0, "the order");
+
+    /* NVRs: channel counts only. */
+    n = chmode_catalogue(&k_nvr16, 0, 16, rows, CHMODE_ROWS_MAX);
+    ids_of(rows, n, ids, sizeof ids);
+    CHECK(!strcmp(ids, "1xip 4xip 8xip 9xip 16xip"), "16-channel NVR: %s", ids);
+    n = chmode_catalogue(&k_nvr32, 0, 64, rows, CHMODE_ROWS_MAX);
+    ids_of(rows, n, ids, sizeof ids);
+    CHECK(!strcmp(ids, "1xip 4xip 8xip 9xip 16xip 32xip"), "32-channel NVR: %s", ids);
+    n = chmode_catalogue(&k_nvr32, 0, 16, rows, CHMODE_ROWS_MAX);
+    ids_of(rows, n, ids, sizeof ids);
+    CHECK(!strcmp(ids, "1xip 4xip 8xip 9xip 16xip"), "32-channel NVR, vigild's 16: %s", ids);
+    r = (chmode_row_t){ 0, HAL_FMT_NONE, 12, HAL_FMT_NONE };
+    CHECK(chmode_check(&k_nvr32, &r, 0, 64, why, sizeof why) < 0, "12 channels: %s", why);
+
+    /* A platform that declares nothing: an NVR of its channels. */
+    hal_caps_t caps = { .name = "x", .max_channels = 4 };
+    hal_mode_budget_t tmp;
+    const hal_mode_budget_t *b = chmode_budget(&caps, 16, &tmp);
+    n = chmode_catalogue(b, 0, 16, rows, CHMODE_ROWS_MAX);
+    ids_of(rows, n, ids, sizeof ids);
+    CHECK(!strcmp(ids, "1xip 4xip"), "a 4-channel platform without budgets: %s", ids);
+
+    /* Before a mode is chosen: today's. */
+    r = chmode_default(&k_hi3520dv200, 4, 16);
+    CHECK(r.analog == 4 && r.afmt == HAL_FMT_720P && !r.ip, "hi3520dv200 with capture cameras: 4x720P");
+    r = chmode_default(&k_hi3520dv200, 0, 16);
+    CHECK(!r.analog && r.ip == 4, "hi3520dv200 without: 4 IP");
+    r = chmode_default(&k_nvr32, 0, 16);
+    CHECK(!r.analog && r.ip == 16 && r.ipfmt == HAL_FMT_NONE, "an NVR: its channels, vigild's limit (%d)", r.ip);
+}
+
+static void test_renumber(void)
+{
+    enum { E = CHMODE_SLOT_EMPTY, A = CHMODE_SLOT_ANALOG, I = CHMODE_SLOT_IP };
+    chmode_plan_t p;
+    /* 4 analog + IP at 5, 6, 8 (7 empty) -> 2 analog: the IP cameras move
+     * down by two, the gap kept; inputs 2 and 3 go. */
+    int kind[] = { A, A, A, A, I, I, E, I }, input[] = { 0, 1, 2, 3, -1, -1, -1, -1 };
+    chmode_row_t r = { 2, HAL_FMT_1080N, 8, HAL_FMT_1080P };
+    CHECK(chmode_renumber(kind, input, 8, 4, &r, &p) == 0, "plan");
+    CHECK(p.new_of_old[0] == 0 && p.new_of_old[1] == 1 && p.new_of_old[2] == CHMODE_GONE &&
+              p.new_of_old[3] == CHMODE_GONE && p.new_of_old[4] == 2 && p.new_of_old[5] == 3 &&
+              p.new_of_old[7] == 5 && !p.n_dropped && p.moved == 3,
+          "down: %d %d %d", p.new_of_old[4], p.new_of_old[5], p.new_of_old[7]);
+    /* IP only (an NVR's 8) -> 4 analog + 2 IP: up, packed, two taken off. */
+    int k2[] = { I, I, E, I, I }, in2[] = { -1, -1, -1, -1, -1 };
+    r = (chmode_row_t){ 4, HAL_FMT_720P, 2, HAL_FMT_1080P };
+    chmode_renumber(k2, in2, 5, 0, &r, &p);
+    CHECK(p.new_of_old[0] == 4 && p.new_of_old[1] == 5 && p.new_of_old[3] == CHMODE_GONE &&
+              p.new_of_old[4] == CHMODE_GONE && p.n_dropped == 2 && p.dropped[0] == 3 && p.dropped[1] == 4,
+          "up with overflow: %d dropped", p.n_dropped);
+    for (int k = 0; k < 4; ++k) CHECK(p.from_analog[k] == -1, "input %d new", k);
+    /* Up, room enough: shifted with the gap. */
+    r.ip = 8;
+    chmode_renumber(k2, in2, 5, 0, &r, &p);
+    CHECK(p.new_of_old[0] == 4 && p.new_of_old[3] == 7 && p.new_of_old[4] == 8 && !p.n_dropped, "up, shifted");
+    /* Capture cameras out of order (an older file): each input to its slot. */
+    int k3[] = { I, A, A }, in3[] = { -1, 1, 0 };
+    r = (chmode_row_t){ 2, HAL_FMT_720P, 2, HAL_FMT_1080P };
+    chmode_renumber(k3, in3, 3, 0, &r, &p);
+    CHECK(p.from_analog[0] == 2 && p.from_analog[1] == 1 && p.new_of_old[2] == 0 && p.new_of_old[1] == 1 &&
+              p.new_of_old[0] == 2,
+          "inputs to their channels, the IP camera after them");
+}
+
+static void test_caps(void)
+{
+    CHECK(chmode_caps(0) == CHMODE_CAP_IP && chmode_caps(1) == 0, "IP all, analog none");
+    CHECK(!strcmp(chmode_cap_lack(CHMODE_CAP_ANALYTICS), "no camera analytics") &&
+              !strcmp(chmode_cap_key(4), "camera_events") && !chmode_cap_key(5),
+          "words");
+    vigil_config_t *c = calloc(1, sizeof *c);
+    config_defaults(c);
+    c->n_cameras = 3;
+    snprintf(c->cameras[0].addr.protocol, 8, "capture");
+    snprintf(c->cameras[2].addr.protocol, 8, "rtsp");
+    chmode_row_t r = { 2, HAL_FMT_720P, 2, HAL_FMT_1080P };
+    CHECK(config_chan_caps(c, &r, 0) == 0 && config_chan_caps(c, &r, 1) == 0 && config_chan_caps(c, &r, 2) == CHMODE_CAP_IP &&
+              config_chan_caps(c, &r, 3) == CHMODE_CAP_IP,
+          "an analog input, an empty analog channel, a camera, an empty IP channel");
+    free(c);
+}
+
+static vigil_config_t *load(const char *dir, const char *yaml)
+{
+    char path[512];
+    snprintf(path, sizeof path, "%s/vigil.yaml", dir);
+    FILE *f = fopen(path, "w");
+    fputs(yaml, f);
+    fclose(f);
+    vigil_config_t *c = malloc(sizeof *c);
+    schema_errors_t e = { 0 };
+    int rc = config_load_file(path, c, &e);
+    CHECK(rc == 0, "loaded: %s %s", e.n ? e.e[0].path : "", e.n ? e.e[0].msg : "");
+    return c;
+}
+
+static void test_config(const char *dir)
+{
+    /* An older file: no mode, as vigild ran it. */
+    vigil_config_t *c = load(dir, "version: 2\n"
+                                  "cameras:\n"
+                                  "  - protocol: capture\n    channel: 0\n"
+                                  "  - protocol: capture\n    channel: 1\n"
+                                  "  - protocol: capture\n    channel: 2\n"
+                                  "  - protocol: capture\n    channel: 3\n");
+    chmode_row_t r;
+    CHECK(c->mode.ip == -1 && config_mode_row(c, &k_hi3520dv200, 0, &r, NULL, 0) == 0 && r.analog == 4 &&
+              r.afmt == HAL_FMT_720P && !r.ip,
+          "hi3520dv200's capture cameras: 4x720P");
+    free(c);
+    c = load(dir, "version: 2\ncameras:\n  - protocol: rtsp\n    host: 10.0.0.2\n");
+    CHECK(config_mode_row(c, &k_nvr16, 0, &r, NULL, 0) == 0 && !r.analog && r.ip == 16, "an NVR's: 16 IP");
+    free(c);
+    /* A chosen mode the platform cannot run (another board's file). */
+    c = load(dir, "version: 2\nmode:\n  analog: 4\n  analog_format: 1080p\n  ip: 0\n");
+    char why[128];
+    CHECK(config_mode_row(c, &k_hi3520dv200, 0, &r, why, sizeof why) == -1 && strstr(why, "encoder") && !r.analog &&
+              r.ip == 4,
+          "4x1080P refused here (%s), today's instead", why);
+    free(c);
+
+    /* An NVR of 8 IP cameras with settings on their channels, made a
+     * hybrid of 4x720P + 4 IP: the cameras move up, keep their recordings,
+     * their schedules, quotas, groups and rules follow; the ones past
+     * CAM8 are off the list. */
+    c = load(dir, "version: 2\n"
+                  "mode:\n  ip: 8\n"
+                  "cameras:\n"
+                  "  - {protocol: rtsp, host: 10.0.0.1, name: A}\n"
+                  "  - {protocol: rtsp, host: 10.0.0.2, name: B}\n"
+                  "  - {protocol: \"\"}\n"
+                  "  - {protocol: rtsp, host: 10.0.0.4, name: D}\n"
+                  "  - {protocol: rtsp, host: 10.0.0.5, name: E}\n"
+                  "  - {protocol: rtsp, host: 10.0.0.6, name: F}\n"
+                  "schedule:\n"
+                  "  - camera: 2\n    mon: " "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC\n"
+                  "  - camera: 6\n    mon: " "MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM\n"
+                  "quota:\n  - {name: q, cameras: \"1,6\", max_gb: 10}\n"
+                  "record_targets:\n  - {id: sata, path: /mnt/sata/rec, group: main}\n"
+                  "record_groups:\n  - {name: main, cameras: \"2,4\"}\n"
+                  "alarm_rules:\n"
+                  "  - {source: motion, camera: 1, record_cameras: \"2,5\", ptz_camera: 6}\n"
+                  "  - {source: motion, camera: 6}\n"
+                  "  - {source: disk_full, camera: 0}\n");
+    hal_mode_budget_t hy = k_xm_hybrid;
+    hy.dec_px_s = 0;                    /* four 1080P cameras here */
+    chmode_row_t cur, to = { 4, HAL_FMT_720P, 4, HAL_FMT_1080P };
+    CHECK(config_mode_row(c, &k_nvr16, 0, &cur, NULL, 0) == 1 && cur.ip == 8, "8 IP chosen");
+    CHECK(chmode_check(&hy, &to, 0, 16, why, sizeof why) == 0, "4x720P + 4xIP fits: %s", why);
+    chmode_plan_t p;
+    CHECK(config_mode_plan(c, &cur, &to, &p) == 0, "planned");
+    /* Packed (6 slots do not shift into 4): A B D E move to CAM5-8, F goes. */
+    CHECK(p.n_dropped == 1 && p.dropped[0] == 5 && p.new_of_old[0] == 4 && p.new_of_old[1] == 5 &&
+              p.new_of_old[3] == 6 && p.new_of_old[4] == 7,
+          "packed: F off (%d dropped)", p.n_dropped);
+    CHECK(config_mode_apply(c, &to, &p) == 0, "applied");
+    CHECK(c->n_cameras == 8 && !strcmp(c->mode.analog_format, "720p") && c->mode.analog == 4 && c->mode.ip == 4 &&
+              !strcmp(c->mode.ip_format, "1080p"),
+          "the mode section (%d cameras)", c->n_cameras);
+    for (int k = 0; k < 4; ++k)
+        CHECK(cam_is(&c->cameras[k].addr, "capture") && c->cameras[k].addr.channel == k && c->cameras[k].enabled,
+              "CAM%d: input %d", k + 1, k);
+    CHECK(!strcmp(c->cameras[4].name, "A") && !strcmp(c->cameras[5].name, "B") && !strcmp(c->cameras[6].name, "D") &&
+              !strcmp(c->cameras[7].name, "E"),
+          "the IP cameras in order after them");
+    /* Their recordings: under the numbers they had. */
+    int ids[CHANNEL_MAX];
+    config_rec_ids(c, ids);
+    CHECK(ids[4] == 1 && ids[5] == 2 && ids[6] == 4 && ids[7] == 5, "A B D E keep store numbers 1 2 4 5 (%d %d %d %d)",
+          ids[4], ids[5], ids[6], ids[7]);
+    /* The new inputs: numbers no camera had (3 was empty, 6 was F's). */
+    CHECK(ids[0] == 3 && ids[1] == 7 && ids[2] == 8 && ids[3] == 9, "the inputs' numbers %d %d %d %d", ids[0], ids[1],
+          ids[2], ids[3]);
+    CHECK(c->n_schedules == 1 && c->schedule[0].camera == 6, "B's schedule follows it to CAM6; F's goes");
+    CHECK(!strcmp(c->quota[0].cameras, "5"), "the quota: A at CAM5 (%s)", c->quota[0].cameras);
+    CHECK(!strcmp(c->rec_group[0].cameras, "6,7"), "the group: B and D (%s)", c->rec_group[0].cameras);
+    CHECK(c->n_alarm_rules == 2 && c->alarm_rule[0].camera == 5 && !strcmp(c->alarm_rule[0].record_cameras, "6,8") &&
+              c->alarm_rule[0].ptz_camera == 0 && c->alarm_rule[1].camera == 0,
+          "rules: A's at CAM5 with B and E, F's PTZ gone, F's rule gone, the disk's kept");
+    schema_errors_t e = { 0 };
+    CHECK(schema_validate(&config_schema, c, &e) == 0, "still valid: %s", e.n ? e.e[0].msg : "");
+
+    /* The store's numbers as the store takes them: groups and quotas too. */
+    rec_store_cfg_t *rc = calloc(1, sizeof *rc);
+    config_to_store(c, rc);
+    CHECK(rc->ids[4] == 1 && rc->ids[0] == 3, "the store's map");
+    CHECK(rc->n_groups >= 1, "a group");
+    int g = -1;
+    for (int i = 0; i < rc->n_groups; ++i)
+        if (!strcmp(rc->groups[i].name, "main")) g = i;
+    /* store numbers 2 (B) and 4 (D): bits 1 and 3 */
+    CHECK(g >= 0 && rc->groups[g].cams == ((1u << 1) | (1u << 3)), "the group in store numbers: %x",
+          g >= 0 ? rc->groups[g].cams : 0);
+    CHECK(rc->pool.quota[0].cams == 1u << 0, "the quota in store numbers: %x", rc->pool.quota[0].cams);
+    free(rc);
+
+    /* A camera added later where another's number is: a free one, kept. */
+    config_camera_t *add = &c->cameras[9];
+    memset(add, 0, sizeof *add);
+    snprintf(add->addr.protocol, 8, "rtsp");
+    snprintf(add->addr.host, 16, "10.0.0.9");
+    c->n_cameras = 10;
+    config_trim(c);
+    config_rec_ids(c, ids);
+    CHECK(ids[9] == 10 && c->cameras[9].rec_id == 10, "CAM10: its own number (%d)", ids[9]);
+    c->cameras[8] = *add;
+    c->cameras[8].rec_id = 0;           /* CAM9: 9 is an input's */
+    config_trim(c);
+    CHECK(c->cameras[8].rec_id != 9 && c->cameras[8].rec_id > 0, "CAM9: a free number, written (%d)",
+          c->cameras[8].rec_id);
+    free(c);
+}
+
+/* Eight IP cameras, then 4x720P + 4xIP: cameras 1-4 move to CAM5-8 with
+ * their store numbers 1-4, 5-8 are taken off, the inputs get 9-12. The
+ * numbers 5-8 are retired: no channel shows those cameras' recordings
+ * (CAM9-12, empty, have none rather than 5-8), and a camera added later
+ * does not record after them. */
+static void test_retired(const char *dir)
+{
+    vigil_config_t *c = load(dir, "version: 2\nmode:\n  ip: 8\ncameras:\n"
+                                  "  - {protocol: rtsp, host: 10.0.0.1}\n  - {protocol: rtsp, host: 10.0.0.2}\n"
+                                  "  - {protocol: rtsp, host: 10.0.0.3}\n  - {protocol: rtsp, host: 10.0.0.4}\n"
+                                  "  - {protocol: rtsp, host: 10.0.0.5}\n  - {protocol: rtsp, host: 10.0.0.6}\n"
+                                  "  - {protocol: rtsp, host: 10.0.0.7}\n  - {protocol: rtsp, host: 10.0.0.8}\n");
+    chmode_row_t cur, to = { 4, HAL_FMT_720P, 4, HAL_FMT_1080P };
+    chmode_plan_t p;
+    CHECK(config_mode_row(c, &k_nvr16, 0, &cur, NULL, 0) == 1 && config_mode_plan(c, &cur, &to, &p) == 0 &&
+              config_mode_apply(c, &to, &p) == 0 && p.n_dropped == 4,
+          "applied, four off");
+    CHECK(!strcmp(c->mode.rec_retired, "5,6,7,8"), "5-8 retired (%s)", c->mode.rec_retired);
+    int ids[CHANNEL_MAX];
+    config_rec_ids(c, ids);
+    CHECK(ids[0] == 9 && ids[3] == 12 && ids[4] == 1 && ids[7] == 4, "inputs 9-12, the cameras 1-4");
+    CHECK(ids[8] == -1 && ids[11] == -1 && ids[12] == 13 && ids[15] == 16, "CAM9-12: none; CAM13-16 their own");
+    int rid[REC_CAMS];
+    for (int i = 0; i < REC_CAMS; ++i) rid[i] = ids[i];
+    CHECK(rec_ids_set(rid) == 0, "the store takes it");
+    CHECK(rec_ids_chan(4) == -1 && rec_ids_chan1(8) == -1 && rec_ids_store1(9) == -1 && rec_ids_store1(5) == 1,
+          "store 5 is no channel's, CAM9 has nothing");
+    int id0[REC_CAMS] = { 0 };
+    rec_ids_set(id0);
+
+    /* A camera added at CAM9: not camera 5's old number. */
+    snprintf(c->cameras[8].addr.protocol, sizeof c->cameras[8].addr.protocol, "rtsp");
+    snprintf(c->cameras[8].addr.host, sizeof c->cameras[8].addr.host, "10.0.0.9");
+    c->n_cameras = 9;
+    config_trim(c);
+    CHECK(c->cameras[8].rec_id == 13, "CAM9 added: 13, the lowest free (%d)", c->cameras[8].rec_id);
+    config_rec_ids(c, ids);
+    CHECK(ids[12] == -1, "CAM13 has none now");
+
+    /* CAM5 (store 1) deleted: 1 is retired, not given to the next camera. */
+    vigil_config_t *nc = malloc(sizeof *nc);
+    *nc = *c;
+    memset(&nc->cameras[4], 0, sizeof nc->cameras[4]);
+    config_rec_retire(c, nc);
+    config_trim(nc);
+    CHECK(!strcmp(nc->mode.rec_retired, "1,5,6,7,8"), "1 retired with them (%s)", nc->mode.rec_retired);
+    snprintf(nc->cameras[9].addr.protocol, sizeof nc->cameras[9].addr.protocol, "rtsp");
+    snprintf(nc->cameras[9].addr.host, sizeof nc->cameras[9].addr.host, "10.0.0.10");
+    nc->n_cameras = 10;
+    config_trim(nc);
+    CHECK(nc->cameras[9].rec_id == 14, "CAM10 added: 14 (10 is an input's, 1 retired) (%d)",
+          nc->cameras[9].rec_id);
+    config_rec_ids(nc, ids);
+    CHECK(ids[4] == -1, "CAM5, empty: its own 5 is retired, none");
+
+    /* Only when every other number is taken does a retired one come back,
+     * and it is no longer retired then. */
+    for (int i = 10; i < CHANNEL_MAX; ++i) {
+        snprintf(nc->cameras[i].addr.protocol, sizeof nc->cameras[i].addr.protocol, "rtsp");
+        snprintf(nc->cameras[i].addr.host, sizeof nc->cameras[i].addr.host, "10.0.1.%d", i);
+    }
+    snprintf(nc->cameras[4].addr.protocol, sizeof nc->cameras[4].addr.protocol, "rtsp");
+    snprintf(nc->cameras[4].addr.host, sizeof nc->cameras[4].addr.host, "10.0.0.50");
+    nc->n_cameras = CHANNEL_MAX;
+    config_trim(nc);
+    config_rec_ids(nc, ids);
+    int seen[CHANNEL_MAX + 1] = { 0 }, dup = 0;
+    for (int i = 0; i < CHANNEL_MAX; ++i) dup |= ids[i] < 1 || seen[ids[i]]++;
+    CHECK(!dup && !strcmp(nc->mode.rec_retired, ""), "sixteen cameras: every number, none retired (%s)",
+          nc->mode.rec_retired);
+    free(nc);
+    free(c);
+}
+
+/* A mode not chosen yet counts capture cameras anywhere in the list; one
+ * after an IP camera that records its sub-stream needs the analog
+ * sub-encoders as much as one at CAM1. */
+static void test_analog_sub(const char *dir)
+{
+    vigil_config_t *c = load(dir, "version: 2\ncameras:\n  - {protocol: rtsp, host: 10.0.0.1}\n"
+                                  "  - {protocol: capture, channel: 0, record_sub: \"on\"}\n");
+    chmode_row_t r;
+    CHECK(config_mode_row(c, &k_hi3520dv200, 0, &r, NULL, 0) == 0, "no mode chosen");
+    CHECK(config_analog_sub(c) == 1, "CAM2's sub-stream: the sub-encoders wanted");
+    snprintf(c->cameras[1].record_sub, sizeof c->cameras[1].record_sub, "off");
+    CHECK(config_analog_sub(c) == 0, "none recorded: none wanted");
+    free(c);
+}
+
+static void test_rec_ids(void)
+{
+    int ids[REC_CAMS] = { 3, 7, 8, 9, 1, 2, 4, 5 };
+    for (int i = 8; i < REC_CAMS; ++i) ids[i] = 0;
+    /* 6 is nobody's: 9..16 keep theirs but 9 is CAM4's -> not a
+     * permutation, refused. */
+    CHECK(rec_ids_set(ids) < 0, "a repeated number refused");
+    ids[8] = 6;                         /* CAM9 takes F's old 6 */
+    CHECK(rec_ids_set(ids) == 0, "a permutation");
+    CHECK(rec_ids_store(4) == 0 && rec_ids_chan(0) == 4 && rec_ids_store1(5) == 1 && rec_ids_chan1(1) == 5 &&
+              rec_ids_store1(0) == 0,
+          "both ways");
+    CHECK(rec_ids_bits_store(1u << 4) == 1u && rec_ids_bits_chan(1u << 2) == 1u << 0, "bits");
+    int id0[REC_CAMS] = { 0 };
+    rec_ids_set(id0);
+    CHECK(rec_ids_store(5) == 5 && rec_ids_chan(5) == 5, "no map: the same");
+
+    /* A channel without a number, a number without a channel. */
+    int part[REC_CAMS] = { 0 };
+    part[8] = -1;                       /* CAM9: none */
+    part[4] = 9;                        /* CAM5 takes 9; 5 is nobody's */
+    CHECK(rec_ids_set(part) == 0, "a partial map");
+    CHECK(rec_ids_store(8) == -1 && rec_ids_store1(9) == -1 && rec_ids_chan(8) == 4 && rec_ids_chan(4) == -1 &&
+              rec_ids_chan1(5) == -1 && rec_ids_bits_store(1u << 8) == 0 && rec_ids_bits_chan(1u << 4) == 0,
+          "none either way");
+    rec_ids_set(id0);
+}
+
+/* A new map while channels record and searches read: each reader sees
+ * one whole map, never two channels with one store number. */
+static atomic_int g_flip_stop;
+static void *flip_main(void *arg)
+{
+    (void)arg;
+    int a[REC_CAMS], b[REC_CAMS];
+    for (int c = 0; c < REC_CAMS; ++c) {
+        a[c] = c + 1;
+        b[c] = REC_CAMS - c;
+    }
+    for (unsigned k = 0; !atomic_load(&g_flip_stop); ++k) rec_ids_set(k & 1 ? b : a);
+    return NULL;
+}
+
+static void test_rec_ids_race(void)
+{
+    pthread_t t;
+    atomic_store(&g_flip_stop, 0);
+    if (pthread_create(&t, NULL, flip_main, NULL) != 0) return;
+    const uint32_t all = (1u << REC_CAMS) - 1;
+    int torn = 0, mixed = 0;
+    for (int i = 0; i < 400000 && !(torn && mixed); ++i) {
+        torn += rec_ids_bits_store(all) != all;
+        rec_ids_map_t m;
+        rec_ids_get(&m);
+        for (int c = 0; c < REC_CAMS; ++c)
+            if (m.st[c] < 0 || m.ch[(int)m.st[c]] != c) {
+                ++mixed;
+                break;
+            }
+    }
+    atomic_store(&g_flip_stop, 1);
+    pthread_join(t, NULL);
+    CHECK(!torn && !mixed, "a new map is seen whole (%d torn, %d mixed)", torn, mixed);
+    int id0[REC_CAMS] = { 0 };
+    rec_ids_set(id0);
+}
+
+/* The store refuses a direct change of the mode; config_replace (the
+ * Mode's own path) takes it. */
+static void test_store(const char *dir)
+{
+    char path[512];
+    snprintf(path, sizeof path, "%s/vigil-store.yaml", dir);
+    unlink(path);
+    CHECK(config_init(path) >= 0, "store");
+    schema_errors_t e = { 0 };
+    const char *m = "{\"analog\":0,\"analog_format\":\"\",\"ip\":8,\"ip_format\":\"\"}";
+    CHECK(config_put_json("mode", m, strlen(m), &e) == CONFIG_EINVAL && e.n && !strcmp(e.e[0].path, "mode"),
+          "PUT config/mode refused");
+    memset(&e, 0, sizeof e);
+    const char *doc = "{\"record\":{\"segment\":30}}";
+    CHECK(config_put_json(NULL, doc, strlen(doc), &e) == CONFIG_OK, "a document without mode keeps it");
+    vigil_config_t *c = malloc(sizeof *c);
+    config_get(c);
+    c->mode.ip = 8;
+    memset(&e, 0, sizeof e);
+    CHECK(config_replace(c, &e) == CONFIG_OK, "config_replace takes it");
+    config_get(c);
+    CHECK(c->mode.ip == 8, "in force");
+    free(c);
+    unlink(path);
+}
+
+int main(int argc, char **argv)
+{
+    const char *dir = argc > 1 ? argv[1] : ".";
+    test_formats_and_ids();
+    test_catalogue();
+    test_renumber();
+    test_caps();
+    test_config(dir);
+    test_retired(dir);
+    test_analog_sub(dir);
+    test_rec_ids();
+    test_rec_ids_race();
+    test_store(dir);
+    printf("%d checks, %d failed\n", g_checks, g_fail);
+    return g_fail ? 1 : 0;
+}

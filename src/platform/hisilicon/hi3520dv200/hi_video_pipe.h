@@ -1,48 +1,51 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* hi_video_pipe.h — Phase 2: VI (NVP6114, BT656 2MUX, 720p25) → VPSS →
- * VO_CHN windows positioned at the 4 tile slots of the LVGL home screen.
- *
- * Hand-rolled minimal port — does NOT pull in the upstream vendor
- * sample_comm_vi.c (~1350 lines of multi-sensor conditionals); only the
- * code paths we actually need for this DVR (NVP6114 4-camera @ 720p25).
- *
- * The bring-up is best-effort: if NVP6114 reports zero cameras detected
- * (the chip is on the I2C bus but no analog signal is wired), VI returns
- * errors. We log them and continue with VPSS + VO_CHN setup so the
- * pipeline is fully configured for when cameras are eventually plugged
- * in — and so that the VO bg colour fills the tile windows in the
- * meantime.
- */
+/* hi_video_pipe.h — hi3520dv200's analog inputs: the board's decoder
+ * chips through the analog front end (src/platform/afe), VI as the mode's
+ * plan says (hi_dvr_plan.h), a VPSS group per input for its tile, an
+ * encoder per input (and per sub-stream), JPEG snapshots, the inputs'
+ * signal. */
 #ifndef HI_VIDEO_PIPE_H
 #define HI_VIDEO_PIPE_H
 
-#include "hi_type.h"
+#include <stddef.h>
 
-#ifdef __cplusplus
-extern "C" {
-#endif
+#include "afe_plan.h"
+#include "hal_capture.h"
+#include "hal_mode.h"
+#include "hi_dvr_plan.h"
 
-#define HI_VIDEO_PIPE_CHANNELS  4
+/* The decoder chips on /dev/gpioi2c, found once: their number (0: none,
+ * an NVR). */
+int hi_video_pipe_probe(void);
+const afe_dev_t *hi_video_pipe_chips(int *n);
 
-/* Bring up the encoders, VI (the decoder chip's modes, the bus's bit
- * order found) and a VPSS group per input. 0, or -1 when VI or VPSS
- * failed (an encoder that failed only leaves its input unrecorded). The
- * HAL binds each group to its VO tile (hi_video_pipe_grp). */
-int hi_video_pipe_start(void);
+/* The plan for mode `m`'s analog part at PAL / 25 fps (the largest of
+ * the frame-rate variants: what the pools are sized for). 0, or -1. */
+int hi_video_pipe_plan(const hal_run_mode_t *m, afe_plan_t *p, hi_dvr_vi_t *vi);
 
-/* 1 when a Nextchip analog decoder (NVP6114, NVP6134) answers on the
- * board's GPIO-I2C bus. */
-int hi_video_pipe_ad_present(void);
-
-/* The VPSS group input `in` is scaled in (bound to its VO tile by the
- * HAL), -1 when the pipeline has none for it. */
-int hi_video_pipe_grp(int in);
-
-/* Tear down in reverse order. */
+/* The chips set up for `m` (the inputs' cameras pick 25 or 30 fps and
+ * the signal), the encoders, VI (the bus's bit order found), a VPSS group
+ * per input, the inputs' signal read once a second. `sub`: VI's minor
+ * outputs set for sub-streams. 0, or -1 when VI or VPSS failed (an
+ * encoder that failed leaves its input unrecorded); stop it anyway. */
+int  hi_video_pipe_start(const hal_run_mode_t *m, int sub);
 void hi_video_pipe_stop(void);
 
-#ifdef __cplusplus
-}
-#endif
+/* Input `in`'s VPSS group (bound to its VO tile by the HAL), its main
+ * encoder's channel; -1 when it has none. */
+int  hi_video_pipe_grp(int in);
+int  hi_video_pipe_venc(int in);
+/* The inputs' picture (0x0 before a start). */
+void hi_video_pipe_size(unsigned *w, unsigned *h);
+
+/* The sub-stream's encoder: its channel, or -1. */
+int  hi_video_pipe_sub_start(int in);
+void hi_video_pipe_sub_stop(int in);
+
+/* One JPEG of the input's picture (hal_cap_jpeg). */
+int  hi_video_pipe_jpeg(int in, unsigned char **out, size_t *len, int timeout_ms);
+
+/* What the decoder chip says of the input (hal_cap_status). */
+void hi_video_pipe_status(int in, hal_cap_status_t *st);
 
 #endif /* HI_VIDEO_PIPE_H */

@@ -140,8 +140,8 @@ struct channel {
     uint64_t        quota_bytes;
     time_t          quota_age;
     int             self_displayed; /* the platform shows its source (local capture) */
-    /* Recorded into the pool (rec_store.h): every camera but a board's own
-     * inputs, which keep their segment files (seg_writer.h) for now. */
+    /* Recorded into the pool (rec_store.h): every camera, a board's own
+     * inputs too (their encoders' access units, as a camera's). */
     int             store;
     char            title[32];      /* the camera's name for the channel (under lock) */
     /* Where its events come from (channels_config_t.events, cam_addr_onvif_url):
@@ -1086,6 +1086,8 @@ static void *sess_thread(void *arg)
         s->last_video = sec;
         s->frames_total = 0;
         s->bytes = 0;
+        int nosig = 0;                  /* the source said no signal (a local input) */
+        char sig_said[sizeof s->src->signal] = "";
         while (!s->stop) {
             health_beat(hb);
             int rc = s->src->ops->poll(s->src, on_raw_au, s);
@@ -1126,10 +1128,29 @@ static void *sess_thread(void *arg)
                 sec = now;
             }
             if (s->audio_on && now - s->last_audio >= LIVE_SECS) audio_gone(s);
+            /* A local input with no camera on it: its encoder still sends
+             * (the decoder chip's blank picture), but the channel has no
+             * video, and says so until a signal comes. */
+            if (s->src->no_signal != nosig) {
+                nosig = s->src->no_signal;
+                vg_log("CAM%d%s %s: %s", ch, tag, s->src->host, nosig ? "no signal" : "signal");
+                if (main) events_push(ch, nosig ? "no signal" : "signal");
+                if (nosig) set_state(s, 0, CH_NO_VIDEO, "no signal");
+                else set_state(s, s->frames_total && now - s->last_video < LIVE_SECS, s->frames_total ? CH_LIVE : CH_CONNECTING,
+                               "%s", s->src->signal);
+            }
+            if (nosig) continue;
+            /* What a local input's decoder chip detects there, as its state. */
+            if (strcmp(sig_said, s->src->signal)) {
+                snprintf(sig_said, sizeof sig_said, "%s", s->src->signal);
+                pthread_mutex_lock(c->lock);
+                if (s->status == CH_LIVE) snprintf(s->state, sizeof s->state, "%s", sig_said);
+                pthread_mutex_unlock(c->lock);
+            }
             /* Live = video within the last LIVE_SECS, not "fps > 0". */
             int live = s->frames_total && now - s->last_video < LIVE_SECS;
             if (s->frames_total && s->status == CH_CONNECTING) {
-                set_state(s, live, CH_LIVE, "");
+                set_state(s, live, CH_LIVE, "%s", sig_said);
             } else if (live != s->live) {
                 pthread_mutex_lock(c->lock);
                 s->live = live;
@@ -1273,6 +1294,15 @@ static int sub_of(const channels_config_t *cfg, int i, cam_addr_t *out)
     return cfg->cams[i] && cam_addr_sub(cfg->cams[i], out) == 0;
 }
 
+/* The sub-stream channel i runs: a camera's whenever it has one; a local
+ * input's only while it is recorded (record_sub), as the platform's second
+ * encoder costs its encoding budget (chmode.h counts it in the mode). */
+static int sub_of_run(const channels_config_t *cfg, int i, int self_displayed, cam_addr_t *out)
+{
+    int has = sub_of(cfg, i, out);
+    return has && (!self_displayed || cfg->record_sub[i]);
+}
+
 /* Does channel i run what `cfg` asks for? (The name and the sub-stream do
  * not count: they change without a restart.) */
 static int slot_matches(const channel_t *c, const channels_config_t *cfg, int i)
@@ -1400,7 +1430,7 @@ static int slot_start(int i, const channels_config_t *cfg)
     source_destroy(probe);
 
     c->cam = *a;
-    c->has_sub = !c->self_displayed && sub_of(cfg, i, &c->sub);
+    c->has_sub = sub_of_run(cfg, i, c->self_displayed, &c->sub);
     snprintf(c->rec_dir, sizeof c->rec_dir, "%s", str_or_empty(cfg->rec_dir));
     c->rec_wanted = cfg->rec_dir != NULL;
     c->seg_secs = cfg->seg_secs;
@@ -1413,7 +1443,7 @@ static int slot_start(int i, const channels_config_t *cfg)
     c->metadata = !!cfg->metadata[i];
     c->st.configured = 1;
     snprintf(c->st.name, sizeof c->st.name, "%s", name);
-    c->store = !c->self_displayed;
+    c->store = 1;
     atomic_store(&c->rec_sub, c->store && cfg->record_sub[i]);
     if (cfg->rec_dir && c->store) {
         /* The store looks after the place itself (rec_store.h). */
@@ -1482,7 +1512,7 @@ int channels_apply(const channels_config_t *cfg)
                 atomic_store(&c->rec_sub, c->store && cfg->record_sub[i]);
                 /* A new sub-stream: only that session starts again. */
                 cam_addr_t sub;
-                int has = !c->self_displayed && sub_of(cfg, i, &sub);
+                int has = sub_of_run(cfg, i, c->self_displayed, &sub);
                 if (has != c->has_sub || (has && !cam_addr_same_stream(&sub, &c->sub))) {
                     c->s[S_SUB].stop = 1;
                     sess_reap(c, S_SUB);

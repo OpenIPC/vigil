@@ -43,8 +43,13 @@
 #define MAX_CH        4                 /* quad view */
 #define COMPOSE_HZ    30
 
+/* The Mode (hal_mode.h): an NVR of the quad view's four channels (run
+ * headless, writeback captures). */
+static const char *const k_verified[] = { "4xip", NULL };
+static const hal_mode_budget_t g_mode_budget = { .ip_max = MAX_CH, .channels_max = MAX_CH, .verified = k_verified };
+
 static const hal_caps_t g_caps = {
-    .name = "rockchip", .display = 1, .decoder = 1,
+    .name = "rockchip", .mode = &g_mode_budget, .display = 1, .decoder = 1,
     .dec_max_w = 8192, .dec_max_h = 4320,
     .max_channels = MAX_CH,
     .zoom = 1,                          /* RGA's source rectangle (compose_one) */
@@ -404,6 +409,12 @@ void hal_dec_reset(int ch)
 int  hal_cap_start(int in, int ch, hal_cap_cb cb, void *user) { (void)in; (void)ch; (void)cb; (void)user; return -1; }
 void hal_cap_stop(int in) { (void)in; }
 int  hal_cap_signal(int in) { (void)in; return 0; }
+int  hal_cap_sub_start(int in, hal_cap_cb cb, void *user) { (void)in; (void)cb; (void)user; return -1; }
+void hal_cap_sub_stop(int in) { (void)in; }
+void hal_cap_status(int in, hal_cap_status_t *st) { (void)in; *st = (hal_cap_status_t){ 0 }; }
+int  hal_cap_jpeg(int in, unsigned char **jpeg, size_t *len, int timeout_ms) { (void)in; (void)jpeg; (void)len; (void)timeout_ms; return -1; }
+/* No analog inputs: nothing follows the mode here. */
+void hal_mode_set(const hal_run_mode_t *m) { (void)m; }
 
 /* ---- output mode: the one hal_init started; it does not change ---------------- */
 

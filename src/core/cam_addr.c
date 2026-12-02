@@ -59,7 +59,9 @@ int cam_addr_sub(const cam_addr_t *a, cam_addr_t *sub)
         sub->sub_path[0] = 0;
         return 0;
     }
-    if (!cam_is(a, "netip") && !cam_is(a, "dahua")) return -1;
+    /* A local input's sub-stream is the platform's second encoder
+     * (hal_cap_sub_start). */
+    if (!cam_is(a, "netip") && !cam_is(a, "dahua") && !cam_is(a, "capture")) return -1;
     if (cam_stream_sub(a)) return -1;
     *sub = *a;
     snprintf(sub->stream, sizeof sub->stream, "sub");

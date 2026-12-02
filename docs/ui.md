@@ -20,6 +20,18 @@ square as high as a button, the same for "1" and "16" (`ui_chan_btn`,
 `ui_chan_pick` in `ui_app.h`), after a choice in words where there is one
 ("All", "None").
 
+A picker for what only an IP camera has (the AI pages' cameras: the
+cameras' own analytics; the alarm rules' camera events and PTZ camera)
+takes that capability (`ui_set_chan_pick`, `ui_set_chan_btn`,
+`ui_chan_pick_need`): a channel without it, an analog input of the Mode
+([Operation](#settings-screens), Mode), is greyed and struck through and
+cannot be chosen, and its reason shows under it while the pointer is on it
+or it has the keyboard's focus, and on a click ("CAM2: analog input, no
+camera events"). Camera settings, PTZ and talk from a tile say the same
+in a toast for an analog input.
+
+![Alarm, Camera events: CAM1-CAM4 analog inputs, refused, the reason under the pointer](../tests/ui/chan_pick_refused.png)
+
 ## Screens
 
 ```
@@ -443,20 +455,19 @@ with a submenu).
 ![Split opened by the pointer resting on it](../tests/ui/split_hover.png)
 
 **Split** offers 1, 4, 8, 9, 16, 32 and 64 windows, those up to the
-number of channels the platform can show (`hal_caps()->max_channels`;
-today every platform reports 4, so 1 and 4); the current one is checked.
+number of channels the platform can show (`hal_caps()->max_channels`:
+4 on most platforms, so 1 and 4; 8 on a hi3520dv200 DVR, whose analog inputs
+and IP cameras run together, so 1, 4 and 8); the current one is checked.
 The geometry is `ui_layout_cells`: N x N grids for 1, 4, 9, 16 and 64;
 **8** is the classic one large window (3 x 3 cells of a 4 x 4 grid) with
 three small ones down the right and four along the bottom; **32** is an
 8 x 4 grid of equal windows, which on a 16:9 screen is the usual way to
 show 32. Window edges are on 16-pixel columns and even rows. Paging walks
 through the channels a page at a time (1 window with four cameras: four
-pages). On a platform whose tiles are fixed (`fixed_tiles`, the
-hi3520dv200 capture pipeline), only the 2x2 view is offered, and the
-capture tiles keep the size and place the encoder needs (640x288, between
-where the old header and event strip were), so they sit inside the
-full-screen holes with a black band above and below; not run on that
-board.
+pages). Every platform places its tiles where the layout puts them, an
+analog input's (hi3520dv200: its VPSS group, scaled to the tile) as a
+decoded camera's; the encoder takes the input's whole picture, whatever
+the tile.
 
 ![8 windows](../tests/ui/split8.png)
 
@@ -868,8 +879,40 @@ the video), **None** (hard-edged, no outline) and **Box** (the opaque chip
 of earlier versions). A save applies to the live view at once.
 
 **Operation.** A settings screen: Status, Information, Bitrate, Upgrade,
-Maintenance, then the configuration's Export, Import and Factory reset
+Maintenance, Mode, then the configuration's Export, Import and Factory reset
 (above), and Logs (below), opening on Status.
+
+*Mode* (`ui_set_mode.c`): the recorder's channel mode
+([architecture.md](architecture.md#mode-and-capabilities), [api.md](api.md#mode)).
+Now: the mode in force ("the platform's own: none chosen yet" until one
+is). On an NVR, a radio list of its channel counts (1, 4, 8, 9, 16, 32, 64
+as the platform decodes them); on a board with analog inputs, a DVR's
+table: a row per mode, a column per kind of input, the analog resolutions
+from the largest (1080P, 1080N, 720P, 960H, ...) then the IP classes (IP
+1080P, IP 4MP, ...), each cell the channels of that kind (empty: none),
+one row chosen. Only the rows the platform can run are listed, computed
+from its budgets; "In force" marks the current one, "Not verified" the
+ones not yet run on such a board. A row chosen says what applying it does,
+above a red Apply and reboot: the reboot and, where the platform splits
+its memory, Linux's and the video's share; the IP cameras that move
+("CAM1 becomes CAM5", analog inputs coming first); in red, the IP cameras
+that no longer fit and are taken off the channels (their recordings stay
+on the disk); "Not verified" for a row not run on a board. Apply asks
+once more (red, Cancel focused), then saves the mode and reboots, in the
+background ("Applying...", Apply off until it is done: the U-Boot
+environment's writes take seconds). On a
+system vigild does not manage, Apply saves it and says to restart vigild.
+
+![Operation, Mode: an NVR's channel counts, 8 chosen](../tests/ui/operation_mode_nvr.png)
+![Operation, Mode: a hybrid DVR's table](../tests/ui/operation_mode_dvr.png)
+![Operation, Mode: 4x720P + 2xIP 1080P chosen: the cameras that move, one that has no room](../tests/ui/operation_mode_renumber.png)
+
+The Channels page lists an analog input as "Local input k" with the
+picture's size while it is live ("Local input 2, 1280x720"), or "no
+signal" while the board's decoder chip reports video loss on the input
+(`hal_cap_status`, read about once a second; the channel's status is then
+no video, and its live tile says so); its address cannot be edited or
+deleted there: the Mode owns it.
 
 *Maintenance* (`ui_system.c`): the scheduled reboot and the hardware
 watchdog ([management.md](management.md#maintenance-scheduled-reboot-and-watchdog)):
@@ -1526,6 +1569,7 @@ src/ui/ui_channels.c    Channels: camera search (discovery jobs, Preview) and th
 src/ui/ui_camset.c      Channels -> Camera: a camera's own image, encoding and OSD (src/app/ui_cam_bridge.c, camset.h)
 src/ui/ui_system.c      Operation: Information, Channel info
 src/ui/ui_set_fwup.c    Operation > Upgrade, and the upgrade's screen over everything
+src/ui/ui_set_mode.c    Operation > Mode: the channel mode (src/app/ui_mode_bridge.c, chmode.h, mgmt_mode.c)
 src/ui/ui_backup.c      BACKUP: Search and Jobs (the jobs are vigild's: src/app/ui_bak.c, bak_jobs.h)
 src/ui/ui_set_display.c Display: Output (the resolution with its keep-or-undo question, the UI size, picture, margins, volume) and OSD (clock, names, icons, video, tiles)
 src/ui/ui_layout.c      tile geometry (plain C, shared with frontend_tiles)

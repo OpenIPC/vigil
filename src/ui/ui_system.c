@@ -475,6 +475,7 @@ static const ui_set_item_t g_items[] = {
     { "Bitrate", &ui_icon_nav_bitrate, bitrate_open, NULL, NULL, NULL, bitrate_close },
     { "Upgrade", &ui_icon_nav_upgrade, ui_fwup_open, NULL, NULL, NULL, ui_fwup_close },
     { "Maintenance", &ui_icon_nav_schedule, maint_open, maint_dirty, maint_save, maint_cancel, maint_close },
+    { "Mode", &ui_icon_nav_encoding, ui_mode_open, NULL, NULL, NULL, ui_mode_close },
     { "Export", &ui_icon_nav_basic, ui_cfg_export_open, NULL, NULL, NULL, ui_cfg_export_close },
     { "Import", &ui_icon_nav_disks, ui_cfg_import_open, NULL, NULL, NULL, ui_cfg_import_close },
     { "Factory reset", &ui_icon_nav_maint, ui_cfg_reset_open, NULL, NULL, NULL, ui_cfg_reset_close },

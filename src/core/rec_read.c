@@ -9,6 +9,7 @@
 #include <unistd.h>
 
 #include "plate.h"
+#include "rec_ids.h"
 #include "rec_read.h"
 
 #define SPAN_JOIN_US 500000             /* fragments this close are one span */
@@ -51,7 +52,7 @@ rec_pool_t *rec_piece_pool(rec_pool_t *p, const rec_piece_t *x)
 
 /* ---- days ------------------------------------------------------------------- */
 
-int rec_q_days(rec_pool_t *p, int cam, int stream, int year, int month, uint32_t *mask)
+static int q_days(rec_pool_t *p, int cam, int stream, int year, int month, uint32_t *mask)
 {
     *mask = 0;
     if (month < 1 || month > 12) return -1;
@@ -164,7 +165,7 @@ static void span_add(rec_span_t **sp, int *n, int *cap, uint64_t a, uint64_t b)
     (*sp)[(*n)++] = (rec_span_t){ a, b };
 }
 
-int rec_q_spans(rec_pool_t *p, int cam, int stream, uint64_t from, uint64_t to, rec_span_t **out)
+static int q_spans(rec_pool_t *p, int cam, int stream, uint64_t from, uint64_t to, rec_span_t **out)
 {
     *out = NULL;
     cref_t *cs;
@@ -312,7 +313,7 @@ static int cmp_ev_asc(const void *a, const void *b)
 
 static int cmp_ev_desc(const void *a, const void *b) { return cmp_ev_asc(b, a); }
 
-int rec_q_events(rec_pool_t *p, int cam, int type, uint64_t from, uint64_t to, int newest_first, int limit,
+static int q_events(rec_pool_t *p, int cam, int type, uint64_t from, uint64_t to, int newest_first, int limit,
                  rec_event_t **out)
 {
     if (!p->members) return events_one(p, cam, type, from, to, newest_first, limit, out);
@@ -468,7 +469,7 @@ static int cmp_pl_asc(const void *a, const void *b)
 
 static int cmp_pl_desc(const void *a, const void *b) { return cmp_pl_asc(b, a); }
 
-int rec_q_plates(rec_pool_t *p, int cam, uint64_t from, uint64_t to, const char *match, int newest_first, int limit,
+static int q_plates(rec_pool_t *p, int cam, uint64_t from, uint64_t to, const char *match, int newest_first, int limit,
                  rec_plate_q_t **out)
 {
     if (!p->members) return plates_one(p, cam, from, to, match, newest_first, limit, out);
@@ -581,7 +582,7 @@ static uint8_t *read_moof(int fd, uint32_t off, mp4_moof_t *m, uint32_t *len)
     return b;
 }
 
-int rec_q_plan(rec_pool_t *p, int cam, int stream, uint64_t from, uint64_t to, int max, int cont, rec_plan_t *pl)
+static int q_plan(rec_pool_t *p, int cam, int stream, uint64_t from, uint64_t to, int max, int cont, rec_plan_t *pl)
 {
     memset(pl, 0, sizeof *pl);
     cref_t *cs;
@@ -854,4 +855,67 @@ int rec_q_export_sidx(const rec_plan_t *pl, int gaps, mp4_buf_t *out)
     }
     mp4_box_close(out, box);
     return out->err ? -1 : 0;
+}
+
+/* ---- channels in and out, the store's numbers inside (rec_ids.h) ---------------------- */
+
+/* A channel no camera number of the store is mapped to: nothing recorded. */
+#define STORE_CAM(cam, none) \
+    int st_ = rec_ids_store1(cam);    \
+    if (st_ < 0) return none
+
+int rec_q_days(rec_pool_t *p, int cam, int stream, int year, int month, uint32_t *mask)
+{
+    *mask = 0;
+    STORE_CAM(cam, 0);
+    return q_days(p, st_, stream, year, month, mask);
+}
+
+int rec_q_spans(rec_pool_t *p, int cam, int stream, uint64_t from, uint64_t to, rec_span_t **out)
+{
+    *out = NULL;
+    STORE_CAM(cam, 0);
+    return q_spans(p, st_, stream, from, to, out);
+}
+
+int rec_q_events(rec_pool_t *p, int cam, int type, uint64_t from, uint64_t to, int newest_first, int limit,
+                 rec_event_t **out)
+{
+    *out = NULL;
+    STORE_CAM(cam, 0);
+    int n = q_events(p, st_, type, from, to, newest_first, limit, out), k = 0;
+    /* A store number no channel has now (a camera a Mode took off): its
+     * events are not any channel's. One map for all of them. */
+    rec_ids_map_t m;
+    rec_ids_get(&m);
+    for (int i = 0; i < n; ++i) {
+        int c = rec_ids_m_chan1(&m, (*out)[i].cam);
+        if (c < 0) continue;
+        (*out)[k] = (*out)[i];
+        (*out)[k++].cam = (uint8_t)c;
+    }
+    return n < 0 ? n : k;
+}
+
+int rec_q_plates(rec_pool_t *p, int cam, uint64_t from, uint64_t to, const char *match, int newest_first, int limit,
+                 rec_plate_q_t **out)
+{
+    *out = NULL;
+    STORE_CAM(cam, 0);
+    int n = q_plates(p, st_, from, to, match, newest_first, limit, out), k = 0;
+    rec_ids_map_t m;
+    rec_ids_get(&m);
+    for (int i = 0; i < n; ++i) {
+        int c = rec_ids_m_chan1(&m, (*out)[i].pl.cam);
+        if (c < 0) continue;
+        (*out)[k] = (*out)[i];
+        (*out)[k++].pl.cam = (uint8_t)c;
+    }
+    return n < 0 ? n : k;
+}
+
+int rec_q_plan(rec_pool_t *p, int cam, int stream, uint64_t from, uint64_t to, int max, int cont, rec_plan_t *pl)
+{
+    STORE_CAM(cam, (memset(pl, 0, sizeof *pl), 0));
+    return q_plan(p, st_, stream, from, to, max, cont, pl);
 }

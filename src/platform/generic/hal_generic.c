@@ -2,16 +2,54 @@
 /* hal_generic.c — the platform without media hardware: any Linux host or
  * cloud instance. Channels ingest and record; nothing is decoded or shown,
  * and status goes to the log (frontend_headless.c). */
+#define _POSIX_C_SOURCE 200809L
 #include "hal.h"
 #include "hal_capture.h"
 #include "hal_decoder.h"
 #include "hal_display.h"
 #include "hal_audio.h"
 
-static const hal_caps_t g_caps = { .name = "generic" };
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+/* The Mode's budgets: an NVR of vigild's channels. VIGIL_GENERIC_ANALOG=N
+ * makes it a made-up hybrid DVR of N analog inputs instead, for trying
+ * the Mode page and /api/v1/system/mode on a host: the figures are invented
+ * (N inputs at 1080N, eight IP 1080P cameras decoded), and the memory
+ * split is not set (no osmem). Its inputs start only with a file to play
+ * (VIGIL_GENERIC_CAPTURE, below). */
+static const hal_mode_budget_t g_nvr = { .ip_max = 64 };
+static hal_mode_budget_t g_dvr = {
+    .analog_fmts = HAL_FMT_BIT(HAL_FMT_960H) | HAL_FMT_BIT(HAL_FMT_720P) | HAL_FMT_BIT(HAL_FMT_1080N) |
+                   HAL_FMT_BIT(HAL_FMT_1080P),
+    .analog_fmt = HAL_FMT_720P,
+    .ip_fmts = HAL_FMT_BIT(HAL_FMT_1080P) | HAL_FMT_BIT(HAL_FMT_4M) | HAL_FMT_BIT(HAL_FMT_5M),
+    .mixed = 1, .ip_max = 16,
+    .dec_px_s = 8ull * 1920 * 1080 * 25,
+};
+static hal_caps_t g_caps = { .name = "generic", .mode = &g_nvr };
+static pthread_once_t g_once = PTHREAD_ONCE_INIT;
+
+static void caps_init(void)
+{
+    const char *e = getenv("VIGIL_GENERIC_ANALOG");
+    int n = e ? atoi(e) : 0;
+    if (n <= 0 || n > 16) return;
+    g_dvr.analog_inputs = n;
+    g_dvr.enc_px_s = (uint64_t)n * 960 * 1080 * 25 * 5 / 4;
+    g_caps.capture = n;
+    g_caps.mode = &g_dvr;
+}
 
 int hal_init(unsigned w, unsigned h, const vg_mode_t *out) { (void)w; (void)h; (void)out; return 0; }
-const hal_caps_t *hal_caps(void) { return &g_caps; }
+const hal_caps_t *hal_caps(void)
+{
+    pthread_once(&g_once, caps_init);
+    return &g_caps;
+}
 void hal_shutdown(void) {}
 void hal_keep_screen(void) {}
 
@@ -32,9 +70,182 @@ void hal_dec_reset(int ch) { (void)ch; }
 void hal_dec_close(int ch) { (void)ch; }
 void hal_dec_stats(hal_dec_stats_t *out) { *out = (hal_dec_stats_t){ 0, 0, -1, -1 }; }
 
-int  hal_cap_start(int in, int ch, hal_cap_cb cb, void *user) { (void)in; (void)ch; (void)cb; (void)user; return -1; }
-void hal_cap_stop(int in) { (void)in; }
-int  hal_cap_signal(int in) { (void)in; return 0; }
+/* ---- a made-up DVR's inputs, for the host tests -------------------------------------
+ *
+ * With VIGIL_GENERIC_ANALOG=N and VIGIL_GENERIC_CAPTURE=<an H.264
+ * elementary stream>, each input "encodes" that file: its access units in
+ * a loop at 25 a second (the sub-stream the same, or
+ * VIGIL_GENERIC_CAPTURE_SUB's), as a board's encoder hands them over.
+ * VIGIL_GENERIC_SIGNAL names a file of a character per input, 1 a
+ * camera's signal, 0 none (read at each status; none: all have one);
+ * VIGIL_GENERIC_CAPTURE_JPEG a JPEG every snapshot of an input returns. */
+
+#define CAP_MAX 16
+
+typedef struct {
+    pthread_mutex_t lock;
+    pthread_t thr;
+    int       running;
+    volatile int stop;
+    hal_cap_cb cb;
+    void     *user;
+    uint8_t  *data;                 /* the file */
+    size_t    len;
+} fake_in_t;
+
+static fake_in_t g_in[2][CAP_MAX] = {
+    [0][0 ... CAP_MAX - 1] = { .lock = PTHREAD_MUTEX_INITIALIZER },
+    [1][0 ... CAP_MAX - 1] = { .lock = PTHREAD_MUTEX_INITIALIZER },
+};
+
+static uint8_t *read_file(const char *path, size_t *len)
+{
+    FILE *f = path && *path ? fopen(path, "rb") : NULL;
+    if (!f) return NULL;
+    size_t cap = 1 << 16, n = 0;
+    uint8_t *b = malloc(cap);
+    while (b) {
+        size_t r = fread(b + n, 1, cap - n, f);
+        n += r;
+        if (n < cap) break;
+        uint8_t *nb = realloc(b, cap *= 2);
+        if (!nb) {
+            free(b);
+            b = NULL;
+        } else {
+            b = nb;
+        }
+    }
+    fclose(f);
+    *len = n;
+    return b;
+}
+
+/* The next NAL unit's start code at or after `at` (its first byte after
+ * 00 00 01); len when none. */
+static size_t nal_next(const uint8_t *d, size_t len, size_t at)
+{
+    for (size_t i = at; i + 3 <= len; ++i)
+        if (d[i] == 0 && d[i + 1] == 0 && d[i + 2] == 1) return i + 3;
+    return len;
+}
+
+/* An access unit starts at an AUD, SPS or PPS, or at a slice whose
+ * first_mb_in_slice is 0 (its ue(v)'s first bit 1) after a slice. */
+static void *fake_main(void *arg)
+{
+    fake_in_t *f = arg;
+    const uint8_t *d = f->data;
+    size_t len = f->len, at = nal_next(d, len, 0), start = at >= 3 ? at - 3 : 0;
+    int had_slice = 0;
+    uint64_t pts = 0;
+    while (!f->stop) {
+        if (at >= len) {
+            at = nal_next(d, len, 0);
+            start = at - 3;
+            had_slice = 0;
+            continue;
+        }
+        size_t next = nal_next(d, len, at), end = next < len ? next - 3 : len;
+        while (end > at && d[end - 1] == 0) --end;
+        int type = d[at] & 0x1F, slice = type == 1 || type == 5;
+        int first = slice && at + 1 < len && (d[at + 1] & 0x80);
+        if (had_slice && (type == 9 || type == 7 || type == 8 || first)) {
+            vg_au_t au = { .codec = VG_CODEC_H264, .data = d + start, .len = (at - 3) - start, .pts_us = pts };
+            while (au.len && au.data[au.len - 1] == 0 && au.len > 4) --au.len;
+            f->cb(f->user, &au);
+            pts += 40000;
+            nanosleep(&(struct timespec){ 0, 40 * 1000000L }, NULL);
+            start = at - 3;
+            had_slice = 0;
+        }
+        had_slice |= slice;
+        at = next;
+    }
+    return NULL;
+}
+
+static int fake_start(int sub, int in, hal_cap_cb cb, void *user)
+{
+    if (in < 0 || in >= CAP_MAX || in >= g_caps.capture) return -1;
+    const char *path = getenv(sub && getenv("VIGIL_GENERIC_CAPTURE_SUB") ? "VIGIL_GENERIC_CAPTURE_SUB"
+                                                                          : "VIGIL_GENERIC_CAPTURE");
+    fake_in_t *f = &g_in[sub][in];
+    pthread_mutex_lock(&f->lock);
+    int rc = -1;
+    if (!f->running && (f->data = read_file(path, &f->len)) != NULL && nal_next(f->data, f->len, 0) < f->len) {
+        f->cb = cb;
+        f->user = user;
+        f->stop = 0;
+        rc = pthread_create(&f->thr, NULL, fake_main, f) == 0 ? 0 : -1;
+        f->running = rc == 0;
+    }
+    if (rc < 0 && !f->running) {
+        free(f->data);
+        f->data = NULL;
+    }
+    pthread_mutex_unlock(&f->lock);
+    return rc;
+}
+
+static void fake_stop(int sub, int in)
+{
+    if (in < 0 || in >= CAP_MAX) return;
+    fake_in_t *f = &g_in[sub][in];
+    pthread_mutex_lock(&f->lock);
+    if (f->running) {
+        f->stop = 1;
+        pthread_join(f->thr, NULL);
+        f->running = 0;
+        free(f->data);
+        f->data = NULL;
+    }
+    pthread_mutex_unlock(&f->lock);
+}
+
+int  hal_cap_start(int in, int ch, hal_cap_cb cb, void *user) { (void)ch; return fake_start(0, in, cb, user); }
+void hal_cap_stop(int in) { fake_stop(0, in); }
+int  hal_cap_sub_start(int in, hal_cap_cb cb, void *user) { return fake_start(1, in, cb, user); }
+void hal_cap_sub_stop(int in) { fake_stop(1, in); }
+
+void hal_cap_status(int in, hal_cap_status_t *st)
+{
+    memset(st, 0, sizeof *st);
+    if (in < 0 || in >= g_caps.capture) return;
+    char buf[CAP_MAX + 2] = "";
+    FILE *f = getenv("VIGIL_GENERIC_SIGNAL") ? fopen(getenv("VIGIL_GENERIC_SIGNAL"), "r") : NULL;
+    if (f) {
+        if (!fgets(buf, sizeof buf, f)) buf[0] = 0;
+        fclose(f);
+    }
+    st->known = 1;
+    st->signal = (int)strlen(buf) <= in || buf[in] != '0';
+    if (st->signal) {
+        snprintf(st->format, sizeof st->format, "test input");
+        st->w = 640;
+        st->h = 360;
+    }
+}
+
+int hal_cap_signal(int in)
+{
+    hal_cap_status_t st;
+    hal_cap_status(in, &st);
+    return st.signal;
+}
+
+int hal_cap_jpeg(int in, unsigned char **jpeg, size_t *len, int timeout_ms)
+{
+    (void)timeout_ms;
+    *jpeg = NULL;
+    *len = 0;
+    if (in < 0 || in >= CAP_MAX || !g_in[0][in].running) return -1;
+    *jpeg = read_file(getenv("VIGIL_GENERIC_CAPTURE_JPEG"), len);
+    return *jpeg ? 0 : -1;
+}
+
+/* The mode does not change what this platform does. */
+void hal_mode_set(const hal_run_mode_t *m) { (void)m; }
 
 /* No picture to read back: the zero channel shows the UI over black. */
 void hal_display_grab_keep(int on) { (void)on; }

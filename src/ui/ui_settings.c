@@ -93,21 +93,25 @@ int ui_set_channels(int *chans, int max, uint64_t *has_cam)
     return n;
 }
 
-lv_obj_t *ui_set_chan_btn(lv_obj_t *parent, int ch, uint64_t has_cam)
+lv_obj_t *ui_set_chan_btn(lv_obj_t *parent, int ch, uint64_t has_cam, unsigned need)
 {
     lv_obj_t *b = ui_chan_btn(parent, ch);
-    if (ch < 0 || ch >= 64 || !(has_cam >> ch & 1)) ui_chan_btn_unset(b);
+    char why[96];
+    if (ui_chan_lacks(ch, need, why, sizeof why)) ui_chan_btn_refuse(b, why);
+    else if (ch < 0 || ch >= 64 || !(has_cam >> ch & 1)) ui_chan_btn_unset(b);
     return b;
 }
 
-lv_obj_t *ui_set_chan_pick(ui_set_t *s, lv_obj_t *parent, const char *first, int sel)
+lv_obj_t *ui_set_chan_pick(ui_set_t *s, lv_obj_t *parent, const char *first, int sel, unsigned need)
 {
     int chans[UI_MAX_CHANNELS];
     uint64_t has = 0;
     int n = ui_set_channels(chans, UI_MAX_CHANNELS, &has);
     lv_obj_t *row = ui_chan_pick(parent, ui_set_group(s), first, chans, n, sel);
     for (int i = 0; i < n; ++i)
-        if (!(has >> i & 1)) ui_chan_btn_unset(lv_obj_get_child(row, i + (first ? 1 : 0)));
+        if (!(has >> i & 1) && !ui_chan_lacks(chans[i], need, NULL, 0))
+            ui_chan_btn_unset(lv_obj_get_child(row, i + (first ? 1 : 0)));
+    ui_chan_pick_need(row, first != NULL, chans, n, need);
     return row;
 }
 

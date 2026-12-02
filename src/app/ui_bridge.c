@@ -335,6 +335,7 @@ static int sections_build(void)
             u->help = f->help ? f->help : "";
             u->live = f->live;
             u->required = f->required;
+            u->hidden = f->internal;
             u->secret = f->secret != SCHEMA_PLAIN;
             switch (f->type) {
             case SCHEMA_STRING:
@@ -890,7 +891,10 @@ int ui_bridge_init(ui_model_t *m)
     const hal_caps_t *c = hal_caps();
     memset(m, 0, sizeof *m);
     m->role = c->capture ? "DVR" : "NVR";
-    m->channels = c->max_channels > 0 && c->max_channels < CHANNEL_MAX ? c->max_channels : CHANNEL_MAX;
+    /* The mode's channels: analog inputs and IP cameras (Operation > Mode). */
+    ui_mode_bridge_init(m);
+    m->channels = ui_mode_channels();
+    if (m->channels <= 0) m->channels = c->max_channels > 0 && c->max_channels < CHANNEL_MAX ? c->max_channels : CHANNEL_MAX;
     if (m->channels > UI_MAX_CHANNELS) m->channels = UI_MAX_CHANNELS;
     m->fixed_tiles = c->fixed_tiles;
     m->max_in_kbps = c->max_in_kbps;

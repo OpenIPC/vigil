@@ -1,0 +1,79 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* afe_plan.h — a recorder mode's analog part on a board's decoder chips:
+ * which input format a resolution class means, the picture each port
+ * makes of it, and how many inputs a port carries. SoC-neutral: the SoC
+ * says how fast a port may run and how many it captures; the platform
+ * wires the ports to its capture unit (docs/afe.md, "Wiring it into
+ * hi3520dv200").
+ *
+ * A class is the format's short name (afe_fmt_info()->name), the Mode's
+ * columns: "D1", "960H", "720P", "1080P", ..., and the half-width
+ * pictures "720N" and "1080N", which are AHD 720P and 1080P inputs on an
+ * X-format port. The frame rate and the colour system are not part of a
+ * class: PAL / 25 fps unless asked for NTSC / 30 (`rate30`); the signal
+ * (AHD, TVI, CVI) is the one asked for where the chip takes it, AHD
+ * otherwise. */
+#ifndef VIGIL_AFE_PLAN_H
+#define VIGIL_AFE_PLAN_H
+
+#include "afe.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define AFE_PLAN_PORTS (AFE_MAX_CHIPS * AFE_MAX_PORTS)
+
+typedef struct {
+    afe_fmt_t in;               /* every input's format */
+    afe_fmt_t pic;              /* the picture a port makes of each: `in`, or its half width */
+    int       half;             /* X-format ports */
+    int       mux;              /* inputs a port carries: 1, 2 or 4 */
+    int       inputs;           /* inputs in use: the board's first, chip after chip */
+    unsigned  rate_khz;         /* each port's byte rate */
+    int       nport;            /* ports in use, in the order the capture unit takes them */
+    struct {
+        uint8_t chip, port;     /* devs[chip]'s port (0-based) */
+        int8_t  in[4];          /* the board's inputs in its slots (0-based; -1 none) */
+    } port[AFE_PLAN_PORTS];
+} afe_plan_t;
+
+/* The input format of class `name` that the chip takes: `rate30` NTSC /
+ * 30 fps, else PAL / 25; `signal` AFE_SIG_AHD, _TVI or _CVI (AFE_SIG_NONE
+ * or one it does not take for that class: AHD, then TVI, then CVI). The
+ * half-width classes need X-format ports (caps->half_width); *half (may
+ * be NULL) is set for them. AFE_FMT_NONE when the chip has nothing. */
+afe_fmt_t afe_fmt_for(const afe_caps_t *caps, const char *name, int rate30, int signal, int *half);
+
+/* The plan for `inputs` of the board's inputs (the chips `devs[0..n)` in
+ * order) at class `name`: the fewest inputs a port that carries them on
+ * at most `max_ports` ports (the SoC's capture devices; 0: no limit),
+ * each port at most `max_khz` (0: no limit; one clock edge). 0, or
+ * AFE_EUNSUP (a chip does not take the class), AFE_ECOMBO (no
+ * multiplexing fits the limits), AFE_EINVAL. */
+int afe_plan(const afe_dev_t *devs, int n, const char *name, int inputs, int rate30, int signal, unsigned max_khz,
+             int max_ports, afe_plan_t *p);
+
+/* Sets the chips, initialised (afe_init), up for the plan: every input
+ * of every chip at its format (the unused ones idle at it), and the
+ * plan's ports as afe_setup would set them. 0, or the first error with
+ * the chip in *failed. */
+int afe_plan_apply(afe_dev_t *devs, int n, const afe_plan_t *p, int *failed);
+
+/* From what the inputs report (afe_detect, one per input; AFE_FMT_NONE
+ * where nothing is detected), the frame-rate family and the signal most
+ * of those of class `name` (or of its full-width class) are in: *rate30
+ * and *signal are left alone when none is. Returns how many matched. */
+int afe_plan_vote(const afe_fmt_t *seen, int n, const char *name, int *rate30, int *signal);
+
+/* What the inputs a plan of `inputs` uses report (afe_detect), in the
+ * plan's order (chip by chip, as afe_plan places them), into seen[]: the
+ * unused inputs have no say in the vote, so a camera left on one cannot
+ * pick the active inputs' frame rate or signal. Returns how many. */
+int afe_plan_seen(afe_dev_t *devs, int n, int inputs, afe_fmt_t *seen);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* VIGIL_AFE_PLAN_H */

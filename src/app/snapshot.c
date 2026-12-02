@@ -12,6 +12,7 @@
 #include "channel.h"
 #include "config.h"
 #include "events.h"
+#include "hal_capture.h"
 #include "hal_display.h"
 #include "jpeg_enc.h"
 #include "log.h"
@@ -211,6 +212,22 @@ static int by_nvr(const vigil_config_t *c, int ch, unsigned char **jpeg, size_t 
     return 0;
 }
 
+/* ---- from a local input ------------------------------------------------------------ */
+
+/* A DVR board's analog input: its whole picture as the platform's own
+ * JPEG encoder makes it (hal_cap_jpeg), at the captured size. */
+static int by_input(const config_camera_t *cam, unsigned char **jpeg, size_t *len, char *err, size_t cap)
+{
+    long long t0 = mono_ms();
+    if (hal_cap_jpeg(cam->addr.channel, jpeg, len, STILL_MS) < 0) {
+        snprintf(err, cap, "no picture from local input %d", cam->addr.channel + 1);
+        return -1;
+    }
+    vg_log("input %d: snapshot from the platform's encoder in %lld ms (%zu KiB)", cam->addr.channel + 1,
+           mono_ms() - t0, *len >> 10);
+    return 0;
+}
+
 /* ---- taking one ----------------------------------------------------------------- */
 
 /* `dec` >= 0: the picture of that decoder (the platform's channel),
@@ -236,6 +253,21 @@ static int take_cfg(const vigil_config_t *c, int ch, int dec, snapshot_src_t src
     pthread_mutex_unlock(&g_onvif_lock);
     if (dec >= 0)
         src = SNAPSHOT_NVR;
+    /* A local input has no camera to ask: "camera" and "auto" are the
+     * input's own picture, "nvr" what its tile shows. */
+    char ierr[160] = "";
+    if (dec < 0 && src != SNAPSHOT_NVR && cam_is(&c->cameras[ch].addr, "capture")) {
+        if (by_input(&c->cameras[ch], jpeg, len, ierr, sizeof ierr) == 0) {
+            snprintf(used, ucap, "input");
+            return 0;
+        }
+        if (src == SNAPSHOT_CAMERA) {
+            *status = 503;
+            snprintf(err, cap, "%s", ierr);
+            return -1;
+        }
+        src = SNAPSHOT_NVR;
+    }
     if (src == SNAPSHOT_AUTO && none_for)
         snprintf(cerr, sizeof cerr, "it has no snapshot of its own (asked again in %ld s)", none_for);
     else if (src != SNAPSHOT_NVR) {
@@ -263,6 +295,7 @@ static int take_cfg(const vigil_config_t *c, int ch, int dec, snapshot_src_t src
     }
     *status = 503;
     if (cerr[0]) snprintf(err, cap, "the camera: %s; %s", cerr, nerr);
+    else if (ierr[0]) snprintf(err, cap, "%s; %s", ierr, nerr);
     else snprintf(err, cap, "%s", nerr);
     return -1;
 }

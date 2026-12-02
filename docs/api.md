@@ -126,8 +126,8 @@ defaults, commented.
 | `cameras[].time_sync` | `off`, `on` | `off` | Set the camera's clock to the recorder's local time when it connects and twice a day, where its protocol can: a dahua camera (`global.setCurrentTime`). Changes without reconnecting the streams. |
 | `cameras[].record_sub` | `off`, `on` | `off` | Record its sub-stream too, beside the main stream and by the same schedule ([recording.md](recording.md#sub-streams)): for playback over slow links, four cameras at once, an H.264 copy of an H.265 camera, a low-resolution copy kept longer. Changes without reconnecting the streams. The Schedule page sets it per channel; an empty slot (`protocol: ""`) keeps it, and `POST /api/v1/channels/N/assign` keeps it for the camera put there. |
 | `record.path` | absolute path, no `.` or `..` | `""` | For older files and tests; not on the screen or the web page. Where recording goes is automatic: a directory (`rec`) on each disk, array or share in `record_targets` (set to Record in Disk Manager). With `record_targets` empty, this is the one pool's directory ([recording.md](recording.md)). Empty: none. Used only on a disk: see [Where recordings may go](#where-recordings-may-go). |
-| `record.segment` | integer 10..3600 | 60 | Local inputs only (a DVR board's own encoder, recorded as files of their own): segment length in seconds. |
-| `record.keep` | integer 0..64 | 3 | Local inputs only: segments kept per camera; 0 keeps all (the free-space reserve still applies). 64 is what the segment writer can track. |
+| `record.segment` | integer 10..3600 | 60 | Not used: every camera, a DVR board's own inputs too, is recorded into the pool. Kept so that older files load. |
+| `record.keep` | integer 0..64 | 3 | Not used, as `record.segment`. |
 | `record.allow_rootfs` | boolean | `false` | Test-only: count the root filesystem as a disk, for the host tests that record into the build tree. Not on the screen or the web page; the recorder records only onto disks (SATA, USB) and network shares, never onto a board's flash. |
 | `record.on_full` | `overwrite` or `stop` | `overwrite` | A full disk: the oldest recordings make room, or recording stops (`REC disk full`) until there is room. |
 | `record.chunk_mb` | integer 4..1024 | 256 | The pool's chunk size in MiB, set when the pool is made (an existing pool keeps its own). |
@@ -279,8 +279,7 @@ why (`rec_state`), and the store looks again every 10 s, so recording
 starts by itself once the disk is mounted. While recording, the directory is
 looked at again every 5 s, so a disk that goes away stops recording before
 a chunk could be written on the mount point left behind; the store then
-waits for it the same way. (A local input recorded as segment files looks
-before every new segment, and after a failed write.) The
+waits for it the same way. The
 configuration is not changed: `record.path` stays what was set.
 
 **Several targets** (`record_targets`, `record_groups`;
@@ -1130,11 +1129,17 @@ Still pictures of the cameras, in JPEG. A picture comes from:
   emulation of the SSR621Q's Cortex-A7: 50-80 ms for 480x360, 240-390 ms
   for 960x720).
 - `auto`: the camera, else the recorder.
+- **a local input** (`capture`, a DVR board's analog camera): there is no
+  camera to ask, so `camera` and `auto` take the input's whole picture as
+  the platform's own JPEG encoder makes it (hi3520dv200: a VENC JPEG
+  channel bound to the input's VI channel for one picture), at the
+  captured size; `nvr`, or `auto` when that fails, the tile's picture as
+  for a decoded camera.
 
 ### `GET /api/v1/channels/<n>/snapshot.jpg`
 
 `?source=auto|camera|nvr` (default `auto`). `200` with `image/jpeg` and
-`X-Vigil-Source: camera/netip`, `camera/onvif`, `camera/url` (`snapshot_path`) or `nvr`;
+`X-Vigil-Source: camera/netip`, `camera/onvif`, `camera/url` (`snapshot_path`), `input` (a local input) or `nvr`;
 `404` no camera on channel n (or a disabled one); `503` no picture to be
 had (`{"error": "the camera: ...; no picture: the channel is not being
 decoded ..."}`, both reasons); `502` the camera failed with `source=camera`;
@@ -1207,7 +1212,7 @@ Errors are `{"error": "…"}`; validation errors add a list:
 | `GET /api/v1/status` | Platform, uptime, configuration generation, one entry per camera. |
 | `GET /api/v1/config` | The configuration in force, passwords redacted. |
 | `PUT /api/v1/config` | Replace the whole configuration. Sections and keys it omits get their defaults. |
-| `GET /api/v1/config/<section>` | One section (`cameras`, `record`, `snapshot`, `schedule`, `quota`, `nas`, `ddns`, `upnp`, `smtp`, `alarm`, `alarm_rules`, `alarm_actions`, `time`, `ui`, `display`, `live`, `api`, `discovery`, `qos`, `rtsp_server`, `onvif_server`, `netip_server`). |
+| `GET /api/v1/config/<section>` | One section (`mode`, `cameras`, `record`, `snapshot`, `schedule`, `quota`, `nas`, `ddns`, `upnp`, `smtp`, `alarm`, `alarm_rules`, `alarm_actions`, `time`, `ui`, `display`, `live`, `api`, `discovery`, `qos`, `rtsp_server`, `onvif_server`, `netip_server`). |
 | `PUT /api/v1/config/<section>` | Replace one section; the others stay. |
 | `GET /api/v1/schema` | Every setting: type, default, limits, label, help. |
 | `GET /api/v1/ws` | WebSocket: pushed status, events, alarms and configuration changes. |
@@ -1242,6 +1247,8 @@ Errors are `{"error": "…"}`; validation errors add a list:
 | `GET /api/v1/record/…` | The recordings: status, days, spans, events, MSE pieces, export ([Recordings](#recordings)). |
 | `… /api/v1/backup/…` | Video backups to the recorder's disks and shares: destinations, search, jobs ([Video backup](#video-backup)). |
 | `GET /api/v1/logs/...` | The alarm, operation and system logs ([Logs](#logs)). |
+| `GET /api/v1/system/mode` | The recorder's Mode: the one in force and every one the platform can run ([Mode](#mode)). |
+| `PUT /api/v1/system/mode` | Apply a mode (the cameras move, the memory split, a reboot), or with `dry_run` say what it would do. |
 
 A `PUT` is validated as a whole (every error is reported, at most 16 listed,
 `more_errors` counts the rest); unknown keys are errors here, to catch
@@ -1313,6 +1320,22 @@ For example:
   ]
 }
 ```
+
+`mode` is the [Mode](#mode) in force (`{"id": "4x720p+2xip1080p",
+"analog": 4, "ip": 2}`), and each channel says its `kind`, `analog` (a
+local input, `capture`) or `ip`, and its `caps`, what it can do:
+`analytics` (the camera's AI: people, vehicles, plates), `camset` (its own
+image, encoding and OSD settings), `ptz`, `talk` and `camera_events`. An IP
+camera has them all (whether the camera itself does is asked of it, as
+before); an analog input none yet. A channel without a camera has its
+mode's kind: the first `analog` channels are analog.
+
+An analog input's status follows its signal as the board's decoder chip
+reports it, read about once a second (`hal_cap_status`): without a camera
+on the input, `status` is `no_video` and `state` "no signal", though the
+platform's encoder still sends (and records) its blank picture; with
+one, `main.state` is the format detected on it (`"AHD 720P25"`), and the
+events say `no signal` and `signal` as it goes and comes.
 
 `uptime` is seconds since the API started, `time` the board's clock (Unix
 time). One channel per camera slot, in tile order (an empty slot, a camera
@@ -1719,6 +1742,81 @@ reboot. `{"level": "factory"}`: OpenIPC's `firstboot` after vigild stops,
 the whole overlay erased, then a reboot. Answer `{"level", "rebooting"}`;
 `409` (`unmanaged`) where vigild does not manage the system (the factory
 reset, the network). Recordings stay.
+
+## Mode
+
+The recorder's channel mode, as on the screen's Operation > Mode
+([ui.md](ui.md), Operation > Mode): how many analog inputs it runs at which
+resolution (a DVR board's), and how many IP cameras, of which class where
+the platform offers classes. The platform declares what it can run at once
+(`hal_mode.h`: its analog inputs and the formats their decoder chip takes,
+its encoder's and decoder's pixel rates, its channels, its media memory)
+and vigild offers every mode that fits ([architecture.md](architecture.md#mode-and-capabilities)).
+A mode's id is its parts: `4x720p`, `4x960h+2xip1080p`, `2x1080p+1xip4mp`;
+an NVR's is a channel count, `8xip`. Formats: `d1`, `720n`, `960h`,
+`720p`, `1080n`, `1080p`, `3mp`, `4mp`, `5mp`.
+
+Analog inputs are always the first channels (CAM1.., `protocol: capture`,
+`channel` 0..), the IP cameras after them. A new analog count moves the IP
+cameras: they keep their order (and their gaps, when they fit so), those
+without room are taken off; each camera's schedule, quota, disk group and
+alarm rules follow it, and its recordings stay its own (`cameras[].rec_id`:
+the number the store keeps them under, [recording.md](recording.md)).
+
+Applying a mode reboots the recorder: on OpenIPC the media memory (MMZ) is
+what Linux's `osmem` in the U-Boot environment leaves of `totalmem`
+(`load_hisilicon`), and a mode needs its own split, so vigild sets
+`fw_setenv osmem <N>M` where the platform splits its memory that way, saves
+the configuration and reboots. On a system vigild does not manage (not
+OpenIPC) it saves the mode and says to restart vigild. Needs `system`.
+
+The configuration keeps the mode in its `mode` section (`analog`,
+`analog_format`, `ip`, `ip_format`; `ip: -1`, the default, is "none chosen
+yet": the platform's own, every channel it has, or on a DVR board with
+capture cameras every input at the platform's format). It changes only
+here: a `PUT /api/v1/config` or `/config/mode` that changes it is refused
+(`mode`: "changed through /api/v1/system/mode"); one without it keeps it.
+While a mode is chosen, `cameras` must keep to it (CAM1..CAMn capture
+inputs 0..n-1 in order, no capture camera after them, nothing past its
+channels).
+
+### `GET /api/v1/system/mode`
+
+```json
+{ "current": { "id": "4x720p", "name": "4x720P", "analog": 4, "analog_format": "720p",
+               "ip": 0, "ip_format": "", "chosen": false },
+  "platform": { "analog_inputs": 4, "analog_formats": ["960h", "720p", "1080n", "1080p"],
+                "ip_formats": ["1080p"], "mixed": false, "channels_max": 4, "memory_split": true,
+                "reboots": true, "memory_mb": 128, "linux_mb": 64 },
+  "modes": [ { "id": "2x1080p", "name": "2x1080P", "analog": 2, "analog_format": "1080p", "ip": 0,
+               "ip_format": "", "verified": false, "current": false, "media_mb": 64, "linux_mb": 64 },
+             { "id": "4x720p", "name": "4x720P", "analog": 4, "analog_format": "720p", "ip": 0,
+               "ip_format": "", "verified": true, "current": true, "media_mb": 64, "linux_mb": 64 } ] }
+```
+
+`chosen`: false while no mode was chosen (the platform's own). `refused`
+(with it): the file's mode does not fit this platform (another board's
+file), and why; the platform's own runs. `verified`: the mode ran on such a
+board; the others fit the chips' ratings but have not run yet.
+`media_mb`/`linux_mb`: the split it sets, where the platform splits its
+memory (`memory_split`); `reboots`: applying reboots (a managed system).
+
+### `PUT /api/v1/system/mode`
+
+`{"id": "4x720p+2xip1080p"}` (or `analog`, `analog_format`, `ip`,
+`ip_format`), with `"dry_run": true` to see what it would do. The answer:
+
+```json
+{ "mode": { "id": "4x720p+2xip1080p", "name": "4x720P + 2xIP 1080P", "analog": 4, "...": "..." },
+  "moved": [ { "from": 1, "to": 5, "name": "Gate" }, { "from": 2, "to": 6, "name": "Yard" } ],
+  "dropped": [ { "camera": 3, "name": "Garage" } ],
+  "media_mb": 80, "linux_mb": 176, "rebooting": true }
+```
+
+`400` a mode the platform cannot run (`errors[0].message` says why: "more
+than the encoder takes", "at most 4 channels", ...); `409` while a firmware
+upgrade, a disk change, a scan or a video backup is under way; `500` when
+`fw_setenv` or the save failed (nothing changed: osmem is put back).
 
 ## Logs
 

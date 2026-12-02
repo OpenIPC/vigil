@@ -14,6 +14,8 @@
 
 #include "api_int.h"
 #include "config.h"
+#include "config_mode.h"
+#include "hal.h"
 #include "mgmt.h"
 #include "mgmt_p2p.h"
 #include "sys.h"
@@ -1331,8 +1333,206 @@ static int job(struct mg_connection *conn, const char *m, const char *id)
     return send_json(conn, 200, d);
 }
 
+
+/* ---- the recorder's Mode: /api/v1/system/mode (docs/api.md) ------------------------------ */
+
+static const hal_mode_budget_t *mode_budget(void)
+{
+    static hal_mode_budget_t tmp;       /* only for a platform declaring none: the same every time */
+    return chmode_budget(hal_caps(), CHANNEL_MAX, &tmp);
+}
+
+static void mode_fields(cJSON *o, const chmode_row_t *r)
+{
+    char id[CHMODE_ID_MAX], name[64];
+    chmode_row_id(r, id, sizeof id);
+    chmode_row_name(r, name, sizeof name);
+    cJSON_AddStringToObject(o, "id", id);
+    cJSON_AddStringToObject(o, "name", name);
+    cJSON_AddNumberToObject(o, "analog", r->analog);
+    cJSON_AddStringToObject(o, "analog_format", r->analog ? chmode_fmt_key(r->afmt) : "");
+    cJSON_AddNumberToObject(o, "ip", r->ip);
+    cJSON_AddStringToObject(o, "ip_format", r->ip ? chmode_fmt_key(r->ipfmt) : "");
+}
+
+static cJSON *fmt_list(uint32_t bits)
+{
+    cJSON *a = cJSON_CreateArray();
+    for (int f = 1; f < HAL_FMT_N; ++f)
+        if (bits & HAL_FMT_BIT(f)) cJSON_AddItemToArray(a, cJSON_CreateString(chmode_fmt_key((hal_fmt_t)f)));
+    return a;
+}
+
+static int mode_get(struct mg_connection *conn)
+{
+    const hal_mode_budget_t *b = mode_budget();
+    unsigned total = 0, os = 0;
+    mgmt_mode_mem(&total, &os);
+    vigil_config_t *c = malloc(sizeof *c);
+    chmode_row_t *rows = malloc(CHMODE_ROWS_MAX * sizeof *rows);
+    cJSON *d = cJSON_CreateObject();
+    if (!c || !rows || !d) {
+        free(c);
+        free(rows);
+        cJSON_Delete(d);
+        return send_error(conn, 500, "out of memory", NULL);
+    }
+    config_get(c);
+    chmode_row_t cur;
+    char why[160] = "";
+    int rc = config_mode_row(c, b, total, &cur, why, sizeof why);
+    cJSON *o = cJSON_AddObjectToObject(d, "current");
+    mode_fields(o, &cur);
+    cJSON_AddBoolToObject(o, "chosen", rc == 1);
+    if (rc < 0) cJSON_AddStringToObject(o, "refused", why);     /* the file's mode does not fit here */
+    o = cJSON_AddObjectToObject(d, "platform");
+    cJSON_AddNumberToObject(o, "analog_inputs", b->analog_inputs);
+    cJSON_AddItemToObject(o, "analog_formats", fmt_list(b->analog_fmts));
+    cJSON_AddItemToObject(o, "ip_formats", fmt_list(b->ip_fmts));
+    cJSON_AddBoolToObject(o, "mixed", b->mixed);
+    cJSON_AddNumberToObject(o, "channels_max", b->channels_max);
+    cJSON_AddBoolToObject(o, "memory_split", b->split);
+    cJSON_AddBoolToObject(o, "reboots", sys_managed());
+    cJSON_AddNumberToObject(o, "memory_mb", total ? total : b->mem_mb);
+    cJSON_AddNumberToObject(o, "linux_mb", os);
+    int n = chmode_catalogue(b, total, CHANNEL_MAX, rows, CHMODE_ROWS_MAX);
+    cJSON *a = cJSON_AddArrayToObject(d, "modes");
+    for (int i = 0; i < n; ++i) {
+        cJSON *m = cJSON_CreateObject();
+        mode_fields(m, &rows[i]);
+        cJSON_AddBoolToObject(m, "verified", chmode_verified(b, &rows[i]));
+        cJSON_AddBoolToObject(m, "current", chmode_row_eq(&rows[i], &cur));
+        unsigned mmz = 0, lin = 0;
+        if (b->split && chmode_split(b, &rows[i], total, &mmz, &lin) == 0) {
+            cJSON_AddNumberToObject(m, "media_mb", mmz);
+            cJSON_AddNumberToObject(m, "linux_mb", lin);
+        }
+        cJSON_AddItemToArray(a, m);
+    }
+    free(rows);
+    free(c);
+    return send_json(conn, 200, d);
+}
+
+/* PUT {"id": "4x720p+2xip1080p"} (or analog, analog_format, ip, ip_format);
+ * "dry_run": true answers what it would do and changes nothing. */
+/* A field of a mode request, checked as it is given: a count a whole
+ * number in 0..max, a format one of chmode's keys or "". Absent: `dflt`.
+ * 0, or -1 with the reason in `why`. */
+static int mode_count(const cJSON *doc, const char *k, int max, int *out, char *why, size_t cap)
+{
+    const cJSON *v = cJSON_GetObjectItemCaseSensitive(doc, k);
+    *out = 0;
+    if (!v) return 0;
+    if (!cJSON_IsNumber(v) || v->valuedouble != (double)(int)v->valuedouble || v->valuedouble < 0 ||
+        v->valuedouble > max) {
+        snprintf(why, cap, "a whole number, 0..%d", max);
+        return -1;
+    }
+    *out = (int)v->valuedouble;
+    return 0;
+}
+
+static int mode_fmt(const cJSON *doc, const char *k, hal_fmt_t *out, char *why, size_t cap)
+{
+    const cJSON *v = cJSON_GetObjectItemCaseSensitive(doc, k);
+    *out = HAL_FMT_NONE;
+    if (!v) return 0;
+    if (!cJSON_IsString(v) || (v->valuestring[0] && (*out = chmode_fmt_parse(v->valuestring)) == HAL_FMT_NONE)) {
+        snprintf(why, cap, "one of d1, 720n, 960h, 720p, 1080n, 1080p, 3mp, 4mp, 5mp, or \"\"");
+        return -1;
+    }
+    return 0;
+}
+
+static int mode_put(struct mg_connection *conn)
+{
+    cJSON *doc = body_json(conn);
+    if (!doc) return 400;
+    /* What would reboot the recorder is taken only as it is meant: a
+     * field of the wrong type or out of range is refused, not read as its
+     * default (a dry_run of "yes" is no dry run of false). */
+    chmode_row_t row = { 0 };
+    char why[120] = "";
+    const char *bad = NULL;
+    const cJSON *jid = cJSON_GetObjectItemCaseSensitive(doc, "id");
+    const cJSON *jdry = cJSON_GetObjectItemCaseSensitive(doc, "dry_run");
+    if (jdry && !cJSON_IsBool(jdry)) {
+        bad = "dry_run";
+        snprintf(why, sizeof why, "true or false");
+    } else if (jid) {
+        if (!cJSON_IsString(jid) || chmode_row_parse(jid->valuestring, &row) < 0) {
+            bad = "id";
+            snprintf(why, sizeof why, "a mode's id: 4x720p, 4x960h+2xip1080p, 8xip");
+        }
+    } else if (!has(doc, "analog") && !has(doc, "ip")) {
+        bad = "id";
+        snprintf(why, sizeof why, "a mode: its id, or analog, analog_format, ip, ip_format");
+    } else if (mode_count(doc, "analog", CHANNEL_MAX, &row.analog, why, sizeof why) < 0) {
+        bad = "analog";
+    } else if (mode_fmt(doc, "analog_format", &row.afmt, why, sizeof why) < 0) {
+        bad = "analog_format";
+    } else if (mode_count(doc, "ip", 64, &row.ip, why, sizeof why) < 0) {
+        bad = "ip";
+    } else if (mode_fmt(doc, "ip_format", &row.ipfmt, why, sizeof why) < 0) {
+        bad = "ip_format";
+    }
+    int dry = cJSON_IsTrue(jdry);
+    cJSON_Delete(doc);
+    if (bad) return bad_request(conn, bad, why);
+    const hal_mode_budget_t *b = mode_budget();
+    char err[240] = "";
+    chmode_plan_t plan;
+    unsigned mmz = 0, os = 0;
+    int rc = mgmt_mode_preview(b, &row, &plan, &mmz, &os, err, sizeof err);
+    if (rc != MGMT_OK) return answer(conn, rc, "id", err);
+    vigil_config_t *c = malloc(sizeof *c);
+    if (!c) return send_error(conn, 500, "out of memory", NULL);
+    config_get(c);
+    cJSON *d = cJSON_CreateObject();
+    cJSON *o = cJSON_AddObjectToObject(d, "mode");
+    mode_fields(o, &row);
+    cJSON *mv = cJSON_AddArrayToObject(d, "moved");
+    for (int i = 0; i < plan.n_old; ++i) {
+        int to = plan.new_of_old[i];
+        if (to < 0 || to == i || !c->cameras[i].addr.protocol[0] || cam_is(&c->cameras[i].addr, "capture")) continue;
+        cJSON *x = cJSON_CreateObject();
+        cJSON_AddNumberToObject(x, "from", i + 1);
+        cJSON_AddNumberToObject(x, "to", to + 1);
+        cJSON_AddStringToObject(x, "name", c->cameras[i].name);
+        cJSON_AddItemToArray(mv, x);
+    }
+    cJSON *dr = cJSON_AddArrayToObject(d, "dropped");
+    for (int i = 0; i < plan.n_dropped; ++i) {
+        cJSON *x = cJSON_CreateObject();
+        cJSON_AddNumberToObject(x, "camera", plan.dropped[i] + 1);
+        cJSON_AddStringToObject(x, "name", c->cameras[plan.dropped[i]].name);
+        cJSON_AddItemToArray(dr, x);
+    }
+    free(c);
+    if (mmz) cJSON_AddNumberToObject(d, "media_mb", mmz);
+    if (os) cJSON_AddNumberToObject(d, "linux_mb", os);
+    if (dry) return send_json(conn, 200, d);
+    rc = mgmt_mode_apply(b, &row, api_request_user(), err, sizeof err);
+    if (rc != MGMT_OK) {
+        cJSON_Delete(d);
+        return answer(conn, rc, "id", err);
+    }
+    cJSON_AddBoolToObject(d, "rebooting", sys_managed());
+    if (err[0]) cJSON_AddStringToObject(d, "message", err);
+    return send_json(conn, 200, d);
+}
+
+static int mode_req(struct mg_connection *conn, const char *m)
+{
+    if (get(m)) return mode_get(conn);
+    if (is(m, "PUT")) return mode_put(conn);
+    return method_not_allowed(conn, "GET, HEAD, PUT");
+}
+
 int api_mgmt_request(struct mg_connection *conn, const char *uri, const char *m)
 {
+    if (!strcmp(uri, "/api/v1/system/mode")) return mode_req(conn, m);
     if (!strncmp(uri, "/api/v1/system/firmware", 23) && (!uri[23] || uri[23] == '/')) return api_fw_request(conn, uri, m);
     if (!strcmp(uri, "/api/v1/network/ethernet")) return ethernet(conn, m);
     if (!strcmp(uri, "/api/v1/network/ethernet/confirm") || !strcmp(uri, "/api/v1/network/ethernet/revert")) {

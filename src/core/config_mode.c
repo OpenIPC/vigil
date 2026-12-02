@@ -1,0 +1,208 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* config_mode.c — the recorder's Mode in the configuration (config_mode.h). */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "config_mode.h"
+
+static int capture_cams(const vigil_config_t *c)
+{
+    int n = 0;
+    for (int i = 0; i < c->n_cameras && i < CHANNEL_MAX; ++i) n += cam_is(&c->cameras[i].addr, "capture");
+    return n;
+}
+
+int config_mode_row(const vigil_config_t *c, const hal_mode_budget_t *b, unsigned mem_mb, chmode_row_t *row,
+                    char *why, size_t cap)
+{
+    if (why && cap) why[0] = 0;
+    if (c->mode.ip >= 0) {
+        chmode_row_t r = { c->mode.analog, chmode_fmt_parse(c->mode.analog_format), c->mode.ip,
+                           chmode_fmt_parse(c->mode.ip_format) };
+        if (chmode_check(b, &r, mem_mb, CHANNEL_MAX, why, cap) == 0) {
+            *row = r;
+            return 1;
+        }
+        *row = chmode_default(b, capture_cams(c), CHANNEL_MAX);
+        return -1;
+    }
+    *row = chmode_default(b, capture_cams(c), CHANNEL_MAX);
+    return 0;
+}
+
+void config_mode_set(config_mode_t *m, const chmode_row_t *row)
+{
+    memset(m, 0, sizeof *m);
+    m->analog = row->analog;
+    snprintf(m->analog_format, sizeof m->analog_format, "%s", row->analog ? chmode_fmt_key(row->afmt) : "");
+    m->ip = row->ip;
+    snprintf(m->ip_format, sizeof m->ip_format, "%s", row->ip ? chmode_fmt_key(row->ipfmt) : "");
+}
+
+static void kinds(const vigil_config_t *c, int *kind, int *input)
+{
+    for (int i = 0; i < CHANNEL_MAX; ++i) {
+        const cam_addr_t *a = &c->cameras[i].addr;
+        int has = i < c->n_cameras && a->protocol[0];
+        kind[i] = !has ? CHMODE_SLOT_EMPTY : cam_is(a, "capture") ? CHMODE_SLOT_ANALOG : CHMODE_SLOT_IP;
+        input[i] = kind[i] == CHMODE_SLOT_ANALOG ? a->channel : -1;
+    }
+}
+
+int config_mode_plan(const vigil_config_t *c, const chmode_row_t *cur, const chmode_row_t *row, chmode_plan_t *p)
+{
+    int kind[CHANNEL_MAX], input[CHANNEL_MAX];
+    kinds(c, kind, input);
+    int n = c->n_cameras < CHANNEL_MAX ? c->n_cameras : CHANNEL_MAX;
+    return chmode_renumber(kind, input, n, cur->analog, row, p);
+}
+
+/* A camera as an item of the cameras section has it by default. */
+static void camera_defaults(config_camera_t *cam)
+{
+    memset(cam, 0, sizeof *cam);
+    const schema_section_t *sec = schema_section(&config_schema, "cameras");
+    for (int i = 0; sec && i < sec->n_fields; ++i) {
+        const schema_field_t *f = &sec->fields[i];
+        char *at = (char *)cam + f->off;
+        if (f->type == SCHEMA_STRING || f->type == SCHEMA_ENUM) snprintf(at, f->size, "%s", f->def_str ? f->def_str : "");
+        else memcpy(at, &f->def_int, sizeof(int));
+    }
+}
+
+/* "1,3,5" through `map` (old 0-based -> new, -1 gone), sorted. */
+static void remap_list(char *s, size_t cap, const int *map)
+{
+    if (!strcmp(s, "all")) return;
+    uint32_t bits = config_channels_bits(s), out = 0;
+    for (int c = 0; c < CHANNEL_MAX; ++c)
+        if (bits >> c & 1 && map[c] >= 0) out |= 1u << map[c];
+    size_t n = 0;
+    s[0] = 0;
+    for (int c = 0; c < CHANNEL_MAX && n < cap; ++c)
+        if (out >> c & 1) n += (size_t)snprintf(s + n, cap - n, "%s%d", n ? "," : "", c + 1);
+}
+
+int config_mode_apply(vigil_config_t *c, const chmode_row_t *row, const chmode_plan_t *p)
+{
+    if (chmode_row_channels(row) > CHANNEL_MAX) return -1;
+    int oid[CHANNEL_MAX], kind[CHANNEL_MAX], input[CHANNEL_MAX];
+    config_rec_ids(c, oid);
+    kinds(c, kind, input);
+    config_camera_t *old = malloc(sizeof c->cameras);
+    if (!old) return -1;
+    memcpy(old, c->cameras, sizeof c->cameras);
+    int n_old = c->n_cameras < CHANNEL_MAX ? c->n_cameras : CHANNEL_MAX;
+
+    /* map[old] = new slot, or -1. A channel set up ahead of its camera
+     * (empty) keeps its number when that is still an empty IP channel. */
+    int map[CHANNEL_MAX], taken[CHANNEL_MAX] = { 0 };
+    for (int i = 0; i < CHANNEL_MAX; ++i) map[i] = i < n_old ? p->new_of_old[i] : -1;
+    for (int i = 0; i < CHANNEL_MAX; ++i)
+        if (map[i] >= 0) taken[map[i]] = 1;
+    for (int i = 0; i < CHANNEL_MAX; ++i)
+        if (kind[i] == CHMODE_SLOT_EMPTY && i >= row->analog && i < chmode_row_channels(row) && !taken[i]) {
+            map[i] = i;
+            taken[i] = 1;
+        }
+
+    /* The store numbers: moved cameras keep theirs; a new analog input
+     * gets one no camera had (nor one taken off before), so it does not
+     * inherit anyone's video; the numbers of the cameras taken off are
+     * retired, so that their recordings stay no channel's. */
+    uint32_t retired = config_channels_bits(c->mode.rec_retired);
+    int used[CHANNEL_MAX + 1] = { 0 }, nid[CHANNEL_MAX] = { 0 };
+    for (int i = 0; i < CHANNEL_MAX; ++i)
+        if (map[i] >= 0 && oid[i] > 0) {
+            nid[map[i]] = oid[i];
+            used[oid[i]] = 2;
+        }
+    for (int i = 0; i < n_old; ++i)
+        if (kind[i] != CHMODE_SLOT_EMPTY && oid[i] > 0 && !used[oid[i]]) {
+            used[oid[i]] = 1;
+            retired |= 1u << (oid[i] - 1);
+        }
+    for (int r = 1; r <= CHANNEL_MAX; ++r)
+        if (retired >> (r - 1) & 1 && !used[r]) used[r] = 1;
+
+    memset(c->cameras, 0, sizeof c->cameras);
+    int n = 0;
+    for (int i = 0; i < n_old; ++i) {
+        int to = map[i];
+        if (to < 0 || kind[i] == CHMODE_SLOT_EMPTY) continue;
+        c->cameras[to] = old[i];
+        if (to + 1 > n) n = to + 1;
+    }
+    for (int k = 0; k < row->analog; ++k) {
+        config_camera_t *cam = &c->cameras[k];
+        if (p->from_analog[k] < 0) {
+            camera_defaults(cam);
+            snprintf(cam->addr.protocol, sizeof cam->addr.protocol, "capture");
+            cam->enabled = 1;
+            int r = 1;
+            while (r <= CHANNEL_MAX && used[r]) ++r;
+            if (r > CHANNEL_MAX)
+                for (r = 1; r <= CHANNEL_MAX && used[r] == 2; ++r) {}
+            nid[k] = r <= CHANNEL_MAX ? r : 0;
+            if (r <= CHANNEL_MAX) used[r] = 2;
+        }
+        cam->addr.channel = k;
+        if (k + 1 > n) n = k + 1;
+    }
+    for (int k = 0; k < n; ++k)
+        if (c->cameras[k].addr.protocol[0]) {
+            c->cameras[k].rec_id = nid[k];
+            if (nid[k] > 0) retired &= ~(1u << (nid[k] - 1));
+        }
+    c->n_cameras = n;
+    free(old);
+
+    /* Everything that names a channel follows it. */
+    int ns = 0;
+    for (int i = 0; i < c->n_schedules; ++i) {
+        int k = c->schedule[i].camera - 1;
+        if (k < 0 || k >= CHANNEL_MAX || map[k] < 0) continue;
+        c->schedule[ns] = c->schedule[i];
+        c->schedule[ns++].camera = map[k] + 1;
+    }
+    c->n_schedules = ns;
+    for (int i = 0; i < c->n_quotas; ++i) remap_list(c->quota[i].cameras, sizeof c->quota[i].cameras, map);
+    for (int i = 0; i < c->n_rec_groups; ++i)
+        remap_list(c->rec_group[i].cameras, sizeof c->rec_group[i].cameras, map);
+    int nr = 0;
+    for (int i = 0; i < c->n_alarm_rules; ++i) {
+        config_alarm_rule_t *r = &c->alarm_rule[i];
+        int k = r->camera - 1;
+        if (r->camera > 0 && (k >= CHANNEL_MAX || map[k] < 0)) continue;
+        if (r->camera > 0) r->camera = map[k] + 1;
+        remap_list(r->record_cameras, sizeof r->record_cameras, map);
+        int pk = r->ptz_camera - 1;
+        r->ptz_camera = pk >= 0 && pk < CHANNEL_MAX && map[pk] >= 0 ? map[pk] + 1 : 0;
+        c->alarm_rule[nr++] = *r;
+    }
+    c->n_alarm_rules = nr;
+    config_mode_set(&c->mode, row);
+    config_channels_list(retired, c->mode.rec_retired, sizeof c->mode.rec_retired);
+    return 0;
+}
+
+int config_chan_analog(const vigil_config_t *c, const chmode_row_t *row, int ch)
+{
+    if (ch < 0 || ch >= CHANNEL_MAX) return 0;
+    const cam_addr_t *a = &c->cameras[ch].addr;
+    if (ch < c->n_cameras && a->protocol[0]) return cam_is(a, "capture");
+    return ch < row->analog;
+}
+
+unsigned config_chan_caps(const vigil_config_t *c, const chmode_row_t *row, int ch)
+{
+    return chmode_caps(config_chan_analog(c, row, ch));
+}
+
+int config_analog_sub(const vigil_config_t *c)
+{
+    for (int i = 0; i < c->n_cameras && i < CHANNEL_MAX; ++i)
+        if (cam_is(&c->cameras[i].addr, "capture") && !strcmp(c->cameras[i].record_sub, "on")) return 1;
+    return 0;
+}

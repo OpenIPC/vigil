@@ -7,11 +7,6 @@
  * pu8Addr[1] .. u32Len[1]) into one Annex-B access unit -> callback ->
  * ReleaseStream. Keyframes are recognised downstream from the NAL types
  * (au_norm), so no VENC-specific frame type is needed here.
- *
- * Known limitation on the lab DVR (hi3520dv200, MPP V2.0.5.1): VENC channel
- * creation fails with 0xa007800c (NOMEM) because the h264e module allocates
- * buffers libmpi then tries to mmap; see hi_video_pipe.c. Until that is
- * solved no thread here ever receives data.
  */
 #define _POSIX_C_SOURCE 200809L
 #include <errno.h>
