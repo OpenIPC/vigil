@@ -103,13 +103,31 @@ static void env_back(const char *name, unsigned mb, char *err, size_t cap)
     if (n + 1 < cap) snprintf(err + n, cap - n, "; and %s was not put back: %s", name, e);
 }
 
+/* Is `v` (what follows mem=) osmem's value and nothing else up to the
+ * next blank: ${osmem}, ${osmem:-default}, \\${osmem} (as saved from a
+ * shell), $(osmem)? ${osmemory} or ${osmem}x is another value. */
+static int osmem_ref(const char *v)
+{
+    const char *e;
+    if (!strncmp(v, "$(osmem)", 8)) e = v + 8;
+    else {
+        if (*v == '\\') ++v;
+        if (strncmp(v, "${osmem", 7)) return 0;
+        v += 7;
+        if (*v == ':') v += strcspn(v, "} \t");
+        if (*v != '}') return 0;
+        e = v + 1;
+    }
+    return !*e || *e == ' ' || *e == '\t';
+}
+
 int mgmt_mode_bootargs_ok(const char *bootargs, char *why, size_t cap)
 {
     if (why && cap) why[0] = 0;
     for (const char *p = bootargs; p && (p = strstr(p, "mem=")) != NULL; p += 4) {
         if (p != bootargs && p[-1] != ' ' && p[-1] != '\t') continue;     /* osmem=, mmz=...mem= */
         const char *v = p + 4;
-        if (!strncmp(v, "${osmem", 7) || !strncmp(v, "$(osmem)", 8) || !strncmp(v, "\\${osmem", 9)) continue;
+        if (osmem_ref(v)) continue;
         if (why) snprintf(why, cap, "U-Boot's bootargs give the kernel mem=%.*s, not ${osmem}", (int)strcspn(v, " \t"), v);
         return 0;
     }

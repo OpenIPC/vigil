@@ -138,6 +138,14 @@ void test_sys_mode(void)
               mgmt_mode_bootargs_ok("mem=${osmem:-32M} console=ttyAMA0 mmz=anonymous,0,0x84000000,64M", why, sizeof why) &&
               mgmt_mode_bootargs_ok("console=ttyAMA0 panic=20", why, sizeof why) && mgmt_mode_bootargs_ok("", why, sizeof why),
           "bootargs with ${osmem}, or no mem= at all, pass it on");
+    CHECK(mgmt_mode_bootargs_ok("mem=$(osmem) console=ttyAMA0", why, sizeof why) &&
+              mgmt_mode_bootargs_ok("mem=\\${osmem}", why, sizeof why),
+          "$(osmem) and an escaped ${osmem} too");
+    CHECK(!mgmt_mode_bootargs_ok("mem=${osmemory} console=ttyAMA0", why, sizeof why) &&
+              !mgmt_mode_bootargs_ok("mem=${osmem}x console=ttyAMA0", why, sizeof why) &&
+              !mgmt_mode_bootargs_ok("mem=${osmem", why, sizeof why) &&
+              !mgmt_mode_bootargs_ok("mem=$(osmem_old)", why, sizeof why),
+          "another variable, or more after it, does not");
     CHECK(!mgmt_mode_bootargs_ok("console=ttyAMA0 mem=64M root=/dev/mtdblock3", why, sizeof why) &&
               strstr(why, "mem=64M"), "a fixed mem= does not: %s", why);
 
