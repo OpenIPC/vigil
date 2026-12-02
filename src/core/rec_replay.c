@@ -20,6 +20,7 @@
 #define PLAN_SPAN_US    (366ull * 86400 * 1000000)
 #define REV_WINDOW_US   (120ull * 1000000)
 #define REV_SPAN_MAX_US (31ull * 86400 * 1000000)       /* nothing for this long before: the start */
+#define PROBE_BACK_US   10000ull        /* back from a span's end: past its fragments' ms truncation */
 
 struct rr {
     rec_pool_t *(*pool)(void);
@@ -441,9 +442,13 @@ int rr_probe(rec_pool_t *p, int cam, int stream, uint64_t at_us, int dir, rr_for
             free(sp);
             return -1;
         }
-        uint64_t end = sp[n - 1].to_us;
+        uint64_t end = sp[n - 1].to_us, start = sp[n - 1].from_us;
         free(sp);
-        if (end <= at) at = end > 1000 ? end - 1000 : 0;
+        /* The plan's fragments end in whole milliseconds, each time cut
+         * short (up to 2 ms early against the span's end): asked at or
+         * just before the end, a plan from there found nothing, and
+         * GetRecordings lost a camera's sound now and then. */
+        if (at + PROBE_BACK_US > end) at = end > start + PROBE_BACK_US ? end - PROBE_BACK_US : start;
     }
     /* from 0: the oldest there is, however old */
     uint64_t to = at ? at + PLAN_SPAN_US : UINT64_MAX;
