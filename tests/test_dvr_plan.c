@@ -141,18 +141,18 @@ static void test_vi(const afe_dev_t *d)
               vi.h == 720 && vi.sub_w == 640 && vi.sub_h == 360 && vi.fps == 25 && vi.devs == 3,
           "4x720P: VI 2-mux in 720P mode, 1280x720, sub 640x360");
     CHECK(vi.in[0].chn == 0 && vi.in[1].chn == 2 && vi.in[2].chn == 4 && vi.in[3].chn == 6 && vi.in[1].way == 1 &&
-              vi.in[2].dev == 1 && vi.in[3].way == 1 && vi.in[0].minor && vi.in[1].minor,
-          "channels 0/2 on device 0, 4/6 on device 1 (SAMPLE_VI_MODE_4_720P), each with a minor output");
+              vi.in[2].dev == 1 && vi.in[3].way == 1,
+          "channels 0/2 on device 0, 4/6 on device 1 (SAMPLE_VI_MODE_4_720P)");
+    CHECK(hi_dvr_jpeg_buf(vi.w, vi.h) >= 1280 * 720, "the JPEG channel's buffer: jpege.ko's minimum, w x h");
     afe_plan(d, 1, "1080P", 2, 1, AFE_SIG_NONE, HI_DVR_PORT_KHZ, HI_DVR_VI_DEVS, &p);
     CHECK(hi_dvr_vi(&p, &vi) == 0 && vi.mux == 1 && vi.in[0].chn == 0 && vi.in[1].chn == 4 && vi.in[1].dev == 1 &&
-              vi.w == 1920 && vi.sub_w == 960 && vi.sub_h == 540 && vi.in[0].minor && vi.fps == 30,
-          "2x1080P30: channels 0 and 4, sub 960x540 (channel 0's minor goes to 960)");
+              vi.w == 1920 && vi.sub_w == 960 && vi.sub_h == 540 && vi.fps == 30,
+          "2x1080P30: channels 0 and 4, sub 960x540");
     afe_plan(d, 1, "960H", 4, 0, AFE_SIG_NONE, HI_DVR_PORT_KHZ, HI_DVR_VI_DEVS, &p);
     CHECK(hi_dvr_vi(&p, &vi) == 0 && !vi.hd && vi.interlaced && vi.w == 960 && vi.h == 576 && vi.sub_w == 480 &&
               vi.sub_h == 288, "4x960H: D1 mode, interlaced, 960x576, sub 480x288");
     afe_plan(d, 1, "960H", 4, 0, AFE_SIG_NONE, HI_DVR_PORT_KHZ, 1, &p);
-    CHECK(hi_dvr_vi(&p, &vi) == 0 && vi.mux == 4 && vi.in[3].chn == 3 && vi.in[3].way == 3 && !vi.in[1].minor &&
-              vi.in[2].minor, "4-mux: channels 0-3, the odd ones without a minor output");
+    CHECK(hi_dvr_vi(&p, &vi) == 0 && vi.mux == 4 && vi.in[3].chn == 3 && vi.in[3].way == 3, "4-mux: channels 0-3");
     afe_plan(d, 1, "1080P", 4, 0, AFE_SIG_NONE, 0, 0, &p);
     p.nport = 3;
     CHECK(hi_dvr_vi(&p, &vi) < 0, "three ports: VI has two");

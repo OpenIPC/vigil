@@ -36,12 +36,11 @@ typedef struct {
     int      hd;                    /* VI_PORTMODE_720P (HD byte rates); else VI_PORTMODE_D1 */
     int      interlaced;            /* CVBS: VI_SCAN_INTERLACED, both fields */
     unsigned w, h;                  /* each input's picture: VI's capture, the main encoder's */
-    unsigned sub_w, sub_h;          /* the sub-stream's: VI's minor channel, a quarter */
+    unsigned sub_w, sub_h;          /* the sub-stream's, a quarter: its VPSS group's PRE0 channel scales to it */
     unsigned fps;                   /* 25 or 30 */
     unsigned devs;                  /* bit per VI device in use */
     struct {
         int dev, chn, way;          /* VI device, channel and way (the slot in the multiplex) */
-        int minor;                  /* the channel has a minor (scaled-down) output */
     } in[HI_DVR_IN_MAX];
 } hi_dvr_vi_t;
 
@@ -88,6 +87,10 @@ uint64_t hi_dvr_mmz_bytes(const hi_dvr_vi_t *vi, int ip, unsigned ip_w, unsigned
 
 /* The encoders' stream buffers (u32BufSize) for a picture of w x h. */
 uint32_t hi_dvr_stream_buf(unsigned w, unsigned h);
+/* The JPEG channel's: at least the picture's pixels, which jpege.ko asks
+ * for ("JPEGE_CreateChn: Buffer [460800] not enough!At least 921600" for
+ * 1280x720, and CreateChn's 0xa0078003). */
+uint32_t hi_dvr_jpeg_buf(unsigned w, unsigned h);
 
 /* The Mode's budgets for this board: `devs[0..n)` its decoder chips
  * (n 0: an NVR). The formats are those a plan exists for, all the

@@ -25,8 +25,8 @@ int hi_video_pipe_plan(const hal_run_mode_t *m, afe_plan_t *p, hi_dvr_vi_t *vi);
 
 /* The chips set up for `m` (the inputs' cameras pick 25 or 30 fps and
  * the signal), the encoders, VI (the bus's bit order found), a VPSS group
- * per input, the inputs' signal read once a second. `sub`: VI's minor
- * outputs set for sub-streams. 0, or -1 when VI or VPSS failed (an
+ * per input, the inputs' signal read once a second. `sub`: each group's
+ * sub-stream channel enabled too. 0, or -1 when VI or VPSS failed (an
  * encoder that failed leaves its input unrecorded); stop it anyway. */
 int  hi_video_pipe_start(const hal_run_mode_t *m, int sub);
 void hi_video_pipe_stop(void);

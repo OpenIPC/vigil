@@ -39,13 +39,9 @@ int hi_dvr_vi(const afe_plan_t *p, hi_dvr_vi_t *vi)
             if (in < 0) continue;
             if (in >= HI_DVR_IN_MAX) return -1;
             int chn = 4 * k + (p->mux == 2 ? 2 * s : s);
-            /* The minor outputs are on channels 4k (up to 960 wide) and
-             * 4k+2 (up to 640x720): SAMPLE_COMM_VI_GetSubChnSize. */
-            int minor = chn % 4 == 0 ? vi->sub_w <= 960 : chn % 4 == 2 ? vi->sub_w <= 640 && vi->sub_h <= 720 : 0;
             vi->in[in].dev = k;
             vi->in[in].chn = chn;
             vi->in[in].way = p->mux == 1 ? 0 : s;
-            vi->in[in].minor = minor;
             vi->devs |= 1u << k;
         }
     }
@@ -77,7 +73,7 @@ int hi_dvr_pools(const hi_dvr_vi_t *vi, int ip, hi_dvr_pool_t *out)
          * the tiles come from the same pool. */
         uint32_t pic = hi_dvr_pic_bytes(vi->w, vi->h), tile = hi_dvr_pic_bytes(TILE_W, TILE_H);
         out[k++] = (hi_dvr_pool_t){ pic > tile ? pic : tile, 5u * (unsigned)n };
-        /* The minor channels' quarter pictures, for the sub-streams' encoders. */
+        /* The quarter pictures VPSS makes for the sub-streams' encoders. */
         out[k++] = (hi_dvr_pool_t){ hi_dvr_pic_bytes(vi->sub_w, vi->sub_h), 3u * (unsigned)n };
     }
     /* The decoders' VPSS pictures for the tiles (the decoders make their
@@ -89,6 +85,8 @@ int hi_dvr_pools(const hi_dvr_vi_t *vi, int ip, hi_dvr_pool_t *out)
 }
 
 uint32_t hi_dvr_stream_buf(unsigned w, unsigned h) { return w * h * 3 / 4; }
+
+uint32_t hi_dvr_jpeg_buf(unsigned w, unsigned h) { return (w * h + 63) & ~63u; }
 
 /* hifb's video memory (load_hisilicon: vram0 8100, vram1 and vram2 1620,
  * vram3 32 KiB) and the private pool registered before the first VENC
@@ -105,7 +103,7 @@ uint64_t hi_dvr_mmz_bytes(const hi_dvr_vi_t *vi, int ip, unsigned ip_w, unsigned
     if (vi && vi->n) {
         b += VENC_PRIV_BYTES;
         b += (uint64_t)vi->n * (hi_dvr_stream_buf(vi->w, vi->h) + hi_dvr_stream_buf(vi->sub_w, vi->sub_h));
-        b += (uint64_t)vi->w * vi->h / 2;       /* the JPEG channel's buffer */
+        b += hi_dvr_jpeg_buf(vi->w, vi->h);     /* the JPEG channel's buffer */
     }
     /* A decoder: its reference and the picture being decoded (the
      * pictures shown are VPSS's, in the pools above), and its stream

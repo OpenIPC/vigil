@@ -14,7 +14,7 @@ Two HiSilicon recorder SoCs are supported. They share the display code in
 | SDK | Hi3536DV100_SDK_V2.0.2.0, linked statically | MPP V2.0.5.1 from the OpenIPC toolchain |
 | C library | glibc | musl |
 | UI format | ARGB8888 | RGB565 |
-| Status | verified on hardware | NVR verified on hardware; DVR: only 4x AHD 720P25 capture, display and encoding, through the vendor's chip driver ([Verified](#verified-1)) |
+| Status | verified on hardware | NVR verified on hardware; DVR: only 4x AHD 720P25 with vigil driving the NVP6134 (capture, display, main and sub-streams, JPEG snapshots, signal) ([Verified](#verified-1)) |
 
 On both, video and UI are separate hardware layers. VO shows the video
 (decoder or input → VPSS scaler → VO channel per tile). The UI is drawn in
@@ -365,14 +365,23 @@ chip's register banks). Per mode, `src/platform/hisilicon/hi3520dv200/`:
 - **Encoding:** an H.264 encoder per input bound straight to its VI
   channel at the captured size (2 Mbit/s at 720P, in proportion
   otherwise), and, when an input's sub-stream is recorded
-  (`record_sub`), VI's minor output at a quarter of the picture into a
-  second encoder. Their access units go into the recording pool like a
-  camera's.
+  (`record_sub`), its VPSS group's PRE0 channel, which scales to the
+  encoder bound to it (a quarter of the picture), into a second encoder,
+  as the SDK's 720p sample (`sample_venc`) takes its sub-stream. Not VI's
+  minor output: on Hi3520D that is "MixCap", the channel's frames shared
+  between the two outputs by frame rate, and its driver refuses a minor
+  height other than the capture's (`SetChnMinorAttr` 0xa0108003, illegal
+  parameter: "it must be same as stCapRect.u32Height:720 when enCapSel:2"
+  in `/dev/logmpp`). Their access units go into the recording pool like
+  a camera's.
 - **Signal:** each chip's video loss read once a second, an input's
   detected format every few seconds: the channel says "no signal"
   (status `no_video`) or its format (`AHD 720P25`).
 - **Snapshots** of an input: a JPEG channel bound to its VI channel for
-  one picture (`HI_MPI_VENC_StartRecvPicEx`), at the captured size.
+  one picture (`HI_MPI_VENC_StartRecvPicEx`), at the captured size. Its
+  stream buffer is at least the picture's pixels: `jpege.ko` refuses less
+  (`CreateChn` 0xa0078003, "Buffer [460800] not enough!At least 921600"
+  at 1280x720).
 - **Pools** (`hi_dvr_pools`): the histograms, five blocks of the
   captured picture an input (at least a 2x2 tile's size, for VPSS's
   tiles), three of the sub-stream's, and the decoders' 720p blocks (12
@@ -478,13 +487,25 @@ the chip set up by the vendor's `nvp6134_ex` (AHD 720P25, 2-mux 720P
 ports, through its `/dev/nc_vdec`): all four inputs live at 1280x720
 H.264 25 fps (`GET /api/v1/status`), the camera in CAM1's tile at its
 shape at 1080p, its stream decoded from `rtsp://…/ch1/main`. That is all
-that has run of the DVR. Not run on a board since: vigil setting the chip
-itself (the analog front end in the vendor driver's place), every format
-but AHD 720P25, analog inputs beside decoded cameras, the sub-streams
-(VI's minor outputs), the JPEG snapshots, the inputs' signal status, the
-pools as the mode sizes them, the memory split per mode, recording the
-inputs to a disk, NVP6114 boards. `scripts/hisilicon/hi3520dv200-board-test.sh`
-is the kit for the next run.
+that has run through the vendor's driver.
+2026-12-02, the same board and camera, vigil driving the chip itself
+([afe.md](../afe.md#verified): its registers against the vendor
+driver's) at 4x AHD 720P25, 2-mux, the vendor's module unloaded,
+vigild from NFS (`scripts/hisilicon/hi3520dv200-board-test.sh`, every
+check passed): the camera on HDMI, `rtsp://…/ch1/main` (1280x720) and
+`rtsp://…/ch1/sub` (640x360, 25 fps, VENC 8 bound to VPSS group 32's
+PRE0) decoded on a PC, inputs 2-4 "no signal", the snapshot from the
+VENC JPEG channel (1280x720, about 235 KiB; 0.9 s for the first, which
+creates the channel, then 80-280 ms in the log) with VI and the main
+encoder at 25.0 fps across five snapshots. MMZ: 5.4 of 96 MiB free
+(mem=32M), vigild's RSS 9.4 MiB, Linux's free memory 6.6 MiB with its
+caches. Snapshots read back from
+an analog input's tile (`?source=nvr`, VO's frame encoded here) are
+colour noise and take 2.5 s: VO's frame of a VPSS group fed by VI is not
+the SP420 that `hal_display_still` reads; not resolved. Not run on a
+board: every format but AHD 720P25, analog inputs beside decoded
+cameras, the memory split per mode, recording the inputs to a disk,
+NVP6114 boards.
 
 In emulation (qemu-bench's `hi3520dv200` machine with its VOU model, the
 SDK's modules; the machine has no decoder, VPSS or audio blocks, so no

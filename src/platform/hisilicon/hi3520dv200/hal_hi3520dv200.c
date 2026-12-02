@@ -5,7 +5,7 @@
  *
  * Per channel i, network camera:   VDEC chn i -> VPSS grp i -> VO chn i
  * Per analog input n, in channel i: VI -> VPSS grp HI_DVR_VPSS_ANALOG+n -> VO chn i
- *                                   VI -> VENC n (and VI minor -> VENC HI_DVR_VENC_SUB+n)
+ *                                   VI -> VENC n (and VPSS grp's PRE0 chn -> VENC HI_DVR_VENC_SUB+n)
  *
  * The decoder takes H.264 only (this SoC has no H.265 decoder) up to
  * 1920x2048; VDEC makes its own picture pool per channel. VPSS runs its channel in auto mode, scaling to the

@@ -7,17 +7,24 @@
  * the ports on its two BT.656 devices as the plan says (hi_dvr_plan.c:
  * devices, channels, ways), the bus's bit order found by trying (Xiongmai
  * wires it reversed). Per input: a VPSS group for its tile (bound to VO
- * by the HAL), the main stream's encoder bound straight to the VI channel
- * (VPSS on this SDK gives one output a group, which VO scales), and, when
- * the mode records sub-streams, VI's minor output at a quarter of the
- * picture into a second encoder. Snapshots: one JPEG channel, bound to
- * the input asked for, one picture at a time.
+ * by the HAL), the main stream's encoder bound straight to the VI channel,
+ * and, when the mode records sub-streams, the group's PRE0 channel scaled
+ * to a quarter of the picture into a second encoder. Snapshots: one JPEG
+ * channel, bound to the input asked for, one picture at a time.
+ *
+ * Not VI's minor output for the sub-stream: on Hi3520D it is the SDK's
+ * "MixCap" (SAMPLE_COMM_VI_MixCap_Start), frames shared between the two
+ * outputs by frame rate, and VIU_DRV_CheckChnAttr refuses a minor size
+ * that is not the capture's height ("invalid stDestSize.u32Height :360 ...
+ * it must be same as stCapRect.u32Height:720 when enCapSel:2", 0xa0108003).
+ * The SDK's 720p encoding sample takes its sub-stream from VPSS_PRE0_CHN.
  *
  * Written against the MPP V2.0.5.1 API, after the SDK's
- * SAMPLE_VI_MODE_4_720P (VI) and SAMPLE_COMM_VENC_SnapStart/SnapProcess
- * (JPEG). Run on a board: 4x AHD 720P25, 2-mux, through the vendor's
- * NVP6134 driver (OpenIPC/vigil#29); the AFE in its place, the other
- * formats, the sub-streams and the JPEG channel have not run yet.
+ * SAMPLE_VI_MODE_4_720P (VI), sample_venc's 1x720p (main and sub
+ * encoders) and SAMPLE_COMM_VENC_SnapStart/SnapProcess (JPEG). Run on the
+ * Xiongmai NVP6134 board at 4x AHD 720P25, 2-mux, with the AFE: capture,
+ * display, both encoders and the JPEG channel; the other formats have
+ * not run.
  */
 #define _POSIX_C_SOURCE 200809L
 #include <errno.h>
@@ -47,8 +54,8 @@
 #include "hi_video_pipe.h"
 
 #define VENC_EXIST     0xA0078004   /* HI_ERR_VENC_EXIST: a group or channel left by an earlier start */
-#define VI_MINOR(chn)  ((chn) + 16) /* VIU_SUB_CHN_START: a channel's minor output as a bind source */
-#define VPSS_CHN_OUT   0            /* one output channel a group */
+#define VPSS_CHN_OUT   0            /* VPSS_BSTR_CHN: the tile's picture, bound to VO */
+#define VPSS_CHN_SUB   2            /* VPSS_PRE0_CHN: the sub-stream's, scaled to its encoder (auto mode) */
 #define ENCODE_GOP_S   2
 
 /* ---- the decoder chips ------------------------------------------------------ */
@@ -205,13 +212,14 @@ void hi_video_pipe_status(int in, hal_cap_status_t *st)
 /* ---- VI ---------------------------------------------------------------------- */
 
 static hi_dvr_vi_t g_vi;            /* the plan in force (n 0: not up) */
-static int g_sub;                   /* minor outputs set: sub-streams possible */
+static int g_sub;                   /* the groups' sub-stream channels enabled */
 
 static struct {
     unsigned vi_devs;               /* VI devices enabled */
     unsigned vi_chns;               /* bit per input: its VI channel enabled */
     unsigned vpss;                  /* ... its VPSS group created */
     unsigned vpss_up;               /* ... and started */
+    unsigned vpss_sub;              /* ... its sub-stream's VPSS channel enabled */
     unsigned venc;                  /* ... its main encoder created and registered */
     unsigned venc_sub;              /* ... its sub-stream's encoder, bound */
     unsigned bound_vpss, bound_venc;
@@ -281,15 +289,6 @@ static int vi_up(int rev)
         if ((rc = HI_MPI_VI_SetChnAttr(chn, &a)) != HI_SUCCESS) {
             fprintf(stderr, "VI: SetChnAttr(%d) %ux%u 0x%x\n", chn, g_vi.w, g_vi.h, rc);
             continue;
-        }
-        /* The minor output, a quarter of the picture, for the sub-stream:
-         * set before the channel is enabled, as the SDK's D1+CIF samples do. */
-        if (g_sub && g_vi.in[i].minor) {
-            VI_CHN_ATTR_S mi = a;
-            mi.stDestSize.u32Width = g_vi.sub_w;
-            mi.stDestSize.u32Height = g_vi.sub_h;
-            if ((rc = HI_MPI_VI_SetChnMinorAttr(chn, &mi)) != HI_SUCCESS)
-                fprintf(stderr, "VI: SetChnMinorAttr(%d) %ux%u 0x%x\n", chn, g_vi.sub_w, g_vi.sub_h, rc);
         }
         if (rebound && (rc = HI_MPI_VI_EnableChn422to420(chn)) != HI_SUCCESS)
             fprintf(stderr, "VI: EnableChn422to420(%d) 0x%x\n", chn, rc);
@@ -361,8 +360,21 @@ static int vpss_bringup(void)
         VPSS_CHN_ATTR_S ca;
         memset(&ca, 0, sizeof ca);
         if ((rc = HI_MPI_VPSS_SetChnAttr(grp, VPSS_CHN_OUT, &ca)) != HI_SUCCESS ||
-            (rc = HI_MPI_VPSS_EnableChn(grp, VPSS_CHN_OUT)) != HI_SUCCESS ||
-            (rc = HI_MPI_VPSS_StartGrp(grp)) != HI_SUCCESS) {
+            (rc = HI_MPI_VPSS_EnableChn(grp, VPSS_CHN_OUT)) != HI_SUCCESS) {
+            fprintf(stderr, "VPSS: group %d start 0x%x\n", grp, rc);
+            continue;
+        }
+        /* The sub-stream's channel, enabled with the others before the
+         * group starts (SAMPLE_COMM_VPSS_Start); it makes pictures only
+         * once an encoder is bound to it. */
+        if (g_sub) {
+            if ((rc = HI_MPI_VPSS_SetChnAttr(grp, VPSS_CHN_SUB, &ca)) == HI_SUCCESS &&
+                (rc = HI_MPI_VPSS_EnableChn(grp, VPSS_CHN_SUB)) == HI_SUCCESS)
+                g_up.vpss_sub |= 1u << i;
+            else
+                fprintf(stderr, "VPSS: group %d sub-stream channel 0x%x\n", grp, rc);
+        }
+        if ((rc = HI_MPI_VPSS_StartGrp(grp)) != HI_SUCCESS) {
             fprintf(stderr, "VPSS: group %d start 0x%x\n", grp, rc);
             continue;
         }
@@ -444,6 +456,15 @@ static void unbind_vi(int vichn, int dev, int mod, int dst_dev)
     HI_MPI_SYS_UnBind(&src, &dst);
 }
 
+/* Input `in`'s sub-stream channel of its VPSS group to encoder group `ve`
+ * (`on`), or off it. */
+static HI_S32 bind_sub(int in, int ve, int on)
+{
+    MPP_CHN_S src = { .enModId = HI_ID_VPSS, .s32DevId = HI_DVR_VPSS_ANALOG + in, .s32ChnId = VPSS_CHN_SUB };
+    MPP_CHN_S dst = { .enModId = HI_ID_GROUP, .s32DevId = ve, .s32ChnId = 0 };
+    return on ? HI_MPI_SYS_Bind(&src, &dst) : HI_MPI_SYS_UnBind(&src, &dst);
+}
+
 /* ---- start / stop ------------------------------------------------------------- */
 
 int hi_video_pipe_start(const hal_run_mode_t *m, int sub)
@@ -508,15 +529,15 @@ int hi_video_pipe_sub_start(int in)
 {
     if (in < 0 || in >= g_vi.n || !(g_up.vi_chns & (1u << in))) return -1;
     if (g_up.venc_sub & (1u << in)) return HI_DVR_VENC_SUB + in;
-    if (!g_sub || !g_vi.in[in].minor) {
+    if (!(g_up.vpss_up & g_up.vpss_sub & (1u << in))) {
         fprintf(stderr, "video_pipe: input %d has no sub-stream (%s)\n", in + 1,
-                !g_sub ? "none was asked for when the inputs started: restart vigild" : "its VI channel has no minor output");
+                !g_sub ? "none was asked for when the inputs started: restart vigild" : "its VPSS channel is not up");
         return -1;
     }
-    int ve = HI_DVR_VENC_SUB + in, chn = g_vi.in[in].chn, dev = g_vi.in[in].dev;
+    int ve = HI_DVR_VENC_SUB + in;
     if (venc_h264(ve, g_vi.sub_w, g_vi.sub_h) < 0) return -1;
-    HI_S32 rc = bind_vi(VI_MINOR(chn), dev, HI_ID_GROUP, ve);
-    if (rc == HI_SUCCESS && (rc = HI_MPI_VENC_StartRecvPic(ve)) != HI_SUCCESS) unbind_vi(VI_MINOR(chn), dev, HI_ID_GROUP, ve);
+    HI_S32 rc = bind_sub(in, ve, 1);
+    if (rc == HI_SUCCESS && (rc = HI_MPI_VENC_StartRecvPic(ve)) != HI_SUCCESS) bind_sub(in, ve, 0);
     if (rc != HI_SUCCESS) {
         fprintf(stderr, "video_pipe: input %d's sub-stream: 0x%x\n", in + 1, rc);
         venc_destroy(ve);
@@ -529,7 +550,7 @@ int hi_video_pipe_sub_start(int in)
 void hi_video_pipe_sub_stop(int in)
 {
     if (in < 0 || in >= HI_DVR_IN_MAX || !(g_up.venc_sub & (1u << in))) return;
-    unbind_vi(VI_MINOR(g_vi.in[in].chn), g_vi.in[in].dev, HI_ID_GROUP, HI_DVR_VENC_SUB + in);
+    bind_sub(in, HI_DVR_VENC_SUB + in, 0);
     venc_destroy(HI_DVR_VENC_SUB + in);
     g_up.venc_sub &= ~(1u << in);
 }
@@ -547,13 +568,15 @@ static int jpeg_create(void)
     a.stVeAttr.enType = PT_JPEG;
     a.stVeAttr.stAttrJpeg.u32MaxPicWidth = a.stVeAttr.stAttrJpeg.u32PicWidth = g_vi.w;
     a.stVeAttr.stAttrJpeg.u32MaxPicHeight = a.stVeAttr.stAttrJpeg.u32PicHeight = g_vi.h;
-    a.stVeAttr.stAttrJpeg.u32BufSize = g_vi.w * g_vi.h / 2;
+    a.stVeAttr.stAttrJpeg.u32BufSize = hi_dvr_jpeg_buf(g_vi.w, g_vi.h);
     a.stVeAttr.stAttrJpeg.bByFrame = HI_TRUE;
+    const char *step = "CreateGroup";
     HI_S32 rc = HI_MPI_VENC_CreateGroup(HI_DVR_VENC_JPEG);
-    if (rc == HI_SUCCESS || rc == (HI_S32)VENC_EXIST) rc = HI_MPI_VENC_CreateChn(HI_DVR_VENC_JPEG, &a);
-    if (rc == HI_SUCCESS || rc == (HI_S32)VENC_EXIST) rc = HI_MPI_VENC_RegisterChn(HI_DVR_VENC_JPEG, HI_DVR_VENC_JPEG);
+    if (rc == HI_SUCCESS || rc == (HI_S32)VENC_EXIST) step = "CreateChn", rc = HI_MPI_VENC_CreateChn(HI_DVR_VENC_JPEG, &a);
+    if (rc == HI_SUCCESS || rc == (HI_S32)VENC_EXIST)
+        step = "RegisterChn", rc = HI_MPI_VENC_RegisterChn(HI_DVR_VENC_JPEG, HI_DVR_VENC_JPEG);
     if (rc != HI_SUCCESS && rc != (HI_S32)VENC_EXIST) {
-        fprintf(stderr, "VENC: JPEG channel %ux%u 0x%x\n", g_vi.w, g_vi.h, rc);
+        fprintf(stderr, "VENC: JPEG channel %ux%u: %s 0x%x\n", g_vi.w, g_vi.h, step, rc);
         venc_destroy(HI_DVR_VENC_JPEG);
         return -1;
     }
@@ -655,6 +678,7 @@ void hi_video_pipe_stop(void)
             HI_MPI_SYS_UnBind(&src, &dst);
         }
         if (g_up.vpss_up & (1u << i)) HI_MPI_VPSS_DisableChn(HI_DVR_VPSS_ANALOG + i, VPSS_CHN_OUT);
+        if (g_up.vpss_sub & (1u << i)) HI_MPI_VPSS_DisableChn(HI_DVR_VPSS_ANALOG + i, VPSS_CHN_SUB);
         if (g_up.vpss & (1u << i)) {
             HI_MPI_VPSS_StopGrp(HI_DVR_VPSS_ANALOG + i);
             HI_MPI_VPSS_DestroyGrp(HI_DVR_VPSS_ANALOG + i);
