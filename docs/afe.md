@@ -11,7 +11,9 @@ in. The platform opens the bus and wires the ports to its capture unit.
 
 It covers the Nextchip decoders that recorder boards carry: NVP6114,
 NVP6124, NVP6124B, NVP6134(C), NVP6158C, NVP1914, NVP1918 and NVP1918C,
-and Techpoint's TP2823. Two kinds of source go into it
+Techpoint's TP2823, and the Techwell (Intersil, now Renesas) CVBS
+decoders of the pre-HD DVRs: TW2864, TW2865, TW2866, TW2868, TW2960,
+TW2964 and TW2968 ([Techwell](#techwell-tw286x-tw296x)). Two kinds of source go into it
 ([Sources](#sources)):
 
 - **the datasheets** for identification, status and the output ports (the
@@ -36,6 +38,10 @@ other chips and formats have not run ([Verified](#verified)).
 | NVP6124 | HiSilicon's Hi3521A SDK V1.0.5.0 `mpp/extdrv/nvp6124` (Nextchip's driver 0.4.5, "NVP6124&NVP6114A Test Driver 2015.7.28"), as [OpenIPC/openhisilicon](https://github.com/OpenIPC/openhisilicon) `kernel/nvp6124/hi3521a` carries it (30bfcf7): `video.c` `nvp6124_{ntsc,pal}_common_init()`, `nvp6124_each_mode_setting()`, `nvp6124_set_portmode()`, `nvp6124_set_clockmode()`, `video_fmt_det()`, `nvp6124_getvideoloss()`; the SDK's `sample_comm_vi.c` for how the Hi3521A uses its ports | byte-identical copy in [LyndonXu/Project](https://github.com/LyndonXu/Project) 10d5efd `mpp/extdrv/nvp6124`; [NexellCorp/linux_kernel-4.4.x](https://github.com/NexellCorp/linux_kernel-4.4.x) be4b97b `drivers/media/i2c/nvp` (the same IDs and status registers) |
 | NVP6124B | Rockchip's port of Nextchip's driver for it, [rk3288-dev/android_kernel_firefly_rk3288](https://github.com/rk3288-dev/android_kernel_firefly_rk3288) 9446799 `drivers/media/platform/rk-cif/nvp6124/nvp6124b.c` (`nvp6124b_common_init()`, `nvp6124_each_mode_setting()` with `chip_id` `NVP6124B_R0_ID`, `nvp6124b_syncchange()`, `nvp6124b_set_portmode()`) | Nexell's driver above (`nvp6124B_reg.h`: other bank tables, [Discrepancies](#discrepancies)) |
 | TP2823 | HiSilicon's Hi3521A SDK V1.0.5.0 `mpp/extdrv/tp2823` (Techpoint's "TP2802 Linux Module" 0.3.4, which also drives the TP2802C/D and TP2822), openhisilicon `kernel/tp2823/hi3521a` (30bfcf7): `tp2802_comm_init()`, `TP282x_output()`, `tp2802_set_video_mode()`, `tp282x_SYSCLK_V1/V2()`, `TP2823_{V1,PAL,NTSC}_DataSet()`, the watchdog thread (`TP2802_watchdog_deamon`: detection and what it sets per format), `TP2802_SET_IMAGE_ADJUST` | byte-identical copy in LyndonXu/Project `mpp/extdrv/tp2823`; JUAN's DVR application, [dulton/FNF_Project1](https://github.com/dulton/FNF_Project1) 661d005 `hidvr-git/app/hdtvi_drv.c` (the same TP2823 set-up; calls its SD 960H); [OpenIPC/ipctool](https://github.com/OpenIPC/ipctool) `src/decoders.c` (the ID at 0xFE/0xFF) |
+| TW2864 | HiSilicon's Hi3515 SDK `extdrv/tw2864`, [bluhbluh/Hi3515-SDK](https://github.com/bluhbluh/Hi3515-SDK) 60532d3 (`tw2864_device_video_init()`) | Linux's [solo6x10](https://github.com/torvalds/linux/blob/master/drivers/media/pci/solo6x10/solo6x10-tw28.c) `solo6x10-tw28.c` (IDs, picture registers); the datasheet (FN7745) |
+| TW2865, TW2868, TW2960 | HiSilicon's Hi3520DV200 MPP `extdrv/tw2865`, `tw2868`, `tw2960`, as [OpenIPC/openhisilicon](https://github.com/OpenIPC/openhisilicon) `kernel/tw2865`, `kernel/tw2868`, `kernel/tw2960` carry them (f8b6d46): `*_comm_init()`, `*_video_init(norm)`, the work modes | Grain Media's GM8136 SDK, [wafgo/gm8136_sdk](https://github.com/wafgo/gm8136_sdk) 34d0399 `front_end/decoder/intersil/tw2865_lib.c`, `tw2868_lib.c`; JUAN's [dulton/hidvr-git](https://github.com/dulton/hidvr-git) 964b614 `app/bsp/ad_tw2868.c`; the datasheets (FN7746, FN7796, FN7942) |
+| TW2866 | the TW2865's (no SoC SDK driver found; its register map is the TW2865's plus 0x4C-0x5F) | JUAN's `app/bsp/ad_tw2866.c` and Allwinner's [radxa/allwinner-bsp](https://github.com/radxa/allwinner-bsp) 2045a3c `drivers/vin/modules/sensor/tw2866.c` (ID 0xC8, the same standard and cropping values); the datasheet (FN7747) |
+| TW2964, TW2968 | Grain Media's GM8136 SDK above, `tw2964_lib.c`, `tw2968_lib.c` (`tw29*_{ntsc,pal}_{720h,960h}_4ch()`) | the datasheets (FN8288, TW2968's) |
 | NVP1914, NVP1918, NVP1918C | Grain Media's GM8136 SDK, [wafgo/gm8136_sdk](https://github.com/wafgo/gm8136_sdk) 34d0399, `module_2015-01-09/front_end/decoder/nextchip/nvp19*_lib.c` (the `*_{ntsc,pal}_{720h,960h}_4ch()` mode functions) | HiSilicon's Hi3521 SDK `nvp1918_ver0.6.0`, [crushonme/extdrv_hi3521](https://github.com/crushonme/extdrv_hi3521) 8df5abb; JUAN's DVR code, [dulton/hidvr-git](https://github.com/dulton/hidvr-git) 964b614 `app/bsp/ad_nvp1108*`: the same register values outside the ports |
 
 Where a vendor value and a datasheet value differ, the vendor's wins: it is
@@ -56,11 +62,13 @@ difference that matters is listed under [Discrepancies](#discrepancies).
 | `afe_tp2823.c` | TP2823 |
 | `afe_nvp19xx.c` | the 960H CVBS family's shared driver |
 | `afe_nvp1914.c`, `afe_nvp1918.c` | NVP1914; NVP1918 and NVP1918C (variant data) |
+| `afe_tw286x.c`, `afe_tw286x_seq.c` | the Techwell chips (one driver, variant data); the set-ups **generated** by `scripts/afe/tw_vendor.py` |
 | `afe_nvp6134_seq.c`, `afe_nvp6158_seq.c`, `afe_nvp6114_seq.c`, `afe_nvp19xx_seq.c`, `afe_nvp6124_seq.c`, `afe_tp2823_seq.c` | **generated** from the vendor drivers (see [Tables](#tables)) |
 | `afe_nvp_tables.c` | **generated** from the datasheets: the NVP6114 register-map defaults (its D1) |
 | `afe_plan.h`, `afe_plan.c` | a mode's class on the chips: input format, multiplexing, the cameras' vote ([Plans](#plans-a-mode-on-the-chips-afe_planc)) |
 | `tools/afe_demo/afe_demo.c` | command-line tool for a board |
 | `tests/test_afe.c` | host tests on a fake I2C bus |
+| `tests/test_afe_techwell.c` | the Techwell chips' host tests, a fake bus of their own |
 
 CMake builds `vigil_afe` (static library) and `afe_demo` on every platform:
 plain C11 plus two Linux ioctls and `nanosleep`. hi3520dv200's vigild
@@ -234,6 +242,65 @@ NVP6114, one AHD frame rate: AHD_MD is bank 3 0x5C for the chip). Only the
 NVP6134C and NVP6158C set each channel on its own (EACH_REG_SET). Asking a
 one-format chip for mixed formats returns `AFE_ECOMBO`. (The NVP6114's
 driver can run 2×960H + 2×720P; vigil does not offer it.)
+
+## Techwell (TW286x, TW296x)
+
+Pre-HD CVBS decoders, every datasheet public on renesas.com (TW2864
+FN7745, TW2865 FN7746, TW2866 FN7747, TW2868 FN7796, TW2960 FN7942,
+TW2964 FN8288, TW2968). One driver, `afe_tw286x.c`, with a row per chip.
+
+- **Addresses and identification.** 7-bit 0x28-0x2B (8-bit 0x50, 0x52,
+  0x54, 0x56: HiSilicon's `TW2865A-D_I2C_ADDR`, GM's `iaddr`), probed
+  after Nextchip's and Techpoint's. Only read: 0xFE [7:6] must be 0
+  (DEV_ID[6:5]) and 0xFF [7:3] is DEV_ID, [2:0] REV_ID. No page is
+  selected, so a TW2968 that another driver left on page 1 is not found
+  (its page 1 has no ID; the TW2868's repeats 0xFF).
+
+| chip | DEV_ID | inputs / ports | formats | page register | port registers | clocks | audio in / out |
+|---|---|---|---|---|---|---|---|
+| TW2864 | 0x06 (REV 0), 0x0C-0x0F (A-D) | 4 / 4 | NTSC/PAL D1 | none | CHMD 0xCA, MAINCH 0xCD, SELCH 0xCC | one: 27/54/108 | 4 / 1 |
+| TW2865 | 0x18 | 4 / 4 | NTSC/PAL D1 | none | the same | one a port: 0xFA, 0x6A-0x6C | 4+1 / 1 |
+| TW2866 | 0x19 | 4 / 4 | NTSC/PAL D1 (**P**: the TW2865's set-up) | none | the same | one a port | 4+1 / 1 |
+| TW2868 | 0x1B (datasheet), 0x16 (JUAN's code: 0xFF = 0xB0) | 8 / 4 | NTSC/PAL D1 | 0x40, 2 pages | page 1 VDMD 0x60, slots 0x61-0x68 | one: 27/54/108 | 8+2 / 1 |
+| TW2960 | 0x1C | 4 / 4 | NTSC/PAL 960H | none | CHMD | one: 36/72/144 | 4+1 / 1 |
+| TW2964 | 0x1D | 4 / 4 | NTSC/PAL D1 and 960H | none | CHMD | one: 27-108 or 36-144 | 4+1 / 1 |
+| TW2968 | 0x1E | 8 / 4 | NTSC/PAL D1 and 960H | 0x40, 3 pages | page 0 VDMD 0xE7, slots 0xE8-0xEF | one | 8+2 / 1 |
+
+- **Set-up.** Every source sets the chip up whole for one standard and
+  width (a module parameter): `one_format`. The tables are the SoC
+  vendors' (above), generated by `scripts/afe/tw_vendor.py`; audio left
+  out. HiSilicon's TW2865/TW2868 force the standard (SDT 0x0E+0x10n =
+  0/1) and run the PLL for a 54 MHz XTI (0x60 = 0x05); the TW2960's and
+  GM's for 27 MHz (0x15, or GM's 0x5B XTI) and the TW2960 leaves SDT on
+  auto (7). The XTI is the board's: a board with the other crystal needs
+  the other value. `afe_init` loads PAL (the HiSilicon modules' default
+  `norm`) at the chip's width.
+- **Ports** are written from the datasheets per port, over what the set-up
+  left: 1, 2 or 4 inputs at 27/54/108 MHz (D1) or 36/72/144 (960H), the
+  same values HiSilicon's 1D1/2D1/4D1 and GM's 1/2/4CH write (0xFA 0x40,
+  0x45, 0x4A). CHMD's four-channel output is CH1-CH4 in order; VDMD's
+  slots take any of the eight inputs. Two inputs may run on both edges at
+  27/36 MHz (GM's 2-channel modes; CLKNO inverted, 0xFB [7]). The chips
+  with one clock pair run every port at one clock (`AFE_ECOMBO`
+  otherwise). `delay` is CLKNO/CLKPO_DEL (0x9F; 0x67-0x69 for ports 2-4 on
+  the TW2865/TW2866); `phase` and half-width pictures are not offered.
+  Cascade: the chips' cascade pins chain only audio (0x82, 0xCF in both
+  SDKs); an 8- or 16-channel board is two to four chips, each its own
+  `afe_dev_t`, each with its own ports.
+- **Detection and loss.** VIDSTAT (0x00+0x10n, page n/4): [7] VDLOSS, [6]
+  HLOCK and [3] VLOCK for `locked`. With SDT on auto, STDNOW [6:4] (0, 3
+  NTSC; 1, 4-6 PAL, as HiSilicon's `TW2865_GET_VIDEO_NORM`; DETSTUS busy
+  or SECAM: none). With a forced standard a locked input is at it, an
+  unlocked one is guessed from DET50 (`guessed`). CVBS has no width: the
+  chip's own.
+- **Picture.** 0x01-0x06+0x10n in the input's page: brightness (signed),
+  contrast, sharpness [3:0], saturation (SAT_U and SAT_V written alike,
+  as both SDKs do), hue (signed, ±90°, not a circle). No separate U/V gain.
+- **Audio** (every chip: 4 or 8 inputs, AIN5 mixing, a DAC, I2S/DSP
+  record and playback, cascade) is out of scope.
+- **Not run on hardware**, and no emulator models these chips: only
+  `tests/test_afe_techwell.c` (101 checks, each value cited to a
+  datasheet page or the vendor function) has run them.
 
 ## How each chip is set
 
@@ -589,7 +656,9 @@ list below).
   comes from. `afe_demo` cross-compiles with the OpenIPC musl ARM
   toolchain.
 - **Unverified everywhere:** every NVP6124, NVP6124B, TP2823, NVP6158C,
-  NVP6114 and NVP19xx path;
+  NVP6114 and NVP19xx path; every Techwell chip (TW2864, TW2865, TW2866,
+  TW2868, TW2960, TW2964, TW2968), including the TW2868 ID 0x16 that
+  only JUAN's code has;
   the NVP6134C's formats other than AHD 720P25; detection of anything but
   "no video" and 720P25; the clock phases outside the vendors' modes (1-
   and 2-mux on the NVP19xx come from the datasheets alone).
@@ -615,7 +684,15 @@ python3 scripts/afe/nvp_vendor.py <gm8136 sdk>/Software/Embedded_Linux/source/mo
 python3 scripts/afe/nvp_vendor.py <openhisilicon>/kernel/nvp6124/hi3521a c6124 <firefly kernel>/drivers/media/platform/rk-cif/nvp6124 > src/platform/afe/afe_nvp6124_seq.c
 python3 scripts/afe/nvp_vendor.py <openhisilicon>/kernel/tp2823/hi3521a ctp2823 > src/platform/afe/afe_tp2823_seq.c
 python3 scripts/afe/nvp_vendor.py <openhisilicon>/kernel/nvp6134c board   # what the no-video load leaves
+python3 scripts/afe/tw_vendor.py <Hi3515-SDK>/extdrv/tw2864 <openhisilicon>/kernel \
+    <gm8136 sdk>/Software/Embedded_Linux/source/module_2015-01-09/front_end/decoder/intersil \
+    > src/platform/afe/afe_tw286x_seq.c
 ```
+
+`scripts/afe/tw_vendor.py` (the Techwell chips) evaluates the same way:
+straight-line writes, `for` loops, `if`/`else` on the standard, table
+writes and calls; writes to 0x40 on the 8-input chips become the page of
+what follows, and audio functions and registers are left out.
 
 `scripts/afe/nvp_tables.py` reads the datasheets converted to Markdown
 (`<!-- page N -->` markers): the "Recommended Register Setting" grids and
@@ -656,8 +733,8 @@ implemented in this round.
 | Nextchip "Jaguar1" (DEV_ID 0xB0/0xA0/0xA2; 0xA0 is also the NVP6158C's) | rockchip-linux/kernel `drivers/media/i2c/jaguar1_drv` | AHD/TVI/CVI, MIPI CSI-2 | GPL-2.0 |
 | TP2855, TP2815, TP9930, TP9950, TP9951 (Techpoint) | rockchip-linux/kernel `drivers/media/i2c/tp2855.c`, `drivers/media/i2c/techpoint/` | TVI/AHD/CVI, BT.656 and MIPI | GPL-2.0 |
 | TP2802 (Techpoint) | [yanggungg/trunk_gtk4_dev](https://github.com/yanggungg/trunk_gtk4_dev) `driver.nt9833x.ipxp5/decoder/tp2802` | HD-TVI (NT9833x) | none stated |
-| TW2864 / TW2865 / TW2815 | Linux mainline `drivers/media/pci/solo6x10/solo6x10-tw28.c` | 4 × D1 | GPL-2.0+ |
-| TW2865 / TW2868 / TW2960 / CX26828 | HiSilicon Hi3520DV200 MPP 1.0.5.0 `mpp/extdrv/` (the tarball above) | D1/960H | vendor GPL |
+| TW2815 (Techwell's older part, ID at 0x59) | Linux mainline `drivers/media/pci/solo6x10/solo6x10-tw28.c` | 4 × D1 | GPL-2.0+ |
+| CX26828 | HiSilicon Hi3520DV200 MPP 1.0.5.0 `mpp/extdrv/` (the tarball above) | 960H | vendor GPL |
 | NVP1104 / 1108 / 1118 / 1914C | the GM8136 SDK above; JUAN's `ad_nvp1108*` | older D1/960H | GPL-2.0 / none |
 
 No open TP2825/TP2827 driver was found; the NVP6114A (DEV_ID 0x85,

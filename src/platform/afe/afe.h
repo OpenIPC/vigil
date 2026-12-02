@@ -2,7 +2,7 @@
 /* afe.h — the analog front end of a DVR board: its video decoder chips.
  *
  * A DVR's analog cameras reach the SoC through decoder chips (Nextchip
- * NVP61xx/NVP19xx, Techpoint TP2823) on an I2C bus: each takes 4 or 8 analog inputs
+ * NVP61xx/NVP19xx, Techpoint TP2823, Techwell TW286x/TW296x) on an I2C bus: each takes 4 or 8 analog inputs
  * (CVBS, AHD) and sends them as BT.656 byte streams on 2 or 4 output
  * ports, one to four inputs time-multiplexed per port. This layer finds
  * the chips, tells what each can do, sets each input's format and each
@@ -111,6 +111,7 @@ void afe_sleep_ms(unsigned ms);
 #define AFE_MAX_CHIPS  4        /* SA1/SA0: four addresses on one bus */
 #define AFE_ADDR_FIRST 0x30     /* 7-bit 0b01100xx: Nextchip's (8-bit 0x60-0x66) */
 #define AFE_ADDR_TP_FIRST 0x44  /* 7-bit 0b10001xx: Techpoint's (8-bit 0x88-0x8E) */
+#define AFE_ADDR_TW_FIRST 0x28  /* 7-bit 0b01010xx: Techwell's (8-bit 0x50-0x56) */
 
 typedef enum {
     AFE_CHIP_NVP6114,
@@ -122,6 +123,9 @@ typedef enum {
     AFE_CHIP_NVP6124,
     AFE_CHIP_NVP6124B,
     AFE_CHIP_TP2823,
+    /* Techwell (Intersil, now Renesas): afe_tw286x.c */
+    AFE_CHIP_TW2864, AFE_CHIP_TW2865, AFE_CHIP_TW2866, AFE_CHIP_TW2868,
+    AFE_CHIP_TW2960, AFE_CHIP_TW2964, AFE_CHIP_TW2968,
 } afe_chip_t;
 
 typedef struct {
@@ -198,12 +202,12 @@ enum {
 const char *afe_strerror(int err);
 
 /* Scan the addresses of `bus` (Nextchip's 0x30-0x33, then Techpoint's
- * 0x44-0x47: pins SA1/SA0 on both); fills up to `max` devices, in
- * address order, with the chips that answer with a known ID. Returns
+ * 0x44-0x47, then Techwell's 0x28-0x2B: pins SA1/SA0 on all three); fills
+ * up to `max` devices with the chips that answer with a known ID. Returns
  * their number. An address that does not answer is no chip, whatever the
- * transport makes of it (a NACK, or 0xFF). A Techpoint address is only
- * read (its ID at 0xFE/0xFF), a Nextchip one gets its bank register
- * written: neither family is asked at the other's addresses. */
+ * transport makes of it (a NACK, or 0xFF). A Techpoint or Techwell
+ * address is only read (their IDs at 0xFE/0xFF), a Nextchip one gets its
+ * bank register written: no family is asked at another's addresses. */
 int afe_probe(afe_bus_t *bus, afe_dev_t *devs, int max);
 /* One address: 0 and `dev` filled; AFE_EUNSUP when it answers with no
  * known ID, AFE_EIO when it does not answer. */

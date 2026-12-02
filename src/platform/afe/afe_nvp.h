@@ -21,6 +21,7 @@ typedef struct {
 typedef struct {
     uint8_t reg, lo, bits, sign, wrap;
     int8_t step;
+    uint8_t reg2;               /* written the same value too (Techwell's U and V saturation), 0 none */
 } afe_pic_reg_t;
 
 /* A set-up sequence with read-modify-writes (Techpoint's): kind, bank
@@ -63,6 +64,13 @@ typedef struct afe_driver {
     int (*coax_send)(afe_dev_t *d, int in, int p, int cmd);
     /* Picture registers when not the NVP bank 0 layout; NULL: that. */
     const afe_pic_reg_t *pic;
+    /* Techwell: no page register at all (the 4-input chips); `bank`
+     * arguments are ignored and nothing is ever written to select one. */
+    uint8_t flat;
+    /* Where input `in`'s picture registers are when not in its own bank:
+     * the bank, and an offset added to each afe_pic_reg_t's registers.
+     * NULL: bank `in`, offset 0. */
+    void (*pic_loc)(const afe_dev_t *d, int in, uint8_t *bank, uint8_t *off);
 } afe_driver_t;
 
 /* afe_nvp6134_coax.c */
@@ -74,6 +82,9 @@ int nvp6134_coax_send(afe_dev_t *d, int in, int p, int cmd);
 extern const afe_driver_t afe_nvp6114, afe_nvp6134, afe_nvp6158;
 extern const afe_driver_t afe_nvp1914, afe_nvp1918, afe_nvp1918c;
 extern const afe_driver_t afe_nvp6124, afe_nvp6124b, afe_tp2823;
+/* Techwell (afe_tw286x.c): the driver of the chip whose ID (0xFF [7:3])
+ * this is, NULL none. */
+const afe_driver_t *tw286x_match(uint8_t dev_id);
 
 /* Register access through the device's bank cache: 0 or AFE_EIO. */
 int nvp_wr(afe_dev_t *d, uint8_t bank, uint8_t reg, uint8_t val);
