@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* hal_hi_mpp.c — the HAL of the HiSilicon recorder SoCs whose MPP has VO
  * layers, private decoder pools and VPSS group crops: Hi3536DV100 (an NVR:
- * Hi3536DV100_SDK_V2.0.2.0) and Hi3521A / Hi3520DV300 (an NVR and a DVR:
- * Hi3521A_SDK_V1.0.5.0). Their APIs are the same for everything here; what
+ * Hi3536DV100_SDK_V2.0.2.0), Hi3521A / Hi3520DV300 (an NVR and a DVR:
+ * Hi3521A_SDK_V1.0.5.0) and Hi3521DV100 / Hi3520DV400 (the same:
+ * Hi3521DV100_SDK_V2.0.4.0). Their APIs are the same for everything here; what
  * differs (the name, the channels, the decoder's codecs and limits, the VO
  * interfaces, the cursor layer, analog capture) is each SoC's hi_soc.h,
  * found on the platform's include path.

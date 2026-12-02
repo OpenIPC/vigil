@@ -14,7 +14,7 @@ one daemon, `vigild`, that takes cameras over RTSP, NETIP or Dahua's own
 protocol (or local analog
 inputs on DVR boards), shows them on HDMI with an LVGL UI for mouse and keyboard, and
 records the compressed streams without re-encoding. One source tree builds for
-HiSilicon (hi3536dv100, hi3520dv200, hi3521a), Rockchip (RK3588) and a hardware-free
+HiSilicon (hi3536dv100, hi3520dv200, hi3521a, hi3521dv100), Rockchip (RK3588) and a hardware-free
 `generic` platform used by CI and as a plain Linux recorder.
 
 On OpenIPC firmware it is meant to ship as the `vigil` package
@@ -103,8 +103,8 @@ comments; options override the file.
 - `src/hal/` — the platform contract, declarations only.
 - `src/platform/<name>/` — one HAL implementation per SoC family;
   `src/platform/hisilicon/common/` is shared by the HiSilicon SoCs: the
-  display, the UI layer, and `hal_hi_mpp.c`, the whole HAL of hi3536dv100
-  and hi3521a (one MPP generation), each SoC's differences in its own
+  display, the UI layer, and `hal_hi_mpp.c`, the whole HAL of hi3536dv100,
+  hi3521a and hi3521dv100 (one MPP generation), each SoC's differences in its own
   `hi_soc.h`.
 - `src/platform/afe/` — a DVR board's analog video decoder chips (Nextchip
   NVP61xx/NVP19xx, Techpoint TP2823) over I2C, SoC-neutral (`docs/afe.md`); its set-up

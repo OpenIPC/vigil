@@ -36,6 +36,15 @@ coax, picture) is SoC-neutral in `common/hi_afe.c`. A SoC adds its own
 capture unit (VI), its pools and its Mode budget (`hi3521a_plan.c`,
 plain numbers with a host test, as `hi_dvr_plan.c` is for hi3520dv200).
 
+hi3521dv100 is the third on `hal_hi_mpp.c`: its SDK's MPP headers are
+hi3536dv100's but for `hi_defines.h`, so the NVR side needed only a
+`hi_soc.h` and the SoC added to `hi_display.c`'s HDMI and VO conditions.
+Its capture pipeline follows `hi3521a_pipe.c` with what the SDK's samples
+do differently (VI's byte masks, the channels' binding, the encoder's GOP
+attributes). The libraries' C library is a second axis, independent of
+the MPP generation: hi3521dv100's are glibc-built on a musl image, so its
+link line is hi3520dv200's (glibc-compat), not hi3536dv100's.
+
 ## 1. Start from the generic platform
 
 `src/platform/generic/hal_generic.c` implements every HAL function as

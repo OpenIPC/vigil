@@ -759,3 +759,20 @@ from their first port.
 (rev 0): 4 inputs, 2 ports"); the Mode's budgets are the plans that exist
 on the model's VI ports. Nothing of this has run on a board; in qemu-bench's
 `hi3521a` machine, see [hisilicon.md](platforms/hisilicon.md#verified-2).
+
+## Wiring it into hi3521dv100
+
+As hi3521a, with `hi3521dv100/hi3521dv100_pipe.c`: `/dev/i2c-0` (the SDK
+builds its `nvp6134_ex` for the SoC's I2C controller, `I2C_INTERNAL`, and
+the kernel has `CONFIG_I2C_CHARDEV`), in the transfers its `i2c-hisilicon`
+driver takes (`afe_i2c_open_hisi`: the plain two-message read is refused
+there). The chip's ports go to VI in order (no `wire`). Up to four VI ports (two on the
+Hi3520DV400) at 148.5 MHz on one edge (`HI3521DV100_PORT_KHZ`), each
+device's byte of the bus by its parity (`SAMPLE_COMM_VI_SetMask`).
+
+The SDK's demo boards of both chips carry one NVP6134; its other decoder
+driver is a Techpoint TP2823; the AFE drives both (and the NVP6124(B) the
+family's boards may carry). OpenIPC's image loads no vendor decoder
+module on this family, so the chip is vigild's. With one NVP6134 on its two ports, four 1080P inputs have no
+plan at 148.5 MHz a port (two of them do; four at 1080N or 720P do).
+Nothing of this has run on a board.
