@@ -94,12 +94,14 @@ rockchip: decoder 0: H.265 1920x1080
 Send `SIGUSR1` to capture the next composed frame through the writeback
 connector, with or without a monitor attached. It is saved as raw ARGB8888
 to `$VIGIL_SNAPSHOT` (default `/tmp/vigil-snapshot.argb`) at the output's
-size, which the log gives (`writeback capture 1280x720 -> …`; VOP2 cannot
-scale a capture of a 1080p output down to 1280×720). Convert it to PNG:
+size, which the log gives (`writeback capture 1920x1080 -> …`; VOP2 cannot
+scale a capture of a 1080p output down to 1280×720). It is 1280×720 only
+when that is the output's mode. Convert it to PNG at the logged size:
 
 ```sh
 kill -USR1 $(pidof vigild)
-ffmpeg -f rawvideo -pix_fmt bgra -s 1280x720 \
+SIZE=1280x720          # as in the log line: writeback capture WxH -> ...
+ffmpeg -f rawvideo -pix_fmt bgra -s $SIZE \
        -i "${VIGIL_SNAPSHOT:-/tmp/vigil-snapshot.argb}" snapshot.png
 ```
 
