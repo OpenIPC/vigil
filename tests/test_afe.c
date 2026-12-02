@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "afe.h"
+#include "afe_plan.h"
 
 static int g_fail, g_checks;
 #define CHECK(cond, ...) do { ++g_checks; if (!(cond)) { ++g_fail; \
@@ -826,6 +827,28 @@ static void test_two_chips(void)
     CHECK(afe_setup(devs, 2, AFE_FMT_AHD_1080N25, 1, 0, &failed) == AFE_EUNSUP && failed == 0, "setup refused");
 }
 
+/* A plan of two inputs on a four-input chip: the cameras on inputs 3
+ * and 4 (AHD 720P30) have no say in the frame rate of inputs 1 and 2,
+ * where the one camera is 720P25. */
+static void test_plan_seen(void)
+{
+    fake_reset();
+    afe_dev_t d = one_chip(0x30, 0, 0x90, 0x01);
+    fb.chip[0].regs[0][0xA8] = 0x02;            /* input 2: no video */
+    fb.chip[0].regs[0][0xE2] = 0x0F;
+    fb.chip[0].regs[5][0xF0] = 0x21;            /* 720P25 */
+    fb.chip[0].regs[7][0xF0] = 0x20;            /* 720P30 */
+    fb.chip[0].regs[8][0xF0] = 0x20;
+    afe_fmt_t seen[AFE_MAX_INPUTS];
+    int n = afe_plan_seen(&d, 1, 2, seen);
+    CHECK(n == 2 && seen[0] == AFE_FMT_AHD_720P25 && seen[1] == AFE_FMT_NONE, "the plan's two inputs only (%d)", n);
+    int rate30 = -1, signal = -1;
+    CHECK(afe_plan_vote(seen, n, "720P", &rate30, &signal) == 1 && rate30 == 0, "25 fps, as input 1's camera");
+    CHECK(afe_plan_seen(&d, 1, 4, seen) == 4 && seen[2] == AFE_FMT_AHD_720P30, "all four when the plan has them");
+    CHECK(afe_plan_vote(seen, 4, "720P", &rate30, &signal) == 3 && rate30 == 1,
+          "counting the unused inputs (as hi_video_pipe did) would pick 30 fps");
+}
+
 static void test_transport(void)
 {
     /* The Linux transports against something that is no I2C bus: they
@@ -855,6 +878,7 @@ int main(void)
     test_nvp1918();
     test_nvp1918c();
     test_two_chips();
+    test_plan_seen();
     test_transport();
     printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;

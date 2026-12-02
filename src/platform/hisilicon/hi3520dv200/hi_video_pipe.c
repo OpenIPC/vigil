@@ -111,7 +111,6 @@ static int afe_bringup(const hal_run_mode_t *m, afe_plan_t *p, hi_dvr_vi_t *vi)
 {
     const char *cls = hi_dvr_class(m->afmt);
     afe_fmt_t seen[AFE_MAX_CHIPS * AFE_MAX_INPUTS];
-    int ns = 0;
     for (int c = 0; c < g_afe.n; ++c) {
         afe_dev_t *d = &g_afe.devs[c];
         int rc = afe_init(d);
@@ -119,11 +118,8 @@ static int afe_bringup(const hal_run_mode_t *m, afe_plan_t *p, hi_dvr_vi_t *vi)
             fprintf(stderr, "hi3520dv200: %s init: %s\n", afe_name(d), afe_strerror(rc));
             return -1;
         }
-        for (int i = 0; i < d->caps->inputs; ++i) {
-            afe_status_t st;
-            seen[ns++] = afe_detect(d, i, &st) == 0 && !st.novideo ? st.fmt : AFE_FMT_NONE;
-        }
     }
+    int ns = afe_plan_seen(g_afe.devs, g_afe.n, m->analog, seen);
     int rate30 = 0, signal = AFE_SIG_NONE;
     int votes = afe_plan_vote(seen, ns, cls, &rate30, &signal);
     if (afe_plan(g_afe.devs, g_afe.n, cls, m->analog, rate30, signal, HI_DVR_PORT_KHZ, HI_DVR_VI_DEVS, p) ||

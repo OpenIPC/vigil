@@ -160,3 +160,14 @@ int afe_plan_vote(const afe_fmt_t *seen, int n, const char *name, int *rate30, i
     *signal = best_s;
     return matched;
 }
+
+int afe_plan_seen(afe_dev_t *devs, int n, int inputs, afe_fmt_t *seen)
+{
+    int ns = 0;
+    for (int c = 0; c < n && ns < inputs; ++c)
+        for (int i = 0; i < devs[c].caps->inputs && ns < inputs; ++i) {
+            afe_status_t st;
+            seen[ns++] = afe_detect(&devs[c], i, &st) == 0 && !st.novideo ? st.fmt : AFE_FMT_NONE;
+        }
+    return ns;
+}

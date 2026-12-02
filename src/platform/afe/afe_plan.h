@@ -66,6 +66,12 @@ int afe_plan_apply(afe_dev_t *devs, int n, const afe_plan_t *p, int *failed);
  * and *signal are left alone when none is. Returns how many matched. */
 int afe_plan_vote(const afe_fmt_t *seen, int n, const char *name, int *rate30, int *signal);
 
+/* What the inputs a plan of `inputs` uses report (afe_detect), in the
+ * plan's order (chip by chip, as afe_plan places them), into seen[]: the
+ * unused inputs have no say in the vote, so a camera left on one cannot
+ * pick the active inputs' frame rate or signal. Returns how many. */
+int afe_plan_seen(afe_dev_t *devs, int n, int inputs, afe_fmt_t *seen);
+
 #ifdef __cplusplus
 }
 #endif
