@@ -839,7 +839,13 @@ static void send_sr(rs_conn_t *c, int audio, int bye)
     pthread_mutex_lock(&st->lock);
     int zero = st->play && !st->ratectl;
     uint32_t ts, ssrc;
-    if (audio) {
+    if (st->play && st->ratectl && st->clk_at) {
+        /* a recording: the RTP time its pacing clock reads now */
+        int64_t c_us = st->clk_us + (int64_t)(mono_us() - st->clk_at);
+        ts = audio ? st->clk_abase + (uint32_t)(c_us * (int64_t)st->ai.rate / 1000000)
+                   : st->clk_vbase + (uint32_t)(c_us * 9 / 100);
+        ssrc = audio ? st->assrc : st->ssrc;
+    } else if (audio) {
         ts = st->a_last_ts + (uint32_t)((mono_us() - st->a_last_at) * st->ai.rate / 1000000u);
         ssrc = st->assrc;
     } else {

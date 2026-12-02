@@ -218,6 +218,19 @@ static int fetch(rs_play_t *p, unit_t *out)
 
 /* ---- the clock and the packets ---------------------------------------------------------- */
 
+/* The pacing clock as the sender reports read it (rs_stream_t.clk_*):
+ * it read p_anchor at wall0. Called with p->mu held, st->lock not. */
+static void clock_publish(rs_play_t *p)
+{
+    rs_stream_t *st = p->st;
+    pthread_mutex_lock(&st->lock);
+    st->clk_at = p->cur.ratectl ? p->wall0 : 0;
+    st->clk_us = p->p_anchor;
+    st->clk_vbase = p->vbase;
+    st->clk_abase = p->abase;
+    pthread_mutex_unlock(&st->lock);
+}
+
 /* Rate-Control yes: the playback clock at unit u (us), moving on over a gap. */
 static int64_t play_clock(rs_play_t *p, const rr_unit_t *u, int gap)
 {
@@ -320,6 +333,7 @@ static int send_unit(rs_play_t *p, unit_t *x)
         if (!p->wall0) {
             p->wall0 = mono_us();
             p->p_anchor = at;
+            clock_publish(p);
         }
         uint64_t due = p->wall0 + (uint64_t)(at > p->p_anchor ? at - p->p_anchor : 0);
         while (!interrupted(p) && mono_us() < due) wait_until(p, due);
@@ -390,7 +404,13 @@ static void start_play(rs_play_t *p)
         p->cur.video = r.video;
         p->cur.audio = r.audio;
         p->wall0 = 0;
-        if (p->cur.ratectl && p->have_seg) p->p_anchor = p->last_p;
+        if (p->cur.ratectl && p->have_seg) {
+            /* the clock on from where it stopped, from now: the PLAY's
+             * sender report reads it already */
+            p->p_anchor = p->last_p;
+            p->wall0 = mono_us();
+        }
+        clock_publish(p);
         p->paused = 0;
         p->ack.from_us = p->have_hold ? p->hold.u.t_us : p->ack.from_us;
         p->ack.nothing = !p->have_hold && !p->have_next;
@@ -442,6 +462,11 @@ static void start_play(rs_play_t *p)
     pthread_mutex_lock(&p->mu);
     p->vbase = vb;
     p->abase = ab;
+    /* The clock starts now at 0, where the first unit is (play_clock): the
+     * PLAY's sender report goes out before any packet and reads it. */
+    p->p_anchor = 0;
+    p->wall0 = p->cur.ratectl ? mono_us() : 0;
+    clock_publish(p);
     if (got == 1) {
         p->next = first;
         p->have_next = 1;
@@ -449,9 +474,8 @@ static void start_play(rs_play_t *p)
     } else {
         p->m_ref = from;
     }
-    /* The sender reports from now on map the clock to these (the first
-     * goes out with the PLAY's answer, before any packet: a client that
-     * lines the tracks up by them has them from the start). */
+    /* The RTP times go on from these (the next PLAY's bases follow them;
+     * with Rate-Control the sender reports read the clock above). */
     pthread_mutex_lock(&st->lock);
     st->last_ts = vb;
     st->a_last_ts = ab;

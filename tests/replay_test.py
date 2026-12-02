@@ -170,7 +170,9 @@ class Rtsp:
                 ch, b = self.queue.pop(0)
                 if ch % 2:
                     return ("rtcp", ch, b)
-                return Pkt(ch, b)
+                p = Pkt(ch, b)
+                p.at = time.time()
+                return p
             if time.time() >= end:
                 return None
             self.s.settimeout(max(0.01, end - time.time()))
@@ -183,6 +185,21 @@ class Rtsp:
             if not d:
                 return None
             self.buf += d
+
+    @staticmethod
+    def sr_lag(rtcp, pk, ch=0):
+        """How late channel ch's pictures came against the first sender report's
+        clock (its NTP time for its RTP time), the median, in seconds; None
+        without one."""
+        for r in rtcp:
+            b = r[2]
+            if r[1] == ch + 1 and len(b) >= 20 and b[1] == 200:
+                sec, frac, rtp = struct.unpack(">III", b[8:20])
+                ntp = sec - NTP_EPOCH + frac / 2 ** 32
+                lags = sorted(p.at - (ntp + ((p.ts - rtp + 2 ** 31) % 2 ** 32 - 2 ** 31) / 90000)
+                              for p in pk if p.ch == ch)
+                return lags[len(lags) // 2] if lags else None
+        return None
 
     def drain(self):
         self.queue = []
@@ -424,8 +441,24 @@ def rtsp_tests(base, auth, port, tmp, a0, a1, b0, b1, sp2):
     check(r.returncode == 0 and 5.5 < took < 14 and 6 <= dur <= 9 and vpk >= 140 and apk > 200,
           "ffmpeg ?start=&end= (6 s): in %.1f s (real time, ended by the server), %.1f s long, %d pictures, "
           "%d sound frames %s" % (took, dur, vpk, apk, r.stderr[-200:]))
-    dec = subprocess.run(["ffmpeg", "-v", "error", "-i", out, "-f", "null", "-"], capture_output=True, text=True)
-    check(dec.returncode == 0 and not dec.stderr.strip(), "... and it decodes cleanly %s" % dec.stderr[-200:])
+    # Every picture decoded, by ffprobe: ffmpeg's own null output would
+    # also judge the first picture's time, which ffmpeg guesses (below).
+    dec = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "frame=key_frame",
+                          "-of", "csv=p=0", out], capture_output=True, text=True)
+    nfr = len(dec.stdout.split())
+    check(dec.returncode == 0 and not dec.stderr.strip() and nfr == vpk,
+          "... and it decodes cleanly (%d of %d pictures) %s" % (nfr, vpk, dec.stderr[-200:]))
+    # The pictures are on the camera's 40 ms and so are their RTP times;
+    # ffmpeg times them by the sender reports, so a report off the pacing
+    # clock (a late send) moved its times there, once two pictures into one
+    # frame. Not the first picture: ffmpeg's RTSP reading leaves an H.264
+    # stream's first picture without a time and guesses one (GStreamer's
+    # RTSP server's too), at times the second's.
+    pr = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time",
+                         "-of", "csv=p=0", out], capture_output=True, text=True)
+    pts = [float(x) for x in pr.stdout.split()][1:]
+    off = [(round(a, 3), round(b - a, 3)) for a, b in zip(pts, pts[1:]) if abs(b - a - 0.04) > 0.003]
+    check(len(pts) > 100 and not off, "... its pictures 40 ms apart all through (%d; off: %s)" % (len(pts), off[:4]))
 
     if sp2:
         s2 = sp2[0][0] + 3
@@ -538,18 +571,26 @@ def rtsp_tests(base, auth, port, tmp, a0, a1, b0, b1, sp2):
     check(code == 200 and "Scale: 16" in hdr and fr and not nonkey and span > 8,
           "Scale 16: keyframes only (%d, %d not), %.1f s of recording in a second" % (len(fr), len(nonkey), span))
     # PAUSE, then PLAY without a range goes on
+    c.drain()
     c.request("PLAY", base + url, "Range: clock=%s-\r\n" % clock(b0 + 1))
-    pk, _ = c.frames(1.0)
+    pk, rtcp = c.frames(1.0)
     code, _, _ = c.request("PAUSE", base + url)
     c.frames(0.3)
     last = firsts(pk)[-1].ext["t"] if firsts(pk) else 0
     quiet, _ = c.frames(1.0)
     code2, hdr, _ = c.request("PLAY", base + url)
-    pk2, _ = c.frames(1.0)
+    pk2, rtcp2 = c.frames(1.0)
     fr2 = firsts(pk2)
     check(code == 200 and not firsts(quiet) and code2 == 200 and fr2 and 0 < fr2[0].ext["t"] - last < 1.5,
           "PAUSE: nothing comes; PLAY without a range: on from there (+%.2f s)"
           % ((fr2[0].ext["t"] - last) if fr2 else 0))
+    # The sender reports read the clock the pictures are paced by: a player
+    # that follows them (ffmpeg) keeps its times. One from the last picture
+    # sent put the pause into the clock, and a late send moved it.
+    lag, lag2 = Rtsp.sr_lag(rtcp, pk), Rtsp.sr_lag(rtcp2, pk2)
+    check(lag is not None and lag2 is not None and abs(lag) < 0.15 and abs(lag2) < 0.15,
+          "the PLAY's sender report, and the one going on after the PAUSE: the pictures come when they say "
+          "(%s, %s s late)" % (lag if lag is None else round(lag, 3), lag2 if lag2 is None else round(lag2, 3)))
     c.close()
 
     # reverse, Rate-Control no: GOPs back, each forward, D on each GOP
