@@ -577,7 +577,12 @@ minutes with RTSP clients on `ch1/main` and `ch1/sub` and a snapshot
 every 30 s: its RSS steady at 9.2 MiB, Linux about 20 MiB free with its
 caches, no OOM. 2x720P + an IP 1080P camera applied the same way:
 `mem=47M`, MMZ 81 MB, the camera decoded on its tile and served at
-`ch3/main`, 10 minutes the same, no OOM. VO with three composed pictures
+`ch3/main`, 10 minutes the same, no OOM. Four RTSP cameras with no
+analog input (`mem=42M`, MMZ 86 MB): three at 1080p and a 720p one (a
+fourth at 1080p gets no decoder), 77040 KiB of the MMZ in use as the
+model says, 10 minutes with RTSP clients on two of them and a snapshot
+read back from the display every 30 s: decoder errors 0, vigild's RSS
+18.6 MiB, no OOM. VO with three composed pictures
 (`HI_MPI_VO_SetDispBufLen`) and VENC's 4 KiB registration pool ran
 without a lost frame counted. The reboot vigild asks for did not complete
 on this test set-up (`/etc` on NFS; the shutdown stops the network
