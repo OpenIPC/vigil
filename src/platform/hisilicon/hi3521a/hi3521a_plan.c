@@ -19,6 +19,19 @@ static const char *const k_class[HAL_FMT_N] = {
 
 const char *hi3521a_class(hal_fmt_t f) { return f > HAL_FMT_NONE && f < HAL_FMT_N ? k_class[f] : NULL; }
 
+void hi3521a_wire(afe_dev_t *devs, int n)
+{
+    for (int c = 0; c < n; ++c) {
+        afe_dev_t *d = &devs[c];
+        d->nwired = 0;
+        if (d->caps && d->caps->chip == AFE_CHIP_NVP6124) {
+            d->wired[0] = 2;
+            d->wired[1] = 3;
+            d->nwired = 2;
+        }
+    }
+}
+
 int hi3521a_ports(hi3521a_model_t model) { return model == HI3521A_MODEL_HI3520DV300 ? 2 : HI3521A_VI_DEVS; }
 
 int hi3521a_vi(const afe_plan_t *p, hi3521a_model_t model, hi3521a_vi_t *vi)
@@ -31,6 +44,7 @@ int hi3521a_vi(const afe_plan_t *p, hi3521a_model_t model, hi3521a_vi_t *vi)
     vi->n = p->inputs;
     vi->mux = p->mux;
     vi->interlaced = pic->interlaced;
+    vi->dual_edge = p->dual_edge;
     vi->w = pic->w;
     vi->h = pic->h;
     vi->sub_w = (pic->w / 2) & ~3u;
@@ -165,8 +179,8 @@ void hi3521a_budget(hal_mode_budget_t *b, hi3521a_model_t model, const afe_dev_t
             afe_plan_t p;
             hi3521a_vi_t vi;
             if (!counts[k] ||
-                afe_plan(devs, n, k_class[f], counts[k], 0, AFE_SIG_NONE, HI3521A_PORT_KHZ, hi3521a_ports(model),
-                         &p) ||
+                afe_plan_ex(devs, n, k_class[f], counts[k], 0, AFE_SIG_NONE, HI3521A_PORT_KHZ,
+                            HI3521A_PORT_KHZ_DUAL, hi3521a_ports(model), &p) ||
                 hi3521a_vi(&p, model, &vi))
                 continue;
             /* Only half the inputs plan: the catalogue offers every input

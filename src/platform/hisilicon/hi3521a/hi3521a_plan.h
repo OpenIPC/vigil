@@ -22,9 +22,11 @@
 #define HI3521A_VI_DEVS    4        /* VIU_MAX_DEV_NUM: four 8-bit BT.656 ports (the Hi3520DV300 bonds two) */
 /* A port's byte clock on one edge: 148.5 MHz carries 2x720P or 1x1080P
  * (the data sheets' "144 MHz/148.5 MHz 2x720p TDM inputs for each 8-bit
- * interface"). Their dual-edge and 297 MHz modes (4x720P, 2x1080P a port)
- * are not used. */
+ * interface"). Both edges of it carry 297 MHz of data, two 1080P: the
+ * SDK's SAMPLE_VI_MODE_8_1080P sets VI_CLK_EDGE_DOUBLE for the NVP6124's
+ * 2MUX_FHD (sample_comm_vi.c SAMPLE_COMM_VI_StartDev). */
 #define HI3521A_PORT_KHZ   148500
+#define HI3521A_PORT_KHZ_DUAL 297000
 #define HI3521A_ENC_MAX_W  2592     /* H264E_MAX_WIDTH */
 #define HI3521A_CH_MAX     16       /* the HAL's tables (hi_soc.h HI_MAX_CH) */
 #define HI3521A_IP_MAX     8        /* network cameras decoded at once */
@@ -43,6 +45,7 @@ typedef struct {
     int      n;                     /* inputs captured: 0..n-1 */
     int      mux;                   /* VI_WORK_MODE: 1, 2 or 4 inputs a device */
     int      interlaced;            /* CVBS: VI_SCAN_INTERLACED */
+    int      dual_edge;             /* VI_CLK_EDGE_DOUBLE: the chips send 297 MHz of data on 148.5 */
     unsigned w, h;                  /* each input's picture: VI's capture, the main encoder's */
     unsigned sub_w, sub_h;          /* the sub-stream's, a quarter */
     unsigned fps;                   /* 25 or 30 */
@@ -51,6 +54,12 @@ typedef struct {
         int dev, chn, way;          /* VI device, channel and way (the slot in the multiplex) */
     } in[HI3521A_IN_MAX];
 } hi3521a_vi_t;
+
+/* Which of each decoder chip's ports the board sends to VI, as the
+ * SDK's samples use them (afe_dev_t.wired): an NVP6124's ports 3 and 4
+ * (sample_comm_vi.c VI_MST_NVP6124_CfgV: portsel 2 and 3, chid 0 and
+ * 1); every other chip's from its first. hi_afe_probe's `wire`. */
+void hi3521a_wire(afe_dev_t *devs, int n);
 
 /* The VI ports of a model. */
 int hi3521a_ports(hi3521a_model_t model);

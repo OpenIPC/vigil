@@ -1087,6 +1087,412 @@ def gen_6114(sdkdir):
     return '\n'.join(out).rstrip() + '\n'
 
 
+# ---- a reader with register reads: read-modify-write as facts ---------------
+# The NVP6124(B) and TP2823 drivers read a register and write it back
+# changed (`I2CWriteByte(a, 0xD7, I2CReadByte(a, 0xD7) | (1 << ch))`,
+# `tmp = rd(0x16 + ch / 2); wr(0x16 + ch / 2, (tmp & 0xF0) | 0x05)`).
+# A read is a Sym: the bits the code clears and sets on it; writing it
+# back is a read-modify-write fact ('rmw', bank, reg, clear, set).
+
+class Sym:
+    def __init__(self, bank, reg, clr=0, st=0):
+        self.bank, self.reg, self.clr, self.st = bank, reg, clr, st
+
+    def __and__(self, m):
+        m &= 0xFF
+        return Sym(self.bank, self.reg, (self.clr | (~m & 0xFF)) & 0xFF, self.st & m)
+
+    __rand__ = __and__
+
+    def __or__(self, v):
+        v &= 0xFF
+        return Sym(self.bank, self.reg, self.clr & ~v & 0xFF, self.st | v)
+
+    __ror__ = __or__
+
+
+class Exec2(Exec):
+    """Exec with register reads (Sym), array indexing, and the drivers'
+    own call shapes: `writer(addr, reg, val)` or `writer(reg, val)`, a
+    block writer `(addr, start, array, n)` or `(start, array, n)`, the bank
+    register (0xFF on Nextchip's chips, 0x40 on Techpoint's)."""
+
+    def __init__(self, texts, writer, reader, array_writer=None, ignore=(), bank_reg=0xFF, addr_arg=True):
+        Exec.__init__(self, texts, writer, array_writer, ignore)
+        self.reader, self.bank_reg, self.addr_arg = reader, bank_reg, addr_arg
+        self.ignore |= {'pr_info', 'pr_err', 'dev_err', 'printk'}
+        self.nsym = 0
+        for m in re.finditer(r'#define\s+(\w+)\s+([A-Za-z_]\w*)\s*$', self.text, re.M):
+            if m.group(2) in self.consts:                    # SAV_HEADER BT1120_HEADER_8BIT
+                self.consts[m.group(1)] = self.consts[m.group(2)]
+        # arrays whose items are names (CON_CENTER_VAL_NTSC, ...) too
+        self.arrays = {}
+        for m in re.finditer(r'(\w+)\s*\[\s*\w*\s*\]\s*=\s*\{([^}]*)\}', self.text):
+            try:
+                self.arrays[m.group(1)] = [ev(x, self.consts) for x in m.group(2).split(',') if x.strip()]
+            except ValueError:
+                pass
+
+    def add(self, text):
+        self.text += '\n' + text
+
+    def _subst(self, e, env):
+        # reads -> Sym names
+        while True:
+            m = re.search(r'\b' + self.reader + r'\s*\(', e)
+            if not m:
+                break
+            inner, j = self._paren(e, m.end() - 1)
+            reg = self.val(split_args(inner)[-1], env)
+            name = '__rd%d' % self.nsym
+            self.nsym += 1
+            env[name] = Sym(self.bank, reg)
+            e = e[:m.start()] + name + e[j:]
+        # array[index] -> its value
+        while True:
+            m = None
+            for mm in re.finditer(r'\b(\w+)\s*\[', e):
+                if mm.group(1) in self.arrays:
+                    m = mm
+                    break
+            if not m:
+                break
+            depth, j = 0, m.end() - 1
+            for j in range(m.end() - 1, len(e)):
+                depth += {'[': 1, ']': -1}.get(e[j], 0)
+                if depth == 0:
+                    break
+            idx = self.val(e[m.end():j], env)
+            e = e[:m.start()] + str(self.arrays[m.group(1)][idx]) + e[j + 1:]
+        return e
+
+    def val(self, e, env):
+        if self.reader + '(' in e.replace(' ', '') or '[' in e:
+            e = self._subst(e, env)
+        return Exec.val(self, e, env)
+
+    def simple(self, st, env):
+        st = st.strip()
+        if re.match(r'\w+\s*\[[^\]]*\]\s*=[^=]', st):          # a driver's own state
+            return
+        if re.match(r'\w+\s*=\s*\w+->\w+$', st):                  # client = nvp->client
+            return
+        if re.match(r'(?:unsigned\s+)?(?:char|int)\s+\w+\s*\[\s*\d*\s*\]\s*=\s*\{', st):
+            return                                                  # local arrays: in self.arrays
+        m = re.match(r'(?:(\w+)\s*=\s*)?(\w+)\s*\((.*)\)$', st, re.S)
+        if m and m.group(2) == self.reader:
+            if m.group(1):
+                env[m.group(1)] = self.val(st[st.index('=') + 1:], env)
+            return
+        if m and m.group(2) == self.writer:
+            a = [x for x in split_args(m.group(3)) if x]
+            if self.addr_arg:
+                a = a[1:]
+            reg, v = self.val(a[0], env), self.val(a[1], env)
+            if isinstance(v, Sym):
+                assert v.reg == reg and v.bank == self.bank, st
+                self.ops.append(('rmw', self.bank, reg, v.clr & ~v.st & 0xFF, v.st & 0xFF))
+            elif reg == self.bank_reg:
+                self.bank = v & 0xFF
+            else:
+                self.ops.append(('w', self.bank, reg, v & 0xFF))
+            if m.group(1):
+                env[m.group(1)] = 0
+            return
+        if m and m.group(2) == self.array_writer:
+            a = [x for x in split_args(m.group(3)) if x]
+            if self.addr_arg:
+                a = a[1:]
+            name = a[1].strip()
+            m2 = re.match(r'(.+)\?\s*(\w+)\s*:\s*(\w+)$', name)
+            if m2:                              # vformat==PAL?A_Buf:B_Buf
+                name = m2.group(2) if self.val(m2.group(1), env) else m2.group(3)
+            start, arr, n = self.val(a[0], env), self.arrays[name], self.val(a[2], env)
+            for i in range(n):
+                if start + i != self.bank_reg:
+                    self.ops.append(('w', self.bank, start + i, arr[i]))
+            return
+        m = re.match(r'(\w+)\s*(\||&)=\s*(.+)$', st)
+        if m and isinstance(env.get(m.group(1)), Sym):
+            v = self.val(m.group(3), env)
+            env[m.group(1)] = env[m.group(1)] | v if m.group(2) == '|' else env[m.group(1)] & v
+            return
+        Exec.simple(self, st, env)
+
+
+def chops_or_die(per_ch, what):
+    try:
+        return encode(per_ch)
+    except (ValueError, AssertionError) as e:
+        raise SystemExit('%s: not channel-relative: %s' % (what, e))
+
+
+def gen_table(out, name, comment, lines):
+    out.append('/* %s */' % comment)
+    out.append('const nvp_chop_t %s[] = {' % name)
+    out.extend(lines)
+    out.append('};')
+    out.append('const unsigned %s_len = sizeof %s / sizeof %s[0];' % (name, name, name))
+    out.append('')
+
+
+def sleeps(ops):
+    """Pauses over 255 ms (NVP_SLEEP's byte) as several."""
+    out = []
+    for op in ops:
+        if op[0] == 'sleep' and op[1] > 250:
+            ms = op[1]
+            while ms > 0:
+                out.append(('sleep', min(ms, 250)))
+                ms -= 250
+        else:
+            out.append(op)
+    return out
+
+
+def whole_chip_rmw(ops):
+    lines = []
+    for op in sleeps(ops):
+        if op[0] == 'rmw':
+            raise SystemExit('whole-chip read-modify-write %r' % (op,))
+    return whole_chip(sleeps(ops))
+
+
+# ---- NVP6124 / NVP6124B ----------------------------------------------------
+# NVP6124 (DEV_ID 0x84): HiSilicon's Hi3521A SDK V1.0.5.0, mpp/extdrv/nvp6124
+# (Nextchip's driver 0.4.5, "NVP6124&NVP6114A Test Driver 2015.7.28"), as
+# OpenIPC/openhisilicon kernel/nvp6124/hi3521a carries it (commit 30bfcf7;
+# byte-identical to LyndonXu/Project mpp/extdrv/nvp6124, 10d5efd):
+# nvp6124_{ntsc,pal}_common_init() and nvp6124_each_mode_setting().
+# NVP6124B (DEV_ID 0x86): Rockchip's port of Nextchip's driver for it,
+# rk3288-dev/android_kernel_firefly_rk3288 (9446799) drivers/media/platform/
+# rk-cif/nvp6124/nvp6124b.c: nvp6124b_common_init() and
+# nvp6124_each_mode_setting() with chip_id NVP6124B_R0_ID.
+# The modes: the driver's NVP6124_VI_SD (960H), _720H (D1), _720P_2530,
+# _720P_5060 and _1080P_2530 with its NTSC/PAL argument.
+
+MODES_6124 = [
+    ('cvbs_ntsc_d1', 'NVP6124_VI_720H', 0), ('cvbs_pal_d1', 'NVP6124_VI_720H', 1),
+    ('cvbs_ntsc_960h', 'NVP6124_VI_SD', 0), ('cvbs_pal_960h', 'NVP6124_VI_SD', 1),
+    ('ahd_720p30', 'NVP6124_VI_720P_2530', 0), ('ahd_720p25', 'NVP6124_VI_720P_2530', 1),
+    ('ahd_720p60', 'NVP6124_VI_720P_5060', 0), ('ahd_720p50', 'NVP6124_VI_720P_5060', 1),
+    ('ahd_1080p30', 'NVP6124_VI_1080P_2530', 0), ('ahd_1080p25', 'NVP6124_VI_1080P_2530', 1),
+]
+
+
+def port_reg(op):
+    """Bank 1 0xC0-0xCF: the output ports, afe_set_port()'s."""
+    return op[0] in ('w', 'rmw') and op[1] == 1 and 0xC0 <= op[2] <= 0xCF
+
+
+def nibble_16(ops, ch):
+    """Bank 2 0x16 + ch/2, the channel's nibble: the drivers write 0 for SD
+    and 5 for HD there; the C driver writes it (its step is ch/2, which
+    nvp_chop_t has not). Returns the value and the ops without it."""
+    rest, nib = [], None
+    for op in ops:
+        if op[0] == 'rmw' and op[1] == 2 and op[2] == 0x16 + ch // 2:
+            sh = 4 * (ch % 2)
+            assert op[3] | op[4] == 0x0F << sh, op
+            nib = op[4] >> sh
+            continue
+        rest.append(op)
+    assert nib is not None
+    return nib, rest
+
+
+def gen_6124(sdkdir, rkdir):
+    out = ["""/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* afe_nvp6124_seq.c — GENERATED by scripts/afe/nvp_vendor.py; do not edit.
+ *
+ * NVP6124 and NVP6124B set-ups as facts (bank, register, value, order,
+ * pauses). NVP6124: HiSilicon's Hi3521A SDK V1.0.5.0 driver (mpp/extdrv/
+ * nvp6124, Nextchip's 0.4.5; OpenIPC/openhisilicon kernel/nvp6124/hi3521a,
+ * 30bfcf7). NVP6124B: Rockchip's port of Nextchip's driver for it
+ * (rk3288-dev/android_kernel_firefly_rk3288 9446799, drivers/media/
+ * platform/rk-cif/nvp6124/nvp6124b.c). The common tables are whole-chip;
+ * a channel's mode is in nvp_chop_t's channel-relative form (afe_nvp.h).
+ * Left out: the output ports (bank 1 0xC0-0xCF, afe_set_port()'s), the
+ * coax set-up (init_acp, acp_each_setting) and bank 2 0x16+ch/2's nibble
+ * (written by afe_nvp6124.c; its step is ch/2). */
+#include "afe_nvp.h"
+"""]
+    # ---- NVP6124, the SDK ----
+    texts = [open(os.path.join(sdkdir, f), 'rb').read().decode('gbk', 'replace').replace('\r', '')
+             for f in ('nvp6124.h', 'video.h', 'nvp6124_reg.h', 'video.c')]
+    nib = {}
+
+    def sdk():
+        x = Exec2(texts, 'I2CWriteByte', 'I2CReadByte', 'nvp6124_write_table',
+                  ignore=('init_acp', 'acp_each_setting', 'audio_init'))
+        x.consts['nvp6124_cnt'] = 1
+        x.arrays['chip_id'] = [0x84]
+        x.arrays['nvp6124_slave_addr'] = [0x60]
+        x.arrays['chipon297MHz'] = [0]
+        body = x.func('nvp6124_each_mode_setting')[1]
+        i = body.index('switch(chmode[ch])')
+        depth, j = 0, body.index('{', i)
+        for j in range(body.index('{', i), len(body)):
+            depth += {'{': 1, '}': -1}.get(body[j], 0)
+            if depth == 0:
+                break
+        x.add('void nvp6124_mode_harness(unsigned char ch, unsigned char vformat, unsigned char chm)\n{\n'
+              + body[i:j + 1].replace('chmode[ch]', 'chm') + '\n}\n')
+        return x
+
+    for std, fn in (('ntsc', 'nvp6124_ntsc_common_init'), ('pal', 'nvp6124_pal_common_init')):
+        x = sdk()
+        x.call(fn)
+        gen_table(out, 'nvp6124_seq_common_' + std,
+                  '%s() (video.c): banks 0-4 and 9-B, nvp6124_system_init()' % fn,
+                  whole_chip_rmw([op for op in x.ops if not port_reg(op)]))
+    for name, mode, vfmt in MODES_6124:
+        per = []
+        for ch in range(4):
+            x = sdk()
+            x.bank = None
+            x.call('nvp6124_mode_harness', (ch, vfmt, x.consts[mode]))
+            n, ops = nibble_16([op for op in x.ops if not port_reg(op)], ch)
+            nib.setdefault(name, n)
+            assert nib[name] == n
+            per.append(ops)
+        gen_table(out, 'nvp6124_seq_' + name, 'nvp6124_each_mode_setting(): %s, %s; bank 2 nibble %d'
+                  % (mode, 'PAL' if vfmt else 'NTSC', nib[name]), c_ops(chops_or_die(per, name)))
+
+    # ---- NVP6124B, Rockchip's ----
+    rk = [open(os.path.join(rkdir, f), 'rb').read().decode('utf-8', 'replace').replace('\r', '')
+          for f in ('video.h', 'coax_protocol.h', 'nvp6124_reg.h', 'nvp6124b.c')]
+
+    def rkx():
+        x = Exec2(rk, 'nvp_i2c_write', 'nvp_i2c_read', 'nvp6124_write_table', addr_arg=False,
+                  ignore=('init_acp', 'acp_each_setting', 'mdelay_unused'))
+        x.consts['chip_id'] = 0x86
+        x.consts['nvp'] = 0
+        return x
+
+    x = rkx()
+    x.call('nvp6124b_common_init', (0,))
+    ops = [('sleep', op[1]) if op[0] == 'sleep' else op for op in x.ops if not port_reg(op)]
+    gen_table(out, 'nvp6124b_seq_common', 'nvp6124b_common_init(): banks 0-4 and 9-B, the system init',
+              whole_chip_rmw(ops))
+    for name, mode, vfmt in MODES_6124:
+        per = []
+        for ch in range(4):
+            x = rkx()
+            x.bank = None
+            x.call('nvp6124_each_mode_setting', (0, ch, vfmt, x.consts[mode]))
+            n, o = nibble_16([op for op in x.ops if not port_reg(op)], ch)
+            assert n == nib[name], (name, n)
+            per.append(o)
+        gen_table(out, 'nvp6124b_seq_' + name, 'nvp6124_each_mode_setting() for NVP6124B_R0_ID: %s, %s'
+                  % (mode, 'PAL' if vfmt else 'NTSC'), c_ops(chops_or_die(per, 'B ' + name)))
+    return '\n'.join(out).rstrip() + '\n'
+
+
+# ---- TP2823 ------------------------------------------------------------------
+# Source: HiSilicon's Hi3521A SDK V1.0.5.0, mpp/extdrv/tp2823 (Techpoint's
+# "TP2802 Linux Module" 0.3.4 by Jay Guillory; OpenIPC/openhisilicon
+# kernel/tp2823/hi3521a, 30bfcf7; byte-identical to LyndonXu/Project
+# mpp/extdrv/tp2823, 10d5efd). Its register page is 0x40 (0-3 a channel's,
+# 4 all four, 0x10 the second PTZ bank). What it does:
+#  - module load: tp2802_comm_init() for the TP2823 (BT.656/1120 header,
+#    common values, TP282x_output() for its `output` parameter, channel
+#    IDs, the PTZ lines of both banks, TX/RX on; its audio left out here),
+#    tp2802_set_video_mode(mode 720P25, all channels), then a PLL reset
+#    (0x44 bit 6, 10 ms), an ADC reset (0x3B 0x33, 0x03) and a soft reset
+#    (0x06 bit 7);
+#  - its watchdog thread, per channel with a signal (page = the channel):
+#    TVI (CVSTD < 6, "V1") tp2802_set_video_mode(), tp282x_SYSCLK_V1(),
+#    TP2823_V1_DataSet(); SD TP2823_{PAL,NTSC}_DataSet() (channel 3 also
+#    0x0D 1/0), tp282x_SYSCLK_V2(). "V2" 720P (CVSTD 0x0C/0x0D) is left out.
+# `output`: MUX_1CH 0 (148.5 MHz, a channel a port), MUX_2CH 1 (two a port
+# at 148.5 MHz), DDR_2CH 2 (two at 297 MHz on both edges of 148.5).
+
+TP_OUTPUTS = [('1ch', 0), ('2ch', 1), ('ddr', 2)]
+TP_FMTS = [('tvi_720p30', 'TP2802_720P30'), ('tvi_720p25', 'TP2802_720P25'),
+           ('tvi_1080p30', 'TP2802_1080P30'), ('tvi_1080p25', 'TP2802_1080P25'),
+           ('cvbs_ntsc_960h', 'TP2802_NTSC'), ('cvbs_pal_960h', 'TP2802_PAL')]
+
+
+def seq_lines(ops):
+    lines = []
+    for op in sleeps(ops):
+        if op[0] == 'sleep':
+            lines.append('    AFE_SEQ_SLEEP(%d),' % op[1])
+        elif op[0] == 'w':
+            lines.append('    { AFE_SEQ_W, 0x%02X, 0x%02X, 0xFF, 0x%02X },' % op[1:])
+        else:
+            bank, reg, clr, st = op[1:]
+            lines.append('    { AFE_SEQ_RMW, 0x%02X, 0x%02X, 0x%02X, 0x%02X },' % (bank, reg, clr | st, st))
+    return lines
+
+
+def gen_tp2823(sdkdir):
+    texts = [open(os.path.join(sdkdir, f), 'rb').read().decode('gbk', 'replace').replace('\r', '')
+             for f in ('tp2823.h', 'tp2823_def.h', 'tp2823.c')]
+    out = ["""/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* afe_tp2823_seq.c — GENERATED by scripts/afe/nvp_vendor.py; do not edit.
+ *
+ * TP2823 set-ups as facts (page, register, value or bits, order,
+ * pauses), from HiSilicon's Hi3521A SDK V1.0.5.0 driver (mpp/extdrv/
+ * tp2823, Techpoint's "TP2802 Linux Module" 0.3.4; OpenIPC/openhisilicon
+ * kernel/tp2823/hi3521a, 30bfcf7): the module's load (tp2802_comm_init(),
+ * tp2802_set_video_mode(), the PLL, ADC and soft resets; audio left out)
+ * and what its watchdog writes when a channel's format is found, for
+ * each of its `output` modes (1ch: MUX_1CH, 2ch: MUX_2CH, ddr: DDR_2CH)
+ * and each channel. The page register is 0x40. */
+#include "afe_nvp.h"
+"""]
+
+    def tx(output):
+        x = Exec2(texts, 'tp28xx_byte_write', 'tp28xx_byte_read', 'tp2802_write_table',
+                  ignore=('TP2823_Audio_DataSet',), bank_reg=0x40)
+        x.consts['output'] = output
+        x.arrays['id'] = [x.consts['TP2823']]
+        x.arrays['tp2802_i2c_addr'] = [0x88]
+        return x
+
+    def table(name, comment, ops):
+        out.append('/* %s */' % comment)
+        out.append('const afe_seq_t %s[] = {' % name)
+        out.extend(seq_lines(ops))
+        out.append('};')
+        out.append('const unsigned %s_len = sizeof %s / sizeof %s[0];' % (name, name, name))
+        out.append('')
+
+    for oname, oval in TP_OUTPUTS:
+        x = tx(oval)
+        x.call('tp2802_comm_init', (0,))
+        x.call('tp2802_set_video_mode', (0x88, x.consts['TP2802_720P25'], 4))
+        # tp2802_module_init(), after the mode: PLL reset (0x44 bit 6 for
+        # 10 ms, then the value read before), ADC reset on all four
+        # channels, soft reset (0x06 bit 7).
+        x.ops += [('rmw', x.bank, 0x44, 0, 0x40), ('sleep', 10), ('rmw', x.bank, 0x44, 0x40, 0)]
+        x.bank = 4
+        x.ops += [('w', 4, 0x3B, 0x33), ('w', 4, 0x3B, 0x03), ('rmw', 4, 0x06, 0, 0x80)]
+        table('tp2823_seq_init_' + oname, 'module load, output %s: tp2802_comm_init(), mode 720P25 on all, resets'
+              % oname, x.ops)
+        for fname, mode in TP_FMTS:
+            for ch in range(4):
+                x = tx(oval)
+                x.call('tp2802_set_reg_page', (0x88, ch))
+                m = x.consts[mode]
+                if mode in ('TP2802_PAL', 'TP2802_NTSC'):
+                    x.call('TP2823_PAL_DataSet' if mode == 'TP2802_PAL' else 'TP2823_NTSC_DataSet', (0x88,))
+                    if ch == 2:
+                        x.ops.append(('w', x.bank, 0x0D, 1 if mode == 'TP2802_PAL' else 0))
+                    x.call('tp282x_SYSCLK_V2', (0x88, ch))
+                    what = 'TP2823_%s_DataSet(), tp282x_SYSCLK_V2()' % mode[7:]
+                else:
+                    x.call('tp2802_set_video_mode', (0x88, m, ch))
+                    x.call('tp282x_SYSCLK_V1', (0x88, ch))
+                    x.call('TP2823_V1_DataSet', (0x88,))
+                    what = 'tp2802_set_video_mode(%s), tp282x_SYSCLK_V1(), TP2823_V1_DataSet()' % mode
+                table('tp2823_seq_%s_%s_%d' % (fname, oname, ch), 'channel %d, output %s: %s' % (ch, oname, what),
+                      x.ops)
+    return '\n'.join(out).rstrip() + '\n'
+
+
 HEADER = """/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* afe_nvp6134_seq.c — GENERATED by scripts/afe/nvp_vendor.py; do not edit.
  *
@@ -1128,6 +1534,12 @@ if __name__ == '__main__':
         sys.exit(0)
     if sys.argv[2] == 'c19xx':
         sys.stdout.write(gen_19xx(D))
+        sys.exit(0)
+    if sys.argv[2] == 'c6124':
+        sys.stdout.write(gen_6124(D, sys.argv[3]))
+        sys.exit(0)
+    if sys.argv[2] == 'ctp2823':
+        sys.stdout.write(gen_tp2823(D))
         sys.exit(0)
     if sys.argv[2] == 'c6158':
         sys.stdout.write(gen_6158(D))

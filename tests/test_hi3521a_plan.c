@@ -50,16 +50,21 @@ static void f_sleep(void *ctx, unsigned ms) { (void)ctx; (void)ms; }
 static const afe_i2c_ops_t ops = { f_read, f_write, NULL, f_sleep };
 static afe_bus_t bus = { &ops, NULL };
 
-/* `chips` NVP6134 at 0x30 onwards (DEV_ID 0x90 in bank 0). */
-static int board(int chips, afe_dev_t *devs)
+/* `chips` of DEV_ID `id` (bank 0) at 0x30 onwards: 0x90 NVP6134, 0x84
+ * NVP6124, 0x86 NVP6124B; wired as the SDK's samples (hi3521a_wire). */
+static int board_id(int chips, afe_dev_t *devs, uint8_t id)
 {
     memset(&fb, 0, sizeof fb);
     for (int k = 0; k < chips; ++k) {
         fb.present[k] = 1;
-        fb.regs[k][0][0xF4] = 0x90;
+        fb.regs[k][0][0xF4] = id;
     }
-    return afe_probe(&bus, devs, AFE_MAX_CHIPS);
+    int n = afe_probe(&bus, devs, AFE_MAX_CHIPS);
+    hi3521a_wire(devs, n);
+    return n;
 }
+
+static int board(int chips, afe_dev_t *devs) { return board_id(chips, devs, 0x90); }
 
 static const char *model_name(hi3521a_model_t m) { return m == HI3521A_MODEL_HI3520DV300 ? "Hi3520DV300" : "Hi3521A"; }
 
@@ -139,8 +144,8 @@ static void test_budget(const afe_dev_t *d, int n, hi3521a_model_t model, unsign
         int ok = 1;
         if (rows[i].analog) {
             afe_plan_t p;
-            ok = afe_plan(d, n, hi3521a_class(rows[i].afmt), rows[i].analog, 0, AFE_SIG_NONE, HI3521A_PORT_KHZ,
-                          hi3521a_ports(model), &p) == 0 &&
+            ok = afe_plan_ex(d, n, hi3521a_class(rows[i].afmt), rows[i].analog, 0, AFE_SIG_NONE, HI3521A_PORT_KHZ,
+                             HI3521A_PORT_KHZ_DUAL, hi3521a_ports(model), &p) == 0 &&
                  hi3521a_vi(&p, model, &vi) == 0;
         }
         unsigned ipw = rows[i].ipfmt ? chmode_fmt_w(rows[i].ipfmt) : 1920, iph = rows[i].ipfmt ? chmode_fmt_h(rows[i].ipfmt) : 1080;
@@ -179,6 +184,31 @@ static void test_enc(const afe_dev_t *d)
           hi3521a_enc_fps(&vi, HI3521A_MODEL_HI3520DV300));
 }
 
+/* The NVP6124 as the Hi3521A SDK's samples run it: ports 3 and 4 of each
+ * chip to VI (VI_MST_NVP6124_CfgV), 2MUX_HD for 8x720P
+ * (SAMPLE_VI_MODE_8_720P), 2MUX_FHD on both edges for 8x1080P
+ * (SAMPLE_VI_MODE_8_1080P), VI device k on the plan's port k. */
+static void test_nvp6124(void)
+{
+    afe_dev_t d[AFE_MAX_CHIPS];
+    CHECK(board_id(2, d, 0x84) == 2 && d[0].caps->chip == AFE_CHIP_NVP6124 && d[0].nwired == 2 &&
+              d[0].wired[0] == 2 && d[1].wired[1] == 3, "two NVP6124, ports 3 and 4 wired");
+    afe_plan_t p;
+    hi3521a_vi_t vi;
+    int ok = afe_plan_ex(d, 2, "720P", 8, 0, AFE_SIG_NONE, HI3521A_PORT_KHZ, HI3521A_PORT_KHZ_DUAL, 4, &p) == 0 &&
+             hi3521a_vi(&p, HI3521A_MODEL_HI3521A, &vi) == 0;
+    CHECK(ok && p.mux == 2 && !vi.dual_edge && p.port[0].port == 2 && p.port[3].port == 3 && vi.in[7].dev == 3 &&
+              vi.in[7].chn == 14 && vi.in[7].way == 1, "8x720P: 2-mux, VI dev 3 chn 14 way 1 for input 8");
+    ok = afe_plan_ex(d, 2, "1080P", 8, 0, AFE_SIG_NONE, HI3521A_PORT_KHZ, HI3521A_PORT_KHZ_DUAL, 4, &p) == 0 &&
+         hi3521a_vi(&p, HI3521A_MODEL_HI3521A, &vi) == 0;
+    CHECK(ok && p.mux == 2 && vi.dual_edge && vi.w == 1920, "8x1080P: 2-mux, VI on both edges");
+    ok = afe_plan_ex(d, 2, "960H", 8, 0, AFE_SIG_NONE, HI3521A_PORT_KHZ, HI3521A_PORT_KHZ_DUAL, 4, &p) == 0;
+    CHECK(ok && p.mux == 2 && p.rate_khz == 74250, "8x960H on four VI ports: 2-mux");
+    test_budget(d, 2, HI3521A_MODEL_HI3521A, 256, "two NVP6124", "8x720p", NULL);
+    CHECK(board_id(1, d, 0x86) == 1 && d[0].nwired == 0 && d[0].caps->ports == 2, "an NVP6124B: its two ports");
+    test_budget(d, 1, HI3521A_MODEL_HI3520DV300, 128, "one NVP6124B", "4x720p", "4x1080p");
+}
+
 int main(void)
 {
     afe_dev_t one[AFE_MAX_CHIPS], two[AFE_MAX_CHIPS];
@@ -188,14 +218,15 @@ int main(void)
     test_pools(one);
     test_enc(two);
     test_budget(two, 2, HI3521A_MODEL_HI3521A, 256, "two NVP6134", "8x720p", "8x1080p");
-    /* 1080P plans for two of one chip's four inputs only, and the encoder
-     * would take four: no 1080P row (4x1080P would have no plan). */
-    test_budget(one, 1, HI3521A_MODEL_HI3521A, 256, "one NVP6134", "4x1080n", "4x1080p");
+    /* Four 1080P on a chip's two ports: 2-mux at 297 MHz, VI on both
+     * edges (SAMPLE_VI_MODE_8_1080P's way). */
+    test_budget(one, 1, HI3521A_MODEL_HI3521A, 256, "one NVP6134", "4x1080p", NULL);
     test_budget(one, 1, HI3521A_MODEL_HI3520DV300, 256, "one NVP6134", "4x720p", "4x1080p");
     /* The Hi3520DV300's encoder takes 2x1080P but not four: 2x1080P stays. */
     test_budget(one, 1, HI3521A_MODEL_HI3520DV300, 256, "one NVP6134", "2x1080p", NULL);
     test_budget(one, 1, HI3521A_MODEL_HI3520DV300, 128, "one NVP6134", "4x960h", "4x1080p");
     test_budget(NULL, 0, HI3521A_MODEL_HI3521A, 256, "NVR", "8xip", NULL);
+    test_nvp6124();
     test_budget(NULL, 0, HI3521A_MODEL_HI3520DV300, 128, "NVR", "4xip", "8xip");
     printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;

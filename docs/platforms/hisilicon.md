@@ -703,7 +703,8 @@ As on hi3520dv200 (`protocol: capture`, the Mode's rows), through vigil's
 - **VI**: port k of the plan on VI device k (its byte of the bus:
   `0xFF << 8k`), 1-, 2- or 4-mux; in 2-mux the second input on channel
   4k+2 bound to way 1 (`SAMPLE_VI_MODE_8_720P`), in 1-mux channel 4k
-  (`SAMPLE_VI_MODE_4_1080P`). The bus's bit order is found by trying.
+  (`SAMPLE_VI_MODE_4_1080P`); two 1080P a port on both clock edges
+  (`SAMPLE_VI_MODE_8_1080P`). The bus's bit order is found by trying.
 - **VPSS**, a group per input (32 + the input): channel 0 at the
   picture's size for the main encoder and the snapshots, channel 1 at a
   quarter for the sub-stream (`record_sub`), channel 2 in auto mode for
@@ -725,14 +726,21 @@ As on hi3520dv200 (`protocol: capture`, the Mode's rows), through vigil's
   which the Mode's budgets do not express: a row with both at their most
   is offered and may not run.
 
-**The decoder chips this SoC's boards carry are not driven yet.** The SDK
-and OpenIPC's image support an NVP6124(B) (the demo board's, the default
-`ad_type`) or a Techpoint TP2823; vigil's AFE knows neither
-([afe.md](../afe.md#candidates-for-later)). On such a board vigild finds
-no chip, offers no analog rows, and runs as an NVR; the vendor's module
-that `load_hisilicon` loads keeps the chip. A board with a chip the AFE
-knows (NVP6134C, NVP6158C, NVP6114, NVP19xx) on the SoC's I2C gets the
-DVR path above, which has not run anywhere.
+**The decoder chips.** The SDK and OpenIPC's image support an NVP6124
+(the demo board's, the default `ad_type`) or a Techpoint TP2823, and
+boards carry the NVP6124B too; vigil's AFE drives all three
+([afe.md](../afe.md#wiring-it-into-hi3521a)), from the SDK's own drivers
+(the NVP6124B from Rockchip's), with the SDK samples' use of them: an
+NVP6124's ports 3 and 4 to VI, 2-mux 720P at 148.5 MHz
+(`SAMPLE_VI_MODE_8_720P`), 2-mux 1080P on both clock edges
+(`SAMPLE_VI_MODE_8_1080P`, `VI_CLK_EDGE_DOUBLE`). The bus is `/dev/i2c-0`
+in the one-message transfers HiSilicon's `i2c-hisilicon` driver takes
+(8-bit addresses: 0x60-0x66, the TP2823's 0x88-0x8E). On images with
+vigild, `load_hisilicon` no longer loads the vendor's `open_nvp6124` or
+`open_tp2823`: two drivers on one chip's bank register would fight. A
+board with another chip the AFE knows (NVP6134C, NVP6158C, NVP6114,
+NVP19xx) on that bus gets the same DVR path. None of it has run on a
+board.
 
 ### Build
 
@@ -775,9 +783,28 @@ vigil (9344 KB `firmware.bin` of 15808 KB, the SDK's modules loaded by
   answering, its CPU in page reclaim); with `osmem=96M` it ran. The
   Mode's split sets `osmem` when a mode is applied; the image's default
   is too small for vigild with cameras.
-- No analog chip: the machine's NVP6124B is not one the AFE drives.
+- The analog chip, 2026-12-02 (a `hi3521a_lite` image with this vigil,
+  `load_hisilicon` loading no vendor decoder driver; the machine's
+  NVP6124B I2C model with its register trace on, `-global
+  hisi-nvp6124b.trace=on`): vigild found it over `/dev/i2c-0` in
+  i2c-hisilicon's transfers (`w 00 ff 00`, `r 00 f4 86`, `r 00 f5 00`:
+  "hi3521a: analog decoder NVP6124B at 0x60 (rev 0): 4 inputs, 2 ports").
+  The probe of the other six addresses took two minutes: each read of an
+  absent device ends in the kernel driver's FIFO timeouts in the model
+  (`hi_i2c_wait_rxfifo_notempty`); on silicon not measured. With
+  `mode: {analog: 4, analog_format: 720p, ip: 0}` and four `capture`
+  cameras the Mode was "4x720p" and the plan "inputs 1-4 AHD 720P25, 2-mux
+  on 2 ports at 148500 kHz"; the model's trace shows Rockchip's NVP6124B
+  set-up as the tables have it (the common tables, PLL 1:0x82 0x12, then
+  per channel 0:0x30+ch 0x15, 0x81+ch 0x07, bank 9 0x64 0x18 ...) and the
+  ports (0:0x56 0x10, 1:0x90 0x03, 0xC0 0x10, 0xC2 0x32, 0xCF/0xCD 0x43,
+  0xCA 0xAE), then the status reads (0:0xB8, 0xD0+ch). The model keeps
+  eight banks (`page & 7`): banks 9-0x0B land on 1-3 there, which is the
+  model's, not the chip's. VI then counted no frame ("no frame either bit
+  order"): the machine has no VI, and the pipeline retried.
+- With TP2823 there is no model: host tests only.
 
 Not run anywhere: decoding to the screen, the zero channel's and
-snapshots' pictures, VGA, talk, the whole DVR path (VI, VPSS, VENC, JPEG,
-the AFE on `/dev/i2c-0`), the Mode's memory figures, the Hi3520DV300
-build.
+snapshots' pictures, VGA, talk, the DVR path past the decoder chip's
+registers (VI, VPSS, VENC, JPEG; the chip's set-up on a real chip), the
+Mode's memory figures, the Hi3520DV300 build.
