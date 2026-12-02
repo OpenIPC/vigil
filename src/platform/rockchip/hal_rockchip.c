@@ -37,6 +37,7 @@
 #include "hal_capture.h"
 #include "hal_analog.h"
 #include "hal_decoder.h"
+#include "hal_zero.h"
 #include "hal_display.h"
 #include "hal_audio.h"
 #include "rk_display.h"
@@ -466,3 +467,36 @@ int  hal_audio_in_read(int16_t *pcm, unsigned frames, int timeout_ms) { (void)pc
 void hal_audio_in_close(void) {}
 /* No buzzer known on these boards (alarm_actions.buzzer_gpio names one). */
 int hal_buzzer(int on) { (void)on; return -1; }
+
+/* ---- the zero channel in hardware (hal_zero.h) --------------------------------------
+ *
+ * Not here yet. VOP2's writeback connector gives the composed output
+ * (rk_display.c, snapshots), and MPP has H.264/H.265 and JPEG encoders,
+ * so the stream is VOP2 writeback -> RGA (ARGB to NV12) -> MPP; not
+ * written: no RK3588 board was at hand to run it. */
+
+void hal_zero_caps(hal_zero_caps_t *c)
+{
+    memset(c, 0, sizeof *c);
+    c->why = "not written for this platform yet (VOP2 writeback -> RGA -> MPP encoder)";
+}
+
+int hal_zero_start(const hal_zero_cfg_t *cfg, hal_cap_cb cb, void *user, char *why, size_t cap)
+{
+    (void)cfg, (void)cb, (void)user;
+    snprintf(why, cap, "not written for this platform yet (VOP2 writeback -> RGA -> MPP encoder)");
+    return -1;
+}
+
+void hal_zero_stop(void) {}
+
+int hal_zero_jpeg(const unsigned char *y, const unsigned char *u, const unsigned char *v, unsigned w, unsigned h,
+                  unsigned ys, unsigned cs, int quality, unsigned char **out, size_t *len)
+{
+    (void)y, (void)u, (void)v, (void)w, (void)h, (void)ys, (void)cs, (void)quality;
+    *out = NULL;
+    *len = 0;
+    return -1;
+}
+
+void hal_zero_jpeg_release(void) {}

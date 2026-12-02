@@ -26,4 +26,12 @@
 #define HI_CURSOR_LAYER  2
 #define HI_CAPTURE       1
 
+/* The zero channel's VENC channels (hi_zero_mpp.c): the stream's and,
+ * one after it, its JPEG encoder's; after the inputs' (0..15) and the snapshots' JPEG (16). Its codecs: those the
+ * SDK's hi_defines.h has an encoder for (not run on a board). */
+#define HI_ZERO_VENC     17
+/* VENC_ATTR_S's JPEG member: its name differs between the SDKs. */
+#define HI_VENC_JPEG_ATTR stAttrJpeg
+#define HI_ZERO_CODECS   ((1u << VG_CODEC_H264))
+
 #endif /* HI_SOC_H */
