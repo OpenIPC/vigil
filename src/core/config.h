@@ -75,6 +75,7 @@ typedef struct {
     char analog_format[8];          /* chmode_fmt_key; "" without analog */
     int  ip;
     char ip_format[8];              /* "": unclassed */
+    char rec_retired[48];           /* "5,6": store numbers of cameras taken off (config_rec_ids) */
 } config_mode_t;
 
 typedef struct {
@@ -432,10 +433,21 @@ void config_to_channels(const vigil_config_t *c, channels_config_t *cc);
 
 /* Each channel's number in the recording store (1-based), ids[slot]: a
  * camera's rec_id when set, else its channel's own number, else (taken
- * by another's rec_id) the lowest number free. The store keys its
+ * by another's rec_id, or retired) the lowest number neither taken nor
+ * retired, and only when none is left a retired one. The store keys its
  * recordings by these (rec_ids.h), so a camera moved to another channel
- * by a new Mode keeps its recordings. */
+ * by a new Mode keeps its recordings. A channel without a camera has its
+ * own number when no camera has it and it is not retired, else none (-1):
+ * a camera a Mode took off (mode.rec_retired) leaves its recordings to no
+ * channel, rather than to whichever empty channel came first. */
 void config_rec_ids(const vigil_config_t *c, int ids[CHANNEL_MAX]);
+
+/* Before `nc` replaces `old`: the store numbers of the cameras it no
+ * longer has, where a number is not its channel's own (a camera a Mode
+ * moved), are retired in nc->mode.rec_retired, so that no camera added
+ * later records after them. A channel's own number stays the channel's,
+ * as without a Mode. */
+void config_rec_retire(const vigil_config_t *old, vigil_config_t *nc);
 
 /* A camera's ai_push setting as AI_SUB_* bits (ai_push.h): 0 for "off"
  * and for a camera that is not netip. */
@@ -475,6 +487,8 @@ int config_check_quotas(const vigil_config_t *c, schema_errors_t *errs);
 /* The channels of `cameras` ("1,3", "all") as bits: bit c for channel
  * c + 1, up to CHANNEL_MAX. */
 uint32_t config_channels_bits(const char *cameras);
+/* The other way: "1,3,5" ("" for none). */
+void config_channels_list(uint32_t bits, char *s, size_t cap);
 
 /* nas: names unique; each with a server and a share; SMB with a user or
  * guest. 0, or -1 with the error at the later one's path. config_put_json

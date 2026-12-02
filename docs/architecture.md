@@ -543,6 +543,14 @@ the mode, then kept; 0 is the channel's own number), and `rec_ids.c` turns
 channels into store numbers at every `rec_store`/`rec_read` call and back,
 so everything above the store still counts channels. A new analog input
 gets a number no camera had: it does not inherit anyone's video. The
+numbers of the cameras a mode takes off (and of a moved camera deleted
+later) are retired (`mode.rec_retired`): their recordings stay on the disk
+under no channel, a channel without a camera has its own number only while
+no camera has it and it is not retired (else none, and it finds nothing),
+and a camera added later gets a number neither taken nor retired (a
+retired one only when all sixteen are, which ends its retirement). The
+store takes the map whole (`rec_ids_set`, a sequence count), so a reader
+racing a change sees the old map or the new one, never a mix. The
 event images, snapshots and alarm logs are still kept by channel.
 
 **Capabilities.** A channel's kind decides what it can do

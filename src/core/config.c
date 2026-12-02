@@ -31,28 +31,63 @@ void config_defaults(vigil_config_t *c)
     schema_defaults(&config_schema, c);
 }
 
+static int has_cam(const vigil_config_t *c, int i) { return i < c->n_cameras && c->cameras[i].addr.protocol[0]; }
+
+void config_channels_list(uint32_t bits, char *s, size_t cap)
+{
+    size_t n = 0;
+    if (cap) s[0] = 0;
+    for (int k = 0; k < CHANNEL_MAX && n < cap; ++k)
+        if (bits >> k & 1) n += (size_t)snprintf(s + n, cap - n, "%s%d", n ? "," : "", k + 1);
+}
+
 void config_rec_ids(const vigil_config_t *c, int ids[CHANNEL_MAX])
 {
-    int used[CHANNEL_MAX + 1] = { 0 };
+    uint32_t retired = config_channels_bits(c->mode.rec_retired);
+    int held[CHANNEL_MAX + 1] = { 0 };
     for (int i = 0; i < CHANNEL_MAX; ++i) ids[i] = 0;
-    for (int i = 0; i < c->n_cameras && i < CHANNEL_MAX; ++i) {
-        int r = c->cameras[i].rec_id;
-        if (r >= 1 && r <= CHANNEL_MAX && !used[r]) {
+    /* The cameras first: those with a number keep it... */
+    for (int i = 0; i < CHANNEL_MAX; ++i) {
+        int r = has_cam(c, i) ? c->cameras[i].rec_id : 0;
+        if (r >= 1 && r <= CHANNEL_MAX && !held[r]) {
             ids[i] = r;
-            used[r] = 1;
+            held[r] = 1;
         }
     }
+    /* ...the others take their channel's... */
     for (int i = 0; i < CHANNEL_MAX; ++i)
-        if (!ids[i] && !used[i + 1]) {
+        if (has_cam(c, i) && !ids[i] && !held[i + 1] && !(retired >> i & 1)) {
             ids[i] = i + 1;
-            used[i + 1] = 1;
+            held[i + 1] = 1;
         }
-    for (int i = 0, r = 1; i < CHANNEL_MAX; ++i) {
-        if (ids[i]) continue;
-        while (used[r]) ++r;
+    /* ...or a free one, a retired one (its recordings before) only when
+     * nothing else is left. */
+    for (int i = 0; i < CHANNEL_MAX; ++i) {
+        if (!has_cam(c, i) || ids[i]) continue;
+        int r = 1;
+        while (r <= CHANNEL_MAX && (held[r] || retired >> (r - 1) & 1)) ++r;
+        if (r > CHANNEL_MAX)
+            for (r = 1; r <= CHANNEL_MAX && held[r]; ++r) {}
         ids[i] = r;
-        used[r] = 1;
+        held[r] = 1;
     }
+    /* A channel without a camera: its own number, or none. */
+    for (int i = 0; i < CHANNEL_MAX; ++i)
+        if (!has_cam(c, i)) ids[i] = !held[i + 1] && !(retired >> i & 1) ? i + 1 : -1;
+}
+
+void config_rec_retire(const vigil_config_t *old, vigil_config_t *nc)
+{
+    int oid[CHANNEL_MAX], nid[CHANNEL_MAX];
+    config_rec_ids(old, oid);
+    config_rec_ids(nc, nid);
+    uint32_t now = 0, gone = 0;
+    for (int i = 0; i < CHANNEL_MAX; ++i)
+        if (has_cam(nc, i) && nid[i] > 0) now |= 1u << (nid[i] - 1);
+    for (int i = 0; i < CHANNEL_MAX; ++i)
+        if (has_cam(old, i) && oid[i] > 0 && oid[i] != i + 1) gone |= 1u << (oid[i] - 1);
+    uint32_t r = config_channels_bits(nc->mode.rec_retired) | (gone & ~now);
+    config_channels_list(r, nc->mode.rec_retired, sizeof nc->mode.rec_retired);
 }
 
 void config_trim(vigil_config_t *c)
@@ -60,13 +95,20 @@ void config_trim(vigil_config_t *c)
     while (c->n_cameras > 0 && !c->cameras[c->n_cameras - 1].addr.protocol[0]) --c->n_cameras;
     /* Once a Mode has moved a camera, every camera's number in the store
      * is written down: a camera added later to a channel whose own number
-     * another one has gets a free one, and keeps it. */
-    int any = 0, ids[CHANNEL_MAX];
+     * another one has gets a free one, and keeps it. A retired number a
+     * camera has again is no longer retired. */
+    int any = c->mode.rec_retired[0] != 0, ids[CHANNEL_MAX];
     for (int i = 0; i < c->n_cameras; ++i) any |= c->cameras[i].rec_id != 0;
     if (!any) return;
     config_rec_ids(c, ids);
+    uint32_t held = 0;
     for (int i = 0; i < c->n_cameras; ++i)
-        if (c->cameras[i].addr.protocol[0]) c->cameras[i].rec_id = ids[i];
+        if (c->cameras[i].addr.protocol[0]) {
+            c->cameras[i].rec_id = ids[i];
+            held |= 1u << (ids[i] - 1);
+        }
+    config_channels_list(config_channels_bits(c->mode.rec_retired) & ~held, c->mode.rec_retired,
+                         sizeof c->mode.rec_retired);
 }
 
 unsigned config_ai_push(const char *mode, const char *protocol)
@@ -148,7 +190,7 @@ static uint32_t bits_to_store(uint32_t chans, const int ids[CHANNEL_MAX])
 {
     uint32_t m = 0;
     for (int c = 0; c < CHANNEL_MAX && c < REC_CAMS; ++c)
-        if (chans >> c & 1) m |= 1u << (ids[c] - 1);
+        if (chans >> c & 1 && ids[c] > 0) m |= 1u << (ids[c] - 1);
     return m;
 }
 
@@ -1373,6 +1415,7 @@ static int resolve_secrets(vigil_config_t *nc, const vigil_config_t *old, schema
 /* Under g_write: save `nc` (checked) and make it the settings in force. */
 static config_rc_t commit_locked(vigil_config_t *nc, const char *what, schema_errors_t *errs)
 {
+    if (g_cfg_init) config_rec_retire(&g_cfg, nc);
     config_trim(nc);
 
     char err[700];
@@ -1478,6 +1521,9 @@ config_rc_t config_put_json_at(const char *section, const char *body, size_t len
         schema_error(errs, "mode", "changed through /api/v1/system/mode (Operation > Mode): it moves channels and reboots");
         rc = -1;
     }
+    /* What the store keeps of cameras taken off is vigild's, whatever a
+     * client sent back of it. */
+    if (rc == 0) snprintf(nc.mode.rec_retired, sizeof nc.mode.rec_retired, "%s", old.mode.rec_retired);
     cJSON_Delete(doc);
     /* What is sent must be UTF-8 (the file is YAML). Only what is sent:
      * a value loaded from an older .json file is not the client's to fix. */

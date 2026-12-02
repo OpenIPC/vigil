@@ -81,7 +81,9 @@ turns channels into these numbers at every call of the store and back, so
 its recordings, events and plates stay its own under its new channel and
 nothing on the disk is rewritten. A camera a Mode takes off keeps its
 recordings on the disk under its number, found by no channel, until the
-ring reuses their chunks.
+ring reuses their chunks: the number is retired (`mode.rec_retired`), so
+no empty channel shows them and no camera added later records after them
+while another number is free.
 
 ### Filesystem
 

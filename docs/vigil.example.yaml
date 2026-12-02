@@ -23,6 +23,11 @@ mode:
   # IP class: Where the platform offers classes (1080p, 4mp, 5mp); "": none.
   # One of: "", d1, 720n, 960h, 720p, 1080n, 1080p, 3mp, 4mp, 5mp. Default "".
   ip_format: ""
+  # Retired recording numbers: The recording numbers of cameras a Mode took
+  # off the channels: their recordings stay on the disk under them, shown
+  # under no channel, and no camera added later records under them while
+  # another number is free. Not to be edited by hand.
+  rec_retired: ""
 
 # Cameras: In tile order: the first is CAM1. At most 16. Each one:
 #   protocol: Protocol. How the camera is reached: rtsp, netip (Xiongmai),

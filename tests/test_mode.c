@@ -376,6 +376,80 @@ static void test_config(const char *dir)
     free(c);
 }
 
+/* Eight IP cameras, then 4x720P + 4xIP: cameras 1-4 move to CAM5-8 with
+ * their store numbers 1-4, 5-8 are taken off, the inputs get 9-12. The
+ * numbers 5-8 are retired: no channel shows those cameras' recordings
+ * (CAM9-12, empty, have none rather than 5-8), and a camera added later
+ * does not record after them. */
+static void test_retired(const char *dir)
+{
+    vigil_config_t *c = load(dir, "version: 2\nmode:\n  ip: 8\ncameras:\n"
+                                  "  - {protocol: rtsp, host: 10.0.0.1}\n  - {protocol: rtsp, host: 10.0.0.2}\n"
+                                  "  - {protocol: rtsp, host: 10.0.0.3}\n  - {protocol: rtsp, host: 10.0.0.4}\n"
+                                  "  - {protocol: rtsp, host: 10.0.0.5}\n  - {protocol: rtsp, host: 10.0.0.6}\n"
+                                  "  - {protocol: rtsp, host: 10.0.0.7}\n  - {protocol: rtsp, host: 10.0.0.8}\n");
+    chmode_row_t cur, to = { 4, HAL_FMT_720P, 4, HAL_FMT_1080P };
+    chmode_plan_t p;
+    CHECK(config_mode_row(c, &k_nvr16, 0, &cur, NULL, 0) == 1 && config_mode_plan(c, &cur, &to, &p) == 0 &&
+              config_mode_apply(c, &to, &p) == 0 && p.n_dropped == 4,
+          "applied, four off");
+    CHECK(!strcmp(c->mode.rec_retired, "5,6,7,8"), "5-8 retired (%s)", c->mode.rec_retired);
+    int ids[CHANNEL_MAX];
+    config_rec_ids(c, ids);
+    CHECK(ids[0] == 9 && ids[3] == 12 && ids[4] == 1 && ids[7] == 4, "inputs 9-12, the cameras 1-4");
+    CHECK(ids[8] == -1 && ids[11] == -1 && ids[12] == 13 && ids[15] == 16, "CAM9-12: none; CAM13-16 their own");
+    int rid[REC_CAMS];
+    for (int i = 0; i < REC_CAMS; ++i) rid[i] = ids[i];
+    CHECK(rec_ids_set(rid) == 0, "the store takes it");
+    CHECK(rec_ids_chan(4) == -1 && rec_ids_chan1(8) == -1 && rec_ids_store1(9) == -1 && rec_ids_store1(5) == 1,
+          "store 5 is no channel's, CAM9 has nothing");
+    int id0[REC_CAMS] = { 0 };
+    rec_ids_set(id0);
+
+    /* A camera added at CAM9: not camera 5's old number. */
+    snprintf(c->cameras[8].addr.protocol, sizeof c->cameras[8].addr.protocol, "rtsp");
+    snprintf(c->cameras[8].addr.host, sizeof c->cameras[8].addr.host, "10.0.0.9");
+    c->n_cameras = 9;
+    config_trim(c);
+    CHECK(c->cameras[8].rec_id == 13, "CAM9 added: 13, the lowest free (%d)", c->cameras[8].rec_id);
+    config_rec_ids(c, ids);
+    CHECK(ids[12] == -1, "CAM13 has none now");
+
+    /* CAM5 (store 1) deleted: 1 is retired, not given to the next camera. */
+    vigil_config_t *nc = malloc(sizeof *nc);
+    *nc = *c;
+    memset(&nc->cameras[4], 0, sizeof nc->cameras[4]);
+    config_rec_retire(c, nc);
+    config_trim(nc);
+    CHECK(!strcmp(nc->mode.rec_retired, "1,5,6,7,8"), "1 retired with them (%s)", nc->mode.rec_retired);
+    snprintf(nc->cameras[9].addr.protocol, sizeof nc->cameras[9].addr.protocol, "rtsp");
+    snprintf(nc->cameras[9].addr.host, sizeof nc->cameras[9].addr.host, "10.0.0.10");
+    nc->n_cameras = 10;
+    config_trim(nc);
+    CHECK(nc->cameras[9].rec_id == 14, "CAM10 added: 14 (10 is an input's, 1 retired) (%d)",
+          nc->cameras[9].rec_id);
+    config_rec_ids(nc, ids);
+    CHECK(ids[4] == -1, "CAM5, empty: its own 5 is retired, none");
+
+    /* Only when every other number is taken does a retired one come back,
+     * and it is no longer retired then. */
+    for (int i = 10; i < CHANNEL_MAX; ++i) {
+        snprintf(nc->cameras[i].addr.protocol, sizeof nc->cameras[i].addr.protocol, "rtsp");
+        snprintf(nc->cameras[i].addr.host, sizeof nc->cameras[i].addr.host, "10.0.1.%d", i);
+    }
+    snprintf(nc->cameras[4].addr.protocol, sizeof nc->cameras[4].addr.protocol, "rtsp");
+    snprintf(nc->cameras[4].addr.host, sizeof nc->cameras[4].addr.host, "10.0.0.50");
+    nc->n_cameras = CHANNEL_MAX;
+    config_trim(nc);
+    config_rec_ids(nc, ids);
+    int seen[CHANNEL_MAX + 1] = { 0 }, dup = 0;
+    for (int i = 0; i < CHANNEL_MAX; ++i) dup |= ids[i] < 1 || seen[ids[i]]++;
+    CHECK(!dup && !strcmp(nc->mode.rec_retired, ""), "sixteen cameras: every number, none retired (%s)",
+          nc->mode.rec_retired);
+    free(nc);
+    free(c);
+}
+
 static void test_rec_ids(void)
 {
     int ids[REC_CAMS] = { 3, 7, 8, 9, 1, 2, 4, 5 };
@@ -477,6 +551,7 @@ int main(int argc, char **argv)
     test_renumber();
     test_caps();
     test_config(dir);
+    test_retired(dir);
     test_rec_ids();
     test_rec_ids_race();
     test_store(dir);

@@ -515,6 +515,11 @@ static const schema_field_t mode_fields[] = {
               "it has; on a DVR board with capture cameras, every input)." },
     { .key = "ip_format", ENUM(config_mode_t, ip_format, mode_formats), .def_str = "", .label = "IP class",
       .help = "Where the platform offers classes (1080p, 4mp, 5mp); \"\": none." },
+    { .key = "rec_retired", STR(config_mode_t, rec_retired), .def_str = "", .internal = 1, .check = check_channels,
+      .label = "Retired recording numbers",
+      .help = "The recording numbers of cameras a Mode took off the channels: their recordings stay on the "
+              "disk under them, shown under no channel, and no camera added later records under them while "
+              "another number is free. Not to be edited by hand." },
 };
 
 static const schema_field_t snapshot_fields[] = {

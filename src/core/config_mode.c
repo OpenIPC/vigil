@@ -108,15 +108,23 @@ int config_mode_apply(vigil_config_t *c, const chmode_row_t *row, const chmode_p
         }
 
     /* The store numbers: moved cameras keep theirs; a new analog input
-     * gets one no camera had, so it does not inherit anyone's video. */
+     * gets one no camera had (nor one taken off before), so it does not
+     * inherit anyone's video; the numbers of the cameras taken off are
+     * retired, so that their recordings stay no channel's. */
+    uint32_t retired = config_channels_bits(c->mode.rec_retired);
     int used[CHANNEL_MAX + 1] = { 0 }, nid[CHANNEL_MAX] = { 0 };
     for (int i = 0; i < CHANNEL_MAX; ++i)
-        if (map[i] >= 0) {
+        if (map[i] >= 0 && oid[i] > 0) {
             nid[map[i]] = oid[i];
             used[oid[i]] = 2;
         }
     for (int i = 0; i < n_old; ++i)
-        if (kind[i] != CHMODE_SLOT_EMPTY && !used[oid[i]]) used[oid[i]] = 1;
+        if (kind[i] != CHMODE_SLOT_EMPTY && oid[i] > 0 && !used[oid[i]]) {
+            used[oid[i]] = 1;
+            retired |= 1u << (oid[i] - 1);
+        }
+    for (int r = 1; r <= CHANNEL_MAX; ++r)
+        if (retired >> (r - 1) & 1 && !used[r]) used[r] = 1;
 
     memset(c->cameras, 0, sizeof c->cameras);
     int n = 0;
@@ -143,7 +151,10 @@ int config_mode_apply(vigil_config_t *c, const chmode_row_t *row, const chmode_p
         if (k + 1 > n) n = k + 1;
     }
     for (int k = 0; k < n; ++k)
-        if (c->cameras[k].addr.protocol[0]) c->cameras[k].rec_id = nid[k];
+        if (c->cameras[k].addr.protocol[0]) {
+            c->cameras[k].rec_id = nid[k];
+            if (nid[k] > 0) retired &= ~(1u << (nid[k] - 1));
+        }
     c->n_cameras = n;
     free(old);
 
@@ -172,6 +183,7 @@ int config_mode_apply(vigil_config_t *c, const chmode_row_t *row, const chmode_p
     }
     c->n_alarm_rules = nr;
     config_mode_set(&c->mode, row);
+    config_channels_list(retired, c->mode.rec_retired, sizeof c->mode.rec_retired);
     return 0;
 }
 
