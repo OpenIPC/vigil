@@ -419,25 +419,42 @@ to the KiB (`tests/test_dvr_plan.c`):
 | The modules, at load (load_hisilicon's sizes; vigild adds them up from `/proc/media-mem` when it starts) | hifb 8100 + 1620 + 1620 + 32 KiB, TDE 2672 (its 800x600 buffer), higo_log 52 | 14096 KiB |
 | VO's tables and channels, IVE's queues | 140 KiB | 140 |
 | VO's composed pictures | 3 (`HI_MPI_VO_SetDispBufLen`, was the driver's 4) x 1920x1080 SP420 | 9116 |
-| Common pools (each block 2048 bytes more) | VPSS histograms 6 a group; 5 pictures an input (VI's, held by VPSS and the encoder), 2 sub-stream pictures an input (was 3), 3 720p pictures an IP camera | 200 + 27040 + 2776 |
+| Common pools (each block 2048 bytes more) | VPSS histograms 6 a group; 5 pictures an input (VI's, held by VPSS and the encoder), 2 sub-stream pictures an input (was 3); none for the decoders (was 3 720p pictures a camera, 12 for an NVR: never taken, their VPSS feeds VO's composed pictures) | 200 + 27040 + 2776 |
 | VENC's registration pool | 4 KiB (was 768 KiB x 10, never a block taken) | 4 |
 | An H.264 encoder (each input, each sub-stream) | stream buffer (3/4 of the pixels) and 12 KiB, context 12 KiB, its own pool of 2 pictures (`H264eVBSource=1`) | 4 x 3400 + 4 x 888 |
 | An input's VPSS group | noise reduction 2 pictures and 1/8 of one (64-byte stride), "model buf" 164 KiB; CVBS: the de-interlacer, a luma plane | 4 x 2980 |
 | The snapshot channel | the pixels, and 16 KiB | 916 |
-| An IP camera's decoder (1080p) | vfmw once 736 KiB; context and buffers 332 KiB, `_Scd` a raw picture, `_Vdh` the references + 3 pictures (1920x1088), `_StreamBuf` 5/4 of the pixels, its VPSS group's 164 KiB: 18.3 MiB with 1 reference, costed with 2 (21.3) | |
+| An IP camera's decoder (1080p) | vfmw once 736 KiB; context and buffers 332 KiB, `_Scd` a raw picture (smaller is refused), `_Vdh` the camera's references + 1 shown (`s32DisplayFrameNum`, was the driver's 2) + 1 decoded (1920x1088), `_StreamBuf` 5/4 of the pixels, its VPSS group's 164 KiB: 15260 KiB with 1 reference (was 18320). Costed with 1; a camera with more gets its decoder where the MMZ has room, else "no decoder" | |
 | Margin | 2048 KiB | 2048 |
 | **Total** | | **85408 KiB: 84 MB, Linux 44** |
 
 What vigild took before (the same run, `mem=32M`): 89.6 of 96 MB; Linux
-had 28 MB, and the OOM killer ended vigild twice. The rows on a 128 MB
-board (media / Linux MB): 4x720P 84/44, 4x960H 63/65, 4xD1 57/71, 4x720N
-57/71, 2x1080N 59/69, 2x720P + 1 IP 1080P 81/47, 2x960H + 1 IP 70/58,
-4x720N or 4xD1 + 1 IP 83/45, 2x1080N + 1 IP 84/44, 2 IP 84/44 (the
-estimate before: 64, 48, 48, 48, 48, 64, 48, 64, 64, 48 MB). 4x1080N (91)
-and 2x1080P (92) leave Linux less than its 40 MB and are no longer
-offered, nor 4x720P with an IP camera (109; the estimate said 80); an NVR
-of 128 MB decodes one 1080p camera (63 MB), four need 126 (the estimate:
-80). The split takes effect only where the saved `bootargs` pass
+had 28 MB, and the OOM killer ended vigild twice.
+
+Linux's least (`HI_DVR_OS_MIN_MB`, 42 MB): measured at the heaviest load,
+an NVR's four decoded cameras with two RTSP clients and snapshots at
+`mem=42M`: the kernel reserves 4.9 MB, 31.2 MB in use (vigild 19-21 MB;
+the kernel's slab, the MPP modules and the other daemons 11.4 MB with the
+caches dropped), some 4 MB of page cache for vigild's code: 40, and 2 to
+spare. An analog mode takes less (vigild 9-13 MB at 4x720P).
+
+The decoder opens three 1080p H.264 cameras at once: a fourth's
+`VDEC_CreateChn` fails (`/dev/logmpp`: "valg alloc mmz buffer failed",
+its stream buffer) with 18 MB of the MMZ free, while a fourth at 720p
+opens. The Mode offers three 1080P cameras at most (`dec_px_s`); an NVR's
+channels are not classed, and its four run where one is smaller.
+
+The rows on a 128 MB board (media / Linux MB): 4x720P 84/44, 4x960H
+63/65, 4xD1 57/71, 4x720N 57/71, 2x1080N 59/69, 2x720P + 2 IP 1080P
+86/42, 4x960H + 1 IP 79/49, 2x960H + 2 IP 75/53, 4x720N or 4xD1 + 1 IP
+73/55, 2x720N or 2xD1 + 2 IP 72/56, 2x1080N + 1 IP 75/53, 2 IP 56/72; an
+NVR: 1 camera 41/87, 4 cameras 86/42 (the estimate before: 4x720P 64,
+4x960H, 4xD1 and 4x720N 48, an NVR's four 80). Not offered: 4x1080N
+(91) and 2x1080P (92) leave Linux less than its 42, as does 4x720P with
+an IP camera (100). Not run: analog inputs 1080 lines high, costed with
+their height aligned to 16 as the others are.
+
+The split takes effect only where the saved `bootargs` pass
 `mem=${osmem}` (OpenIPC's U-Boot does; a fixed `mem=` refuses the change).
 `sdktype` (the load script's capture clock dividers and memory priorities)
 stays as it is: the 4x720P run used its default (`8d1`), the other

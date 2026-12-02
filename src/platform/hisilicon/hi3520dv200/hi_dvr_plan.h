@@ -19,6 +19,7 @@
 #define HI_DVR_ENC_MAX_W  1920      /* H264E_MAX_WIDTH */
 #define HI_DVR_MAX_CH     8         /* channels at once: the display's tiles, the HAL's tables */
 #define HI_DVR_IP_MAX     4         /* network cameras decoded at once */
+#define HI_DVR_DEC_1080P  3         /* of them at 1080p (hi_dvr_budget) */
 #define HI_DVR_SD_KHZ     37125     /* below this per input: a CVBS input, VI_PORTMODE_D1 */
 
 /* VPSS groups: a decoder's is its channel's number (0..HI_DVR_MAX_CH-1),
@@ -89,9 +90,13 @@ int hi_dvr_pools(const hi_dvr_vi_t *vi, int ip, hi_dvr_pool_t *out);
 /* Room above what the parts below add up to: allocations not counted
  * (HDMI sound's AO buffers, the drivers' small ones) and the rounding. */
 #define HI_DVR_MMZ_MARGIN_KB 2048
-/* The least Linux runs vigild in, MB (vigild's 10 MiB RSS, the kernel's
- * own and BusyBox's: 28 MiB, mem=32M, was too little). */
-#define HI_DVR_OS_MIN_MB     40
+/* The least Linux runs vigild in, MB of osmem, as measured on the DVR
+ * at its heaviest (an NVR's four decoded cameras, two RTSP clients,
+ * snapshots, mem=42M): 4.9 MB the kernel reserves, 31.2 MB in use with
+ * vigild at 19-21 MB (11.4 MB the kernel's slab, the MPP modules and
+ * the other daemons), some 4 MB of page cache for vigild's code: 40, and
+ * 2 MB to spare. mem=32M (28 MB for Linux) ran out with vigild's 10 MB. */
+#define HI_DVR_OS_MIN_MB     42
 /* VO's composed pictures (hi_display.h HI_DISPLAY_VO_BUFS), at the
  * largest output. */
 #define HI_DVR_VO_BUFS       3
@@ -102,8 +107,15 @@ int hi_dvr_pools(const hi_dvr_vi_t *vi, int ip, hi_dvr_pool_t *out);
 #define HI_DVR_VENC_REG_CNT  1
 /* The reference frames an IP camera's decoder is costed with: VDEC
  * takes the camera's own (its SPS, hal_dec_open), each a picture, 3 MiB
- * at 1080p; cameras send one, some two. */
-#define HI_DVR_DEC_REFS      2
+ * at 1080p. Cameras send one; one that sends more gets its decoder where
+ * the MMZ has room left, else it is shown as having none. */
+#define HI_DVR_DEC_REFS      1
+/* The pictures a decoder keeps shown (VDEC_PRTCL_PARAM_S
+ * .s32DisplayFrameNum; the driver's default is 2). */
+#define HI_DVR_DEC_SHOWN     1
+/* A decoder's stream buffer (VDEC_CHN_ATTR_S.u32BufSize): half a raw
+ * picture, the least it takes. */
+uint32_t hi_dvr_dec_stream_buf(unsigned w, unsigned h);
 
 void     hi_dvr_mmz_load_set(unsigned kb);      /* 0: keep HI_DVR_MMZ_LOAD_KB */
 unsigned hi_dvr_mmz_load_kb(void);

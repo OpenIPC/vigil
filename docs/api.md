@@ -1816,7 +1816,7 @@ MB, and the rest Linux's; `reboots`: applying reboots (a managed system).
 { "mode": { "id": "4x720p+2xip1080p", "name": "4x720P + 2xIP 1080P", "analog": 4, "...": "..." },
   "moved": [ { "from": 1, "to": 5, "name": "Gate" }, { "from": 2, "to": 6, "name": "Yard" } ],
   "dropped": [ { "camera": 3, "name": "Garage" } ],
-  "media_mb": 134, "linux_mb": 122, "rebooting": true }
+  "media_mb": 114, "linux_mb": 142, "rebooting": true }
 ```
 
 `400` a mode the platform cannot run (`errors[0].message` says why: "more

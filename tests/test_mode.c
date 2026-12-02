@@ -62,7 +62,7 @@ static uint64_t measured_kb(const hal_run_mode_t *m)
 {
     if (m->analog == 4 && m->afmt == HAL_FMT_720P && !m->ip) return 14096 + 69264 + 2048;
     if (m->analog == 4 && m->afmt == HAL_FMT_960H && !m->ip) return 14096 + 47812 + 2048;
-    if (m->analog == 2 && m->afmt == HAL_FMT_720P && m->ip == 1 && m->sub) return 82104;
+    if (m->analog == 2 && m->afmt == HAL_FMT_720P && m->ip == 1 && m->sub) return 71928;
     return 200 * 1024;                              /* the rest: more than the board has */
 }
 
@@ -162,9 +162,9 @@ static void test_catalogue(void)
     r.afmt = HAL_FMT_960H;
     CHECK(chmode_split(&k_measured, &r, 0, &mmz, &os) == 0 && mmz == 63 && os == 65, "4x960H: %u/%u", mmz, os);
     r = (chmode_row_t){ 2, HAL_FMT_720P, 1, HAL_FMT_1080P };
-    CHECK(chmode_split(&k_measured, &r, 0, &mmz, &os) == 0 && mmz == 81 && os == 47,
+    CHECK(chmode_split(&k_measured, &r, 0, &mmz, &os) == 0 && mmz == 71 && os == 57,
           "2x720P + an IP 1080P, every sub-stream counted: %u/%u", mmz, os);
-    CHECK(chmode_split(&k_measured, &r, 120, &mmz, &os) < 0 && os == 39, "on 120 MB: Linux 39, too little");
+    CHECK(chmode_split(&k_measured, &r, 110, &mmz, &os) < 0 && os == 39, "on 110 MB: Linux 39, too little");
     char why[160];
     r = (chmode_row_t){ 4, HAL_FMT_720P, 1, HAL_FMT_1080P };
     CHECK(chmode_check(&k_measured, &r, 0, 16, why, sizeof why) < 0 && strstr(why, "200 MB"), "%s", why);

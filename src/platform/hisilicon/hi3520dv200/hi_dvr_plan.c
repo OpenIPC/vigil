@@ -59,6 +59,7 @@ uint32_t hi_dvr_pic_bytes(unsigned w, unsigned h) { return ((w + 15) & ~15u) * (
 
 int hi_dvr_pools(const hi_dvr_vi_t *vi, int ip, hi_dvr_pool_t *out)
 {
+    (void)ip;
     int n = vi ? vi->n : 0, k = 0;
     /* VPSS's histogram buffers (196 * 4 bytes, 6 a group), as the
      * vendor's samples give them: every decoder's group and every
@@ -78,17 +79,19 @@ int hi_dvr_pools(const hi_dvr_vi_t *vi, int ip, hi_dvr_pool_t *out)
          * /proc/umap/vb over hours), so two an input. */
         out[k++] = (hi_dvr_pool_t){ hi_dvr_pic_bytes(vi->sub_w, vi->sub_h), 2u * (unsigned)n };
     }
-    /* The decoders' VPSS pictures for the tiles (the decoders make their
-     * own picture pools): 720p blocks, 12 for an NVR's four cameras as
-     * it ran, three a camera beside analog inputs. */
-    unsigned ipb = n ? 3u * (unsigned)ip : (3u * (unsigned)ip > 12 ? 3u * (unsigned)ip : 12);
-    if (ipb) out[k++] = (hi_dvr_pool_t){ hi_dvr_pic_bytes(1280, 720), ipb };
+    /* No pool for the decoders' pictures: VDEC keeps its own ("_Vdh"),
+     * and their VPSS groups take no common block (VPSS in auto mode feeds
+     * VO's composed pictures): 12 and 6 720p blocks set aside for them
+     * were never taken (/proc/umap/vb MinFree, an NVR's four 1080p
+     * cameras, 2x960H with two, at 1080p in 2x2 and 1x1). */
     return k;
 }
 
 uint32_t hi_dvr_stream_buf(unsigned w, unsigned h) { return w * h * 3 / 4; }
 
 uint32_t hi_dvr_jpeg_buf(unsigned w, unsigned h) { return (w * h + 63) & ~63u; }
+
+uint32_t hi_dvr_dec_stream_buf(unsigned w, unsigned h) { return w * h * 3 / 4; }
 
 /* ---- media memory -------------------------------------------------------------
  * What each allocation takes in the MMZ, as /proc/media-mem lists it on
@@ -154,8 +157,9 @@ uint64_t hi_dvr_mmz_bytes(const hi_dvr_vi_t *vi, int sub, int ip, unsigned ip_w,
      * "vfmw_scd_msg" 128, "vfmw_tracer" 32 KiB), then a channel's context
      * and small buffers ("VdecN_Ctx" 308, "_SliceData" 12, "_NodeData" 4,
      * "_UsrBuf" 8 KiB), its stream splitter's buffer ("_Scd": a raw
-     * picture, unaligned, and 8 KiB), its pictures ("_Vdh": the
-     * references, two shown and the one decoded, and 4 KiB), its stream
+     * picture, unaligned, and 8 KiB), its pictures ("_Vdh": the references,
+     * those shown and the one decoded, and up to 2 KiB: 1 KiB counted;
+     * 9184 KiB at 1080p, 4052 at 720p), its stream
      * buffer ("_StreamBuf": hal_dec_open's u32BufSize, three quarters of
      * the pixels, and half the pixels more) and its VPSS group's "model
      * buf" (164 KiB, as an analog input's). */
@@ -163,8 +167,8 @@ uint64_t hi_dvr_mmz_bytes(const hi_dvr_vi_t *vi, int sub, int ip, unsigned ip_w,
         uint64_t px = (uint64_t)ip_w * ip_h;
         b += 736 * KIB;
         b += (uint64_t)ip * (332 * KIB + PAGES(px * 3 / 2) + 8 * KIB +
-                             PAGES((HI_DVR_DEC_REFS + 3ull) * hi_dvr_pic_bytes(ip_w, ip_h)) + 4 * KIB +
-                             PAGES(px * 3 / 4 + px / 2) + 164 * KIB);
+                             PAGES((HI_DVR_DEC_REFS + HI_DVR_DEC_SHOWN + 1ull) * hi_dvr_pic_bytes(ip_w, ip_h) + KIB) +
+                             PAGES(hi_dvr_dec_stream_buf(ip_w, ip_h) + px / 2) + 164 * KIB);
     }
     return b;
 }
@@ -209,7 +213,7 @@ uint64_t hi_dvr_mode_mmz_kb(const hal_run_mode_t *m)
  *  - the encoder: four 1080N inputs at 25 fps with their quarter
  *    sub-streams, what Xiongmai's firmware sells on this SoC;
  *  - IP cameras up to 1920 wide (the decoder's limit), four at most, as
- *    the NVR ran; costed as 1080P at 25 fps;
+ *    the NVR ran, three of them 1080P; costed as 1080P at 25 fps;
  *  - analog inputs and IP cameras together: the inputs' VPSS groups are
  *    numbered apart from the decoders' (HI_DVR_VPSS_ANALOG);
  *  - media memory: what the row allocates, worked out from its parts as
@@ -223,7 +227,12 @@ void hi_dvr_budget(hal_mode_budget_t *b, const afe_dev_t *devs, int n)
     b->ip_fmts = HAL_FMT_BIT(HAL_FMT_1080P);
     b->ip_max = HI_DVR_IP_MAX;
     b->channels_max = HI_DVR_IP_MAX;            /* an NVR: its decoders' four */
-    b->dec_px_s = (uint64_t)HI_DVR_IP_MAX * 1920 * 1080 * 25;
+    /* Three 1080p decoders at once: a fourth's VDEC_CreateChn fails
+     * ("valg alloc mmz buffer failed", its stream buffer) with 18 MB of
+     * the MMZ free, where a fourth at 720p opens (the Xiongmai DVR, four
+     * RTSP cameras). An NVR's channels are not classed: four of them run
+     * where one is smaller. */
+    b->dec_px_s = (uint64_t)HI_DVR_DEC_1080P * 1920 * 1080 * 25;
     b->mem_mb = 128;
     b->mmz_kb = hi_dvr_mode_mmz_kb;
     b->os_min_mb = HI_DVR_OS_MIN_MB;

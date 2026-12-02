@@ -169,9 +169,9 @@ static void test_pools(const afe_dev_t *d)
 {
     hi_dvr_pool_t p[HI_DVR_POOLS];
     int n = hi_dvr_pools(NULL, 4, p);
-    CHECK(n == 2 && p[0].size == 784 && p[0].count == 6 * HI_DVR_MAX_CH && p[1].size == 1280 * 720 * 3 / 2 &&
-              p[1].count == 12, "an NVR of four: histograms and twelve 720p blocks, as it ran");
-    CHECK(hi_dvr_pools(NULL, 0, p) == 2 && p[1].count == 12, "no mode told: the same");
+    CHECK(n == 1 && p[0].size == 784 && p[0].count == 6 * HI_DVR_MAX_CH,
+          "an NVR of four: the histograms only (the decoders' VPSS takes no common block)");
+    CHECK(hi_dvr_pools(NULL, 0, p) == 1, "no mode told: the same");
     afe_plan_t ap;
     hi_dvr_vi_t vi;
     afe_plan(d, 1, "720P", 4, 0, AFE_SIG_NONE, HI_DVR_PORT_KHZ, HI_DVR_VI_DEVS, &ap);
@@ -180,8 +180,7 @@ static void test_pools(const afe_dev_t *d)
     CHECK(n == 3 && p[1].size == 1280 * 720 * 3 / 2 && p[1].count == 20 && p[2].size == 640 * 368 * 3 / 2 &&
               p[2].count == 8 && p[0].count == 6 * (HI_DVR_MAX_CH + 4),
           "4x720P: twenty 720p blocks (as it ran), two sub-stream ones an input");
-    n = hi_dvr_pools(&vi, 2, p);
-    CHECK(n == 4 && p[3].count == 6, "4x720P + 2 IP: six 720p blocks for the decoders' VPSS");
+    CHECK(hi_dvr_pools(&vi, 2, p) == 3, "4x720P + 2 IP: no pool more");
     afe_plan(d, 1, "D1", 4, 0, AFE_SIG_NONE, HI_DVR_PORT_KHZ, HI_DVR_VI_DEVS, &ap);
     hi_dvr_vi(&ap, &vi);
     n = hi_dvr_pools(&vi, 0, p);
@@ -194,9 +193,8 @@ static void test_pools(const afe_dev_t *d)
 
 /* What vigild took of the MMZ on the Xiongmai DVR (/proc/media-mem's
  * "used" less the modules' 14096 KiB, 1080p output, every sub-stream
- * running), against what hi_dvr_mmz_bytes says, KiB for KiB. The runs
- * with IP cameras took no snapshot (no "Jpege16") and their cameras sent
- * one reference frame where the model costs HI_DVR_DEC_REFS. */
+ * running, a snapshot taken), against what hi_dvr_mmz_bytes says, KiB
+ * for KiB; the IP cameras H.264 1080p with one reference frame. */
 static void test_mmz_measured(const afe_dev_t *d)
 {
     static const struct {
@@ -208,18 +206,24 @@ static void test_mmz_measured(const afe_dev_t *d)
         { "960H", 4, 0, 61908 - 14096, 0 },
         { "D1", 4, 0, 56196 - 14096, 0 },
         { "720N", 4, 0, 55752 - 14096, 0 },
-        { "720P", 2, 1, 76080 - 14096, 916 + 3060 },
-        { "960H", 2, 2, 90972 - 14096, 556 + 3060 },  /* one camera sent two references */
+        { "720P", 2, 1, 69880 - 14096, 0 },
+        { NULL, 0, 3, 70004 - 14096, 0 },             /* an NVR's three 1080p cameras */
     };
     for (unsigned i = 0; i < sizeof runs / sizeof runs[0]; ++i) {
         afe_plan_t p;
         hi_dvr_vi_t vi;
-        CHECK(afe_plan(d, 1, runs[i].cls, runs[i].n, 0, AFE_SIG_NONE, HI_DVR_PORT_KHZ, HI_DVR_VI_DEVS, &p) == 0 &&
-                  hi_dvr_vi(&p, &vi) == 0, "%dx%s: a plan", runs[i].n, runs[i].cls);
-        uint64_t kib = (hi_dvr_mmz_bytes(&vi, 1, runs[i].ip, 1920, 1080) >> 10) - runs[i].less;
-        CHECK(kib == runs[i].kib, "%dx%s + %d IP: %llu KiB as measured (%llu)", runs[i].n, runs[i].cls, runs[i].ip,
-              (unsigned long long)kib, (unsigned long long)runs[i].kib);
+        if (runs[i].cls)
+            CHECK(afe_plan(d, 1, runs[i].cls, runs[i].n, 0, AFE_SIG_NONE, HI_DVR_PORT_KHZ, HI_DVR_VI_DEVS, &p) == 0 &&
+                      hi_dvr_vi(&p, &vi) == 0, "%dx%s: a plan", runs[i].n, runs[i].cls);
+        uint64_t kib = (hi_dvr_mmz_bytes(runs[i].cls ? &vi : NULL, 1, runs[i].ip, 1920, 1080) >> 10) - runs[i].less;
+        CHECK(kib == runs[i].kib, "%dx%s + %d IP: %llu KiB as measured (%llu)", runs[i].n,
+              runs[i].cls ? runs[i].cls : "-", runs[i].ip, (unsigned long long)kib, (unsigned long long)runs[i].kib);
     }
+    /* An NVR's four: three 1080p cameras and a 720p one (the decoder
+     * opens no fourth at 1080p): 77040 KiB in use. */
+    uint64_t one720 = hi_dvr_mmz_bytes(NULL, 1, 1, 1280, 720) - hi_dvr_mmz_bytes(NULL, 1, 0, 0, 0) - 736 * 1024;
+    uint64_t four = (hi_dvr_mmz_bytes(NULL, 1, 3, 1920, 1080) + one720) >> 10;
+    CHECK(four == 77040 - 14096, "3 x 1080p + 720p: %llu KiB as measured (%d)", (unsigned long long)four, 77040 - 14096);
     /* The mode's figure: the modules', vigild's and the margin. */
     hal_run_mode_t m = { 4, HAL_FMT_720P, 0, HAL_FMT_NONE, 1 };
     CHECK(hi_dvr_mmz_load_kb() == HI_DVR_MMZ_LOAD_KB && hi_dvr_mode_mmz_kb(&m) == 14096 + 69264 + 2048,

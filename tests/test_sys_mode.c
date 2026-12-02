@@ -57,8 +57,8 @@ static int count_op(const char *action)
  * measured (hi_dvr_mode_mmz_kb: the modules', vigild's, the margin). */
 static uint64_t dvr_mmz_kb(const hal_run_mode_t *m)
 {
-    if (m->analog == 4 && m->ip == 2 && m->afmt == HAL_FMT_720P) return 137016;
-    if (m->analog == 4 && m->ip == 2 && m->afmt == HAL_FMT_960H) return 115564;
+    if (m->analog == 4 && m->ip == 2 && m->afmt == HAL_FMT_720P) return 116664;
+    if (m->analog == 4 && m->ip == 2 && m->afmt == HAL_FMT_960H) return 95212;
     if (m->analog == 4 && !m->ip && m->afmt == HAL_FMT_960H) return 14096 + 47812 + 2048;
     return 14096 + 69264 + 2048;                    /* 4x720P's */
 }
@@ -96,8 +96,8 @@ void test_sys_mode(void)
     CHECK(mgmt_mode_preview(&k_dvr, &row, &plan, &mmz, &os, err, sizeof err) == MGMT_OK, "preview: %s", err);
     CHECK(plan.n_dropped == 1 && plan.dropped[0] == 2 && plan.new_of_old[0] == 4 && plan.new_of_old[1] == 5,
           "C is off the list, A and B to CAM5 and CAM6");
-    /* 137016 KiB in whole MB: 134 MB, the rest of 256 Linux's. */
-    CHECK(mmz == 134 && os == 122, "the split: %u MB media memory, osmem %u", mmz, os);
+    /* 116664 KiB in whole MB: 114 MB, the rest of 256 Linux's. */
+    CHECK(mmz == 114 && os == 142, "the split: %u MB media memory, osmem %u", mmz, os);
 
     /* A failed fw_setenv: nothing saved, no reboot. */
     int reboots = count_op("reboot");
@@ -112,7 +112,7 @@ void test_sys_mode(void)
     g_setenv_fails = 0;
     fake_clear_log();
     CHECK(mgmt_mode_apply(&k_dvr, &row, "admin", err, sizeof err) == MGMT_OK, "applied: %s", err);
-    CHECK(fake_ran("fw_setenv osmem 122M") && !strcmp(g_osmem, "122M"), "osmem set: %s", fake_log);
+    CHECK(fake_ran("fw_setenv osmem 142M") && !strcmp(g_osmem, "142M"), "osmem set: %s", fake_log);
     config_get(c);
     CHECK(c->mode.analog == 4 && !strcmp(c->mode.analog_format, "720p") && c->mode.ip == 2 && c->n_cameras == 6 &&
               !strcmp(c->cameras[4].name, "A") && !strcmp(c->cameras[5].name, "B") &&
@@ -126,9 +126,9 @@ void test_sys_mode(void)
     CHECK(count_op("reboot") == reboots + 1 && mgmt_power_pending() == MGMT_POWER_REBOOT, "a reboot asked for");
     CHECK(count_op("mode") >= 1, "in the operation log");
 
-    /* A split the environment has already (960H at 4 + 2 IP: 113 MB,
-     * osmem 143): osmem is not written, the mode is. */
-    snprintf(g_osmem, sizeof g_osmem, "143M");
+    /* A split the environment has already (960H at 4 + 2 IP: 93 MB,
+     * osmem 163): osmem is not written, the mode is. */
+    snprintf(g_osmem, sizeof g_osmem, "163M");
     fake_clear_log();
     row.afmt = HAL_FMT_960H;
     CHECK(mgmt_mode_apply(&k_dvr, &row, "admin", err, sizeof err) == MGMT_OK, "applied: %s", err);

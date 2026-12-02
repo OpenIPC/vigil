@@ -562,7 +562,7 @@ int hal_dec_open(int ch, vg_codec_t codec, const vg_stream_info_t *si)
     memset(&a, 0, sizeof a);
     a.enType = PT_H264;
     /* Half a raw picture: the stream buffer the decoder takes at least. */
-    a.u32BufSize = si->width * si->height * 3 / 4;
+    a.u32BufSize = hi_dvr_dec_stream_buf(si->width, si->height);
     a.u32Priority = 5;
     a.u32PicWidth = si->width;
     a.u32PicHeight = si->height;
@@ -574,6 +574,16 @@ int hal_dec_open(int ch, vg_codec_t codec, const vg_stream_info_t *si)
         goto fail;
     }
     g_ch[ch].codec = codec;
+    /* Before the stream starts: one picture kept shown (the driver's
+     * default is 2, a 1080p picture each, "VdecN_Vdh"), as
+     * hi_dvr_mmz_bytes counts it. Its stream splitter's buffer stays the
+     * driver's raw picture: anything smaller is refused (0xa0058003). */
+    VDEC_PRTCL_PARAM_S pp;
+    if ((rc = HI_MPI_VDEC_GetPrtclParam(ch, &pp)) == HI_SUCCESS) {
+        pp.s32DisplayFrameNum = HI_DVR_DEC_SHOWN;
+        rc = HI_MPI_VDEC_SetPrtclParam(ch, &pp);
+    }
+    if (rc != HI_SUCCESS) fprintf(stderr, "hi3520dv200: VDEC_SetPrtclParam(%d): 0x%x\n", ch, rc);
     /* Live view: the newest picture, late ones dropped. */
     HI_MPI_VDEC_SetChnPrevMode(ch, HI_TRUE);
     MPP_CHN_S vdec = { .enModId = HI_ID_VDEC, .s32DevId = 0, .s32ChnId = ch };
