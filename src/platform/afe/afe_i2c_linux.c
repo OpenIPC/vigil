@@ -10,7 +10,18 @@
  *
  * i2c-dev: the kernel's /dev/i2c-N, a register read as the datasheets
  * draw it (address+W, register, repeated start, address+R, data) in one
- * I2C_RDWR so no other master gets between. */
+ * I2C_RDWR so no other master gets between.
+ *
+ * i2c-dev on HiSilicon's own controller driver (i2c-hisilicon.c of the
+ * Hi3521A/Hi3531A/Hi3536 kernels): it runs the controller in its "auto"
+ * mode and looks at the first message only. A write is one message
+ * {register, value}; a read is one I2C_M_RD message whose first byte
+ * carries the register in and the value out (hi_i2c_read). The address
+ * is the 8-bit one (it writes addr >> 1 to I2C_TAR_REG). Its decoder
+ * drivers talk to it so (the SDK's nvp6124 __I2CReadByte8:
+ * i2c_master_recv with buf[0] = reg, client addr 0x60). A plain
+ * two-message read there would be taken as a write of the register with
+ * a byte past the message, and its value never read. */
 #define _DEFAULT_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -68,6 +79,27 @@ static int dev_write(void *ctx, uint8_t addr7, uint8_t reg, uint8_t val)
     return ioctl(b->fd, I2C_RDWR, &x) == 1 ? 0 : -1;
 }
 
+static int hisi_read(void *ctx, uint8_t addr7, uint8_t reg, uint8_t *val)
+{
+    linux_bus_t *b = ctx;
+    uint8_t buf[2] = { reg, 0 };
+    struct i2c_msg m = { .addr = (uint16_t)(addr7 << 1), .flags = I2C_M_RD, .len = 1, .buf = buf };
+    struct i2c_rdwr_ioctl_data x = { .msgs = &m, .nmsgs = 1 };
+    if (ioctl(b->fd, I2C_RDWR, &x) < 1) return -1;
+    *val = buf[0];
+    return 0;
+}
+
+static int hisi_write(void *ctx, uint8_t addr7, uint8_t reg, uint8_t val)
+{
+    linux_bus_t *b = ctx;
+    uint8_t buf[2] = { reg, val };
+    struct i2c_msg m = { .addr = (uint16_t)(addr7 << 1), .flags = 0, .len = 2, .buf = buf };
+    struct i2c_rdwr_ioctl_data x = { .msgs = &m, .nmsgs = 1 };
+    /* It answers the bytes it sent (2), not the messages. */
+    return ioctl(b->fd, I2C_RDWR, &x) < 1 ? -1 : 0;
+}
+
 static void bus_close(void *ctx)
 {
     linux_bus_t *b = ctx;
@@ -77,6 +109,7 @@ static void bus_close(void *ctx)
 
 static const afe_i2c_ops_t gpio_ops = { gpio_read, gpio_write, bus_close, NULL };
 static const afe_i2c_ops_t dev_ops = { dev_read, dev_write, bus_close, NULL };
+static const afe_i2c_ops_t hisi_ops = { hisi_read, hisi_write, bus_close, NULL };
 
 static int bus_open(afe_bus_t *bus, const char *path, const afe_i2c_ops_t *ops)
 {
@@ -105,6 +138,15 @@ int afe_i2c_open_dev(afe_bus_t *bus, const char *path)
         return -1;
     }
     return bus_open(bus, path, &dev_ops);
+}
+
+int afe_i2c_open_hisi(afe_bus_t *bus, const char *path)
+{
+    if (!path) {
+        errno = EINVAL;
+        return -1;
+    }
+    return bus_open(bus, path, &hisi_ops);
 }
 
 void afe_sleep_ms(unsigned ms)

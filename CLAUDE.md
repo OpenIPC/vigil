@@ -107,7 +107,7 @@ comments; options override the file.
   and hi3521a (one MPP generation), each SoC's differences in its own
   `hi_soc.h`.
 - `src/platform/afe/` — a DVR board's analog video decoder chips (Nextchip
-  NVP61xx/NVP19xx) over I2C, SoC-neutral (`docs/afe.md`); its set-up
+  NVP61xx/NVP19xx, Techpoint TP2823) over I2C, SoC-neutral (`docs/afe.md`); its set-up
   tables are register facts generated from the vendor drivers' source
   (`scripts/afe/nvp_vendor.py`; never copied code) and the datasheets
   (`scripts/afe/nvp_tables.py`), `tools/afe_demo` drives it on a board.

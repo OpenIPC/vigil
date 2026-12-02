@@ -31,9 +31,11 @@ typedef struct {
     int       mux;              /* inputs a port carries: 1, 2 or 4 */
     int       inputs;           /* inputs in use: the board's first, chip after chip */
     unsigned  rate_khz;         /* each port's byte rate */
+    int       dual_edge;        /* sampled on both clock edges (rate_khz is twice the clock) */
     int       nport;            /* ports in use, in the order the capture unit takes them */
     struct {
-        uint8_t chip, port;     /* devs[chip]'s port (0-based) */
+        uint8_t chip, port;     /* devs[chip]'s port (0-based; its dev->wired[group]) */
+        uint8_t group;          /* the chip's inputs group*mux .. group*mux+mux-1 on it */
         int8_t  in[4];          /* the board's inputs in its slots (0-based; -1 none) */
     } port[AFE_PLAN_PORTS];
 } afe_plan_t;
@@ -53,6 +55,12 @@ afe_fmt_t afe_fmt_for(const afe_caps_t *caps, const char *name, int rate30, int 
  * multiplexing fits the limits), AFE_EINVAL. */
 int afe_plan(const afe_dev_t *devs, int n, const char *name, int inputs, int rate30, int signal, unsigned max_khz,
              int max_ports, afe_plan_t *p);
+/* afe_plan, and a port faster than `max_khz` may run up to `max_khz_dual`
+ * sampled on both edges where the chip has such a mode (the Hi3521A
+ * SDK's SAMPLE_VI_MODE_8_1080P: two 1080P a port, VI_CLK_EDGE_DOUBLE).
+ * A chip's ports are its dev->wired ones when it has them. */
+int afe_plan_ex(const afe_dev_t *devs, int n, const char *name, int inputs, int rate30, int signal,
+                unsigned max_khz, unsigned max_khz_dual, int max_ports, afe_plan_t *p);
 
 /* Sets the chips, initialised (afe_init), up for the plan: every input
  * of every chip at its format (the unused ones idle at it), and the

@@ -2,7 +2,7 @@
 /* afe.h — the analog front end of a DVR board: its video decoder chips.
  *
  * A DVR's analog cameras reach the SoC through decoder chips (Nextchip
- * NVP61xx/NVP19xx) on an I2C bus: each takes 4 or 8 analog inputs
+ * NVP61xx/NVP19xx, Techpoint TP2823) on an I2C bus: each takes 4 or 8 analog inputs
  * (CVBS, AHD) and sends them as BT.656 byte streams on 2 or 4 output
  * ports, one to four inputs time-multiplexed per port. This layer finds
  * the chips, tells what each can do, sets each input's format and each
@@ -98,6 +98,10 @@ typedef struct {
  * Linux i2c-dev, /dev/i2c-N. 0, or -1 with errno. */
 int afe_i2c_open_gpioi2c(afe_bus_t *bus, const char *path);
 int afe_i2c_open_dev(afe_bus_t *bus, const char *path);
+/* i2c-dev on HiSilicon's i2c-hisilicon controller driver (Hi3521A,
+ * Hi3531A, Hi3536 kernels): one message a transfer, 8-bit addresses, a
+ * read's register in its buffer (afe_i2c_linux.c). */
+int afe_i2c_open_hisi(afe_bus_t *bus, const char *path);
 void afe_i2c_close(afe_bus_t *bus);
 void afe_sleep_ms(unsigned ms);
 
@@ -105,7 +109,8 @@ void afe_sleep_ms(unsigned ms);
 #define AFE_MAX_INPUTS 8
 #define AFE_MAX_PORTS  4
 #define AFE_MAX_CHIPS  4        /* SA1/SA0: four addresses on one bus */
-#define AFE_ADDR_FIRST 0x30     /* 7-bit 0b01100xx */
+#define AFE_ADDR_FIRST 0x30     /* 7-bit 0b01100xx: Nextchip's (8-bit 0x60-0x66) */
+#define AFE_ADDR_TP_FIRST 0x44  /* 7-bit 0b10001xx: Techpoint's (8-bit 0x88-0x8E) */
 
 typedef enum {
     AFE_CHIP_NVP6114,
@@ -114,6 +119,9 @@ typedef enum {
     AFE_CHIP_NVP1914,
     AFE_CHIP_NVP1918,
     AFE_CHIP_NVP1918C,
+    AFE_CHIP_NVP6124,
+    AFE_CHIP_NVP6124B,
+    AFE_CHIP_TP2823,
 } afe_chip_t;
 
 typedef struct {
@@ -170,6 +178,14 @@ typedef struct afe_dev {
     int8_t pic_off[AFE_MAX_INPUTS][8];
     uint8_t pic_base[AFE_MAX_INPUTS][8];
     uint8_t pic_known[AFE_MAX_INPUTS];
+    /* The chip's ports the board wires to the SoC's capture, in the
+     * order it takes them (afe_plan uses them so); nwired 0: ports 0, 1,
+     * ... The platform sets them after the probe (an NVP6124 on the
+     * Hi3521A's reference board sends on its ports 3 and 4). */
+    uint8_t wired[AFE_MAX_PORTS];
+    uint8_t nwired;
+    /* The driver's own state since afe_init (a whole-chip mode in force). */
+    uint8_t drv_state;
 } afe_dev_t;
 
 /* Errors: negative. */
@@ -181,10 +197,13 @@ enum {
 };
 const char *afe_strerror(int err);
 
-/* Scan the four addresses of `bus` (0x30-0x33: pins SA1/SA0); fills up
- * to `max` devices, in address order, with the chips that answer with a
- * known ID. Returns their number. An address that does not answer is no
- * chip, whatever the transport makes of it (a NACK, or 0xFF). */
+/* Scan the addresses of `bus` (Nextchip's 0x30-0x33, then Techpoint's
+ * 0x44-0x47: pins SA1/SA0 on both); fills up to `max` devices, in
+ * address order, with the chips that answer with a known ID. Returns
+ * their number. An address that does not answer is no chip, whatever the
+ * transport makes of it (a NACK, or 0xFF). A Techpoint address is only
+ * read (its ID at 0xFE/0xFF), a Nextchip one gets its bank register
+ * written: neither family is asked at the other's addresses. */
 int afe_probe(afe_bus_t *bus, afe_dev_t *devs, int max);
 /* One address: 0 and `dev` filled; AFE_EUNSUP when it answers with no
  * known ID, AFE_EIO when it does not answer. */
@@ -216,6 +235,8 @@ int afe_outputs(const afe_dev_t *d, afe_fmt_t in, afe_fmt_t *out, int max);
  * inputs' formats decide the byte rate, so set them first. cfg NULL
  * forgets the port (its registers stay as they are). */
 int afe_set_port(afe_dev_t *d, int port, const afe_port_cfg_t *cfg);
+/* Whether afe_set_port(port, cfg) would be taken, without writing. */
+int afe_port_check(const afe_dev_t *d, int port, const afe_port_cfg_t *cfg);
 /* The byte rate a port would run at in kHz (before dual-edge halving),
  * or an error when the chip cannot. */
 int afe_port_rate_khz(const afe_dev_t *d, const afe_port_cfg_t *cfg);

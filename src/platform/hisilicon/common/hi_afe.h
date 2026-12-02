@@ -19,19 +19,25 @@
 #define HI_AFE_IN_MAX 16                    /* inputs counted over every chip */
 
 /* The chips on `bus` (a Linux i2c-dev path; NULL: /dev/gpioi2c), found
- * once, `soc` naming the log's lines: their number (0: none, an NVR). */
-int hi_afe_probe(const char *soc, const char *bus);
+ * once, `soc` naming the log's lines: their number (0: none, an NVR).
+ * `hisi`: the i2c-dev is HiSilicon's i2c-hisilicon controller
+ * (afe_i2c_open_hisi).
+ * `wire` (may be NULL) then says which of each chip's ports the board
+ * sends to VI (afe_dev_t.wired). */
+int hi_afe_probe(const char *soc, const char *bus, int hisi, void (*wire)(afe_dev_t *devs, int n));
 const afe_dev_t *hi_afe_chips(int *n);
 
 /* The plan for `inputs` at class `cls` on at most `max_ports` ports of
- * `max_khz` each, at PAL / 25 fps (what the pools are sized for), from the
- * chips' capabilities alone. 0, or -1. */
-int hi_afe_plan(const char *cls, int inputs, unsigned max_khz, int max_ports, afe_plan_t *p);
+ * `max_khz` each (up to `max_khz_dual` on both edges, 0: never), at PAL /
+ * 25 fps (what the pools are sized for), from the chips' capabilities
+ * alone. 0, or -1. */
+int hi_afe_plan(const char *cls, int inputs, unsigned max_khz, unsigned max_khz_dual, int max_ports, afe_plan_t *p);
 
 /* Every chip initialised, the inputs' cameras asked their frame rate and
  * signal (a camera at 30 fps, or TVI, picks that variant of the class),
  * then the plan made and set up. 0, or -1. */
-int hi_afe_bringup(const char *cls, int inputs, unsigned max_khz, int max_ports, afe_plan_t *p);
+int hi_afe_bringup(const char *cls, int inputs, unsigned max_khz, unsigned max_khz_dual, int max_ports,
+                   afe_plan_t *p);
 
 /* The signal thread (video loss once a second, the format every few
  * seconds) on, and off with the inputs forgotten. */

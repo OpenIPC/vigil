@@ -47,6 +47,18 @@ afe_fmt_t afe_fmt_for(const afe_caps_t *caps, const char *name, int rate30, int 
 int afe_plan(const afe_dev_t *devs, int n, const char *name, int inputs, int rate30, int signal, unsigned max_khz,
              int max_ports, afe_plan_t *p)
 {
+    return afe_plan_ex(devs, n, name, inputs, rate30, signal, max_khz, 0, max_ports, p);
+}
+
+/* The chip's port that carries its group q. */
+static int wired(const afe_dev_t *d, int q)
+{
+    return d->nwired ? d->wired[q] : q;
+}
+
+int afe_plan_ex(const afe_dev_t *devs, int n, const char *name, int inputs, int rate30, int signal,
+                unsigned max_khz, unsigned max_khz_dual, int max_ports, afe_plan_t *p)
+{
     memset(p, 0, sizeof *p);
     if (!devs || n < 1 || n > AFE_MAX_CHIPS || inputs < 1) return AFE_EINVAL;
     int total = 0;
@@ -62,7 +74,7 @@ int afe_plan(const afe_dev_t *devs, int n, const char *name, int inputs, int rat
 
     static const int muxes[] = { 1, 2, 4 };
     for (int m = 0; m < 3; ++m) {
-        int mux = muxes[m], nport = 0, ok = 1, left = inputs, base = 0;
+        int mux = muxes[m], nport = 0, ok = 1, left = inputs, base = 0, dual = 0;
         unsigned rate = 0;
         afe_plan_t t;
         memset(&t, 0, sizeof t);
@@ -70,23 +82,33 @@ int afe_plan(const afe_dev_t *devs, int n, const char *name, int inputs, int rat
             const afe_dev_t *d = &devs[c];
             int use = left < d->caps->inputs ? left : d->caps->inputs;
             int ports = (use + mux - 1) / mux;
-            if (!(d->caps->mux_mask & mux) || ports > d->caps->ports) {
+            if (!(d->caps->mux_mask & mux) || ports > (d->nwired ? d->nwired : d->caps->ports)) {
                 ok = 0;
                 break;
             }
             afe_dev_t copy = *d;
             for (int i = 0; i < AFE_MAX_INPUTS; ++i) copy.fmt[i] = in;
+            copy.ports_set = 0;         /* the plan's ports replace whatever was set */
             for (int q = 0; q < ports && ok; ++q) {
                 afe_port_cfg_t cfg = { .mux = (uint8_t)mux, .half = (uint8_t)half, .delay = -1 };
                 for (int s = 0; s < 4; ++s) cfg.in[s] = (int8_t)(q * mux + s % mux);
                 int r = afe_port_rate_khz(&copy, &cfg);
-                if (r <= 0 || (max_khz && (unsigned)r > max_khz) || nport >= AFE_PLAN_PORTS) {
+                if (r > 0 && max_khz && (unsigned)r > max_khz && max_khz_dual && (unsigned)r <= max_khz_dual)
+                    cfg.dual_edge = 1;
+                int chk = r > 0 ? afe_port_check(&copy, wired(d, q), &cfg) : -1;
+                if (chk && r > 0 && !max_khz && !cfg.dual_edge) {
+                    cfg.dual_edge = 1;          /* no SoC limit: the chip's own both-edge mode */
+                    chk = afe_port_check(&copy, wired(d, q), &cfg);
+                }
+                if (r <= 0 || (max_khz && (unsigned)r > max_khz && !cfg.dual_edge) || nport >= AFE_PLAN_PORTS || chk) {
                     ok = 0;
                     break;
                 }
                 rate = (unsigned)r;
+                dual = cfg.dual_edge;
                 t.port[nport].chip = (uint8_t)c;
-                t.port[nport].port = (uint8_t)q;
+                t.port[nport].port = (uint8_t)wired(d, q);
+                t.port[nport].group = (uint8_t)q;
                 for (int s = 0; s < 4; ++s) {
                     int k = q * mux + s;
                     t.port[nport].in[s] = (int8_t)(s < mux && k < use ? base + k : -1);
@@ -103,6 +125,7 @@ int afe_plan(const afe_dev_t *devs, int n, const char *name, int inputs, int rat
         t.mux = mux;
         t.inputs = inputs;
         t.rate_khz = rate;
+        t.dual_edge = dual;
         t.nport = nport;
         *p = t;
         return 0;
@@ -118,10 +141,11 @@ int afe_plan_apply(afe_dev_t *devs, int n, const afe_plan_t *p, int *failed)
         int rc = afe_set_inputs(&devs[c], fmts);
         for (int k = 0; !rc && k < p->nport; ++k) {
             if (p->port[k].chip != c) continue;
-            int q = p->port[k].port;
-            afe_port_cfg_t cfg = { .mux = (uint8_t)p->mux, .half = (uint8_t)p->half, .delay = -1 };
+            int q = p->port[k].group;
+            afe_port_cfg_t cfg = { .mux = (uint8_t)p->mux, .half = (uint8_t)p->half, .delay = -1,
+                                   .dual_edge = (uint8_t)p->dual_edge };
             for (int s = 0; s < 4; ++s) cfg.in[s] = (int8_t)(q * p->mux + s % p->mux);
-            rc = afe_set_port(&devs[c], q, &cfg);
+            rc = afe_set_port(&devs[c], p->port[k].port, &cfg);
         }
         if (rc) {
             if (failed) *failed = c;

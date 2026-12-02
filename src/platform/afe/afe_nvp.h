@@ -14,8 +14,32 @@ typedef struct {
     uint8_t bank, reg, val;
 } afe_reg_t;
 
+/* A per-input picture register (afe_pic_*) of a chip whose layout is not
+ * the NVP datasheets' bank 0 one: in the input's own bank (page), the
+ * value in [lo + bits - 1 : lo], `step` register units a vigil unit (0:
+ * one per -step units), signed or wrapping. reg 0: the chip has none. */
+typedef struct {
+    uint8_t reg, lo, bits, sign, wrap;
+    int8_t step;
+} afe_pic_reg_t;
+
+/* A set-up sequence with read-modify-writes (Techpoint's): kind, bank
+ * (page), register, the bits written (0xFF: all, a plain write), value;
+ * AFE_SEQ_SLEEP's pause in val, ms. */
+typedef struct {
+    uint8_t kind, bank, reg, mask, val;
+} afe_seq_t;
+enum { AFE_SEQ_W, AFE_SEQ_RMW, AFE_SEQ_SLEEP_K };
+#define AFE_SEQ_SLEEP(ms) { AFE_SEQ_SLEEP_K, 0, 0, 0, (ms) }
+int afe_run_seq(afe_dev_t *d, const afe_seq_t *t, unsigned n);
+
 typedef struct afe_driver {
     afe_chip_t chip;
+    /* Techpoint: identified by 0xFE = 0x28 and dev_id at 0xFF (no bank
+     * written), at AFE_ADDR_TP_FIRST.. */
+    uint8_t techpoint;
+    /* The bank (page) select register; 0: NVP_BANK_SEL. */
+    uint8_t bank_reg;
     uint8_t id_bank;            /* bank holding DEV_ID at 0xF4 */
     uint8_t dev_id;
     const afe_caps_t *caps;
@@ -37,6 +61,8 @@ typedef struct afe_driver {
     uint32_t (*coax_cmds)(const afe_dev_t *d, int in, int p);
     int (*coax_init)(afe_dev_t *d, int in, int p);
     int (*coax_send)(afe_dev_t *d, int in, int p, int cmd);
+    /* Picture registers when not the NVP bank 0 layout; NULL: that. */
+    const afe_pic_reg_t *pic;
 } afe_driver_t;
 
 /* afe_nvp6134_coax.c */
@@ -47,6 +73,7 @@ int nvp6134_coax_send(afe_dev_t *d, int in, int p, int cmd);
 
 extern const afe_driver_t afe_nvp6114, afe_nvp6134, afe_nvp6158;
 extern const afe_driver_t afe_nvp1914, afe_nvp1918, afe_nvp1918c;
+extern const afe_driver_t afe_nvp6124, afe_nvp6124b, afe_tp2823;
 
 /* Register access through the device's bank cache: 0 or AFE_EIO. */
 int nvp_wr(afe_dev_t *d, uint8_t bank, uint8_t reg, uint8_t val);
@@ -160,5 +187,15 @@ NVP_SEQ(nvp6158_seq_tvi_720p25); NVP_SEQ(nvp6158_seq_tvi_720p30);
 NVP_SEQ(nvp6158_seq_tvi_1080p25); NVP_SEQ(nvp6158_seq_tvi_1080p30);
 NVP_SEQ(nvp6158_seq_cvi_720p25); NVP_SEQ(nvp6158_seq_cvi_720p30);
 NVP_SEQ(nvp6158_seq_cvi_1080p25); NVP_SEQ(nvp6158_seq_cvi_1080p30);
+
+/* From the Hi3521A SDK's NVP6124 driver and Rockchip's NVP6124B one
+ * (afe_nvp6124_seq.c, generated). */
+NVP_SEQ(nvp6124_seq_common_ntsc); NVP_SEQ(nvp6124_seq_common_pal); NVP_SEQ(nvp6124b_seq_common);
+#define NVP6124_SEQS(c) NVP_SEQ(c##_seq_cvbs_ntsc_d1); NVP_SEQ(c##_seq_cvbs_pal_d1); \
+    NVP_SEQ(c##_seq_cvbs_ntsc_960h); NVP_SEQ(c##_seq_cvbs_pal_960h); \
+    NVP_SEQ(c##_seq_ahd_720p25); NVP_SEQ(c##_seq_ahd_720p30); \
+    NVP_SEQ(c##_seq_ahd_720p50); NVP_SEQ(c##_seq_ahd_720p60); \
+    NVP_SEQ(c##_seq_ahd_1080p25); NVP_SEQ(c##_seq_ahd_1080p30)
+NVP6124_SEQS(nvp6124); NVP6124_SEQS(nvp6124b);
 
 #endif /* VIGIL_AFE_NVP_H */

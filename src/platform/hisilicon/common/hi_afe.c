@@ -56,18 +56,25 @@ static void coax_cache(void)
     }
 }
 
-int hi_afe_probe(const char *soc, const char *bus)
+int hi_afe_probe(const char *soc, const char *bus, int hisi, void (*wire)(afe_dev_t *devs, int n))
 {
     pthread_mutex_lock(&g_afe.lock);
     if (!g_afe.probed) {
         g_afe.probed = 1;
         if (soc) g_afe.soc = soc;
-        int rc = bus ? afe_i2c_open_dev(&g_afe.bus, bus) : afe_i2c_open_gpioi2c(&g_afe.bus, NULL);
+        int rc = !bus ? afe_i2c_open_gpioi2c(&g_afe.bus, NULL)
+                 : hisi ? afe_i2c_open_hisi(&g_afe.bus, bus) : afe_i2c_open_dev(&g_afe.bus, bus);
+        if (rc) fprintf(stderr, "%s: %s: cannot open the decoders' bus\n", g_afe.soc, bus ? bus : "/dev/gpioi2c");
         if (rc == 0) g_afe.n = afe_probe(&g_afe.bus, g_afe.devs, AFE_MAX_CHIPS);
-        for (int c = 0; c < g_afe.n; ++c)
-            fprintf(stderr, "%s: analog decoder %s at 0x%02x: %d inputs, %d ports\n", g_afe.soc,
-                    afe_name(&g_afe.devs[c]), g_afe.devs[c].addr << 1, g_afe.devs[c].caps->inputs,
-                    g_afe.devs[c].caps->ports);
+        if (wire && g_afe.n) wire(g_afe.devs, g_afe.n);
+        for (int c = 0; c < g_afe.n; ++c) {
+            const afe_dev_t *d = &g_afe.devs[c];
+            char w[24] = "";
+            for (int k = 0, o = 0; k < d->nwired && o < (int)sizeof w - 4; ++k)
+                o += snprintf(w + o, sizeof w - (size_t)o, "%s%d", k ? "," : ", to VI: ", d->wired[k] + 1);
+            fprintf(stderr, "%s: analog decoder %s at 0x%02x (rev %u): %d inputs, %d ports%s\n", g_afe.soc,
+                    afe_name(d), d->addr << 1, d->rev_id, d->caps->inputs, d->caps->ports, w);
+        }
     }
     int n = g_afe.n;
     pthread_mutex_unlock(&g_afe.lock);
@@ -82,15 +89,16 @@ const afe_dev_t *hi_afe_chips(int *n)
     return g_afe.devs;
 }
 
-int hi_afe_plan(const char *cls, int inputs, unsigned max_khz, int max_ports, afe_plan_t *p)
+int hi_afe_plan(const char *cls, int inputs, unsigned max_khz, unsigned max_khz_dual, int max_ports, afe_plan_t *p)
 {
     int n;
     const afe_dev_t *devs = hi_afe_chips(&n);
     if (!n || !cls || inputs < 1) return -1;
-    return afe_plan(devs, n, cls, inputs, 0, AFE_SIG_NONE, max_khz, max_ports, p) ? -1 : 0;
+    return afe_plan_ex(devs, n, cls, inputs, 0, AFE_SIG_NONE, max_khz, max_khz_dual, max_ports, p) ? -1 : 0;
 }
 
-int hi_afe_bringup(const char *cls, int inputs, unsigned max_khz, int max_ports, afe_plan_t *p)
+int hi_afe_bringup(const char *cls, int inputs, unsigned max_khz, unsigned max_khz_dual, int max_ports,
+                   afe_plan_t *p)
 {
     afe_fmt_t seen[AFE_MAX_CHIPS * AFE_MAX_INPUTS];
     pthread_mutex_lock(&g_afe.lock);
@@ -109,7 +117,7 @@ int hi_afe_bringup(const char *cls, int inputs, unsigned max_khz, int max_ports,
     int ns = afe_plan_seen(g_afe.devs, g_afe.n, inputs, seen);
     int rate30 = 0, signal = AFE_SIG_NONE;
     int votes = afe_plan_vote(seen, ns, cls, &rate30, &signal);
-    if (afe_plan(g_afe.devs, g_afe.n, cls, inputs, rate30, signal, max_khz, max_ports, p)) {
+    if (afe_plan_ex(g_afe.devs, g_afe.n, cls, inputs, rate30, signal, max_khz, max_khz_dual, max_ports, p)) {
         fprintf(stderr, "%s: %d inputs at %s: no plan the chips and VI take\n", g_afe.soc, inputs, cls);
         goto out;
     }
@@ -119,9 +127,9 @@ int hi_afe_bringup(const char *cls, int inputs, unsigned max_khz, int max_ports,
                 afe_strerror(e));
         goto out;
     }
-    fprintf(stderr, "%s: inputs 1-%d %s (%d camera%s seen of it), %d-mux on %d port%s at %u kHz\n", g_afe.soc,
+    fprintf(stderr, "%s: inputs 1-%d %s (%d camera%s seen of it), %d-mux on %d port%s at %u kHz%s\n", g_afe.soc,
             p->inputs, afe_fmt_info(p->pic)->label, votes, votes == 1 ? "" : "s", p->mux, p->nport,
-            p->nport == 1 ? "" : "s", p->rate_khz);
+            p->nport == 1 ? "" : "s", p->rate_khz, p->dual_edge ? " on both clock edges" : "");
     g_afe.used = p->inputs;
     coax_cache();
     rc = 0;

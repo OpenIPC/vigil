@@ -2,7 +2,8 @@
 /* afe_demo — the AFE layer (src/platform/afe) from a shell on the board:
  * find the decoder chips, set their inputs and ports, watch what comes in.
  *
- *   afe_demo [-g /dev/gpioi2c | -i /dev/i2c-N] COMMAND
+ *   afe_demo [-g /dev/gpioi2c | -i /dev/i2c-N | -H /dev/i2c-N] COMMAND
+ *   (-H: i2c-dev on HiSilicon's i2c-hisilicon controller, Hi3521A/Hi3531A/Hi3536)
  *     formats                       the format vocabulary
  *     probe                         chips found, what each can do
  *     status                        per input: video loss, detected format
@@ -35,7 +36,7 @@ static int ndev;
 
 static int usage(void)
 {
-    fprintf(stderr, "usage: afe_demo [-g /dev/gpioi2c | -i /dev/i2c-N] "
+    fprintf(stderr, "usage: afe_demo [-g /dev/gpioi2c | -i /dev/i2c-N | -H /dev/i2c-N] "
                     "formats|probe|status|watch|init|set|port|setup|rd|wr|dump|coax|pic ...\n");
     return 2;
 }
@@ -211,6 +212,7 @@ int main(int argc, char **argv)
     afe_bus_t bus;
     int a = 1, rc;
     if (argc > 2 && !strcmp(argv[1], "-i")) rc = afe_i2c_open_dev(&bus, argv[2]), a = 3;
+    else if (argc > 2 && !strcmp(argv[1], "-H")) rc = afe_i2c_open_hisi(&bus, argv[2]), a = 3;
     else if (argc > 2 && !strcmp(argv[1], "-g")) rc = afe_i2c_open_gpioi2c(&bus, argv[2]), a = 3;
     else if (argc > 1 && !strcmp(argv[1], "formats")) {
         for (int f = 1; f < AFE_FMT_COUNT; ++f) {

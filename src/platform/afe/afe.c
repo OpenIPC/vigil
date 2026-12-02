@@ -82,11 +82,18 @@ const char *afe_strerror(int err)
 
 /* ---- register access ---------------------------------------------------- */
 
+/* The bank (page) select register: 0xFF on Nextchip's chips, Techpoint's
+ * 0x40. During identification there is no driver yet: Nextchip's. */
+static uint8_t bank_reg(const afe_dev_t *d)
+{
+    return d->drv && d->drv->bank_reg ? d->drv->bank_reg : NVP_BANK_SEL;
+}
+
 int nvp_wr(afe_dev_t *d, uint8_t bank, uint8_t reg, uint8_t val)
 {
     afe_bus_t *b = d->bus;
     if (d->bank != bank) {
-        if (b->ops->write(b->ctx, d->addr, NVP_BANK_SEL, bank) < 0) {
+        if (b->ops->write(b->ctx, d->addr, bank_reg(d), bank) < 0) {
             d->bank = -1;
             return AFE_EIO;
         }
@@ -99,7 +106,7 @@ int nvp_rd(afe_dev_t *d, uint8_t bank, uint8_t reg, uint8_t *val)
 {
     afe_bus_t *b = d->bus;
     if (d->bank != bank) {
-        if (b->ops->write(b->ctx, d->addr, NVP_BANK_SEL, bank) < 0) {
+        if (b->ops->write(b->ctx, d->addr, bank_reg(d), bank) < 0) {
             d->bank = -1;
             return AFE_EIO;
         }
@@ -120,6 +127,18 @@ int nvp_wr_table(afe_dev_t *d, const afe_reg_t *t, unsigned n)
 {
     for (unsigned i = 0; i < n; ++i) {
         int rc = nvp_wr(d, t[i].bank, t[i].reg, t[i].val);
+        if (rc) return rc;
+    }
+    return 0;
+}
+
+int afe_run_seq(afe_dev_t *d, const afe_seq_t *t, unsigned n)
+{
+    for (unsigned i = 0; i < n; ++i) {
+        int rc = 0;
+        if (t[i].kind == AFE_SEQ_SLEEP_K) nvp_sleep(d, t[i].val);
+        else if (t[i].kind == AFE_SEQ_RMW || t[i].mask != 0xFF) rc = nvp_rmw(d, t[i].bank, t[i].reg, t[i].mask, t[i].val);
+        else rc = nvp_wr(d, t[i].bank, t[i].reg, t[i].val);
         if (rc) return rc;
     }
     return 0;
@@ -201,9 +220,36 @@ int nvp_port_rate(const afe_dev_t *d, const afe_port_cfg_t *cfg, nvp_rate_fn rat
 /* ---- identification ----------------------------------------------------- */
 
 static const afe_driver_t *const drivers[] = {
-    &afe_nvp6134, &afe_nvp6158,                 /* DEV_ID in bank 0 */
+    &afe_nvp6134, &afe_nvp6158, &afe_nvp6124, &afe_nvp6124b,   /* DEV_ID in bank 0 */
     &afe_nvp6114, &afe_nvp1914, &afe_nvp1918, &afe_nvp1918c,   /* in bank 1 */
+    &afe_tp2823,                                                /* Techpoint: 0xFE/0xFF */
 };
+#define NDRIVERS (sizeof drivers / sizeof drivers[0])
+
+/* Techpoint keeps its family at 0xFE (0x28), the part at 0xFF (0x23: a
+ * TP2823) and the revision at 0xFD (Hi3521A SDK tp2823.c,
+ * tp2802_module_init; ipctool's decoders.c reads them the same way).
+ * Only reads: 0xFF is the part number here, not a bank select. */
+static int identify_tp(afe_dev_t *d, afe_dev_t *dev)
+{
+    afe_bus_t *b = d->bus;
+    uint8_t fam, part, rev;
+    if (b->ops->read(b->ctx, d->addr, 0xFE, &fam) < 0) return AFE_EIO;
+    if (fam != 0x28) return AFE_EUNSUP;
+    if (b->ops->read(b->ctx, d->addr, 0xFF, &part) < 0 || b->ops->read(b->ctx, d->addr, 0xFD, &rev) < 0)
+        return AFE_EIO;
+    for (unsigned i = 0; i < NDRIVERS; ++i) {
+        const afe_driver_t *drv = drivers[i];
+        if (!drv->techpoint || drv->dev_id != part) continue;
+        d->dev_id = part;
+        d->rev_id = rev;
+        d->drv = drv;
+        d->caps = drv->caps_probe ? drv->caps_probe : drv->caps;
+        *dev = *d;
+        return 0;
+    }
+    return AFE_EUNSUP;
+}
 
 int afe_identify(afe_bus_t *bus, uint8_t addr7, afe_dev_t *dev)
 {
@@ -212,8 +258,9 @@ int afe_identify(afe_bus_t *bus, uint8_t addr7, afe_dev_t *dev)
     d.bus = bus;
     d.addr = addr7;
     d.bank = -1;
+    if (addr7 >= AFE_ADDR_TP_FIRST && addr7 < AFE_ADDR_TP_FIRST + AFE_MAX_CHIPS) return identify_tp(&d, dev);
     /* Bank 0 first: the newer chips keep DEV_ID there (NVP6134C p42,
-     * NVP6158C p39). The older ones keep it in bank 1 (NVP1914 p95,
+     * NVP6158C p39; NVP6124/6124B: the drivers' check_id). The older ones keep it in bank 1 (NVP1914 p95,
      * NVP1918 p106, NVP1918C p96, NVP6114 p87), where bank 0's 0xF4 is a
      * video register their recommended tables leave at 0x00. */
     int io_ok = 0;
@@ -221,9 +268,9 @@ int afe_identify(afe_bus_t *bus, uint8_t addr7, afe_dev_t *dev)
         uint8_t id, rev;
         if (nvp_rd(&d, (uint8_t)bank, 0xF4, &id)) continue;
         io_ok = 1;
-        for (unsigned i = 0; i < sizeof drivers / sizeof drivers[0]; ++i) {
+        for (unsigned i = 0; i < NDRIVERS; ++i) {
             const afe_driver_t *drv = drivers[i];
-            if (drv->id_bank != bank || drv->dev_id != id) continue;
+            if (drv->techpoint || drv->id_bank != bank || drv->dev_id != id) continue;
             if (nvp_rd(&d, (uint8_t)bank, 0xF5, &rev)) return AFE_EIO;
             d.dev_id = id;
             d.rev_id = rev;
@@ -238,9 +285,11 @@ int afe_identify(afe_bus_t *bus, uint8_t addr7, afe_dev_t *dev)
 
 int afe_probe(afe_bus_t *bus, afe_dev_t *devs, int max)
 {
+    static const uint8_t first[] = { AFE_ADDR_FIRST, AFE_ADDR_TP_FIRST };
     int n = 0;
-    for (int a = 0; a < AFE_MAX_CHIPS && n < max; ++a)
-        if (afe_identify(bus, (uint8_t)(AFE_ADDR_FIRST + a), &devs[n]) == 0) ++n;
+    for (unsigned f = 0; f < sizeof first; ++f)
+        for (int a = 0; a < AFE_MAX_CHIPS && n < max; ++a)
+            if (afe_identify(bus, (uint8_t)(first[f] + a), &devs[n]) == 0) ++n;
     return n;
 }
 
@@ -266,6 +315,7 @@ int afe_init(afe_dev_t *d)
 {
     if (!d || !d->drv) return AFE_EINVAL;
     d->bank = -1;
+    d->drv_state = 0;
     memset(d->coax, 0, sizeof d->coax);         /* the chip's set-up starts again */
     memset(d->pic_known, 0, sizeof d->pic_known);
     return d->drv->init(d);
@@ -330,6 +380,14 @@ int afe_port_rate_khz(const afe_dev_t *d, const afe_port_cfg_t *cfg)
     return d->drv->port_rate(d, cfg);
 }
 
+int afe_port_check(const afe_dev_t *d, int port, const afe_port_cfg_t *cfg)
+{
+    if (!d || !d->drv) return AFE_EINVAL;
+    int rc = nvp_port_check(d, port, cfg);
+    /* dry: the drivers read the device, never write it */
+    return rc ? rc : d->drv->set_port((afe_dev_t *)d, port, cfg, 1);
+}
+
 int afe_set_port(afe_dev_t *d, int port, const afe_port_cfg_t *cfg)
 {
     if (!d || !d->drv) return AFE_EINVAL;
@@ -367,7 +425,7 @@ int afe_reg_read(afe_dev_t *d, uint8_t bank, uint8_t reg, uint8_t *val)
 int afe_reg_write(afe_dev_t *d, uint8_t bank, uint8_t reg, uint8_t val)
 {
     if (!d) return AFE_EINVAL;
-    if (reg != NVP_BANK_SEL) return nvp_wr(d, bank, reg, val);
+    if (reg != bank_reg(d)) return nvp_wr(d, bank, reg, val);
     d->bank = -1;
     if (d->bus->ops->write(d->bus->ctx, d->addr, reg, val) < 0) return AFE_EIO;
     d->bank = val;
@@ -503,17 +561,45 @@ int afe_pic_by_name(const char *name)
 
 uint32_t afe_pic_caps(const afe_dev_t *d)
 {
-    return d && d->drv ? (1u << AFE_PICS) - 1 : 0;
+    if (!d || !d->drv) return 0;
+    if (!d->drv->pic) return (1u << AFE_PICS) - 1;
+    uint32_t m = 0;
+    for (int w = 0; w < AFE_PICS; ++w)
+        if (d->drv->pic[w].reg) m |= 1u << w;
+    return m;
 }
 
-static uint8_t pic_reg(int in, int which)
+/* Where input `in`'s adjustment `which` is: bank 0, the NVP layout, or
+ * the driver's (in the input's own page). */
+static void pic_loc(const afe_dev_t *d, int in, int which, uint8_t *bank, uint8_t *reg)
 {
-    return (uint8_t)(k_pic[which].reg + (in & 3) + 0x80 * (in >> 2));
+    if (d->drv->pic) {
+        *bank = (uint8_t)in;
+        *reg = d->drv->pic[which].reg;
+        return;
+    }
+    *bank = 0;
+    *reg = (uint8_t)(k_pic[which].reg + (in & 3) + 0x80 * (in >> 2));
+}
+
+/* A driver's field: the base's bits moved by `off` vigil units. */
+static uint8_t pic_field(const afe_pic_reg_t *r, uint8_t base, int off)
+{
+    unsigned fmask = ((1u << r->bits) - 1) << r->lo;
+    int f = (int)((base & fmask) >> r->lo);
+    if (r->sign && r->bits == 8) f = (int8_t)f;
+    int d = r->step > 0 ? off * r->step : (off >= 0 ? (off - r->step / 2) / -r->step : -((-off - r->step / 2) / -r->step));
+    int v = f + d, top = (1 << r->bits) - 1;
+    if (r->wrap) v &= top;
+    else if (r->sign) v = v < -(top + 1) / 2 ? -(top + 1) / 2 : v > top / 2 ? top / 2 : v;
+    else v = v < 0 ? 0 : v > top ? top : v;
+    return (uint8_t)((base & ~fmask) | (((unsigned)v << r->lo) & fmask));
 }
 
 /* The register's value for offset `off` from the format's `base`. */
 static uint8_t pic_value(const afe_dev_t *d, int which, uint8_t base, int off)
 {
+    if (d->drv->pic) return pic_field(&d->drv->pic[which], base, off);
     if (which == AFE_PIC_SHARPNESS) {
         int h = (base >> 4) + (off >= 0 ? (off + 3) / 6 : -((-off + 3) / 6));
         h = h < 0 ? 0 : h > 15 ? 15 : h;
@@ -531,14 +617,16 @@ static uint8_t pic_value(const afe_dev_t *d, int which, uint8_t base, int off)
 
 static int pic_write(afe_dev_t *d, int in, int which)
 {
-    uint8_t reg = pic_reg(in, which);
+    uint8_t bank, reg;
     int rc;
+    if (!(afe_pic_caps(d) & (1u << which))) return AFE_EUNSUP;
+    pic_loc(d, in, which, &bank, &reg);
     if (!(d->pic_known[in] & (1u << which))) {
         /* The format's own value, as its set-up left it. */
-        if ((rc = nvp_rd(d, 0, reg, &d->pic_base[in][which]))) return rc;
+        if ((rc = nvp_rd(d, bank, reg, &d->pic_base[in][which]))) return rc;
         d->pic_known[in] |= (uint8_t)(1u << which);
     }
-    return nvp_wr(d, 0, reg, pic_value(d, which, d->pic_base[in][which], d->pic_off[in][which]));
+    return nvp_wr(d, bank, reg, pic_value(d, which, d->pic_base[in][which], d->pic_off[in][which]));
 }
 
 /* After a format's set-up on `in`: its values read again, the
@@ -547,7 +635,7 @@ static int pic_reapply(afe_dev_t *d, int in)
 {
     d->pic_known[in] = 0;
     for (int w = 0; w < AFE_PICS; ++w) {
-        if (!d->pic_off[in][w]) continue;
+        if (!d->pic_off[in][w] || !(afe_pic_caps(d) & (1u << w))) continue;
         int rc = pic_write(d, in, w);
         if (rc) return rc;
     }
@@ -557,6 +645,7 @@ static int pic_reapply(afe_dev_t *d, int in)
 int afe_pic_set(afe_dev_t *d, int in, int which, int value)
 {
     if (!coax_input(d, in) || which < 0 || which >= AFE_PICS || value < 0 || value > 100) return AFE_EINVAL;
+    if (!(afe_pic_caps(d) & (1u << which))) return AFE_EUNSUP;
     d->pic_off[in][which] = (int8_t)(value - AFE_PIC_DEFAULT);
     if (d->fmt[in] == AFE_FMT_NONE) return 0;       /* written with the input's set-up */
     return pic_write(d, in, which);
