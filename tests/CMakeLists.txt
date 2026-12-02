@@ -29,6 +29,12 @@ add_executable(test_dvr_plan test_dvr_plan.c ${CMAKE_SOURCE_DIR}/src/platform/hi
 target_include_directories(test_dvr_plan PRIVATE ${CMAKE_SOURCE_DIR}/src/platform/hisilicon/hi3520dv200)
 target_link_libraries(test_dvr_plan PRIVATE vigil_afe vigil_core)
 add_test(NAME dvr_plan COMMAND test_dvr_plan)
+# The same for hi3521a (Hi3521A and Hi3520DV300): VI, pools, budgets, every
+# catalogue row in its memory.
+add_executable(test_hi3521a_plan test_hi3521a_plan.c ${CMAKE_SOURCE_DIR}/src/platform/hisilicon/hi3521a/hi3521a_plan.c)
+target_include_directories(test_hi3521a_plan PRIVATE ${CMAKE_SOURCE_DIR}/src/platform/hisilicon/hi3521a)
+target_link_libraries(test_hi3521a_plan PRIVATE vigil_afe vigil_core)
+add_test(NAME hi3521a_plan COMMAND test_hi3521a_plan)
 # The recording store: records, boxes, the ring, power cuts, rebuild, export.
 add_executable(test_rec test_rec.c)
 target_link_libraries(test_rec PRIVATE vigil_core)

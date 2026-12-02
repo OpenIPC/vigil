@@ -590,3 +590,20 @@ over the bank register. The board loads `gpioi2c` (OpenIPC's
 Run on the Xiongmai NVP6134 board at 4x AHD 720P25 ([Verified](#verified)):
 `scripts/hisilicon/hi3520dv200-board-test.sh` compares the chip's registers under
 the vendor's module and under vigil (`afe_demo dump`) and checks the rest.
+
+## Wiring it into hi3521a
+
+The same steps, SoC-neutral, in `src/platform/hisilicon/common/hi_afe.c`
+(chips, plan set-up, signal thread, coax, picture), with
+`hi3521a/hi3521a_pipe.c` for VI, VPSS and the encoders. The bus is the
+SoC's I2C controller through Linux i2c-dev (`/dev/i2c-0`,
+`afe_i2c_open_dev`), not `gpioi2c`: the OpenIPC kernel for this SoC has
+`CONFIG_I2C_CHARDEV` and the SDK's decoder drivers sit on that bus. VI
+takes up to four ports (two on the Hi3520DV300) at 148.5 MHz on one edge
+(`HI3521A_PORT_KHZ`).
+
+The boards this SoC ships on mostly carry an NVP6124(B) or a Techpoint
+TP2823 ([hisilicon.md](platforms/hisilicon.md#hi3521a-hi3521a-and-hi3520dv300)),
+neither of which the AFE drives yet ([Candidates](#candidates-for-later)):
+on such a board vigild finds no chip and runs as an NVR. Nothing of this
+has run on a board.
