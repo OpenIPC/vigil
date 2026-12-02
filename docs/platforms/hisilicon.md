@@ -506,6 +506,18 @@ the SP420 that `hal_display_still` reads; not resolved. Not run on a
 board: every format but AHD 720P25, analog inputs beside decoded
 cameras, the memory split per mode, recording the inputs to a disk,
 NVP6114 boards.
+2026-12-02, the same board: an analog camera's picture in the chip
+(`PUT /api/v1/channels/1/picture`, applied from the file at start too)
+changed CAM1's RTSP picture and back; coax commands (`POST
+/api/v1/channels/1/coax`, `hal_analog.h` through the AFE under the
+signal thread's lock) went out but the camera showed no OSD menu, as
+with the vendor's own module ([afe.md](../afe.md#coax-the-cameras-controls)).
+Linux has about 28 MiB here and vigild about 10 MiB of it; with 1 MiB
+free, the kernel's OOM killer twice ended vigild while RTSP clients and
+`curl` came and went. Twice that day vigild also crashed while starting
+(SIGSEGV in `lv_event_get_layer` called from the outline labels' draw
+callback, its stack corrupt) and started fine once the page cache was
+dropped; the cause is not known.
 
 In emulation (qemu-bench's `hi3520dv200` machine with its VOU model, the
 SDK's modules; the machine has no decoder, VPSS or audio blocks, so no

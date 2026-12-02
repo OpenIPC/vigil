@@ -10,6 +10,7 @@
 #include <stddef.h>
 
 #include "afe_plan.h"
+#include "hal_analog.h"
 #include "hal_capture.h"
 #include "hal_mode.h"
 #include "hi_dvr_plan.h"
@@ -47,5 +48,12 @@ int  hi_video_pipe_jpeg(int in, unsigned char **out, size_t *len, int timeout_ms
 
 /* What the decoder chip says of the input (hal_cap_status). */
 void hi_video_pipe_status(int in, hal_cap_status_t *st);
+
+/* hal_analog.h through the chips, serialized with the signal thread. */
+unsigned hi_video_pipe_analog_caps(int in);
+unsigned hi_video_pipe_coax_cmds(int in);
+int hi_video_pipe_coax_protocol(int in, const char *proto, char *now, unsigned cap);
+int hi_video_pipe_coax_send(int in, int cmd);
+int hi_video_pipe_pic_set(int in, int which, int value);
 
 #endif /* HI_VIDEO_PIPE_H */

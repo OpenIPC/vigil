@@ -6,6 +6,8 @@
 
 #include "config_mode.h"
 
+#include "analog.h"
+
 static int capture_cams(const vigil_config_t *c)
 {
     int n = 0;
@@ -195,9 +197,24 @@ int config_chan_analog(const vigil_config_t *c, const chmode_row_t *row, int ch)
     return ch < row->analog;
 }
 
+int config_chan_input(const vigil_config_t *c, const chmode_row_t *row, int ch)
+{
+    if (ch < 0 || ch >= CHANNEL_MAX) return -1;
+    const cam_addr_t *a = &c->cameras[ch].addr;
+    if (ch < c->n_cameras && a->protocol[0]) return cam_is(a, "capture") ? (int)a->channel : -1;
+    return ch < row->analog ? ch : -1;
+}
+
 unsigned config_chan_caps(const vigil_config_t *c, const chmode_row_t *row, int ch)
 {
-    return chmode_caps(config_chan_analog(c, row, ch));
+    int analog = config_chan_analog(c, row, ch);
+    unsigned caps = chmode_caps(analog);
+    if (analog) {
+        unsigned a = analog_caps(config_chan_input(c, row, ch));
+        if (a & HAL_ANALOG_COAX) caps |= CHMODE_CAP_COAX;
+        if (a & HAL_ANALOG_PICTURE) caps |= CHMODE_CAP_PICTURE;
+    }
+    return caps;
 }
 
 int config_analog_sub(const vigil_config_t *c)

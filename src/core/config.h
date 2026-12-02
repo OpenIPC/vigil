@@ -66,6 +66,11 @@ typedef struct {
     char ai_push[8];                /* "auto" | "plates" | "people" | "faces" | "all" | "off" (ai_push.h) */
     char time_sync[4];              /* "off" | "on": the camera's clock set to the recorder's */
     int  rec_id;                    /* its recordings' number in the store; 0: its channel's (config_rec_ids) */
+    /* An analog input (capture): its picture in the decoder chip, 0..100
+     * with 50 the format's own (HAL_PIC_* order), and the protocol its
+     * camera's controls take up the coax (hal_analog.h). */
+    int  pic[7];
+    char coax_protocol[8];          /* "auto" | "pelco" | "acp16" | "acp8" | "tvi" | "cvi" */
 } config_camera_t;
 
 /* The recorder's Mode (chmode.h, Operation > Mode): analog inputs and IP
@@ -652,6 +657,11 @@ int config_import_text(const char *text, size_t len, config_secret_fn fn, void *
  * as config_put_json checks a document, saved (the passwords sealed with
  * the key in force), then in force. */
 config_rc_t config_replace(const vigil_config_t *c, schema_errors_t *errs);
+
+/* Channel `ch`'s analog picture (seven values, cameras[].pic; NULL: kept)
+ * and coax protocol (NULL: kept), saved as config_put_json saves a
+ * section, every other setting as it is. ENOENT: no camera there. */
+config_rc_t config_camera_analog(int ch, const int *pic, const char *proto, schema_errors_t *errs);
 
 /* The settings in force as JSON text (malloc'd; NULL for an unknown
  * section). `redact` hides camera passwords. */

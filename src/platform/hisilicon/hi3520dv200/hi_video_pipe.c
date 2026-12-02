@@ -70,7 +70,35 @@ static struct {
     /* Per input, read by the signal thread (hi_video_pipe_status). */
     hal_cap_status_t st[HI_DVR_IN_MAX];
     int             used;           /* inputs the plan set up */
+    /* Per input: the coax protocol asked for (AFE_COAX_*), and the
+     * commands it has at the format set up, kept for hal_coax_cmds,
+     * which must not wait for the lock (a command holds it 0.25 s). */
+    uint8_t         coax_want[HI_DVR_IN_MAX];
+    volatile unsigned coax_cmds[HI_DVR_IN_MAX];
 } g_afe = { .lock = PTHREAD_MUTEX_INITIALIZER };
+
+/* Input `in` (counted over the chips in address order) as a chip and
+ * its own input; NULL when there is none. Under g_afe.lock or after the
+ * probe (the chips never change). */
+static afe_dev_t *afe_input(int in, int *local)
+{
+    for (int c = 0, base = 0; c < g_afe.n && in >= 0; base += g_afe.devs[c].caps->inputs, ++c)
+        if (in < base + g_afe.devs[c].caps->inputs) {
+            *local = in - base;
+            return &g_afe.devs[c];
+        }
+    return NULL;
+}
+
+/* Under g_afe.lock: every input's coax commands as set up now. */
+static void coax_cache(void)
+{
+    for (int in = 0; in < HI_DVR_IN_MAX; ++in) {
+        int i;
+        afe_dev_t *d = afe_input(in, &i);
+        g_afe.coax_cmds[in] = d ? afe_coax_cmds(d, i, g_afe.coax_want[in]) : 0;
+    }
+}
 
 int hi_video_pipe_probe(void)
 {
@@ -144,7 +172,84 @@ static int afe_bringup(const hal_run_mode_t *m, afe_plan_t *p, hi_dvr_vi_t *vi)
             p->inputs, afe_fmt_info(p->pic)->label, votes, votes == 1 ? "" : "s", p->mux, p->nport,
             p->nport == 1 ? "" : "s", p->rate_khz);
     g_afe.used = p->inputs;
+    coax_cache();
     return 0;
+}
+
+/* ---- the cameras' controls and the picture (hal_analog.h) -------------------- */
+
+/* hal_analog.h's numbers are afe.h's. */
+_Static_assert((int)HAL_COAX_CMDS == (int)AFE_COAX_CMDS && (int)HAL_COAX_MENU_CLOSE == (int)AFE_COAX_MENU_CLOSE &&
+               (int)HAL_COAX_PRESET3 == (int)AFE_COAX_PRESET3 && (int)HAL_PICS == (int)AFE_PICS &&
+               (int)HAL_PIC_V_GAIN == (int)AFE_PIC_V_GAIN &&
+               (int)HAL_PIC_DEFAULT == (int)AFE_PIC_DEFAULT, "hal_analog.h and afe.h number alike");
+
+unsigned hi_video_pipe_analog_caps(int in)
+{
+    int i;
+    hi_video_pipe_probe();
+    afe_dev_t *d = afe_input(in, &i);
+    if (!d) return 0;
+    return (afe_coax_has(d) ? HAL_ANALOG_COAX : 0) | (afe_pic_caps(d) ? HAL_ANALOG_PICTURE : 0);
+}
+
+unsigned hi_video_pipe_coax_cmds(int in)
+{
+    return in >= 0 && in < HI_DVR_IN_MAX ? g_afe.coax_cmds[in] : 0;
+}
+
+int hi_video_pipe_coax_protocol(int in, const char *proto, char *now, unsigned cap)
+{
+    int i, rc = 0;
+    pthread_mutex_lock(&g_afe.lock);
+    afe_dev_t *d = afe_input(in, &i);
+    if (!d || in >= HI_DVR_IN_MAX) rc = -1;
+    else if (proto) {
+        int p = afe_coax_proto_by_name(proto);
+        /* A protocol the input's format has not (with a format set), or
+         * an unknown name: refused. Before a format: kept for it. */
+        if (p < 0 || (d->fmt[i] != AFE_FMT_NONE && !afe_coax_cmds(d, i, p))) rc = -1;
+        else if (p != g_afe.coax_want[in]) {
+            g_afe.coax_want[in] = (uint8_t)p;
+            d->coax[i] = 0;             /* set up again on the next command */
+            coax_cache();
+        }
+    }
+    if (now && cap) {
+        int p = d ? afe_coax_proto(d, i) : 0;
+        snprintf(now, cap, "%s", p ? afe_coax_proto_name(p) : "");
+    }
+    pthread_mutex_unlock(&g_afe.lock);
+    return rc;
+}
+
+/* Under the chips' lock with the signal thread's reads: one thread at a
+ * time selects banks (a dump under a running vigild showed what two do). */
+int hi_video_pipe_coax_send(int in, int cmd)
+{
+    int i, rc;
+    pthread_mutex_lock(&g_afe.lock);
+    afe_dev_t *d = afe_input(in, &i);
+    if (!d || in >= HI_DVR_IN_MAX || cmd < 0 || cmd >= AFE_COAX_CMDS || !(afe_coax_cmds(d, i, g_afe.coax_want[in]) & (1u << cmd))) {
+        pthread_mutex_unlock(&g_afe.lock);
+        return -1;
+    }
+    rc = afe_coax_proto(d, i) ? 0 : afe_coax_init(d, i, g_afe.coax_want[in]);
+    if (!rc) rc = afe_coax_send(d, i, cmd);
+    coax_cache();
+    pthread_mutex_unlock(&g_afe.lock);
+    if (rc) fprintf(stderr, "hi3520dv200: input %d: coax %s: %s\n", in + 1, afe_coax_cmd_name(cmd), afe_strerror(rc));
+    return rc == AFE_EUNSUP ? -1 : rc ? -2 : 0;
+}
+
+int hi_video_pipe_pic_set(int in, int which, int value)
+{
+    int i;
+    pthread_mutex_lock(&g_afe.lock);
+    afe_dev_t *d = afe_input(in, &i);
+    int rc = d ? afe_pic_set(d, i, which, value) : AFE_EINVAL;
+    pthread_mutex_unlock(&g_afe.lock);
+    return rc ? -1 : 0;
 }
 
 /* ---- signal ---------------------------------------------------------------- */

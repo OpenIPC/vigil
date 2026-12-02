@@ -11,6 +11,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "analog.h"
 #include "chmode.h"
 #include "config.h"
 #include "config_mode.h"
@@ -227,11 +228,16 @@ static void test_renumber(void)
           "inputs to their channels, the IP camera after them");
 }
 
+static unsigned fk_caps(int in) { return in == 1 ? HAL_ANALOG_COAX | HAL_ANALOG_PICTURE : 0; }
+static const analog_ops_t k_fake_ops = { .caps = fk_caps };
+
 static void test_caps(void)
 {
     CHECK(chmode_caps(0) == CHMODE_CAP_IP && chmode_caps(1) == 0, "IP all, analog none");
     CHECK(!strcmp(chmode_cap_lack(CHMODE_CAP_ANALYTICS), "no camera analytics") &&
-              !strcmp(chmode_cap_key(4), "camera_events") && !chmode_cap_key(5),
+              !strcmp(chmode_cap_key(4), "camera_events") && !strcmp(chmode_cap_key(5), "coax") &&
+              !strcmp(chmode_cap_key(6), "picture") && !chmode_cap_key(7) &&
+              !strcmp(chmode_cap_lack(CHMODE_CAP_COAX), "no UTC control"),
           "words");
     vigil_config_t *c = calloc(1, sizeof *c);
     config_defaults(c);
@@ -242,6 +248,13 @@ static void test_caps(void)
     CHECK(config_chan_caps(c, &r, 0) == 0 && config_chan_caps(c, &r, 1) == 0 && config_chan_caps(c, &r, 2) == CHMODE_CAP_IP &&
               config_chan_caps(c, &r, 3) == CHMODE_CAP_IP,
           "an analog input, an empty analog channel, a camera, an empty IP channel");
+    /* A decoder chip with coax and picture on input 2 (the fake's). */
+    c->cameras[0].addr.channel = 1;
+    CHECK(analog_start(&k_fake_ops) == 0, "analog started");
+    CHECK(config_chan_caps(c, &r, 0) == (CHMODE_CAP_COAX | CHMODE_CAP_PICTURE) && config_chan_caps(c, &r, 1) == (CHMODE_CAP_COAX | CHMODE_CAP_PICTURE) &&
+              config_chan_caps(c, &r, 2) == CHMODE_CAP_IP && config_chan_input(c, &r, 0) == 1 && config_chan_input(c, &r, 1) == 1 && config_chan_input(c, &r, 2) < 0,
+          "capture:1 and the empty analog channel 2 (input 2): the chip's coax and picture; IP: not");
+    analog_stop();
     free(c);
 }
 

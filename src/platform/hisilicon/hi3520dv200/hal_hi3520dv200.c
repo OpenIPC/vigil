@@ -738,6 +738,15 @@ void hal_cap_sub_stop(int in)
 
 void hal_cap_status(int in, hal_cap_status_t *st) { hi_video_pipe_status(in, st); }
 
+unsigned hal_analog_caps(int in) { return hi_video_pipe_analog_caps(in); }
+unsigned hal_coax_cmds(int in) { return hi_video_pipe_coax_cmds(in); }
+int hal_coax_protocol(int in, const char *proto, char *now, unsigned cap)
+{
+    return hi_video_pipe_coax_protocol(in, proto, now, cap);
+}
+int hal_coax_send(int in, int cmd) { return hi_video_pipe_coax_send(in, cmd); }
+int hal_pic_set(int in, int which, int value) { return hi_video_pipe_pic_set(in, which, value); }
+
 int hal_cap_signal(int in)
 {
     hal_cap_status_t st;

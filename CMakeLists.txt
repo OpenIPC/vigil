@@ -124,6 +124,7 @@ add_library(vigil_core STATIC
   src/core/dahua_proto.c
   src/core/netip_proto.c
   src/core/overscan.c
+  src/core/analog.c
   src/core/picture.c
   src/core/plate.c
   src/core/plate_majestic.c

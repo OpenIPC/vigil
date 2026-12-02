@@ -53,7 +53,7 @@ add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/web_assets.c
                    DEPENDS ${_web_raw} ${_web_serve} ${CMAKE_SOURCE_DIR}/cmake/embed.cmake VERBATIM)
 
 add_library(vigil_api STATIC ${CMAKE_SOURCE_DIR}/src/api/api.c ${CMAKE_SOURCE_DIR}/src/api/api_disc.c
-            ${CMAKE_SOURCE_DIR}/src/api/api_ptz.c ${CMAKE_SOURCE_DIR}/src/api/api_talk.c
+            ${CMAKE_SOURCE_DIR}/src/api/api_ptz.c ${CMAKE_SOURCE_DIR}/src/api/api_analog.c ${CMAKE_SOURCE_DIR}/src/api/api_talk.c
             ${CMAKE_SOURCE_DIR}/src/api/api_ai.c ${CMAKE_SOURCE_DIR}/src/api/api_camset.c
             ${CMAKE_SOURCE_DIR}/src/api/api_alarm.c
             ${CMAKE_SOURCE_DIR}/src/api/api_p2p.c

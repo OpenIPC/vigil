@@ -133,6 +133,28 @@ typedef struct {
 } ui_ptz_t;
 
 enum { UI_PTZ_PRESET_GOTO, UI_PTZ_PRESET_SET, UI_PTZ_PRESET_REMOVE, UI_PTZ_PRESET_RENAME };
+
+/* ---- an analog camera's UTC control and color --------------------------------- */
+
+/* One command up the coax (hal_analog.h's HAL_COAX_* order). */
+enum {
+    UI_COAX_STOP, UI_COAX_MENU, UI_COAX_MENU_CLOSE, UI_COAX_UP, UI_COAX_DOWN, UI_COAX_LEFT, UI_COAX_RIGHT,
+    UI_COAX_ENTER, UI_COAX_ZOOM_TELE, UI_COAX_ZOOM_WIDE, UI_COAX_FOCUS_NEAR, UI_COAX_FOCUS_FAR,
+    UI_COAX_IRIS_OPEN, UI_COAX_IRIS_CLOSE, UI_COAX_PRESET1, UI_COAX_PRESET2, UI_COAX_PRESET3,
+    UI_COAX_CMDS
+};
+
+typedef struct {
+    unsigned seq;                   /* moves with every command asked for; 0 none yet */
+    int      cmd;                   /* UI_COAX_*, -1 none */
+    char     state[12];             /* "queued", "sent", "refused", "failed" */
+    char     protocol[8];           /* "acp16", "pelco"...; "" not set up yet */
+} ui_coax_last_t;
+
+/* The picture's adjustments (hal_analog.h's HAL_PIC_* order), 0..100. */
+enum { UI_PIC_BRIGHTNESS, UI_PIC_CONTRAST, UI_PIC_SATURATION, UI_PIC_HUE, UI_PIC_SHARPNESS, UI_PIC_U_GAIN,
+       UI_PIC_V_GAIN, UI_PICS };
+#define UI_PIC_DEFAULT 50
 enum { UI_PTZ_FOCUS, UI_PTZ_IRIS };
 
 /* ---- alarms (the core's alarm.h) ------------------------------------------------ */
@@ -1320,14 +1342,16 @@ typedef struct {
 
 /* ---- the recorder's Mode (Operation > Mode) ----------------------------------------- */
 
-/* What a channel can do (the core's CHMODE_CAP_*): an IP camera all of
- * these, an analog input none yet. */
+/* What a channel can do (the core's CHMODE_CAP_*): an IP camera the
+ * first five, an analog input the last two where its decoder chip can. */
 enum {
     UI_CAP_ANALYTICS = 1u << 0,         /* the camera's AI: people, vehicles, plates */
     UI_CAP_CAMSET = 1u << 1,            /* the camera's own settings */
     UI_CAP_PTZ = 1u << 2,
     UI_CAP_TALK = 1u << 3,
     UI_CAP_CAM_EVENTS = 1u << 4,        /* events the camera reports */
+    UI_CAP_COAX = 1u << 5,              /* its controls up the coax (UTC) */
+    UI_CAP_PICTURE = 1u << 6,           /* its picture in the decoder chip (Color) */
 };
 
 #define UI_MODE_ROWS 96
@@ -1478,6 +1502,19 @@ typedef struct ui_model {
     int  (*ptz_home)(int ch);
     int  (*ptz_focus_auto)(int ch);
     int  (*ptz_tour)(int ch, int n, int start);
+
+    /* An analog camera's UTC control (NULL: none in this build): the
+     * commands (bit per UI_COAX_*) its input takes now, 0 none; one sent
+     * (queued: 0, or < 0 refused); what came of the last one. */
+    unsigned (*coax_cmds)(int ch);
+    int  (*coax_send)(int ch, int cmd);
+    void (*coax_last)(int ch, ui_coax_last_t *out);
+    /* Its color (NULL: none): the saved values (UI_PICS of them), one
+     * tried on the picture now (not saved), all saved (and in force). 0,
+     * or < 0. */
+    int  (*pic_get)(int ch, int *vals);
+    int  (*pic_preview)(int ch, int which, int value);
+    int  (*pic_save)(int ch, const int *vals);
 
     /* The management pages (NULL: none in this build). */
     const ui_mgmt_t *mgmt;

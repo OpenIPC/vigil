@@ -60,8 +60,10 @@
 #include "events.h"
 #include "discovery.h"
 #include "frontend.h"
+#include "analog.h"
 #include "hal.h"
 #include "hal_display.h"
+#include "hal_analog.h"
 #include "hal_audio.h"
 #include "health.h"
 #include "log.h"
@@ -497,6 +499,35 @@ static void apply_store(const vigil_config_t *c)
     rec_store_configure(&rc);
 }
 
+/* The analog inputs' picture and coax protocol (cameras[] of protocol
+ * capture) to the decoder chip, through analog.c's worker: only what
+ * changed since the last configuration (the platform keeps the rest and
+ * writes it again after any set-up of the input). */
+static void apply_analog(const vigil_config_t *c)
+{
+    static int pic[ANALOG_INPUTS][HAL_PICS], seen;
+    static char proto[ANALOG_INPUTS][8];
+    if (!seen) {
+        memset(pic, 0xFF, sizeof pic);          /* -1: never applied */
+        seen = 1;
+    }
+    for (int i = 0; i < c->n_cameras && i < CHANNEL_MAX; ++i) {
+        const config_camera_t *cam = &c->cameras[i];
+        int in = (int)cam->addr.channel;
+        if (!cam_is(&cam->addr, "capture") || in < 0 || in >= ANALOG_INPUTS || !analog_caps(in)) continue;
+        for (int w = 0; w < HAL_PICS; ++w)
+            if (pic[in][w] != cam->pic[w] && analog_pic_set(in, w, cam->pic[w]) == ANALOG_OK) pic[in][w] = cam->pic[w];
+        const char *p = cam->coax_protocol[0] ? cam->coax_protocol : "auto";
+        if (strcmp(proto[in], p) && analog_coax_protocol(in, p) == ANALOG_OK)
+            snprintf(proto[in], sizeof proto[in], "%s", p);
+    }
+}
+
+static const analog_ops_t k_analog_ops = {
+    .caps = hal_analog_caps, .cmds = hal_coax_cmds, .protocol = hal_coax_protocol, .send = hal_coax_send,
+    .pic_set = hal_pic_set,
+};
+
 /* The cameras as the PTZ core takes them (ptz_apply). */
 static void apply_ptz(const vigil_config_t *c)
 {
@@ -674,6 +705,7 @@ static void apply_config_(void)
     onvif_ev_set_self_port(c.onvif_server.enabled ? c.onvif_server.port : 0);
     int failed = channels_apply(&cc);
     apply_ptz(&c);
+    apply_analog(&c);
     apply_talk(&c);
     apply_detect(&c);
     apply_camset(&c);
@@ -840,6 +872,8 @@ int main(int argc, char **argv)
             cam->enabled = 1;
             snprintf(cam->ptz, sizeof cam->ptz, "auto");
             snprintf(cam->talk, sizeof cam->talk, "auto");
+            snprintf(cam->coax_protocol, sizeof cam->coax_protocol, "auto");
+            for (int k = 0; k < HAL_PICS; ++k) cam->pic[k] = HAL_PIC_DEFAULT;
         }
     }
     if (rec_dir) snprintf(cfg.record.path, sizeof cfg.record.path, "%s", strcmp(rec_dir, "none") ? rec_dir : "");
@@ -945,6 +979,8 @@ int main(int argc, char **argv)
         ptz_names_path(ptz_path, sizeof ptz_path);
         ptz_start(ptz_path);
         apply_ptz(&running);
+        if (analog_start(&k_analog_ops) < 0) vg_log("analog: cannot start its worker; no UTC control or picture");
+        apply_analog(&running);
         apply_talk(&running);
         apply_detect(&running);
         cs_set_reconnect(channels_reconnect);
@@ -987,6 +1023,7 @@ int main(int argc, char **argv)
         api_stop();
         alarm_stop();
         ptz_shutdown();                 /* every move stopped before the channels go */
+        analog_stop();
         talk_local_shutdown();
         talk_shutdown();                /* every camera told to stop talking */
         det_shutdown();

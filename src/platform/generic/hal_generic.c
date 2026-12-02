@@ -4,6 +4,7 @@
  * and status goes to the log (frontend_headless.c). */
 #define _POSIX_C_SOURCE 200809L
 #include "hal.h"
+#include "hal_analog.h"
 #include "hal_capture.h"
 #include "hal_decoder.h"
 #include "hal_display.h"
@@ -242,6 +243,65 @@ int hal_cap_jpeg(int in, unsigned char **jpeg, size_t *len, int timeout_ms)
     if (in < 0 || in >= CAP_MAX || !g_in[0][in].running) return -1;
     *jpeg = read_file(getenv("VIGIL_GENERIC_CAPTURE_JPEG"), len);
     return *jpeg ? 0 : -1;
+}
+
+/* ---- hal_analog.h: a fake decoder chip ------------------------------------
+ * Each capture input takes every coax command but "menu_close" (as AHD's
+ * protocols; "cvi": all but the presets) and every picture adjustment.
+ * What it is asked is appended to $VIGIL_GENERIC_ANALOG_LOG, a line each
+ * ("coax IN CMD", "protocol IN NAME", "pic IN WHICH VALUE"), for the tests. */
+static int g_coax_cvi[CAP_MAX];
+
+static void analog_log(const char *fmt, int a, int b, int c, const char *s)
+{
+    const char *path = getenv("VIGIL_GENERIC_ANALOG_LOG");
+    FILE *f = path && *path ? fopen(path, "a") : NULL;
+    if (!f) return;
+    if (s) fprintf(f, fmt, a, s);
+    else fprintf(f, fmt, a, b, c);
+    fputc('\n', f);
+    fclose(f);
+}
+
+unsigned hal_analog_caps(int in)
+{
+    return in >= 0 && in < g_caps.capture && in < CAP_MAX ? HAL_ANALOG_COAX | HAL_ANALOG_PICTURE : 0;
+}
+
+unsigned hal_coax_cmds(int in)
+{
+    if (!hal_analog_caps(in)) return 0;
+    unsigned all = (1u << HAL_COAX_CMDS) - 1;
+    if (g_coax_cvi[in])
+        return all & ~((1u << HAL_COAX_PRESET1) | (1u << HAL_COAX_PRESET2) | (1u << HAL_COAX_PRESET3));
+    return all & ~(1u << HAL_COAX_MENU_CLOSE);
+}
+
+int hal_coax_protocol(int in, const char *proto, char *now, unsigned cap)
+{
+    if (!hal_analog_caps(in)) return -1;
+    if (proto) {
+        if (strcmp(proto, "auto") && strcmp(proto, "acp16") && strcmp(proto, "acp8") && strcmp(proto, "cvi"))
+            return -1;
+        g_coax_cvi[in] = !strcmp(proto, "cvi");
+        analog_log("protocol %d %s", in, 0, 0, proto);
+    }
+    if (now && cap) snprintf(now, cap, "%s", g_coax_cvi[in] ? "cvi" : "acp16");
+    return 0;
+}
+
+int hal_coax_send(int in, int cmd)
+{
+    if (cmd < 0 || cmd >= HAL_COAX_CMDS || !(hal_coax_cmds(in) & (1u << cmd))) return -1;
+    analog_log("coax %d %d", in, cmd, 0, NULL);
+    return 0;
+}
+
+int hal_pic_set(int in, int which, int value)
+{
+    if (!hal_analog_caps(in) || which < 0 || which >= HAL_PICS || value < 0 || value > 100) return -1;
+    analog_log("pic %d %d %d", in, which, value, NULL);
+    return 0;
 }
 
 /* The mode does not change what this platform does. */

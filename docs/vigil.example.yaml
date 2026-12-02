@@ -123,6 +123,34 @@ mode:
 #   rec_id: Recording number. The number its recordings are kept under; 0: its
 #     channel's. Set when a new Mode moves the camera to another channel, so
 #     its recordings follow it. Not to be edited by hand. 0..16, default 0.
+#   brightness: Brightness. An analog input's brightness (the luma's DC level)
+#     in the decoder chip, 0..100; 50: the format's own. Set from the live
+#     view's Color panel or the API (/api/v1/channels/N/picture). 0..100,
+#     default 50.
+#   contrast: Contrast. An analog input's contrast (the luma's gain) in the
+#     decoder chip, 0..100; 50: the format's own. Set from the live view's
+#     Color panel or the API (/api/v1/channels/N/picture). 0..100, default 50.
+#   saturation: Saturation. An analog input's saturation (the colour's gain)
+#     in the decoder chip, 0..100; 50: the format's own. Set from the live
+#     view's Color panel or the API (/api/v1/channels/N/picture). 0..100,
+#     default 50.
+#   hue: Hue. An analog input's hue (1.4 degrees a step) in the decoder chip,
+#     0..100; 50: the format's own. Set from the live view's Color panel or
+#     the API (/api/v1/channels/N/picture). 0..100, default 50.
+#   sharpness: Sharpness. An analog input's horizontal sharpness in the
+#     decoder chip, 0..100; 50: the format's own. Set from the live view's
+#     Color panel or the API (/api/v1/channels/N/picture). 0..100, default 50.
+#   u_gain: U gain. An analog input's U (blue difference) gain in the decoder
+#     chip, 0..100; 50: the format's own. Set from the live view's Color panel
+#     or the API (/api/v1/channels/N/picture). 0..100, default 50.
+#   v_gain: V gain. An analog input's V (red difference) gain in the decoder
+#     chip, 0..100; 50: the format's own. Set from the live view's Color panel
+#     or the API (/api/v1/channels/N/picture). 0..100, default 50.
+#   coax_protocol: UTC protocol. An analog input: the protocol its camera's
+#     controls (UTC: OSD menu, lens) take up the coax. auto: its format's
+#     (CVBS pelco, AHD 720P acp16, AHD 1080P acp8, tvi, cvi); acp8 is the
+#     other one AHD 720P cameras may take. Set from the UTC Control panel or
+#     the API. One of: auto, pelco, acp16, acp8, tvi, cvi. Default auto.
 cameras:
   - protocol: rtsp
     host: "192.168.1.10"
@@ -149,6 +177,14 @@ cameras:
     ai_push: auto
     time_sync: "off"
     rec_id: 0
+    brightness: 50
+    contrast: 50
+    saturation: 50
+    hue: 50
+    sharpness: 50
+    u_gain: 50
+    v_gain: 50
+    coax_protocol: auto
   - protocol: netip
     host: "192.168.1.11"
     port: 34567
@@ -174,6 +210,14 @@ cameras:
     ai_push: auto
     time_sync: "off"
     rec_id: 0
+    brightness: 50
+    contrast: 50
+    saturation: 50
+    hue: 50
+    sharpness: 50
+    u_gain: 50
+    v_gain: 50
+    coax_protocol: auto
   - protocol: rtsp
     host: "192.168.1.12"
     port: 554
@@ -199,6 +243,14 @@ cameras:
     ai_push: auto
     time_sync: "off"
     rec_id: 0
+    brightness: 50
+    contrast: 50
+    saturation: 50
+    hue: 50
+    sharpness: 50
+    u_gain: 50
+    v_gain: 50
+    coax_protocol: auto
 
 # Recording
 record:

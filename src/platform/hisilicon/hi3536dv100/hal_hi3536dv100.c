@@ -77,6 +77,7 @@
 #include "hal.h"
 #include "overscan.h"
 #include "hal_capture.h"
+#include "hal_analog.h"
 #include "hal_decoder.h"
 #include "hal_display.h"
 #include "hal_audio.h"
@@ -628,6 +629,17 @@ int  hal_cap_sub_start(int in, hal_cap_cb cb, void *user) { (void)in; (void)cb; 
 void hal_cap_sub_stop(int in) { (void)in; }
 void hal_cap_status(int in, hal_cap_status_t *st) { (void)in; *st = (hal_cap_status_t){ 0 }; }
 int  hal_cap_jpeg(int in, unsigned char **jpeg, size_t *len, int timeout_ms) { (void)in; (void)jpeg; (void)len; (void)timeout_ms; return -1; }
+/* No decoder chip: no coax control, no picture adjustments (hal_analog.h). */
+unsigned hal_analog_caps(int in) { (void)in; return 0; }
+unsigned hal_coax_cmds(int in) { (void)in; return 0; }
+int  hal_coax_protocol(int in, const char *proto, char *now, unsigned cap)
+{
+    (void)in; (void)proto;
+    if (now && cap) now[0] = 0;
+    return -1;
+}
+int  hal_coax_send(int in, int cmd) { (void)in; (void)cmd; return -1; }
+int  hal_pic_set(int in, int which, int value) { (void)in; (void)which; (void)value; return -1; }
 /* No analog inputs: nothing follows the mode here. */
 void hal_mode_set(const hal_run_mode_t *m) { (void)m; }
 

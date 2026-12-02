@@ -1747,6 +1747,12 @@ static void test_config_file(void)
     snprintf(c.cameras[1].metadata, sizeof c.cameras[1].metadata, "off");
     snprintf(c.cameras[0].time_sync, sizeof c.cameras[0].time_sync, "off");
     snprintf(c.cameras[1].time_sync, sizeof c.cameras[1].time_sync, "on");
+    for (int k = 0; k < 2; ++k) {
+        snprintf(c.cameras[k].coax_protocol, sizeof c.cameras[k].coax_protocol, "auto");
+        for (int w = 0; w < 7; ++w) c.cameras[k].pic[w] = 50;
+    }
+    c.cameras[1].pic[0] = 62;               /* an analog input's brightness, kept */
+    snprintf(c.cameras[1].coax_protocol, sizeof c.cameras[1].coax_protocol, "acp8");
     snprintf(c.record.path, sizeof c.record.path, "/mnt/sda1/rec");
     c.record.segment = 300;
     /* A world-readable file and a symlink where an older vigild put its
@@ -1771,6 +1777,8 @@ static void test_config_file(void)
     CHECK(config_load_file(path, &d, &e) == 0, "load what was saved: %s", e.n ? e.e[0].msg : "");
     char *a = config_text(&c), *b = config_text(&d);
     CHECK(a && b && !strcmp(a, b), "round trip:\n%s\n%s", a, b);
+    CHECK(d.cameras[1].pic[0] == 62 && d.cameras[1].pic[1] == 50 && !strcmp(d.cameras[1].coax_protocol, "acp8"),
+          "an analog input's picture and coax protocol kept");
     free(b);
     char *raw = read_file(path);
     CHECK(raw && strstr(raw, "\n    password: \"enc:v1:") && !strstr(raw, "secret"),

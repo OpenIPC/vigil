@@ -357,7 +357,8 @@ unsigned chmode_caps(int analog) { return analog ? CHMODE_CAP_ANALOG : CHMODE_CA
 
 const char *chmode_cap_key(int i)
 {
-    static const char *const k[CHMODE_CAPS] = { "analytics", "camset", "ptz", "talk", "camera_events" };
+    static const char *const k[CHMODE_CAPS] = { "analytics", "camset", "ptz", "talk", "camera_events",
+                                                          "coax", "picture" };
     return i >= 0 && i < CHMODE_CAPS ? k[i] : NULL;
 }
 
@@ -368,5 +369,7 @@ const char *chmode_cap_lack(unsigned cap)
     if (cap & CHMODE_CAP_PTZ) return "no PTZ";
     if (cap & CHMODE_CAP_TALK) return "no talk";
     if (cap & CHMODE_CAP_CAM_EVENTS) return "no camera events";
+    if (cap & CHMODE_CAP_COAX) return "no UTC control";
+    if (cap & CHMODE_CAP_PICTURE) return "no picture adjustments";
     return "";
 }

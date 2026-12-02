@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "analog.h"
 #include "chmode.h"
 #include "config_mode.h"
 #include "hal.h"
@@ -240,6 +241,68 @@ static int apply_poll(char *msg, size_t cap)
 
 static const ui_modes_t k_modes = { catalogue, plan, apply, apply_poll };
 
+/* ---- an analog camera's UTC control and color (analog.c) ---------------------- */
+
+_Static_assert((int)UI_COAX_CMDS == (int)HAL_COAX_CMDS && (int)UI_COAX_MENU_CLOSE == (int)HAL_COAX_MENU_CLOSE &&
+               (int)UI_COAX_PRESET3 == (int)HAL_COAX_PRESET3 && (int)UI_PICS == (int)HAL_PICS &&
+               (int)UI_PIC_V_GAIN == (int)HAL_PIC_V_GAIN &&
+               (int)UI_PIC_DEFAULT == (int)HAL_PIC_DEFAULT && (int)UI_CAP_COAX == (int)CHMODE_CAP_COAX &&
+               (int)UI_CAP_PICTURE == (int)CHMODE_CAP_PICTURE, "ui_model.h numbers as hal_analog.h and chmode.h");
+
+/* Channel `ch`'s input when it has capability `need`, else -1. */
+static int chan_input(int ch, unsigned need)
+{
+    const vigil_config_t *c = cfg();
+    if (!c || !(config_chan_caps(c, &g_row, ch) & need)) return -1;
+    return config_chan_input(c, &g_row, ch);
+}
+
+static unsigned coax_cmds(int ch)
+{
+    int in = chan_input(ch, CHMODE_CAP_COAX);
+    return in < 0 ? 0 : analog_cmds(in);
+}
+
+static int coax_send(int ch, int cmd)
+{
+    int in = chan_input(ch, CHMODE_CAP_COAX);
+    return in < 0 ? ANALOG_EUNSUP : analog_coax_send(ch, in, cmd);
+}
+
+static void coax_last(int ch, ui_coax_last_t *out)
+{
+    analog_last_t l;
+    analog_last(ch, &l);
+    memset(out, 0, sizeof *out);
+    out->seq = l.seq;
+    out->cmd = l.cmd;
+    snprintf(out->state, sizeof out->state, "%s", analog_last_state(l.state));
+    snprintf(out->protocol, sizeof out->protocol, "%s", l.protocol);
+}
+
+static int pic_get(int ch, int *vals)
+{
+    const vigil_config_t *c = cfg();
+    if (chan_input(ch, CHMODE_CAP_PICTURE) < 0 || ch >= c->n_cameras) return -1;
+    memcpy(vals, c->cameras[ch].pic, sizeof c->cameras[ch].pic);
+    return 0;
+}
+
+static int pic_preview(int ch, int which, int value)
+{
+    int in = chan_input(ch, CHMODE_CAP_PICTURE);
+    return in < 0 ? -1 : analog_pic_set(in, which, value);
+}
+
+/* Saved as the API saves it (config_camera_analog); the main thread
+ * applies the new generation (main.c apply_analog). */
+static int pic_save(int ch, const int *vals)
+{
+    schema_errors_t errs = { 0 };
+    config_rc_t rc = config_camera_analog(ch, vals, NULL, &errs);
+    return rc == CONFIG_OK || rc == CONFIG_EUNSYNCED ? 0 : -1;
+}
+
 void ui_mode_bridge_init(ui_model_t *m)
 {
     g_gen = 0;
@@ -247,4 +310,10 @@ void ui_mode_bridge_init(ui_model_t *m)
     m->modes = &k_modes;
     m->chan_analog = chan_analog;
     m->chan_caps = chan_caps;
+    m->coax_cmds = coax_cmds;
+    m->coax_send = coax_send;
+    m->coax_last = coax_last;
+    m->pic_get = pic_get;
+    m->pic_preview = pic_preview;
+    m->pic_save = pic_save;
 }

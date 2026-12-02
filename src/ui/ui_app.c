@@ -307,6 +307,8 @@ int ui_chan_lacks(int ch, unsigned need, char *why, size_t cap)
                        : lack & UI_CAP_CAMSET   ? "no camera settings"
                        : lack & UI_CAP_PTZ      ? "no PTZ"
                        : lack & UI_CAP_TALK     ? "no talk"
+                       : lack & UI_CAP_COAX     ? "no UTC control"
+                       : lack & UI_CAP_PICTURE  ? "no color adjustments"
                                                 : "no camera events";
     int analog = m->chan_analog && m->chan_analog(ch);
     if (why && cap) snprintf(why, cap, "CAM%d: %s, %s", ch + 1, analog ? "analog input" : "this channel", what);

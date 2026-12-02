@@ -1325,9 +1325,11 @@ For example:
 "analog": 4, "ip": 2}`), and each channel says its `kind`, `analog` (a
 local input, `capture`) or `ip`, and its `caps`, what it can do:
 `analytics` (the camera's AI: people, vehicles, plates), `camset` (its own
-image, encoding and OSD settings), `ptz`, `talk` and `camera_events`. An IP
-camera has them all (whether the camera itself does is asked of it, as
-before); an analog input none yet. A channel without a camera has its
+image, encoding and OSD settings), `ptz`, `talk`, `camera_events`,
+`coax` (its controls up the coax, [UTC control](#utc-control-and-picture-analog-inputs))
+and `picture` (its picture in the decoder chip). An IP camera has the
+first five (whether the camera itself does is asked of it, as before); an
+analog input `coax` and `picture` where the board's decoder chip has them. A channel without a camera has its
 mode's kind: the first `analog` channels are analog.
 
 An analog input's status follows its signal as the board's decoder chip
@@ -2185,6 +2187,61 @@ a channel goes to the next empty channel, in address order, with these
 credentials (one camera per device: for an NVR or DVR found this way, its
 first channel). The configuration is saved once, at the end; the results
 say which device went where.
+
+## UTC control and picture (analog inputs)
+
+An analog camera on a DVR board's input (`capture:N`) can be driven up
+its coax cable ("UTC"): its own OSD menu, its lens and head, where the
+board's decoder chip has a coax transmitter (the NVP6134C,
+[afe.md](afe.md#coax-the-cameras-controls)); and its picture can be
+adjusted in the decoder chip itself (brightness, contrast...). The
+channel's `caps` in `/api/v1/status` say which: `coax`, `picture`. The
+commands run one at a time on vigild's worker (a quarter of a second each
+on the chip); a request queues and answers at once.
+
+### `GET /api/v1/channels/<n>/coax`
+
+```json
+{"channel": 1, "input": 1,
+ "commands": ["stop", "menu", "up", "down", "left", "right", "enter", "zoom_tele", "zoom_wide",
+              "focus_near", "focus_far", "iris_open", "iris_close", "preset1", "preset2", "preset3"],
+ "protocol": "auto",
+ "last": {"cmd": "menu", "state": "sent", "seq": 1, "time_ms": 1796205116278, "protocol": "acp16"}}
+```
+
+`commands` are those the input takes now: with the format its camera
+sends and the protocol (`cameras[].coax_protocol`: `auto`, the format's;
+`pelco` for CVBS, `acp16` and `acp8` for AHD 720P, `acp8` for AHD 1080P
+and 3M, `tvi`, `cvi`); none without a signal or for a format without coax
+(AHD 720P50/60, 4M, 5M). `last`: the last command asked for on this
+channel, `queued`, `sent` (the chip sent it: whether the camera listened
+cannot be told), `refused` or `failed`, with the protocol it went out in.
+404: not an analog input, or no chip with coax for it. Permission: `ptz`.
+
+### `POST /api/v1/channels/<n>/coax`
+
+`{"cmd": "menu"}`: one of `stop`, `menu`, `menu_close` (CVI only),
+`up`, `down`, `left`, `right`, `enter`, `zoom_tele`, `zoom_wide`,
+`focus_near`, `focus_far`, `iris_open`, `iris_close`, `preset1`..`preset3`
+(the Pelco protocols). 202 with the state above (`last.state` `queued`);
+400 an unknown command or member; 409 a command the input does not take
+now; 503 the queue is full (16). A move is the command's own (a few
+fields of the video): `stop` ends one that goes on. Permission: `ptz`.
+
+### `GET`, `PUT /api/v1/channels/<n>/picture`
+
+```json
+{"channel": 1, "input": 1, "default": 50, "brightness": 50, "contrast": 50, "saturation": 50,
+ "hue": 50, "sharpness": 50, "u_gain": 50, "v_gain": 50}
+```
+
+Each 0..100, 50 being the value the format's set-up writes (the chip's
+own look for that camera format). `PUT` takes any of them (others kept),
+saves them in `cameras[n-1]` (`brightness` ... `v_gain`, settings edited
+here and on the live view's Color panel, not on the camera form) and the
+main thread applies them; the chip keeps them over a format change. 400
+a value out of range or an unknown member; 404 not an analog input with
+picture adjustments; 409 no camera on the channel. Permission: `cameras`.
 
 ## Talk
 

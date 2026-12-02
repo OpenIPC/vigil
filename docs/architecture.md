@@ -558,11 +558,12 @@ racing a change sees the old map or the new one, never a mix. The
 event images, snapshots and alarm logs are still kept by channel.
 
 **Capabilities.** A channel's kind decides what it can do
-(`chmode_caps`): an IP camera everything below, through its protocol; an
-analog input none of these yet (its own motion detection, coaxial PTZ and
-image settings through the decoder chip come later): camera analytics (AI,
-plates, people), the camera's own settings, PTZ, talk, events the camera
-reports. A channel without a camera has its mode's kind. The UI's channel
+(`chmode_caps`): an IP camera the first five, through its protocol: camera
+analytics (AI, plates, people), the camera's own settings, PTZ, talk,
+events the camera reports; an analog input the last two where the board's
+decoder chip has them (`config_chan_caps` asks `analog.c`): its controls
+up the coax (UTC: the camera's OSD menu, its lens) and its picture in the
+chip (its own motion detection comes later). A channel without a camera has its mode's kind. The UI's channel
 pickers take the capability a page needs (`ui_set_chan_pick`,
 `ui_set_chan_btn`, `ui_chan_pick_need`): a channel without it is greyed,
 struck through and cannot be chosen, its reason shown under it on hover
@@ -596,6 +597,7 @@ uses the same way (`VG.lacks`).
 | camera events ticker | ends momentary events when their 5 s are over (`cam_events.c`) |
 | talk: one per session, while someone talks to a camera (and one a probe, asking whether a camera takes talk) | connects, paces the voice out as G.711 every 20 ms, tells the camera to stop (`talk.c`) |
 | talk from the recorder's input, while the screen's talk chip is on | reads the board's audio input 20 ms at a time into the session (`talk_local.c`) |
+| analog: one, on a DVR board | the analog inputs' coax commands and picture changes, queued and run one at a time on the decoder chip (`analog.c` through `hal_analog.h`): a command takes the chip a quarter of a second, under the lock its signal polling shares |
 | PTZ: one per channel, once its PTZ is used | probes the camera, sends the moves, presets and their stops (`ptz.c`); its connection closes after a minute idle |
 | snapshot worker | the screen's snapshot requests and the pictures on camera events, mailing them (`src/app/snapshot.c`); the API's snapshots run on its own workers |
 | log reader (`-s`) | turns stdout/stderr lines into syslog messages |

@@ -104,6 +104,8 @@ int api_logs_request(struct mg_connection *conn, const char *uri, const char *me
 
 /* /api/v1/channels/N/ptz (api_ptz.c); 0 when `uri` is not that. */
 int api_ptz_request(struct mg_connection *conn, const char *uri, const char *method);
+/* api_analog.c: /api/v1/channels/N/coax and /picture; 0 when not one of them. */
+int api_analog_request(struct mg_connection *conn, const char *uri, const char *method);
 /* Talk (api_talk.c): GET /api/v1/channels/N/talk, and its WebSocket mounted
  * on each server's context. */
 int  api_talk_request(struct mg_connection *conn, const char *uri, const char *method);

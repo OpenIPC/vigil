@@ -526,7 +526,7 @@ static cJSON *status_json(void)
         int analog = config_chan_analog(c, &mode, i);
         cJSON_AddStringToObject(o, "kind", analog ? "analog" : "ip");
         cJSON *cp = cJSON_AddArrayToObject(o, "caps");
-        unsigned cb = chmode_caps(analog);
+        unsigned cb = config_chan_caps(c, &mode, i);
         for (int k = 0; k < CHMODE_CAPS; ++k)
             if (cb >> k & 1) cJSON_AddItemToArray(cp, cJSON_CreateString(chmode_cap_key(k)));
         if (i < c->n_cameras) {
@@ -738,6 +738,7 @@ static int request_handler(struct mg_connection *conn, void *cbdata)
     if ((rc = api_rec_request(conn, uri, m))) return rc;
     if ((rc = api_snap_request(conn, uri, m)) != 0) return rc;
     if ((rc = api_ptz_request(conn, uri, m)) != 0) return rc;
+    if ((rc = api_analog_request(conn, uri, m)) != 0) return rc;
     if ((rc = api_talk_request(conn, uri, m)) != 0) return rc;
     if ((rc = api_ai_request(conn, uri, m)) != 0) return rc;
     if ((rc = api_camset_request(conn, uri, m)) != 0) return rc;
