@@ -69,6 +69,7 @@ typedef struct {
     int        n_att;
     char      *payload;             /* mail text, alarm JSON (malloc'd) */
     config_nas_t nas;               /* the share a test mounts (its password wiped after) */
+    struct timespec queued_at;      /* VIGIL_DEBUG: how long it waited for its worker */
 } slot_t;
 
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -161,6 +162,7 @@ static int submit(slot_t *proto)
     s->pub.id = g_next_id++;
     snprintf(s->pub.kind, sizeof s->pub.kind, "%s", kind_name(s->kind));
     s->pub.state = JOB_QUEUED;
+    clock_gettime(CLOCK_MONOTONIC, &s->queued_at);
     s->pub.msg[0] = 0;
     s->pub.started = s->pub.finished = 0;
     s->queue = s->kind == J_NTP_SYNC || s->kind == J_NTP_CHECK || s->kind == J_DDNS || s->kind == J_SMTP_TEST ||
@@ -690,7 +692,16 @@ static void *worker(void *arg)
         int id = s->pub.id;
         pthread_mutex_unlock(&g_lock);
         char msg[256] = "";
+        struct timespec ta, tb;
+        clock_gettime(CLOCK_MONOTONIC, &ta);
         int rc = run_job(&copy, msg, sizeof msg);
+        clock_gettime(CLOCK_MONOTONIC, &tb);
+        if (vg_debug())
+            vg_log("mgmt: debug: job %d (%s, %s queue) %s in %ld ms, queued since %ld ms before: %.120s", id,
+                   copy.pub.kind, q == Q_SLOW ? "slow" : "io", rc == 0 ? "done" : "failed",
+                   (long)((tb.tv_sec - ta.tv_sec) * 1000 + (tb.tv_nsec - ta.tv_nsec) / 1000000),
+                   (long)((ta.tv_sec - copy.queued_at.tv_sec) * 1000 + (ta.tv_nsec - copy.queued_at.tv_nsec) / 1000000),
+                   msg);
         pthread_mutex_lock(&g_lock);
         /* The slot is still this job's: only finished slots are reused. */
         if (s->pub.id == id) {
