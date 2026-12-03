@@ -234,6 +234,23 @@ static int check_word(const char *v, char *msg, size_t cap)
     return 0;
 }
 
+/* An FTP server's directory: no control characters (a line break would
+ * end the command it is sent in), no backslash, no ".." part. */
+static int check_ftp_path(const char *v, char *msg, size_t cap)
+{
+    for (const unsigned char *p = (const unsigned char *)v; *p; ++p)
+        if (*p < 0x20 || *p == 0x7f || *p == '\\') {
+            snprintf(msg, cap, "no control characters or backslashes");
+            return -1;
+        }
+    for (const char *p = v; (p = strstr(p, "..")) != NULL; p += 2)
+        if ((p == v || p[-1] == '/') && (!p[2] || p[2] == '/')) {
+            snprintf(msg, cap, "no \"..\" in it");
+            return -1;
+        }
+    return 0;
+}
+
 static int check_mount_opts(const char *v, char *msg, size_t cap)
 {
     size_t n = strspn(v, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789=,._-:/");
@@ -342,7 +359,7 @@ static const char *const talk_modes[] = { "auto", "netip", "onvif", "off", NULL 
 static const char *const on_full_values[] = { "overwrite", "stop", NULL };
 static const char *const block_values[] = { "size", "time", NULL };
 static const char *const rec_roles[] = { "record", "redundant", "read-only", NULL };
-static const char *const nas_types[] = { "smb", "nfs", NULL };
+static const char *const nas_types[] = { "smb", "nfs", "ftp", NULL };
 static const char *const ddns_providers[] = { "dyndns", "noip", "custom", NULL };
 static const char *const smtp_security[] = { "none", "starttls", "tls", NULL };
 static const char *const alarm_protocols[] = { "http", NULL };
@@ -728,9 +745,11 @@ static const schema_field_t quota_fields[] = {
 
 static const schema_field_t nas_fields[] = {
     { .key = "name", STR(config_nas_t, name), .required = 1, .live = 1, .check = check_nas_name, .label = "Name",
-      .help = "Mounted at /mnt/nas/<name>: a path under it records onto the share (/mnt/nas/<name>/rec)." },
+      .help = "SMB, NFS: mounted at /mnt/nas/<name>: a path under it records onto the share "
+              "(/mnt/nas/<name>/rec). FTP: the share's name in the status and the log." },
     { .key = "type", ENUM(config_nas_t, type, nas_types), .def_str = "smb", .live = 1, .label = "Type",
-      .help = "smb: SMB/CIFS (a Windows share, Samba); nfs: NFS. cifs is read as smb." },
+      .help = "smb: SMB/CIFS (a Windows share, Samba); nfs: NFS; ftp: an FTP server, not mounted: "
+              "snapshots and event clips are uploaded to it. cifs is read as smb." },
     { .key = "server", STR(config_nas_t, server), .def_str = "", .live = 1, .check = check_host,
       .label = "Server", .help = "Host name or IPv4 address." },
     { .key = "share", STR(config_nas_t, share), .def_str = "", .live = 1, .check = check_word,
@@ -740,15 +759,28 @@ static const schema_field_t nas_fields[] = {
       .label = "NFS version",
       .help = "NFS: 3 (vers=3,nolock), or 4: 4.2, else 4.1, else 4.0, the first the server takes." },
     { .key = "user", STR(config_nas_t, user), .def_str = "", .live = 1, .check = check_word,
-      .label = "User", .help = "SMB." },
+      .label = "User", .help = "SMB, FTP." },
     { .key = "password", STR(config_nas_t, password), .def_str = "", .secret = SCHEMA_SECRET,
       .live = 1, .label = "Password",
-      .help = "SMB. Shown as ***; sent back as *** it is kept. Sealed in this file (docs/security.md)." },
+      .help = "SMB, FTP. Shown as ***; sent back as *** it is kept. Sealed in this file (docs/security.md)." },
     { .key = "guest", BOOL(config_nas_t, guest), .def_int = 0, .live = 1, .label = "Guest",
       .help = "SMB: the guest login instead of the user and password." },
     { .key = "options", STR(config_nas_t, options), .def_str = "", .live = 1,
       .check = check_mount_opts, .label = "Mount options",
       .help = "Added to the mount's own (SMB vers=2.1; NFS vers=, ...)." },
+    { .key = "port", INT(config_nas_t, port), .def_int = 21, .min = 0, .max = 65535, .live = 1, .label = "Port",
+      .help = "FTP: the server's control port (0: 21)." },
+    { .key = "anonymous", BOOL(config_nas_t, anonymous), .def_int = 0, .live = 1, .label = "Anonymous",
+      .help = "FTP: the anonymous login instead of the user and password." },
+    { .key = "path", STR(config_nas_t, path), .def_str = "", .live = 1, .check = check_ftp_path, .label = "Path",
+      .help = "FTP: the directory uploads go under, made if missing (\"\": the login's own). Each file goes "
+              "to <path>/chNN/<YYYY-MM-DD>/ (docs/recording.md, \"Uploads to FTP\")." },
+    { .key = "upload_snapshots", BOOL(config_nas_t, up_snapshots), .def_int = 1, .live = 1,
+      .label = "Upload snapshots", .help = "FTP: each snapshot saved (by hand or on an event) is uploaded." },
+    { .key = "upload_events", BOOL(config_nas_t, up_events), .def_int = 1, .live = 1,
+      .label = "Upload event clips",
+      .help = "FTP: when an event recording ends, its MP4 (record.pre_s before the detection to "
+              "record.post_s after it) is uploaded." },
 };
 
 static const schema_field_t ddns_fields[] = {
@@ -1716,7 +1748,8 @@ int config_check_nas(const vigil_config_t *c, schema_errors_t *errs)
     for (int i = 0; i < c->n_nas; ++i) {
         const config_nas_t *n = &c->nas[i];
         char path[48];
-        const char *what = !n->server[0] ? "server" : !n->share[0] ? "share" : NULL;
+        int ftp = !strcmp(n->type, "ftp");
+        const char *what = !n->server[0] ? "server" : !ftp && !n->share[0] ? "share" : NULL;
         if (what) {
             snprintf(path, sizeof path, "nas[%d].%s", i, what);
             schema_error(errs, path, "needed");
@@ -1724,6 +1757,10 @@ int config_check_nas(const vigil_config_t *c, schema_errors_t *errs)
         } else if (!strcmp(n->type, "smb") && !n->guest && !n->user[0]) {
             snprintf(path, sizeof path, "nas[%d].user", i);
             schema_error(errs, path, "a user, or guest");
+            rc = -1;
+        } else if (ftp && !n->anonymous && !n->user[0]) {
+            snprintf(path, sizeof path, "nas[%d].user", i);
+            schema_error(errs, path, "a user, or anonymous");
             rc = -1;
         }
         for (int k = 0; k < i; ++k)
@@ -1782,7 +1819,8 @@ static const schema_section_t sections[] = {
     { .key = "nas", .is_array = 1, .off = offsetof(vigil_config_t, nas), .count_off = offsetof(vigil_config_t, n_nas),
       .item_size = sizeof(config_nas_t), .max_items = CONFIG_NAS_MAX, .fields = nas_fields, .n_fields = N(nas_fields),
       .label = "Network storage",
-      .help = "SMB and NFS shares, each mounted at /mnt/nas/<name> and mounted again when it drops." },
+      .help = "SMB and NFS shares, each mounted at /mnt/nas/<name> and mounted again when it drops; FTP "
+              "servers that snapshots and event clips are uploaded to." },
     OBJECT("ddns", ddns, ddns_fields, "Dynamic DNS"),
     OBJECT("upnp", upnp, upnp_fields, "UPnP"),
     OBJECT("smtp", smtp, smtp_fields, "Mail (SMTP)"),

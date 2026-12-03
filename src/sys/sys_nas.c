@@ -38,6 +38,7 @@ static int is_smb(const char *type) { return !strcmp(type, "smb") || !strcmp(typ
 
 int sys_nas_support(const char *type, int nfs_version, char *why, size_t cap)
 {
+    if (!strcmp(type, "ftp")) return 1;     /* vigild's own client (ftp.h): nothing of the kernel's */
     if (is_smb(type)) {
         if (fs_registered("cifs") || have_module("cifs")) return 1;
         snprintf(why, cap, "No SMB client in this kernel (CONFIG_CIFS)");

@@ -8,6 +8,11 @@ target_include_directories(test_core PRIVATE ${CMAKE_SOURCE_DIR}/src/platform/si
                            ${CMAKE_SOURCE_DIR}/src/platform/hisilicon/common)
 target_link_libraries(test_core PRIVATE vigil_core)
 add_test(NAME core COMMAND test_core ${CMAKE_CURRENT_SOURCE_DIR}/data)
+# The FTP client and the uploads to FTP shares, against a small FTP
+# server of the test's own; the FTP share in the configuration.
+add_executable(test_ftp test_ftp.c)
+target_link_libraries(test_ftp PRIVATE vigil_core)
+add_test(NAME ftp COMMAND test_ftp)
 # The cameras' sound: formats, RTP and NETIP audio, A/V timestamps.
 add_executable(test_audio test_audio.c)
 target_link_libraries(test_audio PRIVATE vigil_core)

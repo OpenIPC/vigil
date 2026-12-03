@@ -1212,6 +1212,51 @@ reaches back `record.pre_s` before and goes on `record.post_s` after:
   back).
 
 
+## Uploads to FTP
+
+An FTP share (`nas[]` with `type: ftp`; [management.md](management.md#network-storage))
+is where copies go, not a disk: the boards have no FTP filesystem and no
+FUSE to record onto one. `src/core/nas_up.c` uploads, through vigild's own
+client (`src/core/ftp.c`: EPSV, else PASV to the control connection's
+server whatever address it names; binary; each folder of the path made):
+
+- **Snapshots** (`upload_snapshots`): each one saved, by hand or on an
+  event, read from the snapshot directory when its turn comes.
+- **Event clips** (`upload_events`): when a camera's detection (motion, a
+  person, a vehicle, a line crossed, ...) has ended and `record.post_s`
+  gone by (and 5 s more for the writer to reach the store), the MP4 of
+  `record.pre_s` before it began to `record.post_s` after it ended, from
+  the main stream; a detection that starts again within the post is the
+  same clip, and one that goes on is cut every 10 minutes. The clip is
+  read from the store as a backup reads it (fragmented MP4) and written
+  straight into the data connection: it is never held in memory or
+  written to a disk. Nothing recorded then (a channel not recording, the
+  ring took it): no file.
+
+Where (local time; `<why>` the snapshot's kind, or the detection that
+began the clip):
+
+```
+<path>/chNN/YYYY-MM-DD/HHMMSS-mmm_<why>.jpg       a snapshot
+<path>/chNN/YYYY-MM-DD/HHMMSS-HHMMSS_<why>.mp4    an event clip (start-end)
+```
+
+One thread does the uploads, one share's session at a time, from a queue
+of 32 (full: the oldest goes, logged): recording, the screen and the API
+never wait for a server. A server that cannot be reached or will not log
+in holds that share's files, tried again after 5 s, 15 s, 45 s, ... at
+most 5 minutes; a file the server refuses is tried 5 times, 5 s, 10 s,
+15 s ... apart, then given up (logged). A transfer that fails half way
+is deleted on the server. Each share's state (logged in, files sent,
+waiting and given up, the last failure) is its row on Network Storage
+and `upload` in `GET /api/v1/storage/nas`; two sessions in a row that
+cannot get in are the `nas_lost` alarm. Other parts of vigild queue
+their own files with `nas_up_file` and `nas_up_clip` (a file or a range
+of the store, to a share, under a name).
+
+Tests: `test_ftp` (the client, the configuration, the uploads and the
+Test button against a small FTP server of the test's own).
+
 ## Event images
 
 The pictures a camera sends with its AI detections: a NETIP camera's AI

@@ -69,6 +69,7 @@
 #include "log.h"
 #include "logs.h"
 #include "mgmt.h"
+#include "nas_up.h"
 #include "net.h"
 #include "source.h"
 #include "onvif.h"
@@ -711,6 +712,7 @@ static void apply_config_(void)
     rec_week_t weeks[CHANNEL_MAX];
     rec_sched_set(weeks, config_to_schedule(&c, weeks));
     rec_sched_set_post((unsigned)c.record.post_s);
+    nas_up_apply(&c);
     apply_qos(&c);
     apply_store(&c);
     onvif_ev_set_self_port(c.onvif_server.enabled ? c.onvif_server.port : 0);
@@ -1091,6 +1093,9 @@ int main(int argc, char **argv)
         bak_set_source(bak_rec_source());
         mgmt_backup_set_pace(bak_rec_pace);
         mgmt_backup_set_kept(bak_rec_kept);
+        /* Snapshots and event clips to the FTP shares, the clips read as a backup reads them. */
+        nas_up_apply(&running);
+        if (nas_up_start(bak_rec_source()) < 0) vg_log("ftp: cannot start the uploader; nothing goes to FTP");
         if (mgmt_start() < 0) vg_log("mgmt: cannot start its threads; the management pages will not act");
         mgmt_fw_quiet_hook(1);
         disc_set_max_channels(caps->max_channels);
@@ -1159,6 +1164,7 @@ int main(int argc, char **argv)
         det_shutdown();
         cs_shutdown();
         snapshot_stop();
+        nas_up_stop();                  /* before the store goes: a clip may be reading it */
         disc_shutdown();
         mgmt_stop();
         channels_stop();

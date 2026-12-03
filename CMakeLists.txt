@@ -112,6 +112,7 @@ add_library(vigil_core STATIC
   src/core/disc_proto.c
   src/core/discovery.c
   src/core/events.c
+  src/core/ftp.c
   src/core/gop_cache.c
   src/core/health.c
   src/core/link_stats.c
@@ -119,6 +120,7 @@ add_library(vigil_core STATIC
   src/core/logs.c
   src/core/md5.c
   src/core/mp4.c
+  src/core/nas_up.c
   src/core/net.c
   src/core/netip_ctl.c
   src/core/dahua_ctl.c

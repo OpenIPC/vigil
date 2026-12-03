@@ -24,7 +24,7 @@
  *   Disk Quota       per camera: the most gigabytes and days of its main
  *                    stream and of its recorded sub-stream
  *   Disk Maintenance SMART and the surface scan (ui_set_maint.c)
- *   Network Storage  the shares (nas: SMB and NFS), each with its state;
+ *   Network Storage  the shares (nas: SMB, NFS and FTP), each with its state;
  *                    Add and Edit in a window (the type's fields, Test,
  *                    what the kernel cannot mount), Remove asks first
  *
@@ -1076,6 +1076,7 @@ static void list_rows(disks_t *dk)
     }
     for (int i = 0; i < dk->nns && dk->nrows < ROWS; ++i) {
         const ui_nas_state_t *ns = &dk->ns[i];
+        if (ns->ftp) continue;                  /* uploaded to, never recorded onto */
         int t = target_of(dk, "", "", ns->mount, &taken);
         if (t < 0 && !ns->mounted) continue;
         drow_t *r = &dk->rows[dk->nrows++];
@@ -2631,6 +2632,7 @@ typedef struct {
     int         item;               /* the share edited, -1 a new one */
     char        stored[24];         /* its saved name ("" new) */
     lv_obj_t   *type, *name, *server, *share, *user, *pass, *guest, *v3, *v4, *opts;
+    lv_obj_t   *port, *path, *anon, *up_snap, *up_ev;     /* FTP */
     lv_obj_t   *support, *msg, *ok, *osk;
 } nas_win_t;
 
@@ -2646,6 +2648,7 @@ struct nas_page {
 };
 
 static int is_nfs(const char *type) { return !strcmp(type, "nfs"); }
+static int is_ftp(const char *type) { return !strcmp(type, "ftp"); }
 
 static const char *nas_cell(nas_page_t *p, int i, const char *key)
 {
@@ -2659,6 +2662,24 @@ static void nas_state_text(nas_page_t *p, int i, const ui_nas_state_t *st, int n
     for (int k = 0; k < nst && !s; ++k)
         if (!strcmp(st[k].name, nas_cell(p, i, "name"))) s = &st[k];
     lv_obj_t *l = p->state[i];
+    if (s && s->ftp) {
+        /* Not mounted: how its uploads go. */
+        int on = !strcmp(nas_cell(p, i, "upload_snapshots"), "1") || !strcmp(nas_cell(p, i, "upload_events"), "1");
+        if (s->fails && s->result[0]) {
+            lv_label_set_text(l, s->result);
+            lv_obj_set_style_text_color(l, UI_C(BAD), 0);
+        } else if (!on) {
+            lv_label_set_text(l, "uploads off");
+            lv_obj_set_style_text_color(l, UI_C(TEXT2), 0);
+        } else if (s->done || s->queued) {
+            lv_label_set_text_fmt(l, "%u uploaded%s", s->done, s->queued ? ", sending..." : "");
+            lv_obj_set_style_text_color(l, UI_C(OK), 0);
+        } else {
+            lv_label_set_text(l, "nothing to upload yet");
+            lv_obj_set_style_text_color(l, UI_C(TEXT2), 0);
+        }
+        return;
+    }
     if (s && s->mounted) {
         lv_label_set_text_fmt(l, "mounted%s%s", s->proto[0] ? ", " : "", s->proto);
         lv_obj_set_style_text_color(l, UI_C(OK), 0);
@@ -2768,12 +2789,18 @@ static void nas_build(nas_page_t *p)
     for (int i = 0; i < p->rows.n_items && i < UI_NAS_MAX; ++i) {
         const char *type = nas_cell(p, i, "type"), *srv = nas_cell(p, i, "server"), *sh = nas_cell(p, i, "share");
         char where[200];
-        if (is_nfs(type)) snprintf(where, sizeof where, "%s:%s", srv, sh);
+        if (is_ftp(type)) {
+            const char *port = nas_cell(p, i, "port"), *path = nas_cell(p, i, "path");
+            snprintf(where, sizeof where, "ftp://%s%s%s/%s", srv, strcmp(port, "21") && port[0] ? ":" : "",
+                     strcmp(port, "21") ? port : "", path[0] == '/' ? path + 1 : path);
+        } else if (is_nfs(type)) snprintf(where, sizeof where, "%s:%s", srv, sh);
         else snprintf(where, sizeof where, "//%s/%s", srv, sh[0] == '/' ? sh + 1 : sh);
         lv_obj_t *r = p->row[i] = nas_trow(p, 0);
         nas_tcell(r, nas_cell(p, i, "name"), pct[0], UI_C(TEXT));
-        nas_tcell(r, is_nfs(type) ? (!strcmp(nas_cell(p, i, "nfs_version"), "3") ? "NFSv3" : "NFSv4") : "SMB", pct[1],
-                  UI_C(TEXT));
+        nas_tcell(r, is_ftp(type)   ? "FTP"
+                     : is_nfs(type) ? (!strcmp(nas_cell(p, i, "nfs_version"), "3") ? "NFSv3" : "NFSv4")
+                                    : "SMB",
+                  pct[1], UI_C(TEXT));
         nas_tcell(r, where, pct[2], UI_C(TEXT));
         p->state[i] = nas_tcell(r, "", pct[3], UI_C(TEXT2));
     }
@@ -2833,12 +2860,15 @@ static int nas_save_list(nas_page_t *p, int n, char (*vals)[VAL_MAX], const int 
 
 /* ---- the Add / Edit window ---- */
 
+/* The Type list's order: SMB, NFS, FTP. */
 static int win_nfs(const nas_win_t *w) { return lv_dropdown_get_selected(w->type) == 1; }
+static int win_ftp(const nas_win_t *w) { return lv_dropdown_get_selected(w->type) == 2; }
+static int checked(lv_obj_t *o) { return lv_obj_has_state(o, LV_STATE_CHECKED); }
 
 static void win_entry(const nas_win_t *w, ui_nas_t *n)
 {
     memset(n, 0, sizeof *n);
-    snprintf(n->type, sizeof n->type, "%s", win_nfs(w) ? "nfs" : "smb");
+    snprintf(n->type, sizeof n->type, "%s", win_ftp(w) ? "ftp" : win_nfs(w) ? "nfs" : "smb");
     snprintf(n->name, sizeof n->name, "%s", lv_textarea_get_text(w->name));
     snprintf(n->server, sizeof n->server, "%s", lv_textarea_get_text(w->server));
     snprintf(n->share, sizeof n->share, "%s", lv_textarea_get_text(w->share));
@@ -2847,6 +2877,11 @@ static void win_entry(const nas_win_t *w, ui_nas_t *n)
     snprintf(n->options, sizeof n->options, "%s", lv_textarea_get_text(w->opts));
     n->guest = lv_obj_has_state(w->guest, LV_STATE_CHECKED);
     n->nfs_version = lv_obj_has_state(w->v3, LV_STATE_CHECKED) ? 3 : 4;
+    snprintf(n->path, sizeof n->path, "%s", lv_textarea_get_text(w->path));
+    n->port = atoi(lv_textarea_get_text(w->port));
+    n->anonymous = checked(w->anon);
+    n->up_snapshots = checked(w->up_snap);
+    n->up_events = checked(w->up_ev);
 }
 
 /* The row (label and widgets) a widget made by ui_set_row's box is in. */
@@ -2867,16 +2902,22 @@ static void enable_if(lv_obj_t *o, int on)
     else lv_obj_add_state(o, LV_STATE_DISABLED);
 }
 
-/* The fields of the type chosen; User and Password greyed for a guest;
- * what the kernel cannot mount said, and OK refused. */
+/* The fields of the type chosen; User and Password greyed for a guest or
+ * an anonymous login; what the kernel cannot mount said, and OK refused. */
 static void win_sync(nas_win_t *w)
 {
-    int nfs = win_nfs(w), guest = lv_obj_has_state(w->guest, LV_STATE_CHECKED);
+    int nfs = win_nfs(w), ftp = win_ftp(w), smb = !nfs && !ftp;
+    int guest = smb ? checked(w->guest) : ftp ? checked(w->anon) : 0;
+    show_if(row_of(w->share), !ftp);
+    show_if(row_of(w->port), ftp);
+    show_if(row_of(w->path), ftp);
     show_if(row_of(w->user), !nfs);
     show_if(row_of(w->pass), !nfs);
-    show_if(row_of(w->guest), !nfs);
+    show_if(row_of(w->guest), smb);
+    show_if(row_of(w->anon), ftp);
     show_if(row_of(w->v3), nfs);
     show_if(row_of(w->opts), nfs);
+    show_if(row_of(w->up_snap), ftp);
     enable_if(w->user, !guest);
     enable_if(w->pass, !guest);
     lv_obj_t *ul = lv_obj_get_child(row_of(w->user), 0), *pl = lv_obj_get_child(row_of(w->pass), 0);
@@ -2884,7 +2925,7 @@ static void win_sync(nas_win_t *w)
     lv_obj_set_style_text_color(pl, guest ? UI_C(TEXT2) : UI_C(TEXT), 0);
     char why[160] = "";
     int ok = MG() && MG()->nas_support &&
-             MG()->nas_support(nfs ? "nfs" : "smb", nfs ? (lv_obj_has_state(w->v3, LV_STATE_CHECKED) ? 3 : 4) : 0,
+             MG()->nas_support(ftp ? "ftp" : nfs ? "nfs" : "smb", nfs ? (lv_obj_has_state(w->v3, LV_STATE_CHECKED) ? 3 : 4) : 0,
                                why, sizeof why);
     lv_label_set_text_fmt(w->support, LV_SYMBOL_WARNING "  %s", why[0] ? why : "Not available");
     show_if(w->support, !ok);
@@ -3008,12 +3049,18 @@ static void win_ok_cb(lv_event_t *e)
     if (w->item < 0) item_defaults(p->rows.sec, v, at);
     ui_nas_t x;
     win_entry(w, &x);
-    char ver[4], guest[4];
+    char ver[4], guest[4], port[8], anon[4], ups[4], upe[4];
     snprintf(ver, sizeof ver, "%d", x.nfs_version);
     snprintf(guest, sizeof guest, "%d", x.guest);
+    snprintf(port, sizeof port, "%d", x.port > 0 ? x.port : 21);
+    snprintf(anon, sizeof anon, "%d", x.anonymous);
+    snprintf(ups, sizeof ups, "%d", x.up_snapshots);
+    snprintf(upe, sizeof upe, "%d", x.up_events);
     const char *kv[][2] = { { "name", x.name }, { "type", x.type }, { "server", x.server }, { "share", x.share },
                             { "nfs_version", ver }, { "user", x.user }, { "password", x.password },
-                            { "guest", guest }, { "options", x.options } };
+                            { "guest", guest }, { "options", x.options }, { "port", port },
+                            { "anonymous", anon }, { "path", x.path }, { "upload_snapshots", ups },
+                            { "upload_events", upe } };
     for (size_t k = 0; k < sizeof kv / sizeof kv[0]; ++k) {
         int f = field_of(p->rows.sec, kv[k][0]);
         if (f >= 0) snprintf(v[at * nf + f], VAL_MAX, "%s", kv[k][1]);
@@ -3035,11 +3082,17 @@ static void nas_window(nas_page_t *p, int item)
     if (!w) return;
     w->p = p;
     w->item = item;
-    const char *val[] = { "name", "type", "server", "share", "nfs_version", "user", "password", "guest", "options" };
-    const char *v[9];
-    for (int k = 0; k < 9; ++k) v[k] = item >= 0 ? nas_cell(p, item, val[k]) : "";
+    const char *val[] = { "name",    "type",      "server", "share",            "nfs_version",  "user", "password",
+                          "guest",   "options",   "port",   "anonymous",        "path",
+                          "upload_snapshots", "upload_events" };
+    enum { NV = sizeof val / sizeof val[0] };
+    /* A new share: the schema's defaults (port 21, both uploads on). */
+    static const char *const def[NV] = { "", "", "", "", "4", "", "", "0", "", "21", "0", "", "1", "1" };
+    const char *v[NV];
+    for (int k = 0; k < NV; ++k) v[k] = item >= 0 ? nas_cell(p, item, val[k]) : def[k];
     if (item >= 0) snprintf(w->stored, sizeof w->stored, "%s", v[0]);
-    int nfs = item >= 0 && is_nfs(v[1]), v3 = item >= 0 && !strcmp(v[4], "3"), guest = item >= 0 && !strcmp(v[7], "1");
+    int nfs = item >= 0 && is_nfs(v[1]), ftp = item >= 0 && is_ftp(v[1]), v3 = item >= 0 && !strcmp(v[4], "3"),
+        guest = item >= 0 && !strcmp(v[7], "1");
 
     lv_obj_t *panel = ui_popup_open(NULL, 720);    /* at 100 %: ui_popup_open scales it */
     ui_popup_modal();
@@ -3053,8 +3106,8 @@ static void nas_window(nas_page_t *p, int item)
 
     lv_obj_t *sec = ui_set_section(panel, NULL);
     w->type = lv_dropdown_create(ui_set_row(sec, "Type", NULL));
-    lv_dropdown_set_options(w->type, "SMB\nNFS");
-    lv_dropdown_set_selected(w->type, nfs);
+    lv_dropdown_set_options(w->type, "SMB\nNFS\nFTP");
+    lv_dropdown_set_selected(w->type, ftp ? 2 : nfs);
     lv_obj_set_width(w->type, LV_PCT(100));
     ui_focus_style(w->type);
     ui_popup_focus_add(w->type);
@@ -3064,12 +3117,18 @@ static void nas_window(nas_page_t *p, int item)
     lv_textarea_set_placeholder_text(w->name, "office");
     w->server = win_text(w, ui_set_row(sec, "Server", NULL), v[2], 63, 0);
     lv_textarea_set_placeholder_text(w->server, "192.168.1.10");
+    w->port = win_text(w, ui_set_row(sec, "Port", NULL), v[9], 5, 0);
+    lv_textarea_set_accepted_chars(w->port, "0123456789");
     w->share = win_text(w, ui_set_row(sec, "Share", NULL), v[3], 127, 0);
     lv_textarea_set_placeholder_text(w->share, nfs ? "/export/nvr" : "video");
+    w->path = win_text(w, ui_set_row(sec, "Path", NULL), v[11], 127, 0);
+    lv_textarea_set_placeholder_text(w->path, "/nvr (empty: the login's folder)");
     w->user = win_text(w, ui_set_row(sec, "User", NULL), v[5], 63, 0);
     w->pass = win_text(w, ui_set_row(sec, "Password", NULL), v[6], 63, 1);
     w->guest = win_check(ui_set_row(sec, "", NULL), "Guest", guest, 0);
     lv_obj_add_event_cb(w->guest, win_sync_cb, LV_EVENT_VALUE_CHANGED, w);
+    w->anon = win_check(ui_set_row(sec, "", NULL), "Anonymous", !strcmp(v[10], "1"), 0);
+    lv_obj_add_event_cb(w->anon, win_sync_cb, LV_EVENT_VALUE_CHANGED, w);
     lv_obj_t *vb = ui_set_row(sec, "Version", NULL);
     w->v3 = win_check(vb, "NFSv3", v3, 1);
     w->v4 = win_check(vb, "NFSv4", !v3, 1);
@@ -3078,6 +3137,10 @@ static void nas_window(nas_page_t *p, int item)
     lv_obj_set_style_pad_column(vb, VG_SPACE_XL, 0);
     w->opts = win_text(w, ui_set_row(sec, "Mount options", NULL), v[8], 127, 0);
     lv_textarea_set_placeholder_text(w->opts, "optional");
+    lv_obj_t *ub = ui_set_row(sec, "Upload", NULL);
+    w->up_snap = win_check(ub, "Snapshots", !strcmp(v[12], "1"), 0);
+    w->up_ev = win_check(ub, "Event clips", !strcmp(v[13], "1"), 0);
+    lv_obj_set_style_pad_column(ub, VG_SPACE_XL, 0);
 
     w->support = ui_set_note(panel, "", UI_C(WARN));
     w->msg = ui_set_note(panel, "", UI_C(TEXT2));
@@ -3155,7 +3218,8 @@ static void nas_remove_cb(lv_event_t *e)
     nas_page_t *p = lv_event_get_user_data(e);
     if (p->sel < 0) return;
     char q[160];
-    snprintf(q, sizeof q, "Remove %s? It is unmounted; its files stay.", nas_cell(p, p->sel, "name"));
+    snprintf(q, sizeof q, "Remove %s? %s; its files stay.", nas_cell(p, p->sel, "name"),
+             is_ftp(nas_cell(p, p->sel, "type")) ? "Nothing more is uploaded to it" : "It is unmounted");
     ui_confirm(q, TR(S_REMOVE), nas_remove_yes, p);
 }
 

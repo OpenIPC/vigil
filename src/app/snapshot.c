@@ -17,6 +17,7 @@
 #include "jpeg_enc.h"
 #include "log.h"
 #include "snap_cam.h"
+#include "nas_up.h"
 #include "snap_store.h"
 #include "snap_where.h"
 #include "plate.h"
@@ -354,6 +355,11 @@ static int save_cfg(const vigil_config_t *c, int ch, int dec, long long at_ms, s
     vg_log("CAM%d: snapshot %s (%s, %zu KiB) in %s%s", ch + 1, nm, used, len >> 10, dir,
            gone ? ", the oldest removed for room" : "");
     events_push(ch + 1, "snapshot %s", kind);
+    /* A copy to each FTP share that wants snapshots, read from the file
+     * when the uploader gets to it. */
+    char full[320];
+    snprintf(full, sizeof full, "%s/%s", dir, nm);
+    nas_up_snapshot(ch + 1, full, now.tv_sec, (int)(now.tv_nsec / 1000000), kind);
     snprintf(name, ncap, "%s", nm);
     if (path) snprintf(path, pcap, "%s/%s", dir, nm);
     return 0;

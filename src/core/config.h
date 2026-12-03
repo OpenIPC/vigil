@@ -159,21 +159,27 @@ typedef struct {
     int  sub_max_gb, sub_max_days;  /* the same for their sub-streams */
 } config_quota_t;
 
-/* Network storage: shares mounted at /mnt/nas/<name> (sys_nas.h). An
- * older file's single `nas:` object is read as one share named "nas"
- * (config.c, "Older files"). */
+/* Network storage: SMB and NFS shares mounted at /mnt/nas/<name>
+ * (sys_nas.h); FTP servers, never mounted, that saved snapshots and event
+ * clips are uploaded to (nas_up.h). An older file's single `nas:` object
+ * is read as one share named "nas" (config.c, "Older files"). */
 #define CONFIG_NAS_MAX      8
 #define CONFIG_NAS_NAME_MAX 16
 typedef struct {
     char name[CONFIG_NAS_NAME_MAX + 1];    /* [a-z0-9_-]; its mount point's name */
-    char type[8];                   /* "smb" | "nfs" */
+    char type[8];                   /* "smb" | "nfs" | "ftp" */
     char server[64];
     char share[128];
     int  nfs_version;               /* 3 | 4 (4: 4.2, else 4.1, else 4.0) */
-    char user[64];                  /* SMB */
+    char user[64];                  /* SMB, FTP */
     char password[64];
     int  guest;                     /* SMB: the guest login, not user and password */
     char options[128];
+    int  port;                      /* FTP: the control port (21) */
+    int  anonymous;                 /* FTP: the anonymous login, not user and password */
+    char path[128];                 /* FTP: the directory uploads go under ("": the login's) */
+    int  up_snapshots;              /* FTP: upload each snapshot saved */
+    int  up_events;                 /* FTP: upload each event recording's clip as it ends */
 } config_nas_t;
 
 typedef struct {
@@ -515,8 +521,8 @@ uint32_t config_channels_bits(const char *cameras);
 /* The other way: "1,3,5" ("" for none). */
 void config_channels_list(uint32_t bits, char *s, size_t cap);
 
-/* nas: names unique; each with a server and a share; SMB with a user or
- * guest. 0, or -1 with the error at the later one's path. config_put_json
+/* nas: names unique; each with a server; SMB and NFS with a share; SMB
+ * with a user or guest; FTP with a user or anonymous. 0, or -1 with the error at the later one's path. config_put_json
  * checks it. */
 int config_check_nas(const vigil_config_t *c, schema_errors_t *errs);
 

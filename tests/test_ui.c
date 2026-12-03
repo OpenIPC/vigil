@@ -1944,6 +1944,11 @@ static int  fm_nas_states(ui_nas_state_t *o, int max)
             o[n].mounted = o[n].ok = 1;
             o[n].last = 1795702800;
             snprintf(o[n].proto, sizeof o[n].proto, "SMB 2.1");
+        } else if (!strcmp(c.nas[i].type, "ftp")) {
+            o[n].ftp = o[n].ok = o[n].connected = 1;
+            o[n].last = o[n].last_ok = 1795702800;
+            o[n].done = 3;
+            snprintf(o[n].proto, sizeof o[n].proto, "FTP");
         } else if (!strcmp(c.nas[i].type, "nfs")) {
             o[n].last = 1795702800;
             snprintf(o[n].result, sizeof o[n].result, "cannot mount %s:%s: the server did not answer",
@@ -5905,14 +5910,14 @@ static void test_nas_page(void)
     click_btn(TR(S_ADD));
     CHECK(find("Add network storage", 0) && win_type() && lv_dropdown_get_selected(win_type()) == 0,
           "the window: SMB first");
-    CHECK(find("User", 0) && find("Password", 0) && visible(win_cb(0)) && !visible(win_cb(1)) &&
+    CHECK(find("User", 0) && find("Password", 0) && visible(win_cb(0)) && !visible(win_cb(2)) &&
               !find("Mount options", 0), "SMB: user, password, guest; no version, no options");
     win_fill(0, "office");
     win_fill(1, "10.0.0.5");
-    win_fill(2, "video");
-    win_fill(3, "nvr");
+    win_fill(3, "video");
+    win_fill(5, "nvr");
     click_obj(win_cb(0));
-    CHECK(lv_obj_has_state(win_cb(0), LV_STATE_CHECKED) && off(win_ta(3)) && off(win_ta(4)),
+    CHECK(lv_obj_has_state(win_cb(0), LV_STATE_CHECKED) && off(win_ta(5)) && off(win_ta(6)),
           "Guest greys the user and the password");
     nas_shot("storage_nas_add_smb");
     int jobs = g_mg_jobs;
@@ -5931,19 +5936,19 @@ static void test_nas_page(void)
     /* NFS: the type swaps the fields; version 4 by default; 3 refused. */
     click_btn(TR(S_ADD));
     dd_pick(win_type(), 1);
-    CHECK(visible(win_cb(1)) && visible(win_cb(2)) && find("Mount options", 0) && !find("User", 0) &&
+    CHECK(visible(win_cb(2)) && visible(win_cb(3)) && find("Mount options", 0) && !find("User", 0) &&
               !visible(win_cb(0)), "NFS: the version and the options, no user, no guest");
-    CHECK(win_cb(2) && lv_obj_has_state(win_cb(2), LV_STATE_CHECKED) && !lv_obj_has_state(win_cb(1), LV_STATE_CHECKED),
+    CHECK(win_cb(3) && lv_obj_has_state(win_cb(3), LV_STATE_CHECKED) && !lv_obj_has_state(win_cb(2), LV_STATE_CHECKED),
           "NFSv4 chosen");
     win_fill(0, "lab");
     win_fill(1, "10.0.0.6");
-    win_fill(2, "/export/nvr");
+    win_fill(3, "/export/nvr");
     nas_shot("storage_nas_add_nfs");
-    click_obj(win_cb(1));
-    CHECK(lv_obj_has_state(win_cb(1), LV_STATE_CHECKED) && !lv_obj_has_state(win_cb(2), LV_STATE_CHECKED) &&
+    click_obj(win_cb(2));
+    CHECK(lv_obj_has_state(win_cb(2), LV_STATE_CHECKED) && !lv_obj_has_state(win_cb(3), LV_STATE_CHECKED) &&
               find("CONFIG_NFS_V3", 1) && off(btn("OK")), "NFSv3: this kernel has none, said; OK refused");
     nas_shot("storage_nas_nfs3");
-    click_obj(win_cb(2));
+    click_obj(win_cb(3));
     CHECK(!find("CONFIG_NFS_V3", 1) && !off(btn("OK")), "NFSv4 again: OK");
     click_btn("OK");
     run(100);
@@ -5951,10 +5956,42 @@ static void test_nas_page(void)
     CHECK(c.n_nas == 2 && !strcmp(c.nas[1].name, "lab") && !strcmp(c.nas[1].type, "nfs") && c.nas[1].nfs_version == 4,
           "saved: lab, NFS 4 (%d)", c.n_nas);
 
+    /* FTP: no share, no guest; a port, a path, Anonymous and what is
+     * uploaded instead; Anonymous greys the user and the password. */
+    click_btn(TR(S_ADD));
+    dd_pick(win_type(), 2);
+    CHECK(visible(win_ta(2)) && !visible(win_ta(3)) && visible(win_ta(4)) && visible(win_ta(5)) &&
+              !visible(win_cb(0)) && visible(win_cb(1)) && !visible(win_cb(2)) && visible(win_cb(4)) &&
+              visible(win_cb(5)) && !find("Mount options", 0),
+          "FTP: port, path, user, anonymous, uploads; no share, guest, version or options");
+    CHECK(!strcmp(lv_textarea_get_text(win_ta(2)), "21") && lv_obj_has_state(win_cb(4), LV_STATE_CHECKED) &&
+              lv_obj_has_state(win_cb(5), LV_STATE_CHECKED) && !off(btn("OK")),
+          "a new FTP share: port 21, snapshots and event clips uploaded");
+    win_fill(0, "cloud");
+    win_fill(1, "10.0.0.7");
+    win_fill(4, "/nvr/up");
+    click_obj(win_cb(1));
+    CHECK(off(win_ta(5)) && off(win_ta(6)), "Anonymous greys the user and the password");
+    click_obj(win_cb(5));
+    nas_shot("storage_nas_add_ftp");
+    jobs = g_mg_jobs;
+    click_btn(TR(S_TEST));
+    run(200);
+    CHECK(g_mg_jobs == jobs + 1 && !strcmp(g_mg_nas_tested.type, "ftp") && g_mg_nas_tested.anonymous &&
+              g_mg_nas_tested.port == 21 && !strcmp(g_mg_nas_tested.path, "/nvr/up"),
+          "Test: the FTP share in the window (%s)", g_mg_nas_tested.type);
+    click_btn("OK");
+    run(100);
+    config_get(&c);
+    CHECK(c.n_nas == 3 && !strcmp(c.nas[2].type, "ftp") && c.nas[2].anonymous && c.nas[2].port == 21 &&
+              !strcmp(c.nas[2].path, "/nvr/up") && c.nas[2].up_snapshots && !c.nas[2].up_events,
+          "saved: cloud, FTP, anonymous, snapshots only (%d)", c.n_nas);
+
     /* The list: each with its state. */
     run(2200);
     CHECK(find("office", 0) && find("lab", 0) && find("//10.0.0.5/video", 0) && find("10.0.0.6:/export/nvr", 0) &&
-              find("NFSv4", 0) && find("mounted, SMB 2.1", 0) && find("the server did not answer", 1),
+              find("NFSv4", 0) && find("mounted, SMB 2.1", 0) && find("the server did not answer", 1) &&
+              find("ftp://10.0.0.7/nvr/up", 0) && find("3 uploaded", 0),
           "the list: name, type, server and share, state");
     nas_shot("storage_nas");
 
@@ -5965,23 +6002,23 @@ static void test_nas_page(void)
     CHECK(find("Edit network storage", 0) && win_ta(0) && !strcmp(lv_textarea_get_text(win_ta(0)), "office") &&
               lv_obj_has_state(win_cb(0), LV_STATE_CHECKED), "Edit: the window with office's settings");
     click_obj(win_cb(0));
-    CHECK(!off(win_ta(3)) && !off(win_ta(4)), "no guest: the user and password again");
-    win_fill(3, "nvr");
-    win_fill(4, "Secret1");
+    CHECK(!off(win_ta(5)) && !off(win_ta(6)), "no guest: the user and password again");
+    win_fill(5, "nvr");
+    win_fill(6, "Secret1");
     nas_shot("storage_nas_edit");
     click_btn("OK");
     run(100);
     config_get(&c);
-    CHECK(c.n_nas == 2 && !c.nas[0].guest && !strcmp(c.nas[0].user, "nvr") && !strcmp(c.nas[0].password, "Secret1"),
+    CHECK(c.n_nas == 3 && !c.nas[0].guest && !strcmp(c.nas[0].user, "nvr") && !strcmp(c.nas[0].password, "Secret1"),
           "office: the user nvr");
     click_text("office");
     click_btn(TR(S_EDIT));
-    CHECK(win_ta(4) && !strcmp(lv_textarea_get_text(win_ta(4)), "***"), "the password shown as set, not itself");
+    CHECK(win_ta(6) && !strcmp(lv_textarea_get_text(win_ta(6)), "***"), "the password shown as set, not itself");
     win_fill(0, "office2");
     click_btn("OK");
     run(100);
     config_get(&c);
-    CHECK(c.n_nas == 2 && !strcmp(c.nas[0].name, "office2") && !strcmp(c.nas[0].password, "Secret1"),
+    CHECK(c.n_nas == 3 && !strcmp(c.nas[0].name, "office2") && !strcmp(c.nas[0].password, "Secret1"),
           "renamed, its password kept: %s", c.nas[0].name);
     click_text("office2");
     click_btn(TR(S_EDIT));
@@ -6001,7 +6038,7 @@ static void test_nas_page(void)
     click_btn(TR(S_REMOVE));
     run(100);
     config_get(&c);
-    CHECK(c.n_nas == 1 && !strcmp(c.nas[0].name, "office2") && !strcmp(c.nas[0].password, "Secret1") && !find("lab", 0),
+    CHECK(c.n_nas == 2 && !strcmp(c.nas[0].name, "office2") && !strcmp(c.nas[0].password, "Secret1") && !find("lab", 0),
           "lab removed (%d)", c.n_nas);
 
     /* A mounted share can be recorded onto: a Mode of its own in Disk Manager. */
