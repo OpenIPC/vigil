@@ -1891,8 +1891,18 @@ static void handle(rs_conn_t *c, char *req)
     uint64_t pstart = 0, pend = 0;
     if (ds) play = rtsp_server_url(url, &ch, &sub, &pstart, &pend);
     else play = c->play != NULL;
-    /* Live view needs the live permission, recordings the playback one. */
-    unsigned need = play > 0 ? PERM_PLAYBACK : PERM_LIVE;
+    /* Live view needs the live permission, recordings the playback one.
+     * The zero channel is the whole screen, its menus too: as the web
+     * interface's Console and its camera 0, it needs the remote permission
+     * besides, and so a login (no one has it without one). */
+    int zero = play == 0 && (ds ? ch == STREAM_TAP_ZERO : c->st && c->ch == STREAM_TAP_ZERO);
+    unsigned need = play > 0 ? PERM_PLAYBACK : zero ? PERM_LIVE | PERM_REMOTE : PERM_LIVE;
+    if (zero && !g_auth) {
+        vg_log("rtsp: %s: the zero channel needs a login with the remote permission (rtsp_server.auth is off)",
+               c->addr);
+        reply(c, 403, "Forbidden", cseq, NULL, NULL, 0);
+        return;
+    }
     if (g_auth) {
         unsigned perms = 0;
         int given = header(req, "Authorization", auth, sizeof auth) != NULL;
@@ -1900,9 +1910,9 @@ static void handle(rs_conn_t *c, char *req)
         if (rc == 1) {
             if (given) c->perms = perms;
             c->authed = 1;
-            if (!(c->perms & need)) {
+            if ((c->perms & need) != need) {
                 vg_log("rtsp: %s %s: its group has no %s permission", c->addr, c->user,
-                       need == PERM_PLAYBACK ? "playback" : "live");
+                       need == PERM_PLAYBACK ? "playback" : !(c->perms & PERM_LIVE) ? "live" : "remote");
                 reply(c, 403, "Forbidden", cseq, NULL, NULL, 0);
                 return;
             }

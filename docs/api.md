@@ -426,7 +426,7 @@ alarm center, QoS), `system` (time, host name, the UI's settings, the whole
 configuration), `users` (accounts, and the `api`, `web` and
 `rtsp_server` sections, which decide who gets in at all), `remote` (the [zero
 channel](#zero-channel): the screen, mouse and keyboard from a browser,
-which is the console), `backup` (copying recordings to files on the
+which is the console, and the screen's stream over RTSP, `/ch0`), `backup` (copying recordings to files on the
 recorder's disks and shares, [Video backup](#video-backup): apart from `storage`,
 which formats disks, and from `playback`, which is enough to download a
 recording to the browser), `talk` (talking to the cameras' speakers,

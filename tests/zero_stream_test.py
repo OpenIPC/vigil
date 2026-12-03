@@ -9,11 +9,12 @@ The generic platform with VIGIL_GENERIC_ZERO=1 says it encodes its screen
 off by default (the API says so, /ch0 answers 404); switched on through
 the API it runs at the size asked, /api/v1/system/zero_stream counts its
 pictures; RTSP /ch0 (with a login) decodes with ffmpeg at that size, the
-band where the platform drew it; /ch0/sub and a playback of /ch0 are refused; the web
-interface's /live plays camera 0 (the screen) as fMP4 that ffprobe
-decodes, for a user with the remote permission only; a size the platform
-does not take is refused with a reason; rtsp_server.auth counts at once,
-off and on; switched off it is gone.
+band where the platform drew it; /ch0/sub and a playback of /ch0 are
+refused; the web interface's /live plays camera 0 (the screen) as fMP4
+that ffprobe decodes, for a user with the remote permission only, as
+RTSP /ch0 does (403 for one without it, and for anyone with RTSP logins
+off); rtsp_server.auth counts at once, off and on; a size the platform
+does not take is refused with a reason; switched off it is gone.
 """
 import json
 import os
@@ -114,6 +115,8 @@ def run(tmp, wport, rport):
     lv.run(3, until=lambda l: l.tiles.get(0))
     check(not lv.tiles.get(0, {}).get("frags"), "without the remote permission no screen over /live")
     lv.ws.close()
+    rc, out = rtsp_status("rtsp://viewer:userpw@127.0.0.1:%d/ch0" % rport)
+    check(rc != 0 and "403" in out, "without the remote permission no screen over RTSP either: 403 (%s)" % out)
     # The viewer's first login rewrote the users file (its password kept
     # for RTSP), which ends every session: root logs in again.
     check(w.login("root", "testpw") == 303, "root logs in again")
@@ -121,8 +124,8 @@ def run(tmp, wport, rport):
     # rtsp_server.auth counts as soon as it is saved, either way.
     st, d = w.api("PUT", "/config/rtsp_server", {"port": rport, "auth": False})
     check(st == 200, "RTSP logins switched off (%s %s)" % (st, d))
-    check(wait_for(lambda: "failed: 401" not in rtsp_status("rtsp://127.0.0.1:%d/ch0" % rport)[1], 10),
-          "RTSP logins off: no 401 any more")
+    check(wait_for(lambda: "failed: 403" in rtsp_status("rtsp://127.0.0.1:%d/ch0" % rport)[1], 10),
+          "RTSP logins off: no one has the screen, 403")
     st, d = w.api("PUT", "/config/rtsp_server", {"port": rport, "auth": True})
     check(wait_for(lambda: "failed: 401" in rtsp_status("rtsp://127.0.0.1:%d/ch0" % rport)[1], 10),
           "RTSP logins on again: 401 without one")
