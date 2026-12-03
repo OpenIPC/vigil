@@ -635,6 +635,20 @@ def rtsp_tests(base, auth, port, tmp, a0, a1, b0, b1, sp2):
     check(fr and fr[-1].ext["T"], "... T at the end of the range")
     c.close()
 
+    # reverse across CAM1's gap, starting in the GOP recorded right after
+    # it: the play's first GOP, whose last picture is the last before the gap
+    c = Rtsp(port, "anna", "secret")
+    c.setup(base + url, extra="Require: onvif-replay\r\n")
+    code, hdr, _ = c.request("PLAY", base + url, "Require: onvif-replay\r\nRange: clock=%s-%s\r\nRate-Control: no\r\n"
+                             "Scale: -1.0\r\n" % (clock(b0 + 0.5), clock(a1 - 3)))
+    pk, _ = c.frames(5.0, stop_at_t=True)
+    fr = firsts(pk)
+    jump = [i for i, (a, b) in enumerate(zip(fr, fr[1:])) if a.ext["t"] - b.ext["t"] > 5]
+    check(code == 200 and jump and fr[jump[0]].ext["E"] and not any(p.ext["E"] for p in fr[:jump[0]]),
+          "Scale -1 from the GOP after a gap: E on its last picture, the last before the gap (%s)"
+          % ([(round(fr[i].ext["t"] - b0, 2), fr[i].ext["E"]) for i in jump] if fr else "nothing"))
+    c.close()
+
     # ffmpeg ends on the server's BYE at the end of a closed range: done
     # above; a plain client at the end of a range gets the BYE
     c = Rtsp(port, "anna", "secret")

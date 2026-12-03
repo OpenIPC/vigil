@@ -46,8 +46,9 @@
 #define POLL_US         250000ull           /* at the end of what is recorded: look again */
 #define STEP_MIN_US     10000
 #define STEP_MAX_US     200000
-#define Q_MAX           256                 /* units read and not sent yet, at most: 2 s of sound frames
-                                               (a video gap, RR_GAP_US) with room */
+#define Q_MAX           1024                /* units read and not sent yet, at most: more than either
+                                               track has in RR_GAP_US, after which the other one's
+                                               last unit goes (front_ready) */
 
 static atomic_int g_players;
 
@@ -145,13 +146,14 @@ static void drop_units(rs_play_t *p)
     p->have_next = 0;
 }
 
-/* Where a play goes on from: the first picture not sent yet, else the
- * first unit (p->mu held); 0: nothing read and not sent. */
+/* Where a play goes on from: the first picture not sent yet (queued, or
+ * read and not queued), else the first unit (p->mu held); 0: nothing. */
 static uint64_t unsent_at(const rs_play_t *p)
 {
     for (int i = 0; i < p->nq; i++)
         if (!p->q[i].u.audio) return p->q[i].u.t_us;
-    return p->nq ? p->q[0].u.t_us : 0;
+    if (p->have_next && !p->next.u.audio) return p->next.u.t_us;
+    return p->nq ? p->q[0].u.t_us : p->have_next ? p->next.u.t_us : 0;
 }
 
 /* ---- reading -------------------------------------------------------------------------- */
@@ -456,7 +458,7 @@ static void start_play(rs_play_t *p)
         }
         clock_publish(p);
         p->paused = 0;
-        p->ack.from_us = p->nq ? unsent_at(p) : p->ack.from_us;
+        p->ack.from_us = unsent_at(p) ? unsent_at(p) : p->ack.from_us;
         p->ack.nothing = !p->nq && !p->have_next;
         pthread_mutex_lock(&st->lock);
         p->ack.seq = st->seq;
@@ -468,7 +470,7 @@ static void start_play(rs_play_t *p)
         rs_wake();
         return;
     }
-    uint64_t from = r.has_range ? r.from_us : was ? (p->nq ? unsent_at(p) : p->ack.from_us) : p->first_us;
+    uint64_t from = r.has_range ? r.from_us : was ? (unsent_at(p) ? unsent_at(p) : p->ack.from_us) : p->first_us;
     if (!r.has_range && was) r.to_us = p->cur.to_us;
     drop_units(p);
     rr_close(p->rr);
@@ -549,24 +551,22 @@ static int send_front(rs_play_t *p, int e, int t)
         x->e = x->t = 0;
         return -1;
     }
-    if (!x->u.audio && p->dir < 0 && p->nq > 1) {
-        /* back: whether the GOP after this one follows a gap */
-        for (int i = 1; i < p->nq; i++)
-            if (!p->q[i].u.audio) {
-                if (p->q[i].u.disc) p->gop_after_gap = p->q[i].u.gap_before;
-                break;
-            }
-    }
+    /* back: whether the GOP this starts was recorded after a gap */
+    if (!x->u.audio && p->dir < 0 && x->u.disc) p->gop_after_gap = x->u.gap_before;
     unit_free(x);
     memmove(p->q, p->q + 1, (size_t)(p->nq - 1) * sizeof *x);
     memset(&p->q[--p->nq], 0, sizeof *x);
     return 0;
 }
 
-/* The queue's first unit when the next of its track is in the queue: 1
- * with its E, else 0. E is on the last unit of a track before a gap:
- * forward, a picture recorded after one (gap_before) between it and the
- * next of its track; back, the GOP after it follows one. */
+/* The queue's first unit when its E is known: 1 with it, else 0. E is
+ * on the last unit of a track before a gap: forward, a picture recorded
+ * after one (gap_before) between it and the next of its track; back,
+ * its GOP (the one it starts, or the one being sent) was recorded after
+ * one and the next GOP begins. Known when the next of its track is
+ * queued, or when the other track has gone on RR_GAP_US past it without
+ * one: its own track has a gap there (sound that stops while the
+ * pictures go on), and it is the last before it. */
 static int front_ready(const rs_play_t *p, int *e)
 {
     const unit_t *x = &p->q[0];
@@ -574,12 +574,16 @@ static int front_ready(const rs_play_t *p, int *e)
     for (int i = 1; i < p->nq; i++) {
         const unit_t *y = &p->q[i];
         if (y->u.audio == x->u.audio) {
-            if (!x->u.audio && p->dir < 0) gap = p->gop_after_gap && y->u.disc;
+            if (!x->u.audio && p->dir < 0) gap = (x->u.disc ? x->u.gap_before : p->gop_after_gap) && y->u.disc;
             else if (!x->u.audio) gap = y->u.gap_before;
             *e = gap;
             return 1;
         }
         if (!y->u.audio && p->dir > 0 && y->u.gap_before) gap = 1;
+        if (p->dir > 0 && y->u.t_us >= x->u.t_us + RR_GAP_US) {
+            *e = 1;
+            return 1;
+        }
     }
     return 0;
 }
@@ -618,9 +622,10 @@ static void play_step(rs_play_t *p)
     /* The first unit queued goes when the next of its track is read (its
      * E is known then): the units of the other track read meanwhile wait
      * behind it, and it goes out when it is due, not after them. */
-    int e;
+    int e = 0;
     if (p->nq && (front_ready(p, &e) || p->nq == Q_MAX)) {
-        if (p->nq == Q_MAX && !front_ready(p, &e)) e = 0;  /* one track alone for long: on without the other */
+        /* Q_MAX: units of one track closer than RR_GAP_US/Q_MAX, never
+         * recorded; a bound on the memory, not a way the play goes */
         send_front(p, e, 0);
         return;
     }
