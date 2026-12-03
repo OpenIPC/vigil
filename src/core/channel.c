@@ -220,7 +220,7 @@ static atomic_uint     g_dec_frees;
 /* HAL channels lent to playback (channels_lend): bit i, channel i's
  * decoder and tile are not the live view's. Changed under every lent
  * channel's dec_lock, so a session holding it sees it stable. */
-static atomic_uint     g_lent;
+static _Atomic uint64_t g_lent;
 
 static int lent(int i) { return (atomic_load(&g_lent) >> i) & 1; }
 
@@ -1654,13 +1654,13 @@ int channels_settling(int i)
     return atomic_load(&c->dec_holder) != view || hal_display_settling(i);
 }
 
-void channels_lend(unsigned mask)
+void channels_lend(uint64_t mask)
 {
     pthread_once(&g_once, locks_init);
     /* Every lent channel's lock held while the mask changes: a session
      * feeding its decoder finishes that AU first, and the next one sees
      * the channel lent. */
-    unsigned m = mask & ((1u << CHANNEL_MAX) - 1);
+    uint64_t m = mask & ((1ull << CHANNEL_MAX) - 1);
     for (int i = 0; i < CHANNEL_MAX; ++i)
         if (m >> i & 1) pthread_mutex_lock(&g_dec_locks[i]);
     atomic_store(&g_lent, m);

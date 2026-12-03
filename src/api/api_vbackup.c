@@ -56,11 +56,11 @@ static cJSON *events_json(unsigned mask)
     return a;
 }
 
-static cJSON *cams_json(unsigned mask)
+static cJSON *cams_json(uint64_t mask)
 {
     cJSON *a = cJSON_CreateArray();
     for (int i = 0; i < BAK_CAMS; ++i)
-        if (mask & (1u << i)) cJSON_AddItemToArray(a, cJSON_CreateNumber(i + 1));
+        if (mask & (1ull << i)) cJSON_AddItemToArray(a, cJSON_CreateNumber(i + 1));
     return a;
 }
 
@@ -73,7 +73,7 @@ static cJSON *job_json(const bak_job_t *j)
     cJSON_AddStringToObject(d, "label", j->label);
     cJSON_AddStringToObject(d, "dir", j->dir);
     cJSON_AddStringToObject(d, "user", j->user);
-    cJSON_AddItemToObject(d, "cameras", cams_json((unsigned)j->cams));
+    cJSON_AddItemToObject(d, "cameras", cams_json(j->cams));
     cJSON_AddNumberToObject(d, "from", secs(j->from_us));
     cJSON_AddNumberToObject(d, "to", secs(j->to_us));
     cJSON_AddItemToObject(d, "events", events_json(j->events));
@@ -179,15 +179,15 @@ static int parse_time(const char *s, uint64_t *us)
 }
 
 /* "1,2,5" or "all" -> bits. 0 when bad. */
-static unsigned parse_cams(const char *s)
+static uint64_t parse_cams(const char *s)
 {
-    if (!strcmp(s, "all")) return (1u << BAK_CAMS) - 1;
-    unsigned m = 0;
+    if (!strcmp(s, "all")) return (1ull << BAK_CAMS) - 1;
+    uint64_t m = 0;
     while (*s) {
         char *end;
         long c = strtol(s, &end, 10);
         if (end == s || c < 1 || c > BAK_CAMS) return 0;
-        m |= 1u << (c - 1);
+        m |= 1ull << (c - 1);
         s = *end == ',' ? end + 1 : end;
         if (*end && *end != ',') return 0;
     }
@@ -216,7 +216,7 @@ static int search(struct mg_connection *conn, const char *m)
     char v[256];
     bak_query_t q = { 0 };
     qvar(conn, "cameras", v, sizeof v);
-    if (!(q.cams = parse_cams(v[0] ? v : "all"))) return bad_request(conn, "cameras", "1..16, a list, or all");
+    if (!(q.cams = parse_cams(v[0] ? v : "all"))) return bad_request(conn, "cameras", "1..36, a list, or all");
     qvar(conn, "stream", v, sizeof v);
     if (!v[0] || !strcmp(v, "main")) q.stream = 0;
     else if (!strcmp(v, "sub")) q.stream = 1;
@@ -310,15 +310,15 @@ static int create(struct mg_connection *conn)
             it->stream = jstream(s, stream);
             if (!cJSON_IsNumber(c) || c->valueint < 1 || c->valueint > BAK_CAMS || it->stream < 0 ||
                 jtime(s, "from", &it->from_us) < 0 || jtime(s, "to", &it->to_us) < 0 || it->to_us <= it->from_us)
-                bad = "spans", why = "each {camera: 1..16, from, to (after from), stream}";
+                bad = "spans", why = "each {camera: 1..36, from, to (after from), stream}";
             else it->cam = c->valueint;
         }
     } else if (!bad) {
         /* Cameras over one range. */
         const cJSON *cams = cJSON_GetObjectItemCaseSensitive(b, "cameras"), *c;
         uint64_t from, to;
-        unsigned mask = 0;
-        if (cJSON_IsString(cams) && !strcmp(cams->valuestring, "all")) mask = (1u << BAK_CAMS) - 1;
+        uint64_t mask = 0;
+        if (cJSON_IsString(cams) && !strcmp(cams->valuestring, "all")) mask = (1ull << BAK_CAMS) - 1;
         else if (cJSON_IsArray(cams)) {
             cJSON_ArrayForEach(c, cams)
             {
@@ -326,15 +326,15 @@ static int create(struct mg_connection *conn)
                     mask = 0;
                     break;
                 }
-                mask |= 1u << (c->valueint - 1);
+                mask |= 1ull << (c->valueint - 1);
             }
         }
-        if (!mask) bad = "cameras", why = "a list of cameras (1..16), or \"all\"";
+        if (!mask) bad = "cameras", why = "a list of cameras (1..36), or \"all\"";
         else if (jtime(b, "from", &from) < 0) bad = "from", why = "a Unix time required";
         else if (jtime(b, "to", &to) < 0 || to <= from) bad = "to", why = "a Unix time after from required";
         else
             for (int i = 0; i < BAK_CAMS; ++i)
-                if (mask & (1u << i)) r->items[r->n++] = (bak_item_t){ i + 1, stream, from, to };
+                if (mask & (1ull << i)) r->items[r->n++] = (bak_item_t){ i + 1, stream, from, to };
     }
     const cJSON *ev = cJSON_GetObjectItemCaseSensitive(b, "events");
     if (!bad && cJSON_IsTrue(ev)) r->events = (1u << BAK_EV_TYPES) - 2;

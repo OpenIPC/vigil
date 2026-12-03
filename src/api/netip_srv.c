@@ -726,14 +726,17 @@ static cJSON *work_state(void)
         cJSON_Delete(chs);
         return NULL;
     }
+    /* XM's AlarmState fields are 32-bit masks: channels past the 32nd
+     * have their ChannelState, not a bit there. */
     unsigned loss = 0, motion = 0, blind = 0, alarm_in = 0;
-    for (int i = 0; i < channels_count() && i < 32; ++i) {
+    for (int i = 0; i < channels_count(); ++i) {
         channel_status_t st;
         channels_status(i, &st);
-        if ((st.configured && !st.live) || (st.events & CH_EV_VIDEO_LOSS)) loss |= 1u << i;
-        if (st.events & CH_EV_DETECTIONS) motion |= 1u << i;
-        if (st.events & CH_EV_TAMPER) blind |= 1u << i;
-        if (st.events & CH_EV_ALARM_IN) alarm_in |= 1u << i;
+        unsigned bit = i < 32 ? 1u << i : 0;
+        if ((st.configured && !st.live) || (st.events & CH_EV_VIDEO_LOSS)) loss |= bit;
+        if (st.events & CH_EV_DETECTIONS) motion |= bit;
+        if (st.events & CH_EV_TAMPER) blind |= bit;
+        if (st.events & CH_EV_ALARM_IN) alarm_in |= bit;
         cJSON *c = cJSON_CreateObject();
         if (!c) continue;
         cJSON_AddNumberToObject(c, "Bitrate", 0);

@@ -890,7 +890,7 @@ Maintenance, Mode, then the configuration's Export, Import and Factory reset
 *Mode* (`ui_set_mode.c`): the recorder's channel mode
 ([architecture.md](architecture.md#mode-and-capabilities), [api.md](api.md#mode)).
 Now: the mode in force ("the platform's own: none chosen yet" until one
-is). On an NVR, a radio list of its channel counts (1, 4, 8, 9, 16, 32, 64
+is). On an NVR, a radio list of its channel counts (1, 4, 8, 9, 16, 25, 32, 36, 64
 as the platform decodes them); on a board with analog inputs, a DVR's
 table: a row per mode, a column per kind of input, the analog resolutions
 from the largest (1080P, 1080N, 720P, 960H, ...) then the IP classes (IP

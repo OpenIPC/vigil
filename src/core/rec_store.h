@@ -59,7 +59,7 @@ typedef struct {
 
 typedef struct {
     char     name[24];
-    uint32_t cams;                      /* bit c: camera c + 1 (a redundant group's: copied there) */
+    uint64_t cams;                      /* bit c: camera c + 1 (a redundant group's: copied there) */
 } rec_group_cfg_t;
 
 typedef struct rec_store_cfg {
@@ -223,7 +223,7 @@ typedef struct {
     uint64_t     dropped;
     uint32_t     io_errors;
     uint64_t     oldest_us, newest_us;
-    uint32_t     writing;               /* bit c: camera c + 1 writing here now */
+    uint64_t     writing;               /* bit c: camera c + 1 writing here now */
     unsigned     sub_share;             /* record.sub_share, applied in this pool */
     rec_store_kind_t kind[REC_STREAMS]; /* its main streams' and sub-streams' chunks (no dropped: the store's) */
 } rec_target_status_t;
@@ -233,7 +233,7 @@ int rec_store_targets(rec_target_status_t *out, int max);
 
 typedef struct {
     char     name[24];
-    uint32_t cams;                      /* bit c: camera c + 1 records here (a redundant group: copied) */
+    uint64_t cams;                      /* bit c: camera c + 1 records here (a redundant group: copied) */
     uint32_t targets;                   /* bit i: rec_store_targets' i */
     int      redundant;
     int      ready, total;              /* targets writing, of all */

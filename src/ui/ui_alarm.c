@@ -34,7 +34,7 @@
 
 #define VAL_MAX    512
 #define RULES_MAX  UI_MAX_ITEMS
-#define CAMS       16
+#define CAMS       UI_MAX_CHANNELS
 #define POLL_MS    1000
 #define HIST_SHOWN 14
 #define SLOTS      UI_WEEK_SLOTS

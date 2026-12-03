@@ -118,7 +118,7 @@ static long long midnight(time_t t)
 static int cameras(int *out, int max)
 {
     int n = 0;
-    for (int c = 0; c < ui_model()->channels && c < 16 && n < max; ++c)
+    for (int c = 0; c < ui_model()->channels && c < UI_REC_CAMS && n < max; ++c)
         if (ui_channel(c)->configured) out[n++] = c;
     return n;
 }
@@ -189,7 +189,7 @@ enum { D_NONE, D_PAINT, D_END_A, D_END_B, D_LINE_MOVE, D_NEW_LINE, D_VERTEX, D_F
 
 typedef struct {
     ui_set_t     *s;
-    int           chans[16], n_chans, ch;
+    int           chans[UI_REC_CAMS], n_chans, ch;
     ui_det_t      cur, edit;            /* as the camera has it; as edited */
     unsigned      gen;
     int           writing;              /* a write queued: its result says how it went */
@@ -1109,7 +1109,7 @@ static void *det_open(ui_set_t *s, lv_obj_t *pane)
     d->sel_line = d->sel_field = -1;
     det_box(d);
     g_det = d;
-    d->n_chans = cameras(d->chans, 16);
+    d->n_chans = cameras(d->chans, UI_REC_CAMS);
     if (!d->n_chans) {
         ui_set_hide_actions(s);
         ui_set_note(pane, "No camera yet: add one under Camera.", UI_C(TEXT2));
@@ -1289,7 +1289,8 @@ static void range_of(int r, long long *from, long long *to)
 /* What the search had, kept while vigild runs (like Backup's). */
 static struct {
     int            init, range, searched, page, total, n;
-    unsigned       cams, types;
+    uint64_t       cams;
+    unsigned       types;
     ui_ai_event_t  ev[FOUND_MAX];
 } g_q;
 
@@ -1305,8 +1306,8 @@ static const struct {
 
 typedef struct {
     ui_set_t      *s;
-    int            chans[16], n_chans;
-    lv_obj_t      *cam_chip[17], *kind_chip[N_KIND_CHIPS + 1], *range_dd, *count, *list, *prev, *next, *pager;
+    int            chans[UI_REC_CAMS], n_chans;
+    lv_obj_t      *cam_chip[UI_REC_CAMS + 1], *kind_chip[N_KIND_CHIPS + 1], *range_dd, *count, *list, *prev, *next, *pager;
     int            row_ev[ROWS_MAX];
     lv_timer_t    *timer;
 } srch_t;
@@ -1332,10 +1333,10 @@ static lv_obj_t *cam_chip(ui_set_t *s, lv_obj_t *parent, int ch, lv_event_cb_t c
 
 static void chips_sync(srch_t *k)
 {
-    unsigned all = 0;
-    for (int i = 0; i < k->n_chans; ++i) all |= 1u << k->chans[i];
+    uint64_t all = 0;
+    for (int i = 0; i < k->n_chans; ++i) all |= 1ull << k->chans[i];
     for (int i = 0; i < k->n_chans; ++i) {
-        if (g_q.cams & (1u << k->chans[i])) lv_obj_add_state(k->cam_chip[i + 1], LV_STATE_CHECKED);
+        if (g_q.cams & (1ull << k->chans[i])) lv_obj_add_state(k->cam_chip[i + 1], LV_STATE_CHECKED);
         else lv_obj_remove_state(k->cam_chip[i + 1], LV_STATE_CHECKED);
     }
     if (!g_q.cams || (g_q.cams & all) == all) lv_obj_add_state(k->cam_chip[0], LV_STATE_CHECKED);
@@ -1358,7 +1359,7 @@ static void cam_chip_cb(lv_event_t *e)
         g_q.cams = 0;
     } else {
         for (int i = 0; i < k->n_chans; ++i)
-            if (k->cam_chip[i + 1] == b) g_q.cams ^= 1u << k->chans[i];
+            if (k->cam_chip[i + 1] == b) g_q.cams ^= 1ull << k->chans[i];
     }
     chips_sync(k);
 }
@@ -1863,7 +1864,7 @@ static void *srch_open(ui_set_t *s, lv_obj_t *pane)
         g_q.init = 1;
         g_q.range = 1;                  /* today */
     }
-    k->n_chans = cameras(k->chans, 16);
+    k->n_chans = cameras(k->chans, UI_REC_CAMS);
     lv_obj_t *f = filters(pane);
     lv_obj_t *r1 = wrap_row(f);
     lv_obj_t *l = ui_label(r1, "Cameras", VG_FONT_MD_LV, UI_C(TEXT));
@@ -1926,15 +1927,15 @@ static void srch_close(void *st)
 /* What the plate search had, kept while vigild runs. */
 static struct {
     int            init, range, searched, page, total, n;
-    unsigned       cams;
+    uint64_t       cams;
     char           text[24];
     ui_ai_plate_t  pl[FOUND_MAX];
 } g_p;
 
 typedef struct {
     ui_set_t      *s;
-    int            chans[16], n_chans;
-    lv_obj_t      *ta, *cam_chip[17], *range_dd, *count, *list, *pager;
+    int            chans[UI_REC_CAMS], n_chans;
+    lv_obj_t      *ta, *cam_chip[UI_REC_CAMS + 1], *range_dd, *count, *list, *pager;
     int            row_pl[ROWS_MAX];
     lv_timer_t    *timer;
 } plates_t;
@@ -1946,10 +1947,10 @@ static void pl_build(plates_t *k);
 
 static void pl_chips_sync(plates_t *k)
 {
-    unsigned all = 0;
+    uint64_t all = 0;
     for (int i = 0; i < k->n_chans; ++i) {
-        all |= 1u << k->chans[i];
-        if (g_p.cams & (1u << k->chans[i])) lv_obj_add_state(k->cam_chip[i + 1], LV_STATE_CHECKED);
+        all |= 1ull << k->chans[i];
+        if (g_p.cams & (1ull << k->chans[i])) lv_obj_add_state(k->cam_chip[i + 1], LV_STATE_CHECKED);
         else lv_obj_remove_state(k->cam_chip[i + 1], LV_STATE_CHECKED);
     }
     if (!g_p.cams || (g_p.cams & all) == all) lv_obj_add_state(k->cam_chip[0], LV_STATE_CHECKED);
@@ -1964,7 +1965,7 @@ static void pl_cam_cb(lv_event_t *e)
         g_p.cams = 0;
     } else {
         for (int i = 0; i < k->n_chans; ++i)
-            if (k->cam_chip[i + 1] == b) g_p.cams ^= 1u << k->chans[i];
+            if (k->cam_chip[i + 1] == b) g_p.cams ^= 1ull << k->chans[i];
     }
     pl_chips_sync(k);
 }
@@ -2133,7 +2134,7 @@ static void *plates_open(ui_set_t *s, lv_obj_t *pane)
         g_p.init = 1;
         g_p.range = 1;                  /* today */
     }
-    k->n_chans = cameras(k->chans, 16);
+    k->n_chans = cameras(k->chans, UI_REC_CAMS);
     lv_obj_t *f = filters(pane);
     lv_obj_t *r0 = hbox(f);
     lv_obj_set_width(r0, LV_PCT(100));
@@ -2214,7 +2215,7 @@ static const char *const STAT_RANGES = "Today, by hour\nLast 24 hours, by hour\n
 
 typedef struct {
     ui_set_t      *s;
-    int            chans[16], n_chans;
+    int            chans[UI_REC_CAMS], n_chans;
     lv_obj_t      *range_dd, *cam_dd, *tiles, *chart, *axis, *table, *note;
     ui_ai_stats_t *st;
     int            ok;
@@ -2300,7 +2301,7 @@ static void stats_build(stats_t *k)
     case 2: from = day - 6 * 86400LL; to = day + 86400; bucket = 86400; break;
     default: from = day - 29 * 86400LL; to = day + 86400; bucket = 86400; break;
     }
-    unsigned cams = g_stat_cam > 0 && g_stat_cam <= k->n_chans ? 1u << k->chans[g_stat_cam - 1] : 0;
+    uint64_t cams = g_stat_cam > 0 && g_stat_cam <= k->n_chans ? 1ull << k->chans[g_stat_cam - 1] : 0;
     k->ok = AI()->stats && AI()->stats(cams, from, to, bucket, k->st) == 0;
     lv_obj_clean(k->tiles);
     lv_obj_clean(k->axis);
@@ -2342,7 +2343,7 @@ static void stats_build(stats_t *k)
         lv_obj_set_width(l, W[c]);
     }
     int rows = 0;
-    for (int cam = 1; cam <= 16; ++cam) {
+    for (int cam = 1; cam <= UI_AI_CAMS; ++cam) {
         unsigned all = 0;
         for (int t = 1; t < UI_BAK_EV_TYPES; ++t) all += st->by_cam[cam][t];
         if (!all) continue;
@@ -2378,7 +2379,7 @@ static void *stats_open(ui_set_t *s, lv_obj_t *pane)
         return NULL;
     }
     k->s = s;
-    k->n_chans = cameras(k->chans, 16);
+    k->n_chans = cameras(k->chans, UI_REC_CAMS);
     lv_obj_t *top = hbox(pane);
     k->range_dd = ui_set_dropdown(s, top, STAT_RANGES, g_stat_range, 240);
     ui_label(top, "  Camera", VG_FONT_MD_LV, UI_C(TEXT));

@@ -1126,6 +1126,7 @@ static void *writer_main(void *arg)
     unsigned applied = 0;
     time_t rate_at = 0;
     uint64_t rate_in = 0;
+    int rated = 0;
     /* The watchdog's (health.h): a disk that stops answering stops this
      * loop in the kernel, and the board is reset. */
     char hname[HEALTH_NAME];
@@ -1262,11 +1263,24 @@ static void *writer_main(void *arg)
         }
         pthread_mutex_lock(&g.qmu);
         commands(t);
+        if (!rated) {
+            /* Until the rate is known (20 s): a MiB a stream routed here.
+             * Every camera hands over the GOP it holds as it connects, and
+             * 36 of them at once overflowed the 4 MiB floor (measured on a
+             * J6412: each dropped to its next keyframe, twice). */
+            unsigned streams = 0;
+            for (int l = 0; l < LANES; ++l)
+                for (int c = 0; c < REC_CAMS; ++c)
+                    for (int st = 0; st < REC_STREAMS; ++st) streams += g.route[l][c][st] == t->slot;
+            uint32_t q = streams << 20;
+            t->qmax = q < REC_QUEUE_MIN ? REC_QUEUE_MIN : q > REC_QUEUE_MAX ? REC_QUEUE_MAX : q;
+        }
         if (now - rate_at >= 10) {
             /* ~10 s of what comes in, within bounds */
             if (rate_at) {
                 uint64_t q = (in - rate_in) / (uint64_t)(now - rate_at) * 10;
                 t->qmax = q < REC_QUEUE_MIN ? REC_QUEUE_MIN : q > REC_QUEUE_MAX ? REC_QUEUE_MAX : (uint32_t)q;
+                rated = 1;
             }
             rate_at = now;
             rate_in = in;
@@ -1319,7 +1333,7 @@ static void normalize(rec_store_cfg_t *c)
     if (!c->n_groups) {
         c->n_groups = 1;
         snprintf(c->groups[0].name, sizeof c->groups[0].name, "main");
-        c->groups[0].cams = (uint32_t)((1ull << REC_CAMS) - 1);
+        c->groups[0].cams = (1ull << REC_CAMS) - 1;
         for (int i = 0; i < c->n_targets; ++i) c->targets[i].group = 0;
     }
     for (int i = 0; i < c->n_targets; ++i)
@@ -1731,7 +1745,7 @@ static void target_status(int slot, rec_target_status_t *o)
     o->dropped = t->dropped;
     for (int c = 0; c < REC_CAMS; ++c)
         for (int l = 0; l < LANES; ++l)
-            if (g.route[l][c][0] == slot) o->writing |= 1u << c;
+            if (g.route[l][c][0] == slot) o->writing |= 1ull << c;
     o->writing = rec_ids_bits_chan(o->writing);
     int used = t->used;
     pthread_mutex_unlock(&g.qmu);
@@ -1800,7 +1814,7 @@ int rec_store_groups(rec_group_status_t *out, int max)
         snprintf(o->name, sizeof o->name, "%s", g.groups[i].name);
         o->redundant = g.group_redundant[i];
         for (int c = 0; c < REC_CAMS; ++c)
-            if (g.cam_group[o->redundant ? LANE_COPY : LANE_MAIN][c] == i) o->cams |= 1u << c;
+            if (g.cam_group[o->redundant ? LANE_COPY : LANE_MAIN][c] == i) o->cams |= 1ull << c;
         o->cams = rec_ids_bits_chan(o->cams);
     }
     pthread_mutex_unlock(&g.qmu);

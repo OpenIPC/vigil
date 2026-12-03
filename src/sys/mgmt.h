@@ -453,7 +453,7 @@ int mgmt_selftest(const char *name, int type, char *err, size_t cap);
 typedef struct {
     int      mounted, recorded, system, md_member;
     char     array[16];
-    uint32_t stop_cams, move_cams;  /* bit c: channel c + 1 */
+    uint64_t stop_cams, move_cams;  /* bit c: channel c + 1 */
 } mgmt_scan_impact_t;
 int  mgmt_scan_impact(const char *name, mgmt_scan_impact_t *im, char *err, size_t cap);
 

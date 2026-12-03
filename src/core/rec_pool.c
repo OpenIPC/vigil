@@ -1212,7 +1212,7 @@ int rec_pool_save(rec_pool_t *p)
 
 /* The oldest closed chunk (under mu) of the cameras `cams` (bit c for
  * camera c + 1; 0 any) and stream `stream` (-1 any); -1 none. */
-static int64_t oldest_of(const rec_pool_t *p, uint32_t cams, int stream)
+static int64_t oldest_of(const rec_pool_t *p, uint64_t cams, int stream)
 {
     int64_t oldest = -1;
     for (uint32_t i = 0; i < p->n; ++i) {

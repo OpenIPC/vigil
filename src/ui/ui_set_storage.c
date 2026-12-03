@@ -42,7 +42,7 @@
 
 #define VAL_MAX   512
 #define FIELDS    16
-#define CAMS      16
+#define CAMS      UI_REC_CAMS
 #define DISKS     24
 #define REFRESH_MS 2000
 
@@ -253,7 +253,7 @@ typedef struct {
     char       week[CAMS][7][SLOTS + 1];
     char       stored[CAMS][7][SLOTS + 1];
     int        has_sub;                 /* this build has cameras[].record_sub */
-    uint32_t   sub, sub0;               /* record_sub: bit c, channel c + 1 */
+    uint64_t   sub, sub0;               /* record_sub: bit c, channel c + 1 */
     ui_week_t *grid;
     lv_obj_t  *cam, *brush_btn[3], *sub_sw;
     lv_obj_t  *pre, *post;          /* record.pre_s, post_s; NULL without them */
@@ -301,7 +301,7 @@ static void sched_sub_show(sched_t *sc)
 static void sub_sw_cb(lv_event_t *e)
 {
     sched_t *sc = lv_event_get_user_data(e);
-    uint32_t bit = 1u << (sc->ch[sc->cur] - 1);
+    uint64_t bit = 1ull << (sc->ch[sc->cur] - 1);
     if (switch_on(sc->sub_sw)) sc->sub |= bit;
     else sc->sub &= ~bit;
 }
@@ -334,7 +334,7 @@ static void act_cb(lv_event_t *e)
         if (sc->has_sub) {
             int on = sc->sub >> (sc->ch[sc->cur] - 1) & 1;
             for (int c = 0; c < sc->n; ++c) {
-                uint32_t bit = 1u << (sc->ch[c] - 1);
+                uint64_t bit = 1ull << (sc->ch[c] - 1);
                 sc->sub = on ? sc->sub | bit : sc->sub & ~bit;
             }
         }
@@ -389,9 +389,9 @@ static void sched_load(sched_t *sc)
     sc->has_sub = 0;
     if (rows_load(&r, "cameras") == 0) {
         sc->has_sub = field_of(r.sec, "record_sub") >= 0;
-        for (int i = 0; sc->has_sub && i < r.n_items && i < 32; ++i) {
+        for (int i = 0; sc->has_sub && i < r.n_items && i < 64; ++i) {
             const char *v = cell(&r, i, "record_sub");
-            if (v && !strcmp(v, "on")) sc->sub |= 1u << i;
+            if (v && !strcmp(v, "on")) sc->sub |= 1ull << i;
         }
         rows_free(&r);
     }
@@ -1470,7 +1470,7 @@ typedef struct {
     int       tgroup[TARGETS], tgroup0[TARGETS];
     int       ng, ng0;
     char      gname[GROUPS][24];
-    uint32_t  gcams[GROUPS], gcams0[GROUPS];
+    uint64_t  gcams[GROUPS], gcams0[GROUPS];
     lv_obj_t *body;
     lv_obj_t *cb[GROUPS][CAMS];
     lv_timer_t *later;              /* the page built again out of the event that changed it */
@@ -1498,10 +1498,10 @@ static int grp_redundant(const groups_t *g, int gi)
     return copies && !writers;
 }
 
-static uint32_t cams_bits(const char *s)
+static uint64_t cams_bits(const char *s)
 {
-    if (!strcmp(s, "all")) return 0xFFFFFFFFu;
-    uint32_t m = 0;
+    if (!strcmp(s, "all")) return ~0ull;
+    uint64_t m = 0;
     for (const char *p = s; *p;) {
         char *end;
         long n = strtol(p, &end, 10);
@@ -1509,7 +1509,7 @@ static uint32_t cams_bits(const char *s)
             ++p;
             continue;
         }
-        if (n >= 1 && n <= 32) m |= 1u << (n - 1);
+        if (n >= 1 && n <= 64) m |= 1ull << (n - 1);
         p = end;
     }
     return m;
@@ -1545,7 +1545,7 @@ static void groups_load(groups_t *g)
     }
     if (!g->ng) grp_index(g, "main");
     /* Every camera in one group that records: the first that lists it, else the first. */
-    uint32_t seen = 0;
+    uint64_t seen = 0;
     for (int gi = 0; gi < g->ng; ++gi) {
         if (grp_redundant(g, gi)) continue;
         g->gcams[gi] &= ~seen;
@@ -1595,7 +1595,7 @@ static void grp_cam_cb(lv_event_t *e)
     groups_t *g = lv_event_get_user_data(e);
     intptr_t code = (intptr_t)lv_obj_get_user_data(lv_event_get_target(e));
     int gi = (int)(code / CAMS), c = (int)(code % CAMS);
-    uint32_t bit = 1u << (g->ch[c] - 1);
+    uint64_t bit = 1ull << (g->ch[c] - 1);
     if (grp_redundant(g, gi)) {
         g->gcams[gi] ^= bit;
     } else {
@@ -1741,7 +1741,7 @@ static int groups_dirty(void *st)
                  memcmp(g->tgroup, g->tgroup0, sizeof g->tgroup));
 }
 
-static void cams_text(const groups_t *g, uint32_t bits, char *out, size_t cap)
+static void cams_text(const groups_t *g, uint64_t bits, char *out, size_t cap)
 {
     out[0] = 0;
     for (int c = 0; c < g->ncam; ++c)
@@ -1818,7 +1818,7 @@ static void groups_close(void *st)
 
 typedef struct {
     char     name[24];
-    uint32_t cams;                      /* bit c: channel c + 1 */
+    uint64_t cams;                      /* bit c: channel c + 1 */
     int      gb[2], days[2];            /* [0] main streams, [1] sub-streams; 0 no limit */
 } qent_t;
 
@@ -1845,7 +1845,7 @@ static void quota_load(quota_t *q)
     rows_t r;
     if (rows_load(&r, "quota") == 0) {
         q->has_sub = field_of(r.sec, "sub_max_gb") >= 0;
-        uint32_t seen = 0;
+        uint64_t seen = 0;
         for (int i = 0; i < r.n_items && q->n < QUOTAS; ++i) {
             qent_t *e = &q->q[q->n++];
             const char *name = cell(&r, i, "name"), *cams = cell(&r, i, "cameras");
@@ -1867,10 +1867,10 @@ static void quota_load(quota_t *q)
 }
 
 /* "1, 3", or none */
-static void chans_text(uint32_t cams, char *out, size_t cap)
+static void chans_text(uint64_t cams, char *out, size_t cap)
 {
     out[0] = 0;
-    for (int c = 0; c < 32; ++c)
+    for (int c = 0; c < 64; ++c)
         if (cams >> c & 1) {
             size_t l = strlen(out);
             snprintf(out + l, cap - l, "%s%d", l ? ", " : "", c + 1);
@@ -2007,7 +2007,7 @@ static void ed_chan_cb(lv_event_t *e)
     lv_obj_t *b = lv_event_get_target(e);
     int c = (int)(intptr_t)lv_obj_get_user_data(b);
     if (q->edit < 0) return;
-    uint32_t bit = 1u << c;
+    uint64_t bit = 1ull << c;
     if (q->q[q->edit].cams & bit) {
         q->q[q->edit].cams &= ~bit;
         lv_obj_remove_state(b, LV_STATE_CHECKED);
@@ -2183,7 +2183,7 @@ static int quota_save_rows(quota_t *q, unsigned gen)
             if (!strcmp(key, "name")) snprintf(c, VAL_MAX, "%s", e->name);
             else if (!strcmp(key, "cameras")) {
                 c[0] = 0;
-                for (int k = 0; k < 32; ++k)
+                for (int k = 0; k < 64; ++k)
                     if (e->cams >> k & 1) snprintf(c + strlen(c), VAL_MAX - strlen(c), "%s%d", c[0] ? "," : "", k + 1);
             } else if (!strcmp(key, "max_gb")) snprintf(c, VAL_MAX, "%d", e->gb[0]);
             else if (!strcmp(key, "max_days")) snprintf(c, VAL_MAX, "%d", e->days[0]);

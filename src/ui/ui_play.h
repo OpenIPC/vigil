@@ -107,7 +107,7 @@ typedef struct ui_play_src {
     int  (*available)(char *why, size_t cap);
     /* The days of year-month with video of any of `chs` (bit per 0-based
      * channel) in `stream` (0 main, 1 sub, -1 either); from RAM. 0, or -1. */
-    int  (*days)(unsigned chs, int stream, int year, int month, uint32_t *mask);
+    int  (*days)(uint64_t chs, int stream, int year, int month, uint32_t *mask);
     /* The spans and events of `chs` (n of them) in [from, to): asked for
      * (the answer read off this thread), then day_result gives it once
      * ready: 1 and *out, 0 not yet, -1 failed or another asked since. */

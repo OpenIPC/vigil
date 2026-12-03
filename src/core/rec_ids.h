@@ -44,7 +44,7 @@ int rec_ids_chan(int st);
 int rec_ids_store1(int ch1);
 int rec_ids_chan1(int st1);
 /* Bit c (channel c + 1) masks, each way. */
-uint32_t rec_ids_bits_store(uint32_t chans);
-uint32_t rec_ids_bits_chan(uint32_t store);
+uint64_t rec_ids_bits_store(uint64_t chans);
+uint64_t rec_ids_bits_chan(uint64_t store);
 
 #endif /* REC_IDS_H */

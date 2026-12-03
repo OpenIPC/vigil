@@ -10,7 +10,7 @@ version: 2
 # cameras. Changed through /api/v1/system/mode, which moves the cameras'
 # channels, sets the memory split and reboots.
 mode:
-  # Analog inputs: In use, CAM1 onwards (a DVR board's). 0..16, default 0.
+  # Analog inputs: In use, CAM1 onwards (a DVR board's). 0..36, default 0.
   analog: 0
   # Analog format: Their resolution: d1, 720n, 960h, 720p, 1080n, 1080p, 3mp,
   # 4mp, 5mp. One of: "", d1, 720n, 960h, 720p, 1080n, 1080p, 3mp, 4mp, 5mp.
@@ -36,7 +36,7 @@ mode:
   # mode (Operation > Mode) sets it. Default true.
   auto_split: true
 
-# Cameras: In tile order: the first is CAM1. At most 16. Each one:
+# Cameras: In tile order: the first is CAM1. At most 36. Each one:
 #   protocol: Protocol. How the camera is reached: rtsp, netip (Xiongmai),
 #     dahua (Dahua's own protocol), capture (a local video input of a DVR
 #     board). Empty: no camera in this channel (the list is in channel order).
@@ -129,7 +129,7 @@ mode:
 #     off.
 #   rec_id: Recording number. The number its recordings are kept under; 0: its
 #     channel's. Set when a new Mode moves the camera to another channel, so
-#     its recordings follow it. Not to be edited by hand. 0..16, default 0.
+#     its recordings follow it. Not to be edited by hand. 0..36, default 0.
 #   brightness: Brightness. An analog input's brightness (the luma's DC level)
 #     in the decoder chip, 0..100; 50: the format's own. Set from the live
 #     view's Color panel or the API (/api/v1/channels/N/picture). 0..100,
@@ -396,8 +396,8 @@ snapshot:
 
 # Recording schedule: A week per camera; a camera without one records all the
 # time. Each day is 48 letters, one per half hour from 00:00: C continuous, M
-# when the camera reports motion, - not at all. At most 16. Each one:
-#   camera: Camera. CAMn: the camera's channel. 1..16, default 0.
+# when the camera reports motion, - not at all. At most 36. Each one:
+#   camera: Camera. CAMn: the camera's channel. 1..36, default 0.
 #   mon: Monday. Default CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC.
 #   tue: Tuesday. Default CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC.
 #   wed: Wednesday. Default CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC.
@@ -410,7 +410,7 @@ schedule: []
 # Disk quota: Limits on what channels keep, each shared by its channels; a
 # channel in none is limited only by the disk. An entry of an older file,
 # {camera: N, ...}, is read as a quota of that channel alone, named CAMN. At
-# most 16. Each one:
+# most 36. Each one:
 #   name: Name. Letters, digits, - and _; unique. Required.
 #   cameras: Channels. The channels that share this quota ("1,3"); a channel
 #     is in one quota at most.
@@ -554,7 +554,7 @@ alarm:
 #     nas_lost, disk_warning. Default motion.
 #   camera: Camera. CAMn the rule is for; 0: every camera (a camera's own rule
 #     comes first). The recorder's own alarms (all but the camera events and
-#     camera_offline) take 0. 0..16, default 0.
+#     camera_offline) take 0. 0..36, default 0.
 #   enabled: Enabled. Off: this alarm does nothing (for this camera, when the
 #     rule is a camera's own). Default true.
 #   mon: Monday. Default AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.
@@ -590,7 +590,7 @@ alarm:
 #   center: Alarm center. The alarm's start and stop POSTed as JSON to the
 #     alarm center (alarm.host). Default false.
 #   ptz_camera: PTZ camera. CAMn that goes to ptz_preset when the alarm
-#     starts; 0: none. 0..16, default 0.
+#     starts; 0: none. 0..36, default 0.
 #   ptz_preset: PTZ preset. The preset's id (NETIP: 1..255; ONVIF: its token).
 alarm_rules:
   - source: motion
@@ -821,7 +821,7 @@ live:
   # Layout: The live view's windows (1+7: one large, seven small). One with
   # more windows than the board has channels shows the largest that fits. A
   # camera full screen by a double click is not kept, the grid it came from
-  # is. One of: 1x1, 2x2, 1+7, 3x3, 4x4, 8x4, 8x8. Default 2x2.
+  # is. One of: 1x1, 2x2, 1+7, 3x3, 4x4, 5x5, 8x4, 6x6, 8x8. Default 2x2.
   layout: "2x2"
   # Page: Which cameras the layout shows: 1 the first ones (CAM1.. for 2x2:
   # CAM1-CAM4), 2 the next, ...; past the last page, the last. 1..64, default

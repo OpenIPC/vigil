@@ -27,8 +27,8 @@ static const struct {
 };
 
 /* The counts a row's IP cameras come in; an NVR's channel counts. */
-static const int k_ip_counts[] = { 1, 2, 4, 8, 16, 32, 64 };
-static const int k_nvr_counts[] = { 1, 4, 8, 9, 16, 32, 64 };
+static const int k_ip_counts[] = { 1, 2, 4, 8, 16, 32, 36, 64 };
+static const int k_nvr_counts[] = { 1, 4, 8, 9, 16, 25, 32, 36, 64 };
 #define N_OF(a) ((int)(sizeof(a) / sizeof(a)[0]))
 
 const char *chmode_fmt_key(hal_fmt_t f) { return f >= 0 && f < HAL_FMT_N ? k_fmt[f].key : NULL; }
@@ -216,7 +216,7 @@ int chmode_check_zero(const hal_mode_budget_t *b, const chmode_row_t *r, unsigne
     if (r->ip) {
         int nvr = !b->analog_inputs;
         if (nvr ? !in_list(k_nvr_counts, N_OF(k_nvr_counts), r->ip) : !in_list(k_ip_counts, N_OF(k_ip_counts), r->ip))
-            return WHY("%s, not %d", nvr ? "1, 4, 8, 9, 16, 32 or 64 channels" : "1, 2, 4, 8, 16, 32 or 64 IP cameras",
+            return WHY("%s, not %d", nvr ? "1, 4, 8, 9, 16, 25, 32, 36 or 64 channels" : "1, 2, 4, 8, 16, 32, 36 or 64 IP cameras",
                        r->ip);
         if (r->ip > b->ip_max) return WHY("at most %d IP cameras", b->ip_max);
         if (b->ip_fmts && !nvr) {
