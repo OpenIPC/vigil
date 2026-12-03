@@ -28,24 +28,10 @@
 #include "mgmt.h"
 #include "sys.h"
 
-/* fw_printenv or fw_setenv: on the device the name (the runner's PATH);
- * under a test's root (VIGIL_SYS_ROOT, tests/autosplit_test.py) that
- * root's own, never the host's, whose u-boot-tools would read and write a
- * real environment. The bare name when the root has none, for the runner
- * to say so. */
-static const char *uboot_tool(const char *name, char *out, size_t cap)
-{
-    static const char *const dirs[] = { "/usr/sbin", "/sbin", "/usr/bin", "/bin" };
-    for (size_t i = 0; sys_root()[0] && i < sizeof dirs / sizeof dirs[0]; ++i) {
-        char rel[64];
-        snprintf(rel, sizeof rel, "%s/%s", dirs[i], name);
-        if (access(sys_path(out, cap, rel), X_OK) == 0) return out;
-    }
-    snprintf(out, cap, "%s", name);
-    return out;
-}
-#define FW_PRINTENV uboot_tool("fw_printenv", (char[512]){ 0 }, 512)
-#define FW_SETENV   uboot_tool("fw_setenv", (char[512]){ 0 }, 512)
+/* Bare names: under a test's root the runner takes that root's own
+ * (sys_uboot_tool), never the host's. */
+#define FW_PRINTENV "fw_printenv"
+#define FW_SETENV   "fw_setenv"
 
 static unsigned env_mb(const char *name)
 {

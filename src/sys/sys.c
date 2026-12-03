@@ -255,7 +255,14 @@ static int real_run(const char *const *argv, const char *input, int timeout_s, c
 {
     char prog[512];
     if (cap) out[0] = 0;
-    if (which(argv[0], prog, sizeof prog) < 0) {
+    /* Under a test's root the U-Boot tools are that root's own, never the
+     * host's: theirs would read and write the build machine's environment. */
+    if (sys_root()[0] && (!strcmp(argv[0], "fw_printenv") || !strcmp(argv[0], "fw_setenv"))) {
+        if (access(sys_uboot_tool(argv[0], prog, sizeof prog), X_OK) < 0) {
+            snprintf(out, cap, "%s: not found", argv[0]);
+            return 127;
+        }
+    } else if (which(argv[0], prog, sizeof prog) < 0) {
         snprintf(out, cap, "%s: not found", argv[0]);
         return 127;
     }
@@ -509,3 +516,19 @@ int sys_run(char *out, size_t cap, int timeout_s, const char *prog, ...)
 }
 
 int sys_have(const char *prog) { return g_ops.have(prog); }
+
+const char *sys_uboot_tool(const char *name, char *out, size_t cap)
+{
+    static const char *const dirs[] = { "/usr/sbin", "/sbin", "/usr/bin", "/bin" };
+    char rel[64];
+    if (!sys_root()[0]) {
+        snprintf(out, cap, "%s", name);
+        return out;
+    }
+    for (size_t i = 0; i < sizeof dirs / sizeof dirs[0]; ++i) {
+        snprintf(rel, sizeof rel, "%s/%s", dirs[i], name);
+        if (access(sys_path(out, cap, rel), X_OK) == 0) return out;
+    }
+    snprintf(rel, sizeof rel, "/usr/sbin/%s", name);
+    return sys_path(out, cap, rel);
+}
