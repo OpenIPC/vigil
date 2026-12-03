@@ -8,11 +8,12 @@ The generic platform with VIGIL_GENERIC_ZERO=1 says it encodes its screen
 (hal_generic.c: grey bars and a moving white band as I_PCM H.264). Checked:
 off by default (the API says so, /ch0 answers 404); switched on through
 the API it runs at the size asked, /api/v1/system/zero_stream counts its
-pictures; RTSP /ch0 decodes with ffmpeg at that size, the band where the
-platform drew it; /ch0/sub and a playback of /ch0 are refused; the web
+pictures; RTSP /ch0 (with a login) decodes with ffmpeg at that size, the
+band where the platform drew it; /ch0/sub and a playback of /ch0 are refused; the web
 interface's /live plays camera 0 (the screen) as fMP4 that ffprobe
 decodes, for a user with the remote permission only; a size the platform
-does not take is refused with a reason; switched off it is gone.
+does not take is refused with a reason; rtsp_server.auth counts at once,
+off and on; switched off it is gone.
 """
 import json
 import os
@@ -50,7 +51,7 @@ def run(tmp, wport, rport):
     check(w.login("root", "testpw") == 303, "root logs in to the web interface")
     st, d = w.api("GET", "/system/zero_stream")
     check(st == 200 and d and d.get("state") == "off", "off by default (%s %s)" % (st, d))
-    rc, out = rtsp_status("rtsp://127.0.0.1:%d/ch0" % rport)
+    rc, out = rtsp_status("rtsp://root:testpw@127.0.0.1:%d/ch0" % rport)
     check(rc != 0 and "404" in out, "rtsp /ch0 while off: 404 (%s)" % out)
 
     st, d = w.api("PUT", "/config/zero_channel", {"stream": True, "size": "320x180", "fps": 10})
@@ -61,12 +62,12 @@ def run(tmp, wport, rport):
           "running at 320x180 H.264, pictures counted (%s)" % d)
 
     # RTSP: decoded by ffmpeg, the platform's picture in it.
-    rc, out = rtsp_status("rtsp://127.0.0.1:%d/ch0" % rport)
+    rc, out = rtsp_status("rtsp://root:testpw@127.0.0.1:%d/ch0" % rport)
     check(rc == 0 and out == "h264,320,180", "rtsp /ch0: ffprobe sees H.264 320x180 (%s)" % out)
-    rc, out = rtsp_status("rtsp://127.0.0.1:%d/ch0/main" % rport)
+    rc, out = rtsp_status("rtsp://root:testpw@127.0.0.1:%d/ch0/main" % rport)
     check(rc == 0 and out == "h264,320,180", "rtsp /ch0/main too (%s)" % out)
     frame = tmp + "/ch0.gray"
-    r = subprocess.run(["ffmpeg", "-v", "error", "-rtsp_transport", "tcp", "-i", "rtsp://127.0.0.1:%d/ch0" % rport,
+    r = subprocess.run(["ffmpeg", "-v", "error", "-rtsp_transport", "tcp", "-i", "rtsp://root:testpw@127.0.0.1:%d/ch0" % rport,
                         "-frames:v", "3", "-f", "rawvideo", "-pix_fmt", "gray", "-y", frame],
                        capture_output=True, text=True, timeout=30)
     ok = r.returncode == 0 and os.path.getsize(frame) == 3 * 320 * 180
@@ -78,9 +79,9 @@ def run(tmp, wport, rport):
         # a white band at most 16 wide over the bars, the first one dark
         ok = 1 <= len(band) <= 20 and min(row) < 40
     check(ok, "rtsp /ch0 decodes, the platform's picture in it (%s)" % (r.stderr.strip()[-200:] or "band"))
-    rc, out = rtsp_status("rtsp://127.0.0.1:%d/ch0/sub" % rport)
+    rc, out = rtsp_status("rtsp://root:testpw@127.0.0.1:%d/ch0/sub" % rport)
     check(rc != 0, "rtsp /ch0/sub refused (%s)" % out)
-    rc, out = rtsp_status("rtsp://127.0.0.1:%d/playback/ch0?starttime=20260101T000000Z" % rport)
+    rc, out = rtsp_status("rtsp://root:testpw@127.0.0.1:%d/playback/ch0?starttime=20260101T000000Z" % rport)
     check(rc != 0, "a playback of /ch0 refused: it is never recorded (%s)" % out)
     st, d = w.api("GET", "/system/zero_stream")
     check(st == 200 and d.get("state") == "running", "still running after the clients left")
@@ -117,6 +118,15 @@ def run(tmp, wport, rport):
     # for RTSP), which ends every session: root logs in again.
     check(w.login("root", "testpw") == 303, "root logs in again")
 
+    # rtsp_server.auth counts as soon as it is saved, either way.
+    st, d = w.api("PUT", "/config/rtsp_server", {"port": rport, "auth": False})
+    check(st == 200, "RTSP logins switched off (%s %s)" % (st, d))
+    check(wait_for(lambda: "failed: 401" not in rtsp_status("rtsp://127.0.0.1:%d/ch0" % rport)[1], 10),
+          "RTSP logins off: no 401 any more")
+    st, d = w.api("PUT", "/config/rtsp_server", {"port": rport, "auth": True})
+    check(wait_for(lambda: "failed: 401" in rtsp_status("rtsp://127.0.0.1:%d/ch0" % rport)[1], 10),
+          "RTSP logins on again: 401 without one")
+
     st, d = w.api("PUT", "/config/zero_channel", {"stream": True, "size": "1280x720", "fps": 10})
     check(st == 200, "a larger size saved (%s %s)" % (st, d))
     d = wait_for(lambda: (lambda r: r[1] if r[1] and r[1].get("state") == "failed" else None)(
@@ -127,7 +137,7 @@ def run(tmp, wport, rport):
     d = wait_for(lambda: (lambda r: r[1] if r[1] and r[1].get("state") == "off" else None)(
         w.api("GET", "/system/zero_stream")), 10)
     check(d is not None, "switched off: off")
-    rc, out = rtsp_status("rtsp://127.0.0.1:%d/ch0" % rport)
+    rc, out = rtsp_status("rtsp://root:testpw@127.0.0.1:%d/ch0" % rport)
     check(rc != 0 and "404" in out, "rtsp /ch0 gone (%s)" % out)
 
 
@@ -152,7 +162,7 @@ def main():
         f.write("record:\n  path: \"\"\n"
                 "api:\n  listen: \"\"\n  shadow: %s/shadow\n  users: %s/users.yaml\n"
                 "web:\n  listen: \"127.0.0.1:%d\"\n"
-                "rtsp_server:\n  port: %d\n  auth: false\n"
+                "rtsp_server:\n  port: %d\n"
                 "onvif_server:\n  enabled: false\nnetip_server:\n  enabled: false\n" % (tmp, tmp, wport, rport))
     log_path = tmp + "/vigild.log"
     log = open(log_path, "w")

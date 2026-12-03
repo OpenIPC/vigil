@@ -2326,11 +2326,16 @@ static void unserve(void)
     close_fd(&g_wake[1]);
 }
 
+/* The main thread's: g_cfg_gen is the server thread's own (read_config).
+ * Marking a generation read here, as this did, kept the thread from
+ * taking that generation's auth and max_clients whenever the main thread's
+ * rtsp_server_apply came first: a changed auth did not count until the
+ * next restart. */
 static int read_section(config_rtsp_server_t *rs)
 {
     vigil_config_t *cfg = malloc(sizeof *cfg);
     if (!cfg) return -1;
-    g_cfg_gen = config_get(cfg);
+    config_get(cfg);
     *rs = cfg->rtsp_server;
     free(cfg);
     return 0;
