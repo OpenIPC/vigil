@@ -230,6 +230,7 @@ void kvm_attach(lv_display_t *disp)
     g.key_mode = o == LV_OPA_COVER;
     g.key = (uint32_t)c.red << 16 | (uint32_t)c.green << 8 | c.blue;
     pthread_mutex_unlock(&g.lock);
+    vg_log("web: the Console shows this screen, %ux%u", g.w, g.h);
     for (int i = 0; i < 256; ++i) {
         int y = (i - 16) * 255 / 219, u = (i - 128) * 255 / 224 + 128;
         g.lut_y[i] = (unsigned char)(y < 0 ? 0 : y > 255 ? 255 : y);

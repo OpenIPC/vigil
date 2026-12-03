@@ -1025,7 +1025,9 @@ static int start_at(const char *listen)
     api_session_check(web_session_alive);
     api_mount(g_ctx);
     web_live_mount(g_ctx);
-    vg_log("web: web interface on %s%s", cfg.listen, kvm_available() ? "" : " (no screen here: no zero channel)");
+    /* Not whether the Console has a screen: the display comes up after the
+     * web server, and kvm_attach says so when it does. */
+    vg_log("web: web interface on %s", cfg.listen);
     return 0;
 }
 
