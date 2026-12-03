@@ -72,6 +72,8 @@ enum {
     RCF_GAPS      = 1u << 1,            /* a fragment follows a gap (spans need its fragment table) */
     RCF_RECOVERED = 1u << 2,            /* closed by the recovery after a power cut */
     RCF_AUDIO     = 1u << 3,            /* its init has the camera's sound as track 2 */
+    RCF_SEGS      = 1u << 4,            /* a segment starts inside it (REC_FRAG_SEG: its fragment table says where) */
+    RCF_EVENT     = 1u << 5,            /* fragments of it recorded for an event (REC_FRAG_EVENT) */
 };
 
 typedef struct {
@@ -124,7 +126,13 @@ int  rec_jrec_decode(rec_jrec_t *j, uint64_t pool_id, const uint8_t in[REC_JREC]
 /* ---- fragment entry ---- */
 #define REC_FRAG_KEY 0x80000000u        /* starts with a keyframe */
 #define REC_FRAG_GAP 0x40000000u        /* follows a gap (a reconnect, a drop, a pause) */
-#define REC_FRAG_SIZE_MASK 0x3FFFFFFFu
+/* A recording's segment (record.block: what vendors call a file) starts
+ * with it, at a keyframe; and the segment it belongs to was recorded for
+ * an event rather than all the time. Recorders before them wrote 0 there:
+ * a fragment is never near 256 MiB (at most fragment_s, 10 s). */
+#define REC_FRAG_SEG   0x20000000u
+#define REC_FRAG_EVENT 0x10000000u
+#define REC_FRAG_SIZE_MASK 0x0FFFFFFFu
 typedef struct {
     uint32_t t_ms;                      /* from the chunk's start */
     uint32_t dur_ms;

@@ -466,11 +466,9 @@ static void rec_depth(ui_rec_depth_t *out)
         out->g[k].cams = g->cams;
         out->g[k].size = g->size;
         out->g[k].bytes_day = g->bytes_day;
-        out->g[k].disk_day = g->disk_day;
         out->g[k].days = g->days;
     }
     out->bytes_day = d->bytes_day;
-    out->block_min = d->block_s / 60;
     free(d);
 }
 

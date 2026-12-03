@@ -231,10 +231,11 @@ void config_to_store(const vigil_config_t *c, rec_store_cfg_t *rc)
     rc->pool.chunk_mb = (unsigned)c->record.chunk_mb;
     rc->pool.pool_mb = (unsigned)c->record.pool_mb;
     rc->pool.fragment_s = (unsigned)c->record.fragment_s;
-    rc->pool.block_s = !strcmp(c->record.block, "time") && c->record.block_min > 0 ? (unsigned)c->record.block_min * 60 : 0;
     rc->pool.flush_s = (unsigned)c->record.flush_s;
     rc->pool.index_save_s = (unsigned)c->record.index_save_s;
     rc->pre_s = c->record.pre_s > 0 ? (unsigned)c->record.pre_s : 0;
+    if (!strcmp(c->record.block, "size")) rc->seg_bytes = c->record.block_mb > 0 ? (uint64_t)c->record.block_mb << 20 : 0;
+    else rc->seg_s = c->record.block_min > 0 ? (unsigned)c->record.block_min * 60 : 0;
     rc->pool.stop_when_full = !strcmp(c->record.on_full, "stop");
     snprintf(rc->pool.snap_path, sizeof rc->pool.snap_path, "%s", c->snapshot.path);
     /* Snapshots kept on a disk group's disks (snap_where.h): every pool

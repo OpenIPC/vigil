@@ -561,7 +561,7 @@ typedef struct {
     char     name[24];
     int      redundant;
     unsigned cams;                      /* bit c: CAMc+1 */
-    unsigned long long size, bytes_day, disk_day;
+    unsigned long long size, bytes_day;
     double   days;                      /* 0: not known (no pool ready, nothing coming) */
 } ui_depth_grp_t;
 typedef struct {
@@ -570,7 +570,6 @@ typedef struct {
     int      ng;
     ui_depth_grp_t g[UI_DEPTH_GROUPS];
     unsigned long long bytes_day;
-    unsigned block_min;                 /* blocks by time; 0 by size */
 } ui_rec_depth_t;
 
 /* Disk Maintenance: a disk's SMART (sys_smart.h), as the page shows it. */
@@ -939,6 +938,7 @@ typedef struct {
     int                cam, stream;
     unsigned long long from_us, to_us, bytes;   /* bytes: an estimate */
     unsigned           events;
+    int                event;           /* its segment recorded for an event; 0 continuous */
 } ui_bak_row_t;
 
 typedef struct {
@@ -949,7 +949,7 @@ typedef struct {
 } ui_bak_dest_t;
 
 typedef struct {
-    const ui_bak_row_t *rows;           /* the spans chosen */
+    const ui_bak_row_t *rows;           /* the segments chosen */
     int                 n;
     unsigned            events;         /* 0: as they are; else only around these */
     int                 layout, gaps, eject, force;
@@ -983,8 +983,8 @@ typedef struct {
     int (*faststart)(void);             /* classic MP4 (index first) can be made */
     /* Days of a month with video on any of `cams` (bit cam-1). 0, or -1. */
     int (*days)(unsigned cams, int stream, int year, int month, uint32_t *mask);
-    /* The spans of `cams` in [from, to), at most `max`; how many there
-     * are (may be more than max), or -1 (no recordings here). */
+    /* The segments (record.block) of `cams` in [from, to), at most `max`;
+     * how many there are (may be more than max), or -1 (no recordings here). */
     int (*search)(unsigned cams, int stream, unsigned long long from_us, unsigned long long to_us, unsigned events,
                   ui_bak_row_t *out, int max);
     int (*dests)(ui_bak_dest_t *out, int max);              /* usable first */

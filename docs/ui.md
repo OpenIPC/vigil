@@ -624,15 +624,14 @@ page says P2P is not available.
 
 **Storage** (also the context menu's Record). *Basic*: when the disk is
 full (Overwrite: the oldest recordings make room; Stop: recording stops
-until there is room), the segment length in minutes (the file keeps
-`record.segment` in seconds; a value that is not whole minutes is shown
-rounded with what is stored, and kept unless changed), **Block size**
-(a drop-down, Size or Time, and the number it takes beside it: with Size
-the chunks' megabytes, `record.chunk_mb`, which a pool made after the
-change takes, a pool made before keeping its own; with Time the minutes
-after which a chunk is closed too, `record.block_min`, its unused rest
-free again when the chunk is reused: `record.block`, docs/recording.md
-"Blocks by time"; each number kept while the other is shown) and the event
+until there is room), right after it **Block size**: a drop-down, Time
+or Size, and the number it takes beside it, minutes (1..120,
+`record.block_min`, default 60) or MB (16..8192, `record.block_mb`,
+default 1024), each kept while the other is shown: the length or size
+of a recording's segments, what Playback's Files, Backup's results and
+its files are (`record.block`, docs/recording.md "Segments"); its help
+says so, and that a segment also ends where recording stops and where
+it changes from continuous to event recording. Then the event
 images' share (`record.images_pct`, % of the disk): settings only. There is
 no recording directory to set: recording goes onto each disk, array or
 share set to Record in *Disk Manager*, into a directory of its own there
@@ -819,7 +818,7 @@ share is a row of *Disk Manager*, to be set to Record there.
 
 ![Storage, Record Mode: every main stream Manual, channel 2's sub stream Auto before its camera, CAM1's snapshots Off](../tests/ui/storage_record_mode.png)
 
-![Storage, Basic: blocks by time, 15 minutes](../tests/ui/storage_basic_block_time.png)
+![Storage, Basic: segments by size, 512 MB](../tests/ui/storage_basic_block_size.png)
 
 ![Storage, Disk Manager: the estimated depth under the list](../tests/ui/storage_disks_depth.png)
 
@@ -1082,8 +1081,10 @@ chosen filled with the accent colour, the days picked outlined in white,
 today in grey; a click picks a day, a second click the last day of a
 range), the hours (From, To,
 HH:MM), and **Search**. On the right, what was found: a row per
-recorded span (camera, date once per day, start and end, length, size
-from the chunk table), all ticked at first; a click on a row ticks or
+segment of a recording (`record.block`, docs/recording.md "Segments":
+camera, date once per day, start and end, length, size, and its kind,
+Continuous or Event, with the event types in it), all ticked at first;
+each one becomes a file of its own; a click on a row ticks or
 unticks it, Choose all / Choose none. Under the list the total chosen,
 the destination (the mounted disks and the network storage, with their
 filesystem and free room; the recording disk last, and only after a
@@ -1220,6 +1221,11 @@ panel and taller rows, had 960x548).
     the chosen tile's camera and stream to the first USB disk or share
     that is not the recording disk: a job BACKUP's Jobs follows (the
     `backup` permission). The range is shaded on the tracks.
+  - **Files**: the chosen tile's camera's segments of the day in the
+    stream it plays (`record.block`, docs/recording.md "Segments"), as a
+    recorder lists its files: start and end, size, kind (Continuous or
+    Event, with the kinds of the events in it); the one playing is
+    marked; a click plays one from its start. The first 288 of a day.
   - **Stream**: the chosen tile's camera plays **Auto**, **Main** or
     **Sub** (the button says what Auto plays: "Auto (sub)"). Auto is the
     sub-stream where that day has it recorded (`record_sub`) when two to

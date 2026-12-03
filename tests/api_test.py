@@ -353,11 +353,21 @@ def main():
         im = rs.get("images", {}) if st == 200 else {}
         check(ok and im.get("percent") == 1 and im.get("detections") == 0 and im.get("path", "").endswith("vigil-images"),
               "record/status: the images share, empty: %s" % im)
-        # The estimated depth: the recorded channels, the groups, blocks by size.
+        # The estimated depth: the recorded channels, the groups.
         st, _, dp = api.json("GET", "/api/v1/record/depth")
-        check(st == 200 and dp.get("block") == "size" and isinstance(dp.get("cameras"), list) and
+        check(st == 200 and "block" not in dp and isinstance(dp.get("cameras"), list) and
               isinstance(dp.get("groups"), list) and len(dp["groups"]) >= 1 and "gb_per_day" in dp,
               "record/depth: %s %s" % (st, dp))
+        # The segments (record.block): the 60-minute default, the query's answer.
+        blk = [f for f in secs.get("record", {}).get("fields", []) if f["key"] in ("block", "block_min", "block_mb")]
+        check(len(blk) == 3 and blk[0]["default"] == "time" and blk[1]["default"] == 60 and blk[1]["max"] == 120 and
+              blk[2]["default"] == 1024, "schema: record.block, block_min, block_mb (%s)" % blk)
+        st, _, sg = api.json("GET", "/api/v1/record/segments?camera=1&from=%d&to=%d" % (time.time() - 3600, time.time()))
+        check(st == 200 and isinstance(sg.get("segments"), list) and sg.get("camera") == 1 and
+              all(set(x) >= {"from", "to", "bytes", "kind", "events"} for x in sg["segments"]),
+              "record/segments: %s %s" % (st, sg))
+        st, _, _ = api.json("GET", "/api/v1/record/segments?camera=1")
+        check(st == 400, "record/segments without a range: 400 (%s)" % st)
         st, _, doc = api.json("GET", "/api/v1/ai/images?from=%d&to=%d" % (time.time() - 60, time.time() + 5))
         check(st == 200 and doc == {"images": [], "total": 0}, "ai/images: none (%s %s)" % (st, doc))
         st, _, _ = api.json("GET", "/api/v1/ai/images/20261129000001/image")

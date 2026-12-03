@@ -195,6 +195,7 @@ def run(vigild, data, secs, here, tmp, procs):
     c1s = [x for x in spans if x["camera"] == 1]
     check(len(c1s) == 2 and len([x for x in spans if x["camera"] == 2]) == 1 and all(x["bytes"] > 0 for x in spans),
           "search: CAM1 in two spans around its gap, CAM2 in one, with sizes")
+    check(all(x.get("kind") == "continuous" for x in spans), "search: each a continuous segment")
     check(c1s and t_gap - 6 < c1s[0]["to"] <= t_gap + 1, "CAM1's first span ends at the gap")
     st, s = api.json("GET", "/api/v1/backup/search?cameras=1&events=motion&from=%.3f&to=%.3f" % (frm, to))
     ev = s["spans"] if st == 200 else []
@@ -215,12 +216,14 @@ def run(vigild, data, secs, here, tmp, procs):
               (what, p["errors"][:200]))
         return p
 
-    # ---- the whole range, gaps kept: one file a camera
+    # ---- the whole range: a file a segment (record.block); CAM1's gap
+    # (its camera away) ends one, so CAM1 has two, CAM2 one
     job = run_job(api, {"cameras": [1, 2], "from": frm, "to": to, "dest": usb})
     if job:
         fs = files_of(job)
-        check(job["state"] == "done" and len(fs) == 2 and job["files_done"] == 2,
-              "keep: done, 2 files (%s: %s)" % (job["state"], job["message"]))
+        check(job["state"] == "done" and len(fs) == 3 and job["files_done"] == 3 and
+              len([f for f in fs if f["camera"] == 1]) == 2,
+              "keep: done, 3 files, CAM1's two (%s: %s)" % (job["state"], job["message"]))
         names = [f["name"] for f in fs]
         check(any(n.startswith("CAM1_Front-gate_") for n in names) and any(n.startswith("CAM2_Yard_") for n in names),
               "named CAM<n>_<name>_<start>-<end>.mp4: %s" % names)
@@ -231,9 +234,12 @@ def run(vigild, data, secs, here, tmp, procs):
             # the edit list starts the picture at the span's start; gaps on the clock
             check(-4.5 <= p["start"] <= 0.1 and abs(p["duration"] + p["start"] - rng) < 4.5,
                   "keep CAM%d: lasts its range (%.2f of %.2f s)" % (f["camera"], p["duration"], rng))
-            check(abs(p["frames"] / 25.0 - recorded[f["camera"]]) < 5,
-                  "keep CAM%d: %d frames for %.1f s recorded" % (f["camera"], p["frames"], recorded[f["camera"]]))
-        keep_frames = {f["camera"]: probe(os.path.join(usb, "vigil-backup", f["name"]))["frames"] for f in fs}
+        keep_frames = {}
+        for f in fs:
+            keep_frames[f["camera"]] = keep_frames.get(f["camera"], 0) + \
+                probe(os.path.join(usb, "vigil-backup", f["name"]))["frames"]
+        for cam, n in keep_frames.items():
+            check(abs(n / 25.0 - recorded[cam]) < 5, "keep CAM%d: %d frames for %.1f s recorded" % (cam, n, recorded[cam]))
     else:
         keep_frames = {}
 
@@ -250,9 +256,10 @@ def run(vigild, data, secs, here, tmp, procs):
     job = run_job(api, {"cameras": [1], "from": frm, "to": to, "dest": usb, "gaps": "remove"})
     if job:
         fs = files_of(job)
-        p = check_file(fs[0], "remove") if fs else {"duration": 0, "frames": 0}
-        check(len(fs) == 1 and abs(p["duration"] - recorded[1]) < 5 and abs(p["frames"] - keep_frames.get(1, 0)) < 3,
-              "remove: the same frames, no gap: %.1f s for %.1f s recorded" % (p["duration"], recorded[1]))
+        ps = [check_file(f, "remove") for f in fs]
+        dur, frames = sum(p["duration"] for p in ps), sum(p["frames"] for p in ps)
+        check(len(fs) == 2 and abs(dur - recorded[1]) < 5 and abs(frames - keep_frames.get(1, 0)) < 3,
+              "remove: a file a segment, the same frames: %.1f s for %.1f s recorded" % (dur, recorded[1]))
 
     # ---- only around the event
     job = run_job(api, {"cameras": [1], "from": frm, "to": to, "dest": usb, "events": ["motion"], "pre": 5,

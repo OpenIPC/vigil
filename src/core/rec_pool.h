@@ -50,8 +50,6 @@ typedef struct {
     unsigned chunk_mb;                  /* for a new pool */
     unsigned pool_mb;                   /* the most the pool may take (0: the target less the reserve) */
     unsigned fragment_s;
-    unsigned block_s;                   /* a chunk is closed at the first keyframe this long after
-                                           its start (record.block time); 0: only when full */
     unsigned flush_s;                   /* 0: by the medium (rec_media_flush) */
     unsigned index_save_s;
     int      stop_when_full;
@@ -84,6 +82,8 @@ typedef struct {
 typedef struct {
     uint8_t        cam, stream;         /* 0-based camera */
     uint8_t        key, gap;            /* gap: data was dropped or the stream stopped before it */
+    uint8_t        seg;                 /* a keyframe that starts a segment (rec_store.c, record.block) */
+    uint8_t        event;               /* its segment is recorded for an event, not all the time */
     vg_codec_t     codec;
     uint64_t       pts_us, wall_us;
     const uint8_t *data;
@@ -148,7 +148,7 @@ typedef struct {
     uint8_t    ps[3][REC_PS_BYTES];
     uint16_t   ps_len[3];
     /* the fragment being written */
-    int        frag_open, frag_key, frag_gap;
+    int        frag_open, frag_key, frag_gap, frag_seg, frag_event;
     uint32_t   frag_at, data_at, cursor, reserve_n;
     rec_wsamp_t *smp;
     uint32_t   n_smp, cap_smp;
@@ -158,7 +158,7 @@ typedef struct {
     uint32_t   nfrag, cap_frag, journaled;
     rec_event_t *ev;                    /* events for vgix (under mu) */
     uint32_t   nev, cap_ev;
-    int        dirty, need_key, gap_next;
+    int        dirty, need_key, gap_next, seg_next;
     time_t     last_au;
     /* The camera's sound: the latest frames' format (a_known); the open
      * chunk's track (a_chunk, a_cinfo); sound of another format waiting

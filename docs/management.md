@@ -430,9 +430,11 @@ flash, RAM or read-only; the root filesystem only with
 `record.allow_rootfs`). On vfat a file stays under 4 GiB (4 GiB less
 64 MiB, for the moov of a classic MP4); a smaller size can be asked for.
 
-**A job** looks the recordings up first (the spans in each range, or the
-windows around the events asked for), plans the files (one per run of
-spans with no other recorded video between them, or one per span), refuses
+**A job** looks the recordings up first (the segments in each range,
+`record.block`: [recording.md](recording.md#segments), or the windows
+around the events asked for), plans the files (each segment a file of its
+own; within one, a file per run of windows with no other recorded video
+between them, or one per window), refuses
 to start when the estimate does not fit in the free room, then writes
 them one after the other: `<name>.part`, synced and renamed when complete.
 A file is cut at a fragment where the size limit or a change of the

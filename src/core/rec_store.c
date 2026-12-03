@@ -42,8 +42,18 @@ enum { LANE_MAIN = 0, LANE_COPY = 1, LANES };
 /* A stream as its session thread sees it: dropping to a keyframe, a gap to mark. */
 typedef struct {
     int      drop, gap;
+    int      seg;                       /* a segment's first AU was dropped: the next one queued starts it */
     uint64_t dropped, run;              /* AUs dropped in all, and in this drop */
 } sess_t;
+
+/* A stream's segment (rec_store_cfg_t.seg_s, seg_bytes): marked on the
+ * AUs before they are queued, so every copy and every target has the
+ * same ones. */
+typedef struct {
+    int      open;                      /* 0: the next keyframe starts one */
+    int      kind, want;                /* its kind; the kind asked for now (rec_store_kind) */
+    uint64_t start_us, bytes;
+} segst_t;
 
 typedef struct {
     int              slot, used;
@@ -88,6 +98,7 @@ static struct {
     pthread_mutex_t qmu;
     pthread_cond_t  done;
     sess_t          sess[LANES][REC_CAMS][REC_STREAMS];
+    segst_t         seg[REC_CAMS][REC_STREAMS];
     int8_t          route[LANES][REC_CAMS][REC_STREAMS];   /* target slot, -1 none */
     int8_t          cam_group[LANES][REC_CAMS][REC_STREAMS]; /* group, -1 none */
     uint32_t        gslots[REC_GROUPS];                     /* the slots of a group */
@@ -402,6 +413,41 @@ static qitem_t *item_copy(const qitem_t *it)
     return c;
 }
 
+/* An AU of a stream about to be queued, in the order they are: whether
+ * it starts a segment (a keyframe, the segment's time or size reached,
+ * or none open), and its segment's kind. Under qmu. */
+static void seg_mark(rec_au_t *a)
+{
+    segst_t *s = &g.seg[a->cam][a->stream];
+    if (a->key) {
+        int cut = !s->open || s->kind != s->want;
+        if (!cut && g.cfg.seg_s && a->wall_us >= s->start_us + (uint64_t)g.cfg.seg_s * 1000000) cut = 1;
+        if (!cut && g.cfg.seg_bytes && s->bytes >= g.cfg.seg_bytes) cut = 1;
+        if (cut) {
+            a->seg = 1;
+            s->open = 1;
+            s->kind = s->want;
+            s->start_us = a->wall_us;
+            s->bytes = 0;
+        }
+    }
+    a->event = (uint8_t)s->kind;
+    s->bytes += a->len;
+}
+
+/* A queued AU goes, or is let go: a segment's mark it carried moves on
+ * to the next one queued. */
+static void seg_lost(sess_t *ss, const qitem_t *it)
+{
+    if (it->brk == ITEM_AU && !it->af && it->au.seg) ss->seg = 1;
+}
+static void seg_keep(sess_t *ss, qitem_t *it)
+{
+    if (it->brk != ITEM_AU || it->af) return;
+    if (ss->seg) it->au.seg = 1;
+    ss->seg = 0;
+}
+
 /* One lane of a stream (its group, or its copy): onto its target's
  * queue, a target chosen at a keyframe when it has none. Takes `it`.
  * 0 queued, 1 nowhere to record, -1 dropped. Under qmu. */
@@ -416,6 +462,7 @@ static int lane_put(int lane, int cam, int stream, int key, int discont, qitem_t
     if (*r < 0) {
         int t = key ? pick_target(g.cam_group[lane][cam][stream], -1, stream) : -1;
         if (t < 0) {
+            seg_lost(ss, it);
             free(it);
             return key ? 1 : -1;
         }
@@ -429,6 +476,7 @@ static int lane_put(int lane, int cam, int stream, int key, int discont, qitem_t
         ss->dropped++;
         ss->run++;
         t->dropped++;
+        seg_lost(ss, it);
         free(it);
         return -1;
     }
@@ -448,6 +496,7 @@ static int lane_put(int lane, int cam, int stream, int key, int discont, qitem_t
         ss->dropped++;
         ss->run++;
         t->dropped++;
+        seg_lost(ss, it);
         free(it);
         return -1;
     }
@@ -457,6 +506,7 @@ static int lane_put(int lane, int cam, int stream, int key, int discont, qitem_t
     ss->drop = 0;
     it->au.gap = (uint8_t)(ss->gap || discont);
     ss->gap = 0;
+    seg_keep(ss, it);
     q_append(t, it);
     pthread_cond_signal(&t->qcond);
     return 0;
@@ -513,6 +563,7 @@ static void pre_lane(int lane, int cam, int stream, qitem_t *it)
     if (*r < 0) {
         int t = key ? pick_target(g.cam_group[lane][cam][stream], -1, stream) : -1;
         if (t < 0) {
+            seg_lost(ss, it);
             item_free(it);
             return;
         }
@@ -526,6 +577,7 @@ static void pre_lane(int lane, int cam, int stream, qitem_t *it)
             ss->drop = 1;
             ss->gap = 1;
         }
+        seg_lost(ss, it);
         item_free(it);
         return;
     }
@@ -533,6 +585,7 @@ static void pre_lane(int lane, int cam, int stream, qitem_t *it)
         ss->drop = 0;
         it->au.gap = (uint8_t)(ss->gap || it->au.gap);
         ss->gap = 0;
+        seg_keep(ss, it);
     }
     it->pre = 1;
     t->qpre += out;
@@ -574,6 +627,8 @@ static void pre_flush(int cam, int stream)
     if (rec_pre_tail(&g.pre, cam, stream)) return;     /* recording already */
     rec_list_t l = { 0 };
     rec_pre_flush(&g.pre, cam, stream, SIZE_MAX, &l);
+    for (qitem_t *it = l.head; it; it = it->next)
+        if (it->brk == ITEM_AU && !it->af) seg_mark(&it->au);
     pre_deliver_list(cam, stream, &l);
 }
 
@@ -587,6 +642,7 @@ static int st_pre_at(int cam, int stream, const vg_au_t *au, uint64_t wall_us)
     pthread_once(&g.once, init_once);
     if (cam < 0 || cam >= REC_CAMS || stream < 0 || stream >= REC_STREAMS) return 1;
     pthread_mutex_lock(&g.qmu);
+    g.seg[cam][stream].open = 0;            /* not recorded now: the next recording is a segment of its own */
     int accept = atomic_load(&g.any_accept);
     if (!accept) rec_pre_drop(&g.pre, cam, stream);
     int tail = accept && rec_pre_tail(&g.pre, cam, stream) && !au->key;
@@ -643,6 +699,7 @@ static int st_put_at(int cam, int stream, const vg_au_t *au, uint64_t wall_us)
     qitem_t *it = (qitem_t *)((uint8_t *)a - offsetof(qitem_t, au));
     pthread_mutex_lock(&g.qmu);
     pre_flush(cam, stream);
+    seg_mark(&it->au);
     qitem_t *copy = g.cam_group[LANE_COPY][cam][stream] >= 0 ? item_copy(it) : NULL;
     int main_on = g.cam_group[LANE_MAIN][cam][stream] >= 0;
     int rc = main_on ? lane_put(LANE_MAIN, cam, stream, au->key, au->discont, it) : 1;
@@ -719,6 +776,7 @@ static void st_break(int cam, int stream)
     if (cam < 0 || cam >= REC_CAMS || stream < 0 || stream >= REC_STREAMS) return;
     pthread_mutex_lock(&g.qmu);
     rec_pre_drop(&g.pre, cam, stream);
+    g.seg[cam][stream].open = 0;
     pthread_mutex_unlock(&g.qmu);
     if (!atomic_load(&g.any_accept)) return;
     pthread_mutex_lock(&g.qmu);
@@ -1997,5 +2055,14 @@ int rec_store_put_at(int cam, int stream, const vg_au_t *au, uint64_t wall_us)
 }
 int rec_store_put_audio(int cam, int stream, const vg_audio_t *a) { return st_put_audio(rec_ids_store(cam), stream, a); }
 void rec_store_break(int cam, int stream) { st_break(rec_ids_store(cam), stream); }
+void rec_store_kind(int cam, int stream, int event)
+{
+    pthread_once(&g.once, init_once);
+    cam = rec_ids_store(cam);
+    if (cam < 0 || cam >= REC_CAMS || stream < 0 || stream >= REC_STREAMS) return;
+    pthread_mutex_lock(&g.qmu);
+    g.seg[cam][stream].want = !!event;
+    pthread_mutex_unlock(&g.qmu);
+}
 void rec_store_event_at(int cam, int type, int active, uint64_t us) { st_event_at(rec_ids_store(cam), type, active, us); }
 void rec_store_plate_at(int cam, const plate_t *pl, uint64_t us) { st_plate_at(rec_ids_store(cam), pl, us); }

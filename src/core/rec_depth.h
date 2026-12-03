@@ -5,10 +5,7 @@
  *
  * Each recorded stream's incoming rate (its long average, channel.h) is
  * taken as recorded all the time; a group's days are the size of its
- * pools, made whole, over what its cameras take of it a day. With blocks
- * by time (record.block) a chunk is taken whole however little of it a
- * stream fills, so a slow stream takes at least a chunk per block_s.
- * Quotas and the sub-streams' share are not counted: they share out the
+ * pools, made whole, over what its cameras take of it a day. Quotas and the sub-streams' share are not counted: they share out the
  * same days, they do not add any. */
 #ifndef REC_DEPTH_H
 #define REC_DEPTH_H
@@ -30,14 +27,11 @@ typedef struct {
     int      redundant;                 /* holds a copy of its cameras */
     uint32_t cams;                      /* bit c: channel c + 1 records here */
     uint64_t size;                      /* its pools' bytes, made whole; 0: none ready */
-    uint32_t chunk_bytes;               /* its pools' chunk; 0 not known */
     uint64_t bytes_day;                 /* its cameras' recorded streams, a day */
-    uint64_t disk_day;                  /* what they take of its pools a day (blocks by time) */
-    double   days;                      /* size / disk_day; 0: not known */
+    double   days;                      /* size / bytes_day; 0: not known */
 } rec_depth_grp_t;
 
 typedef struct {
-    unsigned        block_s;            /* record.block time: block_min * 60; 0 size */
     int             n_ch;
     rec_depth_ch_t  ch[REC_CAMS];
     int             n_groups;
@@ -45,8 +39,7 @@ typedef struct {
     uint64_t        bytes_day;          /* every channel's */
 } rec_depth_t;
 
-/* From ch[] (rec, kbps), g[] (cams, size, chunk_bytes) and block_s: the
- * rest. Pure. */
+/* From ch[] (rec, kbps) and g[] (cams, size): the rest. Pure. */
 void rec_depth_calc(rec_depth_t *d);
 
 /* All of it now: the channels' status, the store's groups and targets,

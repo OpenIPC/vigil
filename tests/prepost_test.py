@@ -205,6 +205,18 @@ def run(vigild, data, here, tmp, procs):
               "the events in their spans: %s" % [[round(x - s["from"], 2) for x in e] for s, e in zip(spans, evs)])
         check(evs[0] and evs[0][0] - a["from"] >= PRE - 0.1 and evs[1] and evs[1][0] - c["from"] >= PRE - 0.1,
               "each recording has pre_s of video before its event")
+    # Its segments (record.block): the recording that started again for the
+    # second event is a segment of its own, though the span goes on; each
+    # recorded for an event.
+    st, sg = api.json("GET", "/api/v1/record/segments?camera=1&from=%.3f&to=%.3f" % (ta - 60, t_end + 5))
+    segs = sg["segments"] if st == 200 else []
+    print("  CAM1 segments:", [(round(s["from"] - ta, 2), round(s["to"] - ta, 2), s["kind"], s["events"]) for s in segs])
+    check(len(segs) == 3 and len(spans) == 2 and all(s["kind"] == "event" and "motion" in s["events"] and s["bytes"] > 0
+                                                     for s in segs) and
+          abs(segs[0]["from"] - spans[0]["from"]) < 0.1 and abs(segs[1]["to"] - spans[0]["to"]) < 0.1 and
+          0 <= segs[1]["from"] - segs[0]["to"] < 0.5 and ta_end + POST - 1.2 <= segs[1]["from"] <= tb and
+          abs(segs[2]["from"] - spans[1]["from"]) < 0.1,
+          "CAM1: three event segments, the second from the second event's recording")
     # Its sub-stream: the same recordings, from its own pre-record buffer.
     st, sp = api.json("GET", "/api/v1/record/spans?camera=1&stream=sub&from=%.3f&to=%.3f" % (ta - 60, t_end + 5))
     subs = sp["spans"] if st == 200 else []
@@ -243,6 +255,13 @@ def run(vigild, data, here, tmp, procs):
     print("  CAM2 spans:", [(round(s["from"] - t_cm, 2), round(s["to"] - t_cm, 2)) for s in s2])
     check(len(s2) == 1 and s2[0]["from"] < t_cm - 5 and s2[0]["to"] > t_end - 3,
           "CAM2: one recording through C, M (%.1f s) and C" % (t_mc - t_cm))
+    # Its segments: recording stopped while it waited, so two, continuous.
+    st, sg = api.json("GET", "/api/v1/record/segments?camera=2&from=%.3f&to=%.3f" % (t_cm - 30, t_end + 5))
+    g2 = sg["segments"] if st == 200 else []
+    print("  CAM2 segments:", [(round(s["from"] - t_cm, 2), round(s["to"] - t_cm, 2), s["kind"]) for s in g2])
+    check(len(g2) == 2 and all(s["kind"] == "continuous" for s in g2) and 0 <= g2[1]["from"] - g2[0]["to"] < 0.5 and
+          t_cm - 1 <= g2[1]["from"] <= t_mc + 2,
+          "CAM2: a segment before it waited and one from its recording again, continuous")
     out = os.path.join(tmp, "cam2.mp4")
     frm, to = t_cm - 5, t_mc + 5
     st, _, body = api.call("GET", "/api/v1/record/export.mp4?camera=2&from=%.3f&to=%.3f" % (frm, to))

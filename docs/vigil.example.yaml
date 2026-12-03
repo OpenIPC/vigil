@@ -294,19 +294,23 @@ record:
   # made them, make room; stop: recording stops (event "REC disk full") until
   # there is room again. One of: overwrite, stop. Default overwrite.
   on_full: overwrite
+  # Block size: How a continuous recording is cut into segments, the items
+  # playback, search and backup list (each backed up as a file of its own):
+  # time, every block_min minutes; size, every block_mb MiB. A segment also
+  # ends where recording stops or its kind changes (continuous, event). Only a
+  # mark in the index: the pool's chunks are filled whole either way. One of:
+  # time, size. Default time.
+  block: time
+  # Block length (min): With block time: a segment ends at the first keyframe
+  # this long after it began. 1..120, default 60.
+  block_min: 60
+  # Block size (MiB): With block size: a segment ends at the first keyframe
+  # once it holds this much. 16..8192, default 1024.
+  block_mb: 1024
   # Chunk size (MiB): The pool's files, all this size, each one camera's
   # stream for a while (256 MiB: about 8 minutes at 4 Mbit/s). Set when the
   # pool is made; a pool keeps its own. 4..1024, default 256.
   chunk_mb: 256
-  # Block size: size: a chunk (block) is closed when it is full (chunk_mb);
-  # time: also after block_min minutes, so one holds at most that much of one
-  # camera's stream. What a chunk closed early leaves unused is free again
-  # when the chunk is reused (it is never shared): with low bitrates the disk
-  # then keeps fewer days. One of: size, time. Default size.
-  block: size
-  # Block time (min): With block time: the longest a chunk spans; it is closed
-  # at the first keyframe after it. 1..120, default 10.
-  block_min: 10
   # Pool size (MiB): The most the pool takes on the disk. 0: all of it but a
   # reserve (2%, at least 1 GiB, less on small media). A pool grows to a
   # larger value, never shrinks. 0..100000000, default 0.

@@ -79,6 +79,13 @@ typedef struct rec_store_cfg {
     rec_group_cfg_t groups[REC_GROUPS];
     unsigned       check_s, retry_s;    /* a mounted target looked at, one not there tried again (0: 5, 10) */
     unsigned       pre_s;               /* record.pre_s: kept before an event (rec_store_pre) */
+    /* A recording's segments (record.block, docs/recording.md "Segments"):
+     * a stream's segment ends at its first keyframe seg_s after the
+     * segment began, or once it holds seg_bytes; 0: not by that. A
+     * segment also begins where recording starts again (rec_store_break,
+     * rec_store_pre) and where its kind changes (rec_store_kind). */
+    unsigned       seg_s;
+    uint64_t       seg_bytes;
     /* Each channel's number in the store (rec_ids.h), 1-based; 0: its
      * own. groups[].cams and pool.quota[].cams are in store numbers. */
     int            ids[REC_CAMS];
@@ -114,6 +121,11 @@ int  rec_store_put_audio(int cam, int stream, const vg_audio_t *a);
 /* The stream stops (a reconnect, a pause): what comes next follows a gap.
  * Its pre-buffer is forgotten. */
 void rec_store_break(int cam, int stream);
+/* Why the stream is recorded now: 0 all the time (a continuous half
+ * hour, Record Mode manual), 1 for an event. A change starts a new
+ * segment at its next keyframe. The stream's own thread, before its
+ * rec_store_put. */
+void rec_store_kind(int cam, int stream, int event);
 
 /* Pre-record (record.pre_s, rec_pre.h): an AU of a stream that is not
  * recorded now but would be at an event (a motion slot waiting for one).
