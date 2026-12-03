@@ -3,7 +3,7 @@
  * driver): the GPU's decoder per channel, its video processor to compose,
  * DRM/KMS to show.
  *
- *   channel thread:  hal_dec_send -> libavcodec (the vaapi hwaccel: the CPU
+ *   channel thread:  hal_dec_send (x86/av_dec.c, the vaapi hwaccel: the CPU
  *                    reads the headers, the GPU decodes) -> the newest
  *                    picture, a VA surface, into the channel's slot of the
  *                    mosaic (mosaic.c)
@@ -37,10 +37,10 @@
 #include "hal.h"
 #include "hal_capture.h"
 #include "hal_analog.h"
-#include "hal_decoder.h"
 #include "hal_zero.h"
 #include "hal_display.h"
 #include "hal_audio.h"
+#include "av_dec.h"
 #include "kms.h"
 #include "mosaic.h"
 
@@ -64,17 +64,6 @@ static const hal_caps_t g_caps = {
     .zoom = 1,                          /* VPP's source rectangle (vpp_compose) */
 };
 
-typedef struct {
-    AVCodecContext *cc;
-    AVPacket       *pkt;
-    AVFrame        *fr;
-    vg_codec_t      codec;
-    int             first;              /* the first picture is still to come */
-    int             refused;            /* this decoder: not decodable on the GPU */
-    int             refused_told;       /* said, until a picture decodes (the core retries) */
-} chan_t;
-
-static chan_t       g_ch[MAX_CH];
 static AVBufferRef *g_hwdev;            /* the VA device every decoder shares */
 static VADisplay    g_dpy;
 static int          g_up;
@@ -431,21 +420,11 @@ static void va_mosaics_free(void)
 
 /* ---- platform ---------------------------------------------------------------- */
 
-/* libavcodec's own messages: errors only (a lossy network stream makes
- * plenty of warnings), with the decoder's name. */
-static void av_log_cb(void *avcl, int level, const char *fmt, va_list vl)
-{
-    if (level > AV_LOG_ERROR) return;
-    char line[512];
-    int pfx = 1;
-    av_log_format_line(avcl, level, fmt, vl, line, sizeof line, &pfx);
-    fprintf(stderr, "intel: libavcodec: %s", line);
-}
+static void put(int ch, AVFrame *f) { mosaic_put(ch, f); }
 
 int hal_init(unsigned w, unsigned h, const vg_mode_t *out)
 {
     (void)out;                                  /* the screen's size */
-    av_log_set_callback(av_log_cb);
     if (kms_open(w, h, "intel") < 0) return -1;
     /* The VA device on the render node of the card that drives the
      * monitor: decoding, composing and scanning out on one GPU. */
@@ -462,7 +441,13 @@ int hal_init(unsigned w, unsigned h, const vg_mode_t *out)
     fprintf(stderr, "intel: VA-API on %s: %s\n", node ? node : "?", vaQueryVendorString(g_dpy));
     free(node);
     kms_cursor_enable(1);
-    if (va_mosaics(w, h) < 0 || kms_start() < 0 || mosaic_start(&k_vpp, MAX_CH, w, h, COMPOSE_HZ) < 0) {
+    av_dec_cfg_t dc = { .tag = "intel", .api = "vaapi", .device = g_hwdev, .hw_format = AV_PIX_FMT_VAAPI,
+                        .max_ch = MAX_CH, .max_w = g_caps.dec_max_w, .max_h = g_caps.dec_max_h,
+                        .extra_frames = EXTRA_FRAMES, .put = put, .drop = mosaic_drop };
+    int mosaic = 0;
+    if (va_mosaics(w, h) < 0 || kms_start() < 0 || !(mosaic = mosaic_start(&k_vpp, MAX_CH, w, h, COMPOSE_HZ) == 0) ||
+        av_dec_init(&dc) < 0) {
+        if (mosaic) mosaic_stop();
         va_mosaics_free();
         kms_close();
         av_buffer_unref(&g_hwdev);
@@ -481,7 +466,7 @@ void hal_keep_screen(void) { g_keep_screen = 1; }
 
 void hal_shutdown(void)
 {
-    for (int i = 0; i < MAX_CH; ++i) hal_dec_close(i);
+    av_dec_shutdown();                  /* each decoder's tile dropped while the mosaic runs */
     if (g_up) {
         mosaic_stop();
         g_up = 0;
@@ -489,129 +474,6 @@ void hal_shutdown(void)
     if (!g_keep_screen) kms_close();
     va_mosaics_free();
     av_buffer_unref(&g_hwdev);
-}
-
-/* ---- decoder ------------------------------------------------------------------ */
-
-/* The GPU or nothing: libavcodec offers the software format when the
- * hwaccel cannot take the stream (a profile the GPU lacks), and asks again
- * without vaapi when its set-up fails. */
-static enum AVPixelFormat get_format(AVCodecContext *cc, const enum AVPixelFormat *fmts)
-{
-    for (const enum AVPixelFormat *f = fmts; *f != AV_PIX_FMT_NONE; ++f)
-        if (*f == AV_PIX_FMT_VAAPI) return *f;
-    chan_t *c = cc->opaque;
-    if (c) c->refused = 1;
-    if (c && !c->refused_told) {
-        c->refused_told = 1;
-        fprintf(stderr, "intel: decoder %d: %s profile %d is not decodable on this GPU; not decoding it in software\n",
-                (int)(c - g_ch), avcodec_get_name(cc->codec_id), cc->profile);
-    }
-    return AV_PIX_FMT_NONE;
-}
-
-void hal_dec_close(int ch)
-{
-    if (ch < 0 || ch >= MAX_CH) return;
-    chan_t *c = &g_ch[ch];
-    if (g_up) mosaic_drop(ch);
-    avcodec_free_context(&c->cc);
-    av_packet_free(&c->pkt);
-    av_frame_free(&c->fr);
-    c->codec = VG_CODEC_NONE;
-}
-
-void hal_dec_stats(hal_dec_stats_t *out)
-{
-    *out = (hal_dec_stats_t){ 0, MAX_CH, -1, -1 };
-    for (int i = 0; i < MAX_CH; ++i) out->open += g_ch[i].codec != VG_CODEC_NONE;
-}
-
-int hal_dec_open(int ch, vg_codec_t codec, const vg_stream_info_t *si)
-{
-    if (ch < 0 || ch >= MAX_CH || codec == VG_CODEC_NONE || !g_hwdev) return -1;
-    if (si->width > g_caps.dec_max_w || si->height > g_caps.dec_max_h) return -1;
-    hal_dec_close(ch);
-    chan_t *c = &g_ch[ch];
-    const AVCodec *dec = avcodec_find_decoder(codec == VG_CODEC_H264 ? AV_CODEC_ID_H264 : AV_CODEC_ID_HEVC);
-    if (!dec) return -1;
-    c->cc = avcodec_alloc_context3(dec);
-    c->pkt = av_packet_alloc();
-    c->fr = av_frame_alloc();
-    if (!c->cc || !c->pkt || !c->fr) goto fail;
-    c->cc->opaque = c;
-    c->cc->get_format = get_format;
-    c->cc->hw_device_ctx = av_buffer_ref(g_hwdev);
-    /* One thread: the CPU only parses, frame threads would only add
-     * latency and pictures held. */
-    c->cc->thread_count = 1;
-    c->cc->extra_hw_frames = EXTRA_FRAMES;
-    /* Cameras often state a level below what they send. */
-    c->cc->hwaccel_flags |= AV_HWACCEL_FLAG_IGNORE_LEVEL;
-    c->refused = 0;
-    if (avcodec_open2(c->cc, dec, NULL) < 0) goto fail;
-    c->codec = codec;
-    c->first = 1;
-    fprintf(stderr, "intel: decoder %d: %s %ux%u (vaapi)\n", ch,
-            codec == VG_CODEC_H264 ? "H.264" : "H.265", si->width, si->height);
-    return 0;
-fail:
-    hal_dec_close(ch);
-    return -1;
-}
-
-static void drain(int ch)
-{
-    chan_t *c = &g_ch[ch];
-    while (avcodec_receive_frame(c->cc, c->fr) == 0) {
-        if (c->fr->format != AV_PIX_FMT_VAAPI || c->fr->decode_error_flags ||
-            (c->fr->flags & AV_FRAME_FLAG_CORRUPT)) {
-            av_frame_unref(c->fr);
-            continue;
-        }
-        if (c->first) {
-            c->first = 0;
-            c->refused_told = 0;
-            fprintf(stderr, "intel: decoder %d: first picture %dx%d, decoded on the GPU\n", ch,
-                    c->fr->width, c->fr->height);
-        }
-        AVFrame *f = av_frame_alloc();
-        if (!f) {
-            av_frame_unref(c->fr);
-            continue;
-        }
-        av_frame_move_ref(f, c->fr);
-        mosaic_put(ch, f);
-    }
-}
-
-int hal_dec_send(int ch, const vg_au_t *au)
-{
-    if (ch < 0 || ch >= MAX_CH || !g_ch[ch].cc || au->len > INT32_MAX - AV_INPUT_BUFFER_PADDING_SIZE) return -1;
-    chan_t *c = &g_ch[ch];
-    if (c->refused) return -2;
-    if (av_new_packet(c->pkt, (int)au->len) < 0) return -1;
-    memcpy(c->pkt->data, au->data, au->len);
-    c->pkt->pts = au->pts_us ? (int64_t)au->pts_us : AV_NOPTS_VALUE;
-    if (au->key) c->pkt->flags |= AV_PKT_FLAG_KEY;
-    int rc = avcodec_send_packet(c->cc, c->pkt);
-    if (rc == AVERROR(EAGAIN)) {                /* output first, then it takes the packet */
-        drain(ch);
-        rc = avcodec_send_packet(c->cc, c->pkt);
-    }
-    av_packet_unref(c->pkt);
-    drain(ch);
-    /* get_format turned vaapi down: no packet will ever decode here. */
-    if (c->refused) return -2;
-    return rc < 0 ? -1 : 0;
-}
-
-void hal_dec_reset(int ch)
-{
-    if (ch < 0 || ch >= MAX_CH || !g_ch[ch].cc) return;
-    avcodec_flush_buffers(g_ch[ch].cc);
-    /* Do not keep showing the picture from before the reconnect. */
-    mosaic_drop(ch);
 }
 
 /* ---- capture: none --------------------------------------------------------------- */

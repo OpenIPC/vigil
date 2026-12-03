@@ -43,8 +43,9 @@ UI (main):       LVGL -> ARGB8888 buffer -> flip onto the UI plane above
   pre-multiplied alpha, tiles fully transparent); the mouse pointer is on
   the cursor plane, so moving it redraws nothing.
 - The KMS output, the UI plane and the compositor are the same code as on
-  Rockchip (`src/platform/drm/`); `src/platform/intel/hal_intel.c` brings
-  the decoder and VPP.
+  Rockchip (`src/platform/drm/`). The decoder is `src/platform/x86/av_dec.c`,
+  libavcodec's hwaccel on any device, given the VA device and the mosaic;
+  `src/platform/intel/hal_intel.c` brings those, and VPP.
 - The compositor sleeps while nothing changes: with no new pictures and no
   tile moved it neither composes nor flips.
 
@@ -186,6 +187,20 @@ The zero channel's video stream and JPEGs in hardware are not written for
 this platform yet (`hal_zero_caps` says so): the mosaic and the UI would be
 blended by VPP into one NV12 surface for VA-API's encoder.
 
+On a Core i3-N300 box (Alder Lake-N, UHD Graphics Gen12, display version
+13, i915 with its DMC, GuC and HuC firmware, iHD 26.1.2, Ubuntu 26.04,
+kernel 7.0), the same four cameras:
+
+- Every decoder on the GPU, 1280×720@60 on the monitor, the snapshot's
+  quad right. Display version 13 shows NV12 on two planes: the primary
+  takes Y and links an overlay (plane 4A) for UV (`planar: Linked to` in
+  `i915_display_info`); the UI is on the next overlay up, the pointer on
+  the cursor plane, which moved by exactly the mouse movement written
+  into its evdev device.
+- All four main streams recorded: 40 s of each exported through the API
+  decode with no error, nothing dropped.
+- Package power (RAPL) 0.79 W with vigild decoding, showing and recording
+  the four, 0.17 W without it; vigild 16% of one core.
+
 Not verified yet: more than 4 channels on the current code (above),
-other Intel generations (the code makes no Gen11-specific choice) and the
-xe kernel driver.
+other Intel generations and the xe kernel driver.

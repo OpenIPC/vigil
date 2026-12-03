@@ -111,7 +111,10 @@ comments; options override the file.
   through DRM/KMS (the output, the UI plane, the tiles and the compositor
   thread; the platform brings the decoder and the 2D engine): `rockchip`
   (MPP, RGA) and `intel` (libavcodec's vaapi hwaccel, VA-VPP). On `intel`
-  no stream is decoded on the CPU: one the GPU cannot take is refused.
+  no stream is decoded on the CPU: one the GPU cannot take is refused;
+  `src/platform/x86/` by the x86 platforms: `av_dec.c`, the decoder
+  through libavcodec's hwaccel whatever the device (the platform opens
+  it and takes each picture).
 - `src/platform/afe/` — a DVR board's analog video decoder chips (Nextchip
   NVP61xx/NVP19xx, Techpoint TP2823) over I2C, SoC-neutral (`docs/afe.md`); its set-up
   tables are register facts generated from the vendor drivers' source
