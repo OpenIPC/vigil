@@ -1067,6 +1067,21 @@ static cJSON *nas_entry_json(const vigil_config_t *c, int i, const mgmt_nas_stat
     const mgmt_nas_status_t *s = NULL;
     for (int k = 0; k < nst && !s; ++k)
         if (!strcmp(st[k].name, c->nas[i].name)) s = &st[k];
+    if (s && s->ftp) {
+        /* Not mounted: how its uploads go. */
+        cJSON *u = cJSON_AddObjectToObject(o, "upload");
+        cJSON_AddBoolToObject(u, "connected", s->up.connected);
+        cJSON_AddNumberToObject(u, "fails", s->up.fails);
+        cJSON_AddNumberToObject(u, "queued", s->up.queued);
+        cJSON_AddNumberToObject(u, "done", s->up.done);
+        cJSON_AddNumberToObject(u, "dropped", s->up.dropped);
+        add_time(u, "last_try", s->up.last_try);
+        add_time(u, "last_ok", s->up.last_ok);
+        cJSON_AddStringToObject(u, "last_file", s->up.last_file);
+        cJSON_AddStringToObject(u, "error", s->up.error);
+        cJSON_AddItemToObject(o, "status", svc_json(&s->st, 1));
+        return o;
+    }
     cJSON_AddStringToObject(o, "mount", mnt);
     cJSON_AddBoolToObject(o, "mounted", s && s->mounted);
     cJSON_AddStringToObject(o, "protocol", s && s->mounted ? s->proto : "");
@@ -1264,6 +1279,10 @@ static int nas(struct mg_connection *conn, const char *m, const char *rest)
     support_json(sup, "smb", "smb", 0);
     support_json(sup, "nfs3", "nfs", 3);
     support_json(sup, "nfs4", "nfs", 4);
+    /* FTP needs nothing of the kernel: a client of vigild's own. */
+    cJSON *ftp = cJSON_AddObjectToObject(sup, "ftp");
+    cJSON_AddBoolToObject(ftp, "ok", 1);
+    cJSON_AddStringToObject(ftp, "why", "");
     cJSON_AddStringToObject(d, "mount", MGMT_NAS_MOUNT);
     cJSON_AddNumberToObject(d, "max", CONFIG_NAS_MAX);
     vigil_config_t *c = malloc(sizeof *c);

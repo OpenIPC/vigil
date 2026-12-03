@@ -743,18 +743,25 @@ gigabytes their recordings take together and the most days any is kept
 channel's sub-stream is recorded at all is chosen on *Schedule*; the
 sub-streams' share of a full pool (`record.sub_share`) is set in the file
 or the API only. *Network Storage*: the shares (`nas[]`, up to 8), a row each: name, type
-(SMB, NFSv3, NFSv4), server and share, and state (mounted, with what
-mounted: `SMB 2.1`, `NFS 4.1`; or why not, in red), refreshed every 2 s.
+(SMB, NFSv3, NFSv4, FTP), server and share (`ftp://server[:port]/path`),
+and state (mounted, with what mounted: `SMB 2.1`, `NFS 4.1`; or why not,
+in red; an FTP share how many files went up, or why its uploads fail),
+refreshed every 2 s.
 Under the list **Add**, **Edit** and **Remove**; Edit and Remove act on
 the selected row (a click or Enter selects it), Remove asks first. Add and
-Edit open a window: **Type** (SMB / NFS) and **Name** at the top, and
+Edit open a window: **Type** (SMB / NFS / FTP) and **Name** at the top, and
 the type's fields below, swapped when the type changes: NFS has Server,
 Share, NFSv3 / NFSv4 (radio buttons) and Mount options; SMB has Server,
 Share, User, Password and **Guest**, which greys User and Password and
-logs in as the guest. A type (or NFS version) this kernel cannot mount is
+logs in as the guest; FTP has Server, **Port** (21), **Path**, User,
+Password, **Anonymous** (greys User and Password) and **Upload**:
+Snapshots and Event clips, both on for a new share. An FTP server is not
+mounted: snapshots and event clips are uploaded to it
+([recording.md](recording.md#uploads-to-ftp)). A type (or NFS version) this kernel cannot mount is
 said in one line in the window and OK is refused. **Test** mounts what the
 window holds, not saved, at a test directory, writes and reads a file and
-unmounts (a password left as it was is the saved one's); **OK** saves,
+unmounts (FTP: logs in, makes the path, writes a small file there and
+deletes it; a password left as it was is the saved one's); **OK** saves,
 **Cancel** closes. A click outside the window does not close it. A mounted
 share is a row of *Disk Manager*, to be set to Record there.
 
@@ -763,6 +770,8 @@ share is a row of *Disk Manager*, to be set to Record there.
 ![Storage, Network Storage: adding an SMB share as the guest](../tests/ui/storage_nas_add_smb.png)
 
 ![Storage, Network Storage: an NFS share, NFSv3 refused by this kernel](../tests/ui/storage_nas_nfs3.png)
+
+![Storage, Network Storage: adding an FTP share, anonymous, snapshots only](../tests/ui/storage_nas_add_ftp.png)
 
 ![Storage, Basic](../tests/ui/storage_basic.png)
 

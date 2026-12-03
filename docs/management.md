@@ -29,7 +29,7 @@ The same actions are in the HTTP API ([api.md](api.md#management)).
 | | Disk Groups | works | Which cameras record onto which disks and shares; a group of redundant disks keeps a copy. |
 | | Disk Maintenance | works | SMART of a SATA disk or a USB enclosure that passes ATA commands (verdict, identity, attributes with the important ones highlighted, self-tests and their log); a surface scan (Read, Verify, Write) with a sector map. |
 | | Disk Quota | works | Quotas added like groups, each with its channels (a channel in one at most): the most space (GB) their main streams' recordings take together and the most days any is kept, the same for their sub-streams. Whether a channel's sub-stream is recorded is the Schedule's; the sub-streams' share of a full pool (`record.sub_share`) is the file's and the API's only. |
-| | Network Storage | works | Up to 8 shares, SMB (CIFS, SMB2/3; SMB1 only where the kernel has nothing else, guest or a user) and NFS 3 or 4 (4.2, else 4.1, else 4.0), each mounted at `/mnt/nas/<name>`; Test mounts, writes and reads a file. |
+| | Network Storage | works | Up to 8 shares, SMB (CIFS, SMB2/3; SMB1 only where the kernel has nothing else, guest or a user) and NFS 3 or 4 (4.2, else 4.1, else 4.0), each mounted at `/mnt/nas/<name>`; Test mounts, writes and reads a file. FTP servers, not mounted: snapshots and event clips uploaded to them; Test logs in, writes and deletes a file. |
 | System | General | works | Device name (host name), language (English for now), date and time, time zone with DST, NTP, date and time format. |
 | Alarm | Live alarms, Camera events, System alarms, Actions | works | The alarm rules ([api.md](api.md#alarms), [ui.md](ui.md#alarm)): what each alarm does and when it is armed. The system's own alarms come from here ([below](#the-systems-alarms)). |
 | Operation | Export, Import, Factory reset | works | Export the configuration to a disk (or the browser, through the API), import one, reset vigil's settings or the whole firmware ([below](#configuration-export-import-factory-reset)). |
@@ -393,6 +393,18 @@ Record in Disk Manager records into `/mnt/nas/<name>/rec` (its
 paths moved from `/mnt/nas/...` to `/mnt/nas/nas/...`, logged and written
 back in the list's form; a share still mounted at `/mnt/nas` itself is
 unmounted first.
+
+- **FTP**: not mounted (the boards have no FTP filesystem and no FUSE):
+  an upload destination. vigild's own client (`src/core/ftp.c`: passive
+  mode, binary, the folders made as needed) sends saved snapshots and
+  each event recording's clip to the server's `path`, the ones its
+  `upload_snapshots` and `upload_events` ask for
+  ([recording.md](recording.md#uploads-to-ftp)). *Anonymous* logs in as
+  `anonymous`; otherwise the user and the password (sealed in the file
+  like the others). Its state is its uploads': how many went up, or why
+  the last session failed. Test logs in, makes the path, writes a small
+  file there and deletes it. It is never a disk to record onto, and never
+  a backup destination.
 
 ## Video backup
 
@@ -976,7 +988,7 @@ OpenIPC firmware (or a test root) only:
 | `login_lockout` | The API's, the web page's and ONVIF's logins (`api.c`) and the NETIP server's: an address locked out after five wrong passwords. |
 | `raid_degraded` | md's sysfs read every 5 s ([RAID](#raid)): an array degraded, rebuilding, failed or not running, named in the detail (`md0 degraded`), for as long as one is. |
 | `disk_warning` | The same cached SMART verdicts, looked at every minute: a disk whose verdict is Warning (Storage > Disk Maintenance's: reallocated, pending or uncorrectable sectors, command timeouts, interface CRC errors, too hot, an SSD worn out, an attribute once at its threshold) is an alarm of its own, its detail the disk and why (`sda: 8 reallocated sectors, ...`), until the verdict is good again, turns failing (then it is `disk_error`'s) or the disk goes. The verdict's changes are the alarm log's `disk_smart`, a disk gone with its warning on too (`sda: gone`); a start is the event `SMART sda warning`. |
-| `nas_lost` | Each share of `nas` that recordings or pictures go to (`record.path`, a recording target that is not read-only, `snapshot.path` under its `/mnt/nas/<name>`), looked at every 2 s: an alarm of its own, its detail the share and why (`office: the server did not answer`), while it is not mounted after its mount failed twice in a row (the first try and the retry 60 s later, so a NAS still booting with the recorder is no alarm), or once after it had been mounted (it dropped), or while it is mounted but its server left two questions in a row unanswered (a TCP connection to its port, 445 for SMB, 2049 for NFS, the options' `port=` when given, every 30 s as a job: the mount itself is never touched, a read on a hard NFS mount whose server went away would wait for ever). Over when it is mounted and answering again, or no longer recorded onto. A share used only for backups raises nothing: a backup says itself that its share is away, and a PC's share that sleeps at night would otherwise be an alarm every night. In the alarm log as `nas_lost` (start with why, stop `office: back`); the events `NAS office lost` and `NAS office back`. |
+| `nas_lost` | Each share of `nas` that recordings or pictures go to (`record.path`, a recording target that is not read-only, `snapshot.path` under its `/mnt/nas/<name>`), looked at every 2 s: an alarm of its own, its detail the share and why (`office: the server did not answer`), while it is not mounted after its mount failed twice in a row (the first try and the retry 60 s later, so a NAS still booting with the recorder is no alarm), or once after it had been mounted (it dropped), or while it is mounted but its server left two questions in a row unanswered (a TCP connection to its port, 445 for SMB, 2049 for NFS, the options' `port=` when given, every 30 s as a job: the mount itself is never touched, a read on a hard NFS mount whose server went away would wait for ever). Over when it is mounted and answering again, or no longer recorded onto. An FTP share with uploads on is one too while its uploads could not connect or log in twice in a row (the first try and its retry), its detail the why (`cloud: cannot connect to 10.0.0.7:21: no answer`); over when a session gets in again. A share used only for backups raises nothing: a backup says itself that its share is away, and a PC's share that sleeps at night would otherwise be an alarm every night. In the alarm log as `nas_lost` (start with why, stop `office: back`); the events `NAS office lost` and `NAS office back`. |
 
 The rules' mails go through the same queue as the test mail (one
 `smtp-test`-like job each, to `alarm_actions.mail_to` when set) and their

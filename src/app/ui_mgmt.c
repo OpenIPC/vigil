@@ -301,7 +301,9 @@ static void services(ui_svc_t *ddns, ui_svc_t *smtp, ui_svc_t *alarm)
 
 static int nas_test(const ui_nas_t *u, const char *stored)
 {
-    config_nas_t n = { .nfs_version = u->nfs_version, .guest = u->guest };
+    config_nas_t n = { .nfs_version = u->nfs_version, .guest = u->guest, .port = u->port, .anonymous = u->anonymous,
+                       .up_snapshots = u->up_snapshots, .up_events = u->up_events };
+    CP(n.path, u->path);
     CP(n.name, u->name);
     CP(n.type, u->type);
     CP(n.server, u->server);
@@ -329,6 +331,12 @@ static int nas_states(ui_nas_state_t *out, int max)
         o->last = (long long)st[i].st.last;
         o->ok = st[i].st.ok;
         CP(o->result, st[i].st.result);
+        o->ftp = st[i].ftp;
+        o->connected = st[i].up.connected;
+        o->fails = st[i].up.fails;
+        o->queued = st[i].up.queued;
+        o->done = st[i].up.done;
+        o->last_ok = (long long)st[i].up.last_ok;
     }
     return n;
 }

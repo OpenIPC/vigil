@@ -670,15 +670,24 @@
   // the form as it is, Remove asks first (DELETE).
   async function nasPage(pane) {
     const s = (await sections()).nas;
-    title(pane, 'Network storage', 'SMB and NFS shares, each mounted at /mnt/nas/<name>: a recording path under it records onto the share.');
+    title(pane, 'Network storage', 'SMB and NFS shares, each mounted at /mnt/nas/<name>: a recording path under it records onto the share. FTP servers are not mounted: snapshots and event clips are uploaded to them.');
     const box = h('div.scroll'), editor = h('div'), add = h('button', { type: 'button' }, icon('plus'), ' Add');
     pane.appendChild(box);
     pane.appendChild(h('div.acts', add));
     pane.appendChild(editor);
     let data = null, timer;
-    const where = (x) => (x.type === 'nfs' ? x.server + ':' + x.share : '//' + x.server + '/' + x.share.replace(/^\/+/, ''));
-    const kind = (x) => (x.type === 'nfs' ? 'NFSv' + x.nfs_version : 'SMB');
+    const where = (x) => (x.type === 'ftp' ? 'ftp://' + x.server + (x.port && x.port !== 21 ? ':' + x.port : '') + '/' + (x.path || '').replace(/^\/+/, '')
+      : x.type === 'nfs' ? x.server + ':' + x.share : '//' + x.server + '/' + x.share.replace(/^\/+/, ''));
+    const kind = (x) => (x.type === 'ftp' ? 'FTP' : x.type === 'nfs' ? 'NFSv' + x.nfs_version : 'SMB');
     function state(x) {
+      if (x.type === 'ftp') {
+        // Not mounted: how its uploads go.
+        const u = x.upload || {};
+        if (u.fails && u.error) return h('span', h('span.dot.bad'), u.error);
+        if (!x.upload_snapshots && !x.upload_events) return h('span', h('span.dot.none'), 'uploads off');
+        if (u.done || u.queued) return h('span', h('span.dot.ok'), (u.done || 0) + ' uploaded' + (u.queued ? ', sending...' : ''));
+        return h('span', h('span.dot.none'), 'nothing to upload yet');
+      }
       if (x.mounted) return h('span', h('span.dot.ok'), 'mounted' + (x.protocol ? ', ' + x.protocol : ''));
       if (x.status && x.status.last && !x.status.ok) return h('span', h('span.dot.bad'), x.status.result);
       return h('span', h('span.dot.none'), x.status && x.status.last ? 'not mounted: trying again' : 'mounting...');
@@ -704,13 +713,19 @@
       for (const f of s.fields) doc[f.key] = x ? x[f.key] : f.default;
       const f = objForm(s, doc);
       for (const r of f.el.querySelectorAll('.row')) r.dataset.path = r.dataset.path.replace(/^nas\[\]\./, '');
+      // Each type's fields; User and Password greyed for a guest or an anonymous login.
+      const only = { smb: ['user', 'password', 'guest', 'share', 'options'], nfs: ['share', 'nfs_version', 'options'],
+        ftp: ['user', 'password', 'anonymous', 'port', 'path', 'upload_snapshots', 'upload_events'] };
+      const typed = new Set(Object.values(only).flat());
       const show = () => {
-        const v = f.own(), nfs = v.type === 'nfs', sup = data && data.support;
+        const v = f.own(), nfs = v.type === 'nfs', ftp = v.type === 'ftp', sup = data && data.support;
+        const off = ftp ? !!v.anonymous : !nfs && !!v.guest;
         for (const r of f.el.querySelectorAll('.row')) {
           const k = r.dataset.path;
-          r.classList.toggle('hidden', nfs ? ['user', 'password', 'guest'].includes(k) : k === 'nfs_version');
+          r.classList.toggle('hidden', typed.has(k) && !only[v.type || 'smb'].includes(k));
+          if (k === 'user' || k === 'password') for (const i of r.querySelectorAll('input')) i.disabled = off;
         }
-        const ok = !sup || (nfs ? sup['nfs' + v.nfs_version] : sup.smb);
+        const ok = !sup || (ftp ? sup.ftp : nfs ? sup['nfs' + v.nfs_version] : sup.smb);
         warn.textContent = ok && !ok.ok ? ok.why : '';
         save.disabled = !!(ok && !ok.ok);
       };
@@ -738,7 +753,7 @@
       editor.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     }
     async function remove(x) {
-      if (!confirm('Remove ' + x.name + '? It is unmounted; its files stay.')) return;
+      if (!confirm('Remove ' + x.name + '? ' + (x.type === 'ftp' ? 'Nothing more is uploaded to it' : 'It is unmounted') + '; its files stay.')) return;
       const r = await VG.api('DELETE', '/storage/nas/' + encodeURIComponent(x.name));
       if (!r.ok) { VG.toast(VG.why(r), 'bad'); return; }
       VG.toast('Removed', 'ok');

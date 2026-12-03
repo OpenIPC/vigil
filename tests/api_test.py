@@ -477,7 +477,8 @@ def main():
         check(st == 200 and sv["upnp"]["active"] is False and sv["p2p"]["available"] is False,
               "services: UPnP not active, no P2P")
         st, _, n = api.json("GET", "/api/v1/storage/nas")
-        check(st == 200 and n["mount"] == "/mnt/nas" and set(n["support"]) == {"smb", "nfs3", "nfs4"} and
+        check(st == 200 and n["mount"] == "/mnt/nas" and set(n["support"]) == {"smb", "nfs3", "nfs4", "ftp"} and
+              n["support"]["ftp"]["ok"] is True and
               n["shares"] == [] and n["max"] == 8, "network storage: none yet (%s)" % st)
         # ---- network storage: the shares, one at a time
         st, _, o = api.json("POST", "/api/v1/storage/nas",
@@ -519,6 +520,21 @@ def main():
         check(st == 409, "nas: a test of a share not saved, not on a system vigild manages (%s)" % st)
         st, _, err = api.json("POST", "/api/v1/storage/nas/test", {"name": "x", "type": "afp"})
         check(st == 400 and err["errors"][0]["path"] == "type", "nas: a test of an invalid share (%s)" % st)
+        # An FTP share: not mounted, its uploads' state instead.
+        st, _, o = api.json("POST", "/api/v1/storage/nas",
+                            {"name": "cloud", "type": "ftp", "server": "10.0.0.8", "path": "/nvr", "user": "up",
+                             "password": "FtpPa55", "upload_events": False})
+        check(st == 201 and o["type"] == "ftp" and o["port"] == 21 and o["password"] == "***" and
+              o["upload_snapshots"] is True and o["upload_events"] is False and "mount" not in o and
+              o["upload"]["done"] == 0 and o["upload"]["queued"] == 0 and o["upload"]["connected"] is False,
+              "nas: an FTP share, port 21, its uploads' state (%s %s)" % (st, o))
+        st, _, err = api.json("POST", "/api/v1/storage/nas", {"name": "anon", "type": "ftp", "server": "x"})
+        check(st == 400 and err["errors"][0]["path"] == "user", "nas: FTP needs a user or anonymous (%s)" % st)
+        st, _, o = api.json("POST", "/api/v1/storage/nas", {"name": "anon", "type": "ftp", "server": "x",
+                                                            "anonymous": True})
+        check(st == 201, "nas: an anonymous FTP share, no share needed (%s)" % st)
+        for name in ("cloud", "anon"):
+            api.json("DELETE", "/api/v1/storage/nas/" + name)
         st, _, _ = api.json("DELETE", "/api/v1/storage/nas/lab")
         st, _, _ = api.json("GET", "/api/v1/jobs/999")
         check(st == 404, "unknown job: 404")

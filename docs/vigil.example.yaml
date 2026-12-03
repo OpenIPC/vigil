@@ -426,23 +426,37 @@ schedule: []
 quota: []
 
 # Network storage: SMB and NFS shares, each mounted at /mnt/nas/<name> and
-# mounted again when it drops. At most 8. Each one:
-#   name: Name. Mounted at /mnt/nas/<name>: a path under it records onto the
-#     share (/mnt/nas/<name>/rec). Required.
-#   type: Type. smb: SMB/CIFS (a Windows share, Samba); nfs: NFS. cifs is read
-#     as smb. One of: smb, nfs. Default smb.
+# mounted again when it drops; FTP servers that snapshots and event clips are
+# uploaded to. At most 8. Each one:
+#   name: Name. SMB, NFS: mounted at /mnt/nas/<name>: a path under it records
+#     onto the share (/mnt/nas/<name>/rec). FTP: the share's name in the
+#     status and the log. Required.
+#   type: Type. smb: SMB/CIFS (a Windows share, Samba); nfs: NFS; ftp: an FTP
+#     server, not mounted: snapshots and event clips are uploaded to it. cifs
+#     is read as smb. One of: smb, nfs, ftp. Default smb.
 #   server: Server. Host name or IPv4 address.
 #   share: Share. SMB: the share's name (and a folder in it: share/dir). NFS:
 #     the exported path (/export/nvr).
 #   nfs_version: NFS version. NFS: 3 (vers=3,nolock), or 4: 4.2, else 4.1,
 #     else 4.0, the first the server takes. 3..4, default 4.
-#   user: User. SMB.
-#   password: Password. SMB. Shown as ***; sent back as *** it is kept. Sealed
-#     in this file (docs/security.md).
+#   user: User. SMB, FTP.
+#   password: Password. SMB, FTP. Shown as ***; sent back as *** it is kept.
+#     Sealed in this file (docs/security.md).
 #   guest: Guest. SMB: the guest login instead of the user and password.
 #     Default false.
 #   options: Mount options. Added to the mount's own (SMB vers=2.1; NFS vers=,
 #     ...).
+#   port: Port. FTP: the server's control port (0: 21). 0..65535, default 21.
+#   anonymous: Anonymous. FTP: the anonymous login instead of the user and
+#     password. Default false.
+#   path: Path. FTP: the directory uploads go under, made if missing ("": the
+#     login's own). Each file goes to <path>/chNN/<YYYY-MM-DD>/
+#     (docs/recording.md, "Uploads to FTP").
+#   upload_snapshots: Upload snapshots. FTP: each snapshot saved (by hand or
+#     on an event) is uploaded. Default true.
+#   upload_events: Upload event clips. FTP: when an event recording ends, its
+#     MP4 (record.pre_s before the detection to record.post_s after it) is
+#     uploaded. Default true.
 nas: []
 
 # Dynamic DNS
