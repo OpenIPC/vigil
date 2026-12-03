@@ -116,7 +116,8 @@ static struct {
     tgt_t           t[REC_TARGETS];
     rec_pool_t     *members[REC_TARGETS];
     rec_pool_t      view;
-} g = { .once = PTHREAD_ONCE_INIT, .ev_sub = -1, .pl_sub = -1 };
+} g = { .once = PTHREAD_ONCE_INIT };    /* the rest set in init_once: zeroes keep
+                                          * this out of the binary (it is ~1 MiB) */
 
 static int  on_chunk(void *user, rec_pool_t *p, int cam, int stream);
 
@@ -124,6 +125,7 @@ static void init_once(void)
 {
     pthread_mutex_init(&g.qmu, NULL);
     pthread_cond_init(&g.done, NULL);
+    g.ev_sub = g.pl_sub = -1;
     memset(g.route, -1, sizeof g.route);
     memset(g.cam_group, -1, sizeof g.cam_group);
     for (int i = 0; i < REC_TARGETS; ++i) {

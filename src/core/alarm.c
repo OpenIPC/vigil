@@ -85,6 +85,19 @@ static pthread_t     g_thread;
 static volatile int  g_thread_stop;
 static int           g_thread_up, g_sub = -1, g_plate_sub = -1;
 
+/* Zero `n` bytes at `p`, writing only if they are not zero already: the
+ * table (~160 KiB at 36 channels) is still untouched at the first start,
+ * and writing it would make all of it resident on a 40 MiB board. */
+static void zero_unwritten(void *p, size_t n)
+{
+    const unsigned char *b = p;
+    for (size_t i = 0; i < n; ++i)
+        if (b[i]) {
+            memset(p, 0, n);
+            return;
+        }
+}
+
 /* ---- reports -------------------------------------------------------------------------- */
 
 static void report(int src, int ch, const char *subject, alarm_orig_t orig, int what, const char *detail, time_t now)
@@ -638,7 +651,7 @@ void alarm_reset(void)
     g_dropped = 0;
     pthread_mutex_unlock(&g_qlock);
     pthread_mutex_lock(&g_lock);
-    memset(g_key, 0, sizeof g_key);
+    zero_unwritten(g_key, sizeof g_key);
     memset(g_hist, 0, sizeof g_hist);
     g_seq = 0;
     g_ui_w = g_ui_r = 0;
