@@ -762,7 +762,11 @@ static const char *rec_blocked(channel_t *c, sess_t *s, time_t now)
     case REC_STOPPED: return "stopped";
     case REC_OFF: return "schedule off";
     case REC_WAIT: return REC_WAIT_MOTION;
-    default: return "";
+    default:
+        /* Recorded for an event or all the time: a segment of each kind
+         * (record.block). */
+        rec_store_kind(c->idx, s->id, rec_sched_by_event(c->idx, s->id == S_SUB, now));
+        return "";
     }
 }
 

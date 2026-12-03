@@ -8,17 +8,6 @@
 #include <string.h>
 
 #include "channel.h"
-#include "config.h"
-
-/* What a stream of `bps` bytes/s takes of a pool a day: with blocks by
- * time each block is a chunk taken whole, so at least a chunk per
- * block_s. */
-static uint64_t disk_day(uint64_t bps, unsigned block_s, uint32_t chunk)
-{
-    if (!bps) return 0;
-    if (block_s && chunk && (uint64_t)chunk > bps * block_s) bps = ((uint64_t)chunk + block_s - 1) / block_s;
-    return bps * 86400;
-}
 
 void rec_depth_calc(rec_depth_t *d)
 {
@@ -32,28 +21,20 @@ void rec_depth_calc(rec_depth_t *d)
     }
     for (int k = 0; k < d->n_groups; ++k) {
         rec_depth_grp_t *g = &d->g[k];
-        g->bytes_day = g->disk_day = 0;
+        g->bytes_day = 0;
         g->days = 0;
         for (int i = 0; i < d->n_ch; ++i) {
             const rec_depth_ch_t *c = &d->ch[i];
             if (c->ch < 1 || c->ch > REC_CAMS || !(g->cams >> (c->ch - 1) & 1)) continue;
             g->bytes_day += c->bytes_day;
-            for (int s = 0; s < REC_STREAMS; ++s)
-                if (c->rec[s]) g->disk_day += disk_day((uint64_t)c->kbps[s] * 125, d->block_s, g->chunk_bytes);
         }
-        if (g->size && g->disk_day) g->days = (double)g->size / (double)g->disk_day;
+        if (g->size && g->bytes_day) g->days = (double)g->size / (double)g->bytes_day;
     }
 }
 
 void rec_depth_now(rec_depth_t *d)
 {
     memset(d, 0, sizeof *d);
-    vigil_config_t *c = malloc(sizeof *c);
-    if (c) {
-        config_get(c);
-        if (!strcmp(c->record.block, "time") && c->record.block_min > 0) d->block_s = (unsigned)c->record.block_min * 60;
-        free(c);
-    }
     for (int i = 0; i < CHANNEL_MAX && i < REC_CAMS; ++i) {
         channel_status_t st;
         channels_status(i, &st);
@@ -81,7 +62,6 @@ void rec_depth_now(rec_depth_t *d)
             if (!(gs[k].targets >> t & 1) || !ts[t].pool_id || ts[t].state == RP_OFFLINE) continue;
             uint64_t n = ts[t].want > ts[t].chunks ? ts[t].want : ts[t].chunks;
             g->size += n * ((uint64_t)ts[t].chunk_mb << 20);
-            if (!g->chunk_bytes) g->chunk_bytes = ts[t].chunk_mb << 20;
         }
     }
     free(ts);

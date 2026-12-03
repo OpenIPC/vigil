@@ -127,29 +127,41 @@ at 4 Mbit/s about 8.5 minutes, at 512 kbit/s about an hour.
 - **Free chunks first**: a new pool, or chunks freed by deleting a camera's
   recordings, are used before any is reused.
 
-### Blocks by time
+### Segments
 
-`record.block` (Storage > Basic, *Block size*) says when a chunk is
-closed. `size` (the default, and what an older file gets): when it is
-full, or idle for a minute, or the stream's format changes. `time`: also
-at the first keyframe `record.block_min` minutes (1..120, default 10)
-after the chunk's first picture, so one chunk holds at most that much of
-one camera's stream; the next chunk opens on that keyframe, the stream
-goes on without a gap, and playback, the spans and export join the two
-as they join chunks closed full. The size limit stays: a stream faster
-than `chunk_mb` per `block_min` still fills its chunks first.
+What a recording is listed as, and backed up as, is its **segments**:
+what vendors' recorders call files (their "pack duration"). A continuous
+recording is cut into segments of `record.block_min` minutes (1..120,
+default 60; `record.block: time`, the default) or of `record.block_mb`
+MiB (16..8192, default 1024; `block: size`), Storage > Basic's *Block
+size*. A segment also ends where recording stops (the schedule, an
+event's recording over, Record Mode's Stop, a reconnect, the disk held)
+and where it changes kind, from continuous (a continuous half hour,
+Record Mode manual) to recorded for an event or back. Each starts at a
+keyframe: the first one that much time or that many bytes after the
+segment began.
 
-A chunk closed early is closed as any other (its fragment table and
-events written after its data, the journal's close record); the room it
-did not fill is not handed to another stream, it is free again when the
-ring reuses that chunk whole. So a chunk counts whole everywhere: the
-quotas count each at its full size, the sub-streams' share counts
-chunks, and the depth estimate ("Estimated depth") takes a stream to use
-at least one chunk per `block_min`: with 256 MiB chunks and 10-minute
-blocks, any stream under 3.6 Mbit/s takes 38.7 GB a day whatever it sends.
-`chunk_mb` itself (the *Block size* number with Size chosen) applies to
-a pool made after the change (a new or formatted disk); one made before
-keeps its own; `block` and `block_min` apply at once.
+A segment boundary is a mark in the index, not a file: the chunks fill
+whole as before, and a segment runs across as many of them as it
+takes. `rec_store.c` marks the AUs before they are queued, the same for
+every target and every copy (`rec_au_t.seg`: this keyframe starts one;
+`event`: its kind); the writer keeps them in the fragment that keyframe
+starts: two bits of its fragment entry (`REC_FRAG_SEG`, `REC_FRAG_EVENT`;
+in the vgix, the journal and the `vgfr` pad a rebuild reads), and the
+chunk's flags (`RCF_SEGS`: a segment starts inside it; `RCF_EVENT`).
+Reading them (`rec_q_segments`) needs the fragment table of only the
+chunks a segment starts in or with a gap; the others continue the
+segment before them. A segment's bytes are its fragments'.
+
+Where they show: Playback's *Files* on the screen and the web page's
+list under the day's bar (start, end, size, kind; a click plays one, the
+web downloads one), Backup's search results (a row per segment) and its
+jobs (each segment a file of its own at least),
+`GET /api/v1/record/segments` and the backup API's search. The timeline
+still draws the recorded spans whole: segments only divide them. The
+ONVIF recording search keeps its tracks' states over the spans (Profile
+G has no files), and the FTP event clips are cut as before. Recordings
+made before the marks are one segment per span, continuous.
 
 ### Estimated depth
 
@@ -162,7 +174,7 @@ sub-stream with `record_sub`), averaged over about 5 minutes
 as megabytes an hour and gigabytes a day, and their total; then for each
 disk group its capacity (its targets' pools, counted at the chunks they
 are to have, not only those made yet) over what its cameras take of it
-a day, blocks by time counted as above. A redundant group holds a copy
+a day. A redundant group holds a copy
 of its cameras and has days of its own. The estimate takes every stream
 as recorded all the time: motion-only hours keep more; quotas and the
 sub-streams' share divide the same days, they do not add any.
@@ -198,7 +210,7 @@ applies) up to the point written so far:
   durations, keyframe flags, composition offsets for B-frames). Sample
   times are the camera's, smoothed over a reconnect, never going back.
 - **`vgix`** (a `uuid` box): the fragment table, one entry per fragment
-  (time, offset, size, keyframe flag; 16 bytes), and the events inside the
+  (time, offset, size, keyframe, gap and segment flags; 16 bytes), and the events inside the
   chunk's time span (the event records below). Written at close; while a
   chunk is open, the same table lives in RAM and in the journal.
 - **Unused tail**: a `free` box covers the rest of the file, so the file
@@ -276,7 +288,8 @@ from the chunks; it exists to answer queries without reading them.
   id, generation, chunk size, number of chunks, CRC) and one 64-byte
   record per chunk: state (free / open / closed / bad), camera, stream,
   codec, use sequence, start and end time (µs), bytes used, number of
-  fragments, flags (has events, has gaps), CRC. 32 000 chunks (8 TB of 256
+  fragments, flags (has events, has gaps, a segment starts in it, recorded
+  for an event), CRC. 32 000 chunks (8 TB of 256
   MiB) are 2 MiB; the whole table is held in RAM.
 - **Two copies**: a save writes the whole table to the older copy with the
   next generation, `fsync`s, and only then is the save done. At start the
@@ -486,8 +499,8 @@ without re-encoding:
 
 To a USB stick or a share, exports are **backup jobs** in vigild
 ([management.md](management.md#video-backup), `src/core/bak_jobs.c`): a job reads
-the store through `src/core/bak_rec.c` (the spans, sizes estimated from the
-chunk table; the cut at a size; the export above, fragment by fragment
+the store through `src/core/bak_rec.c` (the segments with their sizes,
+each a file of its own at least: "Segments"; the cut at a size; the export above, fragment by fragment
 into a file), paced to a rate and held back while the writer's queue is
 over half full, so recording never waits for it. A size cut or a format
 change ends a file at a fragment's start, and the next file starts with
@@ -502,6 +515,9 @@ Under `/api/v1/record/` (permission `playback`):
 - `GET days?camera=&stream=&month=YYYY-MM` → days with video.
 - `GET spans?camera=&stream=&from=&to=` → recorded spans, with the events
   in them (types and times).
+- `GET segments?camera=&stream=&from=&to=` → the segments overlapping the
+  range ("Segments"), whole: start, end, bytes, kind (`continuous`,
+  `event`), the event types in each.
 - `GET events?camera=&type=&from=&to=&limit=` → events, newest first or
   oldest first.
 - `GET init?camera=&stream=&at=` and `GET fragments?camera=&stream=&from=&count=`
@@ -522,7 +538,7 @@ and go):
 | Key | Default | Meaning |
 |---|---|---|
 | `chunk_mb` | 256 | Chunk size, MiB (4..1024); set when the pool is made |
-| `block`, `block_min` | `size`, 10 | A chunk closed when full; `time`: also after `block_min` minutes ("Blocks by time") |
+| `block`, `block_min`, `block_mb` | `time`, 60, 1024 | A recording's segments: `block_min` minutes long, or `block_mb` MiB with `size` ("Segments") |
 | `pool_mb` | 0 | The most the pool takes; 0: the target less the reserve. Grows, never shrinks |
 | `fragment_s` | 4 | Longest fragment, seconds |
 | `flush_s` | auto | 2 on disks and shares, 5 on flash |
@@ -890,15 +906,17 @@ Where the code settles what the design leaves open, or differs from it:
   has had, 32..1024); at the next keyframe (or `fragment_s`, or that room
   full) the moof and the mdat header are written into it, and a `free`
   box pads what the moof did not need. The pad begins `vgfr`, the chunk's
-  use and the fragment's key/gap flags, so a tail scan knows a fragment
-  of this use and whether it follows a gap. Writes are not aligned.
+  use and the fragment's flags (key, gap, segment, event), so a tail scan
+  knows a fragment of this use, whether it follows a gap and where a
+  segment starts. Writes are not aligned.
 - **vgch**: its 4 KiB hold the record twice, copy A (written when the
   chunk opens) at 64 and copy B (written when it closes) at 2048, in
   another sector: a torn rewrite of B leaves A. B counts only when it is
   of A's use.
 - **Fragment entries** (16 B): start and duration in ms from the chunk's
-  start, the moof's offset, the size of moof and mdat with two flag bits
-  (starts with a keyframe, follows a gap). Exact times are in the moofs.
+  start, the moof's offset, the size of moof and mdat (28 bits) with four
+  flag bits (starts with a keyframe, follows a gap, starts a segment,
+  recorded for an event: "Segments"). Exact times are in the moofs.
 - **Journal**: records are 32 B with the CRC seeded by the pool id and the
   table's generation; the journal is rewritten from its start at each
   save, never truncated, and a record of another generation never

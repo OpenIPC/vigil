@@ -79,7 +79,7 @@
 
   // A form over an object section (or some of its fields, or all but `hide`).
   function objForm(sec, doc, only, hide) {
-    const ws = {}, rows = [];
+    const ws = {}, rows = [], rowOf = {};
     const el = h('div.panel');
     for (const f of sec.fields) {
       if (only && only.indexOf(f.key) < 0) continue;
@@ -87,12 +87,12 @@
       if (f.internal) continue;          // vigild's own (cameras[].rec_id): collect() carries it from doc
       const w = ws[f.key] = widget(f, doc[f.key]);
       const help = (f.help || '') + (f.live === false ? ' Takes effect when vigild starts again.' : '');
-      const r = row(f.label || f.key, w.el, help, f.path);
+      const r = rowOf[f.key] = row(f.label || f.key, w.el, help, f.path);
       rows.push(r);
       el.appendChild(r);
     }
     return {
-      el,
+      el, ws, rowOf,
       own() { const o = {}; for (const k in ws) o[k] = ws[k].get(); return o; },
       collect() { return Object.assign({}, doc, this.own()); },
       clear() { rows.forEach((r) => r.err('')); },
@@ -134,6 +134,7 @@
       title(pane, opt.title || s.label, opt.lead || s.help);
       const parts = (opt.parts || [[null, null]]).map(([head, only]) => {
         const f = objForm(s, doc, only, opt.hide);
+        if (opt.tweak) opt.tweak(f);
         if (head) pane.appendChild(h('h4', head));
         pane.appendChild(f.el);
         return f;
@@ -941,11 +942,10 @@
         h('tr', h('th', 'Total'), h('th', ''), h('th', n1(p.gb_per_day * 8000 / 86400)), h('th', p.mb_per_hour.toFixed(0)), h('th', n1(p.gb_per_day))))));
       box.appendChild(h('table.t.depth', h('thead', h('tr', ['Group', 'Capacity', 'Takes a day', 'Depth'].map((x) => h('th', x)))),
         h('tbody', p.groups.map((g) => h('tr', h('td', (g.name || 'main') + (g.redundant ? ' (copy)' : '')),
-          h('td', g.size_bytes ? gb(g.size_bytes) : 'no disk'), h('td', g.disk_gb_per_day ? n1(g.disk_gb_per_day) + ' GB' : '-'),
+          h('td', g.size_bytes ? gb(g.size_bytes) : 'no disk'), h('td', g.gb_per_day ? n1(g.gb_per_day) + ' GB' : '-'),
           h('td', days(g.days)))))));
       box.appendChild(h('p.muted', 'From what each recorded stream brings in now (over about 5 minutes), as if recorded all the time: '
-        + 'motion-only hours keep more.' + (p.block === 'time' ? ' Blocks by time (' + p.block_min + ' min): a block is taken whole, '
-        + 'however little of it a slow stream fills.' : '')));
+        + 'motion-only hours keep more.'));
     }
     function act(k, what, label, formats) {
       return h('button', { type: 'button', on: { click: async () => {
@@ -1379,6 +1379,19 @@
   S('recording', 'record', 'Recording', 'storage', sectionPage('record', {
     lead: 'Recording goes onto the disks, arrays and shares set to Record (on the recorder\'s Disk Manager), each in a directory of its own: there is no directory to set.',
     hide: ['path', 'allow_rootfs', 'sub_share'],
+    // Block size as on the recorder: the drop-down and the number its
+    // choice takes, minutes or MiB, in one row (docs/recording.md "Segments").
+    tweak: (f) => {
+      const b = f.ws.block, rm = f.rowOf.block_min, rs = f.rowOf.block_mb;
+      if (!b || !rm || !rs) return;
+      const min = h('span', f.ws.block_min.el, ' min'), mb = h('span', f.ws.block_mb.el, ' MiB');
+      b.el.after(min, mb);
+      rm.remove();
+      rs.remove();
+      const show = () => { min.hidden = b.get() !== 'time'; mb.hidden = b.get() !== 'size'; };
+      b.el.addEventListener('change', show);
+      show();
+    },
   }), 10);
   S('recording', 'schedule', 'Schedule', 'storage', schedule, 20);
   S('recording', 'recmode', 'Record mode', 'storage', recordMode, 25);

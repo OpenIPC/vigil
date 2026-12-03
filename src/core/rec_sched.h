@@ -91,6 +91,10 @@ unsigned rec_sched_events(int idx, time_t now);
  * buffer), REC_STOPPED (Record Mode stop). */
 enum { REC_ON = 1, REC_OFF = 0, REC_WAIT = -1, REC_STOPPED = -2 };
 int rec_sched_record(int idx, int sub, time_t now);
+/* Whether it is so for an event: REC_ON in an event half hour of Record
+ * Mode auto (not continuous, not manual). Its segments' kind
+ * (rec_store_kind). */
+int rec_sched_by_event(int idx, int sub, time_t now);
 
 /* Whether `idx` takes pictures by the Snapshot week at `now`: the bits
  * of its half hour (0 when its snapshots are off). */

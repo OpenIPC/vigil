@@ -23,6 +23,8 @@
 #include "ai_events.h"
 #include "ai_img.h"
 #include "au_norm.h"
+#include "bak_jobs.h"
+#include "bak_rec.h"
 #include "hal_capture.h"
 #include "logbook.h"
 #include "mp4.h"
@@ -692,69 +694,129 @@ static void test_ring(void)
     rec_pool_free(&p);
 }
 
-/* Blocks by time (record.block time): a chunk spans at most block_s,
- * closed at the first keyframe after it and the next opened on that
- * keyframe, so the video stays one span; a chunk closed early is reused
- * whole (overwrite), its unused rest with it; a quota counts it whole. */
-static void test_block_time(void)
+/* Segments (record.block) in the pool: the writer keeps the marks the
+ * store put on the AUs (rec_au_t.seg, event) in the fragments it writes,
+ * through the journal and a rebuild; the chunks are filled whole all the
+ * same; the segments read back between the marks and at gaps, each with
+ * its bytes and kind, while the spans stay one stretch. The marks are
+ * made here as rec_store does: the first keyframe 20 s after a segment
+ * began. */
+typedef struct {
+    uint64_t start;
+    int      open;
+} segmk_t;
+
+static uint64_t record_segs(rec_pool_t *p, int cam, uint64_t t0, int secs, unsigned seg_s, int event, segmk_t *m)
 {
-    char dir[600];
-    snprintf(dir, sizeof dir, "%s/blocktime", g_work);
+    uint64_t t = t0;
+    for (int i = 0; i < secs * 25; ++i, t += FRAME) {
+        const clip_t *c = &g_h264;
+        vg_au_t au = { .codec = c->codec, .data = c->au[i % c->n].p, .len = c->au[i % c->n].len, .pts_us = t,
+                       .key = c->au[i % c->n].key };
+        rec_au_t *a = rec_au_from(cam, 0, &au, t, 0);
+        if (!a) continue;
+        if (a->key && (!m->open || t >= m->start + (uint64_t)seg_s * 1000000)) {
+            a->seg = 1;
+            m->open = 1;
+            m->start = t;
+        }
+        a->event = (uint8_t)event;
+        rec_pool_put(p, a);
+        free(a);
+        if (i % 25 == 24) rec_pool_tick(p, (time_t)(t / 1000000), t);
+    }
+    return t;
+}
+
+static int segs_of(rec_pool_t *p, uint64_t from, uint64_t to, rec_seg_t **sg, const char *what)
+{
+    int n = rec_q_segments(p, 1, 0, from, to, sg);
+    for (int i = 0; i < n; ++i)
+        printf("  %s: segment %.2f .. %.2f, %llu KiB, %s\n", what, ((double)(*sg)[i].from_us - (double)T0) / 1e6,
+               ((double)(*sg)[i].to_us - (double)T0) / 1e6, (unsigned long long)((*sg)[i].bytes >> 10),
+               (*sg)[i].event ? "event" : "continuous");
+    return n;
+}
+
+static void test_segments_pool(void)
+{
+    char dir[600], path[700];
+    snprintf(dir, sizeof dir, "%s/segments", g_work);
     rm_rf(dir);
     rec_pool_t p;
     rec_pool_init(&p);
-    rec_pool_cfg_t cfg = pool_cfg(dir, 4, 24);
-    cfg.block_s = 20;
-    CHECK(mount_full(&p, &cfg) == 0 && p.n == 6, "a pool of 6 chunks of 4 MiB");
-    uint64_t t = record(&p, &g_h264, 0, T0, 70);
-    rec_pool_save(&p);
-    int n = 0, long_one = 0, full = 0;
+    rec_pool_cfg_t cfg = pool_cfg(dir, 1, 12);
+    CHECK(mount_full(&p, &cfg) == 0 && p.n == 12, "a pool of 12 chunks of 1 MiB");
+    segmk_t m = { 0 };
+    /* 70 s continuous, then 30 s for an event without a pause. */
+    uint64_t t = record_segs(&p, 0, T0, 70, 20, 0, &m);
+    m.open = 0;
+    t = record_segs(&p, 0, t, 30, 20, 1, &m);
+    rec_pool_tick(&p, (time_t)(t / 1000000), t);
+    rec_seg_t *sg;
+    int n = segs_of(&p, T0, t, &sg, "pool");
+    int ok = n == 6, joined = 1;
+    uint64_t bytes = 0;
+    for (int i = 0; ok && i < n; ++i) {
+        bytes += sg[i].bytes;
+        if (i) joined &= sg[i].from_us >= sg[i - 1].to_us && sg[i].from_us - sg[i - 1].to_us < 500000;
+        uint64_t len = sg[i].to_us - sg[i].from_us;
+        ok &= i == 3 || i == 5 ? len <= 20500000 : len >= 19500000 && len <= 22500000;
+        ok &= sg[i].event == (i >= 4);
+    }
+    CHECK(ok && joined && sg[0].from_us == T0, "70 s by 20 s and 30 s of an event: 6 segments, end to end, %d", n);
+    /* The chunks are filled whole: closed only when full. */
+    int closed = 0, full = 1;
+    uint64_t data = 0;
     for (uint32_t i = 0; i < p.n; ++i) {
         const rec_chunk_t *c = &p.tab[i];
+        if (c->state != RC_CLOSED && c->state != RC_OPEN) continue;
+        data += c->bytes - REC_VGCH_SIZE - c->init_len;
         if (c->state != RC_CLOSED) continue;
-        ++n;
-        long_one |= c->end_us - c->start_us > 25000000ull;
-        full |= c->bytes + (1u << 20) > p.chunk_bytes;
+        ++closed;
+        full &= c->bytes + (128u << 10) > p.chunk_bytes;
     }
-    CHECK(n >= 3 && !long_one && !full, "70 s in blocks of 20 s: %d closed, none longer than 25 s, none full", n);
-    CHECK(verify_pool(&p, "block time") > 0, "the blocks read back");
+    CHECK(closed >= 3 && full, "the chunks filled whole (%d closed)", closed);
+    CHECK(bytes > data - data / 50 && bytes <= data, "the segments' bytes are the chunks' video: %llu of %llu",
+          (unsigned long long)bytes, (unsigned long long)data);
+    free(sg);
     rec_span_t *sp;
-    int ns = rec_q_spans(&p, 1, 0, T0, t + 1, &sp);
-    CHECK(ns == 1 && sp[0].from_us <= T0 + 1000000 && sp[0].to_us > t - 5000000,
-          "one span over the blocks: %d", ns);
+    int ns = rec_q_spans(&p, 1, 0, T0, t, &sp);
+    CHECK(ns == 1, "one span on the timeline: %d", ns);
     free(sp);
+    /* A range in the middle: the segments it touches, whole. */
+    n = rec_q_segments(&p, 1, 0, T0 + 30000000, T0 + 31000000, &sg);
+    CHECK(n == 1 && sg[0].from_us < T0 + 30000000 && sg[0].to_us > T0 + 31000000, "one segment, whole: %d", n);
+    free(sg);
 
-    /* The ring: the oldest block is reused whole, whatever it held. */
-    t = record(&p, &g_h264, 0, t, 120);
-    rec_pool_save(&p);
-    uint64_t oldest = UINT64_MAX;
-    int max_use = 0;
-    for (uint32_t i = 0; i < p.n; ++i) {
-        if (p.tab[i].state != RC_CLOSED && p.tab[i].state != RC_OPEN) continue;
-        if (p.tab[i].start_us < oldest) oldest = p.tab[i].start_us;
-        if ((int)p.tab[i].use > max_use) max_use = (int)p.tab[i].use;
+    /* A pause: what follows is a segment of its own. */
+    rec_pool_break(&p, 0, 0);
+    m.open = 0;
+    uint64_t t2 = record_segs(&p, 0, t + 10000000, 10, 20, 0, &m);
+    n = rec_q_segments(&p, 1, 0, T0, t2, &sg);
+    CHECK(n == 7 && sg[6].from_us >= t + 10000000 && !sg[6].event, "after a pause: %d segments", n);
+    free(sg);
+
+    /* Through the journal (no table saved since), and a rebuild. */
+    rec_pool_tick(&p, (time_t)(t2 / 1000000) + 120, t2 + 120000000);
+    rec_pool_unmount(&p);
+    CHECK(rec_pool_mount(&p, &cfg, (time_t)(t2 / 1000000)) == 0, "mounted again");
+    n = rec_q_segments(&p, 1, 0, T0, t2, &sg);
+    CHECK(n == 7 && sg[4].event && !sg[3].event, "after a restart: %d segments", n);
+    free(sg);
+    rec_pool_unmount(&p);
+    static const char *const files[] = { "index/chunks.a", "index/chunks.b", "index/journal", "index/events.log" };
+    for (int i = 0; i < 4; ++i) {
+        snprintf(path, sizeof path, "%s/%s", dir, files[i]);
+        unlink(path);
     }
-    CHECK(max_use >= 2 && oldest > T0 + 60000000ull && oldest < t - 90000000ull,
-          "overwrite: blocks reused (use %d), about 6 x 20 s kept (oldest %.0f s ago)", max_use, (t - oldest) / 1e6);
-
-    /* A quota of two chunks' bytes: two blocks of CAM2, however little each holds. */
-    cfg.quota[0] = (rec_quota_t){ .cams = 1u << 1, .bytes = { 8u << 20 } };
-    rec_pool_update(&p, &cfg);
-    t = record(&p, &g_h264, 1, t, 100);
-    int c2 = 0;
-    for (uint32_t i = 0; i < p.n; ++i) c2 += p.tab[i].cam == 2 && p.tab[i].state != RC_FREE;
-    CHECK(c2 == 2, "CAM2's quota of 8 MiB: two blocks of 20 s (%d)", c2);
-
-    /* Back to blocks by size: a chunk goes on until it is full. */
-    cfg.block_s = 0;
-    cfg.quota[0] = (rec_quota_t){ 0 };
-    rec_pool_update(&p, &cfg);
-    t = record(&p, &g_h264, 0, t, 60);
-    const rec_wstream_t *w = &p.ws[0][0];
-    CHECK(w->open && t - w->rec.start_us > 30000000ull, "block size: the chunk open for %.0f s (%u bytes)",
-          w->open ? (t - w->rec.start_us) / 1e6 : 0.0, w->rec.bytes);
+    CHECK(mount_full(&p, &cfg) == 0, "rebuilt");
+    n = segs_of(&p, T0, t2, &sg, "rebuilt");
+    CHECK(n == 7 && sg[4].event && !sg[3].event && !sg[6].event, "the marks in the chunks: %d segments", n);
+    free(sg);
     rec_pool_unmount(&p);
     rec_pool_free(&p);
+    rm_rf(dir);
 }
 
 /* A quota shared by two cameras: what they keep together stays under its
@@ -2134,6 +2196,22 @@ static void test_prepost_run(int layout)
             free(sp);
         }
     }
+    /* CAM1's segments: the recording that started again for the second
+     * event is a segment of its own though the span goes on; a copy's
+     * segments are the same ones, given once by the view. */
+    for (int w = 0; w < 3; w += 2) {
+        if (!where[w]) continue;
+        rec_seg_t *sg;
+        int n = rec_q_segments(where[w], 1, 0, base - 1000000, end, &sg);
+        for (int i = 0; i < n; ++i)
+            printf("  %s: %s segment %.2f .. %.2f, %llu KiB\n", tag, what[w], REL(sg[i].from_us), REL(sg[i].to_us),
+                   (unsigned long long)(sg[i].bytes >> 10));
+        CHECK(n == 3 && NEAR(REL(sg[0].from_us), 15.0) && sg[1].from_us - sg[0].to_us < 500000 &&
+                  REL(sg[1].from_us) > 33 && REL(sg[1].from_us) < 39 && NEAR(REL(sg[1].to_us), 50.0) &&
+                  NEAR(REL(sg[2].from_us), 65.0) && NEAR(REL(sg[2].to_us), 82.0),
+              "%s: %s: three segments, the second from the second event's recording (%d)", tag, what[w], n);
+        free(sg);
+    }
     /* CAM2: continuous to the GOP after 30.3; the event's pre from 40;
      * the post's end (57) and continuous from 60 one span. */
     rec_span_t *sp1;
@@ -2206,6 +2284,128 @@ static void test_prepost_run(int layout)
     free(sp1);
     rec_store_shutdown();
     for (int i = 0; i < 3; ++i) rm_rf(dir[i]);
+}
+
+/* Segments through the store, as the channels record (rec_store.h): by
+ * time, a new one where the kind changes and where recording starts
+ * again, then by size; the same through the backup jobs' source, which
+ * lists each segment and writes each to a file of its own. */
+static void test_segments_store(void)
+{
+    char dir[192], out[256];
+    snprintf(dir, sizeof dir, "%.150s/segstore", g_work);
+    snprintf(out, sizeof out, "%.150s/segstore-bak", g_work);
+    rm_rf(dir);
+    rm_rf(out);
+    rec_store_cfg_t sc;
+    memset(&sc, 0, sizeof sc);
+    sc.allow_rootfs = 1;
+    sc.check_s = 1;
+    sc.retry_s = 1;
+    sc.pool = pool_cfg(dir, 4, 40);
+    sc.seg_s = 20;
+    rec_store_configure(&sc);
+    int up = 0;
+    for (int i = 0; i < 300 && !up; ++i) {
+        rec_target_status_t ts[REC_TARGETS];
+        int n = rec_store_targets(ts, REC_TARGETS);
+        up = n == 1 && ts[0].state == RP_READY && ts[0].chunks && ts[0].chunks == ts[0].want;
+        if (!up) usleep(20000);
+    }
+    CHECK(up, "segments: the store is up");
+    if (!up) {
+        rec_store_shutdown();
+        return;
+    }
+    struct timespec now;
+    clock_gettime(CLOCK_REALTIME, &now);
+    uint64_t base = ((uint64_t)now.tv_sec - 5) * 1000000;
+#define REL(u) (((double)(u) - (double)base) / 1e6)
+    /* 0..70 continuous, 70..85 for an event, a pause, 90..100 continuous. */
+    for (int i = 0; i < 100 * 25; ++i) {
+        uint64_t t = base + (uint64_t)i * FRAME;
+        double s = i / 25.0;
+        if (s >= 85 && s < 90) {
+            if (i == 85 * 25) rec_store_break(0, 0);
+            continue;
+        }
+        rec_store_kind(0, 0, s >= 70 && s < 85);
+        vg_au_t au;
+        clip_au(&g_h264, i, t, 0, NULL, &au);
+        rec_store_put_at(0, 0, &au, t);
+        if (i % 25 == 24) rec_store_sync();
+    }
+    rec_store_sync();
+    rec_pool_t *p = rec_store_pool();
+    rec_seg_t *sg;
+    int n = rec_q_segments(p, 1, 0, base, base + 101000000ull, &sg);
+    for (int i = 0; i < n; ++i)
+        printf("  store: segment %.2f .. %.2f, %llu KiB, %s\n", REL(sg[i].from_us), REL(sg[i].to_us),
+               (unsigned long long)(sg[i].bytes >> 10), sg[i].event ? "event" : "continuous");
+    static const double from[] = { 0, 20, 40, 60, 70, 90 };
+    int ok = n == 6;
+    for (int i = 0; ok && i < 6; ++i)
+        ok = REL(sg[i].from_us) >= from[i] - 0.05 && REL(sg[i].from_us) < from[i] + 2.6 && sg[i].event == (i == 4);
+    CHECK(ok, "by 20 s, the event, after the pause: 6 segments (%d)", n);
+    uint64_t per_s = n >= 1 ? sg[0].bytes / 20 : 0;
+    free(sg);
+
+    /* By size: about 15 s of it each. */
+    sc.seg_s = 0;
+    sc.seg_bytes = per_s * 15;
+    rec_store_configure(&sc);
+    uint64_t b2 = base + 100000000ull;
+    for (int i = 0; i < 60 * 25; ++i) {
+        uint64_t t = b2 + (uint64_t)i * FRAME;
+        rec_store_kind(0, 0, 0);
+        vg_au_t au;
+        clip_au(&g_h264, i, t, 0, NULL, &au);
+        rec_store_put_at(0, 0, &au, t);
+        if (i % 25 == 24) rec_store_sync();
+    }
+    rec_store_break(0, 0);
+    rec_store_sync();
+    rec_store_sync();
+    n = rec_q_segments(p, 1, 0, b2 + 1000000, b2 + 61000000ull, &sg);
+    ok = n == 4 || n == 5;
+    for (int i = 0; ok && i + 1 < n; ++i)
+        ok = sg[i].bytes >= sc.seg_bytes && sg[i].bytes < sc.seg_bytes + per_s * 3;
+    for (int i = 0; i < n; ++i)
+        printf("  store: by size: %.2f .. %.2f, %llu KiB (%llu)\n", REL(sg[i].from_us), REL(sg[i].to_us),
+               (unsigned long long)(sg[i].bytes >> 10), (unsigned long long)(sc.seg_bytes >> 10));
+    CHECK(ok, "by size: 60 s in segments of %llu KiB (%d)", (unsigned long long)(sc.seg_bytes >> 10), n);
+    free(sg);
+
+    /* The backup's source: the segments, each one file. */
+    bak_cfg_t bc = { .src = *bak_rec_source() };
+    CHECK(bak_start(&bc) == 0, "backup jobs started");
+    bak_query_t q = { 1, 0, base, base + 100000000ull, 0, 5, 10 };
+    bak_row_t *r;
+    int nr = bak_search(&q, &r);
+    ok = nr == 6;
+    for (int i = 0; ok && i < nr; ++i) ok = r[i].event == (i == 4) && (!i || r[i].seg_us > r[i - 1].seg_us);
+    CHECK(ok, "backup search: the 6 segments with their kinds (%d)", nr);
+    free(r);
+    bak_req_t *req = calloc(1, sizeof *req);
+    snprintf(req->dir, sizeof req->dir, "%s", out);
+    snprintf(req->dest, sizeof req->dest, "test");
+    req->rate = 1u << 30;
+    req->items[req->n++] = (bak_item_t){ 1, 0, base, base + 100000000ull };
+    char err[200] = "";
+    int id = bak_submit(req, err, sizeof err);
+    bak_job_t j = { 0 };
+    for (int i = 0; id > 0 && i < 3000; ++i) {
+        if (bak_job((unsigned)id, &j, NULL, 0, 0, NULL) < 0 || j.state >= BAK_DONE) break;
+        usleep(10000);
+    }
+    CHECK(id > 0 && j.state == BAK_DONE && j.n_files == 6 && j.files_done == 6,
+          "backed up: a file per segment, %d of 6 (%s %s)", j.n_files, err, j.msg);
+    free(req);
+    bak_stop();
+#undef REL
+    rec_store_shutdown();
+    rm_rf(dir);
+    rm_rf(out);
 }
 
 /* ---- queries on an 8 TB table ----------------------------------------------------------- */
@@ -2889,7 +3089,7 @@ int main(int argc, char **argv)
     test_images_store();
     test_pool_images_share();
     test_ring();
-    test_block_time();
+    test_segments_pool();
     test_quota_shared();
     test_sub_streams();
     test_rebuild();
@@ -2901,6 +3101,7 @@ int main(int argc, char **argv)
     test_sched_rows();
     test_prepost_run(0);
     test_prepost_run(1);
+    test_segments_store();
     test_query_speed();
     test_power_cut(all);
     printf("%d checks, %d failed\n", g_checks, g_fail);

@@ -3,8 +3,8 @@
  * (ui_set_raid.c), Disk Groups, Disk Quota, Disk Maintenance (ui_set_maint.c), Network Storage
  * (docs/management.md).
  *
- *   Basic            record.on_full, Block size (record.block: chunk_mb or
- *                    block_min), the event images' share; no
+ *   Basic            record.on_full, Block size (record.block: the
+ *                    segments' block_min or block_mb), the event images' share; no
  *                    directory: each disk recorded onto has its own
  *   Schedule         per channel (or All), a Record week and a Snapshot
  *                    week (tabs), each day a row per kind of event
@@ -144,7 +144,7 @@ typedef struct {
     rows_t    rec;
     unsigned  gen;
     int       onfull0, img0;
-    int       blk0, mb0, min0;          /* record.block (0 size, 1 time), chunk_mb, block_min; -1 not in this build */
+    int       blk0, mb0, min0;          /* record.block (0 time, 1 size), block_mb, block_min; -1 not in this build */
     lv_obj_t *onfull, *img;
     lv_obj_t *blk, *mb, *min;           /* Block size: the drop-down, then the number its choice takes */
 } basic_t;
@@ -152,7 +152,7 @@ typedef struct {
 /* Block size's number: megabytes or minutes, as the drop-down says. */
 static void blk_show(basic_t *b)
 {
-    int time = lv_dropdown_get_selected(b->blk) == 1;
+    int time = lv_dropdown_get_selected(b->blk) == 0;
     lv_obj_t *on = time ? b->min : b->mb, *off = time ? b->mb : b->min;
     lv_obj_remove_flag(lv_obj_get_parent(on), LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(lv_obj_get_parent(off), LV_OBJ_FLAG_HIDDEN);
@@ -187,8 +187,8 @@ static int basic_load(basic_t *b)
     b->onfull0 = of && !strcmp(of, "stop");
     const char *ip = cell(&b->rec, 0, "images_pct");
     b->img0 = ip ? atoi(ip) : -1;
-    const char *bl = cell(&b->rec, 0, "block"), *cm = cell(&b->rec, 0, "chunk_mb"), *bm = cell(&b->rec, 0, "block_min");
-    b->blk0 = bl && cm && bm ? !strcmp(bl, "time") : -1;
+    const char *bl = cell(&b->rec, 0, "block"), *cm = cell(&b->rec, 0, "block_mb"), *bm = cell(&b->rec, 0, "block_min");
+    b->blk0 = bl && cm && bm ? !strcmp(bl, "size") : -1;
     b->mb0 = cm ? atoi(cm) : 0;
     b->min0 = bm ? atoi(bm) : 0;
     return 0;
@@ -211,16 +211,15 @@ static void *basic_open(ui_set_t *s, lv_obj_t *pane)
                                               "make room. Stop: nothing is deleted; recording stops with the "
                                               "event \"REC disk full\" until there is room again."),
                                 "Overwrite\nStop", 0, 240);
-    /* The pool's blocks (chunks): closed when full, or after a time too. */
+    /* The recordings' segments: what playback, search and backup list. */
     if (b->blk0 >= 0) {
         lv_obj_t *box = ui_set_row(sec, "Block size",
-                                   "The disk is recorded in blocks of one camera's stream. Size: a block is "
-                                   "this many megabytes, set when a disk's recording space is made (a new "
-                                   "or formatted disk); one made before keeps its own. Time: a block is also "
-                                   "closed after this many minutes; what it did not fill is free again when "
-                                   "the block is reused, so slow streams keep fewer days.");
-        b->blk = ui_set_dropdown(s, box, "Size\nTime", 0, 140);
-        b->mb = ui_set_number(s, box, b->mb0, 4, 1024);
+                                   "A continuous recording is cut into segments of this length (Time) or "
+                                   "size (Size), each a file in playback's and backup's lists and backed "
+                                   "up as a file of its own. A segment also ends where recording stops "
+                                   "and where it changes from continuous to event recording.");
+        b->blk = ui_set_dropdown(s, box, "Time\nSize", 0, 140);
+        b->mb = ui_set_number(s, box, b->mb0, 16, 8192);
         b->min = ui_set_number(s, box, b->min0, 1, 120);
         ui_label(lv_obj_get_parent(b->mb), "MB", VG_FONT_SM_LV, UI_C(TEXT2));
         ui_label(lv_obj_get_parent(b->min), "min", VG_FONT_SM_LV, UI_C(TEXT2));
@@ -261,8 +260,8 @@ static int basic_save(void *st)
         snprintf(v[f], VAL_MAX, "%d", ui_set_number_get(b->img));
     if (b->blk) {
         if ((f = field_of(b->rec.sec, "block")) >= 0)
-            snprintf(v[f], VAL_MAX, "%s", lv_dropdown_get_selected(b->blk) ? "time" : "size");
-        if ((f = field_of(b->rec.sec, "chunk_mb")) >= 0) snprintf(v[f], VAL_MAX, "%d", ui_set_number_get(b->mb));
+            snprintf(v[f], VAL_MAX, "%s", lv_dropdown_get_selected(b->blk) ? "size" : "time");
+        if ((f = field_of(b->rec.sec, "block_mb")) >= 0) snprintf(v[f], VAL_MAX, "%d", ui_set_number_get(b->mb));
         if ((f = field_of(b->rec.sec, "block_min")) >= 0) snprintf(v[f], VAL_MAX, "%d", ui_set_number_get(b->min));
     }
     ui_errors_t errs;
@@ -1824,7 +1823,7 @@ static void depth_cells(const ui_rec_depth_t *d, char *out, size_t cap)
         char size[24], days[24], day[24];
         if (d->g[k].size) ui_set_size_text(d->g[k].size, size, sizeof size);
         else snprintf(size, sizeof size, "no disk");
-        if (d->g[k].disk_day) ui_set_size_text(d->g[k].disk_day, day, sizeof day);
+        if (d->g[k].bytes_day) ui_set_size_text(d->g[k].bytes_day, day, sizeof day);
         else snprintf(day, sizeof day, "-");
         days_text(d->g[k].days, days, sizeof days);
         ADD("%s%s\t%s\t%s\t\t%s\n", d->g[k].name[0] ? d->g[k].name : "main", d->g[k].redundant ? " (copy)" : "",
@@ -1954,8 +1953,7 @@ static void *disks_open(ui_set_t *s, lv_obj_t *pane)
         lv_obj_set_layout(dk->depth, LV_LAYOUT_FLEX);
         lv_obj_set_flex_flow(dk->depth, LV_FLEX_FLOW_COLUMN);
         lv_obj_t *note = ui_set_note(dp, "From what each recorded stream brings in now (over about 5 minutes), "
-                                         "as if recorded all the time: motion-only hours keep more. With blocks "
-                                         "by time a block is taken whole, however little of it a slow stream fills.",
+                                         "as if recorded all the time: motion-only hours keep more.",
                                      UI_C(TEXT2));
         lv_obj_set_style_pad_top(note, VG_SPACE_SM, 0);
     }

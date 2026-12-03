@@ -41,7 +41,7 @@ static int search(unsigned cams, int stream, unsigned long long from, unsigned l
     bak_row_t *r;
     int n = bak_search(&q, &r);
     for (int i = 0; i < n && i < max; ++i)
-        out[i] = (ui_bak_row_t){ r[i].cam, r[i].stream, r[i].from_us, r[i].to_us, r[i].bytes, r[i].events };
+        out[i] = (ui_bak_row_t){ r[i].cam, r[i].stream, r[i].from_us, r[i].to_us, r[i].bytes, r[i].events, r[i].event };
     free(r);
     return n;
 }

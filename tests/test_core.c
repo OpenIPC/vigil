@@ -5353,9 +5353,10 @@ static void test_config_quota(void)
     if (system(cmd)) {}
 }
 
-/* record.block: an older file keeps blocks by size; time reaches the
- * pool as block_s. The estimated depth from the rates and the groups'
- * pools, blocks by time counting a slow stream's chunks whole. */
+/* record.block: the segments' length or size reaches the store (an older
+ * file gets 60-minute segments; one with the earlier block_min and block
+ * size loads); out-of-range values are refused; chunk_mb is not touched.
+ * The estimated depth from the rates and the groups' pools. */
 static void test_rec_block_depth(void)
 {
     char dir[] = "/tmp/vigil-block-XXXXXX", path[128];
@@ -5367,17 +5368,34 @@ static void test_rec_block_depth(void)
     config_get(&c);
     rec_store_cfg_t rsc;
     config_to_store(&c, &rsc);
-    CHECK(!strcmp(c.record.block, "size") && c.record.block_min == 10 && c.record.chunk_mb == 128 &&
-              rsc.pool.block_s == 0, "blocks by size, as before: %s, block_s %u", c.record.block, rsc.pool.block_s);
+    CHECK(!strcmp(c.record.block, "time") && c.record.block_min == 60 && c.record.block_mb == 1024 &&
+              c.record.chunk_mb == 128 && rsc.seg_s == 3600 && !rsc.seg_bytes && rsc.pool.chunk_mb == 128,
+          "60-minute segments: %s, seg_s %u", c.record.block, rsc.seg_s);
     schema_errors_t e = { 0 };
-    const char *body = "{\"block\":\"time\",\"block_min\":15}";
+    const char *body = "{\"block\":\"size\",\"block_mb\":512}";
+    CHECK(config_put_json("record", body, strlen(body), &e) == CONFIG_OK, "block size: %s", e.n ? e.e[0].msg : "");
+    config_get(&c);
+    config_to_store(&c, &rsc);
+    CHECK(rsc.seg_bytes == 512ull << 20 && !rsc.seg_s && rsc.pool.chunk_mb == (unsigned)c.record.chunk_mb,
+          "seg_bytes %llu", (unsigned long long)rsc.seg_bytes);
+    body = "{\"block\":\"time\",\"block_min\":15}";
+    e = (schema_errors_t){ 0 };
     CHECK(config_put_json("record", body, strlen(body), &e) == CONFIG_OK, "block time: %s", e.n ? e.e[0].msg : "");
     config_get(&c);
     config_to_store(&c, &rsc);
-    CHECK(rsc.pool.block_s == 900, "block_s %u", rsc.pool.block_s);
-    body = "{\"block_min\":0}";
-    e = (schema_errors_t){ 0 };
-    CHECK(config_put_json("record", body, strlen(body), &e) == CONFIG_EINVAL, "block_min 0 refused");
+    CHECK(rsc.seg_s == 900 && !rsc.seg_bytes, "seg_s %u", rsc.seg_s);
+    static const char *const bad[] = { "{\"block_min\":0}", "{\"block_min\":121}", "{\"block_mb\":8}",
+                                       "{\"block\":\"day\"}" };
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; ++i) {
+        e = (schema_errors_t){ 0 };
+        CHECK(config_put_json("record", bad[i], strlen(bad[i]), &e) == CONFIG_EINVAL, "refused: %s", bad[i]);
+    }
+    /* A file of the blocks that closed chunks (block size, block_min 10). */
+    write_file(path, "record:\n  block: size\n  block_min: 10\n");
+    CHECK(config_init(path) == 0, "a file with block_min 10 loads");
+    config_get(&c);
+    config_to_store(&c, &rsc);
+    CHECK(rsc.seg_bytes == 1024ull << 20 && c.record.block_min == 10, "by size, 1024 MiB");
     char cmd[80];
     snprintf(cmd, sizeof cmd, "rm -rf %s", dir);
     if (system(cmd)) {}
@@ -5391,8 +5409,8 @@ static void test_rec_block_depth(void)
     d.ch[1] = (rec_depth_ch_t){ .ch = 2, .rec = { 1, 0 }, .kbps = { 1000, 300 } };
     d.ch[2] = (rec_depth_ch_t){ .ch = 3, .rec = { 1, 0 } };
     d.n_groups = 2;
-    d.g[0] = (rec_depth_grp_t){ .cams = 0x5, .size = 1000000000000ull, .chunk_bytes = 256u << 20 };
-    d.g[1] = (rec_depth_grp_t){ .cams = 0x2, .size = 100000000000ull, .chunk_bytes = 256u << 20 };
+    d.g[0] = (rec_depth_grp_t){ .cams = 0x5, .size = 1000000000000ull };
+    d.g[1] = (rec_depth_grp_t){ .cams = 0x2, .size = 100000000000ull };
     rec_depth_calc(&d);
     CHECK(d.ch[0].bytes_day == 4512ull * 125 * 86400 && d.ch[1].bytes_day == 1000ull * 125 * 86400 &&
               !d.ch[2].bytes_day && d.bytes_day == 5512ull * 125 * 86400,
@@ -5400,16 +5418,6 @@ static void test_rec_block_depth(void)
           (unsigned long long)d.ch[1].bytes_day);
     CHECK(d.g[0].days > 20.4 && d.g[0].days < 20.6 && d.g[1].days > 9.2 && d.g[1].days < 9.3,
           "days by size: main %.2f, back %.2f", d.g[0].days, d.g[1].days);
-    /* Blocks of 10 min: CAM1's 512 kbit/s sub-stream fills 38 MB of a
-     * 256 MiB chunk, CAM2's 1 Mbit/s 75 MB; CAM1's 4 Mbit/s main stream
-     * fills one in 9 minutes, by size. */
-    d.block_s = 600;
-    rec_depth_calc(&d);
-    uint64_t whole = ((256ull << 20) + 599) / 600 * 86400;
-    CHECK(d.g[0].disk_day == 4000ull * 125 * 86400 + whole && d.g[1].disk_day == whole && d.g[0].days > 12.1 &&
-              d.g[0].days < 12.3 && d.g[1].days > 2.5 && d.g[1].days < 2.7,
-          "blocks of 10 min: main %.2f days, back %.2f (the slow streams' chunks taken whole)", d.g[0].days,
-          d.g[1].days);
     d.g[1].size = 0;
     rec_depth_calc(&d);
     CHECK(d.g[1].days == 0, "a group without a pool: no estimate");

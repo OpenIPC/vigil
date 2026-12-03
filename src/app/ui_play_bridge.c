@@ -354,6 +354,17 @@ static int day_read(const int *chs, int n, long long from, long long to, ui_play
                 d->spans[k][s][i] = (ui_play_span_t){ (long long)(sp[i].from_us / 1000), (long long)(sp[i].to_us / 1000) };
             d->n_spans[k][s] = m < 0 ? 0 : m < UI_PLAY_SPANS ? m : UI_PLAY_SPANS;
             free(sp);
+            rec_seg_t *sg;
+            m = rec_q_segments(p, chs[k] + 1, s, a, b, &sg);
+            for (int i = 0; i < m && i < UI_PLAY_SEGS; ++i) {
+                unsigned kinds = 0;
+                for (int t = 1; t < REC_EV_TYPES && t < 32; ++t)
+                    if (sg[i].events >> t & 1) kinds |= 1u << kind_of(t);
+                d->segs[k][s][i] = (ui_play_seg_t){ (long long)(sg[i].from_us / 1000), (long long)(sg[i].to_us / 1000),
+                                                    sg[i].bytes, sg[i].event, kinds };
+            }
+            d->n_segs[k][s] = m < 0 ? 0 : m < UI_PLAY_SEGS ? m : UI_PLAY_SEGS;
+            free(sg);
         }
     }
     rec_event_t *ev;

@@ -2748,9 +2748,8 @@ static void fm_rec_depth(ui_rec_depth_t *d)
                              125ull * 86400;
     d->bytes_day = d->ch[0].bytes_day + d->ch[1].bytes_day;
     d->ng = 1;
-    d->g[0] = (ui_depth_grp_t){ .name = "main", .cams = 0xB, .size = 980000000000ull, .bytes_day = d->bytes_day,
-                                .disk_day = d->bytes_day };
-    d->g[0].days = (double)d->g[0].size / (double)d->g[0].disk_day;
+    d->g[0] = (ui_depth_grp_t){ .name = "main", .cams = 0xB, .size = 980000000000ull, .bytes_day = d->bytes_day };
+    d->g[0].days = (double)d->g[0].size / (double)d->g[0].bytes_day;
 }
 
 /* The recording targets, as the store would show the configuration's:
@@ -6370,8 +6369,9 @@ static void test_storage_pages(void)
     config_get(&c);
     CHECK(c.record.segment == seg_was && !strcmp(c.record.on_full, "stop"),
           "saved: on_full %s, segment as it was (%d s)", c.record.on_full, c.record.segment);
-    /* Block size: Size and its megabytes (chunk_mb), or Time and its
-     * minutes; the number shown is the drop-down's. */
+    /* Block size: the segments' length (Time, minutes) or size (Size,
+     * megabytes, record.block_mb); the number shown is the drop-down's;
+     * the pool's chunk_mb is not on the page and stays. */
     lv_obj_t *bl = find("Block size", 0), *bbox = NULL, *bdd = NULL, *bmb = NULL, *bmin = NULL;
     if (bl) bbox = lv_obj_get_child(lv_obj_get_child(lv_obj_get_parent(bl), 1), 0);
     if (bbox) {
@@ -6382,43 +6382,45 @@ static void test_storage_pages(void)
         seen = 0;
         bmin = nth_of_in(bbox, &lv_textarea_class, 1, &seen);
     }
-    CHECK(bdd && bmb && bmin && lv_dropdown_get_selected(bdd) == 0 && !strcmp(lv_textarea_get_text(bmb), "256") &&
-              lv_obj_is_visible(bmb) && !lv_obj_is_visible(bmin) && find("MB", 0),
-          "Block size: Size, 256 MB shown, the minutes hidden");
+    int chunk_was = c.record.chunk_mb;
+    CHECK(bdd && bmb && bmin && lv_dropdown_get_selected(bdd) == 0 && !strcmp(lv_textarea_get_text(bmin), "60") &&
+              lv_obj_is_visible(bmin) && !lv_obj_is_visible(bmb) && find("min", 0) && !find("Chunk size", 0),
+          "Block size: Time, 60 min shown, the megabytes hidden, no chunk size");
     dd_pick(bdd, 1);
-    CHECK(bmin && lv_obj_is_visible(bmin) && !lv_obj_is_visible(bmb) && !strcmp(lv_textarea_get_text(bmin), "10"),
-          "Time: 10 min shown, the megabytes hidden");
-    if (bmin) lv_textarea_set_text(bmin, "15");
-    shot("storage_basic_block_time");
+    CHECK(bmb && lv_obj_is_visible(bmb) && !lv_obj_is_visible(bmin) && !strcmp(lv_textarea_get_text(bmb), "1024"),
+          "Size: 1024 MB shown, the minutes hidden");
+    if (bmb) lv_textarea_set_text(bmb, "512");
+    shot("storage_basic_block_size");
     click_text(SAVE);
     run(100);
     config_get(&c);
-    CHECK(!strcmp(c.record.block, "time") && c.record.block_min == 15 && c.record.chunk_mb == 256,
-          "saved: block %s, %d min, chunk_mb %d kept", c.record.block, c.record.block_min, c.record.chunk_mb);
+    CHECK(!strcmp(c.record.block, "size") && c.record.block_mb == 512 && c.record.block_min == 60 &&
+              c.record.chunk_mb == chunk_was,
+          "saved: block %s, %d MB, chunk_mb %d kept", c.record.block, c.record.block_mb, c.record.chunk_mb);
     if ((bl = find("Block size", 0))) bbox = lv_obj_get_child(lv_obj_get_child(lv_obj_get_parent(bl), 1), 0);
     if (bl && bbox) {
         int seen = 0;
         dd_pick(nth_of_in(bbox, &lv_dropdown_class, 0, &seen), 0);
         seen = 0;
-        bmb = nth_of_in(bbox, &lv_textarea_class, 0, &seen);
-        if (bmb) lv_textarea_set_text(bmb, "128");
+        bmin = nth_of_in(bbox, &lv_textarea_class, 1, &seen);
+        if (bmin) lv_textarea_set_text(bmin, "15");
     }
     click_text(SAVE);
     run(100);
     config_get(&c);
-    CHECK(!strcmp(c.record.block, "size") && c.record.block_min == 15 && c.record.chunk_mb == 128,
-          "Size again: chunk_mb %d, the minutes kept for later (%d)", c.record.chunk_mb, c.record.block_min);
+    CHECK(!strcmp(c.record.block, "time") && c.record.block_min == 15 && c.record.block_mb == 512,
+          "Time again: %d min, the size kept for later (%d)", c.record.block_min, c.record.block_mb);
     if ((bl = find("Block size", 0))) bbox = lv_obj_get_child(lv_obj_get_child(lv_obj_get_parent(bl), 1), 0);
     if (bl && bbox) {
         int seen = 0;
-        if ((bmb = nth_of_in(bbox, &lv_textarea_class, 0, &seen))) lv_textarea_set_text(bmb, "256");
+        if ((bmb = nth_of_in(bbox, &lv_textarea_class, 0, &seen))) lv_textarea_set_text(bmb, "1024");
         seen = 0;
-        if ((bmin = nth_of_in(bbox, &lv_textarea_class, 1, &seen))) lv_textarea_set_text(bmin, "10");
+        if ((bmin = nth_of_in(bbox, &lv_textarea_class, 1, &seen))) lv_textarea_set_text(bmin, "60");
     }
     click_text(SAVE);
     run(100);
     config_get(&c);
-    CHECK(c.record.chunk_mb == 256 && c.record.block_min == 10, "back to 256 MB, 10 min");
+    CHECK(c.record.block_mb == 1024 && c.record.block_min == 60, "back to 60 min, 1024 MB");
 
     nav_to("Schedule");
     lv_obj_t *grid = sched_grid();
@@ -7013,8 +7015,8 @@ static void test_backup_page(void)
     click_text("26");
     click_text(LV_SYMBOL_REFRESH "  Search");
     run(200);
-    CHECK(find("Results: 9 spans", 1) && find("9 of 9 chosen", 1) && find("CAM 1", 1) && find("CAM 2", 1),
-          "the week: 9 spans, all chosen");
+    CHECK(find("Results: 9 segments", 1) && find("9 of 9 chosen", 1) && find("CAM 1", 1) && find("CAM 2", 1),
+          "the week: 9 segments, all chosen");
     CHECK(find("Does not fit", 1) && disabled(LV_SYMBOL_DOWNLOAD "  Back up"), "does not fit: Back up disabled");
     bshot("backup-results");
 
@@ -7023,8 +7025,8 @@ static void test_backup_page(void)
     click_text("26");
     click_text(LV_SYMBOL_REFRESH "  Search");
     run(200);
-    CHECK(find("Results: 3 spans", 1) && find("14.2 GB free", 1) && !disabled(LV_SYMBOL_DOWNLOAD "  Back up"),
-          "today: 3 spans, fits");
+    CHECK(find("Results: 3 segments", 1) && find("14.2 GB free", 1) && !disabled(LV_SYMBOL_DOWNLOAD "  Back up"),
+          "today: 3 segments, fits");
     click_text("09:00:00 - 14:32:05");
     run(100);
     CHECK(find("2 of 3 chosen", 1), "one left out");
@@ -11611,6 +11613,20 @@ static void test_playback_page(void)
     CHECK(tl_pixel(AT(13, 31, 0), 0) == VG_COLOR_TRACK_MOTION, "every kind shown again");
     key(KEY_ESC);
     run(100);
+
+    /* Files: the chosen camera's segments of the day (record.block), as a
+     * recorder lists them; recorded before the marks, each span is one,
+     * continuous; a click plays one from its start. */
+    lv_obj_t *fb = find("Files", 1);
+    CHECK(fb != NULL, "the Files button");
+    if (fb) click_obj(lv_obj_get_parent(fb));
+    run(100);
+    lv_obj_t *row = find("Continuous", 1);
+    CHECK(find("CAM1: ", 1) && find(" files", 1) && row, "Files: CAM1's segments, continuous");
+    shot("playback_files");
+    if (row) click_obj(lv_obj_get_parent(row));
+    run(100);
+    CHECK(!ui_popup_is_open(), "a file chosen: the list closes");
 
     /* Digital zoom, as the live view's: the wheel over the tile, Esc; an
      * area drawn in the 1-camera view; 1x when the cameras change and when

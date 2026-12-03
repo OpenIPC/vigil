@@ -219,6 +219,120 @@ static int q_spans(rec_pool_t *p, int cam, int stream, uint64_t from, uint64_t t
     return n;
 }
 
+/* ---- segments ------------------------------------------------------------------------ */
+
+/* A segment is listed whole when it began at most this long before the
+ * range (or ends at most this long after it): record.block_min is at
+ * most 120 minutes; a slow stream's segments by size may be longer, and
+ * are then listed from here. */
+#define SEG_LOOK_US (6ull * 3600 * 1000000)
+/* Two copies of the same segment's start (a redundant group, a mark
+ * moved to the next keyframe by a drop): one start. */
+#define SEG_DUP_US  2000000
+
+/* A run of fragments of one chunk: a segment's start, a gap's, a chunk's. */
+typedef struct {
+    uint64_t from, to, bytes;
+    uint8_t  seg, event;
+} spiece_t;
+
+static int cmp_spiece(const void *a, const void *b)
+{
+    const spiece_t *x = a, *y = b;
+    return x->from < y->from ? -1 : x->from > y->from;
+}
+
+static int spiece_add(spiece_t **v, int *n, int *cap, const spiece_t *x)
+{
+    if (x->to <= x->from) return 0;
+    if (*n == *cap) {
+        *cap = *cap ? *cap * 2 : 32;
+        spiece_t *r = realloc(*v, (size_t)*cap * sizeof *r);
+        if (!r) return -1;
+        *v = r;
+    }
+    (*v)[(*n)++] = *x;
+    return 0;
+}
+
+static int q_segments(rec_pool_t *p, int cam, int stream, uint64_t from, uint64_t to, rec_seg_t **out)
+{
+    *out = NULL;
+    uint64_t lo = from > SEG_LOOK_US ? from - SEG_LOOK_US : 0, hi = to + SEG_LOOK_US;
+    cref_t *cs;
+    int nc = chunks_of(p, cam, stream, lo, hi, &cs);
+    spiece_t *pc = NULL;
+    int np = 0, cap = 0;
+    for (int k = 0; k < nc; ++k) {
+        rec_pool_t *m = cs[k].p;
+        pthread_mutex_lock(&m->mu);
+        rec_chunk_t c = m->tab[cs[k].idx];
+        int mounted = m->mounted;
+        pthread_mutex_unlock(&m->mu);
+        /* Only a chunk a segment starts in, or with a gap, needs its
+         * fragment table: the others continue the segment before them. */
+        int need = (c.flags & (RCF_GAPS | RCF_SEGS)) && mounted;
+        rec_frag_t *fr = NULL;
+        int nf = need ? rec_pool_frags(m, cs[k].idx, &c, &fr) : -1;
+        if (nf < 0) {
+            free(fr);
+            if (need) continue;                                     /* unreadable */
+            uint32_t head = REC_VGCH_SIZE + c.init_len;
+            spiece_t x = { c.start_us, c.end_us, c.bytes > head ? c.bytes - head : 0, 0, !!(c.flags & RCF_EVENT) };
+            spiece_add(&pc, &np, &cap, &x);
+            continue;
+        }
+        spiece_t x = { 0 };
+        for (int i = 0; i < nf; ++i) {
+            uint64_t fs = c.start_us + (uint64_t)fr[i].t_ms * 1000, fe = fs + (uint64_t)fr[i].dur_ms * 1000;
+            if (!i || (fr[i].size & (REC_FRAG_GAP | REC_FRAG_SEG))) {
+                if (i) spiece_add(&pc, &np, &cap, &x);
+                x = (spiece_t){ fs, fs, 0, !!(fr[i].size & REC_FRAG_SEG), !!(fr[i].size & REC_FRAG_EVENT) };
+            }
+            x.to = fe;
+            x.bytes += fr[i].size & REC_FRAG_SIZE_MASK;
+        }
+        if (nf > 0) spiece_add(&pc, &np, &cap, &x);
+        free(fr);
+    }
+    free(cs);
+    if (np > 1) qsort(pc, (size_t)np, sizeof *pc, cmp_spiece);
+    int n = 0, scap = 0;
+    rec_seg_t cur = { 0 };
+    int have = 0;
+    for (int i = 0; i <= np; ++i) {
+        const spiece_t *x = i < np ? &pc[i] : NULL;
+        if (have && x && x->from <= cur.to_us + SPAN_JOIN_US && !(x->seg && x->from > cur.from_us + SEG_DUP_US)) {
+            /* the same segment: what it adds (a copy's overlap counted once) */
+            if (x->to > cur.to_us) {
+                uint64_t a = x->from > cur.to_us ? x->from : cur.to_us;
+                cur.bytes += (uint64_t)((double)x->bytes * (double)(x->to - a) / (double)(x->to - x->from));
+                cur.to_us = x->to;
+            }
+            continue;
+        }
+        if (have) {
+            if (x && x->from < cur.to_us) cur.to_us = x->from;     /* a copy without the mark ran on */
+            if (cur.to_us > from && cur.from_us < to) {
+                if (n == scap) {
+                    scap = scap ? scap * 2 : 32;
+                    rec_seg_t *r = realloc(*out, (size_t)scap * sizeof *r);
+                    if (!r) break;
+                    *out = r;
+                }
+                (*out)[n++] = cur;
+            }
+            have = 0;
+        }
+        if (x) {
+            cur = (rec_seg_t){ .from_us = x->from, .to_us = x->to, .bytes = x->bytes, .event = x->event };
+            have = 1;
+        }
+    }
+    free(pc);
+    return n;
+}
+
 /* ---- events -------------------------------------------------------------------------- */
 
 typedef struct {
@@ -876,6 +990,27 @@ int rec_q_spans(rec_pool_t *p, int cam, int stream, uint64_t from, uint64_t to, 
     *out = NULL;
     STORE_CAM(cam, 0);
     return q_spans(p, st_, stream, from, to, out);
+}
+
+int rec_q_segments(rec_pool_t *p, int cam, int stream, uint64_t from, uint64_t to, rec_seg_t **out)
+{
+    *out = NULL;
+    STORE_CAM(cam, 0);
+    int n = q_segments(p, st_, stream, from, to, out);
+    if (n <= 0) return n;
+    /* The events in each: one look at the log for all of them. */
+    rec_event_t *ev = NULL;
+    uint64_t a = (*out)[0].from_us > SEG_LOOK_US ? (*out)[0].from_us - SEG_LOOK_US : 0;
+    int ne = q_events(p, st_, 0, a, (*out)[n - 1].to_us, 0, 100000, &ev);
+    for (int i = 0, j0 = 0; i < n; ++i) {
+        rec_seg_t *s = &(*out)[i];
+        while (j0 < ne && ev[j0].time_us + (uint64_t)ev[j0].dur_ms * 1000 + 24ull * 3600 * 1000000 < s->from_us) ++j0;
+        for (int j = j0; j < ne && ev[j].time_us < s->to_us; ++j)
+            if (ev[j].time_us + (uint64_t)ev[j].dur_ms * 1000 >= s->from_us && ev[j].type < 32)
+                s->events |= 1u << ev[j].type;
+    }
+    free(ev);
+    return n;
 }
 
 int rec_q_events(rec_pool_t *p, int cam, int type, uint64_t from, uint64_t to, int newest_first, int limit,

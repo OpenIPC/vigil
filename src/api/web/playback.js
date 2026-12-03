@@ -6,7 +6,9 @@
 // /record/fragments, the recording store's own fMP4, a few fragments at a
 // time ahead of the playhead. Under the bar, the pictures the camera sent
 // with its detections that day (/ai/images: a car and its plate, a
-// person), each playing from a few seconds before it.
+// person), each playing from a few seconds before it, then the day's
+// segments (/record/segments, record.block: vendors' files), each with
+// its start, end, size and kind, to play or download.
 'use strict';
 (function () {
   const { h, icon } = VG;
@@ -37,9 +39,10 @@
       [0, 3, 6, 9, 12, 15, 18, 21, 24].map((x) => h('span', pad(x) + ':00')));
     const playBtn = h('button', { type: 'button', title: 'Play or pause' }, icon('play'));
     const pics = h('div', { style: { display: 'flex', gap: '6px', overflowX: 'auto', padding: '8px 0 2px' } });
+    const segs = h('div.scroll', { style: { maxHeight: '40vh', marginTop: '8px' } });
     el.appendChild(h('div.pane', { style: { padding: '12px 16px' } },
       h('div.acts', { style: { margin: '0 0 8px' } }, cam, stream, day, days, h('span.sp'), playBtn, speed, clock, dl),
-      video, msg, bar, hours, pics));
+      video, msg, bar, hours, pics, segs));
 
     let ms = null, sb = null, base = 0, next = null, busy = false, stop = false, dayStart = 0, spans = [], startT = 0;
 
@@ -64,6 +67,26 @@
       bar.appendChild(cursor);
       msg.textContent = spans.length ? spans.length + ' recorded span(s); click the bar to play from there.' : 'No video on this day.';
       loadPics();
+      loadSegs();
+    }
+    // The day's segments, as a recorder lists its files: a click plays
+    // one, the link downloads it as an MP4 file.
+    async function loadSegs() {
+      segs.textContent = '';
+      const q = 'camera=' + cam.value + '&stream=' + stream.value;
+      const r = await VG.api('GET', '/record/segments?' + q + '&from=' + dayStart + '&to=' + (dayStart + 86400));
+      if (!r.ok || !r.data.segments.length) return;
+      const len = (s) => { const x = Math.round(s); return Math.floor(x / 3600) + ':' + pad(Math.floor(x / 60) % 60) + ':' + pad(x % 60); };
+      const mb = (b) => (b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : Math.max(0.1, b / 1e6).toFixed(1) + ' MB');
+      segs.appendChild(h('table.t', h('thead', h('tr', ['Start', 'End', 'Length', 'Size', 'Kind', ''].map((x) => h('th', x)))),
+        h('tbody', r.data.segments.map((s) => {
+          const kind = (s.kind === 'event' ? 'Event' : 'Continuous') + (s.events.length ? ': ' + s.events.join(', ') : '');
+          const get = h('a', { href: '/api/v1/record/export.mp4?' + q + '&from=' + s.from + '&to=' + s.to, title: 'This segment as an MP4 file' }, 'Download');
+          const tr = h('tr', { style: { cursor: 'pointer' } }, h('td', hms(new Date(s.from * 1000))), h('td', hms(new Date(s.to * 1000))),
+            h('td', len(s.to - s.from)), h('td', mb(s.bytes)), h('td', kind), h('td', get));
+          tr.onclick = (e) => { if (e.target !== get) play(Math.max(dayStart, s.from)); };
+          return tr;
+        }))));
     }
     // The day's detections the camera sent pictures with: the target (the
     // plate, the person) else the frame; a click plays from 5 s before.

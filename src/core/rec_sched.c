@@ -173,6 +173,14 @@ int rec_sched_record(int idx, int sub, time_t now)
     return rec_sched_events(idx, now) & b ? REC_ON : REC_WAIT;
 }
 
+int rec_sched_by_event(int idx, int sub, time_t now)
+{
+    rec_mode_t m = rec_sched_modes(idx);
+    if ((sub ? m.sub : m.main) != REC_MODE_AUTO) return 0;
+    unsigned b = rec_sched_slot(REC_SCHED_RECORD, idx, now);
+    return !(b & SCHED_EV_CONT) && (b & SCHED_EV_EVENTS) != 0;
+}
+
 unsigned rec_sched_snap(int idx, time_t now)
 {
     if (!rec_sched_modes(idx).snap) return 0;

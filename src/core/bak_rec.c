@@ -41,51 +41,28 @@ static int days(void *user, int cam, int stream, int year, int month, uint32_t *
     return p ? rec_q_days(p, cam, stream, year, month, mask) : -1;
 }
 
-/* The bytes of [a, b) of a stream, from the chunk table: each chunk's
- * bytes in proportion to its time inside. An estimate (gaps inside a
- * chunk count as video), read from RAM. */
-static uint64_t estimate(rec_pool_t *p, int cam, int stream, uint64_t a, uint64_t b)
-{
-    double sum = 0;
-    rec_pool_t *ms[16];
-    int nm = rec_pool_members(p, ms, 16);
-    for (int k = 0; k < nm; ++k) {
-        p = ms[k];
-        pthread_mutex_lock(&p->mu);
-        for (uint32_t i = 0; i < p->n; ++i) {
-            const rec_chunk_t *c = &p->tab[i];
-            if (!p->known[i] || (c->state != RC_OPEN && c->state != RC_CLOSED) || c->cam != cam ||
-                c->stream != stream || c->end_us <= c->start_us || c->start_us >= b || c->end_us <= a)
-                continue;
-            uint64_t x = c->start_us > a ? c->start_us : a, y = c->end_us < b ? c->end_us : b;
-            uint32_t data = c->bytes > REC_VGCH_SIZE + c->init_len ? c->bytes - REC_VGCH_SIZE - c->init_len : 0;
-            sum += (double)data * (double)(y - x) / (double)(c->end_us - c->start_us);
-        }
-        pthread_mutex_unlock(&p->mu);
-    }
-    return (uint64_t)sum;
-}
-
+/* The recordings' segments (record.block): each one a file of its own
+ * at least, with its kind; their bytes the fragment tables'. */
 static int spans(void *user, int cam, int stream, uint64_t from, uint64_t to, bak_span_t **out)
 {
     (void)user;
     *out = NULL;
     rec_pool_t *p = pool();
     if (!p) return -1;
-    rec_span_t *sp;
-    int n = rec_q_spans(p, cam, stream, from, to, &sp);
+    rec_seg_t *sg;
+    int n = rec_q_segments(p, cam, stream, from, to, &sg);
     if (n <= 0) {
-        free(sp);
+        free(sg);
         return n;
     }
     *out = calloc((size_t)n, sizeof **out);
     if (!*out) {
-        free(sp);
+        free(sg);
         return -1;
     }
     for (int i = 0; i < n; ++i)
-        (*out)[i] = (bak_span_t){ sp[i].from_us, sp[i].to_us, estimate(p, cam, stream, sp[i].from_us, sp[i].to_us) };
-    free(sp);
+        (*out)[i] = (bak_span_t){ sg[i].from_us, sg[i].to_us, sg[i].bytes, sg[i].from_us, sg[i].event, sg[i].events };
+    free(sg);
     return n;
 }
 
