@@ -24,9 +24,11 @@ add_test(NAME afe COMMAND test_afe)
 add_executable(test_afe_techpoint test_afe_techpoint.c)
 target_link_libraries(test_afe_techpoint PRIVATE vigil_afe)
 add_test(NAME afe_techpoint COMMAND test_afe_techpoint)
-add_executable(test_afe_i2c test_afe_i2c.c)
-target_link_libraries(test_afe_i2c PRIVATE vigil_afe)
-add_test(NAME afe_i2c COMMAND test_afe_i2c)
+if(NOT WIN32)                       # Linux's I2C buses
+  add_executable(test_afe_i2c test_afe_i2c.c)
+  target_link_libraries(test_afe_i2c PRIVATE vigil_afe)
+  add_test(NAME afe_i2c COMMAND test_afe_i2c)
+endif()
 add_executable(test_afe_techwell test_afe_techwell.c)
 target_link_libraries(test_afe_techwell PRIVATE vigil_afe)
 add_test(NAME afe_techwell COMMAND test_afe_techwell)
@@ -102,6 +104,13 @@ add_test(NAME camset COMMAND test_camset)
 add_executable(test_mode test_mode.c)
 target_link_libraries(test_mode PRIVATE vigil_core)
 add_test(NAME mode COMMAND test_mode ${CMAKE_CURRENT_BINARY_DIR})
+
+if(WIN32)
+  # the rest needs vigild, src/sys or src/app, not on Windows yet
+  get_property(_vigil_tests DIRECTORY PROPERTY TESTS)
+  set_property(TEST ${_vigil_tests} APPEND PROPERTY ENVIRONMENT "VIGIL_REC_POOL_MB_MAX=64")
+  return()
+endif()
 
 # src/sys on a fake root: fake /etc, /sys, /proc and /dev files, and a
 # recorder in place of ifup, mkfs, mount, date, ntpd, hostname, curl.

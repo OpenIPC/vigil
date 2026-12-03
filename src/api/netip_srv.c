@@ -60,7 +60,7 @@
 #include "md5.h"
 #include "netip_proto.h"
 #include "netip_srv.h"
-#include "qos.h"
+#include "vg_qos.h"
 #include "stream_tap.h"
 #include "sys_net.h"
 #include "users.h"
@@ -457,7 +457,7 @@ static int mon_start(conn_t *c)
         free(ring);
         return -1;
     }
-    /* Its media from now on: the video class (qos.h); a connection
+    /* Its media from now on: the video class (vg_qos.h); a connection
      * starts as its listener's, management. */
     qos_mark(c->fd, QOS_VIDEO, 1);
     pthread_mutex_lock(&g_lock);
@@ -1368,7 +1368,7 @@ static int serve(const config_netip_server_t *cfg, char *why, size_t cap)
         goto fail;
     }
     /* Logins and requests, and the search answers: the management class;
-     * the connections take the listener's (qos.h), a media connection
+     * the connections take the listener's (vg_qos.h), a media connection
      * becomes video when its stream starts. */
     qos_mark(g_tcp, QOS_MANAGEMENT, 1);
     if (g_udp >= 0) qos_mark(g_udp, QOS_MANAGEMENT, 1);

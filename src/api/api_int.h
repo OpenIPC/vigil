@@ -7,7 +7,7 @@
 #include <stddef.h>
 
 #include "mgmt.h"
-#include "qos.h"
+#include "vg_qos.h"
 #include "schema.h"
 
 struct mg_connection;
@@ -152,7 +152,7 @@ cJSON *api_alarm_rec_json(const struct alarm_rec *r);
 /* /api/v1/discovery..., /api/v1/channels/N/assign (api_disc.c). */
 int api_disc_request(struct mg_connection *conn, const char *uri, const char *method);
 
-/* QoS (qos.h): mark a server's listeners, whose new connections inherit
+/* QoS (vg_qos.h): mark a server's listeners, whose new connections inherit
  * the class; mark one connection (a WebSocket after its upgrade).
  * CivetWeb does not hand out its sockets: they are found by address. */
 void api_qos_listeners(const struct mg_context *ctx, qos_class_t c);

@@ -61,7 +61,7 @@
 #include "log.h"
 #include "logs.h"
 #include "md5.h"
-#include "qos.h"
+#include "vg_qos.h"
 #include "rtsp_int.h"
 #include "rtsp_server.h"
 #include "sha1.h"

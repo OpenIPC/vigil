@@ -21,6 +21,18 @@ include(CTest)                      # BUILD_TESTING
 add_compile_options(-Wall -Wno-unused-function)
 find_package(Threads REQUIRED)
 
+# Windows (MinGW-w64): POSIX where it differs (src/compat/win32/vg_w32.h),
+# put in front of every file of vigil's own through vigil_core; the
+# third-party code has its own Windows support.
+if(WIN32)
+  # one .exe without MinGW's DLLs (winpthread, libgcc) beside it
+  add_link_options(-static)
+  add_library(vigil_compat STATIC src/compat/win32/compat.c)
+  target_include_directories(vigil_compat PUBLIC src/compat/win32)
+  target_compile_options(vigil_compat PUBLIC -include ${CMAKE_SOURCE_DIR}/src/compat/win32/vg_w32.h)
+  target_link_libraries(vigil_compat PUBLIC ws2_32 iphlpapi bcrypt)
+endif()
+
 # cJSON (third_party/cJSON, MIT): the configuration file and the API's JSON.
 if(NOT EXISTS ${CMAKE_SOURCE_DIR}/third_party/cJSON/cJSON.c)
   message(FATAL_ERROR "third_party/cJSON is empty: git submodule update --init")
@@ -42,6 +54,9 @@ if(PKG_CONFIG_FOUND AND (NOT CMAKE_CROSSCOMPILING OR DEFINED ENV{PKG_CONFIG_LIBD
   pkg_check_modules(LIBYAML QUIET IMPORTED_TARGET yaml-0.1)
 endif()
 add_library(vigil_yaml INTERFACE)
+if(WIN32)
+  target_compile_definitions(vigil_yaml INTERFACE YAML_DECLARE_STATIC)   # libyaml.a, not a DLL
+endif()
 if(TARGET PkgConfig::LIBYAML)
   target_link_libraries(vigil_yaml INTERFACE PkgConfig::LIBYAML)
 else()
@@ -176,6 +191,9 @@ add_library(vigil_core STATIC
   src/core/source/source_rtsp.c)
 target_include_directories(vigil_core PUBLIC src/core src/core/source src/hal)
 target_link_libraries(vigil_core PUBLIC cjson vigil_yaml vigil_mbedcrypto Threads::Threads m)
+if(WIN32)
+  target_link_libraries(vigil_core PUBLIC vigil_compat)
+endif()
 
 # The cameras' sound on the HDMI output: G.711 always; AAC with faad2
 # (GPL-2.0-or-later, as vigil's GPL-3.0-or-later allows) and Opus with
@@ -212,6 +230,7 @@ endif()
 # Network, time, host name, disks, network storage, mail: OS work the
 # management pages do, kept out of the POSIX-only core. Every file and
 # command goes through src/sys/sys.h, so the tests run it on a fake root.
+if(NOT WIN32)
 add_library(vigil_sys STATIC
   src/sys/mgmt.c
   src/sys/mgmt_alias.c
@@ -240,13 +259,13 @@ add_library(vigil_sys STATIC
 target_include_directories(vigil_sys PUBLIC src/sys)
 target_link_libraries(vigil_sys PUBLIC vigil_core)
 target_compile_definitions(vigil_sys PRIVATE VIGIL_VERSION="${PROJECT_VERSION}")
+endif()
 
 # ---- afe: a DVR board's analog video decoder chips (docs/afe.md) -------------
 # Plain C and Linux I2C, no SDK: built on every platform, so the host tests
 # drive it against a fake bus; afe_demo exercises it on a board.
 add_library(vigil_afe STATIC
   src/platform/afe/afe.c
-  src/platform/afe/afe_i2c_linux.c
   src/platform/afe/afe_nvp_tables.c
   src/platform/afe/afe_nvp6114.c
   src/platform/afe/afe_nvp6114_seq.c
@@ -279,8 +298,25 @@ add_library(vigil_afe STATIC
   src/platform/afe/afe_jaguar1_seq.c
   src/platform/afe/afe_plan.c)
 target_include_directories(vigil_afe PUBLIC src/platform/afe)
-add_executable(afe_demo tools/afe_demo/afe_demo.c)
-target_link_libraries(afe_demo PRIVATE vigil_afe)
+# Linux's I2C buses (a DVR board's): not on Windows, where no board is
+if(NOT WIN32)
+  target_sources(vigil_afe PRIVATE src/platform/afe/afe_i2c_linux.c)
+  add_executable(afe_demo tools/afe_demo/afe_demo.c)
+  target_link_libraries(afe_demo PRIVATE vigil_afe)
+else()
+  target_sources(vigil_afe PRIVATE src/platform/afe/afe_i2c_none.c)
+endif()
+
+# Windows so far: the core and its unit tests, through src/compat/win32
+# (docs/windows.md). vigild, its system layer, the UI and the API come in
+# later steps. Cross-built, the tests run under CMAKE_CROSSCOMPILING_EMULATOR
+# (wine); they are built without one too.
+if(WIN32)
+  if(BUILD_TESTING)
+    add_subdirectory(tests)
+  endif()
+  return()
+endif()
 
 # ---- platform: sets VIGIL_PLATFORM_SOURCES / _LIBS / _DEFS, VIGIL_HAS_UI,
 # VIGIL_PLATFORM_AFE (it drives analog decoder chips: vigild links vigil_afe)
@@ -300,7 +336,7 @@ set(VIGILD_SOURCES src/app/main.c src/app/frontend_common.c src/app/buzzer.c src
 set(VIGIL_UI_SOURCES src/ui/ui_app.c src/ui/ui_notes.c src/ui/ui_backup.c src/ui/ui_cam_url.c src/ui/ui_channels.c src/ui/icons.c src/ui/ui_cursor.c src/ui/ui_form.c src/ui/ui_i18n.c src/ui/ui_settings.c src/ui/ui_set_network.c src/ui/ui_set_p2p.c src/ui/ui_set_storage.c src/ui/ui_set_maint.c src/ui/ui_set_mode.c src/ui/ui_set_raid.c src/ui/ui_set_fwup.c
     src/ui/ui_set_system.c src/ui/ui_set_account.c src/ui/ui_set_display.c src/ui/ui_set_backup.c
     src/ui/ui_layout.c src/ui/ui_live.c src/ui/ui_zoom.c src/ui/ui_logs.c src/ui/ui_menu.c src/ui/ui_osk.c src/ui/ui_play.c src/ui/ui_scale.c src/ui/ui_calendar.c src/ui/ui_ptz.c src/ui/ui_session.c src/ui/ui_status.c src/ui/ui_system.c src/ui/ui_theme.c src/ui/ui_week.c src/ui/ui_alarm.c src/ui/ui_ai.c src/ui/ui_camset.c)
-if(VIGIL_HAS_UI OR (BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING))
+if(VIGIL_HAS_UI OR (BUILD_TESTING AND (NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)))
   include(cmake/lvgl.cmake)
   add_library(vigil_ui STATIC ${VIGIL_UI_SOURCES})
   target_include_directories(vigil_ui PUBLIC src/ui src/hal)
@@ -350,6 +386,7 @@ if(COMMAND vigil_platform_extras)
 endif()
 
 # ---- tests: host builds only ------------------------------------------------
-if(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
+# Cross-built, the tests run under CMAKE_CROSSCOMPILING_EMULATOR (Windows: wine).
+if(BUILD_TESTING AND (NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR))
   add_subdirectory(tests)
 endif()

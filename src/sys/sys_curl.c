@@ -9,7 +9,7 @@
 #include <unistd.h>
 #include <sys/stat.h>
 
-#include "qos.h"
+#include "vg_qos.h"
 #include "sys.h"
 #include "sys_curl.h"
 
@@ -46,7 +46,7 @@ static int temp_file(const char *what, const char *data, char *path, size_t cap)
 }
 
 /* Common options; curl's TLS checks the server against the firmware's CA
- * bundle when it is there. The traffic class's DSCP (qos.h) goes as
+ * bundle when it is there. The traffic class's DSCP (vg_qos.h) goes as
  * ip-tos, which curl has since 8.9; only when it is set, so that an older
  * curl still works with QoS off. */
 static void base_opts(char *cfg, size_t cap, qos_class_t cls)

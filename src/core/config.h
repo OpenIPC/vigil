@@ -45,7 +45,7 @@
 
 #include "cam_addr.h"
 #include "channel.h"
-#include "qos.h"
+#include "vg_qos.h"
 #include "rec_sched.h"
 #include "schema.h"
 
@@ -380,7 +380,7 @@ typedef struct {
     int  port;                      /* its web service; WS-Discovery is UDP 3702 */
 } config_onvif_server_t;
 
-/* DSCP marking of vigild's packets (qos.h). */
+/* DSCP marking of vigild's packets (vg_qos.h). */
 typedef struct {
     char type[12];                  /* "off" | "standard" | "custom" */
     int  video, management, camera, alarm;     /* custom: DSCP 0..63 */

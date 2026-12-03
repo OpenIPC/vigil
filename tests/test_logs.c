@@ -29,6 +29,7 @@
 #include "logbook.h"
 #include "logs.h"
 #include "secret.h"
+#include "test_fs.h"
 
 static int g_fail, g_checks;
 #define CHECK(cond, ...) do { ++g_checks; if (!(cond)) { ++g_fail; \
@@ -56,9 +57,7 @@ static char g_dir[PATH_MAX];      /* realpath() writes up to PATH_MAX */
 
 static void rm_rf(const char *path)
 {
-    char cmd[700];
-    snprintf(cmd, sizeof cmd, "rm -rf '%s'", path);
-    if (system(cmd)) {}
+    fs_rm_rf(path);
 }
 
 static long file_size(const char *path)
