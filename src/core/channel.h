@@ -101,6 +101,13 @@ typedef enum {
  * "auth", "codec", "error" */
 const char *ch_state_name(ch_state_t s);
 
+/* A stream's rec_state while the recording store does not take it, from
+ * the store's state (rec_store_status_t.state, an rec_pstate_t) and the
+ * place it waits for: "starting" before the store is set up (its first
+ * mount still going: on a slow disk, seconds; not a fault), "error" only
+ * when it cannot be (channel_status_t.rec_state). */
+const char *channel_rec_word(int store_state, const char *place);
+
 /* Events a camera reports, as bits of channel_status_t.events. A type
  * is held while the camera says it goes on (a start without its stop
  * yet) and for CHANNEL_EVENT_HOLD seconds after a momentary report (a
@@ -167,8 +174,9 @@ typedef struct {
                                        "disk full" (record.on_full stop), "schedule off",
                                        "waiting for motion" (rec_sched.h), "paused" (held
                                        for disk work, channels_rec_hold); not
-                                       set up: "waiting for disk", "not a disk", "read-only",
-                                       "error" */
+                                       set up: "starting" (the store's first mount still
+                                       going), "waiting for disk", "not a disk", "read-only",
+                                       "error" (channel_rec_word) */
     uint64_t   rec_bytes;
     /* The sub-stream's recording (cameras[].record_sub): the same as
      * `recording`, `rec_state` and `rec_bytes`; 0 and "" when it is not
