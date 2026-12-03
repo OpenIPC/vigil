@@ -476,13 +476,13 @@ schedule: []
 quota: []
 
 # Network storage: SMB and NFS shares, each mounted at /mnt/nas/<name> and
-# mounted again when it drops; FTP servers that snapshots and event clips are
-# uploaded to. At most 8. Each one:
+# mounted again when it drops; FTP servers that snapshots and recordings are
+# uploaded to, by channel and event. At most 8. Each one:
 #   name: Name. SMB, NFS: mounted at /mnt/nas/<name>: a path under it records
 #     onto the share (/mnt/nas/<name>/rec). FTP: the share's name in the
 #     status and the log. Required.
 #   type: Type. smb: SMB/CIFS (a Windows share, Samba); nfs: NFS; ftp: an FTP
-#     server, not mounted: snapshots and event clips are uploaded to it. cifs
+#     server, not mounted: snapshots and recordings are uploaded to it. cifs
 #     is read as smb. One of: smb, nfs, ftp. Default smb.
 #   server: Server. Host name or IPv4 address.
 #   share: Share. SMB: the share's name (and a folder in it: share/dir). NFS:
@@ -502,11 +502,22 @@ quota: []
 #   path: Path. FTP: the directory uploads go under, made if missing ("": the
 #     login's own). Each file goes to <path>/chNN/<YYYY-MM-DD>/
 #     (docs/recording.md, "Uploads to FTP").
-#   upload_snapshots: Upload snapshots. FTP: each snapshot saved (by hand or
-#     on an event) is uploaded. Default true.
-#   upload_events: Upload event clips. FTP: when an event recording ends, its
-#     MP4 (record.pre_s before the detection to record.post_s after it) is
-#     uploaded. Default true.
+#   video_cameras: Video: channels. FTP: the channels whose recordings are
+#     uploaded ("1,3"), "all", or none (""). Default all.
+#   video_events: Video: events. FTP: what of them, separated by commas.
+#     motion, alarm, ai, pos: a clip of each event (record.pre_s before it to
+#     record.post_s after it, as the schedule's event rows record);
+#     continuous: the recording itself, a clip per record.block_min minutes
+#     (block time; else an hour), on the clock, uploaded as each ends
+#     (docs/recording.md, "Uploads to FTP"). Default motion,alarm,ai,pos.
+#   snapshot_cameras: Snapshots: channels. FTP: the channels whose snapshots
+#     are uploaded, as video_cameras. Default all.
+#   snapshot_events: Snapshots: events. FTP: which of their snapshots, as
+#     video_events: continuous, the Snapshot week's pictures every
+#     snapshot.interval; motion, alarm, ai, pos, the pictures taken for that
+#     event (an alarm rule's among alarm, a plate's among ai). A snapshot
+#     taken by hand goes whatever is ticked here. Default
+#     continuous,motion,alarm,ai,pos.
 nas: []
 
 # Dynamic DNS

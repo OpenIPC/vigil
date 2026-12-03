@@ -884,7 +884,7 @@ static void nas_watch(const vigil_config_t *c, time_t now)
             /* Uploads that could not connect or log in twice in a row
              * (the retry after the first): lost until a session gets in. */
             nas_up_state_t up;
-            if ((n->up_snapshots || n->up_events) && nas_up_status(n->name, &up) == 0 && up.fails >= 2)
+            if ((config_channels_bits(n->video_cams) || config_channels_bits(n->snap_cams)) && nas_up_status(n->name, &up) == 0 && up.fails >= 2)
                 told_set(&lost[nl++], n->name, up.error[0] ? up.error : "the server does not answer");
             continue;
         }

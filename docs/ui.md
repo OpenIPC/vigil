@@ -791,10 +791,18 @@ the type's fields below, swapped when the type changes: NFS has Server,
 Share, NFSv3 / NFSv4 (radio buttons) and Mount options; SMB has Server,
 Share, User, Password and **Guest**, which greys User and Password and
 logs in as the guest; FTP has Server, **Port** (21), **Path**, User,
-Password, **Anonymous** (greys User and Password) and **Upload**:
-Snapshots and Event clips, both on for a new share. An FTP server is not
-mounted: snapshots and event clips are uploaded to it
-([recording.md](recording.md#uploads-to-ftp)). A type (or NFS version) this kernel cannot mount is
+Password, **Anonymous** (greys User and Password), and what is uploaded,
+two blocks: **Upload video** and **Upload snapshots**. Each is the
+Schedule's channel picker (every channel the recorder has, those without
+a camera dimmed but chosen like the others, **All** after them, which
+ticks every one, or none when every one was; here any number are
+ticked) and under it the Schedule's kinds of event, a box each with the
+Schedule's dot and name (a click on the name ticks it too): Continuous,
+Motion, Alarm, AI, POS. A new share uploads every channel's event clips
+(not Continuous) and every snapshot. With a keyboard or a remote each
+picker is one stop the arrows move along (Enter ticks), each box one
+more. An FTP server is not mounted: the snapshots and recordings chosen
+are uploaded to it ([recording.md](recording.md#uploads-to-ftp)). A type (or NFS version) this kernel cannot mount is
 said in one line in the window and OK is refused. **Test** mounts what the
 window holds, not saved, at a test directory, writes and reads a file and
 unmounts (FTP: logs in, makes the path, writes a small file there and
@@ -808,7 +816,9 @@ share is a row of *Disk Manager*, to be set to Record there.
 
 ![Storage, Network Storage: an NFS share, NFSv3 refused by this kernel](../tests/ui/storage_nas_nfs3.png)
 
-![Storage, Network Storage: adding an FTP share, anonymous, snapshots only](../tests/ui/storage_nas_add_ftp.png)
+![Storage, Network Storage: adding an FTP share, anonymous, video of channels 1 and 3 with Continuous, snapshots of every channel's events](../tests/ui/storage_nas_add_ftp.png)
+
+![Storage, Network Storage: an FTP share edited, its uploads as saved](../tests/ui/storage_nas_edit_ftp.png)
 
 ![Storage, Basic](../tests/ui/storage_basic.png)
 

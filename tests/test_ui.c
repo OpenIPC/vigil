@@ -6003,23 +6003,49 @@ static void test_nas_page(void)
     CHECK(c.n_nas == 2 && !strcmp(c.nas[1].name, "lab") && !strcmp(c.nas[1].type, "nfs") && c.nas[1].nfs_version == 4,
           "saved: lab, NFS 4 (%d)", c.n_nas);
 
-    /* FTP: no share, no guest; a port, a path, Anonymous and what is
-     * uploaded instead; Anonymous greys the user and the password. */
+    /* FTP: no share, no guest; a port, a path, Anonymous, and what is
+     * uploaded instead: Video and Snapshots, each the Schedule's channel
+     * picker (every channel, All after them) and its kinds of event, a
+     * box each with the Schedule's dot and name; Anonymous greys the user
+     * and the password. */
     click_btn(TR(S_ADD));
     dd_pick(win_type(), 2);
     CHECK(visible(win_ta(2)) && !visible(win_ta(3)) && visible(win_ta(4)) && visible(win_ta(5)) &&
               !visible(win_cb(0)) && visible(win_cb(1)) && !visible(win_cb(2)) && visible(win_cb(4)) &&
-              visible(win_cb(5)) && !find("Mount options", 0),
+              visible(win_cb(13)) && !find("Mount options", 0) && find("Upload video", 0) &&
+              find("Upload snapshots", 0),
           "FTP: port, path, user, anonymous, uploads; no share, guest, version or options");
-    CHECK(!strcmp(lv_textarea_get_text(win_ta(2)), "21") && lv_obj_has_state(win_cb(4), LV_STATE_CHECKED) &&
-              lv_obj_has_state(win_cb(5), LV_STATE_CHECKED) && !off(btn("OK")),
-          "a new FTP share: port 21, snapshots and event clips uploaded");
+    lv_obj_t *all_v = find_nth(lv_layer_top(), TR(S_ALL), 0), *all_s = find_nth(lv_layer_top(), TR(S_ALL), 1);
+    lv_obj_t *vrow = all_v ? lv_obj_get_parent(lv_obj_get_parent(all_v)) : NULL;
+    CHECK(vrow && all_s && lv_obj_get_child_count(vrow) == (uint32_t)ui_model()->channels + 1 &&
+              find_nth(lv_layer_top(), TR(S_EV_CONTINUOUS), 1) && find_nth(lv_layer_top(), TR(S_EV_POS), 1),
+          "two pickers of every channel and All; the kinds of event twice");
+    CHECK(!strcmp(lv_textarea_get_text(win_ta(2)), "21") && ui_chan_multi_get(vrow) &&
+              lv_obj_has_state(lv_obj_get_parent(all_v), LV_STATE_CHECKED) &&
+              !lv_obj_has_state(win_cb(4), LV_STATE_CHECKED) && lv_obj_has_state(win_cb(5), LV_STATE_CHECKED) &&
+              lv_obj_has_state(win_cb(8), LV_STATE_CHECKED) && lv_obj_has_state(win_cb(9), LV_STATE_CHECKED) &&
+              lv_obj_has_state(win_cb(13), LV_STATE_CHECKED) && !off(btn("OK")),
+          "a new FTP share: port 21; every channel's event clips (not Continuous), every snapshot");
     win_fill(0, "cloud");
     win_fill(1, "10.0.0.7");
     win_fill(4, "/nvr/up");
     click_obj(win_cb(1));
     CHECK(off(win_ta(5)) && off(win_ta(6)), "Anonymous greys the user and the password");
-    click_obj(win_cb(5));
+    /* Video: All again ticks none; channels 1 and 3; Continuous on, Alarm
+     * off by its name. Snapshots: Continuous off. */
+    click_obj(lv_obj_get_parent(all_v));
+    CHECK(!ui_chan_multi_get(vrow) && !lv_obj_has_state(lv_obj_get_parent(all_v), LV_STATE_CHECKED),
+          "All when every channel is: none");
+    click_obj(lv_obj_get_child(vrow, 0));
+    click_obj(lv_obj_get_child(vrow, 2));
+    CHECK(ui_chan_multi_get(vrow) == 5u && lv_obj_has_state(lv_obj_get_parent(all_s), LV_STATE_CHECKED),
+          "video: channels 1 and 3 (%llx); the snapshots' still all", (unsigned long long)ui_chan_multi_get(vrow));
+    click_obj(win_cb(4));
+    click_obj(find_nth(lv_layer_top(), TR(S_EV_ALARM), 0));
+    click_obj(win_cb(9));
+    CHECK(lv_obj_has_state(win_cb(4), LV_STATE_CHECKED) && !lv_obj_has_state(win_cb(6), LV_STATE_CHECKED) &&
+              !lv_obj_has_state(win_cb(9), LV_STATE_CHECKED),
+          "video Continuous on, Alarm off by a click on its name; snapshots' Continuous off");
     nas_shot("storage_nas_add_ftp");
     jobs = g_mg_jobs;
     click_btn(TR(S_TEST));
@@ -6031,8 +6057,24 @@ static void test_nas_page(void)
     run(100);
     config_get(&c);
     CHECK(c.n_nas == 3 && !strcmp(c.nas[2].type, "ftp") && c.nas[2].anonymous && c.nas[2].port == 21 &&
-              !strcmp(c.nas[2].path, "/nvr/up") && c.nas[2].up_snapshots && !c.nas[2].up_events,
-          "saved: cloud, FTP, anonymous, snapshots only (%d)", c.n_nas);
+              !strcmp(c.nas[2].path, "/nvr/up") && !strcmp(c.nas[2].video_cams, "1,3") &&
+              !strcmp(c.nas[2].video_events, "continuous,motion,ai,pos") && !strcmp(c.nas[2].snap_cams, "all") &&
+              !strcmp(c.nas[2].snap_events, "motion,alarm,ai,pos"),
+          "saved: cloud, FTP, anonymous; video %s: %s; snapshots %s: %s", c.nas[2].video_cams,
+          c.nas[2].video_events, c.nas[2].snap_cams, c.nas[2].snap_events);
+
+    /* Edit shows it so. */
+    click_text("cloud");
+    click_btn(TR(S_EDIT));
+    all_v = find_nth(lv_layer_top(), TR(S_ALL), 0);
+    vrow = all_v ? lv_obj_get_parent(lv_obj_get_parent(all_v)) : NULL;
+    CHECK(vrow && ui_chan_multi_get(vrow) == 5u && lv_obj_has_state(win_cb(4), LV_STATE_CHECKED) &&
+              !lv_obj_has_state(win_cb(6), LV_STATE_CHECKED) && !lv_obj_has_state(win_cb(9), LV_STATE_CHECKED) &&
+              lv_obj_has_state(win_cb(10), LV_STATE_CHECKED),
+          "Edit: the FTP share's channels and kinds as saved");
+    nas_shot("storage_nas_edit_ftp");
+    click_btn(TR(S_CANCEL));
+    run(100);
 
     /* The list: each with its state. */
     run(2200);

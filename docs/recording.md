@@ -1245,31 +1245,82 @@ An FTP share (`nas[]` with `type: ftp`; [management.md](management.md#network-st
 is where copies go, not a disk: the boards have no FTP filesystem and no
 FUSE to record onto one. `src/core/nas_up.c` uploads, through vigild's own
 client (`src/core/ftp.c`: EPSV, else PASV to the control connection's
-server whatever address it names; binary; each folder of the path made):
+server whatever address it names; binary; each folder of the path made).
 
-- **Snapshots** (`upload_snapshots`): each one saved, by hand or on an
-  event, read from the snapshot directory when its turn comes.
-- **Event clips** (`upload_events`): when a camera's detection (motion, a
-  person, a vehicle, a line crossed, ...) has ended and `record.post_s`
-  gone by (and 5 s more for the writer to reach the store), the MP4 of
-  `record.pre_s` before it began to `record.post_s` after it ended, from
-  the main stream; a detection that starts again within the post is the
-  same clip, and one that goes on is cut every 10 minutes. The clip is
-  read from the store as a backup reads it (fragmented MP4) and written
-  straight into the data connection: it is never held in memory or
-  written to a disk. Nothing recorded then (a channel not recording, the
-  ring took it): no file.
+What goes is each share's choice, for video and snapshots apart: the
+channels (`video_cameras`, `snapshot_cameras`: `"1,3"`, `"all"`, or `""`
+for none; every channel the recorder has can be ticked, a camera there
+or not yet) and, of those, the kinds of event, the Schedule's
+(`video_events`, `snapshot_events`: any of `continuous`, `motion`,
+`alarm`, `ai`, `pos`). A new share takes every channel's event clips
+and every snapshot.
 
-Where (local time; `<why>` the snapshot's kind, or the detection that
-began the clip):
+```yaml
+nas:
+  - name: cloud
+    type: ftp
+    server: ftp.example.org
+    path: /nvr
+    user: nvr
+    password: "enc:v1:..."
+    video_cameras: "1,3"
+    video_events: continuous,motion,ai
+    snapshot_cameras: all
+    snapshot_events: motion,alarm,ai,pos
+```
+
+- **Snapshots**: each one saved of a ticked channel, read from the
+  snapshot directory when its turn comes, when its cause is ticked:
+  *Continuous*, the Snapshot week's pictures every `snapshot.interval`
+  (named `schedule`); *Motion*, *Alarm*, *AI*, *POS*, the pictures taken
+  for that event, by the Snapshot week's event rows or an alarm rule's
+  snapshot action (a camera's event by its kind as the schedule maps it:
+  a person, a face, a vehicle, an animal, a line crossed, a field entered
+  are AI; a plate is AI; the alarm input, another camera alarm, video
+  loss, tampering and the recorder's own alarms are Alarm). A snapshot
+  taken by hand (the live view, playback, the API) goes for a ticked
+  channel whatever kinds are ticked: someone asked for that picture.
+- **Event clips** (video, the event kinds): when a camera's events have
+  ended and `record.post_s` gone by (and 5 s more for the writer to reach
+  the store), the MP4 of `record.pre_s` before they began to
+  `record.post_s` after they ended, from the main stream, to each share
+  that ticks the channel and one of the kinds in it. The kinds are the
+  Schedule's event rows': Motion the camera's motion, AI what it
+  recognised (a person, a face, a vehicle, an animal, a line crossed, a
+  field entered), Alarm its alarm input or another alarm it raises, and
+  an alarm rule's record action (that clip goes on until the rule's
+  record time ends, if that is later than the post); POS, nothing reports
+  it yet. An event that starts again within the post is the same clip
+  (of every kind in it, named after the first one the share ticks), and
+  one that goes on is cut every 10 minutes. Nothing recorded then (a
+  channel not recording, the ring took it): no file.
+- **Continuous** (video): the recording itself, in pieces cut on the
+  clock, every `record.block_min` minutes when the recording's blocks are
+  by time (`record.block: time`), else every hour, counted from local
+  midnight (on the hour for 60), each sent once it has ended (and 5 s
+  more), for the ticked channels that have a camera. A piece of a channel
+  that recorded nothing then makes no file; one that recorded a part has
+  that part.
+
+Clips are read from the store as a backup reads it (fragmented MP4) and
+written straight into the data connection: never held in memory or
+written to a disk.
+
+An older file's `upload_snapshots` and `upload_events` are read as the
+lists: on is every channel and the kinds they uploaded (snapshots: all
+five; event clips: motion and AI), off is no channel (the kinds kept for
+when one is ticked); the file is written anew with the lists.
+
+Where (local time; `<why>` the snapshot's kind, the event that began the
+clip, or `continuous`):
 
 ```
 <path>/chNN/YYYY-MM-DD/HHMMSS-mmm_<why>.jpg       a snapshot
-<path>/chNN/YYYY-MM-DD/HHMMSS-HHMMSS_<why>.mp4    an event clip (start-end)
+<path>/chNN/YYYY-MM-DD/HHMMSS-HHMMSS_<why>.mp4    a clip (start-end)
 ```
 
 One thread does the uploads, one share's session at a time, from a queue
-of 32 (full: the oldest goes, logged): recording, the screen and the API
+of 64 (full: the oldest goes, logged): recording, the screen and the API
 never wait for a server. A server that cannot be reached or will not log
 in holds that share's files, tried again after 5 s, 15 s, 45 s, ... at
 most 5 minutes; a file the server refuses is tried 5 times, 5 s, 10 s,
@@ -1281,8 +1332,9 @@ cannot get in are the `nas_lost` alarm. Other parts of vigild queue
 their own files with `nas_up_file` and `nas_up_clip` (a file or a range
 of the store, to a share, under a name).
 
-Tests: `test_ftp` (the client, the configuration, the uploads and the
-Test button against a small FTP server of the test's own).
+Tests: `test_ftp` (the client, the configuration and the older keys,
+the uploads by channel and kind, the continuous pieces, and the Test
+button against a small FTP server of the test's own).
 
 ## Event images
 

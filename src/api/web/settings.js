@@ -378,6 +378,33 @@
     return row;
   }
 
+  // The same row to tick any channels: each on or off by a click; All after
+  // them ticks every one, or none when every one was. `on`: a Set of 0..n-1.
+  function chanTicks(ch, on, changed) {
+    const row = h('span.chpick');
+    const draw = () => {
+      row.textContent = '';
+      const every = ch.n > 0 && on.size === ch.n;
+      for (let i = 0; i <= ch.n; ++i) {
+        const b = h('button', { type: 'button', title: i < ch.n && !ch.has(i) ? 'No camera yet' : '', on: { click: () => {
+          if (i === ch.n) { if (every) on.clear(); else for (let k = 0; k < ch.n; ++k) on.add(k); }
+          else if (on.has(i)) on.delete(i); else on.add(i);
+          draw();
+          if (changed) changed();
+        } } }, i < ch.n ? String(i + 1) : 'All');
+        if (i < ch.n && !ch.has(i)) b.classList.add('nocam');
+        if (i < ch.n ? on.has(i) : every) b.classList.add('on');
+        row.appendChild(b);
+      }
+    };
+    draw();
+    return row;
+  }
+  // "all", "1,3", "" and back, for `n` channels.
+  const chansSet = (v, n) => new Set(v === 'all' ? Array.from({ length: n }, (_, i) => i)
+    : String(v || '').split(/[ ,]+/).map(Number).filter((x) => x >= 1 && x <= n).map((x) => x - 1));
+  const chansText = (set, n) => (n && set.size === n ? 'all' : [...set].sort((a, b) => a - b).map((i) => i + 1).join(','));
+
   async function schedule(pane) {
     let list = await VG.get('/config/schedule');
     let rec = await VG.get('/config/record');
@@ -810,7 +837,8 @@
   // the form as it is, Remove asks first (DELETE).
   async function nasPage(pane) {
     const s = (await sections()).nas;
-    title(pane, 'Network storage', 'SMB and NFS shares, each mounted at /mnt/nas/<name>: a recording path under it records onto the share. FTP servers are not mounted: snapshots and event clips are uploaded to them.');
+    const ch = await channelList();
+    title(pane, 'Network storage', 'SMB and NFS shares, each mounted at /mnt/nas/<name>: a recording path under it records onto the share. FTP servers are not mounted: the snapshots and recordings of the channels and events chosen are uploaded to them.');
     const box = h('div.scroll'), editor = h('div'), add = h('button', { type: 'button' }, icon('plus'), ' Add');
     pane.appendChild(box);
     pane.appendChild(h('div.acts', add));
@@ -824,7 +852,7 @@
         // Not mounted: how its uploads go.
         const u = x.upload || {};
         if (u.fails && u.error) return h('span', h('span.dot.bad'), u.error);
-        if (!x.upload_snapshots && !x.upload_events) return h('span', h('span.dot.none'), 'uploads off');
+        if (!((x.video_cameras && x.video_events) || (x.snapshot_cameras && x.snapshot_events))) return h('span', h('span.dot.none'), 'uploads off');
         if (u.done || u.queued) return h('span', h('span.dot.ok'), (u.done || 0) + ' uploaded' + (u.queued ? ', sending...' : ''));
         return h('span', h('span.dot.none'), 'nothing to upload yet');
       }
@@ -851,11 +879,30 @@
       editor.textContent = '';
       const doc = {};
       for (const f of s.fields) doc[f.key] = x ? x[f.key] : f.default;
-      const f = objForm(s, doc);
+      // FTP's uploads: Video and Snapshots, each the Schedule's channel
+      // picker and its kinds of event (their dots and names).
+      const UPS = [['Upload video', 'video_cameras', 'video_events', 'Recordings of these channels: a clip of each event ticked '
+        + '(record.pre_s before it to record.post_s after it); Continuous: the recording itself, a clip per record.block_min '
+        + 'minutes (blocks by time; else an hour), uploaded as each ends.'],
+      ['Upload snapshots', 'snapshot_cameras', 'snapshot_events', 'Snapshots of these channels: Continuous, the Snapshot '
+        + 'week\'s pictures every interval; an event, the pictures taken for it. One taken by hand goes whatever is ticked.']];
+      const ups = UPS.map(([label, ck, ek, help]) => {
+        const on = chansSet(doc[ck], ch.n), evs = new Set(String(doc[ek] || '').split(/[ ,]+/));
+        const boxes = EVS.map(([l, key, name]) => {
+          const cb = h('input', { type: 'checkbox' });
+          cb.checked = evs.has(key);
+          return [key, cb, h('label', { style: { marginRight: '12px', whiteSpace: 'nowrap' } }, cb, ' ', h('span.dot.ev-' + l), name)];
+        });
+        return { el: row(label, h('div', chanTicks(ch, on), h('div.acts', boxes.map((b) => b[2]))), help, ck),
+          get: () => ({ [ck]: chansText(on, ch.n), [ek]: boxes.filter((b) => b[1].checked).map((b) => b[0]).join(',') }) };
+      });
+      const f = objForm(s, doc, null, UPS.flatMap((u) => [u[1], u[2]]));
       for (const r of f.el.querySelectorAll('.row')) r.dataset.path = r.dataset.path.replace(/^nas\[\]\./, '');
+      for (const u of ups) f.el.appendChild(u.el);
+      const own = () => Object.assign(f.own(), ...ups.map((u) => u.get()));
       // Each type's fields; User and Password greyed for a guest or an anonymous login.
       const only = { smb: ['user', 'password', 'guest', 'share', 'options'], nfs: ['share', 'nfs_version', 'options'],
-        ftp: ['user', 'password', 'anonymous', 'port', 'path', 'upload_snapshots', 'upload_events'] };
+        ftp: ['user', 'password', 'anonymous', 'port', 'path', ...UPS.map((u) => u[1])] };
       const typed = new Set(Object.values(only).flat());
       const show = () => {
         const v = f.own(), nfs = v.type === 'nfs', ftp = v.type === 'ftp', sup = data && data.support;
@@ -870,7 +917,8 @@
         save.disabled = !!(ok && !ok.ok);
       };
       const warn = h('p.err'), save = h('button.primary', { type: 'button', on: { click: async () => {
-        const v = f.own();
+        const v = own();
+        if (v.type !== 'ftp') for (const u of UPS) { delete v[u[1]]; delete v[u[2]]; }
         const r = x ? await VG.api('PUT', '/storage/nas/' + encodeURIComponent(x.name), v) : await VG.api('POST', '/storage/nas', v);
         if (!r.ok) { showErrors(editor, r); return; }
         editor.textContent = '';
@@ -883,7 +931,7 @@
       editor.appendChild(warn);
       editor.appendChild(h('div.acts', save,
         h('button', { type: 'button', on: { click: async () => {
-          const r = await VG.api('POST', '/storage/nas/test', Object.assign(f.own(), x ? { stored: x.name } : {}));
+          const r = await VG.api('POST', '/storage/nas/test', Object.assign(own(), x ? { stored: x.name } : {}));
           if (!r.ok && r.status !== 202) { showErrors(editor, r); return; }
           VG.toast('Test: started', 'ok');
           if (r.data && r.data.job) { const j = await VG.job(r.data.job); VG.toast('Test: ' + (j.message || j.state), j.state === 'done' ? 'ok' : 'bad'); }

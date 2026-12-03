@@ -629,6 +629,7 @@ static void alarm_record(void *user, int ch, time_t until)
 {
     (void)user;
     rec_sched_alarm(ch, until);
+    nas_up_alarm(ch, time(NULL), until);
 }
 
 /* The pictures the rules' snapshot action asked for since the last alarm

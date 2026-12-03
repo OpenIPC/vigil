@@ -2971,7 +2971,9 @@ typedef struct {
     int         item;               /* the share edited, -1 a new one */
     char        stored[24];         /* its saved name ("" new) */
     lv_obj_t   *type, *name, *server, *share, *user, *pass, *guest, *v3, *v4, *opts;
-    lv_obj_t   *port, *path, *anon, *up_snap, *up_ev;     /* FTP */
+    lv_obj_t   *port, *path, *anon;                       /* FTP */
+    lv_obj_t   *up_cams[2], *up_ev[2][EVK], *up_rows[2][2]; /* FTP: what is uploaded, UP_* */
+    int         up_n;                                      /* the channels the pickers list */
     lv_obj_t   *support, *msg, *ok, *osk;
 } nas_win_t;
 
@@ -3003,7 +3005,8 @@ static void nas_state_text(nas_page_t *p, int i, const ui_nas_state_t *st, int n
     lv_obj_t *l = p->state[i];
     if (s && s->ftp) {
         /* Not mounted: how its uploads go. */
-        int on = !strcmp(nas_cell(p, i, "upload_snapshots"), "1") || !strcmp(nas_cell(p, i, "upload_events"), "1");
+        int on = (cams_bits(nas_cell(p, i, "video_cameras")) && nas_cell(p, i, "video_events")[0]) ||
+                 (cams_bits(nas_cell(p, i, "snapshot_cameras")) && nas_cell(p, i, "snapshot_events")[0]);
         if (s->fails && s->result[0]) {
             lv_label_set_text(l, s->result);
             lv_obj_set_style_text_color(l, UI_C(BAD), 0);
@@ -3199,6 +3202,37 @@ static int nas_save_list(nas_page_t *p, int n, char (*vals)[VAL_MAX], const int 
 
 /* ---- the Add / Edit window ---- */
 
+/* An FTP share's two uploads: its video (the recordings: event clips,
+ * continuous pieces) and its snapshots, each a channel picker and the
+ * schedule's kinds of event. */
+enum { UP_VIDEO, UP_SNAP };
+static const char *const k_up_keys[2][2] = { { "video_cameras", "video_events" },
+                                             { "snapshot_cameras", "snapshot_events" } };
+
+/* "motion,ai" as SCHED_EV_* bits (k_ev_keys' order). */
+static unsigned events_bits(const char *s)
+{
+    unsigned b = 0;
+    for (const char *p = s; p && *p;) {
+        p += strspn(p, ", ");
+        size_t n = strcspn(p, ", ");
+        for (int k = 0; n && k < EVK; ++k)
+            if (strlen(k_ev_keys[k]) == n && !strncmp(p, k_ev_keys[k], n)) b |= 1u << k;
+        p += n;
+    }
+    return b;
+}
+
+/* A kind of event's box: the box, the schedule's dot and its name (a
+ * click on the name ticks it too). */
+static void ev_name_cb(lv_event_t *e)
+{
+    lv_obj_t *cb = lv_event_get_user_data(e);
+    if (lv_obj_has_state(cb, LV_STATE_CHECKED)) lv_obj_remove_state(cb, LV_STATE_CHECKED);
+    else lv_obj_add_state(cb, LV_STATE_CHECKED);
+    lv_obj_send_event(cb, LV_EVENT_VALUE_CHANGED, NULL);
+}
+
 /* The Type list's order: SMB, NFS, FTP. */
 static int win_nfs(const nas_win_t *w) { return lv_dropdown_get_selected(w->type) == 1; }
 static int win_ftp(const nas_win_t *w) { return lv_dropdown_get_selected(w->type) == 2; }
@@ -3219,8 +3253,28 @@ static void win_entry(const nas_win_t *w, ui_nas_t *n)
     snprintf(n->path, sizeof n->path, "%s", lv_textarea_get_text(w->path));
     n->port = atoi(lv_textarea_get_text(w->port));
     n->anonymous = checked(w->anon);
-    n->up_snapshots = checked(w->up_snap);
-    n->up_events = checked(w->up_ev);
+}
+
+/* What the window's upload `u` (UP_*) says, as the configuration's text. */
+static void win_up_text(const nas_win_t *w, int u, char *cams, size_t ccap, char *events, size_t ecap)
+{
+    uint64_t m = ui_chan_multi_get(w->up_cams[u]);
+    cams[0] = 0;
+    if (w->up_n && (int)__builtin_popcountll(m) == w->up_n) {
+        snprintf(cams, ccap, "all");
+    } else {
+        for (int c = 0; c < w->up_n; ++c)
+            if (m >> c & 1) {
+                size_t l = strlen(cams);
+                snprintf(cams + l, ccap - l, "%s%d", l ? "," : "", c + 1);
+            }
+    }
+    events[0] = 0;
+    for (int k = 0; k < EVK; ++k)
+        if (checked(w->up_ev[u][k])) {
+            size_t l = strlen(events);
+            snprintf(events + l, ecap - l, "%s%s", l ? "," : "", k_ev_keys[k]);
+        }
 }
 
 /* The row (label and widgets) a widget made by ui_set_row's box is in. */
@@ -3256,7 +3310,8 @@ static void win_sync(nas_win_t *w)
     show_if(row_of(w->anon), ftp);
     show_if(row_of(w->v3), nfs);
     show_if(row_of(w->opts), nfs);
-    show_if(row_of(w->up_snap), ftp);
+    for (int u = 0; u < 2; ++u)
+        for (int r = 0; r < 2; ++r) show_if(w->up_rows[u][r], ftp);
     enable_if(w->user, !guest);
     enable_if(w->pass, !guest);
     lv_obj_t *ul = lv_obj_get_child(row_of(w->user), 0), *pl = lv_obj_get_child(row_of(w->pass), 0);
@@ -3388,18 +3443,18 @@ static void win_ok_cb(lv_event_t *e)
     if (w->item < 0) item_defaults(p->rows.sec, v, at);
     ui_nas_t x;
     win_entry(w, &x);
-    char ver[4], guest[4], port[8], anon[4], ups[4], upe[4];
+    char ver[4], guest[4], port[8], anon[4], cams[2][96], evs[2][48];
     snprintf(ver, sizeof ver, "%d", x.nfs_version);
     snprintf(guest, sizeof guest, "%d", x.guest);
     snprintf(port, sizeof port, "%d", x.port > 0 ? x.port : 21);
     snprintf(anon, sizeof anon, "%d", x.anonymous);
-    snprintf(ups, sizeof ups, "%d", x.up_snapshots);
-    snprintf(upe, sizeof upe, "%d", x.up_events);
+    for (int u = 0; u < 2; ++u) win_up_text(w, u, cams[u], sizeof cams[u], evs[u], sizeof evs[u]);
     const char *kv[][2] = { { "name", x.name }, { "type", x.type }, { "server", x.server }, { "share", x.share },
                             { "nfs_version", ver }, { "user", x.user }, { "password", x.password },
                             { "guest", guest }, { "options", x.options }, { "port", port },
-                            { "anonymous", anon }, { "path", x.path }, { "upload_snapshots", ups },
-                            { "upload_events", upe } };
+                            { "anonymous", anon }, { "path", x.path },
+                            { k_up_keys[UP_VIDEO][0], cams[UP_VIDEO] }, { k_up_keys[UP_VIDEO][1], evs[UP_VIDEO] },
+                            { k_up_keys[UP_SNAP][0], cams[UP_SNAP] }, { k_up_keys[UP_SNAP][1], evs[UP_SNAP] } };
     for (size_t k = 0; k < sizeof kv / sizeof kv[0]; ++k) {
         int f = field_of(p->rows.sec, kv[k][0]);
         if (f >= 0) snprintf(v[at * nf + f], VAL_MAX, "%s", kv[k][1]);
@@ -3421,20 +3476,31 @@ static void nas_window(nas_page_t *p, int item)
     if (!w) return;
     w->p = p;
     w->item = item;
-    const char *val[] = { "name",    "type",      "server", "share",            "nfs_version",  "user", "password",
-                          "guest",   "options",   "port",   "anonymous",        "path",
-                          "upload_snapshots", "upload_events" };
+    const char *val[] = { "name",          "type",         "server",           "share",          "nfs_version",
+                          "user",          "password",     "guest",            "options",        "port",
+                          "anonymous",     "path",         "video_cameras",    "video_events",   "snapshot_cameras",
+                          "snapshot_events" };
     enum { NV = sizeof val / sizeof val[0] };
-    /* A new share: the schema's defaults (port 21, both uploads on). */
-    static const char *const def[NV] = { "", "", "", "", "4", "", "", "0", "", "21", "0", "", "1", "1" };
+    /* A new share: the schema's defaults (port 21; every channel's event
+     * clips, every snapshot). */
+    static const char *const def[NV] = { "", "", "", "", "4", "", "", "0", "", "21", "0", "",
+                                         "all", "motion,alarm,ai,pos", "all", "continuous,motion,alarm,ai,pos" };
     const char *v[NV];
     for (int k = 0; k < NV; ++k) v[k] = item >= 0 ? nas_cell(p, item, val[k]) : def[k];
     if (item >= 0) snprintf(w->stored, sizeof w->stored, "%s", v[0]);
     int nfs = item >= 0 && is_nfs(v[1]), ftp = item >= 0 && is_ftp(v[1]), v3 = item >= 0 && !strcmp(v[4], "3"),
         guest = item >= 0 && !strcmp(v[7], "1");
 
-    lv_obj_t *panel = ui_popup_open(NULL, 720);    /* at 100 %: ui_popup_open scales it */
+    /* Wide enough for the five kinds of event on a line (at 100 %:
+     * ui_popup_open scales it). */
+    lv_obj_t *panel = ui_popup_open(NULL, 1040);
     ui_popup_modal();
+    /* More channels than that, or a small screen: it scrolls, the focused
+     * field kept in view. */
+    lv_obj_set_style_max_height(panel, LV_PCT(96), 0);
+    lv_obj_add_flag(panel, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scroll_dir(panel, LV_DIR_VER);
+    ui_scrollbar(panel);
     p->win = w;
     lv_obj_set_style_pad_all(panel, VG_SPACE_XL, 0);
     lv_obj_set_style_pad_row(panel, VG_SPACE_MD, 0);
@@ -3476,10 +3542,36 @@ static void nas_window(nas_page_t *p, int item)
     lv_obj_set_style_pad_column(vb, VG_SPACE_XL, 0);
     w->opts = win_text(w, ui_set_row(sec, "Mount options", NULL), v[8], 127, 0);
     lv_textarea_set_placeholder_text(w->opts, "optional");
-    lv_obj_t *ub = ui_set_row(sec, "Upload", NULL);
-    w->up_snap = win_check(ub, "Snapshots", !strcmp(v[12], "1"), 0);
-    w->up_ev = win_check(ub, "Event clips", !strcmp(v[13], "1"), 0);
-    lv_obj_set_style_pad_column(ub, VG_SPACE_XL, 0);
+    /* What is uploaded: Video and Snapshots, each the Schedule's channel
+     * picker (every channel, All after them) and kinds of event. */
+    int chans[UI_MAX_CHANNELS];
+    w->up_n = ui_set_channels(chans, UI_MAX_CHANNELS, NULL);
+    static const ui_str_t ev_text[EVK] = { S_EV_CONTINUOUS, S_EV_MOTION, S_EV_ALARM, S_EV_AI, S_EV_POS };
+    static const char *const up_label[2] = { "Upload video", "Upload snapshots" };
+    for (int u = 0; u < 2; ++u) {
+        uint32_t cams = cams_bits(v[12 + 2 * u]);
+        uint64_t on = 0;
+        for (int c = 0; c < w->up_n; ++c)
+            if (cams >> c & 1) on |= 1ull << c;
+        w->up_cams[u] = ui_set_chan_multi(ui_popup_group(), ui_set_row(sec, up_label[u], NULL), on, TR(S_ALL));
+        w->up_rows[u][0] = row_of(w->up_cams[u]);
+        lv_obj_t *eb = ui_set_row(sec, "", NULL);
+        w->up_rows[u][1] = lv_obj_get_parent(lv_obj_get_parent(eb));
+        lv_obj_set_style_border_width(w->up_rows[u][1], 0, 0);    /* one block with its channels */
+        lv_obj_set_style_pad_top(w->up_rows[u][1], 0, 0);
+        lv_obj_set_style_pad_column(eb, VG_SPACE_SM, 0);
+        unsigned ev = events_bits(v[13 + 2 * u]);
+        for (int k = 0; k < EVK; ++k) {
+            lv_obj_t *one = ui_set_hbox(eb);
+            lv_obj_set_style_pad_column(one, VG_SPACE_XS, 0);
+            lv_obj_set_flex_align(one, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+            w->up_ev[u][k] = win_check(one, "", ev >> k & 1, 0);
+            legend(one, slot_color(k_ev_letters[k]), TR(ev_text[k]));
+            lv_obj_t *name = lv_obj_get_child(one, -1);
+            lv_obj_add_flag(name, LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_add_event_cb(name, ev_name_cb, LV_EVENT_CLICKED, w->up_ev[u][k]);
+        }
+    }
 
     w->support = ui_set_note(panel, "", UI_C(WARN));
     w->msg = ui_set_note(panel, "", UI_C(TEXT2));
