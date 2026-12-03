@@ -9,8 +9,9 @@ cameras are decoded and shown on HDMI and recorded without re-encoding.
 
 ```
 channel thread:  hal_dec_send -> MPP decoder -> newest picture in the channel's slot
-compositor:      30 times a second, RGA scales each new picture into its
-                 tile of an NV12 "mosaic" buffer -> flip onto the video plane
+compositor:      on a new picture or a moved tile, at most 30 times a
+                 second, RGA scales each new picture into its tile of an
+                 NV12 "mosaic" buffer -> flip onto the video plane
 UI (main):       LVGL -> ARGB8888 buffer -> flip onto the UI plane above
 ```
 
@@ -26,6 +27,11 @@ UI (main):       LVGL -> ARGB8888 buffer -> flip onto the UI plane above
   one output. So the four tiles are combined into one mosaic, shown on one
   Esmart plane. The mosaic is double-buffered: RGA writes one buffer while
   the other is on screen.
+- The compositor sleeps while nothing changes: with no new pictures and no
+  tile moved it neither composes nor flips.
+- The DRM/KMS output, the UI plane and the compositor are the SoC-neutral
+  code in `src/platform/drm/` (`kms.c`, `ui_plane.c`, `mosaic.c`);
+  `hal_rockchip.c` brings the MPP decoder and RGA.
 - **DRM/KMS** (the Linux display API) drives the output with atomic
   commits. The UI is on a separate ARGB8888 plane above the video (a
   "Cluster" plane) with per-pixel alpha. Tiles are fully transparent in
@@ -129,6 +135,14 @@ and planes, vigild ran on and logged nothing, and the monitor showed the
 live view with video again; a snapshot afterwards worked. vigild does not
 look at the monitor again (hotplug is not handled), so a different monitor
 plugged in gets the mode chosen at start.
+
+After the output, the UI plane and the compositor moved to
+`src/platform/drm/` (the compositor sleeping while nothing changes), on the
+same board with the same four RTSP cameras: the same planes chosen, writeback
+snapshots with the monitor identical to the build before, a headless run
+(the connector forced off through debugfs) captured through writeback, two
+cameras' recordings decoding cleanly; vigild took 0.9% of a core with no
+cameras, against 1.6% before.
 
 Not verified yet: RK356x boards, and the UI's layouts and full screen
 ([ui.md](../ui.md)): moving tiles now clears both mosaic buffers, and a
