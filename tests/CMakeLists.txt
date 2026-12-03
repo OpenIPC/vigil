@@ -2,7 +2,8 @@
 # With the SigmaStar display's geometry and hi3536dv100's picture reading
 # (plain C; the platforms' own code needs the SDK).
 add_executable(test_core test_core.c ${CMAKE_SOURCE_DIR}/src/platform/sigmastar/sstar_geom.c
-               ${CMAKE_SOURCE_DIR}/src/platform/hisilicon/common/hi_pic.c)
+               ${CMAKE_SOURCE_DIR}/src/platform/hisilicon/common/hi_pic.c
+               ${CMAKE_SOURCE_DIR}/src/platform/hisilicon/common/hi_mmz.c)
 target_include_directories(test_core PRIVATE ${CMAKE_SOURCE_DIR}/src/platform/sigmastar
                            ${CMAKE_SOURCE_DIR}/src/platform/hisilicon/common)
 target_link_libraries(test_core PRIVATE vigil_core)

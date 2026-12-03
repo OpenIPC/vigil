@@ -62,6 +62,7 @@
 #include "rtp_depay.h"
 #include "source.h"
 #include "sstar_geom.h"
+#include "hi_mmz.h"
 #include "hi_pic.h"
 #include "rtsp_client.h"
 #include "schema.h"
@@ -567,6 +568,39 @@ static void test_aspect_fill(void)
 /* Digital zoom: the window and the part of the picture under a zoom
  * (aspect_zoom), and SigmaStar's port with fill and its decoder's size. */
 static int z_rect(int x, int y, int w, int h, vg_rect_t r) { return r.x == x && r.y == y && r.w == w && r.h == h; }
+
+/* The MMZ's free size from /proc/media-mem (hi_mmz.c), as hi3520dv200's
+ * mmz.ko prints it: the Console's hardware JPEG is set up only where it
+ * leaves the mode's margin free. */
+static void test_hi_mmz(void)
+{
+    char dir[] = "/tmp/vigil-mmz-XXXXXX", path[128];
+    if (!mkdtemp(dir)) return;
+    snprintf(path, sizeof path, "%s/media-mem", dir);
+    FILE *f = fopen(path, "w");
+    if (!f) return;
+    fputs("+---ZONE: PHYS(0x84000000, 0x89FFFFFF), GFP=0, nBYTES=98304KB,    NAME=\"anonymous\"\n"
+          "   |-MMB: phys(0x84000000, 0x847E9FFF), kvirt=0xC6000000, flags=0x00000003, length=8104KB,    "
+          "name=\"hifb_layer0\"\n"
+          "\n---MMZ_USE_INFO:\n total size=98304KB(96MB),used=92774KB(90MB + 614KB),remain=5530KB(5MB + 410KB),"
+          "zone_number=1,block_number=60\n", f);
+    fclose(f);
+    CHECK(hi_mmz_free_kb(path) == 5530, "hi_mmz: remain 5530 KiB (%ld)", hi_mmz_free_kb(path));
+    /* 720p's JPEG: a 1382400-byte picture and a 921600-byte stream buffer */
+    CHECK(!hi_mmz_room(path, 1382400 + 921600, 4096), "hi_mmz: 2250 KiB more leave less than 4096 free");
+    CHECK(hi_mmz_room(path, 1382400 + 921600, 2048), "hi_mmz: 2250 KiB more leave 2048 free");
+    CHECK(!hi_mmz_room(path, 3700ull * 1024, 2048), "hi_mmz: 3700 KiB more leave less than 2048 free");
+    unlink(path);
+    CHECK(hi_mmz_free_kb(path) == -1 && hi_mmz_room(path, 1ull << 30, 2048), "hi_mmz: not known: not refused");
+    f = fopen(path, "w");
+    if (f) {
+        fputs("+---ZONE: PHYS(0x84000000, 0x89FFFFFF), GFP=0, nBYTES=98304KB,    NAME=\"anonymous\"\n", f);
+        fclose(f);
+    }
+    CHECK(hi_mmz_free_kb(path) == -1, "hi_mmz: no summary line: not known");
+    unlink(path);
+    rmdir(dir);
+}
 
 /* hi3536dv100's zero channel and snapshots (hi_pic.c): VO's NV21 pictures
  * into the planar screen, where the output shows them. */
@@ -6797,6 +6831,7 @@ int main(int argc, char **argv)
     test_aspect_fill();
     test_aspect_zoom();
     test_hi_pic();
+    test_hi_mmz();
     test_channel_tiles();
     test_capture_tiles();
     test_channel_decode();

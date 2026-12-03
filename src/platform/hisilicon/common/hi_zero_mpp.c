@@ -43,6 +43,7 @@
 
 #include "hal_zero.h"
 #include "hi_display.h"
+#include "hi_mmz.h"
 #include "hi_soc.h"
 #include "hi_zero.h"
 
@@ -55,6 +56,7 @@
 #define GOP_S       2
 #define SELECT_MS   200
 #define AU_MAX      (2u << 20)
+#define JPEG_MMZ_MARGIN_KB 2048             /* free MMZ the JPEG channel leaves, as hi3520dv200's plan */
 
 static struct {
     pthread_mutex_t lock;
@@ -346,6 +348,15 @@ void hal_zero_jpeg_release(void)
 static int jpeg_setup(unsigned w, unsigned h)
 {
     hal_zero_jpeg_release();
+    /* Its picture and stream buffer (2.2 MiB at 720p, 5 at 1080p) are not
+     * in the mode's memory plan: taken only where JPEG_MMZ_MARGIN_KB stays
+     * free, else the Console encodes in software. */
+    uint64_t need = (uint64_t)w * h * 3 / 2 + ((w * h + 63) & ~63u);
+    if (!hi_mmz_room("/proc/media-mem", need, JPEG_MMZ_MARGIN_KB)) {
+        fprintf(stderr, HI_SOC ": zero channel: a %ux%u JPEG channel (%llu KiB) would leave the MMZ less than %u KiB\n",
+                w, h, (unsigned long long)(need + 1023) / 1024, JPEG_MMZ_MARGIN_KB);
+        return -1;
+    }
     g_j.size = w * h * 3 / 2;
     g_j.pool = HI_MPI_VB_CreatePool(g_j.size, 1, NULL);
     if (g_j.pool == VB_INVALID_POOLID) return -1;

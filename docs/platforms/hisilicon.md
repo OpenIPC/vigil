@@ -530,6 +530,10 @@ until the mode is applied again (85 MB video, 43 MB Linux).
 at the size asked, fed the zero channel's composed picture copied into a
 private pool's block as SP420, V before U; `HI_MPI_VENC_SendFrame`
 refuses (`0xa0078003`) a picture whose `u32TimeRef` does not move on.
+Its picture and stream buffer (2.5 bytes a pixel: 2.2 MiB at 720p, 5 at
+1080p) are not in the Mode's memory plan, so it is set up only when
+`/proc/media-mem` says that leaves the plan's 2 MiB margin free; else the
+Console encodes in software.
 
 **HDMI sound** (`display.hdmi_volume`, `display.hdmi_mute`, the camera
 heard): AO device 1, the one wired to the HDMI transmitter's I2S input

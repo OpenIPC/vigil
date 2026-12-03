@@ -25,6 +25,7 @@
  */
 #define _POSIX_C_SOURCE 200809L
 #include <pthread.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -45,6 +46,7 @@
 #include "hal_zero.h"
 #include "hi_display.h"
 #include "hi_dvr_plan.h"
+#include "hi_mmz.h"
 #include "hi_zero.h"
 #include "venc_reader.h"
 
@@ -264,6 +266,16 @@ void hal_zero_jpeg_release(void)
 static int jpeg_setup(unsigned w, unsigned h)
 {
     hal_zero_jpeg_release();
+    /* Its picture and stream buffer (2.2 MiB at 720p, 5 at 1080p) are not
+     * in the mode's memory plan (hi_dvr_mode_mmz_kb), which keeps only
+     * HI_DVR_MMZ_MARGIN_KB over what it counts: taken only where that
+     * margin stays free, else the Console encodes in software. */
+    uint64_t need = (uint64_t)w * h * 3 / 2 + hi_dvr_jpeg_buf(w, h);
+    if (!hi_mmz_room("/proc/media-mem", need, HI_DVR_MMZ_MARGIN_KB)) {
+        fprintf(stderr, "hi3520dv200: zero channel: a %ux%u JPEG channel (%llu KiB) would leave the MMZ less than "
+                "its %u KiB margin\n", w, h, (unsigned long long)(need + 1023) / 1024, HI_DVR_MMZ_MARGIN_KB);
+        return -1;
+    }
     g_j.size = w * h * 3 / 2;
     g_j.pool = HI_MPI_VB_CreatePool(g_j.size, 1, NULL);
     if (g_j.pool != VB_INVALID_POOLID) g_j.blk = HI_MPI_VB_GetBlock(g_j.pool, g_j.size, NULL);
