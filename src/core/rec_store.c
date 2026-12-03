@@ -52,6 +52,7 @@ typedef struct {
     /* the queue (qmu) */
     qitem_t         *head, *tail;
     uint32_t         qbytes, qmax;
+    int              rated;             /* qmax from the measured rate, not the streams */
     uint64_t         in_bytes, dropped;
     size_t           qpre;              /* flushed pre-record items not yet taken (not in qbytes) */
     pthread_cond_t   qcond;
@@ -120,6 +121,21 @@ static struct {
                                           * this out of the binary (it is ~1 MiB) */
 
 static int  on_chunk(void *user, rec_pool_t *p, int cam, int stream);
+
+/* Until the rate is known (20 s): a MiB a stream routed to `t`, so that
+ * cameras connecting together are not cut. 36 at once overflowed the
+ * 4 MiB floor (measured on a J6412: each dropped to its next keyframe,
+ * twice). Under qmu, and as a stream is routed, before its first AU. */
+static void start_qmax(tgt_t *t)
+{
+    if (t->rated) return;
+    unsigned streams = 0;
+    for (int l = 0; l < LANES; ++l)
+        for (int c = 0; c < REC_CAMS; ++c)
+            for (int st = 0; st < REC_STREAMS; ++st) streams += g.route[l][c][st] == t->slot;
+    uint32_t q = streams > REC_QUEUE_START_MAX >> 20 ? REC_QUEUE_START_MAX : streams << 20;
+    t->qmax = q < REC_QUEUE_MIN ? REC_QUEUE_MIN : q;
+}
 
 static void init_once(void)
 {
@@ -422,6 +438,7 @@ static int lane_put(int lane, int cam, int stream, int key, int discont, qitem_t
         }
         *r = (int8_t)t;
         ss->drop = 0;
+        start_qmax(&g.t[t]);
     }
     tgt_t *t = &g.t[*r];
     uint32_t out = it->au.len;
@@ -519,6 +536,7 @@ static void pre_lane(int lane, int cam, int stream, qitem_t *it)
         }
         *r = (int8_t)t;
         ss->drop = 0;
+        start_qmax(&g.t[t]);
     }
     tgt_t *t = &g.t[*r];
     uint32_t out = it->af ? it->af->len : it->au.len;
@@ -1128,7 +1146,9 @@ static void *writer_main(void *arg)
     unsigned applied = 0;
     time_t rate_at = 0;
     uint64_t rate_in = 0;
-    int rated = 0;
+    pthread_mutex_lock(&g.qmu);
+    t->rated = 0;
+    pthread_mutex_unlock(&g.qmu);
     /* The watchdog's (health.h): a disk that stops answering stops this
      * loop in the kernel, and the board is reset. */
     char hname[HEALTH_NAME];
@@ -1265,24 +1285,13 @@ static void *writer_main(void *arg)
         }
         pthread_mutex_lock(&g.qmu);
         commands(t);
-        if (!rated) {
-            /* Until the rate is known (20 s): a MiB a stream routed here.
-             * Every camera hands over the GOP it holds as it connects, and
-             * 36 of them at once overflowed the 4 MiB floor (measured on a
-             * J6412: each dropped to its next keyframe, twice). */
-            unsigned streams = 0;
-            for (int l = 0; l < LANES; ++l)
-                for (int c = 0; c < REC_CAMS; ++c)
-                    for (int st = 0; st < REC_STREAMS; ++st) streams += g.route[l][c][st] == t->slot;
-            uint32_t q = streams << 20;
-            t->qmax = q < REC_QUEUE_MIN ? REC_QUEUE_MIN : q > REC_QUEUE_MAX ? REC_QUEUE_MAX : q;
-        }
+        start_qmax(t);                  /* streams routed elsewhere since */
         if (now - rate_at >= 10) {
             /* ~10 s of what comes in, within bounds */
             if (rate_at) {
                 uint64_t q = (in - rate_in) / (uint64_t)(now - rate_at) * 10;
                 t->qmax = q < REC_QUEUE_MIN ? REC_QUEUE_MIN : q > REC_QUEUE_MAX ? REC_QUEUE_MAX : (uint32_t)q;
-                rated = 1;
+                t->rated = 1;
             }
             rate_at = now;
             rate_in = in;

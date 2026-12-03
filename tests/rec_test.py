@@ -170,7 +170,7 @@ def run(vigild, data, secs, here, tmp, procs):
     gr = (s0 or {}).get("groups") or [{}]
     check(len(tg) == 1 and tg[0].get("id") == "main" and tg[0].get("state") == "ready" and
           tg[0].get("role") == "record" and tg[0].get("group") == "main" and tg[0].get("chunks") == 4 and
-          len(gr) == 1 and gr[0].get("targets") == ["main"] and gr[0].get("cameras") == list(range(1, 17)),
+          len(gr) == 1 and gr[0].get("targets") == ["main"] and gr[0].get("cameras") == list(range(1, 37)),
           "record/status: record.path is the one target, main, every camera (%s, %s)" % (tg, gr))
 
     # CAM1 goes away for a while: a gap in its recording.

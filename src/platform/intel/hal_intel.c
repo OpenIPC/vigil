@@ -253,10 +253,14 @@ static int vpp_rows(int buf)
     int nb, y0[BANDS_MAX], y1[BANDS_MAX], of[LAYERS_MAX];
     if (bands_of(&nb, y0, y1, of) < 0) return -1;
     layer_t row[JOB_LAYERS], top[BANDS_MAX];
-    for (int b = 0; b < nb; ++b) {
+    int sent = 0, ok = 1;
+    for (int b = 0; ok && b < nb; ++b) {
         unsigned h = (unsigned)(y1[b] - y0[b]);
         VASurfaceID s = band_surface(b, h);
-        if (s == VA_INVALID_SURFACE) return -1;
+        if (s == VA_INVALID_SURFACE) {
+            ok = 0;
+            break;
+        }
         int n = 0;
         for (int i = 0; i < V.nlayer; ++i)
             if (of[i] == b) {
@@ -264,10 +268,16 @@ static int vpp_rows(int buf)
                 row[n].dst.y = (int16_t)(row[n].dst.y - y0[b]);
                 ++n;
             }
-        if (!vpp_job(row, n, s)) return -1;
+        ok = vpp_job(row, n, s);
+        sent = b + 1;                   /* a failed job may have been sent in part */
         top[b] = (layer_t){ s, { 0, 0, (uint16_t)V.w, (uint16_t)h }, { 0, (int16_t)y0[b], (uint16_t)V.w, (uint16_t)h } };
     }
-    return vpp_job(top, nb, V.mosaic[buf]) ? 0 : -1;
+    if (ok && vpp_job(top, nb, V.mosaic[buf])) return 0;
+    /* The mosaic's sync does not wait for band jobs it never read: these
+     * wait here, before their pictures go back to the decoders and their
+     * bands are used again (the caller composes the round as one job). */
+    for (int b = 0; b < sent; ++b) vaSyncSurface(g_dpy, V.band[b]);
+    return -1;
 }
 
 /* The round: every shown picture scaled into its rectangle, the rest

@@ -50,7 +50,7 @@ typedef struct {
     char day[7][SLOTS + 1];
     int  latch, cooldown;
     int  popup, toast, buzzer, record;
-    char record_cameras[48];
+    char record_cameras[128];          /* config_alarm_rule_t's: every channel listed */
     int  snapshot, mail, center;
     int  ptz_camera;
     char ptz_preset[32];
@@ -877,7 +877,7 @@ static void editor_open(rules_t *p, const char *src)
         p->sw_rec = switch_row(p, sec, "Record", "The camera records in the schedule's motion hours while the "
                                                  "alarm lasts, and a while after.", r->record);
     lv_obj_t *box = ui_set_row(sec, "Also record cameras", "Channels, separated by commas: 1,3.");
-    p->ta_rec = ui_set_text(s, box, r->record_cameras, 47, 200);
+    p->ta_rec = ui_set_text(s, box, r->record_cameras, sizeof r->record_cameras - 1, 200);
     if (!p->system) {
         p->sw_snap = switch_row(p, sec, "Snapshot",
                                 AL()->snapshots ? NULL : "Kept for when this vigild has snapshots: none are taken now.",

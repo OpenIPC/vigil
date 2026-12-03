@@ -238,7 +238,7 @@ void config_to_store(const vigil_config_t *c, rec_store_cfg_t *rc)
     rc->pool.snap_mb = c->snapshot.max_mb > 0 ? (unsigned)c->snapshot.max_mb : 0;
     rc->pool.images_pct = c->record.images_pct > 0 ? (unsigned)c->record.images_pct : 0;
     /* A channel in two quotas (a file written by hand): the first has it. */
-    uint32_t taken = 0;
+    uint64_t taken = 0;
     for (int i = 0; i < c->n_quotas && i < REC_QUOTAS; ++i) {
         rec_quota_t *q = &rc->pool.quota[i];
         q->cams = cams_of(c->quota[i].cameras) & ~taken;
@@ -1224,9 +1224,8 @@ static void seal_when_ready(const vigil_config_t *loaded, int n)
     pthread_mutex_unlock(&g_write);
 }
 
-int config_init(const char *path)
+static int init_from(const char *path, vigil_config_t *c)
 {
-    vigil_config_t c;
     schema_errors_t errs = { 0 };
     if (strlen(path) >= sizeof g_path) {
         vg_log("%.64s...: the configuration path is too long (at most %zu bytes)", path, sizeof g_path - 1);
@@ -1234,7 +1233,7 @@ int config_init(const char *path)
     }
     snprintf(g_path, sizeof g_path, "%s", path);
     seal_stats_t st = { 0 };
-    int rc = load_file(g_path, &c, &errs, &st);
+    int rc = load_file(g_path, c, &errs, &st);
     if (rc == 1) vg_log("%s: not there, using the defaults", g_path);
     else if (rc == 0) vg_log("%s: loaded", g_path);
     pthread_mutex_lock(&g_kept_lock);
@@ -1251,7 +1250,7 @@ int config_init(const char *path)
         /* In the list's form from now on (its password sealed under its
          * new path). Without random numbers yet, the next save does it. */
         char err[700];
-        if (config_save_file(g_path, &c, err, sizeof err) < 0) vg_log("%s: not rewritten: %s", g_path, err);
+        if (config_save_file(g_path, c, err, sizeof err) < 0) vg_log("%s: not rewritten: %s", g_path, err);
         else vg_log("%s: rewritten in the current form", g_path);
     }
     if (rc == 0 && st.plain) {
@@ -1259,26 +1258,37 @@ int config_init(const char *path)
          * typed in by hand): sealed now, not at the next change. */
         char err[700];
         if (!vg_random_ready())
-            seal_when_ready(&c, st.plain);
-        else if (config_save_file(g_path, &c, err, sizeof err) < 0)
+            seal_when_ready(c, st.plain);
+        else if (config_save_file(g_path, c, err, sizeof err) < 0)
             vg_log("%s: %d password(s) in the clear, not sealed: %s", g_path, st.plain, err);
         else
             vg_log("%s: %d password(s) found in the clear, sealed", g_path, st.plain);
     }
     schema_errors_t perrs = { 0 };
     if (rc == 0) {
-        if (config_check_ports(&c, &perrs) < 0) log_errors(g_path, &perrs);
+        if (config_check_ports(c, &perrs) < 0) log_errors(g_path, &perrs);
     } else if (rc < 0) {
         log_errors(g_path, &errs);
         vg_log("%s is invalid; using the defaults (the file is kept)", g_path);
     }
     pthread_mutex_lock(&g_lock);
-    g_cfg = c;
+    g_cfg = *c;
     g_cfg_init = 1;
     g_file_bad = rc < 0;
     ++g_gen;
     pthread_mutex_unlock(&g_lock);
     return rc < 0 ? -1 : 0;
+}
+
+int config_init(const char *path)
+{
+    /* ~110 KiB at 36 channels: off the stack, as config_put_json_at's, for
+     * a reset reaches here from a CivetWeb worker (128 KiB under musl). */
+    vigil_config_t *c = malloc(sizeof *c);
+    if (!c) return -1;
+    int rc = init_from(path, c);
+    free(c);
+    return rc;
 }
 
 void config_override(const vigil_config_t *c)

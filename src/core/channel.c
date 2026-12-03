@@ -1688,7 +1688,7 @@ void channels_lend(uint64_t mask)
 void channels_reclaim(void)
 {
     pthread_once(&g_once, locks_init);
-    unsigned m = atomic_load(&g_lent);
+    uint64_t m = atomic_load(&g_lent);
     if (!m) return;
     for (int i = 0; i < CHANNEL_MAX; ++i)
         if (m >> i & 1) pthread_mutex_lock(&g_dec_locks[i]);

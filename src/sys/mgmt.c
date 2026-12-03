@@ -2451,7 +2451,7 @@ int mgmt_scan_impact(const char *name, mgmt_scan_impact_t *im, char *err, size_t
     for (int g = 0; g < REC_GROUPS; ++g) {
         if (!(on_groups >> g & 1)) continue;
         uint64_t gc = (rc->n_groups ? rc->groups[g].cams : 0) | (g == 0 ? ~assigned : 0);
-        if (!nt) gc = ~0u;
+        if (!nt) gc = ~0ull;
         if (other_groups >> g & 1) im->move_cams |= gc & cams;
         else im->stop_cams |= gc & cams;
     }

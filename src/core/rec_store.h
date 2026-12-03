@@ -42,6 +42,9 @@
 
 #define REC_QUEUE_MIN  (4u << 20)
 #define REC_QUEUE_MAX  (24u << 20)
+/* Before a target's rate is known: a MiB a stream routed to it, up to
+ * this. Every camera hands over the GOP it holds as it connects. */
+#define REC_QUEUE_START_MAX (64u << 20)
 
 #define REC_TARGETS    8
 #define REC_GROUPS     8
