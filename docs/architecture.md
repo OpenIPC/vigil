@@ -53,10 +53,12 @@ src/core                 src/ui           src/api      HTTP/WebSocket API
                |           hal_capture.h, hal_ui.h — declarations only
                |
           src/platform/<name>   generic | hisilicon/hi3536dv100 |
-                                hisilicon/hi3520dv200 | rockchip
+                                hisilicon/hi3520dv200 | rockchip | intel
                                 (drm/: KMS output, UI plane and the
                                 mosaic compositor, shared by the
-                                platforms that compose into one plane)
+                                platforms that compose into one plane;
+                                x86/: the decoder through libavcodec's
+                                hwaccel, any device)
 ```
 
 Rules that keep the layers apart:
