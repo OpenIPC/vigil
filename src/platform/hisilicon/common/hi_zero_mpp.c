@@ -157,6 +157,10 @@ static void wbc_down(void)
 static MPP_CHN_S wbc_src(void) { return (MPP_CHN_S){ .enModId = HI_ID_VOU, .s32DevId = HI_DISPLAY_VO_DEV, .s32ChnId = 0 }; }
 static MPP_CHN_S venc_dst(void) { return (MPP_CHN_S){ .enModId = HI_ID_VENC, .s32DevId = 0, .s32ChnId = ZV }; }
 
+/* A pack with no data (no address, or its offset at or past its end) is
+ * passed over, as the inputs' readers (hi*_venc.c) do, rather than read. */
+static int pack_ok(const VENC_PACK_S *p) { return p->pu8Addr && p->u32Len > p->u32Offset; }
+
 /* One encoded picture, its packs (pu8Addr + u32Offset .. u32Len) as one
  * Annex-B access unit. */
 static void drain(void)
@@ -177,6 +181,7 @@ static void drain(void)
     int whole = 1;
     for (HI_U32 i = 0; i < s.u32PackCount && whole; ++i) {
         const VENC_PACK_S *p = &s.pstPack[i];
+        if (!pack_ok(p)) continue;
         size_t n = p->u32Len - p->u32Offset;
         if (len + n > AU_MAX) {
             whole = 0;
@@ -422,12 +427,14 @@ int hal_zero_jpeg(const unsigned char *y, const unsigned char *u, const unsigned
             s.u32PackCount = st.u32CurPacks;
             if (s.pstPack && HI_MPI_VENC_GetStream(ZJ, &s, HI_FALSE) == HI_SUCCESS) {
                 size_t n = 0;
-                for (HI_U32 i = 0; i < s.u32PackCount; ++i) n += s.pstPack[i].u32Len - s.pstPack[i].u32Offset;
+                for (HI_U32 i = 0; i < s.u32PackCount; ++i)
+                    if (pack_ok(&s.pstPack[i])) n += s.pstPack[i].u32Len - s.pstPack[i].u32Offset;
                 unsigned char *b = n ? malloc(n) : NULL;
                 if (b) {
                     size_t at = 0;
                     for (HI_U32 i = 0; i < s.u32PackCount; ++i) {
                         const VENC_PACK_S *p = &s.pstPack[i];
+                        if (!pack_ok(p)) continue;
                         memcpy(b + at, p->pu8Addr + p->u32Offset, p->u32Len - p->u32Offset);
                         at += p->u32Len - p->u32Offset;
                     }
