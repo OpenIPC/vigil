@@ -127,6 +127,46 @@ at 4 Mbit/s about 8.5 minutes, at 512 kbit/s about an hour.
 - **Free chunks first**: a new pool, or chunks freed by deleting a camera's
   recordings, are used before any is reused.
 
+### Blocks by time
+
+`record.block` (Storage > Basic, *Block size*) says when a chunk is
+closed. `size` (the default, and what an older file gets): when it is
+full, or idle for a minute, or the stream's format changes. `time`: also
+at the first keyframe `record.block_min` minutes (1..120, default 10)
+after the chunk's first picture, so one chunk holds at most that much of
+one camera's stream; the next chunk opens on that keyframe, the stream
+goes on without a gap, and playback, the spans and export join the two
+as they join chunks closed full. The size limit stays: a stream faster
+than `chunk_mb` per `block_min` still fills its chunks first.
+
+A chunk closed early is closed as any other (its fragment table and
+events written after its data, the journal's close record); the room it
+did not fill is not handed to another stream, it is free again when the
+ring reuses that chunk whole. So a chunk counts whole everywhere: the
+quotas count each at its full size, the sub-streams' share counts
+chunks, and the depth estimate ("Estimated depth") takes a stream to use
+at least one chunk per `block_min`: with 256 MiB chunks and 10-minute
+blocks, any stream under 3.6 Mbit/s takes 38.7 GB a day whatever it sends.
+`chunk_mb` itself (the *Block size* number with Size chosen) applies to
+a pool made after the change (a new or formatted disk); one made before
+keeps its own; `block` and `block_min` apply at once.
+
+### Estimated depth
+
+Disk Manager (and `GET /api/v1/record/depth`, the web page's Disks)
+shows how many days the disks keep at the rate the cameras send now
+(`rec_depth.c`): for each channel with recording asked for, the
+incoming rate of its recorded streams (the main stream, and the
+sub-stream with `record_sub`), averaged over about 5 minutes
+(`channel_status_t.main_kbps_avg`; a stream not coming counts nothing),
+as megabytes an hour and gigabytes a day, and their total; then for each
+disk group its capacity (its targets' pools, counted at the chunks they
+are to have, not only those made yet) over what its cameras take of it
+a day, blocks by time counted as above. A redundant group holds a copy
+of its cameras and has days of its own. The estimate takes every stream
+as recorded all the time: motion-only hours keep more; quotas and the
+sub-streams' share divide the same days, they do not add any.
+
 ### Inside a chunk: fragmented MP4
 
 A chunk is a valid fragmented MP4 (ISO BMFF, the CMAF profile where it
@@ -479,6 +519,7 @@ and go):
 | Key | Default | Meaning |
 |---|---|---|
 | `chunk_mb` | 256 | Chunk size, MiB (4..1024); set when the pool is made |
+| `block`, `block_min` | `size`, 10 | A chunk closed when full; `time`: also after `block_min` minutes ("Blocks by time") |
 | `pool_mb` | 0 | The most the pool takes; 0: the target less the reserve. Grows, never shrinks |
 | `fragment_s` | 4 | Longest fragment, seconds |
 | `flush_s` | auto | 2 on disks and shares, 5 on flash |

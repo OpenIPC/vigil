@@ -189,6 +189,9 @@ typedef struct {
     /* What each stream brings in, kbit/s of video averaged over 2 s (the
      * access units as received); 0 while it does not run. */
     unsigned   main_kbps, sub_kbps;
+    /* The same over about 5 minutes (the mean since it started, before
+     * that); 0 while the stream is not live. */
+    unsigned   main_kbps_avg, sub_kbps_avg;
     /* Each stream's own, whether shown or not: [0] main, [1] sub (for the
      * ONVIF server's profiles). 0 / VG_CODEC_NONE until it is known. */
     struct { vg_codec_t codec; unsigned width, height, fps; } streams[2];

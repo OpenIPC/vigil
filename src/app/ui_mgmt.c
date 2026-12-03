@@ -15,6 +15,7 @@
 #include "logs.h"
 #include "mgmt.h"
 #include "mgmt_p2p.h"
+#include "rec_depth.h"
 #include "rec_store.h"
 #include "secret.h"
 #include "sys.h"
@@ -430,6 +431,40 @@ static int raid_create(const char *level, const char *const *disks, int n, char 
 }
 
 static int raid_delete(const char *md, char *err, size_t cap) { return mgmt_raid_delete(md, md, err, cap); }
+
+/* The estimated depth (rec_depth.h), as the UI's own. */
+static void rec_depth(ui_rec_depth_t *out)
+{
+    memset(out, 0, sizeof *out);
+    rec_depth_t *d = malloc(sizeof *d);
+    if (!d) return;
+    rec_depth_now(d);
+    for (int i = 0; i < d->n_ch && out->n < (int)(sizeof out->ch / sizeof out->ch[0]); ++i) {
+        const rec_depth_ch_t *c = &d->ch[i];
+        int k = out->n++;
+        out->ch[k].ch = c->ch;
+        CP(out->ch[k].name, c->name);
+        out->ch[k].rec_main = c->rec[0];
+        out->ch[k].rec_sub = c->rec[1];
+        out->ch[k].main_kbps = c->kbps[0];
+        out->ch[k].sub_kbps = c->kbps[1];
+        out->ch[k].bytes_day = c->bytes_day;
+    }
+    for (int i = 0; i < d->n_groups && out->ng < UI_DEPTH_GROUPS; ++i) {
+        const rec_depth_grp_t *g = &d->g[i];
+        int k = out->ng++;
+        CP(out->g[k].name, g->name);
+        out->g[k].redundant = g->redundant;
+        out->g[k].cams = g->cams;
+        out->g[k].size = g->size;
+        out->g[k].bytes_day = g->bytes_day;
+        out->g[k].disk_day = g->disk_day;
+        out->g[k].days = g->days;
+    }
+    out->bytes_day = d->bytes_day;
+    out->block_min = d->block_s / 60;
+    free(d);
+}
 
 /* The recording targets: the store's status, the device each disk is
  * now, its disk's last SMART verdict. */
@@ -1213,6 +1248,7 @@ static const ui_mgmt_t g_mgmt = {
     .curl = curl_available, .job = job,
     .disks = disks, .disk_formats = sys_disk_formats, .disk_format = mgmt_disk_format,
     .disk_mount = mgmt_disk_mount, .disk_unmount = mgmt_disk_unmount, .rec_targets = rec_targets,
+    .rec_depth = rec_depth,
     .raid_supported = raid_supported, .raid_levels = sys_raid_levels, .raids = raids, .raid_create = raid_create,
     .raid_replace = mgmt_raid_replace, .raid_delete = raid_delete,
     .smart_read = smart_read_, .smart_get = smart_get, .selftest = mgmt_selftest, .scan_start = scan_start_, .scan_impact = scan_impact_,

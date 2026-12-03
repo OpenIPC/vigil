@@ -72,7 +72,7 @@ live view                  tiles over the whole screen, clock in a corner
       +-> NETWORK          settings screen: Ethernet, Wi-Fi, LTE, Ports, DDNS,
       |                    UPnP, SMTP, Alarm center, QoS, P2P
       +-> STORAGE          settings screen: Basic, Schedule, Disk Manager,
-      |                    RAID, Disk Groups, Disk Maintenance, Disk Quota,
+      |                    RAID, Disk Groups, Disk Quota, Disk Maintenance,
       |                    Network Storage
       +-> SYSTEM           settings screen: General, HTTP API
       +-> ACCOUNT          settings screen: Users, Groups
@@ -626,7 +626,13 @@ page says P2P is not available.
 full (Overwrite: the oldest recordings make room; Stop: recording stops
 until there is room), the segment length in minutes (the file keeps
 `record.segment` in seconds; a value that is not whole minutes is shown
-rounded with what is stored, and kept unless changed) and the event
+rounded with what is stored, and kept unless changed), **Block size**
+(a drop-down, Size or Time, and the number it takes beside it: with Size
+the chunks' megabytes, `record.chunk_mb`, which a pool made after the
+change takes, a pool made before keeping its own; with Time the minutes
+after which a chunk is closed too, `record.block_min`, its unused rest
+free again when the chunk is reused: `record.block`, docs/recording.md
+"Blocks by time"; each number kept while the other is shown) and the event
 images' share (`record.images_pct`, % of the disk): settings only. There is
 no recording directory to set: recording goes onto each disk, array or
 share set to Record in *Disk Manager*, into a directory of its own there
@@ -683,7 +689,14 @@ too. Format (ext4 by default where the firmware has `mkfs.ext4`, else
 exFAT) opens a red-framed panel in the page naming the disk (model,
 size) and what is lost, the filesystem, Cancel (focused) and a red Format;
 it runs as a job. A surface scan under way shows as a line above the list
-and its disk's state, `scanning`.
+and its disk's state, `scanning`. Under the list, **Estimated depth**: a
+table of the channels recorded (the streams recorded, main or main + sub,
+their incoming Mbit/s averaged over about 5 minutes, MB an hour, GB a
+day; "no video" for one not coming), their total, and each disk group's
+capacity, what it takes a day and its days at that rate (docs/recording.md
+"Estimated depth"), with a line saying it takes every stream as recorded
+all the time; built again only when a number shown changes, hidden with
+no channel recorded.
 *RAID* ([management.md](management.md#raid)): the arrays, a row each:
 level, size, state (clean in green; degraded, resyncing or rebuilding with
 its percentage and time left in amber; failed or not running in red) and
@@ -769,6 +782,10 @@ share is a row of *Disk Manager*, to be set to Record there.
 ![Storage, Schedule](../tests/ui/storage_schedule.png)
 
 ![Storage, Schedule: channel 2's sub-stream recorded too, before its camera](../tests/ui/storage_schedule_sub.png)
+
+![Storage, Basic: blocks by time, 15 minutes](../tests/ui/storage_basic_block_time.png)
+
+![Storage, Disk Manager: the estimated depth under the list](../tests/ui/storage_disks_depth.png)
 
 ![Storage, Disk Manager: a disk, an array, a disk of two partitions and a share in one list](../tests/ui/storage_disks_mixed.png)
 

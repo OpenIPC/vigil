@@ -540,6 +540,33 @@ typedef struct {
     unsigned writing;               /* bit c: CAMc+1 writing there */
 } ui_rec_target_t;
 
+/* Disk Manager's Estimated depth (rec_depth.h): each channel recorded,
+ * what its recorded streams bring in (their long average), and each disk
+ * group's days at that rate. */
+#define UI_DEPTH_GROUPS 8
+typedef struct {
+    int      ch;                        /* 1-based */
+    char     name[32];
+    int      rec_main, rec_sub;         /* recording of each asked for */
+    unsigned main_kbps, sub_kbps;       /* 0: not coming now */
+    unsigned long long bytes_day;
+} ui_depth_ch_t;
+typedef struct {
+    char     name[24];
+    int      redundant;
+    unsigned cams;                      /* bit c: CAMc+1 */
+    unsigned long long size, bytes_day, disk_day;
+    double   days;                      /* 0: not known (no pool ready, nothing coming) */
+} ui_depth_grp_t;
+typedef struct {
+    int      n;
+    ui_depth_ch_t ch[16];
+    int      ng;
+    ui_depth_grp_t g[UI_DEPTH_GROUPS];
+    unsigned long long bytes_day;
+    unsigned block_min;                 /* blocks by time; 0 by size */
+} ui_rec_depth_t;
+
 /* Disk Maintenance: a disk's SMART (sys_smart.h), as the page shows it. */
 enum { UI_SMART_GOOD, UI_SMART_WARN, UI_SMART_FAIL, UI_SMART_UNKNOWN };
 #define UI_SMART_ATTRS 30
@@ -794,6 +821,8 @@ typedef struct {
     int  (*disk_unmount)(const char *name, char *err, size_t cap);
     /* the recording targets now (record_targets, or record.path's one) */
     int  (*rec_targets)(ui_rec_target_t *out, int max);
+    /* the estimated depth now (NULL: none in this build) */
+    void (*rec_depth)(ui_rec_depth_t *out);
 
     /* RAID (Storage > RAID): raid_supported 0, or -1 with why; the levels
      * this system makes, mirror first; the arrays now. The changes are

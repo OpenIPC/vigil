@@ -66,6 +66,7 @@
 #define RECONNECT_MAX_SECS 10
 #define DEC_RETRY_SECS     10       /* retry a failed decoder setup */
 #define REC_RETRY_SECS     10       /* retry a recording directory that could not be set up */
+#define KBPS_AVG_N         150      /* 2 s samples in the long rate: 5 minutes */
 #define PATH_MAX_WHY       400      /* a reason, with a path in it, for the log */
 /* The most a session's GOP cache may hold: a sub-stream's GOP is far
  * smaller, a 4 MP main stream's at 4 Mbit/s and 4 s about 2 MiB. All of
@@ -123,6 +124,8 @@ typedef struct {
     vg_audio_info_t audio;
     int             audio_on;       /* frames came within LIVE_SECS (status) */
     unsigned        kbps;           /* ... over 2 s, under c->lock */
+    double          kbps_avg;       /* ... over about 5 minutes (KBPS_AVG_N samples), under c->lock */
+    unsigned        n_avg;
 } sess_t;
 
 struct channel {
@@ -349,6 +352,8 @@ void channels_status(int idx, channel_status_t *st)
         st->fps = v->fps;
         st->main_kbps = c->s[S_MAIN].kbps;
         st->sub_kbps = sub_up ? sub->kbps : 0;
+        st->main_kbps_avg = c->s[S_MAIN].live ? (unsigned)(c->s[S_MAIN].kbps_avg + 0.5) : 0;
+        st->sub_kbps_avg = sub_up && sub->live ? (unsigned)(sub->kbps_avg + 0.5) : 0;
         if (c->s[S_MAIN].audio_on) st->audio = c->s[S_MAIN].audio;
         for (int i = 0; i < S_N; ++i) {
             const sess_t *si = &c->s[i];
@@ -1138,6 +1143,11 @@ static void *sess_thread(void *arg)
                 s->fps = (unsigned)((s->frames * 1000ull + el / 2) / el);
                 s->frames = 0;
                 s->kbps = (unsigned)(s->bytes * 8 / el);
+                /* The mean of the samples so far, then a moving average:
+                 * a VBR camera's 2 s rate swings with the scene, an
+                 * estimate of the days a disk keeps wants the long one. */
+                s->n_avg += s->n_avg < KBPS_AVG_N;
+                s->kbps_avg += (s->kbps - s->kbps_avg) / s->n_avg;
                 s->bytes = 0;
                 pthread_mutex_unlock(c->lock);
                 rate_t0 = ms;
@@ -1235,6 +1245,8 @@ static int sess_start(channel_t *c, int id, const cam_addr_t *a)
     s->live = 0;
     s->fps = s->width = s->height = 0;
     s->kbps = 0;
+    s->kbps_avg = 0;
+    s->n_avg = 0;
     s->bytes = 0;
     s->codec = VG_CODEC_NONE;
     pthread_mutex_unlock(c->lock);

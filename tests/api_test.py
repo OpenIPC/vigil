@@ -353,6 +353,11 @@ def main():
         im = rs.get("images", {}) if st == 200 else {}
         check(ok and im.get("percent") == 1 and im.get("detections") == 0 and im.get("path", "").endswith("vigil-images"),
               "record/status: the images share, empty: %s" % im)
+        # The estimated depth: the recorded channels, the groups, blocks by size.
+        st, _, dp = api.json("GET", "/api/v1/record/depth")
+        check(st == 200 and dp.get("block") == "size" and isinstance(dp.get("cameras"), list) and
+              isinstance(dp.get("groups"), list) and len(dp["groups"]) >= 1 and "gb_per_day" in dp,
+              "record/depth: %s %s" % (st, dp))
         st, _, doc = api.json("GET", "/api/v1/ai/images?from=%d&to=%d" % (time.time() - 60, time.time() + 5))
         check(st == 200 and doc == {"images": [], "total": 0}, "ai/images: none (%s %s)" % (st, doc))
         st, _, _ = api.json("GET", "/api/v1/ai/images/20261129000001/image")

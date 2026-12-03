@@ -289,6 +289,15 @@ record:
   # stream for a while (256 MiB: about 8 minutes at 4 Mbit/s). Set when the
   # pool is made; a pool keeps its own. 4..1024, default 256.
   chunk_mb: 256
+  # Block size: size: a chunk (block) is closed when it is full (chunk_mb);
+  # time: also after block_min minutes, so one holds at most that much of one
+  # camera's stream. What a chunk closed early leaves unused is free again
+  # when the chunk is reused (it is never shared): with low bitrates the disk
+  # then keeps fewer days. One of: size, time. Default size.
+  block: size
+  # Block time (min): With block time: the longest a chunk spans; it is closed
+  # at the first keyframe after it. 1..120, default 10.
+  block_min: 10
   # Pool size (MiB): The most the pool takes on the disk. 0: all of it but a
   # reserve (2%, at least 1 GiB, less on small media). A pool grows to a
   # larger value, never shrinks. 0..100000000, default 0.

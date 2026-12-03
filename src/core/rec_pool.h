@@ -50,6 +50,8 @@ typedef struct {
     unsigned chunk_mb;                  /* for a new pool */
     unsigned pool_mb;                   /* the most the pool may take (0: the target less the reserve) */
     unsigned fragment_s;
+    unsigned block_s;                   /* a chunk is closed at the first keyframe this long after
+                                           its start (record.block time); 0: only when full */
     unsigned flush_s;                   /* 0: by the medium (rec_media_flush) */
     unsigned index_save_s;
     int      stop_when_full;
