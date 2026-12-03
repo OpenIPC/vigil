@@ -149,7 +149,10 @@ not share unlocked state.
 - `hal_dec_send(ch, au)`: one complete Annex-B access unit. Keyframes
   already carry their parameter sets. Wait a bounded time if the decoder is
   full (around 100 ms), then return -1. After a -1, the core sends nothing
-  more until the next keyframe.
+  more until the next keyframe. Return -2 when decoding shows the decoder
+  can never take this stream (a profile the hardware lacks, found only at
+  the first picture): the core closes it and handles it like a failed open
+  (`no decoder`, retried after a few seconds).
 - `hal_dec_reset(ch)`: called after a reconnect. Drop queued data, keep the
   decoder, and do not leave the old picture on screen.
 - `hal_dec_close(ch)`: destroy the decoder and release everything it

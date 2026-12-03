@@ -23,7 +23,8 @@ UI (main):       LVGL -> ARGB8888 buffer -> flip onto the UI plane above
   hwaccel. The CPU only reads the headers (parameter sets, slice headers);
   the GPU's decoder writes the picture into a VA surface in video memory.
   A stream the GPU cannot decode (a profile it lacks) is refused and logged,
-  never decoded in software.
+  never decoded in software: the camera's tile says it has no decoder, and
+  it is tried again every few seconds.
 - **Composition**: VA-API's video processing (VPP, iHD's composition) scales
   each picture into its tile, keeping the aspect ratio (or stretched, or
   in `display.video_aspect: fill` the middle of the frame over the whole
