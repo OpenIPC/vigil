@@ -158,7 +158,7 @@ struct channel {
     time_t          rec_checked_at; /* the directory was last looked at then (rec_check) */
     rec_place_t     rec_place;      /* the last answer, to say each change once */
     int             rec_told;
-    /* Set up, but not writing now and why: "disk full", "schedule off",
+    /* Set up, but not writing now and why: "disk full", "schedule off", "stopped",
      * "waiting for motion", "paused" (status, under lock); "" writing. */
     char            rec_why[24];
     char            sub_rec_why[24];    /* the same for the sub-stream */
@@ -740,8 +740,9 @@ static int held(const char *dir)
 #define REC_WAIT_MOTION "waiting for motion"
 
 /* Why session s must not write now ("" when it may): the hold, the
- * schedule (a motion slot records while a detection lasts and
- * record.post_s after, or while an alarm's record action says so).
+ * stream's Record Mode (stop), the Record week (an event half hour
+ * records while an event of its kinds lasts and record.post_s after, or
+ * while an alarm's record action says so: rec_sched_record).
  * Looked at once a second, and when rec_sched says something changed. */
 static const char *rec_blocked(channel_t *c, sess_t *s, time_t now)
 {
@@ -752,12 +753,12 @@ static const char *rec_blocked(channel_t *c, sess_t *s, time_t now)
     s->rec_why_at = now;
     s->rec_sched_gen = gen;
     if (held(c->rec_dir)) return "paused";
-    char mode = rec_sched_mode(c->idx, now);
-    if (mode == REC_SCHED_OFF) return "schedule off";
-    if (mode == REC_SCHED_MOTION) {
-        if (!rec_sched_event_on(c->idx, now) && !rec_sched_alarm_on(c->idx, now)) return REC_WAIT_MOTION;
+    switch (rec_sched_record(c->idx, s->id == S_SUB, now)) {
+    case REC_STOPPED: return "stopped";
+    case REC_OFF: return "schedule off";
+    case REC_WAIT: return REC_WAIT_MOTION;
+    default: return "";
     }
-    return "";
 }
 
 int channels_rec_hold(const char *dir, int timeout_ms)

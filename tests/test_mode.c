@@ -512,7 +512,7 @@ static void test_analog_sub(const char *dir)
     chmode_row_t r;
     CHECK(config_mode_row(c, &k_hi3520dv200, 0, &r, NULL, 0) == 0, "no mode chosen");
     CHECK(config_analog_sub(c) == 1, "CAM2's sub-stream: the sub-encoders wanted");
-    snprintf(c->cameras[1].record_sub, sizeof c->cameras[1].record_sub, "off");
+    snprintf(c->cameras[1].record_sub, sizeof c->cameras[1].record_sub, "stop");
     CHECK(config_analog_sub(c) == 0, "none recorded: none wanted");
     free(c);
 }

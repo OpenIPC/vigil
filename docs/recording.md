@@ -342,11 +342,14 @@ take it over (or to set up a pool of its own in another directory).
   that waits for an event, and goes on `record.post_s` (default 10 s)
   after it ends ("Pre and post" below: why the buffer is not the GOP
   cache).
-- **Schedule** (`record.schedule`, unchanged): continuous, motion
-  (events) only, or off, per half hour per camera.
-- **Streams**: the main stream as now; the sub-stream too when
-  `cameras[].record_sub` is on, into chunks of its own, for remote
-  playback over slow links (below, and "Sub-streams").
+- **Schedule** (`schedule`, `kind: record`): per half hour per channel,
+  continuous, or on events of the kinds drawn there (motion, alarm, AI,
+  POS), or off ("Pre and post" below).
+- **Streams**: each by its Record Mode (`cameras[].record_main`,
+  `record_sub`: `auto` by the schedule, `manual` always, `stop` never): the
+  main stream as now; the sub-stream too when its mode is not `stop`, into
+  chunks of its own, for remote playback over slow links (below, and
+  "Sub-streams").
 - **Flash media**: `fstrim` weekly on SSDs; the surface scan's Write mode
   refuses flash; SMART wear (percentage used, wear levelling count) shown
   and alarmed, with an estimate of the remaining life from the measured
@@ -483,7 +486,7 @@ and go):
 | `fragment_s` | 4 | Longest fragment, seconds |
 | `flush_s` | auto | 2 on disks and shares, 5 on flash |
 | `pre_s`, `post_s` | 5, 10 | Event recording before and after |
-| `cameras[].record_sub` | off | Record the camera's sub-stream too (Storage, Schedule, per channel) |
+| `cameras[].record_main`, `record_sub` | auto, stop | Record Mode of each stream: auto (the schedule), manual, stop (Storage, Record Mode, per channel) |
 | `sub_share` | 0 | Percent of a full pool the sub-streams keep (0: no split); the file and the API only |
 | `index_save_s` | 300 | Chunk table save interval |
 | `images_pct` | 1 | The event images' share of the disk, percent ("Event images"); 0: none kept |
@@ -683,13 +686,14 @@ the sub-stream too costs no connection, only disk. It buys:
 - H.264 for a browser when the main stream is H.265 (the player asks
   `MediaSource.isTypeSupported` and falls back to `stream=sub`).
 
-**Configuration**: `cameras[].record_sub: on` per camera (off by default;
-changed without reconnecting), `record.sub_share` for the pool, and per
-quota `quota[].sub_max_gb` and `sub_max_days` beside the main streams'
-`max_gb` and `max_days`. On the screen: Storage, Schedule (Record
-sub-stream too, per channel, with its week; a channel without a camera
-keeps it in its empty slot) and Disk Quota (the limits); `sub_share` in
-the file or the API only.
+**Configuration**: `cameras[].record_sub` per camera, `auto` (by the
+main stream's Record week), `manual` (always) or `stop` (the default;
+changed without reconnecting; an older file's `on` is `auto`, `off`
+`stop`), `record.sub_share` for the pool, and per quota
+`quota[].sub_max_gb` and `sub_max_days` beside the main streams'
+`max_gb` and `max_days`. On the screen: Storage, Record Mode (Sub stream,
+per channel; a channel without a camera keeps it in its empty slot) and
+Disk Quota (the limits); `sub_share` in the file or the API only.
 
 **Writing**: the sub-stream's session hands its access units to the
 store as stream 1 of the camera, through the same queue, writer, flush,
@@ -1028,10 +1032,15 @@ PLAYBACK ([ui.md](ui.md#playback)) on the store, with the API untouched:
 
 ## Pre and post
 
-Event recording as built (phase 3). In a motion-only slot (`M`) a camera
-records while it reports a detection (motion, a person, a vehicle, a line
-crossed, ...) or an alarm rule's record action says so, and the recording
-reaches back `record.pre_s` before and goes on `record.post_s` after:
+Event recording as built (phase 3). In a half hour of a channel's Record
+week whose event rows are on (`rec_sched.h`), the camera records while an
+event of one of those kinds goes on: motion (`motion`); a person, a face,
+a vehicle, an animal, a line crossed, a field entered (`ai`); its alarm
+input or another alarm it raises, or an alarm rule's record action
+(`alarm`); a POS terminal's sale (`pos`: nothing reports one yet, the row
+never fires). An older file's motion-only slot (`M`) is the motion, AI
+and alarm rows together, as it was. The recording reaches back
+`record.pre_s` before and goes on `record.post_s` after:
 
 - **The buffer** (`src/core/rec_pre.c`, a stage in front of the store's
   queue): a stream that waits for an event hands its AUs to the store
@@ -1051,9 +1060,9 @@ reaches back `record.pre_s` before and goes on `record.post_s` after:
   against the live AUs' limit (a flush never makes a stream drop), but is
   bounded by `REC_QUEUE_MAX` until the writer takes it (a disk that does
   not keep up loses the buffer, not the live stream).
-- **Post**: after the camera's last detection ends, the slot goes on
-  recording `record.post_s` (default 10; `rec_sched_event_on`, to the
-  second). An alarm rule's record action keeps its own
+- **Post**: after the camera's last event of a kind ends, that kind's
+  rows go on recording `record.post_s` (default 10; `rec_sched_events`,
+  per kind, to the second). An alarm rule's record action keeps its own
   `alarm_actions.record_post` (default 30, for the cameras it names,
   which may not be the one that reported): the two are separate settings
   and the later end counts.
@@ -1104,8 +1113,8 @@ reaches back `record.pre_s` before and goes on `record.post_s` after:
   a recording takes its sound to its end too. A recording has its sound
   from its first picture.
 - **Sub-streams**: the buffer is per stream (camera and main/sub): a
-  recorded sub-stream (`record_sub`) has its own, with the main stream's
-  schedule, post and events, so both streams' recordings start and end
+  recorded sub-stream (`record_sub` `auto`) has its own, with the main
+  stream's schedule, post and events, so both streams' recordings start and end
   together; its sound goes with it.
 - **Several targets**: the buffers sit in front of the targets' queues.
   A flush goes the way the stream's live AUs go: onto the target the
@@ -1221,7 +1230,7 @@ them ([api.md](api.md#event-images)), and the screen shows them
 index is a few hundred KiB for thousands of detections.
 
 **Snapshots stay where they are.** The camera snapshots taken on events
-(`snapshot_on_event`) and by hand keep their own directory, cap and API:
+(the Snapshot weeks) and by hand keep their own directory, cap and API:
 `snapshot.path` may point at another disk or a USB stick, their names
 are the index `GET /api/v1/snapshots` lists and mails attach, and the
 pool already leaves their cap free (`snapshot.max_mb`). Moving them under

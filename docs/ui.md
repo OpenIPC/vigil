@@ -71,9 +71,9 @@ live view                  tiles over the whole screen, clock in a corner
       |                    settings...: the camera form (address, login, name, ...)
       +-> NETWORK          settings screen: Ethernet, Wi-Fi, LTE, Ports, DDNS,
       |                    UPnP, SMTP, Alarm center, QoS, P2P
-      +-> STORAGE          settings screen: Basic, Schedule, Disk Manager,
-      |                    RAID, Disk Groups, Disk Maintenance, Disk Quota,
-      |                    Network Storage
+      +-> STORAGE          settings screen: Basic, Schedule, Record Mode,
+      |                    Disk Manager, RAID, Disk Groups, Disk Maintenance,
+      |                    Disk Quota, Network Storage
       +-> SYSTEM           settings screen: General, HTTP API
       +-> ACCOUNT          settings screen: Users, Groups
       +-> BACKUP           Search (cameras, days, events; the spans to tick, where
@@ -639,22 +639,42 @@ Storage page are in decimal units (TB, GB, MB), as disks are sold and
 quotas set.
 *Schedule*: a channel (every channel the platform has, a square each,
 those without a camera yet dimmed: a week can be set before the camera is
-added; the squares alone), a brush (Continuous, Motion only,
-Off), **Record sub-stream too** beside the brushes (the chosen channel's
-`cameras[].record_sub`: its sub-stream recorded beside the main one, by the
-same week; a channel without a camera keeps it in its empty slot of
-`cameras[]`, and the camera added there later takes it) and the week as
-one drawn grid of 7 days by 48 half hours, its legend
-under it; click or
-drag to paint, or with the keyboard move a cursor with the arrows and paint
-with Space or Enter; copy a day to every day, a week to every channel
-(with its Record sub-stream too), Always, Never. Edits to several channels
-are kept until Save; a week that is all Continuous writes no entry; the
-sub-streams are saved into `cameras` (the passwords kept). Motion only records while the camera
-reports a detection, or an alarm whose rule records (Alarm, below), from
-"Before an event (s)" (`record.pre_s`) before to "After it ends (s)"
-(`record.post_s`) after, the two numbers under the grid, saved with it. The
-grid is `ui_week.c`, which the Alarm page's arming week draws too. *Disk
+added; the squares alone) and **All** after them; two tabs, **Record**
+(when the channel's streams are recorded, by Record Mode Auto) and
+**Snapshot** (when pictures are taken), the same grid; the brushes Draw
+and Erase. The grid is one drawn object: 7 days by 48 half hours, each
+day a row per kind of event, a dot of its colour before it and the legend
+under the grid: Continuous (green, the playback's recording colour),
+Motion (yellow), Alarm (red), AI (purple), POS (cyan). Click or drag over a
+row to draw or erase that kind's half hours, or with the keyboard move a
+cursor over the rows with the arrows and paint with Space or Enter. A half
+hour records (takes pictures) when its Continuous row is drawn, or the row
+of an event that goes on: Motion the camera's motion; AI a person, a face,
+a vehicle, an animal, a line crossed, a field entered; Alarm the camera's
+alarm input or other alarm, or an alarm rule's Record action (Alarm,
+below); POS a sale at a POS terminal, which nothing reports yet (the row is
+there for when something does). With All chosen the grid shows the channel
+shown before it, and what is drawn on it is every channel's. Copy the day
+to all days (the day last painted), Always (Continuous all week, the event
+rows kept), Clear. Edits are kept until Save; a week as it is by default
+(Record: Continuous all week; Snapshot: nothing) writes no entry, a Record
+week with nothing drawn writes its Continuous row empty (never recorded).
+Under the grid, on Record: "Before an event (s)" (`record.pre_s`) and "After
+it ends (s)" (`record.post_s`), the event rows' recording around an event;
+on Snapshot: "Continuous: a picture every (s)" (`snapshot.interval`); the
+event rows take `snapshot.event_count` pictures as the event starts. The
+grid is `ui_week.c` (`ui_week_rows`), which the Alarm page's arming week
+draws too. *Record Mode*: a table drawn as the grid is, a column per
+channel (every channel the platform has, those without a camera dimmed
+and settable, kept in their empty slots of `cameras[]`) with **All**
+before them, and three parts: Main stream and Sub stream, each with the
+rows Auto (by the Record week), Manual (all the time) and Stop (never),
+and Snapshot, On (by the Snapshot week) and Off: a radio button per
+channel in each row, one of a part's rows chosen per channel; All's
+chooses that row for every channel and is shown chosen when every channel
+has it. The arrows move a cursor over the cells, Space or Enter chooses.
+Saved into `cameras[].record_main`, `record_sub` and `snapshots` (the
+passwords kept). *Disk
 Manager*: one list of everything that can hold recordings, refreshed every
 2 s so a disk plugged in shows up: a row per disk (its one partition, when
 it covers the disk, on the same row; a row of its own for each partition
@@ -740,7 +760,7 @@ a channel is in one quota at most, so lighting it here takes it out of the
 one it was in), and for the main streams and the sub-streams the most
 gigabytes their recordings take together and the most days any is kept
 (0: no limit); Done keeps it on the page, Save writes it. Whether a
-channel's sub-stream is recorded at all is chosen on *Schedule*; the
+channel's sub-stream is recorded at all is chosen on *Record Mode*; the
 sub-streams' share of a full pool (`record.sub_share`) is set in the file
 or the API only. *Network Storage*: the shares (`nas[]`, up to 8), a row each: name, type
 (SMB, NFSv3, NFSv4), server and share, and state (mounted, with what
@@ -766,9 +786,11 @@ share is a row of *Disk Manager*, to be set to Record there.
 
 ![Storage, Basic](../tests/ui/storage_basic.png)
 
-![Storage, Schedule](../tests/ui/storage_schedule.png)
+![Storage, Schedule: CAM1's Record week, Saturday on motion and AI](../tests/ui/storage_schedule.png)
 
-![Storage, Schedule: channel 2's sub-stream recorded too, before its camera](../tests/ui/storage_schedule_sub.png)
+![Storage, Schedule: the Snapshot tab, AI pictures on Monday](../tests/ui/storage_schedule_snapshot.png)
+
+![Storage, Record Mode: every main stream Manual, channel 2's sub stream Auto before its camera, CAM1's snapshots Off](../tests/ui/storage_record_mode.png)
 
 ![Storage, Disk Manager: a disk, an array, a disk of two partitions and a share in one list](../tests/ui/storage_disks_mixed.png)
 
@@ -1318,8 +1340,8 @@ today, yesterday, the last 24 hours, 7 or 30 days), Search: the events,
 newest first, five a page, each with its picture, when, the camera, the
 kind, how long, and whether it was recorded. The picture is what the
 camera sent with the detection (`cameras[].ai_push`: the person, the face,
-the plate; else the frame), else the one taken when it began
-(`cameras[].snapshot_on_event`), else the kind's icon. A click (or Play) opens
+the plate; else the frame), else the one taken when it began (its
+Snapshot week's event rows), else the kind's icon. A click (or Play) opens
 PLAYBACK ([above](#playback)) on its camera from `record.pre_s` (5 s)
 before it; **Back up** copies it, from
 those seconds before to `record.post_s` (10 s) after, to the first USB disk
@@ -1352,7 +1374,7 @@ Latin look-alikes, so `a123` typed on the on-screen keyboard's Latin
 letters finds `А123ВС 77`. The plates, newest first, a page of them, each
 with its pictures: the car and the plate side by side as the camera sent
 them (a NETIP camera's AI push), else the picture taken as it was read
-(`snapshot_on_event`), else the plate icon; the plate large, when, the
+(the Snapshot week's AI row), else the plate icon; the plate large, when, the
 camera, its country and confidence when the camera gave them, and whether
 it was recorded; Play and Back up as the event search's (from
 `record.pre_s` before it). A click on the car or the plate opens them
@@ -1412,9 +1434,9 @@ until **Mark all read** or the next opening.
 **Camera events.** A channel (or All cameras) at the top, every channel
 the platform has (dimmed without a camera yet: its rules can be set before
 it is added) and, for a channel with a camera,
-where its events come from (`cameras[].events`: Auto, NETIP, ONVIF, majestic, Off)
-and whether its events take pictures (`cameras[].snapshot_on_event`,
-Pictures: Off, On).
+where its events come from (`cameras[].events`: Auto, NETIP, ONVIF, majestic, Off);
+whether its events take pictures is its Snapshot week's (Storage,
+Schedule).
 A row per event type: Armed (the rule's switch), which rule applies (this
 camera's own, every camera's, none), what it does (and whether it is armed
 all week), Edit. Turning a camera's switch, or changing anything in its
@@ -1440,7 +1462,7 @@ Buzzer, Record, Also record cameras, Snapshot, Mail, Alarm center, a PTZ camera 
 the camera's presets listed when it has some); and the arming week, the
 Storage schedule's grid with the brushes Armed (red) and Off, Always,
 Never and Copy the day. Done keeps the edit on the page; Save writes
-`alarm_rules` (and `cameras` for an event source or pictures). Saving the rules needs
+`alarm_rules` (and `cameras` for an event source). Saving the rules needs
 the system permission, an event source the cameras permission; without
 them the page says so.
 

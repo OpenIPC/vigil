@@ -464,13 +464,17 @@ static void test_devices(void)
               strstr(t, "\"onvif_port\":8899") && strstr(t, "\"onvif_path\":\"/onvif/device_service\""),
           "replace, with the ONVIF device service %s", t);
     free(t);
-    /* An empty slot's sub-stream recording, set before the camera, stays;
-     * a camera replaced takes nothing of the one before. */
+    /* An empty slot's Record Mode, set before the camera, stays; a
+     * camera replaced takes nothing of the one before. */
     t = disc_cameras_with("[{\"protocol\":\"rtsp\",\"host\":\"a\",\"record_sub\":\"on\"},"
-                          "{\"protocol\":\"\",\"record_sub\":\"on\"}]", 2, &na, "N");
+                          "{\"protocol\":\"\",\"record_sub\":\"auto\",\"record_main\":\"manual\","
+                          "\"snapshots\":\"off\"}]", 2, &na, "N");
     arr = t ? cJSON_Parse(t) : NULL;
-    cJSON *s2 = cJSON_GetObjectItem(cJSON_GetArrayItem(arr, 1), "record_sub");
-    CHECK(cJSON_IsString(s2) && !strcmp(s2->valuestring, "on"), "an empty slot's record_sub kept: %s", t);
+    cJSON *slot2 = cJSON_GetArrayItem(arr, 1), *s2 = cJSON_GetObjectItem(slot2, "record_sub"),
+          *m2 = cJSON_GetObjectItem(slot2, "record_main"), *n2 = cJSON_GetObjectItem(slot2, "snapshots");
+    CHECK(cJSON_IsString(s2) && !strcmp(s2->valuestring, "auto") && cJSON_IsString(m2) &&
+              !strcmp(m2->valuestring, "manual") && cJSON_IsString(n2) && !strcmp(n2->valuestring, "off"),
+          "an empty slot's Record Mode kept: %s", t);
     cJSON_Delete(arr);
     free(t);
     t = disc_cameras_with("[{\"protocol\":\"rtsp\",\"host\":\"a\",\"record_sub\":\"on\"}]", 1, &na, "N");

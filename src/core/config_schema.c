@@ -117,11 +117,13 @@ static int check_user(const char *v, char *msg, size_t cap)
 
 const char *const config_day_keys[7] = { "mon", "tue", "wed", "thu", "fri", "sat", "sun" };
 
-/* One letter a half hour: C continuous, M motion only, - off (rec_sched.h). */
+/* One letter a half hour, - off: the row's own letter (C continuous, M
+ * motion, A alarm, I AI, P POS; any of them counts as on), or an older
+ * entry's C and M (config_sched_bits). */
 static int check_slots(const char *v, char *msg, size_t cap)
 {
-    if (strlen(v) != CONFIG_DAY_SLOTS || strspn(v, "CM-") != CONFIG_DAY_SLOTS) {
-        snprintf(msg, cap, "must be %d letters, one per half hour: C (continuous), M (motion), - (off)",
+    if (strlen(v) != CONFIG_DAY_SLOTS || strspn(v, "CMAIP-") != CONFIG_DAY_SLOTS) {
+        snprintf(msg, cap, "must be %d letters, one per half hour: C, M, A, I or P (on), - (off)",
                  CONFIG_DAY_SLOTS);
         return -1;
     }
@@ -328,6 +330,10 @@ static int check_url_path(const char *v, char *msg, size_t cap)
 }
 
 static const char *const off_on[] = { "off", "on", NULL };
+static const char *const rec_modes[] = { "auto", "manual", "stop", NULL };
+static const char *const sched_kinds[] = { "record", "snapshot", NULL };
+/* "": an older file's entry, its letters C, M and - (config_sched_bits). */
+static const char *const sched_events[] = { "", "continuous", "motion", "alarm", "ai", "pos", NULL };
 static const char *const coax_protocols[] = { "auto", "pelco", "acp16", "acp8", "tvi", "cvi", NULL };
 static const char *const cam_protocols[] = { "", "rtsp", "netip", "dahua", "capture", NULL };
 static const char *const cam_streams[] = { "main", "sub", NULL };
@@ -474,17 +480,23 @@ static const schema_field_t camera_fields[] = {
               "NETIP or ONVIF snapshot, else the recorder's own picture of it." },
     { .key = "snapshot_port", INT(config_camera_t, addr.snapshot_port), .def_int = 0, .min = 0, .max = 65535,
       .live = 1, .label = "Snapshot port", .help = "Its HTTP port; 0: 80." },
-    { .key = "snapshot_on_event", ENUM(config_camera_t, snapshot_on_event, off_on), .def_str = "off", .live = 1,
-      .label = "Snapshots on events",
-      .help = "on: when the camera reports an event (motion, people, a line crossed, ...), "
-              "snapshot.event_count pictures are taken and kept, named after it." },
-    { .key = "record_sub", ENUM(config_camera_t, record_sub, off_on), .def_str = "off", .live = 1,
-      .label = "Record sub-stream",
-      .help = "on: its sub-stream is recorded too, beside the main stream, by the same schedule: for "
-              "playback over slow links, four cameras at once, an H.264 copy of an H.265 camera, and "
-              "a low-resolution copy kept longer (record.sub_share, quota[].sub_max_gb). Set per "
-              "channel on the Schedule page; an empty slot (protocol \"\") keeps it for the camera "
-              "added there later." },
+    { .key = "record_main", ENUM(config_camera_t, record_main, rec_modes), .def_str = "auto", .live = 1,
+      .label = "Main stream",
+      .help = "Record Mode of its main stream. auto: by the schedule's Record week (a channel without one: "
+              "all the time); manual: all the time; stop: never. Set per channel on the Record Mode page; "
+              "an empty slot (protocol \"\") keeps it for the camera added there later." },
+    { .key = "record_sub", ENUM(config_camera_t, record_sub, rec_modes), .def_str = "stop", .live = 1,
+      .label = "Sub stream",
+      .help = "Record Mode of its sub-stream, recorded beside the main stream into chunks of its own: for "
+              "playback over slow links, four cameras at once, an H.264 copy of an H.265 camera, and a "
+              "low-resolution copy kept longer (record.sub_share, quota[].sub_max_gb). auto: by the same "
+              "Record week as the main stream; manual: all the time; stop: not recorded. An older file's "
+              "on is auto, off stop." },
+    { .key = "snapshots", ENUM(config_camera_t, snapshots, off_on), .def_str = "on", .live = 1,
+      .label = "Snapshot",
+      .help = "on: pictures are taken by the schedule's Snapshot week (a channel without one: none); off: "
+              "none by the schedule. An older file's snapshot_on_event on becomes a Snapshot week of motion, "
+              "AI and alarm events all week." },
     { .key = "ai_push", ENUM(config_camera_t, ai_push, ai_push_modes), .def_str = "auto", .live = 1,
       .label = "AI pictures",
       .help = "A netip camera's AI detections with their pictures (the whole frame and the plate, the "
@@ -560,9 +572,13 @@ static const schema_field_t snapshot_fields[] = {
     { .key = "quality", INT(config_snapshot_t, quality), .def_int = 85, .min = 10, .max = 95, .live = 1,
       .label = "JPEG quality", .help = "Of the recorder's own pictures (a camera's JPEG is kept as it comes)." },
     { .key = "event_count", INT(config_snapshot_t, event_count), .def_int = 3, .min = 1, .max = 10, .live = 1,
-      .label = "Pictures per event", .help = "Taken when a camera with snapshot_on_event reports an event." },
+      .label = "Pictures per event",
+      .help = "Taken when a camera reports an event in its Snapshot week's half hours of that event (schedule)." },
     { .key = "event_interval", INT(config_snapshot_t, event_interval), .def_int = 1, .min = 1, .max = 60,
       .live = 1, .label = "Interval (s)", .help = "Between an event's pictures." },
+    { .key = "interval", INT(config_snapshot_t, interval), .def_int = 60, .min = 5, .max = 86400, .live = 1,
+      .label = "Continuous: every (s)",
+      .help = "A picture this often in the Snapshot week's continuous half hours (schedule)." },
     { .key = "mail", BOOL(config_snapshot_t, mail), .def_int = 0, .live = 1, .label = "Mail them",
       .help = "An event's pictures go to smtp.to as attachments (smtp.enabled)." },
 };
@@ -624,13 +640,13 @@ static const schema_field_t record_fields[] = {
     /* docs/recording.md "Pre and post"; REC_PRE_MAX_S. */
     { .key = "pre_s", INT(config_record_t, pre_s), .def_int = 5, .min = 0, .max = 30, .live = 1,
       .label = "Pre-record (s)",
-      .help = "Motion-only hours: a recording starts this long before the event (from the last "
+      .help = "Event half hours (schedule): a recording starts this long before the event (from the last "
               "seconds kept in memory, whole GOPs: up to one GOP more). With many busy cameras "
               "the memory set aside for it (16 MiB) shortens it for the busiest. 0: from the event." },
     { .key = "post_s", INT(config_record_t, post_s), .def_int = 10, .min = 0, .max = 3600, .live = 1,
       .label = "Post-record (s)",
-      .help = "Motion-only hours: a recording goes on this long after the camera's last detection "
-              "ends; an alarm whose rule records keeps its own alarm_actions.record_post, and the "
+      .help = "Event half hours (schedule): a recording goes on this long after the camera's last event "
+              "of the row's kind ends; an alarm whose rule records keeps its own alarm_actions.record_post, and the "
               "longer of the two counts. Events closer than pre_s plus post_s are one recording." },
     { .key = "images_pct", INT(config_record_t, images_pct), .def_int = 1, .min = 0, .max = 20, .live = 1,
       .label = "Event images (% of the disk)",
@@ -680,6 +696,12 @@ static const schema_field_t rec_group_fields[] = {
 static const schema_field_t sched_fields[] = {
     { .key = "camera", INT(config_sched_t, camera), .min = 1, .max = CHANNEL_MAX, .required = 1,
       .live = 1, .label = "Camera", .help = "CAMn: the camera's channel." },
+    { .key = "kind", ENUM(config_sched_t, kind, sched_kinds), .def_str = "record", .live = 1, .label = "Week",
+      .help = "record: when its streams are recorded; snapshot: when pictures are taken." },
+    { .key = "event", ENUM(config_sched_t, event, sched_events), .def_str = "", .live = 1, .label = "Event",
+      .help = "The row's kind of event: continuous (always), motion, alarm (its alarm input, an alarm rule's "
+              "record action), ai (a person, a vehicle, a line crossed, ...), pos (none reported yet). Empty: "
+              "an older file's entry, C continuous and M motion, AI and alarms." },
     DAY("mon", 0, "Monday"), DAY("tue", 1, "Tuesday"), DAY("wed", 2, "Wednesday"),
     DAY("thu", 3, "Thursday"), DAY("fri", 4, "Friday"), DAY("sat", 5, "Saturday"),
     DAY("sun", 6, "Sunday"),
@@ -855,7 +877,7 @@ static const schema_field_t alarm_rule_fields[] = {
     { .key = "buzzer", BOOL(config_alarm_rule_t, buzzer), .def_int = 0, .live = 1, .label = "Buzzer",
       .help = "The recorder's buzzer while the alarm lasts (alarm_actions.buzzer_*)." },
     { .key = "record", BOOL(config_alarm_rule_t, record), .def_int = 0, .live = 1, .label = "Record",
-      .help = "The camera records in the schedule's motion hours (M) while the alarm lasts and "
+      .help = "The camera records in its Record week's alarm half hours (schedule) while the alarm lasts and "
               "alarm_actions.record_post s after; hours that record anyway are not changed." },
     { .key = "record_cameras", STR(config_alarm_rule_t, record_cameras), .def_str = "", .live = 1,
       .check = check_channels, .label = "Also record cameras",
@@ -1751,10 +1773,16 @@ static const schema_section_t sections[] = {
       .max_items = CHANNEL_MAX, .fields = F, .n_fields = N(F), .label = L, .help = H }
 #define OBJECT(K, M, F, L) { .key = K, .off = offsetof(vigil_config_t, M), .fields = F, \
                              .n_fields = N(F), .label = L }
-    ARRAY("schedule", schedule, config_sched_t, sched_fields, "Recording schedule",
-          "A week per camera; a camera without one records all the time. Each day is 48 "
-          "letters, one per half hour from 00:00: C continuous, M when the camera reports "
-          "motion, - not at all."),
+    { .key = "schedule", .is_array = 1, .off = offsetof(vigil_config_t, schedule),
+      .count_off = offsetof(vigil_config_t, n_schedules), .item_size = sizeof(config_sched_t),
+      .max_items = CONFIG_SCHED_MAX, .fields = sched_fields, .n_fields = N(sched_fields),
+      .label = "Recording schedule",
+      .help = "Two weeks per channel, Record and Snapshot, each a row per kind of event: an entry is one "
+              "row, each day 48 letters, one per half hour from 00:00, the row's letter (C continuous, "
+              "M motion, A alarm, I AI, P POS) where it is on, - where not. A half hour records (takes "
+              "pictures) when its continuous row is on, or an event row is on and that event goes on. "
+              "A channel without a Record week records all the time; without a Snapshot week it takes "
+              "no pictures by the schedule." },
     ARRAY("quota", quota, config_quota_t, quota_fields, "Disk quota",
           "Limits on what channels keep, each shared by its channels; a channel in none is limited only by "
           "the disk. An entry of an older file, {camera: N, ...}, is read as a quota of that channel alone, "

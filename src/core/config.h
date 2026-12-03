@@ -61,8 +61,11 @@ typedef struct {
     char metadata[8];               /* "auto" | "on" | "off" (channels_config_t.metadata) */
     char ptz[8];                    /* "auto" | "netip" | "onvif" | "dahua" | "off" (ptz.h) */
     char talk[8];                   /* "auto" | "netip" | "onvif" | "off" (talk.h) */
-    char snapshot_on_event[4];      /* "off" | "on" */
-    char record_sub[4];             /* "off" | "on": its sub-stream recorded too */
+    /* Record Mode (rec_sched.h): "auto" (the Record week), "manual"
+     * (always), "stop" (never); pictures by the Snapshot week "on" | "off". */
+    char record_main[8];
+    char record_sub[8];             /* its sub-stream, beside the main one */
+    char snapshots[4];
     char ai_push[8];                /* "auto" | "plates" | "people" | "faces" | "all" | "off" (ai_push.h) */
     char time_sync[4];              /* "off" | "on": the camera's clock set to the recorder's */
     int  rec_id;                    /* its recordings' number in the store; 0: its channel's (config_rec_ids) */
@@ -128,13 +131,20 @@ typedef struct {
     int  quality;                   /* the NVR's own JPEGs, 10..95 */
     int  event_count;               /* pictures per camera event */
     int  event_interval;            /* seconds between them */
+    int  interval;                  /* a Snapshot week's continuous half hours: seconds between pictures */
     int  mail;                      /* send them with smtp */
 } config_snapshot_t;
 
-/* A camera's week: one letter per half hour, 48 a day (rec_sched.h). */
+/* One row of a channel's week (rec_sched.h): the half hours of one kind
+ * of event, a letter each, 48 a day; '-' off. An older file's entry has
+ * no event: its letters are C (continuous), M (motion, AI and alarms)
+ * and - (config_sched_bits). */
 #define CONFIG_DAY_SLOTS 48
+#define CONFIG_SCHED_MAX (CHANNEL_MAX * REC_SCHED_WEEKS * SCHED_EV_KINDS)
 typedef struct {
     int  camera;                    /* 1-based */
+    char kind[12];                  /* "record" | "snapshot" */
+    char event[12];                 /* "continuous" | "motion" | "alarm" | "ai" | "pos"; "": an older entry */
     char day[7][CONFIG_DAY_SLOTS + 1];  /* mon .. sun */
 } config_sched_t;
 
@@ -397,7 +407,7 @@ typedef struct {
     config_rec_group_t rec_group[CONFIG_REC_GROUPS];
     config_snapshot_t snapshot;
     int             n_schedules;
-    config_sched_t  schedule[CHANNEL_MAX];
+    config_sched_t  schedule[CONFIG_SCHED_MAX];
     int             n_quotas;
     config_quota_t  quota[CHANNEL_MAX];
     int             n_nas;
@@ -514,9 +524,20 @@ int config_check_nas(const vigil_config_t *c, schema_errors_t *errs);
 /* The share named `name` in `c`, or NULL. */
 const config_nas_t *config_nas_find(const vigil_config_t *c, const char *name);
 
-/* The cameras' weeks (record schedule) for rec_sched_set; returns the
- * number of entries (CHANNEL_MAX). A camera listed twice: the last wins. */
-int config_to_schedule(const vigil_config_t *c, rec_week_t weeks[CHANNEL_MAX]);
+/* The channels' week `which` (REC_SCHED_RECORD, REC_SCHED_SNAP) for
+ * rec_sched_set; returns the number of entries (CHANNEL_MAX). A channel's
+ * week is set when the schedule has an entry of that kind for it; its
+ * entries add up. */
+int config_to_schedule(const vigil_config_t *c, int which, rec_week_t weeks[CHANNEL_MAX]);
+/* The SCHED_EV_* bits entry `s` puts in half hour `slot` of day `d`. */
+unsigned config_sched_bits(const config_sched_t *s, int d, int slot);
+/* The week (REC_SCHED_*) entry `s` belongs to. */
+int config_sched_week(const config_sched_t *s);
+/* The channels' Record Modes for rec_sched_set_modes (CHANNEL_MAX of
+ * them; a channel without an entry in cameras[]: the defaults). */
+int config_to_rec_modes(const vigil_config_t *c, rec_mode_t modes[CHANNEL_MAX]);
+/* The event names of the schedule's entries, SCHED_EV_* bit order. */
+extern const char *const config_sched_events[SCHED_EV_KINDS];
 
 /* The DSCP of each class (qos_class_t) that `c.qos` sets: 0 for "off",
  * the fields' defaults for "standard", the fields for "custom". */

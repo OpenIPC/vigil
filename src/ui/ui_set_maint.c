@@ -822,7 +822,7 @@ static void compare_cb(lv_event_t *e)
 static void next_cb(lv_event_t *e)
 {
     maint_t *m = lv_event_get_user_data(e);
-    ui_set_goto(m->s, 2);           /* Storage > Disk Manager (ui_set_storage.c's order) */
+    ui_set_goto(m->s, UI_STORAGE_DISKS);
 }
 
 static void pause_cb(lv_event_t *e)

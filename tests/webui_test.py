@@ -428,18 +428,32 @@ def browser(port, tmp, cfg_path, file_config, shots):
         rp = file_config().get("record", {}).get("path")
         check(hidden == "" and rp, "browser: no recording directory, root filesystem or sub-streams' share on "
               "Recording (%r), record.path kept as it was (%s)" % (hidden, rp))
-        # the sub-stream recorded too, per camera, on the Schedule page
+        # Record mode: CAM1's sub stream Auto, then Stop again
+        c.js("location.hash = '#/settings/recording/recmode'")
+        check(c.wait("!!document.querySelector('.pane input[name=\"record_sub-0\"][value=auto]')"),
+              "browser: Record mode's table")
+        pick = ("(() => { const b = document.querySelector('.pane input[name=\"record_sub-%s\"][value=%s]'); b.checked = true;"
+                " b.dispatchEvent(new Event('change')); [...document.querySelectorAll('button')].find(x => x.textContent === 'Save').click(); })()")
+        c.js(pick % ("0", "auto"))
+        check(wait_for(lambda: (file_config().get("cameras") or [{}])[0].get("record_sub") == "auto", 5),
+              "browser: CAM1's sub stream Auto: vigil.yaml has cameras[0].record_sub auto")
+        c.js(pick % ("all", "stop"))
+        check(wait_for(lambda: (file_config().get("cameras") or [{}])[0].get("record_sub") == "stop", 5),
+              "browser: All, Stop: and stop again")
+        # the Schedule: CAM1's Saturday erased from its Record week's continuous row
         c.js("location.hash = '#/settings/recording/schedule'")
-        check(c.wait("!!document.querySelector('.pane .acts input[type=checkbox]')"), "browser: Schedule's "
-              "Record sub-stream too")
-        c.js("(() => { const b = document.querySelector('.pane .acts input[type=checkbox]'); b.checked = true;"
-             " b.dispatchEvent(new Event('change')); [...document.querySelectorAll('button')].find(x => x.textContent === 'Save').click(); })()")
-        check(wait_for(lambda: (file_config().get("cameras") or [{}])[0].get("record_sub") == "on", 5),
-              "browser: CAM1's sub-stream recorded: vigil.yaml has cameras[0].record_sub on")
-        c.js("(() => { const b = document.querySelector('.pane .acts input[type=checkbox]'); b.checked = false;"
-             " b.dispatchEvent(new Event('change')); [...document.querySelectorAll('button')].find(x => x.textContent === 'Save').click(); })()")
-        check(wait_for(lambda: (file_config().get("cameras") or [{}])[0].get("record_sub") == "off", 5),
-              "browser: and off again")
+        check(c.wait("!!document.querySelector('.pane table.sched td[title=\"Sat Continuous 00:00\"]')"),
+              "browser: Schedule's grid, a row per kind of event")
+        c.js("(() => { [...document.querySelectorAll('.pane button')].find(x => x.textContent === 'Erase').click();"
+             " const td = document.querySelector('.pane table.sched td[title=\"Sat Continuous 00:00\"]');"
+             " td.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); window.dispatchEvent(new PointerEvent('pointerup'));"
+             " [...document.querySelectorAll('button')].find(x => x.textContent === 'Save').click(); })()")
+        sched_ok = lambda: any(e.get("camera") == 1 and e.get("event") == "continuous" and (e.get("sat") or "").startswith("-C")
+                               for e in (file_config().get("schedule") or []))
+        check(wait_for(sched_ok, 5), "browser: saved: CAM1's Record week, Saturday 00:00 not continuous")
+        c.js("(() => { [...document.querySelectorAll('.pane button')].find(x => x.textContent === 'Always').click();"
+             " [...document.querySelectorAll('button')].find(x => x.textContent === 'Save').click(); })()")
+        check(wait_for(lambda: not (file_config().get("schedule") or []), 5), "browser: Always: no entry again")
         # a page of several parts of one section (OSD: four parts of display)
         c.js("location.hash = '#/settings/display/osd'")
         c.wait("!!document.querySelector('.row[data-path=\"display.clock_position\"] select')")

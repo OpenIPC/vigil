@@ -22,7 +22,7 @@
 
 #define UI_MAX_CHANNELS 64          /* the largest layout; platforms have fewer */
 #define UI_ERRORS_MAX   16
-#define UI_MAX_ITEMS    64          /* items of an array section (alarm_rules: ALARM_RULES_MAX) */
+#define UI_MAX_ITEMS    160         /* items of an array section (schedule: CONFIG_SCHED_MAX) */
 
 /* ---- live view ------------------------------------------------------------------ */
 
