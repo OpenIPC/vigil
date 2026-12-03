@@ -272,6 +272,17 @@ static ch_state_t sess_status(const sess_t *s)
 
 static const char *view_name(int v) { return v == S_SUB ? "sub" : v == S_MAIN ? "main" : ""; }
 
+const char *channel_rec_word(int store_state, const char *place)
+{
+    switch ((rec_pstate_t)store_state) {
+    case RP_WAITING: return place && place[0] ? place : "error";
+    case RP_READONLY: return "read-only";
+    case RP_READY: return "paused";
+    case RP_OFF: return "starting";
+    default: return "error";
+    }
+}
+
 /* A stream's recording into the pool, for the status (under c->lock):
  * writing, the state's word, the bytes written. */
 static void store_state(const channel_t *c, int stream, const char *why, int *writing, char state[24],
@@ -289,9 +300,7 @@ static void store_state(const channel_t *c, int stream, const char *why, int *wr
     } else if (!rs.on) {
         rec_store_status_t ss;
         rec_store_status(&ss);
-        w = ss.state == RP_WAITING && ss.place[0] ? ss.place
-            : ss.state == RP_READONLY ? "read-only"
-            : ss.state == RP_READY ? "paused" : "error";
+        w = channel_rec_word(ss.state, ss.place);
     } else {
         w = rs.full ? "disk full" : rs.failed ? "failed" : rs.open ? "recording" : "ready";
     }

@@ -60,7 +60,8 @@ typedef struct {
     unsigned events;            /* UI_EV_* */
     char     view[8];           /* the stream on screen: "main", "sub", "" */
     char     rec_state[24];     /* "" (not recording), "recording", "ready", "failed",
-                                   "waiting for disk", "not a disk", "read-only", "error" */
+                                   "starting", "waiting for disk", "not a disk", "read-only",
+                                   "error" */
     uint64_t rec_bytes;
     char     name[32];          /* the configured name, else the camera's; "": "CAM n" */
     char     title[32];         /* what the camera calls it (NETIP ChannelTitle), "" */
