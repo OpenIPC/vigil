@@ -38,6 +38,7 @@
 #include "detect.h"
 #include "logs.h"
 #include "plate.h"
+#include "snap_where.h"
 
 #define EVENTS_MAX 5000
 
@@ -181,8 +182,9 @@ static int h_events(struct mg_connection *conn)
     qvar(conn, "order", o, sizeof o);
     q.oldest_first = !strcmp(o, "asc");
     ai_sources_t src;
-    char dir[256], img[256];
-    ai_sources_now(&src, dir, sizeof dir);
+    snap_dirs_t dirs;
+    char img[256];
+    ai_sources_now(&src, &dirs);
     ai_sources_img(&src, img, sizeof img);
     ai_event_t *ev = malloc((size_t)limit * sizeof *ev);
     if (!ev) return send_error(conn, 500, "out of memory", NULL);
@@ -224,7 +226,7 @@ static int h_stats(struct mg_connection *conn)
         return send_error(conn, 400, "from, to: a range", NULL);
     }
     ai_sources_t src;
-    ai_sources_now(&src, NULL, 0);
+    ai_sources_now(&src, NULL);
     ai_stats_collect(&src, &q, st);
     cJSON *d = cJSON_CreateObject();
     cJSON_AddStringToObject(d, "bucket", bucket == 3600 ? "hour" : "day");
@@ -271,8 +273,9 @@ static int h_plates(struct mg_connection *conn)
     if (qvar(conn, "plate", match, sizeof match) == 0 && strlen(match) >= sizeof match - 1)
         return send_error(conn, 400, "plate: at most 94 bytes", NULL);
     ai_sources_t src;
-    char dir[256], img[256];
-    ai_sources_now(&src, dir, sizeof dir);
+    snap_dirs_t dirs;
+    char img[256];
+    ai_sources_now(&src, &dirs);
     ai_sources_img(&src, img, sizeof img);
     ai_plate_t *pl = malloc((size_t)limit * sizeof *pl);
     if (!pl) return send_error(conn, 500, "out of memory", NULL);

@@ -16,8 +16,8 @@
  * (a disk named by its filesystem's UUID is found wherever it is
  * mounted: rec_store_set_resolver).
  *
- * Targets form groups: a group is one ring for the cameras assigned to
- * it. A stream's next chunk goes to the group's target with the most
+ * Targets form groups: a group is one ring for the streams assigned to
+ * it, each camera's main stream and sub-stream on their own. A stream's next chunk goes to the group's target with the most
  * free chunks, or, when none has any, to the one whose oldest chunk is
  * the oldest (so the group's oldest video goes first); the stream is
  * handed over at that keyframe, its clock with it. A target that goes
@@ -59,7 +59,8 @@ typedef struct {
 
 typedef struct {
     char     name[24];
-    uint32_t cams;                      /* bit c: camera c + 1 (a redundant group's: copied there) */
+    uint32_t cams;                      /* bit c: camera c + 1's main stream (a redundant group's: copied there) */
+    uint32_t sub;                       /* bit c: its sub-stream, the same way */
 } rec_group_cfg_t;
 
 typedef struct rec_store_cfg {
@@ -68,10 +69,12 @@ typedef struct rec_store_cfg {
     int            allow_rootfs;
     int            n_targets;
     rec_target_cfg_t targets[REC_TARGETS];
-    /* A camera records in the first group that is not redundant (whose
-     * targets are not all REC_ROLE_REDUNDANT) and has its bit; with none,
-     * in group 0. A redundant group with its bit records a copy. No
-     * groups: one, every camera, every target. */
+    /* A camera's main stream records in the first group that is not
+     * redundant (whose targets are not all REC_ROLE_REDUNDANT) and has
+     * its bit in `cams`; with none, in group 0. A redundant group with
+     * its bit records a copy. Its sub-stream the same by `sub`, and with
+     * its bit in no group's `sub` (of that kind, redundant or not) beside
+     * its main stream. No groups: one, every camera, every target. */
     int            n_groups;
     rec_group_cfg_t groups[REC_GROUPS];
     unsigned       check_s, retry_s;    /* a mounted target looked at, one not there tried again (0: 5, 10) */
@@ -233,7 +236,8 @@ int rec_store_targets(rec_target_status_t *out, int max);
 
 typedef struct {
     char     name[24];
-    uint32_t cams;                      /* bit c: camera c + 1 records here (a redundant group: copied) */
+    uint32_t cams;                      /* bit c: camera c + 1's main stream records here (a redundant group: copied) */
+    uint32_t sub;                       /* bit c: its sub-stream, the same */
     uint32_t targets;                   /* bit i: rec_store_targets' i */
     int      redundant;
     int      ready, total;              /* targets writing, of all */
@@ -273,6 +277,9 @@ int  rec_store_under(const char *dir);
 /* The directory of the first record target that is writing (the logs and
  * snapshots go beside it when record.path is empty). 0, or -1 none. */
 int  rec_store_main_dir(char *out, size_t cap);
+/* The same within the group named `group` ("": main): the snapshots of
+ * the channels that keep theirs on it go beside it (snap_where.h). */
+int  rec_store_group_dir(const char *group, char *out, size_t cap);
 
 /* Every AU queued so far written and flushed (tests). 0, -1 not running. */
 int  rec_store_sync(void);

@@ -564,8 +564,13 @@ record_targets:
     disk: label:OLDNVR
     role: read-only                                     # playback only
 record_groups:
+  - name: main
+    cameras: all                                        # main streams
+    sub: "1,2,3,4,7,8"                                  # sub-streams
+    snap: all                                           # snapshots
   - name: yard
     cameras: "5,6"
+    sub: "5,6"
 ```
 
 **A disk by what stays.** Disks are mounted at `/mnt/<device>`, and
@@ -581,11 +586,34 @@ disk is mounted now; a target found at another mount point than before is
 closed there and opened at the new place. A share, or a fixed mount, is a
 `path`.
 
-**Groups.** A group is one ring over its targets for the cameras assigned
-to it (`record_groups[].cameras`; a target's `group`, empty: `main`). A
-camera records in the first group that lists it; a camera in no group
-records in the group of the first record target. With no
-`record_groups`, every camera records into every target.
+**Groups.** A group is one ring over its targets for the streams
+assigned to it (a target's `group`, empty: `main`), each channel's main
+stream, sub-stream and snapshots set on their own:
+
+- `cameras`: the channels whose **main stream** records here. A channel
+  records in the first group that lists it; a channel in no group records
+  in the group of the first record target.
+- `sub`: the channels whose **sub-stream** (when it is recorded) records
+  here. A channel in no group's `sub` records it beside its main stream,
+  so a file written before groups had `sub` records as it did.
+- `snap`: the channels whose **snapshots** are kept on this group's disks,
+  in `snapshots` beside its first record target writing (`/mnt/sdb1/rec`:
+  `/mnt/sdb1/snapshots`, `snap_where.c`). A channel in no group's `snap`,
+  or while its group has no disk writing, keeps them where they went
+  before: `snapshot.path`, else beside the first record target writing.
+  The snapshot API and the AI page look in every such directory, and each
+  is capped by `snapshot.max_mb` on its own; with a group's `snap` set,
+  every pool leaves the snapshots' room. A group's destination of another
+  kind (an FTP share's upload, later) is decided in `snap_where` alone.
+
+Each is a list of channels (`"1,3"`), `all`, or empty. With no
+`record_groups`, everything records into every target. Storage > Disk
+Groups (the screen's and the web page's) makes, renames and deletes the
+groups, puts each disk and share in one, and sets every channel the
+platform has (one without a camera too) in a table: Main stream,
+Sub-stream, Snapshots, and Copy where there is a redundant group; moving a
+channel's main stream takes its sub-stream and snapshots along where they
+were with it.
 
 - **Balance**: when a stream needs a new chunk (the one it fills is full,
   or it starts), the group's target with the most free chunks takes it;
@@ -653,8 +681,9 @@ last target empties `record.path` too. No page shows or sets it.
 
 **With sub-streams** ("Sub-streams" below): a camera's two streams
 are routed each on its own, so its main and its sub-stream may be on
-different targets of its group; both go to the camera's groups (and its
-redundant copy). Each pool keeps `record.sub_share` inside itself, as
+different targets of its group, or in different groups (`sub` above);
+each goes to its own group (and its redundant copy: a redundant group's
+`sub`, else its main stream's copy). Each pool keeps `record.sub_share` inside itself, as
 one pool does; the ring of a kind goes across the group: with the share
 set, a stream that finds no free chunk in the group goes to the target
 whose oldest chunk *of its own kind* is the group's oldest of that kind
@@ -687,7 +716,8 @@ by a disk's speed.
 ([api.md](api.md#recordings)); Storage, Disk Manager shows each target
 with its role, group, state, its disk's SMART verdict, use, and under its
 row the span of its video (`oldest` to `newest`, from the chunk table);
-Disk Groups puts targets and cameras in groups ([ui.md](ui.md)).
+Disk Groups puts targets in groups and each channel's streams and
+snapshots in one ([ui.md](ui.md)).
 
 ## Phases
 

@@ -713,13 +713,18 @@ array yet the table says so under its header, kept off the header's line
 (`ui_set_empty`, as every empty table of the settings pages). A note
 says that an array is recorded onto from the Disk Manager, and that a
 second copy of chosen cameras on another disk or a share is Disk Groups'
-redundant group. *Disk Groups*: each target's group (a drop-down, with
-Add group) and, per group, a square per channel (every channel, dimmed
-without a camera yet): a channel is in one group
-(ticking it in one unticks it in the others), except in a group of
-redundant targets, where the cameras ticked are copied; a camera in no
-group shows in the first, where it records. Save writes `record_groups`
-and the targets' groups.
+redundant group. *Disk Groups*: the groups, each a name to edit and a red
+Delete (asked first with a warning: its disks go into the first other
+group, its channels into the first group; no word typed), and Add group;
+each target's group (a drop-down); and a table of every channel (dimmed
+without a camera yet, set all the same) with a group per column: Main
+stream, Sub-stream, Snapshots (the record groups), and Copy (None or a
+group of redundant targets) where there is one. A channel's main stream
+moved takes its sub-stream and snapshots along where they were with it;
+what the file leaves unset shows as it records (the first group, the
+sub-stream beside the main). Save writes the targets' groups and
+`record_groups` (`cameras`, `sub`, `snap`: a list, or `all` for every
+channel; a copy group's `cameras` and `sub` both).
 *Disk Maintenance*: a disk (whole disks only) and two tabs. *SMART*: the
 verdict (Good, Warning, Failing, or Unknown where the drive gives none, as
 a USB stick) with its reason, the identity (model, serial, firmware,

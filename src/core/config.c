@@ -181,7 +181,7 @@ static int group_index(rec_store_cfg_t *rc, const char *name)
         if (!strcmp(rc->groups[i].name, n)) return i;
     if (rc->n_groups >= REC_GROUPS) return 0;
     snprintf(rc->groups[rc->n_groups].name, sizeof rc->groups[0].name, "%s", n);
-    rc->groups[rc->n_groups].cams = 0;
+    rc->groups[rc->n_groups].cams = rc->groups[rc->n_groups].sub = 0;
     return rc->n_groups++;
 }
 
@@ -208,6 +208,7 @@ static void config_rec_targets(const vigil_config_t *c, rec_store_cfg_t *rc)
     for (int i = 0; i < c->n_rec_groups; ++i) {
         int g = group_index(rc, c->rec_group[i].name);
         rc->groups[g].cams |= cams_of(c->rec_group[i].cameras);
+        rc->groups[g].sub |= cams_of(c->rec_group[i].sub);
     }
     for (int i = 0; i < c->n_rec_targets && rc->n_targets < REC_TARGETS; ++i) {
         const config_rec_target_t *t = &c->rec_target[i];
@@ -236,6 +237,10 @@ void config_to_store(const vigil_config_t *c, rec_store_cfg_t *rc)
     rc->pre_s = c->record.pre_s > 0 ? (unsigned)c->record.pre_s : 0;
     rc->pool.stop_when_full = !strcmp(c->record.on_full, "stop");
     snprintf(rc->pool.snap_path, sizeof rc->pool.snap_path, "%s", c->snapshot.path);
+    /* Snapshots kept on a disk group's disks (snap_where.h): every pool
+     * leaves their room, as with snapshot.path empty. */
+    for (int i = 0; i < c->n_rec_groups; ++i)
+        if (config_channels_bits(c->rec_group[i].snap)) rc->pool.snap_path[0] = 0;
     rc->pool.snap_mb = c->snapshot.max_mb > 0 ? (unsigned)c->snapshot.max_mb : 0;
     rc->pool.images_pct = c->record.images_pct > 0 ? (unsigned)c->record.images_pct : 0;
     /* A channel in two quotas (a file written by hand): the first has it. */
@@ -256,7 +261,10 @@ void config_to_store(const vigil_config_t *c, rec_store_cfg_t *rc)
     config_rec_ids(c, ids);
     for (int i = 0; i < REC_CAMS && i < CHANNEL_MAX; ++i) rc->ids[i] = ids[i];
     for (int i = 0; i < REC_QUOTAS; ++i) rc->pool.quota[i].cams = bits_to_store(rc->pool.quota[i].cams, ids);
-    for (int i = 0; i < rc->n_groups; ++i) rc->groups[i].cams = bits_to_store(rc->groups[i].cams, ids);
+    for (int i = 0; i < rc->n_groups; ++i) {
+        rc->groups[i].cams = bits_to_store(rc->groups[i].cams, ids);
+        rc->groups[i].sub = bits_to_store(rc->groups[i].sub, ids);
+    }
 }
 
 int config_to_schedule(const vigil_config_t *c, rec_week_t weeks[CHANNEL_MAX])

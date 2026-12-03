@@ -18,7 +18,9 @@
  *                    only, Remove), each with its role, group, state,
  *                    health, use and oldest video; refreshed every 2 s
  *   RAID             arrays of the disks (ui_set_raid.c)
- *   Disk Groups      which cameras record onto which disks and shares
+ *   Disk Groups      the groups (made, renamed, deleted), their disks and
+ *                    shares, and per channel the group of its main stream,
+ *                    its sub-stream and its snapshots
  *   Disk Quota       per camera: the most gigabytes and days of its main
  *                    stream and of its recorded sub-stream
  *   Disk Maintenance SMART and the surface scan (ui_set_maint.c)
@@ -1632,55 +1634,77 @@ static void disks_close(void *st)
 }
 
 /* ---- Disk Groups ---------------------------------------------------------------------
- * Which cameras record onto which targets: each record target belongs to
- * a group (record_targets[].group), each camera to one group
- * (record_groups[].cameras); a group whose targets are all redundant
- * holds a copy of the cameras ticked there. A camera in no group records
- * into the first one, which the page shows ticked there. */
+ * The groups (record_groups), made, renamed and deleted here; each disk,
+ * array and share recorded onto in one (record_targets[].group); and per
+ * channel, the group its main stream, its sub-stream and its snapshots
+ * go to (record_groups[].cameras, sub, snap), every channel the platform
+ * has, one without a camera dimmed. A group whose disks are all redundant
+ * holds a copy: the Copy column, shown when there is one. What the file
+ * leaves unset is shown as the store takes it: a main stream in no group
+ * in the first, a sub-stream beside its main stream, snapshots in the
+ * first group. */
 
 #define GROUPS 8
+enum { GC_MAIN, GC_SUB, GC_SNAP, GC_COPY, GC_COLS };
+
+/* What the page edits, compared whole for Save. */
+typedef struct {
+    int    ng;
+    char   gname[GROUPS][24];
+    int    tgroup[TARGETS];
+    int8_t sel[GC_COLS][CAMS];          /* group per channel; GC_COPY: -1 none */
+} grp_state_t;
 
 typedef struct {
-    ui_set_t *s;
-    int       tsec, gsec;
-    unsigned  gen;
-    int       ncam, ch[CAMS];           /* every channel, 1-based: a group can be set before its camera */
-    uint64_t  has_cam;
-    int       nt;
-    char      tid[TARGETS][24], trole[TARGETS][12];
-    int       tgroup[TARGETS], tgroup0[TARGETS];
-    int       ng, ng0;
-    char      gname[GROUPS][24];
-    uint32_t  gcams[GROUPS], gcams0[GROUPS];
-    lv_obj_t *body;
-    lv_obj_t *cb[GROUPS][CAMS];
-    lv_timer_t *later;              /* the page built again out of the event that changed it */
+    ui_set_t   *s;
+    int         tsec, gsec;
+    unsigned    gen;
+    int         ncam, ch[CAMS];         /* every channel, 1-based: a group can be set before its camera */
+    uint64_t    has_cam;
+    int         nt;
+    char        tid[TARGETS][24], trole[TARGETS][12];
+    grp_state_t st, st0;
+    int         rm;                     /* the group asked about */
+    lv_obj_t   *body;
+    lv_obj_t   *name_ta[GROUPS];
+    lv_obj_t   *dd[GC_COLS][CAMS];
+    lv_obj_t   *tdd[TARGETS];
+    lv_timer_t *later;                  /* the page built again out of the event that changed it */
 } groups_t;
 
 static int grp_index(groups_t *g, const char *name)
 {
     const char *n = name && name[0] ? name : "main";
-    for (int i = 0; i < g->ng; ++i)
-        if (!strcmp(g->gname[i], n)) return i;
-    if (g->ng >= GROUPS) return 0;
-    snprintf(g->gname[g->ng], sizeof g->gname[0], "%.23s", n);
-    g->gcams[g->ng] = 0;
-    return g->ng++;
+    for (int i = 0; i < g->st.ng; ++i)
+        if (!strcmp(g->st.gname[i], n)) return i;
+    if (g->st.ng >= GROUPS) return 0;
+    snprintf(g->st.gname[g->st.ng], sizeof g->st.gname[0], "%.23s", n);
+    return g->st.ng++;
 }
 
 static int grp_redundant(const groups_t *g, int gi)
 {
     int copies = 0, writers = 0;
     for (int t = 0; t < g->nt; ++t) {
-        if (g->tgroup[t] != gi || !strcmp(g->trole[t], "read-only")) continue;
+        if (g->st.tgroup[t] != gi || !strcmp(g->trole[t], "read-only")) continue;
         if (!strcmp(g->trole[t], "redundant")) ++copies;
         else ++writers;
     }
     return copies && !writers;
 }
 
+/* The groups a stream records in (not redundant), or the copy groups: their indexes. */
+static int grp_kind(const groups_t *g, int copy, int *out)
+{
+    int n = 0;
+    for (int gi = 0; gi < g->st.ng; ++gi)
+        if (grp_redundant(g, gi) == copy) out[n++] = gi;
+    return n;
+}
+
 static uint32_t cams_bits(const char *s)
 {
+    if (!s) return 0;
     if (!strcmp(s, "all")) return 0xFFFFFFFFu;
     uint32_t m = 0;
     for (const char *p = s; *p;) {
@@ -1696,13 +1720,32 @@ static uint32_t cams_bits(const char *s)
     return m;
 }
 
+/* Every channel's choices among the groups there are now: a record
+ * group for each stream and the snapshots (the first one when its own
+ * went or became a copy), a copy group or none. */
+static void groups_fix(groups_t *g)
+{
+    int rec[GROUPS], nrec = grp_kind(g, 0, rec);
+    for (int c = 0; c < g->ncam; ++c) {
+        for (int k = GC_MAIN; k <= GC_SNAP; ++k) {
+            int v = g->st.sel[k][c];
+            if (v < 0 || v >= g->st.ng || grp_redundant(g, v))
+                g->st.sel[k][c] = (int8_t)(nrec ? (k == GC_SUB ? g->st.sel[GC_MAIN][c] : rec[0]) : -1);
+        }
+        int v = g->st.sel[GC_COPY][c];
+        if (v >= g->st.ng || (v >= 0 && !grp_redundant(g, v))) g->st.sel[GC_COPY][c] = -1;
+    }
+}
+
 static void groups_load(groups_t *g)
 {
     g->gen = generation();
-    g->nt = g->ng = 0;
+    g->nt = 0;
+    memset(&g->st, 0, sizeof g->st);
+    memset(g->st.sel, -1, sizeof g->st.sel);
     rows_t r;
     if (rows_load(&r, "record_targets") == 0) {
-        /* The record targets' groups first: the first is where a camera of no group records. */
+        /* The record targets' groups first: the first is where a channel of no group records. */
         for (int pass = 0; pass < 2; ++pass)
             for (int i = 0; i < r.n_items; ++i) {
                 const char *role = cell(&r, i, "role");
@@ -1712,45 +1755,36 @@ static void groups_load(groups_t *g)
         for (int i = 0; i < r.n_items && g->nt < TARGETS; ++i) {
             snprintf(g->tid[g->nt], sizeof g->tid[0], "%.23s", cell(&r, i, "id"));
             snprintf(g->trole[g->nt], sizeof g->trole[0], "%.11s", cell(&r, i, "role"));
-            g->tgroup[g->nt] = grp_index(g, cell(&r, i, "group"));
+            g->st.tgroup[g->nt] = grp_index(g, cell(&r, i, "group"));
             ++g->nt;
         }
         rows_free(&r);
     }
+    uint32_t bits[GROUPS][3] = { { 0 } };
     if (rows_load(&r, "record_groups") == 0) {
         for (int i = 0; i < r.n_items; ++i) {
             int gi = grp_index(g, cell(&r, i, "name"));
-            g->gcams[gi] |= cams_bits(cell(&r, i, "cameras"));
+            bits[gi][GC_MAIN] |= cams_bits(cell(&r, i, "cameras"));
+            bits[gi][GC_SUB] |= cams_bits(cell(&r, i, "sub"));
+            bits[gi][GC_SNAP] |= cams_bits(cell(&r, i, "snap"));
         }
         rows_free(&r);
     }
-    if (!g->ng) grp_index(g, "main");
-    /* Every camera in one group that records: the first that lists it, else the first. */
-    uint32_t seen = 0;
-    for (int gi = 0; gi < g->ng; ++gi) {
-        if (grp_redundant(g, gi)) continue;
-        g->gcams[gi] &= ~seen;
-        seen |= g->gcams[gi];
+    if (!g->st.ng) grp_index(g, "main");
+    /* The first group that lists a channel has it, as the store takes them. */
+    for (int c = 0; c < g->ncam; ++c) {
+        uint32_t bit = 1u << (g->ch[c] - 1);
+        for (int gi = 0; gi < g->st.ng; ++gi) {
+            int copy = grp_redundant(g, gi);
+            for (int k = GC_MAIN; k <= GC_SNAP; ++k) {
+                if (!(bits[gi][k] & bit)) continue;
+                int col = copy ? (k == GC_MAIN ? GC_COPY : -1) : k;
+                if (col >= 0 && g->st.sel[col][c] < 0) g->st.sel[col][c] = (int8_t)gi;
+            }
+        }
     }
-    for (int gi = 0; gi < g->ng; ++gi)
-        if (!grp_redundant(g, gi)) {
-            g->gcams[gi] |= ~seen;
-            break;
-        }
-    g->ng0 = g->ng;
-    memcpy(g->gcams0, g->gcams, sizeof g->gcams);
-    memcpy(g->tgroup0, g->tgroup, sizeof g->tgroup);
-}
-
-static void groups_marks(groups_t *g)
-{
-    for (int gi = 0; gi < g->ng; ++gi)
-        for (int c = 0; c < g->ncam; ++c) {
-            lv_obj_t *b = g->cb[gi][c];
-            if (!b) continue;
-            if (g->gcams[gi] >> (g->ch[c] - 1) & 1) lv_obj_add_state(b, LV_STATE_CHECKED);
-            else lv_obj_remove_state(b, LV_STATE_CHECKED);
-        }
+    groups_fix(g);
+    g->st0 = g->st;
 }
 
 static void groups_build(groups_t *g);
@@ -1771,60 +1805,211 @@ static void groups_rebuild_soon(groups_t *g)
     lv_timer_set_repeat_count(g->later, 1);
 }
 
-static void grp_cam_cb(lv_event_t *e)
-{
-    groups_t *g = lv_event_get_user_data(e);
-    intptr_t code = (intptr_t)lv_obj_get_user_data(lv_event_get_target(e));
-    int gi = (int)(code / CAMS), c = (int)(code % CAMS);
-    uint32_t bit = 1u << (g->ch[c] - 1);
-    if (grp_redundant(g, gi)) {
-        g->gcams[gi] ^= bit;
-    } else {
-        /* a camera records in one group */
-        for (int k = 0; k < g->ng; ++k)
-            if (!grp_redundant(g, k)) g->gcams[k] &= ~bit;
-        g->gcams[gi] |= bit;
-    }
-    groups_marks(g);
-}
-
 static void grp_target_cb(lv_event_t *e)
 {
     groups_t *g = lv_event_get_user_data(e);
     lv_obj_t *dd = lv_event_get_target(e);
     int t = (int)(intptr_t)lv_obj_get_user_data(dd);
-    if (t >= 0 && t < g->nt) g->tgroup[t] = (int)lv_dropdown_get_selected(dd);
+    if (t >= 0 && t < g->nt) g->st.tgroup[t] = (int)lv_dropdown_get_selected(dd);
+    groups_fix(g);
     groups_rebuild_soon(g);
+}
+
+static int grp_option_of(const groups_t *g, int copy, int gi);
+
+/* A channel's drop-down: its column and channel in the user data. Its
+ * sub-stream and snapshots go along with its main stream where they were
+ * in the same group. */
+static void grp_sel_cb(lv_event_t *e)
+{
+    groups_t *g = lv_event_get_user_data(e);
+    lv_obj_t *dd = lv_event_get_target(e);
+    intptr_t code = (intptr_t)lv_obj_get_user_data(dd);
+    int col = (int)(code / CAMS), c = (int)(code % CAMS), list[GROUPS];
+    int n = grp_kind(g, col == GC_COPY, list), sel = (int)lv_dropdown_get_selected(dd);
+    if (col == GC_COPY) {
+        g->st.sel[col][c] = (int8_t)(sel > 0 && sel <= n ? list[sel - 1] : -1);
+        return;
+    }
+    if (sel >= n) return;
+    int old = g->st.sel[col][c];
+    g->st.sel[col][c] = (int8_t)list[sel];
+    for (int k = GC_SUB; col == GC_MAIN && k <= GC_SNAP; ++k)
+        if (g->st.sel[k][c] == old) {
+            g->st.sel[k][c] = (int8_t)list[sel];
+            if (g->dd[k][c]) lv_dropdown_set_selected(g->dd[k][c], (uint32_t)sel);
+        }
+}
+
+static int grp_name_ok(const char *n)
+{
+    size_t k = strspn(n, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_");
+    return k && !n[k] && k <= 23;
+}
+
+static void grp_options(const groups_t *g, int copy, char *out, size_t cap);
+
+/* The drop-downs' options again, after a rename, their choices kept. */
+static void grp_relabel(groups_t *g)
+{
+    char all[GROUPS * 26] = "", rec[GROUPS * 26], copy[GROUPS * 26 + 8];
+    for (int gi = 0; gi < g->st.ng; ++gi) {
+        size_t l = strlen(all);
+        snprintf(all + l, sizeof all - l, "%s%s", gi ? "\n" : "", g->st.gname[gi]);
+    }
+    grp_options(g, 0, rec, sizeof rec);
+    grp_options(g, 1, copy, sizeof copy);
+    for (int t = 0; t < g->nt; ++t)
+        if (g->tdd[t]) {
+            uint32_t sel = lv_dropdown_get_selected(g->tdd[t]);
+            lv_dropdown_set_options(g->tdd[t], all);
+            lv_dropdown_set_selected(g->tdd[t], sel);
+        }
+    for (int k = 0; k < GC_COLS; ++k)
+        for (int c = 0; c < g->ncam; ++c)
+            if (g->dd[k][c]) {
+                uint32_t sel = lv_dropdown_get_selected(g->dd[k][c]);
+                lv_dropdown_set_options(g->dd[k][c], k == GC_COPY ? copy : rec);
+                lv_dropdown_set_selected(g->dd[k][c], sel);
+            }
+}
+
+/* A name typed: taken when it is one (letters, digits, - and _, not
+ * another group's), the drop-downs showing it; Save refuses one that is not. */
+static void grp_name_cb(lv_event_t *e)
+{
+    groups_t *g = lv_event_get_user_data(e);
+    lv_obj_t *ta = lv_event_get_target(e);
+    int gi = (int)(intptr_t)lv_obj_get_user_data(ta);
+    if (gi < 0 || gi >= g->st.ng) return;
+    const char *n = lv_textarea_get_text(ta);
+    int taken = 0;
+    for (int k = 0; k < g->st.ng; ++k) taken |= k != gi && !strcmp(g->st.gname[k], n);
+    if (!grp_name_ok(n) || taken || !strcmp(n, g->st.gname[gi])) return;
+    snprintf(g->st.gname[gi], sizeof g->st.gname[0], "%s", n);
+    grp_relabel(g);
 }
 
 static void grp_add_cb(lv_event_t *e)
 {
     groups_t *g = lv_event_get_user_data(e);
-    if (g->ng >= GROUPS) {
+    if (g->st.ng >= GROUPS) {
         ui_toast(UI_TOAST_WARN, "At most %d groups", GROUPS);
         return;
     }
     char name[24];
-    for (int k = g->ng + 1;; ++k) {
+    for (int k = g->st.ng + 1;; ++k) {
         snprintf(name, sizeof name, "group%d", k % 100);
         int taken = 0;
-        for (int i = 0; i < g->ng; ++i) taken |= !strcmp(g->gname[i], name);
+        for (int i = 0; i < g->st.ng; ++i) taken |= !strcmp(g->st.gname[i], name);
         if (!taken) break;
     }
     grp_index(g, name);
     groups_rebuild_soon(g);
 }
 
+/* The group goes: its disks into the first other group, the channels set
+ * to it into the first group that records (groups_fix). */
+static void grp_delete_yes(void *user)
+{
+    groups_t *g = user;
+    int gi = g->rm;
+    g->rm = -1;
+    if (gi < 0 || gi >= g->st.ng || g->st.ng < 2) return;
+    for (int t = 0; t < g->nt; ++t) {
+        if (g->st.tgroup[t] == gi) g->st.tgroup[t] = 0;     /* the first of the others, once it goes */
+        else if (g->st.tgroup[t] > gi) --g->st.tgroup[t];
+    }
+    for (int k = 0; k < GC_COLS; ++k)
+        for (int c = 0; c < g->ncam; ++c) {
+            int v = g->st.sel[k][c];
+            g->st.sel[k][c] = (int8_t)(v == gi ? (k == GC_COPY ? -1 : 0) : v > gi ? v - 1 : v);
+        }
+    memmove(g->st.gname[gi], g->st.gname[gi + 1], (size_t)(g->st.ng - gi - 1) * sizeof g->st.gname[0]);
+    --g->st.ng;
+    groups_fix(g);
+    groups_rebuild_soon(g);
+}
+
+static void grp_delete_cb(lv_event_t *e)
+{
+    groups_t *g = lv_event_get_user_data(e);
+    int gi = (int)(intptr_t)lv_obj_get_user_data(lv_event_get_target(e));
+    if (gi < 0 || gi >= g->st.ng) return;
+    if (g->st.ng < 2) {
+        ui_toast(UI_TOAST_WARN, "The last group stays: every disk recorded onto is in one");
+        return;
+    }
+    g->rm = gi;
+    char text[200];
+    snprintf(text, sizeof text,
+             "Delete the group %s? Its disks go into %s, and the channels set to it record into the first group "
+             "(once saved). The video already recorded stays.",
+             g->st.gname[gi], g->st.gname[gi == 0 ? 1 : 0]);
+    ui_confirm_danger(text, "Delete", grp_delete_yes, g);
+}
+
+/* The drop-down options of the record groups, or of none and the copy groups. */
+static void grp_options(const groups_t *g, int copy, char *out, size_t cap)
+{
+    int list[GROUPS], n = grp_kind(g, copy, list);
+    snprintf(out, cap, "%s", copy ? "None" : n ? "" : "-");
+    for (int i = 0; i < n; ++i) {
+        size_t l = strlen(out);
+        snprintf(out + l, cap - l, "%s%s", l ? "\n" : "", g->st.gname[list[i]]);
+    }
+}
+
+static int grp_option_of(const groups_t *g, int copy, int gi)
+{
+    int list[GROUPS], n = grp_kind(g, copy, list);
+    for (int i = 0; i < n; ++i)
+        if (list[i] == gi) return i + copy;
+    return 0;
+}
+
+/* The channels' table: its columns at 100 %. */
+enum { GW_CH = 150, GW_DD = 170 };
+
 static void groups_build(groups_t *g)
 {
     lv_obj_clean(g->body);
-    memset(g->cb, 0, sizeof g->cb);
-    char opts[GROUPS * 26] = "";
-    for (int gi = 0; gi < g->ng; ++gi) {
-        size_t l = strlen(opts);
-        snprintf(opts + l, sizeof opts - l, "%s%s", gi ? "\n" : "", g->gname[gi]);
+    memset(g->name_ta, 0, sizeof g->name_ta);
+    memset(g->dd, 0, sizeof g->dd);
+    memset(g->tdd, 0, sizeof g->tdd);
+    g->rm = -1;
+    char all[GROUPS * 26] = "";
+    for (int gi = 0; gi < g->st.ng; ++gi) {
+        size_t l = strlen(all);
+        snprintf(all + l, sizeof all - l, "%s%s", gi ? "\n" : "", g->st.gname[gi]);
     }
-    lv_obj_t *sec = ui_set_section(g->body, "Disks and shares");
+
+    lv_obj_t *sec = ui_set_section(g->body, "Groups");
+    for (int gi = 0; gi < g->st.ng; ++gi) {
+        char label[32], help[96] = "";
+        for (int t = 0; t < g->nt; ++t)
+            if (g->st.tgroup[t] == gi && strcmp(g->trole[t], "read-only")) {
+                size_t l = strlen(help);
+                snprintf(help + l, sizeof help - l, "%s%.20s", l ? ", " : "Disks: ", g->tid[t]);
+            }
+        if (!help[0]) snprintf(help, sizeof help, "No disk: what is set to it is not recorded");
+        else if (grp_redundant(g, gi)) snprintf(help + strlen(help), sizeof help - strlen(help), " (a copy)");
+        snprintf(label, sizeof label, "Group %d", gi + 1);
+        lv_obj_t *box = ui_set_row(sec, label, help);
+        lv_obj_t *row = ui_set_hbox(box);
+        lv_obj_t *ta = ui_set_text(g->s, row, g->st.gname[gi], 23, 240);
+        lv_obj_set_user_data(ta, (void *)(intptr_t)gi);
+        lv_obj_add_event_cb(ta, grp_name_cb, LV_EVENT_VALUE_CHANGED, g);
+        g->name_ta[gi] = ta;
+        lv_obj_t *del = ui_set_button(g->s, row, LV_SYMBOL_TRASH, "Delete");
+        lv_obj_set_style_text_color(del, UI_C(BAD), 0);
+        lv_obj_set_user_data(del, (void *)(intptr_t)gi);
+        lv_obj_add_event_cb(del, grp_delete_cb, LV_EVENT_CLICKED, g);
+    }
+    lv_obj_t *add = ui_set_button(g->s, ui_set_hbox(sec), LV_SYMBOL_PLUS, "Add group");
+    lv_obj_add_event_cb(add, grp_add_cb, LV_EVENT_CLICKED, g);
+
+    sec = ui_set_section(g->body, "Disks and shares");
     for (int t = 0; t < g->nt; ++t) {
         char label[64];
         snprintf(label, sizeof label, "%s (%s)", g->tid[t], g->trole[t]);
@@ -1833,37 +2018,43 @@ static void groups_build(groups_t *g)
             ui_label(box, "playback only: in no group", VG_FONT_SM_LV, UI_C(TEXT2));
             continue;
         }
-        lv_obj_t *dd = ui_set_dropdown(g->s, box, opts, g->tgroup[t], 200);
+        lv_obj_t *dd = ui_set_dropdown(g->s, box, all, g->st.tgroup[t], 240);
         lv_obj_set_user_data(dd, (void *)(intptr_t)t);
         lv_obj_add_event_cb(dd, grp_target_cb, LV_EVENT_VALUE_CHANGED, g);
+        g->tdd[t] = dd;
     }
-    lv_obj_t *add = ui_set_button(g->s, ui_set_hbox(sec), LV_SYMBOL_PLUS, "Add group");
-    lv_obj_add_event_cb(add, grp_add_cb, LV_EVENT_CLICKED, g);
 
+    int copies[GROUPS], ncols = grp_kind(g, 1, copies) ? GC_COLS : GC_COPY;
+    static const char *const heads[GC_COLS] = { "Main stream", "Sub-stream", "Snapshots", "Copy" };
+    char rec_opts[GROUPS * 26], copy_opts[GROUPS * 26 + 8];
+    grp_options(g, 0, rec_opts, sizeof rec_opts);
+    grp_options(g, 1, copy_opts, sizeof copy_opts);
     sec = ui_set_section(g->body, "Channels");
-    for (int gi = 0; gi < g->ng; ++gi) {
-        char label[80], tl[64] = "";
-        for (int t = 0; t < g->nt; ++t)
-            if (g->tgroup[t] == gi && strcmp(g->trole[t], "read-only")) {
-                size_t l = strlen(tl);
-                snprintf(tl + l, sizeof tl - l, "%s%.20s", l ? ", " : "", g->tid[t]);
-            }
-        snprintf(label, sizeof label, "%s%s", g->gname[gi], grp_redundant(g, gi) ? " (copy)" : "");
-        lv_obj_t *box = ui_set_row(sec, label, tl[0] ? tl : "no disk: its cameras are not recorded");
-        lv_obj_t *row = ui_set_hbox(box);
-        lv_obj_set_style_pad_column(row, VG_SPACE_XS, 0);
-        lv_obj_set_style_pad_row(row, VG_SPACE_XS, 0);
-        lv_obj_set_width(row, LV_PCT(100));
-        lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW_WRAP);
-        for (int c = 0; c < g->ncam; ++c) {
-            lv_obj_t *b = ui_set_chan_btn(row, g->ch[c] - 1, g->has_cam, 0);
-            lv_group_add_obj(ui_set_group(g->s), b);
-            lv_obj_set_user_data(b, (void *)(intptr_t)(gi * CAMS + c));
-            lv_obj_add_event_cb(b, grp_cam_cb, LV_EVENT_CLICKED, g);
-            g->cb[gi][c] = b;
+    lv_obj_set_style_pad_row(sec, 0, 0);
+    lv_obj_t *h = trow(sec, 34);
+    lv_obj_t *l = ui_label(h, TR(S_CHANNEL), VG_FONT_SM_LV, UI_C(TEXT2));
+    lv_obj_set_width(l, UI_PX(GW_CH));
+    for (int k = 0; k < ncols; ++k) {
+        l = ui_label(h, heads[k], VG_FONT_SM_LV, UI_C(TEXT2));
+        lv_obj_set_width(l, UI_PX(GW_DD));
+    }
+    for (int c = 0; c < g->ncam; ++c) {
+        lv_obj_t *r = trow(sec, 46);
+        char name[16];
+        snprintf(name, sizeof name, "CAM%d", g->ch[c]);
+        int has = g->ch[c] - 1 < 64 && (g->has_cam >> (g->ch[c] - 1) & 1);
+        l = ui_label(r, name, VG_FONT_MD_LV, has ? UI_C(TEXT) : UI_C(TEXT2));
+        lv_obj_set_width(l, UI_PX(GW_CH));
+        for (int k = 0; k < ncols; ++k) {
+            int copy = k == GC_COPY;
+            lv_obj_t *dd = ui_set_dropdown(g->s, r, copy ? copy_opts : rec_opts,
+                                           grp_option_of(g, copy, g->st.sel[k][c]), GW_DD);
+            if (!has) lv_obj_set_style_text_color(dd, UI_C(TEXT2), 0);
+            lv_obj_set_user_data(dd, (void *)(intptr_t)(k * CAMS + c));
+            lv_obj_add_event_cb(dd, grp_sel_cb, LV_EVENT_VALUE_CHANGED, g);
+            g->dd[k][c] = dd;
         }
     }
-    groups_marks(g);
 }
 
 static void *groups_open(ui_set_t *s, lv_obj_t *pane)
@@ -1871,6 +2062,7 @@ static void *groups_open(ui_set_t *s, lv_obj_t *pane)
     groups_t *g = calloc(1, sizeof *g);
     if (!g) return NULL;
     g->s = s;
+    g->rm = -1;
     g->tsec = ui_set_section_index("record_targets");
     g->gsec = ui_set_section_index("record_groups");
     g->ncam = ui_set_channels(g->ch, CAMS, &g->has_cam);
@@ -1901,10 +2093,10 @@ static void *groups_open(ui_set_t *s, lv_obj_t *pane)
         free(g);
         return NULL;
     }
-    ui_set_note(pane, "A group's channels record onto its disks: their video goes to the disk with the most room, "
-                      "and when all are full the group's oldest video makes room. A group whose disks are all "
-                      "redundant keeps a second copy of the channels ticked there. A channel can be put in a "
-                      "group before its camera is added (its square dimmed until then).", UI_C(TEXT2));
+    ui_set_note(pane, "Each channel's main stream, sub-stream and snapshots go to a group's disks: the video to the "
+                      "disk with the most room, the oldest of the group making room when all are full; snapshots "
+                      "beside the group's recordings. A group whose disks are all redundant keeps a second copy "
+                      "of the channels set to it (Copy).", UI_C(TEXT2));
     g->body = lv_obj_create(pane);
     ui_plain(g->body);
     lv_obj_set_size(g->body, LV_PCT(100), LV_SIZE_CONTENT);
@@ -1918,48 +2110,61 @@ static void *groups_open(ui_set_t *s, lv_obj_t *pane)
 static int groups_dirty(void *st)
 {
     groups_t *g = st;
-    return g && (g->ng != g->ng0 || memcmp(g->gcams, g->gcams0, sizeof g->gcams) ||
-                 memcmp(g->tgroup, g->tgroup0, sizeof g->tgroup));
+    if (!g) return 0;
+    for (int gi = 0; gi < g->st.ng; ++gi)
+        if (g->name_ta[gi] && strcmp(lv_textarea_get_text(g->name_ta[gi]), g->st.gname[gi])) return 1;
+    return memcmp(&g->st, &g->st0, sizeof g->st) != 0;
 }
 
-static void cams_text(const groups_t *g, uint32_t bits, char *out, size_t cap)
+/* The channels whose column `k` is group `gi` ("all": every one), as a list. */
+static void cams_text(const groups_t *g, int k, int gi, char *out, size_t cap)
 {
+    int n = 0;
     out[0] = 0;
     for (int c = 0; c < g->ncam; ++c)
-        if (bits >> (g->ch[c] - 1) & 1) {
+        if (g->st.sel[k][c] == gi) {
             size_t l = strlen(out);
             snprintf(out + l, cap - l, "%s%d", l ? "," : "", g->ch[c]);
+            ++n;
         }
+    if (n && n == g->ncam) snprintf(out, cap, "all");
 }
 
 static int groups_save(void *st)
 {
     groups_t *g = st;
     if (!g) return 0;
+    for (int gi = 0; gi < g->st.ng; ++gi)
+        if (g->name_ta[gi] && strcmp(lv_textarea_get_text(g->name_ta[gi]), g->st.gname[gi])) {
+            ui_toast(UI_TOAST_BAD, "Not saved: %s is not a group's name (letters, digits, - and _, each once)",
+                     lv_textarea_get_text(g->name_ta[gi]));
+            return -1;
+        }
     rows_t r;
     if (rows_load(&r, "record_targets") < 0) return -1;
     for (int t = 0; t < g->nt && t < r.n_items; ++t) {
         char *c = cell(&r, t, "group");
-        if (c) snprintf(c, VAL_MAX, "%s", !strcmp(g->trole[t], "read-only") ? c : g->gname[g->tgroup[t]]);
+        if (c && strcmp(g->trole[t], "read-only")) snprintf(c, VAL_MAX, "%s", g->st.gname[g->st.tgroup[t]]);
     }
     ui_errors_t errs;
     int rc = save_rows(r.sec, r.n_items, r.v, g->gen, &errs);
     rows_free(&r);
     if (rc == 0 && rows_load(&r, "record_groups") == 0) {
-        int nf = r.n_fields, n = 0;
+        int nf = r.n_fields;
         char(*v)[VAL_MAX] = calloc((size_t)GROUPS * (size_t)nf, VAL_MAX);
-        for (int gi = 0; v && gi < g->ng; ++gi) {
-            int used = 0;
-            for (int t = 0; t < g->nt; ++t) used |= g->tgroup[t] == gi;
-            if (!used && !g->gcams[gi]) continue;
+        for (int gi = 0; v && gi < g->st.ng; ++gi) {
+            int copy = grp_redundant(g, gi);
             for (int f = 0; f < nf; ++f) {
                 const char *key = ui_model()->sections[r.sec].fields[f].key;
-                if (!strcmp(key, "name")) snprintf(v[n * nf + f], VAL_MAX, "%s", g->gname[gi]);
-                else if (!strcmp(key, "cameras")) cams_text(g, g->gcams[gi], v[n * nf + f], VAL_MAX);
+                char *o = v[gi * nf + f];
+                if (!strcmp(key, "name")) snprintf(o, VAL_MAX, "%s", g->st.gname[gi]);
+                /* a copy group copies both streams of the channels set to it */
+                else if (!strcmp(key, "cameras")) cams_text(g, copy ? GC_COPY : GC_MAIN, gi, o, VAL_MAX);
+                else if (!strcmp(key, "sub")) cams_text(g, copy ? GC_COPY : GC_SUB, gi, o, VAL_MAX);
+                else if (!strcmp(key, "snap") && !copy) cams_text(g, GC_SNAP, gi, o, VAL_MAX);
             }
-            ++n;
         }
-        rc = v ? save_rows(r.sec, n, v, generation(), &errs) : -1;
+        rc = v ? save_rows(r.sec, g->st.ng, v, generation(), &errs) : -1;
         free(v);
         rows_free(&r);
     }

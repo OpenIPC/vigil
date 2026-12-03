@@ -12,10 +12,11 @@
 #include "plate.h"
 #include "rec_read.h"
 #include "rec_store.h"
+#include "snap_where.h"
 
 #define SNAPS_MAX 4096                  /* pictures looked at, newest first */
 
-void ai_sources_now(ai_sources_t *src, char *dir, size_t cap)
+void ai_sources_now(ai_sources_t *src, snap_dirs_t *dirs)
 {
     memset(src, 0, sizeof *src);
     rec_store_status_t *st = malloc(sizeof *st);
@@ -25,12 +26,10 @@ void ai_sources_now(ai_sources_t *src, char *dir, size_t cap)
         free(st);
     }
     src->alarms = logs_alarms();
-    vigil_config_t *c = malloc(sizeof *c);
-    char why[160];
-    if (c && dir && cap) {
+    vigil_config_t *c = dirs ? malloc(sizeof *c) : NULL;
+    if (c) {
         config_get(c);
-        if (snap_dir(c->snapshot.path, c->record.path, c->record.allow_rootfs, dir, cap, why, sizeof why) == 0)
-            src->snap_dir = dir;
+        if (snap_where_all(c, dirs) > 0) src->snap_dirs = dirs;
     }
     free(c);
 }
@@ -160,13 +159,17 @@ static int gather(const ai_sources_t *src, const ai_query_t *q, acc_t *a)
 
 /* Each event's picture: the nearest of its camera and kind at or after
  * its start, within AI_SNAP_WINDOW. */
-static void pictures(const char *dir, ai_event_t *ev, int n)
+static void pictures(const snap_dirs_t *dirs, ai_event_t *ev, int n)
 {
-    if (!dir || !n) return;
+    if (!dirs || !n) return;
     snap_file_t *f = malloc(SNAPS_MAX * sizeof *f);
     if (!f) return;
-    int nf = snap_list(dir, f, SNAPS_MAX, NULL);
-    if (nf > SNAPS_MAX) nf = SNAPS_MAX;
+    /* Each directory's newest, together: a channel's pictures are in its group's. */
+    int nf = 0;
+    for (int d = 0; d < dirs->n && nf < SNAPS_MAX; ++d) {
+        int k = snap_list(dirs->d[d], f + nf, SNAPS_MAX - nf, NULL);
+        if (k > 0) nf += k < SNAPS_MAX - nf ? k : SNAPS_MAX - nf;
+    }
     for (int i = 0; i < n; ++i) {
         const char *kind = rec_event_name(ev[i].type);
         long best = AI_SNAP_WINDOW + 1;
@@ -270,7 +273,7 @@ int ai_events_search(const ai_sources_t *src, const ai_query_t *q, ai_event_t *o
     if (gather(src, q, &a) < 0) return -1;
     int take = out && max > 0 ? (a.n < max ? a.n : max) : 0;
     for (int i = 0; i < take; ++i) out[i] = a.ev[q->oldest_first ? i : a.n - 1 - i];
-    pictures(src->snap_dir, out, take);
+    pictures(src->snap_dirs, out, take);
     ai_events_images(src->img_root, out, take);
     free(a.ev);
     return a.n;
@@ -312,7 +315,7 @@ int ai_plates_search(const ai_sources_t *src, const ai_query_t *q, const char *m
     free(r);
     if (ev) {
         int k = total < max ? total : max;
-        pictures(src->snap_dir, ev, k);
+        pictures(src->snap_dirs, ev, k);
         ai_events_images(src->img_root, ev, k);
         for (int i = 0; i < k; ++i) {
             snprintf(out[i].snapshot, sizeof out[i].snapshot, "%s", ev[i].snapshot);

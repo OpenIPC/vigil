@@ -5754,56 +5754,94 @@ static void test_rec_targets(void)
     }
     click_text(LV_SYMBOL_PLUS "  Add group");
     run(200);
-    /* sdb1 into group2 */
+    /* sdb1 into group2: the second drop-down (the disks' come first) */
     lv_obj_t *dd = nth_of(&lv_dropdown_class, 1);
     CHECK(dd != NULL, "sdb1's group drop-down");
-    if (dd) {
-        lv_dropdown_set_selected(dd, 1);
-        lv_obj_send_event(dd, LV_EVENT_VALUE_CHANGED, NULL);
-    }
+    dd_pick(dd, 1);
     run(200);
-    /* The second camera into group2: its button in the second row */
-    char second[8];
-    snprintf(second, sizeof second, "%d", ncam > 1 ? chs[1] : 1);
-    lv_obj_t *two = find_nth(lv_screen_active(), second, 1);
-    int x, y;
-    if (two) {
-        center_of(two, &x, &y);
-        click_at(x, y);
-    }
+    /* The channels' table after the two disks: a row of Main, Sub, Snapshots
+     * per channel (no copy group: no Copy column). The second camera's
+     * main stream into group2, its sub-stream and snapshots along with it;
+     * CAM1's sub-stream alone. */
+    int second = ncam > 1 ? chs[1] : 1;
+    CHECK(find("Main stream", 0) && find("Sub-stream", 0) && find("Snapshots", 0) && !find("Copy", 0),
+          "Disk Groups: a column per stream and the snapshots");
+    dd_pick(nth_of(&lv_dropdown_class, 2 + (second - 1) * 3), 1);
+    dd_pick(nth_of(&lv_dropdown_class, 2 + 1), 1);
     run(200);
+    lv_obj_t *sub2 = nth_of(&lv_dropdown_class, 2 + (second - 1) * 3 + 1);
+    lv_obj_t *snap2 = nth_of(&lv_dropdown_class, 2 + (second - 1) * 3 + 2);
+    CHECK(sub2 && snap2 && lv_dropdown_get_selected(sub2) == 1 && lv_dropdown_get_selected(snap2) == 1,
+          "a channel's sub-stream and snapshots go along with its main stream");
     /* Every channel offered, those without a camera dimmed. */
     lv_obj_t *no_cam = NULL;
     for (int i = 1; i <= nch && !no_cam; ++i) {
         int has = 0;
         for (int k = 0; k < ncam; ++k) has |= chs[k] == i;
         char t[12];
-        snprintf(t, sizeof t, "%d", i);
+        snprintf(t, sizeof t, "CAM%d", i);
         if (!has) no_cam = find_nth(lv_screen_active(), t, 0);
     }
-    CHECK(nch > ncam && no_cam && dimmed(lv_obj_get_parent(no_cam)),
+    CHECK(nch > ncam && no_cam && lv_color_eq(lv_obj_get_style_text_color(no_cam, 0), UI_C(TEXT2)),
           "Disk Groups: every channel, one without a camera dimmed (%d of %d with one)", ncam, nch);
     shot("storage_groups");
     click_text(SAVE);
     run(300);
     config_get(&c);
-    char rest[96] = "";
-    for (int i = 1; i <= nch; ++i)
-        if (ncam < 2 || i != chs[1]) snprintf(rest + strlen(rest), sizeof rest - strlen(rest), "%s%d", rest[0] ? "," : "", i);
+    char rest[96] = "", rest_sub[96] = "", both[16];
+    for (int i = 1; i <= nch; ++i) {
+        if (i == second) continue;
+        snprintf(rest + strlen(rest), sizeof rest - strlen(rest), "%s%d", rest[0] ? "," : "", i);
+        if (i != 1) snprintf(rest_sub + strlen(rest_sub), sizeof rest_sub - strlen(rest_sub), "%s%d",
+                             rest_sub[0] ? "," : "", i);
+    }
+    snprintf(both, sizeof both, "1,%d", second);
+    char two[8];
+    snprintf(two, sizeof two, "%d", second);
     CHECK(ncam >= 2 && c.n_rec_groups == 2 && !strcmp(c.rec_group[0].name, "main") &&
-          !strcmp(c.rec_group[0].cameras, rest) && !strcmp(c.rec_group[1].name, "group2") &&
-          !strcmp(c.rec_group[1].cameras, second) &&
-          !strcmp(c.rec_target[1].group, "group2"),
-          "groups saved: %d, %s [%s], %s [%s], sdb1 in %s", c.n_rec_groups, c.rec_group[0].name,
-          c.rec_group[0].cameras, c.rec_group[1].name, c.rec_group[1].cameras, c.rec_target[1].group);
+          !strcmp(c.rec_group[0].cameras, rest) && !strcmp(c.rec_group[0].sub, rest_sub) &&
+          !strcmp(c.rec_group[0].snap, rest) && !strcmp(c.rec_group[1].name, "group2") &&
+          !strcmp(c.rec_group[1].cameras, two) && !strcmp(c.rec_group[1].sub, both) &&
+          !strcmp(c.rec_group[1].snap, two) && !strcmp(c.rec_target[1].group, "group2"),
+          "groups saved: %d, %s [%s|%s|%s], %s [%s|%s|%s], sdb1 in %s", c.n_rec_groups, c.rec_group[0].name,
+          c.rec_group[0].cameras, c.rec_group[0].sub, c.rec_group[0].snap, c.rec_group[1].name,
+          c.rec_group[1].cameras, c.rec_group[1].sub, c.rec_group[1].snap, c.rec_target[1].group);
+
+    /* group2 renamed nas; a third group made and deleted, asked first
+     * with a red button, no word typed. */
+    lv_obj_t *nm = textarea(1);
+    CHECK(nm && !strcmp(lv_textarea_get_text(nm), "group2"), "group2's name field");
+    if (nm) {
+        lv_textarea_set_text(nm, "nas");
+    }
+    run(100);
+    click_text(LV_SYMBOL_PLUS "  Add group");
+    run(200);
+    CHECK(textarea(2) && !strcmp(lv_textarea_get_text(textarea(2)), "group3"),
+          "a third group made");
+    click_obj(find_nth(lv_screen_active(), LV_SYMBOL_TRASH "  Delete", 2));
+    run(100);
+    CHECK(ui_popup_is_open() && find("Delete the group group3?", 1), "Delete asks");
+    shot("storage_groups_delete");
+    lv_obj_t *yes = find_in(lv_layer_top(), "Delete", 0);
+    CHECK(yes != NULL, "the question's red Delete");
+    click_obj(yes);
+    run(200);
+    CHECK(!textarea(2), "group3 gone");
+    click_text(SAVE);
+    run(300);
+    config_get(&c);
+    CHECK(c.n_rec_groups == 2 && !strcmp(c.rec_group[1].name, "nas") && !strcmp(c.rec_target[1].group, "nas") &&
+              !strcmp(c.rec_group[1].cameras, two),
+          "renamed: %d groups, %s, sdb1 in %s", c.n_rec_groups, c.rec_group[1].name, c.rec_target[1].group);
 
     /* The stick pulled out: a row of its own, offline; Read only. */
     g_fm_stick_gone = 1;
     nav_to("Disk Manager");
     run(2200);
     CHECK(disk_row_has("sdb1", "offline") && disk_row_has("sdb1", "not connected") &&
-              disk_row_has("sdb1", "group2") && !disk_row("sdb"),
-          "the stick offline, not connected, in group2");
+              disk_row_has("sdb1", "nas") && !disk_row("sdb"),
+          "the stick offline, not connected, in nas");
     shot("storage_disks_offline");
     disk_mode_set("sdb1", 1);
     config_get(&c);

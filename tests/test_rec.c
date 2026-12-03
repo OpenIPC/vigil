@@ -35,6 +35,7 @@
 #include "rec_sched.h"
 #include "rec_store.h"
 #include "snap_store.h"
+#include "snap_where.h"
 #include "sps.h"
 
 #include "rec_fill.h"
@@ -2277,12 +2278,15 @@ void hal_cap_status(int in, hal_cap_status_t *st) { (void)in; *st = (hal_cap_sta
 
 static void test_ai_events(void)
 {
-    char dir[600], snaps[700];
+    char dir[600], snaps[700], snaps2[700];
     snprintf(dir, sizeof dir, "%s/ai", g_work);
     snprintf(snaps, sizeof snaps, "%s/ai-snaps", g_work);
+    snprintf(snaps2, sizeof snaps2, "%s/ai-snaps-b", g_work);
     rm_rf(dir);
     rm_rf(snaps);
+    rm_rf(snaps2);
     mkdir(snaps, 0755);
+    mkdir(snaps2, 0755);
     rec_pool_t p;
     rec_pool_init(&p);
     rec_pool_cfg_t cfg = pool_cfg(dir, 1, 8);
@@ -2325,15 +2329,24 @@ static void test_ai_events(void)
     snprintf(r.type, sizeof r.type, "offline");
     logbook_push(lb, &r);
 
-    /* CAM1's motion picture, and one of CAM2 too late for its event. */
+    /* CAM1's motion picture, in another directory (its disk group's,
+     * snap_where.h), and one of CAM2 too late for its event. */
     char name[SNAP_NAME_MAX], err[128];
     snap_name(name, sizeof name, 1, t0 + 4, 120, "motion");
-    CHECK(snap_save(snaps, name, "\xff\xd8\xff\xd9", 4, err, sizeof err) == 0, "a picture: %s", err);
+    CHECK(snap_save(snaps2, name, "\xff\xd8\xff\xd9", 4, err, sizeof err) == 0, "a picture: %s", err);
     char late[SNAP_NAME_MAX];
     snap_name(late, sizeof late, 2, t0 + 3600 + 300, 0, "vehicle");
     snap_save(snaps, late, "\xff\xd8\xff\xd9", 4, err, sizeof err);
 
-    ai_sources_t src = { &p, lb, snaps };
+    static snap_dirs_t sd;
+    sd.n = 2;
+    snprintf(sd.d[0], sizeof sd.d[0], "%.255s", snaps);
+    snprintf(sd.d[1], sizeof sd.d[1], "%.255s", snaps2);
+    ai_sources_t src = { &p, lb, &sd };
+    char found[512];
+    CHECK(snap_find(&sd, name, found, sizeof found) == 0 && !strncmp(found, snaps2, strlen(snaps2)) &&
+              snap_find(&sd, "ch01_20990101-000000-000_motion.jpg", found, sizeof found) < 0,
+          "a picture found in the directory that has it (%s), none that is not there", found);
     ai_query_t q = { t0 - 3600, t0 + 2 * 86400, 0, 0, 0 };
     ai_event_t ev[16];
     int n = ai_events_search(&src, &q, ev, 16);
