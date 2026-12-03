@@ -360,7 +360,7 @@ static void apply_output_adj(const config_display_t *d, int force)
     last = *d;
 }
 
-/* qos.h: the values in force, and the open sockets marked again. */
+/* vg_qos.h: the values in force, and the open sockets marked again. */
 static void apply_qos(const vigil_config_t *c)
 {
     static int last[QOS_CLASSES] = { -1 };

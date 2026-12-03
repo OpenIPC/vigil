@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* afe.c — formats, chip identification, and the calls into the drivers. */
+#include <errno.h>
 #include <string.h>
+#include <time.h>
 
 #include "afe_nvp.h"
 
@@ -745,4 +747,17 @@ int afe_pic_get(const afe_dev_t *d, int in, int which)
 {
     if (!coax_input(d, in) || which < 0 || which >= AFE_PICS) return AFE_EINVAL;
     return AFE_PIC_DEFAULT + d->pic_off[in][which];
+}
+
+void afe_sleep_ms(unsigned ms)
+{
+    struct timespec ts = { (time_t)(ms / 1000), (long)(ms % 1000) * 1000000L };
+    while (nanosleep(&ts, &ts) < 0 && errno == EINTR) {
+    }
+}
+
+void afe_i2c_close(afe_bus_t *bus)
+{
+    if (bus && bus->ops && bus->ops->close) bus->ops->close(bus->ctx);
+    if (bus) bus->ops = NULL, bus->ctx = NULL;
 }

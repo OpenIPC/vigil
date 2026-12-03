@@ -1457,7 +1457,7 @@ static int http_start(int port)
         api_server_state(2, "", "the web server library could not start there; trying again every 30 s");
         return -1;
     }
-    /* Device management and the profiles: the management class (qos.h). */
+    /* Device management and the profiles: the management class (vg_qos.h). */
     api_qos_listeners(g_ctx, QOS_MANAGEMENT);
     mg_set_request_handler(g_ctx, "/onvif", handler, NULL);
     atomic_store(&g_port, port);

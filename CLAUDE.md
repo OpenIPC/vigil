@@ -102,6 +102,10 @@ comments; options override the file.
   connection in `dahua_ctl.c`), `capture:N`. A new protocol is one
   `source_<name>.c` listed in `source.c`.
 - `src/hal/` — the platform contract, declarations only.
+- `src/compat/win32/` — POSIX where Windows (MinGW-w64) differs,
+  `vg_w32.h` put in front of every file of vigil's own on a Windows
+  build: the core stays POSIX with no `#ifdef` (`docs/windows.md`; so far
+  the core and its unit tests build there, vigild does not yet).
 - `src/platform/<name>/` — one HAL implementation per SoC family;
   `src/platform/hisilicon/common/` is shared by the HiSilicon SoCs: the
   display, the UI layer, and `hal_hi_mpp.c`, the whole HAL of hi3536dv100,
@@ -171,6 +175,10 @@ cmake -B build-hi3536 --toolchain cmake/toolchains/cross.cmake \
       -DVIGIL_PLATFORM=hi3536dv100 -DHI3536DV100_SDK=<sdk root>
 #   or -DHI3536DV100_INCLUDE_DIR=<headers> -DHI3536DV100_LIB_DIR=<dir with libmpi.so>
 
+# Windows x86-64 (the core and its unit tests so far; docs/windows.md)
+scripts/windows/build-deps.sh /opt/w64
+cmake -B build-win --toolchain cmake/toolchains/mingw.cmake -DVIGIL_WIN_DEPS=/opt/w64 && cmake --build build-win -j
+
 # rockchip, natively on the board, after sudo scripts/rockchip/build-deps.sh
 cmake -B build -DVIGIL_PLATFORM=rockchip && cmake --build build -j
 ```
@@ -193,8 +201,9 @@ parser or protocol change comes with a test in `tests/test_core.c` that
 fails without it.
 
 CI (`.github/workflows/ci.yml`): the generic build + ctest on x86, a
-compile-only Rockchip build on an arm64 runner, and a compile-only Intel
-build on x86. The HiSilicon platforms are not
+compile-only Rockchip build on an arm64 runner, a compile-only Intel
+build on x86, and a compile-only Windows build (MinGW-w64) of the core and
+its unit tests. The HiSilicon platforms are not
 built in CI (the SDK is not redistributable here); cross-build them locally
 before pushing a change that touches them.
 

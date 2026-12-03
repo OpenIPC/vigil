@@ -7,7 +7,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#include "qos.h"
+#include "vg_qos.h"
 #include "sys.h"
 #include "sys_curl.h"
 #include "sys_fake.h"

@@ -25,6 +25,7 @@
 #include "rec_read.h"
 #include "rec_store.h"
 #include "schema.h"
+#include "test_fs.h"
 
 /* The configuration's URL check links the capture source; it never runs. */
 int  hal_cap_start(int in, int ch, hal_cap_cb cb, void *user) { (void)in; (void)ch; (void)cb; (void)user; return -1; }
@@ -148,9 +149,7 @@ static void feed(uint64_t cams, int secs)
 
 static void rm_rf(const char *dir)
 {
-    char cmd[600];
-    snprintf(cmd, sizeof cmd, "rm -rf '%s'", dir);
-    if (system(cmd)) {}
+    fs_rm_rf(dir);
 }
 
 static void dir_of(const char *name, char *out, size_t cap) { snprintf(out, cap, "%s/%s", g_work, name); }

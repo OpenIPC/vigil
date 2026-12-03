@@ -15,6 +15,7 @@
 #include "au_norm.h"
 #include "rec_pool.h"
 #include "rec_store.h"
+#include "test_fs.h"
 
 static const char *g_data;              /* the clips' directory */
 
@@ -42,9 +43,7 @@ static double ms_since(const struct timespec *a)
 
 static void rm_rf(const char *dir)
 {
-    char cmd[600];
-    snprintf(cmd, sizeof cmd, "rm -rf '%s'", dir);
-    if (system(cmd)) {}
+    fs_rm_rf(dir);
 }
 
 /* ---- a clip as access units --------------------------------------------------- */

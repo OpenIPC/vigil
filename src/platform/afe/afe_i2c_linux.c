@@ -148,16 +148,3 @@ int afe_i2c_open_hisi(afe_bus_t *bus, const char *path)
     }
     return bus_open(bus, path, &hisi_ops);
 }
-
-void afe_sleep_ms(unsigned ms)
-{
-    struct timespec ts = { (time_t)(ms / 1000), (long)(ms % 1000) * 1000000L };
-    while (nanosleep(&ts, &ts) < 0 && errno == EINTR) {
-    }
-}
-
-void afe_i2c_close(afe_bus_t *bus)
-{
-    if (bus && bus->ops && bus->ops->close) bus->ops->close(bus->ctx);
-    if (bus) bus->ops = NULL, bus->ctx = NULL;
-}

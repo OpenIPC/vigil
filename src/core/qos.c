@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* qos.c — DSCP marking of vigild's sockets (qos.h). */
+/* qos.c — DSCP marking of vigild's sockets (vg_qos.h). */
 #define _DEFAULT_SOURCE
 #include <arpa/inet.h>
 #include <errno.h>
@@ -10,7 +10,7 @@
 #include <sys/resource.h>
 #include <sys/socket.h>
 
-#include "qos.h"
+#include "vg_qos.h"
 
 /* Sockets marked again when the values change: camera sessions, the
  * servers' listeners and WebSockets; a few dozen on a 16-channel NVR. */
