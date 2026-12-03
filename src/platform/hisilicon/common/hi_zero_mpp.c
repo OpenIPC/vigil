@@ -66,6 +66,7 @@ static struct {
     void           *user;
     uint8_t        *buf;
     size_t          cap;
+    int             discont;                /* a picture was dropped since the last one sent */
 } g_s = { .lock = PTHREAD_MUTEX_INITIALIZER };
 
 void hal_zero_caps(hal_zero_caps_t *c)
@@ -204,8 +205,16 @@ static void drain(void)
     }
     HI_MPI_VENC_ReleaseStream(ZV, &s);
     free(s.pstPack);
-    if (whole && len) {
-        vg_au_t au = { .codec = g_s.cfg.codec, .data = g_s.buf, .len = len, .pts_us = pts };
+    /* A picture too large or without memory is dropped, and the next one
+     * flagged, so that nothing depending on it is used before a keyframe
+     * (as the inputs' readers do). */
+    if (!whole) {
+        g_s.discont = 1;
+        return;
+    }
+    if (len) {
+        vg_au_t au = { .codec = g_s.cfg.codec, .data = g_s.buf, .len = len, .pts_us = pts, .discont = g_s.discont };
+        g_s.discont = 0;
         g_s.cb(g_s.user, &au);
     }
 }
@@ -257,6 +266,7 @@ int hal_zero_start(const hal_zero_cfg_t *cfg, hal_cap_cb cb, void *user, char *w
         goto fail_bind;
     }
     g_s.stop = 0;
+    g_s.discont = 0;
     if (pthread_create(&g_s.thr, NULL, reader_main, (void *)(intptr_t)fd) != 0) {
         snprintf(why, cap, "no thread");
         goto fail_bind;
