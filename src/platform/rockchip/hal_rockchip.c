@@ -297,7 +297,7 @@ int hal_buzzer(int on) { (void)on; return -1; }
 /* ---- the zero channel in hardware (hal_zero.h) --------------------------------------
  *
  * Not here yet. VOP2's writeback connector gives the composed output
- * (rk_display.c, snapshots), and MPP has H.264/H.265 and JPEG encoders,
+ * (kms.c, snapshots), and MPP has H.264/H.265 and JPEG encoders,
  * so the stream is VOP2 writeback -> RGA (ARGB to NV12) -> MPP; not
  * written: no RK3588 board was at hand to run it. */
 

@@ -2526,6 +2526,7 @@ static int g_dec_opens[CHANNEL_MAX], g_dec_fails[CHANNEL_MAX], g_dec_sent[CHANNE
  * right), and opens while the camera was well into a GOP (from a GOP
  * cache: at a keyframe the camera's count is 0). */
 static int g_dec_first[CHANNEL_MAX], g_dec_bad_start[CHANNEL_MAX], g_dec_mid_gop[CHANNEL_MAX];
+static int g_dec_refuse[CHANNEL_MAX];       /* send says -2: opened, cannot take the stream */
 static atomic_int g_cam_since_key[2];       /* the fake camera's, [0] main, [1] extra */
 
 static int dec_count(int *a, int ch)
@@ -2554,6 +2555,10 @@ int hal_dec_send(int ch, const vg_au_t *au)
 {
     pthread_mutex_lock(&g_dec_lock);
     int ok = g_dec_open[ch];
+    if (ok && g_dec_refuse[ch]) {
+        pthread_mutex_unlock(&g_dec_lock);
+        return -2;
+    }
     g_dec_sent[ch] += ok;
     if (ok && g_dec_first[ch]) g_dec_bad_start[ch] += !au->key;
     g_dec_first[ch] = 0;
@@ -2929,6 +2934,43 @@ static void test_channel_decode(void)
 
     channels_stop();
     cam_stop();
+    g_fake_caps.dec_shown_only = 0;
+    g_dec_slots = 0;
+}
+
+/* A decoder that opened but finds at its first picture it cannot take the
+ * stream (hal_dec_send -2: a profile the GPU lacks) is a decoder that did
+ * not open: closed, "no decoder" said, tried again after the back-off, not
+ * fed again at every keyframe. */
+static void test_channel_dec_refused(void)
+{
+    int port = cam_start("testsrc_640x360.h264", "testsrc_640x360.h264");
+    if (!port) return;
+    char url[64];
+    snprintf(url, sizeof url, "netip://127.0.0.1:%d/", port);
+    g_fake_caps.dec_shown_only = 1;
+    g_dec_slots = 1;
+    pthread_mutex_lock(&g_dec_lock);
+    g_dec_refuse[0] = 1;
+    int opens0 = g_dec_opens[0];
+    pthread_mutex_unlock(&g_dec_lock);
+    vg_rect_t one[CHANNEL_MAX] = { { 0, 40, 640, 300 } };
+    channels_config_t cc = { .cams = { CAM(url) }, .n = 1, .seg_secs = 60 };
+    CHECK(channels_start(&cc, one) == 0, "start");
+    channel_status_t st = { 0 };
+    WAIT_FOR((channels_status(0, &st), st.no_decoder), 5000);
+    CHECK(st.no_decoder && !st.decoding, "refused stream: status says no decoder (%d %d)", st.no_decoder,
+          st.decoding);
+    CHECK(!dec_count(g_dec_open, 0), "the refusing decoder is closed");
+    /* Several keyframes later (the clip's GOP is shorter than this), still
+     * one open: it waits for the retry rather than reopening at each. */
+    usleep(3000 * 1000);
+    CHECK(dec_count(g_dec_opens, 0) - opens0 == 1, "opened once in 3 s (%d)", dec_count(g_dec_opens, 0) - opens0);
+    channels_stop();
+    cam_stop();
+    pthread_mutex_lock(&g_dec_lock);
+    g_dec_refuse[0] = 0;
+    pthread_mutex_unlock(&g_dec_lock);
     g_fake_caps.dec_shown_only = 0;
     g_dec_slots = 0;
 }
@@ -6850,6 +6892,7 @@ int main(int argc, char **argv)
     test_channel_tiles();
     test_capture_tiles();
     test_channel_decode();
+    test_channel_dec_refused();
     test_channel_kick_while_opening();
     test_sub_url();
     test_channel_substream();

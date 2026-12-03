@@ -48,6 +48,23 @@ jobs:
             build/tests/vigil-*/**/*.mkv
             build/tests/vigil-*/**/*.txt
 
+  intel:
+    # The intel platform (libavcodec vaapi + VA-VPP + DRM + LVGL UI), its
+    # libraries from the distribution. Compile-only — no Intel GPU here.
+    name: Intel build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - name: Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake pkg-config libyaml-dev libmbedtls-dev libva-dev libdrm-dev \
+            libavcodec-dev libavutil-dev
+      - name: Build
+        run: cmake -S . -B build -DVIGIL_PLATFORM=intel -DBUILD_TESTING=OFF && cmake --build build -j
+
   rockchip:
     # The rockchip platform (MPP + RGA + DRM + LVGL UI) on an arm64 runner:
     # the libraries are built from source by the same script the boards use.
