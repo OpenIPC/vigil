@@ -159,12 +159,27 @@ static int compose_round(round_t *r, int *more)
     return did;
 }
 
+/* A round the engine did not finish (begin or end failed): what it took
+ * is given back, every shown picture and both buffers' bars again, so the
+ * next round redoes it rather than leaving the buffer behind. */
+static void round_failed(void)
+{
+    for (int i = 0; i < g_nch; ++i) {
+        chan_t *c = &g_ch[i];
+        pthread_mutex_lock(&c->lock);
+        if (c->tile_set && c->frame) c->fresh = 2;
+        if (c->tile_set) c->clear = 2;
+        pthread_mutex_unlock(&c->lock);
+    }
+    __atomic_store_n(&g_repaint, 2, __ATOMIC_RELEASE);
+}
+
 static void *compositor(void *arg)
 {
     (void)arg;
     const char *shot_env = getenv("VIGIL_SNAPSHOT");
     const char *shot = shot_env ? shot_env : "/tmp/vigil-snapshot.argb";
-    int flip_errs = 0;
+    int flip_errs = 0, unflipped = 0;
     struct timespec next;
     clock_gettime(CLOCK_MONOTONIC, &next);
     for (;;) {
@@ -195,19 +210,34 @@ static void *compositor(void *arg)
         int did = compose_round(&r, &more);
         int ok = !r.failed;
         if (r.begun && ok && g_ops->end) ok = g_ops->end(r.buf) == 0;
+        if (!ok) {
+            round_failed();
+            more = 1;
+        }
+        /* The back buffer composed in a round whose flip failed is still
+         * the one to show: flip it again, whatever this round added. */
+        did |= unflipped;
         if (g_shot) {
             g_shot = 0;
             if (g_ops->shot) {
-                if (ok) g_ops->shot(r.buf, shot);
+                /* nothing composed: the picture on screen is the front one */
+                if (ok) g_ops->shot(r.begun || did ? r.buf : !r.buf, shot);
             } else {
                 kms_request_shot(shot);
                 did = 1;                            /* the capture rides on a flip */
             }
         }
-        if (did && ok && kms_flip() < 0) {
-            /* Keep composing; say so at most every 10 s. */
-            if (++flip_errs == 1 || flip_errs % (int)(1000000000L / g_period_ns * 10) == 0)
-                fprintf(stderr, "%s: display flip failed (%d so far)\n", hal_caps()->name, flip_errs);
+        if (did && ok) {
+            if (kms_flip() == 0) {
+                unflipped = 0;
+            } else {
+                /* Again next round, at the compositor's rate: say so at
+                 * most every 10 s. */
+                unflipped = 1;
+                more = 1;
+                if (++flip_errs == 1 || flip_errs % (int)(1000000000L / g_period_ns * 10) == 0)
+                    fprintf(stderr, "%s: display flip failed (%d so far)\n", hal_caps()->name, flip_errs);
+            }
         }
         if (more) wake();
     }

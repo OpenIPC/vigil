@@ -230,6 +230,7 @@ typedef struct {
     uint32_t id;
     uint64_t type, zpos;
     int      zpos_fixed;        /* no zpos property, or an immutable one */
+    int      has_zpos;          /* the plane has a zpos property at all */
     int      nv12, argb;
 } plane_t;
 
@@ -237,8 +238,10 @@ typedef struct {
  * ARGB8888 above it. Where zpos is ours to set on both, the UI takes the
  * primary (as VOP2's Cluster) and the video an overlay; where it is fixed
  * (i915: the primary at the bottom), the video takes the lowest plane that
- * scans the mosaic out and the UI the lowest ARGB plane above it. */
-static int pick_planes(void)
+ * scans the mosaic out and the UI the lowest ARGB plane above it; with no
+ * zpos at all, DRM's own order (overlays above the primary).
+ * `any_mod`: NV12 in any layout (a card probed before its mosaics exist). */
+static int pick_planes(int any_mod)
 {
     drmModePlaneRes *pr = drmModeGetPlaneResources(g.fd);
     if (!pr) return -1;
@@ -252,9 +255,10 @@ static int pick_planes(void)
         q->id = p->plane_id;
         prop_id(p->plane_id, DRM_MODE_OBJECT_PLANE, "type", &q->type, NULL);
         int imm = 1;
-        if (!prop_id(p->plane_id, DRM_MODE_OBJECT_PLANE, "zpos", &q->zpos, &imm)) q->zpos = 0;
+        q->has_zpos = prop_id(p->plane_id, DRM_MODE_OBJECT_PLANE, "zpos", &q->zpos, &imm) != 0;
+        if (!q->has_zpos) q->zpos = 0;
         q->zpos_fixed = imm;
-        q->nv12 = plane_takes(p, DRM_FORMAT_NV12, g.mosaic_mod);
+        q->nv12 = plane_takes(p, DRM_FORMAT_NV12, any_mod ? DRM_FORMAT_MOD_LINEAR : g.mosaic_mod);
         q->argb = plane_takes(p, DRM_FORMAT_ARGB8888, DRM_FORMAT_MOD_LINEAR);
         drmModeFreePlane(p);
     }
@@ -270,6 +274,25 @@ static int pick_planes(void)
         g.ui_plane = ui->id;
         g.video_plane = vid->id;
         g.zpos_set = 1;
+        return 0;
+    }
+    int any_zpos = 0;
+    for (int i = 0; i < n; ++i) any_zpos |= pl[i].has_zpos;
+    if (!any_zpos) {
+        /* No zpos reported: DRM's own order, overlays above the primary.
+         * The video on an NV12 primary under an ARGB overlay; the UI on the
+         * primary would sit under a full-screen video overlay, unseen. */
+        const plane_t *pri = NULL, *ovl = NULL;
+        for (int i = 0; i < n; ++i) {
+            if (pl[i].type == DRM_PLANE_TYPE_PRIMARY && !pri) pri = &pl[i];
+            if (pl[i].type == DRM_PLANE_TYPE_OVERLAY && pl[i].argb && !ovl) ovl = &pl[i];
+        }
+        if (!pri || !pri->nv12 || !ovl) return -1;
+        vid = pri;
+        ui = ovl;
+        g.video_plane = vid->id;
+        g.ui_plane = ui->id;
+        g.zpos_set = 0;
         return 0;
     }
     /* zpos fixed: stack as the hardware does. */
@@ -289,15 +312,35 @@ static int pick_planes(void)
     return 0;
 }
 
+/* A CRTC among `crtcs` that has the planes (NV12 in any layout: the
+ * mosaics are not made yet). */
+static int card_usable(uint32_t crtcs)
+{
+    drmModeRes *res = drmModeGetResources(g.fd);
+    int ok = 0;
+    for (int i = 0; res && i < res->count_crtcs && !ok; ++i) {
+        if (!(crtcs & (1u << i))) continue;
+        g.crtc_idx = (uint32_t)i;
+        ok = pick_planes(1) == 0;
+    }
+    drmModeFreeResources(res);
+    g.crtc_idx = 0;
+    g.video_plane = g.ui_plane = 0;
+    return ok;
+}
+
 int kms_connected(void) { return g.connected; }
 int kms_fd(void) { return g.fd; }
 
 /* Card `path`: its monitor (connector, mode, CRTCs) or writeback connector.
  * 2: a monitor, 1: writeback only, 0: neither (or no atomic modesetting). */
-static int probe_card(const char *path, unsigned w, unsigned h)
+static int probe_card(const char *path, unsigned w, unsigned h, int named)
 {
     g.fd = open(path, O_RDWR | O_CLOEXEC);
-    if (g.fd < 0) return 0;
+    if (g.fd < 0) {
+        if (named) perror(path);           /* $VIGIL_DRM_CARD: say why */
+        return 0;
+    }
     if (drmSetClientCap(g.fd, DRM_CLIENT_CAP_UNIVERSAL_PLANES, 1) < 0 ||
         drmSetClientCap(g.fd, DRM_CLIENT_CAP_ATOMIC, 1) < 0) {
         close(g.fd);
@@ -341,8 +384,15 @@ static int probe_card(const char *path, unsigned w, unsigned h)
         drmModeFreeConnector(c);
     }
     drmModeFreeResources(res);
-    if (have_mode) return 2;
-    if (g.wb_id) return 1;
+    /* A card whose output has no CRTC that can show the mosaic and the UI
+     * is no use, however connected: the next one may be. */
+    if (have_mode && card_usable(g.conn_crtcs)) return 2;
+    if (g.wb_id && card_usable(g.wb_crtcs)) {
+        g.conn_id = 0;
+        return 1;
+    }
+    if (have_mode || g.wb_id)
+        fprintf(stderr, "%s: %s: no CRTC with an NV12 plane under an ARGB one; trying the next card\n", g.tag, path);
     close(g.fd);
     g.fd = -1;
     return 0;
@@ -355,7 +405,7 @@ int kms_open(unsigned w, unsigned h, const char *tag)
     g.h = h;
     /* A monitor on any card wins over a writeback-only one. */
     const char *want = getenv("VIGIL_DRM_CARD");
-    char path[32], wb_path[32] = "";
+    char path[256], wb_path[256] = "";
     int found = 0;
     for (int i = 0; i < MAX_CARDS && !found; ++i) {
         if (want && *want) {
@@ -364,7 +414,7 @@ int kms_open(unsigned w, unsigned h, const char *tag)
         } else {
             snprintf(path, sizeof path, "/dev/dri/card%d", i);
         }
-        int r = probe_card(path, w, h);
+        int r = probe_card(path, w, h, want && *want);
         if (r == 2) found = 1;
         else if (r == 1) {
             if (!wb_path[0]) snprintf(wb_path, sizeof wb_path, "%s", path);
@@ -372,7 +422,7 @@ int kms_open(unsigned w, unsigned h, const char *tag)
             g.fd = -1;
         }
     }
-    if (!found && wb_path[0] && probe_card(wb_path, w, h) >= 1) found = 1;
+    if (!found && wb_path[0] && probe_card(wb_path, w, h, 0) >= 1) found = 1;
     if (!found) {
         fprintf(stderr, "%s: no connected output and no writeback connector\n", g.tag);
         return -1;
@@ -397,7 +447,7 @@ int kms_start(void)
         if (!(usable & (1u << i))) continue;
         g.crtc_idx = (uint32_t)i;
         g.crtc_id = res->crtcs[i];
-        found = pick_planes() == 0;
+        found = pick_planes(0) == 0;
     }
     drmModeFreeResources(res);
     if (!found) {
