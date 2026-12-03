@@ -15,8 +15,9 @@
  * extension (0xABAC): the recording's own time as NTP, C (a keyframe), E
  * (the last before a gap or the end), D (not after the one before it:
  * a new PLAY, each reverse GOP), T (nothing more), and the PLAY's CSeq.
- * One unit is held back until the next is known, so that its E can be
- * said.
+ * A unit is held back until the next of its own track is read, so that
+ * its E and T can be said; the units read meanwhile wait behind it in
+ * one queue, in time order, so each still goes out when it is due.
  *
  * RTP times: with Rate-Control no, the recording's times (6.6.3); with
  * it, when the client is to show each picture (RFC 2326 Appendix B): the
@@ -45,6 +46,9 @@
 #define POLL_US         250000ull           /* at the end of what is recorded: look again */
 #define STEP_MIN_US     10000
 #define STEP_MAX_US     200000
+#define Q_MAX           1024                /* units read and not sent yet, at most: more than either
+                                               track has in RR_GAP_US, after which the other one's
+                                               last unit goes (front_ready) */
 
 static atomic_int g_players;
 
@@ -75,8 +79,10 @@ struct rs_play {
     rr_t           *rr;
     rs_play_req_t   cur;                    /* the PLAY being played */
     int             dir;
-    unit_t          hold, ahold, next;      /* the picture and the sound frame held back, the next read */
-    int             have_hold, have_ahold, have_next;
+    unit_t          next;                   /* the next read, not queued yet */
+    int             have_next;
+    unit_t          q[Q_MAX];               /* read and not sent yet, in time order */
+    int             nq;
     int             gop_after_gap;          /* back: the GOP being sent follows a gap */
     int             ended;                  /* T sent */
     int             fmt_end;                /* the recording changes codec here: nothing more on this SDP */
@@ -134,11 +140,20 @@ static void unit_free(unit_t *u)
 
 static void drop_units(rs_play_t *p)
 {
-    if (p->have_hold) unit_free(&p->hold);
-    if (p->have_ahold) unit_free(&p->ahold);
-    p->have_ahold = 0;
+    for (int i = 0; i < p->nq; i++) unit_free(&p->q[i]);
+    p->nq = 0;
     if (p->have_next) unit_free(&p->next);
-    p->have_hold = p->have_next = 0;
+    p->have_next = 0;
+}
+
+/* Where a play goes on from: the first picture not sent yet (queued, or
+ * read and not queued), else the first unit (p->mu held); 0: nothing. */
+static uint64_t unsent_at(const rs_play_t *p)
+{
+    for (int i = 0; i < p->nq; i++)
+        if (!p->q[i].u.audio) return p->q[i].u.t_us;
+    if (p->have_next && !p->next.u.audio) return p->next.u.t_us;
+    return p->nq ? p->q[0].u.t_us : p->have_next ? p->next.u.t_us : 0;
 }
 
 /* ---- reading -------------------------------------------------------------------------- */
@@ -443,8 +458,8 @@ static void start_play(rs_play_t *p)
         }
         clock_publish(p);
         p->paused = 0;
-        p->ack.from_us = p->have_hold ? p->hold.u.t_us : p->ack.from_us;
-        p->ack.nothing = !p->have_hold && !p->have_next;
+        p->ack.from_us = unsent_at(p) ? unsent_at(p) : p->ack.from_us;
+        p->ack.nothing = !p->nq && !p->have_next;
         pthread_mutex_lock(&st->lock);
         p->ack.seq = st->seq;
         p->ack.aseq = st->aseq;
@@ -455,7 +470,7 @@ static void start_play(rs_play_t *p)
         rs_wake();
         return;
     }
-    uint64_t from = r.has_range ? r.from_us : was ? (p->have_hold ? p->hold.u.t_us : p->ack.from_us) : p->first_us;
+    uint64_t from = r.has_range ? r.from_us : was ? (unsent_at(p) ? unsent_at(p) : p->ack.from_us) : p->first_us;
     if (!r.has_range && was) r.to_us = p->cur.to_us;
     drop_units(p);
     rr_close(p->rr);
@@ -525,27 +540,65 @@ static void start_play(rs_play_t *p)
     rs_wake();
 }
 
-/* The last of each track sent with E and T (p->mu held): 0, or -1
- * interrupted. */
+/* The queue's first unit sent and dropped (p->mu held): 0, or -1
+ * interrupted (still queued). */
+static int send_front(rs_play_t *p, int e, int t)
+{
+    unit_t *x = &p->q[0];
+    x->e = e;
+    x->t = t;
+    if (send_unit(p, x) < 0) {
+        x->e = x->t = 0;
+        return -1;
+    }
+    /* back: whether the GOP this starts was recorded after a gap */
+    if (!x->u.audio && p->dir < 0 && x->u.disc) p->gop_after_gap = x->u.gap_before;
+    unit_free(x);
+    memmove(p->q, p->q + 1, (size_t)(p->nq - 1) * sizeof *x);
+    memset(&p->q[--p->nq], 0, sizeof *x);
+    return 0;
+}
+
+/* The queue's first unit when its E is known: 1 with it, else 0. E is
+ * on the last unit of a track before a gap: forward, a picture recorded
+ * after one (gap_before) between it and the next of its track; back,
+ * its GOP (the one it starts, or the one being sent) was recorded after
+ * one and the next GOP begins. Known when the next of its track is
+ * queued, or when the other track has gone on RR_GAP_US past it without
+ * one: its own track has a gap there (sound that stops while the
+ * pictures go on), and it is the last before it. */
+static int front_ready(const rs_play_t *p, int *e)
+{
+    const unit_t *x = &p->q[0];
+    int gap = 0;
+    for (int i = 1; i < p->nq; i++) {
+        const unit_t *y = &p->q[i];
+        if (y->u.audio == x->u.audio) {
+            if (!x->u.audio && p->dir < 0) gap = (x->u.disc ? x->u.gap_before : p->gop_after_gap) && y->u.disc;
+            else if (!x->u.audio) gap = y->u.gap_before;
+            *e = gap;
+            return 1;
+        }
+        if (!y->u.audio && p->dir > 0 && y->u.gap_before) gap = 1;
+        if (p->dir > 0 && y->u.t_us >= x->u.t_us + RR_GAP_US) {
+            *e = 1;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Everything queued sent, the last of each track with E and T (p->mu
+ * held): 0, or -1 interrupted. */
 static int send_last(rs_play_t *p)
 {
-    if (p->have_hold) {
-        p->hold.e = p->hold.t = 1;
-        if (send_unit(p, &p->hold) < 0) {
-            p->hold.e = p->hold.t = 0;
-            return -1;
-        }
-        unit_free(&p->hold);
-        p->have_hold = 0;
-    }
-    if (p->have_ahold) {
-        p->ahold.e = p->ahold.t = 1;
-        if (send_unit(p, &p->ahold) < 0) {
-            p->ahold.e = p->ahold.t = 0;
-            return -1;
-        }
-        unit_free(&p->ahold);
-        p->have_ahold = 0;
+    while (p->nq) {
+        int last = 1;
+        for (int i = 1; i < p->nq && last; i++)
+            if (p->q[i].u.audio == p->q[0].u.audio) last = 0;
+        int e = 0;
+        if (!last) front_ready(p, &e);
+        if (send_front(p, last || e, last) < 0) return -1;
     }
     p->ended = 1;
     return 0;
@@ -563,9 +616,19 @@ static void say_end(rs_play_t *p)
     }
 }
 
-/* One step of playing (p->mu held): a unit sent, or a wait. */
+/* One step of playing (p->mu held): a unit sent, one read, or a wait. */
 static void play_step(rs_play_t *p)
 {
+    /* The first unit queued goes when the next of its track is read (its
+     * E is known then): the units of the other track read meanwhile wait
+     * behind it, and it goes out when it is due, not after them. */
+    int e = 0;
+    if (p->nq && (front_ready(p, &e) || p->nq == Q_MAX)) {
+        /* Q_MAX: units of one track closer than RR_GAP_US/Q_MAX, never
+         * recorded; a bound on the memory, not a way the play goes */
+        send_front(p, e, 0);
+        return;
+    }
     if (!p->have_next) {
         unit_t u;
         pthread_mutex_unlock(&p->mu);
@@ -584,7 +647,7 @@ static void play_step(rs_play_t *p)
              * going back (the start of the recordings), or when the stream
              * is not being recorded; else more is coming. */
             int end = rc < 0 || p->dir < 0 || !recording_now(p);
-            if (end && (p->have_hold || p->have_ahold)) {
+            if (end && p->nq) {
                 if (send_last(p) < 0) return;
                 vg_log("rtsp: CAM%d %s playback: %s", p->ch + 1, p->sub ? "sub" : "main",
                        rc < 0 ? "the end of the range asked for" : p->dir < 0 ? "back at the start of the recordings"
@@ -599,14 +662,12 @@ static void play_step(rs_play_t *p)
             return;
         }
     }
-    /* Each track holds its last unit back until the next of the same
-     * track is read: the E (before a gap) and T (the end) go on it. */
     unit_t *n = &p->next;
     if (n->other && !n->u.audio) {
         /* Recorded in another codec from here: packetized as the SDP's it
          * would be garbage. This stream ends here, as live ends when the
          * camera changes codec; the client describes it again. */
-        if (p->have_hold || p->have_ahold) {
+        if (p->nq) {
             if (send_last(p) < 0) return;
         } else if (!p->ended) {
             say_end(p);
@@ -616,41 +677,20 @@ static void play_step(rs_play_t *p)
                p->sub ? "sub" : "main");
         return;
     }
-    if (n->u.audio) {
-        if (p->have_ahold) {
-            if (send_unit(p, &p->ahold) < 0) return;
-            unit_free(&p->ahold);
-        }
-        p->ahold = *n;
-        p->have_ahold = 1;
-        p->have_next = 0;
-        return;
-    }
-    if (p->have_hold) {
-        p->hold.e = p->dir > 0 ? n->u.gap_before : p->gop_after_gap && n->u.disc;
-        if (send_unit(p, &p->hold) < 0) {
-            p->hold.e = 0;
-            return;
-        }
-        unit_free(&p->hold);
-        p->have_hold = 0;
-    }
-    if (p->dir > 0 && n->u.gap_before && p->have_ahold) {
-        p->ahold.e = 1;
-        if (send_unit(p, &p->ahold) < 0) {
-            p->ahold.e = 0;
-            return;
-        }
-        unit_free(&p->ahold);
-        p->have_ahold = 0;
-    }
-    if (p->dir < 0 && n->u.disc) p->gop_after_gap = n->u.gap_before;
-    if (p->ended && p->dir > 0) {
+    if (!n->u.audio && p->ended && p->dir > 0) {
         p->disc = 1;                    /* recorded again after the end: on, as a new section */
         p->ended = 0;
     }
-    p->hold = *n;
-    p->have_hold = 1;
+    /* Into the queue in time order. The store gives a fragment's units
+     * merged, but all of its sound before the next fragment's first
+     * picture, and its last sound frames are recorded after that
+     * picture: it goes before them. A track's own order stays as read
+     * (pictures in decode order); back, there is no sound. */
+    int at = p->nq;
+    while (p->dir > 0 && at > 0 && p->q[at - 1].u.audio != n->u.audio && p->q[at - 1].u.t_us > n->u.t_us) --at;
+    memmove(p->q + at + 1, p->q + at, (size_t)(p->nq - at) * sizeof *n);
+    p->q[at] = *n;
+    ++p->nq;
     p->have_next = 0;
 }
 

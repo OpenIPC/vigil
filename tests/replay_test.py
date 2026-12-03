@@ -496,7 +496,9 @@ def rtsp_tests(base, auth, port, tmp, a0, a1, b0, b1, sp2):
         check(False, "CAM2 recorded twice, H.265 then H.264: %s" % sp2)
     hik = "/Streaming/tracks/101?starttime=%s&endtime=%s" % (time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(s)),
                                                              time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(s + 2)))
-    dahua = "/cam/playback?channel=1&subtype=0&starttime=%s" % time.strftime("%Y_%m_%d_%H_%M_%S", time.localtime(s))
+    # Dahua's times are the recorder's local time: vigild runs with TZ=UTC
+    # (run), whatever the zone of the machine the test runs on.
+    dahua = "/cam/playback?channel=1&subtype=0&starttime=%s" % time.strftime("%Y_%m_%d_%H_%M_%S", time.gmtime(s))
     for path, transport in ((hik, "tcp"), (dahua, "tcp"), ("/playback/ch1/main?start=%d" % int(s), "tcp"),
                             ("/ch1/main?start=%s" % clock(s), "udp")):
         got = ffprobe(auth + path, "stream=codec_name", transport)
@@ -633,11 +635,25 @@ def rtsp_tests(base, auth, port, tmp, a0, a1, b0, b1, sp2):
     check(fr and fr[-1].ext["T"], "... T at the end of the range")
     c.close()
 
+    # reverse across CAM1's gap, starting in the GOP recorded right after
+    # it: the play's first GOP, whose last picture is the last before the gap
+    c = Rtsp(port, "anna", "secret")
+    c.setup(base + url, extra="Require: onvif-replay\r\n")
+    code, hdr, _ = c.request("PLAY", base + url, "Require: onvif-replay\r\nRange: clock=%s-%s\r\nRate-Control: no\r\n"
+                             "Scale: -1.0\r\n" % (clock(b0 + 0.5), clock(a1 - 3)))
+    pk, _ = c.frames(5.0, stop_at_t=True)
+    fr = firsts(pk)
+    jump = [i for i, (a, b) in enumerate(zip(fr, fr[1:])) if a.ext["t"] - b.ext["t"] > 5]
+    check(code == 200 and jump and fr[jump[0]].ext["E"] and not any(p.ext["E"] for p in fr[:jump[0]]),
+          "Scale -1 from the GOP after a gap: E on its last picture, the last before the gap (%s)"
+          % ([(round(fr[i].ext["t"] - b0, 2), fr[i].ext["E"]) for i in jump] if fr else "nothing"))
+    c.close()
+
     # ffmpeg ends on the server's BYE at the end of a closed range: done
     # above; a plain client at the end of a range gets the BYE
     c = Rtsp(port, "anna", "secret")
-    c.setup(base + "/ch1/main?start=%s&end=%s" % (clock(b0 + 2), clock(b0 + 3)), audio=True)
-    c.request("PLAY", base + "/ch1/main?start=%s&end=%s" % (clock(b0 + 2), clock(b0 + 3)), "Rate-Control: no\r\n")
+    c.setup(base + "/ch1/main?start=%s&end=%s" % (clock(b0 + 2), clock(b0 + 5)), audio=True)
+    c.request("PLAY", base + "/ch1/main?start=%s&end=%s" % (clock(b0 + 2), clock(b0 + 5)), "Rate-Control: no\r\n")
     pk, rtcp = c.frames(3.0, stop_at_t=True)
     more, rtcp2 = c.frames(1.0)
     pk += more
@@ -646,6 +662,19 @@ def rtsp_tests(base, auth, port, tmp, a0, a1, b0, b1, sp2):
     au = firsts(pk, 2)
     check(fr and fr[-1].ext["T"] and au and au[-1].ext["T"], "the URL's end= reached: T on the last picture and the "
           "last sound frame")
+    # The two tracks in the order they were recorded, across the store's
+    # fragments too (each holds a second; its last sound frames are
+    # recorded after the next one's first picture): a unit sent after one
+    # of the other track recorded later would reach the client late.
+    late, seen = [], {0: None, 2: None}
+    for p in sorted(fr + au, key=lambda p: pk.index(p)):
+        o = seen[2 - p.ch]
+        if o is not None and o - p.ext["t"] > 0.001:
+            late.append(round((o - p.ext["t"]) * 1000))
+        seen[p.ch] = p.ext["t"]
+    check(fr and au and fr[-1].ext["t"] - fr[0].ext["t"] > 2 and not late,
+          "... the pictures and the sound in recording order across fragments (%d units; after a later one: %s ms)"
+          % (len(fr) + len(au), late[:8]))
     check(any(len(r[2]) > 48 and r[2][49] == 203 for r in rtcp), "a plain client: an RTCP BYE after the last packet")
     c.close()
 
