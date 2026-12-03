@@ -21,6 +21,10 @@
  * video's clock, never cached (a tap's sound starts live).
  *
  * Channels are 0-based here (as channels_status), streams 0 main, 1 sub.
+ * One more slot past the cameras', STREAM_TAP_ZERO, is the zero channel's
+ * picture of the screen when the platform encodes it (zero_stream.h): a
+ * stream like a camera's for the servers, fed by zero_stream.c, never
+ * recorded and without sound.
  */
 #ifndef STREAM_TAP_H
 #define STREAM_TAP_H
@@ -31,6 +35,10 @@
 #include "au_norm.h"
 #include "gop_cache.h"
 #include "vg_types.h"
+#include "channel.h"
+
+#define STREAM_TAP_ZERO  CHANNEL_MAX         /* the screen (zero_stream.h) */
+#define STREAM_TAP_SLOTS (CHANNEL_MAX + 1)
 
 typedef struct stream_tap stream_tap_t;
 
@@ -65,6 +73,9 @@ void stream_tap_close(stream_tap_t *t);
 /* Whether the stream exists (its channel runs, with that stream), known
  * or not yet. */
 int stream_tap_exists(int ch, int sub);
+
+/* Taps with a video callback open on the stream now. */
+int stream_tap_clients(int ch, int sub);
 
 /* What the stream is now: 0 and *si, *codec filled when known (SPS seen), -1 else. */
 int stream_tap_info(int ch, int sub, vg_stream_info_t *si, vg_codec_t *codec);

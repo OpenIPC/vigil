@@ -81,6 +81,7 @@ typedef struct {
     int  ip;
     char ip_format[8];              /* "": unclassed */
     char rec_retired[48];           /* "5,6": store numbers of cameras taken off (config_rec_ids) */
+    int  auto_split;                /* set the memory split the mode needs at start (mgmt_mode_auto) */
 } config_mode_t;
 
 typedef struct {
@@ -330,6 +331,15 @@ typedef struct {
     int  live_streams;              /* camera streams to those browsers, all together */
 } config_web_t;
 
+/* The zero channel's picture as a video stream (zero_stream.h). */
+typedef struct {
+    int  stream;                    /* on: the platform encodes the screen */
+    char size[16];                  /* "auto" or "WxH" */
+    int  fps;
+    int  kbps;
+    char codec[8];                  /* "h264", "h265" */
+} config_zero_t;
+
 /* vigild's RTSP server: the cameras' streams to other clients (docs/rtsp.md). */
 typedef struct {
     int enabled;
@@ -411,6 +421,7 @@ typedef struct {
     config_live_t   live;
     config_api_t    api;
     config_web_t    web;
+    config_zero_t   zero_channel;
     config_netip_server_t netip_server;
     config_discovery_t discovery;
     config_onvif_server_t onvif_server;

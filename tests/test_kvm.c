@@ -31,6 +31,7 @@
 #include "hal_decoder.h"
 #include "hal_display.h"
 #include "hal_ui.h"
+#include "hal_zero.h"
 #include "input_evdev.h"
 #include "jpeg_enc.h"
 #include "kvm.h"
@@ -38,6 +39,9 @@
 #include "kvm_enc.h"
 #include "kvm_input.h"
 #include "web.h"
+#include "fake_h264.h"
+#include "zero_stream.h"
+#include <pthread.h>
 
 #define W 1280
 #define H 720
@@ -78,6 +82,45 @@ int  hal_cap_sub_start(int in, hal_cap_cb cb, void *user) { (void)in; (void)cb; 
 void hal_cap_sub_stop(int in) { (void)in; }
 void hal_cap_status(int in, hal_cap_status_t *st) { (void)in; *st = (hal_cap_status_t){ 0 }; }
 int  hal_cap_signal(int in) { (void)in; return 0; }
+
+/* The platform's JPEG encoder, faked when VIGIL_TEST_HWJPEG is set: the
+ * software one's file with a comment segment "vigil-hw" after its SOI,
+ * so a viewer (web_test.py) can tell which encoder made a picture. */
+static unsigned g_hw_calls, g_hw_released;
+static int      g_hw_fail;
+void hal_zero_caps(hal_zero_caps_t *c)
+{
+    memset(c, 0, sizeof *c);
+    c->jpeg = getenv("VIGIL_TEST_HWJPEG") != NULL;
+    c->why = "a test";
+}
+int hal_zero_start(const hal_zero_cfg_t *cfg, hal_cap_cb cb, void *user, char *why, size_t cap)
+{
+    (void)cfg, (void)cb, (void)user;
+    snprintf(why, cap, "a test");
+    return -1;
+}
+void hal_zero_stop(void) {}
+int hal_zero_jpeg(const unsigned char *y, const unsigned char *u, const unsigned char *v, unsigned w, unsigned h,
+                  unsigned ys, unsigned cs, int quality, unsigned char **out, size_t *len)
+{
+    ++g_hw_calls;
+    if (g_hw_fail) return -1;
+    jpeg_planes_t p = { y, u, v, w, h, ys, cs };
+    jpeg_buf_t b = { 0 };
+    long n = jpeg_encode(&p, 0, 0, w, h, quality, &b);
+    static const unsigned char com[] = { 0xff, 0xfe, 0, 10, 'v', 'i', 'g', 'i', 'l', '-', 'h', 'w' };
+    if (n < 0 || jpeg_buf_reserve(&b, sizeof com) < 0) {
+        free(b.p);
+        return -1;
+    }
+    memmove(b.p + 2 + sizeof com, b.p + 2, (size_t)n - 2);
+    memcpy(b.p + 2, com, sizeof com);
+    *out = b.p;
+    *len = (size_t)n + sizeof com;
+    return 0;
+}
+void hal_zero_jpeg_release(void) { ++g_hw_released; }
 
 void hal_ui_hole(lv_color_t *c, lv_opa_t *o)
 {
@@ -300,6 +343,47 @@ static void test_enc(void)
     kvm_enc_free(&e);
 }
 
+static int fake_hw(const jpeg_planes_t *p, int quality, unsigned char **out, size_t *len)
+{
+    return hal_zero_jpeg(p->y, p->u, p->v, p->w, p->h, p->ys, p->cs, quality, out, len);
+}
+
+/* Whole pictures to the platform's encoder, small parts to software, and
+ * software when the platform's refuses. */
+static void test_enc_hw(void)
+{
+    enum { PW = 320, PH = 200 };
+    static unsigned char pic[PW * PH * 3 / 2];
+    memset(pic, 60, sizeof pic);
+    jpeg_planes_t p = { pic, pic + PW * PH, pic + PW * PH * 5 / 4, PW, PH, PW, PW / 2 };
+    kvm_enc_t e;
+    CHECK(kvm_enc_init(&e, PW, PH) == 0, "hw: init");
+    e.hw = fake_hw;
+    unsigned char *m;
+    size_t len;
+    g_hw_calls = 0;
+    CHECK(kvm_enc_frame(&e, &p, 70, &m, &len) == 1 && m[1] == 1 && e.n_hw == 1 && e.n_sw == 0 && g_hw_calls == 1,
+          "hw: the first, whole picture by the platform's encoder");
+    CHECK(m && len > KVM_MSG_HEADER + KVM_PART_HEADER + 16 && !memcmp(m + KVM_MSG_HEADER + KVM_PART_HEADER + 6, "vigil-hw", 8),
+          "hw: its file is in the message, its length right");
+    if (m) {
+        size_t jl = m[KVM_MSG_HEADER + 8] | m[KVM_MSG_HEADER + 9] << 8 | m[KVM_MSG_HEADER + 10] << 16;
+        CHECK(KVM_MSG_HEADER + KVM_PART_HEADER + jl == len, "hw: the lengths add up");
+    }
+    free(m);
+    pic[105 * PW + 100] = 200;
+    CHECK(kvm_enc_frame(&e, &p, 70, &m, &len) == 1 && m[1] == 0 && e.n_hw == 1 && e.n_sw == 1,
+          "hw: a small part in software");
+    free(m);
+    g_hw_fail = 1;
+    memset(pic, 90, PW * PH);
+    CHECK(kvm_enc_frame(&e, &p, 70, &m, &len) == 1 && m[1] == 1 && e.n_hw == 1 && e.n_sw == 2,
+          "hw: refused: software makes the whole picture");
+    free(m);
+    g_hw_fail = 0;
+    kvm_enc_free(&e);
+}
+
 static void test_input(void)
 {
     CHECK(kvm_key_code("KeyA") == KEY_A && kvm_key_code("Enter") == KEY_ENTER && kvm_key_code("Escape") == KEY_ESC &&
@@ -430,6 +514,33 @@ static void test_kvm(void)
 static volatile sig_atomic_t g_stop;
 static void on_signal(int s) { (void)s; g_stop = 1; }
 
+/* VIGIL_TEST_STREAM: the zero channel's stream as if the platform
+ * encoded the screen (a grey picture with a moving band, I_PCM H.264,
+ * 320x176 at 10 a second), for the Console page's video (webui shots). */
+static void *stream_main(void *arg)
+{
+    (void)arg;
+    enum { SW = 320, SH = 176 };
+    static uint8_t y[SW * SH], u[SW * SH / 4], v[SW * SH / 4];
+    memset(u, 128, sizeof u);
+    memset(v, 128, sizeof v);
+    zero_stream_started(SW, SH, 10, 1024, VG_CODEC_H264);
+    for (unsigned n = 0; !g_stop; ++n) {
+        for (unsigned r = 0; r < SH; ++r)
+            for (unsigned x = 0; x < SW; ++x) y[r * SW + x] = (x + n * 8) % SW < 24 ? 235 : (uint8_t)(40 + r / 2);
+        fake_pic_t p = { y, u, v, SW, SH, SW, SW / 2 };
+        uint8_t *au;
+        size_t len;
+        if (fake_h264_frame(&p, n, &au, &len) == 0) {
+            vg_au_t a = { .codec = VG_CODEC_H264, .data = au, .len = len, .pts_us = (uint64_t)n * 100000u + 1, .key = 1 };
+            zero_stream_au(NULL, &a);
+            free(au);
+        }
+        usleep(100000);
+    }
+    return NULL;
+}
+
 static int serve(const char *cfg)
 {
     g_serve = 1;
@@ -442,6 +553,8 @@ static int serve(const char *cfg)
     }
     ui_up();
     if (web_start() < 0) return 1;
+    pthread_t st;
+    int streaming = getenv("VIGIL_TEST_STREAM") && pthread_create(&st, NULL, stream_main, NULL) == 0;
     printf("ready\n");
     fflush(stdout);
     struct pollfd pf = { .fd = 0, .events = POLLIN };
@@ -451,6 +564,11 @@ static int serve(const char *cfg)
             char b[64];
             if (read(0, b, sizeof b) <= 0) break;
         }
+    }
+    g_stop = 1;
+    if (streaming) {
+        pthread_join(st, NULL);
+        zero_stream_stopped(ZS_OFF, "");
     }
     web_stop();
     kvm_detach();
@@ -464,6 +582,7 @@ int main(int argc, char **argv)
     if (argc == 3 && !strcmp(argv[1], "--serve")) return serve(argv[2]);
     test_jpeg();
     test_enc();
+    test_enc_hw();
     test_input();
     test_kvm();
     printf("%d checks, %d failed\n", g_checks, g_fail);

@@ -109,6 +109,7 @@ typedef struct viewer {
     const struct mg_connection *reserved;
     struct mg_connection       *conn;
     char            user[USERS_NAME_MAX], addr[48], tok[65];
+    unsigned        perms;              /* the session's, at the upgrade */
     pthread_t       thread;
     int             thread_up, stop;
     pthread_mutex_t ops;                /* opening and closing taps */
@@ -269,6 +270,9 @@ static void on_au(void *user, const vg_au_t *au, const vg_stream_info_t *si, vg_
 
 /* ---- tiles ---------------------------------------------------------------------------- */
 
+/* The page's number of a tile's stream: 1.. the cameras, 0 the screen. */
+static int cam_no(int ch) { return ch == STREAM_TAP_ZERO ? 0 : ch + 1; }
+
 /* Tile messages for the page (on the writer's or the worker's thread;
  * CivetWeb serialises writes to one connection). */
 static void tell(viewer_t *v, tile_t *t, const char *type, const char *code, const char *msg)
@@ -278,7 +282,7 @@ static void tell(viewer_t *v, tile_t *t, const char *type, const char *code, con
     if (!strcmp(key, t->told)) return;
     snprintf(t->told, sizeof t->told, "%s", key);
     web_ws_text(v->conn, "{\"type\":\"%s\",\"id\":%d,\"camera\":%d,\"code\":\"%s\",\"message\":\"%s\"}", type, t->id,
-                t->ch + 1, code, msg);
+                cam_no(t->ch), code, msg);
 }
 
 static void tile_close(viewer_t *v, tile_t *t)
@@ -365,20 +369,23 @@ static void play(viewer_t *v, const cJSON *o)
         const cJSON *cam = cJSON_GetObjectItemCaseSensitive(e, "camera");
         const cJSON *st = cJSON_GetObjectItemCaseSensitive(e, "stream");
         const cJSON *keys = cJSON_GetObjectItemCaseSensitive(e, "keys");
+        /* Camera 0: the zero channel's stream (zero_stream.h), the
+         * screen as the monitor has it, for whom the Console is. */
         if (!cJSON_IsNumber(id) || !cJSON_IsNumber(cam) || id->valueint < 0 || id->valueint >= LIVE_TILES ||
-            cam->valueint < 1 || cam->valueint > CHANNEL_MAX)
+            cam->valueint < 0 || cam->valueint > CHANNEL_MAX || (!cam->valueint && !(v->perms & PERM_REMOTE)))
             continue;
         tile_t *t = &v->tiles[id->valueint];
-        int sub = !(cJSON_IsString(st) && !strcmp(st->valuestring, "main"));
+        int ch = cam->valueint ? cam->valueint - 1 : STREAM_TAP_ZERO;
+        int sub = ch != STREAM_TAP_ZERO && !(cJSON_IsString(st) && !strcmp(st->valuestring, "main"));
         asked[t->id] = 1;
-        int same = t->want && t->ch == cam->valueint - 1 && t->sub == sub;
+        int same = t->want && t->ch == ch && t->sub == sub;
         pthread_mutex_lock(&g_lock);
         t->keys_only = cJSON_IsTrue(keys);
         pthread_mutex_unlock(&g_lock);
         if (same && t->tap) continue;
         tile_close(v, t);
         t->want = 1;
-        t->ch = cam->valueint - 1;
+        t->ch = ch;
         t->sub = sub;
         t->told[0] = 0;
         tile_open(v, t);
@@ -448,7 +455,9 @@ static int send_init(viewer_t *v, tile_t *t, wtile_t *w, const item_t *it)
     w->tfdt = 0;
     w->have_last = 0;
     channel_status_t cs;
-    channels_status(t->ch, &cs);
+    memset(&cs, 0, sizeof cs);
+    if (t->ch == STREAM_TAP_ZERO) snprintf(cs.name, sizeof cs.name, "Zero channel");
+    else channels_status(t->ch, &cs);
     char name[sizeof cs.name * 2 + 8] = "";
     for (size_t i = 0, n = 0; cs.name[i] && n + 7 < sizeof name; ++i) {
         unsigned char c = (unsigned char)cs.name[i];
@@ -459,7 +468,7 @@ static int send_init(viewer_t *v, tile_t *t, wtile_t *w, const item_t *it)
     int rc = web_ws_text(v->conn,
                          "{\"type\":\"track\",\"id\":%d,\"camera\":%d,\"stream\":\"%s\",\"codec\":\"%s\","
                          "\"codecs\":\"%s\",\"width\":%u,\"height\":%u,\"name\":\"%s\"}",
-                         t->id, t->ch + 1, t->cur_sub ? "sub" : "main", codec_word(it->codec), codecs, it->width,
+                         t->id, cam_no(t->ch), t->cur_sub ? "sub" : "main", codec_word(it->codec), codecs, it->width,
                          it->height, name);
     if (rc > 0) rc = send_bin(v, b.p, b.len, 'I', t->id, 1);
     mp4_buf_free(&b);
@@ -603,10 +612,18 @@ static void *writer(void *arg)
                 web_ws_text(v->conn, "{\"type\":\"error\",\"message\":\"the session ended: log in again\"}");
                 break;
             }
-            /* tiles whose camera was not there yet */
+            /* tiles whose camera was not there yet; and the screen's
+             * stream when it stopped (switched off, its encoder failed):
+             * unlike a camera's session it does not come back by itself,
+             * so its tile is closed and reopened, which tells the viewer
+             * (the Console goes back to its pictures) rather than leaving
+             * it on the last picture. */
             pthread_mutex_lock(&v->ops);
-            for (int i = 0; i < LIVE_TILES; ++i)
-                if (v->tiles[i].want && !v->tiles[i].tap) tile_open(v, &v->tiles[i]);
+            for (int i = 0; i < LIVE_TILES; ++i) {
+                tile_t *t = &v->tiles[i];
+                if (t->tap && t->ch == STREAM_TAP_ZERO && !stream_tap_exists(STREAM_TAP_ZERO, 0)) tile_close(v, t);
+                if (t->want && !t->tap) tile_open(v, t);
+            }
             pthread_mutex_unlock(&v->ops);
         }
         if (now - stats_at >= STATS_MS) {
@@ -655,6 +672,7 @@ static int ws_connect(const struct mg_connection *conn, void *cbdata)
         snprintf(v->user, sizeof v->user, "%s", user);
         snprintf(v->addr, sizeof v->addr, "%s", addr);
         snprintf(v->tok, sizeof v->tok, "%s", tok);
+        v->perms = perms;
     }
     pthread_mutex_unlock(&g_lock);
     if (!v) {

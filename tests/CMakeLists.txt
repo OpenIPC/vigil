@@ -2,7 +2,8 @@
 # With the SigmaStar display's geometry and hi3536dv100's picture reading
 # (plain C; the platforms' own code needs the SDK).
 add_executable(test_core test_core.c ${CMAKE_SOURCE_DIR}/src/platform/sigmastar/sstar_geom.c
-               ${CMAKE_SOURCE_DIR}/src/platform/hisilicon/common/hi_pic.c)
+               ${CMAKE_SOURCE_DIR}/src/platform/hisilicon/common/hi_pic.c
+               ${CMAKE_SOURCE_DIR}/src/platform/hisilicon/common/hi_mmz.c)
 target_include_directories(test_core PRIVATE ${CMAKE_SOURCE_DIR}/src/platform/sigmastar
                            ${CMAKE_SOURCE_DIR}/src/platform/hisilicon/common)
 target_link_libraries(test_core PRIVATE vigil_core)
@@ -170,8 +171,10 @@ if(TARGET vigil_ui)
   if(TARGET vigil_api)
     add_executable(test_kvm test_kvm.c ${CMAKE_SOURCE_DIR}/src/app/input_evdev.c
                    ${CMAKE_SOURCE_DIR}/src/app/kvm.c ${CMAKE_SOURCE_DIR}/src/app/kvm_enc.c
-                   ${CMAKE_SOURCE_DIR}/src/app/kvm_input.c ${CMAKE_SOURCE_DIR}/src/app/jpeg_enc.c)
-    target_include_directories(test_kvm PRIVATE ${CMAKE_SOURCE_DIR}/src/app ${CMAKE_SOURCE_DIR}/src/api)
+                   ${CMAKE_SOURCE_DIR}/src/app/kvm_input.c ${CMAKE_SOURCE_DIR}/src/app/jpeg_enc.c
+                   ${CMAKE_SOURCE_DIR}/src/platform/generic/fake_h264.c)
+    target_include_directories(test_kvm PRIVATE ${CMAKE_SOURCE_DIR}/src/app ${CMAKE_SOURCE_DIR}/src/api
+                               ${CMAKE_SOURCE_DIR}/src/platform/generic)
     target_link_libraries(test_kvm PRIVATE vigil_api vigil_ui vigil_core)
     add_test(NAME kvm COMMAND test_kvm)
   endif()
@@ -280,6 +283,11 @@ if(Python3_FOUND)
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/rec_test.py $<TARGET_FILE:vigild>
                      ${CMAKE_CURRENT_SOURCE_DIR}/data)
     set_tests_properties(rec_e2e PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 400 RUN_SERIAL TRUE)
+    # The zero channel's stream on the generic platform's made-up encoder:
+    # RTSP /ch0 and the web's fMP4 of camera 0 decoded, the API's status.
+    add_test(NAME zero_stream_e2e
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/zero_stream_test.py $<TARGET_FILE:vigild>)
+    set_tests_properties(zero_stream_e2e PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
     # A hybrid DVR's analog inputs on the generic platform's made-up board:
     # two inputs and a NETIP camera together, the inputs recorded into the
     # pool (a sub-stream too), their snapshot, video loss as "no signal".
@@ -387,6 +395,13 @@ if(Python3_FOUND)
     # stopped, the magic close).
     add_test(NAME maint_e2e
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/maint_test.py $<TARGET_FILE:vigild>)
+    # The memory split set at start on a fake OpenIPC system (fake
+    # fw_printenv and fw_setenv): set and rebooted for once, left alone
+    # once in force or within the rounding, never again for a split that
+    # did not take effect, nothing with mode.auto_split off or no fw_setenv.
+    add_test(NAME autosplit_e2e
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/autosplit_test.py $<TARGET_FILE:vigild>)
+    set_tests_properties(autosplit_e2e PROPERTIES TIMEOUT 180)
     # Licence plates from a fake RTSP camera's ONVIF metadata track and a fake
     # majestic feed: one event per plate, the store, the search, pictures,
     # the WebSocket, the alarm for a listed plate.

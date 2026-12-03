@@ -62,6 +62,7 @@
 #include "hal_capture.h"
 #include "hal_analog.h"
 #include "hal_decoder.h"
+#include "hal_zero.h"
 #include "hal_display.h"
 #include "sstar_fb.h"
 #include "sstar_geom.h"
@@ -2109,3 +2110,38 @@ int hal_buzzer(int on)
     snprintf(p, sizeof p, "/sys/class/gpio/gpio%d/value", BUZZER_GPIO);
     return gpio_put(p, on ? "1" : "0");
 }
+
+/* ---- the zero channel in hardware (hal_zero.h) --------------------------------------
+ *
+ * Not here yet. The i2m display reads nothing back (MI_DISP_GetScreenFrame
+ * answers an error without looking: hal_display_grab, above), so a stream
+ * of the screen would be the zero channel's own composition (kvm.c) fed
+ * to MI_VENC, a picture copied each time; MI_VENC's JPEG encoder could
+ * take the zero channel's pictures. Neither is written: no SSR621Q board
+ * was at hand to run them. */
+
+void hal_zero_caps(hal_zero_caps_t *c)
+{
+    memset(c, 0, sizeof *c);
+    c->why = "the i2m display reads nothing back (no writeback); not written for this platform yet";
+}
+
+int hal_zero_start(const hal_zero_cfg_t *cfg, hal_cap_cb cb, void *user, char *why, size_t cap)
+{
+    (void)cfg, (void)cb, (void)user;
+    snprintf(why, cap, "the i2m display reads nothing back (no writeback); not written for this platform yet");
+    return -1;
+}
+
+void hal_zero_stop(void) {}
+
+int hal_zero_jpeg(const unsigned char *y, const unsigned char *u, const unsigned char *v, unsigned w, unsigned h,
+                  unsigned ys, unsigned cs, int quality, unsigned char **out, size_t *len)
+{
+    (void)y, (void)u, (void)v, (void)w, (void)h, (void)ys, (void)cs, (void)quality;
+    *out = NULL;
+    *len = 0;
+    return -1;
+}
+
+void hal_zero_jpeg_release(void) {}

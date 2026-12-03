@@ -83,6 +83,15 @@ Rules that keep the layers apart:
   JPEG comes through the core (`snap_cam.c`, compressed bytes like an
   access unit), the recorder's own picture stays in the platform until it
   is a JPEG (`hal_display_still`, then `jpeg_enc.c` in the app).
+  The zero channel's video stream ([api.md](api.md#zero-channel)) is the
+  same rule: the platform reads its output back and encodes it
+  (`hal_zero.h`), and only its access units reach the core
+  (`zero_stream.c`), which serves them through a stream-tap slot past the
+  cameras' (`STREAM_TAP_ZERO`): RTSP `/ch0`, `/live` camera 0. It is no
+  channel: nothing records or decodes it. The app starts and stops it as
+  the configuration says (`main.c`, `apply_zero`), within the Mode's
+  budget (`chmode_check_zero`); its JPEG encoder takes the zero channel's
+  whole pictures (`hal_zero_jpeg`, `kvm_enc.c`).
 - A platform provides every HAL function. Functions it cannot support
   return an error, and `hal_caps()` reports what it can do. The core reads
   those capabilities at run time and does not assume them.
@@ -530,7 +539,41 @@ would take 256 MB) is written, the RAM the split was worked out on,
 whether osmem changes or not. The environment is read once at start
 (`mgmt_mode_mem`) and the Mode page and previews use that
 (`mgmt_mode_mem_known`): fw_printenv and fw_setenv take seconds, never
-on the UI thread, where Apply runs in a worker and is polled. The generic platform declares no split; with
+on the UI thread, where Apply runs in a worker and is polled.
+
+**The split set at start** (`mode.auto_split`, on by default). A fresh
+board boots with the firmware's split (`osmem=32M` on the lite images),
+under which Linux thrashes with vigild, two cameras and sound. So at start,
+where the platform splits its memory through osmem and vigild manages the
+system, a worker (`mgmt_mode_auto`) compares the split in force with the
+one the mode in force needs (`chmode_split_zero`: media memory exactly what
+the mode allocates, the zero channel's stream counted when it is on, Linux
+the rest). The split in force is the boot's: the kernel's `mem=` read from
+`/proc/cmdline` (osmem may have changed since; the MMZ is the rest of
+`totalmem`, as `load_hisilicon` gives it). It fits when the two differ by
+less than the budget's rounding step (`mmz_step_mb`, else 1 MB), so a split
+a rounding away is left alone. Otherwise vigild writes osmem (and
+`totalmem` where there is none), then a marker, `vigil_split=<linux>M/<total>M`,
+puts "Setting up memory for mode <name>: restarting" on the screen, in the
+log, the operation log and the events, and reboots 3 s later
+(`MGMT_AUTO_DELAY_S`). No confirmation: nothing records yet on a fresh
+board. The marker is in the U-Boot environment beside osmem rather than a
+file in vigil's directory, so the two go together: an environment reset to
+its defaults takes both and the split is set again, an overlay reset
+leaves both and the split in force fits. A split marked for the same
+target and still not in force after that reboot (U-Boot ignored osmem, the
+read-back differs) is logged and left, never rebooted for again. Nothing
+is written and nothing reboots without `fw_setenv`, after a write that
+failed (the marker is written last, so the next start checks again), or
+where the saved `bootargs` give a fixed `mem=`. Only this check at start
+reboots: a configuration change that would change the split (the zero
+channel's stream switched on) still says "over budget" and points to
+applying the mode again, and is set at the next start. `GET
+/api/v1/system/mode` reports it (`auto_split`). The generic platform with
+`VIGIL_GENERIC_SPLIT=MB` splits that much RAM so, with made-up figures,
+for `tests/autosplit_test.py` on a fake system.
+
+The generic platform declares no split; with
 `VIGIL_GENERIC_ANALOG=N` it pretends to be a hybrid DVR of N inputs, for
 the Mode page and the API on a host, and with `VIGIL_GENERIC_CAPTURE` (an
 H.264 file each input plays as its encoder's output),

@@ -63,8 +63,10 @@ set(VIGIL_PLATFORM_SOURCES
   ${_hi}/common/hi_display.c
   ${_hi}/common/hal_ui_hifb.c
   ${_hi}/common/hi_pic.c
+  ${_hi}/common/hi_mmz.c
   ${_hi}/common/hi_tlv320aic31.c
-  ${_hi}/common/hal_hi_mpp.c)
+  ${_hi}/common/hal_hi_mpp.c
+  ${_hi}/common/hi_zero_mpp.c)
 # hi_soc.h: what the shared HAL (common/hal_hi_mpp.c) is for this SoC.
 set(VIGIL_PLATFORM_INCLUDES ${_inc} ${_hi}/common ${_hi}/hi3536dv100)
 set(VIGIL_PLATFORM_DEFS VG_HI3536DV100)

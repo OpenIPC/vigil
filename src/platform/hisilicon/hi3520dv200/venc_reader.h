@@ -9,7 +9,7 @@
 
 #include "hal_capture.h"
 
-#define VENC_READER_CHANNELS 16
+#define VENC_READER_CHANNELS 18          /* up to HI_DVR_VENC_ZERO */
 
 int  venc_reader_start(int chn, hal_cap_cb cb, void *user);
 void venc_reader_stop(int chn);

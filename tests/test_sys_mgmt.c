@@ -235,6 +235,13 @@ void test_sys_mgmt(void)
               "the operation log: %d, %s by %s/%s", n, n ? r[0].type : "", n ? r[0].who : "", n ? r[0].source : "");
     }
     oplog_actor("", "system", "");
+    /* A shutdown replaces a reboot; a reboot (the scheduled one, the split
+     * set at start) never replaces a shutdown. */
+    CHECK(mgmt_power_request(MGMT_POWER_OFF) == MGMT_OK && mgmt_power_pending() == MGMT_POWER_OFF,
+          "a shutdown after the reboot: shutting down");
+    CHECK(mgmt_power_request(MGMT_POWER_REBOOT) == MGMT_EBUSY && mgmt_power_pending() == MGMT_POWER_OFF,
+          "a reboot after the shutdown: refused, still shutting down");
+    mgmt_power_clear();
     mgmt_power_run(MGMT_POWER_OFF);
     CHECK(fake_ran("poweroff"), "poweroff run");
     mgmt_power_run(MGMT_POWER_REBOOT);

@@ -274,8 +274,11 @@ def main():
     said = queue.Queue()
 
     def spawn():
+        # VIGIL_TEST_STREAM: the zero channel's video stream too, as a
+        # platform that encodes its screen has it (test_kvm.c).
         proc = subprocess.Popen([exe, "--serve", tmp + "/vigil.yaml"], stdin=subprocess.PIPE,
-                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
+                                env=dict(os.environ, VIGIL_TEST_STREAM="1"))
 
         def reader():
             for line in proc.stdout:
@@ -358,6 +361,7 @@ def main():
         op, hello = ws.recv()
         check(op == 1 and '"hello"' in hello and '"width":1280' in hello and '"height":720' in hello,
               "hello: the screen's size (%s)" % hello)
+        check('"stream":true' in hello, "hello: the screen's video stream is there")
         v = Viewer(ws)
         v.start()
         pic = v.wait("pic", 10)
@@ -409,6 +413,32 @@ def main():
             if len(sys.argv) > 3 and sys.argv[2] == "--shots":
                 with v.lock:
                     v.screen.img.save(os.path.join(sys.argv[3], "web_test_screen.png"))
+        # The page plays the video stream: the pictures pause, then resume.
+        ws.send('{"t":"opts","scale":1,"quality":75,"pictures":false}')
+        time.sleep(0.5)
+        n0 = v.pics
+        time.sleep(1.5)
+        check(v.pics - n0 == 0, "pictures paused while the page plays the stream (%d came)" % (v.pics - n0))
+        lv = Ws("127.0.0.1", port, path="/live", cookie=cookie, origin="http://127.0.0.1:%d" % port)
+        lv.s.settimeout(5)
+        track, frags = None, 0
+        try:
+            lv.send('{"t":"play","codecs":["h264"],"tiles":[{"id":0,"camera":0,"stream":"main"}]}')
+            end = time.time() + 6
+            while time.time() < end and frags < 5:
+                op, data = lv.recv()
+                if op == 1 and '"track"' in data:
+                    track = data
+                elif op == 2 and data[:1] == b"M":
+                    frags += 1
+        except (WsError, OSError):
+            pass
+        lv.close()
+        check(track is not None and '"camera":0' in track and '"width":320' in track and frags >= 5,
+              "/live camera 0: the screen's stream (%s, %d fragments)" % (track, frags))
+        ws.send('{"t":"opts","scale":1,"quality":75,"pictures":true}')
+        back = v.wait("pic", 5, lambda x: x["full"])
+        check(back is not None, "pictures again, a whole one first, when the page goes back to them")
         ws.send('{"t":"opts","scale":2,"quality":50}')
         half = v.wait("pic", 5, lambda x: x["w"] == 640)
         check(half and half["full"] and half["h"] == 360, "half size asked: whole pictures at 640x360")

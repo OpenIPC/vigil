@@ -12,22 +12,31 @@
  * one), and load_hisilicon takes 256 MB for a totalmem it does not find:
  * applying a mode checks the one and writes the other. */
 #define _DEFAULT_SOURCE
+#include "zero_stream.h"
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#include <unistd.h>
 
 #include "config_mode.h"
+#include "events.h"
 #include "log.h"
 #include "logs.h"
 #include "mgmt.h"
 #include "sys.h"
 
+/* Bare names: under a test's root the runner takes that root's own
+ * (sys_uboot_tool), never the host's. */
+#define FW_PRINTENV "fw_printenv"
+#define FW_SETENV   "fw_setenv"
+
 static unsigned env_mb(const char *name)
 {
     char out[64] = "";
-    if (sys_run(out, sizeof out, 5, "fw_printenv", "-n", name, NULL) != 0) return 0;
+    if (sys_run(out, sizeof out, 5, FW_PRINTENV, "-n", name, NULL) != 0) return 0;
     sys_trim(out);
     return (unsigned)strtoul(out, NULL, 10);    /* "256M", "64M" */
 }
@@ -101,7 +110,8 @@ int mgmt_mode_preview(const hal_mode_budget_t *b, const chmode_row_t *row, chmod
         rc = MGMT_EINVAL;
     }
     unsigned mmz = 0, os = 0;
-    chmode_split(b, row, total, &mmz, &os);
+    chmode_zero_t z;
+    chmode_split_zero(b, row, total, zero_stream_wanted(&z) ? &z : NULL, &mmz, &os);
     if (mmz_mb) *mmz_mb = b->split ? mmz : 0;
     if (os_mb) *os_mb = b->split && sys_managed() ? os : 0;
     free(c);
@@ -112,7 +122,7 @@ static int set_env_mb(const char *name, unsigned mb, char *err, size_t cap)
 {
     char v[24], out[256] = "";
     snprintf(v, sizeof v, "%uM", mb);
-    if (sys_run(out, sizeof out, 10, "fw_setenv", name, v, NULL) != 0) {
+    if (sys_run(out, sizeof out, 10, FW_SETENV, name, v, NULL) != 0) {
         sys_trim(out);
         snprintf(err, cap, "fw_setenv %s %s failed: %.180s", name, v, out);
         return -1;
@@ -128,7 +138,7 @@ static int set_osmem(unsigned mb, char *err, size_t cap) { return set_env_mb("os
 static void env_back(const char *name, unsigned mb, char *err, size_t cap)
 {
     char out[256] = "", e[240] = "";
-    int rc = mb ? set_env_mb(name, mb, e, sizeof e) : sys_run(out, sizeof out, 10, "fw_setenv", name, NULL);
+    int rc = mb ? set_env_mb(name, mb, e, sizeof e) : sys_run(out, sizeof out, 10, FW_SETENV, name, NULL);
     if (rc == 0) return;
     if (!mb) {
         sys_trim(out);
@@ -175,7 +185,7 @@ int mgmt_mode_bootargs_ok(const char *bootargs, char *why, size_t cap)
 static void env_str(const char *name, char *out, size_t cap)
 {
     out[0] = 0;
-    if (sys_run(out, cap, 5, "fw_printenv", "-n", name, NULL) != 0) out[0] = 0;
+    if (sys_run(out, cap, 5, FW_PRINTENV, "-n", name, NULL) != 0) out[0] = 0;
     sys_trim(out);
 }
 
@@ -214,7 +224,8 @@ int mgmt_mode_apply(const hal_mode_budget_t *b, const chmode_row_t *row, const c
     int split = managed && b->split, set_os = 0, set_total = 0;
     if (split) {
         mgmt_mode_mem(NULL, &was_os);
-        if (chmode_split(b, row, total, &mmz, &os) < 0) {
+        chmode_zero_t z;
+        if (chmode_split_zero(b, row, total, zero_stream_wanted(&z) ? &z : NULL, &mmz, &os) < 0) {
             snprintf(err, cap, "%u MB of RAM leaves Linux too little for it", total ? total : b->mem_mb);
             free(c);
             return MGMT_EINVAL;
@@ -265,4 +276,198 @@ int mgmt_mode_apply(const hal_mode_budget_t *b, const chmode_row_t *row, const c
         return MGMT_EFAIL;
     }
     return MGMT_OK;
+}
+
+/* ---- the split set at start (mgmt.h: mgmt_mode_auto) ----------------------------------- */
+
+#define AUTO_MARK "vigil_split"
+
+static pthread_mutex_t g_auto_lock = PTHREAD_MUTEX_INITIALIZER;
+static mgmt_auto_t     g_auto;
+static struct timespec g_auto_at;           /* when it was written (REBOOTING) */
+static int             g_auto_due_told, g_auto_notice_told;
+
+const char *mgmt_auto_state_key(mgmt_auto_state_t s)
+{
+    static const char *const k[] = { NULL, "off", "checking", "fits", "set_at_start", "rebooting", "not_taken",
+                                     "failed" };
+    return (unsigned)s < sizeof k / sizeof k[0] ? k[s] : NULL;
+}
+
+static void auto_keep(const mgmt_auto_t *a)
+{
+    pthread_mutex_lock(&g_auto_lock);
+    g_auto = *a;
+    if (a->state == MGMT_AUTO_REBOOTING) {
+        clock_gettime(CLOCK_MONOTONIC, &g_auto_at);
+        g_auto_due_told = g_auto_notice_told = 0;
+    }
+    pthread_mutex_unlock(&g_auto_lock);
+}
+
+void mgmt_mode_auto_status(mgmt_auto_t *out)
+{
+    pthread_mutex_lock(&g_auto_lock);
+    *out = g_auto;
+    pthread_mutex_unlock(&g_auto_lock);
+}
+
+int mgmt_mode_auto_due(void)
+{
+    int due = 0;
+    pthread_mutex_lock(&g_auto_lock);
+    if (g_auto.state == MGMT_AUTO_REBOOTING && !g_auto_due_told) {
+        struct timespec now;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        due = now.tv_sec - g_auto_at.tv_sec >= MGMT_AUTO_DELAY_S;
+        g_auto_due_told = due;
+    }
+    pthread_mutex_unlock(&g_auto_lock);
+    return due;
+}
+
+int mgmt_mode_auto_notice(char *mode, size_t cap)
+{
+    int n = 0;
+    pthread_mutex_lock(&g_auto_lock);
+    if (g_auto.state == MGMT_AUTO_REBOOTING && !g_auto_notice_told) {
+        g_auto_notice_told = n = 1;
+        snprintf(mode, cap, "%s", g_auto.mode);
+    }
+    pthread_mutex_unlock(&g_auto_lock);
+    return n;
+}
+
+static mgmt_auto_state_t auto_end(mgmt_auto_t *a, mgmt_auto_state_t st, mgmt_auto_t *out)
+{
+    a->state = st;
+    auto_keep(a);
+    if (out) *out = *a;
+    return st;
+}
+
+mgmt_auto_state_t mgmt_mode_auto(const hal_mode_budget_t *b, int enabled, mgmt_auto_t *out)
+{
+    mgmt_auto_t a = { .state = MGMT_AUTO_NONE };
+    if (!b->split || !sys_managed()) return auto_end(&a, MGMT_AUTO_NONE, out);
+    if (!enabled) return auto_end(&a, MGMT_AUTO_OFF, out);
+    a.state = MGMT_AUTO_CHECKING;
+    auto_keep(&a);
+
+    unsigned total = 0, env_os = 0;
+    mgmt_mode_mem(&total, &env_os);
+    vigil_config_t *c = malloc(sizeof *c);
+    if (!c) {
+        snprintf(a.msg, sizeof a.msg, "out of memory");
+        return auto_end(&a, MGMT_AUTO_FAILED, out);
+    }
+    config_get(c);
+    chmode_row_t cur;
+    config_mode_row(c, b, total, &cur, NULL, 0);
+    free(c);
+    chmode_row_name(&cur, a.mode, sizeof a.mode);
+    chmode_zero_t z;
+    unsigned mmz = 0, os = 0, ram = total ? total : b->mem_mb;
+    if (chmode_split_zero(b, &cur, total, zero_stream_wanted(&z) ? &z : NULL, &mmz, &os) < 0) {
+        snprintf(a.msg, sizeof a.msg, "%u MB of RAM leaves Linux too little for mode %s", ram, a.mode);
+        vg_log("memory split: %s", a.msg);
+        return auto_end(&a, MGMT_AUTO_FAILED, out);
+    }
+    a.linux_mb = os;
+    a.media_mb = mmz;
+
+    /* The split in force is the boot's: the kernel's mem= (osmem may have
+     * been changed since, by hand or by a mode applied without its
+     * reboot). */
+    char cmdline[2048] = "";
+    if (sys_read("/proc/cmdline", cmdline, sizeof cmdline) < 0) cmdline[0] = 0;
+    unsigned long long now_kb = chmode_cmdline_mem_kb(cmdline);
+    a.now_linux_mb = (unsigned)((now_kb + 512) / 1024);
+    char mark[64];
+    env_str(AUTO_MARK, mark, sizeof mark);
+    unsigned m_os = 0, m_total = 0;
+    if (mark[0] && chmode_auto_marker_parse(mark, &m_os, &m_total) < 0) m_os = m_total = 0;
+    chmode_auto_t d = chmode_auto_split(os, ram, now_kb, m_os, m_total, b->mmz_step_mb);
+    if (d == CHMODE_AUTO_FITS) {
+        int ours = m_os == os && m_total == ram;
+        snprintf(a.msg, sizeof a.msg, "Linux %u MB, video %u MB, as mode %s needs%s", a.now_linux_mb,
+                 ram > a.now_linux_mb ? ram - a.now_linux_mb : 0, a.mode, ours ? "; set at first start" : "");
+        vg_log("memory split: %s", a.msg);
+        return auto_end(&a, ours ? MGMT_AUTO_DONE : MGMT_AUTO_FITS, out);
+    }
+    if (d == CHMODE_AUTO_STUCK) {
+        snprintf(a.msg, sizeof a.msg,
+                 "osmem %uM was set for mode %s at a start before, and the kernel still boots with %s%uM: U-Boot "
+                 "does not pass osmem on; running with the split in force, not rebooting again",
+                 os, a.mode, now_kb ? "mem=" : "no mem=, ", a.now_linux_mb);
+        vg_log("memory split: %s", a.msg);
+        return auto_end(&a, MGMT_AUTO_STUCK, out);
+    }
+
+    /* Set it: only where it can be written and would take effect. */
+    if (!sys_have("fw_setenv") || !sys_have("fw_printenv")) {
+        snprintf(a.msg, sizeof a.msg, "mode %s needs osmem %uM (in force: %uM), but there is no fw_setenv", a.mode,
+                 os, a.now_linux_mb);
+        vg_log("memory split: %s", a.msg);
+        return auto_end(&a, MGMT_AUTO_FAILED, out);
+    }
+    char boot[512], why[160];
+    env_str("bootargs", boot, sizeof boot);
+    if (!mgmt_mode_bootargs_ok(boot, why, sizeof why)) {
+        snprintf(a.msg, sizeof a.msg, "%.140s: osmem %uM for mode %.40s would not take effect; not set", why, os, a.mode);
+        vg_log("memory split: %s", a.msg);
+        return auto_end(&a, MGMT_AUTO_FAILED, out);
+    }
+    char err[240] = "";
+    if (!total && set_env_mb("totalmem", b->mem_mb, err, sizeof err) < 0) goto failed;
+    if (env_os != os && set_osmem(os, err, sizeof err) < 0) goto failed;
+    /* The marker last: without it the next start checks again rather than
+     * taking a split that was never written for one that was. */
+    char v[32], o[256] = "";
+    snprintf(v, sizeof v, "%uM/%uM", os, ram);
+    if (sys_run(o, sizeof o, 10, FW_SETENV, AUTO_MARK, v, NULL) != 0) {
+        sys_trim(o);
+        snprintf(err, sizeof err, "fw_setenv %s %s failed: %.160s", AUTO_MARK, v, o);
+        goto failed;
+    }
+    snprintf(a.msg, sizeof a.msg, "Setting up memory for mode %s: restarting (Linux %u MB, was %u MB; video %u MB)",
+             a.mode, os, a.now_linux_mb, mmz);
+    vg_log("memory split: %s", a.msg);
+    oplog_pushf(NULL, "system", "mode", "%s: memory split set at start, osmem %uM", a.mode, os);
+    events_push(0, "Setting up memory for mode %s: restarting", a.mode);
+    return auto_end(&a, MGMT_AUTO_REBOOTING, out);
+failed:
+    snprintf(a.msg, sizeof a.msg, "mode %.40s needs osmem %uM: %.150s; not rebooting", a.mode, os, err);
+    vg_log("memory split: %s", a.msg);
+    return auto_end(&a, MGMT_AUTO_FAILED, out);
+}
+
+typedef struct {
+    hal_mode_budget_t b;
+    int enabled;
+} auto_arg_t;
+
+static void *auto_main(void *arg)
+{
+    auto_arg_t *x = arg;
+    mgmt_mode_auto(&x->b, x->enabled, NULL);
+    free(x);
+    return NULL;
+}
+
+void mgmt_mode_auto_start(const hal_mode_budget_t *b, int enabled)
+{
+    auto_arg_t *x = malloc(sizeof *x);
+    if (!x) return;
+    x->b = *b;
+    x->enabled = enabled;
+    pthread_t t;
+    pthread_attr_t at;
+    pthread_attr_init(&at);
+    pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+    if (pthread_create(&t, &at, auto_main, x) != 0) {
+        vg_log("memory split: cannot start its check");
+        free(x);
+    }
+    pthread_attr_destroy(&at);
 }

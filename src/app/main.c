@@ -88,6 +88,8 @@
 #include "snapshot.h"
 #include "web.h"
 #include "wdog.h"
+#include "hal_zero.h"
+#include "zero_stream.h"
 
 static volatile sig_atomic_t g_stop;
 
@@ -471,7 +473,11 @@ static void recorder_id(char *id, size_t cap, char *host, size_t hcap)
         snprintf(id, cap, "%s", mac);
     }
     if (d) closedir(d);
-    if (!id[0]) snprintf(id, cap, "%s", host);
+    if (!id[0] && cap) {
+        size_t n = strlen(host) < cap ? strlen(host) : cap - 1;    /* the host name cut to fit */
+        memcpy(id, host, n);
+        id[n] = 0;
+    }
 }
 
 /* A recording target named by its disk ("uuid:..."): where that disk is
@@ -676,6 +682,7 @@ static void ptz_names_path(char *out, size_t cap)
 }
 
 static void apply_config_(void);
+static void apply_zero(const vigil_config_t *c);
 
 /* On the main thread, which is also the screen's: what applying a
  * configuration changes by itself (a port put back) is the system's. */
@@ -690,6 +697,10 @@ static void apply_config(void)
 
 static void apply_config_(void)
 {
+    /* The split set at start (mode.auto_split): written, the notice on
+     * the screen for a moment, then the reboot. */
+    if (mgmt_mode_auto_due() && mgmt_power_request(MGMT_POWER_REBOOT) != MGMT_OK)
+        vg_log("memory split: the reboot was refused; the new split takes effect at the next one");
     if (mgmt_power_pending() != MGMT_POWER_NONE) g_stop = 1;    /* reboot or shutdown: stop first */
     servers_quiet();
     if (config_generation() == g_applied_gen) return;
@@ -715,6 +726,7 @@ static void apply_config_(void)
     apply_output_adj(&c.display, 0);
     channels_set_aspect(video_aspect(c.display.video_aspect));
     if (!g_servers_quiet) rtsp_server_apply();
+    apply_zero(&c);
     g_applied_gen = gen;
     config_mark_applied(gen);
     if (failed) {
@@ -730,6 +742,110 @@ static void apply_config_(void)
 }
 
 
+/* ---- the zero channel's stream (zero_stream.h, hal_zero.h) ---------------------------- */
+
+static struct {
+    int            on;
+    hal_zero_cfg_t cfg;
+} g_zero;
+
+/* What zero_channel asks for, at the size the platform would run it:
+ * 1 with *zc, 0 off, -1 the platform cannot (state and why). */
+static int zero_want(const config_zero_t *z, hal_zero_cfg_t *zc, zs_state_t *st, char *why, size_t cap)
+{
+    memset(zc, 0, sizeof *zc);
+    if (!z->stream) {
+        *st = ZS_OFF;
+        why[0] = 0;
+        return 0;
+    }
+    hal_zero_caps_t hc;
+    hal_zero_caps(&hc);
+    if (!hc.stream || !hc.max_w || !hc.max_h || !hc.codecs) {
+        *st = ZS_UNSUPPORTED;
+        snprintf(why, cap, "%s", hc.why && *hc.why ? hc.why : "the platform does not encode its screen");
+        return -1;
+    }
+    unsigned w = 0, h = 0;
+    if (!strcmp(z->size, "auto") || sscanf(z->size, "%ux%u", &w, &h) != 2) {
+        zero_stream_auto_size(SCREEN_W, SCREEN_H, hc.max_w, hc.max_h, hc.align, &w, &h);
+    } else if (w > hc.max_w || h > hc.max_h || (hc.align > 1 && (w % hc.align || h % hc.align))) {
+        *st = ZS_FAILED;
+        snprintf(why, cap, "zero_channel.size %s: this platform encodes at most %ux%u, each a multiple of %u", z->size,
+                 hc.max_w, hc.max_h, hc.align > 1 ? hc.align : 2);
+        return -1;
+    }
+    vg_codec_t codec = !strcmp(z->codec, "h265") ? VG_CODEC_H265 : VG_CODEC_H264;
+    if (!(hc.codecs & (1u << codec))) codec = codec == VG_CODEC_H265 ? VG_CODEC_H264 : VG_CODEC_H265;
+    *zc = (hal_zero_cfg_t){ w, h, (unsigned)z->fps, (unsigned)z->kbps, codec };
+    return 1;
+}
+
+static void apply_zero(const vigil_config_t *c)
+{
+    hal_zero_cfg_t zc;
+    zs_state_t st = ZS_OFF;
+    char why[256] = "";
+    int want = zero_want(&c->zero_channel, &zc, &st, why, sizeof why);
+    chmode_zero_t z = { zc.w, zc.h, zc.fps };
+    zero_stream_want(want > 0 ? &z : NULL);
+    if (want > 0) {
+        /* On a DVR it shares the encoder (and the media memory) with the
+         * analog inputs: only where the mode in force leaves room. */
+        hal_mode_budget_t tmp;
+        const hal_mode_budget_t *b = chmode_budget(hal_caps(), CHANNEL_MAX, &tmp);
+        unsigned total = 0, os = 0;
+        mgmt_mode_mem_known(&total, &os);
+        chmode_row_t row;
+        char mwhy[200];
+        config_mode_row(c, b, total, &row, mwhy, sizeof mwhy);
+        /* The split reserves what the mode needs, the stream counted only
+         * when it is on: one switched on under a split made without it
+         * waits for the mode to be applied again, rather than running past
+         * the media memory the split set aside. */
+        int room = chmode_zero_room(b, &row, total, total > os && os ? total - os : 0, &z, NULL, NULL, mwhy,
+                                    sizeof mwhy);
+        if (room != 0) {
+            want = -1;
+            st = ZS_OVER_BUDGET;
+            snprintf(why, sizeof why, "%s%.200s", room < 0 ? "the mode in force with it: " : "", mwhy);
+        }
+    }
+    if (want > 0 && g_zero.on && !memcmp(&zc, &g_zero.cfg, sizeof zc)) return;
+    if (g_zero.on) {
+        hal_zero_stop();
+        g_zero.on = 0;
+        vg_log("zero channel: stream stopped");
+    }
+    if (want <= 0) {
+        zs_status_t cur;
+        zero_stream_status(&cur);
+        if (cur.state != st || strcmp(cur.why, why)) {
+            if (want < 0) vg_log("zero channel: no stream: %s", why);
+            zero_stream_stopped(st, why);
+        }
+        return;
+    }
+    if (hal_zero_start(&zc, zero_stream_au, NULL, why, sizeof why) < 0) {
+        vg_log("zero channel: the stream does not start: %s", why);
+        zero_stream_stopped(ZS_FAILED, why);
+        return;
+    }
+    g_zero.on = 1;
+    g_zero.cfg = zc;
+    zero_stream_started(zc.w, zc.h, zc.fps, zc.kbps, zc.codec);
+    vg_log("zero channel: stream %ux%u %u fps %u kbit/s %s (rtsp /ch0)", zc.w, zc.h, zc.fps, zc.kbps,
+           zc.codec == VG_CODEC_H265 ? "H.265" : "H.264");
+}
+
+static void stop_zero(void)
+{
+    if (!g_zero.on) return;
+    hal_zero_stop();
+    g_zero.on = 0;
+    zero_stream_stopped(ZS_OFF, "");
+}
+
 /* The mode in force (Operation > Mode; the platform's own until one is
  * chosen) to the platform before hal_init: a DVR board's capture and its
  * media memory's pools follow it. A mode that no longer fits (another
@@ -744,7 +860,12 @@ static void tell_mode(const vigil_config_t *c)
     char why[160] = "";
     int rc = config_mode_row(c, b, total, &row, why, sizeof why);
     if (rc < 0) vg_log("mode: the one chosen does not fit here (%s): the default instead", why);
-    hal_run_mode_t m = { row.analog, row.afmt, row.ip, row.ipfmt, config_analog_sub(c) };
+    hal_run_mode_t m = { row.analog, row.afmt, row.ip, row.ipfmt, config_analog_sub(c), 0, 0, 0 };
+    hal_zero_cfg_t zc;
+    zs_state_t zst;
+    char zwhy[128];
+    if (zero_want(&c->zero_channel, &zc, &zst, zwhy, sizeof zwhy) > 0)
+        m.zero_w = zc.w, m.zero_h = zc.h, m.zero_fps = zc.fps;
     char id[CHMODE_ID_MAX];
     chmode_row_id(&row, id, sizeof id);
     vg_log("mode %s%s%s", id, rc == 1 ? "" : " (the platform's own)", m.sub ? ", analog sub-streams recorded" : "");
@@ -993,6 +1114,14 @@ int main(int argc, char **argv)
         onvif_start();                  /* the same */
         netip_server_start(&running.netip_server, caps->name);     /* the same */
         rtsp_server_start();            /* the same */
+        apply_zero(&running);
+        /* The memory split the mode in force needs, set and rebooted for
+         * once on a fresh board (mgmt.h): after apply_zero, which says
+         * whether the zero channel's stream counts in it. */
+        {
+            hal_mode_budget_t tmpb;
+            mgmt_mode_auto_start(chmode_budget(caps, CHANNEL_MAX, &tmpb), running.mode.auto_split);
+        }
         /* The cameras' sound, one at a time, where the board plays sound
          * (or into a WAV file, -a CH:WAV). */
         if ((caps->audio_out || audio_wav) && audio_out_start(audio_wav) < 0) vg_log("audio: cannot start its thread");
@@ -1016,6 +1145,7 @@ int main(int argc, char **argv)
             hal_keep_screen();
         }
         mgmt_fw_quiet_hook(0);
+        stop_zero();
         rtsp_server_stop();
         netip_server_stop();
         onvif_stop();

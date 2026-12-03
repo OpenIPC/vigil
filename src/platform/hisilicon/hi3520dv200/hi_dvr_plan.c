@@ -204,6 +204,11 @@ uint64_t hi_dvr_mode_mmz_kb(const hal_run_mode_t *m)
     if (m->ip <= 0 || class_vi(m->ipfmt != HAL_FMT_NONE ? m->ipfmt : HAL_FMT_1080P, 1, &ipv) < 0)
         class_vi(HAL_FMT_1080P, 1, &ipv);
     uint64_t b = hi_dvr_mmz_bytes(analog ? &vi : NULL, 1, m->ip > 0 ? m->ip : 0, ipv.w, ipv.h);
+    /* The zero channel's stream (hi_zero.c): its encoder's, as measured
+     * at 720x400 ("h264e17_Str" 224, "_Ctx" 12, its "vb" 844 KiB: 1080
+     * KiB, MMZ free 11300 -> 10220 KiB); WBC's pictures are blocks of the
+     * common pools that are there anyway, nothing more. */
+    if (m->zero_w && m->zero_h) b += h264e_bytes(m->zero_w, m->zero_h);
     return g_load_kb + (b + KIB - 1) / KIB + HI_DVR_MMZ_MARGIN_KB;
 }
 

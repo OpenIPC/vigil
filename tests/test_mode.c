@@ -60,7 +60,8 @@ static const hal_mode_budget_t k_xm_hybrid = {
  * vigild allocates, the 2048 KiB margin. */
 static uint64_t measured_kb(const hal_run_mode_t *m)
 {
-    if (m->analog == 4 && m->afmt == HAL_FMT_720P && !m->ip) return 14096 + 69264 + 2048;
+    /* The zero channel's stream at 720x400, as measured (1080 KiB). */
+    if (m->analog == 4 && m->afmt == HAL_FMT_720P && !m->ip) return 14096 + 69264 + 2048 + (m->zero_w ? 1080 : 0);
     if (m->analog == 4 && m->afmt == HAL_FMT_960H && !m->ip) return 14096 + 47812 + 2048;
     if (m->analog == 2 && m->afmt == HAL_FMT_720P && m->ip == 1 && m->sub) return 71928;
     return 200 * 1024;                              /* the rest: more than the board has */
@@ -609,6 +610,78 @@ static void test_store(const char *dir)
     unlink(path);
 }
 
+/* The zero channel's stream in the budget: the encoder's time beside the
+ * analog inputs, its memory in the split only when it is on, and a split
+ * made without it short of the mode with it. */
+static void test_zero_budget(void)
+{
+    chmode_zero_t z = { 720, 400, 15 };
+    chmode_row_t r720 = { 4, HAL_FMT_720P, 0, HAL_FMT_NONE }, r1080n = { 4, HAL_FMT_1080N, 0, HAL_FMT_NONE };
+    char why[200] = "";
+    CHECK(chmode_check(&k_hi3520dv200, &r1080n, 0, 16, NULL, 0) == 0 &&
+              chmode_check_zero(&k_hi3520dv200, &r1080n, 0, 16, &z, why, sizeof why) < 0 &&
+              strstr(why, "encoder takes with the zero channel's stream"),
+          "zero: 4x1080N fills the encoder, no room for the stream (%s)", why);
+    CHECK(chmode_check_zero(&k_hi3520dv200, &r720, 0, 16, &z, NULL, 0) == 0, "zero: 4x720P leaves it room");
+    unsigned m0 = 0, o0 = 0, m1 = 0, o1 = 0;
+    chmode_split_zero(&k_measured, &r720, 128, NULL, &m0, &o0);
+    chmode_split_zero(&k_measured, &r720, 128, &z, &m1, &o1);
+    CHECK(m0 == 84 && o0 == 44 && m1 == 85 && o1 == 43, "zero: counted in the split only when on (%u/%u, %u/%u)", m0,
+          o0, m1, o1);
+    unsigned rm = 0, ro = 0;
+    why[0] = 0;
+    CHECK(chmode_zero_room(&k_measured, &r720, 128, 84, &z, &rm, &ro, why, sizeof why) == 1 && rm == 85 && ro == 43 &&
+              strstr(why, "applying the mode again") && strstr(why, "85 MB"),
+          "zero: the split in force made without it is short; applying again makes room (%s)", why);
+    CHECK(chmode_zero_room(&k_measured, &r720, 128, 85, &z, NULL, NULL, NULL, 0) == 0,
+          "zero: a split made with it has room");
+    CHECK(chmode_zero_room(&k_measured, &r720, 128, 0, &z, NULL, NULL, NULL, 0) == 0,
+          "zero: the split in force not known: not held against it");
+}
+
+/* The split set at start (mode.auto_split): the kernel's mem= read back,
+ * the marker, and the decision: a split in force within the margin is
+ * left alone, a different one set, one already set for this target and
+ * still not in force reported (never a reboot loop). */
+static void test_auto_split(void)
+{
+    CHECK(chmode_cmdline_mem_kb("mem=32M console=ttyAMA0,115200 panic=20") == 32 * 1024, "mem=32M");
+    CHECK(chmode_cmdline_mem_kb("console=ttyAMA0 mem=167936K root=/dev/mtdblock3") == 167936, "mem=167936K");
+    CHECK(chmode_cmdline_mem_kb("mem=1G") == 1024 * 1024 && chmode_cmdline_mem_kb("mem=134217728") == 131072,
+          "mem=1G, mem= in bytes");
+    CHECK(chmode_cmdline_mem_kb("osmem=64M mmz=anonymous,0,0x84000000,64M console=ttyAMA0") == 0,
+          "osmem= and mmz= are not the kernel's mem=");
+    CHECK(chmode_cmdline_mem_kb("mem=64M mem=96M") == 96 * 1024, "the last mem= wins, as in the kernel");
+    CHECK(chmode_cmdline_mem_kb("") == 0 && chmode_cmdline_mem_kb(NULL) == 0 && chmode_cmdline_mem_kb("mem=x") == 0,
+          "none");
+
+    unsigned o = 0, t = 0;
+    CHECK(chmode_auto_marker_parse("164M/256M", &o, &t) == 0 && o == 164 && t == 256, "the marker read");
+    CHECK(chmode_auto_marker_parse("", &o, &t) < 0 && chmode_auto_marker_parse("164/256", &o, &t) < 0 &&
+              chmode_auto_marker_parse("164M/256Mx", &o, &t) < 0 && chmode_auto_marker_parse("256M/164M", &o, &t) < 0 &&
+              chmode_auto_marker_parse(NULL, &o, &t) < 0,
+          "malformed markers are none");
+
+    /* Fits: exactly, and within the margin (an 8 MB step) either way. */
+    CHECK(chmode_auto_split(172, 256, 172 * 1024, 0, 0, 8) == CHMODE_AUTO_FITS, "fits: the same");
+    CHECK(chmode_auto_split(172, 256, 168960, 0, 0, 8) == CHMODE_AUTO_FITS, "fits: 165M (in K) against 172M, under a step");
+    CHECK(chmode_auto_split(172, 256, 179 * 1024, 0, 0, 8) == CHMODE_AUTO_FITS, "fits: 179M, under a step");
+    CHECK(chmode_auto_split(172, 256, 180 * 1024, 0, 0, 8) == CHMODE_AUTO_SET, "a whole step off: set");
+    CHECK(chmode_auto_split(172, 256, 172 * 1024 + 900, 0, 0, 0) == CHMODE_AUTO_FITS &&
+              chmode_auto_split(172, 256, 173 * 1024, 0, 0, 0) == CHMODE_AUTO_SET,
+          "no step: within 1 MB");
+    /* Needs a change: the firmware's default, no mem= at all. */
+    CHECK(chmode_auto_split(172, 256, 32 * 1024, 0, 0, 8) == CHMODE_AUTO_SET, "osmem=32M: set");
+    CHECK(chmode_auto_split(172, 256, 0, 0, 0, 8) == CHMODE_AUTO_SET, "no mem=: set");
+    /* Marked for this target, still not in force: no second reboot. */
+    CHECK(chmode_auto_split(172, 256, 32 * 1024, 172, 256, 8) == CHMODE_AUTO_STUCK, "marked, not in force: stuck");
+    CHECK(chmode_auto_split(172, 256, 172 * 1024, 172, 256, 8) == CHMODE_AUTO_FITS, "marked and in force: fits");
+    /* Marked for another target (a mode applied since, the stream on): set. */
+    CHECK(chmode_auto_split(166, 256, 172 * 1024, 172, 256, 8) == CHMODE_AUTO_FITS, "another target within the step");
+    CHECK(chmode_auto_split(140, 256, 172 * 1024, 172, 256, 8) == CHMODE_AUTO_SET, "another target: set");
+    CHECK(chmode_auto_split(172, 128, 32 * 1024, 172, 256, 8) == CHMODE_AUTO_SET, "other RAM: another target");
+}
+
 int main(int argc, char **argv)
 {
     const char *dir = argc > 1 ? argv[1] : ".";
@@ -616,6 +689,8 @@ int main(int argc, char **argv)
     test_catalogue();
     test_renumber();
     test_caps();
+    test_zero_budget();
+    test_auto_split();
     test_config(dir);
     test_retired(dir);
     test_analog_sub(dir);

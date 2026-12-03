@@ -25,12 +25,22 @@
 #define KVM_MSG_HEADER  12
 #define KVM_PART_HEADER 12
 
+/* A hardware JPEG encoder for a whole picture (hal_zero_jpeg): 0 with
+ * *out (malloc'd) and *len, or -1 and the software encoder does it. */
+typedef int (*kvm_jpeg_hw_fn)(const jpeg_planes_t *pic, int quality, unsigned char **out, size_t *len);
+
 typedef struct {
     unsigned       w, h;
     unsigned char *prev;            /* y, u, v of the picture last sent (w x h 4:2:0) */
     unsigned char *dirty;           /* per block */
     int            have;            /* prev holds one */
     unsigned       seq;
+    /* Set after kvm_enc_init where the platform has one: the whole
+     * pictures (moving video, most of the screen changed) go to it; the
+     * small parts stay in software, where a size of their own costs
+     * nothing to set up. */
+    kvm_jpeg_hw_fn hw;
+    unsigned       n_hw, n_sw;      /* JPEGs made by each, for the stats and the tests */
 } kvm_enc_t;
 
 int  kvm_enc_init(kvm_enc_t *e, unsigned w, unsigned h);

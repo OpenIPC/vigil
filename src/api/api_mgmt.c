@@ -13,6 +13,7 @@
 #include "cJSON.h"
 
 #include "api_int.h"
+#include "zero_stream.h"
 #include "config.h"
 #include "config_mode.h"
 #include "hal.h"
@@ -1395,6 +1396,42 @@ static int mode_get(struct mg_connection *conn)
     cJSON_AddBoolToObject(o, "reboots", sys_managed());
     cJSON_AddNumberToObject(o, "memory_mb", total ? total : b->mem_mb);
     cJSON_AddNumberToObject(o, "linux_mb", os);
+    chmode_zero_t zw;
+    int zon = zero_stream_wanted(&zw);
+    unsigned now_mmz = b->split && total > os && os ? total - os : 0;
+    if (now_mmz) cJSON_AddNumberToObject(o, "media_mb", now_mmz);
+    /* The split vigild set by itself at start (mode.auto_split). */
+    mgmt_auto_t au;
+    mgmt_mode_auto_status(&au);
+    if (mgmt_auto_state_key(au.state)) {
+        cJSON *x = cJSON_AddObjectToObject(d, "auto_split");
+        cJSON_AddStringToObject(x, "state", mgmt_auto_state_key(au.state));
+        if (au.linux_mb) {
+            cJSON_AddNumberToObject(x, "linux_mb", au.linux_mb);
+            cJSON_AddNumberToObject(x, "media_mb", au.media_mb);
+            cJSON_AddNumberToObject(x, "booted_linux_mb", au.now_linux_mb);
+        }
+        if (au.mode[0]) cJSON_AddStringToObject(x, "mode", au.mode);
+        if (au.msg[0]) cJSON_AddStringToObject(x, "message", au.msg);
+    }
+    if (zon) {
+        /* The stream is on: the split in force may be short of the mode
+         * with it, which applying the mode again puts right. */
+        cJSON *z = cJSON_AddObjectToObject(d, "zero_stream");
+        cJSON_AddNumberToObject(z, "width", zw.w);
+        cJSON_AddNumberToObject(z, "height", zw.h);
+        cJSON_AddNumberToObject(z, "fps", zw.fps);
+        unsigned rm = 0, ro = 0;
+        char zwhy[200] = "";
+        int room = chmode_zero_room(b, &cur, total, now_mmz, &zw, &rm, &ro, zwhy, sizeof zwhy);
+        cJSON_AddBoolToObject(z, "fits", room == 0);
+        if (room == 1) {
+            cJSON *n = cJSON_AddObjectToObject(z, "split_needed");
+            cJSON_AddNumberToObject(n, "media_mb", rm);
+            cJSON_AddNumberToObject(n, "linux_mb", ro);
+        }
+        if (room) cJSON_AddStringToObject(z, "why", zwhy);
+    }
     int n = chmode_catalogue(b, total, CHANNEL_MAX, rows, CHMODE_ROWS_MAX);
     cJSON *a = cJSON_AddArrayToObject(d, "modes");
     for (int i = 0; i < n; ++i) {
@@ -1403,9 +1440,18 @@ static int mode_get(struct mg_connection *conn)
         cJSON_AddBoolToObject(m, "verified", chmode_verified(b, &rows[i]));
         cJSON_AddBoolToObject(m, "current", chmode_row_eq(&rows[i], &cur));
         unsigned mmz = 0, lin = 0;
-        if (b->split && chmode_split(b, &rows[i], total, &mmz, &lin) == 0) {
+        if (zon) {
+            /* The zero channel's stream is on: does this row leave it room? */
+            char zwhy[160] = "";
+            int fits = chmode_check_zero(b, &rows[i], total, CHANNEL_MAX, &zw, zwhy, sizeof zwhy) == 0;
+            cJSON_AddBoolToObject(m, "zero_stream", fits);
+            if (!fits) cJSON_AddStringToObject(m, "zero_stream_why", zwhy);
+        }
+        if (b->split && chmode_split_zero(b, &rows[i], total, zon ? &zw : NULL, &mmz, &lin) == 0) {
             cJSON_AddNumberToObject(m, "media_mb", mmz);
             cJSON_AddNumberToObject(m, "linux_mb", lin);
+            /* The mode in force applied again would change the split. */
+            if (chmode_row_eq(&rows[i], &cur) && now_mmz) cJSON_AddBoolToObject(m, "split_changes", mmz != now_mmz);
         }
         cJSON_AddItemToArray(a, m);
     }
@@ -1523,6 +1569,32 @@ static int mode_put(struct mg_connection *conn)
     return send_json(conn, 200, d);
 }
 
+/* ---- the zero channel's stream: GET /api/v1/system/zero_stream -------------------------- */
+
+static int zero_stream_get(struct mg_connection *conn, const char *m)
+{
+    if (!get(m)) return method_not_allowed(conn, "GET, HEAD");
+    zs_status_t st;
+    zero_stream_status(&st);
+    cJSON *d = cJSON_CreateObject();
+    cJSON_AddStringToObject(d, "state", zs_state_name(st.state));
+    if (st.why[0]) cJSON_AddStringToObject(d, "why", st.why);
+    if (st.state == ZS_RUNNING) {
+        cJSON_AddStringToObject(d, "codec", st.codec == VG_CODEC_H265 ? "h265" : "h264");
+        cJSON_AddNumberToObject(d, "width", st.w);
+        cJSON_AddNumberToObject(d, "height", st.h);
+        cJSON_AddNumberToObject(d, "fps", st.fps);
+        cJSON_AddNumberToObject(d, "kbps", st.kbps);
+        cJSON_AddNumberToObject(d, "frames", (double)st.frames);
+        cJSON_AddNumberToObject(d, "bytes", (double)st.bytes);
+        cJSON_AddNumberToObject(d, "fps_now", (int)(st.fps_now * 10 + 0.5) / 10.0);
+        cJSON_AddNumberToObject(d, "kbps_now", (int)(st.kbps_now + 0.5));
+        cJSON_AddNumberToObject(d, "clients", st.clients);
+        cJSON_AddStringToObject(d, "rtsp", "/ch0");
+    }
+    return send_json(conn, 200, d);
+}
+
 static int mode_req(struct mg_connection *conn, const char *m)
 {
     if (get(m)) return mode_get(conn);
@@ -1533,6 +1605,7 @@ static int mode_req(struct mg_connection *conn, const char *m)
 int api_mgmt_request(struct mg_connection *conn, const char *uri, const char *m)
 {
     if (!strcmp(uri, "/api/v1/system/mode")) return mode_req(conn, m);
+    if (!strcmp(uri, "/api/v1/system/zero_stream")) return zero_stream_get(conn, m);
     if (!strncmp(uri, "/api/v1/system/firmware", 23) && (!uri[23] || uri[23] == '/')) return api_fw_request(conn, uri, m);
     if (!strcmp(uri, "/api/v1/network/ethernet")) return ethernet(conn, m);
     if (!strcmp(uri, "/api/v1/network/ethernet/confirm") || !strcmp(uri, "/api/v1/network/ethernet/revert")) {

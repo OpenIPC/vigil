@@ -27,6 +27,17 @@ A channel without a camera, or without that stream, answers `404`; one
 whose camera has not sent its first picture yet (connecting, offline)
 answers `503` with `Retry-After`.
 
+`/ch0` (or `/ch0/main`) is the **zero channel**: the recorder's own
+screen as the monitor shows it, the cameras' tiles and the UI over them,
+encoded by the SoC's video encoder (`zero_channel.stream` on; [api.md,
+Zero channel](api.md#zero-channel)). vigil's own path only, main stream
+only, no sound, never recorded (`/playback/ch0` and a `/ch0?start=` are
+refused). While it is off, or on a platform that cannot encode its screen,
+`/ch0` answers `404`; `GET /api/v1/system/zero_stream` says why. It shows
+the menus as much as the video, so it needs the **`remote`** permission
+besides `live`, as the web interface's Console does, and therefore a login:
+with `rtsp_server.auth: false` it answers `403` to everyone.
+
 ## What it serves
 
 - **The camera's sound** as a second track (`trackID=1`) when the camera
@@ -215,7 +226,8 @@ elsewhere, until its next such login; the log says why it is refused).
 Five failed logins in a row from one address make that address wait 2, 4,
 8, … up to 300 s, without its credentials being looked at; other addresses
 are not affected. `rtsp_server.auth: false` lets anyone who reaches the port
-watch every camera (logged as `WITHOUT authentication`).
+watch every camera (logged as `WITHOUT authentication`), but not the zero
+channel (`/ch0`, which needs `remote`).
 
 ## Settings
 
@@ -223,7 +235,7 @@ watch every camera (logged as `WITHOUT authentication`).
 |-----|------|---------|---------|
 | `rtsp_server.enabled` | boolean | `true` | Serve the cameras over RTSP. |
 | `rtsp_server.port` | 1..65535 | `554` | The RTSP port (TCP). |
-| `rtsp_server.auth` | boolean | `true` | Require a Digest login, with the `live` permission (cameras) or `playback` (recordings). |
+| `rtsp_server.auth` | boolean | `true` | Require a Digest login, with the `live` permission (cameras; and `remote` for `/ch0`) or `playback` (recordings). |
 | `rtsp_server.max_clients` | 1..32 | `8` | Sessions being sent a stream at once; one more gets `453 Not Enough Bandwidth`. |
 
 All of them apply while `vigild` runs: a new port or `enabled` restarts the

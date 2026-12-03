@@ -68,8 +68,10 @@ set(VIGIL_PLATFORM_SOURCES
   ${_hi}/common/hi_display.c
   ${_hi}/common/hal_ui_hifb.c
   ${_hi}/common/hi_pic.c
+  ${_hi}/common/hi_mmz.c
   ${_hi}/common/hi_tlv320aic31.c
   ${_hi}/common/hal_hi_mpp.c
+  ${_hi}/common/hi_zero_mpp.c
   ${_hi}/common/hi_afe.c
   ${_hi}/hi3521dv100/hi3521dv100_plan.c
   ${_hi}/hi3521dv100/hi3521dv100_pipe.c

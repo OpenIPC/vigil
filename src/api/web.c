@@ -62,6 +62,7 @@
 #include "vg_random.h"
 #include "web.h"
 #include "web_int.h"
+#include "zero_stream.h"
 
 /* Each WebSocket holds a worker: KVM_CLIENTS zero channels, up to 8 live
  * views, the API's status WebSockets (6, shared with the API's port),
@@ -686,6 +687,7 @@ typedef struct {
     int             thread_up, stop;
     unsigned        sent, acked;
     long long       sent_at;                /* ms, the last picture */
+    int             paused;                 /* the page plays the stream (opts pictures false) */
 } ws_t;
 
 static pthread_mutex_t g_ws_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -777,8 +779,12 @@ static void *viewer(void *arg)
         return NULL;
     }
     config_web_t cfg = web_config(NULL);
-    web_ws_text(conn, "{\"type\":\"hello\",\"width\":%u,\"height\":%u,\"user\":\"%s\",\"fps\":%d}", sw, sh, w->user,
-            cfg.fps);
+    /* "stream": the screen is encoded by the platform (zero_stream.h): the
+     * page may play it from /live (camera 0) and pause the pictures. */
+    zs_status_t zs;
+    zero_stream_status(&zs);
+    web_ws_text(conn, "{\"type\":\"hello\",\"width\":%u,\"height\":%u,\"user\":\"%s\",\"fps\":%d,\"stream\":%s}", sw,
+                sh, w->user, cfg.fps, zs.state == ZS_RUNNING ? "true" : "false");
     long long stats_at = mono_ms(), cfg_at = stats_at;
     unsigned frames = 0;
     size_t bytes = 0;
@@ -812,7 +818,7 @@ static void *viewer(void *arg)
         }
         pthread_mutex_lock(&g_ws_lock);
         int stop = w->stop;
-        int wait = !stop && w->sent - w->acked >= INFLIGHT && now - w->sent_at < ACK_WAIT_MS;
+        int wait = !stop && ((w->sent - w->acked >= INFLIGHT && now - w->sent_at < ACK_WAIT_MS) || w->paused);
         if (wait) {
             struct timespec t;
             clock_gettime(CLOCK_REALTIME, &t);
@@ -908,7 +914,17 @@ static int ws_data(struct mg_connection *conn, int bits, char *data, size_t len,
         } else if (!strcmp(t->valuestring, "opts")) {
             const cJSON *sc = cJSON_GetObjectItemCaseSensitive(o, "scale");
             const cJSON *q = cJSON_GetObjectItemCaseSensitive(o, "quality");
+            const cJSON *pics = cJSON_GetObjectItemCaseSensitive(o, "pictures");
             kvm_options(k, cJSON_IsNumber(sc) ? sc->valueint : 1, cJSON_IsNumber(q) ? q->valueint : 75);
+            if (cJSON_IsBool(pics)) {
+                pthread_mutex_lock(&g_ws_lock);
+                int was = w->paused;
+                w->paused = cJSON_IsFalse(pics);
+                pthread_cond_broadcast(&g_ws_cond);
+                pthread_mutex_unlock(&g_ws_lock);
+                if (was && !w->paused) kvm_options(k, 0, 0), kvm_options(k, cJSON_IsNumber(sc) ? sc->valueint : 1,
+                                                                          cJSON_IsNumber(q) ? q->valueint : 75);
+            }
         } else if (!strcmp(t->valuestring, "ping")) {
             const cJSON *c = cJSON_GetObjectItemCaseSensitive(o, "c");
             web_ws_text(conn, "{\"type\":\"pong\",\"c\":%.3f}", cJSON_IsNumber(c) ? c->valuedouble : 0.0);
@@ -1009,7 +1025,9 @@ static int start_at(const char *listen)
     api_session_check(web_session_alive);
     api_mount(g_ctx);
     web_live_mount(g_ctx);
-    vg_log("web: web interface on %s%s", cfg.listen, kvm_available() ? "" : " (no screen here: no zero channel)");
+    /* Not whether the Console has a screen: the display comes up after the
+     * web server, and kvm_attach says so when it does. */
+    vg_log("web: web interface on %s", cfg.listen);
     return 0;
 }
 

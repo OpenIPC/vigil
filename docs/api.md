@@ -426,7 +426,7 @@ alarm center, QoS), `system` (time, host name, the UI's settings, the whole
 configuration), `users` (accounts, and the `api`, `web` and
 `rtsp_server` sections, which decide who gets in at all), `remote` (the [zero
 channel](#zero-channel): the screen, mouse and keyboard from a browser,
-which is the console), `backup` (copying recordings to files on the
+which is the console, and the screen's stream over RTSP, `/ch0`), `backup` (copying recordings to files on the
 recorder's disks and shares, [Video backup](#video-backup): apart from `storage`,
 which formats disks, and from `playback`, which is enough to download a
 recording to the browser), `talk` (talking to the cameras' speakers,
@@ -553,17 +553,42 @@ to the room the recorder is in.
 | `GET /kvm.js` | The page's script (gzip-compressed, as every file of the web interface). |
 | WebSocket `/ws` | The pictures and the input. `401` without a session, `403` without `remote` or from another site's page, `503` with two viewers already or `web.enabled` off. |
 
-**The pictures** are composed in software: none of the SoCs reads its
-output back (on SigmaStar's i2m, `MI_DISP_GetScreenFrame` is in the SDK's
-API but its `mi_disp.ko` answers it with an error without looking, and the
-display has no writeback; HiSilicon's VO writeback is not used, and
-hi3520dv200's stops at 720x576). The UI is LVGL's own pixels, copied as
+**The video stream.** Where the SoC reads its own output back and
+encodes it (`zero_channel.stream` on; HiSilicon: VO's writeback of the
+device, the video and the UI layers mixed, bound to the encoder; see the
+table below), the screen is also a video stream like a camera's: RTSP
+`/ch0` ([rtsp.md](rtsp.md)), and camera 0 of the web interface's `/live`
+(fMP4, for users with `remote`), which the Console page plays instead of
+the pictures below when the hello says `"stream": true` (its "Video
+stream" / "Pictures" choice); the input is the same either way. Settings:
+`zero_channel.stream` (off by default), `size` (`auto`: the screen's shape
+at the largest the platform encodes; or `WxH`), `fps`, `kbps`, `codec`
+(`h264`, `h265` where the encoder has it). It is never recorded. On a DVR
+it shares the encoder and the media memory with the analog inputs: it
+runs only where the Mode in force leaves room (`GET
+/api/v1/system/mode`). `GET /api/v1/system/zero_stream` says what runs.
+
+| Platform | Stream | JPEG encoder for the pictures |
+|---|---|---|
+| hi3520dv200 | VO writeback (mixer: video + hifb UI and pointer) → VENC H.264, at most 720x576, width and height multiples of 16 (720x400 for 16:9); ran on a board | VENC JPEG channel; ran on a board |
+| hi3536dv100, hi3521a, hi3521dv100 | VO writeback (source: the device) → VENC H.264 (H.265 on hi3536dv100, hi3521dv100), at most the output's size; not run on a board | VENC JPEG channel; not run on a board |
+| SigmaStar (SSR621Q), Rockchip | not yet (no writeback on i2m; RK: VOP2 writeback → RGA → MPP not written) | no (software) |
+| generic | made up for tests (`VIGIL_GENERIC_ZERO=1`: I_PCM H.264) | no |
+
+**The pictures** are composed in software: the UI's pixels and the
+video under them, drawn by vigild (the writeback is the stream's, at the
+encoder's size, not the screen's). The UI is LVGL's own pixels, copied as
 LVGL flushes what it drew; the video under the UI's holes is each tile's
 newest picture (SigmaStar: the decoder's output, a user queue of one kept
 only while a viewer is connected; HiSilicon: the picture its VO channel
 shows, lent by `HI_MPI_VO_GetChnFrame`) drawn where the display shows it.
 Each viewer gets only the 16x16 blocks that changed since its last
-picture, gathered into a few rectangles, each a baseline JPEG
+picture, gathered into a few rectangles, each a baseline JPEG (a whole
+picture by the platform's JPEG encoder where it has one: past a fifth of
+the screen changed then, rather than half, as the hardware's whole
+picture costs the CPU less than the bands of parts would; small parts
+stay in software; `VIGIL_KVM_SOFT_JPEG=1` in vigild's environment keeps
+them all in software, for comparing)
 (`src/app/kvm_enc.h`): a moving pointer or a menu opening sends that
 corner, a quad view of moving cameras the whole picture. The browser acks
 each picture after drawing it and at most two are on the way, so a slow
@@ -574,12 +599,14 @@ Nothing is captured while nobody watches. The page offers the screen's
 size or half of it, and three qualities.
 
 Messages on `/ws`: from the server, `{"type": "hello", "width": 1280,
-"height": 720, "user", "fps"}` first, then binary pictures (`'F'`, flags
+"height": 720, "user", "fps", "stream"}` first, then binary pictures (`'F'`, flags
 (1: whole), width, height, the number of parts, a sequence number, then
 each part's x, y, w, h, length and JPEG; little-endian), `{"type":
 "stats", "fps", "kbps", "ms"}` every second, `{"type": "pong", "c"}`, and
 `{"type": "error", "message"}` before a close. From the browser, as JSON:
-`{"t": "ack", "seq"}`, `{"t": "opts", "scale": 1|2, "quality": 10..95}`,
+`{"t": "ack", "seq"}`, `{"t": "opts", "scale": 1|2, "quality": 10..95,
+"pictures": true|false}` (false: no pictures while the page plays the
+video stream; the hello's `"stream"` says there is one),
 `{"t": "ping", "c"}`, and the input, in screen pixels:
 `{"t": "move", "x", "y"}`, `{"t": "btn", "b": 0|1|2, "down"}` (left,
 middle, right: right opens the UI's menu), `{"t": "wheel", "n"}` (notches,
@@ -1212,7 +1239,7 @@ Errors are `{"error": "…"}`; validation errors add a list:
 | `GET /api/v1/status` | Platform, uptime, configuration generation, one entry per camera. |
 | `GET /api/v1/config` | The configuration in force, passwords redacted. |
 | `PUT /api/v1/config` | Replace the whole configuration. Sections and keys it omits get their defaults. |
-| `GET /api/v1/config/<section>` | One section (`mode`, `cameras`, `record`, `snapshot`, `schedule`, `quota`, `nas`, `ddns`, `upnp`, `smtp`, `alarm`, `alarm_rules`, `alarm_actions`, `time`, `ui`, `display`, `live`, `api`, `discovery`, `qos`, `rtsp_server`, `onvif_server`, `netip_server`). |
+| `GET /api/v1/config/<section>` | One section (`mode`, `cameras`, `record`, `snapshot`, `schedule`, `quota`, `nas`, `ddns`, `upnp`, `smtp`, `alarm`, `alarm_rules`, `alarm_actions`, `time`, `ui`, `display`, `live`, `api`, `discovery`, `qos`, `rtsp_server`, `onvif_server`, `netip_server`, `web`, `zero_channel`). |
 | `PUT /api/v1/config/<section>` | Replace one section; the others stay. |
 | `GET /api/v1/schema` | Every setting: type, default, limits, label, help. |
 | `GET /api/v1/ws` | WebSocket: pushed status, events, alarms and configuration changes. |
@@ -1247,6 +1274,7 @@ Errors are `{"error": "…"}`; validation errors add a list:
 | `GET /api/v1/record/…` | The recordings: status, days, spans, events, MSE pieces, export ([Recordings](#recordings)). |
 | `… /api/v1/backup/…` | Video backups to the recorder's disks and shares: destinations, search, jobs ([Video backup](#video-backup)). |
 | `GET /api/v1/logs/...` | The alarm, operation and system logs ([Logs](#logs)). |
+| `GET /api/v1/system/zero_stream` | The zero channel's video stream ([Zero channel](#zero-channel)): `state` `off`, `running`, `unsupported`, `failed` or `over budget` (with `why`); running, its `codec`, `width`, `height`, `fps`, `kbps`, the pictures and bytes since it started, `fps_now`, `kbps_now`, `clients`, `rtsp` (`/ch0`). |
 | `GET /api/v1/system/mode` | The recorder's Mode: the one in force and every one the platform can run ([Mode](#mode)). |
 | `PUT /api/v1/system/mode` | Apply a mode (the cameras move, the memory split, a reboot), or with `dry_run` say what it would do. |
 
@@ -1806,6 +1834,38 @@ memory (`memory_split`): the media memory the mode allocates (on
 hi3520dv200 worked out from what its drivers take, measured; every
 sub-stream and the snapshot channel counted) and a small margin, in whole
 MB, and the rest Linux's; `reboots`: applying reboots (a managed system).
+With the zero channel's video stream on (`zero_channel.stream`), the
+answer has `zero_stream` (its `width`, `height`, `fps`), each mode a
+`zero_stream` boolean, whether the stream runs beside it (on a DVR it
+takes encoder time and media memory from the analog inputs), and
+`zero_stream_why` where it does not; `media_mb` counts the stream (only
+while it is on: the split reserves what the mode needs). `platform.media_mb`
+is the split in force. When the stream was switched on under a split made
+without it and that split is short of the mode with it, the stream stays
+off (`over budget`, its `why` saying so) rather than run past the media
+memory set aside: `zero_stream.fits` is false, `zero_stream.split_needed`
+gives the `media_mb` and `linux_mb` that applying the mode in force again
+sets, and the current mode's `split_changes` is true. Applying it again
+(`PUT` with its own `id`; the Mode page offers it) makes the room and
+reboots. A mode in force that leaves the encoder no room keeps the stream
+off too.
+
+`auto_split`, where the platform splits its memory through osmem on a
+system vigild manages: what the check at start did (`mode.auto_split`,
+[architecture.md](architecture.md#mode-and-capabilities)). `state`: `off`
+(switched off), `checking`, `fits` (the split in force is the mode's),
+`set_at_start` (in force, and vigild set it at a start), `rebooting` (just
+set: the recorder restarts in a moment), `not_taken` (set at a start
+before and still not in force: U-Boot does not pass osmem on; not set
+again), `failed` (not set: no `fw_setenv`, a write failed, `bootargs` with
+a fixed `mem=`, too little RAM); `linux_mb` and `media_mb` the mode's
+split, `booted_linux_mb` the kernel's `mem=` this boot, `mode` its name,
+`message` in words:
+
+```json
+"auto_split": { "state": "set_at_start", "linux_mb": 176, "media_mb": 80, "booted_linux_mb": 176,
+                "mode": "4 channels", "message": "Linux 176 MB, video 80 MB, as mode 4 channels needs; set at first start" }
+```
 
 ### `PUT /api/v1/system/mode`
 

@@ -78,6 +78,13 @@ const char *sys_root(void);
 /* `path` (absolute) under the root, into `buf`. Returns buf. */
 char *sys_path(char *buf, size_t cap, const char *path);
 
+/* fw_printenv or fw_setenv, into `out`: on the device the bare name (the
+ * runner's PATH). Under a test's root (sys_set_root) that root's own copy,
+ * and when the root has none a path inside it that does not exist, so the
+ * run fails: never the host's, whose u-boot-tools would read and write the
+ * build machine's real environment. Returns out. */
+const char *sys_uboot_tool(const char *name, char *out, size_t cap);
+
 /* May vigild change this system? OpenIPC firmware (/etc/os-release names
  * an OPENIPC_VERSION), or any system once sys_set_root or
  * sys_set_managed(1) said so. */

@@ -23,11 +23,13 @@ set(VIGIL_PLATFORM_SOURCES
   ${_hi}/common/hi_display.c
   ${_hi}/common/hal_ui_hifb.c
   ${_hi}/common/hi_pic.c
+  ${_hi}/common/hi_mmz.c
   ${_hi}/common/hi_tlv320aic31.c
   ${_hi}/hi3520dv200/hal_hi3520dv200.c
   ${_hi}/hi3520dv200/hi_video_pipe.c
   ${_hi}/hi3520dv200/venc_reader.c
-  ${_hi}/hi3520dv200/hi_dvr_plan.c)
+  ${_hi}/hi3520dv200/hi_dvr_plan.c
+  ${_hi}/hi3520dv200/hi_zero.c)
 set(VIGIL_PLATFORM_INCLUDES ${HI3520DV200_TOOLCHAIN_SDK}/sdk/include ${_hi}/common ${_hi}/hi3520dv200
     ${CMAKE_SOURCE_DIR}/src/platform/afe)
 # The analog decoder chips through vigil's own front end (docs/afe.md).

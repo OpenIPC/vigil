@@ -10,6 +10,11 @@
 #define BAND     4                  /* block rows per band */
 #define GAP      2                  /* clean blocks a part bridges rather than split */
 #define FULL_PCT 50                 /* past this many changed, the whole picture */
+/* ... with the platform's JPEG encoder: a camera's tile of a quad view
+ * moving is a quarter of the screen, which in software goes as bands of
+ * parts; the hardware takes the whole picture for less CPU than those
+ * bands cost, at more bytes on the wire. */
+#define FULL_PCT_HW 20
 #define PARTS_MAX 256
 
 int kvm_enc_init(kvm_enc_t *e, unsigned w, unsigned h)
@@ -136,7 +141,7 @@ int kvm_enc_frame(kvm_enc_t *e, const jpeg_planes_t *pic, int quality, unsigned 
     if (!changed) return 0;
 
     static __thread part_t parts[PARTS_MAX];
-    int n, full = !e->have || changed * 100 > bw * bh * FULL_PCT;
+    int n, full = !e->have || changed * 100 > bw * bh * (e->hw ? FULL_PCT_HW : FULL_PCT);
     if (full) {
         parts[0] = (part_t){ 0, 0, e->w, e->h };
         n = 1;
@@ -151,8 +156,24 @@ int kvm_enc_frame(kvm_enc_t *e, const jpeg_planes_t *pic, int quality, unsigned 
         size_t at = b.len;
         if (jpeg_buf_reserve(&b, KVM_PART_HEADER) < 0) goto oom;
         b.len += KVM_PART_HEADER;
-        long jl = jpeg_encode(pic, parts[i].x, parts[i].y, parts[i].w, parts[i].h, quality, &b);
-        if (jl < 0) goto oom;
+        long jl = -1;
+        unsigned char *hj = NULL;
+        size_t hl = 0;
+        if (full && e->hw && e->hw(pic, quality, &hj, &hl) == 0) {
+            if (jpeg_buf_reserve(&b, hl) < 0) {
+                free(hj);
+                goto oom;
+            }
+            memcpy(b.p + b.len, hj, hl);
+            b.len += hl;
+            free(hj);
+            jl = (long)hl;
+            ++e->n_hw;
+        } else {
+            jl = jpeg_encode(pic, parts[i].x, parts[i].y, parts[i].w, parts[i].h, quality, &b);
+            if (jl < 0) goto oom;
+            ++e->n_sw;
+        }
         put16(b.p + at, parts[i].x);
         put16(b.p + at + 2, parts[i].y);
         put16(b.p + at + 4, parts[i].w);

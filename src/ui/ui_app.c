@@ -473,6 +473,9 @@ void ui_app_refresh(void)
     char clk[48];
     clock_text(clk, sizeof clk);
     if (strcmp(clk, lv_subject_get_string(&ui_subj_clock))) lv_subject_copy_string(&ui_subj_clock, clk);
+    char mode[48];
+    if (g_model->modes && g_model->modes->auto_split && g_model->modes->auto_split(mode, sizeof mode))
+        ui_toast(UI_TOAST_WARN, "%s %s: %s", TR(S_AUTO_SPLIT), mode, TR(S_RESTARTING));
     ui_fwup_tick();
     scale_sync();
 }
