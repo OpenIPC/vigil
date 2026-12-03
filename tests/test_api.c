@@ -499,8 +499,11 @@ static void test_rtsp_server_paths(void)
 /* Recordings' URLs, their times and the PLAY's Range. */
 static void test_rtsp_server_play(void)
 {
-    /* 2026-11-30 10:15:00 UTC */
+    /* 2026-11-30 10:15:00 UTC; the times without a zone (Dahua's, below)
+     * are the recorder's local time: UTC here, whatever the machine's */
     const uint64_t T = 1796033700ull * 1000000;
+    setenv("TZ", "UTC", 1);
+    tzset();
     static const struct {
         const char *url;
         int play, ch, sub;
