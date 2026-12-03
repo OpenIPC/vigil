@@ -13,6 +13,7 @@ typedef struct {
     size_t   len, cap;
     uint32_t acc;                   /* bits not yet written, MSB first */
     int      nacc;
+    int      failed;                /* a byte could not be written: the picture is not whole */
 } bits_t;
 
 static int put_byte(bits_t *b, uint8_t v)
@@ -20,7 +21,10 @@ static int put_byte(bits_t *b, uint8_t v)
     if (b->len + 1 > b->cap) {
         size_t c = b->cap ? b->cap * 2 : 4096;
         uint8_t *n = realloc(b->p, c);
-        if (!n) return -1;
+        if (!n) {
+            b->failed = 1;
+            return -1;
+        }
         b->p = n;
         b->cap = c;
     }
@@ -166,8 +170,12 @@ int fake_h264_frame(const fake_pic_t *pic, unsigned idr_id, uint8_t **out, size_
         }
     trailing(&r);
     nal_out(&o, 3, 5, &r);
+    int failed = r.failed || o.failed;
     free(r.p);
-    if (!o.p) return -1;
+    if (failed || !o.p) {
+        free(o.p);
+        return -1;
+    }
     *out = o.p;
     *len = o.len;
     return 0;
