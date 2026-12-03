@@ -581,10 +581,10 @@ static void scan_text(maint_t *m)
 }
 
 /* The cameras of `cams` as "CAM1, CAM3". */
-static void cams_list(unsigned cams, char *out, size_t cap)
+static void cams_list(uint64_t cams, char *out, size_t cap)
 {
     out[0] = 0;
-    for (int c = 0; c < 32; ++c)
+    for (int c = 0; c < 64; ++c)
         if (cams >> c & 1) {
             size_t l = strlen(out);
             snprintf(out + l, cap - l, "%sCAM%d", l ? ", " : "", c + 1);
@@ -594,7 +594,7 @@ static void cams_list(unsigned cams, char *out, size_t cap)
 /* What a stop of recording onto the disk does to the cameras, a sentence. */
 static void cams_effect(const ui_scan_impact_t *im, char *out, size_t cap)
 {
-    char a[160], b[160];
+    char a[320], b[320];
     cams_list(im->stop_cams, a, sizeof a);
     cams_list(im->move_cams, b, sizeof b);
     out[0] = 0;
@@ -718,12 +718,12 @@ static void confirm_go_cb(lv_event_t *e)
 static void confirm_show(maint_t *m)
 {
     const ui_disk_t *d = disk(m, m->cur);
-    char size[24], t[1400];
+    char size[24], t[1800];
     ui_set_size_text(d ? d->size : 0, size, sizeof size);
     const char *model = m->smart_ok && m->smart->available ? m->smart->model : d ? d->model : "";
     const char *serial = m->smart_ok && m->smart->available && m->smart->serial[0] ? m->smart->serial : NULL;
     const ui_scan_impact_t *im = &m->impact;
-    char eff[400] = "", rec[600] = "";
+    char eff[720] = "", rec[1000] = "";
     cams_effect(im, eff, sizeof eff);
     if (im->recorded)
         snprintf(rec, sizeof rec, "\nRecording onto it stops now.%s", eff);
@@ -751,7 +751,7 @@ static void ask_cb(lv_event_t *e)
 static void ask_pause(maint_t *m, int mode)
 {
     m->ask_mode = mode;
-    char eff[400], t[800];
+    char eff[720], t[1200];
     cams_effect(&m->impact, eff, sizeof eff);
     snprintf(t, sizeof t, "%s is recorded onto. Pause recording onto it during the %s?", m->cur,
              mode == UI_SCAN_VERIFY ? "verify" : "read");

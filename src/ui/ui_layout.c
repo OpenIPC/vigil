@@ -2,7 +2,7 @@
 /* ui_layout.c — live view geometry (see ui_layout.h). */
 #include "ui_layout.h"
 
-const int ui_layouts[] = { 1, 4, 8, 9, 16, 32, 64 };
+const int ui_layouts[] = { 1, 4, 8, 9, 16, 25, 32, 36, 64 };
 const int ui_n_layouts = (int)(sizeof ui_layouts / sizeof ui_layouts[0]);
 
 /* 8: windows as (column, row, columns, rows) of a 4 x 4 grid. */
@@ -20,7 +20,9 @@ static int grid_of(int layout, int *cols, int *rows)
     case 8:  *cols = *rows = 4; return 1;
     case 9:  *cols = *rows = 3; return 1;
     case 16: *cols = *rows = 4; return 1;
+    case 25: *cols = *rows = 5; return 1;
     case 32: *cols = 8; *rows = 4; return 1;
+    case 36: *cols = *rows = 6; return 1;
     case 64: *cols = *rows = 8; return 1;
     }
     return 0;
@@ -40,7 +42,9 @@ const char *ui_layout_name(int layout)
     case 8:  return "1+7";
     case 9:  return "3x3";
     case 16: return "4x4";
+    case 25: return "5x5";
     case 32: return "8x4";
+    case 36: return "6x6";
     case 64: return "8x8";
     }
     return "?";

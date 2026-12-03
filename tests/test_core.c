@@ -1827,7 +1827,7 @@ static void test_config_file(void)
           strstr(raw, "  # is recorded into the pool. Kept so that older files load. 10..3600,\n"
                       "  # default 60.\n  segment: 300\n") &&
           strstr(raw, "  # pool is made; a pool keeps its own. 4..1024, default 256.\n  chunk_mb: 256\n") &&
-          strstr(raw, "# Cameras: In tile order: the first is CAM1. At most 16. Each one:\n#   protocol: Protocol.") &&
+          strstr(raw, "# Cameras: In tile order: the first is CAM1. At most 36. Each one:\n#   protocol: Protocol.") &&
           strstr(raw, "\n  listen: \"0.0.0.0:8080\"\n") && strstr(raw, "not kept"),
           "YAML with the help as comments:\n%s", raw ? raw : "");
     free(raw);
@@ -5113,7 +5113,7 @@ static void test_alarms(void)
     /* The schema: a rule's checks. */
     schema_errors_t errs = { 0 };
     const char *bad = "[{\"source\":\"motion\",\"mon\":\"AX\"},{\"source\":\"flood\"},"
-                      "{\"source\":\"motion\",\"record_cameras\":\"1,17\"}]";
+                      "{\"source\":\"motion\",\"record_cameras\":\"1,37\"}]";
     cJSON *j = cJSON_Parse(bad);
     static vigil_config_t c3;
     config_defaults(&c3);
@@ -5270,6 +5270,16 @@ static void test_rec_policies(void)
               q[0].bytes[1] == 2000000000ull && q[0].age[1] == 30 * 86400 && q[1].cams == 0x10 &&
               q[1].bytes[0] == 1000000000ull && !q[2].cams && rsc.pool.sub_share == 30,
           "shared per-stream quotas (CAM3 the first's) and the sub-streams' share reach the store");
+    /* the same past camera 32: the first quota's mask is 64 bits wide */
+    e = (schema_errors_t){ 0 };
+    config_defaults(&c);
+    doc = cJSON_Parse("{\"quota\":[{\"name\":\"a\",\"cameras\":\"1,36\",\"max_gb\":1},"
+                      "{\"name\":\"b\",\"cameras\":\"2,36\",\"max_gb\":1}]}");
+    CHECK(schema_from_json(&config_schema, doc, &c, 1, &e) == 0, "two quotas with CAM36: %s", e.n ? e.e[0].msg : "");
+    cJSON_Delete(doc);
+    config_to_store(&c, &rsc);
+    CHECK(q[0].cams == (0x1 | 1ull << 35) && q[1].cams == 0x2, "CAM36 in two quotas is the first's (%llx %llx)",
+          (unsigned long long)q[0].cams, (unsigned long long)q[1].cams);
     e = (schema_errors_t){ 0 };
     doc = cJSON_Parse("{\"schedule\":[{\"camera\":1,\"mon\":\"CCX\"}]}");
     CHECK(schema_from_json(&config_schema, doc, &c, 1, &e) < 0 && e.n && !strcmp(e.e[0].path, "schedule[0].mon"),

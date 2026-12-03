@@ -298,7 +298,7 @@ static void sources(ai_sources_t *src)
     src->snap_dir = src->snap_dir ? g_snap_dir : NULL;
 }
 
-static int search(unsigned cams, unsigned types, long long from, long long to, ui_ai_event_t *out, int max)
+static int search(uint64_t cams, unsigned types, long long from, long long to, ui_ai_event_t *out, int max)
 {
     ai_sources_t src;
     sources(&src);
@@ -323,7 +323,7 @@ static int search(unsigned cams, unsigned types, long long from, long long to, u
     return n;
 }
 
-static int plates(unsigned cams, const char *match, long long from, long long to, ui_ai_plate_t *out, int max)
+static int plates(uint64_t cams, const char *match, long long from, long long to, ui_ai_plate_t *out, int max)
 {
     ai_sources_t src;
     sources(&src);
@@ -348,9 +348,10 @@ static int plates(unsigned cams, const char *match, long long from, long long to
     return n;
 }
 
-_Static_assert(UI_BAK_EV_TYPES == REC_EV_TYPES && UI_AI_BUCKETS == AI_BUCKETS_MAX, "ui_ai_stats_t follows ai_events.h");
+_Static_assert(UI_BAK_EV_TYPES == REC_EV_TYPES && UI_AI_BUCKETS == AI_BUCKETS_MAX && UI_AI_CAMS == AI_CAMS && UI_REC_CAMS == REC_CAMS,
+               "ui_ai_stats_t follows ai_events.h");
 
-static int stats(unsigned cams, long long from, long long to, int bucket_s, ui_ai_stats_t *out)
+static int stats(uint64_t cams, long long from, long long to, int bucket_s, ui_ai_stats_t *out)
 {
     ai_stats_t *st = malloc(sizeof *st);
     if (!st) return -1;

@@ -45,7 +45,7 @@ typedef struct {
     alarm_entry_t e;                /* e.id 0: never listed */
     int      listed;
     time_t   fired_at;              /* the actions last ran (the cooldown's start); 0 never */
-    uint32_t rec_mask;              /* the channels its record action keeps recording */
+    uint64_t rec_mask;              /* the channels its record action keeps recording */
     int      center;                /* its stop goes to the alarm center too */
     int      buzz;
     time_t   buzz_until;            /* 0: no limit */
@@ -84,6 +84,19 @@ static char   g_mail_subject[96];
 static pthread_t     g_thread;
 static volatile int  g_thread_stop;
 static int           g_thread_up, g_sub = -1, g_plate_sub = -1;
+
+/* Zero `n` bytes at `p`, writing only if they are not zero already: the
+ * table (~160 KiB at 36 channels) is still untouched at the first start,
+ * and writing it would make all of it resident on a 40 MiB board. */
+static void zero_unwritten(void *p, size_t n)
+{
+    const unsigned char *b = p;
+    for (size_t i = 0; i < n; ++i)
+        if (b[i]) {
+            memset(p, 0, n);
+            return;
+        }
+}
 
 /* ---- reports -------------------------------------------------------------------------- */
 
@@ -309,16 +322,16 @@ static void mail_add(const akey_t *k, time_t t, const char *who)
     }
 }
 
-static uint32_t channel_mask(const char *list)
+static uint64_t channel_mask(const char *list)
 {
-    uint32_t m = 0;
+    uint64_t m = 0;
     for (const char *p = list; *p;) {
         while (*p == ',' || *p == ' ') ++p;
         if (!*p) break;
         char *end;
         long n = strtol(p, &end, 10);
         if (end == p) break;
-        if (n >= 1 && n <= CHANNEL_MAX) m |= 1u << (n - 1);
+        if (n >= 1 && n <= CHANNEL_MAX) m |= 1ull << (n - 1);
         p = end;
     }
     return m;
@@ -376,7 +389,7 @@ static void start(akey_t *k, int src, int ch, time_t t, const char *detail, time
         acts |= ALARM_ACT_BUZZER;
     }
     if (rule->record && g_ops.record) {
-        k->rec_mask = (ch >= 0 ? 1u << ch : 0) | channel_mask(rule->record_cameras);
+        k->rec_mask = (ch >= 0 ? 1ull << ch : 0) | channel_mask(rule->record_cameras);
         if (k->rec_mask) acts |= ALARM_ACT_RECORD;
     }
     if (rule->snapshot && g_ops.snapshot && ch >= 0) {
@@ -424,7 +437,7 @@ static void stop(akey_t *k, time_t t, todo_t *todo)
     k->e.end = t;
     hist_add(k, ALARM_REC_STOP, t, NULL);
     for (int c = 0; c < CHANNEL_MAX; ++c)
-        if (k->rec_mask & (1u << c)) {
+        if (k->rec_mask & (1ull << c)) {
             deferred_t *d = todo_add(todo, D_RECORD);
             if (d) {
                 d->ch = c;
@@ -527,7 +540,7 @@ void alarm_process(time_t now)
             if (k->buzz && !k->e.acked && (k->e.active || k->e.latched) && (!k->buzz_until || now < k->buzz_until))
                 buzz = 1;
             for (int ch = 0; k->e.active && ch < CHANNEL_MAX; ++ch)
-                if (k->rec_mask & (1u << ch)) {
+                if (k->rec_mask & (1ull << ch)) {
                     deferred_t *d = todo_add(&todo, D_RECORD);
                     if (d) {
                         d->ch = ch;
@@ -638,7 +651,7 @@ void alarm_reset(void)
     g_dropped = 0;
     pthread_mutex_unlock(&g_qlock);
     pthread_mutex_lock(&g_lock);
-    memset(g_key, 0, sizeof g_key);
+    zero_unwritten(g_key, sizeof g_key);
     memset(g_hist, 0, sizeof g_hist);
     g_seq = 0;
     g_ui_w = g_ui_r = 0;

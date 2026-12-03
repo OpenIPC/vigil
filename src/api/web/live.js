@@ -239,7 +239,7 @@
     function channels() { return (VG.status && VG.status.channels) || []; }
     function count() {
       const s = VG.status;
-      return Math.max(channels().length, s && s.platform ? Math.min(s.platform.max_channels || 0, 16) : 0, 1);
+      return Math.max(channels().length, s && s.platform ? s.platform.max_channels || 0 : 0, 1);
     }
     function pages() { return Math.max(1, Math.ceil(count() / layout)); }
     function setLayout(n) { layout = n; page = 0; VG.store('layout', n); big = null; build(); }

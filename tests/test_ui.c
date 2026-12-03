@@ -2545,7 +2545,7 @@ static int           g_fb_ejects, g_fb_cancels;
 
 static int fb_available(void) { return g_fb_avail; }
 
-static int fb_days(unsigned cams, int stream, int y, int m, uint32_t *mask)
+static int fb_days(uint64_t cams, int stream, int y, int m, uint32_t *mask)
 {
     (void)stream;
     *mask = y == 2026 && m == 11 && (cams & 3) ? 0x3F80000u : 0;    /* the 20th to the 26th */
@@ -2562,7 +2562,7 @@ static int fb_add(ui_bak_row_t *out, int n, int max, int cam, unsigned long long
     return n + 1;
 }
 
-static int fb_search(unsigned cams, int stream, unsigned long long from, unsigned long long to, unsigned events,
+static int fb_search(uint64_t cams, int stream, unsigned long long from, unsigned long long to, unsigned events,
                      ui_bak_row_t *out, int max)
 {
     (void)stream;
@@ -9921,8 +9921,8 @@ static void test_layout_kept(void)
     CHECK(rect_is(0, 0, 0, 320, 180) && !strcmp(live_cfg(), "8x8 9"), "8x8 on 16 channels: 4x4, its one page");
     j = "{\"layout\":\"3x3\",\"page\":0}";
     CHECK(config_put_json("live", j, strlen(j), &e) == CONFIG_EINVAL, "PUT live page 0 ...");
-    j = "{\"layout\":\"5x5\"}";
-    CHECK(config_put_json("live", j, strlen(j), &e) == CONFIG_EINVAL, "... and 5x5 are refused");
+    j = "{\"layout\":\"7x7\"}";
+    CHECK(config_put_json("live", j, strlen(j), &e) == CONFIG_EINVAL, "... and 7x7 are refused");
     run(300);
     CHECK(!strcmp(live_cfg(), "8x8 9") && rect_is(0, 0, 0, 320, 180), "nothing changed");
 
@@ -12304,7 +12304,7 @@ static int fake_ai_image(unsigned long long id, ui_ai_image_t *o)
 }
 
 /* Nine events of the fake day (2026-11-26, the clock 14:32:05 UTC). */
-static int fake_ai_search(unsigned cams, unsigned types, long long from, long long to, ui_ai_event_t *out, int max)
+static int fake_ai_search(uint64_t cams, unsigned types, long long from, long long to, ui_ai_event_t *out, int max)
 {
     static const struct { int ago, cam, type, dur, rec, log; const char *snap; } E[] = {
         { 60, 1, 2, 4000, 1, 0, "ch01_20261126-143105-000_human.jpg" }, { 300, 1, 1, 12000, 1, 0, "" },
@@ -12315,7 +12315,7 @@ static int fake_ai_search(unsigned cams, unsigned types, long long from, long lo
     int n = 0;
     for (size_t i = 0; i < sizeof E / sizeof E[0]; ++i) {
         long long t = (long long)g_now - E[i].ago;
-        if (t < from || t >= to || (cams && !(cams & (1u << (E[i].cam - 1)))) || (types && !(types & (1u << E[i].type))))
+        if (t < from || t >= to || (cams && !(cams & (1ull << (E[i].cam - 1)))) || (types && !(types & (1u << E[i].type))))
             continue;
         if (n < max) {
             ui_ai_event_t *o = &out[n];
@@ -12339,7 +12339,7 @@ static int fake_ai_search(unsigned cams, unsigned types, long long from, long lo
 
 /* Licence plates of the fake day, as cameras wrote them (Cyrillic, one
  * Latin), matched and drawn as the bridge does (plate_match, plate_latin). */
-static int fake_ai_plates(unsigned cams, const char *match, long long from, long long to, ui_ai_plate_t *out, int max)
+static int fake_ai_plates(uint64_t cams, const char *match, long long from, long long to, ui_ai_plate_t *out, int max)
 {
     static const struct { int ago, cam; const char *text, *cc; int conf, rec; const char *snap; } P[] = {
         { 120, 2, "\xd0\x90" "123" "\xd0\x92\xd0\xa1" " 77", "RU", 94, 1, "ch02_20261126-143005-000_plate.jpg" },
@@ -12374,7 +12374,7 @@ static int fake_ai_plates(unsigned cams, const char *match, long long from, long
     return n;
 }
 
-static int fake_ai_stats(unsigned cams, long long from, long long to, int bucket_s, ui_ai_stats_t *st)
+static int fake_ai_stats(uint64_t cams, long long from, long long to, int bucket_s, ui_ai_stats_t *st)
 {
     memset(st, 0, sizeof *st);
     st->bucket_s = bucket_s;
@@ -12384,7 +12384,7 @@ static int fake_ai_stats(unsigned cams, long long from, long long to, int bucket
     for (int b = 0; b <= n; ++b) st->start[b] = from + (long long)b * bucket_s;
     for (int b = 0; b < n; ++b) {
         for (int cam = 1; cam <= 2; ++cam) {
-            if (cams && !(cams & (1u << (cam - 1)))) continue;
+            if (cams && !(cams & (1ull << (cam - 1)))) continue;
             unsigned m = (unsigned)((b * 7 + cam * 3) % 11), p = (unsigned)((b * 5 + cam) % 6), v = (unsigned)(b % 4),
                      l = (unsigned)(b % 3 == 0);
             st->by_bucket[b][1] += m;
@@ -12397,7 +12397,7 @@ static int fake_ai_stats(unsigned cams, long long from, long long to, int bucket
             st->by_cam[cam][5] += l;
         }
     }
-    for (int cam = 1; cam <= 16; ++cam)
+    for (int cam = 1; cam <= UI_AI_CAMS; ++cam)
         for (int t = 0; t < UI_BAK_EV_TYPES; ++t) {
             st->total[t] += st->by_cam[cam][t];
             st->events += st->by_cam[cam][t];

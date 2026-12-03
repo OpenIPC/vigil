@@ -52,6 +52,7 @@ typedef struct {
     /* the queue (qmu) */
     qitem_t         *head, *tail;
     uint32_t         qbytes, qmax;
+    int              rated;             /* qmax from the measured rate, not the streams */
     uint64_t         in_bytes, dropped;
     size_t           qpre;              /* flushed pre-record items not yet taken (not in qbytes) */
     pthread_cond_t   qcond;
@@ -116,14 +117,31 @@ static struct {
     tgt_t           t[REC_TARGETS];
     rec_pool_t     *members[REC_TARGETS];
     rec_pool_t      view;
-} g = { .once = PTHREAD_ONCE_INIT, .ev_sub = -1, .pl_sub = -1 };
+} g = { .once = PTHREAD_ONCE_INIT };    /* the rest set in init_once: zeroes keep
+                                          * this out of the binary (it is ~1 MiB) */
 
 static int  on_chunk(void *user, rec_pool_t *p, int cam, int stream);
+
+/* Until the rate is known (20 s): a MiB a stream routed to `t`, so that
+ * cameras connecting together are not cut. 36 at once overflowed the
+ * 4 MiB floor (measured on a J6412: each dropped to its next keyframe,
+ * twice). Under qmu, and as a stream is routed, before its first AU. */
+static void start_qmax(tgt_t *t)
+{
+    if (t->rated) return;
+    unsigned streams = 0;
+    for (int l = 0; l < LANES; ++l)
+        for (int c = 0; c < REC_CAMS; ++c)
+            for (int st = 0; st < REC_STREAMS; ++st) streams += g.route[l][c][st] == t->slot;
+    uint32_t q = streams > REC_QUEUE_START_MAX >> 20 ? REC_QUEUE_START_MAX : streams << 20;
+    t->qmax = q < REC_QUEUE_MIN ? REC_QUEUE_MIN : q;
+}
 
 static void init_once(void)
 {
     pthread_mutex_init(&g.qmu, NULL);
     pthread_cond_init(&g.done, NULL);
+    g.ev_sub = g.pl_sub = -1;
     memset(g.route, -1, sizeof g.route);
     memset(g.cam_group, -1, sizeof g.cam_group);
     for (int i = 0; i < REC_TARGETS; ++i) {
@@ -420,6 +438,7 @@ static int lane_put(int lane, int cam, int stream, int key, int discont, qitem_t
         }
         *r = (int8_t)t;
         ss->drop = 0;
+        start_qmax(&g.t[t]);
     }
     tgt_t *t = &g.t[*r];
     uint32_t out = it->au.len;
@@ -517,6 +536,7 @@ static void pre_lane(int lane, int cam, int stream, qitem_t *it)
         }
         *r = (int8_t)t;
         ss->drop = 0;
+        start_qmax(&g.t[t]);
     }
     tgt_t *t = &g.t[*r];
     uint32_t out = it->af ? it->af->len : it->au.len;
@@ -1126,6 +1146,9 @@ static void *writer_main(void *arg)
     unsigned applied = 0;
     time_t rate_at = 0;
     uint64_t rate_in = 0;
+    pthread_mutex_lock(&g.qmu);
+    t->rated = 0;
+    pthread_mutex_unlock(&g.qmu);
     /* The watchdog's (health.h): a disk that stops answering stops this
      * loop in the kernel, and the board is reset. */
     char hname[HEALTH_NAME];
@@ -1262,11 +1285,13 @@ static void *writer_main(void *arg)
         }
         pthread_mutex_lock(&g.qmu);
         commands(t);
+        start_qmax(t);                  /* streams routed elsewhere since */
         if (now - rate_at >= 10) {
             /* ~10 s of what comes in, within bounds */
             if (rate_at) {
                 uint64_t q = (in - rate_in) / (uint64_t)(now - rate_at) * 10;
                 t->qmax = q < REC_QUEUE_MIN ? REC_QUEUE_MIN : q > REC_QUEUE_MAX ? REC_QUEUE_MAX : (uint32_t)q;
+                t->rated = 1;
             }
             rate_at = now;
             rate_in = in;
@@ -1319,7 +1344,7 @@ static void normalize(rec_store_cfg_t *c)
     if (!c->n_groups) {
         c->n_groups = 1;
         snprintf(c->groups[0].name, sizeof c->groups[0].name, "main");
-        c->groups[0].cams = (uint32_t)((1ull << REC_CAMS) - 1);
+        c->groups[0].cams = (1ull << REC_CAMS) - 1;
         for (int i = 0; i < c->n_targets; ++i) c->targets[i].group = 0;
     }
     for (int i = 0; i < c->n_targets; ++i)
@@ -1731,7 +1756,7 @@ static void target_status(int slot, rec_target_status_t *o)
     o->dropped = t->dropped;
     for (int c = 0; c < REC_CAMS; ++c)
         for (int l = 0; l < LANES; ++l)
-            if (g.route[l][c][0] == slot) o->writing |= 1u << c;
+            if (g.route[l][c][0] == slot) o->writing |= 1ull << c;
     o->writing = rec_ids_bits_chan(o->writing);
     int used = t->used;
     pthread_mutex_unlock(&g.qmu);
@@ -1800,7 +1825,7 @@ int rec_store_groups(rec_group_status_t *out, int max)
         snprintf(o->name, sizeof o->name, "%s", g.groups[i].name);
         o->redundant = g.group_redundant[i];
         for (int c = 0; c < REC_CAMS; ++c)
-            if (g.cam_group[o->redundant ? LANE_COPY : LANE_MAIN][c] == i) o->cams |= 1u << c;
+            if (g.cam_group[o->redundant ? LANE_COPY : LANE_MAIN][c] == i) o->cams |= 1ull << c;
         o->cams = rec_ids_bits_chan(o->cams);
     }
     pthread_mutex_unlock(&g.qmu);

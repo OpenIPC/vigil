@@ -44,13 +44,16 @@
 #include "kms.h"
 #include "mosaic.h"
 
-#define MAX_CH        4                 /* quad view */
+#define MAX_CH        36                /* the 6x6 view; CHANNEL_MAX */
 #define COMPOSE_HZ    30
 /* Pictures a channel holds beyond what its decoder references: the one in
  * the mosaic's slot, the one being composed into each mosaic, one in hand. */
 #define EXTRA_FRAMES  4
 
-/* The Mode (hal_mode.h): an NVR of the quad view's four channels. */
+/* The Mode (hal_mode.h): an NVR of up to 36 channels, each shown from its
+ * sub-stream in the larger grids. Measured on a J6412 with an earlier
+ * revision of this file: 36 sub-streams at 25 fps decode with the GPU's
+ * video engine a fifth busy. Only 4 has run on this code. */
 static const char *const k_verified[] = { "4xip", NULL };
 static const hal_mode_budget_t g_mode_budget = { .ip_max = MAX_CH, .channels_max = MAX_CH, .verified = k_verified };
 
@@ -82,6 +85,12 @@ const hal_caps_t *hal_caps(void) { return &g_caps; }
 
 /* A round's pictures for one mosaic. */
 #define LAYERS_MAX MAX_CH
+/* The most layers one VPP job composes where iHD puts them: measured on a
+ * J6412 (iHD 26.1.2), 8 or 9 layers land on their rectangles to the pixel,
+ * 16 a few pixels larger and to the right of them, 36 about 13 (a 6x6
+ * grid's pictures over its lines). More are composed a row at a time. */
+#define JOB_LAYERS 8
+#define BANDS_MAX  8
 
 typedef struct {
     VASurfaceID s;
@@ -94,6 +103,11 @@ static struct {
     VAContextID  ctx;
     VASurfaceID  mosaic[2];
     VASurfaceID  black;                 /* a black picture the mosaics' size, copied to clear */
+    /* A round of more than JOB_LAYERS: each row of pictures composed into a
+     * band of its own (the mosaics' width, the row's height), then the
+     * bands into the mosaic. Made when a row of that height first comes. */
+    VASurfaceID  band[BANDS_MAX];
+    unsigned     band_h[BANDS_MAX];
     layer_t      layer[LAYERS_MAX];
     int          nlayer;
     /* Pictures composed this round: kept until the GPU has read them
@@ -101,7 +115,9 @@ static struct {
     AVFrame     *hold[MAX_CH];
     int          nhold;
 } V = { .cfg = VA_INVALID_ID, .ctx = VA_INVALID_ID,
-        .mosaic = { VA_INVALID_SURFACE, VA_INVALID_SURFACE }, .black = VA_INVALID_SURFACE };
+        .mosaic = { VA_INVALID_SURFACE, VA_INVALID_SURFACE }, .black = VA_INVALID_SURFACE,
+        .band = { VA_INVALID_SURFACE, VA_INVALID_SURFACE, VA_INVALID_SURFACE, VA_INVALID_SURFACE,
+                  VA_INVALID_SURFACE, VA_INVALID_SURFACE, VA_INVALID_SURFACE, VA_INVALID_SURFACE } };
 
 static int va_ok(VAStatus st, const char *what)
 {
@@ -144,19 +160,19 @@ static void vpp_params(VAProcPipelineParameterBuffer *p, layer_t *l)
     p->filter_flags = VA_FILTER_SCALING_DEFAULT;
 }
 
-/* Layers `l`, `n` of them, into mosaic `buf` as one VPP job. */
-static int vpp_job(layer_t *l, int n, int buf)
+/* Layers `l`, `n` of them, into surface `target` as one VPP job. */
+static int vpp_job(const layer_t *l, int n, VASurfaceID target)
 {
     VAProcPipelineParameterBuffer p;
     VABufferID pb[LAYERS_MAX];
     int ok = 1, nb = 0;
     for (int i = 0; i < n && ok; ++i) {
-        vpp_params(&p, &l[i]);
+        vpp_params(&p, (layer_t *)&l[i]);
         ok = va_ok(vaCreateBuffer(g_dpy, V.ctx, VAProcPipelineParameterBufferType, sizeof p, 1, &p, &pb[nb]),
                    "VPP parameters");
         nb += ok;
     }
-    if (ok) ok = va_ok(vaBeginPicture(g_dpy, V.ctx, V.mosaic[buf]), "VPP begin");
+    if (ok) ok = va_ok(vaBeginPicture(g_dpy, V.ctx, target), "VPP begin");
     if (ok) {
         ok = va_ok(vaRenderPicture(g_dpy, V.ctx, pb, nb), "VPP render");
         ok &= va_ok(vaEndPicture(g_dpy, V.ctx), "VPP end");
@@ -183,19 +199,101 @@ static void vpp_compose(void *frame, const vg_rect_t *s, const vg_rect_t *d, int
     layer_add((VASurfaceID)(uintptr_t)f->data[3], s, d);
 }
 
-/* The round as one VPP job: every shown picture scaled into its
- * rectangle, the rest black (mosaic_ops_t.whole). One job, not one a tile:
- * iHD builds a whole pipeline on the CPU for each, which was a fifth of
- * vigild's CPU time with four cameras. Then the
- * engine has written the mosaic: the display may show it, and the
- * pictures it read may go back to their decoders. */
+/* Band `b` at least `h` lines high. */
+static VASurfaceID band_surface(int b, unsigned h)
+{
+    if (V.band[b] != VA_INVALID_SURFACE && V.band_h[b] == h) return V.band[b];
+    if (V.band[b] != VA_INVALID_SURFACE) vaDestroySurfaces(g_dpy, &V.band[b], 1);
+    V.band[b] = VA_INVALID_SURFACE;
+    VASurfaceAttrib at = { .type = VASurfaceAttribPixelFormat, .flags = VA_SURFACE_ATTRIB_SETTABLE,
+                           .value = { .type = VAGenericValueTypeInteger, .value.i = VA_FOURCC_NV12 } };
+    if (!va_ok(vaCreateSurfaces(g_dpy, VA_RT_FORMAT_YUV420, V.w, h, &V.band[b], 1, &at, 1), "band surface"))
+        return VA_INVALID_SURFACE;
+    V.band_h[b] = h;
+    return V.band[b];
+}
+
+/* The round's layers in rows: a layer belongs to the row whose lines it
+ * shares (the grid's rows do not overlap). 0 with the bands in `y0`, `y1`
+ * and each layer's in `of`; -1 when they are not rows of JOB_LAYERS at most
+ * (the round is then composed as one job). */
+static int bands_of(int *nb, int y0[BANDS_MAX], int y1[BANDS_MAX], int of[LAYERS_MAX])
+{
+    *nb = 0;
+    for (int i = 0; i < V.nlayer; ++i) {
+        int a = V.layer[i].dst.y, z = a + V.layer[i].dst.height, b = 0;
+        while (b < *nb && (z <= y0[b] || a >= y1[b])) ++b;
+        if (b == *nb) {
+            if (*nb == BANDS_MAX) return -1;
+            y0[b] = a;
+            y1[b] = z;
+            ++*nb;
+        } else {
+            if (a < y0[b]) y0[b] = a;
+            if (z > y1[b]) y1[b] = z;
+        }
+        of[i] = b;
+    }
+    /* a layer that widened a band may now overlap another */
+    for (int b = 0; b < *nb; ++b)
+        for (int k = b + 1; k < *nb; ++k)
+            if (y0[k] < y1[b] && y0[b] < y1[k]) return -1;
+    for (int b = 0; b < *nb; ++b) {
+        int n = 0;
+        for (int i = 0; i < V.nlayer; ++i) n += of[i] == b;
+        if (n > JOB_LAYERS) return -1;
+    }
+    return 0;
+}
+
+/* More than JOB_LAYERS: a job a row into its band, then one of the bands
+ * into the mosaic, every job within what iHD places exactly. */
+static int vpp_rows(int buf)
+{
+    int nb, y0[BANDS_MAX], y1[BANDS_MAX], of[LAYERS_MAX];
+    if (bands_of(&nb, y0, y1, of) < 0) return -1;
+    layer_t row[JOB_LAYERS], top[BANDS_MAX];
+    int sent = 0, ok = 1;
+    for (int b = 0; ok && b < nb; ++b) {
+        unsigned h = (unsigned)(y1[b] - y0[b]);
+        VASurfaceID s = band_surface(b, h);
+        if (s == VA_INVALID_SURFACE) {
+            ok = 0;
+            break;
+        }
+        int n = 0;
+        for (int i = 0; i < V.nlayer; ++i)
+            if (of[i] == b) {
+                row[n] = V.layer[i];
+                row[n].dst.y = (int16_t)(row[n].dst.y - y0[b]);
+                ++n;
+            }
+        ok = vpp_job(row, n, s);
+        sent = b + 1;                   /* a failed job may have been sent in part */
+        top[b] = (layer_t){ s, { 0, 0, (uint16_t)V.w, (uint16_t)h }, { 0, (int16_t)y0[b], (uint16_t)V.w, (uint16_t)h } };
+    }
+    if (ok && vpp_job(top, nb, V.mosaic[buf])) return 0;
+    /* The mosaic's sync does not wait for band jobs it never read: these
+     * wait here, before their pictures go back to the decoders and their
+     * bands are used again (the caller composes the round as one job). */
+    for (int b = 0; b < sent; ++b) vaSyncSurface(g_dpy, V.band[b]);
+    return -1;
+}
+
+/* The round: every shown picture scaled into its rectangle, the rest
+ * black (mosaic_ops_t.whole). As few jobs as iHD composes exactly: it
+ * builds a whole pipeline on the CPU for each, and a job a tile was a
+ * fifth of vigild's CPU time with four cameras. Then the engine has
+ * written the mosaic: the display may show it, and the pictures it read
+ * may go back to their decoders. */
 static int vpp_end(int buf)
 {
     if (!V.nlayer) {                    /* no picture shown: all black */
         vg_rect_t all = { 0, 0, (int)V.w, (int)V.h };
         layer_add(V.black, &all, &all);
     }
-    int ok = vpp_job(V.layer, V.nlayer, buf);
+    int ok = V.nlayer > JOB_LAYERS && vpp_rows(buf) == 0;
+    if (!ok) ok = vpp_job(V.layer, V.nlayer, V.mosaic[buf]);
     ok = ok && va_ok(vaSyncSurface(g_dpy, V.mosaic[buf]), "VPP sync");
     for (int i = 0; i < V.nhold; ++i) av_frame_free(&V.hold[i]);
     V.nhold = 0;
@@ -288,7 +386,7 @@ static int va_mosaics(unsigned w, unsigned h)
      * other, and new surfaces hold whatever the memory held. */
     for (int i = 0; i < 2; ++i) {
         layer_t l = { V.black, { 0, 0, (uint16_t)w, (uint16_t)h }, { 0, 0, (uint16_t)w, (uint16_t)h } };
-        if (!vpp_job(&l, 1, i) || !va_ok(vaSyncSurface(g_dpy, V.mosaic[i]), "mosaic black"))
+        if (!vpp_job(&l, 1, V.mosaic[i]) || !va_ok(vaSyncSurface(g_dpy, V.mosaic[i]), "mosaic black"))
             return -1;
     }
     for (int i = 0; i < 2; ++i) {
@@ -324,6 +422,8 @@ static void va_mosaics_free(void)
     if (V.cfg != VA_INVALID_ID) vaDestroyConfig(g_dpy, V.cfg);
     if (V.mosaic[0] != VA_INVALID_SURFACE) vaDestroySurfaces(g_dpy, V.mosaic, 2);
     if (V.black != VA_INVALID_SURFACE) vaDestroySurfaces(g_dpy, &V.black, 1);
+    for (int b = 0; b < BANDS_MAX; ++b)
+        if (V.band[b] != VA_INVALID_SURFACE) vaDestroySurfaces(g_dpy, &V.band[b], 1), V.band[b] = VA_INVALID_SURFACE;
     V.ctx = VA_INVALID_ID;
     V.cfg = VA_INVALID_ID;
     V.mosaic[0] = V.mosaic[1] = V.black = VA_INVALID_SURFACE;

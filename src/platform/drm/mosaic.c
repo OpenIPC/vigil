@@ -30,7 +30,7 @@
 #include "kms.h"
 #include "mosaic.h"
 
-#define MAX_CH 16
+#define MAX_CH 36                        /* = CHANNEL_MAX */
 
 typedef struct {
     pthread_mutex_t  lock;

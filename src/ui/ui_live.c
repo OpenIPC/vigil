@@ -174,7 +174,7 @@ typedef struct {
     ui_zoom_t   zoom;                  /* its digital zoom (obj NULL: none offered) */
 } cell_t;
 
-#define N_LAYOUTS 7                    /* ui_n_layouts */
+#define N_LAYOUTS 9                    /* ui_n_layouts */
 
 static struct {
     lv_obj_t  *scr, *grid, *clock, *summary;
@@ -238,7 +238,7 @@ static struct {
     lv_timer_t *talk_timer, *nav_timer;
     int        talk_ch, talk_latched, talk_stop_press;
     uint32_t   talk_down_ms;
-    unsigned   zoomed;                  /* channels given a zoom (model->zoom), by bit */
+    uint64_t   zoomed;                  /* channels given a zoom (model->zoom), by bit */
 } L;
 
 static int n_channels(void)
@@ -775,8 +775,8 @@ static void zoom_apply(void *u, const ui_rect_t *z)
     cell_t *c = u;
     if (c->ch < 0 || !ui_model()->zoom) return;
     ui_model()->zoom(c->ch, z);
-    if (z) L.zoomed |= 1u << c->ch;
-    else L.zoomed &= ~(1u << c->ch);
+    if (z) L.zoomed |= 1ull << c->ch;
+    else L.zoomed &= ~(1ull << c->ch);
 }
 
 /* A picture to zoom, nothing over it that has the pointer or the wheel. */
@@ -795,9 +795,9 @@ static void zoom_reset_all(void)
 {
     for (int i = 0; i < L.n_cells; ++i) ui_zoom_reset(&L.cells[i].zoom);
     for (int ch = 0; L.zoomed && ch < UI_MAX_CHANNELS; ++ch)
-        if (L.zoomed & 1u << ch) {
+        if (L.zoomed & 1ull << ch) {
             ui_model()->zoom(ch, NULL);
-            L.zoomed &= ~(1u << ch);
+            L.zoomed &= ~(1ull << ch);
         }
 }
 
@@ -2215,7 +2215,7 @@ static int recorded_on(const ui_play_src_t *src, int ch, int stream, long long a
     struct tm tm;
     localtime_r(&t, &tm);
     uint32_t m = 0;
-    if (src->days(1u << ch, stream, tm.tm_year + 1900, tm.tm_mon + 1, &m) < 0) return 0;
+    if (src->days(1ull << ch, stream, tm.tm_year + 1900, tm.tm_mon + 1, &m) < 0) return 0;
     return (m >> (tm.tm_mday - 1)) & 1;
 }
 

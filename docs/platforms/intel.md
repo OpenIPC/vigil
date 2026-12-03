@@ -15,7 +15,8 @@ cameras in software would take most of the CPU and much more power
 channel thread:  hal_dec_send -> libavcodec (vaapi) -> VA surface into the channel's slot
 compositor:      on a new picture or a moved tile, at most 30 times a
                  second, VA-VPP scales every shown picture into its tile of
-                 an NV12 "mosaic" surface (one job) -> flip onto the video plane
+                 an NV12 "mosaic" surface (one job, or one a row of tiles
+                 past 8 pictures) -> flip onto the video plane
 UI (main):       LVGL -> ARGB8888 buffer -> flip onto the UI plane above
 ```
 
@@ -28,9 +29,14 @@ UI (main):       LVGL -> ARGB8888 buffer -> flip onto the UI plane above
 - **Composition**: VA-API's video processing (VPP, iHD's composition) scales
   each picture into its tile, keeping the aspect ratio (or stretched, or
   in `display.video_aspect: fill` the middle of the frame over the whole
-  tile), into an NV12 surface the size of the screen. Every shown picture
-  goes into one job and the parts no picture covers are painted black by
-  the GPU. The mosaic is double-buffered.
+  tile), into an NV12 surface the size of the screen. Up to 8 shown
+  pictures go into one job, and the parts no picture covers are painted
+  black by the GPU. Past 8, each row of tiles is composed into a band of
+  its own and the bands into the mosaic: iHD (26.1.2, Gen11) places 8 or 9
+  layers of a job exactly, but draws 16 a few pixels larger and to the
+  right of their rectangles and 36 about 13, over the grid's lines. The
+  rows are also far cheaper: 36 cameras took the render engine from 63%
+  busy to 11%, and the package 2.4 W less. The mosaic is double-buffered.
 - **Output**: the mosaic surfaces are exported once as dmabufs and shown as
   they are (tiled, with their DRM format modifier) on the display's
   primary plane; no copy. The UI is on an overlay plane above it (ARGB8888,
@@ -153,10 +159,33 @@ cameras (1080p H.264, 1080p H.265, 2592×1920 and 2592×1944 H.265):
   alone (relative motion written into its evdev node moved the plane by
   exactly that much), and followed the mouse on the monitor.
 
+Up to 36 channels, run with an earlier revision of the 36-channel change:
+before #39's review fixes, the recording queue sized as streams are
+routed, and the band jobs synced on a failure; not run since (the Mode
+marks only 4 channels verified). Each tile from the camera's sub-stream
+(7 lab cameras' sub-streams, 640x360 to 704x576 H.264, each pulled several times through
+an RTSP relay on another machine; the main streams received, not
+decoded):
+
+| channels, layout | package | CPU (4 cores) | vigild | GPU render, video |
+|---|---|---|---|---|
+| 16, 4x4 | 6.9 W | 9.2% | 39% of a core | 8%, 12% |
+| 32, 8x4 | 7.8 W | 13.1% | 57% of a core | 10%, 18% |
+| 36, 6x6 | 8.0 W | 14.1% | 58% of a core | 11%, 20% |
+
+Every channel's decoder opened and showed pictures. Synthetic 640x360
+sub-streams at a full 25 fps (25 in 5x5, 36 in 6x6) ran too, the latter at
+10 W. Snapshots of 4x4, 5x5 and 6x6 colour bars put every picture on its
+tile's rectangle to the pixel, and on the monitor the 6x6 pictures met
+the UI's grid lines. Recording all 36 main streams at once: all
+36 recorded, with no drop to a keyframe; the first run, before the
+recording queue was sized by the streams it takes, dropped every camera
+once in the first 20 s.
+
 The zero channel's video stream and JPEGs in hardware are not written for
 this platform yet (`hal_zero_caps` says so): the mosaic and the UI would be
 blended by VPP into one NV12 surface for VA-API's encoder.
 
-Not verified yet: other Intel
-generations (the code makes no Gen11-specific choice), more than four
-channels, and the xe kernel driver.
+Not verified yet: more than 4 channels on the current code (above),
+other Intel generations (the code makes no Gen11-specific choice) and the
+xe kernel driver.
