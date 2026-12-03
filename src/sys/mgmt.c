@@ -1389,12 +1389,24 @@ int mgmt_ntp_sync(void)
 
 /* ---- reboot and shutdown --------------------------------------------------------------- */
 
-static volatile int g_power;            /* mgmt_power_t; set once, read by the main loop */
+static int g_power;                     /* mgmt_power_t; set once, read by the main loop */
 
 int mgmt_power_request(mgmt_power_t what)
 {
     if (what != MGMT_POWER_REBOOT && what != MGMT_POWER_OFF && what != MGMT_POWER_FACTORY) return MGMT_EINVAL;
     if (!sys_managed()) return MGMT_EUNMANAGED;
+    /* A reboot never takes the place of a shutdown or a factory reset
+     * already asked for: one asked for by a timer (the scheduled reboot,
+     * the split set at start) would otherwise undo the user's. The
+     * requests come from the API, the UI and the timers' threads: one at
+     * a time, the action stored last as before (logged first). */
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    pthread_mutex_lock(&lock);
+    int was = __atomic_load_n(&g_power, __ATOMIC_SEQ_CST);
+    if (what == MGMT_POWER_REBOOT && (was == MGMT_POWER_OFF || was == MGMT_POWER_FACTORY)) {
+        pthread_mutex_unlock(&lock);
+        return MGMT_EBUSY;
+    }
     static const char *const asked[] = { "", "reboot", "shutdown", "factory reset" };
     static const char *const doing[] = { "", "rebooting", "shutting down", "factory reset: rebooting" };
     vg_log("%s asked for", asked[what]);
@@ -1402,6 +1414,7 @@ int mgmt_power_request(mgmt_power_t what)
     oplog_push(NULL, NULL, action[what], NULL);
     events_push(0, "%s", doing[what]);
     __atomic_store_n(&g_power, (int)what, __ATOMIC_SEQ_CST);
+    pthread_mutex_unlock(&lock);
     return MGMT_OK;
 }
 
@@ -1414,6 +1427,8 @@ static void factory_term(int sig)
 }
 
 mgmt_power_t mgmt_power_pending(void) { return (mgmt_power_t)__atomic_load_n(&g_power, __ATOMIC_SEQ_CST); }
+
+void mgmt_power_clear(void) { __atomic_store_n(&g_power, (int)MGMT_POWER_NONE, __ATOMIC_SEQ_CST); }
 
 void mgmt_power_run(mgmt_power_t what)
 {

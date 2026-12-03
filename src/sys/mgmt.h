@@ -179,10 +179,14 @@ typedef enum { MGMT_POWER_NONE = 0, MGMT_POWER_REBOOT, MGMT_POWER_OFF, MGMT_POWE
 /* Ask for a reboot or a shutdown (the UI's Exit, the API's
  * /system/reboot and /system/shutdown): vigild's main loop sees it
  * (mgmt_power_pending), stops like on SIGTERM (the channels close their
- * segments) and then calls mgmt_power_run. MGMT_OK, or MGMT_EUNMANAGED
- * when this is not a system vigild manages (a desktop is not rebooted). */
+ * segments) and then calls mgmt_power_run. MGMT_OK, MGMT_EUNMANAGED
+ * when this is not a system vigild manages (a desktop is not rebooted),
+ * or MGMT_EBUSY for a reboot while a shutdown or factory reset is
+ * pending (that one goes on). */
 int          mgmt_power_request(mgmt_power_t what);
 mgmt_power_t mgmt_power_pending(void);
+/* For the tests: nothing asked for again. */
+void         mgmt_power_clear(void);
 /* sync(), then busybox's reboot or poweroff. Returns only when that
  * failed (logged). */
 void         mgmt_power_run(mgmt_power_t what);
