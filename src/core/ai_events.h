@@ -66,15 +66,15 @@ typedef struct {
 typedef struct {
     rec_pool_t *pool;
     logbook_t  *alarms;
-    const char *snap_dir;
+    const struct snap_dirs *snap_dirs;  /* where the snapshots are (snap_where.h) */
     const char *img_root;               /* the images share (ai_img_root) */
 } ai_sources_t;
 
 /* The sources of the running vigild: the store's pool when mounted, the
- * alarm log, the snapshot directory the settings say, the images share.
- * `dir` holds the snapshot directory's name and `img` the share's (their
+ * alarm log, the snapshot directories the settings say, the images share.
+ * `dirs` holds the snapshot directories and `img` the share's name (their
  * storage; either may be NULL: not looked for). */
-void ai_sources_now(ai_sources_t *src, char *dir, size_t cap);
+void ai_sources_now(ai_sources_t *src, struct snap_dirs *dirs);
 void ai_sources_img(ai_sources_t *src, char *img, size_t cap);
 
 /* The events `q` asks for, newest first (or oldest), the first `max` of

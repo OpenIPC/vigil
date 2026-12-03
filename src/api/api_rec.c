@@ -222,6 +222,7 @@ static void targets_json(cJSON *d)
         cJSON_AddStringToObject(o, "name", g->name);
         cJSON_AddBoolToObject(o, "redundant", g->redundant);
         cJSON_AddItemToObject(o, "cameras", cam_list(g->cams));
+        cJSON_AddItemToObject(o, "sub", cam_list(g->sub));
         cJSON *tl = cJSON_AddArrayToObject(o, "targets");
         for (int k = 0; k < nt; ++k)
             if (g->targets >> k & 1) cJSON_AddItemToArray(tl, cJSON_CreateString(ts[k].id));

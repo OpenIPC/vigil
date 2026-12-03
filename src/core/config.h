@@ -115,9 +115,16 @@ typedef struct {
     char group[24];                 /* "": main */
 } config_rec_target_t;
 
+/* A group's channels, a list per stream (docs/recording.md "Several
+ * targets"): a channel's main stream records in the first group that lists
+ * it in `cameras`; its sub-stream in the first that lists it in `sub`,
+ * else beside its main stream; its snapshots go onto the first that lists
+ * it in `snap`, else where they went before groups had them. */
 typedef struct {
     char name[24];
-    char cameras[96];               /* "1,3,5", "all", "": none */
+    char cameras[96];               /* main streams: "1,3,5", "all", "": none */
+    char sub[96];                   /* sub-streams, as cameras */
+    char snap[96];                  /* snapshots, as cameras */
 } config_rec_group_t;
 
 /* Still pictures (snapshot.h, snap_store.h). */

@@ -671,10 +671,19 @@ static const schema_field_t rec_group_fields[] = {
     { .key = "name", STR(config_rec_group_t, name), .required = 1, .live = 1, .check = check_name,
       .label = "Group", .help = "The group's name, as record_targets[].group names it." },
     { .key = "cameras", STR(config_rec_group_t, cameras), .def_str = "", .live = 1, .check = check_group_cams,
-      .label = "Cameras",
-      .help = "The channels that record into this group (\"1,3\"), \"all\", or none. A camera in no group "
-              "records into the first record target's group; in a redundant group, a camera is copied there "
-              "as well." },
+      .label = "Main stream",
+      .help = "The channels whose main stream records into this group (\"1,3\"), \"all\", or none. A channel "
+              "in no group records into the first record target's group; in a redundant group, a channel is "
+              "copied there as well." },
+    { .key = "sub", STR(config_rec_group_t, sub), .def_str = "", .live = 1, .check = check_group_cams,
+      .label = "Sub-stream",
+      .help = "The channels whose sub-stream, when it is recorded, goes into this group, as cameras. A channel "
+              "in no group's sub records it beside its main stream." },
+    { .key = "snap", STR(config_rec_group_t, snap), .def_str = "", .live = 1, .check = check_group_cams,
+      .label = "Snapshots",
+      .help = "The channels whose snapshots are kept on this group's disks (in snapshots beside its first record "
+              "target's directory), as cameras. A channel in no group's snap, or whose group has no disk "
+              "recording now, keeps them where snapshot.path says." },
 };
 
 static const schema_field_t sched_fields[] = {
@@ -1740,8 +1749,8 @@ static const schema_section_t sections[] = {
       .count_off = offsetof(vigil_config_t, n_rec_groups), .item_size = sizeof(config_rec_group_t),
       .max_items = CONFIG_REC_GROUPS, .fields = rec_group_fields, .n_fields = N(rec_group_fields),
       .label = "Disk groups",
-      .help = "Which cameras record into which targets: a group is one ring over its targets. None: every "
-              "camera into every target." },
+      .help = "Which channels' main streams, sub-streams and snapshots go onto which targets: a group is "
+              "one ring over its targets. None: everything onto every target." },
     { .key = "snapshot", .off = offsetof(vigil_config_t, snapshot), .fields = snapshot_fields,
       .n_fields = N(snapshot_fields), .label = "Snapshots",
       .help = "Still pictures of the cameras: taken from the live view, the API, and on camera events." },

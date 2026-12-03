@@ -483,6 +483,31 @@ def browser(port, tmp, cfg_path, file_config, shots):
         check(msg and not file_config().get("ip_aliases"), "browser: saving aliases refused here, nothing saved (%s)" % msg)
         if shots:
             c.shot(os.path.join(shots, "webui-ethernet-aliases-1280x800.png"))
+        # Storage > Disk groups: a second target in a group of its own; CAM2's
+        # main stream put there takes its sub-stream and snapshots along
+        rec = file_config()["record"]["path"]
+        c.js("VG.api('PUT', '/config/record_targets', [{id: 'main', path: %s, role: 'record'},"
+             " {id: 'second', path: %s, role: 'record', group: 'other'}])" % (json.dumps(rec), json.dumps(rec + "2")))
+        check(wait_for(lambda: len(file_config().get("record_targets") or []) == 2, 5), "browser: two record targets")
+        c.js("location.hash = '#/settings/storage/groups'")
+        check(c.wait("document.querySelectorAll('select[data-col=\"main\"]').length >= 2 &&"
+                     " !document.querySelector('select[data-col=\"copy\"]')", 10),
+              "browser: Disk groups, a row per channel, no Copy column without a copy group")
+        c.js("(() => { const s = document.querySelector('select[data-ch=\"2\"][data-col=\"main\"]'); s.value = '1';"
+             " s.dispatchEvent(new Event('change')); })()")
+        moved = c.js("['sub', 'snap'].map(k => document.querySelector('select[data-ch=\"2\"][data-col=\"' + k + '\"]').value).join(',')")
+        check(moved == "1,1", "browser: CAM2's sub-stream and snapshots go along with its main stream (%s)" % moved)
+        if shots:
+            c.shot(os.path.join(shots, "webui-disk-groups-1280x800.png"))
+        c.js("[...document.querySelectorAll('button')].find(b => b.textContent === 'Save').click()")
+        def other():
+            g = [x for x in (file_config().get("record_groups") or []) if x.get("name") == "other"]
+            return g and g[0]
+        check(wait_for(lambda: other() and other().get("cameras") == "2" and other().get("sub") == "2" and
+                       other().get("snap") == "2", 5), "browser: saved, CAM2's streams and snapshots in other (%s)" % other())
+        c.js("VG.api('PUT', '/config/record_groups', []).then(() => VG.api('PUT', '/config/record_targets', []))")
+        check(wait_for(lambda: not file_config().get("record_targets") and not file_config().get("record_groups"), 5),
+              "browser: the groups and targets taken back off")
         # System > Mode: an NVR's channel counts; a row chosen says what it does
         c.js("location.hash = '#/settings/system/mode'")
         check(c.wait("document.querySelectorAll('table.modes input[type=radio]').length === 5 &&"
@@ -612,7 +637,7 @@ def run(vigild, data, tmp, port, cfg_path, file_config, log_path, shots):
         st, hdr, _ = web.req("GET", "/")
         check(st == 302 and hdr.get("location") == "/login", "no session: / goes to /login")
         total = 0
-        for n in ("index.html", "app.css", "app.js", "live.js", "settings.js", "kvm.js", "theme.css"):
+        for n in ("index.html", "app.css", "app.js", "live.js", "settings.js", "groups.js", "kvm.js", "theme.css"):
             pth = "/" + n if n != "index.html" else None
             if pth:
                 st, hdr, body = web.req("GET", pth, headers={"Accept-Encoding": "gzip"})

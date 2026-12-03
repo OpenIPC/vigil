@@ -289,7 +289,9 @@ directory (`path`) or a disk (`disk`: `uuid:<its filesystem's UUID>`,
 `label:<label>`, `dev:<device>`) with `dir` under wherever that disk is
 mounted; ids are unique, each target has a disk or a path. A `read-only`
 target may be on a filesystem mounted read-only. Without `record_targets`,
-`record.path` is the one target, `main`.
+`record.path` is the one target, `main`. A group lists the channels whose
+main stream (`cameras`), sub-stream (`sub`) and snapshots (`snap`) go to
+it; a sub-stream in no group's `sub` goes beside its main stream.
 
 ## What applies when
 
@@ -1183,19 +1185,25 @@ curl -s --digest -u admin:PASSWORD -o cam1.jpg "$NVR/api/v1/channels/1/snapshot.
 The same (`?source=`), kept: `201` `{"file": "ch01_20261128-101500-123_manual.jpg",
 "channel": 1, "source": "camera/netip"}`; `507` when there is nowhere to keep
 it (no disk: `snapshot.path` and `record.path` are judged like a recording
-directory, never the flash or a RAM disk). Needs `live`.
+directory, never the flash or a RAM disk). A channel set to a disk group's
+`snap` keeps it beside that group's recordings ([recording.md](recording.md#several-targets)).
+Needs `live`.
 
 ### `GET /api/v1/snapshots`
 
 `?channel=N` (only that channel's), `?limit=M` (default 500).
 
 ```json
-{ "dir": "/mnt/sda1/snapshots", "count": 3, "bytes": 469650, "max_bytes": 1073741824,
+{ "dir": "/mnt/sda1/snapshots", "dirs": ["/mnt/sda1/snapshots", "/mnt/sdb1/snapshots"],
+  "count": 3, "bytes": 469650, "max_bytes": 1073741824,
   "snapshots": [ { "file": "ch01_20261128-153101-336_motion.jpg", "channel": 1,
                    "time": "2026-11-28T15:31:01", "unix": 1795879861.336, "kind": "motion",
                    "size": 156550 }, ... ] }
 ```
 
+`dirs` are every directory snapshots are in now (the one before disk
+groups had them first, `dir`, then each group's), listed together newest
+first; `count` and `bytes` are theirs together, `max_bytes` each one's cap.
 A file's name is its index: channel, local time to the millisecond, and
 why it was taken (`manual`: the screen or the API; else the camera event,
 `motion`, `human`, ... as in the status's `events`). Needs `playback`.
@@ -2682,7 +2690,7 @@ goes on past it), and `export.mp4` leaves it out (`X-Vigil-Offline: 1`;
 
 | Method and path | |
 |---|---|
-| `GET /api/v1/record/status` | Every target together: `state` (the best of the targets': `ready`, `read-only`, `offline`, `waiting` with `place`, `error`, `off`), `why`, `path`, `pool` (`id`, `chunk_mb` of that target; `chunks`, `wanted`, `free`, `open`, `closed`, `bad`, `size_bytes`, `used_bytes` summed), `rebuild` (`running`, `done`, `total`), `media` (`disk`, `flash`, `share`), `flush_s`, `write_kbps`, `queue` (`bytes`, `max`), `dropped` (AUs dropped for a disk that did not keep up), `oldest`, `newest`, `days_kept` (the pools at the write rate now), `sub_share` (`record.sub_share`), `streams` (`main`, `sub`: each kind, every camera's on every target: `chunks`, `bytes`, `write_kbps`, `dropped`, `oldest`, `newest`, `days_kept`: its part of the pools at its rate when they are split, else the whole at the total rate), `cameras[]` (`camera`, and its main stream's `oldest`, `newest`, `days` (newest less oldest), `chunks`, `bytes`, `dropped` (AUs the queues had no room for since vigild started, in its group and its copy); `sub` with the same for its sub-stream when it has one recorded), `log` (the store's own last 32 lines, `{"time", "text"}`, oldest first: drops and their end, recoveries, targets going offline and back, errors; there even where the kernel floods the syslog). Then each target, `targets[]`: `id`, `role` (`record`, `redundant`, `read-only`), `group`, `disk` (when named by one), `path` (where its pool is, or was), `state`, `place` (why it is not recording: `waiting for disk`, `I/O errors`, `moved`, ...), `why`, `alarm` (`no_disk`, `disk_error`) while it raises one, `since`, `pool_id`, `chunk_mb`, `chunks`, `wanted`, `free`, `open`, `closed`, `bad`, `size_bytes`, `used_bytes`, `media`, `rebuild_done` (while rebuilding), `write_kbps`, `queue_bytes`, `dropped`, `io_errors`, `oldest`, `newest`, `writing` (the cameras writing there now), `sub_share`, `streams` (`main`, `sub`: `chunks`, `bytes`, `write_kbps`, `oldest`, `newest`); and each group, `groups[]`: `name`, `redundant`, `cameras`, `targets` (ids), `ready` (targets writing), `size_bytes`, `used_bytes`, `oldest`, `newest`. |
+| `GET /api/v1/record/status` | Every target together: `state` (the best of the targets': `ready`, `read-only`, `offline`, `waiting` with `place`, `error`, `off`), `why`, `path`, `pool` (`id`, `chunk_mb` of that target; `chunks`, `wanted`, `free`, `open`, `closed`, `bad`, `size_bytes`, `used_bytes` summed), `rebuild` (`running`, `done`, `total`), `media` (`disk`, `flash`, `share`), `flush_s`, `write_kbps`, `queue` (`bytes`, `max`), `dropped` (AUs dropped for a disk that did not keep up), `oldest`, `newest`, `days_kept` (the pools at the write rate now), `sub_share` (`record.sub_share`), `streams` (`main`, `sub`: each kind, every camera's on every target: `chunks`, `bytes`, `write_kbps`, `dropped`, `oldest`, `newest`, `days_kept`: its part of the pools at its rate when they are split, else the whole at the total rate), `cameras[]` (`camera`, and its main stream's `oldest`, `newest`, `days` (newest less oldest), `chunks`, `bytes`, `dropped` (AUs the queues had no room for since vigild started, in its group and its copy); `sub` with the same for its sub-stream when it has one recorded), `log` (the store's own last 32 lines, `{"time", "text"}`, oldest first: drops and their end, recoveries, targets going offline and back, errors; there even where the kernel floods the syslog). Then each target, `targets[]`: `id`, `role` (`record`, `redundant`, `read-only`), `group`, `disk` (when named by one), `path` (where its pool is, or was), `state`, `place` (why it is not recording: `waiting for disk`, `I/O errors`, `moved`, ...), `why`, `alarm` (`no_disk`, `disk_error`) while it raises one, `since`, `pool_id`, `chunk_mb`, `chunks`, `wanted`, `free`, `open`, `closed`, `bad`, `size_bytes`, `used_bytes`, `media`, `rebuild_done` (while rebuilding), `write_kbps`, `queue_bytes`, `dropped`, `io_errors`, `oldest`, `newest`, `writing` (the cameras writing there now), `sub_share`, `streams` (`main`, `sub`: `chunks`, `bytes`, `write_kbps`, `oldest`, `newest`); and each group, `groups[]`: `name`, `redundant`, `cameras` (the main streams recording there), `sub` (the sub-streams), `targets` (ids), `ready` (targets writing), `size_bytes`, `used_bytes`, `oldest`, `newest`. |
 | `GET /api/v1/record/status` | The pool: `state` (`ready`, `waiting` with `place`, `read-only`, `error`, `off`), `why`, `path`, `pool` (`id`, `chunk_mb`, `chunks`, `wanted`, `free`, `open`, `closed`, `bad`, `size_bytes`, `used_bytes`), `rebuild` (`running`, `done`, `total`), `media` (`disk`, `flash`, `share`), `flush_s`, `write_kbps`, `queue` (`bytes`, `max`), `dropped` (AUs dropped for a disk that did not keep up), `pre` (the pre-record buffers: `seconds` is `record.pre_s`, `bytes` held now, `peak`, `max` their cap, `trimmed` GOPs given up for it), `oldest`, `newest`, `days_kept` (the pool at the write rate now), `cameras[]` (`camera`, `oldest`, `newest`, `chunks`, `bytes`). |
 | `GET /api/v1/record/days?camera=&stream=&month=YYYY-MM` | `{"days": [1, 5, 28]}`: the days of the month (local time) with video. |
 | `GET /api/v1/record/spans?camera=&stream=&from=&to=` | `{"spans": [{"from", "to", "events": [{"time", "type", "duration"}]}]}`: the recorded spans in the range, in time order, each with the events in it. |

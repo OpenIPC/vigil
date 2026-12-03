@@ -18,6 +18,7 @@
 #include "log.h"
 #include "snap_cam.h"
 #include "snap_store.h"
+#include "snap_where.h"
 #include "plate.h"
 #include "snapshot.h"
 #include "sys_curl.h"
@@ -320,9 +321,8 @@ static int save_cfg(const vigil_config_t *c, int ch, int dec, long long at_ms, s
                     char *name, size_t ncap, char *used, size_t ucap, char *path, size_t pcap, int *status, char *err,
                     size_t cap)
 {
-    char dir[256], why[200], main_dir[192];
-    const char *rp = c->record.path[0] || rec_store_main_dir(main_dir, sizeof main_dir) < 0 ? c->record.path : main_dir;
-    if (snap_dir(c->snapshot.path, rp, c->record.allow_rootfs, dir, sizeof dir, why, sizeof why) < 0) {
+    char dir[256], why[200];
+    if (snap_where(c, ch, dir, sizeof dir, why, sizeof why) < 0) {
         *status = 507;
         snprintf(err, cap, "nowhere to keep it: %s", why);
         return -1;

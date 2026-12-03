@@ -358,14 +358,27 @@ record_targets:
     role: record
     group: ""
 
-# Disk groups: Which cameras record into which targets: a group is one ring
-# over its targets. None: every camera into every target. At most 8. Each one:
+# Disk groups: Which channels' main streams, sub-streams and snapshots go onto
+# which targets: a group is one ring over its targets. None: everything onto
+# every target. At most 8. Each one:
 #   name: Group. The group's name, as record_targets[].group names it.
 #     Required.
-#   cameras: Cameras. The channels that record into this group ("1,3"), "all",
-#     or none. A camera in no group records into the first record target's
-#     group; in a redundant group, a camera is copied there as well.
-record_groups: []
+#   cameras: Main stream. The channels whose main stream records into this
+#     group ("1,3"), "all", or none. A channel in no group records into the
+#     first record target's group; in a redundant group, a channel is copied
+#     there as well.
+#   sub: Sub-stream. The channels whose sub-stream, when it is recorded, goes
+#     into this group, as cameras. A channel in no group's sub records it
+#     beside its main stream.
+#   snap: Snapshots. The channels whose snapshots are kept on this group's
+#     disks (in snapshots beside its first record target's directory), as
+#     cameras. A channel in no group's snap, or whose group has no disk
+#     recording now, keeps them where snapshot.path says.
+record_groups:
+  - name: main
+    cameras: all
+    sub: all
+    snap: all
 
 # Snapshots: Still pictures of the cameras: taken from the live view, the API,
 # and on camera events.

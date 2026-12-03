@@ -2450,7 +2450,8 @@ int mgmt_scan_impact(const char *name, mgmt_scan_impact_t *im, char *err, size_t
             }
     for (int g = 0; g < REC_GROUPS; ++g) {
         if (!(on_groups >> g & 1)) continue;
-        uint32_t gc = (rc->n_groups ? rc->groups[g].cams : 0) | (g == 0 ? ~assigned : 0);
+        /* A channel whose sub-stream alone records in the group stops or moves too. */
+        uint32_t gc = (rc->n_groups ? rc->groups[g].cams | rc->groups[g].sub : 0) | (g == 0 ? ~assigned : 0);
         if (!nt) gc = ~0u;
         if (other_groups >> g & 1) im->move_cams |= gc & cams;
         else im->stop_cams |= gc & cams;

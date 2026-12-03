@@ -89,7 +89,7 @@ static struct {
     pthread_cond_t  done;
     sess_t          sess[LANES][REC_CAMS][REC_STREAMS];
     int8_t          route[LANES][REC_CAMS][REC_STREAMS];   /* target slot, -1 none */
-    int8_t          cam_group[LANES][REC_CAMS];             /* group, -1 none */
+    int8_t          cam_group[LANES][REC_CAMS][REC_STREAMS]; /* group, -1 none */
     uint32_t        gslots[REC_GROUPS];                     /* the slots of a group */
     int             n_groups;
     rec_group_cfg_t groups[REC_GROUPS];
@@ -170,10 +170,11 @@ static int suspended_in(const char (*s)[192], int n, const char *dir)
 }
 static unsigned retry_secs(void) { return g.cfg.retry_s ? g.cfg.retry_s : RETRY_SECS; }
 
-/* The lane a target serves for a camera: its main group, or its copy. Under qmu. */
-static int lane_of(const tgt_t *t, int cam)
+/* The lane a target serves for a camera's stream: its group, or its copy. Under qmu. */
+static int lane_of(const tgt_t *t, int cam, int stream)
 {
-    return g.cam_group[LANE_COPY][cam] >= 0 && g.cam_group[LANE_COPY][cam] == t->cfg.group ? LANE_COPY : LANE_MAIN;
+    int c = g.cam_group[LANE_COPY][cam][stream];
+    return c >= 0 && c == t->cfg.group ? LANE_COPY : LANE_MAIN;
 }
 
 /* ---- the choice of a target ------------------------------------------------------ */
@@ -244,10 +245,10 @@ static void summarize(tgt_t *t)
 static int on_chunk(void *user, rec_pool_t *p, int cam, int stream)
 {
     (void)p;
-    (void)stream;
     tgt_t *t = user;
+    if (stream < 0 || stream >= REC_STREAMS) stream = 0;
     pthread_mutex_lock(&g.qmu);
-    int lane = lane_of(t, cam), grp = g.cam_group[lane][cam];
+    int lane = lane_of(t, cam, stream), grp = g.cam_group[lane][cam][stream];
     uint32_t slots = grp >= 0 ? g.gslots[grp] : 0;
     pthread_mutex_unlock(&g.qmu);
     /* Every target of the group as it is now: chunks made or freed
@@ -413,7 +414,7 @@ static int lane_put(int lane, int cam, int stream, int key, int discont, qitem_t
         ss->gap = 1;
     }
     if (*r < 0) {
-        int t = key ? pick_target(g.cam_group[lane][cam], -1, stream) : -1;
+        int t = key ? pick_target(g.cam_group[lane][cam][stream], -1, stream) : -1;
         if (t < 0) {
             free(it);
             return key ? 1 : -1;
@@ -510,7 +511,7 @@ static void pre_lane(int lane, int cam, int stream, qitem_t *it)
     }
     int key = !it->af && it->au.key;
     if (*r < 0) {
-        int t = key ? pick_target(g.cam_group[lane][cam], -1, stream) : -1;
+        int t = key ? pick_target(g.cam_group[lane][cam][stream], -1, stream) : -1;
         if (t < 0) {
             item_free(it);
             return;
@@ -545,7 +546,7 @@ static void pre_deliver(int cam, int stream, qitem_t *it)
 {
     int lanes[LANES], n = 0;
     for (int l = 0; l < LANES; ++l)
-        if (g.cam_group[l][cam] >= 0) lanes[n++] = l;
+        if (g.cam_group[l][cam][stream] >= 0) lanes[n++] = l;
     if (!n) {
         item_free(it);
         return;
@@ -642,9 +643,10 @@ static int st_put_at(int cam, int stream, const vg_au_t *au, uint64_t wall_us)
     qitem_t *it = (qitem_t *)((uint8_t *)a - offsetof(qitem_t, au));
     pthread_mutex_lock(&g.qmu);
     pre_flush(cam, stream);
-    qitem_t *copy = g.cam_group[LANE_COPY][cam] >= 0 ? item_copy(it) : NULL;
-    int rc = g.cam_group[LANE_MAIN][cam] >= 0 ? lane_put(LANE_MAIN, cam, stream, au->key, au->discont, it) : 1;
-    if (g.cam_group[LANE_MAIN][cam] < 0) free(it);
+    qitem_t *copy = g.cam_group[LANE_COPY][cam][stream] >= 0 ? item_copy(it) : NULL;
+    int main_on = g.cam_group[LANE_MAIN][cam][stream] >= 0;
+    int rc = main_on ? lane_put(LANE_MAIN, cam, stream, au->key, au->discont, it) : 1;
+    if (!main_on) free(it);
     if (copy) {
         int rc2 = lane_put(LANE_COPY, cam, stream, au->key, au->discont, copy);
         if (rc == 1) rc = rc2;
@@ -702,9 +704,9 @@ static int st_put_audio(int cam, int stream, const vg_audio_t *a)
     if (!it) return -1;
     pthread_mutex_lock(&g.qmu);
     pre_flush(cam, stream);                 /* what was kept goes first */
-    qitem_t *copy = g.cam_group[LANE_COPY][cam] >= 0 ? audio_item(cam, stream, a) : NULL;
+    qitem_t *copy = g.cam_group[LANE_COPY][cam][stream] >= 0 ? audio_item(cam, stream, a) : NULL;
     int rc = -1;
-    if (g.cam_group[LANE_MAIN][cam] >= 0) rc = lane_put_audio(LANE_MAIN, cam, stream, it);
+    if (g.cam_group[LANE_MAIN][cam][stream] >= 0) rc = lane_put_audio(LANE_MAIN, cam, stream, it);
     else item_free(it);
     if (copy && lane_put_audio(LANE_COPY, cam, stream, copy) == 0 && rc < 0) rc = 0;
     pthread_mutex_unlock(&g.qmu);
@@ -745,7 +747,8 @@ static uint32_t slots_of_cam(int cam)
 {
     uint32_t m = 0;
     for (int l = 0; l < LANES; ++l)
-        if (g.cam_group[l][cam] >= 0) m |= g.gslots[g.cam_group[l][cam]];
+        for (int s = 0; s < REC_STREAMS; ++s)
+            if (g.cam_group[l][cam][s] >= 0) m |= g.gslots[g.cam_group[l][cam][s]];
     return m;
 }
 
@@ -1020,7 +1023,7 @@ static qitem_t *hand_over(tgt_t *t, qitem_t *it, qitem_t *rest)
     int cam = it->au.cam, stream = it->au.stream, to = t->move_to;
     qitem_t *clk = calloc(1, sizeof *clk + sizeof(rec_wclock_t));
     pthread_mutex_lock(&g.qmu);
-    int lane = lane_of(t, cam);
+    int lane = lane_of(t, cam, stream);
     if (to < 0 || to == t->slot || !atomic_load(&g.t[to].accept)) {
         /* Gone meanwhile: this stream waits for its next keyframe here. */
         pthread_mutex_unlock(&g.qmu);
@@ -1343,25 +1346,30 @@ static void groups_apply(void)
         else writers[tc->group]++;
     }
     for (int i = 0; i < REC_GROUPS; ++i) g.group_redundant[i] = i < g.n_groups && copies[i] && !writers[i];
-    int8_t old[LANES][REC_CAMS];
+    int8_t old[LANES][REC_CAMS][REC_STREAMS];
     memcpy(old, g.cam_group, sizeof old);
     memset(g.cam_group, -1, sizeof g.cam_group);
     for (int cam = 0; cam < REC_CAMS; ++cam) {
-        for (int i = 0; i < g.n_groups; ++i) {
-            if (!(c->groups[i].cams >> cam & 1)) continue;
-            int lane = g.group_redundant[i] ? LANE_COPY : LANE_MAIN;
-            if (g.cam_group[lane][cam] < 0) g.cam_group[lane][cam] = (int8_t)i;
-        }
-        if (g.cam_group[LANE_MAIN][cam] < 0 && !g.group_redundant[0]) g.cam_group[LANE_MAIN][cam] = 0;
+        int8_t(*cg)[REC_CAMS][REC_STREAMS] = g.cam_group;
+        for (int s = 0; s < REC_STREAMS; ++s)
+            for (int i = 0; i < g.n_groups; ++i) {
+                if (!((s ? c->groups[i].sub : c->groups[i].cams) >> cam & 1)) continue;
+                int lane = g.group_redundant[i] ? LANE_COPY : LANE_MAIN;
+                if (cg[lane][cam][s] < 0) cg[lane][cam][s] = (int8_t)i;
+            }
+        if (cg[LANE_MAIN][cam][0] < 0 && !g.group_redundant[0]) cg[LANE_MAIN][cam][0] = 0;
+        /* A sub-stream no group names goes with its main stream (a file
+         * of before the groups had sub-streams). */
+        for (int l = 0; l < LANES; ++l)
+            if (cg[l][cam][1] < 0) cg[l][cam][1] = cg[l][cam][0];
     }
-    /* A camera whose group changed starts afresh in the new one. */
+    /* A stream whose group changed starts afresh in the new one. */
     for (int l = 0; l < LANES; ++l)
         for (int cam = 0; cam < REC_CAMS; ++cam)
             for (int s = 0; s < REC_STREAMS; ++s) {
-                int r = g.route[l][cam][s];
+                int r = g.route[l][cam][s], grp = g.cam_group[l][cam][s];
                 if (r < 0) continue;
-                if (old[l][cam] != g.cam_group[l][cam] || g.cam_group[l][cam] < 0 ||
-                    !(g.gslots[g.cam_group[l][cam]] >> r & 1)) {
+                if (old[l][cam][s] != grp || grp < 0 || !(g.gslots[grp] >> r & 1)) {
                     g.route[l][cam][s] = -1;
                     g.sess[l][cam][s].gap = 1;
                 }
@@ -1682,6 +1690,23 @@ int rec_store_main_dir(char *out, size_t cap)
     return rc;
 }
 
+int rec_store_group_dir(const char *group, char *out, size_t cap)
+{
+    pthread_once(&g.once, init_once);
+    const char *name = group && group[0] ? group : "main";
+    int rc = -1;
+    pthread_mutex_lock(&g.qmu);
+    for (int i = 0; i < g.n_order && rc < 0; ++i) {
+        tgt_t *t = &g.t[g.order[i]];
+        if (t->cfg.role != REC_ROLE_RECORD || !atomic_load(&t->accept) || !t->path[0]) continue;
+        if (t->cfg.group < 0 || t->cfg.group >= g.n_groups || strcmp(g.groups[t->cfg.group].name, name)) continue;
+        snprintf(out, cap, "%s", t->path);
+        rc = 0;
+    }
+    pthread_mutex_unlock(&g.qmu);
+    return rc;
+}
+
 int rec_store_sync(void) { return command(CMD_SYNC, 0, -1, 0, 0, 0xFFFFFFFFu) < 0 ? -1 : 0; }
 
 rec_pool_t *rec_store_pool(void)
@@ -1799,9 +1824,13 @@ int rec_store_groups(rec_group_status_t *out, int max)
         memset(o, 0, sizeof *o);
         snprintf(o->name, sizeof o->name, "%s", g.groups[i].name);
         o->redundant = g.group_redundant[i];
-        for (int c = 0; c < REC_CAMS; ++c)
-            if (g.cam_group[o->redundant ? LANE_COPY : LANE_MAIN][c] == i) o->cams |= 1u << c;
+        int lane = o->redundant ? LANE_COPY : LANE_MAIN;
+        for (int c = 0; c < REC_CAMS; ++c) {
+            if (g.cam_group[lane][c][0] == i) o->cams |= 1u << c;
+            if (g.cam_group[lane][c][1] == i) o->sub |= 1u << c;
+        }
         o->cams = rec_ids_bits_chan(o->cams);
+        o->sub = rec_ids_bits_chan(o->sub);
     }
     pthread_mutex_unlock(&g.qmu);
     for (int k = 0; k < nt; ++k) {
@@ -1927,7 +1956,7 @@ void rec_store_stream(int cam, int stream, rec_stream_status_t *s)
     cam = rec_ids_store(cam);
     if (cam < 0 || cam >= REC_CAMS || stream < 0 || stream >= REC_STREAMS) return;
     pthread_mutex_lock(&g.qmu);
-    int r = g.route[LANE_MAIN][cam][stream], grp = g.cam_group[LANE_MAIN][cam];
+    int r = g.route[LANE_MAIN][cam][stream], grp = g.cam_group[LANE_MAIN][cam][stream];
     s->dropping = g.sess[LANE_MAIN][cam][stream].drop;
     s->dropped = g.sess[LANE_MAIN][cam][stream].dropped;
     s->pre_bytes = rec_pre_bytes(&g.pre, cam, stream);

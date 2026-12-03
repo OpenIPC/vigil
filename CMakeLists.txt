@@ -157,6 +157,7 @@ add_library(vigil_core STATIC
   src/core/seg_writer.c
   src/core/snap_cam.c
   src/core/snap_store.c
+  src/core/snap_where.c
   src/core/stream_tap.c
   src/core/zero_stream.c
   src/core/talk.c
