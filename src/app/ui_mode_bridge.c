@@ -257,7 +257,9 @@ static int apply_poll(char *msg, size_t cap)
     return rc;
 }
 
-static const ui_modes_t k_modes = { catalogue, plan, apply, apply_poll };
+static int auto_split(char *mode, size_t cap) { return mgmt_mode_auto_notice(mode, cap); }
+
+static const ui_modes_t k_modes = { catalogue, plan, apply, apply_poll, auto_split };
 
 /* ---- an analog camera's UTC control and color (analog.c) ---------------------- */
 

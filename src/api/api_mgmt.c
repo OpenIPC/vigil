@@ -1400,6 +1400,20 @@ static int mode_get(struct mg_connection *conn)
     int zon = zero_stream_wanted(&zw);
     unsigned now_mmz = b->split && total > os && os ? total - os : 0;
     if (now_mmz) cJSON_AddNumberToObject(o, "media_mb", now_mmz);
+    /* The split vigild set by itself at start (mode.auto_split). */
+    mgmt_auto_t au;
+    mgmt_mode_auto_status(&au);
+    if (mgmt_auto_state_key(au.state)) {
+        cJSON *x = cJSON_AddObjectToObject(d, "auto_split");
+        cJSON_AddStringToObject(x, "state", mgmt_auto_state_key(au.state));
+        if (au.linux_mb) {
+            cJSON_AddNumberToObject(x, "linux_mb", au.linux_mb);
+            cJSON_AddNumberToObject(x, "media_mb", au.media_mb);
+            cJSON_AddNumberToObject(x, "booted_linux_mb", au.now_linux_mb);
+        }
+        if (au.mode[0]) cJSON_AddStringToObject(x, "mode", au.mode);
+        if (au.msg[0]) cJSON_AddStringToObject(x, "message", au.msg);
+    }
     if (zon) {
         /* The stream is on: the split in force may be short of the mode
          * with it, which applying the mode again puts right. */

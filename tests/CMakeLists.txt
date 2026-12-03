@@ -394,6 +394,13 @@ if(Python3_FOUND)
     # stopped, the magic close).
     add_test(NAME maint_e2e
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/maint_test.py $<TARGET_FILE:vigild>)
+    # The memory split set at start on a fake OpenIPC system (fake
+    # fw_printenv and fw_setenv): set and rebooted for once, left alone
+    # once in force or within the rounding, never again for a split that
+    # did not take effect, nothing with mode.auto_split off or no fw_setenv.
+    add_test(NAME autosplit_e2e
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/autosplit_test.py $<TARGET_FILE:vigild>)
+    set_tests_properties(autosplit_e2e PROPERTIES TIMEOUT 180)
     # Licence plates from a fake RTSP camera's ONVIF metadata track and a fake
     # majestic feed: one event per plate, the store, the search, pictures,
     # the WebSocket, the alarm for a listed plate.

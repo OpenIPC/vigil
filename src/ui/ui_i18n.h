@@ -78,6 +78,8 @@
     X(S_REBOOT_Q, "Reboot the recorder? Recording stops until it is back up.") \
     X(S_SHUTDOWN_Q, "Shut the recorder down? Recording stops until it is switched on again.") \
     X(S_REBOOTING, "Rebooting: recording stops cleanly first") \
+    X(S_AUTO_SPLIT, "Setting up memory for mode") \
+    X(S_RESTARTING, "restarting") \
     X(S_SHUTTING_DOWN, "Shutting down: recording stops cleanly first") \
     X(S_POWER_UNMANAGED, "Not here: vigild does not manage this system") \
     X(S_LOG_IN, "Log in") \

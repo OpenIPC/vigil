@@ -81,6 +81,7 @@ typedef struct {
     int  ip;
     char ip_format[8];              /* "": unclassed */
     char rec_retired[48];           /* "5,6": store numbers of cameras taken off (config_rec_ids) */
+    int  auto_split;                /* set the memory split the mode needs at start (mgmt_mode_auto) */
 } config_mode_t;
 
 typedef struct {

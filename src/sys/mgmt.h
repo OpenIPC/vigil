@@ -227,6 +227,62 @@ int mgmt_mode_preview(const hal_mode_budget_t *b, const chmode_row_t *row, chmod
  * MGMT_EINVAL or MGMT_EFAIL with `err`. `who`: for the operation log. */
 int mgmt_mode_apply(const hal_mode_budget_t *b, const chmode_row_t *row, const char *who, char *err, size_t cap);
 
+/* ---- the split set at start (vigil.yaml: mode.auto_split; mgmt_mode.c) --------------------
+ *
+ * A fresh board boots with the firmware's split (osmem=32M on the lite
+ * images), far short of what vigild needs for Linux. At start vigild
+ * compares the split in force (the kernel's mem=, /proc/cmdline; the rest
+ * of totalmem is the MMZ, as load_hisilicon gives it) with the mode in
+ * force's (chmode_split_zero: the zero channel's stream counted when on)
+ * and, where it differs by a step of the budget's rounding or more, writes
+ * osmem (and totalmem where the environment has none) and a marker,
+ * vigil_split=<linux>M/<total>M, then reboots once. The marker sits in the
+ * U-Boot environment beside osmem rather than in a file: a reset of the
+ * environment (its defaults, osmem=32M again) takes it with it, so the
+ * split is set again; a reset of the overlay leaves both, and the split in
+ * force fits. A split marked and still not in force after that reboot
+ * (U-Boot ignored osmem) is logged and left: never a second reboot for the
+ * same target. Only where the platform splits its memory so (b->split)
+ * and vigild manages the system; never without fw_setenv, never after a
+ * write that failed. */
+typedef enum {
+    MGMT_AUTO_NONE = 0,                 /* not here (no split, an unmanaged system) */
+    MGMT_AUTO_OFF,                      /* mode.auto_split: false */
+    MGMT_AUTO_CHECKING,
+    MGMT_AUTO_FITS,                     /* the split in force is the mode's */
+    MGMT_AUTO_DONE,                     /* ... set by vigild at a start (the marker) */
+    MGMT_AUTO_REBOOTING,                /* set now: rebooting for it */
+    MGMT_AUTO_STUCK,                    /* set at a start before, and still not in force */
+    MGMT_AUTO_FAILED,                   /* cannot be set here (msg says why) */
+} mgmt_auto_state_t;
+
+typedef struct {
+    mgmt_auto_state_t state;
+    unsigned linux_mb, media_mb;        /* the mode's split (0: not worked out) */
+    unsigned now_linux_mb;              /* in force: the kernel's mem= (0: none) */
+    char     mode[48];                  /* the mode's name, "4x720P", "8 channels" */
+    char     msg[240];
+} mgmt_auto_t;
+
+/* "off", "checking", "fits", "set_at_start", "rebooting", "not_taken",
+ * "failed"; NULL for MGMT_AUTO_NONE. */
+const char *mgmt_auto_state_key(mgmt_auto_state_t s);
+/* The check, here and now (fw_printenv and fw_setenv: seconds), and the
+ * writes it calls for; the outcome also kept for mgmt_mode_auto_status.
+ * MGMT_AUTO_REBOOTING: the environment is written, the caller reboots
+ * (mgmt_mode_auto_due). */
+mgmt_auto_state_t mgmt_mode_auto(const hal_mode_budget_t *b, int enabled, mgmt_auto_t *out);
+/* mgmt_mode_auto in a thread of its own (`b` copied). */
+void mgmt_mode_auto_start(const hal_mode_budget_t *b, int enabled);
+void mgmt_mode_auto_status(mgmt_auto_t *out);
+/* For the main loop: 1, once, MGMT_AUTO_DELAY_S after the split was
+ * written, so that the notice is on the screen first; then it asks for
+ * the reboot (mgmt_power_request). */
+#define MGMT_AUTO_DELAY_S 3
+int mgmt_mode_auto_due(void);
+/* For the UI: 1, once, when the split was written, with the mode's name. */
+int mgmt_mode_auto_notice(char *mode, size_t cap);
+
 /* ---- the scheduled reboot (vigil.yaml: reboot; mgmt_reboot.c) ---------------------------
  *
  * The timer looks every second (autoreboot.h: when it is due, held,

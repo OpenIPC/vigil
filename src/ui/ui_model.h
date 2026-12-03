@@ -1402,6 +1402,10 @@ typedef struct {
     /* Its outcome: 1 still under way; 0 applied (the recorder reboots;
      * `msg` may say otherwise); -1 not, with `msg`. Reported once. */
     int (*apply_poll)(char *msg, size_t cap);
+    /* vigild set the memory split the mode in force needs at start and
+     * restarts for it in a moment (mode.auto_split): 1, once, with the
+     * mode's name, for the notice; else 0. May be NULL. */
+    int (*auto_split)(char *mode, size_t cap);
 } ui_modes_t;
 
 typedef struct ui_model {

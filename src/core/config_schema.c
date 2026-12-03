@@ -539,6 +539,11 @@ static const schema_field_t mode_fields[] = {
       .help = "The recording numbers of cameras a Mode took off the channels: their recordings stay on the "
               "disk under them, shown under no channel, and no camera added later records under them while "
               "another number is free. Not to be edited by hand." },
+    { .key = "auto_split", BOOL(config_mode_t, auto_split), .def_int = 1, .label = "Memory split at start",
+      .help = "Where the recorder splits its memory between Linux and video through U-Boot's osmem (OpenIPC "
+              "on HiSilicon): at start, set the split the mode in force needs when another one is in force "
+              "(a fresh board's osmem=32M) and reboot once, before anything records. Not again for the same "
+              "split, even if it did not take effect. false: only applying a mode (Operation > Mode) sets it." },
 };
 
 static const schema_field_t snapshot_fields[] = {

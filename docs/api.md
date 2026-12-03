@@ -1849,6 +1849,23 @@ sets, and the current mode's `split_changes` is true. Applying it again
 reboots. A mode in force that leaves the encoder no room keeps the stream
 off too.
 
+`auto_split`, where the platform splits its memory through osmem on a
+system vigild manages: what the check at start did (`mode.auto_split`,
+[architecture.md](architecture.md#mode-and-capabilities)). `state`: `off`
+(switched off), `checking`, `fits` (the split in force is the mode's),
+`set_at_start` (in force, and vigild set it at a start), `rebooting` (just
+set: the recorder restarts in a moment), `not_taken` (set at a start
+before and still not in force: U-Boot does not pass osmem on; not set
+again), `failed` (not set: no `fw_setenv`, a write failed, `bootargs` with
+a fixed `mem=`, too little RAM); `linux_mb` and `media_mb` the mode's
+split, `booted_linux_mb` the kernel's `mem=` this boot, `mode` its name,
+`message` in words:
+
+```json
+"auto_split": { "state": "set_at_start", "linux_mb": 176, "media_mb": 80, "booted_linux_mb": 176,
+                "mode": "4 channels", "message": "Linux 176 MB, video 80 MB, as mode 4 channels needs; set at first start" }
+```
+
 ### `PUT /api/v1/system/mode`
 
 `{"id": "4x720p+2xip1080p"}` (or `analog`, `analog_format`, `ip`,

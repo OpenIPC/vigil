@@ -124,6 +124,35 @@ int chmode_split_zero(const hal_mode_budget_t *b, const chmode_row_t *r, unsigne
 int chmode_split(const hal_mode_budget_t *b, const chmode_row_t *r, unsigned mem_mb, unsigned *mmz_mb,
                  unsigned *os_mb);
 
+/* ---- the split set at start (mode.auto_split) -----------------------------------------
+ *
+ * vigild compares, at start, the memory split in force with the one the
+ * mode in force needs (chmode_split_zero) and, where the platform splits
+ * its memory through U-Boot's osmem and vigild manages the system, sets it
+ * and reboots once, so that a fresh board does not run with the
+ * firmware's default split (osmem=32M: Linux thrashing under vigild). It
+ * marks the split it set (`vigil_split=<linux>M/<total>M` in the same
+ * environment): a split that is still not in force after that reboot
+ * (U-Boot ignored osmem, the read-back differs) is reported, never
+ * rebooted for again. */
+typedef enum {
+    CHMODE_AUTO_FITS = 0,               /* the split in force is the mode's, within the margin */
+    CHMODE_AUTO_SET,                    /* set it and reboot */
+    CHMODE_AUTO_STUCK,                  /* set once already for this target and still not in force */
+} chmode_auto_t;
+/* Linux's share the kernel was booted with: the last mem= of a kernel
+ * command line (memparse's K, M, G; none: bytes), in KiB; 0 without one. */
+unsigned long long chmode_cmdline_mem_kb(const char *cmdline);
+/* The marker's text, "164M/256M" (Linux's share, the RAM); 0, or -1 when
+ * it is not one. */
+int chmode_auto_marker_parse(const char *s, unsigned *os_mb, unsigned *total_mb);
+/* What to do at start: the mode's split `want_os_mb` of `total_mb`; the
+ * kernel's share in force `now_os_kb` (0: none, the kernel took all the
+ * RAM); the marker (0, 0: none). The split in force fits within
+ * `margin_mb` (the budget's step: the media memory is rounded up to it,
+ * so a split a step's rounding away is the same one; at least 1). */
+chmode_auto_t chmode_auto_split(unsigned want_os_mb, unsigned total_mb, unsigned long long now_os_kb,
+                                unsigned marker_os_mb, unsigned marker_total_mb, unsigned margin_mb);
 /* Run on a board (the budget's verified list). */
 int chmode_verified(const hal_mode_budget_t *b, const chmode_row_t *r);
 

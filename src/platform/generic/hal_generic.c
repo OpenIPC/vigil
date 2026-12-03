@@ -21,8 +21,12 @@
  * the Mode page and /api/v1/system/mode on a host: the figures are invented
  * (N inputs at 1080N, eight IP 1080P cameras decoded), and the memory
  * split is not set (no osmem). Its inputs start only with a file to play
- * (VIGIL_GENERIC_CAPTURE, below). */
-static const hal_mode_budget_t g_nvr = { .ip_max = 64 };
+ * (VIGIL_GENERIC_CAPTURE, below). VIGIL_GENERIC_SPLIT=MB makes either one
+ * split MB of RAM through osmem as OpenIPC's HiSilicon images do (made-up
+ * figures: 24 MB and 7 bytes an IP pixel, 15 an analog one, in steps of
+ * 8 MB, Linux at least 40 MB), for the split set at start on a fake system
+ * (tests/autosplit_test.py). */
+static hal_mode_budget_t g_nvr = { .ip_max = 64 };
 static hal_mode_budget_t g_dvr = {
     .analog_fmts = HAL_FMT_BIT(HAL_FMT_960H) | HAL_FMT_BIT(HAL_FMT_720P) | HAL_FMT_BIT(HAL_FMT_1080N) |
                    HAL_FMT_BIT(HAL_FMT_1080P),
@@ -34,8 +38,25 @@ static hal_mode_budget_t g_dvr = {
 static hal_caps_t g_caps = { .name = "generic", .mode = &g_nvr };
 static pthread_once_t g_once = PTHREAD_ONCE_INIT;
 
+static void split_init(hal_mode_budget_t *b, int mb)
+{
+    b->mem_mb = (unsigned)mb;
+    b->mmz_base_mb = 24;
+    b->mmz_analog_bpp = 15;
+    b->mmz_ip_bpp = 7;
+    b->mmz_step_mb = 8;
+    b->os_min_mb = 40;
+    b->split = 1;
+}
+
 static void caps_init(void)
 {
+    const char *sp = getenv("VIGIL_GENERIC_SPLIT");
+    int mb = sp ? atoi(sp) : 0;
+    if (mb >= 64 && mb <= 65536) {
+        split_init(&g_nvr, mb);
+        split_init(&g_dvr, mb);
+    }
     const char *e = getenv("VIGIL_GENERIC_ANALOG");
     int n = e ? atoi(e) : 0;
     if (n <= 0 || n > 16) return;
